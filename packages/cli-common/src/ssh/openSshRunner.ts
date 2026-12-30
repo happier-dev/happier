@@ -51,7 +51,7 @@ export async function runOpenSshCommand(params: Readonly<{
   args: readonly string[];
   env?: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-  /** `null` explicitly disables the process timeout after irreversible-operation admission. */
+  /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -252,6 +252,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   target: string;
   remoteCommand: readonly string[];
   sshConfigFile?: string;
+  logLevel?: 'VERBOSE';
   knownHostsPath?: string;
   knownHostsMode?: OpenSshKnownHostsMode;
   auth: OpenSshAuth;
@@ -260,7 +261,8 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   serverAliveIntervalSec?: number;
   serverAliveCountMax?: number;
   signal?: AbortSignal;
-  /** `null` explicitly disables the process timeout after irreversible-operation admission. */
+  env?: NodeJS.ProcessEnv;
+  /** `null` leaves command completion to SSH, with cancellation through the supplied signal. */
   timeoutMs?: number | null;
   maxStdoutBytes?: number;
   maxStderrBytes?: number;
@@ -283,6 +285,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
       ? [shell, shellOption, `'echo ${REMOTE_OUTPUT_START_LINE}; '${shellCommand}`, ...params.remoteCommand.slice(3)]
       : params.remoteCommand,
     sshConfigFile: params.sshConfigFile,
+    logLevel: params.logLevel,
     knownHostsPath: params.knownHostsPath,
     knownHostsMode: params.knownHostsMode,
     auth: params.auth,
@@ -295,7 +298,7 @@ export async function runOpenSshRemoteCommand(params: Readonly<{
   return await runOpenSshCommand({
     command: invocation.command,
     args: invocation.args,
-    ...(invocation.env ? { env: invocation.env } : {}),
+    ...(params.env ? { env: { ...params.env, ...invocation.env } } : invocation.env ? { env: invocation.env } : {}),
     signal: params.signal,
     timeoutMs: params.timeoutMs,
     maxStdoutBytes: params.maxStdoutBytes,
@@ -328,7 +331,7 @@ export async function transferOpenSshFile(params: Readonly<{
   serverAliveCountMax?: number;
   recursive?: boolean;
   signal?: AbortSignal;
-  timeoutMs?: number;
+  timeoutMs?: number | null;
 }>): Promise<void> {
   const invocation = buildOpenScpCommand({
     scpBin: params.scpBin ?? 'scp',

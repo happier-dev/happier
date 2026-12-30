@@ -34,7 +34,7 @@ async function sourceCliUiPackages({ repoRoot, workspaceNames, pluginFailures = 
     }
     return {
       directory, root, output, recordPath,
-      declaration: resolve(repoRoot, 'apps/cli', bundledPluginManifestAssetRelativePath(directory)),
+      declaration: resolve(repoRoot, process.env.HAPPIER_SOURCE_RUNTIME_PLUGIN_MANIFEST_ROOT || 'apps/cli', bundledPluginManifestAssetRelativePath(directory)),
     };
   }));
   return packages.filter(Boolean);

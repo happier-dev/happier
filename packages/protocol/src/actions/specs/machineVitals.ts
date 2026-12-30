@@ -4,7 +4,7 @@ export { MACHINE_VITALS_ACTION_IDS } from './machineVitalsActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { MachineVitalsGetInputV1Schema, MachineVitalsHistoryGetInputV1Schema, MachineVitalsSnapshotV1Schema } from '../../machines/vitals/machineVitalsRpcV1.js';
-import { MachineVitalsHistoryV1Schema } from '../../machines/vitals/machineVitalsHistoryV1.js';
+import { MachineVitalsHistoryResultV1Schema } from '../../machines/vitals/machineVitalsHistoryV1.js';
 import { MachineResourceAttentionV1Schema, MachineResourceSummaryV1Schema } from '../../machines/resources/machineResourceSummaryV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -51,9 +51,10 @@ function createMachineVitalsActionSpecs() {
     toolExposure: { agent: 'discoverable_only' },
     prompting: { agentGuidance: 'Use machine-local history to explain changes over time; distinguish past samples from current facts before proposing an effect.' },
     description: 'How CPU, memory, disk and network changed over the last hour, day or week.', executionPlacement: 'machine',
+    originalExecution: { requesterCredentials: 'none' },
     surfaces: { ...surfaces, voice: false, rpc: true },
     bindings: { mcpToolName: 'machines_vitals_history_get', rpcMethod: RPC_METHODS.MACHINES_VITALS_HISTORY_GET },
-    inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], outputSchema: MachineVitalsHistoryV1Schema,
+    inputSchema: MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], outputSchema: MachineVitalsHistoryResultV1Schema,
     invocationServerIdForInput: actionInputServerId(MACHINE_VITALS_ACTION_INPUT_SCHEMAS['machines.vitals.history.get'], input => input.serverId),
     cli: { acceptsServerId: true, commands: [{ path: ['machines', 'vitals', 'history', 'get'], visibility: 'canonical' }] },
     inputHints: { description: 'How CPU, memory, disk and network changed over the last hour, day or week.', fields: [...fields, { path: 'serviceId', title: 'Service ID', widget: 'text' }, { path: 'range', title: 'History range', widget: 'select', required: true, options: [{ value: '1h', label: '1 hour' }, { value: '24h', label: '24 hours' }, { value: '7d', label: '7 days' }] }] },

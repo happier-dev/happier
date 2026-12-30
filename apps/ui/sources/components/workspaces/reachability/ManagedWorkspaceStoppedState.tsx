@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { SurfaceStateCard, type SurfaceStateSize } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import type { ManagedMachinePowerFailure } from '@/components/settings/machines/managed/useManagedMachineStart';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
@@ -53,7 +54,8 @@ export function ManagedWorkspaceStoppedState(
   );
 }
 
-function StartableWorkspaceStoppedState(
+/** Presents recovery from the enclosing workspace Start scope. */
+export function StartableWorkspaceStoppedState(
   props: Readonly<{
     workspaceName: string | null;
     reason: string;
@@ -67,8 +69,11 @@ function StartableWorkspaceStoppedState(
   const start = power?.start;
   const offeredBeside = React.useContext(StartOfferedBeside);
   const pending = power?.starting === true;
-  const review = start?.reviewApproval;
-  const failure = start?.failure ?? null;
+  const review = power?.reviewApproval;
+  const failure = power?.failure ?? null;
+  const startBlock = power?.startBlock;
+  const blockedReason = startBlock
+    ? describeManagedLifecycleState({ kind: 'stoppedStorage', wake: { kind: startBlock } }).line : undefined;
   const wasPending = React.useRef(pending);
   const onStarted = React.useRef(props.onStarted);
   onStarted.current = props.onStarted;
@@ -93,6 +98,7 @@ function StartableWorkspaceStoppedState(
     <WorkspaceStoppedState
       workspaceName={props.workspaceName}
       reason={power?.denied ? t('errors.permissionDenied') : props.reason}
+      blockedReason={blockedReason}
       failure={failure}
       startRefusal={power?.startRefusal}
       size={props.size}
@@ -138,6 +144,7 @@ function WorkspaceStoppedState(
     size?: SurfaceStateSize;
     testID: string;
     action: WorkspaceRecoveryAction | null;
+    blockedReason?: string;
     failure?: ManagedMachinePowerFailure | null;
     startRefusal?: string;
   }>,
@@ -158,7 +165,7 @@ function WorkspaceStoppedState(
             })
           : t('files.pane.rootErrorTitleUnnamed')
       }
-      reason={failureReason ?? (props.size === 'line' ? undefined : props.reason)}
+      reason={props.blockedReason ?? failureReason ?? (props.size === 'line' ? undefined : props.reason)}
       diagnosticCode={failure?.code}
       size={props.size}
       action={props.action ?? undefined}

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { storage } from '@/sync/domains/state/storageStore';
+
 import { formatCloudComputerHoursReset } from '@/components/settings/machines/managed/cloudComputerPresentation';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
 import type { CloudComputerOffer } from '@/sync/api/machines/cloudComputerOfferApi';
@@ -22,10 +26,9 @@ function build(sources: CloudComputerOffer['sources'], over: Partial<Parameters<
 }
 
 describe('cloud computer offers', () => {
-    it('offers nothing without a source, and one unnamed entry when there is only one', () => {
+    it('offers nothing without a source and uses the generic title for personal hours', () => {
         expect(build([])).toEqual([]);
-        // The row makes a computer; one of the person's own may stand below it under the plain name.
-        for (const source of [own, north]) expect(build([source]).map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer')]);
+        expect(build([own]).map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer')]);
         expect(build([own])[0]?.subtitle).toBe(t('cloudComputers.hoursLeft', { hours: '24.5' }));
         // Added hours outlast the month.
         expect(build([{ ...own, purchasedMillicredits: 10_000 }])[0]?.subtitle).toBe(t('cloudComputers.hoursLeftShort', { hours: '24.5' }));
@@ -33,6 +36,27 @@ describe('cloud computer offers', () => {
         expect(build([north])[0]?.subtitle).toBeUndefined();
         expect(build([north])[0]?.sectionNote).not.toContain(t('cloudComputers.hoursNote'));
         expect(build([own, north]).every(offer => offer.sectionNote?.includes(t('cloudComputers.hoursNote')))).toBe(true);
+    });
+
+    it('names the sole Team paying in hours before choosing its computer', () => {
+        const onChoose = vi.fn();
+        const [option] = build([{ ...acme, availableMillicredits: 12_000 }], { onChoose, compact: true });
+        option?.onSelect?.();
+        expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'acme' }, null, undefined);
+        expect([option?.title, option?.subtitle].join(' ')).toContain(acme.team.name);
+        expect([build([north])[0]?.title, build([north])[0]?.subtitle].join(' ')).toContain(north.team.name);
+    });
+
+    it('shows a guest the Team that pays, unavailable, and what to ask for', () => {
+        const refused = { sizes: ['small' as const], teamFundingRefusals: [{ team: north.team, code: 'team_seat_required' as const }] };
+        const offers = build([own], { offer: { ...refused, sources: [own], encrypted: false } });
+        expect(offers.map(({ title, disabled }) => [title, !!disabled])).toEqual([
+            [t('managedMachines.receipt.newCloudComputer'), false], [t('cloudComputers.forTeam', { team: 'North' }), true]]);
+        expect(offers[1]).toMatchObject({ unavailableText: t('cloudComputers.teamSeatRequired') });
+        expect(offers[1]?.onSelect).toBeUndefined();
+        // Also where nothing else pays.
+        expect(build([], { offer: { ...refused, sources: [], encrypted: false } })).toMatchObject([
+            { title: t('cloudComputers.forTeam', { team: 'North' }), disabled: true }]);
     });
 
     it('keeps a phone line short and speaks of every computer when there are several', () => {
@@ -67,16 +91,58 @@ describe('cloud computer offers', () => {
     });
 
     it('says that a running computer holds hours, and leads to it where none are left', () => {
-        const onStopRunning = vi.fn();
+        const onOpenRunning = vi.fn();
         const running = [{ managedId: 'mine' }, { managedId: 'acme-1', teamId: 'acme' }];
         expect(build([own])[0]?.sectionNote).not.toContain(t('cloudComputers.heldWhileOn'));
-        const offers = build([own, acme], { running, onStopRunning });
+        const offers = build([own, acme], { running, onOpenRunning });
         expect(offers[0]?.sectionNote).toContain(t('cloudComputers.heldWhileOn'));
         // Only the source without hours needs the way out, and only its own computers give hours back to it.
         expect(offers.map(offer => offer.title)).toEqual([t('managedMachines.receipt.newCloudComputer'), t('cloudComputers.forTeam', { team: 'Acme' }), t('cloudComputers.stopRunning')]);
-        offers[2]?.onSelect?.();
-        expect(onStopRunning).toHaveBeenCalledExactlyOnceWith(['acme-1']);
-        expect(build([own, acme], { running: running.slice(0, 1), onStopRunning })).toHaveLength(2);
+        expect(offers[2]?.stopRunning?.computers).toEqual([{ managedId: 'acme-1', name: t('cloudComputers.forTeam', { team: 'Acme' }) }]);
+        offers[2]?.stopRunning?.onOpen('acme-1');
+        expect(onOpenRunning).toHaveBeenCalledExactlyOnceWith('acme-1');
+        expect(build([own, acme], { running: running.slice(0, 1), onOpenRunning })).toHaveLength(2);
+    });
+
+    it('shows locally known running Sessions for the payer’s stoppable computers without requests', () => {
+        const original = storage.getState();
+        const fetch = vi.spyOn(globalThis, 'fetch');
+        const publish = (serverId: string, sessions: readonly { id: string; machineId: string; active?: boolean }[]) => {
+            storage.getState().applyServerScopedSessionListRows(serverId, sessions.map(({ id, machineId, active = true }) =>
+                buildSessionListRenderableFromSession(createSessionFixture({
+                    id, serverId, active, thinking: false,
+                    metadata: { ...createSessionFixture().metadata!, machineId },
+                }))), { source: 'ordinary', mode: 'append' });
+        };
+        try {
+            publish(homeId, [
+                { id: 'working-tree', machineId: 'enrolled-0' },
+                { id: 'inactive', machineId: 'enrolled-0', active: false },
+                { id: 'own-hours', machineId: 'personal-machine' },
+            ]);
+            publish('srv_different-home', [{ id: 'different-home', machineId: 'enrolled-0' }]);
+            const running = Array.from({ length: 20 }, (_, index) => ({
+                managedId: `rental-${index}`, teamId: 'acme', enrolledMachineId: index === 1 ? undefined : `enrolled-${index}`,
+            }));
+            const requestCounts = [2, 20].map(size => {
+                fetch.mockClear();
+                const stop = build([acme], { running: [...running.slice(0, size),
+                    { managedId: 'own-rental', enrolledMachineId: 'personal-machine' }] })
+                    .find(offer => offer.id.endsWith(':stop'));
+                const computers = stop?.stopRunning?.readComputers();
+                expect(computers).toHaveLength(size);
+                expect(computers?.slice(0, 3)).toEqual([
+                    { managedId: 'rental-0', sessionIds: ['working-tree'] },
+                    { managedId: 'rental-1', sessionIds: null },
+                    ...(size > 2 ? [{ managedId: 'rental-2', sessionIds: [] }] : []),
+                ]);
+                return fetch.mock.calls.length;
+            });
+            expect(requestCounts).toEqual([0, 0]);
+        } finally {
+            storage.setState(original, true);
+            fetch.mockRestore();
+        }
     });
 
     it('says that a Team’s own provider pays, also where the Home offers nothing itself, and starts a size that provider has', () => {
@@ -107,6 +173,22 @@ describe('cloud computer offers', () => {
         expect(offers.map(offer => [offer.presetId, offer.id])).toEqual([['mine', 'managed-machine:srv_home-a:preset:mine:2'], ['north-1', 'managed-machine:srv_home-a:preset:north-1:2']]);
         offers[1]?.onSelect?.();
         expect(onChoose).toHaveBeenCalledExactlyOnceWith({ kind: 'home', size: 'small', teamId: 'north' }, north1, undefined);
+    });
+
+    it.each([false, true])('shows a saved size refused by Team policy without allowing it to start (offers remain: %s)', otherSizes => {
+        const onChoose = vi.fn();
+        const team = { ...acme, directTeamProviderSizes: ['standard' as const] };
+        const saved = preset('Saved small computer', { kind: 'home', size: 'small', teamId: team.team.id });
+        const policy = { sizePolicyRefusals: [{ size: 'small' as const, teamId: team.team.id, code: 'team_compute_policy_excluded' as const }] };
+        const sources = otherSizes ? [team] : [];
+        const options = build(sources, { onChoose, presets: [saved],
+            offer: { sizes: [], sources, encrypted: false, ...policy } });
+        const unavailable = options.filter(option => option.presetId === saved.id);
+        expect(unavailable).toMatchObject([{ title: saved.name, disabled: true,
+            unavailableText: t('session.startFailure.cause.team_compute_policy_excluded') }]);
+        expect(unavailable[0]?.onSelect).toBeUndefined();
+        if (otherSizes) options.find(option => !option.disabled)?.onSelect?.();
+        expect(onChoose.mock.calls).toEqual(otherSizes ? [[{ kind: 'home', size: 'standard', teamId: team.team.id }, null, undefined]] : []);
     });
 
     it('passes through the selected size and payer when the Home offers encrypted starts', () => {

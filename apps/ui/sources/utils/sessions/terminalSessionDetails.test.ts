@@ -23,6 +23,31 @@ describe('terminalSessionDetails', () => {
         })).toBeNull();
     });
 
+    it('does not offer attach for a borrowed Herdr Core terminal saved by 0.2', () => {
+        expect(getAttachCommandForSession({
+            sessionId: 's-core',
+            terminal: {
+                mode: 'herdr_core',
+                herdrCore: { sessionName: 'adopted-0-42-42', socketPath: '/tmp/core.sock', terminalId: 't7' },
+            },
+        })).toBeNull();
+    });
+
+    it('offers attach for a named Zellij Session and a complete classic Herdr terminal', () => {
+        const zellij = { sessionName: ' work ' };
+        const herdr = { sessionName: 'work', socketPath: ' /tmp/herdr.sock ', terminalId: 't7' };
+        expect(getAttachCommandForSession({ sessionId: 's-zellij', terminal: { mode: 'zellij', zellij } }))
+            .toBe('happier attach s-zellij');
+        expect(getAttachCommandForSession({ sessionId: 's-herdr', terminal: { mode: 'herdr', herdr } }))
+            .toBe('happier attach s-herdr');
+        expect(getAttachCommandForSession({
+            sessionId: 's-zellij', terminal: { mode: 'zellij', zellij: { sessionName: '  ' } },
+        })).toBeNull();
+        expect(getAttachCommandForSession({
+            sessionId: 's-herdr', terminal: { mode: 'herdr', herdr: { ...herdr, socketPath: '  ' } },
+        })).toBeNull();
+    });
+
     it('returns an attach command when tmux target exists', () => {
         expect(getAttachCommandForSession({
             sessionId: 's1',

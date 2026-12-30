@@ -9,6 +9,14 @@ import { useWidgetSummaryHeightPx, WidgetSummary, type WidgetSummaryProps } from
 const SIDE_SUMMARY_SHARE = 0.5;
 const SIDE_SUMMARY_MAX_PX = 340;
 
+/** The words' and the picture's widths in this card; no widths before the card is measured. */
+export function resolveWidgetSummaryPictureWidths(presentation: ReturnType<typeof useWidgetPresentation>, gap: number) {
+    const width = presentation?.geometry?.width;
+    if (width === undefined || presentation?.footprint.height !== 'compact') return { summary: width, picture: width };
+    const summary = Math.min(Math.floor((width - gap) * SIDE_SUMMARY_SHARE), SIDE_SUMMARY_MAX_PX);
+    return { summary, picture: width - gap - summary };
+}
+
 /** The picture's room (no width before the card is measured), and whether it stands beside the words or under them. */
 export type WidgetPictureRoom = Readonly<{ width: number | undefined; height: number; beside: boolean }>;
 
@@ -19,6 +27,8 @@ export type WidgetPictureRoom = Readonly<{ width: number | undefined; height: nu
  */
 export function WidgetSummaryPicture(props: Readonly<{
     summary: Omit<WidgetSummaryProps, 'hairline' | 'widthPx' | 'unitWraps' | 'testID'>;
+    /** The picture's key: beside the words of a regular card, under them when they leave no room; a short card leaves it out. */
+    aside?: React.ReactNode;
     /** Null while there is nothing to draw: the summary stands alone. */
     picture: ((room: WidgetPictureRoom) => React.ReactNode) | null;
     testID: string;
@@ -35,18 +45,25 @@ export function WidgetSummaryPicture(props: Readonly<{
     const onSummaryLayout = React.useCallback((event: LayoutChangeEvent) => {
         setMeasured(Math.ceil(event.nativeEvent.layout.height));
     }, []);
-    const summaryWidth = side && width !== undefined ? Math.min(Math.floor((width - gap) * SIDE_SUMMARY_SHARE), SIDE_SUMMARY_MAX_PX) : width;
+    const widths = resolveWidgetSummaryPictureWidths(presentation, gap);
+    const summaryWidth = side ? widths.summary : width;
     const summary = <WidgetSummary {...props.summary} testID={`${props.testID}.summary`} hairline={false} unitWraps widthPx={summaryWidth} />;
     const picture = props.picture?.({
         beside: side,
-        width: side && width !== undefined && summaryWidth !== undefined ? width - gap - summaryWidth : width,
+        width: side ? widths.picture : width,
         height: Math.max(0, side ? room : room - (measured ?? reserved) - gap),
     });
     // One tree for both, so a card that changes height keeps its picture mounted.
     return (
         <View style={side ? { flexDirection: 'row', alignItems: 'flex-start', gap } : { gap }}>
             <View testID={`${props.testID}.summary-room`} onLayout={onSummaryLayout}
-                style={side ? { width: summaryWidth ?? `${SIDE_SUMMARY_SHARE * 100}%`, maxWidth: SIDE_SUMMARY_MAX_PX } : undefined}>{summary}</View>
+                style={side ? { width: summaryWidth ?? `${SIDE_SUMMARY_SHARE * 100}%`, maxWidth: SIDE_SUMMARY_MAX_PX }
+                    : props.aside ? { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: gap, rowGap: theme.space.s8 } : undefined}>
+                {side || !props.aside ? summary : <>
+                    <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: SIDE_SUMMARY_MAX_PX, minWidth: 0 }}>{summary}</View>
+                    <View style={{ flexShrink: 1, minWidth: 0 }}>{props.aside}</View>
+                </>}
+            </View>
             {picture ? <View style={side ? { flex: 1, minWidth: 0 } : undefined}>{picture}</View> : null}
         </View>
     );

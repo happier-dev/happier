@@ -2,7 +2,7 @@ import { resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial
 import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createTeamCredentialDirectMaterialClient } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
-import { TeamCredentialDirectMaterialMineResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { teamCredentialDirectMaterialPathV1, TeamCredentialDirectMaterialMineResponseV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import { TeamCredentialResourceErrorV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { ServerFetch } from '@/sync/http/client';
 
@@ -13,14 +13,15 @@ import type { ServerFetch } from '@/sync/http/client';
 export function createUiTeamDirectMaterialClient(input: Readonly<{
     request: ServerFetch;
     accountMode?: 'plain' | 'e2ee';
+    headers?: Readonly<Record<string, string>>;
     readOwnerMaterial(): Promise<AccountScopedContentCryptoMaterial>;
 }>) {
     return createTeamCredentialDirectMaterialClient({
         async fetchCurrent({ teamId, signal, ...request }) {
-            if (!teamId) return { ok: false, reason: 'access_removed' };
+            if (teamId === undefined) return { ok: false, reason: 'access_removed' };
             const response = await input.request(
-                `/v2/teams/${encodeURIComponent(teamId)}/credential-resources/${encodeURIComponent(request.resourceId)}/direct-material`,
-                { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal },
+                teamCredentialDirectMaterialPathV1({ teamId, resourceId: request.resourceId }),
+                { method: 'POST', headers: { 'Content-Type': 'application/json', ...input.headers }, body: JSON.stringify(request), signal },
                 { includeAuth: true, retry: 'none' });
             const body: unknown = await response.json();
             if (!response.ok) {

@@ -1,6 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
+import { waitForAcpArtifactsFile, waitForFileToContain, writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
 import { createPublicAcpSession, type PublicAcpComposerDependencies } from './createPublicAcpSession';
 import { expect, it } from 'vitest';
@@ -124,7 +127,7 @@ it.each([false, true, 'recorded' as const, 'invalid-key' as const, 'invalid-argu
       expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueRequestErrorCode: requestErrorCode, runtimeIssueV1:
         expect.objectContaining({ source,
           failureCause: expect.objectContaining(expectedCause) }) }) }));
-      expect(JSON.stringify(writes)).not.toMatch(/providerErrorMessage|synthetic-private-token|PRIVATE_BODY/);
+      expect(JSON.stringify(writes)).not.toMatch(/synthetic-private-token|PRIVATE_BODY/);
       await session.send({ inputIds: ['retry'], input: { text: 'Try again' }, delivery: { kind: 'newTurn', turnId: 'retry' } });
       await expect.poll(() => events.some(event => event.kind === 'turn-complete' && event.turnId === 'retry')).toBe(true);
       expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'RECOVERED_OK' }));
@@ -167,21 +170,29 @@ it('retains native startup detail through public ACP opening and the host saniti
 
 it('retains the native process refusal when its ACP transport closes during startup', async () => {
   await withTempDir('acp-closed-native-cause-', async directory => {
-    const script = writeAcpTestAgentScript({ dir: directory, fileName: 'closed.mjs', source:
-      "process.stderr.write('Error: No such device or address (os error 6) token=synthetic-private-token\\n'); process.exit(1);" });
-    const failure: unknown = await createPublicAcpSession({ kind: 'create', sessionId: 'startup', cwd: directory }, {
-      transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture-cli' } },
-    }, {
-      pluginId: 'acme.startup', agentId: 'startup', signal: new AbortController().signal, isCurrent: () => true,
-      systemTools: { resolve: async () => ({ toolId: 'fixture-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
-      interactions: { async request() { throw new Error('Unexpected interaction'); } },
-      media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
-      models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
-    }).then(async session => { await session.dispose(); throw new Error('Unexpected startup success'); }, error => error);
-    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
-      error: sanitizeNativeAgentSessionBoundaryError(failure, true) });
-    expect(issue.failureCause).toMatchObject({ phase: 'client_start', providerErrorCode: 'os_error_6', providerErrorMessage: expect.stringContaining('No such device or address') });
-    expect(JSON.stringify(issue)).not.toContain('synthetic-private-token');
+    await runAddedHostedSession({
+      environment: { HAPPIER_DEBUG_ARTIFACTS_DIR: directory },
+      workingDirectory: directory, end: () => {},
+    }, async () => {
+      const script = writeAcpTestAgentScript({ dir: directory, fileName: 'closed.mjs', source:
+        "process.stderr.write('Error: No such device or address (os error 6) token=synthetic-private-token\\n'); process.exit(1);" });
+      const failure: unknown = await createPublicAcpSession({ kind: 'create', sessionId: 'startup', cwd: directory }, {
+        transport: { kind: 'stdio', executable: { kind: 'systemTool', id: 'fixture-cli' } },
+      }, {
+        pluginId: 'acme.startup', agentId: 'startup', signal: new AbortController().signal, isCurrent: () => true,
+        systemTools: { resolve: async () => ({ toolId: 'fixture-cli', launch: { kind: 'binary', executablePath: process.execPath, args: [script] } }) },
+        interactions: { async request() { throw new Error('Unexpected interaction'); } },
+        media: { async registerSourceRoot() { throw new Error('Unexpected media'); } },
+        models: { bind: () => ({ dispose() {} }) }, modes: { bind: () => ({ dispose() {} }) },
+      }).then(async session => { await session.dispose(); throw new Error('Unexpected startup success'); }, error => error);
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
+        error: sanitizeNativeAgentSessionBoundaryError(failure, true) });
+      expect(issue.failureCause).toMatchObject({ phase: 'client_start', providerErrorCode: 'os_error_6', providerErrorMessage: expect.stringContaining('No such device or address') });
+      expect(JSON.stringify(issue)).not.toContain('synthetic-private-token');
+      const artifact = await waitForAcpArtifactsFile(join(directory, 'subprocess', 'startup'), { timeoutMs: 2_000 });
+      await waitForFileToContain(artifact, 'No such device or address (os error 6)', { timeoutMs: 2_000 });
+      expect(await readFile(artifact, 'utf8')).not.toContain('synthetic-private-token');
+    });
   });
 });
 
@@ -285,8 +296,9 @@ it.each([
   } });
   await project({ sessionId: 'session', kind: 'turn-failed', turnId: 'turn', emittedAtMs: 1, sequence: 1, diagnostic });
   expect(rows).toEqual([{ message: `Kilo turn failed: ${reason}`, meta: expect.anything() }]);
-  // Home reads the facts beside the row, so the Agent's words stay out of them.
-  expect(JSON.stringify(rows[0]!.meta)).not.toContain(reason);
+  // The row's facts are sealed with its text, so an unclassified failure repeats the same redacted sentence there.
+  expect(rows[0]!.meta).toMatchObject({ runtimeIssueV1: { failureCause: {
+    providerErrorMessage: reason.replace('Usage limit reached: ', '') } } });
   expect(projectExecutionRunError(createExecutionRunDiagnosticError(diagnostic, 1, 'kilo'))).toMatchObject({
     message: reason, runtimeIssueV1: { failureCause: { phase: 'turn', providerErrorMessage: reason.replace('Usage limit reached: ', '') } } });
 });

@@ -300,8 +300,9 @@ describe('the Triage shell composition under its own measurement', () => {
         expect(fill.style.overflowY).toBe('hidden');
         expect(listRegion.style.flexGrow).toBe('1');
         expect(listRegion.style.minHeight).toBe('0px');
-        expect(listRegion.style.overflowX).toBe('hidden');
-        expect(listRegion.style.overflowY).toBe('hidden');
+        // The pane clips on web without creating a second scroll container.
+        expect(listRegion.style.overflowX).toBe('clip');
+        expect(listRegion.style.overflowY).toBe('clip');
         expect(collectionBox?.style.flexGrow).toBe('1');
         expect(collectionBox?.style.minHeight).toBe('0px');
         expect(collectionBox?.style.overflowX).toBe('hidden');

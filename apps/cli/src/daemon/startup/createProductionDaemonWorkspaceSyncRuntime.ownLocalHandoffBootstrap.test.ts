@@ -25,7 +25,7 @@ import type { RpcHandlerContext, RpcHandlerMap, RpcHandlerRegistrar } from '@/ap
 import { createTrackedSessionHandoffCoordinator } from '@/daemon/actionOperations/createTrackedSessionHandoffCoordinator';
 import { createProductionDaemonWorkspaceSyncRuntime } from './createProductionDaemonWorkspaceSyncRuntime';
 import { createWorkspaceSyncTargetAuthority, type WorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceSyncTargetAuthority';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import {
   registerMachineWorkspaceSyncRpcHandlers,
@@ -283,7 +283,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
     await mkdir(sourceDir, { recursive: true });
     await writeFile(join(sourceDir, 'hello.txt'), 'world', 'utf8');
 
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const root = makeHandoffRoot({ sourceInstallationId: installationId });
     const policy = createDefaultWorkspaceContentPolicyV1();
     const policyDigest = computeWorkspaceSyncPolicyDigest(policy);
@@ -478,7 +478,7 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       if (prevHome === undefined) delete process.env.HAPPIER_HOME_DIR;
       else process.env.HAPPIER_HOME_DIR = prevHome;
     });
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const ownRoot = makeHandoffRoot({ sourceInstallationId: installationId });
     const foreignRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
       ...ownRoot,

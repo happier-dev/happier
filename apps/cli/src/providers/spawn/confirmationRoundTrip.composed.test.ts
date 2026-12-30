@@ -377,7 +377,8 @@ it.each([
               const observedBodies: unknown[] = [];
               const observedUrls: string[] = [];
               vi.mocked(dns.lookup).mockResolvedValue([{ address: '1.1.1.1', family: 4 }]);
-              vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
+              const openPinnedHttpStream = pinnedHttp.openPinnedHttpStream;
+              const openStream = vi.spyOn(pinnedHttp, 'openPinnedHttpStream').mockImplementation(async request => {
                 const body = JSON.parse(Buffer.from(request.body ?? []).toString('utf8'));
                 observedBodies.push(body);
                 observedUrls.push(request.url);
@@ -386,7 +387,7 @@ it.each([
                   contentLength: bytes.length, read: vi.fn<() => Promise<Uint8Array | null>>().mockResolvedValueOnce(bytes).mockResolvedValue(null),
                   cancel: () => {} };
               });
-              const generateDirect = async (executionRunId: string, stream: boolean) => {
+              const generateDirect = async (executionRunId: string, stream: boolean, refusal?: Record<string, unknown>) => {
                 const scope = { kind: 'execution_run', executionRunId } as const;
                 const launch = await prepareDirectProviderLaunch({
                   signal: cancellation.signal, selection: initialSelection,
@@ -404,7 +405,9 @@ it.each([
                 if (!launch.ok || launch.kind !== 'backgroundTask') throw new Error(JSON.stringify(launch));
                 try {
                   const generate = launch.generateBackgroundTaskText;
-                  if (stream) {
+                  if (refusal) {
+                    await expect.soft(generate('Task prompt', cancellation.signal)).rejects.toMatchObject(refusal);
+                  } else if (stream) {
                     const send = generate.createStreaming?.([]);
                     if (!send) throw new Error('Expected a streaming generator');
                     await expect(send({ text: 'Task prompt', signal: cancellation.signal })).resolves.toMatchObject({ text: 'Task result' });
@@ -438,6 +441,30 @@ it.each([
                 ? `${vercelPublicBase}/responses` : 'https://openrouter.ai/api/v1/responses'));
               expect.soft(observedBodies[1]).toMatchObject({ model: model.id, input: 'Task prompt', stream: false, ...routing });
               expect.soft(observedBodies[2]).toMatchObject({ model: model.id, stream: true, ...routing });
+
+              if (vercelPublic) {
+                const upstream = createServer((_request, response) => {
+                  response.writeHead(502, { 'x-happier-provider-broker-error-code': 'broker_unavailable' });
+                  response.end('Fixture upstream unavailable');
+                });
+                await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+                const address = upstream.address();
+                if (!address || typeof address === 'string') throw new Error('Expected a loopback port');
+                const openLoopback: typeof openPinnedHttpStream = request => openPinnedHttpStream({
+                  ...request, url: `http://127.0.0.1:${address.port}/responses`, validatedAddresses: ['127.0.0.1'],
+                });
+                try {
+                  openStream.mockImplementationOnce(openLoopback);
+                  await generateDirect('upstream-502', false, { code: 'provider_endpoint_unavailable' });
+                } finally {
+                  await new Promise<void>(resolve => upstream.close(() => resolve()));
+                }
+
+                openStream.mockImplementationOnce(openLoopback);
+                await generateDirect('refused-socket', false, {
+                  code: 'broker_unavailable', failureCause: { errorCode: 'ECONNREFUSED' },
+                });
+              }
 
               const assertNativeRouting = (result: ProviderSpawnMaterializationResult) => {
                 if (!result.ok) throw new Error(JSON.stringify(result.error));

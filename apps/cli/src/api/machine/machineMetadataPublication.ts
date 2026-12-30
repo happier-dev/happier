@@ -11,7 +11,11 @@ import { parseMachinePublishedMetadataV1, StoredMachinePublishedMetadataV1Schema
 import { MachineFinitePolicyFieldV1 } from '@happier-dev/protocol/machines/machineFinitePolicyV1';
 import { MachineServiceWatchesFieldV1 } from '@happier-dev/protocol/machines/machineServiceWatchesV1';
 
-export type MachineMetadataChange = Readonly<{ serviceWatchesChanged: boolean; finitePolicyChanged: boolean }>;
+export type MachineMetadataChange = Readonly<{
+  serviceWatchesChanged: boolean;
+  finitePolicyChanged: boolean;
+  contentKeyBasisChanged?: boolean;
+}>;
 
 /** Ingress has already admitted both values. Publish the changed field fact
  * once here, retaining unchanged watch identity across unrelated envelopes. */

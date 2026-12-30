@@ -95,12 +95,13 @@ export async function runTransferFinalizeRecovery<TResponse>(params: Readonly<{
 
 export async function recoverStagedUpload<TResponse>(
     failure: TransferFinalizeRecoveryFailure<TResponse>,
+    message: string,
     signal?: AbortSignal | null,
 ) {
     const outcome = await runTransferFinalizeRecovery({
         recovery: failure.recovery,
         title: t('transferRecovery.title'),
-        message: t('transferRecovery.message'),
+        message,
         signal,
     });
     if (outcome?.status === 'finalized') return outcome.response;

@@ -1,3 +1,4 @@
+import { isAuthenticationError } from '@/api/client/httpStatusError';
 import type {
   BrowserCommandDispatchResultV1,
   BrowserCommandV1,
@@ -13,6 +14,7 @@ import { browserViewKey } from '@happier-dev/protocol/browser/view/key';
 import {
   DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1,
   evaluateUserBrowserExtensionPolicyV1,
+  type BrowserUserBrowserExtensionPolicyV1,
 } from '@happier-dev/protocol/browser/policy/v1';
 import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
@@ -29,6 +31,7 @@ import type {
   BrowserSidecarNavigationState,
   BrowserSidecarContextCaptureSurface,
 } from '../sidecar/controlAdapter';
+import type { BrowserDaemonFeatureGate } from '../featureGate';
 import { createBrowserViewportOwner } from '../sidecar/viewport';
 import { createBrowserSidecarInteractions } from '../sidecar/interactions';
 import { readSidecarFrameAddress } from '../sidecar/frame';
@@ -67,22 +70,13 @@ type BoundExtensionView = {
 };
 
 /** Why a Chrome tab stopped showing its view: the extension's own detach reason, or the extension went away. */
-type ExtensionViewEndReason = NonNullable<ExtensionBridgeTabLifecycleEvent['reason']> | 'extension_disconnected';
+type ExtensionViewEndReason = Exclude<ExtensionBridgeTabLifecycleEvent['reason'], undefined | 'view_closed'> | 'extension_disconnected';
 
 export type ExtensionBridgeControlAdapter = BrowserDaemonControlAdapter & Readonly<{
   contextCapture: BrowserSidecarContextCaptureSurface;
   listViews: NonNullable<BrowserDaemonControlAdapter['listViews']>;
   ownsView: NonNullable<BrowserDaemonControlAdapter['ownsView']>;
   subscribeViewLifecycle: NonNullable<BrowserDaemonControlAdapter['subscribeViewLifecycle']>;
-  bindAttachedTab(input: Readonly<{
-    browserSessionId: string;
-    viewId?: string;
-    targetId: string;
-    attachmentId?: string;
-    sessionId?: string;
-    url?: string;
-    platform?: BrowserPlatformV1;
-  }>): Readonly<{ browserSessionId: string; viewId: string }>;
   getActiveBrowserSessionId(): string | undefined;
   dispose(): Promise<void>;
 }>;
@@ -98,17 +92,21 @@ function mapBridgeErrorToCommandFailure(
   error: unknown,
 ): Extract<BrowserCommandDispatchResultV1, { status: 'failed' }> {
   if (error instanceof ExtensionBridgeTransportError) {
+    const bridgeCode = error.code === 'group_exit' ? 'debugger_detached' : error.code;
     const code =
-      error.code === 'permission_denied' ||
-      error.code === 'user_revoked' ||
-      error.code === 'debugger_detached' ||
-      error.code === 'cdp_method_blocked' ||
-      error.code === 'url_scheme_blocked'
-        ? error.code
+      bridgeCode === 'permission_denied' ||
+      bridgeCode === 'user_revoked' ||
+      bridgeCode === 'debugger_detached' ||
+      bridgeCode === 'tab_still_open' ||
+      bridgeCode === 'cdp_method_blocked' ||
+      bridgeCode === 'url_scheme_blocked'
+        ? bridgeCode
         : 'adapter_unavailable';
     const knownCompletion =
+      error.code === 'group_exit' ||
       code === 'permission_denied' ||
       code === 'user_revoked' ||
+      code === 'tab_still_open' ||
       code === 'cdp_method_blocked' ||
       code === 'url_scheme_blocked';
     return browserCommandDispatchFailure({
@@ -136,6 +134,21 @@ function mapBridgeErrorToCommandFailure(
   });
 }
 
+export async function admitExtensionAttachment(
+  featureGate: Pick<BrowserDaemonFeatureGate, 'isEnabled'> | undefined,
+  readPolicy: () => Promise<BrowserUserBrowserExtensionPolicyV1 | undefined>,
+) {
+  if (!featureGate?.isEnabled('browser.automation')) {
+    return {
+      allowed: false,
+      errorCode: 'runtime_action_disabled',
+      error: 'runtime_action_disabled:browser:browser_automation_route_unavailable',
+    } as const;
+  }
+  const policy = await readPolicy() ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
+  return { ...evaluateUserBrowserExtensionPolicyV1(policy, 'attach'), policy };
+}
+
 /**
  * Exposes `ExtensionCdpControlTransport` as a first-class `'userBrowserExtension'` adapter
  * inside `createBrowserDaemonControlBroker()`, enforcing strict `actorAccountId === custodianAccountId`
@@ -145,6 +158,7 @@ function mapBridgeErrorToCommandFailure(
 export function createExtensionBridgeControlAdapter(input: Readonly<{
   bridge: ExtensionCdpControlTransport;
   custodianAccountId?: string;
+  featureGate?: Pick<BrowserDaemonFeatureGate, 'isEnabled'>;
   readSessionBrowserPolicy?: (sessionId: string) => Promise<AdmittedSessionBrowserPolicyV1 | null>;
   resolveInputControl?: (view: BrowserDaemonControlViewIdentity) => SurfaceInputControl | undefined;
   /** Whether any registered browser shows this view now. */
@@ -152,7 +166,11 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
 }>): ExtensionBridgeControlAdapter {
   const viewsByKey = new Map<string, BoundExtensionView>();
   /** Views whose Chrome tab is gone, with why, until the same view opens again or the person closes it. */
-  const endedViews = new Map<string, Readonly<{ view: BrowserDaemonViewV1; targetAliasAttachmentId?: string }>>();
+  const endedViews = new Map<string, Readonly<{
+    view: BrowserDaemonViewV1;
+    handle: ExtensionBridgePageHandle;
+    targetAlias?: true;
+  }>>();
   const lifecycleListeners = new Set<(event: BrowserDaemonViewLifecycleEvent) => void>();
   const browserEventListeners = new Set<(event: BrowserEventV1) => void>();
   let openingSequence = 0;
@@ -249,7 +267,8 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   function endView(
     view: Pick<BrowserDaemonViewV1, 'browserSessionId' | 'viewId' | 'target' | 'platform'>,
     reasonCode: ExtensionViewEndReason,
-    targetAliasAttachmentId?: string,
+    handle: ExtensionBridgePageHandle,
+    targetAlias?: true,
   ): void {
     const { browserSessionId, viewId, target, platform } = view;
     const key = browserViewKey(view);
@@ -259,14 +278,26 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         events: [{ kind: 'adapterUnavailable', eventId: `extension-ended:${++openingSequence}`, occurredAt: Date.now(),
           browserSessionId, viewId, adapterKind: 'userBrowserExtension', reasonCode }],
       },
-      targetAliasAttachmentId,
+      handle,
+      targetAlias,
     });
     viewsByKey.delete(key);
     emitLifecycle({ browserSessionId, viewId, type: 'unbound', sourceDestroyed: true });
   }
 
   function endBoundView(bound: BoundExtensionView, reasonCode: ExtensionViewEndReason): void {
-    endView(bound, reasonCode, bound.targetAlias ? bound.handle.attachmentId : undefined);
+    endView(bound, reasonCode, bound.handle, bound.targetAlias);
+  }
+
+  function forgetClosedAttachment(matches: (handle: ExtensionBridgePageHandle) => boolean): void {
+    for (const bound of viewsByKey.values()) {
+      if (matches(bound.handle)) unbindView(bound);
+    }
+    for (const [key, { view, handle }] of endedViews) {
+      if (!matches(handle)) continue;
+      endedViews.delete(key);
+      emitLifecycle({ browserSessionId: view.browserSessionId, viewId: view.viewId, type: 'unbound', sourceDestroyed: true });
+    }
   }
 
   function viewClosedEvent(view: BrowserDaemonControlViewIdentity): BrowserEventV1 {
@@ -284,6 +315,21 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
 
   function isViewTaken(view: BrowserDaemonControlViewIdentity): boolean {
     return viewsByKey.has(browserViewKey(view)) || input.ownsView?.(view) === true;
+  }
+
+  function allocateExtensionViewIdentity(
+    browserSessionId: string,
+    handle: ExtensionBridgePageHandle,
+    releasedViewId?: string,
+  ): BrowserDaemonControlViewIdentity {
+    const available = (viewId: string) => viewId !== releasedViewId && !isViewTaken({ browserSessionId, viewId });
+    const attachmentViewId = extensionAttachmentViewId(handle);
+    if (available(attachmentViewId)) return { browserSessionId, viewId: attachmentViewId };
+
+    const targetViewId = extensionTargetViewId(handle);
+    let viewId = targetViewId;
+    for (let suffix = 2; !available(viewId); suffix++) viewId = `${targetViewId}:${suffix}`;
+    return { browserSessionId, viewId };
   }
 
   function bindAttachedTab(tabInput: Readonly<{
@@ -309,16 +355,15 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     }
     const attachment = { browserSessionId, viewId: extensionAttachmentViewId(tabInput) };
     const named = { browserSessionId, viewId: tabInput.viewId?.trim() || attachment.viewId };
-    const targetAlias = { browserSessionId, viewId: extensionTargetViewId(tabInput) };
     // The target ID is stream-scoped. A replay of the same attachment keeps its allocated alias.
-    const ended = tabInput.attachmentId && [...endedViews.values()].find(({ view, targetAliasAttachmentId }) =>
-      view.browserSessionId === browserSessionId && targetAliasAttachmentId === tabInput.attachmentId);
+    const ended = tabInput.attachmentId && [...endedViews.values()].find(({ view, handle, targetAlias }) =>
+      view.browserSessionId === browserSessionId && targetAlias && handle.attachmentId === tabInput.attachmentId);
     const replay = ended ? { browserSessionId, viewId: ended.view.viewId } : undefined;
     let identity = named;
     if (replay && !isViewTaken(replay)) {
       identity = replay;
     } else if (isViewTaken(named) || endedViews.has(browserViewKey(attachment))) {
-      identity = isViewTaken(attachment) ? targetAlias : attachment;
+      identity = allocateExtensionViewIdentity(browserSessionId, tabInput);
     }
     const { viewId } = identity;
     const key = browserViewKey(identity);
@@ -330,7 +375,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         ? { kind: 'externalUrl', targetId: `ext:${tabInput.targetId}`, url: url.data }
         : { kind: 'streamedBrowser', targetId: viewId, streamId: key, daemonView: identity },
       platform: tabInput.platform ?? 'desktop',
-      ...(identity === replay || identity === targetAlias ? { targetAlias: true } : {}),
+      ...(identity === replay || (identity !== named && identity.viewId !== attachment.viewId) ? { targetAlias: true } : {}),
       handle: {
         targetId: tabInput.targetId,
         ...(tabInput.attachmentId ? { attachmentId: tabInput.attachmentId } : {}),
@@ -342,10 +387,14 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   }
 
   const unregisterDragInAuthorizer = input.bridge.setDragInAuthorizer(async (sessionId) => {
-    const admitted = await input.readSessionBrowserPolicy?.(sessionId);
-    if (!admitted) return { allowed: false, policy: 'deny' };
-    const policy = admitted.userBrowserExtension ?? DEFAULT_BROWSER_TARGET_PERMISSION_POLICY_V1.userBrowserExtension;
-    return { allowed: evaluateUserBrowserExtensionPolicyV1(policy, 'attach').allowed, policy };
+    const admission = await admitExtensionAttachment(input.featureGate, async () => {
+      const admitted = await input.readSessionBrowserPolicy?.(sessionId).catch(error => {
+        if (isAuthenticationError(error)) return null;
+        throw error;
+      });
+      return admitted ? admitted.userBrowserExtension : 'deny';
+    });
+    return 'policy' in admission ? { allowed: admission.allowed, policy: admission.policy } : admission;
   });
 
   const unsubscribeBridgeLifecycle = input.bridge.subscribeLifecycle((event) => {
@@ -361,17 +410,36 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       });
       return;
     }
-    if (event.event !== 'detached') return;
-    for (const bound of [...viewsByKey.values()]) {
-      if (bound.handle.targetId === event.targetId) endBoundView(bound, event.reason ?? 'debugger_detached');
+    const matchesAttachment = (handle: ExtensionBridgePageHandle) => handle.targetId === event.targetId
+      && (event.attachmentId === undefined || handle.attachmentId === event.attachmentId);
+    const reason = event.reason ?? 'debugger_detached';
+    if (reason === 'view_closed') {
+      forgetClosedAttachment(matchesAttachment);
+      return;
+    }
+    for (const bound of viewsByKey.values()) {
+      if (matchesAttachment(bound.handle)) endBoundView(bound, reason);
+    }
+    if (reason === 'group_exit' || reason === 'tab_closed') {
+      for (const { view, handle, targetAlias } of [...endedViews.values()]) {
+        // A paused view is already ended. A new native stream may report its final departure using the same attachment.
+        const sameAttachment = event.attachmentId === undefined ? matchesAttachment(handle) : event.attachmentId === handle.attachmentId;
+        if (sameAttachment && isPausedView(view)) endView(view, reason, handle, targetAlias);
+      }
     }
   });
 
+  function isPausedView(view: BrowserDaemonViewV1): boolean {
+    return view.events.some(item => item.kind === 'adapterUnavailable' && item.reasonCode === 'user_revoked');
+  }
+
   const unsubscribeBridgeConnection = input.bridge.subscribeConnection((event) => {
+    if ('nativeHostChanged' in event) return;
     if (!event.connected) {
       for (const bound of [...viewsByKey.values()]) endBoundView(bound, 'extension_disconnected');
       return;
     }
+    const paused = event.pausedAttachmentIds && new Set(event.pausedAttachmentIds);
     if (event.attachedTabs) {
       const liveTargetIds = new Set(event.attachedTabs.map((item) => item.targetId));
       for (const bound of [...viewsByKey.values()]) {
@@ -388,10 +456,15 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           ...(item.url ? { url: item.url } : {}),
         });
       }
-      // Chrome is back without these tabs: they are no longer waiting for it.
-      for (const { view, targetAliasAttachmentId } of [...endedViews.values()]) {
-        if (view.events.some((item) => item.kind === 'adapterUnavailable' && item.reasonCode === 'extension_disconnected')) {
-          endView(view, 'debugger_detached', targetAliasAttachmentId);
+    }
+    if (paused || event.attachedTabs) {
+      for (const { view, handle, targetAlias } of [...endedViews.values()]) {
+        const reportedPaused = handle.attachmentId ? paused?.has(handle.attachmentId) : undefined;
+        if (reportedPaused === false && isPausedView(view)) {
+          endView(view, 'group_exit', handle, targetAlias);
+        } else if ((reportedPaused || event.attachedTabs)
+          && view.events.some(item => item.kind === 'adapterUnavailable' && item.reasonCode === 'extension_disconnected')) {
+          endView(view, reportedPaused ? 'user_revoked' : 'debugger_detached', handle, targetAlias);
         }
       }
     }
@@ -522,18 +595,26 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
   }
 
   /** The tab stays open in its group and keeps serving the agent, under its own name. */
+  function rehomeView(bound: BoundExtensionView): BrowserDaemonControlViewIdentity {
+    const identity = allocateExtensionViewIdentity(bound.browserSessionId, bound.handle, bound.viewId);
+    const { targetAlias: _releasedAlias, ...retained } = bound;
+    const target = bound.target.kind === 'streamedBrowser'
+      ? { ...bound.target, targetId: identity.viewId, streamId: browserViewKey(identity), daemonView: identity }
+      : bound.target;
+    bindView({
+      ...retained, ...identity, target,
+      ...(identity.viewId !== extensionAttachmentViewId(bound.handle) ? { targetAlias: true } : {}),
+    });
+    return identity;
+  }
+
   function releaseView(view: BrowserDaemonControlViewIdentity): void {
     const key = browserViewKey(view);
     endedViews.delete(key);
     const bound = viewsByKey.get(key);
     if (!bound) return;
-    const targetViewId = extensionTargetViewId(bound.handle);
     unbindView(bound, true);
-    if (bound.targetAlias || bound.viewId === targetViewId) return;
-    const attachmentViewId = extensionAttachmentViewId(bound.handle);
-    bindView(bound.viewId === attachmentViewId
-      ? { ...bound, viewId: targetViewId, targetAlias: true }
-      : { ...bound, viewId: attachmentViewId });
+    rehomeView(bound);
   }
 
   function subscribeViewLifecycle(listener: (event: BrowserDaemonViewLifecycleEvent) => void): () => void {
@@ -571,14 +652,23 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
           handle,
           navigationGeneration: replaced ? replaced.navigationGeneration + 1 : 0,
         });
-        // Nothing names the earlier tab any more: let it go as closing the view would. The new page is open either way.
-        if (replaced) await input.bridge.closeTab({ ...scope, targetId: replaced.handle.targetId }).catch(() => undefined);
+        let cleanupFailure: Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }>['cleanupFailure'];
+        if (replaced) {
+          try {
+            await input.bridge.closeTab({ ...scope, ...replaced.handle });
+          } catch (error) {
+            const failure = mapBridgeErrorToCommandFailure(command.commandId, error).error;
+            const retained = failure.code === 'tab_still_open' ? rehomeView(replaced) : replaced;
+            cleanupFailure = { viewId: retained.viewId, error: failure };
+          }
+        }
         return {
           v: 1,
           commandId: command.commandId,
           status: 'dispatched',
           adapterKind: 'userBrowserExtension',
-          events: bound.opened ? [bound.opened] : [],
+          events: viewsByKey.get(browserViewKey(command)) === bound && bound.opened ? [bound.opened] : [],
+          ...(cleanupFailure ? { cleanupFailure } : {}),
         };
       }
 
@@ -598,9 +688,13 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
       }
 
       if (command.kind === 'closeView') {
-        await input.bridge.closeTab({ ...scope, targetId: bound.handle.targetId });
-        endedViews.delete(key);
-        unbindView(bound);
+        await input.bridge.closeTab({ ...scope, ...bound.handle });
+        // Legacy close replies carry no attachment. Retire only the handle that was closed, wherever it moved.
+        forgetClosedAttachment(handle => handle.targetId === bound.handle.targetId && handle.attachmentId === bound.handle.attachmentId);
+        return {
+          v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'userBrowserExtension',
+          events: isViewTaken(command) || endedViews.has(key) ? [] : [viewClosedEvent(command)],
+        };
       } else if (command.kind === 'navigate') {
         assertAllowedExtensionNavigationUrl(command.url);
         await input.bridge.dispatchPageCommand({
@@ -643,7 +737,7 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
         commandId: command.commandId,
         status: 'dispatched',
         adapterKind: 'userBrowserExtension',
-        events: command.kind === 'closeView' ? [viewClosedEvent(command)] : [],
+        events: [],
       };
     } catch (error) {
       return mapBridgeErrorToCommandFailure(command.commandId, error);
@@ -709,7 +803,6 @@ export function createExtensionBridgeControlAdapter(input: Readonly<{
     supportsOpenView: (command) => command.engineOverride === 'userBrowser' && input.bridge.supportsCdpAutomation(),
     dispatchCommand,
     contextCapture,
-    bindAttachedTab,
     getActiveBrowserSessionId() {
       for (const bound of viewsByKey.values()) {
         return bound.browserSessionId;

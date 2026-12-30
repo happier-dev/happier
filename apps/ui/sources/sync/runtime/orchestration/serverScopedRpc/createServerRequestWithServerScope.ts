@@ -42,7 +42,7 @@ type ScopedServerAccountRequestContext = Extract<
     { scope: 'scoped' }
 >;
 
-export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'recoveryRead' | 'timeoutMs' | 'requestOrigin' | 'requestTraceId'>>;
+export type ServerAccountRequestOptions = Readonly<Pick<ServerFetchOptions, 'onIssued' | 'retry' | 'requireBearer' | 'recoveryRead' | 'timeoutMs' | 'requestOrigin' | 'requestTraceId'>>;
 export type ServerAccountResponseRequest = ServerResponseRequest<ServerAccountRequestOptions>;
 type RawServerAccountRequest = (path: string, init?: RequestInit, options?: ServerAccountRequestOptions) => Promise<Response>;
 

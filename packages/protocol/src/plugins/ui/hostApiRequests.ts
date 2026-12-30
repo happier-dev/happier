@@ -18,7 +18,7 @@ import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connected
 import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.js';
 import { PluginActionHandlerInvocationV1Schema } from '../actions/failureResponse.js';
 import { ExternalActionTargetV1Schema } from '../../actions/externalActionApi.js';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { WorkflowProjectTargetV1Schema } from '../../workflows/workflowWorkspaceV1.js';
 import { ARTIFACT_CREATE_ACTION_ID_V1 } from '../../artifacts/artifactActionIdsV1.js';
 import { ArtifactOwnerV1Schema } from '../../artifacts/artifactOwnerV1.js';
@@ -110,7 +110,7 @@ import { asProtocolZod } from '../actions/internalProtocolZodAdapter.js';
 import {
   PluginUiTargetedContributionOperationV1Schema,
 } from './targetedContributions.js';
-import { SessionServerStartSpawnDraftV1Schema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
+import { SessionServerStartSpawnDraftV1Schema, SessionSpawnNewInputV2BaseSchema } from '../../sessions/creation/sessionSpawnNewInputV2.js';
 import { ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import {
   SessionAwarenessLifecycleV1Schema,
@@ -389,6 +389,8 @@ export const PluginUiSessionStateV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   /** A recorded explicit Stop hold, independent of runner lifecycle. */
   hasExplicitStopHold: z.optional(z.literal(true)),
+  /** Its latest turn completed and none of the Sessions it manages still works. Absent otherwise and when that isn't known. */
+  settled: z.optional(z.literal(true)),
   operational: SessionAwarenessOperationalPrimaryV1Schema,
   workStatus: z.strictObject({
     state: z.string(),
@@ -451,6 +453,8 @@ export const PluginUiRespondToSessionPermissionRequestV1Schema = lazyZodSchema((
   requestId: z.string().check(z.trim(), z.minLength(1)),
   answer: z.optional(PluginUiSessionPermissionAnswerV1Schema),
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
+  /** Echo the creation time from the displayed pending permission. */
+  requestCreatedAt: z.optional(z.number()),
   /** Opts in to the waiting-answer field on the reply. */
   includeWaitingAnswer: z.optional(z.literal(true)),
 }).check(z.refine((value) => value.answer !== undefined || value.nativeChoice !== undefined, 'A permission answer is required')));
@@ -672,6 +676,36 @@ export const PluginUiSetUnsavedChangesRequestV1Schema = lazyZodSchema(() => z.st
 }));
 export type PluginUiSetUnsavedChangesRequestV1 = z.infer<typeof PluginUiSetUnsavedChangesRequestV1Schema>;
 
+const PluginUiHostedFileHeadMenuItemV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+  id: z.string(),
+  label: z.string(),
+  detail: z.optional(z.string()),
+  busy: z.optional(z.boolean()),
+  note: z.optional(z.boolean()),
+})));
+
+/** The current mounted file's presentation projection. */
+export const PluginUiHostedFileHeadV1Schema = lazyZodSchema(() => z.readonly(z.strictObject({
+  mode: z.enum(['view', 'editing', 'saving', 'asks']),
+  edit: z.optional(z.boolean()),
+  find: z.optional(z.boolean()),
+  unsaved: z.optional(z.boolean()),
+  menu: z.optional(z.readonly(z.array(PluginUiHostedFileHeadMenuItemV1Schema))),
+})));
+export type PluginUiHostedFileHeadV1 = z.infer<typeof PluginUiHostedFileHeadV1Schema>;
+
+/** Host presses carry intent for the current mounted file. */
+export const PluginUiHostedFileHeadPressV1Schema = lazyZodSchema(() => z.union([
+  z.readonly(z.strictObject({ press: z.enum(['edit', 'cancel', 'save', 'find']) })),
+  z.readonly(z.strictObject({ press: z.literal('menu'), id: z.string() })),
+]));
+export type PluginUiHostedFileHeadPressV1 = z.infer<typeof PluginUiHostedFileHeadPressV1Schema>;
+
+export const PluginUiSetHeadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  head: z.nullable(PluginUiHostedFileHeadV1Schema),
+}));
+export type PluginUiSetHeadRequestV1 = z.infer<typeof PluginUiSetHeadRequestV1Schema>;
+
 /** Action dispatch is distinct from navigation and has no destination arm. */
 export const PluginUiExecuteActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
   action: PluginUiMountedActionReferenceV1Schema,
@@ -723,8 +757,8 @@ export type PluginUiSelectActionInputTargetedRequestV1 =
 
 /** Exact host-owned no-invoke selection literals. */
 const PluginUiSelectActionInputSessionHostActionV1Schema = lazyZodSchema(() => z.strictObject({
-  action: z.literal('session.spawn_new'),
-  projection: z.enum(['serverStartDraft', 'sessionPlacement']),
+  action: z.literal(SESSION_SPAWN_NEW_ACTION_ID_V1),
+  projection: z.enum(['serverStartDraft', 'sessionPlacement', 'taskParticipant']),
 }));
 const PluginUiSelectActionInputReviewHostActionV1Schema = lazyZodSchema(() => z.strictObject({
   action: z.literal('review.start'),
@@ -871,6 +905,17 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
   sessionIdPath: InputPathSchema,
   /** Action input path that receives the text the person sent, which they may have edited in the draft. */
   promptPath: z.optional(InputPathSchema),
+  /** Require this Action to succeed before delivering the first message. */
+  beforeFirstMessage: z.optional(z.literal(true)),
+  /** A private Start can refuse after the prerequisite succeeded. Feed its receipt back to the same Action. */
+  onStartRefused: z.optional(z.strictObject({
+    input: PluginUiJsonObjectV1Schema,
+    receiptPath: InputPathSchema,
+    releasePath: InputPathSchema,
+    nextInput: PluginUiJsonObjectV1Schema,
+    nextVersionPath: InputPathSchema,
+    releasedVersionPath: InputPathSchema,
+  })),
   /** Where to open the created Session after the Action runs. */
   destination: z.optional(SessionOpenDestinationSchema),
 }).check(z.refine(intent => isWritableInputPath(intent.input, intent.sessionIdPath),
@@ -878,6 +923,31 @@ const PluginUiNewSessionPostCreateActionV1Schema = lazyZodSchema(() => z.strictO
 ), z.refine(intent => intent.promptPath === undefined || isWritableInputPath(intent.input, intent.promptPath),
   { message: 'The Action input path must address a writable field.', path: ['promptPath'] },
 )));
+
+export function bindPluginUiNewSessionStartRefusalV1(
+  intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
+  result: unknown,
+  sessionId: string,
+) {
+  const refusal = intent.onStartRefused;
+  if (!refusal) return null;
+  const receipt = readInputPath(result, refusal.receiptPath);
+  if (receipt === undefined) return null;
+  const input = writeInputPath(refusal.input, refusal.releasePath, receipt);
+  return { action: intent.action, input: writeInputPath(input, intent.sessionIdPath, sessionId) };
+}
+
+export function rearmPluginUiNewSessionStartPrerequisiteV1(
+  intent: z.infer<typeof PluginUiNewSessionPostCreateActionV1Schema>,
+  released: unknown,
+) {
+  const refusal = intent.onStartRefused;
+  if (!refusal) return null;
+  const version = readInputPath(released, refusal.releasedVersionPath);
+  if (version === undefined) return null;
+  const input = PluginUiJsonObjectV1Schema.parse(writeInputPath(refusal.nextInput, refusal.nextVersionPath, version));
+  return { ...intent, input };
+}
 
 /** Bind the admitted intent without mutating the draft input. */
 export function bindPluginUiNewSessionPostCreateActionV1(
@@ -951,6 +1021,8 @@ const SessionAuthoringOpenSeedV1Schema = lazyZodSchema(() => z.strictObject({
 export const PluginUiNewSessionSeedV1Schema = lazyZodSchema(() => z.safeExtend(SessionAuthoringOpenSeedV1Schema, {
   postCreateAction: z.optional(PluginUiNewSessionPostCreateActionV1Schema),
   creationReview: z.optional(PluginUiNewSessionCreationReviewV1Schema),
+  /** Present the Task question, with editable default instructions when requested and no prompt was provided. */
+  taskComposer: z.optional(z.enum(['instructions', 'question'])),
   /** The calling plugin's own skills this Session needs. The host qualifies each local id with the caller's plugin. */
   skills: z.optional(z.readonly(z.array(asProtocolZod(PluginContributionLocalIdSchema)).check(z.minLength(1)))),
 }));
@@ -1013,6 +1085,8 @@ export type SessionAuthoringOpenResultV1 = z.infer<typeof SessionAuthoringOpenRe
 export const PluginUiOpenNewSessionRequestV1Schema = lazyZodSchema(() => z.safeExtend(PluginUiNewSessionSeedV1Schema, {
   /** A Session within the mounted Account. It contributes only its qualified Team model and Agent. */
   teamModelFromSessionId: z.optional(asProtocolZod(SessionIdSchema)),
+  /** The open field belongs to its originating page. */
+  pageOwned: z.optional(z.literal(true)),
 }));
 export type PluginUiOpenNewSessionRequestV1 = z.infer<typeof PluginUiOpenNewSessionRequestV1Schema>;
 
@@ -1169,6 +1243,20 @@ export const PluginUiSelectActionInputHostRequestV1Schema = lazyZodSchema(() => 
     projectQuery: PluginUiSessionPlacementProjectQueryV1Schema,
   }),
   z.strictObject({
+    hostAction: z.strictObject({ action: z.literal(SESSION_SPAWN_NEW_ACTION_ID_V1), projection: z.literal('taskParticipant') }),
+    /** Use the mounted Home's Account directory for a Happier Task place. */
+    includeAccountPeople: z.optional(z.literal(true)),
+    /** Omitted outside a Discussion, null until its roster is available. Presentation only. */
+    discussionAccountIds: z.optional(z.nullable(z.readonly(z.array(z.string().check(z.minLength(1)))))),
+    /** The Discussion roster includes a Team or Group, so absence from its Account list is inconclusive. */
+    discussionHasCollectiveGrant: z.optional(z.literal(true)),
+    /** Display choices from the Task place's assignee directory. The choice carries no assignment authority. */
+    people: z.readonly(z.array(z.strictObject({
+      id: z.string().check(z.minLength(1)),
+      label: z.string().check(z.minLength(1)),
+    }))),
+  }),
+  z.strictObject({
     hostAction: z.strictObject({ action: z.literal('review.start'), projection: z.literal('executionRunLaunch') }),
     sessionId: z.string().check(z.minLength(1)),
     serverId: z.optional(z.string().check(z.minLength(1))),
@@ -1259,6 +1347,19 @@ export const PluginUiSelectActionInputResultV1Schema = lazyZodSchema(() => z.dis
   z.strictObject({ kind: z.literal('artifactFolder'), folderId: z.nullable(z.string().check(z.minLength(1))) }),
   z.strictObject({ kind: z.literal('artifactOwner'), owner: z.nullable(ArtifactOwnerV1Schema), label: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('sessionPlacement'), candidate: PluginUiSessionPlacementCandidateV1Schema }),
+  z.strictObject({
+    kind: z.literal('taskParticipant'),
+    choice: z.nullable(z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('person'), id: z.string().check(z.minLength(1)), label: z.string().check(z.minLength(1)) }),
+      z.strictObject({ kind: z.literal('agent'), agentTarget: AgentExecutionTargetV1Schema, label: z.string().check(z.minLength(1)) }),
+      z.strictObject({
+        kind: z.literal('crew'),
+        crewId: SessionStartsAsCrewV1Schema.shape.crewId,
+        crewRowId: SessionSpawnNewInputV2BaseSchema.shape.crewRowId,
+        label: z.string().check(z.minLength(1)),
+      }),
+    ])),
+  }),
   z.strictObject({ kind: z.literal('projectCheckout'), checkout: WorkspaceAddressV1Schema }),
   z.strictObject({ kind: z.literal('sessionAddress'), session: ActionSessionAddressV1Schema }),
   PluginUiSelectActionInputTargetedSubmittedV1Schema,
@@ -1352,3 +1453,11 @@ export const PluginUiHostApiResponseEnvelopeV1Schema = lazyZodSchema(() => z.dis
 ]));
 export type PluginUiHostApiResponseEnvelopeV1 =
   z.infer<typeof PluginUiHostApiResponseEnvelopeV1Schema>;
+
+/** A patch to the hosting question's local draft, with no request or action target. */
+export const PluginUiProposeAnswerRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  values: z.optional(z.array(z.string().check(z.minLength(1)))),
+  freeText: z.optional(z.string()),
+  note: z.optional(z.string()),
+}));
+export type PluginUiProposeAnswerRequestV1 = z.infer<typeof PluginUiProposeAnswerRequestV1Schema>;

@@ -1,7 +1,7 @@
 import { readExecutionRunMissingMethodRefusal } from '../../../execution/runs/protocolSupport.js';
 import { DEFAULT_EXECUTION_RUN_SEND_DELIVERY } from '../../../execution/runs/runPrimitives.js';
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, withoutExecutionRunScope, resolveServerIdForExecutionRunScope } from '../sessionScope.js';
-import { resolveExecutionRunLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
+import { resolveWaitingExecutionRunLaunchOrigin, separateHostLaunchOrigin, buildExecutionRunCallOptions, checkDetachedExecutionRunProtocolV2, readFanoutStartError, readCompleteExecutionRunStartIdentity, hasExecutionRunStartIdentityEvidence, classifyExecutionRunStartFailure, parseExecutionRunWaitResult, isExecutionRunWaitCancellation, refuseExecutionRunStartOutsideCallerGrantV1 } from '../executionRuns.js';
 import { resolveRunStartModelAndConfig } from '../agentStartAdmission.js';
 import { createPermissionPolicyResult, resolveAgentExecutionRunPermission, bindAgentExistingExecutionRunAuthority } from '../callerContext.js';
 import { EXECUTION_RUN_ACTION_PERMISSION_MODES } from '../../executionRunActionPermissionMode.js';
@@ -99,7 +99,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           // The `configOptions` shorthand is merged into the canonical `sessionConfigOptionOverrides`
           // above; never forward it as a second vocabulary on the run request.
           delete request.configOptions;
-          request.launchOrigin = resolveExecutionRunLaunchOrigin(ctx);
+          request.launchOrigin = resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId);
           if (runOptions.options.modelId) {
             request.modelId = runOptions.options.modelId;
           } else {
@@ -200,7 +200,12 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           ctx.onExecutionRunStarted?.(parsedStartResponse.data.runId);
           if (!waitForCompletion) return admittedStartResult;
 
-          const runId = parsedStartResponse.data.runId;
+          const receipt = ctx.executionRunWorkflowRunId ? {
+            ...parsedStartResponse.data,
+            sessionId,
+            ...(dispatchOpts?.exactMachineId ? { machineId: dispatchOpts.exactMachineId } : {}),
+          } : parsedStartResponse.data;
+          const runId = receipt.runId;
           // The waiter is a client concern: compose the existing scoped waiter
           // after a successful start without turning caller cancellation into a
           // run stop. A typed timeout remains nested under the accepted run.
@@ -216,14 +221,14 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
               return {
                 ok: true,
                 result: ExecutionRunStartResponseSchema.parse({
-                  ...parsedStartResponse.data,
+                  ...receipt,
                   wait: { ok: false, code: 'execution_run_failed' },
                 }),
               };
             }
             return {
               ok: true,
-              result: ExecutionRunStartResponseSchema.parse({ ...parsedStartResponse.data, wait: wait.data }),
+              result: ExecutionRunStartResponseSchema.parse({ ...receipt, wait: wait.data }),
             };
           } catch (error) {
             try {
@@ -233,7 +238,7 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             return {
               ok: true,
               result: ExecutionRunStartResponseSchema.parse({
-                ...parsedStartResponse.data,
+                ...receipt,
                 wait: isExecutionRunWaitCancellation(error, ctx.signal)
                   ? { ok: false, code: 'cancelled' }
                   : { ok: false, code: 'execution_run_failed' },
@@ -272,13 +277,14 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             sessionId === null ? ctx.defaultSessionId : undefined,
             sessionId === null ? resolveDetachedRunTargetMachineId(ctx) : undefined,
             sessionId === null ? ctx.executionRunPermissionRequestStore : undefined,
-            undefined,
+            sessionId === null && data.waitForInputId ? ctx.executionRunWorkflowObservationSink : undefined,
             ctx,
           );
           const res = await deps.executionRunGet(sessionId, {
             runId: data.runId,
             includeStructured: data.includeStructured === true,
             ...(typeof data.includeLatestToolResult === 'boolean' ? { includeLatestToolResult: data.includeLatestToolResult } : {}),
+            ...(data.transcript ? { transcript: data.transcript } : {}),
             ...(data.waitForInputId ? { waitForInputId: data.waitForInputId } : {}),
             ...(data.waitForOutput ? { waitForOutput: data.waitForOutput } : {}),
           }, opts);
@@ -382,7 +388,10 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
             });
             if (!capability.ok) return capability;
             dispatchOpts = capability.opts;
-            start = { ...start, launchOrigin: resolveExecutionRunLaunchOrigin(ctx) };
+            const { request, ...starter } = separateHostLaunchOrigin({ ...start,
+              launchOrigin: resolveWaitingExecutionRunLaunchOrigin(ctx, sessionId) });
+            start = request;
+            dispatchOpts = { ...dispatchOpts, ...starter };
             const executionRunPermission = resolveAgentExecutionRunPermission(
               ctx,
               start.permissionMode,
@@ -532,7 +541,9 @@ export async function dispatchRunsDispatch1(inv: Pick<CoreInvocation, 'actionId'
           const request = ExecutionRunCancelTurnRequestSchema.parse({
             runId: data.runId, occurrenceId: data.occurrenceId, turnId: data.turnId,
           });
-          const res = await deps.executionRunCancelTurn(sessionId, request, capability.opts);
+          const res = await deps.executionRunCancelTurn(sessionId, {
+            ...request, ...(data.sideQuestion === true ? { sideQuestion: true as const } : {}),
+          }, capability.opts);
           return completeExecutionRunServiceActionResult(actionId, res);
         }
 

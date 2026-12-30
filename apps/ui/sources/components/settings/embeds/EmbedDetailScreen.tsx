@@ -283,9 +283,10 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
     // Below this width the preview is a pushed page, never stacked above the settings (plan 04 §6.2).
     const wide = width >= EMBED_DETAIL_TWO_COLUMN_MIN_WIDTH_PX;
 
+    const keyMissing = props.token?.keyMissing === true;
     React.useEffect(() => {
-        if (create) void controller.refreshEncryptionAvailability();
-    }, [controller, create]);
+        if (create || keyMissing) void controller.refreshEncryptionAvailability();
+    }, [controller, create, keyMissing]);
 
     const update = props.token ? buildEmbedUpdateInput(props.token, draft) : null;
     const enforcedEdit = props.token !== null && isEmbedEnforcedEdit(props.token, draft);
@@ -323,11 +324,8 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         encryptionAccess: state.encryptionAvailability === 'ready',
     }), [draft, expiry, state.encryptionAvailability]);
 
-    const submitCreate = React.useCallback(async () => {
-        if (!canCreate) return;
-        // The token controller owns the request identity, expiry and one-time reveal.
-        controller.setCreateDraft(createDraft());
-        await controller.createToken();
+    const issueEmbedKey = React.useCallback(async (input?: Parameters<ApiTokenSettingsController['createToken']>[0]) => {
+        await controller.createToken(input);
         const reveal = controller.getState().reveal;
         if (!reveal?.apiToken.embedConfig) return;
         showApiTokenCreateModal(controller, Modal, undefined, {
@@ -345,7 +343,13 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         // the filled create form that would invite a second create. The reveal lives in the shared
         // controller and the modal host, so it stays open across this replace.
         navigate(router, embedDetailPath(reveal.apiToken.tokenId), 'EmbedCreate.created');
-    }, [activeScope, canCreate, controller, createDraft, router]);
+    }, [activeScope, controller, router]);
+
+    const submitCreate = React.useCallback(async () => {
+        if (!canCreate) return;
+        controller.setCreateDraft(createDraft());
+        await issueEmbedKey();
+    }, [canCreate, controller, createDraft, issueEmbedKey]);
 
     const openCreateWithDraft = React.useCallback((buildPath: typeof buildApiTokenCreateRestorePath | typeof buildApiTokenCreateResumePath, tag: string) => {
         const serverUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
@@ -357,7 +361,31 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
         }), tag, 'push');
     }, [activeScope, createDraft, draftIssue, router]);
     const restoreEncryption = React.useCallback(() => openCreateWithDraft(buildApiTokenCreateRestorePath, 'EmbedDetail.restoreEncryption'), [openCreateWithDraft]);
-    const createReplacement = React.useCallback(() => openCreateWithDraft(buildApiTokenCreateResumePath, 'EmbedDetail.createReplacement'), [openCreateWithDraft]);
+    const createReplacement = React.useCallback(async () => {
+        const token = props.token;
+        if (!token?.keyMissing) {
+            openCreateWithDraft(buildApiTokenCreateResumePath, 'EmbedDetail.createReplacement');
+            return;
+        }
+        if (!token.embedConfig || !encryptionReady) return;
+        // Use the last saved setup, including the original expiry. The token owner issues a fresh selector.
+        await issueEmbedKey({ expiresAt: token.expiresAt, draft: {
+            label: token.label, expiryPreset: 'none', access: 'limited', grant: token.grant,
+            embedConfig: token.embedConfig, encryptionAccess: state.encryptionAvailability === 'ready',
+        } });
+    }, [encryptionReady, issueEmbedKey, openCreateWithDraft, props.token, state.encryptionAvailability]);
+    const restoreReplacementEncryption = React.useCallback(() => {
+        const serverUrl = String(getActiveServerSnapshot().serverUrl ?? '').trim();
+        if (!activeScope || !serverUrl || !props.token) return;
+        const query = new URLSearchParams({
+            returnTo: embedDetailPath(props.token.tokenId), targetServerId: activeScope.serverId,
+            targetServerUrl: serverUrl, expectedAccountId: activeScope.accountId,
+        });
+        navigate(router, `/restore/manual?${query}`, 'EmbedDetail.restoreReplacementEncryption', 'push');
+    }, [activeScope, props.token, router]);
+    const createError = state.createError && !state.recoveryTokenId
+        ? <Text style={styles.error} accessibilityLiveRegion="assertive">{t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}</Text>
+        : null;
 
     const remove = React.useCallback(async () => {
         if (!props.token) return;
@@ -437,7 +465,26 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
 
     const settings = (
         <>
-            {props.token ? <EmbedKeyReplacementNotice token={props.token} onCreate={createReplacement} /> : null}
+            {props.token ? (
+                <EmbedKeyReplacementNotice
+                    token={props.token}
+                    onCreate={() => void createReplacement()}
+                    disabled={keyMissing && (!encryptionReady || !props.token.label || state.createPending || !!state.recoveryTokenId)}
+                    loading={keyMissing && state.createPending}
+                >
+                    {keyMissing ? (
+                        <>
+                            <EmbedEncryptionStatus
+                                availability={state.encryptionAvailability}
+                                onRestore={restoreReplacementEncryption}
+                                onRetry={() => void controller.refreshEncryptionAvailability()}
+                            />
+                            {createError}
+                            <ApiTokenCreateRecovery controller={controller} tokenId={state.recoveryTokenId} />
+                        </>
+                    ) : null}
+                </EmbedKeyReplacementNotice>
+            ) : null}
             {enforcedEdit ? <Text style={styles.reconnect} accessibilityLiveRegion="polite">{t('settingsEmbeds.detail.reconnect')}</Text> : null}
             {saveError ? <Text style={styles.error} accessibilityLiveRegion="assertive">{saveError}</Text> : null}
             {create ? (
@@ -464,7 +511,6 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
             <EmbedCapabilitiesSection
                 draft={draft}
                 onChange={setDraft}
-                showChangeModel={(create ? state.encryptionAvailability : editAccountMode) === 'plain'}
                 onOpenPermissionModes={() => setStep('modes')}
                 permissionModesSummary={summarizeApiTokenGrantPermissionModes(draft.access.permissionModes, agentType)}
             />
@@ -496,7 +542,7 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
                             onRestore={restoreEncryption}
                             onRetry={() => void controller.refreshEncryptionAvailability()}
                         />
-                        {state.createError && !state.recoveryTokenId ? <Text style={styles.error} accessibilityLiveRegion="assertive">{t(resolveApiTokenOperationErrorMessageKey(state.createError, 'create'))}</Text> : null}
+                        {createError}
                         <ApiTokenCreateRecovery controller={controller} tokenId={state.recoveryTokenId} />
                     </View>
                     <RoundButton
@@ -584,11 +630,17 @@ const EmbedDetail = React.memo(function EmbedDetail(props: Readonly<{ token: Api
  * waits: it was made before current keys, or before the recovery key was replaced. A new key fixes
  * both. A device that can't check says nothing.
  */
-function EmbedKeyReplacementNotice(props: Readonly<{ token: ApiTokenSettingsToken; onCreate: () => void }>) {
+function EmbedKeyReplacementNotice(props: React.PropsWithChildren<Readonly<{
+    token: ApiTokenSettingsToken;
+    onCreate: () => void;
+    disabled: boolean;
+    loading: boolean;
+}>>) {
     const styles = stylesheet;
     const { token } = props;
     const [replace, setReplace] = React.useState(false);
     React.useEffect(() => {
+        if (token.keyMissing) return;
         const checking = new AbortController();
         void (token.hasEncryptionAccess
             ? isCurrentAccountEmbedSessionRecipientProven(token, { signal: checking.signal }) : Promise.resolve(true))
@@ -596,12 +648,14 @@ function EmbedKeyReplacementNotice(props: Readonly<{ token: ApiTokenSettingsToke
             .then((proven) => { if (!checking.signal.aborted) setReplace(!proven); });
         return () => checking.abort();
     }, [token]);
-    if (!replace) return null;
+    if (!token.keyMissing && !replace) return null;
     return (
         <View style={styles.encryption} testID="settings-embed-key-replacement">
-            <Text style={styles.reviewNote} accessibilityLiveRegion="polite">{t('settingsEmbeds.detail.keyReplacement')}</Text>
+            <Text style={styles.reviewNote} accessibilityLiveRegion="polite">{t(token.keyMissing ? 'settingsEmbeds.detail.keyMissing' : 'settingsEmbeds.detail.keyReplacement')}</Text>
             <RoundButton testID="settings-embed-create-replacement" size="normal" display="secondary"
-                title={t('settingsEmbeds.detail.createReplacement')} onPress={props.onCreate} />
+                title={t('settingsEmbeds.detail.createReplacement')} onPress={props.onCreate}
+                disabled={props.disabled} loading={props.loading} />
+            {props.children}
         </View>
     );
 }

@@ -5,7 +5,8 @@ import { renderScreen } from '@/dev/testkit';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installBrowserRuntimeForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createDirectoryHttpFixture } from '@/sync/ops/accountDirectory/accountDirectoryTestFixtures';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY, TokenStorage } from '@/auth/storage/tokenStorage';
+import * as deviceStorage from '@/auth/storage/deviceLocalStorage';
 import { setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
 import { AccountDirectorySession } from '@/sync/domains/accountDirectory/accountDirectorySession';
 import { completeAccountServicePostAuth, type AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
@@ -184,6 +185,25 @@ describe('Account Directory callback route contraction', () => {
             leading: expect.objectContaining({ props: expect.objectContaining({ name: 'github-logo' }) }),
         });
         expect(fixture.state.calls).toEqual([]);
+    });
+
+    it.each(['exact', 'provider'] as const)('shows the storage error when the pending record of the %s return cannot be read', async (address) => {
+        if (address === 'provider') {
+            delete navigation.params.endpointUrl;
+            delete navigation.params.endpointServerIdentityId;
+        }
+        const read = deviceStorage.readDeviceLocalStorageString;
+        const refused = vi.spyOn(deviceStorage, 'readDeviceLocalStorageString').mockImplementation(async (key) => {
+            if (key.includes(PENDING_ACCOUNT_DIRECTORY_AUTH_STORAGE_KEY)) throw new Error('device storage refused');
+            return await read(key);
+        });
+        try {
+            screen = await renderScreen(<AuthProvider initialCredentials={null}><OAuthReturn /></AuthProvider>);
+
+            await vi.waitFor(() => expect(screen!.findByTestId('oauth-account-directory-failure')).toBeTruthy());
+            expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.storage.title'));
+            expect(fixture.state.calls).toEqual([]);
+        } finally { refused.mockRestore(); }
     });
 
     it('rejects callback identity tampering without issuing a restricted credential', async () => {

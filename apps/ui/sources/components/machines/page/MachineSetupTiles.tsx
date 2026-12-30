@@ -18,7 +18,10 @@ import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 
 import { useMachineIsolationPresets } from '@/components/machines/security/isolation/useMachineIsolationSummary';
-import { describeMachineIsolationTile } from '@/components/machines/security/isolation/machineIsolationSummary';
+import { describeMachineIsolationTile, describeMachineIsolationTileDetail } from '@/components/machines/security/isolation/machineIsolationSummary';
+import { useMachineAuthority } from '@/components/machines/security/useMachineAuthority';
+import { describeMemoryGuardTile } from '@/components/machines/guard/guardPresentation';
+import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { MACHINE_SUB_PAGE_TITLE_KEYS } from './machineSubPages';
 import { describeMachineAgentsTile, describeMachineComputerUse } from './machineThisMachineSummaries';
 import { useMachineComputerProviderRows } from '@/components/machines/computer/MachineComputerUseSection';
@@ -49,6 +52,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     machine: props.machine,
   });
   const presets = useMachineIsolationPresets(props.serverId, policy);
+  const authority = useMachineAuthority({ serverId: props.serverId, machineId });
   const controller = React.useMemo(
     () =>
       props.machine.installationId
@@ -67,6 +71,9 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
   const guardPolicy =
     useMachineResourcesPolicy({ serverId: props.serverId, machineId }).policy
       ?.guard ?? null;
+  // Observe the sample the vitals already hold; the tiles never create sampling demand.
+  const summary = useMachineResourceSummary({ serverId: props.serverId, machineId });
+  const reportsPressure = summary?.kind === 'reporting' && summary.summary.memory.pressure !== 'not_reported';
   const agents = useMachineAgents({
     serverId: props.serverId,
     machineId,
@@ -86,9 +93,8 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
             nameOf: (id) => presets.byEntry.get(id)?.name ?? null,
           })
         : null;
-    const sandboxCount = sandboxes.sandboxes.filter(
-      (sandbox) => !sandbox.archivedAt,
-    ).length;
+    const here = sandboxes.sandboxes.filter((sandbox) => !sandbox.archivedAt);
+    const sandboxCount = here.length;
     const agentsTile = describeMachineAgentsTile(agents.agents, agents.status);
     return [
       {
@@ -97,6 +103,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
         icon: 'cube',
         label: t('machineDetailPage.isolation.title'),
         value: isolation ?? ' ',
+        detail: policy && isolation ? describeMachineIsolationTileDetail({ policy, authority }) : null,
         onPress: props.onOpenIsolation,
       },
       {
@@ -111,6 +118,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
             : t('machineDetailPage.setupTiles.sandboxesHere', {
                 count: sandboxCount,
               }),
+        detail: here.map((sandbox) => sandbox.launch.name).join(' · ') || null,
         onPress: props.onOpenSandboxes,
       },
       {
@@ -132,6 +140,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
             : isMachineGuardOn(guardPolicy)
               ? t('machineGuard.on')
               : t('machineGuard.off'),
+        detail: guardPolicy === null ? null : describeMemoryGuardTile(guardPolicy, reportsPressure, Date.now()),
         onPress: props.onOpenGuard,
       },
       {
@@ -152,6 +161,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
   }, [
     language,
     policy,
+    authority,
     presets.settled,
     presets.byEntry,
     sandboxes.sandboxes,
@@ -159,6 +169,7 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
     computerUse,
     computerRows,
     guardPolicy,
+    reportsPressure,
     agents.agents,
     agents.status,
     props.onOpenIsolation,

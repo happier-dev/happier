@@ -1,8 +1,9 @@
 import { afterEach, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import * as profiles from '@/sync/domains/server/serverProfiles';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
-import { resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { refreshAuthenticatedServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resetServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { refreshDegradedHomeDescriptor } from './refreshDegradedHomeDescriptor';
 
@@ -54,3 +55,90 @@ it.each(['unchanged', 'https-only', 'protected', 'protected-wrong-home', 'stale'
         expect(urls.every(url => new URL(url).origin === (native.protected ? 'http://127.0.0.1:49151' : gateway))).toBe(true);
         expect(profiles.getServerProfileById(home.id)?.homeConnectionDescriptor).toEqual(switches ? next : original);
     });
+
+
+it('reads the declared HTTPS descriptor while an admitted Iroh feature read is still pending', async () => {
+    native.protected = false;
+    const home = await profiles.adoptHomeProfile({ descriptor, source: 'manual',
+        descriptorAuthority: 'current_connection_observation' });
+    await profiles.setActiveServerId(home.id, { scope: 'device' });
+    const replacement = { ...descriptor, revision: 8, endpoints: descriptor.endpoints.slice(1) };
+    const credentials = { token: 'synthetic-token' };
+    let reachedIncumbent = false;
+    const releaseIncumbent = createDeferred<void>();
+    const incumbentOrigin = 'http://127.0.0.1:49152';
+    let reachedAuthenticatedFront = false;
+    const features = (observed: typeof descriptor) => Response.json(createRootLayoutFeaturesResponse({
+        capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+        homeConnectionDescriptor: observed,
+    }));
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === incumbentOrigin && url.pathname === '/v1/features/authenticated') {
+            reachedIncumbent = true;
+            await releaseIncumbent.promise;
+            return features(descriptor);
+        }
+        if (url.origin !== gateway) return new Response(null, { status: 404 });
+        if (url.pathname === '/v1/features/authenticated' && new Headers(init?.headers).get('authorization') === 'Bearer synthetic-token') {
+            reachedAuthenticatedFront = true;
+        }
+        return features(replacement);
+    });
+    const incumbent = refreshAuthenticatedServerFeaturesSnapshot({
+        credentials, serverId: home.id, force: true,
+        scopedTransport: { canonicalServerUrl: descriptor.canonicalServerUrl,
+            runtimeOrigin: incumbentOrigin, carrier: 'iroh', release: async () => {} },
+    });
+    let recovery: Promise<boolean> | undefined;
+    try {
+        await vi.waitFor(() => expect(reachedIncumbent).toBe(true));
+        recovery = refreshDegradedHomeDescriptor(home, credentials);
+        await vi.waitFor(() => expect(reachedAuthenticatedFront).toBe(true));
+        await expect(recovery).resolves.toBe(true);
+        expect(profiles.getServerProfileById(home.id)?.homeConnectionDescriptor).toEqual(replacement);
+    } finally {
+        releaseIncumbent.resolve();
+        await Promise.allSettled([incumbent, recovery]);
+    }
+    expect(profiles.getServerProfileById(home.id)?.homeConnectionDescriptor).toEqual(replacement);
+});
+
+it.each([
+    ['public', 'sign-out'], ['public', 'switch'], ['signed', 'sign-out'], ['signed', 'switch'],
+] as const)('discards a held %s observation after Account %s', async (hold, change) => {
+    native.protected = false;
+    const home = await profiles.adoptHomeProfile({ descriptor, source: 'manual',
+        descriptorAuthority: 'current_connection_observation' });
+    await profiles.setActiveServerId(home.id, { scope: 'device' });
+    const { admitHomeCredential } = await import('./homeAccountChange');
+    const credentials = { token: 'synthetic-first-account' };
+    admitHomeCredential(home.id, credentials);
+    const held = createDeferred<void>();
+    const allowed = createDeferred<void>();
+    const signed: string[] = [];
+    setRuntimeFetch(async (input, init) => {
+        const observation = String(input).endsWith('/authenticated') ? 'signed' : 'public';
+        if (observation === 'signed') signed.push(new Headers(init?.headers).get('authorization') ?? '');
+        if (observation === hold) {
+            held.resolve();
+            await allowed.promise;
+        }
+        return Response.json(createRootLayoutFeaturesResponse({
+            capabilities: { serverIdentity: { serverIdentityId: descriptor.homeServerIdentityId } },
+            homeConnectionDescriptor: { ...descriptor, revision: 8, endpoints: descriptor.endpoints.slice(1) },
+        }));
+    });
+    const recovery = refreshDegradedHomeDescriptor(home, credentials);
+    try {
+        await held.promise;
+        admitHomeCredential(home.id, change === 'sign-out' ? null : { token: 'synthetic-next-account' });
+        allowed.resolve();
+        await expect(recovery).resolves.toBe(false);
+        expect(signed).toEqual(hold === 'public' ? [] : ['Bearer synthetic-first-account']);
+        expect(profiles.getServerProfileById(home.id)?.homeConnectionDescriptor).toEqual(descriptor);
+    } finally {
+        allowed.resolve();
+        await recovery.catch(() => undefined);
+    }
+});

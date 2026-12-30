@@ -569,6 +569,79 @@ describe('generated-key provisioning on a Plain Home', () => {
       expect(shown.map(secret => encodeBase64(sodium.crypto_sign_seed_keypair(secret).publicKey))).toEqual([home.registered().publicKey]);
     });
 
+  it.each([
+    { lost: 'no answer', afterwards: 'answers', member: true, wait: false },
+    { lost: 'a cut answer', afterwards: 'answers', member: true, wait: false },
+    { lost: 'a gateway error', afterwards: 'answers', member: true, wait: false },
+    { lost: 'its proof counted as used', afterwards: 'answers', member: true, wait: false },
+    { lost: 'its proof counted as used', afterwards: 'answers', member: false, wait: false },
+    { lost: 'its proof counted as used', afterwards: 'stays silent', member: true, wait: false },
+    { lost: 'no answer', afterwards: 'answers', member: true, wait: true },
+    { lost: 'no answer', afterwards: 'stays silent', member: true, wait: false },
+    { lost: 'no answer', afterwards: 'answers', member: false, wait: false },
+  ] as const)(
+    'keeps the new key when the answer to accepting an invitation is lost ($lost, Home afterwards $afterwards, member $member, page with a wait $wait)',
+    async ({ lost, afterwards, member, wait }) => {
+      const home = installHome('e2ee');
+      const working = boundary.request.getMockImplementation()!;
+      const redemptions: Array<Record<string, unknown>> = [];
+      boundary.request.mockImplementation(async (input, init, onIssued?: () => void) => {
+        onIssued?.();
+        const path = new URL(String(input)).pathname;
+        if (redemptions.length > 0 && afterwards === 'stays silent') throw new TypeError('Failed to fetch');
+        if (path !== '/v1/auth') return await working(input, init);
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        redemptions.push(body);
+        if (redemptions.length > 1) {
+          return member ? await working(input, init) : json({ error: 'account-not-found' }, 401);
+        }
+        if (member) await working(input, init);
+        if (lost === 'a cut answer') return new Response('{"token":', { status: 200 });
+        if (lost === 'a gateway error') return json({ error: 'bad gateway' }, 502);
+        // The browser sent the same request again by itself after the connection closed; the App sees only this answer.
+        if (lost === 'its proof counted as used') return json({ error: 'Invalid signature' }, 401);
+        throw new TypeError('Failed to fetch');
+      });
+      const { Modal } = await import('@/modal');
+      const shown: Uint8Array[] = [];
+      vi.mocked(Modal.show).mockReset();
+      vi.mocked(Modal.show).mockImplementation(((modal: { props: { secret: Uint8Array; onSaved: () => Promise<void> } }) => {
+        shown.push(modal.props.secret.slice());
+        void modal.props.onSaved();
+        return 'recovery-key';
+      }) as never);
+      const loginWithCredentials = vi.fn(async (_credentials: AuthCredentials) => ({ kind: 'completed' as const }));
+      const onAuthenticated = vi.fn();
+      const failed = vi.fn(async () => false);
+      const outcome = await executeHomeAuthentication({
+        request, loginWithCredentials: loginWithCredentials as never, returnTo: '/', onAuthenticated,
+        teamAdmission: { teamId: 'team-1', invitationToken: 'invitation-1' },
+        ...(wait ? { progress: { started: () => {}, failed } } : {}),
+      });
+
+      expect(redemptions[0]).toMatchObject({ admission: { kind: 'team_invitation' } });
+      // Looking for the key again never spends the invitation or makes another Account.
+      for (const later of redemptions.slice(1)) {
+        expect(later).toMatchObject({ publicKey: redemptions[0]!.publicKey, requireExistingAccount: true });
+        expect(later).not.toHaveProperty('admission');
+      }
+      const signedIn = member && afterwards === 'answers';
+      expect(loginWithCredentials).toHaveBeenCalledTimes(signedIn ? 1 : 0);
+      if (signedIn) {
+        const credentials = loginWithCredentials.mock.calls[0]?.[0];
+        if (!credentials || !('secret' in credentials) || !credentials.secret) throw new Error('Expected the retained sign-in key');
+        const kept = decodeBase64(credentials.secret, 'base64url');
+        expect(encodeBase64(sodium.crypto_sign_seed_keypair(kept).publicKey)).toBe(home.registered().publicKey);
+        // Whether the seat still waits for approval was in the lost answer; the Team's own page asks.
+        expect(onAuthenticated.mock.calls[0]![0]).not.toHaveProperty('teamId');
+        expect(failed).not.toHaveBeenCalled();
+      } else {
+        expect(outcome).toMatchObject({ kind: 'sign_in_failed' });
+      }
+      expect(shown.map(secret => encodeBase64(sodium.crypto_sign_seed_keypair(secret).publicKey)))
+        .toEqual(afterwards === 'stays silent' ? [home.registered().publicKey] : []);
+    });
+
   it('still fails closed with restore_required on a device that lacks the registered material', async () => {
     const { registered } = await provisionAccount('plain');
 

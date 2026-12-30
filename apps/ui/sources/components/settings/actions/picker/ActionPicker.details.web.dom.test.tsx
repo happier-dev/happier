@@ -204,3 +204,56 @@ it.each([[1440, 900], [390, 844]])('searches Category and applies the choice at 
         expect(byId('action-picker.action:session.list')).toBeNull();
     }
 });
+
+it('resets the Category filter when a different catalog no longer offers the selected category', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const catalog = buildActionPickerCatalog([getActionSpec('session.list'), getActionSpec('artifact.list')]);
+    const replacement = buildActionPickerCatalog([getActionSpec('session.list')]);
+    const value = { families: [], ids: [] };
+    const render = async (active: typeof catalog) => act(async () => root.render(
+        <ActionPicker catalog={active} value={value} onChange={() => {}} />,
+    ));
+    const byId = (id: string) => document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const category = catalog.byId.get('artifact.list')!.category;
+    await render(catalog);
+    await act(async () => byId('action-picker.filter:category')!.click());
+    await act(async () => byId(`action-picker.filter:category:${category}`)!.click());
+    expect(byId('action-picker.action:artifact.list')).not.toBeNull();
+    expect(byId('action-picker.action:session.list')).toBeNull();
+
+    await render(replacement);
+    expect(byId('action-picker.action:session.list')).not.toBeNull();
+    await render(catalog);
+    expect(byId('action-picker.action:session.list')).not.toBeNull();
+    expect(byId('action-picker.action:artifact.list')).not.toBeNull();
+});
+
+it('offers Clear only for independently selected Actions in a category', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    unmount = () => { act(() => root.unmount()); host.remove(); };
+    const covered = getActionSpec('artifact.folders.list');
+    const independent = getActionSpec('artifact.list');
+    const coveredCatalog = buildActionPickerCatalog([covered]);
+    const mixedCatalog = buildActionPickerCatalog([covered, independent]);
+    const category = mixedCatalog.byId.get(independent.id)!.category;
+    expect(coveredCatalog.byId.get(covered.id)?.category).toBe(category);
+    const family = coveredCatalog.byId.get(covered.id)!.family!;
+    const value = { families: [family], ids: [independent.id] };
+    const onChange = vi.fn();
+    const render = async (catalog: typeof mixedCatalog) => act(async () => root.render(
+        <ActionPicker catalog={catalog} value={value} onChange={onChange} />,
+    ));
+    const bulkControl = () => host.querySelector<HTMLElement>(`[data-testid="action-picker.select:${category}"]`);
+
+    await render(coveredCatalog);
+    expect(bulkControl()).toBeNull();
+    await render(mixedCatalog);
+    expect(bulkControl()?.textContent).toBe(t('actionPicker.clear'));
+    await act(async () => bulkControl()!.click());
+    expect(onChange).toHaveBeenLastCalledWith({ families: [family], ids: [] });
+});

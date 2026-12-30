@@ -4,7 +4,7 @@ import { TERMINAL_STREAM_MAX_READ_BYTES } from '@happier-dev/protocol/terminal/s
 import type { DaemonPersonTerminalPresentationV1, DaemonTerminalLaunchIntent } from '@happier-dev/protocol/daemon/terminal';
 import type { WorkspaceAddressV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
+import type { EmbeddedTerminalPaneController, EmbeddedTerminalPaneStatus } from '@/components/terminal/embedded/types';
 
 import { createEmptyTerminalSurfaceState, readTerminalSurfaceState, type TerminalSurfaceState } from '@/components/sessions/terminal/terminalSurfaceStateCache';
 import { takeSessionTerminalOpenPress } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -143,6 +143,7 @@ export function useMachineTerminalSession(params: Readonly<{
     }> | null>(null);
     const [exitCode, setExitCode] = React.useState<number | null>(retainedExit?.exitCode ?? null);
     const [exitSignal, setExitSignal] = React.useState<number | null>(retainedExit?.signal ?? null);
+    const [exitDetached, setExitDetached] = React.useState(retainedExit?.detached === true);
     const operationLifetime = admission.lifetime;
     React.useEffect(() => {
         if (status !== 'exited' || !params.readOnly || !operationLifetime?.isCurrent()) return;
@@ -164,7 +165,7 @@ export function useMachineTerminalSession(params: Readonly<{
         && ((status === 'error' && isTerminalAccessDenied(error))
             || ((status === 'error' || status === 'connecting') && hasEstablishedTerminalRef.current));
     const [terminalTitle, setTerminalTitle] = React.useState<string | null>(null);
-    const [terminalBell, setTerminalBell] = React.useState<string | null>(null);
+    const [terminalBell, setTerminalBell] = React.useState<EmbeddedTerminalPaneController['terminalBell']>(null);
     const mountedRef = React.useRef(false);
 
     React.useEffect(() => {
@@ -287,7 +288,7 @@ export function useMachineTerminalSession(params: Readonly<{
         hydrateOnRender: false,
         onPreviewOutput: params.onAttachedOutput ? onAttachedOutput : undefined,
     });
-    const recordTerminalExit = React.useCallback((exit?: Readonly<{ exitCode: number | null; signal: number | null }>) => {
+    const recordTerminalExit = React.useCallback((exit?: Readonly<{ exitCode: number | null; signal: number | null; detached?: true }>) => {
         const state = updateSurfaceState(current => ({
             ...current,
             exit: { ...(exit ?? current.exit ?? { exitCode: null, signal: null }), scope: attachmentScopeRef.current },
@@ -295,6 +296,7 @@ export function useMachineTerminalSession(params: Readonly<{
         if (state.exit) observedExitRef.current = { terminalKey: params.terminalKey, exit: state.exit };
         setExitCode(state.exit?.exitCode ?? null);
         setExitSignal(state.exit?.signal ?? null);
+        setExitDetached(state.exit?.detached === true);
         setStatus('exited');
     }, [params.terminalKey, updateSurfaceState]);
     const handleMissingTerminal = React.useCallback((code: string | null | undefined) => {
@@ -489,7 +491,7 @@ export function useMachineTerminalSession(params: Readonly<{
     const onBell = React.useCallback((label: string) => {
         const sanitized = sanitizeTerminalBell(label);
         void applyEmbeddedTerminalBellPolicy(sanitized);
-        setTerminalBell(sanitized || null);
+        setTerminalBell({ label: sanitized });
     }, []);
 
     const copySelection = React.useCallback((request?: Readonly<{
@@ -497,8 +499,13 @@ export function useMachineTerminalSession(params: Readonly<{
         text: string;
     }>) => {
         if (request?.source === 'remote-osc52') return;
-        const text = request?.text ?? (params.terminalRef.current?.hasSelection?.()
-            ? params.terminalRef.current.getSelectionText?.() ?? ''
+        const renderer = params.terminalRef.current;
+        if (!request && renderer?.copySelection) {
+            renderer.copySelection();
+            return;
+        }
+        const text = request?.text ?? (renderer?.hasSelection?.()
+            ? renderer.getSelectionText?.() ?? ''
             : '');
         if (text) void writeClipboard(text);
     }, [params.terminalRef, writeClipboard]);
@@ -600,6 +607,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 resetAutoRetryState();
                 setExitCode(retainedExit.exitCode);
                 setExitSignal(retainedExit.signal);
+                setExitDetached(retainedExit.detached === true);
                 setStatus('exited');
                 hydrateTerminalRendererIfNeeded();
                 return true;
@@ -810,11 +818,13 @@ export function useMachineTerminalSession(params: Readonly<{
             setStatus(retainedExit ? 'exited' : 'connected');
             setExitCode(retainedExit?.exitCode ?? null);
             setExitSignal(retainedExit?.signal ?? null);
+            setExitDetached(retainedExit?.detached === true);
 
             const carrier = createMachineRpcTerminalStreamCarrier({
                 machineId: params.machineId,
                 serverId: scope?.serverId ?? params.serverId,
                 accountId: scope?.accountId,
+                sessionId: !workspace && !params.launch ? params.sessionId : undefined,
                 signal: interest.signal,
             });
             terminalStreamCarrierRef.current = carrier;
@@ -885,7 +895,8 @@ export function useMachineTerminalSession(params: Readonly<{
                 onExit: (event) => {
                     writeDecodedStreamProjection(terminalPreviewDecoderRef.current.flush());
                     terminalStreamDoneRef.current = true;
-                    recordTerminalExit({ exitCode: event.exitCode, signal: event.signal });
+                    recordTerminalExit({ exitCode: event.exitCode, signal: event.signal,
+                        ...(event.detached ? { detached: true as const } : {}) });
                 },
             });
             terminalStreamRuntimeRef.current = runtime;
@@ -1169,11 +1180,11 @@ export function useMachineTerminalSession(params: Readonly<{
         const terminalId = terminalIdRef.current;
         if (!terminalId) return true;
         const scope = attachmentScopeRef.current;
-        if (!scope || !await admissionRef.current.close(terminalId, scope)) return false;
+        if (!scope || !await admissionRef.current.close(terminalId, scope, !workspace && !params.launch ? params.sessionId : undefined)) return false;
         if (terminalIdRef.current !== terminalId) return false;
         terminalIdRef.current = null;
         return true;
-    }, [params.attachedTerminalId, params.closeOnUnmount, params.readOnly]);
+    }, [params.attachedTerminalId, params.closeOnUnmount, params.launch, params.readOnly, params.sessionId, workspace]);
 
     const dismissDetectedUrl = React.useCallback(() => {
         syncDetectedUrl(null);
@@ -1329,6 +1340,7 @@ export function useMachineTerminalSession(params: Readonly<{
         errorReason: refusal !== null && refusal.code === error ? refusal.reason : undefined,
         exitCode,
         exitSignal,
+        exitDetached,
         outputRetention: outputBelongsToAccount
             && outputRetention?.terminalId === terminalIdRef.current ? outputRetention : null,
         connectionLost: status === 'error' && hasEstablishedTerminalRef.current && !accessWithdrawn,

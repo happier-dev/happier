@@ -116,14 +116,14 @@
     "description": "Quand une limite d’usage Claude Code ou Codex tombe, la session attend le reset puis reprend — automatiquement si tu veux. Ou mets tes comptes en pool.",
     "ogTitle": "Une limite d’usage ne devrait pas finir ta session.",
     "ogDescription": "La session garde sa place pendant une limite d’usage, attend le reset et reprend le travail — sur un seul compte, ou sur l’ensemble des comptes que tu mets en pool.",
-    "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
+    "ogImageAlt": "Run anywhere : des agents au travail sur un portable, un serveur, un bac à sable cloud et un serveur d’équipe."
   },
   "/features/terminal": {
     "title": "Claude Code et Codex dans ton terminal, et dans l’app",
     "description": "Utilise Claude Code, Codex ou OpenCode dans le terminal et suis la même session sur ton téléphone. Vois comment te connecter à chaque agent.",
     "ogTitle": "Garde tes terminaux Claude Code, Codex et OpenCode, ou travaille depuis l’app",
     "ogDescription": "Une session, deux façades : la TUI du provider dans ton shell et Happier sur ton téléphone. Même session id, même transcript, même file d’attente des deux côtés.",
-    "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
+    "ogImageAlt": "Hands on : un téléphone dans une poche de jean demande si un agent peut continuer, avec les boutons Deny et Allow once."
   },
   "/security": {
     "title": "Chiffrement de bout en bout — ce que voit le relay",

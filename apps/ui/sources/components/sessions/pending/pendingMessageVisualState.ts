@@ -1,27 +1,30 @@
+import { readUnsentDirectShareWithdrawalV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { isPendingReorderQueueMember } from '@/sync/domains/pending/pendingReorder';
 import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import { formatBlockedPromptDeliveryFailure } from '@happier-dev/session-core/transcript';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
-import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey } from './sessionInputFailureLabel';
+import { getModelImageInputFailureLabelKey, getSessionInputFailureLabelKey, terminalInputFailureLabelKeys } from './sessionInputFailureLabel';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { isExternalSessionTakeoverRequiredV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
-import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
+import { isPendingDeliveryProviderEffectPossibleV1, projectPendingDeliveryFailureRuntimeIssueV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, resolvePendingPriorityInvocation, type PendingForegroundState, type PendingMessageRequestedActionV1, type PendingRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { isPendingTerminalTeamRefusal, normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { followInputNeedsYou, isAgentSentInput, isHostOnboardingInputMeta, isHostWrittenInput, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
-import { presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUsageLimitedRuntimeIssue, presentExecutionRunFailureSummary, presentProjectRequesterSignInFailure, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause, resolveRuntimeConfigBlockedLabelKey, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
-import { readReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
+import { readPendingReturnedAnswer } from '@/sync/domains/session/input/returnedAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
@@ -55,6 +58,7 @@ export type PendingMessageVisualState = Readonly<{
     iconName: 'cloud-arrow-up' | 'clock' | 'navigation-arrow' | 'warning-circle';
     statusLabelKey?: TranslationKeyNoParams;
     deliveryBlockedPresentation?: PendingDeliveryBlockedReasonPresentation;
+    retryingDeliveryIssue?: PendingDeliveryBlockedReasonPresentation;
     deliveryMutationPolicy?: 'effect_possible';
     queuedRequestedAction?: NonNullable<PendingMessage['pendingRequestedAction']>['kind'];
     queuedReason?:
@@ -92,16 +96,20 @@ export type PendingMessageQueuedStateOptions = Readonly<{
 
 export type PendingDeliveryBlockedReasonPresentation = Readonly<{
     labelKey: TranslationKeyNoParams;
+    statusLabelKey?: TranslationKeyNoParams;
     isUnknown: boolean;
     /** An owner-localized cause that replaces the generic delivery label. */
     message?: string;
     waitsForOwner?: true;
+    retryAttachment?: true;
     chooseModel?: true;
     /**
      * The block is the Session's account, not this message: the Session says it once with this
      * recovery (`resolveSessionDeliveryFailure`), and the row does not repeat the reason.
      */
     recovery?: 'choose_account' | 'new_session';
+    /** The same text would be refused again: it has to be changed first. */
+    revise?: true;
     /** The cause is the Session's withdrawn Machine access: the row says "Held", as a row held before any claim does. */
     heldByWithdrawal?: true;
     /**
@@ -120,6 +128,29 @@ export type PendingDeliveryBlockedReasonPresentation = Readonly<{
 export function pendingMessageStatesBlockedReason(visualState: PendingMessageVisualState): boolean {
     return visualState.deliveryBlockedPresentation !== undefined && visualState.deliveryBlockedPresentation.recovery === undefined
         && visualState.deliveryBlockedPresentation.statedByStartFailure === undefined;
+}
+
+/**
+ * This message wasn't sent and only a person moves it on: its row shows why and one step in words, and a long
+ * message folds so both stay in view.
+ */
+export function pendingMessageNeedsPerson(visualState: Pick<PendingMessageVisualState, 'kind'>): boolean {
+    return visualState.kind === 'blocked' || visualState.kind === 'send_failed' || visualState.kind === 'launch_failed';
+}
+
+/** Two messages refused for one cause say it once, on the earlier one. */
+function repeatsEarlierBlockedReason(
+    row: Pick<PendingMessagePresentation, 'index' | 'visualState' | 'statesBlockedReason'>,
+    queue: readonly Pick<PendingMessagePresentation, 'message' | 'index' | 'hostOnboarding'>[],
+    options: Parameters<typeof getPendingMessageVisualState>[1],
+): boolean {
+    const reasonOf = (state: PendingMessageVisualState) => {
+        const reason = state.kind === 'blocked' && pendingMessageStatesBlockedReason(state) ? state.deliveryBlockedPresentation : undefined;
+        return reason ? reason.message ?? t(reason.labelKey) : null;
+    };
+    const reason = row.statesBlockedReason ? reasonOf(row.visualState) : null;
+    return reason !== null && queue.some(earlier => earlier.index < row.index && !earlier.hostOnboarding
+        && reasonOf(getPendingMessageVisualState(earlier.message, options)) === reason);
 }
 
 /** The actual pending paint, shared by the presenter, reorder binding and transcript measurement. */
@@ -151,6 +182,8 @@ export type PendingMessagePresentation = PendingMessageContentPresentation & Rea
     opensSourceSession: boolean;
     /** `pendingMessageStatesBlockedReason`, except a new Bot's first-run seed, which never states one. */
     statesBlockedReason: boolean;
+    /** An earlier message in this queue already says this row's reason; only assistive tech hears it again here. */
+    repeatsBlockedReason: boolean;
     canMutate: boolean;
     canReorder: boolean;
     queueLength: number;
@@ -187,7 +220,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const approvalResult = contentOpen
         && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     const reactionWake = contentOpen ? message.admittedReactionWake : undefined;
-    const answer = contentOpen ? readReturnedAnswerInputMeta(message.rawRecord?.meta) : null;
+    const answer = readPendingReturnedAnswer(message);
     const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
     const quotedAnswer = answer && (answer.senderSessionId || answer.sourceMessageRef) ? answer : null;
     return {
@@ -195,7 +228,7 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
         isHostInput: hostOnboarding || reactionWake !== undefined || approvalResult
-            || (contentOpen && !quotedAnswer && (isHostSentLocalId(message.localId) || (!sentByAgent && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))),
+            || (contentOpen && !quotedAnswer && isHostWrittenInput({ localId: message.localId, meta: message.rawRecord?.meta }, message.pendingHostFollowInput)),
         sentByAgent,
         approvalResult,
         returnedAnswer: answer?.outcome === 'answer' || quotedAnswer !== null,
@@ -227,8 +260,9 @@ export function resolvePendingMessagesPresentation(
         const rows = selectedRows.map((row) => {
             const visualState = getPendingMessageVisualState(row.message, { ...options,
                 hasProviderDeliveryInFlight: queue.hasProviderDeliveryInFlight });
-            return { ...row, visualState,
-                statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(visualState) };
+            const statesBlockedReason = !row.hostOnboarding && pendingMessageStatesBlockedReason(visualState);
+            return { ...row, visualState, statesBlockedReason,
+                repeatsBlockedReason: repeatsEarlierBlockedReason({ index: row.index, visualState, statesBlockedReason }, queue.rows, options) };
         });
         return { ...queue, rows, rowsById: new Map(rows.map((row) => [row.message.id, row])),
             shownRows: rows.filter((row) => !row.folded),
@@ -251,16 +285,18 @@ export function resolvePendingMessagesPresentation(
         const aggregate = group?.kind === 'lead';
         const followInput = aggregate ? group.followInput : row.followInput;
         const needsYou = followInput !== null && followInputNeedsYou(followInput);
+        const statesBlockedReason = !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState);
         const presentation = { ...row, followInput, folded, aggregate, hasEarlierRow, queueLength: messages.length,
             hasBlockedEarlierRow: blockedIndex >= 0 && blockedIndex < row.index,
             followSourceKey: followInput ? followNoticeSourceKey(followInput) : null,
             count: aggregate ? group.count : 1,
             needsYou,
             opensSourceSession: needsYou && followInput !== null && 'sourceSessionId' in followInput.original,
-            statesBlockedReason: !row.hostOnboarding && pendingMessageStatesBlockedReason(row.visualState),
+            statesBlockedReason,
+            repeatsBlockedReason: repeatsEarlierBlockedReason({ index: row.index, visualState: row.visualState, statesBlockedReason }, inputs, options),
             canMutate: !folded && !aggregate && !isPendingNativeAnswer(row.message),
             canReorder: !folded && !aggregate && row.visualState.deliveryMutationPolicy !== 'effect_possible'
-                && !isLaunchOwnedPendingMessage(row.message) && !isPendingNativeAnswer(row.message) };
+                && !isLaunchOwnedPendingMessage(row.message) && isPendingReorderQueueMember(row.message) };
         hasEarlierRow ||= !isUnacknowledgedLocalPendingMessage(row.message) && isQueuePredecessor(row);
         return presentation;
     });
@@ -301,6 +337,7 @@ export function resolvePendingMessageRowsForTranscript(
 }
 
 const blockedReasonLabelKeys = {
+    ...terminalInputFailureLabelKeys,
     autonomous_check_in: 'settingsCoordination.checkInPaused',
     terminal_composer_draft: 'session.pendingMessages.deliveryBlockedReasons.terminalComposerDraft',
     capture_style_unavailable: 'session.pendingMessages.deliveryBlockedReasons.captureStyleUnavailable',
@@ -311,11 +348,9 @@ const blockedReasonLabelKeys = {
     team_access_removed: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
     terminal_host_unreachable: 'session.pendingMessages.deliveryBlockedReasons.terminalHostUnreachable',
     runtime_disposed_before_delivery: 'session.pendingMessages.deliveryBlockedReasons.runtimeDisposedBeforeDelivery',
-    host_retired_before_dispatch: 'session.pendingMessages.deliveryBlockedReasons.hostRetiredBeforeDispatch',
     session_input_target_unavailable: 'session.pendingMessages.deliveryBlockedReasons.targetUnavailable',
     author_must_resend: 'session.pendingMessages.deliveryBlockedReasons.authorMustResend',
     runtime_config_blocked: 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked',
-    invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
     manual_user_handled: 'session.pendingMessages.deliveryBlockedReasons.manualUserHandled',
     attempt_expired_before_write: 'session.pendingMessages.deliveryBlockedReasons.attemptExpiredBeforeWrite',
     provider_rejected_before_acceptance: 'session.pendingMessages.deliveryBlockedReasons.providerRejectedBeforeAcceptance',
@@ -365,6 +400,16 @@ function readOwnStartFailure(message: Pick<PendingMessage, 'id' | 'localId'>, se
         && activation.requestedAt > session.activeAt ? session.pendingActivationFailureDetails : null;
 }
 
+/** What to say about a start: the message's own issue, or the one the Session kept when that start's report names no cause. */
+function readStartIssue(message: Pick<PendingMessage, 'id' | 'localId' | 'pendingDeliveryRuntimeIssue'>, session: PendingMessageQueuedStateOptions['session']) {
+    if (message.pendingDeliveryRuntimeIssue) return message.pendingDeliveryRuntimeIssue;
+    const details = readOwnStartFailure(message, session);
+    const kept = session?.lastRuntimeIssue;
+    return details && kept && kept.occurredAt >= (session.pendingActivationAuthorization?.requestedAt ?? Infinity)
+        && !presentSessionStartupFailureCause(details.runtimeReason ?? details.spawnErrorCode)
+        && presentSessionStartupFailureCause(kept.code, kept) ? kept : undefined;
+}
+
 /** The transcript row that explains why an Agent start refused this message; null for every other message. */
 export function readPendingStartupDiagnosticLocalId(message: PendingMessage): string | null {
     return message.localId && !message.recipient && message.pendingDeliveryStatus === 'blocked'
@@ -373,12 +418,26 @@ export function readPendingStartupDiagnosticLocalId(message: PendingMessage): st
 }
 
 export function getPendingDeliveryBlockedReasonPresentation(
-    message: Pick<PendingMessage, 'id' | 'localId' | 'recipient' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue'>,
+    message: Pick<PendingMessage, 'id' | 'localId' | 'recipient' | 'pendingDeliveryBlockedReason' | 'pendingDeliveryBlockedReasonRaw' | 'pendingDeliveryStatusRaw' | 'pendingDeliveryRuntimeIssue' | 'pendingDeliveryDisposition'>,
     machineAccessRemoved = false,
     session?: PendingMessageQueuedStateOptions['session'],
     startupDiagnosticText?: string,
 ): PendingDeliveryBlockedReasonPresentation {
     const reason = message.pendingDeliveryBlockedReason ?? 'unknown';
+    const issue = message.pendingDeliveryRuntimeIssue;
+    if (reason === 'team_access_removed' && (issue?.source === 'team_credential' || message.pendingDeliveryDisposition)) {
+        const share = readUnsentDirectShareWithdrawalV1(issue);
+        const end = t('errors.sentenceEnd');
+        return {
+            labelKey: 'session.pendingMessages.deliveryBlockedReasons.teamAccessRemoved',
+            statusLabelKey: message.pendingDeliveryDisposition === 'rejected_before_effect'
+                ? 'session.askRecord.notSent' : 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain',
+            message: share === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
+                : share === 'personal' ? `${t('session.accessWithdrawn')}${end} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${end}`
+                    : t('session.accessWithdrawn'),
+            isUnknown: false,
+        };
+    }
     const startupIssue = (reason === 'provider_unavailable_before_acceptance' || reason === 'provider_rejected_before_acceptance')
         && message.pendingDeliveryRuntimeIssue?.failureCause?.phase === 'client_start'
         ? message.pendingDeliveryRuntimeIssue : null;
@@ -389,12 +448,23 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? presentSessionContinuationFailure(session.lastRuntimeIssue) : null;
     const runnerAuthorityUnavailable = reason === 'provider_unavailable_before_acceptance'
         && message.pendingDeliveryRuntimeIssue?.code === 'native_agent_privileged_effect_authority_unavailable';
+    const followSourceUnavailable = reason === 'provider_unavailable_before_acceptance'
+        && message.pendingDeliveryRuntimeIssue?.code === 'session_follow_context_unavailable';
     const requesterSignIn = reason === 'provider_unavailable_before_acceptance'
         ? presentProjectRequesterSignInFailure(message.pendingDeliveryRuntimeIssue?.code, message.pendingDeliveryRuntimeIssue?.failureCause)
         : null;
-    const providerRefusal = reason === 'provider_rejected_before_acceptance' || runnerAuthorityUnavailable
-        ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
-    const providerMessage = runnerAuthorityUnavailable ? providerRefusal?.cause : providerRefusal?.transcriptSummary ?? providerRefusal?.cause;
+    const providerRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'provider_unavailable_before_acceptance'
+        ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue, { session }) : null;
+    const modelRefusal = reason === 'provider_unavailable_before_acceptance' && !startupIssue && !requesterSignIn
+        && providerRefusal?.recoveryAction === 'choose_model' ? providerRefusal.summary : null;
+    const runDeliveryRefusalCode = reason === 'provider_unavailable_before_acceptance'
+        && message.recipient?.kind === 'execution_run' ? message.pendingDeliveryRuntimeIssue?.code : undefined;
+    const runDeliveryRefusal = runDeliveryRefusalCode === 'native_terminal_host_unavailable'
+        ? t('session.pendingMessages.deliveryBlockedReasons.runTerminalHostUnavailable')
+        : runDeliveryRefusalCode === 'execution_run_connected_service_generation_refresh_required'
+            ? t('session.pendingMessages.deliveryBlockedReasons.runConnectedAccountChanged') : null;
+    const providerMessage = runDeliveryRefusal ?? modelRefusal ?? (runnerAuthorityUnavailable ? providerRefusal?.cause
+        : reason === 'provider_rejected_before_acceptance' ? providerRefusal?.transcriptSummary ?? providerRefusal?.cause : null);
     // A claim the Machine check refused after the withdrawal: say the Session's own withdrawal words, as its banner
     // and a held queued row do, instead of the generic block.
     const cause = machineAccessRemoved && (reason === 'runtime_config_blocked'
@@ -402,27 +472,40 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? t('session.accessWithdrawn') : null;
     // A provider that never took the message because the Session's start failed: the start-failure banner's typed
     // cause is the one reason, with its step naming this row's Deliver (the row is the queued message).
+    if (!cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue?.code === 'execution_run_not_found') {
+        return {
+            labelKey: 'session.pendingMessages.discarded.failedTitle',
+            message: formatBlockedPromptDeliveryFailure(reason, message.pendingDeliveryRuntimeIssue),
+            isUnknown: false,
+        };
+    }
     const conversationGoneIssue = readConversationGoneIssue(message.pendingDeliveryRuntimeIssue);
     // A message no start took, because the conversation is gone, waits for the same Continue as one the Agent refused.
     const neverTaken = reason === 'session_input_target_unavailable' && !message.pendingDeliveryRuntimeIssue && session?.active === false
         && readConversationGoneIssue(session.lastRuntimeIssue) !== null;
-    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn
+    const startFailure = !startupIssue && !cause && !runnerAuthorityUnavailable && !requesterSignIn && !modelRefusal
+        && !followSourceUnavailable && !runDeliveryRefusal
         && (reason === 'provider_unavailable_before_acceptance' || conversationGoneIssue || neverTaken) && session
         ? resolveSessionStartFailureNotice({ issue: session.lastRuntimeIssue, sessionActive: session.active === true, session,
             queuedInputDeliverable: true, conversationGoneIssue }) : null;
-    const refusedStart = !cause && reason === 'session_input_target_unavailable'
-        ? presentSessionActivationFailure(readOwnStartFailure(message, session)) : null;
+    const refusedStart = !cause && !message.recipient
+        && (reason === 'session_input_target_unavailable' || reason === 'runtime_config_blocked')
+        ? presentSessionActivationFailure(readOwnStartFailure(message, session),
+            reason === 'runtime_config_blocked' ? readStartIssue(message, session) : undefined) : null;
     // The Run this message waited for ended for a reason of its own; the message says it as that Run's row does.
     const endedRun = !cause && reason === 'session_input_target_unavailable' && message.pendingDeliveryRuntimeIssue
         ? presentExecutionRunFailureSummary({ code: message.pendingDeliveryRuntimeIssue.code,
             runtimeIssueV1: message.pendingDeliveryRuntimeIssue }) : null;
     const startNotPossible = !startFailure && refusedStart?.recovery === 'new_session' ? refusedStart : null;
+    const startNeedsModel = !startFailure && refusedStart?.recovery === 'choose_model' ? refusedStart : null;
     const lostInitialCloudReceipt = reason === 'delivery_outcome_uncertain'
         && message.pendingDeliveryRuntimeIssue?.code === 'cloud_initial_receipt_unknown';
     return {
         labelKey: reason === 'team_access_removed' && session && isSessionAccessOwner(session.access, session.accessLevel) && !isEmbedWindowContext()
             ? 'session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain'
             : lostInitialCloudReceipt ? 'session.pendingMessages.deliveryBlockedReasons.initialCloudDeliveryUncertain'
+            : message.pendingDeliveryRuntimeIssue?.code === 'cloud_credential_missing'
+                ? 'session.pendingMessages.discarded.failedTitle'
             // Only opened, never run by Happier: there is nothing to resume, taking it over helps.
             : reason === 'session_input_target_unavailable' && session
                 && isExternalSessionTakeoverRequiredV1(readSessionOwnerMetadataView(session))
@@ -430,6 +513,8 @@ export function getPendingDeliveryBlockedReasonPresentation(
             // The start it waited for failed and the Session runs again since: nothing to resume, the row's Send now sends it.
             : reason === 'session_input_target_unavailable' && session?.active === true && !message.recipient
                 ? 'session.pendingMessages.discarded.failedTitle'
+                : reason === 'runtime_config_blocked'
+                    ? resolveRuntimeConfigBlockedLabelKey(readOwnStartFailure(message, session), message.pendingDeliveryRuntimeIssue)
                 : blockedReasonLabelKeys[reason] ?? blockedReasonLabelKeys.unknown,
         // An Embed's visitor reads the kind of refusal only: its cause can name the owner's Provider or account, and its repair is theirs.
         ...(isEmbedWindowContext() ? pendingDeliveryWaitsForOwnerInEmbed(message)
@@ -438,15 +523,20 @@ export function getPendingDeliveryBlockedReasonPresentation(
             ...(cause ? { message: cause, heldByWithdrawal: true as const } : {}),
             ...(requesterSignIn ? { message: requesterSignIn } : {}),
             ...(providerMessage ? { message: providerMessage } : {}),
-            ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn ? {
-                message: startupDiagnosticText || presentSessionRuntimeIssue(startupIssue).cause || t('session.startFailure.phase.client_start'),
+            ...(providerRefusal?.retryAttachment ? { retryAttachment: true as const } : {}),
+            ...(modelRefusal && !message.recipient ? { chooseModel: true as const } : {}),
+            ...(followSourceUnavailable ? { message: t('session.follow.notificationBody.sourceUnavailable') } : {}),
+            ...(startupIssue && !runnerAuthorityUnavailable && !requesterSignIn && !followSourceUnavailable ? {
+                message: startupDiagnosticText || providerRefusal?.cause || t('session.startFailure.phase.client_start'),
             } : {}),
             ...(startFailure ? { message: startFailure.message, statedByStartFailure: true as const } : {}),
             ...(endedRun ? { message: [endedRun.summary, endedRun.reset].filter(Boolean).join(' · ') } : {}),
             ...(startNotPossible ? { message: startNotPossible.message } : {}),
-            ...(continuation || startNotPossible ? { recovery: 'new_session' as const }
-                : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
+            ...(startNeedsModel ? { message: startNeedsModel.message, chooseModel: true as const }
+                : continuation || startNotPossible ? { recovery: 'new_session' as const }
+                    : reason === 'runtime_config_blocked' && !machineAccessRemoved ? { recovery: 'choose_account' as const } : {}),
         }),
+        ...(reason === 'payload_too_large' || reason === 'invalid_prompt_text' ? { revise: true as const } : {}),
         isUnknown:
             reason === 'unknown'
             || typeof message.pendingDeliveryBlockedReasonRaw === 'string'
@@ -454,23 +544,45 @@ export function getPendingDeliveryBlockedReasonPresentation(
     };
 }
 
+/** The queued message whose refusal the Session answers for: its cause and step are the Session's, not its own. */
+export function findSessionDeliveryFailureMessage(
+    messages: readonly PendingMessage[],
+    session: PendingMessageQueuedStateOptions['session'],
+    machineAccessRemoved: boolean,
+): PendingMessage | null {
+    return messages.find(message => message.pendingDeliveryStatus === 'blocked'
+        && getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery !== undefined) ?? null;
+}
+
+/** Whether a limit kept this message from being sent: while the Session's limit card shows, the card says it. */
+export function wasRefusedByUsageLimit(message: PendingMessage | DiscardedPendingMessage): boolean {
+    const issue = message.pendingDeliveryRuntimeIssue
+        ?? ('pendingFailure' in message ? projectPendingDeliveryFailureRuntimeIssueV1(message.pendingFailure?.errorDetail, message.discardedAt) : undefined);
+    return !message.recipient && (isUsageLimitedRuntimeIssue(issue) || isTemporaryThrottleIssue(issue) || issue?.failureCause?.failureReason === 'usage_limit');
+}
+
+/** The first message under "Not sent" that this Provider connection refused: while the connection stays unusable, its step belongs there. */
+export function findProviderRefusedMessage(messages: readonly DiscardedPendingMessage[], connectionId: string): DiscardedPendingMessage | null {
+    return messages.filter(message => {
+        const cause = message.pendingFailure?.errorDetail;
+        return cause?.kind === 'provider_error' && cause.providerError.connectionId === connectionId;
+    }).sort((a, b) => a.discardedAt - b.discardedAt)[0] ?? null;
+}
+
 /**
- * The one Session-level delivery failure for a queued message blocked by runtime configuration.
- * The composer shows this cause and its recovery for the blocked input.
+ * The one Session-level delivery failure for a queued message blocked by runtime configuration. The composer decides
+ * its step; the message that carries it shows both (`SessionDeliveryFailureContext`).
  */
 export function resolveSessionDeliveryFailure(
     messages: readonly PendingMessage[],
     session: PendingMessageQueuedStateOptions['session'],
     machineAccessRemoved: boolean,
 ): SessionActivationFailurePresentation | null {
-    for (const message of messages) {
-        if (message.pendingDeliveryStatus !== 'blocked') continue;
-        const recovery = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session).recovery;
-        if (!recovery) continue;
-        const continuation = recovery === 'new_session' ? presentSessionContinuationFailure(session?.lastRuntimeIssue) : null;
-        return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), message.pendingDeliveryRuntimeIssue);
-    }
-    return null;
+    const message = findSessionDeliveryFailureMessage(messages, session, machineAccessRemoved);
+    if (!message) return null;
+    const { recovery } = getPendingDeliveryBlockedReasonPresentation(message, machineAccessRemoved, session);
+    const continuation = recovery === 'new_session' ? presentSessionContinuationFailure(session?.lastRuntimeIssue) : null;
+    return continuation ?? presentSessionActivationFailure(readOwnStartFailure(message, session), readStartIssue(message, session));
 }
 
 /** Whether opening this message's Session again is what its refusal waits for. */
@@ -503,6 +615,23 @@ export function isPendingMessageProviderDeliveryInFlight(message: PendingMessage
 }
 
 export function getPendingMessageVisualState(
+    message: PendingMessage,
+    options?: Readonly<{ materializingLocalIds?: ReadonlySet<string> }> & PendingMessageQueuedStateOptions,
+): PendingMessageVisualState {
+    const state = projectPendingMessageVisualState(message, options);
+    if (!message.pendingDeliveryRuntimeIssue || (state.kind !== 'queued' && state.kind !== 'delivering' && state.kind !== 'materializing')) {
+        return state;
+    }
+    return {
+        ...state,
+        retryingDeliveryIssue: getPendingDeliveryBlockedReasonPresentation({
+            ...message,
+            pendingDeliveryBlockedReason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE,
+        }),
+    };
+}
+
+function projectPendingMessageVisualState(
     message: PendingMessage,
     options?: Readonly<{ materializingLocalIds?: ReadonlySet<string> }> & PendingMessageQueuedStateOptions,
 ): PendingMessageVisualState {
@@ -565,10 +694,12 @@ export function getPendingMessageVisualState(
             : { kind: 'cancelling', showSpinner: true, iconName: 'clock' };
     }
     if (!hasDurableServerPendingTruth && message.sendState === 'failed') {
+        const labelKey = message.sendFailureCode ? getSessionInputFailureLabelKey({ code: message.sendFailureCode }) : null;
         return {
             kind: 'send_failed',
             showSpinner: false,
             iconName: 'warning-circle',
+            ...(labelKey ? { deliveryBlockedPresentation: { labelKey, isUnknown: false } } : {}),
         };
     }
     if (!hasDurableServerPendingTruth && message.sendState === 'unconfirmed') {
@@ -595,13 +726,15 @@ export function getPendingMessageVisualState(
             status: 'blocked',
             reason: blockedReason ?? 'unknown',
         });
+        const deliveryBlockedPresentation = getPendingDeliveryBlockedReasonPresentation(
+            message.pendingExternalHandoffUnconfirmed ? { ...message, pendingDeliveryBlockedReason: blockedReason } : message,
+            options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText);
         return {
             kind: 'blocked',
             showSpinner: false,
             iconName: 'warning-circle',
-            deliveryBlockedPresentation: getPendingDeliveryBlockedReasonPresentation(
-                message.pendingExternalHandoffUnconfirmed ? { ...message, pendingDeliveryBlockedReason: blockedReason } : message,
-                options?.machineAccessRemoved, options?.session, options?.startupDiagnosticText),
+            deliveryBlockedPresentation,
+            ...(deliveryBlockedPresentation.statusLabelKey ? { statusLabelKey: deliveryBlockedPresentation.statusLabelKey } : {}),
             ...(deliveryMutationPolicy ? { deliveryMutationPolicy } : {}),
         };
     }

@@ -3,8 +3,11 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, truncateSync,
 import { dirname, join } from 'node:path';
 import { createContext, runInContext } from 'node:vm';
 import { Console } from 'node:console';
-import { AxiosError, AxiosHeaders } from 'axios';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
 
+import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 
@@ -437,7 +440,7 @@ describe('logger.debugLargeJson', () => {
             logger.warn('bundled declaration unavailable', { code: 'bundled_declaration_asset_stale' });
             expect(stdout).not.toHaveBeenCalled();
             expect(stderr.mock.calls.flat()).toContain('bundled declaration unavailable');
-            expect(stderr.mock.calls.flat()).toContainEqual({ code: 'bundled_declaration_asset_stale' });
+            expect(stderr.mock.calls.flat().join(' ')).toContain('bundled_declaration_asset_stale');
         } finally {
             stdout.mockRestore();
             stderr.mockRestore();
@@ -544,6 +547,121 @@ describe('logger.debugLargeJson', () => {
         }
     });
 
+    it('keeps the diagnostics of a disconnected request in console output', async () => {
+        envScope.patch({ HAPPIER_LOG_LEVEL: 'silent' });
+        const { logger } = await import('@/ui/logger');
+        const { captureStdout, captureStderr } = await import('@/testkit/logger/captureOutput');
+        const server = createServer(request => request.socket.destroy());
+        const token = 'loopback-test-credential';
+        let error: unknown;
+        server.listen(0, '127.0.0.1');
+        try {
+            await once(server, 'listening');
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+            await axios.post(`http://127.0.0.1:${address.port}/`, {}, {
+                headers: { Authorization: `Bearer ${token}` },
+                proxy: false,
+            });
+        } catch (failure) {
+            error = failure;
+        } finally {
+            await new Promise<void>((resolve, reject) => server.close(failure => failure ? reject(failure) : resolve()));
+        }
+        if (!axios.isAxiosError(error)) throw new Error('Expected an HTTP client error', { cause: error });
+        expect(error.code).toBe('ECONNRESET');
+
+        const stdout = captureStdout();
+        const stderr = captureStderr();
+        const writer = new Console(process.stdout, process.stderr);
+        const logConsole = vi.spyOn(console, 'log').mockImplementation(writer.log);
+        const errorConsole = vi.spyOn(console, 'error').mockImplementation(writer.error);
+        const rejected = Promise.reject(error);
+        void rejected.catch(() => {});
+        const opaqueArguments = [
+            ['map', new Map([['error', error]])],
+            ['set', new Set([error])],
+            ['symbol key', { [Symbol('error')]: error }],
+            ['rejected promise', rejected],
+        ] as const;
+        const reports: string[] = [];
+        const opaqueReports: Array<{ label: string; report: string }> = [];
+        try {
+            for (const level of ['warn', 'error'] as const) {
+                for (const value of [error, { error }, [error], new Error('Request interrupted', { cause: error })]) {
+                    const offset = stderr.text().length;
+                    logger[level]('Request failed', value);
+                    reports.push(stderr.text().slice(offset));
+                }
+                for (const [label, value] of opaqueArguments) {
+                    const offset = stderr.text().length;
+                    logger[level]('Request failed', value);
+                    opaqueReports.push({ label: `${level} with ${label}`, report: stderr.text().slice(offset) });
+                }
+            }
+        } finally {
+            errorConsole.mockRestore();
+            logConsole.mockRestore();
+            stderr.restore();
+            stdout.restore();
+        }
+        for (const report of reports) {
+            expect(report.includes(token)).toBe(false);
+            expect(report).not.toMatch(/authorization/i);
+            expect(report).toContain(error.code);
+            expect(report).toContain(error.message);
+            expect(report).toContain('Request failed');
+            expect(report).toMatch(/\bat /u);
+        }
+        for (const { label, report } of opaqueReports) {
+            expect(report).toContain('Request failed');
+            expect.soft(report.includes(token), label).toBe(false);
+            expect.soft(/authorization/i.test(report), label).toBe(false);
+        }
+        expect(stdout.text()).toBe('');
+    });
+
+    it('keeps console diagnostics readable with a cross-realm error and a cyclic cause', async () => {
+        const { logger } = await import('@/ui/logger');
+        const { captureStdout, captureStderr } = await import('@/testkit/logger/captureOutput');
+        const error: unknown = runInContext(`
+            const error = new Error('Remote failure');
+            error.stack = 'Error: Remote failure\\n    at start';
+            error.code = 'ERR_REMOTE';
+            error.cause = { error, reason: 'Connection closed' };
+            error;
+        `, createContext({}));
+        const unavailable = {
+            get detail() { throw new Error('Unavailable detail'); },
+        };
+        const stdout = captureStdout();
+        const stderr = captureStderr();
+        const writer = new Console(process.stdout, process.stderr);
+        const logConsole = vi.spyOn(console, 'log').mockImplementation(writer.log);
+        const errorConsole = vi.spyOn(console, 'error').mockImplementation(writer.error);
+        try {
+            logger.error('Request rejected token=example-diagnostic-token', { error }, 'password=example-diagnostic-password');
+            logger.error('Context unavailable', unavailable);
+            logger.info('Pairing instructions', 'token=example-pairing-value', error);
+            logger.flushSync();
+        } finally {
+            errorConsole.mockRestore();
+            logConsole.mockRestore();
+            stderr.restore();
+            stdout.restore();
+        }
+        const report = stderr.text();
+        for (const detail of ['Remote failure', 'ERR_REMOTE', 'at start', 'Connection closed']) {
+            expect(report).toContain(detail);
+        }
+        expect(report).toContain('[Circular]');
+        expect(report).toContain('[Unreadable log argument]');
+        expect(report).not.toContain('example-diagnostic-token');
+        expect(report).not.toContain('example-diagnostic-password');
+        expect(stdout.text()).toContain('token=example-pairing-value');
+        expect(stdout.text()).toContain('Remote failure');
+    });
+
     it.each(['ordinary', 'axios'] as const)('writes sanitized %s error diagnostics to stderr even when file logging is silent', async kind => {
         envScope.patch({ HAPPIER_LOG_LEVEL: 'silent' });
         const { Logger } = await import('@/ui/logger');
@@ -624,7 +742,7 @@ describe('logger.debugLargeJson', () => {
         mkdirSync(logsDir, { recursive: true });
         for (let index = 0; index < 6; index += 1) {
             writeFileSync(
-                join(logsDir, `2026-06-30-10-${String(index).padStart(2, '0')}-00-pid-${index}-daemon.log`),
+                join(logsDir, `2026-06-30-10-${String(index).padStart(2, '0')}-00-pid-${2_147_483_647 - index}-daemon.log`),
                 `old ${index}\n`,
                 'utf8',
             );
@@ -642,6 +760,35 @@ describe('logger.debugLargeJson', () => {
             });
         } finally {
             process.argv = previousArgv;
+        }
+    });
+
+    it('keeps an idle sibling daemon log when pruning inactive daemon logs', async () => {
+        const previousArgv = process.argv;
+        const sibling = spawnInlineNodeTestProcess('setInterval(() => {}, 60_000)');
+        try {
+            process.argv = ['node', 'happier', 'daemon', 'start'];
+            process.env.HAPPIER_DAEMON_LOG_KEEP_COUNT = '0';
+            const logsDir = join(tempDir, 'logs');
+            mkdirSync(logsDir, { recursive: true });
+            const live = join(logsDir, `2026-06-30-10-00-00-pid-${sibling.pid}-daemon.log`);
+            const old = join(logsDir, '2026-06-30-09-00-00-pid-2147483647-daemon.log');
+            const stderr = join(logsDir, 'current-stderr-daemon.log');
+            vi.stubEnv('HAPPIER_DAEMON_STDERR_LOG_PATH', stderr);
+            for (const path of [live, old, stderr]) writeFileSync(path, 'diagnostic');
+            const { logger } = await import('@/ui/logger');
+            logger.warn('[TEST] current daemon log');
+            logger.flushSync();
+            await vi.waitFor(() => expect(existsSync(old)).toBe(false));
+            expect(existsSync(live)).toBe(true);
+            expect(existsSync(stderr)).toBe(true);
+            expect(existsSync(logger.getLogPath())).toBe(true);
+        } finally {
+            vi.unstubAllEnvs();
+            process.argv = previousArgv;
+            const exited = once(sibling, 'exit');
+            sibling.kill();
+            await exited;
         }
     });
 

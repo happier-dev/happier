@@ -5,13 +5,19 @@ import { AUTOMATION_OCCURRENCE_ACTION_IDS, AutomationOccurrenceInputSchemas, Aut
 const titles = {
   'automation.run.reply_handoff.retry': 'Retry Automation reply handoff',
   'automation.run.result.redeliver': 'Deliver Automation result again',
+  'automation.run.move': 'Move Automation occurrence',
+  'automation.run.undo_skip': 'Undo a skipped Automation date',
+} as const;
+const descriptions = {
+  'automation.run.reply_handoff.retry': 'Requeue the blocked reply handoff using its existing frozen delivery identity.',
+  'automation.run.result.redeliver': 'Send the accepted result to the same conversation as a new delivery, for the exact Run revision reviewed.',
+  'automation.run.move': 'Move the reviewed queued occurrence to another computer.',
+  'automation.run.undo_skip': 'Queue the same skipped date on its assigned computer if it was never taken.',
 } as const;
 function createAutomationOccurrenceActionSpecs() {
   return AUTOMATION_OCCURRENCE_ACTION_IDS.map(id => ({
   id, title: titles[id],
-  description: id === 'automation.run.result.redeliver'
-    ? 'Send the accepted result to the same conversation as a new delivery, for the exact Run revision reviewed.'
-    : 'Requeue the blocked reply handoff using its existing frozen delivery identity.',
+  description: descriptions[id],
   approval: { result: 'optional', flow: 'deferred' },
   approvalPolicy: { uiConfirmation: 'policy' },
   safety: 'danger', sideEffectClass: 'write', changesAccount: true, executionPlacement: 'account', placements: [],
@@ -21,12 +27,11 @@ function createAutomationOccurrenceActionSpecs() {
   cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
   inputSchema: AutomationOccurrenceInputSchemas[id], outputSchema: AutomationOccurrenceOutputSchemas[id],
   inputHints: {
-    description: id === 'automation.run.result.redeliver'
-      ? 'Send the accepted Automation result to the same conversation as a new delivery.'
-      : 'Retry handing off a blocked Automation reply using its existing delivery record.',
+    description: descriptions[id],
     fields: [{ path: 'runId', title: 'Occurrence Run ID', widget: 'text', required: true },
-    ...(id === 'automation.run.result.redeliver'
-      ? [{ path: 'expectedRevision', title: 'Reviewed Run revision', widget: 'number' as const, required: true }] : [])] },
+    ...(id !== 'automation.run.reply_handoff.retry'
+      ? [{ path: 'expectedRevision', title: 'Reviewed Run revision', widget: 'number' as const, required: true }] : []),
+    ...(id === 'automation.run.move' ? [{ path: 'machineId', title: 'Destination computer ID', widget: 'text' as const, required: true }] : [])] },
 } satisfies PreNormalizedActionSpec));
 }
 

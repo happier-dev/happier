@@ -11,18 +11,22 @@ import {
   projectPluginAccountCollectionContractRef,
 } from '@happier-dev/plugin-sdk/collections';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/events';
+import type { DeploymentEnvironmentHeaderV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginAccountStorageConsumerContext } from '@happier-dev/plugin-sdk/storage';
 import {
   projectTriageDisplayTextV1,
   TriageSourceDescriptorV1Schema,
+  TriageSourceFailureV1Schema,
   type TriageConfiguredSourceInstanceV1,
   type TriageGetInputV1,
   type TriageGetResultV1,
   type TriageScanInputV1,
   type TriageScanResultV1,
   type TriageSourceEntryLocalRefV1,
+  type TriageSourceFailureV1,
   type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageSourceInvocationFailureV1 } from '@happier-dev/triage-sources/runtime';
 import {
   environmentIssuesResultSchema,
   TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
@@ -251,16 +255,15 @@ function grantCollectionRef() {
 }
 
 type EnvironmentCollectorAddress = Readonly<{ serverId: string; environmentId: string; collector: string }>;
-type IssueCollectorAccess = EnvironmentCollectorAddress & Readonly<{ canDeploy: boolean }>;
+type IssueCollectorAccess = EnvironmentCollectorAddress & Readonly<{ canChangeIssueStatus: boolean }>;
 
-function collectorAddressForEnvironment(environmentId: string, environment: Readonly<{
-  serverId: string;
-  telemetryMachineId?: string | null;
-  capabilities?: { deploy: boolean };
-}>): IssueCollectorAccess | undefined {
+function collectorAddressForEnvironment(
+  environmentId: string,
+  environment: Pick<DeploymentEnvironmentHeaderV1, 'serverId' | 'telemetryMachineId' | 'capabilities'>,
+): IssueCollectorAccess | undefined {
   return environment.telemetryMachineId ? {
     serverId: environment.serverId, environmentId, collector: environment.telemetryMachineId,
-    canDeploy: environment.capabilities?.deploy === true,
+    canChangeIssueStatus: environment.capabilities?.changeIssueStatus === true,
   } : undefined;
 }
 
@@ -311,7 +314,7 @@ async function exactReadProjection(record: Parameters<typeof detailData>[0], iss
   return {
     detailData: { ...detailData(record, shared, revision), ...verification,
       ...(shared && collectorAddress ? { memberCollectorId: collectorAddress.collector } : {}),
-      ...(collectorAddress?.canDeploy ? { canDeploy: true as const } : {}) },
+      ...(collectorAddress?.canChangeIssueStatus ? { canChangeIssueStatus: true as const } : {}) },
     ...(record.applicationOrigin === 'browser'
       ? { investigationDefaults: { permissionMode: 'default' as const } }
       : {}),
@@ -333,10 +336,13 @@ export async function queryPersonalIssuePage(
   issues: PersonalIssueCollection | null,
   query: Parameters<PersonalIssueCollection['query']>[0],
 ) {
+  if (!issues) return { kind: 'unavailable', failure: UNAVAILABLE } as const;
   try {
-    return await issues?.query(query, { signal: context.signal }) ?? null;
+    return { kind: 'page', page: await issues.query(query, { signal: context.signal }) } as const;
   } catch (error) {
-    if (!context.signal.aborted && context.accountScope && isPluginError(error) && error.code === 'collection_unavailable') return null;
+    if (!context.signal.aborted && context.accountScope && isPluginError(error) && error.code === 'collection_unavailable') {
+      return { kind: 'unavailable', failure: projectTriageSourceInvocationFailureV1(error, UNAVAILABLE.code) } as const;
+    }
     throw error;
   }
 }
@@ -350,7 +356,7 @@ type ScanPosition = Readonly<{
   moving?: boolean;
   issueCursor?: string;
   issueChangeCursor?: number;
-  incomplete?: boolean;
+  failure?: TriageSourceFailureV1;
 }>;
 
 const environmentIssuesAction = { pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
@@ -379,14 +385,15 @@ function readScanPosition(page: TriageScanInputV1['page']): ScanPosition | null 
     if (changeCursor !== undefined
       && (typeof changeCursor !== 'number' || !Number.isSafeInteger(changeCursor) || changeCursor < 0)) return null;
     const moving = 'moving' in value ? value.moving : undefined;
-    const incomplete = 'incomplete' in value ? value.incomplete : undefined;
+    const failure = TriageSourceFailureV1Schema.optional().safeParse('failure' in value ? value.failure : undefined);
     const issueCursor = 'issueCursor' in value ? value.issueCursor : undefined;
     const issueChangeCursor = 'issueChangeCursor' in value ? value.issueChangeCursor : undefined;
-    if (moving !== undefined && moving !== true || incomplete !== undefined && incomplete !== true
+    if (moving !== undefined && moving !== true || !failure.success
         || issueCursor !== undefined && typeof issueCursor !== 'string'
         || issueChangeCursor !== undefined && (typeof issueChangeCursor !== 'number'
             || !Number.isSafeInteger(issueChangeCursor) || issueChangeCursor < 0)) return null;
-    return { scope: value.scope, limit: value.limit, cursor, envSkip, changeCursor, moving, issueCursor, issueChangeCursor, incomplete };
+    return { scope: value.scope, limit: value.limit, cursor, envSkip, changeCursor, moving, issueCursor, issueChangeCursor,
+      failure: failure.data ?? ('incomplete' in value && value.incomplete === true ? UNAVAILABLE : undefined) };
   } catch {
     return null;
   }
@@ -402,7 +409,7 @@ export async function scanTelemetryExceptions(
   let next = position;
   let { changeCursor } = position;
   let moving = position.moving === true || (input.page.kind === 'continuation' && changeCursor === undefined);
-  let incomplete = position.incomplete === true;
+  let { failure } = position;
   // A change can put an unvisited row ahead of the keyset. Only a walk with
   // one reader snapshot can claim that an unobserved issue was absent.
   const observeReaderSnapshot = (cursor: number | undefined) => {
@@ -410,11 +417,11 @@ export async function scanTelemetryExceptions(
     changeCursor ??= cursor;
   };
   const items: Item[] = [];
-  const completed = (sharedUnavailable: boolean): TriageScanResultV1 => ({
+  const completed = (partialFailure = failure): TriageScanResultV1 => ({
     kind: 'complete',
     observations: items.map(item => observation(item, context.accountScope?.accountId)),
-    evidence: sharedUnavailable
-      ? { kind: 'partial', reason: 'sharedIssuesUnavailable', failure: UNAVAILABLE }
+    evidence: partialFailure
+      ? { kind: 'partial', reason: 'sharedIssuesUnavailable', failure: partialFailure }
       : moving ? { kind: 'moving', reason: 'rowOrderChanged' } : { kind: 'walkFinished' },
   });
   const cancellation = { signal: context.signal };
@@ -431,13 +438,14 @@ export async function scanTelemetryExceptions(
       const limit = Math.min(position.limit - items.length, PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1);
       const query = { index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc', cursor: next.cursor, limit } as const;
       if (next.scope === 'own') {
-        const own = await queryPersonalIssuePage(context, ownIssues, query);
-        if (!own) {
-          incomplete = true;
+        const personal = await queryPersonalIssuePage(context, ownIssues, query);
+        if (personal.kind === 'unavailable') {
+          failure ??= personal.failure;
           ownIssues = null;
           next = { scope: 'shared', limit: position.limit };
           continue;
         }
+        const own = personal.page;
         observeReaderSnapshot(own.changeCursor);
         items.push(...own.rows);
         next = own.nextCursor
@@ -448,7 +456,7 @@ export async function scanTelemetryExceptions(
 
       if (next.scope === 'shared') {
         if (!issues) {
-          incomplete = true;
+          failure ??= UNAVAILABLE;
           next = { scope: 'environment', limit: position.limit };
           continue;
         }
@@ -460,24 +468,25 @@ export async function scanTelemetryExceptions(
           next = shared.nextCursor ? { ...next, cursor: shared.nextCursor } : { scope: 'environment', limit: position.limit };
         } catch (error) {
           if (context.signal.aborted) throw error;
-          incomplete = true;
+          failure ??= projectTriageSourceInvocationFailureV1(error, UNAVAILABLE.code);
           next = { scope: 'environment', limit: position.limit };
         }
         continue;
       }
 
-      if (!context.accountScope) return completed(incomplete);
+      if (!context.accountScope) return completed();
       if (!environmentPage || environmentPage.cursor !== next.cursor) {
         const homes = await context.services.actions.execute('deployments.environments.list', {
           serverId: context.accountScope.serverId, ...(next.cursor ? { cursor: next.cursor } : {}),
         }, cancellation);
-        if (!('ok' in homes) || !homes.ok) return completed(true);
+        if (!('ok' in homes)) return completed(failure ?? UNAVAILABLE);
+        if (!homes.ok) return completed(failure ?? { ...UNAVAILABLE, code: homes.error });
         environmentPage = { cursor: next.cursor, items: homes.items, nextCursor: homes.nextCursor };
       }
       const envIndex = next.envSkip ?? 0;
       const selected = environmentPage.items[envIndex];
       if (!selected) {
-        if (!environmentPage.nextCursor) return completed(incomplete);
+        if (!environmentPage.nextCursor) return completed();
         next = { scope: 'environment', cursor: environmentPage.nextCursor, limit: position.limit };
         environmentPage = null;
         continue;
@@ -489,27 +498,27 @@ export async function scanTelemetryExceptions(
             selection: 'page', limit, ...(next.issueCursor ? { cursor: next.issueCursor } : {}),
           });
           if (page.kind === 'page') {
-            if (page.items.some(item => item.environmentId !== selected.id)) return completed(true);
+            if (page.items.some(item => item.environmentId !== selected.id)) return completed(failure ?? UNAVAILABLE);
             if (next.issueCursor && (next.issueChangeCursor === undefined || next.issueChangeCursor !== page.changeCursor)) moving = true;
-            const own = page.items.length === 0 ? undefined : await queryPersonalIssuePage(context, ownIssues, {
+            const own = page.items.length === 0 || !ownIssues ? undefined : await queryPersonalIssuePage(context, ownIssues, {
               index: TELEMETRY_EXCEPTION_ENVIRONMENT_INDEX,
               order: 'asc', prefixes: page.items.map(({ id }) => [selected.id, id]), limit: page.items.length,
             });
-            if (own === null) {
-              incomplete = true;
+            if (own?.kind === 'unavailable') {
+              failure ??= own.failure;
               ownIssues = null;
             }
-            const ownIds = new Set(own?.rows.map(row => row.rowId));
+            const ownIds = new Set(own?.kind === 'page' ? own.page.rows.map(row => row.rowId) : undefined);
             items.push(...page.items.filter(item => !ownIds.has(item.id)).map(value =>
               ({ rowId: value.id, value })));
             if (page.nextCursor) {
               next = { ...next, issueCursor: page.nextCursor, issueChangeCursor: page.changeCursor };
               continue;
             }
-          } else if (page.kind !== 'disabled') incomplete = true;
+          } else if (page.kind !== 'disabled') failure ??= UNAVAILABLE;
         } catch (error) {
           if (context.signal.aborted) throw error;
-          incomplete = true;
+          failure ??= projectTriageSourceInvocationFailureV1(error, UNAVAILABLE.code);
         }
       }
       if (envIndex + 1 < environmentPage.items.length) {
@@ -518,18 +527,20 @@ export async function scanTelemetryExceptions(
         next = { scope: 'environment', cursor: environmentPage.nextCursor, limit: position.limit };
         environmentPage = null;
       } else {
-        return completed(incomplete);
+        return completed();
       }
     }
   } catch (error) {
     if (context.signal.aborted) throw error;
-    return { kind: 'failed', failure: { ...UNAVAILABLE, ...(isPluginError(error) ? { code: error.code } : {}) } };
+    // Let the Action host obtain the requester's Collection through its existing Ask.
+    if (isPluginError(error) && error.code === 'requester_account_material_unavailable') throw error;
+    return { kind: 'failed', failure: projectTriageSourceInvocationFailureV1(error, UNAVAILABLE.code) };
   }
   return {
     kind: 'page',
     observations: items.map(item => observation(item, context.accountScope?.accountId)),
     evidence: { kind: 'partial', reason: 'pageLimit' },
-    continuation: { v: 1, token: JSON.stringify({ ...next, changeCursor, ...(moving ? { moving: true } : {}), ...(incomplete ? { incomplete: true } : {}) }) },
+    continuation: { v: 1, token: JSON.stringify({ ...next, changeCursor, ...(moving ? { moving: true } : {}), failure }) },
   };
 }
 

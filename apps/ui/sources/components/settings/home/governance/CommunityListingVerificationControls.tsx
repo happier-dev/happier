@@ -6,7 +6,11 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { Modal } from '@/modal';
-import { moderateCommunityIndex } from '@/sync/ops/home/communityIndexModerationOperations';
+import {
+    moderateCommunityIndex,
+    readCommunityIndexPublicationForVerification,
+    type CommunityIndexModerationDecision,
+} from '@/sync/ops/home/communityIndexModerationOperations';
 import { t } from '@/text';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
 import { homeGovernanceFailureNotice } from './homeGovernanceLabels';
@@ -26,20 +30,38 @@ export function CommunityListingVerificationControls({ context, onRestored }: Re
             const label = restoring ? t('homeGovernance.communityReports.restoreAction') : t(operation === 'verificationGrant'
                 ? 'homeGovernance.communityReports.verificationGrant' : 'homeGovernance.communityReports.verificationRevoke');
             // Capture before the prompts: changing Home or signing in as someone else cannot retarget this decision.
-            let slug = '';
-            let reason = '';
-            const target = await confirmForCapturedAccount({ captureDestructiveTarget: () => context.captureDestructiveTarget?.() ?? null }, async () => {
-                slug = (await Modal.prompt(t('homeGovernance.communityReports.verificationListingTitle'),
+            let decision: Extract<CommunityIndexModerationDecision, { slug: string }> | undefined;
+            const target = await confirmForCapturedAccount({ captureDestructiveTarget: () => context.captureDestructiveTarget?.() ?? null }, async (captured) => {
+                const slug = (await Modal.prompt(t('homeGovernance.communityReports.verificationListingTitle'),
                     t('homeGovernance.communityReports.verificationListingBody')))?.trim() ?? '';
                 if (!slug) return false;
                 const title = restoring ? t('homeGovernance.communityReports.restoreTitle', { listing: slug }) : label;
                 const body = restoring ? t('homeGovernance.communityReports.restoreBody') : t('homeGovernance.communityReports.verificationReason');
-                reason = (await Modal.prompt(title, body,
-                    { placeholder: t('homeGovernance.person.publicProfileReason'), confirmText: label }))?.trim() ?? '';
-                return reason.length > 0;
+                const promptReason = async (message: string) => (await Modal.prompt(title, message, {
+                    placeholder: t('homeGovernance.person.publicProfileReason'), confirmText: label,
+                }))?.trim() ?? '';
+                if (operation === 'verificationGrant') {
+                    const review = await readCommunityIndexPublicationForVerification({
+                        scope: captured.scope, slug, isCurrent: () => captured.isCurrent(),
+                    });
+                    if (review.kind === 'failed') {
+                        if (isActionApprovalDeclinedErrorCode(review.failure.code)) return false;
+                        const notice = homeGovernanceFailureNotice(review.failure, { effect: 'read' });
+                        await Modal.alertAsync(notice.title, notice.body);
+                        return false;
+                    }
+                    const reviewedPublication = review.value;
+                    const version = t('capabilities.store.community.mine.versionLabel', { version: reviewedPublication.version });
+                    const reason = await promptReason(`${version} · ${reviewedPublication.publisherByline}\n\n${body}`);
+                    decision = { operation, slug, reason, reviewedPublication };
+                } else {
+                    decision = { operation, slug, reason: await promptReason(body) };
+                }
+                return decision.reason.length > 0;
             });
-            if (!target) return;
-            const outcome = await moderateCommunityIndex({ scope: target.scope, decision: { operation, slug, reason } });
+            if (!target || !decision) return;
+            const { slug } = decision;
+            const outcome = await moderateCommunityIndex({ scope: target.scope, decision });
             if (outcome.kind === 'succeeded') {
                 const key = restoring ? 'community-restore' : 'community-verification';
                 publishPresentationNotice({ key: `${key}:${slug}`, severity: 'info', message: `${label}: ${slug}` });

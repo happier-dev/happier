@@ -16,6 +16,18 @@ import { createUserScopedSocketCollector } from './socketClient';
 import type { TeamSetupFFixture } from './teamSetupF';
 import { waitFor } from './timing';
 
+const STATUS_PROBE_HEADER = 'x-happier-e2e-status-probe';
+const STATUS_PUBLICATION_ENTITY_ID = 'automation-source-status';
+
+/** Home options that count each probed report's own PostgreSQL transactions into the file at `path`. */
+export function automationStatusCensusServer(path: string) {
+  return {
+    serverPreloadModules: [new URL('./process/automationStatusPublicationCensusPreload.mjs', import.meta.url).href],
+    serverEnv: { HAPPIER_E2E_AUTOMATION_STATUS_CENSUS: JSON.stringify({ path, probeHeader: STATUS_PROBE_HEADER,
+      publicationEntityId: STATUS_PUBLICATION_ENTITY_ID }) },
+  };
+}
+
 const rowSchema = z.record(z.string(), z.unknown());
 const censusRowSchema = z.object({ probe: z.string(), committed: z.boolean(),
   fencedRevisionReads: z.number(), fencedDeclarationOrTargetReads: z.number(),
@@ -31,8 +43,9 @@ export async function assertAutomationStatusPublicationEconomy(params: Readonly<
 }>) {
   const { fixture, owner, machine } = params;
   const { saved } = await attachMachineEventTrigger(fixture, owner, machine, 'guard-stopped');
-  const databaseUrl = process.env.DATABASE_URL;
-  if (!databaseUrl) throw new Error('Composed PostgreSQL DATABASE_URL is required');
+  // Every fixture Home has a database of its own; the one in the environment is only its template.
+  const { databaseUrl } = fixture.server;
+  if (!databaseUrl) throw new Error('Status publication economy requires a PostgreSQL Home');
   // Prisma 7: the server's construction owner builds the client (driver adapter).
   const database = await createServerLightDatabaseClient('postgres', databaseUrl);
   const socket = createUserScopedSocketCollector(fixture.server.baseUrl, owner.credentials.token);
@@ -84,7 +97,7 @@ export async function assertAutomationStatusPublicationEconomy(params: Readonly<
       const body = AutomationEventActionHttpRequestSchemasV1['automation.event.source.status.report'].parse({ v: 1, caller, input });
       const response = await fetchJson(`${fixture.server.baseUrl}${path}`, { method: 'POST',
         headers: { Authorization: `Bearer ${owner.credentials.token}`, 'Content-Type': 'application/json',
-          'x-happier-e2e-status-probe': probe,
+          [STATUS_PROBE_HEADER]: probe,
           [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: signPluginInstallationPublisherHeader({
             identity, machineId: machine.target.machineId, path, body }) }, body: JSON.stringify(body) });
       return { response, transactions: await census(probe) };
@@ -127,7 +140,8 @@ export async function assertAutomationStatusPublicationEconomy(params: Readonly<
     publicationEconomy(changed.transactions);
     expect(changed.transactions.filter(row => row.committed).reduce((sum, row) => sum + row.coverageWrites, 0)).toBe(1);
     expect(changed.transactions.filter(row => row.committed).reduce((sum, row) => sum + row.automationPublications, 0)).toBe(1);
-    expect((await catalogRows())[0]?.revision).toBe(z.number().parse(currentCatalog.revision) + 1);
+    // The census above proves this report's single write. The live daemon may already have reported its own status again.
+    expect((await catalogRows())[0]?.revision).toBeGreaterThan(z.number().parse(currentCatalog.revision));
     const afterChanges = await readChange();
     expect(BigInt(z.string().parse(afterChanges[0]?.cursor))).toBeGreaterThan(BigInt(z.string().parse(baselineChanges[0]?.cursor)));
     const cursor = Number(z.string().parse(afterChanges[0]?.cursor));

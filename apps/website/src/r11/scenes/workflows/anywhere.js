@@ -1,85 +1,71 @@
-// The same small "when" on very different things. A session stands in the middle with four of them already on it, and everything else you
-// run fills the screen around it. Pick a when, press any thing, and it starts to count; when its moment comes, its work begins.
-import { logo, mark } from '../markup.js';
-import { STILL, clamp, hash, press, set, timeline } from '../scene.js';
-import { sign } from './signs.js';
+// The things you work with, lying about from one side of the screen to the other, and small alarm clocks clipped onto them. Pick a clock,
+// press a thing, and it stays there. When it rings, the thing itself does its work: the folder hands out a file, the table finds its slow
+// row, the failed check turns green. An open session in the middle has four of its own.
+import { facts, logo, mark } from '../markup.js';
+import { STILL, hash, press, set, timeline } from '../scene.js';
 
-/** What you can put on something. An event is named by the thing itself. */
+/** An alarm clock. The one for events has a flash on its face. */
+const clock = (kind = 'time') => `<svg class="aw__c" data-c="${kind}" viewBox="0 0 40 44" aria-hidden="true"><path class="bell" d="M3.5 13a7 7 0 0 1 11-8zM36.5 13a7 7 0 0 0-11-8z"/><path class="leg" d="M10 36l-3.5 5M30 36l3.5 5"/><circle class="rim" cx="20" cy="23" r="16"/><circle class="face" cx="20" cy="23" r="12"/><path class="hand" d="${kind === 'event' ? 'M21.5 14.5L15 24h4.5l-1.5 7.5L25 22h-4.5z' : 'M20 15v8l5 3.5'}"/></svg>`;
 const WHENS = [['half', 'Every 30 minutes'], ['nine', 'Weekdays at 9:00'], ['once', 'Once, in 20 minutes'], ['event', 'When something happens']];
-/** A thing: its icon or logo, name and kind, the event it knows and what that sets off, and what a time sets off. `on` is there from the start. */
-const PLACES = [
-  { icon: 'cloud', name: 'Production', kind: 'Environment', event: 'A deploy fails', does: 'Find out why', timed: 'Run the smoke tests', on: 'event' },
-  { icon: 'database', name: 'orders', kind: 'Database', event: 'A finding appears', does: 'Look at the slow query', timed: 'Look for slow queries', on: 'nine' },
-  { icon: 'server', name: 'build-1', kind: 'Machine', event: 'An Action starts on it', does: 'Run your checks first', timed: 'Check for updates' },
-  { icon: 'pulse', name: 'api', kind: 'Health check', event: 'It goes down', does: 'Read the logs', timed: 'Sum up how it did', on: 'event' },
-  { icon: 'layers', name: 'Nightly', kind: 'Backup', event: 'A backup fails', does: 'Free some space', timed: 'Restore a copy and check it', on: 'event' },
-  { icon: 'bot', name: 'Release captain', kind: 'Bot', event: 'A release branch appears', does: 'Prepare the release', timed: 'See what is left to ship', on: 'nine' },
-  { logo: 'github', name: 'rye-shop', kind: 'Repository', event: 'Code is pushed', does: 'Deploy that commit', timed: 'Look for old packages', on: 'half' },
-  { logo: 'sentry', name: 'Shop errors', kind: 'Sentry', event: 'A new issue', does: 'Trace the error', timed: 'Group what came in' },
-  { icon: 'machines', name: 'mac-studio', kind: 'Machine', event: 'An Action starts on it', does: 'Run your checks first', timed: 'Restart if it needs to', on: 'nine' },
-  { icon: 'branch', name: 'Pull request 142', kind: 'Pull request', event: 'A check fails', does: 'Investigate it', timed: 'Answer new comments', on: 'event' },
-  { icon: 'folder', name: 'Invoices', kind: 'Folder', event: 'A file arrives', does: 'Summarise it', timed: 'Sort what came in', on: 'event' },
-  { logo: 'discord', name: '#help', kind: 'Conversation', event: 'A message arrives', does: 'Answer in the thread', timed: 'Sum up open questions' },
-  { icon: 'chart', name: 'Orders a day', kind: 'Shared number', event: 'It leaves its usual range', does: 'Say so, with the chart', timed: 'Send the chart' },
-  { icon: 'issue', name: 'agent-ok', kind: 'Task label', event: 'A Task gets the label', does: 'Fix it, open a pull request', timed: 'Take the next Task' },
-  { icon: 'person', name: 'Reviewer', kind: 'Role', event: 'A turn finishes', does: 'Review the change', timed: 'Review what is open' },
-  { icon: 'cloud', name: 'Staging', kind: 'Environment', event: 'A deploy finishes', does: 'Run the smoke tests', timed: 'Bring its data up to date', on: 'once' },
-  { icon: 'rocket', name: 'Deploy an app', kind: 'Action', event: 'Before it runs', does: 'Run the release tests', timed: 'Deploy what is ready' },
-  { icon: 'channels', name: 'New order', kind: 'Webhook', event: 'It is called', does: 'File the order', timed: 'Try what failed again' },
+const bars = (list) => list.map((h) => `<i style="--h:${h}%"></i>`).join('');
+
+/** A thing: its key, name and kind, the event it knows and what that sets off, what a time sets off, the clock on it from the start, and how it looks. */
+const THINGS = [
+  ['pr', 'Pull request 142', 'Pull request', 'A check fails', 'Investigate it', 'Answer new comments', 'event', '<b>Fix the total on receipts</b><em>lint</em><em>types</em><em data-x>tests</em><em>build</em>'],
+  ['db', 'orders', 'Database', 'A finding appears', 'Look at the slow query', 'Look for slow queries', 'nine', [['Maya', '12.40'], ['Jonas', '8.00'], ['Priya', '21.50'], ['Leo', '4.20']].map(([a, b], i) => `<span${i === 2 ? ' data-x' : ''}><b>${a}</b><i>${b}</i></span>`).join('')],
+  ['repo', 'rye-shop', 'Repository', 'Code is pushed', 'Deploy that commit', 'Look for old packages', 'half', `${logo('github')}<i></i><i></i><i></i><i data-x></i>`],
+  ['chat', '#help', 'Conversation', 'A message arrives', 'Answer in the thread', 'Sum up open questions', '', `<span>${logo('discord')}<b>Do you ship on Sundays?</b></span><span data-x><b>Yes, until noon.</b></span>`],
+  ['server', 'build-1', 'Machine', 'An Action starts on it', 'Run your checks first', 'Check for updates', '', '<i></i><i></i><i></i>'],
+  ['health', 'api', 'Health check', 'It goes down', 'Read the logs', 'Sum up how it did', 'event', '<svg viewBox="0 0 200 60" aria-hidden="true"><path d="M0 38h52l7-20 10 34 8-14h123"/><path data-x d="M0 38h52l7-20 10 34 8-14h24l8 18h26l8-18h57"/></svg>'],
+  ['number', 'Orders a day', 'Shared number', 'It leaves its usual range', 'Say so, with the chart', 'Send the chart', '', `<b>214</b><span>${bars([46, 58, 52, 66, 60, 72, 40])}</span>`],
+  ['task', 'agent-ok', 'Task label', 'A Task gets the label', 'Fix it, open a pull request', 'Take the next Task', '', '<i data-x></i><b>Wrong date on the invoice</b><em>agent-ok</em>'],
+  ['deploy', 'Production', 'Environment', 'A deploy fails', 'Find out why', 'Run the smoke tests', 'event', '<b>rye.example.com</b><i><s></s></i><em>Version 43</em>'],
+  ['folder', 'Invoices', 'Folder', 'A file arrives', 'Summarise it', 'Sort what came in', 'event', '<i data-x></i><s></s>'],
+  ['backup', 'Nightly', 'Backup', 'A backup fails', 'Free some space', 'Restore a copy and check it', 'event', '<i></i><i></i><i></i><i data-x></i>'],
+  ['bot', 'Release captain', 'Bot', 'A release branch appears', 'Prepare the release', 'See what is left to ship', 'nine', '<i></i><i></i>'],
+  ['hook', 'New order', 'Webhook', 'It is called', 'File the order', 'Try what failed again', '', '<span><b>1 rye loaf</b><b>2 cinnamon buns</b><b>€ 11.20</b></span>'],
+  ['sentry', 'Shop errors', 'Sentry', 'A new issue', 'Trace the error', 'Group what came in', '', `${logo('sentry')}<b data-x>1</b>`],
 ];
-/** The four on the session: when, what it sets off, and what the session says afterwards. */
+/** The four on the session: which clock, when, what it sets off, and what the session says afterwards. */
 const INSIDE = [['half', 'Every 30 minutes', 'Check the deploy', 'Still healthy. Nothing to do.'], ['nine', 'Weekdays at 9:00', 'Sum up yesterday', 'Two pull requests merged, one waits for you.'], ['event', 'When this turn finishes', 'Run the tests', '41 passed.'], ['event', 'When a check fails', 'Find out why', 'A date in a test was fixed to this year. Repaired.']];
-const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'], FROM = 8.4, TO = 11.9, HOUR = 8, DAY = (TO - FROM) * HOUR, GLOW = 2.8; // the part of a day that is played, seconds an hour takes, seconds a start is shown
-const NINE = (9 - FROM) * HOUR, HALF = HOUR / 2, ONCE = HOUR / 3;
-const dial = '<svg class="aw__o" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="9.5" pathLength="100"/><path d="M12 12V6.500"/></svg>'.replace('6.500', '6.5');
-const says = (p, when) => (when === 'event' ? p.event : WHENS.find(([k]) => k === when)[1]), does = (p, when) => (when === 'event' ? p.does : p.timed);
-const place = (p, i) => `<button type="button" class="aw__p" data-i="${i}"${p.on ? ' data-on' : ''} aria-pressed="${!!p.on}"><span class="aw__g">${p.logo ? logo(p.logo) : `<canvas data-dot-icon="${p.icon}" data-size="44" aria-hidden="true"></canvas>`}${dial}</span><b>${p.name}</b><small>${p.on ? says(p, p.on) : p.kind}</small></button>`;
-const line = ([, , does2, back]) => `<li><span>${dial}From an automation · ${does2}</span><p>${back}</p></li>`;
+const kindOf = (when) => (when === 'event' ? 'event' : 'time'), says = (p, when) => (when === 'event' ? p[3] : WHENS.find(([k]) => k === when)[1]), does = (p, when) => (when === 'event' ? p[4] : p[5]);
+const thing = (p, i) => `<button type="button" class="aw__p" data-k="${p[0]}" style="--i:${i};--r:${((hash(i, 2) - 0.5) * 5).toFixed(1)}deg;--y:${Math.round((hash(i, 6) - 0.5) * 18)}px"${p[6] ? ' data-on' : ''} aria-pressed="${!!p[6]}"><span class="aw__x aw__x--${p[0]}">${p[7]}</span><span class="aw__clip">${clock(kindOf(p[6]))}</span><b>${p[1]}</b><small>${p[6] ? says(p, p[6]) : p[2]}</small></button>`;
+const line = ([when, name, what, back]) => `<li>${clock(kindOf(when))}<p><span>${name}: ${what[0].toLowerCase()}${what.slice(1)}</span>${back}</p></li>`;
 
-export const html = `<div class="aw"><div class="aw__k" role="group" aria-label="Pick a when">${WHENS.map(([k, n], i) => `<button type="button" aria-pressed="${!i}">${k === 'event' ? sign('action') : dial}${n}</button>`).join('')}</div>
-  <p class="aw__n"><b class="tnum">Monday, 9:00</b><span aria-live="polite">Now press anything to put it there.</span></p>
-  <div class="aw__f"><div class="aw__side">${PLACES.slice(0, 9).map(place).join('')}</div>
-    <div class="aw__s"><p class="aw__h">${mark('claude')}<b>Fix login</b><span>A session, still open</span></p>
-      <div class="aw__a" role="group" aria-label="Automations in this session">${INSIDE.map(([, when, what]) => `<button type="button" aria-pressed="true">${dial}<span><b>${when}</b>${what}</span></button>`).join('')}</div>
-      <ul class="aw__t">${INSIDE.map(line).slice(0, 3).join('')}</ul></div>
-    <div class="aw__side">${PLACES.slice(9).map((p, i) => place(p, i + 9)).join('')}</div></div></div>`;
+export const html = `<div class="aw"><div class="aw__k" role="group" aria-label="Pick a trigger">${WHENS.map(([k, n], i) => `<button type="button" aria-pressed="${!i}">${clock(kindOf(k))}${n}</button>`).join('')}</div>
+  <div class="aw__f">${THINGS.slice(0, 2).map(thing).join('')}
+    <div class="aw__s"><p class="aw__h">${mark('claude')}<b>Fix login</b><span>A session, still open</span></p><ul>${INSIDE.map(line).join('')}</ul>
+      <div class="aw__a" role="group" aria-label="Triggers on this session">${INSIDE.map(([when, name, what]) => `<button type="button" aria-pressed="true" aria-label="${name}: ${what}">${clock(kindOf(when))}</button>`).join('')}</div></div>
+    ${THINGS.slice(2).map((p, i) => thing(p, i + 2)).join('')}</div>
+  <p class="aw__n" aria-live="polite">Pick a trigger, then press anything.</p>
+  ${facts([['Before or after an Action', 'Deploy an app waits until your release tests have passed. Every commit can start your checks.'], ['After a deploy, too', 'When a deploy to Staging finishes, run the smoke tests, or bring its data up to date once a night.'], ['On a Role', 'Whenever a turn finishes, your Reviewer reviews the change, and every morning whatever is still open.'], ['On the computer itself', 'mac-studio looks for updates and restarts if it needs to, at the hour you choose.']])}</div>`;
 
-export function mount(host, paintIcons) {
-  const el = host.querySelector('.aw'), picks = [...el.querySelectorAll('.aw__k button')], clockNode = el.querySelector('.aw__n b'), saysNode = el.querySelector('.aw__n span'), feed = el.querySelector('.aw__t'), nodes = [...el.querySelectorAll('.aw__p')], own = [...el.querySelectorAll('.aw__a button')];
-  let pick = 0, day = 0, now = STILL ? NINE + 1 : 0, held = 0;
-  /** One automation: what it is on, when it runs, and since when it counts. `first` starts it soon after you put it there, so you see it work. */
-  const make = (node, when, i) => ({ node, when, since: now, lit: -9, done: false, first: 0, wait: 5 + hash(i, 3) * 15 });
-  const put = PLACES.map((p, i) => (p.on ? make(nodes[i], p.on, i) : null)), inside = INSIDE.map(([when], i) => ({ ...make(own[i], when, i + 40), wait: [0, 0, 7, 12][i] }));
-  /** How far it is on its way to its next start, from 0 to 1, and whether that moment was passed since the last frame. */
-  function toward(a, was) {
-    if (a.done) return [1, false];
-    if (a.when === 'half') { const k = (now % HALF) / HALF; return [k, k < (was % HALF) / HALF && now > was]; }
-    if (a.when === 'nine') return [now >= NINE ? (now - NINE) / DAY : 1 - (NINE - now) / DAY, was < NINE && now >= NINE];
-    const takes = a.when === 'once' ? ONCE : a.first || a.wait, since = now - a.since; return [clamp(since / takes), was - a.since < takes && since >= takes];
+const EVERY = { half: 13, nine: 21, event: 16, once: 1e9 }, HIT = 1.1, WORK = 3.4, FLY = 0.55; // seconds between two rings, what happens first, how long the work shows, the clock's way
+export function mount(host) {
+  const el = host.querySelector('.aw'), picks = [...el.querySelectorAll('.aw__k button')], nodes = [...el.querySelectorAll('.aw__p')], own = [...el.querySelectorAll('.aw__a button')], feed = el.querySelector('.aw__s ul'), note = el.querySelector('.aw__n');
+  let pick = 0, now = 0, held = 0, gift = 0.4;
+  const make = (when, at) => ({ when, at, last: -99 }), put = THINGS.map((p, i) => (p[6] ? make(p[6], 0.1 + ((i * 5) % 14) * 0.8) : null)), inside = INSIDE.map(([when], i) => make(when, [9.2, 13.8, 2.4, 18.4][i]));
+  const caption = (i, text) => set(nodes[i].lastElementChild, text);
+  /** Clip a clock onto a thing, or take it off. It flies over from the row above. */
+  function clip(i, w, byHand) {
+    const p = THINGS[i], node = nodes[i], when = WHENS[w][0], holder = node.querySelector('.aw__clip'); holder.innerHTML = clock(kindOf(when)); put[i] = make(when, now + FLY + 0.7); node.toggleAttribute('data-on', true); node.setAttribute('aria-pressed', 'true'); caption(i, says(p, when));
+    if (STILL) { node.setAttribute('data-lit', ''); caption(i, does(p, when)); } else { const from = picks[w].firstElementChild.getBoundingClientRect(), to = holder.getBoundingClientRect(); holder.animate([{ transform: `translate(${from.x - to.x}px,${from.y - to.y}px) scale(.8)` }, { transform: 'none' }], { duration: FLY * 1000, easing: 'cubic-bezier(.3, .7, .2, 1.1)' }); }
+    if (byHand) set(note, `${says(p, when)}: ${does(p, when)[0].toLowerCase()}${does(p, when).slice(1)}. On ${p[1]}.`);
   }
-  function step(a, was, shownNow, name, start) {
-    const [k, due] = toward(a, was); if (due) { a.lit = shownNow; if (a.when === 'once') a.done = true; else if (a.when === 'event') { a.since = now; a.first = 0; } start?.(); }
-    const lit = shownNow - a.lit < GLOW && shownNow >= a.lit; a.node.toggleAttribute('data-lit', lit); a.node.toggleAttribute('data-event', a.when === 'event'); a.node.style.setProperty('--k', a.when === 'event' ? 0 : k.toFixed(3)); if (name) name(lit, a.done);
-  }
-  const write = (i) => { const node = document.createElement('template'); node.innerHTML = line(INSIDE[i]); feed.prepend(node.content.firstChild); while (feed.children.length > 4) feed.lastElementChild.remove(); };
-
-  const scene = timeline({ el, still: 1, frame(t, dt) {
-    const was = now; now += dt;
-    put.forEach((a, i) => { if (a) step(a, was, t, (lit, done) => set(a.node.lastElementChild, lit ? does(PLACES[i], a.when) : done ? 'Done' : says(PLACES[i], a.when))); });
-    inside.forEach((a, i) => { if (own[i].getAttribute('aria-pressed') === 'true') step(a, was, t, null, () => write(i)); });
-    if (now >= DAY) nextDay();
-    const hour = FROM + now / HOUR, minutes = Math.floor((hour % 1) * 60 / 5) * 5; set(clockNode, `${DAYS[day]}, ${Math.floor(hour)}:${String(minutes).padStart(2, '0')}`);
-    if (held && t > held) { held = 0; set(saysNode, 'Now press anything to put it there.'); }
+  function off(i) { put[i] = null; for (const a of ['data-on', 'data-lit', 'data-hit', 'data-ring']) nodes[i].removeAttribute(a); nodes[i].setAttribute('aria-pressed', 'false'); caption(i, THINGS[i][2]); }
+  const scene = timeline({ el, still: 1, frame(_, dt) {
+    if (STILL) { put.forEach((a, i) => { if (a && i % 2) { nodes[i].setAttribute('data-lit', ''); caption(i, does(THINGS[i], a.when)); } }); return; }
+    now += dt;
+    put.forEach((a, i) => {
+      if (!a) return; if (now >= a.at) { a.last = a.at; a.at += EVERY[a.when]; } const since = now - a.last, hit = a.when === 'event' && since < HIT, lit = since < WORK && !hit, node = nodes[i], had = node.hasAttribute('data-lit') || node.hasAttribute('data-hit');
+      node.toggleAttribute('data-hit', hit); node.toggleAttribute('data-lit', lit); node.toggleAttribute('data-ring', since < 1 + (a.when === 'event' ? HIT : 0) && !hit); if (hit || lit) caption(i, hit ? THINGS[i][3] : does(THINGS[i], a.when)); else if (had) caption(i, a.when === 'once' ? 'Done' : says(THINGS[i], a.when));
+    });
+    inside.forEach((a, i) => { if (own[i].getAttribute('aria-pressed') !== 'true') return; if (now >= a.at) { a.last = a.at; a.at += 21; const row = document.createElement('template'); row.innerHTML = line(INSIDE[i]); feed.prepend(row.content.firstChild); while (feed.children.length > 4) feed.lastElementChild.remove(); } own[i].toggleAttribute('data-ring', now - a.last < 1); });
+    // Until somebody plays, a clock finds a new place now and then.
+    if (now > gift && now > held) { gift = now + 6.5; const free = put.findIndex((a, i) => !a && hash(i, Math.floor(now)) > 0.35); if (free >= 0) { const w = Math.floor(hash(free, now) * 4); press(picks, w); pick = w; clip(free, w); } else put.forEach((_, i) => { if (!THINGS[i][6]) off(i); }); }
   } });
-  function nextDay() { const shift = now; day = (day + 1) % 5; now = 0; [...put, ...inside].forEach((a) => { if (a) a.since -= shift; }); }
-  picks.forEach((b, i) => { b.onclick = () => { pick = i; press(picks, i); set(saysNode, 'Now press anything to put it there.'); }; });
-  nodes.forEach((node, i) => { node.onclick = () => {
-    const p = PLACES[i], when = WHENS[pick][0], off = put[i]?.when === when && !put[i].done; node.setAttribute('aria-pressed', String(!off)); node.toggleAttribute('data-on', !off);
-    if (off) { put[i] = null; node.removeAttribute('data-lit'); node.removeAttribute('data-event'); node.style.removeProperty('--k'); set(node.lastElementChild, p.kind); set(saysNode, `Taken off ${p.name}.`); }
-    // Nobody should wait for it: a morning time jumps to just before nine, an event happens soon.
-    else { if (when === 'nine' && !STILL) { nextDay(); now = NINE - 1.6; } put[i] = make(node, when, i); put[i].first = 1.8; set(node.lastElementChild, STILL ? does(p, when) : says(p, when)); if (STILL) node.setAttribute('data-lit', ''); set(saysNode, `${says(p, when)}: ${does(p, when)[0].toLowerCase()}${does(p, when).slice(1)}. On ${p.name}.`); }
-    held = scene.t + 7;
-  }; });
-  own.forEach((b, i) => { b.onclick = () => { const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on)); if (on) { inside[i].since = now; if (STILL) write(i); } else b.removeAttribute('data-lit'); }; });
-  paintIcons(el);
+  picks.forEach((b, i) => { b.onclick = () => { held = now + 25; pick = i; press(picks, i); set(note, `${WHENS[i][1]}. Now press what it should work on.`); }; });
+  nodes.forEach((node, i) => { node.onclick = () => { held = now + 25; if (put[i]?.when === WHENS[pick][0]) { off(i); set(note, `Taken off ${THINGS[i][1]}.`); } else clip(i, pick, true); }; });
+  own.forEach((b, i) => { b.onclick = () => { held = now + 25; const on = b.getAttribute('aria-pressed') !== 'true'; b.setAttribute('aria-pressed', String(on)); set(note, on ? `${INSIDE[i][1]}: ${INSIDE[i][2][0].toLowerCase()}${INSIDE[i][2].slice(1)}. In Fix login.` : `Taken off Fix login.`); if (on) inside[i].at = now + 0.6; }; });
+  return scene;
 }

@@ -47,7 +47,7 @@ async function fetchServerObservation(baseUrl, {
   else signal?.addEventListener('abort', abortForCaller, { once: true });
   const t = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const url = baseUrl.replace(/\/+$/, '') + path;
+    const url = path ? baseUrl.replace(/\/+$/, '') + path : baseUrl;
     const res = await fetch(url, { method: 'GET', signal: ctl.signal, ...(headers ? { headers, redirect: 'manual' } : {}) });
     const text = await res.text();
     let json = null;
@@ -59,12 +59,13 @@ async function fetchServerObservation(baseUrl, {
     return {
       ok: res.ok && isCanonicalHappierHealthPayload(json),
       ready: res.ok && isServerStartupReadyHealthPayload(json),
+      httpOk: res.ok,
       status: res.status,
       json,
       text,
     };
   } catch {
-    return { ok: false, ready: false, status: null, json: null, text: null };
+    return { ok: false, ready: false, httpOk: false, status: null, json: null, text: null };
   } finally {
     clearTimeout(t);
     signal?.removeEventListener('abort', abortForCaller);
@@ -218,15 +219,21 @@ export async function waitForServerReady(url, {
     migrationTimeoutMs: timeoutMs,
   });
   deadline.startReadiness();
-  let earlyExitError = null;
+  const exited = new AbortController();
+  const lifetime = signal ? AbortSignal.any([signal, exited.signal]) : exited.signal;
   const onExit = (code, signal) => {
-    earlyExitError = new Error(formatServerReadyEarlyExit(url, code, signal));
+    exited.abort(new Error(formatServerReadyEarlyExit(url, code, signal)));
   };
   const throwIfAborted = () => {
     if (signal?.aborted) {
       throw signal.reason ?? new Error(`Server readiness cancelled at ${url}`);
     }
+    if (exited.signal.aborted) {
+      throw withServerError(exited.signal.reason, childProcess);
+    }
   };
+  const observationBudget = () =>
+    Math.min(STACK_LISTENER_OBSERVATION_TIMEOUT_MS, Math.max(1, deadline.getDeadlineMs() - Date.now()));
   throwIfAborted();
   // Metadata and listener-only commands do not consume authenticated Home
   // readiness. Load its Protocol graph only at the startup readiness boundary.
@@ -234,8 +241,9 @@ export async function waitForServerReady(url, {
   const home = readHomeDescriptorReadinessContext({ env, cliHomeDir, serverUrl: url, serverId });
 
   if (childProcess && typeof childProcess.once === 'function') {
-    if (childProcess.exitCode !== null && childProcess.exitCode !== undefined) {
-      throw withServerError(new Error(formatServerReadyEarlyExit(url, childProcess.exitCode, null)), childProcess);
+    if (childProcess.exitCode != null || childProcess.signalCode != null) {
+      onExit(childProcess.exitCode, childProcess.signalCode);
+      throwIfAborted();
     }
     childProcess.once('exit', onExit);
   }
@@ -243,9 +251,6 @@ export async function waitForServerReady(url, {
   try {
     while (true) {
       throwIfAborted();
-      if (earlyExitError) {
-        throw withServerError(earlyExitError, childProcess);
-      }
       if (deadline.isExpired()) {
         const childAlive = childProcess
           && childProcess.exitCode == null
@@ -259,8 +264,8 @@ export async function waitForServerReady(url, {
         // client sign-in settles separately from server availability.
         // eslint-disable-next-line no-await-in-loop
         const health = await fetchServerObservation(url, {
-          signal,
-          timeoutMs: Math.min(STACK_LISTENER_OBSERVATION_TIMEOUT_MS, Math.max(1, deadline.getDeadlineMs() - Date.now())),
+          signal: lifetime,
+          timeoutMs: observationBudget(),
           ...(home?.headers ? { path: '/v1/features/authenticated', headers: home.headers } : {}),
         });
         throwIfAborted();
@@ -272,27 +277,20 @@ export async function waitForServerReady(url, {
           }
           return readiness;
         }
-        if (!home) {
-          try {
-            const res = await fetch(url, { method: 'GET', signal });
-            const text = await res.text();
-            if (res.ok && text.includes('Welcome to Happier Server!')) {
-              return { status: 'ready' };
-            }
-          } catch {
-            // ignore
+        if (!home && !deadline.isExpired()) {
+          const root = await fetchServerObservation(url, { signal: lifetime, timeoutMs: observationBudget(), path: '' });
+          throwIfAborted();
+          if (root.httpOk && root.text.includes('Welcome to Happier Server!')) {
+            return { status: 'ready' };
           }
         }
       }
       try {
-        await delay(intervalMs, undefined, signal ? { signal } : undefined);
+        await delay(Math.min(intervalMs, Math.max(0, deadline.getDeadlineMs() - Date.now())), undefined, { signal: lifetime });
       } catch (error) {
-        if (signal?.aborted) throw signal.reason ?? error;
+        throwIfAborted();
         throw error;
       }
-    }
-    if (earlyExitError) {
-      throw withServerError(earlyExitError, childProcess);
     }
     if (deadline.getPhase() === 'migration') {
       throw new Error(`Server migration timed out before readiness at ${url}`);

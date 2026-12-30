@@ -79,6 +79,10 @@ function runtimeFixture(policy: FollowPolicyV1 = { preset: 'quiet' }, sourceCoun
         },
         sessionFollowEdge: {
             findMany: vi.fn(async () => edgeExists ? edges : []),
+            findFirst: vi.fn(async ({ where }: { where: { managerSourceSessionId: { in: string[] }; destinationSessionId: string } }) =>
+                edgeExists ? edges.find(candidate => candidate.relation === 'manager'
+                    && candidate.destinationSessionId === where.destinationSessionId
+                    && where.managerSourceSessionId.in.includes(candidate.sourceSessionId)) ?? null : null),
             findUnique: vi.fn(async () => edgeExists ? edge : null),
             updateMany: vi.fn(async ({ data }: { data: Partial<typeof edge> }) => {
                 Object.assign(edge, data);

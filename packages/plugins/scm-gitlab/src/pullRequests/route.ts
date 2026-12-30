@@ -6,7 +6,8 @@ export function readGitlabMergeRequestUrl(
 ): Readonly<{ repositoryPath: string; iid: string }> | null {
   let url: URL;
   try { url = new URL(value); } catch { return null; }
-  if (url.origin !== origin.origin || url.username || url.password || url.search || url.hash) return null;
+  if (url.origin !== origin.origin || url.username || url.password || url.search) return null;
+  if (url.hash && !/^#note_[0-9]+$/u.test(url.hash)) return null;
   const prefix = `${origin.pathPrefix}/`;
   if (!url.pathname.startsWith(prefix)) return null;
   const match = /^(.+)\/-\/merge_requests\/([1-9][0-9]*)$/u.exec(url.pathname.slice(prefix.length));

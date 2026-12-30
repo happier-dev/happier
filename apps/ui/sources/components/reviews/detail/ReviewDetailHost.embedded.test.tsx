@@ -32,6 +32,8 @@ const [
 ]);
 const { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } =
   await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+const { useRouter } = await import('expo-router');
+const { reviewViewRoute } = await import('@/components/artifacts/artifactViewRoute');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
@@ -44,7 +46,7 @@ afterEach(async () => {
 });
 
 async function setupBoundRound(namedReviewer = false, card?: Readonly<{
-  onSettled: () => void; comments: Readonly<{ answered: Promise<void>; status: number }> }>) {
+  onSettled: () => void; comments: Readonly<{ answered: Promise<void>; status: number }> }>, detailless = false) {
   vi.stubGlobal('matchMedia', (query: string) => ({
     matches: query === '(pointer: fine)' || query === '(hover: hover)',
     addEventListener() {}, removeEventListener() {},
@@ -74,13 +76,13 @@ async function setupBoundRound(namedReviewer = false, card?: Readonly<{
     state: 'open',
     roundOrdinal: 2,
     findingIdentity: '7'.repeat(64),
-    finding: {
+    ...(detailless ? { anchor: { kind: 'line' as const, filePath: 'src/retry.ts', line: 3 }, body: 'Saved without its details' } : { finding: {
       id: 'round-2',
       title: 'Later round finding',
       summary: 'Only in round 2',
       severity: 'low',
       category: 'correctness',
-    },
+    } }),
   });
   const requests: string[] = [];
   let storedRow: ReturnType<typeof createPlainArtifactHttpFixture> | undefined;
@@ -153,7 +155,7 @@ async function setupBoundRound(namedReviewer = false, card?: Readonly<{
     target: { kind: 'session', sessionId: 'pull-request-page' }, serverId: fixture.scope.serverId } });
   const embedded = (
     <PluginUiPresentationHostProviderInternal host={host}>
-      {host.renderReviewRoundFindings!({ reviewId, roundOrdinal: 1, onSettled: card?.onSettled })}
+      {host.renderReviewRoundFindings!({ reviewId, roundOrdinal: detailless ? 2 : 1, onSettled: card?.onSettled })}
     </PluginUiPresentationHostProviderInternal>
   );
   return { view: fixture, embedded, reviewId, first, second, requests };
@@ -164,16 +166,16 @@ async function setupBoundRound(namedReviewer = false, card?: Readonly<{
 // seam (a Review id and the host's Home, no Artifact in hand), so the record comes from the Review detail read over the
 // Home HTTP and Artifact boundary fixtures, as the Home serves them.
 it("embeds the bound round's findings with the Review page's decisions, paging and each reviewer's reason", async () => {
-  const { view, embedded, reviewId, first, second, requests } = await setupBoundRound();
+  const { view, embedded, reviewId, first, requests } = await setupBoundRound();
   const screen = await view.render(embedded);
   const textOf = (testID: string) => screen.findByTestId(testID)?.findAll((node) => typeof node.type === 'string')
     .flatMap((node) => node.children).filter((child): child is string => typeof child === 'string').join('') ?? '';
   try {
-    // The Review's findings, as its page lists them; the bound round decides their round words.
+    // The bound round's own findings; a later round's finding stays with its round.
     await vi.waitFor(() =>
       expect(
         screen.findAllByType(ReviewFindingRow).map((row) => row.props.rowId),
-      ).toEqual([first.id, second.id]),
+      ).toEqual([first.id]),
     { timeout: 10_000 });
     const row = () => screen.findAllByType(ReviewFindingRow).find((item) => item.props.rowId === first.id)!;
     // The page's own decision control and expansion, not a read-only copy.
@@ -217,6 +219,37 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
   }
 });
 
+// Plan 06 §4: "One by one" stands in both places. In a pull request more findings wait behind "Load more"; the walk is a
+// page of its own and reads them there, so the offer neither waits for them nor opens anything inside the tab.
+it('opens the one-by-one page from a pull request while more findings wait to be loaded', async () => {
+  const { view, embedded, reviewId } = await setupBoundRound();
+  const screen = await view.render(embedded);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:one-by-one')).not.toBeNull(), { timeout: 10_000 });
+    expect(screen.findHostByTestId('review-findings-load-more-comments')).not.toBeNull();
+    const { push } = useRouter();
+    vi.mocked(push).mockClear();
+    await screen.pressByTestIdAsync('review-findings:one-by-one');
+    expect(push).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(reviewId, { serverId: view.scope.serverId, roundOrdinal: 1, oneByOne: true }));
+    expect(screen.findHostByTestId('review-detail:embedded')).not.toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
+it('offers no way to Changes inside another page, which has no Changes to show', async () => {
+  const { view, embedded, second } = await setupBoundRound(false, undefined, true);
+  const screen = await view.render(embedded);
+  const testID = `review-detail:unavailable-finding:${second.id}`;
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId(testID)).not.toBeNull(), { timeout: 10_000 });
+    expect(screen.getTextContent()).toContain('Saved without its details');
+    expect(screen.findByTestId(`${testID}:action`)).toBeNull();
+  } finally {
+    await screen.unmount();
+  }
+});
+
 // The card that embeds the Review shows its own buttons once told: with the findings, or with the failure that stands in
 // for them, so a refused read never leaves the card without a way on.
 it.each([['the findings', 200], ['the failed read', 500]] as const)('tells the embedding card once %s can be drawn', async (_what, status) => {
@@ -231,7 +264,7 @@ it.each([['the findings', 200], ['the failed read', 500]] as const)('tells the e
     await act(async () => { answer(); });
     await vi.waitFor(() => expect(onSettled).toHaveBeenCalled(), { timeout: 10_000 });
     expect(screen.findHostByTestId('review-findings:loading')).toBeNull();
-    expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(status === 200 ? 2 : 0);
+    expect(screen.findAllByType(ReviewFindingRow)).toHaveLength(status === 200 ? 1 : 0);
   } finally {
     answer();
     await screen.unmount();
@@ -257,7 +290,7 @@ function CaptureReviewCommandInventory({ capture }: Readonly<{ capture: (invento
 }
 
 it('keeps page commands and People reads out of an embedded pull request Review', async () => {
-  const { view, embedded, reviewId, first, second, requests } = await setupBoundRound(true);
+  const { view, embedded, reviewId, first, requests } = await setupBoundRound(true);
   let inventory: ReturnType<typeof useCurrentUiContextCommandInventory> | undefined;
   const capture = (current: ReturnType<typeof useCurrentUiContextCommandInventory>) => { inventory = current; };
   const pageOnlyCommandKeys = () => inventory?.read().flatMap(({ command }) =>
@@ -270,7 +303,7 @@ it('keeps page commands and People reads out of an embedded pull request Review'
   try {
     await vi.waitFor(() => {
       const rows = screen.findAllByType(ReviewFindingRow);
-      expect(rows.map((row) => row.props.rowId)).toEqual([first.id, second.id]);
+      expect(rows.map((row) => row.props.rowId)).toEqual([first.id]);
       expect(rows[0]?.props.decisionEditable).toBe(true);
     }, { timeout: 10_000 });
     expect(pageOnlyCommandKeys()).toEqual([]);

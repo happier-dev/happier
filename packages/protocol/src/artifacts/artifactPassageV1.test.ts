@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { captureDocPassageV1, docPassageEditTargetV1, locateDocPassageV1, prepareDocEditBodyV1 } from './artifactPassageV1.js';
+import { captureDocPassageV1, docPassageEditTargetV1, locateDocPassageThreadV1, locateDocPassageV1, prepareDocEditBodyV1 } from './artifactPassageV1.js';
 
 const ref = { kind: 'doc' as const, artifactId: 'doc', serverId: 'home' };
 const revision = { headerVersion: 1, bodyVersion: 2 };
@@ -44,6 +44,70 @@ describe('revision-qualified Doc source operations', () => {
     expect(locateDocPassageV1({ target: { ...target, prefix: ' / ', suffix: '!' },
       source: `intro ${source}`, revision: later })).toEqual({ state: 'relocated', range: { start: start + 6, end: start + 11 } });
     expect(locateDocPassageV1({ target, source: 'gone', revision: later })).toEqual({ state: 'detached' });
+  });
+
+  it.each([
+    ['between two sentences', 'The wall is sound. Keep the old tiles. The door opens outward.'],
+    ['at the start of a paragraph', 'Keep the old tiles. The door opens outward.'],
+    ['at the end of a paragraph', 'The wall is sound. Keep the old tiles.'],
+    ['in a moved paragraph', 'The wall is sound. Keep the old tiles. The door opens outward.', true],
+  ] as const)('places a rewritten sentence %s at its new source range', (_case, paragraph, moves = false) => {
+    const quote = 'Keep the old tiles.';
+    const rewritten = 'Replace the tiles with slate.';
+    const source = `# Entrance\r\n\r\n${paragraph}\r\n\r\n# Garden`;
+    const start = source.indexOf(quote);
+    const target = captureDocPassageV1({ ref, revision, source, range: { start, end: start + quote.length } });
+    const updated = paragraph.replace(quote, rewritten);
+    const later = { ...revision, bodyVersion: 3 };
+    const newSource = moves ? `# Garden\r\n\r\n${updated}\r\n\r\n# Entrance` : source.replace(paragraph, updated);
+    const newStart = newSource.indexOf(rewritten);
+    const location = { state: 'revised', range: { start: newStart, end: newStart + rewritten.length } };
+    expect(locateDocPassageV1({ target, source: newSource, revision: later })).toEqual(location);
+    expect(locateDocPassageThreadV1({ target, source: newSource, revision: later, messages: [] }))
+      .toMatchObject({ location, quote, quoteRevision: revision });
+  });
+
+  it.each([
+    ['repeated surrounding sentences', 'The wall is sound. Use slate. The door opens outward.\n\nThe wall is sound. Use ceramic. The door opens outward.'],
+    ['surrounding sentences in separate paragraphs', 'The wall is sound.\n\nUse slate. The door opens outward.'],
+    ['a deleted sentence', 'The wall is sound. The door opens outward.'],
+    ['more than one possible replacement sentence', 'The wall is sound. Use slate. Sweep daily. The door opens outward.'],
+    ['a changed surrounding sentence', 'The wall needs repairs. Use slate. The door opens outward.'],
+  ])('keeps the annotation detached with %s', (_case, newSource) => {
+    const quote = 'Keep the old tiles.';
+    const source = `The wall is sound. ${quote} The door opens outward.`;
+    const start = source.indexOf(quote);
+    const target = captureDocPassageV1({ ref, revision, source, range: { start, end: start + quote.length } });
+    expect(locateDocPassageV1({ target, source: newSource, revision: { ...revision, bodyVersion: 3 } }))
+      .toEqual({ state: 'detached' });
+  });
+
+  it('finds the single rewrite near the end of a long Document with many repeated prefixes', () => {
+    const quote = 'Keep the old tiles.';
+    const prefix = 'The wall is sound. ';
+    const suffix = ' The door opens outward.';
+    const earlier = `${prefix}Use plywood. The gate opens outward.\n\n`.repeat(20_000);
+    const source = `${earlier}${prefix}${quote}${suffix}`;
+    const start = earlier.length + prefix.length;
+    const target = captureDocPassageV1({ ref, revision, source, range: { start, end: start + quote.length } });
+    const rewritten = 'Use slate.';
+    expect(locateDocPassageV1({ target, source: `${earlier}${prefix}${rewritten}${suffix}`,
+      revision: { ...revision, bodyVersion: 3 } }))
+      .toEqual({ state: 'revised', range: { start, end: start + rewritten.length } });
+  });
+
+  it('refuses to apply an existing proposal over a rewritten sentence', () => {
+    const quote = 'Keep the old tiles.';
+    const source = `The wall is sound. ${quote} The door opens outward.`;
+    const start = source.indexOf(quote);
+    const target = captureDocPassageV1({ ref, revision, source, range: { start, end: start + quote.length } });
+    const later = { ...revision, bodyVersion: 3 };
+    const newSource = source.replace(quote, 'Use slate.');
+    expect(locateDocPassageThreadV1({ target, source: newSource, revision: later, messages: [], purpose: 'propose' }).location)
+      .toEqual({ state: 'detached' });
+    expect(() => prepareDocEditBodyV1({ ref, source: newSource, revision: later,
+      proposal: { target, baseRevision: revision, before: quote, after: 'Use ceramic.', reason: '' } }))
+      .toThrow('version_mismatch');
   });
 
   it('replaces exactly the reviewed occurrence, also in a later version that still has it once', () => {

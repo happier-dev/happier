@@ -6,10 +6,14 @@ import { getTempData, peekTempData, type NewSessionData } from '@/utils/sessions
 
 // These fields carry placement and its Home/Account context. The local
 // suggestion travels with that placement so declining a move also drops its text.
-type TargetEntryParams = NewSessionRouteDto & Readonly<{ suggestedPrompt?: string }>;
+type TargetEntryParams = NewSessionRouteDto & Readonly<{
+    suggestedPrompt?: string;
+    suggestedDirectory?: string;
+}>;
 const placementRouteKeys = ['machineId', 'machinePoolId', 'spawnServerId', 'directory', 'directoryKind', 'path'] as const;
 const targetRouteKeys = [
-    ...placementRouteKeys, 'machinePoolOverfull', 'draftServerId', 'draftAccountId', 'worktree', 'dataId', 'suggestedPrompt',
+    ...placementRouteKeys, 'machinePoolOverfull', 'draftServerId', 'draftAccountId', 'worktree', 'dataId',
+    'suggestedPrompt', 'suggestedDirectory',
 ] as const satisfies readonly (keyof TargetEntryParams)[];
 type TargetRouteParams = Pick<TargetEntryParams, typeof targetRouteKeys[number]>;
 

@@ -384,6 +384,29 @@ describe('TokenStorage (web) server-scoped credentials', () => {
         await expect(TokenStorage.getCredentials()).resolves.toEqual({ token: 'token-b', secret: 'secret-b' });
     });
 
+    it('retains the Home key saved by a second writer until that sign-in is reviewed', async () => {
+        restoreLocalStorage = installLocalStorageMock().restore;
+        const endpoint = 'https://reviewed-replacement.example.test';
+        const makeCredential = (accountId: string, seed: number) => ({
+            token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+            secret: encodeBase64(new Uint8Array(32).fill(seed), 'base64url'),
+        });
+        const original = makeCredential('one', 1);
+        const incoming = makeCredential('two', 2);
+        const newer = makeCredential('three', 3);
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, {}, original)).toBe(true);
+        const reviewedCredentials = await TokenStorage.getCredentialsForServerUrl(endpoint);
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, {}, newer)).toBe(true);
+        const reviewedWrite = { reviewedCredentials, preserveHistoricalEncryption: true };
+        await expect(TokenStorage.setCredentialsForServerUrl(endpoint, reviewedWrite, incoming))
+            .rejects.toThrow('Stored sign-in changed during review');
+        const current = await TokenStorage.getCredentialsForServerUrl(endpoint);
+        expect(current?.token === newer.token && holdsAccountE2eeMaterial(current)).toBe(true);
+        const reviewedAgain = { ...reviewedWrite, reviewedCredentials: current };
+        expect(await TokenStorage.setCredentialsForServerUrl(endpoint, reviewedAgain, incoming)).toBe(true);
+        expect((await TokenStorage.getCredentialsForServerUrl(endpoint))?.token === incoming.token).toBe(true);
+    });
+
     it('refuses an old credential removal after a new writer owns the same Home, and preserves idempotent absence', async () => {
         restoreLocalStorage = installLocalStorageMock().restore;
         const endpoint = 'https://guarded-removal.example.test';

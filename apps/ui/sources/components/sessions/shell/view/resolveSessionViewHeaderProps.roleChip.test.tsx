@@ -2,7 +2,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
-import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionRolesV1, writeSessionRoleIdV1ToMetadata } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
@@ -47,7 +47,7 @@ function input(id: string, roleId: string | null = 'orchestrator', name?: string
         isDataReady: true, session, sessionId: id,
         sessionInfoHref: `/session/${id}/info`, sessionRunsHref: `/session/${id}/runs`,
         sessionAutomationsHref: `/session/${id}/automations`, paneScopeId: `session:${id}`,
-         sessionAutomationsEnabledCount: 0, sessionExecutionRunsSupported: false,
+         sessionExecutionRunsSupported: false,
         showAutomations: false, shouldShowSubagentsButton: false, subagentActiveCount: 0,
         navigateWithBlurOnWeb: (action: () => void) => action(), handleHeaderExtraItemSelect: () => false,
         router: { push: () => {}, navigate: () => {} }, actionIconColor: '#000', headerTintColor: '#000',
@@ -159,7 +159,30 @@ describe('session header role chip', () => {
         const screen = await renderScreen(<>{resolveSessionViewHeaderProps(current).titleAccessory}</>);
         expect(screen.getTextContent()).toContain(t('roles.session.refusal.roleUnavailableTitle'));
         expect(screen.getTextContent()).not.toContain('missing-role');
-        expect(catalogReads()).toBe(0);
+        expect(catalogReads()).toBe(1);
+    });
+
+    it('names a changed Account role from its saved id before the chip opens', async () => {
+        const roleId = 'changed-role';
+        const role = { ...BUILT_IN_ROLES_V1.builder, name: 'Interface reviewer' };
+        const execute = createDefaultActionExecutor().execute;
+        expect(await execute('roles.create', { roleId, role }, {
+            surface: 'ui', authority: 'present_user', serverId: homeId,
+        })).toMatchObject({ ok: true });
+
+        const initial = input('role-chip-changed-role', null);
+        const session = { ...initial.session, metadata: writeSessionRoleIdV1ToMetadata(initial.session.metadata!, roleId) };
+        storage.setState({ sessions: { [session.id]: session } });
+        const requestsBeforeMount = harness.requests.length;
+        const screen = await renderScreen(<>{resolveSessionViewHeaderProps({ ...initial, session }).titleAccessory}</>);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(role.name));
+        expect(screen.getTextContent()).not.toContain(roleId);
+        expect(screen.findByTestId('session-role-popover')).toBeNull();
+        const artifactRequests = harness.requests.slice(requestsBeforeMount)
+            .filter(request => request.path.startsWith('/v1/artifacts'));
+        expect(artifactRequests.map(({ method, path }) => [method, path.split('?')[0]])).toEqual([
+            ['GET', '/v1/artifacts'], ['POST', '/v1/artifacts/read'],
+        ]);
     });
 
     it('names the Crew a lead runs before its folder, once, and leaves it off a member', () => {

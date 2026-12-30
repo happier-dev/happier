@@ -31,14 +31,13 @@ export function projectEmbedActivity(primary: SessionAwarenessOperationalPrimary
  */
 export function watchEmbedSessionActivity(input: Readonly<{
     sessionId: string;
-    onActivity: (activity: EmbedActivity) => void;
+    onActivity: (activity: EmbedActivity | undefined) => void;
     now?: () => number;
 }>): () => void {
     const now = input.now ?? Date.now;
-    let last: EmbedActivity | null = null;
+    let last: EmbedActivity | undefined;
     const report = (session: Session | undefined) => {
-        if (!session) return;
-        const activity = projectEmbedActivity(projectUiSessionAwareness(session, now()).operational.primary);
+        const activity = session ? projectEmbedActivity(projectUiSessionAwareness(session, now()).operational.primary) : undefined;
         if (activity === last) return;
         last = activity;
         input.onActivity(activity);

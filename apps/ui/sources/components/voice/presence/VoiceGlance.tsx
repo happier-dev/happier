@@ -21,6 +21,7 @@ import {
 } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readSessionRuntimeObservation } from '@/sync/domains/session/sessionRuntimeObservation';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
+import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import {
   getSessionName,
   getSessionStatus,
@@ -52,10 +53,12 @@ import {
 } from './VoiceStatusLine';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import {
+  formatHappierVoiceDuration,
   formatHappierVoiceResetDate,
+  type HappierVoiceMinutes,
   useHappierVoiceMinutes,
 } from '@/voice/minutes/happierVoiceMinutes';
-import { VoiceQuotaActions } from './VoiceQuotaActions';
+import { VoiceQuotaActions, VoiceQuotaActionsView } from './VoiceQuotaActions';
 import { VoiceVisualControls } from './VoiceBrowserControls';
 import { VoiceBrowserWorkCard } from './VoiceBrowserWorkCard';
 import { VoiceWaitingApprovals } from './VoiceWaitingApproval';
@@ -64,6 +67,12 @@ import { VoiceWaitingApprovals } from './VoiceWaitingApproval';
 const GLANCE_TURNS = 3;
 
 export type VoiceGlancePresentation = 'companion' | 'popover' | 'sheet';
+
+type VoiceGlanceQuota = Readonly<{
+  minutes: HappierVoiceMinutes | null;
+  onAddMinutes: () => void;
+  onSwitchOwnStack?: () => void;
+}>;
 
 /**
  * The Voice section: one component, three hosts (§4.3) — leading the Companion (WidgetFrame Plain),
@@ -83,6 +92,7 @@ export const VoiceGlance = React.memo(function VoiceGlance(
     fresh?: number;
     /** Read-aloud (`useVoiceReadAloud`, from the host): its word leads the status and its own Stop joins the transport. */
     readAloud?: VoiceReadAloud;
+    quota?: VoiceGlanceQuota;
     testID?: string;
   }>,
 ): React.ReactElement {
@@ -155,6 +165,7 @@ export const VoiceGlance = React.memo(function VoiceGlance(
               model={model}
               presentation={props.presentation}
               readAloud={props.readAloud}
+              quota={props.quota}
               testID={testID}
             />
             {/* One field through rest, call and end: it keeps its place and its words while the state above changes. */}
@@ -188,6 +199,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
     model: VoiceSurfaceViewModel;
     presentation: VoiceGlancePresentation;
     readAloud?: VoiceReadAloud;
+    quota?: VoiceGlanceQuota;
     testID: string;
   }>,
 ) {
@@ -196,6 +208,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
   const voice = model.attemptControl;
   const sheet = props.presentation === 'sheet';
   const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
+  const isActivelyFocused = useHostActivelyFocused();
   const turn = React.useMemo(() => ({
     canBargeIn: model.canBargeIn,
     onBargeIn: model.onBargeIn,
@@ -219,7 +232,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
     );
   }
   if (voice.quotaRecovery) {
-    return <VoiceGlanceQuotaRecovery model={model} presentation={props.presentation} testID={props.testID} />;
+    return <VoiceGlanceQuotaRecovery model={model} presentation={props.presentation} testID={props.testID} quota={props.quota} />;
   }
   const showTurns =
     model.activityFeedEnabled &&
@@ -243,6 +256,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
             accessibilityHint={voice.surfaceState === 'connecting' ? undefined : t('voicePresence.holdToTalkHint')}
             onPress={voice.onToggle}
             beginHoldToTalk={voice.beginHoldToTalk}
+            isActivelyFocused={isActivelyFocused}
           />
         ) : <VoiceMark voice={voice} size={sheet ? 64 : 44} />}
         <View style={styles.heroText}>
@@ -258,7 +272,7 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
         </View>
       </View>
       {model.hostedLeaseWarningMinutes === undefined ? null : (
-        <VoiceGlanceQuotaLow minutes={model.hostedLeaseWarningMinutes} sheet={sheet} testID={props.testID} />
+        <VoiceGlanceQuotaLow minutes={model.hostedLeaseWarningMinutes} sheet={sheet} testID={props.testID} quota={props.quota} />
       )}
       {showTurns ? <VoiceGlanceTurns turns={turns} sheet={sheet} /> : null}
       {model.activityFeedEnabled && !model.expanded && voice.canStop ? (
@@ -508,34 +522,34 @@ const VoiceGlanceEnded = React.memo(function VoiceGlanceEnded(
 
 
 const VoiceGlanceQuotaLow = React.memo(function VoiceGlanceQuotaLow(
-  props: Readonly<{ minutes: number; sheet: boolean; testID: string }>,
+  props: Readonly<{ minutes: number; sheet: boolean; testID: string; quota?: VoiceGlanceQuota }>,
 ) {
-  const balance = useHappierVoiceMinutes(true);
+  const balance = useHappierVoiceMinutes(props.quota === undefined);
   return (
     <View testID={`${props.testID}-quota-low`} style={props.sheet ? stylesheet.quotaLowSheet : stylesheet.quotaLow}>
       <Text style={[props.sheet ? stylesheet.captionSheet : stylesheet.caption, stylesheet.quotaLowText]}>
         {t('settingsVoice.pages.minutes.lowLeaseWarning', { minutes: props.minutes })}
       </Text>
-      <VoiceQuotaActions
-        minutes={balance}
-        sheet={props.sheet}
-        testID={props.testID}
-      />
+      {props.quota
+        ? <VoiceQuotaActionsView {...props.quota} sheet={props.sheet} testID={props.testID} />
+        : <VoiceQuotaActions minutes={balance} sheet={props.sheet} testID={props.testID} />}
     </View>
   );
 });
 
 const VoiceGlanceQuotaRecovery = React.memo(function VoiceGlanceQuotaRecovery(
-  props: Readonly<{ model: VoiceSurfaceViewModel; presentation: VoiceGlancePresentation; testID: string }>,
+  props: Readonly<{ model: VoiceSurfaceViewModel; presentation: VoiceGlancePresentation; testID: string; quota?: VoiceGlanceQuota }>,
 ) {
   const styles = stylesheet;
   const sheet = props.presentation === 'sheet';
   const voice = props.model.attemptControl;
-  const minutes = useHappierVoiceMinutes(true);
+  const liveMinutes = useHappierVoiceMinutes(props.quota === undefined);
+  const minutes = props.quota ? props.quota.minutes : liveMinutes;
+  const actionsLayout = { stopped: true, sheet, style: sheet ? stylesheet.stoppedControlsSheet : undefined, testID: props.testID };
   const stopped = voice.quotaRecovery === 'stopped';
-  const body = minutes && minutes.monthlyIncludedMinutes > 0 && Number.isFinite(minutes.resetsAtMs)
+  const body = minutes?.month && Number.isFinite(minutes.resetsAtMs)
     ? t('settingsVoice.pages.minutes.usedUpBody', {
-        minutes: minutes.monthlyIncludedMinutes,
+        duration: formatHappierVoiceDuration(minutes.month.includedSeconds),
         date: formatHappierVoiceResetDate(minutes.resetsAtMs),
       })
     : t('settingsVoice.pages.minutes.usedUpBodyShort');
@@ -554,15 +568,14 @@ const VoiceGlanceQuotaRecovery = React.memo(function VoiceGlanceQuotaRecovery(
           <VoiceTransport voice={voice} size="pill" testID={`${props.testID}-transport`} />
         </View>
       </View>
-      <VoiceQuotaActions
-        stopped
-        minutes={minutes}
-        sheet={sheet}
-        style={sheet ? stylesheet.stoppedControlsSheet : undefined}
-        testID={props.testID}
-        onSwitched={voice.onDismissFailedAttempt}
-        onResume={voice.onResumeAfterTopUp}
-      />
+      {props.quota
+        ? <VoiceQuotaActionsView {...props.quota} {...actionsLayout} />
+        : <VoiceQuotaActions
+            {...actionsLayout}
+            minutes={minutes}
+            onSwitched={voice.onDismissFailedAttempt}
+            onResume={voice.onResumeAfterTopUp}
+          />}
     </View>
   );
 });

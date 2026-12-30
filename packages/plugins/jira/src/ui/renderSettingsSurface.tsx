@@ -4,13 +4,13 @@ import { createTriageSourceSettingsSurface, type TriageSourceSettingsDraftFields
 import { TriageListScopeUnitsResultV1Schema, triageSourceBindingComponentsV1,
     type TriageScanContinuationV1, type TriageSourceScopeUnitV1 } from '@happier-dev/triage-protocol/v1';
 import { JIRA_PLUGIN_ID, JIRA_SOURCE_ID, JIRA_ACCOUNT_PURPOSE, JIRA_ACTIONS } from '../contracts.js';
-import { encodeJiraConfiguration, jiraConfiguredScopeUnits, jiraProjectIncluded, parseJiraConfiguration, selectJiraProjects,
+import { encodeJiraConfiguration, jiraConfiguredScopeUnits, parseJiraConfiguration, selectJiraProjects,
     JiraConfigurationSchema, JiraIssueTypesResultSchema, type JiraConfiguration, type JiraIssueTypesResult } from '../source/configurationContract.js';
 
 const issueTypesAction = { pluginId: JIRA_PLUGIN_ID, localId: JIRA_ACTIONS.issueTypes };
 const projectsAction = { pluginId: JIRA_PLUGIN_ID, localId: JIRA_ACTIONS.listScopeUnits };
 
-function ReadyFields({ draft, busy, onChange, configuration }: TriageSourceSettingsDraftFieldsPropsV1 & { configuration: JiraConfiguration }): React.ReactElement {
+function ReadyFields({ draft, busy, onChange, scopeMode, configuration }: TriageSourceSettingsDraftFieldsPropsV1 & { configuration: JiraConfiguration }): React.ReactElement {
     const text = usePluginTranslation();
     const update = (value: JiraConfiguration) => {
         const encoded = encodeJiraConfiguration(value);
@@ -19,12 +19,14 @@ function ReadyFields({ draft, busy, onChange, configuration }: TriageSourceSetti
     const latestDraft = React.useRef(draft);
     latestDraft.current = draft;
     const boundary = JSON.stringify([triageSourceBindingComponentsV1(draft.binding), draft.localInstanceKey]);
+    const readAllProjects = scopeMode === 'all';
     const [projects, setProjects] = React.useState<readonly TriageSourceScopeUnitV1[]>([]);
     const [projectRead, setProjectRead] = React.useState({ pending: true, failed: false });
     const [projectAttempt, retryProjects] = React.useReducer((value: number) => value + 1, 0);
     const projectCompletion = React.useRef<Promise<void>>(Promise.resolve());
     const { execute: readProjects } = useExecutePluginAction(projectsAction);
     React.useEffect(() => {
+        if (!readAllProjects) return;
         const controller = new AbortController();
         const previous = projectCompletion.current;
         const pending = (async () => {
@@ -52,7 +54,7 @@ function ReadyFields({ draft, busy, onChange, configuration }: TriageSourceSetti
         projectCompletion.current = pending;
         return () => controller.abort();
     // The native create-project directory depends on the site, not other edited fields.
-    }, [boundary, projectAttempt, readProjects]);
+    }, [boundary, projectAttempt, readAllProjects, readProjects]);
 
     const [directory, setDirectory] = React.useState<{ projectId: string; result: JiraIssueTypesResult }>();
     const [attempt, retry] = React.useReducer((value: number) => value + 1, 0);
@@ -82,8 +84,7 @@ function ReadyFields({ draft, busy, onChange, configuration }: TriageSourceSetti
         return () => controller.abort();
     }, [boundary, configuration.projectId, execute, attempt]);
     const result = directory?.projectId === configuration.projectId ? directory?.result : undefined;
-    const available = [...new Map([...jiraConfiguredScopeUnits(configuration), ...projects].map((unit) => [unit.id, unit])).values()]
-        .filter((unit) => jiraProjectIncluded(configuration, unit.id));
+    const available = readAllProjects ? [...projects] : jiraConfiguredScopeUnits(configuration);
     if (configuration.projectId !== undefined && !available.some((unit) => unit.id === configuration.projectId)) {
         available.push({ id: configuration.projectId, label: configuration.projectId });
     }
@@ -121,8 +122,8 @@ function ReadyFields({ draft, busy, onChange, configuration }: TriageSourceSetti
                     }} options={[{ value: '', label: text('plugins.jira.settings.typeNone', 'Not selected') },
                         ...result.issueTypes.map((type) => ({ value: type.id, label: type.name }))]} />} />}
         </ItemGroup>
-        {projectRead.pending && <LoadingState title={text('plugins.jira.settings.projectsLoading', 'Reading Jira projects')} />}
-        {projectRead.failed && <ErrorState title={text('plugins.jira.settings.projectsUnavailable', 'Jira projects unavailable')}
+        {readAllProjects && projectRead.pending && <LoadingState title={text('plugins.jira.settings.projectsLoading', 'Reading Jira projects')} />}
+        {readAllProjects && projectRead.failed && <ErrorState title={text('plugins.jira.settings.projectsUnavailable', 'Jira projects unavailable')}
             action={<Button variant="secondary" title={text('plugins.jira.settings.retry', 'Retry')} onPress={retryProjects} />} />}
         {configuration.projectId !== undefined && !result && <LoadingState title={text('plugins.jira.settings.typesLoading', 'Reading Jira issue types')} />}
         {configuration.projectId !== undefined && result?.kind === 'failed' && <ErrorState title={text('plugins.jira.settings.typesUnavailable', 'Jira issue types unavailable')}

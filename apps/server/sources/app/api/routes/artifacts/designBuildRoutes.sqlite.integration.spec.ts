@@ -1,0 +1,249 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import tweetnacl from 'tweetnacl';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import {
+    EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+    EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import {
+    computeExternalActionRequestEnvelopeDigestV1, encodeExternalActionHttpBodyV1,
+    encodeExternalActionResolvedTargetV1, signExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1 } from '@happier-dev/protocol/artifacts/artifactDesignBuildUploadV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealAesGcmPayloadWebCrypto, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { frameSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { ArtifactDesignBuildStoredV1Schema } from '@happier-dev/protocol/artifacts/artifactDesignBuildV1';
+import { deriveArtifactStoredKindV1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, iterateBinaryUploadFrameV1 } from '@happier-dev/transfers';
+import { createArtifact } from '@/app/artifacts/artifactWriteService';
+import { auth } from '@/app/auth/auth';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { artifactKeyFields, createEncryptionFixtureAccount } from '@/app/deployments/deploymentAccountRecipient.testkit';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
+import { db } from '@/storage/db';
+import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
+import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAttachmentApp } from '../discussions/discussionAttachments.testkit';
+import { artifactsRoutes } from './artifactsRoutes';
+
+let harness: LightSqliteHarness;
+beforeAll(async () => {
+    harness = await createLightSqliteHarness({ tempDirPrefix: 'aaw-built-save-routes-', initAuth: true, initEncrypt: true, initFiles: true,
+        env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } });
+}, 180_000);
+afterAll(async () => { await harness?.close(); });
+it('refuses widening before writes and returns typed states when the owner saves, reopens and deletes', async () => {
+    const [owner, reader] = await Promise.all([
+        db.account.create({ data: { encryptionMode: 'plain' } }),
+        db.account.create({ data: { encryptionMode: 'plain', username: 'build-reader' } }),
+    ]);
+    const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted' } });
+    const artifactId = randomUUID();
+    const stored = (value: unknown) => decodeBase64(encodePlainArtifactStoredContent(value));
+    expect(await createArtifact({ artifactId, actorUserId: owner.id,
+        header: stored({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Ledger' }),
+        body: stored({ body: 'work' }), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+    })).toMatchObject({ ok: true });
+    const grant = await db.artifactGrant.create({ data: { artifactId, principalKind: 'account', accountId: reader.id,
+        accessLevel: 'view', createdByAccountId: owner.id } });
+    const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+    const reference = { blobId: randomUUID(), width: 1, height: 1, mime: 'image/png', sizeBytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex') };
+    const built = { ...reference, blobId: randomUUID() };
+    const metadata = { requestId: randomUUID(), sessionId: session.id,
+        manifest: { t: 'plain', v: { views: [{ reference, built }] } },
+        blobs: [reference, built].map(({ blobId }) => ({ blobId, upload: { t: 'plain', storedSizeBytes: bytes.length } })),
+    };
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of iterateBinaryUploadFrameV1(metadata,
+        [reference, built].map(() => ({ bytes, storedSizeBytes: bytes.length })))) chunks.push(chunk);
+    const payload = Buffer.concat(chunks);
+    let actionAccountId = owner.id;
+    const { app, restoreEnvironment } = createAttachmentApp(() => actionAccountId, {
+        authenticate: request => { request.authTokenLegacy = false; },
+    });
+    artifactsRoutes(app);
+    const url = `/v1/artifacts/${artifactId}/design-builds`;
+    const append = () => app.inject({ method: 'POST', url, headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
+
+    try {
+        const widened = await append();
+        expect(widened.statusCode, widened.body).toBe(409);
+        expect(widened.json()).toMatchObject({ error: 'artifact_design_build_audience_widened',
+            readers: [{ principal: { kind: 'account', accountId: reader.id }, name: 'build-reader' }] });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId } })).toBe(0);
+        expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
+
+        // The guest owns the destination and can read the original Session. Neither grants publication custody.
+        const guestArtifactId = randomUUID();
+        expect(await createArtifact({ artifactId: guestArtifactId, actorUserId: reader.id,
+            header: stored({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Guest Design' }),
+            body: stored({ body: 'work' }), dataEncryptionKey: decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        })).toMatchObject({ ok: true });
+        await db.sessionGrant.create({ data: { sessionId: session.id, principalKind: 'account',
+            createdByAccountId: owner.id, accountId: reader.id, accessLevel: 'edit' } });
+        actionAccountId = reader.id;
+        const guest = await app.inject({ method: 'POST', url: `/v1/artifacts/${guestArtifactId}/design-builds`,
+            headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload });
+        expect(guest.statusCode, guest.body).toBe(503);
+        expect(guest.json()).toEqual({ error: 'artifact_content_unavailable' });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId: guestArtifactId } })).toBe(0);
+        expect(await db.artifactBlob.count({ where: { artifactId: guestArtifactId } })).toBe(0);
+        actionAccountId = owner.id;
+
+        await db.artifactGrant.delete({ where: { id: grant.id } });
+        const created = await append();
+        expect(created.statusCode, created.body).toBe(200);
+        expect(created.json()).toEqual({ number: 1 });
+        const replay = await append();
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toEqual({ number: 1 });
+        expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(2);
+
+        const retained = await app.inject({ url: `${url}/1` });
+        expect(retained.statusCode, retained.body).toBe(200);
+        expect(retained.json()).toMatchObject({ number: 1, manifest: metadata.manifest });
+        actionAccountId = reader.id;
+        expect((await app.inject({ url: `${url}/1` })).statusCode).toBe(404);
+        actionAccountId = owner.id;
+        const unknownBuild = await app.inject({ method: 'DELETE', url: `${url}/2` });
+        expect(unknownBuild.statusCode, unknownBuild.body).toBe(404);
+        expect.soft(unknownBuild.json()).toEqual({ error: 'artifact_design_build_not_found' });
+
+        const { number, createdAt, bytes: buildBytes } = retained.json();
+        expect.soft(ArtifactDesignBuildStoredV1Schema.safeParse({ number, createdAt, bytes: buildBytes, deleted: true }).success).toBe(false);
+
+        const deleted = await app.inject({ method: 'DELETE', url: `${url}/1` });
+        expect(deleted.statusCode, deleted.body).toBe(200);
+        const reopened = await app.inject({ url: `${url}/1` });
+        expect(reopened.statusCode, reopened.body).toBe(410);
+        expect(reopened.json()).toEqual({ error: 'artifact_design_build_deleted' });
+        expect((await app.inject({ url })).json()).toEqual({ builds: [] });
+        expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
+    } finally {
+        await app.close();
+        restoreEnvironment();
+    }
+}, 60_000);
+
+it.each(['plain', 'e2ee'] as const)('binds a %s signed Build upload to the Design in the original Save Action', async mode => {
+    const owner = await createEncryptionFixtureAccount(mode);
+    const serverId = await getOrCreateServerIdentityId();
+    const keys = tweetnacl.sign.keyPair();
+    const machine = await db.machine.create({ data: {
+        id: randomUUID(), accountId: owner.id, installationId: randomUUID(), installationPublicKey: new Uint8Array(keys.publicKey),
+        metadata: mode === 'plain' ? encodePlainMachineStoredContent({ host: 'build', platform: 'linux',
+            happyCliVersion: 'test', homeDir: '/home/build', happyHomeDir: '/home/build/.happier' }) : 'encrypted',
+        dataEncryptionKey: mode === 'plain' ? decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER) : null,
+        active: true, operationProtocolCapabilitiesRevision: 1,
+        operationProtocolCapabilities: { externalActionExecutionAuthorization: { protocolVersions: [1] } },
+    } });
+    const session = await db.session.create({ data: {
+        accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: mode, currentStorageState: 'hosted',
+    } });
+    await db.accessKey.create({ data: { accountId: owner.id, machineId: machine.id, sessionId: session.id, data: 'session-key' } });
+    const designId = randomUUID();
+    const otherDesignId = randomUUID();
+    const artifactKey = randomBytes(32);
+    const stored = async (value: unknown) => mode === 'plain'
+        ? decodeBase64(encodePlainArtifactStoredContent(value))
+        : await sealSessionDataKeyBundleV0(value, artifactKey);
+    for (const [artifactId, title] of [[designId, 'Intended'], [otherDesignId, 'Other']] as const) {
+        expect(await createArtifact({
+            actorUserId: owner.id, artifactId, kind: deriveArtifactStoredKindV1({ kind: DESIGN_WORK_ARTIFACT_KIND_V1 }),
+            header: await stored({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title }), body: await stored({ body: 'work' }),
+            ...await artifactKeyFields(mode, owner.id, artifactKey),
+        })).toMatchObject({ ok: true });
+    }
+
+    const requestId = randomUUID();
+    const action = { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_ACTION_IDS.builtSave };
+    const input = { action, input: { designArtifactRef: { kind: 'artifact', serverId, artifactId: designId },
+        requestId, sessionId: session.id, selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } }, views: [] } };
+    const binding = { serverIdentityId: serverId, accountId: owner.id, actionId: ACTION_INVOKE_ACTION_ID_V1,
+        authentication: { kind: 'account' as const, tokenEpoch: owner.tokenEpoch }, requestId,
+        target: { kind: 'session' as const, sessionId: session.id } };
+    const envelope = mode === 'plain' ? { v: 1 as const, requestId, target: binding.target, input }
+        : sealExternalActionRequestV2({ binding, input,
+            writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+            material: { type: 'dataKey', machineKey: randomBytes(32) }, randomBytes,
+            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+    const authorization = await auth.mintExternalActionExecutionAuthorization({
+        ...binding, machineId: machine.id, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+    }, {
+        requestEnvelope: envelope, verifiedPresentAccountCredential: true,
+        input: envelope.v === 1 ? envelope.input : { action: envelope.contributedAction },
+        contributedAction: envelope.v === 2 ? envelope.contributedAction : undefined,
+    });
+
+    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+        const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+        const sha256 = createHash('sha256').update(bytes).digest('hex');
+        const payloadBytes = mode === 'plain' ? bytes : frameSessionDataKeyBundleV0(await sealAesGcmPayloadWebCrypto(bytes, artifactKey));
+        const append = async (artifactId: string, blobIds: readonly string[]) => {
+            const path = ARTIFACT_DESIGN_BUILD_UPLOAD_PATH_V1.replace(':id', artifactId);
+            const [reference, built] = blobIds.map(blobId => ({ blobId, width: 1, height: 1, mime: 'image/png', sizeBytes: bytes.length, sha256 }));
+            const manifest = { views: [{ reference, built }] };
+            const metadata = { requestId, sessionId: session.id,
+                manifest: mode === 'plain' ? { t: 'plain', v: manifest } : { t: 'encrypted', c: encodeBase64(await stored(manifest)) },
+                blobs: blobIds.map(blobId => ({ blobId, upload: {
+                    t: mode === 'plain' ? 'plain' : 'encrypted', storedSizeBytes: payloadBytes.length,
+                } })),
+            };
+            const signedMetadata = encodeExternalActionHttpBodyV1({
+                [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
+                [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: binding.actionId,
+                [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(binding.target),
+                [EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]: signExternalActionMachineRequestV1({
+                    authorizationToken: authorization.token, effectActionId: binding.actionId, target: binding.target,
+                    installationId: authorization.binding.installationId, requestId, method: 'POST', path, body: metadata,
+                    privateKey: keys.secretKey,
+                }),
+            }, metadata);
+            if (!signedMetadata) throw new Error('Expected signed Build upload metadata');
+            const chunks: Uint8Array[] = [];
+            for await (const chunk of iterateBinaryUploadFrameV1(signedMetadata,
+                blobIds.map(() => ({ bytes: payloadBytes, storedSizeBytes: payloadBytes.length })))) chunks.push(chunk);
+            return app.inject({ method: 'POST', url: path,
+                headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 }, payload: Buffer.concat(chunks) });
+        };
+
+        const privateFilesCount = async (artifactId: string) => {
+            const directory = join(resolveLocalPrivateFilesDir(harness.envBase), 'artifacts', artifactId);
+            const entries = await readdir(directory, { recursive: true, withFileTypes: true }).catch(error => {
+                if (error.code === 'ENOENT') return [];
+                throw error;
+            });
+            return entries.filter(entry => entry.isFile()).length;
+        };
+        const actorArtifacts = { artifact: { accountId: owner.id } };
+        const refused = await append(otherDesignId, [randomUUID(), randomUUID()]);
+        expect.soft(refused.statusCode, refused.body).toBe(403);
+        expect.soft(refused.json()).toEqual({ error: 'credential_scope_denied', authorizationRefusal: 'original_target' });
+        expect.soft(await db.artifactDesignBuild.count({ where: actorArtifacts })).toBe(0);
+        expect.soft(await db.artifactBlob.count({ where: actorArtifacts })).toBe(0);
+        expect.soft(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
+        expect.soft(await privateFilesCount(designId) + await privateFilesCount(otherDesignId)).toBe(0);
+
+        const blobIds = [randomUUID(), randomUUID()];
+        const created = await append(designId, blobIds);
+        expect(created.statusCode, created.body).toBe(200);
+        expect(created.json()).toEqual({ number: 1 });
+        const replay = await append(designId, blobIds);
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toEqual({ number: 1 });
+        expect(await db.artifactDesignBuild.count({ where: { artifactId: designId } })).toBe(1);
+        expect(await db.artifactBlob.count({ where: { artifactId: designId } })).toBe(2);
+        expect(await privateFilesCount(designId)).toBe(2);
+    }, { authentication: 'real' });
+});

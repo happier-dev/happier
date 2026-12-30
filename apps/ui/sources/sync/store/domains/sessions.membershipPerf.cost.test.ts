@@ -207,4 +207,56 @@ describe('sessions domain: membership & index repair O(N^2) cost contracts', () 
         ).length;
         expect(membershipIncludesCalls).toBe(0);
     });
+
+    it('skips ordinary membership delta Set/filter scans when applyServerScopedSessionListRows keeps identical membership', () => {
+        const { get, domain } = createHarness();
+        const activeServerId = String(getActiveServerSnapshot().serverId);
+        const ordinaryCount = 500;
+
+        const ordinaryRows = Array.from({ length: ordinaryCount }, (_, i) =>
+            createSessionListRenderableSessionFixture({
+                id: `same-ord-${i}`,
+                serverId: activeServerId,
+                archivedAt: null,
+                updatedAt: 10_000 + i,
+            }),
+        );
+        domain.applyServerScopedSessionListRows(activeServerId, ordinaryRows, { source: 'ordinary', mode: 'replace' });
+
+        const filterSpy = vi.spyOn(Array.prototype, 'filter');
+
+        // 1. Identical replace (membership unchanged, 0 changed rows).
+        domain.applyServerScopedSessionListRows(activeServerId, ordinaryRows, { source: 'ordinary', mode: 'replace' });
+        // 2. Single rowOnly update (membership unchanged, 1 changed row).
+        domain.applyServerScopedSessionListRows(
+            activeServerId,
+            [{ ...ordinaryRows[0]!, updatedAt: 99_999, thinking: true }],
+            { source: 'rowOnly', mode: 'append' },
+        );
+
+        const membershipFilterCalls = filterSpy.mock.instances.filter(
+            (instance) => Array.isArray(instance)
+                && instance.length === ordinaryCount
+                && instance[0] === 'same-ord-0',
+        ).length;
+        expect(membershipFilterCalls).toBe(0);
+        expect(get().sessionListRowsByServerId[activeServerId]?.['same-ord-0']?.thinking).toBe(true);
+
+        // 3. Real membership change still adds/removes accurately.
+        const addedRow = createSessionListRenderableSessionFixture({
+            id: 'same-ord-added',
+            serverId: activeServerId,
+            archivedAt: null,
+            updatedAt: 100_000,
+        });
+        domain.applyServerScopedSessionListRows(
+            activeServerId,
+            [...ordinaryRows.slice(1), addedRow],
+            { source: 'ordinary', mode: 'replace' },
+        );
+        const nextMembership = get().ordinarySessionListMembershipByServerId[activeServerId] ?? [];
+        expect(nextMembership).toHaveLength(ordinaryCount);
+        expect(nextMembership).not.toContain('same-ord-0');
+        expect(nextMembership).toContain('same-ord-added');
+    });
 });

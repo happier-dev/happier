@@ -234,6 +234,28 @@ function publishSelectedCost(state: SelectedCostOperands): UsageSelectedCostAccu
         ...(state.missing ? { partial: true as const } : {}), amountUsd: usageMoneyToNumber(state.amount!) }, { amountUsd: state.amount! }) : null };
 }
 
+/** Prepare one exact selection for every display group that consumes the same contribution. */
+export function readUsageSelectedCostOperand(cost: UsageObservationCost, mode: UsageCostMode): SelectedCostOperands {
+    return selectedCostOperands(selectResolvedUsageCost(cost, mode));
+}
+
+function foldSelectedUsageCost(mode: UsageCostMode, initial: SelectedCostOperands) {
+    let evidence: SelectedCostEvidence = initial;
+    const money = createUsageMoneyAccumulator(initial.amount ?? { units: 0n, scale: 0 });
+    return { addSelection(operand: SelectedCostOperands): void {
+        evidence = mergeSelectedCostEvidence(evidence, operand, mode);
+        if (evidence.available && operand.amount) money.add(operand.amount);
+    }, exactValue(): SelectedCostOperands {
+        return evidence.basis ? { ...evidence, amount: money.value() } : evidence;
+    } };
+}
+
+/** Work displays only the selected total. The raw and API partitions belong to the full cost projection. */
+export function createUsageSelectedCostFold(mode: UsageCostMode) {
+    const { addSelection, exactValue } = foldSelectedUsageCost(mode, { available: true, basis: null });
+    return { addSelection, value: () => publishSelectedCost(exactValue()) };
+}
+
 type UsageContributionCostRow = { id?: string; cost: UsageObservationCost };
 
 function admitUsageReportedTotalScope(rows: readonly UsageContributionCostRow[]) {
@@ -341,9 +363,7 @@ export function createUsageCostPartitionAccumulator(initial: UsageObservationCos
     let pricingSource = initial.pricingSource;
     const initialSelection = identity && initial.selectedBasis === undefined
         ? createEmptyUsageSelectedCost() : selectResolvedUsageCost(initial, mode);
-    const initialOperands = selectedCostOperands(initialSelection);
-    let selected: SelectedCostEvidence = initialOperands;
-    const selectedMoney = createUsageMoneyAccumulator(initialOperands.amount ?? { units: 0n, scale: 0 });
+    const selected = foldSelectedUsageCost(mode, selectedCostOperands(initialSelection));
     // Compact operands carry the producer's selection after private report identities are removed.
     return { add(input: UsageObservationCost, admittedSelection?: UsageSelectedCostAccumulator): void {
         hasOperands = true;
@@ -364,14 +384,14 @@ export function createUsageCostPartitionAccumulator(initial: UsageObservationCos
             }
         }
         const right = selectedCostOperands(admittedSelection ?? selectResolvedUsageCost(cost, mode));
-        selected = mergeSelectedCostEvidence(selected, right, mode);
-        if (selected.available && right.amount) selectedMoney.add(right.amount);
+        selected.addSelection(right);
     }, value(): AggregatedUsageCost {
         if (!hasOperands) return initial;
         const observed = observedCost ? observedCost() : raw!.value();
         const exactApi = api?.value();
-        const exactSelected = selected.basis ? selectedMoney.value() : undefined;
-        const published = publishSelectedCost({ ...selected, ...(exactSelected ? { amount: exactSelected } : {}) });
+        const exactSelection = selected.exactValue();
+        const exactSelected = exactSelection.basis ? exactSelection.amount : undefined;
+        const published = publishSelectedCost(exactSelection);
         const selectedBasis = published.selected;
         return withUsageMoney({ ...observed,
             ...(exactApi === undefined ? {} : { apiEquivalentUsd: usageMoneyToNumber(exactApi), pricingSource }),

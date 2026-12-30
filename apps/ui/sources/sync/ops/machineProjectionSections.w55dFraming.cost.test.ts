@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
     DAEMON_PROJECTION_SECTION_FRAME_BYTES,
+    DAEMON_PROJECTION_SECTION_STALE_CODE,
     PluginProjectionV2Schema,
     buildDeferredDaemonProjectionSections,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -107,5 +108,30 @@ describe('W55-D deferred Machine projection frame packing cost contract', () => 
             omittedPeerCount: 0,
             bodyWave: 1,
         });
+    });
+
+    it.each([['plain text', 'x'], ['text whose bytes outnumber its characters', 'ü']])(
+        'reads a large plugin page side by side instead of frame after frame: %s', async (_name, letter) => {
+        const html = letter.repeat(4_300_000 / new TextEncoder().encode(letter).length);
+        const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { 'qa.page': { id: 'qa.page', displayName: 'Page', enabled: true, occurrenceId: 'qa.page:1',
+                source: { kind: 'local', locator: '/plugins/page' } } },
+            actionsById: { 'qa.page/open': { id: 'open', pluginId: 'qa.page', occurrenceId: 'qa.page:1', title: 'Open', description: html,
+                scopes: ['global'], surfaces: ['ui'], placementBindings: [], execution: { target: 'daemon' },
+                dangerLevel: 'safe', available: true } },
+        });
+        const built = buildDeferredDaemonProjectionSections({ protocolVersion: 1, projectionDigest: 'c'.repeat(64), projection });
+        // Frames that wait for each other, whatever the delay of one frame is.
+        let clock = 0;
+        const round = new Map<number, Promise<void>>();
+        const result = await readDeferredProjection({ manifest: built.manifest, sections: ['installedPackagesById', 'actionsById'], held: new Map(),
+            read: async (digest, offset, includeDigests) => {
+                const mine = clock + 1;
+                await (round.get(mine) ?? round.set(mine, new Promise<void>(resolve => setTimeout(() => { clock = mine; resolve(); }, 5))).get(mine));
+                return built.read(digest, offset, includeDigests)
+                    ?? { success: false, errorCode: DAEMON_PROJECTION_SECTION_STALE_CODE };
+            } });
+        expect(JSON.stringify(result).includes(html)).toBe(true);
+        expect(clock).toBeLessThan(30);
     });
 });

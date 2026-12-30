@@ -4,10 +4,12 @@ import { resolveNativeCloudSessionSource } from '@happier-dev/agent-session-host
 import { resolveHomeCloudBundledAgentId, type HomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { createPluginRegistrationScope } from '@happier-dev/cli-common/plugins/registration';
 import { captureStaticRegistrationMethod } from '@happier-dev/cli-common/plugins/registration/staticCapture';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { DefinedPlugin } from '@happier-dev/plugin-sdk';
-import type { AgentRuntimeFactory } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentRuntimeFactory, AgentRuntimeRegistrationOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ConnectedAccountRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
 import { derivePluginDaemonContributionRegistrationRights } from '@happier-dev/protocol/plugins/contributions/catalog';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import {
     buildQualifiedPluginContributionKey, qualifyPluginContributionReferenceV1, type PluginContributionIdentityV1,
@@ -15,26 +17,45 @@ import {
 
 // Package placement belongs to this Home host. Agent identity, credentials and
 // Session construction still come from the corresponding plugin contribution.
-type HomeCloudArtifact = Pick<DefinedPlugin, 'manifest' | 'activate'>;
+type HomeCloudArtifact = Pick<DefinedPlugin, 'manifest' | 'activate'> & Readonly<{
+    inputPictures?: AgentUiCloudDeclarationV1['inputPictures'];
+}>;
 
 const HOME_CLOUD_AGENT_ARTIFACTS: Record<HomeCloudBundledAgentId, () => Promise<HomeCloudArtifact>> = {
-    cursor: async () => (await import('@happier-dev/plugins-cursor/manifest')).CURSOR_PLUGIN,
+    cursor: async () => {
+        const { CURSOR_PLUGIN, CURSOR_CLOUD_UI } = await import('@happier-dev/plugins-cursor/manifest');
+        return { manifest: CURSOR_PLUGIN.manifest, activate: CURSOR_PLUGIN.activate, inputPictures: CURSOR_CLOUD_UI.inputPictures };
+    },
     devin: async () => (await import('@happier-dev/plugins-devin/manifest')).DEVIN_PLUGIN,
     droid: async () => (await import('@happier-dev/plugins-droid/manifest')).DROID_PLUGIN,
 };
+
+async function readHomeCloudAgentArtifact(identity: PluginContributionIdentityV1) {
+    const agentId = resolveHomeCloudBundledAgentId(identity);
+    if (agentId === null) return null;
+    const artifact = await HOME_CLOUD_AGENT_ARTIFACTS[agentId]();
+    const admitted = ingestPluginManifestV2(artifact.manifest);
+    if (!admitted.ok) return null;
+    const { manifest } = admitted;
+    const declaration = manifest.contributes.agents?.find(agent => agent.id === identity.localId);
+    if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions'
+        || !declaration.capabilities.sessions) return null;
+    return { agentId, artifact, manifest, declaration, sessionCapabilities: declaration.capabilities.sessions };
+}
+
+export async function readHomeCloudAgentInputPictures(identity: PluginContributionIdentityV1) {
+    return (await readHomeCloudAgentArtifact(identity))?.artifact.inputPictures;
+}
 
 export async function activateHomeCloudAgent(
     identity: PluginContributionIdentityV1,
     signal: AbortSignal,
     reportCleanupFailure: (error: unknown) => void,
 ) {
-    const agentId = resolveHomeCloudBundledAgentId(identity);
-    if (agentId === null) return null;
-    const artifact = await HOME_CLOUD_AGENT_ARTIFACTS[agentId]();
+    const selected = await readHomeCloudAgentArtifact(identity);
     signal.throwIfAborted();
-    const admitted = ingestPluginManifestV2(artifact.manifest);
-    if (!admitted.ok) return null;
-    const { manifest } = admitted;
+    if (!selected) return null;
+    const { agentId, artifact, manifest, declaration, sessionCapabilities } = selected;
     const { activate } = artifact;
     const scope = createPluginRegistrationScope({
         pluginId: manifest.id,
@@ -60,7 +81,7 @@ export async function activateHomeCloudAgent(
         cleanup = await activate(scope.api);
         const registrations = scope.commit();
         const registration = registrations.find(item => item.family === 'agents' && item.localId === identity.localId);
-        const rawFactory = registration?.value;
+        const rawFactory = registration?.family === 'agents' ? registration.value : undefined;
         if (typeof rawFactory !== 'object' || rawFactory === null) return await unavailable();
         const factory = captureStaticRegistrationMethod<AgentRuntimeFactory>(rawFactory, 'factory', 'Agent runtime factory', false);
         if (!factory) return await unavailable();
@@ -72,9 +93,6 @@ export async function activateHomeCloudAgent(
             || buildQualifiedPluginContributionKey(cloudPurpose.consumer) !== buildQualifiedPluginContributionKey(identity)) {
             return await unavailable();
         }
-        const declaration = manifest.contributes.agents?.find(agent => agent.id === identity.localId);
-        if (!declaration || !('primary' in declaration) || declaration.primary !== 'sessions'
-            || !declaration.capabilities.sessions) return await unavailable();
         const accountPurpose = declaration.connectedAccounts?.find(purpose => purpose.purpose === cloudPurpose.purpose
             && purpose.materializationKinds?.includes('httpHeaders'));
         if (!accountPurpose) return await unavailable();
@@ -94,18 +112,24 @@ export async function activateHomeCloudAgent(
             identity: { pluginId: manifest.id, pluginVersion: manifest.version, agentId },
             localId: identity.localId,
             sessions,
-            capabilities: { ...declaration.capabilities, sessions: declaration.capabilities.sessions },
+            cloudModels: (rawFactory as AgentRuntimeRegistrationOptions).preflightSessionControls?.cloudModels,
+            capabilities: { ...declaration.capabilities, sessions: sessionCapabilities },
             resolveCloudSource: (
                 selection: Parameters<typeof resolveNativeCloudSessionSource>[1],
             ) => resolveNativeCloudSessionSource(sessions, selection),
             cloudPurpose,
             credentialService,
-            projectCredentialBinding(bindings: ConnectedServiceBindingsV2) {
-                return projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
+            resolveCredentialBinding(bindings?: ConnectedServiceBindingsV2) {
+                const snapshot = projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot({
                     consumer: identity,
                     declarations: [accountPurpose],
-                    bindings,
+                    bindings: bindings ?? { v: 2, bindingsByServiceId: {} },
                 });
+                const binding = snapshot.bindings.find(item => item.purpose.purpose === cloudPurpose.purpose);
+                if (binding?.target.kind !== 'account' || snapshot.directMaterialOrigins?.length) {
+                    throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
+                }
+                return { purpose: binding.purpose.purpose, account: binding.target.account };
             },
             credential: { materialize, refresh },
             dispose,

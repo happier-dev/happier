@@ -236,10 +236,9 @@ describe('core e2e: connected-service group divergence switching', () => {
     });
 
     expect(recovery.status).toBe(200);
-    expect(quotaProxy.entries()).toEqual(expect.arrayContaining([
-      expect.objectContaining({ path: '/backend-api/wham/usage', accountHeader: `acct-${eligibleProfileId}` }),
-    ]));
-    expect(recovery.data).toMatchObject({
+    // Structured provider refusal permits alternatives to use their known eligibility.
+    // The returned choice and the committed Group prove where recovery goes.
+    expect(recovery.data, JSON.stringify(quotaProxy.entries().map(({ path, accountHeader }) => ({ path, accountHeader })))).toMatchObject({
       ok: true,
       result: {
         status: 'switch_attempted',

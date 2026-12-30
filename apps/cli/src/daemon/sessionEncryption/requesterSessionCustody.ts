@@ -6,10 +6,10 @@ import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/a
 import { readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { readXWingDraft11PublicKeyBase64 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
-import { RequesterActionChoicesV1Schema, WorkflowRunBirthV1Schema } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { RequesterActionChoicesV1Schema, type RequesterActionChoicesV1, WorkflowRunBirthV1Schema, type WorkflowRunBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ManagedWorkspaceRefV2WriteSchema, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { WorkspaceSyncRequestRowsV1Schema } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
+import { WorkspaceSyncRequestRowsV1Schema, type WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { WorkspaceSyncSourceRoutingV1Schema } from '@happier-dev/protocol/socketRpc';
 import { configuration } from '@/configuration';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
@@ -65,7 +65,28 @@ const HeldWorkflowRunBirthSchema = z.strictObject({ ...WorkflowRunBirthV1Schema.
   dataEncryptionKey: z.string().check(z.refine(value => (readEncryptedDataKeyEnvelopeV1Base64Tag(value) ?? 0) !== 0)),
 });
 
-export const CustodySchema = z.strictObject({
+export type RequesterSessionCustodyV1 = {
+  v: 1;
+  sessionId: string;
+  scope?: 'workflow_trigger' | 'workspace_sync_relationship';
+  endpointRole?: 'source';
+  executionIdentity?: z.output<typeof IsolatedExecutionIdentitySchema>;
+  automationId?: string;
+  automationScopePending?: true;
+  retireWhenIdle?: true;
+  materializationKey?: string;
+  attribution: RequesterWorkAttributionV1;
+  homeServerIdentityId?: string;
+  machineAdmission?: { custodianAccountId: string; role?: 'use' | 'manage'; encryptionMode?: 'plain' | 'e2ee' };
+  sourceAdmission?: WorkspaceSyncSourceStandingAdmission;
+  workspaceSyncRows?: WorkspaceSyncRequestRowsV1;
+  actionChoices?: RequesterActionChoicesV1;
+  workflowRunBirth?: WorkflowRunBirthV1;
+  armedWorkflow?: string;
+  credentials: z.output<typeof StoredRequesterCustodyCredentialsSchema>;
+};
+
+export const CustodySchema: z.ZodMiniType<RequesterSessionCustodyV1> = z.strictObject({
   v: z.literal(1),
   sessionId: z.string().check(z.minLength(1)),
   scope: z.optional(z.enum(['workflow_trigger', 'workspace_sync_relationship'])),

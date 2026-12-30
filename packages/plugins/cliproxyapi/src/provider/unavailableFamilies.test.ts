@@ -32,7 +32,7 @@ describe('managed header-only families', () => {
     expect(xaiFamily.service.pluginId).toBe(GROK_MANIFEST.id);
     expect(GROK_MANIFEST.contributes.connectedAccountDescriptors.some(service => service.id === xaiFamily.service.localId)).toBe(true);
     expect(GROK_MANIFEST.contributes.agents[0]!.connectedAccounts).toEqual(expect.arrayContaining([
-      expect.objectContaining({ service: xaiFamily.service.localId }),
+      expect.objectContaining({ service: xaiFamily.service }),
     ]));
     expect(declarations[0]!.definition.connectedAccounts).toHaveLength(8);
     expect(declarations[0]!.definition.requestAuthUses).toHaveLength(8);

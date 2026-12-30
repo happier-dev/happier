@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { listBotTemplateNeedNamesV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { StyleSheet } from 'react-native-unistyles';
 import { resolveThreeWayTextV1, BotTemplateUpdateFailureDetailsV1Schema, type BotTemplateUpdateApplyInputV1,
@@ -37,6 +38,7 @@ import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplatePinnedFooter } from './BotTemplatePageLayout';
 import { BotTemplateFilePreview } from './BotTemplatePreview';
 import { useBotTemplateUpdate } from './useBotTemplateUpdate';
+import { BotTemplateOpenFailure } from './BotTemplateOpenFailure';
 import { BotTemplateSetup, EMPTY_BOT_TEMPLATE_SETUP, getBotTemplateSetupReadiness } from './BotTemplateSetup';
 import { BotTemplateReviewDraftPatchSchema, useBotTemplateDraftCommands } from './useBotTemplateDraftCommands';
 
@@ -56,16 +58,17 @@ function reviewSkillSelections(review: BotTemplateUpdateDiffResultV1['skills'], 
 
 export function BotTemplateUpdateReview({ sessionRef }: Readonly<{ sessionRef: BotTemplateSourceSessionRefV1 }>) {
     const update = useBotTemplateUpdate(sessionRef);
-    if (!update.review) return <SurfaceStateCard testID="bot-template-update-load" kind={update.errorCode ? 'error' : 'loading'}
-        title={update.errorCode ? t('botTemplates.unavailable') : t('common.loading')} diagnosticCode={update.errorCode ?? undefined}
-        action={update.errorCode ? { label: t('common.retry'), onPress: update.reload } : undefined} />;
+    if (!update.review) return update.errorCode
+        ? <BotTemplateOpenFailure testID="bot-template-update-load" refusal={update.refusal} diagnosticCode={update.errorCode} retry={update.reload} />
+        : <SurfaceStateCard testID="bot-template-update-load" kind="loading" title={t('common.loading')} />;
     return <LoadedUpdateReview key={JSON.stringify([update.execution.binding?.scope, update.execution.binding?.revision,
         update.review.sessionRef, update.review.metadataRevision, update.review.upstream.revision,
         update.review.upstream.release.version, update.review.startsAs.role.revision, update.review.startsAs.preset.revision, update.review.skills.map(skill => [skill.key, skill.revision])])}
         review={update.review} update={update} />;
 }
 
-type UpdateControls = Pick<ReturnType<typeof useBotTemplateUpdate>, 'mutation' | 'errorCode' | 'reload' | 'apply' | 'skip' | 'stop'>;
+type UpdateControls = Pick<ReturnType<typeof useBotTemplateUpdate>, 'mutation' | 'errorCode' | 'reload' | 'apply' | 'skip' | 'stop'>
+    & Partial<Pick<ReturnType<typeof useBotTemplateUpdate>, 'refusal'>>;
 type UpdateSetup = Readonly<{ value: BotTemplateSetupSelectionsV1; ready: boolean; content: React.ReactNode;
     onChange?: (value: BotTemplateSetupSelectionsV1) => void }>;
 
@@ -108,6 +111,8 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
         const changed = <T,>(title: string, previous: T, next: T, line: (value: T) => string | undefined) =>
             sameStrictJsonValue(previous, next) ? [] : [{ title, previous: line(previous), next: line(next) }];
         return [
+            ...changed(t('botTemplateRecipient.needs'), accepted.needs ?? [], listBotTemplateNeedNamesV1(offered.needs),
+                names => names.join('\n') || undefined),
             ...changed(t('botTemplateRecipient.conversations'), accepted.channels, offered.needs.channels,
                 channels => channels?.map(need => `${need.name} · ${need.providerKinds.join(', ')}`).join('\n')),
             ...changed(t('botTemplateRecipient.suggestedAutomations'), accepted.pausedWorkflows, offered.pausedWorkflows,
@@ -179,8 +184,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
                 overflowTriggerTestID="bot-template-update:more" overflowTriggerAccessibilityLabel={t('common.moreActions')} actions={[{ id: 'bot-template-update:stop',
                     title: t('botTemplateRecipient.stopFollowing'), icon: 'bell-slash', disabled: busy,
                     onPress: () => { void update.stop(); } }]} /> : undefined} />
-        {update.errorCode ? <SurfaceStateCard kind="error" title={t('botTemplates.unavailable')} diagnosticCode={update.errorCode}
-            action={{ label: t('common.retry'), onPress: update.reload }} /> : null}
+        {update.errorCode ? <BotTemplateOpenFailure refusal={update.refusal ?? null} diagnosticCode={update.errorCode} retry={update.reload} /> : null}
         <UpdateOutcome update={update} review={review} />
         {review.offer !== 'available' ? <SurfaceStateCard kind="empty" title={t(review.offer === 'current'
             ? 'botTemplateRecipient.currentVersion' : review.offer === 'skipped'

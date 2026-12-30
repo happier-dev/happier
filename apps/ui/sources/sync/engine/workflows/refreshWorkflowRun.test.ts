@@ -128,7 +128,7 @@ describe('refreshWorkflowRunById through the real Account summary and store owne
                 const outcome = await applyPlannedChangeActions({ planned, credentials: { token: 'synthetic' },
                     isSessionMessagesLoaded: () => false, invalidate: {}, refreshWorkflowRuns: refreshWorkflowRunsByIds,
                     invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                    applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }) });
+                });
                 outcomes.push(outcome);
                 return outcome;
             },

@@ -3,7 +3,9 @@ import { readPageCreateAction } from '@/components/navigation/mobile/chrome/page
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
-import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { reviewQaStartSeed } from '@/components/reviews/reviewQaStartSeed';
+import { REVIEW_QA_ENTRY_ID } from '@/components/sessions/actions/sessionActionIds';
+import { ACTION_ID_FAMILIES_V1, REVIEW_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, isReviewNarrationActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listUiActionSpecsForPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildActionDraftInput } from '@/sync/domains/actions/buildActionDraftInput';
@@ -19,6 +21,7 @@ import { readFocusedSessionActionCommandSource } from '@/components/sessions/act
 import { readBuiltInSettingDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { VoiceConversationActionResultSchema, type VoiceConversationActionId, type VoiceConversationStatus } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
 import { isExecutionRunsFeatureAction } from '@/sync/domains/actions/isExecutionRunsFeatureAction';
+import { VOICE_END_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 
 import type { Command } from './types';
 import type { SessionComposerModelFavorite } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
@@ -33,13 +36,15 @@ import {
   isCompactAppDestinationInvokable,
   type CompactAppDestination,
 } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { selectSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
 import { storage } from '@/sync/domains/state/storage';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { isActionEnabledInState } from '@/sync/domains/settings/actionsSettings';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
-import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { openPluginContributedAction } from '@/components/plugins/actions/openPluginContributedAction';
 import {
   resolvePluginContributedActionIconName,
@@ -144,6 +149,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   features: Readonly<{
     executionRunsEnabled: boolean;
     voiceEnabled: boolean;
+    voiceEndOnly?: boolean;
     petsCompanionEnabled?: boolean;
     workflowsEnabled?: boolean;
   }>;
@@ -151,6 +157,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
   /** The focused transcript message's actions (the message cursor), read as the palette opens; listed first. */
   focusedMessageActions?: readonly Readonly<{ commandId: KeyboardCommandId; run: () => void }>[];
   sessionCommands?: readonly Command[];
+  boardCommands?: readonly Command[];
   savedWorkflowCommands?: readonly Command[];
   keyboardCommands?: KeyboardCommandControls;
   projectScripts?: Readonly<{ open: () => void | Promise<void>; runLast: () => void | Promise<void> }>;
@@ -168,6 +175,7 @@ type BuildCommandPaletteCommandsBaseParams = Readonly<{
     openNewSession: () => void;
     openNewWindow?: () => void | Promise<void>;
     openNewWorkflow?: () => void;
+    openNewSuite?: () => void;
     /** Reopens the canonical Search surface in its content source, retaining exact invocation scope. */
     openFileSearch?: (mode: UniversalSearchFileSearchMode) => void;
     /** Opens the shared device-pairing panel while retaining the current page. */
@@ -220,12 +228,7 @@ function resolveCompactAppDestinationCommandSubtitle(
   }
   const parts = [
     destination.badge?.label,
-    destination.availability === 'unavailable'
-      ? resolveReasonCopy({
-        reasonCode: destination.unavailableReason,
-        kind: 'pluginRuntime',
-      }).message
-      : undefined,
+    destination.unavailableCopy?.message,
   ].filter((part): part is string => part !== undefined);
   return parts.length === 0 ? undefined : parts.join(' · ');
 }
@@ -249,6 +252,8 @@ export function buildCommandPaletteCommands(
 
   const session = params.sessionActionTargets?.[0]?.session ?? (activeSessionId ? sessionsById[activeSessionId] : null);
   const contextCategory = session ? getSessionName(session) : undefined;
+  const sessionReviewCommandId = `session.action:${REVIEW_START_ACTION_ID_V1}`;
+  const sessionQaCommandId = `session.action:${REVIEW_QA_ENTRY_ID}`;
   const cmds: Command[] = [
     ...(params.projectScripts ? [
       { id: 'project.script.pick', title: t('settingsKeyboard.runScript'), contextCategory,
@@ -263,7 +268,10 @@ export function buildCommandPaletteCommands(
         category: t('settingsKeyboard.groupTranscript'), contextCategory: t('settingsKeyboard.groupTranscript'),
         shortcut: params.shortcutLabels?.[action.commandId], action: action.run }] : [];
     }),
-    ...(contextCategory ? (params.sessionCommands ?? []).map(command => ({ ...command, contextCategory })) : []),
+    ...(contextCategory ? (params.sessionCommands ?? [])
+      .filter(command => command.id !== sessionReviewCommandId && command.id !== sessionQaCommandId)
+      .map(command => ({ ...command, contextCategory })) : []),
+    ...(params.boardCommands ?? []),
     {
       id: 'new-session', shortcutCommandId: 'session.new',
       emptyQuerySuggested: true,
@@ -440,6 +448,8 @@ export function buildCommandPaletteCommands(
   if (features.workflowsEnabled === true) {
     if (nav.openNewWorkflow) cmds.push({ id: 'workflow.new', title: t('workflows.newWorkflow'), icon: 'plus',
       category: t('commandPalette.commands.actionsCategory'), shortcut: params.shortcutLabels?.['workflow.new'], action: nav.openNewWorkflow });
+    if (nav.openNewSuite) cmds.push({ id: 'workflow.newSuite', title: t('workflowSuites.page.newSuite'), subtitle: t('workflowSuites.page.newSuiteNote'), icon: 'stack',
+      category: t('commandPalette.commands.actionsCategory'), action: nav.openNewSuite });
   }
 
   if (features.petsCompanionEnabled === true) {
@@ -541,7 +551,8 @@ export function buildCommandPaletteCommands(
   const requestedSpec = requestedKeyboardAction && !paletteSpecs.some(spec => spec.id === requestedKeyboardAction.actionId)
     ? getActionSpec(requestedKeyboardAction.actionId) : null;
   const commandPaletteActionSpecs = (requestedSpec ? [...paletteSpecs, requestedSpec] : paletteSpecs).filter((spec) =>
-    (features.voiceEnabled || !(ACTION_ID_FAMILIES_V1.voice_controls as readonly string[]).includes(spec.id))
+    (features.voiceEnabled || (features.voiceEndOnly && spec.id === VOICE_END_ACTION_ID_V1)
+      || !(ACTION_ID_FAMILIES_V1.voice_controls as readonly string[]).includes(spec.id))
     && (features.executionRunsEnabled || !isExecutionRunsFeatureAction(spec.id))
     && isActionEnabledInState(state, spec.id, { surface: 'ui',
       ...(spec === requestedSpec ? {} : { placement: 'command_palette' }) }),
@@ -575,7 +586,7 @@ export function buildCommandPaletteCommands(
         });
       }
     }
-    const startReview = byId.get('review.start');
+    const startReview = byId.get(REVIEW_START_ACTION_ID_V1);
     const startPlan = byId.get('subagents.plan.start');
     const startDelegate = byId.get('subagents.delegate.start');
     for (const entry of [
@@ -585,35 +596,47 @@ export function buildCommandPaletteCommands(
     ]) {
       if (!entry) continue;
       handled.add(entry.spec.id);
-      const selectedSessionCommand = params.sessionActionTargets?.length
+      const needsSelectedSessionCommand = Boolean(params.sessionActionTargets?.length);
+      const selectedSessionCommand = needsSelectedSessionCommand || entry.intent === 'review'
         ? params.sessionCommands?.find(command => command.id === `session.action:${entry.spec.id}`) : undefined;
-      if (params.sessionActionTargets?.length && !selectedSessionCommand) continue;
+      if (needsSelectedSessionCommand && !selectedSessionCommand) continue;
       if (entry.intent === 'delegate' && !activeSessionId && !selectedSessionCommand) continue;
+      const openStart = async (qa = false) => {
+        if (!activeSessionId && entry.spec.id === REVIEW_START_ACTION_ID_V1) {
+          if (!actionDraftAccountScope) return;
+          await nav.openExecutionRunDraft?.(qa ? reviewQaStartSeed({ scope: actionDraftAccountScope, sessionId: null })
+            : detachedReviewStartSeed(actionDraftAccountScope));
+          return;
+        }
+        const sessionId = await requireSession(activeSessionId, alert);
+        if (!sessionId) return;
+        const session = sessionsById?.[sessionId] ?? null;
+        const serverId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
+        if (!actionDraftAccountScope || !serverId || actionDraftAccountScope.serverId !== serverId) return;
+        const draftTarget = { scope: actionDraftAccountScope, sessionId };
+        await nav.openExecutionRunDraft?.(qa ? reviewQaStartSeed(draftTarget)
+          : { ...draftTarget, actionId: entry.spec.id as ActionId });
+      };
       cmds.push({
         id: `action:${entry.spec.id}`,
         actionSpecId: entry.spec.id,
         title: entry.title,
         icon: 'code',
         category: t('commandPalette.commands.runsCategory'),
-        action: async () => {
-          if (selectedSessionCommand) {
-            await selectedSessionCommand.action();
-            return;
-          }
-          if (!activeSessionId && entry.spec.id === REVIEW_START_ACTION_ID_V1) {
-            if (!actionDraftAccountScope) return;
-            await nav.openExecutionRunDraft?.(detachedReviewStartSeed(actionDraftAccountScope));
-            return;
-          }
-          const sessionId = await requireSession(activeSessionId, alert);
-          if (!sessionId) return;
-          const session = sessionsById?.[sessionId] ?? null;
-          const serverId = typeof session?.serverId === 'string' ? session.serverId.trim() : '';
-          if (!actionDraftAccountScope || !serverId || actionDraftAccountScope.serverId !== serverId) return;
-          await nav.openExecutionRunDraft?.({ scope: actionDraftAccountScope, sessionId,
-            actionId: entry.spec.id as ActionId });
-        },
+        action: invocation => selectedSessionCommand ? selectedSessionCommand.action(invocation) : openStart(),
       });
+      const sessionQaCommand = entry.intent === 'review'
+        ? params.sessionCommands?.find(command => command.id === sessionQaCommandId) : undefined;
+      if (entry.intent === 'review' && (!needsSelectedSessionCommand || sessionQaCommand)) {
+        cmds.push({
+          id: `action:${REVIEW_QA_ENTRY_ID}`,
+          title: t('reviewWalkthrough.start.tryIt.runQa'),
+          icon: sessionQaCommand?.icon ?? 'code',
+          category: t('commandPalette.commands.runsCategory'),
+          ...(contextCategory ? { contextCategory } : {}),
+          action: invocation => sessionQaCommand ? sessionQaCommand.action(invocation) : openStart(true),
+        });
+      }
     }
 
     const list = byId.get('execution.run.list');
@@ -642,7 +665,7 @@ export function buildCommandPaletteCommands(
     }
   }
 
-  if (features.voiceEnabled) {
+  if (features.voiceEnabled || features.voiceEndOnly) {
     // Resolve the actual attempt when invoked, not the Session displayed when the palette opened.
     const readVoice = async () => {
       const response = await actions.execute('ui.voice_global.get', {});
@@ -657,7 +680,7 @@ export function buildCommandPaletteCommands(
     }>> = [
       { id: 'ui.voice_global.get' },
       { id: 'ui.voice_global.start', title: t('voiceAssistant.startVoice') },
-      { id: 'ui.voice_global.end', title: t('voiceAssistant.endVoice') },
+      { id: VOICE_END_ACTION_ID_V1, title: t('voiceAssistant.endVoice') },
       { id: 'ui.voice_global.set_muted', title: t('voiceSurface.a11y.mute'), input: () => ({ muted: true }) },
       { id: 'ui.voice_global.set_muted', title: t('voiceSurface.a11y.unmute'), input: () => ({ muted: false }) },
       { id: 'ui.voice_global.recover', title: t('voiceSurface.reconnect') },
@@ -691,6 +714,9 @@ export function buildCommandPaletteCommands(
         },
       });
     }
+  }
+
+  if (features.voiceEnabled) {
     // Parameterized model/artifact operations keep the same anchored selection UI.
     // Discovery is declaration-owned; opening that picker never reports operation completion.
     const pages = new Map(flattenSettingsPageCatalog(SETTINGS_PAGE_CATALOG).map(page => [page.id, page]));
@@ -769,10 +795,25 @@ export function buildCommandPaletteCommands(
         return { kind: 'session' as const, id: target.sessionId, serverId: target.serverId ?? '',
           label: getSessionName(target.session, target.serverId), machineId: metadata?.machineId, rootPath: metadata?.path };
       }) ?? [];
+  const narrationTargets = new Map<ActionId, ReturnType<typeof resolveSelectedActionTargets>[number]>();
+  const activeSession = activeSessionId ? sessionsById[activeSessionId] : null;
+  const ownsActiveSession = activeSessionId && activeSession
+    && (!activeSessionServerId || areServerProfileIdentifiersEquivalent(activeSession.serverId, activeSessionServerId))
+    ? isSessionAccessOwner(activeSession.access, activeSession.accessLevel)
+    : Boolean(activeSessionId && state.sessions && selectSessionRunActionOwner(state, activeSessionId, activeSessionServerId));
   for (const spec of commandPaletteActionSpecs) {
     if (handled.has(spec.id)) continue;
     const sessionScoped = isSessionScopedActionSpec(spec);
-    const selected = resolveSelectedActionTargets(spec, selection);
+    const contextualTargets = resolveSelectedActionTargets(spec, selection);
+    const needsOwner = isReviewNarrationActionIdV1(spec.id);
+    const selected = needsOwner ? contextualTargets.filter(({ target }) => {
+      const sessionTarget = params.sessionActionTargets?.find(candidate =>
+        candidate.sessionId === target.id && (candidate.serverId ?? '') === target.serverId);
+      return sessionTarget?.isOwnedByCurrentUser
+        ?? Boolean(state.sessions && selectSessionRunActionOwner(state, target.id, target.serverId));
+    }) : contextualTargets;
+    if (needsOwner && (contextualTargets.length ? selected.length === 0 : activeSessionId && !ownsActiveSession)) continue;
+    if (needsOwner && selected[0]) narrationTargets.set(spec.id, selected[0]);
     const command: Command = {
       id: `action:${spec.id}`, actionSpecId: spec.id,
       // A spec's description is written for agents; the person reads and searches the title.
@@ -780,6 +821,23 @@ export function buildCommandPaletteCommands(
       icon: 'lightning', category: t('commandPalette.commands.actionsCategory'),
       ...(sessionScoped && contextCategory ? { contextCategory } : {}),
       action: async () => {
+        if (spec.id === SESSION_HANDOFF_ACTION_ID_V1 && selected.length <= 1) {
+          const picked = selected[0];
+          const sessionId = picked?.context.defaultSessionId ?? activeSessionId;
+          if (sessionId) {
+            const { runSessionHandoffPickerFlow } = await import('@/sync/domains/sessionHandoff/runSessionHandoffPickerFlow');
+            await runSessionHandoffPickerFlow({
+              sessionId,
+              serverId: picked ? picked.target.serverId || null : activeSessionServerId ?? null,
+              sourceMachineId: picked ? picked.context.defaultSessionMachineId : metadata?.machineId,
+              placement: 'command_palette',
+              execute: async (id, input, context) => await actions.execute(id, input, {
+                ...context, surface: 'ui', serverId: context?.serverId ?? undefined,
+              }) as ActionExecuteResult,
+            });
+            return;
+          }
+        }
         if (selected.length) {
           const executions = selected.map(({ target, context: targetContext }) => ({
             context: targetContext, label: target.label,
@@ -794,7 +852,8 @@ export function buildCommandPaletteCommands(
         }
         await openCatalogAction({ spec, context,
         pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
-        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui' }) as ActionExecuteResult,
+        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
+          ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
         });
       },
     };
@@ -832,12 +891,17 @@ export function buildCommandPaletteCommands(
     }
     if (!command.actionSpecId) continue;
     const spec = byId.get(command.actionSpecId as ActionId);
-    if (spec) addCatalogActionTargetChoice({ command, spec, context,
-      pickerContext: { sessionId: activeSessionId, machineId: metadata?.machineId, serverId: activeSessionServerId },
-      targetLabel,
-      execute: async input => await actions.execute(spec.id, input, { defaultSessionId: activeSessionId, surface: 'ui',
-        ...(activeSessionServerId ? { serverId: activeSessionServerId } : {}) }) as ActionExecuteResult,
-    });
+    if (spec) {
+      const selected = narrationTargets.get(spec.id);
+      const targetContext = selected?.context ?? context;
+      const serverId = selected?.target.serverId || activeSessionServerId;
+      addCatalogActionTargetChoice({ command, spec, context: targetContext,
+        pickerContext: { sessionId: targetContext.defaultSessionId, machineId: targetContext.defaultSessionMachineId, serverId },
+        targetLabel: selected?.target.label ?? targetLabel,
+        execute: async input => await actions.execute(spec.id, input, { defaultSessionId: targetContext.defaultSessionId ?? null,
+          surface: 'ui', ...(serverId ? { serverId } : {}) }) as ActionExecuteResult,
+      });
+    }
     if (contextCategory && spec && isSessionScopedActionSpec(spec)) command.contextCategory = contextCategory;
     // Derived dispatch chooses the first bespoke variant when an Action has several controls.
     if (!shortcutActions.has(command.actionSpecId)) {

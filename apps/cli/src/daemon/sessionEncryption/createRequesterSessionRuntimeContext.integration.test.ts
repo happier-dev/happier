@@ -836,8 +836,8 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
             normalizedFailure: { class: 'quota', evidence: { httpStatus: 429, retryAfterMs: 3_600_000, limitCategory: 'usage_limit',
               quotaScope: 'account', evidenceSource: { kind: 'structured' } } } } });
           const next = await requestAuth.lookupRequestAuth({ subject: poolSubject, purpose });
-          // Recovery reports exhaustion to the same turn after moving the pool to the replacement.
-          expect(moved).toEqual({ status: 'current_unchanged', accountExhausted: true });
+          // Recovery reports both the replacement and exhaustion to the same turn.
+          expect(moved).toEqual({ status: 'current_changed', accountExhausted: true });
           expect({ authorization: next.headers.authorization, handled, poolWrites }).toEqual({
             authorization: 'Bearer fixture-bob-second', handled: [],
             // The refused account is remembered with its pool before the pool moves.
@@ -1752,8 +1752,12 @@ it.each(['managed-provider-authority', 'settings-key-subscriptions', 'usage-owne
           ? aliceCredentials.token : requesterToken}`);
       });
       http.get('/*', async (request, reply) => {
-        if (request.url === `/v2/sessions/${requesterSessionId}/pending`) return { pending: pendingRequestId
-          ? [{ localId: pendingRequestId, messageRole: 'user', deliveryStatus: { status: 'queued' } }] : [] };
+        const url = new URL(request.url, 'https://bob-home.test');
+        if (url.pathname === `/v2/sessions/${requesterSessionId}/pending`) {
+          const activationRequestId = url.searchParams.get('activationRequestId');
+          return { pending: pendingRequestId && (activationRequestId === null || pendingRequestId === activationRequestId)
+            ? [{ localId: pendingRequestId, messageRole: 'user', deliveryStatus: { status: 'queued' } }] : [] };
+        }
         if (request.url === `/v2/sessions/${requesterSessionId}` && pendingRequestId) return { session: createSessionRecordFixture({
           id: requesterSessionId, encryptionMode: 'plain', ownerAccountId: 'bob', origin: { kind: 'none' },
           metadata: JSON.stringify({ machineId: 'machine', path: directory, flavor: 'codex', codexSessionId: 'bob-native',

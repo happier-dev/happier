@@ -349,6 +349,31 @@ test('owner daemon reconciliation waits for recovery readiness before counting d
   reconciler.close();
 });
 
+test('owner recovery tries again after an attempt that broke off', async t => {
+  let recoveries = 0;
+  const reconciler = startOwnerDaemonLifecycleReconciler({
+    enabled: true,
+    observe: async () => ({ status: 'stopped', pid: null }),
+    recover: async () => {
+      recoveries += 1;
+      if (recoveries === 1) throw new Error('timed out');
+      return { started: true };
+    },
+  }, {
+    setIntervalImpl: () => ({ unref() {} }),
+    clearIntervalImpl: () => {},
+    logger: { warn() {} },
+  });
+  t.after(() => reconciler.close());
+
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-absence-unconfirmed');
+  assert.equal((await reconciler.reconcileNow()).reason, 'reconcile-failed');
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-absence-unconfirmed');
+  assert.deepEqual(await reconciler.reconcileNow(), { started: true });
+  assert.equal((await reconciler.reconcileNow()).reason, 'daemon-recovery-already-attempted');
+  assert.equal(recoveries, 2);
+});
+
 test('owner recovery samples presence between authenticated membership observations', async t => {
   const root = await mkdtemp(join(tmpdir(), 'hstack-daemon-presence-'));
   t.after(() => rm(root, { recursive: true, force: true }));

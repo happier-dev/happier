@@ -10,7 +10,7 @@ import type {
 import type { PermissionResult } from '../sdk/types.js';
 import { isAskUserQuestionToolName } from './askUserQuestion.js';
 import { completeClaudePlanModeBestEffort, isExitPlanModeToolName, resolveClaudePermissionResult, type ClaudePermissionContext, type ClaudePermissionEngine, type ClaudePermissionDecision } from './createClaudePermissionEngine.js';
-import { buildClaudePermissionChoices, CLAUDE_NATIVE_EDIT_TOOLS, isClaudeExternalMcpTool } from './permissionChoices.js';
+import { buildClaudePermissionChoices, isClaudeExternalMcpTool, readClaudePermissionSuggestions } from './permissionChoices.js';
 
 type QuestionRecord = Readonly<{
   id: string;
@@ -172,12 +172,17 @@ export async function requestClaudeNativePermissionDecision(
   const toolCallId = readString(options.toolUseId) ?? readString(options.requestId);
   const requirementId = toolCallId ?? randomUUID();
   const requireExplicitApproval = options.requireExplicitApproval === true;
+  const nativeSuggestions = options.useNativePermissionSuggestions
+    ? readClaudePermissionSuggestions(toolName, requireExplicitApproval ? [] : options.permissionSuggestions ?? [])
+    : undefined;
   // Claude always requires an answer to a plan. That answer still chooses the next Mode.
+  const allowSessionEditGrant = options.allowSessionEditGrant !== false && (nativeSuggestions?.editGrant ?? true);
   const allowSessionPersistence = isExitPlanModeToolName(toolName)
-    || (!requireExplicitApproval && (allowsClaudeNativeSessionPersistence(toolName)
-      || (options.offerSessionEditApproval === true && CLAUDE_NATIVE_EDIT_TOOLS.includes(toolName))));
+    || (!requireExplicitApproval && (nativeSuggestions
+      ? (nativeSuggestions.editGrant && allowSessionEditGrant) || nativeSuggestions.rules.length > 0
+      : allowsClaudeNativeSessionPersistence(toolName)));
   const choiceInput = { requestId: requirementId, toolName, toolInput: input, allowSessionPersistence,
-    allowSessionEditGrant: options.allowSessionEditGrant !== false };
+    allowSessionEditGrant, ...(nativeSuggestions ? { nativeRules: nativeSuggestions.rules } : {}) };
   let nativeChoices = buildClaudePermissionChoices(choiceInput);
   const buildNativeChoices: NonNullable<ApprovalInteractionOptions['buildNativeChoices']> = ({ mcpTool }) => {
     nativeChoices = buildClaudePermissionChoices({ ...choiceInput, mcpTool });
@@ -193,6 +198,7 @@ export async function requestClaudeNativePermissionDecision(
     ...(allowSessionPersistence ? { allowSessionPersistence: true } : {}),
   }, { ...(options.signal ? { signal: options.signal } : {}),
     ...(requireExplicitApproval ? { requireExplicitApproval: true } : {}),
+    ...(options.nativeSubagentInheritsPlan ? { nativeSubagentInheritsPlan: true } : {}),
     buildNativeChoices,
   });
   const selected = result.nativeChoice
@@ -201,9 +207,11 @@ export async function requestClaudeNativePermissionDecision(
     ? { ...selected.response, decision: selected.decision, nativeChoice: result.nativeChoice }
     : { decision: result.status === 'approved' ? 'approved' : result.status === 'userCancelled' ? 'abort' : 'denied',
         ...(result.nativeChoice ? { nativeChoice: result.nativeChoice } : {}) };
-  return result.status === 'declined' && result.reasonCode
-    ? { ...decision, reasonCode: result.reasonCode }
-    : decision;
+  if (result.status !== 'declined') return decision;
+  return { ...decision,
+    ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+    ...(result.rationale ? { rationale: result.rationale } : {}),
+  };
 }
 
 export function createClaudeNativePermissionEngine(

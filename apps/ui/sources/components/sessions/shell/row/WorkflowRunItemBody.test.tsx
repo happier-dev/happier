@@ -18,7 +18,7 @@ import { HappierStatusDot } from '@happier-dev/plugin-ui/presentation';
 import { t } from '@/text';
 import { formatOnceScheduleStateLabel } from '@/components/workflows/triggers/triggerSchedule';
 
-import { createDeferred, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, flattenTestStyle, flushHookEffects, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { chooseDropdownMenuItem } from '@/dev/testkit/harness/dropdownMenuHarness';
 import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -40,6 +40,7 @@ const { SessionWritesHereSection } = await import('@/components/workflows/trigge
 const { resetWorkflowLibraryReadsForTests, useWorkflowRunWindow } = await import('@/components/workflows/library/workflowLibraryReads');
 const { WorkViewportContext } = await import('@/components/sessions/work/WorkItemRow');
 const { WorkflowRunItemBody } = await import('./WorkflowRunItemBody');
+const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { SessionTriggerHistoryScope } = await import('@/components/workflows/triggers/SessionTriggerHistoryScope');
 const { WorkflowTriggerRunHistory } = await import('@/components/workflows/triggers/WorkflowTriggerRunHistory');
 const { WorkflowTriggerSection } = await import('@/components/workflows/triggers/WorkflowTriggerSection');
@@ -125,8 +126,14 @@ async function initializeRun(triggerId?: string) {
         finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: resultText },
             producerInvocation: { recordId: 'chosen-output' } } }));
     const stored = { run: summary, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope };
-    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean; withUsageProgress?: boolean } = {}) => {
+    const serve = (options: { summary?: WorkflowRunSummaryV1; refuse?: boolean; respondAfter?: Promise<void>; noResult?: boolean; resultValue?: null | boolean | number | string; withUsageProgress?: boolean } = {}) => {
         const run = options.summary ?? summary;
+        const selectedResultEnvelope = options.resultValue === undefined ? resultEnvelope
+            : serializeWorkflowStoredContentEnvelopeV1(sealWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain',
+                binding: { v: 1, purpose: 'final_result', accountId: run.ownerAccountId, runId: run.id },
+                finalResult: { kind: 'happier.workflow-final-result.v1', result: typeof options.resultValue === 'string'
+                        ? { kind: 'text', value: options.resultValue } : { kind: 'json', value: options.resultValue },
+                    producerInvocation: { recordId: 'chosen-output' } } }));
         const progressRows = options.withUsageProgress ? Array.from({ length: 1 }, (_, i) => {
             const sequence = String(i + 1);
             const index = createWorkflowInvocationIndexFixture({ id: `review-invocation-${i}`, runId: run.id,
@@ -145,7 +152,7 @@ async function initializeRun(triggerId?: string) {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('Missing Workflow operation');
             if (input.operation === 'get') return options.refuse
                 ? { status: 503, body: { error: 'content_unavailable' } }
-                : { body: { ...stored, run, ...(options.noResult ? { resultEnvelope: null } : {}) }, respondAfter: options.respondAfter };
+                : { body: { ...stored, run, resultEnvelope: options.noResult ? null : selectedResultEnvelope }, respondAfter: options.respondAfter };
             if (input.operation === 'run-key.census') return { body: keyCensus };
             if (input.operation === 'invocations.list') return { body: {
                 invocations: progressRows.map(row => row.index), parentRevision: run.revision,
@@ -403,6 +410,25 @@ describe('opened habit History result', () => {
         await screen.pressByTestIdAsync('workflow-run-row:habit-run');
         expect(routerPush).toHaveBeenCalledWith(`/workflows/runs/habit-run?serverId=${encodeURIComponent(home.id)}`);
     });
+    it.each([
+        { wasTaken: false, offersWaitingChoices: false, word: 'skipped' },
+        { wasTaken: true, offersWaitingChoices: true, word: 'cancelled' },
+        { wasTaken: undefined, offersWaitingChoices: false, word: 'cancelled' },
+        { wasTaken: undefined, offersWaitingChoices: true, word: 'skipped' },
+    ] as const)('labels a cancelled date from the claim fact ($wasTaken) or the older Home fallback ($offersWaitingChoices)', async ({
+        wasTaken, offersWaitingChoices, word,
+    }) => {
+        const { home } = await initializeRun();
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId: 'timer', triggerRevision: 0,
+            triggerKind: 'schedule', occurrenceKey: 'A'.repeat(43), occurredAt: 1, evidence: { scheduledFor: 1 } });
+        const summary = { ...createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'cancelled', revision: 4,
+            origin: { kind: 'automation', automationId: 'auto-1', cause } }),
+            ...(wasTaken === undefined ? {} : { wasTaken }) };
+        storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(summary)]);
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
+            offersWaitingChoices={offersWaitingChoices} />);
+        expect(screen.getTextContent()).toContain(`workflows.runState.${word}`);
+    });
     it('keeps the stopped headline while physical cleanup is pending and after it settles', async () => {
         const { home } = await initializeRun();
         const stopping = createWorkflowRunSummaryFixture({ id: 'habit-run', revision: 4,
@@ -507,6 +533,26 @@ describe('opened habit History result', () => {
         // A column's Run row (outside a page section) keeps the one-line row a Session row has.
         expect(await titleLinesAt(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id} />)).toBe(1);
     });
+    it('puts a short status back beside the name after longer words had moved beneath it', async () => {
+        const { home } = await initializeRun();
+        const show = (state: WorkflowRunSummaryV1['state'], revision: number) => storage.getState().upsertWorkflowRuns([
+            workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: 'habit-run', state, revision }))]);
+        show('waiting_for_review', 4);
+        const screen = await renderScreen(<ListPresentationProvider value="page"><WorkflowRunItemBody kind="workflow_run" runId="habit-run"
+            serverId={home.id} offersWaitingChoices /></ListPresentationProvider>);
+        const status = () => screen.findHostByTestId('workflow-run-row:habit-run:status')!;
+        const beneath = () => flattenTestStyle(status().props.style).alignSelf === 'flex-start';
+        const measure = async (host: NonNullable<ReturnType<typeof screen.findHostByTestId>>, width: number) => act(async () => {
+            invokeTestInstanceHandler(host, 'onLayout', { nativeEvent: { layout: { width, height: 20 } } });
+        });
+        const rowHost = screen.findHostByTestId('workflow-run-sheet:habit-run')!.findAll(host => typeof host.type === 'string'
+            && typeof host.props.onLayout === 'function' && host !== status() && !status().findAll(inner => inner === host).length).at(0)!;
+        await measure(rowHost, 300);
+        await measure(status(), 190);
+        expect(beneath()).toBe(true);
+        await act(async () => show('cancelled', 5));
+        expect(beneath()).toBe(false);
+    });
     it('keeps each destination writer beside aggregate progress with the Run status alone', async () => {
         const { home, serve } = await initializeRun();
         const summary: WorkflowRunSummaryV1 = { ...createWorkflowRunSummaryFixture({ id: 'habit-run', state: 'running', revision: 4 }),
@@ -597,6 +643,8 @@ describe('opened habit History result', () => {
         // The real Action executor loads asynchronously; await its observable result.
         await waitForHomeGovernance(() => {
             expect(JSON.stringify(screen.tree.toJSON())).toContain('Kept the useful fact. Archived its predecessor.');
+            expect(screen.findHostByTestId('workflow-run-row:habit-run')?.props.accessibilityLabel)
+                .toContain('Kept the useful fact. Archived its predecessor.');
         });
         expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')])
             .toMatchObject({ result: detail.result, finalOutputInvocationId: 'chosen-output' });
@@ -612,6 +660,25 @@ describe('opened habit History result', () => {
             expect(stored()?.run.revision).toBe(newer.revision);
             expect(stored()?.usage).toBeUndefined();
         });
+    });
+
+    it.each([
+        { value: null, preview: null },
+        { value: false, preview: 'false' },
+        { value: 0, preview: '0' },
+        { value: 'null', preview: 'null' },
+    ])('shows meaningful final output in trigger history ($value)', async ({ value, preview }) => {
+        const { home, serve } = await initializeRun('timer');
+        serve({ resultValue: value });
+        const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId="habit-run" serverId={home.id}
+            includeResult inTriggerHistory density="minimal" fallbackName="Morning check" />);
+        await waitForHomeGovernance(() => {
+            expect(storage.getState().workflowRunDetailsById[workflowRunStoreKey('habit-run')]?.result).toBe(value);
+            expect(screen.getTextContent()).not.toContain('common.loading');
+        });
+        const text = screen.getTextContent().split(/\s+/u);
+        if (preview === null) expect(text).not.toContain('null');
+        else expect(text).toContain(preview);
     });
 
     it('keeps the Run status line when the Run has no final output, never the editor\'s "no final output selected"', async () => {

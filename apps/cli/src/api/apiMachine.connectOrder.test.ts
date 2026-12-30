@@ -613,9 +613,12 @@ describe('ApiMachineClient connect ordering', () => {
           expect(probes).toBe(1);
           await expect(start()).rejects.toMatchObject({ code: 'agent_isolation_unavailable', details: { reason: 'launch_probe_failed' } });
           expect(probes).toBe(2);
-          await expect(Promise.all([start(), start()])).resolves.toEqual([undefined, undefined]);
+          await expect(Promise.all([start(), start()])).resolves.toEqual([
+            { readMemberLaunch: expect.any(Function) },
+            { readMemberLaunch: expect.any(Function) },
+          ]);
           expect(client.getAgentIsolationSnapshot().status.kind).toBe('effective');
-          await expect(start()).resolves.toBeUndefined();
+          await expect(start()).resolves.toEqual({ readMemberLaunch: expect.any(Function) });
           expect(probes).toBe(3);
           return;
         }
@@ -645,7 +648,10 @@ describe('ApiMachineClient connect ordering', () => {
           for (const result of starts) expect(result).toMatchObject({ status: 'rejected',
             reason: { code: 'agent_isolation_unavailable', details: { reason: 'local_admin_api_accessible' } } });
         } else {
-          expect(starts).toEqual([{ status: 'fulfilled' }, { status: 'fulfilled' }]);
+          expect(starts).toEqual([
+            { status: 'fulfilled', value: { readMemberLaunch: expect.any(Function) } },
+            { status: 'fulfilled', value: { readMemberLaunch: expect.any(Function) } },
+          ]);
           expect(client.getAgentIsolationSnapshot().status.kind).toBe('effective');
         }
         // One real check answers both starts. A security refusal needs review.

@@ -223,6 +223,21 @@ describe('presented workspace push through Session and Project demand', () => {
         await hook.unmount();
     });
 
+    it('invalidates Files on watch changes even when SCM returns the same summary', async () => {
+        const { hook } = await mount();
+        const workspaceCacheKey = buildWorkspaceCacheKey(scope);
+        setCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath: '',
+            entries: [{ name: 'replaced.txt', type: 'file' }] });
+        const before = statusReads();
+        await act(async () => {
+            change?.({ status: 'changed', revision: ++revision });
+            await vi.advanceTimersByTimeAsync(0);
+        });
+        expect(statusReads() - before).toBe(1);
+        expect(getCachedWorkspaceRepositoryDirectoryEntries({ workspaceCacheKey, directoryPath: '' })).toBeNull();
+        await hook.unmount();
+    });
+
     it('reattaches once for the returning Home even when two Homes share a Machine id', async () => {
         const other = { ...scope, serverId: 'other-watch-home' };
         const { hook } = await mount();

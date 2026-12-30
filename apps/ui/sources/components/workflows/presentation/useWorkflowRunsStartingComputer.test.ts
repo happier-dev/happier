@@ -50,7 +50,10 @@ it('shows a Run from the press until it exists, with its reason when its compute
     const cancelled: unknown[] = [];
     const stopped: unknown[] = [];
     const homes = await serveAccountHomes({
-        homes: [{ key: 'a', serverUrl: 'https://run-starting.test', serverIdentityId: homeId, accountId: 'owner', currentAccount: true }],
+        homes: [
+            { key: 'b', serverUrl: 'https://run-starting.test', serverIdentityId: homeId, accountId: 'owner', currentAccount: true },
+            { key: 'a', serverUrl: 'https://active-starting.test', accountId: 'active-owner', currentAccount: true },
+        ],
         route: request => request.path === '/v1/machines/managed/actions/list' ? Response.json({ machines: [current] })
             : request.path === '/v1/machines/managed/actions/get' ? Response.json('managedIds' in (request.body as object)
                 ? { items: [{ managedId: current.id, read: current }] } : current)
@@ -58,7 +61,7 @@ it('shows a Run from the press until it exists, with its reason when its compute
                 : request.path === '/v1/machines/managed/actions/cancel' ? (cancelled.push(request.body), Response.json({ machine: current }))
                 : undefined,
     });
-    const serverId = homes.homes.a!.id;
+    const serverId = homes.homes.b!.id;
     const push = (next: ManagedMachineV1) => act(async () => {
         current = next;
         publishHomeAccountChange(serverId, [current.id], { changeKinds: ['account'], managedMachineChangedIds: [current.id], managedMachineInventoryAffect: true });
@@ -127,8 +130,14 @@ it('shows a Run from the press until it exists, with its reason when its compute
         await push(row({ enrolledMachineId: 'guest', allocation: 'bound',
             resource: { contributionRef: { pluginId: 'custom.compute', localId: 'vm' }, schemaVersion: 1, value: { id: 'vm-one' } }, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'plain' } }));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ state: 'queued' }]));
-        await act(async () => { getStorage().setState({ workflowRunsById: { [workflowRunStoreKey(RUN_ID)]:
-            workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: RUN_ID, ownerAccountId: 'owner' })) } }); });
+        const received = workflowRunRowFromSummary(createWorkflowRunSummaryFixture({ id: RUN_ID, ownerAccountId: 'owner' }));
+        await act(async () => { getStorage().setState({ workflowRunsById: {
+            [workflowRunStoreKey(RUN_ID, { serverId: homes.homes.a!.id, accountId: 'active-owner' })]: received,
+        } }); });
+        expect(all.getCurrent()[0]?.cancel).toBeTypeOf('function');
+        await act(async () => { getStorage().setState({ workflowRunsById: {
+            [workflowRunStoreKey(RUN_ID, { serverId, accountId: 'owner' })]: received,
+        } }); });
         expect(all.getCurrent()).toEqual([]);
         // Cancelled by the person: nothing is left to say.
         await act(async () => { getStorage().setState({ workflowRunsById: {} }); });

@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+import { addAbortSignal } from 'node:stream';
 
 import {
   approveTerminalAuthRequest,
@@ -15,6 +16,7 @@ import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithIroh } from '@/ser
 import { inspectHomeQrPairLink, PresentUserApprovalRequiredError } from '@happier-dev/cli-common/homeEnrollment';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function fail(message: string, exitCode: 1 | 2): never {
   console.error(message);
@@ -58,10 +60,11 @@ async function readRequestPairingEnvelope(path: string): Promise<Record<string, 
   }
 }
 
-async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unknown>> {
+async function readApprovalStdin(signal?: AbortSignal): Promise<string> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  for await (const chunk of process.stdin) {
+  const input = signal ? addAbortSignal(signal, process.stdin) : process.stdin;
+  for await (const chunk of input) {
     const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += bytes.length;
     if (totalBytes > 64 * 1024) {
@@ -69,8 +72,13 @@ async function readRequestPairingEnvelopeFromStdin(): Promise<Record<string, unk
     }
     chunks.push(bytes);
   }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function readRequestPairingEnvelopeFromStdin(signal?: AbortSignal): Promise<Record<string, unknown>> {
+  const raw = await readApprovalStdin(signal);
   try {
-    const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object');
     return parsed as Record<string, unknown>;
   } catch {
@@ -92,13 +100,19 @@ export async function handleAuthApprove(
   if (selection) await applyResolvedServerSelection(selection);
 
   const json = args.includes('--json');
-  const inviteLinks = homeTargetFromRequestJson ? [] : args.filter(isCliHomeQrApprovalLink);
-  if (inviteLinks.length > 0) {
+  const deviceCodeOnStdin = usesStdinDeviceCode(args);
+  if (usesCliHomeQrApprovalInput(args)) {
     const { approveCliDirectHomeQr, CliHomeQrApprovalError } = await import('@/auth/directHomeQr/runCliDirectHomeQr');
-    const [link] = inviteLinks;
-    if (inviteLinks.length !== 1 || !link || args.some((arg) => arg !== link && arg !== '--confirm' && arg !== '--json')) {
-      throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_ARGUMENT', 'Pass one device code with optional --confirm and --json.');
+    const inviteLinks = args.filter(isCliHomeQrApprovalLink);
+    const [positionalLink] = inviteLinks;
+    if (deviceCodeOnStdin
+      ? (!json || !args.includes('--confirm') || args.some((arg) => arg !== '--request-json-stdin' && arg !== '--confirm' && arg !== '--json'))
+      : (inviteLinks.length !== 1 || args.some((arg) => arg !== positionalLink && arg !== '--confirm' && arg !== '--json'))) {
+      throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_ARGUMENT', deviceCodeOnStdin
+        ? 'To approve a device code on stdin, pass --request-json-stdin --confirm --json.'
+        : 'Pass one device code with optional --confirm and --json.');
     }
+    const link = deviceCodeOnStdin ? (await readApprovalStdin(signal)).trim() : positionalLink;
     const result = inspectHomeQrPairLink(link, (protocol) => protocol.startsWith('happier'));
     if (result?.kind !== 'valid' || result.invite.direction !== 'requester_displays') {
       throw new CliHomeQrApprovalError('HOME_QR_APPROVAL_INVALID_INVITE', 'Pass a fresh device code from the device you want to add.');
@@ -110,12 +124,13 @@ export async function handleAuthApprove(
     const approval = await approveCliDirectHomeQr({
       invite: result.invite,
       signal,
+      allowPhoneHandoff: !deviceCodeOnStdin,
       confirm: async ({ deviceLabel, homeUrl, accountLabel, accountId }) => {
         const show = (value: string) => JSON.stringify(value.replace(/[\p{Cc}\p{Cf}]/gu, ''));
         const account = accountLabel === accountId ? show(accountId) : `${show(accountLabel)} (${show(accountId)})`;
         const facts = `Device ${show(deviceLabel ?? 'Unknown device')}\nHome ${show(homeUrl)}\nAccount ${account}`;
         if (confirmed) {
-          console.error(facts);
+          if (!deviceCodeOnStdin) console.error(facts);
           return true;
         }
         return await promptConfirmYesNo(`${facts}\nApprove this device?`, {
@@ -165,7 +180,7 @@ export async function handleAuthApprove(
   let target: ResolvedHomeTarget | undefined;
   if (requestJsonFile || requestJsonStdin) {
     const envelope = requestJsonStdin
-      ? await readRequestPairingEnvelopeFromStdin()
+      ? await readRequestPairingEnvelopeFromStdin(signal)
       : await readRequestPairingEnvelope(String(requestJsonFile));
     if (homeTargetFromRequestJson) {
       const expectedKeys = new Set(['homeTarget', 'pairing', 'publicKey', 'supportsTokenOnly', 'expectedAccountId']);
@@ -240,7 +255,7 @@ export async function handleAuthApprove(
       if (!requestJsonFile && !requestJsonStdin) {
         console.error(
           'Save the remote `happier auth request --json` output to a file and re-run with '
-            + '--request-json-file <path>, or pair with `happier auth pair-remote --ssh <user@host>`.',
+            + `--request-json-file <path>, or pair with \`${readCliToolName()} auth pair-remote --ssh <user@host>\`.`,
         );
       } else {
         console.error(
@@ -256,6 +271,15 @@ export async function handleAuthApprove(
   await writeJsonStdout({ success: true });
 }
 
-export function isCliHomeQrApprovalLink(value: string): boolean {
+function isCliHomeQrApprovalLink(value: string): boolean {
   return /^happier[^:]*:/u.test(value);
+}
+
+function usesStdinDeviceCode(args: readonly string[]): boolean {
+  return args.includes('--request-json-stdin') && !args.includes('--public-key') && !args.includes('--home-target-from-request-json');
+}
+
+export function usesCliHomeQrApprovalInput(args: readonly string[]): boolean {
+  return !args.includes('--home-target-from-request-json')
+    && (usesStdinDeviceCode(args) || args.some(isCliHomeQrApprovalLink));
 }

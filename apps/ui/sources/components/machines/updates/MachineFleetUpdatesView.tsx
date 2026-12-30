@@ -465,6 +465,7 @@ function FleetRolloutReview(
             size="small"
             display="secondary"
             title={t('common.cancel')}
+            disabled={rollout.kind === 'starting' && rollout.later}
             onPress={props.onClose}
           />
         </SectionButtonRow>

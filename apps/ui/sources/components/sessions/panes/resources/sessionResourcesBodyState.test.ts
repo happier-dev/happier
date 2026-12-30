@@ -1,13 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { MachineProcessesScopedDetailV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 
-import { resolveSessionResourcesBodyState } from './SessionResourcesView';
+import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
+import { resolveSessionResourcesBodyState, resourcesMessageStartsSession } from './SessionResourcesView';
 
 const facts = { kind: 'detail', sessionId: 's1', platform: 'darwin', evidenceModel: 'tree_and_marker' } as const;
 const empty = MachineProcessesScopedDetailV1Schema.parse({ ...facts, state: 'empty' });
 const linkedOnly = MachineProcessesScopedDetailV1Schema.parse({ ...facts, state: 'live', observedAtMs: 1, total: { state: 'empty' },
   associatedOwners: [{ rowId: 'terminal:t1', owner: { kind: 'terminal', terminalId: 't1', sessionId: 's1' }, state: 'running',
     members: [], total: { state: 'empty' } }] });
+
+describe('resourcesMessageStartsSession', () => {
+  const ended = (metadata: Record<string, unknown>) => createSessionFixture({ access: createSessionAccessFixture('owner'), active: false,
+    metadata: { machineId: 'machine', path: '/project', host: 'host', homeDir: '/home', ...metadata } });
+  it('is true only for an ended Session that a message can resume', () => {
+    expect(resourcesMessageStartsSession(ended({ flavor: 'codex', codexSessionId: 'conversation' }), 'home', 'online_only')).toBe(true);
+    expect(resourcesMessageStartsSession(ended({}), 'home', 'online_only')).toBe(false);
+    expect(resourcesMessageStartsSession(ended({ flavor: 'codex', codexSessionId: 'conversation' }), 'home', 'manual')).toBe(false);
+  });
+});
 
 // The daemon's answered empty is a fact (lab r3 `tab-empty`), never the loading state a read on its way draws.
 describe('resolveSessionResourcesBodyState', () => {

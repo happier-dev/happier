@@ -17,7 +17,6 @@ import {
   type DeploymentReadDemandV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentHeaderV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { isOwnServerPreviewTargetV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { DeploymentBackupConfigureResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { readDeploymentBackupManagedTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import type { DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
@@ -42,7 +41,7 @@ import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { environmentHealthObservationKey, refreshRetainedEnvironmentChecks } from './observeEnvironmentHealth';
 import { SharedServiceCheckIssues } from './SharedServiceCheckState';
 import { serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers, useServiceCheckRoleOffName } from './useServiceCheckOfflineObservers';
 import { SkeletonItem } from '@/components/ui/lists/SkeletonRows';
 import { StatusDot } from '@/components/ui/status/StatusDot';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -84,7 +83,7 @@ import {
   deploymentBackupsMadeEarlier,
   useDeploymentBackupFacts,
 } from './DeploymentBackupControls';
-import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, deploymentBackupTargetOperands, isManagedPostgresqlDataLinkV1,
+import { createDeploymentDumpBackupSourceV1, createDeploymentVolumeBackupSourceIdV1, deploymentBackupTargetOperands, deploymentManagedPostgresqlBackupTargetOperands, isManagedPostgresqlDataLinkV1,
   readDeploymentDataOutsideBackupV1, type DeploymentDataOutsideBackupV1 } from '@happier-dev/deployments';
 import { useDeploymentServiceInterruptions } from '@/sync/domains/actionOperations/useActionOperations';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
@@ -92,7 +91,7 @@ import { createDeploymentActions } from './deploymentActions';
 import { DeployOutcomeBanner, type DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
 import { PreviewTemplateRows } from './DeploymentPreviewTemplateRows';
-import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability,
+import { deploymentEnvironmentHealthPresentation, deploymentPreviewAvailability, readDeploymentPreviewSettingsRuntime,
   readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentPreviewVariables } from './DeploymentPreviewVariables';
 import { useDeploymentEnvironmentPreviews } from './useDeploymentProject';
@@ -107,7 +106,7 @@ const NO_MORE_BACKUP_ACTIONS: readonly never[] = Object.freeze([]);
 /** What a manager can change from Settings and Permissions, through the Action owner. */
 export type DeploymentEnvironmentEditing = Readonly<{
   actions: Pick<ReturnType<typeof createDeploymentActions>, 'setController' | 'updateEnvironment'>
-    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds' | 'closeBrokerGrants' | 'withdrawBrokerGrant'>>;
+    & Partial<Pick<ReturnType<typeof createDeploymentActions>, 'inspectPlatformTarget' | 'invokePlatformAction' | 'moveToRepository' | 'prepareConfigurationDefaults' | 'preparePreviewWatcher' | 'preparePreviewForkPolicy' | 'setBindings' | 'updateWorkerBuilds' | 'closeBrokerGrants' | 'withdrawBrokerGrant'>>;
   serverId: string;
   review: DeploymentReviewHandle;
   /** A settled change moved the Environment's revision: re-read it. */
@@ -159,6 +158,7 @@ function WorkerBuildsSettings({ environment, link, update, press }: Readonly<{
     }}
     items={cursor ? [...choices, { id: 'more', title: 'More choices', disabled: busy }] : choices}
     emptyLabel={busy ? t('common.loading') : error ?? 'Create a Workers Builds token in Cloudflare, then try again.'}
+    footerNote={choices.length > 0 && error ? { icon: 'warning', text: error } : undefined}
     closeOnSelect={false}
     onSelect={choice => {
       if (choice === 'more') { void load(cursor); return; }
@@ -206,6 +206,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
       referenceEnvironments?: VariableReferenceEnvironments;
       /** The Action owner's manager edits; absent where this viewer cannot change settings. */
       editing?: DeploymentEnvironmentEditing | null;
+      pagesBuildSettings?: React.ReactNode;
       previewAvailability?: ReturnType<typeof deploymentPreviewAvailability>;
       previewBindings?: React.ComponentProps<typeof DeploymentPreviewVariables>['draft'];
       definitionDocument: StoredDefinitionDocument;
@@ -232,8 +233,9 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
     const revealHost = (id: DeploymentEnvironmentSettingsSectionV1) => props.focusSection === id ? sectionReveal.hostRef : undefined;
     const { detail, machineName } = props;
     const previewAvailability = props.previewAvailability ?? deploymentPreviewAvailability(detail);
-    // Only own-server targets support Happier PR preview creation/projection; platform targets handle previews natively.
-    const previewsSupported = !detail.runtimeTargetLink || isOwnServerPreviewTargetV1(detail.runtimeTargetLink);
+    const previewRuntime = readDeploymentPreviewSettingsRuntime(detail,
+      detail.content?.previewTemplate?.runtimeTargetLinkId);
+    const previewsSupported = previewRuntime.kind !== 'unavailable';
     const previewEnrollmentEnabled = previewsSupported && previewAvailability === 'on';
     const previewEnrollment = useWorkflowTriggerSets(previewEnrollmentEnabled && props.lifetime
       ? { deploymentPreviewEnrollment: { serverId: detail.environment.serverId, environmentId: detail.environment.id } }
@@ -350,6 +352,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
           ) : undefined}
         >
           {changeOutcome('servers-build')}
+          {props.pagesBuildSettings}
           {props.onCheckPreviewRepositoryAccess && platformName ? <Item
             testID={`${section('servers-build')}.checkRepositoryAccess`}
             title={t('projects.deployments.platformLink.needsGit', { platform: platformName })}
@@ -638,7 +641,7 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         {props.databaseWorkbenchAvailable ? (
           <View ref={revealHost('database-access')} collapsable={false}>
             <DeploymentDatabaseAccessSettings environment={detail.environment} lifetime={props.lifetime ?? null}
-              editing={editing} change={change} outcome={changeOutcome('database-access')}
+              editing={editing} change={change} controllerMachineName={controllerMachineName}
               environmentTitle={props.environmentTitle} />
           </View>
         ) : null}
@@ -648,9 +651,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
         </View> : null}
         {/* A stored definition's Move to repository row (above) already says previews need a repository and leads
             there: one cause, said once, with its way forward (R15-D8). */}
-        {previewsSupported
-          && !(previewAvailability === 'needsRepository' && detail.content.definition.kind === 'stored' && editing?.actions.moveToRepository && props.lifetime)
-          && (previewAvailability === 'preview' || previewAvailability === 'needsRepository' || props.lifetime || detail.content.previewTemplate) ? (
+        {!(previewsSupported && previewAvailability === 'needsRepository' && detail.content.definition.kind === 'stored'
+            && editing?.actions.moveToRepository && props.lifetime)
+          && (!previewsSupported || previewAvailability === 'preview' || previewAvailability === 'needsRepository'
+            || props.lifetime || detail.content.previewTemplate) ? (
           <View ref={revealHost('previews')} collapsable={false}>
           <ItemGroup
             testID={section('previews')}
@@ -666,6 +670,10 @@ export const DeploymentEnvironmentSettingsPanel = React.memo(
                 diagnosticCode={change.followup?.errorCode}
                 action={previewEnrollment.status === 'failed'
                   ? { label: t('common.retry'), onPress: previewEnrollment.retry } : undefined} />
+            ) : null}
+            {previewAvailability !== 'preview' && previewRuntime.kind === 'vercel' && previewRuntime.previewsAutoDeploy ? (
+              <Item testID={`${section('previews')}.automaticBuilds`} mode="info" titleLines={0}
+                title={t('projects.deployments.settingsSections.previewsVercelAutoDeploy')} />
             ) : null}
             {previewAvailability !== 'preview' ? (
               <PreviewTemplateRows
@@ -777,14 +785,17 @@ function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; st
   const { theme } = useUnistyles();
   const { row, status } = props;
   const rows = React.useMemo(() => [row], [row]);
-  const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, props.scope));
+  const stale = serviceCheckStale(row, useServiceCheckIdleObservers(rows, props.scope));
+  const checksOffOn = useServiceCheckRoleOffName(props.scope?.serverId ?? null,
+    stale && row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null);
   const moment = props.observedAt === null ? null : formatServiceCheckMoment(props.observedAt);
   const k = 'projects.deployments.monitoring' as const;
   const tone = serviceCheckEnabled(row) && !stale && status ? serviceCheckStatusTone(status) : null;
   const meta = [
     !serviceCheckEnabled(row) ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
-      : status === 'notChecked' ? t(`${k}.waiting`)
+      : status === 'notChecked' ? checksOffOn ? null : t(stale ? `${k}.notChecked` : `${k}.waiting`)
       : props.addressRemoved ? t('projects.deployments.services.causeAddressRemoved') : status ? serviceCheckStatusWord(status) : null,
+    checksOffOn ? t(`${k}.roleOffByline`, { machine: checksOffOn }) : null,
     stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),
     props.detail,
   ].filter(Boolean).join(' · ');
@@ -803,7 +814,7 @@ function SharedCheckRow(props: Readonly<{ row: SharedServiceCheckRow; testID: st
   const facts = React.useMemo(() => serviceCheckListFacts(row), [row]);
   return (
     <EnvironmentCheckRow testID={`${props.testID}.shared.${row.triggerId}.${row.checkId}`} title={facts.title} href={serviceCheckRowHref(row)}
-      row={row} scope={row.scope} status={facts.status} observedAt={facts.recent.bars.at(-1)?.observedAt ?? null}
+      row={row} scope={row.scope} status={facts.status} observedAt={row.lastResults.kind === 'available' ? row.lastResults.checks[0]?.result.observedAt ?? null : null}
       detail={row.setUpBy ? t('projects.deployments.monitoring.setUpBy', { name: row.setUpBy }) : null} />
   );
 }
@@ -941,22 +952,23 @@ function BackupRows(props: SectionProps) {
   const { theme } = useUnistyles();
   const backups = useDeploymentEnvironmentBackups(props.controller, props.detail.environment.id, props.demand);
   const backup = backups.result.items[0];
-  const { manage: manager, deploy: canDeploy } = props.detail.environment.capabilities;
+  const { read, manage: manager, deploy: canDeploy } = props.detail.environment.capabilities;
   const { lifetime } = props;
   const projectSourceId = props.detail.environment.projectSourceId;
-  const backupActions = React.useMemo(() => (manager || canDeploy) && lifetime && props.review
-    ? createDeploymentActions(lifetime, projectSourceId) : null, [manager, canDeploy, lifetime, props.review, projectSourceId]);
+  const backupActions = React.useMemo(() => read && lifetime
+    ? createDeploymentActions(lifetime, projectSourceId) : null, [read, lifetime, projectSourceId]);
   const actions = manager ? backupActions : null;
   const editing = manager ? props.editing ?? null : null;
   const configured = backup && !('notNeeded' in backup) ? backup : null;
   const managedLinkId = configured ? readDeploymentBackupManagedTargetLinkIdV1(configured.sources) : undefined;
+  const readOnly = !manager && (!canDeploy || managedLinkId !== undefined);
   const databases = props.onOpenDatabase && !managedLinkId
     ? props.detail.content?.template?.data?.filter(data => props.deployedServices?.includes(data.service) !== false) ?? [] : [];
   const presented = props.demand.mounted && props.demand.visible && props.demand.focused;
   // The page's read leaves a linked database's own content closed; its name is in there, so this section opens it.
   const dataLinks = React.useMemo(() => props.detail.targetLinks.filter(row => row.targetLink.role === 'data'), [props.detail.targetLinks]);
   const { choices: openedLinks } = useDeploymentTargetLinkChoices({ lifetime: lifetime ?? null,
-    environmentId: props.detail.environment.id, targets: dataLinks, presented });
+    environmentId: props.detail.environment.id, targets: dataLinks, presented: presented && !readOnly });
   const detail = React.useMemo(() => {
     const opened = new Map(openedLinks.rows.map(row => [row.targetLink.id, row.content]));
     return opened.size === 0 ? props.detail : { ...props.detail, targetLinks: props.detail.targetLinks.map(row => {
@@ -968,19 +980,24 @@ function BackupRows(props: SectionProps) {
   const managedLink = detail.targetLinks.find(row => row.targetLink.id === managedLinkId && isManagedPostgresqlDataLinkV1(row, 'postgres'));
   const copied = (service: string) => configured?.sources.some(source => source.service === service) ?? false;
   // A Database page holds only its own copies: other data's have no home but here.
-  const operationsHere = !managedLinkId && (databases.length === 0
+  const operationsHere = !readOnly && !managedLinkId && (databases.length === 0
     || configured?.sources.some(source => !databases.some(data => data.service === source.service)) === true);
   const outside = useDataOutsideBackup(props.detail.content, managedLinkId ? null : configured);
   const backupTarget = configured ? deploymentBackupTargetOperands(props.detail, configured) : null;
-  const factsInput = operationsHere ? backupTarget : null;
-  const backupFacts = useDeploymentBackupFacts(backupActions, factsInput, presented);
+  const managedTarget = managedLink && deploymentManagedPostgresqlBackupTargetOperands(
+    detail, managedLink.targetLink.id, detail.controller?.installationId ?? null);
+  const factsInput = readOnly && configured
+    ? managedTarget ? { ...managedTarget, configRevision: configured.configRevision } : backupTarget
+    : operationsHere ? backupTarget : null;
+  const backupFacts = useDeploymentBackupFacts(backupActions, factsInput, presented, null, { includeMissedSchedules: !readOnly, readOnly });
   // Without a Database page these operations have no other home; one controller serves the action and the list.
   const backupOperations = useDeploymentBackupOperations({ detail: props.detail, configuration: configured,
     readCurrentRunInput: () => readCurrentDeploymentBackupInput(backups.environmentRead, current => {
       const configuration = current.content?.backup;
       return configuration && 'configRevision' in configuration ? deploymentBackupTargetOperands(current, configuration) : null;
     }),
-    actions: canDeploy ? backupActions : null, review: props.review ?? null, onSettled: backupFacts.reload });
+    ...(readOnly ? { backupInput: factsInput } : {}),
+    actions: !readOnly && canDeploy && props.review ? backupActions : null, lifetime: lifetime ?? null, review: props.review ?? null, onSettled: backupFacts.reload });
   const attention = deploymentBackupAttention(backupFacts.facts);
   const { onRestore } = props;
   // Restore opens with the last backup named below, not with an empty list until the repository answers.
@@ -1042,6 +1059,24 @@ function BackupRows(props: SectionProps) {
     {setup}
   </>);
 
+  const backupStatus = <Item
+    testID={`${props.testID}.status`}
+    title={t('projects.deployments.databaseLastBackup')}
+    detail={attention.historyStatus === 'ready'
+      ? attention.lastGood ? formatAsOfTime(attention.lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet')
+      : attention.historyStatus === 'loading' ? t('common.loading') : t('common.unavailable')}
+    subtitle={attention.missed
+      ? `${t('projects.deployments.databaseStatusMissed')} · ${t('projects.deployments.databaseMissedBody', { time: formatAsOfTime(attention.missed.dueAt) })}`
+      : attention.failed
+        ? `${t('projects.deployments.databaseStatusFailed')} · ${formatAsOfTime(attention.failed.completedAt)}`
+        : attention.incomplete?.missingServices ? `${t('projects.deployments.notBackedUp')}: ${attention.incomplete.missingServices.join(', ')}`
+        : undefined}
+    subtitleLeading={attention.missed || attention.failed || attention.incomplete ? (
+      <StatusDot size={6} color={attention.missed || !attention.failed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
+    ) : undefined}
+    mode="info"
+  />;
+
   const { controllerMachineId } = props.detail.environment;
   const controllerMachineName = controllerMachineId === null ? null : props.machineName(controllerMachineId);
   const pausedServices = [...new Set(backup.sources.flatMap(source => source.kind === 'volume' ? [source.service] : []))].join(', ');
@@ -1079,7 +1114,7 @@ function BackupRows(props: SectionProps) {
       <DeploymentBackupRetentionRows
         key={`${backup.configRevision}:${props.detail.environment.revision}`}
         detail={props.detail} configuration={backup} label={retentionLabel(backup.retention)}
-        onSave={saveRetention} actions={actions} review={props.review ?? null}
+        onSave={saveRetention} actions={actions} lifetime={lifetime ?? null} review={props.review ?? null}
         machineName={props.machineName} prune={operationsHere} testID={props.testID}
       />
       <DeploymentBackupConfigurationResult result={retentionResult}
@@ -1098,25 +1133,8 @@ function BackupRows(props: SectionProps) {
       {managedLink && props.onOpenDatabase ? <Item testID={`${props.testID}.database.${managedLink.targetLink.id}`}
         title={managedDatabaseTitle(managedLink.content)}
         subtitle={t('projects.deployments.databaseBackupsDescription')} onPress={() => props.onOpenDatabase?.(managedLink.targetLink.id)} /> : null}
-      {/* The owner-approved missed/failed notice: an overdue unstarted run first, then a latest backup that failed. */}
-      {operationsHere ? <Item
-        testID={`${props.testID}.status`}
-        title={t('projects.deployments.databaseLastBackup')}
-        detail={attention.historyStatus === 'ready'
-          ? attention.lastGood ? formatAsOfTime(attention.lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet')
-          : attention.historyStatus === 'loading' ? t('common.loading') : t('common.unavailable')}
-        subtitle={attention.missed
-          ? `${t('projects.deployments.databaseStatusMissed')} · ${t('projects.deployments.databaseMissedBody', { time: formatAsOfTime(attention.missed.dueAt) })}`
-          : attention.failed
-            ? `${t('projects.deployments.databaseStatusFailed')} · ${formatAsOfTime(attention.failed.completedAt)}`
-            : attention.incomplete?.missingServices ? `${t('projects.deployments.notBackedUp')}: ${attention.incomplete.missingServices.join(', ')}`
-            : undefined}
-        subtitleLeading={attention.missed || attention.failed || attention.incomplete ? (
-          <StatusDot size={6} color={attention.missed || !attention.failed ? theme.colors.state.warning.foreground : theme.colors.state.danger.foreground} />
-        ) : undefined}
-        mode="info"
-      /> : null}
-      {operationsHere && backupActions ? (
+      {operationsHere ? backupStatus : null}
+      {readOnly || (operationsHere && backupActions) ? (
         <DeploymentBackupControls operations={backupOperations} facts={backupFacts.facts}
           setup={setupProps ? { props: setupProps, configuration: backup } : null}
           machineName={props.machineName} testID={props.testID} />

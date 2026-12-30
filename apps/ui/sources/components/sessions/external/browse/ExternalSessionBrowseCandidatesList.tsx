@@ -817,6 +817,7 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     contentSearchSupported?: boolean;
     contentSearchExplicitlyUnsupported?: boolean;
     contentSearchSubmitted?: boolean;
+    contentSearchIntentKey?: string;
     contentCoverage?: 'complete' | 'partial' | 'unsupported' | null;
     contentCoverageLabel?: string;
     contentScanAvailable?: boolean;
@@ -1020,13 +1021,16 @@ export const ExternalSessionBrowseCandidatesList = React.memo(function ExternalS
     ) : null;
     // "Search more conversations" that adds no row changes nothing on screen, so the list says what happened.
     // The row count at the press is the reference; a page that failed is the error line's to report.
-    const [askedAtRows, setAskedAtRows] = React.useState<number | null>(null);
+    const [askedAtRows, setAskedAtRows] = React.useState<Readonly<{ intentKey: string | undefined; count: number }> | null>(null);
+    if (askedAtRows && askedAtRows.intentKey !== props.contentSearchIntentKey) {
+        setAskedAtRows(null);
+    }
     const searchMoreConversations = React.useCallback(() => {
-        setAskedAtRows(props.candidates.length);
+        setAskedAtRows({ intentKey: props.contentSearchIntentKey, count: props.candidates.length });
         props.onLoadMore();
-    }, [props.candidates.length, props.onLoadMore]);
+    }, [props.contentSearchIntentKey, props.candidates.length, props.onLoadMore]);
     const nothingNewFromMore = isContentSearch && hasLoadedRows && askedAtRows !== null && !props.loading && !props.loadingMore
-        && !props.error && !props.cancelled && props.candidates.length <= askedAtRows;
+        && !props.error && !props.cancelled && props.candidates.length <= askedAtRows.count;
     const projectionPhase = props.projectionPhase ?? 'ready';
     const scope = props.scope ?? READY_SCOPE;
     const projectionFailureCopy = projectionPhase === 'unsupported' || projectionPhase === 'error'

@@ -163,6 +163,12 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             tone="warning"
             reason={t('memoryContext.memory.sheetSourceUnavailable')}
           />
+        ) : notice === 'sessionMemoryOff' ? (
+          <SurfaceFreshnessLine
+            testID="save-memory-decision.sessionMemoryOff"
+            tone="warning"
+            reason={t('memoryContext.memory.sheetSessionMemoryOff')}
+          />
         ) : notice === 'refused' ? (
           <SurfaceFreshnessLine
             testID="save-memory-decision.refused"

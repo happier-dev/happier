@@ -107,7 +107,7 @@ describe.skipIf(!daemonSpawnStopStressEnabled)('daemon spawn/stop stress (slow l
       prefix: 'happier-cli-daemon-slow-',
       logCopyPrefix: 'daemon-slow',
       extraEnv: {
-        HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: join(process.cwd(), 'dist', 'index.mjs'),
+        HAPPIER_CLI_SUBPROCESS_ENTRYPOINT: process.env.HAPPIER_CLI_SUBPROCESS_ENTRYPOINT ?? join(process.cwd(), 'dist', 'index.mjs'),
       },
     });
   });

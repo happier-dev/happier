@@ -94,7 +94,7 @@ it('offers Move for a stored definition read from Home through Environment Setti
     } finally { await view.dispose(); }
 });
 
-it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('reviews every file from %s repository selection and switches only after explicit merged acceptance', async repositoryChoice => {
+it.each(['existing', 'attach', 'create', 'create-new', 'resume', 'closed'] as const)('handles the Move to repository flow for %s', async repositoryChoice => {
     const creating = repositoryChoice === 'create' || repositoryChoice === 'create-new';
     const serverIdentityId = `srv_${'e'.repeat(32)}`;
     const serverId = await homes.addHome({ name: 'Move review', serverUrl: 'https://move-review.test',
@@ -154,7 +154,7 @@ it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('revi
         mergedPublicFiles: [{ path: 'app.conf', content: 'version=merged' }] };
     homes.answer(serverId, `/v1/projects/sources/${source.id}`, { body: { ok: true,
         source: { id: source.id, revision: source.revision, name: 'App', audience: [], owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId,
-            ...(repositoryChoice === 'existing' || repositoryChoice === 'resume' ? { repository: selector } : {}) }, canManage: true } });
+            ...(repositoryChoice === 'existing' || repositoryChoice === 'resume' || repositoryChoice === 'closed' ? { repository: selector } : {}) }, canManage: true } });
     homes.answer(serverId, `/v1/deployments/environments/${detail.environment.id}`, { body: { ok: true,
         environment: detail.environment, targetLinks: detail.targetLinks.map(item => item.targetLink) } });
     if (repositoryChoice === 'create-new') {
@@ -221,7 +221,9 @@ it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('revi
                 workspace, path, source, baseCommit: 'a'.repeat(40), baseBranch: 'main', before: 'old compose',
                 files: [{ path, before: 'old compose', content: definition.document },
                     { path: 'deploy/production-app/app.conf', before: 'version=old', content: 'version=3' }] } };
-            if (input.continuation) return { kind: 'reviewMerged', continuation, review: merged };
+            if (input.continuation) return repositoryChoice === 'closed'
+                ? { kind: 'pullRequest', continuation: { ...continuation, pullRequest: { ...continuation.pullRequest, state: 'closed' } } }
+                : { kind: 'reviewMerged', continuation, review: merged };
             return { kind: 'pullRequest', continuation, repository: { repository, workspace, baseCommit: 'a'.repeat(40), baseBranch: 'main' } };
         } });
     if (repositoryChoice === 'existing') {
@@ -317,6 +319,27 @@ it.each(['existing', 'attach', 'create', 'create-new', 'resume'] as const)('revi
         expect(screen.getTextContent()).toContain(continuation.pullRequest.url);
         expect(inputs.some(input => input.useMergedVersion)).toBe(false);
         await screen.pressByTestIdAsync(`${id}.continue`);
+        if (repositoryChoice === 'closed') {
+            await waitForHomeGovernance(() => {
+                expect(inputs).toHaveLength(3);
+                expect(screen.findByTestId(`${id}.open`)?.props.disabled).toBe(false);
+            });
+            await screen.pressByTestIdAsync(`${id}.open`);
+            expect(screen.findByTestId(`${id}.pullRequest`)).toBeNull();
+            await screen.pressByTestIdAsync(`${id}.open`);
+            expect(screen.getTextContent()).toContain(continuation.pullRequest.url);
+            expect(screen.findByTestId(`${id}.back`)).not.toBeNull();
+            expect(screen.getTextContent()).toContain(t('files.sourceControlOperations.update.pullRequests.states.closed'));
+            expect(screen.findByTestId(`${id}.path.input`)).toBeNull();
+            await screen.pressByTestIdAsync(`${id}.back`);
+            expect(screen.findByTestId(`${id}.path.input`)?.props.value).toBe(path);
+            await act(async () => screen.findByTestId(`${id}.path.input`)!.props.onChangeText('deploy/revised/compose.yaml'));
+            expect(screen.findByTestId(`${id}.path.input`)?.props.value).toBe('deploy/revised/compose.yaml');
+            await act(async () => screen.root.findByType(ProjectSourceWorkspaceChoice).props.onChange(workspace));
+            await waitForHomeGovernance(() => expect(screen.findByTestId(`${id}.preview`)?.props.disabled).toBe(false));
+            expect(inputs).toHaveLength(3);
+            return;
+        }
         await act(async () => { await waitForTestEvent(screen.subscribe, () => screen.findByTestId(`${id}.useMerged`), node => node !== null); });
         expect(screen.findByTestId(`${id}.mergedDiff.app.conf`)).not.toBeNull();
         expect(inputs.at(-1)?.useMergedVersion).toBeUndefined();

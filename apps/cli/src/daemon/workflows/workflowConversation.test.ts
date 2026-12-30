@@ -7,10 +7,10 @@ import {
   workflowConversationAdmissionKey,
 } from './workflowConversation';
 
-const invocation = {
+const invocation: WorkflowProgressEnvelopeV1 = {
   kind: 'happier.workflow-progress.v1', blockKind: 'step',
   invocationPath: { blockId: 'tail', scope: [] }, attempt: '1', logicalInvocationRecordId: 'logical-tail',
-} satisfies WorkflowProgressEnvelopeV1;
+};
 
 describe('workflow authored conversation binding', () => {
   it('binds inherited sharing to the concurrent body, and only explicit sharing to the root', () => {

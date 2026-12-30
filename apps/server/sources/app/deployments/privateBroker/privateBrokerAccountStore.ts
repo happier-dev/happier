@@ -24,24 +24,27 @@ export async function inBrokerTransaction<T>(pool: Pool, run: (client: PoolClien
     }
 }
 
-async function lockAccount(client: PoolClient, { homeId, accountId }: BrokerAccount): Promise<void> {
+export async function lockBrokerAccount(client: PoolClient, { homeId, accountId }: BrokerAccount): Promise<void> {
     // The row for a closed Account may not exist yet. Serialize its creation with first admissions.
     await client.query("SELECT pg_advisory_xact_lock(hashtextextended(jsonb_build_array('broker-account'::text, $1::text, $2::text)::text, 0))",
         [homeId, accountId]);
 }
 
+export async function isBrokerAccountClosed(database: Pool | PoolClient, { homeId, accountId }: BrokerAccount): Promise<boolean> {
+    const closed = await database.query('SELECT 1 FROM broker_closed_account WHERE home_id = $1 AND account_id = $2', [homeId, accountId]);
+    return Boolean(closed.rowCount);
+}
+
 export async function admitBrokerAccount<T>(pool: Pool, account: BrokerAccount, admit: (client: PoolClient) => Promise<T>): Promise<T | null> {
     return await inBrokerTransaction(pool, async client => {
-        await lockAccount(client, account);
-        const closed = await client.query('SELECT 1 FROM broker_closed_account WHERE home_id = $1 AND account_id = $2',
-            [account.homeId, account.accountId]);
-        return closed.rowCount ? null : await admit(client);
+        await lockBrokerAccount(client, account);
+        return await isBrokerAccountClosed(client, account) ? null : await admit(client);
     });
 }
 
 export async function closeBrokerAccount(pool: Pool, account: BrokerAccount, erase: (client: PoolClient) => Promise<void>): Promise<void> {
     await inBrokerTransaction(pool, async client => {
-        await lockAccount(client, account);
+        await lockBrokerAccount(client, account);
         await client.query('INSERT INTO broker_closed_account (home_id, account_id) VALUES ($1, $2) ON CONFLICT DO NOTHING',
             [account.homeId, account.accountId]);
         await erase(client);

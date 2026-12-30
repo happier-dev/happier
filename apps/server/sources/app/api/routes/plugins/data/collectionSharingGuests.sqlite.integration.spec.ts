@@ -10,14 +10,15 @@ import {
 } from '@happier-dev/protocol';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import { prepareVerifiedOtherResourceRecipientEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { openEncryptedDataKeyEnvelopeV1, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as paths, PluginCollectionSharingListResponseV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
-import { buildItemSharesKvKeyV1, createItemShareStoreV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { buildItemSharesKvKeyV1, createItemShareStoreV1, ItemSharesV1Schema } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import * as accountMlDsa65 from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { createPluginCollectionSharingClientV1, repairOwedPluginCollectionRecipientsV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PluginAccountCollectionContributionV1Schema, normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
@@ -233,11 +234,17 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     },
                     crypto: { accountMaterial: { type: 'contentRoot', contentRoot: account.rotatedRoot },
                         readWritePolicy: async () => policy, randomBytes,
+                        sealOwnDataKey: dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                            purpose: 'collection', dataKey, contentRoot: account.rotatedRoot, randomBytes,
+                        })),
                         readOwnXWingPublicKey: async () => account.currentRecipient.publicKey, openKey: async encryptedDataKey => {
                             const envelope = decodeBase64(encryptedDataKey);
                             expect(openEncryptedDataKeyEnvelopeV1({ envelope, recipientSecretKeyOrSeed: account.retiredContent.secretKey })).toBeNull();
-                            const dataKey = openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
-                            return dataKey ? { dataKey } : null;
+                            const self = envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+                            const dataKey = self
+                                ? openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', contentRoot: account.rotatedRoot })
+                                : openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: account.currentRecipient, kem });
+                            return dataKey ? { dataKey, ...(self ? { authoredBy: 'account' as const } : {}) } : null;
                         } },
                 });
             };
@@ -247,7 +254,7 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     principal: item === viewRow ? { kind: 'account', accountId: peer.accountId }
                         : { kind: 'team', teamId: index === 0 ? changingTeam.id : stableTeam.id },
                     accessLevel: item === viewRow ? 'view' : 'edit', expectedRevision: 1,
-                })).toMatchObject({ changed: true });
+                })).toEqual({ changed: true, revision: 2 });
             }
             // The first item is also on the page of the Team that doesn't change.
             expect(await ownerClient.setGrant(row.id, { principal: { kind: 'team', teamId: stableTeam.id }, accessLevel: 'edit', expectedRevision: 2 }))
@@ -340,6 +347,9 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                 injectJson(app, { method: 'POST', url, payload, headers: account.headers });
             const ownerRequests: string[] = [];
             let failRowRead = false;
+            let failWithdrawalBeforeHome = false;
+            let beforeWithdrawal: (() => Promise<void>) | undefined;
+            let afterWithdrawal: (() => Promise<void>) | undefined;
             const failingRowId = '00-failing';
             const shareKey = buildItemSharesKvKeyV1('collection');
             const shareRecordPath = `/v1/kv/${encodeURIComponent(shareKey)}`;
@@ -378,21 +388,29 @@ describe('Collection sharing Team guests through authenticated routes', () => {
                     request: async (url, body) => {
                         if (account.id === owner.id) {
                             ownerRequests.push(url);
+                            if (failWithdrawalBeforeHome && url === paths.revokeTeamGrants) return { status: 503, body: {} };
                             if (failRowRead && url === paths.get && typeof body === 'object' && body !== null
                                 && 'rowId' in body && body.rowId === failingRowId) throw new Error('row response dropped');
                         }
+                        if (url === paths.revokeTeamGrants) await beforeWithdrawal?.();
                         const response = await post(account, url, body);
+                        if (url === paths.revokeTeamGrants && response.statusCode === 200) await afterWithdrawal?.();
                         return { status: response.statusCode, body: response.json() };
                     },
                     crypto: {
                         accountMaterial: { type: 'contentRoot', contentRoot: rotatedRoot },
                         readWritePolicy: async () => policy, randomBytes,
+                        sealOwnDataKey: dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                            purpose: 'collection', dataKey, contentRoot: rotatedRoot, randomBytes,
+                        })),
                         readOwnXWingPublicKey: async () => currentRecipient.publicKey,
                         openKey: async encryptedDataKey => {
-                            const dataKey = openEncryptedDataKeyEnvelopeV1({
-                                envelope: decodeBase64(encryptedDataKey), purpose: 'collection', recipient: currentRecipient, kem,
-                            });
-                            return dataKey ? { dataKey } : null;
+                            const envelope = decodeBase64(encryptedDataKey);
+                            const self = envelope[0] === ENCRYPTED_DATA_KEY_SELF_TAG;
+                            const dataKey = self
+                                ? openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', contentRoot: rotatedRoot })
+                                : openEncryptedDataKeyEnvelopeV1({ envelope, purpose: 'collection', recipient: currentRecipient, kem });
+                            return dataKey ? { dataKey, ...(self ? { authoredBy: 'account' as const } : {}) } : null;
                         },
                     },
                 });
@@ -500,6 +518,63 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             ownerRequests.length = 0;
             await wake(owner);
             expect(ownerRequests).toEqual([paths.owed]);
+
+            const recordHasTeam = async () => {
+                const response = await injectJson(app, { method: 'GET', url: shareRecordPath, headers: owner.headers });
+                const cipher = createAccountKvCipher({
+                    mode: 'e2ee', material: { type: 'contentRoot', contentRoot: owner.rotated!.rotatedRoot }, writePolicy: policy, randomBytes,
+                    dataKeyCipher: () => { throw new Error('Expected current content frames'); },
+                });
+                const { value } = await openAccountKvJsonRow({ row: response.json(), cipher, requireCurrent: () => {} });
+                return ItemSharesV1Schema.parse(value).items.find(item =>
+                    item.id === JSON.stringify([contract.pluginId, contract.collectionId, after.rowId]))?.audience.teamIds.includes(team.id) ?? false;
+            };
+            expect(await recordHasTeam()).toBe(true);
+            const missingRowId = 'never-created-' + randomUUID();
+            await expect(ownerClient.revokeTeamGrants([after.rowId, missingRowId])).rejects.toMatchObject({
+                code: 'collection_unavailable', outcome: 'refused', details: { error: 'collection_unavailable' },
+            });
+            await expect(memberClient.get(after)).resolves.toMatchObject({ value: { connectionId: after.rowId } });
+            expect.soft(await recordHasTeam(), 'a definite refusal restores the owner record').toBe(true);
+
+            const otherTab = client(owner);
+            const reShare = async () => {
+                const current = await otherTab.get(after);
+                await otherTab.setGrant(after.rowId, {
+                    principal: { kind: 'team', teamId: team.id }, accessLevel: 'view', expectedRevision: current!.revision,
+                });
+                expect(await recordHasTeam()).toBe(true);
+            };
+            await reShare();
+            failWithdrawalBeforeHome = true;
+            await expect(ownerClient.revokeTeamGrants([after.rowId])).rejects.toMatchObject({ outcome: 'uncertain' });
+            expect(await recordHasTeam()).toBe(false);
+            await expect(memberClient.get(after)).resolves.toMatchObject({ value: { connectionId: after.rowId } });
+            failWithdrawalBeforeHome = false;
+            await expect(ownerClient.revokeTeamGrants([after.rowId])).resolves.toEqual({ changed: true });
+            await expect(memberClient.get(after)).rejects.toMatchObject({ code: 'collection_unavailable' });
+            await expect(ownerClient.revokeTeamGrants([after.rowId])).resolves.toEqual({ changed: false });
+
+            await reShare();
+            afterWithdrawal = async () => {
+                await expect(memberClient.get(after)).rejects.toMatchObject({ code: 'collection_unavailable' });
+                await reShare();
+            };
+            await expect(ownerClient.revokeTeamGrants([after.rowId])).resolves.toEqual({ changed: true });
+            afterWithdrawal = undefined;
+            await expect(memberClient.get(after)).resolves.toMatchObject({ value: { connectionId: after.rowId } });
+            expect.soft(await recordHasTeam(), 'successful withdrawal settlement preserves the newer share').toBe(true);
+
+            beforeWithdrawal = async () => {
+                expect(await recordHasTeam()).toBe(false);
+                await reShare();
+                await expect(memberClient.get(after)).resolves.toMatchObject({ value: { connectionId: after.rowId } });
+            };
+            await expect(ownerClient.revokeTeamGrants([after.rowId])).resolves.toEqual({ changed: true });
+            beforeWithdrawal = undefined;
+            await expect(memberClient.get(after)).rejects.toMatchObject({ code: 'collection_unavailable' });
+            await expect(ownerClient.revokeTeamGrants([after.rowId])).resolves.toEqual({ changed: false });
+            expect(await recordHasTeam()).toBe(false);
         } finally { await app.close(); }
     });
 
@@ -569,11 +644,12 @@ describe('Collection sharing Team guests through authenticated routes', () => {
             expect(outside.statusCode).toBe(404);
             expect(outside.json()).toEqual({ error: 'collection_unavailable' });
             const edit = await post(headers, paths.put, { ...target, writerContext: ref, projection, content, expectedRevision: 2 });
-            expect(edit.json()).toEqual({ error: 'collection_content_unavailable' });
+            expect(edit.statusCode).toBe(200);
+            expect(edit.json()).toMatchObject({ access: 'edit', row: { revision: 3, projection } });
             const opened = await post(headers, paths.get, get);
             expect.soft(opened.statusCode).toBe(200);
             if (opened.statusCode === 200) {
-                expect(opened.json()).toMatchObject({ access: 'edit', row: { revision: 2, projection } });
+                expect(opened.json()).toMatchObject({ access: 'edit', row: { revision: 3, projection } });
                 expect(opened.json().encryptedDataKey === outgoingEnvelope).toBe(true);
             }
             const listed = await post(headers, paths.sharedWithMe, {

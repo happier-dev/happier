@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2, AutomationRunCauseSchema,
   deriveAutomationManualOccurrenceKeyV1, MACHINE_PLAIN_DATA_KEY_MARKER, decodeBase64,
   encodePlainMachineStoredContent } from '@happier-dev/protocol';
+import { sealWorkflowRunAcceptedEnvelopesV1 } from '@happier-dev/protocol/workflows';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -20,6 +21,7 @@ import { applyMachineReplacement, clearMachineReplacement } from '@/app/machines
 import type { MachineDaemonPresenceSocketServer } from '@/app/machines/machineDaemonPresence';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
+import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
 import { storeOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 
 describe('Run lifecycle source admission (retained SQLite owners)', () => {
@@ -71,6 +73,46 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     }
     expect(await readExecutionRunLifecycleCandidateAutomationIds({ accountId: owner.accountId,
       machineId: owner.machineId, runId })).toEqual([owner.automationId]);
+  });
+
+  it.each(['live', 'catch-up'] as const)('leaves an opposite-form Run watcher unconsumed on %s admission', async (entryPoint) => {
+    const f = await fixture();
+    const runId = randomUUID();
+    const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+      definition: { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'wait', id: 'answer', document: { text: 'Answer', references: [], attachments: [] }, result: { kind: 'text' } },
+      ] },
+      context: { source: { kind: 'inline' }, inputs: {}, machineId: f.machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: f.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
+    });
+    const envelopeInput = { runId, accountId: f.accountId, acceptedSnapshot };
+    const retained = sealWorkflowRunAcceptedEnvelopesV1({
+      ...envelopeInput, mode: 'e2ee', runDataKey: tweetnacl.randomBytes(32), randomBytes: tweetnacl.randomBytes,
+    });
+    await db.automationRun.create({ data: { id: runId, accountId: f.accountId, linkedAccountId: f.accountId,
+      originKind: 'direct', causeKind: null, state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(), finishedAt: new Date(),
+      workflowCustodyState: 'settled', workflowAcceptedSnapshotEnvelope: retained.acceptedEnvelope, revision: 1 } });
+    const definition = { kind: 'runLifecycle' as const, source: { kind: 'workflow_run' as const, runId },
+      condition: 'terminal' as const };
+    const trigger = await db.automationTrigger.create({ data: { automationId: f.automationId, kind: 'runLifecycle',
+      enabled: true, sourceRunId: runId, remainingOccurrences: 1, runLifecycleConfigurationJson: JSON.stringify(definition) } });
+    const admit = () => inTx(tx => entryPoint === 'live'
+      ? admitWorkflowRunLifecycleAutomationRunsTx(tx, runId)
+      : catchUpAutomationRunLifecycleSourcesTx(tx, f.automationId));
+    await admit();
+    expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(0);
+    expect(await db.automationTrigger.findUnique({ where: { id: trigger.id } })).toMatchObject({ remainingOccurrences: 1 });
+    await expect(inTx(tx => validateAutomationRunLifecycleSourceTx(tx, f.accountId, definition)))
+      .rejects.toThrow('source_unavailable');
+
+    const current = sealWorkflowRunAcceptedEnvelopesV1({ ...envelopeInput, mode: 'plain' });
+    await db.automationRun.update({ where: { id: runId }, data: { workflowAcceptedSnapshotEnvelope: current.acceptedEnvelope } });
+    await expect(inTx(tx => validateAutomationRunLifecycleSourceTx(tx, f.accountId, definition))).resolves.toBeUndefined();
+    await admit();
+    expect(await db.automationRun.count({ where: { triggerId: trigger.id } })).toBe(1);
+    expect(await db.automationTrigger.findUnique({ where: { id: trigger.id } })).toMatchObject({ remainingOccurrences: 0 });
   });
 
   it('preflights workflow Run watchers only for Accounts allowed to read the source', async () => {

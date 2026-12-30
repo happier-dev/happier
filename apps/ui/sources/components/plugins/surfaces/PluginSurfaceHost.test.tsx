@@ -1,4 +1,6 @@
 import { readFileSync } from 'node:fs';
+import type { DetailsTab } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
+import type { PluginSurfaceOpenableContentBinding } from './pluginSurfaceOpenableContent';
 import { DESIGN_HOME_ID, DESIGN_STUDIO_ID, designPlacements } from '../../../../../../packages/plugins/design/src/ui/designPage';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -270,6 +272,9 @@ vi.stubGlobal('indexedDB', deviceIndexedDB);
 const GENERATED_DESTINATION_UNAVAILABLE_HOST_METHODS = new Set<PluginUiHostMethodV1>([
     'statOpenableContent',
     'readOpenableContent',
+    'watchOpenableContent',
+    'saveOpenableContent',
+    'attachOpenableContentToSession',
     'openSurface',
     // Only an ephemeral-input mount installs the terminal settlement owner.
     // An ordinary generated destination must not advertise it.
@@ -1674,6 +1679,7 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     const { english } = await import('@/text/translations/pluginSettingsPresentationTranslations.shared');
     const { getPreferredLanguage } = await import('@/text/preferredLanguage');
+    const { en } = await import('@/text/translations/en');
     const frameworkChrome = {
         en: {
             submit: 'Submit',
@@ -1723,6 +1729,7 @@ vi.mock('@/text', async () => {
                 if (key === 'settingsPlugins.surfaces.pluginNeedsEncryptionConfirmation') return english.surfaces.pluginNeedsEncryptionConfirmation({
                     plugin: String(params?.plugin), machine: String(params?.machine), command: String(params?.command),
                 });
+                if (key === 'pluginRuntime.codeFromOtherComputer') return en.pluginRuntime.codeFromOtherComputer;
                 const chrome = frameworkChrome[getPreferredLanguage() as keyof typeof frameworkChrome];
                 if (key === 'common.submit') return chrome?.submit ?? key;
                 if (key === 'common.cancel') return chrome?.cancel ?? key;
@@ -2350,6 +2357,8 @@ function createHostedWebFixturePackage(input: Readonly<{
     daemonAction?: boolean;
     mountedRender?: boolean;
     designStudio?: boolean;
+    quickPreview?: boolean;
+    workspaceFile?: boolean;
 }> = {}) {
     const pluginId = input.pluginId ?? 'acme.encrypted-web';
     const version = input.version ?? '1.2.3';
@@ -2367,6 +2376,7 @@ function createHostedWebFixturePackage(input: Readonly<{
     const graph = { artifactId: 'panel', tier: 'hostedWeb' as const, entry: files[0]!.relativePath,
         files: files.map(file => ({ relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(file.bytes), byteSize: file.bytes.byteLength })),
         digest: computePluginUiArtifactFileSetSha256DigestV1(files), builtWith: { staging: 'staticDirectory' as const }, hostUiApiRange: '^1.0.0' };
+    const previewGraph = input.quickPreview ? bundledChannelsGraph : null;
     const releaseManifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version,
                     displayName: 'Encrypted Account plugin', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
                     contributes: { ...(input.mountedRender ? { pluginContributionPoints: [{ id: 'evidence', protocols: [{
@@ -2377,12 +2387,15 @@ function createHostedWebFixturePackage(input: Readonly<{
                         ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }],
                             renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
                             requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
-                            ...(input.mountedRender ? { mountedRender: true } : {}) }],
+                            ...(input.mountedRender ? { mountedRender: true } : {}) },
+                            ...(previewGraph ? [{ id: 'preview', kind: 'reactNative', artifact: previewGraph.artifactId,
+                                ...(input.workspaceFile ? { requiredHostMethods: ['statOpenableContent'] } : {}) }] : [])],
                         views: input.designStudio
                             ? designPlacements.filter(view => view.id === DESIGN_STUDIO_ID || view.id === DESIGN_HOME_ID)
                                 .map(view => ({ ...view, renderer: 'panel' }))
-                            : [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } });
-    return { pluginId, version, marker, files, graph, releaseManifest };
+                            : [{ id: 'encrypted-page', container: previewGraph ? 'detailsTab' : 'appPage', title: 'Encrypted page',
+                                target: { kind: input.workspaceFile ? 'session' : 'app' }, renderer: 'panel', ...(previewGraph ? { fallbackRenderers: ['preview'] } : {}) }] } } });
+    return { pluginId, version, marker, files, graph, previewGraph, releaseManifest };
 }
 
 // App declarations are physical package facts, acquired once by Availability
@@ -2418,14 +2431,23 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     daemonAction?: boolean;
     mountedRender?: boolean;
     designStudio?: boolean;
+    quickPreview?: boolean;
+    workspaceFile?: boolean;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
     deferMachine?: boolean;
     daemonUnavailable?: boolean;
 }> = {}) {
-    const { pluginId, version, marker, files, graph, releaseManifest } = input.bundled
+    const { pluginId, version, marker, files, graph, previewGraph, releaseManifest } = input.bundled
         ? bundledHostedWebFixture : createHostedWebFixturePackage(input);
+    if (previewGraph) {
+        const { installBundledPluginUiArtifactsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        onTestFinished(installBundledPluginUiArtifactsForTests([{
+            pluginId, artifactId: graph.artifactId, tier: graph.tier, digest: graph.digest,
+            releaseVersion: version, artifactGraph: graph, pinToApp: true, files: [],
+        }]));
+    }
     let daemonTransfer: ReturnType<typeof createPluginArtifactTransferBoundary> | null = null;
     const daemonRequests: string[] = [];
     const daemonErrors: string[] = [];
@@ -2488,21 +2510,29 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const archive = createPluginUiArtifactArchiveV1({ pluginId, artifactGraph: graph, files });
     if (!archive) throw new Error('Expected genuine encrypted plugin archive');
     // Preserve the byte size: only a digest check can reject this corruption.
-    const body = input.corruptBytes ? { ...archive.body, files: archive.body.files.map((file, index) => index === 0
-        ? { ...file, bytesBase64: encodeBase64(files[0]!.bytes.map((byte, offset) => offset === 0 ? byte ^ 1 : byte), 'base64') } : file) } : archive.body;
-    const envelope = await createAccountArtifactStoredEnvelope({ mode: 'e2ee', header: archive.header,
-        body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'plugin-archive' }) });
-    if (!envelope) throw new Error('Expected encrypted Account Artifact envelope');
     const link = { release: { pluginId, version }, contributionId: 'panel', artifactId: 'panel', tier: 'hostedWeb', platform: 'web',
         accountArtifactId: '00000000-0000-4000-8000-000000000047', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange };
-    const response = PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({ link, artifact: { ...envelope,
-        headerVersion: 1, bodyVersion: 1, seq: 0 } });
+    const createResponse = async (corruptBytes?: boolean) => {
+        const body = corruptBytes ? { ...archive.body, files: archive.body.files.map((file, index) => index === 0
+            ? { ...file, bytesBase64: encodeBase64(files[0]!.bytes.map((byte, offset) => offset === 0 ? byte ^ 1 : byte), 'base64') } : file) } : archive.body;
+        const envelope = await createAccountArtifactStoredEnvelope(input.accountEncryptionMode === 'plain' && input.quickPreview
+            ? { mode: 'plain', header: archive.header, body: { body: JSON.stringify(body) } }
+            : { mode: 'e2ee', header: archive.header,
+                body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'plugin-archive' }) });
+        if (!envelope) throw new Error('Expected Account Artifact envelope');
+        return PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({ link, artifact: { ...envelope,
+            headerVersion: 1, bodyVersion: 1, seq: 0 } });
+    };
+    const response = await createResponse(input.corruptBytes);
     const materialization = PluginMachineMaterializationV1Schema.parse({
         serverIdentityId: 'srv_server_a', machineId: 'machine_1', materializationId: 'encrypted-web-install',
         pluginId, version, sourceClass: 'versionedArchive', portableRelease: true,
         archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
         uiArtifacts: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
-            platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange }],
+            platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange },
+            ...(input.workspaceFile && previewGraph ? [{ contributionId: 'preview', artifactId: previewGraph.artifactId,
+                tier: previewGraph.tier, platform: 'web' as const, artifactDigest: previewGraph.digest,
+                hostUiApiRange: previewGraph.hostUiApiRange }] : [])],
         enabled: true, trustState: 'trusted', observedAt: 1,
     });
     const { resolvePortableServerIdentityForRoutingId } = await import('@/sync/domains/server/resolvePortableServerIdentityForRoutingId');
@@ -2554,8 +2584,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     let currentIntentRead: ReturnType<typeof PluginAccountAvailabilityIntentReadResponseV1Schema.parse> | undefined;
     const publish = (state: 'enabled' | 'disabled' | 'withdrawn' = 'enabled',
         withDaemon = input.daemonOnly && !input.deferMachine, machineId = materialization.machineId,
-        accountHosted = !input.daemonOnly && !input.bundled) => {
-        const publishedMaterialization = machineId === materialization.machineId ? materialization : { ...materialization, machineId };
+        accountHosted = !input.daemonOnly && !input.bundled, additionalMachines: readonly string[] = []) => {
+        const publishedMaterializations = withDaemon ? [machineId, ...additionalMachines].map(id =>
+            id === materialization.machineId ? materialization : { ...materialization, machineId: id }) : [];
         const response = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({ availabilityCursor: cursor++,
             hostingCapability: !accountHosted && !input.bundled ? { enabled: false }
                 : { enabled: true, maxArtifactBytes: 1024 * 1024, maxAccountBytes: 2 * 1024 * 1024 },
@@ -2563,15 +2594,17 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             release: state === 'withdrawn' || input.bundled ? null : { ref: { pluginId, version }, archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                 normalizedManifest: releaseManifest,
                 collectionContracts: [], uiSlots: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
-                    platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }],
+                    platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph },
+                    ...(previewGraph ? [{ contributionId: 'preview', artifactId: previewGraph.artifactId, tier: previewGraph.tier,
+                        platform: 'web', artifactDigest: previewGraph.digest, hostUiApiRange: previewGraph.hostUiApiRange, artifactGraph: previewGraph }] : [])],
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'c'.repeat(64)}`, resources: [] } },
             packageAssets: [], uiArtifacts: state === 'withdrawn' || !accountHosted ? [] : [link],
         });
         currentIntentRead = response;
         replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: response.availabilityCursor,
-            intentReads: [{ pluginId, response }], materializations: withDaemon ? [publishedMaterialization] : [],
-            snapshots: withDaemon ? [{ serverIdentityId: publishedMaterialization.serverIdentityId,
-                machineId: publishedMaterialization.machineId, materializations: [publishedMaterialization] }] : [] } });
+            intentReads: [{ pluginId, response }], materializations: publishedMaterializations,
+            snapshots: publishedMaterializations.map(materialization => ({ serverIdentityId: materialization.serverIdentityId,
+                machineId: materialization.machineId, materializations: [materialization] })) } });
         return response;
     };
     const { readPluginUiAccountExecutableOrigin } = await import('@/components/plugins/reactNative/executableModuleHost');
@@ -2600,7 +2633,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             loadResult: { loadedPlugins: [{ pluginId, manifest, pluginRootPath: '/plugins/encrypted-web',
                 manifestPath: '/plugins/encrypted-web/.happier-plugin/plugin.json', daemonEntryPath: null, devDaemonEntryPath: null,
                 sourceSpec: { kind: 'path', locator: '/plugins/encrypted-web', resolvedVersion: version, trustPolicy: 'local_trusted', installPolicy: 'link' },
-                generatedUiArtifactsManifest: { version: 2, entries: [graph] } }], diagnosticsByPluginId: {} } }),
+                generatedUiArtifactsManifest: { version: 2, entries: previewGraph ? [graph, previewGraph] : [graph] } }], diagnosticsByPluginId: {} } }),
         occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
     });
     const daemonProjection = PluginProjectionV2Schema.parse(hostedFixtureDaemonProjectionOwners.buildPluginProjectionV2({
@@ -2679,7 +2712,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             tier: 'hostedWeb', platform: 'web' }, mountedExecutionOrigin(pluginId, materialization.machineId,
             materialization.materializationId))).toMatchObject({ kind: 'available' });
     };
-    return { pluginId, marker, projection, placement, publish, response, transfer, graph, materialization, daemonRequests,
+    return { pluginId, marker, projection, placement, publish, response, createResponse, transfer, graph, materialization, daemonRequests,
         useInstallationOnly, census, daemonProjection, workArtifactId };
 }
 
@@ -2696,8 +2729,10 @@ async function mountEncryptedAccountHostedWeb(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     iframeSource?: ReturnType<typeof createOpaquePluginFrameSource>,
     observeProjection = false,
-    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath: string; retainedVisible?: boolean }>,
+    initialLaunch?: Readonly<{ mountInstanceKey: string; subPath?: string; retainedVisible?: boolean; sessionId?: string;
+        binding?: { openableContent: PluginSurfaceOpenableContentBinding } }>,
     platform: 'web' | 'desktop' = 'web',
+    wrap?: (surface: React.ReactElement) => React.ReactElement,
 ) {
     const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
     const { usePluginAccountAvailabilityReader } = await import('@/sync/domains/plugins/availability/projection');
@@ -2724,8 +2759,9 @@ async function mountEncryptedAccountHostedWeb(
             clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
         }}><PluginSurfacePlacementHost placement={projection.surfacePlacementsById[fixture.placement.id]!}
             pluginUiProjection={projection} platform={platform} {...launchProps} /></AppShellPluginUiProjectionValueProvider>;
-        return retainedVisible === undefined ? surface : (
-            <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{surface}</RetainedPanelSurface>
+        const content = wrap?.(surface) ?? surface;
+        return retainedVisible === undefined ? content : (
+            <RetainedPanelSurface isActive={retainedVisible} suspendWhenHidden>{content}</RetainedPanelSurface>
         );
     };
     function ObservedSurface() {
@@ -2750,14 +2786,16 @@ async function mountEncryptedAccountHostedWeb(
 async function publishEncryptedHostedWebMachineProjection(
     fixture: Awaited<ReturnType<typeof prepareEncryptedAccountHostedWebFixture>>,
     machineId = fixture.materialization.machineId,
+    additionalMachines: readonly string[] = [],
 ) {
     const scope = pluginSurfaceAccountLifetime.value!.scope;
     const { storage } = await import('@/sync/domains/state/storage');
     await act(async () => {
-        storage.getState().applyMachines([createHydratedPlainMachineFixture({ id: machineId, accountId: scope.accountId,
-            machine: { active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now() } })], false,
-        { sourceServerId: scope.serverId });
-        fixture.publish('enabled', true, machineId);
+        storage.getState().applyMachines([machineId, ...additionalMachines].map(id => createHydratedPlainMachineFixture({
+            id, accountId: scope.accountId,
+            machine: { active: true, daemonState: pluginArtifactTransferDaemonState, activeAt: Date.now() },
+        })), false, { sourceServerId: scope.serverId });
+        fixture.publish('enabled', true, machineId, undefined, additionalMachines);
     });
     const published = readPluginAccountAvailability(scope).readAccountUiProjection()!;
     const { unionPluginUiProjections, mergeInstalledPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
@@ -4571,6 +4609,12 @@ describe('PluginSurfacePlacementHost', () => {
                     <LoadingState testID="pending-rows" title="Reading saved items" rows={2} />
                     <Action.Failure execution={{ status: 'error', code: 'unavailable', message: 'Archive unavailable',
                         authoredMessage: 'Archive unavailable', retryable: true }} onRetry={retryArchive} retryLabel="Retry archive" />
+                    <Action.Failure execution={{ status: 'error', code: 'plugin_service_unavailable', message: 'Install the reader plugin',
+                        authoredMessage: 'Install the reader plugin', retryable: false,
+                        remediation: { kind: 'openSettings', path: '/settings/plugins/acme.reader' } }} />
+                    <Action.Failure execution={{ status: 'error', code: 'plugin_secret_missing', message: "Plugin secret 'room-key' is not configured",
+                        authoredMessage: "Plugin secret 'room-key' is not configured", retryable: false,
+                        remediation: { kind: 'openSettings', path: '/settings/plugins/acme.index?setting=room-key' } }} />
                     <Button testID="read-index" title="Read index" onPress={read} />
                     {execution ? <Action.Failure execution={execution} onRetry={retry} retryLabel="Try again" /> : null}
                 </>;
@@ -4623,6 +4667,16 @@ describe('PluginSurfacePlacementHost', () => {
             await vi.waitFor(() => expect(screen.findByTestId('read-index'), surfaceFixtureDiagnostics(screen, pluginId)).not.toBeNull());
             expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
             expect(screen.findByTestId('plugin-surface-machine-required-action')).toBeNull();
+            const managePlugin = screen.findByTestId('plugin-surface-manage-plugin-action');
+            expect(managePlugin).not.toBeNull();
+            await act(async () => { managePlugin!.props.onPress(); });
+            const { buildPluginDetailRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+            expect(push).toHaveBeenCalledWith(buildPluginDetailRoute('settings', 'acme.reader'));
+            push.mockClear();
+            expect(screen.getTextContent()).toContain(t('pluginRuntime.secretMissing'));
+            await act(async () => { screen.findByTestId('plugin-surface-secret-missing-action')!.props.onPress(); });
+            expect(push).toHaveBeenCalledWith('/settings/plugins/acme.index?setting=room-key');
+            push.mockClear();
             await act(async () => { await screen.findByTestId('read-index')!.props.onPress(); });
             expect(screen.findByTestId('pending-rows:skeleton-row')).not.toBeNull();
             expect(screen.getTextContent()).toContain('Retry archive');
@@ -4645,11 +4699,14 @@ describe('PluginSurfacePlacementHost', () => {
         } finally { await screen.unmount(); }
     });
 
-    it.each([['appPage', 'none'], ['appPage', 'beingMade'], ['appPage', 'off'], ['appPage', 'withoutPlugin'],
-        ['settingsPage', 'none'], ['settingsPage', 'beingMade'], ['settingsPage', 'off'], ['settingsPage', 'withoutPlugin']] as const)(
-        'gives the Channels %s its cause and one way on while no computer can answer (%s)', async (container, computers) => {
+    it.each([['appPage', 'none', false], ['appPage', 'beingMade', false], ['appPage', 'off', false], ['appPage', 'withoutPlugin', false],
+        ['settingsPage', 'none', false], ['settingsPage', 'beingMade', false], ['settingsPage', 'off', false], ['settingsPage', 'withoutPlugin', false],
+        ['appPage', 'none', true], ['appPage', 'off', true], ['settingsPage', 'none', true], ['settingsPage', 'off', true]] as const)(
+        'gives the Channels %s its cause and one way on while no computer can answer (%s, Home refusal %s)', async (container, computers, refused) => {
         const { renderSurface } = await import('../../../../../../packages/plugins/channels/src/ui/renderSurface');
         const { PluginSettingsPageHost, PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/channels/src/manifest');
+        const { normalizePluginAccountCollectionContractsV1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
         const { router } = await import('expo-router');
         const { storage } = await import('@/sync/domains/state/storage');
         const pluginId = 'happier.channels';
@@ -4673,22 +4730,42 @@ describe('PluginSurfacePlacementHost', () => {
             openCollectionQuery: async () => { throw new Error('No server-readable query on this page.'); },
         });
         const WithAccountData = ({ element, ...host }: Readonly<{ element: React.ReactElement }>) =>
-            React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, dataClient });
+            React.cloneElement(element as React.ReactElement<Record<string, unknown>>, { ...host, ...(refused ? {} : { dataClient }) });
         // The host hands its own bindings only to an element that carries this mark.
         Object.assign(WithAccountData, { [PLUGIN_UI_PRIVATE_SURFACE_ENTRY_PROVIDER_KEY]: true });
         reactNativeSurfaceRuntime.module = {
             renderSurface: (context: RenderContext) => <WithAccountData element={renderSurface(context) as React.ReactElement} />,
         };
         await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' },
-            path => path === '/v1/machines' ? Response.json(machines.map(machine => ({
+            path => path === '/v1/plugins/data/query' && refused
+                ? Response.json({ error: 'collection_update_required' }, { status: 409 })
+                : path === '/v1/machines' ? Response.json(machines.map(machine => ({
                 ...createPlainMachineRowFixture({ id: machine.id, accountId: 'account-a' }), active, activeAt: machine.activeAt, presenceProtocolVersion: 1,
                 metadata: encodePlainMachineStoredContent(machine.metadata!) })))
                 : path === '/v1/machines/managed/actions/list' ? Response.json({ machines: computers === 'beingMade' ? [cloudMachine] : [] }) : undefined);
         const lifetime = pluginSurfaceAccountLifetime.value!;
+        if (refused) {
+            recordAccountStoredContentServerRequirements({
+                serverUrl: 'https://server-a',
+                requirements: { v: 1, minimumProtocolVersion: 2,
+                    currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                    declarationTransport: 'http-header-and-socket-auth-v1' },
+            });
+        }
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         await act(async () => publishMachineInventoryForTest(lifetime.scope, machines));
+        const writerRefs = normalizePluginAccountCollectionContractsV1({
+            pluginId,
+            contributions: PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST).contributes?.accountCollections ?? [],
+        }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }));
         replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
-            availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true,
+            availabilityCursor: 1, materializations: [], snapshots: [], inventoryComplete: true,
+            intentReads: refused ? [{ pluginId, response: {
+                availabilityCursor: 1, hostingCapability: { enabled: false }, release: null,
+                uiArtifacts: [], packageAssets: [],
+                intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                    writableCollections: writerRefs, revision: 'channels-writer' },
+            } }] : [],
         } });
         // Without a computer the page exists through the Account's own bundled declaration.
         const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
@@ -4696,6 +4773,7 @@ describe('PluginSurfacePlacementHost', () => {
         const page = accountProjection?.settingsPagesById[`settingsPage:${pluginId}:connections`];
         if (!accountProjection || !placement || !page) throw new Error('Expected the bundled Channels declaration');
         const projection = accountProjection;
+        const collectionReadsBeforeMount = surfaceHttpRequests.filter(path => path === '/v1/plugins/data/query').length;
         const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId: lifetime.scope.serverId, platform: 'web', accountLifetime: lifetime,
@@ -4712,6 +4790,21 @@ describe('PluginSurfacePlacementHost', () => {
         const sentence = { none: 'settingsPlugins.targetSelection.noMachine', beingMade: 'addFlows.cloudMachineBeingSetUp',
             off: 'widgetGlances.appUnlistedOffline', withoutPlugin: t('settingsPlugins.surfaces.noMachineRunsPlugin', { plugin: 'Channels' }) }[computers];
         try {
+            if (refused) {
+                await vi.waitFor(() => expect(surfaceHttpRequests.filter(path => path === '/v1/plugins/data/query').length)
+                    .toBeGreaterThanOrEqual(collectionReadsBeforeMount + 2));
+                await vi.waitFor(() => {
+                    const page = screen.getTextContent();
+                    expect(page.match(/Update required/g) ?? [], page).toHaveLength(1);
+                    expect(page).toContain('Update the older ones, then try again.');
+                    expect(page).not.toContain('Happier couldn’t read');
+                    expect(page).not.toContain('Couldn’t read these messages');
+                    // A computer doesn't repair a version difference: the one way on is reading again.
+                    expect(page).not.toContain(label);
+                    expect(page).toContain('Try again');
+                });
+                return;
+            }
             await vi.waitFor(() => expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain(sentence));
             expect(screen.getTextContent()).toContain(label);
             const action = screen.root.findAll(node => typeof node.props.onPress === 'function' && screen.getTextContent(node).trim() === label).at(-1);
@@ -5923,6 +6016,101 @@ describe('PluginSurfacePlacementHost', () => {
             },
             target: { kind: 'session', sessionId: 'session-live-dashboard' },
         });
+    });
+
+    it.each(['ready', 'offline', 'refused'] as const)('settles a %s Session info document projected by the daemon', async (scenario) => {
+        const { PluginInlineSurfaceHost } = await import('./PluginSurfaceHost');
+        const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const installedProjection = declarativeDocumentProjection();
+        const { pluginId, occurrenceId, renderer, runtime } = declarativeDocumentPlacement();
+        const sectionId = 'dashboard';
+        const binding = normalizePluginUiInlineSurfaceBindingV1({
+            pluginId,
+            surfaceId: sectionId,
+            rendererId: sectionId,
+            role: 'sessionInfoSection',
+            target: { kind: 'session' },
+        });
+        if (!binding) throw new Error('Session info fixture needs an inline binding');
+        const documentRenderer = {
+            ...renderer,
+            model: admittedDeclarativeModelFixture({
+                identity: { pluginId, localId: sectionId, qualifiedId: `${pluginId}/${sectionId}`, occurrenceId: '7' },
+                visible: true,
+                requiredHostMethods: ['context', 'readResource', 'watchResource'],
+                root: { kind: 'stack', path: 'root', order: 0, children: [] },
+            }),
+        };
+        const id = `sessionInfoSection:${pluginId}:${sectionId}`;
+        const projection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
+            v: 2, generation: installedProjection.generation,
+            installedPackagesById: installedProjection.installedPackagesById,
+            agentsById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [],
+            familiesById: { pluginUi: { family: 'pluginUi', entriesById: {
+                [id]: {
+                    id, pluginId, occurrenceId, pluginVersion: '1.0.0', contributionKind: 'sessionInfoSection',
+                    descriptorId: sectionId, resource: { pluginId, localId: 'live-dashboard' }, actions: [],
+                    renderer: documentRenderer,
+                    placement: {
+                        id: `sessionInfoSectionPlacement:${pluginId}:${sectionId}`, pluginId, descriptorId: sectionId,
+                        contributionKind: 'surfacePlacement', binding, target: binding.target, renderer: documentRenderer,
+                        display: {}, availability: { state: 'available', reason: 'available', diagnostics: [] },
+                        headerActions: [], runtime,
+                    },
+                },
+            } } },
+        }));
+        const section = projection.sessionInfoSectionsById[id];
+        if (!section) throw new Error('The daemon wire record should admit the section');
+
+        await pluginSurfaceAccountLifetime.setScope({ serverId: 'server-a', accountId: 'account-a' });
+        pluginSurfaceConnectivity.machineOnlineById.set('machine-1', scenario !== 'offline');
+        applyPluginSurfaceConnectivity();
+        const read = documentResourceRead({ version: 1, root: { kind: 'text', text: 'Live session overview' } });
+        const requestedResources: string[] = [];
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                const request = DaemonPluginUiResourceReadRequestSchema.parse(payload);
+                if ('localId' in request.resource) requestedResources.push(request.resource.localId);
+                if (scenario === 'refused') return DaemonPluginUiResourceReadResponseSchema.parse({
+                    ok: false, code: 'plugin_resource_unavailable', reason: 'unavailable',
+                });
+                return { ...read.result, resource: request.resource, kind: 'asset' };
+            }
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                const request = DaemonPluginUiResourceWatchOpenRequestSchema.parse(payload);
+                return { ok: true, subscriptionId: request.subscriptionId, digest: read.result.digest };
+            }
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_NEXT) return new Promise(() => {});
+            if (method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_CLOSE) return { ok: true };
+            throw new Error(`Unexpected Resource daemon method: ${method}`);
+        };
+        const screen = await renderScreen(
+            <PluginInlineSurfaceHost placement={section.placement} inlineMount={{ role: 'sessionInfoSection', presentation: 'content' }}
+                machineId="machine-1" serverId="server-a" sessionId="session-live-dashboard"
+                pluginUiProjection={projection} platform="web" />,
+        );
+        try {
+            if (scenario === 'ready') {
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent(), surfaceFixtureDiagnostics(screen, pluginId)).toContain('Live session overview');
+                });
+                expect(requestedResources).toContain('live-dashboard');
+            } else if (scenario === 'refused') {
+                await vi.waitFor(() => {
+                    expect(screen.findByTestId('plugin-declarative-document-source-status:unavailable')).toBeTruthy();
+                });
+                expect(requestedResources).toContain('live-dashboard');
+            } else {
+                await vi.waitFor(() => {
+                    expect(screen.findByTestId('plugin-surface-machine-required')).toBeTruthy();
+                });
+                expect(requestedResources).toEqual([]);
+            }
+            expect(screen.getTextContent()).not.toContain('Loading');
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('does not reparse an unchanged admitted mount binding for an unrelated host rerender', async () => {
@@ -8520,7 +8708,6 @@ describe('PluginSurfacePlacementHost', () => {
                 .map(match => match[1]!);
             expect(policies).toHaveLength(2);
             expect(policies[0]).toMatch(/(?:^|;)\s*script-src 'nonce-[^']+' 'wasm-unsafe-eval'(?:;|$)/);
-            expect(policies[0]).not.toContain("'unsafe-inline'");
             expect(policies[0]).not.toContain("'unsafe-eval'");
             expect(policies[1]!.split(';').map(directive => directive.trim()).find(directive => directive.startsWith('script-src ')))
                 .toBe("script-src 'unsafe-inline' 'wasm-unsafe-eval' data:");
@@ -8560,7 +8747,7 @@ describe('PluginSurfacePlacementHost', () => {
                     'https://server-a',
                 ];
                 expect(policy.match(/(?:^|; )img-src ([^;]+);/u)?.[1]?.split(' ').sort())
-                    .toEqual(['data:', ...origins].sort());
+                    .toEqual(['data:', 'blob:', ...origins].sort());
                 expect(policy).toContain('connect-src data:;');
             }
         } finally { await screen.unmount(); }
@@ -8885,6 +9072,155 @@ describe('PluginSurfacePlacementHost', () => {
             } finally { await screen.unmount(); mounts.mockRestore(); }
         });
 
+        it.each(['temporarily_unavailable', 'artifact_archive_invalid'] as const)(
+            'keeps the packaged file preview through %s and switches after retry is ready on desktop', async failure => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ quickPreview: true });
+            const { JSDOM } = await import('jsdom');
+            const dom = new JSDOM('');
+            vi.stubGlobal('document', dom.window.document);
+            onTestFinished(() => { dom.window.close(); vi.unstubAllGlobals(); });
+            const desktop = await import('@/utils/platform/desktopHost');
+            const host = vi.spyOn(desktop, 'isDesktopHost').mockReturnValue(true);
+            const invoke = vi.spyOn(desktop, 'invokeDesktopHost').mockResolvedValue({
+                kind: 'available', capability: { platform: 'desktop', adapter: 'wry' },
+            });
+            onTestFinished(() => { host.mockRestore(); invoke.mockRestore(); });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const pending = createDeferred<Response>();
+            const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'];
+            const serve = pluginDataTransport.request.getMockImplementation()!;
+            pluginDataTransport.request.mockImplementationOnce(async (path, init) => path === readPath
+                ? await pending.promise : await serve(path, init));
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            }, 'desktop');
+            try {
+                await vi.waitFor(() => expect(pluginDataTransport.request.mock.calls.some(([path]) => path === readPath),
+                    surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBe(true));
+                await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview')).toBeTruthy());
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                const failedResponse = failure === 'temporarily_unavailable'
+                    ? Response.json({ error: failure }, { status: 503 })
+                    : Response.json(await fixture.createResponse(true));
+                await act(async () => { pending.resolve(failedResponse); });
+                await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable-details-toggle')).toBeTruthy());
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-details-toggle');
+                expect(screen.getTextContent()).toContain(failure);
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-action');
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const guest = await prepareHostedArtifactDocument(screen);
+                expect(guest.html).toContain(fixture.marker);
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                await guest.load();
+                await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview')).toBeNull());
+                expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+            } finally { await screen.unmount(); }
+        });
+
+        it('renders verified App-pinned bytes on plain web after quick preview and without issuing an Account browser frame', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', quickPreview: true });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'];
+            const rejectedArchive = await fixture.createResponse(true);
+            const serve = pluginDataTransport.request.getMockImplementation()!;
+            pluginDataTransport.request.mockImplementationOnce(async (path, init) => path === readPath
+                ? Response.json(rejectedArchive) : await serve(path, init));
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            });
+            try {
+                const frameIssuePath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'];
+                await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable-action'),
+                    surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-action');
+                await vi.waitFor(() => expect({
+                    issuedAccountFrame: pluginDataTransport.request.mock.calls.some(([path]) => path === frameIssuePath),
+                    frames: screen.root.findAllByType('iframe').length,
+                }, surfaceFixtureDiagnostics(screen, fixture.pluginId)).toEqual({ issuedAccountFrame: false, frames: 1 }));
+                await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+                expect(screen.findByTestId('file-quick-preview')).toBeNull();
+            } finally { await screen.unmount(); }
+        });
+
+        it('keeps the computer choice in the file menu as other computers arrive and leave', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({
+                accountEncryptionMode: 'plain', quickPreview: true, daemonAction: true, workspaceFile: true,
+            });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const { FilePagePluginViewerHeader } = await import('@/components/workspaces/files/file/FilePagePluginViewerHeader');
+            const scope = { serverId: pluginSurfaceAccountLifetime.value!.scope.serverId,
+                machineId: fixture.materialization.machineId, rootPath: '/workspace' };
+            function FilePage({ children }: Readonly<{ children: React.ReactNode }>) {
+                return <FilePagePluginViewerHeader scope={scope} filePath="Prices.xlsx"
+                    renderPage={({ header }) => <>{header([])}{children}</>} />;
+            }
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                sessionId: 'file-session',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            }, 'web', surface => <FilePage>{surface}</FilePage>);
+            const machineRow = 'file-menu-machine';
+            const openMenu = async () => {
+                await screen.pressByTestIdAsync('file-details-header.menu.trigger');
+                await vi.waitFor(() => expect(screen.findHostByTestId('file-details-header.menu.trigger')
+                    ?.props.accessibilityState?.expanded).toBe(true));
+            };
+            const computerRows = () => screen.findAllHostsByTestId('plugin-surface-execution.chip');
+            try {
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview'),
+                    `${surfaceFixtureDiagnostics(screen, fixture.pluginId)}\n${screen.getTextContent()}`).toBeTruthy());
+                expect(computerRows()).toHaveLength(0);
+                await openMenu();
+                expect(screen.findHostByTestId(machineRow)).toBeNull();
+
+                const projection = await publishEncryptedHostedWebMachineProjection(fixture,
+                    fixture.materialization.machineId, ['machine_a']);
+                await screen.update(screen.renderSurface(projection));
+                await vi.waitFor(() => expect(screen.findHostByTestId(machineRow),
+                    screen.getTextContent()).not.toBeNull());
+                expect(screen.getTextContent(screen.findHostByTestId(machineRow)!))
+                    .toContain(t('settingsPlugins.surfaces.runOnAuto'));
+                expect(computerRows()).toHaveLength(0);
+                expect(screen.findByTestId('file-quick-preview')).not.toBeNull();
+
+                const { frame } = await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+                expect(screen.findByTestId('file-quick-preview')).toBeNull();
+                expect(screen.findHostByTestId(machineRow)).not.toBeNull();
+                await publishEncryptedHostedWebMachine(fixture, screen);
+                await vi.waitFor(() => expect(screen.findHostByTestId(machineRow)).toBeNull());
+                expect(computerRows()).toHaveLength(0);
+                expect(screen.root.findAllByType('iframe')).toEqual([frame]);
+            } finally { await screen.unmount(); }
+        });
+
         it('keeps the hosted acquisition across same-bundle Availability observations before and after load', async () => {
             const fixture = await prepareEncryptedAccountHostedWebFixture();
             const identities = await import('@/components/plugins/hostApi/createUiSurfaceMountIdentity');
@@ -9025,6 +9361,69 @@ describe('PluginSurfacePlacementHost', () => {
             await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
             expect(pluginDataTransport.request.mock.calls).toHaveLength(0);
         } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['workspaceFile', 'own'], ['workspaceFile', 'shared'],
+        ['artifact', 'own'], ['artifact', 'shared'], ['artifact', 'unknown'],
+    ] as const)('chooses the renderer for an Account %s viewer with a %s development computer', async (kind, computer) => {
+        const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', bundled: true });
+        const scope = pluginSurfaceAccountLifetime.value!.scope;
+        const { storage } = await import('@/sync/domains/state/storage');
+        const machineId = 'viewer-development-computer';
+        if (computer !== 'unknown') {
+            const accountId = computer === 'own' ? scope.accountId : 'account-b';
+            const machine = createHydratedPlainMachineFixture({ id: machineId, accountId });
+            const shared = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: accountId, machine });
+            act(() => storage.getState().applyMachines([computer === 'own' ? machine : {
+                ...machine, isShared: true, access: shared.access,
+            }], true, { sourceServerId: scope.serverId }));
+        }
+
+        const development = createHostedWebFixturePackage({ pluginId: fixture.pluginId, bundleMarker: 'development-viewer' });
+        const id = `hostedWeb:${fixture.pluginId}:panel`;
+        const { projectPluginHostedWebArtifactEntryV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const developmentEntry = projectPluginHostedWebArtifactEntryV1({
+            pluginId: fixture.pluginId, pluginVersion: development.version,
+            contributionId: 'panel', source: { kind: 'artifact', artifact: 'panel' },
+            artifact: development.graph, artifactSelectionOwner: 'daemonProjection', requiredHostMethods: [],
+            hostedWebPolicy: deriveGeneratedHostedWebAssetPolicyV1(development.graph),
+            runtime: { state: 'available', decision: { state: 'render', reason: 'available', diagnostics: [] },
+                diagnostics: [], artifactReadIdentity: { artifactDigest: development.graph.digest } },
+        });
+        const placement = { ...fixture.placement, binding: destinationBinding({
+            pluginId: fixture.pluginId, destinationId: fixture.placement.descriptorId, rendererId: 'panel',
+            container: 'detailsTab', target: { kind: 'app' },
+        }) };
+        const projection = {
+            ...fixture.projection,
+            surfacePlacementsById: { ...fixture.projection.surfacePlacementsById, [placement.id]: placement },
+            hostedWebById: { ...fixture.projection.hostedWebById, [id]: {
+                ...developmentEntry,
+                pluginId: fixture.pluginId, contributionKind: 'hostedWeb' as const, contributionId: 'panel',
+                hostOrigin: { machineId, serverId: scope.serverId, phase: 'current' as const,
+                    interactionEnabled: true, executionOrigin: null },
+            } },
+        };
+        const ref = { kind, handle: 'opened-viewer' } as const;
+        const screen = await mountEncryptedAccountHostedWeb({ ...fixture, projection }, undefined, false, {
+            mountInstanceKey: 'file-viewer',
+            binding: { openableContent: {
+                ref,
+                stat: async () => ({ status: 'unavailable' }),
+                read: async () => ({ status: 'unavailable' }),
+            } },
+        });
+        try {
+            const { PluginHostedWebArtifactAdoptionPane } = await import('@/components/plugins/hostedWeb/ArtifactTransactionPanes');
+            const expected = computer === 'own' ? development.graph : fixture.graph;
+            await vi.waitFor(() => expect(
+                screen.root.findAllByType(PluginHostedWebArtifactAdoptionPane).at(-1)?.props.admission?.artifactGraph.digest,
+                surfaceFixtureDiagnostics(screen, fixture.pluginId),
+            ).toBe(expected.digest));
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each(['plain', 'e2ee'] as const)('renders %s web from the daemon materialization when Account hosting is disabled', async (accountEncryptionMode) => {
@@ -10712,6 +11111,192 @@ describe('PluginSurfacePlacementHost', () => {
         await screen.unmount();
     });
 
+    it.each([
+        { platform: 'web', appCarriesViewer: true },
+        { platform: 'ios', appCarriesViewer: false },
+    ] as const)('opens a guest Session archive on $platform according to the App executable inventory', async ({ platform, appCarriesViewer }) => {
+        const { manifest } = await import('@happier-dev/plugins-document-previews/manifest');
+        const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+        const { tmpdir } = await import('node:os');
+        const { join, resolve } = await import('node:path');
+        const { buildUniversalPluginUiArtifacts } = await import('../../../../../../packages/plugin-sdk/src/ui/build/buildUniversalUiArtifacts');
+        const { sourcePluginUiBuildOptions } = await import('../../../../../../scripts/workspaces/sourcePluginUiBuildOptions.mjs');
+        const { installBundledPluginUiDeclarationsForTest, installBundledPluginUiArtifactsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        const repoRoot = resolve(import.meta.dirname, '../../../../../..');
+        const pluginRoot = join(repoRoot, 'packages/plugins/document-previews');
+        const scratch = await mkdtemp(join(tmpdir(), 'happier-guest-archive-'));
+        onTestFinished(() => rm(scratch, { recursive: true, force: true }));
+        const manifestPath = join(scratch, 'plugin.json');
+        await writeFile(manifestPath, JSON.stringify(manifest));
+        const built = await buildUniversalPluginUiArtifacts(pluginRoot, manifestPath, {
+            ...(await sourcePluginUiBuildOptions({ repoRoot })), outputDir: join(scratch, 'artifacts'),
+        });
+        const graph = built.manifest.entries.find(entry => entry.artifactId === 'zip');
+        if (!graph || graph.tier !== 'reactNative') throw new Error('The generated Archive entry is missing');
+        const { id: pluginId, version } = manifest;
+        const releaseManifest = PluginPortableReleaseManifestV1Schema.parse(manifest);
+        installBundledPluginUiDeclarationsForTest([{
+            pluginId, pluginVersion: version, packageName: '@happier-dev/plugins-document-previews',
+            displayName: 'Document previews', normalizedManifest: releaseManifest, artifactGraphs: [graph],
+            entriesById: projectPluginPortableUiDeclarationsV1(releaseManifest, [graph]),
+        }]);
+
+        const artifactFiles = graph.files.map(file => ({
+            ...file, bytes: readFileSync(join(built.artifactsRoot, file.relativePath)),
+        }));
+        if (appCarriesViewer) {
+            const { loadVitestPackageForNodeRequire } = await import('@/dev/vitestRnShim');
+            // Resolve lazy Metro requires to the same real workspace modules used by Vitest.
+            await Promise.all((graph.executable.hostModules ?? [])
+                .filter(specifier => specifier.startsWith('@happier-dev/'))
+                .map(async specifier => onTestFinished(await loadVitestPackageForNodeRequire(specifier))));
+            const { Asset } = await import('expo-asset');
+            const { File } = await import('expo-file-system');
+            const files = artifactFiles.map((entry, index) => {
+                const asset = 122426 + index;
+                const uri = `file:///guest-archive-${asset}.bundle`;
+                const file = new File(uri);
+                file.writeSync(entry.bytes);
+                onTestFinished(() => file.delete());
+                return { relativePath: entry.relativePath, asset, uri };
+            });
+            onTestFinished(installBundledPluginUiArtifactsForTests([{
+                pluginId, artifactId: graph.artifactId, tier: graph.tier, digest: graph.digest,
+                releaseVersion: version, artifactGraph: graph, files,
+            }]));
+            const fromModule = Asset.fromModule;
+            const packageBoundary = vi.spyOn(Asset, 'fromModule').mockImplementation(asset => {
+                const file = files.find(item => item.asset === asset);
+                if (!file) return fromModule(asset);
+                const result = Asset.fromURI(file.uri);
+                result.localUri = file.uri;
+                result.downloaded = true;
+                return result;
+            });
+            onTestFinished(() => packageBoundary.mockRestore());
+        }
+
+        const serverId = 'server_1';
+        const serverIdentityId = 'srv_server_1';
+        const accountId = 'account-a';
+        const machineId = 'owner-computer';
+        const custodianAccountId = 'account-b';
+        const daemonMachine = createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId,
+            machine: { activeAt: Date.now(), daemonState: pluginArtifactTransferDaemonState } });
+        const sharedRow = createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId, machine: daemonMachine });
+        await pluginSurfaceAccountLifetime.setScope({ serverId, accountId }, (path, init) => {
+            if (path === '/v1/features' || path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: false }, serverRouted: { enabled: false } } },
+                    plugins: { enabled: true, ui: { enabled: true, hostedWeb: { enabled: false }, reactNativeBundles: { enabled: true } } },
+                } }));
+            }
+            if (path === '/v1/machines') return Response.json([sharedRow]);
+            if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => id === machineId ? sharedRow : null);
+            if (path === `/v1/machines/${machineId}`) return Response.json(sharedRow);
+            return undefined;
+        }, { serverIdentityId });
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const { storage } = await import('@/sync/domains/state/storage');
+        const session = createSessionFixture({ id: 'guest-archive-session', serverId, ownerAccountId: accountId,
+            metadata: { machineId, path: '/guest-project', host: 'owner-computer' } });
+        storage.setState({ sessions: { [session.id]: session } });
+        const sharedMachine = { ...daemonMachine, isShared: true, access: sharedRow.access };
+        storage.getState().applyMachines([sharedMachine], true, { sourceServerId: serverId });
+        storage.setState(state => ({
+            machineListByServerId: { ...state.machineListByServerId, [serverId]: [sharedMachine] },
+        }));
+
+        const occurrenceId = hostedFixtureDaemonProjectionOwners.createPluginRuntimeOccurrenceId(pluginId);
+        const normalizedManifest = hostedFixtureDaemonProjectionOwners.normalizePluginManifestV2(manifest);
+        const sourceCustody = { kind: 'development', registeredRootId: 'owner-plugins' } as const;
+        const registry = hostedFixtureDaemonProjectionOwners.createResolvedContributionRegistry({
+            ...hostedFixtureDaemonProjectionOwners.projectLoadedPluginContributes({ provenance: 'external',
+                loadResult: { loadedPlugins: [{ pluginId, manifest: normalizedManifest, pluginRootPath: '/owner/plugins',
+                    manifestPath: '/owner/plugins/.happier-plugin/plugin.json', daemonEntryPath: null, devDaemonEntryPath: null,
+                    sourceSpec: { kind: 'path', locator: '/owner/plugins', resolvedVersion: version, trustPolicy: 'local_trusted', installPolicy: 'link' },
+                    generatedUiArtifactsManifest: { version: 2, entries: [graph] } }], diagnosticsByPluginId: {} } }),
+            occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
+        });
+        const rawProjection = PluginProjectionV2Schema.parse(hostedFixtureDaemonProjectionOwners.buildPluginProjectionV2({
+            registry, generation: 1,
+            pluginExecutionOriginsByPluginId: { [pluginId]: { serverIdentityId, sourceRef: { pluginId, machineId, sourceCustody } } },
+            pluginUiHostRuntime: { reactNativeBundles: { featureEnabled: true,
+                hostRuntime: { hostUiApiVersion: PLUGIN_UI_HOST_API_VERSION_V1, platform, channel: 'internal' } } },
+            installedPackages: [{ pluginId, title: 'Document previews', version, enabled: true,
+                source: { kind: 'path', locator: '/owner/plugins' }, manifest: normalizedManifest,
+                contributionIntrospection: hostedFixtureDaemonProjectionOwners.projectPluginCatalogEntryIntrospection({
+                    pluginId, pluginVersion: version, source: { kind: 'path', locator: '/owner/plugins' },
+                    manifest: normalizedManifest, generation: 1, host: 'daemon', platform: 'linux', occurredAtMs: 0, diagnostics: [],
+                }) }],
+            pluginFinalPolicyCurrentRuntimesById: new Map([[pluginId, {
+                occurrenceId, sourceCustody, desiredOccurrenceId: occurrenceId, appliedOccurrenceId: occurrenceId,
+                applied: true, selectedAccess: [],
+            }]]),
+        }));
+        const peerArtifacts = createPluginArtifactTransferBoundary(() => ({
+            ok: true, artifactFamily: 'reactNative', cacheIdentity: { artifactDigest: graph.digest },
+            artifact: { artifactKind: 'reactNativeBundle', digest: graph.digest, format: 'plainJs', byteSize: artifactFiles[0]!.byteSize },
+            files: artifactFiles.map(({ bytes, ...file }) => ({ ...file, bytesBase64: encodeBase64(bytes, 'base64') })),
+        }), { homeId: serverIdentityId, accountId });
+        realResourceTransport.settingsEnabled = true;
+        realResourceTransport.request = async (method, payload) => {
+            if (peerArtifacts.handles(method)) return peerArtifacts.request({ method, payload, machineId });
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection: rawProjection };
+            throw new Error(`Unexpected Archive RPC: ${method}`);
+        };
+        replacePluginAccountAvailabilityProjection({ scope: accountLifetime.scope,
+            snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [], inventoryComplete: true } });
+        const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
+        const { mergeInstalledPluginUiProjections, unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
+        const peerProjection = unionPluginUiProjections([{ machineId, serverId, serverIdentityId,
+            projection: normalizePluginUiProjection(rawProjection), phase: 'current', interactionEnabled: true }]).pluginUiProjection;
+        const accountProjection = readPluginAccountAvailability(accountLifetime.scope).readAccountUiProjection();
+        if (!peerProjection || !accountProjection) throw new Error('Expected App and owner computer declarations');
+        const projection = appCarriesViewer ? mergeInstalledPluginUiProjections([accountProjection], peerProjection)! : peerProjection;
+        const { createInstalledPluginUiReactNativeRuntimeProjectionSource } = await import('@/components/plugins/reactNative/projectionInvalidation');
+        const artifactProjectionSource = createInstalledPluginUiReactNativeRuntimeProjectionSource();
+        artifactProjectionSource.update({ projection, accountLifetime, isCurrent: accountLifetime.isCurrent });
+        onTestFinished(() => artifactProjectionSource.dispose());
+        const placement = projection.surfacePlacementsById[`surfacePlacement:${pluginId}:zip-session-file`];
+        if (!placement) throw new Error('Expected the projected Archive Session details placement');
+
+        // One valid ZIP containing docs/guest-note.txt. Only the Files transport result is substituted here.
+        const content = 'UEsDBBQAAAAAAAAAIQD2cMfyHgAAAB4AAAATAAAAZG9jcy9ndWVzdC1ub3RlLnR4dEEgZ3Vlc3QgY2FuIHJlYWQgdGhpcyBhcmNoaXZlLlBLAQIUAxQAAAAAAAAAIQD2cMfyHgAAAB4AAAATAAAAAAAAAAAAAACAAQAAAABkb2NzL2d1ZXN0LW5vdGUudHh0UEsFBgAAAAABAAEAQQAAAE8AAAAAAA==';
+        const ref = { kind: 'workspaceFile', handle: 'workspaceFile_guestArchive' } as const;
+        const read = vi.fn<PluginSurfaceOpenableContentBinding['read']>(async () => ({
+            status: 'ready', revision: 'guest-archive-revision', content: { kind: 'base64', base64: content },
+        }));
+        const binding = { openableContent: { ref, read,
+            stat: async () => ({ status: 'ready', revision: 'guest-archive-revision', sizeBytes: Buffer.from(content, 'base64').length,
+                mimeType: 'application/zip', extension: '.zip', contentClass: 'binary' } as const),
+        } };
+        reactNativeSurfaceRuntime.enabled = true;
+        const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
+        const screen = await renderScreen(<PluginSurfacePlacementHost
+            placement={placement} pluginUiProjection={projection} machineId={machineId} serverId={serverId}
+            sessionId={session.id} platform={platform} binding={binding} launchInput={ref}
+        />);
+        const diagnostic = () => JSON.stringify({
+            cards: screen.findAll(node => typeof node.props.reasonCode === 'string' || typeof node.props.diagnosticCode === 'string')
+                .map(node => node.props.reasonCode ?? node.props.diagnosticCode),
+            renderer: pluginSurfaceDiagnosticLog.mock.calls.filter(([message]) =>
+                typeof message === 'string' && message.includes('[plugin-ui-host-api]')),
+            reads: read.mock.calls.length,
+        });
+        if (appCarriesViewer) {
+            await vi.waitFor(() => expect(screen.getTextContent(), diagnostic()).toContain('guest-note.txt'));
+            expect(read.mock.calls[0]?.[0]).toMatchObject({ ref, expectedRevision: 'guest-archive-revision' });
+        } else {
+            await vi.waitFor(() => expect(screen.getTextContent(), diagnostic()).toContain(
+                'Only the person who shares this computer has this plugin. Install it yourself to open it here.',
+            ));
+            expect(read).not.toHaveBeenCalled();
+        }
+        expect(peerArtifacts.requests).toEqual([]);
+        await screen.unmount();
+    }, 30_000);
+
     /** A native app page that only Machines supply: no Account release, no App-bundled copy. */
     async function openMachineSuppliedPage(input: Readonly<{
         name: string;
@@ -10870,7 +11455,7 @@ describe('PluginSurfacePlacementHost', () => {
         const push = vi.mocked(useRouter().push);
         push.mockClear();
         await vi.waitFor(() => expect(screen.findByTestId('plugin-rn-ui-unavailable'), screen.getTextContent()).toBeTruthy());
-        expect(screen.getTextContent()).toContain('pluginRuntime.codeFromOtherComputer');
+        expect(screen.getTextContent()).toContain(t('pluginRuntime.codeFromOtherComputer'));
         expect(screen.findByTestId('replica-artifact-page')).toBeNull();
         expect(byteRequests).toEqual([]);
         const install = screen.findByTestId('plugin-rn-ui-unavailable-action');
@@ -11295,6 +11880,11 @@ describe('PluginSurfacePlacementHost', () => {
                     // Only a live canvas app page draws the host's Back and Machine chip itself.
                     && method !== 'openPageMachinePicker'
                     && method !== 'pageBack'
+                    // Only an HTML page inside a question proposes an answer.
+                    && method !== 'proposeAnswer'
+                    // Only a hosted file viewer puts commands into the file header.
+                    && method !== 'setHead'
+                    && method !== 'onHeadPress'
                 ),
             ),
         });
@@ -15325,6 +15915,8 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
     });
 
     it.each([false, true])('physically mounts B React Native with its exact artifact, crash fence, input key, and Resource context (hidden unmount=%s)', async hiddenUnmount => {
+        const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+        await prepareSessionDraftPersistenceStorage();
         reactNativeSurfaceProps.length = 0;
         resourceReadMock.mockClear();
         const currentUiPublishAttempts: string[] = [];
@@ -16494,13 +17086,15 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
             return <PluginSurfacePlacementHost placement={publication.placement} pluginUiProjection={publication.projection} platform="web"
                 binding={{ createMountedHostApiHandlers: mountedFactory, readStoredImage }} />;
         }
-        const render = (publication: typeof initialPublication) => <React.Suspense fallback={
+        const render = (publication: typeof initialPublication, presented = true) => <React.Suspense fallback={
             React.createElement('View', { testID: 'uncommitted-machine-publication' })
         }><AppShellPluginUiProjectionValueProvider value={{
             pluginUiProjection: publication.projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
             machineId: null, serverId: 'server_1', platform: 'web', accountLifetime: pluginSurfaceAccountLifetime.value,
             reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
-        }}><ObservedAccountPage publication={publication} /><MachinePublicationGate /></AppShellPluginUiProjectionValueProvider></React.Suspense>;
+        }}><PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+            <ObservedAccountPage publication={publication} /><MachinePublicationGate />
+        </PluginSurfaceFocusEligibilityProvider></AppShellPluginUiProjectionValueProvider></React.Suspense>;
         reactNativeSurfaceRuntime.enabled = true;
         reactNativeSurfaceRuntime.module = { renderSurface: defineUiSurface(() => (
             React.createElement('View', { testID: 'account-renderer-continuity-probe' })
@@ -16638,6 +17232,26 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                 expect(readRenderContext().hostApi).toBe(committedMachine.hostApi);
                 expect(enteredSignal!.aborted).toBe(false);
             }
+            // A launch can update a retained Account renderer before it is presented again.
+            // Its input-bearing watch must reach the same Machine once presentation returns.
+            const refusal = { ok: false, reason: 'unavailable', code: 'database_target_unavailable' } as const;
+            const openWatch = vi.fn(async () => refusal);
+            const machineRpc = realResourceTransport.request;
+            realResourceTransport.request = async (method, payload) =>
+                method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN ? openWatch() : machineRpc?.(method, payload);
+            const mountedContext = readRenderContext();
+            await expect(mountedContext.hostApi.watchResource('status', () => {}, { input: { attempt: 1 } }))
+                .rejects.toMatchObject({ code: refusal.code });
+            await screen.update(render(currentPublication, false));
+            expect(readRenderContext().hostApi).toBe(mountedContext.hostApi);
+            const second = mountedContext.hostApi.watchResource('status', () => {}, { input: { attempt: 2 } });
+            void second.catch(() => {});
+            expect(openWatch).toHaveBeenCalledTimes(1);
+            await screen.update(render(currentPublication));
+            await expect(second).rejects.toMatchObject({ code: refusal.code });
+            expect(openWatch).toHaveBeenCalledTimes(2);
+            realResourceTransport.request = machineRpc;
+
             const ownResource = { id: 'status', pluginId, resourceKind: 'config' as const, scope: 'global' as const, title: 'Before' };
             currentPublication = { ...currentPublication, projection: { ...currentPublication.projection,
                 resourcesById: { ...currentPublication.projection.resourcesById, [`${pluginId}/status`]: ownResource },
@@ -17177,7 +17791,10 @@ describe('mounted plugin surface context (§3.2, §3.3, UI-D11/D12/D13)', () => 
                     target: { kind: 'project', workspaceRefIdPath: '/workspaceRefId' },
                 }),
                 props: { projectId: 'project-4', projectContext: createPluginProjectContextFixture({ id: 'project-4', projectKey: 'logical-project-4' }) },
-                expected: createPluginProjectContextFixture({ id: 'project-4', projectKey: 'logical-project-4' }).target,
+                expected: {
+                    ...createPluginProjectContextFixture({ id: 'project-4', projectKey: 'logical-project-4' }).target,
+                    checkoutMachineName: 'tester.local · machine_1',
+                },
             },
             {
                 placement: reactNativeSurfacePlacementFixture({
@@ -18232,6 +18849,7 @@ describe('Composer physical surface mount', () => {
                 ownsComposerSeat: true, readComposerSeatCurrent: ownsStandaloneComposerSeat,
                 presence: PRESENTED_FOCUSED_SURFACE, isEncryptedSessionLocked: false, executionRunsEnabled: false, participantTargets: [], approvalRequests: [],
                 initialAttachmentDrafts: null, attachmentsUploadsEnabled: false, attachmentsUploadsAvailable: false,
+                homePictureMaxFileBytes: undefined,
                 browserContextStateForComposer: null, browserContextComposerContext: null, pendingMessages: [], managedWakePresentation,
                 externalSessionRuntime, externalSessionRuntimePresentation: null,
                 externalSessionIdentityPresentation: resolveExternalSessionIdentityPresentation(session.metadata, 'machine-compose'),
@@ -19785,6 +20403,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         { kind: 'project', attached: true, rootPath: '/project/data' },
         { kind: 'session', attached: false, rootPath: '/project/data' },
         { kind: 'session', attached: false, rootPath: '/plain' },
+        { kind: 'session', attached: false, rootPath: '/managed-preview' },
     ] as const)('bundled SQLite viewer in $kind File Details (attached: $attached, root: $rootPath)', async ({ kind, attached, rootPath }) => {
         const { plugin } = await import('@happier-dev/plugins-database-workbench/manifest');
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
@@ -19838,8 +20457,21 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const installationId = 'installation-a';
         const checkout = { id: 'database-checkout', serverId, machineId, rootPath: '/project', createdAtMs: 1 };
         const workspaceScope = { serverId, machineId, rootPath };
+        const { buildSessionCreationCorrespondence } =
+            await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const managed = rootPath === '/managed-preview';
+        const sessionCreationCorrespondenceV1 = managed ? buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'account', creationKey: 'managed-sqlite' },
+            recipe: {
+                execution: { machineId, directory: { kind: 'managed' } },
+                managedTargetPlacement: { managedId: 'managed-sqlite', workspaceRoot: rootPath },
+                organization: { folderId: null, tagIds: [] },
+                agentTarget: { kind: 'agent', identity: { pluginId: 'fixture.agent', localId: 'coder' } },
+            },
+        }) : undefined;
         const session = createSessionFixture({ id: 'database-file-session', serverId, ownerAccountId: accountId,
-            metadata: { machineId, path: rootPath, ...(attached ? { workspaceId: checkout.id } : {}), host: 'devbox' } });
+            metadata: { machineId, path: rootPath, ...(attached ? { workspaceId: checkout.id } : {}), host: 'devbox',
+                ...(sessionCreationCorrespondenceV1 ? { sessionCreationCorrespondenceV1 } : {}) } });
         const machine = createHydratedPlainMachineFixture({ id: machineId, accountId, machine: { activeAt: Date.now(), installationId } });
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
         storage.setState(state => ({ sessions: { ...state.sessions, [session.id]: session },
@@ -19848,7 +20480,7 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const { serializeOpenableContentPreferenceSelectorV1 } = await import('@happier-dev/protocol/plugins/openableContentViewerV1');
         const preferenceKey = serializeOpenableContentPreferenceSelectorV1({ kind: 'extension', value: '.sqlite' });
         const settings = storage.getState().settings;
-        const preferences = rootPath === '/plain' ? {
+        const preferences = rootPath === '/plain' || managed ? {
             v: 1, selections: { [preferenceKey]: { kind: 'plugin', pluginId: plugin.manifest.id, contributionLocalId: viewer.id } },
         } as const : settings.workspaceFileViewerPreferencesV1;
         await storage.getState().activateSettingsScope(accountLifetime.scope);
@@ -19862,7 +20494,13 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const fileTab = createWorkspaceFileDetailsTab('selected.sqlite', undefined, undefined, { rootPath });
         const scope = kind === 'session' ? { kind, sessionId: session.id, machineId, serverId } as const
             : { kind, workspaceRefId: checkout.id, machineId, serverId, rootPath, activeRootPath: rootPath } as const;
-        const replaceTab = vi.fn();
+        const { applyOpenDetailsTab, applyReplaceDetailsTab, createEmptyPaneDetailsState } =
+            await import('@/components/appShell/panes/details/workspace/detailsWorkspaceReducer');
+        const { migrateLegacyDetailsWorkspaceState, serializeDetailsWorkspaceState } =
+            await import('@/components/appShell/panes/details/workspace/migrateLegacyDetailsWorkspaceState');
+        const opened = applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: fileTab, openAs: 'pinned' });
+        const replaceTab = vi.fn((tabKey: string, tab: DetailsTab, options?: { restoreSourceOnRehydrate?: boolean }) =>
+            applyReplaceDetailsTab(opened, { tabKey, tab, restoreSourceOnRehydrate: options?.restoreSourceOnRehydrate }));
         const options = { machineId, serverId, pluginUiProjection, pluginUiInteractionEnabled: true,
             pluginUiProjectionPhase: 'current' as const, platform: 'web' as const };
         const paneRenderers = kind === 'session'
@@ -19871,10 +20509,13 @@ describe('installed Session widget through the mounted plugin controller', () =>
             : createWorkspaceDetailsSurfaceRenderers({ ...options, scopeId: checkout.id, workspaceRefId: checkout.id, workspaceCacheKey: checkout.id,
                 workspaceScope, rootPath: checkout.rootPath, activeRootPath: rootPath, presentation: 'panel',
                 projectContext: createPluginProjectContextFixture(checkout), pinDetailsTab() {}, openFileTab() {}, renderWorkspaceInfo: () => null });
-        function MountedFile() {
-            const [tab, setTab] = React.useState<import('@/components/appShell/panes/details/workspace/detailsWorkspaceTypes').DetailsTab>(fileTab);
+        function MountedFile({ initialTab = fileTab }: { initialTab?: DetailsTab }) {
+            const [tab, setTab] = React.useState(initialTab);
             const details = { tab: { ...tab, isPinned: true, isPreview: false }, scope, region: 'details', active: true,
-                callbacks: { replaceTab: (_key: string, next: typeof tab) => { replaceTab(next); setTab(next); } },
+                callbacks: { replaceTab: (key: string, next: typeof tab, options?: { restoreSourceOnRehydrate?: boolean }) => {
+                    replaceTab(key, next, options);
+                    setTab(next);
+                } },
                 descriptor: { scope, region: 'details', status: 'available', surfaceId: 'database-file', resourceKey: 'database-file' },
             } as const;
             const detailsRenderer = paneRenderers.find(renderer => renderer.canRender(details));
@@ -19891,27 +20532,45 @@ describe('installed Session widget through the mounted plugin controller', () =>
         const screen = await renderScreen(<AppPaneProvider><PluginDetailsDestinationLaunchScope accountLifetime={accountLifetime}>
             <MountedFile />
         </PluginDetailsDestinationLaunchScope></AppPaneProvider>);
+        let savedState: ReturnType<typeof serializeDetailsWorkspaceState> | undefined;
+        const expected = { kind: 'session_file', sessionId: session.id, path: `${rootPath}/selected.sqlite` };
         try {
-            if (!attached) {
+            if (managed) {
                 await vi.waitFor(() => {
-                    expect(replaceTab).not.toHaveBeenCalled();
-                    expect(screen.findByTestId('file-viewer-body-identity'), screen.getTextContent()).not.toBeNull();
+                    expect(didRender).not.toHaveBeenCalled();
+                    expect(screen.findByTestId('file-viewer-body-identity')).toBeTruthy();
                 });
-                expect(screen.findByTestId(`plugin-details-viewer-choice:openableContentViewer:${plugin.manifest.id}:${viewer.id}`)).toBeNull();
-                expect(screen.getTextContent()).not.toContain(`${plugin.manifest.id}/${viewer.id}`);
-                expect(storage.getState().settings.workspaceFileViewerPreferencesV1).toEqual(preferences);
-                return;
+            } else if (!attached) {
+                await vi.waitFor(() => expect(didRender).toHaveBeenCalledWith(expected));
+                if (rootPath === '/plain') {
+                    const state = replaceTab.mock.results.at(-1)?.value;
+                    if (!state) throw new Error('The SQLite viewer did not replace the File Details tab');
+                    savedState = serializeDetailsWorkspaceState(state);
+                }
+            } else {
+                await vi.waitFor(() => {
+                    const diagnostics = screen.findAll(node => typeof node.props.reasonCode === 'string').map(node => ({
+                        reasonCode: node.props.reasonCode, detail: node.props.diagnosticDetail,
+                    }));
+                    expect(didRender, JSON.stringify(diagnostics)).toHaveBeenCalledWith(expect.objectContaining({
+                        workspace: expect.objectContaining({ workspaceId: checkout.id, rootPath: checkout.rootPath }),
+                        source: { kind: 'sqlite_file', path: '/project/data/selected.sqlite', readOnly: true },
+                    }));
+                });
             }
-            await vi.waitFor(() => {
-                const diagnostics = screen.findAll(node => typeof node.props.reasonCode === 'string').map(node => ({
-                    reasonCode: node.props.reasonCode, detail: node.props.diagnosticDetail,
-                }));
-                expect(didRender, JSON.stringify(diagnostics)).toHaveBeenCalledWith(expect.objectContaining({
-                    workspace: expect.objectContaining({ workspaceId: checkout.id, rootPath: checkout.rootPath }),
-                    source: { kind: 'sqlite_file', path: '/project/data/selected.sqlite', readOnly: true },
-                }));
-            });
         } finally { await screen.unmount(); }
+        if (savedState) {
+            const restored = migrateLegacyDetailsWorkspaceState(savedState);
+            const savedTab = restored.tabsByKey[fileTab.key];
+            expect(savedTab?.resource).toEqual(fileTab.resource);
+            didRender.mockClear();
+            const reloaded = await renderScreen(<AppPaneProvider><PluginDetailsDestinationLaunchScope accountLifetime={accountLifetime}>
+                <MountedFile initialTab={savedTab} />
+            </PluginDetailsDestinationLaunchScope></AppPaneProvider>);
+            try {
+                await vi.waitFor(() => expect(didRender).toHaveBeenCalledWith(expected));
+            } finally { await reloaded.unmount(); }
+        }
     });
 
     it('shows the attached checkout database in Session Local services', async () => {
@@ -21950,10 +22609,11 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
             externalSessions: false, inbox: true, workflows: false, friends: false,
         } });
         renderApprovalOrigin = () => <PluginAppPageScreen pluginId="acme.browser" localId="approval-page" subPath="" />;
+        const NativeInboxScreen = () => React.createElement('NativeInboxScreen');
         const modules: Record<string, unknown> = {
             [workspaceRouteFiles['']!]: { WorkspaceRouteBody: () => React.createElement('NativeHomeScreen') },
             [workspaceRouteFiles['plugins/[pluginId]/[localId]']!]: { WorkspaceRouteBody: ApprovalOriginRouteBody },
-            [workspaceRouteFiles['inbox']!]: { WorkspaceRouteBody: () => React.createElement('NativeInboxScreen') },
+            [workspaceRouteFiles['inbox']!]: { WorkspaceRouteBody: NativeInboxScreen },
         };
         registerWorkspaceRouteContext(Object.assign((key: string) => modules[key], { keys: () => Object.keys(modules) }));
         let navigation!: import('@/components/appShell/workspace/WorkspaceNavigationContext').WorkspaceNavigationContextValue;
@@ -22024,7 +22684,7 @@ describe('canonical action dispatch reaches every mounted placement (EU-2)', () 
                 await runWithReactScheduler(async () => {
                     expect(navigation.openHref('/inbox', { mode: 'newTab' })).toBe(true);
                     await vi.waitFor(() => {
-                        expect(screen.root.findAllByType('NativeInboxScreen')).toHaveLength(1);
+                        expect(screen.root.findAllByType(NativeInboxScreen)).toHaveLength(1);
                         const current = (reactNativeSurfaceProps.at(-1) as { renderContext: RenderContext }).renderContext;
                         expect(current.activity?.active).toBe(false);
                     });

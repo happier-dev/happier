@@ -4,12 +4,16 @@ import type { postWebhookJsonAsync, WebhookDestinationAdmissionError } from '@/n
 import { randomUUID } from 'node:crypto';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID } from '@happier-dev/protocol/account/settings/notificationChannels';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readWorkflowMetricNotice } from '@/daemon/workflows/workflowActionAdmission';
+import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
-import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { configuration } from '@/configuration';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { fetchSessionById } from '@/session/transport/http/sessionsHttp';
@@ -118,9 +122,11 @@ export function createCliNotificationActionDeps(
       || context.machineAdmission?.actorAccountId === readAccountIdFromToken(credentials.token)
       ? {} : resolvePluginInvocationSecretCustody(context);
     const custody = resolveRequesterSavedSecretActionCustody({ credentials,
-      authorization: context.externalActionExecutionAuthorization, operationContext: asker.requesterAccount ?? params.savedSecretOperationContext });
+      authorization: context.externalActionExecutionAuthorization,
+      operationContext: asker.requesterAccount ?? params.savedSecretOperationContext,
+      settingsRequirement: 'requester_account_settings' });
     if (asker.requesterSavedSecretCustodyWithheld || custody.operation?.settingsWithheld) {
-      throw createRequesterSettingsUnavailableError('requester_account_settings');
+      throw createRequesterSettingsUnavailableError('requester_account_settings', REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1);
     }
     return createCliNotificationActionDepsForHost({ ...params, credentials: custody.credentials,
       savedSecretOperationContext: custody.operation,
@@ -132,7 +138,7 @@ export function createCliNotificationActionDeps(
   const host = createCliNotificationActionDepsForHost(params, workflowAction);
   return { ...host,
     notificationChannelsList: async context => forCaller(context).notificationChannelsList!(context),
-    notificationsNotifyMe: async (input, context) => forCaller(context).notificationsNotifyMe!(input, context),
+    notificationsNotifyMe: async (input, context, options) => forCaller(context).notificationsNotifyMe!(input, context, options),
     notificationConfigurationAction: async args => forCaller(args.context).notificationConfigurationAction!(args),
     prepareNotificationTestApproval: async args => forCaller(args.context).prepareNotificationTestApproval!(args),
   };
@@ -185,10 +191,8 @@ function createCliNotificationActionDepsForHost(
           if (edit.kind === 'refused') return { ok: false, errorCode: edit.code, error: edit.code };
           let receipt: Awaited<ReturnType<typeof store.writeRecord>>;
           if (edit.kind === 'signing-secret') {
-            const { formatSharedSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
-            const resourceId = randomUUID();
-            receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.attach(formatSharedSavedSecretRefV1(resourceId)),
-              signingSecret: { resourceId, value: edit.secret, before: { v: 1, channels: [...catalog.channels] } } });
+            receipt = await store.writeRecord({ expectedRevision: catalog.revision,
+              signingSecret: { attach: edit.attach, value: edit.secret, before: { v: 1, channels: [...catalog.channels] } } });
           } else {
             receipt = await store.writeRecord({ expectedRevision: catalog.revision, record: edit.record, preferences: edit.preferences });
           }
@@ -232,8 +236,9 @@ function createCliNotificationActionDepsForHost(
       return result.status >= 300
         ? { ok: false, errorCode: 'webhook_failed', error: 'Webhook failed', details: result } : result;
     },
-    notificationsNotifyMe: async (input, context) => {
-      if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+    notificationsNotifyMe: async (input, context, options) => {
+      const credentials = params.credentials;
+      if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       context.signal?.throwIfAborted();
       if (input.open?.kind === 'session') {
         const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
@@ -250,48 +255,86 @@ function createCliNotificationActionDepsForHost(
         if (isActionExecuteFailure(visible)) return visible;
       }
       context.signal?.throwIfAborted();
-      try {
-      const { PushNotificationClient } = await import("@/api/pushNotifications");
-      const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
-      const attachments: readonly NotificationAttachment[] | undefined = input.attachments?.map(attachment => ({
-        ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
-        filename: attachment.filename, mime: attachment.mime, bytes: decodeBase64(attachment.bytesBase64),
-      }));
       const channels = input.channelDestinations?.map(selection => selection.channelId) ?? input.channels;
       const suppressed: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
-      const counts = await dispatchActivityNotificationAsync({
-        ...await readNotificationContext(context.signal),
-        actionContext: context,
-        expoPushSender: new PushNotificationClient(params.credentials.token, { encryption: params.credentials.encryption },
-          params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
-          params.serverId ?? configuration.activeServerId),
-        ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}),
-        ...(channels ? { channels } : {}),
-        ...(input.channelDestinations ? { channelDestinations: input.channelDestinations } : {}),
-        onChannelSuppressed: (channelId, reason) => { suppressed.push({ channelId, reason }); },
-        onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
-        onDestinationReached: destination => { reached.push(destination); },
-        event: { topic: 'notify_me', message: input.message,
-          ...(input.title !== undefined ? { title: input.title } : {}),
-          ...(input.html !== undefined ? { html: input.html } : {}),
-          ...(attachments === undefined ? {} : { attachments }),
-          ...(input.open ? { open: input.open } : {}),
-          ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
-      });
-      const unavailable = counts.deliveredChannels === 0 && (counts.attemptedChannels > 0 || notReached.length > 0
-        || (channels?.length && suppressed.some(channel => channel.reason === 'destination_required')));
+      const notice = options?.channelsOnly ? undefined : readWorkflowMetricNotice(context);
+      const sendsToInbox = !options?.channelsOnly && (notice !== undefined || channels === undefined);
+      const outboundChannels = notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
+      const send = async () => {
+        const { PushNotificationClient } = await import("@/api/pushNotifications");
+        const { dispatchActivityNotificationAsync } = await import("@/notifications/activity/dispatchActivityNotification");
+        const attachments: readonly NotificationAttachment[] | undefined = input.attachments?.map(attachment => ({
+          ...(attachment.cid === undefined ? {} : { cid: attachment.cid }),
+          filename: attachment.filename, mime: attachment.mime, bytes: decodeBase64(attachment.bytesBase64),
+        }));
+        return dispatchActivityNotificationAsync({
+          ...await readNotificationContext(context.signal),
+          actionContext: context,
+          expoPushSender: new PushNotificationClient(credentials.token, { encryption: credentials.encryption },
+            params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl,
+            params.serverId ?? configuration.activeServerId),
+          ...(params.resolvePluginNotifications ? { pluginNotifications: params.resolvePluginNotifications() } : {}),
+          ...(outboundChannels ? { channels: outboundChannels } : {}),
+          ...(input.channelDestinations ? { channelDestinations: input.channelDestinations } : {}),
+          onChannelSuppressed: (channelId, reason) => { suppressed.push({ channelId, reason }); },
+          onChannelNotReached: (channelId, reason) => { notReached.push({ channelId, reason }); },
+          onDestinationReached: destination => { reached.push(destination); },
+          event: { topic: 'notify_me', message: input.message,
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            ...(input.html !== undefined ? { html: input.html } : {}),
+            ...(attachments === undefined ? {} : { attachments }),
+            ...(input.open ? { open: input.open } : {}),
+            ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
+        }, notice ? 'continue' : 'abort');
+      };
+      const writeInbox = async () => {
+        const accountId = readAccountIdFromToken(credentials.token);
+        if (!accountId) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'notice_account_scope_mismatch', error: 'notice_account_scope_mismatch' });
+        }
+        const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+        const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
+        const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
+        const metricCurve = notice?.curve;
+        return runWithServerHttpBaseUrl(home, () => store.writeNotice({
+          accountId,
+          source: { kind: 'host', topic: 'notify_me', actionRequestId: context.actionRequestId ?? randomUUID(),
+            ...(input.open ? { open: input.open } : {}) },
+          title: input.title || 'Workflow update',
+          ...(input.allowTaskWork ? { recoveryChoices: [{
+            actionId: INTERNAL_TASK_EDIT_ACTION_ID_V1, label: 'Allow new work', input: { ...input.allowTaskWork, fields: { hold: null } },
+          }] } : {}),
+          type: notice?.kind === 'crossing' ? 'blocked' : 'update',
+          body: input.message,
+          ...(metricCurve === undefined ? {} : { metricCurve }),
+          resolved: false,
+          signal: context.signal,
+        }));
+      };
+      const [sent, inbox] = await Promise.allSettled([send(), sendsToInbox ? writeInbox() : undefined]);
+      if (!sendsToInbox && sent.status === 'rejected') return notificationFailure(sent.reason);
+      const counts = sent.status === 'fulfilled' ? sent.value : {
+        attemptedChannels: reached.length + notReached.length, deliveredChannels: reached.length,
+      };
+      const unavailable = counts.deliveredChannels === 0 && (sendsToInbox
+        ? inbox.status === 'rejected'
+        : counts.attemptedChannels > 0 || notReached.length > 0
+          || (channels?.length && suppressed.some(channel => channel.reason === 'destination_required')));
       if (counts.deliveredChannels === 0) notReached.push(...suppressed);
+      const reachedChoices = channels && reached.filter(({ channelId }) => channels.includes(channelId));
       const delivery = { ...counts, ...(notReached.length > 0 ? { notReached } : {}),
-        ...(channels && reached.length > 0 ? { reached } : {}) };
+        ...(reachedChoices?.length ? { reached: reachedChoices } : {}) };
       if (unavailable) {
+        if (sendsToInbox) context.signal?.throwIfAborted();
         return { ok: false, errorCode: 'notification_delivery_unavailable',
           error: 'No notification destination confirmed delivery. Check your notification destinations and their configuration.',
-          details: delivery };
+          details: { ...delivery,
+            ...(inbox.status === 'rejected' ? { inboxFailure: projectActionFailureCauseV1(inbox.reason, 'notify_me.inbox') } : {}),
+            ...(sent.status === 'rejected' ? { channelFailure: projectActionFailureCauseV1(sent.reason, 'notify_me.channels') } : {}) } };
       }
       return delivery;
-      } catch (error) { return notificationFailure(error); }
     },
   };
 }

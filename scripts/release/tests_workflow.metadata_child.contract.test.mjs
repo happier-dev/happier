@@ -51,8 +51,32 @@ test('both core suites start from one prepared workspace and wait for it', () =>
     const restore = consumer.steps.find(step => step.with?.['prepared-artifact']);
     assert.equal(restore.with['prepared-artifact'], upload.with.name, id);
     assert.ok(!consumer.steps.some(step => step.run?.includes('ensureWorkspacePackagesBuiltCli.mjs')), id);
+    // A journey that builds the CLI with its type check used up the 16 GB machine, and the part was lost.
+    assert.equal(consumer.env.HAPPIER_WORKSPACE_BUILD_MODE, 'source-dev', id);
   }
   for (const id of ['gate', 'ci_summary']) assert.ok(workflow.jobs[id].needs.includes('e2e-core-prepare'), id);
+});
+
+test('a CLI part takes the core preparation\'s packages, and installs and builds them itself without it', () => {
+  const { cli } = workflow.jobs;
+  const upload = workflow.jobs['e2e-core-prepare'].steps.find(step => step.uses?.startsWith('actions/upload-artifact@'));
+  const admitted = needs => Function('needs', 'inputs', 'github', 'cancelled', `return (${cli.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '')});`)(
+    needs, { select_jobs_explicitly: false }, { event_name: 'workflow_dispatch', ref_name: 'v0.3' }, () => false);
+  const plan = { result: 'success', outputs: { whole_tree: 'true' } };
+  for (const result of ['success', 'failure', 'skipped']) assert.equal(admitted({ ci_plan: plan, 'e2e-core-prepare': { result } }), true, result);
+  assert.equal(admitted({ ci_plan: { result: 'failure', outputs: {} }, 'e2e-core-prepare': { result: 'success' } }), false);
+  assert.ok(cli.needs.includes('e2e-core-prepare'));
+
+  const at = name => cli.steps.findIndex(step => step.name === name);
+  const restore = cli.steps[at('Restore the packages the core preparation built')];
+  assert.equal(restore.with['prepared-artifact'], upload.with.name);
+  assert.equal(restore['continue-on-error'], true);
+  assert.equal(cli.steps[at('Install dependencies')].if, `\${{ steps.${restore.id}.outcome != 'success' }}`);
+  assert.ok(at('Install dependencies') < at('Build the packages and plugin pages a few tests load'));
+  assert.equal(cli.steps[at('Build the packages and plugin pages a few tests load')].if, `\${{ steps.${restore.id}.outcome != 'success' }}`);
+  // The CLI's own dependency closure leaves out this one, and its tests load the built files.
+  const build = workflow.jobs['e2e-core-prepare'].steps.find(step => step.id === 'workspace-build');
+  assert.match(build.run, /ensureWorkspacePackagesBuiltCli\.mjs @happier-dev\/support --for-component=apps\/cli/);
 });
 
 test('Core E2E provisions Chromium before starting the fast browser journeys', () => {
@@ -63,7 +87,7 @@ test('Core E2E provisions Chromium before starting the fast browser journeys', (
   assert.ok(installBrowser >= 0 && installBrowser < runFastJourneys, 'the fast suite must start with Chromium installed');
 });
 
-test('the affected gate runs the real UI integration command on the first UI partition', (t) => {
+test('the affected gate runs the real UI integration command on every UI partition', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'happier-gate-ui-integration-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const log = join(root, 'pnpm.log');
@@ -74,7 +98,7 @@ test('the affected gate runs the real UI integration command on the first UI par
   const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('steps.gate-unit-install', "steps['gate-unit-install']");
   const selected = Function('matrix', 'steps', 'cancelled', `return (${expression});`);
   for (const part of [1, 2]) {
-    assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
+    assert.equal(selected({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), true);
   }
 
   const { include } = planGateUnitMatrix({
@@ -117,6 +141,62 @@ test('automatic metadata child keeps artifact gates and only permits the source 
   assert.ok(workflow.jobs['gate-prepare'].steps.some((step) => step.run?.includes('release_notes_projection.contract.test.mjs')));
 });
 
+
+const wholeTreeJobs = ['server', 'cli', 'stack', 'shared-packages-unit', 'plugin-workspaces-unit', 'e2e-core-slow'];
+
+test('a manual v0.3 run without a baseline spreads the whole tree over the partitioned jobs and requires each of them', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'happier-whole-tree-gate-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { jobs } = workflow;
+  const manual = { event_name: 'workflow_dispatch', ref_name: 'v0.3' };
+  const inputs = { select_jobs_explicitly: false };
+  // The first green run becomes the baseline; until then nothing is selected away.
+  const wholeTree = (github, base_sha) => String(evaluate(jobs.ci_plan.outputs.whole_tree.replaceAll('steps.baseline', "steps['baseline']"),
+    inputs, {}, github, { baseline: { outputs: { base_sha } } }));
+  assert.equal(wholeTree(manual, ''), 'true');
+  assert.equal(wholeTree(manual, 'a'.repeat(40)), 'false');
+  assert.equal(wholeTree({ event_name: 'push', ref_name: 'hotfix/0.3.1' }, ''), 'false');
+  for (const id of wholeTreeJobs) {
+    const admitted = (whole_tree) => evaluate(jobs[id].if, inputs, { ci_plan: { result: 'success', outputs: { whole_tree } } }, manual);
+    assert.ok(jobs[id].needs.includes('ci_plan') && jobs.gate.needs.includes(id), id);
+    assert.equal(admitted('true'), true, id);
+    assert.equal(admitted('false'), false, id);
+  }
+  // Only the App stays in the unit matrix, and the slow journeys leave the fast core job.
+  const select = jobs['gate-prepare'].steps.find(step => step.id === 'select');
+  assert.equal(select.env.WHOLE_TREE, '${{ needs.ci_plan.outputs.whole_tree }}');
+  const slow = jobs['e2e-core'].steps.find(step => step.name === 'Run selected slow core e2e files');
+  assert.ok(jobs['e2e-core'].needs.includes('ci_plan'));
+  assert.match(slow.if, /needs\.ci_plan\.outputs\.whole_tree != 'true'/);
+  // What only the grouped host job ran keeps running.
+  const text = (id) => jobs[id].steps.map(step => step.run ?? '').join('\n');
+  for (const command of ['agentIsolation.real.integration.test.ts', 'generationStore.nativeAccess.test.ts']) assert.ok(text('cli').includes(command), command);
+  const harness = jobs['gate-unit'].steps.find(step => step.env?.GATE_SELECTED).run.match(/for suite in (.+); do/)[1].split(' ');
+  const shared = readFileSync(new URL('../testing/lib/sharedPackageTestCommands.ts', import.meta.url), 'utf8') + text('shared-packages-unit');
+  // test:plugin-platform:source starts with the contracts suite.
+  for (const suite of harness.filter(suite => suite !== 'test:plugin-platform:contracts')) assert.ok(shared.includes(suite), suite);
+
+  const script = jobs.gate.steps.find((step) => step.env?.NEEDS_JSON).run;
+  const needs = Object.fromEntries(jobs.gate.needs.map((id) => [id, { result: 'success', outputs: {} }]));
+  needs['gate-prepare'].outputs = { metadata_only: 'false', packages: '["cli","ui"]', unit_matrix: '{"include":[{}]}', server_db_contract: 'true' };
+  const run = () => spawnSync('bash', ['-c', script], { encoding: 'utf8', cwd: root,
+    env: { ...process.env, MANUAL_GATE: 'true', NEEDS_JSON: JSON.stringify(needs), CI_RUN_ID: '43', CI_SOURCE_SHA: 'a'.repeat(40) } });
+  needs.ci_plan.outputs = { whole_tree: 'true' };
+  assert.equal(run().status, 0, run().stderr);
+  // One red part makes its whole matrix job red, which is what `needs` reports.
+  for (const id of [...wholeTreeJobs, 'gate-unit', 'e2e-core']) {
+    for (const result of ['failure', 'cancelled', 'skipped']) {
+      needs[id].result = result;
+      assert.notEqual(run().status, 0, `${id}: ${result}`);
+    }
+    needs[id].result = 'success';
+  }
+  needs.ci_plan.outputs = { whole_tree: 'false' };
+  for (const id of wholeTreeJobs) needs[id].result = 'skipped';
+  assert.equal(run().status, 0, 'a run with a baseline keeps its affected selection');
+  needs.server.result = 'failure';
+  assert.notEqual(run().status, 0);
+});
 
 test('default v0.3 CI enforces plugin import policy after dependencies without a compiler prerequisite', () => {
   const policy = workflow.jobs['gate-source-policy'];

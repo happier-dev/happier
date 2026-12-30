@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { ScrollView, StyleSheet as RNStyleSheet, View } from 'react-native';
+import { HAPPIER_FILTER_CHIP_METRICS } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
 import {
@@ -11,6 +12,7 @@ import { readWorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/work
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { AuthoringComposerScope } from '@/components/sessions/authoring/ScopedAuthoringComposer';
+import { describeWorkQuietHelperDecision, hasOwnQuietHelper } from '@/components/settings/levels/WorkLeveledSettings';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import {
@@ -36,6 +38,10 @@ import {
   WORKFLOW_STEP_POLICY_FIELD_IDS,
   withoutWorkflowStepEngine,
 } from '../WorkflowStepInspector';
+import { builtInApprovalProfileTitle } from '@/components/approvals/builtInApprovalProfileTitle';
+import { useInheritedWorkflowStepApproval } from '../useInheritedWorkflowStepApproval';
+import { useStepQuietHelper } from '../useWorkflowQuietHelper';
+import { WorkflowStepPlaceContext } from '../WorkflowProjectTargetControl';
 import { listWorkflowStepSessionChanges, WorkflowStepEngineChip } from '../WorkflowStepCardChips';
 import { NO_DISCLOSURE, WorkflowInspectorGroup } from '../workflowInspectorGroup';
 import { WorkflowFieldPair, WorkflowKindCardLabelTrack, WorkflowStepDataEditor } from '../WorkflowStepDataEditor';
@@ -131,7 +137,13 @@ function StepTabBody(
   return (
     <ScrollView style={styles.scroll} contentContainerStyle={styles.root} keyboardShouldPersistTaps="handled" testID={`${testIDPrefix}-step`}>
       <View style={styles.promptSection}>
-        <Text style={styles.sectionLabel}>{t('workflows.run.stepIo.prompt')}</Text>
+        <View style={styles.promptHead}>
+          <Text style={styles.sectionLabel}>{t('workflows.run.stepIo.prompt')}</Text>
+          {/* Input stands beside it only in the columns. */}
+          {!props.editable || stacked ? null : (
+            <Text style={styles.promptHint} numberOfLines={1}>{t('workflows.run.stepIo.promptHint')}</Text>
+          )}
+        </View>
         <WorkflowStepIoPromptBox>
           <WorkflowStepPrompt
             step={step}
@@ -246,14 +258,17 @@ function StepTabBody(
           </WorkflowFieldPair>
         </View>
       </View>
-      <StepSessionFields
-        inspector={props.inspector}
-        draft={draft}
-        step={step}
-        effective={effective}
-        onChange={onChange}
-        testIDPrefix={testIDPrefix}
-      />
+      {/* Its chips say what the step really gets, which the workflow's place decides. */}
+      <WorkflowStepPlaceContext.Provider value={props.inspector.place ?? null}>
+        <StepSessionFields
+          inspector={props.inspector}
+          draft={draft}
+          step={step}
+          effective={effective}
+          onChange={onChange}
+          testIDPrefix={testIDPrefix}
+        />
+      </WorkflowStepPlaceContext.Provider>
     </ScrollView>
   );
 }
@@ -273,6 +288,7 @@ function StepSessionFields(
   }>,
 ): React.ReactElement {
   const { inspector, draft, step, onChange, testIDPrefix } = props;
+  const stacked = React.useContext(WorkflowKindCardLabelTrack)?.stacked === true;
   const changedKey = listWorkflowStepSessionChanges(step).join('|');
   const [ownPolicy, inheritedPolicy] = React.useMemo(() => {
     const changed = new Set(changedKey.split('|'));
@@ -282,12 +298,25 @@ function StepSessionFields(
     ];
   }, [changedKey]);
   const facts = inspector.authoringFacts === undefined ? {} : { facts: inspector.authoringFacts };
-  const inheritedSummary = useSessionAuthoringFieldSummary({ fields: inheritedPolicy, values: props.effective, ...facts });
+  // The approval profile as its chip says it, and no dash for a preset nobody chose.
+  const approvals = React.useContext(WorkflowStepPlaceContext)?.approvals;
+  const inheritedApproval = useInheritedWorkflowStepApproval(draft, step)?.label;
+  const { approvalProfileId, profileId } = props.effective;
+  const inheritedWords = React.useMemo(() => ({
+    approvalProfileId: inheritedApproval ?? (approvalProfileId
+      ? builtInApprovalProfileTitle(approvalProfileId) ?? approvals?.profiles.find(({ id }) => id === approvalProfileId)?.name : null) ?? null,
+    ...(profileId ? {} : { profileId: null }),
+  }), [approvalProfileId, approvals, inheritedApproval, profileId]);
+  const inheritedSummary = useSessionAuthoringFieldSummary({ fields: inheritedPolicy, values: props.effective, words: inheritedWords, ...facts });
+  // A policy this step sets but can't offer yet (its Agent isn't known) draws nothing, so it holds no room either.
+  const ownSummary = useSessionAuthoringFieldSummary({ fields: ownPolicy, values: props.effective, words: OWN_APPROVAL, ...facts });
   const moreSummary = useSessionAuthoringFieldSummary({ fields: WORKFLOW_STEP_MORE_FIELD_IDS, values: props.effective, ...facts });
   const changeDisclosure = inspector.onChangeGroupDisclosure === undefined
     ? {}
     : { onChangeDisclosure: inspector.onChangeGroupDisclosure };
-  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string) => (
+  const quietHelper = useStepQuietHelper({ step, workflowSettings: draft.defaults.settings, effective: props.effective, facts: inspector.authoringFacts });
+  const ownQuietHelper = hasOwnQuietHelper(step.execution?.settings);
+  const chips = (fields: readonly SessionAuthoringFieldId[], prefix: string, withWorkSettings = false) => (
     <WorkflowStepWhoChips
       {...inspector}
       draft={draft}
@@ -296,30 +325,33 @@ function StepSessionFields(
       subject={{ kind: 'block', blockId: step.id }}
       title={null}
       fields={fields}
+      withWorkSettings={withWorkSettings}
       testIDPrefix={prefix}
     />
   );
   return (
     <>
-      {ownPolicy.length === 0 ? null : (
-        <View style={styles.chipsSection}>{chips(ownPolicy, `${testIDPrefix}-step`)}</View>
+      {ownSummary.length === 0 && !ownQuietHelper ? null : (
+        <View style={[styles.chipsSection, stacked ? styles.chipsSectionStacked : null]}>{chips(ownPolicy, `${testIDPrefix}-step`, ownQuietHelper)}</View>
       )}
       <View style={styles.disclosures}>
-        {inheritedPolicy.length === 0 ? null : (
+        {inheritedPolicy.length === 0 && ownQuietHelper ? null : (
           <WorkflowInspectorGroup
+            presentation="line"
             groupId={`block:${step.id}:inherited`}
             title={t('workflows.run.stepIo.inheritedFromWorkflow')}
-            summary={inheritedSummary.join(' · ')}
+            summary={[...inheritedSummary, ...(ownQuietHelper ? [] : [describeWorkQuietHelperDecision(quietHelper)])].join(' · ')}
             attention={false}
             valueSet={false}
             disclosure={inspector.groupDisclosure ?? NO_DISCLOSURE}
             {...changeDisclosure}
             testID={`${testIDPrefix}-step-inherited`}
           >
-            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`)}
+            {chips(inheritedPolicy, `${testIDPrefix}-step-inherited`, !ownQuietHelper)}
           </WorkflowInspectorGroup>
         )}
         <WorkflowInspectorGroup
+          presentation="line"
           groupId={`block:${step.id}:more`}
           title={t('workflows.run.stepIo.moreOptions')}
           summary={moreSummary.join(' · ')}
@@ -336,6 +368,8 @@ function StepSessionFields(
   );
 }
 
+const OWN_APPROVAL = Object.freeze({ approvalProfileId: '' });
+
 function noop(): void {}
 
 const styles = StyleSheet.create((theme) => ({
@@ -349,6 +383,8 @@ const styles = StyleSheet.create((theme) => ({
     borderBottomWidth: RNStyleSheet.hairlineWidth,
     borderBottomColor: theme.colors.border.default,
   },
+  promptHead: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: theme.space.s12 },
+  promptHint: { ...Typography.variant('meta'), color: theme.colors.text.tertiary, flexShrink: 1 },
   sectionLabel: {
     ...Typography.variant('body', 'medium'),
     color: theme.colors.text.secondary,
@@ -358,13 +394,16 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s16,
     gap: theme.space.s16,
   },
+  // The chips' ground starts where the Agent field above does, past their own inset and edge; their group brings the
+  // room above them.
   chipsSection: {
-    paddingTop: theme.space.s16,
+    paddingStart: HAPPIER_FILTER_CHIP_METRICS.paddingHorizontalPx + 1,
   },
-  // The groups' own inset puts their titles on the Settings tab's edge ("Where it runs").
+  // On a phone the field above already ends with room of its own (`actionFieldStack`), which counts toward the chips' gap.
+  chipsSectionStacked: { marginTop: -theme.space.s8 },
+  // The two quiet lines stand together below every field (lab `.wc-discs`).
   disclosures: {
-    marginTop: theme.space.s16,
-    borderTopWidth: RNStyleSheet.hairlineWidth,
-    borderTopColor: theme.colors.border.default,
+    marginTop: theme.space.s24,
+    gap: theme.space.s4,
   },
 }));

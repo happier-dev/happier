@@ -1,3 +1,4 @@
+import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { Client } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS, reloadConfiguration } from '@/configuration';
@@ -29,6 +30,31 @@ describe('resolveMcpToolCallRequestTimeoutMs', () => {
     expect(DEFAULT_MCP_TOOL_CALL_TIMEOUT_MS).toBeGreaterThan(60_000);
   });
 
+  it('uses each hosted Session’s admitted timeout and wait grace concurrently', async () => {
+    process.env.HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = '240000';
+    process.env.HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS = '45000';
+    const calls = [
+      { toolName: 'get_status', args: {} },
+      { toolName: 'execution_run_wait', args: { runId: 'run_123', timeoutSeconds: 120 } },
+    ];
+    const readTimeouts = (timeout: string, grace: string) => runAddedHostedSession({
+      environment: {
+        HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS: timeout,
+        HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS: grace,
+      },
+      workingDirectory: '/workspace',
+      end: () => undefined,
+    }, async () => {
+      await Promise.resolve();
+      const callTool = vi.fn<Client['callTool']>().mockResolvedValue({ content: [] });
+      for (const call of calls) await callMcpToolWithResolvedTimeout({ client: { callTool }, ...call });
+      return callTool.mock.calls.map(([, options]) => options?.timeout);
+    });
+
+    await expect(Promise.all([readTimeouts('310000', '12000'), readTimeouts('430000', '26000')]))
+      .resolves.toEqual([[310_000, 132_000], [430_000, 146_000]]);
+  });
+
   it('lets configuration env override the general MCP tool call timeout', async () => {
     process.env.HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = '240000';
     reloadConfiguration();
@@ -53,6 +79,15 @@ describe('resolveMcpToolCallRequestTimeoutMs', () => {
     process.env.HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS = '45000';
     reloadConfiguration();
     expect(resolveMcpToolCallRequestTimeoutMs({ toolName, args: { timeout: { durationMs: 120000 } } })).toBe(165000);
+  });
+
+  it('keeps the original Session input wait alive through the scoped Action tool', () => {
+    process.env.HAPPIER_MCP_TOOL_CALL_TIMEOUT_MS = '60000';
+    process.env.HAPPIER_MCP_EXECUTION_RUN_WAIT_TIMEOUT_GRACE_MS = '45000';
+    expect(resolveMcpToolCallRequestTimeoutMs({ toolName: 'action_execute',
+      args: { actionId: 'session.input.result.get', input: { timeoutSeconds: 120 } } })).toBe(165_000);
+    expect(resolveMcpToolCallRequestTimeoutMs({ toolName: 'action_execute',
+      args: { actionId: 'session.input.result.get', input: {} } })).toBe(60_000);
   });
 });
 

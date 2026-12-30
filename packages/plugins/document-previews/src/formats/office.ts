@@ -3,6 +3,7 @@ import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { createDecodedBudget, DocumentArchive, UnsupportedDocument } from '../archive.js';
 import type { Preview, PreviewPage, PreviewPart } from '../preview.js';
 import { imageMime } from './image.js';
+import { sheetPicture } from './sheetPicture.js';
 import { attribute, descendants, element, elements, escapeHtml, packagePath, parseXml, textContent, type XmlElement } from './xml.js';
 
 type Budget = ReturnType<typeof createDecodedBudget>;
@@ -52,7 +53,11 @@ function officeDocument(chunks: Iterable<string>, assets?: ArtifactHtmlBundleV1[
         if (budget.remaining < 0) return { kind: 'unsupported', truncated: true };
         body.push(chunk);
     }
-    const bundle = artifactHtmlBundleFromBodyV1(`<!doctype html><html><head>${style}</head><body><main>${body.join('')}</main></body></html>`);
+    return officeBundle(`<!doctype html><html><head>${style}</head><body><main>${body.join('')}</main></body></html>`, assets);
+}
+
+function officeBundle(html: string, assets?: ArtifactHtmlBundleV1['files']): PreviewPage {
+    const bundle = artifactHtmlBundleFromBodyV1(html);
     return { kind: 'document', bundle: {
         ...bundle, ...(assets ? { files: { ...bundle.files, ...assets } } : {}), requestedCapabilities: { network: 'none' },
     } };
@@ -207,6 +212,15 @@ function column(cell: XmlElement, fallback: number): number {
 
 const sharedStringCellType = 's';
 
+function cellText(cell: XmlElement, sharedStrings: readonly string[]): string {
+    const cached = element(cell, 'v');
+    const value = cached ? textContent(cached) : '';
+    const type = attribute(cell, 't');
+    return type === sharedStringCellType ? sharedStrings[Number(value)] ?? ''
+        : type === 'inlineStr' ? descendantText(cell, 't')
+            : type === 'b' ? value === '1' ? 'TRUE' : 'FALSE' : value;
+}
+
 function* sheetTable(rows: readonly XmlElement[] | undefined, sharedStrings: readonly string[]): Generator<string> {
     if (!rows) return;
     yield '<table><tbody>';
@@ -218,13 +232,7 @@ function* sheetTable(rows: readonly XmlElement[] | undefined, sharedStrings: rea
             if (gap === 1) yield '<td></td>';
             if (gap > 1) yield `<td colspan="${gap}"></td>`;
             next += Math.max(0, gap) + 1;
-            const cached = element(cell, 'v');
-            const value = cached ? textContent(cached) : '';
-            const type = attribute(cell, 't');
-            const label = type === sharedStringCellType ? sharedStrings[Number(value)] ?? ''
-                : type === 'inlineStr' ? descendantText(cell, 't')
-                    : type === 'b' ? value === '1' ? 'TRUE' : 'FALSE' : value;
-            yield `<td>${escapeHtml(label)}</td>`;
+            yield `<td>${escapeHtml(cellText(cell, sharedStrings))}</td>`;
         }
         yield '</tr>';
     }
@@ -245,6 +253,8 @@ export async function previewOffice(
     format: 'docx' | 'xlsx' | 'pptx',
     archive: DocumentArchive,
     signal?: AbortSignal,
+    /** Sheets keep the file's own look, for a small picture of it. */
+    picture = false,
 ): Promise<Preview> {
     const budget = createDecodedBudget();
     const path = format === 'docx' ? 'word/document.xml'
@@ -307,7 +317,15 @@ export async function previewOffice(
                         shared = parsed;
                     }
                 }
-                return officeDocument(sheetTable(rows, shared));
+                if (picture) {
+                    const optional = async (path: string) => archive.find(path) ? xml(archive, path, budget, selectedSignal) : undefined;
+                    return officeBundle(sheetPicture(current, { rows: rows ?? [], label: cell => cellText(cell, shared) },
+                        await optional('xl/styles.xml'), await optional('xl/theme/theme1.xml')));
+                }
+                const page = officeDocument(sheetTable(rows, shared));
+                const resultsMissing = page.kind === 'document' && rows?.some(row => elements(row, 'c')
+                    .some(cell => element(cell, 'f') && !element(cell, 'v')));
+                return resultsMissing ? { ...page, resultsMissing } : page;
             } catch {
                 return { kind: 'unsupported' };
             }

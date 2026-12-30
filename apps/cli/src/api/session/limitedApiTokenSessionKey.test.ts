@@ -17,7 +17,10 @@ it('hands on a Session key only when the owner metadata names that key', async (
   const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey, machineKey, contentRoot } };
   const own = { id: 'own-session', ...createEncryptedSessionContentFixture({ sessionId: 'own-session', machineKey, contentRoot,
     metadata: { path: '/work', host: 'fixture' }, keyMadeByAccount: true }) };
-  const read = async (session: Omit<typeof own, 'ownerMetadata'> & { ownerMetadata?: unknown }) => {
+  const read = async (session: Omit<typeof own, 'ownerMetadata' | 'metadataLayoutVersion'> & {
+    ownerMetadata?: unknown;
+    metadataLayoutVersion?: number;
+  }) => {
     home.session = session;
     const [forToken, forReseal] = await Promise.all([readAccountMadeSessionDataKey(credentials, 'own-session'),
       openSessionDataEncryptionKeyForReseal({ credential: credentials, session })]);
@@ -29,6 +32,10 @@ it('hands on a Session key only when the owner metadata names that key', async (
   for (const ownerMetadata of [null, { t: 'encrypted', c: 'unreadable' }]) {
     expect(await read({ ...own, ownerMetadata })).toEqual([null, null]);
   }
+
+  if (!('metadataLayoutVersion' in own)) throw new Error('Expected the versioned metadata layout fixture');
+  const { metadataLayoutVersion: _layout, ...withoutLayout } = own;
+  expect(await read(withoutLayout)).toEqual([null, null]);
 
   const otherKey = new Uint8Array(32).fill(45);
   expect(await read({ ...own, metadata: encodeBase64(encrypt(otherKey, 'dataKey', { v: 1 })),

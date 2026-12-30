@@ -145,7 +145,7 @@ describe("startServerLight planning helpers", () => {
   });
 
   it("builds shared server dependencies before startup", () => {
-    expect(resolveSharedDepsBuildArgs()).toEqual(["--filter", resolveServerAppWorkspaceName(), "run", "--silent", "build:shared"]);
+    expect(resolveSharedDepsBuildArgs()).toEqual(["--filter", resolveServerAppWorkspaceName(), "run", "--silent", "build:shared", "--first-required-failure"]);
   });
 
   it("serializes shared deps builds across concurrent callers", async () => {
@@ -344,6 +344,22 @@ describe("startServerLight planning helpers", () => {
       error: new Error("Timed out waiting for /health at http://127.0.0.1:40550 | lastStatus=none | lastBodyStatus=none | lastError=fetch failed"),
       stderrTail: "",
       stdoutTail: "$ node ./scripts/runTsx.mjs --tsconfig ./tsconfig.json ./sources/main.light.ts\n",
+    });
+    expect(retry).toBe(true);
+  });
+
+  it("retries when Home has initialized auth but timed out before serving health", () => {
+    const retry = shouldRetryServerStartFromFailureContext({
+      attempt: 1,
+      maxAttempts: 5,
+      preflightPortAvailable: true,
+      error: new Error("Timed out waiting for /health at http://127.0.0.1:24943 | lastStatus=none | lastBodyStatus=none | lastError=fetch failed"),
+      stderrTail: "",
+      stdoutTail: [
+        "[00:17:11.741] INFO: Initializing auth module...",
+        "[00:17:12.105] INFO: Auth module initialized",
+        "[00:17:12.106] INFO: Metrics server disabled",
+      ].join("\n"),
     });
     expect(retry).toBe(true);
   });

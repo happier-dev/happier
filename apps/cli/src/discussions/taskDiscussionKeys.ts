@@ -1,4 +1,6 @@
 import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { artifactDataKeyOpeningBindingV1, artifactDataKeyOpeningPurposesV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import type { DiscussionSummaryV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionListResponseV1Schema, DiscussionMessagesResponseV1Schema, type DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { bindDiscussionActionHttpRequestV1 } from '@happier-dev/protocol/actions/discussionActionFamily';
@@ -11,7 +13,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { decodeBase64, decryptWithDataKeyResult } from '@/api/encryption';
 import { openResourceDataKey, ResourceDataKeyUnavailableError, type ResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client/account/accountModeAdmission';
-import { isPlainItemCommentDiscussionV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
+import { isPlainItemCommentDiscussionV1, readDiscussionAnchorArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { readAccountE2eeCustody, type StoredCredentials } from '@/persistence';
 
 type DiscussionKeyCredentials = Parameters<typeof openResourceDataKey>[0]['credentials'];
@@ -36,7 +38,9 @@ async function openWrappedKey(openWrapped: typeof openDiscussionTaskWrappedKeyV1
 }
 
 export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials,
-  row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>, history?: ResourceDataKeyHistory): Promise<ResourceDataKey> {
+  row: Pick<DiscussionSummaryV1, 'id' | 'encryptionMode' | 'dataEncryptionKey' | 'taskKey' | 'artifactKey'>
+    & Partial<Pick<DiscussionSummaryV1, 'anchor'>>,
+  history?: ResourceDataKeyHistory, readAnchor?: () => Promise<DiscussionSummaryV1['anchor']>): Promise<ResourceDataKey> {
   if (row.taskKey) {
     if (row.encryptionMode !== 'e2ee' || row.dataEncryptionKey !== null) throw new ResourceDataKeyUnavailableError();
     return openCliDiscussionTaskKey(credentials, row.taskKey.wrappedDiscussionKey, row.taskKey.encryptedTaskKey, history);
@@ -44,7 +48,15 @@ export async function openCliDiscussionKey(credentials: DiscussionKeyCredentials
   // The caller's own envelope comes first. Without one, whoever opens the commented item opens its comments with that key.
   if (row.artifactKey && row.encryptionMode === 'e2ee' && row.dataEncryptionKey === null) {
     const { wrappedDiscussionKey, encryptedArtifactKey } = row.artifactKey;
-    const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, purpose: 'artifact', history });
+    let anchor = row.anchor;
+    if (anchor === undefined && readAnchor && readEncryptedDataKeyEnvelopeV1Base64Tag(encryptedArtifactKey) === ENCRYPTED_DATA_KEY_SELF_TAG) {
+      anchor = await readAnchor();
+    }
+    const artifactId = readDiscussionAnchorArtifactIdV1(anchor);
+    const bindings = artifactDataKeyOpeningPurposesV1(undefined).flatMap<ReturnType<typeof artifactDataKeyOpeningBindingV1>>(purpose => purpose === 'library-item'
+      ? artifactId === null ? [] : [artifactDataKeyOpeningBindingV1(purpose, artifactId)]
+      : [{ purpose }]);
+    const artifact = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedArtifactKey, bindings, history });
     if (artifact.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
     return openWrappedKey((wrapped, key, open) => openDiscussionArtifactWrappedKeyV1(row.id, wrapped, key, open),
       wrappedDiscussionKey, artifact.dataKey, artifact.historical);

@@ -122,8 +122,7 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
                     if (response.success && response.nextAction.kind === 'openUrl') {
                         const safe = validateScmFollowupOpenUrl(response.nextAction);
                         if (safe.ok) {
-                            await openExternalUrl(safe.url);
-                            setResult(resolveGitPullRequestFormAfterCreate({ kind: 'provider-page', url: safe.url }));
+                            setResult(await openProviderComposePage(safe.url, provider.displayName));
                             return;
                         }
                     }
@@ -141,16 +140,20 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
                     draftSupported,
                     request: { base, head, title: current.title, body: current.body, draft: current.draft },
                 });
-                const next = resolveGitPullRequestFormAfterCreate(outcome);
-                if (next.openedProviderPage) await openExternalUrl(next.openedProviderPage);
-                if (next.clearDraft) scmDraft.setPullRequest(null);
+                const next = outcome.kind === 'provider-page'
+                    ? await openProviderComposePage(outcome.url, provider.displayName)
+                    : resolveGitPullRequestFormAfterCreate(outcome);
+                // The form can be open elsewhere meanwhile: only the draft that was sent is spent.
+                if (next.clearDraft) scmDraft.setPullRequest(latest =>
+                    latest?.title === current.title && latest.body === current.body
+                        && latest.base === current.base && latest.draft === current.draft ? null : latest);
                 if (next.closeForm && next.created && latestDraftRef.current) props.onCreated(next.created);
                 setResult(next);
             } finally {
                 setBusy(false);
             }
         })();
-    }, [base, busy, draftSupported, head, inAppCreate, props, scmDraft]);
+    }, [base, busy, draftSupported, head, inAppCreate, props, provider.displayName, scmDraft]);
 
     const existingUrl = result?.reused?.headBranch === props.snapshot.branch.head ? result?.reused?.url
         : model.primaryAction?.kind === 'open-url' && !model.primaryAction.disabled ? model.primaryAction.followup.url : undefined;
@@ -327,6 +330,17 @@ function GitPullRequestCheckoutForm(props: GitPullRequestFormProps & Readonly<{ 
             </View>
         </View>
     );
+}
+
+async function openProviderComposePage(url: string, provider: string): Promise<GitPullRequestFormAfterCreate> {
+    if (await openExternalUrl(url)) {
+        return resolveGitPullRequestFormAfterCreate({ kind: 'provider-page', url });
+    }
+    return resolveGitPullRequestFormAfterCreate({
+        kind: 'failed',
+        errorCode: 'COMMAND_FAILED',
+        message: t('surfaceState.couldNotOpen', { name: provider }),
+    });
 }
 
 function describeFailure(failure: NonNullable<GitPullRequestFormAfterCreate['failure']>, provider: string): string {

@@ -166,6 +166,21 @@ type StartSideQuestionOutcome =
     | Readonly<{ kind: 'refused'; failure: ActionExecuteFailure }>
     | Readonly<{ kind: 'retired' }>;
 
+/** Admits a question independently of where its Run is presented. */
+export async function admitSessionSideQuestion(
+    target: SessionSideQuestionTarget,
+    question: string,
+    executor: SessionComposerActionExecutor,
+    context: ActionExecutorContext = actionContext(target),
+): Promise<Readonly<{ ok: true; run: SessionSideQuestionRunRef }> | ActionExecuteFailure> {
+    const result = await executor.execute(SIDE_QUESTION_START_ACTION_ID, { sessionId: target.sessionId, question }, context);
+    if (!result.ok) return result;
+    const started = ExecutionRunStartResponseSchema.safeParse(result.result);
+    if (!started.success) return { ok: false, errorCode: 'invalid_response', error: 'invalid_response' };
+    const { runId, sidechainId, machineId } = started.data;
+    return { ok: true, run: { runId, sidechainId, question, ...(machineId ? { machineId } : {}) } };
+}
+
 export async function startSessionSideQuestion(
     target: SessionSideQuestionTarget,
     question: string,
@@ -175,21 +190,17 @@ export async function startSessionSideQuestion(
     if (!options.isCurrent()) return { kind: 'retired' };
     const previous = readSessionSideQuestionState(target).run;
     const context: ActionExecutorContext = options.context ?? { ...actionContext(target), placement: 'agent_input_chips' };
-    const result = await executor.execute(SIDE_QUESTION_START_ACTION_ID, { sessionId: target.sessionId, question }, context);
+    const started = await admitSessionSideQuestion(target, question, executor, context);
     if (!options.isCurrent()) return { kind: 'retired' };
-
-    const started = result.ok ? ExecutionRunStartResponseSchema.safeParse(result.result) : null;
-    if (!started?.success) {
-        const failure: ActionExecuteFailure = result.ok
-            ? { ok: false, errorCode: 'invalid_response', error: 'invalid_response' }
-            : result;
+    if (!started.ok) {
+        const failure = started;
         openSessionSideQuestionRefusal(target, { question, failure });
         return { kind: 'refused', failure };
     }
 
-    const { runId, sidechainId, machineId } = started.data;
+    const { runId } = started.run;
     const stopPrevious = previous && previous.runId !== runId && options.isRunRunning?.(previous.runId) === true;
-    openSessionSideQuestion(target, { runId, sidechainId, question, ...(machineId ? { machineId } : {}) });
+    openSessionSideQuestion(target, started.run);
     return {
         kind: 'started',
         stopPrevious: stopPrevious

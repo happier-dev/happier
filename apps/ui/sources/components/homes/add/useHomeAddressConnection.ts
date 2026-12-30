@@ -39,7 +39,6 @@ export function useHomeAddressConnection(options?: Readonly<{ manualCertificateA
             executorOptions: { homeAddressDelivery: {
                 source: input.source,
                 ...(input.certificateAttempt ? { certificateAttempt: input.certificateAttempt } : {}),
-                confirmInsecureHttp: input.confirmInsecureHttp,
                 confirmCanonicalUrl: input.confirmCanonicalUrl,
                 onResult: (result) => { delivery.result = result; },
             } },

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { AgentMessage, ToolCallMessage } from '@/agent/core';
 import type { TransportHandler } from '@/agent/transport';
 import {
@@ -78,11 +80,12 @@ export class LegacyAcpToolRuntime {
         this.sessionMedia = new LegacyAcpSessionMediaPublisher(options.emit);
     }
 
+    /** Reports whether this update introduced a new call for the current turn. */
     handleRawUpdate(
         updateValue: unknown,
         retainedChildTurnId?: string,
         emit = this.options.emit,
-    ): AcpToolAccumulatorEmission {
+    ): boolean {
         this.assertActive();
         const parsedInput = parseRawAcpToolUpdate(updateValue);
         const { turnId, known } = retainedChildTurnId === undefined
@@ -159,7 +162,7 @@ export class LegacyAcpToolRuntime {
             name: emission.call.toolName,
             input: emission.call.rawInput,
         });
-        this.publish(emission, childObservations, true, emit);
+        this.publish(emission, childObservations, true, emit, known);
         if (emission.kind !== 'ignored'
             && (emission.call.status === 'completed' || emission.call.status === 'failed' || emission.call.status === 'cancelled')) {
             this.permissionWaiting.delete(emission.call.localId);
@@ -168,7 +171,7 @@ export class LegacyAcpToolRuntime {
         const isActive = this.activeCallCount() > 0;
         if (!wasActive && isActive) this.options.onBecameActive();
         if (wasActive && !isActive) this.options.onBecameIdle();
-        return emission;
+        return retainedChildTurnId === undefined && known === null && emission.kind !== 'ignored';
     }
 
     observePermission(params: Readonly<{
@@ -336,10 +339,15 @@ export class LegacyAcpToolRuntime {
         childObservations?: ToolChildObservations | null,
         reported = false,
         emit = this.options.emit,
+        previousCall?: MergedAcpToolCall | null,
     ): void {
         if (emission.kind === 'ignored') return;
         const { message, progress } = projectLegacyAcpToolCallMessage(emission.call, emission.kind === 'late-enrichment');
-        emit(childObservations ? { ...message, childObservations } : message);
+        // Command output has its own progress event and can leave the durable call row identical.
+        if (childObservations || !progress || !previousCall
+            || !isDeepStrictEqual(message, projectLegacyAcpToolCallMessage(previousCall, false).message)) {
+            emit(childObservations ? { ...message, childObservations } : message);
+        }
         if (progress) emit(progress);
         if (emission.kind !== 'progress' && emission.publishResult && emission.result) {
             const value = readLegacyAcpToolResultValue(emission.result);

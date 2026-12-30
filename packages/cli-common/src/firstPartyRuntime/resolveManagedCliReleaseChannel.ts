@@ -15,6 +15,10 @@ import {
 } from './defaultReleaseChannelState.js';
 export { readDefaultManagedReleaseChannelSync } from './defaultReleaseChannelState.js';
 import { readEmbeddedPublicReleaseRingFromPath } from './embeddedPublicReleaseRingMarker.js';
+import { readHappyHomeReleaseRing } from '../agents/resolveHappyHomeDir.js';
+import { doesVersionMatchReleaseRing } from '../update/releaseRingVersion.js';
+
+export { setHappyHomeReleaseRing } from '../agents/resolveHappyHomeDir.js';
 
 export const STANDARD_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS = [
   'HAPPIER_PUBLIC_RELEASE_CHANNEL',
@@ -33,6 +37,8 @@ export type ManagedCliReleaseChannelSource =
   | 'embedded-marker'
   | 'path-hint'
   | 'shim-name'
+  | 'package-version'
+  | 'process-ring'
   | 'default-marker'
   | 'default';
 
@@ -57,6 +63,7 @@ interface ManagedCliReleaseChannelResolverParams {
   additionalCandidates?: readonly (string | null | undefined)[];
   envKeys?: readonly string[];
   markerFallback?: ManagedCliReleaseChannelMarkerFallback;
+  packageVersion?: string;
 }
 
 interface ReleaseChannelCandidateResolution {
@@ -149,13 +156,6 @@ function resolveCandidateChannel(candidates: readonly string[]): ReleaseChannelC
   const invokedToolName = resolveInvokedToolName(candidates);
 
   for (const candidate of candidates) {
-    const ringFromEmbeddedMarker = readEmbeddedPublicReleaseRingFromPath(candidate);
-    if (ringFromEmbeddedMarker) {
-      return { ringId: ringFromEmbeddedMarker, source: 'embedded-marker', invokedToolName };
-    }
-  }
-
-  for (const candidate of candidates) {
     const ringFromPath = resolvePublicReleaseRingIdFromPathHint(candidate);
     if (ringFromPath) {
       return { ringId: ringFromPath, source: 'path-hint', invokedToolName };
@@ -186,6 +186,12 @@ function shouldReadDefaultMarker(
 function resolveManagedCliReleaseChannelWithoutMarker(
   params: ManagedCliReleaseChannelResolverParams,
 ): ReleaseChannelCandidateResolution | null {
+  const candidateInputs = collectCandidateInputs(params);
+  let embeddedRing: PublicReleaseRingId | '' = '';
+  for (const candidate of candidateInputs) {
+    embeddedRing = readEmbeddedPublicReleaseRingFromPath(candidate);
+    if (embeddedRing) break;
+  }
   for (const candidates of [params.args ?? [], params.argv ?? []] as const) {
     const explicit = resolveExplicitArgChannel(candidates);
     if (explicit) {
@@ -202,7 +208,26 @@ function resolveManagedCliReleaseChannelWithoutMarker(
     return { ringId: envChannel, source: 'env', invokedToolName: null };
   }
 
-  return resolveCandidateChannel(collectCandidateInputs(params));
+  if (embeddedRing) {
+    return { ringId: embeddedRing, source: 'embedded-marker', invokedToolName: resolveInvokedToolName(candidateInputs) };
+  }
+
+  return resolveCandidateChannel(candidateInputs);
+}
+
+function resolveRunningAlphaChannel(
+  params: ManagedCliReleaseChannelResolverParams,
+  invokedToolName: string | null,
+): ResolvedManagedCliReleaseChannel | null {
+  // A package version identifies this executable. The operator's generic shim
+  // default describes which native payload to launch, not an already running npm alpha.
+  if (doesVersionMatchReleaseRing(params.packageVersion, 'alpha')) {
+    return buildResolvedManagedCliReleaseChannel({ ringId: 'alpha', source: 'package-version', invokedToolName });
+  }
+  if (readHappyHomeReleaseRing() === 'alpha') {
+    return buildResolvedManagedCliReleaseChannel({ ringId: 'alpha', source: 'process-ring', invokedToolName });
+  }
+  return null;
 }
 
 export function resolveManagedCliReleaseChannelSync(
@@ -215,6 +240,8 @@ export function resolveManagedCliReleaseChannelSync(
 
   const candidates = collectCandidateInputs(params);
   const invokedToolName = resolveInvokedToolName(candidates);
+  const runningAlphaChannel = resolveRunningAlphaChannel(params, invokedToolName);
+  if (runningAlphaChannel) return runningAlphaChannel;
   const markerFallback = params.markerFallback ?? 'happier-invoker';
   if (shouldReadDefaultMarker(markerFallback, invokedToolName)) {
     return buildResolvedManagedCliReleaseChannel({
@@ -241,6 +268,8 @@ export async function resolveManagedCliReleaseChannel(
 
   const candidates = collectCandidateInputs(params);
   const invokedToolName = resolveInvokedToolName(candidates);
+  const runningAlphaChannel = resolveRunningAlphaChannel(params, invokedToolName);
+  if (runningAlphaChannel) return runningAlphaChannel;
   const markerFallback = params.markerFallback ?? 'happier-invoker';
   if (shouldReadDefaultMarker(markerFallback, invokedToolName)) {
     return buildResolvedManagedCliReleaseChannel({

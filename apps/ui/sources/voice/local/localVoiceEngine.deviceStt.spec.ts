@@ -1063,6 +1063,48 @@ describe('local voice engine device STT (experimental)', () => {
         expect(getLocalVoiceState().status).toBe('recording');
     });
 
+    it.each(['silence', 'unfinalized correction'] as const)(
+        'settles a restarted hands-free recognizer after %s',
+        async continuation => {
+            setPlatformOs('web');
+            await configureDuplexDeviceSpeech(true, { silenceMs: 600, minSpeechMs: 0 });
+            speechRecStop.mockImplementation(() => emitSpeechRecEvent('end'));
+            const engine = await loadLocalVoiceEngineWithCompatState();
+            try {
+                await engine.toggleLocalVoiceTurn('s1');
+                emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Cedar', confidence: 0.9 }] });
+                emitSpeechRecEvent('end');
+                expect(speechRecStart).toHaveBeenCalledTimes(2);
+
+                if (continuation === 'unfinalized correction') {
+                    emitSpeechRecEvent('speechstart');
+                    emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: 'no, Willow', confidence: 0.9 }] });
+                    emitSpeechRecEvent('nomatch');
+                } else {
+                    emitSpeechRecEvent('error', { error: 'no-speech' });
+                }
+                emitSpeechRecEvent('end');
+
+                const outcome = await waitForLocalVoiceState(state => state.error !== null || state.status === 'transcribing');
+                if (!outcome.error) await waitForLocalVoiceBoundaryEvent('pending-enqueue');
+                if (continuation === 'unfinalized correction') {
+                    expect(localVoicePendingEnqueue).not.toHaveBeenCalled();
+                    expect(outcome.error).toBe('device_stt_finalization_failed');
+                } else {
+                    expect(localVoicePendingEnqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+                        sessionId: 's1',
+                        body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                            role: 'user', content: { type: 'text', text: 'Cedar' },
+                        }) } }),
+                    }));
+                }
+            } finally {
+                await engine.stopLocalVoiceSession();
+            }
+        },
+        180_000,
+    );
+
     it('submits a short finalized utterance outside playback and rearms hands-free listening', async () => {
         const storage = await getStorage();
         storage.__setState({

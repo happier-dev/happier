@@ -313,6 +313,51 @@ describe('mounted local form ordinary compute hook', () => {
     expect(current.snapshot?.inspection?.preference).toMatchObject({ status: 'ready', preference: { allowAdHoc: false } });
     expect(actions).toHaveLength(2);
   });
+  it.each(['act_flags_unsupported', 'plugin_permission_denied', 'system_tool_missing'])(
+    'offers installation only when act is missing (%s)', async code => {
+      const renderer = new AbortController();
+      let form!: ReturnType<typeof useLocalActRunFormV1>;
+      const controls = hostRunBoundary(async () => { throw new Error('Unexpected write'); });
+      function Probe() {
+        const host = usePluginHostApi();
+        form = useLocalActRunFormV1({ accountId: 'account', mountId: 'act-tool-recovery', seed, host,
+          sharedScope, signal: renderer.signal });
+        return <LocalActRunFormView form={form} host={host} machineName="Build box" jobLabel={null} />;
+      }
+      let fixture!: PluginUiTestkit;
+      await act(async () => { fixture = await createPluginUiTestkit({
+        identity: { instanceId: 'act-tool-recovery', mountNonce: 'act-tool-recovery' },
+        authorPlugin: { id: 'happier.scm.forge.github', version: '0.0.0' },
+        surface: defineUiSurface(() => <Probe />), surfaceContext: createSurfaceContextFixture(),
+        adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+        handlers: { actionControl: controls.handler, readMachineDisplayName: async () => ({ status: 'unavailable' }),
+          executeAction: async ({ action }) => {
+            if (typeof action !== 'object' || action.localId !== 'github/actions/local-inspect') throw new Error('Unexpected Action');
+            return {
+              workspace: seed.workspace, workflowPath: seed.workflowPath, workflows: [seed.workflowPath], secretRequirements: [],
+              tool: { kind: 'unavailable', code },
+              preferenceAddress: { serverId: 'home', refId: 'checkout' },
+              preference: { status: 'ready', revision: 1, provenance: 'saved', preference: {
+                enabled: false, allowAdHoc: true, unavailable: 'ask', scriptOverrides: {},
+              } },
+              workflow: { events: ['push'], jobs: [] },
+            };
+          },
+        },
+      }); });
+      mounted.push(fixture);
+      expect(form.snapshot?.inspectionError).toBeNull();
+      expect(form.snapshot?.inspection?.tool).toEqual({ kind: 'unavailable', code });
+      await fixture.getByRole('button', { name: 'Retry' });
+      const guide = await fixture.queryByRole('button', { name: 'Installation guide' });
+      if (code === 'system_tool_missing') expect(guide).toBeDefined();
+      else {
+        expect.soft(guide).toBeUndefined();
+        await fixture.getByText(code);
+      }
+    },
+  );
+
   it('keeps unfinished Advanced operands editable and clears optional values before any Run', async () => {
     const renderer = new AbortController();
     let current!: ReturnType<typeof useLocalActRunFormV1>;

@@ -209,6 +209,51 @@ it('retains an uncertain move target across remounts until a source reread confi
   expect(write.progress).toBeNull();
 });
 
+it.each([false, true])('recovers a lost Accept response from the returned edition, even if merge changed its status (accepted: %s)', async accepted => {
+  const entryRef = testkitEntryRef();
+  const observation = testkitObservation();
+  const scope = createTriageEphemeralSharedScopeOriginFixture().forExecutionOrigin('surface');
+  const address = { entryRef, sourceInstanceId: observation.sourceInstanceId };
+  let write!: ReturnType<typeof useTriageTaskCommit>;
+  const target = { presentation: 'active', nativeLabel: 'Review queue' } as const;
+  function Task() {
+    write = useTriageTaskCommit(async () => undefined, address);
+    return <Text value={write.progress ?? 'idle'} />;
+  }
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'uncertain-accept', mountNonce: 'one' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <Task />), surfaceContext: createSurfaceContextFixture(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: scope }),
+      handlers: { executeAction: ({ action }) => {
+        if (action === 'tasks/check-write-v1') return checkTriageTaskWrite(scope, entryRef, fixture.context.hostApi,
+          new AbortController().signal).then(applied => ({ status: applied ? 'applied' : 'unavailable' }));
+        if (action === 'entries/reobserve-v1') {
+          if (observation.outcome.kind !== 'present') return { kind: 'unavailable' };
+          return { kind: 'observed', entryRef, observation: { ...observation,
+            outcome: { ...observation.outcome, snapshot: { ...observation.outcome.snapshot,
+              state: accepted ? { presentation: 'closed', nativeLabel: 'Done' } : target } } },
+            detailData: { acceptance: { returnVersion: 3, ...(accepted ? { by: { kind: 'person', accountId: 'account' } } : {}) } } };
+        }
+        expect(action).toBe('tasks/transition-v1');
+        return { kind: 'uncertain' };
+      } },
+    }); mounted.push(fixture);
+  });
+  await act(async () => { await commitTaskWriteForTest(fixture.context.hostApi, write, 'tasks/transition-v1',
+    { v: 1, ...address, transitionId: 'completed', claim: { kind: 'accept', returnVersion: 3 } }, { label: 'Review queue', state: target }); });
+  expect(write.result?.kind).toBe('uncertain');
+  await act(async () => { await write.checkAgain(); });
+  expect(write.result?.kind).toBe(accepted ? 'applied' : 'uncertain');
+  if (!accepted) {
+    await act(async () => {
+      expect(write.prepare('tasks/transition-v1',
+        { v: 1, ...address, transitionId: 'completed', claim: { kind: 'accept', returnVersion: 3 } })).not.toBeNull();
+    });
+  }
+});
+
 it('shares in-flight work and lets a fresh differing read rebase a new edit without replaying the unknown write', async () => {
   const entryRef = testkitEntryRef();
   const observation = testkitObservation();

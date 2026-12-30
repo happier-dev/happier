@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { LiveActivityRemoteUpdateCapabilityDiagnosticsSchema } from '../../../activity/live/remoteUpdateCapabilities.js';
 import { CapabilitiesSchema } from './capabilitiesSchema.js';
 
 describe('Live Activity remote update capabilities payload', () => {
@@ -57,49 +58,45 @@ describe('Live Activity remote update capabilities payload', () => {
   });
 
   it('rejects capability event sets that do not match the capability id', () => {
-    expect(() => CapabilitiesSchema.parse({
-      liveActivities: {
-        remoteUpdates: {
-          modes: {
-            hosted_happier_relay: {
-              available: false,
-              reasons: ['hosted_relay_provider_blocked'],
-            },
-            direct_apns: {
-              available: true,
-              reasons: [],
-            },
-            background_wake_best_effort: {
-              available: false,
-              reasons: ['background_wake_disabled'],
-            },
-          },
-          capabilities: {
-            perActivityUpdate: {
-              id: 'per_activity_update',
-              status: 'supported_when_configured',
-              events: ['update', 'end'],
-              targetKinds: ['activitykit_update_token'],
-              availableModes: ['direct_apns'],
-              reasons: [],
-            },
-            pushToStart: {
-              id: 'push_to_start',
-              status: 'future_unsupported',
-              events: ['start', 'update'],
-              targetKinds: ['activitykit_push_to_start_token'],
-              availableModes: [],
-              reasons: ['not_in_phase_9_5'],
-            },
-            broadcastChannel: {
-              id: 'broadcast_channel',
-              status: 'future_unsupported',
-              events: [],
-              targetKinds: [],
-              availableModes: [],
-              reasons: ['private_per_session_surface_not_broadcast'],
-            },
-          },
+    expect(() => LiveActivityRemoteUpdateCapabilityDiagnosticsSchema.parse({
+      modes: {
+        hosted_happier_relay: {
+          available: false,
+          reasons: ['hosted_relay_provider_blocked'],
+        },
+        direct_apns: {
+          available: true,
+          reasons: [],
+        },
+        background_wake_best_effort: {
+          available: false,
+          reasons: ['background_wake_disabled'],
+        },
+      },
+      capabilities: {
+        perActivityUpdate: {
+          id: 'per_activity_update',
+          status: 'supported_when_configured',
+          events: ['update', 'end'],
+          targetKinds: ['activitykit_update_token'],
+          availableModes: ['direct_apns'],
+          reasons: [],
+        },
+        pushToStart: {
+          id: 'push_to_start',
+          status: 'future_unsupported',
+          events: ['start', 'update'],
+          targetKinds: ['activitykit_push_to_start_token'],
+          availableModes: [],
+          reasons: ['not_in_phase_9_5'],
+        },
+        broadcastChannel: {
+          id: 'broadcast_channel',
+          status: 'future_unsupported',
+          events: [],
+          targetKinds: [],
+          availableModes: [],
+          reasons: ['private_per_session_surface_not_broadcast'],
         },
       },
     })).toThrow();

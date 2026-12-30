@@ -15,11 +15,11 @@ import {
     type IrohHomeCarrierFailureClassification,
 } from '@happier-dev/iroh-native';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
-import { isLiteralLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
+import { isLiteralLoopbackHostname, isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { getSavedHomeConnectionSnapshot } from '@/sync/domains/server/serverProfiles';
+import { getSavedHomeConnectionSnapshot, readWebBrowserPageOrigin } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeClientCertificateOrigin, resolveIndependentHttpsServerOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
 import { HomeCarrierAuthenticationRefusal } from '@/sync/runtime/homeCarrier';
@@ -50,14 +50,14 @@ export type AcquiredHomeCarrier =
     | Readonly<{ kind: 'browser_iroh'; carrier: BrowserIrohHomeCarrier; release: () => Promise<void> }>
     | Readonly<{ kind: 'native_iroh'; lease: IrohHomeRuntimeOriginLease; release: () => Promise<void> }>
     | Readonly<{ kind: 'https'; runtimeOrigin: string; verifiedHttpsBindingId?: string | null }>
-    | Readonly<{ kind: 'unavailable'; error: unknown }>
+    | Readonly<{ kind: 'unavailable'; error: unknown; reason?: 'relays_missing' }>
     | Readonly<{ kind: 'fail_closed'; error: unknown; fallbackAllowed: boolean; certificateRepair?: HomeClientCertificateRepair }>;
 
 export function isTransientHomeCarrierFailure(verdict: AcquiredHomeCarrier): boolean {
     return verdict.kind === 'unavailable' && isTransientHomeCarrierError(verdict.error);
 }
 
-function isTransientHomeCarrierError(error: unknown): boolean {
+export function isTransientHomeCarrierError(error: unknown): boolean {
     if (error instanceof LoopbackTunnelPostAcquisitionError) return error.transient;
     return error instanceof IrohError
         && (error.code === 'home_unreachable' || error.code === 'transport_timeout'
@@ -93,6 +93,12 @@ export function readHomeApplicationCarrierEligibility(): HomeApplicationCarrierE
 type UiIrohCarrierValue =
     | Readonly<{ kind: 'browser'; carrier: BrowserIrohHomeCarrier }>
     | Readonly<{ kind: 'native'; lease: IrohHomeRuntimeOriginLease }>;
+
+class BrowserHomeRelaysMissing extends IrohError {
+    constructor() {
+        super('unavailable', 'Browser Iroh Home carrier ineligible: relays_missing');
+    }
+}
 
 function browserRequestFor(input: HomeCarrierAcquisitionInput): BrowserIrohHomeCarrierRequest {
     const endpoint = input.descriptor.endpoints.find((candidate) => candidate.kind === 'iroh');
@@ -163,6 +169,7 @@ export type ApprovedHomeCertificateDispatchInput = Readonly<{
     expectedHome?: Readonly<{ serverIdentityId: string; verification: IrohHomeTunnelVerification }>;
     credentials: AuthCredentials | null;
     certificateAttempt?: HomeCertificateAttempt | null;
+    certificateScope?: 'home' | 'accountService';
     signal?: AbortSignal;
 }>;
 
@@ -174,7 +181,10 @@ type ApprovedHomeCertificateRequest = <T>(path: string, init: RequestInit, consu
  */
 export async function withApprovedHomeCertificateDispatch<T>(
     input: ApprovedHomeCertificateDispatchInput,
-    operation: (request: ApprovedHomeCertificateRequest) => Promise<T>,
+    operation: (
+        request: ApprovedHomeCertificateRequest,
+        transport: Readonly<{ runtimeOrigin: string; certificateEndpoint?: PreparedHomeCertificateEndpoint }>,
+    ) => Promise<T>,
 ): Promise<T> {
     throwIfAborted(input.signal);
     const target = new URL(input.target.applicationUrl);
@@ -182,7 +192,7 @@ export async function withApprovedHomeCertificateDispatch<T>(
         throw new TypeError('Invalid approved Home certificate address');
     }
     const runtimeOrigin = target.href.replace(/\/+$/, '');
-    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, input.certificateAttempt, input.signal);
+    const certificateEndpoint = await prepareHomeClientCertificateEndpoint(runtimeOrigin, input.certificateAttempt, input.signal, input.certificateScope);
     let active = true;
     try {
         if (input.expectedHome) {
@@ -212,7 +222,7 @@ export async function withApprovedHomeCertificateDispatch<T>(
                 throw new TypeError('Certificate request must stay within its approved Home address');
             }
             return await request(url.href, { ...init, redirect: 'error' }, { retry: 'none', recoveryRead: false }, consumeResponse);
-        });
+        }, { runtimeOrigin, ...(certificateEndpoint ? { certificateEndpoint } : {}) });
     } finally {
         active = false;
         await certificateEndpoint?.endpoint.release();
@@ -319,14 +329,17 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
     };
     try {
     // The address the person kept or entered through is the chosen route, not proof of the Home.
-    if (selected?.runtimeOrigin && (!input.directoryEnrollment
-        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.runtimeOrigin).success)) {
-        return await admitApplicationOrigin(selected.runtimeOrigin);
+    const declaredApplicationOrigin = resolveDescriptorApplicationOrigin(input.descriptor);
+    if (selected?.chosenRuntimeOrigin && (!input.directoryEnrollment
+        || HttpsOrLoopbackApplicationOriginV1Schema.safeParse(selected.chosenRuntimeOrigin).success)
+        && (selected.runtimeOriginWasKept || preferredTransport !== 'iroh'
+            || isPlainHttpOrigin(selected.chosenRuntimeOrigin) || selected.chosenRuntimeOrigin !== declaredApplicationOrigin)) {
+        return await admitApplicationOrigin(selected.chosenRuntimeOrigin);
     }
     // A Home saved at its plain-HTTP address declares no origin the policy may carry; that address is its route.
     const canonicalServerUrl = input.descriptor.canonicalServerUrl;
     if (preferredTransport !== 'iroh' && isPlainHttpOrigin(canonicalServerUrl)
-        && !resolveDescriptorApplicationOrigin(input.descriptor)) {
+        && !declaredApplicationOrigin) {
         return await admitApplicationOrigin(canonicalServerUrl.replace(/\/+$/, ''));
     }
     // The device's managed Home receipt admits this local candidate without publishing
@@ -363,10 +376,8 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 const request = browserRequestFor(input);
                 const eligibility = resolveBrowserIrohHomeCarrierEligibility(request, browserHost);
                 if (!eligibility.eligible) {
-                    throw new IrohError(
-                        eligibility.reason === 'relays_missing' ? 'unavailable' : 'invalid_descriptor',
-                        `Browser Iroh Home carrier ineligible: ${eligibility.reason}`,
-                    );
+                    if (eligibility.reason === 'relays_missing') throw new BrowserHomeRelaysMissing();
+                    throw new IrohError('invalid_descriptor', `Browser Iroh Home carrier ineligible: ${eligibility.reason}`);
                 }
                 const carrier = await acquireBrowserIrohHomeCarrier(request);
                 return {
@@ -384,6 +395,7 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
                 endpoint,
                 canonicalServerUrl: input.descriptor.canonicalServerUrl,
                 verification: input.verification,
+                ...(signal ? { signal } : {}),
                 ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
             });
             return {
@@ -409,6 +421,16 @@ export async function acquireEligibleHomeCarrier(input: HomeCarrierAcquisitionIn
         if (result.error instanceof IrohError && result.error.code === 'unavailable'
             && isTransientHomeCarrierError(applicationOriginFailure)) {
             return { kind: 'unavailable', error: applicationOriginFailure };
+        }
+        if (!declaredApplicationOrigin && result.error instanceof BrowserHomeRelaysMissing) {
+            // A page this computer served may come from exactly this Home, which then needs no private connection.
+            const page = readWebBrowserPageOrigin();
+            if (page?.protocol === 'http:' && isLoopbackHostname(page.hostname)) {
+                const local = await admitApplicationOrigin(page.origin);
+                if (local.kind === 'https' || isTransientHomeCarrierFailure(local)
+                    || (local.kind === 'fail_closed' && local.error instanceof HomeCarrierAuthenticationRefusal)) return local;
+            }
+            return { ...result, reason: 'relays_missing' };
         }
         return result;
     }

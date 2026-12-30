@@ -1,5 +1,8 @@
 import type { Metadata } from '@happier-dev/session-core/state';
 import { isSessionModelCatalogForAgent, readSessionModelsState } from '@/sync/domains/sessionControl/readSessionControlMetadata';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionSharedAgentPresentationV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataPresentationSchemasV1';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { readExactSessionActiveModelSelection } from '@happier-dev/protocol/providers/active-model-selection';
 import { readSessionModelSelectionIntentFromMetadata } from '@/sync/domains/models/readSessionModelSelectionIntent';
@@ -43,6 +46,8 @@ export type SessionModelSelectionDisposition = Readonly<{
     contextSelection: ProviderBoundModelRef | null;
     contextRouteSelection: ProviderBoundModelRef | SessionModelRefV2 | null;
 }>;
+
+const sharedAgentPresentationRead = createStoredReadSchema(SessionSharedAgentPresentationV1Schema);
 
 function normalizeModelId(value: string | null | undefined): string {
     return typeof value === 'string' ? value.trim() : '';
@@ -135,7 +140,15 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
             : boundProviderModel?.ref.modelId === fallbackModelId ? boundProviderModel.ref : null;
     const appliedConnectedModel = lastAppliedFact && 'connectedAccountSelection' in lastAppliedFact
         ? lastAppliedFact.connectedAccountSelection : null;
-    const reportedSelection = appliedConnectedModel ? null : exactSelection ?? fallbackSelection;
+    const sharedPresentation = params.sessionActive && providerBindingState.kind === 'absent' && !lastAppliedFact && !fallbackSelection
+        ? sharedAgentPresentationRead.safeParse(params.metadata?.agentPresentation) : null;
+    const sharedModelId = sharedPresentation?.success
+        && normalizeBundledAgentRoutingId(sharedPresentation.data.agentId) === normalizeBundledAgentRoutingId(params.agentId)
+        ? sharedPresentation.data.modelId : undefined;
+    // The Session-key runner can identify its native model for display only. It cannot settle an intent or identify a provider binding.
+    const sharedReportedSelection = sharedModelId
+        ? { agentTargetKey: params.agentTargetKey, providerConnectionId: null, modelId: sharedModelId } : null;
+    const reportedSelection = appliedConnectedModel ? null : exactSelection ?? fallbackSelection ?? sharedReportedSelection;
     const lastAppliedSelection = appliedConnectedModel ? null : lastAppliedFact?.selection ?? null;
     const teamIntent = proposedSelectionV2?.ref.source === 'team_resource' ? proposedSelectionV2.ref : null;
     const appliedTeamModel = lastAppliedFact && 'teamCredentialModel' in lastAppliedFact ? lastAppliedFact.teamCredentialModel : null;
@@ -143,17 +156,23 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
         && appliedTeamModel.agentTargetKey === teamIntent.agentTargetKey
         && appliedTeamModel.modelId === teamIntent.modelId
         && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, appliedTeamModel) !== null;
-    // Before readback, the unchanged birth choice is the launch route. This
-    // settles presentation only, and cannot settle a choice saved after launch.
+    // Before readback, the birth choice settles presentation for the same
+    // route and model, including when that choice was saved again.
     const birthSelection = teamIntent !== null && lastAppliedFact === null
         ? readSessionCreationCorrespondence(params.metadata)?.recipe.modelSelection : undefined;
     const birthTeamModel = birthSelection?.v === 2 && birthSelection.ref.source === 'team_resource' ? birthSelection.ref : null;
     const unchangedTeamLaunch = lastAppliedFact === null && teamIntent !== null && birthTeamModel !== null
-        && proposedSelectionV2?.updatedAt === birthSelection?.updatedAt
         && birthTeamModel.agentTargetKey === teamIntent.agentTargetKey
         && birthTeamModel.modelId === teamIntent.modelId
         && (!fallbackModelId || fallbackModelId === teamIntent.modelId)
         && resolveRetainedTeamProviderBindingRevisionV1(teamIntent, birthTeamModel) !== null;
+    // A scoped runner can have an opened Team route without an owner-metadata
+    // publication. Keep the route unknown until there is evidence of a change.
+    const teamIntentPending = teamIntent !== null && !teamIntentApplied && !unchangedTeamLaunch
+        && (lastAppliedFact !== null || birthTeamModel !== null
+            || (sessionModels !== null && (
+                fallbackModelId !== teamIntent.modelId || proposedAt === undefined || proposedAt > sessionModels.updatedAt
+            )));
     // The V1 launch intent names a model tuple, not its runtime-opened source.
     // Retain that source for presentation only while the tuple still matches;
     // an explicit V2 native/Provider choice always takes precedence.
@@ -177,7 +196,7 @@ export function resolveSessionModelSelectionDisposition(params: Readonly<{
     const selectionTransitionPending = params.sessionActive
         && (
             teamIntent
-                ? !teamIntentApplied && !unchangedTeamLaunch
+                ? teamIntentPending
                 : proposedConnectedModel
                     ? lastAppliedFact !== null && !areConnectedAccountSessionModelRefsEqual(proposedConnectedModel, appliedConnectedModel)
                     : (

@@ -1,6 +1,7 @@
 import { convertBackendTargetRefV2ToV1 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { ExecutionRunLifecycleV1, ExecutionRunPublicState } from '@happier-dev/protocol';
 import { isExecutionRunTerminalStatus, isExecutionRunWaitingForReopen } from '@happier-dev/protocol/execution/runs/waitForTerminal';
+import type { PendingMessageRequestedActionV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { areExecutionRunBackendTargetsEqual } from './backendTargets';
@@ -12,6 +13,19 @@ export type ResolvedExecutionRunLifecycle = Readonly<{
 }>;
 
 export type ExecutionRunInputRefusal = 'execution_run_resume_required' | 'execution_run_input_required' | 'execution_run_not_running';
+
+/** A return can continue live work or reopen a successfully resting bounded Run. */
+export function resolveExecutionRunReturnAction(
+  run: ExecutionRunState,
+  controller: ExecutionRunController | null,
+): PendingMessageRequestedActionV1 | Readonly<{ kind: 'recovering' }> | Readonly<{ kind: 'closed' }> {
+  if (run.status === 'running') return { v: 1, kind: 'enqueue' };
+  if (run.status !== 'succeeded' || run.runClass !== 'bounded') return { kind: 'closed' };
+  const lifecycle = resolveExecutionRunLifecycle(run, controller).projection.state;
+  if (lifecycle === 'recovering') return { kind: 'recovering' };
+  return lifecycle === 'recoverable_with_input'
+    ? { v: 2, kind: 'recover_execution_run' } : { kind: 'closed' };
+}
 
 /** Ordinary Send may only reopen a waiting Run. The host's projection decides which recovery to offer. */
 export function readExecutionRunInputRefusal(

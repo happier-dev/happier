@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import type { SharedComputerIdentity } from '@/sync/domains/computer/computerControlClient';
+
 import { renderHook } from '@/dev/testkit';
 
 import { useComputerTargetPicker, type ComputerTargetPickerInput } from './useComputerTargetPicker';
@@ -10,11 +12,15 @@ const execute: ComputerTargetPickerInput['execute'] = async () => ({
     result: { targets: [], grants: { capture: 'granted', input: 'granted' } },
 } as never);
 
+const currentShare = {
+    target: { kind: 'window', displayId: 'screen', pid: 4, windowId: 2 },
+    sourceId: 'computer:1',
+} satisfies SharedComputerIdentity;
+
 function pickerInput(overrides: Partial<ComputerTargetPickerInput> = {}): ComputerTargetPickerInput {
     return {
         scope: { serverId: 'home', sessionId: 'session', machineId: 'machine' },
         execute,
-        currentTargetKey: null,
         onSelected: vi.fn(),
         onClose: vi.fn(),
         ...overrides,
@@ -29,7 +35,7 @@ describe('useComputerTargetPicker initial access', () => {
     });
 
     it.each(['see', 'use'] as const)('opens on the current share’s access (%s)', async access => {
-        const hook = await renderHook(useComputerTargetPicker, { initialProps: pickerInput({ access, currentTargetKey: 'window:1' }) });
+        const hook = await renderHook(useComputerTargetPicker, { initialProps: pickerInput({ access, currentShare }) });
         expect(hook.getCurrent().access).toBe(access);
         await hook.unmount();
     });
@@ -54,11 +60,11 @@ it.each(['share', 'stopSharing', 'requestSettings'] as const)('keeps the %s refu
         failureCause: { phase: 'home.action.admission', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
     } as const;
     let answerTypedRefusal = false;
-    const window = { target: { kind: 'window', displayId: 'screen', pid: 4, windowId: 2 }, title: 'Editor' };
+    const window = { target: currentShare.target, title: 'Editor' };
     const boundary: ComputerTargetPickerInput['execute'] = async () => answerTypedRefusal ? refusal : {
         ok: true, result: { targets: [window], grants: { capture: operation === 'requestSettings' ? 'denied' : 'granted', input: 'granted' } },
     };
-    const hook = await renderHook(useComputerTargetPicker, { initialProps: pickerInput({ execute: boundary }) });
+    const hook = await renderHook(useComputerTargetPicker, { initialProps: pickerInput({ execute: boundary, currentShare }) });
     try {
         await vi.waitFor(() => expect(hook.getCurrent().state.kind).toBe('ready'));
         answerTypedRefusal = true;

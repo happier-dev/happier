@@ -2,6 +2,8 @@ import { z } from 'zod/mini';
 
 import { daemonPost, type DaemonControlRequestOptions } from '../controlHttp';
 
+export const DIRECT_SIGN_IN_REFUSED_RESTART = 'direct_sign_in_refused_restart';
+
 export const SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH = '/session-runners/restart-admission/current';
 export const SessionRunnerRestartAdmissionIdentitySchema = z.strictObject({
   requestId: z.string().check(z.minLength(1)),
@@ -10,6 +12,7 @@ export const SessionRunnerRestartAdmissionIdentitySchema = z.strictObject({
 export const SessionRunnerRestartAdmissionReadSchema = z.strictObject({
   ...SessionRunnerRestartAdmissionIdentitySchema.shape,
   retirement: z.optional(z.literal('connected_service_switch')),
+  reason: z.optional(z.enum(['usage_limit', 'agent_exit_required'])),
 });
 export type SessionRunnerRestartAdmissionRead = z.infer<typeof SessionRunnerRestartAdmissionReadSchema>;
 

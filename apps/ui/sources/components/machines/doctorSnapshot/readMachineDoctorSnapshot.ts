@@ -1,10 +1,11 @@
 import {
+    MachineDoctorSnapshotActionResultV1Schema,
     sanitizeDoctorSnapshotUrls,
     type DoctorSnapshot,
 } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import { MachineDoctorDiagnosticsSnapshotSchema } from '@happier-dev/protocol/bugs/reports/machineDiagnostics';
 import { MACHINE_DOCTOR_SNAPSHOT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { machineCollectLegacyDoctorDiagnostics } from '@/sync/ops/machines';
@@ -113,6 +114,7 @@ async function collectMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInp
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), input.timeoutMs);
     let rawDoctorSnapshot: DoctorSnapshot | null = null;
+    let failure: 'unavailable' | 'invalid' | 'timeout' = 'unavailable';
     try {
         const execution = await createDefaultActionExecutor().execute(
             MACHINE_DOCTOR_SNAPSHOT_ACTION_ID,
@@ -120,16 +122,25 @@ async function collectMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInp
             { surface: 'ui', serverId: input.serverId, signal: controller.signal },
         );
         if (execution.ok) {
-            const parsed = MachineDoctorDiagnosticsSnapshotSchema.safeParse(execution.result);
-            rawDoctorSnapshot = parsed.success ? (parsed.data.doctorSnapshot ?? null) : null;
+            const parsed = MachineDoctorSnapshotActionResultV1Schema.safeParse(execution.result);
+            if (parsed.success) rawDoctorSnapshot = parsed.data.doctorSnapshot ?? null;
+            else failure = 'invalid';
+        } else if (execution.errorCode === 'invalid_action_output') {
+            failure = 'invalid';
+        } else if (execution.errorCode === MACHINE_RPC_TIMEOUT_ERROR_CODE) {
+            failure = 'timeout';
         } else if (isDoctorActionPredecessorFallbackCode(execution.errorCode)) {
             const remainingMs = deadline - Date.now();
             if (!controller.signal.aborted && remainingMs > 0) {
-                rawDoctorSnapshot = await machineCollectLegacyDoctorDiagnostics(input.machineId, {
+                const legacy = await machineCollectLegacyDoctorDiagnostics(input.machineId, {
                     timeoutMs: remainingMs,
                     serverId: input.serverId,
                     signal: controller.signal,
                 });
+                if (legacy.status === 'ready') rawDoctorSnapshot = legacy.snapshot;
+                else failure = legacy.status;
+            } else {
+                failure = 'timeout';
             }
         }
     } catch {
@@ -140,7 +151,9 @@ async function collectMachineDoctorSnapshot(input: FetchMachineDoctorSnapshotInp
     if (!rawDoctorSnapshot) {
         const cachedState = readCachedMachineDoctorSnapshotState(input);
         if (cachedState) return cachedState;
-        return { status: 'error', detail: t('common.unavailable') };
+        const messageKey = controller.signal.aborted || failure === 'timeout' ? 'errors.connectionTimeout'
+            : failure === 'invalid' ? 'errors.invalidFormat' : 'common.unavailable';
+        return { status: 'error', detail: t(messageKey) };
     }
     const snapshot = sanitizeDoctorSnapshotUrls(rawDoctorSnapshot);
     const cachedAt = Date.now();

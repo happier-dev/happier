@@ -2,6 +2,8 @@ import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedP
 import { selectScmChangedFileCount } from '@/scm/scmStatusFiles';
 import { useMountedScopeActionCommand } from '@/components/approvals/useMountedScopeActionCommand';
 import * as React from 'react';
+import { filterVisibleRepoWorktreeRows } from '@/components/workspaces/scm/worktrees/filterVisibleRepoWorktreeRows';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -25,7 +27,7 @@ import { Modal } from '@/modal';
 import { useWorkspaceScmSnapshotController } from '@/hooks/workspaces/scm/useWorkspaceScmSnapshotController';
 import { useWorkspaceStartPresentation } from '@/components/workspaces/reachability/ManagedWorkspaceStartScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { useWorkspaceRefs, useActiveMachineFacts } from '@/sync/domains/state/storage';
+import { useActiveMachineFacts, useMachineListForServer } from '@/sync/domains/state/storage';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { resolveProjectCheckoutWorkspaceRef, resolveWorkspaceRefById, sameWorkspaceProject } from '@/sync/domains/workspaces/workspaceRefs';
@@ -45,6 +47,7 @@ import {
 } from './projectCheckoutPlace';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
 
+import { ProjectCheckoutSelectionContext, useProjectCheckoutWorkspaceRefs } from '../detail/useWorkspaceRefById';
 import { resolveWorkspaceRefDisplayName } from '../resolveWorkspaceRefDisplayName';
 import { useOpenProject } from '../useOpenProject';
 import { useProjectRouteActions } from '../detail/useProjectRouteActions';
@@ -128,10 +131,11 @@ function useProjectHeaderPublish(
   const demand = useDeploymentPresentationDemand(presented);
   const { controller, scope } = useDeploymentProjectRoute(serverId, projectSourceId, demand);
   const collection = useDeploymentCollection(controller, demand);
+  const canPublish = useDeploymentNewWorkEnabled(serverId);
   const openNewApp = useOpenNewApp();
   React.useEffect(() => {
-    if (presented) prefetchNewAppScreen();
-  }, [presented]);
+    if (presented && canPublish) prefetchNewAppScreen();
+  }, [canPublish, presented]);
   const router = useRouter();
   const items = collection.snapshot.value?.items;
   const previousFact = React.useRef<ProjectHeaderProductionLiveAddressFact | null>(null);
@@ -173,7 +177,7 @@ function useProjectHeaderPublish(
       },
     };
   }, [accountId, liveFact, router, writeClipboard]);
-  return React.useMemo((): ProjectShellHeaderPublish => ({ onPublish, liveAddress }), [onPublish, liveAddress]);
+  return React.useMemo((): ProjectShellHeaderPublish => ({ onPublish: canPublish ? onPublish : null, liveAddress }), [canPublish, onPublish, liveAddress]);
 }
 
 /** A stored Project's header uses its exact admitted Source; it has no checkout or checkout-only destinations. */
@@ -193,6 +197,8 @@ export const ProjectSourceShellHeaderHost = React.memo(function ProjectSourceShe
 function lastPathSegment(path: string): string {
   return path.split(/[\\/]/u).filter(Boolean).pop() ?? path;
 }
+
+const EMPTY_MACHINES = Object.freeze([]);
 
 type ProjectShellScope = Readonly<{
   workspaceRef: WorkspaceRefV1;
@@ -218,8 +224,11 @@ export function useProjectShellCheckout(
   const { theme } = useUnistyles();
   const navigateToOpen = useNavigateToProjectOpen();
   const openProject = useOpenProject();
-  const machines = useActiveMachineFacts();
-  const refs = useWorkspaceRefs();
+  const addressedLifetime = React.useContext(ProjectCheckoutSelectionContext)?.addressedLifetime ?? null;
+  const activeMachines = useActiveMachineFacts(!addressedLifetime);
+  const addressedMachines = useMachineListForServer(props.workspaceRef.serverId, addressedLifetime !== null);
+  const machines = addressedLifetime ? addressedMachines ?? EMPTY_MACHINES : activeMachines;
+  const refs = useProjectCheckoutWorkspaceRefs();
   // An attached workspace reads its branch from the workspace itself, through its controller (remote workspaces U1).
   const scope = React.useMemo(
     () => workspaceScopeFromProject(props.workspaceRef, props.activeRootPath),
@@ -309,9 +318,10 @@ export function useProjectShellCheckout(
         checked,
       };
     };
+    const visibleWorktrees = filterVisibleRepoWorktreeRows(worktrees ?? []);
     const local: DropdownMenuItem[] =
-      worktrees && worktrees.length > 0
-        ? worktrees.map((worktree) => localItem(worktree.path, worktree.branch ?? null, worktree.path === props.activeRootPath))
+      visibleWorktrees.length > 0
+        ? visibleWorktrees.map((worktree) => localItem(worktree.path, worktree.branch ?? null, worktree.path === props.activeRootPath))
         : [localItem(props.activeRootPath, branch, true)];
     const elsewhere: DropdownMenuItem[] = siblings
       .map((ref) => {
@@ -364,7 +374,7 @@ export function useProjectShellCheckout(
       }
       else if (id === OPEN_ELSEWHERE) {
         // 11's Open dialog, seeded with this exact checkout and its ref; the person picks the Machine.
-        const lifetime = captureActiveServerAccountScopeLifetime();
+        const lifetime = addressedLifetime ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime?.isCurrent() || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, props.workspaceRef.serverId)) return;
         const actualRef = snapshot?.branch.head;
         const selected = resolveProjectCheckoutWorkspaceRef(refs, props.workspaceRef, props.activeRootPath);
@@ -376,7 +386,7 @@ export function useProjectShellCheckout(
       }
     },
     [
-      branch,
+      addressedLifetime,
       onSelectRootPath,
       openProject,
       props.workspaceRef,
@@ -576,17 +586,12 @@ export function ProjectPhoneHeadView(props: Readonly<{
           testID: 'project-phone-head.liveAddress',
           onSelect: publish.liveAddress.onOpen,
         },
-        {
-          id: 'publish',
-          title: t('newApp.menuTitle'),
-          testID: 'project-phone-head.publish',
-          onSelect: publish.onPublish,
-        },
       );
-    } else if (publish) {
+    }
+    if (publish?.onPublish) {
       actions.push({
         id: 'publish',
-        title: t('newApp.publish'),
+        title: t(publish.liveAddress ? 'newApp.menuTitle' : 'newApp.publish'),
         testID: 'project-phone-head.publish',
         onSelect: publish.onPublish,
       });

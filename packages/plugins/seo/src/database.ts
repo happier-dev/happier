@@ -129,6 +129,8 @@ export const SEO_HISTORY_TABLES = {
 export type SeoHistoryTable = keyof typeof SEO_HISTORY_TABLES;
 export const SEO_HISTORY_ORDER = Object.keys(SEO_HISTORY_TABLES) as SeoHistoryTable[];
 
+export const historyImportProgressKey = (siteId: string) => `history-import:${siteId}`;
+
 export async function deleteSiteHistory(siteId: string, context: PluginInvocationContext) {
     const db = await openSeoDatabase(context);
     const { signal } = context;

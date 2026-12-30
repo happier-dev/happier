@@ -5,7 +5,7 @@ import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secre
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
-import { SPAWN_SESSION_ERROR_DETAIL_KINDS } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_DETAIL_KINDS, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { hasStoredSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -69,6 +69,13 @@ function unavailable(cause?: unknown): never {
   throw new PluginError({ code: 'inactive_agent_launch_scope_unavailable', message: 'The Session launch binding could not be admitted' }, { cause });
 }
 
+function throwProfileRefusal(detail: SpawnSessionErrorDetail | undefined, cause: unknown): void {
+  if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.profileRefusal) {
+    throw new InactiveSessionControlLaunchInputError(
+      { code: detail.code, message: detail.message, profileRefusal: detail.profileRefusal }, { cause });
+  }
+}
+
 /** A short-lived consumer of ordinary spawn admission; never a Session launcher. */
 export async function prepareInactiveSessionControlLaunchScope(
   input: Parameters<ResolveInactiveSessionControlLaunchScope>[0],
@@ -125,10 +132,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     if (!profile.ok) {
       const detail = profile.result.type === 'error' ? profile.result.errorDetail : undefined;
       const refusal = detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR ? detail : undefined;
-      if (refusal?.profileRefusal) {
-        throw new InactiveSessionControlLaunchInputError(
-          { code: refusal.code, message: refusal.message, profileRefusal: refusal.profileRefusal }, { cause: profile.result });
-      }
+      throwProfileRefusal(refusal, profile.result);
       if (refusal) throw new PluginError({ code: refusal.code, message: refusal.message }, { cause: profile.result });
       unavailable(profile.result);
     }
@@ -164,6 +168,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     });
     if (!provider.ok) {
       const { errorDetail, errorMessage } = provider.result;
+      throwProfileRefusal(errorDetail, provider.result);
       if (errorDetail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.PROVIDER_ERROR) {
         throw new InactiveSessionControlProviderError(errorDetail.providerError, errorMessage);
       }
@@ -178,6 +183,7 @@ export async function prepareInactiveSessionControlLaunchScope(
     let purposeBindingLease: ReturnType<NonNullable<typeof activatePurposeBindings>> | undefined;
     const connected = await prepareDaemonConnectedServices({
       ...admission, signal, accountSettingsSnapshot: snapshot ?? undefined, options: provider.options, allowNativeAccountCredentials,
+      inactiveSessionControl: true,
       prepareAgentIsolationMember: async request => {
         nativeIdentity = await admission.prepareAgentIsolationMember?.(request);
         return nativeIdentity;
@@ -198,6 +204,11 @@ export async function prepareInactiveSessionControlLaunchScope(
       }
       if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.code === CONNECTED_SERVICE_PROFILE_MISSING_CODE) {
         throw new InactiveSessionControlLaunchRefusal({ code: detail.code, message: detail.message });
+      }
+      if (detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR && detail.teamCredential) {
+        throw new InactiveSessionControlLaunchRefusal({
+          code: detail.code, message: detail.message, details: { teamCredential: detail.teamCredential }, retryable: false,
+        });
       }
       const failureCause = detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR ? detail.failureCause : undefined;
       if (failureCause?.code === 'usage_limit') {
@@ -239,7 +250,8 @@ export async function prepareInactiveSessionControlLaunchScope(
       savedSecretOperationContext: admission.savedSecretOperationContext,
       options: connected.options, existingSessionMetadata: adapterParams.metadata, resolvedAgentId: agentId,
       effectiveModelSelection: persisted.selection ?? options.modelSelection, terminal: options.terminal,
-      profileEnvironmentVariables: profileEnvironment, savedSecretEnvironmentNames, daemonSpawnHooks, pluginRuntimeRegistry: registry,
+      profileEnvironmentVariables: profileEnvironment, admittedPresetEnvironment: profile.admittedEnvironment ?? undefined,
+      savedSecretEnvironmentNames, daemonSpawnHooks, pluginRuntimeRegistry: registry,
       processEnv: admission.processEnv, allowNativeAccountCredentials,
       // This scope owns cleanup from materialization onward, including a
       // refusal before child-environment preparation. Avoid double custody.
@@ -249,6 +261,7 @@ export async function prepareInactiveSessionControlLaunchScope(
       providerDiagnosticRedactionLease: redaction, launchResourceScope: resources,
     });
     if (!child.ok) {
+      throwProfileRefusal(child.result.errorDetail, child.result);
       if (child.result.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT) {
         throw new InactiveSessionControlLaunchRefusal({ code: child.result.errorCode, message: child.result.errorMessage,
           details: { agentId: child.result.agentId ?? agentId } });

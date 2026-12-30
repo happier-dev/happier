@@ -45,13 +45,20 @@ import {
 import { useConnectedAccountDraftNavigationGuard } from './useConnectedAccountDraftNavigationGuard';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ConnectedAccountConfigurationSecretSelections } from './connectedAccountConfigurationDraft';
-import { ConnectedAccountConfigurationSecretField } from './ConnectedAccountConfigurationSecretField';
+import { ConnectedAccountConfigurationSecretField, ConnectedAccountConfigurationSecretRemove } from './ConnectedAccountConfigurationSecretField';
 
 const stylesheet = StyleSheet.create((theme) => ({
     description: {
         color: theme.colors.text.secondary,
         ...Typography.variant('body'),
         marginBottom: theme.space.s8,
+    },
+    inlineSecret: {
+        alignItems: 'stretch',
+        gap: theme.space.s8,
+    },
+    removeSecret: {
+        alignSelf: 'flex-end',
     },
     panelActions: {
         paddingTop: theme.space.s16,
@@ -181,6 +188,7 @@ export type ConnectedAccountConfigurationFormProps = Readonly<{
     fields: readonly PluginConfigurationSettingFieldV2[];
     values: Readonly<Record<string, JsonValue>>;
     configuredSecretFieldIds: readonly string[];
+    allowInlineSecretRemoval?: boolean;
     /** Service-only reference mode. Account and attempt forms retain live inline input. */
     secretRefs?: Readonly<Record<string, string>>;
     accountLifetime?: ActiveServerAccountScopeLifetime;
@@ -195,7 +203,7 @@ export type ConnectedAccountConfigurationFormProps = Readonly<{
     saveNotice?: string;
     onSubmit(input: Readonly<{
         values: Readonly<Record<string, PluginJsonValueV2>>;
-        secretValues: Readonly<Record<string, string>>;
+        secretValues: Readonly<Record<string, string | null>>;
         selectedSecrets?: ConnectedAccountConfigurationSecretSelections;
     }>): Promise<boolean | void> | boolean | void;
 }>;
@@ -209,7 +217,7 @@ export function displayedConnectedAccountConfigurationFields<TField extends Read
 
 export type ConnectedAccountConfigurationSubmission = Parameters<ConnectedAccountConfigurationFormProps['onSubmit']>[0];
 export type ConnectedAccountConfigurationFieldsProps = Pick<ConnectedAccountConfigurationFormProps,
-    'embedded' | 'localize' | 'fields' | 'values' | 'configuredSecretFieldIds' | 'secretRefs' | 'accountLifetime' | 'saving'
+    'embedded' | 'localize' | 'fields' | 'values' | 'configuredSecretFieldIds' | 'allowInlineSecretRemoval' | 'secretRefs' | 'accountLifetime' | 'saving'
     | 'guide' | 'guideFieldId'>;
 
 /** Shared controls and parsing for a standalone settings draft or one manual sign-in draft. */
@@ -457,7 +465,10 @@ export function useConnectedAccountConfigurationFields(
         const problem = invalid
             ? t(text.trim() === '' ? 'pluginRuntime.requiredFieldMissing' : 'connectedServices.account.configurationInvalid')
             : null;
-        const editor = (
+        const removingSecret = field.secret === true && fieldDraft === null;
+        const supportsRemoval = props.allowInlineSecretRemoval && field.secret === true && field.required !== true
+            && props.configuredSecretFieldIds.includes(field.id);
+        const input = (
             <SchemaFieldControl
                 control="text"
                 inputProps={{
@@ -471,10 +482,27 @@ export function useConnectedAccountConfigurationFields(
                     secureTextEntry: field.secret === true,
                     multiline,
                     monospace: control === 'json',
-                    placeholder: resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize),
+                    placeholder: removingSecret
+                        ? t('common.notProvided')
+                        : resolveProjectedLocalizedText(field.presentation?.placeholder, props.localize),
+                    accessibilityHint: removingSecret ? t('common.notProvided') : undefined,
                 }}
             />
         );
+        const editor = supportsRemoval ? (
+            <View style={styles.inlineSecret}>
+                {input}
+                {!removingSecret ? (
+                    <View style={styles.removeSecret}>
+                        <ConnectedAccountConfigurationSecretRemove
+                            testID={`connected-account-configuration:${field.id}:clear`}
+                            disabled={disabled}
+                            onPress={() => updateDraft(field.id, null)}
+                        />
+                    </View>
+                ) : null}
+            </View>
+        ) : input;
         return inSheet ? (
             <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}
                 aside={field.required === true ? undefined : t('common.optional')}>

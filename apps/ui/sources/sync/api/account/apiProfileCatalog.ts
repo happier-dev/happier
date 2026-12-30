@@ -414,6 +414,7 @@ export function mutateProfileRowInContext(context: ProfileAccountContext, mutati
 
 type ProfileWriteInput = Readonly<{ record: ProfileRecordV1; expectedRevision: number | 'absent'; operation: Exclude<ProfileRowMutationV1['operation'], 'remove' | 'import'>;
     expectedArtifactRevision?: ArtifactRevisionV1;
+    acknowledgedDefinition?: ArtifactSharingResourceV1;
     savedSecretRevisions?: ProfileRowMutationV1['savedSecretRevisions']; legacyCloneSource?: ProfileRowMutationV1['legacyCloneSource']; }>;
 type ProfileSealInput = Omit<ProfileWriteInput, 'operation'> & Readonly<{
     operation: Exclude<ProfileRowMutationV1['operation'], 'remove'>;
@@ -465,9 +466,11 @@ async function writeCapturedProfileRecord(context: ProfileAccountContext, mode: 
         if (mode === 'e2ee' && !material) throw new ProfileRowOperationError('encryption-material-unavailable');
         settingsCleanup = sealAccountSettingsCleanup(mode, material, writePolicy, baseline.version, prepared.nextSettings);
     }
-    const artifactsById = record.definition.kind === 'artifact'
-        ? await loadAiLaunchProfileArtifacts([record], { read: (id, options) => context.workflowArtifacts.read(id, options) }, signal)
-        : new Map<string, ArtifactSharingResourceV1>();
+    const acknowledged = input.acknowledgedDefinition;
+    const artifactsById = acknowledged ? new Map([[acknowledged.artifactId, acknowledged]])
+        : record.definition.kind === 'artifact'
+            ? await loadAiLaunchProfileArtifacts([record], { read: (id, options) => context.workflowArtifacts.read(id, options) }, signal)
+            : new Map<string, ArtifactSharingResourceV1>();
     context.assertCurrent();
     const references = readProfileMutationReferences(record, artifactsById);
     if (input.expectedArtifactRevision && (!references.artifactRevision

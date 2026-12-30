@@ -7,11 +7,12 @@ import type { AutomationDefinitionListResponse } from '@happier-dev/protocol';
 import type { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { AvailableAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import type { CommandContext } from '@/cli/commandRegistry';
-import { assertCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
+import { assertCommandArguments, invalidCommandArguments, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import type { StoredCredentials } from '@/persistence';
 import type { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { fail } from '@happier-dev/cli-common/output';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type AutomationCommandDeps = Readonly<{
   readCredentialsFn: (serverId: string) => Promise<StoredCredentials | null>;
@@ -73,6 +74,7 @@ async function parseRunArgs(args: readonly string[]): Promise<Readonly<{
   automationId: string;
   idempotencyKey: string | null;
 }>> {
+  const usage = 'Usage: happier automation run <automation-id> [--idempotency-key <key>] [--json]';
   const positionals: string[] = [];
   let idempotencyKey: string | null = null;
   for (let index = 1; index < args.length; index += 1) {
@@ -80,27 +82,27 @@ async function parseRunArgs(args: readonly string[]): Promise<Readonly<{
     if (value === '--json') continue;
     if (value === '--idempotency-key') {
       const next = args[index + 1]?.trim();
-      if (!next || next.startsWith('-')) throw new Error('Missing value for --idempotency-key');
+      if (!next || next.startsWith('-')) throw invalidCommandArguments(usage, 'Missing value for --idempotency-key');
       idempotencyKey = next;
       index += 1;
       continue;
     }
     if (value.startsWith('--idempotency-key=')) {
       idempotencyKey = value.slice('--idempotency-key='.length).trim();
-      if (!idempotencyKey) throw new Error('Missing value for --idempotency-key');
+      if (!idempotencyKey) throw invalidCommandArguments(usage, 'Missing value for --idempotency-key');
       continue;
     }
-    if (value.startsWith('-')) throw new Error(`Unknown automation run option: ${value}`);
+    if (value.startsWith('-')) throw invalidCommandArguments(usage, `Unknown automation run option: ${value}`);
     positionals.push(value.trim());
   }
   if (positionals.length !== 1 || !positionals[0]) {
-    throw new Error('Usage: happier automation run <automation-id> [--idempotency-key <key>] [--json]');
+    throw invalidCommandArguments(usage);
   }
   if (idempotencyKey) {
     const { AutomationManualIdempotencyKeyV1Schema } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
     const parsedKey = AutomationManualIdempotencyKeyV1Schema.safeParse(idempotencyKey);
     if (!parsedKey.success) {
-      throw new Error('--idempotency-key must be NFC-normalized and at most 191 UTF-8 bytes');
+      throw invalidCommandArguments(usage, '--idempotency-key must be NFC-normalized and at most 191 UTF-8 bytes');
     }
     idempotencyKey = parsedKey.data;
   }
@@ -220,7 +222,7 @@ export async function handleAutomationCommand(
     const { configuration } = await import('@/configuration');
     const credentials = await deps.readCredentialsFn(configuration.activeServerId);
     if (!credentials) {
-      const error = new Error('Not authenticated. Run "happier auth login" first.');
+      const error = new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
       (error as Error & { code?: string }).code = 'not_authenticated';
       throw error;
     }
@@ -240,7 +242,9 @@ export async function handleAutomationCommand(
       for (const automation of result.automations) {
         const state = automation.enabled ? chalk.green('active') : chalk.yellow('paused');
         const name = 'displayUnavailable' in automation ? '(display unavailable)' : automation.name || '(unnamed)';
-        console.log(`${automation.id}\t${name}\t${state}`);
+        const needsSetup = automation.triggers.some(trigger => trigger.kind === 'pluginEvent' && trigger.sourceSetupRequired);
+        const setup = needsSetup ? chalk.yellow('needs setup (Environment computer changed)') : null;
+        console.log([automation.id, name, state, ...(setup ? [setup] : [])].join('\t'));
       }
     }
     if (result.nextCursor) {
@@ -269,7 +273,7 @@ export async function handleAutomationCommand(
   const serverApiUrl = resolveServerHttpBaseUrl();
   const credentials = await deps.readCredentialsFn(serverId);
   if (!credentials) {
-    const error = new Error('Not authenticated. Run "happier auth login" first.');
+    const error = new Error(`Not authenticated. Run "${readCliToolName()} auth login" first.`);
     (error as Error & { code?: string }).code = 'not_authenticated';
     throw error;
   }

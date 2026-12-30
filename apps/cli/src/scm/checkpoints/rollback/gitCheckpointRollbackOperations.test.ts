@@ -95,6 +95,54 @@ describe('applyGitCheckpointReversePatch', () => {
         }
     });
 
+    it.each([
+        { name: 'text containing binary markers', content: Buffer.from('GIT binary patch\nBinary files a/a and b/a differ\n'), binary: false },
+        { name: 'genuine binary data', content: Buffer.from([0, 1, 2, 255]), binary: true },
+    ])('distinguishes $name when rewinding a captured file', async ({ content, binary }) => {
+        const { repoRoot, context } = createRepo();
+        try {
+            const sessionId = 'session-1';
+            const turnId = 'turn-1';
+            const refs = buildRepositoryCheckpointRefs({
+                scopeId: buildGitCheckpointRollbackScopeId({ repoRoot, sessionId }),
+                turnId,
+            });
+            const path = join(repoRoot, 'tracked.txt');
+            expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnStart! }))
+                .toMatchObject({ success: true });
+            writeFileSync(path, content);
+            expect(await captureGitRepositoryCheckpoint({ context, checkpointRef: refs.turnFinal! }))
+                .toMatchObject({ success: true });
+
+            const result = await applyGitCheckpointReversePatch({
+                context,
+                backupCaptured: true,
+                request: {
+                    v: 1,
+                    sessionId,
+                    turnId,
+                    cwd: repoRoot,
+                    codeMode: 'code_only_without_stash',
+                    backupMode: 'happier_checkpoint_only',
+                    expectedStartRef: refs.turnStart!.ref,
+                    expectedFinalRef: refs.turnFinal!.ref,
+                    codeOnlyTranscriptDivergenceConfirmed: true,
+                },
+            });
+
+            if (binary) {
+                expect(result).toMatchObject({ status: 'unavailable', changedPaths: [], skippedPaths: ['tracked.txt'],
+                    diagnostics: ['binary_checkpoint_rollback_unsupported'] });
+                expect(readFileSync(path)).toEqual(content);
+            } else {
+                expect(result).toMatchObject({ status: 'applied', changedPaths: ['tracked.txt'], diagnostics: [] });
+                expect(readFileSync(path, 'utf8')).toBe('base\n');
+            }
+        } finally {
+            rmSync(repoRoot, { recursive: true, force: true });
+        }
+    });
+
     it('refuses to mutate when the current worktree diverged from the expected final checkpoint', async () => {
         const { repoRoot, context } = createRepo();
         const sessionId = 'session-1';

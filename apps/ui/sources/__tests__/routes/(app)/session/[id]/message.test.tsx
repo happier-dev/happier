@@ -55,7 +55,7 @@ let sync: typeof import('@/sync/sync').sync;
 let syncOnSessionVisibleSpy: MockInstance<typeof sync.onSessionVisible>;
 let syncLoadOlderMessagesSpy: MockInstance<typeof sync.loadOlderMessages>;
 let mockSearchParams: any = { id: 'session-1', messageId: 'message-1' };
-let answerOlderPage: ((beforeSeq: string) => Promise<Response>) | null = null;
+let answerLinkedMessage: ((messageId: string) => Promise<Response>) | null = null;
 let initialMessagesDeferred: DeferredPromise<Response> | null = null;
 let coldSource = false;
 let sourceStatus = 200;
@@ -119,8 +119,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
         message: { role: 'assistant', content: [{ type: 'text', text: 'Exact inactive source answer' }] },
       } } } },
     }], hasMore: false, nextBeforeSeq: null });
-    const beforeSeq = address.searchParams.get('beforeSeq');
-    if (beforeSeq !== null && answerOlderPage) return answerOlderPage(beforeSeq);
+    const messageId = address.searchParams.get('messageId');
+    if (address.searchParams.get('scope') === 'all' && messageId !== null && answerLinkedMessage) {
+      return answerLinkedMessage(messageId);
+    }
     if (initialMessagesDeferred) return (await initialMessagesDeferred.promise).clone();
     return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
   },
@@ -202,7 +204,7 @@ describe('Session message route hydration', () => {
     mockMessage = null;
     mockMessagesById = {};
     mockCommittedMessages = [];
-    answerOlderPage = null;
+    answerLinkedMessage = null;
     initialMessagesDeferred = null;
     coldSource = false;
     sourceStatus = 200;
@@ -526,7 +528,7 @@ describe('Session message route hydration', () => {
     expect(screen.findAllByTestId('tool-fullview-transcript-message-lifecycle-2')).toHaveLength(0);
   });
 
-  it('waits for Retry after a failed history page, then resumes from the same cursor', async () => {
+  it('waits for Retry after a failed linked-message read, then opens the same message', async () => {
     mockSearchParams = { id: 'session-1', messageId: 'server:older-answer' };
     mockSession.seq = 3;
     const textRow = (id: string, seq: number, text: string) => ({
@@ -538,31 +540,25 @@ describe('Session message route hydration', () => {
       messages: [textRow('recent-message', 3, 'A recent message')], hasMore: true, nextBeforeSeq: 3,
     }));
     const failure = createDeferredPromise<Response>();
-    const olderRequests: string[] = [];
+    const linkedReads: string[] = [];
     let recovered = false;
-    answerOlderPage = async beforeSeq => {
-      olderRequests.push(beforeSeq);
+    answerLinkedMessage = async messageId => {
+      linkedReads.push(messageId);
       if (!recovered) return (await failure.promise).clone();
-      if (beforeSeq === '3') return Response.json({ messages: [{
-        id: 'lifecycle-only', seq: 2, localId: null, sidechainId: null, createdAt: 2, updatedAt: 2,
-        content: { t: 'plain', v: { role: 'agent', content: {
-          type: 'acp', agentId: 'kimi', data: { type: 'turn_aborted', id: 'task-2' },
-        } } },
-      }], hasMore: true, nextBeforeSeq: 2 });
       return Response.json({
         messages: [textRow('older-answer', 1, 'The linked older message')], hasMore: false, nextBeforeSeq: null,
       });
     };
 
     const screen = await renderMessageScreen(MessageScreen);
-    await waitForHomeGovernance(() => expect(olderRequests).toEqual(['3']));
+    await waitForHomeGovernance(() => expect(linkedReads).toEqual(['older-answer']));
 
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     failure.resolve(Response.json({ error: 'History unavailable' }, { status: 503 }));
     await flushHookEffects({ cycles: 1, advanceTimersMs: 500 });
     vi.useRealTimers();
 
-    expect(olderRequests).toEqual(['3']);
+    expect(linkedReads).toEqual(['older-answer']);
     expect(screen.findByTestId('transcript.olderLoad.failed.retry')).not.toBeNull();
 
     recovered = true;
@@ -573,7 +569,7 @@ describe('Session message route hydration', () => {
       expect(loaded).toBeDefined();
       expect(screen.findAllByTestId(`transcript-message-${loaded?.id}`)).toHaveLength(1);
     });
-    expect(olderRequests).toEqual(['3', '3', '2']);
+    expect(linkedReads).toEqual(['older-answer', 'older-answer']);
     expect(screen.findByTestId('transcript.olderLoad.failed.retry')).toBeNull();
     expect(routerBackSpy).not.toHaveBeenCalled();
     expect(routerReplaceSpy).not.toHaveBeenCalled();

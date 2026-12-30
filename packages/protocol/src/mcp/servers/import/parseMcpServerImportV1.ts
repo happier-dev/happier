@@ -38,20 +38,21 @@ function decodeConfig(value: string): unknown {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(value, 'base64url')));
 }
 
-function mcpServerInstallLinkRefusal(server: McpServerCatalogEntryV1) {
+export function readMcpServerInstallLinkRefusalV1(server: McpServerCatalogEntryV1) {
     if (server.remote?.auth && server.transport !== 'http') return 'invalid-install-auth';
     if (server.remote?.urlTemplate) return 'invalid-install-url-template';
+    if (server.stdio?.cwd) return 'invalid-install-working-directory';
     return null;
 }
 
 export function canEncodeMcpServerInstallLinkV1(server: McpServerCatalogEntryV1): boolean {
-    return mcpServerInstallLinkRefusal(server) === null;
+    return readMcpServerInstallLinkRefusalV1(server) === null;
 }
 
 /** Share configuration and required value names; never serialize value refs or sign-in state. */
 export function encodeMcpServerInstallLinkV1(server: McpServerCatalogEntryV1, webappUrl: string): string {
     const auth = McpServerCatalogEntryV1Schema.shape.remote._zod.def.innerType.shape.auth.parse(server.remote?.auth);
-    const refusal = mcpServerInstallLinkRefusal(server);
+    const refusal = readMcpServerInstallLinkRefusalV1(server);
     if (refusal) throw new Error(refusal);
     const payload = { name: server.name, ...(server.title ? { title: server.title } : {}), transport: server.transport,
         ...(server.transport === 'stdio' ? { command: server.stdio!.command, args: server.stdio!.args } : { url: server.remote!.url }),

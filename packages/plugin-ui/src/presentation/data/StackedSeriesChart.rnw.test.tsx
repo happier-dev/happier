@@ -1219,6 +1219,16 @@ describe('neutral series dataset', () => {
       expect(chosen).toEqual(['one']);
     } finally { mount.unmount(); }
   });
+  it('lets the scale lead and keeps room after the last value for what a host draws there', () => {
+    const widths: number[] = [];
+    const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" series={series} width={200} viewportHeight={100}
+      variant="area" size="full" scaleSide="leading" scaleGutter={30} plotEndRoom={50} scaleTicks={[{ value: 0, label: 'none' }]} testID="orders"
+      renderPlotOverlay={(plot) => { widths.push(plot.width); return <View testID="host-line" />; }} />);
+    try {
+      expect(widths.at(-1)).toBe(120);
+      expect(find(mount.container, 'host-line')).toBeTruthy();
+    } finally { mount.unmount(); }
+  });
   it('offers every exact series value in the shared table alternative', () => {
     const labelled = series.map((entry) => ({ ...entry, points: entry.points.map((point) => point.id === 'mon' ? { ...point, x: 2.3456789, label: 'Noon' } : point) }));
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Orders" series={labelled}
@@ -1276,17 +1286,17 @@ describe('neutral series dataset', () => {
       expect(find(mount.container, 'wide-frame').textContent).not.toContain('Supplied total');
     } finally { mount.unmount(); }
   });
-  it('draws no part that has no figure on a stack, and keeps a tiny day and an empty day visible', () => {
+  it.each([undefined, 10])('draws no part without a figure with minimum bar height %s', (barMinHeight) => {
     const day = (values: readonly number[]) => values.map((y, x) => ({ id: String(x), x, y }));
     const input = [{ id: 'ai', label: 'AI', points: day([15_000, 0, 0, 900]) }, { id: 'search', label: 'Search', points: day([0, 1, 0, 0]) },
       { id: 'other', label: 'Other', points: day([0, 0, 0, 0]) }];
     const mount = mountThroughReactNativeWeb(<StackedSeriesChart theme={theme} label="Bots" series={input} variant="bar"
-      width={400} viewportHeight={150} size="full" testID="bots" />);
+      width={400} viewportHeight={150} size="full" barMinHeight={barMinHeight} testID="bots" />);
     try {
       const drawn = [0, 1, 2, 3].map(bucket => [0, 1, 2]
         .filter(part => Number.parseFloat(find(mount.container, `bots-bar-${bucket}-${part}`).style.height) > 0));
       expect(drawn).toEqual([[0], [1], [2], [0]]);
-      expect(Number.parseFloat(find(mount.container, 'bots-bar-1-1').style.height)).toBeGreaterThanOrEqual(3);
+      expect(Number.parseFloat(find(mount.container, 'bots-bar-1-1').style.height)).toBeGreaterThanOrEqual(barMinHeight ?? 3);
     } finally { mount.unmount(); }
   });
   it('respects a supplied magnitude floor for tiny costs and keeps zero at the baseline', () => {
@@ -1587,6 +1597,27 @@ describe('labelled points inside a line chart', () => {
     try {
       expect(find(mount.container, 'burn-mark-used-t1').style.textAlign).toBe('right');
     } finally { mount.unmount(); }
+  });
+
+  it('keeps the label of a falling last point off the line that falls into it', () => {
+    const labelOf = (last: number) => {
+      const series = [{ id: 'signups', label: 'Signups', points: [{ id: 't0', x: 0, y: 90 }, { id: 't1', x: 50, y: 95 }, { id: 't2', x: 100, y: last }] }];
+      const mount = mountThroughReactNativeWeb(<BurnUpChart theme={theme} label="Signups" width={300} viewportHeight={150} size="full"
+        series={series} minimumMaximum={100} testID="burn" marks={[{ seriesId: 'signups', bucketId: 't2', label: '(to date)' }]} />);
+      try {
+        const dot = find(mount.container, 'burn-mark-dot-signups-t2');
+        const { style } = find(mount.container, 'burn-mark-signups-t2');
+        return { dotTop: Number(dot.getAttribute('cy')), dotX: Number(dot.getAttribute('cx')), top: style.top, bottom: style.bottom,
+          right: parseFloat(style.left) + parseFloat(style.width) };
+      } finally { mount.unmount(); }
+    };
+    // The line comes from above-left, so the room under the dot is free.
+    const midway = labelOf(50);
+    expect(parseFloat(midway.top)).toBeGreaterThan(midway.dotTop);
+    // On the axis no line of text fits under the dot: the label stands beside it, on the plot's floor.
+    const floor = labelOf(2);
+    expect(floor.bottom).toBe('0px');
+    expect(floor.right).toBeLessThan(floor.dotX);
   });
 
   it('never prints one mark over another, and draws a mark on the limit whole (D308-2)', () => {

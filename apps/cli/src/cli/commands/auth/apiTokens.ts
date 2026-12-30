@@ -5,6 +5,7 @@ import type { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/
 import type { StoredCredentials } from '@/persistence';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 class ApiTokenCommandError extends Error {
   constructor(
@@ -19,7 +20,7 @@ class ApiTokenCommandError extends Error {
       api_token_id_conflict: 'The generated token ID already exists. Retry creation to generate a new ID.',
       credential_authentication_evidence_limit: 'This credential has too many authentication facts to copy safely. Re-authenticate with only the required method, then create the token again.',
       credential_authentication_evidence_unavailable: 'This signed-in credential has no current authentication evidence to authorize for unattended Team access. Re-authenticate with the required method, then create the token again.',
-      not_authenticated: 'Run happier auth login for the selected Home first.',
+      not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
       present_user_required: 'Use a present-user Account sign-in for the selected Home to manage API tokens.',
       api_token_operation_failed: 'The API-token operation failed. Open API tokens in Account settings for the selected Home to review the token list before trying again.',
       cancelled: 'The API-token operation was cancelled before creation began.',
@@ -94,7 +95,10 @@ function formatTokenAccess(
   if (grant.create) parts.push('managed creation');
   parts.push(grant.approve ? 'approvals on' : 'approvals off');
   if (grant.origins.length) parts.push(`${grant.origins.length} websites`);
-  if (token.hasEncryptionAccess) parts.push('content access');
+  if (token.hasEncryptionAccess) {
+    if (token.embedConfig) parts.push('content of allowed sessions');
+    else parts.push(token.embedSessionRecipient ? 'content of its own sessions' : 'content access');
+  }
   return parts.join('; ');
 }
 
@@ -348,7 +352,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       maxPositionals: command === 'revoke' ? 1 : 0,
     });
     const stored = await readStoredCredentials();
-    if (!stored) throw new ApiTokenCommandError('not_authenticated', 'Run happier auth login first.');
+    if (!stored) throw new ApiTokenCommandError('not_authenticated', `Run ${readCliToolName()} auth login first.`);
     if (!hasStoredSessionCredentialProvenance(stored)
       || stored.token.startsWith('hapc_') || parseAccountApiTokenBearerV1(stored.token)) {
       throw new ApiTokenCommandError('present_user_required', 'Use the selected Home’s stored interactive login to manage API tokens.');
@@ -361,7 +365,7 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       { configuration },
       { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl },
       { createCliActionExecutorFromCredentials },
-      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 },
+      { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1 },
       { renewCredentialForActionInvocation },
     ] = await Promise.all([
       import('@/configuration'),
@@ -373,10 +377,8 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     const serverId = configuration.activeServerId;
     const serverUrl = resolveServerHttpBaseUrl();
     const credentials = await renewCredentialForActionInvocation(serverId, stored, { serverHttpBaseUrl: serverUrl, signal });
-    const approvalActionId = command === 'create' ? ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1
-      : command === 'revoke' ? 'account.apiTokens.revoke' : null;
-    const liveApproval = approvalActionId ? {
-      actionId: approvalActionId, surface: 'cli', signal: signal ?? new AbortController().signal,
+    const liveApproval = command === 'create' ? {
+      actionId: ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1, surface: 'cli', signal: signal ?? new AbortController().signal,
     } satisfies NonNullable<ActionExecutorDeps['hostActionApprovalLifetime']> : null;
     const requestSignal = liveApproval?.signal ?? signal;
     const executor = createCliActionExecutorFromCredentials({
@@ -385,11 +387,12 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
       serverApiUrl: serverUrl,
       onAccountServerRequestIssued: () => { createRequestStarted = true; },
       ...(liveApproval ? {
-        // The original command keeps the Account effect and its result while the Inbox settles the Ask.
+        // Only creation returns a secret once, to this process.
         pluginActionExecutionOwner: 'current_process' as const,
         hostActionApprovalLifetime: liveApproval,
         onApprovalRequested: (await import('@/cli/actions/createCliActionApprovalPresenter')).createCliActionApprovalPresenter({
           actionId: liveApproval.actionId, json: wantsJson(args), envelopeKind: kind, appOnly: true,
+          pendingMessage: 'Keep this command open to receive the new token after approval.',
         }),
       } : {}),
     });
@@ -519,7 +522,14 @@ export async function handleAuthApiTokens(args: string[], signal?: AbortSignal):
     } else if (command === 'revoke') {
       const input = AccountApiTokensRevokeActionInputV1Schema.safeParse({ tokenId: readCommandPositionals(args, { startIndex: 1 })[0] });
       if (!input.success) throw new ApiTokenCommandError('invalid_arguments', USAGE);
-      data = await unwrap(await executor.execute('account.apiTokens.revoke', input.data, context));
+      data = await unwrap(await executor.execute(ACCOUNT_API_TOKENS_REVOKE_ACTION_ID_V1, input.data, context));
+      if (!wantsJson(args)) {
+        const { isApprovalRequestCreatedResult } = await import('../session/shared/tryHandleApprovalRequestCreated');
+        if (isApprovalRequestCreatedResult(data)) {
+          console.log(`Approve request ${data.artifactId} in the Happier app Inbox. The token still works until you approve it.`);
+          return;
+        }
+      }
     } else data = await unwrap(await executor.execute('account.apiTokens.revokeAll', {}, context));
     if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
     else if (command === 'list') await printTokenList(openedListedTokens ?? []);

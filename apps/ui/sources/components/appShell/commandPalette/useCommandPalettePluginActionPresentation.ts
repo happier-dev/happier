@@ -13,18 +13,20 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { buildV2PluginProjectionById } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
+import { hasPluginKeyboardPlacement } from '@/keyboard/pluginCommands';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { PRESENTED_PLUGIN_SLICE_SECTIONS, slicePluginSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
+import { readPluginAccountAvailability, usePluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/projection';
 import { usePluginExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMachineListForServerSelection } from '@/sync/domains/state/storage';
 import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 const selectAccountLifetime = (value: AppShellPluginUiProjectionValue) => value.accountLifetime;
 const selectManageAffordances = (machines: readonly Machine[]) => JSON.stringify(machines.map(machine => [machine.id, canManageMachine(machine)]));
@@ -32,24 +34,47 @@ const selectNoManageAffordances = () => '';
 const selectProjectedActions = (value: AppShellPluginUiProjectionValue) => value.pluginUiProjection?.actionsById;
 
 function hasGlobalPalettePlacement(action: Pick<PluginProjectedActionV2, 'scopes' | 'surfaces' | 'placementBindings'>): boolean {
-    return action.scopes.includes('global') && action.surfaces.includes('ui') && action.placementBindings?.includes('commandPalette') === true;
+    return action.scopes.includes('global') && hasPluginKeyboardPlacement(action);
 }
 
-/**
- * Search discovers Actions; Administration and AppShell still select their executable origins.
- * Demand reads only the Account lifetime and the installed declarations: every Machine answer it
- * acquires republishes the AppShell projection, and that must not redraw the demand itself.
- */
-export function CommandPalettePluginActionProjectionDemand() {
+export function CommandPalettePluginActionProjectionDemand({ boundPluginIds }: Readonly<{
+    boundPluginIds?: readonly string[];
+}>) {
+    return React.createElement(React.Fragment, null,
+        React.createElement(GlobalPaletteActionOriginDemands),
+        React.createElement(PluginPaletteActionDeclarationDemand, { scope: 'global' }),
+        boundPluginIds?.map(pluginId => React.createElement(BoundPluginActionDeclarationDemand, { key: pluginId, pluginId })),
+    );
+}
+
+function BoundPluginActionDeclarationDemand({ pluginId }: Readonly<{ pluginId: string }>): null {
+    const accountLifetime = useAppShellPluginUiProjection(selectAccountLifetime);
+    const availability = usePluginAccountAvailabilityReader(accountLifetime?.scope ?? null, pluginId, { observeOnly: true });
+    const admission = availability?.readCurrentAccountExecution(pluginId);
+    const declarationPending = admission?.kind === 'unavailable' && admission.code === 'plugin_ui_declaration_pending';
+    // The global catalog already demands the Account census. A saved binding additionally needs
+    // its full bundled declaration so AppShell can publish the Action to that catalog.
+    React.useEffect(() => {
+        if (!accountLifetime?.isCurrent() || !declarationPending) return;
+        fireAndForget(readPluginAccountAvailability(accountLifetime.scope).ensureCurrentAccountExecution(pluginId), {
+            tag: 'CommandPalette.boundPluginActionDeclaration',
+        });
+    }, [accountLifetime, declarationPending, pluginId]);
+    return null;
+}
+
+/** Read the slices needed for discovery while AppShell owns their publication. */
+export function PluginPaletteActionDeclarationDemand({ scope }: Readonly<{ scope: 'global' | 'all' }>) {
     const accountLifetime = useAppShellPluginUiProjection(selectAccountLifetime);
     const availability = usePluginAccountAvailabilityReader(accountLifetime?.scope ?? null);
     const installed = availability?.readInstalledPlugins();
     const demands = React.useMemo(() => {
+        const isEligible = scope === 'global' ? hasGlobalPalettePlacement : hasPluginKeyboardPlacement;
         const byTarget = new Map<string, { target: MachineAdministrationTargetV1; sections: Set<string> }>();
         if (installed?.kind === 'available') for (const plugin of installed.plugins) for (const installation of plugin.installations) {
             const { actionPlacements } = installation;
             // A missing placement index cannot prove that a source-bound plugin has no palette Actions.
-            if (actionPlacements && !actionPlacements.some(hasGlobalPalettePlacement)) continue;
+            if (actionPlacements && !actionPlacements.some(isEligible)) continue;
             const { serverIdentityId, machineId } = installation.materialization;
             const key = JSON.stringify([serverIdentityId, machineId]);
             let demand = byTarget.get(key);
@@ -62,13 +87,10 @@ export function CommandPalettePluginActionProjectionDemand() {
             }
         }
         return [...byTarget].map(([key, { target, sections }]) => ({ key, target, sections: [...sections].sort() }));
-    }, [installed]);
-    return React.createElement(React.Fragment, null,
-        React.createElement(GlobalPaletteActionOriginDemands),
-        demands.map(demand => React.createElement(CommandPaletteMachineActionProjectionDemand, {
-            key: demand.key, target: demand.target, sections: demand.sections, accountLifetime,
-        })),
-    );
+    }, [installed, scope]);
+    return demands.map(demand => React.createElement(CommandPaletteMachineActionProjectionDemand, {
+        key: demand.key, target: demand.target, sections: demand.sections, accountLifetime,
+    }));
 }
 
 function GlobalPaletteActionOriginDemands() {

@@ -18,13 +18,13 @@ import { recordDiscussionParticipantsV1 } from '../../discussions/sealedIdentity
 import { buildTaskAddressKeyV1 } from '../../todos/taskResourceV1.js';
 import { EMPTY_ITEM_SHARE_AUDIENCE_V1, isEmptyItemShareAudienceV1, itemShareAudienceOfV1, narrowItemShareAudienceV1, setItemShareAudiencesV1, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1,
   type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
-import { itemShareRemovalV1, pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
+import { itemShareRecordUnavailableV1, itemShareRemovalV1, pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { ArtifactSharedFolderV1Schema, readGainedAccessV1 } from '../../artifacts/artifactSharedFolderV1.js';
 import { readArtifactSharesOfActionV1 } from './artifactShares.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, MACHINE_PRESET_CREATE_ACTION_ID_V1, MACHINE_PRESET_UPDATE_ACTION_ID_V1 } from '../../machines/managed/machinePresetActionIdsV1.js';
-import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetRevisionInputV1Schema, ManagedMachinePresetUpdateInputV1Schema,
+import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema,
   PresetMutationResultV1Schema, type ManagedMachinePresetV1 } from '../../machines/managed/managedMachinePresetV1.js';
 
 export { itemShareRecordUnavailableV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
@@ -205,18 +205,32 @@ function readPresetFailure(result: unknown): ActionExecuteFailure | null {
   return readActionFailureEnvelope(result) ?? (code ? { ok: false, errorCode: code, error: code } : null);
 }
 
+function removeMachinePresetShare(id: string) {
+  return { itemKind: 'machine_preset' as const, readFailure: readPresetFailure,
+    ...itemShareRemovalV1(document => setItemShareAudiencesV1(document, [{ id, audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 }])) };
+}
+
+export async function executeMachinePresetArchiveShareV1<Result>(preset: Pick<ManagedMachinePresetV1, 'id' | 'owner'>,
+  openRecord: (itemKind: ItemShareKindV1) => Promise<ItemShareRecordHost>, archive: () => Promise<Result>): Promise<Result | ActionExecuteFailure> {
+  // A Team preset can still have a recorded share if a previous withdrawal did not finish.
+  if (preset.owner.kind !== 'team') return await archive();
+  const removal = removeMachinePresetShare(preset.id);
+  return await pressItemShareV1(removal, {
+    openRecord, callHome: archive, readFailure: removal.readFailure,
+    recordUnavailable: () => ({
+      ...itemShareRecordUnavailableV1(),
+      error: 'Open this preset in Happier on a device that can open your share record, then try Archive again.',
+      details: { actionId: MACHINE_PRESET_ARCHIVE_ACTION_ID_V1, resourceId: preset.id },
+    }),
+  });
+}
+
 function readMachinePresetSharesOfAction(actionId: ActionId, input: unknown): ItemShares | null {
-  const itemKind = 'machine_preset' as const;
-  const remove = (id: string): ItemShares => ({ itemKind, readFailure: readPresetFailure,
-    ...itemShareRemovalV1(document => setItemShareAudiencesV1(document, [{ id, audience: EMPTY_ITEM_SHARE_AUDIENCE_V1 }])) });
-  if (actionId === MACHINE_PRESET_ARCHIVE_ACTION_ID_V1) {
-    return remove(ManagedMachinePresetRevisionInputV1Schema.parse(input).id);
-  }
   const created = actionId === MACHINE_PRESET_CREATE_ACTION_ID_V1
     ? ManagedMachinePresetCreateInputV1Schema.safeParse(input).data : undefined;
   const updated = actionId === MACHINE_PRESET_UPDATE_ACTION_ID_V1
     ? ManagedMachinePresetUpdateInputV1Schema.parse(input) : undefined;
-  if (updated?.patch.teamAcquireDelegated === false) return { ...remove(updated.id), recordWriteFailure: () => ({
+  if (updated?.patch.teamAcquireDelegated === false) return { ...removeMachinePresetShare(updated.id), recordWriteFailure: () => ({
     ok: false, errorCode: 'share_again_required', effectAttempted: true,
     error: 'Members may create is off. Save it again from a device that can open your share record to finish withdrawing the share.',
     details: { resourceId: updated.id, actionId: MACHINE_PRESET_UPDATE_ACTION_ID_V1 },
@@ -230,7 +244,7 @@ function readMachinePresetSharesOfAction(actionId: ActionId, input: unknown): It
     error: 'The preset was saved. Save it again from a device that can open it to finish sharing it.',
     details: { resourceId: target.id, actionId: MACHINE_PRESET_UPDATE_ACTION_ID_V1 },
   });
-  return { itemKind, adds: true, narrow: document => document, readFailure: readPresetFailure, recordWriteFailure: unfinished,
+  return { itemKind: 'machine_preset', adds: true, narrow: document => document, readFailure: readPresetFailure, recordWriteFailure: unfinished,
     widen: document => savedTeamId ? setItemShareAudiencesV1(document, [{ id: target.id,
       audience: itemShareAudienceOfV1([{ kind: 'team', teamId: savedTeamId }]) }]) : document,
     afterSaved: async (result, openPreset) => {

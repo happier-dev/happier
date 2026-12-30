@@ -3,7 +3,7 @@ import { admitNativeActionCompletionObservation } from './eventCompletion.js';
 export { projectNativeEventObservationAdmissionInput } from './eventCompletion.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createMachineOutcomeSummaryReader } from './machineOutcomeSummaryReader.js';
-import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { SCM_WORKTREE_CREATE_ACTION_ID_V1, SCM_WORKTREE_REMOVE_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, BackupOutcomeEventV1ProtocolSchema, MachinePressureEventV1ProtocolSchema, WorktreeRemovedEventV1ProtocolSchema, WorktreeCreatedEventV1ProtocolSchema,
     GuardStoppedEventV1ProtocolSchema, ConnectedServiceQuotaEventV1ProtocolSchema, ConnectedServiceCredentialHealthEventV1ProtocolSchema, ProjectSetupSettledEventV1ProtocolSchema,
     createPluginEventAutomationSetupResultV1JsonSchema, type MachineServiceObservationV1,
@@ -18,7 +18,10 @@ type MachineOutcomeFact = MachineServiceObservationV1 | ProjectScriptFailedObser
 const pluginId = 'happier.machine.services';
 const id = defineProtocolString({ minLength: 1 });
 const target = { v: defineProtocolLiteral(1), serverId: id, machineId: id };
-const machineSetup = defineProtocolObject(target, { policy: 'closed' });
+const machineSetup = defineProtocolUnion([
+    defineProtocolObject(target, { policy: 'closed' }),
+    defineProtocolObject({}, { policy: 'closed' }),
+]);
 const accountSetup = defineProtocolObject({ v: defineProtocolLiteral(1), serverId: id }, { policy: 'closed' });
 const sourceSchema = defineProtocolObject({ v: defineProtocolLiteral(1), serverId: id,
     machineId: id.optional(), environmentId: id.optional() }, { policy: 'closed' });
@@ -88,12 +91,19 @@ export const machineOutcomeEventActions = Object.fromEntries(eventIds.map(event 
     ...(descriptors[event].scope === 'backup' ? { inputHints: { submitLabel: { key: 'bundledPlugins.shared.useThisSource', fallback: 'Use this source' }, fields: [
         { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'select' as const,
             inputType: { hostType: 'homeId' as const }, required: true },
-    ] } } : {}),
+    ] } } : usesRetainedSummary(event) ? {} : { inputHints: { fields: [] } }),
     inputSchema: setupFor(event),
     resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceSchema.jsonSchema),
     async run(value: unknown, context: PluginInvocationContext) {
-        const selected = usesRetainedSummary(event) ? accountSetup.parse(value) : machineSetup.parse(value);
-        const sourceConfig = sourceSchema.parse(selected);
+        const selected = setupFor(event).parse(value);
+        let sourceConfig: Source;
+        if ('serverId' in selected) {
+            sourceConfig = sourceSchema.parse(selected);
+        } else {
+            const watcher = context.chosenMachine;
+            if (!watcher?.serverIdentityId) throw new PluginError({ code: 'target_unavailable' });
+            sourceConfig = sourceSchema.parse({ v: 1, serverId: watcher.serverIdentityId, machineId: watcher.machineId });
+        }
         if (sourceConfig.machineId !== undefined) {
             const read = await context.services.actions.execute('machines.resources.policy.get', {
                 serverId: sourceConfig.serverId, machineId: sourceConfig.machineId,

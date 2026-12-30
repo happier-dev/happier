@@ -16,6 +16,7 @@ import { readAccountE2eeCustody, readSignedInHomeIdentityId, readStoredCredentia
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { promptConfirmYesNo } from '@/terminal/prompts/promptConfirmYesNo';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export function confirmKeepEncryptionKeys(signal?: AbortSignal): Promise<boolean> {
   console.log(warn("Your Account on this Home isn't encrypted. If you never turned encryption on, just continue. "
@@ -56,7 +57,7 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
   const stored = await readStoredCredentialCustodyForServerId(serverId);
   if (!stored) {
     console.log(fail('Not authenticated'));
-    console.log(gray(`  Run ${cmd('happier auth login')} to sign in.`));
+    console.log(gray(`  Run ${cmd(`${readCliToolName()} auth login`)} to sign in.`));
     return;
   }
   if (readAccountE2eeCustody(stored) !== 'active') {
@@ -94,5 +95,5 @@ export async function handleAuthKeepEncryptionKeys(argv: string[] = [], signal?:
 
 function printKeysKept(): void {
   console.log(ok('Kept the keys for older encrypted history'));
-  console.log(gray(`  A running daemon applies this when it reconnects; run ${cmd('happier daemon restart')} to apply it now.`));
+  console.log(gray(`  A running daemon applies this when it reconnects; run ${cmd(`${readCliToolName()} daemon restart`)} to apply it now.`));
 }

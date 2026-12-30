@@ -89,14 +89,24 @@ describe('registry server → Add details', () => {
     expect(buildMcpAddDetailModel(server({ remotes: [remoteKeyed], packages: [npmPackage([])] }))).toMatchObject({ transport: 'local', runs: 'npx' });
   });
 
-  it.each(['sse first', 'http first', 'remote only'] as const)('saves the reviewed transport (%s)', async (variant) => {
+  it.each(['sse first', 'http first', 'remote only', 'nested bearer on preferred http'] as const)('saves the reviewed transport (%s)', async (variant) => {
     const open = { type: 'sse', url: 'https://sse.example.test/mcp' };
     const keyed = { type: 'streamable-http', url: 'https://http.example.test/mcp',
       headers: [{ name: 'X-Key', isRequired: true, isSecret: true }] };
-    const local = variant !== 'remote only';
+    const nestedBearer = variant === 'nested bearer on preferred http';
+    const local = variant === 'sse first' || variant === 'http first';
+    const remotes = {
+      'sse first': [open, keyed],
+      'http first': [keyed, open],
+      'remote only': [keyed],
+      'nested bearer on preferred http': [{ ...open, headers: keyed.headers }, {
+        ...keyed, headers: [{ name: 'Authorization', value: 'Bearer {token}',
+          variables: { token: { isRequired: true, isSecret: true } } }],
+      }],
+    }[variant];
     const registryItem = { server: {
       name: 'io.github.example/server', version: '1.2.0', description: 'An example server.',
-      remotes: variant === 'sse first' ? [open, keyed] : variant === 'http first' ? [keyed, open] : [keyed],
+      remotes,
       packages: local ? [{ registryType: 'npm', identifier: '@example/server', version: '1.2.0',
         transport: { type: 'stdio' } }] : [],
     } };
@@ -112,7 +122,8 @@ describe('registry server → Add details', () => {
     if (item.payload.kind !== 'mcpServer') throw new Error('expected an MCP registry item');
     const model = buildMcpAddDetailModel(item.payload.server);
     if (!model.supported) throw new Error('expected a supported server');
-    const values = local ? seedMcpAddValues(model.fields) : { 'X-Key': { t: 'savedSecret' as const, secretId: 'chosen-ref' } };
+    const chosenSecret = { t: 'savedSecret' as const, secretId: 'chosen-ref' };
+    const values = local ? seedMcpAddValues(model.fields) : { [nestedBearer ? 'token' : 'X-Key']: chosenSecret };
 
     let catalog: McpServerCatalogV1 = { v: 1, servers: [], bindings: [] };
     let revision = 0;
@@ -141,8 +152,11 @@ describe('registry server → Add details', () => {
     expect(model).toMatchObject({ transport: local ? 'local' : 'remote', signIn: false });
     expect(read).toMatchObject({ result: { server: local
       ? { stdio: { command: 'npx' } }
-      : { remote: { url: keyed.url, headers: { 'X-Key': { t: 'savedSecret', secretId: 'chosen-ref' } } } },
+      : { remote: { url: keyed.url, headers: nestedBearer
+          ? { Authorization: { t: 'template', template: 'Bearer {token}', vars: { token: chosenSecret } } }
+          : { 'X-Key': chosenSecret } } },
     } });
+    if (nestedBearer) expect(catalog.servers[0]?.remote?.auth).toBeUndefined();
   });
 
   it('declines a server whose only package the mapper cannot run', () => {

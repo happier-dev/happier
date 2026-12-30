@@ -1,0 +1,165 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { HappierPressable, PiecePicture, type PiecePictureGroup, type PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+
+import { formatMachineDuration } from '@/components/machines/durationWords';
+import { useElapsedMs } from '@/components/sessions/agents/presentation/agentActivityClock';
+import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
+import { Text } from '@/components/ui/text/Text';
+import { useWorkTheme } from '@/components/work/workTheme';
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { t } from '@/text';
+
+import { canChooseWork, groupWorkForBoard, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
+import { presentWorkItem } from './WorkItemRow';
+import { useOpenWorkPiece } from './WorkPieceRow';
+import { SessionWorkComputersLine } from './SessionWorkComputersLine';
+import { WORK_OVERVIEW_MIN, type WorkPiece } from './workPieces';
+import type { WorkItem, WorkProjection } from './workProjection';
+import { useWorkSelection } from './workSelection';
+import { readWorkPieceNoun } from './WorkShowFilter';
+
+/** From here on the piece that takes longest is named beside the numbers. */
+const LONG_MS = 15 * 60_000;
+
+/**
+ * At a glance: how far the job is, one square mark for each piece in the state its owner reports, and how many agents
+ * work on it. A job without pieces counts its agents, drawn round, under whoever leads them.
+ */
+export const SessionWorkOverview = React.memo(function SessionWorkOverview(props: Readonly<{
+    projection: WorkProjection;
+    size: 'pane' | 'page';
+    /** New work of the whole job is held: said where it otherwise says how many work. */
+    paused?: boolean;
+    onOpenItem: (item: WorkItem) => void;
+}>) {
+    const { onOpenItem, paused, projection } = props;
+    const theme = useWorkTheme();
+    const page = props.size === 'page';
+    const agents = React.useMemo(() => groupWorkForBoard(projection, 'agents'), [projection]);
+    const { pieces } = projection;
+    const marks = pieces.length > 0 ? pieces : agents;
+    const markByKey = React.useMemo(() => new Map(marks.map((mark) => [mark.key, mark])), [marks]);
+    const groups = React.useMemo((): readonly PiecePictureGroup[] => {
+        if (pieces.length > 0) {
+            const byPhase = new Map<string, WorkPiece[]>();
+            for (const piece of pieces) {
+                const phase = byPhase.get(piece.phase?.key ?? '');
+                if (phase) phase.push(piece);
+                else byPhase.set(piece.phase?.key ?? '', [piece]);
+            }
+            return [...byPhase].map(([key, own]): PiecePictureGroup => {
+                const done = own.filter(({ group }) => group === 'done').length;
+                return {
+                    key, title: own[0]!.phase?.title ?? (byPhase.size > 1 ? t('sessionWork.overview.others') : ''),
+                    summary: done === own.length ? describePieceGroup('done') : t('workStatus.items.tally', { done: String(done), total: String(own.length) }),
+                    progress: done === own.length ? 'done' : done > 0 || own.some(({ group }) => group !== 'waiting' && group !== 'can_start') ? 'now' : 'later',
+                    marks: own.map(({ key: pieceKey, group }) => ({ key: pieceKey, state: group, step: 0 })),
+                };
+            });
+        }
+        const leads = readWorkLeads(projection);
+        const byLead = new Map<string, { lead: WorkItem | undefined; marks: PiecePictureMark[] }>();
+        for (const { key, group } of agents) {
+            const lead = leads.get(key);
+            const mark = { key, state: group, step: 0, agent: true };
+            const found = byLead.get(lead?.key ?? '');
+            if (found) found.marks.push(mark);
+            else byLead.set(lead?.key ?? '', { lead, marks: [mark] });
+        }
+        return [...byLead].map(([key, { lead, marks: own }]): PiecePictureGroup => ({
+            key, title: lead?.title ?? (byLead.size > 1 ? t('sessionWork.show.agents') : ''),
+            summary: t('workStatus.items.tally', { done: String(own.filter(({ state }) => state === 'done').length), total: String(own.length) }),
+            progress: 'now', marks: own,
+            ...(lead ? { mark: <AgentMarkGlyph agentId={lead.agentId} iconName={presentWorkItem(lead).iconName} size={14} /> } : {}),
+        }));
+    }, [agents, pieces, projection]);
+    const { keys: chosen, selecting, several, toggle } = useWorkSelection();
+    // A chosen helper lights the pieces it is on.
+    const chosenKeys = React.useMemo(() => !selecting ? undefined : pieces.length === 0 ? chosen
+        : new Set(pieces.filter(({ key, workerKeys }) => chosen.has(key) || workerKeys.some(worker => chosen.has(worker))).map(({ key }) => key)), [chosen, pieces, selecting]);
+    const describe = React.useCallback((key: string) => {
+        const mark = markByKey.get(key)!;
+        return 'item' in mark && mark.item ? { title: mark.item.title, state: mark.item.status.word }
+            : { title: 'title' in mark ? mark.title : '', state: describePieceGroup(mark.group) };
+    }, [markByKey]);
+    const openPiece = useOpenWorkPiece(onOpenItem);
+    const open = React.useCallback((key: string) => {
+        const mark = markByKey.get(key);
+        if (mark && several && canChooseWork(mark)) toggle(key);
+        else if (mark && 'ref' in mark) openPiece(mark, readPieceWorkers(mark, indexWorkItems(projection)));
+        else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
+    }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
+    const working = agents.filter(({ group }) => group === 'working').length;
+    const said = paused ? t('stepIn.newPaused', { count: working }) : working > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : '';
+    if (marks.length < WORK_OVERVIEW_MIN) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
+    const done = String(marks.filter(({ group }) => group === 'done').length);
+    const total = String(marks.length);
+    const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
+        : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
+    const workers = said === '' ? null : <Text variant="body" style={[styles.quiet, page ? null : styles.beside]}>{said}</Text>;
+    const computers = <SessionWorkComputersLine projection={projection} size={props.size} />;
+    return (<>
+        <View testID="session-work-overview" style={page ? styles.page : styles.pane}>
+            <View style={page ? styles.pageNumbers : styles.numbers}>
+                <View style={styles.headline}>
+                    <View style={styles.headline} accessible accessibilityLabel={`${done} ${sentence.replace('\n', ' ')}`}>
+                        <Text variant="display" emphasis="semiBold" style={page ? styles.pageFigure : styles.figure}>{done}</Text>
+                        <Text variant="label" style={styles.sentence}>{sentence}</Text>
+                    </View>
+                    {page ? null : workers}
+                </View>
+                {page ? workers : null}
+                <LongestPiece projection={projection} onOpen={open} />
+            </View>
+            {page ? null : computers}
+            <View style={page ? styles.pagePicture : null}>
+                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks"
+                    emptyLabel="" theme={theme} testID="session-work-overview-picture" />
+            </View>
+        </View>
+        {page ? computers : null}
+    </>);
+});
+
+/** The piece somebody has been at the longest, once that is long: the one a person may want to look into. */
+function LongestPiece(props: Readonly<{ projection: WorkProjection; onOpen: (key: string) => void }>) {
+    const longest = React.useMemo(() => {
+        const items = indexWorkItems(props.projection);
+        let found: Readonly<{ piece: WorkPiece; startedAtMs: number }> | undefined;
+        for (const piece of props.projection.pieces) {
+            const startedAtMs = piece.group === 'working' ? readPieceWorkers(piece, items)[0]?.timelineStartedAtMs : null;
+            if (startedAtMs != null && (found === undefined || startedAtMs < found.startedAtMs)) found = { piece, startedAtMs };
+        }
+        return found;
+    }, [props.projection]);
+    return longest === undefined ? null : <LongestPieceLine {...longest} onOpen={props.onOpen} />;
+}
+
+function LongestPieceLine(props: Readonly<{ piece: WorkPiece; startedAtMs: number; onOpen: (key: string) => void }>) {
+    const elapsedMs = useElapsedMs(props.startedAtMs);
+    if (elapsedMs < LONG_MS) return null;
+    return (
+        <HappierPressable accessibilityRole="button" onPress={() => props.onOpen(props.piece.key)} testID="session-work-overview-longest" style={styles.longest}>
+            <Text variant="body" style={styles.quiet}>{t('sessionWork.overview.longest', { name: props.piece.title, duration: formatMachineDuration(elapsedMs) })}</Text>
+        </HappierPressable>
+    );
+}
+
+const OF_PIECES = { tasks: 'sessionWork.overview.ofTasks', issues: 'sessionWork.overview.ofIssues', pieces: 'sessionWork.overview.ofPieces' } as const;
+
+const styles = StyleSheet.create((theme) => ({
+    pane: { gap: theme.space.s16, paddingHorizontal: theme.space.s16 },
+    page: { flexDirection: 'row', alignItems: 'flex-start', columnGap: 36, paddingBottom: theme.space.s16 },
+    numbers: { gap: theme.space.s6 },
+    pageNumbers: { width: 214, gap: theme.space.s8 },
+    headline: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    figure: { fontSize: 46, lineHeight: 46, letterSpacing: -1.8, fontVariant: ['tabular-nums'] },
+    pageFigure: { fontSize: 60, lineHeight: 60, letterSpacing: -2.6, fontVariant: ['tabular-nums'] },
+    sentence: { fontWeight: '400', lineHeight: 19, flexShrink: 1 },
+    quiet: { color: theme.colors.text.secondary },
+    beside: { flex: 1, textAlign: 'right' },
+    longest: { alignSelf: 'flex-start', maxWidth: '100%' },
+    pagePicture: { flex: 1, minWidth: 0 },
+}));

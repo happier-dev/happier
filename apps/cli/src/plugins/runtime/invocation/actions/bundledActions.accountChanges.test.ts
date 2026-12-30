@@ -62,8 +62,10 @@ describe('what our own plugins answer for another person in the Session', () => 
 
   it.each(Object.entries({
     seo: 'sites/save sites/move sites/remove keywords/save keywords/remove',
+    // Saves a document in the Account.
+    'seo-dataforseo': 'ai/google-overviews ai/visibility',
     telemetry: 'capture/clear events/delete-actor capture/configure capture/exceptions/issues/transition capture/regressions/settle-incidents',
-    design: 'settings/update preview/publish',
+    design: 'settings/update preview/publish work/copy-to-account assets/remove-background',
     triage: 'marks/set-pinned-v1 marks/set-fix-pull-request-v1 tasks/set-origin-review-v1 tasks/set-origin-error-v1',
     channels: 'stream/notice-dismiss-v1 connection/poll-retry-v1 binding/session-projection-notice-dismiss-v1 ingress/retry-v1 delivery/resolve-v1',
     'database-workbench': 'queries/save queries/verify queries/deprecate queries/delete',

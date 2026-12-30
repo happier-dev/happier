@@ -293,34 +293,44 @@ describe('createVoiceInferenceTtsSegmentManager', () => {
     pending.resolve();
   });
 
-  it('keeps pending client demand alive through native synthesis beyond the abandonment deadline', async () => {
+  it.each([80, 300])('keeps the delivered segment playable after %i ms of pending synthesis', async synthesisMs => {
     const pending = deferred<Uint8Array>();
+    const synthesisStarted = deferred<void>();
     const cancelTts = vi.spyOn(worker, 'cancelTts');
-    const nativeSynthesize = vi.fn<VoiceInferenceRuntime['synthesizeTts']>((input) => pending.promise.then(bytes => ({
-      output: input.output, bytes, name: 'segment.wav',
-    })));
+    const nativeSynthesize = vi.fn<VoiceInferenceRuntime['synthesizeTts']>(async input => {
+      synthesisStarted.resolve();
+      return { output: input.output, bytes: await pending.promise, name: 'segment.wav' };
+    });
     nativeRuntime = { ...nativeRuntime, synthesizeTts: nativeSynthesize };
     vi.useFakeTimers();
+    const onStreamClosed = vi.fn();
     const manager = createVoiceInferenceTtsSegmentManager({
-      voiceInferenceWorker: worker, prefetchDepth: 1, ackTimeoutMs: 100,
+      voiceInferenceWorker: worker, prefetchDepth: 1, ackTimeoutMs: 100, onStreamClosed,
     });
     managers.push(manager);
     const started = await manager.start({
-      requestId: 'tts-stream-waiting', text: 'A slow native reply.',
+      requestId: 'tts-stream-waiting', text: 'First sentence. Second sentence. Third sentence.',
       packId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: null, speed: null,
       output: { codec: 'wav', mimeType: 'audio/wav' },
     });
     if (!started.ok) throw new Error('start failed');
     const waiting = manager.next({ streamId: started.streamId, generation: started.generation });
-    await vi.waitFor(() => expect(nativeSynthesize).toHaveBeenCalledOnce());
-    await vi.advanceTimersByTimeAsync(300);
+    await synthesisStarted.promise;
+    await vi.advanceTimersByTimeAsync(synthesisMs);
     pending.resolve(Buffer.from('slow-audio'));
-    await expect(waiting).resolves.toMatchObject({ ok: true, event: { type: 'segment', segmentIndex: 0 } });
-    expect(cancelTts).not.toHaveBeenCalled();
+    const delivered = await waiting;
+    if (!delivered.ok || delivered.event.type !== 'segment') throw new Error('expected a delivered segment');
+    await vi.advanceTimersByTimeAsync(60);
     await expect(manager.ack({
       streamId: started.streamId, generation: started.generation,
-      segmentId: `${started.streamId}:0`, segmentIndex: 0,
-    })).resolves.toMatchObject({ ok: true, complete: true });
+      segmentId: delivered.event.segmentId, segmentIndex: delivered.event.segmentIndex,
+    })).resolves.toMatchObject({ ok: true, complete: false });
+    expect(cancelTts).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(99);
+    expect(onStreamClosed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onStreamClosed).toHaveBeenCalledWith({ streamId: started.streamId, outcome: 'discarded' });
   });
 
   it('keeps a client-driven stream alive well past the abandonment deadline', async () => {

@@ -12,14 +12,14 @@
  * fallback and bakes that into every prerendered page. Every share to Slack,
  * Discord, X or iMessage then renders a broken card.
  */
-export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://docs.happier.dev').replace(
-  /\/+$/,
-  '',
-);
+export const IS_NEXT_DEPLOYMENT = process.env.HAPPIER_NEXT_DEPLOYMENT === 'true';
+
+export const SITE_URL = (
+  process.env.NEXT_PUBLIC_SITE_URL ||
+  (IS_NEXT_DEPLOYMENT ? 'https://docs.next.happier.dev' : 'https://docs.happier.dev')
+).replace(/\/+$/, '');
 
 export const SITE_NAME = 'Happier Docs';
-
-export const IS_NEXT_DEPLOYMENT = process.env.HAPPIER_NEXT_DEPLOYMENT === 'true';
 
 /**
  * Used as the site-wide `<meta name="description">` and the fallback share

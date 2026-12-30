@@ -2,12 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 import type { RegistryItemSummaryV1, RegistryKindV1 } from '@happier-dev/protocol/registries';
 
+import { RegistrySourcesUnavailable, type RegistrySourceFailure } from '@/components/capabilities/add/RegistrySourcesUnavailable';
 import { CapabilityRow } from '@/components/capabilities/row/CapabilityRow';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { describeRegistrySourceStatus, registrySourceFailureLine } from '@/registries/describeRegistrySourceStatus';
 import { readCommunityFollowingListings, subscribeCommunityFollowingChanges } from '@/sync/api/communityIndex/apiCommunityIndexFollowing';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
@@ -60,7 +62,7 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
   props: StoreFollowingSectionProps,
 ) {
   const scope = useAccountSettingsScope();
-  const { destinations } = useStorePublishDestinations(scope);
+  const { destinations, loading, communityRefusal, refreshCommunity } = useStorePublishDestinations(scope);
   const [reloadToken, setReloadToken] = React.useState(0);
   const reload = React.useCallback(() => setReloadToken(token => token + 1), []);
   const [read, setRead] = React.useState<Readonly<{
@@ -88,7 +90,26 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
     return () => lifetime.abort();
   }, [destinations, reloadToken]);
 
-  if (!destinations.length || !state) return null;
+  const communityUnavailable = communityRefusal === 'unreachable';
+  if (!communityUnavailable && (!destinations.length || !state)) return null;
+
+  const failures: RegistrySourceFailure[] = [];
+  if (communityUnavailable) {
+    failures.push({
+      key: 'account-service',
+      ...registrySourceFailureLine({}, t('capabilities.store.community.publish.destinationAccountService')),
+      onRetry: refreshCommunity,
+    });
+  }
+  if (destinations.length && (state?.kind === 'error' || state?.kind === 'ready' && state.incomplete)) {
+    failures.push({
+      key: 'following',
+      ...(state.kind === 'ready'
+        ? { message: describeRegistrySourceStatus({ state: 'unreachable' }) }
+        : { ...registrySourceFailureLine({}, null), allSources: !communityUnavailable }),
+      onRetry: reload,
+    });
+  }
 
   const title = props.title ?? t('settingsFeatures.following');
 
@@ -96,28 +117,18 @@ export const StoreFollowingSection = React.memo(function StoreFollowingSection(
     <CorePluginUiPresentationScope>
       <View testID="store.following.section">
         <ItemGroup title={title}>
-          {state.kind === 'loading' ? (
+          {destinations.length > 0 && state?.kind === 'loading' ? (
             <SkeletonRows rows={3} accessibilityLabel={t('common.loading')} />
           ) : null}
-          {state.kind === 'error' || state.kind === 'ready' && state.incomplete ? (
-            <SurfaceStateCard
-              testID="store.following.error"
-              kind="error"
-              title={t(state.kind === 'ready' ? 'promptLibrary.registriesStatus.unreachable' : 'capabilities.store.community.mine.loadFailed')}
-              action={{
-                label: t('common.retry'),
-                onPress: reload,
-              }}
-            />
-          ) : null}
-          {state.kind === 'ready' && !state.incomplete && state.listings.length === 0 ? (
+          {failures.length > 0 ? <RegistrySourcesUnavailable testID="store.following.error" failures={failures} /> : null}
+          {state?.kind === 'ready' && !loading && failures.length === 0 && state.listings.length === 0 ? (
             <SurfaceStateCard
               testID="store.following.empty"
               kind="empty"
               title={props.emptyTitle ?? t('capabilities.store.community.mine.empty')}
             />
           ) : null}
-          {state.kind === 'ready' && state.listings.map((listing, index) => {
+          {state?.kind === 'ready' && state.listings.map((listing, index) => {
             const byline = listing.publisher?.name
               ? `${listingKindWord(listing.kind)} · ${listing.publisher.name}`
               : listingKindWord(listing.kind);

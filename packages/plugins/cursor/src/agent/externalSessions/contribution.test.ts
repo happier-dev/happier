@@ -132,6 +132,19 @@ describe('Cursor native role/content dialect', () => {
       type: 'acp', agentId: 'cursor', data: { type: 'message', message: body },
     } } }));
   });
+  it('finds a content query spanning two decoded blocks after a native miss', async () => {
+    const f = await fixture();
+    const query = 'first block\nsecond block';
+    await appendFile(f.transcriptPath, JSON.stringify({ role: 'assistant', message: { content: [
+      { type: 'text', text: 'first block' }, { type: 'text', text: 'second block' },
+    ] } }) + '\n');
+    const page = value(await contribution.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: query,
+      ripgrep: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+    }));
+    expect(page).toMatchObject({ candidates: [{ remoteSessionId: CURSOR_FIXTURE_ID,
+      match: { snippet: expect.stringContaining(query) } }], contentCoverage: 'complete' });
+  });
+
   it('does not match tool metadata and reports unknown versions/shapes as partial', async () => {
     const f = await fixture();
     await appendFile(f.transcriptPath, JSON.stringify({ role: 'assistant', message: { content: [{ type: 'tool_use', name: 'secret-tool-needle', input: { text: 'metadata-only' } }] } }) + '\n');
@@ -191,6 +204,22 @@ describe('Cursor native role/content dialect', () => {
     expect(next.candidates).toHaveLength(1); expect(next.nextCursor).toBeNull();
     expect(await contribution.listCandidates({ ...f.request, searchTarget: 'content', searchTerm: 'changed', cursor: first.nextCursor! })).toMatchObject({ ok: false, code: 'invalid_request' });
   });
+  it('keeps SQLite conversations out of the local history Trash paths alongside file transcripts', async () => {
+    const f = await fixture();
+    await writeCursorCliStore(join(f.homeDir, 'acp-sessions', 'sqlite'), { id: 'sqlite' });
+    const logs = value(await contribution.localHistory!.describeLogs({
+      ...f.request,
+      candidates: [
+        { remoteSessionId: CURSOR_FIXTURE_ID },
+        { remoteSessionId: 'sqlite', linkData: { cursorSource: 'cli' } },
+      ],
+    })).logs;
+    expect(logs).toEqual([
+      expect.objectContaining({ exists: true, paths: expect.arrayContaining([f.transcriptPath]) }),
+      expect.objectContaining({ exists: true, paths: null, sizeBytes: expect.any(Number) }),
+    ]);
+  });
+
   it('observes transcript plus metadata and honours lightweight source admission', async () => {
     const f = await fixture();
     const source = value(await contribution.resolveSource(f.request));

@@ -24,7 +24,10 @@ export function createUiOccurrenceAction(account: LazyActionAccountContext): Non
             }
             return { run };
         } catch (error) {
-            if (error instanceof AutomationApiError) return { ok: false, errorCode: error.code ?? 'automation_api_request_failed', error: error.message };
+            if (error instanceof AutomationApiError) return {
+                ok: false, errorCode: error.code ?? 'automation_api_request_failed', error: error.message,
+                ...(error.details === undefined ? {} : { details: error.details }),
+            };
             throw error;
         }
     });

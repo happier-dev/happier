@@ -3,6 +3,7 @@ import '../actionSettings.js';
 import { describe, expect, it } from 'vitest';
 
 import { ActionDefinitionSummaryV1Schema } from '../actionDefinitionV1.js';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '../actionIds.js';
 import { prepareApprovalRequest } from './approvalPreparation.js';
 import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
 import { readContributedActionReviewV1 } from '../contributedActionReviewV1.js';
@@ -165,5 +166,37 @@ describe('approval preparation for a pressed contributed Action', () => {
     expect(rows.flatMap(row => row.kind === 'value' && row.reference ? [[row.path, row.reference]] : []))
       .toEqual([['input.serverId', { kind: 'home', id: 'srv-1' }]]);
     expect(technical).toEqual(['action.pluginId', 'action.localId', 'input']);
+  });
+});
+
+describe('approval preparation for a Workflow anomaly backtest', () => {
+  const criteria = { previewTo: 7_000_000_000, kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 25 };
+  const action = { pluginId: 'example.dispatch-board', localId: 'read-series' };
+  const source = { action, measure: 'dispatched', unit: 'parcels', subject: 'east', granularity: 'day', rangeInput: 'window' };
+  const syntheticCredential = 'synthetic-approval-private-reading-operand';
+
+  it('keeps selected reading operands out of the Approval request and the host review builder', async () => {
+    const input = { ...criteria, source: { ...source, inputs: { connection: { password: syntheticCredential } } } };
+    const customInputs: unknown[] = [];
+    const prepared = await prepareApprovalRequest({
+      actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+      input, actionArgs: input, context: { surface: 'cli' },
+      deps: { buildApprovalPreview: async ({ input, defaultPreview }) => {
+        customInputs.push(input);
+        return defaultPreview;
+      } },
+    });
+
+    expect(prepared).toMatchObject({ actionArgs: { ...criteria, source }, preview: { actionArgs: { ...criteria, source } } });
+    expect(JSON.stringify({ prepared, customInputs })).not.toContain(syntheticCredential);
+  });
+
+  it('preserves the Analytics source in replayable approval arguments', async () => {
+    const input = { ...criteria, viewRef: { viewId: 'shipments' }, granularity: 'day' };
+    const prepared = await prepareApprovalRequest({
+      actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1,
+      input, actionArgs: input, context: { surface: 'cli' }, deps: {},
+    });
+    expect(prepared).toMatchObject({ actionArgs: input, preview: { actionArgs: input } });
   });
 });

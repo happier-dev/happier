@@ -3,6 +3,7 @@ import { DatabaseConnectionTargetV1Schema, type DatabaseConnectionTargetV1 } fro
 import type { DatabaseTargetsListInputV1 } from '@happier-dev/plugin-sdk/database';
 import { workbenchTargetKey } from '@happier-dev/plugins-database-workbench/navigation';
 
+import type { DropdownMenuFooterNote } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { readDeploymentDatabaseTargets } from '@/components/projects/deployments/deploymentReadTransport';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -85,50 +86,86 @@ function WorkflowDatabaseConnectionPicker(props: Readonly<{
     const { lifetime, machineId, selectedId } = props;
     const [open, setOpen] = React.useState(false);
     const [resolved, setResolved] = React.useState<Readonly<{
-        lifetime: ServerAccountScopeLifetime; machineId: string; catalogue: Catalogue;
+        lifetime: ServerAccountScopeLifetime; machineId: string; results: ReadonlyMap<string | null, Catalogue>;
     }> | null>(null);
+    const reads = React.useRef(new Map<string | null, AbortController>());
     const serverId = lifetime?.scope.serverId;
     const serverIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
     const teams = useTeamsDirectory({ serverIds, enabled: open && machineId !== null && lifetime !== null });
-    const canRead = open && teams.kind !== 'loading';
-    const onOpenChange = React.useCallback((next: boolean) => {
-        setOpen(next);
-        if (!next) setResolved(null);
-    }, []);
-    React.useEffect(() => {
-        if (!canRead || !machineId || !lifetime?.isCurrent()) return;
-        const controller = new AbortController();
-        const retirement = lifetime.onRetire(() => controller.abort());
-        const scopes: CatalogueScope[] = [{ kind: 'catalog' }];
+    const scopeIds = React.useMemo(() => {
+        const ids = new Set<string | null>([null]);
         // Only share scopes from the directory admitted for this exact editor Account.
-        if (teams.scopes.some(scope => areServerAccountScopesEqual(scope, lifetime.scope))) {
-            scopes.push(...teams.rows.map(({ team }): CatalogueScope => ({ kind: 'catalog', teamId: team.id })));
+        if (lifetime && teams.scopes.some(scope => areServerAccountScopesEqual(scope, lifetime.scope))) {
+            for (const { team } of teams.rows) ids.add(team.id);
         }
-        void Promise.allSettled(scopes.map(scope => readCatalogue(lifetime, machineId, scope, controller.signal))).then(pages => {
-            if (controller.signal.aborted) return;
-            const byIdentity = new Map<string, SavedConnection>();
-            for (const page of pages) {
-                if (page.status !== 'fulfilled') continue;
-                for (const connection of page.value.connections) byIdentity.set(workbenchTargetKey(connection.target), connection);
-            }
-            setResolved({ lifetime, machineId, catalogue: {
-                connections: [...byIdentity.values()],
-                incomplete: teams.partial || pages.some(page => page.status === 'rejected' || page.value.incomplete),
-            } });
-        }).finally(() => retirement.dispose());
-        return () => { controller.abort(); retirement.dispose(); };
-    }, [canRead, lifetime, machineId, teams.partial, teams.rows, teams.scopes]);
+        return ids;
+    }, [lifetime, teams.rows, teams.scopes]);
 
-    const catalogue = resolved?.lifetime === lifetime && resolved.machineId === machineId && lifetime?.isCurrent()
-        ? resolved.catalogue : null;
-    const connections = catalogue?.connections ?? [];
-    const choices = connections.map(({ target, label }) => ({ id: workbenchTargetKey(target), title: label }));
-    const hasSelection = selectedId !== null && choices.some(item => item.id === selectedId);
-    const emptyLabel = !machineId || !lifetime?.isCurrent() || catalogue?.incomplete ? t('common.unavailable')
-        : catalogue === null ? t('common.loading')
-            : t('plugins.database.catalogue.empty');
+    React.useEffect(() => {
+        setResolved(null);
+        if (!open || !machineId || !lifetime?.isCurrent()) return;
+        const active = reads.current;
+        const cancel = () => {
+            for (const controller of active.values()) controller.abort();
+            active.clear();
+        };
+        const retirement = lifetime.onRetire(cancel);
+        return () => { cancel(); retirement.dispose(); };
+    }, [open, lifetime, machineId]);
+
+    React.useEffect(() => {
+        if (!open || !machineId || !lifetime?.isCurrent()) return;
+        const active = reads.current;
+        let removed = false;
+        for (const [id, controller] of active) {
+            if (scopeIds.has(id)) continue;
+            controller.abort();
+            active.delete(id);
+            removed = true;
+        }
+        if (removed) setResolved(previous => previous && {
+            ...previous,
+            results: new Map([...previous.results].filter(([id]) => scopeIds.has(id))),
+        });
+        for (const id of scopeIds) {
+            if (active.has(id)) continue;
+            const controller = new AbortController();
+            active.set(id, controller);
+            const { signal } = controller;
+            const settle = (result: Catalogue) => {
+                if (signal.aborted) return;
+                setResolved(previous => ({ lifetime, machineId, results: new Map(previous?.results).set(id, result) }));
+            };
+            const scope: CatalogueScope = id === null ? { kind: 'catalog' } : { kind: 'catalog', teamId: id };
+            void readCatalogue(lifetime, machineId, scope, signal).then(settle, () => settle({ connections: [], incomplete: true }));
+        }
+    }, [open, lifetime, machineId, scopeIds]);
+
+    const results = open && resolved?.lifetime === lifetime && resolved.machineId === machineId && lifetime?.isCurrent()
+        ? resolved.results : null;
+    const byIdentity = new Map<string, SavedConnection>();
+    let pending = teams.kind === 'loading';
+    let incomplete = teams.partial;
+    for (const id of scopeIds) {
+        const result = results?.get(id);
+        if (!result) {
+            pending = true;
+            continue;
+        }
+        if (result.incomplete) incomplete = true;
+        for (const connection of result.connections) byIdentity.set(workbenchTargetKey(connection.target), connection);
+    }
+    const choices = [...byIdentity].map(([id, { label }]) => ({ id, title: label }));
+    const hasSelection = selectedId !== null && byIdentity.has(selectedId);
+    const available = !!machineId && lifetime?.isCurrent() === true;
+    const loading = available && pending;
+    const emptyLabel = loading ? null
+        : !available || incomplete ? t('common.unavailable') : t('plugins.database.catalogue.empty');
+    const footerNote: DropdownMenuFooterNote | undefined = loading ? { icon: 'clock', text: t('common.loading') }
+        : incomplete ? { icon: 'warning', text: t('workflows.bi.resultIncomplete') } : undefined;
     return <FieldSelect testID={props.testID} title={t('common.choose')} search listsNames
-        selectedId={selectedId} onOpenChange={onOpenChange} emptyLabel={emptyLabel} invalid={props.unavailable && selectedId !== null}
+        selectedId={selectedId} onOpenChange={setOpen} emptyLabel={emptyLabel} invalid={props.unavailable && selectedId !== null}
+        footerNote={footerNote}
         keepsOpen={id => id === 'more'}
         items={[
             ...(selectedId !== null && !hasSelection ? [{ id: selectedId, title: props.selectedTitle, disabled: props.unavailable }] : []),
@@ -137,7 +174,7 @@ function WorkflowDatabaseConnectionPicker(props: Readonly<{
         ]}
         onSelect={id => {
             if (id === 'more') { teams.loadMore(); return; }
-            const connection = connections.find(({ target }) => workbenchTargetKey(target) === id);
+            const connection = byIdentity.get(id);
             if (connection) props.onChange(connection.target);
         }} />;
 }

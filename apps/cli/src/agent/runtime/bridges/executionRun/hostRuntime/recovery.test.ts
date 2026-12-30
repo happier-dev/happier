@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { createAgentSessionTurnInvariant } from '@happier-dev/agent-session-host/agentSessionTurnInvariant';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
+import { ExecutionRunConnectedServicesError } from '../runtime/connectedServicesEnv';
 import { createRecoveringAgentSessionRuntime } from './recovery';
 
 type NativeEvent = AgentSessionRuntimeEvent extends infer E
@@ -31,6 +33,85 @@ function providerBoundary() {
 }
 
 describe('Run recovery turn identity', () => {
+    it('sends one continuation to a third account when the second fails before acceptance', async () => {
+        const [first, second, third] = [providerBoundary(), providerBoundary(), providerBoundary()] as const;
+        const replacements = [second.session, third.session];
+        const pending = Promise.withResolvers<void>();
+        const sentToSecond = Promise.withResolvers<AgentSessionSendRequest>();
+        second.send.mockImplementationOnce(async input => {
+            sentToSecond.resolve(input);
+            await pending.promise;
+            return { status: 'admitted' };
+        });
+        const waitEnded = vi.fn();
+        const runtime = createRecoveringAgentSessionRuntime({
+            session: first.session,
+            openSession: async () => replacements.shift()!,
+            request: { kind: 'create', sessionId: 'run', cwd: '/repo' },
+            signal: new AbortController().signal,
+            onRecoveryProgress(event) { if (event.kind === 'recovery-wait-ended') waitEnded(); },
+            async recover({ onRecoveryWaiting }) {
+                if (replacements.length === 2) onRecoveryWaiting?.({
+                    v: 1, status: 'waiting', resumePromptMode: 'standard', issueFingerprint: 'usage-limit:claude:turn:1:5000',
+                    armedAtMs: 1, resetAtMs: 5000, nextCheckAtMs: 5000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
+                    selectedAuth: { kind: 'group', serviceId: 'claude', groupId: 'pool', profileId: 'account-a' },
+                });
+                return { status: 'continue', input: 'Continue', prepareResume: async () => undefined };
+            },
+        });
+        const failed = vi.fn();
+        runtime.watch(event => { if (event.kind === 'turn-failed') failed(event); });
+        try {
+            const delivery = { kind: 'newTurn', turnId: 'outer' } as const;
+            const failure = { kind: 'turn-failed', diagnostic: { code: 'usage_limit', severity: 'error' } } as const;
+            await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery });
+            first.emit({ kind: 'input-accepted', inputIds: ['initial'], delivery });
+            first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host' });
+            first.emit({ ...failure, turnId: 'outer' });
+            const secondInput = await sentToSecond.promise;
+            expect(waitEnded).not.toHaveBeenCalled();
+            second.emit({ ...failure, turnId: secondInput.delivery.turnId });
+            expect(failed).not.toHaveBeenCalled();
+            second.emit({ ...failure, turnId: secondInput.delivery.turnId });
+            await vi.waitFor(() => expect(third.send).toHaveBeenCalledTimes(1));
+            expect(third.send.mock.calls[0]?.[0].input.text).toBe('Continue');
+            pending.resolve();
+            await pending.promise;
+            expect(waitEnded).toHaveBeenCalledTimes(1);
+            expect(failed).not.toHaveBeenCalled();
+        } finally {
+            pending.resolve();
+            await runtime.dispose();
+        }
+    });
+
+    it('reports the materializer’s usage limit and reset for a refused continuation', async () => {
+        const first = providerBoundary();
+        const failureCause = { code: 'usage_limit', phase: 'client_start', failureReason: 'usage_limit',
+            resetAtMs: 120_000 } as const;
+        const runtime = createRecoveringAgentSessionRuntime({
+            session: first.session,
+            openSession: async () => { throw new Error('Materialization did not open the provider'); },
+            request: { kind: 'create', sessionId: 'run', cwd: '/repo' },
+            recover: async () => ({ status: 'continue', input: 'Continue', async prepareResume() {
+                throw new ExecutionRunConnectedServicesError('Pool exhausted', 'no_eligible_member', undefined, failureCause);
+            } }),
+            signal: new AbortController().signal,
+        });
+        const failed = Promise.withResolvers<Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>>();
+        runtime.watch(event => { if (event.kind === 'turn-failed') failed.resolve(event); });
+        try {
+            await runtime.send({ input: { text: 'Start' }, inputIds: ['initial'], delivery: { kind: 'newTurn', turnId: 'outer' } });
+            first.emit({ kind: 'turn-start', turnId: 'outer', startedBy: 'host' });
+            first.emit({ kind: 'turn-failed', turnId: 'outer', diagnostic: { code: 'usage_limit', severity: 'error' } });
+            const event = await failed.promise;
+            const report = projectExecutionRunError(createExecutionRunDiagnosticError(event.diagnostic, event.emittedAtMs, 'claude'));
+            expect(report).toMatchObject({ code: 'usage_limit', runtimeIssueV1: { failureCause } });
+        } finally {
+            await runtime.dispose();
+        }
+    });
+
     it('does not open a second Gemini process when Stop wins during resume preparation', async () => {
         const first = providerBoundary();
         const resumed = providerBoundary();

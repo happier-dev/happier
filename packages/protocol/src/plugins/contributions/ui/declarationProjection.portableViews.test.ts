@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
 import { PluginManifestV2Schema } from '../../manifest/v2.js';
+import { createPluginContributionIdentity } from '../../contributionIdentity.js';
+import { normalizePluginAccountCollectionContractsV1 } from '../../data/collectionContractV1.js';
+import { createStablePluginDeclarativeModel } from './declarativeModel.js';
+import { projectPluginDeclarativeModelComparisonV1, type PluginDeclarativeProjectedModelV1 } from './declarativeProjectedModelV1.js';
 import { projectPluginPortableUiDeclarationsV1 } from './declarationProjection.js';
 import {
   PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1,
@@ -60,6 +64,41 @@ function portableViewsFixture() {
 }
 
 describe('portable view declarations without Machine execution facts', () => {
+  it('opens a page with a list of saved rows and describes it as the computer does', () => {
+    const pluginId = 'acme.portable-rows';
+    const manifest = PluginManifestV2Schema.parse({
+      schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Portable rows',
+      runtime: { apiVersion: 1 }, contributes: {
+        accountCollections: [{
+          id: 'samples', schemaVersion: 1, rowIdField: 'id', serverReadable: ['title'],
+          schema: { type: 'object', properties: { id: { type: 'string' }, title: { type: 'string', maxLength: 64 } },
+            required: ['id', 'title'], additionalProperties: false },
+          indexes: [{ id: 'by-title', fields: [{ field: 'title' }] }],
+          uiQueries: [{ id: 'list', indexId: 'by-title', order: 'asc', pageSize: 10,
+            projectedFields: ['title'] }],
+        }],
+        ui: {
+          renderers: [{ id: 'rows', kind: 'declarative', root: { kind: 'collectionList', label: 'Samples',
+            source: { collectionId: 'samples', uiQueryId: 'list' },
+            projection: { titleField: { field: 'title', kind: 'string' } } } }],
+          views: [{ id: 'rows', container: 'appPage', target: { kind: 'app' }, renderer: 'rows' }],
+        },
+      },
+    });
+    const page = projectPluginPortableUiDeclarationsV1(manifest)[`surfacePlacement:${pluginId}:rows`];
+    expect(page).toMatchObject({ availability: { state: 'available' } });
+    const renderer = manifest.contributes.ui.renderers[0]!;
+    if (renderer.kind !== 'declarative' || page?.renderer?.kind !== 'declarative') throw new Error('Expected a declarative page');
+    const machineModel = createStablePluginDeclarativeModel({
+      pluginId, occurrenceId: 'machine-occurrence', renderer, settings: [], actions: [],
+      destinations: [createPluginContributionIdentity({ pluginId, localId: 'rows' })],
+      uiQueries: normalizePluginAccountCollectionContractsV1({ pluginId, contributions: manifest.contributes.accountCollections })
+        .flatMap(collection => collection.uiQueries),
+    });
+    const compared = (model: unknown) => projectPluginDeclarativeModelComparisonV1(model as PluginDeclarativeProjectedModelV1);
+    expect(compared(page.renderer.model)).toEqual(compared(machineModel));
+  });
+
   it.each(['unbundled', 'bundled-empty', 'bundled-artifact'] as const)(
     'retains every registry-admitted view and renderer availability for %s declarations', state => {
       const { manifest, artifact, destinations, inline } = portableViewsFixture();

@@ -12,13 +12,14 @@ export type ProjectSelectionPreferenceKeys = Readonly<{
 export function resolveProjectSelectionPreferenceKeys(
     refs: readonly WorkspaceRefV1[],
     target: Readonly<{ id: string; serverId: string }>,
+    allowPredecessor = true,
 ): ProjectSelectionPreferenceKeys | null {
     const selected = resolveWorkspaceRefById(refs, target.id, target.serverId);
     if (selected.kind !== 'resolved') return null;
-    const predecessor = resolveWorkspaceRefById(refs, target.id);
+    const predecessor = allowPredecessor ? resolveWorkspaceRefById(refs, target.id) : null;
     return {
         storageKey: `project-selection:v1:${JSON.stringify([resolveServerProfileScopeIdForIdentifier(selected.ref.serverId), selected.ref.id])}`,
-        predecessorStorageKey: predecessor.kind === 'resolved' && predecessor.ref === selected.ref ? selected.ref.id : null,
+        predecessorStorageKey: predecessor?.kind === 'resolved' && predecessor.ref === selected.ref ? selected.ref.id : null,
     };
 }
 

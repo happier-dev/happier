@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 
 import { createMachineFixture, createMachineMetadataFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -48,7 +49,7 @@ vi.mock('@/text', async () => {
     : key === 'projects.deployments.review.decisionPromote' ? `Promote ${String(params?.version)} to ${String(params?.environment)}`
     : key === 'projects.deployments.review.railwayVolumeWillKeep' ? `${key} ${params?.count}`
     : key === 'projects.deployments.review.folderContents'
-        ? `${params?.count} files · ${params?.size}`
+        ? review.folderContents({ count: Number(params?.count), size: String(params?.size) })
     : key === 'projects.deployments.review.namedVolumeWillRemove'
       ? review.namedVolumeWillRemove({ name: String(params?.name), provider: String(params?.provider) })
     : key === 'projects.deployments.settingsSections.receivingImageDiskNeeds'
@@ -321,20 +322,41 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(describeDeploymentReviewDecision(upload, 'deployments.targets.link', null)?.approve).toBe('projects.deployments.review.approveCreate');
   });
 
+  it('counts one reviewed file as one file', async () => {
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: { ...machineReview, revision: { kind: 'folder',
+      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 1, totalBytes: 2_000_000,
+      includedPaths: ['a.html'], excludedPaths: [], exclusionReasons: [] } } } });
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval!} serverId={null} testID="one-file-facts" />,
+    );
+    expect(screen.getTextContent()).toContain('1 file · 2\u00A0MB');
+  });
+
   it('shows the reviewed folder count, size and excluded paths before confirmation', async () => {
     const deploymentReview = { ...machineReview, revision: { kind: 'folder',
-      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 4, totalBytes: 2_000_000,
-      excludedPaths: ['.env.local', 'build.pipe', 'cache/item.txt'], unsupportedFilePaths: ['build.pipe'] } };
+      manifestFingerprint: `sha256:${'a'.repeat(64)}`, fileCount: 7, totalBytes: 2_000_000,
+      includedPaths: ['a.html', 'b.html', 'c.html', 'd.html', 'e.html', 'f.html', 'g.html'],
+      excludedPaths: ['.env.local', 'build.pipe', 'node_modules'], unsupportedFilePaths: ['build.pipe'],
+      exclusionReasons: [{ path: 'node_modules', reason: 'nodeModules' }] } };
     const approval = readDeploymentReviewApproval({ preview: { deploymentReview } });
     if (!approval) throw new Error('Expected a typed folder review');
     const screen = await renderScreen(
       <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="folder-facts" />,
     );
     const text = screen.getTextContent();
-    expect(text).toContain('4 files · 2\u00A0MB');
+    expect(text).toContain('7 files · 2\u00A0MB');
+    expect(text).not.toContain('a.html');
+    const contents = screen.findAllByType(TextLinkButton).find(button => button.props.label === '7 files · 2\u00A0MB');
+    expect(contents).toBeDefined();
+    await act(async () => contents!.props.onPress());
+    expect(screen.getTextContent()).toContain('a.html');
+    expect(screen.getTextContent()).not.toContain('g.html');
+    await act(async () => screen.findAllByType(TextLinkButton)
+      .find(button => button.props.label === 'tools.common.more')!.props.onPress());
+    expect(screen.getTextContent()).toContain('g.html');
     expect(text).toContain('.env.local');
     expect(text).toContain('build.pipe (projects.deployments.review.folderUnsupportedFile)');
-    expect(text).toContain('cache/item.txt');
+    expect(text).toContain('node_modules (projects.deployments.review.folderDependenciesExcluded)');
   });
   it('calls running the serving release again a deploy, and another release of the same commit a roll back', () => {
     const revision = { kind: 'repository', sha: 'a'.repeat(40) };
@@ -399,6 +421,17 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(describeDeploymentReviewDecision(approval, 'deployments.promote', null)?.title)
       .toBe(target === 'own-server' ? 'Promote ccccccc to Production website' : 'Promote aaaaaaa to Production website');
     if (target === 'platform') expect(text).not.toContain('projects.deployments.review.promotionImages');
+  });
+
+  it('shows when the saved Environment count overrides repository Compose', async () => {
+    const approval = readDeploymentReviewApproval({ preview: { deploymentReview: {
+      ...machineReview, services: [{ ...machineReview.services[0], replicasFromEnvironment: true }],
+    } } });
+    if (!approval) throw new Error('Expected a typed deployment review');
+    const screen = await renderScreen(
+      <DeploymentReviewApprovalFacts approval={approval} serverId={null} testID="repository-copies-review" />,
+    );
+    expect(screen.getTextContent()).toContain('projects.deployments.review.copiesFromEnvironment');
   });
 
   it('shows that the selected Production version will be rebuilt', async () => {

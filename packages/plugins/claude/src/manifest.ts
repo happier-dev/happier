@@ -75,8 +75,9 @@ import { accountParsers, catalogParsers } from './provider/accountParsers.js';
 import { CLAUDE_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_CONNECTED_ACCOUNT_SERVICE, ANTHROPIC_API_KEY_ENV } from './connectedAccounts/service.js';
 import { prepareClaudeConnectedAccountLaunchEnvironment, CLAUDE_MODEL_SOURCE_ACCOUNTS, CLAUDE_KIMI_ENVIRONMENT_USES, CLAUDE_KIMI_PURPOSE, prepareClaudeConnectedAccountKeyPreflight } from './agent/runtime/connectedAccountKeys.js';
 
-/** What a Claude subscription sign-in lends to a Team or another person's Machine: the access token, its expiry and plan facts. Never the refresh token or the person's email. */
-const CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
+const CLAUDE_SUBSCRIPTION_PERSONAL_EXPORT = { personalSessionOwnMachineOnly: true } as const;
+/** The exported subscription access token, expiry and plan facts. */
+const CLAUDE_SUBSCRIPTION_ACCESS_ONLY_EXPORT = { ...CLAUDE_SUBSCRIPTION_PERSONAL_EXPORT, contractVersion: CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1,
   accessTokenKey: 'accessToken', expiresAtMsKey: 'expiresAtMs', metadataKeys: ['scopes', 'subscriptionType', 'rateLimitTier', 'organizationUuid', 'providerAccountId'] } as const;
 
 const resolveClaudeDaemonSpawnPrerequisitesHook: HookHandler = (event, context) =>
@@ -263,7 +264,7 @@ export const CLAUDE_PLUGIN = definePlugin({
             .setupToken.authenticationModeId,
           modes: [{
             id: CLAUDE_SUBSCRIPTION_MATERIALIZATION_CONTRACT_V1.setupToken.authenticationModeId,
-            directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
+            directExport: { ...CLAUDE_SUBSCRIPTION_PERSONAL_EXPORT, contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             kind: 'manual',
             title: { key: 'plugins.claude.text.setupToken', fallback: 'Setup token' },
             setup: {
@@ -417,6 +418,7 @@ export const CLAUDE_PLUGIN = definePlugin({
           // host projects it through the one catalog-entry hook owner.
           agentCliSystemTool: { toolId: 'claude-cli' },
           codingPromptBehavior: {
+            nativeQuestionTool: 'AskUserQuestion',
             blocks: [{
               id: 'provider.claude.ask_user_question_isolation',
               text: [

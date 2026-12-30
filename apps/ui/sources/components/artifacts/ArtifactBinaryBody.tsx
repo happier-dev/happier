@@ -1,9 +1,8 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import type { ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import type { ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { FileViewerBody, type FileViewerStageHandle } from '@/components/workspaces/files/file/FileViewerBody';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -11,20 +10,29 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { useFilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
-import { createArtifactActionsClient, createMountedArtifactActionExecute, readArtifactActionFailure, type ArtifactActionsClient } from './artifactActionsClient';
-import { presentArtifactActionFailure } from './artifactActionFailure';
-import { alertActionFailure } from '@/utils/errors/alertActionFailure';
+import { createArtifactActionsClient, createMountedArtifactActionExecute, type ArtifactActionsClient } from './artifactActionsClient';
+import { useArtifactDownload } from './useArtifactDownload';
+import { useArtifactWorkHeight } from './useArtifactWorkHeight';
+import { artifactOpenFailedTitle } from './artifactKindPresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { HappyError } from '@/utils/errors/errors';
 import { formatFilePageBytes } from '@/components/workspaces/files/file/FilePageStates';
 import type { PdfPageInfo } from '@/components/ui/media/pdf/PdfViewerStates';
 import type { PdfZoom } from '@/components/ui/media/pdf/pdfZoom';
 import { usePublishArtifactBodyActions, type ArtifactBodyActions } from './artifactBodyActions';
+import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces/LazyPluginSurfaceHost';
+import { resolveArtifactFileViewer } from './artifactFileViewer';
+import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
+import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
+import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
+import { useDeviceType } from '@/utils/platform/responsive';
+import { resolveAccountDisplayLabelV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import type { JsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 
 /** A PDF well fits one page at the column's width (US Letter, the common page; taller A4 pages scroll a few points). */
 const PDF_PAGE_ASPECT = 11 / 8.5;
@@ -44,11 +52,53 @@ export function useArtifactBinaryActions(injectedActions?: Pick<ArtifactActionsC
     const actions = React.useMemo(() => scope
         ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
-    return { actions: injectedActions ?? actions, ready: mounted.ready, approval: mounted.approval };
+    return { actions: injectedActions ?? actions, ready: mounted.ready, approval: mounted.approval, scope };
+}
+
+type ArtifactViewerMountProps = Pick<React.ComponentProps<typeof PluginSurfacePlacementHost>,
+    'placement' | 'pluginUiProjection' | 'serverId' | 'platform' | 'formFactor'> & Readonly<{
+    bind: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['bind'];
+    source: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['source'];
+    fallback: React.ReactElement;
+    maxHeight: number;
+    prepare?: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['prepare'];
+    authorName?: string;
+    launch?: JsonObject;
+}>;
+
+function ArtifactViewerMount({ bind, source, fallback, maxHeight, prepare, authorName, launch, ...host }: ArtifactViewerMountProps) {
+    const [mounted] = React.useState(() => ({ bind, source, prepare }));
+    const [openableContent, setOpenableContent] = React.useState<ReturnType<typeof bind>>();
+    const [reviewLaunch, setReviewLaunch] = React.useState<JsonObject>();
+    React.useEffect(() => {
+        const controller = new AbortController();
+        if (mounted.prepare) {
+            void mounted.prepare(mounted.bind(controller.signal), controller.signal).then(prepared => {
+                if (controller.signal.aborted) return;
+                setReviewLaunch(prepared.launch);
+                setOpenableContent(prepared.binding);
+            });
+            return () => controller.abort();
+        }
+        setOpenableContent(mounted.bind(controller.signal));
+        return () => controller.abort();
+    }, [mounted]);
+    const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
+    const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source,
+        ...launch, ...reviewLaunch, ...(authorName ? { authorName } : {}) } : undefined, [openableContent, mounted, launch, reviewLaunch, authorName]);
+    if (!binding) return fallback;
+    return <View style={{ maxHeight }}>
+        <PluginSurfacePlacementHost {...host} optionalContent={fallback} binding={binding}
+            launchInput={launchInput} />
+    </View>;
 }
 
 /** Binary transport stays with Sync; temporary sources belong to the shared preview owner. */
 export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: string; reference: ArtifactBlobReferenceV1;
+    /** The version these bytes belong to: Download saves the same one, also after a newer save. */
+    bodyVersion?: number;
+    writableRevision?: ArtifactRevisionV1;
+    officeWordReview?: unknown;
     readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
     /** Bytes opened by the parent view's completed finite Account operation. */
     initialBytes?: Uint8Array;
@@ -61,29 +111,35 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
 }>) {
     const { theme } = useUnistyles();
     const reference = props.reference;
-    const { actions } = useArtifactBinaryActions(props.actions, props.scope);
+    const { actions, scope } = useArtifactBinaryActions(props.actions, props.scope);
     const key = `${props.artifactId}:${reference.blobId}:${reference.sha256}`;
     const viewer = resolveFileViewerKind({ path: props.name, mimeType: reference.mime, isBinaryContent: true });
     const previewable = viewer.previewable;
-    const window = useWindowDimensions();
+    const platform = resolvePluginUiClientExecutablePlatform();
+    const formFactor = resolvePluginUiRuntimeFormFactor({ deviceType: useDeviceType() });
+    const projection = usePluginAccountUiProjectionInputs(scope, {
+        enabled: !previewable && props.bodyVersion !== undefined,
+        addressedCensus: true,
+    })?.accountUiProjection;
+    const pluginViewer = React.useMemo(() => {
+        if (!projection || !scope || props.bodyVersion === undefined) return null;
+        return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
+            name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
+            scope, projection, platform, formFactor, writableRevision: props.writableRevision, officeWordReview: props.officeWordReview });
+    }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.writableRevision, props.readBytes,
+        props.initialBytes, reference, platform, formFactor, props.officeWordReview]);
+    const wordAuthor = useShareViewerProfile(pluginViewer?.keptWord ? scope : null);
+    const wordAuthorName = wordAuthor ? resolveAccountDisplayLabelV1(wordAuthor) ?? undefined : undefined;
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
-    const [downloading, setDownloading] = React.useState(false);
-    const [downloadFailed, setDownloadFailed] = React.useState(false);
+    const { download, downloading, failed: downloadFailed } = useArtifactDownload({ actions, artifactId: props.artifactId,
+        bodyVersion: props.bodyVersion, reference, fileName: props.name });
     const [stage, setStage] = React.useState<FileViewerStageHandle | null>(null);
     const [pdfZoom, setPdfZoom] = React.useState<PdfZoom>('fit-width');
     const [pdfPages, setPdfPages] = React.useState<Readonly<{ key: string; total: number }> | null>(null);
     const onPdfPageInfo = React.useCallback((info: PdfPageInfo) => {
         setPdfPages(current => current?.key === key && current.total === info.total ? current : { key, total: info.total });
     }, [key]);
-    const downloadController = React.useRef<AbortController | null>(null);
-    React.useEffect(() => {
-        setDownloading(false); setDownloadFailed(false);
-        return () => {
-            downloadController.current?.abort();
-            downloadController.current = null;
-        };
-    }, [key, actions]);
     React.useEffect(() => {
         if (!previewable) return;
         const controller = new AbortController();
@@ -118,54 +174,33 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         sizeBytes: reference.sizeBytes,
     }), [previewable, ready?.bytes, props.name, props.artifactId, key, reference.mime, reference.sizeBytes]);
     const filePreview = useFilePreviewSource(previewInput);
-    const download = useEventCallback(async () => {
-        if (downloadController.current) return;
-        const controller = new AbortController();
-        downloadController.current = controller;
-        setDownloading(true); setDownloadFailed(false);
-        try {
-            const outcome = await actions?.exportArtifact({ artifactId: props.artifactId, destination: 'client',
-                reference, fileName: props.name }, { signal: controller.signal });
-            if (outcome && 'approvalId' in outcome) return;
-            if (outcome && !outcome.ok) throw createActionExecuteFailureError({ ...outcome.failure, ok: false, errorCode: outcome.failure.code,
-                error: outcome.failure.error ?? outcome.failure.code });
-            if (!outcome?.ok || !('status' in outcome.value)) throw new Error('artifact_export_failed');
-        } catch (error) {
-            if (!controller.signal.aborted) {
-                setDownloadFailed(true);
-                alertActionFailure(presentArtifactActionFailure(
-                    readArtifactActionFailure(parseActionExecuteFailure(error) ?? normalizeActionExecutorThrownError(error)),
-                    t('artifacts.browser.loadFailedBody'),
-                ));
-            }
-        }
-        finally {
-            if (downloadController.current === controller) downloadController.current = null;
-            if (!controller.signal.aborted) setDownloading(false);
-        }
-    });
     const [columnWidth, setColumnWidth] = React.useState<number | null>(null);
     const openFullScreen = stage?.open ?? null;
+    const pdfPageCount = viewer.kind === 'pdf' && pdfPages?.key === key ? pdfPages.total : null;
+    const facts = [t(viewer.labelKey as never), formatFilePageBytes(reference.sizeBytes),
+        ...(pdfPageCount === null ? [] : [t('files.viewer.pdfPageCount', { count: pdfPageCount })])].join(' · ');
     // Download reads the same bytes, so it is not offered once the read has failed for good.
-    const bodyActions = React.useMemo((): ArtifactBodyActions | null => previewable && !readFailedForGood ? {
-        openFullScreen, download: () => { void download(); }, downloading,
-    } : null, [previewable, readFailedForGood, openFullScreen, download, downloading]);
+    const hasBodyActions = (previewable || pluginViewer !== null) && !readFailedForGood;
+    const bodyActions = React.useMemo((): ArtifactBodyActions | null => hasBodyActions ? {
+        facts: previewable ? facts : undefined, openFullScreen, download, downloading,
+    } : null, [hasBodyActions, previewable, facts, openFullScreen, download, downloading]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
-    const scrollingWellHeight = Math.round(window.height * 0.75);
+    const scrollingWellHeight = useArtifactWorkHeight();
     const wellHeight = viewer.kind === 'pdf' && columnWidth !== null
         // The page sits inside the well's gap on every side (the PDF page CSS uses the same step).
         ? Math.min(scrollingWellHeight, Math.round((columnWidth - theme.space.s16 * 2) * PDF_PAGE_ASPECT) + theme.space.s16 * 2)
         : scrollingWellHeight;
-    const pdfPageCount = viewer.kind === 'pdf' && pdfPages?.key === key ? pdfPages.total : null;
-    const facts = [t(viewer.labelKey as never), formatFilePageBytes(reference.sizeBytes),
-        ...(pdfPageCount === null ? [] : [t('files.viewer.pdfPageCount', { count: pdfPageCount })])].join(' · ');
+    const openFailedTitle = artifactOpenFailedTitle(viewer.kind === 'image' || viewer.kind === 'pdf' ? viewer.kind : 'file');
     const card = <View style={{ gap: theme.space.s8 }} testID="artifact:fileCard">
         <Icon name={reference.mime.startsWith('image/') ? 'image' : 'file'} size={24} color={theme.colors.text.secondary} />
         <Text>{props.name}</Text>
     </View>;
+    const binaryFallback = !previewable ? <FileViewerBody viewer={viewer} title={props.name} source={previewInput}
+        sizeBytes={reference.sizeBytes} isActive findSurfaceId={`artifact:${props.artifactId}`}
+        onDownload={hasBodyActions ? undefined : download} testID="artifact" /> : null;
     return <View style={{ gap: theme.space.s16 }} testID="artifact:binaryBody">
-        {previewable ? <Text variant="meta" style={{ color: theme.colors.text.secondary }} testID="artifact:binaryFacts">{facts}</Text> : null}
+        {previewable && !(hosted && hasBodyActions) ? <Text variant="meta" style={{ color: theme.colors.text.secondary }} testID="artifact:binaryFacts">{facts}</Text> : null}
         {ready && filePreview.status === 'loaded' ? (
             // Pages, players and wells are the File page's bodies over these bytes (lab files AD1); a
             // scrolling page bounds the scrolling kinds to most of the window so the page still scrolls past.
@@ -177,17 +212,22 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
             </View>
         )
             : previewable && preview.key === key && (preview.phase === 'failed' || filePreview.status === 'error') ? <SurfaceStateCard testID="artifact:previewFailed" kind="error"
-                title={readFailedForGood ? resolveActionExecutionErrorMessage(preview.failure, t('artifacts.error')) : t('artifacts.error')}
+                title={readFailedForGood ? resolveActionExecutionErrorMessage(preview.failure, openFailedTitle) : openFailedTitle}
                 reason={readFailedForGood ? undefined : preview.phase === 'failed'
-                    ? resolveActionExecutionErrorMessage(preview.failure, t('artifacts.browser.loadFailedBody'), { safeToRetry: true })
+                    ? resolveActionExecutionErrorMessage(preview.failure, t('artifacts.browser.loadFailedBody'), { safeToRetry: true, transportTarget: 'home' })
                     : filePreview.error === t('files.imagePreviewTooLarge') ? filePreview.error : t('artifacts.browser.loadFailedBody')}
                 detail={filePreview.error ?? undefined}
                 action={readFailedForGood ? undefined : { label: t('common.retry'), onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }} />
-            : !previewable ? <FileViewerBody viewer={viewer} title={props.name} source={previewInput} sizeBytes={reference.sizeBytes}
-                isActive findSurfaceId={`artifact:${props.artifactId}`} onDownload={() => { void download(); }} testID="artifact" /> : card}
-        {!previewable || hosted || readFailedForGood ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
+            : binaryFallback ? pluginViewer ? <ArtifactViewerMount
+                key={JSON.stringify([scope?.serverId, scope?.accountId, key, props.bodyVersion, props.name,
+                    pluginViewer.placement.id, props.writableRevision?.headerVersion])}
+                bind={pluginViewer.bind} source={pluginViewer.source} placement={pluginViewer.placement}
+                prepare={pluginViewer.prepare} authorName={wordAuthorName} launch={pluginViewer.launch} pluginUiProjection={projection}
+                serverId={scope?.serverId} platform={platform} formFactor={formFactor}
+                fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}
+        {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
             {stage ? <RoundButton testID="artifact:fullScreen" title={t('files.viewer.viewFullScreen')} size="small" display="secondary" onPress={stage.open} /> : null}
-            <RoundButton testID="artifact:download" title={t('files.repositoryTree.actions.download')} size="small" display="secondary" loading={downloading} onPress={() => { void download(); }} />
+            <RoundButton testID="artifact:download" title={t('files.repositoryTree.actions.download')} size="small" display="secondary" loading={downloading} onPress={download} />
         </View>}
         {downloadFailed ? <Text accessibilityRole="alert" testID="artifact:downloadFailed">{t('artifacts.browser.loadFailedBody')}</Text> : null}
     </View>;

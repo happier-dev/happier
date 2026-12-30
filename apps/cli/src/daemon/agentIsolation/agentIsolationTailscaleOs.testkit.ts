@@ -28,6 +28,8 @@ vi.mock('@/processes/census/processCensus', async importOriginal => {
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return { ...actual,
+    mkdtemp: vi.fn(actual.mkdtemp),
+    open: vi.fn(actual.open),
     // Writable, so a journey can add its own native answers on top.
     realpath: vi.fn(async (...args: Parameters<typeof actual.realpath>) =>
       tailscaleOs.virtualPaths ? args[0] : Reflect.apply(actual.realpath, undefined, args)),

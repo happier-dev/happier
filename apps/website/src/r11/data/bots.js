@@ -7,32 +7,27 @@
 // `pausedAt` (epoch ms) from sessions/identity/sessionBotV1.ts. Not on the page because it doesn't exist: a custom bot identity in Slack,
 // @mentions, group rooms.
 import R10_BOTS from '../engines/diagram/bots.data.js';
-import { theme, onTheme } from '../engines/runtime.ts';
-import { paintMarks } from '../engines/marks-r11.js';
-import { head as auiHead, you as auiYou, say as auiSay, tools as auiTools, composer as auiComposer, icon as auiIcon } from '../engines/aui.js';
 import { PARTICIPANTS_POLICY } from '../shared/discussionCaptures.js';
-import { reserveHTML } from '../engines/reserve.js';
+import * as bed from '../scenes/bots/bed.js';
+import * as booth from '../scenes/bots/booth.js';
 import * as box from '../scenes/bots/box.js';
+import * as chat from '../scenes/bots/chat.js';
 import * as crew from '../scenes/bots/crew.js';
 import * as day from '../scenes/bots/day.js';
 import * as gate from '../scenes/bots/gate.js';
+import * as keep from '../scenes/bots/keep.js';
+import * as leash from '../scenes/bots/leash.js';
+import * as knows from '../scenes/bots/knows.js';
 import * as line from '../scenes/bots/line.js';
+import * as make from '../scenes/bots/make.js';
+import * as menu from '../scenes/bots/menu.js';
 import * as month from '../scenes/bots/month.js';
 import * as once from '../scenes/bots/once.js';
+import * as plates from '../scenes/bots/plates.js';
 import * as wall from '../scenes/bots/wall.js';
 
 const DESK = [2880, 1840];
 const LAB = [2880, 1880];
-
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
-const dotMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
-const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
-const AGAIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.6h4.6"/></svg>';
-const CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
-const DASH = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M7 12h10"/></svg>';
-const HOLD = '<svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="6" width="3.4" height="12" rx="1"/><rect x="13.6" y="6" width="3.4" height="12" rx="1"/></svg>';
-/** A quiet arrow link-out inside an `extras` line (the renderers take HTML). */
-const more = (href, label) => `<a class="bt-more" href="${href}">${label}<span aria-hidden="true"> →</span></a>`;
 
 /* ── The living diagram keeps r10's actors, links and flows; the words and the frames are Round 11's, corrected. ────── */
 const STEPS = {
@@ -88,611 +83,6 @@ const model = {
   }),
 };
 
-/* ── What wakes a Bot (#wake-sim) ──────────────────────────────────────────────────────────────────────────────────────
-   Five triggers around Scout, flowing into it. Picking one plays a four-row timeline: the trigger fires, admission checks the Bot and
-   its Machine, the work runs (and holds at an Ask first step when it has one), and the result lands. "Pause Scout"
-   replays the same trigger as skipped (`bot_paused`, never replayed on Resume); "Machine offline" turns a scheduled run into
-   "Missed", never run later. The PR trigger carries the real watch modes. Styles live in /features/bots (.bwk). */
-const { PR_MODES } = month;
-/* Five ways to wake Scout, laid out as a hub: the triggers sit around the Bot and flow into it. Webhook means your CI or
-   backend calling the Action API with a scoped token (docs: extending/sdk § backend quickstart; secrets page "Scoped API
-   tokens and webhooks for CI"); an error alert is an alert email or Slack post landing in a Channel linked to the Bot, so
-   it is an ordinary allowed-sender message, not a separate monitoring integration. */
-const WAKES = {
-  schedule: {
-    label: 'Schedule', hint: 'Fridays 16:00', icon: 'clock', pos: [50, 19], above: true, title: 'Release readiness', sub: 'Fridays 16:00 · checks CI, versions and blockers', timed: true,
-    fire: ['Fri 16:00 · cron schedule', 'Release readiness starts on its own'],
-    work: ['Checks CI, versions and blockers', 'Ask first: send rc.2 to 38 testers'], hold: true,
-    land: ['Needs you on your phone', 'Send to testers · Not yet'],
-    say: 'Fridays at 16:00 Scout checks the release, then stops at the step you kept for yourself.',
-  },
-  pr: {
-    label: 'Pull request', hint: 'CI failed on #212', marks: ['github'], pos: [86, 40], title: 'Watch pull request #212', sub: 'Wakes on a CI failure or a PR comment, no polling', pr: true,
-    fire: ['CI failed on #212', 'A watched pull request changed'],
-    say: 'A watched pull request wakes the Bot only when CI fails or someone comments. The mode decides how far it goes.',
-  },
-  message: {
-    label: 'Team message', hint: 'Slack or Discord', icon: 'chat', pos: [72, 86], title: 'Message in #releases', sub: 'A linked Slack or Discord thread starts a Workflow run',
-    fire: ['Maya in #releases: “cut rc.3”', 'A Slack thread linked to Scout'],
-    admit: ['Admitted', 'Bot active · sender on the allowlist'],
-    work: ['Runs the Release readiness workflow', 'Same rules, same memory'], hold: false,
-    land: ['Result posted back to #releases', 'In the same thread'],
-    say: 'A message from an allowed sender starts a Workflow run, and its final result goes back to the conversation.',
-  },
-  webhook: {
-    label: 'Webhook', hint: 'From your CI', icon: 'terminal', pos: [28, 86], title: 'Deploy finished', sub: 'Your pipeline calls the Action API with a scoped token',
-    fire: ['POST from CI · deploy finished', 'Your pipeline calls Happier’s Action API'],
-    admit: ['Admitted', 'Scoped token · not your full account'],
-    work: ['Runs the post-deploy smoke test', 'iPhone 15 and Pixel 8, in parallel'], hold: false,
-    land: ['Summary in Scout’s Work tab', '7 of 9 checks pass · 2 need a look'],
-    say: 'A step in your CI calls the Action API with a token scoped to this job, and Scout picks up from there.',
-  },
-  alert: {
-    label: 'Error alert', hint: 'Sentry email', icon: 'mail', pos: [14, 40], title: 'Alert in alerts@rye.example.com', sub: 'An alert email lands in a mailbox linked to Scout',
-    fire: ['Sentry: TypeError spike in checkout', 'Alert email in a linked mailbox'],
-    admit: ['Admitted', 'Bot active · sender allowed'],
-    work: ['Investigates read-only', 'Matches the stack trace to today’s deploy'], hold: false,
-    land: ['Report in Scout’s session', 'Likely cause, with a one-line fix to approve'],
-    say: 'An alert that reaches a linked Channel is just another allowed message: Scout investigates and reports back.',
-  },
-};
-const WK_ROWS = ['Trigger', 'Admission', 'Work', 'Result'];
-const WK_SVG = (d) => `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-const WK_GLYPH = {
-  clock: WK_SVG('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
-  terminal: WK_SVG('<path d="M9.5 6.5a3.5 3.5 0 1 1 5.2 3.06L17.5 15"/><path d="M6.6 11.8a3.5 3.5 0 1 0 4 5.2H16"/><circle cx="17.5" cy="16.5" r="2.4"/>'),
-  chat: WK_SVG('<path d="M4.5 5.5h15a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4.5 3.5v-3.5H4.5a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1z"/><path d="M8 10h8M8 13h5"/>'),
-  mail: WK_SVG('<rect x="3.5" y="6" width="17" height="12.5" rx="2.5"/><path d="m4.5 7.5 7.5 5.5 7.5-5.5"/>'),
-};
-// A straight wire from a trigger at (x, y) towards Scout at the centre, in a 100×100 box stretched over the hub. It starts
-// clear of the trigger's disc and stops short of the face.
-const wkPath = ([x, y]) => { const at = (t) => `${(x + (50 - x) * t).toFixed(2)} ${(y + (50 - y) * t).toFixed(2)}`; return `M${at(y < 30 ? 0.3 : 0.24)} L${at(y < 30 ? 0.5 : 0.66)}`; };
-const wkIcon = (w, size = 22) => (w.marks ? `<span class="bwk__marks">${w.marks.map((m) => dotMark(m, w.marks.length > 1 ? size - 4 : size)).join('')}</span>` : WK_GLYPH[w.icon]);
-const wakeHTML = () => `<div class="bwk" data-wk data-trig="schedule" data-mode="autoFix" data-bot="idle">
-    <div class="ed-plate bwk__stage" data-palette="sand" data-disc="0.5,0.64,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <div class="bwk__hub">
-        <svg class="bwk__wires" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-          ${Object.entries(WAKES).map(([id, w]) => `<path class="bwk__wire" data-wk-wire="${id}" d="${wkPath(w.pos)}" pathLength="100"/><path class="bwk__pulse" data-wk-pulse="${id}" d="${wkPath(w.pos)}" pathLength="100"/>`).join('')}
-        </svg>
-        <div class="bwk__core" aria-live="off">
-          <span class="bwk__halo" aria-hidden="true"></span>
-          <canvas class="bwk__face" data-wk-face aria-hidden="true"></canvas>
-          <p class="bwk__name"><b>Scout</b><small>MacBook Pro · Claude Code</small></p>
-          <p class="bwk__state" data-wk-state><i aria-hidden="true"></i><span>Listening</span></p>
-        </div>
-        <div class="bwk__trigs" role="radiogroup" aria-label="What wakes Scout">
-          ${Object.entries(WAKES).map(([id, w], i) => `<button type="button" role="radio" class="bwk__node${w.above ? ' bwk__node--above' : ''}" style="--x:${w.pos[0]}%;--y:${w.pos[1]}%" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-wk-trig="${id}"><span class="bwk__glyph">${wkIcon(w)}</span><b>${esc(w.label)}</b><small>${esc(w.hint)}</small></button>`).join('')}
-        </div>
-      </div>
-      <div class="bwk__dock">
-        <div class="bwk__card" aria-label="The trigger you picked">
-          <p class="bwk__trig"><span class="bwk__glyph bwk__glyph--sm" data-wk-glyph></span><span><b data-wk-title></b><small data-wk-sub></small></span></p>
-          <div class="bwk__modes" data-wk-modes hidden>
-            <p class="bwk__ml" id="wk-ml">When this pull request changes</p>
-            <div class="bwk__mseg" role="radiogroup" aria-labelledby="wk-ml">${Object.entries(PR_MODES).map(([id, m]) => `<button type="button" role="radio" aria-checked="${id === 'autoFix'}" data-wk-mode="${id}">${m.label}</button>`).join('')}</div>
-            <p class="bwk__mdesc" data-wk-mdesc></p>
-          </div>
-          <div class="bwk__sws">
-            <label class="ed-sw bwk__sw"><input type="checkbox" data-wk-pause><span class="ed-sw__track" aria-hidden="true"></span><span>Pause Scout</span></label>
-            <label class="ed-sw bwk__sw" data-wk-offwrap><input type="checkbox" data-wk-off><span class="ed-sw__track" aria-hidden="true"></span><span>Machine offline</span></label>
-          </div>
-          <button type="button" class="ed-bars__replay bwk__replay" data-wk-replay>${AGAIN}<span>Replay</span></button>
-        </div>
-        <section class="bwk__run" aria-label="What happens">
-          <p class="bwk__runh"><b>This run</b><small data-wk-runsub></small></p>
-          <ol class="bwk__line">
-            ${WK_ROWS.map((r, i) => `<li class="bwk__row" data-wk-row="${i}" data-st="idle"><i class="bwk__dot" aria-hidden="true"></i><span><small>${r}</small>${wkRowCells(i)}</span></li>`).join('')}
-          </ol>
-        </section>
-      </div>
-    </div>
-    <div class="tm__foot bwk__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-wk-status></span>${reserveHTML(wkSays())}</p><p class="tm__note">A run that was skipped is never repeated on its own.</p></div>
-  </div>`;
-
-const WK_SKIP_SAY = 'Skipped while Scout is paused. Work already running finishes, and this run is never replayed when you resume.';
-const WK_MISS_SAY = 'This run was missed because its machine was offline at the scheduled time. It never runs late on its own: reschedule it or choose Run now.';
-/* Every caption the wake demo can show; the status line reserves the longest (engines/reserve.js), so it never resizes. */
-const wkSays = () => [...Object.values(WAKES).map((w) => w.say), ...Object.values(PR_MODES).map((p) => `${p.label}: ${p.desc}`), WK_SKIP_SAY, WK_MISS_SAY].filter(Boolean).map(esc);
-// One run of the timeline: four rows [state, line, detail], where it ends, and the caption.
-function wkPlan(trig, mode, paused, offline) {
-  const w = WAKES[trig], p = w.pr ? PR_MODES[mode] : null;
-  const work = p ? p.work : w.work, land = p ? p.land : w.land, hold = p ? p.hold : w.hold;
-  if (paused) return { end: 'skip', rows: [['ok', ...w.fire], ['skip', 'Skipped · Bot paused', 'Scout is paused'], ['off', 'Not run', 'Running work finishes'], ['off', 'Not replayed on Resume', 'Nothing piles up']],
-    say: WK_SKIP_SAY };
-  if (w.timed && offline) return { end: 'miss', rows: [['ok', ...w.fire], ['skip', 'Machine offline', 'MacBook Pro was asleep at the scheduled time'], ['off', 'Not run', 'Never run later'], ['hold', 'Missed', 'Reschedule it or choose Run now']],
-    say: WK_MISS_SAY };
-  return { end: hold ? 'wait' : 'done', rows: [['ok', ...w.fire], ['ok', ...(w.admit || ['Admitted', 'Bot active · Machine online'])], [hold ? 'hold' : 'ok', ...work], [hold ? 'wait' : 'ok', ...land]],
-    say: p ? `${p.label}: ${p.desc}` : w.say };
-}
-/* Each row's line and detail keep their height in the run that plays on its own (engines/reserve.js), so the page never
-   moves while it plays. Every trigger's longest lines would add about 30 px on phones; a trigger you pick may move it. */
-const WK_FIRST = { trig: 'schedule', mode: 'autoFix' };
-const wkRowCells = (i) => {
-  const row = wkPlan(WK_FIRST.trig, WK_FIRST.mode, false, false).rows[i];
-  return `<b class="ed-reserve"><span data-wk-b></span>${reserveHTML([esc(row[1])])}</b><em class="ed-reserve"><span data-wk-em></span>${reserveHTML([esc(row[2])])}</em>`;
-};
-const WK_STATE = { idle: 'Listening', wake: 'Waking', run: 'Working', wait: 'Waiting for you', done: 'Done', skip: 'Skipped · paused', miss: 'Missed · Machine offline' };
-function mountWake(sec) {
-  const root = sec.querySelector('[data-wk]');
-  const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const rows = qa('[data-wk-row]'), status = q('[data-wk-status]'), pause = q('[data-wk-pause]'), off = q('[data-wk-off]');
-  let { trig, mode } = WK_FIRST, timers = [], started = false;
-  const stop = () => { timers.forEach(clearTimeout); timers = []; };
-  const setBot = (st) => { root.dataset.bot = st; q('[data-wk-state] span').textContent = WK_STATE[st]; };
-  const plan = () => wkPlan(trig, mode, pause.checked, off.checked);
-  const paintRow = (el, [st, b, em]) => { el.dataset.st = st; el.querySelector('[data-wk-b]').textContent = b; el.querySelector('[data-wk-em]').textContent = em; const d = el.querySelector('.bwk__dot'); d.innerHTML = st === 'ok' ? CHECK : st === 'skip' || st === 'off' ? DASH : st === 'hold' ? HOLD : ''; };
-  // Replaying restarts the pulse on the picked wire: drop the class, force a style flush, add it back.
-  const fire = () => { const p = q(`[data-wk-pulse="${trig}"]`); qa('[data-wk-pulse]').forEach((x) => x.classList.remove('is-go')); void p.getBoundingClientRect(); p.classList.add('is-go'); };
-  const play = (anim = true) => {
-    stop(); started = true;
-    const P = plan();
-    rows.forEach((r) => { r.dataset.st = 'idle'; });
-    status.textContent = '';
-    if (!anim || reduced()) { rows.forEach((r, i) => paintRow(r, P.rows[i])); setBot(P.end); status.textContent = P.say; return; }
-    fire(); setBot('wake');
-    const T0 = 900;
-    P.rows.forEach((row, i) => {
-      timers.push(setTimeout(() => { rows[i].dataset.st = 'run'; rows[i].querySelector('[data-wk-b]').textContent = row[1]; rows[i].querySelector('[data-wk-em]').textContent = ''; if (i === 2 && P.end !== 'skip' && P.end !== 'miss') setBot('run'); }, T0 + i * 760));
-      timers.push(setTimeout(() => paintRow(rows[i], row), T0 + i * 760 + 520));
-    });
-    timers.push(setTimeout(() => { status.textContent = P.say; setBot(P.end); }, T0 + P.rows.length * 760));
-  };
-  const sync = () => {
-    const w = WAKES[trig];
-    root.dataset.trig = trig;
-    q('[data-wk-title]').textContent = w.title; q('[data-wk-sub]').textContent = w.sub; q('[data-wk-runsub]').textContent = w.label;
-    const g = q('[data-wk-glyph]'); g.innerHTML = wkIcon(w, 20); paintMarks(g, theme());
-    q('[data-wk-modes]').hidden = !w.pr;
-    q('[data-wk-mdesc]').textContent = PR_MODES[mode].desc;
-    q('[data-wk-offwrap]').hidden = !w.timed;
-    qa('[data-wk-trig]').forEach((b) => { const on = b.dataset.wkTrig === trig; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
-    qa('[data-wk-wire]').forEach((p) => p.classList.toggle('is-on', p.dataset.wkWire === trig));
-    qa('[data-wk-mode]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.wkMode === mode)));
-  };
-  qa('[data-wk-trig]').forEach((b) => b.addEventListener('click', () => { trig = b.dataset.wkTrig; sync(); play(); }));
-  qa('[data-wk-mode]').forEach((b) => b.addEventListener('click', () => { mode = b.dataset.wkMode; sync(); play(); }));
-  q('.bwk__trigs').addEventListener('keydown', (e) => {
-    const k = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!k) return; e.preventDefault();
-    const ids = Object.keys(WAKES); trig = ids[(ids.indexOf(trig) + k + ids.length) % ids.length]; sync(); play();
-    q(`[data-wk-trig="${trig}"]`).focus();
-  });
-  pause.addEventListener('change', () => play());
-  off.addEventListener('change', () => play());
-  q('[data-wk-replay]').addEventListener('click', () => play());
-  // Scout's real face (the app's BotFace raster) and the trigger marks repaint with the theme.
-  const face = q('[data-wk-face]');
-  const paint = (t) => { paintMarks(root, t); import('../engines/cast.js').then(({ paintBot }) => paintBot(face, 'scout', { size: matchMedia('(max-width: 760px)').matches ? 72 : 104, theme: t })); };
-  paint(theme()); onTheme(paint);
-  sync(); status.textContent = WAKES[trig].say;
-  // Under reduced motion the timeline is shown whole from the start; otherwise it plays when it scrolls into view.
-  if (reduced()) play(false);
-  new IntersectionObserver(([e]) => { if (e.isIntersecting && !started) play(); }, { threshold: 0.35 }).observe(q('.bwk__stage'));
-}
-
-/* ── Run it from the chat (#chat-control) ──────────────────────────────────────────────────────────────────────────────
-   One neutral chat thread (no vendor chrome) per Channel: a teammate asks, Slack shows its content-free status message, the
-   Bot asks for approval and an allowed person answers with `/allow 3f2a` (owner opt-in; Email and GitHub approve in
-   Happier), then the reply lands. Beside it, what each link supports, from channels.mdx § Binding support. There is no
-   custom bot identity: replies come from your Channel bot. Styles live in /features/bots (.bcc). */
-const CC = {
-  slack: { name: 'Slack', where: '#releases', kind: 'Channel thread', who: 'Maya', status: true, chat: true,
-    caps: { files: true, perThread: true, start: false, status: true } },
-  discord: { name: 'Discord', where: '#release-0-3', kind: 'Channel', who: 'Maya', status: false, chat: true,
-    caps: { files: true, perThread: true, start: true, status: false } },
-  telegram: { name: 'Telegram', where: 'Ops on-call', kind: 'Forum topic', who: 'Maya', status: false, chat: true,
-    caps: { files: true, perThread: true, start: true, status: false } },
-  email: { name: 'Email', where: 'releases@rye.example.com', kind: 'Mailbox', who: 'Maya', status: false, chat: false,
-    caps: { files: true, perThread: true, start: true, status: false } },
-  github: { name: 'GitHub', where: 'rye/shop · PR #212', kind: 'Pull request', who: 'Maya', status: false, chat: false, poll: true,
-    caps: { files: false, perThread: false, start: false, status: false } },
-};
-const CC_CAPS = [
-  ['files', 'Files in', 'Text only'],
-  ['perThread', 'A session per thread', 'One session for the link'],
-  ['start', 'The Bot starts new threads', 'Replies in existing threads'],
-  ['status', 'Live status message', 'Ordinary replies'],
-];
-const ccLabel = (p) => `${p.name} · ${p.where}`;
-/* The chat-control captions; the status line reserves the longest (engines/reserve.js), so it never resizes. */
-const CC_SAY = {
-  idle: 'Link a conversation to a Bot and run it from there.',
-  ask: (P) => `${ccLabel(P)}: a teammate asks Scout without opening Happier.`,
-  wait: (P) => (P.chat ? 'Scout waits. An allowed person answers in the thread with /allow; approvals from the chat are opt-in, one request or the whole session.' : `Scout waits. ${P.name} approvals happen in Happier, on any device.`),
-  done: (P) => (P.chat ? `Approved from ${P.name} with /allow. Scout finished, and the reply landed in the same thread.` : `Approved in Happier. Scout finished, and the reply landed back in ${P.name}.`),
-};
-const ccSays = () => [CC_SAY.idle, ...Object.values(CC).flatMap((P) => [CC_SAY.ask(P), CC_SAY.wait(P), CC_SAY.done(P)])].map(esc);
-const ccSteps = (id) => {
-  const p = CC[id];
-  const ask = id === 'github' ? '@scout why did CI fail on this PR?' : id === 'email' ? 'Is the rc.2 build healthy? Can it go to testers?' : '@Scout is the rc.2 build healthy?';
-  const out = [{ k: 'you', text: ask }];
-  if (p.status) out.push({ k: 'status', steps: ['Received', 'Working', 'Waiting for approval'] });
-  out.push({ k: 'bot', text: id === 'github' ? 'test:e2e failed on a flaky retry in checkout.spec.ts. I have a one-line fix ready.' : 'Smoke tests pass on the iPhone 15 and Pixel 8. rc.2 is ready for the 38 testers.' });
-  out.push(p.chat
-    ? { k: 'ask', text: id === 'github' ? 'Push the fix to this branch?' : 'Send rc.2 to the 38 TestFlight testers?', cmd: '/allow 3f2a' }
-    : { k: 'askapp', text: id === 'github' ? 'Push the fix to this branch?' : 'Send rc.2 to the 38 TestFlight testers?' });
-  return out;
-};
-const ccDone = (id) => (id === 'github' ? 'Pushed the fix. CI is green on #212.' : 'Sent. rc.2 is on TestFlight for 38 testers.');
-const ccItem = (s) => {
-  if (s.k === 'you') return `<div class="bcc__msg"><span class="bcc__av" aria-hidden="true">M</span><p><b>Maya</b><span>${esc(s.text)}</span></p></div>`;
-  if (s.k === 'status') return `<p class="bcc__status" data-cc-status><i></i><span>${s.steps[0]}</span><small>no message content is shown</small></p>`;
-  if (s.k === 'bot') return `<div class="bcc__msg bcc__msg--bot"><span class="bcc__av" aria-hidden="true"><canvas data-dot-icon="bot" data-size="18"></canvas></span><p><b>Scout <em>Bot</em></b><span>${esc(s.text)}</span></p></div>`;
-  if (s.k === 'ask') return `<div class="bcc__ask" data-cc-ask><p class="bcc__askh"><i></i>Needs approval · ${esc(s.text)}</p><p class="bcc__askc">Reply <code>/allow 3f2a</code> or <code>/deny 3f2a</code></p></div><button type="button" class="bcc__you" data-cc-allow><span class="bcc__av" aria-hidden="true">Y</span><code>${esc(s.cmd)}</code><small>Send</small></button>`;
-  return `<div class="bcc__ask" data-cc-ask><p class="bcc__askh"><i></i>Needs approval · ${esc(s.text)}</p><p class="bcc__askc">Waits in Needs you, in Happier and on your phone</p></div><button type="button" class="bcc__you bcc__you--app" data-cc-allow><span class="bcc__av" aria-hidden="true">Y</span><span>Approve in Happier</span></button>`;
-};
-/* What sync() draws for a channel, shared by the server HTML (Slack, before the walkthrough) and the mount, so the window
-   and its side list have their final height before the script arrives. */
-const ccCmds = (P) => (P.chat
-  ? `<span>In this thread</span>${['/allow', '/deny', '/answer', '/stop', '/new', '/resume'].map((c) => `<code>${c}</code>`).join('')}`
-  : `<span>Approvals and answers</span>wait in Needs you, in Happier and on your phone`);
-const ccCap = (id, k) => {
-  const P = CC[id];
-  const [, yes, no] = CC_CAPS.find((c) => c[0] === k);
-  const on = P.caps[k];
-  const small = k === 'files' && !on ? (P.poll ? 'polling, no webhook' : '') : k === 'status' && on ? 'received · working · finished' : k === 'start' && on ? (id === 'email' ? 'a new email thread' : id === 'telegram' ? 'a forum topic' : 'a public thread') : '';
-  return { on, icon: on ? CHECK : DASH, b: on ? yes : no, small };
-};
-const ccCapHTML = (id, k) => { const c = ccCap(id, k); return `<li data-cc-cap="${k}"${c.on ? ' data-on' : ''}><i>${c.icon}</i><span><b>${esc(c.b)}</b><small>${esc(c.small)}</small></span></li>`; };
-const chatHTML = () => `<div class="bcc" data-cc data-p="slack">
-    <div class="tm__top" data-quiet>
-      <div class="seg bcc__segs" role="radiogroup" aria-label="Channel">
-        ${Object.entries(CC).map(([id, p], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-cc-p="${id}">${dotMark(id, 16)}${p.name}</button>`).join('')}
-      </div>
-      <button type="button" class="ed-bars__replay" data-cc-replay>${AGAIN}<span>Replay</span></button>
-    </div>
-    <div class="ed-plate bcc__stage" data-palette="glacier" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <figure class="bcc__win" aria-label="A linked conversation with a Bot">
-        <div class="bcc__bar"><span data-cc-mark>${dotMark('slack', 20)}</span><span class="bcc__ttl"><b data-cc-where>#releases</b><small data-cc-kind>Slack · Channel thread · linked to Scout</small></span></div>
-        <div class="bcc__feed" role="log" aria-label="The conversation"><div class="bcc__items" data-cc-feed></div></div>
-        <p class="bcc__cmds" data-cc-cmds>${ccCmds(CC.slack)}</p>
-      </figure>
-      <aside class="bcc__side" aria-label="What this link supports">
-        <p class="ts__h" data-cc-cap-h>Slack link supports</p>
-        <ul class="bcc__caps">${CC_CAPS.map(([k]) => ccCapHTML('slack', k)).join('')}</ul>
-        <p class="ts__h">Every link has</p>
-        <ul class="bcc__ctl">
-          <li><b>Who can talk to it</b><small>an allowlist of people</small></li>
-          <li><b>Permission ceiling</b><small>per conversation</small></li>
-          <li><b>Replies only or Mirror Session</b><small>what goes back</small></li>
-          <li><b>Pause</b><small>nothing is deleted</small></li>
-        </ul>
-      </aside>
-    </div>
-    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve" tabindex="-1"><span aria-live="polite" data-cc-say>${esc(CC_SAY.idle)}</span>${reserveHTML(ccSays())}</p><p class="tm__note">Approving from the chat is off until you turn it on.</p></div>
-  </div>`;
-
-function mountChat(sec) {
-  const root = sec.querySelector('[data-cc]');
-  const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const feed = q('[data-cc-feed]'), say = q('[data-cc-say]');
-  let p = 'slack', timers = [], visible = false, started = false, waiting = false, auto = 0;
-  const paint = (el) => { paintMarks(el, theme()); import('../engines/doticon.js').then(({ paintDotIcon, DOT_ICONS }) => el.querySelectorAll('canvas[data-dot-icon]').forEach((c) => paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size: +c.dataset.size, theme: theme(), pitch: 1.8, depth: 0.9, accent: 0.5 }))); };
-  const stop = () => { timers.forEach(clearTimeout); timers = []; clearTimeout(auto); };
-  const later = (fn, ms) => timers.push(setTimeout(fn, ms));
-  const add = (html) => {
-    const tmp = document.createElement('div'); tmp.innerHTML = html;
-    [...tmp.children].forEach((el) => { if (!reduced()) { el.classList.add('is-new'); requestAnimationFrame(() => requestAnimationFrame(() => el.classList.remove('is-new'))); } feed.appendChild(el); });
-    paint(feed);
-  };
-  const setStatus = (t) => { const s = q('[data-cc-status] span'); if (s) s.textContent = t; };
-  const approve = () => {
-    if (!waiting) return; waiting = false; clearTimeout(auto);
-    const btn = q('[data-cc-allow]'), card = q('[data-cc-ask]');
-    if (btn) { btn.disabled = true; btn.dataset.sent = ''; }
-    if (card) card.dataset.done = '';
-    if (document.activeElement === btn) say.parentElement.focus();
-    setStatus('Finished'); q('[data-cc-status]')?.setAttribute('data-done', '');
-    add(`<div class="bcc__msg bcc__msg--bot"><span class="bcc__av" aria-hidden="true"><canvas data-dot-icon="bot" data-size="18"></canvas></span><p><b>Scout <em>Bot</em></b><span>${esc(ccDone(p))}</span></p></div>`);
-    say.textContent = CC_SAY.done(CC[p]);
-  };
-  const sync = () => {
-    const P = CC[p];
-    root.dataset.p = p;
-    qa('[data-cc-p]').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.ccP === p)));
-    const m = q('[data-cc-mark]'); m.innerHTML = dotMark(p, 20); paint(m);
-    q('[data-cc-where]').textContent = P.where; q('[data-cc-kind]').textContent = `${P.name} · ${P.kind} · linked to Scout`;
-    q('[data-cc-cap-h]').textContent = `${P.name} link supports`;
-    q('[data-cc-cmds]').innerHTML = ccCmds(P);
-    qa("[data-cc-cap]").forEach((li) => {
-      const c = ccCap(p, li.dataset.ccCap);
-      li.toggleAttribute('data-on', c.on); li.querySelector('i').innerHTML = c.icon;
-      li.querySelector('b').textContent = c.b;
-      li.querySelector('small').textContent = c.small;
-    });
-  };
-  const play = () => {
-    stop(); started = true; waiting = false; feed.innerHTML = '';
-    const steps = ccSteps(p), P = CC[p];
-    say.textContent = CC_SAY.ask(P);
-    if (reduced()) {
-      steps.forEach((s) => add(ccItem(s))); if (P.status) setStatus('Waiting for approval');
-      waiting = true; armAsk(); return;
-    }
-    let t = 400;
-    steps.forEach((s) => {
-      later(() => {
-        add(ccItem(s));
-        if (s.k === 'status') { later(() => setStatus('Working'), 700); later(() => setStatus('Waiting for approval'), 1900); }
-        if (s.k === 'ask' || s.k === 'askapp') { waiting = true; armAsk(); say.textContent = CC_SAY.wait(P); }
-      }, t);
-      t += s.k === 'status' ? 2400 : 1100;
-    });
-  };
-  function armAsk() {
-    const b = q('[data-cc-allow]'); if (b && !b.dataset.armed) { b.dataset.armed = ''; b.addEventListener('click', approve); }
-    clearTimeout(auto);
-    if (reduced() || !visible) return;
-    auto = setTimeout(() => { const btn = q('[data-cc-allow]'); if (!btn || !waiting) return; btn.classList.add('is-press'); auto = setTimeout(approve, 380); }, 4200);
-  }
-  qa('[data-cc-p]').forEach((b) => b.addEventListener('click', () => { if (b.dataset.ccP === p) return; p = b.dataset.ccP; sync(); play(); }));
-  q('.bcc__segs').addEventListener('keydown', (e) => {
-    const k = { ArrowRight: 1, ArrowLeft: -1 }[e.key]; if (!k) return; e.preventDefault();
-    const ids = Object.keys(CC); p = ids[(ids.indexOf(p) + k + ids.length) % ids.length]; sync(); play(); q(`[data-cc-p="${p}"]`).focus();
-  });
-  q('[data-cc-replay]').addEventListener('click', play);
-  sync(); say.textContent = CC_SAY.idle;
-  new IntersectionObserver(([e]) => { visible = e.isIntersecting; if (visible && !started) play(); else if (visible && waiting) armAsk(); else if (!visible) clearTimeout(auto); }, { threshold: 0.35 }).observe(q('.bcc__stage'));
-}
-
-
-/* ── Memory receipts with Undo (#memory-receipts) ───────────────────────────────────────────────────────────────────────
-   The plan's C6 journey with the app's own strings (memoryContext.memory, questions): an answered question marked
-   "Applies from now on" offers Remember this → the Save as decision sheet, seeded with the question, the chosen answer and
-   its source → a similar saved fact asks Update it / Replace it / Keep both, and the main button names the effect → the
-   question card says Saved and the decision lands in the Memory document, approved by you → Forget leaves a
-   "Forgot 1 fact · Undo" notice, and Undo puts the row back in place. Styles live in /features/bots (.bmr). */
-const MR_OLD = { text: 'Builds go to all 38 testers on Fridays', reason: 'Testers expect a build every week', who: 'approved by Ana', when: 'Mar 3' };
-const MR_NEW = { text: 'Only the internal team gets a build until the smoke test passes', reason: 'Check 7 clears the app’s data', who: 'approved by you', when: 'Just now' };
-const MR_KEEP = { text: 'Retry cap: 5 attempts, backoff from 800 ms, jitter', reason: 'Deploys drain for up to 8 s', who: 'approved by you', when: 'Oct 18' };
-const MR_CHOICES = {
-  update: { label: 'Update it', hint: 'Corrects the saved fact. Its source and approval stay.', cta: 'Update decision' },
-  replace: { label: 'Replace it', hint: 'The saved fact moves to history. Agents only see the new one.', cta: 'Replace decision' },
-  both: { label: 'Keep both', hint: 'Saves the new fact next to the saved one.', cta: 'Keep both' },
-};
-// The app's own glyphs for these surfaces (Phosphor names in apps/ui): seal-check, dots-three, pencil, trash, quotes, archive.
-const MR_SVG = (d, s = 16, w = 1.7) => `<svg width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-const MR_SEAL = MR_SVG('<path d="M12 3.2l2.2 1.6 2.7-.1.8 2.6 2.2 1.6-.9 2.6.9 2.6-2.2 1.6-.8 2.6-2.7-.1L12 20.8l-2.2-1.6-2.7.1-.8-2.6-2.2-1.6.9-2.6-.9-2.6 2.2-1.6.8-2.6 2.7.1z"/><path d="m8.8 12.2 2.2 2.2 4.2-4.4"/>');
-const MR_DOTS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5.5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="18.5" cy="12" r="1.6"/></svg>';
-const MR_PEN = MR_SVG('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13.5 6.5 4 4"/>', 15);
-const MR_TRASH = MR_SVG('<path d="M4.5 6.5h15M9.5 6.5V4.5h5v2M6.5 6.5l1 13h9l1-13"/>', 15);
-const MR_QUOTE = '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M10 6H5.5A1.5 1.5 0 0 0 4 7.5V12a1.5 1.5 0 0 0 1.5 1.5H8.5c0 2.2-1.2 3.6-3.5 4.2l.6 1.6C9 18.5 10 16 10 12.5zM20 6h-4.5A1.5 1.5 0 0 0 14 7.5V12a1.5 1.5 0 0 0 1.5 1.5h3c0 2.2-1.2 3.6-3.5 4.2l.6 1.6c3.4-.8 4.4-3.3 4.4-6.8z"/></svg>';
-const MR_NOTE = MR_SVG('<path d="M6.5 3.5h7l4 4v13h-11z"/><path d="M13.5 3.5v4h4M9 12.5h6M9 16h6"/>', 15);
-const MR_ARCHIVE = MR_SVG('<rect x="3.5" y="4.5" width="17" height="4.5" rx="1"/><path d="M5 9v9.5a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>', 15);
-// What the line under the window says at each step; it keeps the longest one's height (engines/reserve.js).
-const MR_SAY = {
-  ask: 'Release captain asked, you answered, and the answer applies from now on. Remember this turns it into a decision you can read.',
-  sheet: 'The sheet arrives filled in from the question, your answer and its source. A similar decision is already saved, so you choose what happens to it.',
-  replace: 'Saved as a decision. The Friday rule moved to history, so agents only load the new line.',
-  update: 'Updated in place. The decision keeps Ana’s original source and approval.',
-  both: 'Saved next to the Friday rule. Both lines load, so keep both only when both are true.',
-  forget: 'Forgotten facts go to the archive, never deleted. Undo puts it back where it was.',
-  undo: 'Back in place, with its reason, source and approver unchanged.',
-};
-/* The demo is one desktop Session window, drawn from the app's own components: the transcript with the answered
-   question card (AskUserQuestionView: "Answered by you", the answer, "Applies from now on" and a small secondary Remember
-   this button), the Save as decision sheet anchored to that button (SaveMemoryDecisionSheet + MemoryDuplicateChoice), and
-   the Work › Memory pane on the right (SessionMemorySection → MemoryDocumentBody rows: seal, fact, reason · approval,
-   time, "⋯" with Edit and Forget). Forget raises the app's notice "Forgot 1 fact · Undo". */
-const memoryHTML = () => `<div class="bmr" data-mr data-st="ask">
-    <div class="tm__top" data-quiet>
-      <p class="bmr__steps" aria-hidden="true"><span data-s="ask"><i>1</i>Answer</span><span data-s="sheet"><i>2</i>Save</span><span data-s="saved"><i>3</i>In memory</span><span data-s="undo"><i>4</i>Forget · Undo</span></p>
-      <button type="button" class="ed-bars__replay" data-mr-replay>${AGAIN}<span>Start over</span></button>
-    </div>
-    <div class="ed-plate bmr__stage" data-palette="sand" data-disc="0.5,0.62,1.05"><canvas class="art" aria-hidden="true"></canvas>
-      <figure class="aui aui--split bmr__app" aria-label="Release captain, a Bot, with its memory open beside the session">
-        <div class="aui__main bmr__main">
-          ${auiHead({ title: 'Release captain', sub: 'MacBook Pro · Claude Code' })}
-          <div class="aui-feed bmr__feed"><div class="aui-feed__in">
-            ${auiYou('Run the smoke tests on rc.2, then get build 412 onto TestFlight.')}
-            ${auiTools([{ g: 'terminal', name: 'Bash', detail: 'Smoke test on iPhone 15' }, { g: 'terminal', name: 'Bash', detail: 'Smoke test on Pixel 8' }])}
-            ${auiSay('Smoke tests pass on the iPhone 15 and Pixel 8. One question before I upload build 412.')}
-            <div class="bmr__tool" role="group" aria-label="An answered question">
-              <p class="bmr__sh">${auiIcon('check', 15)}<b>Answered by you</b></p>
-              <p class="bmr__qa"><small>Who gets rc.2 on TestFlight?</small><b>Internal team only. External testers wait for rc.3.</b></p>
-              <p class="bmr__tf"><span>Applies from now on</span><button type="button" class="aui-btn bmr__btn" data-mr-remember>Remember this</button></p>
-            </div>
-            ${auiSay('Uploading build 412 for the internal team.')}
-          </div></div>
-          ${auiComposer({ placeholder: 'Message Release captain', chips: [{ g: 'm:claude', label: 'Claude Code' }] })}
-          <section class="bmr__sheet" data-mr-sheet aria-label="Save as decision" hidden>
-            <p class="bmr__sheeth">${MR_SEAL}<span><b>Save as decision</b><small>Saves to this session’s memory</small></span></p>
-            <div class="bmr__sheetb">
-              <div class="bmr__dup">
-                <p class="bmr__duph">This memory already has something similar</p>
-                <p class="bmr__dupf"><span>Similar</span><b>${MR_OLD.text}</b><small>${MR_OLD.who} · ${MR_OLD.when}</small></p>
-                <p class="bmr__lbl">With the saved fact</p>
-                <div class="bmr__seg" role="radiogroup" aria-label="With the saved fact">
-                  ${Object.entries(MR_CHOICES).map(([id, c]) => `<button type="button" role="radio" aria-checked="${id === 'replace'}" tabindex="${id === 'replace' ? 0 : -1}" data-mr-choice="${id}">${c.label}</button>`).join('')}
-                </div>
-                <p class="bmr__hint" data-mr-hint></p>
-              </div>
-              <p class="bmr__field"><span>Decision</span><b>${MR_NEW.text}</b></p>
-              <p class="bmr__field"><span>Reason</span><b>${MR_NEW.reason}, so testers wait for a passing build.</b></p>
-              <p class="bmr__src">${MR_QUOTE}<span><small>Source · this answer</small>Who gets rc.2 on TestFlight? Internal team only.</span></p>
-              <p class="bmr__exp"><span>Expires</span><span class="bmr__seg bmr__seg--sm" aria-hidden="true"><i data-on>Never</i><i>On a date</i></span></p>
-            </div>
-            <p class="bmr__foot"><small>Approved by you, now</small><button type="button" class="aui-btn aui-btn--text" data-mr-cancel>Cancel</button><button type="button" class="aui-btn aui-btn--primary" data-mr-save>Replace decision</button></p>
-          </section>
-        </div>
-        <aside class="aui__side bmr__side" data-mr-doc aria-label="Release captain’s memory">
-          <p class="bmr__sideh"><b>Memory</b><small data-mr-count></small></p>
-          <p class="bmr__group">Decisions <span data-mr-n></span></p>
-          <ul class="bmr__rows" data-mr-rows></ul>
-          <p class="bmr__group">Notes <span>1</span></p>
-          <ul class="bmr__rows"><li class="bmr__row">${MR_NOTE}<span><b>Pixel 8 smoke tests run on build-vps</b><small>From Smoke test on Pixel 8 · Oct 12</small></span></li></ul>
-          <p class="bmr__arch" data-mr-arch hidden>${MR_ARCHIVE}<span><b>Archive</b><small>Replaced and forgotten facts. Searchable, never loaded.</small></span></p>
-        </aside>
-        <div class="bmr__toast" data-mr-notice role="status" hidden><span>Forgot 1 fact</span><button type="button" data-mr-undo>Undo</button></div>
-      </figure>
-    </div>
-    <div class="tm__foot" data-quiet><p class="tm__status ed-reserve" aria-live="polite" tabindex="-1" data-mr-say><span data-mr-say-t></span>${reserveHTML(Object.values(MR_SAY).map(esc))}</p><p class="tm__note">A Bot’s own memory edits wait for your approval, like any Ask first action.</p></div>
-  </div>`;
-
-function mountMemory(sec) {
-  const root = sec.querySelector('[data-mr]');
-  if (!root) return;
-  const q = (s) => root.querySelector(s), qa = (s) => [...root.querySelectorAll(s)];
-  const say = q('[data-mr-say]'), sayT = q('[data-mr-say-t]'), rowsEl = q('[data-mr-rows]'), sheet = q('[data-mr-sheet]'), notice = q('[data-mr-notice]'), arch = q('[data-mr-arch]');
-  const remember = q('[data-mr-remember]'), save = q('[data-mr-save]');
-  let choice = 'replace', rows = [], history = 0, forgotten = null, undone = false, auto = 0, glow = 0, touched = false, started = false, menuAt = -1;
-
-  const rowHTML = (r, i) => `<li class="bmr__row${r.fresh ? ' is-fresh' : ''}" data-i="${i}">${MR_SEAL}<span><b>${esc(r.text)}</b><small>${esc(r.who)} · ${esc(r.when)}</small></span><button type="button" class="bmr__more" data-mr-more="${i}" aria-haspopup="menu" aria-expanded="${menuAt === i}" aria-label="More for: ${esc(r.text)}">${MR_DOTS}</button>${menuAt === i ? `<span class="aui-pop bmr__menu" role="menu"><button type="button" role="menuitem" class="aui-pop__it" data-mr-edit>${MR_PEN}<span>Edit</span></button><button type="button" role="menuitem" class="aui-pop__it is-danger" data-mr-forget="${i}">${MR_TRASH}<span>Forget</span></button></span>` : ''}</li>`;
-  const paintRows = () => {
-    rowsEl.innerHTML = rows.map(rowHTML).join('');
-    q('[data-mr-n]').textContent = rows.length;
-    q('[data-mr-count]').textContent = `Always remembered: ${rows.length} ${rows.length === 1 ? 'fact' : 'facts'}`;
-    arch.hidden = !(history || forgotten);
-    rowsEl.querySelectorAll('[data-mr-more]').forEach((b) => b.addEventListener('click', () => { touch(); openMenu(+b.dataset.mrMore); }));
-    rowsEl.querySelectorAll('[data-mr-forget]').forEach((b) => b.addEventListener('click', () => { touch(); forget(+b.dataset.mrForget); }));
-    rowsEl.querySelectorAll('[data-mr-edit]').forEach((b) => b.addEventListener('click', () => { touch(); menuAt = -1; paintRows(); }));
-    // A new or restored row arrives with a soft wash that fades, like the app's MemoryFactArrival.
-    rows.forEach((r) => { r.fresh = false; });
-    clearTimeout(glow); glow = setTimeout(() => rowsEl.querySelectorAll('.is-fresh').forEach((li) => li.classList.remove('is-fresh')), 1800);
-  };
-  const openMenu = (i) => { menuAt = menuAt === i ? -1 : i; paintRows(); };
-  const setStage = (st) => { root.dataset.st = st; sheet.hidden = st !== 'sheet'; };
-  const reset = () => {
-    clearTimeout(auto); choice = 'replace'; history = 0; forgotten = null; undone = false; menuAt = -1;
-    rows = [{ ...MR_OLD }, { ...MR_KEEP }];
-    paintRows(); notice.hidden = true; setStage('ask');
-    remember.disabled = false; remember.textContent = 'Remember this'; delete remember.dataset.done;
-    syncChoice();
-    sayT.textContent = MR_SAY.ask;
-    arm();
-  };
-  const syncChoice = () => {
-    qa('[data-mr-choice]').forEach((b) => { const on = b.dataset.mrChoice === choice; b.setAttribute('aria-checked', String(on)); b.tabIndex = on ? 0 : -1; });
-    q('[data-mr-hint]').textContent = MR_CHOICES[choice].hint;
-    save.textContent = MR_CHOICES[choice].cta;
-  };
-  const openSheet = () => {
-    setStage('sheet'); remember.disabled = true;
-    sayT.textContent = MR_SAY.sheet;
-    arm();
-  };
-  const closeSheet = () => { setStage('ask'); remember.disabled = false; remember.focus(); };
-  const doSave = () => {
-    const fresh = { ...MR_NEW, fresh: true };
-    if (choice === 'replace') { rows = [fresh, { ...MR_KEEP }]; history = 1; }
-    else if (choice === 'update') { rows = [{ ...MR_NEW, who: 'approved by Ana', when: 'Mar 3', fresh: true }, { ...MR_KEEP }]; }
-    else rows = [fresh, { ...MR_OLD }, { ...MR_KEEP }];
-    menuAt = -1; paintRows(); setStage('saved');
-    remember.disabled = true; remember.textContent = 'Saved'; remember.dataset.done = '';
-    sayT.textContent = MR_SAY[choice];
-    if (document.activeElement === save) say.focus();
-    arm();
-  };
-  const forget = (i) => {
-    if (forgotten) return;
-    const li = rowsEl.querySelector(`[data-i="${i}"]`);
-    forgotten = { row: rows[i], i }; menuAt = -1;
-    const done = () => { rows = rows.filter((_, k) => k !== i); paintRows(); };
-    if (li && !reduced()) { li.classList.add('is-leaving'); li.querySelector('.bmr__menu')?.remove(); setTimeout(done, 320); } else done();
-    notice.hidden = false; setStage('undo');
-    sayT.textContent = MR_SAY.forget;
-    arm();
-  };
-  const undo = () => {
-    if (!forgotten) return;
-    rows = [...rows.slice(0, forgotten.i), { ...forgotten.row, fresh: true }, ...rows.slice(forgotten.i)];
-    forgotten = null; undone = true; paintRows(); notice.hidden = true; setStage('saved');
-    sayT.textContent = MR_SAY.undo;
-    say.focus();
-    clearTimeout(auto);
-  };
-  // A light self-run when nobody touches it: each step presses the next control after a pause.
-  function arm() {
-    clearTimeout(auto);
-    if (touched || reduced() || !started) return;
-    const st = root.dataset.st, last = rows.length - 1;
-    const press = (btn, next, wait = 3400) => { auto = setTimeout(() => { btn?.classList.add('is-press'); auto = setTimeout(() => { btn?.classList.remove('is-press'); next(); }, 380); }, wait); };
-    if (st === 'ask') press(remember, openSheet);
-    else if (st === 'sheet') press(save, doSave);
-    else if (st === 'saved' && !undone && menuAt < 0) press(rowsEl.querySelector(`[data-mr-more="${last}"]`), () => { openMenu(last); arm(); });
-    else if (st === 'saved' && !undone) press(rowsEl.querySelector(`[data-mr-forget="${menuAt}"]`), () => forget(menuAt), 1100);
-    else if (st === 'undo') press(q('[data-mr-undo]'), undo);
-  }
-  const touch = () => { touched = true; clearTimeout(auto); };
-  remember.addEventListener('click', () => { touch(); openSheet(); });
-  save.addEventListener('click', () => { touch(); doSave(); });
-  q('[data-mr-cancel]').addEventListener('click', () => { touch(); closeSheet(); });
-  q('[data-mr-undo]').addEventListener('click', () => { touch(); undo(); });
-  qa('[data-mr-choice]').forEach((b) => b.addEventListener('click', () => { touch(); choice = b.dataset.mrChoice; syncChoice(); }));
-  q('.bmr__seg[role="radiogroup"]').addEventListener('keydown', (e) => {
-    const k = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]; if (!k) return; e.preventDefault(); touch();
-    const ids = Object.keys(MR_CHOICES); choice = ids[(ids.indexOf(choice) + k + ids.length) % ids.length]; syncChoice(); q(`[data-mr-choice="${choice}"]`).focus();
-  });
-  root.addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (menuAt >= 0) { menuAt = -1; paintRows(); } else if (root.dataset.st === 'sheet') closeSheet(); });
-  q('[data-mr-replay]').addEventListener('click', () => { touched = false; reset(); });
-  const face = document.createElement('canvas'); face.setAttribute('aria-hidden', 'true'); q('.aui-head__mark').append(face);
-  const paintFace = (t) => import('../engines/cast.js').then(({ paintBot }) => paintBot(face, 'scout', { size: 28, theme: t }));
-  paintFace(theme()); onTheme(paintFace);
-  reset();
-  new IntersectionObserver(([e]) => { const was = started; started = e.isIntersecting; if (started && !was) arm(); else if (!started) clearTimeout(auto); }, { threshold: 0.35 }).observe(q('.bmr__stage'));
-}
-
-/* ── A name, a face and a place in your sidebar (#identity) ─────────────────────────────────────────────────────────────
-   Left: the app's "Choose a face" picker (BotFacePicker: Body tiles, the note "Seeded from this Bot; only its face changes.")
-   above the Bot it dresses, with the Bot motion setting (Settings › Appearance: Lively | Reactions only | Still). Faces are the
-   real BotFace rasters (cast.js paintBot). Right: the Bots group at the top of My work (lab list-B, cropped to the rail). */
-const ID_FACES = [['scout', 'Crab'], ['pip', 'Squid'], ['cleo', 'Cat'], ['atlas', 'Robot'], ['fern', 'Bean'], ['nova', 'UFO'], ['echo', 'Ghost'], ['remy', 'Pup']];
-const ID_MOTION = [['lively', 'Lively'], ['reactions', 'Reactions only'], ['still', 'Still']];
-/** A crop of a 2880×1880 lab frame as plain markup: margins in % of the box width keep it fluid at any size. */
-const labCrop = (name, [x, y, w, h], alt) => {
-  const img = (t) => `<img class="t-${t}" src="/r11/assets/lab/${name}-${t}.webp" alt="" loading="lazy" decoding="async" style="width:${(2880 / w * 100).toFixed(3)}%;margin-left:${(-x / w * 100).toFixed(3)}%;margin-top:${(-y / w * 100).toFixed(3)}%">`;
-  return `<div class="bt-crop" role="img" aria-label="${esc(alt)}" style="aspect-ratio:${w}/${h}">${img('dark')}${img('light')}</div>`;
-};
-const identityHTML = () => `<div class="bid" data-bid data-motion="lively">
-  <div class="bid__win aui">
-    <div class="bid__who">
-      <span class="bid__face" data-bid-face aria-hidden="true"></span>
-      <span class="bid__name"><b>Release captain</b><small>Gets each release out the door: notes, checks, builds and the go/no-go call with you.</small></span>
-    </div>
-    <div class="bid__pick">
-      <p class="bid__t">Choose a face</p>
-      <div class="bid__bodies" role="radiogroup" aria-label="Body">${ID_FACES.map(([id, label], i) => `<button type="button" role="radio" aria-checked="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-bid-body="${id}"><span data-bid-tile="${id}" aria-hidden="true"></span><small>${label}</small></button>`).join('')}</div>
-      <p class="bid__note">Seeded from this Bot; only its face changes. Or ask it to draw its own: “make yourself a cat”.</p>
-    </div>
-    <div class="bid__motion">
-      <p class="bid__t">Bot motion</p>
-      <span class="ed-seg" role="radiogroup" aria-label="Bot motion">${ID_MOTION.map(([id, label], i) => `<button type="button" role="radio" aria-checked="${i === 0}" data-bid-motion="${id}">${label}</button>`).join('')}</span>
-    </div>
-  </div>
-  <figure class="bid__roster">
-    ${labCrop('bots/list-B', [108, 268, 534, 1040], 'The Bots group at the top of My work: Release captain with two workers running, Support desk waiting on a refund reply, Dependency gardener blocked on a GitHub sign-in, PR reviewer with two workers, CI fixer idle, Docs keeper and Machine caretaker.')}
-    <figcaption>Bot faces show what’s happening at the top of My work. Choose a scrolling row or a grid, or hide the faces in the View menu.</figcaption>
-  </figure>
-</div>`;
-
-function mountIdentity(root) {
-  const bid = root.querySelector('[data-bid]'); if (!bid) return;
-  const big = document.createElement('canvas'); big.setAttribute('aria-hidden', 'true'); bid.querySelector('[data-bid-face]').append(big);
-  const tiles = [...bid.querySelectorAll('[data-bid-tile]')].map((el) => { const c = document.createElement('canvas'); c.setAttribute('aria-hidden', 'true'); el.append(c); return [el.dataset.bidTile, c]; });
-  let body = 'scout';
-  const small = () => matchMedia('(max-width: 760px)').matches;
-  const paint = (t) => import('../engines/cast.js').then(({ paintBot }) => {
-    paintBot(big, body, { size: small() ? 120 : 168, theme: t });
-    tiles.forEach(([id, c]) => paintBot(c, id, { size: small() ? 40 : 54, theme: t }));
-  });
-  const radios = [...bid.querySelectorAll('[data-bid-body]')];
-  const pick = (id, focus) => {
-    body = id;
-    radios.forEach((r) => { const on = r.dataset.bidBody === id; r.setAttribute('aria-checked', String(on)); r.tabIndex = on ? 0 : -1; if (on && focus) r.focus(); });
-    import('../engines/cast.js').then(({ paintBot }) => paintBot(big, body, { size: small() ? 120 : 168, theme: theme() }));
-    if (bid.dataset.motion !== 'still' && !reduced()) { bid.classList.remove('is-hop'); void bid.offsetWidth; bid.classList.add('is-hop'); }
-  };
-  radios.forEach((r) => r.addEventListener('click', () => pick(r.dataset.bidBody)));
-  bid.querySelector('.bid__bodies').addEventListener('keydown', (e) => {
-    const k = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key]; if (!k) return; e.preventDefault();
-    const i = ID_FACES.findIndex(([id]) => id === body); pick(ID_FACES[(i + k + ID_FACES.length) % ID_FACES.length][0], true);
-  });
-  bid.querySelectorAll('[data-bid-motion]').forEach((b) => b.addEventListener('click', () => {
-    bid.dataset.motion = b.dataset.bidMotion;
-    bid.querySelectorAll('[data-bid-motion]').forEach((o) => o.setAttribute('aria-checked', String(o === b)));
-  }));
-  paint(theme()); onTheme(paint);
-}
-
 /* ── Page ────────────────────────────────────────────────────────────────────────────────────────────────────────────── */
 export default {
   // The look around live scenes, and its styles.
@@ -710,11 +100,22 @@ export default {
   sections: [
     {
       type: 'custom',
+      id: 'make',
+      title: 'Write one sentence.<br>Then ask it something&nbsp;real.',
+      lede: 'Tell Happier what the Bot should take care of. It answers a real question right away, and you keep it only if you like what it says. No&nbsp;code.',
+      html: make.html,
+      mount: make.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
       id: 'identity',
       title: 'Give it a name, a face and a&nbsp;job.',
       lede: 'A Bot is a Session with a personality and its own instructions, so you can tell Release captain from CI fixer at a glance. Pick a body or ask the Bot to draw its own.',
-      html: identityHTML(),
-      mount: mountIdentity,
+      html: booth.html,
+      mount: booth.mount,
+      bleed: true,
     },
 
     {
@@ -729,24 +130,42 @@ export default {
 
     {
       type: 'custom',
-      id: 'wake-sim',
-      title: 'Five ways to wake a&nbsp;Bot.',
-      lede: 'Schedules, pull requests, team messages, CI webhooks and error alerts. Pick one and watch it run, stop at a risky step, or skip cleanly when the Bot is paused or its machine is offline.',
-      html: wakeHTML(),
-      mount: mountWake,
+      id: 'spotlights',
+      title: 'Every day has a&nbsp;door.',
+      lede: 'Give a Bot a cron schedule, an interval or a one-time <span class="nb">follow-up</span>. It’s there when its day comes, and if its computer is off, it waits and starts when the computer is back.',
+      html: month.html,
+      mount: month.mount,
+      bleed: true,
     },
 
     {
       type: 'custom',
-      id: 'spotlights',
-      title: 'On your calendar.<br>On your pull&nbsp;requests.',
-      lede: 'Give a Bot a cron schedule, an interval or a one-time <span class="nb">follow-up</span>, or let it watch a pull request and fix what fails in CI. Pause one Bot or all of them; skipped runs never pile up.',
-      html: month.html([
-        'Attach cron schedules, intervals, or one-time follow-ups like “Once at 14:00”',
-        'Watch pull requests in Notify, Analyse, Address, or Auto-fix mode (up to 3 fix attempts by default)',
-        'Pause one Bot or all of them anytime: running work finishes and skipped or offline runs never pile up',
-      ]),
-      mount: month.mount,
+      id: 'wake-sim',
+      title: 'Five ways to wake a&nbsp;Bot.',
+      lede: 'Schedules, pull requests, team messages, CI webhooks and error alerts. Press one and see what gets it out of&nbsp;bed.',
+      html: bed.html,
+      mount: bed.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'pr-watch',
+      title: 'A pull request breaks.<br>You hold the&nbsp;leash.',
+      lede: 'Let a Bot watch a pull request, and decide how far it goes when CI fails: Notify, Analyse, Address or <span class="nb">Auto-fix</span>.',
+      html: leash.html,
+      mount: leash.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'knows',
+      title: 'It shows you what it knows.<br>And what it&nbsp;doesn’t.',
+      lede: 'Your Bot goes through your last forty questions and lays them out for you: I know this, I need you here, I’ll ask you. Then you decide what may go out without&nbsp;you.',
+      html: knows.html,
+      mount: knows.mount,
+      bleed: true,
     },
 
     {
@@ -764,8 +183,8 @@ export default {
       id: 'memory-receipts',
       title: 'From your answer to its&nbsp;memory.',
       lede: 'Answer a question once and save it as a decision, with its reason and source. Settle look-alikes in one tap, and take back anything with Undo.',
-      html: memoryHTML(),
-      mount: mountMemory,
+      html: keep.html,
+      mount: keep.mount,
     },
 
     {
@@ -799,23 +218,13 @@ export default {
     },
 
     {
-      type: 'spotlights',
-      id: 'workers-more',
-      label: 'One goal, many workers',
-      items: [
-        {
-          id: 'workers',
-          wide: true,
-          title: 'One goal, many workers. Only real decisions reach you.',
-          text: 'Split a goal across worker sessions using agents and machines the Bot can run on. Attach ongoing sessions with Report to… and see which decisions need you.',
-          points: [
-            'Split one goal across parallel worker sessions on any installed agent or connected machine',
-            'Attach existing sessions to a Bot’s Work tab with “Report to…”',
-            'Answer batched permissions and questions in Needs you with Allow once or Deny',
-          ],
-          pic: { r11: 'bots/work-W1-top', size: DESK, crop: [714, 90, 2068, 1496], mcrop: [1904, 572, 872, 1003], alt: 'Release captain, a Happier Bot, running a scheduled release check across four worker sessions and pausing for your TestFlight decision. Needs you: the Smoke test on Pixel 8 worker asks one permission and one question, answerable in place with Allow once or Deny.' },
-        },
-      ],
+      type: 'custom',
+      id: 'workers',
+      title: 'One goal, many workers.<br>Only real decisions reach&nbsp;you.',
+      lede: 'A Bot splits its goal across worker sessions and keeps them all going. When one needs a decision, only you can give&nbsp;it.',
+      html: plates.html,
+      mount: plates.mount,
+      bleed: true,
     },
 
     {
@@ -833,8 +242,8 @@ export default {
       id: 'chat-control',
       title: 'Say yes from the&nbsp;chat.',
       lede: 'Link a Slack, Discord, Telegram, Email, or GitHub thread to a Bot. Steer it from the chat: send instructions, approve with <code>/allow</code> or <code>/answer</code>, and set per-room sender and permission ceilings.',
-      html: chatHTML(),
-      mount: mountChat,
+      html: chat.html,
+      mount: chat.mount,
     },
 
     {
@@ -882,45 +291,30 @@ export default {
       type: 'custom',
       id: 'templates',
       title: 'Start from a ready-made&nbsp;Bot.',
-      lede: 'Happier comes with Bots for reviews, CI, releases, support and standups, and the Store has more. Or hand yours to the team: any Bot you have taught becomes a template in a few taps. Every copy runs on its own owner’s Machine, with its owner’s accounts.',
+      lede: 'Happier comes with Bots for reviews, CI, releases, support and standups, and the Store has more. Or turn one you have taught into a template for the&nbsp;team.',
       html: box.html([
-        { id: 'ready', label: 'Ready-made Bots', title: 'Pick a ready-made Bot and make it yours.',
-          text: 'PR reviewer, CI fixer, Release captain, Support desk, Standup writer and more come with Happier. Read what each one does first and a sample of how it talks before you press Make my own.',
-          points: [
-            'See what it does first, the skills it comes with and the accounts it will ask for',
-            'Anything it would do on a schedule starts off until you turn it on',
-            'Or start a blank Bot, or describe the job and Happier drafts it with you',
-          ], },
-        { id: 'store', label: 'From the Store', title: 'Find more Bots in the Store.',
-          text: 'Templates published to the Store sit beside pets, themes, skills, MCP servers and plugins. Each listing shows what the Bot does first and everything it comes with, so nothing arrives as a surprise.',
-          points: [
-            'Skills, triggers, connections and its face, listed before you start',
-            'Triggers start off until you turn them on',
-            'Store templates are open to every Happier Account, including unencrypted ones',
-          ], },
-        { id: 'make', label: 'Make my own', title: 'Your copy runs on your Machine, with your accounts.',
-          text: 'Name your copy, pick the Machine and Agent it runs on, install or skip any missing software, and connect your own sign-ins. The author’s memory, conversations, Machines and sign-ins never come with it.',
-          points: [
-            'Found tools are used as they are; missing ones install only if you say so',
-            'Connected accounts are yours, through your own Credentials',
-            'The finished copy is an ordinary Bot you can change freely',
-          ], },
-        { id: 'give', label: 'Give a copy', title: 'Turn a Bot you have taught into a template.',
-          text: 'Open a Bot’s ⋯ and choose Give a copy. Pick which instructions, memory rules, skills and automations travel, then share it with people, a Team, a signed-in link, or publish it to the Store.',
-          points: [
-            'Choose memory rules one by one; facts about you stay out by default',
-            'Automations travel switched off, so a copy never runs before its owner says so',
-            'A template has no field for credentials at all',
-          ], },
-        { id: 'updates', label: 'Template updates', title: 'Review every update line by line before it lands.',
-          text: 'When the author ships a new version, you read their note and each changed line. Keep yours, take theirs or both, add or skip new skills, or skip the version. What your Bot has learned stays untouched.',
-          points: [
-            'Keep mine, Take theirs or Both, per change',
-            'New skills and newly required accounts are listed before you update',
-            'Skip a version, or stop following updates and keep an independent copy',
-          ], },
+        { id: 'ready', label: 'Ready-made Bots',
+          facts: [['Read it before you make it', 'Each one says what it does first, how it talks, which skills it comes with and which accounts it will ask for. Then press Make my own.'], ['Schedules start off', 'Anything it would do by itself waits until you turn it on.'], ['Or start from nothing', 'Begin with a blank Bot, or <a href="#make">write one sentence</a> and Happier drafts it with you.']] },
+        { id: 'store', label: 'From the Store',
+          facts: [['Find more Bots in the Store', 'Templates sit beside pets, themes, skills, MCP servers and plugins. <a href="/features/store">How the Store works</a>.'], ['No surprises', 'Skills, triggers, connections and its face are listed before you start. Triggers start off until you turn them on.'], ['Open to everybody', 'Store templates work with every Happier Account, including unencrypted ones.']] },
+        { id: 'make', label: 'Make my own',
+          facts: [['Your Machine, your accounts', 'Name your copy, pick the Machine and Agent it runs on, and connect your own sign-ins through Credentials. Every copy runs on its own owner’s Machine.'], ['Nothing installs by itself', 'Tools it finds are used as they are. Missing ones install only if you say so, or you skip them.'], ['It starts clean', 'The author’s memory, conversations, Machines and sign-ins never come with it. The copy is an ordinary Bot you can change freely.']] },
+        { id: 'give', label: 'Give a copy',
+          facts: [['Turn a Bot you taught into a template', 'Open its ⋯ and choose Give a copy. Pick the instructions, skills and automations that travel. It’s for one person, your team or <a href="/community#with-whom">everybody</a>.'], ['Memory, rule by rule', 'You choose each one. Facts about you stay out by default.'], ['Automations travel switched off', 'A copy never runs before its owner says so.'], ['There is no place for a key', 'A template has no field for credentials at all.']] },
+        { id: 'updates', label: 'Template updates',
+          facts: [['Line by line', 'When the author ships a new version, you read their note and each changed line: Keep mine, Take theirs or Both, per change.'], ['What it learned stays', 'An update never touches your Bot’s memory.'], ['New things are listed first', 'New skills and newly required accounts, before you update.'], ['Or don’t', 'Skip a version, or stop following updates and keep an independent copy.']] },
       ]),
       mount: box.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'ask-happier',
+      title: 'Not sure where to start?<br>Ask&nbsp;Happier.',
+      lede: 'One Bot already knows the whole menu: Happier itself. It sets things up with you, shows you what else there is, and tells you what an update changed for&nbsp;you.',
+      html: menu.html,
+      mount: menu.mount,
       bleed: true,
     },
 
@@ -983,23 +377,27 @@ export default {
       lede: 'Pick one to jump to how it works.',
       items: [
         // Delegate
+        { icon: 'file', href: '#make', title: 'Make one from a sentence', text: 'See it answer a real question before you keep it. For customers, mornings, a shop or a pile of notes.' },
         { icon: 'agent', href: '#how-it-works', title: 'Give a Bot a standing job', text: 'Any session becomes a Bot with its own instructions, memory, skills, Machine and agent.' },
         { icon: 'palette', href: '#identity', title: 'A name and a face you recognise', text: 'Pick a body, let it draw its own, and choose how lively it is.' },
         { icon: 'subagents', href: '#workers', title: 'Lead parallel workers', text: 'One Bot splits a goal across worker sessions and Machines.' },
         { icon: 'sessions', href: '#workers', title: 'Put any session under a Bot', text: '“Report to…” hands ongoing work to a Bot’s Work tab.' },
         // Wake
-        { icon: 'clock', href: '#wake-sim', title: 'Wake on schedules and one-time follow-ups', text: 'Cron, intervals or “Once at 14:00”; missed runs never pile up.' },
-        { icon: 'review', href: '#wake-sim', title: 'Watch a pull request until it’s green', text: 'Notify, analyse, address or auto-fix CI failures.' },
-        { icon: 'gauge', href: '#wake-sim', title: 'Pause one Bot or all of them', text: 'Running work finishes; skipped runs are never replayed.' },
+        { icon: 'clock', href: '#wake-sim', title: 'Wake on schedules and one-time follow-ups', text: 'Cron, intervals or “Once at 14:00”; if the computer is off, a repeated run waits.' },
+        { icon: 'review', href: '#pr-watch', title: 'Watch a pull request until it’s green', text: 'Notify, analyse, address or auto-fix CI failures.' },
+        { icon: 'gauge', href: '/features/usage-limits#job-limit', title: 'A limit for one report', text: 'Set what a scheduled report may cost. It pauses when what is known reaches the amount, and says if something isn’t counted yet.' },
+        { icon: 'pulse', href: '#spotlights', title: 'Pause one Bot or all of them', text: 'Running work finishes; skipped runs are never replayed.' },
         // Teach
         { icon: 'bookmark', href: '#memory-receipts', title: 'Memory you can read and correct', text: 'Save an answer as a decision, settle duplicates, and Undo a forget.' },
         { icon: 'file', href: '#memory', title: 'Instructions it proposes, you approve', text: 'Standing rules from your Prompt Library, private to you.' },
         { icon: 'check', href: '#memory', title: 'Skills it writes for itself', text: 'New skills stay on for that Bot until you widen them.' },
+        { icon: 'gauge', href: '#knows', title: 'See what it knows and where it needs you', text: 'Your questions in groups. Let one kind go out without asking, and take it back in one press.' },
         // Reach
         { icon: 'channels', href: '#chat-control', title: 'Slack, Discord, Telegram, email and GitHub', text: 'Link a thread to a Bot; replies come back to it.' },
         { icon: 'lock', href: '#chat-control', title: 'Approve and answer from the chat', text: '<code>/allow</code>, <code>/answer</code> and <code>/stop</code>, under a per-room permission ceiling.' },
         { icon: 'chat', href: '#chat-control', title: 'Daily briefs into a thread', text: 'A schedule posts the summary where your team reads it.' },
         { icon: 'team', href: '#more-t-discussions', title: 'Discussions with reply policies', text: 'Answers when addressed, reads only, drafts for approval, or watches.' },
+        { icon: 'chat', href: '#ask-happier', title: 'A guide that knows Happier', text: 'Ask Happier sets things up with you and explains what an update changed. It asks before it changes anything.' },
         // Share
         { icon: 'bot', href: '#templates', title: 'Ready-made Bots and shareable templates', text: 'Start from a ready-made Bot or the Store, or give a teammate a copy of yours. Everyone connects their own accounts and Machine.' },
         { icon: 'review', href: '#templates-t-updates', title: 'Updates you review line by line', text: 'Keep mine, take theirs or both; learned memory stays.' },
@@ -1026,6 +424,7 @@ export default {
         { icon: 'pulse', href: '/features/workflows', title: 'Memory upkeep you control', text: 'A Bot tidies what it remembers once a week. See when it runs and on which model, switch it off for one Bot, or approve each note yourself.' },
         { icon: 'gauge', title: 'You hold the brakes', text: 'Choose what a Bot may start on its own and see who pays for it. Hold one job, pause the Bot, or switch off a single trigger.' },
         { icon: 'bell', title: 'Suggestions, not surprises', text: 'Ask a Bot to keep an eye on something. It brings you what it found and why it matters; you start it, snooze it or let it go. Quiet hours stay quiet.' },
+        { icon: 'bell', href: '/features/tell-me-when', title: 'Tell me when…', text: 'Say which number or list matters to you, and a Bot can look into it when something happens.' },
         { icon: 'search', href: '/features/search', title: 'Memory search across past work', text: 'Find a decision across memory documents and past sessions.' },
         { icon: 'bell', href: '/features/agents#orchestrate', title: 'Worker results arrive as tidy cards', text: 'Results arrive as cards, and nothing says finished while workers still run.' },
         { icon: 'issue', href: '/features/software-factory', title: 'Tasks a Bot can take and hand back', text: 'Claimable work with the result linked back.' },
@@ -1086,14 +485,47 @@ export default {
           cap: 'The real template fields, values shortened. Versions and notes live on the release.',
         },
         {
+          title: 'The ten ready-made Bots',
+          claim: 'What each one asks for, and what wakes it once you turn that on.',
+          body: 'They come with Happier. The first task is what a new copy offers to do for you right away.',
+          specs: box.SHELF.map((b) => [b.name, `Asks for ${b.needs}. Wakes ${b.wakes.replace(', once you turn that on', '')}.`]),
+          code: { title: 'The first thing each one does', html: box.SHELF.map((b) => `<span class="c-sun">${b.name}</span>\n  ${b.first}`).join('\n') },
+          cap: 'Their real first tasks.',
+        },
+        {
+          title: 'What each linked chat can do',
+          claim: 'Slack, Discord, Telegram, email and GitHub differ in small ways.',
+          body: 'Every link has an allowlist, a permission ceiling per conversation, Replies only or Mirror Session, and Pause. Approving from the chat is off until you turn it on.',
+          specs: [
+            ['Slack', 'Files in, a session per thread, replies in existing threads. A live status message says received, working and finished, and shows no message content.'],
+            ['Discord', 'Files in, a session per thread, and the Bot can start a public thread.'],
+            ['Telegram', 'Files in, a session per thread, and the Bot can start a forum topic.'],
+            ['Email', 'Files in, a session per thread, and the Bot can start an email thread. Approvals happen in Happier.'],
+            ['GitHub', 'Text only, one session for the link, checked by polling, so no webhook. Approvals happen in Happier.'],
+          ],
+          code: {
+            title: 'In the thread',
+            html: `@Scout is the rc.2 build healthy?
+
+<span class="c-sun">/allow</span> 3f2a   <span class="c-dim"># approve this request</span>
+<span class="c-sun">/deny</span> 3f2a    <span class="c-dim"># refuse it</span>
+<span class="c-sun">/answer</span> …     <span class="c-dim"># answer a question</span>
+<span class="c-sun">/stop</span>         <span class="c-dim"># stop the work that is running</span>
+<span class="c-sun">/new</span>          <span class="c-dim"># start a new session</span>
+<span class="c-sun">/resume</span>       <span class="c-dim"># go on with an earlier one</span>`,
+          },
+          cap: 'Slack, Discord and Telegram understand these.',
+        },
+        {
           title: 'Wakes, pause and skipped runs',
-          claim: 'A paused Bot or an offline Machine never queues work for later.',
+          claim: 'A paused Bot skips. A computer that is off makes it wait.',
           body: 'A paused Bot holds new triggers, channel messages and new child sessions while running work finishes. Skipped runs are logged and never replayed.',
           specs: [
             ['Pause', 'A paused Bot skips new triggers and logs each as skipped'],
+            ['Computer off', 'A repeated run waits. Run it somewhere else, or skip this one'],
             ['Missed', 'A one-time run whose Machine was offline is marked Missed, never run late'],
             ['PR watch', 'One wake on a CI failure, a comment or a deadline; no polling turn'],
-            ['Fleet', 'Pause all / Resume in Automations › Runs › Now'],
+            ['Fleet', 'Pause all / Resume in Runs › Now'],
           ],
           code: {
             title: 'happier · pause and wake',
@@ -1154,6 +586,9 @@ export default {
       title: 'Questions about Bots',
       items: [
         ['How is a Bot different from a normal agent session or a custom GPT?', 'A Bot is a persistent coding agent on a machine you control. It keeps your instructions, memory and skills, wakes on schedules, pull requests and chat messages, and works with your real repos and tools.'],
+        ['Do I need to know how to code to make a Bot?', 'No. Write what it should take care of, for example answering customers, a morning summary, keeping an eye on your shop or tidying your notes. It answers one real question as an example, and you keep it only if you like the answer.'],
+        ['What is Ask Happier?', 'A guide inside the app that knows Happier. It helps you set things up, suggests what fits what you want to do, looks into problems and explains what an update changed. It is an ordinary Bot whose instructions you can read and change, and by default it asks before each change. It never asks for a password in the conversation.'],
+        ['Can I let a Bot send some answers without asking me?', 'Yes, one kind at a time. Say “Answers about delivery can go out without asking” and press Allow it. The Bot decides which answers count as delivery, everything else still asks, and Ask me first takes the permission back at once.'],
         ['Which coding agents can power a Bot?', 'Claude Code, Codex, Antigravity, OpenCode, Cursor, GitHub Copilot and the other agents Happier supports, plus any ACP agent. Each Bot can use a different agent, model and account, and its memory stays when you switch.'],
         ['Can a Bot work while I’m away without doing anything risky?', 'Yes. Routine checks and tests run on their own; deploys, tags and outside messages wait for your tap on your phone. You can pause one Bot, disable one trigger, or hold a job independently: running work finishes and skipped runs are never replayed.'],
         ['Can a Bot fix a failing pull request by itself?', 'Yes, if you let it. A watched pull request wakes the Bot on a CI failure or a comment. Choose Notify, Analyse, Address (it fixes, you approve the push) or Auto-fix (it fixes, pushes and replies), with a limit on fix attempts.'],

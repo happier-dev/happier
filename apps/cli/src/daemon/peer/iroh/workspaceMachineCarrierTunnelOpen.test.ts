@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,17 +17,43 @@ import {
   IROH_MACHINE_APPLICATION_PORT_HEADER,
   IROH_MACHINE_REMOTE_ENDPOINT_HEADER,
 } from '@happier-dev/iroh-native/node';
+import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
+import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
+import { commitArmedActionOperandV1 } from '@happier-dev/protocol/automations/armedActionCommitmentV1';
+import { deriveArmedWorkflowProjectFilesCopySourceKeyV1, verifyArmedWorkflowProjectFilesCopySourceV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
+import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { signMachineInstallationBindingV2, MachineInstallationBindingV2Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { SESSION_PROJECT_FILES_OPEN_CHILDREN_V1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
+import { SocketRpcWorkflowProjectFilesCopyOperandV1Schema } from '@happier-dev/protocol/socketRpc';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
+import { createScheduledProjectWorkspaceCopy } from '@/daemon/workflows/copyScheduledProjectWorkspace';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import { resolvePeerMediationTrustRoots } from '../mediation/resolvePeerMediationTrustRoots';
 import { createPeerMediationLoopbackApp } from '../mediation/loopback/server';
 import { startAdmittedTransferTcpProxy } from '@/machines/transfer/admittedTransferTcpProxy.testkit';
 import { createDirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import { createBufferTransferPayloadSource, resolveTransferPayloadManifestHash } from '@/machines/transfer/transferPayloadSource';
+import type {
+  FiniteTransferMachineTunnel,
+  WorkspaceSyncMachineTunnel,
+  WorkspaceSyncMachineTunnelOpenInput,
+} from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { createDirectTransferCopy, fetchDirectTransferPayloadViaCarrier } from '@/workspaces/sync/directTransferSeedClient';
 import { publishAdmittedScheduledProjectFiles, receiveScheduledProjectFiles } from '@/daemon/workflows/scheduledProjectFilesTransfer';
 import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/testRpcHarness';
-import type { MachineCarrierTransportOpenInput } from './machineCarrier';
+import {
+  createMachineEndpointProof, readExpectedMachineEndpoint, type MachineCarrierTransportOpenInput,
+} from './machineCarrier';
 import { createWorkspaceMachineCarrierTunnelOpen } from './workspaceMachineCarrierTunnelOpen';
 
 function base64url(bytes: Uint8Array): string {
@@ -34,7 +61,7 @@ function base64url(bytes: Uint8Array): string {
 }
 
 /** Two Machines with the real transfer listeners, admission route and grant checks; only the native stream is replaced. */
-async function twoMachines() {
+async function twoMachines(homeId = 'home-1') {
   const signingKeyPair = tweetnacl.sign.keyPair();
   const trustRoots = [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }];
   const copyingEndpointId = 'a'.repeat(64);
@@ -48,8 +75,8 @@ async function twoMachines() {
     expected: { accountId: 'source-account', machineId: 'machine-source', flowKind: 'bounded_transfer',
       routeKind: 'loopback_direct', endpointFingerprint: 'loopback-endpoint' },
     irohMachineAdmission: { localEndpointId: sourceEndpointId, role: 'acceptor', allowedFlows: ['finite_transfer'],
-      resolveApplicationTarget: ({ handshake, signal }) => sourceLifecycle.resolveFiniteTransferApplicationTarget(
-        handshake.grant.payload.grantId, signal, { homeId: 'home-1', accountId: handshake.accountId }) },
+      resolveApplicationTarget: ({ handshake, signal, authenticatedRemoteEndpointId }) => sourceLifecycle.resolveFiniteTransferApplicationTarget(
+        handshake.grant.payload.grantId, signal, { homeId, accountId: handshake.accountId }, authenticatedRemoteEndpointId) },
   });
   const admissions: { accountId: string; status: number }[] = [];
   const grants: string[] = [];
@@ -72,9 +99,11 @@ async function twoMachines() {
         target: { machineId: 'machine-source', endpointId: sourceEndpointId }, operationKind: 'finite_transfer' },
     }),
   });
-  const openFor = (accountId: string, resolveTrustRoots = () => trustRoots) => createWorkspaceMachineCarrierTunnelOpen({
+  const openFor = (accountId: string, resolveTrustRoots = () => trustRoots,
+    controlPlane?: Pick<Parameters<typeof createWorkspaceMachineCarrierTunnelOpen>[0], 'readTargetMachine' | 'mintGrant'>,
+  ) => createWorkspaceMachineCarrierTunnelOpen({
     accountId, localMachineId: 'machine-copying', nowMs: () => clock.nowMs,
-    resolveTrustRoots, resolveVerifiedHomeId: async () => 'home-1',
+    resolveTrustRoots, resolveVerifiedHomeId: async () => homeId,
     runtime: { available: true, endpoint: { endpointId: copyingEndpointId },
       // Like the native finite tunnel, every local connection asks for its own admission and closes when refused.
       openTunnel: async (request: MachineCarrierTransportOpenInput) => {
@@ -92,8 +121,9 @@ async function twoMachines() {
     readTargetMachine: async id => ({ id, operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: {
       irohMachineEndpoint: sourceEndpoint } }),
     mintGrant: request => mintGrant(accountId, request),
+    ...controlPlane,
   });
-  return { clock, directory, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, admitCopy, trustRoots,
+  return { clock, directory, copyingEndpointId, sourceLifecycle, copyingLifecycle, admissions, grants, tunnels, openFor, admitCopy, trustRoots,
     stop: async () => {
       await app.close();
       await Promise.all([sourceLifecycle.stop(), copyingLifecycle.stop(), ...tunnels.map(tunnel => tunnel.close())]);
@@ -268,6 +298,153 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       expect(admissions.length).toBeGreaterThan(0);
       expect(admissions.every(admission => admission.status === 204)).toBe(true);
     } finally { await stop(); }
+  });
+
+  it('copies scheduled files from a Full source to a hosted V2 receiver using the admitted finite carrier', async () => {
+    const homeId = 'srv_copy_source';
+    const { directory, copyingEndpointId, sourceLifecycle, admissions, openFor, admitCopy, stop } = await twoMachines(homeId);
+    const env = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+    let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    try {
+      env.patch({ HAPPIER_HOME_DIR: join(directory, 'receiver-home') });
+      reloadConfiguration();
+      plugins = await createAdmittedPluginRuntimeFixture({ happyHomeDir: configuration.happyHomeDir,
+        controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
+      const receiver = await readOrCreateInstallationIdentity();
+      const source = await readOrCreateInstallationIdentity(join(directory, 'source-installation.json'));
+      const receiverXWing = await readInstallationXWingPublicKey(receiver);
+      const sourceRecipient = { machineId: 'machine-source', installationId: source.installationId,
+        installationPublicKey: source.publicKey, installationXWingPublicKey: await readInstallationXWingPublicKey(
+          source, join(directory, 'source-installation.json')) };
+      const accountId = 'source-account';
+      const receiverMachineId = 'machine-copying';
+      const runId = 'run';
+      const managedId = 'managed';
+      const sourcePath = join(directory, 'source-project');
+      await mkdir(sourcePath);
+      await writeFile(join(sourcePath, 'project.txt'), 'from the Full computer');
+
+      const recoverySecret = randomBytes(32);
+      const accountMlDsa65Pk = base64url(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(recoverySecret)));
+      const delegateSigningSeed = randomBytes(32);
+      const actionKeySeed = randomBytes(32);
+      const projectFiles = { kind: 'copy_once' } as const;
+      const sourceInput = { serverId: homeId, machineId: sourceRecipient.machineId,
+        source: { kind: 'folder', path: sourcePath }, materialization: { kind: 'attach' } } as const;
+      const scope = {
+        v: 1 as const, homeId, accountId, automationId: 'schedule', templateVersion: 1,
+        armingGrantId: '00000000-0000-4000-8000-000000000001', presetId: 'preset', resources: [],
+        capability: 'restrictedEnrollmentAndFirstRun' as const,
+        delegate: { kind: 'home' as const, keyId: 'arm', mlDsa65Pk: base64url(await deriveAccountMlDsa65PublicKey(delegateSigningSeed)) },
+      };
+      const commitment = commitArmedActionOperandV1(scope, SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.source.action,
+        deriveArmedWorkflowProjectFilesCopySourceKeyV1(actionKeySeed), { input: sourceInput, projectFiles });
+      const delegation = await signRestrictedArmingDelegationV1({
+        scope: { ...scope, actionCommitments: [commitment] }, recoverySecret, accountMlDsa65Pk, randomBytes,
+      });
+      if (!delegation) throw new Error('Expected the signed Workflow delegation');
+      const binding = await signMachineInstallationBindingV2({
+        delegation, delegateSigningSeed, randomBytes,
+        scope: { homeId, accountId, automationId: scope.automationId, templateVersion: scope.templateVersion,
+          armingGrantId: scope.armingGrantId, runId, automationRunId: runId, managedId, machineId: receiverMachineId,
+          installationId: receiver.installationId, installationEd25519Pk: receiver.publicKey, installationXWingPk: receiverXWing },
+      });
+      if (!binding) throw new Error('Expected the hosted installation binding');
+
+      const token = `header.${base64url(Buffer.from(JSON.stringify({ sub: accountId })))}.signature`;
+      const restrictedToken = `header.${base64url(Buffer.from(JSON.stringify({ sub: accountId, sid: 'installed-sign-in',
+        provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        restrictedMachine: { v: 1, homeId, machineId: receiverMachineId, installationId: receiver.installationId },
+      })))}.signature`;
+      const fullCredentials = { token, encryption: { type: 'legacy', secret: recoverySecret } } as const;
+      const hostedEndpoint = { endpointId: copyingEndpointId };
+      const ordinaryRead = () => readExpectedMachineEndpoint({
+        id: receiverMachineId, accountMode: 'e2ee', access: undefined,
+        installation: { installationId: receiver.installationId, installationPublicKey: receiver.publicKey,
+          installationXWingPublicKey: receiverXWing },
+        opened: { encryptionMode: 'e2ee', daemonState: { status: 'running', peerMediation: { iroh: {
+          endpoint: hostedEndpoint, endpointProof: createMachineEndpointProof(
+            { accountId, machineId: receiverMachineId, endpointId: copyingEndpointId }, undefined, () => receiver.privateKey),
+        } } } },
+        operationProtocolCapabilities: undefined, operationProtocolCapabilitiesRevision: undefined,
+      }, accountId, { credentials: fullCredentials, activeKeys: fullCredentials, homeId });
+      expect(ordinaryRead).toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+
+      const openTunnel = openFor(accountId, undefined, {
+        readTargetMachine: async () => { throw new Error('Scheduled copy used the ordinary Machine lookup'); },
+        mintGrant: async () => { throw new Error('Scheduled copy used the ordinary grant route'); },
+      });
+      let carrierFailure: unknown;
+      async function observeOpenTunnel(
+        request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'file_transfer' }>,
+      ): Promise<FiniteTransferMachineTunnel>;
+      async function observeOpenTunnel(
+        request: Extract<WorkspaceSyncMachineTunnelOpenInput, { flow: 'workspace_sync' }>,
+      ): Promise<WorkspaceSyncMachineTunnel>;
+      async function observeOpenTunnel(request: WorkspaceSyncMachineTunnelOpenInput) {
+        try {
+          return request.flow === 'file_transfer' ? await openTunnel(request) : await openTunnel(request);
+        } catch (error) {
+          carrierFailure = error;
+          throw error;
+        }
+      }
+      const copy = createScheduledProjectWorkspaceCopy({
+        homeId, accountId, machineId: receiverMachineId, installation: receiver,
+        openTunnel: observeOpenTunnel,
+        runCredentials: { kind: 'requester', credentials: { token: restrictedToken, encryption: null },
+          attribution: { serverId: homeId, accountId, machineId: receiverMachineId, installationId: receiver.installationId } },
+        hosted: { binding, managedId, launchFacts: { actionKeySeed: encodeBase64(actionKeySeed, 'base64'),
+          projectFilesCopySourceRecipient: sourceRecipient, policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+          workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } },
+        client: {
+          readOwnScheduledProjectFilesSource: async () => { throw new Error('Expected a hosted request'); },
+          // Replace the Home/socket relay. The source verifier, export, finite ingress and file reader are real.
+          async callScheduledProjectFilesCopy({ encrypted, receiver: admitted, route }) {
+            const request = encrypted?.request;
+            if (!request || typeof request !== 'object' || !('kind' in request) || request.kind !== 'hosted'
+              || !('actionKey' in request) || typeof request.actionKey !== 'string'
+              || !('operand' in request) || !('binding' in request) || !admitted.receiverManagedId) {
+              throw new Error('Expected the hosted Workflow copy request');
+            }
+            const operand = SocketRpcWorkflowProjectFilesCopyOperandV1Schema.parse(request.operand);
+            const verified = await verifyArmedWorkflowProjectFilesCopySourceV1({
+              arm: { launchFacts: { projectFilesCopySourceRecipient: sourceRecipient } },
+              actionKey: decodeBase64(request.actionKey, 'base64'),
+              binding: MachineInstallationBindingV2Schema.parse(request.binding), accountMlDsa65Pk,
+              operand: { input: operand.source, projectFiles },
+              expected: { homeId, accountId, sourceRecipient, runId: route.runId, managedId: admitted.receiverManagedId,
+                receiverMachineId: admitted.receiverMachineId, receiverInstallationId: admitted.receiverInstallationId },
+            });
+            expect(verified).toMatchObject({ kind: 'verified' });
+            if (verified.kind !== 'verified' || !route.carrierPublicKey) throw new Error('Expected admitted hosted copy');
+            return {
+              result: await publishAdmittedScheduledProjectFiles({
+                ...operand, activeServerDir: directory, operationId: route.operationId, lifecycle: sourceLifecycle,
+                recipientPublicKeyBase64: encodeBase64(verified.receiverXWingPublicKey, 'base64'),
+              }),
+              carrier: await admitCopy(route.carrierPublicKey),
+            };
+          },
+        },
+      });
+      const result = await copy({ runId, attempt: 1, expectedRevision: 1,
+        accountCurrentness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'active' } }, {
+        placement: { kind: 'preset', homeId, presetId: scope.presetId, projectFiles,
+          projectFilesSource: { target: { serverId: homeId, machineId: sourceRecipient.machineId }, directory: sourcePath } },
+        executionTarget: { serverId: homeId, machineId: receiverMachineId }, projectFiles,
+      });
+      if (!result.ok) throw new Error(result.code, { cause: carrierFailure });
+      expect(await readFile(join(result.directory, 'project.txt'), 'utf8')).toBe('from the Full computer');
+      expect(admissions).toContainEqual({ accountId, status: 204 });
+    } finally {
+      try { await plugins?.dispose(); }
+      finally {
+        env.restore();
+        reloadConfiguration();
+        await stop();
+      }
+    }
   });
 
   it('moves a first copy between two Machines of one Account and refuses a Machine of another Account', async () => {
@@ -541,7 +718,8 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
     );
   });
 
-  function createDialFixture(openTunnel: () => Promise<unknown>, relayUrls?: readonly string[], expectedRemoteEndpointId?: string | null) {
+  function createDialFixture(openTunnel: () => Promise<unknown>, relayUrls?: readonly string[],
+    expectedRemoteEndpointId?: string | null, retainedCustodianAccountId?: string) {
     const signingKeyPair = tweetnacl.sign.keyPair();
     const localEndpointId = 'a'.repeat(64);
     const targetEndpointId = 'b'.repeat(64);
@@ -577,20 +755,24 @@ describe('createWorkspaceMachineCarrierTunnelOpen', () => {
       resolveTrustRoots: () => [{ keyId: 'key-1', publicKey: base64url(signingKeyPair.publicKey) }],
       resolveVerifiedHomeId: async () => 'home-1',
       readTargetMachine: async () => target,
+      readWorkspaceSyncTargetMachine: async (_id, _signal, custodianAccountId) => (
+        retainedCustodianAccountId === undefined || custodianAccountId === retainedCustodianAccountId
+          ? target : { ...target, expectedRemoteEndpointId: undefined }
+      ),
       mintGrant,
       nowMs: () => 2_000,
     });
     return { open, targetEndpointId };
   }
 
-  it('waits for its own encrypted destination to publish an endpoint before dialing', async () => {
+  it.each([undefined, 'retained-owner'])('waits for its own encrypted destination to publish an endpoint before dialing (custodian %s)', async targetCustodianAccountId => {
     const openTunnel = vi.fn(async () => ({
       localPort: 48123, localCapability: 'd'.repeat(64), remoteEndpointId: 'b'.repeat(64),
       observedPath: 'direct' as const, close: async () => undefined,
     }));
-    const { open } = createDialFixture(openTunnel, undefined, null);
+    const { open } = createDialFixture(openTunnel, undefined, null, targetCustodianAccountId);
     await expect(open({ operationId: 'operation-dial', sourceMachineId: 'machine-source',
-      targetMachineId: 'machine-target', flow: 'workspace_sync' })).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
+      targetMachineId: 'machine-target', flow: 'workspace_sync', targetCustodianAccountId })).rejects.toMatchObject({ code: 'transport_identity_mismatch' });
     expect(openTunnel).not.toHaveBeenCalled();
   });
 

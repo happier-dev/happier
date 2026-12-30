@@ -1,3 +1,4 @@
+import { buildWorkflowResultFieldsContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
@@ -11,7 +12,10 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { InternalTaskReadInputSchema, InternalTaskTransitionInputSchema, InternalTaskSnapshotSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1 } from '@happier-dev/protocol/workflows/builtins/taskWorkExamples';
 import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { createCommittedContributedActionSchemaReader } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createCommittedContributedActionSchemaReader, projectDaemonContributedActionDefinition } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { PLUGIN_MANIFEST as TRIAGE_MANIFEST } from '../../../../../packages/plugins/triage/src/manifest';
+import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { duplicateWorkflowBlock, updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -108,6 +112,41 @@ async function admitPreparedInput(params: Parameters<WorkflowStepExecutor>[0]): 
 type TypedStepSchema = Extract<WorkflowResultContract, { kind: 'json' }>['schema'];
 
 describe('workflow coordinator', () => {
+  it.each([
+    { cause: 'schedule', executionKind: 'detached_run', state: 'failed' },
+    { cause: 'sessionLifecycle', executionKind: 'detached_run', state: 'failed' },
+    { cause: 'conversation', executionKind: 'detached_run', state: 'failed' },
+    { cause: 'manual', executionKind: 'detached_run', state: 'interrupted' },
+    { cause: 'schedule', executionKind: 'session', state: 'failed' },
+  ] as const)('keeps the terminal $executionKind error with the parent Run ($cause)', async ({ cause, executionKind, state }) => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const execution = executionKind === 'session'
+      ? { kind: 'session' as const, sessionId: 'scout-session', localInputId: 'scout-input' }
+      : detachedRun('scout-native-run', 'scout-input');
+    const executeStep = vi.fn<WorkflowStepExecutor>(async params => {
+      await params.beforeInputAdmission();
+      await params.onInputAccepted(execution);
+      return { kind: 'failed', code: 'claude_sdk_stream_error' };
+    });
+    const coordinator = createWorkflowCoordinator({ store, resolveWorkspace, executeStep });
+    const occurrence = { triggerId: cause, occurredAt: 1, occurrenceKey: 'A'.repeat(43) };
+    const automationCause = AutomationRunCauseSchema.parse(cause === 'manual' ? { kind: 'manual', invokedAt: 1 }
+      : cause === 'conversation' ? { kind: 'conversation', ...occurrence }
+      : { kind: 'trigger', triggerKind: cause, triggerRevision: 1, ...occurrence, evidence: cause === 'schedule'
+          ? { scheduledFor: 1 }
+          : { event: 'parentTurnCompleted', sourceSessionId: 'origin', sourceTurnId: 'turn', policy: { kind: 'currentTurn' } } });
+    const run = { runId: 'digest', definition: definition([step('scout')]), inputs: {}, authorization,
+      automationCause, executionTarget: { kind: executionKind } };
+    const failure = { state, reason: 'claude_sdk_stream_error' };
+    await expect(coordinator.run(run)).resolves.toMatchObject(failure);
+    expect(store.list().find(row => row.blockId === 'scout')).toMatchObject({
+      lifecycle: 'failed', reason: failure.reason,
+      execution,
+    });
+    await expect(coordinator.run(run)).resolves.toMatchObject(failure);
+    expect(executeStep).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { responses: [503, 200], state: 'succeeded', lifecycles: ['superseded', 'completed'] },
     { responses: [503, 503], state: 'interrupted', lifecycles: ['superseded', 'failed'] },
@@ -393,12 +432,13 @@ describe('workflow coordinator', () => {
       minAbsoluteChange: 5, minPercentChange: 10, seasonality: 'none' as const, cooldownMs: 7 * day };
     const workflow = definition([{ ...step('metricSeries'), result: { kind: 'json' as const, schema: { type: 'object' as const } } },
       { kind: 'action', id: 'notice', actionId: 'notifications.notify_me',
-        input: { message: { kind: 'literal', value: 'Metric changed' } }, onlyWhen: alert }]);
+        input: { message: { kind: 'literal', value: 'Metric changed' },
+          channels: { kind: 'literal', value: ['chosen-channel'] } }, onlyWhen: alert }]);
     const values = [10, 10, 10, 10, 10, 10, 40];
     let alertState: { conditionFingerprint: string; signal: 'active' | 'recovered';
       lastDeliveredAt: number | null; lastObservedPeriodTo: number } | null = null;
     let delivered = 0;
-    let deliveryOutcome = 1;
+    let deliveryOutcome: number | 'nowhere' = 1;
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'trigger-1',
       triggerRevision: 1, occurredAt: 8 * day, evidence: { scheduledFor: 8 * day }, occurrenceKey: 'A'.repeat(43) });
     const run = async (runId: string, value: number, currentPeriodIndex: number, automationCause: typeof cause | undefined) => {
@@ -415,13 +455,18 @@ describe('workflow coordinator', () => {
           provenance: { queryRef: { rowId: 'query-1' }, completeness: { complete: true } },
         } }),
         action: { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
-          notificationsNotifyMe: async () => { delivered += deliveryOutcome; return { attemptedChannels: 1, deliveredChannels: deliveryOutcome }; } }),
+          notificationsNotifyMe: async () => {
+            // The real owner refuses the step when neither the Inbox nor a Channel took the notice.
+            if (deliveryOutcome === 'nowhere') return { ok: false as const, errorCode: 'notification_delivery_unavailable', error: 'No destination' };
+            delivered += deliveryOutcome;
+            return { attemptedChannels: 1, deliveredChannels: deliveryOutcome };
+          } }),
           buildContext: async () => ({ surface: 'agent', actionCaller: { kind: 'workflowRun', runId, authorization } }),
           observeRun: async () => { throw new Error('No detached Run expected'); } },
       });
       const result = await coordinator.run({ runId, definition: workflow, inputs: {}, executionTarget, authorization,
         automationCause });
-      expect(result.state, JSON.stringify(result)).toBe('succeeded');
+      expect(result.state, JSON.stringify(result)).toBe(deliveryOutcome === 'nowhere' ? 'interrupted' : 'succeeded');
       if (automationCause) alertState = store.records.get(rootKey)?.alertConditionStates?.notice ?? null;
     };
     await run('alert-first', 40, 6, cause);
@@ -439,9 +484,12 @@ describe('workflow coordinator', () => {
     expect(delivered).toBe(3);
     await run('alert-second-recovery', 10, 10, cause);
     expect(delivered).toBe(4);
-    deliveryOutcome = 0;
+    deliveryOutcome = 'nowhere';
     await run('alert-undelivered', 40, 11, cause);
     expect(alertState).toHaveProperty('signal', 'recovered');
+    deliveryOutcome = 0;
+    await run('alert-inbox-only', 40, 11, cause);
+    expect(alertState, 'the Inbox told the person although the Channel failed').toHaveProperty('signal', 'active');
     deliveryOutcome = 1;
     const beforeManualState = alertState;
     await run('alert-manual', 40, 12, undefined);
@@ -1035,7 +1083,11 @@ describe('workflow coordinator', () => {
         // role resolver and accepted-snapshot materializer select the executable leaf.
         defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget) },
         availableAgentTargetKeys: [buildBackendTargetKeyV2(agentTarget)],
-      });
+      }, [TRIAGE_MANIFEST, GITHUB_MANIFEST].flatMap(source => {
+        // Admission freezes the optional GitHub comment Actions along with the Task steps.
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(source);
+        return manifest.contributes.actions.map(action => projectDaemonContributedActionDefinition(manifest, action));
+      }));
       const run = { runId, definition: workflow, inputs: { base: 'main', reviewEngine: 'codex' }, executionTarget, authorization,
         triggerEventValues: [
           { event: LABELLED_TASK_EVENT_SEED_V1.eventRef, path: ['task', 'taskId'], value: 'task-1' },
@@ -1526,7 +1578,12 @@ describe('workflow coordinator', () => {
           expect(params.input.text).toContain('Replacement authored work');
           expect(params.input.text).toContain('Replacement value');
           expect(params.input.text).not.toContain(frozenText);
-          expect(params.input.renderedText).toBeUndefined();
+          if (conversation === 'fresh_agent') {
+            expect(params.input.renderedText).toEqual(expect.stringContaining('Replacement value'));
+            expect(params.input.renderedText).not.toContain(frozenText);
+          } else {
+            expect(params.input.renderedText).toBeUndefined();
+          }
         } else {
           expect(params.input.text).toBe(frozenText);
           expect(params.input.renderedText).toBe(frozenText);
@@ -1803,6 +1860,93 @@ describe('workflow coordinator', () => {
       executeStep: async () => { throw new Error('completed effect replayed'); },
     }).run({ runId: 'trailing-facts', definition: workflow, inputs: {}, executionTarget, authorization }))
       .resolves.toMatchObject({ state: 'succeeded' });
+  });
+
+  it.each([
+    ['stop', 'halt'],
+    [{ decision: 'stop', reason: 'The tests fail.' }, 'halt'],
+    ['continue', 'go-on'],
+    [{ decision: 'continue', reason: 'All green.' }, 'go-on'],
+  ] as const)('takes the branch the Agent decided on, with or without a reason (%j)', async (answer, expected) => {
+    const ran: string[] = [];
+    const inputs: unknown[] = [];
+    const producer = { blockId: 'judge', scope: { kind: 'current' as const } };
+    const workflow = definition([
+      { ...freshStep('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      { kind: 'if', id: 'choice', when: { kind: 'compare', operator: 'eq',
+        left: { kind: 'result', producer, path: [] }, right: { kind: 'literal', value: 'stop' } },
+        then: [freshStep('halt')], otherwise: [freshStep('go-on')] },
+      { ...freshStep('not-stopped'), onlyWhen: { kind: 'compare', operator: 'neq',
+        left: { kind: 'result', producer, path: [] }, right: { kind: 'literal', value: 'stop' } } },
+      { ...freshStep('reader'), input: [{ kind: 'result', producer, path: [] }] },
+    ]);
+    await expect(createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ step: current, input }) => {
+        ran.push(current.id);
+        if (current.id === 'reader') inputs.push(...input.values);
+        return current.id === 'judge' ? { kind: 'completed', resultEncoding: 'typed', result: answer } : { kind: 'completed', result: 'done' };
+      },
+    }).run({ runId: 'decided-branch', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(ran).toEqual(['judge', expected, ...(expected === 'halt' ? [] : ['not-stopped']), 'reader']);
+    // A later step still reads the whole answer, with its reason.
+    expect(inputs).toEqual([answer]);
+  });
+
+  it('compares and counts ordinary JSON answers by their full value', async () => {
+    const first = { decision: 'stop', reason: 'first' };
+    const second = { decision: 'stop', reason: 'second' };
+    const literal = (value: string | typeof first) => ({ kind: 'literal' as const, value });
+    const answer = { kind: 'result' as const, producer: { blockId: 'answer', scope: { kind: 'current' as const } }, path: [] };
+    const result = buildWorkflowResultFieldsContract([
+      { name: 'decision', type: 'text', required: true },
+      { name: 'reason', type: 'text', required: true },
+    ]);
+    const visited: string[] = [];
+    const counts: unknown[] = [];
+    const workflow = definition([
+      { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [
+        { ...freshStep('answer'), result },
+        { ...freshStep('equal-answer'), onlyWhen: { kind: 'compare', operator: 'eq', left: answer, right: literal(first) } },
+        { ...freshStep('bare-word'), onlyWhen: { kind: 'compare', operator: 'eq', left: answer, right: literal('stop') } },
+        { ...freshStep('equal-literals'), onlyWhen: { kind: 'compare', operator: 'eq', left: literal(first), right: literal(second) } },
+        { ...freshStep('matching-reason'), onlyWhen: { kind: 'compare', operator: 'eq',
+          left: { ...answer, path: ['reason'] }, right: literal('second') } },
+        { ...freshStep('reader'), input: [
+          { kind: 'loop_trailing_count', producer: answer.producer, path: [], equals: first },
+        ] },
+      ] },
+    ]);
+    await expect(createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ step: current, iteration, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        if (current.id === 'answer') return { kind: 'completed', resultEncoding: 'typed', result: iteration?.index === 0 ? first : second };
+        if (current.id === 'reader') counts.push(...input.values);
+        else visited.push(`${current.id}:${iteration?.index}`);
+        return { kind: 'completed', result: 'done' };
+      },
+    }).run({ runId: 'json-comparison', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect({ visited, counts }).toEqual({ visited: ['equal-answer:0', 'matching-reason:1'], counts: [1, 0] });
+  });
+
+  it('counts the same decision in a row whatever reason comes with it', async () => {
+    const counts: unknown[] = [];
+    const workflow = definition([{ kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } }, body: [
+      { ...freshStep('judge'), result: { kind: 'decision', decisions: ['continue', 'stop'] } },
+      { ...freshStep('reader'), input: [
+        { kind: 'loop_trailing_count', producer: { blockId: 'judge', scope: { kind: 'current' } }, path: [], equals: 'continue' }] },
+    ] }]);
+    await expect(createWorkflowCoordinator({ store: createInMemoryWorkflowCoordinatorStore(), resolveWorkspace,
+      executeStep: async ({ step: current, iteration, input }) => {
+        if (current.id === 'reader') counts.push(...input.values);
+        return current.id === 'judge'
+          ? { kind: 'completed', resultEncoding: 'typed', result: { decision: 'continue', reason: `Round ${iteration?.index}` } }
+          : { kind: 'completed', result: 'done' };
+      },
+    }).run({ runId: 'decided-count', definition: workflow, inputs: {}, executionTarget, authorization }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(counts).toEqual([1, 2, 3]);
   });
 
   it('binds outer lexical references inside an If to the same exact producer for data, workspace and conversation', async () => {

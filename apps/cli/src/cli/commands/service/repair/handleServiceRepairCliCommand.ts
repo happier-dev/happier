@@ -14,6 +14,7 @@ import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { isInteractiveTerminal } from '@/terminal/prompts/promptInput';
 
 import { assertRepairPlanSystemUserAvailable, resolveBackgroundServiceRepairSystemUser } from './repairSystemUser';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function printMigrationBanner(params: Readonly<{ report: DoctorRepairReport }>): void {
   const activeProfile = params.report.authProfiles.find((p) => p.isActive);
@@ -272,7 +273,6 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
     selectedReleaseChannelLabel: currentCliReleaseChannel,
   });
   const invocationContext = parsed.asJson ? undefined : {
-    activeServerId: configuration.activeServerId,
     happierHomeDir: configuration.happyHomeDir,
   };
   const pluginRecoveryCommand = `${report.currentCli.invoker} daemon start --plugin-recovery`;
@@ -424,13 +424,19 @@ export async function handleServiceRepairCliCommand(params: Readonly<{
   }
   if (lingerNotice) console.log(lingerNotice);
 
-  const outstandingFindings = installerApproved
-    ? unappliedFindings.filter((finding) => finding.kind !== 'channel_switch_recommended' && !finding.kind.startsWith('automatic_startup_'))
-    : unappliedFindings;
+  if (parsed.execute && plan.manualWarnings.length > 0) {
+    console.log(['', ...plan.manualWarnings].join('\n'));
+  }
+
+  const outstandingFindings = unappliedFindings.filter((finding) =>
+    finding.kind !== 'automatic_startup_foreign_home' && (
+      !installerApproved
+      || (finding.kind !== 'channel_switch_recommended' && !finding.kind.startsWith('automatic_startup_'))
+    ));
   if (outstandingFindings.length > 0) {
     console.log('');
     const noun = outstandingFindings.length === 1 ? 'finding needs' : 'findings need';
-    console.log(chalk.yellow(`${outstandingFindings.length} ${noun} interactive confirmation — run \`happier doctor repair\` to address ${outstandingFindings.length === 1 ? 'it' : 'them'}.`));
+    console.log(chalk.yellow(`${outstandingFindings.length} ${noun} interactive confirmation — run \`${readCliToolName()} doctor repair\` to address ${outstandingFindings.length === 1 ? 'it' : 'them'}.`));
     const { formatFindingHeader } = await import('./prompts/_copy');
     for (const finding of outstandingFindings) {
       for (const line of formatFindingHeader(finding)) console.log(line);

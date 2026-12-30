@@ -425,6 +425,8 @@ describe('SecretsSettingsPage', () => {
         expect(screen.getTextContent()).not.toContain('sk-never-rendered');
         await screen.pressByTestIdAsync('saved-secret:personal-a:header');
         await screen.pressByTestIdAsync('saved-secret:personal-a:replace');
+        await act(async () => { screen.changeTextByTestId('saved-secret:personal-a:edit-input', '     '); });
+        expect(screen.findHostByTestId('saved-secret:personal-a:edit-save')?.props.disabled).toBe(true);
         expect(props.onRotatePersonal).not.toHaveBeenCalled();
         await act(async () => { screen.changeTextByTestId('saved-secret:personal-a:edit-input', 'replacement-secret'); });
         await screen.pressByTestIdAsync('saved-secret:personal-a:edit-save');

@@ -778,7 +778,11 @@ export function createSessionRunnerRespawnManager(params: Readonly<{
       }
 
       const durableSpawnOptions = trackedSession.spawnOptions;
-      const spawnOptions = options?.spawnOptionsOverride ?? durableSpawnOptions;
+      const override = options?.spawnOptionsOverride;
+      const spawnOptions = override ? {
+        ...override,
+        sessionEncryptionMode: durableSpawnOptions?.sessionEncryptionMode ?? override.sessionEncryptionMode,
+      } : durableSpawnOptions;
       if (
         !durableSpawnOptions
         || typeof (durableSpawnOptions as any).directory !== 'string'

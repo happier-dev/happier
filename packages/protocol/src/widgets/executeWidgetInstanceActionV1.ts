@@ -1,3 +1,4 @@
+import { readArtifactWriteAccessRefusalV1 } from '../artifacts/artifactAccessV1.js';
 import { ActionExecuteFailureSchema, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import {
@@ -164,7 +165,7 @@ export function isWidgetAdmissionUndecidableHereV1(refusal: Extract<ActionExecut
 
 /** A refused owner write is known not to have committed; all other failures stay unknown. */
 const knownRefusal = (code: string) => SessionBoardErrorCodeSchema.safeParse(code).success
-  || code === 'widget_shared_input_forbidden' || code === 'artifact_access_forbidden'
+  || code === 'widget_shared_input_forbidden' || readArtifactWriteAccessRefusalV1(code) !== undefined
   || code === 'widget_private_connection_selection' || code === 'widget_shared_resource_input_literal'
   || code === 'widget_group_width_no_fit' || code === 'widget_group_not_found' || code === 'widget_group_nesting_forbidden'
   || /^(widget_(instance_(changed|already_exists|not_found)|placement_(changed|ambiguous|required|unsupported)|index_placement_unsupported|size_unsupported|edit_denied|view_not_found)|widgets_move_conflict|invalid_widget_shared_content|account_target_mismatch|server_target_mismatch)$/.test(code);
@@ -340,7 +341,7 @@ export async function executeWidgetInstanceActionV1(
         { serverId: catalog.boundSession.serverId, accountId: surface.accountId, owner: surface.owner, ...(surface.artifactId ? { artifactId: surface.artifactId } : {}) }, context);
       if (!boundScope.ok) return boundScope;
     }
-    const source = await deps.widgetCatalog.list(surface, context, context.signal, catalog.boundSession);
+    const source = await deps.widgetCatalog.list(surface, context, context.signal, catalog.boundSession, admission.read ?? undefined);
     const failed = ActionExecuteFailureSchema.safeParse(source);
     if (failed.success) return failed.data;
     if (!Array.isArray(source)) return failure('invalid_action_output');

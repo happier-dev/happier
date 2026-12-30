@@ -103,8 +103,8 @@ export function WorkflowImportReview(props: Readonly<{
                         accessibilityRole="button"
                         style={(state) => [styles.action, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null, focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                         onPress={() => {
-                            props.onOpenRepair(repairDraft);
                             props.onClose();
+                            props.onOpenRepair(repairDraft);
                         }}
                     >
                         <Text style={styles.primaryActionText}>{t('workflows.interchange.openRepairDraft')}</Text>

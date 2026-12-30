@@ -1,5 +1,6 @@
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { API_TOKEN_DISCOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/auth/apiTokenActionIdsV1';
 import { actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
 import { callerInputSchema } from '@happier-dev/protocol/actions/executor/callerInput';
@@ -140,6 +141,8 @@ export function reconcileExternalActionTarget(input: Readonly<{
   /** Exact Session already selected by the requesting host. Never read from Action input. */
   selectedSessionId?: string;
   openedMachineRoute?: boolean;
+  admittedSessionShell?: Extract<ExternalActionTargetV1, { kind: 'session' }>;
+  provenLimitedTokenSessionId?: string;
   context?: Pick<ActionExecutorContext, 'actionCaller' | 'surface'>;
 }>): ExternalActionTargetReconciliation {
   const spec = getActionSpec(input.actionId);
@@ -211,8 +214,11 @@ export function reconcileExternalActionTarget(input: Readonly<{
   const isExactTranscriptRead = input.actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1 && selectedTarget !== undefined;
   // Pending reset controls are Account-placed but their native proof binds the exact Session.
   const isExactPendingResetStart = spec.originalExecution?.nativePurpose === 'pending_reset_start' && selectedTarget !== undefined;
-  const bindsEnvelopeSession = isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
-    || isExactTranscriptRead || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.')
+  const isExactLimitedSessionList = input.actionId === SESSION_LIST_ACTION_ID_V1
+    && input.target?.kind === 'session' && input.provenLimitedTokenSessionId === input.target.sessionId;
+  const bindsEnvelopeSession = input.admittedSessionShell?.sessionId === (input.target?.kind === 'session' ? input.target.sessionId : null)
+    || isContributedActionInvocation || isSessionBoundApproval || isContextualDiscovery
+    || usesBrowserActionSessionTarget(input.actionId) || isExactTranscriptRead || isExactLimitedSessionList || isExactPendingResetStart || executionPlacement === 'client' || input.actionId.startsWith('computer.')
     || (sessionSelection.kind === 'exact' && sessionSelection.bindsEnvelopeSession);
   const sessionPlacementFromTarget = executionPlacement === 'session' && !spec.sessionTarget && !selectedTarget;
   const target = sessionPlacementFromTarget && input.target?.kind !== 'session' && input.selectedSessionId

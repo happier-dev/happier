@@ -25,10 +25,16 @@ export default defineConfig({
         ...['react', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'react-test-renderer'].map(name => ({
             find: new RegExp(`^${name.replaceAll('/', '\\/')}$`), replacement: requireUi.resolve(name),
         })),
+        // Keep Zod's named namespace export available to the App's source modules.
+        { find: /^zod$/, replacement: fileURLToPath(import.meta.resolve('zod')) },
         ...uiConfig.resolve.alias.filter(alias => alias.find !== '@'),
     ] },
     test: {
         ...uiConfig.test,
+        setupFiles: [...uiConfig.test.setupFiles, './sources/testkit/sqliteMacos13Setup.ts'],
+        // Composed Event admission reaches CLI modules through Node's source resolver.
+        execArgv: ['--conditions=happier-source', '--import',
+            new URL('../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url).href],
         fileParallelism: false,
         include: appHarnessSpecs,
         exclude: [],

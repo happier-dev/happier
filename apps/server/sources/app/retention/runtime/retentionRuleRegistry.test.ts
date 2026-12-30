@@ -5,7 +5,7 @@ import { readRetentionDomainDefinitions } from '@/app/retention/config/retention
 import { createRetentionRuleRegistry } from './retentionRuleRegistry';
 
 describe('retention/createRetentionRuleRegistry', () => {
-    it('registers one rule per supported v1 retention domain, then the intrinsic expiry passes', () => {
+    it('registers one rule per supported v1 retention domain, then expiry and maintenance passes', () => {
         const registry = createRetentionRuleRegistry();
 
         expect(registry.map((rule) => rule.id)).toEqual([
@@ -37,6 +37,7 @@ describe('retention/createRetentionRuleRegistry', () => {
             'sessionSubagentCustodyReceiptExpiry',
             'keyChallengeV2Expiry',
             'hostedSandboxLeaseExpiry',
+            'deletedPetAssets',
         ]);
     });
 

@@ -71,7 +71,7 @@ export const FollowEventV1Schema = lazyZodSchema(() => z.union([
     handling: z.optional(z.enum(['person', 'manager'])),
   }),
   z.strictObject({ kind: z.enum([
-    'finished', 'failed_or_stopped', 'stalled', 'update_posted', 'person_wrote', 'goal_changed', 'message',
+    'finished', 'failed_or_stopped', 'stalled', 'update_posted', 'person_wrote', 'goal_changed', 'message', 'helper_quiet',
   ]) }),
 ]));
 export type FollowEventV1 = z.infer<typeof FollowEventV1Schema>;
@@ -133,6 +133,8 @@ export type FollowDeliveryDecisionV1 = Readonly<{
 
 /** C1 §4.3: one event table, projected onto either receiver's channels. */
 function resolveRoute(policy: FollowPolicyV1, event: FollowEventV1) {
+  // The quiet interval is the separate setting. Use the existing manager delivery modes.
+  if (event.kind === 'helper_quiet') return { delivery: policy.preset === 'quiet' ? 'quiet' as const : 'interrupt' as const, voice: false };
   if (policy.preset === 'custom') {
     return event.kind === 'needs_you'
       ? policy.events.needs_you?.[event.type]
@@ -153,15 +155,17 @@ export function resolveFollowDeliveryV1(params: ResolveFollowDeliveryV1Params): 
   let wakeForOwnWorker = false;
   let pushForSettledSession = false;
   let voice = false;
-  if (!params.muted && !params.causalEcho) {
+  const quietWorkerReport = params.muted && params.ownWorker && params.event.kind === 'update_posted';
+  if ((!params.muted || params.ownWorker) && !params.causalEcho) {
     for (const policy of params.policies) {
       const route = resolveRoute(policy, params.event);
       if (!route) continue;
       voice ||= route.voice === true;
       if (route.delivery === 'off') continue;
       selected = true;
-      interrupt ||= route.delivery === 'interrupt';
-      wakeForOwnWorker ||= params.ownWorker === true && params.event.kind === 'finished' && policy.preset === 'important';
+      interrupt ||= !quietWorkerReport && route.delivery === 'interrupt';
+      wakeForOwnWorker ||= params.ownWorker === true && policy.preset === 'important'
+        && (params.event.kind === 'finished' || params.event.kind === 'update_posted' && !quietWorkerReport);
       pushForSettledSession ||= params.event.kind === 'finished'
         && (params.settledSessionPerson === 'top_level_owner' || params.settledSessionPerson === 'offline_manager_pass_up')
         && policy.preset === 'important';

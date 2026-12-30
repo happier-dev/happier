@@ -103,14 +103,9 @@ test('a component publication composes a complete selectable snapshot while pres
   const artifactDir = join(authority.producerStackBaseDir, 'artifacts', 'web', identity.artifactFingerprints.web);
   mkdirSync(join(artifactDir, 'payload'), { recursive: true });
   writeFileSync(join(artifactDir, 'payload', 'index.html'), '<html>new web</html>');
-  const stalePackages = [{ packageName: '@happier-dev/example', outputIdentity: 'last-green', diagnosticSummary: 'error TS2322' }];
-  const typeWarnings = [{ packageName: '@happier-dev/cli', diagnosticSummary: 'error TS2345', reason: 'typecheck' }];
   writeFileSync(join(artifactDir, 'manifest.json'), JSON.stringify({ version: 1, component: 'web',
     artifactFingerprint: identity.artifactFingerprints.web, sourceFingerprint: sourceMetadata.sourceFingerprint,
-    payloadDir: 'payload', entrypoint: 'index.html', stalePackages }));
-  const daemonManifestPath = join(authority.producerStackBaseDir, 'artifacts', 'daemon', 'daemon-old', 'manifest.json');
-  const daemonManifest = JSON.parse(readFileSync(daemonManifestPath, 'utf8'));
-  writeFileSync(daemonManifestPath, JSON.stringify({ ...daemonManifest, stalePackages: typeWarnings }));
+    payloadDir: 'payload', entrypoint: 'index.html' }));
 
   const publish = () => buildModule.publishBuiltRepositoryRuntimeSnapshot({ authority, selection,
     requestedComponents: ['web'], sourceMetadata,
@@ -128,8 +123,6 @@ test('a component publication composes a complete selectable snapshot while pres
   assert.equal(manifest.components.web.artifactFingerprint, identity.artifactFingerprints.web);
   assert.equal(manifest.components.server.artifactFingerprint, 'server-old');
   assert.equal(manifest.components.daemon.artifactFingerprint, 'daemon-old');
-  assert.deepEqual(manifest.components.web.stalePackages, stalePackages);
-  assert.deepEqual(manifest.components.daemon.stalePackages, typeWarnings);
   const repeated = await publish();
   assert.equal(repeated.snapshotId, result.snapshotId, 'unchanged component outputs reuse their complete snapshot');
   const selected = await selectActiveProducerRuntimeSnapshot({ ...authority });

@@ -1,3 +1,4 @@
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { DEPLOYMENT_ROLLBACK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentRollbackIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { TriageFailureSubjectV1 } from '@happier-dev/triage-protocol/v1';
@@ -92,11 +93,11 @@ export function createAccountNoticeInvestigation(input: Readonly<{
     const recoveryChoices = (entry: AccountNoticeArtifact): readonly AccountNoticeRecoveryChoiceV1[] => {
         if (!input.scope || !input.isCurrent()) return NO_RECOVERY_CHOICES;
         const header = readAccountNoticeListHeader(entry.artifact, input.scope.accountId);
-        if (!header || header.status !== 'open' || header.resolved || header.healthPhase !== 'open'
-            || header.source.kind !== 'host' || header.source.topic !== 'service_health'
+        if (!header || header.status !== 'open' || header.resolved || header.source.kind !== 'host') return NO_RECOVERY_CHOICES;
+        if (header.source.topic !== 'notify_me' && (header.healthPhase !== 'open' || header.source.topic !== 'service_health'
             || !header.page || !('kind' in header.page)
-            || !areServerProfileIdentifiersEquivalent(header.page.page === 'environment' ? header.page.environment.serverId
-                : header.page.machine.serverId, input.scope.serverId)) return NO_RECOVERY_CHOICES;
+            || !areServerProfileIdentifiersEquivalent(header.page.page === 'machine_service' ? header.page.machine.serverId
+                : header.page.environment.serverId, input.scope.serverId))) return NO_RECOVERY_CHOICES;
         return entry.header.recoveryChoices && sameStrictJsonValue(entry.header.recoveryChoices, header.recoveryChoices)
             ? entry.header.recoveryChoices : NO_RECOVERY_CHOICES;
     };
@@ -148,11 +149,21 @@ export function createAccountNoticeInvestigation(input: Readonly<{
             const current = parsed.success ? parsed.data.artifact : null;
             const notice = current && readOwnedNoticeArtifactV1(current, input.scope.accountId);
             if (!current || current.artifactId !== entry.artifact.id || !notice || notice.kind !== ACCOUNT_NOTICE_ARTIFACT_KIND_V1
-                || notice.status !== 'open' || notice.resolved || notice.healthPhase !== 'open'
+                || notice.status !== 'open' || notice.resolved
+                || (choice.actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1 ? notice.source.kind !== 'host' || notice.source.topic !== 'notify_me'
+                    : notice.healthPhase !== 'open')
                 || current.revision.headerVersion !== entry.artifact.headerVersion
                 || current.revision.bodyVersion !== entry.artifact.bodyVersion
                 || !sameStrictJsonValue(choice, notice.recoveryChoices?.[index])) {
                 return { ok: false, errorCode: 'usage_notice_changed', error: 'usage_notice_changed' };
+            }
+            if (choice.actionId === INTERNAL_TASK_EDIT_ACTION_ID_V1) {
+                const result = await input.execute(choice.actionId, { ...choice.input, scope: input.scope }, context(options));
+                if (!result.ok) return result;
+                const outcome = result.result as { status?: string; reason?: string };
+                if (outcome.status === 'applied') return result;
+                const reason = outcome.reason ?? 'task_unavailable';
+                return { ok: false, errorCode: reason, error: reason };
             }
             if (choice.actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1) {
                 // The saved references bind the notice's subject. The rollback owner prepares the actual Receipt.

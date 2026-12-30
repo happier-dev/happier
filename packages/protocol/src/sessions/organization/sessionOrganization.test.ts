@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { StoredJsonContentEnvelopeSchema } from '../../storage/storedJsonContentEnvelope.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { sessionOrganizationSnapshotRequestFromQueryV1 } from './snapshot.js';
+import { readSessionOrganizationFolderProject } from './folders.js';
 import { SessionOrganizationPinSchema, SessionOrganizationPinStoredSchema } from './pins.js';
 import { SessionOrganizationOrderEntryStoredSchema, SessionOrganizationLabelStoredSchema } from './ordering.js';
 import {
@@ -36,6 +37,13 @@ import {
 } from './index.js';
 
 describe('session organization protocol contracts', () => {
+  it('opens a saved Session folder for the root of a Windows drive', () => {
+    const workspace = { t: 'workspaceScope', serverId: 'home', machineId: 'machine', rootPath: 'c:' };
+    expect(readSessionOrganizationFolderProject({
+      displayState: { status: 'available', value: { workspace } },
+    })).toEqual({ ...workspace, rootPath: 'c:/' });
+  });
+
   it('reads retained pins as list-only, drops stored extras and keeps explicit memberships', () => {
     // Current ../0.2 at 37a6541578749067b49d4579be8c752c9591b8c8 (these paths clean):
     // packages/protocol/src/sessionOrganization/pins.ts and the UI setSessionPin writer

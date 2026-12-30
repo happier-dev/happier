@@ -174,7 +174,7 @@ describe('CLI machine terminal Action', () => {
     requests.length = 0;
     responses.push(unavailable, { kind: 'not_found' });
     expect(await executor.execute('wait', { target: { kind: 'action_operation', ...address }, condition: { kind: 'terminal' } }, context))
-      .toMatchObject({ ok: true, result: { disposition: 'outcome_uncertain', target: { kind: 'action_operation', ...address } } });
+      .toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
     expect(requests).toEqual([{ method: 'custodian:actionOperation.get.v2', params: { operationId: 'operation', waitForTerminal: true } }]);
     responses.length = 0;
     requests.length = 0;

@@ -8,6 +8,7 @@ import {
 } from './automationSessionLifecycleSubjects';
 import { AutomationSessionLifecycleOccurrenceEvidenceV1Schema, type AutomationSessionLifecycleOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { matchesAutomationSessionLifecycleFilter, type AutomationSessionLifecycleEvent } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { REVIEW_AND_CONVERGE_BUILTIN_ID } from '@happier-dev/protocol/workflows/builtins/reviewAndConverge';
 import { type SessionTurnFactsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -35,6 +36,14 @@ export { buildLifecycleCause } from './automationSessionLifecycleCause';
 export type SessionLifecyclePoolTransport = MachineDaemonPresenceSource;
 export type SessionLifecyclePoolSelections = ReadonlyMap<string, ReadonlyMap<string, AutomationPresetPoolSelection>>;
 
+function buildSessionLifecyclePoolRequest(
+    row: Pick<SessionLifecycleCandidateRow, 'id' | 'automationId'>,
+    sessionId: string,
+    event: AutomationSessionLifecycleEvent,
+) {
+    return { automationId: row.automationId, requestKey: `${row.id}:${sessionId}:${event}` };
+}
+
 /** Prepare possible existing trigger targets outside the Session write transaction. Membership stays authoritative in that transaction. */
 export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     sessionId: string;
@@ -51,7 +60,7 @@ export async function prepareSessionLifecyclePoolSelections(params: Readonly<{
     const byAccount = new Map<string, Array<{ automationId: string; requestKey: string }>>();
     for (const row of candidates) {
         const requests = byAccount.get(row.automation.accountId) ?? [];
-        requests.push({ automationId: row.automationId, requestKey: `${row.id}:${params.sessionId}:${params.event}` });
+        requests.push(buildSessionLifecyclePoolRequest(row, params.sessionId, params.event));
         byAccount.set(row.automation.accountId, requests);
     }
     const selections = new Map<string, ReadonlyMap<string, AutomationPresetPoolSelection>>();
@@ -125,6 +134,7 @@ function readTurnSignals(occurrence: SessionLifecycleOccurrence, source: Readonl
     const events: TurnSignalOccurrence["event"][] = [
         ...(source.providerLimited && occurrence.event === "parentTurnFailed" ? ["usageLimitOrAuthFailed" as const] : []),
         ...(facts?.prAction ? ["sessionPrUpdated" as const] : []),
+        ...(facts?.committed ? ["turnCommitted" as const] : []),
         ...(facts?.testsFailed ? ["turnTestsFailed" as const] : []),
         ...(typeof facts?.contextUsagePercent === "number" ? ["contextNearLimit" as const] : []),
     ];
@@ -136,7 +146,6 @@ async function keepNewlyMatchingRowsInTx(
     tx: Tx,
     signal: TurnSignalOccurrence,
     rows: readonly SessionLifecycleCandidateRow[],
-    launchProfileDigest: string | null | undefined,
 ): Promise<readonly SessionLifecycleCandidateRow[]> {
     if (rows.length === 0) return rows;
     const previousTurn = await tx.sessionTurn.findFirst({
@@ -153,11 +162,13 @@ async function keepNewlyMatchingRowsInTx(
         orderBy: [{ startedAt: "desc" }, { id: "desc" }],
         select: { automationLifecycleFactsJson: true },
     });
-    const previousFacts = parseStoredAutomationLifecycleFacts(previousTurn?.automationLifecycleFactsJson);
-    if (typeof previousFacts?.contextUsagePercent !== "number") return rows;
-    const facts = { ...previousFacts, ...(launchProfileDigest ? { launchProfileId: launchProfileDigest } : {}) };
-    return rows.filter(row => !matchesAutomationSessionLifecycleFilter(
-        decodeAutomationSessionLifecycleConfiguration(row).definition.filter, facts));
+    const contextUsagePercent = parseStoredAutomationLifecycleFacts(previousTurn?.automationLifecycleFactsJson)?.contextUsagePercent;
+    if (typeof contextUsagePercent !== "number") return rows;
+    return rows.filter(row => {
+        const { filter } = decodeAutomationSessionLifecycleConfiguration(row).definition;
+        const level = filter?.all.filter(clause => clause.field === "/contextUsagePercent") ?? [];
+        return !matchesAutomationSessionLifecycleFilter({ v: 1, all: level }, { contextUsagePercent });
+    });
 }
 
 /**
@@ -214,12 +225,16 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
     sourceSession: AutomationSessionLifecycleSourceFacts;
     recipientAccountIds: readonly string[];
     presetPoolSelections?: SessionLifecyclePoolSelections;
+    onUnpreparedPool?: () => never;
+    recipientPoolTransport?: SessionLifecyclePoolTransport;
     providerLimited?: boolean;
 } & SessionLifecycleAdmissionSource>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const occurrence = AutomationSessionLifecycleOccurrenceEvidenceV1Schema.parse(
         projectSessionLifecycleOccurrenceWithProfile(params.occurrence, params.sourceSession.launchProfileDigest),
     );
     const turnSignals = readTurnSignals(occurrence, params);
+    const isImproveFix = params.sourceTurnFacts?.initiator === 'workflow'
+        && params.sourceTurnFacts.workflowInvocation?.turnPurpose === 'improve_fix';
     return timeWebLatencyPhase(`automation.sessionLifecycle.admit.${occurrence.event}`, async () => {
         let admitPrimary = true;
         let resolvedOriginRunId: string | null | undefined;
@@ -276,7 +291,7 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         for (const signal of turnSignals) {
             const selecting = rows.filter(row => selectsLifecycleEvent(row, signal.event));
             const signalRows = signal.event === "contextNearLimit"
-                ? await keepNewlyMatchingRowsInTx(params.tx, signal, selecting, params.sourceSession.launchProfileDigest) : selecting;
+                ? await keepNewlyMatchingRowsInTx(params.tx, signal, selecting) : selecting;
             if (signalRows.length > 0) signals.push({ occurrence: signal, rows: signalRows });
         }
         const causeChain = admitPrimary || signals.length > 0
@@ -287,24 +302,41 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                     : resolvedOriginRunId,
             )
             : null;
-        const admitForAccount = async (tx: Tx, accountId: string, accountRows: readonly SessionLifecycleCandidateRow[]) => {
+        const admitForAccount = async (
+            tx: Tx,
+            accountId: string,
+            accountRows: readonly SessionLifecycleCandidateRow[],
+            placement: {
+                presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
+                onUnpreparedPool?: () => never;
+            } = {
+                presetPoolSelections: params.presetPoolSelections?.get(accountId),
+                onUnpreparedPool: params.onUnpreparedPool,
+            },
+        ) => {
             if (causeChain === null) return [];
             // What a turn specifically did must be considered before its
             // general terminal event can expire a current-turn trigger.
+            const sourceSessionMachineId = accountId === source.ownerAccountId
+                ? source.contexts.map(context => context.subject).find(subject => subject.kind === 'machine')?.machineId : undefined;
             const signalAdmissions: SessionLifecycleAdmissionResult[] = [];
             for (const signal of signals) {
-                const signalRows = signal.rows.filter(row => row.automation.accountId === accountId);
+                // Improve verifies its own correction. Another Account's Review habit still sees the commit.
+                const skipReviewHabit = signal.occurrence.event === "turnCommitted"
+                    && isImproveFix && accountId === causeChain.originRunAccountId;
+                const signalRows = signal.rows.filter(row => row.automation.accountId === accountId
+                    && !(skipReviewHabit && row.automation.workflowDefinitionId === REVIEW_AND_CONVERGE_BUILTIN_ID));
                 if (signalRows.length === 0) continue;
                 signalAdmissions.push(...await admitSessionLifecycleCandidatesTx({
-                    ...params, tx, accountId, occurrence: signal.occurrence, rows: signalRows,
-                    sourceProjectId: params.sourceSession.projectKey,
+                    ...placement, tx, accountId, occurrence: signal.occurrence, rows: signalRows,
+                    sourceProjectId: params.sourceSession.projectKey, sourceSessionMachineId,
                     causeChain,
                 }));
             }
             if (!admitPrimary) return signalAdmissions;
             const primaryAdmissions = await admitSessionLifecycleCandidatesTx({
-                ...params, tx, accountId, occurrence, causeChain, rows: accountRows,
-                sourceProjectId: params.sourceSession.projectKey,
+                ...placement, tx, accountId, occurrence, causeChain, rows: accountRows,
+                sourceProjectId: params.sourceSession.projectKey, sourceSessionMachineId,
             });
             return [...signalAdmissions, ...primaryAdmissions];
         };
@@ -313,8 +345,11 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
         rowsByAccount.delete(params.accountId);
         if (rowsByAccount.size > 0) {
             const recipients = new Set(params.recipientAccountIds);
+            const transport = params.recipientPoolTransport;
             afterTx(params.tx, () => {
                 void (async () => { for (const [accountId, accountRows] of rowsByAccount) {
+                    let refreshPlacement = false;
+                    let refreshedSelections: ReadonlyMap<string, AutomationPresetPoolSelection> | undefined;
                     await inTx(async tx => {
                         if (!recipients.has(accountId)) {
                             const access = await resolveSessionAccessForOperation(tx, {
@@ -323,8 +358,30 @@ export async function admitSessionLifecycleAutomationRunsTx(params: Readonly<{
                             });
                             if (access.status !== 'allowed') return;
                         }
-                        await admitForAccount(tx, accountId, accountRows);
-                    });
+                        // An Idle admission updates the attempt's trigger budget view. Keep the captured
+                        // rows intact so a rolled-back placement attempt can use the same occurrence.
+                        const attemptRows = transport ? accountRows.map(row => ({ ...row })) : accountRows;
+                        await admitForAccount(tx, accountId, attemptRows, {
+                            presetPoolSelections: refreshedSelections ?? params.presetPoolSelections?.get(accountId),
+                            onUnpreparedPool: transport && refreshedSelections === undefined ? () => {
+                                // The source is already committed. Replay only this recipient's writer.
+                                refreshPlacement = true;
+                                throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
+                            } : undefined,
+                        });
+                    }, transport ? {
+                        prepare: async () => {
+                            if (refreshPlacement) {
+                                refreshedSelections ??= await resolveAutomationPresetPoolSelections({
+                                    accountId,
+                                    requests: accountRows.map(row =>
+                                        buildSessionLifecyclePoolRequest(row, occurrence.sourceSessionId, occurrence.event)),
+                                    ...transport,
+                                });
+                            }
+                            return async () => {};
+                        },
+                    } : undefined);
                 } })().catch(error => log({ module: 'automation-session-lifecycle', level: 'error' },
                     'Session lifecycle recipient admission failed after source commit', error));
             });
@@ -398,9 +455,11 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
     accountId: string;
     occurrence: SessionLifecycleOccurrence;
     sourceProjectId?: string | null;
+    sourceSessionMachineId?: string;
     causeChain: AutomationRunCauseChain;
     rows: readonly SessionLifecycleCandidateRow[];
-    presetPoolSelections?: SessionLifecyclePoolSelections;
+    presetPoolSelections?: ReadonlyMap<string, AutomationPresetPoolSelection>;
+    onUnpreparedPool?: () => never;
 }>): Promise<ReadonlyArray<SessionLifecycleAdmissionResult>> {
     const { occurrence, rows } = params;
 
@@ -646,6 +705,7 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
             automationId: row.automationId,
             now: new Date(occurrence.occurredAt),
             cause,
+            sourceSessionMachineId: params.sourceSessionMachineId,
         };
     });
     const results = await admitAutomationRunsTx({
@@ -653,7 +713,8 @@ async function admitSessionLifecycleCandidatesTx(params: Readonly<{
         accountId: params.accountId,
         alreadyLockedScopedTriggerIds: new Set(lockedScopedById.keys()),
         admissions,
-        presetPoolSelections: params.presetPoolSelections?.get(params.accountId),
+        presetPoolSelections: params.presetPoolSelections,
+        onUnpreparedPool: params.onUnpreparedPool,
     });
 
     const restoreTriggerIds: string[] = [];

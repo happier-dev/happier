@@ -9,7 +9,7 @@ import { SessionOrganizationBatchRequestV1Schema, type SessionOrganizationBatchO
 import { makeToolCall, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createSectionSnapshotResponseFixture } from '@/dev/testkit/fixtures/sessionFolderTree';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
 // Network and device credentials are the genuine boundaries; encryption-mode
 // admission, the organization owner, and its store projection remain real.
@@ -39,6 +39,33 @@ const BATCH_ROUTE = 'POST /v2/session-organization/batch';
 afterEach(() => standardCleanup());
 
 describe('Session organization Action scope', () => {
+    it('sends an opaque tag key and encrypted display for an App Agent', async () => {
+        const { createLegacyAccountEncryptionCurrentnessFixture } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+        const accountId = 'account-encrypted-tag';
+        const secret = new Uint8Array(32).fill(7);
+        const credentials = { token: createAccountTokenForTests(accountId), secret: Buffer.from(secret).toString('base64url') };
+        const serverId = await home.addHome({ name: 'Encrypted tags', serverUrl: 'https://encrypted-tags.example',
+            accountId, accountEncryptionMode: 'e2ee', credentials });
+        home.answer(serverId, '/v1/account/encryption/currentness', { body: createLegacyAccountEncryptionCurrentnessFixture({ secret }) });
+        home.answer(serverId, 'GET /v2/session-organization', { body: { snapshot: {
+            schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], orderEntries: [], labels: [], tags: [], tagAssignments: [],
+        } } });
+        const writes: unknown[] = [];
+        home.answer(serverId, 'POST /v2/session-organization/tags', { select: input => {
+            writes.push(input);
+            const request = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input);
+            return { body: { tag: { ...request, archivedAt: null, createdAt: 1, updatedAt: 1 } } };
+        } });
+        const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+        const result = await scopedHomeActionExecutor({ serverId, accountId })('session.tags.create',
+            { name: 'Private tag label', tagKey: 'private-app-key', sortKey: 'private-app-order' },
+            { serverId, surface: 'agent', authority: 'account_automation' });
+        expect(result).toMatchObject({ ok: true, result: { tag: { display: { t: 'plain', v: { label: 'Private tag label' } } } } });
+        expect(writes).toHaveLength(1);
+        const write = CreateOrUpdateSessionOrganizationTagRequestSchema.parse(writes[0]);
+        expect(write).toMatchObject({ tagId: expect.stringMatching(/^tag_/), tagKey: write.tagId, sortKey: null, display: { t: 'encrypted' } });
+        expect(JSON.stringify(write)).not.toMatch(/Private tag label|private-app-key|private-app-order/);
+    });
     it('mutates resource space membership only on the admitted Home and reports endpoint refusal', async () => {
         const accountId = 'account-resource-spaces';
         const serverId = await home.addHome({ name: 'Resource spaces', serverUrl: 'https://resource-spaces.example', accountId });
@@ -187,8 +214,8 @@ describe('Session organization Action scope', () => {
         }] };
         const fact = readAcknowledgedActionResult({ actionId, result })!;
         const text = JSON.stringify({ ok: true, result });
-        const row = React.createElement(ToolView, {
-            serverId, sessionId: 'session-a', metadata: null, messages: [],
+        const row = (sessionId: string) => React.createElement(ToolView, {
+            serverId, sessionId, metadata: null, messages: [],
             tool: makeToolCall({ name: 'mcp__happier__action_execute', state: 'completed',
                 input: { actionId, input: { sessionIds: ['session-a'], folderId: 'destination' } },
                 result: { content: [{ type: 'text', text }], structuredContent: null, text,
@@ -196,7 +223,7 @@ describe('Session organization Action scope', () => {
             displaySettings: { ...settingsDefaults, toolViewExpandedDetailLevelDefault: 'summary', toolViewTapAction: 'expand' },
         });
         const screen = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider,
-            { sessionId: 'session-a', serverId, children: row }));
+            { sessionId: 'session-a', serverId, children: row('session-a') }));
         try {
             await pressTestInstanceAsync(screen.findByTestId('tool-view-header-primary'));
             expect(screen.findByTestId('session-section-move-result')).not.toBeNull();
@@ -212,6 +239,29 @@ describe('Session organization Action scope', () => {
         folderId = 'changed-after-result';
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId }))
             .toMatchObject({ ok: false, errorCode: 'section_membership_changed' });
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { getStorage } = await import('@/sync/domains/state/storageStore');
+        const { Modal } = await import('@/modal');
+        const { t } = await import('@/text');
+        const movedSession = createSessionFixture({ id: 'session-a', serverId });
+        const movedTitle = 'Review the launch plan';
+        getStorage().getState().applySessions([{ ...movedSession, metadata: {
+            ...movedSession.metadata!, name: movedTitle,
+        } }]);
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const otherTranscript = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider,
+            { sessionId: 'session-b', serverId, children: row('session-b') }));
+        try {
+            await pressTestInstanceAsync(otherTranscript.findByTestId('tool-view-header-primary'));
+            expect(otherTranscript.getTextContent()).toContain(movedTitle);
+            await pressTestInstanceAsync(otherTranscript.findByTestId('session-section-move-undo'));
+            await vi.waitFor(() => {
+                expect(alert).toHaveBeenCalledWith(t('sessionsList.sectionMoveUndoFailed'), expect.stringContaining(movedTitle));
+            });
+        } finally {
+            await otherTranscript.unmount();
+            alert.mockRestore();
+        }
         expect(folderId).toBe('changed-after-result');
         expect(await executeAcknowledgedActionInverse(fact, { serverId, accountId: 'foreign-account' }))
             .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
@@ -445,13 +495,14 @@ describe('Session organization Action scope', () => {
         expect(definitions).toHaveLength(2);
         expect(new URL(definitions[0]!.path, definitions[0]!.serverUrl).searchParams.get('includeFolders')).toBe('false');
     });
-    it('adds and removes tag labels as deltas without overwriting tags assigned elsewhere', async () => {
+    it('applies visible tag deltas and preserves private tags during an empty replacement', async () => {
         const serverId = await home.addHome({ name: 'Delta Home', serverUrl: 'https://delta-home.example', accountId: 'account-delta' });
         const label = (tagId: string, text: string): SessionOrganizationTag => ({ tagId, tagKey: tagId, sortKey: null,
             display: { t: 'plain', v: { label: text } }, archivedAt: null, createdAt: 1, updatedAt: 1 });
-        let tags: SessionOrganizationTag[] = [label('existing', 'Existing'), label('other', 'Other')];
+        let tags: SessionOrganizationTag[] = [label('existing', 'Existing'), label('other', 'Other'),
+            { ...label('private', 'Private'), display: null }];
         // Another device assigned "Other" after this list read the row.
-        let assigned: string[] = ['existing', 'other'];
+        let assigned: string[] = ['existing', 'other', 'private'];
         const mutations: unknown[] = [];
         home.answer(serverId, 'GET /v2/session-organization', { select: () => ({ body: { snapshot: {
             schemaVersion: 1, version: 1, pins: [], folders: [], folderAssignments: [], tags,
@@ -478,15 +529,18 @@ describe('Session organization Action scope', () => {
         if (!resolved.ok) throw new Error('Expected delta scope');
 
         await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['New'], mode: 'add' });
-        const created = tags.find(tag => tag.tagId !== 'existing' && tag.tagId !== 'other')!;
+        const created = tags.find(tag => !['existing', 'other', 'private'].includes(tag.tagId))!;
         expect(mutations).toEqual([{ addTagIds: [created.tagId], removeTagIds: [] }]);
-        expect(assigned).toEqual(['existing', 'other', created.tagId]);
+        expect(assigned).toEqual(['existing', 'other', 'private', created.tagId]);
 
         await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: ['Existing', 'Missing'], mode: 'remove' });
         expect(mutations.at(-1)).toEqual({ addTagIds: [], removeTagIds: ['existing'] });
-        expect(assigned).toEqual(['other', created.tagId]);
+        expect(assigned).toEqual(['other', 'private', created.tagId]);
         // Removing an unknown label never creates a tag.
-        expect(tags).toHaveLength(3);
+        expect(tags).toHaveLength(4);
+
+        await writeSessionOrganizationTagLabels({ scope: resolved.scope, sessionIds: ['source'], tags: [], mode: 'set' });
+        expect(assigned).toEqual(['private']);
     });
 
     it('returns the published unavailable result when the captured Account retires before dispatch', async () => {

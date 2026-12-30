@@ -1,0 +1,4 @@
+// Somebody in a crowd: a handful of shapes instead of a whole person (parts.js), for stories in which many people are about at once.
+const SKIN = ['#f3cfb3', '#e0a87e', '#b97a50', '#8a5636'], HAIR = ['#3b2a20', '#1d1a1c', '#7a4a26', '#c98b3f', '#8d8a88'], CLOTH = ['#d8574b', '#f2b632', '#3f9b74', '#5a78b8', '#e08a9c', '#8d6bd1', '#fbf3e0', '#2f9aa8'];
+/** Somebody in the crowd, 78 tall, feet on 0; `sit` is only the upper half, for a sledge. */
+export const mini = (n, sit) => `${sit ? '' : '<path d="M-7 0V-26M7 0V-26" stroke="#2c3242" stroke-width="9" stroke-linecap="round"/>'}<path d="M-15-20V-46q0-12 15-12t15 12v26z" fill="${CLOTH[(n * 3) % 8]}"/><circle cy="-68" r="11.500" fill="${SKIN[(n * 5 + 1) % 4]}"/><path d="${n % 3 ? 'M-12-68q-1-14 12-14t12 14q-6-6-12-6t-12 6z' : 'M-13-58q-4-25 13-25t13 25l-4 1v-12q-9 0-14-5-2 5-4 6v11z'}" fill="${HAIR[(n * 7) % 5]}"/><path d="M-4-67v.1M4-67v.1" stroke="#221d1b" stroke-width="3" stroke-linecap="round"/>`;

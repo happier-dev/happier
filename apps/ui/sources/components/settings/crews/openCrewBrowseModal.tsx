@@ -33,7 +33,7 @@ import { useCrewBrowse, useCrewCatalogMachineId } from './useCrewBrowse';
 type Listing = ReturnType<typeof useCrewBrowse>['listings'][number];
 /** A crew whose copy is already here (Happier's own, an installed plugin's), or one the Store reads when it opens. */
 type Row =
-    | Readonly<{ kind: 'starter' | 'plugin'; key: string; copy: PortableCrewV1 }>
+    | Readonly<{ kind: 'starter' | 'plugin'; key: string; copy: PortableCrewV1; title: string; description?: string | null }>
     | Readonly<{ kind: 'listing'; key: string }> & Listing;
 
 type CrewBrowseParams = Readonly<{
@@ -52,8 +52,8 @@ export function openCrewBrowseModal(params: CrewBrowseParams): Readonly<{ close:
         { title: t('crews.addACrew'), subtitle: t('crews.addACrewHint'), testID: TEST_ID });
 }
 
-const rowTitle = (row: Row) => row.kind === 'listing' ? row.item.title : row.copy.crew.name;
-const rowDescription = (row: Row) => (row.kind === 'listing' ? row.item.description : row.copy.crew.description)?.trim() || null;
+const rowTitle = (row: Row) => row.kind === 'listing' ? row.item.title : row.title;
+const rowDescription = (row: Row) => (row.kind === 'listing' ? row.item.description : row.description)?.trim() || null;
 const rowMark = (row: Row, size: number) => row.kind === 'listing'
     ? <StoreItemMark facts={{ kind: 'crew', title: row.item.title, brand: row.item.brandMark, listing: true }} size={size} />
     : <CrewCopyMark copy={row.copy} size={size} />;
@@ -76,18 +76,21 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
     const sourceTitle = React.useCallback((sourceId: string) => registry.sources.find(source => source.id === sourceId)?.title
         ?? t('capabilities.store.unnamedCatalog'), [registry.sources]);
     const machineId = useCrewCatalogMachineId(scope.serverId);
-    const { starters, plugins, listings, store } = useCrewBrowse({
+    const { starters, plugins, pluginPhase, pluginFailureReason, listings, store } = useCrewBrowse({
         scope, machineId, enabled: true, query: needle || undefined, sourceIds: slot.sourceIds, saved,
     });
 
     const { items, groups } = React.useMemo(() => {
         const every = slot.selection === 'all';
-        const matches = ({ copy: { crew } }: Readonly<{ copy: PortableCrewV1 }>) =>
-            `${crew.name} ${crew.description ?? ''}`.toLocaleLowerCase().includes(needle.toLocaleLowerCase());
-        const local = (kind: 'starter' | 'plugin', entries: typeof starters): Row[] => !every ? []
-            : entries.filter(matches).map(({ id, copy }) => ({ kind, key: `${kind}:${id}`, copy }));
-        const happier = local('starter', starters);
-        const community: Row[] = [...local('plugin', plugins), ...listings.map(listing => ({ kind: 'listing' as const,
+        const matches = (row: Row) =>
+            `${rowTitle(row)} ${rowDescription(row) ?? ''}`.toLocaleLowerCase().includes(needle.toLocaleLowerCase());
+        const happier = every ? starters.map(({ id, copy, title, description }) => ({
+            kind: 'starter' as const, key: `starter:${id}`, copy, title, description,
+        })).filter(matches) : [];
+        const installed = every ? plugins.map(({ id, copy }) => ({
+            kind: 'plugin' as const, key: `plugin:${id}`, copy, title: copy.crew.name, description: copy.crew.description,
+        })).filter(matches) : [];
+        const community: Row[] = [...installed, ...listings.map(listing => ({ kind: 'listing' as const,
             key: JSON.stringify([listing.pointer.sourceId, listing.pointer.itemId]), ...listing }))];
         return { items: [...happier, ...community], groups: [
             { key: 'happier', title: t('crews.fromHappier'), itemKeys: happier.map(row => row.key) },
@@ -111,7 +114,7 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
     const makeOwn = React.useCallback(async (row: Row) => {
         const draft = row.kind === 'listing'
             ? await prepareListing(row.pointer)
-            : preparePortableCrewDraft(row.copy, binding.scope);
+            : await preparePortableCrewDraft(row.copy, binding.scope);
         async function prepareListing(pointer: Listing['pointer']) {
             const source = registry.sources.find(entry => entry.id === pointer.sourceId);
             return (await import('@/components/store/community/adoptStoreItem'))
@@ -145,6 +148,14 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
             <PortableCrewContents copy={row.copy} scope={scope} testID={`${TEST_ID}.contents`} />
         </>, [binding, scope, sourceTitle]);
 
+    const pluginNotice = !machineId ? { kind: 'empty', title: t('crews.pluginCrewsChooseMachine') } as const
+        : pluginPhase === 'unsupported' ? { kind: 'empty', title: t('crews.pluginCrewsUnsupported') } as const
+        : pluginPhase === 'error' ? { kind: 'error', title: t('crews.pluginCrewsLoadFailed'),
+            reason: pluginFailureReason === 'machine_offline' ? t('pluginSurfaces.state.offline.titleNothingLoaded')
+                : pluginFailureReason === 'transport-unavailable' ? t('pluginSurfaces.state.unreachable.title') : undefined } as const
+        : pluginPhase === 'loading' || pluginPhase === 'idle' ? { kind: 'loading', title: t('common.loading') } as const
+        : null;
+
     const config: CapabilityAddModalConfig<Row> = {
         title: t('crews.addACrew'), subtitle: t('crews.addACrewHint'), testID: TEST_ID,
         modes: [{ key: 'catalog', label: t('crews.browse'), icon: 'magnifying-glass', kind: 'catalog' }],
@@ -153,6 +164,8 @@ export function CrewBrowseModal({ binding, saved, onMakeOwn, onOpen, ...modal }:
             query, onQueryChange: setQuery, searchPlaceholder: t('crews.searchPlaceholder'),
             items, groups, itemKey: row => row.key, anatomy,
             loading: store.loading && items.length === 0,
+            footer: slot.selection === 'all' && pluginNotice
+                ? <SurfaceStateCard testID={`${TEST_ID}.plugins.state`} size="line" lineLayout="notice" {...pluginNotice} /> : undefined,
             ...(store.hasNextPage ? { loadMore: { label: t('common.more'), loading: false, onPress: store.nextPage } } : {}),
             sourceFailures: [
                 // The whole read failed: Happier's own crews stay, and the Store says so with its own Retry.

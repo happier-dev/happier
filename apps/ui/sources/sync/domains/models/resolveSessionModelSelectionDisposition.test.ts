@@ -9,6 +9,7 @@ import { readSessionProviderBindingMetadataStateV1 } from '@happier-dev/protocol
 import { createProviderBindingSecurityFingerprintV1 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { presentSessionRouteChip, resolveSessionRoutePresentation } from '@/providers/session/resolveSessionRoutePresentation';
 import { t } from '@/text';
+import { projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { buildSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 
 import { resolveSessionModelSelectionDisposition } from './resolveSessionModelSelectionDisposition';
@@ -41,6 +42,29 @@ function appliedConnectedClaudeMetadata() {
 }
 
 describe('resolveSessionModelSelectionDisposition', () => {
+    it('shows the signed Session model as the running native route without granting transition authority', () => {
+        const native = { label: 'OpenCode · Work B', authSource: 'connected' as const, connectedCount: 1 };
+        const shared = { v: 1 as const, agentPresentation: { agentId: 'opencode', modelId: 'vendor/actual' } };
+        const metadata = MetadataSchema.parse(projectSessionOwnerCompatibilityViewV1({ sharedMetadata: shared, ownerMetadata: { v: 1 } }));
+        const params = {
+            metadata, agentId: 'opencode', agentTargetKey: 'agent:happier.agent.opencode/opencode',
+            sessionActive: true, currentRunnerProcessIdentity: { pid: 44, processStartTimeMs: 100 },
+        };
+        const disposition = resolveSessionModelSelectionDisposition(params);
+        expect(disposition).toMatchObject({ activeRouteSelection: null, contextRouteSelection: null,
+            reportedSelection: { providerConnectionId: null, modelId: 'vendor/actual' } });
+        const route = resolveSessionRoutePresentation({ phase: 'running', native, selection: null,
+            appliedSelection: disposition.activeRouteSelection, reportedSelection: disposition.reportedSelection });
+        expect(presentSessionRouteChip(route, native)?.label).toBe(t('connectedServices.authChip.runsThrough', { source: native.label }));
+        expect(resolveSessionModelSelectionDisposition({ ...params, agentId: 'codex' }).reportedSelection).toBeNull();
+        const owner = MetadataSchema.parse({ ...metadata, modelSelectionIntentV2: { v: 2, updatedAt: 50, ref: {
+            source: 'native', agentTargetKey: params.agentTargetKey, modelId: 'another-model',
+        } } });
+        expect(resolveSessionModelSelectionDisposition({ ...params, metadata: owner })).toMatchObject({
+            selectionTransitionPending: false, activeRouteSelection: null, contextRouteSelection: null,
+        });
+    });
+
     it('keeps a Connected Account selection qualified in a retained Session', () => {
         const ref = {
             source: 'connected_account', purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
@@ -345,6 +369,25 @@ describe('resolveSessionModelSelectionDisposition', () => {
         });
     });
 
+    it.each([
+        { wanted: 'team-model', updatedAt: 11, pending: false },
+        { wanted: 'team-model', updatedAt: 13, pending: true },
+        { wanted: 'other-model', updatedAt: 11, pending: true },
+    ])('compares a Team choice of $wanted saved at $updatedAt with an unqualified catalog', ({ wanted, updatedAt, pending }) => {
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const metadata = MetadataSchema.parse({
+            path: '/tmp/project', host: 'localhost',
+            modelSelectionIntentV2: { v: 2, updatedAt, ref: {
+                source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
+                expectedResourceRevision: 7, deliveryMode: 'brokered', agentTargetKey, modelId: wanted,
+            } },
+            sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 12, currentModelId: 'team-model', availableModels: [] },
+        });
+        expect(resolveSessionModelSelectionDisposition({
+            agentId: 'claude', agentTargetKey, metadata, sessionActive: true, currentRunnerProcessIdentity: null,
+        })).toMatchObject({ selectionTransitionPending: pending, activeRouteSelection: null, contextRouteSelection: null });
+    });
+
     it('keeps a Team launch on ordinary Send before the opened source is reported', () => {
         const updatedAt = 11;
         const ref = {
@@ -393,10 +436,14 @@ describe('resolveSessionModelSelectionDisposition', () => {
                 machineId: 'machine-1', pendingTransitionOutcome: 'settled',
             })).toEqual({ kind: 'sessionAgent' });
         }
-        const nextModel = createModelIntentV2MetadataCasCandidate({
-            selection: { ...modelSelection, ref: { ...ref, resourceId: 'resource-2' } }, nowMs: () => 13,
+        const sameModel = createModelIntentV2MetadataCasCandidate({ selection: modelSelection, nowMs: () => 13 }).update(metadata);
+        const changed = (next: typeof ref) => createModelIntentV2MetadataCasCandidate({
+            selection: { ...modelSelection, ref: next }, nowMs: () => 13,
         }).update(metadata);
-        expect(resolveSessionModelSelectionDisposition({ ...params, metadata: nextModel }).selectionTransitionPending).toBe(true);
+        const pending = (next: typeof metadata) => resolveSessionModelSelectionDisposition({ ...params, metadata: next }).selectionTransitionPending;
+        expect(pending(changed({ ...ref, modelId: 'alternate-model' }))).toBe(true);
+        expect(pending(changed({ ...ref, resourceId: 'resource-2' }))).toBe(true);
+        expect(pending(sameModel)).toBe(false);
     });
 
     it.each([7, 9])('settles a durable Team proposal when the runner publishes its accepted source at revision %s', expectedResourceRevision => {

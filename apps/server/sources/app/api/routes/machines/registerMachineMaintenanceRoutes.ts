@@ -10,6 +10,7 @@ import {
 import { z } from 'zod/mini';
 
 import {
+    projectMachineMaintenancePolicyForClient,
     readMachineMaintenancePolicyInTx,
     setMachineMaintenancePolicyInTx,
 } from '@/app/machines/machineMaintenancePolicy';
@@ -34,7 +35,9 @@ export function registerMachineMaintenanceRoutes(app: Fastify): void {
             actorAccountId: request.userId,
             machineId: request.body.machineId,
         }));
-        return reply.code(result.ok ? 200 : result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        if (!result.ok) return reply.code(result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        return reply.code(200).send({ ...result, policy: projectMachineMaintenancePolicyForClient(result.policy,
+            request.body.includeServiceRestart === true) });
     });
 
     app.post(homeDomainActionPathForMethod(MACHINE_MAINTENANCE_SET_ACTION_ID_V1, 'POST'), {
@@ -52,6 +55,8 @@ export function registerMachineMaintenanceRoutes(app: Fastify): void {
             ...request.body,
             actorAccountId: request.userId,
         }), { isolationLevel: 'Serializable' });
-        return reply.code(result.ok ? 200 : result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        if (!result.ok) return reply.code(result.error === 'machine_unavailable' ? 404 : 403).send(result);
+        return reply.code(200).send({ ...result, policy: projectMachineMaintenancePolicyForClient(result.policy,
+            request.body.includeServiceRestart === true) });
     });
 }

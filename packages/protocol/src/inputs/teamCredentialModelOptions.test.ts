@@ -237,7 +237,7 @@ describe('teams.credential_models.available', () => {
     expect(options.map((option: any) => [option.label, option.disabled === true])).toEqual([['codex model', false], ['muse model', false]]);
     expect(JSON.parse(options[0].value)).toMatchObject({ kind: 'team_credential_provider_model', resourceId: 'codex', modelId: 'codex-model' });
     expect(homeCalls.filter(([id]: any) => id === 'teams.credentials.entitled.list'))
-      .toEqual([['teams.credentials.entitled.list', { teamIds: ['team-1'], applications: [APPLICATION, DIRECT_RESPONSES], executionMachineId: 'm1' }]]);
+      .toEqual([['teams.credentials.entitled.list', { teamIds: ['team-1'], includeAccountShares: true, applications: [APPLICATION, DIRECT_RESPONSES], executionMachineId: 'm1' }]]);
     expect(providerActionExecute.mock.calls[0]?.[0]).toMatchObject({ actionId: 'providers.models.projection',
       input: { machineId: 'm1', agentTargetKey: CODEX } });
   });
@@ -256,7 +256,7 @@ describe('teams.credential_models.available', () => {
         }
         return owner === 'Team credential discovery'
           ? { ...discoveryPage(input, []), failures: [{ teamId: TEAM.id, error: errorCode }] }
-          : discoveryPage(input, [shared]);
+          : discoveryPage(input, owner === 'Team directory' ? [] : [shared]);
       },
       providerActionExecute: async () => ({ ok: true, result: {
         status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable'),
@@ -290,7 +290,7 @@ describe('teams.credential_models.available', () => {
         if (actionId === 'teams.list') return { items: [TEAM], nextCursor: null };
         const { application, applications, cursor, ...selection } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
         expect(selection).toMatchObject({ teamIds: [TEAM.id], executionMachineId: 'm1' });
-        discovery.push({ application, applications, cursor });
+        discovery.push({ application, applications, cursor, includeAccountShares: selection.includeAccountShares });
         if (applications && !supportsBatch) {
           return { ok: false, errorCode: 'invalid_resource_input', error: 'invalid_resource_input' };
         }
@@ -316,10 +316,11 @@ describe('teams.credential_models.available', () => {
       teamCatalogFailureCause: { errorCode: 'not_found_or_not_visible' },
     } });
     expect(discovery).toMatchObject(supportsBatch ? [
-      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined },
-      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: 'next-candidate-page' },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined, includeAccountShares: true },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: 'next-candidate-page', includeAccountShares: true },
     ] : [
-      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined, includeAccountShares: true },
+      { applications: [APPLICATION, chat, DIRECT_RESPONSES, DIRECT_CHAT], cursor: undefined, includeAccountShares: undefined },
       { application: APPLICATION, cursor: undefined },
       { application: APPLICATION, cursor: 'next-candidate-page' },
       { application: chat, cursor: undefined },
@@ -371,7 +372,8 @@ describe('teams.credential_models.available', () => {
       machinePluginProjectionRead: async () => projection,
       homeDomainAction: async ({ actionId, input }) => {
         if (actionId === 'teams.list') return stage === 'directory' ? response : { items: [TEAM], nextCursor: null };
-        return stage === 'discovery' ? (expected === 'empty' ? discoveryPage(input, []) : response) : discoveryPage(input, [shared]);
+        if (stage === 'discovery') return expected === 'empty' ? discoveryPage(input, []) : response;
+        return discoveryPage(input, stage === 'directory' ? [] : [shared]);
       },
       providerActionExecute: async () => ({ ok: true, result: response }),
     });

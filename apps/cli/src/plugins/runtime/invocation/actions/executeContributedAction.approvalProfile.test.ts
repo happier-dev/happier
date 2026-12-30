@@ -9,6 +9,7 @@ import { admitTargetActionApprovalTransition } from '@happier-dev/protocol/appro
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
+import type { MessageActionReferenceV1 } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1,
@@ -270,8 +271,7 @@ it.each([
             audience: 'agent', mode: 'ask_first' }],
         } : null,
         readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:blank',
-          profile: { id: 'profile:blank', name: 'Blank', actions: {} }, access: 'owner',
-          revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
+          profile: { id: 'profile:blank', name: 'Blank', actions: {} } }], profileId),
         invokeContributedAction: createCommittedContributedActionInvoker({
           acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
         }),
@@ -345,7 +345,8 @@ async function profileAskHarness(action: Readonly<{ pluginId: string; localId: s
       const answered = { answeringClientId: selected.target.id, ...(selected.clients ? { answeringClients: selected.clients } : {}) };
       if (method === BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD) return { ok: true, result: { v: 1, sessionId: null }, ...answered };
       const request = UiContributedActionExecuteRequestV1Schema.parse(raw);
-      delivered.push({ action: request.action, input: request.input });
+      delivered.push({ action: request.action, input: request.input,
+        ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}) });
       deliveredTo.push(selected.target.id);
       options.onIssued();
       return { ok: true, result: UiContributedActionExecuteResponseV1Schema.parse(respond(request.input)), ...answered };
@@ -364,8 +365,7 @@ async function profileAskHarness(action: Readonly<{ pluginId: string; localId: s
   };
   const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => normalizeActionsSettingsV1(undefined),
     readApprovalProfile: async profileId => bindApprovalProfileV1([{ id: 'profile:ask', profile: { id: 'profile:ask', name: 'Ask first',
-      actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } }, access: 'owner',
-      revision: { headerVersion: 1, bodyVersion: 1 } }], profileId),
+      actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['agent'] } } } }], profileId),
     invokeContributedAction: createCommittedContributedActionInvoker({ daemonHoldsApprovalWaiter: true,
       acquireRuntimeRegistryLease: () => fixture.controller.acquireRuntimeRegistry(),
       requestCurrentIntent: createTargetActionCurrentIntentAdapter({ read, update,
@@ -375,13 +375,15 @@ async function profileAskHarness(action: Readonly<{ pluginId: string; localId: s
   });
   return {
     delivered, deliveredTo, readStored: () => stored,
-    invoke: (input: unknown, clientId?: string) => executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input, ...(clientId ? { clientId } : {}) }, {
-      surface: 'agent', authority: 'account_automation', defaultSessionId: 'owner-session', approvalProfileId: 'profile:ask',
-      actionCaller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
-      runtimeAccountId: 'owner', serverId: configuration.activeServerId, serverIdentityId: 'home', actionRequestId: 'open-request', signal: cancellation.signal,
-      actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId: 'home', accountId: 'owner' },
-        persona: { serverId: 'home', sessionId: 'owner-session' }, origin: null },
-    }),
+    invoke: (input: unknown, clientId?: string, messageActionReference?: MessageActionReferenceV1) =>
+      executor.execute(ACTION_INVOKE_ACTION_ID_V1, { action, input, ...(clientId ? { clientId } : {}),
+        ...(messageActionReference ? { messageActionReference } : {}) }, {
+        surface: 'agent', authority: 'account_automation', defaultSessionId: 'owner-session', approvalProfileId: 'profile:ask',
+        actionCaller: { kind: 'session', sessionId: 'owner-session', starterDepth: 0, turnDepth: 0 },
+        runtimeAccountId: 'owner', serverId: configuration.activeServerId, serverIdentityId: 'home', actionRequestId: 'open-request', signal: cancellation.signal,
+        actionRequestAttributionV1: { requestRef: 'owner-turn', requester: { serverId: 'home', accountId: 'owner' },
+          persona: { serverId: 'home', sessionId: 'owner-session' }, origin: null },
+      }),
     untilAsked: (pending: Promise<unknown>) => Promise.race([asked, pending.then(result => { throw new Error(JSON.stringify(result)); })]),
     decide: async (decision: 'approve' | 'reject') => {
       const decided = await createActionExecutor({ ...createUnavailableActionTransportDeps(),
@@ -398,9 +400,11 @@ const machineOrigin = { resolveCurrentMachineId: () => 'machine',
   resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: 'home', machineId: 'machine' }) };
 
 it.each([
-  { decision: 'approve', scope: 'global' }, { decision: 'approve', scope: 'session' }, { decision: 'reject', scope: 'global' },
-  { decision: 'refused unasked', scope: 'global', personOnly: true },
-] as const)('asks the person when the Session profile asks for an App Action ($scope): $decision', async ({ decision, scope, ...declared }) => {
+  { decision: 'approve', scope: 'global', message: false }, { decision: 'approve', scope: 'session', message: false },
+  { decision: 'reject', scope: 'global', message: false },
+  { decision: 'refused unasked', scope: 'global', message: false, personOnly: true },
+  { decision: 'approve', scope: 'session', message: true },
+] as const)('asks the person when the Session profile asks for an App Action ($scope, Message: $message): $decision', async ({ decision, scope, message, ...declared }) => {
   const action = { pluginId: 'example.profile-open', localId: 'open' };
   const input = { page: 'tables', formSecret: 'secret-from-form-field', listedSecret: 'secret-from-listed-path',
     connection: { name: 'main', token: 'secret-from-nested-field' }, hosts: [{ name: 'a', key: 'secret-from-list-field' }] };
@@ -408,7 +412,7 @@ it.each([
   const h = await profileAskHarness(action, () => ({ ok: true, result: { opened: input.formSecret } }), executeClientAction =>
     createAuthoredAdmittedPluginRuntimeFixture({ plugins: [{ manifest: createPluginManifestV2Fixture({ id: action.pluginId,
       contributes: { actions: [{ id: action.localId, title: 'Open', readOnly: true, scopes: [scope], ...declared, surfaces: ['ui', 'agent'],
-        placementBindings: [], dangerLevel: 'safe',
+        placementBindings: message ? ['message.menu'] : [], dangerLevel: 'safe',
         inputSchema: { type: 'object', properties: { page: text, formSecret: text, listedSecret: text,
           connection: { type: 'object', properties: { name: text, token: text } },
           hosts: { type: 'array', items: { type: 'object', properties: { name: text, key: text } } } } },
@@ -418,7 +422,9 @@ it.each([
         execution: { target: 'client', client: { artifactId: 'client', exportName: 'activate' }, platforms: ['web'] } }] } }),
       files: { 'daemon.mjs': 'export function activate() {}' } }], runtimeOptions: { executeClientAction, ...machineOrigin } }));
   try {
-    const pending = h.invoke(input);
+    const messageActionReference = message ? { v: 1 as const, sessionId: 'owner-session',
+      messageId: 'target-message', observedRevision: 'displayed-revision' } : undefined;
+    const pending = h.invoke(input, undefined, messageActionReference);
     if (decision === 'refused unasked') {
       expect(await pending).toMatchObject({ ok: false, errorCode: 'present_user_required' });
       expect({ stored: h.readStored(), delivered: h.delivered }).toEqual({ stored: undefined, delivered: [] });
@@ -428,13 +434,22 @@ it.each([
     expect(h.readStored()).toMatchObject({ status: 'open', approvalInputCustody: 'live_only', summary: 'Open',
       input: { page: 'tables', connection: { name: 'main' }, hosts: [{ name: 'a' }] },
       executionOriginV1: { caller: { kind: 'session', sessionId: 'owner-session' }, approvalProfileId: 'profile:ask' } });
+    if (messageActionReference) {
+      const asked = TargetActionApprovalRequestV1Schema.parse(h.readStored());
+      expect(asked).toMatchObject({ messageActionReference });
+      expect(describeApprovalRequestFields(asked).rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ kind: 'value', path: 'messageActionReference.sessionId', value: 'owner-session' }),
+        expect.objectContaining({ kind: 'value', path: 'messageActionReference.messageId', value: 'target-message' }),
+      ]));
+    }
     expect(JSON.stringify(h.readStored())).not.toContain('secret-from-');
     expect(h.delivered).toEqual([]);
     await h.decide(decision);
     if (decision === 'approve') {
       expect(await pending).toEqual({ ok: true, result: { opened: input.formSecret } });
-      expect(h.delivered).toEqual([{ action, input }]);
-      expect(h.readStored()).toMatchObject({ status: 'executed', execution: { ok: true } });
+      expect(h.delivered).toEqual([{ action, input, ...(messageActionReference ? { messageActionReference } : {}) }]);
+      expect(h.readStored()).toMatchObject({ status: 'executed', execution: { ok: true },
+        ...(messageActionReference ? { messageActionReference } : {}) });
       expect(JSON.stringify(h.readStored())).not.toContain('secret-from-');
     } else {
       expect(await pending).toMatchObject({ ok: false, errorCode: 'plugin_action_current_intent_rejected' });

@@ -554,6 +554,48 @@ describe("a guest on someone else's Machine uses their own hosting account", () 
     expect(fixture.disposed).toEqual(fixture.prepared);
   });
 
+  it("pulls an explicitly named branch from the member's origin while bare pull follows upstream", async () => {
+    const fixture = await setup();
+    const { workspace, forge } = fixture;
+    const remote = forge.bareRepositoryPath;
+    runGit(workspace, ['push', remote, 'HEAD:refs/heads/tracking']);
+    runGit(workspace, ['remote', 'add', 'upstream', remote]);
+    runGit(workspace, ['fetch', 'upstream']);
+    runGit(workspace, ['branch', '--set-upstream-to=upstream/tracking']);
+
+    const publisher = forge.sourceRepositoryPath;
+    runGit(publisher, ['fetch', remote, 'tracking']);
+    runGit(publisher, ['checkout', '-b', 'tracking', 'FETCH_HEAD']);
+    await writeFile(join(publisher, 'upstream.txt'), 'upstream change\n');
+    runGit(publisher, ['add', 'upstream.txt']);
+    runGit(publisher, ['commit', '-m', 'Upstream change']);
+    runGit(publisher, ['push', remote, 'HEAD:refs/heads/tracking']);
+    await writeFile(join(publisher, 'origin.txt'), 'origin change\n');
+    runGit(publisher, ['add', 'origin.txt']);
+    runGit(publisher, ['commit', '-m', 'Origin change']);
+    runGit(publisher, ['push', remote, 'HEAD:refs/heads/private-branch']);
+
+    const pull = (accountId: string, branch?: string) => fixture.call(
+      RPC_METHODS.SCM_REMOTE_PULL, { cwd: '.', ...(branch ? { branch } : {}) }, admittedContext(accountId),
+    );
+    expect(await pull('guest')).toMatchObject({ success: true });
+    expect(await readFile(join(workspace, 'upstream.txt'), 'utf8')).toBe('upstream change\n');
+    expect(fixture.providerRequests).toEqual([]);
+
+    const request = await pull('guest', 'private-branch');
+    expect(request, JSON.stringify(request)).toMatchObject({ success: true });
+    expect(await readFile(join(workspace, 'origin.txt'), 'utf8')).toBe('origin change\n');
+    const gitRequests = fixture.providerRequests.filter(({ kind }) => kind === 'git');
+    expect(gitRequests.length).toBeGreaterThan(0);
+    expect(gitRequests.every(({ authorization }) => authorization === basic(GUEST_TOKEN))).toBe(true);
+    expect(fixture.calls).not.toContain('account:owner');
+    expect(await fixture.helperInvoked()).toBe(false);
+
+    expect(await pull('unconnected', 'private-branch')).toMatchObject({
+      success: false, errorCode: SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED,
+    });
+  });
+
   it("(1) pull-request hosting reads use the guest's bound account", async () => {
     const fixture = await setup();
     const listed = await fixture.call(

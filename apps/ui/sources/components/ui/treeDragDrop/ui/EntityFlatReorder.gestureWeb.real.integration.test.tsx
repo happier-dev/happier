@@ -9,6 +9,7 @@ import { resolveAnchoredListMoveV1 } from '@happier-dev/protocol/actions/anchore
 import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions/listReorderAction';
 
 import { useEntityDragDropRuntime } from '../entityDragDropHooks';
+import { PopoverScrollSourceProvider } from '@/components/ui/popover/PopoverScrollSource';
 import { installEntityDragCancellation } from '../entityDragCancellation';
 import { isSecondaryEntityRowControl, useEntityDragDomBinding } from '../useEntityDragDomBinding';
 import { EntityFlatReorderList, EntityFlatReorderRow, entityReorderPreview, type EntityFlatReorderBinding } from './EntityFlatReorder';
@@ -49,12 +50,14 @@ function stubPointerCapture(node: HTMLElement) {
 }
 
 it.each([
+    { place: 'clipped portion of a row in a popover', hoverX: 70, x: 70, y: 58, order: null, clipped: true },
+    { place: 'visible portion of the same row in a popover', hoverX: 70, x: 70, y: 89, order: ['a', 'c', 'b'], clipped: true },
     { place: 'last pixel of the first row', hoverX: 70, x: 70, y: 89, order: ['a', 'c', 'b'] },
     { place: 'first pixel of the second row', hoverX: 70, x: 70, y: 90, order: ['a', 'c', 'b'] },
     { place: 'outside the list', hoverX: 70, x: 351, y: 89, order: null },
     { place: 'first gap after leaving the list', hoverX: 351, x: 70, y: 89, order: ['a', 'c', 'b'] },
     { place: 'first row inside a draggable page', hoverX: 70, x: 70, y: 89, order: ['a', 'c', 'b'], nested: true },
-])('settles a grip release at the $place with the shipped web pan recognizer', async ({ hoverX, x, y, order, nested }) => {
+])('settles a grip release at the $place with the shipped web pan recognizer', async ({ hoverX, x, y, order, nested, clipped }) => {
     const ids = ['a', 'b', 'c'];
     const items = ids.map(id => ({ id, title: id }));
     const scope = { serverId: 'home', accountId: 'account' };
@@ -92,7 +95,10 @@ it.each([
                 </>}
             </EntityFlatReorderRow>)}
         </EntityFlatReorderList>;
-        return <GestureHandlerRootView>{nested
+        const scroll = React.useRef<HTMLDivElement>(null);
+        return <GestureHandlerRootView>{clipped ? <div ref={scroll} data-testid="popover-viewport">
+            <PopoverScrollSourceProvider scrollSourceRef={scroll}>{list}</PopoverScrollSourceProvider>
+        </div> : nested
             ? <View ref={attachPageDrag} testID="page"><View testID="page-chrome" />{list}</View>
             : list}</GestureHandlerRootView>;
     }
@@ -111,6 +117,8 @@ it.each([
         expect(row).toBeTruthy();
         rects.set(row!, new DOMRect(50, 40 + index * 50, 300, 50));
     }
+    const viewport = container.querySelector('[data-testid="popover-viewport"]');
+    if (viewport) rects.set(viewport, new DOMRect(50, 59, 300, 131));
     const grip = container.querySelector<HTMLElement>('[data-testid="grip-c"]');
     expect(grip).toBeTruthy();
     grip!.style.scale = 'none';

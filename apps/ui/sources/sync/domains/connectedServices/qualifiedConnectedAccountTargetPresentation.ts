@@ -11,6 +11,7 @@ import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPr
 import { connectedEntitySubjectKeyV1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 
 import { t } from '@/text';
+import { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import type { ConnectedAccountUiNegotiation } from './resolveConnectedAccountUiNegotiation';
 import type { ConnectedAccountIdentityLabelKind, ConnectedAccountIdentityPresenter } from './maskAccountEmail';
 import { humanizeConnectedServiceIdentity } from './connectedServiceIdentityLabel';
@@ -406,7 +407,7 @@ export function presentQualifiedConnectedAccountTargets(input: Readonly<{
  */
 export function presentConnectedAccountPurposeTeamResource(input: Readonly<{
   teamResource: Readonly<{
-    teamId: string;
+    teamId: string | null;
     selection: Readonly<{ resourceId: string; deliveryMode: TeamCredentialRouteV1 }>;
   }>;
   teamResources: readonly TeamCredentialResourceCatalogEntryV1[];
@@ -430,7 +431,7 @@ export function presentConnectedAccountPurposeTeamResource(input: Readonly<{
     serviceTitle,
     primaryLabel: nonEmptyText(input.teamResourceDisplayNames?.[resource.id]) ?? serviceTitle,
     secondaryParts: [
-      nonEmptyText(input.teamNameById?.[resource.teamId]),
+      resource.teamId === null ? resourceSharerLabel(resource) : nonEmptyText(input.teamNameById?.[resource.teamId]),
       deliveryModeLabel(input.teamResource.selection.deliveryMode),
       serviceTitle,
     ],

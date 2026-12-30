@@ -17,6 +17,8 @@ export type AgentCliLaunchSpec = Readonly<{
   resolvedPath: string;
   command: string;
   args: readonly string[];
+  /** A launch environment selected this executable separately from the Machine default. */
+  selectedByLaunchEnvironment?: true;
   /** The builder launches the provider in this process rather than a shell-shim child. */
   providerExitOwnership?: 'direct';
   /** GitHub CLI selected inside the admitted member's OS process. */
@@ -49,6 +51,7 @@ export function bindAgentCliLaunchSpec(params: Readonly<{
       resolvedPath: params.spec.resolvedPath,
       command: params.spec.command,
       args: Object.freeze([...params.spec.args]),
+      ...(params.spec.selectedByLaunchEnvironment ? { selectedByLaunchEnvironment: true } : {}),
       ...(params.spec.memberGithubCliExecutable ? { memberGithubCliExecutable: params.spec.memberGithubCliExecutable } : {}),
       ...(params.spec.providerExitOwnership ? { providerExitOwnership: params.spec.providerExitOwnership } : {}),
     }),
@@ -85,6 +88,7 @@ export function buildAgentCliLaunchSpecFromResolution(
   opts: Readonly<{ processEnv?: NodeJS.ProcessEnv; platform?: NodeJS.Platform; cwd?: string }> = {},
 ): AgentCliLaunchSpec | null {
   const processEnv = opts.processEnv ?? sessionProcessEnvironment();
+  const cwd = opts.cwd ?? sessionWorkingDirectory();
   const platform = opts.platform ?? process.platform;
 
   if (platform === 'win32' && isWindowsShellShimPath(resolved.command)) {
@@ -95,6 +99,7 @@ export function buildAgentCliLaunchSpecFromResolution(
     const runtimeCommand = resolveDirectJavaScriptRuntimeCommand({
       isBunRuntime: isBun(),
       processEnv,
+      cwd,
       currentExecPath: process.execPath,
     });
     if (!runtimeCommand) return null;
@@ -107,7 +112,7 @@ export function buildAgentCliLaunchSpecFromResolution(
   }
 
   const runtimeCommand = resolveAgentCliJavaScriptRuntimeCommand(resolved.command, processEnv, {
-    cwd: opts.cwd ?? sessionWorkingDirectory(),
+    cwd,
     isBunRuntime: isBun(),
     currentExecPath: process.execPath,
   });
@@ -135,6 +140,7 @@ export function buildAgentCliLaunchSpecFromResolution(
       ? (resolveDirectJavaScriptRuntimeCommand({
           isBunRuntime: isBun(),
           processEnv,
+          cwd,
           currentExecPath: process.execPath,
         }) ?? runtimeCommand)
       : runtimeCommand;

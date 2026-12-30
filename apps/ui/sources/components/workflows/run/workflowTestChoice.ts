@@ -1,0 +1,89 @@
+import type { WorkflowSuiteMemberResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import type { WorkflowSelectedTestV1, WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
+import { workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+
+import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
+
+/** The suite's previous Run, as the outcome owner tells it. */
+export type WorkflowSuiteLastRun = Readonly<{ runId: string; results: readonly WorkflowSuiteMemberResultV1[] }>;
+
+/** One thing the person can tick: a test, or one of the rows its last Run had. */
+export type WorkflowTestOption = Readonly<{
+    id: string;
+    test: WorkflowSelectedTestV1;
+    /** Zero-based data row; absent for the whole test. */
+    rowIndex?: number;
+}>;
+
+/** What a start asks for. Absent is every test, so a start nobody narrowed says nothing about tests. */
+export type WorkflowTestChoice = WorkflowTestSelectionRequestV1 | undefined;
+
+type Scope = WorkflowInvocationPathV1['scope'];
+
+export function workflowTestOptionId(test: WorkflowSelectedTestV1): string {
+    return JSON.stringify([test.blockId, ...(test.scope ?? []).map(marker => marker.kind === 'iteration' ? [marker.blockId, marker.index]
+        : marker.kind === 'branch' ? [marker.blockId, marker.branchId] : [marker.blockId])]);
+}
+
+/** "Checkout", and "Checkout (2)" for the second of two tests with one name; in authored order. */
+export function nameWorkflowTests(definition: Pick<WorkflowDefinitionV1, 'blocks'>, calledNames: Readonly<Record<string, string>>): ReadonlyMap<string, string> {
+    const seen = new Map<string, number>();
+    return new Map(listWorkflowSuiteTestsV1(definition).map((block) => {
+        const name = workflowBlockReferenceLabel(block, calledNames[block.id]);
+        const count = (seen.get(name) ?? 0) + 1;
+        seen.set(name, count);
+        return [block.id, count === 1 ? name : `${name} (${count})`];
+    }));
+}
+
+/** Where the test with this data row stands in the suite: the loops give the row, the parallel steps their branch. */
+function rowScope(blocks: readonly WorkflowBlock[], blockId: string, row: ReadonlyMap<string, number>): Scope | null {
+    for (const block of blocks) {
+        if (block.id === blockId) return [];
+        for (const list of workflowChildLists(block)) {
+            const inner = rowScope(list.blocks, blockId, row);
+            if (inner === null) continue;
+            if (block.kind === 'loop') {
+                const index = row.get(block.id);
+                return index === undefined ? null : [{ kind: 'iteration', blockId: block.id, index }, ...inner];
+            }
+            const branch = block.kind === 'parallel' ? block.branches[Number(list.path[1])] : undefined;
+            return branch === undefined ? inner : [{ kind: 'branch', blockId: block.id, branchId: branch.id }, ...inner];
+        }
+    }
+    return null;
+}
+
+/** Every test in authored order, each followed by the data rows its last Run had. */
+export function listWorkflowTestOptions(definition: WorkflowDefinitionV1, lastRun: WorkflowSuiteLastRun | null): readonly WorkflowTestOption[] {
+    const blocks = workflowDefinitionInvocationBlocksV1(definition);
+    return listWorkflowSuiteTestsV1(definition).flatMap((block): WorkflowTestOption[] => {
+        const rows = (lastRun?.results ?? []).flatMap((result): WorkflowTestOption[] => {
+            if (result.blockId !== block.id || !result.row?.length) return [];
+            const scope = rowScope(blocks, block.id, new Map(result.row.map(row => [row.blockId, row.index])));
+            if (scope === null) return [];
+            const test = { blockId: block.id, scope };
+            return [{ id: workflowTestOptionId(test), test, rowIndex: result.row.at(-1)!.index }];
+        });
+        return [{ id: workflowTestOptionId({ blockId: block.id }), test: { blockId: block.id } }, ...rows];
+    });
+}
+
+/** Tests of the suite that failed or could not be set up last time, in authored order. */
+export function readFailedWorkflowTests(definition: WorkflowDefinitionV1, lastRun: WorkflowSuiteLastRun | null): readonly string[] {
+    const failed = new Set(lastRun?.results.flatMap(result =>
+        result.outcome === 'failed' || result.outcome === 'not_set_up' ? [result.blockId] : []));
+    return listWorkflowSuiteTestsV1(definition).flatMap(block => failed.has(block.id) ? [block.id] : []);
+}
+
+/** A press on a test: from "all" or "failed" it starts a choice of its own; a test and its single rows replace each other. */
+export function toggleWorkflowTest(choice: WorkflowTestChoice, test: WorkflowSelectedTestV1): WorkflowTestChoice {
+    const chosen = choice?.kind === 'exact' ? choice.tests : [];
+    const id = workflowTestOptionId(test);
+    const others = chosen.filter(candidate => workflowTestOptionId(candidate) !== id);
+    if (others.length < chosen.length) return { kind: 'exact', tests: others };
+    return { kind: 'exact', tests: [...others.filter(candidate => candidate.blockId !== test.blockId
+        || (candidate.scope !== undefined && test.scope !== undefined)), test] };
+}

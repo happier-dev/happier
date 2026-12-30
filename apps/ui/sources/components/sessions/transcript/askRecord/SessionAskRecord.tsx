@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, type ViewStyle } from 'react-native';
+import { View, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 
@@ -16,10 +16,19 @@ import {
   type InvocationReadState as SessionMessageInvocationReadState,
   type SessionMessageInvocationTarget,
 } from '@/components/sessions/transcript/references/useSessionMessageInvocation';
+import { presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { useTranscriptSessionIdentity } from '@/components/sessions/transcript/references/useTranscriptSessionIdentity';
-import { useSessionReturnedAnswers } from '@/sync/store/hooks';
+import { useSessionMachineName } from '@/components/sessions/agents/presentation/useSessionMachineName';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { describeMachinePresenceSummary } from '@/utils/sessions/machinePresenceLine';
+import { useSessionReturnedAnswers, useSessionSelector } from '@/sync/store/hooks';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import type { ReturnedAnswerEntry } from '@/sync/store/sessionReturnedAnswers';
+import { usePlainSessionWaitsForResume } from '@/components/sessions/pending/usePlainSessionWaitsForResume';
 import { readSessionMessageInvocation } from '@/components/sessions/transcript/references/readSessionMessageInvocation';
+import { readReturnedAnswerRequestKey } from '@/sync/domains/session/input/returnedAnswer';
 import { sessionMessageReplyKey } from '@/sync/api/session/sessionMessageReplyApi';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import {
@@ -38,8 +47,19 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Modal } from '@/modal';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { t } from '@/text';
-import { describeSessionInputHeldCause } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeSessionInputHeldCause, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { HappierListRowRule, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+
+function describeAskFailure(target: SessionMessageInvocationTarget, agentId: string | null): string | null {
+  if (target.status !== 'failed') return null;
+  if (target.runtimeIssueV1) {
+    const recorded = target.runtimeIssueV1;
+    const runtimeIssue = agentId && !recorded.agentId ? { ...recorded, agentId } : recorded;
+    const issue = presentSessionRuntimeIssue(runtimeIssue, { sessionRestart: 'unavailable' });
+    return readUnexplainedTurnReason(issue, runtimeIssue) ?? issue.summary;
+  }
+  return target.code ? resolveActionExecutionErrorMessage({ code: target.code }, '', { closedCodesOnly: true }) : null;
+}
 
 const EVENT_ICON_CONTAINER_SIZE = 20;
 /** The header's first line: the state chip's height, so the icon centres on the sentence beside it. */
@@ -71,9 +91,14 @@ export type SessionAskTargetChipTarget = Pick<SessionMessageInvocationTarget, 's
 export function SessionAskTargetChip(props: Readonly<{
   target: SessionAskTargetChipTarget;
   reply: 'none' | 'wait' | 'return';
+  /** The Session's name, where nothing beside the chip says where it went. */
+  sentTo?: string | null;
   testID?: string;
 }>) {
-  return <TargetStatePill state={describeTargetState(props.target, props.reply)} testID={props.testID} />;
+  const state = describeTargetState(props.target, props.reply);
+  return <TargetStatePill testID={props.testID} labelNumberOfLines={1}
+    state={props.sentTo && props.target.status === 'queued' && props.reply === 'none'
+      ? { ...state, label: t('tools.askUserQuestion.tellLeadSent', { name: props.sentTo }) } : state} />;
 }
 
 /** What one target's chip says. An unavailable read is never evidence of an answer or of its absence. */
@@ -163,6 +188,11 @@ function isPendingTarget(target: SessionAskTargetChipTarget): boolean {
   return target.status === 'queued' || target.status === 'held';
 }
 
+/** Sent, and an answer is still expected. */
+function waitsForAnswer(target: SessionAskTargetChipTarget, reply: 'none' | 'wait' | 'return'): boolean {
+  return reply !== 'none' && target.status === 'queued';
+}
+
 function summarize(
   targets: readonly SessionMessageInvocationTarget[],
   reply: 'none' | 'wait' | 'return',
@@ -198,7 +228,7 @@ function summarize(
 }
 
 function TargetStatePill(
-  props: Readonly<{ state: TargetState; testID?: string; style?: ViewStyle }>,
+  props: Readonly<{ state: TargetState; labelNumberOfLines?: number; testID?: string; style?: ViewStyle }>,
 ) {
   const { theme } = useUnistyles();
   const color =
@@ -210,6 +240,7 @@ function TargetStatePill(
       variant={props.state.variant}
       label={props.state.label}
       labelVariant="phrase"
+      labelNumberOfLines={props.labelNumberOfLines}
       leading={props.state.spinning ? (
         <ActivitySpinner size={ICON_SIZE.xs} color={color ?? theme.colors.text.secondary} />
       ) : (
@@ -222,6 +253,28 @@ function TargetStatePill(
       {...(color ? { foregroundColor: color } : {})}
     />
   );
+}
+
+type AskRecordTargetStatePillProps = Readonly<{
+  target: SessionMessageInvocationTarget;
+  serverId: string | null;
+  reply: 'none' | 'wait' | 'return';
+  testID: string;
+}>;
+
+function AskRecordTargetStatePill(props: AskRecordTargetStatePillProps) {
+  if (waitsForAnswer(props.target, props.reply) && props.target.replyStatus !== 'unavailable') {
+    return <WaitingAskTargetStatePill {...props} />;
+  }
+  return <TargetStatePill state={describeTargetState(props.target, props.reply)} testID={props.testID} />;
+}
+
+function WaitingAskTargetStatePill({ target, serverId, reply, testID }: AskRecordTargetStatePillProps) {
+  const heldByPerson = useSessionSelector(target.target.sessionId, target.target.serverId ?? serverId,
+    session => session !== null && !session.active && isSessionAccessOwner(session.access, session.accessLevel)
+      && isSessionHeldByPersonStop(session));
+  const state = describeTargetState(heldByPerson ? { ...target, status: 'held' } : target, reply);
+  return <TargetStatePill state={state} testID={testID} />;
 }
 
 /** A host-supplied state for a target whose result is a control-plane effect, not a message admission. */
@@ -372,6 +425,38 @@ function TargetSnippet(props: Readonly<{ text: string | undefined }>) {
   );
 }
 
+/** Why a waiting target may take long: its computer is off, when this App knows it. Mounted only while it waits. */
+function WaitingComputerLine(props: Readonly<{ target: SessionMessageInvocationTarget; serverId: string | null; style?: TextStyle }>) {
+  const { theme } = useUnistyles();
+  const { sessionId } = props.target.target;
+  const serverId = props.target.target.serverId ?? props.serverId;
+  const machine = useSessionMachineName(sessionId, serverId);
+  const machineId = useSessionMachinePresenceId(sessionId, serverId);
+  const presence = useMachinePresenceSummary(serverId, machineId);
+  // A created computer that sleeps or starts is not off: the message itself wakes it.
+  if (presence.reachability !== 'unreachable' || describeMachinePresenceSummary(presence).nativeWord) return null;
+  return (
+    <Text
+      variant="meta"
+      style={[props.style, { color: theme.colors.text.secondary }]}
+      testID={`session-ask-record-computer-off:${sessionId}`}
+    >
+      {machine ? t('session.transcriptNavigation.machineOffline', { machine }) : t('newSession.machineOfflineInlineTitle')}
+    </Text>
+  );
+}
+
+/** Why the Ask to this Session failed, naming the Session's own Agent where the record doesn't. */
+function AskFailureLine(props: Readonly<{ target: SessionMessageInvocationTarget; serverId: string | null; style?: TextStyle }>) {
+  const { theme } = useUnistyles();
+  const { sessionId, serverId } = props.target.target;
+  const { agentId } = useTranscriptSessionIdentity(sessionId, serverId ?? props.serverId);
+  const failure = describeAskFailure(props.target, agentId);
+  return failure ? (
+    <Text variant="meta" style={[props.style, { color: theme.colors.text.secondary }]}>{failure}</Text>
+  ) : null;
+}
+
 export type SessionAskRecordProps = Readonly<{
   /** The informational source entry (composer) or the existing `session.message.send` tool row (agent). */
   message: Message;
@@ -397,7 +482,7 @@ export function SessionAskRecord(props: SessionAskRecordProps) {
     return entry?.invocation.targets.flatMap(row => row.localId
       ? [sessionMessageReplyKey({ sessionId: row.target.sessionId, localId: row.localId })] : []) ?? [];
   }, [props.message, props.sessionId, scope?.serverId]);
-  const returned = useSessionReturnedAnswers(props.sessionId, requestKeys);
+  const returned = useSessionReturnedAnswers(props.sessionId, requestKeys, scope);
   const returnedAnswers = React.useMemo(
     () => returned.map((entry) => entry.answer),
     [returned],
@@ -414,7 +499,22 @@ export function SessionAskRecord(props: SessionAskRecordProps) {
   const cancel = scope && record.origin === 'composer' && record.invocation.reply !== 'none' && target?.canWithdraw && target.localId
     ? <CancelQueuedAsk scope={scope} sessionId={target.target.sessionId} localId={target.localId}
         sourceRowId={record.sourceRowId} refresh={record.refresh} /> : null;
-  return <SessionAskRecordContent {...props} record={record} returned={returned} cancel={cancel} />;
+  return <SessionAskRecordContent {...props} record={record} returned={returned} scope={scope} cancel={cancel} />;
+}
+
+function WaitingReturnedAnswerLine(props: Readonly<{
+  scope: ServerAccountScope | null;
+  sessionId: string;
+  style: TextStyle;
+  testID: string;
+  humanAsk: boolean;
+}>) {
+  const { theme } = useUnistyles();
+  const waitsForResume = usePlainSessionWaitsForResume(props.sessionId, props.scope);
+  if (!waitsForResume && !props.humanAsk) return null;
+  return <Text variant="meta" style={[props.style, { color: theme.colors.text.tertiary }]} testID={props.testID}>
+    {waitsForResume ? t('session.pendingActivation.messageWaitingForResume') : t('session.askRecord.answerWaitingForComputer')}
+  </Text>;
 }
 
 function CancelQueuedAsk(props: Readonly<{
@@ -457,6 +557,7 @@ export function SessionAskRecordContent(
     Readonly<{
       record: Extract<SessionMessageInvocationReadState, Readonly<{ status: 'ready' }>>;
       returned: readonly ReturnedAnswerEntry[];
+      scope?: ServerAccountScope | null;
       cancel?: React.ReactNode;
     }>,
 ) {
@@ -469,13 +570,7 @@ export function SessionAskRecordContent(
       new Map(
         returned
           .filter((entry) => entry.answer.outcome === 'answer' && entry.snippet)
-          .map((entry) => [
-            sessionMessageReplyKey({
-              sessionId: entry.answer.requestSessionId,
-              localId: entry.answer.requestLocalId,
-            }),
-            entry.snippet,
-          ]),
+          .map((entry) => [readReturnedAnswerRequestKey(entry.answer), entry.snippet]),
       ),
     [returned],
   );
@@ -483,7 +578,7 @@ export function SessionAskRecordContent(
   const reply = invocation.reply;
   const selector =
     typeof invocation.target === 'string' ? null : invocation.target.selector;
-  const group = selector !== null && targets.length !== 1;
+  const group = selector !== null && targets.length > 1;
   const selectorTitle =
     selector && (TALK_SELECTORS as readonly string[]).includes(selector)
       ? t(
@@ -494,27 +589,25 @@ export function SessionAskRecordContent(
   const failedTargets = targets.filter(
     (target) => describeTargetState(target, reply).failed,
   );
-  const headerState: TargetState = group
-    ? {
-        variant: 'neutral',
-        // Waiting only while something still waits; a settled group with a failure is not a clock.
-        icon: targets.some(isPendingTarget)
-          ? 'clock'
-          : failedTargets.length > 0
-            ? 'warning'
-            : 'check',
-        failed: false,
-        label: summarize(targets, reply),
-      }
-    : first
-      ? describeTargetState(first, reply)
-      : {
-          variant: 'danger',
-          icon: 'warning',
-          failed: true,
-          label: t('session.askRecord.notSent'),
-        };
-  const verb = group
+  const headerStateId = `session-ask-record-state:${record.sourceRowId}`;
+  // A line about the one Session asked starts under its "Asked"; a group's starts under the group's list.
+  const hint = group ? styles.hint : styles.hintUnderAsked;
+  const headerPill = group ? (
+    <TargetStatePill testID={headerStateId} state={{
+      variant: 'neutral',
+      // Waiting only while something still waits; a settled group with a failure is not a clock.
+      icon: targets.some(isPendingTarget) ? 'clock' : failedTargets.length > 0 ? 'warning' : 'check',
+      failed: false,
+      label: summarize(targets, reply),
+    }} />
+  ) : first ? (
+    <AskRecordTargetStatePill target={first} serverId={props.serverId} reply={reply} testID={headerStateId} />
+  ) : (
+    <TargetStatePill testID={headerStateId} state={{
+      variant: 'danger', icon: 'warning', failed: true, label: t('session.askRecord.notSent'),
+    }} />
+  );
+  const verb = group || !first
     ? t(
         reply === 'none'
           ? 'session.askRecord.groupSentTo'
@@ -612,13 +705,13 @@ export function SessionAskRecordContent(
             </HappierPressable>
           </RowActionRevealSlot>
         ) : null}
-        <TargetStatePill
-          state={headerState}
-          testID={`session-ask-record-state:${record.sourceRowId}`}
-        />
+        {headerPill}
         {props.cancel}
         </View>
       </View>
+      {!group && first?.status === 'failed' && reply !== 'none' ? (
+        <AskFailureLine target={first} serverId={props.serverId} style={hint} />
+      ) : null}
       {group && targets.length > 0 ? (
         <View
           style={styles.lines}
@@ -627,9 +720,9 @@ export function SessionAskRecordContent(
           {targets.map((target) => (
             <View
               key={`${target.target.serverId}:${target.target.sessionId}`}
-              style={styles.line}
               testID={`session-ask-record-target:${target.target.sessionId}`}
             >
+              <View style={styles.line}>
               <TargetName target={target} serverId={props.serverId} mark />
               <TargetSnippet
                 text={
@@ -643,31 +736,46 @@ export function SessionAskRecordContent(
                     : undefined
                 }
               />
-              <TargetStatePill state={describeTargetState(target, reply)} testID={`session-ask-record-target-state:${target.target.sessionId}`} />
+              <AskRecordTargetStatePill target={target} serverId={props.serverId} reply={reply}
+                testID={`session-ask-record-target-state:${target.target.sessionId}`} />
+              </View>
+              {target.status === 'failed' && reply !== 'none' ? (
+                <AskFailureLine target={target} serverId={props.serverId} />
+              ) : null}
+              {waitsForAnswer(target, reply) ? <WaitingComputerLine target={target} serverId={props.serverId} /> : null}
             </View>
           ))}
         </View>
       ) : null}
+      {!group && first && waitsForAnswer(first, reply) ? (
+        <WaitingComputerLine target={first} serverId={props.serverId} style={hint} />
+      ) : null}
       {[...new Set(targets.flatMap((target) => target.status === 'held' ? [describeSessionInputHeldCause(target.code)] : []))]
         .map((heldCopy) => heldCopy === null ? null : (
-          <Text key={heldCopy} variant="meta" style={[styles.hint, { color: theme.colors.text.tertiary }]}>
+          <Text key={heldCopy} variant="meta" style={[hint, { color: theme.colors.text.tertiary }]}>
             {heldCopy}
           </Text>
         ))}
-      {record.origin === 'composer' && targets.some((target) => target.status === 'failed') ? (
+      {targets.some((target) => target.answerWaitingForDelivery) ? (
+        <WaitingReturnedAnswerLine scope={props.scope ?? null} sessionId={props.sessionId} style={hint}
+          testID={`session-ask-record-waiting-answer:${record.sourceRowId}`}
+          humanAsk={targets.some((target) => target.answerWaitingForDelivery === 'human')} />
+      ) : null}
+      {/* Only an Ask that wasn't sent still has its text in the composer; one that arrived has left it. */}
+      {record.origin === 'composer' && targets.some((target) => target.status === 'failed' && !target.requestBound) ? (
         <Text
           variant="meta"
-          style={[styles.hint, { color: theme.colors.text.tertiary }]}
+          style={[hint, { color: theme.colors.text.tertiary }]}
           testID={`session-ask-record-retry:${record.sourceRowId}`}
         >
-          {t('session.askRecord.retryHint')}
+          {t(group ? 'session.askRecord.retryHint' : 'session.askRecord.retryOneHint')}
         </Text>
       ) : null}
       {/* An unknown delivery may have arrived: the person checks it before sending again, so no retry is offered. */}
       {targets.some((target) => target.status === 'unknown') ? (
         <Text
           variant="meta"
-          style={[styles.hint, { color: theme.colors.text.tertiary }]}
+          style={[hint, { color: theme.colors.text.tertiary }]}
           testID={`session-ask-record-unsure:${record.sourceRowId}`}
         >
           {t('session.askRecord.unsureHint')}
@@ -804,5 +912,9 @@ const styles = StyleSheet.create((theme) => ({
   hint: {
     marginTop: theme.space.s6,
     marginLeft: EVENT_ICON_CONTAINER_SIZE + theme.space.s4 + 1 + theme.space.s10,
+  },
+  hintUnderAsked: {
+    marginTop: theme.space.s6,
+    marginLeft: EVENT_ICON_CONTAINER_SIZE + theme.space.s10,
   },
 }));

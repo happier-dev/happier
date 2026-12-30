@@ -17,6 +17,11 @@ vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
     return createTextModuleMock();
 });
+vi.unmock('@/modal');
+vi.mock('@/utils/web/radixCjs', async () => {
+    const { createRadixCjsModuleMock } = await import('@/dev/testkit/mocks/radixCjs');
+    return createRadixCjsModuleMock();
+});
 vi.mock('@/modal/components/card/ModalCardFrame', () => ({
     ModalCardFrame: ({ children, footer }: { children?: React.ReactNode; footer?: React.ReactNode }) =>
         React.createElement('ModalCardFrame', null, children, footer),
@@ -59,6 +64,31 @@ describe('KeyboardShortcutCapturePromptModal', () => {
             dom.window.close();
         }
     });
+    it.each(['normal', 'host removal'] as const)('resumes desktop capture after %s', async mode => {
+        const { Modal, ModalProvider } = await import('@/modal');
+        const { showKeyboardShortcutCapturePrompt } = await import('./showKeyboardShortcutCapturePrompt');
+        const { recordDesktopCaptureShortcut } = await import('../desktop/desktopCapturePreferenceBinding');
+        const phases: unknown[] = [];
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args: Record<string, unknown>) => {
+            if (command === 'desktop_capture_shortcut_editing') phases.push(args.editing);
+        } });
+        const screen = await renderScreen(<ModalProvider>{null}</ModalProvider>);
+        try {
+            let result: Promise<string | null> | undefined;
+            await act(async () => {
+                result = recordDesktopCaptureShortcut(() => showKeyboardShortcutCapturePrompt({ title: 'Set shortcut', platform: 'macos' }));
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('keyboard-shortcut-capture-cancel')).toBeTruthy());
+            if (mode === 'host removal') await act(async () => { Modal.hideAll(); });
+            else await screen.pressByTestIdAsync('keyboard-shortcut-capture-cancel');
+            await vi.waitFor(() => expect(phases).toEqual([true, false]));
+            await expect(result).resolves.toBeNull();
+        } finally {
+            await screen.unmount();
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('names the current shortcut the way the list does and still saves the binding', async () => {
         const { KeyboardShortcutCapturePromptModal } = await import('./KeyboardShortcutCapturePromptModal');
         const onResolve = vi.fn();

@@ -75,6 +75,16 @@ async function describeApprovalPrompt(
     const { actionArgs } = readRecord(await readPreview?.());
     return await describeActionSummaryPrompt(actionId, actionArgs ? () => actionArgs : getInput, prompt);
   }
+  const { canRequestApprovalPage, describeApprovalActionFields, isApprovalPageAccessRow } = await import('@happier-dev/protocol/actions/actionApprovalPresentation');
+  if (canRequestApprovalPage(actionId)) {
+    // The host fills in a copied page and the Account's network choice; the typed command knows neither.
+    const preview = await readPreview?.();
+    const { actionArgs } = readRecord(preview);
+    if (!actionArgs) return;
+    const access = describeApprovalActionFields({ actionId, actionArgs, preview }).rows.filter(isApprovalPageAccessRow)
+      .map(row => terminalText(`${row.title}: ${row.value}`));
+    return await describeActionSummaryPrompt(actionId, () => actionArgs, [...access, ...(access.length ? [''] : []), prompt].join('\n'));
+  }
   if (readPreview && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)) {
     const { workflowTriggerReview } = readRecord(await readPreview());
     return typeof workflowTriggerReview === 'string'
@@ -145,9 +155,12 @@ export async function presentCliActionApproval(
   const custody = TeamArtifactCustodyReviewV1Schema.safeParse(readRecord(preview).teamArtifactCustody);
   const decidedInApp = options.appOnly || await needsMachineOwnerApproval(options);
   const asksHere = !decidedInApp && options.approve !== true && isInteractiveTerminal('stderr');
-  const pointToApp = () => { if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app`); };
+  const pointToApp = () => {
+    if (!options.json) console.error(`Awaiting approval ${artifactId} — approve in the app${options.pendingMessage ? `. ${options.pendingMessage}` : ''}`);
+  };
   if (options.json) console.error(JSON.stringify({ v: 1, ok: true, kind: options.envelopeKind,
     data: { kind: 'approval_request_created', artifactId, actionId: options.actionId,
+      ...(options.pendingMessage ? { message: options.pendingMessage } : {}),
       ...(erasure.success ? { accountErasure: erasure.data } : {}),
       ...(custody.success ? { teamArtifactCustody: custody.data } : {}) },
   } satisfies SessionControlJsonEnvelope));
@@ -158,6 +171,12 @@ export async function presentCliActionApproval(
     }
     if (erasure.success) for (const line of describeRemainingDeployments(erasure.data.remainingDeployments ?? [])) console.error(terminalText(line));
     else if (options.actionId === HOME_ACCOUNTS_DELETE_ACTION_ID_V1) console.error(OTHER_PERSON_DEPLOYMENTS_NOTICE);
+    if (erasure.success && erasure.data.teamItemsEnding?.length) {
+      for (const { name } of erasure.data.teamItemsEnding) {
+        console.error(`${terminalText(name)} will be removed because nobody else can open it.`);
+      }
+      console.error('To keep an item, go back and share it with someone in the Team. Suspended Team members do not count.');
+    }
     for (const line of describeTeamItemsLockedAfter(preview)) console.error(terminalText(line));
   }
   if (decidedInApp) return;

@@ -85,6 +85,7 @@ function buildRibbonPaths(
     maxMagnitude = Math.max(maxMagnitude, tick.magnitude);
   const scale = Math.log1p(maxMagnitude);
   const usable = plotHeight - DOT_GAP - DOT_RADIUS * 2;
+  const markedInset = Math.min(DOT_RADIUS - TICK_WIDTH / 2, Math.max(0, (width - TICK_WIDTH) / 2));
   let current = '';
   let older = '';
   let outlined = '';
@@ -93,9 +94,10 @@ function buildRibbonPaths(
   for (const tick of ticks) {
     if (tick.at < domain.start || tick.at > domain.end) continue;
     visible += 1;
+    const inset = tick.marked === true ? markedInset : 0;
     const x = Math.min(
-      width - TICK_WIDTH,
-      Math.max(0, ((tick.at - domain.start) / span) * (width - TICK_WIDTH)),
+      width - TICK_WIDTH - inset,
+      Math.max(inset, ((tick.at - domain.start) / span) * (width - TICK_WIDTH)),
     );
     const height =
       MIN_TICK +

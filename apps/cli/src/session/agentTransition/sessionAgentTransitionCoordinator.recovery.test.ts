@@ -17,7 +17,7 @@ import { buildSpawnResumeUnreachableErrorResult } from '@/daemon/connectedServic
 import { ConnectedServiceSpawnResumeUnreachableError } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import { buildProviderSpawnErrorResult } from '@/daemon/spawn/buildProviderSpawnErrorResult';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
-import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture, createSessionTransportResolverFixture } from '@/testkit/backends/sessionFixtures';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { applyPermissionModeIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import type { MultiProviderPoolPinV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
@@ -249,19 +249,21 @@ describe('section 7.5 recovery projection', () => {
     const input = buildTransitionRequest().input!;
     const harness = createTransitionDepsHarness({
       buildActivationBrief: async () => ({ status: 'available', seed }),
-      resolveSessionTransportContext: async () => ({
+      resolveSessionTransportContext: createSessionTransportResolverFixture(async () => ({
         ok: true,
         sessionId: TEST_SESSION_ID,
-        rawSession: buildRawSession({
+        rawSession: createSessionRecordFixture({
+          ...buildRawSession(),
+          id: TEST_SESSION_ID,
           active: false,
           metadata: JSON.stringify(metadata),
           metadataVersion: 4,
           pendingVersion: 1,
-        }) as never,
+        }),
         mode: 'plain',
         accountEncryptionCurrentness: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }),
         ctx: null,
-      }),
+      })),
       decryptOwnerMetadataView: () => metadata,
       applySessionAgentTransitionCutover: async ({ currentView }) => {
         if (currentView.kind !== 'legacy_v0') throw new Error('Expected layout-0 cutover');

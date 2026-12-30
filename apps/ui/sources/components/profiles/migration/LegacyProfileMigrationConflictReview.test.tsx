@@ -77,7 +77,7 @@ describe('LegacyProfileMigrationConflictReview', () => {
             conflict: { ...conflict, candidateFingerprint: authoritativeFingerprint },
         }));
         rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_PROFILE_MIGRATION_CONFLICT_CONFIRM, request => confirm(request));
-        serverId = (await account.restore({ waivedActions: ['launch_profiles.legacy.resolve_conflict', 'launch_profiles.legacy.preview'] })).serverId;
+        serverId = (await account.restore({ waivedActions: ['launch_profiles.legacy.preview'] })).serverId;
     });
 
     it('requires and submits an exact redacted model outcome when keeping the existing connection', async () => {

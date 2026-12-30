@@ -2,6 +2,8 @@ import type { PluginServiceLaunchEnvironmentContributionV1 } from '@happier-dev/
 import type { DatabaseWorktreeSourceV1, DatabaseWorktreeTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import type { WorktreePortsResultV1 } from '@happier-dev/protocol/workspaces/projectSetup/worktreePortsV1';
 import type { PluginDiagnosticDataV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
+import type { AutomationDatabaseFindingSubjectV1 } from './events/databaseSubjects.js';
+import type { DatabaseFindingObservationV1 } from './database/schemaTypes.js';
 import type { AccountKvService } from './storage.js';
 
 export type { PluginServiceLaunchEnvironmentContributionV1 };
@@ -45,6 +47,14 @@ export type PluginServiceLaunchEnvironmentInputV1 = Readonly<{
     readWorktreeDatabaseMembers?(): Promise<readonly PluginWorktreeDatabaseMemberV1[]>;
     /** The daemon Account's own Start can supply this for retained findings from the launch, until its release. */
     admitWorktreeDatabaseAutomation?(target: PluginWorktreeDatabaseMemberV1): Promise<boolean>;
+    /** Bind reports to this admitted borrowed launch. Access to captured data is handled separately. */
+    openWorktreeDatabaseFindingPublication?(target: PluginWorktreeDatabaseMemberV1, signal: AbortSignal):
+        Promise<((finding: Readonly<{
+            observation: DatabaseFindingObservationV1;
+            subject: AutomationDatabaseFindingSubjectV1;
+            observationReceivedAt: number;
+            observedDelta: 1;
+        }>, normalizedShape: string) => Promise<void>) | undefined>;
 }>;
 type UnavailableServiceLaunchEnvironmentV1 = Readonly<{
     kind: 'unavailable';

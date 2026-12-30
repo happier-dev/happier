@@ -367,7 +367,8 @@ describe('foreground resume under organization policy', () => {
           const refused = await fixture.prepare({ ...sharedRequest, profileId: 'custodian-only' }, dependencies);
           if (refused.ok) await refused.prepared.cleanup();
           expect(refused).toMatchObject({ ok: false, error: {
-            code: 'provider_agent_runtime_unsupported', failureCause: { phase: 'foreground.profile_selection' },
+            code: 'profile_launch_unavailable',
+            profileRefusal: { profileId: 'custodian-only', reason: 'profile_resume_unavailable' },
           } });
           expect(privateReads).toEqual(['preset', 'role']);
           return;

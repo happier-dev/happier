@@ -50,7 +50,7 @@ it('asks for a key only when the Home no longer lists it, on a page that opens b
         const keys = attention.flatMap(item => item.kind === 'capability' && item.native.kind === 'key' ? [item.key] : []);
         seen.push(keys);
         return keys;
-    }, { wrapper: InboxArtifactSourceBoundary });
+    }, { wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary> });
     await act(async () => { await vi.waitFor(() => expect(getSavedSecretCatalogSnapshot(scope)?.status).toBe('ready')); });
     expect(hook.getCurrent()).toEqual(['mcp-orphan:key']);
     expect(seen.flat()).not.toContain('mcp-healthy:key');

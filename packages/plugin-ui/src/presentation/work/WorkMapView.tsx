@@ -2,9 +2,11 @@ import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type
 import { StyleSheet, View, type ViewStyle } from 'react-native';
 
 import { resolveHappierTreeConnector } from '../collection/treeConnector.js';
+import { WorkMapGraphView } from './WorkMapGraphView.js';
+import type { HappierWorkMapGraphEdge } from './workMapGraphLayout.js';
 import { WorkMapItem } from './WorkMapItem.js';
-import { createMapSelection } from './mapSelection.js';
-import type { HappierGestureResponderEvent, HappierLayoutChangeEvent } from '../portableTypes.js';
+import { createMapSelection, type MapSelection } from './mapSelection.js';
+import type { HappierGestureResponderEvent, HappierLayoutChangeEvent, HappierStyleProp } from '../portableTypes.js';
 import { formatHappierWorkMapNodeName, type HappierWorkMap, type HappierWorkMapNode } from './workMap.js';
 import { createWorkMapSpineMeasure, WORK_MAP_SPINE, type WorkMapSpineExtent } from './workMapSpine.js';
 import { HAPPIER_ICON_BUTTON_SIZE } from '../interaction/iconButtonChrome.js';
@@ -15,6 +17,7 @@ import {
   resolveHappierWorkHost,
   useHappierWorkTheme,
   type HappierWorkHost,
+  type HappierWorkTextRole,
   type HappierWorkTheme,
 } from './workTheme.js';
 
@@ -50,6 +53,8 @@ export type HappierWorkMapNodePresentation = Readonly<{
   tone?: HappierWorkStatusTone;
   /** A quieter card for something that does not happen (a refused hand-off): same anatomy, softer ink. */
   muted?: boolean;
+  /** The Run went through this frame (a failure path, an end card): its edge is stronger. */
+  reached?: true;
   /** The node's number, read inline before its name in secondary ink ("1 Fetch release board"). */
   ordinal?: string;
   /**
@@ -103,7 +108,24 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
   mode?: HappierWorkMapMode;
   /** Force lanes into a vertically ordered list when the host uses a phone layout. */
   /** The spine keeps its drawing width inside an authoring camera. Other maps fit their column. */
-  layout?: 'map' | 'list' | 'intrinsic-spine';
+  layout?: 'map' | 'list' | 'intrinsic-spine' | 'graph';
+  /** Graph dependencies by declared node identity. Horizontal placement comes from the caller's columns. */
+  edges?: readonly HappierWorkMapGraphEdge[];
+  openGroupIds?: ReadonlySet<string>;
+  onToggleGroup?: (nodeId: string) => void;
+  onConnect?: (from: string, to: string) => void;
+  onDisconnect?: (from: string, to: string) => void;
+  refuse?: (from: string, to: string) => string | null;
+  removeLabel?: string;
+  /** Graph hosts can share their per-row selection and focus instead of creating parallel state. */
+  selection?: Pick<MapSelection, 'isSelected' | 'subscribe'>;
+  tabStopNodeId?: string | null;
+  focusRequest?: Readonly<{ key: string }> | null;
+  onFocusRequestHandled?: (request: Readonly<{ key: string }>) => void;
+  onNodeFocus?: (nodeId: string) => void;
+  accessibilityLabel?: string;
+  /** A mounted graph card can subscribe to its caller's live row by node identity. */
+  useNode?: (node: TNode) => TNode;
   /** Comparisons and other hosts supply status words keyed by the node's stable identity. */
   nodeStatus?: ReadonlyMap<string, HappierWorkMapNodeStatus>;
   selectedNodeId: string | null;
@@ -137,8 +159,8 @@ export type HappierWorkMapViewProps<TNode extends HappierWorkMapNode> = Readonly
    * hover reveals them; a finger sees them at rest.
    */
   renderControls?: (node: TNode) => ReactNode;
-  /** `edit` only: handle a key on a focused node. Return true to consume it. */
-  onNodeKeyDown?: (node: TNode, key: string) => boolean;
+  /** Handle a key on a focused graph or editable spine node. Return true to consume it. */
+  onNodeKeyDown?: (node: TNode, key: string, event: unknown) => boolean;
   isNodeDisabled?: (node: TNode) => boolean;
   /**
    * Opening forwards the node (and its open target); the press event lets callers restore focus.
@@ -261,7 +283,6 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     },
     // A header of two lines fills its height, so it keeps its own room before the frame's first content.
     headerRowDetailed: { paddingBottom: theme.spacing.small },
-    rowDecorated: { overflow: 'hidden' },
     laneCaption: {
       flexDirection: 'row',
       alignItems: 'center',
@@ -295,6 +316,7 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     // Controls that are always shown (no hover to reveal them) keep their own room.
     cardWithControls: { paddingRight: g.cardPaddingRight + HAPPIER_ICON_BUTTON_SIZE },
     controlledRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
+    controlledRowLead: { flexDirection: 'row-reverse', alignItems: 'center', minWidth: 0 },
     controlledRowPress: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     stackedStatus: { alignItems: 'stretch', marginTop: 2, minWidth: 0 },
     // The title keeps the room: a long state word truncates before the name does.
@@ -362,6 +384,17 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
 export type WorkMapStyles = ReturnType<typeof createWorkMapStyles>;
 
 export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
+  return props.layout === 'graph' ? <GraphWorkMapView {...props} /> : <StructuredWorkMapView {...props} />;
+}
+
+function GraphWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
+  const theme = useHappierWorkTheme(props.theme);
+  const { Text } = resolveHappierWorkHost(props.host);
+  const styles = useMemo(() => createWorkMapStyles(theme, 'compact'), [theme]);
+  return <WorkMapGraphView view={props} styles={styles} theme={theme} Text={Text} />;
+}
+
+function StructuredWorkMapView<TNode extends HappierWorkMapNode>(props: HappierWorkMapViewProps<TNode>): ReactElement {
   const { testIDPrefix } = props;
   const theme = useHappierWorkTheme(props.theme);
   const host = resolveHappierWorkHost(props.host);
@@ -481,6 +514,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     rootSequencePosition?: number;
     frameStyle?: ViewStyle | readonly (ViewStyle | null)[];
     labelColor?: string;
+    labelRole?: HappierWorkTextRole;
+    rowStyle?: HappierStyleProp;
+    hidesLabelDetail?: boolean;
+    controlsLead?: boolean;
     children?: ReactNode;
     joinCaption?: ReactNode;
   }>): ReactElement => {
@@ -533,6 +570,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         rootSequencePosition={placement.rootSequencePosition}
         frameStyle={placement.frameStyle}
         labelColor={placement.labelColor}
+        labelRole={placement.labelRole}
+        rowStyle={placement.rowStyle}
+        hidesLabelDetail={placement.hidesLabelDetail}
+        controlsLead={placement.controlsLead}
         leading={props.renderLeading?.(node) ?? null}
         rowDecoration={props.renderRowDecoration?.(node)}
         labelEditor={editing ? props.renderLabel?.(node) : undefined}
@@ -722,28 +763,35 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     const node = props.map.nodesById.get(nodeId);
     return node === undefined ? DEFAULT_PRESENTATION : presentationFor(node);
   };
-  /** A vertical hairline at `x`, decorative. */
+  /** A vertical line at `x`, decorative. */
   const spineLine = (x: number, position: ViewStyle, line: ViewStyle = spineStyles.line): ReactNode => (
-    <WorkMapSpine style={{ ...line, left: x - SPINE_HAIRLINE / 2, width: SPINE_HAIRLINE, ...position }} />
+    <WorkMapSpine style={{ ...line, left: x - SPINE_STROKE / 2, width: SPINE_STROKE, ...position }} />
   );
   /** One connection of a list: its stretch of the spine, and the producer's slot at its point. */
-  const spineConnection = (key: string, x: number, height: number, slot: ReactNode, slotY: number): ReactElement => (
+  const spineConnection = (key: string, x: number, height: number, slot: ReactNode, slotY: number,
+    drawing: Readonly<{ line?: ViewStyle; stopsAtSlot?: boolean }> = {}): ReactElement => (
     <View key={`connection:${key}`} style={{ height }}>
-      {spineLine(x, { top: 0, bottom: 0 })}
+      {spineLine(x, drawing.stopsAtSlot === true ? { top: 0, height: slotY } : { top: 0, bottom: 0 }, drawing.line)}
       {slotPoint(key, slot, { left: x, top: slotY })}
     </View>
   );
   const SPINE_LEAD = { height: S.frameLead, slotY: S.frameLead / 2 };
   const SPINE_TRAIL = { height: S.trail, slotY: S.trail / 2 };
+  // Inside a frame nothing follows the last place to add, so the line stops there.
+  const SPINE_FRAME_TRAIL = { height: S.frameTrail, slotY: S.frameTrailSlot, stopsAtSlot: true };
+  const SPINE_BESIDE_TRAIL = { height: S.besideTrail, slotY: S.frameTrailSlot, stopsAtSlot: true };
 
   /** A list on one spine at `extent.l`: each item hangs on it, a connection (and its slot) between each two. */
   const renderSpineColumn = (key: string, label: string | null, nodeIds: readonly string[], extent: WorkMapSpineExtent,
     slots: readonly ReactNode[] | null, ends: Readonly<{
       lead?: Readonly<{ height: number; slotY: number }>;
-      trail?: Readonly<{ height: number; slotY: number; always?: boolean }>;
+      trail?: Readonly<{ height: number; slotY: number; always?: boolean; stopsAtSlot?: boolean }>;
+      /** The list's own line in place of the map's ink (an error branch's rose). */
+      line?: ViewStyle;
     }>): ReactElement => {
     const count = nodeIds.length;
     const x = extent.l;
+    const drawing = ends.line === undefined ? {} : { line: ends.line };
     if (count === 0) {
       const place = slots?.[0] ?? null;
       return (
@@ -759,22 +807,29 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
     return (
       <View key={key} testID={`${testIDPrefix}-group-${key}`} style={{ width: extent.l + extent.r }}
         {...(label === null ? {} : { accessibilityRole: 'list' as const, accessibilityLabel: label })}>
-        {ends.lead ? spineConnection(`${key}:0`, x, ends.lead.height, slots?.[0] ?? null, ends.lead.slotY) : null}
+        {ends.lead ? spineConnection(`${key}:0`, x, ends.lead.height, slots?.[0] ?? null, ends.lead.slotY, drawing) : null}
         {nodeIds.map((nodeId, index) => {
           const measured = spineMeasure!.node(nodeId);
           return (
             <Fragment key={nodeId}>
-              {index === 0 ? null : spineConnection(`${key}:${index}`, x, S.gap, slots?.[index] ?? null, S.gap / 2)}
+              {index === 0 ? null : spineConnection(`${key}:${index}`, x, S.gap, slots?.[index] ?? null, S.gap / 2, drawing)}
               <View style={{ marginLeft: x - measured.l, width: measured.l + measured.r }}>{renderSpineNode(nodeId, measured)}</View>
             </Fragment>
           );
         })}
         {ends.trail && (trailingSlot !== null || ends.trail.always === true)
-          ? spineConnection(`${key}:${count}`, x, ends.trail.height, trailingSlot, ends.trail.slotY)
+          ? spineConnection(`${key}:${count}`, x, ends.trail.height, trailingSlot, ends.trail.slotY,
+            { ...drawing, stopsAtSlot: ends.trail.stopsAtSlot === true })
           : null}
       </View>
     );
   };
+
+  /** A frame's own ground, and how a shown Run left it: gone through it is stronger, never reached it is quiet. */
+  const spineRunFrame = (presentation: HappierWorkMapNodePresentation): readonly (ViewStyle | null)[] => [
+    presentation.failurePath !== true ? null : presentation.muted === true ? spineStyles.failureFrameQuiet : spineStyles.failureFrame,
+    presentation.reached !== true ? null : presentation.failurePath === true ? spineStyles.failureFrameReached : spineStyles.frameReached,
+  ];
 
   /** A step's own handler beside it: a frame on its own spine (lab `.wc-grp.err`). */
   const renderSpineBeside = (nodeId: string): ReactElement | null => {
@@ -786,12 +841,19 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
       <View key={nodeId} style={{ width: frameWidth }}>
         {nodeItem(node, {
           presentation,
-          rowWidth: frameWidth - 2 * S.besidePadding,
-          frameStyle: [styles.frame, spineStyles.besideFrame, presentation.failurePath === true ? spineStyles.failureFrame : null],
+          rowWidth: frameWidth - 2,
+          labelRole: 'mapHeadingCompact',
+          rowStyle: spineStyles.besideHead,
+          frameStyle: [styles.frame, spineStyles.besideFrame, ...spineRunFrame(presentation)],
           ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
           // Its heading leads straight into its first step (lab `.wc-grp.err`): the place to add is after each.
-          children: renderSpineColumn(node.nodeId, formatHappierWorkMapNodeName(node), node.childNodeIds,
-            spineMeasure!.column(node.childNodeIds), slotsFor(node, presentation), { trail: SPINE_TRAIL }),
+          children: (
+            <View style={spineStyles.besideBody}>
+              {renderSpineColumn(node.nodeId, formatHappierWorkMapNodeName(node), node.childNodeIds,
+                spineMeasure!.column(node.childNodeIds), slotsFor(node, presentation),
+                { trail: SPINE_BESIDE_TRAIL, ...(presentation.failurePath === true ? { line: spineStyles.failureLine } : {}) })}
+            </View>
+          ),
         })}
       </View>
     );
@@ -832,15 +894,15 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
       const barRight = rightTurns ? lastX - radius : parentX;
       return (
         <>
-          {barRight > barLeft ? <WorkMapSpine style={{ ...spineStyles.line, left: offset + barLeft, width: barRight - barLeft, height: SPINE_HAIRLINE, [edge]: 0 }} /> : null}
+          {barRight > barLeft ? <WorkMapSpine style={{ ...spineStyles.line, left: offset + barLeft, width: barRight - barLeft, height: SPINE_STROKE, [edge]: 0 }} /> : null}
           {leftTurns ? <WorkMapSpine style={{
-            ...spineStyles.elbow, left: offset + firstX - SPINE_HAIRLINE / 2, [edge]: 0, width: radius, height: radius,
-            borderLeftWidth: SPINE_HAIRLINE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_HAIRLINE,
+            ...spineStyles.elbow, left: offset + firstX - SPINE_STROKE / 2, [edge]: 0, width: radius, height: radius,
+            borderLeftWidth: SPINE_STROKE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_STROKE,
             [edge === 'top' ? 'borderTopLeftRadius' : 'borderBottomLeftRadius']: radius,
           }} /> : null}
           {rightTurns ? <WorkMapSpine style={{
-            ...spineStyles.elbow, left: offset + lastX - radius + SPINE_HAIRLINE / 2, [edge]: 0, width: radius, height: radius,
-            borderRightWidth: SPINE_HAIRLINE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_HAIRLINE,
+            ...spineStyles.elbow, left: offset + lastX - radius + SPINE_STROKE / 2, [edge]: 0, width: radius, height: radius,
+            borderRightWidth: SPINE_STROKE, [edge === 'top' ? 'borderTopWidth' : 'borderBottomWidth']: SPINE_STROKE,
             [edge === 'top' ? 'borderTopRightRadius' : 'borderBottomRightRadius']: radius,
           }} /> : null}
         </>
@@ -861,11 +923,11 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
           style={[spineStyles.lanes, { marginLeft: blockLeft, width: total }]}
         >
           {bar(head, 0, 'top')}
-          {/* Side by side names itself on the bus, left of the spine it leaves (lab `.wc-lbl.par`): the room left
-              of the first lane is the canvas edge at a desktop width, so it reads above the bus instead. */}
+          {/* Side by side names itself left of the first lane's line (lab `.wc-lbl.par`), over that lane's own card. */}
           {question ? null : (
-            <View style={[spineStyles.busLabel, { right: total - parentX + 16, width: Math.max(0, parentX - 16) }]}>
-              {nodeItem(node, { presentation, rowWidth: null })}
+            <View pointerEvents="box-none" style={[spineStyles.busLabel, { right: total - laneXs[0]! + S.labelGap }]}>
+              {nodeItem(node, { presentation, rowWidth: null, labelRole: 'mapSpineAlternative', labelColor: theme.colors.secondaryText,
+                rowStyle: spineStyles.busPill, hidesLabelDetail: true, controlsLead: true })}
             </View>
           )}
           {node.childNodeIds.map((laneNodeId, index) => {
@@ -878,11 +940,12 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
             const laneChildren = laneNode.childNodeIds;
             return (
               <View key={laneNodeId} style={{ width: laneExtent.l + laneExtent.r }}>
-                <View style={{ height: S.drop }}>
+                <View style={{ minHeight: S.drop }}>
                   {spineLine(laneExtent.l, { top: head.turns(laneXs[index]!) ? radius : 0, bottom: 0 })}
                   {captioned ? (
-                    <View style={[spineStyles.laneLabel, { left: laneExtent.l + 16 - theme.spacing.small, maxWidth: laneExtent.r + S.laneGap / 2 }]}>
-                      {nodeItem(laneNode, { presentation: lanePresentation, rowWidth: null, inLane: true })}
+                    <View style={[spineStyles.laneLabel, { marginLeft: laneExtent.l + S.labelGap - theme.spacing.small, maxWidth: laneExtent.r + S.laneGap / 2 }]}>
+                      {nodeItem(laneNode, { presentation: lanePresentation, rowWidth: null, inLane: true,
+                        ...(question ? { labelRole: 'mapSpineAlternative' } : { labelRole: 'mapSpineLane', labelColor: theme.colors.text }) })}
                     </View>
                   ) : null}
                   {captioned && laneChildren.length > 0 ? slotPoint(`${laneNodeId}:0`, laneSlots?.[0] ?? null, { left: laneExtent.l, top: S.drop / 2 + 4 }) : null}
@@ -917,12 +980,11 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
       return nodeItem(node, {
         presentation,
         rowWidth: extent.l + extent.r - 2 * S.framePadding,
-        frameStyle: [styles.frame, spineStyles.frame, presentation.failurePath === true ? spineStyles.failureFrame : null],
-        ...(presentation.failurePath === true ? { labelColor: theme.colors.danger.textForeground ?? theme.colors.danger.foreground } : {}),
+        frameStyle: [styles.frame, spineStyles.frame, ...spineRunFrame(presentation)],
         // A step's frame (a loop) holds a place before its first step; what runs after the run leads straight in.
         children: renderSpineColumn(node.nodeId, label, node.childNodeIds,
           { l: extent.l - S.framePadding, r: extent.r - S.framePadding }, slotsFor(node, presentation),
-          presentation.afterRun === undefined ? { lead: SPINE_LEAD, trail: SPINE_TRAIL } : { trail: SPINE_TRAIL }),
+          presentation.afterRun === undefined ? { lead: SPINE_LEAD, trail: SPINE_FRAME_TRAIL } : { trail: SPINE_FRAME_TRAIL }),
       });
     }
     if (appearance === 'lane') {
@@ -943,10 +1005,10 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
           {beside.length > 0 ? (
             <>
               <View style={{ width: S.besideGap, height: S.cardMinHeight }}>
-                <WorkMapSpine style={{ ...spineStyles.failureLine, left: 0, right: 0, top: S.cardMinHeight / 2, height: SPINE_HAIRLINE }} />
+                <WorkMapSpine style={{ ...spineStyles.failureLine, left: 0, right: 0, top: (S.cardMinHeight - SPINE_STROKE) / 2, height: SPINE_STROKE }} />
               </View>
               {/* The handler's heading meets the line from the card's middle. */}
-              <View style={{ marginTop: S.cardMinHeight / 2 - S.besidePadding - g.headerMinHeight / 2, gap: S.gap / 2 }}>
+              <View style={{ marginTop: (S.cardMinHeight - S.besideHead) / 2, gap: S.gap / 2 }}>
                 {beside.map(renderSpineBeside)}
               </View>
             </>
@@ -987,7 +1049,7 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
         style={[spineStyles.afterRun, spine ? { width: afterRunTotal } : null]}>
         <View style={spineStyles.afterRunRule}>
           <WorkMapSpine style={spineStyles.afterRunLine} />
-          <Text role={detailRole} style={{ color: theme.colors.mutedText }}>{caption}</Text>
+          <Text role={spine ? 'mapSpineCaption' : detailRole} style={{ color: theme.colors.mutedText }}>{caption}</Text>
           <WorkMapSpine style={spineStyles.afterRunLine} />
         </View>
         <View style={spine ? spineStyles.afterRunFrames : styles.container}>
@@ -1017,8 +1079,8 @@ export function HappierWorkMapView<TNode extends HappierWorkMapNode>(props: Happ
   );
 }
 
-/** The spine's connector width: the map's one hairline. */
-const SPINE_HAIRLINE = StyleSheet.hairlineWidth;
+/** The spine's connector width (lab `.wc-edges path`): stronger than a card's edge, since the lines carry the flow. */
+const SPINE_STROKE = 1.5;
 
 /** The editable Canvas's spine styles: its connectors, frames, empty places and labels at the bus. */
 function createWorkMapSpineStyles(theme: HappierWorkTheme) {
@@ -1032,27 +1094,39 @@ function createWorkMapSpineStyles(theme: HappierWorkTheme) {
     line: { position: 'absolute', backgroundColor: ink } satisfies ViewStyle,
     elbow: { position: 'absolute', borderColor: ink } satisfies ViewStyle,
     failureLine: { position: 'absolute', backgroundColor: softenHappierWorkColor(failure, 0.7) ?? failure } satisfies ViewStyle,
-    frame: { padding: S.framePadding } satisfies ViewStyle,
-    besideFrame: { padding: S.besidePadding } satisfies ViewStyle,
+    // The frame's edge takes its share of the padding, so its cards keep the measured width.
+    frame: { padding: S.framePadding - 1, borderWidth: 1, borderColor: theme.colors.border } satisfies ViewStyle,
+    besideFrame: { padding: 0, paddingBottom: S.besidePadding - 1, borderWidth: 1, borderColor: theme.colors.border } satisfies ViewStyle,
+    besideBody: { marginLeft: S.besidePadding - 1 } satisfies ViewStyle,
+    besideHead: { minHeight: S.besideHead, paddingLeft: S.besidePadding - 1, paddingRight: theme.spacing.small } satisfies ViewStyle,
     // A failure path's own ground (lab `.wc-grp.err`): rose at a whisper, its edge a little stronger.
     failureFrame: {
       backgroundColor: softenHappierWorkColor(failure, 0.04) ?? theme.colors.danger.background,
-      borderWidth: 1,
       borderColor: softenHappierWorkColor(failure, 0.22) ?? theme.colors.danger.border,
     } satisfies ViewStyle,
+    failureFrameQuiet: {
+      backgroundColor: softenHappierWorkColor(failure, 0.02) ?? theme.colors.danger.background,
+      borderColor: softenHappierWorkColor(failure, 0.12) ?? theme.colors.danger.border,
+    } satisfies ViewStyle,
+    failureFrameReached: { borderColor: softenHappierWorkColor(failure, 0.45) ?? theme.colors.danger.border } satisfies ViewStyle,
+    frameReached: { borderColor: ink } satisfies ViewStyle,
     besideRow: { flexDirection: 'row', alignItems: 'flex-start' } satisfies ViewStyle,
     empty: {
       height: S.emptyHeight, alignItems: 'center', justifyContent: 'center', borderRadius: theme.radii.card,
       borderWidth: 1, borderStyle: 'dashed', borderColor: ink,
     } satisfies ViewStyle,
     lanes: { flexDirection: 'row', alignItems: 'stretch', gap: S.laneGap } satisfies ViewStyle,
-    laneLabel: { position: 'absolute', top: 0 } satisfies ViewStyle,
+    laneLabel: { alignSelf: 'flex-start' } satisfies ViewStyle,
     laneRest: { flexGrow: 1, minHeight: 0 } satisfies ViewStyle,
-    // Right-aligned in the room left of the spine, sitting on the bus, so its words never wrap against a lane.
-    busLabel: { position: 'absolute', bottom: '100%', flexDirection: 'row', justifyContent: 'flex-end' } satisfies ViewStyle,
-    afterRun: { marginTop: S.trail, gap: S.trail / 2 } satisfies ViewStyle,
+    // Anchored at its end and as wide as its card at least, so its words never wrap.
+    busLabel: { position: 'absolute', top: 1, width: S.card, flexDirection: 'row', justifyContent: 'flex-end' } satisfies ViewStyle,
+    busPill: {
+      minHeight: 22, gap: theme.spacing.xsmall, paddingLeft: 6, paddingRight: theme.spacing.small, borderRadius: 11,
+      borderWidth: 1, borderColor: theme.colors.border, backgroundColor: theme.palette.sheet,
+    } satisfies ViewStyle,
+    afterRun: { marginTop: S.afterRunLead, gap: S.afterRunGap } satisfies ViewStyle,
     afterRunRule: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small } satisfies ViewStyle,
-    afterRunLine: { flexGrow: 1, flexBasis: 0, height: SPINE_HAIRLINE, backgroundColor: theme.colors.border } satisfies ViewStyle,
+    afterRunLine: { flexGrow: 1, flexBasis: 0, height: SPINE_STROKE, backgroundColor: theme.colors.border } satisfies ViewStyle,
     afterRunFrames: { flexDirection: 'row', alignItems: 'flex-start', gap: S.laneGap } satisfies ViewStyle,
   };
 }

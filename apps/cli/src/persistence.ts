@@ -2,6 +2,7 @@ import { SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/sessions/
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import type { HeldWorkflowRunV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
+import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { RotatedAccountContentCredentialV1Schema } from '@happier-dev/protocol/account/encryptionMode';
 import { readCanonicalPaddedBase64DecodedLength } from '@happier-dev/protocol/crypto/base64';
 import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -36,7 +37,7 @@ import {
 import { describeServerSelectionRetry, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from './server/serverId';
 import { isLocalishServerUrl } from './server/serverUrlClassification';
 import { projectServerProfileObservation, readLegacyProfileObservation, readSavedProfileObservations,
-  resolveServerProfileObservationsPath, type SavedProfileObservations } from './server/serverProfileObservationsFile';
+  resolveRetainedHttpsProfileUrl, resolveServerProfileObservationsPath, type SavedProfileObservations } from './server/serverProfileObservationsFile';
 import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { isPidPresent, isPidProvablyAbsent, parseDaemonLockSnapshot, probeProcessLiveness, type DaemonLockRecord, type DaemonLockSnapshot } from '@happier-dev/cli-common/process';
 export type { DaemonLockSnapshot } from '@happier-dev/cli-common/process';
@@ -97,7 +98,7 @@ async function ensureHappyHomeDirExists(): Promise<void> {
   }
 }
 
-function resolveDaemonStateCandidatePathsForCurrentLifecycle(): readonly string[] {
+export function resolveDaemonStateCandidatePathsForCurrentLifecycle(): readonly string[] {
   return resolveDaemonStateCandidatePaths({
     serverDir: dirname(configuration.daemonStateFile),
     preferredRing: configuration.publicReleaseRing,
@@ -331,6 +332,8 @@ export interface DaemonLocallyPersistedState {
   sourceRuntimeReloadRequired?: import("@happier-dev/cli-common/sourceRuntimeEntries").SourceRuntimeDependencyStatus;
   daemonLogPath?: string;
   controlToken?: string;
+  /** Offline Session control, available before the full daemon control endpoint. */
+  localSessionControl?: Readonly<{ httpPort: number; controlToken: string }>;
   /**
    * This daemon process's birth (pid + native start identity), stamped by the lifecycle-lock owner
    * on every publication. A state left behind by an unclean exit names a pid the OS may recycle;
@@ -362,6 +365,10 @@ const DaemonLocallyPersistedStateSchemaV2 = lazyZodSchema(() => z.object({
   })),
   daemonLogPath: z.optional(z.string()),
   controlToken: z.optional(z.string()),
+  localSessionControl: z.optional(z.object({
+    httpPort: z.number().check(z.int(), z.positive()),
+    controlToken: z.string().check(z.minLength(1)),
+  })),
   processBirth: z.optional(ProcessBirthWitnessSchema),
 }).check(z.refine(state => state.httpPort > 0 || (
   state.controlToken === undefined && state.startupSource !== undefined
@@ -721,7 +728,13 @@ type CredentialProvenanceMarker = Readonly<{
       machineAdmission?: Readonly<{ custodianAccountId: string; role?: 'use' | 'manage' }> }>;
   }>;
   /** The one Run an encrypted guest's device started here, with the key it chose for it. Never encoded or transported. */
-  heldWorkflowRun?: HeldWorkflowRunV1;
+  heldWorkflowRun?: HeldWorkflowRunV1 & Readonly<{ requesterAccountId?: string;
+    machineSetupPreset?: import('@happier-dev/protocol/machines/managed/actionsV1').MachineSetupRequesterPresetV1 }>;
+  /** In-memory authority of a pressed Workflow using only this installation's credential. */
+  pressedWorkflowRun?: Readonly<{ runId: string; requesterAccountId: string; providerSignIns?: WorkflowRunProviderSignInsV1;
+    signIns?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').WorkflowRunSignInsV1;
+    launchFacts?: HeldWorkflowRunV1['birth']['launchFacts']; roles?: HeldWorkflowRunV1['birth']['roles'];
+    approvalProfiles?: HeldWorkflowRunV1['birth']['approvalProfiles']; launchProfiles?: HeldWorkflowRunV1['birth']['launchProfiles'] }>;
 }>;
 
 export type Credentials = CredentialProvenanceMarker & {
@@ -780,10 +793,12 @@ export function bindRequesterSessionCredentialScope(credentials: StoredCredentia
 }
 
 /** Called only by the opener of the guest's sealed start and by the private custody that keeps it. */
-export function bindHeldWorkflowRun(credentials: StoredCredentials, run: HeldWorkflowRunV1): StoredCredentials {
+export function bindHeldWorkflowRun(credentials: StoredCredentials, run: NonNullable<StoredCredentials['heldWorkflowRun']>): StoredCredentials {
   return Object.defineProperty(credentials, 'heldWorkflowRun', { value: Object.freeze({ runId: run.runId, birth: Object.freeze({ ...run.birth }),
+    ...(run.requesterAccountId ? { requesterAccountId: run.requesterAccountId } : {}),
     ...(run.replaySourceKey ? { replaySourceKey: Object.freeze({ ...run.replaySourceKey }) } : {}),
     ...(run.savedSources ? { savedSources: run.savedSources } : {}),
+    ...(run.machineSetupPreset ? { machineSetupPreset: run.machineSetupPreset } : {}),
     ...(run.stepApprovalAccountMlDsa65Pk ? { stepApprovalAccountMlDsa65Pk: run.stepApprovalAccountMlDsa65Pk } : {}) }),
     enumerable: false, writable: false, configurable: false });
 }
@@ -1355,15 +1370,16 @@ async function readStoredCredentialsFile(path: string, purpose: StoredCredential
   try {
     const credentials = await readValidatedStoredCredentials(path);
     if (!credentials.token) return null;
-    // This unsigned marker only refuses an obsolete bearer. The Home still
-    // verifies every credential; this read never grants authority. A read never
-    // rewrites the key file: the next deliberate login replaces it.
+    // The local provenance check can only require a fresh sign-in. Home still
+    // verifies every credential, and only a deliberate login replaces the file.
     if (purpose === 'invocation') {
       const payload = decodeJwtPayload(credentials.token);
-      const provenance = payload && typeof payload.sub === 'string' && payload.sub.trim()
-        ? readAuthTokenProvenance(payload, { allowLegacyHome: true }) : null;
-      // A login of this version stores an Account sign-in that states its kind. One that doesn't is from an older CLI.
-      if (provenance?.legacy && provenance.provenance.kind === 'account') throw new CliReloginRequiredError();
+      if (payload && typeof payload.sub === 'string' && payload.sub.trim()) {
+        const provenance = readAuthTokenProvenance(payload, { allowLegacyHome: true });
+        if (!provenance || (provenance.legacy && provenance.provenance.kind === 'account')) {
+          throw new CliReloginRequiredError();
+        }
+      }
     }
     return decodeValidatedStoredCredentials(credentials);
   } catch (error) {
@@ -1534,7 +1550,7 @@ export async function writeCredentialsTokenOnly(
   });
 }
 
-/** Refresh a profile bearer, preserving genuine same-Account key material and its custody. */
+/** Save a new sign-in of an exact profile, preserving genuine same-Account key material and its custody. */
 export async function writeCredentialsTokenOnlyForServerId(
   serverIdRaw: string,
   credentials: Readonly<{ token: string; refreshCredential?: string }>,
@@ -1542,11 +1558,11 @@ export async function writeCredentialsTokenOnlyForServerId(
 ): Promise<void> {
   const serverId = String(serverIdRaw ?? '').trim();
   await withProfileCredentialMutation(serverId, async (path) => {
-    await writeProfileCredentialFile(serverId, path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options));
+    await writeProfileCredentialFile(serverId, path, await prepareCredentialsTokenOnlyForServerId(serverId, credentials, options), { forSignIn: true });
   });
 }
 
-/** Writes an exact profile credential without changing the active Home. */
+/** Saves a new sign-in of an exact profile without changing the active Home. */
 export async function writeStoredCredentialsForServerId(
   serverIdRaw: string,
   credentials: StoredCredentials,
@@ -1554,7 +1570,7 @@ export async function writeStoredCredentialsForServerId(
   const serverId = String(serverIdRaw ?? '').trim();
   const token = String(credentials.token ?? '').trim();
   if (!token) throw new Error('Invalid server credential target.');
-  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }));
+  await withProfileCredentialMutation(serverId, (path) => writeProfileCredentialFile(serverId, path, { ...credentials, token }, { forSignIn: true }));
 }
 
 /** Rotate one stored sign-in only while its exact token and refresh credential still match. */
@@ -1675,6 +1691,7 @@ async function writeProfileCredentialFile(
     fsync: options.fsync,
     writeTemporaryFile: (temporaryPath) => writeFile(temporaryPath, contents, { mode: 0o600 }),
   });
+  if (options.forSignIn) await unlinkIfPresent(homeSignOutMarkerPath(path));
 }
 
 async function removeMigratedCloudCredentials(
@@ -1722,8 +1739,11 @@ function withoutInferredProfileUrls(persisted: Settings, projected: Settings, up
   return { ...updated, servers: Object.fromEntries(Object.entries(updated.servers).map(([id, profile]) => {
     const original = persisted.servers?.[id];
     const before = projected.servers?.[id];
+    const descriptor = profile.homeConnectionDescriptor;
     if (original && !('publicServerUrl' in original) && before && 'publicServerUrl' in before
-      && 'publicServerUrl' in profile && profile.publicServerUrl === before.publicServerUrl) {
+      && 'publicServerUrl' in profile && profile.publicServerUrl === before.publicServerUrl
+      && !(descriptor && typeof profile.publicServerUrl === 'string'
+        && resolveRetainedHttpsProfileUrl(profile.publicServerUrl, descriptor.canonicalServerUrl))) {
       const { publicServerUrl: _inferred, ...preferences } = profile;
       return [id, preferences];
     }

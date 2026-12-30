@@ -17,7 +17,12 @@ import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
+import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
+import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { z } from 'zod/mini';
 import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/workflowDefinitionTitleV1';
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
@@ -36,8 +41,12 @@ export type PublicSessionOpenedMessage = Readonly<{
     id: string; publishedSessionId: string; seq: number; localId: string | null; createdAt: number; raw: unknown;
     reference: SessionTranscriptSurfaceItemReferenceInputV1 | null;
     messageRole?: SessionMessageRole;
+    pictures?: readonly PublicSessionPicture[];
     loadVisual?: (referenceIndex?: number, signal?: AbortSignal) => Promise<PublicSessionVisualResult>;
 }>;
+
+type PublicSessionPicture = (signal: AbortSignal) => Promise<Blob | null>;
+const publicUserPictureMeta = z.object({ role: z.literal('user'), meta: z.object({ [HOME_PICTURE_UPLOAD_IDS_META_KEY]: HomePictureUploadIdsV1Schema }) });
 
 export type PublicShareViewerResult =
     | { status: "ready"; title: string; text: string; mime?: string; networkOff?: boolean; messages?: readonly PublicSessionOpenedMessage[]; html?: ArtifactHtmlBundleV1; widgetDefinition?: WidgetDefinitionV1; binary?: { bytes: Uint8Array; mime: string }; artifact?: { kind: string; header: ArtifactReadOnlyViewerInputV1['header']; body: ArtifactReadOnlyViewerInputV1['body'] }; revision?: number; encrypted?: boolean; review?: PublicShareViewerReview; nextBeforeSeq: number | null; messagesAccessToken: string | null }
@@ -60,11 +69,45 @@ function record(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }
 
+async function readPublicShareResponseBody(response: Response): Promise<
+    { status: "ready"; value: unknown } | { status: "network_error" | "invalid_content" }
+> {
+    let text: string;
+    try { text = await response.text(); } catch { return { status: "network_error" }; }
+    try { return { status: "ready", value: JSON.parse(text) }; } catch { return { status: "invalid_content" }; }
+}
+
+function isPublicShareNetworkFailure(status: number): boolean {
+    return status === 503 || status === 504;
+}
+
+/** What an Agent event says to a reader; null when it has no words and its row only keeps its place in the transcript. */
+function readTranscriptEventWords(event: Extract<Message, { kind: 'agent-event' }>['event']):
+    Readonly<{ heading: string; text: string | null }> | null {
+    if (event.type === 'worker-report') return {
+        heading: composeSessionWorkerUpdateHeadlineV1({ ownerState: 'published', wake: 'published' }), text: event.summary,
+    };
+    if (event.type === 'worker-update') {
+        const { update } = event;
+        const outcome = classifyWorkerUpdateEventV1(update);
+        // As in the app: a reader learns that a helper failed, never the raw cause it left behind.
+        const cause = update.runtimeIssueV1 !== undefined || outcome === 'failed_or_stopped'
+            || (update.workerKind === 'workflow_run' && outcome !== 'finished');
+        // "Failed" or "Stopped" alone would read as the outcome of the shared Session itself.
+        const unnamed = update.workerKind === 'session' && outcome === 'failed_or_stopped'
+            && update.headline.trim() === composeSessionWorkerUpdateHeadlineV1(update);
+        return { heading: unnamed ? `Helper ${update.headline.trim().toLowerCase()}` : update.headline, text: cause ? null : update.result ?? null };
+    }
+    const sent = event.type === 'message' ? readSessionMessageInvocationV1(event) : null;
+    return sent && event.type === 'message' ? { heading: sent.reply === 'none' ? 'Sent' : 'Asked', text: event.message } : null;
+}
+
 export function readPublicSessionTranscriptText(messages: readonly PublicSessionOpenedMessage[]): string {
     return readPublishedSessionTranscript(messages).messages.flatMap(message => {
         if (message.kind === 'user-text' || message.kind === 'agent-text') return [readMessageDisplayText(message)];
         if (message.kind === 'tool-call') return [resolveToolRowPresentation(normalizeToolCallForRendering(message.tool)).title];
-        return [];
+        const words = readTranscriptEventWords(message.event);
+        return words ? [[words.heading, words.text].filter(part => part !== null).join('\n')] : [];
     }).join('\n\n');
 }
 
@@ -89,10 +132,11 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
             ...(Object.keys(headers).length > 0 ? { headers } : {}),
         });
     } catch { return { status: "network_error" }; }
-    if (response.status === 503) return { status: "network_error" };
+    if (isPublicShareNetworkFailure(response.status)) return { status: "network_error" };
     if (response.status === 429) return { status: "rate_limited" };
-    let raw: unknown;
-    try { raw = await response.json(); } catch { return { status: response.ok ? "invalid_content" : "unavailable" }; }
+    const body = await readPublicShareResponseBody(response);
+    if (body.status !== "ready") return { status: response.ok ? body.status : "unavailable" };
+    const raw = body.value;
     if (!response.ok) {
         if (response.status === 409 && record(raw)?.code === "metadata_privacy_upgrade_required") return { status: "metadata_privacy_upgrade_required" };
         if (response.status === 403 && record(raw)?.requiresConsent === true) return { status: "consent_required" };
@@ -185,9 +229,11 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                     headers: { 'x-public-share-messages-access-token': share.messagesAccessToken! }, ...(signal ? { signal } : {}) }); }
                 catch { return { status: 'network_error' }; }
                 if (response.status === 429) return { status: 'rate_limited' };
-                if (!response.ok) return { status: response.status === 503 ? 'network_error' : 'unavailable' };
+                if (!response.ok) return { status: isPublicShareNetworkFailure(response.status) ? 'network_error' : 'unavailable' };
+                const body = await readPublicShareResponseBody(response);
+                if (body.status !== "ready") return body;
                 try {
-                    const visual = StoredContentPublicShareVisualReadResponseV1Schema.parse(await response.json());
+                    const visual = StoredContentPublicShareVisualReadResponseV1Schema.parse(body.value);
                     if (visual.messageId !== message.id || visual.encryptionMode !== share.encryptionMode
                         || visual.reference.itemId !== selected.itemId || visual.reference.itemRevision !== selected.itemRevision
                         || visual.reference.sourceAddress.serverId !== selected.sourceAddress.serverId
@@ -203,8 +249,19 @@ export async function loadPublicShareViewerContent(input: ViewerInput): Promise<
                     return { status: 'ready', item, networkOff: visual.networkOff };
                 } catch { return { status: 'invalid_content' }; }
             } : undefined;
+            const pictureMeta = share.encryptionMode === 'plain' && share.messagesAccessToken ? publicUserPictureMeta.safeParse(raw).data : undefined;
+            const pictures = pictureMeta?.meta[HOME_PICTURE_UPLOAD_IDS_META_KEY].map((id): PublicSessionPicture => async signal => {
+                const url = new URL(`/v1/public-shares/${encodeURIComponent(lookupId)}/pictures/${encodeURIComponent(message.id)}/${encodeURIComponent(id)}`, input.location.origin);
+                if (input.consent) url.searchParams.set('consent', 'true');
+                try {
+                    const response = await input.fetch(url.toString(), { credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+                        cache: 'no-store', headers: { 'x-public-share-messages-access-token': share.messagesAccessToken! }, signal });
+                    const mimeType = response.headers.get('content-type');
+                    return response.ok && SESSION_MEDIA_IMAGE_MIME_TYPES_V1.some(type => type === mimeType) ? await response.blob() : null;
+                } catch { return null; }
+            });
             return { id: message.id, publishedSessionId: share.subject.id, seq: message.seq, localId: message.localId ?? null, createdAt: message.createdAt,
-                raw, reference, ...(message.messageRole ? { messageRole: message.messageRole } : {}), ...(loadVisual ? { loadVisual } : {}) };
+                raw, reference, ...(pictures ? { pictures } : {}), ...(message.messageRole ? { messageRole: message.messageRole } : {}), ...(loadVisual ? { loadVisual } : {}) };
         }));
         messages.sort((a, b) => a.seq - b.seq);
         let cachedText: string | undefined;
@@ -229,9 +286,9 @@ type SessionVisualRow = { body: HTMLElement; source: PublicSessionOpenedMessage;
 type MountedTranscriptMessage =
     | { kind: 'user-text' | 'agent-text'; source: string; thinking: boolean }
     | { kind: 'tool-call'; title: string; status: ToolStatusIndicatorKind }
-    | { kind: 'agent-event' };
+    | { kind: 'agent-event'; heading: string | null; text: string | null };
 type SessionMessageRow = { element: HTMLElement; body: HTMLElement; visuals: Map<string, SessionVisualRow>;
-    transcript?: MountedTranscriptMessage };
+    transcript?: MountedTranscriptMessage; disposePictures?: () => void };
 type SessionPresentation = { active: boolean; rows: Map<string, SessionMessageRow> };
 const sessionPresentations = new WeakMap<HTMLElement, SessionPresentation>();
 
@@ -246,7 +303,10 @@ async function mountPublicWidgetDefinition(root: HTMLElement, definition: Widget
     }
     if (definition.body.kind === 'html') {
         renderArtifactHtmlViewer(root, definition.body.source, definition.name, {
-            requestedCapabilities: options.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(definition) ?? { network: 'none' },
+            requestedCapabilities: {
+                ...(options.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(definition) ?? { network: 'none' }),
+                resources: definition.body.requestedCapabilities?.resources ?? definition.body.source.requestedCapabilities?.resources,
+            },
             networkOff: options.networkOff,
         });
         return () => root.replaceChildren();
@@ -276,8 +336,11 @@ export function disposePublicShareViewerContent(root: HTMLElement): void {
     const presentation = sessionPresentations.get(root);
     if (presentation) {
         presentation.active = false;
-        for (const row of presentation.rows.values()) for (const visual of row.visuals.values()) {
-            visual.observer?.disconnect(); visual.request?.abort(); visual.dispose?.();
+        for (const row of presentation.rows.values()) {
+            row.disposePictures?.();
+            for (const visual of row.visuals.values()) {
+                visual.observer?.disconnect(); visual.request?.abort(); visual.dispose?.();
+            }
         }
         sessionPresentations.delete(root);
     }
@@ -294,7 +357,7 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
     const show = (next: MountedTranscriptMessage, ...nodes: HTMLElement[]): void => {
         row.transcript = next;
         element.setAttribute('data-message-kind', next.kind);
-        element.hidden = next.kind === 'agent-event';
+        element.hidden = next.kind === 'agent-event' && next.heading === null;
         if (next.kind === 'tool-call') element.setAttribute('data-tool-status', next.status);
         else if (mounted?.kind === 'tool-call') element.removeAttribute('data-tool-status');
         // Keep the transcript row and any attached visuals mounted.
@@ -347,12 +410,68 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
         show({ kind: message.kind, title, status: statusKind }, heading, status);
         return;
     }
-    // A lifecycle event has no words for a reader; the row only keeps its place in the transcript.
-    if (mounted?.kind !== message.kind) show({ kind: message.kind });
+    const { heading, text } = readTranscriptEventWords(message.event) ?? { heading: null, text: null };
+    if (mounted?.kind === message.kind && mounted.heading === heading && mounted.text === text) return;
+    const nodes: HTMLElement[] = [];
+    if (heading !== null) {
+        const title = document.createElement('h2');
+        title.textContent = heading;
+        nodes.push(title);
+    }
+    if (text !== null) nodes.push(renderOpenedText(document, projectInlineReferenceLabelsV1(text), renderText));
+    show({ kind: message.kind, heading, text }, ...nodes);
 }
 
 function sessionRowKey(messageId: string, blockIndex = 0): string {
     return JSON.stringify([messageId, blockIndex]);
+}
+
+function renderSessionPictures(row: SessionMessageRow, pictures: readonly PublicSessionPicture[]): void {
+    if (row.disposePictures) return;
+    const document = row.element.ownerDocument;
+    const group = document.createElement('div');
+    const request = new AbortController();
+    const urls: string[] = [];
+    const open = async (picture: PublicSessionPicture, slot: HTMLElement) => {
+        const blob = await picture(request.signal);
+        if (request.signal.aborted) return;
+        if (!blob) {
+            const unavailable = document.createElement('p');
+            unavailable.textContent = 'This picture could not be opened.';
+            slot.append(unavailable);
+            return;
+        }
+        const image = document.createElement('img');
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        image.src = url;
+        image.alt = 'Attached picture';
+        image.style.cssText = 'display:block;max-width:min(100%,32rem);max-height:24rem;object-fit:contain';
+        slot.append(image);
+    };
+    const load = () => {
+        if (group.childElementCount > 0 || request.signal.aborted) return;
+        for (const picture of pictures) {
+            const slot = document.createElement('div');
+            group.append(slot);
+            void open(picture, slot);
+        }
+    };
+    const observer = typeof globalThis.IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return;
+        observer?.disconnect();
+        load();
+    }) : null;
+    row.element.append(group);
+    if (observer) observer.observe(row.element);
+    else load();
+    row.disposePictures = () => {
+        observer?.disconnect();
+        request.abort();
+        for (const url of urls) URL.revokeObjectURL(url);
+        row.element.removeChild(group);
+        row.disposePictures = undefined;
+    };
 }
 
 function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessionOpenedMessage[], head: HTMLElement, action: (() => void) | undefined,
@@ -384,6 +503,11 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     }
     for (const message of messages) {
         const visuals = visible.get(message.id);
+        if (message.pictures?.length) {
+            const row = rowFor(message.id);
+            if (!rowsByElement.has(row.element)) rowsByElement.set(row.element, { ...message, transcriptBlockIndex: 0 });
+            renderSessionPictures(row, message.pictures);
+        }
         if (!visuals?.length) continue;
         // A stored message's visuals share its first block's slot, including when it renders no transcript blocks.
         const row = rowFor(message.id);
@@ -519,6 +643,7 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     }
     if (options.newerMessagesControl) children.push(options.newerMessagesControl);
     const retained = new Set<Node>(children);
+    for (const row of current.rows.values()) if (!retained.has(row.element)) row.disposePictures?.();
     for (const child of Array.from(root.childNodes)) {
         if (!retained.has(child)) root.removeChild(child);
     }
@@ -537,7 +662,8 @@ export interface PublicShareViewerRenderOptions {
     renderText?: (text: string, document?: Readonly<{ title: string; mime: unknown }>) => string;
     loadArtifactViewer?: (kind: string) => Promise<ArtifactReadOnlyViewerV1> | undefined;
     /** The browser services guest comments use; absent, a link's comments are not offered. */
-    review?: Readonly<{ fetch: typeof fetch; origin: string; homeCommunitySourceId?: string; storage: Pick<Storage, 'getItem' | 'setItem'> | null;
+    review?: Readonly<{ fetch: typeof fetch; origin: string; homeCommunitySourceId?: string; buildCatalogServiceUrl?: string;
+        storage: Pick<Storage, 'getItem' | 'setItem'> | null;
         randomBytes: (length: number) => Uint8Array }>;
 }
 
@@ -634,6 +760,47 @@ function appendOpenApp(slot: HTMLElement, appUrl: string | undefined, caption?: 
     } else slot.append(open);
 }
 
+function renderArtifactDownload(
+    root: HTMLElement,
+    binary: NonNullable<Extract<PublicShareViewerResult, { status: 'ready' }>['binary']>,
+    title: string,
+    delivery: PublicShareViewerRenderOptions['delivery'],
+): HTMLElement[] {
+    const document = root.ownerDocument;
+    // Only inert browser-native formats receive their MIME. SVG, HTML and
+    // other active documents are download-only, even if opened in a tab.
+    const mime = binary.mime.toLowerCase();
+    const image = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp))$/u.test(mime);
+    const pdf = mime === 'application/pdf' && delivery === 'isolated-origin';
+    const url = URL.createObjectURL(new Blob([new Uint8Array(binary.bytes)], { type: image || pdf ? mime : 'application/octet-stream' }));
+    binaryObjectUrls.set(root, url);
+    const download = document.createElement('a');
+    download.href = url;
+    download.download = title;
+    download.textContent = 'Download file';
+    let bodyNodes: HTMLElement[];
+    if (image) {
+        const preview = document.createElement('img');
+        preview.src = url;
+        preview.alt = title;
+        preview.style.cssText = 'max-width:100%;height:auto';
+        bodyNodes = [preview, download];
+    } else if (pdf) {
+        const preview = document.createElement('object');
+        preview.type = 'application/pdf';
+        preview.data = url;
+        preview.setAttribute('aria-label', title);
+        preview.style.cssText = 'width:100%;height:80vh';
+        preview.textContent = 'Download this PDF to open it if your browser cannot preview it.';
+        bodyNodes = [preview, download];
+    } else {
+        const notice = document.createElement('p');
+        notice.textContent = 'Download this file to open it.';
+        bodyNodes = [notice, download];
+    }
+    return bodyNodes;
+}
+
 export function renderPublicShareViewer(root: HTMLElement, result: PublicShareViewerResult, action?: () => void, options: PublicShareViewerRenderOptions = {}): void {
     if (result.status !== 'ready' || !result.messages) disposePublicShareViewerContent(root);
     const document = root.ownerDocument;
@@ -648,24 +815,48 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             return;
         }
         // Guest comments sit beside any Artifact surface (a sheet under it on phones) while the owner keeps them on.
-        const reviewed = result.review && result.review.open.commentMode !== 'off' && options.review ? result.review : null;
-        const mountReviewedSurface = (surface: HTMLElement) => {
+        const { review: reviewed } = result;
+        const { review: reviewOptions } = options;
+        const mountReviewedSurface = reviewed && reviewOptions && reviewed.open.commentMode !== 'off' ? (surface: HTMLElement) => {
+            surface.setAttribute('data-artifact-viewer', '');
             const controller = new AbortController();
             const presentation: { controller: AbortController; dispose?: () => void } = { controller };
             artifactPresentations.set(root, presentation);
             const header = renderPublicShareHeader(document, title, result);
-            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed!, options.review!, controller);
+            const review = mountReviewPanel(root, header.head, surface, result.encrypted === true, reviewed, reviewOptions, controller);
             return { controller, presentation, header, review };
+        } : undefined;
+        const renderText = () => result.text
+            ? renderOpenedText(document, result.text, options.renderText, { title: result.title, mime: result.mime })
+            : Object.assign(document.createElement('p'), { textContent: 'This shared content is empty.' });
+        const renderReviewedReading = (surface: HTMLElement, { controller, presentation, review }: ReturnType<NonNullable<typeof mountReviewedSurface>>) => {
+            const reading = document.createElement('div');
+            reading.setAttribute('data-public-share-reading', '');
+            surface.replaceChildren(reading);
+            if (result.binary) {
+                reading.append(...renderArtifactDownload(root, result.binary, result.title, options.delivery));
+                return;
+            }
+            const openedText = renderText();
+            reading.append(openedText);
+            const anchors = createMarkdownReviewAnchorsV1(openedText, {
+                onPick: review?.pick ? (anchor, label) => review.pick?.(anchor, label) : undefined,
+                signal: controller.signal,
+            });
+            review?.connect(anchors);
+            const unobserve = review?.observePins(pins => {
+                if (!pins.some(pin => pin.selected)) anchors.clearHighlight();
+            });
+            presentation.dispose = () => {
+                unobserve?.();
+                anchors.dispose();
+            };
         };
         if (result.widgetDefinition) {
             const definition = result.widgetDefinition;
             const surface = document.createElement('div');
-            if (reviewed) {
-                surface.setAttribute('data-artifact-viewer', '');
-                mountReviewedSurface(surface);
-            } else {
-                root.replaceChildren(title, surface);
-            }
+            if (mountReviewedSurface) mountReviewedSurface(surface);
+            else root.replaceChildren(title, surface);
             const presentation: { active: boolean; dispose?: () => void } = { active: true };
             widgetPresentations.set(root, presentation);
             surface.textContent = 'Opening visual…';
@@ -676,9 +867,8 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
             return;
         }
         if (result.html) {
-            if (reviewed && options.review) {
+            if (mountReviewedSurface) {
                 const surface = document.createElement('div');
-                surface.setAttribute('data-artifact-viewer', '');
                 try { renderArtifactHtmlViewer(surface, result.html, result.title, { networkOff: result.networkOff }); }
                 catch { renderPublicShareViewer(root, { status: 'invalid_content' }); return; }
                 mountReviewedSurface(surface);
@@ -698,28 +888,35 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
                 opening.setAttribute('data-public-share-opening', '');
                 opening.textContent = 'Opening preview…';
                 surface.append(opening);
-                let controller: AbortController;
-                let presentation: { controller: AbortController; dispose?: () => void };
-                let pageHeader: PublicShareHeader;
-                let review: ArtifactReadOnlyViewerInputV1['review'];
-                if (reviewed && options.review) {
-                    ({ controller, presentation, header: pageHeader, review } = mountReviewedSurface(surface));
-                } else {
-                    controller = new AbortController();
-                    presentation = { controller };
+                const mounted = mountReviewedSurface?.(surface);
+                const controller = mounted?.controller ?? new AbortController();
+                const presentation: { controller: AbortController; dispose?: () => void } = mounted?.presentation ?? { controller };
+                const pageHeader = mounted?.header ?? renderPublicShareHeader(document, title, result);
+                if (!mounted) {
                     artifactPresentations.set(root, presentation);
-                    pageHeader = renderPublicShareHeader(document, title, result);
                     root.replaceChildren(pageHeader.head, surface);
                 }
+                // A failed per-kind mount can abort its listeners while the review remains active.
+                const viewerController = mounted ? new AbortController() : controller;
+                if (mounted) controller.signal.addEventListener('abort', () => viewerController.abort(),
+                    { once: true, signal: viewerController.signal });
                 const fallback = () => {
-                    if (!controller.signal.aborted) renderPublicShareViewer(root, result, action, { ...options, loadArtifactViewer: undefined });
+                    if (controller.signal.aborted) return;
+                    if (!mounted) {
+                        renderPublicShareViewer(root, result, action, { ...options, loadArtifactViewer: undefined });
+                        return;
+                    }
+                    viewerController.abort();
+                    pageHeader.describe();
+                    pageHeader.slot.replaceChildren();
+                    renderReviewedReading(surface, mounted);
                 };
                 void viewer.then(module => {
                     if (controller.signal.aborted) return;
                     pageHeader.describe(module.label);
                     surface.replaceChildren();
                     const dispose = module.mount(surface, { title: result.title, header, body,
-                        networkOff: result.networkOff ?? false, signal: controller.signal, ...(review ? { review } : {}),
+                        networkOff: result.networkOff ?? false, signal: viewerController.signal, ...(mounted ? { review: mounted.review } : {}),
                         page: { headerSlot: pageHeader.slot, ...(options.appUrl ? { appUrl: options.appUrl } : {}) } });
                     if (dispose) presentation.dispose = dispose;
                     else fallback();
@@ -727,76 +924,16 @@ export function renderPublicShareViewer(root: HTMLElement, result: PublicShareVi
                 return;
             }
         }
-        if (result.binary) {
-            // Only inert browser-native formats receive their MIME. SVG, HTML and
-            // other active documents are download-only, even if opened in a tab.
-            const mime = result.binary.mime.toLowerCase();
-            const image = /^(?:image\/(?:png|jpeg|gif|webp|avif|bmp))$/u.test(mime);
-            const pdf = mime === 'application/pdf' && options.delivery === 'isolated-origin';
-            const url = URL.createObjectURL(new Blob([new Uint8Array(result.binary.bytes)], { type: image || pdf ? mime : 'application/octet-stream' }));
-            binaryObjectUrls.set(root, url);
-            const download = document.createElement('a');
-            download.href = url;
-            download.download = result.title;
-            download.textContent = 'Download file';
-            let bodyNodes: HTMLElement[];
-            if (image) {
-                const preview = document.createElement('img');
-                preview.src = url;
-                preview.alt = result.title;
-                preview.style.cssText = 'max-width:100%;height:auto';
-                bodyNodes = [preview, download];
-            } else if (pdf) {
-                const preview = document.createElement('object');
-                preview.type = 'application/pdf';
-                preview.data = url;
-                preview.setAttribute('aria-label', result.title);
-                preview.style.cssText = 'width:100%;height:80vh';
-                preview.textContent = 'Download this PDF to open it if your browser cannot preview it.';
-                bodyNodes = [preview, download];
-            } else {
-                const notice = document.createElement('p');
-                notice.textContent = 'Download this file to open it.';
-                bodyNodes = [notice, download];
-            }
-            if (reviewed && options.review) {
-                const surface = document.createElement('div');
-                surface.setAttribute('data-artifact-viewer', '');
-                const reading = document.createElement('div');
-                reading.setAttribute('data-public-share-reading', '');
-                reading.append(...bodyNodes);
-                surface.append(reading);
-                mountReviewedSurface(surface);
-            } else {
-                root.replaceChildren(title, ...bodyNodes);
-            }
-            return;
-        }
-        content = result.text
-            ? renderOpenedText(document, result.text, options.renderText, { title: result.title, mime: result.mime })
-            : Object.assign(document.createElement('p'), { textContent: 'This shared content is empty.' });
-        if (reviewed && options.review) {
+        if (mountReviewedSurface) {
             const surface = document.createElement('div');
-            surface.setAttribute('data-artifact-viewer', '');
-            const reading = document.createElement('div');
-            reading.setAttribute('data-public-share-reading', '');
-            reading.append(content);
-            surface.append(reading);
-            const { controller, presentation, review } = mountReviewedSurface(surface);
-            const anchors = createMarkdownReviewAnchorsV1(content, {
-                onPick: review?.pick ? (anchor, label) => review.pick?.(anchor, label) : undefined,
-                signal: controller.signal,
-            });
-            review?.connect(anchors);
-            const unobserve = review?.observePins(pins => {
-                if (!pins.some(pin => pin.selected)) anchors.clearHighlight();
-            });
-            presentation.dispose = () => {
-                unobserve?.();
-                anchors.dispose();
-            };
+            renderReviewedReading(surface, mountReviewedSurface(surface));
             return;
         }
+        if (result.binary) {
+            root.replaceChildren(title, ...renderArtifactDownload(root, result.binary, result.title, options.delivery));
+            return;
+        }
+        content = renderText();
     } else {
         title.textContent = "Shared content";
         const copy = {

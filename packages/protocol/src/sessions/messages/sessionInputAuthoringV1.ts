@@ -43,13 +43,14 @@ export function countSessionStructuredInputAttachmentsV1(value: unknown): number
 
 /** Applies the canonical content rule to Session-input authoring shapes. */
 export function requireSessionInputContent(
-  value: Readonly<{ text?: unknown; message?: unknown; attachments?: unknown; structuredInput?: unknown }>,
+  value: Readonly<{ text?: unknown; message?: unknown; attachments?: unknown; structuredInput?: unknown; homePictureUploadIds?: unknown }>,
   context: z.core.$RefinementCtx,
 ): void {
   const raw = typeof value.text === 'string' ? value.text : value.message;
   const text = typeof raw === 'string' ? raw : '';
   const attachmentCount = (Array.isArray(value.attachments) ? value.attachments.length : 0)
-    + countSessionStructuredInputAttachmentsV1(value.structuredInput);
+    + countSessionStructuredInputAttachmentsV1(value.structuredInput)
+    + (Array.isArray(value.homePictureUploadIds) ? value.homePictureUploadIds.length : 0);
   if (hasSessionInputContentV1({ text, attachmentCount })) return;
   context.addIssue({
     code: 'custom',

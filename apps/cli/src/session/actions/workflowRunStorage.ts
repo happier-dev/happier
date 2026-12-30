@@ -1,3 +1,4 @@
+import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { CliActionDepsParams } from './cliActionDeps/types';
 import { isWorkflowRunExecutorStorageOperationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { readHostAdmittedReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -22,6 +23,23 @@ export type CliWorkflowRunStorage = Readonly<{
   createWorkflowRunStorage: CliWorkflowRunStorageFactory;
   workflowRunStorage: WorkflowAccountRunActionDeps['storage'];
 }>;
+export async function readWorkflowRunCoordinator(params: Readonly<{
+  token: string;
+  serverHttpBaseUrl: string;
+  runId: string;
+  accountId: string;
+  originSessionId?: string;
+  signal?: AbortSignal;
+}>) {
+  const { token, serverHttpBaseUrl, runId, accountId, originSessionId, signal } = params;
+  const raw = await createWorkflowRunStorageClient({ token, serverHttpBaseUrl })
+    .execute({ operation: 'get', runId }, signal ? { signal } : undefined);
+  const run = raw !== null && typeof raw === 'object' && 'run' in raw ? WorkflowRunSummaryV1Schema.safeParse(raw.run) : null;
+  if (!run?.success || run.data.id !== runId || run.data.ownerAccountId !== accountId
+    || (originSessionId && run.data.origin.originSessionId !== originSessionId)) return null;
+  return run.data.machineId;
+}
+
 export function createCliWorkflowRunStorage(
   params: Pick<CliActionDepsParams, 'token' | 'serverHttpBaseUrl'>,
   resolveCurrentSessionValue: CliWorkflowCurrentSessionValue,
@@ -63,6 +81,10 @@ export function createCliWorkflowRunStorage(
       }
     };
     const storage: WorkflowAccountRunActionDeps['storage'] = {
+    supportsTestFilms: signal => {
+      assertRetainedRequester();
+      return createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).supportsTestFilms(signal);
+    },
     observeChanges: (runId, onChange, onError, options) => {
       if (!combined && !retainedRequesterContext) return createWorkflowRunStorageClient({ token, serverHttpBaseUrl }).observeChanges(runId, onChange, onError, options);
       let disposed = false;

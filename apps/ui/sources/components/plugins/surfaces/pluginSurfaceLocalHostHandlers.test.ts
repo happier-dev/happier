@@ -1,3 +1,11 @@
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
+import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
+import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactReadBatchHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { readCurrentDiscussionComposer } from '@/components/discussions/useDiscussionDraft';
+import { prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
+import { t } from '@/text';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ArtifactDocumentV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { router } from 'expo-router';
@@ -13,9 +21,13 @@ import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/h
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { showViewCheckSheet } from '@/components/workflows/checks/ViewCheckSheet';
+import { storage } from '@/sync/domains/state/storageStore';
+import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { registerSessionPresentationOnlyTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
 vi.mock('@/components/sharing/documents/showDocumentShareSheet', () => ({ showDocumentShareSheet: vi.fn() }));
+vi.mock('@/components/workflows/checks/ViewCheckSheet', () => ({ showViewCheckSheet: vi.fn() }));
 
 vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 
@@ -68,6 +80,94 @@ it('opens the existing document share sheet for an Artifact admitted in the moun
     } finally {
         adapter.dispose();
         host.dispose?.();
+    }
+});
+
+it('puts document titles in a returned Task draft even when the App has not opened the documents', async () => {
+    const accountId = 'report-author';
+    const documents = [['unopened-doc', 'Pricing research'], ['unnamed-doc', null]] as const;
+    const rows = new Map<string, ReturnType<typeof createPlainArtifactHttpFixture>>(documents.map(([id, title]) => [
+        id, createPlainArtifactHttpFixture({
+            id, title, header: { title }, isDecrypted: true, headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1,
+        }, accountId),
+    ]));
+    await prepareSessionDraftPersistenceStorage();
+    const homes = await serveActionHomes({
+        homes: [
+            { key: 'report', serverUrl: 'https://report-draft.test', accountId },
+            { key: 'focused', serverUrl: 'https://focused-report-draft.test', accountId: 'other-account' },
+        ],
+        route: request => {
+            if (request.path === '/v1/artifacts/read' && request.home === 'report' && request.accountId === accountId) {
+                return createArtifactReadBatchHttpResponse(request.body, artifactId => ({
+                    artifactId, ok: true, artifact: rows.get(artifactId), recipientCensus: null,
+                }));
+            }
+            if (request.path === '/v2/account/session-drafts/read') return Response.json({ status: 'absent' });
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, {
+                method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+            }) ?? undefined;
+        },
+    });
+    try {
+        const serverId = homes.homes.report!.id;
+        const resolution = await resolveServerCredentialAccountScope(serverId);
+        if (resolution.kind !== 'bound') throw new Error('Expected the report Home Account');
+        const accountLifetime = captureServerCredentialAccountScopeLifetime(resolution);
+        const handlers = createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, accountLifetime });
+        const address = { kind: 'discussion', discussionId: 'report-destination' } as const;
+        const taskAttachment = {
+            v: 1, instanceId: 'report-task', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: 'report-task',
+            value: { v: 1, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-report', accountId) },
+                sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78' } },
+            presentation: { label: 'Finished task', typeLabel: 'Task' },
+        };
+        if (!handlers.openResource) throw new Error('Expected the openResource handler');
+        expect(await handlers.openResource({
+            version: 1, requestId: 'report', surface: workbench, method: 'openResource',
+            payload: { ...address, serverId, reportDraft: { text: 'Finished.', artifactIds: [...rows.keys()], taskAttachment } },
+        })).toBeNull();
+
+        const draft = readCurrentDiscussionComposer(accountLifetime.scope, address);
+        expect(draft.mentions).toMatchObject([
+            { ref: 'artifact:unopened-doc', label: 'Pricing research' },
+            { ref: 'artifact:unnamed-doc', label: t('artifacts.untitled') },
+        ]);
+        expect(homes.httpRequests.filter(request => request.path === '/v1/artifacts/read').map(request => request.body))
+            .toEqual([{ artifactIds: [...rows.keys()], projection: 'headers' }]);
+    } finally { await homes.dispose(); }
+});
+
+it('opens New schedule or a check on the named Data View, only for the Account Workflows shows', async () => {
+    const open = async (scope: { serverId: string; accountId: string }, presentation = 'schedule') => {
+        const host = createPluginSurfaceHostApi({ surfaceContext: workbench,
+            handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: workbench, deviceScope: scope }) });
+        try {
+            return await host.handleRequest({ version: 1, requestId: 'schedule', surface: workbench, method: 'openResource',
+                payload: { kind: 'artifact', artifactId: 'view-orders', presentation, name: 'Orders per day' } });
+        } finally { host.dispose?.(); }
+    };
+    const push = vi.mocked(router.push);
+    push.mockClear();
+    const previous = storage.getState();
+    const previousHome = getAppliedActiveServerSnapshot();
+    const wasAvailable = isAppliedActiveServerRuntimeAvailable();
+    const viewer = { serverId: 'home', accountId: 'author' };
+    publishAppliedActiveServerSnapshot({ serverId: viewer.serverId, serverUrl: 'https://home.example.test', generation: 1 }, true);
+    storage.setState({ profileScope: viewer, settingsScope: viewer });
+    try {
+        expect(await open({ ...viewer, accountId: 'another' })).toMatchObject({ code: 'unavailable' });
+        expect(await open({ ...viewer, accountId: 'another' }, 'check')).toMatchObject({ code: 'unavailable' });
+        expect(showViewCheckSheet).not.toHaveBeenCalled();
+        expect(await open(viewer, 'check')).toBeNull();
+        expect(showViewCheckSheet).toHaveBeenCalledWith({ artifactId: 'view-orders', name: 'Orders per day' });
+        expect(push).not.toHaveBeenCalled();
+        expect(await open(viewer)).toBeNull();
+        expect(push).toHaveBeenCalledWith({ pathname: '/workflows', params: { scheduleView: 'view-orders', scheduleViewName: 'Orders per day' } });
+    } finally {
+        storage.setState(previous);
+        publishAppliedActiveServerSnapshot(previousHome, wasAvailable);
     }
 });
 

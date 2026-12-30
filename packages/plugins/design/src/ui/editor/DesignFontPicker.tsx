@@ -1,15 +1,18 @@
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 
-import type { DesignFontFace } from '../../render/renderDesignFrame.js';
+import type { ArtifactRevisionV1 } from '@happier-dev/plugin-sdk/resources';
+import { createDesignFontRegistration, type DesignFontFace } from '../../render/renderDesignFrame.js';
 import { DesignStylesheet } from '../DesignStylesheet.js';
 import { DesignIcon } from './designIcons.js';
-import { DesignMenu } from './DesignMenu.js';
+import { DesignMenu, DesignMenuHead } from './DesignMenu.js';
 import { say } from '../designText.js';
 
 type Generic = 'sans-serif' | 'serif' | 'monospace' | 'cursive';
@@ -60,11 +63,15 @@ const GOOGLE_FONT_FAMILIES: ReadonlySet<string> = new Set(
   GOOGLE_FONTS.map(([family]) => family),
 );
 
+export type DesignSystemFontSource = Readonly<{ artifactId: string; revision: ArtifactRevisionV1 }>;
+export type DesignSystemFonts = Readonly<{ source: DesignSystemFontSource; faces: readonly DesignFontFace[] }>;
+
 /** What the Typography font field can offer: the families already in this Work, and `fonts/add` when the viewer can write. */
 type DesignFontControlsValue = Readonly<{
   families: readonly string[];
   familySet: ReadonlySet<string>;
-  add?: (family: string, onAdded: () => void) => void;
+  add?: (family: string, onAdded: () => void, system?: DesignSystemFontSource) => void;
+  readSystemFonts?: () => Promise<DesignSystemFonts | undefined>;
 }>;
 const DesignFontControls = createContext<DesignFontControlsValue>({
   families: [],
@@ -74,10 +81,12 @@ const DesignFontControls = createContext<DesignFontControlsValue>({
 export function DesignFontControlsProvider({
   fonts,
   add,
+  readSystemFonts,
   children,
 }: {
   fonts?: readonly DesignFontFace[];
   add?: DesignFontControlsValue['add'];
+  readSystemFonts?: DesignFontControlsValue['readSystemFonts'];
   children: ReactNode;
 }) {
   const value = useMemo(() => {
@@ -85,9 +94,10 @@ export function DesignFontControlsProvider({
     return {
       families: [...familySet].sort((a, b) => a.localeCompare(b)),
       familySet,
-      ...(add ? { add } : {}),
+      add,
+      readSystemFonts,
     };
-  }, [fonts, add]);
+  }, [fonts, add, readSystemFonts]);
   return (
     <DesignFontControls.Provider value={value}>
       {children}
@@ -114,24 +124,45 @@ type Row = Readonly<{
   family: string;
   caption: string;
   generic?: Generic;
-  google: boolean;
+  source: 'work' | 'system' | 'google';
 }>;
 
 /**
  * The Typography font field (Design Lab 4 · type): the family drawn in its own face with where it comes from; it opens
- * the Font picker: this Work's fonts first, then Google Fonts, each row in its own face. Picking a Google family sets
- * it and adds it to this Work through `fonts/add`. There is no file upload.
+ * the Font picker: this Work’s fonts, the linked System’s fonts, then Google Fonts. Picking a family from outside
+ * the Work adds its faces through `fonts/add` before applying the family. A layer without a font of its own names the
+ * one it takes over (`inherited`), when that is known.
  */
 export function DesignFontFamilyField({
   value,
+  inherited,
   onPick,
 }: {
   value: string;
+  inherited?: string;
   onPick?: (value: string) => void;
 }) {
   const controls = useContext(DesignFontControls);
   const [query, setQuery] = useState('');
+  const [open, setOpen] = useState(false);
+  const [systemFonts, setSystemFonts] = useState<DesignSystemFonts>();
+  const anchor = useRef<HTMLSpanElement>(null);
+  const { readSystemFonts } = controls;
+  useEffect(() => {
+    if (!open || !readSystemFonts || !anchor.current) return;
+    let active = true;
+    const updateFonts = createDesignFontRegistration(anchor.current.ownerDocument);
+    void readSystemFonts().then(result => {
+      if (!active) return;
+      updateFonts(result?.faces.filter(face => !controls.familySet.has(face.family)));
+      setSystemFonts(result);
+    });
+    return () => { active = false; updateFonts(); };
+  }, [open, readSystemFonts, controls.familySet]);
   const current = designFirstFontFamily(value);
+  const inheritedFamily = current ? '' : designFirstFontFamily(inherited ?? '');
+  const shown = current || inheritedFamily || say('plugins.design.ui.inherited', 'Inherited');
+  const shownFace = { fontFamily: value || (inheritedFamily ? inherited : undefined) };
   const inWork = controls.familySet.has(current);
   const source = inWork
     ? say('plugins.design.ui.inThisWork', 'In this design')
@@ -143,16 +174,15 @@ export function DesignFontFamilyField({
   if (!onPick) {
     return (
       <span className="dce-fbox quiet dce-fontfld" aria-label={say('plugins.design.ui.font', 'Font')}>
-        <span className="v" style={{ fontFamily: value || undefined }}>
-          {current || say('plugins.design.ui.inherited', 'Inherited')}
-        </span>
+        <span className="v" style={shownFace}>{shown}</span>
+        {inheritedFamily ? <span className="s">{source}</span> : null}
       </span>
     );
   }
   const add = controls.add;
   const row = (option: Row, close: () => void) => (
     <button
-      key={`${option.google ? 'g' : 'w'}:${option.family}`}
+      key={`${option.source}:${option.family}`}
       type="button"
       role="option"
       aria-selected={option.family === current}
@@ -161,8 +191,8 @@ export function DesignFontFamilyField({
         close();
         setQuery('');
         const pick = () => onPick(designFontFamilyValue(option.family, option.generic));
-        if (option.google) add?.(option.family, pick);
-        else pick();
+        if (option.source === 'work') pick();
+        else add?.(option.family, pick, option.source === 'system' ? systemFonts?.source : undefined);
       }}
     >
       <span
@@ -183,43 +213,49 @@ export function DesignFontFamilyField({
       <DesignMenu
         label={say('plugins.design.ui.font', 'Font')}
         role="dialog"
-        triggerLabel={say('plugins.design.ui.font2', 'Font: {Inherited}', { Inherited: current || say('plugins.design.ui.inherited', 'Inherited') })}
+        triggerLabel={say('plugins.design.ui.font2', 'Font: {Inherited}', { Inherited: inheritedFamily ? `${shown} · ${source}` : shown })}
         triggerClassName="dce-fbox dce-fontfld"
         menuClassName="dce-fontpop" side="beside"
-        onOpen={() => setQuery('')}
+        onOpen={() => { setQuery(''); setOpen(true); }}
+        onClose={() => { setOpen(false); setSystemFonts(undefined); }}
         trigger={
           <>
-            <span className="v" style={{ fontFamily: value || undefined }}>
-              {current || say('plugins.design.ui.inherited', 'Inherited')}
+            <span ref={anchor} className="v" style={shownFace}>
+              {shown}
             </span>
-            {/* An inherited font already says so in its name; the source names where a set family comes from. */}
-            {current ? <span className="s">{source}</span> : null}
+            {/* The source names where the family comes from; a field that only says Inherited needs no second word. */}
+            {current || inheritedFamily ? <span className="s">{source}</span> : null}
             <DesignIcon name="chevD" size={12} />
           </>
         }
       >
         {(close) => {
-          const q = query.trim().toLowerCase();
+          const exact = query.trim();
+          const q = exact.toLowerCase();
           const matches = (candidate: Row) =>
             !q || `${candidate.family} ${candidate.caption}`.toLowerCase().includes(q);
           const work: readonly Row[] = controls.families
-            .map((family) => ({ family, caption: say('plugins.design.ui.inThisWork', 'In this design'), google: false }))
+            .map((family): Row => ({ family, caption: say('plugins.design.ui.inThisWork', 'In this design'), source: 'work' }))
             .filter(matches);
+          const systemFamilies = new Set(systemFonts?.faces.map(face => face.family));
+          const systemLabel = say('plugins.design.ui.designSystem', 'Design system');
+          const systemRows = [...systemFamilies].filter(family => !controls.familySet.has(family)).sort((a, b) => a.localeCompare(b))
+            .map((family): Row => ({ family, caption: systemLabel, source: 'system' })).filter(matches);
           const googleRows: readonly Row[] = add
-            ? GOOGLE_FONTS.filter(([family]) => !controls.familySet.has(family))
-                .map(([family, generic, caption]) => ({
+            ? GOOGLE_FONTS.filter(([family]) => !controls.familySet.has(family) && !systemFamilies.has(family))
+                .map(([family, generic, caption]): Row => ({
                   family,
                   generic,
                   caption,
-                  google: true,
+                  source: 'google',
                 }))
                 .filter(matches)
             : [];
-          const exact = query.trim();
-          const tryExact = Boolean(add && exact) && !work.length && !googleRows.length
-            && !controls.families.some((family) => family.toLowerCase() === exact.toLowerCase());
+          const exactMatch = (option: Row) => option.family.toLowerCase() === q;
+          const tryExact = Boolean(add && q) && !work.some(exactMatch) && !systemRows.some(exactMatch) && !googleRows.some(exactMatch);
           return (
             <>
+              <DesignMenuHead title={say('plugins.design.ui.font', 'Font')} onClose={close} />
               <span className="dce-fbox dce-fontq">
                 <DesignIcon name="search" size={14} />
                 <input
@@ -239,11 +275,13 @@ export function DesignFontFamilyField({
               <div role="listbox" aria-label={say('plugins.design.ui.fonts', 'Fonts')} className="dce-fontlist">
                 {work.length ? <div className="h">{say('plugins.design.ui.inThisWork', 'In this design')}</div> : null}
                 {work.map((option) => row(option, close))}
+                {systemRows.length ? <div className="h">{systemLabel}</div> : null}
+                {systemRows.map((option) => row(option, close))}
                 {googleRows.length ? <div className="h">Google Fonts</div> : null}
                 {googleRows.map((option) => row(option, close))}
                 {tryExact ? (
                   <>
-                    {!work.length && !googleRows.length ? (
+                    {!work.length && !systemRows.length && !googleRows.length ? (
                       <p className="dce-hint dce-fontnone">
                         {say('plugins.design.ui.noFontInTheList', 'No font in the list matches “{exact}”.', { exact })}
                       </p>
@@ -252,16 +290,16 @@ export function DesignFontFamilyField({
                       {
                         family: exact,
                         caption: say('plugins.design.ui.googleFontsByName', 'Google Fonts by name'),
-                        google: true,
+                        source: 'google',
                       },
                       close,
                     )}
                   </>
                 ) : null}
-                {!work.length && !googleRows.length && !tryExact ? (
+                {!work.length && !systemRows.length && !googleRows.length && !tryExact ? (
                   <p className="dce-hint dce-fontnone">
                     {q
-                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this design matches “{trim}”.', { trim: query.trim() })
+                      ? say('plugins.design.ui.noFontInThisWork', 'No font in this design matches “{trim}”.', { trim: exact })
                       : say('plugins.design.ui.thisWorkHasNoFonts', 'This design has no fonts of its own yet.')}
                   </p>
                 ) : null}

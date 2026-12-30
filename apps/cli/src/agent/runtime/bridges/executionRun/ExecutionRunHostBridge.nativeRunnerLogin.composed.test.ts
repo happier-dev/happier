@@ -207,7 +207,7 @@ else if (${JSON.stringify(engineId)} === 'roborev') {
 } else {
   const state = args[args.indexOf('--state-dir') + 1];
   if (args[0] === 'init') { fs.mkdirSync(state, { recursive: true }); fs.writeFileSync(path.join(state, 'project.json'), '{}'); output({ initialized: true }); }
-  else if (args[0] === 'map') { fs.mkdirSync(path.join(state, 'features'), { recursive: true }); fs.writeFileSync(path.join(state, 'features', 'slice.json'), JSON.stringify({ schemaVersion: 1, featureId: 'slice', status: 'reviewed' })); output({ features: 1 }); }
+  else if (args[0] === 'map') { fs.mkdirSync(path.join(state, 'features'), { recursive: true }); fs.writeFileSync(path.join(state, 'features', 'slice.json'), JSON.stringify({ schemaVersion: 1, featureId: 'slice', status: 'pending', analysisHistory: [] })); output({ features: 1 }); }
   else if (args[0] === 'review') { fs.mkdirSync(path.join(state, 'runs'), { recursive: true }); fs.writeFileSync(path.join(state, 'runs', 'native-login.json'), JSON.stringify({ schemaVersion: 1, runId: 'native-login', status: 'completed', claimedFeatureIds: ['slice'], findingIds: [], errors: [] })); output({ run: 'native-login', reviewed: 1, findings: 0 }); }
   else process.exitCode = 23;
 }

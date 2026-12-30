@@ -14,21 +14,23 @@ import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessio
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { PluginUiHostReadReferenceV1 } from '@happier-dev/protocol/plugins/ui/client';
 import { resolvePluginUiHostReadActionIdV1 } from '@happier-dev/protocol/plugins/ui/subscriptions';
 import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { createDeferred, createMachineFixture, flattenTestStyle, flushHookEffects, renderHook, renderScreen, standardCleanup, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { Modal } from '@/modal';
 import type { ServiceCommandSheetProps } from './command/ServiceCommandSheet';
 import { buildLocalServiceInventoryRow } from '@/dev/testkit/fixtures/localServices';
-import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance, type HomeDomainAnswer } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installHostResourceWatchSocket, type SelectResourceWatchFixture } from '@/components/projects/deployments/resourceWatchSocket.testFixture';
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
@@ -387,7 +389,9 @@ async function mount(options: Readonly<{ online?: boolean; params?: MachinePageT
     const screen = await renderScreen(<AccountNoticeInvestigationBoundary>{pageWidth === undefined ? page
         : <PageFrameWidthsContext.Provider value={{ outer: pageWidth, column: pageWidth }}>{page}</PageFrameWidthsContext.Provider>}</AccountNoticeInvestigationBoundary>);
     await measureMountedCollections(screen, { width: pageWidth ?? 1200 });
-    return { screen, setParams, goOffline: async () => { await act(async () => { setPresence(false); }); } };
+    return { screen, setParams,
+        goOffline: async () => { await act(async () => { setPresence(false); }); },
+        goOnline: async () => { await act(async () => { setPresence(true); }); } };
 }
 
 beforeEach(async () => {
@@ -467,6 +471,7 @@ it('opens a scheduled Environment service job through the subject starter', () =
     answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [executable] }));
     const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
     const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
+    const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
     const screen = await renderScreen(<SubjectTriggersSection
         subject={{ kind: 'environment', machineId, environmentId }} subjectName="Production"
         deploymentEnvironment={{ serverId, projectSourceId: 'application', environmentId }} />);
@@ -488,6 +493,8 @@ it('opens a scheduled Environment service job through the subject starter', () =
             target: { kind: 'current', serviceId: executable.serviceId, expectedGeneration: executable.generation },
             mode: 'exec', argv: [],
         });
+        const approval = screen.findAllByType(SegmentedChoiceItem).find(field => field.props.testIDPrefix === 'scheduled-action-approval');
+        expect(approval?.props.value).toBe('ask');
         expect(homes.requests.some(request => request.method === 'POST' && request.path === '/v3/automations')).toBe(false);
     } finally { await screen.unmount(); }
 }));
@@ -560,6 +567,16 @@ describe('MachineServicesTab rendered production wiring', () => {
             expect(classify).toHaveBeenCalledTimes(100);
             expect(screen.getTextContent()).toContain(t('machineServices.environmentRow.services', { count: 1 }));
             expect(screen.getTextContent().indexOf('Worker 01')).toBeLessThan(screen.getTextContent().indexOf('Worker 02'));
+            classify.mockClear();
+            compare.mockClear();
+            const withUsage = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [
+                ...rows.slice(0, -1),
+                { ...moved, usage: { sampledAt: Date.now(), cpuPercent: 41, memoryBytes: 92_274_688 } },
+            ] });
+            await resource.publish(withUsage);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('41%'));
+            expect(classify).not.toHaveBeenCalled();
+            expect(compare).not.toHaveBeenCalled();
         } finally {
             classify.mockRestore();
             compare.mockRestore();
@@ -762,6 +779,24 @@ describe('MachineServicesTab rendered production wiring', () => {
             || request.path === '/v1/actions/machines.terminal.open' || request.path === '/v1/actions/machines.services.unwatch')).toBe(false);
     });
 
+    it.each([['running', 'Present'], ['stopped', 'Gone'], ['unknown', 'Stale']] as const)(
+        'renders listener presence (%s) without offering lifecycle controls or a logs section', async (phase, label) => {
+        const row = service('127.0.0.1:8080', {
+            nativeInstance: { adapter: { pluginId: 'happier.machine.services', localId: 'listener' }, nativeResourceId: '["tcp","127.0.0.1",8080]' },
+            native: { phase, readiness: 'not_reported' },
+            capabilities: { start: false, stop: false, restart: false, logs: false, accounting: false, exec: false },
+        });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        machineTransport.rpc.mockResolvedValue({ kind: 'service', service: row });
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull());
+        for (const id of ['machine-service-start', 'machine-service-stop', 'machine-service-restart']) {
+            expect(screen.findHostByTestId(id), id).toBeNull();
+        }
+        expect(screen.getTextContent()).not.toContain('Logs');
+        expect(screen.getTextContent()).toContain(label);
+    });
+
     it.each(['offline', 'missing-generation', 'not-watched', 'watched', 'no-exec'] as const)('keeps Service entries bound to the available operands (%s)', async condition => {
         await shareWith('manage');
         const row = service('Web', condition === 'missing-generation' ? { generation: null }
@@ -884,6 +919,160 @@ describe('MachineServicesTab rendered production wiring', () => {
         }
     }));
 
+    it.each([
+        { ownComputer: false, baseUrl: 'https://service.example.test', canOpen: false },
+        { ownComputer: true, baseUrl: 'https://service.example.test', canOpen: true },
+        { ownComputer: false, baseUrl: null, canOpen: false },
+        { ownComputer: true, baseUrl: null, canOpen: false },
+        { ownComputer: false, baseUrl: null, canOpen: true, owner: true },
+    ])('places the Machine checks header button (owner=$owner, own peer=$ownComputer, address=$baseUrl)', async ({ ownComputer, baseUrl, canOpen, owner }) => {
+        custodianAccountId = owner ? accountId : 'service-owner';
+        const peerId = 'my-online-watcher';
+        const serviceMachine = createHydratedPlainMachineFixture({ id: machineId, accountId: custodianAccountId, machine: {
+            active: true, activeAt: Date.now(), installationId: 'installation',
+            installationPublicKey: encodeBase64(installation.publicKey, 'base64'),
+        } });
+        const subject = owner ? createPlainMachineRowFixture({ id: machineId, accountId, machine: serviceMachine })
+            : createPlainSharedMachineRowFixture({ id: machineId, role: 'manage', custodianAccountId, machine: serviceMachine });
+        const owned = createPlainMachineRowFixture({ id: peerId, accountId,
+            machine: createMachineFixture({ id: peerId, active: true, activeAt: Date.now(), isShared: false }) });
+        homes.answer(serverId, '/v1/machines', { body: ownComputer ? [subject, owned] : [subject] });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async input => ({ body:
+            await createMachineReadBatchResponseFixture(input, id => id === machineId ? subject : owned).json() }) });
+        homes.answer(serverId, '/v1/account/plan', { status: 404, body: { error: 'not_found' } });
+        homes.answer(serverId, '/v1/deployments/machine-references', { body: { homeId: serverIdentityId, machineId,
+            coverage: 'complete', nextCursor: null, references: [] } });
+        const { sync } = await import('@/sync/sync');
+        await act(async () => { await sync.refreshMachines(); });
+        expect(storage.getState().machines[machineId]).toMatchObject({
+            isShared: !owner, access: { role: 'manage', custodian: { accountId: custodianAccountId } },
+        });
+        if (ownComputer) expect(storage.getState().machines[peerId]).toMatchObject({ isShared: false });
+
+        const row = service('Web', { baseUrl });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { MachineLookedAfterBySection } = await import('@/components/machines/page/MachineLookedAfterBySection');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
+        const writer = await captureLazyActionAccountContext(serverId);
+        const scope = writer.accountLifetime.scope;
+        writer.dispose();
+        vi.mocked(Modal.show).mockClear();
+        const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider>
+            <MachineLookedAfterBySection serverId={serverId} machineId={machineId} machineName={machineName}
+                online provider={null} accountScope={scope} />
+        </AppPaneProvider></InboxArtifactSourceBoundary>);
+        try {
+            const buttonId = 'machine-detail.checks.add';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(buttonId), screen.getTextContent()).not.toBeNull());
+            if (!canOpen) {
+                expect(screen.findHostByTestId(buttonId)?.props.accessibilityState?.disabled).toBe(true);
+                expect(screen.getTextContent()).toContain(baseUrl
+                    ? t('projects.deployments.monitoring.addCheckCollectorOwnership')
+                    : t('projects.deployments.monitoring.addCheckServiceAddressRequired'));
+                expect(Modal.show).not.toHaveBeenCalled();
+                return;
+            }
+            await screen.pressByTestIdAsync(buttonId);
+            const seed = vi.mocked(Modal.show).mock.calls.at(-1)?.[0].props?.seed;
+            expect(seed).toMatchObject({ setupInput: { subject: { kind: 'machineService', machineId, serviceId: row.serviceId } } });
+            if (owner) expect(seed).toHaveProperty('monitoringMachineId', machineId);
+            else expect(seed).not.toHaveProperty('monitoringMachineId');
+        } finally { await screen.unmount(); }
+    });
+
+    it('explains why a guest cannot add a suggested check to an addressless service', async () => {
+        await shareWith('manage');
+        const row = service('Web', { baseUrl: null });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: {
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        } });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        try {
+            const starter = 'subject-triggers-starter:addCheck';
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId(starter)).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-service-more');
+            const reason = t('projects.deployments.monitoring.addCheckServiceAddressRequired');
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(reason));
+            const { Item } = await import('@/components/ui/lists/Item');
+            const suggestion = screen.findAllByType(Item).find(item => item.props.testID === starter);
+            expect(suggestion?.props.subtitle).toBe(reason);
+            expect(suggestion?.props.onPress).toBeUndefined();
+        } finally { await screen.unmount(); }
+    });
+
+    it('waits for the same Health setup Action in the Service suggestion and menu', async () => {
+        const row = service('Web', { baseUrl: 'https://web.example.test' });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: {
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        } });
+        const projection = createDeferred<void>();
+        const requested = vi.fn();
+        machineTransport.rpc.mockImplementation(async ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+                requested();
+                await projection.promise;
+                return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {} } };
+            }
+            return { ok: false, code: 'method_not_found' };
+        });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        try {
+            await waitForHomeGovernance(() => {
+                expect(requested).toHaveBeenCalled();
+                expect(screen.getTextContent()).toContain(t('workflows.triggers.section.serviceEmpty'));
+            });
+            await screen.pressByTestIdAsync('machine-service-more');
+            const starter = 'subject-triggers-starter:addCheck';
+            expect(screen.findHostByTestId('machine-service-add-check')).toBeNull();
+            expect(screen.findHostByTestId(starter)).toBeNull();
+            await act(async () => { projection.resolve(); });
+            await vi.waitFor(() => {
+                expect(screen.findHostByTestId('machine-service-add-check')).not.toBeNull();
+                expect(screen.findHostByTestId(starter)).not.toBeNull();
+            });
+        } finally {
+            projection.resolve();
+            await screen.unmount();
+        }
+    });
+
+    it('disables the Service suggestion while Unwatch is pending', async () => {
+        const row = service('Web', { baseUrl: 'https://web.example.test' });
+        homes.answer(serverId, 'POST /v3/automations/query', { body: {
+            automations: [], attached: [], nextCursor: null, skippedNotSharedCount: 0,
+        } });
+        machineTransport.rpc.mockImplementation(async ({ method }) => (
+            method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+                ? { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {} } }
+                : { ok: false, code: 'method_not_found' }
+        ));
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const reply = createDeferred<ActionExecuteResult>();
+        const unwatch = vi.fn(() => reply.promise);
+        answerActionExecution('machines.services.unwatch', unwatch);
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        const suggestion = () => screen.findHostByTestId('subject-triggers-starter:addCheck');
+        try {
+            await waitForHomeGovernance(() => expect(suggestion()).not.toBeNull());
+            expect(suggestion()?.props.accessibilityState?.disabled).not.toBe(true);
+            await screen.pressByTestIdAsync('machine-service-more');
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-unwatch')).not.toBeNull());
+            await screen.pressByTestIdAsync('machine-service-unwatch');
+            await vi.waitFor(() => {
+                expect(unwatch).toHaveBeenCalledOnce();
+                expect(screen.findHostByTestId('machine-service-more')?.props.accessibilityState?.disabled).toBe(true);
+            });
+            expect(suggestion()?.props.accessibilityState?.disabled).toBe(true);
+        } finally {
+            await act(async () => { reply.resolve({ ok: false, errorCode: 'stale_revision', error: 'stale_revision' }); });
+            await screen.unmount();
+        }
+    });
+
     it('offers Add Check in the watched Service menu to a Machine manager', async () => {
         await shareWith('manage');
         const row = service('Web');
@@ -1002,6 +1191,56 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-service-stop')).toBeNull();
     });
 
+    it('shows recent usage for thirty services through one list read and omits old samples', async () => {
+        const sampledAt = Date.now();
+        const services = Array.from({ length: 30 }, (_, index) => ({
+            ...service(`Usage ${index}`),
+            state: 'running' as const,
+            usage: { sampledAt: index === 1 ? sampledAt - 180_000 : sampledAt,
+                cpuPercent: index === 1 ? 93 : 37, memoryBytes: index === 1 ? 549_453_824 : 80_740_352 },
+        }));
+        const list = answerResource({ kind: 'snapshot', services });
+        const { screen } = await mount();
+        try {
+            await vi.waitFor(() => expect(list.reads).toBe(1));
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('37%'));
+            expect(screen.getTextContent()).toContain('77 MiB');
+            expect(screen.getTextContent()).not.toContain('93%');
+            expect(list.reads).toBe(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps Services usage visible until a minute sample that arrives two seconds late', async () => {
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const sampledAt = Date.now();
+        const row = { ...service('Usage'), state: 'running' as const };
+        const list = answerResource({ kind: 'snapshot', services: [
+            { ...row, usage: { sampledAt, cpuPercent: 37, memoryBytes: 80_740_352 } },
+        ] });
+        let mounted: Awaited<ReturnType<typeof mount>> | undefined;
+        try {
+            const { screen } = mounted = await mount();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('37%'));
+            await act(async () => { await vi.advanceTimersByTimeAsync(sampledAt + 62_000 - Date.now()); });
+            expect(screen.getTextContent()).toContain('37%');
+            expect(screen.getTextContent()).toContain('77 MiB');
+
+            await list.publish({ kind: 'snapshot', services: [
+                { ...row, usage: { sampledAt: sampledAt + 60_000, cpuPercent: 41, memoryBytes: 92_274_688 } },
+            ] });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('41%'));
+            expect(screen.getTextContent()).toContain('88 MiB');
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(sampledAt + 179_999 - Date.now()); });
+            expect(screen.getTextContent()).toContain('41%');
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            expect(screen.getTextContent()).not.toContain('41%');
+            expect(screen.getTextContent()).not.toContain('88 MiB');
+        } finally {
+            try { await mounted?.screen.unmount(); } finally { vi.useRealTimers(); }
+        }
+    });
+
     it('reads the current Services list after remount and still receives a real change', async () => {
         const list = answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web')] }));
         let mounted = await mount();
@@ -1023,7 +1262,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         const row = service('Postgres', { port: 5432, nativeInstance: {
             adapter: { pluginId: 'happier.machine.services', localId: 'systemd' }, nativeResourceId: 'postgresql.service',
         }, native: { phase: 'running', readiness: 'ready', displayName: 'PostgreSQL service' } });
-        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const list = answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
         answerAction('machines.services.detail', () => ({ kind: 'service', service: row,
             accounting: { kind: 'sample', samples: [{ nativeResourceId: 'postgresql.service', cpuPercent: 3, memoryBytes: 64 * 1024 * 1024 }] } }));
         answerResource(ManagedServiceNativeLogResultV1Schema.parse({ kind: 'page', page: {
@@ -1040,10 +1279,12 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('64 MiB'));
         expect(screen.findHostByTestId('machine-service-facts')).not.toBeNull();
         expect(screen.findHostByTestId('machine-service-restart')).not.toBeNull();
+        expect(list.reads).toBe(1);
         await screen.pressByTestIdAsync('machine-service-back');
         await measureMountedCollections(screen);
         expect(setParams).toHaveBeenLastCalledWith({ id: 'services' });
         expect(screen.findHostByTestId('machine-service-postgres')).not.toBeNull();
+        expect(list.reads).toBe(1);
     });
 
     it('says why a Can use person has no way to add a service, on the empty and the listed page', async () => {
@@ -1054,6 +1295,8 @@ describe('MachineServicesTab rendered production wiring', () => {
         expect(screen.findHostByTestId('machine-services-deploy-here')).toBeNull();
         expect(screen.findHostByTestId('machine-services-watch')).toBeNull();
         expect(screen.findHostByTestId('machine-services-recipient')).not.toBeNull();
+        expect(screen.getTextContent()).toContain('No services are visible to you');
+        expect(screen.getTextContent()).not.toContain('services you choose to watch');
         // Said once: where the action would be, not again in the page's lede.
         expect(screen.tree.findAll(node => typeof node.type === 'string' && node.props.testID === 'machine-services-recipient')).toHaveLength(1);
         await list.publish(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web')] }));
@@ -1080,6 +1323,18 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-services-deploy-here');
         await vi.waitFor(() => expect(Modal.show).toHaveBeenLastCalledWith(expected));
+    });
+
+    it('withdraws Deploy from a retained empty list when the Machine goes offline', async () => {
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        const { screen, goOffline, goOnline } = await mount();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-deploy-here')).not.toBeNull());
+        await goOffline();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-stale')).not.toBeNull());
+        expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull();
+        expect(screen.findHostByTestId('machine-services-deploy-here')).toBeNull();
+        await goOnline();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-deploy-here')).not.toBeNull());
     });
 
     it('retries failed Open discovery on an online Machine and launches only on a fresh press', async () => {
@@ -1183,7 +1438,7 @@ describe('MachineServicesTab rendered production wiring', () => {
 
     it('offers no Environment link while headers load or when the admitted result omits an unreadable Environment', async () => {
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web', {
-            authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'hidden-environment',
+            authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'hidden-environment', state: 'failed',
         })] }));
         const pending = createDeferred<HomeDomainAnswer>();
         homes.answer(serverId, '/v1/deployments/environments', { select: () => pending.promise });
@@ -1199,9 +1454,11 @@ describe('MachineServicesTab rendered production wiring', () => {
         const expanded = () => disclosure()?.props['aria-expanded'] ?? disclosure()?.props.accessibilityState?.expanded;
         expect(expanded()).toBe(true);
         expect(screen.findHostByTestId('machine-service-web')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineServices.state.failed'));
         await screen.pressByTestIdAsync('machine-services-environment-hidden-environment');
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).toBeNull());
         expect(expanded()).toBe(false);
+        expect(screen.getTextContent()).not.toContain(t('machineServices.state.failed'));
         expect(router.push).not.toHaveBeenCalled();
     });
 
@@ -1220,7 +1477,7 @@ describe('MachineServicesTab rendered production wiring', () => {
             source: { id: 'shop-source', revision: 1, name: 'Storefront', owner: { kind: 'account', accountId },
                 audience: [], createdByAccountId: accountId } }) });
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [service('Web', {
-            authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id,
+            authority: 'project', lifecyclePurpose: 'deployment', environmentId: environment.id, state: 'failed',
         })] }));
         const { screen } = await mount();
         // The app is the band (lab dMachineSvc "billing-api · 2 environments · 5 services"); its Environment row says the
@@ -1237,6 +1494,7 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync(`machine-services-environment-${environment.id}`);
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-web')).toBeNull());
         expect(disclosure()?.props['aria-expanded'] ?? disclosure()?.props.accessibilityState?.expanded).toBe(false);
+        expect(screen.getTextContent()).toContain(t('machineServices.state.failed'));
         const linkId = `machine-services-environment-${environment.id}:open`;
         expect(screen.findHostByTestId(linkId)?.props.accessibilityLabel)
             .toBe(`${t('machineServices.groups.openEnvironment')}, Production`);
@@ -1439,6 +1697,63 @@ describe('MachineServicesTab rendered production wiring', () => {
         }
     });
 
+    it('selects one Compose replica on the service history chart and returns to the aggregate', async () => {
+        const row = service('Replicated');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const { machineVitalsRangeState, MACHINE_VITALS_RANGE_UI_KEY } = await import('@/sync/domains/state/navigationUiState');
+        machineVitalsRangeState.set(MACHINE_VITALS_RANGE_UI_KEY, '1h');
+        answerAction('machines.services.detail', () => ({ kind: 'service', service: row, accounting: {
+            kind: 'sample', samples: [
+                { nativeResourceId: 'old-replica-id', replica: 1, cpuPercent: 4, memoryBytes: 120 },
+                { nativeResourceId: 'new-replica-id', replica: 2, cpuPercent: 6, memoryBytes: 200 },
+            ],
+        } }));
+        const requested: (number | undefined)[] = [];
+        machineTransport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload?: { replica?: number } }) => {
+            if (method !== RPC_METHODS.MACHINES_VITALS_HISTORY_GET) return { kind: 'service', service: row };
+            const replica = payload?.replica;
+            requested.push(replica);
+            const cpu = replica === 2 ? 6 : 10;
+            return { range: '1h', bucketMs: 60_000, points: [], today: { rxBytes: 0, txBytes: 0 }, service: {
+                serviceId: row.serviceId, points: [{
+                    t: Date.now() - 60_000, cpuPercent: cpu, cpuMaxPercent: cpu, memoryBytes: 200, memoryMaxBytes: 210,
+                }],
+            } };
+        });
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        const chooser = 'machine-service-history-replica';
+        const chart = 'machine-service-usage-history';
+        await vi.waitFor(() => expect(screen.findHostByTestId(chooser)).not.toBeNull());
+        expect(requested).toEqual([undefined]);
+        await screen.pressByTestIdAsync(chooser);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${chooser}:2`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${chooser}:2`);
+        await vi.waitFor(() => expect(requested).toEqual([undefined, 2]));
+        await vi.waitFor(() => expect(screen.findHostByTestId(chart)).not.toBeNull());
+        await screen.pressByTestIdAsync(chooser);
+        await vi.waitFor(() => expect(screen.findHostByTestId(`${chooser}:all`)).not.toBeNull());
+        await screen.pressByTestIdAsync(`${chooser}:all`);
+        await vi.waitFor(() => expect(screen.findHostByTestId(chart)).not.toBeNull());
+    });
+
+    it('lists a port once when two copies report the same one', async () => {
+        const row = service('Compose web');
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+        const port = { target: 80, published: null, bindAddress: null, protocol: 'tcp' };
+        answerAction('machines.services.detail', () => ({ kind: 'service', service: row, runtimeFacts: {
+            configuration: { name: 'web', ports: [port, port], mounts: [], healthcheck: 'absent',
+                restartPolicy: null, resources: { cpus: null, memory: null }, replicas: 2 },
+            observedAt: 1, freshness: 'current' } }));
+        const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-configuration.ports')).not.toBeNull());
+            const ports = textOf(screen.findHostByTestId('machine-service-configuration.ports')!);
+            expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+            expect(ports.split('80/tcp')).toHaveLength(2);
+        } finally { errors.mockRestore(); await screen.unmount(); }
+    });
+
     it('says when a Machine does not report per-service history', async () => {
         const row = service('Machine totals only');
         answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
@@ -1553,6 +1868,113 @@ describe('MachineServicesTab rendered production wiring', () => {
         });
     });
 
+    it('shows and applies wanted copies on a deployed service page only with Environment Manage', async () => {
+        const base = createDeploymentEnvironmentDetailV1();
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+        const inputs: unknown[] = [];
+        for (const manage of [true, false]) {
+            const environmentId = manage ? 'copies-managed' : 'copies-viewed';
+            const environment = createDeploymentEnvironmentHeaderV1({ ...base.environment, id: environmentId,
+                serverId: serverIdentityId, controllerMachineId: machineId, owner: { kind: 'account', accountId },
+                contentArtifactId: environmentId + '-content', capabilities: { ...base.environment.capabilities, manage } });
+            const runtime = createDeploymentTargetLinkHeaderV1({
+                environmentId, contentArtifactId: environmentId + '-target', machines: [machineId],
+                members: [{ machineId, installationId: 'installation', state: 'active' }],
+            });
+            const content = { ...base.content, name: 'Copies production',
+                definition: { kind: 'repository', ref: 'main', compose: { path: 'compose.yaml',
+                    profiles: [], services: ['web'], copiesPerComputer: [{ service: 'web', copies: 2 }] } } };
+            const writer = await captureLazyActionAccountContext(serverId);
+            try {
+                for (const [artifactId, kind, body] of [
+                    [environment.contentArtifactId, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, content],
+                    [runtime.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, base.targetLinks[0]!.content],
+                ] as const) {
+                    await writer.createArtifactDocument({ artifactId, header: { kind, title: content.name },
+                        body: JSON.stringify(body) });
+                }
+            } finally { writer.dispose(); }
+            homes.answer(serverId, '/v1/deployments/environments', { body: { ok: true, items: [environment], nextCursor: null } });
+            homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, {
+                body: { ok: true, environment, targetLinks: [runtime] },
+            });
+            const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment',
+                serviceId: environmentId + '/web', environmentId, configuration: { replicas: 1, ports: [] }, runningCopies: 1,
+                deployment: { deploymentId: runtime.activeDeploymentId!, installationId: 'installation', service: {
+                    kind: 'deployment', machineId, environmentId, environmentInstanceId: environmentId,
+                    composeService: 'web', serviceId: environmentId + '/web',
+                } } });
+            answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }));
+            machineTransport.rpc.mockImplementation(async () => ({ kind: 'service', service: row }));
+            if (manage) await answerExternalActionAccountForHome(homes, serverId, {
+                actionId: DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, machineId, installationId: 'installation',
+                tokenEpoch: 0, requesterInvocation: 'required', execute: input => {
+                    inputs.push(input);
+                    return { ok: true, revision: environment.revision + 1,
+                        members: [{ machineId, installationId: 'installation', state: 'applied', running: 3 }] };
+                },
+            });
+
+            const { screen } = await mount({ params: { id: 'services', page: 'service', service: row.serviceId } });
+            try {
+                await vi.waitFor(() => {
+                    const head = screen.findHostByTestId('machine-service-head');
+                    expect(head && textOf(head)).toContain(content.name);
+                });
+                const control = 'deployment-service-copies-web';
+                if (!manage) {
+                    expect(screen.findHostByTestId(control)).toBeNull();
+                    continue;
+                }
+                await vi.waitFor(() => {
+                    const field = screen.findHostByTestId(control);
+                    expect(field && textOf(field)).toContain('1 of 2 running');
+                });
+                await screen.pressByTestIdAsync('deployment-copies-stepper-web.increment');
+                expect(inputs).toEqual([]);
+                vi.mocked(Modal.confirm).mockImplementationOnce(async () => {
+                    expect(inputs).toEqual([]);
+                    return true;
+                });
+                await screen.pressByTestIdAsync('deployment-copies-apply-web');
+                await vi.waitFor(() => expect({
+                    inputs, control: textOf(screen.findHostByTestId(control)!),
+                }).toMatchObject({
+                    inputs: [{ serverId: serverIdentityId, environmentId, service: 'web', copies: 3, expectedRevision: environment.revision }],
+                    control: expect.stringContaining('1 of 3 running'),
+                }));
+            } finally { await screen.unmount(); }
+        }
+        expect(inputs).toHaveLength(1);
+    });
+
+    it('opens the retained Environment service when its Machine is offline', async () => {
+        await shareWith('use');
+        const environmentId = 'production';
+        const row = service('Retained', { authority: 'project', environmentId });
+        const value = MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] });
+        const list = answerResource(value);
+        const { useMachineServicesList } = await import('./useMachineServicesList');
+        const overview = await renderHook(() => useMachineServicesList({ serverId, machineId, environmentId,
+            includeUsage: true, active: true }));
+        try {
+            await vi.waitFor(() => expect(overview.getCurrent().rows?.[0]?.serviceId).toBe(row.serviceId));
+            list.fail('target_unavailable');
+            await list.publish(value);
+            await vi.waitFor(() => expect(overview.getCurrent().error).toBeTruthy());
+
+            const { screen } = await mount({ online: false,
+                params: { id: 'services', page: 'service', service: row.serviceId, environmentId } });
+            await vi.waitFor(() => expect(screen.findHostByTestId('machine-service-stale')).not.toBeNull());
+            expect(screen.findHostByTestId('machine-service-page')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(row.name);
+            expect(screen.getTextContent()).toContain(t('machineServices.staleService', { machine: machineName }));
+        } finally {
+            await overview.unmount();
+        }
+    });
+
     it('qualifies a retained service detail when its pushed list refresh fails', async () => {
         await shareWith('use');
         const row = service('Retained');
@@ -1584,6 +2006,17 @@ describe('MachineServicesTab rendered production wiring', () => {
             expect(screen.findHostByTestId('machine-service-snapshot'), screen.getTextContent()).not.toBeNull();
         });
         expect(screen.findHostByTestId('machine-service-stale')).toBeNull();
+    });
+
+    it('says in the list when shared services were read when their live watch is unavailable', async () => {
+        await shareWith('use');
+        const row = service('Web', { authority: 'project', lifecyclePurpose: 'deployment', environmentId: 'env' });
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [row] }),
+            'machines.services.list', current => current, 'admission_unavailable');
+        const { screen } = await mount({ params: { id: 'services' } });
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-snapshot'), screen.getTextContent()).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Web');
+        expect(screen.findHostByTestId('machine-services-stale')).toBeNull();
     });
 
     it.each([false, true])('presents a refused online grantee read without a false offline warning (retained=%s)', async retained => {
@@ -1642,8 +2075,40 @@ describe('MachineServicesTab rendered production wiring', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull());
         await screen.pressByTestIdAsync('machine-services-watch');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.machineNativeCheckUnavailable')));
+        expect(screen.getTextContent().split(t('errors.machineNativeCheckUnavailable'))).toHaveLength(2);
+        expect(screen.findHostByTestId('machine-services-watch-confirm')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain(t('machineServices.watch.none', { machine: machineName }));
         expect(screen.getTextContent()).not.toContain('foreign diagnostic prose');
+    });
+
+    it.each([
+        { code: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, status: 400, diagnostic: undefined,
+            reason: t('errors.actionTargetUnavailable') },
+        { code: 'target_unavailable', status: 409,
+            diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+            reason: t('errors.machineNotAnsweringNamed', { machine: machineName }) },
+        { code: RPC_ERROR_CODES.METHOD_NOT_FOUND, status: 400, diagnostic: undefined,
+            reason: t('errors.machineOperationUnsupported') },
+    ])('retries discovery once after $code', async ({ code, status, diagnostic, reason }) => {
+        answerResource(MachineServicesListResultV1Schema.parse({ kind: 'snapshot', services: [] }));
+        const action = 'machines.services.discovery';
+        const path = `/v1/actions/${action}`;
+        homes.answer(serverId, path, { status,
+            body: { error: 'invalid_request', code, ...(diagnostic ? { diagnostic } : {}) } });
+        const { screen } = await mount();
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-empty')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-services-watch');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(reason));
+        expect(screen.findHostByTestId('machine-services-watch-discovery-retry')).not.toBeNull();
+        expect(homes.requestsFor(path)).toHaveLength(1);
+        answerAction(action, () => ({ kind: 'snapshot', candidates: [{
+            candidateId: 'candidate-web', revision: 'revision-web', name: 'web',
+            adapter: { pluginId: 'happier.machine.services', localId: 'systemd' }, nativeResourceId: 'web.service',
+            observation: { phase: 'running', readiness: 'not_reported', endpoint: null } }], failures: [] }));
+        await screen.pressByTestIdAsync('machine-services-watch-discovery-retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('machine-services-watch-candidate:candidate-web')).not.toBeNull());
+        expect(homes.requestsFor(path)).toHaveLength(2);
+        expect(screen.findHostByTestId('machine-services-watch-outcome')).toBeNull();
     });
 
     it('SV-C10 keeps the first watch failure beside the failed count', async () => {
@@ -1662,6 +2127,8 @@ describe('MachineServicesTab rendered production wiring', () => {
         await screen.pressByTestIdAsync('machine-services-watch-confirm');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('errors.machineNativeEffectFailed')));
         expect(screen.getTextContent()).toContain(t('machineServices.watch.failed', { count: 1 }));
+        expect(screen.findHostByTestId('machine-services-watch-discovery-retry')).toBeNull();
+        expect(screen.getTextContent()).toContain(t('machineServices.watch.confirm', { count: 1 }));
         expect(screen.getTextContent()).not.toContain('foreign diagnostic prose');
     });
 

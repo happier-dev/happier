@@ -65,16 +65,20 @@ describe('Session control catalog initialization', () => {
     if (!catalog) throw new Error('The Action catalog did not initialize');
     const { bringsPersonSignInToFullMachineV1 } = catalog;
     const request = { ...asked, ...change };
+    const attachedReview = { sessionId: 's', scope: 'repository', changeType: 'uncommitted', instructions: 'Review.',
+      reviewers: [{ kind: 'engine', engineId: 'codex' }] };
+    expect(bringsPersonSignInToFullMachineV1({ ...request, actionId: 'review.start', input: attachedReview }))
+      .toBe(allowed && request.credential === 'account');
     for (const [actionId, input] of [['session.delete', { sessionId: 's' }], ['execution.run.start', { sessionId: 's', intent: 'review' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', childSelection: 'agentDefault' }],
       ['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'configuredAcpBackend', backendId: 'mine' } }],
-      ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'a/b': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }],
+      ['execution.run.start', { sessionId: 's', intent: 'delegate', connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } } } }], ['review.new_round', { sessionId: 's', runId: 'r' }],
       ['execution.run.ensure', { sessionId: 's', runId: 'r', resume: true }],
       ['execution.run.send', { sessionId: 's', runId: 'r', resume: true }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(allowed);
     }
     // No other Action about a Session, whoever asks.
-    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }], ['review.start', { sessionId: 's' }],
+    for (const [actionId, input] of [['execution.run.start', { sessionId: 's', intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'codex' } }],
       ['execution.run.action', { sessionId: 's', runId: 'r', actionId: 'review.new_round' }], ['session.fork', { sessionId: 's' }],
       ['execution.run.ensure', { sessionId: 's', runId: 'r' }], ['session.delete', { machineId: 'm', runId: 'r' }]] as const) {
       expect(bringsPersonSignInToFullMachineV1({ ...request, actionId, input }), actionId).toBe(false);

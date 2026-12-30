@@ -4,6 +4,7 @@ import {
     resolveDefaultAutomationOverlapPolicyV1,
     type AutomationOverlapPolicyV1,
 } from '@happier-dev/protocol/automations/automationTriggerDefinition';
+import { AutomationOnceScheduleSchema } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowSkippedReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 export type WorkflowOverlapAdmissionResultV1 = Readonly<{
@@ -41,8 +42,8 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
     }
 
     const policy = params.overlapPolicy ?? resolveDefaultAutomationOverlapPolicyV1(params.triggerKind);
-    // Event admission already rejoined exact deliveries before reaching overlap.
-    if (policy === 'queue_all' && params.distinctOccurrence) {
+    // Schedule dates and admitted distinct Event occurrences each keep their own queued Run.
+    if (policy === 'queue_all' && (params.triggerKind === 'schedule' || params.distinctOccurrence)) {
         return { action: 'admit', preserveScheduleNextRunAt: false, queuedRunDisposition: 'keep' };
     }
 
@@ -101,6 +102,8 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
 
 export type ScheduleTriggerPolicyV1 = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
+    pausedUntil?: number;
+    pausedIntervalAnchor?: number;
 }>;
 
 /**
@@ -110,13 +113,22 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
  */
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
+    pausedUntil?: number | null;
+    pausedIntervalAnchor?: number | null;
 }>, existingEnvelope?: string | null): string | null {
-    const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, existingEnvelope === null);
-    return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
+    const existing = decodeScheduleTriggerPolicyEnvelopeV1(existingEnvelope);
+    const retainsLegacyOverlap = existingEnvelope === null
+        || (existing.pausedUntil !== undefined && existing.overlapPolicy === undefined);
+    const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, retainsLegacyOverlap);
+    const pausedUntil = policy.pausedUntil === undefined ? existing.pausedUntil : policy.pausedUntil;
+    if (pausedUntil == null) return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
+    const pausedIntervalAnchor = policy.pausedIntervalAnchor === undefined ? existing.pausedIntervalAnchor : policy.pausedIntervalAnchor;
+    return JSON.stringify({ v: 1, overlapPolicy: overlapPolicy ?? null, pausedUntil,
+        ...(pausedIntervalAnchor == null ? {} : { pausedIntervalAnchor }) });
 }
 
 /**
- * Decodes the closed schedule overlap policy envelope. Invalid or absent envelopes return `{}`.
+ * Decodes the closed schedule policy envelope. Invalid or absent envelopes return `{}`.
  */
 export function decodeScheduleTriggerPolicyEnvelopeV1(
     raw: string | null | undefined,
@@ -130,9 +142,20 @@ export function decodeScheduleTriggerPolicyEnvelopeV1(
             return {};
         }
         const record = parsed as Record<string, unknown>;
-        if (record.v !== 1 || Object.keys(record).length !== 2) return {};
+        if (record.v !== 1) return {};
         const overlap = AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy);
-        return overlap.success ? { overlapPolicy: overlap.data } : {};
+        if (Object.keys(record).length === 2) return overlap.success ? { overlapPolicy: overlap.data } : {};
+        const hasIntervalAnchor = 'pausedIntervalAnchor' in record;
+        if (Object.keys(record).length !== (hasIntervalAnchor ? 4 : 3) || (!overlap.success && record.overlapPolicy !== null)) return {};
+        const timestamp = AutomationOnceScheduleSchema.shape.scheduledAt;
+        const pausedUntil = timestamp.safeParse(record.pausedUntil);
+        const pausedIntervalAnchor = hasIntervalAnchor ? timestamp.safeParse(record.pausedIntervalAnchor) : undefined;
+        if (!pausedUntil.success || pausedIntervalAnchor?.success === false) return {};
+        return {
+            ...(overlap.success ? { overlapPolicy: overlap.data } : {}),
+            pausedUntil: pausedUntil.data,
+            ...(pausedIntervalAnchor ? { pausedIntervalAnchor: pausedIntervalAnchor.data } : {}),
+        };
     } catch {
         return {};
     }

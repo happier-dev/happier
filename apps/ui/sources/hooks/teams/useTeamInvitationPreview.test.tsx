@@ -31,6 +31,25 @@ describe('useTeamInvitationPreview', () => {
         request.mockReset();
     });
 
+    it('allows the same preview to be retried after the Home rate-limits it', async () => {
+        request.mockResolvedValueOnce(new Response(null, { status: 429 }))
+            .mockResolvedValueOnce(Response.json({ outcome: 'ok', preview }));
+        const target = { kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
+            v: 1, homeServerIdentityId: 'srv_acme', canonicalServerUrl: 'https://acme.example.test', revision: 1,
+            endpoints: [{ kind: 'https', url: 'https://acme.example.test' }],
+        }} satisfies HomeTargetInput;
+        const props = { target, token: 'a'.repeat(43), revision: 0 };
+        const hook = await renderHook<ReturnType<typeof useTeamInvitationPreview>, Parameters<typeof useTeamInvitationPreview>[0]>(
+            useTeamInvitationPreview, { initialProps: props },
+        );
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ kind: 'failed', retryable: true }));
+        expect(request).toHaveBeenCalledTimes(1);
+
+        await hook.rerender({ ...props, revision: 1 });
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toEqual({ kind: 'ready', preview }));
+        expect(request).toHaveBeenCalledTimes(2);
+    });
+
     it('retains the exact hydrated offer while refreshing and reports a failed refresh', async () => {
         const second = createDeferred<Response>();
         request

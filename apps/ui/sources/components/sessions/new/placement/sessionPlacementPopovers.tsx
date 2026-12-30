@@ -15,6 +15,7 @@ import {
 import type { ServerScopedMachineGroup } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
 import type { ServerScopedMachinePoolGroup } from '@/components/sessions/new/components/machineSelection/useMachineSelectionListModel';
 import { useMachinePoolSelection, type ResolvedMachinePoolTarget } from '@/components/sessions/new/hooks/machines/useMachinePoolSelection';
+import type { MachinePoolPressPurposeV1 } from '@happier-dev/protocol/machines/pools/v1';
 import type { TemporaryComputerAvailability } from '@/components/sessions/new/hooks/useTemporaryComputerAvailability';
 import type { TemporaryComputerLaunchBlock } from '@/components/sessions/new/hooks/temporaryComputerLaunchReadiness';
 import {
@@ -133,7 +134,6 @@ const NO_MACHINE_GROUPS: ReadonlyArray<ServerScopedMachineGroup> = [];
 const NO_POOL_GROUPS: ReadonlyArray<ServerScopedMachinePoolGroup> = [];
 const NO_STRINGS: ReadonlyArray<string> = [];
 const IGNORE_POOL_TARGET = (): void => {};
-const IGNORE_SEARCH_QUERY = (): void => {};
 // A host whose work waits for an away Machine (a deploy, a backup) keeps it choosable; its row still says it is away.
 const AWAY_MACHINE_CHOOSABLE = (): Readonly<{ selectable: true }> => ({ selectable: true });
 
@@ -156,10 +156,12 @@ export type SessionMachineChoiceParams = Readonly<{
   executionTarget?: SessionAuthoringExecutionTargetV2 | null;
   repository?: ScmHostingRepositoryIdentityV1 | null;
   /** Existing canonical Machine refresh, used when the Home Machine projection failed. */
-  onRefreshMachines?: () => void;
+  onRefreshMachines?: (serverId: string) => void;
   machinePoolGroups?: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolRequestKey?: string;
-  selectMachinePoolTarget?: (target: ResolvedMachinePoolTarget) => void;
+  machinePoolPurpose?: MachinePoolPressPurposeV1;
+  selectMachinePoolTarget?: (target: ResolvedMachinePoolTarget) => void | false | Promise<void | false>;
+  onMachinePoolSelected?: () => void;
   /** Instead of resolving the Pool to a Machine now, for a host that keeps the Pool itself. `selectedMachinePool` marks its row. */
   onChooseMachinePool?: (pool: Readonly<{ serverId: string; poolId: string }>) => void;
   selectedMachinePool?: Readonly<{ serverId: string; poolId: string }> | null;
@@ -231,6 +233,7 @@ type MachinePopoverRenderParams = Readonly<{
   machinePoolGroups: ReadonlyArray<ServerScopedMachinePoolGroup>;
   machinePoolSelection: ReturnType<typeof useMachinePoolSelection>;
   takesMachinePools: boolean;
+  onMachinePoolSelected: SessionMachineChoiceParams['onMachinePoolSelected'];
   onChooseMachinePool: SessionMachineChoiceParams['onChooseMachinePool'];
   selectedMachinePool: SessionMachineChoiceParams['selectedMachinePool'];
   onRefreshMachines: SessionMachineChoiceParams['onRefreshMachines'];
@@ -399,8 +402,10 @@ function SubscribedMachineSelectionContent(props: Readonly<{
           requestClose();
           return;
         }
-        if (await renderParams.machinePoolSelection.selectPool(selection))
+        if (await renderParams.machinePoolSelection.selectPool(selection)) {
+          renderParams.onMachinePoolSelected?.();
           requestClose();
+        }
       } : undefined}
       onRefreshMachines={renderParams.onRefreshMachines}
       onRefreshPools={renderParams.onRefreshMachinePools}
@@ -493,6 +498,7 @@ export function useSessionMachineChoicePopover(
       executionTarget.selectionOrigin?.kind === 'machine_pool',
     scopeKey: `${params.targetServerId ?? ''}\u0000${executionTargetScopeKey}`,
     onResolved: params.selectMachinePoolTarget ?? IGNORE_POOL_TARGET,
+    purpose: params.machinePoolPurpose,
     repository: params.repository,
   });
   const selectedMachineTarget = executionTarget?.kind === 'machine' ? executionTarget : null;
@@ -521,6 +527,7 @@ export function useSessionMachineChoicePopover(
     machinePoolGroups,
     machinePoolSelection,
     takesMachinePools: params.onChooseMachinePool !== undefined || params.selectMachinePoolTarget !== undefined,
+    onMachinePoolSelected: params.onMachinePoolSelected,
     onChooseMachinePool: params.onChooseMachinePool,
     selectedMachinePool: params.selectedMachinePool,
     onRefreshMachines: params.onRefreshMachines,
@@ -617,9 +624,6 @@ export type SessionPathChoiceParams = Readonly<{
     | Readonly<{ query: PluginUiSessionPlacementProjectQueryV1; scope: ServerAccountScope }>);
   recentPaths?: ReadonlyArray<string>;
   readRecentPaths?: () => ReadonlyArray<string>;
-  usePathPickerSearch?: boolean;
-  pathPickerSearchQuery?: string;
-  setPathPickerSearchQuery?: (query: string) => void;
   favoriteDirectories: ReadonlyArray<string>;
   setFavoriteDirectories: (value: string[]) => void;
 }>;
@@ -641,6 +645,7 @@ export function useSessionPathChoicePopover(
         return (
           <NewSessionPopoverPathSelectionContent
             machineHomeDir={params.machineHomeDir || params.selectedMachine?.metadata?.homeDir || '/home'}
+            machinePlatform={params.selectedMachine?.metadata?.platform ?? null}
             selectedPath={params.selectedPath}
             initialSuggestionMode="history"
             onChangeSelectedPath={params.setSelectedPath}
@@ -650,7 +655,6 @@ export function useSessionPathChoicePopover(
             submitBehavior="confirm"
             commitDraftOnBlur={true}
             onSubmitSelectedPath={(nextPath) => {
-              params.setSelectedPath(nextPath);
               announceAccessibilityMessage(
                 t('newSession.folder.a11y.set', { path: nextPath }),
               );
@@ -658,11 +662,6 @@ export function useSessionPathChoicePopover(
             }}
             recentPaths={params.recentPaths ?? NO_STRINGS}
             readRecentPaths={params.readRecentPaths}
-            usePickerSearch={params.usePathPickerSearch === true}
-            searchQuery={params.pathPickerSearchQuery ?? ''}
-            onChangeSearchQuery={
-              params.setPathPickerSearchQuery ?? IGNORE_SEARCH_QUERY
-            }
             favoriteDirectories={params.favoriteDirectories}
             onChangeFavoriteDirectories={params.setFavoriteDirectories}
             focusInputOnSelect={false}
@@ -703,19 +702,17 @@ export function useSessionPathChoicePopover(
       params.noFolderSelected,
       params.onSelectNoFolder,
       params.placementCandidates,
-      params.pathPickerSearchQuery,
       params.recentPaths,
       params.readRecentPaths,
       params.selectedMachine?.id,
       params.selectedMachine?.metadata?.homeDir,
+      params.selectedMachine?.metadata?.platform,
       params.machineHomeDir,
       params.selectedPath,
       params.setDraftSelectedPath,
       params.setFavoriteDirectories,
-      params.setPathPickerSearchQuery,
       params.setSelectedPath,
       params.targetServerId,
-      params.usePathPickerSearch,
     ],
   );
 }

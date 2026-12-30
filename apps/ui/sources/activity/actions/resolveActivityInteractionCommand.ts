@@ -23,6 +23,8 @@ import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, parseHomeWidgetDecisionTarget,
     type HomeWidgetActionOffer, type HomeWidgetDecisionTap } from './homeWidgetActionOffer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
+import type { ActivityQuestionTarget } from './activityQuestionTarget';
+
 export type ActivityInteractionIdentity = Readonly<{
     /**
      * `null` is a Session with no Home binding — never a placeholder id. A Home whose profile id
@@ -67,6 +69,7 @@ export type ActivityInteractionCommand =
         serverUrl: string | null;
         route: ReturnType<typeof createActivitySurfaceSessionRoute>;
         identity: ActivityInteractionIdentity | null;
+        questionTarget?: ActivityQuestionTarget;
         fallbackReason?: 'direct_actions_disabled' | 'privacy_restricted' | 'unsafe_target';
     }>
     | Readonly<{
@@ -250,6 +253,7 @@ function ignore(reason: ActivityInteractionIgnoreReason, target: ActivityInterac
 function openSessionCommand(params: Readonly<{
     identity: ActivityInteractionIdentity | null;
     target: ActivityInteractionTargetContext;
+    questionTarget?: ActivityQuestionTarget;
     fallbackReason?: 'direct_actions_disabled' | 'privacy_restricted' | 'unsafe_target';
 }>): ActivityInteractionCommand {
     const sessionId = params.identity?.sessionId ?? params.target.sessionId;
@@ -263,6 +267,7 @@ function openSessionCommand(params: Readonly<{
         serverUrl: params.target.serverUrl ?? null,
         route: createActivitySurfaceSessionRoute(sessionId, serverId),
         identity: params.identity,
+        ...(params.questionTarget?.sessionId === sessionId ? { questionTarget: params.questionTarget } : {}),
         ...(params.fallbackReason ? { fallbackReason: params.fallbackReason } : {}),
     };
 }
@@ -279,7 +284,7 @@ function resolveSettingsCommand(actionIdentifier: string, target: ActivityIntera
     };
 }
 
-type ResolveLiveActivityAsk = (identity: ActivityInteractionIdentity, requestId: string) => Readonly<{
+type ResolveLiveActivityAsk = (identity: ActivityInteractionIdentity, requestId: string, requestCreatedAt?: number) => Readonly<{
     kind: 'permission' | 'question';
     turnId?: string;
     choices: ReadonlyMap<string, ReturnType<typeof buildSessionPermissionChoiceActionAnswer>>;
@@ -295,12 +300,12 @@ function resolveLiveActivityAskCommand(params: Readonly<{
     if (params.surfaceName !== HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) return { kind: 'ignore', reason: 'unsupported' };
     const askTarget = parseLiveActivityAskTarget(params.actionIdentifier);
     if (!askTarget) return { kind: 'ignore', reason: 'malformed' };
-    const { serverId, sessionId, requestId, choiceId } = askTarget;
+    const { serverId, sessionId, requestId, choiceId, requestCreatedAt } = askTarget;
     const identity = params.knownIdentities?.find(candidate => candidate.activityName === params.surfaceName
         && candidate.serverId === serverId && candidate.sessionId === sessionId);
     if (!identity) return { kind: 'ignore', reason: 'stale' };
 
-    const ask = params.resolveLiveActivityAsk?.(identity, requestId);
+    const ask = params.resolveLiveActivityAsk?.(identity, requestId, requestCreatedAt);
     if (!ask) return { kind: 'ignore', reason: 'stale' };
     const route = createActivitySurfaceSessionRoute(sessionId, serverId);
     if (choiceId === null && ask.kind === 'question') {
@@ -315,7 +320,8 @@ function resolveLiveActivityAskCommand(params: Readonly<{
     return {
         kind: 'executeAction',
         actionId: 'session.permission.respond',
-        payload: { sessionId, requestId, ...(ask.turnId ? { turnId: ask.turnId } : {}), ...answer },
+        payload: { sessionId, requestId, ...(ask.turnId ? { turnId: ask.turnId } : {}),
+            ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }), ...answer },
         defaultSessionId: sessionId,
         liveActivityAsk: { requestId, choiceId },
         target: identity,
@@ -436,7 +442,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
             runId: parsed.workflowRun.runId,
             serverId: target.serverId,
             serverUrl: target.serverUrl ?? parsed.serverUrl ?? null,
-            route: createWorkflowRunUpdateRoute(parsed.workflowRun.runId, parsed.workflowRun.updateKind, target.serverId),
+            route: createWorkflowRunUpdateRoute(parsed.workflowRun, target.serverId),
         };
     }
 
@@ -476,6 +482,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
             kind: 'executeAction', actionId: 'session.user_action.answer',
             payload: { sessionId: parsed.questionAction.sessionId, requestId: parsed.questionAction.requestId,
                 turnId: parsed.questionAction.turnId,
+                ...(parsed.questionAction.requestCreatedAt === undefined ? {} : { requestCreatedAt: parsed.questionAction.requestCreatedAt }),
                 answers: Object.entries(parsed.questionAction.answers).map(([question, values]) => ({ question, values })) },
             defaultSessionId: identity?.sessionId ?? parsed.questionAction.sessionId,
             route: parsed.route ?? undefined, target, identity,
@@ -500,6 +507,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
                 sessionId: parsed.permissionAction.sessionId,
                 requestId: parsed.permissionAction.requestId,
                 ...(parsed.permissionAction.turnId ? { turnId: parsed.permissionAction.turnId } : {}),
+                ...(parsed.permissionAction.requestCreatedAt === undefined ? {} : { requestCreatedAt: parsed.permissionAction.requestCreatedAt }),
                 decision: parsed.permissionAction.action,
             },
             defaultSessionId: identity?.sessionId ?? parsed.permissionAction.sessionId,
@@ -513,7 +521,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     }
 
     if (parsed?.isOpenAction) {
-        return openSessionCommand({ identity, target });
+        return openSessionCommand({ identity, target, questionTarget: parsed.questionTarget });
     }
 
     return ignore('unknown_action', target);

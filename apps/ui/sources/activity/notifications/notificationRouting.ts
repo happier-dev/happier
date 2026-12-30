@@ -22,6 +22,7 @@ import { resolveConnectedServiceProfileActionRoute } from '@/sync/domains/connec
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { resolveInboxItemPageRoute, resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
+import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -126,6 +127,23 @@ export function parseNotificationTap(params: Readonly<{
             ...(press ? { pluginNotificationPress: press } : {}) },
             dedupeKey, actionIdentifier, accountId: notice.data.accountId };
     }
+    if (route?.topic === 'notify_me' && route.data.dataView) {
+        if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        const { dataView, serverId, serverUrl, homeServerIdentityId, accountId } = route.data;
+        const home = resolveNotificationSavedHome({ serverId, serverUrl: serverUrl ?? '', homeServerIdentityId });
+        if (!home || !accountId) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
+            route: createNotifyMeOpenRoute({ kind: 'data_view', ...dataView }, home.id) }, dedupeKey, accountId };
+    }
+    if (route?.topic === 'workflow_run_update') {
+        const { homeServerIdentityId, serverId, serverUrl, accountId } = route.data;
+        const home = homeServerIdentityId === undefined ? null
+            : resolveNotificationSavedHome({ homeServerIdentityId, serverId, serverUrl: serverUrl ?? '' });
+        if (homeServerIdentityId !== undefined && !home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        return { command: resolveActivityInteractionCommand({ actionIdentifier, defaultActionIdentifier: params.defaultActionIdentifier,
+            data: home ? { ...route.data, serverId: home.id, serverUrl: home.serverUrl } : route.data, requireKnownIdentity: false }),
+            dedupeKey, accountId, actionIdentifier };
+    }
     if (route?.topic === 'guard_stop_warning') {
         const warning = route;
         const home = resolveNotificationSavedHome({ serverId: warning.data.serverId, serverUrl: warning.data.serverUrl ?? '' });
@@ -164,11 +182,16 @@ export function parseNotificationTap(params: Readonly<{
             dedupeKey, accountId };
     }
 
-    // Scheduled local reminders carry IDs from this device. Rebuild the route from the saved Home.
+    // A deletion warning names its saved Home by the local profile or the Home's portable identity.
     if (isRecord(data) && data.topic === undefined && typeof data.managedId === 'string' && data.managedId
-        && typeof data.serverId === 'string' && data.serverId.trim() && typeof data.accountId === 'string' && data.accountId.trim()) {
+        && typeof data.accountId === 'string' && data.accountId.trim()
+        && (typeof data.homeServerIdentityId === 'string' || (typeof data.serverId === 'string' && data.serverId.trim()))) {
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
-        const home = resolveNotificationSavedHome({ serverId: data.serverId, serverUrl: '' });
+        const home = resolveNotificationSavedHome({
+            serverId: typeof data.serverId === 'string' ? data.serverId : undefined,
+            homeServerIdentityId: typeof data.homeServerIdentityId === 'string' ? data.homeServerIdentityId : undefined,
+            serverUrl: '',
+        });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         const accountId = data.accountId.trim();
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
@@ -182,7 +205,8 @@ export function parseNotificationTap(params: Readonly<{
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
         const tab = { id: 'overview' } as const;
         return { command: { kind: 'openMachine', machineId: machineAlert.alert.machineId, serverId: machineAlert.serverId, serverUrl: machineAlert.serverUrl,
-            tab, route: machinePageHref({ door: 'rail', target: { machineId: machineAlert.alert.machineId, serverId: machineAlert.serverId }, tab }) }, dedupeKey };
+            tab, route: machinePageHref({ door: 'rail', target: { machineId: machineAlert.alert.machineId, serverId: machineAlert.serverId }, tab }) },
+            dedupeKey, accountId: machineAlert.alert.accountId };
     }
 
     // A Home-submitted collaborator alert names its Home by portable identity.
@@ -194,16 +218,21 @@ export function parseNotificationTap(params: Readonly<{
         if (remoteAlert.kind === 'unroutable') {
             return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         }
+        const { alert } = remoteAlert.target;
+        const question = alert.v === 2 && alert.event.type === 'user_action_request' ? alert.event : undefined;
         const command = resolveActivityInteractionCommand({
-                actionIdentifier,
-                defaultActionIdentifier: params.defaultActionIdentifier,
-                data: {
-                    sessionId: remoteAlert.target.address.sessionId,
-                    serverId: remoteAlert.target.address.serverId,
-                    serverUrl: remoteAlert.target.serverUrl,
-                },
-                requireKnownIdentity: false,
-            });
+            actionIdentifier,
+            defaultActionIdentifier: params.defaultActionIdentifier,
+            data: {
+                sessionId: remoteAlert.target.address.sessionId,
+                serverId: remoteAlert.target.address.serverId,
+                serverUrl: remoteAlert.target.serverUrl,
+                accountId: alert.accountId,
+                ...(question ? { kind: 'user_action', requestId: question.requestId, turnId: question.turnId,
+                    requestCreatedAt: question.requestCreatedAt } : {}),
+            },
+            requireKnownIdentity: false,
+        });
         return {
             command: remoteAlert.target.discussionId && command.kind === 'openSession'
                 ? {
@@ -217,6 +246,7 @@ export function parseNotificationTap(params: Readonly<{
                 }
                 : command,
             dedupeKey,
+            accountId: remoteAlert.target.alert.accountId,
         };
     }
 

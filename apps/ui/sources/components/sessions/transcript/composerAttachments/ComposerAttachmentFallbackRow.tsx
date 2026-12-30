@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -8,6 +8,7 @@ import { StatusPill, type StatusPillVariant } from '@/components/ui/status/Statu
 import { Text } from '@/components/ui/text/Text';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
+import { AttachmentCutoutCard } from '@/components/sessions/attachments/AttachmentCutoutCard';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
 import type { TranscriptComposerAttachment } from './messageComposerAttachments';
@@ -32,20 +33,43 @@ function accessibleAttachmentLabel(attachment: TranscriptComposerAttachment): st
 }
 
 /**
- * Immutable host-only fallback for admitted composer attachments in transcript
- * history. This deliberately consumes no attachment value, catalog, renderer,
- * plugin action, or live availability state.
+ * The pieces cut out of a file, as the composer showed them. They stand above the message on the person's side;
+ * what they need of the text is only the space they leave to it.
  */
+export const ComposerAttachmentCutouts = React.memo((props: ComposerAttachmentFallbackRowProps) => {
+    const styles = stylesheet;
+    const cutouts = props.attachments.filter(attachment => attachment.display?.content != null);
+    if (cutouts.length === 0) return null;
+    return (
+        <View style={styles.cutouts}>
+            {cutouts.map(attachment => (
+                <AttachmentCutoutCard
+                    key={attachment.instanceId}
+                    testID={`transcript-composer-attachment:${props.messageId}:${attachment.instanceId}`}
+                    label={attachment.label}
+                    filePath={attachment.filePath}
+                    accessibilityLabel={accessibleAttachmentLabel(attachment)}
+                    onPress={attachment.display?.onPress}
+                >
+                    {attachment.display?.content}
+                </AttachmentCutoutCard>
+            ))}
+        </View>
+    );
+});
+
+/** The transcript row owns the immutable label of every attachment that has no display of its own. */
 export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachmentFallbackRowProps) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const transcript = useOptionalSessionTranscriptSource();
 
-    if (props.attachments.length === 0) return null;
+    const attachments = props.attachments.filter(attachment => !attachment.inline && attachment.display?.content == null);
+    if (attachments.length === 0) return null;
 
     return (
         <View style={styles.row}>
-            {props.attachments.map((attachment) => {
+            {attachments.map((attachment) => {
                 const testID = `transcript-composer-attachment:${props.messageId}:${attachment.instanceId}`;
                 const source = attachment.source;
                 if (source) {
@@ -70,13 +94,15 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
                         </View>
                     );
                 }
+                const Container = attachment.display?.onPress ? Pressable : View;
                 return (
-                    <View
+                    <Container
                         key={attachment.instanceId}
                         testID={testID}
-                        accessibilityRole="text"
+                        accessibilityRole={attachment.display?.onPress ? 'button' : 'text'}
                         accessibilityLabel={accessibleAttachmentLabel(attachment)}
                         style={styles.attachment}
+                        {...(attachment.display?.onPress ? { onPress: attachment.display.onPress } : {})}
                     >
                         <StatusPill
                             variant={resolveStatusPillVariant(attachment.tone)}
@@ -95,7 +121,7 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
                         {attachment.description ? (
                             <Text style={styles.description}>{attachment.description}</Text>
                         ) : null}
-                    </View>
+                    </Container>
                 );
             })}
         </View>
@@ -103,6 +129,12 @@ export const ComposerAttachmentFallbackRow = React.memo((props: ComposerAttachme
 });
 
 const stylesheet = StyleSheet.create((theme) => ({
+    cutouts: {
+        alignItems: 'flex-end',
+        gap: theme.space.s8,
+        marginBottom: theme.space.s8,
+        maxWidth: '100%',
+    },
     row: {
         flexDirection: 'row',
         flexWrap: 'wrap',

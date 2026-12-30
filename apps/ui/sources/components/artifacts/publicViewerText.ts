@@ -1,6 +1,9 @@
 import { actionPresentationTranslations } from '@/text/translations/actionPresentationTranslations';
+import { createRolesTranslationsEnglish } from '@/text/translations/rolesTranslations.shared';
 import { en as workflowPreview } from '@/text/translations/workflowPreviewTranslations.shared';
 import { workflowTranslationsEnglish } from '@/text/translations/workflowTranslations.shared';
+
+const roles = createRolesTranslationsEnglish('').en;
 
 /**
  * The words a public page's viewers read. The page is English and ships on its own, so the public build
@@ -9,10 +12,13 @@ import { workflowTranslationsEnglish } from '@/text/translations/workflowTransla
  */
 export const en = {
     common: { yes: 'Yes', no: 'No', copy: 'Copy', copied: 'Copied' },
+    items: { failedToCopyToClipboard: 'Failed to copy to clipboard' },
     executionRuns: { newRun: { permissionModes: { readOnly: 'Read-only', default: 'Default' } } },
     automations: { detail: { runMeta: { cause: { pluginEvent: 'Event' } } } },
     workflows: workflowTranslationsEnglish.en,
     workflowPreview,
+    // A step run by a built-in role names it.
+    roles: { builtInNames: roles.builtInNames, settings: { secondOpinionTitle: roles.settings.secondOpinionTitle } },
     actionPresentation: actionPresentationTranslations.en,
 };
 

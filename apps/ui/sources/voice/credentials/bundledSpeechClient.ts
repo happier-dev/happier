@@ -70,7 +70,7 @@ export class BundledSpeechDaemonClient {
   }
 
   async fetchCatalog(entry: VoiceProviderRegistryEntry, catalog: 'models' | 'voices', signal?: AbortSignal | null,
-    originMachineId?: string | null, placement?: SpeechPlacement) {
+    originMachineId?: string | null, placement?: SpeechPlacement, accountSettingsVersionHint?: number) {
     const target = getSpeechTarget(entry);
     const selected = placement ?? this.bindOperation(entry, originMachineId);
     if (selected.kind === 'app') {
@@ -78,7 +78,7 @@ export class BundledSpeechDaemonClient {
     }
     const response = parseCredentialResponse(VoiceProviderCatalogResponseSchema, await selected.operation.invoke(
       RPC_METHODS.DAEMON_VOICE_SPEECH_CATALOG,
-      { target: target.ref, catalog },
+      { target: target.ref, catalog, ...(accountSettingsVersionHint === undefined ? {} : { accountSettingsVersionHint }) },
       signal,
     ));
     if (!response.ok) throw new VoiceCredentialClientError('invalid_response');

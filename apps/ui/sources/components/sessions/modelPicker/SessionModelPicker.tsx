@@ -31,7 +31,7 @@ import type {
 import { TeamCredentialRecipientQuotaRows } from '@/components/settings/teams/credentials/TeamCredentialRecipientQuotaRows';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ProviderErrorItems } from '@/components/settings/providers/ProviderErrorItems';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { isProviderRequesterSettingsWithheld, presentProviderError } from '@/providers/connection/errorPresentation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderPendingApproval } from '@/providers/actions/useProviderActionClient';
@@ -79,7 +79,7 @@ import {
     type SessionModelProjectionGroup,
     type SessionNativeModelOption,
 } from './buildSessionModelPickerSections';
-import { useConnectedAccountModelSourceTitle, useGatewaySlotTitle } from './useGatewaySlotTitle';
+import { connectedAccountModelTargetKey, useConnectedAccountModelSourceTitle, useGatewaySlotTitle } from './useGatewaySlotTitle';
 import { openAddProviderForPicker, useAddProviderTargetForPicker } from './openAddProviderForPicker';
 import { useObservedAgentNeedsSignIn } from '@/agents/machineAgents/useObservedAgentNeedsSignIn';
 import { useKeepShownModelPickerRows, useNativeModelsWhileCatalogAnswers } from './keepShownModelPickerRows';
@@ -165,7 +165,9 @@ function splitCombinedProjectionGroups(
     groups: readonly SessionModelProjectionGroup[],
     combinedProjection: DaemonProviderCombinedModelProjectionV1 | undefined,
 ) {
-    const savedGroupCount = combinedProjection?.savedConnections.status === 'success'
+    // While the combined read is pending, only completed saved sources supply rows.
+    if (!combinedProjection) return { savedGroups: groups, managedGroups: EMPTY_PROJECTION_GROUPS };
+    const savedGroupCount = combinedProjection.savedConnections.status === 'success'
         ? combinedProjection.savedConnections.groupCount
         : 0;
     return {
@@ -356,10 +358,10 @@ function SessionAccountModelPickerSourceRead({ picker, accountSources, sourceBro
         ...(picker.selected && !('source' in picker.selected) ? { currentSelection: picker.selected } : {}) });
     if (projection.status === 'disabled') return <SessionModelPickerContent {...picker} />;
     return <SessionAccountModelPickerContent picker={picker}
-        accountGroups={projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
+        accountGroups={projection.shownData?.groups ?? EMPTY_PROJECTION_GROUPS}
         accountStatus={projection.status}
         accountError={projection.error}
-        accountFailures={projection.data?.refreshFailures}
+        accountFailures={projection.refreshFailures}
         accountRefresh={projection.refresh}
         accountLoading={projection.loading}
         accountApproval={projection.pendingApproval} />;
@@ -409,7 +411,7 @@ function SessionAccountModelPickerContent({ picker, accountGroups, accountStatus
         providerProjectionResolving={picker.providerProjectionResolving || accountStatus === 'pending'}
         projectionErrors={projectionErrors}
         projectionFailures={projectionFailures}
-        retryProjection={accountError && accountRefresh ? accountRefresh : picker.retryProjection}
+        retryProjection={(accountError || accountFailures?.length) && accountRefresh ? accountRefresh : picker.retryProjection}
         projectionApproval={accountApproval ?? picker.projectionApproval}
         probe={probe} />;
 }
@@ -493,17 +495,21 @@ function SessionModelPickerContent(input: SessionModelPickerRenderProps) {
             scope={browseScope} onExit={exitBrowse} attachEntry={attachEntry} />;
     }
     // Provider discovery is a separate catalog from the authored native probe. Its failures
-    // describe the selected Provider (or an empty picker), never the selected native catalog.
-    // Browsing a source above retains that source's own projection and recovery.
+    // describe the selected Provider (or an empty picker). A saved Provider that's off on
+    // this computer still has a named recovery while the Agent's own models are shown.
     const nativeCatalogSelected = !(props.selected && isSessionModelRefSourceBound(props.selected))
         && !props.selectedTeamCredentialModel
         && (Boolean(props.selected) || props.nativeModels.some((model) => model.value !== 'default'));
     const nativeCatalogReady = nativeCatalogSelected && !props.probe?.failed
         && props.nativeModels.some((model) => model.value !== 'default');
     return <SessionModelPickerPane {...props}
-        projectionError={nativeCatalogSelected && (props.projectionError?.connectionId || nativeCatalogReady)
+        projectionError={nativeCatalogSelected && !isProviderRequesterSettingsWithheld(props.projectionError)
+            && (props.projectionError?.connectionId || nativeCatalogReady)
             ? null : props.projectionError}
-        projectionFailures={nativeCatalogSelected ? undefined : props.projectionFailures}
+        projectionFailures={nativeCatalogSelected
+            ? props.projectionFailures?.filter(({ error }) => error.connectedAccountTarget !== undefined
+                || error.code === 'provider_not_enabled_on_machine' || isProviderRequesterSettingsWithheld(error))
+            : props.projectionFailures}
         onBrowseSource={props.sourceBrowse ? openHiddenSource : undefined}
         onAddProvider={addTarget ? addProvider : undefined}
         focusOrigin={focusOriginId === null ? undefined : { connectionId: focusOriginId, attachOrigin }} />;
@@ -732,10 +738,14 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     const hostNativeSourceLabel = React.useContext(SessionModelNativeSourceLabelContext);
     const hostApplyTiming = React.useContext(SessionModelApplyTimingContext);
     const nativeSourceLabel = props.nativeSourceLabel ?? hostNativeSourceLabel;
-    const favoriteTargets = React.useMemo(() => props.favoriteEntries?.flatMap(entry => entry.connectedAccountBinding
-        ? [entry.connectedAccountBinding.target] : []), [props.favoriteEntries]);
+    const additionalAccountTargets = React.useMemo(() => [
+        ...(props.favoriteEntries ?? []).flatMap(entry => entry.connectedAccountBinding
+            ? [entry.connectedAccountBinding.target] : []),
+        ...(props.projectionFailures ?? []).flatMap(({ error }) => error.connectedAccountTarget
+            ? [error.connectedAccountTarget] : []),
+    ], [props.favoriteEntries, props.projectionFailures]);
     const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
-        props.providerGroups, props.sourceBrowse?.serverId ?? null, favoriteTargets,
+        props.providerGroups, props.sourceBrowse?.serverId ?? null, additionalAccountTargets,
     );
     const listedGroups = React.useMemo(() => oneEndpointPerConnectedAccountModel(props.providerGroups, {
         providerProtocols: props.providerProtocols,
@@ -933,10 +943,12 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
             title: t('common.unavailable'),
             present: (option, _section, sharedReason) => ({
                 ...option,
-                description: sharedReason
-                    ? option.source?.label
-                    : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
-                descriptionLines: undefined,
+                description: option.unavailableDetail
+                    ? joinHappierFacts(option.source?.label, option.unavailableDetail)
+                    : sharedReason ? option.source?.label
+                        : joinHappierFacts(option.source?.label, option.unavailableReason) || option.description,
+                // Why it can't be chosen here is the point of the row, also on a phone.
+                descriptionLines: option.refusedHere || option.unavailableDetail ? 0 : undefined,
                 ...(option.source ? { source: { ...option.source, inDescription: true } } : {}),
             }),
         });
@@ -960,7 +972,7 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     ].filter(({ error }) => !props.probe?.failed || props.probe.refreshErrorMessage !== t(presentProviderError(error).descriptionKey));
     const hasDiscoveryErrorLine = discoveryFailures.length > 0;
     const unavailableNote = t('agentInput.model.unavailable');
-    const pickerProbe = hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause
+    const pickerProbe = hasDiscoveryErrorLine && props.probe?.failed && !props.probe.failureCause && !props.probe.diagnosticDetail
         ? { ...props.probe, failed: false } : props.probe;
     // The pane's failure line says why the current selection could not be listed; its row does not repeat it.
     const paneSaysUnavailable = pickerProbe?.failed === true
@@ -1364,9 +1376,11 @@ function SessionModelPickerPane(props: SessionModelPickerRenderProps & Readonly<
     // them all; a recovery that opens one source keeps that source's own line.
     const sourceFailureLines: { key: string; error: ProviderErrorV1; subjects: string[] }[] = [];
     for (const failure of discoveryFailures) {
-        const subject = failureSubject(failure.connectionId);
+        const target = failure.error.connectedAccountTarget;
+        const subject = target ? connectedAccountSlotTitle?.({ target }) : failureSubject(failure.connectionId);
         const sharedRecovery = failure.error.action === 'retry' || failure.error.action === 'restart_probe';
-        const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${failure.connectionId ?? ''}:${failure.error.code}`;
+        const sourceKey = target ? connectedAccountModelTargetKey(target) : failure.connectionId ?? '';
+        const key = sharedRecovery ? `${failure.error.code}:${failure.error.action}` : `source:${sourceKey}:${failure.error.code}`;
         const line = sourceFailureLines.find((candidate) => candidate.key === key);
         if (line) { if (subject && !line.subjects.includes(subject)) line.subjects.push(subject); }
         else sourceFailureLines.push({ key, error: failure.error, subjects: subject ? [subject] : [] });

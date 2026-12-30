@@ -1,3 +1,6 @@
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { projectWorkflowRunOriginSelectionV1 } from '@happier-dev/protocol/workflows/workflowRunLaunchProfilesV1';
+import { describeWorkflowStepSignInRefusalV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRequesterWorkflowRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { createWorkflowMaterializationHostV1 as createPortableWorkflowMaterializationHostV1, type WorkflowMaterializationHostDepsV1, type WorkflowMaterializationMachineTargetV1 } from '@happier-dev/protocol/actions/executor/workflowMaterializationHost';
 import { projectWorkflowMaterializationLaunchFacts, type WorkflowMaterializationLaunchFacts } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
@@ -22,6 +25,9 @@ import type { createRoleSourceReader, RoleSourceReader } from '@/session/roles/r
 import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
+import { projectStoredAccountLeveledSettingsV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import type { WorkflowAuthorizedSession } from '@/daemon/workflows/authorizedSession';
+import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 /** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
 type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
@@ -31,6 +37,7 @@ type OriginRoleSelection = RoleSelection & Readonly<{ engineFromOtherMachine?: t
 type MachineTarget = Omit<WorkflowMaterializationMachineTargetV1, 'roleSelection'> & Readonly<{
   roleSelection?: OriginRoleSelection | (() => Promise<OriginRoleSelection>);
   caller?: ActionExecutorContext;
+  originSession?: Readonly<{ caller: ActionExecutorContext; observation?: WorkflowAuthorizedSession }>;
   requireAccountAuthorship?: true;
   minSettingsVersion?: number | null;
   forceSettingsRefresh?: boolean;
@@ -45,6 +52,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
   machineId?: string;
   agentTarget?: Parameters<typeof buildBackendTargetKeyV2>[0];
   sessionRoles?: RoleSelection['sessionRoles'];
+  botSettings?: RoleSelection['botSettings'];
   profileId?: string | null;
   connectedServices?: RoleSelection['defaultConnectedServices'];
   model?: Parameters<typeof roleEngineModelFieldsV1>[0];
@@ -64,6 +72,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
           && own.providerConnectionId === undefined && own.effort === undefined ? role : { ...role, engine: own }])) },
     ...(sameMachine && typeof origin.profileId === 'string' ? { defaultProfileId: origin.profileId } : {}),
     defaultConnectedServices: sameMachine ? origin.connectedServices : undefined,
+    ...(origin.botSettings ? { botSettings: origin.botSettings } : {}),
     ...(teamModelSelection ? { defaultModelSelection: teamModelSelection } : {}),
     ...(engine ? { defaultEngine: engine, ...(!sameMachine && engine.providerConnectionId ? { engineFromOtherMachine: true as const } : {}) } : {}),
   };
@@ -87,7 +96,7 @@ export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDe
 
 /** Reads a Session as these credentials may read it, or null. */
 async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>, sessionId: string, signal?: AbortSignal) {
-  const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/invocationRecoveryObserver');
+  const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/authorizedSession');
   const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId, ...(signal ? { signal } : {}) });
   const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
   return deps.serverHttpBaseUrl ? runWithServerHttpBaseUrl(deps.serverHttpBaseUrl, read) : read();
@@ -95,13 +104,29 @@ async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, '
 
 /** CLI boundary adapter for the shared exact-Machine materialization owner. */
 export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializationHostDeps) {
-  return createPortableWorkflowMaterializationHostV1({ ...deps,
-    readAuthorizedSession: (sessionId, signal) => readWorkflowSession(deps, sessionId, signal),
+  return (target: MachineTarget) => createPortableWorkflowMaterializationHostV1({ ...deps,
+    readAuthorizedSession: async (sessionId, signal) => {
+      const origin = target.originSession;
+      if (origin?.observation?.target.sessionId === sessionId) return origin.observation;
+      const caller = origin?.caller;
+      const authorization = caller?.externalActionExecutionAuthorization;
+      if (caller?.defaultSessionId !== sessionId || !authorization && !caller.externalActionCredential) {
+        return readWorkflowSession(deps, sessionId, signal);
+      }
+      const requester = readRequesterAccountActionTransportContext(authorization);
+      if (requester) {
+        const authorized = await readWorkflowSession(requester, sessionId, signal);
+        return authorized && await requester.isCurrent() ? authorized : null;
+      }
+      // The launch's existing target observation does not grant custody of its Goal content.
+      const authorized = await readWorkflowSession(deps, sessionId, signal);
+      return authorized && { target: authorized.target, machineId: authorized.machineId };
+    },
     isHomeEquivalent: async serverId => {
       const { isServerProfileHomeIdentity } = await import('@/server/serverProfiles');
       return deps.serverId ? isServerProfileHomeIdentity(deps.serverId, serverId) : false;
     },
-  });
+  })(target);
 }
 
 /** The first Restricted Run can derive host facts locally and use the controller's sealed policy. */
@@ -112,11 +137,12 @@ export function createRestrictedWorkflowMaterializationHostV1(input: Readonly<{
   serverIdentityId?: string;
   machineTransport: import('./cliActionDeps/types').MachineActionDirectTargetTransport;
   readHostActionContract?: WorkflowMaterializationHostDeps['readHostActionContract'];
+  readWorkflowDefinition?: WorkflowMaterializationHostDeps['readWorkflowDefinition'];
 }>) {
   const { machineTransport } = input;
   return createLocalFactsMaterializationHost({ credentials: input.credentials, serverHttpBaseUrl: input.serverHttpBaseUrl,
     serverId: input.serverId, serverIdentityId: input.serverIdentityId,
-    readWorkflowDefinition: async () => null,
+    readWorkflowDefinition: input.readWorkflowDefinition ?? (async () => null),
     ...(input.readHostActionContract ? { readHostActionContract: input.readHostActionContract } : {}),
     callMachineAction: callThisMachine(machineTransport) });
 }
@@ -167,17 +193,39 @@ export function createRunMachineCheck(
 
 /** The requester's own Agents available to a held Workflow are the definitions admitted at its start. */
 export function readAdmittedWorkflowAcpCatalog(credentials: StoredCredentials): AcpCatalogSnapshotV1 {
-  const ownAgents = credentials.heldWorkflowRun?.birth.signIns?.ownAgents ?? [];
+  const ownAgents = (credentials.heldWorkflowRun?.birth ?? credentials.pressedWorkflowRun)?.signIns?.ownAgents ?? [];
   return { status: 'ready', revision: 1, record: { v: 1, definitions: ownAgents.map(({ definition }) => definition) } };
+}
+
+function readHeldOriginSelection(birth: NonNullable<StoredCredentials['heldWorkflowRun']>['birth']): RoleSelection | undefined {
+  const origin = birth.originSelection;
+  if (!origin) return undefined;
+  if (origin.profileId && !readWorkflowRunLaunchProfileV1(birth, origin.profileId)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+      details: { reason: 'profile_unavailable' } });
+  }
+  const lent = selectWorkflowStepSignInGrantsV1(birth.signIns, origin.connectedServices);
+  if (!lent.ok) throw createActionExecuteFailureError({ ok: false, errorCode: lent.code, error: describeWorkflowStepSignInRefusalV1(lent) });
+  const roles = readRequesterWorkflowRoleSelectionV1(birth.roles);
+  for (const roleId of origin.roleIds) {
+    if (!roles || roles.roleSourceInventory.leftOut?.some(entry => entry.roleId === roleId)
+      || !(Object.hasOwn(BUILT_IN_ROLES_V1, roleId) ? roles.settingsOverrides[roleId]?.roleId === roleId
+        : roles.roleSourceInventory.entries.some(entry => entry.roleId === roleId))) {
+      throw createActionExecuteFailureError({ ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable',
+        details: { roleId } });
+    }
+  }
+  return projectWorkflowRunOriginSelectionV1(origin);
 }
 
 /** Host facts and the requester's selected launch data, as admitted in the scoped start. */
 function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterializationHostDepsV1,
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
   & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>) {
-  const birth = input.credentials.heldWorkflowRun?.birth;
-  return createPortableWorkflowMaterializationHostV1({ ...input,
+  const birth = input.credentials.heldWorkflowRun?.birth ?? input.credentials.pressedWorkflowRun;
+  const materialize = createPortableWorkflowMaterializationHostV1({ ...input,
     acpCatalogSnapshot: readAdmittedWorkflowAcpCatalog(input.credentials),
+    sessionActionPermissionDefaults: birth?.signIns?.managedDefaults?.memberDefaults?.permissionModeByAgentTargetKey,
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
@@ -200,6 +248,10 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
         serverIdentityId: input.serverIdentityId, ...home });
     } } : {}),
   });
+  // Both the initial invocation and later claims can supply a lazy Session reader. Only plain Runs use it.
+  const held = input.credentials.heldWorkflowRun;
+  return (target: WorkflowMaterializationMachineTargetV1) => materialize(held
+    ? { ...target, roleSelection: readHeldOriginSelection(held.birth) } : target);
 }
 
 export async function readWorkflowMaterializationAccountSettings(input: Readonly<{
@@ -410,7 +462,10 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
             externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
           }));
           await assertCurrent(machine.signal);
-          return defaults;
+          const memberSettings = operation?.settingsWithheld ? undefined : projectStoredAccountLeveledSettingsV1(current.rawSettings);
+          return memberSettings ? { ...defaults, memberDefaults: {
+            ...defaults.memberDefaults, settings: { ...defaults.memberDefaults?.settings, ...memberSettings },
+          } } : defaults;
         } } : {}),
         readDefaultSessionAgentTarget: async machine => {
           const { readDefaultSessionAgentTarget } = await import('@/session/creation/resolveSessionCreationAgentTarget');

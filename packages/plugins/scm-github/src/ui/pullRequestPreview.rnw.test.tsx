@@ -234,7 +234,7 @@ describe('the PR Overview Preview step', () => {
     await expect(detail.getByText('Preserve the persisted finding')).resolves.toBeDefined();
     await detail.press(await detail.getByRole('button', { name: 'Preserve the persisted finding' }));
     await expect(detail.getByText('The current finding explanation.')).resolves.toBeDefined();
-    await expect(detail.getByText('Implement fix')).resolves.toBeDefined();
+    await expect(detail.getByText('Fix it')).resolves.toBeDefined();
     expect(resourceReads.filter(resource => typeof resource === 'object' && resource !== null
       && 'hostRead' in resource && resource.hostRead === 'reviews.comments.list')).toEqual([
       { hostRead: 'reviews.comments.list', input: { reviewId: 'embedded-review' } },

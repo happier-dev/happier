@@ -1,4 +1,3 @@
-import { Platform } from 'react-native';
 import { bindSavedDatabaseQueryParametersV1, computeSavedDatabaseQueryContentDigestV1, isDatabaseQueryAnalyticsViewV1,
     resolveAnalyticsViewAlertSeriesV1, resolveHostedDatabaseViewDeliveryProjectionV1, resolveHostedProductAnalyticsViewDeliveryProjectionV1,
     type AnalyticsViewHostedDatabaseSourceV1Schema, type SavedAnalyticsViewV1,
@@ -30,6 +29,10 @@ import { signInstalledPrivateBrokerProof } from '@/sync/ops/actions/actionAccoun
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { enrollPlainInstalledBrokerSigningSeed, plainInstalledBrokerSignerKey, readPlainInstalledBrokerSigningSeed } from '@/sync/ops/actions/plainInstalledBrokerSigner';
 
+import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { WorkflowActionError } from './workflowActionError';
 
 type Operation = Readonly<{ accountLifetime: ServerAccountScopeLifetime; signal?: AbortSignal }>;
@@ -57,7 +60,7 @@ export function readHostedDataViewBrokerArm(lifetime: ServerAccountScopeLifetime
 
 export function retainHostedDataViewBrokerEnrollment(lifetime: ServerAccountScopeLifetime, artifactId: string, arm: TriggerPin, enrollment: Enrollment) {
     const { automationId, triggerId, triggerRevision } = arm;
-    localEnrollments.set(serverAccountScopedResourceKey(lifetime.scope, automationId),
+    localEnrollments.setStrict(serverAccountScopedResourceKey(lifetime.scope, automationId),
         { artifactId, arm: { automationId, triggerId, triggerRevision }, enrollment });
 }
 
@@ -65,13 +68,8 @@ export function brokerRefusal(code: string): never {
     throw new WorkflowActionError({ rawCode: code, message: code });
 }
 
-/** A browser holds no broker signer. */
-export function canSignHostedDataViewHere() {
-    return Platform.OS !== 'web';
-}
-
 export function requireInstalledDataViewBrokerClient({ accountLifetime, signal }: Operation) {
-    if (!canSignHostedDataViewHere()) brokerRefusal('broker_signer_unavailable');
+    if (readInstalledBrokerClient() === null) brokerRefusal('broker_signer_unavailable');
     signal?.throwIfAborted();
     if (!accountLifetime.isCurrent()) brokerRefusal('action_account_scope_changed');
 }
@@ -318,15 +316,36 @@ export async function disarmHostedDataViewBroker(arm: TriggerPin, operation: Ope
 }
 
 export async function disarmHostedDataViewTriggers(
-    definition: Readonly<{ id: string; triggers: readonly Readonly<{ id: string; revision: number; kind: string; enabled: boolean }>[] }>,
+    definition: Pick<AutomationDefinitionDetail, 'id' | 'observationOnly'> & Readonly<{
+        triggers: readonly Readonly<{ id: string; revision: number; kind: string; enabled: boolean }>[];
+    }>,
     removesEffect: (triggerId: string) => boolean,
     operation: Operation,
 ) {
-    for (const trigger of definition.triggers) {
-        if (trigger.kind === 'schedule' && trigger.enabled && removesEffect(trigger.id)) {
-            await disarmHostedDataViewBroker({ automationId: definition.id, triggerId: trigger.id,
-                triggerRevision: trigger.revision }, operation);
+    const { brokerDelivery, brokerDeliveryReview } = definition.observationOnly ?? {};
+    const missingReview = brokerDelivery !== undefined && brokerDeliveryReview === undefined;
+    const affected = definition.triggers.filter(trigger =>
+        trigger.kind === 'schedule' && (trigger.enabled || missingReview) && removesEffect(trigger.id));
+    if (affected.length === 0) return;
+    if (brokerDelivery) {
+        if (!brokerDeliveryReview) return { brokerPermissionWithdrawal: 'not_withdrawn' } as const;
+        if (affected.length !== 1) brokerRefusal('data_view_rearm_required');
+        const { accountLifetime, signal } = operation;
+        const { scope } = accountLifetime;
+        const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+        try {
+            const custody = bindUiBrokerAccount(account, signal);
+            if (custody.kind !== 'bound') brokerRefusal('broker_scope_mismatch');
+            const { withdrawHostedDataViewBrokerDelivery } = await import('./hostedDataViewDeliveryBroker');
+            await withdrawHostedDataViewBrokerDelivery(custody.broker, scope.accountId, brokerDelivery, brokerDeliveryReview,
+                { automationId: definition.id, triggerId: affected[0]!.id });
+            return;
+        } finally {
+            account.dispose();
         }
+    }
+    for (const trigger of affected) {
+        await disarmHostedDataViewBroker({ automationId: definition.id, triggerId: trigger.id, triggerRevision: trigger.revision }, operation);
     }
 }
 
@@ -343,7 +362,8 @@ export async function disarmHostedDataViewBrokerForArtifact(artifactId: string, 
             signal?.throwIfAborted();
             for (const definition of page.automations) {
                 if (definition.hostedDataViewArtifactId !== artifactId) brokerRefusal('broker_scope_mismatch');
-                await disarmHostedDataViewTriggers(definition, () => true, operation);
+                const receipt = await disarmHostedDataViewTriggers(definition, () => true, operation);
+                if (receipt?.brokerPermissionWithdrawal === 'not_withdrawn') brokerRefusal('data_view_rearm_required');
             }
             cursor = page.nextCursor;
         } while (cursor !== null);

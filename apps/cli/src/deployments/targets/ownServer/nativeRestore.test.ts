@@ -35,7 +35,7 @@ import { createOwnServerExpectedDownPublisher } from './expectedDown';
 import { readDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { projectDeploymentException, projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { createDeploymentBackupActionForHost } from '@/deployments/actions/backups';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
@@ -688,7 +688,7 @@ describe('native restore adapter', () => {
                                     return selected;
                                 } }, {
                                     ...capture, operationId: 'restore-vault-folder',
-                                    configuration: { ...configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1, credentialBindings: [] },
+                                    configuration: { destinationRef: BACKUP_VAULT_DESTINATION_REF_V1 },
                                 }).catch((error: unknown) => error);
                                 const log = await readFile(boundary.eventsFile, 'utf8');
                                 expect(log.includes(phrase)).toBe(false);
@@ -825,7 +825,7 @@ describe('native restore adapter', () => {
                                 },
                             });
                             if (mode === 'dumpFailure') {
-                                const identity = readOrCreateInstallationIdentitySync();
+                                const identity = await readOrCreateInstallationIdentity();
                                 const executor = createActionExecutor({
                                     deploymentBackupAction: createDeploymentBackupActionForHost({ serverId: 'home', machineId: source.machineId,
                                         async assertCurrent(context) { context.signal?.throwIfAborted(); },

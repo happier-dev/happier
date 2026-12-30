@@ -38,3 +38,12 @@ test('retains the portable production hosted-reference package contract', async 
   assert.doesNotMatch(hostedSurface, /(?:createObjectURL|data:image|<img)/u);
   assert.doesNotMatch(hostedSurface, /(?:window\.parent|location\.(?:search|hash)|URLSearchParams)/u);
 });
+
+test('ships the development stylesheet with the hosted artifact', async () => {
+  const artifact = new URL('../.happier-plugin/ui/hosted-web/review-hosted/', import.meta.url);
+  const page = await readFile(new URL('index.html', artifact), 'utf8');
+  const entry = await readFile(new URL('entry.ts', artifact), 'utf8');
+  assert.match(page, /rel="stylesheet" href="\.\/assets\/app\.css"/u);
+  assert.ok(entry.includes("import '../../../../ui/reviewPanel.css'"));
+  await readFile(new URL('../ui/reviewPanel.css', import.meta.url));
+});

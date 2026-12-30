@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MMKV } from 'react-native-mmkv';
 
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { scopedStorageId } from '@/utils/system/storageScope';
 
 import * as profiles from './serverProfiles';
@@ -15,8 +17,158 @@ describe('serverProfiles adoption authority', () => {
     afterEach(() => {
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
+        resetRuntimeFetch();
         vi.restoreAllMocks();
         profiles.resetServerProfilesRuntimeForTests();
+    });
+
+    const privateHome = {
+        v: 1 as const, homeServerIdentityId: 'srv_private_adoption', canonicalServerUrl: 'http://home.local:3005', revision: 1,
+        endpoints: [
+            { kind: 'https' as const, url: 'https://edge-a.example.test' },
+            { kind: 'iroh' as const, endpointId: 'a'.repeat(64), relayUrls: ['https://relay.example.test/'] },
+        ],
+    };
+
+    it('keeps the descriptor and private carrier when opening an advisory link', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const saved = await profiles.adoptHomeProfile({ descriptor: privateHome, source: 'url', descriptorAuthority: 'advisory' });
+        expect(profiles.resolveLinkOnlyHomeDescriptor(saved)).toEqual(privateHome);
+        expect(profiles.resolveHomeCarrierDescriptor(saved)).toEqual(privateHome);
+        expect(profiles.getSavedHomeConnectionSnapshot({
+            canonicalServerUrl: privateHome.canonicalServerUrl, serverIdentityId: privateHome.homeServerIdentityId,
+        })?.runtimeOrigin).toBe('https://edge-a.example.test');
+    });
+
+    it('keeps the saved HTTPS address when the same Home is scanned a second time', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const reached = 'https://edge-a.example.test';
+        const saved = await profiles.upsertServerProfile({ serverUrl: reached, source: 'manual' });
+        for (const revision of [1, 2]) {
+            await profiles.adoptHomeProfile({
+                descriptor: { ...privateHome, revision }, source: 'qr', reachedApplicationOrigin: reached,
+            });
+            profiles.resetServerProfilesRuntimeForTests();
+            expect(profiles.listServerProfiles().filter(profile => profile.serverIdentityId === privateHome.homeServerIdentityId))
+                .toMatchObject([{ id: saved.id, homeConnectionDescriptor: { revision } }]);
+            expect(profiles.getSavedHomeConnectionAddress({
+                canonicalServerUrl: privateHome.canonicalServerUrl, serverIdentityId: privateHome.homeServerIdentityId,
+            })).toBe(reached);
+        }
+    });
+
+    it('uses the declared application address to sign in again to a Home saved by QR', async () => {
+        const scope = randomScope();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = scope;
+        const storage = new MMKV({ id: scopedStorageId('server-profiles', scope) });
+        storage.set('server-state-v1', JSON.stringify({ activeServerId: 'saved', servers: { saved: {
+            id: 'saved', name: 'Saved Home', serverUrl: privateHome.canonicalServerUrl, source: 'qr',
+            serverIdentityId: privateHome.homeServerIdentityId, homeConnectionDescriptor: privateHome,
+        } } }));
+        const received = vi.fn();
+        setRuntimeFetch(async (input, init) => {
+            received(new URL(String(input)).origin, new Headers(init?.headers).get('authorization'));
+            return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: privateHome.homeServerIdentityId } },
+            }));
+        });
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const other = await profiles.upsertServerProfile({ serverUrl: 'https://other.example.test' });
+        await profiles.setActiveServerId(other.id);
+        expect((await getServerFeaturesSnapshot({ serverId: 'saved', force: true })).status).toBe('ready');
+        expect(received).toHaveBeenCalledWith('https://edge-a.example.test', null);
+        const { resolveHomeAuthenticationTarget } = await import('@/auth/flows/resolveHomeAuthenticationTarget');
+        expect(resolveHomeAuthenticationTarget({ kind: 'saved_profile', profileRef: 'saved' })?.endpointUrl)
+            .toBe('https://edge-a.example.test');
+    });
+
+    it.each(['https://edge-a.example.test', undefined])('sends a saved HTTP Home to the address it was reached at (%s)', async (reachedApplicationOrigin) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const saved = await profiles.upsertServerProfile({ serverUrl: privateHome.canonicalServerUrl, source: 'manual' });
+        await profiles.setServerProfileIdentityForUrl(privateHome.canonicalServerUrl, privateHome.homeServerIdentityId);
+        await profiles.setActiveServerId(saved.id);
+        await profiles.adoptHomeProfile({
+            descriptor: privateHome, source: 'qr', ...(reachedApplicationOrigin ? { reachedApplicationOrigin } : {}),
+        });
+        expect(profiles.getSavedHomeConnectionAddress({
+            canonicalServerUrl: privateHome.canonicalServerUrl, serverIdentityId: privateHome.homeServerIdentityId,
+        })).toBe(reachedApplicationOrigin ?? privateHome.canonicalServerUrl);
+    });
+
+    it('keeps a typed address on this computer when its Home declares an HTTPS address', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const descriptor = { ...privateHome, canonicalServerUrl: 'http://localhost:3005' };
+        await profiles.upsertServerProfile({ serverUrl: descriptor.canonicalServerUrl, source: 'manual' });
+        await profiles.setServerProfileIdentityForUrl(descriptor.canonicalServerUrl, descriptor.homeServerIdentityId);
+        expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            descriptor, serverUrl: descriptor.canonicalServerUrl, observedServerIdentityId: descriptor.homeServerIdentityId,
+        })).toMatchObject({ kind: 'applied', profile: { homeConnectionDescriptor: descriptor } });
+        expect(profiles.getSavedHomeConnectionAddress({
+            canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: descriptor.homeServerIdentityId,
+        })).toBe(descriptor.canonicalServerUrl);
+    });
+
+    it.each(['manual', 'url'] as const)('keeps the address used on this computer when its Home only declares a private connection (%s)', async (source) => {
+        const descriptor = {
+            ...privateHome, canonicalServerUrl: 'http://127.0.0.1:3005',
+            endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
+        };
+        const target = { canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: descriptor.homeServerIdentityId };
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        await profiles.upsertServerProfile({ serverUrl: descriptor.canonicalServerUrl, source });
+        await profiles.setServerProfileIdentityForUrl(descriptor.canonicalServerUrl, descriptor.homeServerIdentityId);
+        expect(await profiles.reconcileServerProfileHomeConnectionDescriptor({
+            descriptor, serverUrl: descriptor.canonicalServerUrl, observedServerIdentityId: descriptor.homeServerIdentityId,
+        })).toMatchObject({ kind: 'applied', profile: { homeConnectionDescriptor: descriptor } });
+        expect(profiles.getSavedHomeConnectionSnapshot(target)?.chosenRuntimeOrigin).toBe(descriptor.canonicalServerUrl);
+
+        // Another device learns this address from a code; its own loopback is not this Home.
+        profiles.resetServerProfilesRuntimeForTests();
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        await profiles.adoptHomeProfile({ descriptor, source: 'qr' });
+        expect(profiles.getSavedHomeConnectionSnapshot(target)?.homeConnectionDescriptor).toEqual(descriptor);
+        expect(profiles.getSavedHomeConnectionSnapshot(target)?.chosenRuntimeOrigin).toBeUndefined();
+    });
+
+    it('keeps a completed Personal Home on this computer when it declares an HTTPS address', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const descriptor = { ...privateHome, canonicalServerUrl: 'http://127.0.0.1:3005' };
+        const saved = await profiles.adoptPersonalHomeProfileAndComplete({ descriptor, source: 'desktop-personal-home' });
+        expect(profiles.getSavedHomeConnectionAddress({
+            canonicalServerUrl: descriptor.canonicalServerUrl, serverIdentityId: saved.serverIdentityId,
+        })).toBe(descriptor.canonicalServerUrl);
+        const { requiresSelectedHomeTransport } = await import('@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin');
+        expect(requiresSelectedHomeTransport(saved, descriptor.canonicalServerUrl)).toBe(false);
+    });
+
+    it('follows a new verified HTTPS address and keeps it when a later description only names HTTP', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const original = await profiles.adoptHomeProfile({ descriptor: privateHome, source: 'qr' });
+        const moved = { ...privateHome, revision: 2, endpoints: [
+            { kind: 'https' as const, url: 'https://edge-b.example.test' }, privateHome.endpoints[1]!,
+        ] };
+        const observe = (descriptor: typeof moved) => profiles.reconcileServerProfileHomeConnectionDescriptor({
+            descriptor, serverUrl: privateHome.canonicalServerUrl, observedServerIdentityId: privateHome.homeServerIdentityId,
+            reachedDirectly: true,
+        });
+        const probes = vi.fn();
+        setRuntimeFetch(async input => {
+            probes(new URL(String(input)).origin);
+            return Response.json(createRootLayoutFeaturesResponse({
+                capabilities: { serverIdentity: { serverIdentityId: privateHome.homeServerIdentityId } },
+            }));
+        });
+        const target = { canonicalServerUrl: privateHome.canonicalServerUrl, serverIdentityId: original.id };
+        expect(await observe(moved)).toMatchObject({ kind: 'unchanged', profile: { homeConnectionDescriptor: privateHome } });
+        await vi.waitFor(() => {
+            expect(probes).toHaveBeenCalledWith('https://edge-b.example.test');
+            expect(profiles.getSavedHomeConnectionAddress(target)).toBe('https://edge-b.example.test');
+            expect(profiles.getServerProfileById(original.id)?.homeConnectionDescriptor).toEqual(moved);
+        });
+        const plain = { ...moved, revision: 3, endpoints: [{ kind: 'https' as const, url: privateHome.canonicalServerUrl }, privateHome.endpoints[1]!] };
+        expect(await observe(plain)).toMatchObject({ kind: 'applied', profile: { homeConnectionDescriptor: plain } });
+        profiles.resetServerProfilesRuntimeForTests();
+        expect(profiles.getSavedHomeConnectionAddress(target)).toBe('https://edge-b.example.test');
     });
 
     it.each([false, true])('keeps independently named Homes at their own loopback address (SSH first: %s)', async (sshFirst) => {

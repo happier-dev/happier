@@ -15,6 +15,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { MainAppTabStateProvider } from '@/components/navigation/mobile/chrome/MainAppTabStateProvider';
 import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { storage as machineStorage } from '@/sync/domains/state/storageStore';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
 import { describe, expect, it } from 'vitest';
@@ -63,7 +64,8 @@ it('keeps catalog Actions and default keyboard commands discoverable in the real
     await context.unmount();
     const host = vi.spyOn(desktopHost, 'desktopHostKind').mockReturnValue('tauri');
     const commands = buildCommandPaletteCommands({
-        sessionsById: {}, isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
+        sessionsById: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a' }) },
+        isDev: true, activeSessionId: 'session-a', activeSessionServerId: 'server-a',
         projectScripts: { open: () => {}, runLast: () => {} },
         sessionModelPicker: { open: () => {} },
         themeCommands: async () => [],
@@ -517,12 +519,13 @@ describe('buildCommandPaletteCommands', () => {
 
   it('offers the gated Workflow editor entry without duplicating the library’s Create with an agent entry', async () => {
     const openNewWorkflow = vi.fn();
+    const openNewSuite = vi.fn();
     const input: Parameters<typeof buildCommandPaletteCommands>[0] = {
       sessionsById: {}, isDev: false, activeSessionId: null,
       features: { executionRunsEnabled: false, voiceEnabled: false, workflowsEnabled: true },
       nav: {
         openExecutionRunDraft: (seed: ExecutionRunLauncherDraftSeed) => createSessionActionDraftSpy(seed.scope, { serverId: seed.scope.serverId, sessionId: seed.sessionId }, { actionId: seed.actionId, input: seed.input }),
-        push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow,
+        push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn(), openNewWorkflow, openNewSuite,
       },
       actions: { execute: vi.fn() }, alert: vi.fn(),
     };
@@ -535,6 +538,8 @@ describe('buildCommandPaletteCommands', () => {
       .map(command => command.id)).not.toContain('workflow.createWithAgent');
     await create?.action();
     expect(openNewWorkflow).toHaveBeenCalledOnce();
+    await commands.find((command) => command.id === 'workflow.newSuite')?.action();
+    expect(openNewSuite).toHaveBeenCalledOnce();
     expect(buildCommandPaletteCommands({ ...input, features: { ...input.features, workflowsEnabled: false } })
       .some((command) => command.id.startsWith('workflow.'))).toBe(false);
   });
@@ -1018,6 +1023,7 @@ describe('buildCommandPaletteCommands', () => {
         routePath: '/plugins/beta.notes/notes',
         availability: 'unavailable',
         unavailableReason: 'plugin_disabled',
+        unavailableCopy: { message: 'Plugin is disabled', declared: false },
       },
     ] as const;
     const input = {
@@ -1149,6 +1155,16 @@ describe('buildCommandPaletteCommands', () => {
 
     const startReview = cmds.find((c) => c.title === 'Start a review');
     expect(startReview).toBeTruthy();
+    const runQa = cmds.find(command => command.title === 'Run QA');
+    expect(runQa).toBeTruthy();
+    await runQa!.action();
+    expect(createSessionActionDraftSpy).toHaveBeenCalledWith(
+      { serverId: 'home-b', accountId: 'account-b' },
+      { serverId: 'home-b', sessionId: 'session-1' },
+      expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
+        steps: [expect.objectContaining({ kind: 'try' })],
+      }) }),
+    );
     await startReview!.action();
     expect(createSessionActionDraftSpy).toHaveBeenCalled();
   });
@@ -1268,6 +1284,14 @@ describe('buildCommandPaletteCommands', () => {
       { serverId: 'server-a', accountId: 'account-a' },
       { serverId: 'server-a', sessionId: null },
       expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({ target: { kind: 'detached' } }) }),
+    );
+    await cmds.find(command => command.title === 'Run QA')!.action();
+    expect(createSessionActionDraftSpy).toHaveBeenLastCalledWith(
+      { serverId: 'server-a', accountId: 'account-a' },
+      { serverId: 'server-a', sessionId: null },
+      expect.objectContaining({ actionId: 'review.start', input: expect.objectContaining({
+        target: { kind: 'detached' }, steps: [expect.objectContaining({ kind: 'try' })],
+      }) }),
     );
     await cmds.find(command => command.id === 'action:subagents.plan.start')!.action();
     expect(alerts.length).toBe(1);

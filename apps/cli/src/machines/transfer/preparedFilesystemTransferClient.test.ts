@@ -20,7 +20,7 @@ import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/execut
 import { logger } from '@/ui/logger';
 import { createFilesystemEffectChannel, createFilesystemEffectTransferAdapter, initializeFilesystemEffectChannel } from '@/rpc/handlers/fileSystem/filesystemEffectChannel';
 import { runFilesystemEffectInternal } from '@/rpc/handlers/fileSystem/filesystemEffectInternal';
-import { buildDirectPeerTransferEndpointPath, startDirectPeerTransferServer } from './directPeerTransport';
+import { buildDirectPeerTransferEndpointPath, buildDirectTransferImportSessionEndpointPath, startDirectPeerTransferServer } from './directPeerTransport';
 import { TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
 
 
@@ -59,21 +59,18 @@ describe('headless prepared filesystem client', () => {
     ['upload', 'recovery'], ['copy', 'recovery'],
     ['upload', 'generic'], ['copy', 'generic'],
     ['upload', 'malformed'], ['copy', 'malformed'],
-  ] as const)('handles a finalize HTTP 500 during %s with a %s body', async (operation, mode) => {
+  ] as const)('handles a finalize response during %s with a %s body', async (operation, mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-prepared-finalize-'));
     const bytes = Buffer.from([0, 255, 42]);
-    const stagedPaths = new Set<string>();
+    const staged = new Map<string, string>();
     const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'],
-      startServer: input => startDirectPeerTransferServer({ ...input, finalizeFileOperations: ({ tempPath, destPath }) => ({
-        copyFile, rename,
-        rm: async (path, options) => {
-          if (path === tempPath || path === destPath) {
-            stagedPaths.add(tempPath);
-            throw Object.assign(new Error('Simulated filesystem cleanup failure'), { code: 'EPERM' });
-          }
+      startServer: input => startDirectPeerTransferServer({ ...input, finalizeFileOperations: ({ uploadId, tempPath, destPath }) => {
+        staged.set(uploadId, tempPath);
+        return { copyFile, rename, rm: async (path, options) => {
+          if (path === tempPath || path === destPath) throw Object.assign(new Error('Simulated filesystem cleanup failure'), { code: 'EPERM' });
           await rm(path, options);
-        },
-      }) }),
+        } };
+      } }),
     });
     const owner = createPreparedFilesystemTransferActionExecutor({ lifecycle, workingDirectory: directory,
       accessPolicy: { kind: 'restrictedRoots', roots: [directory] } });
@@ -93,23 +90,50 @@ describe('headless prepared filesystem client', () => {
         if (actionId === 'action.operations.get') throw new Error('Rejected finalize must return before polling');
         const machineId = context.externalActionTarget?.kind === 'machine' ? context.externalActionTarget.machineId : '';
         return await runner.observe({ actionId, scope: { accountId: 'account', machineId },
-          execute: async ({ operationAcceptance, signal }) => projectPreparedFilesystemActionResult(await owner({ actionId, input,
-            context: { ...context, runtimeAccountId: 'account', operationAcceptance, signal } })) });
+          execute: async ({ operationAcceptance, signal }) => {
+            return projectPreparedFilesystemActionResult(await owner({ actionId, input,
+              context: { ...context, runtimeAccountId: 'account', operationAcceptance, signal } }));
+          } });
       },
     });
-    const nativeFetch = globalThis.fetch;
-    const aborts: string[] = [];
-    const recoveries: Array<{ error: string }> = [];
+    const abortedPaths: string[] = [];
+    const siblingChunkReady = Promise.withResolvers<void>();
+    let firstChunkPath: string | undefined;
+    let siblingAbortPath: string | undefined;
+    let finalizeFailure: { uploadId: string; error: string } | undefined;
+    onTestFinished(() => siblingChunkReady.resolve());
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async (...args) => {
       const url = new URL(String(args[0]));
-      if (url.pathname.endsWith('/abort')) aborts.push(url.pathname);
-      const response = await nativeFetch(...args);
+      if (url.pathname.endsWith('/abort')) abortedPaths.push(url.pathname);
+      if (operation === 'copy' && args[1]?.method === 'PUT') {
+        // Keep a sibling in flight so it must abort before it can finalize.
+        if (firstChunkPath === undefined) {
+          firstChunkPath = url.pathname;
+          await siblingChunkReady.promise;
+        } else if (url.pathname !== firstChunkPath) {
+          siblingAbortPath = url.pathname.replace(/\/chunks\/[^/]+$/, '/abort');
+          const signal = args[1].signal;
+          siblingChunkReady.resolve();
+          if (!signal) throw new Error('Expected the sibling upload to be cancellable');
+          signal.throwIfAborted();
+          await new Promise<never>((_, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        }
+      }
+      const response = await requestRealHttp(...args);
       if (!url.pathname.endsWith('/finalize') || response.status !== 500) return response;
-      recoveries.push(await response.clone().json());
+      const recovery: unknown = await response.clone().json();
+      const uploadId = url.pathname.split('/').at(-2);
+      if (!uploadId || !recovery || typeof recovery !== 'object' || !('error' in recovery) || typeof recovery.error !== 'string') {
+        throw new Error('Expected the finalization reply to include an upload and an error');
+      }
+      expect(recovery).toMatchObject({ success: false, errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, keepSession: true });
+      finalizeFailure = { uploadId, error: recovery.error };
       if (mode === 'recovery') return response;
       await response.body?.cancel();
       return Response.json(mode === 'generic' ? { error: 'Server error' }
-        : { ...recoveries.at(-1), keepSession: false }, { status: 500 });
+        : { ...recovery, keepSession: false }, { status: 500 });
     });
     try {
       await mkdir(join(directory, 'source'));
@@ -120,13 +144,26 @@ describe('headless prepared filesystem client', () => {
         : await client.copy({ source: { serverId: 'home', machineId: 'source', rootPath: directory, path: 'source' },
           destination: { serverId: 'home', machineId: 'destination', rootPath: directory, path: 'received' },
           overwrite: false, recursive: true });
-      expect(recoveries.length).toBeGreaterThan(0);
-      expect(recoveries[0]).toMatchObject({ success: false, errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, keepSession: true });
-      expect(aborts).toEqual([]);
-      expect(result).toMatchObject(mode === 'recovery'
-        ? { success: false, status: 'unknown', errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, error: recoveries[0]?.error }
-        : { success: false, status: 'unknown', errorCode: 'indeterminate' });
-      for (const path of stagedPaths) await expect(stat(path)).resolves.toBeDefined();
+      if (!finalizeFailure) throw new Error('Expected a typed finalize refusal from the listener');
+      const stagedPath = staged.get(finalizeFailure.uploadId);
+      if (!stagedPath) throw new Error('Expected the staged path of the failed import');
+      if (operation === 'copy' && mode === 'recovery') {
+        expect(result).toMatchObject({ success: false, status: 'failed',
+          error: 'The copy failed before anything changed at the destination. The original is still there. Try the copy again.',
+          errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE });
+        expect(readActionOutputDiagnostic(result)?.exception?.message).toContain(finalizeFailure.error);
+        expect(abortedPaths).toContain(siblingAbortPath);
+        expect(abortedPaths).toContain(buildDirectTransferImportSessionEndpointPath(finalizeFailure.uploadId) + '/abort');
+        await expect(stat(stagedPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(stat(join(directory, 'received'))).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(sourcePath)).resolves.toEqual(bytes);
+      } else {
+        expect(result).toMatchObject(mode === 'recovery'
+          ? { success: false, status: 'unknown', errorCode: TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE, error: finalizeFailure.error }
+          : { success: false, status: 'unknown', errorCode: 'indeterminate' });
+        expect(abortedPaths).toEqual(operation === 'copy' ? [siblingAbortPath] : []);
+        if (operation === 'upload') await expect(stat(stagedPath)).resolves.toBeDefined();
+      }
     } finally {
       fetchBoundary.mockRestore();
       await lifecycle.stop();

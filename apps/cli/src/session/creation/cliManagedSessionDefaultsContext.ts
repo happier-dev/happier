@@ -5,7 +5,7 @@ import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import type { ReadHomeSessionDefaults } from '@/api/client/accountEncryptionCurrentnessObservation';
-import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import type { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { hasStoredSessionCredentialProvenance, type StoredCredentials } from '@/persistence';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -14,9 +14,14 @@ import { requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal'
 import { createRequesterAccountContextRetiredError, readRequesterAccountActionContext, readRequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
-import { readProjectAccountRows, readProjectSessionDefaults } from '@/workspaces/projectAccountRows';
+import { readProjectAccountRows, readProjectSessionDefaults, type ProjectAccountSessionCustody } from '@/workspaces/projectAccountRows';
+import { projectProjectListV1 } from '@happier-dev/protocol/projects/projectListProjectionV1';
+import { projectUsageOptionFacts, resolveUsageProjectTitles } from '@happier-dev/protocol/usage/usageFilterOptions';
+import type { QualifiedProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SessionSpawnNewActionAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+
+import type { AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 
 import type { SessionCreationAgentTools } from './resolveSessionCreationAgentTarget';
 
@@ -24,11 +29,17 @@ import type { SessionCreationAgentTools } from './resolveSessionCreationAgentTar
 export const sessionCreationAccountSettingsContext = Symbol('sessionCreationAccountSettingsContext');
 export const sessionCreationPoolAuthoring = Symbol('sessionCreationPoolAuthoring');
 export const sessionCreationAgentTools = Symbol('sessionCreationAgentTools');
+export const sessionCreationLaunchPreset = Symbol('sessionCreationLaunchPreset');
 export type CliSessionCreationDefaults = NonNullable<ActionExecutorContext['sessionCreationDefaults']> & Readonly<{
   [sessionCreationAccountSettingsContext]?: ActiveAccountSettingsSnapshot;
   [sessionCreationPoolAuthoring]?: SessionSpawnNewActionAuthoringInputV2;
   [sessionCreationAgentTools]?: SessionCreationAgentTools;
+  [sessionCreationLaunchPreset]?: AiLaunchProfile;
 }>;
+
+export function readSessionCreationLaunchPreset(defaults: ActionExecutorContext['sessionCreationDefaults']): AiLaunchProfile | undefined {
+  return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationLaunchPreset];
+}
 
 export function readSessionCreationAgentTools(defaults: ActionExecutorContext['sessionCreationDefaults']): SessionCreationAgentTools | undefined {
   return (defaults as CliSessionCreationDefaults | undefined)?.[sessionCreationAgentTools];
@@ -59,14 +70,20 @@ export function canReadPrivateSessionDefaults(credentials: StoredCredentials, co
 export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
   credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; signal?: AbortSignal;
   context?: ActionExecutorContext;
+  sessionCustody?: ProjectAccountSessionCustody;
   /** A detached Run can already hold the creating Account via admitted machine bootstrap. */
   requesterHome?: Readonly<{ homeId: string; read: ReadHomeSessionDefaults; isCurrent(): Promise<boolean> }>;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>
-): ManagedSessionDefaultsContextLoaderV1 {
+): ManagedSessionDefaultsContextLoaderV1 & Readonly<{
+  /** A Project's name as its lists show it, for naming where a default came from; absent when it can't be read. */
+  readProjectTitle?(project: QualifiedProjectKeyV1): Promise<string | undefined>;
+}> {
   const context = { ...input.context, surface: input.context?.surface ?? 'cli' as const, serverId: input.serverId, ...(input.signal ? { signal: input.signal } : {}) };
   let home: ReturnType<typeof createAccountServerActionDeps> | undefined;
-  const getHome = () => {
+  const getHome = async () => {
+    if (home) return home;
+    const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
     home ??= createAccountServerActionDeps({ credentials: input.credentials, token: input.credentials.token,
       serverId: input.serverId, serverHttpBaseUrl: input.serverHttpBaseUrl,
       serverIdentityId: input.serverIdentityId, externalActionMachineInstallationId: input.externalActionMachineInstallationId,
@@ -100,7 +117,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     accountId: requester.authorization.binding.accountId,
     serverHttpBaseUrl: requester.serverHttpBaseUrl,
     isCurrent: () => requester.isCurrent(),
-  } } : privateAccountAvailable ? { credentials: input.credentials } : undefined;
+  } } : privateAccountAvailable || input.sessionCustody
+    ? { credentials: input.credentials, sessionCustody: input.sessionCustody } : undefined;
   const teamAvailable = privateAccountAvailable
     || (binding !== undefined && isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, 'teams.get'));
   const homeAvailable = input.requesterHome !== undefined || privateAccountAvailable
@@ -110,6 +128,12 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
       readWorkspaceRefs: (serverId: string) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () =>
         (await readProjectAccountRows({ ...personalRows, serverId, selection: { kinds: ['workspace-ref'], serverId },
           ...(input.signal ? { signal: input.signal } : {}) })).workspaceRefs),
+      readProjectTitle: ({ serverId, projectKey }: QualifiedProjectKeyV1) => runWithServerHttpBaseUrl(input.serverHttpBaseUrl, async () => {
+        const { workspaceRefs, organizations } = await readProjectAccountRows({ ...personalRows, serverId,
+          selection: { kinds: ['workspace-ref', 'project-organization'], serverId }, ...(input.signal ? { signal: input.signal } : {}) });
+        const { projectGroups } = projectProjectListV1({ serverId, workspaceRefs, organizations, includeHidden: true });
+        return resolveUsageProjectTitles(new Map(), { projectFacts: projectUsageOptionFacts(projectGroups, organizations) }).get(projectKey) ?? undefined;
+      }).catch(() => undefined),
       readPersonalDefaults: (project: Parameters<NonNullable<ManagedSessionDefaultsContextLoaderV1['readPersonalDefaults']>>[0]) =>
         runWithServerHttpBaseUrl(input.serverHttpBaseUrl, () => readProjectSessionDefaults({ ...personalRows,
           ...project, ...(input.signal ? { signal: input.signal } : {}) })),
@@ -121,7 +145,8 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     },
     ...(teamAvailable ? {
       readTeam: async (teamId: string) => {
-        const raw = await getHome().homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId }, context,
+        const { homeDomainAction } = await getHome();
+        const raw = await homeDomainAction!({ actionId: 'teams.get', input: { v: 1, teamId, includeManagedDefaultsRevision: true }, context,
           ...(input.signal ? { signal: input.signal } : {}) });
         const failure = ActionExecuteFailureSchema.safeParse(raw);
         return failure.success ? failure.data : TeamSummaryV1Schema.parse(raw);
@@ -129,10 +154,16 @@ export function createCliManagedSessionDefaultsContextLoader(input: Readonly<{
     } : {}),
     ...(homeAvailable ? {
       readHome: async () => {
-        const readSigned = async (signal?: AbortSignal) => HomeSessionDefaultsProjectionV1Schema.parse(
-          governanceValue(await getHome().homeDomainAction!({
+        const readSigned = async (signal?: AbortSignal) => {
+          const { homeDomainAction } = await getHome();
+          const raw = await homeDomainAction!({
             actionId: 'home.governance.get', input: { projection: 'session_defaults' }, context,
-            ...(signal ? { signal } : {}) })));
+            ...(signal ? { signal } : {}) });
+          const failure = ActionExecuteFailureSchema.safeParse(raw);
+          // An older Home has no such page, so nobody chose anything there.
+          if (failure.success && failure.data.errorCode === 'unsupported_action') return { homeDefaults: null };
+          return HomeSessionDefaultsProjectionV1Schema.parse(governanceValue(raw));
+        };
         if (!requesterHome) return await readSigned(input.signal);
         if (!await requesterHome.isCurrent()) throw createRequesterAccountContextRetiredError();
         const value = await requesterHome.read(requesterHome.homeId, readSigned, input.signal);

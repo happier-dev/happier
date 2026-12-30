@@ -1,5 +1,7 @@
 import type { BackendTargetRefV1} from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import type { HomeCloudModelsListSelection } from '@happier-dev/protocol/actions/specs/agentCatalog';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { buildProviderCliCapabilityId } from '@/capabilities/cliCapabilityId';
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
 import {
@@ -16,10 +18,12 @@ import { parsePreflightModelListFromProbeModelsResult } from '@/sync/domains/mod
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { invokeAgentInventoryProbeAction } from './actions/agentInventoryActionDeps';
 import type { MachineCapabilitiesInvokeResult } from './capabilities';
+import type { LazyActionAccountContext } from './actions/actionAccountContext';
 import { SpawnFailureV1Schema, type SpawnFailureV1 } from '@happier-dev/protocol/machines/processes/spawnFailureV1';
 import type { ProbedResourceFailure } from '@/sync/runtime/probedResources/createPersistentProbedResourceCache';
-import { AgentModelsProbeObservationSchema, readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
+import { AgentModelsProbeObservationSchema, CLOUD_MODEL_CATALOG_NOT_PUBLISHED, readCapabilityInvokeFailure } from '@happier-dev/protocol/capabilities';
 import { findModelOptionForEffectiveModelId } from '@happier-dev/agents';
+import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
 import { readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 /** Shared discovery lifecycle for model pickers and voice catalog requests. */
@@ -39,7 +43,7 @@ type MachineModelDiscoveryParams = Readonly<{
 }>;
 
 export async function discoverMachineModels(params: MachineModelDiscoveryParams): Promise<DynamicModelProbeCacheEntry | null> {
-    return await discoverMachineModelsWithTransport(params, (signal) => invokeAgentInventoryProbeAction({
+    return await discoverModelsWithTransport(params, (signal) => invokeAgentInventoryProbeAction({
         agentId: params.agentType, machineId: params.machineId, serverId: params.serverId,
         backendTarget: params.backendTarget,
         capabilityParams: params.capabilityParams,
@@ -51,14 +55,42 @@ export async function discoverMachineModels(params: MachineModelDiscoveryParams)
 
 /** The inventory Action is already admitted; do not recurse into its own front door. */
 export async function discoverMachineModelsForActions(params: MachineModelDiscoveryParams): Promise<DynamicModelProbeCacheEntry | null> {
-    return await discoverMachineModelsWithTransport(params, (signal) => machineCapabilitiesInvoke(params.machineId, {
+    return await discoverModelsWithTransport(params, (signal) => machineCapabilitiesInvoke(params.machineId, {
         id: buildProviderCliCapabilityId(params.agentType), method: 'probeModels',
         params: { ...params.capabilityParams, ...(params.backendTarget ? { backendTarget: params.backendTarget } : {}),
             ...(params.bypassCache ? { bypassCache: true } : {}) },
     }, { ...(params.serverId ? { serverId: params.serverId } : {}), ...(params.timeoutMs ? { timeoutMs: params.timeoutMs } : {}), signal }));
 }
 
-async function discoverMachineModelsWithTransport(params: MachineModelDiscoveryParams, invoke: (signal: AbortSignal) => Promise<MachineCapabilitiesInvokeResult>): Promise<DynamicModelProbeCacheEntry | null> {
+export async function discoverHomeCloudModels(params: Readonly<{
+    cacheKey: string;
+    scope: ServerAccountScope;
+    selection: HomeCloudModelsListSelection;
+    signal: AbortSignal;
+    account?: LazyActionAccountContext;
+}>): Promise<DynamicModelProbeCacheEntry | null> {
+    return await discoverModelsWithTransport({ ...params, revalidate: true, capabilityParams: {} }, async signal => {
+        const { executeAccountHomeCloudModelsList } = await import('@/sync/api/externalActionAccountTransport');
+        const action = await executeAccountHomeCloudModelsList({ ...params, signal });
+        if (!action.ok) {
+            if (action.errorCode === CLOUD_MODEL_CATALOG_NOT_PUBLISHED) {
+                return { supported: true, response: { ok: true, result: {
+                    source: 'static', availableModels: [], supportsFreeform: true, cacheable: false,
+                    failureCause: { phase: 'client_start', code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED, failureReason: 'unknown', retryable: false },
+                } } };
+            }
+            return { supported: false, reason: 'error', ...readCapabilityInvokeFailure(action) };
+        }
+        const observation = AgentModelsProbeObservationSchema.safeParse(
+            action.result && typeof action.result === 'object' && 'probeObservation' in action.result
+                ? action.result.probeObservation : undefined,
+        );
+        return { supported: true, response: { ok: true, result: observation.success ? { ...observation.data, cacheable: false } : null } };
+    });
+}
+
+async function discoverModelsWithTransport(params: Pick<MachineModelDiscoveryParams,
+    'cacheKey' | 'successMaxAgeMs' | 'bypassCache' | 'revalidate' | 'signal' | 'capabilityParams'>, invoke: (signal: AbortSignal) => Promise<MachineCapabilitiesInvokeResult>): Promise<DynamicModelProbeCacheEntry | null> {
     const readEntry = () => readDynamicModelProbeCache(params.cacheKey, params.successMaxAgeMs);
     const cached = readEntry();
     if (!params.bypassCache && !params.revalidate && isDynamicModelProbeCacheFresh(cached)) return cached;
@@ -94,7 +126,13 @@ async function discoverMachineModelsWithTransport(params: MachineModelDiscoveryP
                 }
                 if (parsed && record) {
                     const failureCause = readSessionRuntimeFailureCause(record);
-                    if (failureCause) failure = { failureCause };
+                    const failed = Boolean(spawnFailure) || record.refreshError === true;
+                    const detail = (failed || parsed.unavailable) && typeof record.refreshErrorMessage === 'string'
+                        ? record.refreshErrorMessage.trim() : '';
+                    if (failureCause || detail) failure = {
+                        ...(failureCause ? { failureCause } : {}),
+                        ...(detail ? { diagnosticDetail: projectPluginFailureMessage(detail) } : {}),
+                    };
                     if (parsed.unavailable === true) {
                         writeDynamicModelProbeCacheUnavailable(params.cacheKey, Date.now(), spawnFailure, failure);
                         return readEntry();
@@ -102,7 +140,6 @@ async function discoverMachineModelsWithTransport(params: MachineModelDiscoveryP
                     const previous = readDynamicModelProbeCache(params.cacheKey, params.successMaxAgeMs);
                     const previousList = previous?.kind === 'success' && !previous.value.unavailable ? previous.value : null;
                     const list = previousList && stableJsonStringify(previousList) === stableJsonStringify(parsed) ? previousList : parsed;
-                    const failed = Boolean(spawnFailure) || record.refreshError === true;
                     const observedAt = typeof record.observedAt === 'number' && Number.isFinite(record.observedAt)
                         ? record.observedAt : Date.now();
                     if (!failed) {

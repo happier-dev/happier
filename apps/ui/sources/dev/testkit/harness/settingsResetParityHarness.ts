@@ -7,6 +7,7 @@ import { createSettingsDeclarationAction } from '@/sync/ops/actions/settingsDecl
 import { settingsParse, applySettings } from '@/sync/domains/settings/settings';
 import { localSettingsDefaults } from '@/sync/domains/settings/localSettings';
 import { readSettingsPageGate } from '@/components/settings/catalog/pageCatalog';
+import { REVIEWS_SETTINGS } from '@/components/settings/reviews/reviewsSettings';
 import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { normalizeVoiceSettingsServerDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
@@ -53,6 +54,7 @@ export function createSettingsResetParityHost(params: Readonly<{
     readSettings(): Readonly<Record<string, unknown>>;
     readStoredSettings(): Readonly<Record<string, unknown>>;
     sourceControlAnchors: readonly string[];
+    reviewAnchors: readonly string[];
     changeUnrelatedSetting(): void;
 }> {
     let settings = settingsParse(params.initial);
@@ -96,5 +98,6 @@ export function createSettingsResetParityHost(params: Readonly<{
     });
     return { settingsDeclarationAction, readSettings: () => settings, readStoredSettings: () => stored,
         sourceControlAnchors: Object.values(SOURCE_CONTROL_SETTINGS.settings).map(ref => ref.anchor),
+        reviewAnchors: Object.values(REVIEWS_SETTINGS.settings).map(ref => ref.anchor),
         changeUnrelatedSetting() { stored = { ...stored, favoriteMachines: ['unrelated'] }; settings = settingsParse(stored); version += 1; } };
 }

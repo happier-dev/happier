@@ -38,7 +38,8 @@ export function MachineServicesHubTab(props: MachinePageTabBodyProps) {
   );
   const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
   // The page already reads this Machine's managed record: its provider says whether the Home can power it.
-  const managed = React.useContext(MachinePageStateContext)?.managedEnrolled ?? null;
+  const page = React.useContext(MachinePageStateContext);
+  const managed = page?.managedEnrolled ?? null;
   const provider = useMachinePowerProvider(props.serverId, props.machineId, managed);
   return (
     <>
@@ -46,13 +47,14 @@ export function MachineServicesHubTab(props: MachinePageTabBodyProps) {
       {isMachinePageTabRoot(props.params) ? (
         <>
           <MachineLookedAfterBySection serverId={props.serverId} machineId={props.machineId} machineName={props.machineName}
-            online={props.online === true} provider={provider} accountScope={binding?.isCurrent() ? binding.scope : null} />
+            online={props.online} provider={provider} accountScope={binding?.isCurrent() ? binding.scope : null} />
           <MachineScheduledTab {...foldedBody(props, SCHEDULED_ROOT)} />
           <SubjectTriggersSection
             subject={triggerSubject}
             subjectName={props.machineName}
             serverId={props.serverId}
             offlineStatedAbove={props.online === false}
+            machineIsShared={page?.target.machine?.isShared === true}
           />
         </>
       ) : null}

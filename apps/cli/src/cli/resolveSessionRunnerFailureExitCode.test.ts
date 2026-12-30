@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { SessionModelSelectionResolutionError } from '@happier-dev/protocol/providers/model-selection';
 
-import { reportSessionRunnerFailure } from './resolveSessionRunnerFailureExitCode';
+import { reportSessionRunnerFailure, resolveSessionRunnerFailureExitCode } from './resolveSessionRunnerFailureExitCode';
 import { readHostedSessionScope, runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { readSessionRunnerFailureCause } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
@@ -11,7 +11,7 @@ import { subscribeSessionRuntimePublicationToMetadata } from '@/agent/runtime/id
 it.each(['plugin_mcp_preparation_unavailable', 'agent_runtime_daemon_service_generation_not_current',
   'native_agent_privileged_effect_authority_unavailable', 'native_agent_privileged_effect_outcome_unknown',
   'skills_unavailable', 'team_credential_provider_selection_not_current', 'provider_compatibility_unverified',
-  'provider_endpoint_unavailable', 'agent_startup_model_reconciliation_failed'])('retains only the closed startup refusal %s', code => {
+  'provider_endpoint_unavailable', 'machine_offline', 'provider_gateway_machine_offline', 'agent_startup_model_reconciliation_failed'])('retains only the closed startup refusal %s', code => {
   const log = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
   const fatal = vi.spyOn(logger, 'fatal').mockImplementation(() => {});
   try {
@@ -42,6 +42,12 @@ it('records code-only phase evidence for a refused continuation before exit 78',
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/private-|PRIVATE_SENTINEL/);
   } finally { log.mockRestore(); fatal.mockRestore(); }
 });
+
+it.each(['AGENT_RESUME_PROVIDER_STATE_MISSING', 'codex_continuation_unreachable'])(
+  'ends supervision when the native conversation refused resume with %s', code => {
+    expect(resolveSessionRunnerFailureExitCode(new PluginError({ code, retryable: false }))).toBe(78);
+  },
+);
 
 it('preserves the typed model-selection refusal on hosted and process runner exits', () => {
   const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});

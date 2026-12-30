@@ -168,7 +168,6 @@ export const PersonalHomeCreateOutputSchema = lazyZodSchema(() => z.discriminate
 export const HomeConnectInputSchema = lazyZodSchema(() => z.strictObject({
   address: id,
   displayName: z.optional(id),
-  acceptInsecureHttp: z._default(z.boolean(), false),
   acceptCanonicalUrl: z._default(z.boolean(), false),
 }));
 const homeConnectRefusals = () => [
@@ -513,7 +512,6 @@ function createMachineConnectionActionSpecs() {
     bindings: { mcpToolName: 'homes_connect' }, inputSchema: HomeConnectInputSchema, outputSchema: HomeConnectOutputSchema,
     inputHints: { description: 'Check a Home address and save it to your connections.', fields: [{ path: 'address', title: 'Home address', widget: 'text', required: true },
       { path: 'displayName', title: 'Home name', widget: 'text' },
-      { path: 'acceptInsecureHttp', title: 'Accept insecure HTTP', widget: 'boolean' },
       { path: 'acceptCanonicalUrl', title: 'Use the advertised canonical address', widget: 'boolean' }] },
   },
   {

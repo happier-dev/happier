@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import {
     SessionPermissionRemoteGrantRevokeOutputV1Schema,
+    type SessionPermissionRemoteGrantRevokeOutputV1,
     SessionPermissionRemoteGrantsListOutputV1Schema,
     type SessionPermissionRemoteGrantSummaryV1,
 } from '@happier-dev/protocol/sessions/permissions/v1';
@@ -35,7 +36,22 @@ type GrantListState =
         loadingMore: boolean;
     }>;
 
-type OperationIssue = 'loadMore' | 'revoke';
+type RevokeRefusalCode = Extract<SessionPermissionRemoteGrantRevokeOutputV1, { status: 'rejected' }>['code'];
+type OperationIssue =
+    | Readonly<{ kind: 'loadMore' }>
+    | Readonly<{ kind: 'revoke'; code?: RevokeRefusalCode }>;
+
+function readOperationIssueReason(issue: OperationIssue): string {
+    if (issue.kind === 'loadMore') return t('sessionRemotePermissionGrants.loadMoreFailedReason');
+    switch (issue.code) {
+        case 'ownerMachineUnavailable': return t('sessionRemotePermissionGrants.unavailableReason');
+        case 'sessionUnavailable': return t('errors.sessionRunnerUnavailable');
+        case 'notFound': return t('errors.actionTargetUnavailable');
+        case 'mediationStateUnavailable': return t('sessionRemotePermissionGrants.unavailableTitle');
+        case 'canceled': return t('status.canceled');
+        default: return t('sessionRemotePermissionGrants.revokeFailedReason');
+    }
+}
 
 function isOwnerGrant(grant: SessionPermissionRemoteGrantSummaryV1): grant is OwnerGrant {
     return grant.projection.kind === 'owner';
@@ -117,7 +133,7 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
 
             if (!result.ok) {
                 if (append) {
-                    setOperationIssue('loadMore');
+                    setOperationIssue({ kind: 'loadMore' });
                     setState((previous) => previous.kind === 'ready'
                         ? { ...previous, loadingMore: false }
                         : previous);
@@ -130,7 +146,7 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
             const parsed = SessionPermissionRemoteGrantsListOutputV1Schema.safeParse(result.result);
             if (!parsed.success || !parsed.data.grants.every(isOwnerGrant)) {
                 if (append) {
-                    setOperationIssue('loadMore');
+                    setOperationIssue({ kind: 'loadMore' });
                     setState((previous) => previous.kind === 'ready'
                         ? { ...previous, loadingMore: false }
                         : previous);
@@ -153,7 +169,7 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
         } catch {
             if (!isCurrent()) return;
             if (append) {
-                setOperationIssue('loadMore');
+                setOperationIssue({ kind: 'loadMore' });
                 setState((previous) => previous.kind === 'ready'
                     ? { ...previous, loadingMore: false }
                     : previous);
@@ -211,20 +227,25 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
             if (!isCurrent()) return;
 
             if (!result.ok) {
-                setOperationIssue('revoke');
+                setOperationIssue({ kind: 'revoke' });
                 return;
             }
 
             const parsed = SessionPermissionRemoteGrantRevokeOutputV1Schema.safeParse(result.result);
-            if (!parsed.success || parsed.data.status === 'rejected' || parsed.data.grantId !== grant.grantId) {
-                setOperationIssue('revoke');
+            const outcome = parsed.success ? parsed.data : null;
+            if (outcome?.status === 'rejected') {
+                setOperationIssue({ kind: 'revoke', code: outcome.code });
+                return;
+            }
+            if (outcome?.grantId !== grant.grantId) {
+                setOperationIssue({ kind: 'revoke' });
                 return;
             }
 
             await load(null, false);
         } catch {
             if (isCurrent()) {
-                setOperationIssue('revoke');
+                setOperationIssue({ kind: 'revoke' });
             }
         } finally {
             if (isCurrent()) {
@@ -329,9 +350,7 @@ export function SessionRemotePermissionGrantsView(props: Readonly<{
                     <Item
                         testID="session-remote-permission-grants-operation-error"
                         title={t('sessionRemotePermissionGrants.revokeFailedTitle')}
-                        subtitle={operationIssue === 'loadMore'
-                            ? t('sessionRemotePermissionGrants.loadMoreFailedReason')
-                            : t('sessionRemotePermissionGrants.revokeFailedReason')}
+                        subtitle={readOperationIssueReason(operationIssue)}
                         icon={<Icon name="warning-circle" size={20} color={theme.colors.state.danger.foreground} />}
                         mode="info"
                     />

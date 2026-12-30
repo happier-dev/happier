@@ -279,7 +279,7 @@ export function resolveMachineAgentStatus(
  * below the placed rows instead of drawing it where it may not stay.
  */
 export type MachineAgentPickerPlacement = Readonly<{
-    group: 'onMachine' | 'notOnMachine' | 'cantRun' | 'pending';
+    group: 'onMachine' | 'notOnMachine' | 'cantRun' | 'pending' | 'unplaced';
     marker: 'none' | 'needsSignIn' | 'download' | 'installing' | 'failed' | 'unsupported';
     opensSetup: boolean;
 }>;
@@ -287,18 +287,19 @@ export type MachineAgentPickerPlacement = Readonly<{
 /** The inventory fact that decides whether a row's answer is still coming. */
 export type MachineAgentPlacementInventory = Pick<MachineAgentsSnapshot, 'status'>;
 
-/**
- * Decided per row. A row waits only while it has no place (not installed, no retained facts) and its answer is still
- * coming: the check is running, or a settled check never asked about it (`missing_result`, as after New Session probes
- * only the selected Agent; the daemon answers every id it is asked about, so the full check clears it). `offline` and
- * `error` always end the wait, leaving the row unknown on the Machine, never "not installed".
- */
+export const MACHINE_AGENT_UNPLACED_SECTION = 'otherMachineAgents';
+
+/** Retained requester inventory can describe the last observation without allowing setup from stale facts. */
+export function wasMachineAgentLastSeenAbsent(agent: MachineAgent | null): boolean {
+    // The inventory projection sets native only when there are actual probe facts.
+    return !!agent && agent.state === 'unknown' && agent.stale && !agent.installed
+        && agent.platform.supported && agent.signIn.native !== undefined;
+}
+
 function isMachineAgentPlacementPending(agent: MachineAgent | null, inventory: MachineAgentPlacementInventory | undefined): boolean {
-    if (!inventory || inventory.status === 'offline' || inventory.status === 'error') return false;
-    const unasked = agent?.unavailableReason?.reason === 'missing_result';
-    if (inventory.status === 'ready' && !unasked) return false;
-    // An unasked row reads stale (its retained facts, if any, are unconfirmed), so only its installation places it.
-    return !agent || (!agent.installed && (unasked || (!agent.stale && (agent.state === 'checking' || agent.state === 'unknown'))));
+    if (inventory?.status !== 'loading' && inventory?.status !== 'idle') return false;
+    return !agent || (!agent.installed && (agent.unavailableReason?.reason === 'missing_result'
+        || (!agent.stale && (agent.state === 'checking' || agent.state === 'unknown'))));
 }
 
 export function resolveMachineAgentPickerPlacement(
@@ -306,8 +307,9 @@ export function resolveMachineAgentPickerPlacement(
     session?: MachineAgentSignInSession | null,
     inventory?: MachineAgentPlacementInventory,
 ): MachineAgentPickerPlacement {
+    if (wasMachineAgentLastSeenAbsent(agent)) return { group: 'notOnMachine', marker: 'none', opensSetup: false };
     if (isMachineAgentPlacementPending(agent, inventory)) return { group: 'pending', marker: 'none', opensSetup: false };
-    if (!agent) return { group: 'onMachine', marker: 'none', opensSetup: false };
+    if (!agent) return { group: inventory ? 'unplaced' : 'onMachine', marker: 'none', opensSetup: false };
     const opensSetup = !(agent.stale && agent.staleReason === 'offline');
     const phase = resolveAgentSetupPhase(agent, session);
     switch (phase) {
@@ -316,7 +318,7 @@ export function resolveMachineAgentPickerPlacement(
             // Just installed: the pane stays on its steps while the Machine reads the sign-in.
             return isMachineAgentInstalledBySetup(agent) || agent.job?.readFailure
                 ? { group: 'onMachine', marker: phase === 'checking' ? 'installing' : 'none', opensSetup }
-                : { group: 'onMachine', marker: 'none', opensSetup: false };
+                : { group: inventory && !agent.installed ? 'unplaced' : 'onMachine', marker: 'none', opensSetup: false };
         case 'ready':
             return { group: 'onMachine', marker: 'none', opensSetup: false };
         case 'signIn':

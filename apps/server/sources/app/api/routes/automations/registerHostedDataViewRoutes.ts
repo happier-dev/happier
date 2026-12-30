@@ -4,7 +4,7 @@ import { evaluateApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { HOSTED_DATA_VIEW_READ_RESULT_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { SavedDatabaseQueryRefV1Schema } from '@happier-dev/plugin-sdk/database';
 import { asProtocolZod } from '@happier-dev/protocol/plugins/actions/internalProtocolZodAdapter';
-import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishInputV1Schema,
+import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewPublishRequestV1Schema,
     HostedDataViewPublishSuccessV1Schema, HostedDataViewPublishFailureV1Schema,
     HOSTED_DATA_VIEW_PREPARE_DELIVERY_PATH_V1, HostedDataViewPrepareDeliveryInputV1Schema,
     HostedDataViewPrepareDeliverySuccessV1Schema, HostedDataViewPrepareDeliveryFailureV1Schema,
@@ -131,12 +131,16 @@ export function registerHostedDataViewRoutes(app: Fastify, env = process.env): v
     // Granting Cloud read of SQL and a database login is a person's decision, like its withdrawal.
     app.post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
         preHandler: [app.authenticate, requireNonMachinePresentUserSignIn],
-        schema: { body: HostedDataViewPublishInputV1Schema, response: {
+        schema: { body: HostedDataViewPublishRequestV1Schema, response: {
             200: HostedDataViewPublishSuccessV1Schema, 400: FailureSchema,
             403: z.union([FailureSchema, PresentUserRequiredResponseSchema]), 404: z.union([FailureSchema, NotFoundSchema]), 409: FailureSchema,
         } },
     }, async (request, reply) => {
         reply.header('Cache-Control', 'no-store');
+        if ('source' in request.body) {
+            const result = await publishHostedDataView({ actorAccountId: request.userId, ...request.body }, env);
+            return reply.code(result.ok ? 200 : refusalStatus(result.code)).send(result);
+        }
         let source: unknown;
         try { source = JSON.parse(request.body.sourceJson); }
         catch { return reply.code(400).send({ ok: false, code: 'data_view_invalid_request' }); }

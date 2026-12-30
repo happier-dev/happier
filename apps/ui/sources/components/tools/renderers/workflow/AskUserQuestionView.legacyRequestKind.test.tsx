@@ -170,8 +170,8 @@ describe('AskUserQuestionView legacy request-kind fallback', () => {
         });
         const screen = await renderScreen(wrapWithSessionTranscriptSource(
             <ExitPlanToolView {...makeToolViewProps(tool, { sessionId: 's1', messageId: 'message-1' })} />, source,
-        ), { wrapper: PaneWrapper, createNodeMock: (element) => hasHostTestId(element, 'exit-plan-approve') ? { focus } : null });
-        expect(screen.findHostByTestId('exit-plan-approve')).toBeTruthy();
+        ), { wrapper: PaneWrapper, createNodeMock: (element) => hasHostTestId(element, 'plan-card-start') ? { focus } : null });
+        expect(screen.findHostByTestId('plan-card-start')).toBeTruthy();
         expect(focus).toHaveBeenCalledOnce();
         expect(respondToPermission).not.toHaveBeenCalled();
     });

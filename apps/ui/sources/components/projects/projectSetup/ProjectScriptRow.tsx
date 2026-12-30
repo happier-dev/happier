@@ -1,3 +1,5 @@
+import type { ProjectPackageManagerVersionV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
+import { projectPackageManagerNote, projectPackageManagerRefusal } from './projectPackageManagerCopy';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -68,6 +70,7 @@ export type ProjectScriptRowProps = Readonly<{
   failureCode: string | null;
   /** What the failure says when the script's own environment explains it (plan 24); generic otherwise. */
   failureText?: string | null;
+  packageManagerVersion?: ProjectPackageManagerVersionV1;
   /** The selected native environment's name: its pending review and preparation say so. */
   toolchainName?: string | null;
   compact: boolean;
@@ -144,6 +147,8 @@ export const ProjectScriptRow = React.memo(function ProjectScriptRow(
   const creation = props.managedCreation && props.managedCreation.progress.kind !== 'idle' && props.managedCreation.progress.kind !== 'ready'
     ? props.managedCreation : null;
   const creationPresentation = creation ? describeManagedCreationProgress(creation.machineName, creation.progress) : null;
+  const packageManagerNote = !props.failureCode && attachment?.terminalId && attachment.packageManagerVersion
+    ? projectPackageManagerNote(attachment.packageManagerVersion) : null;
   const statusText = creationPresentation && !creationPresentation.failed
     ? creationPresentation.label
     : wake === 'starting' && wakeTargetId
@@ -151,7 +156,9 @@ export const ProjectScriptRow = React.memo(function ProjectScriptRow(
     : workerRefusal
     ? t('projectWorkers.empty')
     : props.failureCode
-    ? props.failureText ?? describeProjectRunRefusal({ errorCode: props.failureCode },
+    ? props.packageManagerVersion
+      ? projectPackageManagerRefusal(props.packageManagerVersion)
+      : props.failureText ?? describeProjectRunRefusal({ errorCode: props.failureCode },
       (wakeTarget ? getMachineSentenceName(wakeTarget) : null) ?? targetName, t('projects.scripts.run.refused'))
     : stop.pending || stop.stopRequested
       ? t('projects.scripts.run.stopping')
@@ -226,6 +233,7 @@ export const ProjectScriptRow = React.memo(function ProjectScriptRow(
             numberOfLines={2}
             testID={`${props.testID}.status`}
           />
+          {packageManagerNote ? <RowStatusLine text={packageManagerNote} tone="quiet" numberOfLines={2} /> : null}
           {presentation.tail && !props.compact && !phone ? (
             <Text
               testID={`${props.testID}.tail`}

@@ -1,3 +1,4 @@
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/sync-client';
 import { TELEMETRY_COLLECTOR_OWNER_OPEN_REQUIRED_V1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import type { BrowserSurfaceUnavailableReason } from '@/components/browser/surfaces/BrowserSurfaceFallback';
 import type { BrowserAdapterUnavailableReasonCode } from '@/sync/domains/browser/adapters/availability';
@@ -10,13 +11,14 @@ import type { PluginActionExecutionV2 } from '@happier-dev/protocol/plugins/acti
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
+import { isRpcMachineAdmissionUnavailable } from '@happier-dev/protocol/rpcErrors';
 import type { PluginMachineOriginRejectionReasonV1 } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
-import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { KEEP_ENCRYPTION_KEYS_COMMAND, readMachineDaemonRpcFailureEnvelope } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import type { LocalServiceNativePrerequisiteV1, LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServicePublicPreviewCreateFailureReasonV1 } from '@happier-dev/protocol/local/services/public/v1';
 import type { TranslationKey, TranslationKeyNoParams } from '@/text/i18n';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
-import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { APPROVAL_NOT_SUPPORTED_REASONS_V1, REQUESTER_READMISSION_REQUIRED_REASON_V1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, SavedContentAuthorshipKindSchema, type SavedContentAuthorshipKind } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1, TEAM_PRESET_WITHOUT_OWN_COMPUTER_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { CLOUD_ACCOUNT_NOT_CONNECTED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { APP_CANNOT_RUN_CREATION_SETUP } from '@/sync/domains/machines/appManagedCreationSetupRefusal';
@@ -185,6 +187,7 @@ const BROWSER_REASON_KEYS = {
     managed_package_missing: 'browserShell.unavailable.managedPackageMissing',
     browser_runtime_provisioning_failed: 'browserShell.unavailable.provisioningFailed',
     sandbox_unavailable: 'browserShell.unavailable.sandboxUnavailable',
+    browser_root_unsupported: 'browserShell.unavailable.rootUnsupported',
     tauri_host_unavailable: 'browserShell.unavailable.hostUnavailable',
     target_kind_unavailable: 'browserShell.unavailable.targetKindUnavailable',
     browser_profile_missing: 'browserShell.unavailable.browserProfileMissing',
@@ -198,7 +201,7 @@ const BROWSER_REASON_KEYS = {
     preview_private_route_unavailable: 'browserShell.unavailable.previewElsewhereNoRoute',
     destination_port_not_allowed: 'browserShell.unavailable.previewPortNotAllowed',
 } as const satisfies Record<
-    BrowserAdapterUnavailableReasonCode | 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'browser_profile_missing' | 'hosted_plugin_security_policy_blocked' | 'invalid_url' | 'owner_disconnected'
+    BrowserAdapterUnavailableReasonCode | 'managed_package_missing' | 'browser_runtime_provisioning_failed' | 'sandbox_unavailable' | 'browser_root_unsupported' | 'browser_profile_missing' | 'hosted_plugin_security_policy_blocked' | 'invalid_url' | 'owner_disconnected'
     | 'browser_context_annotation_iframe_capture_unavailable' | 'browser_context_annotation_capture_unavailable' | 'adapter_unavailable'
     | BrowserPreviewRefusalReasonCode,
     BrowserMessageKey
@@ -212,11 +215,12 @@ const BROWSER_DIAGNOSTICS_INTERACTION_KEYS = {
 
 /** A relay preview's refusals name what happened to the page, not that a surface is unavailable. */
 const BROWSER_FRAME_TITLE_KEYS = {
+    browser_root_unsupported: 'browserShell.unavailable.rootUnsupportedTitle',
     preview_ended: 'browserShell.unavailable.previewEndedTitle',
     preview_transport_unavailable: 'browserShell.unavailable.previewTransportUnavailableTitle',
     preview_private_route_unavailable: 'browserShell.unavailable.previewPrivateRouteTitle',
     destination_port_not_allowed: 'browserShell.unavailable.previewPortNotAllowedTitle',
-} as const satisfies Record<BrowserPreviewRefusalReasonCode, string>;
+} as const satisfies Record<BrowserPreviewRefusalReasonCode | 'browser_root_unsupported', string>;
 
 const BROWSER_SURFACE_KEYS = {
     disabled: 'browserShell.unavailable.surface.disabled',
@@ -231,6 +235,7 @@ const LOCAL_SERVICE_LAUNCHER_KEYS = {
     local_services_machine_unavailable: 'localServices.launcher.unavailableReason.machineRequired',
     launch_unavailable: 'localServices.launcher.unavailableReason.launchUnavailable',
     launcher_start_declaration_unavailable: 'localServices.launcher.unavailableReason.declarationUnavailable',
+    launcher_target_unknown: 'localServices.launcher.unavailableReason.declarationUnavailable',
     preview_registration_unavailable: 'localServices.launcher.unavailableReason.previewRegistrationUnavailable',
     browser_target_unavailable: 'localServices.launcher.unavailableReason.browserTargetUnavailable',
     starting: 'localServices.launcher.unavailableReason.starting',
@@ -430,6 +435,7 @@ const SIMULATOR_PREVIEW_KEYS = {
 } as const satisfies Record<string, SimulatorPreviewMessageKey>;
 
 const STREAM_PLAYER_KEYS = {
+    [ACCOUNT_MODE_DOWNGRADE_UNVERIFIED]: 'session.access.unavailable',
     permission_expired: 'streamPlayer.status.permissionExpired',
     lease_expired: 'streamPlayer.status.leaseExpired',
     low_bandwidth: 'streamPlayer.status.lowBandwidth',
@@ -459,7 +465,7 @@ const PLUGIN_RUNTIME_KEYS = {
     'update-required': 'pluginRuntime.routeUnavailable',
     'invalid-response': 'pluginRuntime.responseInvalid',
     'projection-stale': 'pluginRuntime.viewNotCurrent',
-    telegram_webhook_chat_unavailable: 'plugins.channels.surface.bindingCreatePrivateChatOnly',
+    telegram_webhook_chat_unavailable: 'pluginRuntime.telegramChatMismatch',
     event_retired: 'pluginRuntime.viewNotCurrent',
     'request-failed': 'pluginRuntime.transportUnavailable',
     'transport-error': 'pluginRuntime.transportUnavailable',
@@ -531,6 +537,8 @@ const PLUGIN_RUNTIME_KEYS = {
     plugin_ui_artifact_invalid_content: 'pluginRuntime.authorFailure',
     plugin_availability_authentication_required: 'connectionStatus.summary.signInAgain',
     plugin_availability_invalid_request: 'pluginRuntime.invalidParameters',
+    plugin_availability_unavailable: 'pluginRuntime.transportUnavailable',
+    plugin_availability_invalid_response: 'pluginRuntime.responseInvalid',
     response_invalid: 'pluginRuntime.responseInvalid',
     details_destination_policy_unavailable: 'pluginRuntime.disabledByPolicy',
     details_destination_platform_unavailable: 'pluginRuntime.disabledByPolicy',
@@ -562,6 +570,7 @@ const PLUGIN_RUNTIME_KEYS = {
     hosted_web_frame_adapter_unavailable: 'pluginRuntime.missingRequirement',
     native_artifact_store_unavailable: 'pluginRuntime.missingRequirement',
     missing_native_capability: 'pluginRuntime.missingRequirement',
+    required_host_methods_unavailable: 'pluginRuntime.missingRequirement',
     required_permission_missing: 'pluginRuntime.missingRequirement',
     entry_missing: 'pluginRuntime.missingRequirement',
     plugin_machine_unreachable: 'pluginSurfaces.originReason.home_unreachable',
@@ -652,12 +661,13 @@ type StreamPlayerMessageKey =
     | 'streamPlayer.status.permissionExpired'
     | 'streamPlayer.status.leaseExpired'
     | 'streamPlayer.status.lowBandwidth'
-    | 'streamPlayer.status.decoderUnavailable';
+    | 'streamPlayer.status.decoderUnavailable'
+    | 'session.access.unavailable';
 
 type PluginRuntimeMessageKey =
     | 'errors.dataViewQueryFailed'
     | 'deploymentTelemetry.exceptionSummary.ownerOpenEnvironment'
-    | 'plugins.channels.surface.bindingCreatePrivateChatOnly'
+    | 'pluginRuntime.telegramChatMismatch'
     | 'plugins.database.failure.database_connection_unavailable'
     | 'plugins.database.failure.database_target_unavailable'
     | 'errors.authenticationFailed'
@@ -747,10 +757,9 @@ export function describePluginCollectionWriterRefusal(params: Readonly<{
 }
 
 /**
- * One honest sentence for a plugin that Administration found on a Machine but could not use, and
- * whether the way forward is the plugin's own page. `machine` is the one Machine that refused, or
- * `undefined` when several did. Returns `null` when nothing is installed (the caller leads to installing)
- * so "install it" is only ever said when it is true.
+ * Explains why Administration could not use a Machine and whether to open the plugin's own page.
+ * A named Machine may lack the plugin. With no named Machine and no installation, the caller
+ * supplies the install recovery.
  */
 export function describePluginExecutionOriginRefusal(params: Readonly<{
     reasons: readonly (PluginMachineOriginRejectionReasonV1 | 'no_materialization')[];
@@ -760,6 +769,9 @@ export function describePluginExecutionOriginRefusal(params: Readonly<{
     machineShared?: boolean;
     machineUnavailableSentence?: string;
 }>): Readonly<{ sentence: string; manage: boolean }> | null {
+    if (params.machine !== undefined && params.reasons.length > 0 && params.reasons.every(reason => reason === 'missing')) {
+        return { sentence: t('settingsPlugins.detailMissingTitle'), manage: true };
+    }
     const reasons = params.reasons.filter((reason): reason is PluginMachineOriginRejectionReasonV1 => reason !== 'no_materialization' && reason !== 'missing');
     if (reasons.length === 0) return null;
     const groupOf = (reason: PluginMachineOriginRejectionReasonV1) => {
@@ -1022,7 +1034,8 @@ function resolveKnownMessage(kind: ReasonCopyKind, reasonCode: string, servicesA
                 : key ? t(key, { servicesActionOffered })
                 : Object.hasOwn(HOME_QUICK_TUNNEL_REASON_KEYS, reasonCode)
                     ? t(HOME_QUICK_TUNNEL_REASON_KEYS[reasonCode as keyof typeof HOME_QUICK_TUNNEL_REASON_KEYS])
-                    : resolveLocalServicePublicPreviewPolicyReasonText(reasonCode);
+                    : resolveLocalServicePublicPreviewPolicyReasonText(reasonCode)
+                        ?? resolveKnownMessage('localServiceLauncher', reasonCode, servicesActionOffered);
         }
         case 'simulatorPreview': {
             const key = SIMULATOR_PREVIEW_KEYS[reasonCode as keyof typeof SIMULATOR_PREVIEW_KEYS];
@@ -1088,6 +1101,18 @@ export function readMachineAvailabilityReason(details: unknown) {
     return MachineAvailabilityDiagnosticV1Schema.safeParse(readRecord(details).diagnostic ?? details).data?.reason;
 }
 
+/**
+ * Present the relay's closed Machine reason at boundaries whose failure shape carries only text and code.
+ * Both a thrown RPC error and a returned Action failure can carry the same Home refusal.
+ */
+export function resolveMachineRpcAvailabilityFailure(value: unknown): Readonly<{ error: string; errorCode: string }> | null {
+    const failure = readMachineDaemonRpcFailureEnvelope(value);
+    if (!failure) return null;
+    if (failure.errorCode !== 'target_unavailable' && !isRpcMachineAdmissionUnavailable(failure.errorCode, failure.failureCause)) return null;
+    const error = resolveMachineAvailabilityReasonCopy(readMachineAvailabilityReason(failure.details));
+    return error ? { error, errorCode: failure.errorCode } : null;
+}
+
 /** Home can report Machine custody directly or as the native reason inside a transport refusal. */
 export function isMachineCustodyRefusal(code: unknown, cause: ActionFailureCauseV1 | null | undefined): boolean {
     const nativeReason = cause && 'nativeErrorReason' in cause ? cause.nativeErrorReason : undefined;
@@ -1110,6 +1135,18 @@ export function resolveTeamAuthenticationRefusalCopy(code: unknown): string | nu
     return null;
 }
 
+export function resolveMachineShareRefusalCopy(
+    code: unknown, cause: ActionFailureCauseV1 | null | undefined,
+): Readonly<{ code: typeof MACHINE_SHARE_SYNC_PENDING | typeof MACHINE_OWNER_SHARE_REQUIRED; message: string }> | null {
+    if (code === MACHINE_SHARE_SYNC_PENDING || cause?.errorCode === MACHINE_SHARE_SYNC_PENDING) {
+        return { code: MACHINE_SHARE_SYNC_PENDING, message: t('errors.machineShareSyncPending') };
+    }
+    if (code === MACHINE_OWNER_SHARE_REQUIRED || cause?.errorCode === MACHINE_OWNER_SHARE_REQUIRED) {
+        return { code: MACHINE_OWNER_SHARE_REQUIRED, message: describeMachineOwnerShareRequired() };
+    }
+    return null;
+}
+
 /** Copy for a refusal to bring the requester's own material to a Machine. */
 export function resolveRequesterAccountMaterialCauseCopy(
     code: unknown, cause: ActionFailureCauseV1 | null | undefined, machine?: string | null,
@@ -1122,8 +1159,8 @@ export function resolveRequesterAccountMaterialCauseCopy(
     // The person's own Machine holds no key for this Account, or an older one.
     if (code === PAIRING_CONTENT_RELINK_REQUIRED && cause?.phase === OWN_MACHINE_ACCOUNT_KEYS_PHASE) return t('errors.ownMachineKeysOutdated');
     if (code === ACCOUNT_KEY_PROOF_REQUIRED) return t('errors.accountKeyProofRequired');
-    if (code === MACHINE_SHARE_SYNC_PENDING || cause?.errorCode === MACHINE_SHARE_SYNC_PENDING) return t('errors.machineShareSyncPending');
-    if (code === MACHINE_OWNER_SHARE_REQUIRED || cause?.errorCode === MACHINE_OWNER_SHARE_REQUIRED) return describeMachineOwnerShareRequired();
+    const shareRefusal = resolveMachineShareRefusalCopy(code, cause);
+    if (shareRefusal) return shareRefusal.message;
     // The recipient is waiting for the owner to share the Machine data key.
     if (code === 'recipient_key_pending' || cause?.errorCode === 'recipient_key_pending') return t('errors.machineKeyPending');
     if (!cause || 'kind' in cause) return null;
@@ -1189,6 +1226,23 @@ export function resolvePluginEventSourceFailureCopy(failure: Readonly<{
         ?? (Object.hasOwn(PLUGIN_RUNTIME_KEYS, failure.reason) ? resolveKnownMessage('pluginRuntime', failure.reason) : null);
 }
 
+export function describeSavedContentAuthorshipRefusal(code: unknown, details: unknown): string | null {
+    if (code !== SAVED_CONTENT_AUTHORSHIP_REQUIRED || !details || typeof details !== 'object') return null;
+    const kind = SavedContentAuthorshipKindSchema.safeParse('savedContentKind' in details ? details.savedContentKind : undefined).data;
+    if (!kind) return null;
+    const keys = {
+        workflow: 'errors.workflowAuthorshipRequired',
+        environment: 'errors.environmentAuthorshipRequired',
+        domain: 'errors.domainAuthorshipRequired',
+        preset: 'errors.presetAuthorshipRequired',
+        pluginArchive: 'errors.pluginArchiveAuthorshipRequired',
+    } as const satisfies Record<SavedContentAuthorshipKind, string>;
+    const message = t(keys[kind]);
+    return 'finishDeviceUpdate' in details && details.finishDeviceUpdate === true
+        ? t('errors.savedContentAuthorshipUpdateFirst', { recovery: message })
+        : message;
+}
+
 /**
  * The ONE reason-code → product-copy mapper. Maps a known internal reason code
  * to a localized, user-facing message. Unknown codes fall back to a generic
@@ -1201,6 +1255,7 @@ export function resolveReasonCopy(input: Readonly<{
     kind: ReasonCopyKind;
     prerequisite?: LocalServiceNativePrerequisiteV1;
     establishmentFailure?: LocalServiceEstablishmentFailureV1;
+    startupFailureTitle?: string;
     machineName?: string;
     serviceName?: string;
     port?: number;
@@ -1221,20 +1276,24 @@ export function resolveReasonCopy(input: Readonly<{
         return { title: t('common.demo.notInDemo'), body, message: body, diagnosticCode: rawCode };
     }
     const frameTitleKey = !rawCode ? undefined
-        : input.kind === 'browserFrame' ? BROWSER_FRAME_TITLE_KEYS[rawCode as keyof typeof BROWSER_FRAME_TITLE_KEYS]
+        : input.kind === 'browserFrame' || (input.kind === 'browserLaunchpad' && rawCode === 'browser_root_unsupported')
+            ? BROWSER_FRAME_TITLE_KEYS[rawCode as keyof typeof BROWSER_FRAME_TITLE_KEYS]
         : input.kind === 'simulatorPreview' ? SIMULATOR_PREVIEW_TITLE_KEYS[rawCode as keyof typeof SIMULATOR_PREVIEW_TITLE_KEYS]
         : undefined;
     const startFailed = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed';
-    const title = startFailed ? t('localServices.actions.failure.startFailedTitle') : frameTitleKey ? t(frameTitleKey) : resolveTitle(input.kind);
+    const failure = startFailed ? input.establishmentFailure : undefined;
+    const stoppedAfterReady = failure?.afterReady === true;
+    const title = stoppedAfterReady ? t('localServices.actions.failure.stoppedTitle')
+        : startFailed ? input.startupFailureTitle ?? t('localServices.actions.failure.startFailedTitle')
+        : frameTitleKey ? t(frameTitleKey) : resolveTitle(input.kind);
     const accountActivationRefused = input.kind === 'pluginRuntime' && input.executionTarget === 'account' && rawCode !== null
         && PLUGIN_RUNTIME_KEYS[rawCode as keyof typeof PLUGIN_RUNTIME_KEYS] === 'pluginSurfaces.originReason.activation_refused';
     const machineCause = input.kind === 'pluginRuntime' && rawCode === 'target_unavailable'
         ? resolveMachineTargetUnavailableReasonCopy(input.details) : null;
     const known = accountActivationRefused ? t('pluginRuntime.accountActivationRefused')
-        : machineCause ?? (rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null);
+        : machineCause ?? describeSavedContentAuthorshipRefusal(rawCode, input.details)
+            ?? (rawCode ? resolveKnownMessage(input.kind, rawCode, input.servicesActionOffered) : null);
     const prerequisite = input.kind === 'localServiceAction' && rawCode === 'native_tool_unavailable' ? input.prerequisite : undefined;
-    const failure = input.kind === 'localServiceAction' && rawCode === 'plugin_managed_service_establishment_failed'
-        ? input.establishmentFailure : undefined;
     const serviceKey = input.kind === 'localServiceAction' && rawCode
         ? LOCAL_SERVICE_ACTION_KEYS[rawCode as keyof typeof LOCAL_SERVICE_ACTION_KEYS] : undefined;
     const stoppedService = serviceKey === 'localServices.actions.failure.serviceNotRunning';
@@ -1246,7 +1305,7 @@ export function resolveReasonCopy(input: Readonly<{
             : observation.code === 'ENOENT' ? 'localServices.inventory.scanCause.rootMissing'
             : 'localServices.inventory.scanCause.rootUnreadable', { path: observation.root })
         : failure?.cause === 'program_left_in_background' ? t('localServices.actions.failure.programLeftInBackground')
-        : startFailed && input.serviceName
+        : startFailed && !stoppedAfterReady && input.serviceName
         ? t('localServices.actions.failure.namedStartFailed', { service: input.serviceName })
         : (input.kind === 'browserFrame' || input.kind === 'browserStatus')
         && rawCode === 'destination_port_not_allowed' && input.port !== undefined
@@ -1259,8 +1318,10 @@ export function resolveReasonCopy(input: Readonly<{
         : prerequisite ? t(`localServices.actions.failure.docker.${prerequisite.cause}`, { machine: prerequisite.machineName })
         : failure?.cause === 'port_in_use' && failure.port !== undefined ? t(failure.sameProject
             ? 'localServices.actions.failure.portInUseSameProject' : 'localServices.actions.failure.portInUse', { port: failure.port })
+        : stoppedAfterReady && failure.signal ? t('localServices.actions.failure.processSignal', { signal: failure.signal })
         : failure?.exitCode !== undefined ? t('localServices.actions.failure.processExit', { code: String(failure.exitCode) })
         : failure?.cause === 'runtime_unavailable' ? t('localServices.actions.failure.portsUnavailable')
+        : stoppedAfterReady ? t('localServices.actions.failure.serviceNotRunning', { servicesActionOffered: input.servicesActionOffered })
         : startFailed ? t('localServices.actions.failure.startFailed')
         : known ?? resolveGenericMessage(input.kind, input.servicesActionOffered);
     const namedBody = input.kind === 'localServiceAction' && input.serviceName && !input.serviceNamedByTitle && !stoppedService && !startFailed

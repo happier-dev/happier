@@ -12,7 +12,7 @@ import type { HomeCloudInvocation } from './homeCloudInvocationServices';
 
 type ActivatedCloudAgent = NonNullable<Awaited<ReturnType<typeof activateHomeCloudAgent>>>;
 
-/** Prepare the capability the shared HTTP adapter consumes on first vendor I/O in this admitted effect. */
+/** Prepare the capability the cloud runtime consumes for vendor I/O in this admitted effect. */
 export function createAdmittedHomeCloudInvocation(params: Readonly<{
     agent: ActivatedCloudAgent;
     publisher: HomeSessionPublisherAuthority;
@@ -26,13 +26,13 @@ export function createAdmittedHomeCloudInvocation(params: Readonly<{
     const { agent, publisher, requester, signal, credentialSelection, occurrenceId, logger } = params;
     const invokedAtMs = Date.now();
 
-    async function acquireMaterializer() {
+    async function acquireMaterializer(acquisitionSignal: AbortSignal) {
         const admitted = await inTx(async tx => {
             const scope = await mintHomeCloudSecretUseInTx(tx, {
                 publisher, requesterAccountId: requester.accountId, requestId: requester.requestId, selection: credentialSelection,
             });
             return scope.ok ? await readHostedWorkerMaterialInTx(tx, scope.value) : scope;
-        }, { signal, transactionClass: 'home-cloud-session-credential' });
+        }, { signal: acquisitionSignal, transactionClass: 'home-cloud-session-credential' });
         if (!admitted.ok) throw new PluginError({ code: admitted.error, effectAttempted: false });
         if (!('ref' in admitted.value)) throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
         const { resourceId, revision } = admitted.value;
@@ -58,7 +58,6 @@ export function createAdmittedHomeCloudInvocation(params: Readonly<{
         });
     }
 
-    let materializer: ReturnType<typeof acquireMaterializer> | undefined;
     return {
         requester,
         signal,
@@ -68,7 +67,7 @@ export function createAdmittedHomeCloudInvocation(params: Readonly<{
                 && !sameQualifiedConnectedAccountRef(credentialSelection.ref, options.expectedAccount))) {
                 throw new PluginError({ code: 'cloud_credential_missing', effectAttempted: false });
             }
-            const bind = await (materializer ??= acquireMaterializer());
+            const bind = await acquireMaterializer(options.signal);
             return await bind(request, options);
         },
     };

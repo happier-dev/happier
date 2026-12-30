@@ -74,6 +74,7 @@ describe('W12-L Automations claim & reply-handoff cost contracts', () => {
             causeKind: 'manual',
             causeTriggerKind: null,
             causeOccurredAt: now,
+            causeScheduleTimezone: null,
             causeSourceSessionId: null,
             causeSourceTurnId: null,
             causeOccurrenceKey: null,

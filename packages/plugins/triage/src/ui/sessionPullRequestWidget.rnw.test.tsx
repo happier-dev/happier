@@ -142,6 +142,37 @@ describe('Companion PR glance controls', () => {
     expect((await fixture.getAllByRole('button')).some(button => button.name === 'Try again')).toBe(false);
   });
 
+  it.each([
+    { failure: { class: 'transient', code: 'watchUnavailable' }, canRetry: true },
+    { failure: { class: 'permission', code: 'sessionUnavailable' }, canRetry: false },
+  ])('offers Retry in the Companion PR glance according to the $failure.class read refusal', async ({ failure, canRetry }) => {
+    let current = SessionPullRequestStatusResourceResultV1Schema.parse({ kind: 'unavailable', sessionId: SESSION_ID, failure });
+    let digest = `sha256:${'a'.repeat(64)}`;
+    const fixture = await mountGlance(() => { throw new Error('Retry reads the Resource'); }, {
+      handlers: {
+        readResource: () => ({
+          contentType: 'application/json',
+          digest,
+          bytes: new TextEncoder().encode(JSON.stringify(current)),
+        }),
+        watchResource: () => ({ digest }),
+      },
+    });
+    await fixture.getByText('Pull request status can’t be read');
+    await act(async () => { await fixture.press(await fixture.findByRole('button', { name: 'Details' })); });
+    await fixture.getByText(failure.code);
+    if (!canRetry) {
+      expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+      return;
+    }
+    const retry = await fixture.findByRole('button', { name: 'Try again' });
+    current = SessionPullRequestStatusResourceResultV1Schema.parse(snapshot);
+    digest = `sha256:${'b'.repeat(64)}`;
+    await act(async () => { await fixture.press(retry); });
+    expect(document.querySelector('[data-testid="pr-glance"]')?.textContent).toContain('acme/widgets #42');
+    expect(await fixture.queryByRole('button', { name: 'Try again' })).toBeUndefined();
+  });
+
   it('keeps the composer empty while a PR link is loading or its read fails and retires its demand', async () => {
     let rejectRead!: (reason: Error) => void;
     let reads = 0;

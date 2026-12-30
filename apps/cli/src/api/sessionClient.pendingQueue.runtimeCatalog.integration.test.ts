@@ -61,6 +61,7 @@ import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecyc
 import {
     bindApiSessionSocketPairMock as bindApiSessionSocketPairHarness,
     createApiSessionSocketStub,
+    createSessionRuntimeActivityHomeStub,
     resolveApiSessionSocketDefaultAck,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
@@ -789,6 +790,104 @@ describe('ApiSessionClient pending queue materialization', () => {
             foregroundState: 'active_unsteerable',
         });
     });
+
+    it.each(['applied', 'refused', 'replayed', 'reconnected', 'newer-push', 'publisher-changed', 'unsettled'] as const)(
+        'orders the turn status read and pending claim after a %s terminal',
+        async (terminal) => {
+            const questions: string[] = [];
+            const terminalAck = Promise.withResolvers<void>();
+            let publisherChanged = false;
+            const activity = createSessionRuntimeActivityHomeStub({ machineId: 'test-machine' });
+            const sessionSocket = createApiSessionSocketStub({
+                connected: true,
+                disconnectReason: 'transport close',
+                emitWithAck: async (event, payload) => {
+                    if (event === 'session-turn-mutation') {
+                        questions.push('terminal');
+                        if (terminal === 'unsettled') await terminalAck.promise;
+                        return {
+                            result: 'success', applied: terminal !== 'refused' && terminal !== 'replayed',
+                            receipt: { ...(payload as object), decision: terminal === 'refused' ? 'stale-terminal' : 'applied', appliedAt: 2 },
+                        };
+                    }
+                    if (event === 'session-publisher-authority-check') {
+                        questions.push('publisher');
+                        return publisherChanged ? { status: 'superseded', sessionId: mockSession.id } : {
+                            status: 'current', sessionId: mockSession.id,
+                            publisherPrecondition: { machineId: 'test-machine', committedFenceMs: 1, publisherGeneration: '1' },
+                        };
+                    }
+                    if (event === 'pending-materialize-next') {
+                        questions.push('claim');
+                        return { ok: true, didMaterialize: false, deferredReason: 'waiting_for_foreground_turn' };
+                    }
+                    return activity.answer(event, payload) ?? resolveApiSessionSocketDefaultAck(event, payload);
+                },
+            });
+            bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub() });
+            sessionSnapshotHttpResponse = createSessionSnapshotHttpResponse({
+                pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 4, latestTurnStatus: 'completed',
+            });
+            const client = createClient(createMockSession({ pendingCount: 1, pendingVersion: 4, latestTurnStatus: 'in_progress' }));
+            await waitForPendingInputContract(client);
+            await client.activateDurableMutationDelivery();
+            if (terminal === 'reconnected') {
+                await client.enqueueRegisteredSessionStateFieldMutation({
+                    v: 1, sessionId: client.sessionId, mutationId: 'activity-idle', fieldId: 'runtime.activity',
+                    deliveryClass: 'durable_best_effort', op: { kind: 'set', value: { state: 'idle', activeCount: 0 } },
+                    source: 'runtime', observedAt: 1,
+                });
+            }
+            if (terminal === 'publisher-changed') await client.checkCurrentPublisherAuthority();
+            const publishedQuestions = terminal === 'publisher-changed' ? ['publisher', 'terminal'] : ['terminal'];
+            const publication = client.enqueueSessionTurnMutation({
+                v: 1, sessionId: mockSession.id, mutationId: 'mutation-complete-1', action: 'complete',
+                turnId: 'turn-1', observedAt: 2,
+            });
+            await vi.waitFor(() => expect(questions).toEqual(publishedQuestions));
+            if (terminal !== 'unsettled') await publication;
+            if (terminal === 'publisher-changed') {
+                publisherChanged = true;
+                await client.checkCurrentPublisherAuthority();
+            }
+            if (terminal === 'newer-push') {
+                sessionSocket.trigger('update', {
+                    id: 'later-turn-update', seq: 5, createdAt: 3,
+                    body: { t: 'update-session', id: mockSession.id, latestTurnId: 'turn-2',
+                        latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: 3 },
+                });
+            }
+            if (terminal === 'reconnected') {
+                const epoch = client.getEphemeralStreamConnectionEpoch();
+                sessionSocket.disconnect();
+                sessionSocket.connect();
+                await vi.waitFor(async () => {
+                    expect(client.getEphemeralStreamConnectionEpoch()).toBeGreaterThan(epoch);
+                    await waitForPendingInputContract(client);
+                });
+            }
+            const get = vi.mocked(axios.get);
+            const getImplementation = get.getMockImplementation()!;
+            get.mockImplementation((...args) => {
+                if (isSessionSnapshotUrl(args[0]) && args[1]?.headers?.['X-Happier-Request-Purpose'] === 'session-detail:explicit-drain') {
+                    questions.push('turn-status');
+                }
+                return getImplementation(...args);
+            });
+            try {
+                await expect(client.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'no_pending' });
+            } finally {
+                terminalAck.resolve();
+                await publication;
+            }
+            expect(questions).toEqual([
+                ...publishedQuestions,
+                ...(terminal === 'publisher-changed' ? ['publisher'] : []),
+                ...(terminal === 'applied' ? [] : ['turn-status']),
+                'claim',
+            ]);
+        },
+    );
 
     it('retries a pending message instead of stranding it when durable turn status refresh fails', async () => {
         const sessionSocket = createApiSessionSocketStub({

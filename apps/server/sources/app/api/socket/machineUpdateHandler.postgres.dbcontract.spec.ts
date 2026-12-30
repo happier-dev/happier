@@ -242,6 +242,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")(
                 config: { enabled: true, instanceId: 'presence-admission' },
                 redis: {
                     eval: vi.fn(),
+                    pipeline: () => { throw new Error('Expected only ownership reads'); },
                     hmget: vi.fn(async () => {
                         transactionsAtOwnershipRead.push(transactions);
                         if (disconnectDuringOwnershipRead) fixture.socket.connected = false;

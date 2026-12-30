@@ -123,12 +123,25 @@ describe('Team overview on a Home that sells plans', () => {
     if (platform === 'web') {
       expect(ids(screen)).toContain('team-overview-attention-seat-review:seat-1');
       expect(text).toContain('teams.billing.overviewSeats(count=6,total=$120)');
+      expect(text).toContain('teams.billing.attentionBody(role=teams.billing.asMember,price=$24)');
     } else {
       expect(ids(screen)).not.toContain('team-overview-attention-seat-review:seat-1');
       expect(text).not.toContain('$120');
     }
     expect(text).toContain('teams.usage.overviewNear');
     expect(ids(screen)).not.toContain('team-overview-usage-notice');
+    await screen.unmount();
+  });
+
+  it('shows a pending request without a monthly increase when a prepaid seat is available', async () => {
+    const serverId = await home({ viewRoster: true, manageMembers: true, manageOwners: true });
+    harness.answer(serverId, SEATS_PATH, { body: seats({
+      activeMemberCount: 6, nextBillSeatCount: undefined, nextSeatDueNowMinor: 0, nextSeatBuysSeat: false,
+    }) });
+    const screen = await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>);
+
+    await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-attention-seat:seat-1'));
+    expect(screen.getTextContent()).toContain('teams.billing.attentionBody(role=teams.billing.asMember,price=null)');
     await screen.unmount();
   });
 

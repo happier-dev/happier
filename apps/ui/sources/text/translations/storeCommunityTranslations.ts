@@ -92,6 +92,8 @@ export type StoreCommunityTranslation = Readonly<{
     newVersionNotice: (params: Name) => string;
     restrictedVersionNotice: string;
     primary: string;
+    primaryTo: (params: Name) => string;
+    newListing: string;
     liveTitle: (params: Name) => string;
     liveSubtitle: string;
     openListing: string;
@@ -103,6 +105,7 @@ export type StoreCommunityTranslation = Readonly<{
       byline_changed: string;
       invalid_payload: string;
       unknown_gallery_key: string;
+      gallery_changed: string;
       listing_unavailable: string;
       not_found: string;
       too_large: string;
@@ -120,6 +123,10 @@ export type StoreCommunityTranslation = Readonly<{
     status: Readonly<{ live: string; restricted: string; withdrawn: string }>;
     row: (params: RowFacts) => string;
     reports: (params: Count) => string;
+    /** The wide list's column heads. */
+    columns: Readonly<{ listing: string; status: string; reports: string; updated: string }>;
+    /** The page's own action: it opens the person's things, where Share leads to Publish to Store. */
+    publishListing: string;
     restrictedTitle: (params: Name) => string;
     restrictedBody: (params: Reason) => string;
     appeal: string;
@@ -136,6 +143,7 @@ export type StoreCommunityTranslation = Readonly<{
     kindLocked: string;
     versionsTitle: string;
     versionsHint: string;
+    publishFromRepository: string;
     current: string;
     withdraw: string;
     withdrawTitle: (params: Name) => string;
@@ -211,7 +219,7 @@ const en: StoreCommunityTranslation = {
     destinationHint: 'Where this public listing is published.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Catalog file',
-    destinationFileHint: 'For your own static catalog, without images, tags or the long description.',
+    destinationFileHint: 'Saves a file for a catalog you host yourself. Images, tags and the long description are left out.',
     saveFile: 'Save file',
     file: {
       summaryHint: 'One or two sentences.',
@@ -284,6 +292,8 @@ const en: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `This becomes a new version of “${name}”. It is public and not encrypted.`,
     restrictedVersionNotice: 'This new version is not encrypted. It stays restricted during review and can become public if the listing is restored.',
     primary: 'Publish',
+    primaryTo: ({ name }) => `Publish to ${name}`,
+    newListing: 'New',
     liveTitle: ({ name }) => `“${name}” is live`,
     liveSubtitle:
       'Anyone can find, use and remix it. Change its details any time in My listings; changing the content publishes a new version.',
@@ -298,6 +308,8 @@ const en: StoreCommunityTranslation = {
         'Your public profile shows a different name. Use that name as the byline.',
       invalid_payload: 'The Store couldn’t accept this content.',
       unknown_gallery_key: "An image no longer belongs to this listing.",
+      gallery_changed:
+        'The pictures were changed somewhere else. Your changes are still here. Save again to apply them.',
       listing_unavailable: 'This listing can’t take changes right now.',
       not_found: 'Publishing to the Store is off on this Home.',
       too_large: 'This is too large to publish.',
@@ -318,6 +330,8 @@ const en: StoreCommunityTranslation = {
     loadFailed: 'Your listings couldn’t be loaded.',
     status: { live: 'Live', restricted: 'Restricted', withdrawn: 'Withdrawn' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Listing', status: 'Status', reports: 'Reports', updated: 'Updated' },
+    publishListing: 'Publish a listing',
     reports: ({ count }) => (count === 1 ? '1 report' : `${count} reports`),
     restrictedTitle: ({ name }) => `${name} is restricted`,
     restrictedBody: ({ reason }) =>
@@ -337,6 +351,7 @@ const en: StoreCommunityTranslation = {
     kindLocked:
       'Set when you first published. To publish another kind, publish a new listing.',
     versionsTitle: 'Content and versions',
+    publishFromRepository: "Open the Design in its repository and publish it from Share.",
     versionsHint:
       'Publishing changed content from the original adds a version. Each version is frozen; followers see what changed and choose whether to apply it.',
     current: 'Current',
@@ -406,7 +421,7 @@ const ca: StoreCommunityTranslation = {
     destinationHint: 'On es publica aquesta fitxa pública.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Fitxer de catàleg',
-    destinationFileHint: 'Per al teu catàleg estàtic, sense imatges, etiquetes ni descripció llarga.',
+    destinationFileHint: 'Desa un fitxer per a un catàleg que allotges tu. No inclou les imatges, les etiquetes ni la descripció llarga.',
     saveFile: 'Desa el fitxer',
     file: {
       summaryHint: 'Una o dues frases.',
@@ -479,6 +494,8 @@ const ca: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Això serà una versió nova de “${name}”. És pública i no està xifrada.`,
     restrictedVersionNotice: 'Aquesta versió nova no està xifrada. Continua restringida durant la revisió i es pot fer pública si es restaura la fitxa.',
     primary: 'Publica',
+    primaryTo: ({ name }) => `Publica a ${name}`,
+    newListing: 'Nou',
     liveTitle: ({ name }) => `«${name}» ja és en línia`,
     liveSubtitle:
       'Tothom el pot trobar, fer servir i remesclar. Canvia’n els detalls quan vulguis a Els meus anuncis; si en canvies el contingut, es publica una versió nova.',
@@ -493,6 +510,8 @@ const ca: StoreCommunityTranslation = {
         'El teu perfil públic mostra un altre nom. Fes servir aquest nom com a signatura.',
       invalid_payload: 'La Store no ha pogut acceptar aquest contingut.',
       unknown_gallery_key: "Una imatge ja no pertany a aquest anunci.",
+      gallery_changed:
+        'Les imatges s’han canviat en un altre lloc. Els teus canvis encara són aquí. Desa de nou per aplicar-los.',
       listing_unavailable: 'Aquest anunci no pot rebre canvis ara mateix.',
       not_found: 'La publicació a la Store està desactivada en aquest Home.',
       too_large: 'És massa gran per publicar-lo.',
@@ -512,6 +531,8 @@ const ca: StoreCommunityTranslation = {
     loadFailed: 'No s’han pogut carregar els teus anuncis.',
     status: { live: 'En línia', restricted: 'Restringit', withdrawn: 'Retirat' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Anunci', status: 'Estat', reports: 'Informes', updated: 'Actualitzat' },
+    publishListing: 'Publica un anunci',
     reports: ({ count }) => (count === 1 ? '1 informe' : `${count} informes`),
     restrictedTitle: ({ name }) => `${name} està restringit`,
     restrictedBody: ({ reason }) =>
@@ -531,6 +552,7 @@ const ca: StoreCommunityTranslation = {
     kindLocked:
       'Es fixa quan publiques per primer cop. Per publicar un altre tipus, publica un anunci nou.',
     versionsTitle: 'Versions',
+    publishFromRepository: "Obre el disseny al seu repositori i publica’l des de Comparteix.",
     versionsHint:
       'Si publiques contingut diferent de l’original, aquí s’hi afegeix una versió.',
     current: 'Actual',
@@ -600,7 +622,7 @@ const de: StoreCommunityTranslation = {
     destinationHint: 'Wo dieser öffentliche Eintrag veröffentlicht wird.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Katalogdatei',
-    destinationFileHint: 'Für deinen eigenen statischen Katalog, ohne Bilder, Tags und lange Beschreibung.',
+    destinationFileHint: 'Speichert eine Datei für einen Katalog, den du selbst hostest. Bilder, Tags und die lange Beschreibung fehlen darin.',
     saveFile: 'Datei speichern',
     file: {
       summaryHint: 'Ein bis zwei Sätze.',
@@ -673,6 +695,8 @@ const de: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Dies wird eine neue Version von „${name}“. Sie ist öffentlich und nicht verschlüsselt.`,
     restrictedVersionNotice: 'Diese neue Version ist nicht verschlüsselt. Sie bleibt während der Prüfung eingeschränkt und kann öffentlich werden, wenn der Eintrag wiederhergestellt wird.',
     primary: 'Veröffentlichen',
+    primaryTo: ({ name }) => `In ${name} veröffentlichen`,
+    newListing: 'Neu',
     liveTitle: ({ name }) => `„${name}“ ist online`,
     liveSubtitle:
       'Jeder kann es finden, nutzen und remixen. Ändere die Details jederzeit unter Meine Einträge; ändert sich der Inhalt, wird eine neue Version veröffentlicht.',
@@ -687,6 +711,8 @@ const de: StoreCommunityTranslation = {
         'Dein öffentliches Profil zeigt einen anderen Namen. Verwende diesen Namen als Autorennamen.',
       invalid_payload: 'Der Store konnte diesen Inhalt nicht annehmen.',
       unknown_gallery_key: "Ein Bild gehört nicht mehr zu diesem Eintrag.",
+      gallery_changed:
+        'Die Bilder wurden woanders geändert. Deine Änderungen sind noch da. Speichere noch einmal, um sie zu übernehmen.',
       listing_unavailable: 'Dieser Eintrag kann gerade nicht geändert werden.',
       not_found: 'Das Veröffentlichen im Store ist in diesem Home deaktiviert.',
       too_large: 'Das ist zu groß zum Veröffentlichen.',
@@ -706,6 +732,8 @@ const de: StoreCommunityTranslation = {
     loadFailed: 'Deine Einträge konnten nicht geladen werden.',
     status: { live: 'Online', restricted: 'Eingeschränkt', withdrawn: 'Zurückgezogen' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Eintrag', status: 'Status', reports: 'Meldungen', updated: 'Aktualisiert' },
+    publishListing: 'Eintrag veröffentlichen',
     reports: ({ count }) => (count === 1 ? '1 Meldung' : `${count} Meldungen`),
     restrictedTitle: ({ name }) => `${name} ist eingeschränkt`,
     restrictedBody: ({ reason }) =>
@@ -725,6 +753,7 @@ const de: StoreCommunityTranslation = {
     kindLocked:
       'Wird bei der ersten Veröffentlichung festgelegt. Für eine andere Art veröffentliche einen neuen Eintrag.',
     versionsTitle: 'Versionen',
+    publishFromRepository: "Öffne das Design in seinem Repository und veröffentliche es über Teilen.",
     versionsHint:
       'Wenn du geänderten Inhalt veröffentlichst, kommt hier eine Version hinzu.',
     current: 'Aktuell',
@@ -794,7 +823,7 @@ const es: StoreCommunityTranslation = {
     destinationHint: 'Dónde se publica esta ficha pública.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Archivo de catálogo',
-    destinationFileHint: 'Para tu propio catálogo estático, sin imágenes, etiquetas ni descripción larga.',
+    destinationFileHint: 'Guarda un archivo para un catálogo que alojas tú. No incluye las imágenes, las etiquetas ni la descripción larga.',
     saveFile: 'Guardar archivo',
     file: {
       summaryHint: 'Una o dos frases.',
@@ -867,6 +896,8 @@ const es: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Esto será una nueva versión de “${name}”. Es pública y no está cifrada.`,
     restrictedVersionNotice: 'Esta nueva versión no está cifrada. Sigue restringida durante la revisión y puede hacerse pública si se restaura la ficha.',
     primary: 'Publicar',
+    primaryTo: ({ name }) => `Publicar en ${name}`,
+    newListing: 'Nuevo',
     liveTitle: ({ name }) => `«${name}» ya está publicado`,
     liveSubtitle:
       'Cualquiera puede encontrarlo, usarlo y remezclarlo. Cambia sus detalles cuando quieras en Mis publicaciones; si cambias el contenido, se publica una versión nueva.',
@@ -881,6 +912,8 @@ const es: StoreCommunityTranslation = {
         'Tu perfil público muestra otro nombre. Usa ese nombre como firma.',
       invalid_payload: 'La Store no ha podido aceptar este contenido.',
       unknown_gallery_key: "Una imagen ya no pertenece a esta publicación.",
+      gallery_changed:
+        'Las imágenes se han cambiado en otro lugar. Tus cambios siguen aquí. Guarda de nuevo para aplicarlos.',
       listing_unavailable: 'Esta publicación no admite cambios ahora mismo.',
       not_found: 'Publicar en la Store está desactivado en este Home.',
       too_large: 'Es demasiado grande para publicarlo.',
@@ -900,6 +933,8 @@ const es: StoreCommunityTranslation = {
     loadFailed: 'No se han podido cargar tus publicaciones.',
     status: { live: 'Publicado', restricted: 'Restringido', withdrawn: 'Retirado' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Publicación', status: 'Estado', reports: 'Denuncias', updated: 'Actualizado' },
+    publishListing: 'Publicar algo',
     reports: ({ count }) => (count === 1 ? '1 denuncia' : `${count} denuncias`),
     restrictedTitle: ({ name }) => `${name} está restringido`,
     restrictedBody: ({ reason }) =>
@@ -919,6 +954,7 @@ const es: StoreCommunityTranslation = {
     kindLocked:
       'Se fija cuando publicas por primera vez. Para publicar otro tipo, crea una publicación nueva.',
     versionsTitle: 'Versiones',
+    publishFromRepository: "Abre el diseño en su repositorio y publícalo desde Compartir.",
     versionsHint:
       'Si publicas contenido distinto del original, aquí se añade una versión.',
     current: 'Actual',
@@ -988,7 +1024,7 @@ const fr: StoreCommunityTranslation = {
     destinationHint: 'Où cette fiche publique est publiée.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Fichier de catalogue',
-    destinationFileHint: 'Pour votre propre catalogue statique, sans images, tags ni description longue.',
+    destinationFileHint: 'Enregistre un fichier pour un catalogue que tu héberges toi-même. Les images, les tags et la description longue n’y sont pas.',
     saveFile: 'Enregistrer le fichier',
     file: {
       summaryHint: 'Une ou deux phrases.',
@@ -1061,6 +1097,8 @@ const fr: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Ceci devient une nouvelle version de “${name}”. Elle est publique et non chiffrée.`,
     restrictedVersionNotice: 'Cette nouvelle version n’est pas chiffrée. Elle reste restreinte pendant l’examen et peut devenir publique si la fiche est rétablie.',
     primary: 'Publier',
+    primaryTo: ({ name }) => `Publier dans ${name}`,
+    newListing: 'Nouveau',
     liveTitle: ({ name }) => `« ${name} » est en ligne`,
     liveSubtitle:
       'Tout le monde peut le trouver, l’utiliser et le remixer. Modifiez ses détails à tout moment dans Mes fiches ; changer le contenu publie une nouvelle version.',
@@ -1075,6 +1113,8 @@ const fr: StoreCommunityTranslation = {
         'Votre profil public affiche un autre nom. Utilisez ce nom comme signature.',
       invalid_payload: 'Le Store n’a pas pu accepter ce contenu.',
       unknown_gallery_key: "Une image ne fait plus partie de cette fiche.",
+      gallery_changed:
+        'Les images ont été modifiées ailleurs. Vos modifications sont toujours là. Enregistrez à nouveau pour les appliquer.',
       listing_unavailable: 'Cette fiche ne peut pas être modifiée pour le moment.',
       not_found: 'La publication dans le Store est désactivée sur ce Home.',
       too_large: 'C’est trop volumineux pour être publié.',
@@ -1094,6 +1134,8 @@ const fr: StoreCommunityTranslation = {
     loadFailed: 'Impossible de charger vos fiches.',
     status: { live: 'En ligne', restricted: 'Restreinte', withdrawn: 'Retirée' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Fiche', status: 'État', reports: 'Signalements', updated: 'Mise à jour' },
+    publishListing: 'Publier une fiche',
     reports: ({ count }) => (count === 1 ? '1 signalement' : `${count} signalements`),
     restrictedTitle: ({ name }) => `${name} est restreint`,
     restrictedBody: ({ reason }) =>
@@ -1113,6 +1155,7 @@ const fr: StoreCommunityTranslation = {
     kindLocked:
       'Défini à la première publication. Pour publier un autre type, créez une nouvelle fiche.',
     versionsTitle: 'Versions',
+    publishFromRepository: "Ouvre le design dans son dépôt et publie-le depuis Partager.",
     versionsHint:
       'Publier un contenu modifié par rapport à l’original ajoute une version ici.',
     current: 'Actuelle',
@@ -1182,7 +1225,7 @@ const it: StoreCommunityTranslation = {
     destinationHint: 'Dove viene pubblicata questa scheda pubblica.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'File di catalogo',
-    destinationFileHint: 'Per il tuo catalogo statico, senza immagini, tag né descrizione lunga.',
+    destinationFileHint: 'Salva un file per un catalogo che ospiti tu. Immagini, tag e descrizione lunga non sono inclusi.',
     saveFile: 'Salva file',
     file: {
       summaryHint: 'Una o due frasi.',
@@ -1255,6 +1298,8 @@ const it: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Questa diventa una nuova versione di “${name}”. È pubblica e non cifrata.`,
     restrictedVersionNotice: 'Questa nuova versione non è cifrata. Rimane soggetta a restrizioni durante la verifica e può diventare pubblica se la scheda viene ripristinata.',
     primary: 'Pubblica',
+    primaryTo: ({ name }) => `Pubblica in ${name}`,
+    newListing: 'Nuovo',
     liveTitle: ({ name }) => `«${name}» è online`,
     liveSubtitle:
       'Chiunque può trovarlo, usarlo e remixarlo. Cambia i dettagli quando vuoi in Le mie schede; modificare il contenuto pubblica una nuova versione.',
@@ -1269,6 +1314,8 @@ const it: StoreCommunityTranslation = {
         'Il tuo profilo pubblico mostra un altro nome. Usa quel nome come firma.',
       invalid_payload: 'Lo Store non ha potuto accettare questo contenuto.',
       unknown_gallery_key: "Un’immagine non appartiene più a questa scheda.",
+      gallery_changed:
+        'Le immagini sono state modificate altrove. Le tue modifiche sono ancora qui. Salva di nuovo per applicarle.',
       listing_unavailable: 'Questa scheda non può essere modificata in questo momento.',
       not_found: 'La pubblicazione nello Store è disattivata su questo Home.',
       too_large: 'È troppo grande per essere pubblicato.',
@@ -1288,6 +1335,8 @@ const it: StoreCommunityTranslation = {
     loadFailed: 'Non è stato possibile caricare le tue schede.',
     status: { live: 'Online', restricted: 'Limitata', withdrawn: 'Ritirata' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Scheda', status: 'Stato', reports: 'Segnalazioni', updated: 'Aggiornata' },
+    publishListing: 'Pubblica una scheda',
     reports: ({ count }) => (count === 1 ? '1 segnalazione' : `${count} segnalazioni`),
     restrictedTitle: ({ name }) => `${name} è limitato`,
     restrictedBody: ({ reason }) =>
@@ -1307,6 +1356,7 @@ const it: StoreCommunityTranslation = {
     kindLocked:
       'Fissato alla prima pubblicazione. Per pubblicare un altro tipo, crea una nuova scheda.',
     versionsTitle: 'Versioni',
+    publishFromRepository: "Apri il design nel suo repository e pubblicalo da Condividi.",
     versionsHint:
       'Pubblicare contenuto diverso dall’originale aggiunge qui una versione.',
     current: 'Attuale',
@@ -1376,7 +1426,7 @@ const ja: StoreCommunityTranslation = {
     destinationHint: 'この公開リスティングの公開先。',
     destinationAccountService: 'Happier Community',
     destinationFile: 'カタログファイル',
-    destinationFileHint: '自分の静的カタログ用です。画像、タグ、詳しい説明は含まれません。',
+    destinationFileHint: '自分でホストするカタログ用のファイルを保存します。画像、タグ、詳しい説明は含まれません。',
     saveFile: 'ファイルを保存',
     file: {
       summaryHint: '1〜2 文で。',
@@ -1449,6 +1499,8 @@ const ja: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `「${name}」の新しいバージョンになります。公開され、暗号化されません。`,
     restrictedVersionNotice: 'この新しいバージョンは暗号化されません。審査中は公開が制限され、掲載が復元されると公開されることがあります。',
     primary: '公開',
+    primaryTo: ({ name }) => `${name}に公開`,
+    newListing: '新着',
     liveTitle: ({ name }) => `「${name}」を公開しました`,
     liveSubtitle:
       '誰でも見つけて、使って、リミックスできます。詳細は「自分の掲載」からいつでも変更できます。内容を変更すると新しいバージョンが公開されます。',
@@ -1463,6 +1515,8 @@ const ja: StoreCommunityTranslation = {
         '公開プロフィールに別の名前が表示されています。その名前を表記名にしてください。',
       invalid_payload: 'Store がこの内容を受け付けられませんでした。',
       unknown_gallery_key: "この掲載に含まれなくなった画像があります。",
+      gallery_changed:
+        '画像が別の場所で変更されました。あなたの変更は残っています。もう一度保存すると反映されます。',
       listing_unavailable: 'この掲載は現在変更できません。',
       not_found: 'この Home では Store への公開がオフになっています。',
       too_large: 'サイズが大きすぎて公開できません。',
@@ -1482,6 +1536,8 @@ const ja: StoreCommunityTranslation = {
     loadFailed: '掲載を読み込めませんでした。',
     status: { live: '公開中', restricted: '制限中', withdrawn: '取り下げ済み' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: '掲載', status: '状態', reports: '報告', updated: '更新日' },
+    publishListing: '掲載を公開',
     reports: ({ count }) => `報告 ${count} 件`,
     restrictedTitle: ({ name }) => `${name} は制限されています`,
     restrictedBody: ({ reason }) =>
@@ -1501,6 +1557,7 @@ const ja: StoreCommunityTranslation = {
     kindLocked:
       '最初に公開したときに決まります。別の種類を公開するには、新しい掲載を作成してください。',
     versionsTitle: 'バージョン',
+    publishFromRepository: "リポジトリでデザインを開き、「共有」から公開してください。",
     versionsHint:
       '元の内容から変更して公開すると、ここにバージョンが追加されます。',
     current: '現在',
@@ -1570,7 +1627,7 @@ const pl: StoreCommunityTranslation = {
     destinationHint: 'Gdzie publikowany jest ten publiczny wpis.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Plik katalogu',
-    destinationFileHint: 'Do własnego statycznego katalogu, bez obrazów, tagów i długiego opisu.',
+    destinationFileHint: 'Zapisuje plik do katalogu, który hostujesz samodzielnie. Nie zawiera obrazów, tagów ani długiego opisu.',
     saveFile: 'Zapisz plik',
     file: {
       summaryHint: 'Jedno lub dwa zdania.',
@@ -1643,6 +1700,8 @@ const pl: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `To będzie nowa wersja „${name}”. Jest publiczna i nieszyfrowana.`,
     restrictedVersionNotice: 'Ta nowa wersja nie jest szyfrowana. Pozostaje objęta ograniczeniami podczas weryfikacji i może stać się publiczna po przywróceniu wpisu.',
     primary: 'Opublikuj',
+    primaryTo: ({ name }) => `Opublikuj w ${name}`,
+    newListing: 'Nowe',
     liveTitle: ({ name }) => `„${name}” jest już opublikowane`,
     liveSubtitle:
       'Każdy może to znaleźć, używać i remiksować. Zmieniaj szczegóły w dowolnej chwili w Moich wpisach; zmiana treści publikuje nową wersję.',
@@ -1657,6 +1716,8 @@ const pl: StoreCommunityTranslation = {
         'Twój profil publiczny pokazuje inną nazwę. Użyj jej jako podpisu.',
       invalid_payload: 'Store nie mógł przyjąć tej treści.',
       unknown_gallery_key: "Jeden z obrazów nie należy już do tej oferty.",
+      gallery_changed:
+        'Obrazy zmieniono w innym miejscu. Twoje zmiany nadal tu są. Zapisz ponownie, aby je zastosować.',
       listing_unavailable: 'Ten wpis nie przyjmuje teraz zmian.',
       not_found: 'Publikowanie w Store jest wyłączone w tym Home.',
       too_large: 'To jest zbyt duże, by opublikować.',
@@ -1676,6 +1737,8 @@ const pl: StoreCommunityTranslation = {
     loadFailed: 'Nie udało się wczytać Twoich wpisów.',
     status: { live: 'Aktywny', restricted: 'Ograniczony', withdrawn: 'Wycofany' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Wpis', status: 'Stan', reports: 'Zgłoszenia', updated: 'Aktualizacja' },
+    publishListing: 'Opublikuj wpis',
     reports: ({ count }) => {
       if (count === 1) return '1 zgłoszenie';
       const lastTwo = count % 100;
@@ -1702,6 +1765,7 @@ const pl: StoreCommunityTranslation = {
     kindLocked:
       'Ustalany przy pierwszej publikacji. Aby opublikować inny rodzaj, dodaj nowy wpis.',
     versionsTitle: 'Wersje',
+    publishFromRepository: "Otwórz projekt w jego repozytorium i opublikuj go z menu Udostępnij.",
     versionsHint:
       'Opublikowanie zmienionej treści względem oryginału dodaje tutaj wersję.',
     current: 'Bieżąca',
@@ -1792,7 +1856,7 @@ const pt: StoreCommunityTranslation = {
     destinationHint: 'Onde este item público é publicado.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Arquivo de catálogo',
-    destinationFileHint: 'Para seu próprio catálogo estático, sem imagens, tags nem descrição longa.',
+    destinationFileHint: 'Salva um arquivo para um catálogo que você mesmo hospeda. Imagens, tags e a descrição longa não são incluídas.',
     saveFile: 'Salvar arquivo',
     file: {
       summaryHint: 'Uma ou duas frases.',
@@ -1865,6 +1929,8 @@ const pt: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Isto se torna uma nova versão de “${name}”. Ela é pública e não é criptografada.`,
     restrictedVersionNotice: 'Esta nova versão não é criptografada. Ela permanece restrita durante a análise e pode se tornar pública se a listagem for restaurada.',
     primary: 'Publicar',
+    primaryTo: ({ name }) => `Publicar em ${name}`,
+    newListing: 'Novo',
     liveTitle: ({ name }) => `“${name}” está no ar`,
     liveSubtitle:
       'Qualquer pessoa pode encontrar, usar e remixar. Altere os detalhes quando quiser em Minhas listagens; mudar o conteúdo publica uma nova versão.',
@@ -1879,6 +1945,8 @@ const pt: StoreCommunityTranslation = {
         'Seu perfil público mostra outro nome. Use esse nome como assinatura.',
       invalid_payload: 'A Store não conseguiu aceitar este conteúdo.',
       unknown_gallery_key: "Uma imagem já não pertence a esta publicação.",
+      gallery_changed:
+        'As imagens foram alteradas em outro lugar. Suas alterações continuam aqui. Salve de novo para aplicá-las.',
       listing_unavailable: 'Esta listagem não aceita alterações agora.',
       not_found: 'A publicação na Store está desativada neste Home.',
       too_large: 'É grande demais para publicar.',
@@ -1898,6 +1966,8 @@ const pt: StoreCommunityTranslation = {
     loadFailed: 'Não foi possível carregar suas listagens.',
     status: { live: 'No ar', restricted: 'Restrita', withdrawn: 'Retirada' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Listagem', status: 'Status', reports: 'Denúncias', updated: 'Atualização' },
+    publishListing: 'Publicar uma listagem',
     reports: ({ count }) => (count === 1 ? '1 denúncia' : `${count} denúncias`),
     restrictedTitle: ({ name }) => `${name} está restrito`,
     restrictedBody: ({ reason }) =>
@@ -1917,6 +1987,7 @@ const pt: StoreCommunityTranslation = {
     kindLocked:
       'Definido na primeira publicação. Para publicar outro tipo, crie uma nova listagem.',
     versionsTitle: 'Versões',
+    publishFromRepository: "Abra o design no repositório e publique-o em Compartilhar.",
     versionsHint:
       'Publicar um conteúdo diferente do original adiciona uma versão aqui.',
     current: 'Atual',
@@ -1986,7 +2057,7 @@ const ru: StoreCommunityTranslation = {
     destinationHint: 'Куда публикуется эта открытая карточка.',
     destinationAccountService: 'Happier Community',
     destinationFile: 'Файл каталога',
-    destinationFileHint: 'Для вашего статического каталога, без изображений, тегов и подробного описания.',
+    destinationFileHint: 'Сохраняет файл для каталога, который вы размещаете сами. Изображения, теги и подробное описание не включаются.',
     saveFile: 'Сохранить файл',
     file: {
       summaryHint: 'Одно-два предложения.',
@@ -2059,6 +2130,8 @@ const ru: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `Это станет новой версией «${name}». Она публичная и не зашифрована.`,
     restrictedVersionNotice: 'Эта новая версия не зашифрована. Доступ к ней ограничен на время проверки, но она может стать общедоступной после восстановления публикации.',
     primary: 'Опубликовать',
+    primaryTo: ({ name }) => `Опубликовать в ${name}`,
+    newListing: 'Новое',
     liveTitle: ({ name }) => `«${name}» опубликовано`,
     liveSubtitle:
       'Каждый может найти, использовать и ремиксовать. Меняйте детали в любое время в разделе «Мои публикации»; изменение содержимого публикует новую версию.',
@@ -2073,6 +2146,8 @@ const ru: StoreCommunityTranslation = {
         'В вашем публичном профиле указано другое имя. Используйте его как подпись.',
       invalid_payload: 'Store не смог принять это содержимое.',
       unknown_gallery_key: "Одно из изображений больше не относится к этой публикации.",
+      gallery_changed:
+        'Изображения изменили в другом месте. Ваши правки сохранились здесь. Сохраните ещё раз, чтобы применить их.',
       listing_unavailable: 'Эту публикацию сейчас нельзя менять.',
       not_found: 'Публикация в Store отключена в этом Home.',
       too_large: 'Слишком большой объём для публикации.',
@@ -2092,6 +2167,8 @@ const ru: StoreCommunityTranslation = {
     loadFailed: 'Не удалось загрузить ваши публикации.',
     status: { live: 'Опубликовано', restricted: 'Ограничено', withdrawn: 'Снято' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: 'Публикация', status: 'Статус', reports: 'Жалобы', updated: 'Обновлено' },
+    publishListing: 'Опубликовать',
     reports: ({ count }) => {
       const lastTwo = count % 100;
       const last = count % 10;
@@ -2117,6 +2194,7 @@ const ru: StoreCommunityTranslation = {
     kindLocked:
       'Задаётся при первой публикации. Чтобы опубликовать другой тип, создайте новую публикацию.',
     versionsTitle: 'Версии',
+    publishFromRepository: "Открой дизайн в его репозитории и опубликуй его через меню «Поделиться».",
     versionsHint:
       'Если опубликовать содержимое, отличающееся от оригинала, здесь появится версия.',
     current: 'Текущая',
@@ -2203,7 +2281,7 @@ const zhHans: StoreCommunityTranslation = {
     destinationHint: '此公开列表的发布位置。',
     destinationAccountService: 'Happier Community',
     destinationFile: '目录文件',
-    destinationFileHint: '用于您自己的静态目录，不包含图片、标签和详细说明。',
+    destinationFileHint: '保存一个文件，用于你自己托管的目录。不包含图片、标签和详细说明。',
     saveFile: '保存文件',
     file: {
       summaryHint: '一两句话。',
@@ -2273,6 +2351,8 @@ const zhHans: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `这将成为“${name}”的新版本。它是公开的，且未加密。`,
     restrictedVersionNotice: '此新版本未加密。审核期间会保持受限，如果条目恢复，则可能会公开。',
     primary: '发布',
+    primaryTo: ({ name }) => `发布到${name}`,
+    newListing: '新上架',
     liveTitle: ({ name }) => `「${name}」已上线`,
     liveSubtitle:
       '任何人都能找到、使用和二次创作。可随时在“我的条目”中修改详情；修改内容会发布新版本。',
@@ -2285,6 +2365,8 @@ const zhHans: StoreCommunityTranslation = {
       byline_changed: '你的公开资料显示的是另一个名字。请使用该名字作为署名。',
       invalid_payload: 'Store 无法接受此内容。',
       unknown_gallery_key: "有一张图片已不属于此条目。",
+      gallery_changed:
+        '图片已在别处更改。你的更改仍在这里。再次保存即可应用。',
       listing_unavailable: '此条目目前无法修改。',
       not_found: '此 Home 已关闭发布到 Store。',
       too_large: '内容太大，无法发布。',
@@ -2303,6 +2385,8 @@ const zhHans: StoreCommunityTranslation = {
     loadFailed: '无法加载你的条目。',
     status: { live: '已上线', restricted: '受限', withdrawn: '已撤下' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: '条目', status: '状态', reports: '举报', updated: '更新' },
+    publishListing: '发布条目',
     reports: ({ count }) => `${count} 条举报`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
@@ -2321,6 +2405,7 @@ const zhHans: StoreCommunityTranslation = {
     kindLabel: '类型',
     kindLocked: '首次发布时确定。如需发布其他类型，请新建一个条目。',
     versionsTitle: '版本',
+    publishFromRepository: "在设计所在的仓库中打开它，然后通过“分享”发布。",
     versionsHint: '发布与原始内容不同的内容时，会在这里新增一个版本。',
     current: '当前',
     withdraw: '撤下条目…',
@@ -2387,7 +2472,7 @@ const zhHant: StoreCommunityTranslation = {
     destinationHint: '此公開清單的發佈位置。',
     destinationAccountService: 'Happier Community',
     destinationFile: '目錄檔案',
-    destinationFileHint: '用於您自己的靜態目錄，不包含圖片、標籤和詳細說明。',
+    destinationFileHint: '儲存一個檔案，用於你自己託管的目錄。不包含圖片、標籤和詳細說明。',
     saveFile: '儲存檔案',
     file: {
       summaryHint: '一兩句話。',
@@ -2457,6 +2542,8 @@ const zhHant: StoreCommunityTranslation = {
     newVersionNotice: ({ name }) => `這將成為「${name}」的新版本。它是公開的，且未加密。`,
     restrictedVersionNotice: '這個新版本未加密。審查期間會維持限制，如果項目恢復上架，則可能會公開。',
     primary: '發佈',
+    primaryTo: ({ name }) => `發佈到${name}`,
+    newListing: '新上架',
     liveTitle: ({ name }) => `「${name}」已上線`,
     liveSubtitle:
       '任何人都能找到、使用和二次創作。可隨時在「我的項目」中修改詳細資料；修改內容會發佈新版本。',
@@ -2469,6 +2556,8 @@ const zhHant: StoreCommunityTranslation = {
       byline_changed: '你的公開個人檔案顯示的是另一個名字。請使用該名字作為署名。',
       invalid_payload: 'Store 無法接受此內容。',
       unknown_gallery_key: "有一張圖片已不屬於此項目。",
+      gallery_changed:
+        '圖片已在其他地方變更。你的變更仍在這裡。再次儲存即可套用。',
       listing_unavailable: '此項目目前無法修改。',
       not_found: '此 Home 已關閉發佈到 Store。',
       too_large: '內容太大，無法發佈。',
@@ -2487,6 +2576,8 @@ const zhHant: StoreCommunityTranslation = {
     loadFailed: '無法載入你的項目。',
     status: { live: '已上線', restricted: '受限', withdrawn: '已下架' },
     row: ({ kind, version, licence }) => `${kind} · v${version} · ${licence}`,
+    columns: { listing: '項目', status: '狀態', reports: '檢舉', updated: '更新' },
+    publishListing: '發佈項目',
     reports: ({ count }) => `${count} 則檢舉`,
     restrictedTitle: ({ name }) => `${name} 已受限`,
     restrictedBody: ({ reason }) =>
@@ -2505,6 +2596,7 @@ const zhHant: StoreCommunityTranslation = {
     kindLabel: '類型',
     kindLocked: '首次發佈時確定。如需發佈其他類型，請新增一個項目。',
     versionsTitle: '版本',
+    publishFromRepository: "在設計所在的儲存庫中開啟它，再透過「分享」發佈。",
     versionsHint: '發佈與原始內容不同的內容時，會在這裡新增一個版本。',
     current: '目前',
     withdraw: '下架項目…',

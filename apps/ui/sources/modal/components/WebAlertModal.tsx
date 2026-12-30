@@ -8,6 +8,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { FactRows } from '@/components/ui/text/FactRows';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
 import { ModalCardFrame } from './card/ModalCardFrame';
@@ -82,6 +83,39 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     facts: {
         marginTop: theme.space.s12,
+    },
+    // Everybody the choice affects stands in one inset panel, as the toggle's option does.
+    people: {
+        marginTop: theme.space.s12,
+        padding: theme.space.s12,
+        gap: theme.space.s8,
+        borderRadius: theme.borderRadius.md,
+        backgroundColor: theme.colors.surface.inset,
+    },
+    note: {
+        marginTop: theme.space.s12,
+        textAlign: 'center',
+        color: theme.colors.text.secondary,
+    },
+    peopleLabel: {
+        color: theme.colors.text.secondary,
+    },
+    laterPeopleLabel: {
+        marginTop: theme.space.s8,
+    },
+    person: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s12,
+    },
+    personWords: {
+        flex: 1,
+    },
+    personName: {
+        color: theme.colors.text.primary,
+    },
+    personDetail: {
+        color: theme.colors.text.secondary,
     },
 }));
 
@@ -213,6 +247,25 @@ export function WebAlertModal({ config, onClose, onConfirm, showBackdrop = true,
                     {isConfirm && config.facts && config.facts.length > 0 ? (
                         <FactRows facts={config.facts} style={styles.facts} />
                     ) : null}
+                    {isConfirm && config.people && config.people.length > 0 ? (
+                        <View style={styles.people}>
+                            {config.people.map((group, index) => (
+                                <React.Fragment key={group.label}>
+                                    <Text variant="meta" emphasis="semiBold" style={[styles.peopleLabel, index > 0 ? styles.laterPeopleLabel : null]}>{group.label}</Text>
+                                    {group.people.map(person => (
+                                        <View key={person.id} style={styles.person}>
+                                            <Avatar id={person.id} size={26} />
+                                            <View style={styles.personWords}>
+                                                <Text variant="body" emphasis="semiBold" style={styles.personName}>{person.name}</Text>
+                                                {person.detail ? <Text variant="meta" style={styles.personDetail}>{person.detail}</Text> : null}
+                                            </View>
+                                        </View>
+                                    ))}
+                                </React.Fragment>
+                            ))}
+                        </View>
+                    ) : null}
+                    {isConfirm && config.note ? <Text variant="meta" style={styles.note}>{config.note}</Text> : null}
                 </View>
 
                 <ModalChoiceRow choices={buttons.map((button, index) => ({

@@ -967,6 +967,18 @@ describe('createActionExecutor (session control)', () => {
     }
   });
 
+  it.each([
+    { input: { addTagIds: ['tag-1'] }, request: { addTagIds: ['tag-1'], removeTagIds: [] } },
+    { input: { removeTagIds: ['tag-1'] }, request: { addTagIds: [], removeTagIds: ['tag-1'] } },
+  ])('binds a one-sided tag change to the existing Home request', ({ input, request }) => {
+    const parsed = getActionSpec('session.tags.set').inputSchema.parse({ sessionIds: ['s1'], ...input });
+
+    expect(bindHomeDomainActionHttpRequestV1('session.tags.set', parsed)).toEqual({
+      method: 'POST', path: '/v2/session-organization/batch',
+      body: { sessionIds: ['s1'], op: { kind: 'tags', request } },
+    });
+  });
+
   it.each(['ui', 'agent'] as const)('deletes detached history through its exact Machine owner on %s without Home or Stop', async surface => {
     const homeDomainAction = vi.fn(async () => { throw new Error('Detached history has no Home Session row'); });
     const stop = vi.fn(async () => { throw new Error('Deletion must not stop an active Run'); });
@@ -2957,6 +2969,16 @@ describe('createActionExecutor (session control)', () => {
     })).resolves.toMatchObject({ ok: false, errorCode: 'cancelled' });
   });
 
+  it('reports the blocked Pending input as the wait failure', async () => {
+    const executor = createExecutor({
+      sessionWaitIdle: async () => ({ ok: false, code: 'delivery_blocked' }),
+    });
+
+    await expect(executor.execute('session.wait.idle', { sessionId: 's1' }, {
+      surface: 'cli',
+    })).resolves.toMatchObject({ ok: false, errorCode: 'delivery_blocked', error: 'delivery_blocked' });
+  });
+
   it('executes session.wait.idle via deps.sessionWaitIdle', async () => {
     const sessionWaitIdle = vi.fn(async () => ({
       ok: true as const,
@@ -3893,6 +3915,28 @@ describe('createActionExecutor (session control)', () => {
     expect(question.mock.calls[0]?.[0]).toMatchObject({ turnId: 'turn-1', updatedPermissions: [] });
   });
 
+  it('lets only a present person give a question away or take it back', async () => {
+    const question = vi.fn<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>(async () => ({ ok: true }));
+    const executor = createExecutor({ sessionUserActionAnswer: question });
+    const occurrence = { sessionId: 'worker', requestId: 'q1', requestCreatedAt: 200 };
+    const give = { ...occurrence, disposition: 'hand_over',
+      handover: { to: { kind: 'session', sessionId: 'bot' }, message: { localId: 'm1' } } };
+    const takeBack = { ...occurrence, disposition: 'take_back', handoverLocalId: 'm1' };
+    for (const change of [give, takeBack]) {
+      expect(await executor.execute('session.user_action.answer', change, {
+        surface: 'agent', authority: 'account_automation', sessionListAccess: 'current_session', defaultSessionId: 'manager',
+        actionCaller: { kind: 'session', sessionId: 'manager', starterDepth: 0, turnDepth: 1 }, actionRequestId: 'give-1',
+        sessionInputSource: { sourceSessionId: 'manager', sourceTurnId: 'turn-1' },
+      })).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    }
+    expect(question).not.toHaveBeenCalled();
+    for (const change of [give, takeBack]) {
+      expect(await executor.execute('session.user_action.answer', change,
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } })).toMatchObject({ ok: true });
+      expect(question.mock.lastCall?.[0]).toMatchObject(change);
+    }
+  });
+
   it('passes exact plugin question occurrences, Session answers and pass-up to the question owner', async () => {
     const requests: Parameters<NonNullable<ActionExecutorDeps['sessionUserActionAnswer']>>[0][] = [];
     // The Session RPC adapter is the boundary; manager policy is deliberately
@@ -3947,7 +3991,7 @@ describe('createActionExecutor (session control)', () => {
         : { ok: false, errorCode: 'permission_request_not_found' },
     });
     const reply = { sessionId: 's1', requestId: 'q1', turnId: 'turn-1', answers: [{ question: 'Continue?', values: ['Yes'] }] };
-    const run = (occurredAt: number, input: typeof reply & { requestCreatedAt?: number } = reply) => executor.execute('session.user_action.answer', input, {
+    const run = (occurredAt: number, input: Omit<typeof reply, 'turnId'> & { turnId?: string; requestCreatedAt?: number } = reply) => executor.execute('session.user_action.answer', input, {
       surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
       workflowAutomationCause: {
         kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId: 'trigger-1', triggerRevision: 1,
@@ -3960,6 +4004,10 @@ describe('createActionExecutor (session control)', () => {
     expect(await run(100)).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
     expect(await run(100, { ...reply, requestCreatedAt: activeOccurrence }))
       .toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+    // "Answer the question" may leave out the turn; the answer still belongs to the question that started the Run.
+    const { turnId: _turnId, ...withoutTurn } = reply;
+    expect(await run(activeOccurrence, withoutTurn)).toMatchObject({ ok: true, result: { ok: true } });
+    expect(await run(100, withoutTurn)).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
   });
 
   it('does not delegate answers from descriptive, missing or bypassed Session proof', async () => {

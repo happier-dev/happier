@@ -65,17 +65,20 @@ export function formatModelCatalogRowValue(row: ModelCatalogRow): string {
     return modelCatalogStateLabel(row.state);
 }
 
+export function formatModelCatalogLanguages(languages: readonly string[] | null | undefined): string | null {
+    if (!languages?.length) return null;
+    return languages.length <= 2
+        ? languages.map((code) => getLanguageDisplayNameForCode(code)).join(', ')
+        : t('settingsVoice.local.models.languageCount', { count: languages.length });
+}
+
 /**
  * What the model covers and its size: the languages the catalog lists (left out when it lists none),
  * then the download until the model is on the machine, or the model's size once it is. Archive bytes
  * are the download; loaded artifact bytes, when reported, are the installed size.
  */
 export function formatModelCatalogRowFacts(row: ModelCatalogRow): string {
-    const languages = row.languages === null || row.languages.length === 0
-        ? null
-        : row.languages.length <= 2
-            ? row.languages.map((code) => getLanguageDisplayNameForCode(code)).join(', ')
-            : t('settingsVoice.local.models.languageCount', { count: row.languages.length });
+    const languages = formatModelCatalogLanguages(row.languages);
     if (LOADED_STATES.has(row.state)) {
         const bytes = row.loadedArtifactBytes ?? row.archiveBytes;
         const size = typeof bytes === 'number' ? formatAppDataBytes(bytes, { kind: 'storage' }) : null;

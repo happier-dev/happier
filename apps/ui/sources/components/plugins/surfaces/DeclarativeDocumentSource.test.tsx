@@ -302,6 +302,7 @@ function createDocumentHost(input: Readonly<{
         readResource: input.readResource,
         statOpenableContent: async () => unexpectedHostApiCall('statOpenableContent'),
         readOpenableContent: async () => unexpectedHostApiCall('readOpenableContent'),
+        watchOpenableContent: async () => unexpectedHostApiCall('watchOpenableContent'),
         openSurface: async () => unexpectedHostApiCall('openSurface'),
         replacePageLocation: async () => unexpectedHostApiCall('replacePageLocation'),
         setUnsavedChanges: async () => unexpectedHostApiCall('setUnsavedChanges'),
@@ -447,6 +448,7 @@ function Probe(props: Readonly<{
     return React.createElement('output', {
         readIdentity: source.readIdentity,
         readAuthorized: source.readAuthorized,
+        readPage: source.readPage,
         model: source.model,
         value,
         action: readAction(source.model),
@@ -1025,6 +1027,30 @@ describe('useDeclarativeDocumentSource', () => {
 
         expect(tree.root.findByType('output').props.value).toBe('Static dashboard');
         expect(tree.root.findByType('output').props.action).toBeNull();
+    });
+
+    it('reads the next table page through the mounted document Resource', async () => {
+        const next = { offset: 1 };
+        const table = (id: number) => ({
+            kind: 'table', rows: [],
+            columns: [{ label: 'ID', field: { path: ['id'], type: 'number' } }],
+            data: { kind: 'value', value: [{ id }] },
+            ...(id === 1 ? { next, incomplete: true } : {}),
+        });
+        const readResource = vi.fn<PluginUiHostApi['readResource']>(async (_, options) =>
+            resourceRead({ version: 1, root: table(options?.input ? 2 : 1) }));
+        const hostApi = createDocumentHost({ readResource });
+        let tree!: ReturnType<typeof create>;
+
+        await act(async () => { tree = create(renderProbe(hostApi)); await flushMicrotasks(); });
+        const probe = tree.root.findByType('output');
+        expect(probe.props.strictProjectedModel).toBe(true);
+        expect(probe.props.model.root).toMatchObject(table(1));
+        const signal = new AbortController().signal;
+        await expect(probe.props.readPage(probe.props.model.root.next, signal)).resolves.toMatchObject(table(2));
+        expect(readResource).toHaveBeenLastCalledWith('live-dashboard', { input: next, signal, fresh: true });
+        expect(probe.props.model.root).toMatchObject(table(1));
+        await act(async () => tree.unmount());
     });
 
     it('rejects an otherwise valid document when the returned Resource MIME is not exact and retains static LKG', async () => {

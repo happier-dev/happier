@@ -13,7 +13,6 @@ import {
   isGithubSuccessStatus,
   isGithubWriteResponseAmbiguous,
 } from '../errors.js';
-import { readGithubPullRequest } from '../get.js';
 import { buildGithubApiUrl, type GithubRepositoryRouteV1 } from '../locator.js';
 import { toTriageFailure } from '../mapping/protocol.js';
 import {
@@ -23,7 +22,9 @@ import {
 import type { GithubTriageEntryLocalRefV1 } from '../types.js';
 
 import type { GithubRequestedReviewersV1 } from './contracts.js';
-import type { GithubMutationDependenciesV1 } from './pullRequest.js';
+import {
+  readGithubPullRequestForMutation, reduceGithubPullRequestMutationRead, type GithubMutationDependenciesV1,
+} from './pullRequest.js';
 
 /**
  * Adding and withdrawing review requests for named people and teams.
@@ -67,11 +68,6 @@ export type GithubReviewerDeltaOutcomeV1 =
     failure?: TriageSourceFailureV1;
   }>
   | Readonly<{ kind: 'failed'; failure: TriageSourceFailureV1 }>;
-
-const ENTRY_UNAVAILABLE_FAILURE: TriageSourceFailureV1 = Object.freeze({
-  class: 'unknown',
-  code: 'github_entry_not_observed',
-});
 
 const REVIEWERS_BODY_INVALID_FAILURE: TriageSourceFailureV1 = Object.freeze({
   class: 'unsupportedContract',
@@ -191,21 +187,15 @@ async function applyGithubPullRequestReviewerDelta(
   // Identity first: the canonical read is what proves this route still holds THIS
   // entry. Cached corpus bytes explain what the user selected; they never
   // authorize the write.
-  const entry = await readGithubPullRequest(input.localRef, input.route, repositories, dependencies);
-  if (entry.observation.kind === 'unresolved') {
-    return Object.freeze({
-      kind: 'failed' as const,
-      failure: toTriageFailure(entry.observation.failure),
-    });
-  }
-  if (entry.observation.kind !== 'present') {
-    return Object.freeze({ kind: 'failed' as const, failure: ENTRY_UNAVAILABLE_FAILURE });
-  }
+  const entry = reduceGithubPullRequestMutationRead(
+    await readGithubPullRequestForMutation(input.localRef, input.route, repositories, dependencies),
+  );
+  if (!entry.ok) return Object.freeze({ kind: 'failed' as const, failure: entry.failure });
 
   const url = buildGithubApiUrl([
     'repos',
-    input.route.owner,
-    input.route.name,
+    entry.route.owner,
+    entry.route.name,
     'pulls',
     input.localRef.entryId,
     'requested_reviewers',

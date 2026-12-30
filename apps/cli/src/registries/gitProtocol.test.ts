@@ -10,7 +10,7 @@ import * as scm from '@/scm/runtime';
 import {runScmCommand} from '@/scm/runtime';
 import {createRegistryGitProtocolV1} from './gitProtocol';
 import type {RegistryFetchContextV1,RegistrySourceV1} from '@happier-dev/protocol/registries';
-import {createRegistryHostV1} from '@happier-dev/protocol/registries';
+import {checkRegistryUpstreamV1,createRegistryHostV1} from '@happier-dev/protocol/registries';
 import {createEphemeralTlsServerFixture} from '../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
 describe('Node Git registry transport',()=>{
@@ -198,6 +198,41 @@ describe('Node Git registry transport',()=>{
       const downloaded=await git.files(item.payload.skill,source);
       expect(new TextDecoder().decode(downloaded.find(file=>file.path==='SKILL.md')!.bytes)).toContain('Reviewed');
       expect(downloaded.find(file=>file.path==='asset.bin')!.bytes).toEqual(binary);
+    }finally{await rm(cwd,{recursive:true,force:true});}
+  });
+  it('checks a catalog skill at the current directory even when the commit is unchanged',async()=>{
+    const cwd=await mkdtemp(join(tmpdir(),'happier-registry-directory-'));
+    const command=async(args:string[])=>{const result=await runScmCommand({bin:'git',cwd,args});if(!result.success)throw new Error(result.stderr);return result.stdout.trim();};
+    try{
+      await command(['init']);await command(['config','user.name','Registry fixture']);await command(['config','user.email','registry-fixture@example.invalid']);
+      for(const path of ['old/example','new/example']){
+        await mkdir(join(cwd,path),{recursive:true});
+        await writeFile(join(cwd,path,'SKILL.md'),path);
+      }
+      await command(['add','.']);await command(['commit','-m','two catalog directories']);
+      const source={id:'catalog',title:'Fixture',format:'git' as const,kinds:['skill' as const],url:cwd,path:'old',
+        enabled:true,addedAt:0,origin:{kind:'user' as const},removable:true};
+      const git=createRegistryGitProtocolV1({});
+      const forbidden=async()=>{throw new Error('Git fixture must not use HTTP');};
+      const http={getJson:forbidden,getText:forbidden,getBytes:forbidden};
+      const host=createRegistryHostV1({host:'node',git,http,readSources:async()=>[source]});
+      const read=async(registry:typeof host)=>{
+        const response=await registry.fetchRequest({op:'read',kind:'skill',sourceId:source.id,itemId:'example'});
+        if(response.op!=='read'||response.item.payload.kind!=='skill')throw new Error('Expected the catalog Skill.');
+        return {...response.item,payload:response.item.payload};
+      };
+      const installed=await read(host);
+      const ref=installed.payload.skill.ref;
+      const provenance={sourceId:source.id,format:source.format,sourceUrl:source.url,itemId:'example',importedAt:1,ref};
+      const moved={...source,path:'new'};
+      const currentHost=createRegistryHostV1({host:'node',git,http,readSources:async()=>[moved]});
+      const browsed=await read(currentHost);
+      expect(browsed.payload.skill.ref).toMatchObject({kind:'gitTree',path:'new/example'});
+      expect(browsed.summary.version).toBe(installed.summary.version);
+      const downloaded=await git.files(installed.payload.skill,moved);
+      expect(new TextDecoder().decode(downloaded[0]!.bytes)).toBe('old/example');
+      const checked=await checkRegistryUpstreamV1({git,http},{sources:[moved],items:[{key:'example',provenance,kind:'skill'}]});
+      expect(checked.get('example')).toEqual({state:'update_available',latest:browsed.payload.skill.ref});
     }finally{await rm(cwd,{recursive:true,force:true});}
   });
   it('applies scoped HTTPS credentials and redirect refusal on direct qualified-ref fetch without cloning HEAD',async()=>{

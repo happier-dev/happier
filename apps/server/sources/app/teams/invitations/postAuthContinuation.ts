@@ -175,9 +175,9 @@ export async function acceptTeamInvitationPostAuthContinuationInTx(
         tokenHash: row.stored.tokenHash,
         accountId: input.accountId,
     });
-    // The invitation has its own atomic consume. Keep its Account-bound read
-    // reference for the seat decision, including after a repeated Join.
-    if (result.outcome !== "seat_pending" && result.outcome !== "used" && result.outcome !== "already_member") {
+    // The invitation has its own atomic consume. Keep its Account-bound reference
+    // so reopening can read the current seat or membership after a lost Join answer.
+    if (result.outcome !== "joined" && result.outcome !== "seat_pending" && result.outcome !== "used" && result.outcome !== "already_member") {
         await tx.repeatKey.deleteMany({
             where: { key: input.continuation.reference, value: row.value },
         });

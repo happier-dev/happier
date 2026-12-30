@@ -15,9 +15,11 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
     switch (code) {
         case SESSION_MANAGED_TARGET_BUSY_CODE: return t('sessionInfo.managedTargetBusy');
         case 'permission_denied': return t('session.startFailure.cause.permission_denied');
+        case 'team_seat_required': return t('session.startFailure.teamCredentialBinding.presetSeatRequired');
         case 'controller_unavailable': return t('managedMachines.controller.requiredUnnamed');
         // The provider account it was made with was removed or connected again under another identity.
         case 'plugin_connected_account_binding_unavailable':
+        case 'credential_snapshot_unavailable':
         case 'credential_unavailable': return t('session.startFailure.cause.credential_unavailable');
         // The Home's way to the provider account did not answer.
         case 'broker_operation_unavailable':
@@ -33,6 +35,10 @@ export function describeManagedAcquisitionRefusal(code: string, details?: unknow
         case 'insufficient_credits': return t('session.startFailure.cause.insufficient_credits');
         case 'spend_limit_reached': return t('session.startFailure.cause.spend_limit_reached');
         case CONCURRENT_COMPUTER_LIMIT_REACHED: return t('session.startFailure.cause.concurrent_computer_limit_reached');
+        // An admin allows only some sizes for new computers.
+        case 'broker_rental_entry_changed': return t('cloudComputers.rentalTermsChanged');
+        case 'home_compute_policy_excluded': return t('session.startFailure.cause.home_compute_policy_excluded');
+        case 'team_compute_policy_excluded': return t('session.startFailure.cause.team_compute_policy_excluded');
         case 'plan_lapsed': return t('session.startFailure.cause.plan_lapsed');
         // Only for a person's own provider account: a Home keeps why its own refuses for its operator.
         case 'native_billing_required': return t('session.startFailure.cause.provider_bill_unpaid');

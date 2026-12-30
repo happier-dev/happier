@@ -66,6 +66,7 @@ export function createAcpClientHandlers(params: Readonly<{
   emit: (message: AgentMessage) => void;
   permissionHandler?: AcpPermissionHandler;
   executionRun?: boolean;
+  resolvePermissionSidechainId?: (toolCall: RequestPermissionRequest['toolCall']) => string | undefined;
   resolveToolNameAwaitable?: (
     request: Parameters<AgentAcpToolNameResolver>[0],
   ) => Promise<ReturnType<AgentAcpToolNameResolver>>;
@@ -317,10 +318,12 @@ export function createAcpClientHandlers(params: Readonly<{
       if (params.permissionHandler) {
         const abandonment = tracksForeground ? params.trackUnansweredPermission?.(toolCallId) : undefined;
         try {
+          const sidechainId = params.resolvePermissionSidechainId?.(request.toolCall);
           const result = await params.permissionHandler.handleToolCall(
             toolCallId, toolName, askedInput, {
               ...(abandonment ? { signal: abandonment.signal } : {}),
               nativeChoices,
+              ...(sidechainId ? { sidechainId } : {}),
               ...(planReview ? { nativePlanReview: true as const } : {}),
               ...(requireExplicitApproval ? { requireExplicitApproval: true as const } : {}),
               ...(!onceOnly ? { buildNativeChoices: ({ mcpTool }) => {

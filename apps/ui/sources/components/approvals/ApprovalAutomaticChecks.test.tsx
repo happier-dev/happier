@@ -270,7 +270,7 @@ describe('Action before checks on the approval card', () => {
     if (!changedBlockId) throw new Error('Expected the built-in check to have a reviewable step');
     const next = { ...selected, automationId: 'automation-next', triggerId: AutomationTriggerIdSchema.parse('trigger-next'), workflowId };
     const nextRef = { automationId: next.automationId, triggerId: next.triggerId };
-    const review = { reason: 'steps' as const, changedSteps: [{ sourceKey: 'workflow', blockId: changedBlockId }] };
+    const review = { reason: 'steps' as const, changedSteps: [{ sourceKey: '$root', blockId: changedBlockId }] };
     const initial = checks({ selected: [{ ...selected, workflowId }, next],
       consents: [{ ...ref, decision: 'pending', review }, { ...nextRef, decision: 'pending', review }] });
     const view = (value: ApprovalAutomaticChecksV1) => <ApprovalAutomaticChecks checks={value}

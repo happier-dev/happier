@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { readStoredCredentialsForServerId, removeStoredCredentialsForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -14,7 +14,7 @@ import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugi
 import { accountSettingsParse, ProviderConnectionIdSchema, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
 import { ApiClient } from '@/api/api';
 import { ApiSessionClient } from '@/api/session/sessionClient';
-import { createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createMockSession, createMutableApiSessionClientFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { absentAccountPluginAvailabilityHttpResponse } from '@/testkit/http/accountPluginAvailability';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -190,7 +190,7 @@ afterEach(() => {
 it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 'member-native-path-b',
   'member-native-path-absent', 'copied', 'missing-home', 'retired-account',
   'legacy-empty', 'legacy-selected', 'modern-missing-access', 'legacy-partial', 'legacy-unknown',
-  'parent-carrier', 'pre-connect-parent-carrier', 'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
+  'parent-carrier', 'pre-connect-parent-carrier', 'startup-home-blink', 'startup-home-blink-stop', 'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
   'historical-capsule', 'retained-owner-capsule', 'foreign-home-capsule',
   'malformed-capsule', 'different-bearer-capsule', 'foreign-account-capsule',
   'no-mcp-provider-admitted-agent', 'no-mcp-provider-e2ee', 'mcp-provider-overlay', 'no-mcp-provider-restricted',
@@ -200,6 +200,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   const hostedNativeCase = kind.startsWith('member-native-path-');
   const providerCase = kind.includes('provider');
   const childCase = kind.startsWith('voice-child-');
+  const startupHomeBlink = kind.startsWith('startup-home-blink');
   let boundaryPhase = 'runtime_fixture';
   const boundaryPhases = new Set<string>();
   if (childCase) {
@@ -285,7 +286,7 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     expect(credentials).not.toHaveProperty('refreshCredential');
   }
   expect(credentials.requesterSessionCredentialScope).toBeUndefined();
-  const installation = readOrCreateInstallationIdentitySync();
+  const installation = await readOrCreateInstallationIdentity();
   let machineReads = 0;
   let sessionReads = 0;
   let mcpCatalogReads = 0;
@@ -304,8 +305,15 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     ? sealSavedSecretResourceStoredContentV1({ resourceId, mode, resourceDataKey,
       randomBytes: length => new Uint8Array(length).fill(12), content: resourceValue })
     : sealSavedSecretResourceStoredContentV1({ resourceId, mode, content: resourceValue });
+  let homeOnline = true;
+  let homeIdentity = 'srv_pi_owner';
   const home = createServer(async (request, response) => {
     response.setHeader('content-type', 'application/json');
+    if (!homeOnline) {
+      request.resume();
+      response.writeHead(503).end('{}');
+      return;
+    }
     if (request.method === 'POST' && request.headers.authorization === `Bearer ${token}` &&
       (request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']
         || request.url === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'])) {
@@ -372,7 +380,8 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       const body = path === SESSION_FOLLOW_HTTP_PATHS_V1.preferences
         ? SessionAutoFollowPreferencesResponseSchema.parse({ ...DEFAULT_SESSION_AUTO_FOLLOW_PREFERENCES_V1,
           ...DEFAULT_SESSION_FOLLOW_CREATION_POLICIES_V1 })
-        : path === '/v1/features' ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_pi_owner' } } }
+        : path === '/v1/features' ? { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeIdentity } } }
+        : path === '/v1/auth/ping' && request.headers.authorization === `Bearer ${token}` ? { ok: true }
         : path === '/v2/account/settings' ? { version: 1, content: settingsContent }
         : path === '/v1/account/entity-rows/mcp' ? { status: 'present', revision: 1,
           content: ownerSnapshot?.mcpServerCatalog?.status === 'ready'
@@ -392,9 +401,13 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   });
   // The fake Home also owns the actual Account updates transport. Voice
   // preparation borrows encryption currentness from the connected holder.
-  const accountUpdates = childCase
+  const accountUpdates = childCase || startupHomeBlink
     ? new (await import('socket.io')).Server(home, { path: '/v1/updates' })
     : undefined;
+  accountUpdates?.engine.use((_request, response, next) => {
+    if (!homeOnline) response.writeHead(503).end();
+    else next();
+  });
   accountUpdates?.use((socket, next) => {
     if (socket.handshake.auth.token === token) next();
     else next(new Error('Fixture Account token required'));
@@ -588,6 +601,72 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
   let nativeFactoryCalls = 0;
   let sessionMcpContextPath: string | undefined;
   const api = await ApiClient.create(credentials);
+  if (startupHomeBlink) {
+    const { createSessionScopedSocketConnection } = await import('@/api/session/sockets');
+    const { startMcpRequesterParent } = await import('./runHostSessionRuntime.mcpRequester.composed.testkit');
+    const { createDeferred } = await import('@/testkit/async/deferred');
+    const connection = new ApiSessionClient(token, {
+      ...createMockSession(), id: session.sessionId, encryptionMode: 'plain', metadata,
+    }, {
+      metadataAuthority: { kind: 'shared_editor' }, localMachineId: 'pi-machine',
+      transport: { serverId: profileId, serverUrl,
+        createSessionSocketTransport: ({ sessionId, machineId }) =>
+          createSessionScopedSocketConnection({ token, sessionId, machineId, serverUrl }) },
+    });
+    try {
+      await vi.waitFor(() => expect(connection.getServerIdentityId()).toBe('srv_pi_owner'));
+      const waiting = createDeferred<void>();
+      const runtimeStop = createDeferred<() => Promise<void>>();
+      session.getServerIdentityId = connection.getServerIdentityId.bind(connection);
+      session.getExecutionHomeIdentity = connection.getExecutionHomeIdentity.bind(connection);
+      session.waitForExecutionHomeAfterDisconnect = signal => {
+        waiting.resolve();
+        return connection.waitForExecutionHomeAfterDisconnect(signal);
+      };
+      const disconnect = async () => {
+        homeOnline = false;
+        for (const socket of accountUpdates?.sockets.sockets.values() ?? []) socket.conn.close();
+        await vi.waitFor(() => expect(connection.getServerIdentityId()).toBeUndefined());
+      };
+      session.refreshSessionSnapshotFromServerRequired = disconnect;
+      const opening = startMcpRequesterParent({ credentials, session, api, machineId: 'pi-machine',
+        snapshot, pluginRuntimeRegistryLease: runtimeFixture.lease, onRuntimeStopReady: runtimeStop.resolve });
+      await Promise.race([waiting.promise, opening]);
+      expect(machineReads).toBe(0);
+      if (kind === 'startup-home-blink-stop') {
+        const ended = expect(opening).rejects.toThrow('Parent ended before ready');
+        await (await runtimeStop.promise)();
+        await ended;
+        expect(machineReads).toBe(0);
+        return;
+      }
+      homeOnline = true;
+      const live = await opening;
+      try {
+        const resolveAccount = live.parent.resolveAccountSettingsSnapshot;
+        expect(await resolveAccount?.readAgentExecutionContext?.()).toMatchObject({
+          requesterIdentity: { kind: 'isolated', separationRequired: false },
+        });
+        expect(machineReads).toBe(1);
+        await disconnect();
+        expect(await resolveAccount?.readAgentExecutionContext?.()).toMatchObject({
+          requesterIdentity: { kind: 'isolated', separationRequired: false },
+        });
+        expect(machineReads).toBe(1);
+        homeIdentity = 'srv_foreign';
+        homeOnline = true;
+        await vi.waitFor(() => expect(connection.getServerIdentityId()).toBe('srv_foreign'), { timeout: 10_000 });
+        await expect(resolveAccount?.readAgentExecutionContext?.())
+          .rejects.toMatchObject({ code: 'requester_admitted_facts_unavailable' });
+        await expect(resolveAccount?.({ mcpServerCatalog: true }))
+          .rejects.toMatchObject({ code: 'requester_admitted_facts_unavailable' });
+      } finally { await live.stop(); }
+    } finally {
+      homeOnline = true;
+      await connection.close();
+    }
+    return;
+  }
   if (childCase) {
     const { startMcpRequesterParent } = await import('./runHostSessionRuntime.mcpRequester.composed.testkit');
     const { createSessionRunSnapshotFixture } = await import('@/rpc/handlers/executionRuns/sessionRunnerSnapshot.fixture');
@@ -721,21 +800,6 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
       await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
       await expect(resolver?.({ mcpServerCatalog: true })).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
       // An attached Run started after connect is admitted.
-      observedHome = 'srv_pi_owner';
-      expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
-        requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
-      // Reconnecting temporarily removes the feature snapshot for the same Session.
-      observedHome = undefined;
-      expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
-        requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
-      // Once bound, a different Home is refused.
-      observedHome = 'srv_foreign';
-      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
-      await expect(resolver?.({ mcpServerCatalog: true })).rejects.toMatchObject(noRequesterHome);
-      observedHome = undefined;
-      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
-      observedHome = null;
-      await expect(resolver?.readAgentExecutionContext?.()).rejects.toMatchObject(noRequesterHome);
       observedHome = 'srv_pi_owner';
       expect(await resolver?.readAgentExecutionContext?.()).toMatchObject({
         requesterIdentity: { kind: 'isolated', separationRequired: false }, isolationEnabled: false });
@@ -1053,13 +1117,14 @@ it.each((['fresh', 'resume', 'member', 'member-native', 'member-native-path-a', 
     await expect(outcome).rejects.toMatchObject({ code: 'agent_isolation_unavailable' });
     expect(request).toBeUndefined();
     expect(sessionMcpContextPath).toBeUndefined();
-    expect(machineReads).toBe((kind.endsWith('-capsule') ? 1 : 0) + (['member', 'retired-account', 'modern-missing-access', 'legacy-partial', 'legacy-unknown',
-      'shared-view-session', 'shared-edit-session', 'missing-session', 'member-logging-failure',
-      'historical-capsule', 'foreign-home-capsule', 'malformed-capsule',
-      'different-bearer-capsule', 'foreign-account-capsule'].includes(kind) ? 1 : 0));
+    expect(materialReads).toBe(0);
+    // Invalid local custody stops before the custody Machine read. Manual
+    // resumes still read the Machine resource policy during Session setup.
+    expect(machineReads).toBe(kind.endsWith('-capsule') || ['member', 'retired-account', 'modern-missing-access',
+      'legacy-partial', 'legacy-unknown', 'shared-view-session', 'shared-edit-session', 'missing-session',
+      'member-logging-failure'].includes(kind) ? 1 : 0);
     if (kind === 'member') {
       expect(mcpCatalogReads).toBe(0);
-      expect(materialReads).toBe(0);
       logger.flushSync();
       const log = readFileSync(logger.getLogPath(), 'utf8');
       expect(log.includes('mcp_execution_admission')).toBe(true);

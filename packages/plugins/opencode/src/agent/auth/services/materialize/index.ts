@@ -4,10 +4,10 @@ import {
     requireTokenCredentialRecord as requireConnectedServiceTokenCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
+    ConnectedAccountRef,
     OauthCredentialRecord,
     TokenCredentialRecord,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { PluginContributionRef } from '@happier-dev/plugin-sdk';
 
 import { OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV } from '../../../runtime/server/managedServerState.js';
 import type { OpenCodeConfigPart } from '../../../runtime/server/opencodeConfigContent.js';
@@ -193,7 +193,7 @@ function hasExactRequestAuthMarker(
 }
 
 export type OpenCodeNativeAccountCredential = OpenCodeNativeAccountConfigOptions & Readonly<{
-  service: PluginContributionRef;
+  account: ConnectedAccountRef;
 }>;
 
 export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
@@ -203,7 +203,7 @@ export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
 }>) {
   const base = readAuthContentRecord(input.baseAuthContent);
   const auth: Record<string, unknown> = {};
-  const nativeAccountServicesByProvider: Partial<Record<OpenCodeNativeProvider, PluginContributionRef>> = {};
+  const nativeAccountsByProvider: Partial<Record<OpenCodeNativeProvider, ConnectedAccountRef>> = {};
   for (const provider of OPEN_CODE_REQUEST_AUTH_PROVIDERS) {
     if (hasExactRequestAuthMarker(base, provider)) {
       auth[provider] = {
@@ -220,7 +220,7 @@ export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
   for (const provider of OPEN_CODE_NATIVE_PROVIDERS) {
     const credential = input.directAccountCredentials?.[provider];
     if (!credential) continue;
-    nativeAccountServicesByProvider[provider] = Object.freeze({ ...credential.service });
+    nativeAccountsByProvider[provider] = credential.account;
     const { key } = credential;
     if (!key?.trim()) continue;
     // Native Copilot owns its inference-token exchange. Its refresh slot holds
@@ -237,7 +237,7 @@ export function buildOpenCodeQualifiedAuthContent(input: Readonly<{
     configPart: enabledProviders.length > 0
       ? { ...nativeConfigPart, enabled_providers: enabledProviders }
       : nativeConfigPart,
-    nativeAccountServicesByProvider: Object.freeze(nativeAccountServicesByProvider) });
+    nativeAccountsByProvider: Object.freeze(nativeAccountsByProvider) });
 }
 
 export function buildOpenCodeAuthContent(input: OpenCodeAuthMaterializationInput): string {

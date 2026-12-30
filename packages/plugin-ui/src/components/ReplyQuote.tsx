@@ -1,9 +1,10 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 
 import { useOptionalHappierUiPalette, useOptionalHappierUiTypography } from '../environment/context.js';
 import { HappierReplyQuote, type HappierReplyQuoteSource, type HappierReplyQuoteTextProps } from '../presentation/content/ReplyQuote.js';
 import { HappierText } from '../presentation/text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
+import { Markdown } from './Content.js';
 import { Icon, type IconName } from './Icon.js';
 import { usePluginTheme } from './PluginUiProvider.js';
 
@@ -11,8 +12,15 @@ export type ReplyQuoteProps = Readonly<{
   testID?: string;
   kind: 'message' | 'doc_passage' | 'task';
   source: HappierReplyQuoteSource;
-  /** `passage`: the quoted words alone, in their own filled box, where your surface already names the source. */
-  form?: 'reply' | 'passage';
+  /**
+   * `passage`: the quoted words alone, in their own filled box, where your surface already names the source.
+   * `full`: the author over their whole words, formatted as they were written, for something made from what several people said.
+   */
+  form?: 'reply' | 'passage' | 'full';
+  /** `full` only: the author's face beside their words (an `Avatar`). */
+  leading?: ReactNode;
+  /** `full` only: one control at the quote's end, such as leaving it out. */
+  trailing?: ReactNode;
 }>;
 
 const sourceMarks = { message: 'conversations', doc_passage: 'file', task: 'issue' } satisfies Record<ReplyQuoteProps['kind'], IconName>;
@@ -21,8 +29,10 @@ const sourceMarks = { message: 'conversations', doc_passage: 'file', task: 'issu
 export function ReplyQuote(props: ReplyQuoteProps): ReactElement {
   const theme = usePluginTheme();
   const palette = useOptionalHappierUiPalette(theme);
-  return <HappierReplyQuote testID={props.testID} source={props.source} Text={QuoteText} form={props.form}
-    leading={<Icon name={sourceMarks[props.kind]} size="small" tone="secondary" />}
+  return <HappierReplyQuote testID={props.testID} source={props.source} Text={QuoteText} form={props.form} trailing={props.trailing}
+    leading={props.form === 'full' ? props.leading : <Icon name={sourceMarks[props.kind]} size="small" tone="secondary" />}
+    words={props.form === 'full' && props.source.state === 'available'
+      ? <Markdown value={props.source.text} testID={props.testID ? `${props.testID}.text` : undefined} /> : undefined}
     colors={{ text: theme.colors.text, secondaryText: theme.colors.secondaryText, border: theme.colors.divider, focus: theme.colors.focus,
       passage: palette?.inset ?? theme.colors.surface }} />;
 }
@@ -31,7 +41,8 @@ function QuoteText(props: HappierReplyQuoteTextProps): ReactElement {
   const theme = usePluginTheme();
   const typography = useOptionalHappierUiTypography();
   return <HappierText testID={props.testID} numberOfLines={props.numberOfLines} style={[
-    resolveHappierTypeRoleStyle('meta', theme, typography, props.role === 'source' ? 'semiBold' : undefined),
+    resolveHappierTypeRoleStyle(props.role === 'words' ? 'reading' : props.role === 'author' ? 'label' : 'meta', theme, typography,
+      props.role === 'source' || props.role === 'author' ? 'semiBold' : undefined),
     { color: props.color }, props.style,
   ]}>{props.children}</HappierText>;
 }

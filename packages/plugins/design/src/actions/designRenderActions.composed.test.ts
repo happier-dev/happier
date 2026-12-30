@@ -267,7 +267,8 @@ it.each(['mount', 'daemon'] as const)('captures the unsaved scene through the %s
         .resolves.toMatchObject({ ...screenshot, placement: placement === 'mount' ? 'mounted' : 'daemon' });
 });
 
-it('reports a sandbox-blocked screenshot as unavailable only when the caller can continue without an image', async () => {
+it.each(['sandbox_unavailable', 'browser_runtime_provisioning_failed'] as const)(
+    'reports %s as unavailable only when the screenshot caller can continue without an image', async (errorCode) => {
     const effects: DesignRenderEffects = {
         ...renderFixture(),
         async reverse() {
@@ -278,14 +279,14 @@ it('reports a sandbox-blocked screenshot as unavailable only when the caller can
                 revision: artifactTarget.revision, body: JSON.stringify(work) } };
         },
         async render() {
-            return { ok: false, errorCode: 'sandbox_unavailable' };
+            return { ok: false, errorCode };
         },
     };
     const capture = { ...artifactTarget, destination: 'artifact' as const };
     await expect(runDesignRenderAction(ids.screenshot, { ...capture, reportUnavailable: true }, effects))
-        .resolves.toEqual({ unavailable: 'sandbox_unavailable' });
+        .resolves.toEqual({ unavailable: errorCode });
     await expect(runDesignRenderAction(ids.screenshot, capture, effects))
-        .rejects.toMatchObject({ code: 'sandbox_unavailable' });
+        .rejects.toMatchObject({ code: errorCode });
     expect(effects.persist).not.toHaveBeenCalled();
 });
 
@@ -313,4 +314,34 @@ it('declares PNG persistence as an effect and leaves preflight read-only', () =>
     expect(pluginActionDeclarationIsReadOnlyForInput(capture, artifactTarget)).toBe(false);
     expect(pluginActionDeclarationIsReadOnlyForInput(capture, { ...artifactTarget, format: 'pdf' })).toBe(true);
     expect(designRenderActions[ids.lint]).toMatchObject({ readOnly: true, dangerLevel: 'safe' });
+});
+
+it('renders the sent draft at its frozen viewport after personal defaults change', async () => {
+    const { viewportId: _viewportId, ...responsiveFrame } = frame;
+    const saved = { ...work, frames: { story: responsiveFrame }, viewports: [] };
+    const draftScene = {
+        ...saved,
+        frames: { story: { ...responsiveFrame, layerTree: importDesignHtml('<h1>Frozen mixed frame</h1>') } },
+        viewports: [{ id: 'bp-640', name: 'Tablet', width: 640, height: 900 }],
+    };
+    const effects: DesignRenderEffects = {
+        ...renderFixture(),
+        async reverse() { return { v: 1, status: 'unavailable', reason: 'mount_unavailable' }; },
+        async open() {
+            return { artifact: { artifactId: 'design', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 },
+                revision: artifactTarget.revision, body: JSON.stringify(saved) } };
+        },
+        async readBreakpoints() { return { breakpoints: [520], personalBreakpoints: [] }; },
+        async render([input]) {
+            expect(input).toMatchObject({
+                viewport: { width: 640, height: 900 },
+                rasterExpression: expect.stringContaining('Frozen mixed frame'),
+            });
+            return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
+        },
+    };
+    const capture = { ...artifactTarget, viewportId: 'bp-640', draftScene };
+    await expect(runDesignRenderAction(ids.screenshot, capture, effects)).resolves.toMatchObject({ width: 640, height: 900 });
+    await expect(runDesignRenderAction(ids.screenshot, { ...capture, frameRevision: capture.frameRevision + 1 }, effects))
+        .rejects.toMatchObject({ code: 'stale_renderer' });
 });

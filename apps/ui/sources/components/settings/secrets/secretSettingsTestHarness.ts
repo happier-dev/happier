@@ -79,7 +79,7 @@ export type SecretSettingsTestHarness = {
     resources: SavedSecretResourceMaterialV1[];
     recipients: SavedSecretResourceEnvelopeCensusRecipientV1[];
     updates: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>>;
-    creations: Array<ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>>;
+    creations: Array<ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse> & { resourceId: string }>;
     deletes: Array<ReturnType<typeof SharedSavedSecretDeleteInputV1Schema.parse>>;
     repairs: Array<ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>>;
     settingsWrites: unknown[];
@@ -170,7 +170,7 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
     const resources: SavedSecretResourceMaterialV1[] = [];
     const recipients: SavedSecretResourceEnvelopeCensusRecipientV1[] = [];
     const updates: Array<ReturnType<typeof SharedSavedSecretUpdateInputV1Schema.parse>> = [];
-    const creations: Array<ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse>> = [];
+    const creations: SecretSettingsTestHarness['creations'] = [];
     const deletes: Array<ReturnType<typeof SharedSavedSecretDeleteInputV1Schema.parse>> = [];
     const repairs: Array<ReturnType<typeof SavedSecretResourceEnvelopeRepairInputV1Schema.parse>> = [];
     const settingsWrites: unknown[] = [];
@@ -267,13 +267,14 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
         }
         if (path === '/v1/account/saved-secrets/resources' && init?.method === 'POST') {
             const body=SharedSavedSecretCreateInputV1Schema.parse(JSON.parse(String(init.body)));
-            creations.push(body);
+            if (!body.resourceId) throw new Error('The App names the secret it creates');
+            creations.push({ ...body, resourceId: body.resourceId });
             const ownerEnvelope=body.keyEnvelopes?.find(envelope=>envelope.recipientAccountId===accountId);
             resources.push(SavedSecretResourceMaterialV1Schema.parse({resourceId:body.resourceId,encryptionMode:body.encryptionMode,
                 storedContent:body.storedContent,recipientEnvelope:ownerEnvelope?{encryptedDataKey:ownerEnvelope.encryptedDataKey,
                     recipientContentPublicKeyFingerprint:ownerEnvelope.recipientContentPublicKeyFingerprint}:null,
                 entry:{ref:`happier:shared-secret:v1:${body.resourceId}`,source:'shared_resource',relationship:'owner',ownerAccountId:accountId,
-                    name:body.displayName,kind:body.kind,encryptionMode:body.encryptionMode,revision:1,materialStatus:'ready',
+                    name:body.displayName??null,kind:body.kind,encryptionMode:body.encryptionMode,revision:1,materialStatus:'ready',
                     audience:{accounts:[],teams:[],groups:[]},capabilities:{use:true,reveal:true,rename:true,rotate:true,manageAccess:true,delete:true}},
             }));
             if (loseCreationResponse) throw new TypeError('Response lost after accepting resource creation');
@@ -332,7 +333,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
                     recipientEnvelope: envelope ? { encryptedDataKey: envelope.encryptedDataKey,
                         recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint } : null,
                     entry: { ref: `happier:shared-secret:v1:${resource.resourceId}`, source: 'shared_resource',
-                        relationship: 'owner', ownerAccountId: accountId, name: resource.displayName, kind: resource.kind,
+                        relationship: 'owner', ownerAccountId: accountId,
+                        name: resource.storedContent.t === 'plain' ? resource.storedContent.v.name : null, kind: resource.kind,
                         encryptionMode: mode, revision: 1, materialStatus: 'ready',
                         audience: { accounts: [], teams: [], groups: [] },
                         capabilities: { use: true, reveal: true, rename: true, rotate: true, manageAccess: true, delete: true } },
@@ -376,7 +378,8 @@ export async function createSecretSettingsTestHarness(options: Readonly<{
             const revision = body.expectedRevision + 1;
             resources[index] = SavedSecretResourceMaterialV1Schema.parse({ ...current,
                 encryptionMode: nextMode, storedContent: body.storedContent,
-                entry: { ...current.entry, encryptionMode: nextMode, name: body.displayName, kind: body.kind, revision },
+                entry: { ...current.entry, encryptionMode: nextMode,
+                    name: body.storedContent.t === 'plain' ? body.storedContent.v.name : null, kind: body.kind, revision },
                 recipientEnvelope: nextMode === 'plain' ? null : ownerEnvelope ? {
                     encryptedDataKey: ownerEnvelope.encryptedDataKey,
                     recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,

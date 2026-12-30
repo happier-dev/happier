@@ -113,6 +113,7 @@ export function resolveSessionPermissionAnswers(input: Readonly<{
 type PermissionAnswerDelivery = Readonly<{
     requestId: string;
     turnId?: string;
+    requestCreatedAt?: number;
     respondToPermission(params: SessionPermissionResponseParams<'answers'>): Promise<void | 'waiting'>;
 }>;
 
@@ -126,15 +127,19 @@ export type AnswerSessionPermissionInput = PermissionAnswerDelivery & (Readonly<
 }>);
 
 export async function answerSessionPermission(input: AnswerSessionPermissionInput): Promise<void | 'waiting'> {
+    const { requestId: id, turnId, requestCreatedAt, respondToPermission } = input;
+    const request = {
+        id,
+        ...(turnId === undefined ? {} : { turnId }),
+        ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }),
+    };
     if ('nativeChoice' in input) {
-        return input.respondToPermission({ id: input.requestId,
-            ...(input.turnId !== undefined ? { turnId: input.turnId } : {}), nativeChoice: input.nativeChoice });
+        return respondToPermission({ ...request, nativeChoice: input.nativeChoice });
     }
     if (input.answer === 'allowForSession' && !supportsSessionPermissionPersistence(input.source)) {
         throw Object.assign(new Error('Permission answer is unavailable for this request'), { code: 'permission_answer_unavailable' });
     }
-    const { requestId: id, turnId, toolName, policy, respondToPermission } = input;
-    const request = { id, ...(turnId !== undefined ? { turnId } : {}) };
+    const { toolName, policy } = input;
     const isDecision = policy.protocol === 'codexDecision';
 
     if (input.answer === 'deny') {

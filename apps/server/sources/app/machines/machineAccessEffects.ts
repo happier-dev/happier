@@ -21,6 +21,7 @@ import {
 import { clearRequesterSignInRenewalInTx, publishRequesterSignInRenewalInTx } from '@/app/session/secretGrants/requesterSignInRenewal';
 import { publishPlainGuestInputWakeForAccessChangeInTx } from '@/app/session/pending/publishPendingMutation';
 import { deleteSessionRequesterSignInGrantsInTx } from '@/app/session/secretGrants/requesterSignInGrant';
+import { retireSessionProjectGrantsForChangedMachineAccessInTx } from '@/app/session/secretGrants/sessionProjectGrantRecord';
 
 const captured = Symbol("Machine access impact");
 
@@ -230,6 +231,7 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
     const changedAccountIds = new Set<string>();
     const revokedAccountIds = new Set<string>();
     const publications: Array<{ machineId: string; recipients: string[]; revoked: Set<string>; narrowed: Set<string> }> = [];
+    const retiredProjectAccountsByMachine = new Map<string, Set<string>>();
     const residencyChanges: string[] = [];
     const fullEnded = new Map<string, string[]>();
     const fullRestored = new Map<string, string[]>();
@@ -258,6 +260,11 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
             if (beforeRole !== null && afterRole === null) {
                 revoked.add(accountId);
                 revokedAccountIds.add(accountId);
+            }
+            if ((beforeRole === null) !== (afterRole === null)) {
+                const accounts = retiredProjectAccountsByMachine.get(machineId) ?? new Set<string>();
+                accounts.add(accountId);
+                retiredProjectAccountsByMachine.set(machineId, accounts);
             }
             if (beforeRole === 'manage' && afterRole === 'use'
                 || beforeAccess.effectiveAccessClass === 'full' && afterAccess.effectiveAccessClass === 'restricted') narrowed.add(accountId);
@@ -289,6 +296,10 @@ export async function applyMachineAccessImpactsWithPostStateInTx(
         if (installationId) await publishRequesterSignInRenewalInTx(tx, { machineId, accountIds, installationId });
     }
     await publishAutomationAssignmentResidencyChangesInTx(tx, residencyChanges);
+    // A Project save already admitted before withdrawal can commit while the
+    // withdrawal is publishing. Clear its slot before restored access makes it
+    // readable again. Until restoration commits, new saves cannot gain access.
+    await retireSessionProjectGrantsForChangedMachineAccessInTx(tx, retiredProjectAccountsByMachine);
     for (const { machineId, revoked, narrowed } of publications) {
         const machine = graph.get(machineId);
         if (!machine) continue;

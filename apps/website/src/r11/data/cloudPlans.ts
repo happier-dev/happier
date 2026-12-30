@@ -57,7 +57,6 @@ const fallbackCatalog = {
   team: null,
   teamLimits: null,
   analytics: { free: freeAnalytics, plus: plusAnalytics, pro: proAnalytics, teamFree: teamFreeAnalytics, team: null },
-  hostedVoiceAvailable: false,
   publishedAddOns: { extraManagedServer: true, extraServerMonitors: true, voicePack: false },
 };
 
@@ -83,6 +82,7 @@ export function catalogWithPublicLimits(raw: unknown) {
   }
   const liveTeam = record(raw.teams) ? raw.teams : null;
   const liveAddOns = record(raw.addOns) ? raw.addOns : null;
+  // A Voice pack is sold only while the production Home runs Happier Voice.
   const hostedVoiceAvailable = record(raw.voiceFeatures)
     && readServerEnabledBit({ features: raw.voiceFeatures as FeaturesResponse['features'] }, 'voice.happierVoice') === true;
   const extraManagedServer = publishedMonthlyPrices([liveAddOns?.extraManagedServer])[0];
@@ -119,11 +119,9 @@ export function catalogWithPublicLimits(raw: unknown) {
         hostedAnalyticsEventsPerMonthPooled: teamAnalytics,
       }
     : null;
-  const events = (id: string, fallback: number) => livePlans.get(id)?.limits.hostedAnalyticsEventsPerMonth ?? fallback;
   return {
     ...BASE_CATALOG,
     publishedAddOns,
-    hostedVoiceAvailable,
     addOns: {
       ...BASE_CATALOG.addOns,
       extraManagedServer: { ...BASE_CATALOG.addOns.extraManagedServer, amountMinor: extraManagedServer?.amountMinor ?? BASE_CATALOG.addOns.extraManagedServer.amountMinor },
@@ -154,10 +152,10 @@ export function catalogWithPublicLimits(raw: unknown) {
     } : null,
     teamLimits: teamOffer?.limits ?? null,
     analytics: {
-      free: { ...freeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? freeAnalytics.eventsPerMonth },
-      plus: { ...plusAnalytics, eventsPerMonth: events('plus', plusAnalytics.eventsPerMonth) },
-      pro: { ...proAnalytics, eventsPerMonth: events('pro', proAnalytics.eventsPerMonth) },
-      teamFree: { ...teamFreeAnalytics, eventsPerMonth: base.data.hostedAnalyticsEventsPerMonth ?? teamFreeAnalytics.eventsPerMonth },
+      free: { ...freeAnalytics, eventsPerMonth: planFactAllowance(base.data.hostedAnalyticsEventsPerMonth) },
+      plus: { ...plusAnalytics, eventsPerMonth: planFactAllowance(livePlans.get('plus')?.limits.hostedAnalyticsEventsPerMonth) },
+      pro: { ...proAnalytics, eventsPerMonth: planFactAllowance(livePlans.get('pro')?.limits.hostedAnalyticsEventsPerMonth) },
+      teamFree: { ...teamFreeAnalytics, eventsPerMonth: planFactAllowance(base.data.hostedAnalyticsEventsPerMonth) },
       team: teamOffer ? { ...teamAnalyticsDefaults, eventsPerMonthPooled: teamAnalytics } : null,
     },
   };
@@ -237,8 +235,7 @@ const teams = CATALOG.config.teams;
 const team = CATALOG.team;
 const teamLimits = CATALOG.teamLimits;
 
-/** Voice is offered only while the production Home runs it. */
-const includesVoice = (minutes: number | null | undefined) => CATALOG.hostedVoiceAvailable && (minutes ?? 0) > 0;
+const includesVoice = (minutes: number | null | undefined) => (minutes ?? 0) > 0;
 
 /** Free, the catalog's paid plans in order, then Team: the app's plan ladder. */
 export const CLOUD_PLAN_COLUMNS: readonly CloudPlanColumn[] = [
@@ -399,8 +396,7 @@ export const planFacts = (
   copy: typeof PLANS_COPY = PLANS_COPY,
   locale = 'en-US',
 ): readonly PlanFact[] => {
-  // Hosted Voice has no row while the production Home doesn't run it.
-  const all = CLOUD_PLAN_COLUMNS.map((c) => (CATALOG.hostedVoiceAvailable ? c.limits : { ...c.limits, voiceMinutesPerMonth: 0, voiceConcurrentSessions: 0 }));
+  const all = CLOUD_PLAN_COLUMNS.map((c) => c.limits);
   const describe = formatFacts(analytics, copy, locale);
   const printed = planPrintFactIds(all);
   const rest = planCompareFactIds(all).filter((id) => !printed.includes(id));

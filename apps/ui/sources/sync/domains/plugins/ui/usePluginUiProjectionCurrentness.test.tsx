@@ -1370,8 +1370,10 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
     expect(resolvePluginUiClientExecutablePlatform()).toBe('web');
   });
 
-  it('reads the addressed Environment Workbench catalog only while it is demanded', async () => {
+  it.each([false, true])('reads the addressed Environment catalog only while demanded (Overview Search: %s)', async includeOverviewSearch => {
       const { manifest } = await import('@happier-dev/plugins-database-workbench/manifest');
+      const { PLUGIN_MANIFEST: seoManifest } = await import('@happier-dev/plugins-seo/manifest');
+      const { SEO_ENVIRONMENT_SEARCH_VIEW_ID } = await import('@happier-dev/plugins-seo/identity');
       const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
       const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
       const { installBundledPluginUiDeclarationsForTest } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
@@ -1389,12 +1391,16 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
       harness.answer(otherHomeId, '/v1/features', { body: homeFeatures });
       harness.answer(otherHomeId, '/v1/features/authenticated', { body: homeFeatures });
       const paths = PluginAvailabilityActionHttpPathsV1;
-      const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(manifest);
-      const database = { pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version,
-          packageName: '@happier-dev/plugins-database-workbench', displayName: typeof normalizedManifest.displayName === 'string'
-              ? normalizedManifest.displayName : normalizedManifest.displayName.fallback,
-          normalizedManifest, entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest) };
-      installBundledPluginUiDeclarationsForTest([database]);
+      function bundle(source: unknown, packageName: string) {
+          const normalizedManifest = PluginPortableReleaseManifestV1Schema.parse(source);
+          return { pluginId: normalizedManifest.id, pluginVersion: normalizedManifest.version, packageName,
+              displayName: typeof normalizedManifest.displayName === 'string'
+                  ? normalizedManifest.displayName : normalizedManifest.displayName.fallback,
+              normalizedManifest, entriesById: projectPluginPortableUiDeclarationsV1(normalizedManifest) };
+      }
+      const database = bundle(manifest, '@happier-dev/plugins-database-workbench');
+      const seo = bundle(seoManifest, '@happier-dev/plugins-seo');
+      installBundledPluginUiDeclarationsForTest([database, seo]);
       const readInputs: unknown[] = [];
       harness.answer(otherHomeId, `POST ${paths['account.plugins.availability.materializations.read']}`, { select: input => {
           readInputs.push(input);
@@ -1402,10 +1408,13 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
       } });
       harness.answer(otherHomeId, `POST ${paths['account.plugins.availability.intents.list']}`, { select: input => {
           const named = (input as { pluginIds?: readonly string[] }).pluginIds;
-          const intentReads = named?.includes(database.pluginId) ? [{ pluginId: database.pluginId, response: {
-              availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
-              intent: { pluginId: database.pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
-                  writableCollections: [], revision: 'addressed-workbench' } } }] : [];
+          const intentReads = [database, seo].filter(plugin => named?.includes(plugin.pluginId)).map(({ pluginId }) => ({
+              pluginId, response: {
+                  availabilityCursor: 1, hostingCapability: { enabled: false }, release: null, packageAssets: [], uiArtifacts: [],
+                  intent: { pluginId, desiredVersion: null, enabled: true, offlineUiHosting: 'disabled',
+                      writableCollections: [], revision: 'addressed-environment' },
+              },
+          }));
           return { body: { availabilityCursor: 1, pluginIds: intentReads.map(entry => entry.pluginId), failedPluginIds: [], nextCursor: null, intentReads } };
       } });
       const resolved = await resolveServerCredentialAccountScope(otherServerId);
@@ -1416,7 +1425,7 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
       const target = { kind: 'deploymentEnvironment', serverId: otherServerId, projectSourceId: 'source-b',
           environmentId: 'environment-b', controllerMachineId: 'controller-b' } as const;
       const screen = await renderHook(({ visible }: { visible: boolean }) => useDeploymentEnvironmentPluginPages({
-          target: visible ? target : null, lifetime, targetPluginIdsKey: '',
+          target: visible ? target : null, lifetime, targetPluginIdsKey: '', includeOverviewSearch,
       }), { initialProps: { visible: false } });
       let workbench: Awaited<ReturnType<typeof renderWorkbenchReader>> | undefined;
       const renderWorkbenchReader = () => renderHook(() => usePluginAccountAvailabilityReader(
@@ -1427,16 +1436,25 @@ expect(projectionRuntime.describe).not.toHaveBeenCalled();
           expect(readInputs).toEqual([]);
           await screen.rerender({ visible: true });
           workbench = await renderWorkbenchReader();
-          await waitForHomeGovernance(() => expect(readInputs).toEqual([{ pluginIds: [database.pluginId] }]));
+          const pluginIds = includeOverviewSearch ? [database.pluginId, seo.pluginId].sort() : [database.pluginId];
+          await waitForHomeGovernance(() => expect(readInputs).toEqual([{ pluginIds }]));
           await waitForHomeGovernance(() => expect(screen.getCurrent().pages).toEqual(expect.arrayContaining([
               expect.objectContaining({ pluginId: database.pluginId }),
           ])));
           expect(readPluginAccountAvailability(lifetime.scope).readCurrentAccountEnablement(database.pluginId)).toBe(true);
           await waitForHomeGovernance(() => expect(workbench?.getCurrent()).toBe(true));
-          expect(readInputs).toEqual([{ pluginIds: [database.pluginId] }]);
+          if (includeOverviewSearch) {
+              await waitForHomeGovernance(() => expect(screen.getCurrent().searchPlacement?.binding.destination)
+                  .toEqual({ pluginId: seo.pluginId, localId: SEO_ENVIRONMENT_SEARCH_VIEW_ID }));
+          } else {
+              expect(screen.getCurrent().searchPlacement).toBeUndefined();
+          }
+          expect(screen.getCurrent().pages.some(page => page.pluginId === seo.pluginId)).toBe(false);
+          expect(readInputs).toEqual([{ pluginIds }]);
           expect(captureActiveServerAccountScopeLifetime()?.scope.accountId).toBe('account-a');
           await act(async () => { await harness.switchAccount(otherHomeId, 'unrelated-workbench-account'); });
           await waitForHomeGovernance(() => expect(screen.getCurrent().pages).toEqual([]));
+          expect(screen.getCurrent().searchPlacement).toBeUndefined();
           await waitForHomeGovernance(() => expect(workbench?.getCurrent()).toBeNull());
           expect(readInputs).toHaveLength(1);
       } finally { await workbench?.unmount(); await screen.unmount(); }

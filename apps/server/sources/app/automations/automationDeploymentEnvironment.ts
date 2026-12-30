@@ -1,5 +1,6 @@
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol';
 import { readDeploymentSavedCheckChangeTargetsV1 } from '@happier-dev/protocol/changes';
+import { isSuccessfulDeploymentReceiptEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { HEALTH_CHECK_EVENT_REFS_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { parseAutomationObservationOnlyDefinitionV1 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
@@ -23,18 +24,14 @@ import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutatio
 import { acquireWorkflowPublicationLocksInTx } from '@/app/workflows/acquireWorkflowPublicationLocksInTx';
 import { getWorkflowPublicationAudienceInTx, type WorkflowPublicationAudience } from '@/app/workflows/workflowPublicationAudience';
 
-/** Erasure removes the Environment from its own Automations, from already
- * deleted foreign Automations, and from surviving Accounts' stored Automation
- * change hints (preserving the coarse invalidation row). Foreign Automation
- * history stays with its owner.
- */
+/** Withdraw attached Automations and remove their Environment references from stored hints. */
 export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: Tx, input: Readonly<{
     accountId: string; environmentIds: readonly string[];
 }>): Promise<void> {
     if (input.environmentIds.length === 0) return;
-    for (const ids of portableQueryChunks({ values: input.environmentIds, bindingsPerValue: 1, fixedBindings: 4 })) {
-        await tx.automation.updateMany({ where: { deploymentEnvironmentId: { in: [...ids] },
-            OR: [{ accountId: input.accountId }, { deletedAt: { not: null } }] },
+    for (const id of input.environmentIds) await disableDeploymentEnvironmentAutomationsInTx(tx, id);
+    for (const ids of portableQueryChunks({ values: input.environmentIds, bindingsPerValue: 1 })) {
+        await tx.automation.updateMany({ where: { deploymentEnvironmentId: { in: [...ids] } },
             data: { deploymentEnvironmentId: null, deploymentPreviewRole: null } });
     }
     const erasedEnvironmentIds = [...new Set(input.environmentIds)];
@@ -286,9 +283,20 @@ export function isSavedEnvironmentHealthStatusEvent(input: EnvironmentEventIdent
         && input.sourceContractVersion === HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion;
 }
 
-/** Saved probes use the person's Check from Machine. Other linked Events follow the controller. */
-export function isEnvironmentControllerBoundEvent(input: EnvironmentEventIdentity): boolean {
-    return !isSavedEnvironmentHealthStatusEvent(input);
+export function isEnvironmentDeploymentSuccessWatcher(input: EnvironmentEventIdentity & Readonly<{
+    kind: string; observationTransport: string | null;
+}>): boolean {
+    return input.kind === 'pluginEvent' && input.observationTransport === 'checkpointedPull'
+        && input.eventPluginId !== null && input.eventLocalId !== null && input.sourceContractVersion !== null
+        && isSuccessfulDeploymentReceiptEventV1({
+            eventRef: { pluginId: input.eventPluginId, localId: input.eventLocalId },
+            sourceContractVersion: input.sourceContractVersion,
+        });
+}
+
+/** Saved probes and successful deployment Events retain the watcher their author set up. */
+export function isEnvironmentControllerBoundEvent(input: Parameters<typeof isEnvironmentDeploymentSuccessWatcher>[0]): boolean {
+    return !isSavedEnvironmentHealthStatusEvent(input) && !isEnvironmentDeploymentSuccessWatcher(input);
 }
 
 /** Cloud crawl runs on Home. Schedule-only definitions use the author's ordinary Workflow Machine admission. */

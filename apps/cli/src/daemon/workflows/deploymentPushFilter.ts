@@ -29,7 +29,12 @@ export function shouldDeployPushRange(input: DeploymentPushRangeEvidence & Reado
     return true;
   }
   if (!input.paths?.length) return true;
-  const rules = input.paths.map(rule => {
+  return matchesWorkflowChangedPaths(input.paths, comparison.inventory.files.flatMap(file =>
+    file.previousPath === undefined ? [file.path] : [file.path, file.previousPath]));
+}
+
+export function matchesWorkflowChangedPaths(patterns: readonly string[], paths: readonly string[]): boolean {
+  const rules = patterns.map(rule => {
     const excluded = rule.startsWith('!');
     // The comparison supplies tracked POSIX paths, including dotfiles.
     const matcher = new Minimatch(excluded ? rule.slice(1) : rule, {
@@ -46,5 +51,5 @@ export function shouldDeployPushRange(input: DeploymentPushRangeEvidence & Reado
     }
     return included;
   };
-  return comparison.inventory.files.some(file => matches(file.path) || (file.previousPath !== undefined && matches(file.previousPath)));
+  return paths.some(matches);
 }

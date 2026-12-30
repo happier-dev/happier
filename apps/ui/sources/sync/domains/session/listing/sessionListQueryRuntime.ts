@@ -25,6 +25,7 @@ import {
 } from '@/sync/runtime/orchestration/connectionManager';
 
 import { buildOrdinarySessionListHomeState, type OrdinarySessionListLifecycle } from './ordinarySessionListHomeState';
+import { readSessionListHomeObservationForServerId, resolveOrdinarySessionListCoverage } from './sessionListHomeObservation';
 import { readSessionListQueryReadEpoch } from './sessionListQueryInvalidation';
 import {
     isSessionListCursorRepeated,
@@ -79,6 +80,22 @@ export function readOrdinarySessionListLifecycle(serverId: string): OrdinarySess
     return resolveOrdinarySessionListHomeOwner(serverId) === 'sync'
         ? sync.readOrdinarySessionListLifecycle()
         : readConcurrentOrdinarySessionListLifecycle(serverId);
+}
+
+/** Coverage of the incumbent, unarchived Session list for this exact Home. */
+export function readOrdinarySessionListCoverageForHome(serverId: string): 'complete' | 'incomplete' {
+    const lifecycle = readOrdinarySessionListLifecycle(serverId);
+    const observation = readSessionListHomeObservationForServerId(storage.getState().concurrentSessionListCacheByServerId, serverId);
+    return resolveOrdinarySessionListCoverage({
+        serverId: lifecycle.serverId,
+        hasFetchedSnapshot: lifecycle.hasFetchedSnapshot,
+        phase: observation?.phase,
+        fetchInFlight: lifecycle.fetchInFlight,
+        fetchMoreInFlight: lifecycle.fetchMoreInFlight,
+        hasNext: lifecycle.frontier.hasNext,
+        attentionHasNext: lifecycle.frontier.attentionHasNext,
+        metadataUpgradeRequiredCount: lifecycle.frontier.metadataUpgradeRequiredCount,
+    });
 }
 
 /**

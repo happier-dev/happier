@@ -30,6 +30,7 @@ import { buildCodexPermissionChoices } from '../../../../../../packages/plugins/
 import { buildClaudePermissionChoices } from '../../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 import { createClaudeNativePermissionEngine } from '../../../../../../packages/plugins/claude/src/agent/permissions/nativePermissionEngine';
 import { createSdkExecFixture, createEventsFixture, createPluginContextFixture, createSessionHooksFixture, createTerminalHostFixture } from '../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { buildHappierToolsShellBridgeCommand } from '@/agent/tools/happierTools/runtime/buildHappierToolsShellBridgeCommand';
 
 beforeEach(() => {
   resetActiveAccountSettingsSnapshotForTests();
@@ -272,6 +273,113 @@ describe('QA Edit button payloads at the native permission owner', () => {
 });
 
 describe('native Agent tool approval policy', () => {
+  it.each(['a saved Session allow', 'Full access'] as const)('Plan hold still asks before an external MCP write with %s', async previous => {
+    const session = new FakeSession();
+    session.metadata = createTestMetadata({ flavor: 'claude' });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[external MCP]' });
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.claude', contributionId: 'claude', runtimeId: 'claude',
+      sessionId: session.sessionId, occurrenceId: 'mcp-occurrence',
+      signal: new AbortController().signal, isCurrent: () => true });
+    const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+    const tool = {
+      kind: 'approval' as const, title: 'Claude permission', allowSessionPersistence: true,
+      subject: { kind: 'tool' as const, name: 'mcp__records__create', input: { title: 'New record' } },
+    };
+    const pendingRequestId = async () => {
+      await vi.waitFor(() => expect(Object.values(session.agentState.requests)).toEqual([
+        expect.objectContaining({ tool: tool.subject.name }),
+      ]));
+      return Object.keys(session.agentState.requests)[0]!;
+    };
+    try {
+      if (previous === 'a saved Session allow') {
+        const original = services.interactions.requestApproval(tool);
+        await respond({ id: await pendingRequestId(), approved: true, decision: 'approved_for_session' });
+        await expect(original).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
+        await expect(services.interactions.requestApproval(tool))
+          .resolves.toMatchObject({ status: 'approved', persistence: 'session' });
+      } else {
+        handler.setPermissionMode('yolo');
+        await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'approved' });
+      }
+      session.metadata = applyAcpSessionModeIntentSessionMetadata(session.metadata, { v: 1, modeId: 'plan', updatedAt: 1 });
+      const held = services.interactions.requestApproval(tool);
+      void held.catch(() => {});
+      await respond({ id: await pendingRequestId(), approved: true, decision: 'approved' });
+      await expect(held).resolves.toMatchObject({ status: 'approved', persistence: 'once' });
+    } finally {
+      await handler.reset();
+    }
+  });
+
+  it.each([
+    { name: 'an ordinary helper in native Plan', nativeMode: 'plan', input: {}, behavior: 'allow' },
+    { name: 'an explicit teammate in native Plan', nativeMode: 'plan', input: { team_name: 'team' }, behavior: 'deny' },
+    { name: 'a named teammate in native Plan', nativeMode: 'plan', input: { name: 'reviewer' }, behavior: 'deny' },
+    { name: 'a helper requested by a sidechain in native Plan', nativeMode: 'plan', input: {}, behavior: 'deny', sidechain: true },
+    { name: 'an ordinary helper without native Plan', nativeMode: 'default', input: {}, behavior: 'deny' },
+  ] as const)('Plan hold uses native SDK confinement for $name', async (scenario) => {
+    const { nativeMode, input, behavior } = scenario;
+    const directory = mkdtempSync(join(tmpdir(), 'happier-claude-plan-child-'));
+    const session = new FakeSession();
+    session.metadata = applyAcpSessionModeIntentSessionMetadata(createTestMetadata({ flavor: 'claude' }),
+      { v: 1, modeId: 'plan', updatedAt: 1 });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Plan helper]' });
+    handler.setPermissionMode('yolo');
+    const services = createNativeAgentSessionServices({ permissionHandler: handler,
+      pluginId: 'happier.agent.claude', contributionId: 'claude', runtimeId: 'claude',
+      sessionId: session.sessionId, occurrenceId: 'plan-child-occurrence',
+      signal: new AbortController().signal, isCurrent: () => true });
+    const exec = createSdkExecFixture();
+    const hostOwners = createNativeAgentSessionHostServiceOwners({
+      runtimeRegistry: null,
+      identity: { pluginId: 'happier.agent.claude', agentId: 'claude', occurrenceId: 'plan-child-occurrence' },
+      backend: {
+        id: 'claude', agentId: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+        definition: { kindVersion: 1, id: 'claude', agentId: 'claude' },
+        runtimeKind: 'custom', pluginId: 'happier.agent.claude',
+      },
+      agent: {
+        id: 'claude', provenance: 'first_party', source: { kind: 'bundled' },
+        definition: { kindVersion: 1, id: 'claude', ownedBackendIds: ['claude'] },
+        pluginId: 'happier.agent.claude',
+      },
+      hostSession: { session, machineId: 'machine-1', permissionHandler: handler },
+      sessionId: session.sessionId, directory, happyHomeDir: directory, signal: new AbortController().signal,
+    });
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service,
+      { exec: exec.service, toolExecution: hostOwners.toolExecution });
+    const permissionEngine = createClaudeNativePermissionEngine({ services } as unknown as Parameters<typeof createClaudeNativePermissionEngine>[0]);
+    const operations = createClaudeAgentSdkTurnOperations({ ctx, permissionEngine, directory,
+      happierSessionId: session.sessionId, launchEnv: {}, permissionMode: 'default', agentModeId: nativeMode });
+    const toolInput = { description: 'Inspect the code', prompt: 'Read the source and summarize it.', subagent_type: 'general-purpose', ...input };
+    try {
+      await operations.sendProviderTurnPrompt('Inspect the code with a helper.');
+      const args = exec.spawnClient.mock.calls[0]?.[0].launch.args ?? [];
+      const permissionModeFlag = args.indexOf('--permission-mode');
+      expect(permissionModeFlag < 0 ? 'default' : args[permissionModeFlag + 1]).toBe(nativeMode);
+      await exec.emit({ type: 'control_request', request_id: 'plan-helper', request: {
+        subtype: 'can_use_tool', tool_name: 'Agent', tool_use_id: 'helper-use', input: toolInput,
+        ...('sidechain' in scenario ? { agent_id: 'team-worker' } : {}),
+      } });
+      await vi.waitFor(() => expect(exec.written).toContainEqual(expect.objectContaining({
+        type: 'control_response',
+        response: expect.objectContaining({
+          request_id: 'plan-helper', response: expect.objectContaining({
+            behavior, ...(behavior === 'allow' ? { updatedInput: toolInput } : { message: expect.stringContaining('wait for the person') }),
+          }),
+        }),
+      })));
+      expect(session.agentState.requests).toEqual({});
+    } finally {
+      await operations.disposeProviderSession();
+      await hostOwners.dispose();
+      await handler.reset();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   describe('leaving a native plan', () => {
     const readOnlyAnswer = expect.stringMatching(/read-only.*no plan to approve.*report your findings/i);
     const planSession = (permissionMode: 'default' | 'read-only' | 'plan' | 'yolo', agentMode?: 'plan') => {
@@ -298,22 +406,65 @@ describe('native Agent tool approval policy', () => {
     });
 
     it.each([
-      ['Plan', 'plan', undefined, 'ExitPlanMode'],
-      ['Plan beside Read only', 'read-only', 'plan', 'ExitPlanMode'],
-      ['Default', 'default', undefined, 'ExitPlanMode'],
-      ['Plan beside Full access', 'yolo', 'plan', 'ExitPlanMode'],
-      ['Read only with another tool', 'read-only', undefined, 'Edit'],
-    ] as const)('still asks the person in %s', async (_name, permissionMode, agentMode, toolName) => {
+      ['Plan', 'plan', undefined],
+      ['Plan beside Read only', 'read-only', 'plan'],
+      ['Default', 'default', undefined],
+      ['Plan beside Full access', 'yolo', 'plan'],
+    ] as const)('still asks the person in %s', async (_name, permissionMode, agentMode) => {
       const { session, handler, engine } = planSession(permissionMode, agentMode);
-      const pending = engine.canCallTool(toolName, { plan: 'My plan' }, {
-        // Claude sends this with every plan proposal.
-        toolUseId: 'asked', ...(toolName === 'ExitPlanMode' ? { requireExplicitApproval: true as const } : {}),
+      // Claude sends requireExplicitApproval with every plan proposal.
+      const pending = engine.canCallTool('ExitPlanMode', { plan: 'My plan' }, {
+        toolUseId: 'asked', requireExplicitApproval: true,
       });
       try {
-        await vi.waitFor(() => expect(session.agentState.requests.asked).toMatchObject({ tool: toolName }));
+        await vi.waitFor(() => expect(session.agentState.requests.asked).toMatchObject({ tool: 'ExitPlanMode' }));
       } finally {
         await handler.abortPendingRequestsAndFlush('test cleanup');
         await pending.catch(() => {});
+      }
+    });
+
+
+    it('requires a person even in an automatic Run with a native plan choice', () => {
+      const run = createExecutionRunPermissionHandler({ backendId: 'claude', permissionMode: 'yolo' });
+      const nativeChoices = buildClaudePermissionChoices({ requestId: 'run-plan', toolName: 'ExitPlanMode', toolInput: {} });
+      expect(run.getImmediateDecision('run-plan', 'ExitPlanMode', {}, { nativeChoices })).toBeNull();
+    });
+
+    it.each([true, false])('settles older App plan answers once across devices and replay (approved: %s)', async approved => {
+      const { session, handler } = planSession('plan');
+      const id = 'older-app-plan';
+      const turnId = 'older-app-turn';
+      const toolInput = { plan: 'My plan' };
+      const nativeChoices = buildClaudePermissionChoices({ requestId: id, toolName: 'ExitPlanMode', toolInput });
+      const applyPlanChoice = vi.fn(async () => {});
+      const pending = handler.handleToolCall(id, 'ExitPlanMode', toolInput, {
+        nativeChoices, turnId, acknowledgeDecisionApplication: applyPlanChoice,
+      });
+      const pendingOutcome = pending.then(() => undefined, () => undefined);
+      try {
+        const respond = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+        // Older Apps carry the existing request and turn ids plus their plain decision.
+        const first = { id, turnId, approved };
+        const second = { id, turnId, approved: !approved };
+        const [accepted, overtaken] = await Promise.all([respond(first), respond(second)]);
+        expect(accepted).toBeUndefined();
+        expect(overtaken).toMatchObject({ ok: false, errorCode: 'permission_request_not_found' });
+        const decision = approved ? 'approved' : 'denied';
+        await expect(pending).resolves.toMatchObject({ decision, nativeChoice: { choiceId: approved ? 'allow' : 'deny' } });
+        expect(session.agentState.completedRequests[id]).toMatchObject({ decision });
+
+        const reconnected = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Reconnected plan]' });
+        try {
+          const replay = session.rpcHandlerManager.handlers.get('session.permission.respond')!;
+          await expect(replay(first)).resolves.toBeUndefined();
+          expect(applyPlanChoice).toHaveBeenCalledOnce();
+        } finally {
+          await reconnected.reset();
+        }
+      } finally {
+        await handler.reset();
+        await pendingOutcome;
       }
     });
 
@@ -326,6 +477,20 @@ describe('native Agent tool approval policy', () => {
       void pending.catch(() => {});
       expect(session.agentState.requests.asked).toBeDefined();
       await handler.abortPendingRequestsAndFlush('test cleanup');
+    });
+
+    it('does not auto-approve a native plan exit and refuses an unconfined native child', async () => {
+      const { handler } = planSession('yolo', 'plan');
+      const autoApprovalSession = new FakeSession();
+      autoApprovalSession.metadata = applyAcpSessionModeIntentSessionMetadata(createTestMetadata({ flavor: 'claude' }),
+        { v: 1, modeId: 'plan', updatedAt: 1 });
+      const auto = new ProviderEnforcedPermissionHandler(autoApprovalSession as never, {
+        logPrefix: '[Plan exit]', alwaysAutoApproveToolNameIncludes: ['ExitPlanMode'],
+      });
+      expect.soft(auto.getImmediateDecision('exit', 'ExitPlanMode', {})).toBeNull();
+      expect(handler.getImmediateDecision('child', 'Agent', { prompt: 'Implement it' })).toMatchObject({
+        decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: expect.stringContaining('wait for the person'),
+      });
     });
 
     it('applies the same answer to a plan dialog that is open in the terminal', async () => {
@@ -506,7 +671,11 @@ describe('native Agent tool approval policy', () => {
     } } as const;
     try {
       await expect(handler.handleToolCall('listed-write-readonly', 'Write', { file_path: '/tmp/example', content: 'not authorized' }, context))
-        .resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
+        .resolves.toEqual({
+          decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
+          rationale: 'Read only refused this write. Change Permissions to a mode that allows writes.',
+          storedRefusalReason: 'read_only_write_refused',
+        });
       await expect(handler.handleToolCall('listed-mcp-readonly', 'mcp__wilson-intake__intake_lead', {}, context))
         .resolves.toEqual({ decision: 'approved' });
       expect(session.agentState.requests).toEqual({});
@@ -608,7 +777,7 @@ describe('native Agent tool approval policy', () => {
     } finally { await handler.reset(); }
   });
 
-  it('refuses a previously granted tool when the Session rule excludes it', async () => {
+  it('refuses a previously granted write when the mode or tool list excludes it', async () => {
     const session = new FakeSession();
     const handler = new ProviderEnforcedPermissionHandler(session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0], { logPrefix: '[Test]' });
     const services = createNativeAgentSessionServices({
@@ -618,7 +787,7 @@ describe('native Agent tool approval policy', () => {
     });
     const tool = {
       kind: 'approval' as const, title: 'Claude permission', allowSessionPersistence: true,
-      subject: { kind: 'tool' as const, name: 'Bash', input: { command: 'echo granted' } },
+      subject: { kind: 'tool' as const, name: 'Bash', input: { command: 'touch granted' } },
     };
     try {
       const request = services.interactions.requestApproval(tool);
@@ -628,6 +797,13 @@ describe('native Agent tool approval policy', () => {
       await expect(request).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
       await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'approved', persistence: 'session' });
 
+      handler.setPermissionMode('read-only');
+      await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'declined' });
+      handler.setPermissionMode('plan');
+      await expect(services.interactions.requestApproval(tool)).resolves.toMatchObject({ status: 'declined' });
+      expect(session.agentState.requests).toEqual({});
+
+      handler.setPermissionMode('default');
       session.metadata = { allowedTools: ['Read'], unlistedTools: 'deny' };
       const refused = services.interactions.requestApproval(tool);
       let answered = false;
@@ -798,7 +974,10 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     handler.setPermissionMode('read-only');
     session.releaseNextUpdate();
 
-    await expect(result).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
+    await expect(result).resolves.toEqual({
+      decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling',
+      storedRefusalReason: 'read_only_write_refused',
+    });
     expect(session.agentState.requests['direct-provider-auto-mode-currentness']).toBeUndefined();
     expect(session.agentState.completedRequests['direct-provider-auto-mode-currentness']).toEqual(expect.objectContaining({
       status: 'denied',
@@ -985,7 +1164,8 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
 
       await expect(handler.handleToolCall(`remove-${permissionMode}`, 'happier_action_execute', {
         actionId: 'session.board.item.remove',
-      })).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: `permission_exceeds_ceiling: This Action is unavailable in ${permissionMode} mode.` });
+      })).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: permissionMode === 'plan'
+        ? expect.stringContaining('wait for the person') : 'permission_exceeds_ceiling: This Action is unavailable in read-only mode.' });
       expect(session.agentState.requests[`remove-${permissionMode}`]).toBeFalsy();
 
       await expect(handler.handleToolCall(`read-${permissionMode}`, 'happier_action_execute', {
@@ -1041,13 +1221,168 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     await vi.waitFor(() => expect(session.agentState.requests.distinct).toBeDefined(), { timeout: 5_000 });
   });
 
-  it('auto-approves the policy-gated meta tool without publishing a native prompt', async () => {
+  it.each([
+    { actionId: 'browser.automation.evaluate', reason: 'unknown_action' },
+    { actionId: 'session.export', reason: 'unsupported_surface' },
+  ])('refuses $reason Action invocations before publishing a native approval', async ({ actionId, reason }) => {
     const session = new FakeSession();
-    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
-    await expect(handler.handleToolCall('unknown-action', 'happier_action_execute', {
-      actionId: 'not.a.happier.action',
-    })).resolves.toEqual({ decision: 'approved' });
-    expect(session.agentState.requests['unknown-action']).toBeUndefined();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]' },
+    );
+    handler.setPermissionMode('read-only');
+    const acknowledge = vi.fn(async () => {});
+    const result = handler.handleToolCall('unavailable-action', 'mcp__happier__action_execute', { actionId }, {
+      source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+      nativeChoices: { requirementId: 'muse-action', source: 'muse', choices: [
+        { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'reject', label: 'Reject', scope: 'once', decision: 'abort', allowsFeedback: true, response: { approved: false } },
+      ] },
+      acknowledgeDecisionApplication: acknowledge,
+    });
+    const outcome = Promise.allSettled([result]);
+    try {
+      expect(session.agentState.requests).toEqual({});
+      await expect(result).resolves.toMatchObject({ decision: 'abort', reasonCode: reason, nativeChoice: {
+        requirementId: 'muse-action', choiceId: 'reject',
+        feedback: expect.stringContaining('Look up a supported Action before making another call.'),
+      } });
+      expect(acknowledge).toHaveBeenCalledWith(await result);
+      expect(session.agentState.requests).toEqual({});
+    } finally {
+      await handler.reset();
+      await outcome;
+    }
+  });
+
+  it.each([
+    { toolName: 'mcp__happier__action_execute', actionId: 'session.list', description: 'a known core Action with Ask' },
+    { toolName: 'mcp__foreign__action_execute', actionId: 'acme.demo/actions/edit', description: 'a foreign MCP tool' },
+  ])('keeps the offered approval for $description', async ({ toolName, actionId }) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]', getAccountSettings: () => accountSettingsParse({
+        actionsSettingsV1: { v: 1, actions: {
+          'session.list': { disabledSurfaces: [], approvalRequiredSurfaces: ['agent'] },
+        } },
+      }) },
+    );
+    const requestId = 'ask-action';
+    const result = handler.handleToolCall(requestId, toolName, { actionId }, {
+      requireExplicitApproval: 'provider',
+      nativeChoices: { requirementId: requestId, source: 'native_mcp', choices: [
+        { id: 'allow', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'deny', label: 'Deny', scope: 'once', decision: 'denied', response: { approved: false } },
+      ] },
+    });
+    const outcome = Promise.allSettled([result]);
+    try {
+      expect(Object.keys(session.agentState.requests)).toEqual([requestId]);
+      expect(await settledState(result)).toBe('pending');
+    } finally {
+      await handler.reset();
+      await outcome;
+    }
+  });
+
+  it.each(['default', 'plan', 'read-only'] as const)(
+    'lets the Happier bridge answer qualified Action calls in %s without publishing the Agent offer',
+    async permissionMode => {
+      const session = new FakeSession();
+      const handler = new ProviderEnforcedPermissionHandler(
+        session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+        { logPrefix: '[Test]' },
+      );
+      handler.setPermissionMode(permissionMode);
+      try {
+        for (const [action, input] of [
+          ['inspect', { changeId: 'fixture-change' }],
+          ['edit', { changeId: 'fixture-change', operation: { kind: 'keep' } }],
+          ['removed', {}],
+        ] as const) {
+          const result = handler.handleToolCall(action, 'mcp__happier__action_execute', {
+            actionId: `happier.document-previews/actions/office/${action}`, input,
+          }, {
+            requireExplicitApproval: 'provider',
+            source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+            nativeChoices: { requirementId: action, source: 'muse', choices: [
+              { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+              { id: 'reject', label: 'Reject', scope: 'once', decision: 'abort', response: { approved: false } },
+            ] },
+          });
+          const settled = Promise.allSettled([result]);
+          try {
+            expect(session.agentState.requests).toEqual({});
+            await expect(result).resolves.toMatchObject({
+              decision: 'approved', nativeChoice: { requirementId: action, choiceId: 'allow_once' },
+            });
+          } finally {
+            await handler.reset();
+            await settled;
+          }
+        }
+      } finally {
+        await handler.reset();
+      }
+    },
+  );
+
+  it.each([
+    { permissionMode: 'plan', target: 'another-session', outcome: 'refused' },
+    { permissionMode: 'read-only', target: 'another-session', outcome: 'refused' },
+    { permissionMode: 'default', target: 'another-session', outcome: 'asked' },
+    { permissionMode: 'plan', target: 'test-session-id', outcome: 'forwarded' },
+    { permissionMode: 'plan', target: undefined, outcome: 'forwarded' },
+  ] as const)('handles a qualified shell bridge call in $permissionMode to $target as $outcome', async ({ permissionMode, target, outcome }) => {
+    const session = new FakeSession();
+    const handler = new ProviderEnforcedPermissionHandler(
+      session as unknown as ConstructorParameters<typeof ProviderEnforcedPermissionHandler>[0],
+      { logPrefix: '[Test]' },
+    );
+    handler.setPermissionMode(permissionMode);
+    const command = buildHappierToolsShellBridgeCommand([
+      'call', ...(target === undefined ? [] : ['--session-id', target]),
+      '--source', 'happier', '--tool', 'action_execute', '--args-json',
+      JSON.stringify({ actionId: 'happier.document-previews/actions/office/edit' }), '--json',
+    ]);
+    const id = 'shell-action';
+    const result = handler.handleToolCall(id, 'Bash', { command }, {
+      requireExplicitApproval: 'provider', source: NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE,
+      nativeChoices: { requirementId: id, source: 'native-agent', choices: [
+        { id: 'allow_once', label: 'Allow once', scope: 'once', decision: 'approved', response: { approved: true } },
+        { id: 'reject', label: 'Reject', scope: 'once', decision: 'abort', response: { approved: false } },
+      ] },
+    });
+    const settled = Promise.allSettled([result]);
+    try {
+      if (outcome === 'asked') {
+        expect(session.agentState.requests[id]).toBeDefined();
+      } else {
+        await expect(result).resolves.toMatchObject({
+          decision: outcome === 'refused' ? 'abort' : 'approved',
+          nativeChoice: { requirementId: id, choiceId: outcome === 'refused' ? 'reject' : 'allow_once' },
+        });
+        expect(session.agentState.requests).toEqual({});
+      }
+    } finally {
+      await handler.reset();
+      await settled;
+    }
+  });
+
+  it('keeps the normal decision for a qualified shell bridge call before the caller Session binds', () => {
+    const session = new DeferredApiSessionClient({ placeholderSessionId: 'deferred', limits: { maxEntries: 10, maxBytes: 10_000 } });
+    const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[Test]' });
+    const command = buildHappierToolsShellBridgeCommand([
+      'call', '--session-id', session.sessionId, '--source', 'happier', '--tool', 'action_execute',
+      '--args-json', JSON.stringify({ actionId: 'happier.document-previews/actions/office/edit' }), '--json',
+    ]);
+    try {
+      expect(handler.getImmediateDecision('shell-unbound', 'Bash', { command })).toBeNull();
+    } finally {
+      session.cancel();
+    }
   });
 
   it('auto-approves ACP fs bridge tool names to avoid duplicate host-side permission prompts', async () => {
@@ -1083,13 +1418,21 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
         const toolCallId = `custom-safe-write-${permissionMode}-${index}`;
         await expect(
           handler.handleToolCall(toolCallId, toolName, {}, { origin: 'host_acp_fs_write' }),
-        ).resolves.toEqual({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling', rationale: 'permission_exceeds_ceiling' });
+        ).resolves.toEqual({
+          decision: 'denied', reasonCode: 'permission_exceeds_ceiling',
+          rationale: permissionMode === 'plan' ? expect.stringContaining('wait for the person') : 'permission_exceeds_ceiling',
+          storedRefusalReason: permissionMode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused',
+        });
         expect(session.agentState.requests[toolCallId]).toBeFalsy();
+        expect(session.agentState.completedRequests[toolCallId]).toMatchObject({
+          status: 'denied',
+          reason: permissionMode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused',
+        });
       }
     }
   });
 
-  it('keeps provider-native operations named writeTextFile under provider enforcement in low-privilege modes', async () => {
+  it('refuses provider-native operations named writeTextFile in restrictive modes', async () => {
     for (const permissionMode of ['read-only', 'plan'] as const) {
       const session = new FakeSession();
       const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
@@ -1099,7 +1442,7 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
         handler.handleToolCall(`provider-write-${permissionMode}`, 'writeTextFile', {
           path: 'provider-owned-path',
         }),
-      ).resolves.toEqual({ decision: 'approved' });
+      ).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
     }
   });
 
@@ -1325,24 +1668,6 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
     })).rejects.toThrow('terminal answer failed');
     expect(await settledState(pending)).toBe('pending');
     expect(session.agentState.requests['dialog-ack-failed']).toBeTruthy();
-  });
-
-  it('does not locally settle a pending provider-native request when switching to Read Only or Plan', async () => {
-    const session = new FakeSession();
-    const handler = new ProviderEnforcedPermissionHandler(session as any, { logPrefix: '[Test]' });
-    const pending = handler.handleToolCall('provider-pending', 'Edit', { path: 'provider-owned-path' });
-
-    handler.setPermissionMode('read-only');
-    expect(await settledState(pending)).toBe('pending');
-    handler.setPermissionMode('plan');
-    expect(await settledState(pending)).toBe('pending');
-
-    await session.rpcHandlerManager.handlers.get('permission')?.({
-      id: 'provider-pending',
-      approved: false,
-      decision: 'denied',
-    });
-    await expect(pending).resolves.toEqual({ decision: 'denied', personRefused: true });
   });
 
   it('cancels only pending requests owned by the deactivated plugin', async () => {
@@ -1779,4 +2104,50 @@ describe('observed native occurrence question settlement', () => {
       await handler.abortPendingRequestsAndFlush('test cleanup');
     }
   });
+});
+
+it.each(['read-only', 'plan'] as const)('uses the same workspace policy in a %s Session and Run', mode => {
+  const session = new FakeSession();
+  const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[restrictive mode]' });
+  handler.setPermissionMode(mode);
+  const run = createExecutionRunPermissionHandler({ backendId: 'claude', permissionMode: mode });
+  const calls = [
+    { tool: 'Write', input: { file_path: 'sample', content: 'one' }, decision: 'denied' },
+    { tool: 'Edit', input: { file_path: 'sample', old_string: 'one', new_string: 'two' }, decision: 'denied' },
+    { tool: 'apply_patch', input: { patch: '*** Begin Patch\n*** Add File: sample\n+one\n*** End Patch' }, decision: 'denied' },
+    { tool: 'Bash', input: { command: 'touch sample' }, decision: 'denied' },
+    { tool: 'Bash', input: { command: 'repo-task inspect' }, decision: 'denied' },
+    { tool: 'Bash', input: { command: 'ls' }, decision: 'approved' },
+    { tool: 'WebFetch', input: { url: 'https://example.test' }, decision: 'approved' },
+    { tool: 'mcp__happier__action_spec_search', input: {}, decision: 'approved' },
+  ] as const;
+  const results = calls.map(({ tool, input }) => ({
+    session: handler.getImmediateDecision('tool', tool, input),
+    run: run.getImmediateDecision('tool', tool, input),
+  }));
+  expect(results.map(({ session }) => session?.decision)).toEqual(calls.map(({ decision }) => decision));
+  expect(results.map(({ run }) => run?.decision)).toEqual(calls.map(({ decision }) => decision));
+  expect(results[0]?.session).toMatchObject({ reasonCode: 'permission_exceeds_ceiling' });
+});
+
+it.each(['read-only', 'plan'] as const)('rechecks a waiting write and takes the next input after leaving %s', async mode => {
+  const session = new FakeSession();
+  const handler = new ProviderEnforcedPermissionHandler(session as never, { logPrefix: '[restrictive mode change]' });
+  const input = { command: 'touch sample' };
+  const write = handler.handleToolCall('write-before-switch', 'Bash', input);
+  const settledWrite = write.catch(() => null);
+  const question = handler.handleToolCall('question-before-switch', 'AskUserQuestion', {});
+  const settledQuestion = question.catch(() => null);
+  try {
+    await vi.waitFor(() => expect(Object.keys(session.agentState.requests)).toHaveLength(2));
+    handler.setPermissionMode(mode);
+    await vi.waitFor(() => expect(session.agentState.requests['write-before-switch']).toBeUndefined());
+    await expect(settledWrite).resolves.toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+    expect(session.agentState.requests['question-before-switch']).toBeDefined();
+    handler.setPermissionMode('default');
+    expect(handler.getImmediateDecision('write-after-switch', 'Bash', input)).toBeNull();
+  } finally {
+    await handler.abortPendingRequestsAndFlush('test cleanup');
+    await Promise.all([settledWrite, settledQuestion]);
+  }
 });

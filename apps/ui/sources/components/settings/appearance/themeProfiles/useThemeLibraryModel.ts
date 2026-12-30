@@ -34,13 +34,15 @@ export type ThemeLibraryModelInput = Readonly<{
     native?: boolean;
     selectedDocuments?: Readonly<Record<ThemeProfileMode, ThemeProfileDocument | null>>;
     onUpdate?: () => void;
+    inventoryLoaded: boolean;
     failed?: boolean;
     retry: () => void;
     pluginNames?: ReadonlyMap<string, string>;
     onCreate: (from?: string) => void;
     onEdit: (id: string) => void;
     onExport: (id: string) => void;
-    onPublishToStore?: (reference: ThemeReference, name: string) => void;
+    /** Where a theme you made is published, in the words of what is offered now. */
+    publishToStore?: Readonly<{ title: string; open: (reference: ThemeReference, name: string) => void }>;
     onShare?: (reference: ThemeReference) => void;
     onImport: () => void;
     onOpenStore?: () => void;
@@ -122,9 +124,9 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
         if (option.reference) menu.push({ id: 'export', title: input.labels.exportFile, onSelect: () => input.onExport(option.id) });
         const reference = option.reference;
         const publishReference = option.entry?.editable && reference?.kind === 'artifact' ? reference : null;
-        const publishToStore = input.onPublishToStore;
+        const publishToStore = input.publishToStore;
         if (publishReference && publishToStore) {
-            menu.push({ id: 'publish-store', title: t('capabilities.store.community.publish.entry'), onSelect: () => publishToStore(publishReference, title(option)) });
+            menu.push({ id: 'publish-store', title: publishToStore.title, onSelect: () => publishToStore.open(publishReference, title(option)) });
         }
         const share = input.onShare;
         return { key: option.id, name: title(option), sourceLabel: sourceLabel(option), preview: previewFor(option, option.preferredMode),
@@ -133,7 +135,7 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
                 option.entry?.miniatures?.[previewMode] ? { kind: 'miniature' as const, miniature: option.entry.miniatures[previewMode]! } : previewFor(option, previewMode)])), menu,
             ...(option.entry?.editable && reference ? { onDelete: () => deleteTheme(option.id, reference) } : {}),
             ...(option.entry?.editable && reference && share ? { onShare: () => share(reference) } : {}) };
-    }), [input.options, input.onEdit, input.onCreate, input.onExport, input.onPublishToStore, input.onShare, input.labels, title, sourceLabel, previewFor, deleteTheme]);
+    }), [input.options, input.onEdit, input.onCreate, input.onExport, input.publishToStore, input.onShare, input.labels, title, sourceLabel, previewFor, deleteTheme]);
     const retainedTiles = React.useRef<readonly ThemeLibraryTile[]>([]);
     retainedTiles.current = retainDeep(retainedTiles.current, tiles);
     const stableTiles = retainedTiles.current;
@@ -178,7 +180,8 @@ export function useThemeLibraryModel(input: ThemeLibraryModelInput, execute: The
             onUseBuiltIn: applyBuiltIn });
         return result;
     }, [activeOption, title, input.selectedDocuments, input.showing, input.native, input.onUpdate, applyBuiltIn, preparedLight, preparedDark]);
-    return { slots, mode, appearanceMode: input.appearanceMode, onChangeAppearanceMode: input.onChangeAppearanceMode, sections, selectedKey: activeOption(mode).id, tiles: stableTiles, hasOwnThemes: input.options.some(option => option.entry?.source.kind === 'yours'),
+    return { slots, mode, appearanceMode: input.appearanceMode, onChangeAppearanceMode: input.onChangeAppearanceMode, sections, selectedKey: activeOption(mode).id, tiles: stableTiles,
+        showOwnThemesEmpty: input.inventoryLoaded && !input.failed && !input.options.some(option => option.entry?.source.kind === 'yours'),
         facts,
         addMenu, onChooseMode: next => input.onChangeAppearanceMode?.(next), onChooseTheme: chooseTheme, onOpenStore: input.onOpenStore,
         ...(themeCssLaunch.recovering ? { notice: { text: t('themePalette.cssRecovery'),

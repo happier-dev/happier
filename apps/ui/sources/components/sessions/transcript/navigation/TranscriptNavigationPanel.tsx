@@ -126,7 +126,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
     );
     const showAll = React.useCallback(() => setFilter('all'), []);
 
-    const chips = resolveTranscriptNavigationFilterChips(summary, filter);
+    const chips = resolveTranscriptNavigationFilterChips(summary, filter, hasEarlierTranscript);
     const chipKey = chips.join('|');
     const tabs = React.useMemo<ReadonlyArray<SegmentedTab<TranscriptNavigationFilter>>>(
         () => (chipKey.split('|') as TranscriptNavigationFilter[]).map((id) => ({
@@ -191,7 +191,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                 />
             );
         }
-        if (filter === 'all' && loadEarlier) {
+        if ((filter === 'all' || filter === 'questions') && loadEarlier) {
             return (
                 <SurfaceStateCard
                     testID={`${testIDPrefix}-load-earlier`}
@@ -257,6 +257,7 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                 />
             );
         }
+        if (filter === 'questions' && footer) return <View style={styles.lineState}>{footer}</View>;
         // A fact filter with no match: one line, honest about partial history.
         return (
             <View style={styles.lineState}>
@@ -264,9 +265,11 @@ export const TranscriptNavigationPanel = React.memo((props: TranscriptNavigation
                     testID={`${testIDPrefix}-empty-${filter}`}
                     size="line"
                     kind="empty"
-                    title={filter === 'approvals'
-                        ? (partial ? t('session.transcriptNavigation.noApprovalsSoFar') : t('session.transcriptNavigation.noApprovals'))
-                        : (partial ? t('session.transcriptNavigation.noErrorsSoFar') : t('session.transcriptNavigation.noErrors'))}
+                    title={filter === 'questions'
+                        ? t('session.transcriptNavigation.noQuestions')
+                        : filter === 'approvals'
+                            ? (partial ? t('session.transcriptNavigation.noApprovalsSoFar') : t('session.transcriptNavigation.noApprovals'))
+                            : (partial ? t('session.transcriptNavigation.noErrorsSoFar') : t('session.transcriptNavigation.noErrors'))}
                     action={{ label: t('session.transcriptNavigation.showAllTurns'), onPress: showAll }}
                 />
             </View>

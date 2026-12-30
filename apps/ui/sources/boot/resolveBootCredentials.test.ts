@@ -47,6 +47,7 @@ const runtime = await vi.hoisted(async () => {
     };
     const window: {
         location: URL;
+        performance: { getEntriesByType: ReturnType<typeof vi.fn<(entryType: string) => { type: NavigationTimingType }[]>> };
         localStorage: Storage;
         sessionStorage: Storage;
         history: { replaceState: ReturnType<typeof vi.fn> };
@@ -57,6 +58,7 @@ const runtime = await vi.hoisted(async () => {
         __TAURI_INTERNALS__?: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> };
     } = {
         location: new URL('https://app.example.test/'),
+        performance: { getEntriesByType: vi.fn() },
         localStorage: backend,
         sessionStorage,
         history: { replaceState: vi.fn() },
@@ -92,6 +94,12 @@ const stackUrl = 'http://127.0.0.1:3009';
 
 function stubWebRuntime(href: string): void {
     runtime.window.location = new URL(href);
+}
+
+function stubWebNavigation(type: NavigationTimingType): void {
+    runtime.window.performance.getEntriesByType.mockImplementation((entryType) => (
+        entryType === 'navigation' ? [{ type }] : []
+    ));
 }
 
 function enableStackDesktop(credentials: typeof runtime.bootCredentials = stackCredentials): void {
@@ -180,6 +188,7 @@ describe('resolveBootCredentials', () => {
         runtime.sessionValues.clear();
         runtime.secureValues.clear();
         runtime.window.location = new URL('https://app.example.test/');
+        stubWebNavigation('navigate');
         runtime.window.__HAPPIER_WEB_RUNTIME_CONFIG__ = undefined;
         runtime.window.__TAURI_INTERNALS__ = undefined;
         runtime.window.history.replaceState.mockClear();
@@ -314,6 +323,62 @@ describe('resolveBootCredentials', () => {
         expect(getActiveServerSnapshot()).toMatchObject({ serverId: destinationServerId, serverUrl: target.serverUrl });
         expect(getDeviceDefaultServerId()).toBe(deviceDefaultBefore);
         expect(runtime.window.location.search).toContain(`serverId=${destinationServerId}`);
+    });
+
+    it.each([
+        { path: '/inbox/approvals/reading-approval', navigation: 'reload', switched: false },
+        { path: '/session/reading-session', navigation: 'reload', switched: true },
+        { path: '/projects/reading-project', navigation: 'reload', switched: true },
+        { path: '/session/reading-session', navigation: 'back_forward', switched: true },
+    ] as const)('keeps the foreground Home on $navigation of $path', async ({ path, navigation, switched }) => {
+        const foregroundCredentials = { token: 'foreground-home-token' };
+        const destination = await saveHomeCredentials('https://reading.example.test', { token: 'destination-home-token' });
+        const foreground = await retainHome('https://foreground.example.test', foregroundCredentials);
+        if (switched) {
+            await setActiveServerId(destination.id, { scope: 'device' });
+            await setActiveServerId(foreground.serverId, { scope: 'tab' });
+        }
+        const href = `https://app.example.test${path}?serverId=${destination.id}`;
+        stubWebRuntime(href);
+        stubWebNavigation(navigation);
+        resetServerProfilesRuntimeForTests();
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(foregroundCredentials);
+        expect(getActiveServerSnapshot().serverId).toBe(foreground.serverId);
+        expect(runtime.window.location.href).toBe(href);
+        if (!switched) {
+            await setActiveServerId(destination.id, { scope: 'device' });
+            expect(getActiveServerSnapshot().serverId).toBe(destination.id);
+        }
+    });
+
+    it('chooses the destination on a new link and retains that Home when the tab reloads', async () => {
+        const foreground = await retainHome('https://foreground.example.test', { token: 'foreground-home-token' });
+        const destinationCredentials = { token: 'destination-home-token' };
+        const destination = await saveHomeCredentials('https://reading.example.test', destinationCredentials);
+        const href = `https://app.example.test/session/reading-session?serverId=${destination.id}`;
+        stubWebRuntime(href);
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(destinationCredentials);
+        expect(getActiveServerSnapshot().serverId).toBe(destination.id);
+        expect(getDeviceDefaultServerId()).toBe(foreground.serverId);
+
+        stubWebNavigation('reload');
+        resetServerProfilesRuntimeForTests();
+        expect(getActiveServerSnapshot().serverId).toBe(destination.id);
+        await expect(resolveBootCredentials('web')).resolves.toEqual(destinationCredentials);
+        expect(getActiveServerSnapshot().serverId).toBe(destination.id);
+    });
+
+    it('falls back to the addressed Home on reload when the foreground Home is signed out', async () => {
+        await setServerUrl('https://foreground.example.test');
+        const destinationCredentials = { token: 'destination-home-token' };
+        const destination = await saveHomeCredentials('https://reading.example.test', destinationCredentials);
+        stubWebRuntime(`https://app.example.test/session/reading-session?serverId=${destination.id}`);
+        stubWebNavigation('reload');
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(destinationCredentials);
+        expect(getActiveServerSnapshot().serverId).toBe(destination.id);
     });
 
     it.each(['/session/reading-session', '/projects/reading-project'] as const)(
@@ -593,6 +658,53 @@ describe('resolveBootCredentials', () => {
         expect(getActiveServerSnapshot().serverId).toBe(target.id);
         await expectStoredCredentials(stackUrl, stackCredentials);
         expect(runtime.invoke).toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
+    });
+
+    it.each([
+        { stored: null },
+        { stored: { token: 'stored-home-account' } },
+    ])('selects the saved desktop Home through a stack alias with vault entry $stored', async ({ stored }) => {
+        const canonicalServerUrl = 'https://canonical.example.test';
+        const serverIdentityId = 'srv_stack_boot_alias';
+        stubWebRuntime('http://localhost:8081/');
+        const profile = await adoptHomeProfile({
+            descriptor: { serverUrl: canonicalServerUrl, canonicalServerUrl, homeServerIdentityId: serverIdentityId },
+            source: 'manual',
+            addressSelection: { serverIdentityId, canonicalServerUrl, enteredUrl: stackUrl, useCanonical: false },
+        });
+        enableStackDesktop();
+        if (stored) {
+            expect(await TokenStorage.setCredentialsForServerUrl(canonicalServerUrl, { serverId: profile.id }, stored)).toBe(true);
+        }
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(stored);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: serverIdentityId, serverUrl: canonicalServerUrl });
+        expect(runtime.invoke).not.toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
+    });
+
+    it('keeps the active signed-in Home when two saved identities share the local stack URL', async () => {
+        stubWebRuntime('http://localhost:8081/');
+        const previous = await adoptHomeProfile({
+            descriptor: { serverUrl: stackUrl, canonicalServerUrl: stackUrl, homeServerIdentityId: 'srv_previous_local' },
+            source: 'manual',
+        });
+        const activeIdentity = 'srv_active_local';
+        const active = await adoptHomeProfile({
+            descriptor: { serverUrl: stackUrl, canonicalServerUrl: stackUrl, homeServerIdentityId: activeIdentity },
+            source: 'manual',
+        });
+        enableStackDesktop();
+        const activeCredentials = { token: 'active-home-account' };
+        expect(await TokenStorage.setCredentialsForServerUrl(stackUrl, { serverId: previous.id }, { token: 'previous-home-account' })).toBe(true);
+        expect(await TokenStorage.setCredentialsForServerUrl(stackUrl, { serverId: active.id }, activeCredentials)).toBe(true);
+        await setActiveServerId(active.id);
+        const savedIds = () => listServerProfiles().filter(profile => profile.serverUrl === stackUrl).map(profile => profile.id).sort();
+        expect(savedIds()).toEqual([active.id, previous.id].sort());
+
+        await expect(resolveBootCredentials('web')).resolves.toEqual(activeCredentials);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: activeIdentity, serverUrl: stackUrl });
+        expect(savedIds()).toEqual([active.id, previous.id].sort());
+        expect(runtime.invoke).not.toHaveBeenCalledWith('desktop_read_stack_boot_credentials', undefined);
     });
 
     it('does not reuse stack desktop boot credentials for a different boot server URL', async () => {

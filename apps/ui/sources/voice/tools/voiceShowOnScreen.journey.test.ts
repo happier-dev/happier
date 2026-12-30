@@ -17,7 +17,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 // The socket to the Session's Machine is the network boundary. Everything that decides what to ask it stays real.
-const machine = vi.hoisted(() => ({ answer: (_request: { sessionId: string; method: string; payload: unknown }): unknown => { throw new Error('no Machine'); } }));
+const machine = vi.hoisted(() => ({ answer: (_request: { sessionId: string; method: string; payload: unknown }): unknown => { throw new Error('no Machine'); }, atticListFails: false }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc', async importOriginal => ({
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')>(),
     sessionRpcWithServerScope: async (request: Parameters<typeof machine.answer>[0]) => machine.answer(request),
@@ -28,7 +28,10 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
     ...await importOriginal<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
     machineRpcWithServerScope: async (request: { method: string; machineId: string; payload: unknown }) => {
         if (request.machineId === ATTIC) {
-            if (request.method === 'daemon.executionRuns.list') return { runs: [{ ...LOOSE_RUN, happySessionId: null, pid: 2, updatedAtMs: 2 }] };
+            if (request.method === 'daemon.executionRuns.list') {
+                if (machine.atticListFails) throw new Error('Connection lost');
+                return { runs: [{ ...LOOSE_RUN, happySessionId: null, pid: 2, updatedAtMs: 2 }] };
+            }
             if (request.method === 'execution.run.get' && (request.payload as { runId: string }).runId === LOOSE_RUN.runId) return { run: LOOSE_RUN };
             throw new Error(`Unexpected Machine request ${request.method}`);
         }
@@ -83,7 +86,7 @@ const LOOSE_RUN: ExecutionRunPublicState = { ...run('run-loose', 'failed', 'Nigh
 const GONE = { ok: false, error: 'Not found', errorCode: 'execution_run_not_found' } as const;
 
 /** One call as it runs. Only the model, whose tool calls the test supplies, the Home's HTTP and the Machine's socket are not real. */
-async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, { screenRefuses = false, attic = false } = {}) {
+async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, { screenRefuses = false, attic = false, atticOffline = false } = {}) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-shows.test', serverIdentityId: 'srv_voice_shows', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
@@ -135,7 +138,7 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional',
         actionId: 'execution.run.get', execute: async () => GONE, failure: () => GONE });
     const desk = createAnsweredMachineFixture({ id: MACHINE, kind: 'persistent', active: true, activeAt: Date.now() });
-    const machines = attic ? [desk, createAnsweredMachineFixture({ id: ATTIC, kind: 'persistent', active: true, activeAt: Date.now() })] : [desk];
+    const machines = attic ? [desk, createAnsweredMachineFixture({ id: ATTIC, kind: 'persistent', active: !atticOffline, activeAt: atticOffline ? 0 : Date.now() })] : [desk];
     storage.setState(state => ({ ...state, profileScope: scope, sessions, machines: Object.fromEntries(machines.map(row => [row.id, row])),
         machineListByServerId: { ...state.machineListByServerId, [serverId]: machines }, settings: { ...state.settings, featureToggles: { ...state.settings.featureToggles, ...SEARCH_ON }, voice: voice as typeof state.settings.voice } }));
 
@@ -282,6 +285,31 @@ describe('Voice shows a Run or a message on the screen', () => {
         call = await startCall({}, { screenRefuses: true });
         const result = await call.calls('openSession', { sessionId: 'red-notes', destination: { kind: 'message', seq: 7 } });
         expect(result, JSON.stringify(result)).toMatchObject({ status: 'error', errorCode: 'navigation_failed' });
+    });
+
+    it('reports an incomplete Run list when a computer fails to answer', async () => {
+        call = await startCall({}, { attic: true });
+        const complete = await call.calls('listExecutionRuns', {});
+        expect(complete.output).toMatchObject({ total: 3 });
+        machine.atticListFails = true;
+        try {
+            const partial = await call.calls('listExecutionRuns', {});
+            expect(partial).toMatchObject({ status: 'success', output: {
+                incomplete: true, runs: expect.arrayContaining([expect.objectContaining({ runId: 'run-ok' })]),
+            } });
+            expect(partial.output).not.toHaveProperty('total');
+        } finally {
+            machine.atticListFails = false;
+        }
+    });
+
+    it('reports an incomplete Run list when a known computer is offline', async () => {
+        call = await startCall({}, { attic: true, atticOffline: true });
+        const partial = await call.calls('listExecutionRuns', {});
+        expect(partial).toMatchObject({ status: 'success', output: {
+            incomplete: true, runs: expect.arrayContaining([expect.objectContaining({ runId: 'run-ok' })]),
+        } });
+        expect(partial.output).not.toHaveProperty('total');
     });
 
     it('lists the Runs of one Session when that Session is named', async () => {

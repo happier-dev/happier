@@ -289,19 +289,19 @@ describe('Agent rail placement while install state is unknown', () => {
         expect(resolveMachineAgentPickerPlacement(agent({ stale: true }), null, loading).group).toBe('notOnMachine');
     });
 
-    it('keeps a row the settled check never asked about waiting, per row, until a check answers it', () => {
+    it('shows a row the settled check never asked about without claiming a fresh answer', () => {
         // New Session probes only the selected Agent: the inventory reads ready while the others were never asked.
         const unasked = agent({ state: 'unknown', stale: true, staleReason: 'error', unavailableReason: { reason: 'missing_result' } });
-        expect(resolveMachineAgentPickerPlacement(unasked, null, { status: 'ready' }).group).toBe('pending');
-        // A row the Machine answered with a failure is settled, shown unknown on the Machine.
-        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown', unavailableReason: { reason: 'probe_failed' } }), null, { status: 'ready' }).group).toBe('onMachine');
+        expect(resolveMachineAgentPickerPlacement(unasked, null, { status: 'ready' }).group).toBe('unplaced');
+        // A failed answer settles the check while leaving the row without an installation group.
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown', unavailableReason: { reason: 'probe_failed' } }), null, { status: 'ready' }).group).toBe('unplaced');
         for (const status of ['offline', 'error'] as const) {
-            expect(resolveMachineAgentPickerPlacement(unasked, null, { status }).group).toBe('onMachine');
+            expect(resolveMachineAgentPickerPlacement(unasked, null, { status }).group).toBe('unplaced');
         }
     });
 
     it.each(['ready', 'offline', 'error'] as const)('ends the wait on the inventory settling as %s, showing an unanswered row as unknown, never not installed', (status) => {
-        expect(resolveMachineAgentPickerPlacement(null, null, { status })).toEqual({ group: 'onMachine', marker: 'none', opensSetup: false });
-        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown' }), null, { status }).group).toBe('onMachine');
+        expect(resolveMachineAgentPickerPlacement(null, null, { status })).toEqual({ group: 'unplaced', marker: 'none', opensSetup: false });
+        expect(resolveMachineAgentPickerPlacement(agent({ state: 'unknown' }), null, { status }).group).toBe('unplaced');
     });
 });

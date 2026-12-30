@@ -96,13 +96,15 @@ export const HandoffTargetConsequencesCard = React.memo(function HandoffTargetCo
     return (
         <View style={styles.card} testID="approvals.handoff-target-consequences">
             <View style={styles.rows}>
-                <View style={styles.endpoint}>
-                    <Text style={styles.endpointLabel}>{t('sessionHandoff.targetApproval.sourceLabel')}</Text>
-                    <SessionContextChips
-                        machineLabel={props.presentation.source.machineLabel}
-                        pathLabel={props.presentation.source.pathLabel}
-                    />
-                </View>
+                {props.presentation.source.machineLabel || props.presentation.source.pathLabel ? (
+                    <View style={styles.endpoint}>
+                        <Text style={styles.endpointLabel}>{t('sessionHandoff.targetApproval.sourceLabel')}</Text>
+                        <SessionContextChips
+                            machineLabel={props.presentation.source.machineLabel}
+                            pathLabel={props.presentation.source.pathLabel}
+                        />
+                    </View>
+                ) : null}
                 <View style={styles.endpoint}>
                     <Text style={styles.endpointLabel}>{t('sessionHandoff.targetApproval.destinationLabel')}</Text>
                     <SessionContextChips

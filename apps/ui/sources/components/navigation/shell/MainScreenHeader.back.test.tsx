@@ -8,6 +8,10 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 const route = vi.hoisted(() => ({ pathname: '/', device: 'phone' as 'phone' | 'desktop' }));
 const router = createExpoRouterMock({ pathname: () => route.pathname, router: { canGoBack: () => false } });
 installSettingsViewCommonModuleMocks({ storage: 'real', router: () => router.module });
+vi.mock('@/hooks/server/useFeatureDecision', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/hooks/server/useFeatureDecision')>(),
+    ...(await import('@/dev/testkit/mocks/serverFeatureDecisions')).createServerFeatureDecisionMock(id => id === 'deployments'),
+}));
 // The window size is the environment adapter.
 vi.mock('@/utils/platform/responsive', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/utils/platform/responsive')>(),

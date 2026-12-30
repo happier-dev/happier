@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
 import type { ConnectSheetContentProps } from './ConnectedServiceSetupModal';
 import { createConnectSheetChrome } from './connectSheetChrome';
 import { resolveConnectSheetBodyScroll } from './connectSheetOpening';
@@ -17,6 +18,7 @@ export function useConnectSheetHeading(
     /** The sheet's footer (null retires a previous step's); absent leaves the frame's own. */
     footer?: React.ReactNode | null;
     contentReady?: boolean;
+    back?: CustomModalChromeCardConfig['back'];
   }>,
 ) {
   const { setChrome } = props;
@@ -32,6 +34,7 @@ export function useConnectSheetHeading(
       }),
       headerTop: leadingRef.current,
       contentReady: heading.contentReady,
+      ...(heading.back ? { back: heading.back } : {}),
       // Each step is its own screen (the catalog, then a service's form): a chosen service fits its form, while a
       // method switch inside it keeps the height the person acted on (ModalCardFrame bounded).
       screenKey: `connect:${heading.leadingKey}`,
@@ -39,5 +42,5 @@ export function useConnectSheetHeading(
       // A sign-in's steps can outgrow the window: the body scrolls under the head (Share's list scrolls itself).
       bodyScroll,
     });
-  }, [bodyScroll, heading.contentReady, heading.footer, heading.leadingKey, heading.subtitle, heading.title, setChrome]);
+  }, [bodyScroll, heading.back, heading.contentReady, heading.footer, heading.leadingKey, heading.subtitle, heading.title, setChrome]);
 }

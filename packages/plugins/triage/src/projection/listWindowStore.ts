@@ -5,7 +5,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import { foldConnectionAnswers } from '../corpus/fold/connectionAnswer.js';
 import type { CorpusQualifiedObservationV1 } from '../corpus/fold/qualify.js';
-import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
+import { sameTriageEntryReference, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { groupLaneObservationsFromWire } from './listWindowWire.js';
 import { readTriageLaneFailure } from './sourceHealth.js';
 import {
@@ -351,17 +351,103 @@ export const UNREADABLE_IN_THIS_PASS_V1: TriageListWindowErrorV1 = Object.freeze
     message: 'The source could not be read in this pass.',
 });
 
-export function createTriageListWindowStore(deps: Readonly<{
+type RetainedListAcquisition = Readonly<{
+    lanes: ReadonlyMap<string, LaneState>;
+    configuredSources: TriageListEntriesResultV1['configuredSources'];
+    configuredSourcesStatus: TriageListEntriesResultV1['configuredSourcesStatus'];
+}>;
+
+type ListWindowDependencies = Readonly<{
     readEntries: TriageListWindowReaderV1;
     nowMs: () => number;
     lens?: TriageListLensV1;
     onUnexpectedError?: (error: unknown) => void;
     onRowProjected?: (entryRef: TriageListWindowV1['rows'][number]['entryRef']) => void;
-}>): TriageListWindowStoreV1 {
+}>;
+
+export function createTriageListWindowStore(deps: ListWindowDependencies) {
+    const coordinator = createTriageRefreshCoordinator({
+        nowMs: deps.nowMs,
+        ...(deps.onUnexpectedError ? { onUnexpectedError: deps.onUnexpectedError } : {}),
+    });
+    let sourceMachineReadiness: Parameters<TriageListWindowStoreV1['setSourceMachineReadiness']>[0] | undefined;
+    // Roster, frontiers and coverage belong to the Action scope that produced
+    // them. Both scopes use the same transport, observation and provider pacing.
+    const allEntriesRead = openListWindowScope(deps, coordinator);
+    const allEntries = allEntriesRead.view;
+    let tasks: ReturnType<typeof openListWindowScope> | undefined;
+    const scopes = () => tasks === undefined ? [allEntriesRead] : [allEntriesRead, tasks];
+    const views = () => scopes().map(scope => scope.view);
+    return Object.freeze({
+        ...allEntries,
+        readScope(lens?: TriageListLensV1): TriageListWindowStoreV1 {
+            if (lens?.tasks === undefined) return allEntries;
+            if (tasks === undefined) {
+                // An ordinary all-entry read can already contain Task rows. Use its
+                // observed membership for continuity until the Task read settles.
+                // Neither the broader cursor nor its freshness crosses this boundary.
+                tasks = openListWindowScope(
+                    { ...deps, lens }, coordinator,
+                    lens.sort === undefined ? allEntriesRead.retainedAcquisition() : undefined,
+                );
+                if (sourceMachineReadiness !== undefined) tasks.view.setSourceMachineReadiness(sourceMachineReadiness);
+            }
+            return tasks.view;
+        },
+        observationSnapshot() {
+            const snapshot = allEntries.getSnapshot();
+            return snapshot.configuredSources.length > 0 ? snapshot : tasks?.view.getSnapshot() ?? snapshot;
+        },
+        refreshObservedRoster() {
+            const retained = views().filter(view => view.getSnapshot().configuredSourcesReady === true);
+            for (const view of retained.length > 0 ? retained : [tasks?.view ?? allEntries]) void view.refresh('view');
+        },
+        setSourceMachineReadiness(readiness: Parameters<TriageListWindowStoreV1['setSourceMachineReadiness']>[0]) {
+            sourceMachineReadiness = readiness;
+            for (const view of views()) view.setSourceMachineReadiness(readiness);
+        },
+        publishObservation(...args: Parameters<TriageListWindowStoreV1['publishObservation']>) {
+            const row = allEntries.publishObservation(...args);
+            const taskRow = tasks?.view.publishObservation(...args);
+            return row ?? taskRow ?? null;
+        },
+        refreshTaskRelations(sourceInstanceId: string, entryRef: TriageListRowV1['entryRef'],
+            observation?: CorpusQualifiedObservationV1): boolean {
+            const mounted = scopes();
+            if (!mounted.some(scope => scope.taskRelationsAffected(sourceInstanceId, entryRef, observation))) return false;
+            for (const { view } of mounted) void view.refreshSources([sourceInstanceId]);
+            return true;
+        },
+        async refreshSources(sourceInstanceIds: readonly string[]) {
+            await Promise.all(views().map(view => view.refreshSources(sourceInstanceIds)));
+        },
+        replaceReadTransport() {
+            for (const view of views()) {
+                const state = view.getSnapshot();
+                if (state.window !== undefined || state.pending !== 'idle' || state.error !== undefined) view.replaceReadTransport();
+            }
+        },
+        dispose() {
+            coordinator.dispose();
+            for (const view of views()) view.dispose();
+        },
+    });
+}
+
+function openListWindowScope(
+    deps: ListWindowDependencies,
+    coordinator: TriageRefreshCoordinatorV1,
+    retained?: RetainedListAcquisition,
+) {
     const listeners = new Set<(change: TriageListWindowChangeV1) => void>();
     const changedRowKeys = new Set<string>();
     const rowSubscriptions = new Map<string, { row: TriageListRowV1 | null; listeners: Set<() => void> }>();
     const lanes = new Map<string, LaneState>();
+    if (retained !== undefined) {
+        for (const [id, state] of retained.lanes) {
+            lanes.set(id, { ...state, walkObservations: undefined, completedAtMs: null });
+        }
+    }
     const sourcePasses = new Map<string, number>();
     const foldBaseline = createTriageListFoldBaselineV1();
     /** Provider frontiers retained only for this mounted store's lifetime. */
@@ -369,8 +455,8 @@ export function createTriageListWindowStore(deps: Readonly<{
     let lens: TriageListLensV1 = deps.lens ?? TRIAGE_LIST_DEFAULT_LENS_V1;
     /** Entry order emitted by the aggregate for this mounted sorted prefix. */
     let orderedEntryKeys: readonly string[] | null = null;
-    let configuredSources: TriageListEntriesResultV1['configuredSources'] = [];
-    let configuredSourcesStatus: TriageListEntriesResultV1['configuredSourcesStatus'] = 'complete';
+    let configuredSources: TriageListEntriesResultV1['configuredSources'] = retained?.configuredSources ?? [];
+    let configuredSourcesStatus: TriageListEntriesResultV1['configuredSourcesStatus'] = retained?.configuredSourcesStatus ?? 'complete';
     let sourceMachineReadiness: Readonly<{ pending: boolean; ready?: boolean }> | undefined;
     let rosterReadWhileResolving = false;
     let configuredSourceTaskScope: boolean | undefined;
@@ -952,7 +1038,8 @@ export function createTriageListWindowStore(deps: Readonly<{
             lanes.delete(sourceInstanceId);
             sourcePasses.delete(sourceInstanceId);
             continuations.delete(sourceInstanceId);
-            coordinator.retire(sourceInstanceId);
+            // A narrower roster cannot retire a source known to the other scope.
+            if (configuredSourceTaskScope === (lens.tasks !== undefined)) coordinator.retire(sourceInstanceId);
         }
         for (const summary of nextConfiguredSources) {
             const previous = previousBySourceInstanceId.get(summary.sourceInstanceId);
@@ -1384,7 +1471,9 @@ export function createTriageListWindowStore(deps: Readonly<{
         if (previous !== undefined) {
             lanes.set(sourceInstanceId, {
                 ...previous,
-                lane: previous.lane.exhausted ? Object.freeze({ ...previous.lane, exhausted: false }) : previous.lane,
+                lane: previous.lane.health.kind === 'failed'
+                    ? Object.freeze({ ...previous.lane, health: { kind: 'unavailable' as const }, exhausted: false })
+                    : previous.lane.exhausted ? Object.freeze({ ...previous.lane, exhausted: false }) : previous.lane,
                 observations: retainObservations(previous.observations, admitted),
                 error: laneError,
             });
@@ -1407,12 +1496,6 @@ export function createTriageListWindowStore(deps: Readonly<{
             }
         }
     }
-
-    const coordinator: TriageRefreshCoordinatorV1 = createTriageRefreshCoordinator({
-        runPass,
-        nowMs: deps.nowMs,
-        ...(deps.onUnexpectedError ? { onUnexpectedError: deps.onUnexpectedError } : {}),
-    });
 
     function scheduleMachineDeferredRoster(): void {
         if (rosterReadWhileResolving && !sourceMachineReadiness?.pending && sourceMachineReadiness?.ready !== false
@@ -1473,12 +1556,12 @@ export function createTriageListWindowStore(deps: Readonly<{
                 );
                 if (!isCurrentRoster()) return;
                 rosterReadWhileResolving = resolving;
-                configuredSourceTaskScope = taskScope;
                 const configuredSourceChange = syncConfiguredSources(
                     enumeration.configuredSources,
                     enumeration.configuredSourcesStatus,
                     omitDeferredRecoveryScope,
                 );
+                configuredSourceTaskScope = taskScope;
                 if (configuredSourceChange.acquisitionChanged && window !== null) {
                     // During deferred machine recovery (e.g. a task-scoped mount dropping
                     // unavailable non-task placeholders once their descriptors load), keep
@@ -1584,7 +1667,7 @@ export function createTriageListWindowStore(deps: Readonly<{
                 : appendSourceInstanceIds,
             requireAllSources: lens.sort !== undefined,
             trigger,
-        });
+        }, runPass);
         if (pagingResetPending) {
             // This reset intent belongs to this refresh cycle whether or not
             // pacing admits a provider read. Carrying it into a later Load More
@@ -1628,7 +1711,7 @@ export function createTriageListWindowStore(deps: Readonly<{
         if (disposed) return;
         disposed = true;
         scheduler.dispose();
-        coordinator.dispose();
+        coordinator.cancel(runPass);
         listeners.clear();
         rowSubscriptions.clear();
         foldBaseline.entries.clear();
@@ -1637,9 +1720,10 @@ export function createTriageListWindowStore(deps: Readonly<{
         foldBaseline.unfilteredRows = null;
     }
 
+    if (retained !== undefined) rebuild();
     publish();
 
-    return Object.freeze({
+    const view = Object.freeze({
         getSnapshot: readSnapshot,
         setSourceMachineReadiness(readiness) {
             if (sourceMachineReadiness?.pending === readiness.pending
@@ -1678,7 +1762,11 @@ export function createTriageListWindowStore(deps: Readonly<{
                     return;
                 }
                 const entries = taskProjection.entries.filter(value => triageEntryRowKey(value.entryRef) !== key);
-                if (entry !== undefined) entries.push(entry);
+                if (entry !== undefined) {
+                    // The exact-read adjunct refreshes links and claims. The inventory supplies the Task's group flag.
+                    const previousEntry = taskProjection.entries.find(value => triageEntryRowKey(value.entryRef) === key);
+                    entries.push(previousEntry?.groupTask === true ? { ...entry, groupTask: true } : entry);
+                }
                 lane.taskProjection = { ...taskProjection, entries };
             };
             if (options?.reconcileMembership && observation.outcome.kind === 'absent') {
@@ -1807,7 +1895,7 @@ export function createTriageListWindowStore(deps: Readonly<{
             const acquisitionChanged = !sameAcquisitionLens(lens, next, configuredSources);
             lens = next;
             if (acquisitionChanged) {
-                coordinator.cancel();
+                coordinator.cancel(runPass);
                 // Invalidate admission before publishing the newly projected
                 // lens. Subscribers run synchronously inside `publish`; doing
                 // this afterwards briefly offered the predecessor frontier and
@@ -1827,6 +1915,38 @@ export function createTriageListWindowStore(deps: Readonly<{
         },
         dispose,
     } satisfies TriageListWindowStoreV1);
+    return {
+        view,
+        taskRelationsAffected(sourceInstanceId: string, entryRef: TriageListRowV1['entryRef'],
+            observation: CorpusQualifiedObservationV1 | undefined): boolean {
+            const retained = lanes.get(sourceInstanceId)?.observations;
+            if (retained === undefined) return false;
+            const matches = (ref: TriageListRowV1['entryRef'] | undefined) =>
+                ref !== undefined && sameTriageEntryReference(ref, entryRef);
+            const previous = retained.find(row => matches(row.entryRef))?.outcome;
+            const before = previous?.kind === 'present' ? previous.snapshot : undefined;
+            if ((before?.relations?.children?.total ?? 0) > 0) return true;
+            if (retained.some(({ outcome }) => outcome.kind === 'present'
+                && (matches(outcome.snapshot.relations?.parent) || outcome.snapshot.relations?.blockedBy?.some(matches)))) return true;
+
+            // An exact answer can discover a new parent or a child leaving its old parent.
+            const outcome = observation?.outcome;
+            if (outcome?.kind !== 'present' && outcome?.kind !== 'absent') return false;
+            const after = outcome.kind === 'present' ? outcome.snapshot : undefined;
+            if ((after?.relations?.children?.total ?? 0) > 0) return true;
+            const oldParent = before?.relations?.parent;
+            const newParent = after?.relations?.parent;
+            const sameParent = oldParent !== undefined && newParent !== undefined && sameTriageEntryReference(oldParent, newParent);
+            if (sameParent && before?.state.presentation === after?.state.presentation) return false;
+            return retained.some(row => row.outcome.kind === 'present'
+                && ((oldParent !== undefined && sameTriageEntryReference(row.entryRef, oldParent))
+                    || (newParent !== undefined && sameTriageEntryReference(row.entryRef, newParent))));
+        },
+        retainedAcquisition(): RetainedListAcquisition | undefined {
+            if (window === null || lens.tasks !== undefined || lens.sort !== undefined) return undefined;
+            return { lanes, configuredSources, configuredSourcesStatus };
+        },
+    };
 }
 
 /**

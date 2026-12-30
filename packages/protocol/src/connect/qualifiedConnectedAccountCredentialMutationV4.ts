@@ -3,7 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnvelope.js';
-import { SharedSavedSecretUpdateInputV1Schema } from '../account/settings/savedSecretResourceUpdateInputV1.js';
+import { SavedSecretContentUpdateInputV1Schema } from '../account/settings/savedSecretResourceUpdateInputV1.js';
 import { ConnectedAccountDirectExportContractV1Schema } from './pluginConnectedAccountAuthenticationV2.js';
 import { ConnectedServiceCredentialRevisionV1Schema } from './connectedServiceSchemas.js';
 import { QualifiedConnectedAccountRefSchema } from './qualifiedConnectedAccountPersistence.js';
@@ -60,7 +60,7 @@ export const QualifiedConnectedAccountCredentialUpdateV4Schema = lazyZodSchema((
    * Home applies them in the credential's own transaction, so an edit that loses
    * the credential revision CAS leaves the held keys unchanged; never persisted.
    */
-  savedSecretResourceUpdates: z.optional(z.array(SharedSavedSecretUpdateInputV1Schema).check(z.minLength(1), z.maxLength(64),
+  savedSecretResourceUpdates: z.optional(z.array(SavedSecretContentUpdateInputV1Schema).check(z.minLength(1), z.maxLength(64),
     z.refine(updates => new Set(updates.map(update => update.resourceId)).size === updates.length,
       'Saved Secret resource updates must be unique'))),
 }));

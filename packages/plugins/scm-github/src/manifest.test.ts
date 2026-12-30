@@ -34,6 +34,7 @@ import { GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID, GITHUB_AUTOMATIO
 import { GITHUB_CHECKS_SETUP_ACTION_ID } from './observations/githubChecksSource.js';
 import { GITHUB_STAR_ACTIONS_V1 } from './stars/contribution.js';
 import { GITHUB_NATIVE_READ_ACTIONS } from './triage/readActions.js';
+import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from './triage/contribution.js';
 import { GITHUB_FILE_VIEWED_ACTION_IDS_V1 } from './triage/fileViewedContracts.js';
 import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
 import { GITHUB_REPOSITORY_DIRECTORY_ACTION_ID_V1 } from './repositories/directory.js';
@@ -60,6 +61,7 @@ it('advertises finite GitHub actions to Account hosts and keeps local transfers 
   ]);
   const portableActions = [
     ...githubAccountHttpIds,
+    ...Object.values(GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1),
     ...Object.values(GITHUB_SECURITY_ALERT_ACTION_IDS_V1),
     ...Object.values(GITHUB_CI_ACTION_IDS_V1),
     ...Object.values(GITHUB_RELEASE_ACTION_IDS_V1),
@@ -297,6 +299,7 @@ describe('GitHub SCM manifest', () => {
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestConvertToDraft, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestThreadResolution, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentEdit, {}, false],
+    [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.commentDelete, {}, true],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueClose, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueReopen, {}, false],
     [GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.issueAssigneeAdd, {}, false],
@@ -462,6 +465,7 @@ describe('GitHub SCM manifest', () => {
       GITHUB_TRIAGE_ACTION_IDS_V1.create,
       GITHUB_TRIAGE_ACTION_IDS_V1.edit,
       GITHUB_TRIAGE_ACTION_IDS_V1.transition,
+      ...Object.values(GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1),
       ...Object.values(GITHUB_CI_ACTION_IDS_V1),
       GITHUB_CI_MOUNTED_ACTION_ID_V1,
       ...Object.values(LOCAL_ACT_ACTION_IDS),
@@ -652,6 +656,22 @@ describe('GitHub SCM manifest', () => {
         .map((action) => action.id)
         .sort(),
     ).toEqual([...declared.filter((id) => !taskRoles.has(id)), ...alertMutations].sort());
+  });
+
+  it.each(Object.values(GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1))('requires the selected Account and central write approval for %s', (id) => {
+    const actions = PLUGIN_MANIFEST.contributes.actions ?? [];
+    const action = PluginActionContributionV2Schema.parse(actions.find(candidate => candidate.id === id));
+    expect(actions.some(candidate => candidate.id === githubNativeActionId(id))).toBe(false);
+    expect(action.dangerLevel).toBe('writesRemote');
+    expect(action.connectedAccountPurposeBindings).toEqual([
+      { path: 'instance.binding.account', purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE },
+    ]);
+    for (const surface of ['agent', 'mcp', 'cli'] as const) {
+      expect(action.surfaces).toContain(surface);
+      expect(pluginActionRequiresPresentUserIntent(action, surface)).toBe(true);
+    }
+    expect(action.surfaces).toContain('plugin');
+    expect(pluginActionRequiresPresentUserIntent({ ...action, approvalRequiredByActionSettings: true }, 'plugin')).toBe(true);
   });
 
   it.each(['agent', 'mcp', 'cli'] as const)('admits discovery and detail reads but requires current intent for a %s issue write', async (surface) => {

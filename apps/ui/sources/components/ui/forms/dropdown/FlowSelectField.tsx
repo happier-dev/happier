@@ -32,6 +32,8 @@ export const FlowSelectField = React.memo(function FlowSelectField(
     /** One quiet fact after the chosen value's name: what it holds ("9 files · +118 −21"). */
     fact?: string | null;
     search?: boolean;
+    /** The caller finds rows itself for the typed query (a directory beyond the loaded rows); it starts empty each time. */
+    searchControl?: React.ComponentProps<typeof DropdownMenu>['searchControl'];
     /** The choice cannot be made right now: the field recedes. */
     disabled?: boolean;
     /** Read-only: the box shows the choice at full ink and does not open (a saved draft's Setup while its ask is open). */
@@ -52,13 +54,18 @@ export const FlowSelectField = React.memo(function FlowSelectField(
         open={open}
         onOpenChange={(next) => {
           setOpen(next);
-          if (next) props.onOpen?.();
+          if (next) {
+            props.searchControl?.onValueChange('');
+            props.onOpen?.();
+          }
         }}
         items={props.items}
         selectedId={props.selectedId}
         search={props.search === true}
+        searchControl={props.searchControl}
         onSelect={(id) => {
-          setOpen(false);
+          // A row that brings more rows leaves its menu open.
+          if (!props.items.some((item) => item.id === id && item.keepMenuOpen)) setOpen(false);
           if (id) props.onSelect(id);
         }}
         matchTriggerWidth
@@ -66,7 +73,7 @@ export const FlowSelectField = React.memo(function FlowSelectField(
           <HappierPressable
             testID={`${props.testID}.trigger`}
             accessibilityRole="button"
-            accessibilityLabel={props.label}
+            accessibilityLabel={props.label === props.value ? props.label : `${props.label}. ${props.value}`}
             expanded={open}
             disabled={props.disabled}
             readOnly={props.readOnly}

@@ -578,7 +578,8 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
             const choice = request.permissionChoices?.find(choice => choice.catalog);
             const scope = request.serverId ? source.audienceScopes?.get(request.serverId) : undefined;
             return choice?.catalog && scope ? [<DesktopActivityOverlayMcpPermission key={request.activityInstanceId}
-                sessionId={request.sessionId} requestId={request.requestId} turnId={request.turnId} scope={scope}
+                sessionId={request.sessionId} requestId={request.requestId} turnId={request.turnId}
+                requestCreatedAt={request.askSinceMs} scope={scope}
                 choice={{ ...choice, catalog: choice.catalog }} />] : [];
         })}
         {pinnedCandidate && pinnedTarget ? <DesktopActivityOverlayPinnedConversation key={JSON.stringify([pinnedTarget.accountId, sessionAddressKey(pinnedTarget)])}

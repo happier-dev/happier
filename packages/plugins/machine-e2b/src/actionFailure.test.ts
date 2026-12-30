@@ -64,6 +64,41 @@ it('retains the native HTTP code when executing in the guest through the public 
   } finally { await kit.dispose(); }
 });
 
+it.each([
+  { status: 403, reason: 'credential_unavailable' },
+  { status: 503, reason: 'e2b_acquisition_unconfirmed' },
+])('keeps lost creation recoverable when E2B inventory returns $status', async ({ status, reason }) => {
+  const calls: string[] = [];
+  let inventoryAvailable = false;
+  const services = {
+    connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { 'x-api-key': 'test-key' } }) },
+    http: { request: async (request: { url: string; method: string }) => {
+      const call = request.method + ' ' + new URL(request.url).pathname;
+      calls.push(call);
+      if (call === 'POST /v2/sandboxes') throw new TypeError('lost create reply');
+      if (call !== 'GET /v2/sandboxes') throw new Error('Unexpected request ' + call);
+      const body = [{ sandboxID: 'sandbox-one', metadata: { 'happier-managed-id': 'managed-one' } }];
+      return { finalUrl: request.url, status: inventoryAvailable ? 200 : status, headers: {},
+        body: new TextEncoder().encode(JSON.stringify(body)) };
+    } },
+  } as unknown as PluginTestServicesFixture;
+  const kit = await createPluginTestkit({ manifest: entry.PLUGIN.manifest, module: entry.PLUGIN, services });
+  try {
+    const acquired = RECONCILIATION.result.parse(await kit.invokeAction('acquire',
+      { launch: { templateId: 'my-template' }, managedId: 'managed-one' }, { surface: 'plugin' }));
+    expect(acquired.kind).toBe('pending');
+    if (acquired.kind !== 'pending') throw new Error('Expected the retained acquisition');
+    const input = { nativeOperation: acquired.nativeOperationRef.value };
+    expect.soft(await kit.invokeAction('reconcile', input, { surface: 'plugin' }))
+      .toMatchObject({ kind: 'unknown', recovery: { reference: 'managed-one', reason } });
+    expect.soft(await kit.invokeAction('destroy', input, { surface: 'plugin' })).toEqual({ kind: 'unknown', code: reason });
+    inventoryAvailable = true;
+    expect(await kit.invokeAction('reconcile', input, { surface: 'plugin' }))
+      .toMatchObject({ kind: 'bound', resource: { value: { sandboxId: 'sandbox-one', managedId: 'managed-one' } } });
+    expect(calls).toEqual(['POST /v2/sandboxes', 'GET /v2/sandboxes', 'GET /v2/sandboxes', 'GET /v2/sandboxes']);
+  } finally { await kit.dispose(); }
+});
+
 it('retains the sandbox id when the accepted response has a malformed guest token', async () => {
   const accepted = { sandboxID: 'sandbox-one', envdAccessToken: 123 };
   const calls: string[] = [];

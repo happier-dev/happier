@@ -54,9 +54,10 @@ export function resolveReachExposure(reach: HomeReachabilityV1, projection: Home
     return { kind: 'none' };
 }
 
-/** Turning direct connections off is offered only where devices keep an address to reach the Home. */
+/** The retirement Action requires a configured HTTPS address for devices to keep reaching the Home. */
 export function reachCanRetireIroh(reach: HomeReachabilityV1): boolean {
-    return Boolean(reach.publicAddress.url?.startsWith('https://'));
+    const { source, url } = reach.publicAddress;
+    return (source === 'home' || source === 'deployment') && Boolean(url?.startsWith('https://'));
 }
 
 /** The host-side access method by name. */

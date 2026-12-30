@@ -136,10 +136,10 @@ export function useStorageCollect(
   });
   const { items, set } = pile;
   const send = React.useCallback(
-    (delta: (StoragePileDelta & Readonly<{ clear?: true }>) | null) => {
+    (delta: (StoragePileDelta & Readonly<{ clear?: true }>) | null, explicitlyPicked?: boolean) => {
       if (!delta) return;
       fireAndForget(
-        set(delta).then(showStoragePileWriteFailure),
+        set(delta, explicitlyPicked).then(showStoragePileWriteFailure),
         { tag: 'StorageCollect.set' },
       );
     },
@@ -163,7 +163,7 @@ export function useStorageCollect(
       }
       anchor.current = row.itemId;
       cursor.current = row.itemId;
-      send(resolveStorageCollectToggle(row, items));
+      send(resolveStorageCollectToggle(row, items), true);
     },
     [items, send, sendRange],
   );

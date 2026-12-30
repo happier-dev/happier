@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import type { AutocompleteSuggestion } from '@/components/autocomplete/autocompleteTypes';
+import { isExpressionShortcodeQuery } from '@/components/autocomplete/composerSuggestionGrammar';
 import { packAssetKey } from '@/components/store/catalog/resolveAssetPackPickerData';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
 import { Text } from '@/components/ui/text/Text';
@@ -12,18 +13,10 @@ import {
   type PackExpressionItem,
 } from './expressionCatalog';
 
-/**
- * `:` opens shortcode suggestions only once two name characters follow it, so `:)`, `:D`, a lone colon
- * and a closing `:ship:` colon in prose stay inert. The detector already requires a boundary before the
- * `:`, which keeps `Note:`, `12:30` and `https://` quiet.
- */
-const SHORTCODE_QUERY = /^[\p{L}\p{N}_+-]{2,}:?$/u;
+export { isExpressionShortcodeQuery };
+
 const PACK_ICON_SIZE = Object.freeze({ width: 18, height: 18 });
 const NO_PACKS: readonly ExpressionInstalledPack[] = Object.freeze([]);
-
-export function isExpressionShortcodeQuery(query: string): boolean {
-  return SHORTCODE_QUERY.test(query);
-}
 
 function projectPackShortcodeRow(
   item: PackExpressionItem,

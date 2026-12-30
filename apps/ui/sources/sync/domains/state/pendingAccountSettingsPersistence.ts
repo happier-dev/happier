@@ -7,12 +7,17 @@ import { assertNoUnsealedSettingsSecretValues } from '@/sync/encryption/secretSe
 import { parseThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileMigrationEdits';
 import type { ThemeProfileMigrationIntent } from '@/theme/profiles/themeProfileTypes';
 import { parseStoredPendingSettings } from './persistence';
-import { getPersistenceStorage } from './persistenceStorage';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
+import { getPersistenceStorage, getPersistenceStorageWebKey } from './persistenceStorage';
 import { migrateNewSessionUiState } from './newSessionTargetUiState';
+import { randomUUID } from '@/platform/randomUUID';
+import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { publishPendingAccountSettingsPersistenceMutation } from './accountSettingsPersistenceSubscriptions';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 export const THEME_PROFILE_MIGRATION_PENDING_KEY = '__themeProfileMigrationEditsV1';
+/** Names each choice by its key, so that an answer from the Home ends only the choice it carried, not a later equal one. */
+const CHOICES_KEY = '__choicesV1';
 export type PendingAccountSettingsKey = keyof Settings | 'themeProfiles' | typeof THEME_PROFILE_MIGRATION_PENDING_KEY;
 export type PendingAccountSettingsState = Readonly<{
     settings: Partial<Settings>;
@@ -40,6 +45,16 @@ function readIntent(record: Readonly<Record<string, unknown>>): ThemeProfileMigr
     const intent = parseThemeProfileMigrationIntent(record[THEME_PROFILE_MIGRATION_PENDING_KEY]);
     if (!intent) throw new Error('Invalid pending theme profile migration');
     return intent;
+}
+
+function readChoices(record: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+    const choices = record[CHOICES_KEY];
+    return choices !== null && typeof choices === 'object' ? choices as Record<string, unknown> : {};
+}
+
+/** Which choice waits under each key right now. */
+export function readPendingAccountSettingsChoices(scope: AccountSettingsScope): Readonly<Record<string, unknown>> {
+    return readChoices(readPendingRecord(scope));
 }
 
 export type PendingThemeProfileMigrationInput = Readonly<{ profiles: unknown; intent: ThemeProfileMigrationIntent | null }>;
@@ -114,21 +129,52 @@ export function loadPendingAccountSettings(scope: AccountSettingsScope): Partial
     return loadPendingAccountSettingsState(scope).settings;
 }
 
-/** Preference writes preserve released migration input without authoring it. */
-export function savePendingAccountSettings(scope: AccountSettingsScope, settings: Partial<Settings>): void {
+/** Another tab of this App on the web changed what waits for this Account. */
+export function subscribeOtherTabsPendingAccountSettings(
+    readScope: () => AccountSettingsScope | null, onChange: () => void,
+): () => void {
+    if (isEmbedWindowContext() || typeof window === 'undefined' || typeof window.addEventListener !== 'function') return () => {};
+    const tab = window;
+    const onStorage = ({ key, storageArea }: StorageEvent) => {
+        const scope = readScope();
+        if (scope && storageArea === tab.localStorage && key === getPersistenceStorageWebKey(pendingAccountSettingsKey(scope))) onChange();
+    };
+    tab.addEventListener('storage', onStorage);
+    return () => tab.removeEventListener('storage', onStorage);
+}
+
+/**
+ * Every tab of this App shares the record, so `settings` are what it holds now with the caller's change made.
+ * Preference writes preserve released migration input without authoring it.
+ */
+export function savePendingAccountSettings(
+    scope: AccountSettingsScope, settings: Partial<Settings>, options?: { tolerateStorageRefusal: true },
+): boolean {
     assertNoUnsealedSettingsSecretValues(settings);
     const previous = readPendingRecord(scope);
     const intent = readIntent(previous);
     const sanitized = stripReadOnlyAccountSettingsDelta(stripMigratedSessionOrganizationSettings(settings as Record<string, unknown>));
     const next: Record<string, unknown> = { ...sanitized };
+    const choices = readChoices(previous);
+    const nextChoices = Object.fromEntries(Object.keys(sanitized).map(key => [key,
+        key in choices && areAccountSettingsJsonValuesEqual(previous[key], next[key]) ? choices[key] : randomUUID()]));
+    if (Object.keys(nextChoices).length) next[CHOICES_KEY] = nextChoices;
     if ('themeProfiles' in previous) next.themeProfiles = previous.themeProfiles;
     if (intent) {
         next[THEME_PROFILE_MIGRATION_PENDING_KEY] = intent;
     }
+    const key = pendingAccountSettingsKey(scope);
+    const serialized = Object.keys(next).length ? JSON.stringify(next) : undefined;
     const storage = getPersistenceStorage();
-    if (Object.keys(next).length) storage.set(pendingAccountSettingsKey(scope), JSON.stringify(next));
-    else storage.delete(pendingAccountSettingsKey(scope));
+    try {
+        if (serialized === undefined) storage.delete(key);
+        else storage.set(key, serialized);
+    } catch (error) {
+        if (options?.tolerateStorageRefusal) return false;
+        throw error;
+    }
     publishPendingAccountSettingsPersistenceMutation(scope, previous, next);
+    return true;
 }
 
 export function readPendingAccountSettingsPersistenceMutationToken(scope: AccountSettingsScope,

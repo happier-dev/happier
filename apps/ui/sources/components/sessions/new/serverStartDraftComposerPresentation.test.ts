@@ -1,3 +1,5 @@
+import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import type { PluginUiJsonObjectV1 } from '@happier-dev/protocol/plugins/ui';
 import { describe, expect, it, vi } from 'vitest';
 
 const modal = vi.hoisted(() => ({
@@ -7,6 +9,12 @@ const modal = vi.hoisted(() => ({
 
 vi.mock('@/modal', () => ({ Modal: modal }));
 
+import {
+    createTriageBulkEntrySessionsController,
+    type TriageBulkHostV1,
+} from '../../../../../../packages/plugins/triage/src/sessions/bulkEntrySessionsController';
+import { testkitLocator } from '../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support';
+import { composeSessionServerStartDraft } from './serverStartDraftComposer';
 import { presentSessionServerStartDraftComposer } from './serverStartDraftComposerPresentation';
 
 const target = { serverId: 'server-1', machineId: 'machine-1' } as const;
@@ -63,6 +71,54 @@ describe('Session server-start draft composer presentation', () => {
 
         await expect(presentation.result).resolves.toEqual(draft);
         expect(modal.hide).toHaveBeenCalledWith('server-start-draft-modal');
+    });
+
+    it('names the current Review in each one-per-entry placement prompt', async () => {
+        const labels = ['Inspect login redirects', 'Check invoice rounding'];
+        const prompts: unknown[] = [];
+        const owner = createTriageBulkEntrySessionsController({
+            version: () => ({ methods: ['selectActionInput'] }),
+            executeAction: async (action: string) => {
+                if (action === 'projects.list') return { items: [], truncated: false };
+                throw new Error(`Unexpected Action: ${action}`);
+            },
+            selectActionInput: async ({ draft: seed }: { draft?: PluginUiJsonObjectV1 }) => {
+                const outcome = await composeSessionServerStartDraft({
+                    draft: seed,
+                    target,
+                    isCurrent: () => true,
+                    present(params) {
+                        const presentation = presentSessionServerStartDraftComposer(params);
+                        const shown = modal.show.mock.calls.at(-1)?.[0] as { chrome?: { subtitle?: string } };
+                        prompts.push(shown.chrome?.subtitle);
+                        presentedConfig().props.onResolve(prompts.length === 1
+                            ? { ...draft, directory: { kind: 'path', path: draft.directory } }
+                            : null);
+                        return presentation;
+                    },
+                });
+                return outcome.kind === 'submitted' ? { kind: 'serverStartDraft', draft: outcome.draft } : outcome;
+            },
+        } as unknown as TriageBulkHostV1);
+        try {
+            owner.getSnapshot().run({
+                destination: 'oneSessionPerEntry',
+                action: { actionId: 'inspect', label: 'Inspect', enabled: true, appliesTo: ['issue'],
+                    profileId: null, workspaceMode: 'reference_only',
+                    target: { kind: 'agent', promptInvocationId: null, seededFallbackInstruction: 'Inspect this Review.', delivery: 'send' } },
+                entries: labels.map((label, index) => {
+                    const key = `review-${index}`;
+                    return { key, workflowSubject: 'issue',
+                        entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1(key) },
+                        sourceInstance: { source: REVIEW_TRIAGE_SOURCE_V1, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
+                        display: { locator: testkitLocator({ displayPath: label, webUrl: undefined }), scopeLabel: 'Reviews' }, presentation: { label } };
+                }),
+            });
+            await owner.waitForSettled();
+            expect(prompts).toEqual(labels);
+        } finally {
+            owner.dispose();
+        }
     });
 
     it('maps dismissal and host retirement to cancellation without a draft', async () => {

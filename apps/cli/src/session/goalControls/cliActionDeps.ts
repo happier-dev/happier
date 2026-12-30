@@ -1,3 +1,4 @@
+import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import type { CliActionDepsParams, CurrentMachineControlIdentity } from '../actions/cliActionDeps/types';
 import type { logger } from '@/ui/logger';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -5,11 +6,13 @@ import type { ActionExecutorDeps, ActionExecutorContext, SessionGoalSetRequestV1
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import type { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { hasSessionGoalConditionMutationV1, requestsSessionGoalStartV1, SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { routeSessionGoalControl } from '@/session/goalControls/sessionGoalControlRouter';
 import type { normalizeUsageLimitRecoveryOperationResult } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
 import type { createCliSessionActionTransport } from '@/session/transport/cliActionTransport';
+import { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, Readonly<{ ok: true }>>;
@@ -19,7 +22,6 @@ export function createCliGoalActionDeps(
   params: CliActionDepsParams,
   { callMachineAction, callSessionRpcForTransport, callSessionActionRpc, readSessionActionRpcOrigin, normalizeStringValue, readCurrentMachineControlIdentity, readTransportSessionOwnerMetadata, resolveTransportForSession }: Readonly<{
     callMachineAction: CliMachineActionCall;
-    callSessionRpcForTransport: (transport: ResolvedSessionTransport, methodSuffix: string, request: unknown, signal?: AbortSignal, timeoutMs?: number | null) => Promise<unknown>;
     normalizeStringValue: (value: unknown) => string | null;
     readCurrentMachineControlIdentity: () => Promise<CurrentMachineControlIdentity>;
     readTransportSessionOwnerMetadata: (transport: ResolvedSessionTransport) => ReturnType<typeof tryDecryptSessionOwnerMetadataView>;
@@ -28,7 +30,7 @@ export function createCliGoalActionDeps(
     code: string;
     candidates?: string[];
   }>>;
-  }> & Pick<ReturnType<typeof createCliSessionActionTransport>, 'callSessionActionRpc' | 'readSessionActionRpcOrigin'>,
+  }> & Pick<ReturnType<typeof createCliSessionActionTransport>, 'callSessionActionRpc' | 'callSessionRpcForTransport' | 'readSessionActionRpcOrigin'>,
 ): GoalActionDeps {
 
   let initialSessionGoalTransport = params.initialSessionGoalTransport;
@@ -40,6 +42,15 @@ export function createCliGoalActionDeps(
   ): Promise<unknown> => {
     const preparationStartedAt = performance.now();
     const signal = options?.signal ?? options?.context?.signal;
+    const context = options?.context;
+    if (request.conditionAnswer && (!context || context.sessionActionOrigin
+      || (!isPresentUserHostInvocation(context) && !(initialSessionGoalTransport
+        && context.actingAccountId && context.authority === 'present_user'
+        && (!context.actionCaller || context.actionCaller.kind === 'host')
+        && !context.externalActionExecutionAuthorization)))) {
+      return { ok: false, errorCode: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON,
+        error: SESSION_GOAL_PERSON_ANSWER_REQUIRES_PRESENT_PERSON };
+    }
     const authority = options?.context ? options.context.authority ?? 'account_automation' : undefined;
     signal?.throwIfAborted();
     if (!params.credentials) {
@@ -64,7 +75,9 @@ export function createCliGoalActionDeps(
         ...(options?.serverId ? { serverId: options.serverId } : {}),
         method: machineOperation === 'get' ? RPC_METHODS.DAEMON_SESSION_GOAL_GET
           : machineOperation === 'clear' ? RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR
-            : resumeInactiveWithInitialGoal ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2 : RPC_METHODS.DAEMON_SESSION_GOAL_SET,
+            : goalRequest && hasSessionGoalConditionMutationV1(goalRequest) ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS
+              : goalRequest?.expectedRevision !== undefined ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT
+              : resumeInactiveWithInitialGoal ? RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2 : RPC_METHODS.DAEMON_SESSION_GOAL_SET,
         request: { sessionId, ...goalRequest, ...(resumeInactiveWithInitialGoal ? { resumeInactiveWithInitialGoal: true } : {}) },
         ...(options?.context ? { context: options.context, authority, authorization: options.context.rpcSessionAuthorization } : {}),
         ...(signal ? { signal } : {}), effectActionId: `session.goal.${machineOperation}`,
@@ -72,7 +85,10 @@ export function createCliGoalActionDeps(
     const agentGoalContext = operation === 'set' && options?.context?.actionCaller?.kind === 'session'
       ? options.context : undefined;
     const method = operation === 'get' ? SESSION_RPC_METHODS.SESSION_GOAL_GET
-      : operation === 'clear' ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR : SESSION_RPC_METHODS.SESSION_GOAL_SET;
+      : operation === 'clear' ? SESSION_RPC_METHODS.SESSION_GOAL_CLEAR
+        : request && hasSessionGoalConditionMutationV1(request) ? SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS
+          : request?.expectedRevision !== undefined ? SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT : SESSION_RPC_METHODS.SESSION_GOAL_SET;
+    const liveAuthority = operation === 'set' ? executionRunAuthorityCeiling({ authority }) : undefined;
     const invokeBoundSessionRpc = params.invokeBoundSessionRpc;
     if (sessionId === params.sessionId && invokeBoundSessionRpc) {
       const metadata = params.getCurrentSessionMetadata?.() ?? null;
@@ -88,11 +104,14 @@ export function createCliGoalActionDeps(
         operation,
         ...(operation === 'set' ? { request } : {}),
         signal,
+        ...(authority ? { executionAuthority: authority } : {}),
         stageWorkStateMutation: params.stageWorkStateMutation,
         callMachineGoalRpc: relayGoal,
         callLiveSessionRpc: async () => agentGoalContext
           ? await invokeBoundSessionRpc(method, request, signal, readSessionActionRpcOrigin(method, agentGoalContext))
-          : await invokeBoundSessionRpc(method, request, signal),
+          : liveAuthority?.authorityCeiling
+            ? await invokeBoundSessionRpc(method, request, signal, undefined, liveAuthority.authorityCeiling)
+            : await invokeBoundSessionRpc(method, request, signal),
       });
     }
 
@@ -128,6 +147,7 @@ export function createCliGoalActionDeps(
       credentials: params.credentials,
       sessionId: transport.sessionId,
       rawSession: transport.rawSession,
+      sessionEncryptionMode: transport.mode,
       metadata,
       currentMachineId: currentMachineIdentity.machineId,
       currentMachineHost: currentMachineIdentity.host,
@@ -135,16 +155,18 @@ export function createCliGoalActionDeps(
       operation,
       ...(signal ? { signal } : {}),
       ...(authority ? { executionAuthority: authority } : {}),
+      ...(admittedTransport && options?.context?.actingAccountId ? { conditionAnswerAccountId: options.context.actingAccountId } : {}),
       ...(actionRequestId ? { actionRequestId } : {}),
-      resumeInactiveWithInitialGoal: operation === 'set' && typeof request.objective === 'string'
-        && options?.resumeInactiveWithInitialGoal !== false,
+      resumeInactiveWithInitialGoal: operation === 'set' && requestsSessionGoalStartV1({
+        objective: request.objective, resumeInactiveWithInitialGoal: options?.resumeInactiveWithInitialGoal,
+      }),
       stageWorkStateMutation: params.stageWorkStateMutation,
       ...(operation === 'set' ? { request } : {}),
       // Goal preparation, native confirmation and inactive resume share the
       // admitted caller's lifetime; transport setup keeps its own existing bound.
       callLiveSessionRpc: async () => agentGoalContext
         ? await callSessionActionRpc(transport, method, request, agentGoalContext)
-        : await callSessionRpcForTransport(transport, method, request, signal, null),
+        : await callSessionRpcForTransport(transport, method, request, signal, null, liveAuthority),
       // The registered daemon Goal handler already admitted this transport.
       // Missing custody there is a wiring failure, never a relay back to itself.
       ...(admittedTransport ? {} : { callMachineGoalRpc: relayGoal }),
@@ -163,10 +185,15 @@ export function createCliGoalActionDeps(
       return await callRoutedSessionGoalControl(sessionId, 'get', {}, options);
     },
 
-    sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, ...options }) => {
+    sessionGoalSet: async ({ sessionId, objective, status, tokenBudget, expectedRevision,
+      conditions, conditionAnswer, conditionChangeReason, ...options }) => {
       return await callRoutedSessionGoalControl(sessionId, 'set', {
         ...(typeof objective === 'string' ? { objective } : {}),
         ...(status ? { status } : {}),
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        ...(conditions === undefined ? {} : { conditions }),
+        ...(conditionAnswer === undefined ? {} : { conditionAnswer }),
+        ...(conditionChangeReason === undefined ? {} : { conditionChangeReason }),
         ...(typeof tokenBudget !== 'undefined' ? { tokenBudget: tokenBudget ?? null } : {}),
       }, options);
     },

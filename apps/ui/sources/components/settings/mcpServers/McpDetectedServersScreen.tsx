@@ -300,6 +300,7 @@ const McpFoundMachineSection = React.memo(function McpFoundMachineSection(props:
             machine={machine}
             body={body}
             failed={scan.failure === 'failed'}
+            scanning={scan.scanning}
             cause={scan.cause}
             hasLastKnown={result !== null}
             count={servers.length}

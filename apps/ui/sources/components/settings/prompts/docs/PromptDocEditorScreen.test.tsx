@@ -22,6 +22,7 @@ import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactO
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol';
 import type { PromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { PromptDocEditorScreen } from './PromptDocEditorScreen';
+import { PromptEditorHeader } from '@/components/settings/prompts/collection/PromptEditorHeader';
 import { PageHeaderMenu, type PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { MarkdownCodeEditorField } from '@/components/ui/markdown/editor/MarkdownCodeEditorField';
@@ -165,6 +166,21 @@ describe('PromptDocEditorScreen', () => {
     expect(personal?.ownerAccountId).toBe('artifact-account');
     expect(JSON.parse(f.boundary.readPlainBody(personal!.id)!).markdown)
       .toBe(JSON.parse(f.boundary.readPlainBody(created!.id)!).markdown);
+  });
+
+  it('names the person who shared a prompt in its header, and nobody on an own one', async () => {
+    const f = await home();
+    const id = await createPromptDoc({ title: 'Review checklist', markdown: 'Read the diff.' });
+    const own = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(async () => { await flushHookEffects(); expect(own.findByTestId('promptDoc.title')?.props.value).toBe('Review checklist'); });
+    const metaKeys = (screen: typeof own) => (screen.findByType(PromptEditorHeader).props.meta as readonly { key: string }[]).map(fact => fact.key);
+    expect(metaKeys(own)).not.toContain('owner');
+    await own.unmount();
+    f.boundary.replaceStoredRow({ ...f.boundary.read(id)!, ownerAccountId: 'maya', ownerDisplayName: 'Maya Rowan', access: 'view' });
+    f.boundary.seedAccountGrant(id, 'artifact-account', 'view');
+    const shared = await renderScreen(<PromptDocEditorScreen artifactId={id} />);
+    await vi.waitFor(async () => { await flushHookEffects(); expect(metaKeys(shared)).toContain('owner'); });
+    await shared.unmount();
   });
 
   it('places a Prompt in the folder selected through the Artifact picker when the document is saved', async () => {

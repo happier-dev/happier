@@ -1,16 +1,33 @@
+import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '@happier-dev/plugins-document-previews/action-ids';
+
 import { readBundledPluginUiAppArtifactAssetBytes } from './bundledPluginUiArtifactAssetReader';
 import type {
     BundledPluginUiAppArtifact,
     BundledPluginUiAppArtifactInventory,
 } from './bundledPluginUiArtifactInventory';
 import { loadBundledPluginUiArtifacts } from './bundledPluginUiArtifactsLoader';
-import type { PluginArtifactSourceCandidate, PluginSelectedArtifactIdentity } from './artifactLease';
+import type { PluginArtifactSourceCandidate, PluginBundledArtifactDirectory, PluginSelectedArtifactIdentity } from './artifactLease';
 
 export type { BundledPluginUiAppArtifactInventory } from './bundledPluginUiArtifactInventory';
 
 export type BundledPluginUiAppExactArtifactSource = PluginArtifactSourceCandidate & Readonly<{
     kind: 'appExact';
 }>;
+
+export async function readBundledHostedWebArtifactPolicy(pluginId: string): Promise<
+    | Readonly<{ status: 'installed' }>
+    | Readonly<{ status: 'appPinned'; artifacts: BundledPluginUiAppArtifactInventory }>
+> {
+    const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
+    const artifacts = (BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? []).filter(artifact => (
+        artifact.pluginId === pluginId && artifact.tier === 'hostedWeb'
+    ));
+    // Managed preview pages can read decrypted files. Only the App may
+    // declare their executable graphs, regardless of the byte supplier.
+    return pluginId === DOCUMENT_PREVIEWS_PLUGIN_ID || artifacts.some(artifact => artifact.pinToApp === true)
+        ? { status: 'appPinned', artifacts }
+        : { status: 'installed' };
+}
 
 type ReadBundledAssetBytes = (
     asset: BundledPluginUiAppArtifact['files'][number]['asset'],
@@ -25,10 +42,28 @@ function findExactArtifact(
     return inventory.find((candidate) => candidate.digest === artifact.digest) ?? null;
 }
 
+function openExactArtifactFiles(
+    candidate: BundledPluginUiAppArtifact,
+    readAssetBytes: ReadBundledAssetBytes,
+): PluginBundledArtifactDirectory | null {
+    if (!candidate.artifactGraph) return null;
+    const assets = new Map(candidate.files.map(({ relativePath, asset }) => [relativePath, asset] as const));
+    if (assets.size !== candidate.artifactGraph.files.length
+        || !candidate.artifactGraph.files.every(file => assets.has(file.relativePath))) return null;
+    return Object.freeze({
+        files: candidate.artifactGraph.files,
+        readFile: async (relativePath: string) => {
+            const asset = assets.get(relativePath);
+            return asset === undefined ? null : readAssetBytes(asset);
+        },
+    });
+}
+
 async function readExactArtifactFiles(
     candidate: BundledPluginUiAppArtifact,
     readAssetBytes: ReadBundledAssetBytes,
 ): Promise<Map<string, Uint8Array> | null> {
+    if (candidate.files.length === 0) return null;
     const entries = await Promise.all(
         candidate.files.map(async (file) => [file.relativePath, await readAssetBytes(file.asset)] as const),
     );
@@ -51,6 +86,10 @@ export function createBundledPluginUiAppExactArtifactSourceFromInventory(input: 
 }>): BundledPluginUiAppExactArtifactSource {
     return Object.freeze({
         kind: 'appExact' as const,
+        openBundledDirectory: async ({ artifact }) => {
+            const candidate = findExactArtifact(input.inventory, artifact);
+            return candidate ? openExactArtifactFiles(candidate, input.readBundledAssetBytes) : null;
+        },
         fetch: async ({ artifact }) => {
             const candidate = findExactArtifact(input.inventory, artifact);
             if (!candidate) return null;
@@ -63,6 +102,11 @@ export function createBundledPluginUiAppExactArtifactSourceFromInventory(input: 
 export function createBundledPluginUiAppExactArtifactSource(): BundledPluginUiAppExactArtifactSource {
     return Object.freeze({
         kind: 'appExact' as const,
+        openBundledDirectory: async ({ artifact }) => {
+            const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
+            const candidate = findExactArtifact(BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? [], artifact);
+            return candidate ? openExactArtifactFiles(candidate, readBundledPluginUiAppArtifactAssetBytes) : null;
+        },
         fetch: async ({ artifact }) => {
             const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
             const candidate = findExactArtifact(BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? [], artifact);

@@ -153,37 +153,39 @@ describe('selectMachinesPresetMachine', () => {
   const key = (serverId: string, machineId: string) => JSON.stringify([serverId, machineId]);
   const edge = { serverId: 'home', machineId: 'edge' };
   const studio = { serverId: 'home', machineId: 'studio' };
+  const local = { serverId: 'home-a', machineId: 'mbp' };
+  const onlineFleet = { thisComputer: local, firstOnline: edge, first: studio, onlineKeys: [key('home', 'edge'), key('home-a', 'mbp')] };
+  const settled = { presenceLoaded: true, needsYou: [], reportingMachineKeys: [] };
 
-  it('pins the machine that needs the person, then this computer, then an online machine (never an unbound preset)', () => {
+  it('pins the machine that needs the person, then this computer under its own Home, then the first online machine', () => {
     const nl2 = { serverId: 'home', machineId: 'nl2' };
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [nl2], thisComputerMachineId: 'mbp', reportingMachineKeys: [], fleet: { firstOnline: edge, first: studio } })).toEqual(nl2);
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: 'mbp', reportingMachineKeys: [], fleet: { firstOnline: edge, first: studio } }))
-      .toEqual({ serverId: 'home', machineId: 'mbp' });
-    // A browser is no machine. An offline machine's last publication still says "reporting": online wins over it.
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: null, reportingMachineKeys: [key('home', 'studio')], fleet: { firstOnline: edge, first: studio } }))
-      .toEqual(edge);
-    // Every machine is away: one that reported, else the fleet's first machine, still binds the group.
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: null, reportingMachineKeys: [key('home', 'nl2')], fleet: { firstOnline: null, first: studio } }))
-      .toEqual({ serverId: 'home', machineId: 'nl2' });
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: null, reportingMachineKeys: [], fleet: { firstOnline: null, first: studio } }))
-      .toEqual(studio);
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: null, reportingMachineKeys: [] })).toBeNull();
+    expect(selectMachinesPresetMachine({ ...settled, needsYou: [nl2], fleet: onlineFleet })).toEqual(nl2);
+    expect(selectMachinesPresetMachine({ ...settled, fleet: onlineFleet })).toEqual(local);
+    expect(selectMachinesPresetMachine({ ...settled, reportingMachineKeys: [key('home', 'studio')],
+      fleet: { ...onlineFleet, thisComputer: null } })).toEqual(edge);
+  });
+
+  it('pins the listed offline Machine when the focused Home has no local daemon entry', () => {
+    const offline = { serverId: 'home-b', machineId: 'offline' };
+    expect(selectMachinesPresetMachine({ ...settled,
+      fleet: { thisComputer: null, first: offline, firstOnline: null, onlineKeys: [] } })).toEqual(offline);
+  });
+
+  it('uses the first reporting Machine or the first listed Machine when all are offline', () => {
+    const fleet = { thisComputer: null, first: studio, firstOnline: null, onlineKeys: [] };
+    expect(selectMachinesPresetMachine({ ...settled, reportingMachineKeys: [key('home', 'edge')], fleet })).toEqual(edge);
+    expect(selectMachinesPresetMachine({ ...settled, fleet })).toEqual(studio);
+    expect(selectMachinesPresetMachine({ ...settled, fleet: { ...fleet, first: null } })).toBeNull();
   });
 
   it('passes over this computer while it is offline and another machine is online', () => {
-    const fleet = { firstOnline: edge, first: studio, onlineKeys: [key('home', 'edge')] };
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: 'studio', reportingMachineKeys: [key('home', 'studio')], fleet }))
-      .toEqual(edge);
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: 'edge', reportingMachineKeys: [], fleet }))
-      .toEqual(edge);
-    // With nothing online, this computer is still the natural pin.
-    expect(selectMachinesPresetMachine({ presenceLoaded: true, serverId: 'home', needsYou: [], thisComputerMachineId: 'studio', reportingMachineKeys: [],
-      fleet: { firstOnline: null, first: edge, onlineKeys: [] } })).toEqual(studio);
+    const fleet = { thisComputer: studio, firstOnline: edge, first: studio, onlineKeys: [key('home', 'edge')] };
+    expect(selectMachinesPresetMachine({ ...settled, reportingMachineKeys: [key('home', 'studio')], fleet })).toEqual(edge);
+    expect(selectMachinesPresetMachine({ ...settled, fleet: { ...fleet, firstOnline: null, first: edge, onlineKeys: [] } })).toEqual(studio);
   });
 
   it('binds a known online machine while another Home census is still loading', () => {
-    expect(selectMachinesPresetMachine({ presenceLoaded: false, serverId: 'home', needsYou: [],
-      thisComputerMachineId: 'studio', reportingMachineKeys: [key('home', 'studio')],
-      fleet: { firstOnline: edge, first: studio, onlineKeys: [key('home', 'edge')] } })).toEqual(edge);
+    expect(selectMachinesPresetMachine({ ...settled, presenceLoaded: false, reportingMachineKeys: [key('home', 'studio')],
+      fleet: { thisComputer: studio, firstOnline: edge, first: studio, onlineKeys: [key('home', 'edge')] } })).toEqual(edge);
   });
 });

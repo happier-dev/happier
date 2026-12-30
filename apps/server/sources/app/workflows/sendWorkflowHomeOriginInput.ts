@@ -3,6 +3,7 @@ import type { WorkflowRunHomeOriginCancelV1, WorkflowRunHomeOriginInputV1, Workf
 
 import { readAutomationCauseWorkDepthTx } from '@/app/automations/automationClaimService';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
+import { admitHomeCloudBrokerSend } from '@/app/session/cloud/admitHomeCloudBrokerSend';
 import type { createHomeCloudPublisherHost } from '@/app/session/cloud/createHomeCloudPublisherHost';
 import { enqueueAdmittedHomeCloudInput } from '@/app/session/cloud/enqueueAdmittedHomeCloudInput';
 import { readRetainedHomeCloudAction } from '@/app/session/cloud/readRetainedHomeCloudAction';
@@ -59,7 +60,7 @@ export async function sendWorkflowHomeOriginInput(params: Readonly<{
     }) : undefined;
     const { verifiedPresentAccountCredential: _presentCredential, ...authentication } = params.authentication;
     const retained = await readRetainedHomeCloudAction({
-        sessionId: run.originSessionId, operation: { kind: 'send' },
+        sessionId: run.originSessionId, operation: { kind: 'send', ...(input ? { readOwnerMetadata: true as const } : {}) },
         requester: { accountId: run.accountId, requestId: localId ?? runId,
             authentication: { ...authentication, authority: 'account_automation' } },
     });
@@ -90,10 +91,17 @@ export async function sendWorkflowHomeOriginInput(params: Readonly<{
     if (!input || !localId) return { kind: 'home', sessionId: run.originSessionId };
     if (depth?.kind !== 'available') return { kind: 'refused', code: 'source_unavailable' };
     const { placement } = retained;
-    const requester = { ...retained.requester, workflowInvocation: {
+    const workflowRequester = { ...retained.requester, workflowInvocation: {
         v: 2 as const, kind: 'workflow_invocation' as const, runId,
         invocationRecordId: input.invocationRecordId, workDepth: depth.workDepth + 1,
+        ...(input.turnPurpose === undefined ? {} : { turnPurpose: input.turnPurpose }),
     } };
+    const startOperationId = retained.sendMetadata?.runtime?.cloudBrokerStartOperationId;
+    const admission = startOperationId
+        ? await admitHomeCloudBrokerSend({ requester: workflowRequester, placement, startOperationId })
+        : undefined;
+    if (admission && !admission.ok) return { kind: 'refused', code: admission.errorCode };
+    const requester = { ...workflowRequester, brokerSendAdmission: admission?.result };
     const enqueued = await enqueueAdmittedHomeCloudInput({
         placement, requester, localId, text: input.text, requestedPermissionCeiling: input.permissionMode,
         reportPublicationFailure: params.reportPublicationFailure,
@@ -109,6 +117,7 @@ export async function sendWorkflowHomeOriginInput(params: Readonly<{
         const { signal } = new AbortController();
         void wakeIdleHomeCloudSession({
             placement, requester, localId, signal,
+            continuingAdmittedBrokerWork: true,
             context: { surface: 'api', serverId: placement.homeId, actionRequestId: localId, signal },
             openPublisher: params.openPublisher, reportCleanupFailure: params.reportPublicationFailure,
         }).catch(params.reportPublicationFailure);

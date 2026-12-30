@@ -69,9 +69,14 @@ const PhoneAskSheetReservationSync = React.memo(function PhoneAskSheetReservatio
 });
 
 export function PhoneAskSheetFrame(
-  props: React.PropsWithChildren<Readonly<{ raised: boolean }>>,
+  props: React.PropsWithChildren<Readonly<{
+    raised: boolean;
+    docked?: boolean;
+    onDockedHeightChange?: (height: number) => void;
+  }>>,
 ): React.ReactElement {
-  const { raised } = props;
+  const { raised, docked = false, onDockedHeightChange } = props;
+  const clipped = raised || docked;
   const sheet = usePhoneAskSheet();
   const { theme } = useUnistyles();
   const navigationTheme = useTheme();
@@ -121,21 +126,24 @@ export function PhoneAskSheetFrame(
   const onLayerLayout = React.useCallback((event: LayoutChangeEvent) => {
     setLayerHeight(event.nativeEvent.layout.height);
   }, []);
+  const onDockedLayout = React.useCallback((event: LayoutChangeEvent) => {
+    onDockedHeightChange?.(event.nativeEvent.layout.height);
+  }, [onDockedHeightChange]);
 
   const windowStyle = useAnimatedStyle(() => {
     // Every key is written in both presentations: a key an animated style stops returning keeps its last value.
-    if (!raised) return { height: layerHeight, transform: [{ translateY: 0 }] };
+    if (!clipped) return { height: layerHeight, transform: [{ translateY: 0 }] };
     const height = sheetHeight.value + (lift ? lift.value : 0) + composerReservation.value;
-    return { height, transform: [{ translateY: rise.value * height }] };
-  }, [composerReservation, layerHeight, lift, raised, rise, sheetHeight]);
+    return { height, transform: [{ translateY: raised ? rise.value * height : 0 }] };
+  }, [clipped, composerReservation, layerHeight, lift, raised, rise, sheetHeight]);
 
   return (
     <PhoneAskSheetFrameReportContext.Provider value={report}>
-      {raised ? <PhoneAskSheetReservationSync target={composerReservation} /> : null}
+      {clipped ? <PhoneAskSheetReservationSync target={composerReservation} /> : null}
       <View
         style={[
           RNStyleSheet.absoluteFill,
-          raised ? null : { backgroundColor: navigationTheme.colors.background },
+          clipped ? null : { backgroundColor: navigationTheme.colors.background },
         ]}
         pointerEvents="box-none"
         onLayout={onLayerLayout}
@@ -151,9 +159,11 @@ export function PhoneAskSheetFrame(
           />
         ) : null}
         <Animated.View
-          testID={raised ? 'phone-ask-sheet' : undefined}
+          testID={raised ? 'phone-ask-sheet' : docked ? 'phone-office-composer' : undefined}
+          onLayout={docked ? onDockedLayout : undefined}
           style={[
-            raised ? styles.window : RNStyleSheet.absoluteFill,
+            clipped ? styles.window : RNStyleSheet.absoluteFill,
+            docked ? { backgroundColor: theme.colors.surface.base } : null,
             raised
               ? {
                   backgroundColor: theme.colors.surface.base,
@@ -171,7 +181,7 @@ export function PhoneAskSheetFrame(
           {/* Full size, bottom-anchored: the window shows the composer where the Session screen holds it. */}
           <View
             style={
-              raised
+              clipped
                 ? [styles.scene, { height: layerHeight }]
                 : RNStyleSheet.absoluteFill
             }

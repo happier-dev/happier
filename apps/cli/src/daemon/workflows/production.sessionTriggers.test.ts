@@ -3,13 +3,13 @@ import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { admitHeldWorkflowRunEncryptionV1, type HeldWorkflowRunEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
-import { createHash } from 'node:crypto';
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import {
-  DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
+  AccountSettingsSchema, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1,
   admitAgentStartV1, AutomationStoredWorkflowDefinitionRecipeV2Schema, AutomationStoredWorkflowDefinitionV2Schema,
   AutomationTriggerIdSchema, AutomationSourceSelectorIdV1Schema, deriveAutomationOccurrenceKeyV1, PluginJsonValueV2Schema,
   materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
@@ -17,6 +17,7 @@ import {
   type WorkflowAcceptedSnapshotV1, type WorkflowDefinitionV1,
 } from '@happier-dev/protocol';
 import type { WorkflowArtifactRevisionV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import { formatWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1, GITHUB_MANAGED_PREVIEW_EVENT_LOCAL_ID_V1 } from '@happier-dev/protocol/automations/automationEventSetupResultV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
@@ -38,11 +39,20 @@ import { createProductionWorkflowRunCoordinator, type WorkflowProductionExecutio
 import { createPlainWorkflowRunKeyCensusFixture, createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { prepareWorkflowAcceptedWorkspaceTarget } from './resolveWorkflowWorkspace';
 import type { WorkflowClaimForCoordination } from './worker';
+import type { StoredCredentials } from '@/persistence';
 import { AutomationRunPluginEventTriggerEvidenceV1Schema } from '@happier-dev/protocol/automations/automationRunExecutionRecipeV1';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { normalizeGithubWebhookDelivery } from '../../../../../packages/plugins/scm-github/src/observations/githubWebhookNormalization';
+import { githubChecksSourceInstanceId, projectGithubChecksSourceEvents, type GithubChecksSourceV1 } from '../../../../../packages/plugins/scm-github/src/observations/githubChecksSource';
+import { readGithubPullRequestChecks } from '../../../../../packages/plugins/scm-github/src/triage/checks';
+import { createGithubRestAdapter } from '../../../../../packages/plugins/scm-github/src/pullRequests/restAdapter';
+import { GITHUB_SCM_HOSTING_PROVIDER_ID } from '../../../../../packages/plugins/scm-github/src/adapter';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from '@happier-dev/plugins-scm-github';
+import { capturedRepositoryPullRequestEvent } from '../../../../../packages/plugins/scm-github/src/observations/testkit/githubRepositoryPullRequestEvent.fixture';
+import { requireLiveDeploymentEnvironmentForHost } from '@/deployments/readEnvironmentForHost';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { resolvePreviewWorkflowForHost } from '@/deployments/previewWorkflowForHost';
+import { ScmHostingProviderRefSchema } from '@happier-dev/protocol/scm';
 import { ScmHostingPullRequestLifecycleV1Schema } from '@happier-dev/protocol/scm/pullRequestLifecycleV1';
 import {
   AutomationDefinitionDetailSchema, AutomationTriggerDetailSchema,
@@ -60,14 +70,23 @@ import { createWorkflowAccountRunActionOwner } from '@happier-dev/protocol/actio
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { buildWorkflowActionContext } from './workflowActionContext';
 import { isOwnWorkflowStepV1 } from '@happier-dev/protocol/actions/invocationAuthority';
-import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
-import { sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { AutomationKeptStartClaimV1Schema, automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { deriveKeptWorkflowObservationKeyV1, prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1, sealRestrictedWorkflowRunDeliveryV1, useArmedWorkflowRunClaimV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1, signRestrictedArmingDelegationV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountXWingSeedV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { bindServiceDatabaseFindingEvidence } from '@/plugins/runtime/automations/serviceDatabaseFindingEvidence';
+import { computeServiceDatabaseFindingReportMacV1, deriveServiceDatabaseFindingReportKeyV1, serializeServiceDatabaseFindingEvidenceV1 } from '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1';
+import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SOURCE_CONTRACT_VERSION,
+  DatabaseFindingEventPayloadV1Schema, databaseFindingEventOccurrenceId, databaseFindingEventSourceInstanceId } from '@happier-dev/database-protocol';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { deriveAccountContentRootV2, deriveAccountSigningSeedV2, deriveArmedWorkflowRunKeySeedV1, deriveArmedWorkflowRunKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { getRandomBytes } from '@/api/encryption';
+import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 
 const runId = '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
 const previousRunId = '1d4dd16c-d69b-4115-a3b0-e3c92f47f3bd';
@@ -115,21 +134,35 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     restoreManagedWorkspaceSource: () => Promise<WorkspaceSource | null>;
   }>,
   mayStrangersWriteEvent?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['mayStrangersWriteEvent'],
+  readGithubPullRequestForAdmission?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestForAdmission'],
+  suite?: Readonly<{
+    readFiles: NonNullable<Parameters<typeof createProductionWorkflowRunCoordinator>[0]['readGithubPullRequestChangedFilesForAdmission']>;
+    children: Readonly<Record<string, WorkflowDefinitionV1>>;
+  }>,
+  resolveAccountEncryption: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveAccountEncryption'] =
+    async () => ({ kind: 'available', witness }),
 ) {
-  const snapshots: unknown[] = [];
+  const snapshots: WorkflowAcceptedSnapshotV1[] = [];
   const acceptedEnvelopes: string[] = [];
   const effects: string[] = [];
   const admission = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } });
   const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
-    resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
+    resolveAccountEncryption, isAcceptedAuthorizationCurrent: async () => true,
     execution: execution(), onCommittedTransition: () => {},
     prepareAcceptedWorkspaceTarget: prepareWorkspace,
     ...workspaceTransport,
     ...(mayStrangersWriteEvent ? { mayStrangersWriteEvent } : {}),
+    ...(readGithubPullRequestForAdmission ? { readGithubPullRequestForAdmission } : {}),
+    ...(suite ? { readGithubPullRequestChangedFilesForAdmission: suite.readFiles } : {}),
     ...(resolveDeploymentPreviewWorkflow ? { resolveDeploymentPreviewWorkflow } : {}),
     resolveMaterializationHost: async ({ runId: id, workDepth, directory }) => ({
       effects: { resolveTargetAvailability: async () => true,
+        ...(suite ? { readWorkflowDefinition: async (ref) => {
+          const sourceKey = formatWorkflowDefinitionRefV1(ref);
+          const child = suite.children[sourceKey];
+          return child ? { definition: child, sourceKey } : null;
+        } } : {}),
         readActionContract: async actionId => {
           const parsed = ActionIdSchema.safeParse(actionId);
           return parsed.success ? freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(parsed.data))) : null;
@@ -166,6 +199,46 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
 afterEach(() => vi.restoreAllMocks());
 
 describe('scoped workflow claim admission', () => {
+  it.each(['origin-session', 'other-session'] as const)('uses the saved lifecycle subject for %s', async sourceSessionId => {
+    const machineKeys = tweetnacl.box.keyPair();
+    const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey: machineKeys.publicKey,
+      machineKey: machineKeys.secretKey, contentRoot: new Uint8Array(32).fill(9) } };
+    const material = createCliAccountScopedCryptoMaterialSnapshot(credentials);
+    if (!material?.contentPublicKeyFingerprint) throw new Error('Expected Account content material');
+    const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: material.contentPublicKeyFingerprint };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
+    const original = claim(definition);
+    const triggerId = AutomationTriggerIdSchema.parse('review-lifecycle-trigger');
+    const evidence = { v: 1 as const, kind: 'sessionLifecycle' as const, event: 'parentTurnCompleted' as const,
+      sourceSessionId, sourceTurnId: 'turn-1', occurredAt: 1 };
+    const definitionEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      writePolicy, kind: 'automation_template_payload', material: material.material,
+      payload: { inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } },
+      randomBytes: getRandomBytes,
+    }) });
+    const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'e2ee', writePolicy, material: material.material, randomBytes: getRandomBytes,
+      binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'sessionLifecycle' },
+      definition: { kind: 'sessionLifecycle', subject: { kind: 'session', serverId: 'server-1', sessionId: 'origin-session' },
+        events: ['parentTurnCompleted'], policy: { kind: 'everyMatch' } },
+    }));
+    const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => ({ ok: false, code: 'workspace_unavailable' }));
+    const coordinate = createProductionWorkflowRunCoordinator({ token: credentials.token, accountId, machineId,
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness, material }),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      isAcceptedAuthorizationCurrent: async () => true, execution: { ...execution(), credentials },
+      storage: createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } }),
+      prepareAcceptedWorkspaceTarget: workspace,
+    });
+    const matching = sourceSessionId === 'origin-session';
+    await expect(coordinate({ ...original, definitionEnvelope, triggerDefinitionEnvelope, accountCurrentness,
+      automationCause: { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 0,
+        occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+        evidence: { event: evidence.event, sourceSessionId, sourceTurnId: evidence.sourceTurnId, policy: { kind: 'everyMatch' } } },
+    })).resolves.toMatchObject({ state: 'failed', reason: matching ? 'workspace_unavailable' : 'content_unavailable' });
+    expect(workspace).toHaveBeenCalledTimes(matching ? 1 : 0);
+  });
+
   it.each([
     { sourceKind: 'saved', bodyVersion: 4, reserved: true, expectedState: 'succeeded' },
     { sourceKind: 'saved', bodyVersion: 3, reserved: true, expectedState: 'skipped', fingerprint: false },
@@ -305,13 +378,165 @@ describe('scoped workflow claim admission', () => {
     }
   });
 
-  it.each([
+  it.each(['an installed Restricted computer', 'another person’s Full computer'] as const)('checks scheduled readings with an encrypted start kept on %s', async (placement) => {
+    const directory = await mkdtemp(join(await realpath(tmpdir()), 'happier-check-first-'));
+    onTestFinished(() => rm(directory, { recursive: true, force: true }));
+    const homeId = `srv_${'r'.repeat(32)}`;
+    const automationId = 'installed-check-first';
+    const custodianAccountId = 'installed-account';
+    const installationId = '11c4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const armingGrantId = 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7';
+    const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'requester-root' };
+    const machineAdmission = { actorAccountId: accountId, custodianAccountId, machineId, installationId,
+      role: 'use' as const, encryptionMode: accountCurrentness.mode };
+    const triggerId = AutomationTriggerIdSchema.parse('installed-check-first-schedule');
+    const latest = 1_800_000_000_000;
+    const tickMs = 60_000;
+    const readings = ['', 'A', 'A', 'B', 'B'];
+    const observation = { kind: 'result' as const, producer: { blockId: 'check', scope: { kind: 'current' as const } }, path: ['reading'] };
+    const scheduledForInput = { kind: 'input' as const, name: 'scheduledFor' };
+    const content = AutomationStoredWorkflowDefinitionV2Schema.parse({
+      inlineDefinition: { version: 1, defaults: {}, inputs: [{ name: 'scheduledFor', valueType: 'number', required: true }],
+        observationFingerprint: observation,
+        blocks: [{ kind: 'code', id: 'check', input: [scheduledForInput],
+          code: `return { reading: ${JSON.stringify(readings)}[(input - ${latest}) / ${tickMs}] };` },
+        { kind: 'code', id: 'handover', input: [scheduledForInput],
+          code: `if (input === ${latest + 3 * tickMs}) throw new Error('Handover failed'); return { handedOver: true };` }],
+        finalOutput: { kind: 'result', producer: { blockId: 'handover', scope: { kind: 'current' } }, path: [] },
+      }, workspace: { directory }, executionTarget: { kind: 'session' },
+    });
+    const installationSeed = getRandomBytes(32);
+    const installation = await createXWingDraft11Recipient(installationSeed);
+    const owner = await createXWingDraft11Recipient(getRandomBytes(32));
+    const authoring = { armingGrantId, contentRoot: getRandomBytes(32),
+      settings: AccountSettingsSchema.parse({}), randomBytes: getRandomBytes,
+      computer: { homeId, accountId, machineId, installationId,
+        installationXWingPublicKey: encodeBase64(installation.publicKey, 'base64url') },
+      start: { automationId, triggerId, templateVersion: 4, content, workflowCopy: { children: {} } },
+      runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness,
+        ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(owner.publicKey),
+          bindingFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } },
+    };
+    const privateChoices = { member: { coordinationHelperQuietReport: { afterMinutes: null } } };
+    const grant = placement === 'an installed Restricted computer' ? await prepareAutomationKeptStartGrantV1({ ...authoring,
+      start: { ...authoring.start, sharedProjectId: 'team-project', savedWorkSettings: privateChoices },
+      mode: 'e2ee', keepStartContent: false }) : undefined;
+    const armedWorkflow = grant ? undefined : { triggerId, sealedStart: await sealKeptWorkflowStartV1(authoring) };
+    const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
+    const { runRetainedArmedWorkflow } = await import('./retainedArmedWorkflow');
+    const { bindKeptStartToCredentials } = await import('./restrictedWorkflowRunClaimPlaintext');
+    const seenKeys: string[] = [];
+    const reservations = new Map<string, ReturnType<typeof createWorkflowRunStorageTestkit>>();
+    const outcomes: unknown[] = [];
+    for (const [tick, reading] of readings.entries()) {
+      const currentRunId = randomUUID();
+      const scheduledFor = latest + tick * tickMs;
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 7,
+        occurredAt: scheduledFor, evidence: { scheduledFor },
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
+      const storage = createWorkflowRunStorageTestkit({ runId: currentRunId, accountId, machineId, state: 'claimed',
+        origin: { kind: 'automation', automationId, cause } });
+      const token = 'requester-token';
+      const definitionEnvelope = '{"t":"encrypted","c":"saved-template"}';
+      const coordinate = (claim: WorkflowClaimForCoordination, credentials: StoredCredentials) => {
+        const held = admitHeldWorkflowRunEncryptionV1({ kind: 'retry' as const, witness: accountCurrentness }, credentials.heldWorkflowRun);
+        if (held.kind !== 'available' || !('heldRun' in held)) throw new Error('Expected only the kept Run key');
+        const runDataKey = decodeBase64(held.heldRun.birth.runDataKey);
+        let plainReservationKey: string | undefined;
+        return createProductionWorkflowRunCoordinator({ accountId, machineId, token,
+          execution: { ...execution(), credentials, serverIdentityId: homeId },
+          resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+          resolveAccountEncryption: async () => held,
+          isAcceptedAuthorizationCurrent: async () => true,
+          resolveMaterializationHost: async () => ({ effects: { resolveTargetAvailability: async () => true },
+            admitLeaf: async () => { throw new Error('This Workflow uses only Code steps'); } }),
+          prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
+            workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+          // The fresh temporary folder contains no repository. Stub the SCM boundary without using the daemon singleton.
+          workspaceScm: { inspectLocation: async () => null },
+          storage: { ...storage, execute: async (operation, options) => {
+            if (operation.operation === 'accepted-snapshot.resolve') {
+              const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'e2ee', runDataKey,
+                binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: currentRunId },
+                envelope: parseWorkflowStoredContentEnvelopeV1(operation.acceptedEnvelope) });
+              if (accepted.kind !== 'available') throw new Error('Expected the accepted Workflow');
+              const sourceDigest = createHash('sha256')
+                .update(createCanonicalJsonSigningInput(accepted.content.authoredDefinition ?? accepted.content.definition)).digest('base64url');
+              const scope = ['happier:workflow-observation-reservation:v2', triggerId, ['inline', sourceDigest], reading];
+              plainReservationKey = createHash('sha256').update(createCanonicalJsonSigningInput(scope)).digest('base64url');
+            }
+            if (operation.operation !== 'observation.reserve') return await storage.execute(operation, options);
+            const { key } = operation;
+            if (typeof key !== 'string') throw new Error('Expected a string observation reservation key');
+            expect(plainReservationKey).toEqual(expect.any(String));
+            expect(key).not.toBe(plainReservationKey);
+            seenKeys.push(key);
+            const incumbent = reservations.get(key)?.run();
+            if (incumbent?.state === 'succeeded') return { reserved: false, runId: incumbent.id };
+            reservations.set(key, storage);
+            return { reserved: true, runId: currentRunId };
+          } },
+        })(claim);
+      };
+      if (armedWorkflow) {
+        outcomes.push(await runRetainedArmedWorkflow({ homeId, happyHomeDir: directory, installationXWingSeed: installationSeed,
+          home: { token: 'custodian-token', serverId: 'server-1', serverHttpBaseUrl: 'http://home.test' },
+          requester: { credentials: { token, encryption: null }, armedWorkflow,
+            attribution: { serverId: 'server-1', accountId, machineId, installationId } },
+          claim: { runId: currentRunId, automationId, attempt: 1, expectedRevision: 0, accountCurrentness,
+            definitionEnvelope, automationCause: cause, causeWorkDepth: 0 },
+          run: coordinate,
+        }));
+      } else {
+        if (!grant) throw new Error('Expected the installed grant');
+        const keptStart = AutomationKeptStartClaimV1Schema.parse({ v: 1, runId: currentRunId, homeId, automationId, templateVersion: 4,
+          armingGrantId, ...machineAdmission, tokenEpoch: 0, stepActionIds: grant.stepActionIds, keptMaterial: grant.keptMaterial,
+          sharedProjectId: grant.sharedProjectId, sharedWorkSettings: { teamDefaults: {
+            team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 9 } } }, groups: {},
+          } } });
+        const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, keptStart,
+          automation: { id: automationId, name: 'Check First', enabled: true }, accountCurrentness,
+          run: { id: currentRunId, automationId, recipeKind: 'workflow-v2' as const, leaseExpiresAt: Date.now() + 30_000, attempt: 1,
+            revision: 0, triggerId, cause, executionInputEnvelope: definitionEnvelope,
+            resultDelivery: { kind: 'none' as const }, causeWorkDepth: 0, machineAdmission } }));
+        outcomes.push(await runInstalledRestrictedWorkflowFirstStart({ serverId: 'server-1', homeId, accountId: custodianAccountId,
+          machineId, installationId, leaseDurationMs: 30_000, loadInstallationXWingSeed: async () => installationSeed.slice(),
+          claimRun,
+          coordinate: (claim, start) => {
+            if (!start.kept || start.kept.mode !== 'e2ee') throw new Error('Expected the encrypted kept start');
+            expect(claim.keptWorkSettings).toMatchObject({
+              memberDefaults: { settings: privateChoices.member },
+              teamDefaults: keptStart.sharedWorkSettings?.teamDefaults,
+            });
+            return coordinate(claim, bindKeptStartToCredentials({ token, encryption: null }, claim.runId, accountId, start.kept));
+          }, heartbeatRun: async () => Date.now() + 30_000, failRun: vi.fn(),
+        }));
+        expect(claimRun).toHaveBeenCalledTimes(1);
+      }
+    }
+    expect.soft(outcomes).toMatchObject([
+      { state: 'succeeded', finalOutput: { handedOver: true } },
+      { state: 'succeeded', finalOutput: { handedOver: true } },
+      { state: 'skipped', reason: 'unchanged' },
+      { state: 'failed' },
+      { state: 'succeeded', finalOutput: { handedOver: true } },
+    ]);
+    expect(seenKeys).toEqual([expect.any(String), seenKeys[0], expect.any(String), seenKeys[2]]);
+    expect(seenKeys[0]).not.toBe(seenKeys[2]);
+  });
+
+  const restrictedRoutingCases = [
     { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
     { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'privatePreset' }, { mode: 'hosted', step: 'workflow' },
     { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithPrivatePreset' },
     { mode: 'controller', step: 'otherBranch' }, { mode: 'controller', step: 'missingEventDefinition' },
-  ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
-    const refused = { wait: undefined, workflow: undefined, savedWorkflow: undefined,
+  ] as const;
+
+  async function restrictedRouting({ mode, step }: typeof restrictedRoutingCases[number] | { mode: 'hosted'; step: 'scheduledCheckFirst' },
+    observation?: { tick: number; key?: { triggerId: ReturnType<typeof AutomationTriggerIdSchema.parse>; key: string }; seen: string[]; recoverySecret: Uint8Array }) {
+    const runId = observation ? randomUUID() : '7be4d65c-d3b7-4868-a416-b18d9ee29c1c';
+    const machineId = observation ? randomUUID() : 'machine-1';
+    const refused = { wait: undefined, scheduledCheckFirst: undefined, workflow: undefined, savedWorkflow: undefined,
       savedElsewhere: { reason: 'workflow_trigger_target_save_required' },
       // A push to a branch this trigger doesn't watch isn't a failure.
       otherBranch: { state: 'skipped' as const, reason: 'filtered' },
@@ -333,13 +558,13 @@ describe('scoped workflow claim admission', () => {
       ? ArmedWorkflowCopyV1Schema.parse({ target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} })
       : step === 'workflow' || step === 'workflowWithPrivatePreset' ? ArmedWorkflowCopyV1Schema.parse({ children: { [savedRef]: savedVersion } }) : undefined;
     const blocks = {
-      wait,
+      wait, scheduledCheckFirst: [{ kind: 'code', id: 'check', input: [], code: 'return { reading: "A" };' }],
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
       privatePreset, workflow: child, workflowWithPrivatePreset: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait, missingEventDefinition: wait,
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
-    const occurredAt = 1_800_000_000_000;
+    const occurredAt = 1_800_000_000_000 + (observation?.tick ?? 0) * 60_000;
     const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-attention');
     const evidence = { event: 'userActionRequired', sourceSessionId: 'origin-session', sourceTurnId: 'turn-one',
       requestId: 'question-one', requestKind: 'user_action' } as const;
@@ -350,7 +575,11 @@ describe('scoped workflow claim admission', () => {
     const push = pushed ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: pushed.eventRef,
       sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'), occurrenceId: pushed.occurrenceId,
       occurredAt: pushed.occurredAtMs, payload: PluginJsonValueV2Schema.parse(pushed.payload) } : undefined;
-    const cause = push ? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+    const scheduledCheckFirst = step === 'scheduledCheckFirst';
+    const cause = scheduledCheckFirst ? AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1, occurredAt, evidence: { scheduledFor: occurredAt },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor: occurredAt } }),
+    }) : push ? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: push }), occurredAt: push.occurredAt,
       evidence: { eventRef: push.eventRef, sourceSelectorId: push.sourceSelectorId } }) : AutomationRunCauseSchema.parse({
       kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt,
@@ -360,18 +589,20 @@ describe('scoped workflow claim admission', () => {
     });
     const definition = AutomationStoredWorkflowDefinitionV2Schema.parse({
       ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: savedRef, owner: { kind: 'account', accountId } } }
-        : { inlineDefinition: { version: 1, inputs: push ? [] : [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
+        : { inlineDefinition: { version: 1, inputs: push || scheduledCheckFirst ? [] : [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks,
+          ...(scheduledCheckFirst ? { observationFingerprint: { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: ['reading'] } } : {}) } }),
       workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
       ...(step === 'otherBranch' ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
     });
-    const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
-      managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
+    const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId,
+      installationId: observation ? randomUUID() : '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
+      managedId: observation ? randomUUID() : 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
       templateVersion: 4, armingGrantId: 'f4961f70-6fb9-4eab-88dd-e69e934a9ed7' };
-    const recoverySecret = getRandomBytes(32);
+    const recoverySecret = observation?.recoverySecret.slice() ?? getRandomBytes(32);
     const runScope = { homeId: scope.homeId, accountId, automationId: scope.automationId };
     const runKeySeed = deriveArmedWorkflowRunKeySeedV1(deriveAccountContentRootV2(recoverySecret), runScope);
     const runDataKey = mode === 'hosted' ? deriveArmedWorkflowRunKeyV1(runKeySeed, { ...runScope, runId }) : new Uint8Array(32).fill(5);
-    const seed = new Uint8Array(32).fill(13);
+    const seed = observation ? getRandomBytes(32) : new Uint8Array(32).fill(13);
     const recipient = await createXWingDraft11Recipient(seed);
     const installationKeys = tweetnacl.sign.keyPair();
     installationKeys.secretKey.fill(0);
@@ -416,7 +647,9 @@ describe('scoped workflow claim admission', () => {
             launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
             runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: witness, ownerWriteRecipient } },
           runId, accountCurrentness: witness, randomBytes: getRandomBytes,
-          use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim, scope: { ...scope, ...installationPublicFacts },
+          ...(scheduledCheckFirst ? { hostedScheduledReceiverMachineId: machineId } : {}),
+          use: claim => sealRestrictedWorkflowRunDeliveryV1({ claim: { ...claim,
+            ...(observation?.key ? { observationReservation: observation.key } : {}) }, scope: { ...scope, ...installationPublicFacts },
             delegation, delegateSigningSeed, randomBytes: getRandomBytes }),
         });
         if (!delivery) throw new Error('Expected the sealed start');
@@ -434,7 +667,21 @@ describe('scoped workflow claim admission', () => {
       launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } } }) as HeldWorkflowRunEncryptionV1);
     const storage = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
       origin: { kind: 'automation', automationId: scope.automationId } });
+    if (observation && hostedGrant) {
+      // Home retains the signed envelope, but its own installation key cannot open the payload.
+      const homeSeed = new Uint8Array(32).fill(91);
+      await expect(openMachineSecretGrantBoxV1({ sealedContent: hostedGrant.sealedContent,
+        recipientXWingSeed: homeSeed, context: automationRunGrantXWingContextV1(hostedGrant) })).resolves.toBeNull();
+      expect(hostedGrant).not.toHaveProperty('observationReservation');
+      if (observation.key) expect(JSON.stringify(hostedGrant)).not.toContain(observation.key.key);
+    }
     const execute: typeof storage.execute = async (operation, options) => {
+      if (operation.operation === 'observation.reserve' && observation) {
+        const key = String(operation.key);
+        const reserved = !observation.seen.includes(key);
+        observation.seen.push(key);
+        return reserved ? { reserved, runId } : { reserved, runId: previousRunId };
+      }
       if (operation.operation === 'initialize') {
         expect(operation).toMatchObject({ runId, parentAttempt: 1, expectedRevision: 1,
           accountCurrentness: witness, restrictedRunGrant: grant, rootLifecycle: 'running' });
@@ -453,7 +700,7 @@ describe('scoped workflow claim admission', () => {
           ...(step === 'savedWorkflow' ? { definition: { blocks: [{ id: 'approval' }] }, source: { kind: 'automation', automationId: scope.automationId,
               definitionId: savedRef, revision: savedVersion.revision, savedBy: savedVersion.savedBy } }
             : { definition: definition.inlineDefinition, source: { kind: 'automation', automationId: scope.automationId } }),
-          ...(push ? {} : { inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId } }),
+          ...(push || scheduledCheckFirst ? {} : { inputs: { sourceSessionId: evidence.sourceSessionId }, origin: { originSessionId: evidence.sourceSessionId } }),
         } });
       }
       return await storage.execute(operation, options);
@@ -504,6 +751,9 @@ describe('scoped workflow claim admission', () => {
       leaseDurationMs: 30_000, ...(hostedGrant ? { hostedDelegation: hostedGrant.originProof.delegation, installationPublicFacts } : { readGrant }),
       loadInstallationXWingSeed, claimRun, coordinate: (claim: Parameters<typeof coordinate>[0]) => coordinate(claim),
       heartbeatRun: async () => Date.now() + 30_000, failRun };
+    if (scheduledCheckFirst) {
+      return await runInstalledRestrictedWorkflowFirstStart(start);
+    }
     if (hostedGrant) {
       const signature = hostedGrant.originProof.delegateSignature;
       const delegateSignature = `${signature[0] === 'A' ? 'B' : 'A'}${signature.slice(1)}`;
@@ -568,6 +818,40 @@ describe('scoped workflow claim admission', () => {
       expect(storage.rows().map(({ index }) => index.lifecycle)).toContain('waiting_for_review');
     }
     if (refused) expect(resolveAccountEncryption).not.toHaveBeenCalled();
+    return undefined;
+  }
+
+  it.each(restrictedRoutingCases)('admits only content-free Restricted routing with its scoped key ($mode, $step)',
+    async input => { await restrictedRouting(input); });
+
+  it('reserves one managed scheduled Check first reading across two rented installations and refuses another or missing trigger key', async () => {
+    const recoverySecret = getRandomBytes(32);
+    const contentRoot = deriveAccountContentRootV2(recoverySecret);
+    const runScope = { homeId: `srv_${'r'.repeat(32)}`, accountId, automationId: 'automation-1' };
+    const seed = deriveArmedWorkflowRunKeySeedV1(contentRoot, runScope);
+    const runKeySeed = encodeBase64(seed);
+    seed.fill(0);
+    contentRoot.fill(0);
+    const triggerId = AutomationTriggerIdSchema.parse('restricted-automation-attention');
+    const anotherTriggerId = AutomationTriggerIdSchema.parse('another-trigger');
+    const reservationFor = (id: typeof triggerId) => {
+      const key = deriveKeptWorkflowObservationKeyV1(runKeySeed, { ...runScope, triggerId: id });
+      try { return { triggerId: id, key: encodeBase64(key) }; }
+      finally { key.fill(0); }
+    };
+    const reservation = reservationFor(triggerId);
+    const anotherReservation = reservationFor(anotherTriggerId);
+    const seen: string[] = [];
+    const run = (tick: number, key?: typeof reservation) => restrictedRouting({ mode: 'hosted', step: 'scheduledCheckFirst' }, {
+      tick, seen, recoverySecret, key,
+    });
+    try {
+      await expect(run(0, reservation)).resolves.toMatchObject({ state: 'succeeded' });
+      await expect(run(1, reservation)).resolves.toMatchObject({ state: 'skipped', reason: 'unchanged' });
+      await expect(run(2, anotherReservation)).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      await expect(run(3)).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+      expect(seen).toEqual([expect.any(String), seen[0]]);
+    } finally { recoverySecret.fill(0); }
   });
 
   it('takes the Run back after a restart, as soon as the stopped process no longer holds it', async () => {
@@ -706,6 +990,101 @@ describe('scoped workflow claim admission', () => {
     else expect(harness.snapshots[0]).not.toHaveProperty('subject');
   });
 
+  it.each([
+    ['publisher finding', 'workspace_unavailable'],
+    ['publisher wildcard finding', 'workspace_unavailable'],
+    ['other trigger', 'database_finding_unreadable'],
+    ['changed revision', 'database_finding_unreadable'],
+    ['unreadable envelope', 'database_finding_unreadable'],
+    ['forged finding', 'database_finding_filtered'],
+    ['other database', 'database_finding_unreadable'],
+    ['missing report MAC', 'database_finding_unreadable'],
+    ['wrong report MAC', 'database_finding_unreadable'],
+  ] as const)('checks recipient-sealed database evidence at the saved trigger handoff: %s', async (scenario, reason) => {
+    const contentRoot = new Uint8Array(32).fill(41);
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'contentRoot', contentRoot } });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 });
+    const encryptedWitness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'starter-root' };
+    // This downstream refusal proves the publisher's evidence opened and passed trigger admission.
+    const prepareWorkspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(
+      async () => ({ ok: false, code: 'workspace_unavailable' }));
+    const harness = admissionHarness(prepareWorkspace, undefined, undefined, undefined, undefined, undefined,
+      async () => ({ kind: 'available', witness: encryptedWitness, material, writePolicy }));
+    const triggerId = AutomationTriggerIdSchema.parse('database-trigger');
+    const eventRef = DATABASE_FINDING_EVENT_REF;
+    const sourceSelectorId = AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631');
+    const subject = { kind: 'database' as const, serverId: 'server-1',
+      target: { kind: 'binding' as const, bindingId: 'a'.repeat(43) } };
+    const sourceScope = { serverId: 'server-1', machineId: 'borrowed-machine' };
+    const normalizedShape = 'SELECT id FROM widgets';
+    const payload = DatabaseFindingEventPayloadV1Schema.parse({
+      subject: scenario === 'other database' ? { ...subject, target: { ...subject.target, bindingId: 'b'.repeat(43) } } : subject,
+      observation: { v: 1, sourceRef: CAPTURED_DATABASE_FINDING_EVENT_REF_V1, sourceScope, evidenceIdentity: 'finding-1',
+        kind: scenario === 'forged finding' ? 'duplicate_work' : 'suspected_n_plus_one', observedWindow: { fromMs: 1, toMs: 2 }, coverage: { status: 'complete' }, summary: { records: 3 } },
+      detail: { normalizedShape },
+    });
+    const occurrenceId = databaseFindingEventOccurrenceId(payload.observation);
+    const occurrence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef, sourceSelectorId, occurrenceId, occurredAt: 2,
+      payload: PluginJsonValueV2Schema.parse(payload) };
+    const evidence = AutomationRunPluginEventTriggerEvidenceV1Schema.parse({ ...occurrence,
+      sourceInstanceId: databaseFindingEventSourceInstanceId({ v: 1, ...(scenario === 'publisher wildcard finding' ? {} : { subject }), sourceScope }),
+      sourceContractVersion: DATABASE_FINDING_SOURCE_CONTRACT_VERSION, observationReceivedAt: 2,
+      filter: { version: 1, result: 'matched' },
+    });
+    const sealedForTrigger = scenario === 'other trigger' ? 'different-trigger' : triggerId;
+    const sealedForRevision = scenario === 'changed revision' ? 1 : 2;
+    const context = new TextEncoder().encode(JSON.stringify([accountId, sealedForTrigger, sealedForRevision, occurrenceId]));
+    const seed = deriveAccountXWingSeedV1(contentRoot);
+    const recipient = await createXWingDraft11Recipient(seed);
+    seed.fill(0);
+    const reportKey = deriveServiceDatabaseFindingReportKeyV1(contentRoot, { triggerId, triggerRevision: 2, sourceInstanceId: evidence.sourceInstanceId });
+    const reportMac = computeServiceDatabaseFindingReportMacV1(
+      scenario === 'wrong report MAC' ? new Uint8Array(32) : reportKey, evidence);
+    const reported = scenario === 'missing report MAC' ? evidence : { ...evidence, reportMac };
+    let ciphertext = scenario === 'unreadable envelope' ? 'invalid' : encodeBase64(sealXWingBoxV1({
+      plaintext: new TextEncoder().encode(JSON.stringify(reported)), recipientPublicKey: recipient.publicKey,
+      purpose: 'database-finding-event', context, kem: await loadXWingDraft11(), randomBytes: getRandomBytes,
+    }));
+    recipient.secretKey.fill(0);
+    const binding = { v: 1 as const, automationId: 'automation-1', triggerId, triggerRevision: 2,
+      triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId };
+    const filter = { v: 1 as const, all: [{ op: 'eq' as const, field: '/observation/kind', value: 'suspected_n_plus_one' }] };
+    if (scenario === 'publisher finding' || scenario === 'publisher wildcard finding') {
+      const service = new AbortController();
+      const seal = bindServiceDatabaseFindingEvidence({ accountId, signal: service.signal, sourceScope,
+        sourceInstanceId: databaseFindingEventSourceInstanceId({ v: 1, subject, sourceScope }),
+        start: { publicKey: encodeBase64(recipient.publicKey),
+          triggers: [{ binding, sourceInstanceId: evidence.sourceInstanceId, reportKey: encodeBase64(reportKey, 'base64url'),
+            filter, maximumObservationAgeMs: 60_000 }] } });
+      if (!seal) throw new Error('Expected the live Service to accept the matching Database');
+      const finding = { observation: payload.observation, subject: payload.subject, observationReceivedAt: 2, observedDelta: 1 as const };
+      const report = await seal(finding, normalizedShape);
+      expect(JSON.stringify(report)).not.toContain(normalizedShape);
+      ciphertext = report?.triggers[0]?.box ?? '';
+      expect(ciphertext).not.toBe('');
+      service.abort();
+      await expect(seal(finding, normalizedShape)).resolves.toBeUndefined();
+    }
+    const source = claim(definition);
+    const template = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ kind: 'automation_template_payload', writePolicy,
+      material: material.material, randomBytes: getRandomBytes, payload: JSON.parse(source.definitionEnvelope!).v }) };
+    const trigger = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee', material: material.material,
+      writePolicy, randomBytes: getRandomBytes, binding,
+      definition: { v: 1, sourceInstanceId: evidence.sourceInstanceId, sourceConfig: { v: 1, ...(scenario === 'publisher wildcard finding' ? {} : { subject }), sourceScope },
+        displayLabel: 'Database', filter, maximumObservationAgeMs: 60_000 } });
+    const result = await harness.coordinate({ ...source, accountCurrentness: encryptedWitness,
+      definitionEnvelope: JSON.stringify(template), triggerDefinitionEnvelope: JSON.stringify(trigger),
+      automationEvidenceEnvelope: JSON.stringify(serializeServiceDatabaseFindingEvidenceV1(occurrenceId, ciphertext)),
+      automationCause: { kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 2,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: occurrence }), occurredAt: 2,
+        evidence: { eventRef, sourceSelectorId } } });
+    expect(result).toMatchObject({ state: 'failed', reason, admission: 'refused' });
+    if (reason === 'workspace_unavailable') expect(prepareWorkspace).toHaveBeenCalledOnce();
+    else expect(prepareWorkspace).not.toHaveBeenCalled();
+    expect(harness.effects).toEqual([]);
+  });
+
   it('carries the admitted exception fingerprint into a saved Workflow snapshot', async () => {
     const event = { pluginId: 'happier.telemetry', localId: 'issue-transition' };
     const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event,
@@ -754,7 +1133,9 @@ describe('scoped workflow claim admission', () => {
       templateRef, event: lifecycle, sourceEnrollment, occurrenceKey: runId,
       readCurrentPullRequest: async ({ event, sourceEnrollment }) => { enrollmentsRead.push(sourceEnrollment); return event; },
       // Home persistence is replaced; source parsing, admission and composition stay real.
-      readEnvironment: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
+      readEnvironment: async () => ({ ...template,
+        environment: requireLiveDeploymentEnvironmentForHost(template.environment),
+        targetLinks: template.targetLinks.map(row => row.targetLink) }),
       readTargetLink: async () => { throw new Error('No data target selected'); },
       readTargetDeclaration: async () => { throw new Error('No data target selected'); },
     }));
@@ -797,6 +1178,174 @@ describe('scoped workflow claim admission', () => {
     expect(enrollmentsRead).toEqual([{ automationId: pending.automationId, triggerId, triggerRevision: 1, sourceSelectorId: base.sourceSelectorId }]);
     expect(harness.effects).toEqual(['invocations.get', 'invocations.record_admission']);
   });
+
+  async function observeFinishedChecks(repository: typeof githubRepositoryFixture, checks: GithubChecksSourceV1) {
+    const request = async () => ({ status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+      data: { repository: { pullRequest: {
+        headRefOid: checks.headSha,
+        commits: { nodes: [{ commit: { oid: checks.headSha, statusCheckRollup: { contexts: {
+          nodes: [{ __typename: 'CheckRun', id: 'check-1', name: 'build', status: 'COMPLETED', conclusion: 'SUCCESS',
+            isRequired: true, completedAt: '2026-08-10T12:00:00Z' }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        } } } }] },
+      } } },
+    })) });
+    const surface = await readGithubPullRequestChecks({ route: repository, headSha: checks.headSha,
+      observation: { pullRequestNumber: checks.pullRequestNumber, selection: checks.selection },
+    }, { client: { request, requestWithoutFollowingRedirects: request }, now: () => 1, signal: new AbortController().signal });
+    return projectGithubChecksSourceEvents(repository, surface).events.find(event =>
+      event.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.checksCompleted);
+  }
+
+  const githubRepositoryFixture = { v: 1 as const, repositoryId: '77', owner: 'acme', name: 'widgets', nameWithOwner: 'acme/widgets' };
+
+  it.each(['current', 'advanced', 'merged', 'merged fork', 'merged unavailable', 'unmerged', 'unsigned', 'unavailable',
+    'fork', 'unknown repository', 'checks fork', 'checks unavailable', 'checks advanced',
+    'changed suite', 'incomplete suite', 'exact suite', 'shrunk suite', 'all suite'] as const)(
+    'uses the %s pull request before admitting the workflow', async state => {
+    const capturedPull = capturedRepositoryPullRequestEvent.payload.pull_request;
+    const merged = state === 'unmerged' || state.startsWith('merged');
+    const forkRepository = { id: 79, full_name: 'contributor/widgets' };
+    const mergeCommitSha = 'c'.repeat(40);
+    const savedRepository = { id: 77, name: 'widgets', owner: { login: 'acme' }, full_name: 'acme/widgets' };
+    const repository = state === 'current' ? { ...savedRepository, id: 78, name: 'other', full_name: 'acme/other' } : savedRepository;
+    const rawPull = { ...capturedPull, state: 'open', html_url: `https://github.com/${repository.full_name}/pull/33`, title: 'Update widgets',
+      created_at: capturedRepositoryPullRequestEvent.created_at, updated_at: capturedRepositoryPullRequestEvent.created_at,
+      base: { ...capturedPull.base, repo: repository },
+      head: { ...capturedPull.head, repo: state === 'merged fork' ? forkRepository : repository },
+      user: { id: 99, login: 'fixture-actor', type: 'User' } };
+    const checks: GithubChecksSourceV1 | undefined = state.startsWith('checks ')
+      ? { pullRequestNumber: rawPull.number, headSha: rawPull.head.sha, selection: 'all' }
+      : undefined;
+    const checked = checks ? await observeFinishedChecks(githubRepositoryFixture, checks) : undefined;
+    const events = checks ? [] : normalizeGithubWebhookDelivery({ eventType: 'pull_request', providerDeliveryId: 'delivery-1', receivedAtMs: 1,
+      rawBody: new TextEncoder().encode(JSON.stringify({ repository, number: rawPull.number, action: merged ? 'closed' : 'opened',
+        pull_request: merged ? { ...rawPull, state: 'closed', merged: true, merge_commit_sha: mergeCommitSha,
+          merged_at: capturedRepositoryPullRequestEvent.created_at } : rawPull })),
+    }).automationEvents;
+    const event = checks ? checked && { ...checked, occurredAtMs: 1,
+      sourceInstanceId: githubChecksSourceInstanceId(githubRepositoryFixture.repositoryId, checks) }
+      : events.find(observation => observation.eventRef.localId === GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle);
+    if (!event) throw new Error('Expected a normalized pull request event');
+    const evidence = { v: 1 as const, kind: 'pluginEvent' as const, eventRef: event.eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'),
+      occurrenceId: event.occurrenceId, occurredAt: event.occurredAtMs, payload: PluginJsonValueV2Schema.parse(event.payload) };
+    const suiteSelection = state.endsWith(' suite');
+    const fetcher = vi.fn(async (url: string | URL | Request) => {
+      if (String(url).includes('/files')) return Response.json([{ filename: 'src/widget.ts', status: 'modified' }]);
+      if (state.endsWith('unavailable')) return Response.json({ message: 'Resource not accessible by integration' }, { status: 403 });
+      const fetchedRepository = String(url).includes('/acme/other/') ? repository : savedRepository;
+      return Response.json({
+        ...rawPull, changed_files: state === 'incomplete suite' ? 2 : 1, html_url: `https://github.com/${fetchedRepository.full_name}/pull/33`,
+        base: { ...rawPull.base, repo: fetchedRepository },
+        head: { ...rawPull.head, sha: state.endsWith('advanced') ? 'f'.repeat(40) : rawPull.head.sha,
+          repo: state.endsWith('fork') ? forkRepository : state === 'unknown repository' ? null : fetchedRepository },
+        ...(merged && state !== 'unmerged' ? { state: 'closed', merged: true, merge_commit_sha: mergeCommitSha } : {}),
+      });
+    });
+    const adapter = createGithubRestAdapter({ fetcher, resolveToken: async () => ({ kind: 'available', token: 'fixture' }) });
+    const admittedSha = state === 'merged fork' ? mergeCommitSha : state === 'checks fork' ? checks?.headSha : undefined;
+    const workspace = vi.fn<typeof prepareWorkflowAcceptedWorkspaceTarget>(async () => admittedSha
+      ? { ok: true, workspaceTarget: { project } } : { ok: false, code: 'workspace_unavailable' });
+    const toProvider = (repository: { deployment: string; repository: string }) => ScmHostingProviderRefSchema.parse({
+          id: GITHUB_SCM_HOSTING_PROVIDER_ID, kind: 'github', displayName: 'GitHub',
+          baseUrl: repository.deployment, nameWithOwner: repository.repository,
+    });
+    const firstRef = '11111111-1111-4111-8111-111111111111';
+    const secondRef = '22222222-2222-4222-8222-222222222222';
+    const harness = admissionHarness(suiteSelection ? undefined : workspace, undefined, undefined, undefined,
+      async ({ repository, number, signal }) => state === 'unsigned' ? undefined : await adapter.getPullRequest({
+        provider: toProvider(repository),
+        reference: { number }, ...(signal ? { signal } : {}),
+      }), suiteSelection ? {
+        readFiles: ({ repository, number, headSha, signal }) => adapter.readPullRequestChangedPaths({
+          provider: toProvider(repository), number, headSha, signal,
+        }),
+        children: {
+          [firstRef]: { ...definition, purpose: 'test', pathPatterns: ['src/**'] },
+          [secondRef]: { ...definition, purpose: 'test', pathPatterns: ['docs/**'] },
+        },
+      } : undefined);
+    const triggerId = AutomationTriggerIdSchema.parse('github-pr-trigger');
+    const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, automationId: 'automation-1', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+        eventRef: event.eventRef, sourceSelectorId: evidence.sourceSelectorId },
+      definition: { v: 1, sourceInstanceId: event.sourceInstanceId, displayLabel: 'GitHub pull request',
+        filter: null, maximumObservationAgeMs: 60_000, sourceConfig: { v: 1, credentialRef: null,
+          repository: githubRepositoryFixture, ...(checks ? { checks } : {}) },
+      },
+    }));
+    const pending = { ...claim(definition), triggerDefinitionEnvelope, automationEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }),
+      automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerId, triggerRevision: 0, triggerKind: 'pluginEvent',
+        occurredAt: evidence.occurredAt, occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+        evidence: { eventRef: evidence.eventRef, sourceSelectorId: evidence.sourceSelectorId } }) };
+    if (suiteSelection) {
+      const suiteDefinition: WorkflowDefinitionV1 = { ...definition, purpose: 'suite', blocks: [
+        { kind: 'workflow', id: 'check-source', workflowRef: firstRef, input: {} },
+        { kind: 'workflow', id: 'check-docs', workflowRef: secondRef, input: {} },
+      ] };
+      await expect(harness.coordinate({ ...pending, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: suiteDefinition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+        testSelection: state === 'exact suite' ? { kind: 'exact', tests: [{ blockId: 'check-docs' }] }
+          : state === 'shrunk suite' ? { kind: 'exact', tests: [{ blockId: 'deleted-since' }, { blockId: 'check-docs' }] }
+          : state === 'all suite' ? { kind: 'all' } : { kind: 'changed_files' },
+      } }) })).rejects.toBe(captured);
+      if (state === 'all suite') {
+        expect(harness.snapshots[0].testSelection).toBeUndefined();
+        expect(fetcher.mock.calls.some(([url]) => new URL(String(url)).pathname.endsWith('/files'))).toBe(false);
+        return;
+      }
+      expect(harness.snapshots[0]).toMatchObject({ testSelection: {
+        tests: state === 'exact suite' || state === 'shrunk suite' ? [{ blockId: 'check-docs' }]
+          : state === 'incomplete suite' ? [{ blockId: 'check-source' }, { blockId: 'check-docs' }] : [{ blockId: 'check-source' }],
+        ...(state === 'incomplete suite' ? { changedFilesIncomplete: true } : {}),
+        ...(state === 'shrunk suite' ? { missingTests: [{ blockId: 'deleted-since' }] } : {}),
+      } });
+      return;
+    }
+    const resume = () => harness.coordinate({ ...pending, expectedRevision: harness.admission.run().revision });
+    if (admittedSha) {
+      await expect(harness.coordinate(pending)).rejects.toBe(captured);
+      expect(harness.snapshots[0]?.workspaceTarget.expectedHeadSha).toBe(admittedSha);
+    } else if (state.endsWith('unavailable') || state === 'fork' || state === 'unknown repository') {
+      await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'waiting_for_review' });
+      await expect(resume()).resolves.toMatchObject({ state: 'waiting_for_review' });
+      expect(workspace).not.toHaveBeenCalled();
+      expect(harness.admission.rows()).toHaveLength(1);
+      const held = harness.admission.rows()[0]!;
+      if (state === 'unavailable') {
+        const reader = createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+          resolveEncryption: async () => ({ kind: 'available', witness }), normalizeAbsolutePath: path => path,
+          randomBytes: () => { throw new Error('Plain Account needs no keys'); },
+          definitions: { get: async () => { throw new Error('Review needs no definition'); } }, storage: harness.admission });
+        await reader.execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId,
+          invocation: { recordId: held.index.id }, expectedContentRevision: held.index.contentRevision, mode: 'use_result' },
+          context: { surface: 'ui', authority: 'present_user' } });
+        await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+      } else if (state === 'fork') {
+        await harness.admission.execute({ operation: 'invocations.complete_review', runId, invocationId: held.index.id,
+          invocationAttempt: held.index.attempt, expectedContentRevision: held.index.contentRevision,
+          contentEnvelope: held.contentEnvelope, mode: 'use_result' });
+        await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'content_unavailable' });
+        expect(workspace).not.toHaveBeenCalled();
+      }
+    } else if (state === 'current' || state === 'merged' || state === 'unsigned') {
+      await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+      await expect(resume()).resolves.toMatchObject({ state: 'failed', reason: 'workspace_unavailable' });
+      expect(harness.admission.rows()).toHaveLength(1);
+    } else {
+      await expect(harness.coordinate(pending)).resolves.toMatchObject({ state: 'failed', reason: 'pull_request_head_unavailable' });
+      expect(workspace).not.toHaveBeenCalled();
+      expect(harness.admission.rows()).toHaveLength(0);
+    }
+    if (state === 'unsigned') {
+      expect(fetcher).not.toHaveBeenCalled();
+    } else {
+      expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/repos/acme/widgets/pulls/33', expect.anything());
+    }
+  });
+
   it('settles normalized wrong-branch and deleted pushes before Environment, Source, SCM or snapshot effects', async () => {
     const harness = admissionHarness();
     const triggerId = AutomationTriggerIdSchema.parse('deployment-trigger');
@@ -909,6 +1458,37 @@ describe('scoped workflow claim admission', () => {
         materializedLeaves: [{ selection: { conversation: { kind: 'existing_session', sessionId: constant ?? sourceSessionId, machineId } } }] });
     }
   });
+
+  it.each(['parentTurnCompleted', 'turnCommitted'] as const)(
+    'freezes the triggering turn comparison in the built-in Review for %s',
+    async event => {
+      const harness = admissionHarness();
+      const triggerId = AutomationTriggerIdSchema.parse('review-habit-trigger');
+      const workflowDefinitionId = 'builtin:review-and-converge';
+      const sourceSessionId = 'event-session';
+      const sourceTurnId = 'reviewed-turn';
+      const evidence = { event, sourceSessionId, sourceTurnId };
+      const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId,
+        evidence: { v: 1, kind: 'sessionLifecycle', occurredAt: 1, ...evidence } });
+      await expect(harness.coordinate({
+        ...claim(definition), workflowDefinitionId, scopeSessionId: null,
+        automationCause: { kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 0,
+          occurredAt: 1, occurrenceKey, evidence: { ...evidence, policy: { kind: 'everyMatch' } } },
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+          workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+          workflowTarget: { workflowDefinitionId, owner: null },
+          inputs: { reviewers: [{ kind: 'engine', engineId: 'claude' }] },
+        } }),
+      })).rejects.toBe(captured);
+      const snapshot = harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
+      const reviews = snapshot.materializedLeaves.filter(leaf => leaf.actionId === 'review.start');
+      expect(reviews).toHaveLength(2);
+      for (const review of reviews) expect(review.actionInput).toMatchObject({
+        sessionId: sourceSessionId,
+        source: { kind: 'turnCheckpoint', sessionId: sourceSessionId, turnId: sourceTurnId, evidenceMode: 'reconciled' },
+      });
+    },
+  );
 
   it('does not turn arbitrary webhook payload into an origin Session', async () => {
     const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,

@@ -18,6 +18,7 @@ export const DeploymentEnvironmentOwnerV1Schema = lazyZodSchema(() => z.discrimi
 export const DeploymentEnvironmentCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
   role: z.enum(['reader', 'deployer', 'manager']), read: z.boolean(), deploy: z.boolean(), editData: z.boolean(), manage: z.boolean(),
   manageBindings: z.boolean(), manageTargets: z.boolean(), delete: z.boolean(),
+  changeIssueStatus: z.optional(z.boolean()),
 }));
 /** Preview relation validation is shared by transport headers and opened Environment records. */
 export function hasCompleteDeploymentPreviewRelationV1(environment: Readonly<{
@@ -58,7 +59,7 @@ const DeploymentEnvironmentHeaderMetadataV1Schema = lazyZodSchema(() => z.strict
   /** True when admitted solely via a Link grant (M1): private Environment content is withheld. */
   contentRedacted: z.optional(z.literal(true)),
   capabilities: DeploymentEnvironmentCapabilitiesV1Schema,
-  createdByAccountId: DeploymentIdentifierV1Schema,
+  createdByAccountId: z.nullable(DeploymentIdentifierV1Schema),
   createdAtMs: DeploymentTimestampV1Schema, updatedAtMs: DeploymentTimestampV1Schema,
   deletedAtMs: z.optional(DeploymentTimestampV1Schema),
 }).check(z.refine(hasCompleteDeploymentPreviewRelationV1,

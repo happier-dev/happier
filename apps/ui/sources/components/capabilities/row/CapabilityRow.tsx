@@ -296,7 +296,7 @@ export const CapabilityRow = React.memo(function CapabilityRow(
         {...(menu ? {} : { density: 'compact' as const })}
         {...(props.onPress === undefined ? {} : { onPress: props.onPress })}
         showChevron={false}
-        showDivider={menu && props.divider !== false}
+        showDivider={(menu || props.rowRole === 'item') && props.divider !== false}
         testID={props.testID}
       />
     </View>

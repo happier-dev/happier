@@ -240,6 +240,8 @@ export class OpenCodeExternalSessionHttpError extends Error {
   }
 }
 
+export class OpenCodeExternalSessionNotFoundError extends OpenCodeExternalSessionHttpError {}
+
 async function fetchJsonResponse<T>(
   url: string,
   fetchFn: OpenCodeFetch,
@@ -441,8 +443,15 @@ export async function createOpenCodeExternalSessionClient(params: Readonly<{
   // V2 resolves location from the stored session row; V1 uses the admitted directory.
   const sessionQuery = v2 ? undefined : directoryQuery;
   const sessionGet: OpenCodeExternalSessionClient['sessionGet'] = async ({ sessionId, signal }) => {
-    const value = await fetchJson<unknown>(buildRequestTarget(sessionPath(sessionId), sessionQuery), fetchFn, signal);
-    return v2 ? normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(value)) : value;
+    try {
+      const value = await fetchJson<unknown>(buildRequestTarget(sessionPath(sessionId), sessionQuery), fetchFn, signal);
+      return v2 ? normalizeOpenCodeV2SessionInfo(readOpenCodeV2Data(value)) : value;
+    } catch (error) {
+      if (error instanceof OpenCodeExternalSessionHttpError && error.status === 404) {
+        throw new OpenCodeExternalSessionNotFoundError(error.status, error.message);
+      }
+      throw error;
+    }
   };
   const sessionMessagesGet: OpenCodeExternalSessionClient['sessionMessagesGet'] = async function* ({ sessionId, messageIds, signal }) {
     const responses = readWithLookahead(messageIds, messageId => openResponse(

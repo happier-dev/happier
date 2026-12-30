@@ -277,11 +277,8 @@ export const ExecutionRunEnsureOrStartRequestSchema = lazyZodSchema(() => z.loos
   start: z.optional(ExecutionRunStartAdmissionRequestSchema),
   resume: z.optional(z.boolean()),
 }).check(z.superRefine((value, ctx) => {
-  const runId = typeof value.runId === 'string' ? value.runId.trim() : '';
-  if (!runId) {
-    if (!value.start) {
-      ctx.addIssue({ code: "custom", message: 'start is required when runId is missing' });
-    }
+  if (!value.runId?.trim() && !value.start) {
+    ctx.addIssue({ code: "custom", message: 'start is required when runId is missing' });
   }
 })));
 export type ExecutionRunEnsureOrStartRequest = z.infer<typeof ExecutionRunEnsureOrStartRequestSchema>;

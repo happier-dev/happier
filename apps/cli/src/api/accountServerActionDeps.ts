@@ -1,10 +1,14 @@
+import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { MACHINE_OWNER_SHARE_WRITE_INCOMPLETE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
-import { isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { REVIEW_GET_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { isFromAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { splitCommunityIndexPublisherRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { CliPrivateLabelError, createCliPrivateLabelActionOpener, openCliMachinePoolPrivateView, prepareCliPrivateLabels } from '@/api/privateLabels';
-import { requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { isSealedLimitedTokenReviewIdV1, matchesSealedLimitedTokenReviewIdV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { isReviewArtifactHeaderV1, openReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { isProvenLimitedTokenReview, requireSignedRequesterAccountContentCredentials } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { USAGE_COACH_APPLY_ACTION_ID, USAGE_HISTORY_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { TEAM_CREDENTIAL_GET_ACTION_ID_V1, isTeamCredentialRetainedLabelActionIdV1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -13,14 +17,14 @@ import { isManagedOpaquePresetMachineV1 } from '@happier-dev/protocol/machines/m
 import { openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { externalActionHeaderRefusalFailure, refuseExternalActionHeaders, requireExternalActionHeaders } from '@/api/externalActionHeaderRefusal';
 import axios from '@/api/client/credentialAxios';
-import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
+import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1, AccountErasurePreviewResponseV1Schema, accountErasureReviewUnavailable,
   openAccountErasureReviewV1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { QualifiedProviderAccountUsageOwnershipError } from '@/api/client/qualifiedConnectedAccountApi';
 import { type AxiosResponse } from 'axios';
 import { createHash, randomUUID } from 'node:crypto';
 import { decidesSessionSectionProjectV1, executeSessionSectionActionV1, isSessionSectionActionIdV1 } from '@happier-dev/protocol/actions/sessionFolders';
 import { readSessionFolderProjectFactsV1 } from '@happier-dev/protocol/sessions/organization/folders';
-import { fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionListQueryPage, fetchSessionSnapshotsBatch } from '@/session/transport/http/sessionsHttp';
 import { readSessionPresentationContent } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SessionOrganizationSnapshotRequestSchema, SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { CreateOrUpdateSessionOrganizationFolderResponseSchema, DeleteSessionOrganizationFolderResponseSchema, SetWorkflowFolderAssignmentResponseV1Schema } from '@happier-dev/protocol/sessions/organization/mutations';
@@ -53,14 +57,17 @@ import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V
 import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
-import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1, describeHomeDomainRefusalV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
+import {
+  checkWorkSpendingLimitV1, type WorkSpendingLimitCheckInputV1, type WorkSpendingLimitCheckResultV1,
+} from '@happier-dev/protocol/usage/workSpendingLimitV1';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
 import { bindHomeDomainHttpRequestV1, classifyHomeDomainHttpMutationFailureV1, readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { bindSessionAccessActionHttpRequestV1, projectSessionAccessGrantCredentialRefusalV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
-import { openReviewGetHeaderV1 } from '@happier-dev/protocol/reviews/reviewListV1';
+import { openReviewGetHeaderV1, REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1, ReviewGetRequestV1Schema, ReviewGetResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import { bindMachineAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/machineAccessActionFamily';
 import { MachineAccessGrantsListResultV1Schema, MachineAccessMutationResultV1Schema, MachineAccessPrepareKeysInputV1Schema, MachineAccessRefusalV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachinePoolWireInputSchemasV1, type MachinePoolWireInputV1, MachinePoolWireOutputSchemasV1, openMachinePoolActionOutputV1, machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/pools/actionsV1';
@@ -68,7 +75,7 @@ import { MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHIN
 import { MachinePresetWireInputSchemasV1, MachinePresetWireOutputSchemasV1, machinePresetActionEndpointPathV1,
   type MachinePresetWireInputV1 } from '@happier-dev/protocol/machines/managed/machinePresetActionsV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
-import { ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedInventoryDeleteOutputV1Schema, ManagedErrorV1Schema, ManagedMachineActionInputSchemasV1, ManagedMachineActionOutputSchemasV1, ManagedMetadataControlAdmissionOutputV1Schema, managedMachineActionEndpointPathV1, projectManagedMetadataControlResultV1, resolveManagedAcquireReviewV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { executeCliManagedAccountPower } from '@/machines/managed/accountPower';
 import { openCliMachinePresetsForRequester } from '@/machines/managed/presetRequesterOpening';
 import { isManagedControlAdmissionActionIdV1, isManagedMetadataControlActionIdV1, MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1, MANAGED_DELETE_ACTION_ID_V1, MANAGED_GET_ACTION_ID_V1, MANAGED_RESIZE_ACTION_ID_V1, type ManagedMachineActionIdV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -79,7 +86,10 @@ import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHtt
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
-import { RemoveSessionAccessGrantRequestV1Schema, SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import {
+  RemoveSessionAccessGrantRequestV1Schema, RemoveSessionAccessGrantResponseV1Schema,
+  SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema,
+} from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
 import { z } from 'zod/mini';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
@@ -156,17 +166,25 @@ export type AccountServerActionDeps = Pick<
   | 'machinePresetOpen'
   | 'machinePresetAction'
   | 'machinePresetArchive'
+  | 'managedInventoryDelete'
   | 'managedMachineAction'
   | 'homeDomainAction'
   | 'readAccountErasureReview'
   | 'privateLabelOpen'
   | 'privateLabelPrepare' | 'teamCredentialShareRecord' | 'itemShareRecord'
+  | 'prepareSavedSecretGrantRecipients'
   | 'sessionAccessAction'
   | 'machineAccessAction'
   | 'projectWorkerAction'
   | 'usageActions'
   | 'publicProfileActions'
 >;
+
+type AccountServerActionDepsWithWorkSpendingLimitV1 = AccountServerActionDeps & Readonly<{
+  usageActions: NonNullable<ActionExecutorDeps['usageActions']> & Readonly<{
+    checkWorkSpendingLimitV1(input: WorkSpendingLimitCheckInputV1, context: ActionExecutorContext): Promise<WorkSpendingLimitCheckResultV1>;
+  }>;
+}>;
 
 export type AccountServerActionFixedHome =
   | Readonly<{ serverId?: undefined; serverHttpBaseUrl?: undefined }>
@@ -267,17 +285,26 @@ function projectAccountSecurityResponse<TOutputSchema extends z.ZodMiniType>(
  * only reaches the existing Account-scoped HTTP owners with the daemon's
  * configured signed Account credential.
  */
+function describeSessionAccessRefusal(code: string, sharing: boolean): string {
+  return sharing && code === 'session_access_forbidden'
+    ? `${code}: Only the owner and Session admins can change who has access.` : code;
+}
+
 export function createAccountServerActionDeps(input: Readonly<{
   token: string;
   /** Executing host identity captured by the daemon, retained across approval replay. */
   machineId?: string;
   /** Called immediately before a Home Action request is handed to Axios. */
   onRequestIssued?: () => void;
+  /** Transport deadline for the optional pre-Send entitlement observation. */
+  credentialEntitlementReadTimeoutMs?: number;
   /** Existing Machine installation key used only for Home-authorized external Action requests. */
   externalActionMachineRequestPrivateKey?: ExternalActionMachineRequestSigningKey;
   externalActionMachineInstallationId?: string;
   /** Exact Account credential material used only by trusted host-side encryption adapters. */
   credentials?: StoredCredentials;
+  installedReviewCredentials?: StoredCredentials;
+  savedSecretOperationContext?: import('@/settings/secrets/savedSecretOperationContext').SavedSecretOperationContextV1;
   /** Optional local notification; approved creation also returns the full URL. */
   onPublicLinkIssued?: (link: ArtifactPublicLinkIssuedV1) => void | Promise<void>;
   /** Incumbent credential/scope owner; checked around private direct-grant materialization. */
@@ -294,7 +321,7 @@ export function createAccountServerActionDeps(input: Readonly<{
   openTeamCredentialQuotaTunnel?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaTunnelOpen;
   readTeamCredentialQuotaOnMachine?: import('@/providers/broker/teamCredentialQuotaClient').TeamCredentialQuotaReader;
   /** Optional process-lifetime endpoint binding for long-lived executors such as MCP. */
-}> & AccountServerActionFixedHome): AccountServerActionDeps {
+}> & AccountServerActionFixedHome): AccountServerActionDepsWithWorkSpendingLimitV1 {
   if (
     (input.serverId === undefined) !== (input.serverHttpBaseUrl === undefined)
     || (input.serverId !== undefined && input.serverId.trim().length === 0)
@@ -385,6 +412,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     replayAmbiguousOnce?: boolean;
     accept?: string;
     exactEndpointUrl?: string;
+    timeoutMs?: number;
   }>): Promise<Readonly<{ ok: true; response: AxiosResponse<unknown> }> | ActionExecuteFailure> => {
     const mutation = params.sideEffectClass !== 'none' && params.sideEffectClass !== 'read';
     // An already-aborted signal proves this adapter has not handed request
@@ -402,9 +430,9 @@ export function createAccountServerActionDeps(input: Readonly<{
         ...(params.exactEndpointUrl ? { maxRedirects: 0 } : {}),
         ...(params.body === undefined ? {} : { data: params.body }),
         headers: { ...params.headers, 'Content-Type': 'application/json', ...(params.accept ? { Accept: params.accept } : {}) },
-        // The Action signal owns cancellation; Home's transaction owner may
-        // recover across several attempts. This phase has no shorter deadline.
-        timeout: 0,
+        // The Action signal owns cancellation. Optional credential discovery
+        // also uses the connected-services transport's existing read deadline.
+        timeout: params.timeoutMs ?? 0,
         ...(params.signal ? { signal: params.signal } : {}),
         validateStatus: () => true,
       });
@@ -596,9 +624,8 @@ export function createAccountServerActionDeps(input: Readonly<{
   ): Promise<Pick<AccountApiTokensUpdateHttpInputV1, 'grant' | 'embedSessionRecipientBinding' | 'oauthEncryptedContentProof'> | undefined> => {
     const credentials = input.credentials?.token === input.token ? input.credentials : undefined;
     if (!credentials || !serverIdentityId || credentials.requesterSessionCredentialScope) return undefined;
-    const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }, { getRandomBytes }, { resealEmbedSessionRecipientBindingV1 }] = await Promise.all([
-      import('@/persistence'), import('@/auth/accountScopedCryptoMaterial'), import('@/api/encryption'),
-      import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1'),
+    const [{ readAccountE2eeCustody }, { resolveCliAccountScopedCryptoMaterial }] = await Promise.all([
+      import('@/persistence'), import('@/auth/accountScopedCryptoMaterial'),
     ]);
     if (readAccountE2eeCustody(credentials) !== 'active') return undefined;
     const accountId = readAccountIdFromToken(input.token);
@@ -615,48 +642,42 @@ export function createAccountServerActionDeps(input: Readonly<{
       return proof ? { oauthEncryptedContentProof: proof } : undefined;
     }
     if (!embed.embedSessionRecipient) return undefined;
-    if (!embed.embedConfig || embed.embedSessionRecipient.binding?.startsWith('v2.')) {
-      // The statement of a limited token or Embed names all its rules and the person's own computers.
-      const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
-        { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
-        import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
-        import('@happier-dev/protocol/machines/machineReadBatchV1')]);
-      const read = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
-        const headers = resolveRequestHeaders({ context, effectActionId: 'account.apiTokens.update', method, path, ...(body ? { body } : {}) });
-        const answer = headers.ok ? await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method, path, sideEffectClass: 'read',
-          ...(body ? { body, accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}), ...(signal ? { signal } : {}) }) : headers;
-        return answer.ok && 'response' in answer && answer.response.status === 200 ? answer.response.data : null;
-      };
-      // The list doesn't carry the computers' keys. A read of chosen computers does.
-      const owned = z.array(z.object({ id: z.string() })).safeParse(await read('GET', '/v1/machines'));
-      if (!owned.success) return undefined;
-      const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
-        await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
-      if (machines && !machines.success) return undefined;
-      const computers = (machines?.data.results ?? []).flatMap(row => {
-        if (row.status !== 'found') return [];
-        const recipient = readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine });
-        if (!recipient) return [];
-        const { machineId, installationId, installationXWingPublicKey } = recipient;
-        return [{ machineId, installationId, installationXWingPublicKey }];
-      });
-      const { binding } = embed.embedSessionRecipient;
-      const expected = { homeId: serverIdentityId, accountId, tokenId };
-      // Choosing a profile changes only its part of what the person signed before.
-      const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
-      const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : undefined);
-      const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId => profileUpdate
-        ? { ok: true, update: profileUpdate }
-        : (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
-      // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
-      return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected,
-        ...(chosen ? { editedFrom: embed } : {}) }) }
-        : undefined;
-    }
-    return { ...(chosen ? { grant: chosen } : {}), embedSessionRecipientBinding: resealEmbedSessionRecipientBindingV1({
-      recipient: embed.embedSessionRecipient, targets: (chosen ?? embed.grant).targets, contentRoot, randomBytes: getRandomBytes,
-      current: { homeId: serverIdentityId, accountId, embedTokenId: tokenId, targets: embed.grant.targets },
-    }) };
+    // The statement of a limited token or Embed names all its rules and the person's own computers.
+    const [{ readChosenApiTokenGrantV2, renewEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 }, { readOwnMachineRecipientV1 },
+      { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1, MachineReadBatchResponseV1Schema }] = await Promise.all([
+      import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2'), import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1'),
+      import('@happier-dev/protocol/machines/machineReadBatchV1')]);
+    const read = async (method: 'GET' | 'POST', path: string, body?: unknown) => {
+      const headers = resolveRequestHeaders({ context, effectActionId: 'account.apiTokens.update', method, path, ...(body ? { body } : {}) });
+      const answer = headers.ok ? await dispatchAccountServerActionHttpRequest({ headers: headers.headers, method, path, sideEffectClass: 'read',
+        ...(body ? { body, accept: MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } : {}), ...(signal ? { signal } : {}) }) : headers;
+      return answer.ok && 'response' in answer && answer.response.status === 200 ? answer.response.data : null;
+    };
+    // The list doesn't carry the computers' keys. A read of chosen computers does.
+    const owned = z.array(z.object({ id: z.string() })).safeParse(await read('GET', '/v1/machines'));
+    if (!owned.success) return undefined;
+    const machines = owned.data.length === 0 ? null : MachineReadBatchResponseV1Schema.safeParse(
+      await read('POST', '/v1/machines/read-batch', { machineIds: owned.data.map(({ id }) => id) }));
+    if (machines && !machines.success) return undefined;
+    const computers = (machines?.data.results ?? []).flatMap(row => {
+      if (row.status !== 'found') return [];
+      const recipient = readOwnMachineRecipientV1({ homeId: serverIdentityId, accountId, contentRoot, machine: row.machine });
+      if (!recipient) return [];
+      const { machineId, installationId, installationXWingPublicKey } = recipient;
+      return [{ machineId, installationId, installationXWingPublicKey }];
+    });
+    const { binding } = embed.embedSessionRecipient;
+    const expected = { homeId: serverIdentityId, accountId, tokenId };
+    // Choosing a profile changes only its part of what the person signed before.
+    const stated = chosen ? null : verifyEmbedSessionRecipientBindingV2({ binding, contentRoot, expected });
+    const changed = chosen ?? (stated && profileUpdate ? { ...readChosenApiTokenGrantV2(stated), approvalProfile: profileUpdate.binding } : undefined);
+    const grant = changed && await resolveOwnApiTokenGrantV1(changed, async profileId => profileUpdate
+      ? { ok: true, update: profileUpdate }
+      : (await prepareOwnApprovalProfileUpdate('retry', profileId, context, signal)).prepared);
+    // A computer's own sign-in may only choose the profile, so that choice goes with its proof.
+    return grant ? { ...(chosen ? { grant } : {}), embedSessionRecipientBinding: renewEmbedSessionRecipientBindingV2({ binding, grant, computers, contentRoot, expected,
+      ...(chosen ? { editedFrom: embed } : {}) }) }
+      : undefined;
   };
   const readProjectedPrices = async (selection: UsageModelPriceReadInput, context: ActionExecutorContext): Promise<UsageModelPriceReadResult | ActionExecuteFailure> => {
     const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
@@ -730,6 +751,37 @@ export function createAccountServerActionDeps(input: Readonly<{
     }
     return null;
   };
+  const readWorkSpendingReports = async (leadSessionId: string, context: ActionExecutorContext) =>
+    runWithServerHttpBaseUrl(serverHttpBaseUrl, () => Promise.all((['active', 'archived'] as const).map(async storage => {
+      const members: WorkSpendingLimitCheckInputV1['members'][number][] = [];
+      let incomplete = false;
+      let cursor: string | undefined;
+      try {
+        do {
+          const page = await fetchSessionListQueryPage({
+            token: credentials.token,
+            query: { v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any',
+              audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
+              underSessionId: leadSessionId, ...(cursor ? { cursor } : {}) },
+            ...(context.signal ? { signal: context.signal } : {}),
+          });
+          incomplete ||= (page.metadataUpgradeRequiredCount ?? 0) > 0;
+          for (const session of page.sessions) {
+            if (session.effectiveAccess.level === 'owner') members.push({ kind: 'session', sessionId: session.id });
+            else incomplete = true;
+          }
+          if (page.hasNext && (!page.nextCursor || page.nextCursor === cursor)) {
+            incomplete = true;
+            break;
+          }
+          cursor = page.hasNext ? page.nextCursor ?? undefined : undefined;
+        } while (cursor);
+      } catch {
+        context.signal?.throwIfAborted();
+        incomplete = true;
+      }
+      return { members, incomplete };
+    })));
   const createQuotaReader = (requirePublishedQuotaSource?: true, quotaAccountRead?: ReturnType<
     typeof import('@/session/actions/connectedServiceActionDeps')['createCliConnectedServiceQuotaAccountRead']>,
     readCredentials = credentials,
@@ -867,7 +919,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     const record = await openShareRecordForPress({ credentials, serverBaseUrl: serverHttpBaseUrl, signal: context.signal, resolveAuthorizationHeaders }, key);
     return record.mode === 'e2ee' ? { ...record, accountId } : record;
   };
-  const deps: AccountServerActionDeps = {
+  const deps: AccountServerActionDepsWithWorkSpendingLimitV1 = {
     teamCredentialShareRecord: async ({ actionId }, context) => {
       const { createTeamCredentialShareStoreV1, TEAM_CREDENTIAL_SHARES_KV_KEY_V1 } =
         await import('@happier-dev/protocol/teams/credentials/shareRecordV1');
@@ -878,6 +930,14 @@ export function createAccountServerActionDeps(input: Readonly<{
       const { buildItemSharesKvKeyV1, createItemShareStoreV1 } = await import('@happier-dev/protocol/teams/itemShareRecordV1');
       const record = await openShareRecord(actionId, buildItemSharesKvKeyV1(itemKind), context);
       return record.mode === 'e2ee' ? { mode: 'e2ee', accountId: record.accountId, store: createItemShareStoreV1(itemKind, record.transport) } : record;
+    },
+    prepareSavedSecretGrantRecipients: async (receipt, context) => {
+      const { credentials: requesterCredentials, operation } = resolveRequesterSavedSecretActionCustody({
+        authorization: context.externalActionExecutionAuthorization, credentials, operationContext: input.savedSecretOperationContext,
+      });
+      const { prepareSavedSecretGrantRecipientsForOperation } = await import('@/settings/secrets/personalSavedSecretActionHost');
+      return prepareSavedSecretGrantRecipientsForOperation({ ...receipt, credentials: requesterCredentials,
+        operationContext: operation, serverHttpBaseUrl, isCredentialCurrent: input.isCredentialCurrent, signal: context.signal });
     },
     privateLabelPrepare: async (request, context) => {
       const mismatch = await accountServerTargetMismatch(context);
@@ -922,6 +982,28 @@ export function createAccountServerActionDeps(input: Readonly<{
       return await openPrivateLabel(request, context);
     },
     usageActions: {
+      checkWorkSpendingLimitV1: async ({ limit, members, leadSessionId, requester, omitsOtherAccounts }, context) => {
+        context.signal?.throwIfAborted();
+        // Usage opens Account Settings with this host's sign-in. An invocation-scoped
+        // credential has its own effect authorization and cannot borrow that custody.
+        if (context.externalActionExecutionAuthorization || context.externalActionCredential
+          || credentials.requesterSessionCredentialScope
+          || readAccountIdFromToken(credentials.token) !== requester.accountId
+          || (context.runtimeAccountId !== undefined && context.runtimeAccountId !== requester.accountId)
+          || isFromAnotherPersonV1(context.actionRequestAttributionV1, requester.accountId)
+          || !await accountOperandMatchesHome(requester.serverId, context)) {
+          return { status: 'limit_not_known_here' };
+        }
+        if (leadSessionId && await admitUsageAccountRead(context)) {
+          context.signal?.throwIfAborted();
+          return { status: 'limit_not_known_here' };
+        }
+        const reports = leadSessionId ? await readWorkSpendingReports(leadSessionId, context) : [];
+        return checkWorkSpendingLimitV1({
+          limit, requester, members: [...members, ...reports.flatMap(page => page.members)],
+          omitsOtherAccounts: omitsOtherAccounts || reports.some(page => page.incomplete),
+        }, request => deps.usageActions.query(request, context), context.signal);
+      },
       coachSuppressions,
       history: async (request, context) => {
         const refusal = await admitUsageAccountRead(context);
@@ -1609,7 +1691,8 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         const { readCliMachineOwnerShareMaterial } = await import('@/api/machine/machineOwnerShareMaterial');
         const material = readCliMachineOwnerShareMaterial(credentials, serverHttpBaseUrl, signal);
-        if (!material || !serverIdentityId) return;
+        // The computer keeps deciding by the older record, so this isn't finished.
+        if (!material || !serverIdentityId) return 'locked';
         const { installationId } = machine;
         if (!installationId) return 'unavailable';
         const { createAccountServerMachineMetadataClient } = await import('@/api/machine/accountServerMachineMetadata');
@@ -1624,7 +1707,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       };
       const shareWrite = await editOwnerShare().catch(() => 'unavailable');
       if (shareWrite !== undefined && shareWrite !== 'applied' && shareWrite !== 'unchanged' && shareWrite !== 'satisfied') {
-        return { ok: false, errorCode: MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, error: 'Not finished, press Share again', effectAttempted: true };
+        return { ok: false, errorCode: MACHINE_OWNER_SHARE_WRITE_INCOMPLETE, error: 'Sharing is incomplete. Retry the same operation.', effectAttempted: true };
       }
       if (actionId !== 'machines.access.grant.set' || output.kind !== 'saved' || !output.canPrepareKeys) return output;
       const prepared = await prepareKeys().catch(() => null);
@@ -1633,6 +1716,28 @@ export function createAccountServerActionDeps(input: Readonly<{
       if (!audience.success || 'kind' in audience.data) return output;
       const row = audience.data.grants.find(grant => JSON.stringify(grant.principal) === JSON.stringify(output.grant.principal));
       return row ? { ...output, readiness: row.readiness, canPrepareKeys: row.audience.some(member => member.canPrepareKeys) } : output;
+    },
+    managedInventoryDelete: async ({ input: body, context, signal }) => {
+      const actionId = MANAGED_DELETE_ACTION_ID_V1;
+      const unavailable = await qualifiedHomeActionFailure({ actionId, homeId: body.homeId, context, signal });
+      if (unavailable) return unavailable;
+      const path = managedMachineActionEndpointPathV1(actionId);
+      const access = resolveRequestHeaders({ context, effectActionId: actionId, method: 'POST', path, body });
+      if (!access.ok) return externalActionHeaderRefusalFailure(access);
+      const { sideEffectClass } = getActionSpec(actionId);
+      const dispatch = await dispatchAccountServerActionHttpRequest({ headers: access.headers, method: 'POST', path, body, signal, sideEffectClass });
+      if (!dispatch.ok) return dispatch;
+      if (input.isCredentialCurrent && !await input.isCredentialCurrent())
+        return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+      const { response } = dispatch;
+      if (response.status < 200 || response.status >= 300) {
+        const refusal = ManagedErrorV1Schema.safeParse(response.data);
+        if (refusal.success) return { ok: false, errorCode: refusal.data.code, error: refusal.data.code };
+        if (response.status === 401 || response.status === 403) return projectUnsignedHomeAuthorizationHttpFailure(response.status);
+        if (response.status === 404 || response.status === 405) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
+        throw createHttpStatusError(response.status, 'Managed Machine Action request failed');
+      }
+      return settleAccountServerActionHttpOutput({ data: response.data, outputSchema: ManagedInventoryDeleteOutputV1Schema, sideEffectClass });
     },
     managedMachineAction: async ({ actionId, input: actionInput, context: actionContext, signal }) => {
       // The Action catalog owns Account placement, including cancellation and
@@ -1975,17 +2080,21 @@ export function createAccountServerActionDeps(input: Readonly<{
         return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
       }
       try {
-        const response = await axios.get<unknown>(`${serverHttpBaseUrl}${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`,
-          { headers: { Authorization: `Bearer ${input.token}` }, signal: context.signal });
+        const response = await axios.get<unknown>(`${serverHttpBaseUrl}${ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1}`, {
+          params: { teamContentItems: ACCOUNT_ERASURE_TEAM_CONTENT_ITEMS_DETAIL_V1 },
+          headers: { Authorization: `Bearer ${input.token}` }, timeout: 15_000, signal: context.signal,
+        });
         const preview = AccountErasurePreviewResponseV1Schema.safeParse(response.data);
         if (!preview.success) return accountErasureReviewUnavailable();
+        const retiringTeamItems = new Set((preview.data.teamEnvironmentsLosingContent ?? []).flatMap(row => 'artifactId' in row ? [row.artifactId] : []));
         const review = await openAccountErasureReviewV1(preview.data, ids => runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
           const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
           const store = createCredentialedAccountArtifactStore(credentials);
           const headers = await store.readHeaders(ids, { signal: context.signal, prepareRecipients: false });
           return headers.flatMap(result => {
             const artifact = result.status === 'fulfilled' ? result.value : null;
-            return artifact?.ownerAccountId === actor && typeof artifact.bodyVersion === 'number'
+            return artifact && !artifact.availability && typeof artifact.bodyVersion === 'number'
+              && (artifact.ownerAccountId === actor || retiringTeamItems.has(artifact.artifactId))
               ? [{ artifactId: artifact.artifactId, header: artifact.header,
                 revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion } }] : [];
           });
@@ -1995,9 +2104,11 @@ export function createAccountServerActionDeps(input: Readonly<{
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
         return review;
-      } catch {
+      } catch (error) {
         context.signal?.throwIfAborted();
-        return accountErasureReviewUnavailable();
+        const { kind } = classifyServerEndpointError(error);
+        return kind === 'network' || kind === 'timeout'
+          ? { ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' } : accountErasureReviewUnavailable();
       }
     },
     /**
@@ -2042,17 +2153,24 @@ export function createAccountServerActionDeps(input: Readonly<{
         );
         if (!observedIdentity) return unavailable;
         const { resolveCliHomeCertificateTarget } = await import('@/auth/resolveCliHomeCertificateTarget');
-        certificateGateway = await resolveCliHomeCertificateTarget({
+        const certificateTarget = await resolveCliHomeCertificateTarget({
           serverId,
           serverIdentityId: observedIdentity,
           verifiedEndpointUrl: serverIdentityId ? serverHttpBaseUrl : authenticatedSnapshot?.observedServerUrl,
           ...(signal ? { signal } : {}),
         });
-        if (!certificateGateway) return unavailable;
+        if (certificateTarget.status !== 'ready') {
+          return certificateTarget.gatewayUrl ? {
+            ok: false, errorCode: 'connection_required',
+            error: `connection_required: ${certificateTarget.gatewayUrl}`, details: { gatewayUrl: certificateTarget.gatewayUrl },
+          } : unavailable;
+        }
+        certificateGateway = certificateTarget.applicationUrl;
       }
       // Both ordinary Home Actions and sealed Review transport use this HTTP settlement owner.
       const requestHome = async (request: Readonly<{ method: string; path: string; body?: unknown }>,
-        outputSchema: z.ZodMiniType, sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass']): Promise<unknown> => {
+        outputSchema: z.ZodMiniType, sideEffectClass: ReturnType<typeof getActionSpec>['sideEffectClass'],
+        acceptProjection?: string): Promise<unknown> => {
         if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
@@ -2061,7 +2179,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         const binding = actionContext.externalActionExecutionAuthorization?.binding;
         // The metadata check runs inside the comment Action with the same native Account sign-in.
         // A signed comment operation is not itself a proof for the public review.get Action.
-        const nativeCommentScopeRead = reviewCommentScope && actionId === 'review.get'
+        const nativeCommentScopeRead = reviewCommentScope && actionId === REVIEW_GET_ACTION_ID_V1
           && sideEffectClass === 'read' && !actionContext.externalActionCredential
           && binding && 'authentication' in binding
           && (binding.authentication.kind === 'account' || binding.authentication.kind === 'terminal')
@@ -2076,13 +2194,17 @@ export function createAccountServerActionDeps(input: Readonly<{
           ...(request.body === undefined ? {} : { body: request.body }),
         });
         if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
+        const accept = acceptProjection ?? leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const dispatch = await dispatchAccountServerActionHttpRequest({
           headers: requestHeaders.headers,
           method: request.method,
           path: request.path,
           ...(request.body === undefined ? {} : { body: request.body }),
           ...(signal ? { signal } : {}),
+          ...(accept ? { accept } : {}),
           ...(certificateGateway ? { exactEndpointUrl: certificateGateway } : {}),
+          ...(actionId === TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 && input.credentialEntitlementReadTimeoutMs !== undefined
+            ? { timeoutMs: input.credentialEntitlementReadTimeoutMs } : {}),
           sideEffectClass,
         });
         if (!dispatch.ok) return dispatch;
@@ -2106,7 +2228,8 @@ export function createAccountServerActionDeps(input: Readonly<{
           // rather than a broken credential.
           const named = readHomeDomainActionErrorV1(response.data);
           if (named) {
-            const refusal = { ok: false, errorCode: named.code, error: named.code, details: named.actionDetails ?? named.details };
+            const refusal = { ok: false, errorCode: named.code,
+              error: describeHomeDomainRefusalV1(named.code), details: named.actionDetails ?? named.details };
             return sideEffectClass === 'read' ? refusal : projectConfirmedHomeActionRefusal(refusal, response.status);
           }
           if (isAuthenticationStatus(response.status)) {
@@ -2311,27 +2434,82 @@ export function createAccountServerActionDeps(input: Readonly<{
       // Assignment acknowledgements contain only ids, not private display
       // envelopes. Do not capture keys or project them as inventory snapshots.
       const organizationDisplay = isSessionOrganizationTagDisplayActionIdV1(actionId) ? await captureOrganizationDisplay() : null;
+      let organizationInput = organizationDisplay?.prepareInput(actionId, actionInput) ?? actionInput;
+      if (actionId === 'session.tags.create' && organizationDisplay) {
+        const prepared = await organizationDisplay.prepareTagCreate(actionInput, async () => {
+          const result = await requestHome({ method: 'GET', path: '/v2/session-organization?includeFolders=false&includeLabels=false' },
+            SessionOrganizationSnapshotResponseSchema, 'read');
+          const refusal = parseActionExecuteFailure(result);
+          if (refusal) throw createActionExecuteFailureError(refusal);
+          return SessionOrganizationSnapshotResponseSchema.parse(result).snapshot.tags;
+        }).catch(error => {
+          const refusal = parseActionExecuteFailure(error) ?? parseActionExecuteFailure(error instanceof Error ? error.cause : undefined);
+          if (refusal) return refusal;
+          throw error;
+        });
+        if ('ok' in prepared) return prepared;
+        await organizationDisplay.assertCurrent();
+        if (prepared.kind === 'existing') return organizationDisplay.projectOutput(actionId, { tag: prepared.tag });
+        organizationInput = prepared.request;
+      }
+      const authorization = actionContext.externalActionExecutionAuthorization;
+      const reviewRead = actionId === REVIEW_GET_ACTION_ID_V1 ? ReviewGetRequestV1Schema.parse(actionInput) : undefined;
+      const sealedReview = reviewRead && isSealedLimitedTokenReviewIdV1(reviewRead.reviewId)
+        && isProvenLimitedTokenReview(authorization, actionId)
+        ? { binding: authorization.binding, reviewId: reviewRead.reviewId } : undefined;
+      // The daemon verifies the Review namespace before using its installed content keys.
+      if (sealedReview && !matchesSealedLimitedTokenReviewIdV1(sealedReview.binding, sealedReview.reviewId)) {
+        return { ok: false, errorCode: 'review_not_found', error: 'review_not_found' };
+      }
       const request = preparedRequest ? bindPublicProfilePreparedHttpRequestV1(actionId, preparedRequest)
-        : bindHomeDomainActionHttpRequestV1(actionId,
-          organizationDisplay ? organizationDisplay.prepareInput(actionId, actionInput) : actionInput);
+        : bindHomeDomainActionHttpRequestV1(actionId, organizationInput);
       await organizationDisplay?.assertCurrent();
+      const acceptProjection = reviewRead && !sealedReview && !reviewCommentScope
+        ? REVIEW_GET_FINDINGS_HTTP_PROJECTION_V1 : undefined;
       const answered = await requestHome(request, homeDomainActionOutputSchemaV1(actionId, preparedRequest),
-        getActionSpec(actionId).sideEffectClass);
+        getActionSpec(actionId).sideEffectClass, acceptProjection);
       const refusal = parseActionExecuteFailure(answered);
       // This Action is one Home request, and the Home refused the caller before running it.
       const settled = refusal?.errorCode === 'present_user_required' && refusal.effectAttempted !== true
         ? { ...refusal, effectAttempted: false } : answered;
-      if (actionId === 'review.get') {
+      if (actionId === REVIEW_GET_ACTION_ID_V1) {
+        const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+        const installed = input.installedReviewCredentials;
+        const requester = authorization?.binding.accountId ?? actionContext.runtimeAccountId;
+        const store = sealedReview && installed && requester === readAccountIdFromToken(installed.token)
+          ? createCredentialedAccountArtifactStore(installed, {
+            serverIdentityId: sealedReview.binding.serverIdentityId, getAccountEncryptionMode: async () => 'e2ee',
+          }) : undefined;
+        if (sealedReview && !store && !refusal) {
+          return { ok: false, errorCode: 'artifact_content_unavailable', error: 'artifact_content_unavailable' };
+        }
         const opened = await openReviewGetHeaderV1(settled, async header => {
-          const requester = actionContext.externalActionExecutionAuthorization?.binding.accountId ?? actionContext.runtimeAccountId;
-          if (requester && requester !== readAccountIdFromToken(credentials.token)) return null;
-          const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
-          return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).openHeader(header, signal));
+          if (!store && requester && requester !== readAccountIdFromToken(credentials.token)) return null;
+          const plain = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            (store ?? createCredentialedAccountArtifactStore(credentials)).openHeader(header, signal));
+          return sealedReview && !isReviewArtifactHeaderV1(plain, sealedReview.reviewId) ? null : plain;
         });
+        let result = opened;
+        const detail = ReviewGetResponseV1Schema.safeParse(opened);
+        if (store && sealedReview && installed && detail.success && detail.data.contentArtifact) {
+          const { contentArtifact, ...answer } = detail.data;
+          const content = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.openAdmittedContent(contentArtifact, signal));
+          if (content?.artifactId !== sealedReview.reviewId) {
+            return { ok: false, errorCode: 'artifact_content_unavailable', error: 'artifact_content_unavailable' };
+          }
+          const [{ createCliReviewCommentActionExecutorFromCredentials }, { ReviewCommentListResponseV1Schema }] = await Promise.all([
+            import('@/agent/reviews/comments/executor'), import('@happier-dev/protocol/reviews/comments/actions'),
+          ]);
+          const executeComments = createCliReviewCommentActionExecutorFromCredentials({ credentials: installed });
+          const comments = ReviewCommentListResponseV1Schema.parse(await runWithServerHttpBaseUrl(serverHttpBaseUrl, () =>
+            executeComments('reviews.comments.list', { reviewId: sealedReview.reviewId, allPages: true }, signal ? { signal } : undefined)));
+          result = { ...answer, reviewContent: { v: 1, rounds: openReviewArtifactV1(content).rounds },
+            reviewFindings: comments.items.flatMap(comment => comment.finding ? [comment.finding] : []) };
+        }
         if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
           return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
         }
-        return opened;
+        return result;
       }
       await organizationDisplay?.assertCurrent();
       if (organizationDisplay && !(settled !== null && typeof settled === 'object' && 'ok' in settled && settled.ok === false)) {
@@ -2454,7 +2632,8 @@ export function createAccountServerActionDeps(input: Readonly<{
             ...(signal ? { signal } : {}),
           });
           const physicalInput = materialized.input;
-          retainedEnvelopeFallback = materialized.retainedEnvelopeFallback;
+          retainedEnvelopeFallback = !('atLeastView' in physicalInput && physicalInput.atLeastView)
+            && materialized.retainedEnvelopeFallback;
           repairActionId = materialized.repairActionId;
           const accountEnvelopeInput = 'accountEnvelopeInput' in physicalInput
             ? physicalInput.accountEnvelopeInput
@@ -2472,7 +2651,7 @@ export function createAccountServerActionDeps(input: Readonly<{
       } catch (error) {
         const code = signal?.aborted || axios.isCancel(error) ? 'cancelled'
           : error instanceof SessionAccessGrantEnvelopeHostError ? error.code : 'session_access_request_failed';
-        return { ok: false, errorCode: code, error: code };
+        return { ok: false, errorCode: code, error: describeSessionAccessRefusal(code, actionId === 'session.access.grant.set') };
       }
       if (actionId === 'session.access.grant.set' && input.isCredentialCurrent) {
         let credentialCurrent = false;
@@ -2521,7 +2700,7 @@ export function createAccountServerActionDeps(input: Readonly<{
             return { ok: false, errorCode: code, error:
               `${code}: this Session uses the legacy metadata layout. Run ${repairActionId} for it, then share again.` };
           }
-          return { ok: false, errorCode: code, error: code };
+          return { ok: false, errorCode: code, error: describeSessionAccessRefusal(code, actionId === 'session.access.grant.set') };
         }
         if (actionId === 'session.access.grant.set') {
           const refusal = projectSessionAccessGrantCredentialRefusalV1(response.status, body);
@@ -2564,11 +2743,14 @@ export function createAccountServerActionDeps(input: Readonly<{
           }
           return result;
         }
-        const result = spec.outputSchema?.parse(response.data) ?? response.data;
-        if ((actionId === 'session.access.grant.remove' || actionId === 'session.access.context.set')
+        const removalResult = actionId === 'session.access.grant.remove'
+          ? RemoveSessionAccessGrantResponseV1Schema.parse(response.data) : null;
+        const result = removalResult ?? spec.outputSchema?.parse(response.data) ?? response.data;
+        if ((removalResult || actionId === 'session.access.context.set')
           && input.credentials?.token === input.token) {
-          const removal = actionId === 'session.access.grant.remove'
-            ? RemoveSessionAccessGrantRequestV1Schema.parse(actionInput) : null;
+          const removal = removalResult ? RemoveSessionAccessGrantRequestV1Schema.parse(actionInput) : null;
+          // A guarded no-op can leave a stronger grant in place. Keep its sealed statement.
+          if (removal?.onlyUnapprovedView && removalResult?.changed === false) return result;
           const sessionId = removal?.sessionId ?? SetSessionAccessContextRequestV1Schema.parse(actionInput).sessionId;
           const change = removal?.subject.kind === 'account'
             ? { kind: 'withdrawAccount' as const, accountId: removal.subject.accountId } : 'retainTeams';

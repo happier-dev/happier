@@ -4,7 +4,7 @@ import { selectGithubRepositoryAccount, type GithubHttpInvocationContextV1 } fro
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
-import { createGithubNativeApiClient, decodeGithubJsonResponse, type GithubApiMediaClientV1 } from '../observations/githubApiClient.js';
+import { createGithubNativeApiClient, decodeGithubJsonResponse, type GithubApiClientV1 } from '../observations/githubApiClient.js';
 import { classifyGithubResponseFailure, classifyGithubTransportFailure } from '../observations/githubResponseFailure.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../observations/githubProviderContracts.js';
 import { readGithubRepositoryDefaultBranchV1 } from '../repositoryProvisioning/githubRepositoryMapping.js';
@@ -17,7 +17,7 @@ import { GITHUB_ACCOUNT_EXECUTION } from '../triage/readActions.js';
 import { buildGithubApiUrl } from '../triage/locator.js';
 import { decodeGithubRepositoryMetadata } from '../triage/repositories.js';
 
-async function readOverviewRepository(client: GithubApiMediaClientV1, repository: ScmHostingRepositoryIdentityV1) {
+async function readOverviewRepository(client: GithubApiClientV1, repository: ScmHostingRepositoryIdentityV1) {
   const url = githubCiRepositoryUrl(repository);
   const response = await client.requestWithoutFollowingRedirects({ url });
   if (response.status === 301) {
@@ -46,7 +46,7 @@ async function readOverviewRepository(client: GithubApiMediaClientV1, repository
 }
 
 /** Repository metadata names the default ref; the existing ref owner resolves its current commit. */
-export async function readGithubOverviewTargetV1(client: GithubApiMediaClientV1, repository: ScmHostingRepositoryIdentityV1, ref?: string) {
+export async function readGithubOverviewTargetV1(client: GithubApiClientV1, repository: ScmHostingRepositoryIdentityV1, ref?: string) {
   const { raw, canonicalRepository } = await readOverviewRepository(client, repository);
   const branch = ref ?? readGithubRepositoryDefaultBranchV1(raw);
   if (!branch) throw new RangeError('Default branch is unavailable');

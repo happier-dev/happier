@@ -242,6 +242,20 @@ function unwrapSessionNotification(value: unknown): JsonObject | null {
   return current;
 }
 
+export function handleGrokRetryNotification(value: unknown, context: AgentAcpExtensionContext): boolean {
+  const notification = unwrapSessionNotification(value);
+  const update = asRecord(notification?.update);
+  if (update?.sessionUpdate !== 'retry_state') return false;
+  const sessionId = string(notification?.sessionId);
+  const attempt = integer(update.attempt);
+  if (sessionId && update.type === 'retrying' && attempt !== null && attempt > 0) {
+    context.currentTurn?.submitRetryEvidence?.({
+      providerSessionId: sessionId, retry: { attempt, reason: 'unknown' },
+    });
+  }
+  return true;
+}
+
 function mapSubagentTerminalStatus(value: unknown): 'completed' | 'failed' | 'aborted' {
   if (value === 'failed') return 'failed';
   if (value === 'cancelled' || value === 'aborted' || value === 'stopped') return 'aborted';

@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createDesktopHostInternals, desktopHttpFrame, type DesktopHostCall } from '@/dev/testkit/harness/desktopHttpHost';
 
+import { readHomeClientCertificateRefusal } from '@/sync/runtime/homeClientCertificates/types';
+
 import { resolveTauriRuntimeFetch, shouldUseTauriRuntimeFetch } from './transferFetch';
 
 /** Only the native IPC global is fake; Request/Response, Channel and streams stay real. */
@@ -111,6 +113,22 @@ describe('transferFetch', () => {
             maxRedirections: 0,
         });
         expect(host.calls[0]!.args.clientConfig).toHaveProperty('headers', expect.arrayContaining([['x-probe', '1']]));
+    });
+
+    it('classifies a Home certificate refusal from a cloned desktop response', async () => {
+        const url = 'https://example.test/v1/features';
+        installDesktopHost(() => desktopHttpFrame({
+            status: 400, statusText: 'Bad Request', url,
+            headers: [['content-type', 'text/html']], streamed: false,
+        }, '<html><body>No required SSL certificate was sent</body></html>'));
+
+        const response = await (await desktopFetch())(url);
+        await expect(readHomeClientCertificateRefusal(response.clone())).resolves.toEqual({
+            code: 'client_certificate_required',
+        });
+        await expect(readHomeClientCertificateRefusal(response)).resolves.toEqual({
+            code: 'client_certificate_required',
+        });
     });
 
     it('streams a body the host holds and stops the host when the reader cancels', async () => {

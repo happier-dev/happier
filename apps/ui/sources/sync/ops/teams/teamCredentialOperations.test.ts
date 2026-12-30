@@ -62,6 +62,9 @@ describe('teamCredentialOperations outcome recovery', () => {
 
     it('sends the complete editor replacement in one revision-checked update', async () => {
         const context = await target();
+        harness.answer(context.scope.serverId, '/v1/teams/credential-resources/get', {
+            body: teamCredentialResourceFixture({ id: 'resource-a', teamId: 'team-a' }),
+        });
         const path = '/v1/teams/credential-resources/update';
         harness.answer(context.scope.serverId, path, { body: updated() });
         const replacement = {
@@ -76,7 +79,9 @@ describe('teamCredentialOperations outcome recovery', () => {
         await expect(operations.updateTeamCredentialResource({ ...context, resourceId: 'resource-a', expectedRevision: 3, replacement }))
             .resolves.toEqual({ kind: 'succeeded', value: updated() });
 
-        expect(harness.requestsFor(path)[0]?.input).toEqual({ resourceId: 'resource-a', expectedRevision: 3, replacement });
+        const writes = harness.requestsFor(path);
+        expect(writes).toHaveLength(1);
+        expect(writes[0]?.input).toEqual({ resourceId: 'resource-a', expectedRevision: 3, replacement });
     });
 
     it('deletes a limit through the real Action front door with one surface confirmation', async () => {

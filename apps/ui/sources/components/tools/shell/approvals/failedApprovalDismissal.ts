@@ -28,7 +28,7 @@ export function useFailedApprovalDismissal() {
             dismissFailedApproval(scopeKey, artifactId);
         } catch (error) {
             if (!(error instanceof UiStatePersistenceError)) throw error;
-            console.warn('[approvals] Dismissal could not be persisted; keeping the current record.');
+            console.warn('[approvals] The saved dismissals could not be read.');
         }
     }, [scopeKey]);
     return { dismissed, dismiss };

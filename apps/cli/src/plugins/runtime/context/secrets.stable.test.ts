@@ -43,7 +43,10 @@ describe('stable scoped plugin secrets service', () => {
 
         const missing = await service.status('webhook-token');
         expect(missing).toMatchObject({ state: 'missing', revision: expect.any(String) });
-        await expect(service.get('webhook-token')).rejects.toMatchObject({ code: 'plugin_secret_missing' });
+        await expect(service.get('webhook-token')).rejects.toMatchObject({ code: 'plugin_secret_missing', data: {
+            remediation: { kind: 'openSettings', path: '/settings/plugins/acme.notifications?setting=webhook-token' } } });
+        const undeclared = await service.get('never-declared').catch((error: unknown) => error);
+        expect(undeclared).not.toHaveProperty('data.remediation');
 
         const configured = await service.set('webhook-token', 'super-secret', {
             expectedRevision: missing.revision,

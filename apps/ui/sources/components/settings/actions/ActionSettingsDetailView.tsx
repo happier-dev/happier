@@ -15,7 +15,7 @@ import { AutomationTriggerActionIdV1Schema } from '@happier-dev/protocol/automat
 import { SubjectTriggersSectionContent } from '@/components/workflows/triggers/SubjectTriggersSection';
 import { useActionAutomationsSection } from '@/components/workflows/triggers/useResourceAutomationsSection';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginResourcePolicyId, formatQualifiedPluginResourcePolicyId, type ActionSettingsActionId } from '@happier-dev/protocol/actions/actionSettings';
 
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
@@ -536,13 +536,15 @@ export const ActionSettingsDetailContent = React.memo(function ActionSettingsDet
                         description={profileLoad !== null ? undefined : inProfile
                             ? t(profileControlsAction ? 'workflows.triggers.guided.profile.actionSetByProfile'
                                 : 'workflows.triggers.guided.profile.actionFollowsAccount')
-                            : parseQualifiedPluginResourcePolicyId(entry.actionId) ? undefined : t('settingsActions.approvalHelpBody')}
+                            : parseQualifiedPluginResourcePolicyId(entry.actionId) ? undefined
+                                : t(entry.actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
+                                    ? 'settingsActions.approvalDecisionHelpBody' : 'settingsActions.approvalHelpBody')}
                         action={inProfile && profileRow && profileSetsAction && !readOnly ? (
                             <RoundButton
                                 testID={`settings-actions:action:${entry.actionId}:use-account-setting`}
                                 size="small"
                                 display="inverted"
-                                title={t('workflows.triggers.guided.profile.useAccountSetting')}
+                                title={t(profile?.unlistedDefault === 'off' ? 'approvalProfilePage.remove' : 'workflows.triggers.guided.profile.useAccountSetting')}
                                 onPress={() => { void writePolicy({ edit: (current) => resetApprovalProfileActionV1(current, entry.actionId) }); }}
                             />
                         ) : undefined}

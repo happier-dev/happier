@@ -14,11 +14,13 @@ import {
     adoptHomeProfile,
     defaultHomeNameForAddress,
     findServerProfileAwaitingIdentity,
+    getSavedHomeConnectionAddress,
+    getServerProfileById,
     HomeProfileAdoptionConflictError,
     isActiveServerSelectionExplicit,
+    isKeptHomeAddress,
     resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
-    resolveUniqueServerProfileByUrl,
     setServerProfileIdentityForUrl,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
@@ -30,11 +32,14 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import {
     commitVerifiedHomeClientCertificate,
     prepareHomeClientCertificateEndpoint,
+    readSavedHomeClientCertificateBindingId,
     type PreparedHomeCertificateEndpoint,
 } from '@/sync/runtime/homeClientCertificates/runtime';
 import type { HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { HomeClientCertificateTransportError, readHomeClientCertificateFailureCode, type HomeClientCertificateFailure } from '@/sync/runtime/homeClientCertificates/types';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
+
+import { resolveSavedHomeCertificateOrigins, retireUnusedSavedHomeCertificates } from './retireUnusedSavedHomeCertificates';
 
 export type HomeAddressChangeConfirmation = Readonly<{ previousUrl: string; nextUrl: string; advertisedUrl?: string }>;
 
@@ -48,7 +53,8 @@ export type ConnectHomeAtAddressInput = Readonly<{
     advisoryDescriptor?: HomeConnectionDescriptorV1;
     signal?: AbortSignal;
     certificateAttempt?: HomeCertificateAttempt | null;
-    confirmInsecureHttp: (address: string) => Promise<boolean>;
+    /** Actions without an address entry surface do not carry a person's typed choice. */
+    addressEnteredByPerson?: false;
     /** Before a saved Home, and the sign-in kept for it, moves to an address this device hasn't used for it. */
     confirmCanonicalUrl: (addressChange: HomeAddressChangeConfirmation) => Promise<boolean>;
     /** An Action can ask for the Home's main address. A person's device keeps the address that just answered. */
@@ -56,12 +62,11 @@ export type ConnectHomeAtAddressInput = Readonly<{
 }>;
 
 /** Every question a connection can need answered. A caller with a person present asks all of them. */
-export type HomeAddressQuestions = Readonly<{
-    [Question in 'confirmInsecureHttp' | 'confirmCanonicalUrl']: ConnectHomeAtAddressInput[Question];
-}>;
+export type HomeAddressQuestions = Readonly<Pick<ConnectHomeAtAddressInput, 'confirmCanonicalUrl'>>;
 
 export type ConnectHomeAtAddressResult =
-    | Readonly<{ kind: 'invalid_address'; secureAddress?: string }>
+    /** `needsHttps`: a correct public address that lacks only HTTPS. */
+    | Readonly<{ kind: 'invalid_address'; secureAddress?: string; needsHttps?: true }>
     | Readonly<{ kind: 'declined' | 'mixed_content' }>
     | Readonly<{ kind: 'identity_mismatch'; home: string }>
     | Readonly<{
@@ -69,6 +74,8 @@ export type ConnectHomeAtAddressResult =
         remediation: EndpointReachabilityRemediation | null;
         cause?: Exclude<EndpointReadinessProbeResult, { status: 'ready' }>;
         certificateFailure?: HomeClientCertificateFailure;
+        /** The Home answered, but with something this App can't read (a newer or much older Home). */
+        incompatible?: true;
     }>
     | Readonly<{ kind: 'connected'; profile: ServerProfile }>;
 
@@ -106,14 +113,10 @@ export async function connectHomeAtAddress(input: ConnectHomeAtAddressInput): Pr
 export async function prepareHomeAtAddress(input: ConnectHomeAtAddressInput): Promise<PreparedHomeConnection> {
     throwIfAborted(input.signal);
     const enteredUrl = canonicalizeServerUrl(input.serverUrl);
-    if (!enteredUrl || !HomeApplicationOriginV1Schema.safeParse(input.serverUrl).success) return { kind: 'invalid_address' };
-
-    if ((input.source === 'url' || input.source === 'notification') && isPrivateHttpHomeApplicationUrl(enteredUrl)) {
-        const saved = resolveUniqueServerProfileByUrl(enteredUrl);
-        const accepted = (saved && !resolveLinkOnlyHomeDescriptor(saved))
-            || await input.confirmInsecureHttp(enteredUrl);
-        throwIfAborted(input.signal);
-        if (!accepted) return { kind: 'declined' };
+    if (!enteredUrl || !HomeApplicationOriginV1Schema.safeParse(input.serverUrl).success) {
+        const needsHttps = /^http:/iu.test(input.serverUrl)
+            && HomeApplicationOriginV1Schema.safeParse(input.serverUrl.replace(/^http:/iu, 'https:')).success;
+        return { kind: 'invalid_address', ...(needsHttps ? { needsHttps } : {}) };
     }
 
     let certificateEndpoint: PreparedHomeCertificateEndpoint | null = null;
@@ -200,7 +203,11 @@ async function connectAtPreparedAddress(
     }
     if (snapshot?.status !== 'ready') {
         const certificateFailure = readServerFeaturesCertificateFailure(snapshot);
-        return { kind: 'unreachable', remediation: null, ...(certificateFailure ? { certificateFailure } : {}) };
+        const incompatible = snapshot?.status === 'unsupported' && snapshot.reason === 'invalid_payload' && snapshot.cause === 'schema';
+        return {
+            kind: 'unreachable', remediation: null,
+            ...(certificateFailure ? { certificateFailure } : {}), ...(incompatible ? { incompatible } : {}),
+        };
     }
     const observedCanonicalAddress = snapshot.features.capabilities.server?.canonicalServerUrl ?? '';
     const observedCanonicalUrl = canonicalizeServerUrl(observedCanonicalAddress);
@@ -224,6 +231,14 @@ async function connectAtPreparedAddress(
         const secureAddress = resolveHttpsHomeAddressForUnselectedHttp(existing, enteredUrl);
         if (secureAddress) return { kind: 'invalid_address', secureAddress };
     }
+    // A link to an HTTP address cannot replace the HTTPS address already used for this Home. Typing it can.
+    const linkedToHttpsHome = input.source === 'url' && existing && isHomeApplicationTransportDowngrade(
+        getSavedHomeConnectionAddress({
+            canonicalServerUrl: existing.canonicalServerUrl ?? existing.serverUrl,
+            serverIdentityId: existing.serverIdentityId,
+        }), enteredUrl);
+    const chosePrivateHttp = !input.advisoryDescriptor && input.source !== 'notification' && !linkedToHttpsHome
+        && isPrivateHttpHomeApplicationUrl(enteredUrl);
     const existingMainAddress = existing?.canonicalServerUrl ?? existing?.serverUrl;
     const retainsHttpsMain = existingMainAddress !== undefined
         && isHomeApplicationTransportDowngrade(existingMainAddress, enteredUrl);
@@ -232,7 +247,12 @@ async function connectAtPreparedAddress(
     const rejectsOfferedUrl = existing
         ? isHomeApplicationTransportDowngrade(resolveHomeConnectionAddress(existing), validOfferedUrl, existing.canonicalServerUrl)
         : !isLoopbackServerUrl(validOfferedUrl) && isHomeApplicationTransportDowngrade(enteredUrl, validOfferedUrl);
-    const advertisedUrl = retainsHttpsMain ? existingMainAddress : rejectsOfferedUrl ? '' : validOfferedUrl;
+    // A Home can name no address of its own. A person who types another one for it then chooses between that
+    // address and the saved main one, like for every other Home; a link keeps the saved address.
+    const typedAddress = !advisoryDescriptor && input.source !== 'url' && input.source !== 'notification' && !input.useMainAddress;
+    const savedMainAddress = typedAddress && resolution?.kind === 'resolved' ? existingMainAddress : undefined;
+    const advertisedUrl = retainsHttpsMain ? existingMainAddress
+        : rejectsOfferedUrl ? '' : validOfferedUrl || (savedMainAddress ?? '');
     const expectedIdentity = input.expectedServerIdentityId?.trim();
     if ((expectedIdentity && learnedIdentity?.trim() !== expectedIdentity)
         || (advisoryDescriptor && (learnedIdentity !== advisoryDescriptor.homeServerIdentityId
@@ -274,6 +294,7 @@ async function connectAtPreparedAddress(
     const typedLinkedHome = existing?.descriptorProvenance === 'advisory-only' && existing.source === 'url' && input.source !== 'url';
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
     let migration: Pick<AdoptHomeProfileWithCredentialsInput, 'credentials' | 'descriptor'> | undefined;
+    let approvedAddressChange = false;
     throwIfAborted(input.signal);
     if (existing && learnedIdentity && !followsNewLink) {
         const previousUrl = existing.canonicalServerUrl ?? existing.serverUrl;
@@ -309,6 +330,7 @@ async function connectAtPreparedAddress(
                 });
                 throwIfAborted(input.signal);
                 if (!accepted) return { kind: 'declined' };
+                approvedAddressChange = true;
             }
             if (credentials) {
                 // A public identity claim alone cannot authorize forwarding an incumbent
@@ -319,6 +341,7 @@ async function connectAtPreparedAddress(
                 const observation = await observeAuthenticatedServerFeaturesFresh({
                     request: createServerFetchAtEndpoint({
                         endpointUrl: enteredUrl,
+                        ...(chosePrivateHttp ? { runtimeOrigin: enteredUrl } : {}),
                         serverId: learnedIdentity,
                         credentials,
                         ...(certificateEndpoint ? { certificateEndpoint } : {}),
@@ -357,18 +380,25 @@ async function connectAtPreparedAddress(
         }
     }
     // Retain the exact address that answered without establishing the link's descriptor.
-    // For private HTTP the person has also chosen or confirmed this address.
     const exactLinkedAddress = (advisoryDescriptor || existing?.descriptorProvenance === 'advisory-only') && advertisedUrl === enteredUrl
         && (resolveHomeClientCertificateOrigin(enteredUrl) || isHttpHomeApplicationUrl(enteredUrl));
     const differsFromMain = advertisedUrl !== enteredUrl && (!advisoryDescriptor || !useCanonical);
     // Typing the main address ends the use of another one kept before.
     const returnsToMain = advertisedUrl === enteredUrl && keptUrl !== undefined;
     // The address in use persists only as a selection against the Home's portable identity.
-    const addressSelection: HomeAddressSelection | undefined = learnedIdentity && advertisedUrl
-        && (exactLinkedAddress || differsFromMain || returnsToMain)
-        ? { serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl: advertisedUrl, useCanonical }
+    const selectedBy = approvedAddressChange || (input.useMainAddress === true && useCanonical)
+        || (typedAddress && input.addressEnteredByPerson !== false)
+        ? 'person' : 'automatic';
+    const addressSelection: HomeAddressSelection | undefined = learnedIdentity
+        && advertisedUrl && (exactLinkedAddress || chosePrivateHttp || differsFromMain || returnsToMain)
+        && (selectedBy === 'person' || !existing || !isKeptHomeAddress(existing, keptUrl))
+        ? {
+            serverIdentityId: learnedIdentity, enteredUrl, canonicalServerUrl,
+            useCanonical,
+            selectedBy,
+        }
         : undefined;
-    const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
+    const publish = async (signal?: AbortSignal): Promise<ServerProfile> => {
         if (answeredEntry) {
             // Adoption finds the entry by its identity; by the main address alone it would add a second one.
             throwIfAborted(signal);
@@ -410,6 +440,21 @@ async function connectAtPreparedAddress(
         if (createServerUrlComparableKey(resolveHomeConnectionAddress(saved)) === createServerUrlComparableKey(enteredUrl)) {
             primeServerFeaturesSnapshot({ serverId: saved.id, snapshot });
         }
+        return saved;
+    };
+    const save = async (signal?: AbortSignal): Promise<ServerProfile> => {
+        throwIfAborted(signal);
+        if (!existing || (addressSelection?.selectedBy !== 'person' && !approvedAddressChange)) return publish(signal);
+        const previous = getServerProfileById(existing.id);
+        const canonicalOrigin = resolveHomeClientCertificateOrigin(canonicalServerUrl);
+        const origins = resolveSavedHomeCertificateOrigins(previous).filter(origin => origin !== canonicalOrigin);
+        if (origins.length === 0) return publish(signal);
+
+        const bindingIds = await Promise.all(origins.map(readSavedHomeClientCertificateBindingId));
+        const saved = await publish(signal);
+        await retireUnusedSavedHomeCertificates(origins, bindingIds).catch(error => {
+            console.warn('[home] Could not retire a displaced Home certificate.', error);
+        });
         return saved;
     };
     return { kind: 'prepared', save };

@@ -56,17 +56,20 @@ describe('Add Home offers this computer a scoped connection', () => {
         await TokenStorage.setCredentialsForServerUrl(existing.serverUrl, { serverId: existing.id }, { token });
         const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
         await vi.waitFor(() => expect(readUsableHomeServerIds()).toContain(existing.id));
-        const added = await profiles.upsertServerProfile({ serverUrl: 'https://added-direct.example', name: 'Added' });
-        await TokenStorage.setCredentialsForServerUrl(added.serverUrl, { serverId: added.id }, { token });
-        if (replaceCredentials) modal.confirm.mockImplementationOnce(async () => {
-            await TokenStorage.setCredentialsForServerUrl(added.serverUrl, { serverId: added.id }, {
-                token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2IifQ.sig',
-            });
-            return true;
-        });
         const { useAddHomeFlow } = await import('./useAddHomeFlow');
         const hook = await renderHook(() => useAddHomeFlow({ initialPath: 'direct', serviceStatus: 'ready', serviceHostsHome: false, canSetUpServerHome: false }));
         try {
+            // Complete sign-in after the flow has captured the Homes that were already usable.
+            const added = await profiles.upsertServerProfile({ serverUrl: 'https://added-direct.example', name: 'Added' });
+            await act(async () => {
+                await TokenStorage.setCredentialsForServerUrl(added.serverUrl, { serverId: added.id }, { token });
+            });
+            if (replaceCredentials) modal.confirm.mockImplementationOnce(async () => {
+                await TokenStorage.setCredentialsForServerUrl(added.serverUrl, { serverId: added.id }, {
+                    token: 'eyJhbGciOiJub25lIn0.eyJzdWIiOiJhY2NvdW50X2IifQ.sig',
+                });
+                return true;
+            });
             await act(async () => { await hook.getCurrent().showAllHomes(); });
             expect(manual.bridge.start).not.toHaveBeenCalled();
             let connected!: ReturnType<typeof hook.getCurrent>['onConnected'] extends (...args: never[]) => infer R ? R : never;

@@ -3,7 +3,7 @@ import { HomeAdministrationEventV1Schema } from '@happier-dev/protocol/home/gove
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => params && 'area' in params ? `${key}(area=${params.area})` : key });
+    return createTextModuleMock({ translate: (key: string, params?: Record<string, unknown>) => params && 'area' in params ? `${key}(area=${params.area})` : params && 'setting' in params ? `${key}(setting=${params.setting})` : key });
 });
 
 import { isHomeBillingEvent, presentHomeAuditEvent, presentHomeBillingLedgerEvent } from './homeAuditPresentation';
@@ -24,6 +24,13 @@ describe('fixed cost activity', () => {
         expect(presentHomeAuditEvent(event)).toMatchObject({
             verb: `homeGovernance.economics.${verb}`, area: 'homeGovernance.economics.title', changes: [],
         });
+    });
+});
+
+describe('compute setting activity', () => {
+    it.each([['HAPPIER_COMPUTE_DAILY_SPEND_USD', 'dailySpendLimit'], ['HAPPIER_COMPUTE_MONTHLY_SPEND_USD', 'monthlySpendLimit']] as const)('names %s as the page does', (key, label) => {
+        const event = HomeAdministrationEventV1Schema.parse({ ...base, target: null, action: 'home.settings.set', summary: { secret: false, key, from: null, to: 20 } });
+        expect(presentHomeAuditEvent(event).verb).toContain(`homeGovernance.compute.${label}`);
     });
 });
 

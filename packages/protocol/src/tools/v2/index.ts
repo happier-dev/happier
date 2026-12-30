@@ -8,6 +8,7 @@ export {
 export { ScriptToolInputV2Schema, ScriptToolResultV2Schema, type ScriptToolInputV2, type ScriptToolResultV2 } from './scriptV2.js';
 
 export {
+  UNANSWERED_TOOL_RESULT_ERROR,
   ToolHappyMetaV2Schema,
   ToolHappierMetaV2Schema,
   ToolHappierMetaV3Schema,

@@ -10,12 +10,13 @@ import {
 } from '@/agents/backendCatalog/getResolvedBackendCatalogEntries';
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import type { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
+import { hasAgentCliOverride } from '@happier-dev/protocol/plugins/contributions/agentCliMetadata';
 import { buildMachineAgentInventoryKey } from '@happier-dev/protocol/capabilities';
 import { findMachineAgentForBackendTargetKey } from '@/agents/machineAgents/machineAgentCatalog';
 import { projectMachineAgentsToCliAvailability } from '@/agents/machineAgents/machineAgentCliAvailability';
 import { useDaemonScopedMachineCapabilitiesCache } from '@/hooks/server/useDaemonScopedMachineCapabilitiesCache';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
-import { isProfileCompatibleWithBackendTarget } from '@/sync/domains/profiles/profileCompatibility';
+import { getProfileEnvironmentVariables, isProfileCompatibleWithBackendTarget } from '@/sync/domains/profiles/profileCompatibility';
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
 import { canAgentResume } from '@/agents/runtime/resumeCapabilities';
 import {
@@ -55,6 +56,10 @@ import { resolvePluginProjectScopeRefusalV1 } from '@happier-dev/protocol/plugin
 type ProfileAvailability = Readonly<{ available: boolean; reason?: string }>;
 const EMPTY_PROFILE_AVAILABILITY_MAP: ReadonlyMap<string, ProfileAvailability> = new Map();
 
+function usesPresetProgram(environment: Readonly<Record<string, string>> | undefined, agentId: string): boolean {
+    return hasAgentCliOverride(agentId, key => environment?.[key]);
+}
+
 export function useNewSessionAvailabilityState(params: Readonly<{
     selectedMachineId: string | null;
     selectedMachine: Machine | null;
@@ -91,6 +96,7 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     machines: ReadonlyArray<Machine>;
     allProfiles: ReadonlyArray<AIBackendProfile>;
+    selectedProfile?: AIBackendProfile | null;
 }>) {
     const { binding } = useServerCredentialAccountScopeBinding(params.capabilityServerId);
     const scope = binding?.isCurrent() ? binding.scope : null;
@@ -158,15 +164,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         systemToolCapabilities: selectedMachineCapabilitiesSnapshot?.response,
     }), [machineAgents, selectedMachineCapabilitiesSnapshot]);
 
-    // The Agent this picker describes is the OPERATIONAL runtime carrier, not
-    // the bundled catalog id. `staticAgentId` is null for every installed
-    // Agent, and `canAgentResume`'s non-bundled branch additionally needs the
-    // current projection's Agent capabilities — so the picker could never
-    // appear for one. `useResumeCapabilityOptions` is the single owner of that
-    // capability read; the bundled fallback order is preserved exactly.
-    const resumeAgentId = staticAgentId ?? params.runtimeCarrierAgentId ?? null;
     const { resumeCapabilityOptions: resumeCapabilityOptionsResolved } = useResumeCapabilityOptions({
-        agentId: resumeAgentId,
+        agentId: behaviorAgentId,
         machineId: params.selectedMachineId,
         serverId: params.capabilityServerId,
         settings: params.settings,
@@ -176,8 +175,8 @@ export function useNewSessionAvailabilityState(params: Readonly<{
 
     const resumeBackendTarget = params.selectedBackendEntry?.backendTarget;
     const showResumePicker = React.useMemo(() => (
-        resumeAgentId !== null && canAgentResume(resumeAgentId, { ...resumeCapabilityOptionsResolved, backendTarget: resumeBackendTarget })
-    ), [resumeAgentId, resumeBackendTarget, resumeCapabilityOptionsResolved]);
+        behaviorAgentId !== null && canAgentResume(behaviorAgentId, { ...resumeCapabilityOptionsResolved, backendTarget: resumeBackendTarget })
+    ), [behaviorAgentId, resumeBackendTarget, resumeCapabilityOptionsResolved]);
 
     const wizardInstallableDeps = React.useMemo(() => {
         const results = selectedMachineCapabilitiesSnapshot?.response.results;
@@ -192,14 +191,17 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     ]);
 
     const selectedMachineStartsOnSend = isMachineStartedOnSend(params.selectedMachine, scope);
+    const selectedPresetEnvironment = React.useMemo(() =>
+        params.selectedProfile ? getProfileEnvironmentVariables(params.selectedProfile) : undefined, [params.selectedProfile]);
     const isAgentSelectable = React.useCallback((agentId: AgentId): boolean => {
         return isAgentSelectableForNewSession({
             agentId,
             machineAgentsById,
             machineAgentsStatus: machineAgents.status,
             machineStartsOnSend: selectedMachineStartsOnSend,
+            usesPresetProgram: usesPresetProgram(selectedPresetEnvironment, agentId),
         });
-    }, [machineAgentsById, machineAgents.status, selectedMachineStartsOnSend]);
+    }, [machineAgentsById, machineAgents.status, selectedMachineStartsOnSend, selectedPresetEnvironment]);
 
     const hasPluginAgents = params.resolvedBackendEntries.some(entry => entry.agentCatalogEntry?.identity);
     const accountAvailability = usePluginAccountAvailabilityReader(scope, undefined, { enabled: scope !== null && hasPluginAgents });
@@ -218,9 +220,13 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     const getBackendEntryPlacementAvailability = React.useCallback((entry: ResolvedBackendCatalogEntry) => {
         const pluginId = entry.agentCatalogEntry?.identity?.pluginId;
         const projectScope = pluginId ? accountAvailability?.readCurrentAccountIntent(pluginId)?.projectScope : undefined;
+        // Model preflight reports its scoped outcome in the detail. It can fail for reasons other
+        // than the executable, so the daemon's launch refusal still owns validation of this choice.
+        const hasPresetProgram = usesPresetProgram(selectedPresetEnvironment, entry.agentId);
+        const programSelection = hasPresetProgram ? { hasPresetProgram: true as const } : {};
         const machineRefusal = resolvePluginProjectScopeRefusalV1(projectScope, acceptedProjectKey)
             ?? resolveBackendEntryUnavailabilityReasonForNewSession({ entry, machineAgentsById, machineAgentsStatus: machineAgents.status,
-                machineStartsOnSend: selectedMachineStartsOnSend });
+                machineStartsOnSend: selectedMachineStartsOnSend, usesPresetProgram: hasPresetProgram });
         const machineAgent = getBackendEntryMachineAgent(entry);
         // Cloud stands in for a missing Agent only when it could start with what the person already connected.
         // Otherwise picking the Agent offers its setup here; Cloud stays a choice under Where.
@@ -235,15 +241,15 @@ export function useNewSessionAvailabilityState(params: Readonly<{
         if (cloudPlacementAllowed) {
             // An unanswered native probe should not send a Cloud-capable Agent into local setup.
             // An Agent last seen installed stays here when one later answer is missed.
-            const knownLocal = entry.kind === 'configuredBackend' || machineAgent?.installed;
+            const knownLocal = hasPresetProgram || entry.kind === 'configuredBackend' || machineAgent?.installed;
             // Without a connected account, the Machine's answer can still turn this into setup here.
             if (machineRefusal !== null || !knownLocal) {
-                return { preferred: 'cloud', reason: null, ...(connectedForCloud ? {} : { provisional: true as const }) } as const;
+                return { preferred: 'cloud', reason: null, ...programSelection, ...(connectedForCloud ? {} : { provisional: true as const }) } as const;
             }
         }
-        if (machineRefusal === null) return { preferred: 'machine', reason: null } as const;
-        return { preferred: null, reason: machineRefusal } as const;
-    }, [selectedMachineStartsOnSend, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.startsOnNewComputer, params.selectedMachineId]);
+        if (machineRefusal === null) return { preferred: 'machine', reason: null, ...programSelection } as const;
+        return { preferred: null, reason: machineRefusal, ...programSelection } as const;
+    }, [selectedMachineStartsOnSend, selectedPresetEnvironment, acceptedProjectKey, accountAvailability, getBackendEntryMachineAgent, machineAgentsById, machineAgents.status, params.offersCloudPlacement, params.startsOnNewComputer, params.selectedMachineId]);
     const getBackendEntryUnavailabilityReason = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
         getBackendEntryPlacementAvailability(entry).reason, [getBackendEntryPlacementAvailability]);
     const isBackendEntrySelectable = React.useCallback((entry: ResolvedBackendCatalogEntry) =>
@@ -330,13 +336,16 @@ export function useNewSessionAvailabilityState(params: Readonly<{
     }, [params.resolvedBackendEntries]);
 
     const isProfileAvailable = React.useCallback((profile: AIBackendProfile): ProfileAvailability => {
+        const environment = getProfileEnvironmentVariables(profile);
         return resolveProfileAvailabilityForNewSession({
             candidateBackendEntries: getCompatibleProfileBackendEntries(profile),
             machineAgentsById,
             machineAgentsStatus: machineAgents.status,
+            machineReachability: selectedMachineReachability,
             machineStartsOnSend: selectedMachineStartsOnSend,
+            usesPresetProgramForEntry: entry => usesPresetProgram(environment, entry.agentId),
         });
-    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status, selectedMachineStartsOnSend]);
+    }, [getCompatibleProfileBackendEntries, machineAgentsById, machineAgents.status, selectedMachineReachability, selectedMachineStartsOnSend]);
 
     const profileAvailabilityById = React.useMemo(() => {
         if (params.allProfiles.length === 0) return EMPTY_PROFILE_AVAILABILITY_MAP as Map<string, ProfileAvailability>;

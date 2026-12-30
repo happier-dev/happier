@@ -35,7 +35,7 @@ const worktreeDatabaseMember = { kind: 'worktree', accountId: 'account', install
 } satisfies PluginWorktreeDatabaseMemberV1;
 const worktreeDatabaseMemberKey = createCanonicalJsonSigningInput(worktreeDatabaseMember);
 const worktreeFindingSubjects = new Map([[worktreeDatabaseMemberKey,
-    async () => projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember)]]);
+    async () => ({ subject: projectAutomationDatabaseFindingSubjectV1(worktreeSource.serverId, worktreeDatabaseMember) })]]);
 function traceRequest(id = spanId) {
     return { resourceSpans: [{ resource: { attributes: [
         { key: 'service.version', value: { stringValue: 'build-123' } },

@@ -1,9 +1,11 @@
 import { expect, it } from 'vitest';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { collectDesignBlockLayer, placeDesignBlock, refreshDesignBlockInstance, stampDesignBlockProvenance } from './designBlocks.js';
+import { designCutoutAttribution, designMediaCreditParts, writeDesignCopiedMediaAttribution } from './designUnsplashPhoto.js';
 import { importDesignHtml } from './designMarkup.js';
+import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from './designParameters.js';
 import { DesignSystemV1Schema } from './designSystemV1.js';
-import { collectDesignLayerSubtree, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, editLayers,
+import { collectDesignLayerSubtree, DesignLayerEditBatchV1Schema, DesignWorkV1Schema, editDesignWorkLayers, editLayers, remapDesignLayerIds,
     type DesignWorkV1 } from './designWorkV1.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from '../render/compileDesignRenderDocument.js';
 import { duplicateDesignLayers } from '../ui/editor/designLayerCommands.js';
@@ -63,6 +65,27 @@ it('refreshes at the same sibling position, preserves content slots and placemen
     const reset = refreshDesignBlockInstance(workTree, oldRootId, latest, 'system', { preserveParameters: false });
     expect(reset.preservedSlots).toEqual([]);
     expect(Object.values(editLayers(frame, reset.operations, 2).frame.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Default' });
+});
+
+it.each(['original', 'moved'] as const)('updates a copy at its %s position without counting placement as an override', position => {
+    const source = importDesignHtml('<article style="position:absolute;left:12px;top:20px;color:black"><p>Original</p></article>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree: source };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const rootId = placed.roots[0]!;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const current = position === 'original' ? frame : editLayers(frame, [
+        { op: 'set_styles', nodeId: rootId, styles: { left: '36px', top: null, color: 'red' } },
+    ], 2).frame;
+    const latest = importDesignHtml('<article style="position:relative;left:99px;top:80px;right:5px;color:blue"><p>Updated</p></article>');
+
+    const refreshed = refreshDesignBlockInstance(current.layerTree, rootId, { ...block, revision: 2, layerTree: latest }, 'system');
+    const { frame: updated } = editLayers(current, refreshed.operations, 3);
+
+    const updatedRoot = updated.layerTree.nodes[rootId]!;
+    expect.soft(updatedRoot.kind === 'element' && updatedRoot.styles).toEqual(position === 'original'
+        ? { position: 'absolute', left: '12px', top: '20px', color: 'blue' }
+        : { position: 'absolute', left: '36px', color: 'red' });
+    expect(refreshed.localChangesKept).toBe(position === 'original' ? 0 : 1);
 });
 
 it.each(['crop', 'picture'] as const)('merges a local %s change with independent upstream image fields', edited => {
@@ -257,7 +280,7 @@ it('remaps placement parameter bindings, base identities, and work parameters ac
 });
 
 it('gives each placement its own colour however the component writes the token', () => {
-    const tree = importDesignHtml('<section style="background:var( --sc-brand , #f00);border-color:var(--sc-other, var(--sc-brand));color:var(--sc-brand-soft)"><p>Card</p></section>');
+    const tree = importDesignHtml('<section style="background:var( --sc-brand , #f00);border-color:var(--sc-other, var(--sc-brand));color:var(--sc-brand-soft)"><p>Card</p><svg><path d="M1 1L4 4" fill="var(--sc-brand)" stroke="var(--sc-brand, #f00)"/></svg></section>');
     const block = { id: 'card', title: 'Card', revision: 1, layerTree: tree,
         parameters: [{ key: 'brand', kind: 'color' as const, label: 'Brand', token: '--sc-brand' }] };
     let seq = 0;
@@ -269,6 +292,8 @@ it('gives each placement its own colour however the component writes the token',
         const token = 'token' in field ? field.token! : '';
         expect(root.styles).toMatchObject({ background: `var( ${token} , #f00)`, 'border-color': `var(--sc-other, var(${token}))`,
             color: 'var(--sc-brand-soft)' });
+        const path = Object.values(placed.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'path');
+        expect.soft(path).toMatchObject({ attributes: { fill: `var(${token})`, stroke: `var(${token}, #f00)` } });
         return token;
     });
     expect(first).not.toBe(second);
@@ -300,6 +325,318 @@ it('always shows a field whose switch was not saved with the component', () => {
     expect(placeDesignBlock(block, 'system', id => `placed-${id}`).parameters[0]).not.toHaveProperty('showWhen');
 });
 
+it.each(['inserted', 'removed'] as const)('keeps new content separate from a local edit when the library %s a child', change => {
+    const layerTree = importDesignHtml('<section><h1 data-design-param="title"><b>Blue</b><i>sky</i></h1></section>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const childByTag = (tree: typeof layerTree, tag: string) =>
+        Object.keys(tree.nodes).find(id => { const node = tree.nodes[id]!; return node.kind === 'element' && node.tag === tag; })!;
+    const boldId = childByTag(layerTree, 'b');
+    const bold = layerTree.nodes[boldId]!;
+    if (bold.kind !== 'element') throw new Error('Expected bold text');
+    const edited = editLayers(frame, [{ op: 'set_text', nodeId: `placed-${bold.children[0]}`, text: 'Local' }], 2).frame;
+    const latest = editLayers({ ...frame, layerTree }, change === 'inserted'
+        ? [{ op: 'insert_layers', parentId: childByTag(layerTree, 'h1'), index: 0, layerTree: importDesignHtml('<em>New badge</em>') }]
+        : [{ op: 'delete', nodeId: boldId }], 2).frame.layerTree;
+    const refreshed = refreshDesignBlockInstance(edited.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(edited, refreshed.operations, 3);
+    const tree = applied.frame.layerTree;
+    const heading = tree.nodes[childByTag(tree, 'h1')]!;
+    if (heading.kind !== 'element') throw new Error('Expected a heading');
+    const children = heading.children.map(id => {
+        const node = tree.nodes[id]!;
+        if (node.kind !== 'element') return node.text;
+        const text = tree.nodes[node.children[0]!]!;
+        return [node.tag, text.kind === 'text' ? text.text : undefined];
+    });
+    expect(children).toEqual(change === 'inserted' ? [['em', 'New badge'], ['b', 'Local'], ['i', 'sky']] : [['i', 'sky']]);
+    expect(refreshed.localChangesKept).toBe(change === 'inserted' ? 1 : 0);
+    expect(refreshed.droppedSlots).toHaveLength(change === 'inserted' ? 0 : 1);
+    expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(edited.layerTree);
+});
+
+it.each(['h1', 'p'] as const)('keeps a local edit on only the %s occurrence of a repeated Library field', tag => {
+    const layerTree = importDesignHtml('<section><h1 data-design-param="title">Blue</h1><p data-design-param="title">Blue</p></section>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const source = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === tag)!;
+    if (source[1].kind !== 'element') throw new Error('Expected a bound element');
+    const edited = editLayers(frame, [{ op: 'set_text', nodeId: `placed-${source[1].children[0]}`, text: 'Local' }], 2).frame;
+    const latest = editLayers({ ...frame, layerTree }, [{ op: 'set_styles', nodeId: source[0], styles: { color: 'blue' } }], 2).frame.layerTree;
+    const refreshed = refreshDesignBlockInstance(edited.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(edited, refreshed.operations, 3);
+    const tree = applied.frame.layerTree;
+    for (const node of Object.values(tree.nodes)) {
+        if (node.kind !== 'element' || (node.tag !== 'h1' && node.tag !== 'p')) continue;
+        expect(tree.nodes[node.children[0]!]).toEqual({ kind: 'text', text: node.tag === tag ? 'Local' : 'Blue' });
+        if (node.tag === tag) expect(node.styles.color).toBe('blue');
+    }
+    expect(refreshed.localChangesKept).toBe(1);
+    expect(refreshed.droppedSlots).toEqual([]);
+    expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(edited.layerTree);
+});
+
+it.each([
+    { scenario: 'was empty in the placed revision', headings: '<h1 data-design-param="title"></h1>', variant: 'empty' },
+    { scenario: 'had its text recreated by Reset', headings: '<h1 data-design-param="title">Blue</h1>', variant: 'reset' },
+    { scenario: 'has no default in the new revision', headings: '<h1 data-design-param="title">Blue</h1>', variant: 'emptied' },
+    { scenario: 'was repeated in a republished tree',
+        headings: '<h1 data-design-param="title">Blue</h1><p data-design-param="title">Sky</p>', variant: 'republished' },
+    { scenario: 'has distinct local edits in a republished tree',
+        headings: '<h1 data-design-param="title">Blue</h1><p data-design-param="title">Sky</p>', variant: 'distinct' },
+    { scenario: 'has one untouched occurrence in a republished tree',
+        headings: '<h1 data-design-param="title">Blue</h1><p data-design-param="title">Custom</p>', variant: 'partial' },
+])('updates a Library field that $scenario', ({ headings, variant }) => {
+    const layerTree = importDesignHtml(`<section>${headings}</section>`);
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`);
+    const original: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} } },
+        viewports: [], themeModes: [], assets: [], parameters: placed.parameters,
+    };
+    const rootId = placed.layerTree.roots[0]!;
+    const key = placed.parameters[0]!.key;
+    const sourceTextId = Object.keys(layerTree.nodes).find(id => layerTree.nodes[id]?.kind === 'text');
+    const commit = (work: DesignWorkV1, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignWorkLayers(work, 'frame', operations, work.frames.frame!.frameRevision + 1);
+    const text = (work: DesignWorkV1) => {
+        const { roots, nodes } = work.frames.frame!.layerTree;
+        const leaves = (id: string): string[] => {
+            const node = nodes[id]!;
+            return node.kind === 'text' ? [node.text] : node.children.flatMap(leaves);
+        };
+        return roots.flatMap(leaves);
+    };
+    let current = original;
+    if (variant === 'reset') {
+        current = commit(current, [{ op: 'delete', nodeId: `placed-${sourceTextId}` }]).work;
+        current = commit(current, planDesignPlacementParameterReset(current, 'frame', rootId, key).operations).work;
+        expect(text(current)).toEqual(['Blue']);
+    }
+    const plan = planDesignPlacementParameterEdit(current, 'frame', rootId, key, 'Custom');
+    current = commit(current, plan.operations).work;
+    if (variant === 'distinct') {
+        const secondId = Object.keys(current.frames.frame!.layerTree.nodes).filter(id =>
+            current.frames.frame!.layerTree.nodes[id]?.kind === 'text')[1]!;
+        current = commit(current, [{ op: 'set_text', nodeId: secondId, text: 'Different' }]).work;
+    }
+    const latestLayerTree = variant === 'emptied'
+        ? editLayers({ ...original.frames.frame!, layerTree }, [{ op: 'delete', nodeId: sourceTextId! }], 2).frame.layerTree
+        : ['republished', 'distinct', 'partial'].includes(variant)
+            ? importDesignHtml('<section><p data-design-param="title">Updated subtitle</p><h1 data-design-param="title">Updated title</h1></section>')
+            : layerTree;
+    const refreshed = refreshDesignBlockInstance(current.frames.frame!.layerTree, rootId,
+        { ...block, revision: 2, layerTree: latestLayerTree }, 'system');
+    const applied = commit(current, refreshed.operations);
+    const discarded = variant === 'distinct' || variant === 'partial';
+    expect(text(applied.work)).toEqual(discarded ? ['Updated subtitle', 'Updated title']
+        : variant === 'republished' ? ['Custom', 'Custom'] : ['Custom']);
+    expect(refreshed.localChangesKept).toBe(discarded ? 0 : variant === 'republished' ? 2 : 1);
+    expect(refreshed.droppedSlots).toEqual(discarded ? ['Title'] : []);
+    expect(commit(applied.work, applied.inverse).work.frames.frame!.layerTree).toEqual(current.frames.frame!.layerTree);
+});
+
+it.each(['agent replaced the heading', 'library replaced the text node'] as const)('keeps the title when the %s', change => {
+    const layerTree = importDesignHtml('<section><h1 data-design-param="title">Default</h1></section>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`);
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} };
+    const heading = Object.entries(layerTree.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')!;
+    if (heading[1].kind !== 'element') throw new Error('Expected a heading');
+    const textId = heading[1].children[0]!;
+    const agentEdited = change === 'agent replaced the heading';
+    const local = editLayers(frame, agentEdited
+        ? [{ op: 'replace_html', nodeId: `placed-${heading[0]}`, html: `<h1 data-design-param="${placed.parameters[0]!.key}">Local</h1>` }]
+        : [{ op: 'set_text', nodeId: `placed-${textId}`, text: 'Local' }], 2).frame;
+    const latest = agentEdited ? layerTree : editLayers({ ...frame, layerTree }, [
+        { op: 'delete', nodeId: textId },
+        { op: 'insert_layers', parentId: heading[0], index: 0,
+            layerTree: { roots: ['new-title'], nodes: { 'new-title': { kind: 'text', text: 'Default v2' } } } },
+    ], 2).frame.layerTree;
+    const refreshed = refreshDesignBlockInstance(local.layerTree, frame.layerTree.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(local, refreshed.operations, 3);
+    const reopened = JSON.parse(JSON.stringify(applied.frame.layerTree));
+    expect(Object.values(reopened.nodes)).toContainEqual({ kind: 'text', text: agentEdited ? 'Local' : 'Local v2' });
+    expect(refreshed.localChangesKept).toBe(1);
+    expect(refreshed.droppedSlots).toEqual([]);
+    expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
+});
+
+it.each(['plural with stable IDs', 'new title with fresh IDs', 'nested title with fresh IDs and a blank gap'] as const)('keeps the edited title beside the badge after a %s', scenario => {
+    const layerTree = importDesignHtml('<h1 data-design-param="title">Sale<em>Badge</em></h1>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const heading = layerTree.nodes[layerTree.roots[0]!]!;
+    if (heading.kind !== 'element') throw new Error('Expected a heading');
+    const titleId = heading.children[0]!;
+    const local = editLayers(frame, [{ op: 'set_text', nodeId: `placed-${titleId}`, text: 'Launch' }], 2).frame;
+    const blankGap = scenario === 'nested title with fresh IDs and a blank gap';
+    const refreshedMarkup = blankGap
+        ? '<h1 data-design-param="title"><span>Campaign</span> <em>Badge</em></h1>'
+        : '<h1 data-design-param="title"><em>New badge</em>Campaign</h1>';
+    const latest = scenario === 'plural with stable IDs'
+        ? editLayers({ ...frame, layerTree }, [{ op: 'set_text', nodeId: titleId, text: 'Sales' }], 2).frame.layerTree
+        : remapDesignLayerIds(importDesignHtml(refreshedMarkup), i => `fresh-${i}`);
+    const refreshed = refreshDesignBlockInstance(local.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(local, refreshed.operations, 3).frame.layerTree;
+    const root = applied.nodes[applied.roots[0]!]!;
+    if (root.kind !== 'element') throw new Error('Expected a heading');
+    const direct = root.children.find(id => applied.nodes[id]?.kind === 'text')!;
+    expect.soft(applied.nodes[direct]).toEqual({ kind: 'text', text: blankGap ? ' ' : 'Launch' });
+    expect(refreshed.droppedSlots).toEqual(blankGap ? ['Title'] : []);
+});
+
+it.each(['fresh import, badge first', 'fresh import, badge last', 'stable IDs'] as const)('keeps the local title and the delimiter with %s', scenario => {
+    const layerTree = importDesignHtml('<h1 data-design-param="title">Default <em>Badge</em></h1>');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+        parameters: [{ kind: 'text' as const, key: 'title', label: 'Title' }] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const rootId = layerTree.roots[0]!;
+    const heading = layerTree.nodes[rootId]!;
+    if (heading.kind !== 'element') throw new Error('Expected a heading');
+    const [titleId, badgeId] = heading.children;
+    const badge = layerTree.nodes[badgeId!]!;
+    if (badge.kind !== 'element') throw new Error('Expected a badge');
+    const local = editLayers(frame, [{ op: 'set_text', nodeId: `placed-${titleId}`, text: 'Local' }], 2).frame;
+    const latest = scenario === 'stable IDs' ? editLayers({ ...frame, layerTree }, [
+        { op: 'set_text', nodeId: titleId!, text: 'Default v2' },
+        { op: 'set_text', nodeId: badge.children[0]!, text: 'New badge' },
+        { op: 'move', nodeId: badgeId!, parentId: rootId, index: 0 },
+    ], 2).frame.layerTree : importDesignHtml(scenario === 'fresh import, badge first'
+        ? '<h1 data-design-param="title"><em>New badge</em>Default v2</h1>'
+        : '<h1 data-design-param="title">Default v2<em>New badge</em></h1>');
+    const refreshed = refreshDesignBlockInstance(local.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(local, refreshed.operations, 3);
+    const tree = JSON.parse(JSON.stringify(applied.frame.layerTree)) as typeof latest;
+    const newHeading = tree.nodes[tree.roots[0]!]!;
+    if (newHeading.kind !== 'element') throw new Error('Expected a heading');
+    const text = newHeading.children.map(id => {
+        const node = tree.nodes[id]!;
+        if (node.kind === 'text') return node.text;
+        const child = tree.nodes[node.children[0]!]!;
+        return child.kind === 'text' ? child.text : undefined;
+    });
+    expect(text).toEqual(scenario === 'fresh import, badge last' ? ['Local v2', 'New badge'] : ['New badge', 'Local v2']);
+    expect(refreshed.localChangesKept).toBe(1);
+    expect(refreshed.droppedSlots).toEqual([]);
+    expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
+});
+
+it.each(['moves', 'stays'] as const)('applies the local crop once when the named picture %s', placement => {
+    const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="Old hero" style="object-position:50% 50%"><img alt="Old static" style="object-position:100% 50%"></section>', 'photo');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const first = Object.entries(placed.nodes).find(([, node]) => node.kind === 'element' && node.attributes.alt === 'Old hero')!;
+    const local = editLayers(frame, [{ op: 'set_styles', nodeId: first[0], styles: { 'object-position': '0% 50%' } }], 2).frame;
+    const hero = '<img data-design-param="photo" alt="New hero" style="object-position:50% 50%">';
+    const still = '<img alt="New static" style="object-position:100% 50%;border-radius:8px">';
+    const latest = elementWithSlot(`<section>${placement === 'moves' ? still + hero : hero + still}</section>`, 'photo');
+    const refreshed = refreshDesignBlockInstance(local.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editLayers(local, refreshed.operations, 3);
+    const tree = JSON.parse(JSON.stringify(applied.frame.layerTree)) as typeof latest;
+    const images = Object.fromEntries(Object.values(tree.nodes).flatMap(node => node.kind === 'element' && node.tag === 'img'
+        ? [[node.attributes.alt, node.styles]] : []));
+    expect(images['New hero']).toMatchObject({ 'object-position': '0% 50%' });
+    expect(images['New static']).toMatchObject({ 'object-position': '100% 50%', 'border-radius': '8px' });
+    expect(refreshed.localChangesKept).toBe(1);
+    expect(refreshed.droppedSlots).toEqual([]);
+    expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
+});
+
+it.each(['removes the first', 'moves the second before the first'] as const)(
+    'keeps separate crops for a shared picture field when the Library %s', change => {
+        const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="A" style="object-position:50% 50%"><img data-design-param="photo" alt="B" style="object-position:50% 50%"></section>', 'photo');
+        const block = { id: 'hero', title: 'Hero', revision: 1, layerTree,
+            parameters: [{ kind: 'image' as const, key: 'photo', label: 'Shared photo' }] };
+        const sourceRootId = layerTree.roots[0]!;
+        const sourceRoot = layerTree.nodes[sourceRootId]!;
+        if (sourceRoot.kind !== 'element') throw new Error('Expected the pictures’ container');
+        const [first, second] = sourceRoot.children;
+        if (first === undefined || second === undefined) throw new Error('Expected two pictures');
+        const removed = change === 'removes the first';
+        const sourceIds = Object.keys(layerTree.nodes);
+        // A field may be visited in a different order with numeric or named placement IDs.
+        const placedId = (id: string) => removed ? String(sourceIds.indexOf(id) + 1) : `placed-${id}`;
+        const placed = placeDesignBlock(block, 'system', placedId).layerTree;
+        const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+        const local = editLayers(frame, [
+            { op: 'set_styles', nodeId: placedId(first), styles: { 'object-position': '0% 50%' } },
+            { op: 'set_styles', nodeId: placedId(second), styles: { 'object-position': '100% 50%' } },
+        ], 2).frame;
+        const latest = editLayers({ ...frame, layerTree }, [removed
+            ? { op: 'delete', nodeId: first }
+            : { op: 'move', nodeId: second, parentId: sourceRootId, index: 0 },
+        ], 2).frame.layerTree;
+        const refreshed = refreshDesignBlockInstance(local.layerTree, placed.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+        const applied = editLayers(local, refreshed.operations, 3);
+        const tree = applied.frame.layerTree;
+        const root = tree.nodes[tree.roots[0]!]!;
+        if (root.kind !== 'element') throw new Error('Expected the updated pictures’ container');
+        const pictures = root.children.map(id => {
+            const picture = tree.nodes[id]!;
+            if (picture.kind !== 'element' || picture.tag !== 'img') throw new Error('Expected a picture');
+            return [picture.attributes.alt, picture.styles['object-position']];
+        });
+        expect.soft(pictures).toEqual(removed ? [['B', '100% 50%']] : [['B', '100% 50%'], ['A', '0% 50%']]);
+        expect(refreshed.droppedSlots).toEqual(removed ? ['Shared photo'] : []);
+        expect(editLayers(applied.frame, applied.inverse, 4).frame.layerTree).toEqual(local.layerTree);
+    },
+);
+
+it.each(['removes', 'renames'] as const)('keeps the edited picture when the Library %s its field key', change => {
+    const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="Original" style="object-position:50% 50%"></section>', 'original-picture');
+    const parameter = { kind: 'image' as const, key: 'photo', label: 'Photo' };
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree, parameters: [parameter] };
+    const sourceId = Object.keys(layerTree.nodes).find(id => {
+        const node = layerTree.nodes[id];
+        return node?.kind === 'element' && node.tag === 'img';
+    })!;
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`);
+    const original: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} } },
+        viewports: [], themeModes: [], assets: ['original-picture', 'local-picture'], parameters: placed.parameters,
+    };
+    const localId = `placed-${sourceId}`;
+    const local = editDesignWorkLayers(original, 'frame', [
+        { op: 'set_asset', nodeId: localId, assetId: 'local-picture' },
+        { op: 'set_attributes', nodeId: localId, attributes: { alt: 'Local picture' } },
+        { op: 'set_styles', nodeId: localId, styles: { 'object-position': '0% 50%' } },
+    ], 2).work;
+    const renamed = change === 'renames' ? 'cover' : null;
+    const latest = editLayers({ ...original.frames.frame!, layerTree }, [
+        { op: 'set_attributes', nodeId: sourceId, attributes: { 'data-design-param': renamed, alt: 'New default' } },
+        { op: 'set_styles', nodeId: sourceId, styles: { 'object-position': '100% 50%', 'border-radius': '8px' } },
+    ], 2).frame.layerTree;
+    const refreshed = refreshDesignBlockInstance(local.frames.frame!.layerTree, placed.layerTree.roots[0]!, {
+        ...block, revision: 2, layerTree: latest, parameters: renamed ? [{ ...parameter, key: renamed }] : [],
+    }, 'system');
+    const applied = editDesignWorkLayers(local, 'frame', refreshed.operations, 3);
+    const reopened = DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(applied.work)));
+    const photo = Object.values(reopened.frames.frame!.layerTree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
+    expect(photo).toMatchObject({
+        assetId: 'local-picture', attributes: { alt: 'Local picture' },
+        styles: { 'object-position': '0% 50%', 'border-radius': '8px' },
+    });
+    expect(photo?.kind === 'element' && photo.attributes['data-design-param']).toBe(refreshed.parameters[0]?.key);
+    expect(refreshed.localChangesKept).toBe(3);
+    const undone = editDesignWorkLayers(reopened, 'frame', applied.inverse, 4).work;
+    expect(undone.frames.frame!.layerTree).toEqual(local.frames.frame!.layerTree);
+});
+
 it('moves the local title with its binding and keeps the new static heading and badge', () => {
     const layerTree = importDesignHtml('<section><h1 data-design-param="title">Default</h1><p>Footer</p></section>');
     const block = { id: 'hero', title: 'Hero', revision: 1, layerTree };
@@ -320,4 +657,78 @@ it('moves the local title with its binding and keeps the new static heading and 
     const heading = Object.entries(result.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'h1')!;
     const paragraph = Object.entries(result.nodes).find(([, node]) => node.kind === 'element' && node.tag === 'p')!;
     expect([texts(heading[0]), texts(paragraph[0])]).toEqual(['New heading', 'Local New badge']);
+});
+
+it('reports an unresolved Photo override when an imported update duplicates its binding after a static image', () => {
+    const layerTree = elementWithSlot('<section><img data-design-param="photo" alt="Original"><p>Footer</p></section>', 'original-picture');
+    const parameter = { kind: 'image' as const, key: 'photo', label: 'Photo' };
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree, parameters: [parameter] };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`);
+    const work: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } },
+        frames: { frame: { frameId: 'frame', frameRevision: 1, layerTree: placed.layerTree, stylesheet: '', styles: {} } },
+        viewports: [], themeModes: [], assets: ['original-picture', 'local-picture'], parameters: placed.parameters,
+    };
+    const photoId = Object.keys(placed.layerTree.nodes).find(id => {
+        const node = placed.layerTree.nodes[id];
+        return node?.kind === 'element' && node.tag === 'img';
+    })!;
+    const local = editDesignWorkLayers(work, 'frame', [
+        { op: 'set_asset', nodeId: photoId, assetId: 'local-picture' },
+        { op: 'set_attributes', nodeId: photoId, attributes: { alt: 'My own picture' } },
+        { op: 'set_styles', nodeId: photoId, styles: { 'object-position': '0% 50%' } },
+    ], 2).work;
+    const localTree = local.frames.frame!.layerTree;
+    const latest = importDesignHtml('<section><img alt="Static" style="object-position:100% 50%"><img data-design-param="photo" alt="New first"><img data-design-param="photo" alt="New second"></section>');
+    const refreshed = refreshDesignBlockInstance(localTree, placed.layerTree.roots[0]!, { ...block, revision: 2, layerTree: latest }, 'system');
+    const applied = editDesignWorkLayers(local, 'frame', refreshed.operations, 3);
+    const tree = applied.work.frames.frame!.layerTree;
+    const root = tree.nodes[tree.roots[0]!]!;
+    if (root.kind !== 'element') throw new Error('Expected the refreshed section');
+    const pictures = root.children.map(id => tree.nodes[id]!).flatMap(node => node.kind === 'element' && node.tag === 'img'
+        ? [[node.attributes.alt, node.assetId, node.styles['object-position']]] : []);
+    expect.soft(pictures).toEqual([
+        ['Static', undefined, '100% 50%'], ['New first', undefined, undefined], ['New second', undefined, undefined],
+    ]);
+    expect.soft(refreshed.localChangesKept).toBe(0);
+    expect(refreshed.droppedSlots).toEqual(['Photo']);
+    expect(editDesignWorkLayers(applied.work, 'frame', applied.inverse, 4).work.frames.frame!.layerTree).toEqual(localTree);
+});
+
+it.each([false, true])('updates a Library picture and its credit together, with a local cutout=%s', hasCutout => {
+    const tree = elementWithSlot('<img data-design-param="photo" alt="Photo">', 'library-original');
+    const sourceId = tree.roots[0]!;
+    const original = tree.nodes[sourceId]!;
+    if (original.kind !== 'element') throw new Error('Expected a picture');
+    const place = (author: string, assetId: string) => ({
+        ...original, assetId, attributes: { ...original.attributes, ...writeDesignCopiedMediaAttribution({
+            credit: { text: author }, rights: { label: 'CC BY 4.0' },
+        }, assetId) },
+    });
+    tree.nodes[sourceId] = place('Ada', 'library-original');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree: tree };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const rootId = placed.roots[0]!;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const subject = placed.nodes[rootId]!;
+    if (subject.kind !== 'element') throw new Error('Expected the placed picture');
+    const work: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } }, frames: { frame },
+        viewports: [], themeModes: [], assets: ['library-original', 'local-cutout', 'library-next'],
+    };
+    const current = hasCutout ? editDesignWorkLayers(work, 'frame', [
+        { op: 'set_asset', nodeId: rootId, assetId: 'local-cutout' },
+        { op: 'set_attributes', nodeId: rootId, attributes: designCutoutAttribution(subject, 'local-cutout')! },
+    ], 2).work.frames.frame! : frame;
+    const latest = { ...tree, nodes: { ...tree.nodes, [sourceId]: place('Bob', 'library-next') } };
+    const refreshed = refreshDesignBlockInstance(current.layerTree, rootId, { ...block, revision: 2, layerTree: latest }, 'system');
+    const edited = editLayers(current, refreshed.operations, 3);
+    const saved = JSON.parse(JSON.stringify(edited.frame.layerTree)) as typeof latest;
+    const selected = saved.nodes[saved.roots[0]!]!;
+    if (selected.kind !== 'element') throw new Error('Expected the refreshed picture');
+    expect(selected.assetId).toBe(hasCutout ? 'local-cutout' : 'library-next');
+    expect(designMediaCreditParts(selected).map(part => part.text).join('')).toBe(hasCutout ? 'Ada · CC BY 4.0' : 'Bob · CC BY 4.0');
+    expect(editLayers(edited.frame, edited.inverse, 4).frame.layerTree).toEqual(current.layerTree);
 });

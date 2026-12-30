@@ -6,6 +6,7 @@ import type { z } from 'zod/mini';
 import { createHash } from 'node:crypto';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
+import { readDeploymentManagedPreviewRuntimeV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readWorkflowDataCreationResult } from './targets/workflowDataCreationResult';
@@ -82,10 +83,8 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                     // Settlement retains the approval request unless the Deploy captured preview cleanup.
                     if (invocation.index.lifecycle === 'waiting_for_approval'
                         || ActionApprovalRequestCreatedResultSchema.safeParse(output).success) continue;
-                    if (invocation.index.lifecycle === 'failed') {
-                        const refusal = ActionExecuteFailureSchema.safeParse(output);
-                        if (refusal.success && refusal.data.effectAttempted === false) continue;
-                    }
+                    // A failed Action provides no cleanup receipt. Independent data captures still need teardown.
+                    if (invocation.index.lifecycle === 'failed' && ActionExecuteFailureSchema.safeParse(output).success) continue;
                     const result = DeploymentReceiptResultV1Schema.parse(output);
                     if (result.ok && 'state' in result && result.state === 'succeeded'
                         && result.environmentId === header.id && result.previewCleanup) nativeCleanup = result.previewCleanup;
@@ -94,8 +93,8 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
                 if (!isRecord(output) || output.kind !== 'deployment_data_created') continue;
                 const captured = readWorkflowDataCreationResult({ invocation }, { runId, invocationId: invocation.index.id });
                 // The Run may contain other effects; choose only this child's captured DATA creation.
-                if (captured.input.serverId !== header.serverId || captured.input.environmentId !== header.id) continue;
-                const row = child.targetLinks.find(row => row.targetLink.id === captured.input.targetLinkId);
+                if ((captured.input && captured.input.serverId !== header.serverId) || captured.link.environmentId !== header.id) continue;
+                const row = child.targetLinks.find(row => row.targetLink.id === captured.link.targetLinkId);
                 if (!row) {
                     throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
                 }
@@ -112,11 +111,25 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
         throw createActionExecuteFailureError({ ok: false, errorCode: 'target_mismatch', error: 'target_mismatch' });
     for (const { child, header, nativeCleanup, captures } of candidateReads) {
         const teardownIds: string[] = [];
+        const runtime = child.targetLinks.find(row => row.targetLink.id === header.runtimeTargetLinkId)?.targetLink;
+        const hosted = runtime && readDeploymentManagedPreviewRuntimeV1(runtime) === 'vercel';
+        const addRuntimeClose = () => {
+            const id = `runtime-close-${blocks.length}`;
+            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
+                serverId: literal(header.serverId), environmentId: literal(header.id), reason: literal('previewClosed'),
+                requestKey: literal(key('preview-close', header.id)),
+                ...(nativeCleanup ? { volumes: literal(nativeCleanup.volumes), machines: literal(nativeCleanup.machines) } : {}),
+            } });
+            teardownIds.push(id);
+        };
+        if (hosted) addRuntimeClose();
         for (const capture of captures) {
             const link = child.targetLinks.find(row => row.targetLink.id === capture.targetLinkId)!.targetLink;
             const previous = teardownIds.at(-1);
             const id = `data-close-${blocks.length}`;
-            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
+            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown',
+                ...(hosted && previous ? { onlyWhen: { kind: 'compare' as const, operator: 'eq' as const,
+                    left: result(previous, 'state'), right: literal('succeeded') } } : {}), input: {
                 serverId: literal(header.serverId), environmentId: literal(header.id),
                 expectedRevision: previous ? result(previous, 'revision') : literal(header.revision),
                 targetLinkId: literal(link.id), expectedTargetLinkRevision: literal(link.revision),
@@ -125,15 +138,7 @@ export async function readPreviewCloseWorkflowForHost(host: PreviewCloseWorkflow
             } });
             teardownIds.push(id);
         }
-        if (header.runtimeTargetLinkId) {
-            const id = `runtime-close-${blocks.length}`;
-            blocks.push({ kind: 'action', id, actionId: 'deployments.teardown', input: {
-                serverId: literal(header.serverId), environmentId: literal(header.id), reason: literal('previewClosed'),
-                requestKey: literal(key('preview-close', header.id)),
-                ...(nativeCleanup ? { volumes: literal(nativeCleanup.volumes), machines: literal(nativeCleanup.machines) } : {}),
-            } });
-            teardownIds.push(id);
-        }
+        if (!hosted && header.runtimeTargetLinkId) addRuntimeClose();
         if (teardownIds.length > 0) {
             // The Home already removes receiptless previews. The separate Delete
             // needs a successful receipt from every teardown.

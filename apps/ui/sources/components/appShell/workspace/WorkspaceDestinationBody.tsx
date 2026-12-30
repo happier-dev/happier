@@ -16,7 +16,7 @@ import { HomeHubLoading } from '@/components/hub/HomeHubLoading';
 import { useMarkLaunchDestinationBodyMounted } from '@/boot/launchCurtain';
 import { useDestinationFocus } from './destinationInstanceContext';
 import { PluginAppPageLoadingFrame } from '@/components/plugins/shared/PluginPageIdentityHeader';
-import { pluginAppPageRouteSelectsEntry, readPluginAppPageRouteView } from '@/components/plugins/pages/pluginPageRoute';
+import { buildPluginAppPageEntryDismissHref, readPluginAppPageRouteView } from '@/components/plugins/pages/pluginPageRoute';
 
 // Routes that share one editor loader also share its lazy identity: promotion
 // after Save must not suspend an already mounted editor on another route chunk.
@@ -98,12 +98,13 @@ export const WorkspaceDestinationBody = React.memo(function WorkspaceDestination
     const { match, pluginPage, Body, layoutKeys } = resolveDestinationModules(props.pathname);
     if (pluginPage && props.target.params.pluginId && props.target.params.localId) {
         const { pluginId, localId, subPath = '' } = props.target.params;
+        const view = readPluginAppPageRouteView(props.target.params.view);
         return <React.Suspense fallback={<PluginAppPageLoadingFrame testID="plugin-app-page-module-loading"
-            entryDetail={pluginAppPageRouteSelectsEntry(pluginId, subPath)} />}>
+            entryDismissHref={buildPluginAppPageEntryDismissHref({ pluginId, localId, subPath, view })} />}>
             <LaunchDestinationBody pathname={props.pathname}>
                 <PluginAppPageScreen pluginId={pluginId}
                     localId={localId} subPath={subPath}
-                    view={readPluginAppPageRouteView(props.target.params.view)} />
+                    view={view} />
             </LaunchDestinationBody>
         </React.Suspense>;
     }

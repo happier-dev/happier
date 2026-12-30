@@ -219,6 +219,7 @@ export function projectConnectedSocialAccounts(
     const name = account.displayName ?? accountId;
     return [{
       id: accountId, network, service, handle: name, displayName: name, reconnectRequired: account.status === 'needs_reauth',
+      ...(account.secretLocation === 'broker' ? { secretLocation: account.secretLocation } : {}),
       ...(provider === undefined ? {} : { networkLabel: provider.displayName }),
     }];
   });
@@ -401,18 +402,7 @@ export function useOptionalPlugins(host: PluginUiHostApi, enabled: boolean) {
   return read?.status === 'fulfilled' ? read.value : undefined;
 }
 
-export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
-  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
-  const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
-  const readProfiles = useMemo(() => {
-    if (!qualifiedAccounts?.length) return null;
-    return async (host: PluginUiHostApi, signal: AbortSignal) => ({
-      accounts: qualifiedAccounts,
-      profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
-    });
-  }, [qualifiedAccounts]);
-  const [profilesRead] = useSocialRead(host, readProfiles);
-  const [historyRead, reloadHistory, historyRows] = useSocialRead(host, readHistory, historyEnabled);
+export function useSocialHistoryChanges(reloadHistory: () => void, historyEnabled = true) {
   const { active } = usePluginSurfaceActivity();
   const dataClient = usePluginUiDataClientOrNull();
   useEffect(() => {
@@ -436,6 +426,21 @@ export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
       for (const watch of watches) watch.dispose();
     };
   }, [active, dataClient, historyEnabled, reloadHistory]);
+}
+
+export function useSocialData(host: PluginUiHostApi, historyEnabled: boolean) {
+  const [accountsRead, reloadAccounts] = useSocialRead(host, readAccounts);
+  const qualifiedAccounts = accountsRead?.status === 'fulfilled' ? accountsRead.value : null;
+  const readProfiles = useMemo(() => {
+    if (!qualifiedAccounts?.length) return null;
+    return async (host: PluginUiHostApi, signal: AbortSignal) => ({
+      accounts: qualifiedAccounts,
+      profiles: await readPostingAccounts(host, signal, qualifiedAccounts),
+    });
+  }, [qualifiedAccounts]);
+  const [profilesRead] = useSocialRead(host, readProfiles);
+  const [historyRead, reloadHistory, historyRows] = useSocialRead(host, readHistory, historyEnabled);
+  useSocialHistoryChanges(reloadHistory, historyEnabled);
   const namesNeeded = historyRead?.status === 'fulfilled' && historyRead.value.some(row => row.automation?.project?.machineId);
   const [machineNamesRead] = useSocialRead(host, readMachineNames, namesNeeded);
   const retryFailedReads = useCallback(() => {
@@ -473,14 +478,20 @@ export function automationProject(automation: Automation | null | undefined): So
     ...(project.workspaceRefId === undefined ? {} : { workspaceRefId: project.workspaceRefId }) };
 }
 
-/** The projects the queue already schedules from, most recently used first, each once. */
-export function scheduleProjects(rows: readonly HistoryRow[]): readonly SocialScheduleProject[] {
+/** Most recently used Projects first, with current saved addresses where available. */
+export function scheduleProjects(
+  rows: readonly HistoryRow[],
+  accountProjects: readonly SocialScheduleProject[] = [],
+): readonly SocialScheduleProject[] {
+  const keyOf = (project: SocialScheduleProject) => JSON.stringify([project.machineId, project.directory]);
   const seen = new Map<string, SocialScheduleProject>();
   for (const row of [...rows].sort((left, right) => right.scheduledAt - left.scheduledAt)) {
     const project = automationProject(row.automation);
-    const key = project && JSON.stringify([project.machineId, project.directory]);
-    if (project && key && !seen.has(key)) seen.set(key, project);
+    if (!project) continue;
+    const key = keyOf(project);
+    if (!seen.has(key)) seen.set(key, project);
   }
+  for (const project of accountProjects) seen.set(keyOf(project), project);
   return [...seen.values()];
 }
 

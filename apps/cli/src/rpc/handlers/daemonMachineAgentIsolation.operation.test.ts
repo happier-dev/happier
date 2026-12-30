@@ -17,17 +17,19 @@ import { join } from 'node:path';
 import { readActionOperationTerminalResultV1, projectActionOperationSnapshotForV1Reader } from '@happier-dev/protocol/actions/operations/v1';
 import { ActionOperationSnapshotV1Schema as PredecessorSnapshotSchema } from '@/daemon/actionOperations/testFixtures/predecessorActionOperationV1';
 
-it.skipIf(process.platform !== 'linux')('retains a missing ACL tool repair through elevated APPLY, Machine status and the operation', async () => {
+it.skipIf(process.platform !== 'linux')('retains a missing ACL tool discovered after review through SET and its operation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'happier-isolation-apply-acl-'));
   try {
     const workspace = join(root, 'workspace'); await mkdir(workspace);
     const target = { serverId: 'home', machineId: 'guest', installationId: 'installation', custodianAccountId: 'owner' };
     let policy: MachineAgentIsolationPolicyV1 = { enabled: false };
     let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' }, metadataVersion = 1;
+    let setfaclAvailable = true;
     const native = createMachineSetupNativeBackend({ run: async ({ executable }) => {
       if (executable === 'getent') return { code: 0, stdout: 'happier-agent:x:41001:41000::/home/agent:/usr/sbin/nologin\n', stderr: '' };
       if (executable === 'getfacl') return { code: 0, stdout: 'user::rwx\ngroup::---\nother::---\n', stderr: '' };
-      if (executable === 'setfacl') return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
+      if (executable === 'setfacl') return setfaclAvailable ? { code: 0, stdout: '', stderr: '' }
+        : { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
       throw new Error(`Unexpected native command ${executable}`);
     } });
     const os = createAgentIsolationEffectsBoundary({ installationId: target.installationId,
@@ -61,16 +63,19 @@ it.skipIf(process.platform !== 'linux')('retains a missing ACL tool repair throu
       expectedPolicy: preview.policy, expectedPlanDigest: preview.plan.planDigest };
     const invoke = async () => MachineAgentIsolationSetResultV1Schema.parse(await rpc.invokeLocal('machines.agentIsolation.set', input,
       { rpcContext: context, localActionContext: { actionRequestId: 'missing-acl-apply' } }));
+    setfaclAvailable = false;
     const result = await invoke();
     expect(result.kind).toBe('failed');
-    const failure = { kind: 'native_effect_failed', reason: 'required_fact_unavailable', requiredFact: 'commandExecutable',
+    const failure = { kind: 'native_check_unavailable', missingPrograms: ['setfacl'], reason: 'required_fact_unavailable', requiredFact: 'commandExecutable',
       remedy: 'Install the acl package on this Machine, then try again.' };
-    expect(result).toMatchObject({ kind: 'failed', setup: { outcome: 'not_applied', reasonCode: 'native_effect_failed', failure } });
-    expect(status).toMatchObject({ kind: 'unavailable', setup: { outcome: 'not_applied', reasonCode: 'native_effect_failed', failure } });
+    expect(result).toMatchObject({ kind: 'failed', setup: { outcome: 'not_applied', reasonCode: 'native_check_unavailable', failure } });
+    expect(policy).toEqual({ enabled: false });
+    expect(status).toEqual({ kind: 'disabled' });
+    expect(boundary.mutations).toEqual([]);
     if (result.kind !== 'failed' || !result.operationId) throw new Error('Expected owned failure');
     const operation = operations.store.get({ accountId: 'owner', machineId: 'guest' }, result.operationId);
     expect(operation).toMatchObject({
-      state: 'failed', error: { errorCode: 'native_effect_failed', details: { kind: 'machineSetup', failure } } });
+      state: 'failed', error: { errorCode: 'native_check_unavailable', details: { kind: 'machineSetup', failure } } });
     if (!operation) throw new Error('Expected retained operation');
     expect(readActionOperationTerminalResultV1(operation)).toMatchObject({ ok: true, result });
     expect(PredecessorSnapshotSchema.safeParse(projectActionOperationSnapshotForV1Reader(operation)).success).toBe(true);

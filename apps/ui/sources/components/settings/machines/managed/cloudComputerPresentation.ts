@@ -3,6 +3,7 @@ import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machin
 import { SANDBOX_MILLICREDITS_PER_STANDARD_HOUR } from '@happier-dev/protocol/plans/accountPlanV1';
 import { HOSTED_COMPUTE_SIZES } from '@happier-dev/protocol/plans/hostedComputeSizes';
 
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import type { ManagedMachineIncludedHoursV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
 import type { ManagedAsleepHours } from '@/sync/domains/pending/managedWakeProjection';
 import type { ManagedReceiptFact } from './managedMachineDisplay';
@@ -13,7 +14,7 @@ export type CloudComputerSource = CloudComputerOfferV1['sources'][number];
 export type CloudComputerFunding = Extract<NonNullable<ManagedMachinePresetContentV1['funding']>, { kind: 'home' }>;
 
 /** A cloud computer that runs, and the Team whose hours it holds; without one, the person's own. */
-export type RunningCloudComputer = Readonly<{ managedId: string; teamId?: string }>;
+export type RunningCloudComputer = Readonly<{ managedId: string; enrolledMachineId?: string; teamId?: string }>;
 
 /** Hours as the plan counts them. Rounded down, so nobody is told of an hour they don't have. */
 export function formatCloudComputerHours(millicredits: number): string {
@@ -48,6 +49,12 @@ export function findCloudComputerSource(offer: CloudComputerOfferV1, funding: Re
     return offer.sources.find(source => source.team?.id === funding.teamId) ?? null;
 }
 
+/** Explain the Home's decision for the saved size and its exact payer. */
+export function describeCloudComputerSizeRefusal(offer: CloudComputerOfferV1 | null, funding: CloudComputerFunding): string | null {
+    const refusal = offer?.sizePolicyRefusals?.find(({ size, teamId }) => size === funding.size && teamId === funding.teamId);
+    return refusal ? describeManagedAcquisitionRefusal(refusal.code) : null;
+}
+
 /** Why the hours that pay for this computer can't start it; `null` when they can, or until the Home has answered. */
 export function readCloudComputerAsleepHours(funding: ManagedMachineIncludedHoursV1 | null, offer: CloudComputerOfferV1 | null): ManagedAsleepHours | null {
     if (!offer || !funding?.kind) return null;
@@ -74,15 +81,20 @@ export function describeCloudComputerHours(funding: ManagedMachineIncludedHoursV
         : funding.teamId ? exists ? t('cloudComputers.teamPays') : null : describeCloudComputerPayer({});
     const left = { id: 'hours-left', label: t('cloudComputers.hoursLeftLabel') };
     if (read.loading) return [{ ...paidBy, value: payer }, { ...left, value: null }];
-    const rate = funding.size ? HOSTED_COMPUTE_SIZES[funding.size].multiplier : 1;
+    const rate = funding.size ? describeCloudComputerRate(funding.size) : null;
     const boundProvider = exists && (read.offer?.existingTeamFunding === 'provider' || read.offer?.existingTeamFunding === 'usedUp');
     const counted = !boundProvider && source && source.includedMillicredits !== null && source.availableMillicredits !== null
         && !(exists && source.team ? source.includedMillicredits <= 0 && source.availableMillicredits <= 0 : cloudComputerPaidByTeamProviderOnly(source));
     return [...(payer ? [{ ...paidBy, value: payer }] : []), ...(counted ? [{ ...left,
         value: describeHoursLeft(source.includedMillicredits!, source.availableMillicredits!, source.purchasedMillicredits ?? 0),
-        note: [...(rate === 1 ? [] : [rate === 0.5 ? t('cloudComputers.rateHalf')
-            : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, undefined, { maximumFractionDigits: 2 }) })]),
-            t('cloudComputers.preview')].join(' · ') + (held ? `\n${t('cloudComputers.heldWhileOn')}` : '') }] : [])];
+        note: [...(rate ? [rate] : []), t('cloudComputers.preview')].join(' · ') + (held ? `\n${t('cloudComputers.heldWhileOn')}` : '') }] : [])];
+}
+
+/** How fast this size uses up hours, against the standard one it isn't. */
+export function describeCloudComputerRate(size: HomeComputeSizeV1): string | null {
+    const rate = HOSTED_COMPUTE_SIZES[size].multiplier;
+    return rate === 1 ? null : rate === 0.5 ? t('cloudComputers.rateHalf')
+        : t('cloudComputers.rateTimes', { times: formatWithCachedNumberFormatter(rate, undefined, { maximumFractionDigits: 2 }) });
 }
 
 /** The month's hours against what it includes, and those added on top beside them. */

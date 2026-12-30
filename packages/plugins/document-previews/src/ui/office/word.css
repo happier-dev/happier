@@ -1,0 +1,32 @@
+/* A letter. The viewer draws the paper white; in the dark it is turned like a sheet (office.css), unless the letter has pictures. */
+.office-page[data-format=docx] { --w-paper: #fff; --w-pick: #007aff; --w-changed: #9a5b00; --w-before: #6b6660; }
+.office-page[data-format=docx][data-theme=dark]:has(.office-viewer:not([data-pictures])) { --w-paper: #212121; --w-pick: #9dbdf8; --w-changed: #e2ad5c; --w-before: #a5a29c; }
+.office-page[data-theme=dark] .office-viewer:not([data-pictures]) .docx-editor__scroll-container div:has(> .paged-editor__input),
+.office-page[data-format=docx][data-theme=dark] .office-viewer:not([data-pictures]) ~ .office-typing-in-place { filter: invert(.87) hue-rotate(180deg); }
+.office-viewer .docx-editor { background: none !important; }
+/* Nobody types with the viewer's own cursor. */
+.office-viewer .docx-editor__scroll-container .canvas-page ~ div[style*="will-change"] { visibility: hidden; }
+.office-viewer .docx-editor__scroll-container div:has(> .docx-plugin-overlays) { padding-top: 24px !important; }
+.office-viewer .docx-editor__scroll-container canvas { box-shadow: 0 0 0 1px rgb(0 0 0 / .07), 0 1px 2px rgb(0 0 0 / .05) !important; }
+.office-paragraph-frame { position: absolute; z-index: 7; box-sizing: content-box; margin: -5px -14px; padding: 5px 14px; border-radius: 6px; background: color-mix(in srgb, var(--w-pick) 9%, transparent); box-shadow: 0 0 0 2px var(--w-pick); pointer-events: none; animation: office-fade .16s; }
+.office-docx-mark { box-sizing: border-box; animation: office-fade .42s backwards; }
+.office-docx-mark::before { content: ''; position: absolute; top: 0; bottom: 0; left: -13px; width: 3px; background: var(--w-changed); opacity: .45; }
+.office-docx-mark[data-current=true]::before { opacity: 1; }
+
+/* Said before the letter is read: these are not its own letter shapes. */
+.office-page[data-format=docx] [data-testid=office-missing-fonts] { order: -1; display: flex; align-items: center; gap: 8px; border-bottom: 1px solid var(--o-line); }
+
+/* The paragraph as it was, in the letter itself: the bar beside it goes on from the new one. */
+.office-docx-before { box-sizing: border-box; color: var(--w-before); animation: office-fade .42s backwards; }
+.office-docx-before::before { content: ''; position: absolute; top: calc(-1px - var(--w-gap)); bottom: 0; left: -13px; width: 3px; background: var(--w-changed); opacity: .45; }
+.office-docx-before[data-current=true]::before { opacity: 1; }
+.office-docx-before small { display: block; font: 500 12px/16px var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif; }
+.office-docx-before p { margin: 0; line-height: 1.4; white-space: pre-line; overflow-wrap: break-word; }
+
+/* On a phone the paper is the whole screen. */
+@media (max-width: 480px) {
+    .office-page[data-format=docx] .office-viewer { background: var(--w-paper); }
+    .office-viewer .docx-editor__scroll-container { scrollbar-gutter: auto !important; scrollbar-width: none !important; }
+    .office-viewer .docx-editor__scroll-container div:has(> .docx-plugin-overlays) { padding-top: 0 !important; }
+    .office-viewer .docx-editor__scroll-container canvas { box-shadow: none !important; }
+}

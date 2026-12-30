@@ -9,10 +9,10 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { t } from '@/text';
 import { createDeploymentReadTransport, readDeploymentEnvironmentTelemetryRoute, type PublicCollectorDomainPage } from './deploymentReadTransport';
-import { DeploymentTelemetryPanel, DeploymentTelemetryTabs, type TelemetryTab } from './DeploymentTelemetryPanel';
+import { DeploymentTelemetryPanel, DeploymentTelemetryTabs, type TelemetryTabEntry } from './DeploymentTelemetryPanel';
 import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { readProductEventsEndpoint } from './productAnalytics/ProductEventsSnippet';
-import { readDeploymentHomeWake } from './useDeploymentProject';
+import { readDeploymentHomeWake } from './deploymentHomeWake';
 
 type PanelProps = React.ComponentProps<typeof DeploymentTelemetryPanel>;
 type Props = Omit<PanelProps, 'detail' | 'appAuthoredSampling' | 'appCollectorServices' | 'servicesWithoutOtlp'
@@ -31,7 +31,7 @@ export function DeploymentEnvironmentSourceCapture({ lifetime, environmentId, pr
     environmentId: string;
     projectSourceId?: string;
     active: boolean;
-    initialTelemetryTab?: TelemetryTab;
+    initialTelemetryTab?: TelemetryTabEntry;
     fallback: React.ReactNode;
 }>) {
     const [attempt, retry] = React.useReducer((count: number) => count + 1, 0);

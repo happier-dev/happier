@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import type { TransportHandler } from '@/agent/transport';
 import { buildAcpToolNameResolverInput } from '../toolCalls/toolNameResolverInput';
 import type { SessionUpdate } from '../updates/types';
@@ -29,7 +31,7 @@ export class AcpReplayCapture {
   private currentText = '';
   private currentContent: unknown[] = [];
   private events: AcpReplayEvent[] = [];
-  private seenToolCallIds = new Set<string>();
+  private toolCalls = new Map<string, Extract<AcpReplayEvent, { type: 'tool_result' }> | undefined>();
 
   private flushMessage(): void {
     if (!this.currentRole) return;
@@ -60,7 +62,7 @@ export class AcpReplayCapture {
 
   private pushToolCall(update: SessionUpdate, toolCallId: string, rawInput: unknown, transport?: TransportHandler): void {
     this.flushMessage();
-    this.seenToolCallIds.add(toolCallId);
+    this.toolCalls.set(toolCallId, undefined);
     const title = typeof update.title === 'string' ? update.title : undefined;
     const kind = typeof update.kind === 'string' ? update.kind : undefined;
     const baseName = kind ?? title ?? 'other';
@@ -89,40 +91,38 @@ export class AcpReplayCapture {
       return;
     }
 
+    if (kind !== 'tool_call' && kind !== 'tool_call_update') return;
+    const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
+    if (!toolCallId) return;
+
     if (kind === 'tool_call') {
-      const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
-      if (toolCallId) this.pushToolCall(update, toolCallId, update.rawInput, transport);
-      return;
+      this.pushToolCall(update, toolCallId, update.rawInput, transport);
+    } else if (!this.toolCalls.has(toolCallId)) {
+      // Some providers only send updates. Seed the call before recording its result.
+      const rawInput = update.rawInput ?? extractAcpMediaContentBlocks(update.content, {
+        originSource: 'tool-output', toolCallId,
+      }).contentWithoutMedia;
+      this.pushToolCall(update, toolCallId, rawInput, transport);
     }
 
-    if (kind === 'tool_call_update') {
-      const toolCallId = typeof update.toolCallId === 'string' ? update.toolCallId : '';
-      if (!toolCallId) return;
-      const status = typeof update.status === 'string' ? update.status : undefined;
-      // Some ACP providers never send an explicit tool_call event, only tool_call_update. When we see
-      // the first update for a toolCallId, seed a synthetic tool_call so downstream consumers (history
-      // import, UI normalization) have enough context to associate tool results to tool names.
-      if (!this.seenToolCallIds.has(toolCallId)) {
-        const rawInput = update.rawInput ?? extractAcpMediaContentBlocks(update.content, {
-          originSource: 'tool-output', toolCallId,
-        }).contentWithoutMedia;
-        this.pushToolCall(update, toolCallId, rawInput, transport);
-      }
-      const rawOutput = update.rawOutput;
-      const content = update.content;
-      // Only record results when status indicates completion/error or when rawOutput is present.
-      const terminal = status === 'completed' || status === 'error' || status === 'failed' || status === 'cancelled';
-      if (terminal || rawOutput !== undefined) {
-        this.flushMessage();
-        const resolvedOutput = terminal ? extractToolOutput(update) : undefined;
-        this.events.push({
-          type: 'tool_result', toolCallId, status, rawOutput, content,
-          ...(resolvedOutput !== undefined && !Object.is(resolvedOutput, rawOutput ?? content ?? null)
-            ? { resolvedOutput } : {}),
-        });
-      }
-      return;
+    const status = typeof update.status === 'string' ? update.status : undefined;
+    const terminal = status === 'completed' || status === 'error' || status === 'failed' || status === 'cancelled';
+    const { rawOutput, content } = update;
+    if (!terminal && (kind === 'tool_call' || rawOutput === undefined)) return;
+
+    const resolvedOutput = terminal ? extractToolOutput(update) : undefined;
+    const result = {
+      type: 'tool_result' as const, toolCallId, status, rawOutput, content,
+      ...(resolvedOutput !== undefined && !Object.is(resolvedOutput, rawOutput ?? content ?? null)
+        ? { resolvedOutput } : {}),
+    };
+    if (terminal) {
+      const previous = this.toolCalls.get(toolCallId);
+      if (previous && isDeepStrictEqual(previous, result)) return;
+      this.toolCalls.set(toolCallId, result);
     }
+    this.flushMessage();
+    this.events.push(result);
   }
 
   finalize(): AcpReplayEvent[] {

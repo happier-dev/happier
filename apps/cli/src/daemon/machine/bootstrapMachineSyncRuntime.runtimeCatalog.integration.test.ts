@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
 import fastify from 'fastify';
 import { logger } from '@/ui/logger';
+import { configuration } from '@/configuration';
 import {
     PEER_TCP_TUNNEL_BINARY_FRAME_ENCODING_V2,
     IrohMachineHandshakeV1Schema,
@@ -16,6 +17,7 @@ import {
     type SessionRuntimeIssueV1,
     type SessionUsageLimitRecoveryV1,
 } from '@happier-dev/protocol';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER } from '@happier-dev/protocol/actions/externalActionHttpTransportV1';
 import type { ManagedConnectionState, ManagedConnectionPhase } from '@happier-dev/connection-supervisor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
@@ -98,8 +100,16 @@ import { readSessionMarker, writeSessionMarker } from '../sessionRegistry';
 import { createRequesterSessionCredentialCustody, listRequesterSessionCredentialBindings, type RequesterSessionRuntimeContext } from '../sessionEncryption/requesterSessionCredentials';
 import { requesterSessionCredentialPath } from '../sessionEncryption/requesterSessionCustody';
 import { writePrivateOwnerFile } from '../privateBearerFile';
-import { readAccountChangesCursor } from '@/persistence';
+import { readAccountChangesCursor, readAccountE2eeCustody, writeAccountE2eeCustodyForServerId, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { randomBytes } from 'node:crypto';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
+import { readExpectedMachineEndpoint, readMachineCarrierPublication } from '@/daemon/peer/iroh/machineCarrier';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1, sessionManagerNoticeAcknowledgementPathV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
@@ -115,7 +125,7 @@ import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol';
 import { MachineInstallationProofV1Schema, verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { z } from 'zod/mini';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { buildSessionFollowReceiverChangeEntityIdV1 } from '@happier-dev/protocol/sessions/follow/changes';
 import { SessionFollowObserveInactiveResponseV1Schema, SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
@@ -140,7 +150,7 @@ function emptyMachineRpcLifecycleRegistration(
         downloadStore: new TransferSessionStore({ ttlMs: 1 }), dispose: async () => {} });
     return {
         restoreSessionAccountUsageLimitRecovery: async () => {}, disposeTerminalSessions: async () => {}, probeInactiveUsageLimitRecovery: unreached,
-        hostCapabilities: { invokeRpc: unreached, invoke: unreached },
+        hostCapabilities: { invokeRpc: unreached, invoke: unreached, stopWarmup: async () => {} },
         retireFiniteExecution: async () => {}, cleanupRequesterMachineTerminals: async () => ({ kind: 'settled' }),
         getFiniteTerminalSessions: unreached, readRecordedProgramFailures: unreached, projectFiniteExecutionInstalled: false,
         sessionsRoleFamily: { handlers }, connectivityResources: [],
@@ -296,7 +306,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-independent-recovery-' }, async ({ homeDir }) => {
             const machineId = 'recovery-machine';
             const accountId = 'recovery-account';
-            const installationId = readOrCreateInstallationIdentitySync().installationId;
+            const installationId = (await readOrCreateInstallationIdentity()).installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
             const sessionIds = ['c111111111111111111111111', 'c222222222222222222222222'];
             const requesterIds = ['c333333333333333333333333', 'c444444444444444444444444'];
@@ -514,7 +524,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             const accountId = 'discussion-account';
             const machineId = 'discussion-machine';
             const sessionId = 'c123456789012345678901234';
-            const installationId = readOrCreateInstallationIdentitySync().installationId;
+            const installationId = (await readOrCreateInstallationIdentity()).installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
             const target = { homeId: 'srv_discussion_home', accountId, sessionId, machineId, installationId };
             const addressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: sessionId };
@@ -615,7 +625,9 @@ describe('bootstrapMachineSyncRuntime', () => {
     it.each([
         ['admits the exact terminal Turn and resumes an absent Follow receiver on reconnect and daemon recreation', false],
         ['publishes signed Discussion resource changes to the exact Account and Home', true],
-    ] as const)('%s', async (_name, discussionOnly) => {
+        ['continues exact guest Follow observation after Full Work sign-in is dropped', false],
+    ] as const)('%s', async (name, discussionOnly) => {
+        const accessChange = name === 'continues exact guest Follow observation after Full Work sign-in is dropped';
         const channel = await createRequesterCurrentnessSocketHarness();
         onTestFinished(() => channel.close());
         await withConfiguredDaemonTestHome({ prefix: 'bootstrap-follow-wake-' }, async ({ homeDir }) => {
@@ -626,7 +638,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             const machineId = 'follow-wake-machine';
             const destinationSessionId = 'c123456789012345678901234';
             const sourceSessionId = 'c123456789012345678901235';
-            const installationId = readOrCreateInstallationIdentitySync().installationId;
+            const installationId = (await readOrCreateInstallationIdentity()).installationId;
             const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
             // The daemon has its Account's settings before its feed reconnects.
             setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
@@ -647,6 +659,9 @@ describe('bootstrapMachineSyncRuntime', () => {
             let requesterSessionReadMode: 'ready' | 'unconfirmed' | 'forbidden' = 'ready';
             let requesterSessionReads = 0;
             const requesterFollowReads: (string | undefined)[] = [];
+            const scopedFollowReads: unknown[] = [];
+            const scopedDispatches: unknown[] = [];
+            let requesterMachineAccess = true;
             let noticeSettingsVersion = 42;
             let noticeHint: 'with-other-work' | 'alone' | undefined;
             const metadata = { machineId, path: homeDir, flavor: 'claude', claudeSessionId: 'follow-native-session',
@@ -816,16 +831,23 @@ describe('bootstrapMachineSyncRuntime', () => {
                 acknowledged.push(request.body);
                 return { ok: true, v: 1 };
             });
-            app.post(`/v2/sessions/${requesterSessionId}/follows/inactive-observations`, async request => {
+            app.post(`/v2/sessions/${requesterSessionId}/follows/inactive-observations`, async (request, reply) => {
                 requesterFollowReads.push(request.headers.authorization);
+                const signedStart = request.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER];
+                if (signedStart) {
+                    scopedFollowReads.push({ signedStart, signature: request.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER], body: request.body });
+                    if (!requesterMachineAccess) return reply.code(403).send({ ok: false, v: 1, error: 'forbidden' });
+                }
                 return SessionFollowObserveInactiveResponseV1Schema.parse({
                     ok: true, v: 1, sessionId: requesterSessionId,
                     target: { ...target, accountId: requesterAccountId, sessionId: requesterSessionId },
-                    currentSourceSessionIds: [], observations: [],
+                    currentSourceSessionIds: signedStart ? [sourceSessionId] : [],
+                    observations: signedStart ? [{ sourceSessionId, destinationSessionId: requesterSessionId, relation: 'follower',
+                        policy: observation.policy, delivered: observation.delivered, observed: observation.observed }] : [],
                 });
             });
             const homeOrigin = new URL(resolveServerHttpBaseUrl()).origin;
-            const restoreHttp = installAxiosFastifyAdapter({ app, origin: homeOrigin });
+            const restoreHttp = installAxiosFastifyAdapter({ app, origin: homeOrigin, restoreSignedRequests: accessChange });
             const fetch = globalThis.fetch;
             const features = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
                 const url = input instanceof Request ? input.url : String(input);
@@ -902,6 +924,10 @@ describe('bootstrapMachineSyncRuntime', () => {
                         stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => running,
                         resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: target.homeId, machineId }),
                         dispatchSessionFollowOccurrence: async request => {
+                            if ('observations' in request && request.scopedReceiver) {
+                                scopedDispatches.push(request);
+                                return { receiverSessionIds: [] };
+                            }
                             if ('observations' in request) return dispatcher.dispatchReceiverRange(request);
                             if ('sourceSessionIdChanged' in request) return {
                                 receiverSessionIds: await dispatcher.readReceiverSessionIds(request.sourceSessionIdChanged),
@@ -1042,6 +1068,51 @@ describe('bootstrapMachineSyncRuntime', () => {
                                 watchLifetime.abort();
                                 await eventServices.dispose();
                             }
+                            return;
+                        }
+                        if (accessChange) {
+                            const hint = { full: false, workflowRunIds: [], receiverSessionIds: [requesterSessionId], requesterOnly: true } as const;
+                            const trackingKey = legacyPidSessionTrackingKey(12_351);
+                            await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1,
+                                happySessionId: requesterSessionId,
+                                respawn: { version: 1, directory: homeDir, permissionMode: 'read-only' },
+                                scopedSessionRequester: { homeServerIdentityId: target.homeId, attribution: requesterAttribution,
+                                    sessionKeyDigest: 'c'.repeat(64), picks: {}, start: { v: 1, token: 'signed-start', binding: {
+                                        actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 },
+                                        accountEncryptionMode: 'e2ee', accountId: requesterAccountId, custodianAccountId: accountId,
+                                        serverIdentityId: target.homeId, machineId, installationId, restrictedTarget: true,
+                                        restrictedSessionSpawnCodec: true,
+                                        requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+                                    } } },
+                            });
+                            // Work sign-in custody is the input here. The live journey separately proved its withdrawal.
+                            requesterState = 'ready';
+                            const before = requesterFollowReads.length;
+                            await followChanged(hint);
+                            expect(requesterFollowReads.slice(before)).toEqual([requesterAuthorization]);
+                            requesterState = undefined;
+                            expect(await readSessionMarker(trackingKey)).toMatchObject({ scopedSessionRequester: { attribution: requesterAttribution } });
+                            const beforeRestrictedHint = followHomeRequests.length;
+                            await followChanged(hint);
+                            expect(followHomeRequests.slice(beforeRestrictedHint), 'the exact guest receiver still needs observation after Work sign-in is dropped')
+                                .toContain(`POST /v2/sessions/${requesterSessionId}/follows/inactive-observations`);
+                            expect(requesterFollowReads.slice(before + 1)).toEqual([`Bearer ${credentials.token}`]);
+                            expect(scopedFollowReads).toEqual([{ signedStart: 'signed-start', signature: expect.any(String),
+                                body: { v: 1, machineId, installationId } }]);
+                            expect(scopedDispatches).toEqual([expect.objectContaining({ destinationSessionId: requesterSessionId,
+                                scopedReceiver: expect.objectContaining({ accountId: requesterAccountId }),
+                                observations: [expect.objectContaining({ sourceSessionId, destinationSessionId: requesterSessionId })] })]);
+                            expect(followHomeRequests.slice(beforeRestrictedHint).filter(request => request.includes('/follows/')))
+                                .toEqual([`POST /v2/sessions/${requesterSessionId}/follows/inactive-observations`]);
+
+                            requesterState = 'ready';
+                            await followChanged(hint);
+                            expect(requesterFollowReads.at(-1)).toBe(requesterAuthorization);
+                            requesterState = undefined;
+                            requesterMachineAccess = false;
+                            await followChanged(hint);
+                            expect(scopedFollowReads).toHaveLength(2);
+                            expect(scopedDispatches).toHaveLength(1);
                             return;
                         }
                         if (daemonAttempt === 0) {
@@ -1631,6 +1702,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             liveWorkProducer: { read: () => ({ coverage: 'complete', items: [] }), subscribe: () => () => {} },
         };
         const sharedMutationCustody = {
+            stageStopHold: async () => { throw new Error('Unexpected stop hold in this fixture'); },
+            flushStopHold: async () => { throw new Error('Unexpected stop hold in this fixture'); },
             bindRecoveredJournals: vi.fn(async () => ({
                 boundSessionIds: [],
                 retainedSessionIds: [],
@@ -2542,12 +2615,12 @@ describe('bootstrapMachineSyncRuntime', () => {
         })).resolves.toEqual({ status: 'continued' });
         expect(pendingSubmissions).toEqual([expect.objectContaining({
             localId: expect.stringMatching(/^connected-service-continuation:/),
-            deliveryMode: 'continuation_if_no_queued_user_input',
             requestedAction: { v: 1, kind: 'send_now' },
             content: { t: 'plain', v: expect.objectContaining({ role: 'user', content: {
                 type: 'text', text: expect.any(String),
             } }) },
         })]);
+        expect(pendingSubmissions[0]).not.toHaveProperty('deliveryMode');
         expect(spawnSession).not.toHaveBeenCalled();
     });
 
@@ -2911,7 +2984,13 @@ describe('bootstrapMachineSyncRuntime', () => {
         expect(tcpTunnelRelayListener.current).toBeNull();
     });
 
-    it('starts the peer mediation TCP tunnel loopback route through the daemon lifecycle when RPC is disabled', async () => {
+    it.each([
+        { keyKind: 'contentKey' }, { keyKind: 'contentRoot' }, { keyKind: 'installationSignature' },
+        { keyKind: 'contentRoot', turnEncryptionOn: true },
+    ] as const)('publishes the live Machine endpoint proof for $keyKind (encryption enabled after startup: $turnEncryptionOn)', async variant => {
+    const { keyKind } = variant;
+    const turnEncryptionOn = 'turnEncryptionOn' in variant;
+    await withConfiguredDaemonTestHome({ prefix: 'machine-endpoint-proof-' }, async ({ homeDir }) => {
         const lifecycleOrder: string[] = [];
         const loopbackApp = fastify();
         const stopPeerMediationLoopbackServer = vi.fn(async () => {
@@ -2989,8 +3068,9 @@ describe('bootstrapMachineSyncRuntime', () => {
         };
         // Test harness boundary: bootstrap accepts the concrete ApiMachineClient class, so this fixture supplies only methods the bootstrap path calls.
         const connectedApiMachine = fakeConnectedApiMachine as unknown as ConnectedApiMachineForBootstrap;
-        const machine: Machine = {
+        const encryptedMachine: Machine = {
             id: 'machine-1',
+            encryptionMode: 'e2ee',
             encryptionKey: new Uint8Array(32).fill(7),
             encryptionVariant: 'legacy',
             metadata: null,
@@ -2998,6 +3078,8 @@ describe('bootstrapMachineSyncRuntime', () => {
             daemonState,
             daemonStateVersion: 1,
         };
+        const { encryptionKey: _key, encryptionVariant: _variant, ...plainMachineFields } = encryptedMachine;
+        const machine: Machine = turnEncryptionOn ? { ...plainMachineFields, encryptionMode: 'plain' } : encryptedMachine;
         // Keep the capability fold/publication real; avoid unrelated constructor
         // RPC registration while the transport fixture controls bootstrap lifecycle.
         Object.setPrototypeOf(fakeConnectedApiMachine, ApiMachineClient.prototype);
@@ -3023,10 +3105,41 @@ describe('bootstrapMachineSyncRuntime', () => {
             bindPort: await reserveEphemeralPort(), listenerClasses: ['loopback_http'],
         });
 
+        const readerCredentials: StoredCredentials = {
+            token: `header.${Buffer.from(JSON.stringify({ sub: 'account_1' })).toString('base64url')}.signature`,
+            encryption: keyKind === 'contentKey'
+                ? { type: 'legacy', secret: new Uint8Array(32).fill(7) }
+                : { type: 'rotatedContent', contentRoot: new Uint8Array(32).fill(7), recoveryLocator: new Uint8Array(32).fill(8) },
+        };
+        const contentRoot = new Uint8Array(32).fill(7);
+        const homeId = 'home-1';
+        const accountId = 'account_1';
+        const restricted = keyKind === 'installationSignature';
+        const bindInstallation = async (identity: Awaited<ReturnType<typeof readOrCreateInstallationIdentity>>) => {
+            const installationPublicKey = Buffer.from(identity.publicKey, 'base64url');
+            const recipient = await createXWingDraft11Recipient(randomBytes(32));
+            return {
+                installationId: identity.installationId,
+                installationPublicKey: installationPublicKey.toString('base64'),
+                installationXWingPublicKey: Buffer.from(recipient.publicKey).toString('base64url'),
+                installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot, randomBytes, restricted: true,
+                    target: { homeId, accountId, machineId: machine.id, installationId: identity.installationId,
+                        installationPublicKey, installationXWingPublicKey: recipient.publicKey } }),
+            };
+        };
+        const installation = restricted ? await bindInstallation(await readOrCreateInstallationIdentity()) : undefined;
+        const credentials = installation ? { token: `header.${Buffer.from(JSON.stringify({
+            sub: accountId, sid: 'restricted-sign-in',
+            restrictedMachine: { v: 1, homeId, machineId: machine.id, installationId: installation.installationId },
+            provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
+        })).toString('base64url')}.signature`, encryption: null }
+            : turnEncryptionOn ? { ...readerCredentials, accountE2eeCustody: 'historical' as const } : readerCredentials;
+        if (turnEncryptionOn) await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
         const result = await bootstrapMachineSyncRuntime({
             cliVersion: '0.0.0-test',
             machineId: 'machine-1',
             machine,
+            credentials,
             preferredHost: 'host.local',
             happyHomeDir: '/tmp/happy-home',
             happyLibDir: '/tmp/happy-lib',
@@ -3082,6 +3195,12 @@ describe('bootstrapMachineSyncRuntime', () => {
         const connectOptions = connectOptionsRef.current;
         if (!connectOptions?.onConnect) throw new Error('expected machine connect options');
         await connectOptions.onConnect();
+        if (turnEncryptionOn) {
+            expect(daemonState.peerMediation?.iroh?.endpointProof).toBeUndefined();
+            expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, credentials.token, 'active')).toBe(true);
+            Reflect.set(fakeConnectedApiMachine, 'machine', encryptedMachine);
+            await result.refreshPeerMediationEndpointPublication?.();
+        }
 
         const voiceConsumers = result.roleActivations?.voiceBinaryConsumers;
         expect(result.roleActivations?.get('voice')).not.toBeNull();
@@ -3246,6 +3365,62 @@ describe('bootstrapMachineSyncRuntime', () => {
                 iroh: { endpoint: machineIrohRuntime.endpoint },
             },
         });
+        const codec = createMachineContentCodec(machine);
+        const published = StoredMachinePublishedDaemonStateV1Schema.parse(codec.decodeStored(codec.encodeStored(daemonState)));
+        const iroh = published.peerMediation?.iroh;
+        expect(iroh?.endpointProof).toEqual({ [keyKind]: expect.any(String) });
+        if (!iroh) throw new Error('Expected the endpoint publication');
+        const publication = {
+            id: machine.id, accountMode: 'e2ee' as const, access: undefined, installation,
+            opened: { encryptionMode: 'e2ee' as const, daemonState: published },
+            operationProtocolCapabilities: undefined, operationProtocolCapabilitiesRevision: undefined,
+        };
+        const currentReaderCredentials = turnEncryptionOn ? credentials : readerCredentials;
+        if (turnEncryptionOn) {
+            await expect(readMachineCarrierPublication({
+                client: { getMachine: async (_id, options) => {
+                    expect(options.accountKeys && readAccountE2eeCustody(options.accountKeys)).toBe('active');
+                    return publication;
+                } },
+                machineId: machine.id, actingAccountId: accountId, reader: { credentials: currentReaderCredentials, homeId },
+            })).resolves.toMatchObject({ expectedRemoteEndpointId: iroh.endpoint.endpointId });
+        }
+        const reader = { credentials: currentReaderCredentials, homeId,
+            activeKeys: await readCliInstalledActiveAccountKeys(currentReaderCredentials) };
+        const expectRefusal = (candidate: Parameters<typeof readExpectedMachineEndpoint>[0]) => {
+            expect(() => readExpectedMachineEndpoint(candidate, accountId, reader))
+                .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+        };
+        expect(readExpectedMachineEndpoint(publication, accountId, reader)).toBe(iroh.endpoint.endpointId);
+        expectRefusal({ ...publication, id: 'another-machine' });
+        for (const changed of [{ ...iroh, endpoint: { ...iroh.endpoint, endpointId: 'b'.repeat(64) } }, { endpoint: iroh.endpoint }]) {
+            const unconfirmed = { ...publication, opened: { ...publication.opened,
+                daemonState: { ...published, peerMediation: { ...published.peerMediation, iroh: changed } } } };
+            expectRefusal(unconfirmed);
+            expect(readExpectedMachineEndpoint(unconfirmed, accountId, reader, 'another-account')).toBe(changed.endpoint.endpointId);
+            const reportedForeign = { ...unconfirmed, access: {
+                custodian: { accountId: 'another-account', displayName: 'Another Account' },
+                role: 'manage' as const, resourceMode: 'e2ee' as const, accessState: 'ready' as const,
+            } };
+            expect(readExpectedMachineEndpoint(reportedForeign, accountId, reader)).toBe(changed.endpoint.endpointId);
+            expect(() => readExpectedMachineEndpoint(reportedForeign, accountId, reader, accountId))
+                .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+            expect(readExpectedMachineEndpoint({ ...unconfirmed, accountMode: 'plain' }, accountId, reader)).toBeUndefined();
+            if (installation) expect(readExpectedMachineEndpoint(unconfirmed, accountId, { credentials, homeId, activeKeys: undefined })).toBe(changed.endpoint.endpointId);
+        }
+        if (installation) {
+            const dataKey = { type: 'dataKey' as const, publicKey: new Uint8Array(32).fill(10), machineKey: new Uint8Array(32).fill(11) };
+            const dataKeyReader = (root?: Uint8Array) => {
+                const credentials = { token: readerCredentials.token, encryption: { ...dataKey, contentRoot: root } };
+                return { homeId, credentials, activeKeys: credentials };
+            };
+            expect(readExpectedMachineEndpoint(publication, accountId, dataKeyReader(contentRoot))).toBe(iroh.endpoint.endpointId);
+            expect(() => readExpectedMachineEndpoint(publication, accountId, dataKeyReader()))
+                .toThrow(expect.objectContaining({ code: MACHINE_ENDPOINT_PROOF_REQUIRED }));
+            const { installationKeySelfBindingV1: _binding, ...unboundInstallation } = installation;
+            expectRefusal({ ...publication, installation: unboundInstallation });
+            expectRefusal({ ...publication, installation: await bindInstallation(await readOrCreateInstallationIdentity(join(homeDir, 'another-installation.json'))) });
+        }
 
         await result.stopMachineIrohAcceptor();
         await expect(readCapabilities()).resolves.toBeNull();
@@ -3262,6 +3437,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         ]);
         expect(stopPeerMediationLoopbackServer).toHaveBeenCalledOnce();
         await result.roleActivations?.stop();
+    });
     });
 
     it.each([true, false])('withdraws a stale Iroh endpoint when peer mediation loopback starts: %s', async (loopbackStarts) => {
@@ -3617,7 +3793,7 @@ describe('bootstrapMachineSyncRuntime', () => {
         setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
             settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
         onTestFinished(() => resetActiveAccountSettingsSnapshotForTests());
-        const installation = readOrCreateInstallationIdentitySync();
+        const installation = await readOrCreateInstallationIdentity();
         const attribution = { serverId: 'fixture-home', machineId: 'machine-k5', installationId: installation.installationId, accountId: 'foreign-requester' };
         const requesterCustody = principal !== 'owner'
             ? await createRequesterSessionCredentialCustody({ happyHomeDir: homeDir, sessionId: 'startup-orphan', attribution,
@@ -3688,10 +3864,11 @@ describe('bootstrapMachineSyncRuntime', () => {
             return 'published' as const;
         });
         const stopSessionForRemoval = vi.fn(async (_sessionId: string) => ({ status: 'stopped' as const }));
-        let onDeletedSession: ((change: Readonly<{ sessionId: string }>) => void | Promise<void>) | undefined;
+        type SessionDeletedListener = Parameters<ConnectedApiMachineForBootstrap['onSessionDeletedChange']>[0];
+        let onDeletedSession: SessionDeletedListener | undefined;
         const fakeConnectedApiMachine = {
             ...createApiMachineTransportFixture(),
-            onSessionDeletedChange: vi.fn((listener: (change: Readonly<{ sessionId: string }>) => void | Promise<void>) => {
+            onSessionDeletedChange: vi.fn((listener: SessionDeletedListener) => {
                 onDeletedSession = listener;
                 return () => { onDeletedSession = undefined; };
             }),
@@ -3776,7 +3953,8 @@ describe('bootstrapMachineSyncRuntime', () => {
         const onConnect = connectOptionsRef.current?.onConnect;
         if (!onConnect) throw new Error('expected machine connect options');
         if (!onDeletedSession) throw new Error('expected managed directory deletion subscription');
-        await onDeletedSession({ sessionId: 'deleted-session' });
+        await onDeletedSession({ sessionId: 'deleted-session', cursor: 1,
+            accountScope: { activeServerDir: configuration.activeServerDir, accountSubject: 'machine-owner' } });
         expect(stopSessionForRemoval).toHaveBeenCalledWith('deleted-session');
         // This obligation appears after bootstrap; reconnect must discover the
         // canonical marker rather than relying on the initial in-memory list.

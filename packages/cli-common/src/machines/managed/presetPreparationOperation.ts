@@ -1,6 +1,8 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readManagedMachinePresetPreparationPreferenceV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ManagedMachinePresetV1, PresetMutationResultV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { ManagedMachinePresetPreparedV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { ManagedNativeOperationReferenceV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1,
   projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetPreparationV1, withManagedMachinePresetRecipientDataKeyV1,
@@ -11,7 +13,8 @@ import { PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1,
   type MachineProvisionerPreparationBuildInputV1, type MachineProvisionerPreparationBuildResultV1,
   type MachineProvisionerPreparationInspectInputV1, type MachineProvisionerPreparationInspectResultV1,
   type MachineProvisionerPreparationDestroyInputV1, type MachineProvisionerPreparationDestroyResultV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisionerPreparationSchemas';
-import { createManagedMachinePresetPreparationBindingV1, readManagedMachinePresetPreparationV1 } from './presetPreparation.js';
+import { createManagedMachinePresetPreparationBindingV1, hasManagedMachinePresetPreviousImageCleanupFailureV1,
+  readManagedMachinePresetPreparationV1 } from './presetPreparation.js';
 import { createManagedNativeObservationWait } from './nativeObservationWait.js';
 import { createPresetPreparationProgress, type ManagedMachinePresetPreparationProgressV1 } from './presetPreparationProgress.js';
 import type { ManagedMachinePresetPreparationBuildCompositionV1 } from './presetPreparationBuildInput.js';
@@ -50,6 +53,9 @@ export type ManagedMachinePresetPreparationOperationInputV1 = Readonly<{
   credentialConfigurations: ManagedMachinePresetPreparedV1['binding']['credentialConfigurations'];
   /** Current canonical supplier metadata; permits adoption without composing archives. */
   cliIdentity?: string;
+  automaticRebuild?: true;
+  /** An interrupted daemon leaves the admitted build for inspection on its next start. */
+  daemonShutdownSignal?: AbortSignal;
   /** Archive removes the incumbent image without composing a replacement. */
   cleanupOnly?: boolean;
   /** Canonical Machine availability established that the original cleanup host is permanently gone. */
@@ -63,6 +69,7 @@ export type ManagedMachinePresetPreparationOperationInputV1 = Readonly<{
   native: ManagedMachinePresetPreparationNativeV1;
 }>;
 export type ManagedMachinePresetPreparationOperationResultV1 =
+  | Readonly<{ kind: 'unchanged' }>
   | Readonly<{ kind: 'ready' | 'pending' | 'unknown' | 'failed' | 'cancelled'; revision: number; prepared: ManagedMachinePresetPreparedV1 }>
   | Readonly<{ kind: 'conflict'; currentRevision: number;
     /** Provider-owned refs returned after a conflicting write, not durable private state. */
@@ -141,7 +148,9 @@ function result(current: OpenPreset, kind: SettledKind): OperationResult {
 
 function nativeFailure(outcome: Pick<ManagedMachinePresetPreparedV1, 'code' | 'nativeCause'>,
   prepared: ManagedMachinePresetPreparedV1) {
-  if (outcome.nativeCause !== undefined) return { code: outcome.code, nativeCause: outcome.nativeCause };
+  if (outcome.nativeCause !== undefined || outcome.code === 'native_delete_blocked') {
+    return { code: outcome.code, nativeCause: outcome.nativeCause };
+  }
   return prepared.nativeCause === undefined ? { code: outcome.code }
     : { code: prepared.code ?? outcome.code, nativeCause: prepared.nativeCause };
 }
@@ -176,13 +185,16 @@ export async function advanceManagedMachinePresetPreparationOperationV1(
 
 async function advanceOperation(input: OperationInput, current: OpenPreset,
   capturedContent = current.content, signal?: AbortSignal,
-  progress = createPresetPreparationProgress(input.onProgress), builtFromRevision = input.expectedRevision): Promise<OperationResult> {
+  progress = createPresetPreparationProgress(input.onProgress), builtFromRevision = input.expectedRevision,
+  previousImage?: ManagedMachinePresetPreparedV1['previousImage']): Promise<OperationResult> {
   const prior = current.content.prepared;
   const incumbent = prior?.operationId === input.operationId ? prior : undefined;
-  if (prior && !incumbent && !(prior.status === 'cancelled' && !prior.artifact && !prior.nativeOperationRef)) {
+  if (prior && !incumbent && !previousImage
+    && !(prior.status === 'cancelled' && !prior.artifact && !prior.nativeOperationRef && !prior.previousImage)) {
     return { kind: 'conflict', currentRevision: current.preset.revision };
   }
-  if (incumbent?.status === 'ready' || incumbent?.status === 'failed' || incumbent?.status === 'cancelled') return result(current, incumbent.status);
+  const incumbentStatus = incumbent?.status;
+  if (incumbentStatus === 'ready' || incumbentStatus === 'failed' || incumbentStatus === 'cancelled') return result(current, incumbentStatus);
 
   let nativeResult: MachineProvisionerPreparationBuildResultV1 | MachineProvisionerPreparationInspectResultV1;
   if (incumbent) {
@@ -199,10 +211,13 @@ async function advanceOperation(input: OperationInput, current: OpenPreset,
     }
     progress.start('prepare-inputs');
     const composition = await input.composeBuild(capturedContent);
-    if (signal?.aborted && prior?.status === 'cancelled' && !prior.artifact && !prior.nativeOperationRef) {
+    if (input.automaticRebuild && previousImage && (composition.input.cli.identity === previousImage.cliIdentity
+      || composition.input.cli.identity === prior?.binding.cliIdentity)) return { kind: 'unchanged' };
+    if (signal?.aborted && prior && (previousImage || prior.status === 'cancelled' && !prior.artifact && !prior.nativeOperationRef)) {
       return result(current, 'cancelled');
     }
     const building: ManagedMachinePresetPreparedV1 = { operationId: input.operationId, status: 'building', builtFromRevision,
+      ...(previousImage === undefined ? {} : { previousImage }),
       cliBinaryPath: composition.input.cli.binaryPath,
       ...(composition.bakedSetup === undefined ? {} : { buildSetup: composition.bakedSetup }),
       binding: createManagedMachinePresetPreparationBindingV1({ content: { ...capturedContent, launch: capturedContent.launch },
@@ -211,20 +226,26 @@ async function advanceOperation(input: OperationInput, current: OpenPreset,
         credentialConfigurations: input.credentialConfigurations }) };
     const persisted = await persist(input, current, building, 'pending', input.expectedRevision);
     if (!('prepared' in persisted)) return persisted;
+    if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
     if (signal?.aborted) return await cancelOperation(input, current);
     progress.start('build-image');
     try {
       nativeResult = await input.native.build({ operationId: input.operationId, input: composition.input }, root(current));
     } catch (error) {
+      if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
       if (error instanceof ManagedMachineNativeEffectGuardRefusal) {
         // The native handler did not start. Keep that fact in the preset so
         // later Archive never has to infer absence from a lost response.
         const nativeCause = error.details?.kind === 'managedNative' ? error.details.nativeCause : undefined;
         const failed = await persist(input, current, { ...building, status: 'failed', code: error.code,
           ...(nativeCause === undefined ? {} : { nativeCause }) }, 'failed');
-        if (!('prepared' in failed)) return failed;
+        if (!('prepared' in failed) || previousImage) return failed;
       }
-      throw error;
+      if (!previousImage) throw error;
+      // The response can be lost after allocation. Inspect the admitted build
+      // by the same native identity before deciding that it failed.
+      nativeResult = await input.native.inspect({ operationId: input.operationId,
+        launch: building.binding.configuration.launch.choices }, root(current));
     }
   }
   const prepared = current.content.prepared!;
@@ -240,8 +261,11 @@ async function advanceOperation(input: OperationInput, current: OpenPreset,
       return saved;
     }
     case 'pending': return await persist(input, current, { ...prepared, status: 'building', nativeOperationRef: nativeResult.nativeOperationRef }, 'pending');
-    case 'unknown': return await persist(input, current, { ...prepared, status: 'building', ...nativeFailure(nativeResult, prepared),
-      nativeOperationRef: nativeResult.nativeOperationRef }, 'unknown');
+    case 'unknown': {
+      const blocked = nativeResult.code === 'native_delete_blocked';
+      return await persist(input, current, { ...prepared, status: blocked ? 'failed' : 'building', ...nativeFailure(nativeResult, prepared),
+        nativeOperationRef: nativeResult.nativeOperationRef }, blocked ? 'failed' : 'unknown');
+    }
     case 'refused': progress.finish('failed'); return await persist(input, current, { ...prepared, status: 'failed', ...nativeFailure(nativeResult, prepared) }, 'failed');
     case 'failed': progress.finish('failed'); return await persist(input, current, { ...prepared, status: 'failed', ...nativeFailure(nativeResult, prepared),
       nativeOperationRef: nativeResult.nativeOperationRef }, 'failed');
@@ -260,6 +284,10 @@ export async function cancelManagedMachinePresetPreparationOperationV1(
 
 /** Definite refusal and settled absence need no provider to clean up. */
 export function managedMachinePresetPreparationNeedsNativeCleanupV1(prepared: ManagedMachinePresetPreparedV1): boolean {
+  return prepared.previousImage !== undefined || needsCurrentImageCleanup(prepared);
+}
+
+function needsCurrentImageCleanup(prepared: ManagedMachinePresetPreparedV1): boolean {
   return Boolean(prepared.artifact || prepared.nativeOperationRef)
     || prepared.status !== 'failed' && prepared.status !== 'cancelled';
 }
@@ -290,7 +318,7 @@ async function cancelOperation(input: OperationInput, current: OpenPreset, expec
   let prepared = current.content.prepared;
   if (!prepared || prepared.operationId !== input.operationId) return { kind: 'conflict', currentRevision: current.preset.revision };
   if (expectedRevision !== undefined && !prepared.artifact && !prepared.nativeOperationRef
-    && managedMachinePresetPreparationNeedsNativeCleanupV1(prepared)) {
+    && needsCurrentImageCleanup(prepared)) {
     // Establish this new replacement's original revision before even recovery
     // inspection. Keep building/no-ref distinct from confirmed absence.
     const admitted = await persist(input, current, prepared, 'pending', expectedRevision);
@@ -298,7 +326,7 @@ async function cancelOperation(input: OperationInput, current: OpenPreset, expec
     prepared = admitted.prepared;
     expectedRevision = undefined;
   }
-  if (!managedMachinePresetPreparationNeedsNativeCleanupV1(prepared)) {
+  if (!needsCurrentImageCleanup(prepared)) {
     // A definite build refusal creates failed/no-ref: its contract guarantees
     // no native side effect. Ambiguous work remains building/unknown instead.
     if (prepared.status === 'failed') {
@@ -336,12 +364,40 @@ async function cancelOperation(input: OperationInput, current: OpenPreset, expec
     case 'unknown': {
       // Archive can hide the preset after observed absence. Keep the reference
       // so Restore and a later cleanup can still account for a late publication.
-      const kind = input.cleanupOnly && nativeResult.code === PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1
-        ? 'cancelled' : 'unknown';
+      const kind = nativeResult.code === 'native_delete_blocked' ? 'failed'
+        : input.cleanupOnly && nativeResult.code === PREPARATION_ARTIFACT_ABSENT_BUILD_UNCONFIRMED_CODE_V1 ? 'cancelled' : 'unknown';
       return await persist(input, current, { ...cancelled.prepared, ...nativeFailure(nativeResult, cancelled.prepared),
         nativeOperationRef: nativeResult.nativeOperationRef }, kind);
     }
     case 'refused': return await persist(input, current, { ...cancelled.prepared, ...nativeFailure(nativeResult, cancelled.prepared) }, 'failed');
+  }
+}
+
+/** The replacement stays recorded until the original image's owner confirms cleanup. */
+async function retirePreviousImage(input: OperationInput, current: OpenPreset, kind: 'ready' | 'cancelled'): Promise<OperationResult> {
+  const prepared = current.content.prepared!;
+  const previous = prepared.previousImage;
+  if (!previous) return result(current, kind);
+  const { previousImage: _retired, ...remaining } = prepared;
+  if (sameStrictJsonValue(previous.artifact, prepared.artifact)) return await persist(input, current, remaining, kind);
+  const destroyed = await input.native.destroy({ artifact: previous.artifact,
+    ...(previous.nativeOperationRef === undefined ? {} : { nativeOperation: previous.nativeOperationRef }),
+  }, { ...root(current), operationId: previous.operationId });
+  switch (destroyed.kind) {
+    case 'confirmed': {
+      const { code: _code, nativeCause: _cause, ...settled } = remaining;
+      return await persist(input, current, settled, kind);
+    }
+    case 'pending':
+    case 'unknown': {
+      const blocked = destroyed.kind === 'unknown' && destroyed.code === 'native_delete_blocked';
+      return await persist(input, current, { ...prepared, previousImage: {
+        ...previous, nativeOperationRef: ManagedNativeOperationReferenceV1Schema.parse(destroyed.nativeOperationRef),
+      }, ...(destroyed.kind === 'unknown' && (blocked || kind === 'cancelled') ? nativeFailure(destroyed, prepared) : {}) },
+      blocked ? 'failed' : destroyed.kind);
+    }
+    // Report failed cleanup without changing the usable replacement's status.
+    case 'refused': return await persist(input, current, { ...prepared, code: destroyed.code, nativeCause: destroyed.nativeCause }, 'failed');
   }
 }
 
@@ -365,9 +421,12 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
   let current = initial;
   const progress = createPresetPreparationProgress(input.onProgress);
   const follow = async (request: OperationInput, cancelling = input.signal?.aborted === true,
-    expectedRevision?: number, capturedContent?: ManagedMachinePresetContentV1): Promise<OperationResult> => {
+    cleanup?: Readonly<{ expectedRevision: number; retirePrevious?: boolean }>,
+    capturedContent?: ManagedMachinePresetContentV1, previousImage?: ManagedMachinePresetPreparedV1['previousImage']): Promise<OperationResult> => {
+    let expectedRevision = cleanup?.expectedRevision;
     let first = true;
     for (;;) {
+      if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
       try {
         if (!first) {
           const next = await readPreset(request);
@@ -388,8 +447,12 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
         return result(current, 'cancelled');
       }
       try {
-        const outcome = cancelling ? await cancelOperation(request, current, expectedRevision)
-          : await advanceOperation(request, current, capturedContent, input.signal, progress, input.expectedRevision);
+        let outcome = cancelling ? await cancelOperation(request, current, expectedRevision)
+          : await advanceOperation(request, current, capturedContent, input.signal, progress, input.expectedRevision, previousImage);
+        if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
+        if (outcome.kind === 'ready' || outcome.kind === 'cancelled' && cancelling && cleanup?.retirePrevious) {
+          outcome = await retirePreviousImage(request, current, outcome.kind);
+        }
         expectedRevision = undefined;
         if (!cancelling && input.signal?.aborted) { cancelling = true; continue; }
         if (!cancelling && outcome.kind === 'cancelled'
@@ -399,15 +462,16 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
         }
         if (outcome.kind !== 'pending' && outcome.kind !== 'unknown') {
           if (cancelling || outcome.kind === 'cancelled') progress.finish('cancelled');
-          else if (outcome.kind !== 'ready') progress.finish('failed');
+          else if (outcome.kind !== 'ready' && outcome.kind !== 'unchanged') progress.finish('failed');
           return outcome;
         }
         await (cancelling ? cleanupWait : wait)();
       } catch (error) {
+        if (input.daemonShutdownSignal?.aborted) return { kind: 'refused', code: 'cancelled' };
         progress.finish(input.signal?.aborted ? 'cancelled' : 'failed');
         if (!cancelling && input.signal?.aborted) { cancelling = true; continue; }
         if (!cancelling && current.content.prepared?.operationId === request.operationId
-          && current.content.prepared.status === 'building') {
+          && current.content.prepared.status === 'building' && !current.content.prepared.previousImage) {
           // A thrown native failure can follow allocation before a response
           // supplied its reference. The original admission still owns cleanup.
           try { await follow(request, true); } catch {
@@ -427,10 +491,20 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
       return await persist(input, current, { ...incumbent, status: 'cancelled', code: 'preparation_cleanup_required' },
         'cancelled', input.expectedRevision);
     }
-    return await follow({ ...input, operationId: incumbent.operationId }, true, input.expectedRevision);
+    return await follow({ ...input, operationId: incumbent.operationId }, true, { expectedRevision: input.expectedRevision, retirePrevious: true });
+  }
+  if (input.automaticRebuild) {
+    if (input.expectedRevision !== initial.preset.revision) return { kind: 'conflict', currentRevision: initial.preset.revision };
+    if (!incumbent || !input.cliIdentity || !input.machineId || incumbent.binding.machineId !== input.machineId) {
+      return { kind: 'unchanged' };
+    }
+    const status = incumbent?.status;
+    if (incumbent.code === 'native_delete_blocked' || hasManagedMachinePresetPreviousImageCleanupFailureV1(incumbent)) return { kind: 'unchanged' };
+    if (input.cliIdentity === incumbent.binding.cliIdentity && status !== 'building'
+      && !(status === 'ready' && incumbent.previousImage)) return { kind: 'unchanged' };
   }
   if (!incumbent || incumbent.operationId === input.operationId
-    || incumbent.status === 'cancelled' && !incumbent.artifact && !incumbent.nativeOperationRef) {
+    || incumbent?.status === 'cancelled' && !incumbent.artifact && !incumbent.nativeOperationRef && !incumbent.previousImage) {
     return await follow(input);
   }
   if (input.readDestroyExecution && input.machineId) {
@@ -442,7 +516,7 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
   }
   const capturedContent = initial.content;
   let cleanupRevision = input.expectedRevision;
-  if (incumbent.status === 'building') {
+  if (incumbent?.status === 'building') {
     if (input.expectedRevision !== initial.preset.revision) {
       return { kind: 'conflict', currentRevision: initial.preset.revision };
     }
@@ -450,6 +524,8 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
     // again while its outcome is unknown (O-MACH 2026-11-16 07:18).
     const recovered = await follow({ ...input, operationId: incumbent.operationId });
     if (recovered.kind !== 'ready' && recovered.kind !== 'failed') return recovered;
+    if (recovered.kind === 'failed' && (hasManagedMachinePresetPreviousImageCleanupFailureV1(recovered.prepared)
+      || input.automaticRebuild && recovered.prepared.binding.cliIdentity === input.cliIdentity)) return recovered;
     if (recovered.kind === 'ready' && input.cliIdentity !== undefined
       && readManagedMachinePresetPreparationV1({ content: { ...capturedContent, prepared: recovered.prepared },
         cliIdentity: input.cliIdentity, preparationDefaults: input.preparationDefaults,
@@ -465,7 +541,50 @@ async function settleOpenedPreparation(input: OperationInput & Readonly<{ signal
   if (readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch?.provider, capturedContent.preparation, input.preparationDefaults)?.enabled !== true || !capturedContent.launch || !input.composeBuild || !input.machineId) {
     return { kind: 'refused', code: 'invalid_request' };
   }
-  const cleanup = await follow({ ...input, operationId: incumbent.operationId }, true, cleanupRevision);
+  const preparation = current.content.prepared!;
+  const preference = readManagedMachinePresetPreparationPreferenceV1(capturedContent.launch.provider, capturedContent.preparation, input.preparationDefaults);
+  if (hasManagedMachinePresetPreviousImageCleanupFailureV1(preparation)) {
+    if (cleanupRevision !== current.preset.revision) return { kind: 'conflict', currentRevision: current.preset.revision };
+    return await follow({ ...input, operationId: preparation.operationId });
+  }
+  if (preference?.whenHappierUpdates === 'rebuild-automatically' && input.cliIdentity !== undefined
+    && preparation.binding.machineId === input.machineId) {
+    const selection = readManagedMachinePresetPreparationV1({ content: { ...capturedContent, prepared: preparation },
+      cliIdentity: input.cliIdentity, preparationDefaults: input.preparationDefaults,
+      credentialConfigurations: input.credentialConfigurations });
+    if (preparation.binding.cliIdentity === input.cliIdentity) {
+      if (preparation.previousImage && preparation.status === 'ready') {
+        return await follow({ ...input, operationId: preparation.operationId });
+      }
+      if (input.automaticRebuild) return { kind: 'unchanged' };
+    }
+    const previousImage = selection.kind !== 'cold' && preparation.status === 'ready' ? {
+      operationId: preparation.operationId, artifact: selection.artifact,
+      ...(preparation.nativeOperationRef === undefined ? {} : { nativeOperationRef: preparation.nativeOperationRef }),
+      cliIdentity: preparation.binding.cliIdentity, cliBinaryPath: selection.binaryPath, bakedSetup: selection.bakedSetup,
+    } : selection.kind !== 'cold' ? preparation.previousImage : undefined;
+    if (previousImage) {
+      if (preparation.previousImage && preparation.status === 'ready') {
+        // Finish a prior ready build's cleanup before replacing it again.
+        const ready = await follow({ ...input, operationId: preparation.operationId });
+        if (ready.kind !== 'ready' || ready.prepared.previousImage) return ready;
+        const saved = await readPreset(input);
+        if ('kind' in saved) return saved;
+        if (saved.content.prepared?.operationId !== preparation.operationId) {
+          return { kind: 'conflict', currentRevision: saved.preset.revision };
+        }
+        current = saved;
+        cleanupRevision = saved.preset.revision;
+      } else if (preparation.previousImage) {
+        const cleaned = await follow({ ...input, operationId: preparation.operationId }, true, { expectedRevision: cleanupRevision });
+        if (cleaned.kind !== 'cancelled' || input.signal?.aborted) return cleaned;
+        cleanupRevision = cleaned.revision;
+      }
+      return await follow({ ...input, expectedRevision: cleanupRevision }, false, undefined, capturedContent, previousImage);
+    }
+  }
+  if (input.automaticRebuild) return { kind: 'unchanged' };
+  const cleanup = await follow({ ...input, operationId: incumbent.operationId }, true, { expectedRevision: cleanupRevision, retirePrevious: true });
   if (cleanup.kind !== 'cancelled' || input.signal?.aborted) return cleanup;
   const next = await readPreset(input);
   if ('kind' in next) return next;
@@ -488,10 +607,11 @@ export async function archiveManagedMachinePreset<T>(input: Readonly<{
   resolveCleanup(prepared: ManagedMachinePresetPreparedV1): Promise<
     Readonly<{ invoke: ManagedNativeInvocation }> | Readonly<{ unavailable: NonNullable<OperationInput['cleanupUnavailable']> }>>;
   archive(expectedRevision: number): Promise<T>;
-}>): Promise<T | Extract<OperationResult, { kind: 'refused' | 'conflict' }>> {
+  withShareWithdrawal: <Result>(preset: Pick<ManagedMachinePresetV1, 'id' | 'owner'>, archive: () => Promise<Result>) => Promise<Result | ActionExecuteFailure>;
+}>): Promise<T | ActionExecuteFailure | Extract<OperationResult, { kind: 'refused' | 'conflict' }>> {
   const preset = await input.storage.read();
   if (preset.revision !== input.expectedRevision) return { kind: 'conflict', currentRevision: preset.revision };
-  return await input.withCustody(preset, async custody => {
+  const archive = () => input.withCustody(preset, async (custody): Promise<T | Extract<OperationResult, { kind: 'refused' | 'conflict' }>> => {
     const opened = await openManagedMachinePresetForPreparation(preset, custody);
     if ('kind' in opened) throw new ManagedMachineControllerError(opened.code);
     const prepared = opened.content.prepared;
@@ -508,7 +628,10 @@ export async function archiveManagedMachinePreset<T>(input: Readonly<{
         destroy: async body => MachineProvisionerPreparationDestroyResultV1Schema.parse(await invoke('preparationDestroy', body, {})),
       } }, opened);
     if (outcome.kind === 'conflict' || outcome.kind === 'refused') return outcome;
-    if (outcome.kind !== 'cancelled') throw new ManagedMachineControllerError(outcome.prepared.code ?? 'native_intent_unconfirmed');
+    if (outcome.kind === 'unchanged') return { kind: 'refused', code: 'invalid_request' };
+    if (outcome.kind !== 'cancelled') throw new ManagedMachineControllerError(outcome.prepared.code ?? 'native_intent_unconfirmed', undefined,
+      outcome.prepared.nativeCause ? { kind: 'managedNative', nativeCause: outcome.prepared.nativeCause } : undefined);
     return await input.archive(outcome.revision);
   });
+  return await input.withShareWithdrawal(preset, archive);
 }

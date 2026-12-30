@@ -213,9 +213,6 @@ vi.mock('@/sync/domains/session/control/localControlSwitch', async (importOrigin
     ...await importOriginal<typeof import('@/sync/domains/session/control/localControlSwitch')>(),
   shouldRenderChatTimelineForSession: () => true,
 }));
-vi.mock('@/sync/domains/automations/automationSessionLink', () => ({
-  countEnabledAutomationDefinitionsLinkedToSession: () => 0,
-}));
 vi.doUnmock('@/sync/domains/state/storage');
 vi.doUnmock('@/hooks/session/useDraft');
 vi.doUnmock('@/agents/registry/registryUiBehavior');

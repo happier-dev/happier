@@ -7,6 +7,8 @@ export type VoiceAgentRequestHook = (
     requestKind: AgentRequestKind,
     toolName: string,
     toolArgs: unknown,
+    turnId?: string,
+  requestCreatedAt?: number,
 ) => void;
 
 let registeredOnAgentRequest: VoiceAgentRequestHook | null = null;

@@ -19,7 +19,7 @@ describe('Provider Settings present-user approval policy', () => {
       context: { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } });
     expect(decision).toMatchObject({ required: false, uiConfirmationRequired: true });
   }, 60_000);
-  it('honors declared local confirmation for every Provider, connected-service, pool and Saved Secret UI family', async () => {
+  it('keeps direct Provider, connected-service, pool and Saved Secret reviews local', async () => {
     const { PROVIDER_ACTION_IDS_V1 } = await import('../providers/providerActionIdsV1.js');
     const { CONNECTED_SERVICE_CONFIGURATION_ACTION_IDS_V1 } = await import('../connect/configurationActionIdsV1.js');
     const { PERSONAL_SAVED_SECRET_ACTION_IDS_V1 } = await import('../account/settings/personalSavedSecretActionIdsV1.js');
@@ -33,12 +33,8 @@ describe('Provider Settings present-user approval policy', () => {
     for (const actionId of reached) {
       const spec = getActionSpec(actionId);
       const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
-      const declaredConfirmation = spec.approvalPolicy?.uiConfirmationForInput?.(undefined)
-        ?? (spec.approvalPolicy?.uiConfirmation === 'policy'
-          || spec.approvalPolicy?.uiConfirmation !== 'direct' && spec.irreversible === true);
       const decision = resolveActionApprovalRouting({ actionId, spec, context });
       expect(decision.required, actionId).toBe(false);
-      expect(decision.uiConfirmationRequired === true, actionId).toBe(declaredConfirmation);
       const confirmed = resolveActionApprovalRouting({ actionId, spec, context: {
         ...context, presentUserConfirmation: { actionId },
       } });
@@ -49,20 +45,31 @@ describe('Provider Settings present-user approval policy', () => {
       expect(confirmed.uiConfirmationRequired, actionId).toBe(personOnly ? true : undefined);
     }
   }, 60_000);
-  it.each(['providers.connections.enable_detected', 'providers.connections.endpoint.set', 'providers.connections.secrets.bind', 'teams.credentials.delete'] as const)(
-    'retains the designed local confirmation for %s until that exact confirmation completes', async actionId => {
+  it.each(['providers.connections.enable_detected', 'providers.connections.secrets.bind'] as const)(
+    'runs %s on the person’s app press and presents their saved Ask', async actionId => {
+      const { ActionsSettingsV1Schema } = await import('./actionSettings.js');
       const { getActionSpec } = await import('./actionSpecs.js');
       const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
       const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
       const args = { actionId, spec: getActionSpec(actionId), context };
-      expect(resolveActionApprovalRouting(args)).toMatchObject({ required: false, uiConfirmationRequired: true });
-      const confirmed = resolveActionApprovalRouting({ ...args, context: {
-        ...context, presentUserConfirmation: { actionId },
-      } });
-      expect(confirmed.required).toBe(false);
-      expect(confirmed.uiConfirmationRequired).toBeUndefined();
+      expect(resolveActionApprovalRouting(args).uiConfirmationRequired).toBeUndefined();
+      const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } });
+      expect(resolveActionApprovalRouting({ ...args, settings }).uiConfirmationRequired).toBe(true);
     }, 60_000,
   );
+  // A new address receives the saved key.
+  it.each(['teams.credentials.delete', 'providers.connections.endpoint.set'] as const)('asks once for %s until that confirmation completes', async actionId => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const args = { actionId, spec: getActionSpec(actionId), context };
+    expect(resolveActionApprovalRouting(args)).toMatchObject({ required: false, uiConfirmationRequired: true });
+    const confirmed = resolveActionApprovalRouting({ ...args, context: {
+      ...context, presentUserConfirmation: { actionId },
+    } });
+    expect(confirmed.required).toBe(false);
+    expect(confirmed.uiConfirmationRequired).toBeUndefined();
+  }, 60_000);
   it('confirms a custom Provider’s changed address and a gateway’s move, and no other edit of a connection', async () => {
     const { getActionSpec } = await import('./actionSpecs.js');
     const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');

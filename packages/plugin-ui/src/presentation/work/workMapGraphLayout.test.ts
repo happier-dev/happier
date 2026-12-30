@@ -1,0 +1,153 @@
+import { describe, expect, it } from 'vitest';
+
+import { layoutWorkMapGraph } from './workMapGraphLayout.js';
+
+const metrics = {
+  cardWidth: 176,
+  cardHeight: 44,
+  columnGap: 44,
+  rowGap: 6,
+  groupGap: 36,
+  groupWidth: 340,
+  groupHeight: 68,
+  groupHeaderHeight: 50,
+};
+
+const phases = [
+  { nodeId: 'decide', parentNodeId: null, group: true },
+  { nodeId: 'compare', parentNodeId: 'decide', column: 0 },
+  { nodeId: 'choose', parentNodeId: 'decide', column: 1 },
+  { nodeId: 'build', parentNodeId: null, group: true },
+  { nodeId: 'implement', parentNodeId: 'build', column: 0 },
+];
+
+const insideDecide = { from: 'compare', to: 'choose' };
+const betweenPhases = { from: 'choose', to: 'implement' };
+
+describe('layoutWorkMapGraph', () => {
+  it('gives a closed phase room for its foot line and an open one none', () => {
+    const nodes = phases.map(node => node.nodeId === 'decide' ? { ...node, foot: true } : node);
+    const card = (open: string[]) => layoutWorkMapGraph(nodes, [], new Set(open), { ...metrics, groupFootHeight: 36 })
+      .cards.find(item => item.nodeId === 'decide')?.height;
+    expect(card([])).toBe(104);
+    expect(card(['decide'])).toBe(50);
+  });
+
+  it('centres phases in what is visible while an open phase scrolls sideways from the left edge', () => {
+    const wide = [
+      { nodeId: 'phase', parentNodeId: null, group: true },
+      ...[0, 1, 2, 3].map(column => ({ nodeId: `task-${column}`, parentNodeId: 'phase', column })),
+    ];
+    const graph = layoutWorkMapGraph(wide, [], new Set(['phase']), { ...metrics, visibleWidth: 500 });
+    expect(graph.width).toBeGreaterThan(500);
+    expect(graph.cards.find(card => card.nodeId === 'phase')?.x).toBe(80);
+    expect(graph.cards.find(card => card.nodeId === 'task-0')?.x).toBe(0);
+  });
+
+  it('stacks each column from the top and follows the preceding column while keeping equal orders stable', () => {
+    const graph = layoutWorkMapGraph([
+      { nodeId: 'first', parentNodeId: null, column: 0 },
+      { nodeId: 'second', parentNodeId: null, column: 0 },
+      { nodeId: 'late', parentNodeId: null, column: 1 },
+      { nodeId: 'early-a', parentNodeId: null, column: 1 },
+      { nodeId: 'early-b', parentNodeId: null, column: 1 },
+      { nodeId: 'end-late', parentNodeId: null, column: 2 },
+      { nodeId: 'end-early', parentNodeId: null, column: 2 },
+    ], [
+      { from: 'second', to: 'late' },
+      { from: 'first', to: 'early-a' },
+      { from: 'first', to: 'early-b' },
+      { from: 'late', to: 'end-late' },
+      { from: 'early-b', to: 'end-early' },
+    ], new Set(), metrics);
+
+    expect(graph.cards.map(({ nodeId, x, y }) => [nodeId, x, y])).toEqual([
+      ['first', 0, 0], ['second', 0, 50],
+      ['early-a', 220, 0], ['early-b', 220, 50], ['late', 220, 100],
+      ['end-early', 440, 0], ['end-late', 440, 50],
+    ]);
+    expect(graph).toMatchObject({ width: 616, height: 144 });
+    expect(graph.lines.find(({ from, to }) => from === 'first' && to === 'early-a')).toMatchObject({
+      middle: { x: 198, y: 22 },
+    });
+  });
+
+  it('leads a line past the cards of a column it skips, so it never seems to belong to one of them', () => {
+    const graph = layoutWorkMapGraph([
+      { nodeId: 'checkout', parentNodeId: null, column: 0 },
+      { nodeId: 'email', parentNodeId: null, column: 0 },
+      { nodeId: 'page', parentNodeId: null, column: 0 },
+      { nodeId: 'buyers', parentNodeId: null, column: 1 },
+      { nodeId: 'shop', parentNodeId: null, column: 2 },
+    ], [
+      { from: 'email', to: 'buyers' }, { from: 'checkout', to: 'shop' },
+      { from: 'page', to: 'shop' }, { from: 'buyers', to: 'shop' },
+    ], new Set(), metrics);
+    const buyers = graph.cards.find(({ nodeId }) => nodeId === 'buyers')!;
+    const heightsOverBuyers = (from: string) => [...graph.lines.find(line => line.from === from && line.to === 'shop')!.path
+      .matchAll(/(-?[\d.]+) (-?[\d.]+)H([\d.]+)/g)]
+      .filter(([, x, , end]) => Number(x) <= buyers.x && Number(end) >= buyers.x + buyers.width).map(([, , y]) => Number(y));
+
+    for (const from of ['checkout', 'page']) {
+      const [y] = heightsOverBuyers(from);
+      expect(y).toBeDefined();
+      expect(y! < buyers.y || y! > buyers.y + buyers.height).toBe(true);
+    }
+    // Each line keeps a place of its own to be taken away at.
+    const middles = graph.lines.map(({ middle }) => `${middle.x} ${middle.y}`);
+    expect(new Set(middles).size).toBe(middles.length);
+  });
+
+  it('places closed phases on a vertical spine and projects only the cross-phase dependency to their headers', () => {
+    const anotherCrossing = { from: 'compare', to: 'implement' };
+    const graph = layoutWorkMapGraph(phases, [insideDecide, betweenPhases, anotherCrossing], new Set(), metrics);
+
+    expect(graph.cards).toEqual([
+      { nodeId: 'decide', x: 0, y: 0, width: 340, height: 68 },
+      { nodeId: 'build', x: 0, y: 104, width: 340, height: 68 },
+    ]);
+    expect(graph.spinePath).not.toBe('');
+    expect(graph.spineDots).toEqual([{ x: 170, y: 86 }]);
+    expect(graph.lines).toMatchObject([
+      { edge: betweenPhases, from: 'decide', to: 'build' },
+      { edge: anotherCrossing, from: 'decide', to: 'build' },
+    ]);
+  });
+
+  it('places open phases in the same sequence and restores each dependency endpoint as its phase opens', () => {
+    const oneOpen = layoutWorkMapGraph(phases, [insideDecide, betweenPhases], new Set(['decide']), metrics);
+    expect(oneOpen.cards).toEqual([
+      { nodeId: 'decide', x: 28, y: 0, width: 340, height: 50 },
+      { nodeId: 'compare', x: 0, y: 50, width: 176, height: 44 },
+      { nodeId: 'choose', x: 220, y: 50, width: 176, height: 44 },
+      { nodeId: 'build', x: 28, y: 130, width: 340, height: 68 },
+    ]);
+    expect(oneOpen.lines).toMatchObject([
+      { edge: insideDecide, from: 'compare', to: 'choose' },
+      { edge: betweenPhases, from: 'choose', to: 'build' },
+    ]);
+
+    const bothOpen = layoutWorkMapGraph(phases, [insideDecide, betweenPhases], new Set(['decide', 'build']), metrics);
+    expect(bothOpen.cards.map(({ nodeId }) => nodeId)).toEqual(['decide', 'compare', 'choose', 'build', 'implement']);
+    expect(bothOpen.lines).toMatchObject([
+      { edge: insideDecide, from: 'compare', to: 'choose' },
+      { edge: betweenPhases, from: 'choose', to: 'implement' },
+    ]);
+  });
+
+  it('keeps ordinary descendants visible and projects a nested phase to its nearest visible group', () => {
+    const nodes = [
+      { nodeId: 'root-task', parentNodeId: null, column: 0 },
+      { nodeId: 'sub-task', parentNodeId: 'root-task', column: 1 },
+      { nodeId: 'outer', parentNodeId: null, group: true },
+      { nodeId: 'inner', parentNodeId: 'outer', group: true },
+      { nodeId: 'nested-task', parentNodeId: 'inner', column: 0 },
+    ];
+    const edge = { from: 'sub-task', to: 'nested-task' };
+    const graph = layoutWorkMapGraph(nodes, [edge], new Set(['outer']), metrics);
+
+    expect(graph.cards.map(({ nodeId }) => nodeId)).toEqual(['root-task', 'sub-task', 'outer', 'inner']);
+    expect(graph.lines).toMatchObject([{ edge, from: 'sub-task', to: 'inner' }]);
+    expect(graph.visibleIdByNodeId.get('nested-task')).toBe('inner');
+  });
+});

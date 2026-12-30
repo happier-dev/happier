@@ -247,7 +247,7 @@ describe(
       const layout = await mount(
         <View style={{ paddingHorizontal: 20 }}>
           <TriageTaskStory notes={<View testID="notes-body" style={{ height: 40 }} />} renderAgentStep={() => null}
-            task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false }, form: null,
+            task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false, label: 'Edit' }, form: null,
               relations: { blockedBy: { title: 'Blocked by', summary: '2 open', list }, subTasks: null } }} />
         </View>,
         683,
@@ -302,7 +302,7 @@ describe(
       const story = (
         <View style={{ paddingHorizontal: 20 }}>
           <TriageTaskStory notes={notes} renderAgentStep={() => null}
-            task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false }, form: null,
+            task={{ lead: null, controls: null, edit: { open: () => undefined, disabled: false, label: 'Edit' }, form: null,
               relations: { blockedBy: { title: 'Blocked by', summary: 'None yet', list }, subTasks: null } }} />
         </View>
       );

@@ -35,11 +35,15 @@ import {
   AGENT_INPUT_ACTION_CHIP_STYLE,
   AGENT_INPUT_QUIET_ICON_SIZE_PX,
   resolveAgentInputActionChipTextStyle,
+  resolveAgentInputDocumentPanelStyle,
   resolveAgentInputPanelLayoutStyle,
+  resolveAgentInputPanelMaterial,
+  resolveAgentInputPanelShadowStyle,
 } from './agentInputChromeStyles';
 import { AgentInputAttachmentsRow } from './AgentInputAttachmentsRow';
 import { useAttachmentRowFocus } from './useAttachmentRowFocus';
 import { AgentInputDocumentPreviewText } from './AgentInputDocumentPreviewText';
+import { AgentInputScrollableChipRow } from '../layout/AgentInputScrollableChipRow';
 import { resolveAgentInputFieldAccessoryGeometry } from './AgentInputFieldAccessories';
 import type {
   AgentInputDocumentPreviewReference,
@@ -62,10 +66,14 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'center',
     width: '100%',
   },
+  /** Its cast shadow, as the live composer's, so pressing it moves nothing. */
+  shadow: resolveAgentInputPanelShadowStyle(theme, true),
   panel: {
-    ...resolveAgentInputPanelLayoutStyle(theme),
+    ...resolveAgentInputDocumentPanelStyle(theme),
     width: '100%',
   },
+  /** Inside a card its host draws, that card is the edge. */
+  embeddedPanel: { ...resolveAgentInputPanelLayoutStyle(theme), borderWidth: 0 },
   /** The field's inset inside the panel: the input container plus its scroll section's bottom pad. */
   field: {
     paddingTop: 4,
@@ -83,9 +91,8 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: 'flex-end',
     columnGap: theme.space.s8,
   },
+  chipsContainer: { flex: 1, minWidth: 0 },
   chips: {
-    flex: 1,
-    minWidth: 0,
     flexDirection: 'row',
     flexWrap: 'wrap',
     columnGap: theme.space.s6,
@@ -94,10 +101,7 @@ const styles = StyleSheet.create((theme) => ({
   chipsNarrow: {
     columnGap: theme.space.s4,
   },
-  chipsScroll: {
-    flexWrap: 'nowrap',
-    overflow: 'hidden',
-  },
+  chipsScroll: { flexWrap: 'nowrap' },
   chipLine: {
     flexDirection: 'row',
     minWidth: 0,
@@ -155,6 +159,8 @@ export const AgentInputDocumentPreview = React.memo(
       value: string;
       references: readonly AgentInputDocumentPreviewReference[];
       placeholder: string;
+      /** The host draws the card around it. */
+      embedded?: boolean;
       inputAccessibilityLabel?: string;
       /** The engine chip as the live row names it: the Agent's mark and the engine summary. */
       engine?: Readonly<{
@@ -365,18 +371,38 @@ export const AgentInputDocumentPreview = React.memo(
       belowToggle: false,
     });
 
+    const chipsStyle = [styles.chips, narrow ? styles.chipsNarrow : null];
+    const chips = (
+      <>
+        {control(
+          'actionMenu',
+          <View style={[AGENT_INPUT_ACTION_CHIP_STYLE, AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE]}>
+            <Icon
+              name="plus"
+              size={AGENT_INPUT_CHIP_ICON_SIZE_PX}
+              color={tint}
+              style={AGENT_INPUT_CHIP_ICON_STYLE}
+            />
+          </View>,
+        )}
+        {rowIds.map((id) =>
+          id === 'engine'
+            ? engineChip && control(id, engineChip)
+            : (extraControlNodesById[id] ?? []).map((node, index) => (
+                <React.Fragment key={`${id}:${index}`}>{node}</React.Fragment>
+              )),
+        )}
+      </>
+    );
     return (
       <View
         testID={props.testID ?? 'agent-input-document-preview'}
-        style={styles.container}
+        style={[styles.container, props.embedded ? null : styles.shadow]}
       >
         <GlassSurface
           testID="agent-input-document-preview-surface"
-          surfaceGroup="card"
-          nested
-          solidColor={theme.colors.input.background}
-          finishRole="composer"
-          style={styles.panel}
+          {...resolveAgentInputPanelMaterial({ theme, glass: false, embedded: props.embedded })}
+          style={[styles.panel, props.embedded ? styles.embeddedPanel : null]}
         >
           {attachments.length > 0 ? (
             <View testID="agent-input-document-preview-attachments">
@@ -420,32 +446,17 @@ export const AgentInputDocumentPreview = React.memo(
           ) : null}
           </View>
           <View testID="agent-input-document-preview-footer" style={styles.footer}>
-            <View
-              style={[
-                styles.chips,
-                narrow ? styles.chipsNarrow : null,
-                actionBarLayout === 'scroll' ? styles.chipsScroll : null,
-              ]}
-            >
-              {control(
-                'actionMenu',
-                <View style={[AGENT_INPUT_ACTION_CHIP_STYLE, AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE]}>
-                  <Icon
-                    name="plus"
-                    size={AGENT_INPUT_CHIP_ICON_SIZE_PX}
-                    color={tint}
-                    style={AGENT_INPUT_CHIP_ICON_STYLE}
-                  />
-                </View>,
-              )}
-              {rowIds.map((id) =>
-                id === 'engine'
-                  ? engineChip && control(id, engineChip)
-                  : (extraControlNodesById[id] ?? []).map((node, index) => (
-                      <React.Fragment key={`${id}:${index}`}>{node}</React.Fragment>
-                    )),
-              )}
-            </View>
+            {actionBarLayout === 'scroll' ? (
+              <AgentInputScrollableChipRow
+                containerStyle={styles.chipsContainer}
+                contentStyle={[...chipsStyle, styles.chipsScroll]}
+                indicatorColor={tint}
+              >
+                {chips}
+              </AgentInputScrollableChipRow>
+            ) : (
+              <View style={[styles.chipsContainer, ...chipsStyle]}>{chips}</View>
+            )}
           </View>
         </GlassSurface>
       </View>

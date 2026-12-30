@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationPresentationSignal } from '@/components/appShell/workspace/destinationInstanceContext';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { areSnapshotProjectionsEquivalent } from '@/sync/domains/state/structuralSharing';
@@ -309,7 +309,7 @@ export function peekTeamPlanRead<TValue>(
  * `enabled: false` (a viewer the Home would refuse) reads nothing and wakes on nothing.
  */
 export function useTeamPlanRead<TValue>(
-  context: TeamSectionContext,
+  context: Pick<TeamSectionContext, 'scope' | 'address'>,
   read: TeamPlanReader<TValue>,
   enabled = true,
   personal = false,
@@ -357,21 +357,21 @@ export function useTeamPlanRead<TValue>(
 
   const state = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 
-  const focus = useDestinationFocusSignal();
+  const presentation = useDestinationPresentationSignal();
   React.useEffect(() => {
     if (!entry) return;
     if (!entry.read.expiresAt) {
       startSharedRead(entry, false);
       return;
     }
-    let focused = focus.get();
-    if (focused) startSharedRead(entry, false);
-    return focus.subscribe(() => {
-      const wasFocused = focused;
-      focused = focus.get();
-      if (focused && !wasFocused) startSharedRead(entry, false);
+    let shown = presentation.get();
+    if (shown) startSharedRead(entry, false);
+    return presentation.subscribe(() => {
+      const wasShown = shown;
+      shown = presentation.get();
+      if (shown && !wasShown) startSharedRead(entry, false);
     });
-  }, [entry, focus]);
+  }, [entry, presentation]);
 
   const reload = React.useCallback(() => {
     if (!entry) return;

@@ -168,9 +168,7 @@ export function WebPromptModal({ config, onClose, onConfirm, showBackdrop = true
                 
                     <ModalChoiceRow choices={[
                         { text: config.cancelText || t('common.cancel'), testID: 'web-prompt-cancel', role: 'cancel', disabled: confirming, onPress: handleCancel },
-                        // Confirm on press-in too: the typed value is read before a blur or close can race it.
-                        { text: config.confirmText || t('common.ok'), testID: 'web-prompt-confirm', disabled: confirming,
-                            onPressIn: config.beforeConfirm ? undefined : handleConfirm, onPress: handleConfirm },
+                        { text: config.confirmText || t('common.ok'), testID: 'web-prompt-confirm', disabled: confirming, onPress: handleConfirm },
                     ]} />
                 </ModalCardFrame>
             </BaseModal>

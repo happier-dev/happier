@@ -19,7 +19,7 @@ export function WorkspaceRouteBody() {
     const params = useLocalSearchParams<{ id: string; serverId?: string; process?: string }>();
     const routeScope = React.useMemo(() => createSessionRouteServerScope(params), [params]);
     const sessionId = normalizeSessionId(params.id);
-    const hydration = useHydrateSessionForRoute(sessionId, 'SessionResourcesRoute.ensureSessionVisible', routeScope.hydrationOptions);
+    const hydration = useHydrateSessionForRoute(sessionId, 'SessionResourcesRoute.ensureSessionVisible', { ...routeScope.hydrationOptions, hydrateMessages: false });
     const serverId = usePreferredServerIdForSession({ sessionId, serverId: routeScope.serverId });
     const target = useSessionMachineControlTargetState(sessionId, serverId);
     // A guest is never told the Machine: there is no page for them, so the link leads to the Session.

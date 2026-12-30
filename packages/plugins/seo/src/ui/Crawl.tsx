@@ -12,11 +12,14 @@ import {
   Button,
   DetailsPane,
   DetailsPaneFooter,
+  Icon,
   Item,
   ItemGroup,
+  Metadata,
   Row,
   Stack,
   Text,
+  usePluginTheme,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
 import {
@@ -50,6 +53,7 @@ export function SeoLinkGraph(
       description={
         props.pages === null
           ? text('plugins.seo.ui.crawlTheSiteToCheck', 'Crawl the site to check its links.')
+          : props.pages === 1 ? text('plugins.seo.ui.readFromThe1PageAlready', 'Read from the one page already crawled. Checking links costs no new requests.')
           : text('plugins.seo.ui.readFromThePagesAlready', 'Read from the {count} pages already crawled. Checking links costs no new requests.', { count: formatSeoNumber(props.pages, words.locale) })
       }
       testID="seo-link-graph"
@@ -167,6 +171,7 @@ export function SeoUrlInspection(
   }>,
 ) {
   const text = usePluginTranslation();
+  const theme = usePluginTheme();
   const { inspection } = props;
   return (
     <DetailsPane
@@ -175,7 +180,7 @@ export function SeoUrlInspection(
       subtitle={props.url}
       onClose={props.onClose}
     >
-      <Stack gap="large" testID="seo-url-inspection">
+      <Stack gap="large" testID="seo-url-inspection" style={{ paddingTop: theme.spacing.medium }}>
         {props.unavailable && 'failure' in props.unavailable ? (
           <Action.Failure execution={props.unavailable.failure} onRetry={props.unavailable.onRetry} />
         ) : props.unavailable ? (
@@ -191,50 +196,21 @@ export function SeoUrlInspection(
           </Stack>
         ) : inspection ? (
           <>
-            <ItemGroup
-              title={inspection.verdict}
-              surface="none"
-              description={
-                inspection.canonicalDiffers
-                  ? text('plugins.seo.ui.googleChoseADifferentCanonical', 'Google chose a different canonical.')
-                  : (inspection.coverage ?? undefined)
-              }
-            >
-              <Row gap="large" wrap>
-                <Stack gap="none" grow>
-                  <Text
-                    variant="meta"
-                    tone="secondary"
-                    value={text('plugins.seo.ui.declaredCanonical', 'Declared canonical')}
-                  />
-                  <Text
-                    variant="label"
-                    value={inspection.declaredCanonical ?? '—'}
-                    selectable
-                  />
-                </Stack>
-                <Stack gap="none" grow>
-                  <Text
-                    variant="meta"
-                    tone="secondary"
-                    value={text('plugins.seo.ui.googleSelectedCanonical', 'Google-selected canonical')}
-                  />
-                  <Text
-                    variant="label"
-                    tone={inspection.canonicalDiffers ? 'warning' : 'neutral'}
-                    value={inspection.googleCanonical ?? '—'}
-                    selectable
-                  />
-                </Stack>
+            <Stack gap="xsmall" testID="seo-inspection-answer">
+              <Row gap="small" align="center">
+                <Icon name={inspection.shown === null ? 'attention' : inspection.shown ? 'check' : 'failure'} tone={inspection.shown === null ? 'secondary' : inspection.shown ? 'success' : 'danger'} />
+                <Stack grow><Text variant="title" value={inspection.answer} /></Stack>
               </Row>
-            </ItemGroup>
+              {inspection.reason ? <Text tone="secondary" value={inspection.reason} /> : null}
+            </Stack>
+            {/* An address has the whole line: beside a second one it broke in the middle of a word. */}
+            <Metadata entries={[
+              { label: text('plugins.seo.ui.declaredCanonical', 'Declared canonical'), value: inspection.declaredCanonical ?? '—' },
+              { label: text('plugins.seo.ui.googleSelectedCanonical', 'Google-selected canonical'), value: inspection.googleCanonical ?? '—',
+                ...(inspection.canonicalDiffers ? { tone: 'warning' as const } : {}) },
+            ]} />
             <ItemGroup title={text('plugins.seo.ui.crawl', 'Crawl')} surface="none">
-              {inspection.facts.map((fact) => (
-                <Stack key={fact.label} gap="none">
-                  <Text variant="meta" tone="secondary" value={fact.label} />
-                  <Text variant="label" value={fact.value} />
-                </Stack>
-              ))}
+              <Metadata entries={inspection.facts} />
             </ItemGroup>
           </>
         ) : (

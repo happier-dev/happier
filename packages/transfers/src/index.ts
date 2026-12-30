@@ -9,9 +9,7 @@ export { uploadInChunks, type ChunkUploadProgress } from './uploadInChunks.js';
 export {
     bindPreparedUploadEnvelope,
     bindTransferEnvelope,
-    selectTransferEnvelopeFormat,
     type TransferEnvelope,
-    type TransferEnvelopeFormat,
 } from './policy/transferEnvelope.js';
 export {
     createFiniteTransferEncryption,
@@ -55,4 +53,5 @@ export {
     resolveServerRoutedTransferMaxBytesFromFeatures,
     SESSION_ROUTED_FILE_TRANSFER_TOO_LARGE_ERROR,
 } from './policy/serverRoutedTransferPolicy.js';
+export { DEFAULT_WORKSPACE_ARCHIVE_EXCLUDED_TOP_LEVEL_DIRS } from './policy/workspaceArchivePolicy.js';
 export { createPreparedMachineTransferRpcRequester, type PreparedMachineTransferRpc } from './preparedMachineTransferRpcRequester.js';

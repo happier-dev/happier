@@ -1,3 +1,6 @@
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import type { BrokerEventWorkflowTriggerV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { parseSep3415WebhookPayload } from './sep3415WebhookPayload';
 import { randomUUID } from "node:crypto";
 import {
     buildSep3415EventSourceIdentityV1 as buildCanonicalSep3415EventSourceIdentityV1,
@@ -6,7 +9,6 @@ import {
     createMcp2026RequestMetadataV1,
     HAPPIER_REMOTE_MCP_CLIENT_INFO_V1,
     MCP_RESULT_TYPE_COMPLETE,
-    McpEventEnvelopeV1Schema,
     McpEventsSubscribeRequestSchema,
     McpEventsSubscribeResultSchema,
     readMcpHttpEventStream,
@@ -14,13 +16,14 @@ import {
     SEP3415_MCP_EVENTS_PLUGIN_ID_V1,
     SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
     type McpEventEnvelopeV1,
-    type McpEventsSubscribeResult,
     type McpUntrustedExternalEventEnvelopeV1,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
 
-import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1, type AutomationWebhookTerminationReasonV1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
+import type { ManagedSep3415SubscriptionV1, Sep3415HomeRenewalV1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
+import { AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 } from "@happier-dev/protocol/automations/automationTriggerProjectionV1";
 
 import { emitAutomationScheduleWake } from "@/app/automations/automationScheduleWake";
+import { MCP_EVENT_CALLBACK_ENDPOINT_ERROR } from "@/app/events/mcpEventNotice";
 import { publishAutomationSourceStatusChangeTx } from "@/app/automations/automationChangePublisher";
 import {
     admitAutomationEventV1,
@@ -32,7 +35,7 @@ import { rejoinAutomationOccurrenceInsertRace } from "@/app/automations/automati
 import { readAutomationTriggerDefinitionBinding, validateAutomationTriggerDefinitionEnvelopeOuterForMode } from "@/app/automations/automationStoredContentRead";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
 import { createOutboundFetch } from "@/app/net/outboundIdentityFetch";
-import { vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
+import { OutboundIdentityEndpointError, vendorIdentityEndpointNetworkPolicy } from "@/app/net/outboundIdentityNetworkPolicy";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import { db } from "@/storage/db";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
@@ -47,6 +50,7 @@ import type { ActivePluginWebhookEndpointV1 } from "./routeStore";
 import {
     normalizeSep3415SubscriptionGrant,
     readDueSep3415WebhookSubscriptions,
+    readSep3415LapsedGrantAccounts,
     readStoredSep3415DeliveryAttention,
     readSep3415SubscriptionExpiryMs,
     readStoredSep3415ReplayCursor,
@@ -61,7 +65,6 @@ import {
 export type { Sep3415StoredSubscriptionMetadataV1 } from "./sep3415SubscriptionMetadata";
 
 export { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from "@happier-dev/protocol/mcp/protocol2026V1";
-const UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 function parseEventOccurredAtMs(timestamp: string, fallback: Date): number {
     const parsed = Date.parse(timestamp);
@@ -110,48 +113,6 @@ export function wrapSep3415UntrustedExternalEventV1(params: Readonly<{
     };
 }
 
-// The SEP-3415 terminal errors with a recovery message shared by poll, stream and webhook.
-const terminationReasons: Readonly<Partial<Record<number, AutomationWebhookTerminationReasonV1>>> = {
-    [-32024]: "access_denied",
-    [-32023]: "definitionStale",
-    [-32026]: "sourceContractIncompatible",
-};
-
-function parseSep3415WebhookPayload(rawBody: Uint8Array):
-    | Readonly<{ kind: "challenge"; challenge: string }>
-    | Readonly<{ kind: "event"; event: McpEventEnvelopeV1 }>
-    | Sep3415WebhookControl
-    | null {
-    let decodedJson: unknown;
-    try {
-        decodedJson = JSON.parse(UTF8_DECODER.decode(rawBody));
-    } catch {
-        return null;
-    }
-    if (!decodedJson || typeof decodedJson !== "object" || Array.isArray(decodedJson)) {
-        return null;
-    }
-    const record = decodedJson as Record<string, unknown>;
-    if (
-        (record.type === "verification" || record.type === "webhook.verification")
-        && typeof record.challenge === "string"
-        && record.challenge.length > 0
-    ) {
-        return { kind: "challenge", challenge: record.challenge };
-    }
-    if (record.type === "gap") {
-        return typeof record.cursor === "string" ? { kind: "gap", cursor: record.cursor } : null;
-    }
-    if (record.type === "terminated") {
-        const error = record.error;
-        if (!error || typeof error !== "object" || !("code" in error) || typeof error.code !== "number"
-            || !Number.isInteger(error.code) || !("message" in error) || typeof error.message !== "string") return null;
-        return { kind: "terminated", reason: terminationReasons[error.code] };
-    }
-    const parsedEvent = McpEventEnvelopeV1Schema.safeParse(decodedJson);
-    return parsedEvent.success ? { kind: "event", event: parsedEvent.data } : null;
-}
-
 /**
  * Admits an already-verified `standard_webhooks_v1` HTTP delivery for a SEP-3415
  * MCP event endpoint directly through Home's canonical `automationEventAdmissionService`
@@ -161,6 +122,7 @@ function parseSep3415WebhookPayload(rawBody: Uint8Array):
 export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
     endpoint: ActivePluginWebhookEndpointV1;
     rawBody: Uint8Array;
+    brokerTriggers?: readonly BrokerEventWorkflowTriggerV1[];
     now?: Date;
     io?: MachineDaemonPresenceSocketServer;
 }>): Promise<Sep3415WebhookEndpointResult> {
@@ -174,12 +136,14 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
         return { kind: "rejected", statusCode: 400, code: "invalid_payload" };
     }
     if (payload.kind !== "event") return { kind: "control", control: payload };
+    if (params.brokerTriggers?.length === 0) return { kind: "receiptAccepted" };
     const parsedEvent = payload.event;
     const cursor = parsedEvent.cursor;
     if (params.endpoint.sep3415EncryptedAccount) {
         return {
             kind: "sealForMachine",
             eventId: parsedEvent.eventId,
+            ...(params.brokerTriggers === undefined ? {} : { brokerWorkflowTriggers: params.brokerTriggers }),
             ...(typeof cursor === "string" ? { cursor } : {}),
         };
     }
@@ -203,6 +167,7 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
             accountId: params.endpoint.accountId,
             event: {
                 endpointId: params.endpoint.endpointId,
+                brokerTriggers: params.brokerTriggers,
                 sourceMachineId: params.endpoint.targetMaterialization.machineId || undefined,
                 sourceIdentity: untrustedEvent.sourceIdentity,
                 routingSourceInstanceId: params.endpoint.sourceInstanceId,
@@ -223,9 +188,11 @@ export async function admitVerifiedSep3415WebhookEndpointV1(params: Readonly<{
 }
 
 type Sep3415WebhookEndpointResult =
+    | Readonly<{ kind: "receiptAccepted" }>
     | Readonly<{ kind: "challenge"; challenge: string }>
     | Readonly<{ kind: "control"; control: Sep3415WebhookControl }>
-    | Readonly<{ kind: "sealForMachine"; eventId: string; cursor?: string }>
+    | Readonly<{ kind: "sealForMachine"; eventId: string; cursor?: string;
+        brokerWorkflowTriggers?: readonly BrokerEventWorkflowTriggerV1[] }>
     | Readonly<{ kind: "accepted"; deliveryId: string; duplicate: boolean }>
     | Readonly<{ kind: "rejected"; statusCode: 400 | 404 | 503; code: "invalid_payload" | "not_found" | "unavailable" }>
     | Readonly<{ kind: "rejected"; statusCode: 429; code: "quotaExceeded" }>;
@@ -263,7 +230,8 @@ function projectSep3415WebhookAdmission(
     if (admitted.reason === "automationNotFound" || admitted.reason === "triggerNotFound") {
         return { kind: "rejected", statusCode: 404, code: "not_found" };
     }
-    if (admitted.reason === "observationOnly") {
+    // Without a computer the event isn't made up for: the Trigger's History says so, and sending it again changes nothing.
+    if (admitted.reason === "observationOnly" || admitted.reason === "noEnabledAssignment") {
         return {
             kind: "accepted",
             deliveryId: eventId,
@@ -285,11 +253,11 @@ type Sep3415DueRenewalDecision =
 export type Sep3415WebhookSubscriptionRenewalDecisionV1 = Readonly<{ kind: "fresh" }> | Sep3415DueRenewalDecision;
 
 function decideDueSep3415Renewal(
-    metadata: Readonly<{ subscriptionId: string; expiresAt: string; requiresMachineOnlySecret: boolean; mcpEndpointUrl?: string }>,
+    metadata: Pick<Sep3415StoredSubscriptionMetadataV1, "subscriptionId" | "requiresMachineOnlySecret" | "mcpEndpointUrl" | "homeRenewal"> & { expiresAt: string },
     targetMachineId: string | null,
 ): Sep3415DueRenewalDecision {
-    const { subscriptionId, expiresAt, requiresMachineOnlySecret, mcpEndpointUrl } = metadata;
-    return requiresMachineOnlySecret || (targetMachineId !== null && !mcpEndpointUrl)
+    const { subscriptionId, expiresAt, requiresMachineOnlySecret, mcpEndpointUrl, homeRenewal } = metadata;
+    return requiresMachineOnlySecret || (targetMachineId !== null && !mcpEndpointUrl && !homeRenewal)
         ? { kind: "warnAndRenewOnNextMachineOnline", subscriptionId, expiresAt,
             warningCode: AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 }
         : { kind: "renewOnHomeSweep", subscriptionId, expiresAt };
@@ -308,6 +276,7 @@ export function evaluateSep3415WebhookSubscriptionRenewalV1(params: Readonly<{
     requiresMachineOnlySecret: boolean;
     targetMachineId: string | null;
     mcpEndpointUrl?: string;
+    homeRenewal?: Sep3415HomeRenewalV1;
     now: Date;
 }>): Sep3415WebhookSubscriptionRenewalDecisionV1 {
     const { expiresAt } = params;
@@ -319,15 +288,41 @@ export function evaluateSep3415WebhookSubscriptionRenewalV1(params: Readonly<{
     return decideDueSep3415Renewal({ ...params, expiresAt }, params.targetMachineId);
 }
 
+type Sep3415MachineGrant = Omit<ManagedSep3415SubscriptionV1, "kind">;
+
+function readSep3415HomeRenewalRouting(
+    machine: Sep3415MachineGrant,
+): Pick<Sep3415StoredSubscriptionMetadataV1, "homeRenewal" | "mcpEndpointUrl"> {
+    if (machine.requiresMachineOnlySecret) return {};
+    if (machine.subscription.homeRenewal) return { homeRenewal: machine.subscription.homeRenewal };
+    const mcpEndpointUrl = readSep3415HomeRenewalUrlV1(machine.homeRenewalUrl);
+    return mcpEndpointUrl ? { mcpEndpointUrl } : {};
+}
+
+function deferRefusedSep3415RenewalToMachine(
+    endpoint: Readonly<{ id: string; accountId: string }>,
+    metadata: Sep3415StoredSubscriptionMetadataV1,
+    expected: Sep3415DueRenewalDecision,
+): Sep3415SubscriptionPolicyUpdate {
+    const { homeRenewal, mcpEndpointUrl, ...previous } = metadata;
+    return {
+        id: endpoint.id, accountId: endpoint.accountId, expected, healthChanged: true,
+        metadata: { ...previous, warningCode: AUTOMATION_WEBHOOK_RENEWAL_MACHINE_WARNING_V1 },
+    };
+}
+
 function settleSep3415Renewal(params: Readonly<{
     endpoint: Readonly<{ id: string; accountId: string; routingPolicy: unknown }>;
     metadata: Sep3415StoredSubscriptionMetadataV1;
     expected: Sep3415SubscriptionPolicyUpdate["expected"];
     grant: Sep3415SubscriptionGrant;
+    machine?: Sep3415MachineGrant;
     now: Date;
 }>): Sep3415SubscriptionPolicyUpdate {
-    const { endpoint, metadata, expected, grant, now } = params;
-    const { warningCode, expiresAt: previousExpiry, ...previous } = metadata;
+    const { endpoint, metadata, expected, grant, machine, now } = params;
+    const { warningCode, expiresAt: previousExpiry, homeRenewal, mcpEndpointUrl, ...previous } = metadata;
+    const renewalRouting = machine ? readSep3415HomeRenewalRouting(machine)
+        : homeRenewal ? { homeRenewal } : mcpEndpointUrl ? { mcpEndpointUrl } : {};
     const expiresAt = grant.expiresAt === undefined ? previousExpiry : grant.expiresAt;
     const newAttention = grant.truncated && readStoredSep3415DeliveryAttention(endpoint.routingPolicy) !== "historyGap";
     return {
@@ -335,21 +330,28 @@ function settleSep3415Renewal(params: Readonly<{
         expected,
         metadata: {
             ...previous,
+            ...renewalRouting,
+            requiresMachineOnlySecret: machine?.requiresMachineOnlySecret ?? previous.requiresMachineOnlySecret,
             subscriptionId: grant.subscriptionId ?? previous.subscriptionId,
             ...(expiresAt ? { expiresAt } : {}),
             renewedAt: now.toISOString(),
         },
+        observedReplayCursor: readStoredSep3415ReplayCursor(endpoint.routingPolicy),
         replayCursor: grant.cursor,
         historyGap: Boolean(grant.truncated),
-        ...(warningCode || newAttention ? { healthChangedForAccount: endpoint.accountId } : {}),
+        accountId: endpoint.accountId,
+        healthChanged: Boolean(warningCode || newAttention),
     };
 }
 
 type Sep3415SubscriptionPolicyUpdate = Readonly<{
     id: string;
     expected: Readonly<{ subscriptionId: string; expiresAt: string }>;
-    healthChangedForAccount?: string;
+    accountId: string;
+    healthChanged: boolean;
     metadata: Sep3415StoredSubscriptionMetadataV1;
+    /** The position this renewal started from; a delivery accepted meanwhile has moved it on. */
+    observedReplayCursor?: string;
     replayCursor?: string;
     historyGap?: boolean;
 }>;
@@ -362,10 +364,13 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
     return await inTx(async tx => {
         let updatedCount = 0;
         const healthChanges = new Set<string>();
-        for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 14, fixedBindings: 2 })) {
+        for (const chunk of portableQueryChunks({ values: updates, bindingsPerValue: 18, fixedBindings: 2 })) {
             const cases = join(chunk.map(item => {
                 const policy = withPolicyField("sep3415Subscription", item.metadata);
-                const withCursor = item.replayCursor === undefined ? policy : withPolicyField("sep3415ReplayCursor", item.replayCursor, policy);
+                const storedCursor = readPolicyText("sep3415ReplayCursor");
+                const withCursor = item.replayCursor === undefined ? policy : sql`CASE WHEN ${item.observedReplayCursor === undefined
+                    ? sql`${storedCursor} IS NULL` : sql`${storedCursor} = ${item.observedReplayCursor}`}
+                    THEN ${withPolicyField("sep3415ReplayCursor", item.replayCursor, policy)} ELSE ${policy} END`;
                 const updated = item.historyGap ? withPolicyField("sep3415DeliveryAttention", "historyGap", withCursor) : withCursor;
                 return sql`WHEN ${item.id} THEN ${updated}`;
             }), " ");
@@ -387,7 +392,9 @@ async function updateSep3415SubscriptionPolicies(updates: readonly Sep3415Subscr
             updatedCount += updated;
             if (updated > 0) {
                 for (const entry of chunk) {
-                    if (entry.healthChangedForAccount) healthChanges.add(entry.healthChangedForAccount);
+                    // A grant that ran out before this save already shows as ended.
+                    const lapsed = (readSep3415SubscriptionExpiryMs(entry.expected.expiresAt) ?? Infinity) <= updatedAt.getTime();
+                    if (entry.healthChanged || lapsed) healthChanges.add(entry.accountId);
                 }
             }
         }
@@ -418,16 +425,20 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
     now?: Date;
     /** Only grants about to lapse; a computer that connects is offered every due one. */
     shortGrants?: boolean;
+    /** Endpoints whose Home renewal failed in this sweep, including grants still routed to Home. */
+    endpointIds?: ReadonlySet<string>;
 }>): Promise<void> {
     const { accountId, machineId } = params.target;
+    const { endpointIds } = params;
     const now = params.now ?? new Date();
     const endpoints = await readDueSep3415WebhookSubscriptions({ now, target: params.target, shortGrants: params.shortGrants });
     const due = endpoints.flatMap(endpoint => {
+        if (endpointIds && !endpointIds.has(endpoint.id)) return [];
         const metadata = readStoredSep3415SubscriptionMetadata(endpoint.routingPolicy);
         if (!metadata?.expiresAt || !endpoint.targetMaterializationId) return [];
         const decision = decideDueSep3415Renewal({ ...metadata, expiresAt: metadata.expiresAt }, machineId);
-        return decision.kind === "warnAndRenewOnNextMachineOnline"
-            ? [{ endpoint, metadata, decision, materializationId: endpoint.targetMaterializationId }] : [];
+        if (!endpointIds && decision.kind !== "warnAndRenewOnNextMachineOnline") return [];
+        return [{ endpoint, metadata, decision, materializationId: endpoint.targetMaterializationId }];
     });
     if (due.length === 0) return;
     const triggerByEndpoint = new Map<string, {
@@ -482,7 +493,7 @@ export async function renewManagedSep3415WebhooksOnMachineOnline(params: Readonl
         }).catch(() => null);
         if (result?.kind !== "subscribedSep3415") return null;
         const grant = normalizeSep3415SubscriptionGrant(result.subscription);
-        return grant ? settleSep3415Renewal({ endpoint, metadata, expected: decision, grant, now }) : null;
+        return grant ? settleSep3415Renewal({ endpoint, metadata, expected: decision, grant, now, machine: result }) : null;
     }));
     await updateSep3415SubscriptionPolicies(refreshes.filter((update) => update !== null));
 }
@@ -495,12 +506,15 @@ export type Sep3415WebhookRenewalRequestV1 = Readonly<{
     callbackUrl: string;
     signingSecret?: string;
     mcpEndpointUrl?: string;
+    argumentHeaders?: Sep3415HomeRenewalV1["argumentHeaders"];
     inputArgs?: Readonly<Record<string, unknown>>;
     cursor?: string;
     ttlMs?: number;
 }>;
 
-export type Sep3415WebhookRenewalResultV1 = Sep3415SubscriptionGrant & Readonly<{ skipped?: boolean }>;
+export type Sep3415WebhookRenewalResultV1 =
+    | (Sep3415SubscriptionGrant & Readonly<{ skipped?: false }>)
+    | Readonly<{ skipped: true; refused?: true }>;
 
 async function requestHomeSep3415Renewal(
     renew: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>,
@@ -509,6 +523,7 @@ async function requestHomeSep3415Renewal(
     signingSecret: string | undefined,
 ): Promise<Sep3415WebhookRenewalResultV1> {
     if (!metadata.eventName) return { skipped: true };
+    const mcpEndpointUrl = metadata.homeRenewal?.url ?? metadata.mcpEndpointUrl;
     return await renew({
         endpointId: endpoint.id,
         accountId: endpoint.accountId,
@@ -516,7 +531,8 @@ async function requestHomeSep3415Renewal(
         eventName: metadata.eventName,
         callbackUrl: metadata.callbackUrl,
         ...(signingSecret ? { signingSecret } : {}),
-        ...(metadata.mcpEndpointUrl ? { mcpEndpointUrl: metadata.mcpEndpointUrl } : {}),
+        ...(mcpEndpointUrl ? { mcpEndpointUrl } : {}),
+        ...(metadata.homeRenewal ? { argumentHeaders: metadata.homeRenewal.argumentHeaders } : {}),
         ...(metadata.inputArgs ? { inputArgs: metadata.inputArgs } : {}),
         cursor: readStoredSep3415ReplayCursor(endpoint.routingPolicy),
         ...(metadata.ttlMs !== undefined ? { ttlMs: metadata.ttlMs } : {}),
@@ -541,8 +557,18 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
     const transport = createOutboundFetch({ policy: { ...vendorIdentityEndpointNetworkPolicy(false), allowedPorts: 'any' } });
     const readResult = (message: unknown): Sep3415WebhookRenewalResultV1 => {
         if (!message || typeof message !== "object" || !("jsonrpc" in message) || message.jsonrpc !== "2.0"
-            || !("id" in message) || message.id !== id || "error" in message || !("result" in message)
-            || !message.result || typeof message.result !== "object" || !("resultType" in message.result)
+            || !("id" in message) || message.id !== id) return { skipped: true };
+        if ("error" in message) {
+            const error = message.error;
+            if ("result" in message || !error || typeof error !== "object"
+                || !("code" in error) || typeof error.code !== "number"
+                || !("message" in error) || typeof error.message !== "string") return { skipped: true };
+            if (error.code === MCP_EVENT_CALLBACK_ENDPOINT_ERROR && "data" in error
+                && error.data && typeof error.data === "object" && "reason" in error.data
+                && (error.data.reason === "timeout" || error.data.reason === "http_5xx")) return { skipped: true };
+            return { skipped: true, refused: true };
+        }
+        if (!("result" in message) || !message.result || typeof message.result !== "object" || !("resultType" in message.result)
             || message.result.resultType !== MCP_RESULT_TYPE_COMPLETE) return { skipped: true };
         const parsed = McpEventsSubscribeResultSchema.safeParse(message.result);
         if (!parsed.success) return { skipped: true };
@@ -554,7 +580,7 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
     try {
         const response = await transport.fetch(url, {
             method: "POST",
-            headers: createMcp2026HttpRequestHeadersV1(method, undefined, input.eventName),
+            headers: createMcp2026HttpRequestHeadersV1(method, input.argumentHeaders, input.eventName),
             body: JSON.stringify({
                 jsonrpc: "2.0", id, method,
                 params: {
@@ -568,7 +594,11 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
             }),
             signal: AbortSignal.timeout(15_000),
         });
-        if (!response.ok) return { skipped: true };
+        if (!response.ok) {
+            const { status } = response;
+            return status >= 400 && status < 500 && status !== 408 && status !== 429
+                ? { skipped: true, refused: true } : { skipped: true };
+        }
         const mediaType = response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
         if (mediaType === 'application/json') return readResult(await response.json());
         if (mediaType === 'text/event-stream' && response.body) {
@@ -578,6 +608,19 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
             }
         }
         return { skipped: true };
+    } catch (error) {
+        if (error instanceof OutboundIdentityEndpointError) {
+            switch (error.code) {
+                case "outbound_timeout":
+                case "outbound_canceled": // Includes the caller's AbortSignal.timeout().
+                case "outbound_dns_unresolved":
+                case "outbound_transport_failed":
+                    throw error;
+                default:
+                    return { skipped: true, refused: true };
+            }
+        }
+        throw error;
     } finally {
         await transport.close().catch(() => undefined);
     }
@@ -591,6 +634,12 @@ export async function renewSep3415WebhookSubscriptionOverHttpV1(
 export class Sep3415WebhookSetupError extends Error {
     constructor(readonly code: string) {
         super(code);
+    }
+}
+
+function assertUsableSep3415SetupExpiry(expiresAt: string | null | undefined): void {
+    if (expiresAt && (readSep3415SubscriptionExpiryMs(expiresAt) ?? 0) <= Date.now()) {
+        throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
     }
 }
 
@@ -623,7 +672,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
         signingSecret: string;
         target?: Sep3415WebhookTarget;
         ttlMs?: number;
-    }>) => Promise<Readonly<{ subscription: McpEventsSubscribeResult; requiresMachineOnlySecret: boolean; homeRenewalUrl?: string }>>;
+    }>) => Promise<Sep3415MachineGrant>;
 }> & (Readonly<{ mode?: 'plain'; serverId: string; eventName: string;
     inputArgs?: Readonly<Record<string, unknown>>; existingEndpointId?: string }>
     | Readonly<{ mode: 'e2ee'; existingEndpointId: string }>)): Promise<Readonly<{
@@ -635,6 +684,7 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     sourceIdentity: string;
     observation: ReturnType<typeof beginSep3415WebhookObservation>;
 }>> {
+    if (readPrivateDeploymentBrokerOrigin()) throw new Sep3415WebhookSetupError('broker_operation_unavailable');
     const plainSource = params.mode !== 'e2ee' ? {
         serverId: params.serverId,
         eventName: params.eventName,
@@ -728,38 +778,56 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
                 .find(credential => credential.credentialVersionId === staged.credentialVersionId)?.secret;
         if (!signingSecret) throw new Sep3415WebhookSetupError("endpoint_unavailable");
         if (staged.kind === "renewal") {
-            const { endpoint, metadata, decision, now, result } = staged;
-            const grant = decision.kind === "renewOnHomeSweep"
-                ? await requestHomeSep3415Renewal(renewSep3415WebhookSubscriptionOverHttpV1, endpoint, metadata, signingSecret)
-                : normalizeSep3415SubscriptionGrant((await params.subscribe({
+            const { endpoint, decision, now, result } = staged;
+            let metadata = staged.metadata;
+            let grant: Sep3415SubscriptionGrant | null = null;
+            let machine: Sep3415MachineGrant | undefined;
+            if (decision.kind === "renewOnHomeSweep") {
+                const home = await requestHomeSep3415Renewal(renewSep3415WebhookSubscriptionOverHttpV1, endpoint, metadata, signingSecret)
+                    .catch((error: unknown): Sep3415WebhookRenewalResultV1 => {
+                        if (!target || (error instanceof Error && error.name === "AbortError")) throw error;
+                        return { skipped: true };
+                    });
+                if (!home.skipped) {
+                    grant = home;
+                } else if (!target) {
+                    throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
+                } else if (home.refused) {
+                    const fallback = deferRefusedSep3415RenewalToMachine(endpoint, metadata, decision);
+                    if (!await updateSep3415SubscriptionPolicies([fallback])) throw new Sep3415WebhookSetupError("endpoint_unavailable");
+                    metadata = fallback.metadata;
+                }
+            }
+            if (!grant) {
+                machine = await params.subscribe({
                     endpointId, sourceInstanceId, target, signingSecret,
                     ...readSep3415RenewalDelivery(endpoint, metadata, decision.expiresAt),
-                })).subscription);
-            if (!grant || ("skipped" in grant && grant.skipped)) throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
-            const update = settleSep3415Renewal({ endpoint, metadata, expected: decision, grant, now });
-            const expiresAt = update.metadata.expiresAt;
-            if (expiresAt && (readSep3415SubscriptionExpiryMs(expiresAt) ?? 0) <= Date.now()) {
-                throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
+                });
+                grant = normalizeSep3415SubscriptionGrant(machine.subscription);
             }
+            if (!grant) throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
+            const update = settleSep3415Renewal({ endpoint, metadata, expected: decision, grant, now, machine });
+            const expiresAt = update.metadata.expiresAt;
+            assertUsableSep3415SetupExpiry(expiresAt);
             if (!await updateSep3415SubscriptionPolicies([update])) throw new Sep3415WebhookSetupError("endpoint_unavailable");
             return { ...result, subscriptionId: update.metadata.subscriptionId, ...(expiresAt ? { expiresAt } : {}) };
         }
         const callbackUrl = formatPluginWebhookEndpointPublicUrlV1(params.publicBaseUrl, opaqueRouteId);
-        const { subscription, requiresMachineOnlySecret, homeRenewalUrl } = await params.subscribe({
+        const machine = await params.subscribe({
             endpointId, operationId: `${endpointId}:subscribe`, sourceInstanceId, ...(plainSource ? { name: plainSource.eventName } : {}),
             ...(plainSource?.inputArgs ? { arguments: plainSource.inputArgs } : {}),
             callbackUrl, signingSecret, ...(target ? { target } : {}),
             ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
         });
-        const grant = normalizeSep3415SubscriptionGrant(subscription);
+        const grant = normalizeSep3415SubscriptionGrant(machine.subscription);
         if (!grant?.subscriptionId) throw new Sep3415WebhookSetupError("mcp_webhook_subscription_invalid");
         const { subscriptionId, expiresAt, cursor, truncated } = grant;
-        const requiresMachine = params.mode === 'e2ee' || requiresMachineOnlySecret;
-        const mcpEndpointUrl = !requiresMachine ? readSep3415HomeRenewalUrlV1(homeRenewalUrl) : undefined;
+        assertUsableSep3415SetupExpiry(expiresAt);
+        const requiresMachine = params.mode === 'e2ee' || machine.requiresMachineOnlySecret;
         const storedMetadata: Sep3415StoredSubscriptionMetadataV1 = {
             v: 1, subscriptionId, callbackUrl,
             ...(plainSource ? { serverId: plainSource.serverId, eventName: plainSource.eventName } : {}),
-            ...(mcpEndpointUrl ? { mcpEndpointUrl } : {}),
+            ...(requiresMachine ? {} : readSep3415HomeRenewalRouting(machine)),
             ...(plainSource?.inputArgs ? { inputArgs: plainSource.inputArgs } : {}),
             ...(params.ttlMs !== undefined ? { ttlMs: params.ttlMs } : {}),
             ...(expiresAt ? { expiresAt } : {}),
@@ -806,6 +874,16 @@ export async function setupSep3415WebhookSubscriptionV1(params: Readonly<{
     }
 }
 
+/** A grant that runs out changes what its trigger shows without any write, so tell the open pages. */
+export async function publishLapsedSep3415WebhookGrantsV1(from: Date, now: Date): Promise<void> {
+    const failures: unknown[] = [];
+    for (const accountId of await readSep3415LapsedGrantAccounts(from, now)) {
+        // One Account that can't be told keeps the news from nobody else.
+        await inTx(async tx => await publishAutomationSourceStatusChangeTx(tx, accountId)).catch(error => { failures.push(error); });
+    }
+    if (failures.length > 0) throw failures[0];
+}
+
 /**
  * Home maintenance sweep pass for finite-TTL SEP-3415 webhook subscriptions (`OQ-MCP-3`).
  * Zero idle work when no `happier.mcp.events` endpoints exist.
@@ -817,7 +895,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
     /** Only grants about to lapse; the hourly pass covers every other one. */
     shortGrants?: boolean;
     renewSubscription: (input: Sep3415WebhookRenewalRequestV1) => Promise<Sep3415WebhookRenewalResultV1>;
-    /** Reaches a connected computer for the subscriptions only it can renew. */
+    /** Reaches a connected computer for subscriptions Home could not renew. */
     forward?: ForwardManagedPluginWebhookOperation;
 }>): Promise<Readonly<{ examined: number; renewed: number; warned: number; nextEndpointId?: string }>> {
     const { batchSize, afterEndpointId, now, shortGrants, renewSubscription, forward } = params;
@@ -833,9 +911,12 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
             targets.set(`${accountId}:${machineId}:${installationId}`, { accountId, machineId, installationId });
         }
         if (targets.size > 0) {
+            const expiryBefore = new Map(endpoints.map(({ id, routingPolicy }) => [id, readStoredSep3415SubscriptionMetadata(routingPolicy)?.expiresAt]));
             await Promise.allSettled([...targets.values()].map(target => renewManagedSep3415WebhooksOnMachineOnline({ target, forward, now, shortGrants })));
             endpoints = (await readDueSep3415WebhookSubscriptions({ now, afterEndpointId, batchSize, shortGrants }))
-                .filter(({ id }) => nextEndpointId === undefined || id <= nextEndpointId);
+                // A grant of an hour is due again at once. One just renewed waits for the next pass and gets no warning.
+                .filter(({ id, routingPolicy }) => (nextEndpointId === undefined || id <= nextEndpointId)
+                    && readStoredSep3415SubscriptionMetadata(routingPolicy)?.expiresAt === expiryBefore.get(id));
         }
     }
     const evaluated = endpoints.flatMap((endpoint) => {
@@ -852,6 +933,10 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
         : new Map<string, ReadonlyArray<Readonly<{ credentialVersionId: string; secret: string }>>>();
 
     const pendingUpdates: Sep3415SubscriptionPolicyUpdate[] = [];
+    const failedRenewalsByTarget = new Map<string, {
+        target: Parameters<ForwardManagedPluginWebhookOperation>[0]["target"];
+        endpointIds: Set<string>;
+    }>();
     const renewableItems: Array<(typeof evaluated)[number]> = [];
     let renewed = 0;
     let warned = 0;
@@ -862,7 +947,8 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                 pendingUpdates.push({
                     id: item.endpoint.id,
                     expected: item.decision,
-                    healthChangedForAccount: item.accountId,
+                    accountId: item.accountId,
+                    healthChanged: true,
                     metadata: {
                         ...item.meta,
                         warningCode: item.decision.warningCode,
@@ -878,7 +964,7 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
     if (renewableItems.length > 0) {
         const workerCount = Math.min(6, renewableItems.length);
         let nextIndex = 0;
-        const renewedUpdates: Array<Sep3415SubscriptionPolicyUpdate | null> = new Array(renewableItems.length).fill(null);
+        const renewalUpdates: Array<Sep3415SubscriptionPolicyUpdate | null> = new Array(renewableItems.length).fill(null);
 
         await Promise.all(
             Array.from({ length: workerCount }, async () => {
@@ -888,31 +974,46 @@ export async function sweepSep3415WebhookSubscriptionRenewalsV1(params: Readonly
                     if (index >= renewableItems.length) return;
                     const { endpoint, meta, decision } = renewableItems[index]!;
                     const signingSecret = credentialsByRouteId.get(endpoint.routeId)?.[0]?.secret;
-                    let renewedResult: Sep3415WebhookRenewalResultV1;
-                    try {
-                        renewedResult = await requestHomeSep3415Renewal(renewSubscription, endpoint, meta, signingSecret);
-                    } catch {
-                        // Transient upstream renewal failure does not abort other endpoints in this sweep.
-                        continue;
-                    }
+                    const renewedResult = await requestHomeSep3415Renewal(renewSubscription, endpoint, meta, signingSecret)
+                        .catch((): Sep3415WebhookRenewalResultV1 => ({ skipped: true }));
                     if (renewedResult.skipped) {
+                        const { accountId, targetMachineId: machineId, targetMachineInstallationId: installationId } = endpoint;
+                        if (renewedResult.refused && machineId !== null) {
+                            renewalUpdates[index] = deferRefusedSep3415RenewalToMachine(endpoint, meta, decision);
+                        }
+                        if (forward && machineId && installationId) {
+                            const key = `${accountId}:${machineId}:${installationId}`;
+                            const failed = failedRenewalsByTarget.get(key);
+                            if (failed) {
+                                failed.endpointIds.add(endpoint.id);
+                            } else {
+                                failedRenewalsByTarget.set(key, {
+                                    target: { accountId, machineId, installationId }, endpointIds: new Set([endpoint.id]),
+                                });
+                            }
+                        }
                         continue;
                     }
-                    renewedUpdates[index] = settleSep3415Renewal({
+                    renewalUpdates[index] = settleSep3415Renewal({
                         endpoint, expected: decision, metadata: meta, grant: renewedResult, now,
                     });
                 }
             }),
         );
 
-        for (const update of renewedUpdates) {
+        for (const update of renewalUpdates) {
             if (!update) continue;
             pendingUpdates.push(update);
-            renewed += 1;
+            if (update.metadata.warningCode) warned += 1;
+            else renewed += 1;
         }
     }
 
     await updateSep3415SubscriptionPolicies(pendingUpdates);
+    if (forward && failedRenewalsByTarget.size > 0) {
+        await Promise.allSettled([...failedRenewalsByTarget.values()].map(({ target, endpointIds }) =>
+            renewManagedSep3415WebhooksOnMachineOnline({ target, endpointIds, forward, now, shortGrants })));
+    }
     return {
         examined,
         renewed,

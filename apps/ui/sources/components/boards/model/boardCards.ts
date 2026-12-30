@@ -3,6 +3,7 @@ import { buildWorkBoardItemKeyV1, type BoardItemRefV1, type WorkBoardV1 } from '
 import type { WorkflowRunStateV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowTriggerSummaryInputV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { PluginWorkItemV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import { selectTodoStatusSessionsV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import {
     resolveWorkStatusTone,
@@ -268,6 +269,17 @@ function missingEntity(member: BoardMember, facts: BoardCardFacts): BoardCard {
         : { ...notLoaded(member, 'content_unavailable'), unavailableReason: reason };
 }
 
+export function readBoardTaskStatusSessionRefs(serverId: string, task: PluginWorkItemV1): readonly BoardItemRefV1[] {
+    const claim = task.task?.claim;
+    const lead = task.task?.savedJobLeadSessionId;
+    return selectTodoStatusSessionsV1(
+        claim && { serverId, sessionId: claim.sessionId },
+        () => task.linkedSessions,
+        task.task?.hasEarlierWork,
+        lead === undefined ? undefined : { serverId, sessionId: lead },
+    ).map(({ serverId: home, sessionId }) => ({ kind: 'session', qualifiedId: { serverId: home, id: sessionId } }));
+}
+
 /** Card and chrome classification share this owner; title, trigger and body projections are
  * independent of the membership/status facts that the count needs. */
 function readBoardWorkStatus(member: BoardMember, facts: BoardCardFacts): WorkStatusPresentation {
@@ -277,10 +289,8 @@ function readBoardWorkStatus(member: BoardMember, facts: BoardCardFacts): WorkSt
         case 'task': {
             const task = facts.task?.(member.ref);
             if (!task) return missingEntity(member, facts).status;
-            const linkedStatuses = task.linkedSessions.map(link => {
-                const ref = { kind: 'session' as const, qualifiedId: { serverId: link.serverId, id: link.sessionId } };
-                return readBoardWorkStatus({ ...member, ref, key: buildWorkBoardItemKeyV1(ref) }, facts);
-            });
+            const linkedStatuses = readBoardTaskStatusSessionRefs(member.ref.qualifiedId.serverId, task)
+                .map(ref => readBoardWorkStatus({ ...member, ref, key: buildWorkBoardItemKeyV1(ref) }, facts));
             return resolveWorkStatusTone({ kind: 'task', facts: { category: task.category,
                 word: task.categoryLabel, linkedStatuses } });
         }
@@ -452,24 +462,15 @@ function createBoardProjection<T>(project: (member: BoardMember, facts: BoardCar
                 return prior.value;
             }
             let source: unknown = null;
+            let task: PluginWorkItemV1 | null = null;
             let refreshAt: number | null = null;
             let machineOnline: boolean | null = null;
             let runMachine: Machine | null = null;
             let runManagedMachine: ManagedMachineV1 | null | undefined;
             switch (member.ref.kind) {
                 case 'task': {
-                    const task = facts.task?.(member.ref);
+                    task = facts.task?.(member.ref) ?? null;
                     source = task;
-                    if (task) {
-                        const linkedRows = task.linkedSessions.map(link => facts.session({ kind: 'session',
-                            qualifiedId: { serverId: link.serverId, id: link.sessionId } }));
-                        // Include linked rows in the projection inputs: unchanged tracker facts cannot freeze agent state.
-                        for (const row of linkedRows) {
-                            if (!row) continue;
-                            const at = readSessionStatusNextRefreshAtMs(row, facts.nowMs);
-                            if (at !== null) refreshAt = refreshAt === null ? at : Math.min(refreshAt, at);
-                        }
-                    }
                     break;
                 }
                 case 'session': {
@@ -506,10 +507,12 @@ function createBoardProjection<T>(project: (member: BoardMember, facts: BoardCar
                 machineOnline, runMachine, runManagedMachine, counts?.needsYou ?? 0, counts?.running ?? 0,
                 member.ref.kind === 'machine' ? facts.managedMachine?.(member.ref) : undefined,
                 facts.missingEntityReason?.(member.ref) ?? null, workSummary];
-            if (member.ref.kind === 'task') {
-                for (const link of facts.task?.(member.ref)?.linkedSessions ?? []) {
-                    const ref = { kind: 'session' as const, qualifiedId: { serverId: link.serverId, id: link.sessionId } };
-                    inputs.push(facts.session(ref), facts.missingEntityReason?.(ref) ?? null);
+            if (task) {
+                for (const ref of readBoardTaskStatusSessionRefs(member.ref.qualifiedId.serverId, task)) {
+                    const row = facts.session(ref);
+                    inputs.push(row, facts.missingEntityReason?.(ref) ?? null);
+                    const at = row ? readSessionStatusNextRefreshAtMs(row, facts.nowMs) : null;
+                    if (at !== null) refreshAt = refreshAt === null ? at : Math.min(refreshAt, at);
                 }
             }
             const entry = prior && inputs.every((input, index) => input === prior.inputs[index])

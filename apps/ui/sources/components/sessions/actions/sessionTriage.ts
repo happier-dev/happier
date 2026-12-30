@@ -1,6 +1,7 @@
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SESSION_ATTENTION_SET_ACTION_ID } from '@happier-dev/protocol/sessions/organization/attentionActionIdsV1';
 import type { SessionActionTarget } from './sessionActionTypes';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -85,38 +86,28 @@ async function archiveSessionTriage(target: SessionTriageTarget): Promise<Action
         : { ok: true, result: { archived: true } };
 }
 
-/** The existing catalog form owns the reminder draft; it dispatches only after the person chooses. */
-export async function requestSessionSnooze(target: SessionTriageTarget | undefined): Promise<number | null | undefined> {
-    if (!target) return undefined;
-    const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const [{ createActionInputForm, readActionInputSchemaIssue }, { presentActionInputForm }, { t }] = await Promise.all([
-        import('@/components/plugins/actions/actionInputForm'),
-        import('@/components/plugins/actions/presentActionInputForm'),
-        import('@/text'),
-    ]);
-    const spec = getActionSpec(SESSION_ATTENTION_SET_ACTION_ID);
-    return new Promise(resolve => {
-        const form = createActionInputForm({
-            hostAction: true,
-            presentation: { title: t('sessionsList.reminders.title'), description: null,
-                inputHints: { ...spec.inputHints, title: t('sessionsList.reminders.title'), description: undefined,
-                    fields: spec.inputHints?.fields.filter(field => field.path === 'remindAt') ?? [] } },
-            initialInput: { sessionIds: [target.sessionId] },
-            accountLifetime,
-            onRetire: () => resolve(undefined),
-            submit: async candidate => {
-                const parsed = spec.inputSchema.safeParse(candidate);
-                if (!parsed.success) return { ok: false, code: 'invalid_action_input', message: parsed.error.issues[0]?.message };
-                const remindAt = candidate.remindAt;
-                if (typeof remindAt !== 'number' && remindAt !== null) return { ok: false, code: 'invalid_action_input' };
-                resolve(remindAt);
-                return { ok: true };
-            },
-        });
-        presentActionInputForm({ form, actionId: spec.id,
-            pickerContext: { sessionId: target.sessionId, serverId: target.serverId },
-            validateInput: candidate => readActionInputSchemaIssue(spec.inputSchema, candidate),
-        });
+const execute = createFrontDoorActionExecute();
+
+/** Settle or remind for one Session, as the person using a menu. */
+export async function runSessionMenuTriage(intent: SessionTriageIntent, target: SessionActionTarget, signal?: AbortSignal,
+    agentStateVersion?: number, expectedAccountId?: string) {
+    const [outcome] = await executeSessionTriage({
+        ...intent,
+        targets: [{ sessionId: target.sessionId, serverId: target.serverId, agentStateVersion, actionTarget: target }],
+        execute: (actionId, input, triageTarget) => execute(actionId, input, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            defaultSessionId: triageTarget.sessionId, serverId: triageTarget.serverId ?? undefined, expectedAccountId, signal,
+        }),
     });
+    return outcome!.result;
+}
+
+export function bindSessionMenuReminder(target: SessionActionTarget, expectedAccountId?: string) {
+    const agentStateVersion = readSessionTriageAgentStateVersion(target);
+    const write = async (remindAt: number | null, signal?: AbortSignal) => {
+        const result = await runSessionMenuTriage({ verb: 'snooze', remindAt }, target, signal, agentStateVersion, expectedAccountId);
+        if (result.ok && !signal?.aborted) presentActionExecutionResult(result);
+        return result;
+    };
+    return { schedule: write, clear: (signal?: AbortSignal) => write(null, signal) };
 }

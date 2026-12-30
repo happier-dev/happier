@@ -158,7 +158,7 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
     if (excluded.length > 0 && excluded.every(member => member?.reason === 'policy_wait_until_reset')) {
       return toStatusNote(
         'switch_attempted_pool_waits_for_reset',
-        'This pool does not switch accounts by itself. You can switch the account yourself.',
+        'This pool does not switch accounts by itself. You can switch the account yourself or wait until its limit resets.',
       );
     }
     return toStatusNote(

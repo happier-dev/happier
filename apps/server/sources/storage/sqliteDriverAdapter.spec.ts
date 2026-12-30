@@ -1,9 +1,11 @@
 import { ColumnTypeEnum, type SqlDriverAdapter } from "@prisma/driver-adapter-utils";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { applySqliteMigrations } from "../../scripts/prismaMigrations";
+import { createSqliteMaintenanceWorkerClient } from "./sqliteMaintenanceWorkerClient";
 import { parseSqliteDatabaseUrl, SqliteDriverAdapterFactory } from "./sqliteDriverAdapter";
 
 const query = (sql: string, args: unknown[] = [], scalarTypes: string[] = []) => ({
@@ -37,6 +39,45 @@ describe("SQLite driver adapter", () => {
         ].join(" "));
         return { adapter, path, factory };
     }
+
+    it.runIf(process.platform === "win32" && !process.versions.bun)(
+        "opens a long native Windows database path in WAL mode and reopens its committed row",
+        async () => {
+            const dir = await mkdtemp(join(tmpdir(), "happier-sqlite-long-path-"));
+            cleanups.push(() => rm(dir, { recursive: true, force: true }));
+            const filename = "database.sqlite";
+            const dataDir = join(dir, "a".repeat(264 - dir.length - filename.length - 2));
+            const path = join(dataDir, filename);
+            const migrationsDir = join(dir, "migrations");
+            const initialMigration = join(migrationsDir, "20261228000000_initial");
+            await mkdir(initialMigration, { recursive: true });
+            await writeFile(join(initialMigration, "migration.sql"), "CREATE TABLE sample(value TEXT);");
+            await applySqliteMigrations({ databasePath: path, migrationsDir });
+            const factory = new SqliteDriverAdapterFactory({ path, connectionLimit: 1, busyTimeoutMs: 2_000 });
+
+            const writer = await factory.connect();
+            try {
+                await writer.executeScript("PRAGMA journal_mode=WAL; INSERT INTO sample VALUES ('committed');");
+                expect((await writer.queryRaw(query("PRAGMA journal_mode"))).rows).toEqual([["wal"]]);
+            } finally {
+                await writer.dispose();
+            }
+
+            const reader = await factory.connect();
+            try {
+                expect((await reader.queryRaw(query("SELECT value FROM sample"))).rows).toEqual([["committed"]]);
+            } finally {
+                await reader.dispose();
+            }
+
+            const maintenance = await createSqliteMaintenanceWorkerClient({ path, busyTimeoutMs: 2_000 });
+            try {
+                expect(await maintenance.$queryRawUnsafe("SELECT value FROM sample")).toEqual([{ value: "committed" }]);
+            } finally {
+                await maintenance.$disconnect();
+            }
+        },
+    );
 
     it("stores DateTime values in the Rust engine's integer-millisecond format", async () => {
         const { adapter } = await open();

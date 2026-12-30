@@ -3,6 +3,8 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { SessionSetupApprovalNotice } from '@/components/sessions/work/SessionSetupApprovalNotice';
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PromptStackDocumentMenu } from '@/components/settings/prompts/stacks/PromptStackDocumentMenu';
 import { PromptStackEntryRow } from '@/components/settings/prompts/stacks/PromptStackEntryRow';
@@ -65,7 +67,8 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
         [serverId, session.id, session.metadataVersion],
     );
 
-    const { saving, refused, held, update, keep } = useSessionContextUpdate(target);
+    const { execute, approval } = useMountedActionExecution(serverId);
+    const { saving, refused, held, update, keep } = useSessionContextUpdate(target, execute);
 
     const open = React.useCallback((row: SessionContextRow) => {
         const href = promptStackEntryHref(row.entry, row.currentPresentation().kind, serverId);
@@ -138,6 +141,7 @@ const SessionContextBody = React.memo(function SessionContextBody(props: Readonl
                 </View>
             ) : null}
         >
+            <SessionSetupApprovalNotice testID="session-work-context.approval" approval={approval} />
             {!layersKnown && layers.project.status !== 'unavailable' ? (
                 <SurfaceFreshnessLine testID="session-work-context.layersUnavailable" tone={unavailable ? 'warning' : 'neutral'}
                     busy={!unavailable}

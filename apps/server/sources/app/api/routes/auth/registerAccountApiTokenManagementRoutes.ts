@@ -1,3 +1,4 @@
+import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { ACCOUNT_API_TOKEN_ENCRYPTION_ACCESS_HTTP_PATH_V1, AccountApiTokenEncryptionAccessRequestV1Schema, AccountApiTokenEncryptionAccessResponseV1Schema, AccountApiTokenIntrospectionConnectionFailureV1Schema, AccountApiTokenIntrospectionSubjectFailureV1Schema, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_ALL_HTTP_PATH_V1, ACCOUNT_API_TOKENS_REVOKE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionInputV1Schema, AccountApiTokensListActionOutputV1Schema, AccountApiTokensRevokeActionInputV1Schema, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionInputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensServerErrorV1Schema, ACCOUNT_API_TOKENS_UPDATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_CREATE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_CHILDREN_REVOKE_HTTP_PATH_V1, ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, AccountApiTokensUpdateActionOutputV1Schema, AccountApiTokenChildCreateRequestV1Schema, AccountApiTokenChildRevokeRequestV1Schema, AccountApiTokenSelfQueryV1Schema, AccountApiTokenSelfResponseV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { z } from "zod/mini";
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, ACCOUNT_API_TOKENS_REAPPLY_PROFILE_HTTP_PATH_V1, AccountApiTokensCreateHttpInputV1Schema, AccountApiTokensReapplyProfileHttpInputV1Schema, AccountApiTokensReapplyProfileHttpOutputV1Schema, AccountApiTokensUpdateHttpInputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -56,6 +57,7 @@ function serializeApiTokenSummary(token: ApiTokenSummary) {
         parentTokenId: token.parentTokenId,
         activeChildCount: token.activeChildCount,
         embedConfig: token.embedConfig,
+        ...(token.keyMissing ? { keyMissing: token.keyMissing } : {}),
         ...(token.embedSessionRecipient ? { embedSessionRecipient: token.embedSessionRecipient } : {}),
     };
 }
@@ -124,6 +126,7 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     label: request.body.label,
                     expiresAt,
                     grant: request.body.grant,
+                    deploymentAuthentication: readTeamOperationAuthenticationFromRequest(request),
                     ...(request.body.parentTokenId !== undefined ? { parentTokenId: request.body.parentTokenId } : {}),
                     embedConfig: request.body.embedConfig,
                     ...(request.body.deployment !== undefined ? { deployment: request.body.deployment } : {}),
@@ -141,7 +144,8 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
                     return await reply.code(403).send({ error: "account-disabled" });
                 }
                 if (error instanceof ApiTokenOperationError && (error.code === 'credential_scope_denied' || isApprovalProfileBindingRefusal(error.code)
-                    || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden')) {
+                    || error.code === 'present_user_required' || error.code === 'api_token_child_forbidden'
+                    || error.code === 'team_authentication_required')) {
                     return await reply.code(403).send({ error: error.code });
                 }
                 if (error instanceof ApiTokenOperationError && (isApiTokenLabelRefusal(error.code) || error.code === "api_token_child_invalid")) {

@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 import { canRetryWorkBoardSaveFailure, type WorkBoardSaveFailure, type WorkBoardSaveFailureReason } from './model/workBoardSaveQueue';
@@ -13,11 +13,13 @@ export function describeBoardSaveFailure(reason: WorkBoardSaveFailureReason): st
     return reason === 'unavailable' ? t('sessionBoard.mutation.outcomeUnknown') : t('boards.saveFailed.generic');
 }
 
-/** A refused board save, said once where the person is (the board, or the Boards collection), with Try again and Dismiss. */
+/** A refused board save, said once where the person is (the board, or the Boards collection), with a way forward and Dismiss. */
 export const BoardSaveFailureLine = React.memo(function BoardSaveFailureLine(props: Readonly<{
     failure: WorkBoardSaveFailure;
     testID: string;
     context?: Omit<WorkBoardEntityContext, 'scope'>;
+    /** Away from the Board, the way to it: a save needs the cards the open Board holds, so Try again is offered there. */
+    openBoard?: SurfaceStateAction;
 }>) {
     const saveQueue = useWorkBoardSaveQueue(props.context);
     const { failure } = props;
@@ -28,7 +30,7 @@ export const BoardSaveFailureLine = React.memo(function BoardSaveFailureLine(pro
             size="line"
             accessibilitySemantics="alert"
             title={describeBoardSaveFailure(failure.reason)}
-            action={canRetryWorkBoardSaveFailure(failure) ? { label: t('boards.saveFailed.retry'), onPress: () => { void saveQueue.retry(failure); } } : undefined}
+            action={canRetryWorkBoardSaveFailure(failure) ? props.openBoard ?? { label: t('boards.saveFailed.retry'), onPress: () => { void saveQueue.retry(failure); } } : undefined}
             secondaryAction={{ label: t('boards.saveFailed.dismiss'), onPress: () => saveQueue.dismissFailure(failure) }}
         />
     );

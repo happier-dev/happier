@@ -1,9 +1,26 @@
 /** The small controls the Effects and Color grading sections share: choice, switch, slider, number and effect row. */
-import type { ReactNode } from 'react';
+import type { HappierValueFieldNumber } from '@happier-dev/plugin-ui/components';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { DesignLiveRange } from './designEditorParts.js';
 import { Field } from './designField.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
 import { say } from '../designText.js';
+
+export function moveSegmentedChoice(
+  event: KeyboardEvent<HTMLDivElement>,
+  chosen: number,
+  count: number,
+  onPick: (index: number) => void,
+) {
+  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+  if (!step) return;
+  event.preventDefault();
+  // The canvas moves the selected layer on the same keys.
+  event.stopPropagation();
+  const next = (Math.max(chosen, 0) + step + count) % count;
+  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=radio]')[next]?.focus();
+  onPick(next);
+}
 
 /** A two-to-four option choice, all visible: one Tab stop, the arrow keys move the choice. */
 export function Segmented<T extends string>({
@@ -25,16 +42,7 @@ export function Segmented<T extends string>({
   const chosen = options.findIndex(([option]) => option === value);
   return (
     <div className="dce-seg" role="radiogroup" aria-label={name} aria-describedby={describedBy}
-      onKeyDown={(event) => {
-        const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
-        if (!step || disabled) return;
-        event.preventDefault();
-        // The canvas moves the selected layer on the same keys.
-        event.stopPropagation();
-        const next = (Math.max(chosen, 0) + step + options.length) % options.length;
-        event.currentTarget.querySelectorAll<HTMLButtonElement>('[role=radio]')[next]?.focus();
-        onPick(options[next]![0]);
-      }}>
+      onKeyDown={disabled ? undefined : (event) => moveSegmentedChoice(event, chosen, options.length, next => onPick(options[next]![0]))}>
       {options.map(([option, text, icon], index) => (
         <button
           key={option}
@@ -145,12 +153,14 @@ export const numberField = (
   value: number,
   onCommit: ((value: number) => void) | undefined,
   lead: ReactNode = name,
+  number: HappierValueFieldNumber = {},
 ) => (
   <Field
     lead={lead}
     label={name}
     value={String(value)}
     num
+    number={number}
     {...(onCommit
       ? {
           onCommit: (typed: string) => {

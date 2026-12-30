@@ -4,6 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { NewSessionDockMoveFrame, type NewSessionDockMove } from './NewSessionDockMoveFrame.web';
+import { resolveNewSessionDockMoveGeometry } from './newSessionDockMove';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -21,7 +22,7 @@ function Dock(props: Readonly<{ enabled?: boolean }>) {
   const [offset, setOffset] = React.useState<NewSessionDockMove | null>(null);
   move = offset;
   return (
-    <NewSessionDockMoveFrame enabled={props.enabled !== false} seat={SEAT} available={AVAILABLE} offset={offset}
+    <NewSessionDockMoveFrame enabled={props.enabled !== false} seat={SEAT} geometry={resolveNewSessionDockMoveGeometry(SEAT, AVAILABLE, offset)} offset={offset}
       cardRef={card} onMove={setOffset} onLifted={(next) => { lifts.push(next); }}>
       <div data-testid="name-line">Release captain<button type="button" data-testid="delete">Delete</button><div role="radio" data-testid="choice">From build box</div></div>
       <div ref={card} data-testid="card">Prompt</div>

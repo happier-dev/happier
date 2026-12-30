@@ -1,4 +1,4 @@
-import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1, SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
@@ -140,12 +140,16 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
     localId: string;
     /** Only for the check before provider dispatch: the answer can have no transcript position. */
     includeClaimedInput?: true;
+    /** Reply recovery can use the retained original even without a transcript position. */
+    includeRetainedInput?: true;
     timeoutMs?: number;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolveTranscriptLookupAuthorizationHeaders;
 }): Promise<TranscriptLookupOutcome> {
     try {
         const path = `/v2/sessions/${params.sessionId}/messages/by-local-id/${encodeURIComponent(params.localId)}`;
+        const include = params.includeRetainedInput ? SESSION_MESSAGE_RETAINED_INPUT_QUERY_V1
+            : params.includeClaimedInput ? SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 : undefined;
         const response = await axios.get(
             `${params.serverUrl}${path}`,
             { ...createAxiosGetConfig({
@@ -156,7 +160,7 @@ export async function findTranscriptEncryptedMessageByLocalIdV2(params: {
                 ...(params.resolveAuthorizationHeaders
                     ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
                     : {}),
-            }), ...(params.includeClaimedInput ? { params: { include: SESSION_MESSAGE_CLAIMED_INPUT_QUERY_V1 } } : {}) }
+            }), ...(include ? { params: { include } } : {}) }
         );
         const status = typeof response?.status === 'number' ? response.status : null;
         if (typeof status === 'number' && status >= 500) {

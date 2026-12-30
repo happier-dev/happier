@@ -5,6 +5,7 @@ import { SESSION_ACCESS_SESSION_BATCH_SIZE, type EffectiveSessionAccess } from "
 import type { EmbedVisitorSender } from "@/app/session/access/sessionAccessAuthentication";
 import { SessionInputAdmissionReceiptV1Schema, type SessionInputAdmissionReceiptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { SessionInputMachineTargetV1Schema, type SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { CallerInputConstraintsV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { NON_BYPASSING_SESSION_PERMISSION_MODES } from '@happier-dev/protocol/runtime/permissionIntentV1';
@@ -18,6 +19,9 @@ import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAcc
 import { getResolvedLazyDefinitionValue, lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/db';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
+import { readStoredSessionInputAdmissionReceipt } from './storedSessionInputAdmissionReceipt';
+
+export { projectSessionInputAdmissionReceipt, readStoredSessionInputAdmissionReceipt } from './storedSessionInputAdmissionReceipt';
 
 let resolvedReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
 function getReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
@@ -28,18 +32,6 @@ function getReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
         ) as typeof SessionInputAdmissionReceiptV1Schema;
     }
     return resolvedReceiptSchema;
-}
-
-let resolvedStoredReceiptSchema: typeof SessionInputAdmissionReceiptV1Schema | null = null;
-function getStoredReceiptSchema(): typeof SessionInputAdmissionReceiptV1Schema {
-    if (resolvedStoredReceiptSchema === null) {
-        const stored = createStoredReadSchema(SessionInputAdmissionReceiptV1Schema);
-        void stored._zod;
-        resolvedStoredReceiptSchema = getResolvedLazyDefinitionValue(
-            stored,
-        ) as typeof SessionInputAdmissionReceiptV1Schema;
-    }
-    return resolvedStoredReceiptSchema;
 }
 
 let resolvedMachineTargetSchema: typeof SessionInputMachineTargetV1Schema | null = null;
@@ -219,6 +211,21 @@ export function sameMachineTarget(left: SessionInputMachineTargetV1, right: Sess
         && left.machineId === right.machineId && left.installationId === right.installationId;
 }
 
+const storedWorkflowReply = createStoredReadSchema(SessionMessageReplyProgressV1Schema);
+
+/** Read the invocation retained on the exact input admitted for this Run and placement. */
+export function readPlacedWorkflowInputInvocation(
+    input: Readonly<{ replyProgress: unknown; inputAdmissionReceipt: unknown }>,
+    runId: string,
+    placement: SessionInputMachineTargetV1,
+) {
+    const workflow = storedWorkflowReply.safeParse(input.replyProgress).data?.workflow;
+    if (workflow?.purpose !== 'invocation' || workflow.runId !== runId) return undefined;
+    const receipt = readStoredSessionInputAdmissionReceipt(input.inputAdmissionReceipt);
+    return receipt?.issuer === 'authenticatedMachine' && receipt.admittedTarget && sameMachineTarget(receipt.admittedTarget, placement)
+        ? workflow : undefined;
+}
+
 /** Parsing placement is shared by point reads and publication set reads. */
 export function readRetainedCommittedSessionInputMachineTarget(
     session: SessionPlacementRow,
@@ -286,68 +293,6 @@ export async function resolveCommittedSessionInputMachineTargetInTx(tx: Tx,
         : await resolveSessionInputMachineTargetInTx(tx, stored, options);
     if (current === 'access_removed') return current;
     return current && sameMachineTarget(current, stored) ? stored : undefined;
-}
-
-function isCanonicalAsciiAccountId(value: unknown): value is string {
-    if (typeof value !== 'string') return false;
-    const len = value.length;
-    if (len === 0 || len > 191) return false;
-    let hasNonSpace = false;
-    for (let i = 0; i < len; i += 1) {
-        const code = value.charCodeAt(i);
-        // Printable ASCII (0x20..0x7e) is always 1 UTF-8 byte per code unit and NFC-normalized.
-        if (code < 0x20 || code > 0x7e) return false;
-        if (code !== 0x20) hasNonSpace = true;
-    }
-    return hasNonSpace;
-}
-
-function tryParseCanonicalStoredReceiptFast(value: unknown): SessionInputAdmissionReceiptV1 | undefined {
-    if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined;
-    const proto = Object.getPrototypeOf(value);
-    if (proto !== Object.prototype && proto !== null) return undefined;
-    const record = value as Record<string, unknown>;
-    if (record.v !== 1) return undefined;
-    if (record.issuer === 'authenticatedAccount') {
-        const relationship = record.sessionRelationship;
-        if (relationship !== 'owner' && relationship !== 'sharedEditor' && relationship !== 'sharedAdmin') {
-            return undefined;
-        }
-        const actorAccountId = record.actorAccountId;
-        if (!isCanonicalAsciiAccountId(actorAccountId)) return undefined;
-        let keyCount = 0;
-        for (const key in record) {
-            if (key !== 'v' && key !== 'issuer' && key !== 'actorAccountId' && key !== 'sessionRelationship') {
-                return undefined;
-            }
-            keyCount += 1;
-        }
-        if (keyCount !== 4) return undefined;
-        return {
-            v: 1,
-            issuer: 'authenticatedAccount',
-            actorAccountId,
-            sessionRelationship: relationship,
-        };
-    }
-    if (record.issuer === 'authenticatedMachine') {
-        let keyCount = 0;
-        for (const key in record) {
-            if (key !== 'v' && key !== 'issuer') return undefined;
-            keyCount += 1;
-        }
-        if (keyCount !== 2) return undefined;
-        return { v: 1, issuer: 'authenticatedMachine' };
-    }
-    return undefined;
-}
-
-export function readStoredSessionInputAdmissionReceipt(value: unknown): SessionInputAdmissionReceiptV1 | undefined {
-    if (value === null || value === undefined) return undefined;
-    const fast = tryParseCanonicalStoredReceiptFast(value);
-    if (fast !== undefined) return fast;
-    const parsed = getStoredReceiptSchema().safeParse(value);
-    return parsed.success ? parsed.data : undefined;
 }
 
 /** A Machine receipt identifies a person only after Home verified the sender. */
@@ -431,36 +376,6 @@ export type InputStartSender = Pick<SessionInputAdmissionReceiptV1, 'sentByEmbed
 export function mayInputStartComputer(sender: InputStartSender | undefined, computer: Readonly<{ actorAccountId: string; custodianAccountId: string }>): boolean {
     return !sender?.sentByEmbedVisitor || sender.embedVisitorMayStartComputer === 'any'
         || sender.embedVisitorMayStartComputer === 'own' && computer.custodianAccountId === computer.actorAccountId;
-}
-
-/** Shared transcript readers receive attribution, never the native-only private rule proof. */
-export function projectSessionInputAdmissionReceipt(
-    value: unknown,
-    options?: Readonly<{ nativeAdmission: true }>,
-): Readonly<{ inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 }> {
-    if (value === null || value === undefined) return {};
-    const fast = tryParseCanonicalStoredReceiptFast(value);
-    if (fast !== undefined) return { inputAdmissionReceipt: fast };
-    let publicReceipt: unknown = value;
-    if (typeof value === 'object' && !Array.isArray(value)) {
-        const record = value as Record<string, unknown>;
-        if ('followSources' in record || 'followRelations' in record || 'verifiedPresentUser' in record
-            || 'embedVisitorMayStartComputer' in record || 'startAskedByOwner' in record) {
-            // Only the current publisher receives the sender fact. Follow custody and
-            // who may start a computer for an input remain private to Home even in that reply.
-            const { followSources: _privateFollowSources, followRelations: _privateFollowRelations,
-                embedVisitorMayStartComputer: _privateEmbedChoice, startAskedByOwner: _privateStartAsk, verifiedPresentUser, ...attribution } = record;
-            if (options?.nativeAdmission && 'verifiedPresentUser' in record) {
-                publicReceipt = { ...attribution, verifiedPresentUser };
-            } else if (record.issuer === 'authenticatedMachine' && 'verifiedPresentUser' in record) {
-                const { actorAccountId: _actor, sessionRelationship: _relationship, ...machineAttribution } = attribution;
-                publicReceipt = machineAttribution;
-            } else {
-                publicReceipt = attribution;
-            }
-        }
-    }
-    return { inputAdmissionReceipt: getStoredReceiptSchema().parse(publicReceipt) };
 }
 
 /**

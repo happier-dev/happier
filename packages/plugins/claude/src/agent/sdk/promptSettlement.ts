@@ -1,8 +1,9 @@
+import { STEER_REQUIRES_OWN_TURN } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { SDKMessage } from './types.js';
 
 export type ClaudeSdkPromptTransportOutcome =
     | Readonly<{ kind: 'accepted' }>
-    | Readonly<{ kind: 'rejected_before_effect'; error: Error; code?: 'input_stopped_before_read'; retryable?: false }>
+    | Readonly<{ kind: 'rejected_before_effect'; error: Error; code?: 'input_stopped_before_read' | typeof STEER_REQUIRES_OWN_TURN; retryable?: false }>
     | Readonly<{ kind: 'effect_may_have_occurred'; error: Error }>;
 
 function readResultUserMessageUuids(message: SDKMessage): readonly string[] {
@@ -44,7 +45,7 @@ export function readClaudeStartedUserMessageUuids(message: SDKMessage): readonly
 
 /** Native receipt settlement and ordered result attribution share the submitted UUIDs. */
 export function createClaudePromptSettlementTracker() {
-    const pendingAcknowledgements = new Map<string, (outcome: ClaudeSdkPromptTransportOutcome) => void>();
+    const pendingAcknowledgements = new Map<string, { resolve(outcome: ClaudeSdkPromptTransportOutcome): void; queued?: boolean }>();
     const submitted = new Map<string, boolean>();
     let latestSubmittedUuid: string | null = null;
 
@@ -62,11 +63,20 @@ export function createClaudePromptSettlementTracker() {
     }
 
     function settleSubmission(uuid: string, outcome: ClaudeSdkPromptTransportOutcome): void {
-        const resolve = pendingAcknowledgements.get(uuid);
-        if (!resolve) return;
+        const pending = pendingAcknowledgements.get(uuid);
+        if (!pending) return;
         pendingAcknowledgements.delete(uuid);
         if (outcome.kind === 'rejected_before_effect') forgetSubmission(uuid);
-        resolve(outcome);
+        pending.resolve(outcome);
+    }
+
+    function settleReceipt(uuid: string, outcome: ClaudeSdkPromptTransportOutcome, quotaRetiring: boolean): void {
+        if (quotaRetiring) {
+            const pending = pendingAcknowledgements.get(uuid);
+            if (pending) pending.queued = false;
+            return;
+        }
+        settleSubmission(uuid, outcome);
     }
 
     return {
@@ -74,37 +84,54 @@ export function createClaudePromptSettlementTracker() {
             return pendingAcknowledgements.has(uuid);
         },
         registerSubmission(uuid: string, resolve: (outcome: ClaudeSdkPromptTransportOutcome) => void): void {
-            pendingAcknowledgements.set(uuid, resolve);
+            pendingAcknowledgements.set(uuid, { resolve });
             submitted.set(uuid, false);
             latestSubmittedUuid = uuid;
         },
         settleSubmission,
-        settlePending(error: Error): void {
-            for (const uuid of pendingAcknowledgements.keys()) {
-                settleSubmission(uuid, { kind: 'effect_may_have_occurred', error });
+        async acceptSavedPrompts(readSaved: (uuids: ReadonlySet<string>) => Promise<readonly string[]>): Promise<void> {
+            // A started command may reach the vendor before Claude saves the user row for resume.
+            const unresolved = new Set<string>();
+            for (const [uuid, pending] of pendingAcknowledgements) {
+                if (!pending.queued) unresolved.add(uuid);
+            }
+            if (!unresolved.size) return;
+            for (const uuid of await readSaved(unresolved)) settleSubmission(uuid, { kind: 'accepted' });
+        },
+        settlePending(error: Error, quotaStreamDrained = false): void {
+            for (const [uuid, pending] of pendingAcknowledgements) {
+                settleSubmission(uuid, quotaStreamDrained && pending.queued
+                    ? { kind: 'rejected_before_effect', code: STEER_REQUIRES_OWN_TURN, error }
+                    : { kind: 'effect_may_have_occurred', error });
             }
         },
-        observeMessage(message: SDKMessage): void {
+        observeMessage(message: SDKMessage, quotaRetiring: boolean): void {
             if (message.isSynthetic === true || message.parent_tool_use_id != null) return;
             // Native replayed user rows can arrive only after generation. The exact
             // started receipt admits the command before UserPromptSubmit and HTTP.
             if (message.type === 'command_lifecycle' && message.state === 'started'
                 && typeof message.command_uuid === 'string') {
-                settleSubmission(message.command_uuid, { kind: 'accepted' });
+                settleReceipt(message.command_uuid, { kind: 'accepted' }, quotaRetiring);
+            } else if (message.type === 'command_lifecycle' && message.state === 'queued'
+                && typeof message.command_uuid === 'string') {
+                const pending = pendingAcknowledgements.get(message.command_uuid);
+                if (pending && pending.queued === undefined) pending.queued = true;
             } else if (message.type === 'command_lifecycle' && message.state === 'cancelled'
                 && typeof message.command_uuid === 'string') {
                 // Only a message Claude never read is still waiting for its acknowledgement here.
-                settleSubmission(message.command_uuid, {
+                settleReceipt(message.command_uuid, {
                     kind: 'rejected_before_effect',
                     error: new Error('Claude was stopped before it read this message.'),
                     code: 'input_stopped_before_read',
                     // The person stopped it, so only the person sends it again.
                     retryable: false,
-                });
+                }, quotaRetiring);
             } else if (message.type === 'user' && typeof message.uuid === 'string') {
-                settleSubmission(message.uuid, { kind: 'accepted' });
+                settleReceipt(message.uuid, { kind: 'accepted' }, quotaRetiring);
             } else {
-                for (const uuid of readResultUserMessageUuids(message)) settleSubmission(uuid, { kind: 'accepted' });
+                for (const uuid of readResultUserMessageUuids(message)) {
+                    settleReceipt(uuid, { kind: 'accepted' }, quotaRetiring);
+                }
             }
         },
         // Consume in runtime order: raw receipt ingress can read ahead of an earlier result.

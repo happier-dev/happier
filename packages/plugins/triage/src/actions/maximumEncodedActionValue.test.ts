@@ -10,7 +10,7 @@ import {
     isExternalActionResultWithinResponseEnvelopeLimitV1,
     measureExternalActionResultResponseEnvelopeUtf8BytesV1,
 } from '@happier-dev/plugin-sdk/actions';
-import type { PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1, TriageEntryRefV1Fields, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import {
     buildMaximalSchemaValue,
     encodedJsonBytes,
@@ -55,7 +55,9 @@ import {
 } from './actionsCatalogProtocol.js';
 import { MAX_TRIAGE_ACTIONS_SERIALIZED_UTF8_BYTES_V1 } from '../settings/actions.js';
 import { MAX_TRIAGE_SAVED_VIEWS_SERIALIZED_UTF8_BYTES_V1 } from '../settings/savedViews.js';
-import { MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../projection/listWindow.js';
+import { testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../corpus/testkit/observations.test-support.js';
+import { foldTriageListWindow, MAX_TRIAGE_LIST_WINDOW_ROWS_V1, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../projection/listWindow.js';
+import { toTriageListWireRows } from '../projection/listWindowWire.js';
 import {
     TriageReadEntryDetailInputV1Schema,
     TriageReadEntryDetailResultV1Schema,
@@ -263,7 +265,10 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
                     blockedBy: [taskFactsEntryRef],
                 } } : key === 'taskCapabilities' ? { const: {
                     editFields: ['title'], transitions: [{ id: 'start', label: 'Start', state: { presentation: 'active', stage: 'started' } }],
-                } } : key === 'facts' && child.type === 'array'
+                } } : key === 'taskReadiness' && child.anyOf !== undefined
+                    // Hold metadata has its own envelope test below. Keep the finite readiness arms here.
+                    ? { ...child, anyOf: child.anyOf.filter(arm => arm.properties?.reason?.const !== 'on_hold') }
+                    : key === 'facts' && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: 4 }
                     : withTaskFactsWitness(child),
             ]),
@@ -466,6 +471,31 @@ describe('aggregate Action value shapes', () => {
             expect(admits(parse ? parse(maximal) : maximal), label).toBe(true);
         }
     }, 120_000);
+
+    it('carries a paused Task with the longest entry ID and its reason through the result envelope', () => {
+        const entryId = TriageEntryRefV1Fields.entryId.parse(buildMaximalSchemaValue(
+            TriageEntryRefV1Fields.entryId.jsonSchema, 'heldTaskId',
+        ));
+        const taskReadiness = {
+            ready: false, reason: 'on_hold', taskId: entryId,
+            hold: { at: 1, by: { kind: 'person', accountId: 'owner' }, reason: 'Waiting for review' },
+        } as const;
+        const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId) };
+        const observation = testkitObservation({ outcome: testkitPresentOutcome({ snapshot: testkitSnapshot({ taskReadiness }) }) });
+        const window = foldTriageListWindow({
+            observations: [{ ...observation, entryRef }],
+            activeSourceInstanceIds: [observation.sourceInstanceId],
+            lanes: [], configuredSourcesStatus: 'complete',
+            lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 1,
+        });
+        const result = TriageListEntriesResultV1Schema.parse({
+            v: 1, configuredSources: [], configuredSourcesStatus: 'complete',
+            window: { v: 1, rows: toTriageListWireRows(window), lanes: window.lanes,
+                coverage: window.coverage, assembledAtMs: window.assembledAtMs },
+        });
+        expect(result.window.rows[0]).toMatchObject({ entryRef, observation: { outcome: { snapshot: { taskReadiness } } } });
+        expect(isExternalActionResultWithinResponseEnvelopeLimitV1(result)).toBe(true);
+    });
 
     it('admits a valid resolved prompt beyond the removed aggregate ceiling', () => {
         const fixture = createTriageSourceV1Fixture();

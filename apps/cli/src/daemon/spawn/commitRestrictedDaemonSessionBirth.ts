@@ -7,7 +7,7 @@ import { projectSessionSharedMetadataV1, SESSION_METADATA_LAYOUT_VERSION_V1 } fr
 
 import { decodeBase64, encodeBase64, encrypt } from '@/api/encryption';
 import type { SessionMetadata } from '@happier-dev/protocol';
-import { readRestrictedSessionBirthCarrier, retainRestrictedSessionBirthRequest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readRestrictedSessionBirthCarrier, readRestrictedSessionWorkflowStep, retainRestrictedSessionBirthRequest } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { readSessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import { buildSessionMetadataEnvelopeCreateFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { postSessionCreationRequest } from '@/session/transport/http/sessionCreation';
@@ -74,21 +74,23 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   }
   // Keep the original randomized ciphertext together with the opened key wrap.
   // Retrying this admitted frame must not manufacture a new opaque birth body.
-  const workflowStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
+  const workflowStep = readRestrictedSessionWorkflowStep(authorization);
+  const encryptedStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
   const preparedBody = { ...fields, encryptionMode: mode,
     ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
     ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}), ...(workflowStep
     ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
-      ownerRecipientContentPublicKeyFingerprint: workflowStep.recipientFingerprint }
+      ...(encryptedStep ? { ownerRecipientContentPublicKeyFingerprint: encryptedStep.recipientFingerprint } : {}) }
     : { originKind: 'none', workDepth: 0 }) };
   const body = mode === 'e2ee'
     ? retainRestrictedSessionBirthRequest(authorization, () => preparedBody)
     : preparedBody;
   if (!body) return null;
+  const agentStartWorkDepth = workflowStep ? undefined : readRestrictedSessionBirthCarrier(authorization)?.startValues?.agentStartWorkDepth;
   const response = await postSessionCreationRequest<unknown>({
     serverUrl: authority.projection.serverHttpBaseUrl, token, restrictedSpawn: binding,
     launchMachineId: binding.machineId, launchInstallationId: binding.installationId,
-    body,
+    body: agentStartWorkDepth === undefined ? body : { ...body, workDepth: agentStartWorkDepth },
     authorizeRequest: request => authority.authorizeRequest(request, signal), signal,
     validateStatus: () => true,
   });
@@ -97,8 +99,8 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   if (refusal) throw refusal;
   const result = restrictedBirthResponse.safeParse(response.data);
   if (response.status !== 200 || !result.success || result.data.session.encryptionMode !== mode) return null;
-  // No device of the guest waits for this Session, so this computer publishes the key it made.
-  await workflowStep?.publishKey(result.data.session.id);
+  // This computer publishes the admitted material for the Session it started for the Run.
+  await workflowStep?.publish?.(result.data.session.id);
   return {
     sessionId: result.data.session.id,
     currentStorageState: result.data.session.currentStorageState,

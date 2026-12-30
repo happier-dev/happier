@@ -11,6 +11,7 @@ import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot, publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { markUpdateCompletionsSeen, readUnseenUpdateCompletions } from '@/updates/updateCompletions';
 import { buildUpdateItemId } from '@/updates/items/updateItem';
+import { buildThisComputerCliUpdateItem } from '@/updates/items/buildMachineUpdateItems';
 import { adoptHomeProfile, getServerProfileById, resolveServerProfileScopeIdForIdentifier, setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { setDesktopLoginStartMode } from '@/components/settings/desktop/desktopLoginStart';
 import { createDeferred, renderHook } from '@/dev/testkit';
@@ -92,6 +93,29 @@ describe('local daemon service Actions through the native task owner', () => {
         }
         await expect(pending).resolves.toMatchObject({ ok: true });
         expect(readLocalDaemonSharedState<LocalDaemonStatusData>(manual.runner).status?.daemonRunning).toBe(true);
+    });
+
+    it('keeps a successful disconnect outcome when status subscription fails and still reports standalone failure', async () => {
+        const { serverId, manual, executor, context } = await fixture();
+        const subscribe = manual.bridge.subscribe.getMockImplementation();
+        if (!subscribe) throw new Error('Expected the native fixture subscription');
+        manual.bridge.subscribe.mockImplementation(async (taskId, listeners) => {
+            if (taskId !== 'personal-home-task-1') throw new Error('Native status subscription unavailable');
+            return await subscribe(taskId, listeners);
+        });
+        const diagnostic = vi.spyOn(console, 'warn');
+        try {
+            const disconnect = executor.execute('machines.local.service.disconnect', { serverId }, context);
+            await vi.waitFor(() => expect(manual.bridge.subscribe).toHaveBeenCalledOnce());
+            const taskId = 'personal-home-task-1';
+            manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { outcome: 'removed' } });
+            await expect(disconnect).resolves.toMatchObject({ ok: true, result: { outcome: 'removed' } });
+            expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining('refresh this computer'), expect.any(String));
+            const statusResult = await executor.execute('machines.local.service.status', { serverId }, context);
+            expect(statusResult).toMatchObject({ ok: false });
+        } finally {
+            diagnostic.mockRestore();
+        }
     });
 
     it('refuses explicit Settings refresh when the displayed Account differs from the Home credential', async () => {
@@ -585,13 +609,17 @@ describe('local daemon service Actions through the native task owner', () => {
     it('records local-computer update completion for the initiating Home without attributing another Home machine id', async () => {
         const { serverId, manual, executor, context } = await fixture();
         const initiating = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'alice' };
-        markUpdateCompletionsSeen(initiating);
+        const thisComputer = buildThisComputerCliUpdateItem({
+            machineId: 'this-computer', title: 'Happier CLI', task: { running: false, step: null, errorMessage: null },
+            facts: { currentVersion: '0.2.13', latestVersion: '0.2.13', managed: true, updateCommand: null },
+        })!;
+        markUpdateCompletionsSeen(initiating, [thisComputer]);
         const otherId = await harness.addHome({ name: 'Other Home', serverUrl: 'https://other-service-home.test', accountId: 'bob' });
         storage.setState({ settingsScope: { serverId: otherId, accountId: 'bob' }, profileScope: { serverId: otherId, accountId: 'bob' } });
         publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
         publishLocalDaemonStatus(manual.runner, { ...status, machineId: 'other-home-machine' });
         const other = { serverId: resolveServerProfileScopeIdForIdentifier(otherId), accountId: 'bob' };
-        markUpdateCompletionsSeen(other);
+        markUpdateCompletionsSeen(other, [thisComputer]);
         const pending = executor.execute('machines.local.service.update', { serverId }, context);
         await vi.waitFor(() => expect(manual.bridge.start.mock.calls[0]?.[0].kind).toBe('cli.update.v1'));
         expect(manual.bridge.start.mock.calls[0]?.[0].params).toMatchObject({ target: { kind: 'local' }, relayUrl: 'https://service-home.test' });

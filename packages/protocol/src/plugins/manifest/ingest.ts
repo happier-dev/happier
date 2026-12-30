@@ -1,5 +1,5 @@
 import { PluginManifestV2Schema, type ParsedPluginManifestV2 } from './v2.js';
-import { PLUGIN_CONTRIBUTION_CATALOG_V2 } from '../contributions/catalog.js';
+import { PLUGIN_CONTRIBUTION_CATALOG_V2, readTargetedContributionSurfaceRendererReferences } from '../contributions/catalog.js';
 import { readPluginSettingSecretCustody } from '../contributions/settings.js';
 import { isDynamicPluginResourceContributionV2 } from '../contributions/v2.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
@@ -444,7 +444,10 @@ function readHostAccessReferenceCandidates(manifest: ParsedPluginManifestV2): re
   return candidates;
 }
 
-function readReferenceDiagnostics(manifest: ParsedPluginManifestV2): PluginManifestIngestionDiagnostic[] {
+function readReferenceDiagnostics(
+  manifest: ParsedPluginManifestV2,
+  mode: PluginManifestIngestionOptions['mode'],
+): PluginManifestIngestionDiagnostic[] {
   const contributes = manifest.contributes as Readonly<Record<string, unknown>>;
   const idsByFamily = new Map<string, Map<string, Readonly<Record<string, unknown>>>>();
   const allLocalIds = new Set<string>();
@@ -472,7 +475,11 @@ function readReferenceDiagnostics(manifest: ParsedPluginManifestV2): PluginManif
     entries.forEach((entry, index) => {
       if (!entry || typeof entry !== 'object') return;
       const record = entry as Readonly<Record<string, unknown>>;
-      for (const candidate of catalogEntry.extractReferences(record)) {
+      const references = catalogEntry.extractReferences(record);
+      const candidates = mode === 'author' && catalogEntry.manifestKey === 'targetedPluginContributions'
+        ? [...references, ...readTargetedContributionSurfaceRendererReferences(record)]
+        : references;
+      for (const candidate of candidates) {
         if (candidate.targetFamily.startsWith('generated.')) continue;
         const targetFamilies = candidate.targetFamilies ?? [candidate.targetFamily];
         const targetFamilyLabel = targetFamilies.join(' or ');
@@ -763,7 +770,7 @@ function readTranslationResourceDiagnostics(manifest: ParsedPluginManifestV2): P
 }
 
 /**
- * Openable-content bindings are host-custodied workspace-file viewer mounts.
+ * Openable-content bindings are host-custodied viewer mounts.
  * The details destination persists only the qualified destination identity, so
  * a multiple-instance view has no safe durable per-file instance key.
  */
@@ -787,7 +794,7 @@ function readOpenableContentViewerDestinationDiagnostics(
     diagnostics.push({
       code: 'plugin_manifest_invalid',
       path: ['contributes', 'openableContentViewers', viewerIndex, 'destination'],
-      message: 'Openable-content viewer destinations must be a singleton details tab of a Session or Project.',
+      message: 'Openable-content viewer destinations must be a singleton details tab of the App, a Session, or a Project.',
     });
   });
   return diagnostics;
@@ -1195,7 +1202,7 @@ export function admitDecodedPluginManifestV2(input: unknown, options: PluginMani
     ...readSettingsFieldIdentityDiagnostics(manifest),
     ...readListExtensionFieldDiagnostics(manifest),
     ...readAgentUiSettingReferenceDiagnostics(manifest),
-    ...readReferenceDiagnostics(manifest),
+    ...readReferenceDiagnostics(manifest, options.mode),
     ...readAgentInlineSurfaceDiagnostics(manifest),
     ...readEventAutomationSetupActionDiagnostics(manifest),
     ...readEventAutomationHistoryGapResetActionDiagnostics(manifest),

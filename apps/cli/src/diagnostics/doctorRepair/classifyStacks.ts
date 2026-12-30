@@ -1,4 +1,4 @@
-import type { PublicReleaseRingId, PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { resolvePublicReleaseRingIdForLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type {
   AutomaticStartupEntry,
@@ -25,19 +25,6 @@ function isHostedCloudUrl(url: string | null | undefined): boolean {
   } catch {
     return false;
   }
-}
-
-function labelFromChannelLike(value: unknown): PublicReleaseRingLabel | null {
-  const raw = String(value ?? '').trim().toLowerCase();
-  if (raw === 'stable' || raw === 'preview' || raw === 'dev') return raw;
-  if (raw === 'publicdev') return 'dev';
-  return null;
-}
-
-function ringIdForLabel(label: PublicReleaseRingLabel): PublicReleaseRingId {
-  if (label === 'preview') return 'preview';
-  if (label === 'dev') return 'publicdev';
-  return 'stable';
 }
 
 function pickArchetype(params: Readonly<{
@@ -96,7 +83,7 @@ function buildStacks(params: Readonly<{
   const hostedCloudActive = isHostedCloudUrl(params.activeServerUrl);
   return Array.from(byChannel.entries()).map(([channel, pieces]): StackEntry => ({
     releaseChannel: channel,
-    ringId: ringIdForLabel(channel),
+    ringId: resolvePublicReleaseRingIdForLabel(channel),
     hasCurrentCli: channel === params.currentCliReleaseChannel,
     archetype: pickArchetype({
       hasDaemon: pieces.daemon !== null,
@@ -219,4 +206,4 @@ export function classifyStacks(params: Readonly<{
   return { stacks, findings };
 }
 
-export { isHostedCloudUrl, labelFromChannelLike };
+export { isHostedCloudUrl };

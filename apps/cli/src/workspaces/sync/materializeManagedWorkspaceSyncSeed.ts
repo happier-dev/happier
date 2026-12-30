@@ -14,6 +14,7 @@ import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifes
 import type { WorkspaceContentPolicyV1 } from '@happier-dev/protocol';
 import type { ActionOperationProgressUpdate } from '@/daemon/actionOperations/actionOperationTypes';
 import type { ManagedSessionTarget } from '@/machines/managed/acquire';
+import type { ScmWorkspaceIntegrationWorkspaceTransferRequestInput } from '@/scm/workspace/workspaceTransfer';
 import { WorkspaceTransferUnsupportedPathError } from '@/scm/workspace/workspaceTransferErrors';
 import { logger } from '@/ui/logger';
 
@@ -33,7 +34,7 @@ import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { resolveWorkspaceSyncSeedTransfer, workspaceSyncSeedCopyProgress } from './workspaceSyncSeedTransfer';
 
-export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel'>
+export type ManagedWorkspaceSyncSeedTarget = Pick<ManagedSessionTarget, 'exec' | 'openChannel' | 'helperPath'>
   & Partial<Pick<ManagedSessionTarget, 'transportKind'>>;
 
 async function readExactVerifiedFileBytes(
@@ -175,7 +176,11 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
   let stagedTarget: string | undefined;
   try {
     return await runWithWorkspaceSource(localWorkspaceSource, () => runWithScmBackendRegistryLease(input.registry, async registry => {
-      const transferRoot = await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: input.sourcePath, registry });
+      const workspaceTransfer: ScmWorkspaceIntegrationWorkspaceTransferRequestInput = input.contentPolicy
+        ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
+        : { includeIgnoredMode: 'exclude' as const, ignoredIncludeGlobs: [] };
+      const transferRoot = workspaceTransfer.contentOnly ? null
+        : await resolveWorkspaceTransferRootWithScmWorkspace({ sessionCwd: input.sourcePath, registry });
       const hostRoot = transferRoot?.repositoryRoot ?? input.sourcePath;
       const targetPath = typeof input.targetPath === 'function' ? input.targetPath(hostRoot) : input.targetPath;
       const workspace = { hostRoot, targetRoot: targetPath };
@@ -191,9 +196,6 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       };
       publishProgress();
 
-      const workspaceTransfer = input.contentPolicy
-        ? resolveWorkspaceSyncSeedTransfer(input.contentPolicy)
-        : { includeIgnoredMode: 'exclude' as const, ignoredIncludeGlobs: [] };
       const built = await buildWorkspaceExportArtifactsWithBlobProviderFromWorkspaceIntegration({
         activeServerDir: input.activeServerDir,
         sourcePath: input.sourcePath,
@@ -256,25 +258,30 @@ export async function materializeManagedWorkspaceSyncSeed(input: Readonly<{
       }
 
       // Publication follows both the producer's completion and the guest's
-      // atomic unpack + rename acknowledgement. An empty destination can have
-      // been created by the native target; rmdir refuses newly populated work.
+      // atomic unpack + rename acknowledgement. Clear any empty placeholder
+      // before unpacking so another staged copy's publication is left alone.
       input.signal.throwIfAborted();
       const useGzip = input.target.transportKind === 'ssh';
       const tarFlag = useGzip ? '-xzpf' : '-xpf';
       const targetParent = posix.dirname(targetPath);
-      stagedTarget = posix.join(targetParent, `.happier-project-${randomUUID()}`);
-      const stage = q(stagedTarget);
-      const target = q(targetPath);
+      const stageName = `.happier-project-${randomUUID()}`;
+      stagedTarget = posix.join(targetParent, stageName);
       const completionSentinel = stagedSource ? undefined : `.happier-seed-complete-${randomUUID()}`;
       const sentinelCheck = completionSentinel
-        ? `test -f ${q(posix.join(stagedTarget, completionSentinel))}; rm -f ${q(posix.join(stagedTarget, completionSentinel))}`
+        ? `test -f "$stage/${completionSentinel}"; rm -f "$stage/${completionSentinel}"`
         : undefined;
       const unpack = [
-        `set -eu; umask 077; mkdir -p ${q(targetParent)}; mkdir ${stage}`,
-        `cleanup() { rm -rf ${stage}; }; trap cleanup EXIT; trap 'exit 1' HUP INT TERM`,
-        `tar --no-same-owner ${tarFlag} - -C ${stage}; chmod 700 ${stage}`,
+        // storage-rename requires a physical parent, even when the guest home is an alias.
+        `set -eu; umask 077; mkdir -p ${q(targetParent)}; cd -P ${q(targetParent)}`,
+        `stage="\${PWD%/}/"${q(stageName)}; target="\${PWD%/}/"${q(posix.basename(targetPath))}; mkdir "$stage"`,
+        `cleanup() { rm -rf "$stage"; }; trap cleanup EXIT; trap 'exit 1' HUP INT TERM`,
+        `if [ -d "$target" ]; then rmdir "$target" || exit 1; fi`,
+        `tar --no-same-owner ${tarFlag} - -C "$stage"; chmod 700 "$stage"`,
         ...(sentinelCheck ? [sentinelCheck] : []),
-        `if [ -d ${target} ]; then rmdir ${target} || exit 1; fi; mv ${stage} ${target}`,
+        // The helper's byte-path encoding keeps shell-discovered path names safe in JSON.
+        `storage_path_id() { printf 'bytes:'; printf '%s' "$1" | command -p base64 | command -p tr -d '\\n'; }`,
+        `rename_result=$(printf '{"sourcePath":"%s","targetPath":"%s"}' "$(storage_path_id "$stage")" "$(storage_path_id "$target")" | ${q(input.target.helperPath)} storage-rename)`,
+        `test "$rename_result" = '{"v":1,"status":"renamed"}'`,
         `trap - EXIT; printf 'published\n'`,
       ].join('\n');
       const channel = input.target.openChannel(['sh', '-c', unpack], input.signal);

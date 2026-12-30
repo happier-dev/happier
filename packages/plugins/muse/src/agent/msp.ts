@@ -44,6 +44,12 @@ export function readMuseMspErrorKind(error: unknown): string | undefined {
     return data && 'kind' in data && typeof data.kind === 'string' ? data.kind : undefined;
 }
 
+export function isMuseMspSteerTurnEnded(error: unknown): boolean {
+    const data = readMuseMspErrorData(error);
+    return Boolean(data && 'kind' in data && data.kind === 'commandRejected'
+        && 'reason' in data && data.reason === 'already_terminal');
+}
+
 export function isMuseMspRetainedSessionResumeRefused(error: unknown): boolean {
     const data = readMuseMspErrorData(error);
     return Boolean(data && 'kind' in data && data.kind === 'internal'

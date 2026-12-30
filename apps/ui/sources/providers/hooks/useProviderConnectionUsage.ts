@@ -12,6 +12,8 @@ import {
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
 import type { SavedSecretSlotBindingsV1 } from '@happier-dev/protocol/providers/settings/v1';
 import { getSavedSecretCatalogSnapshot, readSavedSecretCatalogEntry, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { observeSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
@@ -129,6 +131,15 @@ export function useProviderConnectionUsage(
   }>,
 ): ProviderConnectionUsageState {
   const { scope, connectionId, machineId } = input;
+  const connectedAccount = input.connectedAccountSource?.account;
+  // The synced Profile receives credential changes even when a service description stays open.
+  const connectedAccountRevision = useStorage(state => {
+    if (!scope || !connectedAccount || state.profileScope?.accountId !== scope.accountId
+      || !areServerProfileIdentifiersEquivalent(state.profileScope.serverId, scope.serverId)
+      || state.profile.id !== scope.accountId) return null;
+    const profile = state.profile.connectedAccountsV4.find(row => sameQualifiedConnectedAccountRef(row.ref, connectedAccount));
+    return profile ? JSON.stringify([profile.credentialRevision, profile.configurationRevision]) : null;
+  }, scope && connectedAccount ? { profileScope: true, profile: ['id', 'connectedAccountsV4'] } : {});
   const accountLifetime = captureActiveServerAccountScopeLifetime();
   const { accountScope: { binding }, ready } = useProviderActionClient(scope?.serverId ?? []);
   const invokeRef = React.useRef(input.invoke);
@@ -160,6 +171,7 @@ export function useProviderConnectionUsage(
           machineId,
           input.identity,
           credentialIdentity,
+          connectedAccountRevision,
           binding.credentialKey,
         ])
       : null;

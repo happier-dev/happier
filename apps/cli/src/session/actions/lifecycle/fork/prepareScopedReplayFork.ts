@@ -52,8 +52,8 @@ export async function prepareScopedReplayFork(params: Readonly<{
       acceptedTeamCredentialBinding: source.rawSession.acceptedTeamCredentialBinding, primaryTeamId: source.rawSession.primaryTeamId,
     });
     const cutoff = input.forkPoint.type === 'seq' ? await resolveForkCutoffSeqInclusive({
-      credentials, parentSessionId: source.sessionId, parentRawSession: source.rawSession,
-      targetSeqInclusive: input.forkPoint.upToSeqInclusive, history,
+      credentials, parentSessionId: source.sessionId, parentCrypto: crypto,
+      targetSeqInclusive: input.forkPoint.upToSeqInclusive,
     }) : { firstPrompt: undefined, draftPrompt: undefined,
       cutoffSeqInclusive: Number.isFinite(source.rawSession.seq) ? Math.max(0, Math.floor(source.rawSession.seq)) : 0 };
     const { firstPrompt, draftPrompt, cutoffSeqInclusive } = cutoff;

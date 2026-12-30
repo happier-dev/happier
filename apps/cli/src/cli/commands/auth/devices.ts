@@ -3,10 +3,11 @@ import { stripVTControlCharacters } from 'node:util';
 import { assertCommandArguments, argvBeforeOptionTerminator, invalidCommandArguments, readCommandPositionals } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { AUTH_DEVICES_USAGE } from './devicesHelp';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const failureMessages: Readonly<Record<string, string>> = {
-  action_home_signed_out: 'This device is signed out. Run happier auth login to sign in again.',
-  not_authenticated: 'Run happier auth login for the selected Home first.',
+  action_home_signed_out: `This device is signed out. Run ${readCliToolName()} auth login to sign in again.`,
+  not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
   present_user_required: 'Open Settings → Account → Devices in the Happier app to manage devices.',
   sign_in_not_found: 'This device is no longer signed in to the selected Home.',
   unsupported: 'This Home does not support managing signed-in devices.',

@@ -96,7 +96,7 @@ export function createLimaPreparationClient(executor: LimaExecutor, provider: Pi
     const result = () => ({ kind: 'unknown' as const,
       code: error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : fallback,
       nativeOperationRef: reference(operation) });
-    return error instanceof LimaNativeCommandError ? { ...result(), code: error.data.code }
+    return error instanceof LimaNativeCommandError ? { ...result(), code: error.data.code, nativeCause: error.nativeCause }
       : projectMachineProvisionerActionFailure(error, result);
   }
   async function inspect(operation: Operation): Promise<InspectResult> {
@@ -118,7 +118,7 @@ export function createLimaPreparationClient(executor: LimaExecutor, provider: Pi
         code: acquired.code === 'resource_mismatch' ? 'lima_preparation_exists' : acquired.code,
         ...(acquired.nativeCause ? { nativeCause: acquired.nativeCause } : {}) };
       if (acquired.kind === 'unknown') return { kind: 'unknown', code: acquired.recovery.reason,
-        nativeOperationRef: reference(operation) };
+        ...(acquired.nativeCause ? { nativeCause: acquired.nativeCause } : {}), nativeOperationRef: reference(operation) };
       const resource = acquired.resource.value;
       // Batch supplier files over one finite guest stdin under one running-state
       // check. The payload and paths stay out of limactl argv and native config.

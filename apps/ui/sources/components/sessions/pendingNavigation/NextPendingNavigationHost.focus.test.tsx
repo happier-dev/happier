@@ -63,7 +63,7 @@ afterEach(async () => {
 });
 
 describe('Next focus across workspace navigation updates', () => {
-    it('uses one admitted snapshot and lets the destination show a request answered elsewhere on the way', async () => {
+    it.each([false, true])('shows an answer from another device on arrival even if the request ID is reused (%s)', async reused => {
         const serverUrl = 'https://next-settled.test';
         const accountId = 'next-owner';
         const serverId = await homes.addHome({ name: 'Next settled', serverUrl, accountId });
@@ -127,8 +127,12 @@ describe('Next focus across workspace navigation updates', () => {
         expect(snapshotReads() - readsBeforeNext).toBe(1);
         expect(landing).toMatchObject({ requestId: 'question', state: 'pending' });
         await React.act(async () => {
-            session = { ...session, agentState: AgentStateSchema.parse({ requests: {} }), pendingUserActionRequestCount: 0,
-                viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }) };
+            session = reused
+                ? { ...session, agentState: AgentStateSchema.parse({ requests: { question: {
+                    tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now,
+                } } }) }
+                : { ...session, agentState: AgentStateSchema.parse({ requests: {} }), pendingUserActionRequestCount: 0,
+                    viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] } }) };
             publish();
             homes.answer(serverId, new URL(buildSessionMessagesPath({ sessionId: session.id, scope: 'main' }), serverUrl).pathname, {
                 select: (_input, request) => {

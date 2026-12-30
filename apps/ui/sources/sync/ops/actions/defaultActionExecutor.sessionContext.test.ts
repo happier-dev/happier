@@ -5,6 +5,7 @@ import { createDeferred, createSessionFixture, renderHook, renderScreen } from '
 import { MetadataSchema } from '@happier-dev/session-core/state';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/memoryDocV1';
+import { SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, SessionMetadataOwnerPatchV1Schema, SessionMetadataVersionConflictV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -204,6 +205,43 @@ describe('reviewed Session context through the default UI Action host', () => {
             expect(commits).toBe(1);
         },
     );
+
+    it('sets work capacity through the current Home owner tuple while offline', async () => {
+        const serverId = await homes.addHome({
+            name: 'Capacity Home', serverUrl: 'https://work-capacity-owner.test', accountId: 'capacity-owner', currentAccount: true,
+        });
+        const sessionId = 'c123456789012345678901234';
+        const ownerMetadata = createPlainSessionOwnerMetadataEnvelopeV1({ v: 1, work: { memoryEnabled: false } });
+        const row = SessionCurrentProjectionRecordV1Schema.parse({
+            id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: false, activeAt: 1,
+            encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: JSON.stringify({ v: 1 }), metadataVersion: 4,
+            ownerMetadata, agentState: null, agentStateVersion: 1, dataEncryptionKey: null, share: null,
+            responsibleAccountId: null, responsibleAccount: null,
+            effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: createSessionAccessFixture().capabilities },
+        });
+        homes.answer(serverId, '/v1/account/encryption/currentness', { body: {
+            mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } });
+        const path = `/v2/sessions/${sessionId}`;
+        for (const suffix of ['', '?accessProjectionVersion=1']) homes.answer(serverId, `GET ${path}${suffix}`, { body: { session: row } });
+        homes.answer(serverId, `PATCH ${path}`, { body: {
+            success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 1 },
+        } });
+
+        const result = await createDefaultActionExecutor().execute(SESSION_WORK_CAPACITY_SET_ACTION_ID_V1,
+            { sessionId, limit: 0 }, { surface: 'ui', authority: 'present_user', serverId });
+        const writes = homes.requests.filter(request => request.path === path && request.input !== null);
+        expect(writes, JSON.stringify({ result, requests: homes.requests })).toHaveLength(1);
+        const patch = SessionMetadataOwnerPatchV1Schema.parse(writes[0]?.input);
+        expect(patch.sharedMetadata).toEqual({ expectedVersion: 4, ciphertext: row.metadata });
+        expect(patch.expectedOwnerMetadata).toEqual(ownerMetadata);
+        expect(patch.ownerMetadata).toMatchObject({
+            t: 'plain', v: { v: 1, work: { memoryEnabled: false }, workCapacityV1: { v: 1, limit: 0 } },
+        });
+        expect(result, JSON.stringify(result)).toMatchObject({
+            ok: true, result: { ok: true, sessionId, limit: 0, version: 5 },
+        });
+    });
 
     it('sets and undoes session capability overrides through the real owner tuple CAS while offline', async () => {
         const serverId = await homes.addHome({ name: 'Capabilities Home', serverUrl: 'https://session-capabilities-owner.test', accountId: 'capability-owner' });

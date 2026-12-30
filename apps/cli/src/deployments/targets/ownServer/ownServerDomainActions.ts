@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { requireOpenedDeploymentEnvironmentForHost, type OpenedDeploymentEnvironmentDetailV1 } from '../../readEnvironmentForHost';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
@@ -34,8 +36,7 @@ import { DeploymentDomainNativeSetupObservationV1Schema, DeploymentDomainPrepare
 import { getDeploymentTargetLinkLineageV1, type DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { type DeploymentDomainContentV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
 import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
-import { readDeploymentDomainArtifactV1,
-    type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '../../readDomainForHost';
 import type { StoredCredentials } from '@/persistence';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { HostReviewedChildrenDomainPreparationV1 } from '@happier-dev/protocol/actions/executor/types';
@@ -235,7 +236,8 @@ type DomainMembershipInput = Readonly<{
 export async function prepareOwnServerMembershipDomainReviewedChildren(
     input: DomainMembershipInput, context: ActionExecutorContext,
     host: DomainDiscoveryHost & Readonly<{ serverId: string; storage: NonNullable<ActionExecutorDeps['deploymentAction']>;
-        open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null> }>,
+        open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedDomainArtifact | null>;
+        readAutomaticContentOwner?(environmentId: string, context: ActionExecutorContext): Promise<ArtifactOwnerV1 | undefined>; }>,
     preparedEnvironment?: DeploymentEnvironmentDetailV1,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
     const environment = preparedEnvironment ?? await host.readEnvironment({ environmentId: input.environmentId, context });
@@ -276,7 +278,8 @@ export async function prepareOwnServerTeardownDomainReviewedChildren(
         & Readonly<{ input: DeploymentTeardownInputV1 }>,
     host: DomainDiscoveryHost & Readonly<{ serverId: string; storage: NonNullable<ActionExecutorDeps['deploymentAction']>;
         prepareProviderDomain?: NonNullable<ActionExecutorDeps['prepareHostReviewedChildren']>;
-        open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null> }>,
+        open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedDomainArtifact | null>;
+        readAutomaticContentOwner?(environmentId: string, context: ActionExecutorContext): Promise<ArtifactOwnerV1 | undefined>; }>,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
     const input = request.input;
     let environment: DeploymentEnvironmentDetailV1 | undefined;
@@ -356,7 +359,8 @@ export async function prepareOwnServerDomainReviewedChildren(
         reviewNativeSetup?: (job: DeploymentDomainReviewChildRpcV1, context: ActionExecutorContext) => Promise<unknown>;
         prepareHealthEnrollment?(domain: Readonly<{ domainId: string; targetLinkId: string; content: DeploymentDomainContentV1 }>,
             environment: DeploymentEnvironmentDetailV1, context: ActionExecutorContext): HostReviewedChildrenDomainPreparationV1;
-        open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null> }>,
+        open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedDomainArtifact | null>;
+        readAutomaticContentOwner?(environmentId: string, context: ActionExecutorContext): Promise<ArtifactOwnerV1 | undefined>; }>,
     observed?: ObservedDomainReview,
 ): Promise<HostReviewedChildrenDomainPreparationV1> {
     const actionId = request.actionId;
@@ -381,7 +385,12 @@ export async function prepareOwnServerDomainReviewedChildren(
             }
             reference = domain;
         }
-        const opened = readDeploymentDomainArtifactV1(reference, reference.contentArtifactId === null ? null : await host.open(reference.contentArtifactId, request.context));
+        const environmentOwner = observed?.environment.environment.owner
+            ?? await host.readAutomaticContentOwner?.(input.environmentId, request.context);
+        const opened = readDeploymentDomainContentForHost(reference,
+            reference.contentArtifactId === null ? null : await host.open(reference.contentArtifactId, request.context,
+                expectedDeploymentContentOwner(request.context, environmentOwner)),
+            request.context, { id: input.environmentId, owner: environmentOwner }, { actionId });
         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
         content = opened.content;
     }
@@ -474,7 +483,8 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
         request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Readonly<Record<string, string>>>;
 }>) {
     return (input: Readonly<{ domain: DeploymentDomainHeaderV1; capture: DeploymentDomainPlacementV1;
-        content: DeploymentDomainContentV1; context: ActionExecutorContext; priorEffectAttempted?: true;
+        content: DeploymentDomainContentV1; context: ActionExecutorContext;
+        environmentOwner?: DeploymentEnvironmentDetailV1['environment']['owner']; priorEffectAttempted?: true;
         createdTunnel?: NonNullable<NonNullable<DeploymentEnvironmentDetailV1['content']>['cloudflareTunnels']>[number] }>): Promise<DeploymentDomainHeaderV1> =>
         runWithServerHttpBaseUrl(host.serverHttpBaseUrl, async () => {
             const { domain, capture, content, context } = input;
@@ -483,9 +493,11 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
             const authorizationHeaders: ArtifactRequestAuthorizationHeaders = async request =>
                 ({ ...await host.headers(context, actionId, request) });
             const readResource = (id: string) => host.artifacts.readForUpdate(id, { signal: context.signal,
-                prepareRecipients: false, includeSharedAudience: false, authorizationHeaders });
+                prepareRecipients: false, includeSharedAudience: false, authorizationHeaders,
+                expectedOwner: expectedDeploymentContentOwner(context, input.environmentOwner) });
             const resource = domain.contentArtifactId === null ? null : await readResource(domain.contentArtifactId);
-            const opened = readDeploymentDomainArtifactV1(domain, resource?.artifact ?? null);
+            const opened = readDeploymentDomainContentForHost(domain, resource?.artifact ?? null, context,
+                { id: domain.environmentId, owner: input.environmentOwner }, { actionId, domain, placement: capture });
             if (!opened.ok) return refuseDeploymentArtifactRead(opened);
             if (!resource) return refuse('deployment_content_unavailable');
             const prepareBody = async (resource: NonNullable<Awaited<ReturnType<typeof readResource>>>, content: unknown) => {
@@ -506,7 +518,7 @@ export function createOwnServerDomainContentWriter(host: Readonly<{
                 const reference = capture.environmentContent;
                 if (!reference) return refuse('deployment_content_unavailable');
                 const resource = await readResource(reference.contentArtifactId);
-                const opened = readDeploymentEnvironmentContentForHost({ ...reference, environmentId: domain.environmentId },
+                const opened = readDeploymentEnvironmentContentForHost({ ...reference, environmentId: domain.environmentId, owner: input.environmentOwner },
                     resource?.artifact ?? null, context);
                 if (!opened.ok) return refuseDeploymentArtifactRead(opened);
                 if (!resource) return refuse('deployment_content_unavailable');
@@ -558,7 +570,8 @@ export function createOwnServerDomainActions(host: Readonly<{
     readReceipt: OwnServerDeploymentTargetHostInput['readReceipt'];
     readInstallation(machineId: string, context: ActionExecutorContext): Promise<string>;
     readTelemetryCollectorPlacement?: OwnServerDeploymentTargetHostInput['readTelemetryCollectorPlacement'];
-    open(id: string, context: ActionExecutorContext, effectActionId?: string): Promise<DeploymentArtifactDocumentV1 | null>;
+    open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1, effectActionId?: string): Promise<OpenedDomainArtifact | null>;
+    readAutomaticContentOwner?(environmentId: string, context: ActionExecutorContext): Promise<ArtifactOwnerV1 | undefined>;
     createContent(content: DeploymentDomainContentV1,
         environment: Pick<Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readEnvironment']>>['environment'], 'owner' | 'projectSourceId'>,
         context: ActionExecutorContext): Promise<{ contentArtifactId: string; contentHeaderVersion: number; contentBodyVersion: number }>;
@@ -571,8 +584,8 @@ export function createOwnServerDomainActions(host: Readonly<{
     headers(context: ActionExecutorContext, actionId: string,
         request: Readonly<{ method: string; path: string; body?: unknown }>): Promise<Readonly<Record<string, string>>>;
 }>) {
-    const open = (id: string | null, context: ActionExecutorContext, effectActionId?: string) =>
-        id === null ? Promise.resolve(null) : host.open(id, context, effectActionId);
+    const open = (id: string | null, context: ActionExecutorContext, environmentOwner?: ArtifactOwnerV1, effectActionId?: string) =>
+        id === null ? Promise.resolve(null) : host.open(id, context, expectedDeploymentContentOwner(context, environmentOwner), effectActionId);
     type Execute = NonNullable<ActionExecutorDeps['deploymentAction']>;
     async function settleTemporary(actionId: DomainAction, domain: DeploymentDomainHeaderV1, content: DeploymentDomainContentV1,
         serverId: string, context: ActionExecutorContext) {
@@ -628,6 +641,7 @@ export function createOwnServerDomainActions(host: Readonly<{
         let nativeScope: DomainNativeFailureScope | undefined;
         let dispatchedMachineId: string | undefined;
         let privateContent: DeploymentDomainContentV1 | undefined = admitted?.content;
+        let environmentOwner = admitted?.environment?.environment.owner;
         const run = async (): Promise<Awaited<ReturnType<Execute>>> => {
             try {
                 const parsed = DeploymentActionInputSchemasV1[actionId].parse(raw);
@@ -635,11 +649,14 @@ export function createOwnServerDomainActions(host: Readonly<{
                 let input = parsed;
                 let topology: DeploymentDomainTopologyV1 | undefined;
                 let settledContent: DeploymentDomainContentV1 | undefined;
+                if (!privateContent && !isDeploymentDomainAddActionIdV1(actionId))
+                    environmentOwner ??= await host.readAutomaticContentOwner?.(input.environmentId, context);
                 if (isDeploymentDomainAddActionIdV1(actionId)) {
                     if (!context.externalActionExecutionAuthorization || !context.originalActionEnvelope) return failure('action_forbidden');
                     const original = DeploymentActionInputSchemasV1[actionId].parse(input);
                     const environment = requireOpenedDeploymentEnvironmentForHost(admitted?.environment ?? await host.readEnvironment({ environmentId: input.environmentId,
                         targetLinkId: original.targetLinkId, targetLinkScope: 'selected', context }));
+                    environmentOwner = environment.environment.owner;
                     const link = environment.targetLinks.find(item => item.targetLink.id === original.targetLinkId)?.targetLink;
                     if (!link) return failure('target_mismatch');
                     if ('content' in original) {
@@ -666,8 +683,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                     let content: DeploymentDomainContentV1;
                     if ('maintenancePage' in original) {
                         const { maintenancePage, contentArtifactId, contentHeaderVersion, contentBodyVersion, ...metadata } = original;
-                        const opened = readDeploymentDomainArtifactV1({ contentArtifactId, contentHeaderVersion, contentBodyVersion },
-                            await open(contentArtifactId, context));
+                        const opened = readDeploymentDomainContentForHost({ contentArtifactId, contentHeaderVersion, contentBodyVersion },
+                            await open(contentArtifactId, context, environmentOwner), context, environment.environment, { actionId });
                         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
                         if (opened.content.target.kind === 'provider' || opened.content.target.kind === 'telemetry')
                             return failure('unsupported_action');
@@ -681,8 +698,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                         content = admitted.content;
                         preparedInput = original;
                     } else {
-                        const opened = readDeploymentDomainArtifactV1(original, await open(original.contentArtifactId, context,
-                            original.membershipDeploymentId ? DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 : undefined));
+                        const opened = readDeploymentDomainContentForHost(original, await open(original.contentArtifactId, context, environmentOwner,
+                            original.membershipDeploymentId ? DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 : undefined), context, environment.environment, { actionId });
                         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
                         content = opened.content;
                         preparedInput = original;
@@ -740,7 +757,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                             const result = await host.dispatch({ v: 1, kind: 'domain', actionId: 'deployments.domains.verify',
                                 input: { serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId },
                                 machineId: capture.placement.machineId, installationId: capture.placement.installationId,
-                                expectedDomainRevision: domain.revision, capture, projection: input.projection }, context);
+                                expectedDomainRevision: domain.revision, capture, projection: input.projection,
+                                ...(environmentOwner ? { environmentOwner } : {}) }, context);
                             if (isActionExecuteFailure(result)) {
                                 if (result.errorCode !== 'native_route_unavailable' && result.errorCode !== 'required_fact_unavailable') return result;
                                 return { ok: true, environmentId: domain.environmentId, revision: domain.revision, domain, certificateRenewal };
@@ -762,7 +780,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                 }
                 if (domain.providerPlacement?.workload) {
                     if (!privateContent) {
-                        const opened = readDeploymentDomainArtifactV1(domain, await open(domain.contentArtifactId, context));
+                        const opened = readDeploymentDomainContentForHost(domain, await open(domain.contentArtifactId, context, environmentOwner),
+                            context, { id: input.environmentId, owner: environmentOwner }, { actionId, domain });
                         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
                         privateContent = opened.content;
                     }
@@ -779,13 +798,13 @@ export function createOwnServerDomainActions(host: Readonly<{
                     const capture = captures.find(item => item.desired && item.listener === 'privateOrigin')
                         ?? captures.find(item => item.desired);
                     if (!capture) return failure('target_mismatch');
-                    domain = await host.persistPreparedContent({ domain, capture, context, content: settledContent });
+                    domain = await host.persistPreparedContent({ domain, capture, context, environmentOwner, content: settledContent });
                     privateContent = settledContent;
                     captures = domain.placements ?? [];
                 }
                 if (isDeploymentDomainAddActionIdV1(actionId) && topology?.tunnelOrigin) {
                     // Add's discovery already opened this private content; preparation returns its own authored update.
-                    const prepared = await prepareCloudflareDomainForHost({ domain, content: privateContent!,
+                    const prepared = await prepareCloudflareDomainForHost({ domain, environmentOwner, content: privateContent!,
                         membershipReconciliation: 'membershipDeploymentId' in input && input.membershipDeploymentId !== undefined,
                         topology, context, host, ...(reconcileTunnelConnectorsOnly ? { reconcileTunnelConnectorsOnly } : {}) });
                     domain = prepared.domain;
@@ -795,7 +814,8 @@ export function createOwnServerDomainActions(host: Readonly<{
                         tunnelId: privateContent.cloudflarePreparation.tunnelId };
                 } else if (actionId === 'deployments.domains.verify' || isDeploymentDomainRemoveActionIdV1(actionId)) {
                     if (!privateContent) {
-                        const opened = readDeploymentDomainArtifactV1(domain, await open(domain.contentArtifactId, context));
+                        const opened = readDeploymentDomainContentForHost(domain, await open(domain.contentArtifactId, context, environmentOwner),
+                            context, { id: input.environmentId, owner: environmentOwner }, { actionId, domain });
                         if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
                         privateContent = opened.content;
                     }
@@ -818,6 +838,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                             input: { serverId: input.serverId, environmentId: input.environmentId, domainId: input.domainId },
                             machineId: capture.placement.machineId, installationId: capture.placement.installationId,
                             expectedDomainRevision: domain.revision, capture,
+                            ...(environmentOwner ? { environmentOwner } : {}),
                             ...(topology ? { topology } : {}),
                             ...(actionOperationId ? { actionOperationId } : {}),
                             ...(cloudflareConnector && (capture.desired || capture.retireSharedTunnel === true) ? { cloudflareConnector } : {}),
@@ -954,8 +975,9 @@ export function createOwnServerDomainActions(host: Readonly<{
             let openedContent: DeploymentDomainContentV1 | undefined;
             if (input.reconcileTunnelConnectorsOnly) {
                 if (domain.provider || domain.state === 'removing') continue;
-                const opened = readDeploymentDomainArtifactV1(domain, await open(
-                    domain.contentArtifactId, context, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1));
+                const opened = readDeploymentDomainContentForHost(domain, await open(
+                    domain.contentArtifactId, context, environment.environment.owner, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1), context, environment.environment,
+                { actionId: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 });
                 if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
                 const prepared = opened.content.cloudflarePreparation;
                 if (!prepared?.connectors?.length || opened.content.target.kind === 'telemetry') continue;
@@ -998,8 +1020,9 @@ export function createOwnServerDomainActions(host: Readonly<{
         for await (const domain of readEnvironmentDomainsForHost(input.environmentId, context, host)) {
             if (domain.provider || domain.state === 'removing' || domain.targetLinkId !== input.targetLinkId) continue;
             context.signal?.throwIfAborted();
-            const opened = readDeploymentDomainArtifactV1(domain, await open(
-                domain.contentArtifactId, context, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1));
+            const opened = readDeploymentDomainContentForHost(domain, await open(
+                domain.contentArtifactId, context, environment.environment.owner, DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1), context, environment.environment,
+                { actionId: DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 });
             if (!opened.ok) return failure(opened.error, undefined, opened.failureCause);
             if (opened.content.target.kind !== 'telemetry' || opened.content.cloudflarePreparation) continue;
             const desiredCaptures = (domain.placements ?? []).filter(capture => capture.desired);
@@ -1052,13 +1075,16 @@ export function createOwnServerDomainActions(host: Readonly<{
                     ...input, targetLinkId: input.targetLinkId, deploymentId: input.deploymentId }, context, { environment, membershipMachines });
             }
             const scope = selectDeploymentTeardownDomainScopeV1(input);
+            let environmentOwner = environment?.environment.owner;
             for await (const domain of readEnvironmentDomainsForHost(environmentId, context, host)) {
                 if (scope.targetLinkId !== undefined && domain.targetLinkId !== scope.targetLinkId) continue;
                 let hostname: string | undefined;
                 let result: Awaited<ReturnType<Execute>>;
                 try {
                     context.signal?.throwIfAborted();
-                    const opened = readDeploymentDomainArtifactV1(domain, await open(domain.contentArtifactId, context));
+                    environmentOwner ??= await host.readAutomaticContentOwner?.(environmentId, context);
+                    const opened = readDeploymentDomainContentForHost(domain, await open(domain.contentArtifactId, context, environmentOwner),
+                        context, { id: environmentId, owner: environmentOwner }, { actionId: 'deployments.teardown' });
                     if (!opened.ok) result = failure(opened.error, undefined, opened.failureCause);
                     else {
                         hostname = opened.content.hostname ?? undefined;

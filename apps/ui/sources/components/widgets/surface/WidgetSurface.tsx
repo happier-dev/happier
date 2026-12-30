@@ -5,15 +5,17 @@ import { WidgetPresentationProvider, useWidgetPresentation } from '@happier-dev/
 import { useWidgetBodyRowHeight, widgetFootprintBodyRows } from '@/components/widgets/frame/widgetFrameBody';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { getWidgetSizeFootprintV1, normalizeWidgetSizeForSurfaceV1, readBuiltinWidgetDescriptorV1, type WidgetDefinitionV1, type WidgetInputBindingsV1, type WidgetSizeV1, type WidgetInstanceV1, type WidgetSurfaceRefV1 } from '@happier-dev/protocol/widgets';
+import { declaresSessionWork } from '@happier-dev/protocol/plugins/ui';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { readWidgetDefinitionNetworkOverrideV1 } from '@happier-dev/protocol/widgets/widgetDefinitionV1';
 
 import { ConfiguredInstalledWidgetSurface, ConfiguredWidgetRefusal, UnavailableInstalledWidget } from '@/components/widgets/InstalledWidgetSurface';
 import { BuiltinWidgetBody } from '@/components/sessions/companion/glances/BuiltinWidgetBody';
-import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
+import { describeAuthoredWidgetDefinitionV1, readWidgetDescriptor, readWidgetPluginAbsence, type WidgetCandidate } from '@/components/widgets/widgetCatalog';
 import { DeclarativeWidgetDocument } from '@/components/widgets/DeclarativeWidgetDocument';
 import { WidgetMachineNoticeBoundary } from './WidgetMachineNotice';
 import { homeHasMachine } from '@/components/machines/add/machineAddPaths';
-import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import type { AppShellPluginUiSurfaceProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { WidgetPresentation } from '@/sync/domains/plugins/ui/widgetContract';
 import {
     isStaticAppBuiltinWidgetDescriptor,
@@ -27,7 +29,7 @@ import { useWidgetDefinitionOthersCanWrite } from './useWidgetDefinitionOthersCa
 import { storage, useActiveServerAccountScopeLifetime, useIsMachineListSettled, useMachineListForServer } from '@/sync/domains/state/storage';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
-import { useSessionCallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
+import { useSessionCallerHostedHtmlRuntimeState } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
 import type { ConfiguredWidgetTargetResolution } from '@/sync/domains/widgets/widgetBinding';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isPublicProfileWidgetSurfaceV1 } from '@happier-dev/protocol/widgets';
@@ -49,6 +51,8 @@ export type WidgetSurfaceProps = Readonly<{
     addressed?: AddressedWidgetDefinition;
     /** From the layout host's own read: someone besides the owner can change this surface. */
     othersCanWrite?: boolean;
+    /** Board attribution applies to its inline HTML definition's Actions. */
+    boardActionContentWrittenByViewer?: true;
     /** Exact containing document admission, supplied by its canonical layout host. */
     isCurrent?: () => boolean;
     /** Factual pending document observation, independent from effect admission. */
@@ -59,7 +63,7 @@ export type WidgetSurfaceProps = Readonly<{
     groupBindings?: WidgetInputBindingsV1;
     descriptor: WidgetCandidate | null;
     instance: WidgetInstanceV1;
-    appRuntime: PluginUiProjectionCurrentness;
+    appRuntime: AppShellPluginUiSurfaceProjection;
     presentation: WidgetPresentation;
     size?: WidgetSizeV1;
     recordRevision: string;
@@ -70,7 +74,7 @@ export type WidgetSurfaceProps = Readonly<{
     onManagePlugin?: () => void;
     onIntrinsicHeightChange?: (height: number) => void;
     /** The frame observes this body's exact definition read; it never starts another read for its title. */
-    onDefinitionRead?: (state: MountedWidgetDefinitionV1['state']) => void;
+    onDefinitionRead?: (state: MountedWidgetDefinitionV1['state'], name?: string) => void;
     testID: string;
 }>;
 
@@ -169,54 +173,75 @@ function AuthoredHtmlBody(props: WidgetSurfaceProps & Readonly<{
     definitionOthersCanWrite: boolean | undefined;
     definition: WidgetDefinitionV1;
     body: Extract<WidgetDefinitionV1['body'], { kind: 'html' }>;
-    resolution: Extract<ConfiguredWidgetTargetResolution, { status: 'ready' }>;
+    resolution?: Extract<ConfiguredWidgetTargetResolution, { status: 'ready' }>;
     isCurrent: () => boolean;
 }>): React.ReactElement {
-    const sessionId = props.resolution.target.kind === 'session' ? props.resolution.target.sessionId : undefined;
     // A Session's Board and companion hold that Session's content; every other surface is its Account's.
     // A surface or saved definition another person can edit can hold their HTML even for its owner.
     const owner = props.scope.owner;
+    const declaration = props.body.requestedCapabilities;
+    const target = props.resolution?.target;
+    const sessionWork = props.resolution === undefined;
+    const sessionId = sessionWork && (owner.kind === 'sessionBoard' || owner.kind === 'companion') ? owner.sessionId
+        : target?.kind === 'session' ? target.sessionId : undefined;
     const savedDefinition = props.instance.definition.kind === 'artifact';
     const othersCanWrite = props.othersCanWrite === true || savedDefinition && props.definitionOthersCanWrite !== false;
-    const runtime = useSessionCallerHostedHtmlRuntime(props.scope.serverId, sessionId, props.resolution.runtime, props.isCurrent,
+    const runtimeState = useSessionCallerHostedHtmlRuntimeState(props.scope.serverId, sessionId, props.resolution?.runtime, props.isCurrent,
         owner.kind === 'sessionBoard' || owner.kind === 'companion' ? { kind: 'session', sessionId: owner.sessionId, othersCanWrite }
             : { kind: 'account', accountId: props.scope.accountId, othersCanWrite });
-    const checkout = props.resolution.target.kind === 'workspace' ? props.resolution.target.checkout : null;
+    const checkout = target?.kind === 'workspace' ? target.checkout : null;
     const projectContext = useProjectContext({ serverId: props.scope.serverId, projectRef: checkout, activeCheckout: checkout });
     const projectTarget = React.useMemo(() => projectContext.target ? readPluginProjectTarget(projectContext.target) : null, [projectContext.target]);
-    const sessionTarget = usePluginSessionSurfaceTarget({ serverId: props.scope.serverId, sessionId, authority: props.resolution.runtime.accountLifetime });
+    const sessionTarget = usePluginSessionSurfaceTarget({ serverId: props.scope.serverId, sessionId, authority: props.resolution?.runtime.accountLifetime });
     const network = React.useMemo(() => props.instance.networkOverride ?? readWidgetDefinitionNetworkOverrideV1(props.definition),
         [props.instance.networkOverride, props.definition]);
-    const requestedCapabilities = React.useMemo(() => network === undefined ? props.body.requestedCapabilities : {
-        ...props.body.requestedCapabilities, network: network.network, networkOrigins: network.networkOrigins,
-    }, [props.body.requestedCapabilities, network]);
+    const requestedCapabilities = React.useMemo(() => sessionWork || network === undefined ? declaration : {
+        ...declaration, network: network.network, networkOrigins: network.networkOrigins,
+    }, [declaration, network, sessionWork]);
+    const runtime = runtimeState.runtime;
     if (!runtime || !props.isCurrent() || (checkout && !projectTarget)) return <UnavailableInstalledWidget
-        unresolved={{ state: 'unavailable', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
+        unresolved={{ state: runtimeState.kind === 'waiting' ? 'loading' : 'unavailable',
+            reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
     // A saved definition mounts once its writers fact is known, so its first request is classified.
-    if (savedDefinition && props.definitionOthersCanWrite === undefined) return <UnavailableInstalledWidget
+    if (savedDefinition && props.othersCanWrite !== true && props.definitionOthersCanWrite === undefined) return <UnavailableInstalledWidget
         unresolved={{ state: 'loading', reasonCode: 'widget_scope_unavailable' }} testID={props.testID} />;
     return <HostedHtmlSurfaceAdapter sessionId={sessionId} title={props.definition.name} recordRevision={props.recordRevision}
         approvalSubject={`widget:${props.definition.id}:${props.instance.id}`} source={props.body.source}
-        requestedCapabilities={requestedCapabilities} input={props.resolution.input}
-        target={props.resolution.target.kind === 'workspace'
-            ? projectTarget!
-            : props.resolution.target.kind === 'session'
-                ? sessionTarget ?? { kind: 'session', sessionId: props.resolution.target.sessionId }
-                : { kind: 'app' }} runtime={runtime}
+        requestedCapabilities={requestedCapabilities} input={props.resolution?.input}
+        target={checkout ? projectTarget! : sessionId
+            ? sessionTarget ?? { kind: 'session', sessionId } : { kind: 'app' }} runtime={runtime}
+        boardActionContentWrittenByViewer={props.boardActionContentWrittenByViewer}
         onIntrinsicHeightChange={props.onIntrinsicHeightChange} testID={props.testID} />;
 }
 
+const currentWidget = () => true;
+
 function AuthoredInstanceBody(props: WidgetSurfaceProps): React.ReactElement {
     const opened = useWidgetDefinition(props.scope, props.instance.definition, props.enabled !== false, props.admittedViewer, props.addressed, props.accountLifetime);
-    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(props.instance.definition, opened.definition, opened.artifact, props.accountLifetime, props.enabled !== false);
-    React.useEffect(() => {
-        props.onDefinitionRead?.(opened.state);
-    }, [props.onDefinitionRead, opened.state]);
+    const definitionOthersCanWrite = useWidgetDefinitionOthersCanWrite(
+        props.instance.definition, opened.definition, opened.artifact, props.accountLifetime,
+        props.enabled !== false && props.othersCanWrite !== true,
+    );
     const definition = opened.definition;
+    const definitionName = definition?.name;
+    React.useEffect(() => {
+        props.onDefinitionRead?.(opened.state, definitionName);
+    }, [props.onDefinitionRead, opened.state, definitionName]);
     const reference = props.instance.definition;
     if (!definition || (reference.kind !== 'artifact' && reference.kind !== 'inline')) return <UnavailableInstalledWidget reasonKind="widget"
         unresolved={{ state: opened.state === 'loading' ? 'loading' : 'unavailable', reasonCode: opened.reasonCode ?? 'widget_type_unavailable' }}
         definitionOwner={props.scope} testID={props.testID} />;
+    if (definition.body.kind === 'html') {
+        if (declaresSessionWork(definition.body.requestedCapabilities?.resources)) {
+            if (props.reference !== undefined) return <>{props.reference}</>;
+            const owner = props.scope.owner;
+            if (owner.kind !== 'sessionBoard' && owner.kind !== 'companion') return <SurfaceStateCard
+                kind="unavailable" title={t('sessionBoard.item.workOutsideSession')} accessibilitySemantics="status" testID={props.testID} />;
+            // A Work visual takes its address from the containing Session and the mount's viewer.
+            return <AuthoredHtmlBody {...props} definition={definition} body={definition.body}
+                definitionOthersCanWrite={definitionOthersCanWrite} isCurrent={props.isCurrent ?? currentWidget} />;
+        }
+    }
     const installed = definition.body.kind === 'installed' ? readWidgetDescriptor(props.appRuntime.pluginUiProjection, definition.body) : null;
     const descriptor = describeAuthoredWidgetDefinitionV1(definition, reference, installed);
     return <>
@@ -261,7 +286,8 @@ function WidgetSurfaceBody(props: WidgetSurfaceProps): React.ReactElement {
             unresolved={{ state: 'loading', reasonCode: 'widget_projection_establishing' }} testID={props.testID} />;
         if (props.instance.definition.kind === 'installed' && props.appRuntime.unavailableReasonCode) return <UnavailableInstalledWidget
             unresolved={{ state: 'unavailable', reasonCode: props.appRuntime.unavailableReasonCode }} testID={props.testID} />;
-        return <ConfiguredWidgetRefusal resolution={{ status: 'unavailable', reasonCode: 'widget_type_unavailable', repair: { kind: 'type_unavailable' } }}
+        const reasonCode = readWidgetPluginAbsence(props.instance.definition, props.appRuntime) ?? 'widget_type_unavailable';
+        return <ConfiguredWidgetRefusal resolution={{ status: 'unavailable', reasonCode, repair: { kind: 'type_unavailable' } }}
             testID={props.testID} onManagePlugin={props.onManagePlugin} />;
     }
     return nativeBody ?? <InstalledInstanceBody {...props} descriptor={props.descriptor} />;

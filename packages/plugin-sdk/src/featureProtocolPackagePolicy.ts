@@ -28,9 +28,12 @@ export function hasFeatureProtocolPackageExports(value: unknown): value is Reado
     return FEATURE_PROTOCOL_EXPORTS.every((key) => Object.hasOwn(value, key))
         && keys.every((key) => {
             if ((FEATURE_PROTOCOL_EXPORTS as readonly string[]).includes(key)) return true;
-            const match = /^\.\/([a-z][a-z0-9-]*)(?:\/testing)?\/v[1-9][0-9]*$/u.exec(key);
+            // A version may also publish a leaf of itself, so a consumer can load one fact without the whole contract.
+            const match = /^\.\/([a-z][a-z0-9-]*)(?:\/testing)?\/v[1-9][0-9]*$/u.exec(key)
+                ?? /^\.\/v[1-9][0-9]*\/([a-z][A-Za-z0-9-]*)$/u.exec(key);
             return match !== null
-                && !['host', 'runtime', 'private', 'internal'].includes(match[1]);
+                && !['host', 'runtime', 'private', 'internal'].includes(match[1])
+                && !/^\.\/v[1-9][0-9]*\/testing$/u.test(key);
         });
 }
 

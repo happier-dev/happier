@@ -74,7 +74,7 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
                 rightPanelPlacement: {},
                 settingsSidebar: {},
                 collectionDisplay: { anchor: 'appearance.collectionDisplay' },
-                navigationPlacements: { storage: navigationPlacementStorageBinding,
+                navigationPlacements: { row: false, storage: navigationPlacementStorageBinding,
                     operation: { kind: 'invoke', requiresHumanInteraction: false, requiresApproval: false,
                         invoke: invokeNavigationPlacementCustomizer } },
             },
@@ -103,7 +103,7 @@ export const APPEARANCE_PAGE_SETTINGS = defineSettingsPage({
         tabBar: {
             titleKey: 'settingsAppearance.tabBarAppearance.title',
             settings: {
-                systemTabBar: { host: settingsHosts.ios },
+                systemTabBar: { host: settingsHosts.iosWithVerticalBarEdge },
                 tabBarSize: {},
                 tabBarLabels: {},
                 tabBarBadges: {},

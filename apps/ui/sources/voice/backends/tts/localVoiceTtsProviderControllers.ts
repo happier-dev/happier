@@ -9,7 +9,8 @@ import { speakDeviceText } from '@/voice/local/speakDeviceText';
 import { speakKokoroText } from '@/voice/output/KokoroTtsController';
 import { DaemonTtsController } from '@/voice/runtime/daemonInference/DaemonTtsController';
 import { resolveDaemonVoiceInferenceExecution } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
-import { createVoiceMachineError, VoiceMachineFailure } from '@/voice/runtime/machine/voiceMachineError';
+import { createVoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
+import { VoiceMachineFailure } from '@/voice/runtime/machine/VoiceMachineFailure';
 import { normalizeVoiceFailureCode } from '@happier-dev/protocol/voice/providerOperations';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import type { VoicePlaybackController, VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/VoicePlaybackController';
@@ -134,7 +135,11 @@ async function speakWithDeviceSpeech(ctx: LocalVoiceTtsRequest): Promise<void> {
         });
         try {
             // `onSpeaking` fires from Expo Speech's actual playback-start event.
-            await speakDeviceText(ctx.text, ctx.onSpeaking, { signal: abortController.signal, onPlaybackCancelled: ctx.onPlaybackCancelled });
+            await speakDeviceText(ctx.text, ctx.onSpeaking, {
+                language: ctx.settings.voice.assistantLanguage,
+                signal: abortController.signal,
+                onPlaybackCancelled: ctx.onPlaybackCancelled,
+            });
         } catch (error) {
             reportTtsFailure(ctx, error);
         }
@@ -216,31 +221,40 @@ async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void>
     }
 
     let selectedVoiceId = localNeural.voiceId;
-    let selectedName = selectedVoiceId;
-    if (preparation?.preference) {
+    let appliedVoiceId: string | null = null;
+    let selectedName: string | null = null;
+    if (preparation && (preparation.preference || preparation.onVoiceApplied)) {
         const controller = new AbortController();
         const clearStopper = ctx.registerPlaybackStopper(() => controller.abort());
         try {
             const catalog = await readLocalNeuralVoiceCatalog({ config: ctx.tts.localNeural,
                 sessionId: ctx.sessionId, originMachineId, resolvedExecution, signal: controller.signal });
-            if (!current()) return;
-            const selected = resolveSessionVoicePreference({
-                providerContributionId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID,
-                declaration: BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION,
-                providerConfig: { voiceId: localNeural.voiceId },
-                preference: preparation.preference, catalog: catalog.rows,
-            });
-            if (selected.kind === 'unavailable') {
-                reportTtsFailure(ctx, new Error(selected.reason));
+            if (controller.signal.aborted || !current()) return;
+            if (preparation.preference) {
+                const selected = resolveSessionVoicePreference({
+                    providerContributionId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID,
+                    declaration: BUILT_IN_LOCAL_NEURAL_VOICE_DECLARATION,
+                    providerConfig: { voiceId: catalog.selectedVoiceId },
+                    preference: preparation.preference, catalog: catalog.rows,
+                });
+                if (selected.kind === 'unavailable') {
+                    reportTtsFailure(ctx, new Error(selected.reason));
+                    return;
+                }
+                const resolvedVoiceId = selected.inUseVoice?.value;
+                appliedVoiceId = typeof resolvedVoiceId === 'string' ? resolvedVoiceId : catalog.selectedVoiceId;
+                selectedName = selected.inUseVoice?.displayName ?? appliedVoiceId;
+            } else {
+                appliedVoiceId = catalog.selectedVoiceId;
+                selectedName = catalog.rows.find(voice => voice.id === appliedVoiceId)?.name ?? appliedVoiceId;
+            }
+            selectedVoiceId = appliedVoiceId ?? selectedVoiceId;
+        } catch (error) {
+            if (controller.signal.aborted) return;
+            if (preparation.preference) {
+                reportTtsFailure(ctx, error);
                 return;
             }
-            const value = selected.providerConfig;
-            selectedVoiceId = value && typeof value === 'object' && !Array.isArray(value)
-                && 'voiceId' in value && typeof value.voiceId === 'string' ? value.voiceId : null;
-            selectedName = selected.inUseVoice?.displayName ?? selectedVoiceId;
-        } catch (error) {
-            reportTtsFailure(ctx, error);
-            return;
         } finally {
             clearStopper();
         }
@@ -248,10 +262,9 @@ async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void>
     if (!current()) return;
     const playbackRequest: LocalVoiceTtsRequest = { ...ctx, onSpeaking: () => {
         if (!current()) return;
-        // Both engines fire this only after accepting the exact requested voice and starting audio.
-        preparation?.onVoiceApplied?.(selectedVoiceId ? {
+        preparation?.onVoiceApplied?.(appliedVoiceId ? {
             providerContributionId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID, settingFieldPath: 'voiceId',
-            value: selectedVoiceId, displayName: selectedName ?? selectedVoiceId,
+            value: appliedVoiceId, displayName: selectedName ?? appliedVoiceId,
         } : null);
         ctx.onSpeaking();
     } };
@@ -315,10 +328,10 @@ export async function prepareLocalVoiceTtsRequest(ctx: LocalVoiceTtsRequest): Pr
         ? work.voicePreference : undefined);
     return Object.freeze({
         targetSessionAddress: target, preference, isCurrent,
-        onVoiceApplied: inUseVoice => {
+        ...(ctx.sessionId ? { onVoiceApplied: (inUseVoice: Parameters<NonNullable<BundledSpeechPreparation['onVoiceApplied']>>[0]) => {
             if (!isCurrent() || !ctx.sessionId) return;
             voiceConversationRuntimeMachine.setInUseVoice({ controlSessionId: binding?.controlSessionId ?? ctx.sessionId, inUseVoice });
-        },
+        } } : {}),
     } satisfies BundledSpeechPreparation);
 }
 

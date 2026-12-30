@@ -240,9 +240,9 @@ describe('W7-2 desktop shell chrome route-scope cost contracts', () => {
 
     it('keeps useAppShellLocation at 0 Profiler commits across session switches when Expo mirrors usePathname', async () => {
         let commits = 0;
-        let lastLocation: AppShellLocation | null = null;
+        const observed: { location: AppShellLocation | null } = { location: null };
         const ShellLocationProbe = React.memo(function ShellLocationProbe() {
-            lastLocation = useAppShellLocation().location;
+            observed.location = useAppShellLocation().location;
             return null;
         });
         const profiled = (
@@ -260,8 +260,8 @@ describe('W7-2 desktop shell chrome route-scope cost contracts', () => {
         );
 
         const screen = await renderScreen(renderTree(sessionState('s1'), '/', '/session/s1'));
-        expect(lastLocation?.railEntryId).toBe('sessions');
-        expect(lastLocation?.selectedRailEntryId).toBeNull();
+        expect(observed.location?.railEntryId).toBe('sessions');
+        expect(observed.location?.selectedRailEntryId).toBeNull();
         commits = 0;
 
         for (const id of ['s2', 's3', 's4']) {
@@ -285,8 +285,8 @@ describe('W7-2 desktop shell chrome route-scope cost contracts', () => {
         });
         await screen.update(renderTree(projectsState, '/projects', '/projects'));
         expect(commits).toBeGreaterThanOrEqual(1);
-        expect(lastLocation?.railEntryId).toBe('projects');
-        expect(lastLocation?.selectedRailEntryId).toBe('projects');
+        expect(observed.location?.railEntryId).toBe('projects');
+        expect(observed.location?.selectedRailEntryId).toBe('projects');
         await screen.unmount();
     });
 

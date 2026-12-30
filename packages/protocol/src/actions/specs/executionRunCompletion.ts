@@ -8,7 +8,7 @@ import { ScmDiffSummaryGenerateOutputSchema } from '../../scm/diffSummary.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { ReviewWalkthroughObservationSchema } from '../../reviews/reviewNarration.js';
 import { ReviewPublicationEvidenceSchema, ReviewReviewerOutcomeV1Schema } from '../../reviews/reviewPublicationEvidence.js';
-import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema, type ReviewRoundBindingV1 } from '../../reviews/reviewRoundAddressV1.js';
 import { reviewReviewerIdsForStartV1, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { parseWorkflowRunStartActionResultReferenceV1, type WorkflowRunActionResultReferenceV1 } from '../../workflows/actionsV1.js';
 import { ActionExecuteResultSchema, parseActionExecuteFailure, type ActionExecuteFailure } from '../actionExecutionResult.js';
@@ -119,6 +119,8 @@ function perRunOutcome({ key, runId, outcome }: ObservedRun) {
     key, runId, outcome: outcome.kind, ...runTiming(outcome),
     ...(outcome.questionSummary ? { questionSummary: outcome.questionSummary } : {}),
     ...(outcome.kind === 'failed' && outcome.runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(outcome.runtimeIssueV1) } : {}),
+    ...(outcome.kind === 'failed' && outcome.error !== undefined ? { error: outcome.error } : {}),
+    ...(outcome.kind === 'failed' && outcome.failureCause !== undefined ? { failureCause: outcome.failureCause } : {}),
     ...(outcome.kind !== 'completed' && outcome.code ? { errorCode: outcome.code } : {}),
   };
 }
@@ -131,7 +133,8 @@ function runTiming(outcome: ExecutionRunTerminalObservationWithTiming) {
 function launchFailureOutcomes(output: unknown, intent: FanoutIntent) {
   // Launch identities are scheduling facts; terminal evidence consumes the full
   // retained producer receipt rather than that deliberately narrow projection.
-  return readFanoutOutput(output, intent).results.flatMap(item => item.ok ? [] : [{
+  return readFanoutOutput(output, intent).results.flatMap(item => item.ok
+    || intent !== 'review' && readExecutionRunStartRunCreation(item.details) !== 'noRunCreated' ? [] : [{
     key: item.key, errorCode: item.errorCode ?? item.error ?? 'execution_run_failed', outcome: 'launch_failed' as const,
     ...(item.error === undefined ? {} : { error: item.error }),
     ...(item.requestId === undefined ? {} : { requestId: item.requestId }),
@@ -306,6 +309,7 @@ export const reviewStartCompletion: ActionCompletionDeclaration = {
 
 export const planStartCompletion: ActionCompletionDeclaration = {
   awaits: 'execution_runs',
+  settleFromRuns: true,
   terminalOutputSchema: z.strictObject({
     plans: z.array(z.strictObject({ key: z.string().check(z.minLength(1)), runId: z.string().check(z.minLength(1)), value: z.unknown() })),
     perEngineOutcome: z.array(ReviewReviewerOutcomeV1Schema),
@@ -320,6 +324,7 @@ export const planStartCompletion: ActionCompletionDeclaration = {
 
 export const delegateStartCompletion: ActionCompletionDeclaration = {
   awaits: 'execution_runs',
+  settleFromRuns: true,
   terminalOutputSchema: lazyZodSchema(() => z.strictObject({
     delegates: z.array(z.strictObject({
       key: z.string().check(z.minLength(1)),

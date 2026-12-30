@@ -1,16 +1,17 @@
-import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryIndexableAppendUnchangedSinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
-import { SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
+import { readSessionFollowProjectionOnlySinceCursorV1, readSessionMemoryInputsProjectionOnlySinceCursorV1, readSessionMemoryIndexableAppendUnchangedSinceCursorV1, readSessionMemoryLocalityProjectionOnlySinceCursorV1, readSessionTeamSharedResourcesUnchangedSinceCursorV1, readSessionUsageAccountingProjectionOnlySinceCursorV1, readSessionWorkflowOriginUnchangedSinceCursorV1, SessionDeletionChangeHintSchema } from '@happier-dev/protocol/changes';
+import { SESSION_UPDATED_MESSAGE_HINT_KEYS, SessionPendingActivationCoalescedHintV1Schema } from '@happier-dev/protocol/sessions/board/changeHint';
 import type { Tx } from '@/storage/inTx';
 
 function readDeletionHint(hint: unknown) {
     if (!hint || typeof hint !== 'object' || !('lifecycle' in hint) || hint.lifecycle !== 'deleted') return null;
-    const deletion = SessionDeletedChangeHintV1Schema.safeParse(hint);
+    const deletion = SessionDeletionChangeHintSchema.safeParse(hint);
     return deletion.success ? deletion.data : null;
 }
 
 const SESSION_CURSOR_FACTS = [
     'followReceiverAvailabilityChangedAtCursor',
     'transcriptRevisedAtCursor',
+    'retainedTranscriptRevision',
     'pendingActivationHint',
     'usageLimitWaitChangedAtCursor',
     'workflowOriginUnchangedSinceCursor',
@@ -79,13 +80,20 @@ export function mergeSessionCoalescedHint(
     current: { hint: unknown; cursor: number } | null | undefined, hint: unknown, cursor: number,
 ): Record<string, unknown> {
     const next = sessionChangeHint(hint);
-    // Physical deletion has a closed authority envelope, not an open row hint.
+    // Session retirement uses a closed hint envelope.
     if (readDeletionHint(next)) return next;
     const previous = current?.hint && typeof current.hint === 'object' && !Array.isArray(current.hint)
         ? current.hint as Record<string, unknown> : {};
     const isCursor = (value: unknown) => Number.isSafeInteger(value) && (value as number) > 0;
-    const revisedAt = typeof next.updatedMessageSeq === 'number' ? cursor
+    const revisedSeq = next.updatedMessageSeq;
+    const revisedAt = typeof revisedSeq === 'number' ? cursor
         : isCursor(previous.transcriptRevisedAtCursor) ? previous.transcriptRevisedAtCursor : undefined;
+    const retainedRevision = typeof revisedSeq === 'number'
+        ? typeof next.updatedMessageId === 'string' && next.updatedMessageId.length > 0
+            ? { messageId: next.updatedMessageId, seq: revisedSeq,
+                ...(typeof next.updatedMessageUpdatedAt === 'number' ? { updatedAt: next.updatedMessageUpdatedAt } : {}) }
+            : undefined
+        : previous.retainedTranscriptRevision;
     const workflowOriginSince = readSessionWorkflowOriginUnchangedSinceCursorV1(previous);
     const teamCountsSince = readSessionTeamSharedResourcesUnchangedSinceCursorV1(previous);
     const previousCursor = current?.cursor ?? 0;
@@ -112,7 +120,10 @@ export function mergeSessionCoalescedHint(
         ...next,
         ...(usageLimitWaitChangedAt === undefined ? {} : { usageLimitWaitChangedAtCursor: usageLimitWaitChangedAt }),
         ...(activation === undefined ? {} : { pendingActivationHint: activation }),
-        ...(revisedAt === undefined ? {} : { transcriptRevisedAtCursor: revisedAt }),
+        ...(revisedAt === undefined ? {} : {
+            transcriptRevisedAtCursor: revisedAt,
+            ...(retainedRevision === undefined ? {} : { retainedTranscriptRevision: retainedRevision }),
+        }),
         ...(next.teamSharedResourcesAffect === false ? {
             teamSharedResourcesUnchangedSinceCursor: teamCountsSince !== null && teamCountsSince < previousCursor
                 ? teamCountsSince : previousCursor,
@@ -139,9 +150,16 @@ function buildSessionCoalescedHintSql(existing: string, next: string, cursor: st
         THEN ${next} || jsonb_build_object('followReceiverAvailabilityChanged', true,
             'followReceiverAvailabilityChangedAtCursor', ${existing}->'followReceiverAvailabilityChangedAtCursor')
         ELSE ${next} END) || (CASE WHEN jsonb_typeof(${next}->'updatedMessageSeq') = 'number'
-        THEN jsonb_build_object('transcriptRevisedAtCursor', ${cursor})
+        THEN jsonb_strip_nulls(jsonb_build_object('transcriptRevisedAtCursor', ${cursor},
+            'retainedTranscriptRevision', CASE WHEN jsonb_typeof(${next}->'updatedMessageId') = 'string'
+                AND ${next}->>'updatedMessageId' <> ''
+            THEN jsonb_build_object('messageId', ${next}->'updatedMessageId', 'seq', ${next}->'updatedMessageSeq',
+                'updatedAt', CASE WHEN jsonb_typeof(${next}->'updatedMessageUpdatedAt') = 'number'
+                    THEN ${next}->'updatedMessageUpdatedAt' END)
+            END))
         WHEN jsonb_typeof(${existing}->'transcriptRevisedAtCursor') = 'number'
-        THEN jsonb_build_object('transcriptRevisedAtCursor', ${existing}->'transcriptRevisedAtCursor')
+        THEN jsonb_strip_nulls(jsonb_build_object('transcriptRevisedAtCursor', ${existing}->'transcriptRevisedAtCursor',
+            'retainedTranscriptRevision', ${existing}->'retainedTranscriptRevision'))
         ELSE '{}'::jsonb END) || (CASE WHEN ${next}->>'kind' = 'workflow-run-delivery'
         THEN '{}'::jsonb
         WHEN jsonb_typeof(${existing}->'workflowOriginUnchangedSinceCursor') = 'number'
@@ -199,7 +217,7 @@ export function sessionCoalescedHintSql(existing: string, next: string, cursor: 
 }
 
 const WITHDRAWN_SOURCE_HINT_KEYS = [...new Set([
-    ...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS, 'updatedMessageSeq', 'updatedMessageId',
+    ...SOURCE_PROJECTION_FACTS, ...SESSION_CURSOR_FACTS, ...SESSION_UPDATED_MESSAGE_HINT_KEYS,
 ])];
 const WITHDRAWN_SOURCE_HINT_SQL_KEYS = WITHDRAWN_SOURCE_HINT_KEYS.map(key => `'${key}'`).join(', ');
 

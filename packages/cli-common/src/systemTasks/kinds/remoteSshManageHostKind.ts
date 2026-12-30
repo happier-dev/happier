@@ -1,4 +1,5 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import { isLoopbackHostname } from '@happier-dev/protocol/server/urls/loopbackHostname';
 import type { HomeConnectionDescriptorV1, SystemTaskJsonObject, SystemTaskJsonValue } from '@happier-dev/protocol';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ import { normalizePublicReleaseRingLabel, resolvePublicReleaseRingIdForLabel, ty
 import type { DirectHomeQrResult } from '../../homeEnrollment/directHomeQrResult.js';
 import { shouldPersistDefaultManagedReleaseChannel } from '../../firstPartyRuntime/installLayoutContract.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
-import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
+import { redactSensitiveSystemTaskJsonValue, type InteractiveSystemTaskContext, type InteractiveSystemTaskKind } from '../interactiveTaskKinds.js';
 import { parseSystemTaskSshConfig, readRelayRuntimeTaskChannel, type SystemTaskSshConnectionConfig } from './relayRuntimeKinds.js';
 import {
   preflightRemoteBackgroundServiceReplacement,
@@ -85,6 +86,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     knownHostsMode: 'app' | 'system';
     channel: RemoteSshTaskChannel;
     purpose?: 'personal-home';
+    emit?: InteractiveSystemTaskContext['emit'];
     signal?: AbortSignal;
   }>) => Promise<void>;
   runDaemonServiceCommand: (params: Readonly<{
@@ -113,7 +115,7 @@ export type RemoteSshManageHostDeps = Readonly<{
     mode: 'user' | 'system';
     args: readonly string[];
     input?: string;
-    resultContract?: 'create' | 'json' | 'task';
+    resultContract?: 'create' | 'json' | 'task' | 'approval';
     timeoutMs?: number | null;
     signal?: AbortSignal;
   }>) => Promise<SystemTaskJsonObject>;
@@ -213,7 +215,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
   transferPersonalHomeArchive: NonNullable<RemoteSshManageHostDeps['transferPersonalHomeArchive']>;
   ensureRuntime(purpose: Readonly<{ kind: 'personal-home'; canonicalServerUrl: string }>, signal?: AbortSignal): Promise<void>;
 }>): PersonalHomeRelocationDestinationOwner {
-  const destinationCommand = async (step: string, args: readonly string[], signal?: AbortSignal) => await params.runPersonalHomeCommand({
+  const destinationCommand = async (step: string, args: readonly string[], signal?: AbortSignal, timeoutMs?: number | null) => await params.runPersonalHomeCommand({
     ssh: params.ssh,
     auth: params.auth,
     knownHostsMode: params.knownHostsMode,
@@ -221,10 +223,11 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
     mode: params.mode,
     args: ['home', 'relocation-destination', ...args, '--json', '--channel', params.channel, '--mode', params.mode],
     resultContract: 'task',
+    ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(signal ? { signal } : {}),
   }).catch((error: unknown) => { throw explainSilentRelocationSshFailure(error, step); });
-  const remoteCommand = async (step: string, args: readonly string[], operationId: string, signal?: AbortSignal) => parsePersonalHomeRelocationDestinationFacts(
-    await destinationCommand(step, args, signal),
+  const remoteCommand = async (step: string, args: readonly string[], operationId: string, signal?: AbortSignal, timeoutMs?: number | null) => parsePersonalHomeRelocationDestinationFacts(
+    await destinationCommand(step, args, signal, timeoutMs),
     operationId,
   );
   const status = async (operationId: string) => {
@@ -292,7 +295,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
           );
           let cleanupConfirmed = false;
           try {
-            const aborted = await remoteCommand('clearing the destination upload', ['abort', '--operation-id', input.operationId], input.operationId);
+            const aborted = await remoteCommand('clearing the destination upload', ['abort', '--operation-id', input.operationId], input.operationId, undefined, null);
             cleanupConfirmed = (aborted.status === 'absent' || aborted.status === 'aborted')
               && aborted.transferCleanupNeedsAttention !== true;
           } catch {
@@ -309,7 +312,7 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
             '--expected-home-id', input.expectedHomeServerIdentityId,
             '--expected-canonical-server-url', input.expectedCanonicalServerUrl,
             '--source-descriptor-revision', String(input.sourceDescriptorRevision),
-          ], input.operationId, input.signal);
+          ], input.operationId, input.signal, null);
           if (facts.status === 'absent'
             || facts.bundleSha256 !== input.bundleSha256
             || facts.expectedHomeServerIdentityId !== input.expectedHomeServerIdentityId
@@ -346,11 +349,11 @@ export function createRemoteSshPersonalHomeRelocationDestination(params: Readonl
       return await remoteCommand('activating the restored Home on the destination', [
         'commit', '--operation-id', input.operationId,
         '--published-descriptor-json', JSON.stringify(publishedDescriptor),
-      ], input.operationId) as PersonalHomeRelocationDestinationFacts;
+      ], input.operationId, undefined, null) as PersonalHomeRelocationDestinationFacts;
     },
     abort: async (operationId) => {
       assertRelocationOperationId(operationId);
-      return await remoteCommand('releasing the destination Home', ['abort', '--operation-id', operationId], operationId);
+      return await remoteCommand('releasing the destination Home', ['abort', '--operation-id', operationId], operationId, undefined, null);
     },
   });
 }
@@ -507,7 +510,7 @@ export function createRemoteSshManageHostTaskKind(
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
           if (!relocation.recoveryAction) {
             ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-            await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', emit: ctx.emit, ...(ctx.signal ? { signal: ctx.signal } : {}) });
           }
           const personalHome = await deps.runPersonalHomeRelocation({
             ssh: parsed.ssh,
@@ -551,7 +554,7 @@ export function createRemoteSshManageHostTaskKind(
           const runtimeChannel = parsed.relayRuntime.channel ?? 'stable';
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', emit: ctx.emit, ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const replaceServices = parsed.replaceServices || await preflightRemoteBackgroundServiceReplacement({
             ctx,
             listServices: async () => unwrapRemoteCliJsonData(await deps.runPersonalHomeCommand!({
@@ -634,9 +637,10 @@ export function createRemoteSshManageHostTaskKind(
               ...(switchChannel ? ['--switch-channel'] : []),
             ],
             resultContract: 'create',
+            timeoutMs: null,
             ...(ctx.signal ? { signal: ctx.signal } : {}),
           });
-          const created = parseRemotePersonalHomeCreateResult(raw, { channel: runtimeChannel, mode: runtimeMode });
+          const { profileId, ...created } = parseRemotePersonalHomeCreateResult(raw, { channel: runtimeChannel, mode: runtimeMode });
           let pairing: DirectHomeQrResult | Readonly<{ kind: 'not_requested' }> = { kind: 'not_requested' };
           if (parsed.pairDevice) {
             if (!deps.runPersonalHomePairDevice) {
@@ -680,9 +684,39 @@ export function createRemoteSshManageHostTaskKind(
               }
             }
           }
+          let appSignIn: Readonly<{ kind: 'approved' } | { kind: 'failed'; code: string }> | undefined;
+          if (parsed.signInInvokingApp) {
+            appSignIn = { kind: 'failed', code: 'app_pairing_unavailable' };
+            try {
+              const answer = await ctx.prompt({
+                kind: PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND,
+                stepId: 'personal_home.app_sign_in',
+                message: 'Creating the remote Personal Home',
+                data: { descriptor: created.descriptor },
+              });
+              if (answer && typeof answer === 'object' && 'link' in answer && typeof answer.link === 'string' && answer.link) {
+                const approval = await deps.runPersonalHomeCommand({
+                  ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, mode: runtimeMode,
+                  args: ['auth', 'approve', '--server', profileId, '--no-persist', '--request-json-stdin', '--confirm', '--json'],
+                  resultContract: 'approval', input: answer.link, timeoutMs: null,
+                  ...(ctx.signal ? { signal: ctx.signal } : {}),
+                });
+                if (approval.success === true) {
+                  appSignIn = { kind: 'approved' };
+                } else {
+                  const code = isJsonObject(approval.error) ? approval.error.code : null;
+                  appSignIn = { kind: 'failed', code: typeof code === 'string' && /^[a-z][a-z0-9_]*$/iu.test(code)
+                    ? code : 'invalid_cli_response' };
+                }
+              }
+            } catch (error) {
+              appSignIn = { kind: 'failed', code: ctx.signal?.aborted ? 'cancelled'
+                : error instanceof SystemTaskExecutionError ? error.code : 'cli_command_failed' };
+            }
+          }
           return {
             action: parsed.action,
-            personalHome: { ...created, pairing, invokingClientEnrollment },
+            personalHome: { ...created, pairing, invokingClientEnrollment, ...(appSignIn ? { appSignIn } : {}) },
           } satisfies SystemTaskJsonObject;
         }
 
@@ -755,14 +789,14 @@ export function createRemoteSshManageHostTaskKind(
           };
 
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', emit: ctx.emit, ...(ctx.signal ? { signal: ctx.signal } : {}) });
 
           if (parsed.action === 'personalHome.status') {
             return { action: parsed.action, personalHome: (await inspect()).data } satisfies SystemTaskJsonObject;
           }
           if (parsed.action === 'personalHome.backup') {
             if (!deps.transferPersonalHomeArchive) throw new SystemTaskExecutionError('unsupported', 'Remote Personal Home archive transfer is unavailable.');
-            const backup = parseRemotePersonalHomeBackupResult(await runRemoteTask(['home', 'backup']));
+            const backup = parseRemotePersonalHomeBackupResult(await runRemoteTask(['home', 'backup'], undefined, true, null));
             const localPath = parsed.personalHomeOperation?.outputPath ?? resolve(basename(backup.path));
             await deps.transferPersonalHomeArchive({
               ssh: parsed.ssh,
@@ -779,7 +813,7 @@ export function createRemoteSshManageHostTaskKind(
           if (parsed.action === 'personalHome.verifyBackup') {
             if (!localArchivePath) throw new SystemTaskExecutionError('invalid_params', 'Remote backup verification requires a local archive path.');
             const verified = await withStagedArchive(localArchivePath, async (remotePath) => (
-              parseRemotePersonalHomeVerification(await runRemoteTask(['home', 'verify-backup', remotePath]))
+              parseRemotePersonalHomeVerification(await runRemoteTask(['home', 'verify-backup', remotePath], undefined, true, null))
             ));
             return { action: parsed.action, personalHome: verified } satisfies SystemTaskJsonObject;
           }
@@ -787,7 +821,7 @@ export function createRemoteSshManageHostTaskKind(
             if (!localArchivePath) throw new SystemTaskExecutionError('invalid_params', 'Remote restore requires a local archive path.');
             const restored = await withStagedArchive(localArchivePath, async (remotePath) => {
               const inspection = await inspect();
-              const verified = parseRemotePersonalHomeVerification(await runRemoteTask(['home', 'verify-backup', remotePath]));
+              const verified = parseRemotePersonalHomeVerification(await runRemoteTask(['home', 'verify-backup', remotePath], undefined, true, null));
               if (verified.identityMatchesCurrentHome !== 'match'
                 || verified.manifest.homeServerIdentityId !== inspection.identity.homeServerIdentityId) {
                 throw new SystemTaskExecutionError('identity_mismatch', 'Backup identity does not match the remote Personal Home.');
@@ -833,7 +867,7 @@ export function createRemoteSshManageHostTaskKind(
           const runtimeChannel = parsed.relayRuntime.channel ?? 'stable';
           const runtimeMode = parsed.relayRuntime.mode ?? 'user';
           ctx.emit({ type: 'progress', stepId: 'remote.cli.install', message: 'Ensuring Happier CLI is installed' });
-          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          await deps.installRemoteCli({ ssh: parsed.ssh, auth, knownHostsMode, channel: parsed.channel, purpose: 'personal-home', emit: ctx.emit, ...(ctx.signal ? { signal: ctx.signal } : {}) });
           const inspection = parseRemotePersonalHomeInspection(await deps.runPersonalHomeCommand({
             ssh: parsed.ssh,
             auth,
@@ -999,7 +1033,7 @@ async function resolveRemoteSshAuth(params: Readonly<{
   identityPrivateKey?: string | null;
 }>): Promise<Readonly<{ auth: RemoteSshAuth; cleanup: (() => Promise<void>) | null }>> {
   if (params.ssh.auth === 'password') {
-    const passwordFromParams = typeof params.ssh.password === 'string' ? params.ssh.password.trim() : '';
+    const passwordFromParams = typeof params.ssh.password === 'string' ? params.ssh.password : '';
     if (passwordFromParams) {
       return {
         auth: {
@@ -1018,7 +1052,7 @@ async function resolveRemoteSshAuth(params: Readonly<{
         target: params.ssh.target,
       },
     }) as { password?: unknown };
-    const password = typeof answer?.password === 'string' ? answer.password.trim() : '';
+    const password = typeof answer?.password === 'string' ? answer.password : '';
     if (!password) {
       throw new SystemTaskExecutionError('password_required', 'SSH password is required.');
     }
@@ -1084,6 +1118,7 @@ type RemoteSshManageHostParams = Readonly<{
   personalHomeOperation?: Readonly<{ archivePath?: string; outputPath?: string }>;
   pairDevice: boolean;
   enrollInvokingClient: boolean;
+  signInInvokingApp: boolean;
   replaceServices: boolean;
   switchChannel: boolean;
 }>;
@@ -1114,6 +1149,9 @@ function parseRemoteSshManageHostParams(params: unknown): RemoteSshManageHostPar
   }
   if (record.enrollInvokingClient !== undefined && typeof record.enrollInvokingClient !== 'boolean') {
     throw new SystemTaskExecutionError('invalid_params', 'enrollInvokingClient must be a boolean.');
+  }
+  if (record.signInInvokingApp !== undefined && typeof record.signInInvokingApp !== 'boolean') {
+    throw new SystemTaskExecutionError('invalid_params', 'signInInvokingApp must be a boolean.');
   }
   if (record.replaceServices !== undefined && typeof record.replaceServices !== 'boolean') {
     throw new SystemTaskExecutionError('invalid_params', 'replaceServices must be a boolean.');
@@ -1159,6 +1197,7 @@ function parseRemoteSshManageHostParams(params: unknown): RemoteSshManageHostPar
     serviceMode,
     pairDevice: record.pairDevice === true,
     enrollInvokingClient: record.enrollInvokingClient === true,
+    signInInvokingApp: record.signInInvokingApp === true,
     replaceServices: record.replaceServices === true,
     switchChannel: record.switchChannel === true,
     ...(relayRuntime ? { relayRuntime } : {}),
@@ -1217,6 +1256,7 @@ function parseRemotePersonalHomeCreateResult(
   expected: Readonly<{ channel: RemoteSshTaskChannel; mode: 'user' | 'system' }>,
 ): Readonly<{
   status: 'complete';
+  profileId: string;
   homeServerIdentityId: string;
   canonicalServerUrl: string;
   accountCreated: boolean;
@@ -1253,6 +1293,7 @@ function parseRemotePersonalHomeCreateResult(
   }
   return {
     status: 'complete',
+    profileId: data.profileId,
     homeServerIdentityId: data.homeServerIdentityId,
     canonicalServerUrl: data.canonicalServerUrl,
     accountCreated: data.accountCreated,

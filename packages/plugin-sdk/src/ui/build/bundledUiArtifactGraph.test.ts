@@ -73,7 +73,11 @@ describe('bundled Account Provider parser artifacts', () => {
             const id = pluginPackageNameToPackageId(packageName);
             const projectRoot = join(repositoryRoot, 'packages/plugins', id);
             const manifest = readIndexedBundledDeclarationManifest(join(repositoryRoot, 'apps/cli', bundledPluginManifestAssetRelativePath(id)));
-            const slots = derivePluginAccountExecutionArtifactSlots(manifest.contributes)
+            const { contributes } = manifest;
+            if (!contributes || typeof contributes !== 'object' || Array.isArray(contributes)) {
+                throw new Error(`Expected bundled contribution declarations for ${id}`);
+            }
+            const slots = derivePluginAccountExecutionArtifactSlots({ ...contributes })
                 .filter(({ registrationRight }) => registrationRight.family === 'providers');
             if (slots.length === 0) return false;
 
@@ -96,13 +100,14 @@ describe('bundled Account Provider parser artifacts', () => {
         try {
             const manifestPath = join(scratch, 'manifest.json');
             // A serialized export name is normalized by the Account registration owner.
-            const providers = deepSeekManifest.contributes.providers?.map(provider => ({
-                ...provider,
-                accountParsers: provider.accountParsers && {
-                    ...provider.accountParsers,
-                    exportName: ` ${provider.accountParsers.exportName} `,
-                },
-            }));
+            const providers = deepSeekManifest.contributes.providers?.map(provider => {
+                const { accountParsers } = provider;
+                if (!accountParsers || typeof accountParsers !== 'object' ||
+                    !('exportName' in accountParsers) || typeof accountParsers.exportName !== 'string') {
+                    throw new Error('Expected a DeepSeek Account parser export');
+                }
+                return { ...provider, accountParsers: { ...accountParsers, exportName: ` ${accountParsers.exportName} ` } };
+            });
             await writeFile(manifestPath, JSON.stringify({ contributes: { providers } }), 'utf8');
             const publication = await buildUniversalPluginUiArtifacts(projectRoot, manifestPath, {
                 outputDir: join(scratch, 'artifacts'),

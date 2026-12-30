@@ -188,21 +188,6 @@ export async function resolveAccountStorageContext(
     }
 }
 
-/** Read-only Account object codecs consume the verified credential material directly. */
-export async function resolveAccountStorageOpeningMaterial(
-    credentials: AuthCredentials,
-    options: Readonly<{ serverId: string; readIdentity: () => Promise<AccountEncryptionIdentity> }>,
-): Promise<Readonly<{ mode: 'plain' | 'e2ee'; material: AccountScopedCryptoMaterial | null }>> {
-    try {
-        const currentness = await options.readIdentity();
-        if (currentness.mode === 'plain') return { mode: 'plain', material: null };
-        const material = requireAccountStorageMaterial(credentials, currentness, options.serverId);
-        return { mode: 'e2ee', material };
-    } catch (error) {
-        throw toAccountStorageCurrentnessError(error);
-    }
-}
-
 function requireAccountStorageMaterial(credentials: AuthCredentials, accountCurrentness: AccountEncryptionIdentity, serverId?: string, includeContentRoot?: true) {
     const snapshot = resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials, accountCurrentness, serverId, includeContentRoot });
     if (!snapshot) {

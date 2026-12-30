@@ -54,6 +54,24 @@ describe('parseClaudeUsageLimitReset', () => {
     }
   });
 
+  it.each([
+    { now: '2026-12-29T15:06:14Z', stated: '4:06pm', reset: '2026-12-29T15:06:00Z' },
+    { now: '2026-12-29T14:00:00Z', stated: '2am', reset: '2026-12-30T01:00:00Z' },
+    { now: '2026-12-29T12:00:00Z', stated: '2am', reset: '2026-12-30T01:00:00Z' },
+    { now: '2026-12-29T14:50:50.877Z', stated: '3:49pm', reset: '2026-12-29T14:49:00Z' },
+    { now: '2026-12-29T14:50:50.877Z', stated: 'Dec 30 at 3:49pm', reset: '2026-12-30T14:49:00Z' },
+    { now: '2026-12-29T14:50:50.877Z', stated: 'tomorrow at 3:49pm', reset: '2026-12-30T14:49:00Z' },
+    { now: '2026-12-29T14:51:01Z', stated: '3:49pm', reset: '2026-12-30T14:49:00Z' },
+    { now: '2026-12-29T23:00:50Z', stated: '11:59pm', reset: '2026-12-29T22:59:00Z' },
+  ])('anchors $stated at $now to $reset', ({ now, stated, reset }) => {
+    const nowMs = Date.parse(now);
+    const resetAtMs = Date.parse(reset);
+    expect(parseClaudeUsageLimitReset({
+      nowMs,
+      body: { result: `You've hit your 5-hour limit · resets ${stated} (Europe/Amsterdam)` },
+    })).toEqual({ resetAtMs, retryAfterMs: Math.max(0, resetAtMs - nowMs) });
+  });
+
   it('resolves a yearless dated reset to its nearest occurrence across the year boundary', () => {
     const nowMs = Date.UTC(2026, 11, 31, 23, 0);
     expect(parseClaudeUsageLimitReset({

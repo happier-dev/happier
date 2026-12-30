@@ -6,7 +6,8 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { readDeploymentInventoryFailure } from './deploymentActionOutcome';
 import type { createDeploymentActions } from './deploymentActions';
 
-type BackupHistoryEntry = DeploymentBackupHistoryResult['history']['entries'][number];
+type OperatorHistory = Exclude<DeploymentBackupHistoryResult, { audience: 'reader' }>;
+export type BackupHistoryEntry = OperatorHistory['history']['entries'][number];
 type MissedSchedule = Readonly<{ triggerId: string; dueAt: number; lastRunAt: number | null }>;
 export type DeploymentBackupRestorePointCount =
   | Readonly<{ status: 'loading' }>
@@ -57,16 +58,16 @@ function readVerifiedBackupOperations(entries: readonly BackupHistoryEntry[]): R
   return verified;
 }
 
-/** Read the existing Action owners on presentation and explicit reload, without timers or polling.
+/** Read the existing Action owners on presentation, backup settlement in Activity, or an explicit reload.
  * Pass source IDs only where a kept restore-point count is presented; Settings needs receipts alone. */
 export function useDeploymentBackupFacts(
   actions: ReturnType<typeof createDeploymentActions> | null,
   input: Parameters<ReturnType<typeof createDeploymentActions>['backupHistory']>[0] | null,
   presented: boolean,
   restorePointSourceIds: readonly string[] | null = null,
-  { includeMissedSchedules = true }: Readonly<{ includeMissedSchedules?: boolean }> = {},
+  { includeMissedSchedules = true, readOnly = false }: Readonly<{ includeMissedSchedules?: boolean; readOnly?: boolean }> = {},
 ) {
-  const key = input ? JSON.stringify([input, restorePointSourceIds, includeMissedSchedules]) : null;
+  const key = input ? JSON.stringify([input, restorePointSourceIds, includeMissedSchedules, readOnly]) : null;
   const [historyRead, setHistoryRead] = React.useState<{
     key: string | null;
     actions: typeof actions;
@@ -81,6 +82,13 @@ export function useDeploymentBackupFacts(
   });
   const [inventoryRead, setInventoryRead] = React.useState<InventoryRead | null>(null);
   const [generation, setGeneration] = React.useState(0);
+  const reload = React.useCallback(() => setGeneration(value => value + 1), []);
+  const machineId = input?.machineId;
+  const environmentId = input?.environmentId;
+  React.useEffect(() => {
+    if (!presented || !actions || !machineId || !environmentId) return;
+    return actions.subscribeBackupRunSettlements({ machineId, environmentId }, reload);
+  }, [actions, environmentId, machineId, presented, reload]);
   const publishInventory = useEventCallback((read: InventoryRead, signal: AbortSignal) => {
     if (!signal.aborted && presented && read.key === key && read.actions === actions && read.generation === generation) {
       setInventoryRead(read);
@@ -109,13 +117,14 @@ export function useDeploymentBackupFacts(
         setHistoryRead({ key, actions, facts: { status: 'unavailable' } });
         return;
       }
-      const entries = history.status === 'fulfilled' ? history.value.history.entries : [];
+      const result = history.status === 'fulfilled' ? history.value : null;
+      const entries = result && !('audience' in result) ? result.history.entries : [];
       setHistoryRead({
         key,
         actions,
         facts: {
           status: 'ready',
-          history: history.status === 'fulfilled' ? history.value : null,
+          history: result,
           missed: missed.status === 'fulfilled' ? missed.value ?? NO_MISSED : NO_MISSED,
           entries,
           verifiedOperationIds: readVerifiedBackupOperations(entries),
@@ -127,7 +136,6 @@ export function useDeploymentBackupFacts(
     // Parsed operands and source IDs may be rebuilt by callers; their serialized values own this read's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [actions, key, presented, generation]);
-  const reload = React.useCallback(() => setGeneration(value => value + 1), []);
   const currentHistory = historyRead?.key === key && historyRead.actions === actions ? historyRead.facts : LOADING_FACTS;
   const currentInventory = inventoryRead?.key === key && inventoryRead.actions === actions ? inventoryRead : null;
   const configRevision = input?.configRevision;
@@ -151,10 +159,11 @@ export function useDeploymentBackupFacts(
         || entry.snapshotIds.some(snapshotId => kept.has(snapshotId))),
     } : currentHistory;
     return { facts, restorePoints: currentInventory?.result ? { status: 'ready', count: kept.size }
-      : currentInventory ? { status: 'unavailable', failure: currentInventory.failure } : { status: 'loading' } };
+      // A failure belongs to its own read: once the page reads again, that read has not failed.
+      : currentInventory?.generation === generation ? { status: 'unavailable', failure: currentInventory.failure } : { status: 'loading' } };
     // The serialized key keeps the source filter stable across equivalent inline vectors.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configRevision, currentHistory, currentInventory, key]);
+  }, [configRevision, currentHistory, currentInventory, generation, key]);
   return {
     facts,
     restorePoints,
@@ -179,7 +188,8 @@ export function deploymentBackupAttention(facts: DeploymentBackupFacts | null, s
   const latestBackup = ready?.entries.find(entry => entry.action === 'backup') ?? null;
   const leftOut = (run: Readonly<{ missingServices?: readonly string[] }>) => !!run.missingServices
     && (service === undefined || run.missingServices.includes(service));
-  const last = ready?.history?.lastSuccessfulBackup ?? null;
+  const history = ready?.history;
+  const last = history && !('audience' in history) ? history.lastSuccessfulBackup ?? null : null;
   const lastGood = !last || service === undefined || !leftOut(last) ? last : ready?.entries.find(entry => entry.action === 'backup'
     && entry.state === 'succeeded' && entry.configRevision === last.configRevision && !leftOut(entry)) ?? null;
   return {

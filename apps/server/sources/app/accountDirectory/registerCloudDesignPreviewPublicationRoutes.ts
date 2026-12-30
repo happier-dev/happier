@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { ArtifactQuotaExceededV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import {
     CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationCreateV1Schema, CloudDesignPreviewPublicationReadQueryV1Schema,
-    CloudDesignPreviewPublicationUpdateV1Schema, CloudDesignPreviewPublicationV1Schema, PublicShareReviewCommentResultV1Schema,
+    CloudDesignPreviewPublicationsV1Schema, CloudDesignPreviewPublicationUpdateV1Schema, CloudDesignPreviewPublicationV1Schema, PublicShareReviewCommentResultV1Schema,
     PublicShareReviewMutationResultV1Schema, PublicShareReviewOwnerCommentsV1Schema, PublicShareReviewOwnerReplyV1Schema,
     StoredContentPublicShareV1Schema,
 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
@@ -16,7 +16,7 @@ import { discussionFailure } from '@/app/discussions/serviceTypes';
 import { createServerFeatureGatePreHandler } from '@/app/features/catalog/serverFeatureGate';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
-import { getCloudDesignPublication, publishCloudDesignPreview, readCloudDesignPublicationInTx, revokeCloudDesignPublication,
+import { getCloudDesignPublication, getCloudDesignPublications, publishCloudDesignPreview, readCloudDesignPublicationInTx, revokeCloudDesignPublication,
     updateCloudDesignPublication } from '@/app/share/cloudDesignPreviewPublication';
 import { modifyOwnerReviewCommentInTx, readOwnerReviewCommentsInTx, replyAsReviewOwnerInTx } from '@/app/share/publicArtifactReview';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
@@ -54,7 +54,7 @@ async function withDirectoryPublication(request: RequestSignIn, reply: FastifyRe
     }
 }
 
-type PublicationResult = Awaited<ReturnType<typeof getCloudDesignPublication | typeof publishCloudDesignPreview | typeof updateCloudDesignPublication>>;
+type PublicationResult = Awaited<ReturnType<typeof getCloudDesignPublication | typeof getCloudDesignPublications | typeof publishCloudDesignPreview | typeof updateCloudDesignPublication>>;
 
 function sendPublicationResult(reply: FastifyReply, result: PublicationResult) {
     if (result.ok) return reply.send(result.value);
@@ -108,14 +108,16 @@ export function registerCloudDesignPreviewPublicationRoutes(app: Fastify): void 
     app.get(publicationPath, {
         config: readConfig,
         preHandler: [app.authenticate],
-        schema: { params: publicationParams, querystring: CloudDesignPreviewPublicationReadQueryV1Schema, response: { 200: CloudDesignPreviewPublicationV1Schema } },
-    }, async (request, reply) => withDirectoryPublication(request, reply, async reply =>
-        sendPublicationResult(reply, await getCloudDesignPublication({
-            ...request.params, userId: request.userId, configEnv: await readRequestHomeEnv(request),
-            ...(request.query.additionalArtifactId !== undefined
-                ? { additionalArtifactIds: [request.query.additionalArtifactId].flat() }
-                : { includeBody: request.query.includeBody === 'true', previewBodyVersion: request.query.previewBodyVersion }),
-        }))));
+        schema: { params: publicationParams, querystring: CloudDesignPreviewPublicationReadQueryV1Schema,
+            response: { 200: z.union([CloudDesignPreviewPublicationV1Schema, CloudDesignPreviewPublicationsV1Schema]) } },
+    }, async (request, reply) => withDirectoryPublication(request, reply, async reply => {
+        const address = { ...request.params, userId: request.userId, configEnv: await readRequestHomeEnv(request) };
+        const { additionalArtifactId, includeBody, previewBodyVersion } = request.query;
+        const result = additionalArtifactId === undefined
+            ? await getCloudDesignPublication({ ...address, includeBody: includeBody === 'true', previewBodyVersion })
+            : await getCloudDesignPublications({ ...address, additionalArtifactIds: [additionalArtifactId].flat() });
+        return sendPublicationResult(reply, result);
+    }));
 
     app.patch(sharePath, {
         config: writeConfig,

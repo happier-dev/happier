@@ -5,6 +5,8 @@ import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { callSessionRpc } from '@/session/transport/rpc/sessionRpc';
+import { readLocalSessionContentContext } from '@/session/transport/rpc/localSessionRpcChannel';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { TrackedSession } from '../types';
 import { isPidPlaceholderSessionId } from '../sessions/sessionTrackingKey';
 import type { AdmittedRequesterSessionBootstrap } from './requesterSessionCredentials';
@@ -15,7 +17,7 @@ import { decodeBase64 } from '@/api/encryption';
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 
 type ResolvedSessionTransport = Extract<Awaited<ReturnType<typeof resolveSessionTransportContext>>, { ok: true }>;
-type SessionRpcEncryption = Readonly<{ mode: 'plain' } | { mode: 'e2ee'; ctx: Extract<ResolvedSessionTransport, { mode: 'e2ee' }>['ctx'] }>;
+export type SessionRpcEncryption = Readonly<{ mode: 'plain' } | { mode: 'e2ee'; ctx: Extract<ResolvedSessionTransport, { mode: 'e2ee' }>['ctx'] }>;
 type SessionRpcCall = (method: string, request: unknown) => Promise<unknown>;
 
 type TrackedSessionRpcInput = Readonly<{
@@ -51,7 +53,9 @@ type TrackedSessionRpcInput = Readonly<{
  * The entry is the read itself, so callers that arrive while it runs wait for it instead of reading too.
  */
 const retainedRpcEncryption = new WeakMap<TrackedSession, Readonly<{
-  sessionId: string; token: string; serverHttpBaseUrl: string; encryption: Promise<SessionRpcEncryption | null>;
+  sessionId: string; token: string; serverHttpBaseUrl: string;
+  openedByRunner?: true;
+  encryption: Promise<SessionRpcEncryption | null>;
 }>>();
 
 /** A new tracked runner already has exact RPC material from its admitted create reply. */
@@ -66,18 +70,36 @@ export function retainCommittedTrackedSessionRpcContext(
   };
   retainedRpcEncryption.set(tracked, {
     sessionId: owner.sessionId, token: owner.token, serverHttpBaseUrl: owner.serverHttpBaseUrl,
+    openedByRunner: true,
     encryption: Promise.resolve(encryption),
   });
 }
 
 /** The live runner's exact admitted material, with no Account-envelope recovery. */
 export async function readRetainedTrackedSessionRpcContext(input: Readonly<{
-  tracked: TrackedSession; sessionId: string; token: string; serverHttpBaseUrl: string; signal?: AbortSignal;
+  tracked: TrackedSession; sessionId: string; token: string; serverHttpBaseUrl: string; signal?: AbortSignal; requireRunner?: true;
 }>): Promise<SessionRpcEncryption | null> {
   const held = retainedRpcEncryption.get(input.tracked);
-  if (!held || held.sessionId !== input.sessionId || held.token !== input.token
+  if (!held || input.requireRunner && !held.openedByRunner || held.sessionId !== input.sessionId || held.token !== input.token
     || held.serverHttpBaseUrl !== input.serverHttpBaseUrl) return null;
   return await raceWithAbort(held.encryption, input.signal);
+}
+
+export async function readLiveTrackedSessionRpcContext(input: TrackedSessionRpcInput): Promise<SessionRpcEncryption | null> {
+  return await runAdmittedTrackedSession(input, async admitted => {
+    const retained = await readRetainedTrackedSessionRpcContext({
+      tracked: input.tracked, sessionId: admitted.sessionId, token: admitted.credentials.token,
+      serverHttpBaseUrl: admitted.serverHttpBaseUrl, requireRunner: true, ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (retained) return await admitted.isCurrent() ? retained : null;
+    const accountId = readAccountIdFromToken(admitted.credentials.token);
+    if (!accountId) return null;
+    const crypto = await readLocalSessionContentContext({
+      sessionId: admitted.sessionId, accountId, expectedHostPid: input.tracked.sessionRunnerPid ?? input.tracked.pid,
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    return crypto && await admitted.isCurrent() ? crypto : null;
+  });
 }
 
 type AdmittedTrackedSession = Readonly<{

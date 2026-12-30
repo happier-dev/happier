@@ -113,8 +113,7 @@ describe('Runner activation custody presentation', () => {
                 homeName: 'Alice’s Home',
                 requesterId: scope.accountId,
                 requesterName: 'Alice',
-                teamId: 'team-a',
-                teamName: 'Acme',
+                credentialScope: { kind: 'team' as const, teamId: 'team-a', teamName: 'Acme' },
             },
         };
         const claimedProjection: RunnerActivationProjectionV1 = {

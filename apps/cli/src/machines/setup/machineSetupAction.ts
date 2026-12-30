@@ -1,3 +1,4 @@
+import { applyManagedMachineRepair } from './applyManagedMachineRepair';
 import { prepareMachineSetupSecretEnvironment } from './secretEnvironment';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -13,9 +14,10 @@ import type { MachineSetupApplyTargetV1, MachineSetupRemoveInputV1, MachineSetup
 import { createActionExecuteFailureError, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { isMachineSetupRecipeItemV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isMachineSetupRecipeItemV1, readMachineSetupAppIdentityV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 import { machineSetupSourceOriginKeyV1, mutateMachineSetupDesiredV1, reviewMachineSetupSourceChangeV1,
-  MachineSetupSourceV1Schema, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+  MachineSetupSourceV1Schema, hasOnlyLocalSetupSources, type MachineSetupDesiredV1, type MachineSetupSourceV1 } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import type { ApiMachineClient } from '@/api/apiMachine';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -34,7 +36,6 @@ import type { MachineSetupNativeCommand, MachineSetupNativeCommandResult } from 
 import { resolveMachineEffectCli } from '../adminAccess/machineEffectCli';
 import { checkMachineSecurityAsAdministrator } from './checkMachineSecurityAsAdministrator';
 import { machineSetupTargetUnavailable, requestMachineSetupHome, type MachineSetupInstallation } from './machineSetupHomeRequest';
-import { hasOnlyLocalSetupSources } from './machineSetupPlanHomeSources';
 import { prepareMachineSetupApps, type MachineSetupAppPreparationHost } from './prepareMachineSetupApps';
 import { prepareMachineSetupAcceptedAppRuns } from './acceptedAppRuns';
 import { machineSetupPlansRequireAdministratorV1 } from '@happier-dev/cli-common/machineSetup';
@@ -133,6 +134,7 @@ async function resolveLocalMachineSetupSources(params: Readonly<{
   const hydrator = createManagedPresetHydrator({ credentials: requester?.credentials ?? params.runtime.credentials,
     serverUrl: params.runtime.serverHttpBaseUrl });
   const opened = await hydrateManagedOpaqueSetupSourcesV1({ sources: requested, resolvedSources: resolved.sources,
+    ...(requester?.machineSetupPreset ? { requesterPreset: requester.machineSetupPreset } : {}),
     open: async source => {
       // Another person's E2EE copy opens only with their own admitted custody, never the custodian's key.
       // Plain content is server-readable by contract and uses no key.
@@ -238,7 +240,7 @@ export function createMachineSetupPlanAction(params: Readonly<{
       const request = async (copy: HomeSetupCopyRequest) => await requestMachineSetupHome({ runtime, context,
         installation: params.installation!, homeId: params.homeId, actionId: 'machines.setup.plan',
         path: '/v1/machines/setup/resolve', body: { homeId: input.homeId, machineId: input.machineId, ...copy },
-        presetReview: candidatePreset !== undefined,
+        presetReview: candidatePreset !== undefined || input.preset !== undefined,
         ...(lifetime ? { signal: lifetime } : {}) });
       if ('sources' in body) return { runtime, isCurrent, admitted: await resolveHomeMachineSetupCopies(body.sources,
         context.externalActionExecutionAuthorization?.binding.managedContinuation !== undefined, request) };
@@ -299,6 +301,8 @@ export function createMachineSetupPlanAction(params: Readonly<{
         } else {
           const retained = !managedContinuation && current.status === 'ready'
             ? readRetainedManagedOpaqueSetupSourcesV1(wireSources, current.policy.sources) : undefined;
+          const selected = readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization)?.machineSetupPreset;
+          if (selected) retained?.delete(machineSetupSourceOriginKeyV1({ kind: 'accountPreset', ...selected }));
           const opened = await resolveHomeSources({ sources: actionSourcesForHome(wireSources, retained) }, wireSources, retained);
           if ('failure' in opened) return opened.failure;
           localSources = opened.sources;
@@ -420,11 +424,35 @@ type MachineSetupActionParameters = Readonly<{
   machineId: string;
   homeId: string;
   installation: MachineSetupInstallation;
-  ingress?: Pick<RpcHandlerContext, 'signal' | 'verifyMachineAdmissionCurrent'>;
+  ingress?: Parameters<ApiMachineClient['admitTailnetMembershipReconnect']>[0];
 }>;
 
 export function createMachineSetupAction(params: MachineSetupActionParameters): MachineSetupTargetAction {
   return createMachineSetupTargetAction(params, 'apply');
+}
+
+/** This computer's own direct Apply of one target, for every host that already admitted the request here. */
+export function createInstalledMachineSetupApply(params: Readonly<Omit<MachineSetupActionParameters, 'homeId' | 'installation' | 'ingress'> & {
+  installation: MachineSetupInstallation | null | undefined;
+  resolveHomeId(signal?: AbortSignal): Promise<string | null | undefined>;
+  resolveIngress(context: RpcActionExecutorContext): (NonNullable<MachineSetupActionParameters['ingress']>
+    & Pick<RpcHandlerContext, 'machineAdmission'>) | undefined;
+}>): NonNullable<ActionExecutorDeps['machineSetupApply']> {
+  return async request => {
+    const { machineId, installation } = params;
+    const target = request.input.targets[0];
+    if (request.input.targets.length !== 1 || !target || target.machineId !== machineId
+      || request.input.machineId !== target.machineId || request.input.homeId !== target.homeId) {
+      return { ok: false as const, errorCode: 'target_mismatch', error: 'target_mismatch' };
+    }
+    const homeId = await params.resolveHomeId(request.signal ?? request.context.signal);
+    if (!homeId || !installation) return { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    const ingress = params.resolveIngress(request.context);
+    return createMachineSetupAction({ apiMachine: params.apiMachine, machineId, homeId, installation,
+      ownerRemainder: params.ownerRemainder, ingress })({ ...request, input: target,
+      context: { ...request.context, ...(ingress?.machineAdmission ? { machineAdmission: ingress.machineAdmission,
+        verifyMachineAdmissionCurrent: ingress.verifyMachineAdmissionCurrent } : {}) } });
+  };
 }
 
 export function createMachineSetupRemoveAction(params: MachineSetupActionParameters): (request: Readonly<{
@@ -490,6 +518,16 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         }
       };
       try {
+        if ('repair' in input && input.repair !== undefined) {
+          if (mode !== 'apply' || authorization.binding.managedContinuation || admission?.role !== 'manage'
+            || !context.verifyMachineAdmissionCurrent) return fail('machine_access_denied');
+          return await applyManagedMachineRepair({
+            repair: input.repair, homeId: input.homeId, machineId: input.machineId, operationId, admission,
+            verifyCurrent: context.verifyMachineAdmissionCurrent, ownerUpdate: operation.operationOwnerUpdate,
+            installation: params.installation, administrator: params.apiMachine.captureMachineAdminAccess(),
+            request, signal: cancellationSignal,
+          });
+        }
         const desired = params.apiMachine.captureMachineSetupDesired();
         const current = await desired.read();
         if (current.status !== 'ready') return fail(`machine_setup_content_${current.status}`);
@@ -510,12 +548,14 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         const managedContinuation = context.externalActionExecutionAuthorization?.binding.managedContinuation;
         const wireSources = input.sources;
         let sources: MachineSetupSourceV1;
+        const requesterPreset = readRequesterAccountActionTransportContext(authorization)?.machineSetupPreset;
         const retained = managedContinuation ? undefined : readRetainedManagedOpaqueSetupSourcesV1(wireSources, current.policy.sources);
+        if (requesterPreset) retained?.delete(machineSetupSourceOriginKeyV1({ kind: 'accountPreset', ...requesterPreset }));
         if (managedContinuation || !hasOnlyLocalSetupSources(wireSources)) {
           const resolved = await resolveHomeMachineSetupCopies(actionSourcesForHome(wireSources, retained),
             managedContinuation !== undefined, async body => await request('/v1/machines/setup/resolve', {
               homeId: input.homeId, machineId: input.machineId, ...body,
-            }, cancellationSignal, input.candidatePreset !== undefined));
+            }, cancellationSignal, input.candidatePreset !== undefined || input.preset !== undefined));
           const opened = await resolveLocalMachineSetupSources({ sources: wireSources, resolved, runtime, context,
             signal: cancellationSignal, ...(retained ? { retained } : {}) });
           if (!opened) return fail('machine_setup_response_invalid');
@@ -625,7 +665,8 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         // The admitted root owns its exact reviewed plan, including Manage edits.
         // Direct target requests still need the installed recipe's review, and so does
         // a creation's unasked setup: the person agreed to its content, not to these steps.
-        if (mode === 'apply' && (managedContinuation || context.operationAcceptance?.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1)) {
+        // Another person's own request is never the review this computer's owner relies on.
+        if (mode === 'apply' && (managedContinuation || requesterAccountId !== custodianAccountId || context.operationAcceptance?.actionId !== MACHINE_SETUP_APPLY_ACTION_ID_V1)) {
           const recipePlans = planned.recipePlans ?? [];
           if (recipePlans.length !== reviewedRecipePlans.length || recipePlans.some((entry, index) => {
             const reviewed = reviewedRecipePlans[index];
@@ -651,6 +692,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         const io = createProjectNativeIo({ ownerRemainder: params.ownerRemainder }).environmentIo.createInvocation({ signal: cancellationSignal, retainCapture: custody.retain });
         const elevation = reviewedRecipePlans.length || input.removalPlans?.length ? readElevation() : undefined;
         const completedScripts = new Set<number>();
+        const executedScripts = new Set<number>();
         const ingress = params.ingress;
         const canRetainTailnetDispatch = ingress && credentialSelection
           && accessProviderRefsEqualV1(credentialSelection.provider, builtinTailscaleMembershipSelection.provider);
@@ -674,6 +716,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
           ...(elevation ? { elevation } : {}), operation, signal: cancellationSignal, terminalSessions,
           readDaemonProof,
           settleNative: () => custody.release(),
+          ...(requesterPreset ? { onScriptExecuted: (index: number) => { executedScripts.add(index); } } : {}),
           onScriptCompleted: index => { completedScripts.add(index); },
           onSetupApplied: (plans, result) => {
             receiverHostKeys = result.sshHostKeys ?? [];
@@ -737,7 +780,7 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
         if (isMachineSetupResultUnsettled(result)) return result;
         // A confirmed script failure also proves recipes and toolchain finished,
         // even when the first script failed before any completion callback.
-        if (result.ok || completedScripts.size > 0 || result.errorCode === 'machine_setup_setup_failed') {
+        if (result.ok || completedScripts.size > 0 || result.errorCode === 'machine_setup_setup_failed' || executedScripts.size > 0) {
           if (cancellationSignal.aborted) return fail('cancelled');
           if (mode === 'apply' && prepared?.ok) {
             let ordinal = 0;
@@ -753,9 +796,46 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
               observedSourceFacts[origin] = { ...observedSourceFacts[origin], pendingScripts };
             }
           }
+          const selectedSourceIndex = requesterPreset ? sources.findIndex(source => source.kind === 'accountPreset'
+            && source.presetId === requesterPreset.presetId && source.presetRevision === requesterPreset.presetRevision) : -1;
+          const selectedSource = sources[selectedSourceIndex];
+          if (selectedSource?.kind === 'accountPreset' && prepared?.ok) {
+            const origin = machineSetupSourceOriginKeyV1(selectedSource);
+            const incumbent = retainedByOrigin.get(origin)?.setup;
+            const source = selectedSource.setup;
+            const execution = prepared.sources[selectedSourceIndex];
+            const firstOrdinal = prepared.sources.slice(0, selectedSourceIndex)
+              .reduce((count, entry) => count + (entry.scripts?.length ?? 0), 0);
+            const previouslyPending = observedSourceFacts[origin]?.pendingScripts ?? [];
+            const scripts: NonNullable<typeof source.scripts> = [];
+            const pendingScripts: number[] = [];
+            for (const [index, script] of (source.scripts ?? []).entries()) {
+              const ordinal = firstOrdinal + index;
+              if (!script.body || !(executedScripts.has(ordinal)
+                || sameStrictJsonValue(script, incumbent?.scripts?.[index]))) continue;
+              if (previouslyPending.includes(index)) pendingScripts.push(scripts.length);
+              scripts.push(script);
+            }
+            const items = (source.items ?? []).filter((item, itemIndex) => {
+              if (incumbent?.items?.some(previous => sameStrictJsonValue(item, previous))) return true;
+              if (item.kind === 'app') {
+                const identity = readMachineSetupAppIdentityV1(item);
+                return identity !== undefined && observedSourceFacts[origin]?.acceptedAppRuns?.some(
+                  run => readMachineSetupAppIdentityV1({ kind: 'app', definition: run.intent, authoredKey: run.authoredKey }) === identity);
+              }
+              return reviewedRecipePlans.some(entry => entry.sourceIndex === selectedSourceIndex && entry.itemIndex === itemIndex);
+            });
+            const toolchain = execution?.toolchain ?? (sameStrictJsonValue(source.toolchain, incumbent?.toolchain) ? source.toolchain : undefined);
+            const { presetContentOverride: _override, ...attachment } = selectedSource;
+            sources = sources.map((entry, index) => index === selectedSourceIndex ? { ...attachment, setup: {
+              ...(items.length ? { items } : {}), ...(toolchain ? { toolchain } : {}),
+              ...(scripts.length ? { scripts, ...(source.secretRefs ? { secretRefs: source.secretRefs } : {}) } : {}),
+            } } : entry);
+            observedSourceFacts[origin] = { ...observedSourceFacts[origin], pendingScripts };
+          }
           const desiredWrite = { expectedDesiredRevision: current.policy.revision, sources,
             exclusions, observedSourceFacts,
-            ...(!sameStrictJsonValue(sources, originalSources) ? { pendingScriptSources: originalSources } : {}),
+            ...(selectedSourceIndex === -1 && !sameStrictJsonValue(sources, originalSources) ? { pendingScriptSources: originalSources } : {}),
           };
           let written = tailnetReconnect
             ? await mutateMachineSetupDesiredV1(desiredWrite, tailnetReconnect.port, { signal: cancellationSignal })
@@ -821,7 +901,9 @@ function createMachineSetupTargetAction(params: MachineSetupActionParameters, mo
       signal: context.signal ?? lifetime, operationOwnerUpdate: context.operationOwnerUpdate,
       operationProgress: context.operationProgress ?? { update() {} } })
       : await params.apiMachine.observeActionExecution({ actionId: mode === 'remove' ? 'machines.setup.remove' : 'machines.setup.apply', input, actionRequestId: context.actionRequestId ?? undefined,
-        rpcContext: context, execute: run });
+        rpcContext: context,
+        // Their waiting Run keeps this receipt and then reads the finished operation, as every other Setup step does.
+        ...(isPressedMachineSetupStepV1(authorization.binding) ? { response: 'admission' as const } : {}), execute: run });
     return result.ok ? result.result : result;
   };
 }

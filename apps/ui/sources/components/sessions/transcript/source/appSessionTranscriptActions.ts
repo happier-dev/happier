@@ -6,9 +6,11 @@ import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/se
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
-import { readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
-import { readSessionPresentationCompletedRequests } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState,
+    type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { readSessionPresentationCompletedRequests, readSessionPresentationRequestCompletion } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 import type { SessionRequestReadOutcome, SessionTranscriptActions } from './types';
 
@@ -22,21 +24,30 @@ export { submitUiSessionMessage as submitAppSessionComposerMessage } from '@/syn
  * answer is only returned once the fresh Session is published through the sync owner, so the card that showed
  * the request as waiting leaves that state.
  */
-async function readSessionRequestOutcome(sessionId: string, serverId: string | null, requestId: string): Promise<SessionRequestReadOutcome> {
+async function readSessionRequestOutcome(
+    sessionId: string, serverId: string | null, requestId: string, facts?: PendingRequestOccurrenceFacts, scope?: ServerAccountScope,
+): Promise<SessionRequestReadOutcome> {
     const homeId = serverId ?? getActiveServerSnapshot().serverId;
     return await runWithServerRequestAuthorityForServerAccountScope(
-        { serverId: homeId, activeRequest: serverFetch },
+        { ...(scope ? { scope } : { serverId: homeId }), activeRequest: serverFetch },
         (authority) => runWithServerAccountScopeRequestGuard(
             { scope: authority.scope, staleError: () => new Error('The Account changed while the request was being checked') },
             async (guard) => {
                 guard.check();
                 const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, isCurrent: guard.isCurrent });
                 guard.check();
-                if (session.agentState?.requests?.[requestId]
-                    || readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion)?.requests?.[requestId]) {
+                const pending = session.agentState?.requests?.[requestId]
+                    ?? readSharedMetadataActionConfirmationState(session.metadata, session.metadataLayoutVersion)?.requests?.[requestId];
+                const occurrence = { sessionId, requestId, ...facts };
+                if (pending && (!facts || matchesPendingRequestOccurrence(occurrence,
+                    { sessionId, requestId, ...pendingRequestOccurrenceFacts(pending) }))) {
                     return 'pending';
                 }
-                if (!readSessionPresentationCompletedRequests(session)?.[requestId]) {
+                const completed = facts ? readSessionPresentationRequestCompletion(session, occurrence)
+                    : readSessionPresentationCompletedRequests(session)?.[requestId];
+                if (completed === 'canceled') throw Object.assign(new Error(), { code: 'permission_request_not_found' });
+                if (!completed) {
+                    if (pending) throw Object.assign(new Error(), { code: 'permission_request_not_found' });
                     throw new Error('The Session does not say whether the request is still waiting');
                 }
                 const published = await sync.ensureSessionVisibleForMessageRoute(sessionId, {
@@ -52,9 +63,14 @@ async function readSessionRequestOutcome(sessionId: string, serverId: string | n
 }
 
 /** The app's Session actions, shared by transcript, Companion and linked plugin approvals. */
-export function createAppSessionTranscriptActions(sessionId: string, serverId: string | null): SessionTranscriptActions {
+export function createAppSessionTranscriptActions(
+    sessionId: string,
+    serverId: string | null,
+    options?: Readonly<{ expectedAccountId: string; onRetainedAnswer?: (localId: string) => void }>,
+): SessionTranscriptActions {
     const execute = createFrontDoorActionExecute();
-    const context = { surface: 'ui' as const, defaultSessionId: sessionId, ...(serverId ? { serverId } : {}) };
+    const context = { surface: 'ui' as const, defaultSessionId: sessionId, ...(serverId ? { serverId } : {}),
+        ...(options ? { expectedAccountId: options.expectedAccountId } : {}) };
     return Object.freeze({
         respondToPermission: async (params) => {
             const { id, approved, decision, ...fields } = params;
@@ -68,15 +84,21 @@ export function createAppSessionTranscriptActions(sessionId: string, serverId: s
             const result = await execute('session.user_action.answer', { sessionId, requestId: params.id,
                 ...(params.turnId ? { turnId: params.turnId } : {}),
                 ...(params.requestCreatedAt === undefined ? {} : { requestCreatedAt: params.requestCreatedAt }),
+                ...(params.handoverLocalId ? { handoverLocalId: params.handoverLocalId } : {}),
                 ...(params.decision === 'reject'
                     ? { decision: 'reject' as const }
                     : { answers: buildSessionUserActionAnswerItems(params.answers, params.answerDetails) }),
-            }, context);
+            }, params.decision !== 'reject' && params.liveQuestionAnswer ? { ...context, liveQuestionAnswer: true } : context);
             requireActionSuccess(result);
-            if (readRetainedSessionAnswer(result.result)) return 'waiting';
+            const retained = readRetainedSessionAnswer(result.result);
+            if (retained) {
+                options?.onRetainedAnswer?.(retained.pendingAnswerLocalId);
+                return 'waiting';
+            }
         },
         abort: async () => { requireActionSuccess(await execute('session.turn.cancel', { sessionId }, context)); },
-        readRequestOutcome: (requestId) => readSessionRequestOutcome(sessionId, serverId, requestId),
+        readRequestOutcome: (requestId, facts) => readSessionRequestOutcome(sessionId, serverId, requestId, facts,
+            options && serverId ? { serverId, accountId: options.expectedAccountId } : undefined),
         submitMessage: async (text, options) => {
             await sync.submitMessage(sessionId, text, undefined,
                 options?.permissionModeOverride ? { permissionMode: options.permissionModeOverride } : undefined,

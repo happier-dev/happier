@@ -53,6 +53,7 @@ export function registerSessionAgentTerminalHandlers(rpc: RpcHandlerRegistrar, o
     if (openPresentation) {
       const presentation = await openPresentation(context?.signal);
       if (!presentation) return findTerminal()?.ended ? ended() : unavailable();
+      if ('ok' in presentation) return presentation;
       terminal = terminals().get(presentation.terminalId);
       if (!terminal || terminal.sessionId !== opts.sessionId) return unavailable();
       // The live end before starting a fresh presenter is zero.

@@ -39,8 +39,9 @@ import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId 
 import type { ClaudeUnifiedTerminalWorkspaceTrustPolicy } from '../../../../agentSettings/definition.js';
 import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivityPublisher.js';
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
-import { readClaudeNativeCommands } from '../../../transcripts/nativeCommands.js';
+import { readClaudeNativeCommands, type ClaudeNativeCommand } from '../../../transcripts/nativeCommands.js';
 import { buildClaudeSettingSourcesArgs, resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
+import { resolveClaudeOwnModelDefault } from '../../ownModelAfterProvider.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { randomUUID } from 'node:crypto';
 import { resolveClaudeTerminalHostDisposeIntent } from './terminalHostDisposeIntent.js';
@@ -55,6 +56,7 @@ import {
 } from '../../../hooks/protocol.js';
 import { resolveClaudePermissionHookCeilingMs, resolveClaudePermissionHookTimeoutSeconds } from '../../../hooks/permissionHookTimeout.js';
 import { createClaudeStatuslineApplier, type ClaudeStatuslineRuntimeTruth } from '../../../statusline/apply.js';
+import { CLAUDE_STATIC_MODELS } from '../../../models.js';
 import {
   readClaudeAssistantModelId,
   readClaudeMainChainAssistantModelId,
@@ -97,6 +99,7 @@ import { isSidechainSessionHook } from '../../../hooks/sidechain.js';
 import { CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID } from './constants.js';
 import {
   createClaudeUnifiedInputArbiter,
+  createClaudeUnifiedTerminalWake,
   hasCanonicalPendingOwner,
   isClaudeUnifiedPromptDeliveryBlockReversible,
   type ClaudeUnifiedInputArbiter,
@@ -129,12 +132,21 @@ import { buildClaudeJsonlProviderFactLocalIdFromParts } from '../../../transcrip
 import { isClaudeComposerCaptureStyleUnavailablePlaceholderCandidate } from './composerCaptureClassification.js';
 import {
   isClaudeUsageLimitWaitBlockingComposerClear,
+  isClaudeBareCompactionDraft,
   isClaudeScreenReadyForInput,
+  isClaudeScreenShowingCompaction,
   isClaudeScreenShowingRewoundPrompt,
   parseClaudeScreenState,
   resolveClaudeScreenInFlightSteerVeto,
+  type ClaudeScreenState,
 } from './screenState.js';
-import { createClaudeUnifiedProviderTranscriptPublisher, isClaudeUnifiedPrimaryTranscriptRow, projectClaudeTranscriptRowToProviderPayload } from './providerTranscript.js';
+import {
+  createClaudeUnifiedProviderTranscriptPublisher,
+  isClaudeUnifiedPrimaryTranscriptRow,
+  projectClaudeTranscriptRowToProviderPayload,
+  type ClaudeEndedTranscript,
+} from './providerTranscript.js';
+import { isClaudeInterruptionMark, readClaudeTranscriptMessageText } from '../../../transcripts/visibility.js';
 import {
   createClaudeUnifiedGoalRuntime,
 } from './goalRuntime.js';
@@ -165,13 +177,13 @@ import {
   type RuntimeConfigApplyOutcome,
   type ClaudeUnifiedTuiControlController,
 } from './tuiControls/index.js';
-import { isControlWaitingForUserDraft, isDeferredTiming, isRuntimeConfigChangePromptBlocking, readVerifiedRuntimeConfigEffort } from './tuiControls/outcome.js';
+import { isDeferredTiming, isModeWaitingForReadiness, isRuntimeConfigChangePromptBlocking, readVerifiedRuntimeConfigEffort } from './tuiControls/outcome.js';
 import { createClaudeUnifiedSteerCapabilityPublisher } from './steerCapabilityPublisher.js';
 import { isClaudeUnifiedPendingInputInterruptAndRunEnabled } from './pendingInputInterruptAndRunActivation.js';
 import { captureScreenState } from './tuiControls/controlRuntime.js';
 import { createClaudeUnifiedResumeTurnBarrier } from './resumeTurnBarrier.js';
 import {
-  applyClaudeUnifiedTerminalLaunchIntent,
+  createClaudeNativeLaunchArgs,
   type ClaudeUnifiedTerminalLaunchIntent,
 } from './launchIntent.js';
 import { classifyClaudeStartupRefusal } from './startupRefusal.js';
@@ -415,10 +427,12 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
     AgentSessionRuntimeContext['session']['services']['activeInput'],
     'publishStatus'
   >;
+  readNativeCommands?: (attachmentId: string | undefined) => Promise<ClaudeNativeCommand[] | undefined>;
   directory: string;
   happierSessionId: string;
   hostPreference: TerminalHostPreference;
   launchEnv: Readonly<Record<string, string>>;
+  nativeArgs?: readonly string[];
   skills?: AgentSessionSkillDelivery;
   idleCompaction?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['idleCompaction'];
   mcpToolPolicy?: Readonly<Record<string, AgentSessionMcpToolPolicy>>;
@@ -431,8 +445,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   startupInstructions?: string;
   providerModel?: AgentSessionProviderBinding['model'];
   initialModelId?: string | null;
-  /** Named at the launch while no model is chosen; see `resolveClaudeOwnModelAfterProvider`. */
-  ownModelAfterProvider?: string | null;
+  initialModelOverride?: string | null;
   initialEffort?: string | null;
   initialUltracode?: boolean;
   permissionMode: string | null;
@@ -475,7 +488,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
     turnEndProbeDelaysMs?: readonly number[];
   }>;
   /** Native AgentRuntime work-state projection; omitting it preserves the legacy metadata owner. */
-  publishGoalWorkState?: (snapshot: SessionWorkStateV1) => void;
+  publishGoalWorkState?: (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => void;
   observeTodoWrite?: (row: unknown) => void;
 }>;
 
@@ -522,6 +535,7 @@ export type ClaudeUnifiedTerminalNativeRuntime = ClaudeRuntimeTurnOperations & R
   refreshSkills: NonNullable<AgentSessionRuntime['refreshSkills']>;
   prepareTerminalPresentation: NonNullable<AgentSessionRuntime['prepareTerminalPresentation']>;
   promptCustody: 'unified_terminal';
+  publishInitialSteerStatus(): void;
   observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
   retirePendingInputs(localIds: readonly string[], turnId: string): void;
   subscribeEffectiveModel: ClaudeEffectiveModelEvidenceSubscription;
@@ -610,8 +624,9 @@ export type ClaudeUnifiedPromptDeliveryIdentity = Readonly<{
 }>;
 
 export type ClaudeUnifiedPromptDeliveryOutcome = ClaudeUnifiedPromptDeliveryIdentity & Readonly<{
-  type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'possible_write';
-  code?: 'host_retired_before_dispatch';
+  type: 'custody_observed' | 'provider_accepted' | 'rejected_before_write' | 'steer_not_received' | 'possible_write';
+  code?: 'host_retired_before_dispatch' | 'invalid_prompt_text' | 'unsupported_action' | 'conditional_steer_unavailable';
+  retryable?: boolean;
   reason?: string;
   error?: unknown;
 }>;
@@ -772,7 +787,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     hookPromptId?: string | null;
     replyRowId?: string | null;
   }>;
-  let acceptedPromptEvidence: Readonly<{ turnId: string; nativeId: string }> | null = null;
+  let acceptedPromptEvidence: Readonly<{ turnId: string; ids: Map<string, boolean> }> | null = null;
   let publishedAssistantReply: Readonly<{ turnId: string; text: string; rowId: string }> | null = null;
   let pendingStopReply: Readonly<{ turnId: string; text: string; evidence: TurnCompletionEvidence }> | null = null;
   let turnTasks: {
@@ -781,6 +796,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     // A foreground Stop with work outstanding keeps the Happier turn open.
     // From then on, only the native chain rooted at its task notification can close it.
     reactionRows: Set<string> | null;
+    reactionPromptId: string | null;
     /** How Claude stopped, while the turn waits and Claude does nothing. */
     waitingSince: TurnCompletionEvidence | null;
   } | null = null;
@@ -842,6 +858,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // terminal-local `/goal …` control through the same arbiter as prompts, but without provider-turn
   // custody (late-bound below, since the arbiter is created further down).
   const goalRuntime = createClaudeUnifiedGoalRuntime({
+    observeTerminalGoalAdmission: true,
     backendId: 'claude',
     agentId: 'claude',
     getCurrentClaudeSessionId: () => state.providerSessionId ?? null,
@@ -929,6 +946,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
   const compactionProjection = createClaudeUnifiedCompactionProjection();
   let requestedManualCompactionId: string | null = null;
+  let interruptedCompaction: Readonly<{ handle: TerminalHostHandle; prompt: string }> | null = null;
   function publishSourceFact(event: ClaudeHistoricalSourceEvent, historical: boolean,
     publishHistorical: ClaudeSourceTranscriptObservation['publishHistorical']): void | Promise<void> {
     return historical && publishHistorical
@@ -938,6 +956,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   const providerTranscriptPublisher = createClaudeUnifiedProviderTranscriptPublisher({
     ctx: params.ctx,
     onSourceFollowFailure: noteRequiredSourceHistoryLost,
+    onPromptEvidence: evidence => arbiter.observeTranscriptPromptEvidence(evidence),
     historicalProviderSessionId: params.launchIntent?.kind === 'resume_native'
       ? params.launchIntent.providerSessionId
       : params.knownProviderSession?.providerSessionId,
@@ -953,16 +972,16 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (unechoedTextLog.matches(typedPrompt.text)) unechoedTextLog.relinquish(typedPrompt.text, { once: true });
       else await publishHistorical?.(typedPrompt);
     },
+    onProveTranscriptIdentity: ({ providerSessionId, transcriptPath }) => {
+      adoptProviderSessionId({
+        providerSessionId,
+        transcriptPath,
+        transcriptPathProven: true,
+        reason: 'claude-unified-native-transcript',
+      });
+    },
     onObserveRow: async (row, observation) => {
       const primary = isClaudeUnifiedPrimaryTranscriptRow(row, observation.providerSessionId);
-      if (primary) {
-        adoptProviderSessionId({
-          providerSessionId: observation.providerSessionId,
-          transcriptPath: observation.transcriptPath,
-          transcriptPathProven: true,
-          reason: 'claude-unified-native-transcript',
-        });
-      }
       const replayingSource = observation.phase === 'initial_replay';
       const { publishHistorical } = observation;
       if ((observation.orderedSource || replayingSource)
@@ -975,7 +994,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
             ...(manualCompactionId ? { compactionId: manualCompactionId, trigger: 'manual' as const } : {}) }, historical === true, publishHistorical);
         }
       }
-      if (!observation.historicalReplay) await resumeChoiceStartupHandler?.observeTranscript(row);
+      if (!observation.historicalReplay) {
+        await resumeChoiceStartupHandler?.observeTranscript(row);
+        if (primary && row.type === 'user' && resumeChoiceStartupHandler?.hasPendingUserAction()) {
+          const text = readClaudeTranscriptMessageText(row);
+          if (text && isClaudeInterruptionMark(text)) await probeVisibleDialogOnce();
+        }
+      }
       // Replay pages already display ordinary tool results; only task projections are runtime-owned there.
       const taskLifecycle = readClaudeTaskLifecycleEnvelope(row);
       const orderedTaskResult = isClaudeTaskLifecycleResultEnvelope(taskLifecycle);
@@ -1026,7 +1051,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const classification = classifyClaudeNativeTranscriptRow(row);
         const text = classification.content.kind === 'message' ? classification.content.text : null;
         const localId = buildClaudeJsonlProviderFactLocalIdFromParts({ type: row.type, id: row.uuid });
-        if (text && localId && classification.visibility === 'visible') {
+        // A synthetic API error is a failure observation, so only the failure
+        // writer commits its words and structured recovery facts.
+        if (text && localId && classification.visibility === 'visible'
+          && classification.lifecycle.kind !== 'assistant_api_error') {
           publishClaudeUnifiedRuntimeEvent({
             handlers, logger: params.ctx.logger,
             event: { kind: 'transcript-agent-message-committed', sessionId: params.happierSessionId,
@@ -1212,7 +1240,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       publishUsageObservation({ source: 'claude-statusline-context', contextSnapshot });
     },
   });
-  let launchModelId: string | null = readNonEmptyString(params.initialModelId);
+  let launchModelId = readNonEmptyString(params.initialModelId) ?? params.initialModelOverride ?? null;
   let launchFallbackModelId: string | null = null;
   let launchEffort: string | null = params.supportsEffort === false
     ? null
@@ -1221,6 +1249,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // Keep the Permissions choice so Build can restore it after a Session Mode override.
   let launchPermissionMode = params.permissionMode;
   let launchAgentModeId = readClaudeSessionPermissionModeOverride(params.agentModeId) === null ? null : params.agentModeId ?? null;
+  let observedModeMarker: ClaudeScreenState['completeModeMarker'] = null;
   let launchWorkspaceWrites = params.workspaceWrites ?? 'allow';
 
   /**
@@ -1348,7 +1377,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   ));
   let lastReadinessKind: 'writable' | 'writable_steer' | 'usage_limit_dialog' | 'deferred' | 'failed' = 'deferred';
   let lastSteerVetoReason: string | null = null;
-  let readinessWakeTimer: ReturnType<typeof setTimeout> | null = null;
+  const wake = createClaudeUnifiedTerminalWake();
   let captureStyleBlockNoticeCustodied = false;
   const queuedBannerCustodyTimers = new Set<ReturnType<typeof setTimeout>>();
   const staleTurnRecoveryConfig = {
@@ -1356,11 +1385,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
     pollIntervalMs: Math.max(1, Math.trunc(params.staleTurnRecovery?.pollIntervalMs ?? DEFAULT_STALE_TURN_RECOVERY_POLL_INTERVAL_MS)),
   };
   let staleTurnDemandActive = false;
-  let staleTurnWakeTimer: ReturnType<typeof setTimeout> | null = null;
   const dialogTurnEndProbeDelaysMs: readonly number[] = sanitizeTurnEndProbeDelaysMs(
     params.dialogResolution?.turnEndProbeDelaysMs,
   );
-  let turnEndDialogProbeTimer: ReturnType<typeof setTimeout> | null = null;
   let turnEndDialogProbeGeneration = 0;
   let turnEndDialogProbeEscalated = false;
   let lastProviderActivityAtMs: number | null = null;
@@ -1384,7 +1411,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     for (const text of unechoedTextLog.snapshot()) ownInjectedTextLog.record(text);
   });
   const recentProviderPromptSubmissions: ClaudeUnifiedProviderAcceptanceEvidence[] = [];
-  type RuntimeConfigDeliveryBlocker = 'user_draft' | 'runtime_config_blocked';
+  type RuntimeConfigDeliveryBlocker = 'mode_pending' | 'runtime_config_blocked';
   let pendingRuntimeConfigDeliveryBlocker: RuntimeConfigDeliveryBlocker | null = null;
   let pendingProviderUnavailableDeliveryBlocker = false;
   let pendingTerminalHostStartupFailurePromptMeta: ClaudeUnifiedPromptDeliveryMeta | null = null;
@@ -1450,10 +1477,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const { desired, outcome } = modeChange;
     if (outcome.status !== 'applied' || isRuntimeConfigChangePromptBlocking(outcome)) {
       setRuntimeConfigDeliveryBlocker(
-        outcome.status === 'applied' && isControlWaitingForUserDraft(outcome) ? 'user_draft' : 'runtime_config_blocked',
+        isModeWaitingForReadiness(outcome) ? 'mode_pending' : 'runtime_config_blocked',
       );
       return;
     }
+    observedModeMarker = tuiController?.getLastVerifiedRuntimeConfig().modeMarker ?? null;
     launchPermissionMode = desired.permissionMode ?? launchPermissionMode;
     if (desired.agentModeId !== undefined) launchAgentModeId = desired.agentModeId;
     setRuntimeConfigDeliveryBlocker(null);
@@ -1522,33 +1550,27 @@ export function createClaudeUnifiedTerminalTurnOperations(
     if (explicitResumeIdentityFailure) throw explicitResumeIdentityFailure;
   }
 
-  async function handlePendingRuntimeConfigDeliveryBlockerBeforeDrain(): Promise<boolean> {
+  function handlePendingRuntimeConfigDeliveryBlockerBeforeDrain(): boolean {
     if (pendingRuntimeConfigDeliveryBlocker !== 'runtime_config_blocked') return false;
     if (rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked')) {
       return true;
     }
     if (!isCanonicalTurnActive()) return false;
-    steerCapabilityPublisher.publish({ available: false, reason: 'user_terminal_draft' });
-    await publishSessionEvent(createTerminalComposerDraftBlockedEvent('idle_draft_guard', steerCapabilityPublisher.readStateUpdatedAtMs()), {
-      failureWarnMessage: '[ClaudeUnifiedTerminal] runtime-config-blocked pending notice publish failed',
-    });
     ensureStaleTurnWake();
     return true;
   }
 
-  async function applyModeBeforePromptWrite(): Promise<boolean> {
-    // The arbiter reached a writable composer. Reuse the controller's stashed mode; the
-    // terminal control must prove it before the arbiter can write the pending prompt.
-    const outcome = await tuiController?.applyPendingPermissionMode();
+  async function applyRuntimeConfigBeforePromptWrite(includeNonMode: boolean): Promise<boolean> {
+    const outcome = await tuiController?.applyPendingRuntimeConfig(includeNonMode);
     if (outcome) {
       rememberRuntimeConfigModeChange(outcome);
       await publishRuntimeConfigOutcome(outcome);
-    } else if (pendingRuntimeConfigDeliveryBlocker === 'user_draft') {
+    } else if (pendingRuntimeConfigDeliveryBlocker === 'mode_pending') {
       // Another apply can consume the pending mode while this call waits for the control lock.
-      // Its outcome settles the same blocker. A draft blocker still present here is unverified.
+      // Its outcome settles the same blocker. A pending mode still present here is unverified.
       setRuntimeConfigDeliveryBlocker('runtime_config_blocked');
     }
-    await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain();
+    handlePendingRuntimeConfigDeliveryBlockerBeforeDrain();
     return pendingRuntimeConfigDeliveryBlocker === null;
   }
 
@@ -1598,13 +1620,34 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
   });
 
+  function readConfirmedControlModelId(observed: string | null, requested: string | null): string | null {
+    if (!observed || observed === requested) return observed;
+    for (const model of CLAUDE_STATIC_MODELS) {
+      if (observed === model.id || observed === model.extendedContextModelId || model.aliases?.includes(observed)) {
+        return observed;
+      }
+      if (observed === model.name) {
+        if (requested && model.aliases?.includes(requested)) return requested;
+        // The same label covers dated, extended and cloud forms of this ID; the statusline reports which one runs.
+        return requested && requested !== model.id && requested.includes(model.id) ? null : model.id;
+      }
+      if (model.extendedContextModelId && observed === `${model.name} (1M context)`) {
+        return model.extendedContextModelId;
+      }
+    }
+    // A display name alone cannot establish provider identity. The statusline reports the ID.
+    return null;
+  }
+
   async function publishRuntimeConfigOutcome(outcome: RuntimeConfigApplyOutcome): Promise<void> {
     // Every native observation updates truth, even when its presentation event was emitted before.
     // Per-change success also remains evidence when another control in the batch fails.
     const observedChanges = outcome.changes.filter(change => change.status === 'applied'
       && !isDeferredTiming(change.timing) && change.reason !== 'delivered_unverified');
     const model = observedChanges.find(change => change.key === 'model');
-    const modelId = typeof model?.effective === 'string' ? model.effective : null;
+    const observed = typeof model?.effective === 'string' ? model.effective : null;
+    const requested = typeof model?.requested === 'string' ? model.requested : null;
+    const modelId = readConfirmedControlModelId(observed, requested);
     const reasoningEffort = readVerifiedRuntimeConfigEffort({ status: 'applied', changes: observedChanges });
     if (modelId || reasoningEffort) {
       await statuslineApplier.applyModelEvidence({ source: 'control', modelId, reasoningEffort });
@@ -1666,15 +1709,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
     };
   }
 
-  function recordPrimaryProviderUnavailableForPromptDelivery(evidence: unknown, observedAtMs: number): void {
+  function recordPrimaryProviderUnavailableForPromptDelivery(evidence: unknown, observedAtMs: number): boolean {
     const usageLimitDetails = mapClaudeProviderFailureToUsageDetails(evidence);
-    if (!usageLimitDetails) return;
+    if (!usageLimitDetails) return false;
     const unavailableUntilMs = resolveClaudeUnifiedProviderUnavailableUntilMs(
       usageLimitDetails,
       observedAtMs,
     );
-    if (unavailableUntilMs === null) return;
-    recentPrimaryProviderUnavailableForPromptDelivery = { unavailableUntilMs };
+    if (unavailableUntilMs !== null) recentPrimaryProviderUnavailableForPromptDelivery = { unavailableUntilMs };
+    return true;
   }
 
   function resolveProviderUnavailablePromptTerminalRejection(
@@ -1816,8 +1859,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   let userDraftEpisodeStartedAtMs: number | null = null;
   let userDraftEscalated = false;
   // Seam A: publish live steer availability (+reason) into agentState.capabilities so the UI's
-  // delivery decision can stop pretending a non-steerable send was delivered. Fed by the
-  // steer-window decisions inside observeCurrentReadiness; controller-independent.
+  // delivery decision can share the terminal's steer window.
   const steerCapabilityPublisher = createClaudeUnifiedSteerCapabilityPublisher({
     publishStatus: params.activeInput?.publishStatus ?? (() => undefined),
     logger: params.ctx.logger,
@@ -1827,9 +1869,18 @@ export function createClaudeUnifiedTerminalTurnOperations(
     inFlightConfigApplySupported: isTuiRuntimeControlFeatureEnabled(),
   });
   const arbiter = createClaudeUnifiedInputArbiter({
+    wake,
+    onPromptDeferred: ensureReadinessWake,
     preparePromptWrite: () => {
-      if (pendingRuntimeConfigDeliveryBlocker === null) return true;
-      if (pendingRuntimeConfigDeliveryBlocker === 'user_draft') return applyModeBeforePromptWrite();
+      const idleComposer = lastReadinessKind === 'writable';
+      if (pendingRuntimeConfigDeliveryBlocker === null) {
+        return idleComposer && tuiController?.hasPendingRuntimeConfig()
+          ? applyRuntimeConfigBeforePromptWrite(true)
+          : true;
+      }
+      if (pendingRuntimeConfigDeliveryBlocker === 'mode_pending') {
+        return applyRuntimeConfigBeforePromptWrite(idleComposer);
+      }
       rejectCurrentQueuedPromptBeforeProvider('runtime_config_blocked');
       return false;
     },
@@ -1909,9 +1960,19 @@ export function createClaudeUnifiedTerminalTurnOperations(
       } catch (error) {
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] onPromptAcceptedByProvider handler failed', { error });
       }
-      ensureAcceptedTurnStarted(input, acceptedTurnId);
+      if (acceptance.acceptedAs === 'in_flight_steer' && acceptedTurnId
+        && publishedTerminalLifecycleTurnIds.has(acceptedTurnId)) {
+        // Claude dequeued this prompt after the turn that the App steered had ended.
+        ensureTerminalOriginTurnStarted(input.text, null);
+      } else {
+        ensureAcceptedTurnStarted(input, acceptedTurnId);
+      }
+      rememberAcceptedNativePrompt(acceptance.acceptanceEvidenceId, acceptance.source === 'transcript');
       state.turnInFlight = true;
       settlePromptDeliveryTerminal(input);
+      if (acceptance.acceptedAs !== 'in_flight_steer') {
+        await observeActiveTurnSteerWindow();
+      }
     },
     onPendingDeliveryDelayed: () => {
       void publishSessionEvent({
@@ -1919,8 +1980,31 @@ export function createClaudeUnifiedTerminalTurnOperations(
         message: "Happier is still waiting for Claude's terminal to finish handling a message. Pending delivery may be delayed. Check the terminal before retrying.",
       }).catch(() => undefined);
     },
-    onPromptTerminallyRejectedBeforeProvider: async (input, _result, rejection) => {
+    onPromptTerminallyRejectedBeforeProvider: async (input, result, rejection) => {
       try {
+        if (result.reason === 'unsupported' && result.phase === 'before_write' && result.duplicateRisk === 'none') {
+          onPromptDeliveryOutcomeHandler?.({
+            type: 'rejected_before_write',
+            ...buildPromptDeliveryIdentity(input),
+            code: 'unsupported_action',
+            retryable: false,
+          });
+          return;
+        }
+        if (result.reason === 'invalid_prompt_text' || result.reason === 'pane_dead') {
+          onPromptDeliveryOutcomeHandler?.({
+            type: 'rejected_before_write',
+            ...buildPromptDeliveryIdentity(input),
+            ...(result.reason === 'pane_dead' ? {
+              code: 'host_retired_before_dispatch',
+              reason: 'Claude exited before the input was written.',
+            } : {
+              code: result.reason,
+              retryable: result.recoverable,
+            }),
+          });
+          return;
+        }
         onPromptTerminallyRejectedBeforeProviderHandler?.(buildPromptDeliveryIdentity(input, {
           ...(rejection?.deliveryBlockedReason ? { deliveryBlockedReason: rejection.deliveryBlockedReason } : {}),
         }));
@@ -2046,11 +2130,47 @@ export function createClaudeUnifiedTerminalTurnOperations(
   let terminalExitSubscription: Disposable | null = null;
   let disposeReason: Parameters<typeof resolveClaudeTerminalHostDisposeIntent>[0];
 
+  function settleNativeExitInputs(transcript?: ClaudeEndedTranscript): void {
+    for (const { input, type } of arbiter.retireAfterNativeExit(transcript)) {
+      try {
+        onPromptDeliveryOutcomeHandler?.({
+          type,
+          ...buildPromptDeliveryIdentity(input),
+          ...(type === 'rejected_before_write' ? {
+            code: 'host_retired_before_dispatch',
+            reason: 'Claude exited before the input was written.',
+          } : type === 'steer_not_received' ? {
+            code: 'conditional_steer_unavailable',
+            reason: 'Claude exited before consuming the queued steer.',
+            retryable: true,
+          } : type === 'possible_write' ? { reason: 'Claude exited before accepting the input.' } : {}),
+        });
+      } catch (error) {
+        params.ctx.logger.warn('[ClaudeUnifiedTerminal] native exit input settlement failed', { error });
+      } finally {
+        settlePromptDeliveryTerminal(input);
+      }
+    }
+  }
+
+  function discoverHostCommands(handle: TerminalHostHandle): void {
+    void params.readNativeCommands?.(handle.attachmentId).then(commands => {
+      if (!commands || state.disposed || state.handle !== handle) return;
+      publishClaudeUnifiedRuntimeEvent({
+        handlers, logger: params.ctx.logger,
+        event: { kind: 'available-commands', sessionId: params.happierSessionId, emittedAtMs: Date.now(), commands },
+      });
+    }).catch(() => params.ctx.logger.warn('[ClaudeUnifiedTerminal] Native command discovery failed'));
+  }
+
   async function subscribeToHostExit(handle: TerminalHostHandle): Promise<void> {
     const subscribeExit = params.ctx.agentRuntime.terminalHost.subscribeExit;
     if (!subscribeExit) return;
     const subscription = await subscribeExit(handle, exit => {
       if (state.disposed || state.handle !== handle) return;
+      if (exit.nativeExited && exit.plannedReplacement) {
+        return providerTranscriptPublisher.drainEndedTranscript().then(transcript => settleNativeExitInputs(transcript));
+      }
       void nativeRuntime.observeTerminalLifecycle({
         agentId: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID, type: 'process_exited',
         exitCode: exit.code, signal: exit.signal,
@@ -2069,6 +2189,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
   let mcpConfigForSpawn: ReturnType<typeof materializeClaudeMcpConfigArgsForSpawn> | undefined;
   // The launch's merged settings, as a private file (one per launch; replaced on relaunch).
   let launchArgsForSpawn: ReturnType<typeof materializeClaudeMcpConfigArgsForSpawn> | undefined;
+
+  const nativeLaunchArgs = createClaudeNativeLaunchArgs(params.nativeArgs);
 
   async function ensureHost(): Promise<TerminalHostHandle> {
     if (state.disposed) {
@@ -2089,6 +2211,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (retained) {
         retainedHostAdopted = true;
         state.handle = retained;
+        nativeLaunchArgs.consumeStartupSelectors();
+        discoverHostCommands(retained);
         await subscribeToHostExit(retained);
         return retained;
       }
@@ -2124,14 +2248,18 @@ export function createClaudeUnifiedTerminalTurnOperations(
         permissionMode: launchPermissionMode ?? 'default',
         agentModeId: launchAgentModeId,
       });
-      launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(applyClaudeUnifiedTerminalLaunchIntent(await resolveClaudeSessionLaunchSettingsOverlayArgs({
+      const resumeId = requestedResumeProviderSessionId ?? state.providerSessionId
+        ?? params.knownProviderSession?.providerSessionId;
+      launchArgsForSpawn = materializeClaudeMcpConfigArgsForSpawn(await resolveClaudeSessionLaunchSettingsOverlayArgs({
         args: [
+          ...nativeLaunchArgs.read(Boolean(resumeId)),
+          ...(resumeId ? ['--resume', resumeId] : []),
           ...buildClaudeSettingSourcesArgs(params.settingSources),
           ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
           ...(startupInstructionsFile?.args ?? []),
           ...mcpConfigForSpawn.args,
           ...buildClaudePluginDirArgs({ hookPluginDir: resolvedHookPluginDir, skills: params.skills }),
-          ...(launchModelId || params.ownModelAfterProvider ? ['--model', launchModelId || params.ownModelAfterProvider!] : []),
+          ...(launchModelId ? ['--model', launchModelId] : []),
           ...(launchFallbackModelId ? ['--fallback-model', launchFallbackModelId] : []),
           ...buildClaudeEffortCliArgs({
             modelId: launchModelId,
@@ -2161,8 +2289,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         providerSettingsEnv: params.providerSettingsEnv,
         allowedTools: params.allowedTools,
         unlistedTools: params.unlistedTools,
-      }, message => params.ctx.logger.warn(message)), params.launchIntent ?? { kind: 'new_session' }),
-      message => params.ctx.logger.warn(message), ['--settings']);
+      }, message => params.ctx.logger.warn(message)), message => params.ctx.logger.warn(message), ['--settings']);
       handle = await params.ctx.agentRuntime.terminalHost.createOrAttachHost({
         preference: params.hostPreference,
         sessionName: resolution.hostKind === 'herdr' ? 'default' : sessionName,
@@ -2178,6 +2305,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           env: stripConnectedServiceRuntimeMetadata({ ...params.launchEnv }),
         },
       });
+      nativeLaunchArgs.consumeStartupSelectors();
       if (state.disposed) {
         // Stop came while the terminal was being created and had none to close yet.
         await params.ctx.agentRuntime.terminalHost.dispose(handle, resolveClaudeTerminalHostDisposeIntent(disposeReason));
@@ -2192,8 +2320,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       launchArgsForSpawn = undefined;
       throw recordTerminalHostStartupFailure(error) ?? error;
     }
+    observedModeMarker = null;
     state.handle = handle;
+    discoverHostCommands(handle);
     await subscribeToHostExit(handle);
+    if (params.agentModeId === 'acceptEdits') {
+      await publishCapturedMode(params.ctx.agentRuntime.modes?.prepareObservation?.(), null, Date.now(), 'acceptEdits');
+    }
     return handle;
   }
 
@@ -2254,18 +2387,24 @@ export function createClaudeUnifiedTerminalTurnOperations(
           if (hookEventName === 'SessionEnd' && !isSidechainSessionHook(payload)) {
             reconcileProviderActivityAfterHostLoss();
           }
+          const stopPromptId = lifecycleObservation?.type === 'completion_candidate'
+            || (lifecycleObservation?.type === 'turn_failed' && lifecycleObservation.source === 'hook')
+            ? lifecycleObservation.acceptanceEvidenceId?.slice('prompt:'.length) : undefined;
           // An answer without a tool can stop before its first row is read.
           if (pendingTaskNotificationReaction && (hookEventName === 'Stop' || hookEventName === 'StopFailure') && !isSidechainSessionHook(payload)
-            && readPrimarySessionHookProviderSessionId(providerSessionId, payload) === pendingTaskNotificationReaction.sessionId) {
+            && readPrimarySessionHookProviderSessionId(providerSessionId, payload) === pendingTaskNotificationReaction.sessionId
+            && (!stopPromptId || stopPromptId === pendingTaskNotificationReaction.promptId)) {
             beginTaskNotificationReactionTurn();
           }
+          if (lifecycleObservation?.type === 'completion_candidate'
+            && !isCurrentNativeTurnEnd(lifecycleObservation.acceptanceEvidenceId)) return;
           const taskTurn = readActiveTurnTasks();
           if (taskActivity?.type === 'terminal' && taskActivity.sessionId === state.providerSessionId
             && taskTurn && (!taskTurn.reactionRows || hookEventName === 'PostToolUse') && !isSidechainSessionHook(payload)) {
             // A foreground TaskOutput/TaskStop can observe the task's result itself.
             taskTurn.awaitingNotification.delete(taskActivity.taskId);
           }
-          if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse' || hookEventName === 'Stop' || hookEventName === 'StopFailure')
+          if ((hookEventName === 'PreToolUse' || hookEventName === 'PostToolUse' || hookEventName === 'Stop')
             && !isSidechainSessionHook(payload)) resumeWaitingTurn();
           const stopReplyText = hookEventName === 'Stop'
             ? readNonEmptyString(payload.last_assistant_message) ?? readNonEmptyString(payload.lastAssistantMessage)
@@ -2277,7 +2416,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
             const evidence: TurnCompletionEvidence = {
               source: 'hook',
               nativeBoundaryId: lifecycleObservation.turnId,
-              hookPromptId: readClaudeProviderIdentityValue(payload.prompt_id) ?? readClaudeProviderIdentityValue(payload.promptId),
+              hookPromptId: stopPromptId,
             };
             const activeReply = publishedAssistantReply?.turnId === state.activeTurnId ? publishedAssistantReply : null;
             if (state.activeTurnId && stopReplyText && activeReply?.text !== stopReplyText) {
@@ -2338,6 +2477,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
                 if (evidence && !replyOutstanding) completeForegroundTurn(evidence);
               } else if (evidence || waitingTurn.awaitingNotification.size) {
                 // Its transcript row starts the chain that this turn's reply belongs to.
+                waitingTurn.reactionPromptId = readClaudeProviderIdentityValue(payload.prompt_id) ?? readClaudeProviderIdentityValue(payload.promptId);
                 for (const { taskId, ended } of notifiedTasks) if (ended) waitingTurn.awaitingNotification.add(taskId);
               }
             }
@@ -2482,6 +2622,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
             await observeCurrentReadiness();
             await arbiter.drain();
             ensureReadinessWake();
+          } else if (statuslineProviderSessionId && statuslineProviderSessionId === state.providerSessionId) {
+            wakeForIdleModeObservation();
           }
         },
         onPermissionHook: async (data, options) => {
@@ -2617,6 +2759,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   function publishActiveTurnStarted(nowMs: number, startedBy: 'host' | 'provider', cause: ClaudeTurnCause | null = null): void {
     const turnId = state.activeTurnId;
     if (!turnId || publishedLifecycleStartTurnIds.has(turnId)) return;
+    interruptedCompaction = null;
     namedTurnId = startedBy === 'host' || cause ? turnId : null;
     publishedLifecycleStartTurnIds.add(turnId);
     if (providerActivityLedger.clearScheduledWake()) publishProviderTaskInventory('native-turn-start');
@@ -2643,7 +2786,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       source: evidence.source,
       nativeBoundaryId: evidence.nativeBoundaryId ?? null,
       hookPromptId: evidence.hookPromptId ?? null,
-      acceptedNativePromptId: acceptedPromptEvidence?.turnId === turnId ? acceptedPromptEvidence.nativeId : null,
+      acceptedNativePromptId: acceptedPromptEvidence?.turnId === turnId ? [...acceptedPromptEvidence.ids.keys()].at(-1) ?? null : null,
       lastNativeReplyId: publishedAssistantReply?.turnId === turnId ? publishedAssistantReply.rowId : null,
       providerAccepted,
       dispatchAttemptInFlight: state.dispatchAttemptInFlight,
@@ -2706,10 +2849,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
   function beginTaskNotificationReactionTurn(): void {
     // The reply of the turn before can still be on its way.
     if (state.activeTurnId && !isHostTurnWaitingForClaude()) return;
+    const promptId = pendingTaskNotificationReaction?.promptId;
     pendingTaskNotificationReaction = null;
     state.terminalOriginTurnInFlight = false;
     state.lastTurnFailure = null;
     ensureTerminalOriginTurnStarted(undefined, taskCauses.takeCause());
+    if (promptId) rememberAcceptedNativePrompt(`prompt:${promptId}`);
   }
 
   function observeBackgroundTaskStart(payload: Readonly<Record<string, unknown>>): void {
@@ -2771,6 +2916,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     state.terminalOriginTurnInFlight = false;
     state.lastTurnFailure = null;
     lastTurnProgressPublishedAtMs = null;
+    steerCapabilityPublisher.publish({ available: false, reason: 'unsafe_window' });
   }
 
   function readPromptText(value: string | null | undefined): string | null {
@@ -2787,6 +2933,37 @@ export function createClaudeUnifiedTerminalTurnOperations(
   /** The host has reserved the turn of a message Claude hasn't taken yet. */
   function isHostTurnWaitingForClaude(): boolean {
     return state.activeTurnId !== null && state.dispatchAttemptInFlight && !state.providerAccepted;
+  }
+
+  function rememberAcceptedNativePrompt(evidenceId: string | undefined, ordered = false): void {
+    const turnId = state.activeTurnId;
+    if (!turnId || !evidenceId?.startsWith('prompt:')) return;
+    if (acceptedPromptEvidence?.turnId !== turnId) acceptedPromptEvidence = { turnId, ids: new Map() };
+    if (ordered || !acceptedPromptEvidence.ids.has(evidenceId)) acceptedPromptEvidence.ids.set(evidenceId, ordered);
+  }
+
+  function isCurrentNativeTurnFailure(observation: Extract<ClaudeTerminalLifecycleObservation, { type: 'turn_failed' }>): boolean {
+    if (observation.source !== 'transcript') {
+      // Unscoped failures still report startup, pre-acceptance and delivery failures.
+      return !observation.acceptanceEvidenceId
+        || (state.activeTurnId !== null && isCurrentNativeTurnEnd(observation.acceptanceEvidenceId));
+    }
+    if (!state.activeTurnId || !isCurrentNativeTurnEnd(undefined)) return false;
+    // The ordered JSONL source delivers the user row before its API error. A
+    // hook may already have admitted the successor while older rows are draining.
+    // Initial replay can already contain the first prompt. With no previously
+    // published failure, there is no earlier live refusal for this binding to drain.
+    return publishedFailureTurnIds.size === 0 || acceptedPromptEvidence?.turnId !== state.activeTurnId
+      || Array.from(acceptedPromptEvidence.ids.values()).includes(true);
+  }
+
+  function isCurrentNativeTurnEnd(evidenceId: string | undefined): boolean {
+    if (state.terminalOriginTurnInFlight) return true;
+    if (isHostTurnWaitingForClaude()) return false;
+    if (!evidenceId || acceptedPromptEvidence?.turnId !== state.activeTurnId) return true;
+    const reactionPrompt = readActiveTurnTasks()?.reactionPromptId;
+    return acceptedPromptEvidence.ids.has(evidenceId)
+      || (reactionPrompt != null && evidenceId === `prompt:${reactionPrompt}`);
   }
 
   function ensureTerminalOriginTurnStarted(promptText: string | undefined, cause: ClaudeTurnCause | null): void {
@@ -2948,6 +3125,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
     nativeResumeTurnBarrier?.observeTerminal();
     clearTaskNotificationReaction();
     if (consumeTerminalOriginTurnCompletion()) return;
+    if (isCompactPromptText(state.activePromptText)) {
+      requestedManualCompactionId = null;
+      arbiter.observeCompaction({ phase: 'completed' });
+    }
     state.dispatchAttemptInFlight = false;
     publishActiveTurnCancelled(Date.now(), reason);
     turnTasks = null;
@@ -2962,6 +3143,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     state.terminalOriginTurnInFlight = false;
     state.lastTurnFailure = null;
     lastTurnProgressPublishedAtMs = null;
+    steerCapabilityPublisher.publish({ available: false, reason: 'unsafe_window' });
     rejectTurnCompletionWaiters(new Error(detail));
   }
 
@@ -3004,6 +3186,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (own && taskTurn.reactionRows) {
         taskTurn.reactionRows.clear();
         taskTurn.reactionRows.add(rowId);
+        taskTurn.reactionPromptId = readClaudeProviderIdentityValue(row.promptId) ?? readClaudeProviderIdentityValue(row.prompt_id) ?? taskTurn.reactionPromptId;
       }
       return false;
     }
@@ -3016,7 +3199,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     }
     if (activity?.type === 'started' && !activity.parentTaskId
       && (activity.admission === 'launch' || activity.admission === 'resume')) {
-      turnTasks = taskTurn ?? { turnId, awaitingNotification: new Set(), reactionRows: null, waitingSince: null };
+      turnTasks = taskTurn ?? { turnId, awaitingNotification: new Set(), reactionRows: null, reactionPromptId: null, waitingSince: null };
       turnTasks.awaitingNotification.add(activity.taskId);
     }
     return true;
@@ -3277,6 +3460,75 @@ export function createClaudeUnifiedTerminalTurnOperations(
     }
   }
 
+  type ModeObservation = ReturnType<NonNullable<NonNullable<AgentSessionHostServices['modes']>['prepareObservation']>>;
+
+  async function publishCapturedMode(
+    publish: ModeObservation | undefined,
+    modeId: string | null,
+    observedAt: number,
+    clearIfModeId?: string,
+  ): Promise<void> {
+    try {
+      await publish?.({ modeId, observedAt, ...(clearIfModeId ? { clearIfModeId } : {}) });
+    } catch (error) {
+      params.ctx.logger.debug('[ClaudeUnifiedTerminal] Could not publish captured mode', { error });
+    }
+  }
+
+  async function observeCapturedMode(screen: ClaudeScreenState, observedAt: number, publish: ModeObservation | undefined): Promise<void> {
+    const marker = screen.completeModeMarker;
+    if (!publish || !marker || readProviderInputReadinessBlocker()
+      || tuiController?.isControlInFlight() || tuiController?.hasPendingRuntimeConfig() || !isClaudeScreenReadyForInput(screen)) return;
+    const previous = observedModeMarker;
+    observedModeMarker = marker;
+    if (previous === null || previous === marker) return;
+    if (previous === 'plan' && launchAgentModeId === 'plan') launchAgentModeId = null;
+
+    if (marker === 'acceptEdits' || marker === 'plan') {
+      await publishCapturedMode(publish, marker, observedAt);
+    } else if (previous === 'acceptEdits' || previous === 'plan') {
+      await publishCapturedMode(publish, null, observedAt, previous);
+    }
+  }
+
+  async function observeActiveTurnSteerWindow(): Promise<void> {
+    const { handle, activeTurnId } = state;
+    if (!params.activeInput || !handle || !activeTurnId || !isCanonicalTurnActive()) return;
+    const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
+    if (!inputState || state.disposed || state.handle !== handle || state.activeTurnId !== activeTurnId
+      || !isCanonicalTurnActive()) return;
+    const screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
+    const available = (inputState.stable || (screen.generating && screen.composerContent === ''))
+      && !isClaudeComposerCaptureStyleUnavailablePlaceholderCandidate(inputState.currentInput, screen)
+      && resolveClaudeScreenInFlightSteerVeto(screen) === null;
+    steerCapabilityPublisher.publish(available
+      ? { available: true, reason: null }
+      : { available: false, reason: 'unsafe_window' });
+  }
+
+  async function clearInterruptedCompactionDraft(
+    interrupted: NonNullable<typeof interruptedCompaction>,
+  ): Promise<ReturnType<typeof parseClaudeScreenState> | null> {
+    const terminalHost = params.ctx.agentRuntime.terminalHost;
+    const { handle } = interrupted;
+    try {
+      const port = await terminalHost.controlPort(handle);
+      if (!port || interruptedCompaction !== interrupted || state.handle !== handle || state.disposed
+        || isCanonicalTurnActive() || !hasPromptDeliveryDemand() || arbiter.hasPromptWriteInFlight()) return null;
+      interruptedCompaction = null;
+      const cleared = await port.sendRawSequence('\u0015');
+      if (cleared.status !== 'sent') {
+        params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft was not cleared', { status: cleared.status });
+        return null;
+      }
+      const input = await terminalHost.captureInputState(handle);
+      return input?.stable ? parseClaudeScreenState(input.currentInput, { cursor: input.cursor }) : null;
+    } catch (error) {
+      params.ctx.logger.warn('[ClaudeUnifiedTerminal] interrupted compaction draft clear failed', { error });
+      return null;
+    }
+  }
+
   async function observeCurrentReadiness(): Promise<void> {
     const handle = await ensureHost();
     lastSteerVetoReason = null;
@@ -3343,8 +3595,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       return;
     }
+    const publishModeObservation = params.ctx.agentRuntime.modes?.prepareObservation?.();
+    const interruptedAtCapture = interruptedCompaction;
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
-    if (inputState && !inputState.stable) {
+    let screen = inputState ? parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor }) : null;
+    // Generation repaints the area above the composer. Only an observed empty composer
+    // can make an unstable frame eligible for Claude's native steer window.
+    if (inputState && !inputState.stable && !(screen?.generating && screen.composerContent === '')) {
       lastReadinessKind = 'deferred';
       lastSteerVetoReason = 'user_typing';
       arbiter.observeReadiness({
@@ -3358,11 +3615,13 @@ export function createClaudeUnifiedTerminalTurnOperations(
       });
       return;
     }
-    if (inputState) {
-      // ONE shared screen-state owner for readiness and steer decisions: the parser
-      // recognizes the real TUI composer shapes (boxed `│ > │`, the `❯` glyph, mode
-      // markers) so a live rendered composer is never false-negatively deferred.
-      let screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
+    if (inputState && screen) {
+      const interrupted = interruptedAtCapture?.handle === handle && interruptedCompaction === interruptedAtCapture
+        ? interruptedAtCapture : null;
+      const composer = screen.composerContent;
+      const matchesInterrupted = interrupted !== null && (composer === interrupted.prompt
+        || isClaudeBareCompactionDraft(composer, interrupted.prompt));
+      if (interrupted && inputState.stable && composer && !matchesInterrupted) interruptedCompaction = null;
       // Claude refuses some launches before any session exists, printing one line and exiting.
       // Readiness can never arrive, and relaunching with the same arguments reproduces it, so
       // terminalize now with the fix Claude named instead of waiting for impossible readiness.
@@ -3419,6 +3678,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         });
         return;
       }
+      if (inputState.stable) await observeCapturedMode(screen, inputState.observedAt, publishModeObservation);
       // The chooser is released by the serialized injector. Readiness never sends keys.
       if (screen.usageLimitDialogVisible) {
         lastReadinessKind = 'usage_limit_dialog';
@@ -3430,7 +3690,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
       // every non-empty draft through the exact owner classifier so owned control/resume residue
       // is reachable while foreign slash commands still fail closed with zero keypresses.
       if ((screen.composerContent?.length ?? 0) > 0 && hasPromptDeliveryDemand() && !arbiter.hasPromptWriteInFlight()) {
-        const clearedScreen = await maybeClearOwnLeftoverDraft(handle, screen);
+        const clearedScreen = interrupted && matchesInterrupted
+          ? (inputState.stable && isClaudeScreenShowingRewoundPrompt(screen, interrupted.prompt, { allowExactSlashDraft: true })
+            ? await clearInterruptedCompactionDraft(interrupted)
+            : null)
+          : await maybeClearOwnLeftoverDraft(handle, screen);
         if (clearedScreen) {
           screen = clearedScreen;
         }
@@ -3441,7 +3705,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (!isClaudeScreenReadyForInput(screen)) {
         // Native generation is positive turn-start evidence even when lifecycle hooks were lost.
         // Reuse the terminal-origin lifecycle owner before deriving steer readiness and acceptance.
-        if (screen.generating && !isCanonicalTurnActive()) {
+        // Escape can return before Claude repaints the stopped compaction.
+        if (screen.generating && !isCanonicalTurnActive() && !(interrupted && isClaudeScreenShowingCompaction(screen))) {
           recordTerminalOriginTurnStarted(undefined, pendingTaskNotificationReaction !== null);
         }
         const turnRunning = isCanonicalTurnActive();
@@ -3574,10 +3839,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function stopReadinessWake(): void {
-    if (readinessWakeTimer) {
-      clearTimeout(readinessWakeTimer);
-      readinessWakeTimer = null;
-    }
+    wake.cancel('readiness');
   }
 
   function readinessWakeNeeded(): boolean {
@@ -3592,19 +3854,17 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // Readiness belongs to the pending input/occurrence lifetime. Poll until the native
   // composer is ready; caller cancellation, disposal and definitive terminal evidence
   // settle that lifetime. Human confirmation and slow startup have no separate deadline.
-  function ensureReadinessWake(): void {
-    if (readinessWakeTimer || state.disposed) return;
+  function ensureReadinessWake(retryAfterMs?: number): void {
     if (!readinessWakeNeeded()) return;
+    if (retryAfterMs === undefined && wake.has('readiness')) return;
     const delayMs = userDraftEscalated
       ? Math.max(startupReadinessPollIntervalMs, USER_DRAFT_STARVATION_RECHECK_MS)
       : startupReadinessPollIntervalMs;
-    readinessWakeTimer = setTimeout(() => {
-      readinessWakeTimer = null;
+    wake.schedule('readiness', Math.max(delayMs, retryAfterMs ?? 0), () => {
       void runReadinessWakeTick().catch((error: unknown) => {
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] readiness wake tick failed', { error });
       });
-    }, delayMs);
-    readinessWakeTimer.unref?.();
+    });
   }
 
   async function runReadinessWakeTick(): Promise<void> {
@@ -3623,10 +3883,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function stopStaleTurnWake(): void {
-    if (staleTurnWakeTimer) {
-      clearTimeout(staleTurnWakeTimer);
-      staleTurnWakeTimer = null;
-    }
+    wake.cancel('stale_turn');
   }
 
   function staleTurnRecoveryNeeded(): boolean {
@@ -3637,15 +3894,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
   }
 
   function ensureStaleTurnWake(): void {
-    if (staleTurnWakeTimer || state.disposed) return;
-    if (!staleTurnRecoveryNeeded()) return;
-    staleTurnWakeTimer = setTimeout(() => {
-      staleTurnWakeTimer = null;
+    if (wake.has('stale_turn') || !staleTurnRecoveryNeeded()) return;
+    wake.schedule('stale_turn', staleTurnRecoveryConfig.pollIntervalMs, () => {
       void runStaleTurnWakeTick().catch((error: unknown) => {
         params.ctx.logger.warn('[ClaudeUnifiedTerminal] stale-turn wake tick failed', { error });
       });
-    }, staleTurnRecoveryConfig.pollIntervalMs);
-    staleTurnWakeTimer.unref?.();
+    });
   }
 
   // Bounded, demand-driven stale-turn recovery: only runs while a prompt is queued behind the
@@ -3726,23 +3980,51 @@ export function createClaudeUnifiedTerminalTurnOperations(
   // mid-flight when the tail is cancelled/restarted (next turn start, compaction start, dispose,
   // resolution) so a superseded episode can never re-arm or escalate.
   function clearTurnEndDialogProbe(): void {
-    if (turnEndDialogProbeTimer) {
-      clearTimeout(turnEndDialogProbeTimer);
-      turnEndDialogProbeTimer = null;
-    }
+    wake.cancel('dialog');
     turnEndDialogProbeEscalated = false;
     turnEndDialogProbeGeneration += 1;
   }
 
-  async function probeVisibleDialogOnce(isCurrent: () => boolean = () => !state.disposed): Promise<boolean> {
-    if (!isCurrent()) return true;
-    const handle = state.handle;
-    if (!handle) return true;
+  async function captureObservedScreen(
+    handle: TerminalHostHandle,
+    isCurrent: () => boolean,
+  ): Promise<ClaudeScreenState | null> {
+    const markerBefore = observedModeMarker;
+    const controlledBefore = tuiController?.isControlInFlight() || tuiController?.hasPendingRuntimeConfig();
+    const publishModeObservation = params.ctx.agentRuntime.modes?.prepareObservation?.();
     const inputState = await params.ctx.agentRuntime.terminalHost.captureInputState(handle).catch(() => null);
-    if (!isCurrent()) return true;
-    if (!inputState || !inputState.stable) return false;
+    if (!isCurrent() || !inputState?.stable) return null;
     const screen = parseClaudeScreenState(inputState.currentInput, { cursor: inputState.cursor });
-    if (!hasClaudeUnifiedVisibleDialog(screen) && !resumeChoiceStartupHandler?.hasNativePrompt()) return true;
+    // A capture can finish after the mode control has verified a newer screen.
+    if (!controlledBefore && observedModeMarker === markerBefore) {
+      await observeCapturedMode(screen, inputState.observedAt, publishModeObservation);
+    }
+    return screen;
+  }
+
+  function wakeForIdleModeObservation(): void {
+    const handle = state.handle;
+    if (!handle || !params.ctx.agentRuntime.modes?.prepareObservation) return;
+    const isCurrent = () => state.handle === handle && !state.disposed
+      && !isCanonicalTurnActive() && !hasPromptDeliveryDemand();
+    if (!isCurrent() || wake.has('mode')) return;
+    // Claude refreshes its statusline when Shift+Tab changes the idle composer.
+    wake.schedule('mode', 0, () => {
+      if (!isCurrent()) return;
+      void captureObservedScreen(handle, isCurrent).catch((error: unknown) => {
+        params.ctx.logger.debug('[ClaudeUnifiedTerminal] idle mode observation failed', { error });
+      });
+    });
+  }
+
+  async function probeVisibleDialogOnce(isCurrent: () => boolean = () => !state.disposed): Promise<boolean> {
+    const handle = state.handle;
+    if (!handle || !isCurrent()) return true;
+    const screen = await captureObservedScreen(handle, () => state.handle === handle && isCurrent());
+    if (!isCurrent() || state.handle !== handle) return true;
+    if (!screen) return false;
+    if (!hasClaudeUnifiedVisibleDialog(screen) && !resumeChoiceStartupHandler?.hasNativePrompt()
+      && !resumeChoiceStartupHandler?.hasPendingUserAction()) return true;
     // Reuse the Lane 1 resolver as the probe — no second prober. Published / handled / awaiting-user
     // all count as resolved (the tail stops); an `unhandled` recognized dialog (latched or owned but
     // not published) keeps the bounded re-arm going.
@@ -3757,13 +4039,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const prevDelay = index === 0 ? 0 : Math.max(0, delays[index - 1] ?? 0);
     const thisDelay = Math.max(0, delays[index] ?? 0);
     const waitMs = Math.max(0, thisDelay - prevDelay);
-    turnEndDialogProbeTimer = setTimeout(() => {
-      turnEndDialogProbeTimer = null;
+    wake.schedule('dialog', waitMs, () => {
       void runTurnEndDialogProbe(index, generation, hasDemand).catch((error: unknown) => {
         params.ctx.logger.debug('[ClaudeUnifiedTerminal] turn-end dialog probe failed', { error });
       });
-    }, waitMs);
-    turnEndDialogProbeTimer.unref?.();
+    });
   }
 
   async function runTurnEndDialogProbe(index: number, generation: number, hasDemand: () => boolean): Promise<void> {
@@ -3809,6 +4089,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     update: Readonly<Record<string, unknown>>,
     providerModel?: AgentSessionProviderBinding['model'],
     desired?: ClaudeDesiredRuntimeConfig,
+    canVerifyPermissionMode = true,
   ): 'before_next_prompt' | 'skipped_already_effective' | null {
     let sawRecognizedDirective = false;
     let awaitsNativeEvidence = false;
@@ -3828,9 +4109,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
         sawRecognizedDirective = true;
         if (hasPendingControls) return null;
         if (requested === null) {
-          // "default" = no override; converged only when none was launched (verified truth
-          // cannot prove what "default" resolves to).
-          if (launchModelId !== null) return null;
+          // A resumed window can be on the last answer's model even without a launch flag.
+          if (launchModelId !== null || (value === 'default' && requestedResumeProviderSessionId)) return null;
           awaitsNativeEvidence = true;
         } else if (requested !== (observedModelId ?? launchModelId)) {
           return null;
@@ -3848,11 +4128,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       if (key === 'permissionMode') {
         if (value === null) continue;
-        const permissionMode = readNonEmptyString(value);
-        if (permissionMode === null) return null;
+        // The native screen decides wherever it can be read. Without live controls the launch mode is
+        // all there is, and repeating it must not hold the prompt back.
+        const requested = readNonEmptyString(value);
+        if (canVerifyPermissionMode || requested === null) return null;
         sawRecognizedDirective = true;
-        if (hasPendingControls) return null;
-        if (mapToClaudePermissionMode(permissionMode) !== mapToClaudePermissionMode(launchPermissionMode)) return null;
+        if (mapToClaudePermissionMode(requested) !== mapToClaudePermissionMode(launchPermissionMode)) return null;
         continue;
       }
       if (key === 'configOption') {
@@ -3915,6 +4196,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     pendingTerminalHostStartupFailurePromptMeta = meta ?? null;
     try {
       assertExplicitResumeIdentityDidNotFail();
+      await providerTranscriptPublisher.recoverSourceFollow();
       await observeCurrentReadiness();
     } catch (error) {
       const identity = buildPromptDeliveryIdentityFromMeta(meta ?? null, { deliveryBlockedReason: undefined });
@@ -3931,11 +4213,15 @@ export function createClaudeUnifiedTerminalTurnOperations(
   async function runInFlightSteerPrompt(
     prompt: string,
     meta?: ClaudeUnifiedPromptDeliveryMeta,
-  ): Promise<void> {
+  ): Promise<ClaudeRuntimePromptSubmissionOutcome> {
+    function deferSteer(reason: string): ClaudeRuntimePromptSubmissionOutcome {
+      return { kind: 'rejected_before_effect', code: 'native_steer_requires_turn_admission', reason };
+    }
+
     const text = readPromptText(prompt) ?? '';
-    if (!text && !meta?.terminalImages?.length) return;
+    if (!text && !meta?.terminalImages?.length) return { kind: 'custody_observed' };
     if (state.disposed) {
-      throw new Error('claude_unified_steer_vetoed: runtime_disposed');
+      return deferSteer('runtime_disposed');
     }
     if (isNonSteerablePromptPayload(text)) {
       // Context-mutating special commands keep the deferred path and drain at turn end as
@@ -3946,11 +4232,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
         decision: 'vetoed',
         reason: 'non_steerable_special_command',
       });
-      throw new Error('claude_unified_steer_vetoed: non_steerable_special_command');
+      return deferSteer('non_steerable_special_command');
     }
     await observeReadinessBeforeEnqueue(meta);
     if (lastReadinessKind !== 'writable' && lastReadinessKind !== 'writable_steer') {
-      throw new Error(`claude_unified_steer_vetoed: ${lastSteerVetoReason ?? 'screen_not_steerable'}`);
+      return deferSteer(lastSteerVetoReason ?? 'screen_not_steerable');
     }
     state.promptNonce += 1;
     const input = createClaudeUnifiedPromptInput({
@@ -3967,11 +4253,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
     const deliveryTerminal = waitForPromptDeliveryTerminal(input);
     try {
       arbiter.enqueue(input);
-      if (!await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
+      if (!handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
         await arbiter.drain();
         ensureReadinessWake();
       }
       await deliveryTerminal.promise;
+      return { kind: 'custody_observed' };
     } catch (error) {
       deliveryTerminal.cancel();
       throw error;
@@ -3997,6 +4284,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return { kind: 'managed_terminal', handle: await prepareManagedTerminal() };
     },
     promptCustody: 'unified_terminal',
+    publishInitialSteerStatus() {
+      steerCapabilityPublisher.publish({ available: false, reason: 'unsafe_window' });
+    },
     retirePendingInputs(localIds, turnId) {
       const retired = arbiter.retirePendingInputs(localIds);
       for (const input of retired) settlePromptDeliveryTerminal(input);
@@ -4079,7 +4369,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         userMessageSeqs: meta?.userMessageSeqs ?? [],
       });
       arbiter.enqueue(input);
-      if (await handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
+      if (handlePendingRuntimeConfigDeliveryBlockerBeforeDrain()) {
         return { kind: 'custody_observed' };
       }
       await arbiter.drain();
@@ -4088,10 +4378,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
     },
     setGoal: (objective, options) => goalRuntime.setGoal(objective, options),
     clearGoal: () => goalRuntime.clearGoal(),
-    async steerProviderTurn(message, meta) {
-      await runInFlightSteerPrompt(message, meta);
-      return { kind: 'custody_observed' };
-    },
+    steerProviderTurn: runInFlightSteerPrompt,
     // Host in-flight steer hooks (consumed by the session loop's InFlightSteerController):
     // a prompt delivered while a turn is running is steered into the live TUI when the
     // screen is provably safe; any veto throws so the host falls back to the bounded
@@ -4112,7 +4399,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return nativeResumeTurnBarrier?.isProvisional() !== true;
     },
     async steerPrompt(prompt: string, options?: ClaudeUnifiedPromptDeliveryMeta) {
-      await runInFlightSteerPrompt(prompt, options);
+      const outcome = await runInFlightSteerPrompt(prompt, options);
+      if (outcome.kind === 'rejected_before_effect') {
+        throw new Error(`claude_unified_steer_vetoed: ${outcome.reason}`);
+      }
     },
     setOnPromptAcceptedByProvider(handler) {
       onPromptAcceptedByProviderHandler = handler;
@@ -4261,6 +4551,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       await controller.whenControlIdle();
       await publishRuntimeConfigOutcome(outcome);
       if (outcome.status === 'applied' && outcome.promptMayProceed) {
+        observedModeMarker = controller.getLastVerifiedRuntimeConfig().modeMarker;
         launchPermissionMode = delta.permissionMode;
         return { status: 'applied' };
       }
@@ -4309,9 +4600,21 @@ export function createClaudeUnifiedTerminalTurnOperations(
       stopStaleTurnWake();
       const handle = state.handle;
       const interrupt = { turnId: state.activeTurnId, reason };
+      const interruptedPrompt = state.activePromptText;
       terminalInterrupt = interrupt;
       try {
-        if (handle) await params.ctx.agentRuntime.terminalHost.interruptTurn(handle);
+        if (handle) {
+          const terminalHost = params.ctx.agentRuntime.terminalHost;
+          await terminalHost.interruptTurn(handle);
+          if (state.activeTurnId === interrupt.turnId && interruptedPrompt !== null && isCompactPromptText(interruptedPrompt)) {
+            // An interrupted manual compaction emits no PostCompact hook.
+            requestedManualCompactionId = null;
+            arbiter.observeCompaction({ phase: 'completed' });
+            ownInjectedTextLog.relinquish(interruptedPrompt);
+            // Accepted glitch: a byte-identical command retyped after Stop can also be cleared.
+            interruptedCompaction = { handle, prompt: interruptedPrompt };
+          }
+        }
         if (providerActivityLedger.clearScheduledWake()) await publishProviderTaskInventory('scheduled-wake-interrupted');
         if (state.activeTurnId !== interrupt.turnId) return true;
         publishActiveTurnCancelled(Date.now(), reason);
@@ -4337,6 +4640,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       return { sessionId: state.providerSessionId };
     },
     async updateProviderConfiguration(configurationUpdate) {
+      if (configurationUpdate.modeId === 'acceptEdits') {
+        // The saved label is display-only. Apply any independent configuration in the update.
+        const { modeId: _observedModeId, ...otherUpdates } = configurationUpdate;
+        if (Object.keys(otherUpdates).length === 0) return;
+        configurationUpdate = otherUpdates;
+      }
       const update = configurationUpdate.modeId === null
         ? { ...configurationUpdate, modeId: 'default' }
         : configurationUpdate;
@@ -4377,6 +4686,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
         // deferred; verified native equality can report already effective.
         const convergedTiming = resolveRuntimeConfigConvergenceTiming(
           update, effectiveProviderModel, resolution.kind === 'desired' ? resolution.desired : undefined,
+          readNonEmptyString(update.permissionMode) === null || await ensureTuiController() !== null,
         );
         if (convergedTiming) {
           return commitProviderModelIfApplied(rememberRuntimeConfigUpdateOutcome(
@@ -4445,7 +4755,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       const modelId = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
       if (modelId !== undefined) {
-        launchModelId = modelId;
+        const resetToDefault = !effectiveProviderModel && update.modelId === 'default';
+        launchModelId = resetToDefault && requestedResumeProviderSessionId
+          ? await resolveClaudeOwnModelDefault({
+            directory: params.directory, launchEnv: params.launchEnv, settingSources: params.settingSources,
+          })
+          : modelId;
       }
       const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
       if (fallbackModel !== undefined) {
@@ -4485,6 +4800,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       terminalExitSubscription = null;
       pendingNativeStarts.length = 0;
       usageObservationListeners.clear();
+      wake.cancel('mode');
       stopReadinessWake();
       clearQueuedBannerCustodyTimers();
       clearTurnEndDialogProbe();
@@ -4621,6 +4937,10 @@ export function createClaudeUnifiedTerminalTurnOperations(
       if (observation.agentId !== CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID) return;
       recordProviderActivity();
       if (observation.type === 'prompt_submitted') {
+        const currentEvidence = acceptedPromptEvidence?.turnId === state.activeTurnId ? acceptedPromptEvidence : null;
+        if (observation.source === 'transcript' && observation.acceptanceEvidenceId && currentEvidence?.ids.has(observation.acceptanceEvidenceId)) {
+          rememberAcceptedNativePrompt(observation.acceptanceEvidenceId, true);
+        }
         const queuedCommandEvidence = observation.providerEvidence === 'queued_command';
         const providerAcceptanceEvidence: ClaudeUnifiedProviderAcceptanceEvidence = {
           source: observation.source === 'hook' ? 'prompt_submit' : 'transcript',
@@ -4631,8 +4951,6 @@ export function createClaudeUnifiedTerminalTurnOperations(
         const acceptedQueuedPrompt = await nativeRuntime.confirmProviderAcceptance(providerAcceptanceEvidence);
         if (acceptedQueuedPrompt) {
           nativeResumeTurnBarrier?.observeTerminal();
-          const nativeId = observation.acceptanceEvidenceId ?? observation.turnId;
-          if (state.activeTurnId && nativeId) acceptedPromptEvidence = { turnId: state.activeTurnId, nativeId };
           if (observation.source === 'transcript' && observation.turnId) {
             await markHostPromptEchoConsumed(observation.turnId);
           }
@@ -4667,6 +4985,11 @@ export function createClaudeUnifiedTerminalTurnOperations(
         if (state.activeTurnId && state.activeTurnId !== runningTurnId) {
           openedByPrompt = { turnId: state.activeTurnId, promptId: observation.acceptanceEvidenceId };
         }
+        // While Claude is busy, the submission hook can carry the ID of the
+        // prompt already running. A dequeued user row supplies its own ID.
+        if (observation.source === 'transcript' || state.activeTurnId !== runningTurnId) {
+          rememberAcceptedNativePrompt(observation.acceptanceEvidenceId, observation.source === 'transcript');
+        }
         // A late transcript row can open a turn too, for a message that already had its own; no hook follows that row.
         if (observation.source === 'hook' && openedByPrompt && openedByPrompt.turnId === state.activeTurnId
           && openedByPrompt.promptId === observation.acceptanceEvidenceId
@@ -4677,33 +5000,64 @@ export function createClaudeUnifiedTerminalTurnOperations(
           ...(observation.turnId ? { agentTurnId: observation.turnId } : {}),
           source: observation.source,
         });
+        if (state.handle && state.activeTurnId && (
+          state.activeTurnId !== runningTurnId
+          || (observation.source === 'transcript' && openedByPrompt?.turnId === state.activeTurnId
+            && openedByPrompt.promptId === observation.acceptanceEvidenceId)
+        )) {
+          // A native submit hook can precede the composer repaint. The ordered user row
+          // observes the same turn again once Claude takes the input into its transcript.
+          await observeActiveTurnSteerWindow();
+        }
         return;
       }
       if (observation.type === 'compaction_started') {
         // Compaction supersedes any pending turn-end/idle dialog re-arm episode.
         clearTurnEndDialogProbe();
         arbiter.observeCompaction({ phase: 'started' });
+        if (observation.manualPrompt && !state.activePromptText
+          && !arbiter.hasPendingProviderPrompt(observation.manualPrompt)) {
+          nativeResumeTurnBarrier?.observePromptStart();
+          recordTerminalOriginTurnStarted(observation.manualPrompt);
+        }
         return;
       }
-      if (observation.type === 'compaction_completed') {
-        if (!rememberCompactionCompletedEventId(observation.agentEventId)) return;
-        const acceptedCompactPrompt = await nativeRuntime.confirmProviderAcceptance({ promptText: '/compact' });
-        const completesActiveCompactPrompt = acceptedCompactPrompt || isCompactPromptText(state.activePromptText);
-        arbiter.observeCompaction({ phase: 'completed' });
-        if (completesActiveCompactPrompt) {
-          publishActiveTurnComplete(Date.now(), {
-            source: 'compaction', nativeBoundaryId: observation.agentEventId ?? observation.turnId ?? null,
-          });
-          state.turnCompleted = true;
-          settleTurnCompletionWaiters();
-          // Compaction completion also transitions to idle; a queued command dialog can pop here too.
-          scheduleTurnEndDialogProbes();
-          return;
+      if (observation.type === 'compaction_completed' || observation.type === 'compaction_failed') {
+        if (observation.type === 'compaction_completed') {
+          if (!rememberCompactionCompletedEventId(observation.agentEventId)) return;
+          const acceptedCompactPrompt = await nativeRuntime.confirmProviderAcceptance({ promptText: '/compact' });
+          arbiter.observeCompaction({ phase: 'completed' });
+          if (acceptedCompactPrompt || isCompactPromptText(state.activePromptText)) {
+            completeForegroundTurn({
+              source: 'compaction', nativeBoundaryId: observation.agentEventId ?? observation.turnId ?? null,
+            });
+          } else {
+            scheduleTurnEndDialogProbes();
+          }
+        } else {
+          arbiter.observeCompaction({ phase: 'completed' });
+          if (isCompactPromptText(state.activePromptText)) {
+            requestedManualCompactionId = null;
+            const message = observation.detail || 'Claude compaction failed';
+            state.lastTurnFailure = recordClaudeUnifiedTurnFailure({
+              evidence: message,
+              fallbackMessage: message,
+              handlers,
+              logger: params.ctx.logger,
+              publishedFailureTurnIds,
+              sessionId: params.happierSessionId,
+              turnId: state.activeTurnId,
+            });
+            state.turnCompleted = true;
+            settleTurnCompletionWaiters();
+            if (state.turnCompleted) resetCompletedTurnState();
+          }
         }
-        await observeCurrentReadiness();
-        await arbiter.drain();
-        ensureReadinessWake();
-        scheduleTurnEndDialogProbes();
+        if (hasPromptDeliveryDemand()) {
+          await observeCurrentReadiness();
+          await arbiter.drain();
+          ensureReadinessWake();
+        }
         return;
       }
       if (observation.type === 'sidechain_activity') {
@@ -4713,7 +5067,9 @@ export function createClaudeUnifiedTerminalTurnOperations(
         return;
       }
       if (observation.type === 'completion_candidate') {
-        completeForegroundTurn({ source: observation.source, nativeBoundaryId: observation.turnId });
+        if (isCurrentNativeTurnEnd(observation.acceptanceEvidenceId)) {
+          completeForegroundTurn({ source: observation.source, nativeBoundaryId: observation.turnId });
+        }
         return;
       }
       if (observation.type === 'completion_candidate_invalidated') {
@@ -4753,6 +5109,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
           }
           return;
         }
+        if (!isCurrentNativeTurnFailure(observation)) return;
+        if (observation.source === 'hook') resumeWaitingTurn();
         nativeResumeTurnBarrier?.observeTerminal();
         if (consumeTerminalOriginTurnCompletion()) return;
         promptEchoSuppressor.clearAcceptedPromptEchoes();
@@ -4784,7 +5142,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           observedAtMs: issue.occurredAt,
           launchEnv: params.launchEnv,
         });
-        recordPrimaryProviderUnavailableForPromptDelivery(failureEvidence, Date.now());
+        const usageLimit = recordPrimaryProviderUnavailableForPromptDelivery(failureEvidence, Date.now());
         state.lastTurnFailure = publishClaudeUnifiedRecordedFailure({
           handlers,
           logger: params.ctx.logger,
@@ -4793,36 +5151,23 @@ export function createClaudeUnifiedTerminalTurnOperations(
           turnId: state.activeTurnId,
           allocateTurnWhenIdle: allocateFailedTurn,
         }, issue, failureFallbackMessage);
-        arbiter.observePendingProviderAcceptanceTerminalFailure();
+        // Claude may still write consumption evidence during a quota replacement.
+        // Keep the submitted steers correlated until exit or ordinary disposal.
+        arbiter.observePendingProviderAcceptanceTerminalFailure(undefined, usageLimit);
         state.turnCompleted = true;
         settleTurnCompletionWaiters();
         return;
       }
       if (observation.type === 'turn_aborted') {
-        settleObservedTurnAbort(observation.reason, observation.detail);
+        if (isCurrentNativeTurnEnd(observation.acceptanceEvidenceId)) {
+          settleObservedTurnAbort(observation.reason, observation.detail);
+        }
         return;
       }
       if (observation.type !== 'process_exited' || state.disposed) return;
       // A lost launcher ends the running turn; only a confirmed exit ends the Session.
       const confirmedExit = observation.nativeExited === true ? observation : undefined;
-      for (const { input, type } of confirmedExit ? arbiter.retireAfterNativeExit() : []) {
-        try {
-          onPromptDeliveryOutcomeHandler?.({
-            type,
-            ...buildPromptDeliveryIdentity(input),
-            ...(type === 'rejected_before_write' ? {
-              code: 'host_retired_before_dispatch',
-              reason: 'Claude exited before the input was written.',
-            } : {
-              reason: 'Claude exited before accepting the input.',
-            }),
-          });
-        } catch (error) {
-          params.ctx.logger.warn('[ClaudeUnifiedTerminal] native exit input settlement failed', { error });
-        } finally {
-          settlePromptDeliveryTerminal(input);
-        }
-      }
+      if (confirmedExit) settleNativeExitInputs();
       const activity = reconcileProviderActivityAfterHostLoss(confirmedExit);
       nativeResumeTurnBarrier?.observeTerminal();
       if (state.turnInFlight || state.dispatchAttemptInFlight) {

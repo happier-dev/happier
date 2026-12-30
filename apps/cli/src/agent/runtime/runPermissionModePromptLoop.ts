@@ -21,7 +21,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
-import { nativePendingVerifiedPresentOwner, type PermissionMode } from '@/api/types';
+import { nativePendingVerifiedPresentWriter, type PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -39,7 +39,7 @@ import {
 import {
   initializePermissionModeStateSync,
 } from '@/agent/runtime/permissions/modeStateSync';
-import type { AdmittedPermissionModeMetadata } from '@/agent/runtime/permissions/modeFromMetadata';
+import { requiresReadOnlyPlanWorkspace, type AdmittedPermissionModeMetadata } from '@/agent/runtime/permissions/modeFromMetadata';
 import { createSessionProviderInputConsumerSessionAdapter } from '@/agent/runtime/waitForNextPermissionModeMessage';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import type {
@@ -64,7 +64,7 @@ import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeErr
 import { INPUT_STOPPED_PREVIEW, SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { shouldReopenAfterPersonalProviderCredentialRefusal } from '@/providers/lifecycle/shouldReopenAfterPersonalProviderCredentialRefusal';
-import { isConnectedServicePoolAdmissionPending, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
+import { isConnectedServicePoolAdmissionPending, isDirectCredentialWithdrawalAdmissionRefusal, isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { isAgentNativeResumeIdentityMismatchError } from '@/session/agentTransition/agentNativeReturn';
 import {
@@ -77,18 +77,15 @@ import type {
   MessageBatch,
   SessionProviderInputConsumer,
 } from '@/agent/runtime/session/input/_types';
-import {
-  DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
-  waitForSessionMetadataRetryBackoff,
-} from '@/agent/runtime/session/metadataWaitRetryBackoff';
+import { waitForInputPreparationRecovery } from '@/agent/runtime/session/metadataWaitRetryBackoff';
 import {
   beginAssistantTextSnapshotTurnScope,
   completeAssistantTextSnapshotTurnScope,
   resetAssistantTextSnapshotTurnScope,
   type AssistantTextSnapshotTurnScope,
 } from '@/agent/runtime/turns/assistantTextSnapshotTurnScope';
-import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
-import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, type ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
+import { StructuredInputComposerAttachmentResolutionError, type StructuredInputCatalogReaders, type StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
+import { prepareSessionInputForProviderDispatch, renderSessionInputProviderPrompt, resolveSessionInputForProviderDispatch, readStructuredInputPreparationFailure, isStructuredInputPreparationPending, type ComposerAttachmentDispatchResolver } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
 import { logger } from '@/ui/logger';
 import { projectProviderFailureSourceLocations } from '@/providers/diagnostics';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
@@ -101,7 +98,7 @@ import type { ReadyNotificationTurnContext } from '@/agent/runtime/notifications
 import { SESSION_MODEL_UNCONFIRMED_DIAGNOSTIC } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { HostedSessionModelTransitionResult, RunPromptWithActiveModelSelection, SessionModelTransitionRestart } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import type { SessionRouteModelTransitionDividerV2 } from '@happier-dev/protocol/sessions/agentTransitionDivider';
-import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { INPUT_STOPPED_BEFORE_READ, PROVIDER_REJECTED_BEFORE_ACCEPTANCE, TEAM_ACCESS_REMOVED } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 export { projectSessionComposerAttachmentDispatchInput } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -119,7 +116,6 @@ export type PermissionModePromptLoopTurnOperations = RuntimeTurnOperations & Rea
   listVendorPlugins?: () => Promise<unknown>;
   listSkills?: () => Promise<unknown>;
   resolveComposerReference?: StructuredInputComposerReferenceResolver['resolve'];
-  shouldResumeAfterPermissionModeChange?: () => boolean;
   prepareHostContext?: (input: Readonly<{
     signal: AbortSignal;
     /** Final required provider prompt before optional Follow blocks are admitted. */
@@ -202,63 +198,19 @@ class StrictInitialResumeError extends Error {
   }
 }
 
-/**
- * Retain prompt custody until recovery. Wakes are the queue growing
- * beyond the depth captured before the failed attempt (new input
- * seeking admission), the incumbent Session metadata/reconnect wake, an optional
- * paced preparation retry, or shutdown. The queue is
- * never consumed: already-queued input stays queued as the single custody holder for the normal
- * pop path, and each wake grants one new preparation/admission attempt.
- *
- * Already-queued input cannot spin this wait. Only transient prompt preparation
- * requests paced retries; replay-seed retirement remains event-driven.
- */
-async function parkUntilPromptRecovery(params: Readonly<{
+function parkUntilPromptRecovery(params: Readonly<{
   messageQueue: MessageQueue2<QueuedPermissionModeMessage['mode'], PermissionModeQueuedPrompt>;
   session: ApiSessionClient;
   queuedDepthBeforeAttempt: number;
   abortSignal: AbortSignal;
   preparationRetryDelayMs?: number;
 }>): Promise<void> {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(params.abortSignal.reason);
-  params.abortSignal.addEventListener('abort', onAbort, { once: true });
-  if (params.abortSignal.aborted) controller.abort(params.abortSignal.reason);
-
-  try {
-    const preparationRetry = params.preparationRetryDelayMs === undefined ? null
-      : waitForSessionMetadataRetryBackoff({
-        abortSignal: controller.signal,
-        backoffMs: params.preparationRetryDelayMs,
-      });
-    const winner = await Promise.race([
-      params.messageQueue
-        .waitForQueueGrowthBeyond(params.queuedDepthBeforeAttempt, controller.signal)
-        .then(() => 'queue' as const),
-      params.session
-        .waitForMetadataUpdate(controller.signal)
-        .then(async (ok) => {
-          // A closed metadata subscription must not shorten Home outage pacing.
-          // Queue growth still races this wait and can wake preparation early.
-          if (!ok && preparationRetry) {
-            await preparationRetry;
-            return 'preparation-retry' as const;
-          }
-          return ok ? 'metadata' as const : 'metadata-unavailable' as const;
-        }),
-      ...(preparationRetry ? [preparationRetry.then(() => 'preparation-retry' as const)] : []),
-    ]);
-    controller.abort('prompt-recovery-park-wake');
-    if (winner === 'metadata-unavailable' && !params.abortSignal.aborted) {
-      await waitForSessionMetadataRetryBackoff({
-        abortSignal: params.abortSignal,
-        backoffMs: DEFAULT_SESSION_METADATA_WAIT_RETRY_BACKOFF_MS,
-      });
-    }
-  } finally {
-    params.abortSignal.removeEventListener('abort', onAbort);
-    controller.abort('prompt-recovery-park-dispose');
-  }
+  const { messageQueue, session, queuedDepthBeforeAttempt, ...recovery } = params;
+  return waitForInputPreparationRecovery({
+    ...recovery,
+    waitForQueueChange: signal => messageQueue.waitForQueueGrowthBeyond(queuedDepthBeforeAttempt, signal),
+    waitForMetadataUpdate: signal => session.waitForMetadataUpdate(signal),
+  });
 }
 
 function readCheckpointRuntimeMessage(runtimeEvent: RuntimeTurnMessage): CheckpointRuntimeMessage | null {
@@ -280,8 +232,9 @@ function readCheckpointTurnId(message: CheckpointRuntimeMessage): string | null 
   return typeof message.id === 'string' && message.id.trim().length > 0 ? message.id : null;
 }
 
-function readRuntimeRestartModeHash(mode: QueuedPermissionModeMessage['mode']): string {
+function readRuntimeRestartModeHash(mode: QueuedPermissionModeMessage['mode'], readOnlyPlanWorkspace: boolean): string {
   return JSON.stringify({
+    readOnlyPlanWorkspace,
     appendSystemPrompt: mode.appendSystemPrompt ?? null,
   });
 }
@@ -360,6 +313,13 @@ function createModelTransitionPreTurnFailure(
 function namesRefusedStart(error: unknown): boolean {
   const code = error && typeof error === 'object' && 'code' in error ? readAgentStartupFailureCode(error.code) : null;
   return code !== null && !code.startsWith('agent_startup_');
+}
+
+/** The Home refused the shared connection this model uses. Any model on it would be refused for the same reason. */
+function namesRefusedShare(error: unknown): boolean {
+  if (!error) return false;
+  const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'turn_start' });
+  return issue.source === 'team_credential' || issue.code === 'team_credential_provider_selection_not_current';
 }
 
 function readPreTurnFailure(error: unknown): PreTurnFailure {
@@ -592,6 +552,7 @@ async function transformAgentContextPromptBeforeDispatch(params: Readonly<{
 export async function runPermissionModePromptLoop(opts: {
   providerName: string;
   uploadWorkspace?: string;
+  readIndexedSkill?: StructuredInputCatalogReaders['readIndexedSkill'];
   agentMessageType: ACPProvider;
   explicitPermissionMode: PermissionMode | undefined;
   session: ApiSessionClient;
@@ -698,6 +659,7 @@ export async function runPermissionModePromptLoop(opts: {
   ) => Promise<void>;
   readActiveModelSelection?: () => SessionModelRef;
   readArmedModelSelection?: () => SessionModelRef | null;
+  isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   /**
    * Registers replay/Follow effects against the exact localId settled by the host's canonical
    * provider-input outcome normalizer. Transport send completion is never provider acceptance.
@@ -739,6 +701,7 @@ export async function runPermissionModePromptLoop(opts: {
   const reopensRuntimeForRecovery = (): boolean => (
     runtimeNeedsBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true
   );
+  const initialReadOnlyPlanWorkspace = requiresReadOnlyPlanWorkspace(opts.agentMessageType, opts.session.getMetadataSnapshot());
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
   let turnInFlight = false;
@@ -778,7 +741,7 @@ export async function runPermissionModePromptLoop(opts: {
     activeTurnPendingPumpController = null;
     controller.abort('permission-mode-prompt-loop:turn-ended');
   };
-  const startActiveTurnPendingPump = (): void => {
+  const startActiveTurnPendingPump = (togetherWithLocalId?: string): void => {
     // Arm the single Pending consumer for the live turn. The server decides whether a
     // claimed row is enqueue, send-now/interrupt, or steer. Steering capability is not
     // a prerequisite for send-now interrupt while the turn is in flight.
@@ -793,6 +756,7 @@ export async function runPermissionModePromptLoop(opts: {
       shouldContinue: () => turnInFlight,
       logPrefix: `[${opts.providerName}]`,
       reason: 'active-turn',
+      ...(togetherWithLocalId ? { togetherWithLocalId } : {}),
     }).catch(() => {
       logger.debug(`[${opts.providerName}] Active-turn Pending pump stopped after non-fatal error`);
     }).finally(() => {
@@ -873,8 +837,8 @@ export async function runPermissionModePromptLoop(opts: {
       ? { kind: 'resume', providerSessionId, importHistory: false }
       : { kind: 'create' };
   };
-  // The host opened the native process in this permission before the loop started.
-  const openedPermissionMode = opts.getCurrentPermissionMode?.() ?? opts.explicitPermissionMode
+  // The permission selected when the current native conversation was opened.
+  let openedPermissionMode = opts.getCurrentPermissionMode?.() ?? opts.explicitPermissionMode
     ?? opts.session.getMetadataSnapshot()?.permissionMode;
   let announceInitialResume = normalizedResumeId.length > 0;
   let strictInitialResumePending = opts.strictInitialResume === true && normalizedResumeId.length > 0;
@@ -1015,6 +979,7 @@ export async function runPermissionModePromptLoop(opts: {
   ): Promise<void> => {
     await opts.runtime.resetOrDisposeRuntime(reason, intent);
     openedProviderSessionId = intent.kind === 'resume' ? intent.providerSessionId : null;
+    openedPermissionMode = intent.admittedPermissionMode;
     modelRequestScope = createPromptCompositionScope();
     runtimeNeedsBindingRecovery = false;
   };
@@ -1067,6 +1032,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
       if (eagerStart.exitRequested) return;
       const pendingDrainResult = await inputConsumer.drainPending({
+        abortSignal: opts.getAbortSignal(),
         shouldContinue: async () => (await (opts.beforePendingMaterialize?.() ?? true)) !== false,
         logPrefix: `[${opts.providerName}]`,
         reason: 'permission-mode-eager-start',
@@ -1235,51 +1201,59 @@ export async function runPermissionModePromptLoop(opts: {
       continue;
     }
 
-    opts.permissionHandler.setPermissionMode(message.mode.permissionMode);
+    const readOnlyPlanWorkspace = requiresReadOnlyPlanWorkspace(opts.agentMessageType, opts.session.getMetadataSnapshot());
+    // Plan confines the provider without replacing the permission mode admitted for this input.
+    const runtimePermissionMode = readOnlyPlanWorkspace ? 'read-only' : message.mode.permissionMode;
+    opts.permissionHandler.setPermissionMode(runtimePermissionMode);
 
-    const runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode);
-    const restartSettingsChanged = currentRuntimeRestartModeHash !== null
-      && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
+    const runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
+    // The opening already bound a workspace policy, even before we record the first turn's settings.
+    const restartSettingsChanged = currentRuntimeRestartModeHash === null
+      ? readOnlyPlanWorkspace !== initialReadOnlyPlanWorkspace
+      : runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
+    const sessionIsFresh = nextSessionIsFresh;
     // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
     // message's own failure, so the message waits with the reason and the Session stays usable.
     let refusedPreparation: Readonly<{ error: unknown; localCommand?: true }> | null = null;
-    // A native process may already exist before its first prompt, opened in another
-    // permission than this message's. It, and a causal ceiling, must reach that process
-    // through the same configuration/replacement owner. The recovery below reopens an
-    // ended one in this message's permission anyway.
-    const isInitialPrompt = currentRuntimeRestartModeHash === null;
-    const openedInAnotherPermission = isInitialPrompt && openedPermissionMode !== undefined
-      && openedPermissionMode !== message.mode.permissionMode;
-    if ((wasStarted || (causalAuthority && isInitialPrompt) || openedInAnotherPermission) && !restartSettingsChanged && !reopensRuntimeForRecovery()
-      && runtimePermissionModeApplied !== message.mode.permissionMode) {
+    try {
+      if (await opts.session.refreshScopedModelBindingBeforeInput?.()) snapshotFreshForNextPromptBoundary = true;
+    } catch (error) {
+      refusedPreparation = { error };
+    }
+    // A native conversation may already exist before it has handled a prompt.
+    // Once a replacement was opened in the admitted mode, dispatch verifies its configuration.
+    const freshConversationNeedsMode = sessionIsFresh
+      && (causalAuthority || openedPermissionMode !== undefined)
+      && openedPermissionMode !== runtimePermissionMode;
+    if (!refusedPreparation && (wasStarted || freshConversationNeedsMode) && !restartSettingsChanged && !reopensRuntimeForRecovery()
+      && runtimePermissionModeApplied !== runtimePermissionMode) {
       try {
-        const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
-        // Preserve the legacy initial configuration contract (void means applied).
-        // A hot legacy runtime still follows its existing reopen path.
-        if ((outcome || isInitialPrompt) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
-          runtimePermissionModeApplied = message.mode.permissionMode;
+        const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: runtimePermissionMode });
+        // Legacy Agents may return void while preparing their first prompt, including on resume.
+        if ((outcome || sessionIsFresh || currentRuntimeRestartModeHash === null) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
+          runtimePermissionModeApplied = runtimePermissionMode;
         } else {
           permissionModeRequiresRestart = true;
         }
       } catch (error) {
-        // The first turn applies it again and reports this failure as its own.
-        if (!isInitialPrompt) refusedPreparation = { error };
+        // A fresh conversation applies the mode again at dispatch.
+        if (!sessionIsFresh) refusedPreparation = { error };
       }
     }
     const runtimeRestartRequired = !runtimeNeedsBindingRecovery
-      && ((wasStarted && restartSettingsChanged) || permissionModeRequiresRestart);
+      && ((restartSettingsChanged && (wasStarted || currentRuntimeRestartModeHash === null)) || permissionModeRequiresRestart);
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
     if (runtimeRestartRequired && !refusedPreparation && !readRequestedModelSelection()) {
-      const nextSessionOpenIntent = readReopenIntent(opts.runtime.shouldResumeAfterPermissionModeChange?.() ?? true);
+      const nextSessionOpenIntent = readReopenIntent(!sessionIsFresh);
 
       opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (permission settings changed)…`, 'status');
       await opts.onBeforeReset?.({ reason: 'mode_change' });
       resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
       await opts.permissionHandler.reset({ scope: 'agent_restart' });
       try {
-        await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: message.mode.permissionMode });
+        await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: runtimePermissionMode });
       } catch (error) {
         refusedPreparation = { error };
       }
@@ -1303,7 +1277,7 @@ export async function runPermissionModePromptLoop(opts: {
 
     // A refused restart leaves the Agent with its earlier settings, so the next message has to ask again.
     if (!refusedPreparation) currentRuntimeRestartModeHash = runtimeRestartModeHash;
-    await ensureFreshSessionSnapshotBeforeTurnBestEffort();
+    if (!refusedPreparation) await ensureFreshSessionSnapshotBeforeTurnBestEffort();
     syncOverridesFromMetadata();
     await overrideSync.flushPendingAfterStart();
     if (inputAbortSignal.aborted) {
@@ -1342,7 +1316,7 @@ export async function runPermissionModePromptLoop(opts: {
       resetAssistantTextSnapshotTurnScope(opts.session, 'clear');
       await opts.permissionHandler.reset();
       try {
-        await replaceRuntimeForPrompt({ kind: 'create' });
+        await replaceRuntimeForPrompt({ kind: 'create', admittedPermissionMode: runtimePermissionMode });
       } catch (error) {
         refusedPreparation = { error, localCommand: true };
       }
@@ -1424,10 +1398,15 @@ export async function runPermissionModePromptLoop(opts: {
     observePermissionModeWhileTurnRuns();
     try {
       if (refusedPreparation) throw refusedPreparation.error;
-      if (reopensRuntimeForRecovery()) {
+      // Recovery reopens the model that was running. Another one chosen meanwhile opens through its own
+      // admission below: the old model cannot open with the binding the Home holds for the new one.
+      const recoverySelection = reopensRuntimeForRecovery() ? readRequestedModelSelection() : null;
+      const successorSelection = recoverySelection && opts.isActivePromptModelSelection?.(recoverySelection) === false
+        ? recoverySelection : null;
+      if (reopensRuntimeForRecovery() && !successorSelection) {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen for the new input with current startup instructions and Provider binding admission.
-        await reopenRuntimeForRecovery(message.mode.permissionMode);
+        await reopenRuntimeForRecovery(runtimePermissionMode);
         pendingSessionSystemPromptDelivery = null;
       }
       inputAbortSignal.throwIfAborted();
@@ -1450,7 +1429,8 @@ export async function runPermissionModePromptLoop(opts: {
         }
         pendingFreshSessionSystemPrompt ||= runtimeStart.startedFreshSessionForTurn;
       }
-      const providerNativeCommand = special.type === null
+      const providerNativeCommand = (special.type === null
+        || (special.type === 'compact' && typeof opts.runtime.compactContext !== 'function'))
         && opts.runtime.isProviderNativeCommand?.(message.message.text) === true;
       const runProviderInputDispatch = async (
         dispatch: () => Promise<void>,
@@ -1468,9 +1448,9 @@ export async function runPermissionModePromptLoop(opts: {
         ).status;
       };
       const applyMessagePermissionMode = async (): Promise<void> => {
-        opts.permissionHandler.setPermissionMode(message.mode.permissionMode);
-        if (runtimePermissionModeApplied !== message.mode.permissionMode) {
-          const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
+        opts.permissionHandler.setPermissionMode(runtimePermissionMode);
+        if (runtimePermissionModeApplied !== runtimePermissionMode) {
+          const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: runtimePermissionMode });
           if (causalAuthority && !isRuntimeConfigUpdateOutcomeApplied(outcome)) {
             throw new PreTurnPromptFailure({
               code: 'permission_mode_not_granted', message: 'permission_mode_not_granted', retryable: false,
@@ -1478,7 +1458,7 @@ export async function runPermissionModePromptLoop(opts: {
               ...(outcome?.diagnostic ? { diagnostic: outcome.diagnostic } : {}),
             });
           }
-          runtimePermissionModeApplied = message.mode.permissionMode;
+          runtimePermissionModeApplied = runtimePermissionMode;
         }
       };
       const transitionAndDispatchProviderInput = async (
@@ -1500,7 +1480,7 @@ export async function runPermissionModePromptLoop(opts: {
           }
           await dispatch();
         };
-        const requestedSelection = readRequestedModelSelection();
+        const requestedSelection = successorSelection ?? readRequestedModelSelection();
         if (!requestedSelection) {
           return await runProviderInputDispatch(dispatchGrantedInput);
         }
@@ -1523,16 +1503,15 @@ export async function runPermissionModePromptLoop(opts: {
               })
             ).status;
           },
-          { required: runtimeRestartRequired,
+          { required: runtimeRestartRequired || successorSelection !== null,
             run: async () => {
-            const intent = readReopenIntent(!runtimeRestartRequired
-              || opts.runtime.shouldResumeAfterPermissionModeChange?.() !== false);
+            const intent = readReopenIntent(!runtimeRestartRequired || !sessionIsFresh);
             opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (model settings changed)…`, 'status');
             await opts.onBeforeReset?.({ reason: 'mode_change' });
             resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
             await opts.permissionHandler.reset({ scope: 'agent_restart' });
             try {
-              await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: message.mode.permissionMode });
+              await replaceRuntimeForPrompt({ ...intent, admittedPermissionMode: runtimePermissionMode });
             } catch (error) {
               refusedReopen = error;
               throw error;
@@ -1551,9 +1530,11 @@ export async function runPermissionModePromptLoop(opts: {
           } },
         );
         if (!transition.ok) {
-          // The Agent reopened for this message's permission or settings and refused them by name. That
-          // refusal is the answer, as it is for a stopped Session; no model was refused.
-          if (transition.status === 'apply_failed' && runtimeRestartRequired && namesRefusedStart(refusedReopen)) throw refusedReopen;
+          // The Agent reopened for this message's permission or settings and refused them by name, or the
+          // shared connection is off, withdrawn or gone. That refusal is the answer, as it is for a stopped
+          // Session; no model was refused.
+          if (transition.status === 'apply_failed' && ((runtimeRestartRequired && namesRefusedStart(refusedReopen))
+            || namesRefusedShare(refusedReopen))) throw refusedReopen;
           throw createModelTransitionPreTurnFailure(transition);
         }
         if (dispatchStatus === null) {
@@ -1563,7 +1544,7 @@ export async function runPermissionModePromptLoop(opts: {
         }
         return dispatchStatus;
       };
-      if (special.type === 'compact') {
+      if (special.type === 'compact' && !providerNativeCommand) {
         const dispatchCompactContext = async (): Promise<void> => {
           try {
             if (typeof opts.runtime.compactContext === 'function') {
@@ -1620,6 +1601,7 @@ export async function runPermissionModePromptLoop(opts: {
         const explicitBaseOverride = resolveAppendSystemPromptBaseOverride(message.mode);
         const referenceServices = {
           sessionId: opts.session.sessionId,
+          readAutomaticFixRounds: () => opts.session.readCurrentAutomaticFixRounds(),
           inertHappierText: (text: string) => makeHappierAuthoredPromptTextInertForSession(text, opts.session.getMetadataSnapshot()),
           uploadWorkspace: opts.uploadWorkspace,
           materializeDiscussionAttachmentsForDispatch: (input: Parameters<ApiSessionClient['materializeDiscussionAttachmentsForDispatch']>[0]) =>
@@ -1627,6 +1609,7 @@ export async function runPermissionModePromptLoop(opts: {
           catalogs: {
             readReferenceAction: opts.readReferenceAction,
             readWidgetMentions: opts.readWidgetMentions,
+            readIndexedSkill: opts.readIndexedSkill,
             ...(typeof opts.runtime.listSkills === 'function' ? { listSkills: () => opts.runtime.listSkills!() } : {}),
             ...(typeof opts.runtime.listVendorPlugins === 'function' ? { listVendorPlugins: () => opts.runtime.listVendorPlugins!() } : {}),
           },
@@ -1779,7 +1762,7 @@ export async function runPermissionModePromptLoop(opts: {
           // incarnation and reopen the same conversation through its canonical factory.
           opts.resolveFreshSessionSystemPrompt?.assertPreparedPlanCurrent?.();
           await replaceRuntimeForPrompt({
-            ...readReopenIntent(), startupInstructions, admittedPermissionMode: message.mode.permissionMode,
+            ...readReopenIntent(), startupInstructions, admittedPermissionMode: runtimePermissionMode,
           }, 'session_closed');
           if (startupInstructions) {
             nativeSessionPlanRevision = startupInstructions.revision;
@@ -1979,7 +1962,7 @@ export async function runPermissionModePromptLoop(opts: {
           ...(providerNativeCommand ? [] : message.message.fileReviewNoteContext ?? []).flatMap(note => note.localId
             ? [{ localId: note.localId, userMessageSeq: note.userMessageSeq }] : []),
           ...representedFollowDeliveries.map(follow => ({ localId: follow.localInputId, userMessageSeq: follow.userMessageSeq,
-            ...(follow.delivery.delivery === 'wake' ? { settleAfterPrimary: true as const } : {}) })),
+            ...(follow.delivery.delivery === 'wake' && !follow.quietFollowReport ? { settleAfterPrimary: true as const } : {}) })),
           ...(message.message.returnedAnswerContext ?? []).flatMap(answer => answer.localId
             ? [{ localId: answer.localId, userMessageSeq: answer.userMessageSeq }] : []),
         ].filter(input => input.localId !== localId);
@@ -1998,6 +1981,8 @@ export async function runPermissionModePromptLoop(opts: {
         const promptDeliveryMeta = {
           ...(message.message.discussionAddressing ? { discussionAddressing: message.message.discussionAddressing } : {}),
           ...(requestedBy ? { actionRequestAttributionV1: requestedBy } : {}),
+          ...(hostContextOnly?.kind === 'worker_update' && hostContextOnly.requestLocalId
+            ? { requestLocalId: hostContextOnly.requestLocalId } : {}),
           ...(message.message.sealedGitIdentityV1 ? { sealedGitIdentityV1: message.message.sealedGitIdentityV1 } : {}),
           ...(localId === null ? {} : { localId }),
           ...(localIds.length === 0 ? {} : { localIds }),
@@ -2007,8 +1992,8 @@ export async function runPermissionModePromptLoop(opts: {
             ? { structuredInput: resolvedStructuredInput }
             : {}),
           // The sender's own confirmation doesn't carry over to another person's turn.
-          ...(message.message[nativePendingVerifiedPresentOwner] === true && requestedBy === message.message.actionRequestAttributionV1
-            ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+          ...(message.message[nativePendingVerifiedPresentWriter] && requestedBy === message.message.actionRequestAttributionV1
+            ? { [nativePendingVerifiedPresentWriter]: message.message[nativePendingVerifiedPresentWriter] } : {}),
           ...(message.message.causalPermissionAuthority
             ? { causalPermissionAuthority: message.message.causalPermissionAuthority }
             : {}),
@@ -2039,7 +2024,8 @@ export async function runPermissionModePromptLoop(opts: {
         if (typeof readyTurnContext === 'function') readReadyTurnContext = readyTurnContext;
         opts.runtime.beginTurnLifecycle();
         beganTurn = true;
-        startActiveTurnPendingPump();
+        const togetherOpeningLocalId = message.message.opensPendingDrain ? localId ?? undefined : undefined;
+        startActiveTurnPendingPump(togetherOpeningLocalId);
         const acknowledgeHostContextAccepted = (pendingSettlement?: Promise<void>): void => {
           if (!localId) return;
           if (hostContextOnly && hostContextOnly.kind !== 'session_follow') hostContextOnly.acknowledgeAccepted();
@@ -2048,9 +2034,11 @@ export async function runPermissionModePromptLoop(opts: {
             : { kind: 'admitted_input', localInputId: localId, userMessageSeq }, pendingSettlement);
         };
         if (localId) {
-          const titleInput = userMessageSeq !== null && !hostContextOnly && !providerNativeCommand
+          // Home can assign the transcript sequence after the provider accepts a claimed Pending input.
+          const titleInput = opts.prepareAcceptedTitleInput && !hostContextOnly && !providerNativeCommand
             && !providerPromptAlreadyResolved && message.message.text.trim()
-            ? opts.prepareAcceptedTitleInput?.(message.message) : undefined;
+            && (userMessageSeq !== null || opts.session.hasPendingProviderInput(localId))
+            ? opts.prepareAcceptedTitleInput(message.message) : undefined;
           const sessionSystemPromptDelivery = shouldApplyFreshSessionSystemPrompt || preparedNativePlan
             ? { text: effectiveAppendSystemPrompt, ...(marker ? { marker } : {}),
                 ...(preparedNativePlan ? { native: true } : {}) } : null;
@@ -2107,7 +2095,8 @@ export async function runPermissionModePromptLoop(opts: {
           ? opts.runtime.sendTurnPrompt(dispatchPrompt, {
             ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
             hostRetainsInputOnAdmissionFailure: error =>
-              isStaleTeamEndpointAdmissionRefusal(error) || isConnectedServicePoolAdmissionPending(error),
+              isStaleTeamEndpointAdmissionRefusal(error) || isConnectedServicePoolAdmissionPending(error)
+                || isDirectCredentialWithdrawalAdmissionRefusal(error),
           })
           : Object.keys(promptDeliveryMeta).length === 0
             ? opts.runtime.sendTurnPrompt(dispatchPrompt)
@@ -2115,7 +2104,7 @@ export async function runPermissionModePromptLoop(opts: {
         // Runtime adapters update exact steerability synchronously when provider dispatch
         // acquires a live turn. Re-check only at that lifecycle edge; no cadence or inferred
         // turn-in-flight state is allowed to start the Pending pump.
-        startActiveTurnPendingPump();
+        startActiveTurnPendingPump(togetherOpeningLocalId);
         try {
           await providerSend;
         } catch (error) {
@@ -2125,16 +2114,17 @@ export async function runPermissionModePromptLoop(opts: {
           stopActiveTurnPendingPump();
           beganTurn = false;
           inputAbortSignal.throwIfAborted();
-          await reopenRuntimeForRecovery(message.mode.permissionMode, opts.runtime.readSessionStartupInstructions?.());
+          await reopenRuntimeForRecovery(runtimePermissionMode, opts.runtime.readSessionStartupInstructions?.());
           inputAbortSignal.throwIfAborted();
           await applyMessagePermissionMode();
           opts.runtime.beginTurnLifecycle();
           beganTurn = true;
           const reopenedSend = opts.runtime.sendTurnPrompt(dispatchPrompt, {
             ...promptDeliveryMeta, onBeforeProviderSend: markProviderSend,
-            hostRetainsInputOnAdmissionFailure: isConnectedServicePoolAdmissionPending,
+            hostRetainsInputOnAdmissionFailure: error =>
+              isConnectedServicePoolAdmissionPending(error) || isDirectCredentialWithdrawalAdmissionRefusal(error),
           });
-          startActiveTurnPendingPump();
+          startActiveTurnPendingPump(togetherOpeningLocalId);
           await reopenedSend;
         }
         recordPreparationPhase('native_send_returned');
@@ -2156,7 +2146,8 @@ export async function runPermissionModePromptLoop(opts: {
       }
     } catch (error) {
       const awaitingPool = isConnectedServicePoolAdmissionPending(error);
-      if (awaitingPool) {
+      const directCredentialWithdrawn = isDirectCredentialWithdrawalAdmissionRefusal(error);
+      if (awaitingPool || directCredentialWithdrawn) {
         stopActiveTurnPendingPump();
         beganTurn = false;
       }
@@ -2166,11 +2157,14 @@ export async function runPermissionModePromptLoop(opts: {
       }
       observeBindingRefusal(error);
       const preparation = readStructuredInputPreparationFailure(error);
-      const preTurnFailure = !beganTurn && !isAbortLikeError(error)
-        ? readPreTurnFailure(error)
-        : null;
-      if (awaitingPool || (preTurnFailure?.retryable && error !== null && typeof error === 'object'
-        && 'status' in error && error.status === 'preparation_pending')) {
+      const failureBeforeEffect = !beganTurn && !isAbortLikeError(error) ? readPreTurnFailure(error) : null;
+      const withdrawalCause = directCredentialWithdrawn ? readSessionRuntimeFailureCause(error) : null;
+      const preTurnFailure: PreTurnFailure | null = withdrawalCause && failureBeforeEffect
+        ? { ...failureBeforeEffect, reason: TEAM_ACCESS_REMOVED, retryable: false,
+          diagnostic: { code: 'session_team_credential_binding_rejected', severity: 'error' as const,
+            details: { source: 'team_credential', failureCause: withdrawalCause } } }
+        : failureBeforeEffect;
+      if (awaitingPool || (preTurnFailure?.retryable && isStructuredInputPreparationPending(error))) {
         await releaseReplaySeedBeforeProviderDispatch().catch(() => undefined);
         // No native effect occurred. Keep this exact input in the existing loop
         // custody instead of durably blocking it and publishing a failed turn.
@@ -2211,11 +2205,15 @@ export async function runPermissionModePromptLoop(opts: {
             startupPhase: 'turn_start',
           })
           : null;
-        const dependencyFailureReason = issue?.code === 'attachment_unavailable' ? issue.code : 'runtime_config_blocked';
+        const dependencyFailure: Pick<PreTurnFailure, 'reason'> = {
+          reason: error instanceof StructuredInputComposerAttachmentResolutionError
+            ? 'provider_rejected_before_acceptance'
+            : issue?.code === 'attachment_unavailable' ? issue.code : 'runtime_config_blocked',
+        };
         const causeCode = issue?.failureCause?.code ?? issue?.code;
         const preDispatchCode = isPreDispatchInputRejectionCodeV1(causeCode) ? causeCode : undefined;
         const settlement: PreTurnFailure = { ...(issue?.source === 'dependency_failure'
-            ? { ...preTurnFailure, reason: dependencyFailureReason }
+            ? { ...preTurnFailure, ...dependencyFailure }
             : issue ? { ...preTurnFailure, code: preDispatchCode ?? issue.code, message: issue.sanitizedPreview,
                 ...(preDispatchCode ? { reason: preDispatchCode } : {}) }
               : preTurnFailure), ...(issue ? { diagnostic: {

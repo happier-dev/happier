@@ -9,13 +9,13 @@ import { actionOperationSelectors, createActionOperationSelectors, readActionOpe
 import { actionOperationStore, isActionOperationTerminal, type ActionOperationReadOwner } from './actionOperationStore';
 import type { ActionOperationAddress, ActionOperationSessionAddress, ActionOperationProjectScriptQuery, ActionOperationProjectWorkspaceQuery, ActionOperationManagedMachineQuery, ActionOperationProjectServicesQuery } from './qualifiedActionOperation';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '../scope/serverAccountScope';
-import { readDeploymentServiceInterruption } from '../artifacts/projectExpectedHealthNotice';
+import { isExpectedHealthOperationCandidate, readDeploymentServiceInterruption } from '../artifacts/projectExpectedHealthNotice';
 import type { ActionOperationProjectSourceQuery } from './qualifiedActionOperation';
 import type { ActionOperationMachineSetupRunQuery, ActionOperationMachineSetupQuery } from './qualifiedActionOperation';
 
-function useActionOperationSelector<T>(selector: () => T): T {
+function useActionOperationSelector<T>(selector: () => T, enabled = true): T {
     return React.useSyncExternalStore(
-        actionOperationStore.subscribe,
+        enabled ? actionOperationStore.subscribe : subscribeToNothing,
         selector,
         selector,
     );
@@ -81,7 +81,7 @@ export function useActionOperation(address: ActionOperationAddress | null, accep
         const snapshot = actionOperationSelectors.selectSnapshotByRequestId(state, requestId, serverId, lifetime.scope.accountId, actionId);
         if (snapshot?.scope.machineId !== machineId) return null;
         return actionOperationSelectors.selectById(state, { serverId, operationId: snapshot.operationId });
-    });
+    }, address !== null || requestId !== undefined);
     const terminalComplete = operation?.snapshotComplete === true && isActionOperationTerminal(operation.snapshot.state);
     React.useEffect(() => {
         if (!serverId || !machineId || !actionId || !lifetime || terminalComplete || !lifetime.isCurrent()) return;
@@ -167,6 +167,15 @@ export function useIssuedMachineActionOperation(input: Readonly<{
 
 export function useActiveActionOperations() {
     return useActionOperationSelector(() => actionOperationSelectors.selectActive(actionOperationStore.getSnapshot()));
+}
+
+/** The Inbox badge only subscribes to readable operations that can explain downtime. */
+export function useExpectedHealthActionOperations(scope: ServerAccountScope | null) {
+    const select = useShallow(() => scope
+        ? actionOperationSelectors.selectActive(actionOperationStore.getSnapshot())
+            .filter(operation => isExpectedHealthOperationCandidate(operation, scope))
+        : []);
+    return useActionOperationSelector(() => select(undefined));
 }
 
 export function useMachineRebootActionOperations(scope: Readonly<{ serverId: string; accountId: string }> | null) {

@@ -37,8 +37,8 @@ export function readHeldWorkflowSteps(definition: Pick<WorkflowDefinitionV1, 'bl
 
 async function readProviderKeys(account: LazyActionAccountContext, refs: readonly string[], signal: AbortSignal): Promise<ProviderKey[]> {
   if (refs.length === 0) return [];
-  const { readSavedSecretCatalogMetadataInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
-  const catalog = await readSavedSecretCatalogMetadataInContext(account, signal);
+  const { readSavedSecretCatalogLabelsInContext } = await import('@/sync/api/account/apiSavedSecretCatalog');
+  const catalog = await readSavedSecretCatalogLabelsInContext(account, signal);
   return await Promise.all(refs.flatMap(ref => {
     const entry = catalog.ok ? catalog.resources.find(resource => 'ref' in resource && resource.ref === ref) : undefined;
     const parsed = parseSavedSecretRefV1(ref);
@@ -90,17 +90,32 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
   }, [binding, steps, keyAnswers]);
   const choices = binding && read?.steps === steps ? read.choices : undefined;
 
-  const [allowed, setAllowed] = React.useState<readonly QualifiedConnectedAccountRef[]>([]);
-  const next = choices?.accounts.find(ref => !allowed.some(known => sameQualifiedConnectedAccountRef(known, ref))) ?? null;
-  const consent = useHomeCloudConsent(serverId, next, 'start');
-  // Current, too: a copy of a key that was replaced since is asked for again.
-  const held = consent.snapshot?.ready === true;
+  const accountRefs = choices?.accounts;
+  const targets = React.useMemo(() => accountRefs?.map((account, index) => ({
+    key: String(index), target: { kind: 'account' as const, account },
+  })) ?? [], [accountRefs]);
+  const { presentationsByKey, accounts } = useQualifiedConnectedAccountTargetPresentations({ binding, targets });
+  const [readyReads, setReadyReads] = React.useState<readonly Readonly<{
+    binding: NonNullable<typeof binding>;
+    account: QualifiedConnectedAccountRef;
+    credentialRevision: string | null | undefined;
+  }>[]>([]);
+  const next = accountRefs?.map((account, index) => ({
+    account, key: String(index),
+    credentialRevision: accounts.find(row => sameQualifiedConnectedAccountRef(row.ref, account))?.credentialRevision,
+  })).find(candidate => !readyReads.some(ready => ready.binding === binding
+    && ready.credentialRevision === candidate.credentialRevision
+    && sameQualifiedConnectedAccountRef(ready.account, candidate.account)));
+  const nextAccount = next?.account ?? null;
+  const consent = useHomeCloudConsent(binding?.scope, nextAccount, 'start', next?.credentialRevision);
+  const ready = consent.snapshot?.ready === true;
+  const credentialRevision = consent.snapshot?.credentialRevision;
   React.useEffect(() => {
-    if (held && next) setAllowed(previous => [...previous, next]);
-  }, [held, next]);
+    if (!ready || !nextAccount || !binding) return;
+    setReadyReads(previous => [...previous.filter(result => result.binding === binding
+      && !sameQualifiedConnectedAccountRef(result.account, nextAccount)), { binding, account: nextAccount, credentialRevision }]);
+  }, [ready, nextAccount, binding, credentialRevision]);
 
-  const targets = React.useMemo(() => next ? [{ key: 'next', target: { kind: 'account' as const, account: next } }] : [], [next]);
-  const { presentationsByKey, accounts } = useQualifiedConnectedAccountTargetPresentations({ binding, targets, readAccounts: Boolean(choices?.accounts.length) });
   if (!choices) return { computerSignInEnds, unusableStep: null, stepWithoutProvider: null, stepWithoutAccount: null, ask: null };
   const { signIns } = choices;
   const uses = steps.map(step => {
@@ -123,7 +138,7 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
     stepWithoutAccount: withoutAccount?.step.name ?? null,
     ask: next && consent.snapshot && !consent.snapshot.ready && consent.canGrant ? {
       text: t('workflows.triggers.custody.accountAsk', { home: consent.home,
-        account: presentationsByKey.next?.accessibilityLabel ?? next.accountId }), pending: consent.pending,
+        account: presentationsByKey[next.key]?.accessibilityLabel ?? next.account.accountId }), pending: consent.pending,
       allow: () => { void consent.change('grant'); },
     } : key && binding ? {
       text: t('workflows.triggers.custody.providerKeyAsk', { home: readHomeName(binding.scope.serverId), key: key.name }), pending: keyPending,

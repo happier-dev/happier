@@ -1,3 +1,4 @@
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { describe, expect, it } from 'vitest';
 import { createSessionBoardActionAdapter as createAdapter } from './sessionBoardActions';
 import { prepareSessionBoardItemForUi } from './sessionBoardActions';
@@ -97,6 +98,24 @@ describe('Session Board Action adapter', () => {
         await execute({ actionId: 'session.board.item.upsert', context: { surface: 'ui', authority: 'present_user' }, input: {
             sessionId: session.sessionId, itemId: 'note', expectedItemRevision: null, item: { ...item, destination: 'transcript' } } });
         expect(writes.map(write => write.itemContent.v.fromAnotherPerson)).toEqual([fromAnotherPerson]);
+    });
+    it.each(['press', 'agent', 'html', 'copy'] as const)('sends the Board content write authority for a %s', async origin => {
+        const authority = origin === 'agent' || origin === 'html' ? 'account_automation' : 'present_user';
+        const ceilings: (string | null)[] = [];
+        const execute = createSessionBoardActionAdapter({ scope, session, contentContext: { mode: 'plain' },
+            capabilities: { readTranscript: true, editSessionRecords: true }, request: async (_path, init) => {
+                if (init?.method !== 'PUT') return Response.json({ record: null });
+                ceilings.push(new Headers(init.headers).get(AUTHORITY_CEILING_HEADER_V1));
+                return Response.json({ operation: 'upsert_item', itemId: 'note', outcome: 'created', itemRevision: revision });
+            } });
+        const source = origin === 'copy' ? { copySource: { serverId: scope.serverId, sessionId: 'other-persons-session',
+            itemId: 'original', expectedItemRevision: revision } } : {};
+        await expect(execute({ actionId: 'session.board.item.upsert', context: { surface: 'ui', authority,
+            ...(origin === 'html' ? { agentAuthoredContent: true } : {}) }, input: {
+            ...source, sessionId: session.sessionId, itemId: 'note', expectedItemRevision: null, destination: 'transcript',
+            item: { ...item, destination: 'transcript' },
+        } })).resolves.toMatchObject({ result: { outcome: 'created' } });
+        expect(ceilings).toEqual([origin === 'press' ? null : 'account_automation']);
     });
     it('creates and removes a transcript visual without reading or writing Board layout', async () => {
         const writes: unknown[] = [];

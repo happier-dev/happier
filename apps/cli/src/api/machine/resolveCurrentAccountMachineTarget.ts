@@ -2,6 +2,7 @@ import axios from '@/api/client/credentialAxios';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
 import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { createHttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { projectUnsignedHomeAuthorizationHttpFailure, SignedHomeAuthorizationHttpError } from '@/api/client/homeAuthorizationHttpFailure';
 import { z } from 'zod/mini';
 import { ExternalActionMachineBootstrapV1Schema, type ExternalActionMachineBootstrapV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -90,12 +91,13 @@ function unavailable(code: string, message: string): CurrentAccountMachineTarget
 }
 
 /** False too where this Account can't see the computer (any more). */
-export async function isAnotherPersonsMachine({ credentials, machineId, signal }: Readonly<{
-  credentials: StoredCredentials; machineId: string; signal?: AbortSignal;
+export async function isAnotherPersonsMachine({ credentials, machineId, signal, sessionStart }: Readonly<{
+  credentials: StoredCredentials; machineId: string; signal?: AbortSignal; sessionStart?: AccessibleMachineAccessV1['sessionStart'];
 }>): Promise<boolean> {
   const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
     projection: 'hostFacts', ...(signal ? { signal } : {}) });
-  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
+  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token)
+    && (sessionStart === undefined || machine.access.sessionStart === sessionStart);
 }
 
 type CurrentAccountReadHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) => Promise<Record<string, string>>;
@@ -161,6 +163,7 @@ export async function listCurrentAccountMachines(params: Readonly<{
   } catch (error) {
     params.signal?.throwIfAborted();
     if (error instanceof SignedHomeAuthorizationHttpError
+      || error instanceof SavedHttpHomeUnavailableError
       || params.requestHeaders && parseActionExecuteFailure(error instanceof Error ? error.cause : error)) throw error;
     if (!params.authorization && readHttpStatus(error) === 401) {
       const failure = projectUnsignedHomeAuthorizationHttpFailure(401);

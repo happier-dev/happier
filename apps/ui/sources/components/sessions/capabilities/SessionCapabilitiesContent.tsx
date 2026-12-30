@@ -20,6 +20,8 @@ import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -167,9 +169,30 @@ export function SessionCapabilitiesContent(
   const groupsUnknown =
     !hasRows && model.state !== 'ready' && model.state !== 'resolving';
 
+  const machineError = model.accountPreview?.machineError;
+  const machinePreviewReason = machineError
+    ? resolveMachineAvailabilityReasonCopy(machineError, props.machineName)
+      ?? resolveActionExecutionErrorMessage({ code: machineError }, '', { closedCodesOnly: true })
+    : model.accountPreview?.machineSelected === false ? t('settings.mcpServersNoMachineSelected') : undefined;
+
   const body = (
     <View testID={`${props.testID}:lists`}>
-      {model.state === 'error' ? (
+      {model.accountPreview && !model.accountPreview.portableOnly ? (
+        <View style={stateLineStyle}>
+          <SurfaceStateCard
+            testID={`${props.testID}:machine-preview`}
+            kind="unavailable"
+            size="line"
+            lineDensity={embedded ? 'menu' : undefined}
+            title={t('capabilities.session.sheet.machineCheckUnavailable')}
+            reason={machinePreviewReason}
+            {...(machineError && props.onRetry ? { action: {
+              label: t('capabilities.status.fix.tryAgain'),
+              onPress: props.onRetry,
+            } } : {})}
+          />
+        </View>
+      ) : model.state === 'error' ? (
         <View style={stateLineStyle}>
           <SurfaceStateCard
             testID={`${props.testID}:error`}

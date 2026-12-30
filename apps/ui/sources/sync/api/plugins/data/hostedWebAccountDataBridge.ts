@@ -357,6 +357,9 @@ export function createHostedWebAccountDataBridge(input: Readonly<{
                     case 'collection.sharing.revokeGrant':
                         value = await collection.sharing.revokeGrant(operation.arguments[0], operation.arguments[1], signalOptions) as unknown as JsonValue;
                         break;
+                    case 'collection.sharing.revokeTeamGrants':
+                        value = await collection.sharing.revokeTeamGrants(operation.arguments[0], signalOptions);
+                        break;
                     case 'collection.sharing.sharedWithMe':
                         value = await collection.sharing.sharedWithMe(operation.arguments[0], signalOptions) as unknown as JsonValue;
                         break;

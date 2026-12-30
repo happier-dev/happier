@@ -3,12 +3,15 @@ import * as React from 'react';
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import type { PluginProjectionDiagnostic } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { readProjectedAgentUiBehaviorDiagnostics } from '@/agents/registry/agentUiBehaviorProjection';
+import { CountedDisclosureItem } from '@/components/ui/lists/CountedDisclosureItem';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 import { PluginDiagnosticsSection } from '../diagnostics/PluginDiagnosticsSection';
+import { PluginAccountDataEraseItem } from '../PluginAccountDataEraseRecoverySection';
 
 /**
  * The author-visible half of the Agent UI behavior descriptor interpreter.
@@ -43,7 +46,24 @@ function useProjectedAgentUiBehaviorDiagnostics(
     ), [pluginId, machineId, accountScope, descriptorProjection]);
 }
 
-export function PluginDetailTechnicalDetails({ pluginId }: Readonly<{ pluginId: string }>) {
+export function PluginDetailTechnicalDetails({ pluginId, offersErase }: Readonly<{
+    pluginId: string;
+    /** Keeps erasing the Account's data reachable where the page has no way to say whether there is any. */
+    offersErase?: boolean;
+}>) {
+    if (offersErase) {
+        return (
+            <ItemGroup>
+                <CountedDisclosureItem
+                    testID={`settings.plugins.detail.${pluginId}.technicalDetails`}
+                    title={t('approvals.technicalDetails')}
+                >
+                    <Item title={t('settingsPlugins.developmentCreateIdTitle')} detail={pluginId} copy={pluginId} showChevron={false} />
+                    <PluginAccountDataEraseItem pluginId={pluginId} testID={`settings.plugins.detail.${pluginId}.accountDataErase`} />
+                </CountedDisclosureItem>
+            </ItemGroup>
+        );
+    }
     return (
         <ItemGroup>
             <TechnicalDetailsDisclosure

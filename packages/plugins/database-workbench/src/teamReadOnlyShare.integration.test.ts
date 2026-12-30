@@ -105,11 +105,12 @@ function createTeamWorld() {
         })),
       } as Awaited<ReturnType<ConnectionCollection['sharing']['listGrants']>>;
     },
-    async revokeGrant(rowId, request) {
-      if (request.principal.kind !== 'team') return { changed: false };
-      return {
-        changed: grants.get(rowId)?.delete(request.principal.teamId) ?? false,
-      };
+    async revokeTeamGrants(rowIds) {
+      let changed = false;
+      for (const rowId of rowIds) {
+        if (grants.delete(rowId)) changed = true;
+      }
+      return { changed };
     },
   };
   const owner = { ...ownerCollection, sharing } as ConnectionCollection;
@@ -500,7 +501,7 @@ describe('read-only Team sharing enforced by the database', () => {
     await expect(loginWorks(ownerUrl)).resolves.toBe(true);
   });
 
-  it('keeps the Team login attached with a typed outcome while the owner database is unreachable; Remove retires it or reports beside', async () => {
+  it('revokes Team access while the database is unreachable and retires the linked login on a second Stop', async () => {
     const world = createTeamWorld();
     const { ref, savedSecretRef } = await seed(world, 'unreachable', ownerUrl);
     const kit = await ownerKit(world);
@@ -517,15 +518,16 @@ describe('read-only Team sharing enforced by the database', () => {
       expect(world.grants.get(ref.connectionId)?.size ?? 0).toBe(0);
       expect((await world.owner.get(ref.connectionId))?.value.teamReadSecretRef).toBe(teamRef);
       await expect(loginWorks(teamLogin)).resolves.toBe(true);
-      // Once the database is reachable again, Remove retires the attached login before removing the connection.
       world.secrets.set(savedSecretRef, original);
-      const forget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
-      expect(await kit.invokeAction(forget, { target: { kind: 'connection', ...ref } }, owner))
+      expect(await kit.invokeAction(DATABASE_CONNECTION_UNSHARE_ACTION_LOCAL_ID_V1, { target: ref }, owner))
         .toEqual({ ok: true, sharedSecretRef: teamRef, teamLogin: { status: 'disabled' } });
-      expect(await world.owner.get(ref.connectionId)).toBeNull();
+      expect((await world.owner.get(ref.connectionId))?.value).toMatchObject({ savedSecretRef });
+      expect((await world.owner.get(ref.connectionId))?.value.teamReadSecretRef).toBeUndefined();
+      expect(world.grants.get(ref.connectionId)?.size ?? 0).toBe(0);
       await expect(loginWorks(teamLogin)).resolves.toBe(false);
 
       // Remove never strands a connection: a login it cannot disable is reported beside the removal.
+      const forget = databaseActionLocalIdV1(DATABASE_TARGETS_FORGET_ACTION_ID_V1);
       const second = await seed(world, 'unreachable-remove', ownerUrl);
       expect(await kit.invokeAction(DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, shareInput(second.ref), owner)).toEqual({ ok: true });
       const secondRef = (await world.owner.get(second.ref.connectionId))!.value.teamReadSecretRef!;

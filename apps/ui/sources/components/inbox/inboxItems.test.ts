@@ -1,5 +1,7 @@
+import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { describe, expect, it, vi } from 'vitest';
 import { createSessionRecordingVisibility } from '@/sync/domains/session/listing/recordingPrivacy';
+import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/generatedBundledPluginEntries';
 
 // Counts the shared approval review owner's derivations; the real review still runs underneath.
 vi.mock('@/components/approvals/actionApprovalReview', async (importOriginal) => {
@@ -19,6 +21,7 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { buildInboxItems, type InboxItem, type InboxItemsInput } from './inboxItems';
 import { DiscussionOpenedSummaryV1Schema, DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import { writeAskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -629,6 +632,125 @@ describe('one Inbox row projection', () => {
         expect(buildInboxItems(unavailable)[0]).toMatchObject({ type: 'decision' });
     });
 
+    it.each([undefined, true] as const)('opens a managed computer notice on its source Home and uses local names (grant changed: %s)', grantChanged => {
+        const target = { kind: 'machine', id: 'computer' } as const;
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: { kind: 'host', topic: 'managed_computer', cause: 'missed_restart', target },
+            ...(grantChanged ? { automaticRestartNowAsks: grantChanged } : {}),
+        } });
+        const entry = { artifact, header: artifact.header };
+        const project = (names?: ReadonlyMap<typeof entry, string>) => buildInboxItems({ ...emptyInput,
+            accountServerId: 'focused-home', notices: [entry], managedComputerNoticeNames: names });
+        expect(project(new Map([[entry, 'Workshop']]))[0]).toMatchObject({
+            title: 'Workshop didn’t come back after a restart', view: 'updates',
+            context: grantChanged ? t('inbox.work.managedComputer.restartNowAsks') : null,
+            focus: { serverId: 'sending-home' }, pageRoute: '/machines/computer?serverId=sending-home',
+        });
+        expect(project()[0]?.title).toBe('A computer didn’t come back after a restart');
+    });
+
+    const knownProvider = Object.values(BUNDLED_MACHINE_PROVISIONER_DECLARATIONS)
+        .find(entry => entry.runsOnHome && typeof entry.descriptor.title === 'string');
+    if (!knownProvider) throw new Error('Expected a bundled Home machine provider with a plain title');
+
+    it.each([
+        { cause: 'ssh_host_key_changed', target: { kind: 'managed_machine', id: 'before-enrolment' },
+            route: '/settings/machines/managed/before-enrolment?serverId=sending-home' },
+        { cause: 'provider_sign_in', target: { kind: 'machine', id: 'computer' },
+            reconnect: { kind: 'managed_machine', id: 'provider-recovery' },
+            route: '/settings/machines/managed/provider-recovery?serverId=sending-home' },
+        { cause: 'unmatched_provider_resource', target: { kind: 'provider', provider: knownProvider.contribution,
+            serverId: 'sending-home', providerId: 'provider/id', teamId: 'group/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute/provider%2Fid' },
+        { cause: 'unmatched_provider_resource', target: { kind: 'provider', provider: knownProvider.contribution,
+            serverId: 'sending-home', providerId: 'provider/id' },
+            route: '/settings/home/sending-home/compute', title: `${knownProvider.descriptor.title} has a computer that is missing from this Home` },
+    ] as const)('opens the destination for $cause', ({ route, ...specimen }) => {
+        const { title, ...source } = specimen as typeof specimen & { title?: string };
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: { kind: 'host', topic: 'managed_computer', ...source },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row?.pageRoute).toBe(route);
+        if (title) expect(row?.title).toBe(title);
+    });
+
+    it.each([
+        [undefined, '/settings/machines/managed/stopped-computer?serverId=sending-home'],
+        ['team', '/settings/teams/sending-home/team/usage'],
+    ])('shows when a stopped computer loses its files and opens the destination for Team %s', (teamId, pageRoute) => {
+        const deleteAt = Date.UTC(2040, 0, 8, 15, 30);
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                target: { kind: 'managed_machine', id: 'stopped-computer' }, deleteAt, ...(teamId ? { teamId } : {}),
+            },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row).toMatchObject({
+            title: expect.stringMatching(/files are deleted.+(?:8 Jan|Jan 8)/),
+            context: 'Start the computer to keep its files.',
+            pageRoute,
+        });
+    });
+
+    it.each([['Workshop', 'Workshop is back after an automatic repair'], [null, 'A computer is back after an automatic repair']])
+    ('names the computer %s that an automatic repair brought back, in Updates, and links to the sending Home', (name, title) => {
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', type: 'update', body: undefined, page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'automatic_repair_completed', target: { kind: 'machine', id: 'computer' },
+            },
+        } });
+        const entry = { artifact, header: artifact.header };
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home', notices: [entry],
+            managedComputerNoticeNames: new Map(name ? [[entry, name]] : []) });
+        expect(row).toMatchObject({ title, wrapNoticeCopy: true, pageRoute: '/machines/computer?serverId=sending-home' });
+    });
+
+    it('uses the named computer and its Home for repeated restart notices', () => {
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'repeated_restarts', target: { kind: 'machine', id: 'computer' },
+            },
+        } });
+        const entry = { artifact, header: artifact.header };
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home', notices: [entry],
+            managedComputerNoticeNames: new Map([[entry, 'Workshop']]) });
+        expect(row).toMatchObject({ title: 'Workshop restarted too often', pageRoute: '/machines/computer?serverId=sending-home' });
+    });
+
+    it.each([
+        { target: { period: 'day', serverId: 'sending-home' },
+            route: '/settings/home/sending-home/compute', title: 'inbox.work.managedComputer.dailyLimitTitle',
+            body: 'inbox.work.managedComputer.dailyLimitBody' },
+        { target: { period: 'month', serverId: 'sending-home' },
+            route: '/settings/home/sending-home/compute', title: 'inbox.work.managedComputer.homeMonthlyLimitTitle',
+            body: 'inbox.work.managedComputer.homeMonthlyLimitBody' },
+        { target: { period: 'day', serverId: 'sending-home', teamId: 'group/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute', title: 'inbox.work.managedComputer.teamDailyLimitTitle',
+            body: 'inbox.work.managedComputer.teamDailyLimitBody' },
+        { target: { period: 'month', serverId: 'sending-home', teamId: 'group/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute', title: 'inbox.work.managedComputer.teamMonthlyLimitTitle',
+            body: 'inbox.work.managedComputer.teamMonthlyLimitBody' },
+        { target: { period: 'month', serverId: 'sending-home', providerId: 'provider/id' },
+            route: '/settings/home/sending-home/compute/provider%2Fid', title: 'inbox.work.managedComputer.monthlyLimitTitle',
+            body: 'inbox.work.managedComputer.monthlyLimitBody' },
+        { target: { period: 'month', serverId: 'sending-home', teamId: 'group/id', providerId: 'provider/id' },
+            route: '/settings/teams/sending-home/group%2Fid/compute/provider%2Fid', title: 'inbox.work.managedComputer.monthlyLimitTitle',
+            body: 'inbox.work.managedComputer.monthlyLimitBody' },
+    ] as const)('opens the Compute limit at $route with copy for its scope', ({ target, route, title, body }) => {
+        const artifact = createAccountNoticeArtifactFixture({ sourceServerId: 'sending-home', header: {
+            title: 'Stored title', page: undefined, source: {
+                kind: 'host', topic: 'managed_computer', cause: 'spending_limit', target,
+            },
+        } });
+        const [row] = buildInboxItems({ ...emptyInput, accountServerId: 'focused-home',
+            notices: [{ artifact, header: artifact.header }] });
+        expect(row).toMatchObject({ title: t(title), pageRoute: route, focus: { serverId: 'sending-home' }, context: t(body) });
+    });
+
     it('places a failing Home check under Needs you and opens its check page', () => {
         const header = AccountNoticeArtifactHeaderV1Schema.parse({
             v: 1, kind: 'account_notice.v1', status: 'open', title: 'Stored title',
@@ -667,6 +789,42 @@ describe('one Inbox row projection', () => {
         expect(partial?.excerpt?.startsWith(warning)).toBe(true);
         expect(partial?.excerpt).toMatch(/\$30.*September 2026/);
         expect(rowOf('team', 'signed out')).toMatchObject({ title: t('teams.usage.budget.notice.unnamed', { team: 'Orchard' }), context: null });
+    });
+
+    it('says who asks about which flag and where, and falls back to its key', async () => {
+        const current = await input();
+        const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type: 'decision',
+            source: { kind: 'host', topic: 'deployment_version_question' },
+            page: { kind: 'host', page: 'deployment_version_question', askerAccountId: 'sam', versionKey: 'gift-note',
+                environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
+        const notices = [{ artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }];
+        const row = (known: Partial<Parameters<typeof buildInboxItems>[0]>) => buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', notices, ...known })[0];
+        expect(row({ reviewRequesterNames: new Map([['account:sam', 'Sam']]),
+            deploymentQuestionSubjects: new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop' }]]) })).toMatchObject({
+            view: 'needs_you', title: t('visitorVersions.questionNotice', { name: 'Sam', change: 'A note with a gift' }), context: t('visitorVersions.questionNoticeBody', { environment: 'Shop' }) });
+        expect(row({})).toMatchObject({ title: t('visitorVersions.questionNoticeUnnamed', { change: 'gift-note' }), context: t('visitorVersions.questionNoticeBodyHere') });
+    });
+
+    it('says what a test brought back, and warns while it still runs', async () => {
+        const current = await input();
+        const { createVisitorReading } = await import('@/dev/testkit/fixtures/visitorVersionsFixtures');
+        const choice = (id: string) => ({ id, original: id === 'original', name: id, sentence: null, value: { kind: 'text' as const, text: id } });
+        const reading = createVisitorReading('one-winner', ['original', 'b']);
+        const subjects = new Map([[JSON.stringify(['production', 'gift-note']), { title: 'A note with a gift', environmentName: 'Shop', choices: [choice('original'), choice('b')],
+            rounds: [{ state: 'settled' as const, choice: { kind: 'ask' as const }, measures: reading.measures, comparison: { ...reading.comparison, testId: 'test-1', round: 2, allocationRevision: 1, arrival: [], display: [] } }] }]]) as never;
+        const row = (warning?: 'worse' | 'few', deploymentQuestionSubjects = subjects, round = 2, type = warning ? 'update' : 'decision') => {
+            const artifact = createAccountNoticeArtifactFixture({ header: { title: 'gift-note', type,
+                source: { kind: 'host', topic: 'deployment_version_result', ...(warning ? { warning } : {}) },
+                page: { kind: 'host', page: 'deployment_version_result', versionKey: 'gift-note', round, testId: 'test-1', environment: { serverId: 'home', projectSourceId: 'site', environmentId: 'production' } } } });
+            return buildInboxItems({ ...current, workGroups: [], accountServerId: 'home', deploymentQuestionSubjects,
+                notices: [{ artifact, header: AccountNoticeArtifactHeaderV1Schema.parse(artifact.rawHeader) }] })[0];
+        };
+        expect(row()).toMatchObject({ view: 'needs_you', title: t('visitorVersions.resultNotice', { change: 'A note with a gift' }), context: joinHappierFacts(t('visitorVersions.resWinner', { version: 'A' }), 'Shop') });
+        expect(row(undefined, subjects, 1)?.context).toBe(joinHappierFacts(t('visitorVersions.resultNoticeOver'), 'Shop'));
+        // The Home kept the winner itself: nothing is left to decide.
+        expect(row(undefined, subjects, 2, 'update')?.view).toBe('updates');
+        expect(row('worse')).toMatchObject({ view: 'updates', title: t('visitorVersions.resultNoticeWorse', { change: 'A note with a gift' }) });
+        expect(row('few', null as never)?.title).toBe(t('visitorVersions.resultNoticeFew', { change: 'gift-note' }));
     });
 
     it('joins a live owner and a private plugin notice without retaining settled live work', async () => {
@@ -774,4 +932,40 @@ describe('one Inbox row projection', () => {
             friendRequests: [], sessionPresentation: { sessionsNeedingAttention: [], readySessions: [] },
             workflowAttention: { runIds: [] }, automationAttention: { runIds: [] } }).approvals).toBe(1);
     });
+});
+
+
+it('counts and projects each structured asked request as its own decision, preserving ordinary and legacy mentions', () => {
+    const scope = { serverId: 'home-b', accountId: 'me' };
+    const discussion = DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'me', encryptionMode: 'plain',
+        anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Review',
+        latestMessage: { id: 'm4', localId: null, seq: 4, authorAccountId: 'nora', accountActor: null, producerV1: null, createdAt: 4 },
+        messageSeq: 4, lastReadSeq: 0, unreadCount: 4, unreadMentionCount: 4, recentAuthorAccountIds: [], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } });
+    const request = { questions: [{ question: 'Can we ship?', options: [] }], line: '', picked: [], sources: [] };
+    const occurrence = (seq: number, parts: ReturnType<typeof writeAskedRequest>) => {
+        const content = { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: scope.accountId } }, ...parts] };
+        const committed = DiscussionMessageV1Schema.parse({ id: `m${seq}`, discussionId: discussion.id, localId: null, seq,
+            authorAccountId: 'nora', accountActor: null, producerV1: null, content: { t: 'plain', v: content },
+            mentionedAccountIds: [scope.accountId], createdAt: seq });
+        return { type: 'mention' as const, message: DiscussionOpenedMessageV1Schema.parse({ ...committed, content,
+            messageRef: createDiscussionMessageRefV1({ serverId: scope.serverId, discussionId: discussion.id }, committed) }) };
+    };
+    const occurrences = [
+        occurrence(1, writeAskedRequest(request, 'Source')),
+        occurrence(2, writeAskedRequest(request, 'Source')),
+        occurrence(3, [{ t: 'text', text: 'Ordinary mention' }]),
+        occurrence(4, [{ t: 'text', text: '\nCan we ship?' }]),
+    ];
+    const discussions = { scope, entries: [{ discussion, occurrences }] };
+    const rows = buildInboxItems({ ...emptyInput, discussions });
+    const decisions = rows.filter(row => row.view === 'needs_you');
+    expect(decisions.map(row => row.key).sort()).toEqual(['discussion:home-b:thread:m1', 'discussion:home-b:thread:m2']);
+    for (const row of decisions) expect(row).toMatchObject({ type: 'decision', discussion: { askedRequest: request } });
+    expect(rows.filter(row => row.type === 'mention').map(row => row.key).sort()).toEqual(['discussion:home-b:thread:m3', 'discussion:home-b:thread:m4']);
+    expect(countInboxDiscussionItems(discussions, 'needs_you')).toBe(decisions.length);
+    expect(countInboxDiscussionItems(discussions, 'mentions')).toBe(2);
+
+    const refreshedRows = buildInboxItems({ ...emptyInput, discussions });
+    expect(refreshedRows.find(row => row.key === decisions[0]?.key)?.discussion?.askedRequest).toBe(decisions[0]?.discussion?.askedRequest);
 });

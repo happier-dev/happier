@@ -98,6 +98,8 @@ export function TeamInvitationDraftBody(
     email: TeamInvitationEmailOffer;
     /** No join target: the invitation will exist but has no way to reach anyone yet. */
     linkUnavailable: boolean;
+    /** The Home has no address other networks can reach, or none its links can point to: who can set one, or whom to ask. */
+    noPublicAddress: Readonly<{ setUp: Readonly<{ label: string; onPress: () => void }> | null; ask: string | null }> | null;
     delivery: TeamInvitationDelivery;
     onDelivery: (delivery: TeamInvitationDelivery) => void;
     address: string;
@@ -185,7 +187,19 @@ export function TeamInvitationDraftBody(
             testID="team-invite-link-unavailable-notice"
             theme={pluginTheme}
             title={t('teams.invitations.linkUnavailableRow')}
-            subtitle={t('teams.invitations.linkUnavailableBody')}
+            {...(props.noPublicAddress?.setUp ? {
+              subtitle: t('homeGovernance.overviewPage.noAddressBody'),
+              linkAction: props.noPublicAddress.setUp,
+            } : { subtitle: t('teams.invitations.linkUnavailableBody') })}
+          />
+        ) : null}
+        {props.noPublicAddress && !props.linkUnavailable ? (
+          <HappierInlineStateRow
+            testID="team-invite-no-public-address"
+            theme={pluginTheme}
+            title={t('homeGovernance.overviewPage.noAddressTitle')}
+            subtitle={[t('homeGovernance.overviewPage.noAddressBody'), props.noPublicAddress.ask].filter(Boolean).join(' ')}
+            {...(props.noPublicAddress.setUp ? { linkAction: props.noPublicAddress.setUp } : {})}
           />
         ) : null}
         {sendAs && address ? (

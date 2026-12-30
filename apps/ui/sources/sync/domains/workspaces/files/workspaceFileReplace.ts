@@ -9,7 +9,7 @@ import { ActionApprovalRequestCreatedResultSchema, type ActionApprovalRequestCre
 
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { normalizeLocalPathForComparison } from '@/utils/path/resolvePathRelativeToRoot';
@@ -337,7 +337,10 @@ type ApplySettlement = Readonly<{
   error: WorkspaceReplaceErrorCode | null;
   approval: WorkspaceReplaceApproval | null;
 }>;
-export type WorkspaceReplaceCloseOutcome = ApplySettlement & Readonly<{
+export type WorkspaceReplaceCloseOutcome = (
+  | (Readonly<{ operation: 'apply' }> & ApplySettlement)
+  | (Readonly<{ operation: 'restore' }> & WorkspaceReplaceUndoOutcome)
+) & Readonly<{
   machineId: string;
   results: readonly WorkspaceReplaceFileResult[];
   undo: ((onApprovalPending: (registration: ActionApprovalContinuation) => void) => Promise<WorkspaceReplaceUndoOutcome | null>) | null;
@@ -370,12 +373,6 @@ export type WorkspaceReplaceModel = Readonly<{
   approval: WorkspaceReplaceApproval | null;
   canApply: boolean;
   canUndo: boolean;
-  /** The one retained operation's Undo, including when another folder is currently selected. */
-  undoOnClose: Readonly<{
-    machineId: string;
-    results: readonly WorkspaceReplaceFileResult[];
-    run: () => Promise<WorkspaceReplaceUndoOutcome | null>;
-  }> | null;
   /** Close cancels cooperatively and retains the same operation's terminal receipt, even after unmount. */
   settleOnClose: () => Promise<WorkspaceReplaceCloseOutcome | null>;
   toggleFile: (path: string) => void;
@@ -534,7 +531,7 @@ export function useWorkspaceReplace(
     options: Readonly<{ serverId: string; accountId: string }>;
     completion: Promise<ApplySettlement>;
   }> | null>(null);
-  const restoring = React.useRef(false);
+  const pendingRestore = React.useRef<Promise<WorkspaceReplaceUndoOutcome> | null>(null);
   const results = resultState?.key === key ? resultState.results : null;
   const [applying, setApplying] = React.useState(false);
   const [undoing, setUndoing] = React.useState(false);
@@ -907,111 +904,117 @@ export function useWorkspaceReplace(
   const restore = React.useCallback(
     async (path?: string, inSurface = false, onApprovalPending?: (registration: ActionApprovalContinuation) => void): Promise<WorkspaceReplaceUndoOutcome | null> => {
       const resultState = retainedResult.current;
-      const account = currentAccount.current;
-      if (!resultState || restoring.current || applyController.current || pendingRestoreApproval.current === resultState.key
+      const binding = currentAccount.current;
+      const account = binding && !inSurface ? readServerAccountScopeOwnerLifetime(binding) : binding;
+      if (!resultState || pendingRestore.current || applyController.current || pendingRestoreApproval.current === resultState.key
         || !account?.isCurrent() || account.scope.accountId !== resultState.options.accountId
         || account.scope.serverId !== resultState.options.serverId) return null;
       const targets = undoableResults(resultState.results).filter(
         (result) => path === undefined || result.path === path,
       );
       if (!targets.length) return null;
-      restoring.current = true;
       setUndoing(true);
       setApplyFailure(null);
-      const requestApproval = inSurface && authorRef.current.isCurrent()
-        ? authorRef.current.approval.requestApproval : onApprovalPending;
-      const awaited = { approval: null as WorkspaceReplaceApproval | null };
-      try {
-        const response = await machineWorkspaceFileReplaceApply(
-          resultState.scope.machineId,
-          {
-            rootPath: resultState.scope.rootPath,
-            ...(resultState.scope.workspace ? { workspace: resultState.scope.workspace } : {}),
-            operation: buildWorkspaceFileRestoreOperation(targets),
-          },
-          requestApproval ? { ...resultState.options,
-            ...(inSurface ? { continuationSignal: authorRef.current.getSignal() } : {}),
-            onApprovalPending: (registration) => {
-              requestApproval(registration);
+      const completion = (async (): Promise<WorkspaceReplaceUndoOutcome> => {
+        const requestApproval = inSurface && authorRef.current.isCurrent()
+          ? authorRef.current.approval.requestApproval : onApprovalPending;
+        const awaited = { approval: null as WorkspaceReplaceApproval | null };
+        try {
+          const response = await machineWorkspaceFileReplaceApply(
+            resultState.scope.machineId,
+            {
+              rootPath: resultState.scope.rootPath,
+              ...(resultState.scope.workspace ? { workspace: resultState.scope.workspace } : {}),
+              operation: buildWorkspaceFileRestoreOperation(targets),
+            },
+            requestApproval ? { ...resultState.options,
+              ...(inSurface ? { continuationSignal: authorRef.current.getSignal() } : {}),
+              onApprovalPending: (registration) => {
+                requestApproval(registration);
+                pendingRestoreApproval.current = resultState.key;
+                awaited.approval = { operation: 'restore', serverId: resultState.options.serverId, status: 'waiting',
+                  request: createdApproval(registration, 'workspace.files.replace') };
+                setApproval({ key: resultState.key, approval: awaited.approval });
+              } } : resultState.options,
+          );
+          const settled = awaited.approval;
+          if (settled) {
+            if (pendingRestoreApproval.current === resultState.key) pendingRestoreApproval.current = null;
+            setApproval(previous => previous?.approval === settled ? null : previous);
+          }
+          if (!response.ok) {
+            const pendingApproval = readReplaceApproval(response);
+            if (pendingApproval) {
               pendingRestoreApproval.current = resultState.key;
-              awaited.approval = { operation: 'restore', serverId: resultState.options.serverId, status: 'waiting',
-                request: createdApproval(registration, 'workspace.files.replace') };
-              setApproval({ key: resultState.key, approval: awaited.approval });
-            } } : resultState.options,
-        );
-        const settled = awaited.approval;
-        if (settled) {
-          if (pendingRestoreApproval.current === resultState.key) pendingRestoreApproval.current = null;
-          setApproval(previous => previous?.approval === settled ? null : previous);
-        }
-        if (!response.ok) {
-          const pendingApproval = readReplaceApproval(response);
-          if (pendingApproval) {
-            pendingRestoreApproval.current = resultState.key;
-            setApproval({ key: resultState.key, approval: { operation: 'restore', serverId: resultState.options.serverId,
-              status: 'waiting', request: pendingApproval } });
-            setApplyFailure(null);
-            return { restored: 0, changed: 0, error: 'approval_required', approval: pendingApproval };
-          }
-          if (settled && 'errorCode' in response) {
-            if (isActionApprovalDeclinedErrorCode(response.errorCode)) {
-              setApplyFailure({ key: resultState.key, code: 'declined' });
-              return { restored: 0, changed: 0, error: 'declined' };
+              setApproval({ key: resultState.key, approval: { operation: 'restore', serverId: resultState.options.serverId,
+                status: 'waiting', request: pendingApproval } });
+              setApplyFailure(null);
+              return { restored: 0, changed: 0, error: 'approval_required', approval: pendingApproval };
             }
-            if (response.errorCode === 'action_account_scope_changed')
-              return { restored: 0, changed: 0, error: 'approval_required', approval: settled.request };
+            if (settled && 'errorCode' in response) {
+              if (isActionApprovalDeclinedErrorCode(response.errorCode)) {
+                setApplyFailure({ key: resultState.key, code: 'declined' });
+                return { restored: 0, changed: 0, error: 'declined' };
+              }
+              if (response.errorCode === 'action_account_scope_changed')
+                return { restored: 0, changed: 0, error: 'approval_required', approval: settled.request };
+            }
+            const error = 'errorCode' in response ? replaceWriteActionError(response) : 'failed';
+            setApplyFailure({ key: resultState.key, code: error });
+            return { restored: 0, changed: 0, error };
           }
-          const error = 'errorCode' in response ? replaceWriteActionError(response) : 'failed';
-          setApplyFailure({ key: resultState.key, code: error });
-          return { restored: 0, changed: 0, error };
-        }
-        const outcome = new Map(
-          response.results.map((result) => [result.path, result]),
-        );
-        let restoredCount = 0;
-        let changedCount = 0;
-        let failedCount = response.truncated
-          ? targets.filter(target => !outcome.has(target.path)).length
-          : 0;
-        for (const restored of response.results) {
-          if (restored.status === 'restored') restoredCount += 1;
-          else if (restored.status === 'changed') changedCount += 1;
-          else failedCount += 1;
-        }
-        const counted: WorkspaceReplaceUndoOutcome = {
-          restored: restoredCount,
-          changed: changedCount,
-          error: failedCount > 0 ? 'failed' : null,
-        };
-        setResultState((previous) => {
-          if (previous !== resultState) return previous;
-          return {
-            ...previous,
-            results: previous.results.map((result): WorkspaceReplaceFileResult => {
-              const restored = outcome.get(result.path);
-              if (!restored) return result;
-              if (restored.status === 'restored')
-                return {
-                  path: result.path,
-                  status: 'restored',
-                  matchCount: result.matchCount,
-                };
-              if (restored.status === 'changed')
-                return {
-                  path: result.path,
-                  status: 'undoChanged',
-                  matchCount: result.matchCount,
-                };
-              return { ...result, reason: restored.reason ?? result.reason };
-            }),
+          const outcome = new Map(
+            response.results.map((result) => [result.path, result]),
+          );
+          let restoredCount = 0;
+          let changedCount = 0;
+          let failedCount = response.truncated
+            ? targets.filter(target => !outcome.has(target.path)).length
+            : 0;
+          for (const restored of response.results) {
+            if (restored.status === 'restored') restoredCount += 1;
+            else if (restored.status === 'changed') changedCount += 1;
+            else failedCount += 1;
+          }
+          const counted: WorkspaceReplaceUndoOutcome = {
+            restored: restoredCount,
+            changed: changedCount,
+            error: failedCount > 0 ? 'failed' : null,
           };
-        });
-        return counted;
-      } catch {
-        setApplyFailure({ key: resultState.key, code: 'outcome_unknown' });
-        return { restored: 0, changed: 0, error: 'outcome_unknown' };
+          setResultState((previous) => {
+            if (previous !== resultState) return previous;
+            return {
+              ...previous,
+              results: previous.results.map((result): WorkspaceReplaceFileResult => {
+                const restored = outcome.get(result.path);
+                if (!restored) return result;
+                if (restored.status === 'restored')
+                  return {
+                    path: result.path,
+                    status: 'restored',
+                    matchCount: result.matchCount,
+                  };
+                if (restored.status === 'changed')
+                  return {
+                    path: result.path,
+                    status: 'undoChanged',
+                    matchCount: result.matchCount,
+                  };
+                return { ...result, reason: restored.reason ?? result.reason };
+              }),
+            };
+          });
+          return counted;
+        } catch {
+          setApplyFailure({ key: resultState.key, code: 'outcome_unknown' });
+          return { restored: 0, changed: 0, error: 'outcome_unknown' };
+        }
+      })();
+      pendingRestore.current = completion;
+      try {
+        return await completion;
       } finally {
-        restoring.current = false;
+        pendingRestore.current = null;
         setUndoing(false);
       }
     },
@@ -1021,25 +1024,26 @@ export function useWorkspaceReplace(
     (path?: string) => canUndo ? restore(path, true) : Promise.resolve(null),
     [canUndo, restore],
   );
-  const undoOnClose = React.useMemo(() => canRestore && resultState ? {
-    machineId: resultState.scope.machineId,
-    results: undoable,
-    run: () => restore(),
-  } : null, [canRestore, restore, resultState, undoable]);
 
   const settleOnClose = React.useCallback(async (): Promise<WorkspaceReplaceCloseOutcome | null> => {
     const operation = pendingApply.current;
+    const restoreCompletion = pendingRestore.current;
     applyController.current?.abort();
     // Cancellation stops future files, not custody of the admitted operation's answer.
-    const settlement = operation ? await operation.completion : { error: null, approval: null };
+    const applySettlement = operation ? await operation.completion : null;
+    const restoreSettlement = restoreCompletion ? await restoreCompletion : null;
     const retained = retainedResult.current;
     const target = operation ?? retained;
-    const account = currentAccount.current;
+    const binding = currentAccount.current;
+    const account = binding && readServerAccountScopeOwnerLifetime(binding);
     if (!target || !account?.isCurrent() || account.scope.accountId !== target.options.accountId
       || account.scope.serverId !== target.options.serverId) return null;
     const results = retained?.key === target.key ? retained.results : [];
+    const settlement = restoreSettlement
+      ? { operation: 'restore' as const, ...restoreSettlement }
+      : { operation: 'apply' as const, ...(applySettlement ?? { error: null, approval: null }) };
     return { ...settlement, machineId: target.scope.machineId, results,
-      undo: !restoring.current && pendingRestoreApproval.current !== target.key && undoableResults(results).length > 0
+      undo: pendingRestoreApproval.current !== target.key && undoableResults(results).length > 0
         ? onApprovalPending => restore(undefined, false, onApprovalPending) : null };
   }, [restore]);
 
@@ -1078,7 +1082,6 @@ export function useWorkspaceReplace(
     approval,
     canApply,
     canUndo,
-    undoOnClose,
     settleOnClose,
     toggleFile,
     toggleMatch,
@@ -1089,6 +1092,6 @@ export function useWorkspaceReplace(
     resetResults,
     retry,
   }),
-    [apply, applyError, applying, approval, canApply, canUndo, cancelApply, currentError, excluded, files, loadMore, loading, loadingMore, preview, resetResults, results, retry, settleOnClose, stale, toggleFile, toggleMatch, totals, undo, undoOnClose, undoing, unsavedFiles],
+    [apply, applyError, applying, approval, canApply, canUndo, cancelApply, currentError, excluded, files, loadMore, loading, loadingMore, preview, resetResults, results, retry, settleOnClose, stale, toggleFile, toggleMatch, totals, undo, undoing, unsavedFiles],
   );
 }

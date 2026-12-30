@@ -124,7 +124,7 @@ function renderAction(spec: ActionSpec): string {
     `- Decision/effect authority: ${renderDecisionEffectAuthority(spec)}.`,
     `- Also surfaced on: ${renderHostSurfaces(spec)}.`,
     '',
-    '### Input guidance',
+    '**Input guidance**',
     '',
     ...renderInputHints(spec),
     '',

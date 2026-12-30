@@ -42,7 +42,13 @@ it('announces a saved model once after Project defaults settle', async () => {
     const next = { modelByAgentTargetKey: { [agentTargetKey]: {
         v: 2 as const, updatedAt: 2, ref: { source: 'native' as const, agentTargetKey, modelId: 'meta/muse-spark-1.3-contributor' },
     } } };
-    const row = { revision: 25, defaults: next };
+    const key = { kind: 'project-session-defaults', ...projectRef };
+    const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+    const persisted = { ...next, settings };
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+        body: { status: 'present', row: { key, revision: 24, content: { t: 'plain', v: { key, value: { ...current, settings } } } } },
+    });
+    const row = { revision: 25, defaults: persisted };
     const receipt = vi.fn();
     const hook = await renderHook(() => useProjectSessionDefaultsEditor({ scope: 'personal-project', read: {
         projectTeamId: null, scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,
@@ -63,7 +69,7 @@ it('announces a saved model once after Project defaults settle', async () => {
         const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations;
         if (!mutation) throw new Error('Missing the Project defaults mutation');
         expect(mutation).toMatchObject({ key: { kind: 'project-session-defaults', ...projectRef },
-            expectedRevision: 24, content: { t: 'plain', v: { value: next } } });
+            expectedRevision: 24, content: { t: 'plain', v: { value: persisted } } });
         expect(announce).not.toHaveBeenCalled();
         return { body: { status: 'updated', rows: [{ key: mutation.key, content: mutation.content, revision: 25 }], cursor: 25 } };
     } });
@@ -78,6 +84,10 @@ it('saves the local checkout choice on the personal Project row', async () => {
         accountId, currentAccount: true, accountEncryptionMode: 'plain' });
     const projectRef = { serverId, projectKey: 'project-checkout' };
     const next = { preferredLocalCheckout: 'own_worktree' as const };
+    const key = { kind: 'project-session-defaults', ...projectRef };
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, {
+        body: { status: 'present', row: { key, revision: 1, content: { t: 'plain', v: { key, value: {} } } } },
+    });
     const receipt = vi.fn();
     const hook = await renderHook(() => useProjectSessionDefaultsEditor({ scope: 'personal-project', read: {
         projectTeamId: null, scope: { serverId, accountId }, input: { projectRef }, status: 'ready', error: null,

@@ -58,3 +58,28 @@ it('lets authored CSS change the same button root that owns its gradient and con
     expect(after.rect('painted-button').height).toBeGreaterThan(before.rect('painted-button').height);
     expect(after.rect('save').height).toBeGreaterThan(before.rect('save').height);
 });
+
+it.each(['inverted', 'quietDestructive'] as const)('never cuts the last letter of a bare text button (%s)', async (display) => {
+    const { RoundButton } = await import('./RoundButton');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<RoundButton title="Edit" size="small" display={display} testID="edit" onPress={() => {}} />));
+    host.querySelector<HTMLElement>('[data-surface="button"][data-part="root"]')!.dataset.testid = 'pill';
+
+    const layout = await measureWebLayout(host, { viewport: { width: 500, height: 200 } });
+    expect(layout.rect('pill')).toMatchObject({ clipped: false });
+});
+
+it('keeps a page action\'s count beside its icon', async () => {
+    const { PageHeaderCountAction } = await import('@/components/ui/layout/PageHeaderEntityParts');
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<PageHeaderCountAction testID="comments" count={0} icon="chat-circle" accessibilityLabel="Comments" onPress={() => {}} />));
+    host.querySelector<HTMLElement>('[data-part="icon"]')!.dataset.testid = 'mark';
+
+    const layout = await measureWebLayout(host, { viewport: { width: 500, height: 200 }, texts: ['0'] });
+    const digit = layout.textRects('0')[0]!.textFragments![0]!;
+    expect(digit.left - layout.rect('mark').right).toBeLessThanOrEqual(5);
+});

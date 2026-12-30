@@ -180,6 +180,7 @@ export function DesignVectorSections({
                         }
                       : undefined,
                     null,
+                    key === 'offset' ? {} : { min: 0 },
                   )}
                 </label>
               );

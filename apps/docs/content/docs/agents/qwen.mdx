@@ -92,6 +92,12 @@ message asks whether to rewind the conversation and files or the conversation on
 Qwen publishes the exact rewind
 point through its ACP extension. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)
 
+## Stop a child agent
+
+In Happier 0.3 development builds with Qwen Code 0.21.0 or newer, open an
+active foreground child agent from the parent session and select **Stop**.
+The parent session and other child agents can keep running.
+
 ## Inspect session hooks
 
 In 0.3 development, the `session.hooks.manage` Action lists the hooks Qwen Code 0.29.7 reports for the managed Session. In the app, open Session Info and expand **Setup › Hooks**. This Session inventory is read-only. General workspace and system hook settings are configured directly in Qwen Code. [Qwen Code serve protocol](https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/)

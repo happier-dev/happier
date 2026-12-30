@@ -1307,6 +1307,73 @@ describe('PluginReactNativeSurface', () => {
         expect(picker.findByTestId('plugin-rn-ui-loading')).toBeNull();
     });
 
+    it('opens Task Notes after retrying a failed embedded artifact load', async () => {
+        const { PluginReactNativeSurface } = await import('./PluginReactNativeSurface');
+        const { SurfaceStateSizeProvider } = await import('@/components/ui/surfaces/surfaceStateSize');
+        const { renderSurface } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-internal-task-detail-native');
+        const { createTriageSourceV1Fixture } = await import('@happier-dev/triage-protocol/testing/v1');
+        const { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } = await import('@happier-dev/triage-protocol/v1');
+        const { detailInput } = createTriageSourceV1Fixture();
+        const recovery = createDeferred<PluginReactNativeSurfaceModule>();
+        const notes = 'Notes from the admitted task';
+        const load = vi.fn<() => Promise<PluginReactNativeSurfaceModule>>()
+            .mockRejectedValueOnce(Object.assign(new Error('Artifact byte transport unavailable'), {
+                diagnostics: ['artifact_bytes_rpc_unavailable'],
+            }))
+            .mockImplementationOnce(() => recovery.promise);
+        const screen = await renderScreen(
+            <SurfaceStateSizeProvider size="line">
+                <PluginReactNativeSurface
+                    surfaceId="internal-task-notes"
+                    cacheKey="internal-task-notes"
+                    loadedRuntimeIdentity={{
+                        pluginId: defaultRenderContext.plugin.id,
+                        occurrenceId: 'internal-task-notes',
+                        artifactDigest: `sha256:${'a'.repeat(64)}`,
+                    }}
+                    watchdog={createPluginReactNativeWatchdog()}
+                    load={load}
+                    loadPolicy={{ source: 'installedArtifact' }}
+                    decision={{ state: 'load', reason: 'compatible', diagnostics: [] }}
+                    targetedFallback={<HappierSpinner testID="source-detail-fallback" size={14} />}
+                    renderContext={{
+                        ...defaultRenderContext,
+                        surface: createPluginSurfaceContextFixture({
+                            accountEncryptionMode: 'plain',
+                            mount: { kind: 'embedded', role: 'detail', presentation: 'content' },
+                        }),
+                        launchInput: {
+                            ...detailInput,
+                            instance: {
+                                ...detailInput.instance,
+                                instance: { ...detailInput.instance.instance, source: INTERNAL_TASK_SOURCE_V1 },
+                            },
+                            observation: {
+                                ...detailInput.observation,
+                                entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-a') },
+                            },
+                            detailData: { state: 'unstarted', notes },
+                        },
+                    }}
+                />
+            </SurfaceStateSizeProvider>,
+        );
+        try {
+            await flushHookEffects({ cycles: 2, turns: 2 });
+            expect(screen.getTextContent()).not.toContain(notes);
+            expect(screen.findByTestId('plugin-rn-ui-unavailable-action')?.props.accessibilityLabel).toBe('common.retry');
+
+            await act(async () => { screen.pressByTestId('plugin-rn-ui-unavailable-action'); });
+            expect(screen.findByTestId('plugin-rn-ui-unavailable-loading-spinner')).toBeTruthy();
+
+            await act(async () => { recovery.resolve({ renderSurface }); });
+            expect(screen.getTextContent()).toContain(notes);
+            expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('retries a nonpersisted loader failure with a fresh mount attempt', async () => {
         const healthyModule = {
             renderSurface: () => React.createElement('PluginNativeSurface', { testID: 'plugin-native-loader-retry-healthy' }),

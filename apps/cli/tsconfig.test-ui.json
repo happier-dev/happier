@@ -36,7 +36,13 @@
     "src/daemon/browser/sidecar/productSource.slow.test.ts",
     "src/daemon/workflows/createReportBoardDigestAction.test.ts",
     "src/plugins/runtime/invocation/actions/executeContributedAction.approvalProfile.test.ts",
-    "src/plugins/runtime/lifecycle/manager.bundledActivation.test.ts"
+    "src/plugins/runtime/lifecycle/manager.bundledActivation.test.ts",
+    "src/daemon/spawn/resolveSpawnChildEnvironment.appProfile.composed.test.ts",
+    "src/api/machine/rpcHandlers.voiceSpeech.test.ts",
+    "src/daemon/browser/context/cdp/snapshotEvaluators.test.ts",
+    "src/daemon/browser/recording/reviewRecordingPlayback.composed.test.ts",
+    "src/daemon/spawn/resolveSpawnChildEnvironment.pluginHooks.test.ts",
+    "src/plugins/runtime/invocation/services/uiResourceDemand.test.ts"
   ],
   "include": [],
   "exclude": [],

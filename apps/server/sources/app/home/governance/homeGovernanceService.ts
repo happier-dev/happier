@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
-import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_DETAIL_RECENT_EVENTS_LIMIT_V1, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HOME_ACCOUNT_PAGE_LIMIT_MAX_V1, isActiveHomeAccountStatus, type HomeAccountDetailV1, type HomeAccountListResultV1, type HomeBillingPeopleListResultV1, type HomeAccountPickerRowV1, type HomeAccountRowV1, type HomeAccountSearchScopeV1, type HomeAuthenticationPolicyReadV1, type HomeBillingPlanCancelInputV1, type HomeBillingPlanCancelResultV1, type HomeBillingPlanSetInputV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { HomeBillingQueueIssueV1Schema, homeBillingIssueResyncs, isHomeBillingEvidenceIssue, type HomeBillingQueueCountsV1, type HomeBillingQueueIssueV1, type HomeBillingQueueListResultV1 } from '@happier-dev/protocol/home/governance';
@@ -39,7 +39,7 @@ import {
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
 import { publishHomeWorkerWake } from "@/app/workers/homeWorkerWake";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
-import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
+import { applyUsageGrantInTx, applyUsageGrantsInTx, publishUsageGrantChangesInTx, readUsageResetRequestInTx, usageResetRequestId, RESETTABLE_USAGE_METRICS, USAGE_GRANT_BATCH_OWNER_CHUNK_SIZE, type ResettableUsageMetric } from "@/app/plans/usageGrants";
 import { readAccountEntitlementPageInTx, readHostedAccountLimitsInTx } from "@/app/plans/accountPlanEntitlement";
 import { countEligibleBulkQuotaRecipientsInTx, readAccountEntitlementSqlRowsInTx, readEffectiveAccountPlanPageInTx, readProjectedEffectiveAccountPlanIdInTx } from "@/app/plans/accountEntitlementSql";
 import { resolveAccountQuotaOwner } from "@/app/plans/accountQuotaOwner";
@@ -126,6 +126,7 @@ export type HomeGovernanceRejectionCode =
     | "home_billing_invalid_meter"
     | "home_billing_invalid_plan"
     | "home_billing_provider_managed"
+    | "home_billing_plan_changed"
     | "home_billing_operation_unsupported"
     | "home_billing_provider_unavailable"
     | "home_billing_batch_conflict"
@@ -381,13 +382,17 @@ export async function readHomeBillingPersonInTx(tx: Tx, input: Readonly<{
         ...(retrySubscriptionId ? { polarRefundRetrySubscriptionId: retrySubscriptionId } : {}),
         effective: { planId: account.effectivePlanId, source: account.effectivePlanSource,
             endsAt: account.effectivePlanEndsAt?.getTime() ?? null },
-        manualGrant: manualGrant ? { planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null } : null,
+        manualGrant: manualGrant ? {
+            grantId: manualGrant.grantId, planId: manualGrant.planId, endsAt: manualGrant.endsAt?.getTime() ?? null,
+        } : null,
         ...(providerAfterGrant ? { providerPlanAfterGrantEnds: providerAfterGrant.planId } : {}),
         ...(polarCancellationPlans ? { polarCancellationPlans } : {}),
         providerFactsVerified: provider.verified,
         providerPlans: provider.verified ? provider.candidates.map((candidate) => ({
             planId: candidate.planId, source: candidate.source,
             ...(candidate.interval && { interval: candidate.interval }),
+            ...(candidate.renews && candidate.nextInterval && { nextInterval: candidate.nextInterval }),
+            ...(candidate.renews && candidate.nextPlan && { nextPlan: candidate.nextPlan }),
             endsAt: candidate.endsAt?.getTime() ?? null, renews: candidate.renews,
         })) : [],
         quota,
@@ -532,6 +537,7 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
     meter: string;
     amount: number;
     reason?: string;
+    key?: string;
     env: NodeJS.ProcessEnv;
     now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{ grantId: string; expiresAt: number }>>> {
@@ -544,12 +550,17 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
     }
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const requestId = usageResetRequestId('grant', input.actorAccountId, target.id, input.key);
+    if (requestId !== undefined) {
+        const replay = await readUsageResetRequestInTx(tx, requestId);
+        if (replay) return { status: "ok", result: { grantId: replay.id, expiresAt: replay.expiresAt!.getTime() } };
+    }
     const limits = await readHostedAccountLimitsInTx(tx, target.id, input.env, input.now, { includeVoiceBilling: false });
     if (!limits.ok) return { status: "rejected", code: "home_billing_quota_unavailable" };
     const owner = resolveAccountQuotaOwner(target.id, limits.teamPool?.teamId ?? null, input.meter);
     const grant = await applyUsageGrantInTx(tx, {
         ...owner,
-        meter: input.meter, amount: input.amount, now: input.now,
+        meter: input.meter, amount: input.amount, now: input.now, requestId,
     });
     await recordHomeAdministrationEventInTx(tx, {
         actor: { kind: "account", accountId: input.actorAccountId },
@@ -562,17 +573,12 @@ export async function grantHomeBillingResetInTx(tx: Tx, input: Readonly<{
 }
 
 /** Admit the Polar change or apply a local grant and its effective billing state in one transaction. */
-export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: Readonly<{
+export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: HomeBillingPlanSetInputV1 & Readonly<{
     actorAccountId: string;
-    accountId: string;
-    planId: string;
-    effectiveAt?: "now" | "renewal";
-    reason?: string;
-    endsAt?: number | null;
     env: NodeJS.ProcessEnv;
     now: Date;
 }>): Promise<HomeGovernanceResult<Readonly<{ kind: "grant"; grantId: string; providerRecoveryNeeded: boolean }>
-    | Readonly<{ kind: "polar"; accountId: string }>>> {
+    | Readonly<{ kind: "polar"; accountId: string; effectiveAt: NonNullable<HomeBillingPlanSetInputV1["effectiveAt"]> }>>> {
     const actor = await readHomeGovernanceAccountInTx(tx, input.actorAccountId);
     if (!actor || !resolveHomeGovernanceAuthority(actor).manageHomeSettings) {
         return { status: "rejected", code: "home_governance_forbidden" };
@@ -586,15 +592,14 @@ export async function prepareHomeBillingPlanSetInTx(tx: Tx, input: Readonly<{
         select: { id: true, ...providerPlanProjectionSelect } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
     const provider = await readProviderPlanCandidatesInTx(tx, target.id, input.now, target);
-    if (provider.candidates.some((candidate) => candidate.source === "polar")
-        || (!provider.verified && target.planSource === "polar")) {
-        return input.endsAt == null
-            ? { status: "ok", result: { kind: "polar", accountId: target.id } }
-            : { status: "rejected", code: "home_billing_provider_managed" };
+    const hasPolar = provider.candidates.some((candidate) => candidate.source === "polar")
+        || (!provider.verified && target.planSource === "polar");
+    if (input.effectiveAt !== undefined || input.reviewedSource !== undefined) {
+        return hasPolar && input.effectiveAt !== undefined && input.endsAt === undefined
+            ? { status: "ok", result: { kind: "polar", accountId: target.id, effectiveAt: input.effectiveAt } }
+            : { status: "rejected", code: "home_billing_plan_changed" };
     }
-    if (input.effectiveAt === "renewal") {
-        return { status: "rejected", code: "home_billing_provider_managed" };
-    }
+    if (hasPolar) return { status: "rejected", code: "home_billing_plan_changed" };
     if (!provider.verified && (target.planSource === "app_store" || target.planSource === "play"
         || provider.candidates.some((candidate) => candidate.source === "app_store" || candidate.source === "play"))) {
         return { status: "rejected", code: "home_billing_provider_unavailable" };
@@ -639,6 +644,11 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     }
     const target = await tx.account.findUnique({ where: { id: input.accountId }, select: { id: true, planSource: true } });
     if (!target) return { status: "rejected", code: "home_account_not_found" };
+    const grantId = input.grantId;
+    if (grantId !== undefined && (input.target === "polar" || input.subscriptionId !== undefined
+        || input.retryRefundForSubscriptionId !== undefined)) {
+        return { status: "rejected", code: "home_billing_operation_unsupported" };
+    }
     if (input.retryRefundForSubscriptionId !== undefined) {
         if (input.target !== 'polar' || !input.refundLastOrder || input.timing === 'period_end') {
             return { status: "rejected", code: "home_billing_operation_unsupported" };
@@ -651,19 +661,27 @@ export async function prepareHomeBillingPlanCancellationInTx(tx: Tx, input: Home
     }
     // A named subscription is Polar's, so it never ends a Home grant in its place.
     if (input.target === 'polar') return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
-    if (input.target === undefined
+    if (input.target === undefined && grantId === undefined
         && (input.subscriptionId !== undefined || target.planSource === 'polar' || await hasPolarProviderCandidateInTx(tx, target.id, input.now))) {
         return { status: 'ok', result: { kind: 'polar', accountId: target.id } };
     }
-    const active = await tx.planGrant.count({ where: activePlanGrantWhere(target.id, input.now) });
-    if (active === 0 && target.planSource !== "manual") {
+    const activeGrants = activePlanGrantWhere(target.id, input.now);
+    if (grantId === undefined && target.planSource !== "manual"
+        && await tx.planGrant.count({ where: activeGrants }) === 0) {
         return { status: "rejected", code: "home_billing_provider_managed" };
     }
     if (input.refundLastOrder || input.timing === "period_end") {
         return { status: "rejected", code: "home_billing_operation_unsupported" };
     }
-    const revoked = await tx.planGrant.updateMany({ where: { accountId: target.id, revokedAt: null },
-        data: { revokedAt: input.now } });
+    const revoked = await tx.planGrant.updateMany({
+        where: grantId === undefined
+            ? { accountId: target.id, revokedAt: null }
+            : { ...activeGrants, id: grantId },
+        data: { revokedAt: input.now },
+    });
+    if (grantId !== undefined && revoked.count === 0) {
+        return { status: "rejected", code: "home_billing_plan_changed" };
+    }
     const reconciled = await reconcileLocalBillingInTx(tx, target.id, { env: input.env, now: input.now });
     await recordHomeAdministrationEventInTx(tx, {
         actor: { kind: "account", accountId: input.actorAccountId },

@@ -18,6 +18,7 @@ export function createAdmittedWorkflowSessionHost(
   deps: Parameters<typeof createProductionFreshWorkflowSessionConversation>[0],
   /** This Machine's own registered installation, as its daemon holds it. */
   sessionCreationInstallation?: Parameters<typeof runObservedWorkflowSessionStartup>[1]['sessionCreationInstallation'],
+  cleanupOnFailure: () => Promise<void> = async () => {},
 ) {
   const scope = { accountId: readAccountIdFromToken(deps.credentials.token) ?? 'account-1', machineId: deps.machineId };
   const operations = createHostActionOperationRuntime({ machineId: deps.machineId,
@@ -48,7 +49,7 @@ export function createAdmittedWorkflowSessionHost(
       observeOperation: (target, options) => operations.handlers.getV2({ operationId: target.operationId,
         ...(options.waitForTerminal ? { waitForTerminal: true } : {}),
         ...(options.includeSetupReview ? { includeSetupReview: true } : {}) }, options.signal ? { signal: options.signal } : undefined),
-      cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure: async () => {},
+      cancelOperation: async target => operations.runner.cancel(scope, target.operationId), cleanupOnFailure,
     })),
   } satisfies Pick<Parameters<typeof createProductionFreshWorkflowSessionConversation>[0], 'action' | 'sessionStartup'>;
 }
@@ -56,8 +57,9 @@ export function createAdmittedWorkflowSessionHost(
 export function createAdmittedFreshWorkflowSessionConversation(
   deps: Parameters<typeof createProductionFreshWorkflowSessionConversation>[0],
   sessionCreationInstallation?: Parameters<typeof createAdmittedWorkflowSessionHost>[1],
+  cleanupOnFailure?: Parameters<typeof createAdmittedWorkflowSessionHost>[2],
 ): ReturnType<typeof createProductionFreshWorkflowSessionConversation> {
-  const create = createProductionFreshWorkflowSessionConversation({ ...deps, ...createAdmittedWorkflowSessionHost(deps, sessionCreationInstallation) });
+  const create = createProductionFreshWorkflowSessionConversation({ ...deps, ...createAdmittedWorkflowSessionHost(deps, sessionCreationInstallation, cleanupOnFailure) });
   return input => create({ ...input,
     startupAuthorization: input.startupAuthorization ?? { principal: { kind: 'host' }, admittedPermissionCeiling: 'yolo' },
     origin: { kind: 'direct', ...input.origin,

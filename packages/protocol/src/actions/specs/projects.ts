@@ -1,5 +1,6 @@
+import { readRecord } from '../../inputs/inputRecords.js';
 import { phrase } from './approvalPhrase.js';
-import { readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
+import { ProjectDefaultsApprovalHistorySchema, readReplacedDefaultsApprovalReference } from './governanceDefaultsApproval.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { OpenProjectInputV1Schema, OpenProjectResultV1Schema } from '../../projects/openProjectV1.js';
@@ -44,6 +45,11 @@ export const ProjectsListInputSchema = lazyZodSchema(() => z.strictObject({
   /** Also list folders only a Session brought, not yet added by the person ("From your sessions"). */
   includeUnlisted: z.optional(z.boolean()),
   includeKeywordListIds: z.optional(z.boolean()),
+}));
+
+const ProjectOrganizationApprovalHistorySchema = lazyZodSchema(() => z.strictObject({
+  projectRef: ProjectOrganizationUpdateInputV1Schema.shape.projectRef,
+  sessionDefaults: z.optional(ProjectDefaultsApprovalHistorySchema),
 }));
 
 function createProjectContextActionSpecs() {
@@ -174,9 +180,18 @@ function createProjectContextActionSpecs() {
     // replaced whole, so a cleared or left-out profile reads too: null falls back to the person's own Account settings,
     // left out to whatever other defaults apply (SEC-REVIEW-UISYS-J12-APPROVAL-CARD-1222 F1, F2).
     approvalPresentation: {
-      referenceForField: (path, value, _input, parent) => path === 'projectRef' && typeof value === 'object' && value !== null
+      retainInputOnSettlement: true,
+      inputSchema: lazyZodSchema(() => z.union([ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationApprovalHistorySchema])),
+      projectInput: (input, context) => {
+        if (!context?.settlement) return input;
+        const { projectRef, sessionDefaults } = ProjectOrganizationUpdateInputV1Schema.parse(input);
+        return ProjectOrganizationApprovalHistorySchema.parse({ projectRef, sessionDefaults });
+      },
+      referenceForField: (path, value, input, parent) => path === 'projectRef' && typeof value === 'object' && value !== null
         && 'projectKey' in value && typeof value.projectKey === 'string' ? { kind: 'project', id: value.projectKey }
-        : path === 'sessionDefaults.defaults.[]' ? readReplacedDefaultsApprovalReference(value, parent)
+        : path === 'sessionDefaults.defaults.[]'
+          ? readReplacedDefaultsApprovalReference(value, readRecord(input).expectedRevision !== undefined ? parent : undefined)
+        : path === 'sessionDefaults.defaults.startAsPresetId' && typeof value === 'string' ? { kind: 'launchProfile', id: value }
         : path !== 'sessionDefaults.defaults.approvalProfileId' ? undefined
         : value === undefined ? { kind: 'approvalProfile', id: null, unset: 'notSet' }
         : value === null || typeof value === 'string' && value.trim() ? { kind: 'approvalProfile', id: value, unset: 'accountSettings' } : undefined,
@@ -189,6 +204,7 @@ function createProjectContextActionSpecs() {
         { path: 'environmentBinding', title: 'Environment binding name and Saved Secret reference (null to remove)', widget: 'json' },
         { path: 'sessionDefaults', title: 'projects.pages.defaults', widget: 'json' },
         { path: 'sessionDefaults.defaults', title: 'approvals.projectFields.yourDefaults', widget: 'json' },
+        { path: 'sessionDefaults.defaults.startAsPresetId', title: 'newSession.wizardSection.startAs', widget: 'text' },
         { path: 'sessionDefaults.defaults.preferredLocalCheckout', title: 'approvals.projectFields.checkout', widget: 'text' },
       ] },
     },
@@ -257,7 +273,7 @@ function createProjectContextActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'projects.list', approval: {result: 'required'},
+    id: 'projects.list', toolExposure: { mcp: 'direct' }, approval: {result: 'required'},
     bindings: { mcpToolName: 'projects_list', voiceClientToolName: 'projects_list' },
     title: 'List projects',
     sideEffectClass: 'read',

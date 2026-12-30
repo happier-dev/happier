@@ -7,6 +7,7 @@ import { ReviewNewRoundRefusalV1Schema, type ReviewNewRoundRefusalV1 } from '@ha
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
+import type { ExpandableItemHeaderState } from '@/components/ui/lists/ExpandableItem';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Modal } from '@/modal';
@@ -17,12 +18,13 @@ import type {
   CustomModalInjectedProps,
 } from '@/modal/types';
 import { t } from '@/text';
-import { ReviewCostConsentRows, type ReviewCostConsentText } from '../start/ReviewCostConsentRows';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { useSessionProjectScmSummarySnapshot, useWorkspaceScmSummarySnapshot } from '@/sync/store/scmHooks';
 import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { REVIEW_CREW_WORDS, type ReviewRoundCrew } from '../reviewRoundReviewers';
+import { ExecutionRunProfileOptionFields, ExecutionRunProfileOptionsDisclosure } from '@/components/sessions/runs/launcher/ExecutionRunLauncherOptions';
 
 /** A reviewer of the round being repeated, with what happens to it in the new round (from the round owner). */
 export type ReviewNewRoundReviewer = Readonly<{
@@ -32,13 +34,13 @@ export type ReviewNewRoundReviewer = Readonly<{
   /** Null while the round's owner has not said yet (its preview is loading or its Machine did not answer). */
   continuity: 'continues' | 'continues_saved_work' | 'fresh' | 'asked_again' | 'unavailable' | null;
   required?: boolean;
-  costConsent?: ReviewCostConsentText;
   /** Its model on a chip that picks another Agent or model for the new round; absent for a person. */
   engine?: React.ReactNode;
+  profileOptions?: Omit<React.ComponentProps<typeof ExecutionRunProfileOptionFields>, 'editable'>;
 }>;
 
-export type ReviewNewRoundStart = (costConsent: boolean) => Promise<
-  Readonly<{ ok: true } | { ok: false; message: string } | { ok: false; returnedToOffer: true }>
+export type ReviewNewRoundStart = () => Promise<
+  Readonly<{ ok: true } | { ok: false; message: string | null } | { ok: false; returnedToOffer: true }>
 >;
 
 export function projectReviewNewRoundStart(result: { ok: true } | { ok: false; errorCode: string },
@@ -90,6 +92,8 @@ type ReviewNewRoundDialogProps = CustomModalInjectedProps &
     retrying?: readonly string[];
     /** The retry runs every reviewer of the round, so no "others" keep their results ("Retry both"). */
     retryingEveryone?: boolean;
+    /** Who runs in the new round: reviewers, testers or both. */
+    crew?: ReviewRoundCrew;
     pullRequest?: ReviewNewRoundPullRequest;
   }>;
 
@@ -119,31 +123,26 @@ function sentenceStart(label: string | null): string | undefined {
 export function ReviewNewRoundDialog(
   props: ReviewNewRoundDialogProps,
 ): React.ReactElement {
-  const [acceptedCosts, setAcceptedCosts] = React.useState<ReadonlySet<string>>(() => new Set());
-  const costs = props.reviewers.flatMap(reviewer => reviewer.costConsent ? [{ id: reviewer.id, engine: reviewer.label,
-    ...reviewer.costConsent, accepted: acceptedCosts.has(reviewer.id), onAcceptedChange: (accepted: boolean) =>
-      setAcceptedCosts(previous => { const next = new Set(previous); if (accepted) next.add(reviewer.id); else next.delete(reviewer.id); return next; }) }] : []);
-  const costsAccepted = costs.every(cost => cost.accepted);
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState<string | null>(null);
   const { onStart, onClose } = props;
   const retried = props.retrying && props.retrying.length > 0 ? props.retrying : null;
   // Strings, so a caller's new array of the same names does not publish new chrome.
+  const crew = props.crew ?? 'reviewers';
   const title = !retried ? t('reviewWalkthrough.detail.newRound') : retried.length === 1
-    ? t('reviewWalkthrough.detail.retryReviewer', { name: retried[0]! }) : t('reviewWalkthrough.detail.retryUnfinished', { count: retried.length });
+    ? t('reviewWalkthrough.detail.retryReviewer', { name: retried[0]! }) : t(REVIEW_CREW_WORDS.retry[crew], { count: retried.length });
   const unavailable = Boolean(props.reason);
-  const subtitle = t(!retried ? props.pullRequest ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : 'reviewWalkthrough.detail.newRoundDescription'
-    : props.retryingEveryone && retried.length > 1 ? 'reviewWalkthrough.detail.retryRoundDescriptionAll'
-      : retried.length === 1 ? 'reviewWalkthrough.detail.retryRoundDescription' : 'reviewWalkthrough.detail.retryRoundDescriptionMany');
+  const subtitle = t(!retried ? props.pullRequest && crew === 'reviewers' ? 'reviewWalkthrough.detail.newRoundPullRequestDescription' : REVIEW_CREW_WORDS.newRoundDescription[crew]
+    : REVIEW_CREW_WORDS[props.retryingEveryone && retried.length > 1 ? 'retryAllDescription'
+      : retried.length === 1 ? 'retryOneDescription' : 'retryManyDescription'][crew]);
   const start = React.useCallback(async () => {
     setBusy(true);
     setFailure(null);
-    const result = await onStart(costs.length > 0 && costsAccepted);
-    setAcceptedCosts(new Set());
+    const result = await onStart();
     setBusy(false);
     if (result.ok || 'returnedToOffer' in result) onClose();
     else setFailure(result.message);
-  }, [costs.length, costsAccepted, onClose, onStart]);
+  }, [onClose, onStart]);
   const chrome = React.useMemo(
     (): CustomModalChromeCardConfig => ({
       kind: 'card',
@@ -175,7 +174,7 @@ export function ReviewNewRoundDialog(
             testID="review-new-round:start"
             title={t('reviewWalkthrough.detail.startRound')}
             loading={busy}
-            disabled={busy || props.ready === false || !costsAccepted}
+            disabled={busy || props.ready === false}
             onPress={() => {
               void start();
             }}
@@ -183,7 +182,7 @@ export function ReviewNewRoundDialog(
         </ModalCardFooterActions>
       ),
     }),
-    [busy, costsAccepted, failure, onClose, props.ready, start, subtitle, title, unavailable],
+    [busy, failure, onClose, props.ready, start, subtitle, title, unavailable],
   );
   useModalCardChrome(props.setChrome, chrome);
   return (
@@ -196,10 +195,11 @@ export function ReviewNewRoundDialog(
         diagnosticCode={props.reasonCode}
         {...(props.onRetry ? { action: { label: t('common.retry'), testID: 'review-new-round:retry', onPress: props.onRetry } } : {})} /> : null}
       <ItemGroup header="none" testID="review-new-round:reviewers">
-        {props.reviewers.map((reviewer) => (
-          <Item
-            key={reviewer.id}
-            testID={`review-new-round:reviewer:${reviewer.id}`}
+        {props.reviewers.map((reviewer) => {
+          const id = `review-new-round:reviewer:${reviewer.id}`;
+          const renderRow = (headerProps?: ExpandableItemHeaderState['headerProps']) => <Item
+            {...headerProps}
+            testID={headerProps ? `${id}:header` : id}
             title={reviewer.label}
             icon={reviewer.mark ?? undefined}
             // While the preview reads, the row says it is being checked where "starts fresh" lands (U8 R7 R6c).
@@ -215,10 +215,13 @@ export function ReviewNewRoundDialog(
                 {continuityLabel(reviewer)}
               </Text>
             ))}
-          />
-        ))}
+          />;
+          return reviewer.profileOptions ? <ExecutionRunProfileOptionsDisclosure key={reviewer.id} testID={id}
+            header={({ headerProps }) => renderRow(headerProps)}>
+            <ExecutionRunProfileOptionFields {...reviewer.profileOptions} editable={!busy} />
+          </ExecutionRunProfileOptionsDisclosure> : <React.Fragment key={reviewer.id}>{renderRow()}</React.Fragment>;
+        })}
       </ItemGroup>
-      <ReviewCostConsentRows costs={costs} disabled={busy} />
       {props.pullRequest ? <UnpushedWorkNote pullRequest={props.pullRequest} /> : null}
       <Text variant="body" style={styles.note}>
         {t('reviewWalkthrough.detail.newRoundNote', {

@@ -47,6 +47,7 @@ import { ITEM_ROW_PADDING_HORIZONTAL } from './itemDensityMetrics';
 import { SectionLeadingColumnProvider, useIsInsideItemSection } from './sectionLeadingColumn';
 import { BarePageContentInsetContext, BareRowBleedContext, SectionRowBleedContext } from './bareRowBleed';
 import {
+    HAPPIER_CHOICE_ROW_METRICS,
     HappierItemGroupBehavior,
     HappierItemGroupSelectionContext,
     HappierPageSectionDefaultSurfaceContext,
@@ -136,8 +137,9 @@ export interface ItemGroupProps {
     /**
      * `sheet` (default) draws the shared card. `none` lays the children out on the page with the same
      * insets and no card, for a section whose content is its own surface (action tiles, a button row).
+     * `choices`: a flow sheet's rows beside a choice list (`HappierRadioChoiceList` rows), in that list's own box.
      */
-    surface?: 'sheet' | 'none';
+    surface?: 'sheet' | 'none' | 'choices';
     /**
      * The density of every row in this section. Row height follows content: a long index-style list of
      * single-line rows (shortcuts, languages) is `compact`; leave it unset for rows that carry a
@@ -353,6 +355,14 @@ const stylesheet = StyleSheet.create((theme) => {
             marginHorizontal: -PAGE_LIST_METRICS.rowPaddingHorizontalPx,
             marginBottom: 0,
         },
+        choicesFrame: {
+            marginHorizontal: 0,
+            marginBottom: 0,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: theme.colors.border.default,
+            borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx,
+            overflow: 'hidden',
+        },
         pageSheet: {
             marginHorizontal: Platform.select(ITEM_GROUP_CONTENT_MARGIN_HORIZONTAL_PX),
             // IMPORTANT: allow popovers to overflow the sheet (as the grouped card does).
@@ -415,6 +425,7 @@ const ItemGroupSharedCardBody = React.memo(function ItemGroupSharedCardBody(prop
     if (props.bare) {
         return (
             <View
+                accessibilityRole={Platform.OS === 'web' ? undefined : props.accessibilityRole}
                 accessibilityLabel={props.accessibilityLabel}
                 aria-label={Platform.OS === 'web' ? props.accessibilityLabel : undefined}
                 role={itemGroupWebRole(props.accessibilityRole, props.accessibilityLabel)}
@@ -745,26 +756,25 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     const sectionRhythm = usePageSectionRhythm();
     const columnRhythm = inspector || sectionRhythm === 'column';
     // An inline description is the title row's meta: only a page section with a plain title and a short phrase has one,
-    // in a column with room for it beside the title. A phone's column has none: the phrase would wrap onto a line of its
-    // own and read as a lower-case fragment, so there it is the section's description, a sentence under the title (R4-12).
+    // in a column with room for it beside the title. A phone's column has none, and leaves it out: the section there is its
+    // title and count (labs machine-surfaces b1, b3, b4 at 390). A fact the phone needs is a `below` description.
     const wantsInlineDescription = descriptionPlacement === 'inline' && isPage && typeof title === 'string' && Boolean(description);
     const inlineDescription = wantsInlineDescription && !isHappierPageRowNarrow(pageFrameWidthPx);
-    const belowDescription = wantsInlineDescription && !inlineDescription && typeof description === 'string'
-        ? description.charAt(0).toLocaleUpperCase() + description.slice(1) : description;
     const renderPageDescription = (content: React.ReactNode) => (
         <Text style={[styles.pageDescription, inspector ? styles.pageDescriptionInspector : null]}>{content}</Text>
     );
     // Only page sections that choose no surface take it: menus and pickers opened from the pane reset to
     // grouped rows, and a section laid out as its own surface (`none`) stays as it is.
-    const surface = surfaceProp ?? 'sheet';
+    const inChoicesFrame = surfaceProp === 'choices';
+    const surface = surfaceProp === 'choices' ? 'sheet' : surfaceProp ?? 'sheet';
     const hasRows = React.Children.toArray(children).length > 0;
-    const flatSheet = surfaceProp === undefined && isPage && defaultSurface === 'flat';
+    const flatSheet = isPage && (inChoicesFrame || (surfaceProp === undefined && defaultSurface === 'flat'));
     // A flat page section in a side pane (Session Info) keeps the pane's text edge, not a page's optical inset.
-    const sidePaneFlat = sidePaneTextEdge && flatSheet;
+    const sidePaneFlat = sidePaneTextEdge && flatSheet && !inChoicesFrame;
     const enclosingSection = useHappierPageSection();
     // A flat section among another section's rows keeps those rows' edge; one that adds no inset otherwise is flush.
     const nestedInRows = flatSheet && nested && enclosingSection !== null;
-    const flatEdge = nestedInRows ? 'rows' : contained || nested ? 'flush' : 'page';
+    const flatEdge = inChoicesFrame ? 'page' : nestedInRows ? 'rows' : contained || nested ? 'flush' : 'page';
     const resolvedAccessibilityLabel = accessibilityLabel ?? (typeof title === 'string' ? title : undefined);
     // Bare rows in a contained scope (a widget body or flow, grouped or page) bleed by their own padding: their
     // marks and titles keep the column's edge (the frame header's mark, a flow's Name and section titles), while
@@ -790,7 +800,8 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
     // Free content in that bare page section (a fact strip, a note) stands where its rows' text and its title stand.
     const pageContentInsetPx = isPage && surface === 'none' && !wantsColumns && !bleedRows && !sidePaneBare
         ? rowPaddingPx - rowBleedPx : 0;
-    const resolvedContainerStyle = contained || nested ? [styles.containedContent, containerStyle] : containerStyle;
+    const resolvedContainerStyle = inChoicesFrame ? [styles.choicesFrame, containerStyle]
+        : contained || nested ? [styles.containedContent, containerStyle] : containerStyle;
     // A section on a popover, menu or its phone sheet, carded or not: a floating surface draws no card, so
     // both take the menu anatomy and every row there shares the menu's text edge (a flat group kept the
     // grouped margin and sat 12 px in from the carded rows beside it). A column grid, a virtualized chunk
@@ -879,7 +890,7 @@ export const ItemGroup = React.memo<ItemGroupProps>((props) => {
                                 {inlineDescription ? <Text style={styles.pageDescriptionInline}>{description}</Text> : null}
                             </View>
                         ) : title}
-                        description={inlineDescription ? undefined : typeof belowDescription === 'string' ? belowDescription : belowDescription ? renderPageDescription(belowDescription) : undefined}
+                        description={wantsInlineDescription ? undefined : typeof description === 'string' ? description : description ? renderPageDescription(description) : undefined}
                         action={action ?? undefined}
                         actionLayout={actionLayout}
                         columnWidthPx={pageFrameWidthPx}

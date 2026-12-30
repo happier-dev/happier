@@ -122,7 +122,7 @@ export const TERMINAL_MOVES: ReadonlyArray<{ id: string; title: string; body: st
     {
         id: 'terminal-first',
         title: 'Start in the terminal',
-        body: 'Run `happier` in a repository and you get the default agent with the app attached. `happier codex`, `happier opencode`, `happier antigravity` and the rest of the registry are the same thing pointed at a different CLI. You are in your own terminal, in your own shell, with your own aliases; the app is watching.',
+        body: 'Run `happier` in a repository and you get the default agent with the app attached. Use `happier codex` or `happier opencode` to work in those agents’ terminals and follow the session in the app. You can also start and follow managed sessions in Happier with agents such as Kimi Code or Antigravity.',
     },
     {
         id: 'app-first',
@@ -149,4 +149,4 @@ export const TERMINAL_CATCH: ReadonlyArray<string> = [
 ];
 
 /** The one link this page makes into the docs, labelled as a configuration reference. */
-export const TERMINAL_DOCS_URL = 'https://docs.happier.dev/features/attach-to-session';
+export const TERMINAL_DOCS_URL = 'https://docs.happier.dev/sessions/attach-to-session';

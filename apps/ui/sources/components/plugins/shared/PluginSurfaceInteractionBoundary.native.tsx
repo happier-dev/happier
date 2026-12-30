@@ -4,6 +4,7 @@ import { AccessibilityInfo, StyleSheet, TextInput, View } from 'react-native';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PluginMachineExecutionChipPlacePendingContext } from '@/components/settings/machines/pluginMachineExecutionChipFit';
+import { PluginPageCanvasChromeContext } from '@/components/plugins/pages/pluginPageNavigationContext';
 import {
     PluginSurfaceCompanionContext,
     PluginSurfaceInteractionAvailabilityContext,
@@ -49,6 +50,8 @@ export function PluginSurfaceInteractionBoundary(
     const companion = React.useContext(PluginSurfaceCompanionContext);
     const pageIdentity = React.useContext(PluginSurfacePageHeaderContext);
     const machineRecovery = React.useContext(PluginSurfaceMachineRecoveryContext);
+    // On a canvas page this line is the topmost row, so it keeps clear of the control the host places over the page's end.
+    const canvasHeaderEndInsetPx = React.useContext(PluginPageCanvasChromeContext)?.headerEndInsetPx;
     // A body with nothing cached claims the offline notice as its one line; the boundary then draws none. It is offered
     // whenever the boundary would draw that line: offline, or its Machine unreachable while the surface is still enabled.
     // A source still connecting is resolving: the surface waits inert and says nothing is offline.
@@ -128,14 +131,19 @@ export function PluginSurfaceInteractionBoundary(
             style={styles.root}
         >
             {!offlineNotice.nothingLoaded && machineRecovery && !companion && !offlineClaim.claimed ? (
-                <SurfaceStateCard
-                    testID={`plugin-surface-machine-unavailable:${props.surfaceId}`}
-                    kind="unavailable" size="line"
-                    title={offlineNotice.title}
-                    reason={offlineNotice.reason}
-                    action={machineRecovery.primary}
-                    secondaryAction={machineRecovery.chooseMachine}
-                />
+                <View
+                    testID={`plugin-surface-machine-line:${props.surfaceId}`}
+                    style={canvasHeaderEndInsetPx ? { marginRight: canvasHeaderEndInsetPx } : undefined}
+                >
+                    <SurfaceStateCard
+                        testID={`plugin-surface-machine-unavailable:${props.surfaceId}`}
+                        kind="unavailable" size="line"
+                        title={offlineNotice.title}
+                        reason={offlineNotice.reason}
+                        action={machineRecovery.primary}
+                        secondaryAction={machineRecovery.chooseMachine}
+                    />
+                </View>
             ) : null}
             <View
                 testID={`plugin-surface-snapshot:${props.surfaceId}`}
@@ -177,7 +185,7 @@ export function PluginSurfaceInteractionBoundary(
                     style={styles.loadedRuntimeMarker}
                 />
             ) : null}
-            {!props.enabled && !resolving && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
+            {!props.enabled && !companion && !resolving && !offlineNotice.nothingLoaded && !machineRecovery && !offlineClaim.claimed ? (
                 <View
                     testID={`plugin-surface-offline-summary:${props.surfaceId}`}
                     accessible

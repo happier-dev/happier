@@ -34,7 +34,7 @@ it('names Home in an unpinned draft when there is no scoped record context', asy
         <SideChatContextChip pinTitle={{ current: null }} scope={{ serverId: 'home', accountId: 'account' }} />
       </CurrentRouteLocationProvider>,
     ));
-    expect(container.querySelector('[data-testid="side-chat-window-context"]')?.textContent).toBe(t('common.home'));
+    expect(container.querySelector('[data-testid="side-chat-window-context"]')?.textContent).toBe(`${t('sideChat.followsScreen')}${t('common.home')}`);
   } finally {
     await act(async () => root.unmount());
     container.remove();
@@ -122,7 +122,7 @@ it('shows the saved record pin when reopening an existing Side Chat without a ne
     // The pinned record is not mounted here: the chip says so instead of reading as a live target.
     expect(context()).toBe(`${t('projects.groups.pinned')}${t('sideChat.notOnScreen')}`);
     await act(async () => putSession('different-home'));
-    expect(context()).toBe(t('common.home'));
+    expect(context()).toBe(`${t('sideChat.followsScreen')}${t('common.home')}`);
   } finally {
     await act(async () => root.unmount());
     storage.setState(previous);
@@ -248,16 +248,16 @@ it('says whose turns read the screen: nobody for a viewer, only this person on a
       </CurrentRouteLocationProvider>,
     ));
     // The owner's own Session: only the place it follows.
-    expect(chip()).toBe(t('common.home'));
+    expect(chip()).toBe(`${t('sideChat.followsScreen')}${t('common.home')}`);
     expect(note()).toBeNull();
     // Access this device has not read yet is not a fact about who sees the screen.
     await act(async () => put({ access: null }));
-    expect(chip()).toBe(t('common.home'));
+    expect(chip()).toBe(`${t('sideChat.followsScreen')}${t('common.home')}`);
     await act(async () => put({ accessLevel: 'view' }));
     expect(chip()).toBe(t('sideChat.screenNotShared'));
     expect(note()).toBeNull();
     await act(async () => put({ accessLevel: 'edit' }));
-    expect(chip()).toBe(t('common.home'));
+    expect(chip()).toBe(`${t('sideChat.followsScreen')}${t('common.home')}`);
     expect(note()).toBe(t('sideChat.onlyYourTurns'));
     const owned = createSessionFixture({ id: address.sessionId, serverId: scope.serverId });
     await act(async () => put({ metadata: { ...owned.metadata!, bot: { kind: 'bot' } } }));

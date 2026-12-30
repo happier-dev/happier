@@ -41,7 +41,9 @@ export function useScmIncludeCoAuthoredBy(): boolean {
   return useOptionalPluginUiPresentationHost()?.useScmIncludeCoAuthoredBy?.() === true;
 }
 export { useHostTaskShareSheet, type HostTaskShareRef, type HostTaskShareSheet } from './taskShareSheet.public.js';
+export { useHostTaskOwnWork, type HostTaskOwnWork } from './taskOwnWork.public.js';
 export { useHostPeopleDirectory, type HostPeopleDirectory, type HostPeopleDirectoryRequest, type HostPerson } from './peopleDirectory.public.js';
+export { useHostChangedFilesDisplay, type HostChangedFilesDisplay, type HostChangedFilesTreeRow } from './changedFilesDisplay.public.js';
 export { useFindSurfaceRegistration, type FindSurfaceRegistration } from './find.public.js';
 export { useWidgetAreaPort, type PluginUiWidgetAreaPortV1 } from './widgetArea.public.js';
 export { useHostDatabaseWorkbench, type HostDatabaseWorkbench, type HostDatabaseActivityResource, type HostDatabaseLastLook, type WorktreeServiceDatabaseTarget } from './databaseWorkbench.public.js';
@@ -249,7 +251,7 @@ type ReviewPublicationEvidence = Readonly<{ supportedVerdicts: readonly Publicat
   | Readonly<{ status: 'current'; roundOrdinal: number; reviewedHead: string; blockedReason?: undefined;
       quality?: ReviewPrRoundQualityV1; range?: ScmRevisionRangeV1; walkthrough?: readonly ReviewPublicationWalkthroughStopV1[] }>
   | Readonly<{ status: 'moved'; roundOrdinal: number; reviewedHead: string; blockedReason: 'reviewMoved'; quality?: undefined; range?: undefined; walkthrough?: undefined }>
-  | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown' | 'selectionUnavailable';
+  | Readonly<{ status: 'unknown'; roundOrdinal: number | undefined; reviewedHead?: string; blockedReason?: 'reviewHeadUnknown' | 'reviewRoundUnavailable' | 'selectionUnavailable';
       quality?: undefined; range?: undefined; walkthrough?: undefined }>
 );
 
@@ -344,6 +346,9 @@ export function useHappierReviewPublicationPreview(
     const errorCode = outcome?.errorCode;
     if (errorCode === 'review_publication_head_moved' && roundOrdinal !== undefined && reviewedHead) {
       return { status: 'moved', roundOrdinal, reviewedHead, blockedReason: 'reviewMoved', supportedVerdicts, errorCode };
+    }
+    if (errorCode === 'review_publication_round_unavailable' && reviewedHead) {
+      return { status: 'unknown', roundOrdinal, reviewedHead, supportedVerdicts, blockedReason: 'reviewRoundUnavailable', errorCode };
     }
     if (errorCode === 'review_publication_selection_unavailable') {
       return { status: 'unknown', roundOrdinal, reviewedHead, supportedVerdicts, blockedReason: 'selectionUnavailable', errorCode };

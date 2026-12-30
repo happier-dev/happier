@@ -235,6 +235,9 @@ describe('installed plugin lifecycle capabilities', () => {
       'elsewhere.plugin',
     ]);
     expect(rows[0]).toBe(installed);
+    // A placeholder is never shown as a version.
+    expect(resolvePluginDetailFacts({ ...rows[1]!, version: '0.0.0' }, null).some(fact => fact.key === 'version')).toBe(false);
+    expect(resolvePluginDetailFacts(rows[1]!, null).find(fact => fact.key === 'version')?.text).toBe('2.0.0');
     const expectedTrust = trustState === 'trusted' ? 'trusted' : 'untrusted';
     expect(resolvePluginDetailFacts(rows[1]!, null).find(fact => fact.key === 'trust')?.text)
       .toBe(t(`settingsPlugins.trustPolicy.${expectedTrust}`));

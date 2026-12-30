@@ -563,6 +563,15 @@ describe('SignInPolicyEditor', () => {
         expect(screen.getTextContent()).not.toMatch(/fixedBy(Deployment)?\(/);
     });
 
+    it('shows that no Account can be created when the deployment permits no modes', async () => {
+        const { screen } = await renderEditor({
+            options: { permittedAccountModes: [], recommendedProvisioningMode: null },
+            authentication: { status: 'inherited' },
+        });
+        expect(screen.findByTestId('home-policy-auth-modes')).toBeNull();
+        expect(screen.getTextContent()).toContain('homeGovernance.signInPolicy.admissionNobodyDescription');
+    });
+
     it('never lets the last sign-in method or account type be switched off', async () => {
         const { screen } = await renderEditor();
 

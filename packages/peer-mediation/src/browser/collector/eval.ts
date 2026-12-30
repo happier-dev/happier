@@ -41,9 +41,16 @@ export const INJECTED_EVAL_RUNTIME = `
 
     function complete(value) {
       if (settled) return;
+      var result;
+      try {
+        result = toRemoteObject(value, request.objectGroupId);
+      } catch (error) {
+        fail(error);
+        return;
+      }
+      if (settled) return;
       settled = true;
       pendingEvals.delete(request.evalRequestId);
-      var result = toRemoteObject(value, request.objectGroupId);
       emitEvalAudit('eval.completed', {
         evalRequestId: request.evalRequestId,
         resultType: result.type,

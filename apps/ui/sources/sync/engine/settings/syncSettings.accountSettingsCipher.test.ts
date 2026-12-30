@@ -473,6 +473,53 @@ describe('syncSettings account settings ciphertext', () => {
         expect(serverRaw.voiceSettingsV1).toMatchObject({ selectedSource: expect.stringMatching(/savedSecret|connectedAccount/u) });
     });
 
+    it('reports an accepted Home settings write when the device cache is full', async () => {
+        accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
+        const scope = await activateIdentityScope();
+        let accepted = false;
+        mocks.serverFetch.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path !== '/v2/account/settings') throw new Error('Unexpected request');
+            if (init?.method !== 'POST') return Response.json({ content: { t: 'plain', v: {} }, version: 4 });
+            accepted = true;
+            return Response.json({ success: true, version: 5 });
+        });
+        const write = persistence.set.bind(persistence);
+        const quota = vi.spyOn(persistence, 'set').mockImplementation((key, value) => {
+            if (key.startsWith('account-settings:v2:')) throw new DOMException('Raw browser quota error', 'QuotaExceededError');
+            write(key, value);
+        });
+        try {
+            const result = await syncSettings({
+                credentials: { token: 'token-only' }, encryption: null, pendingSettings: {},
+                clearPendingSettings: vi.fn(),
+                oneShotServerSettingsMutation: {
+                    expectedSettingsVersion: 4,
+                    mutate: raw => ({ settings: { ...raw, analyticsOptOut: true }, value: 'saved' }),
+                },
+            });
+            expect(accepted).toBe(true);
+            expect(result?.status).toBe('applied');
+            expect(storage.getState().settingsScope).toEqual(scope);
+            expect(storage.getState().settings.analyticsOptOut).toBe(true);
+        } finally {
+            quota.mockRestore();
+        }
+    });
+
+    it('reports a refused device-only Settings write in plain language', () => {
+        const current = storage.getState().localSettings.themePreference;
+        const refuse = vi.spyOn(persistence, 'set').mockImplementation(() => {
+            throw new DOMException('Raw browser quota error', 'QuotaExceededError');
+        });
+        try {
+            expect(() => storage.getState().applyLocalSettings({ themePreference: current === 'dark' ? 'light' : 'dark' }))
+                .toThrow('Settings could not be saved on this device.');
+            expect(storage.getState().localSettings.themePreference).toBe(current);
+        } finally {
+            refuse.mockRestore();
+        }
+    });
+
     it('rebases independent field mutations after a concurrent Account Settings write', async () => {
         accountCurrentness = createPlainAccountEncryptionCurrentnessFixture();
         let serverVersion = 4;

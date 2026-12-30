@@ -106,8 +106,13 @@ function createUsageRowObserver(input: Readonly<{
             readRecordId: () => recordId,
             busy: () => reading !== null || !current(),
             nextReadAtMs: () => readEntry()?.nextFetchAtMs ?? Number.POSITIVE_INFINITY,
-            presentationDeadlineMs: () => presentationDeadline(readEntry()?.snapshot),
-            publish: () => { if (current()) updateProviderAccountUsageCacheEntries(input.credentialScope, entries => entries); },
+            nextWake: () => {
+                const atMs = presentationDeadline(readEntry()?.snapshot);
+                if (atMs === undefined || atMs <= Date.now()) return;
+                return { atMs, run: () => {
+                    if (current()) updateProviderAccountUsageCacheEntries(input.credentialScope, entries => entries);
+                } };
+            },
             read(addressedRecordId) {
                 if (reading) return reading;
                 if (!current()) return Promise.resolve();

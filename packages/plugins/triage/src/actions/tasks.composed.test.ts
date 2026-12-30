@@ -1,13 +1,9 @@
-import { definePlugin, PluginError, type JsonValue, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue, type PluginAccountApi, type PluginServices } from '@happier-dev/plugin-sdk';
 import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import { createPluginClientTestkit, createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import {
-    TriageGetResultV1Schema,
     TriageSourceDescriptorV1Schema,
-    TriageSourcesContributionProtocolV1,
     TriageTaskWriteResultV1Schema,
-    TriageConfiguredSourceInstanceV1Schema,
     type TriageTaskWriteResultV1,
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it } from 'vitest';
@@ -15,12 +11,14 @@ import { ReviewCommentV1Schema } from '@happier-dev/protocol/reviews/comments/v1
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PLUGIN_MANIFEST, TRIAGE_PLUGIN, TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../manifest.js';
 import { createTestkitCorpusCollections, selectTestkitConfiguredSources } from '../corpus/testkit/corpusCollections.test-support.js';
+import { createExternalTaskSource, externalTaskSourceFixture, type ExternalTaskSourceOptions } from '../corpus/testkit/externalTaskSource.test-support.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { CORPUS_SESSION_LINKS_INDEX_ID, CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { TriageListEntriesResultV1Schema } from './listEntriesProtocol.js';
+import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1 } from './reobserveEntryProtocol.js';
 import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1 } from './sessionLinksProtocol.js';
 import { TRIAGE_LIST_NO_FILTERS_V1, triageEntryRowKey } from '../projection/listWindow.js';
-import { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1 } from '../internalTasks/source.js';
+import { INTERNAL_TASK_DRAFT_V1, INTERNAL_TASK_SOURCE_V1, type TaskList } from '../internalTasks/source.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../internalTasks/configuration.js';
 import { administerConfiguredSourceInstance } from '../corpus/configuration/administerConfiguredSourceInstance.js';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
@@ -29,17 +27,8 @@ import { resolveTriageWorkItems, findLinkedTriageWorkItems, transitionTriageWork
 import { activate as activateTriageWorkClient, TRIAGE_ENTITY_DRAG_DROP_ARTIFACT_ID_V1 } from '../ui/list/entryDragDrop.js';
 import { settleTriageTaskDropResult } from '../ui/list/taskDropOutcome.js';
 
-const fixture = createTriageSourceV1Fixture();
-const configured = fixture.configuredInstance;
-const source = configured.instance.source;
-const instanceId = configured.instance.sourceInstanceId;
+const { fixture, configured, source, instanceId, base, initialTask, entryRef } = externalTaskSourceFixture;
 const secondInstanceId = 'ba9752ad-48f8-4a4c-9054-a9ff99a1fc12';
-const protocol = TriageSourcesContributionProtocolV1;
-const base = TriageGetResultV1Schema.parse(fixture.getResult);
-if (base.kind !== 'present') throw new Error('The public fixture must provide a present entry');
-const initialTask = { ...base, localRef: { ...base.localRef, kindId: 'issue', entryId: 'task-1' },
-    snapshot: { ...base.snapshot, dueDate: '2026-10-25' } };
-const entryRef = { source, ...initialTask.localRef };
 const originError = {
     entryRef: { source: { pluginId: 'example.errors', localId: 'production' }, kindId: 'error', collisionScope: 'project-a', entryId: 'task-1' },
     display: { title: 'Checkout failed', scopeLabel: 'Production' },
@@ -57,164 +46,11 @@ async function withExternalTaskSource(
         setAccountTasksUnavailable: (unavailable: boolean) => void;
         withContext: (run: (context: PluginAccountActionContext) => Promise<void>) => Promise<void>;
     }>) => Promise<void>,
-    options: Readonly<{ readOnly?: boolean; retired?: boolean; secondInstance?: boolean; initialTaskPage?: boolean; firstInstanceKeepsPaging?: boolean; scopeSelection?: boolean; completedScan?: boolean; completedScanSupport?: boolean; unboundedCompleted?: boolean; machineUnavailable?: boolean; accountSource?: boolean; findings?: boolean;
-        linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; versionedEdits?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; taskParent?: typeof entryRef; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean }> = {},
+    options: ExternalTaskSourceOptions & Readonly<{ retired?: boolean; secondInstance?: boolean; machineUnavailable?: boolean; accountTaskList?: TaskList;
+        linkTransport?: 'failed' | 'lost' | 'malformed' | 'notStarted'; originLinkTransport?: 'failed' | 'lost'; reviewLinkConflict?: boolean; reviewReadApproval?: boolean; sourceWriteTransport?: 'notStarted' | 'responseLost' | 'denied' | 'cancelled'; setupReadFailure?: boolean; sourceWriteGate?: () => Promise<void>; accountEncryptionMode?: 'plain' | 'e2ee'; accountTasksAvailable?: boolean; accountTasksUnavailable?: boolean }> = {},
 ) {
-    const configured = options.accountSource ? TriageConfiguredSourceInstanceV1Schema.parse({
-        ...fixture.configuredInstance, binding: { purpose: fixture.descriptor.purpose, source: 'accountData' },
-    }) : fixture.configuredInstance;
-    const execution = options.accountSource ? { execution: {
-        target: 'account', account: { artifactId: 'example-account-source', exportName: 'activate' },
-    } as const } : {};
-    const descriptor = TriageSourceDescriptorV1Schema.parse({
-        ...fixture.descriptor,
-        ...(options.scopeSelection ? { scopeUnit: { singularLabel: 'Team', pluralLabel: 'teams' } } : {}),
-        kinds: [fixture.descriptor.kinds[0], {
-            id: 'issue', workflowSubject: 'issue', displayName: 'Issue', task: true,
-            ...(options.versionedEdits ? { versionedEdits: true } : {}),
-            taskCapabilities: {
-                ...(options.completedScanSupport === false ? {} : { completedScan: true }),
-                createFields: ['title'], editFields: ['title'],
-                completingTransitionId: 'finish',
-                transitions: [{ id: 'begin', label: 'Begin', state: { presentation: 'active', nativeLabel: 'Started', stage: 'started' } },
-                    { id: 'finish', label: 'Finish', state: { presentation: 'resolved', completionReason: 'completed' } }],
-            },
-        }, ...(options.findings ? ['dependabot-alert', 'code-scanning-alert', 'external-finding'].map(id => ({
-            id, workflowSubject: 'errorIssue', displayName: id,
-        })) : [])],
-    });
-    let task = { ...initialTask, snapshot: { ...initialTask.snapshot,
-        ...(options.taskParent === undefined ? {} : { relations: { parent: options.taskParent } }),
-    } };
-    const writes: { role: string; input: JsonValue }[] = [];
-    const readRequests: string[] = [];
-    let writeResult: TriageTaskWriteResultV1 | null = null;
+    const { configured, definition, writes, readRequests, setWriteResult } = createExternalTaskSource(options);
     let accountTasksUnavailable = options.accountTasksUnavailable === true;
-    const definition = definePlugin({
-        id: source.pluginId, version: '0.0.0',
-        actions: {
-            discover: { ...execution, title: 'Discover', surfaces: protocol.operations.listInstances.declaration.surfaces,
-                dangerLevel: protocol.operations.listInstances.declaration.dangerLevel,
-                inputSchema: protocol.operations.listInstances.declaration.input.schema,
-                resultSchema: protocol.operations.listInstances.declaration.resultSchema,
-                run: async () => options.accountSource && fixture.listInstancesResult.kind === 'complete'
-                    ? { ...fixture.listInstancesResult, candidates: fixture.listInstancesResult.candidates.map(candidate => ({ ...candidate, binding: configured.binding })) }
-                    : fixture.listInstancesResult },
-            scan: { ...execution, title: 'Scan', surfaces: protocol.operations.scan.declaration.surfaces,
-                dangerLevel: protocol.operations.scan.declaration.dangerLevel,
-                inputSchema: protocol.operations.scan.declaration.input.schema,
-                resultSchema: protocol.operations.scan.declaration.resultSchema,
-                run: async (input) => {
-                    if (options.completedScan || options.unboundedCompleted) {
-                        const selected = options.unboundedCompleted || input.completed?.kindIds.length === 1
-                            && input.completed.kindIds[0] === 'issue' && input.completed.sinceMs <= 100;
-                        return { kind: 'complete', observations: selected ? [{ ...task, snapshot: { ...task.snapshot,
-                            state: { presentation: 'resolved', completionReason: 'completed' }, completedAtMs: 100 } }] : [],
-                            evidence: { kind: 'walkFinished' } };
-                    }
-                    const selectedTask = input.instance.instance.sourceInstanceId === instanceId ? task
-                        : { ...task, localRef: { ...task.localRef, entryId: 'task-2' } };
-                    const observedTask = options.scopeSelection ? { ...selectedTask, snapshot: {
-                        ...selectedTask.snapshot,
-                        scopeUnitId: input.instance.instance.sourceInstanceId === instanceId ? 'team-a' : 'team-b',
-                    } } : selectedTask;
-                    if (options.firstInstanceKeepsPaging && input.instance.instance.sourceInstanceId === instanceId) {
-                        return { kind: 'page', observations: [observedTask], evidence: { kind: 'partial', reason: 'pageLimit' },
-                            continuation: { v: 1, token: input.page.kind === 'initial' ? 'after-task' : `${input.page.continuation.token}/next` } };
-                    }
-                    if (options.findings) {
-                        const rows = [base, ...['dependabot-alert', 'code-scanning-alert', 'external-finding'].map(kindId => ({
-                            ...base, localRef: { ...base.localRef, kindId, entryId: 'same-number' },
-                        })), observedTask];
-                        // The separately authored source owns this opaque continuation, including its admitted page size.
-                        const [offset, limit] = input.page.kind === 'initial' ? [0, input.page.limit]
-                            : input.page.continuation.token.split('/').map(Number);
-                        if (offset === undefined || limit === undefined) throw new Error('Invalid fixture scan continuation');
-                        const observations = rows.slice(offset, offset + limit);
-                        return offset + limit >= rows.length
-                            ? { kind: 'complete', observations, evidence: { kind: 'walkFinished' } }
-                            : { kind: 'page', observations, evidence: { kind: 'partial', reason: 'pageLimit' },
-                                continuation: { v: 1, token: `${offset + limit}/${limit}` } };
-                    }
-                    return input.page.kind === 'initial' && !options.initialTaskPage ? {
-                        kind: 'page', observations: [base], evidence: { kind: 'partial', reason: 'pageLimit' },
-                        continuation: { v: 1, token: 'after-pr' },
-                    } : { kind: 'complete', observations: [observedTask], evidence: { kind: 'walkFinished' } };
-                } },
-            get: { ...execution, title: 'Get', surfaces: protocol.operations.get.declaration.surfaces,
-                dangerLevel: protocol.operations.get.declaration.dangerLevel,
-                inputSchema: protocol.operations.get.declaration.input.schema,
-                resultSchema: protocol.operations.get.declaration.resultSchema,
-                run: async () => { readRequests.push('get'); return task; } },
-            ...(options.scopeSelection ? {
-                scopes: { ...execution, title: 'List teams', surfaces: protocol.operations.listScopeUnits.declaration.surfaces,
-                    dangerLevel: protocol.operations.listScopeUnits.declaration.dangerLevel,
-                    inputSchema: protocol.operations.listScopeUnits.declaration.input.schema,
-                    resultSchema: protocol.operations.listScopeUnits.declaration.resultSchema,
-                    run: async (input) => {
-                        readRequests.push(`scope:${input.mode}`);
-                        if (input.mode !== 'configured') throw new Error('The aggregate must never discover provider units');
-                        return { kind: 'page' as const, status: 'complete' as const,
-                            selection: { kind: 'selected' as const, unitIds: ['team-a', 'team-b'] },
-                            units: [{ id: 'team-a', label: 'Platform' }, { id: 'team-b', label: 'Mobile' }] };
-                    } },
-            } : {}),
-            ...(!options.readOnly ? {
-                create: { ...execution, title: 'Create', surfaces: protocol.operations.create.declaration.surfaces,
-                    dangerLevel: protocol.operations.create.declaration.dangerLevel,
-                    inputSchema: protocol.operations.create.declaration.input.schema,
-                    resultSchema: protocol.operations.create.declaration.resultSchema,
-                    confirmation: { title: 'Create issue?', body: 'Creates one provider issue.' },
-                    run: async (input) => {
-                        writes.push({ role: 'create', input });
-                        if (writeResult) return writeResult;
-                        task = { ...task, snapshot: { ...task.snapshot, title: input.fields.title } };
-                        return { kind: 'applied', observation: task };
-                    } },
-                edit: { ...execution, title: 'Edit', surfaces: protocol.operations.edit.declaration.surfaces,
-                    dangerLevel: protocol.operations.edit.declaration.dangerLevel,
-                    inputSchema: protocol.operations.edit.declaration.input.schema,
-                    resultSchema: protocol.operations.edit.declaration.resultSchema,
-                    confirmation: { title: 'Edit issue?', body: 'Edits the selected provider issue.' },
-                    run: async (input) => {
-                        writes.push({ role: 'edit', input });
-                        if (writeResult) return writeResult;
-                        task = { ...task, snapshot: { ...task.snapshot, title: input.fields.title ?? task.snapshot.title } };
-                        return { kind: 'applied', observation: task };
-                    } },
-                transition: { ...execution, title: 'Transition', surfaces: protocol.operations.transition.declaration.surfaces,
-                    dangerLevel: protocol.operations.transition.declaration.dangerLevel,
-                    inputSchema: protocol.operations.transition.declaration.input.schema,
-                    resultSchema: protocol.operations.transition.declaration.resultSchema,
-                    confirmation: { title: 'Change issue status?', body: 'Changes the native provider status.' },
-                    run: async (input) => {
-                        writes.push({ role: 'transition', input });
-                        if (writeResult) return writeResult;
-                        task = { ...task, snapshot: { ...task.snapshot,
-                            ...(input.transitionId === 'finish' ? { completedAtMs: 100 } : {}),
-                            state: input.transitionId === 'finish' ? { presentation: 'resolved', completionReason: 'completed' }
-                                : { presentation: 'active', nativeLabel: input.transitionId, stage: 'started' } } };
-                        return { kind: 'applied', observation: task };
-                    } },
-            } : {}),
-        },
-        ui: { renderers: [{ id: 'detail', kind: 'declarative', root: { kind: 'text', text: 'External task' } }] },
-        contributesTo: { 'happier.triage': { sources: { [source.localId]: protocol.contribute({
-            descriptor,
-            operations: {
-                listInstances: protocol.operations.listInstances.bind('discover'),
-                scan: protocol.operations.scan.bind('scan'),
-                get: protocol.operations.get.bind('get'),
-                ...(options.scopeSelection ? { listScopeUnits: protocol.operations.listScopeUnits.bind('scopes') } : {}),
-                ...(!options.readOnly ? {
-                    create: protocol.operations.create.bind('create'),
-                    edit: protocol.operations.edit.bind('edit'),
-                    transition: protocol.operations.transition.bind('transition'),
-                } : {}),
-            },
-            surfaces: { detail: { renderer: 'detail' } },
-        }) } } },
-    });
     const contributor = await createPluginTestkit({ manifest: definition.manifest, module: definition,
         ...(options.machineUnavailable || options.accountSource ? { resolveCurrentPluginMaterializationRef: () => null } : {}),
     });
@@ -362,7 +198,7 @@ async function withExternalTaskSource(
             services: { storage, ...(options.machineUnavailable || options.accountTasksAvailable || options.accountTasksUnavailable ? { actions: { execute: async (id: string) => {
                 if (id !== 'tasks.internal.list') throw new Error(`Unexpected host Action ${id}`);
                 if (accountTasksUnavailable) throw new Error('Account tasks unavailable at the host boundary');
-                return { status: 'ok', scope: { serverId: 'home', accountId: 'account' },
+                return options.accountTaskList ?? { status: 'ok', scope: { serverId: 'home', accountId: 'account' },
                     todos: options.machineUnavailable ? [{ id: 'personal', title: 'My Account task', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1 }] : [],
                     undoneOrder: options.machineUnavailable ? ['personal'] : [], completedOrder: [] };
             } } as unknown as PluginServices['actions'] } : {}) },
@@ -370,7 +206,7 @@ async function withExternalTaskSource(
         });
         // The registered invocation adapter above supplies descriptor semantics
         // at every host entry, including nested link Actions, over real opaque handles.
-        await run({ aggregate, contributor, corpus, writes, readRequests, setWriteResult: (result) => { writeResult = result; },
+        await run({ aggregate, contributor, corpus, writes, readRequests, setWriteResult,
             setAccountTasksUnavailable: unavailable => { accountTasksUnavailable = unavailable; },
             withContext: async callback => {
                 contextRun = callback;
@@ -386,6 +222,19 @@ async function withExternalTaskSource(
 }
 
 describe('Tasks through a separately authored source and registered aggregate Actions', () => {
+    it.each([false, true])('refuses Discussion links before dispatching an external source write (declares field: %s)', async (declaresDiscussion) => {
+        await withExternalTaskSource(async ({ aggregate, writes }) => {
+            const discussion = { serverId: 'discussion-home', discussionId: 'thread' };
+            expect(await aggregate.invokeAction('tasks/create-v1', {
+                v: 1, source, sourceInstanceId: instanceId, kindId: 'issue', fields: { title: 'External task', discussion },
+            }, { surface: 'agent' })).toEqual({ kind: 'refused', reason: 'unsupportedField' });
+            expect(await aggregate.invokeAction('tasks/edit-v1', {
+                v: 1, sourceInstanceId: instanceId, entryRef, fields: { discussion: null },
+            }, { surface: 'agent' })).toEqual({ kind: 'refused', reason: 'unsupportedField' });
+            expect(writes).toEqual([]);
+        }, { declaresDiscussion });
+    });
+
     it('refuses a Happier revision on an external task before dispatching an unconditional write', async () => {
         await withExternalTaskSource(async ({ aggregate, writes }) => {
             const address = { v: 1, sourceInstanceId: instanceId, entryRef, expectedVersion: 2 };
@@ -838,6 +687,64 @@ describe('Tasks through a separately authored source and registered aggregate Ac
             expect(writes).toEqual([]);
         }, { machineUnavailable: true, initialTaskPage: true });
     });
+    it.each([false, true])('projects a personal phase from the Task inventory (partial: %s)', async (partial) => {
+        const job = { id: 'job', title: 'Job', state: 'unstarted', done: false, group: true, createdAt: 1, updatedAt: 1 } as const;
+        const phase = { ...job, id: 'phase', title: 'Phase', parentId: 'job' };
+        const child = { id: 'child', title: 'Canceled child', state: 'canceled', done: true, parentId: 'phase', createdAt: 1, updatedAt: 2 } as const;
+        await withExternalTaskSource(async ({ aggregate }) => {
+            const result = TriageListEntriesResultV1Schema.parse(await aggregate.invokeAction('tasks/list-v1', {
+                v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest',
+            }, { surface: 'agent' }));
+            const observation = result.window.rows.find(row => row.entryRef.entryId === 'phase')?.observation.outcome;
+            if (observation?.kind !== 'present') throw new Error('Expected the phase in the Tasks list');
+            expect(observation.snapshot.relations?.children).toEqual(partial ? { total: 1, entries: [expect.objectContaining({ entryId: 'child' })] } : {
+                total: 1, completed: 1, entries: [expect.objectContaining({ entryId: 'child' })], complete: true,
+            });
+            expect(result.window.taskProjection?.entries.find(entry => entry.entryRef.entryId === 'phase')?.groupTask).toBe(true);
+        }, { machineUnavailable: true, initialTaskPage: true, accountTaskList: {
+            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [job, phase, child],
+            undoneOrder: ['job', 'phase'], completedOrder: ['child'],
+            ...(partial ? { unavailableTasks: [{ taskId: 'unreadable', ownerAccountId: 'account', error: 'task_content_unavailable', reason: 'recipient_key_pending' }] } : {}),
+        } });
+    });
+    it('reports a saved result and keeps the linked Sessions in the real Tasks list response', async () => {
+        const returner = { sessionId: 'earlier-session' };
+        const returned = { id: 'returned', title: 'Review the work', state: 'ready_for_review', done: false,
+            createdAt: 1, updatedAt: 2, version: 2, lastReturned: { by: returner, version: 1 },
+            linkedSessions: { 'manual-session': { title: 'Manual link', linkedAt: 1 } },
+        } as const;
+        const taken = { ...returned, id: 'taken', state: 'started', version: 3, claimedAt: 3,
+            attemptBinding: { sessionId: 'current-session' },
+        } as const;
+        const linked = { id: 'linked', title: 'Linked by hand', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, version: 1,
+            linkedSessions: { 'manual-session': { title: 'Manual link', linkedAt: 1 } } } as const;
+        // Handed over once; the next worker has let it go again.
+        const handedOver = { ...linked, id: 'handed-over', hadEarlierWorker: true,
+            linkedSessions: { ...linked.linkedSessions, 'first-session': { title: '', linkedAt: 2 } } } as const;
+        await withExternalTaskSource(async ({ aggregate }) => {
+            const result = TriageListEntriesResultV1Schema.parse(await aggregate.invokeAction('tasks/list-v1', {
+                v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest',
+            }, { surface: 'agent' }));
+            const entries = result.window.taskProjection?.entries;
+            expect(entries?.find(entry => entry.entryRef.entryId === 'returned')).toMatchObject({
+                hasEarlierWork: true,
+                result: { kind: 'complete', links: expect.arrayContaining([
+                    { entryRef: expect.objectContaining({ entryId: 'returned' }), sessionId: 'earlier-session',
+                        sourceInstanceId: expect.any(String), linkedAtMs: 2, displayPath: 'Review the work' },
+                    expect.objectContaining({ sessionId: 'manual-session' }),
+                ]) },
+            });
+            const claimed = entries?.find(entry => entry.entryRef.entryId === 'taken');
+            expect(claimed).toMatchObject({ claim: { attemptBinding: { sessionId: 'current-session' } } });
+            expect(claimed?.hasEarlierWork).toBe(true);
+            expect(entries?.find(entry => entry.entryRef.entryId === 'handed-over')).toMatchObject({ hasEarlierWork: true,
+                result: { links: expect.arrayContaining([expect.objectContaining({ sessionId: 'first-session' })]) } });
+            expect(entries?.find(entry => entry.entryRef.entryId === 'linked')).not.toHaveProperty('hasEarlierWork');
+        }, { machineUnavailable: true, initialTaskPage: true, accountTaskList: {
+            status: 'ok', scope: { serverId: 'home', accountId: 'account' }, todos: [returned, taken, linked, handedOver],
+            undoneOrder: ['returned', 'taken', 'linked', 'handed-over'], completedOrder: [],
+        } });
+    });
     it('sends the agent task lens completion boundary only to declared task kinds through admitted scan wiring', async () => {
         await withExternalTaskSource(async ({ aggregate }) => {
             const input = { v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest', tasks: { completedSinceMs: 100 } };
@@ -921,19 +828,42 @@ describe('Tasks through a separately authored source and registered aggregate Ac
     });
     it('carries gathered native transition values through registered aggregate and source admission without replaying a refusal', async () => {
         await withExternalTaskSource(async ({ aggregate, writes, setWriteResult }) => {
-            const fieldValues = [{ fieldId: 'resolution', value: 'fixed' }, { fieldId: 'estimate', value: 3 },
-                { fieldId: 'reviewers', value: ['one', 'two'] }];
-            const input = { v: 1, entryRef, sourceInstanceId: instanceId, transitionId: 'native-workflow', fieldValues };
-            const applied = TriageTaskWriteResultV1Schema.parse(await aggregate.invokeAction('tasks/transition-v1', input, { surface: 'agent' }));
-            expect(applied).toMatchObject({ kind: 'applied', observation: { snapshot: { state: { nativeLabel: 'native-workflow' } } } });
-            expect(writes).toEqual([{ role: 'transition', input: {
-                v: 1, instance: configured, localRef: initialTask.localRef, transitionId: 'native-workflow', fieldValues,
-            } }]);
-            setWriteResult({ kind: 'refused', reason: 'nativeFieldUnavailable' });
-            expect(await aggregate.invokeAction('tasks/transition-v1', input, { surface: 'agent' }))
+            const list = await aggregate.invokeAction('tasks/list-v1', {
+                v: 1, sources: { kind: 'allConfigured' }, limit: 10, order: 'newest',
+            }, { surface: 'agent' });
+            expect(TriageListEntriesResultV1Schema.parse(list).window.rows.map(row => row.entryRef)).toEqual([entryRef]);
+            const address = { v: 1, entryRef, sourceInstanceId: instanceId };
+            const readDetail = () => aggregate.invokeAction(TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, address, { surface: 'ui' });
+            const detail = await readDetail();
+            expect(detail).toMatchObject({ kind: 'observed', observation: { outcome: { kind: 'present', snapshot: {
+                title: initialTask.snapshot.title, taskCapabilities: { transitions: expect.arrayContaining([{
+                    id: 'finish', label: 'Finish', state: { presentation: 'resolved', completionReason: 'completed' },
+                    requiredFields: [{ id: 'resolution', label: 'Resolution', kind: 'choice', options: [{ id: 'fixed', label: 'Fixed' }] }],
+                }]) },
+            } } } });
+            const transition = { ...address, transitionId: 'finish' };
+            expect(await aggregate.invokeAction('tasks/transition-v1', transition, { surface: 'ui' }))
                 .toEqual({ kind: 'refused', reason: 'nativeFieldUnavailable' });
-            expect(writes).toHaveLength(2);
-        });
+            const fieldValues = [{ fieldId: 'resolution', value: 'fixed' }];
+            const input = { ...transition, fieldValues };
+            const down = { kind: 'failed', failure: { class: 'transient', code: 'provider_unavailable' } } as const;
+            setWriteResult(down);
+            expect(await aggregate.invokeAction('tasks/transition-v1', input, { surface: 'ui' })).toEqual(down);
+            expect(await readDetail()).toMatchObject({ kind: 'observed', observation: { outcome: { kind: 'present', snapshot: {
+                state: initialTask.snapshot.state,
+            } } } });
+            setWriteResult(null);
+            const applied = TriageTaskWriteResultV1Schema.parse(await aggregate.invokeAction('tasks/transition-v1', input, { surface: 'agent' }));
+            expect(applied).toMatchObject({ kind: 'applied', observation: { snapshot: {
+                state: { presentation: 'resolved', completionReason: 'completed' },
+            } } });
+            expect(writes[2]).toEqual({ role: 'transition', input: {
+                v: 1, instance: configured, localRef: initialTask.localRef, transitionId: 'finish', fieldValues,
+            } });
+            expect(await readDetail()).toMatchObject({ kind: 'observed', observation: { outcome: { kind: 'present', snapshot: {
+                state: { presentation: 'resolved', completionReason: 'completed' },
+            } } } });
+        }, { initialTaskPage: true, requiredTransitionField: true });
     });
     it('projects configured scope choices before scanning and applies the same unit filter through agent admission', async () => {
         await withExternalTaskSource(async ({ corpus, aggregate, readRequests }) => {

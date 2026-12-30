@@ -16,6 +16,7 @@ import { describeStoragePileBar } from './storagePileModel';
 import { StorageRestoreRecovery, useRememberedRestoreEntries, useTrackedRestoreRefusals, type RestoreRecoveryOutcomes } from './StorageRestoreRecovery';
 import { showStorageReviewSheet } from './StorageReviewSheet';
 import type { StorageSummary } from './storageViewModel';
+import type { StorageReviewMode } from './storageReviewModel';
 
 /**
  * The pile, docked on every Storage view of one machine (plan 40 STO-11/12, ruling 4): a thin container
@@ -51,6 +52,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
     count: number;
     freesBytes: number;
   }> | null>(null);
+  const [applying, setApplying] = React.useState<StorageReviewMode | null>(null);
   const [previewFreesBytes, setPreviewFreesBytes] = React.useState<number | null>(null);
   const emptiesAt = props.summary.trash.emptiesNextAt ?? null;
   const receipt =
@@ -67,12 +69,14 @@ export const StoragePileDock = React.memo(function StoragePileDock(
   const refusals = useTrackedRestoreRefusals(cleanup.restoreOutcomes, { scope: lastBatch?.entryIds ?? [], resetKey: lastBatch?.id ?? null });
   const bar = describeStoragePileBar({
     pile: {
-      ...props.summary.pile,
+      ...(pile.pile ?? props.summary.pile),
       ...(previewFreesBytes === null ? {} : { freesBytes: previewFreesBytes }),
     },
     receipt,
     checking,
+    applying,
     measuring: pile.pending && previewFreesBytes === null,
+    estimateChecked: previewFreesBytes !== null,
   });
   const { items, set } = pile;
   const review = React.useCallback(() => {
@@ -87,7 +91,14 @@ export const StoragePileDock = React.memo(function StoragePileDock(
       trashEmptyAfterDays: policy ? policy.trashEmptyAfterDays : 7,
       nearlyFullThreshold,
       check: (refs) => cleanup.check(refs),
-      apply: (mode, chosen) => cleanup.apply(mode, chosen),
+      apply: async (mode, chosen) => {
+        setApplying(mode);
+        try {
+          return await cleanup.apply(mode, chosen);
+        } finally {
+          setApplying(null);
+        }
+      },
       onChecking: setChecking,
       onPreviewFreesBytes: setPreviewFreesBytes,
     });
@@ -106,7 +117,7 @@ export const StoragePileDock = React.memo(function StoragePileDock(
         : date
           ? t('machineStorage.pile.heldNoteOn', { date })
           : t('machineStorage.pile.heldNote')
-      : bar.kind === 'freed'
+      : bar.kind === 'freed' || bar.kind === 'applying'
         ? null
         : bar.kind === 'checking'
           ? t('machineStorage.pile.checkingNote')
@@ -137,7 +148,8 @@ export const StoragePileDock = React.memo(function StoragePileDock(
           onDone={refusals.dismiss}
         />
       ) : undefined}
-      onUndo={() => cleanup.undo()}
+      onUndo={receipt?.kind === 'applied' && receipt.result.mode === 'trash'
+        && receipt.result.outcomes.some(outcome => outcome.status === 'moved') ? cleanup.undo : undefined}
       onEmptyNow={async () => {
         if (bar.kind === 'held') await cleanup.emptyNow();
       }}

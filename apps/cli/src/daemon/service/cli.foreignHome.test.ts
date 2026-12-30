@@ -85,11 +85,11 @@ describe('service definition home attribution', () => {
       writeFileSync(join(foreignHomeDir, 'settings.json'), JSON.stringify({
         activeServerId: 'cloud', servers: { cloud: { id: 'cloud', serverUrl: runtime.serverUrl } },
       }));
-      const { resolveInstalledDaemonServiceInventoryForCurrentRelay, hasInstalledBackgroundServiceConflictForCurrentInstallation } = await import('../ownership/daemonServiceInventory');
+      const { resolveInstalledDaemonServiceInventoryForCurrentRelay } = await import('../ownership/daemonServiceInventory');
       expect(await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime)).toEqual([]);
-      expect(hasInstalledBackgroundServiceConflictForCurrentInstallation({
-        runtime, services: await cli.resolveDaemonServiceListEntries(runtime),
-      })).toBe(false);
+      expect(await cli.resolveDaemonServiceListEntries(runtime)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ happierHomeDir: foreignHomeDir }),
+      ]));
       const { planServiceDaemonsRestartAfterUpdate } = await import('../../cli/runtime/update/restartServiceDaemonAfterUpdate');
       const ownerBeforeUpdate: DaemonOwnerEvaluation = {
         kind: 'compatible',

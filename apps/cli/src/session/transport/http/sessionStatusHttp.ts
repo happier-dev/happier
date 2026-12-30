@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { createActionExecuteFailureError } from "@happier-dev/protocol/actions/actionExecutionResult";
+import { sessionStatusDetailPathV1, V2SessionStatusByIdResponseSchema } from "@happier-dev/protocol/sessions/control/contract";
 import axios from "@/api/client/credentialAxios";
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "@/api/clientCompatibility/cliClientCompatibility";
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus } from "@/api/client/httpStatusError";
@@ -106,29 +108,38 @@ function projectRawSessionToStatusRecord(raw: RawSessionRecord): SessionStatusRe
   };
 }
 
+type SessionStatusAuthorization = (request: Readonly<{ method: "GET"; path: string }>) => Readonly<Record<string, string>> | null;
+
 /**
  * Fetches the lightweight status/envelope projection of a Session (`GET /v2/sessions/:id?projection=status`),
  * avoiding heavy metadata/agentState/turn blobs while consuming strong ETag/304 responses.
- * Transparently falls back to `fetchSessionByIdCompat` when an older server does not recognize `?projection=status`.
+ * Ordinary reads fall back for an older Home; a signed keyless read only accepts the status projection.
  */
 export async function fetchSessionStatusById(params: Readonly<{
-  token: string;
   sessionId: string;
   serverUrl?: string;
   signal?: AbortSignal;
   serverFeaturesSnapshot?: CliServerFeaturesSnapshot;
-  resolveAuthorizationHeaders?: (request: Readonly<{ method: "GET"; path: string }>) => Readonly<Record<string, string>> | null;
-}>): Promise<SessionStatusRecord | null> {
+} & ({
+  keyless?: false;
+  token: string;
+  resolveAuthorizationHeaders?: SessionStatusAuthorization;
+} | {
+  keyless: true;
+  token?: never;
+  resolveAuthorizationHeaders: SessionStatusAuthorization;
+})>): Promise<SessionStatusRecord | null> {
   params.signal?.throwIfAborted();
   const serverUrl = (params.serverUrl ?? resolveServerHttpBaseUrl()).replace(/\/+$/, "");
-  const path = `/v2/sessions/${encodeURIComponent(params.sessionId)}?projection=status`;
+  const path = sessionStatusDetailPathV1(params.sessionId);
   const authHeaders = params.resolveAuthorizationHeaders
     ? params.resolveAuthorizationHeaders({ method: "GET", path })
     : { Authorization: `Bearer ${params.token}` };
 
-  // If a signed external-action authorizer refuses the `?projection=status` query path,
-  // fall back to the existing unsigned/signed compatibility path rather than breaking admission.
-  if (!authHeaders) {
+  const readCompat = async () => {
+    if (params.keyless) throw createActionExecuteFailureError({
+      ok: false, errorCode: "unsupported", error: "The Home did not return a keyless Session status projection.",
+    });
     const fallback = await fetchSessionByIdCompat({
       reason: "session-control",
       token: params.token,
@@ -138,10 +149,13 @@ export async function fetchSessionStatusById(params: Readonly<{
       ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
     });
     return fallback ? projectRawSessionToStatusRecord(fallback) : null;
+  };
+  if (!authHeaders) {
+    if (params.keyless) throw createActionExecuteFailureError({ ok: false, errorCode: "action_forbidden", error: "action_forbidden" });
+    return readCompat();
   }
 
-  const cacheable = !params.resolveAuthorizationHeaders;
-  const cacheKey = cacheable ? resolveStatusCacheKey(serverUrl, params.token, params.sessionId) : null;
+  const cacheKey = !params.keyless && !params.resolveAuthorizationHeaders ? resolveStatusCacheKey(serverUrl, params.token, params.sessionId) : null;
   const cached = cacheKey ? conditionalStatusCache.get(cacheKey) : undefined;
 
   const response = await axios.get(`${serverUrl}${path}`, {
@@ -172,32 +186,20 @@ export async function fetchSessionStatusById(params: Readonly<{
   }
   if (response.status === 400) {
     // Older servers that do not recognize `?projection=status` return 400 validation error.
-    const fallback = await fetchSessionByIdCompat({
-      reason: "session-control",
-      token: params.token,
-      sessionId: params.sessionId,
-      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-    });
-    return fallback ? projectRawSessionToStatusRecord(fallback) : null;
+    return readCompat();
   }
   if (response.status !== 200) {
     throw createHttpStatusError(response.status, `Failed to fetch session status (${response.status})`);
   }
 
-  const parsed = parseSessionStatusRecord(response.data, params.sessionId);
-  if (!parsed) {
-    const fallback = await fetchSessionByIdCompat({
-      reason: "session-control",
-      token: params.token,
-      sessionId: params.sessionId,
-      serverFeaturesSnapshot: params.serverFeaturesSnapshot,
-      ...(params.signal ? { signal: params.signal } : {}),
-      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-    });
-    return fallback ? projectRawSessionToStatusRecord(fallback) : null;
+  if (params.keyless) {
+    const parsed = V2SessionStatusByIdResponseSchema.safeParse(response.data);
+    if (!parsed.success || parsed.data.session.id !== params.sessionId
+      || parsed.data.session.dataEncryptionKey !== null || parsed.data.accessKey !== undefined) return readCompat();
+    return parsed.data.session;
   }
+  const parsed = parseSessionStatusRecord(response.data, params.sessionId);
+  if (!parsed) return readCompat();
 
   if (cacheKey) {
     const etag = readResponseHeaderString(response.headers, "etag");

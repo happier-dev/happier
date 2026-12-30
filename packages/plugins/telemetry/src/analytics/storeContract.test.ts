@@ -1,6 +1,9 @@
+import { AnalyticsVersionComparisonResultV1Schema } from '../../../../protocol/src/deployments/telemetryAnalyticsV1.js';
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { PAGE_EVENT_MISSING_ANALYTICS_NAME_V1 } from '@happier-dev/protocol/deployments/telemetryAnalyticsV1';
 import { readPostSiteVisits } from '../../../social/src/posting.js';
 import { scheduledPosts } from '../../../social/src/postRecords.js';
 import { readWeeklyLearningDocument } from '../../../social/src/workflows.js';
@@ -8,6 +11,7 @@ import { startOtlpReceiver } from '../otlp/receiver.js';
 import { createCaptureSqliteWalFixture } from '../testing/sqlite.js';
 import { createClickHouseAnalyticsStore } from './clickhouseStore.js';
 import { readAnalyticsFunnel } from './funnels.js';
+import { createAnalyticsEventNormalizer } from './ingest.js';
 import { analyticsDatabaseDefinition, createSqliteAnalyticsStore } from './sqliteStore.js';
 import type { AnalyticsEventV1, AnalyticsStore } from './types.js';
 
@@ -34,7 +38,7 @@ const events: AnalyticsEventV1[] = [
     { id: 'future', at: now, name: 'excluded' },
 ];
 
-type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; statelessDuplicateIngest?: boolean };
+type StoreFixture = { store: AnalyticsStore; published: string[]; dispose(): Promise<void>; queryCount(): number; statelessDuplicateIngest?: boolean };
 function storeContract(open: () => Promise<StoreFixture>) {
     let fixture: StoreFixture;
     let partition: string;
@@ -55,6 +59,35 @@ function storeContract(open: () => Promise<StoreFixture>) {
         } finally {
             await fixture.dispose();
         }
+    });
+
+    it('reads one true seven-day funnel for each daily close', async () => {
+        const { store } = fixture;
+        const since = Date.UTC(2026, 10, 4);
+        const steps = [{ event: 'view' }, { event: 'checkout' }];
+        await store.ingest(partition, [
+            { id: 'one-view', at: since + 1, name: 'view', actorId: 'one' },
+            { id: 'one-buy', at: since + 6 * dayMs + 1, name: 'checkout', actorId: 'one' },
+            ...Array.from({ length: 19 }, (_, i) => ({
+                id: `view-${i}`, at: since + (i + 1) * dayMs + 1, name: 'view', actorId: `visitor-${i}`,
+            })),
+            { id: 'return-view', at: since + dayMs + 2, name: 'view', actorId: 'visitor-0' },
+            { id: 'two-buy', at: since + 7 * dayMs + 1, name: 'checkout', actorId: 'visitor-0' },
+        ]);
+        const read = async (closes: number) => {
+            const first = fixture.queryCount();
+            const result = await readAnalyticsFunnel(store, {
+                partition, steps, since, until: since + (closes + 6) * dayMs, rollingWindowDays: 7,
+                ...(closes === 2 ? { bucketMs: dayMs, comparisonBucketMs: 2 * dayMs } : { comparisonBucketMs: dayMs }),
+            });
+            expect(fixture.queryCount() - first).toBe(1);
+            return result;
+        };
+        expect((await read(2)).conversionBuckets).toEqual([
+            { at: since, conversionFromStart: 1 / 7, sampleCount: 7 },
+            { at: since + dayMs, conversionFromStart: 1 / 7, sampleCount: 7 },
+        ]);
+        expect((await read(20)).conversionBuckets).toHaveLength(20);
     });
 
     it('reports daily bot visits without adding them to product analytics or setup status', async () => {
@@ -106,6 +139,241 @@ function storeContract(open: () => Promise<StoreFixture>) {
         });
     });
 
+    it('attributes accepted events across midnight and sign-in once per test and excludes the exact cutoff', async () => {
+        const { store } = fixture;
+        const midnight = Date.UTC(2026, 11, 2);
+        const first = midnight - 10;
+        const context = (testId: string, visitorId: string, version: string, outcome?: 'assigned' | 'shown' | 'couldnt_show', allocationRevision = 1) =>
+            ({ kind: 'test' as const, testId, visitorId, version, round: 1, allocationRevision, outcome });
+        const a = (outcome?: 'assigned' | 'shown' | 'couldnt_show') => context('checkout', 'v1', 'B', outcome);
+        const b = (outcome?: 'assigned' | 'shown' | 'couldnt_show') => context('upsell', 'v2', 'B', outcome);
+        const original = context('checkout', 'other', 'A', 'assigned');
+        const order = { id: 'order', at: first + 19, name: 'buy', actorId: 'signed-in',
+            properties: { amount: 12, paid: true }, versionContext: [a(), b()] };
+        await store.ingest(partition, [
+            { id: 'assign', at: first, name: '$version', versionContext: [a('assigned'), b('assigned')] },
+            { id: 'show', at: first + 1, name: '$version', versionContext: [a('shown'), b('shown')] },
+            { id: 'other', at: first + 1, name: '$version', actorId: 'untouched', versionContext: [original] },
+            { id: 'order-before-assignment', at: first - 1, name: 'buy', properties: { amount: 400, paid: true }, versionContext: [a(), b()] },
+            order,
+            { ...order, id: 'at-cutoff', at: first + 20, properties: { amount: 500, paid: true } },
+            { ...order, id: 'wrong-scalar', properties: { amount: 200, paid: 1 } },
+            { ...order, id: 'new-revision', versionContext: [context('checkout', 'v1', 'B', undefined, 2)] },
+        ]);
+        await store.ingest(partition, [order]);
+        await store.ingest(other, [order]);
+        const input = {
+            partition, testId: 'checkout', round: 1, allocationRevision: 1,
+            enrollmentStartsAt: first - 2, enrollmentEndsAt: midnight, evidenceEndsAt: midnight + 50,
+            readAt: midnight + 50, state: 'running' as const, mode: 'concurrent' as const,
+            versions: [{ version: 'A', share: 5000, needed: 1 }, { version: 'B', share: 5000, needed: 1 }],
+            goal: { id: 'amount', kind: 'amount' as const, unit: 'EUR', direction: 'higher' as const, windowMs: 20,
+                valueProperty: 'amount', step: { event: 'buy', propertyFilter: { key: 'paid', value: true } } },
+            furtherGoals: [], limits: [], gaps: [],
+        };
+        const checkout = await store.queryVersionComparison(input);
+        expect(checkout.cohorts).toMatchObject([
+            { at: midnight - dayMs, versions: [{ version: 'A', assigned: 1, waiting: 0 }, { version: 'B', assigned: 1, waiting: 0 }] },
+        ]);
+        expect(checkout.versions).toMatchObject([
+            { version: 'A', assigned: 1, displayed: 0, unreported: 1 },
+            { version: 'B', assigned: 1, displayed: 1, unreported: 0 },
+        ]);
+        expect(checkout.goals[0]?.versions).toMatchObject([{ value: 0 }, { value: 12 }]);
+        const upsell = await store.queryVersionComparison({ ...input, testId: 'upsell' });
+        expect(upsell.goals[0]?.versions[1]).toMatchObject({ value: 12 });
+        const early = await store.queryVersionComparison({ ...input, readAt: midnight });
+        expect(early.cohorts[0]?.versions).toMatchObject([{ waiting: 1 }, { waiting: 1 }]);
+        expect(early.case).toBe('last-visitors');
+
+        expect(await store.deleteActor(partition, 'signed-in')).toEqual({ deleted: 7 });
+        expect(await store.exportEvents({ partition, since: first - 2, until: input.evidenceEndsAt, limit: 20 }))
+            .toMatchObject({ events: [{ id: 'other' }] });
+        expect(await store.exportEvents({ partition: other, since: first - 2, until: input.evidenceEndsAt, limit: 20 }))
+            .toMatchObject({ events: [{ id: 'order' }] });
+        expect(checkout.goals[0]?.versions[1]).toMatchObject({ value: 12 });
+    });
+
+    it('reads cumulative test numbers from first assignments and event context', async () => {
+        const { store } = fixture;
+        const day = Date.UTC(2026, 11, 1);
+        const end = day + 5 * dayMs;
+        const visit = (id: string, visitorId: string, version: string, at: number, event: Partial<AnalyticsEventV1> = {},
+            outcome?: 'assigned', testId = 'purchase'): AnalyticsEventV1 => ({
+            id, at: day + at, actorId: visitorId, name: '$pageview', path: '/first',
+            versionContext: [{ kind: 'test', testId, version, visitorId, round: 1, allocationRevision: 1, outcome }], ...event,
+        });
+        await store.ingest(partition, [
+            visit('before', 'a', 'A', 1, { name: 'buy' }),
+            visit('a', 'a', 'A', 2, { device: 'mobile', browser: 'Safari' }, 'assigned'),
+            visit('a-again', 'a', 'A', dayMs + 2, { device: 'desktop', browser: 'Chrome' }, 'assigned'),
+            visit('b', 'b', 'B', dayMs + 2, { device: 'desktop', browser: 'Chrome' }, 'assigned'),
+            visit('c', 'c', 'A', 2 * dayMs + 2, { device: 'tablet', browser: 'Safari' }, 'assigned'),
+            visit('d', 'd', 'A', 3 * dayMs + 2, { device: 'desktop', browser: 'Chrome' }, 'assigned'),
+            visit('e', 'e', 'B', 3 * dayMs + 2, { device: 'mobile', browser: 'Safari' }, 'assigned'),
+            visit('a-page', 'a', 'A', 3 * dayMs + 3, { path: '/checkout' }),
+            visit('a-later-page', 'a', 'A', 3 * dayMs + 4, { path: '/thanks' }),
+            visit('a-buy', 'a', 'A', 4 * dayMs + 1, { name: 'buy' }),
+            visit('different-test', 'f', 'B', 4 * dayMs + 1, { name: 'buy' }, undefined, 'other'),
+        ]);
+        const input = {
+            partition, testId: 'purchase', round: 1, allocationRevision: 1,
+            enrollmentStartsAt: day, enrollmentEndsAt: end - dayMs, evidenceEndsAt: end,
+            readAt: end, state: 'running' as const, mode: 'concurrent' as const,
+            versions: [{ version: 'A', share: 5000, needed: null }, { version: 'B', share: 5000, needed: null }],
+            goal: { id: 'buy', kind: 'rate' as const, unit: 'rate', direction: 'higher' as const, windowMs: 5 * dayMs,
+                minimumEvents: 1, step: { event: 'buy' } },
+            furtherGoals: [{ id: 'view', kind: 'frequency' as const, unit: 'count', direction: 'higher' as const,
+                windowMs: 5 * dayMs, step: { event: '$pageview' } }],
+            limits: [], gaps: [{ reason: 'collector-away' as const, since: day + 2 * dayMs, until: day + 3 * dayMs }],
+        };
+        const before = fixture.queryCount();
+        const all = await store.queryVersionComparison(input);
+        expect(fixture.queryCount() - before).toBe(1);
+        expect(all.goals.map(goal => goal.series?.at(-1)?.versions)).toEqual(all.goals.map(goal => goal.versions));
+        expect(all.goals[0]?.series?.map(point => point.versions[0]?.value)).toEqual([1, 1, 1 / 2, 1 / 3]);
+        expect(all.goals[0]?.series?.[2]).toMatchObject({ evidence: 'unavailable' });
+
+        const phones = await store.queryVersionComparison({ ...input, visitorGroup: 'phones' });
+        const computers = await store.queryVersionComparison({ ...input, visitorGroup: 'computers' });
+        expect(phones.versions.map(row => row.assigned)).toEqual([1, 1]);
+        expect(computers.versions.map(row => row.assigned)).toEqual([1, 1]);
+        expect(phones).toMatchObject({ case: 'exploratory', keepVersion: null, qualifyingVersions: [] });
+
+        expect(AnalyticsVersionComparisonResultV1Schema.safeParse(phones).success).toBe(false);
+        expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.versionComparison.result.safeParse(phones).success).toBe(true);
+        const breakdown = await store.queryVersionBreakdown({ ...input, dimension: 'browser', limit: 10 });
+        expect(breakdown).toMatchObject({ status: 'ready', hasMore: false, rows: [
+            { key: 'Safari', versions: [{ assigned: 2, value: 1 / 2 }, { assigned: 1, value: 0 }] },
+            { key: 'Chrome', versions: [{ assigned: 1, value: 0 }, { assigned: 1, value: 0 }] },
+        ] });
+        expect(await store.queryVersionBreakdown({ ...input, dimension: 'next', limit: 10 })).toMatchObject({
+            rows: [{ key: null }, { key: '/checkout' }],
+        });
+        expect(await store.queryVersionWay({ ...input, steps: [{ event: '$pageview', propertyFilter: { key: 'path', value: '/checkout' } }, { event: 'buy' }] }))
+            .toMatchObject({ status: 'ready', steps: [
+                { versions: [{ reached: 1 }, { reached: 0 }] },
+                { versions: [{ reached: 1 }, { reached: 0 }] },
+            ] });
+        expect(await store.queryTrend({ partition, since: day, until: end, bucketMs: end - day, event: 'buy',
+            filters: [{ kind: 'test', operator: 'is', value: 'purchase' }, { kind: 'version', operator: 'is', value: 'A' }] }))
+            .toMatchObject({ totalEvents: 2 });
+        const stored = JSON.stringify(all);
+        await store.clear(partition);
+        const reopened = AnalyticsVersionComparisonResultV1Schema.parse(JSON.parse(stored));
+        expect(reopened.goals[0]?.series).toEqual(all.goals[0]?.series);
+        expect(AnalyticsVersionComparisonResultV1Schema.safeParse({
+            ...reopened, goals: reopened.goals.map(({ series: _series, ...goal }) => goal),
+        }).success).toBe(true);
+        expect(await store.queryVersionBreakdown({ ...input, dimension: 'browser', limit: 10, savedEvidence: { readAt: end, assigned: 5 } }))
+            .toEqual({ kind: 'breakdown', status: 'no-longer-kept' });
+    });
+
+    it('keeps the better rate across many assignment days even with fewer orders', async () => {
+        const { store } = fixture;
+        const days = 56;
+        const from = Date.UTC(2026, 11, 2) - days * dayMs;
+        const versions = [{ version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 3000, needed: 100 },
+            { version: 'C', share: 2000, needed: 100 }];
+        const samples: AnalyticsEventV1[] = [];
+        for (let day = 0; day < days; day++) {
+            const at = from + day * dayMs;
+            for (const { version, share } of versions) {
+                for (let visit = 0; visit < share / 1000; visit++) {
+                    const visitorId = `${version}-${day}-${visit}`;
+                    const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version, visitorId };
+                    samples.push(
+                        { id: `${visitorId}-assign`, at, name: '$version', versionContext: [{ ...pin, outcome: 'assigned' }] },
+                        { id: `${visitorId}-display`, at: at + 1, name: '$version', versionContext: [{ ...pin, outcome: 'shown' }] },
+                    );
+                    const bought = version === 'A' ? visit === 0 && day % 2 === 0
+                        : version === 'B' ? visit === 0 || (visit === 1 && day % 3 !== 0) : visit === 0 || day % 4 === 0;
+                    if (bought) samples.push({ id: `${visitorId}-buy`, at: at + 2, name: 'buy', versionContext: [pin] });
+                }
+            }
+        }
+        await store.ingest(partition, samples);
+        const result = await store.queryVersionComparison({
+            partition, testId: 'purchase', round: 1, allocationRevision: 1, enrollmentStartsAt: from,
+            enrollmentEndsAt: from + days * dayMs, evidenceEndsAt: from + (days + 1) * dayMs,
+            readAt: from + (days + 1) * dayMs, state: 'running', mode: 'concurrent', versions,
+            goal: { id: 'orders', kind: 'rate', unit: 'share', direction: 'higher', step: { event: 'buy' }, windowMs: dayMs },
+            furtherGoals: [], limits: [], gaps: [],
+        });
+        expect(result).toMatchObject({ case: 'several-winners', keepVersion: 'C', qualifyingVersions: ['B', 'C'] });
+        expect(result.cohorts).toHaveLength(days);
+        expect(result.versions.map(({ assigned }) => assigned)).toEqual([280, 168, 112]);
+        expect(result.goals[0]?.versions.map(({ value }) => value)).toEqual([28 / 280, 93 / 168, 70 / 112]);
+    });
+
+    it('erases pseudonymous browser arrivals and preserves a second person through HTTP ingest', async () => {
+        const { store } = fixture;
+        const pin = { kind: 'test' as const, testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'visitor' };
+        const actor = { id: 'signed', at: start + 3, name: '$identify', actorId: 'person', versionContext: [pin] };
+        const second = { id: 'second', at: start + 4, name: 'buy', actorId: 'a'.repeat(64), versionContext: [pin] };
+        const visits = [
+            { id: 'assign', at: start, name: '$version', versionContext: [{ ...pin, outcome: 'assigned' as const }] },
+            { id: 'show', at: start + 1, name: '$version', versionContext: [{ ...pin, outcome: 'shown' as const }] },
+            { id: 'browse', at: start + 2, name: '$pageview', versionContext: [pin] },
+        ];
+        const receiver = await startOtlpReceiver({
+            port: 0, context: {}, normalizeStatement: createPostgresqlObservationNormalizer(),
+            onBatch: async () => ({ accepted: true }),
+            analytics: {
+                admit: () => ({ accepted: true, context: { partition, browser: true, isAssigned: () => true } }),
+                allowsOrigin: () => false,
+                ingest: (scope, batch) => store.ingest(scope, batch),
+            },
+        });
+        try {
+            const send = (batch: readonly unknown[]) => fetch(`${receiver.url}/v1/analytics/events`, {
+                method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0' },
+                body: JSON.stringify({ events: batch }),
+            });
+            const anonymous = await send(visits);
+            expect(anonymous.status).toBe(200);
+            expect(await anonymous.json()).toMatchObject({ accepted: 3 });
+            const signedIn = await send([actor, second]);
+            expect(signedIn.status).toBe(200);
+            expect(await signedIn.json()).toMatchObject({ accepted: 2 });
+
+            const before = await store.exportEvents({ ...window(), limit: 20 });
+            expect(before.events.filter(({ id }) => visits.some(visit => visit.id === id)))
+                .toEqual(visits.map(({ id }) => expect.objectContaining({ id, actorId: expect.stringMatching(/^[a-f0-9]{64}$/u) })));
+            const { deleted } = await store.deleteActor(partition, 'person');
+            const remaining = await store.exportEvents({ ...window(), limit: 20 });
+            expect({ deleted, actors: remaining.events.map(({ id, actorId }) => ({ id, actorId })) })
+                .toEqual({ deleted: 4, actors: [{ id: second.id, actorId: second.actorId }] });
+            expect(await store.deleteActor(partition, 'person')).toEqual({ deleted: 0 });
+        } finally {
+            await receiver.close();
+        }
+    }, 30_000);
+
+    it.each([
+        { scenario: 'sharing a browser', firstVisitor: 'shared', secondVisitor: 'shared' },
+        { scenario: 'using the second person’s visitor ID', firstVisitor: 'first-browser', secondVisitor: 'second-browser' },
+    ])('preserves the second person when erasing the first ($scenario)', async ({ firstVisitor, secondVisitor }) => {
+        const { store } = fixture;
+        const row = { at: start, name: 'buy' };
+        const context = (visitorId: string): NonNullable<AnalyticsEventV1['versionContext']> =>
+            [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId }];
+        await store.ingest(partition, [
+            { ...row, id: 'first', actorId: 'first-person', versionContext: context(firstVisitor) },
+            { ...row, id: 'first-shared', actorId: 'first-person', versionContext: context(secondVisitor) },
+            { ...row, id: 'second-linked', actorId: 'second-person', versionContext: context(secondVisitor) },
+            { ...row, id: 'second-unlinked', actorId: 'second-person' },
+            { ...row, id: 'anonymous', versionContext: context(secondVisitor) },
+            { ...row, id: 'anonymous-empty', actorId: '', versionContext: context(secondVisitor) },
+            { ...row, id: 'anonymous-unlinked', versionContext: context('different') },
+        ]);
+
+        const result = await store.deleteActor(partition, 'first-person');
+        const remaining = await store.exportEvents({ ...window(), limit: 20 });
+        expect(remaining.events.map(({ id }) => id).sort()).toEqual(['anonymous-unlinked', 'second-linked', 'second-unlinked']);
+        expect(result).toEqual({ deleted: 4 });
+    });
+
     it('counts a retried idempotency-keyed HTTP batch once before any store compaction', async () => {
         const { store } = fixture;
         const receiver = await startOtlpReceiver({
@@ -147,7 +415,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { at: monday - bucketMs, visits: 1, bounces: 1 }, { at: monday, visits: 1, bounces: 1 },
         ]);
         expect((await store.queryFunnel({ ...input, steps: [{ event: '$pageview' }, { event: 'buy' }] })).conversionBuckets)
-            .toEqual([{ at: monday - bucketMs, conversionFromStart: 0 }, { at: monday, conversionFromStart: 1 }]);
+            .toEqual([{ at: monday - bucketMs, conversionFromStart: 0, sampleCount: 1 },
+                { at: monday, conversionFromStart: 1, sampleCount: 1 }]);
     });
 
     it('counts exact unique actors in half-open windows and composes typed filters', async () => {
@@ -243,8 +512,8 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(result.steps.at(-1)?.conversionFromStart).toBe(2 / 3);
         expect(result).toHaveProperty('previousConversionFromStart', 1);
         expect(result.conversionBuckets).toEqual([
-            { at: start, conversionFromStart: 1 },
-            { at: start + 25, conversionFromStart: 0 },
+            { at: start, conversionFromStart: 1, sampleCount: 1 },
+            { at: start + 25, conversionFromStart: 0, sampleCount: 2 },
         ]);
     });
 
@@ -279,7 +548,7 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { event: '$pageview' }, { event: 'select' }, { event: 'buy' },
         ] });
         expect(funnel.conversionBuckets).toEqual(buckets.map(({ at }, index) =>
-            ({ at, conversionFromStart: index === 100 ? 0.5 : 1 })));
+            ({ at, conversionFromStart: index === 100 ? 0.5 : 1, sampleCount: index === 100 ? 2 : 1 })));
     });
 
     it('groups a week of samples on the Monday the trend groups its visits on', async () => {
@@ -314,6 +583,10 @@ function storeContract(open: () => Promise<StoreFixture>) {
             { at: start, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 55, samples: 4 },
             { at: start, metric: 'LCP', path: '/shop', deploymentId: 'green', p75: 16, samples: 1 },
             { at: start + 1000, metric: 'LCP', path: '/shop', deploymentId: 'blue', p75: 17, samples: 1 },
+        ] });
+        expect(await store.queryWebVitals({ ...input, groupBy: 'window' })).toEqual({ hasMore: false, rows: [
+            { at: start, metric: 'CLS', path: null, deploymentId: null, p75: 0.125, samples: 1 },
+            { at: start, metric: 'LCP', path: null, deploymentId: null, p75: 30, samples: 7 },
         ] });
         expect(await store.queryWebVitals({ ...input, metric: 'INP' })).toEqual({ rows: [], hasMore: false });
         expect(await store.queryWebVitals({ ...input, metric: 'LCP', limit: 1, offset: 1 })).toEqual({
@@ -434,10 +707,9 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const newer = post('newer', 3);
         const signal = new AbortController().signal;
         const read = async (rows: readonly (typeof older)[], legacy = false) => {
-            const readSiteAnalytics = vi.fn(async (_siteId: string, window: { since: number; until: number; postKeys: string[] }) => {
-                const { postKeys, ...time } = window;
+            const readSiteAnalytics = vi.fn<Parameters<typeof readPostSiteVisits>[1]['readSiteAnalytics']>(async (_siteId, time, selection) => {
                 const result = await store.queryReferralChannels({ ...time, partition,
-                    attribution: { postKeys, goalEvents: ['subscription'] } });
+                    attribution: { ...selection, goalEvents: ['subscription'] } });
                 if (legacy && result.attribution) {
                     const { since, until, observedEntries, posts } = result.attribution;
                     return { ...result, attribution: { since, until, observedEntries, posts } };
@@ -476,11 +748,38 @@ function storeContract(open: () => Promise<StoreFixture>) {
         const batchedNewer = covered.get(newer.id);
         expect.soft(batchedNewer).not.toHaveProperty('observedEntries');
 
-        await store.ingest(partition, [{ id: 'tagged-entry', at: now - 2 * dayMs + 124, name: '$pageview',
-            properties: { happier_post: newer.publicToken! } }]);
+        await store.ingest(partition, [
+            { id: 'preview', at: now - 4 * dayMs, name: '$pageview', actorId: 'editor',
+                properties: { happier_post: newer.publicToken! } },
+            { id: 'preview-goal', at: now - 2 * dayMs, name: 'subscription', actorId: 'editor' },
+            { id: 'tagged-entry', at: now - 3 * dayMs, name: '$pageview', actorId: 'reader',
+                properties: { happier_post: newer.publicToken! } },
+            { id: 'tagged-goal', at: now - 2 * dayMs, name: 'subscription', actorId: 'reader' },
+        ]);
         for (const visits of [await read([newer]), await read([older, newer]), await read([older, newer], true)]) {
-            expect(visits.get(newer.id)).toMatchObject({ status: 'available', count: 1 });
+            expect.soft(visits.get(newer.id)).toMatchObject({ status: 'available', count: 1, goals: [{ event: 'subscription', count: 1 }] });
         }
+    });
+
+    it('uses the query start for a requested post without its own start', async () => {
+        const { store } = fixture;
+        await store.ingest(partition, [
+            { id: 'older', at: start, name: '$pageview', actorId: 'visitor', properties: { happier_post: 'older' } },
+            { id: 'early-newer', at: start + 1, name: '$pageview', actorId: 'visitor', properties: { happier_post: 'newer' } },
+            { id: 'goal', at: start + 3, name: 'subscription', actorId: 'visitor' },
+        ]);
+        const query = (postWindows: { postKey: string; since?: number }[]) => {
+            const parsed = TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.input.parse({
+                serverId: 'home', environmentId: 'site', since: start, until: now,
+                attribution: { postWindows, goalEvents: ['subscription'] },
+            });
+            return store.queryReferralChannels({ ...parsed, partition });
+        };
+        const older = { postKey: 'older', siteClicks: 1, cohortLandings: 1, goals: [{ event: 'subscription', count: 0 }] };
+        const newer = { postKey: 'newer', siteClicks: 0, cohortLandings: 0, goals: [{ event: 'subscription', count: 0 }] };
+        expect((await query([{ postKey: 'newer', since: start + 2 }])).attribution?.posts).toEqual([newer]);
+        expect((await query([{ postKey: 'older' }, { postKey: 'newer', since: start + 2 }])).attribution?.posts)
+            .toEqual([older, newer]);
     });
 
     it('attributes equal-time goals to the last landing across sequential ingests', async () => {
@@ -678,6 +977,36 @@ function storeContract(open: () => Promise<StoreFixture>) {
         expect(await store.exportEvents({ ...window(), partition: other, limit: 5 })).toMatchObject({ events: [{ id: 'a' }] });
     });
 
+    it('pages the latest missing observation per rule within one Environment', async () => {
+        const { store } = fixture;
+        const missing = (id: string, ruleId: string | number, at: number) => ({
+            id, name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, at, properties: { ruleId, path: '/offer' },
+        });
+        await store.ingest(partition, [missing('latest', 'offer', start + 8), missing('earlier', 'offer', start + 1),
+            missing('second-rule', 'receipt', start + 2), missing('malformed', 7, start + 3),
+            missing('outside-window', 'offer', now)]);
+        await store.ingest(other, [missing('other-environment', 'offer', start + 30)]);
+        const input = { ...window(), kind: 'names', limit: 1 } as const;
+
+        const names = await store.listCatalog({ ...input, arrivalHistory: true });
+        expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.names.result.parse(names)).toEqual({
+            events: [{ name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, count: 4, days: [0, 0, 0, 0, 0, 0, 4], lastArrivedAtMs: start + 8 }],
+            hasMore: false, pageEventObservations: [],
+        });
+        expect(await store.listCatalog(input)).toEqual({
+            events: [{ name: PAGE_EVENT_MISSING_ANALYTICS_NAME_V1, count: 4 }], hasMore: false,
+        });
+
+        const observations = { ...input, pageEventObservations: true } as const;
+        const first = await store.listCatalog(observations);
+        expect(TELEMETRY_ANALYTICS_SCHEMAS_V1.names.result.parse(first)).toEqual({
+            events: [], pageEventObservations: [{ ruleId: 'offer', sinceMs: start + 8 }], hasMore: true,
+        });
+        expect(await store.listCatalog({ ...observations, offset: 1 })).toEqual({
+            events: [], pageEventObservations: [{ ruleId: 'receipt', sinceMs: start + 2 }], hasMore: false,
+        });
+    });
+
     it('pages catalog results and clears only the requested partition', async () => {
         const { store, published } = fixture;
         await store.ingest(partition, events);
@@ -701,13 +1030,37 @@ function storeContract(open: () => Promise<StoreFixture>) {
 }
 
 describe('SQLite AnalyticsStore contract', () => {
+    it('holds a final comparison when its enrollment began beyond the collector retention cutoff', async () => {
+        const fixture = await createCaptureSqliteWalFixture();
+        try {
+            for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+            const store = createSqliteAnalyticsStore(fixture.db, () => {}, 30);
+            const readAt = Date.UTC(2026, 11, 29);
+            const enrollmentStartsAt = readAt - 31 * dayMs;
+            const result = await store.queryVersionComparison({
+                partition: 'shop', testId: 'purchase', round: 1, allocationRevision: 1, enrollmentStartsAt,
+                enrollmentEndsAt: readAt - dayMs, evidenceEndsAt: readAt, readAt, state: 'running', mode: 'concurrent',
+                versions: [{ version: 'A', share: 5000, needed: 100 }, { version: 'B', share: 5000, needed: 100 }],
+                goal: { id: 'orders', kind: 'rate', unit: 'share', direction: 'higher', step: { event: 'buy' }, windowMs: dayMs },
+                furtherGoals: [], limits: [], gaps: [],
+            });
+            expect(result).toMatchObject({ case: 'missing-evidence', keepVersion: null,
+                gaps: [{ reason: 'retention', since: enrollmentStartsAt, until: readAt - 30 * dayMs + 1 }] });
+            await store.close();
+        } finally {
+            await fixture.dispose();
+        }
+    });
+
     storeContract(async () => {
         const fixture = await createCaptureSqliteWalFixture();
         try {
             for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
             const published: string[] = [];
             const store = createSqliteAnalyticsStore(fixture.db, partition => published.push(partition));
-            return { store, published, async dispose() { await store.close(); await fixture.dispose(); } };
+            const query = vi.spyOn(fixture.db, 'query');
+            return { store, published, queryCount: () => query.mock.calls.length,
+                async dispose() { await store.close(); await fixture.dispose(); } };
         } catch (error) {
             await fixture.dispose();
             throw error;
@@ -719,9 +1072,64 @@ const liveUrl = process.env.ANALYTICS_TEST_CH_URL;
 describe.skipIf(!liveUrl)('ClickHouse AnalyticsStore contract', () => {
     storeContract(async () => {
         const published: string[] = [];
-        const store = await createClickHouseAnalyticsStore({ url: liveUrl!, publish: partition => published.push(partition) });
-        return { store, published, statelessDuplicateIngest: true, dispose: () => store.close() };
+        const fetchWithQueryCount = vi.fn<typeof fetch>((input, init) => globalThis.fetch(input, init));
+        const store = createClickHouseAnalyticsStore({ url: liveUrl!, fetch: fetchWithQueryCount,
+            publish: partition => published.push(partition) });
+        return { store, published, queryCount: () => fetchWithQueryCount.mock.calls.length,
+            statelessDuplicateIngest: true, dispose: () => store.close() };
     });
+
+    it('limits person erasure settlement to the person and linked pseudonymous rows', async () => {
+        const partition = `erasure:${randomUUID()}`;
+        const store = createClickHouseAnalyticsStore({ url: liveUrl! });
+        const row = { at: start, name: 'buy' };
+        const context: NonNullable<AnalyticsEventV1['versionContext']> =
+            [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1, version: 'A', visitorId: 'shared' }];
+        try {
+            const normalize = createAnalyticsEventNormalizer();
+            await store.ingest(partition, normalize([
+                { ...row, id: 'first', actorId: 'first-person', versionContext: context },
+                { ...row, id: 'second', actorId: 'a'.repeat(64), versionContext: context },
+                { ...row, id: 'anonymous', versionContext: context },
+                { ...row, id: 'anonymous-unlinked' },
+            ], { partition, now, browser: true, ip: '192.0.2.1', ua: 'Mozilla/5.0' }));
+
+            const prepare = vi.fn(async (findStoredEvents: (ids: readonly string[]) => Promise<ReadonlySet<string>>) => {
+                const stored = await findStoredEvents(['first', 'second', 'anonymous', 'anonymous-unlinked', 'missing']);
+                expect([...stored].sort()).toEqual(['anonymous', 'first']);
+            });
+            expect(await store.deleteActor(partition, 'first-person', prepare)).toEqual({ deleted: 2 });
+            expect(prepare).toHaveBeenCalledOnce();
+        } finally {
+            await store.clear(partition);
+            await store.close();
+        }
+    }, 30_000);
+
+    it('keeps new linked arrivals after a person erasure starts', async () => {
+        const partition = `erasure:${randomUUID()}`;
+        const writer = createClickHouseAnalyticsStore({ url: liveUrl! });
+        const context = [{ kind: 'test', testId: 'purchase', round: 1, allocationRevision: 1,
+            visitorId: 'visitor', version: 'candidate' }] as const;
+        const fetchWithArrival: typeof globalThis.fetch = async (input, init) => {
+            if (String(init?.body).includes('SELECT DISTINCT toJSONString(')) {
+                await writer.ingest(partition, [{ id: 'later', name: 'purchase', at: start, versionContext: [...context] }]);
+            }
+            return globalThis.fetch(input, init);
+        };
+        const store = createClickHouseAnalyticsStore({ url: liveUrl!, fetch: fetchWithArrival });
+        try {
+            await writer.ingest(partition, [
+                { id: 'identified', name: 'purchase', at: start, actorId: 'actor', versionContext: [...context] },
+                { id: 'earlier', name: 'purchase', at: start, versionContext: [...context] },
+            ]);
+            expect(await store.deleteActor(partition, 'actor')).toEqual({ deleted: 2 });
+            expect([...await store.existingEventIds(partition, ['identified', 'earlier', 'later'])]).toEqual(['later']);
+        } finally {
+            await writer.clear(partition);
+            await Promise.all([store.close(), writer.close()]);
+        }
+    }, 30_000);
 
     it('deduplicates concurrent multi-replica ingests via ReplacingMergeTree + FINAL', async () => {
         const partition = `replica:${randomUUID()}`;
@@ -747,7 +1155,7 @@ describe('ClickHouse HTTP transport', () => {
         const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async () => new Response());
         const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', retentionDays: 30, fetch });
         await expect(store.lastSampleAt('p')).resolves.toBeNull();
-        expect(fetch.mock.calls[1]?.[1]?.body).toContain('MODIFY TTL toDateTime(at) + INTERVAL 30 DAY');
+        expect(fetch.mock.calls[2]?.[1]?.body).toContain('MODIFY TTL toDateTime(at) + INTERVAL 30 DAY');
     });
 
     it('refuses invalid retention before sending any DDL', async () => {
@@ -760,6 +1168,7 @@ describe('ClickHouse HTTP transport', () => {
     it('uses ReplacingMergeTree(version) + FINAL with stateless inserts (no NOT IN race) and JSONEachRow bindings', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response())
+            .mockResolvedValueOnce(new Response()) // Extend the event table on existing stores.
             .mockResolvedValueOnce(new Response('', { headers: { 'X-ClickHouse-Summary': '{"written_rows":"1"}' } }))
             .mockResolvedValueOnce(new Response('{"bucket":0,"isTotal":1,"events":1,"actors":0}\n{"bucket":0,"isTotal":0,"events":1,"actors":0}\n'));
         const store = await createClickHouseAnalyticsStore({ url: 'http://example.test:8123/?database=analytics', fetch });
@@ -771,7 +1180,7 @@ describe('ClickHouse HTTP transport', () => {
         const [, createReq] = fetch.mock.calls[0]!;
         expect(createReq?.body).toEqual(expect.stringContaining('ENGINE = ReplacingMergeTree(version)'));
         expect(createReq?.body).toEqual(expect.stringContaining('ORDER BY (partition, id)'));
-        const [insertUrl, insert] = fetch.mock.calls[1]!;
+        const [insertUrl, insert] = fetch.mock.calls[2]!;
         const insertQuery = new URL(String(insertUrl)).searchParams.get('query') ?? '';
         expect(insertQuery).toMatch(/^INSERT INTO analytics_events/);
         expect(insertQuery).not.toContain('NOT IN');
@@ -780,7 +1189,7 @@ describe('ClickHouse HTTP transport', () => {
         const data = (insert!.body as FormData).get('incoming');
         expect(data).toBeInstanceOf(Blob);
         expect(JSON.parse(await (data as Blob).text())).toMatchObject({ partition: 'partition', id: 'id', at: 1, name: 'buy' });
-        const [queryUrl, query] = fetch.mock.calls[2]!;
+        const [queryUrl, query] = fetch.mock.calls[3]!;
         const params = new URL(String(queryUrl)).searchParams;
         expect(params.get('database')).toBe('analytics');
         expect(params.get('param_partition')).toBe('partition');
@@ -795,6 +1204,7 @@ describe('ClickHouse HTTP transport', () => {
     it('surfaces network and HTTP 5xx failures with a stable code and allows another request', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response())
+            .mockResolvedValueOnce(new Response()) // Extend the event table on existing stores.
             .mockRejectedValueOnce(new TypeError('network failed'))
             .mockResolvedValueOnce(new Response('gateway unavailable', { status: 503 }))
             .mockResolvedValueOnce(new Response('bad request', { status: 400 }))
@@ -806,9 +1216,57 @@ describe('ClickHouse HTTP transport', () => {
         expect(await store.lastSampleAt('p')).toBe(123);
     });
 
+    it.each([2, 4000])('checks quiescence for %i inserts within the HTTP field limit', async count => {
+        const inserts = Array.from({ length: count }, (_, index) => ({
+            queryId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
+            writeBefore: index === 0 || index === count - 1 ? 99 : 101,
+        }));
+        const runningId = inserts.at(-1)!.queryId;
+        const requests = { processes: 0, queryLog: 0 };
+        const fetch: typeof globalThis.fetch = async (input, init) => {
+            const url = new URL(String(input));
+            const field = url.search.slice(1).split('&').find(part => part.startsWith('param_queryIds='));
+            const encodedBytes = field?.slice('param_queryIds='.length).length ?? 0;
+            if (encodedBytes > store.eventIdLookupParameter.maxBytes) {
+                return new Response('HTTP field is too long', { status: 400 });
+            }
+
+            const binding = url.searchParams.get('param_queryIds') ?? '';
+            const queryIds = Array.from(binding.matchAll(/'([^']+)'/g), match => match[1]!);
+            const sql = String(init?.body);
+            if (sql.startsWith('CREATE TABLE') || sql.startsWith('ALTER TABLE')) return new Response();
+            if (sql.includes('system.processes')) {
+                requests.processes++;
+                return new Response(JSON.stringify({
+                    observedAt: 100, runningIds: queryIds.filter(id => id === runningId),
+                }));
+            }
+            if (sql.includes('system.query_log')) {
+                requests.queryLog++;
+                return new Response(queryIds.filter(id => id !== runningId && id !== inserts[0]!.queryId)
+                    .map(query_id => JSON.stringify({ query_id })).join('\n'));
+            }
+            return new Response('unexpected ClickHouse query', { status: 400 });
+        };
+        const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', fetch });
+
+        await expect(store.quiescentInsertIds(inserts, () => {
+            throw new Error('Unexpected quiescence lookup failure');
+        })).resolves.toEqual(
+            new Set(inserts.slice(0, -1).map(({ queryId }) => queryId)),
+        );
+        if (count === 2) {
+            expect(requests).toEqual({ processes: 1, queryLog: 1 });
+        } else {
+            expect(requests.processes).toBeGreaterThan(1);
+            expect(requests.queryLog).toBeGreaterThan(1);
+        }
+    });
+
     it('encodes Array(String) and Array(Int64) HTTP parameters in ClickHouse quoted-array syntax', async () => {
         const fetch = vi.fn<typeof globalThis.fetch>()
             .mockResolvedValueOnce(new Response()) // CREATE TABLE
+            .mockResolvedValueOnce(new Response()) // ALTER TABLE
             .mockResolvedValueOnce(new Response('{"id":"evt-1"}\n')) // existingEventIds
             .mockResolvedValueOnce(new Response('{"observedAt":10,"runningIds":["q-1"]}\n')) // system.processes
             .mockResolvedValueOnce(new Response('{"query_id":"q-1"}\n{"query_id":"q\'2\\\\3"}\n')) // system.query_log
@@ -825,18 +1283,18 @@ describe('ClickHouse HTTP transport', () => {
 
         await store.queryRetention({ partition: 'p', since: 0, until: 86_400_000 * 8, dayOffsets: [0, 1, 7] });
 
-        const existingParams = new URL(String(fetch.mock.calls[1]![0])).searchParams;
+        const existingParams = new URL(String(fetch.mock.calls[2]![0])).searchParams;
         expect(existingParams.get('param_ids')).toBe(
             "['evt-1','o\\'brien','a\\\\b','c\\\\\\'d','e\\nf\\tg\\rh\\0i','quote\"ok']",
         );
 
-        const processesParams = new URL(String(fetch.mock.calls[2]![0])).searchParams;
+        const processesParams = new URL(String(fetch.mock.calls[3]![0])).searchParams;
         expect(processesParams.get('param_queryIds')).toBe("['q-1','q\\'2\\\\3']");
 
-        const queryLogParams = new URL(String(fetch.mock.calls[3]![0])).searchParams;
+        const queryLogParams = new URL(String(fetch.mock.calls[4]![0])).searchParams;
         expect(queryLogParams.get('param_queryIds')).toBe("['q-1','q\\'2\\\\3']");
 
-        const retentionParams = new URL(String(fetch.mock.calls[4]![0])).searchParams;
+        const retentionParams = new URL(String(fetch.mock.calls[5]![0])).searchParams;
         expect(retentionParams.get('param_dayOffsets')).toBe('[0,1,7]');
     });
 });

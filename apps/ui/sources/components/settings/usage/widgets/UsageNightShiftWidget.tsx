@@ -66,11 +66,11 @@ export function UsageNightShiftWidget(props: UsageBodyProps) {
       return accepted;
     }
     const next = { ...draft, [endpoint]: Number(id) };
-    setDraft(next);
     if (next.startHour !== null && next.endHour !== null && next.startHour !== next.endHour) {
       return await setSetting(USAGE_SETTINGS.settings.nightHours,
         { startHour: next.startHour, endHour: next.endHour }, { invocation });
     }
+    setDraft(next);
     return true;
   };
   const commands = useCurrentUiContextLocalCommands((['startHour', 'endHour'] as const).flatMap(endpoint => {

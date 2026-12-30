@@ -57,6 +57,25 @@ describe('pendingQueueV2 requested-action replay', () => {
 
   beforeEach(async () => await resetPendingQueueState(outboxScope));
 
+  it('refuses a new Run message while the person holds the Session stopped', async () => {
+    const sessionId = 'held-run-message';
+    const localId = 'input-for-held-run';
+    const session = buildSession({ sessionId, overrides: {
+      active: false, serverId: outboxScope.serverId, encryptionMode: 'plain',
+      metadata: { path: '/repo', host: 'computer',
+        sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 42 } },
+    } });
+    const request = vi.fn(async () => currentPendingAck('enqueue', { localId }));
+
+    await expect(enqueuePendingMessageV2({
+      sessionId, session, localId, recipient: { kind: 'execution_run', runId: 'held-run' },
+      targetMachineId: 'computer', text: 'held input', encryption: null, outboxScope,
+      serverWireMode: 'pending_input_v5', request,
+    })).rejects.toMatchObject({ code: 'held_by_person' });
+    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it('only presents a pending send as queued once Home acknowledges it', async () => {
     const sessionId = 'pending-visible-acknowledgement';
     const localId = 'visitor-message';
@@ -871,6 +890,33 @@ describe('pendingQueueV2 requested-action replay', () => {
         pendingOutboxScope: outboxScope,
       }),
     ]);
+  });
+
+  it('rehydrates an uncertain Review input without scheduling it, while rearming ordinary Pending input', async () => {
+    const sessionId = 's_explicit_review_retry';
+    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+    const reviewLocalId = 'review-delivery-awaiting-person';
+    const ordinaryLocalId = 'ordinary-pending-delivery';
+    const text = 'Retry only when asked';
+    const request = vi.fn(async () => currentPendingAck('enqueue', { localId: reviewLocalId }));
+    await expect(enqueuePendingMessageV2({
+      sessionId, localId: reviewLocalId, text, request, outboxScope, serverWireMode: 'pending_input_v1',
+      encryption: await createPendingQueueEncryption({ sessionId }), retainForRetry: true,
+      reviewApplyRetrySelection: '["review",["finding"]]',
+    })).resolves.toMatchObject({ localId: reviewLocalId, accepted: false });
+    const rawRecord = { role: 'user' as const, content: { type: 'text' as const, text: 'Ordinary input' }, meta: {} };
+    await savePendingOutboxMessage({
+      sessionId, localId: ordinaryLocalId, createdAt: 1, text: rawRecord.content.text, rawRecord,
+      request: { v: 1, body: JSON.stringify({ localId: ordinaryLocalId, content: { t: 'plain', v: rawRecord }, messageRole: 'user' }) },
+    }, outboxScope);
+
+    storage.getState().removePendingMessage(sessionId, reviewLocalId);
+    expect(await replayPersistedPendingOutboxForSession(sessionId, outboxScope)).toEqual([ordinaryLocalId]);
+    expect(storage.getState().sessionPending[sessionId]?.messages).toContainEqual(expect.objectContaining({
+      localId: reviewLocalId, source: 'local_outbound', pendingOutboxScope: outboxScope,
+    }));
+    expect(await loadPendingOutboxForSession(sessionId, outboxScope)).toContainEqual(expect.objectContaining({ localId: reviewLocalId }));
+    expect(request).not.toHaveBeenCalled();
   });
 
   it('does not auto-rearm failed same-scope custody on replay but permits explicit retry', async () => {

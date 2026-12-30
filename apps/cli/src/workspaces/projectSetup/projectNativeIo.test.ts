@@ -18,22 +18,24 @@ describe('Project native host IO', () => {
         return root;
     }
 
-    it.skipIf(process.platform === 'win32')('resolves installed native tools passively, without evaluating a version or falling through to package managers', async () => {
+    it.skipIf(process.platform === 'win32')('resolves installed native tools and standalone package managers without evaluating a version', async () => {
         const originalPath = process.env.PATH;
         const root = await fixture();
         const marker = join(root, 'must-not-run');
         const mise = join(root, 'mise');
         await writeFile(mise, `#!/bin/sh\nprintf evaluated > '${marker}'\n`);
         await chmod(mise, 0o755);
-        await writeFile(join(root, 'pnpm'), '#!/bin/sh\nexit 0\n');
-        await chmod(join(root, 'pnpm'), 0o755);
+        const pnpm = join(root, 'pnpm');
+        const pnpmMarker = join(root, 'pnpm-must-not-run');
+        await writeFile(pnpm, `#!/bin/sh\nprintf evaluated > '${pnpmMarker}'\n`, { mode: 0o755 });
         // Environment and installed files are genuine OS boundaries; internal
         // resolution, native environment production and supervision stay real.
         vi.stubEnv('PATH', root);
         const { commandIo: io, environmentIo } = createProjectNativeIo();
         expect(await io.resolveTool('mise', { cwd: root, version: '2026.10.4' })).toEqual({ executablePath: mise, args: [] });
         await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
-        expect(await io.resolveTool('pnpm', { cwd: root, version: '11.0.0' })).toBeNull();
+        expect(await io.resolveTool('pnpm', { cwd: root, version: '11.0.0' })).toEqual({ executablePath: pnpm, args: [] });
+        await expect(readFile(pnpmMarker)).rejects.toMatchObject({ code: 'ENOENT' });
         expect(await io.resolveTool('make', { cwd: root })).toBeNull();
         // The admitted probe needs the real supervisor's OS tools; the fixture
         // still wins tool selection. A malformed version proves no provenance.

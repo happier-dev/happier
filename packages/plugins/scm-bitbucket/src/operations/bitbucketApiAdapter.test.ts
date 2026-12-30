@@ -618,7 +618,7 @@ describe('Bitbucket API adapter', () => {
     });
   });
 
-  it('gets repositories and returns null for Bitbucket 404 responses', async () => {
+  it('distinguishes Bitbucket 404 responses from unreadable repository visibility', async () => {
     const mod = await import('./bitbucketApiAdapter.js').catch(() => null);
     expect(mod).not.toBeNull();
     if (!mod) return;
@@ -628,6 +628,7 @@ describe('Bitbucket API adapter', () => {
         if (url.endsWith('/missing-repo')) {
           return jsonResponse({ error: { message: 'Not found' } }, { status: 404, statusText: 'Not Found' });
         }
+        if (url.endsWith('/unreadable-repo')) return jsonResponse({});
         return jsonResponse({
           full_name: 'happier-dev/existing-repo',
           links: {
@@ -659,5 +660,12 @@ describe('Bitbucket API adapter', () => {
       repositoryName: 'missing-repo',
       runtimeServices: createRuntimeServices(),
     })).resolves.toBeNull();
+
+    await expect(adapter.getRepository({
+      provider,
+      owner: 'happier-dev',
+      repositoryName: 'unreadable-repo',
+      runtimeServices: createRuntimeServices(),
+    })).rejects.toMatchObject({ errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED });
   });
 });

@@ -45,7 +45,7 @@ import { serverFetch, type ServerFetch } from '@/sync/http/client';
 export type AccountPlanReadResult =
     | Readonly<{ kind: 'ok'; plan: AccountPlanResponseV1 }>
     /** 404: neither `plans` nor `supporter` is on for this server. */
-    | Readonly<{ kind: 'unavailable'; deploymentCredentialCustody?: DeploymentCredentialCustodyV1 }>;
+    | Readonly<{ kind: 'unavailable'; deploymentCredentialCustody?: DeploymentCredentialCustodyV1; privateBrokerConfigured?: boolean }>;
 
 export class PlanSurfaceRequestError extends Error {
     readonly status: number;
@@ -77,8 +77,8 @@ export async function fetchAccountPlan(signal?: AbortSignal, request: ServerFetc
     const response = await request(options.includeQuota ? `${path}?includeQuota=1` : path, { method: 'GET', signal });
     if (response.status === 404) {
         const unavailable = AccountPlanUnavailableV1Schema.safeParse(await response.json().catch(() => undefined));
-        const custody = unavailable.success ? unavailable.data.offers?.deploymentCredentialCustody : undefined;
-        return custody ? { kind: 'unavailable', deploymentCredentialCustody: custody } : { kind: 'unavailable' };
+        const offers = unavailable.success ? unavailable.data.offers : undefined;
+        return { kind: 'unavailable', ...offers };
     }
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     return { kind: 'ok', plan: AccountPlanResponseV1Schema.parse(await response.json()) };
@@ -183,7 +183,7 @@ export async function postBillingRefresh(request: ServerFetch = serverFetch, sig
     });
     if (!response.ok) throw new PlanSurfaceRequestError(path, response.status, await readErrorCode(response));
     if (input?.checkoutId !== undefined || input?.teamId !== undefined) {
-        return BillingRefreshResultV1Schema.parse(await response.json()).checkoutReceipt;
+        return BillingRefreshResultV1Schema.parse(await response.json());
     }
 }
 

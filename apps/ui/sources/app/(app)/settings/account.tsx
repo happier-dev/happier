@@ -61,6 +61,7 @@ import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplay
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { isAbortError } from '@/sync/http/abortError';
+import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 
 export const WorkspaceRouteBody = React.memo(() => {
     const { theme } = useUnistyles();
@@ -119,14 +120,13 @@ export const WorkspaceRouteBody = React.memo(() => {
     const nameChanged = profileDraft !== null && profileDraft.name.trim() !== profileDraft.initial.name.trim();
     const usernameChanged = canSetUsername && profileDraft !== null && profileDraft.username.trim() !== profileDraft.initial.username.trim();
     // The service's answer is advisory; a service that cannot answer still decides on Save.
-    const checkUsername = async (raw: string): Promise<AccountUsernameCheck | null> => {
-        if (!auth.credentials || !raw) return null;
+    const checkUsername = async (raw: string): Promise<void> => {
+        if (!auth.credentials || !raw) return;
         try {
             const answer = { raw, result: await checkAccountUsername(auth.credentials, raw, accountExecution) };
             setUsernameCheck(answer);
-            return answer;
         } catch {
-            return null;
+            // Availability still gets decided by Save.
         }
     };
     const checkDraftUsername = () => {
@@ -152,10 +152,8 @@ export const WorkspaceRouteBody = React.memo(() => {
         if (usernameChanged) {
             setUsernameError(null);
             const raw = profileDraft.username.trim();
-            const answer = usernameCheck?.raw === raw ? usernameCheck : await checkUsername(raw);
-            if (answer && answer.result.availability !== 'available') return;
             try {
-                await setAccountUsername(auth.credentials, answer?.result.username ?? raw, accountExecution);
+                await setAccountUsername(auth.credentials, raw, accountExecution);
             } catch (e) {
                 if (!(e instanceof HappyError)) throw e;
                 setUsernameError(
@@ -169,6 +167,8 @@ export const WorkspaceRouteBody = React.memo(() => {
             }
         }
         setProfileDraft(null);
+        // Another page asked for this username: the person goes back to where it now shows.
+        if (startAtUsername) safeRouterBack({ router, fallbackHref: SETTINGS_ROUTES.accountPublicProfile });
     });
     const cancelProfileEditor = () => { if (!savingProfile && !releasingUsername) setProfileDraft(null); };
     const [releasingUsername, releaseUsername] = useHappyAction(async () => {
@@ -243,7 +243,15 @@ export const WorkspaceRouteBody = React.memo(() => {
                 requestId: outcome.requestId, context: readSafeFailureDetails(outcome.details), failureCause: outcome.failureCause, recovery });
             return;
         }
-        if (!outcome.ok) throw new HappyError(outcome.error, false, { code: outcome.errorCode, details: outcome.details });
+        if (!outcome.ok && accountExecution.isCurrent()) {
+            alertActionFailure({
+                reason: presentActionExecutionFailure(outcome).reason,
+                code: outcome.errorCode,
+                requestId: outcome.requestId,
+                context: readSafeFailureDetails(outcome.details),
+                failureCause: outcome.failureCause,
+            });
+        }
     };
     const handleLogout = async () => {
         await executeLeavingAction('account.signOut');
@@ -347,10 +355,10 @@ export const WorkspaceRouteBody = React.memo(() => {
                             if (!auth.credentials) return;
                             await setAccountAvatar(auth.credentials, source, accountExecution);
                         }}
-                        onRemove={async () => {
+                        onRemove={profile.avatar ? async () => {
                             if (!auth.credentials) return;
                             await removeAccountAvatar(auth.credentials, accountExecution);
-                        }}
+                        } : undefined}
                     />
                     <SectionContentRow>
                         <AccountNameField

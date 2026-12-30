@@ -5,7 +5,8 @@ import type { ChatTranscriptListItem } from '../../../chatListTypes';
 import { createSessionMessagesFixture, flushHookEffects, standardCleanup } from '@/dev/testkit';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import type { TranscriptNavigationEntry } from '../../../navigation/transcriptNavigationTypes';
+import type { TranscriptNavigationEntry, TranscriptNavigationJumpRequest } from '../../../navigation/transcriptNavigationTypes';
+import { transcriptNavigationReturnStore } from '../../../navigation/transcriptNavigationReturnStore';
 import { clearTranscriptNavigationVisibilityStore, getTranscriptNavigationVisibilityStore } from '../../visibility/transcriptNavigationVisibilityStore';
 import type { restoreTranscriptJumpEnvironment as RestoreTranscriptJumpEnvironment } from './transcriptJumpHostTestHarness';
 import {
@@ -61,6 +62,7 @@ describe('transcript jump landing owns the navigation anchor', () => {
         clearTranscriptJumpHighlight();
         vi.useRealTimers();
         clearTranscriptNavigationVisibilityStore(SESSION_ID);
+        transcriptNavigationReturnStore.clear(SESSION_ID);
         await environment.dispose();
         standardCleanup();
     });
@@ -215,6 +217,26 @@ describe('transcript jump landing owns the navigation anchor', () => {
         }
     });
 
+    it('shows the tail turn after returning to live without a reader scroll gesture', async () => {
+        const store = getTranscriptNavigationVisibilityStore(SESSION_ID);
+        const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES, isPinned: false });
+        harness.native.visibleRange = { startIndex: 0, endIndex: 3 };
+        const hook = await harness.render({ transcriptNavigationEntries: ENTRIES });
+        const unsubscribe = store.subscribe(() => {});
+        try {
+            await flushHookEffects();
+            await act(async () => { await hook.getCurrent().jumpToTranscriptTarget({ kind: 'seq', seq: 7 }); });
+            expect(store.get().currentAnchorId).toBe(FIRST);
+            await act(async () => { hook.getCurrent().jumpToBottom(); });
+            harness.native.visibleRange = { startIndex: 5, endIndex: 9 };
+            await act(async () => { hook.getCurrent().observeTranscriptNavigationVisibilityForSession(); });
+            expect(store.get().currentAnchorId).toBe(SECOND);
+        } finally {
+            unsubscribe();
+            await hook.unmount();
+        }
+    });
+
     it('drops the landed anchor when its entry leaves the anchor set', async () => {
         const store = getTranscriptNavigationVisibilityStore(SESSION_ID);
         const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES, isPinned: false });
@@ -229,6 +251,41 @@ describe('transcript jump landing owns the navigation anchor', () => {
             expect(store.get().currentAnchorId).toBe(FIRST);
         } finally {
             unsubscribe();
+            await hook.unmount();
+        }
+    });
+
+    it('retains a failed return target for retry, then clears that exact target after the return scrolls', async () => {
+        const harness = createTranscriptJumpHostTestHarness({ sessionId: SESSION_ID, rows: ROWS, messages: MESSAGES });
+        const hook = await harness.render();
+        const returnTarget = transcriptNavigationReturnStore.record(SESSION_ID, {
+            returnTo: { entryId: FIRST, atMs: 7 },
+            landingEntryId: SECOND,
+            newestEntryId: SECOND,
+        });
+        const returnRequest = (target: TranscriptNavigationEntry): TranscriptNavigationJumpRequest => ({
+            align: 'center',
+            scope: { kind: 'main', sessionId: SESSION_ID },
+            source: 'return',
+            target: { kind: 'seq', seq: target.seq! },
+        });
+        try {
+            expect(returnTarget).not.toBeNull();
+            const failed = await hook.getCurrent().handleTranscriptNavigationRailJump(
+                entry('missing-return-entry', 99),
+                returnRequest(entry('missing-return-entry', 99)),
+            );
+            expect(failed).toMatchObject({ status: 'not-found' });
+            expect(transcriptNavigationReturnStore.get(SESSION_ID)).toBe(returnTarget);
+
+            const successful = hook.getCurrent().handleTranscriptNavigationRailJump(
+                ENTRIES[0]!,
+                returnRequest(ENTRIES[0]!),
+            );
+            if (!successful) throw new Error('Expected the return jump to resolve a target');
+            await expect(successful).resolves.toMatchObject({ status: 'scrolled' });
+            expect(transcriptNavigationReturnStore.get(SESSION_ID)).toBeNull();
+        } finally {
             await hook.unmount();
         }
     });

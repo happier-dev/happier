@@ -15,10 +15,10 @@ import { lightTheme } from '@/theme';
  */
 const LETTER_MARKS = [
   // Brands whose rules ask for permission first or rule this use out
-  'happier.klipy', 'happier.language.typescript', 'happier.secret-source.onepassword', 'happier.secret-source.vault',
+  'happier.database.bigquery', 'happier.database.clickhouse', 'happier.klipy', 'happier.language.typescript', 'happier.secret-source.onepassword', 'happier.secret-source.vault',
   // Ours
-  'happier.analytics-views', 'happier.app-context', 'happier.backup.destinations', 'happier.bot.templates',
-  'happier.deployment.templates', 'happier.devcontainer', 'happier.document-previews', 'happier.language.markdown',
+  'happier.app-context', 'happier.backup.destinations', 'happier.bot.templates',
+  'happier.deployment.templates', 'happier.devcontainer', 'happier.language.markdown',
   'happier.language.web', 'happier.machine.recipes', 'happier.machine.services', 'happier.machine.ssh',
   'happier.outbound-notify',
 ];

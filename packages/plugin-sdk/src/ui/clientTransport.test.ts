@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1, PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, PLUGIN_UI_HOST_API_VERSION_V1 } from '@happier-dev/protocol/plugins/ui/client';
 
 import { PLUGIN_UI_HOST_METHODS_V1, PluginUiExecuteActionRequestV1Schema, PluginUiHostApiSurfaceContextV1Schema, PluginUiSelectActionInputResultV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import { getActionSpec } from '@happier-dev/protocol';
@@ -64,6 +64,18 @@ describe('Host API negotiation admission', () => {
         await expect(create()).rejects.toMatchObject({ code: 'incompatible_api_version' });
     });
 
+    it('keeps question-page methods out of the installed client', async () => {
+        let receive: ((message: unknown) => void) | undefined;
+        const api = await createPluginUiHostApiClientFromTransport({ identity, transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                if (message.kind === 'negotiate') receive?.({ wireVersion: 1, identity, kind: 'negotiated',
+                    apiVersion: PLUGIN_UI_HOST_API_VERSION_V1, methods: ['context', 'proposeAnswer'] });
+            },
+        } });
+        expect(api.version().methods).toEqual(['context']);
+    });
+
     it('settles a malformed addressed negotiation instead of waiting for an absent version', async () => {
         let receive: ((message: unknown) => void) | undefined;
         await expect(createPluginUiHostApiClientFromTransport({ identity, negotiationTimeoutMs: 25, transport: {
@@ -74,6 +86,32 @@ describe('Host API negotiation admission', () => {
             },
         } })).rejects.toMatchObject({ code: 'invalid_negotiation' });
     });
+});
+
+it.each([
+    { apiVersion: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1, fields: { pageOwned: true, taskComposer: 'instructions' } },
+    { apiVersion: '1.13.0', fields: {} },
+])('opens the draft with the fields Host API $apiVersion supports', async ({ apiVersion, fields }) => {
+    let receive: ((message: unknown) => void) | undefined;
+    const sent: PluginUiHostApiWireEnvelopeV1[] = [];
+    const api = await createPluginUiHostApiClientFromTransport({
+        identity, apiRange: PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
+        transport: {
+            subscribe(listener) { receive = listener; return { dispose() {} }; },
+            send(message) {
+                sent.push(message);
+                if (message.kind === 'negotiate') {
+                    receive?.({ wireVersion: 1, kind: 'negotiated', identity, apiVersion, methods: ['openNewSession'] });
+                } else if (message.kind === 'request') {
+                    receive?.({ wireVersion: 1, kind: 'result', identity, requestId: message.requestId, method: message.method, result: null });
+                }
+            },
+        },
+    });
+    await expect(api.openNewSession({ prompt: 'Check the cache', taskComposer: 'instructions', pageOwned: true })).resolves.toBeUndefined();
+    expect(sent[1]).toMatchObject({ kind: 'request', method: 'openNewSession' });
+    const request = sent[1];
+    expect(request?.kind === 'request' && request.payload).toEqual({ prompt: 'Check the cache', ...fields });
 });
 
 describe('host Action refusal evidence', () => {
@@ -3250,7 +3288,28 @@ describe('plugin UI domain client transport adapter', () => {
         })).rejects.toMatchObject({ code: 'invalid_negotiation' });
     });
 
-    it('transports only an opaque openable-content ref and strictly decodes bounded stat/read results', async () => {
+    it('omits saving when a read-only mount or an older host does not advertise it', async () => {
+        for (const apiVersion of ['1.11.0', PLUGIN_UI_HOST_API_VERSION_V1] as const) {
+            let receive: ((message: unknown) => void) | undefined;
+            const api = await createPluginUiHostApiClientFromTransport({
+                apiRange: apiVersion,
+                authorPlugin: { id: 'com.acme.fixture', version: '1.0.0' },
+                identity,
+                transport: {
+                    subscribe(listener) { receive = listener; return { dispose: () => undefined }; },
+                    send(message) {
+                        if (message.kind === 'negotiate') receive?.({
+                            wireVersion: 1, kind: 'negotiated', identity, apiVersion,
+                            methods: ['statOpenableContent', 'readOpenableContent'],
+                        });
+                    },
+                },
+            });
+            expect(api.saveOpenableContent).toBeUndefined();
+        }
+    });
+
+    it('transports only an opaque openable-content ref for stat, read, and save', async () => {
         let receive: ((message: unknown) => void) | undefined;
         let requestNumber = 0;
         const sent: PluginUiHostApiWireEnvelopeV1[] = [];
@@ -3265,7 +3324,7 @@ describe('plugin UI domain client transport adapter', () => {
                     sent.push(message);
                     if (message.kind === 'negotiate') receive?.({
                         wireVersion: 1, kind: 'negotiated', identity, apiVersion: PLUGIN_UI_HOST_API_VERSION_V1,
-                        methods: ['statOpenableContent', 'readOpenableContent'],
+                        methods: ['statOpenableContent', 'readOpenableContent', 'saveOpenableContent'],
                     });
                 },
             },
@@ -3314,6 +3373,23 @@ describe('plugin UI domain client transport adapter', () => {
             },
         });
         await expect(malformed).rejects.toMatchObject({ code: 'invalid_payload' });
+
+        const payload = { ref, expectedRevision: 'revision-1', base64: 'aGVsbG8=', as: 'copy', copyNameSuffix: ', with changes' } as const;
+        const save = api.saveOpenableContent?.(payload);
+        expect(sent.at(-1)).toMatchObject({ kind: 'request', method: 'saveOpenableContent', payload });
+        const unconfirmed = { status: 'unconfirmed', current: 'original', canApplyAgain: true };
+        receive?.({
+            wireVersion: 1, kind: 'result', identity, requestId: 'openable-4', method: 'saveOpenableContent',
+            result: unconfirmed,
+        });
+        await expect(save).resolves.toEqual(unconfirmed);
+
+        const saveAgainstOlderHost = api.saveOpenableContent?.(payload);
+        receive?.({
+            wireVersion: 1, kind: 'result', identity, requestId: 'openable-5', method: 'saveOpenableContent',
+            result: { status: 'changed' },
+        });
+        await expect(saveAgainstOlderHost).resolves.toEqual({ status: 'changed' });
     });
 
     it('rejects malformed resource bytes instead of silently decoding corrupted base64', async () => {

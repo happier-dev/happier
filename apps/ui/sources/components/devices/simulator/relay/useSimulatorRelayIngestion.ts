@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Platform } from 'react-native';
-import { MACHINE_LIVE_STREAM_SOCKET_EVENT, MachineLiveStreamDecodedEnvelopeV1Schema as MachineLiveStreamRelayEnvelopeV1Schema, type MachineLiveStreamCapsV1, type MachineLiveStreamRelayEnvelopeV1, type MachineLiveStreamFrameV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
+import { MACHINE_LIVE_STREAM_SOCKET_EVENT, type MachineLiveStreamCapsV1, type MachineLiveStreamRelayEnvelopeV1, type MachineLiveStreamFrameV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import type { MachineLiveStreamCodecIdV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { MachineLiveStreamReceiptV1Schema, type MachineLiveStreamReceiptV1 } from '@happier-dev/protocol/machines/peer/mediation/stream/receipts';
 
@@ -31,11 +31,11 @@ type StartDaemonRelay = NonNullable<
 /**
  * The relay transport boundary (the only mocked seam in tests). `send` emits a
  * relay envelope on the live-stream socket channel; `onEnvelope` subscribes to
- * inbound envelopes (delivered as raw socket payloads, validated by this hook).
+ * inbound envelopes decoded by the transport.
  */
 export type SimulatorRelayTransport = Readonly<{
     send: (event: typeof MACHINE_LIVE_STREAM_SOCKET_EVENT, envelope: MachineLiveStreamRelayEnvelopeV1) => void;
-    onEnvelope: (listener: (envelope: unknown) => void) => () => void;
+    onEnvelope: (listener: (envelope: MachineLiveStreamRelayEnvelopeV1) => void) => () => void;
 }>;
 
 export type UseSimulatorRelayIngestionInput = Readonly<{
@@ -289,27 +289,25 @@ export function useSimulatorRelayIngestion(
         };
         openedStreamRef.current = { ...opened, fail, consumeAvcc };
 
-        const subscribe = () => transport.onEnvelope((raw) => {
+        const subscribe = () => transport.onEnvelope((envelope) => {
             if (disposed || ended) return;
-            const parsed = MachineLiveStreamRelayEnvelopeV1Schema.safeParse(raw);
-            if (!parsed.success) return;
-            if (parsed.data.sourceMachineId !== sourceMachineId || parsed.data.targetMachineId !== targetMachineId) return;
-            if (parsed.data.message.kind === 'control' && parsed.data.message.control.streamId === streamId
-                && parsed.data.message.control.kind === 'grant_expiring') {
-                renewal.schedule(parsed.data.message.control.expiresAtMs);
+            if (envelope.sourceMachineId !== sourceMachineId || envelope.targetMachineId !== targetMachineId) return;
+            if (envelope.message.kind === 'control' && envelope.message.control.streamId === streamId
+                && envelope.message.control.kind === 'grant_expiring') {
+                renewal.schedule(envelope.message.control.expiresAtMs);
             }
-            if (parsed.data.message.kind === 'receipt') {
-                const receipt = MachineLiveStreamReceiptV1Schema.safeParse(parsed.data.message.receipt);
+            if (envelope.message.kind === 'receipt') {
+                const receipt = MachineLiveStreamReceiptV1Schema.safeParse(envelope.message.receipt);
                 if (receipt.success && receipt.data.streamId === streamId) latestRef.current.onReceipt?.(receipt.data);
             }
             const event = mapSimulatorRelayEnvelopeToIngestionEvent({
-                envelope: parsed.data,
+                envelope,
                 sourceMachineId,
                 targetMachineId,
                 streamId,
             });
-            if (parsed.data.message.kind === 'frame' && parsed.data.message.frame.streamId === streamId) {
-                const { frame } = parsed.data.message;
+            if (envelope.message.kind === 'frame' && envelope.message.frame.streamId === streamId) {
+                const { frame } = envelope.message;
                 if (viewerSocketId) {
                     receivedNextSequence = frame.sequence + 1;
                     if (event?.type === 'frame' && codec.codecId === 'h264.avcc') {

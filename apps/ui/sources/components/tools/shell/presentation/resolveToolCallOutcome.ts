@@ -1,9 +1,13 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
+import { ActionOperationAcceptedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions';
+import { APPROVAL_REQUEST_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import {
   isRecord,
+  readHappierActionExecuteActionId,
   readHappierActionToolResultCandidates,
 } from '@happier-dev/protocol/actions/happierActionToolResult';
 import { readHappierActionCallId } from '@/components/sessions/transcript/references/happierActionToolResult';
@@ -36,7 +40,7 @@ export type ToolCallOutcome =
 /** Structured MCP output takes precedence over supplementary text; otherwise retain text/bridge decoding. */
 export function readDecodedToolResult(
   tool: ToolCall,
-  actionId = readHappierActionCallId(tool.name, tool.input),
+  actionId: string | null = readHappierActionCallId(tool.name, tool.input),
 ): unknown {
   const candidates = readHappierActionToolResultCandidates(
     tool.result,
@@ -52,6 +56,15 @@ export function readDecodedToolResult(
     : maybeParseJson(tool.result);
 }
 
+export function readContributedActionToolReceipt(tool: ToolCall) {
+  if (tool.state !== 'completed' || tool.result == null) return null;
+  const actionId = readHappierActionExecuteActionId(tool.name, tool.input,
+    (id): id is QualifiedPluginActionId => parseQualifiedPluginActionId(id) !== null);
+  if (!actionId) return null;
+  const receipt = ActionOperationAcceptedResultSchema.safeParse(readDecodedToolResult(tool, actionId));
+  return receipt.success ? { actionId, ...receipt.data } : null;
+}
+
 export function resolveToolCallOutcome(
   tool: ToolCall,
   declinedApproval: DeclinedApprovalDisposition | null = null,
@@ -62,11 +75,17 @@ export function resolveToolCallOutcome(
   if (indicator !== 'completed' || tool.result == null)
     return { kind: 'status', indicator };
   const actionId = readHappierActionCallId(tool.name, tool.input);
-  if (!actionId) return { kind: 'status', indicator };
+  if (!actionId) return readContributedActionToolReceipt(tool)
+    ? { kind: 'pending', confirmed: true, details: {} }
+    : { kind: 'status', indicator };
   const decoded = readDecodedToolResult(tool, actionId);
   const approval = ActionApprovalRequestCreatedResultSchema.safeParse(decoded);
   if (approval.success)
     return { kind: 'approval_requested', artifactId: approval.data.artifactId };
+  // An explicit Ask returns only the id of the approval it created.
+  if (actionId === APPROVAL_REQUEST_CREATE_ACTION_ID_V1 && isRecord(decoded)
+      && typeof decoded.artifactId === 'string' && decoded.artifactId.trim())
+    return { kind: 'approval_requested', artifactId: decoded.artifactId };
   // Only Session creation's strict settlement union gives `pending` this meaning.
   const settlement = actionId === 'session.spawn_new' ? SessionSpawnNewResultV1Schema.safeParse(decoded) : null;
   if (settlement?.success && settlement.data.type === 'pending') {

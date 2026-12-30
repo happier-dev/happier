@@ -1124,23 +1124,26 @@ describe('Account API token HTTP adapter', () => {
   });
 
   it.each([true, false])('proves an Embed’s changed targets, or refuses and says where to do it (content root here: %s)', async holdsRoot => {
-    const { sealEmbedSessionRecipientBindingV1, verifyEmbedSessionRecipientBindingV1 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV1');
-    const { encodeBase64: encode, getRandomBytes } = await import('./encryption');
+    const { signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } = await import('@happier-dev/protocol/embed/embedSessionRecipientBindingV2');
+    const { encodeBase64: encode } = await import('./encryption');
     const contentRoot = new Uint8Array(32).fill(51);
     const keys = tweetnacl.box.keyPair();
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
     const tokenId = '12345678-1234-4234-8234-123456789abc';
     const publicKey = encode(new Uint8Array(1216).fill(5), 'base64url');
     const grantFor = (sessionId: string) => ({ ...API_TOKEN_FULL_GRANT_V1, targets: { sessions: [sessionId], machines: [] } });
-    const proofFor = (sessionId: string) => ({ homeId: 'srv_embed_home', accountId: 'owner', embedTokenId: tokenId,
-      recipientPublicKey: publicKey, targets: grantFor(sessionId).targets });
+    const expected = { homeId: 'srv_embed_home', accountId: 'owner', tokenId };
+    const proofFor = (sessionId: string) => ({ v: 2 as const, ...expected, recipientPublicKey: publicKey,
+      proofPublicKey: encode(new Uint8Array(32).fill(8), 'base64url'),
+      grant: { ...grantFor(sessionId), followsApprovalSettings: true as const }, expiresAt: null, computers: [] });
     const row = (sessionId: string, binding: string) => ({ tokenId, label: { content: { t: 'plain', v: 'Embed' }, recipientEnvelope: null },
       displayPrefix: 'hap_v1_12345678', createdAt: '2026-12-20T12:00:00.000Z', lastUsedAt: null, expiresAt: null, hasEncryptionAccess: true,
       hasUnattendedTeamAccess: false, grant: grantFor(sessionId), parentTokenId: null, activeChildCount: 0,
       embedConfig: { v: 1, ui: { attachments: false }, newChat: null, organization: { folderId: null, tagIds: [] }, style: null },
       embedSessionRecipient: { publicKey, binding } });
-    const stored = sealEmbedSessionRecipientBindingV1({ target: proofFor('before'), contentRoot, randomBytes: getRandomBytes });
+    const stored = signEmbedSessionRecipientBindingV2({ payload: proofFor('before'), contentRoot });
     const proofs: string[] = [];
+    app.get('/v1/machines', async () => []);
     app.post('/v1/auth/api-tokens/list', async () => ({ tokens: [row('before', stored)] }));
     app.post('/v1/auth/api-tokens/update', async (request, reply) => {
       const { embedSessionRecipientBinding } = request.body as { embedSessionRecipientBinding?: string };
@@ -1158,7 +1161,7 @@ describe('Account API token HTTP adapter', () => {
     }
     expect(result).toMatchObject({ apiToken: { tokenId } });
     expect(proofs).toHaveLength(1);
-    expect(verifyEmbedSessionRecipientBindingV1({ binding: proofs[0], expected: proofFor('after'), contentRoot })).toBe(true);
+    expect(verifyEmbedSessionRecipientBindingV2({ binding: proofs[0], expected, contentRoot })).toEqual(proofFor('after'));
   });
 
   it("signs a limited token's changed rules with the person's own computers", async () => {
@@ -1810,6 +1813,8 @@ describe('Account API token HTTP adapter', () => {
     },
       archivedAt: null, createdAt: 1, updatedAt: 1 };
     const stored: unknown[] = [];
+    const tagWrites: Array<{ tagId?: string; tagKey: string; sortKey: string | null }> = [];
+    const folderWrites: Array<{ folderId?: string; folderKey: string; sortKey: string | null }> = [];
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({
       mode: 'e2ee', updatedAt: 1,
       contentKeyFingerprint: computeAccountEncryptionMigrateKeyFingerprintV1(credentials.encryption.publicKey),
@@ -1818,13 +1823,16 @@ describe('Account API token HTTP adapter', () => {
       const parsed = (await import('@happier-dev/protocol')).CreateOrUpdateSessionOrganizationFolderRequestSchema.parse(request.body);
       stored.push(parsed.display);
       if (parsed.display?.t !== 'encrypted') return reply.code(409).send({ error: 'session_organization_display_mode_mismatch' });
-      return { folder: { ...folder, display: parsed.display } };
+      folderWrites.push(parsed);
+      return { folder: { ...folder, ...parsed, folderId: parsed.folderId ?? folder.folderId } };
     });
     app.post('/v2/session-organization/tags', async (request, reply) => {
       const parsed = (await import('@happier-dev/protocol')).CreateOrUpdateSessionOrganizationTagRequestSchema.parse(request.body);
       stored.push(parsed.display);
       if (parsed.display?.t !== 'encrypted') return reply.code(409).send({ error: 'session_organization_display_mode_mismatch' });
-      return { tag: { ...tag, display: parsed.display } };
+      tagWrites.push(parsed);
+      return { tag: { ...tag, tagId: parsed.tagId ?? tag.tagId, tagKey: parsed.tagKey,
+        sortKey: parsed.sortKey, display: parsed.display } };
     });
     app.get('/v2/session-organization', async () => ({ snapshot: {
       schemaVersion: 1, version: 1, pins: [], folders: [folder], tags: [tag],
@@ -1836,6 +1844,9 @@ describe('Account API token HTTP adapter', () => {
     const created = await executor.execute('session.folders.create', { name: 'Research' }, context);
     expect(created.ok ? undefined : created.errorCode).toBeUndefined();
     expect(created).toMatchObject({ ok: true });
+    const newFolder = folderWrites[0]!;
+    expect(newFolder).toMatchObject({ folderId: expect.any(String), folderKey: newFolder.folderId, sortKey: 'a1' });
+    expect(JSON.stringify(newFolder)).not.toContain('Research');
     expect(await executor.execute('session.tags.rename', { tagId: tag.tagId, tagKey: tag.tagKey,
       sortKey: null, display: tagDisplay }, context)).toMatchObject({ ok: true });
     expect(stored.map(envelope => envelope && typeof envelope === 'object' && 'c' in envelope
@@ -1847,6 +1858,16 @@ describe('Account API token HTTP adapter', () => {
     expect(await executor.execute('session.tags.list', {}, context)).toMatchObject({
       ok: true, result: { snapshot: { tags: [{ tagId: tag.tagId, display: tagDisplay }] } },
     });
+    expect(await executor.execute('session.tags.create', {
+      name: 'Private tag label', tagKey: 'private-cli-key', sortKey: 'private-cli-order',
+    }, context)).toMatchObject({ ok: true, result: { tag: { display: { t: 'plain', v: { label: 'Private tag label' } } } } });
+    const newTag = tagWrites[1]!;
+    expect(newTag.tagId).toBeTruthy();
+    expect(newTag).toMatchObject({ tagKey: newTag.tagId, sortKey: null });
+    expect(JSON.stringify(newTag)).not.toMatch(/Private tag label|private-cli-key|private-cli-order/);
+    expect(await executor.execute('session.tags.create', { name: 'Unused label', tagKey: tag.tagKey }, context))
+      .toMatchObject({ ok: true, result: { tag: { tagId: tag.tagId, tagKey: tag.tagKey, display: tagDisplay } } });
+    expect(tagWrites).toHaveLength(2);
     const withoutKey = createActionExecutor(createAccountServerActionDeps({ token,
       serverId: 'home', serverHttpBaseUrl: 'http://account.test' }) as Parameters<typeof createActionExecutor>[0]);
     expect(await withoutKey.execute('session.tags.create', { tagKey: 'new-key', sortKey: null, display }, context))
@@ -1856,7 +1877,7 @@ describe('Account API token HTTP adapter', () => {
     } });
     expect(await withoutKey.execute('session.folders.update', { folderId: folder.folderId, name: 'Changed' }, context))
       .toMatchObject({ ok: false, errorCode: 'account_key_unavailable' });
-    expect(stored).toHaveLength(2);
+    expect(stored).toHaveLength(3);
   });
 
   it('carries username availability and release through the exact captured Home and typed acknowledgements', async () => {
@@ -2240,8 +2261,12 @@ describe('Session access HTTP adapter', () => {
     expect(sessionQueries).toEqual([{ accessProjectionVersion: '1' }]);
   });
 
-  it.each(['add', 'refused-add', 'failed-withdrawal', 'failed-context-cleanup', 'refused-withdrawal'] as const)(
-    'settles the Session access change and reports share statement failures for %s', async scenario => {
+  it.each([
+    'add', 'refused-add', 'failed-withdrawal', 'failed-context-cleanup', 'refused-withdrawal',
+    'ordinary-no-op-withdrawal', 'guarded-no-op-withdrawal', 'guarded-withdrawal',
+  ] as const)('settles the Session access change and reconciles the share statement for %s', async scenario => {
+    const noOp = scenario === 'ordinary-no-op-withdrawal' || scenario === 'guarded-no-op-withdrawal';
+    const guarded = scenario === 'guarded-no-op-withdrawal' || scenario === 'guarded-withdrawal';
     const { encrypt, decrypt, encodeBase64: encode, decodeBase64: decode, getRandomBytes } = await import('./encryption');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
     const { sealSessionOwnerMetadataEnvelopeV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1');
@@ -2263,7 +2288,7 @@ describe('Session access HTTP adapter', () => {
     app.patch('/v2/sessions/session-team', async (request, reply) => {
       effects.push('statement');
       sealedShared = (request.body as Readonly<{ sharedMetadata: Readonly<{ ciphertext: string }> }>).sharedMetadata.ciphertext;
-      if (scenario !== 'add') return reply.code(400).send({ error: 'Invalid parameters' });
+      if (scenario !== 'add' && !noOp && !guarded) return reply.code(400).send({ error: 'Invalid parameters' });
       return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 2 }, agentState: { version: 0 } };
     });
     app.post('/v2/sessions/access-context/set', async () => {
@@ -2274,10 +2299,11 @@ describe('Session access HTTP adapter', () => {
       ...ownerSessionAccessGrants(), primaryTeamId: scenario === 'failed-context-cleanup' ? null : 'team-1',
     }));
     const subject = { kind: 'account' as const, accountId: 'recipient' };
-    app.post('/v2/sessions/access-grants/remove', async (_request, reply) => {
+    app.post('/v2/sessions/access-grants/remove', async (request, reply) => {
       effects.push('remove');
+      expect(request.body).toEqual({ sessionId: 'session-team', subject, ...(guarded ? { onlyUnapprovedView: true } : {}) });
       if (scenario === 'refused-withdrawal') return reply.code(403).send({ error: 'session_access_forbidden' });
-      return { changed: true, subject };
+      return { changed: !noOp, subject };
     });
     const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test',
       credentials: { token: 'bound-home-token', encryption: { type: 'dataKey', publicKey: holder.publicKey, machineKey: holder.secretKey } } });
@@ -2286,8 +2312,10 @@ describe('Session access HTTP adapter', () => {
       ...deps, recordActionOutputDiagnostic,
     } as Parameters<typeof createActionExecutor>[0]);
     const context = { surface: 'cli', serverId: 'home', authority: 'present_user', bypassApprovals: true } as const;
-    const result = scenario === 'failed-withdrawal' || scenario === 'refused-withdrawal'
-      ? await executor.execute('session.access.grant.remove', { sessionId: 'session-team', subject }, context)
+    const result = scenario === 'failed-withdrawal' || scenario === 'refused-withdrawal' || noOp || guarded
+      ? await executor.execute('session.access.grant.remove', {
+        sessionId: 'session-team', subject, ...(guarded ? { onlyUnapprovedView: true } : {}),
+      }, context)
       : await executor.execute('session.access.context.set', {
         sessionId: 'session-team', primaryTeamId: scenario === 'failed-context-cleanup' ? null : 'team-1',
       }, context);
@@ -2308,6 +2336,18 @@ describe('Session access HTTP adapter', () => {
         phase: 'session.access.share_statement',
         failureCause: expect.objectContaining({ errorCode: 'metadata_privacy_upgrade_required' }),
       }));
+      return;
+    }
+    if (noOp || guarded) {
+      expect(result).toEqual({ ok: true, result: { changed: !noOp, subject } });
+      if (noOp && guarded) {
+        expect(effects).toEqual(['remove']);
+      } else {
+        expect(effects).toEqual(['remove', 'statement']);
+        expect(decrypt(sessionKey, 'dataKey', decode(sealedShared))).toHaveProperty('teamShareStatementV1', {
+          v: 1, teamIds: ['team-1'],
+        });
+      }
       return;
     }
     expect(result).toEqual({ ok: true, result: { changed: true, primaryTeamId: 'team-1' } });

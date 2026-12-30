@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import type { AutomationScheduleKind } from "./automationTypes";
 import { CronExpressionParser } from "cron-parser";
+import { resolveAutomationCronTimezone } from "@happier-dev/protocol/automations/automationSchedule";
 
 const recurringScheduleKinds = ["cron", "interval"] as const satisfies readonly AutomationScheduleKind[];
 const pendingOneTimeSchedule = { scheduleKind: "once", remainingOccurrences: 1 } as const;
@@ -88,7 +89,7 @@ export function parseAutomationCronExpression(scheduleExpr: string, timezone?: s
     const expr = scheduleExpr.trim();
     return CronExpressionParser.parse(expr, {
         currentDate: now,
-        tz: timezone?.trim() || "UTC",
+        tz: resolveAutomationCronTimezone(timezone),
         hashSeed: expr,
     });
 }

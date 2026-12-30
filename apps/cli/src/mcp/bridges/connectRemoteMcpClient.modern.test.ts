@@ -5,10 +5,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client, ProtocolError, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client as LegacyClient } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport as LegacyStdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ResourceUpdatedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { MCP_EVENTS_EXTENSION_ID, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { MCP_EVENTS_EXTENSION_ID, MCP_SUBSCRIPTION_ID_META_KEY, McpSubscriptionAcknowledgedNotificationSchema, McpSubscriptionUpdatedNotificationSchema } from '@happier-dev/protocol/mcp/protocol2026V1';
 
 import { createMcpClientSep3415Transport, createSep3415EventObserverManager } from '@/mcp/events/sep3415EventObserver';
 import { resolveNodeBackedMcpServerCommand } from '@/mcp/runtime/resolveNodeBackedMcpServerCommand';
@@ -137,6 +140,22 @@ async function withMcpEndpoint(
         send('notifications/subscriptions/acknowledged', { notifications: body.params.notifications });
         const uri = body.params.notifications?.resourceSubscriptions?.[0];
         if (uri) events.once('update', () => send('notifications/resources/updated', { uri }));
+        if (uri) {
+          const update = () => send('notifications/resources/updated', { uri });
+          events.on(`update:${uri}`, update);
+          reply.once('close', () => events.off(`update:${uri}`, update));
+          events.emit('watch-opened', {
+            uri,
+            end(terminal: 'success' | 'error' | 'eof') {
+              if (terminal === 'eof') reply.end();
+              else reply.end(`data: ${JSON.stringify({
+                jsonrpc: '2.0', id: body.id,
+                ...(terminal === 'success' ? { result: { resultType: 'complete' } }
+                  : { error: { code: -32603, message: 'Provider watch ended' } }),
+              })}\n\n`);
+            },
+          });
+        }
         if (body.params.notifications?.eventsListChanged === true) {
           const notifyCatalogChanged = () => send('notifications/events/list_changed');
           events.on('catalog-changed', notifyCatalogChanged);
@@ -170,15 +189,23 @@ function connect(url: string) {
   );
 }
 
+function publicStdioBridgeParameters(url: string) {
+  return {
+    command: process.execPath,
+    args: ['--conditions=happier-source', '--import',
+      fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
+      fileURLToPath(new URL('./happierMcpStdioBridge.ts', import.meta.url)), '--url', url],
+    env: { TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) },
+  };
+}
+
+function publicStdioBridge(url: string) {
+  return new StdioClientTransport(publicStdioBridgeParameters(url));
+}
+
 it('keeps a watch open across the public stdio bridge and closes its upstream HTTP stream on cancellation', async () => {
   await withMcpEndpoint('modern', async (url, wire, events) => {
-    const bridge = new StdioClientTransport({
-      command: process.execPath,
-      args: ['--conditions=happier-source', '--import',
-        fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url)),
-        fileURLToPath(new URL('./happierMcpStdioBridge.ts', import.meta.url)), '--url', url],
-      env: { TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../tsconfig.json', import.meta.url)) },
-    });
+    const bridge = publicStdioBridge(url);
     const clientInfo = { name: 'watch-client', version: '1' };
     const transport = createOutboundMcpStdioTransport(bridge, { clientInfo, capabilities: {} });
     const client = new Client(clientInfo);
@@ -212,6 +239,106 @@ it('keeps a watch open across the public stdio bridge and closes its upstream HT
     }
   });
 });
+
+it('keeps a legacy resource subscription idempotent on the public stdio bridge', async () => {
+  await withMcpEndpoint('modern', async (url, _wire, peer) => {
+    const client = new LegacyClient({ name: 'legacy-watch-client', version: '1' });
+    const first = 'test://first';
+    const second = 'test://second';
+    const updates: string[] = [];
+    client.setNotificationHandler(ResourceUpdatedNotificationSchema, ({ params }) => { updates.push(params.uri); });
+    try {
+      await client.connect(new LegacyStdioClientTransport(publicStdioBridgeParameters(url)));
+      await client.subscribeResource({ uri: first });
+      await client.subscribeResource({ uri: second });
+      await client.subscribeResource({ uri: first });
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([first]);
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([first, second]);
+      expect(peer.listenerCount(`update:${first}`)).toBe(1);
+
+      const closed = once(peer, 'stream-closed');
+      await client.unsubscribeResource({ uri: first });
+      await closed;
+      expect(peer.listenerCount(`update:${first}`)).toBe(0);
+      peer.emit(`update:${first}`);
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([first, second, second]);
+
+      await client.subscribeResource({ uri: first });
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([first, second, second, first]);
+    } finally {
+      await client.close();
+    }
+  });
+}, 30_000);
+
+it.each(['success', 'eof'] as const)('reopens a provider watch after %s while its unrelated stdio neighbour stays live', async terminal => {
+  await withMcpEndpoint('modern', async (url, _wire, peer) => {
+    const client = new Client({ name: 'modern-watch-client', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    const bridge = publicStdioBridge(url);
+    const first = 'test://first';
+    const second = 'test://second';
+    const updates: Array<[string, unknown]> = [];
+    const acknowledged: unknown[] = [];
+    const controllers: AbortController[] = [];
+    client.setNotificationHandler('notifications/resources/updated', { params: McpSubscriptionUpdatedNotificationSchema.shape.params },
+      params => { updates.push([params.uri, params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]]); });
+    client.setNotificationHandler('notifications/subscriptions/acknowledged', { params: McpSubscriptionAcknowledgedNotificationSchema.shape.params },
+      params => { acknowledged.push(params._meta?.[MCP_SUBSCRIPTION_ID_META_KEY]); });
+    const listen = (uri: string) => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      const done = client.request({ method: 'subscriptions/listen', params: { notifications: { resourceSubscriptions: [uri] } } },
+        z.looseObject({}), { signal: controller.signal });
+      void done.catch(() => undefined);
+      return { controller, done };
+    };
+    try {
+      await client.connect(bridge);
+      expect(client.getNegotiatedProtocolVersion()).toBe(version);
+      const opening = once(peer, 'watch-opened');
+      const old = listen(first);
+      const [oldWatch] = await opening;
+      listen(second);
+      await expect.poll(() => peer.listenerCount(`update:${second}`)).toBe(1);
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]]]);
+
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [second, acknowledged[1]]]);
+      expect((await client.listTools()).tools).toEqual([fixtureTool]);
+
+      oldWatch.end(terminal);
+      await old.done.catch(() => undefined);
+      expect((await client.listTools()).tools).toEqual([fixtureTool]);
+      if (terminal === 'success') {
+        await expect(old.done).resolves.toBeDefined();
+      } else {
+        await expect(old.done).rejects.toBeInstanceOf(ProtocolError);
+        await expect(old.done).rejects.toThrow('MCP response stream closed');
+      }
+      peer.emit(`update:${second}`);
+      await expect.poll(() => updates).toEqual([[first, acknowledged[0]], [second, acknowledged[1]], [second, acknowledged[1]]]);
+
+      const replacement = listen(first);
+      await expect.poll(() => peer.listenerCount(`update:${first}`)).toBe(1);
+      const oldId = acknowledged[0];
+      if (typeof oldId !== 'number' && typeof oldId !== 'string') throw new Error('Expected the old watch acknowledgement');
+      await bridge.send({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: oldId } });
+      peer.emit(`update:${first}`);
+      await expect.poll(() => updates).toEqual([
+        [first, acknowledged[0]], [second, acknowledged[1]], [second, acknowledged[1]], [first, acknowledged[2]],
+      ]);
+      replacement.controller.abort();
+    } finally {
+      for (const controller of controllers) controller.abort();
+      await client.close();
+    }
+  });
+}, 30_000);
 
 function declaredPluginConnection(transport: Extract<Parameters<DeclaredTransportConnector>[0]['declaration']['definition'], { kind: 'static' }>['transport']): Parameters<DeclaredTransportConnector>[0] {
   return {
@@ -255,13 +382,18 @@ describe('outbound MCP wire era negotiation', () => {
       const first = { ...spec, subscriptionId: 'release-trigger-a' };
       const second = { ...spec, subscriptionId: 'release-trigger-b', input: { channel: 'beta' } };
       try {
-        expect((await transport.listEvents()).events).toMatchObject([{ description: 'Original description' }]);
         await manager.reconcileSubscriptions([first, second]);
         await expect.poll(() => wire.filter(method => method === 'events/poll')).toHaveLength(2);
         await expect.poll(() => peer.listenerCount('catalog-changed')).toBe(1);
+        const initialCatalog = { serverId: 'releases', descriptions: ['Original description'] };
+        await expect.poll(() => observedCatalogs).toEqual([initialCatalog]);
+        const listRequestsBeforeChange = wire.filter(method => method === 'events/list').length;
         peer.emit('set-catalog-description', 'Updated description');
-        await expect.poll(() => observedCatalogs).toEqual([{ serverId: 'releases', descriptions: ['Updated description'] }]);
-        expect(wire.filter(method => method === 'events/list')).toHaveLength(2);
+        await expect.poll(() => observedCatalogs).toEqual([
+          initialCatalog,
+          { serverId: 'releases', descriptions: ['Updated description'] },
+        ]);
+        expect(wire.filter(method => method === 'events/list')).toHaveLength(listRequestsBeforeChange + 1);
 
         await manager.reconcileSubscriptions([second]);
         expect(peer.listenerCount('catalog-changed')).toBe(1);
@@ -337,6 +469,50 @@ describe('outbound MCP wire era negotiation', () => {
         expect(wire).toEqual(['server/discover', 'subscriptions/listen', 'tools/list', 'tools/call']);
       } finally {
         await client.close();
+      }
+    });
+  });
+
+  it.each(['success', 'error', 'eof'] as const)('reopens a declared resource watch after provider %s', async terminal => {
+    await withMcpEndpoint('modern', async (url, _wire, peer) => {
+      const client = await connectPlugin({ kind: 'http', url });
+      const first = 'test://first';
+      const second = 'test://second';
+      const updates: string[] = [];
+      const record = ({ uri }: { uri: string }) => { updates.push(uri); };
+      try {
+        const opening = once(peer, 'watch-opened');
+        const stale = await client.subscribeResource(first, record);
+        const [oldWatch] = await opening;
+        const neighbour = await client.subscribeResource(second, record);
+        peer.emit(`update:${first}`);
+        await expect.poll(() => updates).toEqual([first]);
+
+        const closed = once(peer, 'stream-closed');
+        oldWatch.end(terminal);
+        await closed;
+        let replacement: Awaited<ReturnType<typeof client.subscribeResource>> | undefined;
+        // The socket close is observed by the peer first. Probe the explicit subscribe
+        // until the connector has consumed the terminal message or EOF.
+        await expect.poll(async () => {
+          const candidate = await client.subscribeResource(first, record);
+          if (peer.listenerCount(`update:${first}`) === 0) return false;
+          replacement = candidate;
+          return true;
+        }).toBe(true);
+        await stale.dispose();
+        peer.emit(`update:${first}`);
+        await expect.poll(() => updates).toEqual([first, first]);
+        peer.emit(`update:${second}`);
+        await expect.poll(() => updates).toEqual([first, first, second]);
+
+        const replacementClosed = once(peer, 'stream-closed');
+        await replacement!.dispose();
+        await replacementClosed;
+        expect(peer.listenerCount(`update:${first}`)).toBe(0);
+        await neighbour.dispose();
+      } finally {
+        await client.dispose();
       }
     });
   });

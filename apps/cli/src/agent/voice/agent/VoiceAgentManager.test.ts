@@ -654,6 +654,39 @@ describe('VoiceAgentManager', () => {
     } finally { await manager.dispose(); }
   });
 
+  it.each(['sendTurn', 'startTurnStream'] as const)('adds the action reminder only to a warm person input via %s', async entryPoint => {
+    const backend = createPromptCaptureBackend([{ responseText: 'Ready.' }]);
+    const manager = new VoiceAgentManager({ createRuntime: () => backend });
+    try {
+      const { voiceAgentId } = await manager.start({
+        backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'ready_handshake',
+      });
+      const reminder = 'call its Action now, even if it already ran';
+      const cases = [
+        { userText: 'Discard the changes again.', personInput: true, expectsReminder: true },
+        { userText: formatVoiceToolResultsFollowUp({ toolResults: [{ toolName: 'sendSessionMessage', result: { ok: true } }] }), expectsReminder: false },
+        { userText: 'It may have been done. Do not do it again.', durableUserTranscriptLocalId: 'approval-report', expectsReminder: false },
+        { userText: 'Hello from an older App.', expectsReminder: false },
+      ] as const;
+      const observed = [];
+      for (const { expectsReminder, ...input } of cases) {
+        const turn = { voiceAgentId, ...input };
+        if (entryPoint === 'sendTurn') {
+          await manager.sendTurn(turn);
+        } else {
+          const { streamId } = await manager.startTurnStream(turn);
+          await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId });
+        }
+        const prompt = backend.prompts.at(-1);
+        expect(prompt).toContain(input.userText);
+        observed.push({ expectsReminder, hasReminder: prompt?.includes(reminder) });
+      }
+      expect(observed).toEqual(cases.map(({ expectsReminder }) => ({ expectsReminder, hasReminder: expectsReminder })));
+    } finally { await manager.dispose(); }
+  });
+
   it.each([73, Number.NaN])('retires at the chosen or canonical idle deadline without a sweep (%s)', async ttl => {
     const { VoiceLocalConversationSchema } = await import('@happier-dev/protocol/voice/settings/localConversation');
     const expectedTtlMs = (Number.isFinite(ttl) ? ttl : VoiceLocalConversationSchema.parse({}).agent.idleTtlSeconds) * 1000;
@@ -1197,7 +1230,7 @@ describe('VoiceAgentManager', () => {
           bootstrapMode: 'ready_handshake',
         }, { signal: request.signal });
         if (responseText === null) {
-          await expect(start).rejects.toMatchObject({ code: 'VOICE_AGENT_START_FAILED' });
+          await expect(start).rejects.toMatchObject({ code: 'native_send_outcome_unknown' });
         } else {
           const started = await start;
           request.abort();
@@ -1914,7 +1947,7 @@ describe('VoiceAgentManager', () => {
       initialContext: 'CTX',
       bootstrapMode: 'ready_handshake',
       voiceAgentId: 'voice-agent-bootstrap-fail',
-    })).rejects.toMatchObject({ code: 'VOICE_AGENT_START_FAILED' });
+    })).rejects.toMatchObject({ code: 'native_send_outcome_unknown' });
 
     expect(dispose).toHaveBeenCalledTimes(1);
     expect(manager.getResumeHandle('voice-agent-bootstrap-fail')).toBeNull();
@@ -2572,7 +2605,7 @@ describe('VoiceAgentManager', () => {
     const createBackend: BackendFactory = ({ modelId, functionTools }) => {
       if (modelId === 'commit-model') return commitBackend;
       return createPromptCaptureBackend([{ responseText: 'Ok, sending that now.',
-        functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Please do X.' } }],
+        functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please do X.' } }],
       }], { functionTools });
     };
 
@@ -2773,7 +2806,7 @@ describe('VoiceAgentManager', () => {
       async onSend(request, publish) {
         // The replacement is active: an idle-only rejection would not prove
         // that the retained callback cannot queue into a later generation.
-        await expect(chatBackend.callLateAction({ t: 'sendSessionMessage', args: { message: 'must not run' } }))
+        await expect(chatBackend.callLateAction({ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'must not run' } }))
           .rejects.toThrow('no longer accepting Actions');
         publish({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: 'clean' });
         publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
@@ -3721,7 +3754,7 @@ describe('VoiceAgentManager', () => {
   it('withholds pre-call native Action narration from semantic speech and the final Voice reply', async () => {
     const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
       responseText: 'I will send that to the session now.',
-      functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Please investigate.' } }],
+      functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Please investigate.' } }],
     }], { functionTools }) });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
@@ -3860,7 +3893,7 @@ describe('VoiceAgentManager', () => {
       if (modelId === 'commit-model') return commitBackend;
       expect(functionTools, 'one native Voice discovery envelope at the Agent boundary').toHaveLength(1);
       return createPromptCaptureBackend([{ responseText: 'Hello.',
-        functionCalls: [{ t: 'sendSessionMessage', args: { message: 'Do X.' } }],
+        functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do X.' } }],
       }], { functionTools });
     };
 
@@ -4192,12 +4225,12 @@ describe('VoiceAgentManager', () => {
           publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
           return;
         }
-        const invalid = await tools[0].call({ t: 'sendSessionMessage', args: { sessionId: null, message: 'private content' } });
+        const invalid = await tools[0].call({ t: 'sendSessionMessage', args: { message: 'private content' } });
         expect(invalid).toMatchObject({ ok: false, errorCode: 'invalid_parameters', details: {
-          issues: expect.arrayContaining([expect.objectContaining({ path: ['sessionId'], expected: 'string' })]),
+          issues: expect.arrayContaining([expect.objectContaining({ path: ['sessionTitle'] })]),
         } });
         expect(JSON.stringify(invalid)).not.toContain('private content');
-        await expect(tools[0].call({ t: 'sendSessionMessage', args: { message: 'Repaired request' } }, { callId: 'repaired-request' }))
+        await expect(tools[0].call({ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Repaired request' } }, { callId: 'repaired-request' }))
           .resolves.toMatchObject({ ok: false, errorCode: 'action_transport_unavailable' });
         publish({ kind: 'turn-complete', turnId: request.delivery.turnId });
       },
@@ -4222,7 +4255,7 @@ describe('VoiceAgentManager', () => {
   it('reports invalid structured welcome Action fields without exposing queued narration', async () => {
     const manager = new VoiceAgentManager({ createBackend: ({ functionTools }) => createPromptCaptureBackend([{
       responseText: 'Hello! I will send that now.',
-      functionCalls: [{ t: 'sendSessionMessage', args: { message: 123 } }],
+      functionCalls: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 123 } }],
     }], { functionTools }) });
     const started = await manager.start({
       backendTarget: { kind: 'builtInAgent', agentId: 'claude' },

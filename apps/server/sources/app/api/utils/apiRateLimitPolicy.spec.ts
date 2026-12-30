@@ -10,6 +10,8 @@ import {
 } from "./apiRateLimitPolicy";
 
 import { auth } from "@/app/auth/auth";
+import { resolveApiHotEndpointRateLimit } from "./apiRateLimitCatalog";
+import { resolveRateLimitEnvKeysForId } from "./apiRateLimitDefaults";
 
 // Bearer keying is proven through the real auth owner (mint + verifyTokenForRoute).
 // Only the storage boundary is stubbed: createToken/verify read the account
@@ -165,6 +167,34 @@ describe("apiRateLimitPolicy", () => {
         const key = await keyGen({ headers: { authorization: `Bearer ${token}` }, ip: "203.0.113.9" });
 
         expect(key).toBe("uid:rate-limit-account-1");
+    });
+
+    it.each([
+        { id: "changes", path: "/v2/changes", method: "GET" },
+        { id: "sessions.list", path: "/v2/sessions/query", method: "POST" },
+    ] as const)("gives signed Accounts separate $id buckets behind one proxy while keeping PAT candidates IP-keyed", async ({ id, path, method }) => {
+        const credentials = await Promise.all(["feed-account-1", "feed-account-2"].map(userId =>
+            auth.createToken(userId, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" })));
+        const app = Fastify();
+        await app.register(import("@fastify/rate-limit"), { global: false });
+        const { maxEnvKey } = resolveRateLimitEnvKeysForId(id);
+        const rateLimit = resolveApiHotEndpointRateLimit({ [maxEnvKey]: "1" }, id);
+        app.route({ method, url: path, config: { rateLimit, allowApiToken: true }, handler: () => ({ ok: true }) });
+        const request = (token: string) => app.inject({
+            method, url: path, remoteAddress: "203.0.113.9",
+            headers: { authorization: `Bearer ${token}` },
+        });
+        try {
+            expect((await request(credentials[0]!)).statusCode).toBe(200);
+            const limited = await request(credentials[0]!);
+            expect(limited.statusCode).toBe(429);
+            expect(Number(limited.headers["retry-after"])).toBeGreaterThan(0);
+            expect((await request(credentials[1]!)).statusCode).toBe(200);
+            expect((await request("hap_candidate_1")).statusCode).toBe(200);
+            expect((await request("hap_candidate_2")).statusCode).toBe(429);
+        } finally {
+            await app.close();
+        }
     });
 
     it("never keys a restricted account_directory bearer by its account id", async () => {

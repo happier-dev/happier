@@ -17,14 +17,14 @@ export type PartialTranscriptRewind =
     | Readonly<{ kind: 'partial'; checkpointStatus: CheckpointRollbackFailureStatus; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     | Readonly<{ kind: 'partial'; failure: ActionExecuteFailure; rangePublicationFailure?: SessionRollbackRangePublicationFailure }>
     /** Only the transcript record is missing; `filesRestored` says whether the files went back too. */
-    | Readonly<{ kind: 'partial'; rangePublicationFailure: SessionRollbackRangePublicationFailure; filesRestored: boolean }>;
+    | Readonly<{ kind: 'partial'; rangePublicationFailure: SessionRollbackRangePublicationFailure; filesRestored: boolean; backupCheckpointRef?: string }>;
 
 /**
  * How one rewind ended. A refusal carries the owner's typed fact, never its prose: the Git checkpoint's status, or the
  * Session runtime's code (`null` when its answer was unreadable). A failure is the Action's typed failure.
  */
 export type TranscriptRewindOutcome =
-    | Readonly<{ kind: 'done' }>
+    | Readonly<{ kind: 'done'; backupCheckpointRef?: string }>
     | Readonly<{ kind: 'approval' }>
     | Readonly<{ kind: 'refused'; checkpointStatus: CheckpointRollbackFailureStatus }>
     | Readonly<{ kind: 'refused'; code: string | null }>

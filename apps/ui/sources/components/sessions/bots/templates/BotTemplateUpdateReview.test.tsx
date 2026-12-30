@@ -62,6 +62,16 @@ describe('template update review', () => {
         expect(screen.getTextContent()).toContain('Ana');
         expect(screen.getTextContent()).toContain('botTemplates.shared');
     });
+    it('says why the source can\'t be opened and offers a retry only when one can help', async () => {
+        const controls = { mutation: { kind: 'idle' as const }, reload: async () => {}, skip: async () => {}, stop: async () => {}, apply: async () => {} };
+        const screen = await renderScreen(<BotTemplateUpdateForm review={reviewFixture()} ready update={{ ...controls,
+            errorCode: 'recipient_key_unavailable', refusal: 'plain_account' }} />);
+        expect(screen.getTextContent()).toContain('botTemplates.encryptedAccountRequired');
+        expect(screen.getTextContent()).not.toContain('common.retry');
+        await screen.update(<BotTemplateUpdateForm review={reviewFixture()} ready update={{ ...controls, errorCode: 'network_error', refusal: null }} />);
+        expect(screen.getTextContent()).toContain('common.retry');
+        await screen.unmount();
+    });
     // REAL-USER-PASS F8: the page named the template over the person's own Bot and dumped the whole document.
     it("leads with the recipient's own Bot and the changed lines, and says what Update will do", async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -135,6 +145,20 @@ describe('template update review', () => {
         expect(submitted?.startsAs?.role?.expectedRevision).toEqual({ headerVersion: 2, bodyVersion: 4 });
         expect(submitted?.startsAs?.preset).toBeUndefined();
         expect(submitted).not.toHaveProperty('firstTask');
+        await screen.unmount();
+    });
+    it('says which tool the new version no longer needs', async () => {
+        const fixture = reviewFixture();
+        const update = { mutation: { kind: 'idle' as const }, errorCode: null, reload: async () => {},
+            skip: async () => {}, stop: async () => {}, apply: async () => {} };
+        const same = await renderScreen(<BotTemplateUpdateForm review={fixture} ready update={update} />);
+        expect(same.getTextContent()).not.toContain('botTemplateRecipient.needs');
+        await same.unmount();
+        const screen = await renderScreen(<BotTemplateUpdateForm ready update={update}
+            review={BotTemplateUpdateDiffResultV1Schema.parse({ ...fixture, acceptedSuggestions: { needs: ['Harvest search'] } })} />);
+        expect(screen.getTextContent()).toContain('botTemplateRecipient.needs');
+        expect(screen.getTextContent()).toContain('Harvest search');
+        expect(screen.getTextContent()).toContain('common.none');
         await screen.unmount();
     });
     it('keeps unchanged first tasks quiet and shows removal explicitly', async () => {

@@ -190,7 +190,7 @@ export type ScmBackendSelection = {
 };
 
 export interface ScmBackend {
-  fileAtRevision(input: { context: ScmBackendContext; request: ScmFileAtRevisionRequest; signal?: AbortSignal }): Promise<ScmFileAtRevisionResponse>;
+  fileAtRevision(input: { context: ScmBackendContext; request: ScmFileAtRevisionRequest; fetchMissingCommit?: true; signal?: AbortSignal }): Promise<ScmFileAtRevisionResponse>;
   id: ScmBackendId;
   blameFile?(input: { context: ScmBackendContext; request: ScmBlameFileRequest; signal?: AbortSignal }): Promise<ScmBlameFileResponse>;
   declaredCapabilities?: ScmBackendCapabilities;

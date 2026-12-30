@@ -66,6 +66,19 @@ describe('BrowserPresenceCapsule', () => {
         expect(screen.findHostByTestId('p-hand-back')).toBeTruthy();
     });
 
+    it('names the action it is finishing while the Agent stops', async () => {
+        const presence = { kind: 'stopping', controlEpoch: 2, activity: 'click', target: { x: 0.5, y: 0.5, label: 'Sign in' } } as const;
+        const screen = await renderScreen(<BrowserPresenceCapsule testID="p" presence={presence} agent={agent} />);
+        expect(screen.getTextContent()).toContain('browserPresence.finishingClick');
+
+        await screen.update(<BrowserPresenceCapsule testID="p" presence={{ ...presence, activity: 'type', target: null }} agent={agent} />);
+        expect(screen.getTextContent()).toContain('browserPresence.finishingAction');
+
+        // A surface that knows better what it lets go of keeps its own words.
+        await screen.update(<BrowserPresenceCapsule testID="p" presence={presence} agent={agent} stoppingDetail="Releasing the mouse" />);
+        expect(screen.getTextContent()).toContain('Releasing the mouse');
+    });
+
     it('says the interrupted action may have landed and still offers Hand back (it is never a refusal)', async () => {
         const onHandBack = vi.fn();
         const onCheckAgain = vi.fn();

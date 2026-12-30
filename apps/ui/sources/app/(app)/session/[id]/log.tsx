@@ -57,11 +57,11 @@ export function SessionLogScreen() {
     const routeHydrationState = useHydrateSessionForRoute(
         sessionId,
         'SessionLogRoute.ensureSessionVisible',
-        routeScope.hydrationOptions,
+        { ...routeScope.hydrationOptions, hydrateMessages: false },
     );
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
     const scopedServerId = routeScope.hydrationOptions?.serverId?.trim() || undefined;
-    const activeServerId = useActiveServerSnapshot(Boolean(scopedServerId)).serverId;
+    const activeServerId = useActiveServerSnapshot().serverId;
     const sessionScope = React.useMemo(
         () => ({ sessions: sessionId ? ([sessionId] as const) : EMPTY_SESSION_IDS }),
         [sessionId],
@@ -74,64 +74,6 @@ export function SessionLogScreen() {
     );
 
     const resolvedMachineId = useSessionMachineTarget(sessionId, routeScope.hydrationOptions?.serverId)?.machineId ?? null;
-
-    const [tailText, setTailText] = React.useState('');
-    const [resolvedLogPath, setResolvedLogPath] = React.useState<string | null>(null);
-    const [truncated, setTruncated] = React.useState(false);
-    const [error, setError] = React.useState<string | null>(null);
-    const [loading, setLoading] = React.useState(false);
-    const activeRequest = React.useRef<AbortController | null>(null);
-
-    const refreshTail = React.useCallback(async () => {
-        activeRequest.current?.abort();
-        activeRequest.current = null;
-        setLoading(false);
-        if (!resolvedSessionId) return;
-        if (!sessionHydrated) return;
-        if (!metadataLogPath) return;
-        if (!resolvedMachineId) {
-            setError(t('sessionLog.readFailed'));
-            return;
-        }
-        setLoading(true);
-        setError(null);
-        const request = new AbortController();
-        activeRequest.current = request;
-        try {
-            const response = await machineReadSessionLogTail(resolvedMachineId, {
-                path: metadataLogPath,
-                maxBytes: LOG_TAIL_MAX_BYTES,
-            }, { serverId: routeScope.hydrationOptions?.serverId, signal: request.signal });
-            if (request.signal.aborted) return;
-            if (!response.success) {
-                setError(response.error || t('sessionLog.readFailed'));
-                setTailText('');
-                setTruncated(false);
-                setResolvedLogPath(metadataLogPath || null);
-                return;
-            }
-            setResolvedLogPath(response.path || metadataLogPath || null);
-            setTailText(response.tail || '');
-            setTruncated(response.truncated === true);
-        } finally {
-            if (activeRequest.current === request) {
-                activeRequest.current = null;
-                setLoading(false);
-            }
-        }
-    }, [metadataLogPath, resolvedMachineId, resolvedSessionId, routeScope.hydrationOptions?.serverId, sessionHydrated]);
-
-    React.useEffect(() => {
-        if (!resolvedSessionId) return;
-        if (!sessionHydrated) return;
-        if (!metadataLogPath) return;
-        void refreshTail();
-        return () => {
-            activeRequest.current?.abort();
-            activeRequest.current = null;
-            setLoading(false);
-        };
-    }, [metadataLogPath, refreshTail, resolvedSessionId, sessionHydrated]);
 
     if (!sessionId || isSessionRouteHydrationMissing(routeHydrationState)) {
         return <SessionInvalidLinkFallback hydration={routeHydrationState} />;
@@ -161,6 +103,74 @@ export function SessionLogScreen() {
             </View>
         );
     }
+
+    return (
+        <SessionLogTarget
+            key={JSON.stringify([scopedServerId ?? activeServerId, resolvedSessionId, resolvedMachineId, metadataLogPath])}
+            serverId={scopedServerId}
+            resolvedMachineId={resolvedMachineId}
+            metadataLogPath={metadataLogPath}
+        />
+    );
+}
+
+function SessionLogTarget({ serverId, resolvedMachineId, metadataLogPath }: Readonly<{
+    serverId: string | undefined;
+    resolvedMachineId: string | null;
+    metadataLogPath: string | null;
+}>) {
+    const { theme } = useUnistyles();
+    const [tailText, setTailText] = React.useState('');
+    const [resolvedLogPath, setResolvedLogPath] = React.useState<string | null>(null);
+    const [truncated, setTruncated] = React.useState(false);
+    const [error, setError] = React.useState<string | null>(null);
+    const [loading, setLoading] = React.useState(false);
+    const activeRequest = React.useRef<AbortController | null>(null);
+
+    const refreshTail = React.useCallback(async () => {
+        activeRequest.current?.abort();
+        activeRequest.current = null;
+        setLoading(false);
+        if (!metadataLogPath) return;
+        if (!resolvedMachineId) {
+            setError(t('sessionLog.readFailed'));
+            return;
+        }
+        setLoading(true);
+        setError(null);
+        const request = new AbortController();
+        activeRequest.current = request;
+        try {
+            const response = await machineReadSessionLogTail(resolvedMachineId, {
+                path: metadataLogPath,
+                maxBytes: LOG_TAIL_MAX_BYTES,
+            }, { serverId, signal: request.signal });
+            if (request.signal.aborted) return;
+            if (!response.success) {
+                setError(response.error || t('sessionLog.readFailed'));
+                setTailText('');
+                setTruncated(false);
+                setResolvedLogPath(metadataLogPath || null);
+                return;
+            }
+            setResolvedLogPath(response.path || metadataLogPath || null);
+            setTailText(response.tail || '');
+            setTruncated(response.truncated === true);
+        } finally {
+            if (activeRequest.current === request) {
+                activeRequest.current = null;
+                setLoading(false);
+            }
+        }
+    }, [metadataLogPath, resolvedMachineId, serverId]);
+
+    React.useEffect(() => {
+        void refreshTail();
+        return () => {
+            activeRequest.current?.abort();
+            activeRequest.current = null;
+        };
+    }, [refreshTail]);
 
     return (
         <ItemList presentation="grouped" testID="session-log">

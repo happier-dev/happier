@@ -68,7 +68,7 @@ it('prepares a different disposition for each Machine with the same volume name'
         runtime: {
             async acquire() { throw new Error('No deployment is admitted'); },
             async acquireTeardown() { throw new Error('Preparation must not remove workloads'); },
-            async acquireTeardownReview() {
+            async acquireNativeRead() {
                 return {
                     deploymentRoot: '/tmp',
                     exec: { systemTools: { resolve: async () => ({ executable: 'docker' }) } },

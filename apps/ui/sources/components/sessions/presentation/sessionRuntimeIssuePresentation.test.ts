@@ -13,9 +13,9 @@ import { resolveTranscriptMessageDisplayText } from '@/components/sessions/trans
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentExecutionRunResultFailure, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
+import { presentSessionAuthSwitchFailure, describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentExecutionRunResultFailure, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 import { SESSION_MODEL_TRANSITION_FAILURE_STATUSES, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
-import { getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
+import { getPendingDeliveryBlockedReasonPresentation, getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
 import { shouldShowAbortButtonForSessionState } from '@/utils/sessions/sessionUtils';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
@@ -25,6 +25,28 @@ import { projectMachineActionRpcFailure } from '@happier-dev/protocol/actions/ex
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 const KNOWN_CODE = 'native_agent_privileged_effect_authority_unavailable';
+
+it('names candidate tool servers when the Agent times out opening its conversation', async () => {
+    await useLanguage('en');
+    const cause = { phase: 'thread_open', failureReason: 'unclassified_provider_error', providerErrorCode: 'acp_mcp_startup_timeout',
+        providerErrorMessage: 'reports, search' } as const;
+    const failure = issue({ code: 'agent_session_error', source: 'agent_session_error', agentId: 'gemini',
+        failureCause: cause });
+    const copy = 'Gemini didn’t start in time while connecting to its tool servers: reports, search. Turn off the one that doesn’t answer, or try again.';
+    expect(presentSessionStartupFailureCause(failure.code, failure)).toBe(copy);
+    expect(presentSessionRuntimeIssue(failure).transcriptSummary).toBe(copy);
+    expect(t('status.waitingForMcpServers', { names: 'reports, search' })).toBe('Waiting for tool servers: reports, search');
+    expect(presentSessionStartupFailureCause(failure.code, failure, cause)).toBe(copy);
+    const publicIssue = { ...failure, failureCause: { ...cause, providerErrorMessage: undefined } };
+    expect(presentSessionStartupFailureCause(publicIssue.code, publicIssue)).toBeNull();
+});
+
+it('explains an unconfirmed Codex Cloud Stop in Session history', async () => {
+    await useLanguage('en');
+    const presented = presentSessionRuntimeIssue({ v: 1, scope: 'primary_session', status: 'failed',
+        code: 'outcome_unknown', agentId: 'codex', source: 'agent_session_error', occurredAt: 1 });
+    expect(presented.transcriptSummary).toMatch(/unknown.*Codex/i);
+});
 
 it.each([
     { exitCode: 23, signal: null, observed: '23' },
@@ -47,6 +69,97 @@ it.each([
         source: 'agent_session_error', occurredAt: 1, failureCause } as const;
     expect(presentSessionRuntimeIssue(issue).transcriptSummary).toContain(observed);
     expect(presentSessionStartupFailureCause(code, undefined, failureCause)).toContain(observed);
+});
+
+it.each([
+    ['invalid_prompt_text', 'invalidPromptText'],
+    ['host_retired_before_dispatch', 'hostRetiredBeforeDispatch'],
+] as const)('shows the specific reason and recovery for unwritten terminal input (%s)', async (code, key) => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const shown = presentSessionRuntimeIssue(issue({ code, source: 'agent_session_error', inputRejected: true }));
+        const copy = t(`session.pendingMessages.deliveryBlockedReasons.${key}`);
+        expect(shown.transcriptSummary, language).toBe(copy);
+        expect(shown.summary, language).toBe(copy);
+    }
+});
+
+it('shows how to repair a missing terminal Agent in every supported language', async () => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const shown = presentSessionRuntimeIssue(issue({ code: 'agent_cli_missing', agentId: 'claude',
+            source: 'agent_session_error', inputRejected: true }));
+        const repair = t('settingsAgents.detailPage.installTitle', { agent: 'Claude' });
+        expect(shown.transcriptSummary, language).toContain(repair);
+        expect(shown.cause, language).toContain(repair);
+    }
+});
+
+it('uses the chosen-program recovery in a Run and keeps the ordinary missing Agent localized', async () => {
+    const code = 'agent_cli_missing';
+    const chosenProgram = 'The program chosen for Codex is missing or cannot be run on this computer. '
+        + 'Correct the path in the settings of this Agent, or clear it to use the installed program. '
+        + 'Chosen path: [REDACTED_PATH]';
+    const ordinaryInstall = 'Agent CLI is unavailable. Install the CLI or fix its configured path, then restart the daemon.';
+    const makeRunError = (message: string, nativeErrorReason?: string) => ({
+        code,
+        message,
+        runtimeIssueV1: issue({
+            code,
+            agentId: 'codex',
+            source: 'dependency_failure',
+            failureCause: {
+                code,
+                phase: 'client_start',
+                failureReason: 'unknown',
+                actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: code, httpStatus: null, nativeErrorReason },
+                providerErrorCode: code,
+                providerErrorMessage: message,
+            },
+        }),
+    });
+    const chosenRun = makeRunError(chosenProgram, 'profile_program_path_missing');
+    const ordinaryRuns = [makeRunError('agent_cli_missing: Agent startup failed.'), makeRunError(ordinaryInstall)];
+
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const localized = t('session.collaboration.readiness.cause.agentNotInstalled', { agent: 'Codex' });
+        expect(presentExecutionRunFailure(chosenRun, 'Codex')?.message, language).toBe(chosenProgram);
+        expect(presentExecutionRunFailureSummary(chosenRun, 'Codex').summary, language).toBe(chosenProgram);
+        for (const ordinaryRun of ordinaryRuns) {
+            const message = presentExecutionRunFailure(ordinaryRun, 'Codex')?.message;
+            const summary = presentExecutionRunFailureSummary(ordinaryRun, 'Codex').summary;
+            expect(message, language).toContain(localized);
+            expect(summary, language).toContain(localized);
+            expect(message, language).not.toContain(ordinaryRun.message);
+            expect(summary, language).not.toContain(ordinaryRun.message);
+        }
+    }
+    await useLanguage('en');
+    expect(presentExecutionRunFailure({ code, message: chosenProgram })?.message).toBe(chosenProgram);
+    expect(presentExecutionRunFailureSummary({ code }).summary).toBe(
+        t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }),
+    );
+});
+
+it('says that the Agent is missing without a word in the place of an unknown name', async () => {
+    for (const language of SUPPORTED_LANGUAGE_CODES) {
+        await useLanguage(language);
+        const sentence = t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined });
+        const shown = presentSessionRuntimeIssue(issue({ code: 'agent_cli_missing', source: 'agent_session_error' }));
+        const generic = t('settingsAgents.detailPage.installTitle', { agent: t('newSession.wizardSection.agent') });
+        for (const line of [shown.summary, shown.transcriptSummary]) {
+            expect(line, language).toContain(sentence);
+            expect(line, language).not.toContain(generic);
+        }
+        expect(presentSessionStartupFailureCause('agent_cli_missing'), language).toBe(sentence);
+        expect(presentSessionStartupFailureCause('agent_signed_out'), language)
+            .toBe(t('session.collaboration.readiness.cause.agentSignIn', { agent: undefined }));
+        expect(sentence + presentSessionStartupFailureCause('agent_signed_out'), language).not.toContain('undefined');
+    }
+    await useLanguage('en');
+    expect(presentSessionStartupFailureCause('agent_cli_missing')).toMatch(/^The Agent isn/);
+    expect(presentSessionStartupFailureCause('agent_signed_out')).toMatch(/^The Agent needs/);
 });
 
 it.each(['claude_billing_error', 'pi_provider_session_error'])('says that the provider wants credit for an HTTP 402 of %s', async (code) => {
@@ -160,6 +273,35 @@ it.each(['details', 'unknown-only'] as const)('shows which Agent CLI version a S
     expect(result).toBe(reason);
 });
 
+it.each(['details', 'unknown-only'] as const)('shows the actionable missing program refusal on Session start (%s)', async (placement) => {
+    await useLanguage('en');
+    const code = 'agent_startup_transport_failed';
+    const unavailable = 'plugin_exec_system_tool_unavailable';
+    const reason = 'The program this Agent needs was not found on this computer. Install it, then try again.';
+    const result = resolveSessionSpawnNewResultFailureMessage({
+        type: 'error', code: 'spawn_failed', retryable: false, launchError: {
+            kind: 'launch_error', code, message: 'Session launch failed',
+            failureCause: {
+                code, phase: 'client_start', failureReason: 'unknown',
+                providerErrorCode: unavailable, providerErrorMessage: reason,
+                actionCause: { phase: 'dispatch', errorClass: 'Error', errorCode: unavailable, httpStatus: null },
+            },
+        },
+    }, undefined, placement);
+    expect(result).toBe(reason);
+});
+
+it('shows the native process reason when an Agent exits during startup', async () => {
+    await useLanguage('en');
+    const code = 'agent_startup_transport_failed';
+    const reason = 'Could not load [REDACTED_PATH]: unclosed array';
+    const failed = issue({ code, source: 'agent_session_error', failureCause: {
+        phase: 'client_start', code, failureReason: 'unknown', providerErrorMessage: reason,
+    } });
+    expect(presentSessionStartupFailureCause(code, failed)).toBe(reason);
+    expect(presentExecutionRunFailureSummary({ code, runtimeIssueV1: failed }).summary).toBe(reason);
+});
+
 it('shows a background Run its known start refusal, and the closed line only without one', async () => {
     await useLanguage('en');
     const reason = 'Your plan does not include this model.';
@@ -213,6 +355,28 @@ it.each([
     expect(sessionText).toBe(t('errors.agentStoppedWithError'));
     expect(presentExecutionRunFailure(runError)?.message).toBe(sessionText);
     expect(presentExecutionRunFailureSummary(runError).summary).toBe(sessionText);
+});
+
+it('keeps the Codex startup diagnostic behind Details in saved Session history', async () => {
+    await useLanguage('en');
+    const diagnostic = 'Failed to initialize session: [REDACTED] MCP servers failed to initialize: reports: Internal server error';
+    const runtimeIssue = issue({
+        agentId: 'codex', code: 'agent_startup_rpc_rejected', source: 'agent_session_error',
+        failureCause: {
+            phase: 'thread_open', failureReason: 'unknown', providerErrorCode: -32603,
+            actionCause: {
+                phase: 'codex.required_mcp_server_startup', errorClass: 'JsonRpcApplicationError',
+                errorCode: null, httpStatus: null, nativeErrorReason: 'reports',
+            },
+        },
+    });
+    const presented = resolveTranscriptMessageDisplayText({
+        kind: 'agent-text', id: 'm1', localId: null, createdAt: 1, text: diagnostic,
+        meta: { source: 'runtime', runtimeIssueV1: runtimeIssue, runtimeIssueHasNativeReason: true },
+    });
+    expect(presented.text).toBe("Codex couldn't connect to the reports tool server, so it didn't start. Try again.");
+    expect(presentSessionRuntimeIssue(runtimeIssue, { failureText: diagnostic }).technicalLines)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ key: 'output', value: diagnostic })]));
 });
 
 it('says that the organization blocks the Agent of a refused start', () => {
@@ -280,6 +444,25 @@ it('shows why a Run workspace write was refused', () => {
     expect(presentExecutionRunFailure(error)?.message).toContain('writeTextFile');
 });
 
+it('explains unavailable tool approval in Run details and summaries in every language', async () => {
+    const reasonCode = 'execution_run_interaction_unavailable';
+    try {
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            for (const code of [reasonCode, 'execution_run_tool_refused']) {
+                const error = { code, refusedTool: { name: 'Bash', readOnly: false, reasonCode } };
+                for (const message of [presentExecutionRunFailure(error)?.message, presentExecutionRunFailureSummary(error).summary]) {
+                    expect(message).toContain('Bash');
+                    expect(message).not.toContain(reasonCode);
+                    if (language === 'en') expect(message).toContain('Nobody could be asked to approve it.');
+                }
+            }
+        }
+    } finally {
+        await useLanguage('en');
+    }
+});
+
 it('names the refused tool of a Run that ended there, and says so without the name where only the code is known', async () => {
     const error = { code: 'execution_run_tool_refused', refusedTool: { name: 'Write', readOnly: true } };
     const summaries = new Set<string>();
@@ -304,6 +487,7 @@ it.each([
     ['execution_run_contribution_snapshot_unavailable', /stop the session.*send a message/],
     ['execution_run_host_lost', /service stopped or was updated.*output may be partial\.$/i],
     ['provider_inactivity_timeout', /agent stopped responding.*try again/i],
+    ['claude_sdk_stream_error', /agent stopped with an error/i],
     ['execution_run_budget_exceeded', /used.*budget.*start a new run/i],
     ['execution_run_output_limit_exceeded', /output limit.*shorter answer/i],
     ['execution_run_provider_state_missing', /saved conversation.*start a new run/i],
@@ -563,6 +747,15 @@ describe('closed startup-failure recovery copy', () => {
             expect(presentSessionStartupFailureCause(causeCode), language).toBe(cause);
         }
     });
+    it('shows the Home binding refusal on a blocked model switch', () => {
+        const reason = 'resource_changed';
+        const refused = issue({ code: formatSessionModelTransitionFailureCode('apply_failed'), source: 'agent_session_error',
+            failureCause: { phase: 'turn_start', failureReason: 'permission_denied',
+                code: 'session_team_credential_binding_rejected', providerErrorCode: reason } });
+        const presented = presentSessionRuntimeIssue(refused);
+        expect(presented.message).toContain(t('session.startFailure.teamCredentialBinding.resource_changed'));
+    });
+
     it('names an unavailable model on the failed turn and offers model selection for queued input', () => {
         const refused = issue({
             code: formatSessionModelTransitionFailureCode('apply_failed'),
@@ -588,7 +781,7 @@ describe('closed startup-failure recovery copy', () => {
             await useLanguage(language);
             const wayOn = t('session.modelTransitionFailure.cause.team_account_not_restored');
             const reasons = [
-                [{ phase: 'turn_start', failureReason: 'unknown', code: 'provider_endpoint_unauthorized' }, t('session.providerEndpointFailure.unauthorized')],
+                [{ phase: 'turn_start', failureReason: 'unknown', code: 'provider_endpoint_unauthorized' }, t(presentProviderError('provider_endpoint_unauthorized').titleKey)],
                 [{ phase: 'turn_start', failureReason: 'unknown', httpStatus: 402 }, t('session.runtimeFailure.providerCreditRequired')],
             ] as const;
             for (const [failureCause, reason] of reasons) {
@@ -746,12 +939,26 @@ describe('closed startup-failure recovery copy', () => {
         const code = 'connected_service_credential_reconnect_required';
         const outcome = resolveSessionSpawnNewResultFailureMessage({
             type: 'error', code: 'spawn_failed', retryable: false,
-            launchError: { kind: 'launch_error', code, message: 'private source diagnostic' },
+            launchError: { kind: 'launch_error', code, message: 'private source diagnostic',
+                failureCause: { code, phase: 'authentication', failureReason: 'unknown',
+                    actionCause: { phase: 'providers.team_credential.binding', errorClass: 'Error', errorCode: code, httpStatus: null } } },
         });
         expect(outcome).toContain(t('teams.credentials.recovery.ownerHandoff'));
         expect(outcome).toContain(code);
         expect(outcome).not.toContain('private source diagnostic');
-        expect(presentSessionRuntimeIssue(issue({ code })).message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        expect(presentSessionRuntimeIssue(issue({ code, source: 'team_credential' })).message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        expect(presentSessionRuntimeIssue(issue({ code, teamCredential: { v: 1, resourceId: 'resource-1', reasonCode: code } })).message)
+            .toContain(t('teams.credentials.recovery.ownerHandoff'));
+    });
+    it('asks the person to reconnect their own signed-out account, not somebody who shared one', async () => {
+        await useLanguage('en');
+        const code = 'connected_service_credential_reconnect_required';
+        const { message } = presentSessionRuntimeIssue(issue({ code }));
+        expect(message).toContain(t(`connectedServices.diagnostics.body.${code}`));
+        expect(message).not.toContain(t('teams.credentials.recovery.ownerHandoff'));
+        // A waiting message carries only the code; a shared account's code names the Team.
+        expect(presentSessionStartupFailureCause(code)).toBe(t(`connectedServices.diagnostics.body.${code}`));
+        expect(presentSessionStartupFailureCause(`team_credential_${code}`)).toContain(t('teams.credentials.recovery.ownerHandoff'));
     });
     it.each(['provider_catalog_unavailable', 'provider_secret_unavailable', 'provider_rpc_response_invalid', 'provider_model_not_found'])(
         'keeps the canonical %s reason and guidance in the Action outcome', async code => {
@@ -807,12 +1014,12 @@ describe('closed startup-failure recovery copy', () => {
         }
     });
 
-    it('directs the person to the Session Machine when Home reports a missing initiator endpoint', async () => {
+    it.each(['initiator_endpoint_missing', 'native_runtime_absent'])('directs the person to the Session Machine for %s', async errorCode => {
         const code = 'broker_unavailable';
         const failureCause = { phase: 'authentication' as const, failureReason: 'unknown' as const, actionCause: {
             phase: 'providers.team_credential.broker_admission',
             errorClass: 'Error' as const,
-            errorCode: 'initiator_endpoint_missing',
+            errorCode,
             httpStatus: null,
         } };
         for (const language of SUPPORTED_LANGUAGE_CODES) {
@@ -1060,6 +1267,29 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(resolveSessionDeliveryFailure([{ ...blocked, pendingDeliveryStatus: 'server_queued' }], session, false)).toBeNull();
     });
 
+    it.each(['disabled', 'access_removed'] as const)('offers another model beside a blocked input when its Team share is %s', async reason => {
+        await useLanguage('en');
+        const blocked = { ...blockedFirstInput, pendingDeliveryRuntimeIssue: issue({
+            code: `team_credential_${reason}`, source: 'agent_session_error',
+        }) };
+        expect(getPendingDeliveryBlockedReasonPresentation(blocked, false)).toMatchObject({
+            message: t(`session.startFailure.teamCredentialBinding.${reason}`), chooseModel: true,
+        });
+    });
+
+    it('asks the sharer to reconnect the selected Direct credential in Pending', async () => {
+        await useLanguage('en');
+        const reasonCode = reconnect.runtimeReason;
+        const runtimeReason = `team_credential_${reasonCode}` as const;
+        const queued = { ...reconnect, runtimeReason };
+        const retained = issue({ code: reasonCode, source: 'team_credential',
+            teamCredential: { v: 1, resourceId: 'selected-share', reasonCode } });
+        for (const presentation of [presentSessionActivationFailure(queued), presentSessionActivationFailure(queued, retained)]) {
+            expect(presentation.recovery).toBeNull();
+            expect(presentation.message).toContain(t('teams.credentials.recovery.ownerHandoff'));
+        }
+    });
+
     it('offers account recovery only for credential or pool refusals', async () => {
         await useLanguage('en');
         expect(presentSessionActivationFailure(reconnect)).toEqual({
@@ -1072,7 +1302,7 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(presentSessionActivationFailure({ reason: 'takeover-required' })).toEqual({
             message: t('session.pendingMessages.admissionRejected.takeoverRequired'), recovery: null });
         expect(presentSessionActivationFailure(null)).toEqual({
-            message: t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'), recovery: null });
+            message: t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'), recovery: null });
         expect(presentSessionActivationFailure({ reason: 'spawn-rejected', runtimeReason: 'transport_unavailable' }))
             .toMatchObject({ recovery: null });
     });
@@ -1088,6 +1318,13 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(presented.message).not.toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
         const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
             pendingActivationFailureDetails: { ...reconnect, runtimeReason } };
+        if (recovery === 'choose_model') {
+            // The waiting message itself says the cause and offers another model, so the composer adds nothing.
+            expect(getPendingDeliveryBlockedReasonPresentation(blockedFirstInput, false, session))
+                .toMatchObject({ message: presented.message, chooseModel: true });
+            expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toBeNull();
+            return;
+        }
         expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)).toEqual(presented);
     });
 
@@ -1101,6 +1338,12 @@ describe('a Session whose Agent account refused queued input: one message and on
         for (const status of ['unsupported', 'owner_unavailable'] as const) {
             expect(presentSessionActivationFailure(null, issue({ code: formatSessionModelTransitionFailureCode(status) })).recovery).toBeNull();
         }
+    });
+
+    it.each(['mention_reference_unresolved', 'composer_reference_unavailable'])('says that a mention holds a message back, not the Session\'s settings (%s)', async (code) => {
+        await useLanguage('en');
+        expect(presentSessionActivationFailure(null, issue({ code }))).toEqual({
+            message: t('session.startFailure.cause.mention_reference_unresolved'), recovery: null });
     });
 
     it('is said once: the Session-level answer carries the typed cause and the blocked row paints no notice', async () => {
@@ -1134,15 +1377,19 @@ describe('a Session whose Agent account refused queued input: one message and on
 
     it.each([
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_signed_out' },
-            message: () => t('session.collaboration.readiness.cause.agentSignIn', { agent: t('newSession.wizardSection.agent') }) },
+            message: () => t('session.collaboration.readiness.cause.agentSignIn', { agent: undefined }) },
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_cli_missing' },
-            message: () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }) },
+            message: () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }) },
         { details: { ...reconnect, runtimeReason: 'agent_isolation_unavailable' }, message: () => t('errors.agentIsolationUnavailable') },
         { details: { ...reconnect, runtimeReason: 'plugin_disabled' }, message: () => t('session.startFailure.cause.plugin_disabled') },
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'backend_disabled' },
             message: () => t('session.startFailure.cause.backend_disabled') },
-        // Without words of its own a cause keeps the general sentence.
+        // Without words of its own a cause says that the Session couldn't start; only a refused setting blames the settings.
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED' },
+            message: () => t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted') },
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'CHILD_EXITED_BEFORE_WEBHOOK' },
+            message: () => t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted') },
+        { details: { reason: 'spawn-rejected', spawnErrorCode: 'INVALID_ENVIRONMENT_VARIABLES' },
             message: () => t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked') },
     ] as const)('says why the stopped Session did not start ($details)', async ({ details, message }) => {
         await useLanguage('en');
@@ -1159,8 +1406,25 @@ describe('a Session whose Agent account refused queued input: one message and on
             messageRole: 'user' as const, source: 'server_pending' as const,
             pendingDeliveryStatus: 'blocked' as const, pendingDeliveryBlockedReason: 'runtime_config_blocked' as const };
         // The refusal is decided by the wake's own spawn result, which can refuse for many causes.
-        expect(resolveSessionDeliveryFailure([blocked], session, false)?.message)
-            .toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
+        expect(resolveSessionDeliveryFailure([blocked], session, false)?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
+        // A label drawn without the sentence says the same.
+        expect(getPendingDeliveryBlockedReasonPresentation(blocked, false, session).labelKey)
+            .toBe('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted');
+        // An Agent that refused the message for its settings sent its issue along.
+        expect(getPendingDeliveryBlockedReasonPresentation({ ...blocked, pendingDeliveryRuntimeIssue: issue({ code: 'runtime_config_blocked' }) },
+            false, { ...session, active: true }).labelKey).toBe('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
+    });
+
+    it('says the cause the Session kept from the same start when its report names none', async () => {
+        await useLanguage('en');
+        const kept = issue({ code: 'agent_cli_missing', occurredAt: failed.requestedAt + 1 });
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
+            pendingActivationFailureDetails: { reason: 'spawn-rejected' as const, spawnErrorCode: 'SPAWN_VALIDATION_FAILED' as const },
+            lastRuntimeIssue: kept };
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], session, false)?.message)
+            .toBe(t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }));
+        expect(resolveSessionDeliveryFailure([blockedFirstInput], { ...session,
+            lastRuntimeIssue: { ...kept, occurredAt: failed.requestedAt - 1 } }, false)?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
     });
 
     it('offers no Stop while nothing runs and the person must recover blocked input', () => {
@@ -1188,4 +1452,10 @@ describe('unexplained runtime failure summary', () => {
             expect(refused(other).summary).not.toBe(sentence);
         }
     });
+});
+
+it('tells a guest to start a new Session to change the connected account, without a code', () => {
+    const shown = presentSessionAuthSwitchFailure('session_connected_account_new_session_required');
+    expect(shown).toBe(t('connectedServices.authSwitch.errors.newSessionRequired'));
+    expect(shown).not.toContain('session_connected_account');
 });

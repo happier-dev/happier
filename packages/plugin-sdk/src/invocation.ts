@@ -111,11 +111,25 @@ export type PluginActionOperationProgressUpdateV1 = Readonly<{
     phase?: string;
     current?: number;
     total?: number;
+    review?: Readonly<{ title: string; destination: string }>;
 }>;
 
 /** Invocation-scoped reporter. Handler settlement remains host-owned. */
 export type PluginActionOperationContextV1 = Readonly<{
     update(progress: PluginActionOperationProgressUpdateV1): void;
+    /**
+     * Answer the original App request with a schema-valid value while the Action keeps running.
+     * Available for a declared long operation invoked by the present person in the App.
+     * Further calls and calls after the operation ends have no effect.
+     */
+    accept?(result: JsonValue): void;
+    /** Bound by the daemon to the presenting requester's admitted operation. */
+    documentListener?: Readonly<{
+        isRequesterCurrent(signal: AbortSignal): Promise<boolean>;
+        publish(input: Readonly<{ port: number }>): Promise<Readonly<{
+            url: string; expiresAt: number; signal: AbortSignal; close(): Promise<void>;
+        }>>;
+    }>;
 }>;
 
 export interface PluginInvocationContext {
@@ -139,7 +153,7 @@ export interface PluginInvocationContext {
     /** Authenticated host requester, independent of Action operands. */
     readonly requesterAccount?: Readonly<{ accountId: string }>;
     /** Exact executing Machine and installation captured by the host. */
-    readonly chosenMachine?: Readonly<{ machineId: string; installationId: string }>;
+    readonly chosenMachine?: Readonly<{ machineId: string; installationId: string; serverIdentityId?: string }>;
     /** Canonical executor caller facts; these do not classify Automation policy. */
     readonly agentCaller?: boolean;
     readonly authority?: ActionRequiredAuthority;

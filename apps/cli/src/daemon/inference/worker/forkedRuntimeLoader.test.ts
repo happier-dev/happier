@@ -108,8 +108,13 @@ describe('forked voice inference runtime loader', () => {
         async warmModel({ manifest }) { if (manifest.kind === 'stt_sherpa') warmed = true; },
         async primeModel({ manifest }) { if (manifest.kind === 'stt_sherpa') primed = true; },
         async releaseModel() {},
-        async synthesizeTts({ text, output }) {
-          if (text === 'block') blockAt(${JSON.stringify(synthesisStarted)});
+        async synthesizeTts({ text, output, signal }) {
+          if (text === 'block') {
+            await new Promise(resolve => {
+              signal.addEventListener('abort', resolve, { once: true });
+              writeFileSync(${JSON.stringify(synthesisStarted)}, String(process.pid));
+            });
+          }
           return { bytes: Buffer.from('spoken'), output, name: 'spoken.wav' };
         },
         async transcribeAudio({ requestId }) {
@@ -175,7 +180,9 @@ describe('forked voice inference runtime loader', () => {
       await vi.waitFor(() => fsPromises.access(synthesisStarted));
       abort.abort();
       await cancelled;
-      await synthesizer!.waitForTermination();
+      await expect(engine.synthesizeTts({ ...request, requestId: 'after-interruption', text: 'next' }))
+        .resolves.toMatchObject({ bytes: Buffer.from('spoken') });
+      expect(children.at(-1)?.pid).toBe(synthesizer?.pid);
 
       const transcription = {
         ...stt, requestId: 'crash', filePath: join(home, 'unused.wav'), inputMimeType: 'audio/wav',
@@ -247,8 +254,8 @@ describe('forked voice inference runtime loader', () => {
       await handle.retire('stt_sherpa');
       await replacement.waitForTermination();
       expect(handle.readProcessRoots().some(root => root.pid === replacement.pid)).toBe(false);
-      // The cancelled synthesis slot can have a supervised replacement by now.
       await handle.retire('tts_sherpa');
+      await synthesizer!.waitForTermination();
       expect(handle.readProcessRoots()).toEqual([]);
     } finally {
       await handle.dispose();

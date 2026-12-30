@@ -15,7 +15,7 @@ import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationH
 import { registerReviewCommentRoutes } from './routes';
 import { publishGithubIssueComment } from '../../../../../../packages/plugins/scm-github/src/triage/mutations/issue';
 import { createStubGithubTransport, createTestGithubApiClient, readRecordedJsonBody } from '../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
-import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID, GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_FIXTURE_OWNER, GITHUB_FIXTURE_OTHER_REPOSITORY, GITHUB_FIXTURE_OTHER_REPOSITORY_ID, GITHUB_ISSUE_RESPONSE, GITHUB_OTHER_REPOSITORY_RESPONSE, GITHUB_REPOSITORY_RESPONSE } from '../../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 
 import { buildReviewCommentTextSnapshotHashes } from '@happier-dev/protocol/reviews/comments/snapshots';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -102,6 +102,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
         const transport = createStubGithubTransport({ respond: async request => {
             const path = new URL(request.url).pathname;
             if (request.method === 'GET' && path === issuePath) return { status: 200, body: GITHUB_ISSUE_RESPONSE };
+            if (request.method === 'GET' && path === `/repositories/${GITHUB_FIXTURE_OTHER_REPOSITORY_ID}`) return { status: 200, body: GITHUB_OTHER_REPOSITORY_RESPONSE };
             if (request.method === 'GET' && path === `/repos/${route.owner}/${route.name}`) return { status: 200, body: GITHUB_OTHER_REPOSITORY_RESPONSE };
             if (request.method === 'GET' && path === `${issuePath}/comments`) return { status: 200, body: [...comments] };
             if (request.method === 'POST' && path === `${issuePath}/comments`) {
@@ -365,6 +366,7 @@ describe('GitHub publication through registered Reviews routes and the SQL claim
                         ...(sessionReply ? { binding: null, nativeMaterialization: { kind: 'httpHeaders' as const,
                             headers: { Authorization: 'Bearer native-gh-fixture' } } } : {}), respond: request => {
                         const path = new URL(request.url).pathname;
+                        if (request.method === 'GET' && path === `/repositories/${GITHUB_REPOSITORY_RESPONSE.id}`) return { status: 200, body: GITHUB_REPOSITORY_RESPONSE };
                         if (request.method === 'GET' && path === PULL_REQUEST_PATH) return providerDenied
                             ? { status: 403, body: { message: 'Resource not accessible by integration' } }
                             : { status: 200, body: pullRequestBody() };

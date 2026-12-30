@@ -80,7 +80,7 @@ export const plugin = definePlugin({
     local: {
       title: { key: 'bundledPlugins.backupDestinations.text.localDirectory', fallback: 'Local directory' }, configSchema: LocalDestinationConfigSchema.jsonSchema,
       fieldHints: { fields: [{ path: 'path', title: { key: 'bundledPlugins.backupDestinations.text.repositoryDirectory', fallback: 'Repository directory' }, widget: 'text',
-        description: { key: 'bundledPlugins.backupDestinations.text.aDirectoryOnTheExecutingMachine', fallback: 'A directory on the executing Machine.' } }] },
+        description: { key: 'bundledPlugins.backupDestinations.text.aDirectoryOnTheExecutingMachine', fallback: 'A folder on the machine the app runs on.' } }] },
       credentialRoles: LOCAL_DESTINATION_CREDENTIAL_ROLES, resticTransport: 'local', locality: 'local',
       actions: { test: { kind: 'hostAction', actionId: 'deployments.backups.test' }, open: { pluginId, localId: 'local/open' } },
     },

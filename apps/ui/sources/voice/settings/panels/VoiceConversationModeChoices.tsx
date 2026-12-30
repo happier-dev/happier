@@ -213,53 +213,55 @@ export function HappierVoicePersonaField(
       />
     );
   };
+  const field = (
+    <HappierField label={label} theme={fieldTheme}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: theme.space.s4 }}>
+        <FieldCardRowsContext.Provider value>
+          <DropdownMenu
+            testID="settings.voice.hosted.persona"
+            open={open}
+            onOpenChange={setOpen}
+            variant="selectable"
+            search={false}
+            selectedId={selected}
+            showCategoryTitles={false}
+            matchTriggerWidth={true}
+            connectToTrigger={true}
+            rowKind="item"
+            itemRowProps={{ rightElementOutsidePressable: true }}
+            popoverBoundaryRef={props.popoverBoundaryRef}
+            triggerWrapperStyle={{ flex: 1, minWidth: 0 }}
+            itemTrigger={{
+              title: '',
+              detailFormatter: () => happierVoicePersonas[selected].displayName,
+              showSelectedSubtitle: false,
+              field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
+              itemProps: { accessoryLayout: 'stacked', accessibilityLabel: label },
+            }}
+            items={PERSONA_IDS.map((id) => ({
+              id,
+              title: happierVoicePersonas[id].displayName,
+              subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
+              rightElement: previewButton(id, id),
+            }))}
+            onSelect={(id) => {
+              setOpen(false);
+              const personaId = PERSONA_IDS.find((candidate) => candidate === id);
+              if (personaId && personaId !== selected)
+                props.setVoice({ ...props.voice, personaId });
+            }}
+          />
+        </FieldCardRowsContext.Provider>
+        {previewButton(selected, 'selected')}
+      </View>
+    </HappierField>
+  );
   return (
-    <SettingAnchor settings={[
-      VOICE_CONVERSATIONS_SETTINGS.settings.personaId,
-      VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview,
-      VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreviewStop,
-    ]}>
-      <HappierField label={label} theme={fieldTheme}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', columnGap: theme.space.s4 }}>
-          <FieldCardRowsContext.Provider value>
-            <DropdownMenu
-              testID="settings.voice.hosted.persona"
-              open={open}
-              onOpenChange={setOpen}
-              variant="selectable"
-              search={false}
-              selectedId={selected}
-              showCategoryTitles={false}
-              matchTriggerWidth={true}
-              connectToTrigger={true}
-              rowKind="item"
-              itemRowProps={{ rightElementOutsidePressable: true }}
-              popoverBoundaryRef={props.popoverBoundaryRef}
-              triggerWrapperStyle={{ flex: 1, minWidth: 0 }}
-              itemTrigger={{
-                title: '',
-                detailFormatter: () => happierVoicePersonas[selected].displayName,
-                showSelectedSubtitle: false,
-                field: { secondary: t(`settingsVoice.pages.conversations.personaDescriptions.${selected}`) },
-                itemProps: { accessoryLayout: 'stacked', accessibilityLabel: label },
-              }}
-              items={PERSONA_IDS.map((id) => ({
-                id,
-                title: happierVoicePersonas[id].displayName,
-                subtitle: t(`settingsVoice.pages.conversations.personaDescriptions.${id}`),
-                rightElement: previewButton(id, id),
-              }))}
-              onSelect={(id) => {
-                setOpen(false);
-                const personaId = PERSONA_IDS.find((candidate) => candidate === id);
-                if (personaId && personaId !== selected)
-                  props.setVoice({ ...props.voice, personaId });
-              }}
-            />
-          </FieldCardRowsContext.Provider>
-          {previewButton(selected, 'selected')}
-        </View>
-      </HappierField>
+    <SettingAnchor setting={VOICE_CONVERSATIONS_SETTINGS.settings.personaId}>
+      <SettingAnchor settings={[
+        VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreview,
+        VOICE_CONVERSATIONS_SETTINGS.settings.ttsPreviewStop,
+      ]}>{field}</SettingAnchor>
     </SettingAnchor>
   );
 }

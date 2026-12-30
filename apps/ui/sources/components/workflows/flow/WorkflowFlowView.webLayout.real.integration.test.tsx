@@ -74,6 +74,66 @@ afterEach(async () => {
     vi.restoreAllMocks();
 });
 
+it.each(['saved', 'new'] as const)('keeps Starts actions and zoom reachable on a %s Workflow in landscape browser layout', async source => {
+    const viewport = { width: 844, height: 390 };
+    vi.spyOn(Dimensions, 'get').mockReturnValue({ ...viewport, scale: 1, fontScale: 1 });
+    const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+    const { ArtifactCreateOwnerField } = await import('@/components/artifacts/owner/ArtifactCreateOwnerField');
+    const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
+    const { AppShellTitleStrip } = await import('@/components/navigation/shell/appRail/AppShellTitleStrip');
+    const { WorkflowTriggerSection } = await import('../triggers/WorkflowTriggerSection');
+    const { EMPTY_WORKFLOW_TRIGGER_DRAFT } = await import('../triggers/workflowTriggerDraft');
+    const { WorkflowEditorBody } = await import('../screens/WorkflowEditorBody');
+    const { NavigationBackChromeProvider } = await import('@/components/ui/layout/NavigationBackChrome');
+    const { usePageBackControl } = await import('@/components/ui/layout/usePageBackControl');
+    const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+    const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+        { kind: 'step', id: 'check', name: 'Check the notes', input: [], result: { kind: 'text' },
+            document: { text: 'Check the notes', references: [], attachments: [] } },
+    ] };
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({
+        draftId: source, name: 'Review the notes', definition,
+    }));
+    function Editor() {
+        const back = usePageBackControl('workflow-back', () => {});
+        return <NavigationBackChromeProvider control={back}>
+            <WorkflowEditorBody draftStore={draftStore} view="flow" machineName="Desktop" onChangeView={() => {}}
+                onChange={() => {}} selectedBlockId={null} onSelectBlock={() => {}} onCustomizeBlock={() => {}}
+                currentWorkflowRef={source === 'new' ? null : 'workflow-id'} onSave={() => {}} onRunNow={() => {}}
+                triggersSentence={<WorkflowTriggerSection testIDPrefix="workflow-editor" presentation="sentence"
+                    set={null} draft={EMPTY_WORKFLOW_TRIGGER_DRAFT} onChangeDraft={() => {}}
+                    status="ready" onRetry={() => {}} whereTarget={null} whereSummary={null} inputs={[]} />}
+                composerScope={{ kind: 'machine', serverId: 'home', machineId: 'desktop', directory: '/workspace', machineHomeDir: null }}
+                createOwnerField={source === 'new' ? <ArtifactCreateOwnerField
+                    serverId={null} owner={undefined} onChange={() => {}} testID="workflow-editor:create-owner" /> : undefined}
+                saveStatus={source === 'new' ? { kind: 'unsaved' } : { kind: 'saved', savedAtMs: null }} />
+        </NavigationBackChromeProvider>;
+    }
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => root!.render(
+        <View style={viewport}>
+            <SafeAreaInsetsContext.Provider value={{ top: 0, bottom: 0, left: 0, right: 0 }}>
+                <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
+                    titleStrip={<AppShellTitleStrip columnVisible={false} columnToggleAvailable={false} onToggleColumn={() => {}} />}
+                    rail={<View />} column={null} peek={null}>
+                    <AppPaneProvider><Editor /></AppPaneProvider>
+                </AppShellMaterialFrame>
+            </SafeAreaInsetsContext.Provider>
+        </View>,
+    ));
+    const layout = await measureWebLayout(host, { viewport, settle: replay => act(replay) });
+    const rect = (id: string) => layout.rect(`workflow-editor-flow-${id}`);
+    const zoom = rect('zoom-in');
+    expect(zoom.receivesPointer).toBe(true);
+    for (const id of ['starts-inputs', 'starts-defaults']) {
+        const action = rect(id);
+        expect(action.receivesPointer, `${id}: ${JSON.stringify({ action, zoom })}`).toBe(true);
+    }
+});
+
 describe('Phone Workflow Canvas', () => {
     it.each(['light', 'dark'] as const)('fits the authored branches and keeps the editor controls in reach in %s', async mode => {
         colorScheme.current = mode;
@@ -426,11 +486,12 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
             document: { text: name, references: [], attachments: [] }, input: [], result: { kind: 'text' }, ...extra });
         const notify = (id: string, name: string): WorkflowBlock => ({ kind: 'action', id, name, actionId: 'notifications.notify_me',
             input: { title: { kind: 'literal', value: name }, message: { kind: 'literal', value: name } } });
+        const notesLane = 'Draft release notes and verify the change log against all published version tags';
         const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
             step('fetch', 'Fetch release board', { onFailure: { then: 'stop', steps: [notify('notify', 'Notify me')] } }),
             step('extract', 'Extract cards'),
             { kind: 'parallel', id: 'lanes', failurePolicy: 'collect_outcomes', branches: [
-                { id: 'notes', name: 'Release notes', blocks: [step('draft', 'Draft release notes')] },
+                { id: 'notes', name: notesLane, blocks: [step('draft', 'Draft release notes')] },
                 { id: 'ci', name: 'CI', blocks: [step('check', 'Check CI on main', {
                     onFailure: { then: 'continue', steps: [notify('tell', 'Tell #release CI is unknown')] } })] },
             ] },
@@ -475,7 +536,12 @@ describe('Flow readability in the actual browser layout (FF-N3DEEP)', () => {
         const check = layout.rect('flow-node-check');
         expect(draft.width).toBeCloseTo(264, 0);
         expect(check.left - draft.right, JSON.stringify({ draft, check })).toBeGreaterThanOrEqual(24);
-        expect(Math.abs(check.top - draft.top)).toBeLessThanOrEqual(1);
+        const [notesCaption] = layout.textRects(notesLane);
+        const [ciCaption] = layout.textRects('CI');
+        expect(notesCaption?.textFragments?.length ?? 0).toBeGreaterThanOrEqual(3);
+        expect(notesCaption!.bottom).toBeLessThanOrEqual(draft.top);
+        expect(ciCaption!.bottom).toBeLessThanOrEqual(check.top);
+        expect(draft.top).toBeGreaterThan(check.top);
         // A step's own error branch is drawn to the right of its step, level with it, not under it.
         for (const [owner, handler] of [['fetch', 'notify'], ['check', 'tell']] as const) {
             const card = layout.rect(`flow-node-${owner}`);

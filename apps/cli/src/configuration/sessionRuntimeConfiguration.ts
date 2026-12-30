@@ -1,6 +1,6 @@
 import type { ClientEncryptionRequirement } from '@happier-dev/protocol';
 import { HappierReplayWritableMaxSeedCharsSchema } from '@happier-dev/protocol/sessions/replay-seed-budget';
-import { readFiniteTransferConfig } from '@happier-dev/transfers/node/transferConfig';
+import { DEFAULT_WORKSPACE_ARCHIVE_EXCLUDED_TOP_LEVEL_DIRS, readFiniteTransferConfig } from '@happier-dev/transfers/node/transferConfig';
 
 import { resolveIntEnvWithBounds } from './resolveIntEnvWithBounds';
 import {
@@ -153,7 +153,7 @@ export class SessionRuntimeConfiguration {
       min: 1, default: 2 * 1024 * 1024 * 1024,
     }, env);
 
-    const defaultZipExcludedTopLevelDirs = '.git,.sl,node_modules,.happier';
+    const defaultZipExcludedTopLevelDirs = DEFAULT_WORKSPACE_ARCHIVE_EXCLUDED_TOP_LEVEL_DIRS.join(',');
     const filesZipExcludedTopLevelDirsRaw = String(env.HAPPIER_FILES_ZIP_EXCLUDED_TOP_LEVEL_DIRS ?? '').trim();
     const zipExcludedTopLevelDirsCsv = filesZipExcludedTopLevelDirsRaw || defaultZipExcludedTopLevelDirs;
     const zipExcludedTopLevelDirs = zipExcludedTopLevelDirsCsv

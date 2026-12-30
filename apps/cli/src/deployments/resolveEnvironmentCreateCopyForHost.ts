@@ -23,6 +23,7 @@ export type EnvironmentCreateCopyResolution = Readonly<{
 }>;
 export type EnvironmentCreateCopyHost = EnvironmentCreateHost & Readonly<{
     readMetadata: Parameters<typeof readDeploymentEnvironmentForHost>[1]['readMetadata'];
+    openCopySource?: Parameters<typeof readDeploymentEnvironmentForHost>[1]['open'];
     readDataProvisionDeclaration?(source: DeploymentTargetV1['source']): Promise<Readonly<{
         target: DeploymentTargetV1; action: DeploymentEnvironmentCopyProvisionV1['action'];
         inputSchema: NonNullable<ResolvedActionContribution['definition']['inputSchema']>;
@@ -61,10 +62,10 @@ export async function resolveEnvironmentCreateCopyForHost(
                 if (detail.environment.revision !== copyFrom.expectedRevision) return refuse('deployment_conflict');
                 return detail;
             },
-            open: artifactId => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(artifactId, {
+            open: host.openCopySource ?? ((artifactId, _context, expectedOwner) => runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read(artifactId, {
                 signal: context.signal, prepareRecipients: false, includeSharedAudience: false,
-                authorizationHeaders: headers,
-            })),
+                authorizationHeaders: headers, expectedOwner,
+            }))),
         });
         const review: DeploymentEnvironmentCopyReviewV1 = { sourceEnvironmentId: source.environment.id,
             sourceRevision: source.environment.revision, included: [`definition:${source.content.definition.kind}`], omitted: [] };

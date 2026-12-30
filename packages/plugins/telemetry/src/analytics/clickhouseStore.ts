@@ -1,14 +1,20 @@
 import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
-import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
+import type { AnalyticsEventV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
+import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
+import { goalRateCohort } from './goalRate.js';
+import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+    type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { projectWebVitalsPage, selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
+import { catalogArrivalDays, catalogArrivalPage, missingEventName } from './catalogArrivalHistory.js';
+import type { AnalyticsCatalogNames, AnalyticsCatalogNamesInput, AnalyticsPageEventObservation } from './types.js';
 
 const minute = 60_000;
 const liveMinutes = 30;
@@ -19,6 +25,10 @@ function liveWindow(until: number) {
 }
 // Match the official ClickHouse HTTP client's default request timeout.
 const requestTimeoutMs = 30_000;
+
+function requestDeadline() {
+    return AbortSignal.timeout(requestTimeoutMs);
+}
 const millisecond = 'toUnixTimestamp64Milli(at)';
 
 function bucketExpression(timestamp: string, bucketMs: number) {
@@ -36,6 +46,7 @@ const eventColumns = {
     path: 'Nullable(String)',
     referrer: 'Nullable(String)',
     actor_id: 'String',
+    version_context: 'String',
     service_name: 'LowCardinality(Nullable(String))',
     service_version: 'LowCardinality(Nullable(String))',
     utm_source: 'LowCardinality(Nullable(String))',
@@ -58,7 +69,7 @@ ORDER BY (partition, id)`;
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
     utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'service_version', service: 'service_name',
-} as const satisfies Record<Exclude<AnalyticsFilterV1['kind'], 'property'>, keyof typeof eventColumns>;
+} as const satisfies Record<Exclude<AnalyticsBreakdownDimensionV1['kind'], 'entry' | 'exit' | 'property'>, keyof typeof eventColumns>;
 const counts = "count() AS events, uniqExact(nullIf(actor_id, '')) AS actors";
 
 type BindingValue = string | number | readonly string[] | readonly number[];
@@ -78,8 +89,74 @@ function encodeParameter(value: BindingValue): string {
         : String(item)).join(',')}]`;
 }
 
+const eventIdLookupParameter = {
+    // ClickHouse 24.8 applies its default http_max_field_value_size before URL decoding.
+    maxBytes: 128 * 1024,
+    // Counting the name and brackets for each submission gives an upper bound for the combined value.
+    measureBytes: (ids: readonly string[]) => new URLSearchParams({ param_ids: encodeParameter(ids) }).toString().length,
+};
+
+function* queryIdLookupSlices(queryIds: Iterable<string>): Generator<string[]> {
+    let slice: string[] = [];
+    let bytes = 0;
+    for (const queryId of queryIds) {
+        const size = eventIdLookupParameter.measureBytes([queryId]);
+        if (slice.length && bytes + size > eventIdLookupParameter.maxBytes) {
+            yield slice;
+            slice = [];
+            bytes = 0;
+        }
+        slice.push(queryId);
+        bytes += size;
+    }
+    if (slice.length) yield slice;
+}
+
 function storedProperty(key: string) {
     return `properties[{${key}:String}]`;
+}
+
+function matchesStep({ propertyFilter }: AnalyticsFunnelStepV1, index: number, eventName: string, params: Bindings) {
+    const name = `name = ${eventName}`;
+    if (!propertyFilter) return name;
+    if (propertyFilter.key === 'path' && typeof propertyFilter.value === 'string') {
+        params[`step${index}_path`] = propertyFilter.value;
+        params[`step${index}_key`] = propertyFilter.key;
+        params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
+        return `${name} AND (path = {step${index}_path:String} OR ${storedProperty(`step${index}_key`)} = {step${index}_value:String})`;
+    }
+    params[`step${index}_key`] = propertyFilter.key;
+    params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
+    return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
+}
+
+function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+    const through = evidenceThrough(input);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+    let bindings = 0;
+    const bind = (value: string | number) => {
+        const name = `comparison${bindings++}`;
+        params[name] = value;
+        return `{${name}:${typeof value === 'string' ? 'String' : 'Int64'}}`;
+    };
+    const dialect = {
+        scope: `SELECT name, path, properties, id AS eventId, ${millisecond} AS sampleAt,
+            ${field ? `${field},` : ''}
+            JSONExtractString(ctx, 'visitorId') AS visitorId, JSONExtractString(ctx, 'version') AS contextVersion,
+            JSONExtractString(ctx, 'outcome') AS outcome
+            FROM (SELECT * FROM analytics_events FINAL WHERE ${where} AND version_context != '')
+            ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
+            WHERE JSONExtractString(ctx, 'testId') = ${bind(input.testId)}
+                AND JSONExtractInt(ctx, 'round') = ${bind(input.round)}
+                AND JSONExtractInt(ctx, 'allocationRevision') = ${bind(input.allocationRevision)}`,
+        bind,
+        firstValue: (field: string, window: string) => `tupleElement(FIRST_VALUE(tuple(${field})) OVER (${window}), 1)`,
+        day: (timestamp: string) => `intDiv(${timestamp}, ${versionCohortDayMs}) * ${versionCohortDayMs}`,
+        matches: (step: AnalyticsFunnelStepV1, index: number) => matchesStep(step, index, bind(step.event), params),
+        numericProperty: (key: string) => `toFloat64OrNull(properties[${bind(key)}])`,
+    };
+    return { dialect, params };
 }
 
 function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
@@ -96,9 +173,21 @@ function selection(input: AnalyticsWindow & { event?: string }, audience: 'produ
         params.event = event;
         clauses.push('name = {event:String}');
     }
+    const versionFilters = input.filters?.filter(filter => filter.kind === 'version') ?? [];
     for (const [index, filter] of (input.filters ?? []).entries()) {
         const name = `filter${index}`;
-        if (filter.kind === 'property') {
+        if (filter.kind === 'version') continue;
+        if (filter.kind === 'test') {
+            params[name] = filter.value;
+            const versions = versionFilters.map((version, versionIndex) => {
+                const key = `${name}_version${versionIndex}`;
+                params[key] = version.value;
+                return `AND JSONExtractString(ctx, 'version') ${version.operator === 'is' ? '=' : '!='} {${key}:String}`;
+            });
+            const match = `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test'
+                AND JSONExtractString(ctx, 'testId') = {${name}:String} ${versions.join(' ')}, JSONExtractArrayRaw(version_context))`;
+            clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
+        } else if (filter.kind === 'property') {
             params[`${name}_key`] = filter.key;
             params[`${name}_value`] = JSON.stringify(filter.value);
             // Map lookup yields the empty string for a missing key. Every scalar encodes to nonempty JSON.
@@ -117,6 +206,7 @@ function eventRow(partition: string, event: AnalyticsEventV1, position: number) 
     return {
         partition, id: event.id, at: event.at, name: event.name, path: event.path ?? null,
         referrer: event.referrer ?? null, actor_id: event.actorId ?? '',
+        version_context: event.versionContext?.length ? JSON.stringify(event.versionContext) : '',
         service_name: event.serviceName ?? null, service_version: event.serviceVersion ?? null,
         utm_source: event.utm_source ?? null, utm_medium: event.utm_medium ?? null, utm_campaign: event.utm_campaign ?? null,
         device: event.device ?? null, browser: event.browser ?? null, os: event.os ?? null, position,
@@ -127,10 +217,24 @@ function eventRow(partition: string, event: AnalyticsEventV1, position: number) 
 type Counts = { events: number; actors: number };
 type Bucket = { at: number; events: number; uniqueActors: number | null };
 type CatalogWindow = AnalyticsWindow & { limit: number; offset?: number };
-type CatalogNames = { events: { name: string; count: number }[]; hasMore: boolean };
 type CatalogProperties = { propertyKeys: string[]; hasMore: boolean };
 
 type InsertObservation = Readonly<{ queryId: string; writeBefore?: number; failure?: unknown }>;
+
+type ActorErasurePreparation = (findStoredEvents: (ids: readonly string[]) => Promise<ReadonlySet<string>>) => Promise<void>;
+
+const erasureScope = 'partition = {partition:String} AND inserted_at < fromUnixTimestamp64Nano({beforeNs:Int64})';
+const erasureActor = `${erasureScope} AND actor_id = {actorId:String}`;
+const testVisitorIdentity = (ctx: string) => `toJSONString((JSONExtractString(${ctx}, 'testId'), JSONExtractString(${ctx}, 'visitorId')))`;
+const actorVisitorLinks = `
+    SELECT DISTINCT ${testVisitorIdentity('ctx')} AS identity
+    FROM (SELECT version_context FROM analytics_events FINAL WHERE ${erasureActor} AND version_context != '')
+    ARRAY JOIN JSONExtractArrayRaw(version_context) AS ctx
+    WHERE JSONExtractString(ctx, 'kind') = 'test'`;
+const linkedAnonymous = (identities: string) =>
+    `arrayExists(ctx -> JSONExtractString(ctx, 'kind') = 'test'
+        AND (actor_id = '' OR JSONExtractBool(ctx, 'anonymous'))
+        AND ${testVisitorIdentity('ctx')} IN ${identities}, JSONExtractArrayRaw(version_context))`;
 
 function httpError(status?: number, clickhouseCode?: string | null) {
     if (status === undefined || status >= 500) {
@@ -165,12 +269,17 @@ export function createClickHouseAnalyticsStore(options: {
     ingestTimeoutMs?: number;
     publish?: (partition: string) => void;
     fetch?: typeof globalThis.fetch;
-}): Omit<AnalyticsStore, 'ingest'> & {
+}): Omit<AnalyticsStore, 'ingest' | 'deleteActor'> & {
     queryLivePartitionCounts(partitions: readonly string[], until: number, signal?: AbortSignal): Promise<
         readonly { partition: string; events: number; pageviews: number }[]>;
+    eventIdLookupParameter: Readonly<{ maxBytes: number; measureBytes(ids: readonly string[]): number }>;
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
+    deleteActor(partition: string, actorId: string, prepare?: ActorErasurePreparation): Promise<{ deleted: number }>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
-    hasQuiescentInserts(inserts: readonly InsertObservation[]): Promise<boolean> } {
+    quiescentInsertIds(inserts: readonly InsertObservation[], onLookupFailure: () => void): Promise<ReadonlySet<string>>;
+    hasQuiescentInserts(inserts: readonly InsertObservation[], signal?: AbortSignal): Promise<boolean>;
+    startReadDeadline(): AbortSignal;
+} {
     const transport = options.fetch ?? globalThis.fetch;
 
     function connection() {
@@ -213,7 +322,7 @@ export function createClickHouseAnalyticsStore(options: {
         try {
             response = await transport(url, {
                 method: 'POST', headers, body: incoming ?? sql, redirect: 'error',
-                signal: signal ?? AbortSignal.timeout(requestTimeoutMs),
+                signal: signal ?? requestDeadline(),
             });
             body = await response.text();
         } catch {
@@ -250,12 +359,19 @@ export function createClickHouseAnalyticsStore(options: {
     }
 
     let ready: Promise<unknown> | undefined;
+    function retainedSince(readAt: number) {
+        // TTL expires at second precision and includes the cutoff second.
+        return options.retentionDays === undefined ? undefined
+            : Math.floor(readAt / 1000) * 1000 - options.retentionDays * versionCohortDayMs + 1000;
+    }
+
     async function initialize(signal?: AbortSignal) {
         const days = options.retentionDays;
         if (days !== undefined && (!Number.isSafeInteger(days) || days < 1)) {
             throw new RangeError('Analytics retention requires positive whole days');
         }
         await send(createTable, {}, undefined, signal);
+        await send("ALTER TABLE analytics_events ADD COLUMN IF NOT EXISTS version_context String", {}, undefined, signal);
         if (days !== undefined) {
             // Let background merges expire existing parts without an immediate full-table mutation.
             await send(`ALTER TABLE analytics_events MODIFY TTL toDateTime(at) + INTERVAL ${days} DAY
@@ -316,16 +432,30 @@ export function createClickHouseAnalyticsStore(options: {
         })), hasMore: rows.length > input.limit };
     };
 
-    async function listCatalog(input: CatalogWindow & { kind: 'names' }): Promise<CatalogNames>;
+    async function listCatalog(input: AnalyticsCatalogNamesInput): Promise<AnalyticsCatalogNames>;
     async function listCatalog(input: CatalogWindow & { kind: 'properties'; event?: string }): Promise<CatalogProperties>;
-    async function listCatalog(input: CatalogWindow & { kind: 'names' | 'properties'; event?: string }) {
-        const { where, params } = selection(input);
+    async function listCatalog(input: AnalyticsCatalogNamesInput | (CatalogWindow & { kind: 'properties'; event?: string })) {
+        const observations = input.kind === 'names' && input.pageEventObservations;
+        const { where, params } = selection(observations ? { ...input, event: missingEventName } : input);
         const paging = { ...params, limit: input.limit + 1, offset: input.offset ?? 0 };
+        if (observations) {
+            const rows = await query<AnalyticsPageEventObservation>(`
+                SELECT JSONExtractString(properties['ruleId']) AS ruleId, max(${millisecond}) AS sinceMs
+                FROM analytics_events FINAL WHERE ${where} AND startsWith(properties['ruleId'], '"') AND ruleId != ''
+                GROUP BY ruleId ORDER BY ruleId LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging, input.signal);
+            return { events: [], pageEventObservations: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+        }
         if (input.kind === 'names') {
-            const rows = await query<{ name: string; count: number }>(`
-                SELECT name, count() AS count FROM analytics_events FINAL WHERE ${where}
+            const days = input.arrivalHistory ? catalogArrivalDays(input.until) : [];
+            const history = input.arrivalHistory ? `, max(${millisecond}) AS lastArrivedAtMs, [${days.map((_, index) =>
+                `countIf(${millisecond} >= {start${index}:Int64} AND ${millisecond} < {end${index}:Int64})`).join(', ')}] AS days` : '';
+            for (const [index, day] of days.entries()) {
+                Object.assign(paging, { [`start${index}`]: day.start, [`end${index}`]: day.end });
+            }
+            const rows = await query<AnalyticsCatalogNames['events'][number]>(`
+                SELECT name, count() AS count${history} FROM analytics_events FINAL WHERE ${where}
                 GROUP BY name ORDER BY count DESC, name LIMIT {limit:UInt64} OFFSET {offset:UInt64}`, paging, input.signal);
-            return { events: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+            return catalogArrivalPage(input, rows.slice(0, input.limit), rows.length > input.limit);
         }
         const rows = await query<{ key: string }>(`
             SELECT DISTINCT arrayJoin(arrayFilter(name -> name != '', mapKeys(properties))) AS key FROM analytics_events FINAL WHERE ${where}
@@ -369,48 +499,74 @@ export function createClickHouseAnalyticsStore(options: {
         return { accepted };
     }
 
-    return {
-        async existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>> {
-            if (!ids.length) return new Set();
-            const rows = await lookup<{ id: string }>(
-                'SELECT DISTINCT id FROM analytics_events WHERE partition = {partition:String} AND id IN {ids:Array(String)}',
-                { partition, ids },
-            );
-            return new Set(rows.map(row => row.id));
-        },
-        ingest,
-        async hasQuiescentInserts(inserts) {
-            const pending = new Map(inserts.filter(({ queryId, failure }) =>
-                !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
-            ).map(insert => [insert.queryId, insert.writeBefore]));
-            if (!pending.size) return true;
-            const bounded = [...pending].filter(([, writeBefore]) => writeBefore !== undefined);
-            if (bounded.length) {
-                // This sample is on the same single-node store as the insert. An expired query can
-                // still own a block admitted earlier, so require both expiry and absence from the process list.
-                const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
-                    `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
-                    FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
-                    { queryIds: bounded.map(([queryId]) => queryId) });
-                if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
-                    && sample.runningIds.every(id => typeof id === 'string')) {
-                    const running = new Set(sample.runningIds);
-                    for (const [queryId, writeBefore] of bounded) {
-                        if (writeBefore !== undefined && sample.observedAt >= writeBefore && !running.has(queryId)) {
-                            pending.delete(queryId);
-                        }
+    async function pendingInserts(
+        inserts: readonly InsertObservation[], signal?: AbortSignal, onLookupFailure?: () => void,
+    ) {
+        async function observe<Row>(sql: string, queryIds: string[]): Promise<Row[]> {
+            try {
+                return await lookup<Row>(sql, { queryIds }, signal);
+            } catch (error) {
+                if (!onLookupFailure) throw error;
+                // This slice yields no proof. Other successful lookups still settle their inserts.
+                onLookupFailure();
+                return [];
+            }
+        }
+
+        const pending = new Map(inserts.filter(({ queryId, failure }) =>
+            !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
+        ).map(insert => [insert.queryId, insert.writeBefore]));
+        const boundedIds = [...pending].filter(([, writeBefore]) => writeBefore !== undefined).map(([queryId]) => queryId);
+        for (const queryIds of queryIdLookupSlices(boundedIds)) {
+            // This sample is on the same single-node store as the insert. An expired query can
+            // still own a block admitted earlier, so require both expiry and absence from the process list.
+            const [sample] = await observe<{ observedAt: number; runningIds: string[] }>(
+                `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
+                FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
+                queryIds);
+            if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
+                && sample.runningIds.every(id => typeof id === 'string')) {
+                const running = new Set(sample.runningIds);
+                for (const queryId of queryIds) {
+                    const writeBefore = pending.get(queryId);
+                    if (writeBefore !== undefined && sample.observedAt >= writeBefore && !running.has(queryId)) {
+                        pending.delete(queryId);
                     }
                 }
             }
-            if (!pending.size) return true;
-            const rows = await lookup<{ query_id: string }>(
+        }
+        for (const queryIds of queryIdLookupSlices(pending.keys())) {
+            const rows = await observe<{ query_id: string }>(
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
                 AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-                { queryIds: [...pending.keys()] });
+                queryIds);
             for (const row of rows) pending.delete(row.query_id);
-            return pending.size === 0;
+        }
+        return pending;
+    }
+
+    async function lookupEventIds(where: string, params: Bindings, ids: readonly string[]): Promise<ReadonlySet<string>> {
+        if (!ids.length) return new Set();
+        const rows = await lookup<{ id: string }>(
+            `SELECT DISTINCT id FROM analytics_events WHERE id IN {ids:Array(String)} AND (${where})`,
+            { ...params, ids },
+        );
+        return new Set(rows.map(row => row.id));
+    }
+
+    return {
+        eventIdLookupParameter,
+        existingEventIds: (partition, ids) => lookupEventIds('partition = {partition:String}', { partition }, ids),
+        ingest,
+        async quiescentInsertIds(inserts, onLookupFailure) {
+            const pending = await pendingInserts(inserts, undefined, onLookupFailure);
+            return new Set(inserts.map(({ queryId }) => queryId).filter(queryId => !pending.has(queryId)));
         },
+        async hasQuiescentInserts(inserts, signal) {
+            return (await pendingInserts(inserts, signal)).size === 0;
+        },
+        startReadDeadline: requestDeadline,
         queryTrend: trend,
         async queryBotTraffic(input) {
             const { where, params } = selection(input, 'bot');
@@ -431,13 +587,16 @@ export function createClickHouseAnalyticsStore(options: {
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
-            const deployment = input.groupBy === 'page' ? 'CAST(NULL AS Nullable(String))'
+            const wholeWindow = input.groupBy === 'window';
+            const bucket = wholeWindow ? '{since:Int64}' : bucketExpression(millisecond, input.bucketMs);
+            const absent = 'CAST(NULL AS Nullable(String))';
+            const deployment = input.groupBy !== undefined ? absent
                 : "nullIf(JSONExtract(properties['deploymentId'], 'String'), '')";
             const rows = await query<WebVitalsRow>(`
-                SELECT bucket AS at, metric, path, deploymentId, count() AS samples,
+                SELECT bucket AS at, metric, sample_path AS path, deploymentId, count() AS samples,
                     quantileExactInclusive(0.75)(value) AS p75
                 FROM (
-                    SELECT ${bucketExpression(millisecond, input.bucketMs)} AS bucket, path,
+                    SELECT ${bucket} AS bucket, ${wholeWindow ? absent : 'path'} AS sample_path,
                         JSONExtract(properties['metric'], 'String') AS metric,
                         ${deployment} AS deploymentId,
                         toFloat64OrNull(properties['value']) AS value
@@ -445,8 +604,8 @@ export function createClickHouseAnalyticsStore(options: {
                 )
                 WHERE isFinite(value) AND value >= 0 AND metric IN (${webVitalMetricSql})
                     AND ({metric:String} = '' OR metric = {metric:String})
-                GROUP BY bucket, metric, path, deploymentId
-                ORDER BY bucket, metric, path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
+                GROUP BY bucket, metric, sample_path, deploymentId
+                ORDER BY bucket, metric, sample_path NULLS LAST, deploymentId NULLS LAST LIMIT {limit:UInt64} OFFSET {offset:UInt64}`,
             { ...params, bucketMs: input.bucketMs, metric: input.metric ?? '', limit: limit + 1, offset: input.offset ?? 0 }, input.signal);
             return projectWebVitalsPage(rows, limit);
         },
@@ -459,11 +618,18 @@ export function createClickHouseAnalyticsStore(options: {
                     if(name = '${pageview}', JSONExtractString(properties['${ANALYTICS_PUBLICATION_CAMPAIGN_KEY}']), '') AS landingKey
                     FROM analytics_events FINAL WHERE ${where} AND (name = '${pageview}' OR has({goalEvents:Array(String)}, name))`;
                 const { postKeys, goalEvents } = attribution;
+                const postWindows = resolveReferralPostWindows(input);
+                const selected: Bindings = postWindows ? {
+                    postKeys: postWindows.map(window => window.postKey),
+                    postStarts: postWindows.map(window => window.since),
+                } : postKeys ? { postKeys } : {};
                 const rows = await query<ReferralAttributionRow>(referralAttributionSql(source,
-                    "uniqExact(nullIf(actor, ''))", postKeys
-                        ? { predicate: 'has({postKeys:Array(String)}, attributedKey)' }
-                        : discoveredReferralPostLimit(attribution)),
-                { ...params, ...(postKeys ? { postKeys } : {}), goalEvents }, input.signal);
+                    "uniqExact(nullIf(actor, ''))", postWindows
+                        ? { timed: true, predicate: `arrayExists((postKey, postStart) -> postKey = attributedKey AND postStart <= landingAt,
+                            {postKeys:Array(String)}, {postStarts:Array(Int64)})` }
+                        : postKeys ? { predicate: 'has({postKeys:Array(String)}, attributedKey)' }
+                            : discoveredReferralPostLimit(attribution)),
+                { ...params, ...selected, goalEvents }, input.signal);
                 return projectReferralAttribution({ ...input, attribution }, rows);
             }
             const { where, params } = selection({ ...input, event: pageview });
@@ -611,6 +777,65 @@ export function createClickHouseAnalyticsStore(options: {
             }, input.signal);
             return projectVisits(buckets);
         },
+        async queryVersionComparison(input) {
+            const cutoff = retainedSince(input.readAt);
+            if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
+            const through = evidenceThrough(input);
+            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            const { dialect, params } = versionDialect(input);
+            const querySpec = comparisonQuery(input, dialect);
+            const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
+            return compareVersions(input, querySpec.project(rows));
+        },
+        async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'breakdown', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input, input.dimension);
+            const spec = versionBreakdownQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number] & { assignedAll: number };
+            const rows = await query<Row>(`${spec.sql} SELECT * FROM candidates ORDER BY ${spec.order}`, params, input.signal);
+            if (!input.offset && versionEvidenceExpired(input, cutoff, rows[0]?.assignedAll ?? 0)) {
+                return { kind: 'breakdown', status: 'no-longer-kept' };
+            }
+            return { kind: 'breakdown', status: 'ready', hasMore: rows.length > input.limit,
+                rows: spec.project(rows.slice(0, input.limit)) };
+        },
+        async queryVersionWay(input): ReturnType<AnalyticsStore['queryVersionWay']> {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'way', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input);
+            const spec = versionWayQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number];
+            const rows = await query<Row>(spec.sql, params, input.signal);
+            if (versionEvidenceExpired(input, cutoff, rows.reduce((total, row) => total + row.assigned, 0))) {
+                return { kind: 'way', status: 'no-longer-kept' };
+            }
+            return { kind: 'way', status: 'ready', steps: spec.project(rows) };
+        },
+        async queryGoalRate(input) {
+            input.signal?.throwIfAborted();
+            const keepsDays = options.retentionDays ?? null;
+            const cohort = goalRateCohort(input, retainedSince(input.readAt));
+            if (!cohort) return { visitors: 0, reached: 0, keepsDays, range: null };
+            const { range, observedUntil } = cohort;
+            const { where, params } = selection({ partition: input.partition, since: range.since, until: observedUntil });
+            const goal = matchesStep(input.goal, 0, '{goalEvent:String}', params);
+            const [counts] = await query<{ visitors: number; reached: number }>(`
+                SELECT count() AS visitors,
+                    countIf(arrayExists(event -> event > firstView AND event.1 - firstView.1 < {withinMs:Int64}, goals)) AS reached
+                FROM (
+                    WITH tuple(${millisecond}, inserted_at, position) AS eventOrder
+                    SELECT minIf(eventOrder, name = '${pageview}') AS firstView,
+                        groupArrayIf(eventOrder, ${goal}) AS goals
+                    FROM analytics_events FINAL
+                    WHERE ${where} AND actor_id != '' AND name IN ('${pageview}', {goalEvent:String})
+                    GROUP BY actor_id
+                    HAVING countIf(name = '${pageview}' AND ${millisecond} < {cohortUntil:Int64}) > 0
+                )`, { ...params, goalEvent: input.goal.event, cohortUntil: range.until, withinMs: input.withinMs }, input.signal);
+            return { ...counts!, keepsDays, range };
+        },
         async queryFunnel(input) {
             if (!input.steps.length) return { steps: [], medianSecondsToConvert: null };
             const { where, params } = selection(input);
@@ -618,25 +843,24 @@ export function createClickHouseAnalyticsStore(options: {
                 params[`step${index}_event`] = event;
                 return `{step${index}_event:String}`;
             });
-            const matches = input.steps.map(({ propertyFilter }, index) => {
-                const name = `name = ${eventNames[index]}`;
-                if (!propertyFilter) return name;
-                if (propertyFilter.key === 'path' && typeof propertyFilter.value === 'string') {
-                    params[`step${index}_path`] = propertyFilter.value;
-                    params[`step${index}_key`] = propertyFilter.key;
-                    params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
-                    return `${name} AND (path = {step${index}_path:String} OR ${storedProperty(`step${index}_key`)} = {step${index}_value:String})`;
-                }
-                params[`step${index}_key`] = propertyFilter.key;
-                params[`step${index}_value`] = JSON.stringify(propertyFilter.value);
-                return `${name} AND ${storedProperty(`step${index}_key`)} = {step${index}_value:String}`;
-            });
+            const matches = input.steps.map((step, index) => matchesStep(step, index, eventNames[index]!, params));
             // windowFunnel can find possible conversions, but cannot distinguish ingest order
             // within a millisecond or ensure that overlapping step rules consume distinct events.
             // Use its first two steps to skip the ordered scan for actors who cannot convert.
             const bucketMs = input.bucketMs;
             if (bucketMs !== undefined) params.bucketMs = bucketMs;
             const bucket = bucketMs === undefined ? 'toInt64(0)' : bucketExpression(millisecond, bucketMs);
+            const rolling = input.rollingWindowDays !== undefined;
+            if (rolling) {
+                params.windowDays = input.rollingWindowDays!;
+                params.firstBucket = Math.ceil(input.since / bucketMs!) * bucketMs!;
+                params.lastBucket = input.until - input.rollingWindowDays! * bucketMs!;
+            }
+            const windowBuckets = rolling ? `
+                ARRAY JOIN arrayMap(offset -> ${bucket} - toInt64(offset) * {bucketMs:Int64},
+                    range({windowDays:UInt64})) AS readingStart` : '';
+            const completeWindow = rolling
+                ? 'AND readingStart >= {firstBucket:Int64} AND readingStart <= {lastBucket:Int64}' : '';
             const progress = `
                 SELECT bucket, if(prefix = 1, [toUInt64(0)], arrayFold(
                     (progress, event) -> if(event.4[length(progress) + 1], arrayPushBack(progress, event.1), progress),
@@ -644,18 +868,20 @@ export function createClickHouseAnalyticsStore(options: {
                 )) AS times
                 FROM (
                     WITH [${matches.map(match => `(${match})`).join(', ')}] AS matches
-                    SELECT ${bucket} AS bucket, windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
+                    SELECT ${rolling ? 'readingStart' : bucket} AS bucket, windowFunnel({duration:UInt64})(toUInt64(toUnixTimestamp64Milli(at)),
                         matches[1], matches[2]) AS prefix,
                         groupArray((toUInt64(${millisecond}), inserted_at, position, matches)) AS events
-                    FROM analytics_events FINAL WHERE ${where} AND actor_id != ''
+                    FROM analytics_events FINAL ${windowBuckets}
+                    WHERE ${where} AND actor_id != '' ${completeWindow}
                         AND name IN (${eventNames.join(', ')})
                         AND arrayExists(match -> match, matches)
                     GROUP BY actor_id, bucket HAVING prefix > 0
                 )`;
             const scope = { ...params, duration: input.until - input.since, finalStep: input.steps.length };
             if (bucketMs !== undefined) {
-                const conversionBuckets = await query<{ at: number; conversionFromStart: number }>(`
-                    SELECT bucket AS at, countIf(length(times) = {finalStep:UInt64}) / count() AS conversionFromStart
+                const conversionBuckets = await query<{ at: number; conversionFromStart: number; sampleCount: number }>(`
+                    SELECT bucket AS at, countIf(length(times) = {finalStep:UInt64}) / count() AS conversionFromStart,
+                        count() AS sampleCount
                     FROM (${progress}) GROUP BY bucket ORDER BY bucket`, scope, input.signal);
                 return { steps: [], medianSecondsToConvert: null, conversionBuckets };
             }
@@ -723,13 +949,28 @@ export function createClickHouseAnalyticsStore(options: {
                 } : {}),
             })), rows.length > input.limit);
         },
-        async deleteActor(partition, actorId) {
+        async deleteActor(partition, actorId, prepare) {
             return serializeClear(async () => {
-                const params = { partition, actorId };
-                const where = 'partition = {partition:String} AND actor_id = {actorId:String}';
-                const [row] = await query<{ deleted: number }>(`SELECT count() AS deleted FROM analytics_events FINAL WHERE ${where}`, params);
-                const deleted = row?.deleted ?? 0;
-                await request(`ALTER TABLE analytics_events DELETE WHERE ${where} SETTINGS mutations_sync = 1`, params);
+                // Use the store's INSERT clock to exclude arrivals after the erasure starts.
+                const [clock] = await lookup<{ beforeNs: string }>('SELECT toString(toUnixTimestamp64Nano(now64(9))) AS beforeNs', {});
+                if (typeof clock?.beforeNs !== 'string' || !/^\d+$/u.test(clock.beforeNs)) throw httpError();
+                const params = { partition, actorId, beforeNs: clock.beforeNs };
+                await prepare?.(ids => lookupEventIds(
+                    `${erasureScope} AND (actor_id = {actorId:String} OR (${linkedAnonymous(`(${actorVisitorLinks})`)}))`,
+                    params, ids,
+                ));
+                const links = await query<{ identity: string }>(actorVisitorLinks, params);
+                async function erase(where: string, bindings: Bindings) {
+                    const [row] = await query<{ deleted: number }>(`SELECT count() AS deleted FROM analytics_events FINAL WHERE ${where}`, bindings);
+                    await request(`ALTER TABLE analytics_events DELETE WHERE ${where} SETTINGS mutations_sync = 1`, bindings);
+                    return row?.deleted ?? 0;
+                }
+                let deleted = 0;
+                // Record the identities before mutating, and retain the actor rows until linked erasure finishes.
+                for (const ids of queryIdLookupSlices(links.map(({ identity }) => identity))) {
+                    deleted += await erase(`${erasureScope} AND ${linkedAnonymous('{ids:Array(String)}')}`, { ...params, ids });
+                }
+                deleted += await erase(erasureActor, params);
                 if (deleted) options.publish?.(partition);
                 return { deleted };
             });

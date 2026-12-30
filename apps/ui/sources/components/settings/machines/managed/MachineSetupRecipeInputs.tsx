@@ -31,6 +31,7 @@ export function MachineSetupRecipeInputs(props: Readonly<{
     testID: string;
     scope?: ServerAccountScope | null;
     suppliedInputKeys?: readonly string[];
+    requiredInputKeys?: readonly string[];
     action?: React.ReactNode;
     /**
      * The review before a Plan asks only what is still unanswered once each recipe starts from its defaults: required
@@ -40,7 +41,9 @@ export function MachineSetupRecipeInputs(props: Readonly<{
     unansweredOnly?: boolean;
 }>) {
     const localize = usePluginLocalizedTextResolver({ projection: props.projection });
-    const state = readMachineSetupRecipeInputState(props.setup, props.projection, { suppliedInputKeys: props.suppliedInputKeys });
+    const state = readMachineSetupRecipeInputState(props.setup, props.projection, {
+        suppliedInputKeys: props.suppliedInputKeys, requiredInputKeys: props.requiredInputKeys,
+    });
     const pickerContext = React.useMemo(() => props.scope ? { serverId: props.scope.serverId } : undefined, [props.scope?.serverId]);
     const asked = React.useRef(new Set<string>()).current;
     const rows = state.rows.map(row => {

@@ -307,7 +307,7 @@ describe('web MCP consent', () => {
             if (review.kind !== 'review') throw new Error('Consent did not open');
             await act(() => review.submit({ decision: 'deny' }));
             const problem = hook.getCurrent();
-            expect(problem).toMatchObject({ kind: 'problem', cause: { kind: 'oauth', reason: 'consent_expired' } });
+            expect(problem).toMatchObject({ kind: 'problem', cause: { kind: 'oauth', reason: 'consent_expired', clientName: response.clientName } });
             expect(await TokenStorage.getCredentialsForServerUrl(homeUrl, { serverId })).toEqual(credentials);
             expect(homes.requestsFor('/v1/auth/refresh-credential')).toEqual([]);
 

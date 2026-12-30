@@ -7,6 +7,7 @@ import { act } from 'react-test-renderer';
 import { getCurrentAuth } from '@/auth/context/AuthContext';
 import { createDeferred } from '@/dev/testkit';
 import { t } from '@/text';
+import { readPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { resetRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setOAuthRuntimeFetch as setRuntimeFetch } from '@/auth/providers/github/test/oauthReturnHarness';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -86,6 +87,7 @@ function stubFetch(
 
 afterEach(() => {
     certificateBinding.origin = '';
+    retirePresentationNotice();
     resetOAuthHarness();
     resetRuntimeFetch();
     vi.restoreAllMocks();
@@ -151,7 +153,10 @@ describe('/oauth/[provider] (connect flow)', () => {
 
         await runWithOAuthScreen(async () => {
             await flushOAuthEffects();
-            expect(alertSpy).toHaveBeenCalledWith(t('common.error'), t('errors.operationFailed'));
+            expect(alertSpy).toHaveBeenCalledWith(
+                t('settingsAccount.accountServiceOAuth.errors.provider.title'),
+                t('settingsAccount.accountServiceOAuth.errors.provider.body'),
+            );
             expect(JSON.stringify(alertSpy.mock.calls)).not.toContain('provider detail');
         });
 
@@ -210,13 +215,39 @@ describe('/oauth/[provider] (connect flow)', () => {
         });
 
         const promptSpy = modal.prompt.mockResolvedValue(null);
+        const alertSpy = modal.alert.mockImplementation(async () => {});
 
         await runWithOAuthScreen(async () => {
             await flushOAuthEffects();
             expect(promptSpy).toHaveBeenCalled();
             await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/settings/account'));
+            // The person cancelled, and nothing was connected: a clean-up that failed is no failed operation.
+            expect(alertSpy).not.toHaveBeenCalled();
+            expect(readPresentationNotice()?.message).toBe(t('errors.oauthCancelled'));
         });
 
+    });
+
+    it.each([
+        { fault: 'the Home answers with a server error', answer: async () => ({ ok: false, status: 500, body: {} }),
+            title: 'settingsAccount.accountServiceOAuth.errors.unavailable.title', body: 'settingsAccount.accountServiceOAuth.errors.unavailable.body' },
+        { fault: 'the request stops without an answer', answer: async () => { throw Object.assign(new Error('Network request aborted'), { name: 'AbortError' }); },
+            title: 'settingsAccount.accountServiceOAuth.errors.notFinished.title', body: 'settingsAccount.accountServiceOAuth.errors.notFinished.body' },
+    ] as const)('says what stopped the connection when $fault', async ({ answer, title, body }) => {
+        setAuthenticated();
+        replaceSpy.mockReset();
+        setPendingExternalConnectState({ provider: 'github', returnTo: '/friends' });
+        localSearchParamsMock.mockReturnValue({
+            provider: 'github', flow: 'connect', status: 'connected', pending: 'p-normal', username: 'account-owner',
+        });
+        stubFetch(answer);
+        const alertSpy = modal.alert.mockImplementation(async () => {});
+
+        await runWithOAuthScreen(async () => {
+            await flushOAuthEffects();
+            await vi.waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/friends'));
+            expect(alertSpy).toHaveBeenCalledWith(t(title), t(body));
+        });
     });
 
     it('finalizes normal connect and adopts the replacement credential', async () => {

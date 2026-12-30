@@ -2,13 +2,14 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import {
-    WEBVIEW_LOAD_FAILED_ERROR_CODE,
+    WEB_IFRAME_NON_FRAMABLE_ERROR_CODE,
     type BrowserViewLifecycleEmitter,
 } from '@/sync/domains/browser/control/lifecycle';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control/state';
 import { resolveExternalUrlIframeSandbox } from '@/sync/domains/browser/adapters/targets/localPreview';
 import { t } from '@/text';
 
+import { BrowserFirstPictureCover, readFirstPictureHost } from '../frame/BrowserFirstPictureCover';
 import { BrowserFrameNonFramable } from '../frame/BrowserFrameNonFramable';
 import { BrowserFrameStatusCapsule } from '../frame/BrowserFrameStatusCapsule';
 import { BrowserFrameUnavailable } from '../frame/BrowserFrameUnavailable';
@@ -52,6 +53,7 @@ export function ExternalUrlTarget(props: Readonly<{
     navigationCommand?: BrowserFrameNavigationCommand;
     onLifecycle?: BrowserViewLifecycleEmitter;
     lifecycleState?: BrowserSurfaceLifecycleState;
+    onHoveredLinkChange?: (destination: string | null) => void;
     nowMs?: () => number;
     reasonCode?: string;
     onOpenInSystemBrowser?: () => void;
@@ -96,6 +98,7 @@ export function ExternalUrlTarget(props: Readonly<{
                 navigationCommand={props.navigationCommand}
                 onLifecycle={onLifecycle}
                 lifecycleState={props.lifecycleState}
+                onHoveredLinkChange={props.onHoveredLinkChange}
                 onOpenInSystemBrowser={escapeAction}
                 nowMs={props.nowMs}
             />
@@ -137,11 +140,18 @@ export function ExternalUrlTarget(props: Readonly<{
                         },
                         onError: () => {
                             framability.onError();
-                            onLifecycle?.({ kind: 'loadFailed', errorCode: WEBVIEW_LOAD_FAILED_ERROR_CODE, url: externalUrl });
+                            onLifecycle?.({ kind: 'loadFailed', errorCode: WEB_IFRAME_NON_FRAMABLE_ERROR_CODE, url: externalUrl });
                         },
                         ...(props.diagnostics ? { diagnostics: props.diagnostics } : {}),
                         ...(props.automation ? { automation: props.automation } : {}),
                     }}
+                />
+                <BrowserFirstPictureCover
+                    testID={props.testID}
+                    view={view}
+                    host={readFirstPictureHost(externalUrl)}
+                    url={externalUrl}
+                    pending={view.loadingState === 'loading'}
                 />
                 <BrowserFrameStatusCapsule
                     visible={framability.verdict === 'slow'}

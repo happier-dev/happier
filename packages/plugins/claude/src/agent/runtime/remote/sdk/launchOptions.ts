@@ -37,7 +37,7 @@ export async function buildClaudeSdkQueryLaunchOptions(params: ClaudeAgentSdkTur
         ...(state.ultracode && isClaudeUltracodeSupportedModelId(state.modelId, state.providerModel)
             ? { ultracode: true } : {}),
     };
-    const model = state.modelId || params.ownModelAfterProvider;
+    const model = state.modelId;
     const permissionMode = resolveClaudePermissionModeFromRuntimeMode(state);
     const args = await resolveClaudeSessionLaunchSettingsOverlayArgs({
         args: [], interactionKind: 'noninteractive_sdk', permissionMode,

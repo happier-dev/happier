@@ -39,6 +39,7 @@ const { configurationMock, mockAxiosIsAxiosError, mockAxiosPost, mockIo } = vi.h
     activeServerId: 'test-server',
     activeServerDir: '',
     currentCliVersion: '0.2.10-test',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     happyHomeDir: process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? process.env.TEMP ?? '.',
     installationIdentityFile: '',
@@ -137,7 +138,8 @@ describe('ApiMachineClient transports', () => {
     const socket = createApiSessionSocketStub();
     bindApiSessionSocketMock(mockIo, socket);
     const recheck = vi.fn();
-    const client = new ApiMachineClient('token', machine);
+    const onScopedSessionGrantPublished = vi.fn(async (_sessionId: string) => {});
+    const client = new ApiMachineClient('token', machine, undefined, { onScopedSessionGrantPublished });
     const unsubscribe = client.onRestrictedSessionBirthReadiness('accepted-session', recheck);
     client.connect();
     try {
@@ -147,6 +149,7 @@ describe('ApiMachineClient transports', () => {
         socket.trigger('ephemeral', { ...hint, content: 'must-not-be-accepted' });
         socket.trigger('ephemeral', hint);
         expect(recheck).toHaveBeenCalledExactlyOnceWith('publication');
+        expect(onScopedSessionGrantPublished.mock.calls).toEqual([['unrelated-session'], ['accepted-session']]);
         unsubscribe();
         socket.trigger('ephemeral', hint);
         expect(recheck).toHaveBeenCalledTimes(1);

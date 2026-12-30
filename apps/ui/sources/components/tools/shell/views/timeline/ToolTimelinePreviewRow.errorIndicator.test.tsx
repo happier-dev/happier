@@ -58,6 +58,17 @@ describe('ToolTimelinePreviewRow (error indicator)', () => {
         expect(outcome?.props.tone).toBe('quiet');
     });
 
+    it('says that a stopped native helper may still be working in a collapsed card', async () => {
+        const { createToolCallMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+        const base = createToolCallMessageFixture();
+        const message = createToolCallMessageFixture({ tool: { ...base.tool, name: 'SubAgent', state: 'completed',
+            result: { status: 'unknown', code: 'native_helper_stop_unconfirmed' } } });
+        const screen = await renderScreen(<ToolTimelinePreviewRow toolMessage={message} metadata={null} />);
+        const notice = 'toolView.outcome.nativeHelperStopUnconfirmed';
+        expect(screen.findByTestId('tool-timeline-preview-row-stopped')?.props.accessibilityLabel).toBe(notice);
+        expect(collectHostText(screen.tree)).toContain(notice);
+    });
+
     afterEach(() => {
         standardCleanup();
     });

@@ -25,6 +25,7 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { readRegistryFailureStatus, type RegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import type { StoreThemeListingViewProps } from './storeThemeViewTypes';
 import { StoreListingByline, StoreListingLikeButton } from './community/StoreListingByline';
+import { StoreListingGallery } from './StoreListingGallery';
 import { storeReportMenuAction } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { useStoreListingEngagement } from './community/useStoreListingEngagement';
@@ -34,10 +35,11 @@ import { storePublishDestinationForSource } from '@/sync/api/communityIndex/apiC
 type Opened = ThemeActionOutput<typeof THEME_ACTION_IDS.storeGet>;
 type Listing = Readonly<{ sourceId: string; itemId: string; version?: string }>;
 type ThemeRestriction = Extract<RegistryFailureStatus, { state: 'restricted' }>;
-type AcquisitionFailure = Readonly<{ message: string; restriction?: ThemeRestriction }>;
+type AcquisitionFailure = Readonly<{ message: string; restriction?: ThemeRestriction; gone?: true }>;
 export type StoreRegistryThemeListingState =
     | Readonly<{ kind: 'theme'; view: StoreThemeListingViewProps }>
-    | Readonly<{ kind: 'restricted'; status: ThemeRestriction }>;
+    | Readonly<{ kind: 'restricted'; status: ThemeRestriction }>
+    | Readonly<{ kind: 'removed' }>;
 
 const noInstalledEntries: readonly InstalledStoreThemeEntry[] = [];
 const noRefresh = () => {};
@@ -73,7 +75,8 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
     const opened = settled?.listing === listing ? settled.opened : null;
     const { destinations } = useStorePublishDestinations(scope, presented && Boolean(opened));
     const destination = storePublishDestinationForSource(destinations, source);
-    const { follow, like } = useStoreListingEngagement(destination, opened?.listing.summary);
+    const [listingRevision, refreshListing] = React.useReducer((revision: number) => revision + 1, 0);
+    const { follow, like } = useStoreListingEngagement(destination, opened?.listing.summary, refreshListing);
     const reportTarget = useCommunityReportTarget(sourceId);
     const [failed, setFailed] = React.useState<AcquisitionFailure | null>(null);
     const rejectAcquisition = React.useCallback((failure: ActionExecuteFailure) => {
@@ -82,7 +85,9 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
             setSettled(null);
             setFailed({ message: failure.error, restriction: status });
         } else {
-            setFailed({ message: failure.error });
+            const gone = status?.state === 'not_found';
+            if (gone) setSettled(null);
+            setFailed({ message: failure.error, ...(gone ? { gone: true } : {}) });
         }
     }, []);
     const [busy, setBusy] = React.useState<StoreThemeListingViewProps['busy']>(null);
@@ -105,7 +110,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
             interest.abort();
             getThemeRegistryLifecycle().releaseOpened(listing, { expectedScope: scope });
         };
-    }, [execute, ready, listing, scope, rejectAcquisition]);
+    }, [execute, ready, listing, listingRevision, scope, rejectAcquisition]);
     const faces = React.useMemo(() => opened?.faces.flatMap(document => {
         const source = document.profile.source;
         if (source?.kind !== 'store') return [];
@@ -145,6 +150,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
                     : [{ faceName: matching?.document?.profile.name ?? opened?.listing.summary.title ?? '', code: result.errorCode ?? 'action_failed' }] });
             } else {
                 setFailedInstall(null);
+                if (destination && (kind === 'install' || kind === 'update')) refreshListing();
                 if (kind === 'acquire') { setSettled({ listing, opened: result.result as Opened }); setFailed(null); }
                 if (kind === 'duplicate') {
                     const { entry } = result.result as ThemeActionOutput<typeof THEME_ACTION_IDS.duplicate>;
@@ -165,6 +171,7 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
         : opened ? run('install', THEME_ACTION_IDS.install, { listing: opened.listing.pointer }) : undefined;
     const update = () => run('update', THEME_ACTION_IDS.install, { listing: { sourceId, itemId } });
     if (failed?.restriction) return props.children({ kind: 'restricted', status: failed.restriction });
+    if (failed?.gone && !opened) return props.children({ kind: 'removed' });
     return props.children({ kind: 'theme', view: {
         name: opened?.listing.summary.title ?? '', kicker: describeStoreThemeModes(faces?.map(face => face.mode) ?? []),
         byline: opened ? <StoreListingByline summary={opened.listing.summary} creatorProfile={opened.listing.creatorProfile}
@@ -175,6 +182,8 @@ export function StoreThemeListingController(props: Readonly<{ listing: Listing;
         meta: opened ? [source?.title, opened.listing.pointer.version].filter(Boolean).join(' · ') : '',
         description: opened?.listing.summary.description ?? null,
         markdownDescription: opened?.listing.listingDetails?.markdownDescription,
+        gallery: reportTarget && opened?.listing.listingDetails?.galleryKeys ? <StoreListingGallery index={reportTarget}
+            slug={opened.listing.summary.itemId} galleryKeys={opened.listing.listingDetails.galleryKeys} /> : undefined,
         faces, facesState: opened ? 'ready' : failed ? 'error' : 'loading', facesError: failed?.message ?? null, tryingFaceId,
         preferredFaceId: preferred?.id ?? null, here: t('themeDevices.here'), installed,
         facts: projectStoreThemeListingFacts(opened?.listing.metadata ?? null, coverage ?? null), busy: check.checking ? 'check' : busy, installFailures: failedInstall?.faces ?? [],

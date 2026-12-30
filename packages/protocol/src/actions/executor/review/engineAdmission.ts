@@ -6,15 +6,14 @@ import { normalizeExecutionBackendOptionValue } from '../executionRuns.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { readReviewNarratorOptions } from '../../../inputs/inputOptions.js';
 import { requiresReviewWorkflowCompositionV1, reviewReviewerIdForSelectionV1, type ReviewStartInput } from '../../../reviews/reviewStart.js';
-import { resolveReviewCostConsentDefaultV1, reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
+import { matchReviewEngineInventoryIdV1, reviewScopeForInput, SAVED_REVIEW_DECODER_INVENTORY_OPTIONS, selectReviewEngineProfileRowV1, type ReviewEngineProfileSelection } from '../../../reviews/reviewEngines.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '../../actionExecutionResult.js';
 import { reviewStartExecutionRunCompletion } from '../../specs/executionRunCompletion.js';
 
 /** One native launch's selected inventory, retained privately through approval and dispatch. */
-export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown; costConsentRequired: boolean;
+export type ReviewEngineAdmissionV1 = Readonly<{ inventory: unknown;
   importTarget?: ActionPreparedMachineTargetV1;
-  defaultCostConsent?: boolean;
   selectedItems: ReadonlyMap<string, ReturnType<typeof readReviewNarratorOptions>[number] | undefined> }>;
 
 export type ReviewEngineAdmissionReadsV1 = Readonly<{
@@ -67,12 +66,12 @@ export function createReviewEngineAdmissionReadsV1(signal: AbortSignal | undefin
   };
 }
 
-/** Selection is shared by paid admission, availability, narration and execution. */
+/** Selection is shared by availability, narration and execution. */
 export function selectReviewEngineItemV1(engineId: string, profileId: string | undefined,
   defaults: ReturnType<typeof readReviewNarratorOptions>, profiles: ReturnType<typeof readReviewNarratorOptions>,
   profileSourceCustody?: ReviewEngineProfileSelection['profileSourceCustody']) {
   const engine = normalizeExecutionBackendOptionValue(engineId);
-  const matchesEngine = (item: ReturnType<typeof readReviewNarratorOptions>[number]) => item.value === engine;
+  const matchesEngine = matchReviewEngineInventoryIdV1(engine);
   return profileId ? selectReviewEngineProfileRowV1(profiles, { profileId, profileSourceCustody }, matchesEngine)
     : defaults.find(matchesEngine);
 }
@@ -149,14 +148,13 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
         : 'review_import_unsupported';
       return { ok: false, result: { ok: false, errorCode, error: errorCode } };
     }
-    return { ok: true, admission: { inventory, costConsentRequired: false,
+    return { ok: true, admission: { inventory,
       ...(importTarget ? { importTarget } : {}),
       selectedItems: new Map([[reviewReviewerIdForSelectionV1(0), item]]) } };
   }
   if (!deps.reviewEnginesList) return undefined;
   const review = input as ReviewStartInput;
-  // Composition starts its native reviewers as ordinary Review Actions. Each leaf
-  // admits its selected profile before that paid effect, rather than asking twice.
+  // Each native reviewer in a composition admits its selected profile at its own start.
   if (requiresReviewWorkflowCompositionV1(review) || !review.reviewers.some(selection => selection.kind === 'engine')) return undefined;
   const read = await readReviewStartEngineInventoryV1(deps, review, context, machineId);
   if (!read.ok) return read;
@@ -169,9 +167,5 @@ export async function prepareReviewEngineAdmissionV1(actionId: ActionId, input: 
     return [[review.reviewReviewerId ?? reviewReviewerIdForSelectionV1(index),
       selectReviewEngineItemV1(selection.engineId, launch.profileId, defaults, profiles, launch.profileSourceCustody)] as const];
   }));
-  const costConsentRequired = [...selectedItems.values()].some(item => item?.disabled !== true && item?.costConsent !== undefined);
-  const defaultCostConsent = costConsentRequired && context.paidAutomaticWorkV1
-    ? resolveReviewCostConsentDefaultV1(undefined, context.paidAutomaticWorkV1) : undefined;
-  return { ok: true, admission: { inventory, selectedItems, costConsentRequired,
-    ...(defaultCostConsent === undefined ? {} : { defaultCostConsent }) } };
+  return { ok: true, admission: { inventory, selectedItems } };
 }

@@ -13,12 +13,16 @@ import type { Metadata } from '@/api/types';
 import type { StoredCredentials } from '@/persistence';
 import { inspectWorkspaceLocationWithScmWorkspace } from '@/scm/workspace/workspaceLocationInspection';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
-import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { publishAcceptedSessionProject, publishSessionCheckoutWorkspaceId, publishSessionWithoutProject } from '@/session/metadata/publishAcceptedSessionProject';
 import { createProjectAccountSnapshotMutation, readProjectAccountRows, type ProjectAccountRowsInput } from '@/workspaces/projectAccountRows';
 import { resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
-import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+
+import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
+
+export type AcceptedSessionWorkspaceBirthRead = Omit<AdmittedSessionOwnerRead, 'session'> & Readonly<{ session: RawSessionRecord }>;
 
 export type AcceptedSessionWorkspaceCustody = Pick<AdmittedRequesterSessionBootstrap,
   'credentials' | 'attribution' | 'serverHttpBaseUrl' | 'getBoundSessionId' | 'isCurrent'> & Readonly<{ release(): Promise<void> }>;
@@ -51,9 +55,9 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
   requesterSessionCustody?: Readonly<{
     resolve(sessionId: string): Promise<AcceptedSessionWorkspaceCustody | null>;
   }>;
-  resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features'> | null | undefined;
-}>): (metadata: Metadata, sessionId: string) => Promise<void> {
-  const register = async (metadata: Metadata, sessionId: string): Promise<void> => {
+  resolveServerFeaturesSnapshot?: () => Pick<FeaturesResponse, 'features' | 'capabilities'> | null | undefined;
+}>): (metadata: Metadata, sessionId: string, birth?: AcceptedSessionWorkspaceBirthRead) => Promise<void> {
+  const register = async (metadata: Metadata, sessionId: string, birth?: AcceptedSessionWorkspaceBirthRead): Promise<void> => {
     // Managed folders stay private unless the accepted recipe retained an exact Project checkout, copy or sync.
     const managed = readSessionDirectoryKind(metadata) === 'managed';
     const observedPlacement = { ...metadata, machineId: input.machineId };
@@ -69,7 +73,9 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       }
       const credentials = custody?.credentials ?? input.credentials;
       const serverHttpBaseUrl = custody?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-      const session = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => fetchSessionByIdCompat({ reason: 'session-control',
+      const matchingBirth = !custody && birth?.session.id === sessionId && birth.token === credentials.token
+        && birth.serverHttpBaseUrl === normalizeServerHttpBaseUrl(serverHttpBaseUrl);
+      const session = matchingBirth ? birth.session : await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => fetchSessionByIdCompat({ reason: 'session-control',
         token: credentials.token, sessionId, signal: input.signal,
       }));
       // Custodian credentials cannot register a foreign Session. Admitted
@@ -118,7 +124,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
             serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
-            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported, homeFeatures: features,
           }));
           return;
         }
@@ -140,7 +146,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
             serverId, workspaceRefs: snapshot.workspaceRefs, workspaceId: accepted.ref.id, currentness,
-            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported, homeFeatures: features,
           }));
           return;
         }
@@ -200,7 +206,7 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
           await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => publishAcceptedSessionProject({
             credentials, sessionId, rawSession: session, observedMetadata: observedPlacement,
             serverId, workspaceRefs: result.snapshot.workspaceRefs, workspaceId, currentness,
-            publishCheckoutWorkspaceId: checkoutSelectionSupported,
+            publishCheckoutWorkspaceId: checkoutSelectionSupported, homeFeatures: features,
           }));
           return;
         }
@@ -211,8 +217,8 @@ export function createAcceptedSessionWorkspaceRegistration(input: Readonly<{
       }
     } finally { await custody?.release(); }
   };
-  return (metadata, sessionId) => {
-    const pending = register(metadata, sessionId).finally(() => {
+  return (metadata, sessionId, birth) => {
+    const pending = register(metadata, sessionId, birth).finally(() => {
       if (pendingBySessionId.get(sessionId) === pending) pendingBySessionId.delete(sessionId);
     });
     pendingBySessionId.set(sessionId, pending);

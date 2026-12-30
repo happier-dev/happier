@@ -24,13 +24,9 @@ import {
  * reimplemented here. The one producer of `request` is the list-window store's
  * refresh cycle, which is itself the `drain` of the store's
  * `createCoalescedScheduler`: that scheduler already collapses an interaction
- * burst into one cycle and never overlaps a cycle with itself, and the
- * coordinator is created and disposed with that one store, so no second
- * producer can contend for a slot. A second per-source scheduler underneath it
- * could only ever coalesce a request that the cycle above had already
- * coalesced. What would invalidate this: a second caller of `request` for the
- * same coordinator — then single-flight belongs at that new producer's own
- * choke point, not as a duplicate scheduler here.
+ * burst into one cycle and never overlaps a cycle with itself. Each list scope
+ * coalesces its own demand. The store uses the same coordinator
+ * for all of its scopes so a provider's retry deadline applies to every read.
  *
  * What is genuinely Triage's own: keying by configured source instance and the
  * producer vocabulary.
@@ -51,8 +47,7 @@ export type TriageRefreshPassInputV1 = Readonly<{
 /**
  * How one pass ended.
  *
- * `interrupted` is the honest third arm: an aborted walk is neither a completed
- * walk (which clears the retry deadline) nor new provider failure evidence.
+ * An interrupted walk has no new provider failure evidence.
  */
 export type TriageRefreshPassOutcomeV1 =
     | Readonly<{ kind: 'completed' }>
@@ -89,13 +84,18 @@ export type TriageRefreshRequestResultV1 = Readonly<{
     }>[];
 }>;
 
+type RefreshPassRunner = (input: TriageRefreshPassInputV1) => Promise<readonly Readonly<{
+    sourceInstanceId: string;
+    outcome: TriageRefreshPassOutcomeV1;
+}>[]>;
+
 export type TriageRefreshCoordinatorV1 = Readonly<{
     request(input: Readonly<{
         sourceInstanceIds: readonly string[];
         trigger: TriageRefreshTriggerV1;
         /** Ordered merges need a head from every requested source. */
         requireAllSources?: boolean;
-    }>): TriageRefreshRequestResultV1;
+    }>, runPass: RefreshPassRunner): TriageRefreshRequestResultV1;
     /**
      * What this trigger would be told right now, without asking for a pass.
      *
@@ -111,7 +111,7 @@ export type TriageRefreshCoordinatorV1 = Readonly<{
     /** Retirement, reconfiguration, or contribution loss for one instance. */
     retire(sourceInstanceId: string): void;
     /** Superseded acquisition: abort active reads, preserving provider pacing. */
-    cancel(): void;
+    cancel(runPass: RefreshPassRunner): void;
     dispose(): void;
 }>;
 
@@ -123,15 +123,6 @@ type RefreshSlot = {
 };
 
 export function createTriageRefreshCoordinator(deps: Readonly<{
-    /**
-     * Runs one live materialization for the eligible configured-source set. It
-     * owns paging and mapping, follows the caller lifetime, and returns one outcome per
-     * source rather than rejecting.
-     */
-    runPass: (input: TriageRefreshPassInputV1) => Promise<readonly Readonly<{
-        sourceInstanceId: string;
-        outcome: TriageRefreshPassOutcomeV1;
-    }>[] >;
     nowMs: () => number;
     /**
      * A rejected pass is a defect in the pass runner, not provider evidence.
@@ -140,18 +131,18 @@ export function createTriageRefreshCoordinator(deps: Readonly<{
     onUnexpectedError?: (error: unknown) => void;
 }>): TriageRefreshCoordinatorV1 {
     const slots = new Map<string, RefreshSlot>();
-    const activePasses = new Set<AbortController>();
+    const activePasses = new Map<AbortController, RefreshPassRunner>();
     let disposed = false;
 
-    async function executePass(activeSlots: readonly RefreshSlot[]): Promise<void> {
+    async function executePass(activeSlots: readonly RefreshSlot[], runPass: RefreshPassRunner): Promise<void> {
         const controller = new AbortController();
-        activePasses.add(controller);
+        activePasses.set(controller, runPass);
         let outcomes: readonly Readonly<{
             sourceInstanceId: string;
             outcome: TriageRefreshPassOutcomeV1;
         }>[];
         try {
-            outcomes = await deps.runPass({
+            outcomes = await runPass({
                 sourceInstanceIds: activeSlots.map((slot) => slot.sourceInstanceId),
                 signal: controller.signal,
             });
@@ -167,13 +158,12 @@ export function createTriageRefreshCoordinator(deps: Readonly<{
             // A retired instance's late result cannot write pacing state for an
             // instance that no longer exists.
             if (slot.retired) continue;
-            const outcome = bySource.get(slot.sourceInstanceId) ?? { kind: 'interrupted' as const };
-            if (outcome.kind === 'completed') {
-                slot.retryNotBeforeMs = null;
-                continue;
-            }
-            if (outcome.kind === 'failed') {
-                slot.retryNotBeforeMs = outcome.failure.retryNotBeforeMs ?? null;
+            const outcome = bySource.get(slot.sourceInstanceId);
+            const deadline = outcome?.kind === 'failed' ? outcome.failure.retryNotBeforeMs : undefined;
+            // Another scope may already have admitted a pass for this source.
+            // Its result can extend a provider deadline, but cannot shorten it.
+            if (deadline != null && (slot.retryNotBeforeMs === null || deadline > slot.retryNotBeforeMs)) {
+                slot.retryNotBeforeMs = deadline;
             }
         }
     }
@@ -217,7 +207,7 @@ export function createTriageRefreshCoordinator(deps: Readonly<{
     }
 
     return Object.freeze({
-        request(input): TriageRefreshRequestResultV1 {
+        request(input, runPass): TriageRefreshRequestResultV1 {
             if (disposed) {
                 return {
                     disposition: 'blocked',
@@ -235,7 +225,7 @@ export function createTriageRefreshCoordinator(deps: Readonly<{
             const startedSourceInstanceIds = activeSlots.map((slot) => slot.sourceInstanceId);
             return {
                 disposition: activeSlots.length === 0 ? 'blocked' : 'started',
-                settled: activeSlots.length === 0 ? Promise.resolve() : executePass(activeSlots),
+                settled: activeSlots.length === 0 ? Promise.resolve() : executePass(activeSlots, runPass),
                 startedSourceInstanceIds,
                 blocked,
             };
@@ -250,13 +240,15 @@ export function createTriageRefreshCoordinator(deps: Readonly<{
             const slot = slots.get(sourceInstanceId);
             if (slot) closeSlot(slot);
         },
-        cancel(): void {
-            for (const controller of activePasses) controller.abort();
+        cancel(runPass): void {
+            for (const [controller, runner] of activePasses) {
+                if (runner === runPass) controller.abort();
+            }
         },
         dispose(): void {
             if (disposed) return;
             disposed = true;
-            for (const controller of activePasses) controller.abort();
+            for (const controller of activePasses.keys()) controller.abort();
             for (const slot of [...slots.values()]) closeSlot(slot);
         },
     } satisfies TriageRefreshCoordinatorV1);

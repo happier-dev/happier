@@ -459,7 +459,6 @@ export function createStorageModuleStub<TOverrides extends object>(
         useOpenApprovalSessionReferences: () => [],
         useOpenApprovalArtifactsForSession: () => [],
         useTranscriptApprovalArtifactsForSession: () => [],
-        useEnabledAutomationsCountForSession: () => 0,
         useWorkspaceReviewCommentsDrafts: () => [],
         useMachineListByServerId: () => ({}),
         useMachineListStatusByServerId: () => ({}),

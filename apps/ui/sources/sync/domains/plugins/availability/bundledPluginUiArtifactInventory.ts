@@ -54,8 +54,8 @@ export type PluginHostBundledUiDeclaration = Readonly<{
 
 /**
  * The immutable app-package projection of one Plugin UI Artifact. Availability
- * remains the owner of selection and currentness; this projection supplies
- * only the bytes the app already contains.
+ * remains the owner of selection and currentness. A deferred row retains the
+ * App's graph even when its byte assets are delivered separately.
  */
 export type BundledPluginUiAppArtifactFile = Readonly<{
     relativePath: string;
@@ -70,6 +70,8 @@ export type BundledPluginUiAppArtifact = Readonly<{
     digest: PluginUiArtifactDigestV1;
     releaseVersion: string;
     artifactGraph?: PluginUiArtifactsManifestEntryV2;
+    /** Content-bearing hosted pages whose executable graph is pinned by this App build. */
+    pinToApp?: true;
     files: readonly BundledPluginUiAppArtifactFile[];
 }>;
 

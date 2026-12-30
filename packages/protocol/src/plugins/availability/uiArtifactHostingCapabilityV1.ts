@@ -13,7 +13,9 @@ function createPluginUiArtifactHostingCapabilityV1Schema(strict: boolean) {
   ]);
 }
 
-export const PluginUiArtifactHostingCapabilityV1ReadSchema = lazyZodSchema(() => createPluginUiArtifactHostingCapabilityV1Schema(false));
+export const PluginUiArtifactHostingCapabilityV1ReadSchema = lazyZodSchema(() =>
+  z.catch(createPluginUiArtifactHostingCapabilityV1Schema(false), { enabled: false }),
+);
 /** Authoring remains closed; the feature response reads the same union tolerantly. */
 export const PluginUiArtifactHostingCapabilityV1Schema = lazyZodSchema(() => createPluginUiArtifactHostingCapabilityV1Schema(true));
 export type PluginUiArtifactHostingCapabilityV1 = z.infer<typeof PluginUiArtifactHostingCapabilityV1Schema>;

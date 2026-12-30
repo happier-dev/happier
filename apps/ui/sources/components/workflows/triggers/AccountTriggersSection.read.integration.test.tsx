@@ -228,7 +228,7 @@ describe('Account trigger HTTP read failure and recovery', () => {
             .find(node => node.props.testID === 'workflow-builder-action-command-field-stdin-input-0-value');
         if (picker === undefined) throw new Error('Expected the command value picker');
         const option = JSON.stringify(binding);
-        expect(picker.props.items).toContainEqual(expect.objectContaining({ id: option, title: 'State' }));
+        expect(picker.props.items).toContainEqual(expect.objectContaining({ id: option, title: 'Deployment failed · State' }));
         await act(async () => picker.props.onSelect(option));
         await screen.pressByTestIdAsync('workflow-builder-open-editor');
         const entry = vi.mocked(router.push).mock.calls.at(-1)?.[0];
@@ -365,6 +365,60 @@ describe('Account trigger HTTP read failure and recovery', () => {
             ]);
         }
         expect(writes).toBe(0);
+    });
+    it.each([true, false])('retries a failed Coming up page with first page previewable: %s', async (enabled) => {
+        await loadSyncSingletonForTests();
+        const { SessionWorkComingUp } = await import('@/components/sessions/work/SessionWorkComingUp');
+        const serverId = 'srv_coming-up-page';
+        const sessionId = 'coming-up-session';
+        const accountId = 'coming-up-account';
+        const cursors: Array<string | undefined> = [];
+        const scheduleRow = (automationId: string, on: boolean) => {
+            const triggerId = `${automationId}-schedule`;
+            return {
+                automationId, triggerId, workflowDefinitionId: null, relation: 'direct', enabled: on,
+                revision: 1, setUpBy: { accountId, displayName: null },
+                summary: { kind: 'schedule', triggerId, enabled: on, nextRunAt: null,
+                    schedule: { kind: 'interval', everyMs: 86400000, scheduleExpr: null, timezone: null } },
+            };
+        };
+        const account = await restoreServerAccountForTest({
+            serverUrl: `https://coming-up-page-${crypto.randomUUID()}.test`, serverIdentityId: serverId, accountId,
+            request: homeRequest(async (_url, init) => {
+                const query = init?.body ? JSON.parse(String(init.body)) : {};
+                if (query.subject?.sessionId !== sessionId) return json({ automations: [], nextCursor: null });
+                cursors.push(query.cursor);
+                if (cursors.length === 2) return json({ error: 'temporarily_unavailable' }, 503);
+                return json({ automations: [], skippedNotSharedCount: 0,
+                    attached: query.cursor ? [scheduleRow('second', true)] : [scheduleRow('first', enabled)],
+                    nextCursor: query.cursor ? null : 'next-page' });
+            }),
+        });
+        disposals.push(() => account.dispose());
+        const open = vi.fn();
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active>
+            <SessionWorkComingUp sessionId={sessionId} serverId={serverId} onOpenAutomations={open} />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            await vi.waitFor(() => expect(cursors).toEqual([undefined, 'next-page']));
+            if (enabled) {
+                await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:first')).not.toBeNull());
+                await screen.pressByTestIdAsync('session-work-coming-up:all');
+                expect(open).toHaveBeenCalledOnce();
+            } else {
+                expect(screen.findByTestId('session-work-coming-up:first')).toBeNull();
+                expect(screen.findByTestId('session-work-coming-up:all')).toBeNull();
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:retry')).not.toBeNull());
+            await screen.pressByTestIdAsync('session-work-coming-up:retry');
+            await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:second')).not.toBeNull());
+            expect(cursors).toEqual([undefined, 'next-page', 'next-page']);
+            expect(screen.findByTestId('session-work-coming-up:all')).not.toBeNull();
+            expect(screen.findByTestId('session-work-coming-up:retry')).toBeNull();
+            if (enabled) await vi.waitFor(() => expect(screen.findByTestId('session-work-coming-up:first')).not.toBeNull());
+        } finally {
+            await screen.unmount();
+        }
     });
     it('Session attachment reads follow the layout presentation owner', async () => {
         await loadSyncSingletonForTests();

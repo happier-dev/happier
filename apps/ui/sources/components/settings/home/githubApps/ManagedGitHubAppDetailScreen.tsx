@@ -16,6 +16,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { HOME_GITHUB_APP_SETTINGS, TEAM_GITHUB_APP_SETTINGS } from '@/components/settings/identity/identitySettings';
 import { Modal } from '@/modal';
+import { readGitHubAppBrokerCallbackUrl } from '@/sync/ops/github/githubBrokerAdministration';
 import { t } from '@/text';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { openExternalAuthenticationUrl } from '@/auth/flows/openExternalAuthenticationUrl';
@@ -58,7 +59,10 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     const [organizationId, setOrganizationId] = React.useState('');
     const [pending, setPending] = React.useState<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
-    const [notice, setNotice] = React.useState<Readonly<{ message: string; authorizeUrl?: string }> | null>(null);
+    const [notice, setNotice] = React.useState<Readonly<{
+        message: string;
+        continuation?: Readonly<{ url: string; installationId: string; organizationId: string }>;
+    }> | null>(null);
     const copyFeedback = useHappierCopyFeedback();
     const writeClipboard = useClipboardWrite(scope);
     const copyCallbackUrl = React.useCallback(async (url: string) => {
@@ -127,7 +131,12 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                     return;
                 }
                 // With noopener, the browser gives no reliable signal that the tab opened.
-                setNotice({ message: t('identityAdministration.githubVerificationOpened'), authorizeUrl: authorizeUrl ?? undefined });
+                setNotice({
+                    message: t('identityAdministration.githubVerificationOpened'),
+                    continuation: authorizeUrl
+                        ? { url: authorizeUrl, installationId: githubInstallationId, organizationId: githubOrganizationId }
+                        : undefined,
+                });
             };
             const result = await client.execute('identity.githubApps.verifyInstallation', {
                 owner, registrationId: registration.id,
@@ -183,10 +192,14 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     const editVerificationId = (setValue: (value: string) => void) => (value: string) => {
         setValue(value);
         setError(null);
-        if (notice?.authorizeUrl) setNotice(null);
+        if (notice?.continuation) setNotice(null);
     };
     const busy = pending !== null || !props.surface.mutationsAvailable;
-    const authorizeUrl = notice?.authorizeUrl;
+    const continuation = notice?.continuation;
+    const visibleNotice = continuation && (
+        continuation.installationId !== installationId.trim() || continuation.organizationId !== organizationId.trim()
+    ) ? null : notice;
+    const authorizeUrl = visibleNotice?.continuation?.url;
     const directoryRoute = props.surface.routes.directory;
     const teamConsumers = installations.flatMap((installation) => installation.teamConsumers);
     // Both projections are computed by the Home. The UI only names the returned
@@ -222,7 +235,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
     // The Home derives this from its public server URL and never persists it; it
     // is absent only when the Home has no public URL to derive one from, and the
     // manifest flow sets its own `redirect_url`, so only manual setup needs it.
-    const callbackUrl = registration.callbackUrl ?? null;
+    const callbackUrl = registration.callbackUrl ?? readGitHubAppBrokerCallbackUrl(props.surface.scope, registration.githubHost) ?? null;
     return (
         <>
             {state.stale ? <ItemGroup description={t('homeGovernance.offlineNotice')}><Item title={t('common.retry')} onPress={refresh} showChevron={false} /></ItemGroup> : null}
@@ -383,7 +396,7 @@ export const ManagedGitHubAppDetailContent = React.memo(function ManagedGitHubAp
                     <SettingRow setting={settings.settings.githubInstallationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-installation-id" accessibilityLabel={t('identityAdministration.githubInstallationId')} value={installationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={editVerificationId(setInstallationId)} />} />
                     <SettingRow setting={settings.settings.githubOrganizationId} accessoryLayout="adaptive" showChevron={false} rightElement={<FieldTextInput testID="github-organization-id" accessibilityLabel={t('identityAdministration.githubOrganizationId')} value={organizationId} editable={props.surface.mutationsAvailable} keyboardType="number-pad" onChangeText={editVerificationId(setOrganizationId)} />} />
                 </ItemGroup>
-                <ItemGroup surface="none" description={notice?.message ?? (error ? managedGitHubAppFailureMessage(error) : undefined)}>
+                <ItemGroup surface="none" description={visibleNotice?.message ?? (error ? managedGitHubAppFailureMessage(error) : undefined)}>
                     <SectionButtonRow>
                         <SettingAnchor setting={settings.settings.verify}>
                             <RoundButton

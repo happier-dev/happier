@@ -40,6 +40,7 @@ import { projectSetupExportV1, selectProjectSetupExportV1, type ProjectSetupExpo
  * signed-in Home or a daemon. Every control is a local stand-in; no Action is issued.
  */
 const SERVER = 'server-specimen';
+const ACCOUNT = 'specimen';
 const MACHINE = 'devbox';
 const WORKSPACE = {
   serverId: SERVER,
@@ -218,6 +219,8 @@ function PhoneReviewFrame() {
     pending: false,
     reviewedEffect: undefined,
     noticeCode: null,
+    packageManagerVersion: undefined,
+    packageManagerBlocksRun: false,
     scope,
     setScope,
     run: () => {},
@@ -290,7 +293,7 @@ function operation(
     revision: 1,
     actionId: purpose === 'setup' ? 'projects.prepare' : 'projects.script.run',
     state,
-    scope: { accountId: 'specimen', machineId: MACHINE },
+    scope: { accountId: ACCOUNT, machineId: MACHINE },
     title: id,
     createdAt: NOW - 120_000,
     ...(state === 'accepted' ? {} : { startedAt: NOW - 106_000 }),
@@ -314,8 +317,11 @@ function operation(
   } as ActionOperationSnapshotV1;
 }
 
+function pruneFixtureRuns() {
+  actionOperationStore.retainAccountMachines({ serverId: SERVER, accountId: ACCOUNT, machineIds: new Set() });
+}
+
 function seedRuns(frame: string) {
-  actionOperationStore.reset();
   const runs: Array<[string | null, ActionOperationSnapshotV1]> =
     frame === 'STATES'
       ? [
@@ -376,7 +382,7 @@ function seedRuns(frame: string) {
 
 const client = createProjectManifestActionClient({
   workspace: WORKSPACE,
-  expectedAccountId: 'specimen',
+  expectedAccountId: ACCOUNT,
   // Saves are refused the way a member's Project file save is refused at Machine admission.
   execute: async () => ({
     ok: false,
@@ -438,7 +444,10 @@ export function ScriptsSpecimen(
   props: Readonly<{ frame: string | null; phone: boolean; state?: string | null }>,
 ) {
   const frame = props.frame ?? 'PAGE';
-  React.useMemo(() => seedRuns(frame), [frame]);
+  React.useLayoutEffect(() => {
+    seedRuns(frame);
+    return pruneFixtureRuns;
+  }, [frame]);
   const declared = definition(MANIFEST);
   const inspection = {
     definition:
@@ -485,7 +494,7 @@ export function ScriptsSpecimen(
     ) : frame === 'EDIT' ? (
       <ProjectManifestEditor
         workspace={WORKSPACE}
-        accountId="specimen"
+        accountId={ACCOUNT}
         client={client}
         definition={declared}
         detection={EMPTY_DETECTION}

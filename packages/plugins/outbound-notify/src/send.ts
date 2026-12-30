@@ -90,8 +90,8 @@ async function buildRequest(provider: Provider, request: NotificationSendRequest
     throw new PluginError({ code: 'notification_configuration_invalid' });
   }
   return { url: parsed.toString(), method: 'POST' as const, headers, body: TEXT_ENCODER.encode(JSON.stringify(payload)),
-    // Never replay a credential-bearing POST to a redirect target.
-    redirect: 'error' as const, responseBody: provider === 'pushover' ? 'buffer' as const : 'discard' as const };
+    // Keep the received status without replaying the POST to a redirect target.
+    redirect: 'manual' as const, responseBody: provider === 'pushover' ? 'buffer' as const : 'discard' as const };
 }
 
 function sender(provider: Provider) {

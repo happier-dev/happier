@@ -68,7 +68,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         const sparseSettings = accountSettingsParse({});
         const expected = {
             useMachinePickerSearch: settingsDefaults.useMachinePickerSearch,
-            usePathPickerSearch: settingsDefaults.usePathPickerSearch,
             transcriptMessageTimestampDisplayMode: settingsDefaults.transcriptMessageTimestampDisplayMode,
         };
         // safeParse errors are lazy: an error-format callback cannot observe
@@ -99,7 +98,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         })).toMatchObject({
             collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
             useMachinePickerSearch: false,
-            usePathPickerSearch: false,
             transcriptMessageTimestampDisplayMode: settingsDefaults.transcriptMessageTimestampDisplayMode,
         });
         expect(settingsParse({ compactSessionView: true })).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } } });
@@ -118,7 +116,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         })).toMatchObject({
             collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } },
             useMachinePickerSearch: false,
-            usePathPickerSearch: settingsDefaults.usePathPickerSearch,
             transcriptMessageTimestampDisplayMode: 'never',
         });
         expect(settingsParse({ transcriptMessageTimestampDisplayMode: 'invalid', transcriptMessageTimestampsEnabled: true }))
@@ -151,7 +148,6 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         expect(migrated).not.toHaveProperty('compactSessionView');
         expect(migrated).not.toHaveProperty('compactSessionViewMinimal');
         expect(migrated.useMachinePickerSearch).toBe(true);
-        expect(migrated.usePathPickerSearch).toBe(true);
         expect(migrated.featureToggles?.['inbox.friends']).toBeUndefined();
         expect(migrated.featureToggles?.['social.friends']).toBe(true);
         expect(migrated.schemaVersion).toBe(settingsDefaults.schemaVersion);
@@ -162,13 +158,21 @@ describe('applyAccountSettingsCompatibilityMigrations', () => {
         const predecessor = { compactSessionView: true, compactSessionViewMinimal: false, usePickerSearch: true };
         const { settings: migrated } = applyAccountSettingsCompatibilityMigrations({ input: predecessor,
             settings: accountSettingsParse(predecessor), inputSchemaVersion: 8, supportedSchemaVersion: 8 });
-        expect(migrated).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } }, useMachinePickerSearch: true, usePathPickerSearch: true });
+        expect(migrated).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'calm' } } }, useMachinePickerSearch: true });
         expect(migrated).not.toHaveProperty('compactSessionView');
         expect(migrated).not.toHaveProperty('compactSessionViewMinimal');
-        const input = { ...predecessor, collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false, usePathPickerSearch: false };
+        const input = { ...predecessor, collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false };
         const { settings: current } = applyAccountSettingsCompatibilityMigrations({ input,
             settings: accountSettingsParse(input), inputSchemaVersion: 8, supportedSchemaVersion: 8 });
-        expect(current).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false, usePathPickerSearch: false });
+        expect(current).toMatchObject({ collectionDisplayPreferencesV1: { sessionWork: { rowLayout: { preset: 'detailed' } } }, useMachinePickerSearch: false });
+    });
+
+    it('preserves the retired path value as opaque data and uses the legacy machine search choice', () => {
+        expect(settingsParse({ usePathPickerSearch: true, usePickerSearch: false })).toMatchObject({
+            usePathPickerSearch: true,
+            useMachinePickerSearch: false,
+        });
+        expect(settingsParse({ useMachinePickerSearch: false })).not.toHaveProperty('usePathPickerSearch');
     });
 
     it('carries the legacy tab-bar blur preference into the generalized glass surface keys', () => {

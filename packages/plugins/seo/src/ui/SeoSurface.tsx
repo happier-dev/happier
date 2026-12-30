@@ -5,6 +5,7 @@
  */
 import { useSeoWords } from './useSeoWords.js';
 import type { PluginTranslate } from '@happier-dev/plugin-ui';
+import { SeoEnvironmentSearch, seoAgentSessionRequest } from './EnvironmentSearch.js';
 import { formatSeoNumber } from './seoIntlCache.js';
 import { inSentence } from './words.js';
 import * as React from 'react';
@@ -13,16 +14,19 @@ import {
   useExecutePluginAction,
   usePluginHostApi,
   usePluginHostReadiness,
+  usePluginSurfaceActivity,
   useSurfaceContext,
   LoadingState,
   Action,
   ErrorState,
   Button,
+  ContentInset,
   Row,
   ScrollArea,
   Stack,
   Text,
   usePluginTranslation,
+  type PluginActionExecution,
 } from '@happier-dev/plugin-ui';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { SeoCountryChoices, SeoDeployComparisonReport } from '../gsc.js';
@@ -34,10 +38,8 @@ import {
   comparisonWindow,
   formatDay,
   changeRows,
-  chartDays,
   crawlRows,
   crawledPageRow,
-  deployMarkers,
   diffBanners,
   fixCriticalIntent,
   fixIssueIntent,
@@ -46,8 +48,9 @@ import {
   issueCounts,
   missingTags,
   shareTags,
-  overviewKpis,
+  projectSearchCardHistory,
   pagePath,
+  impressionsText,
   pagesText,
   queryRow,
   searchPageRow,
@@ -56,7 +59,6 @@ import {
   shortSha,
   type SeoAgentIntent,
   type SeoAuditRead,
-  type SeoCrawlList,
   type SeoCrawledPage,
   type SeoDiff,
   type SeoGrowthFilters,
@@ -73,7 +75,7 @@ import {
 } from './Overview.js';
 import { SeoAudit, type SeoAuditMode } from './Audit.js';
 import { SeoGrowthTab, type SeoGrowthSubtab, type SeoPlaybooksProps } from './Growth.js';
-import { mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
+import { latestSuccessfulSeoCrawl, mergeCrawlDiff, parseSeoHistory, useSeoHistory, useSeoHomeCrawls, useSeoHomeRevision, useSeoPrivateDeployLabels, type SeoSpeedDemand } from './historyReads.js';
 import { useSeoSites } from './siteReads.js';
 import { SeoSiteForm, siteSettings } from './SiteForm.js';
 import { useSeoPlaybooks } from './useSeoPlaybooks.js';
@@ -84,7 +86,7 @@ import { findingSummary, indexNowReceipts, inspectionView, type SeoIndexNowRecei
 import { growthPlacementHasCloudHistory } from '@happier-dev/plugin-sdk/protocol';
 import { SeoSiteMoveSurface, useSeoSitePlacement } from './SiteMove.js';
 import { SeoKeywordLibrarySurface, SeoSiteKeywordsSurface } from './KeywordsSurface.js';
-import { SeoSiteReferrals } from './ReferralsSurface.js';
+import { SeoSiteReferrals, useSeoBingReferrals } from './ReferralsSurface.js';
 import { SeoSiteSpeed } from './SpeedSurface.js';
 import { SeoSiteLearning } from './Learning.js';
 import { sourceSetup } from './sources.js';
@@ -106,6 +108,11 @@ function MoreSeoRows({ title, paging }: Readonly<{
   return paging.hasMore ? <Button title={title} size="small" variant="plain" busy={paging.busy} onPress={paging.loadMore} /> : null;
 }
 
+/** Refusals of a search source that another account can answer. */
+const ACCOUNT_REFUSALS: ReadonlySet<string> = new Set([
+  'gsc_access_denied', 'gsc_connection_required', 'bing_access_denied', 'bing_connection_required', 'reconnect_required',
+]);
+
 /** What `indexnow/submit` answered when it sent nothing, in words. */
 const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> => ({
   disabled: text('plugins.seo.ui.indexnowIsOffForThis', 'IndexNow is off for this site. Add its key in Edit site.'),
@@ -114,34 +121,65 @@ const indexNowNotes = (text: PluginTranslate): Readonly<Record<string, string>> 
   no_changes: text('plugins.seo.ui.noPublicPagesChangedIn', 'No public pages changed in that deploy, so nothing was sent.'),
 });
 
-function DeploySearchImpact({ crawlId, read, syncedAt }: Readonly<{
+function DeploySearchImpact({ crawlId, read, syncedAt, hasGoogle, hasBing, bingSync }: Readonly<{
   crawlId: string;
   syncedAt: number | null;
-  read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport['deployComparison']>;
+  read: (crawlId: string, signal: AbortSignal) => Promise<SeoDeployComparisonReport>;
+  hasGoogle: boolean;
+  hasBing: boolean;
+  /** Reads Bing's missing days; absent while the site has no Bing account to read them with. */
+  bingSync?: Readonly<{ busy: boolean; run: () => void }>;
 }>) {
   const words = useSeoWords();
   const { text } = words;
   const [comparison, retry] = useSeoRead(signal => read(crawlId, signal), [read, crawlId, syncedAt]);
   if (comparison.kind === 'loading') return <LoadingState title={text('plugins.seo.ui.readingSearchImpact', 'Reading Search impact')} />;
   if (comparison.kind === 'failed') return <Action.Failure layout="centered" execution={comparison.failure} title={text('plugins.seo.ui.searchImpactCouldNotBe', 'Search impact could not be read')} onRetry={retry} />;
-  const value = comparison.value;
-  if (value?.status !== 'comparable') {
-    return <Text value={text('plugins.seo.ui.finalSearchConsoleDataIs', 'Final Search Console data is still needed for both comparison periods.')} />;
-  }
+  const { deployComparison: value, gscComparisonError, bingDeployComparison: bing } = comparison.value;
+  const period = ({ startDate, endDate }: { startDate: string; endDate: string }) =>
+    `${formatDay(startDate, words.locale)} – ${formatDay(endDate, words.locale)}`;
+  const periods = (before: Parameters<typeof period>[0], after: Parameters<typeof period>[0]) =>
+    text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', { before: period(before), after: period(after) });
+  const totals = (label: string, before: number, after: number) => text('plugins.seo.ui.bingImpactTotals', '{metric} {before} → {after}', {
+    metric: label, before: formatSeoNumber(before, words.locale), after: formatSeoNumber(after, words.locale),
+  });
   return (
-    <Stack gap="small">
-      <Text variant="meta" value={text('plugins.seo.ui.comparedWith3', '{before} compared with {after}', {
-        before: `${formatDay(value.before.startDate, words.locale)} – ${formatDay(value.before.endDate, words.locale)}`,
-        after: `${formatDay(value.after.startDate, words.locale)} – ${formatDay(value.after.endDate, words.locale)}` })} />
-      {value.incomplete ? <Text variant="meta" value={text('plugins.seo.ui.atLeastOnePeriodContains', 'At least one period contains only the reported top pages.')} /> : null}
-      {value.changes.length === 0 ? <Text value={text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
-      {value.changes.map(change => (
-        <Row key={change.url} gap="small" wrap>
-          <Text variant="label" value={pagePath(change.url)} />
-          <Text variant="meta" value={change.impressionsDelta === null ? text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')
-            : text('plugins.seo.ui.impressions2', '{count} impressions', { count: `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}` })} />
-        </Row>
-      ))}
+    <Stack gap="medium">
+      {hasGoogle ? <Stack gap="small">
+        <Text variant="label" value="Google Search Console" />
+        {gscComparisonError ? <Action.Failure execution={seoFailure({ code: gscComparisonError }, text)} onRetry={retry} />
+          : value?.status !== 'comparable'
+            ? <Text value={text('plugins.seo.ui.finalSearchConsoleDataIs', 'Final Search Console data is still needed for both comparison periods.')} />
+            : <Stack gap="small">
+              <Text variant="meta" value={periods(value.before, value.after)} />
+              {value.incomplete ? <Text variant="meta" value={text('plugins.seo.ui.atLeastOnePeriodContains', 'At least one period contains only the reported top pages.')} /> : null}
+              {value.changes.length === 0 ? <Text value={text('plugins.seo.ui.noDeclinesInImpressionsWere', 'No declines in impressions were observed on the compared pages.')} /> : null}
+              {value.changes.map(change => (
+                <Row key={change.url} gap="small" wrap>
+                  <Text variant="label" value={pagePath(change.url)} />
+                  <Text variant="meta" value={change.impressionsDelta === null ? text('plugins.seo.ui.outsideTheReportedTopPages', 'Outside the reported top pages')
+                    : impressionsText(change.impressionsDelta, words, `−${formatSeoNumber(Math.abs(change.impressionsDelta), words.locale)}`)} />
+                </Row>
+              ))}
+            </Stack>}
+      </Stack> : null}
+      {hasBing ? <Stack gap="small">
+        <Text variant="label" value={text('plugins.seo.ui.bingSiteImpact', 'Bing Webmaster Tools · whole site')} />
+        {bing?.status === 'comparable' ? <>
+          <Text variant="meta" value={periods(bing.before, bing.after)} />
+          <Text value={totals(text('plugins.seo.ui.clicks', 'Clicks'), bing.before.clicks, bing.after.clicks)} />
+          <Text value={totals(text('plugins.seo.ui.impressions', 'Impressions'), bing.before.impressions, bing.after.impressions)} />
+          <Text variant="meta" tone="secondary" value={text('plugins.seo.ui.bingImpactPageCoverage', 'Only whole-site numbers can be compared here. Bing Webmaster Tools shows single pages, updated once a week.')} />
+        </> : bing?.status === 'unavailable'
+          ? <Action.Failure execution={seoFailure({ code: bing.code }, text)} onRetry={retry} />
+          : <Row gap="small" align="center" wrap>
+            <Text value={bing
+              ? text('plugins.seo.ui.bingImpactNeedsDays', 'Some days have no Bing numbers yet.')
+              : text('plugins.seo.ui.bingImpactUnavailable', 'Bing Search impact is unavailable.')} />
+            {bing && bingSync ? <Button title={text('plugins.seo.ui.syncBingWebmasterNow', 'Sync Bing Webmaster now')}
+              variant="secondary" size="small" busy={bingSync.busy} onPress={bingSync.run} /> : null}
+          </Row>}
+      </Stack> : null}
     </Stack>
   );
 }
@@ -153,7 +191,8 @@ export function SeoSiteSurface(
   const words = useSeoWords();
   const { text } = words;
   const hostApi = usePluginHostApi();
-  const { revision: machineReadmission } = usePluginHostReadiness();
+  const { revision: machineReadmission, pending: machinePending } = usePluginHostReadiness();
+  const { active } = usePluginSurfaceActivity();
   const { accountEncryptionMode } = useSurfaceContext();
   const { siteId, initialSite } = props;
   const now = props.now ?? Date.now();
@@ -197,26 +236,34 @@ export function SeoSiteSurface(
     maxDifficulty: null,
   });
 
-  const { value: inventory } = useSeoSites({ enabled: initialSite === undefined });
+  const { value: inventory, refresh: refreshSites } = useSeoSites({ enabled: initialSite === undefined });
   const site = initialSite ?? inventory.value?.find(candidate => candidate.id === siteId);
+  // The list can be older than a Site that was just added: read it once more before calling the Site gone.
+  const [confirmedGone, setConfirmedGone] = React.useState<string | null>(null);
+  const missing = !site && inventory.value !== undefined;
+  React.useEffect(() => {
+    if (!missing) return;
+    let current = true;
+    const settled = () => { if (current) setConfirmedGone(siteId); };
+    void refreshSites().then(settled, settled);
+    return () => { current = false; };
+  }, [missing, refreshSites, siteId]);
   const homeRevision = useSeoHomeRevision(site?.id);
   const placement = useSeoSitePlacement(site?.id, homeRevision);
   const historyPlacement = placement.read.kind === 'ready' ? placement.read.value.placement : null;
-  const cloud = historyPlacement !== null && growthPlacementHasCloudHistory(historyPlacement);
-  const placementKind = historyPlacement?.placement.kind;
-  // A site that never moved has no placement record: its Machine keeps the history and syncs Search Console.
-  const syncsGscByHand = placementKind !== 'cloud' && placementKind !== 'moving';
+  const cloud = growthPlacementHasCloudHistory(historyPlacement);
+  const syncsGscByHand = !cloud;
   const [speedDemand, setSpeedDemand] = React.useState<SeoSpeedDemand>();
   const connectedAccount = site?.gscConnectedAccountId
     ? { service: gscServiceRef, accountId: site.gscConnectedAccountId } : null;
   const searchAccountId = connectedAccount?.accountId;
-  const readDeployImpact = React.useCallback(async (crawlId: string, signal: AbortSignal) => {
-    const report = await exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
-      connectedAccount: { service: gscServiceRef, accountId: searchAccountId },
+  const hasGoogleImpact = !!(searchAccountId && site?.gscProperty);
+  const hasBingImpact = !!site?.bingProperty;
+  const readDeployImpact = React.useCallback((crawlId: string, signal: AbortSignal) =>
+    exec<SeoDeployComparisonReport>(SEO_ACTION_IDS.gscReport, { siteId, compareDeployCrawlId: crawlId, comparisonOnly: true,
+      ...(searchAccountId ? { connectedAccount: { service: gscServiceRef, accountId: searchAccountId } } : {}),
       ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
-    }, signal);
-    return report.deployComparison;
-  }, [country, device, exec, searchAccountId, siteId]);
+    }, signal), [country, device, exec, searchAccountId, siteId, site?.bingProperty]);
   const [machineRead] = useSeoRead(
     site ? (signal) => hostApi.readMachineDisplayName(
       { serverId: site.serverId, machineId: site.homeMachineId }, { signal },
@@ -229,10 +276,7 @@ export function SeoSiteSurface(
   );
   const machineHistory = React.useMemo(() => parseSeoHistory(historyResource.value), [historyResource.value]);
   const readsFromHome = cloud || machineUnavailable;
-  const [homeCrawls] = useSeoRead(
-    site && readsFromHome ? signal => exec<SeoCrawlList>(SEO_ACTION_IDS.crawlsList, { siteId }, signal) : null,
-    [exec, site?.id, homeRevision],
-  );
+  const homeCrawls = useSeoHomeCrawls(site && readsFromHome ? siteId : undefined, homeRevision);
   const crawlsFromHome = readsFromHome && homeCrawls.kind === 'ready' ? homeCrawls.value : null;
   const deployLabels = useSeoPrivateDeployLabels(site?.serverId,
     cloud && accountEncryptionMode === 'e2ee' ? crawlsFromHome?.items : undefined);
@@ -244,6 +288,19 @@ export function SeoSiteSurface(
       matchesSiteTriggerPlacement(site, kind, ref, cloud ? 'cloud' : 'machine')) return ref;
     return undefined;
   };
+  const deployTrigger = site?.environmentId && site.crawlAfterDeploy ? savedTrigger('deploy') : undefined;
+  const [deploySchedule] = useSeoRead(
+    active && deployTrigger ? signal => hostApi.executeAction(
+      'workflow.trigger.list', { automationId: deployTrigger.automationId }, { signal },
+    ) : null,
+    [hostApi, deployTrigger?.automationId, homeRevision],
+    true,
+  );
+  const deploySet = deploySchedule.kind === 'ready' && 'sets' in deploySchedule.value
+    ? deploySchedule.value.sets.find(set => set.automationId === deployTrigger?.automationId)
+    : undefined;
+  const crawlsAfterDeploy = deploySet?.health === 'available' && deploySet.enabled && !deploySet.turnOffPending
+    && deploySet.triggers.some(trigger => trigger.id === deployTrigger?.triggerId && trigger.kind === 'pluginEvent' && trigger.enabled);
   const dailyAutomationId = savedTrigger('daily')?.automationId;
   const [dailySync] = useSeoRead(
     dailyAutomationId ? signal => hostApi.executeAction('workflow.run.summaries', { automationIds: [dailyAutomationId] }, { signal }) : null,
@@ -257,7 +314,7 @@ export function SeoSiteSurface(
     const crawls = cloud ? crawlsFromHome : crawlsFromHome ?? machineHistory;
     return {
       crawls,
-      latest: crawls?.items.find((item) => item.state === 'succeeded') ?? null,
+      latest: latestSuccessfulSeoCrawl(crawls),
       // The Search report includes deployment attempts regardless of crawl outcome.
       deploymentCrawlIds: JSON.stringify(crawls?.items.filter((item) => item.deploymentId !== null)
         .map((item) => item.crawlId) ?? []),
@@ -268,16 +325,39 @@ export function SeoSiteSurface(
   const syncedAt = crawls?.searchSyncedAt ?? null;
   const [historyBaseline, setHistoryBaseline] = React.useState({ siteId, seen: false,
     syncedAt, latestCrawlId, deploymentCrawlIds, auditRevision: 0, reportRevision: 0 });
+  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
+    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
+    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
+    const laterHistory = historyBaseline.siteId === siteId && historyBaseline.seen;
+    const crawlOrSyncChanged = laterHistory &&
+      (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
+    const deploymentsChanged = laterHistory && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds;
+    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
+      auditRevision: historyBaseline.auditRevision + Number(crawlOrSyncChanged),
+      reportRevision: historyBaseline.reportRevision + Number(crawlOrSyncChanged || deploymentsChanged) });
+  }
   const needsChecks = tab === 'growth';
   const [checks] = useSeoRead(
     needsChecks ? signal => exec<{ keywordMetric: boolean }>(SEO_ACTION_IDS.checksAvailability, {}, signal) : null,
     [exec, needsChecks],
   );
+  // Establish the opening history baseline before reading its projections. Later pushes
+  // invalidate only the projections whose inputs changed.
+  const historyReady = readsFromHome ? homeCrawls.kind !== 'loading' : !machinePending &&
+    (historyResource.value !== undefined || historyResource.error !== undefined);
+  const canReadPlaced = active && placement.read.kind !== 'loading';
+  const readReport = canReadPlaced && historyReady;
   // A Machine can come back with the same crawl and Search data. Reread its
   // placed Actions even when the history snapshot has nothing new to publish.
   const historyReadmission = cloud ? 0 : machineReadmission;
+  const bingReferrals = useSeoBingReferrals(site, now, {
+    active: active && !showSources && tab === 'growth' && growthTab === 'referrals',
+    searchRevision: cloud ? homeRevision : syncedAt,
+    placementRevision: historyPlacement?.revision,
+    readmission: historyReadmission,
+  });
   const [reportRead, retryReport] = useSeoRead(
-    site
+    site && readReport
       ? (signal) =>
           exec<SeoReport>(
             SEO_ACTION_IDS.gscReport,
@@ -286,17 +366,21 @@ export function SeoSiteSurface(
           )
       : null,
     [exec, site?.id, historyBaseline.reportRevision, historyReadmission],
+    false,
+    { retainKey: site && JSON.stringify([SEO_ACTION_IDS.gscReport, site.serverId, siteId]) },
   );
-  const finalSearchDay = reportRead.kind === 'ready' ? reportRead.value.latestFinalDate : null;
+  const hasSearchData = reportRead.kind === 'ready' && !!reportRead.value.latestFinalDate;
   const [countryChoices] = useSeoRead(
-    tab === 'overview' && site?.gscProperty && connectedAccount && finalSearchDay
+    readReport && site?.gscProperty && connectedAccount && hasSearchData
       ? signal => exec<SeoCountryChoices>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount, countriesOnly: true }, signal)
       : null,
-    [exec, site?.id, site?.gscProperty, searchAccountId, finalSearchDay],
+    [exec, site?.serverId, site?.id, site?.gscProperty, searchAccountId, historyBaseline.syncedAt,
+      historyPlacement?.revision, historyReadmission],
     true,
+    { active: !showSources && tab === 'overview' },
   );
   const [filteredReport, retryFilteredReport] = useSeoRead(
-    site && connectedAccount && (device !== 'all' || country)
+    site && readReport && connectedAccount && (device !== 'all' || country)
       ? async signal => ({
         country, device, report: await exec<SeoReport>(SEO_ACTION_IDS.gscReport, { siteId, connectedAccount,
           ...(device !== 'all' ? { device } : {}), ...(country ? { country } : {}),
@@ -307,30 +391,14 @@ export function SeoSiteSurface(
     true,
   );
   const [auditRead, retryAudit] = useSeoRead(
-    site
+    site && canReadPlaced && (cloud || !machinePending)
       ? (signal) => exec<SeoAuditRead>(SEO_ACTION_IDS.audit, { siteId }, signal)
       : null,
     [exec, site?.id, historyBaseline.auditRevision, historyReadmission],
+    false,
+    { retainKey: site && JSON.stringify([SEO_ACTION_IDS.audit, site.serverId, siteId]) },
   );
 
-  if (historyBaseline.siteId !== siteId || (crawls && (!historyBaseline.seen ||
-    historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId ||
-    historyBaseline.deploymentCrawlIds !== deploymentCrawlIds))) {
-    const sameSite = historyBaseline.siteId === siteId;
-    const laterHistory = sameSite && historyBaseline.seen;
-    const firstHistory = sameSite && !historyBaseline.seen && site ? crawls : null;
-    const auditedCrawlId = auditRead.kind === 'ready' ? auditRead.value.crawl?.crawlId ?? null : null;
-    const firstAuditNeedsRefresh = firstHistory !== null && (syncedAt !== null || auditedCrawlId !== latestCrawlId);
-    // The full Report does not expose a Search sync or the successful crawl behind its opportunities.
-    const firstReportNeedsRefresh = firstHistory !== null && (syncedAt !== null || latestCrawlId !== null ||
-      firstHistory.items.some(item => item.deploymentId !== null));
-    const crawlOrSyncChanged = laterHistory &&
-      (historyBaseline.syncedAt !== syncedAt || historyBaseline.latestCrawlId !== latestCrawlId);
-    const deploymentsChanged = laterHistory && historyBaseline.deploymentCrawlIds !== deploymentCrawlIds;
-    setHistoryBaseline({ siteId, seen: crawls !== null, syncedAt, latestCrawlId, deploymentCrawlIds,
-      auditRevision: historyBaseline.auditRevision + Number(firstAuditNeedsRefresh || crawlOrSyncChanged),
-      reportRevision: historyBaseline.reportRevision + Number(firstReportNeedsRefresh || crawlOrSyncChanged || deploymentsChanged) });
-  }
   const diffPaging = useSeoPagedRead<SeoDiff, string>(
     site && tab === 'audit' && auditMode === 'diff' && activeDiffCrawlId
       ? (after, signal) => exec(SEO_ACTION_IDS.crawlDiff, { siteId, crawlId: activeDiffCrawlId, ...(after ? { after } : {}) }, signal) : null,
@@ -342,6 +410,8 @@ export function SeoSiteSurface(
   const audit = React.useMemo(() => baselineAudit?.crawl && extensions?.crawl?.crawlId === baselineAudit.crawl.crawlId
     ? { ...baselineAudit, extensions: extensions.extensions, sourceErrors: extensions.sourceErrors }
     : baselineAudit, [baselineAudit, extensions]);
+  const finishedCrawl = audit?.crawl ?? latest;
+  const confirmedNoFinishedCrawl = baselineAudit !== null && finishedCrawl === null;
   const issues = React.useMemo(() => audit ? auditIssues(audit, words) : [], [audit, words]);
   const openCard = issues.find(issue => issue.id === openIssueId && issue.code === 'missing_og_card');
   const auditedCrawlId = audit?.crawl?.crawlId;
@@ -394,6 +464,7 @@ export function SeoSiteSurface(
   const sync = useExecutePluginAction(action(SEO_ACTION_IDS.gscSync));
   const saveAccount = useExecutePluginAction(action(SEO_ACTION_IDS.siteSave));
   const syncBing = useExecutePluginAction(action(SEO_ACTION_IDS.searchSync));
+  const lastBingSite = React.useRef<Site | null>(null);
   const [pickerFailure, setPickerFailure] = React.useState<SeoFailure | null>(null);
   const remove = useExecutePluginAction(action(SEO_ACTION_IDS.siteRemove));
   const enrichAudit = useExecutePluginAction(action(SEO_ACTION_IDS.audit));
@@ -407,14 +478,7 @@ export function SeoSiteSurface(
   };
   const openAgent = React.useCallback(
     (intent: SeoAgentIntent) => {
-      void hostApi.openNewSession({
-        sessionName: intent.title,
-        prompt: intent.prompt,
-        ...(intent.skill ? { skills: [intent.skill] } : {}),
-        ...(site ? { placement: { kind: 'exactTarget' as const, serverId: site.serverId,
-          machineId: site.workspaceTarget?.machineId ?? site.homeMachineId,
-          ...(site.workspaceTarget ? { directory: site.workspaceTarget.directory } : {}) } } : {}),
-      });
+      void hostApi.openNewSession(seoAgentSessionRequest(intent, site));
     },
     [hostApi, site],
   );
@@ -427,10 +491,11 @@ export function SeoSiteSurface(
   );
 
   /** One read of a connected search source, after connecting it and whenever the person asks again. */
-  async function readSource(source: 'gsc' | 'bing', { gscProperty, gscConnectedAccountId, bingProperty, bingConnectedAccountId }: Site) {
-    const property = source === 'gsc' ? gscProperty : bingProperty;
-    const accountId = source === 'gsc' ? gscConnectedAccountId : bingConnectedAccountId;
+  async function readSource(source: 'gsc' | 'bing', selectedSite: Site) {
+    const property = source === 'gsc' ? selectedSite.gscProperty : selectedSite.bingProperty;
+    const accountId = source === 'gsc' ? selectedSite.gscConnectedAccountId : selectedSite.bingConnectedAccountId;
     if (!property || !accountId || (source === 'gsc' && !syncsGscByHand)) return;
+    if (source === 'bing') lastBingSite.current = selectedSite;
     const outcome = source === 'gsc'
       ? await sync.execute({ siteId, connectedAccount: { service: gscServiceRef, accountId } })
       : await syncBing.execute({ siteId, source, bingAccount: { service: bingServiceRef, accountId } });
@@ -457,7 +522,7 @@ export function SeoSiteSurface(
       setSiteForm(null);
     }} /> : null;
 
-  if (!site) return inventory.error || inventory.value
+  if (!site) return inventory.error || (missing && confirmedGone === siteId)
     ? <SeoReadFailure title={text('plugins.seo.ui.thisSiteCouldNotBe', 'This site could not be read')} error={inventory.error ?? SITE_GONE} />
     : <LoadingState title={text('plugins.seo.ui.readingTheSite', 'Reading the site')} />;
   const machineName = machineRead.kind === 'ready' && machineRead.value.status === 'ready'
@@ -471,8 +536,7 @@ export function SeoSiteSurface(
   const header = siteHeader(site, {
     machineName,
     machineOnline: !offline,
-    historyPlacement: placement.read.kind === 'ready' && growthPlacementHasCloudHistory(placement.read.value.placement)
-      ? 'cloud' : placement.read.kind === 'loading' ? null : 'machine',
+    historyPlacement: cloud ? 'cloud' : placement.read.kind === 'loading' ? null : 'machine',
     latestFinalDate: report?.latestFinalDate ?? null,
   }, words);
   const hasSelection = device !== 'all' || !!country;
@@ -481,23 +545,21 @@ export function SeoSiteSurface(
   const chartReport = (hasSelection ? selectedReport : null) ?? report;
   const observations = country ? selectedReport?.daily ?? [] : chartReport?.daily ?? [];
   const retainedDays = country ? report?.daily ?? observations : observations;
-  const days = chartDays(observations, period, words, retainedDays);
   const comparedWith = (!country || observations.length) ? comparisonWindow(retainedDays, period, words) : null;
   const history: SeoOverviewHistory = chartReport
     ? {
         kind: 'ready',
-        kpis: overviewKpis(observations, period, words, retainedDays),
-        days,
-        markers: deployMarkers(chartReport, days, { now, labels: deployLabels, hideImpressions: !!country && !selectedReport }, words),
-        finalThrough: chartReport.latestFinalDate ? formatDay(chartReport.latestFinalDate, words.locale) : null,
+        ...projectSearchCardHistory(chartReport, observations, period,
+          { now, labels: deployLabels, hideImpressions: !!country && !selectedReport }, words, retainedDays),
         health: audit ? siteHealth(audit, issues) : null,
         ...(auditRead.kind === 'failed' ? { healthRead: { kind: 'failed' as const, failure: auditRead.failure, onRetry: retryAudit } }
           : auditRead.kind === 'loading' ? { healthRead: { kind: 'loading' as const } } : {}),
-        crawlsAfterDeploy: Boolean(site.environmentId && savedTrigger('deploy')),
+        crawlsAfterDeploy,
         ...(offline ? { offlineCrawlMachine: machineName } : {}),
-        healthLine: latest ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
-          time: inSentence(formatMoment(latest.startedAt, now, words), words.locale), pages: pagesText(latest.pagesTotal, words) })
-          : offline ? '' : text('plugins.seo.ui.healthShowsAfterTheFirst', 'No finished crawl yet. Health shows after the first crawl.'),
+        healthLine: finishedCrawl ? text('plugins.seo.ui.fromTheCrawlOf', 'From the crawl of {time}. {pages}.', {
+          time: inSentence(formatMoment(finishedCrawl.startedAt, now, words), words.locale), pages: pagesText(finishedCrawl.pagesTotal, words) })
+          : confirmedNoFinishedCrawl && !offline
+            ? text('plugins.seo.ui.healthShowsAfterTheFirst', 'No finished crawl yet. Health shows after the first crawl.') : '',
         crawls: crawlRows(crawls?.items ?? [], { now, labels: deployLabels }, words),
       }
     : offline
@@ -521,16 +583,22 @@ export function SeoSiteSurface(
   const counts = issueCounts(issues);
   const diff = diffRead.kind === 'ready' && diffRead.value.crawlId === activeDiffCrawlId ? diffRead.value : null;
   const diffCrawl = diff ? crawls?.items.find((item) => item.crawlId === diff.crawlId) : undefined;
-  const auditViewCrawl = auditMode === 'diff' ? diffCrawl : audit !== null ? audit.crawl : latest;
-  const sourceError = pickerFailure ?? [saveAccount.execution, sync.execution, syncBing.execution].find(
-    outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown');
-  const actionError = [crawl.execution, remove.execution, enrichAudit.execution].find(
-    outcome => outcome.status === 'error' || outcome.status === 'outcomeUnknown') ?? sourceError;
+  const auditViewCrawl = auditMode === 'diff' ? diffCrawl : finishedCrawl;
+  const refused = ({ execution }: { execution: PluginActionExecution }) =>
+    execution.status === 'error' || execution.status === 'outcomeUnknown' ? execution : undefined;
+  const bingFailure = refused(syncBing);
+  const syncFailure = refused(sync) ?? bingFailure;
+  const attemptedBingSite = lastBingSite.current;
+  const retryBing = bingFailure?.code === 'bing_unavailable' && bingFailure.retryable && attemptedBingSite?.id === siteId
+    ? () => { void readSource('bing', attemptedBingSite); }
+    : undefined;
+  const sourceError = pickerFailure ?? refused(saveAccount) ?? syncFailure;
+  const actionError = refused(crawl) ?? refused(remove) ?? refused(enrichAudit) ?? sourceError;
   async function onSiteAction(id: string) {
     if (id === 'edit' || id === 'add') setSiteForm(id);
     if (id === 'sources') setShowSources(true);
     if (id === 'move') setShowMove(true);
-    if (id === 'remove' && (await remove.execute({ siteId })).status === 'success') setRemoved(true);
+    if (id === 'remove' && (await remove.execute({ siteId, ...(site ? { siteName: site.displayName } : {}) })).status === 'success') setRemoved(true);
     if ((id === 'gsc' || id === 'bing') && site) await readSource(id, site);
   }
   async function readKeyword(value: string) {
@@ -582,7 +650,7 @@ export function SeoSiteSurface(
         <Button title={text('plugins.seo.ui.backToTheSite', 'Back to the site')} variant="plain" size="small" onPress={() => setShowSources(false)} />
         {receiptsRead.kind === 'failed' && site.indexNowKey ? <Action.Failure layout="centered" execution={receiptsRead.failure} title={text('plugins.seo.ui.indexnowReceiptsCouldNotBe', 'IndexNow receipts could not be read')} onRetry={retryReceipts} /> : null}
         {checkLatestDeploy && latestReceipts.kind === 'failed' ? <Action.Failure layout="centered" execution={latestReceipts.failure} title={text('plugins.seo.ui.theLatestDeploysIndexnowReceipt', 'The latest deploy’s IndexNow receipt could not be read')} onRetry={retryLatestReceipts} /> : null}
-        {sourceError?.status === 'error' || sourceError?.status === 'outcomeUnknown' ? <Action.Failure layout="centered" execution={sourceError} /> : null}
+        {sourceError ? <ContentInset><Action.Failure execution={sourceError} onRetry={sourceError === bingFailure ? retryBing : undefined} /></ContentInset> : null}
         {indexNowError ? <Action.Failure layout="centered" execution={indexNowError} /> : null}
         {indexNowNote ? <ErrorState kind="unavailable" layout="line" title={indexNowNote} /> : null}
         <SeoSearchSources
@@ -606,7 +674,7 @@ export function SeoSiteSurface(
               }
             : null}
           onConnect={source => void connectSource(source)}
-          onEditGscDaily={placementKind === 'cloud' ? () => setSiteForm('edit') : undefined}
+          onEditGscDaily={cloud ? () => setSiteForm('edit') : undefined}
           onEditIndexNow={() => setSiteForm('edit')}
           onRetry={(deploymentId, host, receiptRevision) =>
             void sendIndexNow({ deploymentId, host, retry: true,
@@ -643,11 +711,14 @@ export function SeoSiteSurface(
 
   return (
     <Stack gap="medium">
-    {actionError?.status === 'error' || actionError?.status === 'outcomeUnknown'
-      ? <Action.Failure layout="centered" execution={actionError} /> : null}
     <SeoSitePage
       header={header}
       dailySyncFailed={dailySyncFailed}
+      notice={actionError ? <Action.Failure execution={actionError}
+        {...(actionError === syncFailure && ACCOUNT_REFUSALS.has(actionError.code) ? {
+          retryLabel: text('plugins.seo.ui.changeAccount', 'Change account'),
+          onRetry: () => connectSource(refused(sync) ? 'gsc' : 'bing'),
+        } : { onRetry: actionError === bingFailure ? retryBing : undefined })} /> : null}
       tab={tab}
       onTabChange={setTab}
       menu={[
@@ -688,7 +759,7 @@ export function SeoSiteSurface(
           searchFiltersEnabled={connectedAccount !== null && !!site.gscProperty}
           onConnectSearch={connectedAccount !== null && site.gscProperty ? undefined : () => void connectSource('gsc')}
           {...(comparedWith ? { comparedWith } : {})}
-          {...(country || (finalSearchDay && countryChoices.kind === 'ready') ? { countryFilter: {
+          {...(country || (hasSearchData && countryChoices.kind === 'ready') ? { countryFilter: {
             value: country, choices: countryChoices.kind === 'ready' ? countryChoices.value.countries ?? [] : [], onChange: setCountry,
           } } : {})}
           history={history}
@@ -702,13 +773,25 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
-          {...(searchAccountId && site.gscProperty ? {
+          {...(hasBingImpact && !(history.kind === 'ready' && history.markers.length) ? {
+            unplottedSearchDeploys: (crawls?.items ?? []).flatMap(crawl => {
+              if (crawl.trigger !== 'deploy' || !crawl.deploymentId || crawl.state !== 'succeeded') return [];
+              return [{ id: crawl.crawlId,
+                title: deployVersion(crawl.deploymentId, crawl.commitSha) ?? text('plugins.seo.ui.deploy', 'Deploy') }];
+            }),
+          } : {})}
+          {...(hasGoogleImpact || hasBingImpact ? {
             renderDeploySearchImpact: (crawlId: string) => (
               <DeploySearchImpact
                 key={JSON.stringify([crawlId, device, searchAccountId])}
                 crawlId={crawlId}
                 read={readDeployImpact}
-                syncedAt={syncedAt}
+                syncedAt={cloud ? homeRevision : syncedAt}
+                hasGoogle={hasGoogleImpact}
+                hasBing={hasBingImpact}
+                {...(site.bingConnectedAccountId && !offline ? { bingSync: {
+                  busy: syncBing.execution.status === 'pending', run: () => void readSource('bing', site),
+                } } : {})}
               />
             ),
           } : {})}
@@ -726,7 +809,7 @@ export function SeoSiteSurface(
             setAuditMode('diff');
             setTab('audit');
           }}
-          onFixCritical={() => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, critical, words))}
+          onFixCritical={() => openAgent(fixCriticalIntent({ name: header.name }, critical, words))}
           onRecrawl={crawlNow}
         />
         </Stack>
@@ -750,14 +833,15 @@ export function SeoSiteSurface(
           crawledLine={
             auditViewCrawl
               ? `${text('plugins.seo.ui.crawled', 'Crawled {time}', { time: inSentence(formatMoment(auditViewCrawl.startedAt, now, words), words.locale) })} · ${pagesText(auditViewCrawl.pagesTotal, words)}`
-              : auditMode === 'audit' ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
+              : auditMode === 'audit' && confirmedNoFinishedCrawl
+                ? text('plugins.seo.ui.notCrawledYet', 'Not crawled yet') : null
           }
           issues={issues}
           noIssues={audit?.crawl ? <Text tone="secondary" value={text('plugins.seo.ui.noIssuesEveryPageReads', 'No issues. Every page reads well.')} />
             : auditRead.kind === 'loading' ? <LoadingState title={text('plugins.seo.ui.readingTheLatestCrawl', 'Reading the latest crawl')} rows={3} />
             : auditRead.kind === 'failed' ? <Action.Failure layout="centered" execution={auditRead.failure}
                 title={text('plugins.seo.ui.theLatestCrawlCouldNot', 'The latest crawl could not be read')} onRetry={retryAudit} />
-            : <Text tone="secondary" value={text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.')} />}
+            : confirmedNoFinishedCrawl ? <Text tone="secondary" value={text('plugins.seo.ui.noFinishedCrawlYet2', 'No finished crawl yet.')} /> : null}
           openIssueId={openIssueId}
           onOpenIssue={setOpenIssueId}
           search={auditSearch}
@@ -785,12 +869,12 @@ export function SeoSiteSurface(
             };
           }}
           onFix={(issue, pages) =>
-            openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, pages, words))
+            openAgent(fixIssueIntent({ name: header.name }, issue, pages, words))
           }
           onPageAction={(kind, url) => {
             if (kind === 'fix') {
               const issue = issues.find((entry) => entry.id === openIssueId);
-              if (issue) openAgent(fixIssueIntent({ id: siteId, name: header.name }, issue, [url], words));
+              if (issue) openAgent(fixIssueIntent({ name: header.name }, issue, [url], words));
             } else void hostApi.openExternalLink(url);
           }}
           diff={{
@@ -805,13 +889,18 @@ export function SeoSiteSurface(
               !diff.banners.includes('detail_pruned') &&
               !diff.banners.includes('first_crawl')
                 ? diffPaging.hasMore
-                  ? text('plugins.seo.ui.criticalWarningsInfoSoFar', '{critical} critical, {warning} warnings, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
-                  : text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
+                  ? diff.counts.warning === 1
+                    ? text('plugins.seo.ui.criticalWarningInfoSoFar', '{critical} critical, 1 warning, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, info: diff.counts.info })
+                    : text('plugins.seo.ui.criticalWarningsInfoSoFar', '{critical} critical, {warning} warnings, {info} info in the pages loaded so far. There are more to load.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
+                  : diff.counts.warning === 1
+                    ? text('plugins.seo.ui.criticalWarningInfo', '{critical} critical, 1 warning, {info} info.', { critical: diff.counts.critical, info: diff.counts.info })
+                    : text('plugins.seo.ui.criticalWarningsInfo', '{critical} critical, {warning} warnings, {info} info.', { critical: diff.counts.critical, warning: diff.counts.warning, info: diff.counts.info })
                 : null,
             provenance: diff
               ? text('plugins.seo.ui.crawl2', 'Crawl {id}', { id: diff.crawlId })
+              : counts.warning === 1 ? text('plugins.seo.ui.criticalWarning', '{critical} critical, 1 warning', { critical: counts.critical })
               : text('plugins.seo.ui.criticalWarnings', '{critical} critical, {warning} warnings', { critical: counts.critical, warning: counts.warning }),
-            onInvestigate: diff ? () => openAgent(fixCriticalIntent({ id: siteId, name: header.name }, { crawlId: diff.crawlId }, words)) : undefined,
+            onInvestigate: diff ? () => openAgent(fixCriticalIntent({ name: header.name }, { crawlId: diff.crawlId }, words)) : undefined,
             onRecrawl: crawlNow,
           }}
         />
@@ -840,7 +929,6 @@ export function SeoSiteSurface(
             view={report ? growthView(report, { filters, baseUrl: site.baseUrl, keywordMetrics }, words) : null}
             reportFeedback={reportRead.kind === 'failed' ? <Action.Failure layout="centered" execution={reportRead.failure} title={text('plugins.seo.ui.searchHistoryCouldNotBe', 'Search history could not be read')} onRetry={retryReport} /> : report ? null
               : <LoadingState title={text('plugins.seo.ui.readingSearchConsole', 'Reading Search Console')} rows={6} />}
-            hasKeywordMetrics={Boolean(keywordMetrics)}
             {...(checks.kind === 'ready' && checks.value.keywordMetric ? { onReadKeyword: readKeyword } : {})}
             keywordBusy={keyword.execution.status === 'pending'}
             keywordFeedback={keyword.execution.status === 'error' || keyword.execution.status === 'outcomeUnknown'
@@ -863,7 +951,7 @@ export function SeoSiteSurface(
             }
             onOpenPage={(url) => void hostApi.openExternalLink(url)}
             referrals={growthTab === 'referrals' ? (
-              <SeoSiteReferrals site={site} now={now} report={report} searchRevision={cloud ? homeRevision : syncedAt} onAgent={openAgent}
+              <SeoSiteReferrals site={site} now={now} report={report} bingRead={bingReferrals} onAgent={openAgent}
                 onChooseGoal={() => setSiteForm('edit')} />
             ) : null}
             playbooks={{
@@ -939,6 +1027,7 @@ function SeoGrowthLanding({ removedSiteId, addSite = false }: Readonly<{ removed
  * `view: 'addSite'` opens the landing view of an Account without a Site with its form (Social asks for it).
  */
 export const renderSurface: RenderSurface = defineUiSurface((context) => {
+  if (context.surface.target.kind === 'deploymentEnvironment') return <SeoEnvironmentSearch />;
   const input = context.launchInput as { siteId?: unknown; view?: unknown; listId?: unknown } | undefined;
   if (input?.view === 'keywords') {
     const listId = typeof input.listId === 'string' && input.listId.length > 0 ? input.listId : null;

@@ -7,6 +7,7 @@ import type {
 import type { AgentTerminalLaunchPlan, AgentTerminalLaunchRequest } from './surfaces.js';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
 import type { NativeSubagentControlRequestV1, NativeSubagentControlResultV1 } from '@happier-dev/protocol/sessions/subagents';
+import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
 import type { MANAGED_SESSION_HOOKS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PluginDevLoopActionInputById, PluginDevLoopActionResultById } from '../actions/dtos/pluginDevLoopActionDtos.generated.js';
 import type { AgentSessionCatalogChangedEventV1, AgentSessionIdleCompactionPreferenceV1, AgentUsageObservedPayloadV1, AssistantMessagePhaseV1 } from './sessionProtocolTypes.js';
@@ -122,7 +123,7 @@ export type AgentSessionProviderBinding = Readonly<{
   upstream: AgentSessionProviderBindingUpstream;
   model: ProviderModelDescriptorV1;
   materialization:
-    | Readonly<{ v: 1; kind: 'spawnEnv' }>
+    | Readonly<{ v: 1; kind: 'spawnEnv'; nativeSignInStandInEnvKeys?: readonly string[] }>
     | Readonly<{
         v: 1;
         kind: 'engineConfig';
@@ -144,6 +145,8 @@ export type AgentSessionProviderBinding = Readonly<{
         resourceRevision: number;
         /** Default supplied by the admitted broker for an omitted Agent option. */
         reasoningEffortDefault?: string;
+        /** Effective effort for the first native configuration of an admitted Direct binding. */
+        reasoningEffortAtAdmission?: string;
       }> | Readonly<{ kind: 'connected_account';
         purpose: Readonly<{ consumer: Readonly<{ pluginId: string; localId: string }>; purpose: string }>;
         account: Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>;
@@ -399,7 +402,7 @@ export type AgentSessionRuntimeEvent =
       phase?: AssistantMessagePhaseV1;
       /** Sidechain output is Session scoped, even when an originating host turn is known. */
       sidechainId?: string;
-    }>
+    } & Pick<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'message-delta' }>, 'streamMessageId'>>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -472,7 +475,7 @@ export type AgentSessionRuntimeEvent =
        * (a teammate message or a subagent hand-back). It is never the Agent's own reply.
        */
       peer?: Readonly<{ name: string | null; handback: boolean }>;
-    }>
+    } & Pick<Extract<ProtocolAgentSessionRuntimeEventV1, { kind: 'transcript-message-committed' }>, 'streamMessageId'>>
   | Readonly<{
       sequence: number;
       sessionId: string;
@@ -767,10 +770,14 @@ export type AgentSessionOpenRequest =
     /** Happier's own small text task (a title, a commit message). Its empty tool list asks for
      * plain text; it is no limit that a person set. Omission keeps the list a limit to enforce. */
     backgroundTask?: true;
+    /** Machine-local arguments authored for this Session's native CLI. Treat values as private launch data. */
+    nativeArgs?: readonly string[];
     launchEnvironment?: AgentLaunchEnvironment;
     /** Agent-owned runtime identity, interpreted only by the target Agent. */
     runtimeDescriptorV1?: RuntimeDescriptorV1;
     configuration?: AgentSessionConfigurationSnapshot;
+    /** The host is restoring the saved model of an existing conversation. */
+    restoreSavedModel?: true;
     /** Host-admitted Machine policy for native mode selection at launch, when supplied by the host. */
     machineAllowedPermissionIntents?: readonly AgentPermissionIntent[];
     /** Immutable host preference, supplied only to a runtime declaring native idle compaction. */
@@ -789,6 +796,8 @@ export type AgentSessionOpenRequest =
     }>[];
     skills?: AgentSessionSkillDelivery;
     providerBinding?: AgentSessionProviderBinding;
+    /** Admitted delivery for the selected Team binding of this in-process launch. */
+    providerBindingDeliveryMode?: Extract<SessionTeamCredentialBindingIntentV1, { resourceId: string }>['deliveryMode'];
     /**
      * The account's resolved provider state-sharing policy for this Agent, as
      * decided by the canonical settings owner
@@ -878,6 +887,8 @@ export type AgentSessionCancelResult =
       turnId: string;
       /** The vendor acknowledged the Stop for this turn. Its final outcome may still be pending. */
       providerStopAccepted?: true;
+      /** This adapter will publish the terminal outcome itself, including if observation ends without a vendor result. */
+      outcomeReportedByRuntime?: true;
     }>
   | Readonly<{
       status: 'notRunning' | 'unavailable' | 'unsupported';
@@ -918,6 +929,8 @@ export type AgentSessionDisposeReason =
 
 export interface AgentSessionRuntime extends Disposable {
   dispose(reason?: AgentSessionDisposeReason): void | Promise<void>;
+  /** The saved model was absent from the opened Agent's catalog. */
+  readonly unavailableSavedModel?: Readonly<{ requestedModelId: string; activeModelId: string }>;
   /** Settles a launch already started by open. The host awaits it before admitting a replacement. */
   awaitEagerStartup?(): Promise<void>;
   /**
@@ -931,11 +944,18 @@ export interface AgentSessionRuntime extends Disposable {
     providerSessionId: string;
     nativeSessionLogPath: string | null;
   }>): AgentExternalSessionSource | null | undefined;
+  /** Offer a title from this resumed conversation. Message-derived titles are subject to the host's transcript policy. */
+  readResumedConversationTitle?(signal: AbortSignal): Promise<Readonly<{
+    title: string;
+    source: 'saved' | 'message';
+  }> | null>;
   readonly runtimeCapabilities?: AgentSessionRuntimeCapabilities;
   /** This opened runtime delivers steer through send(). When present, the host owns availability from turn events. */
   readonly inFlightSteerSupported?: boolean;
   /** False withdraws manifest-declared explicit turn cancellation for this opened runtime. */
   readonly explicitTurnCancellationSupported?: false;
+  /** Cloud cancellation targets only its current run, so a new run may start before cancellation settles. */
+  readonly cloudStopTargetsRun?: true;
   /** Per-open active goal support; false suppresses manifest-declared live goal controls. */
   readonly nativeGoalControlsSupported?: boolean;
   /** Declared live Goals use this opened runtime's native connection before factory controls. */
@@ -964,7 +984,12 @@ export interface AgentSessionRuntime extends Disposable {
   prepareTerminalPresentation?(
     request?: Readonly<Pick<AgentTerminalLaunchRequest, 'configuration' | 'modelSelection'>>,
   ): Promise<
-    | Readonly<{ kind: 'provider_attach'; metadata: AttachSessionMetadataV1 }>
+    | Readonly<{
+        kind: 'provider_attach';
+        metadata: AttachSessionMetadataV1;
+        /** May refuse App takeover before the host retires this prepared terminal. */
+        checkRemoteHandoff?(): Promise<Readonly<{ code: string; message: string }> | null>;
+      }>
     | Readonly<{ kind: 'terminal_launch'; plan: AgentTerminalLaunchPlan }>
     | Readonly<{ kind: 'managed_terminal'; handle: TerminalHostHandle }>
   >;
@@ -1006,7 +1031,20 @@ export interface AgentSessionRuntime extends Disposable {
    * Go on with a Turn that still ran at the vendor when the process that sent it ended: make it this runtime's
    * running Turn and emit its `turn-start` with the same IDs. Sends and reads nothing.
    */
-  takeUpCloudTurn?(turn: Readonly<{ turnId: string; agentTurnId: string; providerStopAccepted?: true }>): void;
+  takeUpCloudTurn?(turn: Readonly<{
+    turnId: string;
+    agentTurnId: string;
+    providerStopAccepted?: true;
+    /** Durable foreground transcript already held by the host. Replayed text and tools must not open new rows. */
+    transcriptCheckpoint?: Readonly<{
+      /** Assistant text in the writer's still-open row. */
+      assistant?: string;
+      /** Assistant text in closed writer rows, in transcript order. */
+      closedAssistant?: string;
+      reasoning?: string;
+      tools?: readonly Readonly<{ callId: string; status: 'running' | 'completed' }>[];
+    }>;
+  }>): void;
   /**
    * Set only when the vendor offers no live path: the interval its own documentation reads at.
    * While a Turn runs, the host then calls `readCloudTranscript` by itself, less often while nothing new comes.

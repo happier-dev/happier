@@ -229,6 +229,8 @@ describe('SessionPublicLinkSection', () => {
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-options-create')?.props.accessibilityState).toMatchObject({ disabled: false }));
 
+        expect(screen.getTextContent()).not.toContain(t('session.collaboration.pane.linkNetworkConsequence'));
+
         await screen.pressByTestIdAsync('session-public-link-options-create');
         await vi.waitFor(() => expect(screen.findHostByTestId('session-public-link-url')).not.toBeNull());
         expect(screen.findByTestId('session-public-link-options')).toBeNull();
@@ -240,14 +242,14 @@ describe('SessionPublicLinkSection', () => {
         expect(screen.findByTestId('session-public-link-options-cancel')).toBeNull();
     });
 
-    it('shows its isolated link with a fragment secret, Copy and QR code', async () => {
+    it('shows its isolated link with the key hidden, Copy and QR code', async () => {
         const created = { id: 'p1', expiresAt: null, useCount: 0, maxUses: 10, isConsentRequired: true, updatedAt: 1 };
         publication.getPublicLink.mockResolvedValue(null);
         publication.createPublicLink.mockResolvedValue(created);
         const screen = await renderScreen(<PublicLink />);
         await vi.waitFor(() => expect(status(screen)).toBe('Off'));
         await makeLink(screen);
-        await vi.waitFor(() => expect(shownUrl(screen)).toBe(`https://public-viewer.example.test/s/${publication.issuedTokens[0]}#k=fragment-${publication.issuedTokens[0]}`));
+        await vi.waitFor(() => expect(shownUrl(screen)).toBe(`public-viewer.example.test/s/${publication.issuedTokens[0]}#k=•••••`));
         expect(status(screen)).toBe('On');
         // What it grants, in plain words, then its limits.
         expect(String(screen.findByTestId('session-public-link-detail')?.props.children)).toContain('0/10');

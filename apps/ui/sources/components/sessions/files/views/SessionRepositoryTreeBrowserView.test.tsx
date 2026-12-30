@@ -192,3 +192,34 @@ describe('Session shared browser consumer', () => {
         expect(next.renderRowActions).toBe(first.renderRowActions);
     });
 });
+
+describe('Session Files on Windows', () => {
+    beforeAll(prepareSessionFilesViewTestkit);
+
+    it.each([
+        ['C:\\', 'c:/'],
+        ['C:\\Repo', 'c:/repo'],
+        ['C:\\Repo\\', 'c:/repo'],
+    ])('lists %s through its canonical root %s', async (sessionRoot, rootPath) => {
+        const fixture = await createSessionFilesViewFixture({ rootPath: sessionRoot, rpc: request => {
+            if (request.method === RPC_METHODS.LIST_DIRECTORY && (request.payload as { path: string }).path === rootPath) {
+                return { success: true, truncated: false, gitIgnoreAvailable: true, entries: [{ name: 'src', type: 'directory' }] };
+            }
+            if (request.method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: fileViewSnapshot({ rootPath }) };
+            return { success: false, errorCode: 'root_not_found', error: 'Folder unavailable' };
+        } });
+        try {
+            const { SessionRepositoryTreeBrowserView } = await import('./SessionRepositoryTreeBrowserView');
+            const screen = await fixture.render(<SessionRepositoryTreeBrowserView sessionId={fixture.session.id} serverId={fixture.scope.serverId} onOpenFile={vi.fn()} />);
+            await vi.waitFor(() => expect(screen.findByTestId('repository-tree-row-src')).toBeTruthy());
+            expect(fixture.requests).toContainEqual({
+                targetId: fixture.scope.machineId,
+                method: RPC_METHODS.LIST_DIRECTORY,
+                payload: expect.objectContaining({ rootPath, path: rootPath }),
+            });
+        } finally {
+            standardCleanup();
+            await fixture.dispose();
+        }
+    });
+});

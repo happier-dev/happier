@@ -7,6 +7,7 @@ import { acquireArtifactPublicationLocksInTx, resolveArtifactAccessInTx, resolve
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { HostedTermsAcceptance } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { HostedDataViewDeliveryBindingV1Schema, type HostedDataViewPublishInputV1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { acceptHostedTermsOptInInTx } from '@/app/legal/termsAcceptance';
 import type { HostedDatabaseViewDefinition } from './hostedDatabaseViewDefinition';
 import { HOSTED_DATA_VIEW_LIMITS } from './hostedDataViewEffect';
@@ -30,11 +31,17 @@ export type PublishHostedDataViewInput = Readonly<{
     expectedRevision?: number;
     viewRevision: number;
     visibleTeamId?: string | null;
+}> & (Readonly<{
     source: HostedDataViewSource;
     deliveryIntent?: HostedDataViewPublishInputV1['deliveryIntent'];
     consent: HostedDataViewPublishInputV1['consent'];
     termsAcceptance?: HostedTermsAcceptance;
-}>;
+}> | Readonly<{
+    source: { kind: 'broker_delivery' };
+    deliveryIntent?: never;
+    consent?: never;
+    termsAcceptance?: never;
+}>);
 
 type PublicationError = 'data_view_invalid_request' | 'data_view_consent_required' | 'data_view_access_denied' | 'data_view_not_found'
     | 'data_view_revision_conflict' | 'needs_machine_or_cloud_delivery_consent';
@@ -63,11 +70,13 @@ export function parseHostedDataViewDeliveryBinding(sourceRef: unknown) {
 /** Publishes a client-admitted definition or returns the matching, still-active consent on retry. */
 export async function publishHostedDataView(input: PublishHostedDataViewInput, env = process.env): Promise<PublicationResult> {
     if (!input.id) return { ok: false, code: 'data_view_invalid_request' };
-    const deliveryBinding = input.consent.deliveryBinding;
-    if ((input.deliveryIntent !== undefined) !== (deliveryBinding !== undefined)) {
+    const deliveryBinding = input.consent?.deliveryBinding;
+    if ((input.deliveryIntent !== undefined) !== (deliveryBinding !== undefined)
+        || (input.deliveryIntent !== undefined && readDeploymentCredentialCustody() === 'broker')) {
         return { ok: false, code: 'needs_machine_or_cloud_delivery_consent' };
     }
-    if (!input.consent.cloudMayReadSource || (input.source.kind === 'database_query' && !input.consent.cloudMayReadDatabaseLogin)) {
+    if (input.source.kind !== 'broker_delivery'
+        && (!input.consent?.cloudMayReadSource || (input.source.kind === 'database_query' && !input.consent.cloudMayReadDatabaseLogin))) {
         return { ok: false, code: 'data_view_consent_required' };
     }
     const sourceContentDigest = input.source.kind === 'database_query'
@@ -113,7 +122,7 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
         const sourceRef = {
             ...(input.source.kind === 'database_query'
                 ? { kind: 'saved_database_query', ...input.source.savedQuery }
-                : { kind: 'analytics_view' }),
+                : { kind: input.source.kind }),
             ...(deliveryBinding === undefined ? {} : { deliveryBinding }),
             ...(input.deliveryIntent === 'digest' ? { deliveryIntent: 'digest' } : {}),
         };
@@ -134,10 +143,9 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
             if (!isDeepStrictEqual(withoutHostedSavedQueryConsentMetadata(existing.sourceRef), proposedRef)) {
                 return { ok: false, code: 'data_view_revision_conflict' };
             }
-            const opened = decryptString(['storage', 'dataViews', existing.accountId, existing.id], existing.hostedSourceCiphertext);
-            const proposed = JSON.stringify(input.source.definition);
-            if (opened !== proposed) {
-                return { ok: false, code: 'data_view_revision_conflict' };
+            if (input.source.kind !== 'broker_delivery') {
+                const opened = decryptString(['storage', 'dataViews', existing.accountId, existing.id], existing.hostedSourceCiphertext);
+                if (opened !== JSON.stringify(input.source.definition)) return { ok: false, code: 'data_view_revision_conflict' };
             }
             return confirmPublication();
         }
@@ -156,7 +164,8 @@ export async function publishHostedDataView(input: PublishHostedDataViewInput, e
                 : sourceRef,
             sourceContentDigest,
             revision: input.viewRevision,
-            hostedSourceCiphertext: encryptString(['storage', 'dataViews', input.actorAccountId, id], JSON.stringify(input.source.definition)),
+            hostedSourceCiphertext: input.source.kind === 'broker_delivery' ? new Uint8Array()
+                : encryptString(['storage', 'dataViews', input.actorAccountId, id], JSON.stringify(input.source.definition)),
             rowLimit: HOSTED_DATA_VIEW_LIMITS.rowLimit,
             outputBytesLimit: HOSTED_DATA_VIEW_LIMITS.outputBytesLimit,
             engine: input.source.kind === 'database_query' ? input.source.engine : null,

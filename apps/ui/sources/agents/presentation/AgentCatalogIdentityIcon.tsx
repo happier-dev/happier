@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 
 import type { ResolvedAgentCatalogEntry } from '@/agents/backendCatalog/agentCatalogProjection';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
@@ -8,7 +9,8 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 /**
  * The one Agent catalog identity mark. External Agents use only the package
  * captured beside their qualified V2 declaration; a bundled behavior carrier
- * never lends its private brand. Missing or stale package facts stay neutral.
+ * never lends its private brand. A custom Agent shows the mark of the bundled
+ * contribution that runs it. Missing or stale package facts stay neutral.
  */
 export function AgentCatalogIdentityIcon(props: Readonly<{
     entry: ResolvedAgentCatalogEntry;
@@ -50,10 +52,11 @@ export function AgentCatalogIdentityIcon(props: Readonly<{
         isCurrent: () => props.current && !scope.signal.aborted,
     });
 
+    const isBundled = props.entry.isBuiltIn || isCustomAcpAgentContributionIdentityV1(props.entry.identity);
     const bundledBrand = useBundledPluginBrandPresentation(
-        props.entry.isBuiltIn ? props.entry.installedPackage?.id : null,
+        isBundled ? props.entry.installedPackage?.id : null,
         props.entry.title,
-        props.entry.isBuiltIn ? props.entry.iconAgentId : null,
+        isBundled ? props.entry.iconAgentId : null,
     );
     return <HappierBrandMark
         brand={brand ?? bundledBrand ?? { displayName: props.entry.title }}

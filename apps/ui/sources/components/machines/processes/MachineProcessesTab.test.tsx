@@ -7,7 +7,7 @@ import type { DaemonMachineLiveStreamSourceAdmitResponseV1 } from '@happier-dev/
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 
-import { createDeferred, flushHookEffects, renderScreen } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { t } from '@/text';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -438,6 +438,30 @@ async function readPageMachineRequest(serverId: string) {
 }
 
 describe('MachineProcessesTab', () => {
+  it('keeps new rows seated across successive samples during a pointer hold', async () => {
+    const { buildMachineProcessesView } = await import('./processesPresentation');
+    const { useStableProcessOrder } = await import('./useStableProcessOrder');
+    const rows = buildMachineProcessesView({
+      answer: createProcessesAnswer(),
+      scope: 'happier',
+      sort: { key: 'memory', direction: 'descending' },
+    }).items.filter(item => item.kind === 'leftBehind');
+    const [newest, firstArrival, initial] = rows as [typeof rows[number], typeof rows[number], typeof rows[number]];
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const hook = await renderHook(items => useStableProcessOrder(items, 'memory'), { initialProps: [initial] });
+      await act(async () => { hook.getCurrent().onPointerMove(); });
+      expect((await hook.rerender([firstArrival, initial])).items).toEqual([initial, firstArrival]);
+      expect((await hook.rerender([newest, firstArrival, initial])).items).toEqual([initial, firstArrival, newest]);
+
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      expect(hook.getCurrent().items).toEqual([newest, firstArrival, initial]);
+      await hook.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('blocks Kill on the Machine page once another request to an online Machine fails', async () => {
     const { screen, serverId } = await mount({ page: true, machine: { active: true, presenceProtocolVersion: 1 } });
     await vi.waitFor(() => expect(machinePageOnline(screen)).toBe('true'));
@@ -680,6 +704,35 @@ describe('MachineProcessesTab', () => {
     expect(textOf(screen.findByTestId('machine-processes-total-match'))).toContain('1');
     expect(textOf(screen.findByTestId('machine-processes-total-match'))).not.toContain('0 of');
   });
+  it('keeps the branch opened by hand when clearing a search that revealed another branch', async () => {
+    const answer = createProcessesAnswer({
+      notHappier: [
+        { appGroup: 'Docker Desktop', members: [
+          { name: 'docker-backend', appGroup: 'Docker Desktop', pid: 900, ref: 'docker-backend', memoryBytes: 640, cpuPercent: 0.1 },
+        ] },
+        { appGroup: 'OrbStack', members: [
+          { name: 'orbstack-backend', appGroup: 'OrbStack', pid: 901, ref: 'orbstack-backend', memoryBytes: 420, cpuPercent: 0.1 },
+        ] },
+      ],
+    });
+    const current = machine();
+    const { screen } = await mount({
+      answer,
+      machine: { metadata: { ...current.metadata, resourcesPolicyV1: { v: 1, processes: { allProcessesVisible: true } } } as Machine['metadata'] },
+    });
+    await act(async () => { screen.pressByTestId('machine-processes-scope:all'); });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-a:Docker Desktop')).not.toBeNull());
+    await act(async () => { screen.pressByTestId('machine-processes-row-a:Docker Desktop'); });
+    expect(screen.findByTestId('machine-processes-row-m:docker-backend')).not.toBeNull();
+    expect(screen.findByTestId('machine-processes-row-m:orbstack-backend')).toBeNull();
+
+    await act(async () => { screen.changeTextByTestId('machine-processes-search', 'backend'); });
+    await vi.waitFor(() => expect(screen.findByTestId('machine-processes-row-m:orbstack-backend')).not.toBeNull());
+    await act(async () => { screen.changeTextByTestId('machine-processes-search', ''); });
+    expect(screen.findByTestId('machine-processes-row-m:docker-backend')).not.toBeNull();
+    expect(screen.findByTestId('machine-processes-row-m:orbstack-backend')).toBeNull();
+  });
+
   it('does not open an empty detail under an external app’s member (it has nothing to peek)', async () => {
     const answer = createProcessesAnswer({
       notHappier: [{ appGroup: 'Docker Desktop', members: [
@@ -1251,10 +1304,18 @@ describe('MachineProcessesTab', () => {
     const kills: unknown[] = [];
     const { screen } = await mount({ sessionPane: true, askBeforeKill: true, reply: (rpc) => {
       if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_KILL) kills.push(rpc.payload);
+      if (rpc.method === RPC_METHODS.MACHINES_PROCESSES_CHECK) return { checks: [{ ref: (rpc.payload as { refs: string[] }).refs[0], present: true, identityEqual: true, level: 'proven' }] };
       return undefined;
     } });
     await act(async () => { chooseMenuItem(screen, 'p:r48231', 'kill'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-process-confirm')).not.toBeNull()); });
+    // Lab r3b `tab-kill`: how long it has run, and that it is still the same process. A proven one needs no wait.
+    expect(screen.findByTestId('machine-processes-kill-process-confirm')?.props.disabled).not.toBe(true);
+    await vi.waitFor(async () => {
+      await flushHookEffects();
+      expect(textOf(screen.findByTestId('machine-processes-kill-process-note'))).toContain('same process, started');
+    });
+    expect(textOf(screen.findByTestId('machine-processes-kill-process'))).not.toMatch(/\bago\b/);
     expect(vi.mocked(Modal.show).mock.calls.at(-1)?.[0]).toMatchObject({
       chrome: { title: t('machineProcesses.kill.processTitle', { name: 'node scripts/seed.js' }) } });
     expect(kills).toEqual([]);
@@ -1399,18 +1460,22 @@ describe('MachineProcessesTab', () => {
     } finally { await screen.unmount(); }
   });
 
-  it('opens filtered to Left behind from a link (filter=leftBehind), and Show all returns the whole list', async () => {
+  it('keeps the linked Left behind filter when sorting, until Show all is pressed', async () => {
     const { parseMachineProcessesParams } = await import('./MachineProcessesTab');
     expect(parseMachineProcessesParams({ filter: 'leftBehind', sort: 'cpu' })).toEqual({ id: 'processes', sort: 'cpu', filter: 'leftBehind' });
     expect(parseMachineProcessesParams({ filter: 'other' })).toEqual({ id: 'processes' });
-    const { screen, setParams } = await mount({ params: { id: 'processes', filter: 'leftBehind' } });
+    const { screen, setParams } = await mount({ params: { id: 'processes', filter: 'leftBehind' }, followParams: true });
     const leftRows = screen.root.findAll((node) => typeof node.type === 'string' && String(node.props.testID ?? '').startsWith('machine-processes-row-l:'));
     expect(leftRows.length).toBeGreaterThan(0);
+    expect(screen.findByTestId('machine-processes-row-o:service:website')).toBeNull();
+    await act(async () => { screen.pressByTestId('machine-processes-table:sort:cpu'); });
+    expect(setParams).toHaveBeenLastCalledWith({ id: 'processes', filter: 'leftBehind', sort: 'cpu' });
     expect(screen.findByTestId('machine-processes-row-o:service:website')).toBeNull();
     await act(async () => {
       screen.pressByTestId('machine-processes-show-everything');
     });
-    expect(setParams).toHaveBeenCalledWith({ id: 'processes' });
+    expect(setParams).toHaveBeenLastCalledWith({ id: 'processes', sort: 'cpu' });
+    expect(screen.findByTestId('machine-processes-row-o:service:website')).not.toBeNull();
   });
 
   it('honors the shared Stop waiver for guest and own work without a caller confirmation', async () => {
@@ -1520,7 +1585,13 @@ describe('MachineProcessesTab', () => {
     await act(async () => { screen.pressByTestId('machine-processes-kill-tree-cancel'); });
     await act(async () => { chooseMenuItem(screen, 'o:session:refactor', 'kill-tree'); });
     await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-processes-kill-tree-alternative')).not.toBeNull()); });
-    expect(textOf(screen.findByTestId('machine-processes-kill-tree'))).toContain(t('machineProcesses.kill.treeBody'));
+    const session = textOf(screen.findByTestId('machine-processes-kill-tree'));
+    expect(session).toContain(t('machineProcesses.kill.treeBody'));
+    // What it uses and since when, before what is gentler (lab r3 `tab-killtree`).
+    const facts = ['using', 'running', 'gentler'] as const;
+    const places = facts.map(fact => session.indexOf(t(`machineProcesses.kill.facts.${fact}`)));
+    expect(places.every(place => place >= 0)).toBe(true);
+    expect(places).toEqual([...places].sort((a, b) => a - b));
   });
 
   it("doesn't tell the owner of a computer that a guest's Session resumes on their own next message", async () => {
@@ -1541,7 +1612,11 @@ describe('MachineProcessesTab', () => {
   });
 
   it("promises a continuing Session only when killing a Session's own process", async () => {
-    const { screen } = await mount({ answer: terminalPortsAnswer(), askBeforeKill: true });
+    const measured = terminalPortsAnswer();
+    // Nothing has measured a CPU share yet: the question names the memory alone.
+    const answer = { ...measured, owners: measured.owners.map(owner => ({ ...owner,
+      members: owner.members.map(member => member.rowId !== 'term-server' ? member : { ...member, cpuPercent: undefined, memoryBytes: 1024 * 1024 }) })) };
+    const { screen } = await mount({ answer, askBeforeKill: true });
     const openKill = async (owner: string, process: string) => {
       await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(`machine-processes-row-o:${owner}`)).not.toBeNull()); });
       await act(async () => { screen.pressByTestId(`machine-processes-row-o:${owner}`); });
@@ -1551,6 +1626,8 @@ describe('MachineProcessesTab', () => {
     };
     const terminalBody = await openKill('terminal:dev', 'term-server');
     expect(terminalBody).toContain('It ends at once');
+    expect(terminalBody).toContain('1 MiB');
+    expect(terminalBody).not.toContain('% CPU');
     expect(terminalBody).not.toContain('The session keeps working');
     await act(async () => { screen.pressByTestId('machine-processes-kill-process-cancel'); });
     expect(await openKill('session:refactor', 'vite')).toContain('The session keeps working');
@@ -1672,7 +1749,7 @@ describe('MachineProcessesTab', () => {
     await vi.waitFor(() => expect(screen.findByTestId('machine-processes-start-again')).not.toBeNull());
     await act(async () => { screen.pressByTestId('machine-processes-start-again'); });
     await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({
-      key: 'machine-processes:start-again:website', severity: 'error',
+      key: 'machine-processes:start-again:website', severity: 'error', message: t('errors.permissionDenied'),
     }));
   });
 

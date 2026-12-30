@@ -1,6 +1,6 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
+import { readManagedMachinePresetPreparationPreferenceV1, type ManagedMachinePresetPreparationBindingV1, type ManagedMachinePresetPreparedV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationV1';
 import type { ManagedNativeOperationReferenceV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { splitMachineSetupForPreparationV1, type MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
 
@@ -39,7 +39,7 @@ type PreparationSelection = Pick<PreparationIdentity, 'credentialConfigurations'
   preparationDefaults?: Parameters<typeof readManagedMachinePresetPreparationPreferenceV1>[2];
 }>;
 
-type PreparedCandidate = Readonly<{ kind: 'candidate'; image: PreparedImage; boundCliIdentity: string; rebuildForCliChange: boolean }>;
+type PreparedCandidate = Readonly<{ kind: 'candidate'; image: PreparedImage; boundCliIdentity: string; rebuildForCliChange: boolean; attemptedCliIdentity?: string }>;
 
 function readPreparedCandidate(params: PreparationSelection): PreparedCandidate | ColdDecision {
   const { content } = params;
@@ -52,22 +52,32 @@ function readPreparedCandidate(params: PreparationSelection): PreparedCandidate 
     { configuration: readPreparationConfiguration({ ...content, launch: content.launch }),
       credentialConfigurations: params.credentialConfigurations },
     { omitUndefinedObjectMembers: true })) return { kind: 'cold', reason: 'stale' };
-  if (prepared.status !== 'ready') return { kind: 'cold', reason: prepared.status };
-  if (prepared.cliBinaryPath === undefined) return { kind: 'cold', reason: 'unprepared' };
+  const { status } = prepared;
+  const previous = status !== 'ready' ? prepared.previousImage : undefined;
+  if (status !== 'ready' && !previous) return { kind: 'cold', reason: status };
+  const selected = previous ?? prepared;
+  if (selected.cliBinaryPath === undefined) return { kind: 'cold', reason: 'unprepared' };
   const deferredSetup = content.setup === undefined ? undefined
-    : splitMachineSetupForPreparationV1(content.setup, prepared.bakedSetup?.items?.length ?? 0).deferredSetup;
+    : splitMachineSetupForPreparationV1(content.setup, selected.bakedSetup?.items?.length ?? 0).deferredSetup;
   // The private schema establishes that ready always has an artifact.
-  const image = { artifact: prepared.artifact!, binaryPath: prepared.cliBinaryPath,
-    ...(prepared.bakedSetup === undefined ? {} : { bakedSetup: prepared.bakedSetup }),
+  const image = { artifact: selected.artifact!, binaryPath: selected.cliBinaryPath,
+    ...(selected.bakedSetup === undefined ? {} : { bakedSetup: selected.bakedSetup }),
     ...(deferredSetup === undefined ? {} : { deferredSetup }) };
-  return { kind: 'candidate', image, boundCliIdentity: prepared.binding.cliIdentity,
+  return { kind: 'candidate', image, boundCliIdentity: previous?.cliIdentity ?? prepared.binding.cliIdentity,
+    ...(previous ? { attemptedCliIdentity: prepared.binding.cliIdentity } : {}),
     rebuildForCliChange: preference.whenHappierUpdates === 'rebuild-automatically' };
 }
 
 function selectPreparedCli(candidate: PreparedCandidate, cliIdentity: string): PreparedImageDecision {
   const cliChanged = candidate.boundCliIdentity !== cliIdentity;
-  if (cliChanged && candidate.rebuildForCliChange) return { kind: 'rebuild', ...candidate.image };
+  if (cliChanged && candidate.rebuildForCliChange && candidate.attemptedCliIdentity !== cliIdentity) return { kind: 'rebuild', ...candidate.image };
   return { kind: 'warm', ...candidate.image, ...(cliChanged ? { updateCli: true } : {}) };
+}
+
+/** A ready replacement can still have a failed retirement recorded alongside it. */
+export function hasManagedMachinePresetPreviousImageCleanupFailureV1(prepared: ManagedMachinePresetPreparedV1 | null | undefined): boolean {
+  return prepared?.status === 'ready' && prepared.previousImage !== undefined
+    && (prepared.code !== undefined || prepared.nativeCause !== undefined);
 }
 
 /** Image freshness follows authored configuration; CLI changes follow the author's update policy. */

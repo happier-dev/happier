@@ -8,6 +8,7 @@ import {
 export function createLiveApprovalDecision<Request extends BlockingApprovalRequest>(deps: Readonly<{
   read: (artifactId: string) => Promise<Request | null>;
   signal?: AbortSignal;
+  effectLifetime?: AbortSignal;
   subscribeChanges?: (artifactId: string, onChange: () => void, onError: (error: unknown) => void) => Readonly<{ dispose(): void | Promise<void> }>;
 }>) {
   const coordinator = getSharedBlockingApprovalCoordinator();
@@ -20,6 +21,7 @@ export function createLiveApprovalDecision<Request extends BlockingApprovalReque
     if (pending) return pending;
     pending = coordinator.waitForDecision({ ...ready, signal, readRequest: () => deps.read(ready.artifactId),
       observeAfter: publication,
+      ...(deps.effectLifetime ? { effectLifetime: deps.effectLifetime } : {}),
       ...(deps.subscribeChanges ? { subscribeChanges: (onChange, onError) => deps.subscribeChanges!(ready.artifactId, onChange, onError) } : {}),
     });
     // Creation can reject before the caller can await the decision. Retain

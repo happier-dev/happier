@@ -1,3 +1,5 @@
+import { HAPPIER_FIELD_BOX_METRICS } from '@happier-dev/plugin-ui/presentation';
+
 import type { Theme } from '@/theme';
 
 /**
@@ -53,7 +55,11 @@ export type MarkdownEditorTheme = Readonly<{
     findForegroundColor?: string;
 }>;
 
-export type MarkdownEditorPresentation = 'framed' | 'canvas';
+/**
+ * `framed` (default): a box with room around it, as an editor inside a section. `field`: the same box on its form's own
+ * edges, among other fields. `canvas`: the document is the page.
+ */
+export type MarkdownEditorPresentation = 'framed' | 'field' | 'canvas';
 
 type Inset = Readonly<{ horizontal: number; vertical: number }>;
 
@@ -71,6 +77,9 @@ export type MarkdownRichProseLayout = Readonly<{
 }>;
 
 const FRAMED_RICH_LAYOUT = richProseLayout({ horizontal: 16, vertical: 12 }, 1, { horizontal: 10, vertical: 10 });
+// Among a form's fields: the box keeps their edges, and its text starts where theirs does.
+const FIELD_RICH_LAYOUT = richProseLayout({ horizontal: 0, vertical: 0 }, HAPPIER_FIELD_BOX_METRICS.borderWidthPx,
+    { horizontal: HAPPIER_FIELD_BOX_METRICS.paddingLeftPx, vertical: 10 });
 // The document is the page: the prose starts on the page's text edge, under the title.
 const CANVAS_RICH_LAYOUT = richProseLayout({ horizontal: 0, vertical: 0 }, 0, { horizontal: 0, vertical: 0 });
 
@@ -87,7 +96,8 @@ function richProseLayout(panel: Inset, frameWidth: number, prose: Inset): Markdo
 }
 
 export function resolveMarkdownRichProseLayout(presentation: MarkdownEditorPresentation = 'framed'): MarkdownRichProseLayout {
-    return presentation === 'canvas' ? CANVAS_RICH_LAYOUT : FRAMED_RICH_LAYOUT;
+    if (presentation === 'canvas') return CANVAS_RICH_LAYOUT;
+    return presentation === 'field' ? FIELD_RICH_LAYOUT : FRAMED_RICH_LAYOUT;
 }
 
 /**
@@ -98,6 +108,7 @@ type MarkdownEditorThemeInput = {
     dark?: boolean;
     colors: {
         surface: { inset: string; elevated: string; base: string };
+        edge: { fill: string };
         text: { primary: string; secondary: string; link: string };
         border: { default: string };
         state: { active: { background: string; foreground: string } };
@@ -113,12 +124,14 @@ type MarkdownEditorThemeInput = {
  * `buildTiptapWebViewHtml({ theme })`; the web surface reads the individual tokens
  * for its `EditorContent` styling.
  */
-export function resolveMarkdownEditorTheme(theme: MarkdownEditorThemeInput, presentation: 'framed' | 'canvas' = 'framed'): MarkdownEditorTheme {
+export function resolveMarkdownEditorTheme(theme: MarkdownEditorThemeInput, presentation: MarkdownEditorPresentation = 'framed'): MarkdownEditorTheme {
     const colors = theme.colors;
     return {
         isDark: Boolean(theme.dark),
-        // A canvas editor sits on the page's own surface; a framed one on the inset well.
-        backgroundColor: presentation === 'canvas' ? colors.surface.base : colors.surface.inset,
+        // A canvas editor sits on the page's own surface, a form field on the fill of the field boxes beside it (`resolveFieldBoxColors`),
+        // a boxed one on the inset well.
+        backgroundColor: presentation === 'canvas' ? colors.surface.base
+            : presentation === 'field' ? colors.edge.fill : colors.surface.inset,
         textColor: colors.text.primary,
         secondaryTextColor: colors.text.secondary,
         dividerColor: colors.border.default,

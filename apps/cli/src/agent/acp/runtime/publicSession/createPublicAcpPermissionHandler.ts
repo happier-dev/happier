@@ -171,7 +171,11 @@ export function createPublicAcpPermissionHandler(params: Readonly<{
           ...(context?.buildNativeChoices ? { buildNativeChoices: context.buildNativeChoices } : {}),
           ...(context?.origin
             ? (custody.permissionContext ? { permissionContext: custody.permissionContext } : {})
-            : { permissionContext: { ...custody.permissionContext, toolCallId } }),
+            : { permissionContext: {
+              ...custody.permissionContext,
+              toolCallId,
+              ...(context?.sidechainId ? { sidechainId: context.sidechainId } : {}),
+            } }),
         });
 
         if (result.status === 'declined') {

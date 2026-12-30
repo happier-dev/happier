@@ -13,7 +13,7 @@ import { buildSessionFollowRulePhysicalKeyV1 } from '@happier-dev/protocol/sessi
 
 const boundary = createDbMocks({ account: ['findUnique', 'findMany', 'update'], session: ['findUnique', 'findMany'], machine: ['findUnique', 'findMany'],
     sessionGrant: ['findMany'], teamMembership: ['findFirst'],
-    accessKey: ['findUnique'], userKVStore: ['findUnique', 'findMany'], sessionMessage: ['findUnique'],
+    sessionFollowEdge: ['findFirst'], accessKey: ['findUnique'], userKVStore: ['findUnique', 'findMany'], sessionMessage: ['findUnique'],
     accountSessionFollow: ['findUnique', 'updateMany', 'upsert'], accountChange: ['upsert'], accountPushToken: ['findMany'] });
 const transactions = createDbTransactionMock(() => ({ ...boundary.db,
     $executeRawUnsafe: async (query: string, accountId: string) => {
@@ -54,6 +54,7 @@ function fixture() {
     boundary.db.accountChange.upsert.mockResolvedValue({ cursor: 1 });
     boundary.db.accountPushToken.findMany.mockResolvedValue([]);
     boundary.db.session.findUnique.mockResolvedValue(session);
+    boundary.db.sessionFollowEdge.findFirst.mockResolvedValue(null);
     boundary.db.machine.findUnique.mockResolvedValue(machine);
     boundary.db.machine.findMany.mockResolvedValue([machine]);
     boundary.db.accessKey.findUnique.mockResolvedValue({ session, machine });

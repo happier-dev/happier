@@ -10,7 +10,7 @@ import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginF
 import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
 import { resolveLinkOnlyHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { Text } from '@/components/ui/text/Text';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -75,6 +75,15 @@ export default function Restore() {
         returnTo: completedReturnTo,
     });
 
+    // Signed out, the key step offers its way on when the key is gone (lab "Your recovery key"). That way leads to the focused Home.
+    const lostKeyAction = auth.isAuthenticated || expectedAccountId || (exactTarget && home && resolveServerProfileScopeId(home) !== activeServerId)
+        ? undefined
+        : {
+            label: t('connect.lostYourKey'),
+            testID: 'restore-open-lost-access',
+            onPress: () => moveToRoute(() => router.push('/restore/lost-access')),
+        };
+
     return (
         <AuthRouteStepFrame
             routeBack
@@ -90,6 +99,7 @@ export default function Restore() {
                     <SecretKeyLoginForm
                         returnTo={completedReturnTo ?? '/'}
                         target={{ ...exactTarget, ...(expectedAccountId ? { expectedAccountId } : {}) }}
+                        secondaryAction={lostKeyAction}
                         onAuthenticated={async () => {
                             const switched = await setActiveServerAndSwitch({
                                 serverId: exactTarget.serverId,
@@ -105,12 +115,7 @@ export default function Restore() {
                     </Text>
                 ) : (
                     <SecretKeyLoginForm returnTo={completedReturnTo ?? '/'} onSuccess={landAfterRestore}
-                        // Signed out, the key step offers its way on when the key is gone (lab "Your recovery key").
-                        secondaryAction={auth.isAuthenticated ? undefined : {
-                            label: t('connect.lostYourKey'),
-                            testID: 'restore-open-lost-access',
-                            onPress: () => moveToRoute(() => router.push('/restore/lost-access')),
-                        }} />
+                        secondaryAction={lostKeyAction} />
                 )}
             </>
         </AuthRouteStepFrame>

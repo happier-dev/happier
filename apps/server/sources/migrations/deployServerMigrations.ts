@@ -1,15 +1,22 @@
 import {
     hasSessionSystemRecordContractMigration,
     runSessionSystemRecordMigrationDeployment,
+    SESSION_SYSTEM_RECORD_EXPAND_MIGRATION,
 } from "@/app/session/systemRecords/sessionSystemRecordMigrationDeployment";
 import { assertSampleMasterSecretHasAccounts, usesPublishedSampleMasterSecret } from "@/modules/serverMasterSecretSetup";
 import type { DbProvider } from "@/config/databaseProvider";
 import { log } from "@/utils/logging/log";
 
 import { databaseUpgradeLines } from "@happier-dev/cli-common/systemTasks/interactiveTaskKinds";
-import { readFinishedPrismaMigrationNames, type CreatePrismaMigrationLedgerClient } from "./readPrismaMigrationLedger";
+import { readActivePrismaMigrationLedger, readFinishedPrismaMigrationNames, type CreatePrismaMigrationLedgerClient } from "./readPrismaMigrationLedger";
 import { listMigrationDirectoryNames, type BackfilledMigrationStage } from "./backfilledMigrationDeployment";
 import { recoverPostgresMergedMigration } from "./recoverPostgresMergedMigration";
+import { UnsupportedServerMigrationPredecessorError } from "./unsupportedServerMigrationPredecessorError";
+
+// All three catalogs in server 0.2.0 end with this migration (release commit 739fb368aaf).
+const firstSupportedHomeMigration = "20260326130000_add_pending_queue_seq";
+// SQLite starts the 0.3 migration before the expand step shared by all providers.
+const firstV03HomeMigration = "20261220000001_v03_consolidated_part";
 
 type DatabaseUpgradeProgress = Readonly<{
     startStep: (name: string) => boolean;
@@ -55,6 +62,36 @@ async function createDatabaseUpgradeProgress(input: BackfilledMigrationStage & R
     };
 }
 
+/** Reads only: a Home that these migrations can't upgrade is refused before anything changes. */
+export async function assertSupportedMigrationPredecessor(input: Readonly<{
+    provider: DbProvider;
+    migrationsDir: string;
+    databaseUrl?: string;
+    createClient?: CreatePrismaMigrationLedgerClient;
+}>): Promise<void> {
+    const migrationNames = new Set(await listMigrationDirectoryNames(input.migrationsDir));
+    if (!migrationNames.has(SESSION_SYSTEM_RECORD_EXPAND_MIGRATION)) return;
+    const ledger = await readActivePrismaMigrationLedger(input);
+    const finished = new Set(ledger.filter(step => step.finished).map(step => step.name));
+    if (!ledger.length || finished.has(SESSION_SYSTEM_RECORD_EXPAND_MIGRATION)) return;
+    if (ledger.some(step => !migrationNames.has(step.name))) {
+        throw new UnsupportedServerMigrationPredecessorError(
+            "The database contains an unrecognized migration. Nothing was changed. Use the Happier version that last upgraded this database.",
+        );
+    }
+    // The SQLite migrator leaves an interrupted record beside the finished one of a later run.
+    if (ledger.some(step => !finished.has(step.name) && step.name < firstV03HomeMigration)) {
+        throw new UnsupportedServerMigrationPredecessorError(
+            "A previous Happier migration did not finish. Nothing was changed. Recover the database with the previous Happier version before retrying.",
+        );
+    }
+    if (!finished.has(firstSupportedHomeMigration)) {
+        throw new UnsupportedServerMigrationPredecessorError(
+            "This database is older than Happier 0.2. Nothing was changed. Upgrade it to Happier 0.2 before retrying.",
+        );
+    }
+}
+
 /** All server migration entry points apply the same application data backfills. */
 export async function deployServerMigrations<T>(input: BackfilledMigrationStage & Readonly<{
     provider: DbProvider;
@@ -82,6 +119,8 @@ export async function deployServerMigrations<T>(input: BackfilledMigrationStage 
             }
         }
     }
+
+    if (input.databaseUrl) await assertSupportedMigrationPredecessor(input);
 
     const progress = await createDatabaseUpgradeProgress({ ...input, accountsConfirmed: usesSampleMasterSecret });
     const deployAll = async (): Promise<T[]> => {

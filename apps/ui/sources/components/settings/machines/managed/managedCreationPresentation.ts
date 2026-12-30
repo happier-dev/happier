@@ -1,4 +1,4 @@
-import { classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, classifyManagedMachineAllocationV1, isManagedHomeOwnedControlV1, readManagedBootstrapReasonV1, readManagedBootstrapRetryRefusalV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ProviderObservationV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
@@ -22,6 +22,10 @@ import { isManagedMachineResourceAbsent } from './managedMachineResource';
 import { managedControlRetentionIntents } from './managedRetentionPresentation';
 import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
 export { isManagedMachineResourceAbsent } from './managedMachineResource';
+
+export function controllerRequired(name: string | null | undefined): string {
+    return name == null ? t('managedMachines.controller.requiredUnnamed') : t('managedMachines.controller.required', { controller: name });
+}
 
 export function canPresentManagedMachineControl(
     accountId: string | undefined,
@@ -123,7 +127,9 @@ export function managedCreationSetup(machine: ManagedMachineReadSnapshotV1, oper
     // The guest's existing Setup report admits the operation on the retained row before its effects.
     const retryPending = operation !== undefined && setup.state === 'pending' && !setup.operation && !activeCreation;
     const recoveryActions: readonly ('retrySetup' | 'continueWithoutSetup' | 'delete')[] = !canRecover ? []
-        : setup.state === 'failed' ? ['retrySetup', 'continueWithoutSetup', 'delete'] : retryPending ? ['retrySetup'] : [];
+        : setup.state === 'failed'
+            ? setup.operation?.operationId === HOSTED_BOOTSTRAP_LOGIN_RETIREMENT ? ['delete'] : ['retrySetup', 'continueWithoutSetup', 'delete']
+            : retryPending ? ['retrySetup'] : [];
     return { ...setup, recoveryActions };
 }
 
@@ -331,7 +337,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const acquire = operation?.observation === 'available' && !operation.isUnavailableProjection
             ? operation.snapshot : undefined;
         return classifyManagedMachineAllocationV1(machine, acquire) === 'creating'
-            ? { kind: 'creating', name } : { kind: 'mayExist', name };
+            ? { kind: 'creating', name }
+            : { kind: 'mayExist', name, ...(machine.nativeOperationRef && !machine.recovery ? { deletable: true } : {}) };
     }
     const operation = currentManagedCreationOperation(machine, context.operation, context);
     const observedOperation = operation?.observation === 'available' && !operation.isUnavailableProjection ? operation.snapshot : null;
@@ -361,8 +368,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         return { kind: 'notFound', ...(provider ? { provider } : {}) };
     }
     if (isManagedMachineResourceAbsent(machine)) {
-        const capabilities = machine.reviewedFacts?.retentionCapabilities
-            ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.retention : undefined);
+        const capabilities = readManagedMachineRetentionCapabilities(machine);
         const canDelete = machine.desired !== 'delete' && managedControlRetentionIntents(machine, capabilities).includes('delete');
         return canDelete ? { kind: 'absent', deletable: true } : { kind: 'absent' };
     }
@@ -479,6 +485,12 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
 /** Its Delete is still to be done. One that couldn't be done says so (`unavailable`), and its person may start it again. */
 export function isManagedMachineBeingDeleted(machine: Pick<ManagedMachineReadSnapshotV1, 'desired' | 'cleanup'>): boolean {
     return machine.desired === 'delete' && machine.cleanup?.disposition === 'pending';
+}
+
+/** What its provider can do to it, and what that does to its files: as reviewed when it was made, else as declared now. */
+export function readManagedMachineRetentionCapabilities(machine: Pick<ManagedMachineReadSnapshotV1, 'launch' | 'reviewedFacts'>): RetentionCapabilitiesV1 | undefined {
+    const provider = machine.launch?.provider;
+    return machine.reviewedFacts?.retentionCapabilities ?? (provider ? readManagedProvisionerDescriptor(provider)?.retention : undefined);
 }
 
 /**

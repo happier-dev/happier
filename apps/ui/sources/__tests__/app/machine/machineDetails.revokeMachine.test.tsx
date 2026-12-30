@@ -6,7 +6,7 @@ import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { act } from 'react-test-renderer';
 import { renderScreen as renderScreenWithProviders } from '@/dev/testkit';
 import { installMachineDetailsCommonModuleMocks } from './machineDetailsTestHelpers';
-import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { loadPreparedSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
@@ -65,6 +65,8 @@ const {
         providerCatalogWrites: [] as ProviderConnectionsCatalogV1[],
         requests: [] as Array<{ path: string; method: string; body: unknown }>,
         daemonStops: [] as unknown[],
+        failInventoryAfterAcknowledgement: false,
+        failedInventoryReads: 0,
         revokeFailure: null as { status: number; error: string } | null,
         serverId: '',
     },
@@ -213,8 +215,14 @@ async function serveMachineHome(input: string | URL | Request, init?: RequestIni
             ...Object.assign({}, createMachineFixture().metadata, { host: '' }, machine.metadata),
         })), daemonState: null }));
     if (path === '/v1/machines') return Response.json(publishedMachines);
-    if (path === '/v1/machines/read-batch' && method === 'POST') return createMachineReadBatchResponseFixture(body,
-        id => publishedMachines.find(machine => machine.id === id) ?? null);
+    if (path === '/v1/machines/read-batch' && method === 'POST') {
+        if (machineState.failInventoryAfterAcknowledgement
+            && (machineState.daemonStops.length > 0 || machineState.currentMachine.revokedAt)) {
+            machineState.failedInventoryReads++;
+            return Response.json({ error: 'unavailable' }, { status: 503 });
+        }
+        return createMachineReadBatchResponseFixture(body, id => publishedMachines.find(machine => machine.id === id) ?? null);
+    }
     if (path === '/v1/machines/machine-1/revoke' && method === 'POST') {
         if (machineState.revokeFailure) return Response.json({ error: machineState.revokeFailure.error }, { status: machineState.revokeFailure.status });
         if (machineState.currentMachine.revokedAt) return Response.json({ error: 'machine_revoked' }, { status: 410 });
@@ -334,7 +342,7 @@ async function answerNativeReview(actionId: string, confirmationIndex: number, c
 
 describe('MachineDetailScreen (revoke/forget machine)', () => {
     beforeEach(async () => {
-        await loadSyncSingletonForTests();
+        await loadPreparedSyncSingletonForTests({ prepareSessionDrafts: true });
         showSpy.mockReset();
         confirmSpy.mockReset();
         alertSpy.mockReset();
@@ -394,6 +402,8 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         machineState.requests = [];
         artifactStore.clear();
         machineState.daemonStops = [];
+        machineState.failInventoryAfterAcknowledgement = false;
+        machineState.failedInventoryReads = 0;
         machineState.revokeFailure = null;
         const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
         accountConnection = await restoreServerAccountForTest({ serverUrl: 'https://machine-home.example.test', serverIdentityId: 'srv_machine_home',
@@ -404,7 +414,8 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
 
     afterEach(async () => { await act(async () => { await accountConnection?.dispose(); }); accountConnection = undefined; });
 
-    it('stops the daemon directly from the Doctor page through the front-door Action and the machine\'s own RPC', async () => {
+    it.each([false, true])('keeps the Doctor Stop acknowledgement (inventory failure: %s)', async failInventory => {
+        machineState.failInventoryAfterAcknowledgement = failInventory;
         routeParams.page = 'doctor';
         const { MachineSubPageScreen } = await import('@/components/machines/page/MachineSubPageScreen');
         const screen = await renderScreen(React.createElement(MachineSubPageScreen));
@@ -416,7 +427,8 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         })]));
         expect(alertSpy.mock.calls.some(call => Array.isArray(call[2]))).toBe(false);
         expect(confirmSpy).not.toHaveBeenCalled();
-        expect(alertSpy).toHaveBeenCalledWith('machine.daemonStoppedTitle', 'Daemon stopped');
+        if (failInventory) await vi.waitFor(() => expect(machineState.failedInventoryReads).toBeGreaterThan(0));
+        expect(alertSpy.mock.calls).toEqual([['machine.daemonStoppedTitle', 'Daemon stopped']]);
     });
 
     it('opens the machine\'s one share sheet from the header ⋯ as "Share <machine>" (lab m-share S)', async () => {
@@ -637,7 +649,8 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         expect(machineState.settingsWrites).toHaveLength(3);
     });
 
-    it('revokes the machine through its UI policy waiver without a local confirmation', async () => {
+    it.each([false, true])('closes Details after acknowledged Remove (inventory failure: %s)', async failInventory => {
+        machineState.failInventoryAfterAcknowledgement = failInventory;
         confirmSpy.mockResolvedValueOnce(true);
         machineState.settings = { providerSettingsV1: ProviderSettingsV1Schema.parse({
             ...DEFAULT_PROVIDER_SETTINGS_V1,
@@ -668,14 +681,17 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         });
 
         expect(confirmSpy).not.toHaveBeenCalled();
-        expect((await readVisibleMachine())?.revokedAt).toBeGreaterThan(0);
+        expect(machineState.currentMachine.revokedAt).toBeGreaterThan(0);
+        if (failInventory) await vi.waitFor(() => expect(machineState.failedInventoryReads).toBeGreaterThan(0));
+        else await vi.waitFor(async () => expect((await readVisibleMachine())?.revokedAt).toBeGreaterThan(0));
         const saved = machineState.providerCatalog!;
         expect(saved.machineGrants.map(grant => grant.machineId)).toEqual(['machine-2']);
         expect(machineState.providerCatalogWrites).toHaveLength(1);
         expect(machineState.requests.find(request => request.path.endsWith('/revoke'))).toMatchObject({ method: 'POST' });
     });
 
-    it('keeps the user on the screen and explains retry when Provider cleanup remains pending', async () => {
+    it.each([false, true])('explains cleanup retry after acknowledged Remove (inventory failure: %s)', async failInventory => {
+        machineState.failInventoryAfterAcknowledgement = failInventory;
         machineState.settings = { providerSettingsV1: ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
             connections: [{ v: 1, id: 'pc_a', source: { kind: 'contribution', contributionKey: 'plugin/gateway' },
                 role: 'default', displayName: 'Gateway', displayNameMode: 'automatic', revision: 0, createdAt: 1, updatedAt: 1 }],
@@ -701,13 +717,16 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
             'common.error',
             'settingsProviders.errors.machineCleanupPendingDescription',
         );
-        expect((await readVisibleMachine())?.revokedAt).toBeGreaterThan(0);
+        expect(machineState.currentMachine.revokedAt).toBeGreaterThan(0);
+        if (failInventory) await vi.waitFor(() => expect(machineState.failedInventoryReads).toBeGreaterThan(0));
+        else await vi.waitFor(async () => expect((await readVisibleMachine())?.revokedAt).toBeGreaterThan(0));
         expect(machineState.providerCatalog!.machineGrants).toHaveLength(1);
         expect(routerMock.replace).not.toHaveBeenCalled();
 
         const retryItem = findRemoveMachineButton(screen);
         expect(retryItem.disabled).toBe(false);
         machineState.settingsWriteFailure = false;
+        machineState.failInventoryAfterAcknowledgement = false;
         await act(async () => {
             await retryItem.onPress();
             await vi.waitFor(() => expect(routerMock.replace).toHaveBeenCalledWith('/settings/machines'));

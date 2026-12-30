@@ -93,7 +93,7 @@ describe('ItemGroup page presentation', () => {
     });
 
     it.each([
-        { width: 390, texts: ['Agents', 'What sessions here can run', 'ROW'] },
+        { width: 390, texts: ['Agents', 'ROW'] },
         { width: 912, texts: ['Agents', 'what sessions here can run', 'ROW'] },
     ])('keeps an inline description beside the title only where the $width px column has room (R4-12)', async ({ width, texts }) => {
         const { ItemGroup } = await import('./ItemGroup');
@@ -107,8 +107,8 @@ describe('ItemGroup page presentation', () => {
                 </PageFrameWidthsContext.Provider>
             </ListPresentationProvider>,
         );
-        // A phone column has no room for the phrase beside the title: it would wrap onto a line of its own, lower-case.
-        // There it reads as the section's description, a sentence under the title.
+        // A phone column has no room for the phrase beside the title: the section is its title and count alone there
+        // (labs machine-surfaces b1, b3, b4 at 390).
         expect(textsInOrder(screen)).toEqual(texts);
     });
 

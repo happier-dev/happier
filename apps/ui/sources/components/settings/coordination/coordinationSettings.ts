@@ -4,6 +4,12 @@ import { defineSettingsPage } from '@/components/settings/catalog/settingDeclara
 export const COORDINATION_SETTINGS = defineSettingsPage({
     pageId: 'coordination',
     sections: {
+        whileAgentsWork: {
+            titleKey: 'leveledSettings.whileAgentsWork',
+            settings: {
+                helperQuietReport: {},
+            },
+        },
         newCoordinatorDefaults: {
             settings: {
                 newCoordinatorRole: {},

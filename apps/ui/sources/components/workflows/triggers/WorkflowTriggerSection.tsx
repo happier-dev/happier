@@ -1,20 +1,23 @@
 import * as React from 'react';
+import { useRouter } from 'expo-router';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { createWorkflowActionTriggerEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { createWorkflowActionTriggerEventDeclarationV1, readWorkflowSessionAttentionEventDeclarationV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { WorkflowRunsOnTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
-import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWorkflowPullRequestPolicyV1, type WorkflowDefinitionV1, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { formatAutomationSourceRemoval } from '@/components/automations/list/automationListFormatting';
+import { formatAutomationSourceRemoval, formatAutomationSourceStatusCode } from '@/components/automations/list/automationListFormatting';
+import { MCP_EVENT_SOURCE_UNAVAILABLE, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
+import { useMcpServerCatalogForServer } from '@/components/settings/mcpServers/useMcpServersSettings';
+import { readMcpTriggerDeclaration } from './mcpTriggerDeclaration';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Text } from '@/components/ui/text/Text';
-import { usePresetMachine } from '@/components/settings/machines/managed/usePresetMachine';
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { WorkflowSentenceWhereStatusPlace } from '@/components/workflows/sentence/workflowSentenceWhereStatus';
 import { Typography } from '@/constants/Typography';
@@ -26,13 +29,14 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { t } from '@/text';
 import { resolvePluginEventSourceFailureCopy, resolvePluginExecutionOriginReasonDetail } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { Modal } from '@/modal';
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { readUnreadSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -44,13 +48,21 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import {
     formatScheduledRunQualifier,
     formatSessionLifecycleScope,
+    formatTriggerSetSentence,
     formatTriggerSummary,
     readNextScheduledRunRefreshAtMs,
 } from './formatTriggerSummary';
 import { useSessionLifecycleScopeNames } from './useSessionLifecycleScopeNames';
 import { readOfflineTriggerEventName } from './readOfflineTriggerEventName';
 import { readTriggerScheduleHold } from './scheduleHoldPresentation';
-import { isSessionLifecycleWhen, carryPullRequestApprovalProfile, readScheduleWhen, readTriggerWhen, type TriggerWhenValue } from './sessionTriggerForm';
+import {
+    carryPullRequestApprovalProfile,
+    isSessionLifecycleWhen,
+    projectSessionTriggerWorkflowInputFields,
+    readScheduleWhen,
+    readTriggerWhen,
+    type TriggerWhenValue,
+} from './sessionTriggerForm';
 import { presentSpentOnceSchedule } from './triggerSchedule';
 import { FieldSelect } from './TriggerPopover';
 import { TriggerApprovalHostContext } from './triggerApprovalHost';
@@ -60,16 +72,19 @@ import { TriggerSetOffCard } from './TriggerSetOffCard';
 import { TriggerTurnOffPendingCard } from './TriggerTurnOffPendingCard';
 import { TriggerCustodyAction, TriggerCustodyItem, TriggerSavedOlderLine, useTriggerPresetCustody, type TriggerCustody } from './TriggerArmCustodyRow';
 import { TriggerRow } from './TriggerRow';
+import { bringsPullRequestFiles, WorkflowTriggerResultRow, WorkflowTriggerTestsRow } from './WorkflowTriggerTestsRow';
 import { EnvironmentTriggerController, TriggerRunsOnRow } from './TriggerRunsOnRow';
 import { useWorkflowDefinitionLibrary } from '../library/workflowLibraryReads';
 import { describeWorkflowOperationProblem, formatWorkflowVisibilityTeamFailure } from '../presentation/workflowProblemPresentation';
 import { isWorkflowPersonInput } from '../presentation/workflowBuiltinInputPresentation';
+import { WorkflowRunComputerLine } from '../presentation/WorkflowRunComputerLine';
+import { readWorkflowRunPresetPlacement } from '../presentation/workflowRunComputer';
 import { WorkflowTriggerRunHistory } from './WorkflowTriggerRunHistory';
 import { resolveTriggerEditorHref } from './triggerEditorDestination';
 import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { ScheduledQueryEstimateRows } from './ScheduledQueryEstimateRows';
 import type { WorkflowTriggerEditing, WorkflowTriggerScheduleModes } from './useWorkflowTriggerEditing';
-import { useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
+import { useWorkflowTriggerEventMachine, useWorkflowTriggerEventOptions } from './useWorkflowTriggerEventOptions';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { formatWorkflowMachineEventTitle } from '../events/workflowEventFacts';
 import { describeLegacyTriggerSet } from './sessionTriggerGroups';
@@ -79,9 +94,11 @@ import { useWorkflowRunVisibility } from '../run/useWorkflowRunVisibility';
 import {
     editWorkflowTriggerDraft,
     hasNoAssignedComputer,
+    readWorkflowTriggerRunsOn,
     isSameWorkflowTriggerPlace,
     isWorkflowTriggerDraftDirty,
     projectWorkflowTriggerRows,
+    type WorkflowScheduleTrigger,
     type WorkflowTriggerDraft,
     type WorkflowTriggerRowModel,
     type WorkflowTriggerSetContextDraft,
@@ -96,6 +113,7 @@ import {
     readWorkflowTriggerStartId,
     readWorkflowTriggerStartDetailGlyph,
     removeWorkflowTriggerRow,
+    REPOSITORY_PULL_REQUEST_EVENT_REF,
     type WorkflowTriggerIncomplete,
     type WorkflowTriggerRowRef,
     type WorkflowTriggerStartContext,
@@ -111,6 +129,8 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 const EMPTY_INPUTS: Readonly<Record<string, JsonValue>> = {};
 
 const styles = StyleSheet.create((theme) => ({
+    /** Clear of the sentence's chips above it. */
+    sentenceTests: { paddingTop: theme.space.s8 },
     setInputs: { paddingBottom: theme.space.s12 },
     /** A hairline between triggers, and above Add a trigger (lab `trig-card-two`). */
     rule: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
@@ -130,7 +150,7 @@ const styles = StyleSheet.create((theme) => ({
     addNoteStacked: { textAlign: 'left' },
 }));
 
-type WorkflowTriggerRoleDefinition = WorkflowRoleDefinition | undefined;
+type WorkflowTriggerDefinition = (WorkflowRoleDefinition & Pick<WorkflowDefinitionV1, 'pullRequests'>) | undefined;
 const subscribeToNoDefinition = () => () => {};
 const TRUE_STEPS_UNSAVED = createWorkflowEditorReadable(true);
 const FALSE_STEPS_UNSAVED = createWorkflowEditorReadable(false);
@@ -165,6 +185,7 @@ export type WorkflowTriggerSectionProps = Readonly<{
     workflowDefinitionId?: string;
     /** This Account's trigger set on this workflow, as last read; `null` with none. */
     set: WorkflowTriggerSetV1 | null;
+    sessionRows?: WorkflowTriggerEditing['sessionRows'];
     draft: WorkflowTriggerDraft;
     onChangeDraft: (next: WorkflowTriggerDraft) => void;
     /** The editor owns mode choices across its card and sentence presentations; standalone hosts keep them here. */
@@ -184,13 +205,15 @@ export type WorkflowTriggerSectionProps = Readonly<{
     whereSummary: string | null;
     /** The workflow's declared inputs, each "Same for all triggers" on the set (03 §5.3). */
     inputs: readonly WorkflowInputDefinition[];
-    definition?: WorkflowTriggerRoleDefinition;
+    definition?: WorkflowTriggerDefinition;
     /** The editor's existing draft source, consumed by the set's Roles and scheduled Query estimates. */
-    definitionSource?: WorkflowEditorReadable<WorkflowTriggerRoleDefinition>;
+    definitionSource?: WorkflowEditorReadable<WorkflowTriggerDefinition>;
     /** `card` (default): the When card's rows. `sentence`: the Sentence view's When clause (round 1116c). */
     presentation?: 'card' | 'sentence';
     /** A resource host ("Automate this…"): its own starts lead every start menu (Q5). */
     startContext?: WorkflowTriggerStartContext;
+    /** What keeps this Workflow's enabled triggers from starting it, with its one step: shown while there is one. */
+    scheduleNotice?: React.ReactNode;
     /**
      * The editor's incomplete triggers (`useWorkflowTriggerEditing`), so the card and the sentence show the
      * same ones. A host with one presentation may leave them here.
@@ -265,18 +288,13 @@ function readFolderTriggerHeadline(trigger: WorkflowTriggerRowModel['trigger'], 
         ? formatTriggerSummary(trigger, { form: 'clause' }) : undefined;
 }
 
-/**
- * Schedule and lifecycle starts expose no browsable Event payload. Lifecycle filter facts decide
- * matching; declared Workflow inputs are admitted separately and remain available to steps.
- */
+/** Schedules and lifecycle starts without an event declaration expose no browsable payload. */
 function hasNoBrowsableEventPayload(when: TriggerWhenValue | null): boolean {
     return when !== null && (when.kind === 'schedule' || isSessionLifecycleWhen(when));
 }
 
 /** The opened folder source is private to this editor and bound to the saved trigger revision. */
-function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, accountLifetime: ServerAccountScopeLifetime | null | undefined) {
-    const activeLifetime = useActiveServerAccountScopeLifetime();
-    const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
+function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, lifetime: ServerAccountScopeLifetime | null) {
     const automationId = set?.automationId;
     const savedTriggers = set?.triggers;
     const candidates = React.useMemo(() => automationId === undefined ? [] : (savedTriggers ?? []).flatMap(trigger =>
@@ -310,8 +328,16 @@ function useSavedFolderEditSeeds(set: WorkflowTriggerSetV1 | null, accountLifeti
  * (constant inputs, Roles, Visible to) follows the triggers.
  */
 export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): React.ReactElement {
+    const router = useRouter();
+    const readPreviewDefinition = useEventCallback(() => props.definitionSource?.get() ?? props.definition);
     const rows = React.useMemo(() => projectWorkflowTriggerRows(props.set, props.draft), [props.draft, props.set]);
-    const folderSeeds = useSavedFolderEditSeeds(props.set, props.accountLifetime);
+    const schedules = React.useMemo(() => {
+        const schedules = rows.map(row => row.schedule?.schedule);
+        return schedules.every(schedule => schedule !== undefined) ? schedules : undefined;
+    }, [rows]);
+    const activeLifetime = useActiveServerAccountScopeLifetime();
+    const lifetime = props.accountLifetime === undefined ? activeLifetime : props.accountLifetime;
+    const folderSeeds = useSavedFolderEditSeeds(props.set, lifetime);
     const folderSeedForRow = (row: WorkflowTriggerRowModel) => {
         if (row.kind !== 'saved' || row.changed || row.trigger.kind !== 'pluginEvent' || !('revision' in row.trigger)) return undefined;
         const seed = folderSeeds?.get(row.triggerId);
@@ -324,6 +350,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             ? { ...row.trigger, displayLabel: seed.source.displayLabel } : row.trigger;
     };
     const hasSchedule = rows.some(row => row.schedule !== null);
+    const scheduledRuns = hasSchedule && rows.every(row => !row.enabled || row.schedule !== null);
     const definitionIds = React.useMemo(() => props.workflowDefinitionId ? [props.workflowDefinitionId] : [], [props.workflowDefinitionId]);
     const shared = useWorkflowDefinitionLibrary({ enabled: definitionIds.length > 0, definitionIds, accountLifetime: props.accountLifetime });
     const sharedTriggers = shared.definitions.flatMap(definition => definition.triggers.flatMap(trigger =>
@@ -355,7 +382,12 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const scheduleAnchor = React.useRef<View>(null);
     // The plugin Event catalog is read once a menu that lists it opens, or while a plugin trigger shows.
     const [catalogDemanded, setCatalogDemanded] = React.useState(false);
-    const demandCatalog = React.useCallback((open: boolean) => { if (open) setCatalogDemanded(true); }, []);
+    const repositoryFile = props.startContext?.repositoryFile;
+    const githubRepository = repositoryFile?.githubRepository ?? null;
+    // The pull requests are those of the checkout this file is in, so the setup opens on its repository.
+    const repositoryEventSeed = React.useMemo(() => githubRepository === null ? undefined
+        : { eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF, setupInput: { repository: githubRepository } }, [githubRepository]);
+    const demandCatalog = React.useCallback((open: boolean) => { if (open && !repositoryFile) setCatalogDemanded(true); }, [repositoryFile]);
     const compact = useViewportClass() === 'compact';
     const { theme } = useUnistyles();
 
@@ -393,17 +425,15 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const deploymentEnvironment = props.set?.deploymentEnvironment;
     // The editor's Where never reaches a saved set by itself, so a set without a computer asks for one.
     const needsComputer = props.draft.context?.project === undefined && hasNoAssignedComputer(props.set);
-    const runsOn = deploymentEnvironment
-        ? props.set?.project ?? null
-        : props.draft.context?.project ?? props.set?.project ?? (needsComputer ? null : props.whereTarget);
-    const runsOnDiffers = props.set?.executionPlacement === 'cloud' || needsComputer || (runsOn !== null
-        && (props.whereTarget === null || !isSameWorkflowTriggerPlace(runsOn, props.whereTarget)));
+    const runsOn = readWorkflowTriggerRunsOn(props.set, props.draft, props.whereTarget);
+    const runsOnDiffers = !repositoryFile && (props.set?.executionPlacement === 'cloud' || needsComputer || (runsOn !== null
+        && (props.whereTarget === null || !isSameWorkflowTriggerPlace(runsOn, props.whereTarget))));
     const custody = useTriggerPresetCustody({
         accountLifetime: props.accountLifetime,
         // Read once there is a trigger, or one is about to be added.
         target: rows.length > 0 || pending.length > 0 || catalogDemanded ? runsOn : null,
         // A save arms only a set that is on; a set that is off says nothing keeps its access.
-        off: props.set?.enabled === false || !rows.some(row => row.enabled),
+        off: !rows.some(row => row.effectiveEnabled),
         arming: props.draft.context?.project === undefined ? props.set?.arming : undefined,
         outdated: props.set?.armedWorkflowOutdated,
         kept: props.set ?? undefined,
@@ -418,6 +448,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const rowWhens = rows.map((row) => edits[row.key] ?? rowWhen(row, props.set, props.draft, scheduleModes[row.key] === true));
     const showsEvent = [...rowWhens, ...pending.map((item) => item.when)].some((when) => when?.kind === 'pluginEvent');
     const bringsSession = rowWhens.every((when) => when !== null && isSessionLifecycleWhen(when));
+    const startWhens = [...rowWhens, ...pending.map((item) => item.when)];
     const runsBeforeActions = rowWhens.some((when) => when?.kind === 'action' && when.phase === 'before');
     // The Home decides at write whether a before-trigger reaches other people's Actions (R22); until it says so
     // (a new trigger, no subject, a subject the author only views) it runs on the author's own Actions.
@@ -426,9 +457,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             || ('reachesOthers' in row.trigger && row.trigger.reachesOthers === true));
     const catalogNeeded = catalogDemanded || showsEvent;
     // Where the Workflow names a saved cloud computer alone, that preset's own computer has the plugins.
-    const presetId = runsOn?.machineId === undefined && runsOn?.sessionPlacement?.kind === 'preset' ? runsOn.sessionPlacement.presetId : null;
-    const presetMachine = usePresetMachine(serverId, catalogNeeded ? presetId : null);
-    const eventMachineId = placement.machineId ?? (presetMachine?.kind === 'machine' ? presetMachine.machineId : null);
+    const { presetId, presetMachine, eventMachineId } = useWorkflowTriggerEventMachine(serverId, runsOn, catalogNeeded);
     const waitingMachine = useWaitingMachine(serverId, catalogNeeded ? eventMachineId : null);
     const catalog = useWorkflowTriggerEventOptions({ serverId, machineId: eventMachineId, accountLifetime: props.accountLifetime, enabled: catalogNeeded });
     const startOptions = React.useMemo(() => buildWorkflowTriggerStartOptions(catalog.events, undefined, props.startContext),
@@ -446,7 +475,21 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         : machineNamesById[eventMachineId] ?? t('machine.unnamedMachine');
     const legacy = props.set ? describeLegacyTriggerSet(props.set,
         (id) => machineNamesById[id] ?? getMachineDisplayName({ id, absence: 'unlisted' })) : null;
-    const readState = props.status === 'ready' ? null : rows.length > 0 || legacy ? (
+    const linkedSessionAddresses = React.useMemo(() =>
+        props.sessionRows?.map(({ sessionId }) => ({ sessionId, serverId })) ?? [],
+    [props.sessionRows, serverId]);
+    const linkedSessionTitles = useSessionDisplayTitles(linkedSessionAddresses);
+    const sessionRows = props.sessionRows?.map(({ automationId, sessionId, trigger }, index) => {
+        const key = `${automationId}:${trigger.id}`;
+        const href = serverId ? resolveTriggerEditorHref({
+            serverId, automationId, triggerId: trigger.id, scopeSessionId: sessionId,
+        }) : null;
+        return <Item key={key} testID={`${props.testIDPrefix}-session-trigger:${key}`}
+            title={joinHappierFacts(formatTriggerSetSentence([trigger]),
+                linkedSessionTitles[index] ?? readUnreadSessionName())} dimmed={!trigger.enabled}
+            mode={href ? 'interactive' : 'info'} onPress={href ? () => router.push(href as never) : undefined} />;
+    }) ?? [];
+    const readState = props.status === 'ready' ? null : rows.length > 0 || sessionRows.length > 0 || legacy ? (
         <SurfaceFreshnessLine testID={`${props.testIDPrefix}-triggers-read`} busy={props.status === 'loading'}
             tone={props.status === 'failed' ? 'warning' : 'neutral'}
             reason={props.status === 'failed' ? t('workflows.triggers.section.loadFailed') : t('common.loading')}
@@ -482,6 +525,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                         }}
                     />
                 ))}
+                {sessionRows}
             </ItemGroup>
         );
     }
@@ -537,7 +581,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             failure,
         };
     };
-    const startTitle = (when: TriggerWhenValue) => readSelectedPluginStart(when)?.title
+    const startTitle = (when: TriggerWhenValue) => (repositoryFile ? undefined : readSelectedPluginStart(when)?.title)
         ?? startOptions.find((option) => option.id === readWorkflowTriggerStartId(when))?.title ?? '';
     // What the trigger set's Machine says about its plugin triggers; null once it has some to list.
     const catalogReason = catalogMachineName === null ? null
@@ -592,7 +636,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
     const ownNone = rows.length === 0 && pending.length === 0 && props.status === 'ready';
     const sharedSummaryError = shared.definitions.find(definition => definition.triggerSummaryErrorCode !== undefined)?.triggerSummaryErrorCode;
     const sharedSettled = definitionIds.length === 0 || (shared.status === 'loaded' && sharedSummaryError === undefined);
-    const nothingYet = ownNone && sharedTriggers.length === 0 && sharedSettled;
+    const nothingYet = ownNone && sessionRows.length === 0 && sharedTriggers.length === 0 && sharedSettled;
     const renderHistory = (row: WorkflowTriggerRowModel) => {
         const set = props.set;
         if (row.kind !== 'saved' || !set) return null;
@@ -601,20 +645,28 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             hold={set.enabled ? readTriggerScheduleHold(set, row.triggerId) : undefined}
             triggerName={formatTriggerSummary(row.trigger)} trigger={row.trigger} />;
     };
+    const readsMcpDeclaration = rows.some(row => row.kind === 'saved' && edits[row.key] === undefined
+        && row.trigger.kind === 'pluginEvent' && row.trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1);
+    const mcpCatalog = useMcpServerCatalogForServer(lifetime?.scope.serverId, readsMcpDeclaration, lifetime?.scope);
     const eventSourceIssues = rows.map((row, index) => {
         const when = rowWhens[index];
         const removal = when?.kind === 'pluginEvent' ? formatAutomationSourceRemoval(when.sourceStatus) : null;
         if (removal) return removal.hint;
         const trigger = row.trigger;
         if (row.kind !== 'saved' || edits[row.key] !== undefined || trigger.kind !== 'pluginEvent'
-            || !('observation' in trigger) || trigger.observation.kind === 'durablePush'
-            || eventMachineId === null || trigger.observation.watcher?.machineId !== eventMachineId
+            || !('observation' in trigger)) return undefined;
+        if (trigger.eventRef.pluginId === SEP3415_MCP_EVENTS_PLUGIN_ID_V1 && readMcpTriggerDeclaration(mcpCatalog, trigger).unavailable) {
+            return formatAutomationSourceStatusCode(MCP_EVENT_SOURCE_UNAVAILABLE) ?? t('automations.form.trigger.sourceUnavailable');
+        }
+        if (trigger.observation.kind === 'durablePush' || eventMachineId === null || trigger.observation.watcher?.machineId !== eventMachineId
             || catalog.status !== 'ready') return undefined;
         const { failure, missingInstallation } = catalog.readSelectedEvent(trigger.eventRef, trigger.observation.watcher);
         if (!failure) return undefined;
         return missingInstallation ? resolvePluginExecutionOriginReasonDetail('no_materialization')
             : resolvePluginEventSourceFailureCopy(failure) ?? t('automations.form.trigger.sourceUnavailable');
     });
+    const startNote = (when: TriggerWhenValue | null) => repositoryFile && when?.kind === 'pluginEvent'
+        ? { startNote: t('workflows.destination.repository.pullRequestNote') } : {};
     const blocks = [
         ...rows.map((row, index) => {
             const edited = edits[row.key];
@@ -636,11 +688,13 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     startOptions={when === null ? startOptions : buildWorkflowTriggerStartOptions(catalog.events,
                         { when, title: formatTriggerSummary(row.trigger, { form: 'name' }) }, props.startContext)}
                     onStartsOpenChange={demandCatalog}
+                    {...startNote(when)}
                     onSelectStart={(id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set))}
                     {...placement} eventMachineId={eventMachineId}
                     workspaceRefId={runsOn?.workspaceRefId}
                     accountLifetime={props.accountLifetime}
                     retainedEvent={props.retainedEvent}
+                    readPreviewDefinition={readPreviewDefinition}
                     eventSourceIssue={eventSourceIssues[index]}
                     sessionId={lifetimeSessionId}
                     sessionContext={sessionContext}
@@ -666,7 +720,8 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             <WorkflowTriggerBlock key={`new:${item.clientId}`} testID={`${props.testIDPrefix}-trigger:new:${item.clientId}`}
                 title={title} when={item.when} enabled={item.enabled ?? true} incomplete={incomplete} unsaved={unsaved} folderSetup={folderSetup}
                 startOptions={buildWorkflowTriggerStartOptions(catalog.events, { when: item.when, title }, props.startContext)}
-                initialEventSeed={item.eventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
+                initialEventSeed={item.eventSeed ?? repositoryEventSeed} initialEventEditSeed={item.eventEditSeed} nativeSourceName={nativeSourceName}
+                {...startNote(item.when)}
                 {...(incomplete || !(item.enabled ?? true) && cannotStart ? {} : { onToggleEnabled: () => setPending(current => current.map(candidate =>
                     candidate.clientId === item.clientId ? { ...candidate, enabled: !(candidate.enabled ?? true) } : candidate)) })}
                 onStartsOpenChange={demandCatalog}
@@ -678,18 +733,25 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         )),
         // Around each block: a phone's inspector hosts them outside this tree, where context from above would be lost.
     ].map((block) => <TriggerApprovalHostContext.Provider key={block.key} value={approvalHost}>{block}</TriggerApprovalHostContext.Provider>);
+    const testsRow = <WorkflowTriggerSetTests {...props} pullRequests={startWhens.some(bringsPullRequestFiles)}
+        otherStarts={startWhens.some((when) => !bringsPullRequestFiles(when))} sharedByTriggers={startWhens.length > 1} />;
     const catalogWait = catalog.status === 'ready' ? null : renderCatalogWait(`${props.testIDPrefix}-triggers-add-source`);
-    const addFooter = catalogWait !== null ? <View style={styles.menuFootLine}>{catalogWait}</View> : catalogMachineName === null ? undefined : (
+    const addFooter = repositoryFile ? undefined : catalogWait !== null ? <View style={styles.menuFootLine}>{catalogWait}</View> : catalogMachineName === null ? undefined : (
         <Text testID={`${props.testIDPrefix}-triggers-add-source`} style={styles.menuFoot}>
             {catalogReason ?? t('workflows.triggers.card.pluginTriggersOn', { count: catalog.events.length, machine: catalogMachineName })}
         </Text>
     );
-    const usesAttachedScheduleSettings = props.presentation === 'sentence'
-        && lifetimeSessionId === undefined && props.set?.deploymentEnvironment === undefined;
+    // A new schedule's Settings say where it runs, from the Canvas and from the List (a phone's own view) alike.
+    const scheduleSettingsRunsOn = !repositoryFile && lifetimeSessionId === undefined && props.set?.deploymentEnvironment === undefined;
+    const visibleTeamId = props.draft.context?.visibleTeamId === undefined ? props.set?.context?.visibleTeamId : props.draft.context.visibleTeamId;
+    const allowRestrictedSchedule = scheduleSettingsRunsOn && hasSchedule && !visibleTeamId
+        && rows.every(row => !row.enabled || row.schedule !== null)
+        && pending.every(item => item.enabled === false || item.when.kind === 'schedule');
+    const usesAttachedScheduleSettings = props.presentation === 'sentence' && scheduleSettingsRunsOn;
     const addStart = (id: string, openSettings?: (key: string) => void) => {
         const when = createWorkflowTriggerStartWhen(id, null, props.startContext);
         if (when === null) return;
-        if (when.kind === 'schedule' && lifetimeSessionId === undefined
+        if (when.kind === 'schedule' && lifetimeSessionId === undefined && !repositoryFile
             && (!usesAttachedScheduleSettings || runsOn === null)) {
             setScheduleSetup({ openSettings });
             return;
@@ -727,6 +789,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
         set={props.set} accountLifetime={props.accountLifetime} />
         : props.set?.enabled === false ? <TriggerSetOffCard testID={`${props.testIDPrefix}-triggers-off`}
             set={props.set} accountLifetime={props.accountLifetime} onRetry={props.onRetry} /> : null;
+    const scheduleNotice = setStateCard === null && rows.some(row => (row.schedule !== null || repositoryFile) && row.effectiveEnabled) ? props.scheduleNotice ?? null : null;
     // Triggers in another set that run this workflow (a Team's, another Automation's) are read here with their
     // History, in the card and on the Canvas's Starts card alike.
     const sharedRows = sharedTriggers.map(trigger => {
@@ -757,6 +820,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     ? presentSpentOnceSchedule(row.trigger)?.line : undefined);
                 const trigger = triggerWithFolderLabel(row);
                 const summary = formatTriggerSummary(trigger);
+                const attentionEvent = edited === undefined ? readWorkflowSessionAttentionEventDeclarationV1(row.trigger) : undefined;
                 const folderHeadline = readFolderTriggerHeadline(row.trigger, edited);
                 const title = folderHeadline ?? (edited !== undefined ? startTitle(edited) : startId === null ? summary : startTitle(when!) || summary);
                 const historyHref = row.kind === 'saved' && row.trigger.kind === 'pluginEvent' && props.set && serverId
@@ -767,7 +831,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                     // A session event's summary is its start again ("When a turn ends"), so the chip says where it listens,
                     // from the trigger's stored subject: "When a session finishes a turn in any session" (NF-29).
                     ...(startId !== null && row.trigger.kind === 'sessionLifecycle'
-                        ? when?.kind === 'turnEnds' && when.sourceTurnId !== undefined
+                        ? when !== null && isSessionLifecycleWhen(when) && when.sourceTurnId !== undefined
                             ? { detail: t('workflows.triggers.card.howOftenKind.thisTurn') }
                             : (({ word, title: scope }) => ({ detail: scopeName(lifecycleSubject(when)) ?? scope,
                                 detailWord: t(`workflows.sentence.${word}`) }))(formatSessionLifecycleScope(lifecycleSubject(when)))
@@ -779,19 +843,21 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                 : summary === title || row.trigger.kind === 'runLifecycle' ? t('workflows.page.inspector.options') : summary }),
                     onSelectStart: (id) => selectStart(when, id, (next) => editRow(row, next), savedRowWhen(row, props.set)),
                     onRemove: () => removeRow(row),
-                    payloadless: hasNoBrowsableEventPayload(when),
+                    payloadless: attentionEvent === undefined && hasNoBrowsableEventPayload(when),
                     bringsSession: when !== null && isSessionLifecycleWhen(when),
-                    readInputSchema: () => readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
+                    readInputSchema: () => attentionEvent?.payloadSchema ?? readTriggerInputSchema(when, edited === undefined ? row.payloadSchema : undefined),
                     renderOutput: () => renderHistory(row),
                     historyHref,
                     renderRows: () => <>
                         {row.enabled && row.kind === 'saved' && row.trigger.kind === 'schedule' && shownCustody?.savedOlder
                             ? <TriggerSavedOlderLine testID={`${props.testIDPrefix}-trigger:${row.key}-saved-older`} change={shownCustody.savedOlder} /> : null}
                         {blocks[index]}
-                        {when?.kind === 'schedule' && row.kind === 'new' && usesAttachedScheduleSettings
+                        {when?.kind === 'schedule' && row.kind === 'new' && scheduleSettingsRunsOn
                             ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                                 runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                                 copyOnceScheduleWarning
+                                scheduledRuns
+                                allowRestrictedSchedule={allowRestrictedSchedule}
                                 onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null}
                     </> };
             }),
@@ -803,22 +869,33 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 readInputSchema: () => readTriggerInputSchema(item.when),
                 renderRows: () => blocks[rows.length + index] })),
     ] : [];
+    // The runs-on row says it where it is shown; without that row this is the only place that names what a trigger's Runs cost.
+    const eachRunPlacement = rows.length > 0 ? readWorkflowRunPresetPlacement(runsOn) : null;
+    const eachRunCost = eachRunPlacement ? <View style={styles.runsOn}>
+        <WorkflowRunComputerLine testID={`${props.testIDPrefix}-trigger-computer-cost`} placement={eachRunPlacement} scheduled={scheduledRuns} /></View> : null;
+    const setInputs = rows.length > 0
+        ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} schedules={schedules}
+            nextRunAt={rows.length === 1 && props.set?.enabled ? readNextRunAt(rows[0]!) : null} />
+        : null;
     if (props.presentation === 'sentence') {
         return (
             <View ref={scheduleAnchor} collapsable={false}>
                 <WorkflowTriggerSentenceLines testIDPrefix={props.testIDPrefix} lines={lines} startOptions={startOptions}
-                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter} hideEmptyPrompt={sharedReadFailure !== null}
-                    status={props.status === 'failed' ? readState : setStateCard ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody}
+                    onAdd={addStart} onStartsOpenChange={demandCatalog} addFooter={addFooter} hideEmptyPrompt={sessionRows.length > 0 || sharedReadFailure !== null}
+                    status={props.status === 'failed' ? readState : setStateCard ?? <WorkflowTriggerSentenceStatus testIDPrefix={props.testIDPrefix} custody={shownCustody} notice={scheduleNotice}
                         pendingReason={pendingReason} pendingWait={pendingRows.some(row => row.item.when.kind === 'pluginEvent' && row.item.nativeEvent === undefined && row.incomplete)
                             ? renderCatalogWait(`${props.testIDPrefix}-triggers-pending-reason`) : null} />} editable />
                 {controllerField ?? (rows.length > 0 && runsOnDiffers
                     ? <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                         runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                         copyOnceScheduleWarning={hasSchedule}
-                        onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : null)}
-                {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
-                {sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
-                    <ItemGroup header="none" surface="none">{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
+                        scheduledRuns={scheduledRuns}
+                        allowRestrictedSchedule={allowRestrictedSchedule}
+                        onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} /> : eachRunCost)}
+                {setInputs}
+                {rows.length > 0 ? testsRow : null}
+                {sessionRows.length === 0 && sharedRows.length === 0 && sharedReadFailure === null && rows.length === 0 ? null : (
+                    <ItemGroup header="none" surface="none">{sessionRows}{sharedRows}{sharedReadFailure}{rows.length === 0 ? null
                         : <WorkflowTriggerAudienceRow {...props} />}</ItemGroup>
                 )}
                 {queryEstimates}
@@ -826,7 +903,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             </View>
         );
     }
-    const after = sharedTriggers.length > 0 || sharedReadFailure !== null || rows.length > 0;
+    const after = sessionRows.length > 0 || sharedRows.length > 0 || sharedReadFailure !== null || rows.length > 0;
     const inspected = inspector === null ? undefined : lines.find(line => line.key === inspector.key);
     return (
         // Rows only: the editor's "When it runs" card owns the title and the one-sentence summary. The
@@ -835,7 +912,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
             <WorkflowTriggerBeforeGroup testIDPrefix={props.testIDPrefix} readState={readState}
                 hasRows={rows.length > 0} stepsUnsaved={props.stepsUnsaved} stepsUnsavedSource={props.stepsUnsavedSource} />
             {nothingYet ? (
-                <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t('workflows.triggers.card.empty')}</Text>
+                <Text testID={`${props.testIDPrefix}-triggers-empty`} style={styles.empty}>{t(repositoryFile ? 'workflows.destination.repository.scheduleEmpty' : 'workflows.triggers.card.empty')}</Text>
             ) : null}
             {blocks.map((block, index) => index === 0 ? block : <View key={`rule:${index}`} style={styles.rule}>{block}</View>)}
             {inspector === null || inspected === undefined ? null : <WorkflowTriggerInspector
@@ -846,12 +923,17 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                 <WorkflowTriggerRunsOnRow testIDPrefix={props.testIDPrefix} accountLifetime={props.accountLifetime}
                     runsOn={runsOn} whereTarget={props.whereTarget} executionPlacement={props.set?.executionPlacement}
                     copyOnceScheduleWarning={hasSchedule}
+                    scheduledRuns={scheduledRuns}
+                    allowRestrictedSchedule={allowRestrictedSchedule}
                     onChange={(project) => change(editWorkflowTriggerDraft(props.draft, { kind: 'setContext', context: { project } }))} />
-            ) : null)}
+            ) : eachRunCost)}
             {setStateCard ?? <WorkflowTriggerCustodyField testIDPrefix={props.testIDPrefix} custody={shownCustody} />}
-            {rows.length > 0 ? <WorkflowTriggerSetInputs {...props} machineId={runsOn?.machineId ?? null} bringsSession={bringsSession} /> : null}
+            {scheduleNotice}
+            {setInputs}
+            {rows.length > 0 ? testsRow : null}
             {after ? (
                 <ItemGroup header="none" surface="none">
+                    {sessionRows}
                     {sharedRows}
                     {sharedReadFailure}
                     {rows.length === 0 ? null : (
@@ -870,13 +952,14 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                             testID: `${props.testIDPrefix}-triggers-add:${option.id}`,
                             title: option.title,
                             subtitle: option.description,
+                            searchText: option.searchText,
                             category: option.group,
                             icon: option.glyph ? <Icon name={option.glyph} size={ICON_SIZE.xs} color={theme.colors.text.secondary} /> : undefined,
                         }))}
                         showCategoryTitles
                         showEdgeIndicators={false}
                         footer={addFooter}
-                        search
+                        search={!repositoryFile}
                         searchPlaceholder={t('workflows.triggers.card.searchTriggers')}
                         emptyLabel={t('workflows.triggers.card.noTriggersFound')}
                         placement="bottom"
@@ -892,8 +975,7 @@ export function WorkflowTriggerSection(props: WorkflowTriggerSectionProps): Reac
                                     testID={`${props.testIDPrefix}-triggers-add`}
                                     accessibilityRole="button"
                                     accessibilityLabel={t('workflows.triggers.card.add')}
-                                    expanded={open}
-                                    hasPopup="menu"
+                                    expanded={open} hasPopup="menu"
                                     onPress={toggle}
                                     style={(state) => [styles.addAction, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
@@ -998,6 +1080,17 @@ function WorkflowTriggerAudienceRow(props: WorkflowTriggerSectionProps): React.R
     );
 }
 
+/** Which of a suite's tests these triggers run, and that a pull request gets the result; an ordinary Workflow has neither row. */
+function WorkflowTriggerSetTests(props: WorkflowTriggerSectionProps & Pick<React.ComponentProps<typeof WorkflowTriggerTestsRow>, 'pullRequests' | 'otherStarts' | 'sharedByTriggers'>) {
+    const definition = useTriggerSetDefinition(props);
+    const saysResult = props.pullRequests && definition?.purpose !== undefined && readWorkflowPullRequestPolicyV1(definition.pullRequests).posts;
+    if (!definition || (definition.purpose !== 'suite' && !saysResult)) return null;
+    return <View style={props.sharedByTriggers ? [styles.rule, styles.runsOn] : props.presentation === 'sentence' ? styles.sentenceTests : undefined}>
+        {definition.purpose === 'suite' ? <WorkflowTriggerTestsRow {...props} definition={definition} /> : null}
+        {saysResult ? <WorkflowTriggerResultRow testIDPrefix={props.testIDPrefix} policy={definition.pullRequests} /> : null}
+    </View>;
+}
+
 /** The Workflow as the editor holds it now. */
 function useTriggerSetDefinition(props: Pick<WorkflowTriggerSectionProps, 'definition' | 'definitionSource'>) {
     const readDefinition = () => props.definitionSource?.get() ?? props.definition;
@@ -1009,6 +1102,9 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
     machineId: string | null;
     /** Every trigger in the set brings its own Session, which wins over a value given here. */
     bringsSession: boolean;
+    schedules?: readonly WorkflowScheduleTrigger['schedule'][];
+    /** The one saved schedule's next date; several triggers have no single one. */
+    nextRunAt: number | null;
 }>): React.ReactElement | null {
     const values: Readonly<Record<string, JsonValue>> = props.draft.context?.inputs ?? props.set?.context?.inputs ?? EMPTY_INPUTS;
     // Text as it was typed, so a value that can't be used yet stays in its field.
@@ -1022,8 +1118,8 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
         const entry = textEntries[input.name];
         return entry?.valueType === input.valueType ? [[input.name, entry.text] as const] : [];
     })), [inputs, textEntries]);
-    const fields = React.useMemo(() => projectWorkflowRunInputFields({ inputs, definition, values, rawTextValues }),
-        [inputs, definition, values, rawTextValues]);
+    const fields = React.useMemo(() => projectSessionTriggerWorkflowInputFields({ inputs, definition, values, rawTextValues, schedules: props.schedules }),
+        [inputs, definition, values, rawTextValues, props.schedules]);
     if (!fields.some(field => isWorkflowPersonInput(field.definition))) return null;
     const changeValue = (name: string, value: JsonValue | undefined) => {
         const { [name]: _previous, ...rest } = values;
@@ -1033,7 +1129,7 @@ function WorkflowTriggerSetInputs(props: WorkflowTriggerSectionProps & Readonly<
     return (
         <View style={styles.setInputs}>
             <React.Suspense fallback={null}>
-                <LazyWorkflowRunInputs flush fields={fields} values={values} rawTextValues={rawTextValues} pending={false}
+                <LazyWorkflowRunInputs flush fields={fields} nextRunAt={props.nextRunAt} values={values} rawTextValues={rawTextValues} pending={false}
                     machineId={props.machineId} serverId={props.accountLifetime?.scope.serverId ?? null}
                     prefix={`${props.testIDPrefix}-trigger-input`}
                     onChangeText={(name, text) => {
@@ -1062,10 +1158,10 @@ type WorkflowTriggerCustodyProps = Readonly<{ testIDPrefix: string; custody: Tri
  * holds a choice for the person or a step can't run there, and the warning that runs use an older save.
  * The card states the custody in every case.
  */
-function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string; pendingWait: React.ReactElement | null }>) {
+function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Readonly<{ pendingReason: string; pendingWait: React.ReactElement | null; notice: React.ReactNode }>) {
     const custody = props.custody?.action || props.custody?.cannotStart ? props.custody : null;
     const savedOlder = props.custody?.savedOlder;
-    if (!props.pendingReason && !props.pendingWait && !custody && !savedOlder) return null;
+    if (!props.pendingReason && !props.pendingWait && !custody && !savedOlder && !props.notice) return null;
     return (
         <WorkflowSentenceWhereStatusPlace>
             {props.pendingWait ?? (props.pendingReason ? <Text testID={`${props.testIDPrefix}-triggers-pending-reason`} style={styles.pendingReason}>{props.pendingReason}</Text> : null)}
@@ -1074,6 +1170,7 @@ function WorkflowTriggerSentenceStatus(props: WorkflowTriggerCustodyProps & Read
                 <TriggerCustodyItem testID={`${props.testIDPrefix}-trigger-custody`} custody={custody} />
             </ItemGroup></ListPresentationProvider> : null}
             {savedOlder ? <TriggerSavedOlderLine testID={`${props.testIDPrefix}-trigger-saved-older`} change={savedOlder} /> : null}
+            {props.notice}
         </WorkflowSentenceWhereStatusPlace>
     );
 }
@@ -1113,11 +1210,15 @@ function WorkflowTriggerRunsOnRow(props: Readonly<{
     whereTarget: WorkflowTriggerProjectV1 | null;
     executionPlacement?: WorkflowTriggerSetV1['executionPlacement'];
     copyOnceScheduleWarning?: boolean;
+    scheduledRuns?: boolean;
+    allowRestrictedSchedule?: boolean;
     onChange: (project: WorkflowRunsOnTargetV1) => void;
 }>) {
     return <TriggerRunsOnRow testID={`${props.testIDPrefix}-trigger-runs-on`} accountLifetime={props.accountLifetime}
         target={props.runsOn} executionPlacement={props.executionPlacement} presentation="value" description=""
         copyOnceScheduleWarning={props.copyOnceScheduleWarning}
+        scheduledRuns={props.scheduledRuns}
+        allowRestrictedSchedule={props.allowRestrictedSchedule}
         onChange={props.onChange} onUseSame={props.whereTarget === null ? undefined : () => {
             if (props.whereTarget) props.onChange(props.whereTarget);
         }} />;

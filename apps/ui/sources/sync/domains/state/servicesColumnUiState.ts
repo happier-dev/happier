@@ -1,4 +1,4 @@
-import { createPersistentUiState, UiStatePersistenceError, usePersistentUiStateValue } from './persistentUiState';
+import { createPersistentUiState, usePersistentUiStateValue } from './persistentUiState';
 
 /** How the Services column groups what you run (owner 2026-11-16 10:20Z): flat, by Project, or by type. */
 export type ServicesColumnGrouping = 'all' | 'project' | 'type';
@@ -20,9 +20,5 @@ export function useServicesColumnGrouping(): ServicesColumnGrouping {
 }
 
 export function setServicesColumnGrouping(grouping: ServicesColumnGrouping): void {
-    try { servicesColumnState.set(GROUPING_KEY, grouping); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[services] The column grouping could not be kept on this device.');
-    }
+    servicesColumnState.set(GROUPING_KEY, grouping);
 }

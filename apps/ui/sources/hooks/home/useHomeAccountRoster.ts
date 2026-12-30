@@ -3,7 +3,7 @@ import type { HomeAccountRowV1 } from '@happier-dev/protocol/home/governance';
 
 import type { HomeActionFailure as HomeDomainFailure } from '@/sync/ops/home/homeActionOutcome';
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { loadMoreHomeAccountRoster, observeHomeAccountRoster, refreshHomeAccountRoster } from '@/sync/engine/home/governance/homeAccountRosterEngine';
+import { loadMoreHomeAccountRoster, observeHomeAccountRoster, refreshHomeAccountRoster, retryHomeAccountRoster } from '@/sync/engine/home/governance/homeAccountRosterEngine';
 import { getHomeAccountRosterSnapshot, subscribeHomeAccountRosterSnapshot, type HomeAccountRosterStatus } from '@/sync/store/home/governance/homeAccountRosterSnapshots';
 
 export type { HomeAccountRosterStatus } from '@/sync/store/home/governance/homeAccountRosterSnapshots';
@@ -15,8 +15,10 @@ export type HomeAccountRoster = Readonly<{
     status: HomeAccountRosterStatus;
     /** Retained across a failed page load so the list never blanks. */
     error: HomeDomainFailure | null;
+    cursor: string | null;
     hasMore: boolean;
     loadMore: () => void;
+    retry: () => void;
     reload: () => void;
 }>;
 
@@ -39,6 +41,10 @@ export function useHomeAccountRoster(scope: ServerAccountScope | null, enabled: 
         const current = createServerAccountScope(serverId, accountId);
         if (current) void loadMoreHomeAccountRoster(current);
     }, [serverId, accountId]);
+    const retry = React.useCallback(() => {
+        const current = createServerAccountScope(serverId, accountId);
+        if (current) void retryHomeAccountRoster(current);
+    }, [serverId, accountId]);
     const reload = React.useCallback(() => {
         const current = createServerAccountScope(serverId, accountId);
         if (current) void refreshHomeAccountRoster(current);
@@ -49,8 +55,10 @@ export function useHomeAccountRoster(scope: ServerAccountScope | null, enabled: 
         total: snapshot?.total ?? null,
         status: snapshot?.status ?? 'loading',
         error: snapshot?.error ?? null,
+        cursor: snapshot?.cursor ?? null,
         hasMore: snapshot?.hasMore ?? true,
         loadMore,
         reload,
-    }), [snapshot, loadMore, reload]);
+        retry,
+    }), [snapshot, loadMore, reload, retry]);
 }

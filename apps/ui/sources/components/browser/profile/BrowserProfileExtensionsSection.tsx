@@ -58,7 +58,7 @@ export function BrowserProfileExtensionsSection(
     presented: true,
   });
   const { execution, refresh } = inventory;
-  const [pendingId, setPendingId] = React.useState<string | null>(null);
+  const [pendingIds, setPendingIds] = React.useState<ReadonlySet<string>>(() => new Set());
   const router = useRouter();
   // The section's own flow (review, restart, the Action) ends when the section unmounts, not when the
   // execution owner replays its lifetime effect on a re-render.
@@ -74,7 +74,7 @@ export function BrowserProfileExtensionsSection(
       actionId: MutationActionId | 'browser.extensions.install',
       input: Readonly<Record<string, unknown>>,
     ) => {
-      setPendingId(key);
+      setPendingIds(current => new Set(current).add(key));
       try {
         const result = await submitBrowserExtensionMutation({
           actionId,
@@ -96,7 +96,11 @@ export function BrowserProfileExtensionsSection(
               .filter(line => line.key !== 'code' && line.key !== 'requestId').map(line => [line.key, line.value])) });
         }
       } finally {
-        setPendingId(null);
+        setPendingIds(current => {
+          const next = new Set(current);
+          next.delete(key);
+          return next;
+        });
       }
     },
     [execution.execute, machineId, profileId, refresh],
@@ -241,7 +245,7 @@ export function BrowserProfileExtensionsSection(
           row={row}
           scope={props.scope}
           testID={`${testID}.row.${row.native.extension.id}`}
-          pending={pendingId === row.native.extension.id}
+          pending={pendingIds.has(row.native.extension.id)}
           onEnabledChange={setEnabled}
           onRemove={remove}
         />
@@ -250,7 +254,7 @@ export function BrowserProfileExtensionsSection(
         <ItemAddRow
           testID={`${testID}.addLink`}
           title={t('capabilities.store.browserExtensionProfile.addLink')}
-          disabled={pendingId !== null}
+          disabled={pendingIds.size > 0}
           onPress={addFromLink}
         />
       ) : null}

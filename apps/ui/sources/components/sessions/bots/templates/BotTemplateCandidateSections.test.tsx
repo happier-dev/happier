@@ -73,7 +73,7 @@ describe('template candidate authoring', () => {
         const save = vi.fn<BotTemplateSave>(async () => ({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }));
         let memoryRenders = 0;
         const screen = await renderScreen(<><React.Profiler id="memory" onRender={() => { memoryRenders += 1; }}>
-            <BotTemplateMemorySection buffer={buffer} save={save} /></React.Profiler><BotTemplateSkillsSection buffer={buffer} save={save} /></>, {
+            <BotTemplateMemorySection buffer={buffer} save={save} /></React.Profiler><BotTemplateSkillsSection buffer={buffer} save={save} scope={{ serverId: 'home', accountId: 'account-a' }} /></>, {
             wrapper: ({ children }) => <ListPresentationProvider value="page">{children}</ListPresentationProvider>,
         });
         expect(projectBotTemplateContentV1(buffer.getSnapshot().draft)).toMatchObject({ memoryRules: [], startsAs: { skills: [] } });
@@ -106,7 +106,7 @@ describe('template candidate authoring', () => {
             candidates: { memoryRules: [], skills: [skill('check', 'prerelease-check', 'as_is'), skill('notes', 'release-notes', 'as_is'), skill('diary', 'diary', 'private')] } });
         const buffer = createBotTemplateEditorBuffer({ draft, revision: { headerVersion: 1, bodyVersion: 1 } });
         const save = vi.fn<BotTemplateSave>(async () => ({ ok: true, revision: { headerVersion: 2, bodyVersion: 2 } }));
-        const screen = await renderScreen(<BotTemplateSkillsSection buffer={buffer} save={save} />, {
+        const screen = await renderScreen(<BotTemplateSkillsSection buffer={buffer} save={save} scope={{ serverId: 'home', accountId: 'account-a' }} />, {
             wrapper: ({ children }) => <ListPresentationProvider value="page">{children}</ListPresentationProvider>,
         });
         expect(screen.findAllHostsByTestId('bot-template-tools')).toHaveLength(1);

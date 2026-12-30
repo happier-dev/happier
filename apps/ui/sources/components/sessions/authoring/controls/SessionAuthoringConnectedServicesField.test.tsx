@@ -2,8 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
-import { TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams';
-import { teamSummaryFixture } from '@/dev/testkit';
+import { TeamCredentialResourceCatalogEntryV1Schema, type ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
+import { teamPolicyFixture, teamSummaryFixture } from '@/dev/testkit';
 import { teamCredentialDisplayNameFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
@@ -23,6 +23,11 @@ import { SelectionList } from '@/components/ui/selectionList';
 import { AuthProvider } from '@/auth/context/AuthContext';
 import type { SessionSetupBodyV1 } from '@happier-dev/protocol/sessions/creation/sessionSetupBodyV1';
 import { t } from '@/text';
+import { projectMachineAgent } from '@/agents/machineAgents/machineAgentModel';
+import { projectMachineAgentConnectedServices } from '@/agents/machineAgents/machineAgentConnectedServices';
+import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
+import type { SessionAuthoringControlFacts } from './sessionAuthoringFieldControls';
+import { SessionAuthoringControls } from './SessionAuthoringControls';
 import { SessionAuthoringConnectedServicesField } from './SessionAuthoringConnectedServicesField';
 import { useSessionAuthoringControlFacts } from './useSessionAuthoringControlFacts';
 
@@ -35,7 +40,13 @@ vi.mock('react-native', async () => {
     return createReactNativeWebMock();
 });
 
-it('offers Home-scoped Team accounts while preserving personal inheritance and controlled echoes', async () => {
+const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' };
+const service = { pluginId: consumer.pluginId, localId: 'openai-codex' };
+const serviceKey = 'happier.agent.codex/openai-codex';
+const codexTargetKey = 'agent:happier.agent.codex/codex';
+
+/** One signed-in Home whose person has a connected Codex account, "Work account", and a Team that offers its own. */
+async function openAuthoringHome(options: Readonly<{ savedAccount?: boolean; teamAccount?: boolean; teamDefaults?: ManagedSessionDefaultsV1 }> = {}) {
     const bridge = await loadSyncSingletonForTests();
     const previous = storage.getState();
     const accountId = 'authoring-purpose';
@@ -43,13 +54,10 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
     features.features.teams.enabled = true;
     features.features.teams.credentialResources.enabled = true;
     features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
-    const consumer = { pluginId: 'happier.agent.codex', localId: 'codex' };
-    const service = { pluginId: consumer.pluginId, localId: 'openai-codex' };
-    const serviceKey = 'happier.agent.codex/openai-codex';
     const profile = AccountProfileSchema.parse({ id: accountId,
-        connectedAccountsV4: [{ revisionSemantics: 'legacy_unfenced', ref: { service, accountId: 'work' },
-            status: 'connected', authenticationModeId: null, configurationReady: true, configurationRevision: null,
-            credentialRevision: null, kind: 'oauth', expiresAt: null, lastUsedAt: null, displayName: 'Work account', providerIdentity: {} }],
+        connectedAccountsV4: [{ revisionSemantics: 'revisioned', ref: { service, accountId: 'work' },
+            status: 'connected', authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null,
+            credentialRevision: `csr_${'a'.repeat(22)}`, kind: 'oauth', expiresAt: null, lastUsedAt: null, displayName: 'Work account', providerIdentity: {} }],
     });
     const http = createHomeHubArtifactHttpBoundary(accountId, profile);
     const brokered = { source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'brokered' } as const;
@@ -61,9 +69,9 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
         connectedServiceSelections: [brokered, direct],
         sourcePresentation: { kind: 'connected_service', service } });
     const declarations = [{ purpose: 'primary', service }] satisfies readonly PluginProjectedAgentConnectedAccountPurposeV2[];
-    const value = { v: 1 as const, bindings: [{ purpose: { consumer, purpose: 'primary' },
+    const value = { v: 1 as const, bindings: options.savedAccount === false ? [] : [{ purpose: { consumer, purpose: 'primary' },
         target: { kind: 'account' as const, account: { service, accountId: 'work' } } }] };
-    let denied = false;
+    const access = { purposesDenied: false };
     const discoverBodies: { executionMachineId?: string }[] = [];
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://authoring-purpose.test', accountId,
         request: (input, init) => {
@@ -72,11 +80,13 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
             if (pathname === '/v1/teams/list') return Promise.resolve(Response.json({
                 items: [teamSummaryFixture({ id: 'engineering' })], nextCursor: null,
             }));
+            if (pathname === '/v1/teams/get') return Promise.resolve(Response.json(teamSummaryFixture({ id: 'engineering',
+                policy: teamPolicyFixture({ managedDefaults: options.teamDefaults ? { team: options.teamDefaults, groups: {} } : null }) })));
             if (pathname === '/v1/teams/credential-resources/entitled/discover') {
                 discoverBodies.push(JSON.parse(String(init?.body)) as { executionMachineId?: string });
-                return Promise.resolve(Response.json({ resources: [resource], nextCursor: null, failures: [] }));
+                return Promise.resolve(Response.json({ resources: options.teamAccount === false ? [] : [resource], nextCursor: null, failures: [] }));
             }
-            if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(denied
+            if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return Promise.resolve(access.purposesDenied
                 ? new Response(null, { status: 403 })
                 : Response.json({ status: 'present', revision: 5, content: { t: 'plain', v: { key: 'purposes', value } } }));
             return http.request(input, init);
@@ -89,6 +99,13 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
             pkce: 'required', outcomeReconciliation: 'none' }] }, capabilities: [], availability: { state: 'available', reason: 'resolved' }, diagnostics: [],
     }], conflicts: [], errorReason: null } satisfies ConnectedAccountDescriptorProjectionState);
     applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 5, record: { key: 'purposes', value } }, true);
+    const wrapper = ({ children }: React.PropsWithChildren) => <AuthProvider initialCredentials={connection.credentials}>{children}</AuthProvider>;
+    return { connection, scope, value, access, resource, brokered, direct, declarations, discoverBodies, wrapper,
+        close: async () => { storage.setState(previous, true); await connection.dispose(); bridge.dispose(); } };
+}
+
+it('offers Home-scoped Team accounts while preserving personal inheritance and controlled echoes', async () => {
+    const { connection, scope, value, access, resource, brokered, direct, declarations, discoverBodies, wrapper, close } = await openAuthoringHome();
     const onChange = vi.fn<(value: ConnectedServiceBindingsV2 | null) => void>();
     function Field(props: Readonly<{ authored: ConnectedServiceBindingsV2 | null | undefined; mixedLabel?: string; machineId?: string | null;
         setup?: SetupAccounts; onSetup?: (accounts: SetupAccounts) => void }>) {
@@ -103,13 +120,12 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
     }
     const renderField = (authored: ConnectedServiceBindingsV2 | null | undefined, mixedLabel?: string, machineId: string | null = 'review-machine') => <Field
         mixedLabel={mixedLabel} authored={authored} machineId={machineId} />;
-    const wrapper = ({ children }: React.PropsWithChildren) => <AuthProvider initialCredentials={connection.credentials}>{children}</AuthProvider>;
     const screen = await renderScreen(renderField(undefined), { wrapper });
     let picker: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
         expect(screen.findHostByTestId('new-session-connected-services-auth-chip')?.props.dataSet?.authSource).toBe('connected');
         expect(onChange).not.toHaveBeenCalled();
-        denied = true;
+        access.purposesDenied = true;
         await act(async () => { applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'unavailable', reason: 'forbidden' }, true); });
         expect(screen.findHostByTestId('new-session-connected-services-auth-chip')?.props.dataSet?.authSource).toBe('unknown');
         const content = screen.findByType(AgentInputContentPopover).props.content;
@@ -148,7 +164,7 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
         expect(onChange).not.toHaveBeenCalled();
 
         // Several Sessions whose routes differ: the chip says Mixed and its popover chooses no row, whatever the lead's route.
-        denied = false;
+        access.purposesDenied = false;
         await act(async () => { applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'ready', revision: 6, record: { key: 'purposes', value } }, true); });
         const chosenRows = async (mixedLabel?: string) => {
             await picker?.unmount();
@@ -229,5 +245,96 @@ it('offers Home-scoped Team accounts while preserving personal inheritance and c
         const legacySelected = optionsAt(picker).filter((entry: { selected?: boolean }) => entry.selected);
         expect(legacySelected.map((entry: { id: string }) => entry.id))
             .toEqual([teamOptions.find((option: { id: string }) => option.id.includes(':brokered:'))?.id]);
-    } finally { await picker?.unmount(); await screen.unmount(); storage.setState(previous, true); await connection.dispose(); bridge.dispose(); }
+    } finally { await picker?.unmount(); await screen.unmount(); await close(); }
+});
+
+/** The editor's own set of controls over the exact computer's Codex, which is signed in there or not. */
+async function openCodexControls(home: Awaited<ReturnType<typeof openAuthoringHome>>, native: 'signedIn' | 'signedOut',
+    overrides: Readonly<{ facts?: Partial<SessionAuthoringControlFacts>; primaryTeamId?: string }> = {}) {
+    const machineAgent = projectMachineAgent({ agentId: 'codex', title: 'Codex', checking: false, stale: false, job: null,
+        connectedServices: projectMachineAgentConnectedServices({ agents: [{ agentId: 'codex', connectedAccounts: home.declarations }],
+            profile: storage.getState().profile, accountTransport: 'advertised-v4',
+            entries: getConnectedServiceRegistrySnapshot().entries, now: Date.now() }).codex,
+        facts: { agentId: 'codex', title: 'Codex', installed: true, version: '1', latestVersion: '1', update: { supported: false, command: null },
+            signIn: { status: native, loginSupport: 'login_terminal' }, platform: { supported: true },
+            install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [] } });
+    const target = { kind: 'agent', identity: consumer } as const;
+    const facts: SessionAuthoringControlFacts = {
+        agentTargets: [{ id: codexTargetKey, label: 'Codex', target, agentId: 'codex', connectedAccounts: home.declarations, machineAgent }],
+        connectedServices: { serverId: home.connection.home.id, machineId: 'devbox', machineName: 'Devbox',
+            sessionDefaults: { primaryTeamId: overrides.primaryTeamId ?? null } },
+        ...overrides.facts,
+    };
+    const onChangeField = vi.fn();
+    const controls = (connectedServices?: ConnectedServiceBindingsV2 | null) => <SessionAuthoringControls testIDPrefix="editor"
+        fields={['connectedServices']} values={{ agentTarget: target, ...(connectedServices === undefined ? {} : { connectedServices }) }}
+        facts={facts} onChangeField={onChangeField} />;
+    const screen = await renderScreen(controls(), { wrapper: home.wrapper });
+    return { screen, onChangeField, controls,
+        source: () => screen.findHostByTestId('new-session-connected-services-auth-chip')?.props.dataSet?.authSource,
+        offer: () => screen.findByTestId('new-session-agent-blocker.connected') };
+}
+
+it('offers the connected account in one press where the Agent is signed out on the computer', async () => {
+    const home = await openAuthoringHome({ savedAccount: false, teamAccount: false });
+    const { screen, onChangeField, controls, source, offer } = await openCodexControls(home, 'signedOut');
+    try {
+        await vi.waitFor(() => expect(offer()).not.toBeNull());
+        expect(source()).toBe('native');
+        expect(screen.getTextContent()).toContain(t('machineAgents.blockSignedOutShort', { agent: 'Codex' }));
+        expect(screen.getTextContent()).toContain('Work account');
+        expect(onChangeField).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('new-session-agent-blocker.connected');
+        const picked = { v: 2 as const, bindingsByServiceId: { [serviceKey]: { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' } } };
+        expect(onChangeField.mock.calls).toEqual([['connectedServices', picked]]);
+        await screen.update(controls(picked));
+        expect(source()).toBe('connected');
+        expect(offer()).toBeNull();
+        expect(screen.getTextContent()).not.toContain(t('machineAgents.blockSignedOutShort', { agent: 'Codex' }));
+        // Its own sign-in, chosen here, can't start either.
+        await screen.update(controls(null));
+        await vi.waitFor(() => expect(offer()).not.toBeNull());
+    } finally { await screen.unmount(); await home.close(); }
+});
+
+it('opens the account list where several accounts could run the signed-out Agent', async () => {
+    const home = await openAuthoringHome({ savedAccount: false });
+    const { screen, onChangeField, offer } = await openCodexControls(home, 'signedOut');
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sources.chooseAccount')));
+        expect(offer()).not.toBeNull();
+        expect(screen.findByType(AgentInputContentPopover).props.open).toBe(false);
+        await screen.pressByTestIdAsync('new-session-agent-blocker.connected');
+        expect(screen.findByType(AgentInputContentPopover).props.open).toBe(true);
+        expect(onChangeField).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); await home.close(); }
+});
+
+it.each([
+    { name: 'the Agent is signed in there', native: 'signedIn' as const },
+    { name: 'the saved account already runs it', native: 'signedOut' as const, savedAccount: true },
+    { name: 'a workflow step only inherits its account', native: 'signedOut' as const, facts: { forWorkflowStep: true } },
+])('offers no account where $name', async ({ native, savedAccount = false, facts }) => {
+    const home = await openAuthoringHome({ savedAccount });
+    const { screen, source, offer } = await openCodexControls(home, native, { facts });
+    try {
+        await vi.waitFor(() => expect(source()).toBe(savedAccount ? 'connected' : 'native'));
+        expect(offer()).toBeNull();
+        expect(screen.findByTestId('new-session-agent-blocker.action')).toBeNull();
+    } finally { await screen.unmount(); await home.close(); }
+});
+
+it("shows the Team's default account that the start will use, and keeps a choice made here", async () => {
+    const home = await openAuthoringHome({ savedAccount: false, teamDefaults: { connectedServicesByAgentTargetKey: { [codexTargetKey]: [{
+        purpose: { consumer, purpose: 'primary' }, service, target: null,
+        teamResource: { teamId: 'engineering', selection: { source: 'team_resource', resourceId: 'team-codex', deliveryMode: 'brokered' } },
+    }] } } });
+    const { screen, onChangeField, controls, source, offer } = await openCodexControls(home, 'signedOut', { primaryTeamId: 'engineering' });
+    try {
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Team Codex'));
+        expect(offer()).toBeNull();
+        expect(onChangeField).not.toHaveBeenCalled();
+        await screen.update(controls(null));
+        expect(source()).toBe('native');
+    } finally { await screen.unmount(); await home.close(); }
 });

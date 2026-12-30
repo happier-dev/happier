@@ -83,6 +83,12 @@ it('defaults Bot faces to Row and preserves the existing 0.3 opt-out', () => {
   expect(accountSettingsParse({ botFacesLayout: 'grid', homeBotFacesEnabled: false }).botFacesLayout).toBe('grid');
 });
 
+it('preserves the explicit Inbox order and defaults missing or unknown stored choices', () => {
+  expect(accountSettingsParse({}).inboxShowFirst).toBe('holding_up_work');
+  expect(accountSettingsParse({ inboxShowFirst: 'future-order' }).inboxShowFirst).toBe('holding_up_work');
+  expect(accountSettingsParse({ inboxShowFirst: 'oldest' }).inboxShowFirst).toBe('oldest');
+});
+
 it('links agent nicknames by default and preserves an explicit opt-out', () => {
   expect(accountSettingsParse({})).toHaveProperty('transcriptLinkAgentNames', true);
   expect(accountSettingsParse({ transcriptLinkAgentNames: false })).toHaveProperty('transcriptLinkAgentNames', false);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { HttpStatusError } from '@/api/client/httpStatusError';
 import type { Update } from '@/api/types';
-import { runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { readHostedSessionScope, runAddedHostedSession, runInHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { createSessionClientRecoveryRuntime } from './createSessionClientRecoveryRuntime';
 
 const axiosGetMock = vi.hoisted(() => vi.fn());
@@ -70,6 +70,25 @@ describe('createSessionClientRecoveryRuntime startup catch-up ownership', () => 
       reconcilePendingExecutionRunTarget: params.reconcilePendingExecutionRunTarget,
     });
   }
+
+  it('keeps recovering changes on reconnect with the host Account while Profile is rate limited', async () => {
+    vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');
+    axiosGetMock.mockImplementation(async (url: string) => {
+      if (new URL(url).pathname === '/v2/changes') return { status: 200, data: { changes: [], nextCursor: 0 } };
+      throw new HttpStatusError(429, 'rate limited');
+    });
+    const runtime = await runInHostedSessionScope({
+      environment: { NODE_ENV: 'test', HAPPY_ENABLE_V2_CHANGES: '1' },
+    }, async () => {
+      readHostedSessionScope()!.readAdmittedInstalledAccountId = token => token === 'token' ? 'account-1' : undefined;
+      return createRuntime();
+    });
+
+    await runtime.syncChangesOnConnect({ reason: 'connect' });
+    await runtime.syncChangesOnConnect({ reason: 'reconnect' });
+
+    expect(axiosGetMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/v2/changes', '/v2/changes']);
+  });
 
   it('uses the admitted Account for changes recovery without reading Profile', async () => {
     vi.stubEnv('HAPPY_ENABLE_V2_CHANGES', '1');

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { takeSessionLaunchSecretValues } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import axios, { AxiosHeaders, type AxiosResponse } from 'axios';
 import { z } from 'zod/mini';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ManagedSessionTarget, ManagedSessionTargetRequest } from '@/machines/managed/acquire';
@@ -140,6 +140,7 @@ vi.mock('@/configuration', async (importOriginal) => ({
   configuration: {
     happyHomeDir: '/tmp/happier-home',
     settingsFile: '/tmp/happier-home/settings.json',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     get activeServerDir() { return hoisted.activeServerDir ?? '/tmp/happier-home/servers/active'; },
     activeServerId: 'dev-local',
@@ -790,7 +791,7 @@ async function configureProviderBoundExistingSessionSpawn(input: Readonly<{
           extraEnvForChild: {},
         };
       }
-      const late = await input.materializeProviderBindingAfterHooks?.();
+      const late = await input.materializeProviderBindingAfterHooks?.(undefined);
       if (!late?.ok) throw new Error('Expected successful late Provider materialization');
       return {
         ok: true,
@@ -928,6 +929,63 @@ describe('executeSpawnSessionRequest', () => {
       codex: 'happier.agent.codex',
       claude: 'happier.agent.claude',
     }));
+  });
+
+  it.skipIf(process.platform === 'win32').each([
+    { version: '0.50.0', available: true },
+    { version: '0.49.0', available: false },
+  ])('probes Agent Manager once for a Session start with version $version', async ({ version, available }) => {
+    const { input, getOrCreateSession, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart('claude', 'agent-manager-session');
+    const router = await vi.importActual<typeof import('../spawn/routeSpawnModeAndWaitForWebhook')>('../spawn/routeSpawnModeAndWaitForWebhook');
+    vi.mocked(routeSpawnModeAndWaitForWebhook).mockImplementationOnce(router.routeSpawnModeAndWaitForWebhook);
+    const bin = input.options.directory;
+    const calls = join(bin, 'agent-manager-calls');
+    const executable = join(bin, 'agent-manager');
+    const claudePath = await writeExecutableShim({ dir: bin, fileName: 'claude',
+      contents: '#!/bin/sh\necho 2.0.0\n' });
+    await writeFile(calls, '');
+    await writeFile(join(bin, 'tmux'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    await writeFile(executable, [
+      '#!/bin/sh',
+      'if [ "$1" = "--version" ]; then',
+      '  printf "%s\\n" "$1" >> "$TEST_AGENT_MANAGER_CALLS"',
+      `  printf "agent-manager %s\\n" "${version}"`,
+      '  exit 0',
+      'fi',
+      'exit 1',
+    ].join('\n'), { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH ?? ''}`);
+    vi.stubEnv('AGENT_MANAGER_BIN_PATH', executable);
+    vi.stubEnv('TEST_AGENT_MANAGER_CALLS', calls);
+    try {
+      const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+      const backendTargets = await import('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+      const actualBackendTargets = await vi.importActual<typeof backendTargets>('@/session/backendTargets/resolveConcreteBackendTargetRefs');
+      let result: Awaited<ReturnType<typeof executeSpawnSessionRequest>> | undefined;
+      await vi.mocked(backendTargets.resolveConcreteBackendTargetRefV2).withImplementation(
+        actualBackendTargets.resolveConcreteBackendTargetRefV2,
+        async () => {
+          result = await executeSpawnSessionRequest({
+            ...input,
+            processEnv: { ...input.processEnv, HAPPIER_CLAUDE_PATH: claudePath, HAPPIER_JS_RUNTIME_PATH: process.execPath },
+            options: { ...input.options, terminal: { mode: 'agent_manager' } },
+          });
+        },
+      );
+      if (available) {
+        expect(getOrCreateSession, JSON.stringify(result)).toHaveBeenCalledOnce();
+        expect(routeSpawnModeAndWaitForWebhook, JSON.stringify(result)).toHaveBeenCalledOnce();
+      } else {
+        expect(result).toMatchObject({
+          type: 'error',
+          errorDetail: { kind: 'terminal_host_unavailable', host: 'agent_manager', reason: 'installation_unavailable' },
+        });
+        expect(getOrCreateSession).not.toHaveBeenCalled();
+      }
+      expect((await readFile(calls, 'utf8')).trim(), JSON.stringify(result)).toBe('--version');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('adopts the executable from the prepared managed directory on a Provider start', async () => {
@@ -2067,7 +2125,7 @@ describe('executeSpawnSessionRequest', () => {
       }
       expect(input.providerBindingContext?.agentTargetKey).toBe('agent:happier.agent.codex/codex');
       events.push('generic-hooks');
-      const late = await input.materializeProviderBindingAfterHooks?.();
+      const late = await input.materializeProviderBindingAfterHooks?.(undefined);
       if (!late) throw new Error('Expected late provider materialization');
       if (!late.ok) throw new Error(late.errorMessage);
       return {
@@ -4313,7 +4371,7 @@ describe('executeSpawnSessionRequest', () => {
     ['opencode', 'opencodeBackendMode', 'server', ['HAPPIER_OPENCODE_PATH']],
     ['codex', 'codexBackendMode', 'appServer', ['HAPPIER_CODEX_PATH', 'HAPPIER_CODEX_ACP_BIN']],
   ])('starts %s in the mode the Account chose, and says so when that choice cannot be read', async (agentId, settingId, other, cliKeys) => {
-    const start = async (name: string, record: PluginAccountSettingsRecordRead, picked?: string) => {
+    const start = async (name: string, record: PluginAccountSettingsRecordRead, picked?: string, endpoint?: string) => {
       const { input, routeSpawnModeAndWaitForWebhook } = await prepareAdmittedAgentStart(agentId, `${agentId}-${name}`, {
         bindOperation: async () => ({
           readRecord: async () => record,
@@ -4333,18 +4391,28 @@ describe('executeSpawnSessionRequest', () => {
           result = await executeSpawnSessionRequest({ ...input,
             processEnv: { ...input.processEnv, ...Object.fromEntries(cliKeys.map(key => [key, cli])), HAPPIER_JS_RUNTIME_PATH: process.execPath },
             options: { ...input.options, ...(picked ? { sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1,
-              overrides: { [settingId]: { value: picked, updatedAt: 1 } } } } : {}) } });
+              overrides: { [settingId]: { value: picked, updatedAt: 1 },
+                ...(endpoint ? { opencodeServerBaseUrl: { value: endpoint, updatedAt: 1 } } : {}) } } } : {}) } });
         },
       );
       const launches = vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls;
-      return { result, launches: launches.length, mode: launches.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent?.backendMode };
+      const agent = launches.at(-1)?.[0].terminalPresentation?.runtimeDescriptorV1?.agent;
+      return { result, launches: launches.length, mode: agent?.backendMode, agent };
     };
 
     const followed = await start('followed', { status: 'present', revision: 1, values: { [settingId]: 'acp' } });
     expect(followed.mode, JSON.stringify(followed.result)).toBe('acp');
 
-    const picked = await start('picked', { status: 'unavailable' }, other);
+    const noSettings = { status: 'unavailable' } as const;
+    if (agentId === 'opencode') {
+      const modeOnly = await start('mode-only', noSettings, other);
+      expect(modeOnly).toMatchObject({ launches: 0, result: { type: 'error',
+        errorDetail: { code: 'plugin_settings_persistence_unavailable' } } });
+    }
+    const endpoint = agentId === 'opencode' ? 'http://127.0.0.1:4096/explicit' : undefined;
+    const picked = await start('picked', noSettings, other, endpoint);
     expect(picked.mode, JSON.stringify(picked.result)).toBe(other);
+    if (endpoint) expect(picked.agent).toMatchObject({ serverBaseUrl: endpoint, serverBaseUrlExplicit: true });
 
     const unread = await start('unread', { status: 'unavailable' });
     expect(unread).toMatchObject({ launches: 0, result: { type: 'error', errorMessage: expect.stringContaining('settings') } });
@@ -4844,6 +4912,52 @@ describe('executeSpawnSessionRequest', () => {
     expect(tracked.reopensSession).toBe(reopens);
     // The selection the new process starts with, not the one its predecessor ran.
     if (skills) expect(tracked.launchedCapabilitySelection?.skills).toMatchObject(skills);
+  });
+
+  it('reopens a scoped Session in its bound managed directory', async () => {
+    await withTempDir('happier-scoped-managed-reopen-', async activeServerDir => {
+      hoisted.activeServerDir = activeServerDir;
+      try {
+        const sessionId = 'guest-session';
+        const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: 'guest', creationKey: sessionId });
+        const { createManagedSessionDirectories } = await import('@/session/creation/managedSessionDirectories');
+        const owner = createManagedSessionDirectories({ activeServerDir });
+        const allocation = await owner.materializeForFreshSpawn({ sessionCreationTag });
+        await owner.bind({ allocationId: allocation.allocationId, sessionId });
+        hoisted.requireCatalogEntry.mockReturnValue({});
+        hoisted.resolveSpawnBackendIdentity.mockResolvedValueOnce({
+          ok: true, normalizedExistingSessionId: '', effectiveResume: '', catalogAgentId: 'codex',
+          effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
+        });
+        const { executeSpawnSessionRequest } = await import('./executeSpawnSessionRequest');
+        const { routeSpawnModeAndWaitForWebhook } = await import('../spawn/routeSpawnModeAndWaitForWebhook');
+        const { resolveSpawnChildEnvironment } = await import('../spawn/resolveSpawnChildEnvironment');
+        vi.mocked(resolveSpawnChildEnvironment).mockResolvedValueOnce({
+          ok: true, cleanupOnFailure: null, cleanupOnExit: null, expandedEnvironmentVariables: {}, extraEnvForChild: {},
+        });
+        vi.mocked(routeSpawnModeAndWaitForWebhook).mockResolvedValueOnce({ type: 'success', sessionId });
+        const getOrCreateSession = await serveSessionBirth(sessionId, join(activeServerDir, 'attach.json'));
+        const params = createParams();
+        const result = await executeSpawnSessionRequest({
+          ...params,
+          api: { getOrCreateSession } as typeof params.api,
+          readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+          options: { ...params.options, sessionId, existingSessionId: undefined, resume: undefined,
+            directory: allocation.directory, directoryKind: 'managed', sessionCreationTag,
+            approvedNewDirectoryCreation: false,
+            scopedSessionReopen: { sessionId, waitingMessageId: 'message', requestedAt: 1,
+              requester: { homeServerIdentityId: 'home', attribution: {
+                serverId: 'home', accountId: 'guest', machineId: 'machine-1', installationId: 'installation',
+              } } },
+          },
+        });
+        expect(result).toEqual({ type: 'success', sessionId });
+        expect(vi.mocked(routeSpawnModeAndWaitForWebhook).mock.calls.at(-1)?.[0].directory).toBe(allocation.directory);
+        expect(await owner.listRecords()).toMatchObject([{ allocationId: allocation.allocationId, sessionId }]);
+      } finally {
+        hoisted.activeServerDir = null;
+      }
+    });
   });
 
   it('uses a daemon-certified materialization identity repair for existing connected-service spawns', async () => {

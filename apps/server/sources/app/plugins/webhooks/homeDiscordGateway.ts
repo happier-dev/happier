@@ -1,24 +1,29 @@
-import { setTimeout as sleep } from 'node:timers/promises';
-
-import type { HttpService } from '@happier-dev/cli-common/plugins/http';
+import { createFetchPluginHttpRuntime, type HttpService } from '@happier-dev/cli-common/plugins/http';
 import { PluginWebhookDiscordInstallationScopeV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { openServerPluginWebSocket } from '@/app/net/openServerPluginWebSocket';
 import { subscribeHomeWorkerWake } from '@/app/workers/homeWorkerWake';
 import type { ServerRole } from '@/config/backends';
 import { acquireGlobalLock, MIN_GLOBAL_LOCK_TTL_MS, startGlobalLockLeaseMaintenance } from '@/storage/globalLock';
 import { log } from '@/utils/logging/log';
 import { delay } from '@/utils/runtime/delay';
 
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+
 import { readHomeDiscordBotConfiguration } from './homeDiscordApp';
 import { admitVerifiedPluginWebhookV1 } from './ingest';
 import { readDiscordGatewayRouteWithActiveBindingV1, type ActivePluginWebhookRouteV1 } from './routeStore';
 import { discordProviderInstallationIdV1 } from './routingKind';
+import { runHomeBrokerDiscordGateway } from './runHomeBrokerDiscordGateway';
+import { logDiscordGatewayUnavailable } from './logDiscordGatewayUnavailable';
 import { emitPluginWebhookDeliveryCommittedWakeV1 } from './wake';
 
 const UTF8_ENCODER = new TextEncoder();
 
 type DiscordHomeGatewayPlugin = typeof import('@happier-dev/plugins-channel-discord/home-gateway');
+type GatewayDispatch = Omit<import('@happier-dev/plugins-channel-discord/home-gateway').DiscordHomeGatewayDispatch,
+    'observation'> & { observation: unknown };
 
 const leaseRetryMs = MIN_GLOBAL_LOCK_TTL_MS / 2;
 
@@ -63,62 +68,47 @@ export function startHomeDiscordGateway(params: Readonly<{
     http?: Pick<HttpService, 'request' | 'openWebSocket'>;
 }>): { stop(): Promise<void> } | null {
     if (params.role === 'api') return null;
+    const brokerOrigin = readPrivateDeploymentBrokerOrigin(params.env);
     const configuration = readHomeDiscordBotConfiguration(params.env);
-    if (!configuration) return null;
-    const { applicationId } = configuration;
+    if (!configuration && !brokerOrigin) return null;
+    const leaseId = configuration?.applicationId ?? 'broker';
     const controller = new AbortController();
-    const runGateway = async (signal: AbortSignal, route: ActivePluginWebhookRouteV1, discord: DiscordHomeGatewayPlugin): Promise<void> => {
-        const { calculateDiscordReconnectDelayMs, DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS,
-            runDiscordHomeGateway } = discord;
-        const http = params.http ?? await (async () => {
-            const [{ createFetchPluginHttpRuntime, createPluginHttpService }, { openDiscordGatewaySocket }] = await Promise.all([
-                import('@happier-dev/cli-common/plugins/http'),
-                import('./discordGatewaySocket'),
-            ]);
-            return { ...createPluginHttpService({ adapter: createFetchPluginHttpRuntime(globalThis.fetch) }), openWebSocket: openDiscordGatewaySocket };
-        })();
-        let reconnectAttempt = 0;
-        while (!signal.aborted) {
-            const outcome = await runDiscordHomeGateway({
-                ...configuration, http, signal,
-                async admit(dispatch, deliverySignal) {
-                    const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(dispatch.scope);
-                    if (!scope.success) return;
-                    const parentScope = scope.data.kind === 'guildChannel' && dispatch.parentChannelId !== undefined
-                        ? PluginWebhookDiscordInstallationScopeV1Schema.safeParse({ ...scope.data, channelId: dispatch.parentChannelId })
-                        : undefined;
-                    const admission = await admitVerifiedPluginWebhookV1({
-                        verification: {
-                            route,
-                            providerDeliveryId: dispatch.providerDeliveryId,
-                            sender: { kind: 'discordSenderAllowListV1', senderId: dispatch.senderId },
-                            installation: { installationId: discordProviderInstallationIdV1(configuration.applicationId, scope.data) },
-                            ...(parentScope?.success ? {
-                                providerParentInstallationId: discordProviderInstallationIdV1(configuration.applicationId, parentScope.data),
-                            } : {}),
-                        },
-                        rawBody: UTF8_ENCODER.encode(JSON.stringify(dispatch.observation)),
-                        headers: { 'content-type': 'application/json' },
-                        signal: deliverySignal,
-                        onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,
-                    });
-                    if (admission.kind === 'rejected' && admission.code === 'unavailable') {
-                        throw new Error('Home Discord Gateway delivery admission unavailable');
-                    }
+    const runGateway = async (signal: AbortSignal, route: ActivePluginWebhookRouteV1, discord: DiscordHomeGatewayPlugin) => {
+        async function admit(applicationId: string, dispatch: GatewayDispatch, deliverySignal: AbortSignal) {
+            const scope = PluginWebhookDiscordInstallationScopeV1Schema.safeParse(dispatch.scope);
+            if (!scope.success) return;
+            const parentScope = discord.readDiscordGatewayParentScope(scope.data, dispatch.parentChannelId);
+            const admission = await admitVerifiedPluginWebhookV1({
+                verification: {
+                    route,
+                    providerDeliveryId: dispatch.providerDeliveryId,
+                    sender: { kind: 'discordSenderAllowListV1', senderId: dispatch.senderId },
+                    installation: { installationId: discordProviderInstallationIdV1(applicationId, scope.data) },
+                    ...(parentScope ? {
+                        providerParentInstallationId: discordProviderInstallationIdV1(applicationId, parentScope),
+                    } : {}),
                 },
+                rawBody: UTF8_ENCODER.encode(JSON.stringify(dispatch.observation)),
+                headers: { 'content-type': 'application/json' },
+                signal: deliverySignal,
+                onCommittedWake: emitPluginWebhookDeliveryCommittedWakeV1,
             });
-            if (signal.aborted || outcome.kind === 'stopped') return;
-            const reason = outcome.kind === 'notReady' ? outcome.failure.reason
-                : outcome.kind === 'terminal' ? outcome.reason : outcome.kind;
-            log({ module: 'webhooks', reason }, 'Home Discord Gateway unavailable');
-            if (outcome.kind === 'terminal' || outcome.kind === 'messageContentIntentRecoveryRequired'
-                || (outcome.kind === 'notReady' && outcome.failure.reason !== 'network' && outcome.failure.reason !== 'rateLimited')) return;
-
-            const reconnectDelay = calculateDiscordReconnectDelayMs(reconnectAttempt++, DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS);
-            const providerDelay = outcome.kind === 'blocked' ? outcome.retryAtMs - Date.now()
-                : outcome.kind === 'notReady' ? outcome.failure.retryAfterMs ?? 0 : 0;
-            await sleep(Math.max(reconnectDelay, providerDelay), undefined, { signal });
+            if (admission.kind === 'rejected' && admission.code === 'unavailable') {
+                throw new Error('Home Discord Gateway delivery admission unavailable');
+            }
         }
+        if (configuration) {
+            await discord.runDiscordGatewayConnection({
+                configuration, signal, reportUnavailable: logDiscordGatewayUnavailable,
+                http: params.http ?? { request: createFetchPluginHttpRuntime(globalThis.fetch).request, openWebSocket: openServerPluginWebSocket },
+                admit: (dispatch, deliverySignal) => admit(configuration.applicationId, dispatch, deliverySignal),
+            });
+            return;
+        }
+        await runHomeBrokerDiscordGateway({
+            discord, env: params.env, signal,
+            admit: ({ applicationId, dispatch }, deliverySignal) => admit(applicationId, dispatch, deliverySignal),
+        });
     };
 
     let gateway: { cancel: AbortController; result: Promise<void> } | null = null;
@@ -137,7 +127,7 @@ export function startHomeDiscordGateway(params: Readonly<{
                 if (controller.signal.aborted || dirty) continue;
                 if (route && !gateway) {
                     const cancel = new AbortController();
-                    const result = runWithGatewayLease(applicationId, cancel.signal,
+                    const result = runWithGatewayLease(leaseId, cancel.signal,
                         signal => runGateway(signal, route, discord)).catch(() => {
                         if (!cancel.signal.aborted) log({ module: 'webhooks' }, 'Home Discord Gateway stopped unexpectedly');
                     }).finally(() => {

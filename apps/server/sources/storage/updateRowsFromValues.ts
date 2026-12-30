@@ -8,7 +8,7 @@ type ColumnType = "text" | "bigint" | "timestamp" | "bytea" | "jsonb" | "enum";
 export type RowValueUpdate = Readonly<{ where: Columns; set: Columns }>;
 
 export async function updateRowsFromValuesInTx(tx: Tx, input: Readonly<{
-    table: "AutomationRun" | "WorkflowRunInvocation" | "WorkflowRunDestination";
+    table: "AutomationRun" | "AutomationRunEvent" | "WorkflowRunInvocation" | "WorkflowRunDestination" | "SimpleCache" | "ManagedMachine";
     rows: readonly RowValueUpdate[];
     matchTypes?: Readonly<Record<string, ColumnType>>;
     setTypes?: Readonly<Record<string, ColumnType>>;
@@ -42,7 +42,8 @@ export async function updateRowsFromValuesInTx(tx: Tx, input: Readonly<{
             const from = source(`source_${column}`);
             const into = dialect === "postgres" && input.matchTypes?.[column] === "enum"
                 ? sql.sql`CAST(${target(column)} AS text)` : target(column);
-            if (column === "id" || column === "rootRecordId" || column === "ordinal") {
+            if (column === "id" || column === "rootRecordId" || column === "ordinal"
+                || (input.table === "SimpleCache" && column === "key")) {
                 return sql.sql`${into} = ${from}`;
             }
             if (mysql) return sql.sql`${into} <=> ${from}`;

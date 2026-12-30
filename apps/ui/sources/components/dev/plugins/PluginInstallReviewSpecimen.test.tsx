@@ -86,6 +86,27 @@ it.each((['plain', 'e2ee'] as const).flatMap(mode => (['review', 'settled', 'sin
     });
 });
 
+it('preserves the current Home transport during and after the install review specimen', async () => {
+    await account.restore({ serverIdentityId: 'srv_transport_home', machines: [] });
+    const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+    const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
+    const { preparePluginInstallReviewHttpFixture } = await import('./pluginInstallReviewHttpFixture');
+    const server = getServerProfileById(account.serverId);
+    if (!server) throw new Error('Expected the specimen Home');
+    const url = new URL('/health', server.serverUrl);
+    const install = await preparePluginInstallReviewHttpFixture(account.serverId, [], new AbortController().signal);
+    vi.stubGlobal('fetch', async () => new Response(null, { status: 418 }));
+    const baseline = (await runtimeFetch(url)).status;
+    const dispose = install();
+    let during: number;
+    try {
+        during = (await runtimeFetch(url)).status;
+    } finally { dispose(); }
+    const after = (await runtimeFetch(url)).status;
+    expect(baseline).not.toBe(418);
+    expect([during, after]).toEqual([baseline, baseline]);
+});
+
 it('reads a fact once only when every Machine that reported facts reported it identically', () => {
     const identity = (version: string) => ({ key: 'identity', title: 'Identity', value: `Storage Sync · ${version}` });
     const access = { key: 'access', title: 'Required host access', value: 'Storage account' };

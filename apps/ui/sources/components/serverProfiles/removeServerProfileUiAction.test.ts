@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { DEFAULT_SERVER_SCOPED_RPC_TIMEOUT_MS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcTypes';
 
@@ -11,7 +12,10 @@ const desktopRunner = vi.hoisted(() => ({
     reply: { ok: true, data: { outcome: 'removed' } } as { ok: true; data: Record<string, unknown> } | { ok: false; code: string },
     subscribeError: null as string | null,
 }));
-const modalSpies = vi.hoisted(() => ({ alerts: [] as string[], confirmAnswers: [] as boolean[], confirms: 0 }));
+const modalSpies = vi.hoisted(() => {
+    const confirmMessages: Array<string | undefined> = [];
+    return { alerts: [] as string[], confirmAnswers: [] as boolean[], confirmMessages, confirms: 0 };
+});
 vi.mock('@/components/systemTasks/systemTasksRuntime', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@/components/systemTasks/systemTasksRuntime')>();
     return { ...actual, getSystemTasksRunner: () => (desktopRunner.runner ?? actual.getSystemTasksRunner()) as never };
@@ -41,14 +45,28 @@ vi.mock('@/sync/runtime/homeClientCertificates/native', () => ({
         } : null;
     },
 }));
+const recoveryBackup = vi.hoisted(() => ({
+    confirmOptions: [] as (import('@/modal/types').ConfirmModalConfig['messageParagraphs'])[],
+    savedKeys: [] as string[],
+    pressSave: false,
+}));
 vi.mock('@/modal', async () => {
     const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
     return createModalModuleMock({
         spies: {
             alert: (title) => { modalSpies.alerts.push(title); },
-            confirm: async () => {
+            confirm: async (_title, message, options) => {
+                modalSpies.confirmMessages.push(message);
+                recoveryBackup.confirmOptions.push(options?.messageParagraphs);
+                if (recoveryBackup.pressSave) options?.messageParagraphs?.find(paragraph => paragraph.link)?.link?.onPress();
                 modalSpies.confirms += 1;
                 return modalSpies.confirmAnswers.shift() ?? false;
+            },
+            show: config => {
+                const props = config.props as { secret?: string; onSaved?: () => void } | undefined;
+                if (props?.secret) recoveryBackup.savedKeys.push(props.secret);
+                props?.onSaved?.();
+                return 'backup';
             },
         },
     }).module;
@@ -64,6 +82,10 @@ afterEach(() => {
     } catch {
         // Test cleanup is best-effort when a case deliberately breaks storage.
     }
+    modalSpies.confirmMessages.length = 0;
+    recoveryBackup.confirmOptions.length = 0;
+    recoveryBackup.savedKeys.length = 0;
+    recoveryBackup.pressSave = false;
     nativeBindings.active = false;
     nativeBindings.bindings.clear();
     vi.unstubAllGlobals();
@@ -81,6 +103,49 @@ await import('@/components/systemTasks/createSystemTaskRunner');
 vi.resetModules();
 
 describe('removeServerProfileUiAction', () => {
+    it('names the key held for the Home being removed and leaves the Homes intact on Cancel', async () => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        try {
+            const { upsertServerProfile, getServerProfileById, setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
+            const { TokenStorage, deriveRecoveryContentKey } = await import('@/auth/storage/tokenStorage');
+            const { t } = await import('@/text');
+            const { confirmForgetServerProfile } = await import('./removeServerProfileUiAction');
+            const recoveryHome = await upsertServerProfile({ serverUrl: 'https://recovery.example.test', name: 'Recovery Home' });
+            const pairedHome = await upsertServerProfile({ serverUrl: 'https://paired.example.test', name: 'Paired Home' });
+            const plainHome = await upsertServerProfile({ serverUrl: 'https://plain.example.test', name: 'Plain Home' });
+            await setActiveServerId(plainHome.id, { scope: 'device' });
+            const accountSecret = new Uint8Array(32).fill(5);
+            await TokenStorage.setCredentialsForServerUrl(recoveryHome.serverUrl, { serverId: recoveryHome.id }, {
+                token: 'recovery-account', secret: Buffer.from(accountSecret).toString('base64url'),
+            });
+            await TokenStorage.setCredentialsForServerUrl(pairedHome.serverUrl, { serverId: pairedHome.id }, {
+                token: 'paired-account', encryption: deriveRecoveryContentKey(accountSecret),
+            });
+            await TokenStorage.setCredentialsForServerUrl(plainHome.serverUrl, { serverId: plainHome.id }, { token: 'plain-account' });
+            const recoveryKeyLoss = t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey');
+            const deviceKeyLoss = t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey');
+            for (const [home, keyLoss] of [[recoveryHome, recoveryKeyLoss], [pairedHome, deviceKeyLoss], [plainHome, undefined]] as const) {
+                modalSpies.confirmAnswers.push(false);
+                expect(await confirmForgetServerProfile(home)).toBe(false);
+                const question = modalSpies.confirmMessages.at(-1);
+                expect(question).toContain(t('server.removeServerConfirm', { name: home.name }));
+                expect([recoveryKeyLoss, deviceKeyLoss].filter(sentence => question?.includes(sentence))).toEqual(keyLoss ? [keyLoss] : []);
+                const save = recoveryBackup.confirmOptions.at(-1)?.find(paragraph => paragraph.link)?.link;
+                expect(save?.label).toBe(home === recoveryHome ? t('settingsOverview.saveRecoveryKeyTitle') : undefined);
+                expect(Boolean(getServerProfileById(home.id))).toBe(true);
+                expect(Boolean(await TokenStorage.getCredentialsForServerUrl(home.serverUrl, { serverId: home.id }))).toBe(true);
+            }
+            expect(recoveryBackup.savedKeys).toEqual([]);
+            recoveryBackup.pressSave = true;
+            expect(await confirmForgetServerProfile(recoveryHome)).toBe(false);
+            await vi.waitFor(() => expect(recoveryBackup.savedKeys).toEqual([Buffer.from(accountSecret).toString('base64url')]));
+            expect(Boolean(getServerProfileById(recoveryHome.id))).toBe(true);
+        } finally {
+            localStorage.restore();
+        }
+    });
+
     it('clears server-scoped credentials before removing the profile', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const localStorageHandle = installLocalStorageMock();
@@ -322,6 +387,65 @@ describe('removeServerProfileUiAction', () => {
             expect(nativeBindings.bindings).toEqual(new Map([[origin, 'shared'], [control, 'independent']]));
             await removeServerProfileUiAction({ profileId: second.id, serverUrl: second.serverUrl });
             expect(nativeBindings.bindings).toEqual(new Map([[control, 'independent']]));
+        } finally {
+            localStorage.restore();
+        }
+    });
+
+    it.each([false, true])('retires the displaced certificate after Replace and Forget (shared: %s)', async (shared) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const localStorage = installLocalStorageMock();
+        nativeBindings.active = true;
+        const alternateOrigin = 'https://gateway.example.test:8443';
+        const mainOrigin = 'https://gateway.example.test:9443';
+        const otherOrigin = 'https://gateway.example.test:10443';
+        const alternate = alternateOrigin + '/home';
+        const main = mainOrigin + '/home';
+        const serverIdentityId = 'srv_replaced_certificate_address';
+        const { adoptHomeProfile, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+        const { resolveHomeConnectionAddress } = await import('@/sync/domains/server/homeAddressSelection');
+        const { prepareHomeAtAddress, connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            server: { canonicalServerUrl: main },
+            serverIdentity: { serverIdentityId },
+        } });
+        vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL) => {
+            const path = new URL(String(url)).pathname;
+            if (path.endsWith('/health')) return Response.json({ status: 'ok' });
+            if (path.endsWith('/v1/features')) return Response.json(features);
+            return new Response(null, { status: 404 });
+        }));
+        try {
+            const saved = await adoptHomeProfile({
+                descriptor: { serverUrl: main, canonicalServerUrl: main, homeServerIdentityId: serverIdentityId },
+                addressSelection: { enteredUrl: alternate, canonicalServerUrl: main, serverIdentityId, useCanonical: false },
+                source: 'manual',
+            });
+            if (shared) {
+                await upsertServerProfile({ serverUrl: alternateOrigin + '/another-home', name: 'Another Home' });
+            }
+            nativeBindings.bindings.set(alternateOrigin, 'alternate');
+            nativeBindings.bindings.set(mainOrigin, 'main');
+            nativeBindings.bindings.set(otherOrigin, 'unrelated');
+            expect(resolveHomeConnectionAddress(saved)).toBe(alternate);
+
+            const input = { serverUrl: main, source: 'manual' as const, confirmCanonicalUrl: async () => true };
+            const prepared = await prepareHomeAtAddress(input);
+            if (prepared.kind !== 'prepared') throw new Error('expected a prepared address replacement');
+            const cancelled = new AbortController();
+            cancelled.abort();
+            await expect(prepared.save(cancelled.signal)).rejects.toMatchObject({ name: 'AbortError' });
+            expect(nativeBindings.bindings.get(alternateOrigin)).toBe('alternate');
+
+            const replaced = await connectHomeAtAddress(input);
+            if (replaced.kind !== 'connected') throw new Error('expected a saved address replacement');
+            expect(replaced.profile.id).toBe(saved.id);
+            expect(resolveHomeConnectionAddress(replaced.profile)).toBe(main);
+            await removeServerProfileUiAction({ profileId: replaced.profile.id, serverUrl: main });
+            expect(nativeBindings.bindings).toEqual(shared
+                ? new Map([[alternateOrigin, 'alternate'], [otherOrigin, 'unrelated']])
+                : new Map([[otherOrigin, 'unrelated']]));
         } finally {
             localStorage.restore();
         }
@@ -585,15 +709,15 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         const accounts = [forgotten, forgotten, retained].map((profile, index) => (
             { serverId: profiles.resolveServerProfileScopeId(profile), accountId: `account-${index}` }));
         for (const account of accounts) {
-            persistence.saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
-            persistence.savePendingAccountSettings(account, { useProfiles: true });
+            persistence.saveAccountSettings(account, settingsParse({ wrapChatCodeBlocks: true }), 3);
+            persistence.savePendingAccountSettings(account, { wrapChatCodeBlocks: true });
         }
 
         const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
         await removeServerProfileUiAction({ profileId: forgotten.id, serverUrl: forgotten.serverUrl });
 
         expect(accounts.map(account => persistence.loadAccountSettings(account).version)).toEqual([null, null, 3]);
-        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }]);
+        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { wrapChatCodeBlocks: true }]);
         localStorageHandle.restore();
     });
 
@@ -614,15 +738,15 @@ describe('removeServerProfileUiAction — this computer stops serving the Home f
         const accounts = [earlier[0]!.id, 'srv_renamed_home', earlier[1]!.id, 'srv_neighbour_home']
             .map(serverId => ({ serverId, accountId: 'account-a' }));
         for (const account of accounts) {
-            persistence.saveAccountSettings(account, settingsParse({ useProfiles: true }), 3);
-            persistence.savePendingAccountSettings(account, { useProfiles: true });
+            persistence.saveAccountSettings(account, settingsParse({ wrapChatCodeBlocks: true }), 3);
+            persistence.savePendingAccountSettings(account, { wrapChatCodeBlocks: true });
         }
 
         const { removeServerProfileUiAction } = await import('./removeServerProfileUiAction');
         await removeServerProfileUiAction({ profileId: forgotten.id, serverUrl: forgotten.serverUrl });
 
         expect(accounts.map(account => persistence.loadAccountSettings(account).version)).toEqual([null, null, 3, 3]);
-        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { useProfiles: true }, { useProfiles: true }]);
+        expect(accounts.map(account => persistence.loadPendingAccountSettings(account))).toEqual([{}, {}, { wrapChatCodeBlocks: true }, { wrapChatCodeBlocks: true }]);
         localStorageHandle.restore();
     });
 

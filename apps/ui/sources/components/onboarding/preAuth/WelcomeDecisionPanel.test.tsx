@@ -44,7 +44,8 @@ it('uses only the clearance below the shell header for a Welcome notice', async 
     await act(async () => {
         notice?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 358, height: 77 } } });
     });
-    expect(setOverflow).toHaveBeenLastCalledWith(77);
+    // Its 77 and the card it stands on over the planet.
+    expect(setOverflow).toHaveBeenLastCalledWith(93);
     expect(screen.findAllByTestId('welcome-notice-slot')).toHaveLength(1);
     await screen.update(view(100));
     expect(setOverflow).toHaveBeenLastCalledWith(0);
@@ -77,7 +78,7 @@ it('reserves space only while the Welcome discovery notice is present', async ()
         });
     };
     await measure(60);
-    expect(setOverflow).toHaveBeenLastCalledWith(60);
+    expect(setOverflow).toHaveBeenLastCalledWith(76);
     await screen.update(view([]));
     expect(screen.findByTestId('loading-home')).toBeNull();
     expect(setOverflow).toHaveBeenLastCalledWith(0);
@@ -157,7 +158,7 @@ it.each([
 
 it.each([
     ['a Home is known', {}, () => t('welcome.useDifferentHome')],
-    ['no Home is known', { homeTarget: null, serverUrlForCopy: '', homeAddress: null }, () => t('connect.addPhoneChooseHomeTitle')],
+    ['no Home is known', { homeTarget: undefined, serverUrlForCopy: '', homeAddress: null }, () => t('connect.addPhoneChooseHomeTitle')],
 ] as const)('says who set the Home choice and who can change it when %s', async (_case, options, title) => {
     const screen = await renderScreen(
         <WelcomeDecisionPanel authEntryOptions={{ ...baseOptions, ...options }} canChangeHome={false}
@@ -746,12 +747,68 @@ describe('WelcomeDecisionPanel', () => {
         }));
     });
 
+    const providerOffers = (id: string, offers: readonly (readonly ['login' | 'provision', 'keyed' | 'keyless'])[]) => offers.map(([action, mode]) => ({
+        method: { id, enabledActions: [{ id: action, mode }] },
+        action: { id: action, mode },
+        execution: { kind: 'oauth' as const, providerId: id, mode },
+    }));
+
+    it.each([
+        ['unencrypted sign-up only', [['login', 'keyless'], ['provision', 'keyless']], true],
+        ['a choice of both kinds', [['login', 'keyless'], ['provision', 'keyless'], ['provision', 'keyed']], false],
+        ['encrypted sign-up only', [['provision', 'keyed']], false],
+        ['sign-in only', [['login', 'keyless']], false],
+    ] as const)('says before leaving for GitHub that a new account is not end-to-end encrypted: %s', async (_label, offers, said) => {
+        const screen = await renderPanel({ authenticationActions: providerOffers('github', offers) }).screenPromise;
+        const note = screen.findByTestId('welcome-plain-sign-up');
+        if (said) expect(note?.props.children).toBe(t('welcome.plainSignUpNote', { providers: 'GitHub' }));
+        else expect(note).toBeNull();
+    });
+
+    it('says it once for several providers, and only for those it is true of', async () => {
+        const plainOnly = [['login', 'keyless'], ['provision', 'keyless']] as const;
+        const screen = await renderPanel({ authenticationActions: [
+            ...providerOffers('github', plainOnly),
+            ...providerOffers('acme', plainOnly),
+            ...providerOffers('globex', [...plainOnly, ['provision', 'keyed']]),
+        ] }).screenPromise;
+        const notes = screen.findAllHostsByTestId('welcome-plain-sign-up');
+        expect(notes).toHaveLength(1);
+        expect(screen.getTextContent()).toContain(t('welcome.plainSignUpNote', { providers: 'GitHub and Acme' }));
+    });
+
+    it('says it on the page that offers GitHub, not on a Welcome that starts with a key', async () => {
+        const options = { authenticationActions: [
+            ...baseOptions.authenticationActions!, ...providerOffers('github', [['login', 'keyless'], ['provision', 'keyless']]),
+        ] };
+        expect((await renderPanel(options).screenPromise).findByTestId('welcome-plain-sign-up')).toBeNull();
+        const login = await renderPanel({ ...options, retentionDisclosure: { kind: 'summary', summary: 'Home retention sample' } }, undefined, true, true).screenPromise;
+        expect(login.findByTestId('welcome-plain-sign-up')).toBeTruthy();
+        // The Home's retention line belongs to the Welcome.
+        expect(login.findByTestId('welcome-retention')).toBeNull();
+    });
+
+    it('puts it in the place of the product line, which would promise end-to-end encryption', async () => {
+        const features = buildServerFeaturesResponse();
+        const encryption = { ...features.capabilities.encryption, storagePolicy: 'optional' as const, defaultAccountMode: 'e2ee' as const };
+        const screen = await renderPanel({
+            authenticationActions: providerOffers('github', [['login', 'keyless'], ['provision', 'keyless']]),
+            verifiedServerFeatures: {
+                source: 'endpoint_probe', endpointUrl: 'https://relay.example.test',
+                snapshot: { status: 'ready', features: { ...features, capabilities: { ...features.capabilities, encryption } } },
+            },
+        }).screenPromise;
+        expect(screen.findByTestId('welcome-plain-sign-up')).toBeTruthy();
+        expect(screen.findByTestId('welcome-trust')).toBeNull();
+    });
+
     it('opens a selected sign-in service provider once when it also advertises sign-up', async () => {
         const service = readyAccountServiceEntry(['github']);
-        if (service.status !== 'ready') throw new Error('Expected ready sign-in service');
+        if (service.status !== 'ready' || !service.discovery) throw new Error('Expected ready sign-in service');
         const keyedSignup = readyAccountServiceEntry(['github'], { oauthAction: 'provision', oauthMode: 'keyed' });
         const keylessSignup = readyAccountServiceEntry(['github'], { oauthAction: 'provision', oauthMode: 'keyless' });
-        if (keyedSignup.status !== 'ready' || keylessSignup.status !== 'ready') throw new Error('Expected ready sign-in service');
+        if (keyedSignup.status !== 'ready' || !keyedSignup.discovery
+            || keylessSignup.status !== 'ready' || !keylessSignup.discovery) throw new Error('Expected ready sign-in service');
         const { callbacks, screenPromise } = renderPanel({ requestedHomeTarget: undefined }, chosenAccountServiceEntry({
             ...service,
             discovery: {
@@ -1229,7 +1286,7 @@ describe('WelcomeDecisionPanel', () => {
         const screen = await screenPromise;
 
         expect(screen.findByTestId('welcome-account-service-key')?.props.accessibilityLabel)
-            .toBe('Use a key');
+            .toBe('Recovery key');
 
         await screen.pressByTestIdAsync('welcome-account-service-key');
 
@@ -1443,7 +1500,7 @@ describe('WelcomeDecisionPanel', () => {
                 // A computer's Login leads with the recovery key, so its door promises that first.
                 expect(promiseOf(screen, 'welcome-scan-existing-home')).toBe(t('welcome.loginSubtitleKeyFirst'));
                 // Login is the door for the key; "Already use Happier?" is its title now, not a label over rows.
-                expect(titles(screen)).not.toContain(t('welcome.continueWithKey'));
+                expect(titles(screen)).not.toContain(t('addFlows.signInKeyTitle'));
                 expect(text).not.toContain(t('homesJourneys.alreadyUseTitle'));
                 await screen.pressByTestIdAsync('welcome-scan-existing-home');
                 expect(callbacks.onOpenRestore).toHaveBeenCalledTimes(1);
@@ -1510,7 +1567,7 @@ describe('WelcomeDecisionPanel', () => {
                 expect(titles(screen).slice(0, 2)).toEqual([t('welcome.welcomeReturningLoginButton'), t('welcome.welcomeReturningStartFreshButton')]);
                 expect(text).toContain(t('welcome.lastTimeEmail'));
                 expect(promiseOf(screen, 'welcome-primary-start')).toBe(t('welcome.welcomeReturningStartFreshSubtitle'));
-                expect(titles(screen)).toContain(t('welcome.continueWithKey'));
+                expect(titles(screen)).toContain(t('addFlows.signInKeyTitle'));
                 await screen.pressByTestIdAsync('welcome-email-password-login');
                 expect(callbacks.onContinueWithHomeAuthentication).toHaveBeenCalledWith(expect.objectContaining({
                     execution: expect.objectContaining({ kind: 'email_password', action: 'login' }),
@@ -1607,5 +1664,18 @@ describe('WelcomeDecisionPanel', () => {
         expect(notice).not.toBeNull();
         expect(screen.getTextContent()).toContain(t('personalHome.auth.signupClosed'));
         expect(screen.getTextContent()).not.toContain(t('errors.signupDisabled'));
+    });
+
+    it.each([
+        { serverUrlForCopy: 'https://api-alpha.happier.dev', text: 'errors.signupNotOpenYet' },
+        { serverUrlForCopy: 'https://home.example.test', text: 'errors.signupDisabled' },
+    ] as const)('says what a new person can do where no new Account can be made ($serverUrlForCopy)', async ({ serverUrlForCopy, text }) => {
+        const { callbacks, screenPromise } = renderPanel({ authenticationActions: [], serverUrlForCopy, requestedHomeTarget: undefined });
+        const screen = await screenPromise;
+        expect(screen.getTextContent()).toContain(t(text));
+        // One way to a Home of their own, among the doors and not repeated at the page's edge.
+        expect(screen.getTextContent().split(t('welcome.welcomeRunYourOwnHome'))).toHaveLength(2);
+        await screen.pressByTestIdAsync('welcome-run-own-home');
+        expect(callbacks.onChangeRelay).toHaveBeenCalledOnce();
     });
 });

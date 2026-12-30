@@ -18,7 +18,7 @@ export { teamCredentialDeliveryLabel };
 import { resourceShortUnavailableLabel, resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { teamCredentialCatalogConfidenceLabel } from '@/components/settings/teams/credentials/catalogConfidencePresentation';
 import { describeTeamCredentialSelectionConsequence, projectTeamCredentialSelectionConsequence } from '@/components/sessions/teamCredentials/teamCredentialSelection';
-import { formatLimitResetUtc, limitMetricLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
+import { formatLimitResetUtc, limitMetricLabel, resourceSharerLabel, sourceKindLabel, teamCredentialRecoveryLabel, teamCredentialRecoveryPresentation } from '@/components/settings/teams/credentials/teamCredentialPresentation';
 import { describeDirectDeliveryVisibility } from '@/components/sessions/teamCredentials/directDeliveryDisclosure';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { presentRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -39,6 +39,9 @@ export function readSharedConnectionName(
 
 function teamCredentialDeliveryUnavailableReason(reason: ProviderErrorCodeV1, connection: SharedConnectionName | null,
     deliveryMode?: TeamCredentialProviderModelSelectionV1['deliveryMode'], short = false): string {
+    if (reason === 'provider_catalog_unavailable') {
+        return t(short ? 'teams.credentials.unavailableShort.modelsUnavailable' : 'agentInput.model.unavailable');
+    }
     if (short) return t(presentProviderError(reason).titleKey);
     if (reason === 'provider_secret_unavailable' && connection) return describeSharedUnreadableKey(connection);
     if (deliveryMode === 'vendor-native' && reason === 'provider_credential_transport_unavailable') {
@@ -168,7 +171,7 @@ export function buildTeamCredentialModelPickerSections(
         const displayName = presentTeamCredentialPickerName(resource, input.teamCredentialDisplayNames);
         const eligibleModels = resource.providerModels.filter(modelEligible);
         if (resource.providerModels.length > 0 && eligibleModels.length === 0) return [];
-        const requirement = input.teamCredentialUsePrimaryTeamId !== undefined && resource.sessionUsePolicy
+        const requirement = resource.teamId !== null && input.teamCredentialUsePrimaryTeamId !== undefined && resource.sessionUsePolicy
             ? readTeamCredentialSessionUseRequirementV1({ policy: resource.sessionUsePolicy, teamId: resource.teamId, primaryTeamId: input.teamCredentialUsePrimaryTeamId })
             : null;
         const status: TeamCredentialResourceStatus = input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)
@@ -178,9 +181,11 @@ export function buildTeamCredentialModelPickerSections(
         const readPolicyReason = (row: (typeof eligibleModels)[number]) => resourcePolicyReason
             ?? (current && input.forWorkflowStep && needsOwnStartTeamKeyV1(row.selection)
                 ? t('session.startFailure.teamCredentialBinding.ownStartRequired') : null);
-        const teamName = input.teamNameById?.[resource.teamId] ?? t('teams.title');
-        const homeName = input.homeNameByTeamId?.[resource.teamId];
-        const accountName = `${displayName} · ${teamName}`;
+        const teamName = resource.teamId === null ? null : input.teamNameById?.[resource.teamId] ?? t('teams.title');
+        const homeName = resource.teamId === null ? undefined : input.homeNameByTeamId?.[resource.teamId];
+        const sharer = resourceSharerLabel(resource);
+        const sharedFrom = [teamName, sharer].filter(Boolean).join(' · ');
+        const accountName = [displayName, sharedFrom].filter(Boolean).join(' · ');
         const isAvailable = (row: (typeof eligibleModels)[number]) => !readPolicyReason(row) && current
             && readTeamCredentialDeliveryReadinessV1(resource.readiness, row.selection.deliveryMode).kind === 'available'
             && row.availability === 'available';
@@ -230,6 +235,7 @@ export function buildTeamCredentialModelPickerSections(
                 ...(consequence ? { consequence, descriptionLines: 0 } : {}),
                 disabled: Boolean(policyReason) || (!available && !input.onRecoverTeamCredentialResource),
                 availability: available ? 'available' : 'unavailable',
+                ...(!available && unavailableReason ? { unavailableDetail: unavailableReason } : {}),
                 ...(policyReason ? { refusedHere: true } : {}),
                 unavailableReason: available ? null : policyReason
                     ?? (current ? teamCredentialModelUnavailableReason(resource, row, input.teamCredentialDisplayNames, true) ?? t('common.unavailable')
@@ -237,36 +243,44 @@ export function buildTeamCredentialModelPickerSections(
                 ...(!available && !policyReason && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
                 accessibilityLabel: [
-                    input.teamNameById?.[resource.teamId] ?? t('teams.title'), input.homeNameByTeamId?.[resource.teamId],
-                    displayName, row.descriptor.name || row.selection.modelId,
+                    teamName, homeName,
+                    displayName, sharer, row.descriptor.name || row.selection.modelId,
                     row.selection.deliveryMode === 'direct' && available ? undefined : way, confidence, experimental, consequence,
                     available ? undefined : unavailableReason, available ? undefined : recovery,
                 ].filter((value): value is string => Boolean(value)).join(', '),
             }];
         });
         if (options.length === 0) {
-            const unavailableReason = teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
+            const needsLenderComputer = !resource.deliveryUnavailableReason
+                && resource.readiness.kind === 'broker_unavailable'
+                && (resource.readiness.reason === undefined || resource.readiness.reason === 'projection_unavailable')
+                && resource.allowedRoutes?.every(route => route === 'direct') && resource.mayReceiveDirect
+                && resource.directMaterialState !== 'current';
+            const unavailableReason = needsLenderComputer ? t('teams.credentials.errors.directKeyNeedsLenderComputer')
+                : teamCredentialUnavailableReason(resource, undefined, false, input.teamCredentialDisplayNames);
             if (!unavailableReason) return [];
             const policyDenied = resource.readiness.kind === 'policy_denied' && resource.readiness.reason !== undefined;
             const recoveryPresentation = policyDenied ? null : teamCredentialRecoveryPresentation(
                 resource.recoveryAction, { isSourceCustodian: false },
             );
-            const recovery = recoveryPresentation === null || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
+            const recovery = recoveryPresentation === null || needsLenderComputer || namesOwnRecovery(resource, input.teamCredentialDisplayNames)
                 ? null : teamCredentialRecoveryLabel(recoveryPresentation);
             options.push({
                 value: null,
                 key: `team-resource:${resource.teamId}:${resource.id}`,
                 label: displayName,
+                ...(sharer ? { source: { label: sharedFrom, native: false, inDescription: true } } : {}),
                 description: [unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(' · '),
                 disabled: policyDenied || !input.onRecoverTeamCredentialResource,
                 availability: 'unavailable',
+                unavailableDetail: unavailableReason,
                 unavailableReason: teamCredentialUnavailableReason(resource, undefined, true)
                     ?? resourceShortUnavailableLabel(resource.readiness,
                         input.teamCredentialResourceStatusByKey?.get(`${resource.teamId}:${resource.id}`)),
                 ...(!policyDenied && input.onRecoverTeamCredentialResource
                     ? { onActivate: () => input.onRecoverTeamCredentialResource?.(resource) } : {}),
-                accessibilityLabel: [teamName, homeName, displayName, unavailableReason, recovery]
+                accessibilityLabel: [teamName, homeName, displayName, sharer, unavailableReason, recovery]
                     .filter((value): value is string => Boolean(value)).join(', '),
             });
         }

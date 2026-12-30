@@ -51,11 +51,12 @@ export function createPresentedDetailContext<T>() {
         const owner = React.useRef({});
         const latestModel = React.useRef(model);
         latestModel.current = model;
-        React.useEffect(() => {
+        // Settle shell chrome before the page that supplies it is painted or withdrawn.
+        React.useLayoutEffect(() => {
             if (!eligible) return;
             return followSignal(shown, (active) => active ? () => { publisher.withdraw(owner.current); } : undefined);
         }, [eligible, publisher, shown]);
-        React.useEffect(() => {
+        React.useLayoutEffect(() => {
             if (!eligible) return;
             return followSignal(shown, (active) => { if (active) publisher.publish(owner.current, latestModel.current, depth); });
         }, [model, eligible, publisher, depth, shown]);

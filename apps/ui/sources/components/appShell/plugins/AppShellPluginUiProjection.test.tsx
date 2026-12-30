@@ -14,6 +14,7 @@ import {
 import { PluginMachineExecutionOriginV1Schema, type PluginMachineExecutionOriginV1, type PluginMachineMaterializationExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentsListActionInputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import { projectPluginUiDeclarationEntriesV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
 import { PluginUiViewV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
@@ -1275,12 +1276,96 @@ function pluginUiProjectionWithClientAction(input: Readonly<{
 }
 
 describe('AppShellPluginUiProjectionProvider', () => {
+    it.each([
+        { name: 'OpenAI-compatible Hear', pluginId: 'happier.voice.openai-compat', hear: 'happier.voice.openai-compat/stt', speak: 'device', dictation: 'device' },
+        { name: 'Google Speak and Read aloud', pluginId: 'happier.voice.google', hear: 'device', speak: 'happier.voice.google/google-cloud-tts', dictation: 'device' },
+        { name: 'Google Dictation', pluginId: 'happier.voice.google', hear: 'device', speak: 'device', dictation: 'happier.voice.google/gemini-stt' },
+        { name: 'Google Speak and Dictation together', pluginId: 'happier.voice.google', hear: 'device', speak: 'happier.voice.google/google-cloud-tts', dictation: 'happier.voice.google/gemini-stt' },
+        { name: 'built-in speech', pluginId: 'happier.voice.openai-compat', hear: 'device', speak: 'device', dictation: 'device' },
+    ])('settles the bundled Voice catalog on page load with $name', async ({ pluginId, hear, speak, dictation }) => {
+        const machineId = 'machine-voice-boot';
+        const { serverId } = storageState.activeServer;
+        const scope = { serverId, accountId: APP_SCOPE_FIXTURE.accountId };
+        storageState.machines = [createLiveMachine(machineId)];
+        const { voiceSettingsParse, readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } = await import('@/sync/domains/settings/voiceSettings');
+        const { normalizeVoiceSettingsLocalDelta } = await import('@/sync/domains/settings/voiceSettingsPersistence');
+        const { createDefaultVoiceProviderRegistry } = await import('@/voice/registry/defaultRegistry');
+        const { getBundledVoiceProviderEntry } = await import('@/voice/registry/internalContributions');
+        const { getExternalVoiceProviderRegistration } = await import('@/voice/registry/externalVoiceProviderRegistrations');
+        const { resolveVoiceRoleReadiness } = await import('@/voice/registry/readiness');
+        const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
+        const voice = voiceSettingsParse({ providerId: 'local_conversation', executionMachine: { mode: 'fixed', machineId } });
+        const local = readLocalConversationVoiceSettings(voice);
+        persistentStorage.setState(state => ({ settings: { ...state.settings, ...normalizeVoiceSettingsLocalDelta({
+            voice: writeLocalConversationVoiceSettings({ ...voice, dictation: { ...voice.dictation, sttBinding: 'explicit',
+                stt: { ...voice.dictation.stt, provider: dictation } } },
+            { ...local, stt: { ...local.stt, provider: hear }, tts: { ...local.tts, provider: speak } }),
+        }, state.settings) } }));
+
+        const selectedProviders = [hear, speak, dictation].filter(id => id !== 'device');
+        const providerId = selectedProviders[0] ?? `${pluginId}/stt`;
+        const role = hear !== 'device' ? 'conversation_stt' : speak !== 'device' ? 'conversation_tts'
+            : dictation !== 'device' ? 'dictation_stt' : 'conversation_stt';
+        const occurrenceId = `${pluginId}:bundled-voice`;
+        const entries = (generation: number) => Object.fromEntries((selectedProviders.length ? selectedProviders : [providerId]).map(id => {
+            const entry = getBundledVoiceProviderEntry(id);
+            if (entry?.kind !== 'voice.speech-engine.v1' || !entry.declaration) throw new Error(`Missing bundled speech fixture ${id}`);
+            return [id, { id, pluginId, occurrenceId, generation, contributionKey: id, definition: entry.declaration }];
+        }));
+        const makeSnapshot = (enabled: boolean, generation: number) => buildDeferredDaemonProjectionSections({
+            protocolVersion: 1, projectionDigest: String(generation).repeat(64), projection: PluginProjectionV2Schema.parse({
+                ...projection({}), generation,
+                installedPackagesById: { [pluginId]: { id: pluginId, displayName: pluginId, version: '1.0.0', enabled,
+                    source: { kind: 'bundledFirstParty', locator: pluginId }, occurrenceId } },
+                familiesById: { voiceProviders: { family: 'voiceProviders', entriesById: enabled ? entries(generation) : {} } },
+            }),
+        });
+        const manifestGate = createDeferred<void>();
+        let snapshot = makeSnapshot(true, 5);
+        deferredProjectionDescribe.mockImplementation(async params => {
+            expect(params.machineId).toBe(machineId);
+            const request = DaemonContributionRegistryProjectionDescribeRequestSchema.parse(params.payload);
+            await manifestGate.promise;
+            if (!('sectionRead' in request) || !request.sectionRead) return snapshot.manifest;
+            const { digest, offset, includeDigests } = request.sectionRead;
+            return snapshot.read(digest, offset, includeDigests);
+        });
+        await prepareWarmCacheEncryptionKey();
+        onTestFinished(() => forgetPluginUiProjectionAdmissionSnapshots(scope));
+        savePluginUiProjectionAdmissionSnapshot({ scope, machineId,
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }),
+            projection: pluginUiProjectionWithAppTab({ pluginId, generation: 4 }) });
+        expect(readPluginUiProjectionAdmissionSnapshot({ scope, machineId, platform: 'web',
+            targetKey: pluginUiProjectionAdmissionTargetKey({ serverId, machineId }) })?.generation).toBe(4);
+
+        const registry = createDefaultVoiceProviderRegistry();
+        const readiness = () => resolveVoiceRoleReadiness({ registry, providerId, role, platform: 'web',
+            facts: { settings: 'ready', executionMachine: 'ready', credential: 'ready', endpoint: 'ready', runtime: 'ready', model: 'ready' } });
+        expect(readiness().code).toBe('ready');
+        await renderScreen(<AppShellPluginUiProjectionProvider><ProjectionProbe /></AppShellPluginUiProjectionProvider>);
+        await flushHookEffects({ cycles: 5 });
+        expect.soft(readiness().code, 'The remembered UI has no Voice section').toBe('ready');
+        const needsCatalog = selectedProviders.length > 0;
+        expect(deferredProjectionDescribe, 'Boot manifest requests before releasing the Machine answer').toHaveBeenCalledTimes(needsCatalog ? 1 : 0);
+        await act(async () => manifestGate.resolve());
+        if (!needsCatalog) return;
+        await vi.waitFor(() => expect(selectedProviders.map(id => getExternalVoiceProviderRegistration(id)?.occurrenceId))
+            .toEqual(selectedProviders.map(() => occurrenceId)));
+        expect(readiness().code).toBe('ready');
+        // One manifest, one index frame, and one body read for the selected package's catalog.
+        expect(deferredProjectionDescribe).toHaveBeenCalledTimes(3);
+
+        snapshot = makeSnapshot(false, 6);
+        await act(async () => projectionRefreshState.publish());
+        await vi.waitFor(() => expect(readiness().code).toBe('contribution_unavailable'));
+    });
+
     it('publishes the Voice services requested by Settings before any provider is selected', async () => {
         const machineId = 'machine-voice';
         storageState.machines = [createLiveMachine(machineId)];
         storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
         persistentStorage.setState(state => ({ settings: { ...state.settings,
-            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: null },
+            voice: { ...state.settings.voice, providerId: null },
         } }));
 
         const pluginId = 'test.voice';
@@ -1335,7 +1420,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
         storageState.machines = [createLiveMachine(machineId)];
         storageState.voiceExecutionMachine = { mode: 'fixed', machineId };
         persistentStorage.setState(state => ({ settings: { ...state.settings,
-            voiceSettingsV1: { ...state.settings.voiceSettingsV1, providerId: 'acme.voice/conversation' },
+            voice: { ...state.settings.voice, providerId: 'acme.voice/conversation' },
         } }));
         const raw = projection({});
         const snapshot = buildDeferredDaemonProjectionSections({
@@ -2493,10 +2578,17 @@ describe('AppShellPluginUiProjectionProvider', () => {
         expect(artifactByteRead).toHaveBeenCalledTimes(2);
     });
 
-    it('finds a cold bundled Action without describing unrelated Actions, Resources or approval subjects in global Search', async () => {
+    it.each([
+        { surface: 'global Search', source: 'bundledFirstParty' },
+        { surface: 'Keyboard Settings', source: 'bundledFirstParty' },
+        { surface: 'Keyboard Settings', source: 'localPath' },
+    ] as const)('finds a cold $source Action without describing unrelated Actions, Resources or approval subjects in $surface', async ({ surface, source }) => {
         const { AppShellPluginUiProjectionProvider } = await import('./AppShellPluginUiProjection');
         const { CommandPalettePluginActionProjectionDemand } =
             await import('@/components/appShell/commandPalette/useCommandPalettePluginActionPresentation');
+        const { WorkspaceRouteBody: KeyboardSettings } = await import('@/app/(app)/settings/keyboard');
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const DiscoverySurface = surface === 'global Search' ? CommandPalettePluginActionProjectionDemand : KeyboardSettings;
         const machineId = 'machine-1';
         const paletteId = 'acme.palette-cost';
         const sessionId = 'acme.session-cost';
@@ -2511,7 +2603,7 @@ describe('AppShellPluginUiProjectionProvider', () => {
             releaseMetadataPending: true,
             observeSnapshot: snapshot => { availability = snapshot; },
         });
-        const materialization = { ...availability.materializations[0]!, sourceClass: 'bundledFirstParty' as const,
+        const materialization = { ...availability.materializations[0]!, sourceClass: source,
             portableRelease: false, archiveDigestSha256: undefined };
         const sessionMaterialization = { ...materialization, pluginId: sessionId, materializationId: 'session-cost-install',
             sourceClass: 'bundledFirstParty' as const,
@@ -2522,16 +2614,18 @@ describe('AppShellPluginUiProjectionProvider', () => {
             snapshots: [{ serverIdentityId: origin.serverIdentityId, machineId, materializations }],
         } });
         await publishMachineInventoryForTest(lifetime.scope, storageState.machines);
-        // A bundled plugin runs from its Machine's own release, so its origin names that source, not an install.
-        const sourceCustody = { kind: 'bundled_first_party' as const,
-            packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'palette-cost-root' } };
+        // Both sources run on their own Machine. The origin names its bundled release or development root.
+        const sourceCustody = source === 'localPath'
+            ? { kind: 'development' as const, registeredRootId: 'palette-cost-root' }
+            : { kind: 'bundled_first_party' as const,
+                packagedRuntime: { kind: 'cli_version_root' as const, versionRootId: 'palette-cost-root' } };
         const executionOrigin = PluginMachineExecutionOriginV1Schema.parse({ serverIdentityId: origin.serverIdentityId,
             sourceRef: { machineId, pluginId: paletteId, sourceCustody } });
         const buildSnapshot = (title: string, generation: number) => buildDeferredDaemonProjectionSections({
             protocolVersion: 1, projectionDigest: String(generation).repeat(64),
             projection: PluginProjectionV2Schema.parse({ v: 2, generation,
                 installedPackagesById: Object.fromEntries([paletteId, sessionId].map(id => [id, {
-                    id, displayName: id, version: '1.0.0', enabled: true, source: { kind: 'bundledFirstParty', locator: '/plugins/' + id },
+                    id, displayName: id, version: '1.0.0', enabled: true, source: { kind: id === paletteId ? source : 'bundledFirstParty', locator: '/plugins/' + id },
                     // The daemon names each installed package's running occurrence beside its declarations.
                     ...(id === paletteId ? { occurrenceId: materialization.materializationId, sourceCustody, executionOrigin } : {}),
                 }])),
@@ -2572,8 +2666,10 @@ describe('AppShellPluginUiProjectionProvider', () => {
             replies.push(JSON.stringify(reply));
             return reply;
         });
-        const view = (shown: boolean) => <AppShellPluginUiProjectionProvider>
-            {shown ? <CommandPalettePluginActionProjectionDemand /> : null}
+        const view = (shown: boolean, presented = shown) => <AppShellPluginUiProjectionProvider>
+            <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+                {shown ? <DiscoverySurface /> : null}
+            </PluginSurfaceFocusEligibilityProvider>
             <ProjectionProbe />
         </AppShellPluginUiProjectionProvider>;
         const screen = await renderScreen(view(false));
@@ -2588,9 +2684,15 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await screen.update(view(true));
         await flushHookEffects({ cycles: 12 });
         expect(replies.filter(reply => reply.includes('Find this catalogue'))).toHaveLength(1);
-        // Finding the Action asks Administration for its Machine; the row can run once that choice is published.
-        await vi.waitFor(() => expect(publishedAction())
-            .toEqual({ title: 'Find this catalogue', phase: 'current', interactionEnabled: true }));
+        if (surface === 'Keyboard Settings') {
+            const qualifiedId = formatQualifiedPluginActionId({ pluginId: paletteId, localId: 'open' });
+            await vi.waitFor(() => expect(screen.findAllByTestId(`settings-keyboard-shortcut-row-action:${qualifiedId}`).length)
+                .toBeGreaterThan(0));
+        } else {
+            // Search can invoke the Action after Administration publishes its Machine choice.
+            await vi.waitFor(() => expect(publishedAction())
+                .toEqual({ title: 'Find this catalogue', phase: 'current', interactionEnabled: true }));
+        }
         expect(replies.filter(reply => reply.includes('Other Session Action') || reply.includes('unused-session-resource-'))).toHaveLength(0);
         expect.soft(replies.filter(reply => reply.includes('unrelated-workflow-subject-'))).toHaveLength(0);
         const count = replies.length;
@@ -2606,7 +2708,8 @@ describe('AppShellPluginUiProjectionProvider', () => {
         await vi.waitFor(() => expect(publishedAction()?.title).toBe('Find the replaced catalogue'));
         expect(replies.slice(count).filter(reply => reply.includes('unrelated-workflow-subject-'))).toHaveLength(0);
         const afterChange = replies.length;
-        await screen.update(view(false));
+        // A tab can retain Keyboard Settings while hidden; it no longer needs live declaration acquisition.
+        await screen.update(view(surface === 'Keyboard Settings', false));
         await act(async () => projectionRefreshState.publish());
         await flushHookEffects();
         expect(replies).toHaveLength(afterChange);

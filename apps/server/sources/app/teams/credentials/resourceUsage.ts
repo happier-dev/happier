@@ -21,6 +21,7 @@ import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDispl
 import type { TeamOperationAuthenticationContext } from '../actorContext';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
 import { authorizeTeamCredentialUsageSubjectInTx } from './resourceUsageSubject';
+import { readRetainedTeamCredentialResourceIdsInTx } from './resourceActivity';
 import { resolveScopedUsageContributionsSteps, type ScopedUsageContribution, type ScopedUsageEventRow } from '@/app/usage/query/resolveScopedUsageContributions';
 import { projectScopedUsageContribution } from '@/app/usage/query/buildUsageResultProjection';
 import { captureUsageModelPriceCatalog, resolveCapturedUsageModelPriceCatalog } from '@/app/usage/usageModelPriceCatalog';
@@ -30,7 +31,7 @@ import {
     type ScopedUsageEventDbRow,
 } from '@/app/usage/query/scopedUsageEventRow';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection } from '@/app/usage/query/projectUsageAnalyticsDemands';
-import { readUsageCursorPages } from '@/app/usage/query/sweepUsageHistory';
+import { readUsageCursorPages } from '@/app/usage/query/readUsageCursorPages';
 import { inUsageAnalyticsSlices } from '@/app/usage/query/usageAnalyticsSlices';
 import { resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { projectTeamCredentialUsageLimitV1, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
@@ -461,13 +462,39 @@ export async function queryTeamCredentialUsage(
         const authorizedBreakdown = input.breakdown !== undefined && canReadTeamCredentialUsageBreakdownV1(input.breakdown, auth.manager)
             ? input.breakdown
             : undefined;
+        // A Home aggregate includes every use. Only resources whose audience
+        // is known to the viewer can contribute identifiable breakdown rows.
+        let breakdownContributions = totalContributions;
+        if (authorizedBreakdown && input.subject?.kind === 'home') {
+            const ids = [...new Set(totalContributions.flatMap(row =>
+                row.teamCredentialResourceId == null ? [] : [row.teamCredentialResourceId]))];
+            const visible = new Set<string>();
+            for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 2 })) {
+                const resources = await tx.teamCredentialResource.findMany({
+                    where: { id: { in: [...chunk] }, OR: [
+                        { teamId: { not: null } },
+                        { custodianAccountId: accountId },
+                        { accountGrants: { some: { accountId } } },
+                    ] },
+                    select: { id: true },
+                });
+                for (const { id } of resources) visible.add(id);
+                const remaining = chunk.filter(id => !visible.has(id));
+                if (remaining.length > 0) {
+                    const retainedTeamIds = await readRetainedTeamCredentialResourceIdsInTx(tx, { resourceIds: remaining });
+                    for (const id of retainedTeamIds) visible.add(id);
+                }
+            }
+            breakdownContributions = totalContributions.filter(row =>
+                row.teamCredentialResourceId != null && visible.has(row.teamCredentialResourceId));
+        }
         const needsReadableSessions = authorizedBreakdown === 'session'
             || (authorizedBreakdown === 'worker_machine' && !auth.manager);
         const readableSessionIds = new Set<string>();
         if (needsReadableSessions) {
             const sessionResourceIds = new Set<string>();
             let hasCandidateSession = false;
-            for (const row of totalContributions) {
+            for (const row of breakdownContributions) {
                 if (!row.sessionId) continue;
                 hasCandidateSession = true;
                 if (row.teamCredentialResourceId) sessionResourceIds.add(row.teamCredentialResourceId);
@@ -512,7 +539,7 @@ export async function queryTeamCredentialUsage(
             }
         }
         const rankedBreakdown = authorizedBreakdown
-            ? await project(shouldYield => rankBreakdown(totalContributions, authorizedBreakdown,
+            ? await project(shouldYield => rankBreakdown(breakdownContributions, authorizedBreakdown,
                 { manager: auth.manager, readableSessionIds }, costMode, shouldYield))
             : undefined;
         const cursorQueryKey = usageBreakdownCursorQueryKey(input);
@@ -548,7 +575,7 @@ export async function queryTeamCredentialUsage(
                 orderBy: { createdAt: 'asc' },
             });
             const visibleLimits = auth.manager ? limits : await (async () => {
-                const groupIds = new Set(await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
+                const groupIds = auth.resource.teamId === null ? new Set<string>() : new Set(await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
                     teamId: auth.resource.teamId,
                     accountId,
                 }));

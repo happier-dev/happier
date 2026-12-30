@@ -1,4 +1,7 @@
 import * as React from 'react';
+import { readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
+import { useWorkflowsAvailability } from '@/components/workflows/gating/workflowsAvailability';
+import { useSavedWorkflowKeyboardCommands } from '@/components/workflows/run/useSavedWorkflowCommands';
 import { Platform, View, type LayoutChangeEvent } from 'react-native';
 import { useRouter } from 'expo-router';
 import { StyleSheet } from 'react-native-unistyles';
@@ -40,7 +43,13 @@ export function ShortcutsSheet(props: ShortcutsSheetProps) {
     const [host, setHost] = React.useState<KeyboardWebHost>(props.host);
     const [bodyWidthPx, setBodyWidthPx] = React.useState<number | null>(null);
     const pluginCommands = usePluginKeyboardCommands();
-    const commands = React.useMemo(() => resolveKeyboardCommands(props.overrides, pluginCommands), [props.overrides, pluginCommands]);
+    const { available: workflowsEnabled } = useWorkflowsAvailability();
+    const { commands: savedWorkflows } = useSavedWorkflowKeyboardCommands(workflowsEnabled, {
+        demanded: Object.keys(props.overrides).some(id => readSavedWorkflowKeyboardCommandId(id) !== null && props.overrides[id]?.length),
+    });
+    const commands = React.useMemo(() => resolveKeyboardCommands(props.overrides,
+        [...pluginCommands, ...savedWorkflows.filter(command => Object.hasOwn(props.overrides, command.id))]),
+    [props.overrides, pluginCommands, savedWorkflows]);
     const model = React.useMemo(() => buildShortcutsSheetModel({
         commands,
         platform: props.platform,

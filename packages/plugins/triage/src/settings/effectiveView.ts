@@ -12,6 +12,10 @@ import {
     type TriageListOrderV1,
 } from '../projection/listWindow.js';
 import type { CorpusSavedViewsReadV1 } from './savedViews.js';
+import { planTriageViewSourceSelectionV1 } from '../ui/filters/plan.js';
+import { TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1 } from '../ui/list/viewInventory.js';
+
+type ConfiguredConnection = Readonly<{ source: PluginContributionIdentity; sourceInstanceId: string }>;
 
 /**
  * The one read-side resolution from durable saved-view state to the lens the
@@ -57,16 +61,17 @@ export type CorpusEffectiveViewV1 = Readonly<{
 
 function collectUnavailableSources(
     filters: SurfaceFilterSelectionV1,
-    configuredSources: readonly PluginContributionIdentity[],
+    configuredSources: readonly ConfiguredConnection[],
 ): readonly PluginContributionIdentity[] {
-    const named: PluginContributionIdentity[] = [
-        ...filters.sources.map((value) => value.source),
-        ...filters.types.map((value) => value.source),
-        ...filters.scopes.map((value) => value.source),
-    ];
+    const named = [...filters.sources, ...filters.types, ...filters.scopes];
     const unavailable: PluginContributionIdentity[] = [];
-    for (const source of named) {
-        if (configuredSources.some((configured) => sameTriageSourceIdentity(configured, source))) continue;
+    for (const value of named) {
+        const { source } = value;
+        const matches = planTriageViewSourceSelectionV1(
+            { ...TRIAGE_LIST_NO_FILTERS_V1, sources: [value] },
+            TRIAGE_ALL_SOURCES_VIEW_INVENTORY_V1,
+        );
+        if (configuredSources.some(matches)) continue;
         if (unavailable.some((seen) => sameTriageSourceIdentity(seen, source))) continue;
         unavailable.push(source);
     }
@@ -88,7 +93,7 @@ export function resolveTriageEffectiveView(input: Readonly<{
     /** Device-local selection from the validated page location, never Account KV. */
     selectedViewId: string | null;
     /** The sources currently configured, as the aggregate list reports them. */
-    configuredSources: readonly PluginContributionIdentity[];
+    configuredSources: readonly ConfiguredConnection[];
 }>): CorpusEffectiveViewV1 {
     if (input.saved.kind === 'unreadable') {
         return { ...UNSAVED_DEFAULT, availability: 'unavailable' };

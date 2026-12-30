@@ -1858,7 +1858,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive,
             }),
-        )).resolves.toEqual({ status: "migration_incomplete" });
+        )).rejects.toBeInstanceOf(AutomationAccountEncryptionMigrationConflictError);
 
         await expect(db.automation.findUniqueOrThrow({
             where: { id: seeded.eventAutomation.id },
@@ -1949,7 +1949,7 @@ describe("Automation account-encryption Run migration (integration)", () => {
                 toMode: "e2ee",
                 directive,
             }),
-        )).resolves.toEqual({ status: "migration_incomplete" });
+        )).rejects.toBeInstanceOf(AutomationAccountEncryptionMigrationConflictError);
 
         await expect(db.account.findUniqueOrThrow({
             where: { id: account.id },

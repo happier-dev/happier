@@ -24,6 +24,7 @@ function subscriptions(slice: ActivitySlice): Set<ActivitySubscription> {
 // for a Home without the presence fact (its client-side grace restarts), or such a Home's grace lapsing.
 // A heartbeat that only moves `activeAt` on a Home that owns presence changes no answer and advances nothing.
 let presenceRevision = 0;
+const presenceListeners = new Set<() => void>();
 // The earliest client-side grace lapse a presence evaluation recorded. The owner publishes it at that
 // instant with one timer; readers of the revision never read a clock.
 let nextPresenceLapseAtMs = Number.POSITIVE_INFINITY;
@@ -36,12 +37,22 @@ export function readMachinePresenceRevision(): number {
     return presenceRevision;
 }
 
+export function subscribeMachinePresenceRevision(listener: () => void): () => void {
+    presenceListeners.add(listener);
+    return () => { presenceListeners.delete(listener); };
+}
+
+function publishPresenceRevision(): void {
+    presenceRevision += 1;
+    for (const listener of presenceListeners) listener();
+}
+
 function publishPresenceLapse(): void {
     presenceLapseTimer = null;
     presenceLapsePublishedAtMs = nextPresenceLapseAtMs;
     nextPresenceLapseAtMs = Number.POSITIVE_INFINITY;
     presenceLapseArmedFromMs = Number.NEGATIVE_INFINITY;
-    presenceRevision += 1;
+    publishPresenceRevision();
 }
 
 /**
@@ -152,7 +163,7 @@ export function publishMachineActivities(publications: Iterable<MachineActivityP
             listeners.add(subscription.listener);
         }
     }
-    if (presenceChanged) presenceRevision += 1;
+    if (presenceChanged) publishPresenceRevision();
     // Every projection observes the same committed fact before any reader wakes.
     for (const listener of listeners) listener();
 }

@@ -11,10 +11,15 @@ Stop and Session archive do not discard retained Pending inputs. Stop withdraws
 runtime execution; archive withdraws Session activation eligibility. Pending keeps
 its queued or blocked custody until its ordinary acceptance, discard, or recovery
 transition; unarchiving alone does not prove delivery.
-When a foreground Stop settles a message as `input_stopped_before_read`, the
-main Session queue retains that blocked message for manual recovery and lets
-later input proceed. The same predecessor policy applies when offering and
-settling a later claim.
+In 0.3 development, when a Stop settles a message as `input_stopped_before_read`
+or `input_stopped_delivery_uncertain`, Session and Run queues keep the message
+available for manual recovery and let later input proceed. For a stopped Codex
+steer, an exact user-message client ID
+from an item receipt or the retained turn proves delivery. Full retained history
+can prove the steer never reached the Agent. If the receipt stays uncertain after
+the person presses Stop, Pending keeps the uncertainty and releases later input
+without retrying the steer. The same predecessor policy applies when offering
+and settling a later claim.
 A Stop on the Processes page writes no hold into the Session, and the owner of
 the computer may not write into a guest's Session at all. The daemon therefore
 gives up a start that was asked for before that Stop: its message says that the
@@ -121,8 +126,41 @@ Pending retains the original answer in the Session's plain or encrypted
 envelope. On an encrypted Session, Home can see the answer kind and its admitted
 author, while the runner opens the request, turn and choice. The native answer
 coordinator accepts the first matching answer and ends a stale one with
-`permission_request_not_found`. An explicit Session Stop ends answers from that
-runner and withdraws their wake. The Pending status carries the answer's author
+`permission_request_not_found`. An answer to a Run's request goes to that Run, as
+a direct one does, and ends when the Run is gone.
+
+After a restart the request may have no waiting Agent yet. The answer then stays
+queued while the Home records the request's turn as the running one, or while the
+runner can't read the turns: only an answer of the Home ends a turn. It is tried
+again when the Agent asks again, a turn ends, Pending changes or the connection
+returns. Once the turn is over, a
+question's answer goes to the Session like a direct answer, and a permission's
+answer ends. A waiting answer doesn't hold back answers to other requests: the
+runner names it in `waitingLocalIds` and Home hands out the next one. Answers to
+the same request keep their order. An older Home refuses that field, and its later
+answers wait behind the first.
+
+An explicit Session Stop or Archive ends the kept answers and withdraws their
+wake, also when the runner is already gone (`retireAnswersOfStoppedSession`). This
+differs from a message on purpose: an answer belongs to one question, which Stop
+ends, while a message stands by itself and stays in Pending. A
+lost process doesn't: its answer stays queued until the Session is resumed. In
+the app the answer itself resumes it, once it is kept, where the person's message
+would start the Session and the computer is reachable (`answerStartsSession`); a
+failed start leaves the answer queued. A dismissal starts nothing, and neither does
+an answer from a phone notice in the background or from an agent: it stays queued.
+The restarted Agent closes its old question, so a kept answer to it goes to the
+Session once, as a message that names the question, also when the Agent
+asks the same again; that new question stays open. A kept permission ends with
+`permission_request_not_found` and acts on nothing.
+
+While no runner holds the Session, Home accepts a new answer unless the Session
+is archived or its last turn was cancelled, and starts nothing for it. Once the
+turn failed with `session_host_lost`, Home refuses a new permission answer at once
+with `permission_request_not_found`. A computer that only sleeps still keeps
+permission answers.
+
+The Pending status carries the answer's author
 on shared Sessions. A connected publisher still gets the direct RPC. An older
 Home or daemon uses the existing direct answer flow.
 
@@ -132,12 +170,35 @@ request stays open and the App uses its existing start of the computer. A
 connected or starting computer and a person's own unmanaged computer accept the
 answer as described above.
 
+The App keeps offering an open permission, question or Action confirmation after
+the Session reads as inactive, as long as its computer can't be reached and
+nobody stopped or archived it (`deriveTranscriptInteractionFromSession`). It
+offers no answer without the request's turn and creation time, and none for a
+plan form, a history import or a project setup review, which need the running
+agent. When the computer is reachable, an inactive Session has really ended and
+its requests are closed, with one exception: after a lost process
+(`isSessionProcessLost`), reachable or not, the App still offers the agent's
+questions, not its permissions or plans (`isQuestionAnsweredAfterResume`). It says
+there that the agent gets the answer once the Session is resumed.
+
+Home counts these requests in Needs you until the Session is resumed or archived,
+also after an answer or Dismiss, because nothing goes on without a resume
+(`attachNativeRequestAttentionFactsInTx`). It stores only
+their kind, so an open plan or import counts too, and with several open requests
+it can't tell which ones the kept answers belong to. When nothing is left to
+answer, the Inbox row says that the Session isn't running and offers Resume.
+
 While a kept answer waits, the App shows it on the request itself, with the
 choice given and that the agent gets it once its computer is on, and offers no
 second answer. A runner that refuses the answer while the request is still open
 settles the row with the typed cause of the direct RPC. The App shows that cause's
-sentence on the ended row and opens the request again. Kept answers do not count
-as queued messages in the Session list or in attention.
+sentence on the ended row and opens the request again. Kept answers are excluded
+from the Session list's queued message count. While a Machine is away, the Home
+hides the native Inbox signal for a held Session with exactly one open native
+request and a kept answer. With multiple open native requests, the Inbox still
+shows the Session because encrypted answers cannot be matched to individual
+requests on the Home. Active Sessions and shared Action confirmations keep
+their existing attention behavior.
 
 ## Composer send choices (0.3 development)
 
@@ -161,6 +222,20 @@ steer the active turn shows the `steer_unavailable_waiting_for_turn` wait reason
 When an ordinary Session is ready for a foreground turn and tracked background
 work is still active, a `steer_if_active` message can start the foreground turn
 ahead of automatic inputs waiting for the background work to finish.
+
+**Several waiting messages** defaults to **One at a time**. The **Together**
+description is “Messages from the same person go into one turn when model and
+permissions match. If the Agent can't take them while it works, they go in one
+at a time.”
+
+In a computer Session or a retained Run,
+a steerable turn opened by a queued message can take the compatible waiting
+messages at the front of the same queue. Each uses its own Pending claim and
+steer settlement. The Home checks the sender and target from the opening
+message's admission receipt, and the computer checks model, permissions and
+the live turn before steering. The first message that cannot join waits for
+its own turn. Home Cloud drains one turn at a time.
+
 Automatic resume lives in its own **Inactive sessions** group.
 
 Composer shortcuts in development source use the platform modifier: Command on
@@ -358,7 +433,9 @@ The admission receipt also notes who asked for a start. That note can change
 each time a person sends a waiting message again, so it isn't part of the
 comparison with the receipt in the conversation. If Home still can't confirm a
 claimed message, the runner gives it back as blocked: the person can send it
-again or remove it. Later messages wait until then.
+again or remove it. Later messages wait until then in the Session queue.
+For explicit recovery of a finished Run, the runner releases the refused
+message’s local binding so the next valid message can reopen that Run.
 
 ## First-input admission and storage failures (development)
 
@@ -1348,10 +1425,12 @@ Send now/Steer now controls. The shared `session.pending.action.set` Action can
 also rearm that same original; it clears the previous provider action and block.
 Resuming the Session alone does none of these things.
 
+A blocked `provider_unavailable_before_acceptance` counts as a refusal when its saved failure cause is `provider_model_not_found`.
 A person who sends a refused message again wants it in the mode the Session has now, also when the message
 named its own. Home notes that beside the row's requested action (`wasRefusedInputSentAgain`) and hands the
 computer `sentAgainAfterRefusal` with the claimed message; the sealed text and files don't change. The computer
-reads the mode in `readModeForRefusedInputSentAgain`. The message stays its writer's: a guest's runs in no more
+reads the mode in `readModeForRefusedInputSentAgain`. The owner's own message also takes the model the Session has now, whichever
+account that model comes from (`bindModeQueue.ts`). The message stays its writer's: a guest's runs in no more
 than the guest may use, whoever presses. Re-queue under "Not sent" does the same when a refusal put the message
 there (`isRefusedPendingInput`). A message that only waited, or was put away for another reason, keeps its mode,
 and so does one an Agent, a Workflow or a plugin wrote, or one that an Agent, a limited token or a computer
@@ -1371,11 +1450,15 @@ through the owner's Account, because `accountActor` then names the owner.
 
 A host preparation failure before native turn dispatch releases its local claim
 only after Home acknowledges the exact input's durable block. This lets Send now
-materialize the retained original after access or configuration is repaired,
-then release later queued input in order. Failed block writes retain local
-custody, as do provider paths where late acceptance remains possible. The action
-uses current input authorization and the existing Pending activation owner;
-it adds no recovery poll or runtime supervisor.
+materialize the retained original after access or configuration is repaired.
+Failed block writes retain local custody, as do provider paths where late
+acceptance remains possible. The action uses current input authorization and the
+existing Pending activation owner.
+
+In 0.3 development, a definite Composer attachment refusal in a Session leaves
+the original Pending row available for **Try again** and lets later ordinary
+messages proceed. The shared runtime issue carries the allowlisted plugin repair
+identifier when available. It omits source text and request identifiers.
 
 `delivery_outcome_uncertain` means an effect may already exist. Its visible
 recovery is Dismiss, Mark handled after confirming it was handled, or an explicit
@@ -1385,9 +1468,10 @@ blocked predecessors, when a person wrote them, retain FIFO for later `enqueue` 
 Discussion asks; addressing grants neither a queue-priority override nor proof
 of native acceptance. Later rows remain Queued, with the predecessor defer
 reason naming the blocked message when its text is visible, even while the
-runtime is unavailable. The earlier row keeps its repair controls. For an Agent
-startup failure, the App and CLI read the cause from that input's recorded
-transcript diagnostic.
+runtime is unavailable. An explicit **Send now** on a later message can pass
+that predecessor in a Session or a Run. The earlier row keeps its repair
+controls. For an Agent startup failure, the App and CLI read the cause from
+that input's recorded transcript diagnostic.
 The per-row Retry Send control is for a failed local outbox operation, not a
 second recovery owner for uncertain server custody.
 
@@ -1652,13 +1736,16 @@ Classification is driven by the parent Session's existing durable pending-versio
 - **Resumable-but-unloaded stays queued.** A retained running run for this Session with no live controller is restored through the canonical host-only `ensure({ resume: 'if_running' })` owner while its rows remain queued and visible. This does not authorize terminal recovery.
 - **Positively unavailable ordinary input is blocked.** Proof that the target belongs to another Session, is terminal, is bounded with a profile that takes no follow-up, has a cancelled or non-interactive controller, lacks its matching resume handle, or that the canonical ensure/resume owner returns its typed `permanent` classification for unsupported resume moves each ordinary queued row into the existing Pending `blocked` lifecycle with reason `session_input_target_unavailable`. Live retained interaction does not require resumable retention or streaming IO. The broad transport code `execution_run_not_allowed` is not itself terminal proof.
 
-In 0.3 development, explicit recovery of a failed Session-owned bounded Run uses
+In 0.3 development, explicit recovery of a recoverable Session-owned bounded Run uses
 `session.message.send` with the exact Run recipient and
 `requestedAction: { v: 2, kind: 'recover_execution_run' }`, a fresh `localId` and
 a message. The closed new intent is retained in the existing Pending JSON field;
 ordinary V1 intents remain readable and unchanged. Only this intent requires
 the target Machine's input-admission epoch 3. A daemon advertising only 1 or 2
 receives `session_input_target_update_required` before admission, with no row.
+If the parent Session is asleep, the admitted input can wake it through the
+same activation as other inputs to that Run. The daemon holds activation after
+an explicit Session Stop, and Home refuses archived Sessions before admission.
 The bridge binds the one explicit recovery input to the existing target consumer
 and calls its canonical `send(resume: true)` owner. Native acceptance commits
 the exact user anchor before output is released. A current delivering claim
@@ -1769,7 +1856,9 @@ sign-in failure. Both outcomes leave accepted input in place.
 
 The authenticated input-admission receipt records who submitted an accepted human input. Pending admission derives it from the request's Session access decision, resolved once before publication locks. Authenticated queue edits and delivery-recovery mutations retain that admission through their transaction; access withdrawal refuses the next request. Direct authenticated input uses the same admission builder; runtime observations and transcript-only Voice writes do not become human-authored merely because their message role is `user`.
 
-`SessionPendingMessage.authorAccountId` and `SessionMessage.authorAccountId` are nullable relational projections of that receipt. The committed projection supports historical-contribution filtering before Session pagination. It does not grant access, assign responsibility, create a participant roster, or enroll anyone for notifications. Pending materialization and provider-anchor rejoin retain the original receipt and refuse a conflicting non-null author projection. Deleting an Account clears its foreign-key projection while preserving the immutable receipt.
+`SessionPendingMessage.authorAccountId` and `SessionMessage.authorAccountId` are nullable relational projections of that receipt. The committed projection supports historical-contribution filtering before Session pagination. It does not grant access, assign responsibility, create a participant roster, or enroll anyone for notifications. Pending materialization and provider-anchor rejoin retain the original stored receipt and refuse a conflicting non-null author projection. Deleting an Account clears its foreign-key projection while preserving the immutable receipt.
+
+The native Session claim and rejoin carry present-user proof for a shared editor only while Home still grants that editor Can steer. This lets a present editor's message restart a refused Direct sign-in on the Session owner's existing Account or Team loan after its lender reconnects. A withdrawn loan still stops delivery first.
 
 Authenticated page, Pending, and realtime projections use the same Account display-profile leaf. A historical author need not retain current access for another authorized reader to see the byline. A deleted Account has a null profile; missing or invalid admission evidence has no Account attribution. Public/external transcript projections keep their separate coarse actor contract and do not disclose this Account identity or profile. The additive wire field distinguishes an omitted `accountActor` from an explicit null: an older producer's omission preserves previously known metadata, while a current null retracts it.
 

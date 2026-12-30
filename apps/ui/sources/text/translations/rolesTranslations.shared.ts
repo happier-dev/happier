@@ -87,8 +87,6 @@ export type RolesTranslations = Readonly<{
         sendCopyFailed: string;
         saveFailed: string;
         loadFailed: string;
-        emptyDetailTitle: string;
-        emptyDetailBody: string;
     }>;
     delegation: Readonly<{
         approvalReviewer: string;
@@ -175,7 +173,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             footer: 'A role brings its own instructions, agent and model, and how it runs.',
             uses: ({ label }: { label: string }) => `Uses ${label}`,
             manage: 'Manage roles',
-            engineAppliesOnStart: 'Engine applies when starting this role',
+            engineAppliesOnStart: 'The agent applies when this role starts',
             defaultEngine: 'Default agent',
             activeAccessibilityLabel: 'Roles, a role is in use',
         },
@@ -207,7 +205,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             runsAsThisSession: 'Runs in the session',
             runsAsOrchestratorDescription: 'A coordinator is the session you switch it on in.',
             readOnly: 'Read-only',
-            engineChooseMigrated: 'No engine came over from 0.2. Choose one, or it follows your default agent.',
+            engineChooseMigrated: 'No agent came over from 0.2. Choose one, or it follows your default agent.',
             description: 'Who does each kind of work. Workflows and coordinators ask for a role; the role says how to run it.',
             count: ({ count }) => (count === 1 ? '1 role' : `${count} roles`),
             newRole: 'New role',
@@ -223,7 +221,7 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             usedBySessions: ({ count }) => (count === 1 ? 'used by 1 session' : `used by ${count} sessions`),
             usedByCrews: ({ count, names }) => (count === 1 ? `used by the crew ${names}` : `used by the crews ${names}`),
             migrated: 'from 0.2 sub-agents',
-            migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, its agent and model its engine.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, each agent and model the engine.`),
+            migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, and it kept its agent and model.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, and each kept its agent and model.`),
             nameTitle: 'Name',
             newRoleName: 'Untitled role',
             instructionsTitle: 'Instructions',
@@ -231,10 +229,10 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             resetToDefault: 'Reset to default',
             readOnlyNote: 'The original role is read-only. Customize your instructions here; Reset restores the original.',
             howItRunsTitle: 'How it runs',
-            engineTitle: 'Engine',
+            engineTitle: 'Agent',
             engineDescription: 'Agent, model and effort.',
             engineFollowsDefault: 'Follows your default agent.',
-            engineUnavailable: 'Unavailable here. Choose an engine.',
+            engineUnavailable: 'Unavailable here. Choose an agent.',
             runsAsTitle: 'Runs in',
             runsAsSession: 'Session',
             runsAsBackgroundRun: 'Background run',
@@ -249,14 +247,14 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             canDelegateToOtherRolesTitle: 'Can delegate to other roles',
             canDelegateToOtherRolesDescription: 'Includes available roles and how to start them in its instructions.',
             enabledTitle: 'Available',
-            enabledDescription: 'Offered in the Roles rail and to roles that delegate.',
+            enabledDescription: 'Shown when you choose a role, and offered to roles that delegate.',
             advancedTitle: 'Advanced',
             launchProfileTitle: 'Preset',
             launchProfileDescription: 'Env, permissions, machine',
             launchProfileNone: 'None',
             profileUnavailable: 'Preset unavailable',
             previewTitle: 'What agents read',
-            previewDescription: 'The block sent with each turn, exactly.',
+            previewDescription: 'The exact text sent with each message.',
             deleteRole: 'Delete role',
             bulkDeleteTitle: ({ count }: { count: number }) => `Delete ${count} selected roles?`,
             bulkDeleteConfirm: ({ count }: { count: number }) => `Delete ${count} roles`,
@@ -267,8 +265,6 @@ export function createRolesTranslationsEnglish(depthUnlimited: string) {
             sendCopyFailed: 'Couldn’t send a copy.',
             saveFailed: 'Couldn’t save the role.',
             loadFailed: 'Couldn’t load your roles.',
-            emptyDetailTitle: 'Choose a role',
-            emptyDetailBody: 'Pick a role to see its instructions and how it runs.',
         },
         delegation: {
             depthTitle: 'Work depth',

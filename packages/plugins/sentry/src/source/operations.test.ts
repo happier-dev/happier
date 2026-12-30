@@ -13,6 +13,7 @@ import {
   TriageScanResultV1Schema,
 } from '@happier-dev/triage-protocol/v1';
 import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
+import { projectPluginActionSideEffectClass } from '@happier-dev/protocol/plugins/actions/readOnly';
 import { describe, expect, it, vi } from 'vitest';
 import { activate } from '../accountRuntime.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
@@ -22,6 +23,8 @@ import { TriageTaskWriteResultV1Schema } from '@happier-dev/triage-protocol/v1';
 
 import issueDetail from '../fixtures/issueDetail.json' with { type: 'json' };
 import issuesListPage1 from '../fixtures/issuesListPage1.json' with { type: 'json' };
+import issuesListPage2 from '../fixtures/issuesListPage2.json' with { type: 'json' };
+import issuesListNoLinkHeader from '../fixtures/issuesListNoLinkHeader.json' with { type: 'json' };
 import organizationsCloudPage from '../fixtures/organizationsCloudPage.json' with { type: 'json' };
 
 import {
@@ -49,6 +52,7 @@ type RecordedResponse = Readonly<{
   status: number;
   headers: Readonly<Record<string, string>>;
   body: unknown;
+  rawBody?: string;
 }>;
 
 /**
@@ -69,6 +73,7 @@ function host(options: Readonly<{
   listStatus?: 'complete' | 'truncated';
   responses?: readonly RecordedResponse[];
   binding?: unknown;
+  requestId?: string;
 }> = {}) {
   const responses = options.responses ?? [];
   let call = 0;
@@ -87,19 +92,20 @@ function host(options: Readonly<{
     headers: { authorization: 'Bearer test-token-value' },
   }));
   const getBinding = vi.fn(async () => options.binding ?? null);
-  const request = vi.fn(async (input: Readonly<{ url: string }>) => {
+  const request = vi.fn(async (input: Readonly<{ url: string; method: string }>) => {
     const recorded = responses[call++];
     if (recorded === undefined) throw new Error(`unexpected request ${input.url}`);
     return {
       status: recorded.status,
       finalUrl: input.url,
       headers: recorded.headers,
-      body: new TextEncoder().encode(JSON.stringify(recorded.body)),
+      body: new TextEncoder().encode(recorded.rawBody ?? JSON.stringify(recorded.body)),
     };
   });
   return {
     context: {
       signal: new AbortController().signal,
+      requestId: options.requestId,
       services: {
         connectedAccounts: { listAccounts, materializeListedAccount, getBinding },
         http: { request },
@@ -132,37 +138,65 @@ function configuredInstance(origin: string) {
 }
 
 describe('Sentry Triage source operations', () => {
-  it('supplies the mounted overview from the one registered exact issue read', async () => {
+  it('reads the exact issue and overview as a fixed read, and only confirms a live resolved issue', async () => {
     const origin = 'https://de.sentry.io';
-    const h = host({ responses: [onOrigin(issueDetail, origin)] });
+    const instance = configuredInstance(origin);
+    const h = host({ responses: [
+      onOrigin(issueDetail, origin),
+      onOrigin({ ...issueDetail, body: { ...issueDetail.body, status: 'resolved', substatus: null } }, origin),
+      { status: 404, headers: {}, body: {} },
+    ] });
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
       module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: h.context.services });
     try {
-      const result = TriageGetResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.get, {
-        v: 1, instance: configuredInstance(origin), localRef: {
-          kindId: 'error-issue', entryId: '5501001',
-          collisionScope: `${origin}${SENTRY_SCOPE_SEPARATOR}${ORGANIZATION_ID}`,
-        },
-      }));
-      expect(result).toMatchObject({ kind: 'present',
+      const input = { v: 1, instance, localRef: {
+        kindId: 'error-issue', entryId: issueDetail.body.id, collisionScope: instance.localInstanceKey,
+      } };
+      const readIssue = async () => TriageGetResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.get, input));
+      expect(await readIssue()).toMatchObject({ kind: 'present', snapshot: { state: { presentation: 'active' } },
         detailData: { kind: 'overview', eventCount: issueDetail.body.count } });
-      expect(h.request.mock.calls.map(([request]) => new URL(request.url).pathname))
-        .toEqual([`/api/0/organizations/${ORGANIZATION_ID}/issues/5501001/`]);
+      expect(await readIssue()).toMatchObject({ kind: 'present', snapshot: { state: { presentation: 'resolved' } } });
+      expect(await readIssue()).toMatchObject({ kind: 'unresolved', localRef: input.localRef,
+        failure: { code: SENTRY_FAILURE_CODES.notFoundUnverified } });
+      expect(h.request.mock.calls.map(([request]) => ({ method: request.method, path: new URL(request.url).pathname })))
+        .toEqual(Array.from({ length: 3 }, () => ({ method: 'GET', path: `/api/0/organizations/${ORGANIZATION_ID}/issues/${issueDetail.body.id}/` })));
+      expect(projectPluginActionSideEffectClass(PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === SENTRY_ACTION_IDS.get) ?? {}))
+        .toBe('read');
+      expect(projectPluginActionSideEffectClass(PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === SENTRY_ACTION_IDS.resolve) ?? {}))
+        .toBe('write');
     } finally { await kit.dispose(); }
   });
 
-    it('executes the Account scan through registration and HTTP without a Machine', async () => {
-        const h = host({ responses: [onOrigin(issuesListPage1, 'https://us.sentry.io')] });
-        const kit = await createPluginTestkit({ manifest: SENTRY_PLUGIN.manifest,
-            module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: h.context.services });
-        try {
-            expect(await kit.invokeAction(SENTRY_ACTION_IDS.scan, { v: 1, instance: configuredInstance('https://us.sentry.io'), page: { kind: 'initial', limit: 3 } }))
-                .toMatchObject({ kind: 'page', observations: expect.arrayContaining([
-                    expect.objectContaining({ kind: 'present', snapshot: expect.objectContaining({ title: issuesListPage1.body[0]!.title }) }),
-                ]) });
-            expect(h.request).toHaveBeenCalledTimes(1);
-        } finally { await kit.dispose(); }
-    });
+  it('executes the fixed Account scan by GET and distinguishes a partial page from exhaustion', async () => {
+    const origin = 'https://us.sentry.io';
+    const instance = configuredInstance(origin);
+    const h = host({ responses: [issuesListPage1, issuesListPage2, issuesListNoLinkHeader] });
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: h.context.services });
+    try {
+      const initial = { v: 1, instance, page: { kind: 'initial', limit: 3 } };
+      const first = TriageScanResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.scan, initial));
+      expect(first).toMatchObject({ kind: 'page', evidence: { kind: 'moving' }, observations: expect.arrayContaining([
+        expect.objectContaining({ kind: 'present', snapshot: expect.objectContaining({ title: issuesListPage1.body[0]!.title }) }),
+      ]) });
+      if (first.kind !== 'page') throw new Error('Expected the provider continuation');
+      const exhausted = TriageScanResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.scan, {
+        v: 1, instance, page: { kind: 'continuation', continuation: first.continuation },
+      }));
+      expect(exhausted).toMatchObject({ kind: 'complete', evidence: { kind: 'walkFinished' } });
+      const partial = TriageScanResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.scan, initial));
+      expect(partial).toMatchObject({ kind: 'complete',
+        evidence: { kind: 'partial', reason: SENTRY_FAILURE_CODES.paginationHeaderAbsent },
+        observations: expect.arrayContaining([expect.objectContaining({
+          kind: 'present',
+          localRef: { kindId: 'error-issue', collisionScope: instance.localInstanceKey, entryId: issuesListNoLinkHeader.body[0]!.id },
+        })]),
+      });
+      expect(h.request.mock.calls.map(([request]) => request.method)).toEqual(['GET', 'GET', 'GET']);
+      expect(projectPluginActionSideEffectClass(PLUGIN_MANIFEST.contributes.actions.find(({ id }) => id === SENTRY_ACTION_IDS.scan) ?? {}))
+        .toBe('read');
+    } finally { await kit.dispose(); }
+  });
   it('keeps valid project choices with explicit partial evidence and does not render provider refusal as emptiness', async () => {
     const register = vi.fn();
     await activate({ actions: { register }, connectedAccounts: { register: vi.fn() }, composerReferences: { register: vi.fn() } } as never);
@@ -179,6 +213,21 @@ describe('Sentry Triage source operations', () => {
     const refusedHost = host({ responses: [{ status: 403, headers: {}, body: {} }] });
     expect(TriageListScopeUnitsResultV1Schema.parse(await list({ v: 1, draft }, refusedHost.context)))
       .toMatchObject({ kind: 'failed', failure: { class: 'permission' } });
+    const unreadableHost = host({ requestId: 'projects-req', responses: [{ status: 200, headers: {}, body: null, rawBody: '{' }] });
+    expect(TriageListScopeUnitsResultV1Schema.parse(await list({ v: 1, draft }, unreadableHost.context)))
+      .toMatchObject({ kind: 'failed', failure: { code: SENTRY_FAILURE_CODES.responseUnparseable, requestId: 'projects-req' } });
+  });
+
+  it('keeps the request ID for an unreadable organizations response', async () => {
+    const harness = host({
+      origins: ['https://us.sentry.io'],
+      requestId: 'orgs-req',
+      responses: [{ status: 200, headers: {}, body: null, rawBody: '{' }],
+    });
+    const result = TriageListInstancesResultV1Schema.parse(await listSentryInstances({ v: 1 }, harness.context));
+    expect(result).toMatchObject({
+      failure: { code: SENTRY_FAILURE_CODES.responseUnparseable, requestId: 'orgs-req' },
+    });
   });
 
   it('exposes searchable project pages and provider-silent configured selection through the registered Action', async () => {
@@ -291,12 +340,15 @@ describe('Sentry Triage source operations', () => {
 
   it.each(['resolved', 'unresolved'] as const)('sets a linked incident issue to %s through the registered write', async (status) => {
     const body = { status };
-    const harness = host({ origins: ['https://us.sentry.io'], responses: [organizationsCloudPage, issueDetail, { status: 200, headers: {}, body },
+    const previous = { ...issueDetail, body: { ...issueDetail.body, status: status === 'resolved' ? 'unresolved' : 'resolved' } };
+    const issueRef = { source: configuredInstance('https://us.sentry.io').instance.source, kindId: 'error-issue',
+      collisionScope: configuredInstance('https://us.sentry.io').localInstanceKey, entryId: issueDetail.body.id };
+    const harness = host({ origins: ['https://us.sentry.io'], responses: [organizationsCloudPage, previous, { status: 200, headers: {}, body },
       { ...issueDetail, body: { ...issueDetail.body, status } }] });
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
       module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
     try {
-      expect(await kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueId: issueDetail.body.id, status }))
+      expect(await kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueRef, status }))
         .toMatchObject({ kind: 'applied', observation: { localRef: { entryId: issueDetail.body.id } } });
       expect(harness.request.mock.calls.map(([request]) => request)).toMatchObject([
         { method: 'GET' }, { method: 'GET' },
@@ -307,11 +359,15 @@ describe('Sentry Triage source operations', () => {
 
   it('reports that no Sentry connection was available without writing an incident issue', async () => {
     const harness = host();
-    harness.listAccounts.mockResolvedValueOnce({ status: 'complete', accounts: [] });
+    const issueRef = { source: configuredInstance('https://us.sentry.io').instance.source, kindId: 'error-issue',
+      collisionScope: configuredInstance('https://us.sentry.io').localInstanceKey, entryId: issueDetail.body.id };
+    harness.listAccounts.mockRejectedValueOnce(new PluginError({
+      code: 'plugin_connected_account_binding_unavailable', details: { reasonCode: 'unselected' },
+    }));
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST,
       module: { activate: SENTRY_PLUGIN.activate, activateAccount }, services: harness.context.services });
     try {
-      await expect(kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueId: issueDetail.body.id, status: 'resolved' }))
+      await expect(kit.invokeAction(SENTRY_ACTION_IDS.resolve, { v: 1, issueRef, status: 'resolved' }))
         .resolves.toMatchObject({ kind: 'not_connected', summary: expect.stringMatching(/No connected Sentry/) });
       expect(harness.request).not.toHaveBeenCalled();
     } finally { await kit.dispose(); }
@@ -480,6 +536,52 @@ describe('Sentry Triage source operations', () => {
       localInstanceKey: `https://de.sentry.io${SENTRY_SCOPE_SEPARATOR}${ORGANIZATION_ID}`,
       keyStability: 'locatorDerived',
     });
+  });
+
+  it('keeps fitting organizations from both accounts when a self-hosted key exceeds the result schema', async () => {
+    const origin = `https://${'a'.repeat(60)}.${'b'.repeat(51)}.test`;
+    const cloudOrigin = 'https://us.sentry.io';
+    const cloudAccount = { ...ACCOUNT, accountId: 'account-2' };
+    const harness = host({
+      origins: [origin],
+      responses: [
+        {
+          status: 200,
+          headers: { link: `<${origin}/api/0/organizations/>; rel="next"; results="false"` },
+          body: [{ id: '42', slug: 'fitting', name: 'Fitting' }, { id: '123', slug: 'longer', name: 'Longer' }],
+        },
+        organizationsCloudPage,
+      ],
+    });
+    const listing = await harness.listAccounts();
+    const [selfHosted] = listing.accounts;
+    harness.listAccounts.mockResolvedValue({
+      ...listing,
+      accounts: [selfHosted!, {
+        ...selfHosted!,
+        account: cloudAccount,
+        connectedAccountOrigins: [cloudOrigin],
+        connectedAccountBases: [cloudOrigin],
+      }],
+    });
+    const kit = await createPluginTestkit({
+      manifest: SENTRY_PLUGIN.manifest,
+      module: { activate: SENTRY_PLUGIN.activate, activateAccount },
+      services: harness.context.services,
+    });
+    try {
+      const result = TriageListInstancesResultV1Schema.parse(await kit.invokeAction(SENTRY_ACTION_IDS.listInstances, { v: 1 }));
+      const failure = { class: 'unsupportedContract', code: SENTRY_FAILURE_CODES.malformedOrganizationRow };
+      expect(result).toMatchObject({
+        kind: 'incomplete',
+        candidates: [
+          { binding: { account: ACCOUNT }, localInstanceKey: `${origin}${SENTRY_SCOPE_SEPARATOR}42` },
+          { binding: { account: cloudAccount }, localInstanceKey: `${cloudOrigin}${SENTRY_SCOPE_SEPARATOR}${ORGANIZATION_ID}` },
+        ],
+        failures: [{ binding: { account: ACCOUNT }, failure }],
+        failure,
+      });
+    } finally { await kit.dispose(); }
   });
 
   it('carries every discovered organization instead of imposing a local thirty-two-instance ceiling', async () => {

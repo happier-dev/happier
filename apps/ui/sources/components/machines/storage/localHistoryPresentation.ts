@@ -1,10 +1,11 @@
-import type { LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LocalHistorySourceV1Schema, type LocalHistorySessionRowV1, type LocalHistorySourceV1, type LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import type { MachineStorageFailure } from '@/sync/domains/machines/storage/machineRpc';
 import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
 import { t } from '@/text';
-import { describeStorageFailure } from './storageViewModel';
+import { formatStorageDay } from './storageCategoryText';
+import { describeStorageFailure, formatStorageSize } from './storageViewModel';
 
 export type LocalHistorySourceStatus = LocalHistoryStatusResultV1['sources'][number];
 
@@ -12,9 +13,26 @@ export function localHistorySourceKey(source: LocalHistorySourceStatus['source']
     return JSON.stringify([source.agentId, source.sourceKey]);
 }
 
+/** The source a link names, or null when it names none. */
+export function readLocalHistorySourceKey(key: string | undefined): LocalHistorySourceV1 | null {
+    try {
+        const [agentId, sourceKey] = JSON.parse(key ?? 'null') as [unknown, unknown];
+        const parsed = LocalHistorySourceV1Schema.safeParse({ agentId, sourceKey });
+        return parsed.success ? parsed.data : null;
+    } catch {
+        return null;
+    }
+}
+
+/** What the Agents keep here together, or null while nothing is sized; "≥" where a store gives no size. */
+export function formatAgentSessionsTotal(sources: readonly LocalHistorySourceStatus[] | undefined): string | null {
+    const total = sources?.reduce((sum, row) => sum + (row.sizeBytes ?? 0), 0) ?? 0;
+    return total > 0 ? formatStorageSize(total, sources!.some(row => row.sizeBytes === null)) : null;
+}
+
 /** The sources worth a row: those with sessions or a period to set. Two stores of one Agent carry their own names. */
 export function presentLocalHistorySources(sources: readonly LocalHistorySourceStatus[]): readonly LocalHistorySourceStatus[] {
-    const shown = sources.filter(row => row.count !== 0 || row.retention || row.unavailableCode);
+    const shown = sources.filter(row => row.count !== 0 || row.olderThanDays !== null || row.retention || row.unavailableCode);
     const kindOf = (row: LocalHistorySourceStatus) => row.source.sourceKey.split(':', 1)[0];
     return shown.map(row => {
         const siblings = shown.filter(other => other.source.agentId === row.source.agentId);
@@ -65,7 +83,16 @@ export function localHistoryFailureMessage(failure: MachineStorageFailure): stri
     return describeStorageFailure(failure, { closedCopyOnly: true }).reason ?? t('machineStorage.tryAgain');
 }
 
-export function describeAgentRetention(row: LocalHistorySourceStatus): string {
+/** How long the Agent keeps its logs, in one sentence; `strong` is the period the sentence is about (lab `lhTable`). */
+export function describeAgentRetention(row: LocalHistorySourceStatus): Readonly<{ text: string; strong?: string }> {
+    const retention = row.retention;
+    if (row.unavailableCode || !retention || retention.blockedReason || retention.never) return { text: describeRetentionState(row) };
+    const strong = formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays);
+    const period = t('machineStorage.localHistory.retentionDays', { days: strong });
+    return { strong, text: retention.currentDays === null ? `${period} ${t('machineStorage.localHistory.retentionDefault')}` : period };
+}
+
+function describeRetentionState(row: LocalHistorySourceStatus): string {
     if (row.unavailableCode) return t('machineStorage.localHistory.sourceUnavailable');
     const retention = row.retention;
     if (retention) {
@@ -74,18 +101,62 @@ export function describeAgentRetention(row: LocalHistorySourceStatus): string {
         if (retention.never && retention.neverDays !== null) {
             return describeNeverRetention(row.label, retention.neverDays);
         }
-        return t('machineStorage.localHistory.retentionDays', {
-            label: row.label, days: formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays),
-        });
+        return t('machineStorage.localHistory.retentionDays', { days: formatLocalHistoryDays(retention.currentDays ?? retention.defaultDays) });
     }
     if (row.storage === 'database') return t('machineStorage.localHistory.cleanupDatabase');
-    return row.olderThanDays === null ? t('machineStorage.localHistory.cleanupOff')
-        : t('machineStorage.localHistory.cleanupOn', { days: formatLocalHistoryDays(row.olderThanDays) });
+    if (row.olderThanDays === null) {
+        return t(row.cleanup?.allowed ? 'machineStorage.localHistory.cleanupAvailable' : 'machineStorage.localHistory.cleanupOff');
+    }
+    return t('machineStorage.localHistory.cleanupOn');
+}
+
+/**
+ * When a Session's log leaves this machine or, where Happier could move it to Trash, why it stays. On a phone the words
+ * stand alone and the link says that a linked one stays; in the table the "Leaves" column names a bare date.
+ */
+export function describeLocalHistoryStay(row: LocalHistorySessionRowV1, removable: boolean, phone: boolean): string | null {
+    const held = row.item?.verdict === 'forbidden' ? row.item.reason.code : null;
+    if (held === 'in_use') return t('machineStorage.localHistory.inUse');
+    if (row.leavesAtMs !== null) {
+        if (!row.kept && row.leavesAtMs <= Date.now()) return t('machineStorage.localHistory.leavesNextCleanup');
+        const date = formatStorageDay(row.leavesAtMs);
+        if (row.kept) return t('machineStorage.localHistory.keptUntil', { date });
+        return phone ? t('machineStorage.localHistory.leavesOn', { date }) : date;
+    }
+    if (removable && held === 'always_kept') return t('machineStorage.localHistory.staysKept');
+    if (removable && held === 'facts_unavailable') {
+        if (row.linkedSessionId) return phone ? null : t('machineStorage.localHistory.staysLinked');
+        return t('machineStorage.localHistory.staysUnchecked');
+    }
+    return t('machineStorage.localHistory.stays');
+}
+
+/** The overview row's evidence (lab `lhStorage`): how many, then how long the Agent keeps them. */
+export function describeAgentSessionFacts(row: LocalHistorySourceStatus): string {
+    if (row.unavailableCode) return t('machineStorage.localHistory.sourceUnavailable');
+    const days = readAgentRemovalDays(row);
+    return [
+        row.count === null ? null : formatLocalHistoryCount(row.count),
+        days !== null ? t('machineStorage.localHistory.removesAfter', { days: formatLocalHistoryDays(days) })
+            : row.olderThanDays === null && !row.retention?.blockedReason ? t('machineStorage.localHistory.keepsUntilRemoved') : null,
+    ].filter(Boolean).join(' · ');
+}
+
+/** Whether nothing removes this Agent's logs: neither its own period nor Happier's cleanup. */
+export function agentSessionsStay(row: LocalHistorySourceStatus): boolean {
+    return !row.unavailableCode && !row.retention?.blockedReason && row.olderThanDays === null && readAgentRemovalDays(row) === null;
+}
+
+function readAgentRemovalDays(row: LocalHistorySourceStatus): number | null {
+    const retention = row.retention;
+    if (!retention || retention.never || retention.blockedReason) return null;
+    return retention.currentDays ?? retention.defaultDays;
 }
 
 export function describeAgentSessionFootprint(row: LocalHistorySourceStatus): string {
     return [
         row.count === null ? null : formatLocalHistoryCount(row.count),
-        row.sizeBytes === null ? null : formatMachineBytes(row.sizeBytes, 'storage'),
+        row.sizeBytes !== null ? formatMachineBytes(row.sizeBytes, 'storage')
+            : row.storage === 'database' && row.count !== null ? t('machineStorage.localHistory.inDatabase') : null,
     ].filter(Boolean).join(' · ');
 }

@@ -41,6 +41,27 @@ beforeEach(() => {
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
 });
 
+it('gives the computer the person whom the Home admitted to answer a goal condition of a stopped Session', async () => {
+  const machineId = 'machine';
+  // The installed daemon constructs this receiver without naming a Session scope.
+  const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {} });
+  const seen: unknown[] = [];
+  for (const method of [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, RPC_METHODS.DAEMON_SESSION_GOAL_SET]) {
+    rpc.registerHandler(method, (_input, context) => { seen.push([method, context?.actingAccountId]); return { ok: true }; });
+  }
+  const send = async (method: string, source?: 'authenticated_home_socket') => await rpc.handleRequest({
+    method: `${machineId}:${method}`, params: {}, actingAccountId: 'colleague', callerAuthority: 'present_user',
+  }, undefined, source);
+  await send(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, 'authenticated_home_socket');
+  await send(RPC_METHODS.DAEMON_SESSION_GOAL_SET, 'authenticated_home_socket');
+  await send(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS);
+  expect(seen).toEqual([
+    [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, 'colleague'],
+    [RPC_METHODS.DAEMON_SESSION_GOAL_SET, undefined],
+    [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, undefined],
+  ]);
+});
+
 it.each([
   { authority: 'present_user', mode: 'plain' }, { authority: 'account_automation', mode: 'plain' },
   { authority: 'present_user', mode: 'e2ee' }, { authority: 'account_automation', mode: 'e2ee' },
@@ -501,6 +522,42 @@ it.each(['account', 'terminal'] as const)('preserves the %s root authority when 
     .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
   expect(await rpc.handleRequest({ ...request, machineAdmission: { ...request.machineAdmission, installationId: 'replaced' } }))
     .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN });
+});
+
+it('consumes the Home-admitted directory preflight for a plugin Session start on the bound Machine', async () => {
+  const method = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+  const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-verified-plugin-root', binding: {
+    accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'terminal', tokenEpoch: 0 },
+    accountEncryptionMode: 'plain', serverIdentityId: 'home', machineId: 'machine', installationId: 'installed',
+    actionId: 'action.invoke', contributedActionId: 'happier.triage/actions/sessions/start-entry-v1',
+    requestId: 'plugin-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+  } });
+  const rpc = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain', logger: () => {},
+    // Home has already checked the signed request and its reviewed Session start.
+    authorizeRequest: async () => ({ ok: true }) });
+  rpc.registerHandler(method, (_input, context) => ({
+    requester: context?.callerInputAuthorization?.binding.accountId,
+    authority: context?.callerAuthority,
+  }));
+  const request = { method: `machine:${method}`, params: {},
+    callerAuthority: 'account_automation' as const, callerInputAuthorization: root,
+    machineAdmission: { actorAccountId: 'requester', custodianAccountId: 'owner', machineId: 'machine',
+      installationId: 'installed', role: 'manage' as const, encryptionMode: 'plain' as const } };
+
+  expect(await rpc.handleRequest(request, undefined, 'authenticated_home_socket')).toEqual({
+    requester: 'requester', authority: 'account_automation',
+  });
+  expect(await rpc.handleRequest(request)).toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+  for (const refused of [
+    { ...request, method: `another-machine:${method}` },
+    { ...request, method: `machine:${RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE}` },
+    { ...request, machineAdmission: { ...request.machineAdmission, installationId: 'retired' } },
+    { ...request, machineAdmission: { ...request.machineAdmission, actorAccountId: 'another-person' } },
+    { ...request, callerAuthority: 'present_user' as const },
+  ]) {
+    expect(await rpc.handleRequest(refused, undefined, 'authenticated_home_socket'))
+      .toMatchObject({ errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false });
+  }
 });
 
 it.each([

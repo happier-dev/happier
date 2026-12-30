@@ -7,6 +7,11 @@ import {
 } from '@happier-dev/plugin-sdk/actions';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  createPullRequestComparisonPageReader,
+  readPullRequestComparison,
+} from '../../../../../../apps/cli/src/scm/comparisons/readPullRequestComparisonPage.js';
+
 import currentUser from '../fixtures/currentUser.json' with { type: 'json' };
 import pullRequestSelf from '../fixtures/pullRequestSelf.json' with { type: 'json' };
 
@@ -36,6 +41,11 @@ import {
   createInvocationContext,
   type StubReply,
 } from './testSupport.js';
+
+// Hosted capture has no checkout and must never consult the local Git process.
+vi.mock('../../../../../../apps/cli/src/scm/checkpoints/gitCheckpointDiffOutput.js', () => ({
+  readGitCheckpointDiffOutput: () => { throw new Error('Hosted capture attempted a local Git read'); },
+}));
 
 const WORKSPACE_UUID = '{4b2f0e6c-8a71-4f2e-9d51-6c3b70a19d44}';
 const REPOSITORY_UUID = '{1a2b3c4d-5e6f-4071-8293-a4b5c6d7e8f9}';
@@ -777,10 +787,19 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
         return { bodyBytes: 'diff --git a/current.ts b/current.ts\n--- /dev/null\n+++ b/current.ts\n@@ -0,0 +1 @@\n+current\n' };
       }
       if (url.includes(`/diffstat/${topic}`)) {
-        return envelope([{ new: { path: 'example.ts' }, old: { path: 'example.ts' }, status: 'modified', lines_added: 1, lines_removed: 1 }]);
+        return envelope([
+          { new: { path: 'foo bar.ts' }, old: { path: 'foo bar.ts' }, status: 'modified', lines_added: 1, lines_removed: 1 },
+          { new: { path: 'foo  bar.ts' }, old: { path: 'foo  bar.ts' }, status: 'modified', lines_added: 1, lines_removed: 1 },
+          { new: { path: 'new  name.ts' }, old: { path: 'old  name.ts' }, status: 'renamed', lines_added: 1, lines_removed: 1 },
+          { new: { path: 'x'.repeat(MAX_TRIAGE_TEXT_UTF8_BYTES_V1 + 1) }, status: 'added', lines_added: 1, lines_removed: 0 },
+        ]);
       }
       if (url.includes(`/diff/${topic}`)) {
-        return { bodyBytes: 'diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n-before\n+admitted\n' };
+        return { bodyBytes: [
+          'diff --git "a/foo bar.ts" "b/foo bar.ts"\n--- "a/foo bar.ts"\n+++ "b/foo bar.ts"\n@@ -1 +1 @@\n-before\n+single',
+          'diff --git "a/foo  bar.ts" "b/foo  bar.ts"\n--- "a/foo  bar.ts"\n+++ "b/foo  bar.ts"\n@@ -1 +1 @@\n-before\n+double',
+          'diff --git "a/old  name.ts" "b/new  name.ts"\nrename from old  name.ts\nrename to new  name.ts\n--- "a/old  name.ts"\n+++ "b/new  name.ts"\n@@ -1 +1 @@\n-before\n+renamed',
+        ].join('\n') + '\n' };
       }
       return undefined;
     });
@@ -801,10 +820,28 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
     if (comparison?.kind !== 'pullRequest' || !comparison.locator.sourceAction) throw new Error('Prepare did not bind Diff');
     prepared = true;
     const result = BitbucketDiffResultV1Schema.parse(await readBitbucketDiff(comparison.locator.sourceAction.input, context));
-    expect(result).toMatchObject({
+    expect.soft(result).toMatchObject({
       kind: 'changedFiles',
-      rows: [{ path: 'example.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+admitted') } }],
-      comparison: { baseOid, headOid, beforeOid, inventory: 'complete', totalFileCount: 1, freshness: 'current' },
+      rows: [
+        { path: 'foo bar.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+single') } },
+        { path: 'foo  bar.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+double') } },
+        { path: 'new  name.ts', previousPath: 'old  name.ts', diffAvailable: true, evidence: { patch: expect.stringContaining('+renamed') } },
+      ],
+      omittedRowCount: 1,
+      comparison: { baseOid, headOid, beforeOid, inventory: 'incomplete', freshness: 'current' },
+    });
+    const captured = await readPullRequestComparison({
+      source: comparison,
+      readPage: createPullRequestComparisonPageReader((_action, input) => readBitbucketDiff(input, context)),
+    });
+    expect.soft(captured).toMatchObject({
+      state: 'incomplete',
+      reasons: expect.arrayContaining(['Pull-request source omitted comparison rows']),
+      files: [
+        { path: 'foo bar.ts', unifiedDiff: expect.stringContaining('+single') },
+        { path: 'foo  bar.ts', unifiedDiff: expect.stringContaining('+double') },
+        { path: 'new  name.ts', previousPath: 'old  name.ts', unifiedDiff: expect.stringContaining('+renamed') },
+      ],
     });
     const liveInput = BitbucketDiffInputV1Schema.parse(comparison.locator.sourceAction.input);
     expect(await readBitbucketDiff({ ...liveInput, comparison: true }, context)).toMatchObject({

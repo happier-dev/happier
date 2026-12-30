@@ -134,11 +134,12 @@ async function renderGallery(options: Readonly<{
         return <WidgetAddPanel title="Add" searchPlaceholder="Search" addLabel="Add" composition="split"
             sections={sections} pendingSections={pendingSections} onRequestClose={() => {}} testID="gallery" />;
     }
-    const screen = await renderScreen(<AppShellPluginUiProjectionValueProvider value={{
+    const render = (open: boolean) => <AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection: null, pluginBrowserProjection: null, phase: 'current', interactionEnabled: false, machineId: null,
         serverId, platform: 'web', reloadConnectedAccountProjection: () => {}, accountLifetime: captureActiveServerAccountScopeLifetime(),
         clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {},
-    }}><Gallery /></AppShellPluginUiProjectionValueProvider>);
+    }}>{open ? <Gallery /> : null}</AppShellPluginUiProjectionValueProvider>;
+    const screen = await renderScreen(render(true));
     await act(async () => { await flushHookEffects({ cycles: 2 }); });
     await vi.waitFor(() => expect(screen.findByTestId('gallery.entry.group-saved')).not.toBeNull());
     async function choose(action: string) {
@@ -146,7 +147,11 @@ async function renderGallery(options: Readonly<{
         await screen.pressByTestIdAsync(action);
         await flushHookEffects({ cycles: 2 });
     }
-    return { screen, choose, account, executor, context, serverId, scope, destinationContext };
+    async function reopen() {
+        await screen.update(render(false));
+        await screen.update(render(true));
+    }
+    return { screen, choose, reopen, account, executor, context, serverId, scope, destinationContext };
 }
 
 describe('saved-group Gallery management', () => {
@@ -320,6 +325,73 @@ describe('saved-group Gallery management', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('shows Retry for failed saved widgets while saved groups are still loading', async () => {
+        const { screen, reopen, serverId } = await renderGallery();
+        let release!: () => void;
+        const held = new Promise<void>(resolve => { release = resolve; });
+        let widgetsFailed = false;
+        let groupsPending = false;
+        let failWidgets = true;
+        harness.answer(serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+            const url = new URL(request.url);
+            const kind = url.searchParams.get('kind');
+            if (kind === 'widget_definition' && failWidgets) {
+                widgetsFailed = true;
+                return { status: 503, body: { error: 'unavailable' } };
+            }
+            const result = await harness.artifacts(serverId).handle(`${url.pathname}${url.search}`, request.init);
+            if (!result) throw new Error('Expected the canonical Artifact inventory boundary');
+            if (kind === 'widget_layout_fragment') groupsPending = true;
+            return { body: await result.json(), ...(kind === 'widget_layout_fragment' ? { respondAfter: held } : {}) };
+        } });
+        try {
+            await reopen();
+            await vi.waitFor(() => expect(widgetsFailed && groupsPending).toBe(true));
+            await vi.waitFor(() => expect(screen.findByTestId('gallery.pending.yours.failed')).not.toBeNull());
+
+            failWidgets = false;
+            await screen.pressByTestIdAsync('gallery.pending.yours.retry');
+            await act(async () => { release(); });
+            await vi.waitFor(() => expect(screen.findByTestId('gallery.entry.group-saved')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('gallery.pending.yours')).toBeNull());
+        } finally { release(); await screen.unmount(); }
+    });
+
+    it('shows the Project display name saved by Keep in the Gallery detail', async () => {
+        const { account, screen: gallery, reopen, serverId } = await renderGallery({ usage: { periodAvailable: true } });
+        const projectKey = 'release';
+        const projectName = 'Production readiness';
+        storage.getState().activateProjectAccountRowsScope(account);
+        storage.getState().applyProjectAccountRowsForScope(account, { scope: account, status: 'ready',
+            coverage: 'complete', relationships: [], revisionsByPhysicalKey: {},
+            workspaceRefs: [{ id: 'release-ref', serverId, machineId: 'release-machine',
+                rootPath: '/release-checkout', projectKey, createdAtMs: 1 }],
+            organizations: [{ key: { kind: 'project-organization', serverId, projectKey }, revision: 1, value: { label: projectName } }],
+        });
+        const group = instantiateWidgetLayoutFragmentGroupV1(PERIOD_GROUP.group, { groupId: 'release-group', childIds: ['period-widget'] });
+        function KeepGroup() {
+            const flow = useWidgetGroupKeepFlows({ group, name: 'Release group',
+                scope: { ...account, owner: { kind: 'project', projectId: projectKey } },
+                candidates: [], anchorRef: React.useRef(null), testID: 'keep-project-group' });
+            return <><Pressable testID="keep-project-group.open" onPress={flow.onSave} />{flow.overlay}</>;
+        }
+        const screen = await renderScreen(<KeepGroup />);
+        try {
+            await screen.pressByTestIdAsync('keep-project-group.open');
+            await screen.pressByTestIdAsync('keep-project-group.saveGroup.panel.submit');
+            await vi.waitFor(() => expect(screen.findByTestId('keep-project-group.saveGroup.panel')).toBeNull());
+            const saved = harness.artifacts(serverId).list().find(row =>
+                harness.artifacts(serverId).readPlainBody(row.id)?.includes('Release group'));
+            expect(saved).toBeDefined();
+            await reopen();
+            const entry = `gallery.entry.group-${saved!.id}`;
+            await vi.waitFor(() => expect(gallery.findByTestId(entry)).not.toBeNull());
+            await gallery.pressByTestIdAsync(entry);
+            await vi.waitFor(() => expect(gallery.findByTestId('gallery.detail.provenance')).not.toBeNull());
+            expect(gallery.getTextContent()).toContain(projectName);
+        } finally { await screen.unmount(); }
+    });
+
     it('ends Save group on a failed platform operation and lets Retry save through the real Artifact Action without a daemon', async () => {
         const { account, serverId } = await renderGallery();
         const group = instantiateWidgetLayoutFragmentGroupV1(DRAFT.group, { groupId: 'source-group', childIds: ['source-widget'] });
@@ -416,6 +488,39 @@ describe('saved-group Gallery management', () => {
         expect(harness.artifacts(serverId).list().map(row => row.id)).toEqual(['saved', copiedId]);
         await choose('duplicate');
         await vi.waitFor(() => expect(harness.artifacts(serverId).list()).toHaveLength(3));
+    });
+
+    it('keeps the destinations available and explains a Public group refusal', async () => {
+        const { account, serverId } = await renderGallery();
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'account.publicProfiles', true)).toBe(true);
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const group = instantiateWidgetLayoutFragmentGroupV1({ ...DRAFT.group, children: [{ kind: 'widget',
+            instance: { v: 1, definition: { kind: 'builtin', id: 'your_home' }, bindings: {} } }] },
+        { groupId: 'source-group', childIds: ['source-widget'] });
+        function CopyGroup() {
+            const flow = useWidgetGroupKeepFlows({ group, name: DRAFT.name,
+                scope: { ...account, owner: { kind: 'project', projectId: 'source-project' } }, candidates: [],
+                anchorRef: React.useRef(null), testID: 'public-copy' });
+            return <><Pressable testID="public-copy.open" onPress={flow.onAddTo} />{flow.overlay}</>;
+        }
+        const screen = await renderScreen(<CopyGroup />);
+        try {
+            await screen.pressByTestIdAsync('public-copy.open');
+            const publicOption = 'public-copy.addTo.public-profile';
+            await vi.waitFor(() => expect(screen.findByTestId(publicOption)).not.toBeNull());
+            await screen.pressByTestIdAsync(publicOption);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('widgetAdd.refusals.publicPresentationUnavailable')));
+            expect(screen.findByTestId('public-copy.addTo.home')).not.toBeNull();
+            await screen.pressByTestIdAsync('public-copy.addTo.home');
+            await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'info' }));
+            expect(screen.findByTestId(publicOption)).toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('reports a failed Add-to preparation after closing the chooser and lets a reopened chooser retry', async () => {

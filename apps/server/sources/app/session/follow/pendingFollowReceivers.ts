@@ -1,5 +1,4 @@
 import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
-import { isFollowDeliveryMutedV1, readPersistedFollowDeliveryMutesV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { compareSessionFollowFrontierProgressV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import type { SessionFollowPendingReceiversResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -13,7 +12,7 @@ import { readStoredSessionMachineBinding } from '@/app/session/messages/sessionI
 import { readCurrentSourceSessionFollowFrontier, readStoredSessionFollowFrontier,
     SESSION_FOLLOW_SOURCE_FRONTIER_SELECT } from '@/app/session/relations/sessionEdgeFrontier';
 import { observeDiscussionFollowSourcesInTx } from './discussionFollowSource';
-import type { DeliveryMuteCandidate } from './sessionDeliveryMuteService';
+import { createDeliveryMuteReaderInTx } from './sessionDeliveryMuteService';
 import type { observePendingSessionFollowForInactiveDestinationInTx } from './sessionFollowEdgeService';
 import { sourceForSessionFollowEdgeV1 } from './sessionFollowSourceIdentity';
 import { readPendingStalledSessionFollowSourcesByDestinationInTx } from './sessionFollowStalledRule';
@@ -167,18 +166,21 @@ export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScop
         candidatePairs.push({ sourceSessionId, destinationSessionId });
     };
 
-    const parsedMuteScopesByDestination = new Map<string, ReturnType<typeof readPersistedFollowDeliveryMutesV1>>();
+    const muteReaders = new Map<string, ReturnType<typeof createDeliveryMuteReaderInTx>>();
     for (const destinationSessionId of admittedDestinations) {
         const row = knownDestinations.get(destinationSessionId)!;
-        const muteScopes = readPersistedFollowDeliveryMutesV1(row.deliveryMutes);
-        parsedMuteScopesByDestination.set(destinationSessionId, muteScopes);
-        if (muteScopes === null) continue;
+        const readMuted = createDeliveryMuteReaderInTx(tx, {
+            accountId: input.accountId, receiver: { kind: 'session', sessionId: destinationSessionId },
+            storedMutes: row.deliveryMutes,
+        });
+        muteReaders.set(destinationSessionId, readMuted);
 
         for (const edge of aheadSessionEdgesByDestination.get(destinationSessionId) ?? []) {
-            const muted = isFollowDeliveryMutedV1(muteScopes, {
+            const muted = await readMuted({
                 senderSessionId: edge.sourceSessionId,
                 source: { kind: 'session', sessionId: edge.sourceSessionId },
             });
+            if (muted === null) continue;
             const delivered = readStoredSessionFollowFrontier(edge);
             const current = readCurrentSourceSessionFollowFrontier(edge.sourceSession);
             // Muted turn-only context has no Pending to settle and must not wake a host.
@@ -190,13 +192,13 @@ export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScop
         }
 
         for (const stalled of stalledByDestination.get(destinationSessionId) ?? []) {
-            if (isFollowDeliveryMutedV1(muteScopes, {
+            if (await readMuted({
                 senderSessionId: stalled.sourceSessionId,
                 source: { kind: 'session', sessionId: stalled.sourceSessionId },
-            }) || isFollowDeliveryMutedV1(muteScopes, {
+            }) !== false || await readMuted({
                 senderSessionId: stalled.sourceSessionId,
                 source: { kind: 'rule', ruleId: stalled.ruleId },
-            })) {
+            }) !== false) {
                 continue;
             }
             addCandidatePair(stalled.sourceSessionId, destinationSessionId);
@@ -219,9 +221,7 @@ export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScop
         if (confirmedReceivers.has(destinationSessionId) || !hasAheadDiscussionByDestination.has(destinationSessionId)) {
             continue;
         }
-        const muteScopes = parsedMuteScopesByDestination.get(destinationSessionId) ?? null;
-        const readMuted = async (candidate: DeliveryMuteCandidate): Promise<boolean | null> =>
-            muteScopes === null ? null : isFollowDeliveryMutedV1(muteScopes, candidate);
+        const readMuted = muteReaders.get(destinationSessionId)!;
         const observations = await observeDiscussionFollowSourcesInTx(tx, {
             destinationSessionId,
             destinationRuntimeAccountId: input.accountId,

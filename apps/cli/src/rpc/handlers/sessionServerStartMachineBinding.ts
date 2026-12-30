@@ -4,7 +4,7 @@ import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessi
 import { SessionSpawnNewResultV1Schema, SessionSpawnNewMachineActionResultV1Schema,
     readSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { WorkflowTargetUnavailableDetailsV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { readActionStartTargetUnavailableDetailsV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
     createAutomationAccountEncryptionMaterialSnapshotV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -29,9 +29,9 @@ function projectActionFailure(failure: ActionExecuteFailure): Extract<SessionSpa
     const typed = SessionSpawnNewResultV1Schema.safeParse(failure.details);
     if (typed.success && typed.data.type === 'error') return { ...cause, ...typed.data };
     const unavailable = failure.errorCode === 'target_unavailable'
-        ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(failure.details) : null;
-    if (unavailable?.success) {
-        const { reason } = unavailable.data;
+        ? readActionStartTargetUnavailableDetailsV1(failure.details) : undefined;
+    if (unavailable) {
+        const { reason } = unavailable;
         return { type: 'error', code: 'spawn_failed', retryable: false, ...cause,
             launchError: { kind: 'launch_error', code: reason, message: reason } };
     }

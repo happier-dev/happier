@@ -92,7 +92,8 @@ describe('resolveOpenCodeBackendMode for execution runs', () => {
   it('attaches a start to the saved server, and leaves one that names its server alone', async () => {
     const runtime = await createOpenCodeAgentRuntime({ plugin: { id: 'happier.agent.opencode', version: '0.0.0' }, agent: { id: 'opencode' }, signal: new AbortController().signal });
     const context = { settings: account(own), homeServerIds: async () => ['home-a'], features: { isEnabled: () => false } };
-    await expect(runtime.sessions?.resolveTerminalPresentation?.({}, context)).resolves.toMatchObject({ kind: 'provider_attach',
+    await expect(runtime.sessions?.resolveTerminalPresentation?.({ configuration: { options: {
+      opencodeBackendMode: { value: 'server', updatedAtMs: 1 } } } }, context)).resolves.toMatchObject({ kind: 'provider_attach',
       runtimeDescriptorV1: { agent: { backendMode: 'server', serverBaseUrl: 'http://127.0.0.1:4096/', serverBaseUrlExplicit: true } } });
     await expect(runtime.sessions?.resolveTerminalPresentation?.({ configuration: { options: {
       opencodeServerBaseUrl: { value: 'http://127.0.0.1:5000/', updatedAtMs: 1 } } } }, context)).resolves.toMatchObject({
@@ -102,7 +103,8 @@ describe('resolveOpenCodeBackendMode for execution runs', () => {
       HAPPIER_OPENCODE_SERVER_URL: 'http://127.0.0.1:5001' } } }, context)).resolves.toMatchObject({
       runtimeDescriptorV1: { agent: { serverBaseUrl: 'http://127.0.0.1:5001/' } } });
     // The saved server is a preference: what this start asks for comes first.
-    const managed = await runtime.sessions?.resolveTerminalPresentation?.({ needsManagedServer: true }, context);
+    const managed = await runtime.sessions?.resolveTerminalPresentation?.({ needsManagedServer: true, configuration: { options: {
+      opencodeBackendMode: { value: 'server', updatedAtMs: 1 } } } }, context);
     expect(managed?.runtimeDescriptorV1?.agent).not.toHaveProperty('serverBaseUrl');
     // A resumed conversation stays on the managed server it was made on.
     const resumed = await runtime.sessions?.resolveTerminalPresentation?.({

@@ -3,6 +3,12 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import axios from 'axios';
+import { resolveSocketRpcCallerAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
+import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readSessionWorkStateV1FromMetadata, writeSessionWorkStateV1ToMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { withCheckedCondition, writeSessionGoalCheckAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import * as sessionRpc from '@/session/transport/rpc/sessionRpc';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -47,13 +53,13 @@ describe('native Goal canonical Session readback', () => {
     process.exitCode = undefined;
   });
 
-  function createHome(layoutVersion: 0 | 1 = 1) {
+  function createHome(layoutVersion: 0 | 1 = 1, sessionId = 'goal-readback') {
     const token = 'goal-fixture-token';
     const credentials = { token, encryption: null };
     const metadata = createTestMetadata({ path: '/goal-fixture', flavor: 'claude' });
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
       metadata, agentState: null, storedContentMode: 'plain' });
-    let raw = createSessionRecordFixture({ id: 'goal-readback', encryptionMode: 'plain', metadataLayoutVersion: layoutVersion,
+    let raw = createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', metadataLayoutVersion: layoutVersion,
       metadata: layoutVersion === 0 ? JSON.stringify(metadata) : fields.sharedMetadata.ciphertext,
       ...(layoutVersion === 1 ? { ownerMetadata: fields.ownerMetadata } : {}), metadataVersion: 1,
       agentState: null, agentStateVersion: 0, share: null });
@@ -63,7 +69,10 @@ describe('native Goal canonical Session readback', () => {
     let readEntered = false;
     vi.mocked(axios.get).mockImplementation(async url => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v2/sessions/goal-readback') {
+      if (path === '/v1/account/encryption/currentness') {
+        return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'plain' }) };
+      }
+      if (path === `/v2/sessions/${sessionId}`) {
         const observed = raw;
         const held = heldRead;
         heldRead = null;
@@ -92,7 +101,7 @@ describe('native Goal canonical Session readback', () => {
       transport: { serverId: 'goal-home', serverUrl: 'https://goal-home.test',
         createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
     });
-    return { session: client, commitExternalStop() {
+    return { session: client, credentials, commitExternalStop() {
       const stop = { v: 1, cause: 'explicit_stop', requestId: 'external-stop', requestedAtMs: 1 } as const;
       const stopped = writeSessionExplicitStopV1ToMetadata(metadata, stop);
       const next = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
@@ -120,6 +129,110 @@ describe('native Goal canonical Session readback', () => {
     await previous.release();
     await refreshed;
     expect(readSessionExplicitStopV1FromMetadata(session.getMetadataSnapshot())).toEqual(stop);
+  });
+
+  const condition = { id: 'scope', name: 'Scope', kind: 'qualitative', words: 'Inspect the result', mustStay: false, proof: 'self' } as const;
+
+  it('holds a completion from the SDK even when the publication marks its origin as happier', async () => {
+    const { session } = createHome();
+    session.setSessionRuntimeControls({ refreshGoal: async () => {} });
+    const publisher = createNativeAgentSessionWorkStateService({ session, pluginId: 'acme.native-agent',
+      contributionId: 'external-native', agentId: 'external-native', occurrenceId: 'goal-standing',
+      declarations: [{ id: 'goals', itemKinds: ['goal'] }], nativeGoalSourceId: 'goals', isCurrent: () => true }).publisher('goals');
+    const publish = (status: 'active' | 'complete', sequence: number) => publisher.publish({
+      sourceSequence: sequence, observedAtMs: sequence, primaryLocalId: 'goal',
+      items: [{ localId: 'goal', kind: 'goal', origin: 'happier', status, title: 'Finish with evidence', updatedAtMs: sequence }],
+    });
+    await publish('active', 1);
+    const saved = await session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, { conditions: [condition] });
+    expect(saved).toMatchObject({ workState: { items: [{ status: 'active', conditions: [condition] }] } });
+    await publish('complete', 2);
+    const get = () => session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, { capabilitiesOnly: true });
+    await expect(get()).resolves.toMatchObject({
+      workState: { items: [expect.objectContaining({ status: 'active', conditions: [condition], providerStatus: 'complete' })] },
+    });
+  });
+
+  it('preserves the automation ceiling on the live Goal call made with an Account credential', async () => {
+    const { session, credentials } = createHome(1, 'c123456789012345678901234');
+    const publisher = createNativeAgentSessionWorkStateService({ session, pluginId: 'acme.native-agent',
+      contributionId: 'external-native', agentId: 'external-native', occurrenceId: 'goal-authority',
+      declarations: [{ id: 'goals', itemKinds: ['goal'] }], nativeGoalSourceId: 'goals', isCurrent: () => true }).publisher('goals');
+    await publisher.publish({ sourceSequence: 1, observedAtMs: 1,
+      items: [{ localId: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title: 'Finish with evidence', updatedAtMs: 1 }],
+    });
+    await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, { conditions: [condition] }))
+      .resolves.toMatchObject({ workState: { items: [{ status: 'active', conditions: [condition] }] } });
+    // The Account login and relay are the boundary. Run the relay's real authority decision,
+    // followed by the live Session handler, for both calls using the same login.
+    vi.spyOn(sessionRpc, 'callSessionRpc').mockImplementation(async ({ token, method, request, authorityCeiling }) => {
+      expect(token).toBe(credentials.token);
+      const verifiedPeerAuthority = resolveSocketRpcCallerAuthority({ credentialKind: 'account', authorityCeiling });
+      return session.rpcHandlerManager.invokeLocal(method.slice(session.sessionId.length + 1), request, { verifiedPeerAuthority });
+    });
+    const executor = createActionExecutor(createCliActionDeps({
+      token: credentials.token, credentials, sessionId: 'caller-session', mode: 'plain', ctx: null,
+    }));
+    const input = { sessionId: session.sessionId, status: 'complete' } as const;
+    const automation = await executor.execute('session.goal.set', input, { surface: 'mcp', authority: 'account_automation' });
+    const person = await executor.execute('session.goal.set', input, { surface: 'cli', authority: 'present_user' });
+    expect(person).toMatchObject({ ok: true, result: { workState: { items: [{ status: 'complete' }] } } });
+    expect(automation).toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+  });
+
+  it('refuses a live sentence and criteria edit after a concurrent criteria edit', async () => {
+    const { session } = createHome();
+    const service = createNativeAgentSessionWorkStateService({ session, pluginId: 'acme.native-agent',
+      contributionId: 'external-native', agentId: 'external-native', occurrenceId: 'goal-conflict',
+      declarations: [{ id: 'goals', itemKinds: ['goal'] }], nativeGoalSourceId: 'goals', isCurrent: () => true });
+    const publisher = service.publisher('goals');
+    const publish = (title: string, sourceSequence: number, goalControl?: 'set') => publisher.publish({
+      sourceSequence, observedAtMs: sourceSequence, primaryLocalId: 'goal', ...(goalControl ? { goalControl } : {}),
+      items: [{ localId: 'goal', kind: 'goal', origin: 'vendor', status: 'active', title, updatedAtMs: sourceSequence }],
+    });
+    await publish('Admitted sentence', 1);
+    const set = (request: unknown) =>
+      session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, request);
+    const criteria = (words: string) => [{ id: 'scope', name: 'Scope', kind: 'qualitative', words, mustStay: false, proof: 'self' }];
+    const admitted = await set({ conditions: criteria('First draft') });
+    const revision = (admitted as { workState: { items: { revision: string }[] } }).workState.items[0]!.revision;
+    const providerEntered = Promise.withResolvers<void>();
+    const providerReleased = Promise.withResolvers<void>();
+    session.setSessionRuntimeControls({ setGoal: async (objective, options) => {
+      const refusal = options?.checkCurrentGoal?.();
+      if (refusal) return { ok: false, errorCode: refusal };
+      const endEdit = options?.goalEdit && service.goalTurnAuthority.beginEdit(options.goalEdit);
+      try {
+        providerEntered.resolve();
+        await providerReleased.promise;
+        return await publish(objective!, 2, 'set');
+      } finally {
+        endEdit?.();
+      }
+    } });
+    let winner: ReturnType<typeof readSessionWorkStateV1FromMetadata> = null;
+    const firstEdit = set({ objective: 'Provider sentence', conditions: criteria('First editor'), expectedRevision: revision });
+    try {
+      await providerEntered.promise;
+      await expect(set({ conditions: criteria('Second editor'), expectedRevision: revision })).resolves.toMatchObject({ workState: { items: [{ conditions: criteria('Second editor') }] } });
+      await session.updateMetadata(metadata => {
+        const goal = readSessionWorkStatePrimaryGoalV1(readSessionWorkStateV1FromMetadata(metadata));
+        const checked = goal?.conditions?.[0];
+        if (!goal?.revision || !checked) throw new Error('The winning edit was not saved');
+        const answer = withCheckedCondition({ conditionId: checked.id, revision: goal.revision,
+          invocation: { runId: 'run', invocationRecordId: 'winner', invocationAttempt: '1' }, verdict: 'met' }, checked);
+        const written = writeSessionGoalCheckAnswersV1(metadata, { goalId: goal.id, revision: goal.revision, answers: [answer] }, Date.now());
+        if (!written.ok) throw new Error('The winning receipt was not saved');
+        return writeSessionWorkStateV1ToMetadata(metadata, written.workState);
+      });
+      winner = readSessionWorkStateV1FromMetadata(session.getMetadataSnapshot());
+    } finally { providerReleased.resolve(); }
+    expect(winner?.items[0]).toMatchObject({ title: 'Admitted sentence', conditions: criteria('Second editor'),
+      conditionAnswers: [{ invocation: { invocationRecordId: 'winner' } }] });
+    await expect(firstEdit).resolves.toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
+    await expect(session.rpcHandlerManager.invokeLocal(SESSION_RPC_METHODS.SESSION_GOAL_GET, { capabilitiesOnly: true }))
+      .resolves.toMatchObject({ workState: winner });
+    expect(readSessionWorkStateV1FromMetadata(session.getMetadataSnapshot())).toEqual(winner);
   });
 
   it.each([0, 1] as const)('reads external native Goal receipts despite older layout-%s refreshes', async layoutVersion => {

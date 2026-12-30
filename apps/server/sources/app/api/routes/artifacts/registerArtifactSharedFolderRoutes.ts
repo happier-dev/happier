@@ -25,6 +25,7 @@ import { inReadSnapshot, inTx } from '@/storage/inTx';
 const folderFailureStatus = {
     artifact_folder_not_found: 404,
     artifact_folder_access_forbidden: 403,
+    artifact_folder_item_sharing_restricted: 403,
     artifact_folder_cycle: 409,
     artifact_folder_owner_grant_invalid: 400,
     artifact_folder_subject_not_found: 404,

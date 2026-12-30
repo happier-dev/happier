@@ -12,7 +12,7 @@ A new Side Chat draft opened while a Session of the same Home is on screen start
 
 Desktop web defaults to a floating window. The header records an explicit Dock or Float choice on this device. A draft belongs to that same window through its first send, and opening another Session withdraws the draft until that Session closes. On a phone, the host presents one sheet at a time and retains the draft's detent while it is withdrawn.
 
-The page remains the source of Current UI Context while a Side Chat is open. A record pin qualifies reads and mounted commands against the active page. A Side Chat's owner metadata binds those Actions to the renderer that opened the chat. After that renderer disconnects, the person can reclaim the binding in the open chat. For Session calls outside a Voice Run, the CLI reverse dispatcher requires the originating requester to match the principal Account before routing either Current UI Context Action.
+The page remains the source of Current UI Context while a Side Chat is open. A record pin qualifies reads and mounted commands against the active page. A Side Chat's owner metadata binds those Actions to the renderer that opened the chat. When the same window reconnects, its open chat renews the binding if it still names the previous connection. If another window has taken the binding or a full page reload starts a fresh window runtime, the person can reclaim it in the open chat. For Session calls outside a Voice Run, the CLI reverse dispatcher requires the originating requester to match the principal Account before routing either Current UI Context Action.
 
 Hosted Machines layouts inherit the selected section for every registered child.
 Preset creation and editing use their existing Settings URLs inside the

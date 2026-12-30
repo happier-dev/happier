@@ -4,6 +4,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginUiWidgetAreaPortV1 } from '@happier-dev/plugin-ui/hostApi';
 
 import { PluginPageWidgetArea } from '@/components/widgets/area/PluginPageWidgetArea';
+import { useDestinationParamsSelector, useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 
 import type { BoundPluginSurfaceController } from './boundPluginSurfaceController';
 
@@ -41,6 +42,15 @@ export function DeclarativeWidgetArea(props: Readonly<{
     testID: string;
 }>): React.ReactElement {
     const dispatch = props.binding?.dispatch ?? null;
+    const layoutParam = `widgetLayout.${props.area}`;
+    const initialLayoutId = useDestinationParamsSelector(params => {
+        const value = params[layoutParam];
+        return (Array.isArray(value) ? value[0] : value)?.trim() || undefined;
+    });
+    const { setParams } = useDestinationRouter();
+    const onSelectLayout = React.useCallback((layoutId: string | undefined) => {
+        setParams({ [layoutParam]: layoutId });
+    }, [layoutParam, setParams]);
     const port = React.useMemo<PluginUiWidgetAreaPortV1>(() => ({
         execute: async (operation, context, options) => {
             if (!dispatch) return UNAVAILABLE;
@@ -59,6 +69,8 @@ export function DeclarativeWidgetArea(props: Readonly<{
             title={props.title}
             description={props.description}
             port={port}
+            initialLayoutId={initialLayoutId}
+            onSelectLayout={onSelectLayout}
             surfaceName={props.binding?.surfaceName ?? props.area}
             testID={props.testID}
         />

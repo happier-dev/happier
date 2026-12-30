@@ -6,7 +6,7 @@ import type { ProjectFiniteActionRuntime } from './projectFiniteAction';
 import { prepareProjectAgentLaunch, type ProjectAgentLaunchPreparation, type ProjectAgentLaunchPreparationInput } from './projectAgentLaunch';
 import { createProjectNativeInvocationCustody, createProjectNativeLaunchAdmission, executeProjectSetup,
     publishProjectFiniteAdmission, type ProjectSetupOperationContext, type ProjectSetupExecutionOutcome } from './projectSetupExecution';
-import { admitReviewedProjectSetup, type ProjectSetupPreparationInput, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
+import { admitReviewedProjectSetup, createHeldProjectSetupReview, type ProjectSetupPreparationInput, type ProjectSetupReviewPresentation } from './projectSetupPreparation';
 import type { ActionOperationSetupDecision } from '@/daemon/actionOperations/actionOperationTypes';
 import { workspaceAddressFromRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -26,6 +26,8 @@ import { projectAutomationInvocationCaller } from '@/daemon/workflows/workflowAc
 import { projectTerminalCustody } from '@/terminal/pty/custody';
 
 /** Setup each person chose to skip, by Session, Account and folder. A yes for "this time" is spent on the start it answers. */
+export const PROJECT_SETUP_LEFT_OUT_NOTICE = "This Session started without the project's setup steps. You can run them in Scripts.";
+
 export type ProjectSetupAnswers = Map<string, ActionOperationSetupDecision>;
 
 /** An invocation's existing Project IO custody, activated only by an exact native launch. */
@@ -34,6 +36,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
     ingress: RpcHandlerContext;
     cwd: string;
     sessionId?: string;
+    allowMissingProjectInputsForAgent?: true;
     operation?: ProjectSetupOperationContext;
     setupAutostart?: ProjectSetupAutostartContext;
     /** Setup skipped once stays skipped for the same version: the Session and its Runs don't ask about it again. */
@@ -50,9 +53,9 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
         | 'currentness' | 'worker_admission' | 'setup_review' | 'setup_execution' = 'currentness';
     let launchSignal: AbortSignal | undefined;
     let preparationSignal: AbortSignal | undefined;
-    const fail = (code: string, details?: Readonly<Record<string, unknown>>): never => {
+    const fail = (code: string, details?: Readonly<Record<string, unknown>>, retryable?: true): never => {
         throw new PluginError({ code, message: 'Project Agent launch preparation was refused',
-            ...(details ? { details: projectNativeJsonValueForTransport(details) } : {}) });
+            ...(details ? { details: projectNativeJsonValueForTransport(details) } : {}), retryable });
     };
     const assertCurrent = async (signal: AbortSignal) => {
         signal.throwIfAborted();
@@ -138,18 +141,20 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 ...(runtime.secretEnvironment ? { secretEnvironment: runtime.secretEnvironment } : {}),
                 ...(input.resolveSecretInputs ? { resolveSecretInputs: input.resolveSecretInputs } : {}),
                 ...(leavesSetupOut ? { withoutSetup: true } : {}),
+                ...(input.allowMissingProjectInputsForAgent ? { allowMissingProjectInputsForAgent: true } : {}),
                 ...(ingress.localActionContext ? { approvalContext: ingress.localActionContext } : {}), signal,
             }, presentation);
             let prepared = await read();
             const needsSetup = (outcome: Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>['outcome']) => outcome.kind === 'pendingApproval'
                 || outcome.kind === 'prepared' && !outcome.previousSuccess && outcome.plan.commands.length > 0;
             if (prepared.kind === 'prepared' && input.onlyAgreedSetup && prepared.outcome.kind === 'pendingApproval') {
+                setupLeftOut = prepared.outcome.plan.commands.length > 0;
                 leavesSetupOut = true;
                 prepared = await read();
             }
             await assertCurrent(signal);
             if (prepared.kind === 'notAssociated') return undefined;
-            if (prepared.kind === 'refused') return fail(prepared.code);
+            if (prepared.kind === 'refused') return fail(prepared.code, undefined, prepared.retryable);
             const pending = (outcome: Extract<Extract<ProjectAgentLaunchPreparation, { kind: 'prepared' }>['outcome'], { kind: 'pendingApproval' }>) => ProjectSetupConsentFailureDetailsV1Schema.parse({
                 kind: 'pendingApproval', code: outcome.code, reviewedEffectDigest: outcome.plan.reviewedEffectDigest,
                 reviewedEffect: outcome.plan.reviewedEffect });
@@ -165,7 +170,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
             const refresh = async (presentation?: Pick<ProjectSetupReviewPresentation, 'provenance'>) => {
                 const current = await read(presentation);
                 await assertCurrent(signal);
-                if (current.kind === 'refused') return fail(current.code);
+                if (current.kind === 'refused') return fail(current.code, undefined, current.retryable);
                 if (current.kind !== 'prepared' || current.outcome.plan.workspace.id !== baseline.workspace.id
                     || current.outcome.plan.project.serverId !== baseline.project.serverId
                     || current.outcome.plan.project.projectId !== baseline.project.projectId) return fail('project_workspace_changed');
@@ -197,7 +202,7 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                 const withoutSetup = await read();
                 await assertCurrent(signal);
                 if (withoutSetup.kind === 'notAssociated') return undefined;
-                if (withoutSetup.kind === 'refused') return fail(withoutSetup.code);
+                if (withoutSetup.kind === 'refused') return fail(withoutSetup.code, undefined, withoutSetup.retryable);
                 prepared = withoutSetup;
                 baseline = prepared.outcome.plan;
             }
@@ -228,16 +233,17 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                                 if (current.kind === 'pendingApproval') {
                                     if (!operation.operationReview || startsWhenDue) return { kind, result: { ok: false, errorCode: current.code, error: current.code } };
                                     pendingPhase = 'setup_review';
-                                    await operation.operationReview.waitForResume(pending(current), { review: selected => (async () => {
-                                        const reviewed = await refresh();
-                                        if (reviewed.kind !== 'pendingApproval') return null;
-                                        if (selected?.reviewedEffectDigest === reviewed.plan.reviewedEffectDigest) {
-                                            decision = selected;
-                                            if (answerKey && selected.skipForInvocation) input.setupAnswers?.set(answerKey, selected);
-                                            return null;
+                                    const reviewHeldSetup = createHeldProjectSetupReview(current.plan.reviewedEffectDigest);
+                                    await operation.operationReview.waitForResume(pending(current), { review: async selected => {
+                                        const reviewed = reviewHeldSetup(await refresh(), selected);
+                                        if (reviewed.kind === 'refused') return fail(reviewed.code);
+                                        if (reviewed.kind === 'pendingApproval') return pending(reviewed);
+                                        if (reviewed.kind === 'confirmed') {
+                                            decision = reviewed.decision;
+                                            if (answerKey && decision.skipForInvocation) input.setupAnswers?.set(answerKey, decision);
                                         }
-                                        return pending(selected ? { ...reviewed, code: 'project_setup_effect_changed' } : reviewed);
-                                    })() });
+                                        return null;
+                                    } });
                                     current = await refresh();
                                     continue;
                                 }
@@ -324,7 +330,10 @@ export function createProjectAgentNativeLaunchOwner(input: Readonly<{
                     ? { ...admission.toolchain, configurationContent: plan.toolchainReviewInputs[0]?.content }
                     : admission.toolchain,
             } satisfies HostProjectNativeLaunchAdmission;
-            return { projectLaunch, ...(setupLeftOut ? { setupLeftOut: true as const } : {}), ...(projectLaunch.nativeAdapter
+            return { projectLaunch,
+                ...(setupLeftOut || plan.setupLeftOut ? { setupLeftOut: true as const } : {}),
+                ...(plan.setupHold ? { setupHold: plan.setupHold } : {}),
+                ...(projectLaunch.nativeAdapter
                 ? { nativeExecutableOwner: projectLaunch.nativeAdapter.lease.exec } : {}) };
         },
         async dispose() { try { await custody.release(); } finally { custody.dispose(); } },

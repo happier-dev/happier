@@ -366,6 +366,7 @@ export type HostingProviderRepositoryPublishingCapability = Readonly<{
     createRepository: (
         input: HostingProviderRepositoryCreateInput
     ) => Promise<ScmHostingRepositorySummary>;
+    /** Return null for a definitive not-found response. Reject transport, authorization and invalid-response failures. */
     getRepository: (
         input: HostingProviderRepositoryGetInput
     ) => Promise<ScmHostingRepositorySummary | null>;

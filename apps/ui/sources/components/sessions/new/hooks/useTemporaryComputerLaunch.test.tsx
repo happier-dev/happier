@@ -15,6 +15,7 @@ import { signMachineInstallationProof } from '@happier-dev/protocol/machines/ide
 import { encodeBase64 } from '@/encryption/base64';
 
 import { createDeferred, renderHook, renderScreen } from '@/dev/testkit';
+import { RetainedActivity } from '@/components/ui/presentation/RetainedActivity';
 import {
     createRunnerActivationClient,
     RunnerActivationClientError,
@@ -124,8 +125,7 @@ const reviewedActivation: NonNullable<RunnerActivationProjectionV1['review']> = 
         homeName: 'Alice’s Home',
         requesterId: 'creator',
         requesterName: 'Alice',
-        teamId: 'team-1',
-        teamName: 'Acme',
+        credentialScope: { kind: 'team' as const, teamId: 'team-1', teamName: 'Acme' },
     },
 };
 
@@ -309,6 +309,36 @@ describe('useTemporaryComputerLaunch', () => {
         await screen.unmount();
     });
 
+    it('accepts a live activation recovery when its retained creator becomes visible again', async () => {
+        let current = projection('pending');
+        const read = vi.fn(async () => current);
+        const input = {
+            serverId: 'server-1',
+            client: { read } as unknown as RunnerActivationClient,
+            draftId: 'draft-live-return',
+            existingPublicRef: { v: 1 as const, activationId: ACTIVATION_ID, createdOnDeviceLabel: 'This device' },
+            prepareActivation: vi.fn(),
+            persistPublicRef: vi.fn(),
+            onMaterialized: vi.fn(),
+        };
+        let status: ReturnType<typeof useTemporaryComputerLaunch>['status'] | undefined;
+        function Probe() {
+            status = useTemporaryComputerLaunch(input).status;
+            return null;
+        }
+        const page = (visible: boolean) => <RetainedActivity visible={visible}><Probe /></RetainedActivity>;
+        const screen = await renderScreen(page(true));
+        try {
+            expect(status).toBe('waiting_for_computer');
+            await screen.update(page(false));
+            current = projection('claimed', { reviewed: true });
+            await screen.update(page(true));
+            expect(status).toBe('waiting_for_approval');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('cancels an in-flight safe projection read when the mounted creator goes away', async () => {
         const observedSignals: (AbortSignal | undefined)[] = [];
         const readByDraft = vi.fn(async (_draftId: string, signal?: AbortSignal) => {
@@ -485,9 +515,17 @@ describe('useTemporaryComputerLaunch', () => {
         expect(projectTemporaryComputerLaunchStatus(projection('closed'))).toBe('failed');
     });
 
-    it('reopens a public draft reference and retains an offline cancellation failure', async () => {
-        const read = vi.fn(async () => projection('pending'));
-        const cancel = vi.fn(async () => { throw new Error('offline'); });
+    it.each([false, true])('retries cancellation of the same activation after a connection loss (already closed: %s)', async (requestReachedHome) => {
+        let current = projection('pending');
+        const read = vi.fn(async () => current);
+        const cancel = vi.fn(async (_id: string) => {
+            current = projection('closed');
+            return current;
+        }).mockImplementationOnce(async () => {
+            if (requestReachedHome) current = projection('closed');
+            throw new Error('offline');
+        });
+        const onClosed = vi.fn(async () => undefined);
         const client = { read, cancel } as unknown as RunnerActivationClient;
         const hook = await renderHook(() => useTemporaryComputerLaunch({
             serverId: 'server-1',
@@ -497,6 +535,7 @@ describe('useTemporaryComputerLaunch', () => {
             prepareActivation: vi.fn(),
             persistPublicRef: vi.fn(),
             onMaterialized: vi.fn(),
+            onClosed,
         }));
         expect(read).toHaveBeenCalledWith(
             '00000000-0000-4000-8000-000000000001',
@@ -505,7 +544,12 @@ describe('useTemporaryComputerLaunch', () => {
         expect(hook.getCurrent().status).toBe('waiting_for_computer');
         await act(async () => { await hook.getCurrent().cancel(); });
         expect(hook.getCurrent().status).toBe('cancel_failed');
-        expect(hook.getCurrent().projection).not.toBeNull();
+        expect(hook.getCurrent().projection?.state).toBe('pending');
+        await act(async () => { await hook.getCurrent().retry(); });
+        expect(hook.getCurrent().projection?.state).toBe('closed');
+        expect(onClosed).toHaveBeenCalledTimes(1);
+        expect(cancel.mock.calls).toEqual([[ACTIVATION_ID], [ACTIVATION_ID]]);
+        await hook.unmount();
     });
 
     it('resumes review preparation after reloading a claimed activation without showing review unavailable', async () => {

@@ -123,6 +123,18 @@ describe('Running script row anatomy', () => {
   const row = () => <ProjectScriptRow testID="script" workspace={workspace} name="test" badge="package.json" command="yarn test"
     portable operation={running} idleText="Not run" pending={false} failureCode={null} compact={false} onRun={() => {}} />;
 
+  it('shows the package-manager note carried by the running script', async () => {
+    const operation = { ...running, snapshot: ActionOperationSnapshotV1Schema.parse({
+      ...running.snapshot, progress: { kind: 'indeterminate' },
+      domainRef: { ...running.snapshot.domainRef,
+        packageManagerVersion: { tool: 'npm', requestedVersion: '10.9.0', installedVersion: '11.21.3' } },
+    }) };
+    const screen = await renderScreen(<ProjectScriptRow testID="script" workspace={workspace} name="test" badge="package.json"
+      command="npm test" portable operation={operation} idleText="Not run" pending={false} failureCode={null} compact={false} onRun={() => {}} />);
+    expect(screen.getTextContent()).toContain('projects.packageManager.note');
+    await screen.unmount();
+  });
+
   it('lets a wide row open into its output with a caret and the latest output line under its status', async () => {
     const screen = await renderScreen(row());
     expect(screen.findByTestId('script.caret')).toBeTruthy();

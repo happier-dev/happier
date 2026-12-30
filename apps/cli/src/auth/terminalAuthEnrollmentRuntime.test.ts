@@ -4,6 +4,7 @@ import { classifyIrohHomeCarrierFailure, createNodeIrohHomeTunnelSession, IrohEr
 import { join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 import { acquireTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRuntime';
@@ -92,16 +93,92 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
     expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
   });
 
-  it('reaches its Home natively when the declared origin answers as another Home', async () => {
+  it('stops enrollment on a protected Home identity mismatch before dialing', async () => {
     const fetchMock = serveHomeFeatures('srv_other_home');
     const native = nativeEnrollmentBoundary();
     const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
       createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
       classifyFailure: classifyIrohHomeCarrierFailure,
     });
-    expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'iroh', runtimeOrigin: 'http://127.0.0.1:48123' } });
-    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has('Authorization')).toBe(false);
-    if (acquired.ok) await acquired.close();
+    try {
+      expect(acquired).toMatchObject({ ok: false, reason: 'fail_closed',
+        carrierFailure: { attemptedCarrier: 'https', reason: 'identity_mismatch' } });
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).has('Authorization')).toBe(false);
+      expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
+    } finally { if (acquired.ok) await acquired.close(); }
+  });
+
+  it.each(['missing', 'expired', 'key_mismatch', 'rejected'] as const)(
+    'stops enrollment on a protected certificate failure (%s) before dialing', async reason => {
+      const refusal = new HomeClientCertificateUnavailableError(reason);
+      vi.stubGlobal('fetch', vi.fn(async () => { throw refusal; }));
+      const native = nativeEnrollmentBoundary();
+      const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+        createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+        classifyFailure: classifyIrohHomeCarrierFailure,
+      });
+      try {
+        expect(acquired).toMatchObject({ ok: false, reason: 'fail_closed', error: refusal,
+          carrierFailure: { attemptedCarrier: 'https' } });
+        expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
+      } finally { if (acquired.ok) await acquired.close(); }
+    },
+  );
+
+  it('uses Iroh when the enrollment probe gets a ready Home response without an identity', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {} })));
+    const native = nativeEnrollmentBoundary();
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+    try {
+      expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'iroh' } });
+    } finally {
+      if (acquired.ok) await acquired.close();
+    }
+  });
+
+  it.each([408, 429])('uses Iroh when the enrollment probe gets a temporary Home response (%s)', async status => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'temporarily_unavailable' }, { status })));
+    const native = nativeEnrollmentBoundary();
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+    try {
+      expect(acquired).toMatchObject({ ok: true, runtime: { carrier: 'iroh' } });
+    } finally {
+      if (acquired.ok) await acquired.close();
+    }
+  });
+
+  it.each([
+    {
+      failure: 'TLS validation',
+      fetch: async () => { throw Object.assign(new Error('Certificate not trusted'), { code: 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' }); },
+      error: { code: 'HOME_FEATURES_NETWORK', authCategory: 'tls_error' },
+      publicFeaturesFailure: { reason: 'network', transportCategory: 'tls_error' },
+    },
+    {
+      failure: 'Home refusal',
+      fetch: async () => Response.json({ error: 'account_access_revoked' }, { status: 403 }),
+      error: { code: 'HOME_FEATURES_HTTP_ERROR', status: 403 },
+      publicFeaturesFailure: { reason: 'response_status', httpStatus: 403, homeRefusalCode: 'account_access_revoked' },
+    },
+  ])('returns the typed enrollment failure under standard_only for $failure', async fixture => {
+    vi.stubGlobal('fetch', vi.fn(fixture.fetch));
+    const native = nativeEnrollmentBoundary();
+    await expect(acquireTerminalAuthEnrollmentRuntime(DESCRIPTOR, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    }, undefined, 'standard_only')).resolves.toMatchObject({
+      ok: false, reason: 'fail_closed', error: fixture.error,
+      carrierFailure: { attemptedCarrier: 'https' },
+      publicFeaturesFailure: fixture.publicFeaturesFailure,
+    });
+    expect(native.ensureHomeTunnel).not.toHaveBeenCalled();
   });
 
   it('never asks its own loopback for a Home that is reachable natively, even when that listener repeats the Home identity', async () => {
@@ -168,6 +245,31 @@ describe('acquireTerminalAuthEnrollmentRuntime', () => {
       expect(native.shutdownEndpoint).toHaveBeenCalledOnce();
     },
   );
+
+  it.each([
+    ['network', 'home_unreachable'],
+    ['timeout', 'transport_timeout'],
+  ] as const)('retains the declared HTTPS failure after a %s outcome', async (outcome, reason) => {
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (outcome === 'timeout') throw new DOMException('private request contents', 'AbortError');
+      throw new TypeError('private request contents', { cause: Object.assign(new Error(), { code: 'ECONNRESET' }) });
+    }));
+    const origin = 'https://unavailable.example.test';
+    const descriptor = HomeConnectionDescriptorV1Schema.parse({
+      ...DESCRIPTOR, canonicalServerUrl: origin,
+      endpoints: DESCRIPTOR.endpoints.map(endpoint => endpoint.kind === 'https' ? { ...endpoint, url: origin } : endpoint),
+    });
+    const native = nativeEnrollmentBoundary(new IrohError('transport_closed', 'private native details'));
+    const acquired = await acquireTerminalAuthEnrollmentRuntime(descriptor, {
+      createSession: async input => await createNodeIrohHomeTunnelSession({ ...input, native }),
+      classifyFailure: classifyIrohHomeCarrierFailure,
+    });
+
+    expect(acquired).toMatchObject({ ok: false, reason: 'unavailable', carrierFailure: {
+      attemptedCarrier: 'https', reason, irohAttempt: { outcome: 'unavailable', reason: 'transport_closed' },
+    } });
+    if (!acquired.ok) expect(JSON.stringify(acquired.carrierFailure)).not.toContain('private');
+  });
 
   it('configures the finite Account endpoint with the declared Home relay before dialing', async () => {
     serveHomeFeatures(null);

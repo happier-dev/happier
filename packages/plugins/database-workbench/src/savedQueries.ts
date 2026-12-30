@@ -16,6 +16,8 @@ import {
     defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion,
 } from '@happier-dev/plugin-sdk/protocol';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
+import { admitConnection, connectionActionContext } from './connectionRecords.js';
+import { savedQueryParameterKeys } from './statementParameters.js';
 import type { AccountDataContext } from './accountDataContext.js';
 import { DATABASE_ACCOUNT_STORAGE_ACCESS_ID } from './storageAccess.js';
 import { collectionMigrations, projectSavedDatabaseQueryConnection, SAVED_DATABASE_QUERY_MIGRATION_ARTIFACT_ID } from './savedQueryMigrationArtifact.js';
@@ -93,10 +95,17 @@ function queryAccount(context: AccountDataContext) {
     return { collection, accountId: owner.accountId };
 }
 
-function projectSavedDatabaseQuery({ value, contentDigest, status, statusEvent, access }: AssembledRevision, includeSql = false): SavedDatabaseQueryReadResultV1 {
-    const { sql, ...definition } = value;
+type QueryVisibility = SavedDatabaseQueryReadResultV1['visibility'];
+
+function projectSavedDatabaseQuery(
+    { value, contentDigest, status, statusEvent, access }: AssembledRevision,
+    { includeSql = false, visibility = access === 'owner' ? undefined : 'shared' }: {
+        includeSql?: boolean; visibility?: QueryVisibility;
+    } = {},
+): SavedDatabaseQueryReadResultV1 {
+    const { sql, visibility: _storedVisibility, ...definition } = value;
     // The recorded verifier has the same trust as the editor-writable status event.
-    return { ...definition, contentDigest, status, access, ...(includeSql ? { sql } : {}),
+    return { ...definition, contentDigest, status, access, ...(includeSql ? { sql } : {}), ...(visibility ? { visibility } : {}),
         ...(access !== 'view' && statusEvent?.kind === 'verified' ? { verifiedByAccountId: statusEvent.byAccountId } : {}) };
 }
 
@@ -146,6 +155,15 @@ async function grantQueryView(
     }, { signal });
 }
 
+async function readOwnedQueryVisibility(collection: QueryCollection, rowId: string, signal: AbortSignal): Promise<QueryVisibility> {
+    try {
+        const { grants } = await collection.sharing.listGrants(rowId, { signal });
+        return grants.length > 0 ? 'shared' : 'private';
+    } catch {
+        return undefined;
+    }
+}
+
 async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
     const { collection, accountId } = queryAccount(context);
     if (accountId === ref.ownerAccountId) {
@@ -153,7 +171,7 @@ async function readRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: A
     }
     const row = await collection.sharing.get({ ownerAccountId: ref.ownerAccountId, rowId: ref.rowId }, { signal: context.signal });
     const revision = requireRevision(row, row.ownerAccountId, sharedQueryAccess(row), ref);
-    return { collection, accountId, row, revision: { ...revision, value: { ...revision.value, visibility: 'shared' as const } } };
+    return { collection, accountId, row, revision };
 }
 
 async function editableRevisionForRequester(ref: SavedDatabaseQueryRefV1, context: AccountDataContext) {
@@ -194,11 +212,26 @@ const queryAction = {
 } as const;
 
 const chartRevisionReadInput = defineProtocolObject({ preferLatestVerifiedFor: SavedDatabaseQueryRefV1Schema }, closed);
-const readQueryInput = defineProtocolUnion([SavedDatabaseQueryRefV1Schema, chartRevisionReadInput]);
+const editRevisionReadInput = defineProtocolObject({ preferLatestForEditing: SavedDatabaseQueryRefV1Schema }, closed);
+const chartParameterComparisonInput = defineProtocolObject({
+    chartParametersFrom: SavedDatabaseQueryRefV1Schema,
+    chartParametersTo: SavedDatabaseQueryRefV1Schema,
+}, closed);
+const readQueryInput = defineProtocolUnion([
+    SavedDatabaseQueryRefV1Schema, chartRevisionReadInput, editRevisionReadInput, chartParameterComparisonInput,
+]);
 type ReadQueryInput = ReturnType<typeof readQueryInput.parse>;
 
 function isChartRevisionRead(input: ReadQueryInput): input is ReturnType<typeof chartRevisionReadInput.parse> {
     return 'preferLatestVerifiedFor' in input;
+}
+
+function isEditRevisionRead(input: ReadQueryInput): input is ReturnType<typeof editRevisionReadInput.parse> {
+    return 'preferLatestForEditing' in input;
+}
+
+function isChartParameterComparison(input: ReadQueryInput): input is ReturnType<typeof chartParameterComparisonInput.parse> {
+    return 'chartParametersFrom' in input;
 }
 
 function queryRevisionRange(queryId: string) {
@@ -206,13 +239,15 @@ function queryRevisionRange(queryId: string) {
     return { index: rowIndex, order: 'asc', range: { lower: `${queryId}:`, upper: `${queryId};` } } as const;
 }
 
-async function latestVerifiedRevisionForChart(
-    { collection, accountId, revision: pinned }: Awaited<ReturnType<typeof readRevisionForRequester>>,
+async function latestQueryRevision(
+    { collection, accountId, row, revision }: Awaited<ReturnType<typeof readRevisionForRequester>>,
     signal: AbortSignal,
-): Promise<AssembledRevision> {
-    const { ownerAccountId, queryId } = pinned.value;
+    status?: 'verified',
+    ownedRows?: Map<string, QueryRow>,
+): Promise<{ row: QueryRow; revision: AssembledRevision }> {
+    const { ownerAccountId, queryId } = revision.value;
     const shared = ownerAccountId !== accountId;
-    let selected = pinned;
+    let selected = { row, revision };
     let cursor: string | undefined;
     do {
         const query = { ...queryRevisionRange(queryId), cursor };
@@ -221,17 +256,47 @@ async function latestVerifiedRevisionForChart(
             ? await collection.sharing.sharedWithMe({ query }, options)
             : await collection.query(query, options);
         for (const row of page.rows) {
-            if (row.value.body.queryId !== queryId || row.value.body.revision <= selected.value.revision) continue;
+            ownedRows?.set(row.rowId, row);
+            if (row.value.body.queryId !== queryId || row.value.body.revision <= selected.revision.value.revision) continue;
             const candidate = 'ownerAccountId' in row
                 ? assembleRevision(row, row.ownerAccountId, sharedQueryAccess(row))
                 : assembleRevision(row, accountId, 'owner');
-            if (candidate?.value.ownerAccountId === ownerAccountId && candidate.status === 'verified') {
-                selected = shared ? { ...candidate, value: { ...candidate.value, visibility: 'shared' } } : candidate;
+            if (candidate?.value.ownerAccountId === ownerAccountId && (status === undefined || candidate.status === status)) {
+                selected = { row, revision: candidate };
             }
         }
         cursor = page.nextCursor;
     } while (cursor);
     return selected;
+}
+
+async function projectChartRevision(
+    previous: SavedDatabaseQueryV1,
+    revision: AssembledRevision,
+    context: AccountDataContext,
+): Promise<SavedDatabaseQueryReadResultV1> {
+    const result = projectSavedDatabaseQuery(revision);
+    const current = revision.value;
+    if (previous.parameters.length === 0 || current.parameters.length === 0) return result;
+    const connectionContext = connectionActionContext(context);
+    const readEngine = (connectionRef: SavedDatabaseQueryV1['connectionRef']) =>
+        admitConnection({ kind: 'connection', ...connectionRef }, 'read', connectionContext)
+            .then(({ value }) => value?.engine, () => undefined);
+    const sameConnection = previous.connectionRef.ownerAccountId === current.connectionRef.ownerAccountId
+        && previous.connectionRef.connectionId === current.connectionRef.connectionId;
+    const currentEngine = readEngine(current.connectionRef);
+    const [fromEngine, toEngine] = await Promise.all([
+        sameConnection ? currentEngine : readEngine(previous.connectionRef),
+        currentEngine,
+    ]);
+    context.signal.throwIfAborted();
+    // Missing connection metadata leaves the new query's defaults in place.
+    if (!toEngine) return result;
+    const previousKeys = fromEngine ? savedQueryParameterKeys(previous.sql, fromEngine, previous.parameters.length) : [];
+    const previousPositions = new Map(previousKeys.flatMap((key, index) => key === undefined ? [] : [[key, index] as const]));
+    const chartParameterSources = savedQueryParameterKeys(current.sql, toEngine, current.parameters.length)
+        .map(key => key === undefined ? null : previousPositions.get(key) ?? null);
+    return { ...result, chartParameterSources };
 }
 
 export const readSavedDatabaseQueryAction = {
@@ -247,15 +312,34 @@ export const readSavedDatabaseQueryAction = {
         const read = input as ReadQueryInput;
         if (isChartRevisionRead(read)) {
             const admitted = await readRevisionForRequester(read.preferLatestVerifiedFor, context);
-            return projectSavedDatabaseQuery(await latestVerifiedRevisionForChart(admitted, context.signal));
+            const { revision } = await latestQueryRevision(admitted, context.signal, 'verified');
+            return admitted.revision.value.revision === revision.value.revision
+                ? projectSavedDatabaseQuery(revision)
+                : projectChartRevision(admitted.revision.value, revision, context);
         }
-        const { revision } = await readRevisionForRequester(read, context);
-        return projectSavedDatabaseQuery(revision, true);
+        if (isChartParameterComparison(read)) {
+            const [previous, current] = await Promise.all([
+                readRevisionForRequester(read.chartParametersFrom, context),
+                readRevisionForRequester(read.chartParametersTo, context),
+            ]);
+            return projectChartRevision(previous.revision.value, current.revision, context);
+        }
+        if (isEditRevisionRead(read)) {
+            const { collection, accountId } = queryAccount(context);
+            const admitted = await ownedRevision(collection, accountId, read.preferLatestForEditing, context.signal);
+            const { revision } = await latestQueryRevision({ collection, accountId, ...admitted }, context.signal);
+            return projectSavedDatabaseQuery(revision, { includeSql: true });
+        }
+        const { collection, accountId, row, revision } = await readRevisionForRequester(read, context);
+        const visibility = accountId === read.ownerAccountId
+            ? await readOwnedQueryVisibility(collection, row.rowId, context.signal)
+            : 'shared';
+        return projectSavedDatabaseQuery(revision, { includeSql: true, visibility });
     },
     async observeRead(input: JsonValue, invalidate: PluginActionReadInvalidation, context: AccountDataContext) {
         const read = input as ReadQueryInput;
-        // Chart editing takes a snapshot when the person opens the editor.
-        if (isChartRevisionRead(read)) return { dispose() {} };
+        // Editors and comparisons take snapshots. Only single exact revision readers subscribe.
+        if (isChartRevisionRead(read) || isEditRevisionRead(read) || isChartParameterComparison(read)) return { dispose() {} };
         const { collection, row } = await readRevisionForRequester(read, context);
         return collection.watch({ kind: 'row', rowId: row.rowId }, () => invalidate());
     },
@@ -283,6 +367,13 @@ const listQueriesResult = defineProtocolObject({
     unavailable: defineProtocolLiteral(true).optional(),
 }, closed);
 
+const queryReadResultSchema = SavedDatabaseQueryReadResultV1Schema.jsonSchema;
+const saveQueryResultSchema: NonNullable<PluginActionDefinition['resultSchema']> = {
+    ...queryReadResultSchema,
+    properties: { ...queryReadResultSchema.properties, shareApplied: { type: 'boolean' as const } },
+};
+export type SaveSavedDatabaseQueryResult = SavedDatabaseQueryReadResultV1 & { shareApplied?: boolean };
+
 export const saveSavedDatabaseQueryAction = {
     ...queryAction,
     title: { key: 'plugins.database.actions.queries.save', fallback: 'Save a draft query revision' }, changesAccount: true,
@@ -291,9 +382,9 @@ export const saveSavedDatabaseQueryAction = {
         variant: { when: { op: 'truthy' as const, path: 'audience' }, title: { key: 'plugins.databaseWorkbench.text.shareThisSavedQueryForViewingQuestion', fallback: 'Share this saved query for viewing?' }, inputFields: queryAudienceFields } },
     confirmationWhen: { presentUserUi: false },
     inputSchema: saveQueryInput,
-    resultSchema: SavedDatabaseQueryReadResultV1Schema,
+    resultSchema: saveQueryResultSchema,
     secretInputPaths: ['sql', 'parameters.[].defaultValue.value'],
-    async run(input: JsonValue, context: AccountDataContext): Promise<SavedDatabaseQueryReadResultV1> {
+    async run(input: JsonValue, context: AccountDataContext): Promise<SaveSavedDatabaseQueryResult> {
         const { previous, audience, ...editable } = input as ReturnType<typeof saveQueryInput.parse>;
         // Approval is chosen per Action: an agent that may save a private draft has not been given sharing. It uses Share.
         if (audience && resolveDatabaseRequesterKindV1(context) !== 'person') {
@@ -302,52 +393,70 @@ export const saveSavedDatabaseQueryAction = {
         }
         const { collection, accountId: ownerAccountId } = queryAccount(context);
         const earlier = previous ? await ownedRevision(collection, ownerAccountId, previous, context.signal) : undefined;
-        // An App has no Node crypto; this save, at this moment, is what makes the id its own.
-        const queryId = earlier?.revision.value.queryId
-            ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...editable }));
-        const revision = (earlier?.revision.value.revision ?? 0) + 1;
-        const rowId = `${queryId}:${revision}`;
-        const value: AssembledRevision['value'] = { ...editable, parameters: [...editable.parameters], rowId, ownerAccountId, queryId, revision, visibility: 'private' };
-        const contentDigest = computeSavedDatabaseQueryContentDigestV1(value);
-        const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
-        let saved: AssembledRevision = { value, contentDigest, status: 'draft', access: 'owner' };
+        const definition = { ...editable, parameters: [...editable.parameters] };
+        const contentDigest = computeSavedDatabaseQueryContentDigestV1(definition);
+        let saved: AssembledRevision;
         let savedRow: Pick<QueryRow, 'rowId' | 'revision'> | undefined;
+        const ownedRows = new Map<string, QueryRow>();
+        const latest = earlier && earlier.revision.contentDigest !== contentDigest ? await latestQueryRevision(
+            { collection, accountId: ownerAccountId, ...earlier }, context.signal, undefined, ownedRows,
+        ) : undefined;
         if (earlier && earlier.revision.contentDigest === contentDigest) {
-            const renamed = { ...earlier.revision.value, label: value.label };
+            const renamed = { ...earlier.revision.value, label: definition.label };
             savedRow = renamed.label === earlier.revision.value.label ? earlier.row
                 : await collection.put({ ...earlier.row.value, body: renamed }, {
                     expectedRevision: earlier.row.revision, signal: context.signal,
                 });
             saved = { ...earlier.revision, value: renamed };
-        } else if (earlier) {
-            // Schedules can still pin the executable under any of its earlier labels.
-            const replaced = [earlier.row];
-            for (let revision = earlier.revision.value.revision - 1; revision > 0; revision--) {
-                const predecessor = await collection.get(`${queryId}:${revision}`, { signal: context.signal });
-                if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== earlier.revision.contentDigest) break;
-                if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
-            }
-            const operations: PluginCollectionMutation<QueryRow['value']>[] = replaced.map(previousRow => ({
-                kind: 'put', expectedRevision: previousRow.revision,
-                value: { ...previousRow.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
-            }));
-            operations.push({ kind: 'put', expectedRevision: 'absent', value: row });
-            const result = await collection.batch(operations, { signal: context.signal });
-            if (result.status === 'conflict') {
-                throw new PluginError({ code: 'plugin_collection_conflict', details: result });
-            }
-            savedRow = result.results.find(entry => entry.rowId === rowId && !entry.deleted);
+        } else if (latest?.revision.contentDigest === contentDigest && latest.revision.value.label === definition.label) {
+            // An older tab saves what the latest revision already holds.
+            savedRow = latest.row;
+            saved = latest.revision;
         } else {
-            savedRow = await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
+            // An App has no Node crypto; this save, at this moment, is what makes the id its own.
+            const queryId = latest?.revision.value.queryId
+                ?? computeSha256HexDigest(createCanonicalJsonSigningInput({ ownerAccountId, invokedAtMs: context.invokedAtMs, ...definition }));
+            const revision = (latest?.revision.value.revision ?? 0) + 1;
+            const rowId = `${queryId}:${revision}`;
+            const value: AssembledRevision['value'] = { ...definition, rowId, ownerAccountId, queryId, revision, visibility: 'private' };
+            const row = { rowId, ...projectSavedDatabaseQueryConnection(value), body: value, events: [] };
+            saved = { value, contentDigest, status: 'draft', access: 'owner' };
+            if (latest) {
+                const replaced: QueryRow[] = [];
+                if (latest.revision.contentDigest !== contentDigest) {
+                    // Schedules can still pin the executable under any of its earlier labels.
+                    replaced.push(latest.row);
+                    for (let revision = latest.revision.value.revision - 1; revision > 0; revision--) {
+                        const predecessor = ownedRows.get(`${queryId}:${revision}`);
+                        if (!predecessor || computeSavedDatabaseQueryContentDigestV1(predecessor.value.body) !== latest.revision.contentDigest) break;
+                        if (!predecessor.value[SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]) replaced.push(predecessor);
+                    }
+                }
+                const operations: PluginCollectionMutation<QueryRow['value']>[] = replaced.map(previousRow => ({
+                    kind: 'put', expectedRevision: previousRow.revision,
+                    value: { ...previousRow.value, [SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1]: true },
+                }));
+                operations.push({ kind: 'put', expectedRevision: 'absent', value: row });
+                const result = await collection.batch(operations, { signal: context.signal });
+                if (result.status === 'conflict') {
+                    throw new PluginError({ code: 'plugin_collection_conflict', details: result });
+                }
+                savedRow = result.results.find(entry => entry.rowId === rowId && !entry.deleted);
+            } else {
+                savedRow = await collection.put(row, { expectedRevision: 'absent', signal: context.signal });
+            }
         }
-        if (!audience || !savedRow) return projectSavedDatabaseQuery(saved);
-        try {
-            await grantQueryView(collection, savedRow, audience, context.signal);
-        } catch {
-            // The revision is saved either way; it stays private and the Share Action reports why a new try fails.
-            return projectSavedDatabaseQuery(saved);
+        let shareApplied = false;
+        if (audience && savedRow) {
+            try {
+                await grantQueryView(collection, savedRow, audience, context.signal);
+                shareApplied = true;
+            } catch {
+                // The revision is saved either way. The Share Action can report why a new try fails.
+            }
         }
-        return projectSavedDatabaseQuery({ ...saved, value: { ...saved.value, visibility: 'shared' } });
+        const visibility = await readOwnedQueryVisibility(collection, saved.value.rowId, context.signal);
+        return { ...projectSavedDatabaseQuery(saved, { visibility }), ...(audience ? { shareApplied } : {}) };
     },
 } satisfies PluginActionDefinition;
 
@@ -400,15 +509,22 @@ export const deleteSavedDatabaseQueryAction = {
     async run(input: JsonValue, context: AccountDataContext) {
         const { collection, accountId } = queryAccount(context);
         const { signal } = context;
-        const { revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
+        const { row: opened, revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
         const revisions: QueryRow[] = [];
         let cursor: string | undefined;
         do {
-            const page = await collection.query({ index: rowIndex, order: 'asc', cursor }, { signal });
+            const page = await collection.query({ ...queryRevisionRange(queryId), cursor }, { signal });
             revisions.push(...page.rows.filter(row => row.value.body.queryId === queryId));
             cursor = page.nextCursor;
         } while (cursor);
-        for (const row of revisions) await collection.delete(row.rowId, { expectedRevision: row.revision, signal });
+        const { maxBatchRows } = await collection.limits({ signal });
+        // The open revision goes with the last batch, so pressing Delete again still finds a query that changed meanwhile.
+        const ordered = [...revisions.filter(row => row.rowId !== opened.rowId), ...revisions.filter(row => row.rowId === opened.rowId)];
+        for (let start = 0; start < ordered.length; start += maxBatchRows) {
+            const result = await collection.batch(ordered.slice(start, start + maxBatchRows)
+                .map(row => ({ kind: 'delete', rowId: row.rowId, expectedRevision: row.revision })), { signal });
+            if (result.status === 'conflict') throw new PluginError({ code: 'plugin_collection_conflict', details: result });
+        }
         return { ok: true as const };
     },
 } satisfies PluginActionDefinition;
@@ -431,6 +547,39 @@ export const shareSavedDatabaseQueryAction = {
         const { row } = await ownedRevision(collection, accountId, query, context.signal);
         await grantQueryView(collection, row, audience, context.signal);
         return { ok: true as const };
+    },
+} satisfies PluginActionDefinition;
+
+const stopSharingQueryWithTeam = { key: 'plugins.database.query.unshareAll', fallback: 'Stop sharing with all Teams' };
+
+export const unshareSavedDatabaseQueryAction = {
+    ...queryAction, changesAccount: true,
+    title: stopSharingQueryWithTeam,
+    description: 'Stop sharing every revision of a saved query you own with all Teams and groups.',
+    dangerLevel: 'writesRemote',
+    confirmation: { title: stopSharingQueryWithTeam, inputFields: [] },
+    confirmationWhen: { presentUserUi: false },
+    inputSchema: SavedDatabaseQueryRefV1Schema,
+    resultSchema: defineProtocolObject({
+        ok: defineProtocolLiteral(true),
+        changed: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+    }, closed),
+    async run(input: JsonValue, context: AccountDataContext) {
+        const { collection, accountId } = queryAccount(context);
+        const { signal } = context;
+        const { revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
+        let changed = false;
+        let cursor: string | undefined;
+        do {
+            const page = await collection.query({ ...queryRevisionRange(queryId), cursor }, { signal });
+            const rowIds = page.rows.filter(row => row.value.body.queryId === queryId).map(row => row.rowId);
+            if (rowIds.length) {
+                const revoked = await collection.sharing.revokeTeamGrants(rowIds, { signal });
+                changed ||= revoked.changed;
+            }
+            cursor = page.nextCursor;
+        } while (cursor);
+        return { ok: true as const, changed };
     },
 } satisfies PluginActionDefinition;
 
@@ -478,7 +627,7 @@ export async function listSavedDatabaseQueryPage(input: ReturnType<typeof listQu
             reportUnavailable({ ownerAccountId, rowId: row.rowId });
             return [];
         }
-        return [projectSavedDatabaseQuery(shared ? { ...revision, value: { ...revision.value, visibility: 'shared' } } : revision)];
+        return [projectSavedDatabaseQuery(revision, { visibility: shared ? 'shared' : undefined })];
     });
     return {
         queries,

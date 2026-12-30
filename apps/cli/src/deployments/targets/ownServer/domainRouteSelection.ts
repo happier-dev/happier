@@ -14,6 +14,9 @@ import { DeploymentDomainMachineTopologyV1Schema, type DeploymentDomainMachineTo
 import { DeploymentDomainChildRpcV1Schema, type DeploymentDomainChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { CLOUDFLARE_TUNNEL_CONNECTOR_LIMIT, DEFAULT_CLOUDFLARE_TUNNEL_CONNECTORS_PER_MACHINE } from '@happier-dev/protocol/deployments/cloudflareTunnelConnectorsV1';
 import { isDeploymentDomainAttachedV1, readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import type { DeploymentContentReaderContext } from '../../deploymentContentOwner';
+import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '../../readDomainForHost';
 import { refuseDeploymentArtifactRead } from '../../deploymentFailure';
 import type { EnvironmentVariableBindingV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import type { createNativeCaddyRoutes, NativeCaddyStartFirstLeg } from '@/machines/reachability/nativeCaddyRoutes';
@@ -217,21 +220,22 @@ export async function readDeploymentDomainInventoryForHost(input: Pick<DomainInv
     return { kind: 'ready', domains };
 }
 
-async function createDomainContentReader(input: DomainInventoryInput, references: readonly DomainContentReference[]) {
+async function createDomainContentReader<T extends DomainContentReference>(input: DomainInventoryInput, references: readonly T[],
+    read: (reference: T, document: OpenedDomainArtifact | null) => ReturnType<typeof readDeploymentDomainArtifactV1> = readDeploymentDomainArtifactV1) {
     const ids = [...new Set(references.map(reference => reference.contentArtifactId))];
     input.signal?.throwIfAborted();
     const batch = ids.length && input.openMany ? await input.openMany(ids, input.signal) : undefined;
     const documents = new Map(ids.flatMap((id, index) => batch?.[index] ? [[id, batch[index]] as const] : []));
     const content = new Map<string, ReturnType<typeof readDeploymentDomainArtifactV1>>();
-    return async (reference: DomainContentReference) => {
+    return async (reference: T) => {
         input.signal?.throwIfAborted();
         const id = reference.contentArtifactId;
-        const key = JSON.stringify([id, reference.contentHeaderVersion, reference.contentBodyVersion]);
+        const key = JSON.stringify([id, reference.contentHeaderVersion, reference.contentBodyVersion, 'id' in reference ? reference.id : undefined]);
         const retained = content.get(key);
         if (retained) return retained;
         const document = documents.get(id);
         if (document?.status === 'rejected') throw document.reason;
-        const opened = readDeploymentDomainArtifactV1(reference, document ? document.value : await input.open(id, input.signal));
+        const opened = read(reference, document ? document.value : await input.open(id, input.signal));
         content.set(key, opened);
         return opened;
     };
@@ -239,6 +243,9 @@ async function createDomainContentReader(input: DomainInventoryInput, references
 
 /** Read the Domains selected by the bindings once, on the Environment's exact runtime link. */
 export async function readDeploymentDomainUrlFactsForHost(input: DomainInventoryInput & Readonly<{
+    actionId: string;
+    context: DeploymentContentReaderContext;
+    environmentOwner: ArtifactOwnerV1;
     sources: readonly EnvironmentVariableBindingV1['source'][];
     primaryService?: string;
     get(request: DeploymentDomainGetInputV1): Promise<DeploymentDomainMutationResultV1>;
@@ -270,15 +277,22 @@ export async function readDeploymentDomainUrlFactsForHost(input: DomainInventory
         && domain.state !== 'removing');
     const relevantIds = new Set(relevant.map(domain => domain.id));
     if ([...exactIds].some(id => !relevantIds.has(id))) return refuse('reference_unavailable');
-    const read = await createDomainContentReader(input, relevant);
+    const isPrimary = (content: DeploymentDomainContentV1) => {
+        const { target } = content;
+        return needsPrimary && (target.kind === undefined || target.kind === 'native') && target.service === input.primaryService;
+    };
+    const read = await createDomainContentReader(input, relevant, (domain, opened) =>
+        readDeploymentDomainContentForHost(domain, opened, input.context, { id: input.environmentId, owner: input.environmentOwner }, {
+            actionId: input.actionId,
+            selectsContent: content => exactIds.has(domain.id) || isPrimary(content),
+        }));
     const domains: DeploymentDomainUrlFactsV1['domains'] = [];
     let primaryDomainId: string | undefined;
     const openedDomains = await Promise.all(relevant.map(async domain => ({ domain, opened: await read(domain) })));
     for (const { domain, opened } of openedDomains) {
         if (!opened.ok) return refuseDeploymentArtifactRead(opened);
         const explicit = exactIds.has(domain.id);
-        const target = opened.content.target;
-        const primary = needsPrimary && (target.kind === undefined || target.kind === 'native') && target.service === input.primaryService;
+        const primary = isPrimary(opened.content);
         if (!explicit && !primary) continue;
         const url = readDeploymentDomainServingUrlV1(opened.content) ?? refuse('reference_unavailable');
         if (primary) {
@@ -315,6 +329,7 @@ export function readTelemetryCollectorPlacementForHost(machine: Pick<Machine, 'i
 
 type PrivateCollectorDomainInput = DomainInventoryInput & Readonly<{
     kind?: 'privateOrigin';
+    environmentOwner?: ArtifactOwnerV1;
     collectorMachineId: string;
     /** Expected telemetry collector binding on the Domain capture (matches selectPublicTelemetryCollectorDomainV1). */
     collector: Readonly<{ machineId: string; deploymentId?: string }>;
@@ -361,7 +376,9 @@ export async function readTelemetryCollectorDomainForHost(input: PrivateCollecto
             const response = await input.sendChild(DeploymentDomainChildRpcV1Schema.parse({ v: 1, kind: 'domain',
                 actionId: 'deployments.domains.verify', machineId: placement.machineId, installationId: placement.installationId,
                 input: { serverId: input.serverId, environmentId: domain.environmentId, domainId: domain.id },
-                expectedDomainRevision: domain.revision, capture, observeTopology: { environmentId: input.environmentId,
+                expectedDomainRevision: domain.revision, capture,
+                ...(input.environmentOwner ? { environmentOwner: input.environmentOwner } : {}),
+                observeTopology: { environmentId: input.environmentId,
                     deploymentId: input.deployment.id, actionOperationId: input.deployment.actionOperationId } }));
             const observed = DeploymentDomainMachineTopologyV1Schema.safeParse(response);
             if (!observed.success) {

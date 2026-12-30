@@ -43,19 +43,23 @@ const rowFacts = (option: { titleAccessory?: unknown; subtitle?: string } | unde
     [(option?.titleAccessory as { props?: { word?: string } } | undefined)?.props?.word, option?.subtitle]
         .filter(Boolean).join(' · ').toLowerCase();
 
-async function renderMachineSelector(element: React.ReactElement<React.ComponentProps<typeof MachineSelector>>, page = false) {
+async function admitMachineSelectorMachines(machines: readonly Machine[]) {
     const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { linkMachineActivity } = await import('@/sync/domains/machines/machineActivity');
     const scope = { serverId: home!.home.id, accountId: 'machine-selector-account' };
     await act(async () => {
-        await publishMachineInventoryForTest(scope, element.props.machines);
-        for (const machine of element.props.machines) {
+        await publishMachineInventoryForTest(scope, machines);
+        for (const machine of machines) {
             const admitted = storage.getState().machineRecordsByServerId[scope.serverId]?.[machine.id];
             if (!admitted) throw new Error('Expected an admitted Machine fixture');
             linkMachineActivity(admitted, machine);
         }
     });
+}
+
+async function renderMachineSelector(element: React.ReactElement<React.ComponentProps<typeof MachineSelector>>, page = false) {
+    await admitMachineSelectorMachines(element.props.machines);
     return renderScreen(page ? <ListPresentationProvider value="page">{element}</ListPresentationProvider> : element);
 }
 
@@ -66,6 +70,27 @@ function machine(id: string, active: boolean): Machine {
 }
 
 describe('MachineSelector', () => {
+    it('can add the first favorite in the Machine preview', async () => {
+        const { MachinePreviewModal } = await import('@/components/profiles/edit/MachinePreviewModal');
+        const selected = machine('preview-machine', true);
+        const onToggleFavorite = vi.fn();
+        const onSelect = vi.fn();
+        await admitMachineSelectorMachines([selected]);
+        const screen = await renderScreen(<MachinePreviewModal machines={[selected]} selectedMachineId={selected.id}
+            favoriteMachineIds={[]} onSelect={onSelect} onClose={vi.fn()} onToggleFavorite={onToggleFavorite} />);
+        expect(screen.getTextContent()).not.toContain(t('newSession.machinePicker.favoritesTitle'));
+        const root = screen.findAllByTestId('machine-selector-list').find(node => typeof node.props.onMouseMove === 'function')!;
+        const row = screen.findAllByTestId(`machine-selector-list:machine-root:option:${selected.id}`)
+            .find(node => typeof node.props.onHoverIn === 'function')!;
+        await act(async () => { root.props.onMouseMove(); row.props.onHoverIn(); });
+        const favorite = screen.findAll(node => node.props.accessibilityLabel === t('newSession.pathPicker.favoriteAdd')
+            && typeof node.props.onPress === 'function')[0];
+        expect(favorite).toBeDefined();
+        await act(async () => favorite?.props.onPress());
+        expect(onToggleFavorite).toHaveBeenCalledWith(selected.id);
+        expect(onSelect).not.toHaveBeenCalled();
+    });
+
     it.each(['owned', 'shared'] as const)('keeps the selected %s offline Machine on the open and closed trigger while its fold stays closed', async ownership => {
         const owned = [machine('Studio desktop', false), machine('Build desktop', false)];
         const shared = ['Shared workstation', 'Shared runner'].map(id => ({ ...machine(id, false), isShared: true, access: {
@@ -289,6 +314,8 @@ describe('MachineSelector', () => {
             expect(screen.tree.findAllByType(MachineSizeColumns).length > 0).toBe(columns);
             expect(screen.tree.findAllByType(MachineSummaryColumnCaptions).length > 0).toBe(columns);
             expect(screen.tree.findAllByType(MachineSizeFact).length > 0).toBe(!columns);
+            // As in New Session's picker, a row's values stay on its name's line, under the captions.
+            expect(screen.tree.findByType(SelectionList).props).toMatchObject({ roster: true, optionPresentation: 'menu' });
         } finally { menu.frame.maxWidth = 280; }
     });
     it('names machines, not commands, when the dropdown has none to offer', async () => {

@@ -6,7 +6,6 @@ import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 import { verifyTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 
 import { log } from '@/log';
-import { confirmLinkedHomeHttpAddress } from '@/auth/flows/homeAddressTrust';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -232,7 +231,7 @@ export type PortableHomeAcquisitionOutcome =
      */
     | Readonly<{
         kind: 'rejected';
-        reason: 'identity_mismatch' | 'unreachable' | 'not_adopted';
+        reason: 'identity_mismatch' | 'unreachable' | 'relays_missing' | 'not_adopted';
         certificateRepair?: HomeClientCertificateRepair;
     }>;
 
@@ -276,7 +275,7 @@ export async function acquirePortableHomeLinkTarget(
         // nothing was recorded. That is the retryable state, not a verdict about
         // which Home answers there.
         return {
-            kind: 'rejected', reason: 'unreachable',
+            kind: 'rejected', reason: resolution.reason === 'relays_missing' ? 'relays_missing' : 'unreachable',
             ...(resolution.certificateRepair ? { certificateRepair: resolution.certificateRepair } : {}),
         };
     }
@@ -291,7 +290,6 @@ export async function acquirePortableHomeLinkTarget(
                 advisoryDescriptor: request.descriptor,
                 signal: options?.signal,
                 certificateAttempt: options?.certificateAttempt,
-                confirmInsecureHttp: address => confirmLinkedHomeHttpAddress(address, options?.signal),
                 confirmCanonicalUrl: async () => false,
             });
             if (result.kind !== 'connected') {

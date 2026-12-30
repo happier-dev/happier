@@ -91,7 +91,9 @@ describe('apiChanges', () => {
             features: {}, capabilities: { changes: { cursorHeaderVersion: 1 } },
         }) } });
         endpointFetch.mockResolvedValue(okJson({ changes: [], nextCursor: 100 }));
-        expect(await fetchChanges({ credentials, afterCursor: '40', limit: 50 })).toEqual({ status: 'error' });
+        expect(await fetchChanges({ credentials, afterCursor: '40', limit: 50 })).toEqual({
+            status: 'error', failure: { kind: 'invalid-page', reason: 'cursor-mismatch' },
+        });
     });
 
     it('uses the captured Home support for a scoped request and leaves opaque or older-Home requests on query cursors', async () => {
@@ -117,6 +119,22 @@ describe('apiChanges', () => {
             '/v2/changes?after=90&limit=50&sessionId=session-scoped',
         ]);
         expect(request.mock.calls.map(([, init]) => new Headers(init?.headers).get('x-happier-changes-after'))).toEqual(['90', null, null]);
+    });
+
+    it('preserves the Home retry delay from a refused page', async () => {
+        endpointFetch.mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '120' } }));
+
+        expect(await fetchChanges({ credentials, afterCursor: '1', limit: 50 })).toEqual({
+            status: 'error', failure: { kind: 'rate-limited', retryAfterMs: 120_000 },
+        });
+    });
+
+    it('distinguishes an unreadable page from a transport error', async () => {
+        endpointFetch.mockResolvedValue(new Response('invalid json'));
+
+        expect(await fetchChanges({ credentials, afterCursor: '1', limit: 50 })).toEqual({
+            status: 'error', failure: { kind: 'invalid-page', reason: 'body' },
+        });
     });
 
     it('returns cursor-gone for 410 responses', async () => {
@@ -174,6 +192,21 @@ describe('apiChanges', () => {
         expect(requestInit).toBeDefined();
         expect(requestInit?.headers).toBeInstanceOf(Headers);
         expect((requestInit!.headers as Headers).get('Authorization')).toBe(`Bearer ${credentials.token}`);
+    });
+
+    it('preserves the Home retry delay from a refused cursor read', async () => {
+        endpointFetch.mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '120' } }));
+
+        expect(await fetchCurrentChangesCursor({ credentials })).toEqual({
+            status: 'error', failure: { kind: 'rate-limited', retryAfterMs: 120_000 },
+        });
+    });
+
+    it('keeps ordinary server errors on the existing failure path for both endpoints', async () => {
+        const request: ServerFetch = async () => new Response(null, { status: 503, headers: { 'Retry-After': '120' } });
+
+        expect(await fetchChanges({ credentials, afterCursor: '1', limit: 50, request })).toEqual({ status: 'error' });
+        expect(await fetchCurrentChangesCursor({ credentials, request })).toEqual({ status: 'error' });
     });
 
     it('returns error when /v2/cursor payload is invalid', async () => {

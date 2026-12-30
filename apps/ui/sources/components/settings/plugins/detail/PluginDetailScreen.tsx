@@ -1,9 +1,9 @@
-import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
+import { readBundledPluginName, resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { useRouteLaunchCurtainHold } from '@/components/appShell/workspace/useRouteLaunchCurtainHold';
-import { Redirect } from '@/components/appShell/workspace/destinationRoute';
+import { Redirect, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
+import { HAPPIER_PICKS_SOURCE_ID } from '@happier-dev/protocol/registries';
 
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { MachineAdministrationContextBar } from '@/components/settings/machines/MachineAdministrationContextBar';
@@ -36,7 +36,9 @@ import {
     PluginDetailInvocationLogsUnavailableSection,
 } from './PluginDetailInvocationLogsSection';
 import { PluginDetailLeaveActions } from './PluginDetailLeaveActions';
+import { PluginIncludedDetail } from './PluginIncludedDetail';
 import { PluginMachineMatrixSection } from '../machines/PluginMachineMatrixSection';
+import { PluginListingScreen } from '../listing/PluginListingScreen';
 import {
     usePluginSettingsScreenState,
     type InstalledPluginActionId,
@@ -48,6 +50,7 @@ import { usePluginsSurfaceHost } from '../model/usePluginsSurfaceHost';
 import {
     pluginPageShowsMachineChip,
     projectInstalledPluginLifecycleCapabilities,
+    readPluginNoTargetNeed,
     resolveInstalledPluginEnablementToggle,
     resolvePluginChipPageNotice,
     resolvePluginSettingsTitle,
@@ -109,6 +112,9 @@ function PluginDetailCurrentContent(props: Readonly<{
     const closePresetHandoff = React.useCallback(() => setPresetHandoff(null), []);
     // A required plugin this Machine could not get is listed without a version.
     const accountReleaseVersion = installed?.version || props.projection?.version || null;
+    // Its Machine takes the switches above while it answers; the Home enables what ships with Happier while it does not.
+    const enabledByHome = installed?.source.kind === 'bundled' && !state.daemonAdministrationAvailable
+        && state.readOnlySnapshotNotice !== null && state.readOnlySnapshotNotice.reason !== 'refreshing';
     const archiveSettingsUnavailable = (installed?.source.kind ?? props.projection?.provenance?.sourceKind) === 'archive'
         && props.accountAvailability?.readCurrentSettingsDeclaration({ pluginId: props.pluginId })?.kind !== 'available';
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
@@ -266,6 +272,7 @@ function PluginDetailCurrentContent(props: Readonly<{
                 <PluginAccountReleaseSelectionSection
                     pluginId={props.pluginId}
                     version={accountReleaseVersion}
+                    enabledByHome={enabledByHome}
                     reader={props.accountAvailability}
                     installedDistribution={installed?.install.trust?.distribution}
                     projection={state.pluginProjectionV2}
@@ -329,12 +336,11 @@ export type PluginDetailPresentation = 'page' | 'pane';
 export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: Readonly<{
     pluginId: string | null;
 }>) {
-    const isFocused = useIsFocused();
     // Settings or the app page: a missing plugin falls back to the Plugins home of the same host.
     const host = usePluginsSurfaceHost();
     const routeMachine = usePluginsRouteMachine();
+    const { name } = useLocalSearchParams();
     const state = usePluginSettingsScreenState({
-        focused: isFocused,
         routeMachine,
         projectionSections: props.pluginId ? pluginDetailSections(props.pluginId) : DAEMON_AGENT_CATALOG_SECTIONS,
     });
@@ -343,7 +349,8 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
     if (!props.pluginId) {
         return <Redirect href={buildPluginsHomeRoute(host)} />;
     }
-    return <PluginDetailView pluginId={props.pluginId} state={state} presentation="page"
+    return <PluginDetailView pluginId={props.pluginId} name={typeof name === 'string' ? name.trim() : undefined}
+        state={state} presentation="page"
         machineQualified={routeMachine.initialTarget != null} approvalReview={approvalReview} />;
 });
 
@@ -353,6 +360,7 @@ export const PluginDetailScreen = React.memo(function PluginDetailScreen(props: 
  */
 export const PluginDetailView = React.memo(function PluginDetailView(props: Readonly<{
     pluginId: string;
+    name?: string;
     state: PluginSettingsScreenState;
     presentation: PluginDetailPresentation;
     machineQualified?: boolean;
@@ -387,10 +395,14 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
             ? props.pluginId
             : null;
     }, [accountAvailability, accountSettingsDeclaration, installed, machineInstallationMissing, projection, props.pluginId]);
+    const included = readBundledPluginName(props.pluginId) !== null;
+    // Only a Machine that has it can enable a plugin Happier does not ship.
+    const noMachineDescription = included ? undefined : t('settingsPlugins.targetSelection.noMachineWithPlugin');
     const accountOnlyReleaseSelection = (
         <PluginAccountReleaseSelectionSection
             pluginId={props.pluginId}
-            version={null}
+            version={included ? accountSettingsDeclaration?.version ?? null : null}
+            enabledByHome={included}
             reader={accountAvailability}
             projection={null}
             daemon={{ serverId: null, serverIdentityId: null, machineId: null }}
@@ -399,7 +411,36 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     );
     const headerTitle = resolveInstalledPluginText(props.pluginId, 'displayName', projection?.title)
         ?? observedInstallation?.title
-        ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName) : '');
+        ?? (props.pluginId ? resolvePluginSettingsTitle(props.pluginId, accountSettingsDeclaration?.displayName, props.name || props.pluginId) : '');
+
+    const accountOnlySettings = accountSettingsDeclaration ? (
+        <PluginDetailGenericSettingsSection
+            pluginId={props.pluginId}
+            projection={null}
+            accountSettingsDeclaration={accountSettingsDeclaration}
+            machineId={null}
+            serverId={null}
+            accountServerIdentityId={state.accountServerIdentityId}
+            daemonServerIdentityId={null}
+            perActiveServerIdentityId={state.selectedServerIdentityId}
+            daemonOperationsAvailable={false}
+            settingReveal={requestedSetting}
+        />
+    ) : null;
+    // Ships with the App, and no computer of this Account ever had it: there is no installation to recover.
+    const materializations = accountAvailability?.readMaterializations();
+    if (!installed && !projection && state.readOnlySnapshotNotice
+        && readPluginNoTargetNeed(state.readOnlySnapshotNotice)?.kind === 'noMachine'
+        && included
+        && !(materializations?.kind === 'available' && materializations.materializations.some(entry => entry.pluginId === props.pluginId))) {
+        return (
+            <PluginIncludedDetail pluginId={props.pluginId} title={headerTitle}
+                notice={state.readOnlySnapshotNotice} declaration={accountSettingsDeclaration}>
+                {accountOnlySettings}
+                {accountOnlyReleaseSelection}
+            </PluginIncludedDetail>
+        );
+    }
 
     if (!projection && readUnderWay && (installed || !accountRecoveryPluginId)) {
         return props.presentation === 'page'
@@ -408,7 +449,9 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
     }
 
     if (!installed && !projection && !accountRecoveryPluginId) {
-        if (state.readOnlySnapshotNotice && state.readOnlySnapshotNotice.reason !== 'refreshing') return (
+        const notice = state.readOnlySnapshotNotice;
+        const showSnapshot = notice && notice.reason !== 'refreshing';
+        const recovery = showSnapshot ? (
             <ItemList style={{ paddingTop: 0 }}>
                 {/* The page still names its plugin, and the chip that answers "which Machine" stays on it while there is one to choose. */}
                 {props.presentation === 'page' ? <>
@@ -429,22 +472,13 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     testID="settings.plugins.detail.readOnlySnapshot"
                     notice={state.readOnlySnapshotNotice}
                     noTargetDescription={t('settingsPlugins.surfaces.chooseMachineDetail')}
+                    noMachineDescription={noMachineDescription}
                     onRetry={state.refreshPluginTruth}
                 />}
                 <PluginDetailTechnicalDetails pluginId={props.pluginId} />
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
-        );
-        /*
-         * Truth has settled and this plugin is not here — uninstalled, never
-         * installed on the selected machine, or removed from the Account. The
-         * predecessor redirected to the Plugins home, which silently discarded
-         * the deep link the reader followed and left them to work out what had
-         * happened. The tombstone keeps the route and the plugin id, names what
-         * changed, and offers only what is actually true right now: re-read the
-         * selected machine, choose a different one, or go back.
-         */
-        return (
+        ) : (
             <ItemList style={{ paddingTop: 0 }}>
                 {props.presentation === 'page' && pluginPageShowsMachineChip(state.readOnlySnapshotNotice) ? (
                     <MachineAdministrationContextBar
@@ -458,7 +492,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                     testID={`settings.plugins.detail.${props.pluginId}.missing`}
                     kind="unavailable"
                     title={t('settingsPlugins.detailMissingTitle')}
-                    reason={t('settingsPlugins.detailMissingBody', { pluginId: props.pluginId })}
+                    reason={t('settingsPlugins.detailMissingBody', { pluginId: headerTitle })}
                     action={{
                         label: t('settingsPlugins.detailMissingRetry'),
                         onPress: state.refreshPluginTruth,
@@ -479,6 +513,14 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 <PluginDetailConnectedServiceDiagnosticsSection pluginId={props.pluginId} />
             </ItemList>
         );
+        if (props.presentation === 'page' && props.pluginId && (!showSnapshot || notice.reason === 'noTarget')) {
+            return <PluginListingScreen
+                sourceId={HAPPIER_PICKS_SOURCE_ID}
+                pluginId={props.pluginId}
+                missingFallback={recovery}
+            />;
+        }
+        return recovery;
     }
 
     if (installed || projection) {
@@ -517,6 +559,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 testID={`settings.plugins.detail.${recoveryPluginId}.accountRecovery`}
                 // A machine that is away can't say whether it has the plugin.
                 notice={resolvePluginChipPageNotice(state.readOnlySnapshotNotice) ?? ACCOUNT_RECOVERY_NOTICE}
+                noMachineDescription={noMachineDescription}
                 onRetry={state.refreshPluginTruth}
             />
             {/*
@@ -530,20 +573,7 @@ export const PluginDetailView = React.memo(function PluginDetailView(props: Read
                 pluginId={recoveryPluginId}
                 testIDPrefix="settings.plugins.detail.machineMatrix"
             />
-            {accountSettingsDeclaration ? (
-                <PluginDetailGenericSettingsSection
-                    pluginId={recoveryPluginId}
-                    projection={null}
-                    accountSettingsDeclaration={accountSettingsDeclaration}
-                    machineId={null}
-                    serverId={null}
-                    accountServerIdentityId={state.accountServerIdentityId}
-                    daemonServerIdentityId={null}
-                    perActiveServerIdentityId={state.selectedServerIdentityId}
-                    daemonOperationsAvailable={false}
-                    settingReveal={requestedSetting}
-                />
-            ) : null}
+            {accountOnlySettings}
             {/*
               * Account-hosted UI artifacts outlive every machine installation
               * — hosting exists precisely so this release still loads when no

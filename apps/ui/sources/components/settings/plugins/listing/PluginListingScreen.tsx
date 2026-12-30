@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { HappierBreadcrumb } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -57,11 +56,12 @@ import type { InstalledPluginSettledSetupKind } from '../model/installedPluginSe
  * The listing is re-read from its exact source and pin on arrival, so a
  * reload or a deep link shows current truth, and Install acts under the same authority as a card.
  */
-export const PluginListingScreen = React.memo(function PluginListingScreen(props: PluginListingRouteParams) {
-    const isFocused = useIsFocused();
+export const PluginListingScreen = React.memo(function PluginListingScreen({ missingFallback, ...listing }: PluginListingRouteParams & {
+    missingFallback?: React.ReactNode;
+}) {
     const routeMachine = usePluginsRouteMachine();
-    const state = usePluginSettingsScreenState({ focused: isFocused, listing: props, routeMachine });
-    return <PluginListingView {...props} state={state} presentation="page" listingRequested />;
+    const state = usePluginSettingsScreenState({ listing, routeMachine });
+    return <PluginListingView {...listing} state={state} presentation="page" listingRequested missingFallback={missingFallback} />;
 });
 
 /** The visible pane shares its Home's administration state and exact listing read. */
@@ -98,6 +98,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     presentation: 'page' | 'pane';
     /** The surface has requested the exact listing from its source. */
     listingRequested?: boolean;
+    missingFallback?: React.ReactNode;
 }>) {
     const router = useRouter();
     const { project: projectParam } = useLocalSearchParams();
@@ -148,8 +149,10 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
     const approvalReview = useInPlaceApprovalReview(state.pluginActionApproval);
     // Installing on several Machines is its own combined review, opened only by the person's tap.
     const installOnMachines = usePluginInstallOnMachines(state, entry);
-    const settlement = state.routineOperationSettlement;
-    const installOutcome = settlement?.scope === 'discover' && settlement.pluginId === props.pluginId
+    const latestSettlement = state.routineOperationSettlement;
+    const settlement = latestSettlement?.listing && (!entry || !matchesPluginMarketplaceListing(entry, latestSettlement.listing))
+        ? null : latestSettlement;
+    const installOutcome = settlement?.scope === 'discover' && settlement.listing
         && (settlement.outcome === 'failed' || settlement.outcome === 'unknown') ? settlement : null;
     const outcome = (
         <>
@@ -163,7 +166,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             ) : null}
             {/* This listing's own install outcome reads on its install line, in place; other outcomes keep the row. */}
             <PluginRoutineOperationSettlementRow
-                settlement={installOutcome ? null : state.routineOperationSettlement} scope="discover" />
+                settlement={installOutcome ? null : settlement} scope="discover" />
         </>
     );
 
@@ -173,7 +176,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
             disabled={!state.canRunDiscoverActions || state.loadingDiscover || state.isPluginActionInFlight(entry.id)}
             installOnMachinesDisabled={!state.canChooseDiscoverInstallMachines || state.loadingDiscover
                 || state.isPluginActionInFlight(entry.id)}
-            pending={state.isPluginActionInFlight(entry.id, entry.sourceId)}
+            pending={state.isPluginActionInFlight(entry)}
             targetMachine={state.administrationTargetLabel?.machine ?? null}
             // The page's notice already asks for a Machine; the pane has none, so its consent says it.
             targetPrompt={pane || showsMachineTarget ? state.installTargetPrompt : undefined}
@@ -220,6 +223,7 @@ export const PluginListingView = React.memo(function PluginListingView(props: Re
 
     // A phone's navigation bar already leads back; the crumb would say it twice (lab ideas-1118-platform R4 detail phone).
     const chromeShowsBack = useNavigationChromeShowsBack();
+    if (!entry && props.missingFallback !== undefined) return props.missingFallback;
     if (presetHandoff) {
         return <StorePresetEditorHandoff choice={presetHandoff.choice} item={presetHandoff.item} onReturn={closePresetHandoff} />;
     }

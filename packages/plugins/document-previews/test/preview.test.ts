@@ -15,12 +15,12 @@ const ref = { kind: 'workspaceFile', handle: 'opaque' } as const;
 const withFormat = (format: DocumentFormat): PreparePreview => format === 'zip' ? previewZip
     : format === 'epub' ? previewEpub : (archive, signal) => previewOffice(format, archive, signal);
 
-function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?: number; unixMode?: number; method?: number }?])[]): Buffer {
+function zip(fields: readonly (readonly [string | Buffer, string | Buffer, { claimedSize?: number; unixMode?: number; method?: number; flags?: number }?])[]): Buffer {
     const locals: Buffer[] = [];
     const records: Buffer[] = [];
     let offset = 0;
     for (const [filename, body, options] of fields) {
-        const name = Buffer.from(filename);
+        const name = typeof filename === 'string' ? Buffer.from(filename) : filename;
         const content = Buffer.from(body);
         const compressed = deflateRawSync(content);
         const size = options?.claimedSize ?? content.length;
@@ -28,7 +28,7 @@ function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?
         const local = Buffer.alloc(30);
         local.writeUInt32LE(0x04034b50);
         local.writeUInt16LE(20, 4);
-        local.writeUInt16LE(0x800, 6);
+        local.writeUInt16LE(options?.flags ?? 0x800, 6);
         local.writeUInt16LE(method, 8);
         local.writeUInt32LE(compressed.length, 18);
         local.writeUInt32LE(size, 22);
@@ -38,7 +38,7 @@ function zip(fields: readonly (readonly [string, string | Buffer, { claimedSize?
         record.writeUInt32LE(0x02014b50);
         record.writeUInt16LE(0x314, 4);
         record.writeUInt16LE(20, 6);
-        record.writeUInt16LE(0x800, 8);
+        record.writeUInt16LE(options?.flags ?? 0x800, 8);
         record.writeUInt16LE(method, 10);
         record.writeUInt32LE(compressed.length, 20);
         record.writeUInt32LE(size, 24);
@@ -104,6 +104,20 @@ describe('mounted document preview', () => {
         expect(host.readOpenableContent).toHaveBeenCalledExactlyOnceWith({
             ref, expectedRevision: 'file-revision', maxBytes: cap,
         }, undefined);
+    });
+
+    it.each([
+        { encoding: 'CP437', name: Buffer.from([0x63, 0x61, 0x66, 0x82, 0x2e, 0x74, 0x78, 0x74]), flags: 0 },
+        { encoding: 'flagged UTF-8', name: 'café.txt', flags: 0x800 },
+        { encoding: 'unflagged UTF-8', name: 'café.txt', flags: 0 },
+    ])('displays and opens a ZIP member with a $encoding filename', async ({ name, flags }) => {
+        const host = fileHost(zip([[name, 'coffee', { flags }]]), 'zip');
+        const result = await readDocumentPreview(host, ref, withFormat('zip'));
+        if (result.status !== 'ready') throw new Error('Expected a readable ZIP archive');
+        const member = result.preview.parts[0];
+        expect(member?.label).toBe('café.txt');
+        if (!member) throw new Error('Expected an archive member');
+        await expect(result.preview.select(member.id)).resolves.toEqual({ kind: 'text', text: 'coffee', truncated: false });
     });
 
     it('propagates the mounted host refusal without opening the body', async () => {
@@ -179,6 +193,21 @@ describe('mounted document preview', () => {
         const body = html(await result.preview.select(result.preview.parts[0].id));
         expect(body).toContain('<td>Count</td><td></td><td>42</td>');
         expect(body).not.toContain('SUM(');
+    });
+
+    it('says when a sheet holds formulas without their results, and only then', async () => {
+        const sheet = (cells: string) => `<worksheet><sheetData><row>${cells}</row></sheetData></worksheet>`;
+        const host = fileHost(zip([
+            ['xl/workbook.xml', '<workbook xmlns:r="urn:rel"><sheets><sheet name="Prices" r:id="rId1"/><sheet name="Saved" r:id="rId2"/></sheets></workbook>'],
+            ['xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="rId1" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Target="worksheets/sheet2.xml"/></Relationships>'],
+            ['xl/worksheets/sheet1.xml', sheet('<c r="A1"><v>5</v></c><c r="B1"><f>A1*2</f></c>')],
+            // A formula can come out empty: that result is saved.
+            ['xl/worksheets/sheet2.xml', sheet('<c r="A1"><f>A2*2</f><v>10</v></c><c r="B1" t="str"><f>IF(A1,"","x")</f><v></v></c>')],
+        ]), 'xlsx');
+        const result = await readDocumentPreview(host, ref, withFormat('xlsx'));
+        if (result.status !== 'ready') throw new Error('Expected a ready preview');
+        expect(await result.preview.select(result.preview.parts[0].id)).toMatchObject({ kind: 'document', resultsMissing: true });
+        expect(await result.preview.select(result.preview.parts[1].id)).not.toHaveProperty('resultsMissing');
     });
 
     it('caps selected sheet HTML when cached cells repeatedly reference one shared string', async () => {
@@ -261,7 +290,7 @@ describe('mounted document preview', () => {
         expect(host.readOpenableContent).toHaveBeenCalledTimes(1);
     });
 
-    it('opens EPUB chapters with commented CSS references and still rejects live missing assets', async () => {
+    it('opens EPUB chapters with commented CSS references, and a chapter whose picture is missing', async () => {
         const image = 'cover';
         const host = fileHost(zip([
             ['META-INF/container.xml', '<container><rootfiles><rootfile full-path="Book/package.opf"/></rootfiles></container>'],
@@ -285,6 +314,6 @@ describe('mounted document preview', () => {
         const css = Buffer.from(stylesheet ?? '', 'base64').toString('utf8');
         expect(css).toContain(`url("data:image/png;base64,${Buffer.from(image).toString('base64')}")`);
         expect(css).toContain('content: "/* url(ignored.png)"');
-        expect(() => buildArtifactHtmlDocumentV1(bad.bundle)).toThrow('missing.png');
+        expect(buildArtifactHtmlDocumentV1(bad.bundle)).toMatch(/happier-bundle\.invalid\/Book\/missing\.png[^]*Chapter/);
     });
 });

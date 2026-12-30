@@ -258,6 +258,17 @@ describe('public Review finding presentation', () => {
       expect(byId(alone.container, 'markdown:secondary')).toBeNull();
     } finally { alone.unmount(); }
   });
+  it('leaves out a body that only says the title again', () => {
+    const labels = { where: 'Where', verification: 'Verified', conversation: 'Discussion' };
+    const { patch: _patch, whyItMatters: _impact, ...plain } = finding;
+    const draw = (summary: string) => {
+      const drawn = mountThroughReactNativeWeb(inSurface(<publicUi.HappierReviewFindingBody rowId="f4"
+        finding={{ ...plain, title: 'Handle the empty record', summary }} labels={labels} reviewers={null} conversation={null} />));
+      try { return drawn.container.textContent; } finally { drawn.unmount(); }
+    };
+    expect(draw('Handle the empty record.')).not.toContain('Handle the empty record');
+    expect(draw('Handle the empty record, or the import stops.')).toContain('or the import stops');
+  });
   it('says the place once: the suggested fix never repeats the facts line\'s file:line again (U8 R4 C1)', () => {
     const labels = { where: 'Where', suggestedFix: 'Suggested fix', verification: 'How it was verified', conversation: 'Conversation' };
     const { patch: _patch, ...unpatched } = finding;

@@ -10,7 +10,11 @@ import { describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import type { ProviderAccountUsageAdoptionV1 } from './connectedServices/accountUsage/adoption';
 import { createProviderAccountUsagePersistenceScheduler } from './connectedServices/accountUsage/persistence';
-import { recordProviderAccountUsageAdoptionForSession } from './connectedServices/accountUsage/recordProviderAccountUsageSnapshotForSession';
+import { normalizeAcquiredProviderAccountUsageSnapshot } from './connectedServices/accountUsage/acquiredSnapshot';
+import {
+    recordProviderAccountUsageAdoptionForSession,
+    recordProviderAccountUsageSnapshotForSession,
+} from './connectedServices/accountUsage/recordProviderAccountUsageSnapshotForSession';
 import { createProviderAccountUsageStore } from './connectedServices/accountUsage/store';
 
 import { createDaemonControlApp } from './controlServer';
@@ -128,6 +132,80 @@ describe('createDaemonControlApp provider account usage routes', () => {
                 ordinaryUsageAllowed: false,
             });
         } finally {
+            await app.close();
+        }
+    });
+
+    it.each([
+        { label: 'an unbound native Session with a local observation', hasSource: false, status: 200 },
+        { label: 'a qualified evidence-only source without a persistence target', hasSource: true, status: 503 },
+    ])('settles snapshot intake for $label', async ({ hasSource, status }) => {
+        const snapshot = createSnapshot();
+        const store = createProviderAccountUsageStore();
+        const write = vi.spyOn(axios, 'post').mockRejectedValue(new Error('Unexpected Home write'));
+        const publishRecordId = vi.fn(async () => {});
+        const persistence = createProviderAccountUsagePersistenceScheduler({
+            currentnessRequest: createAccountEncryptionCurrentnessRequestFixture({ token: 'token', encryption: null }),
+            credentials: { token: 'token', encryption: null },
+            now: () => snapshot.fetchedAtMs,
+            fingerprintKey: new Uint8Array(32).fill(3),
+        });
+        const source = {
+            serviceId: 'happier.agent.codex/openai-codex',
+            profileId: 'work',
+            bindingKind: 'profile',
+        } satisfies ConnectedServiceUsageSourceV1;
+        const credentialFingerprint = 'sha256:deadbeef';
+        const getChildren = () => [{ happySessionId: 'sess_1' }];
+        const app = createApp({
+            handleProviderAccountUsageSnapshot: async (input) => await recordProviderAccountUsageSnapshotForSession({
+                getChildren,
+                store,
+                persistence,
+                publishRecordId,
+                resolvePersistenceTargets: async () => [],
+                ...(input.source ? { observation: { sources: [input.source] } } : {}),
+                credentialFingerprint: input.credentialFingerprint,
+                verifyCredentialFingerprint: async (claim) => claim.credentialFingerprint === credentialFingerprint,
+                sessionId: input.sessionId,
+                snapshot: normalizeAcquiredProviderAccountUsageSnapshot(input.snapshot, {
+                    kind: 'acquired',
+                    acquiredAtMs: snapshot.fetchedAtMs,
+                }),
+            }),
+        });
+
+        try {
+            const response = await app.inject({
+                method: 'POST',
+                url: '/provider-account-usage-snapshot',
+                headers: { 'x-happier-daemon-token': 'token' },
+                payload: {
+                    sessionId: 'sess_1',
+                    snapshot,
+                    ...(hasSource ? { source, credentialFingerprint, policyDisposition: 'evidence_only' as const } : {}),
+                },
+            });
+
+            expect(store.resolveRecordId(snapshot.recordId)).toEqual(snapshot);
+            expect(write).not.toHaveBeenCalled();
+            expect(publishRecordId).not.toHaveBeenCalled();
+            expect(response.statusCode).toBe(status);
+            expect(response.json()).toEqual(hasSource ? {
+                ok: false,
+                errorCode: 'provider_account_usage_snapshot_intake_failed',
+            } : {
+                ok: true,
+                result: {
+                    status: 'snapshot_advanced',
+                    recordId: snapshot.recordId,
+                    persisted: false,
+                    persistence: { status: 'not_persisted', reason: 'no_current_qualified_source' },
+                },
+            });
+        } finally {
+            persistence.dispose();
+            write.mockRestore();
             await app.close();
         }
     });

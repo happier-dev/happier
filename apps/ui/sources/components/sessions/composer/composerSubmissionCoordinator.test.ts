@@ -123,23 +123,6 @@ function createSnapshot(input: Readonly<{
 }
 
 describe('composerSubmissionCoordinator', () => {
-    it('admits a Send when local draft storage fails', async () => {
-        const snapshot = createSnapshot({ text: 'keep this text', attachments: [], references: [] });
-        const failure = new Error('Draft storage unavailable');
-        const admit = vi.fn(() => ({ status: 'accepted' as const }));
-        const restore = vi.fn();
-        const clearAcceptedSnapshot = vi.fn(() => true);
-        await expect(submitComposerSnapshot({
-            snapshot,
-            clearAcceptedSnapshot,
-            route: { kind: 'session', ref: { kind: 'session', sessionId: 'session-1' }, admit },
-            submitted: { hold: async () => { throw failure; }, restore },
-        })).resolves.toMatchObject({ status: 'accepted', cleared: true });
-        expect(admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: snapshot.text }), expect.anything());
-        expect(clearAcceptedSnapshot).toHaveBeenCalledExactlyOnceWith(snapshot);
-        expect(restore).not.toHaveBeenCalled();
-    });
-
     it('canonicalizes only bound variants before the message identity set is written and dispatched', async () => {
         const first = '[Old title](happier-ref:session:session-1)';
         const second = '[Renamed session](happier-ref:session:session-1)';

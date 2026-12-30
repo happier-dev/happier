@@ -553,7 +553,10 @@ export async function readQualifiedConnectedAccountGroupV4(
             ...(params.signal ? { signal: params.signal } : {}),
         },
     );
-    if (response.status === 404) return null;
+    if (response.status === 404) {
+        if (z.object({ error: z.literal('connect_group_not_found') }).safeParse(response.data).success) return null;
+        throw new QualifiedConnectedAccountCompatibilityError('connected_account_v4_contract_violation');
+    }
     if (response.status !== 200) {
         throw new Error(
             `Qualified Connected Account group read returned ${response.status}`,
@@ -978,59 +981,6 @@ export async function readQualifiedConnectedAccountQuotaV4(
     );
 }
 
-export async function unlinkQualifiedConnectedAccountQuotaV4(
-    params: Readonly<{
-        token: string;
-        ref: QualifiedConnectedAccountRef;
-    }>,
-) {
-    const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const response = await axios.delete(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/quotas?${qualifiedRefQuery(ref)}`,
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) => status === 200 || status === 409,
-        },
-    );
-    if (response.status === 409) {
-        return throwQualifiedProviderAccountUsageReadConflict(response.data);
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified Connected Account quota unlink returned ${response.status}`,
-        );
-    }
-    return QualifiedConnectedAccountSuccessV4Schema.parse(response.data);
-}
-
-export async function requestQualifiedConnectedAccountQuotaRefreshV4(
-    params: Readonly<{
-        token: string;
-        ref: QualifiedConnectedAccountRef;
-    }>,
-) {
-    const ref = QualifiedConnectedAccountRefSchema.parse(params.ref);
-    const response = await axios.post(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/quotas/refresh`,
-        { ref },
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) => status === 200 || status === 409,
-        },
-    );
-    if (response.status === 409) {
-        return throwQualifiedProviderAccountUsageReadConflict(response.data);
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified Connected Account quota refresh returned ${response.status}`,
-        );
-    }
-    return QualifiedConnectedAccountSuccessV4Schema.parse(response.data);
-}
-
 export async function writeQualifiedProviderAccountUsageV4(
     params: Readonly<{
         token: string;
@@ -1373,35 +1323,4 @@ export async function writeQualifiedProviderAccountUsageDaySummaryV4(params: Rea
     }
     if (response.status !== 200) throw new Error(`Qualified provider-account usage summary write returned ${response.status}`);
     return { status: 'written' } as const;
-}
-
-export async function requestQualifiedProviderAccountUsageRefreshV4(
-    params: Readonly<{
-        token: string;
-        recordId: ProviderAccountUsageRecordId;
-    }>,
-) {
-    const body = QualifiedProviderAccountUsageRecordQueryV4Schema.parse({
-        recordId: params.recordId,
-    });
-    const response = await axios.post(
-        `${resolveServerHttpBaseUrl()}/v4/connect/qualified/provider-account-usage/record/refresh`,
-        body,
-        {
-            headers: requestHeaders(params.token),
-            timeout: resolveConnectedServicesServerApiTimeoutMs(),
-            validateStatus: (status) =>
-                status === 200 || status === 404 || status === 409,
-        },
-    );
-    if (response.status === 404) return null;
-    if (response.status === 409) {
-        return throwQualifiedProviderAccountUsageReadConflict(response.data);
-    }
-    if (response.status !== 200) {
-        throw new Error(
-            `Qualified provider-account usage refresh returned ${response.status}`,
-        );
-    }
-    return QualifiedConnectedAccountSuccessV4Schema.parse(response.data);
 }

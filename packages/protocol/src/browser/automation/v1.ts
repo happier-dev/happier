@@ -1,4 +1,5 @@
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { BrowserActiveTargetV1Schema } from '../events/activeTarget.js';
 import { SecretFillScopeV1Schema } from '../../computer/v1.js';
@@ -14,7 +15,7 @@ import { BrowserSemanticAdapterKindV1Schema } from '../adapters/kinds.js';
 import { BrowserDiagnosticsEvalRequestV1Schema } from '../diagnostics/v1.js';
 import { actionInputRefinementMessage } from '../../actions/executor/actionInputValidation.js';
 import { BrowserAutomationErrorCodeV1Schema } from './errors.js';
-import { parseLocator } from './locators.js';
+import { normalizeBrowserAutomationLocator, parseLocator } from './locators.js';
 import { BrowserReviewedFormV1Schema } from './reviewedForm.js';
 import { BrowserAutomationFidelityV1Schema } from './fidelity.js';
 import {
@@ -90,6 +91,7 @@ const BROWSER_AUTOMATION_ADAPTER_CAPABILITY_KINDS_V1 = [
   'upload',
   'drag',
   'waitFor',
+  'check',
   'evaluate',
   'elementPicker',
   'screenshotReference',
@@ -195,10 +197,54 @@ export function browserAutomationInteractionPayloadSchema(actionKind: BrowserAut
     : interactionPayloadSchemas[actionKind];
 }
 
-export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const BrowserCheckPayloadV1Schema = lazyZodSchema(() => {
+  const match = z.enum(['contains', 'equals']);
+  const expect = z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('visible') }),
+    z.strictObject({ kind: z.literal('hidden') }),
+    z.strictObject({ kind: z.literal('text'), match, value: z.string() }),
+    z.strictObject({ kind: z.literal('url'), match, value: z.string() }),
+    z.strictObject({ kind: z.literal('value'), value: z.string() }),
+    z.strictObject({ kind: z.literal('checked'), value: z.boolean() }),
+    z.strictObject({ kind: z.literal('count'), value: NonNegativeIntSchema }),
+  ]);
+  return z.strictObject({
+    locator: z.optional(z.union([z.string(), z.record(z.string(), z.unknown())])),
+    expect,
+  }).check(z.superRefine((payload, context) => {
+    if (payload.expect.kind === 'url' ? payload.locator !== undefined : !normalizeBrowserAutomationLocator(payload)) {
+      context.addIssue({ code: 'custom', path: ['locator'], message: 'A locator is required for element checks and omitted for URL checks.' });
+    }
+  }));
+});
+export type BrowserCheckExpectationV1 = z.infer<typeof BrowserCheckPayloadV1Schema>['expect'];
+
+const BrowserCheckReasonV1Schema = lazyZodSchema(() => z.enum([
+  'no matching element', 'no visible matching element', 'protected element',
+  'element has no value', 'element has no checked', 'the value was different',
+]));
+export type BrowserCheckReasonV1 = z.infer<typeof BrowserCheckReasonV1Schema>;
+
+export const BrowserCheckOutcomeV1Schema = lazyZodSchema(() => z.strictObject({
+  met: z.boolean(),
+  expected: z.string(),
+  observed: z.string(),
+  reason: z.optional(BrowserCheckReasonV1Schema),
+}));
+export type BrowserCheckOutcomeV1 = z.infer<typeof BrowserCheckOutcomeV1Schema>;
+
+/** A printable key with no shortcut modifiers enters a character, just like Type. */
+export function readBrowserPrintablePressKey(payload: Readonly<Record<string, unknown>>): string | undefined {
+  const { key, modifiers } = payload;
+  return typeof key === 'string' && [...key].length === 1 && !/\p{C}/u.test(key)
+    && (modifiers === undefined || Array.isArray(modifiers) && modifiers.every(modifier => modifier === 'shift'))
+    ? key : undefined;
+}
+
+const BrowserAutomationActionRequestFieldsSchema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),
     automationRequestId: IdSchema.check(z.describe(
-      'Make up a new ID for every new step, also when it repeats an earlier one. The same ID with the same input returns the earlier result.')),
+      'Use a new ID for each new step, including repeated input. A deferred approval can replay its recorded result while the receipt is retained. Reusing an ID for direct input can execute the step again.')),
     browserSessionId: IdSchema,
     viewId: IdSchema,
     navigationGeneration: NonNegativeIntSchema,
@@ -208,64 +254,118 @@ export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() => z.stri
     payload: z._default(z.optional(z.record(z.string(), z.unknown())), {}),
     dialogResponse: z.optional(BrowserAutomationJavaScriptDialogResponseV1Schema),
     timeoutMs: z.optional(PositiveTimeoutMsSchema),
-  }).check(z.superRefine((request, context) => {
-    if (request.timeoutMs === undefined && request.requestedBy !== 'user') {
-      context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
-    }
-    const payloadSchema = browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
-    if (payloadSchema) {
-      const parsed = payloadSchema.safeParse(request.payload);
-      if (!parsed.success) {
-        for (const issue of parsed.error.issues) {
-          context.addIssue({ code: 'custom', path: ['payload', ...issue.path], message: issue.message });
-        }
-      }
-    }
-    if (request.actionKind === 'waitFor' && request.payload.condition !== undefined) {
-      if (!browserWaitConditionSchema.safeParse(request.payload.condition).success) {
-        context.addIssue({ code: 'custom', path: ['payload', 'condition'], message: 'Invalid Browser wait condition.' });
-      }
-    }
-    if (request.dialogResponse && !isBrowserAutomationMutatingActionKind(request.actionKind)) {
-      context.addIssue({ code: 'custom', path: ['dialogResponse'], message: 'Dialog responses require a mutating Browser Action' });
-    }
-    if (request.actionKind !== 'evaluate') return;
+  }));
 
-    const payload = request.payload;
-    const evalRequest = payload.diagnosticsEvalRequest;
-    const parsedEvalRequest = BrowserDiagnosticsEvalRequestV1Schema.safeParse(evalRequest);
-    if (!parsedEvalRequest.success) {
-      context.addIssue({
-        code: "custom",
-        path: ['payload', 'diagnosticsEvalRequest'],
-        message: 'Browser automation eval actions must carry a BRW-10 diagnostics eval request.',
-      });
-      return;
+function checkBrowserAutomationActionRequest(
+  request: BrowserAutomationActionInputV1, context: z.core.$RefinementCtx,
+): void {
+  if (request.navigationGeneration === undefined && (request.requestedBy !== 'system' || request.requesterRef.kind !== 'workflow')) {
+    context.addIssue({ code: 'custom', path: ['navigationGeneration'], message: 'A navigation generation is required outside Workflow replay.' });
+  }
+  if (request.timeoutMs === undefined && request.requestedBy !== 'user' && request.actionKind !== 'check') {
+    context.addIssue({ code: 'custom', path: ['timeoutMs'], message: 'Automation requires a caller deadline.' });
+  }
+  const payloadSchema = request.actionKind === 'check' ? BrowserCheckPayloadV1Schema
+    : browserAutomationInteractionPayloadSchema(request.actionKind, request.payload);
+  if (payloadSchema) {
+    const parsed = payloadSchema.safeParse(request.payload);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        context.addIssue({ code: 'custom', path: ['payload', ...issue.path], message: issue.message });
+      }
     }
-    if (parsedEvalRequest.data.viewId !== request.viewId) {
-      context.addIssue({
-        code: "custom",
-        path: ['payload', 'diagnosticsEvalRequest', 'viewId'],
-        message: 'Diagnostics eval request viewId must match the automation request viewId.',
-      });
+  }
+  if (request.actionKind === 'waitFor' && request.payload.condition !== undefined) {
+    if (!browserWaitConditionSchema.safeParse(request.payload.condition).success) {
+      context.addIssue({ code: 'custom', path: ['payload', 'condition'], message: 'Invalid Browser wait condition.' });
     }
-    if (parsedEvalRequest.data.navigationGeneration !== request.navigationGeneration) {
-      context.addIssue({
-        code: "custom",
-        path: ['payload', 'diagnosticsEvalRequest', 'navigationGeneration'],
-        message: 'Diagnostics eval request navigationGeneration must match the automation request generation.',
-      });
-    }
-  })));
+  }
+  if (request.dialogResponse && !isBrowserAutomationMutatingActionKind(request.actionKind)) {
+    context.addIssue({ code: 'custom', path: ['dialogResponse'], message: 'Dialog responses require a mutating Browser Action' });
+  }
+  if (request.actionKind !== 'evaluate') return;
+
+  const payload = request.payload;
+  const evalRequest = payload.diagnosticsEvalRequest;
+  const parsedEvalRequest = BrowserDiagnosticsEvalRequestV1Schema.safeParse(evalRequest);
+  if (!parsedEvalRequest.success) {
+    context.addIssue({
+      code: "custom",
+      path: ['payload', 'diagnosticsEvalRequest'],
+      message: 'Browser automation eval actions must carry a BRW-10 diagnostics eval request.',
+    });
+    return;
+  }
+  if (parsedEvalRequest.data.viewId !== request.viewId) {
+    context.addIssue({
+      code: "custom",
+      path: ['payload', 'diagnosticsEvalRequest', 'viewId'],
+      message: 'Diagnostics eval request viewId must match the automation request viewId.',
+    });
+  }
+  if (parsedEvalRequest.data.navigationGeneration !== request.navigationGeneration) {
+    context.addIssue({
+      code: "custom",
+      path: ['payload', 'diagnosticsEvalRequest', 'navigationGeneration'],
+      message: 'Diagnostics eval request navigationGeneration must match the automation request generation.',
+    });
+  }
+}
+
+export const BrowserAutomationActionRequestV1Schema = lazyZodSchema(() =>
+  BrowserAutomationActionRequestFieldsSchema.check(z.superRefine(checkBrowserAutomationActionRequest)));
 export type BrowserAutomationActionRequestV1 = z.infer<typeof BrowserAutomationActionRequestV1Schema>;
+export type BrowserAutomationActionInputV1 = Omit<z.infer<typeof BrowserAutomationActionRequestFieldsSchema>, 'navigationGeneration'> & {
+  navigationGeneration?: number;
+};
+
+/** Such operands can be resolved again in a new document without carrying an old element or position. */
+export function hasPortableBrowserAutomationOperandsV1(
+  { actionKind, payload, dialogResponse }: Pick<BrowserAutomationActionRequestV1, 'actionKind' | 'payload' | 'dialogResponse'>,
+): boolean {
+  if (dialogResponse || 'x' in payload || 'y' in payload || 'reviewedClick' in payload) return false;
+  const locator = normalizeBrowserAutomationLocator(payload);
+  if (locator?.strategy === 'read-only') return false;
+  switch (actionKind) {
+    case 'navigate': case 'reload': case 'goBack': case 'goForward':
+    case 'getStatus': case 'snapshot': case 'semanticSnapshot': case 'getInteractionState':
+    case 'type': case 'press': case 'scroll':
+      return true;
+    case 'queryElements': return payload.form !== true && (locator !== null || payload.reviewForm === 'press');
+    case 'check': return locator !== null || BrowserCheckPayloadV1Schema.safeParse(payload).data?.expect.kind === 'url';
+    case 'waitFor': case 'click': case 'tap': case 'hover': case 'focus': case 'select': case 'setValue':
+      return locator !== null;
+    case 'drag': {
+      if ('phase' in payload) return false;
+      const endpoints = [payload.from ?? payload.source ?? payload.locator, payload.to ?? payload.target ?? payload.destination];
+      return endpoints.every(endpoint => {
+        const operand = readRecord(endpoint);
+        const target = normalizeBrowserAutomationLocator({ locator: endpoint });
+        return !('x' in operand || 'y' in operand) && target !== null && target.strategy !== 'read-only';
+      });
+    }
+    default:
+      return false;
+  }
+}
+
+/** The same request for one kind. An intersection with a loose shape would let a misplaced field through unsaid. */
+export function createBrowserAutomationActionInputSchema<const TActionKind extends BrowserAutomationActionKindV1>(actionKind: TActionKind) {
+  return lazyZodSchema(() => z.strictObject({
+    ...BrowserAutomationActionRequestFieldsSchema.shape,
+    navigationGeneration: z.optional(NonNegativeIntSchema),
+    actionKind: z.literal(actionKind),
+    ...(actionKind === 'check' ? { payload: BrowserCheckPayloadV1Schema } : {}),
+  }).check(z.superRefine(checkBrowserAutomationActionRequest)));
+}
 
 export const BrowserReviewedClickPayloadV1Schema = lazyZodSchema(() => z.strictObject({
   reviewedClick: z.strictObject({
     locator: z.string().check(z.trim(), z.minLength(1), z.describe('The button that sends the form, as a locator.')),
-    field: z.strictObject({
+    field: z.optional(z.strictObject({
       locator: z.string().check(z.trim(), z.minLength(1), z.describe('One field you filled in that form, as a locator.')),
       value: z.string().check(z.describe('The value that field has now.')),
-    }),
+    })),
   }),
 }));
 
@@ -305,6 +405,7 @@ const voicePayloadSchemas = lazyDefinition(() => {
     cancelActive: empty(),
     queryElements: z.strictObject({ locator: locator() }),
     waitFor: z.strictObject({ locator: locator(), condition: z.optional(browserWaitConditionSchema) }),
+    check: BrowserCheckPayloadV1Schema,
     focus: z.strictObject({ locator: locator() }),
     navigate: z.strictObject({ url: BrowserHttpUrlV1Schema }),
     click: BrowserReviewedClickPayloadV1Schema,
@@ -326,13 +427,14 @@ const voicePayloadSchemas = lazyDefinition(() => {
  * address and requester. A call may leave out the deadline: it bounds only waiting for a page element, and ten
  * seconds is about as long as a person on a call sits through silence.
  */
-export type VoiceBrowserAutomationOperandsV1 = Readonly<{ payload: Readonly<Record<string, unknown>>; timeoutMs: number }>;
+export type VoiceBrowserAutomationOperandsV1 = Readonly<{ payload: Readonly<Record<string, unknown>>; timeoutMs?: number }>;
 export function voiceBrowserAutomationOperandsV1Schema(kind: keyof typeof voicePayloadSchemas) {
   const payload: z.ZodMiniType = voicePayloadSchemas[kind];
+  const timeoutMs = z.optional(z.number().check(z.int(), z.positive(),
+    z.describe('How long to wait for the page, in milliseconds.')));
   return z.strictObject({
     payload: z.safeParse(payload, {}).success ? z._default(z.optional(payload), {}) : payload,
-    timeoutMs: z._default(z.optional(z.number().check(z.int(), z.positive(),
-      z.describe('How long to wait for the page, in milliseconds.'))), 10_000),
+    timeoutMs: kind === 'check' ? timeoutMs : z._default(timeoutMs, 10_000),
   });
 }
 
@@ -412,6 +514,7 @@ export const BrowserAutomationActionResultV1Schema = lazyZodSchema(() => z.stric
     diagnostics: z._default(z.optional(TimelineDetailsSchema), {}),
     resultSummary: z._default(z.optional(TimelineDetailsSchema), {}),
     interactionResult: z.optional(BrowserInteractionResultV1Schema),
+    check: z.optional(BrowserCheckOutcomeV1Schema),
   }));
 export type BrowserAutomationActionResultV1 = z.infer<typeof BrowserAutomationActionResultV1Schema>;
 
@@ -560,6 +663,7 @@ export const BrowserAutomationActionCapabilityMapV1Schema = lazyZodSchema(() => 
     upload: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     drag: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     waitFor: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
+    check: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     evaluate: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     elementPicker: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),
     screenshotReference: z._default(z.optional(BrowserAutomationActionCapabilityV1Schema), UNAVAILABLE_AUTOMATION_ACTION_CAPABILITY),

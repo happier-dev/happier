@@ -2,9 +2,16 @@ import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defin
 import { TriageGetResultV1Schema, TriageSourceFailureV1Schema } from '@happier-dev/triage-protocol/v1';
 
 const text = defineProtocolString({});
+const overviewFields = {
+    body: text,
+    fields: defineProtocolArray(defineProtocolObject({ label: text, value: text }, { policy: 'closed' })),
+};
+export const JiraOverviewSchema = defineProtocolObject(overviewFields, { policy: 'closed' });
+export type JiraOverview = ReturnType<typeof JiraOverviewSchema.parse>;
+
 export const JiraDetailResultSchema = defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('detail'), observation: TriageGetResultV1Schema,
-        body: text, fields: defineProtocolArray(defineProtocolObject({ label: text, value: text }, { policy: 'closed' })),
+        ...overviewFields,
     }, { policy: 'closed' }),
     defineProtocolObject({ kind: defineProtocolLiteral('failed'), failure: TriageSourceFailureV1Schema }, { policy: 'closed' }),
 ]);

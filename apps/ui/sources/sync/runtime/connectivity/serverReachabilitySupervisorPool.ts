@@ -30,6 +30,7 @@ import { createNotAuthenticatedError } from './authErrors';
 import { recordFailedHomeReach } from './homeReachFailures';
 import { isBrowserOffline, ServerReachabilityOfflineError, ServerReachabilityWaitTimeoutError } from './transientConnectivityErrors';
 import { readServerReachabilityBackgroundRetryMs } from './serverReachabilityTuning';
+import { LoopbackTunnelPostAcquisitionError } from '../nativeLoopbackTunnels/supervisor';
 import { isAbortError } from '@/sync/http/abortError';
 
 export { ServerReachabilityOfflineError, ServerReachabilityWaitTimeoutError };
@@ -352,8 +353,11 @@ export async function recoverServerReachabilityCarrier<T>(params: Readonly<{
     entry.ownerCount += 1;
     try {
         return await new Promise<T>((resolve, reject) => {
+            const ignoreInitialNetwork = () => {};
+            let unsubscribeNetwork = ignoreInitialNetwork;
             const finish = (): void => {
                 entry.carrierAdmission = null;
+                unsubscribeNetwork();
                 params.signal.removeEventListener('abort', onAbort);
                 // Invalidate the check before handing off: only the selected
                 // transport's own readiness may publish online.
@@ -368,7 +372,7 @@ export async function recoverServerReachabilityCarrier<T>(params: Readonly<{
             const admit = async (signal: AbortSignal): Promise<ReadinessProbeResult> => {
                 try {
                     const transport = await params.admit(signal);
-                    if (signal.aborted) {
+                    if (signal.aborted || !networkAllowed) {
                         await params.release(transport).catch(() => undefined);
                     } else {
                         finish();
@@ -378,12 +382,21 @@ export async function recoverServerReachabilityCarrier<T>(params: Readonly<{
                     if (!signal.aborted && !params.isTransient(error)) {
                         finish();
                         reject(error);
+                    } else if (error instanceof LoopbackTunnelPostAcquisitionError && error.retryAfterMs !== undefined) {
+                        return { status: 'retry_later', retryAfterMs: error.retryAfterMs };
                     }
                 }
                 return { status: 'server_unreachable' };
             };
             entry.carrierAdmission = admit;
             params.signal.addEventListener('abort', onAbort, { once: true });
+            // The first notification describes initial state. Subsequent foreground
+            // transitions supersede admission, including a request still on the wire.
+            unsubscribeNetwork = subscribeServerReachabilityNetworkAllowed(allowed => {
+                if (allowed && unsubscribeNetwork !== ignoreInitialNetwork) {
+                    void invalidateEntrySupervisor(entry, { supersede: true }).catch(() => undefined);
+                }
+            });
             const start = async () => {
                 if (entry.stopInFlight) await entry.stopInFlight;
                 if (entry.carrierAdmission !== admit) return;
@@ -668,6 +681,11 @@ export async function waitForServerReachable(params: Readonly<{
         // A timed-out observer must not keep an unanswered probe alive forever.
         startupLifetime.abort();
         await startup.catch(() => {});
+        if (params.signal?.aborted) {
+            await stopEntryIfUnused(entry).catch(error => {
+                console.warn('[serverReachability] Failed to stop unused supervisor', error);
+            });
+        }
     }
 }
 
@@ -868,7 +886,10 @@ export async function invalidateServerReachabilitySupervisor(params: Readonly<{
      */
     supersede?: boolean;
 }>): Promise<void> {
-    const entry = getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
+    const entry = params.token === null
+        ? findEntryForRead(params.serverUrl, params.token, params.certificateEndpoint)
+        : getOrCreateEntry(params.serverUrl, params.token, params.certificateEndpoint);
+    if (!entry) return;
     const tokenChanged = entry.token !== params.token;
     entry.token = params.token;
     await invalidateEntrySupervisor(entry, { supersede: params.supersede, tokenChanged });

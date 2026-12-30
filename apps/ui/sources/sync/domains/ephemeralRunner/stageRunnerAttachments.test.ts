@@ -84,6 +84,15 @@ describe('creator-local Runner attachment staging', () => {
         expect(mocks.createSink).not.toHaveBeenCalled();
     });
 
+    it('refuses an attachment with no display name before acquiring file custody', async () => {
+        await expect(stageRunnerAttachments([{
+            id: 'file-a',
+            source: { kind: 'memory', bytes: new Uint8Array([1]), name: '  ' },
+            status: 'pending',
+        }], { maxFileBytes: 1024 })).rejects.toMatchObject({ code: 'runner_attachment_unavailable' });
+        expect(mocks.createSink).not.toHaveBeenCalled();
+    });
+
     it('registers the exact custody handle before writing its first durable byte', async () => {
         const events: string[] = [];
         mocks.createSink.mockResolvedValue({

@@ -183,6 +183,7 @@ async function mount(
   overrides: Partial<Machine> = {},
   summary: HappierStorageSummaryV1 = SUMMARY,
   policyRefused: () => boolean = () => false,
+  worktrees: readonly StorageItemV1[] = WORKTREES,
 ) {
   const serverId = await home.addHome({
     name: 'Widget Home',
@@ -216,7 +217,7 @@ async function mount(
       case RPC_METHODS.DAEMON_STORAGE_WATCH:
         return new Promise(() => {});
       case RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST:
-        return { revision: 1, items: WORKTREES };
+        return { revision: 1, items: worktrees };
       case RPC_METHODS.DAEMON_STORAGE_PILE_GET:
         return pileResult();
       case RPC_METHODS.DAEMON_STORAGE_PILE_SET: {
@@ -329,7 +330,8 @@ describe('Machine storage widgets', () => {
   });
 
   it('Worktrees: Review collects only the ones that can go into the pile, then opens the Worktrees page', async () => {
-    const { screen, pileSets } = await mount('worktrees', 'medium');
+    const caution = worktree('wt-caution', 'needs-a-look', 'caution', 'not_rebuildable');
+    const { screen, pileSets } = await mount('worktrees', 'medium', {}, {}, SUMMARY, () => false, [...WORKTREES, caution]);
     await act(async () => {
       await vi.waitFor(() =>
         expect(screen.findByTestId('widget.review')).not.toBeNull(),
@@ -337,6 +339,7 @@ describe('Machine storage widgets', () => {
     });
     const text = screen.getTextContent();
     expect(text).toContain('can be deleted');
+    expect(text).toContain("Review preselects 2 safe worktrees.");
     expect(text).toContain('glass-v2');
     expect(text).not.toContain('materialized');
     expect(text).not.toContain('scm_registered_worktree');
@@ -354,6 +357,17 @@ describe('Machine storage widgets', () => {
     const href = String(routerPush.mock.calls.at(-1)?.[0]);
     expect(href).toContain('/machine');
     expect(href).toContain('page=worktrees');
+  });
+
+  it('Worktrees: a Caution-only Review opens the page without adding anything', async () => {
+    const caution = worktree('wt-caution', 'needs-a-look', 'caution', 'not_rebuildable');
+    const { screen, pileSets } = await mount('worktrees', 'medium', {}, {}, SUMMARY, () => false, [caution]);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.review')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(caution.title);
+    expect(screen.getTextContent()).toContain("Choose worktrees in Review.");
+    await screen.pressByTestIdAsync('widget.review');
+    expect(pileSets()).toHaveLength(0);
+    expect(String(routerPush.mock.calls.at(-1)?.[0])).toContain('page=worktrees');
   });
 
   it('Storage: Review collects the verified Safe suggestions (never a Caution one) and opens Storage on that volume', async () => {

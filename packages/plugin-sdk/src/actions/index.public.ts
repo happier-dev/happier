@@ -19,8 +19,9 @@ export {
     PromptInvocationAvailabilityV1Schema,
     type PromptInvocationAvailabilityV1,
 } from './promptInvocations.js';
+export { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from './designBuildIdentity.js';
 export { SIDE_CHAT_ACTION_IDS, SideChatListResultSchema } from './sideChat.js';
-export { measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
+export { formatQualifiedPluginActionId, measureApprovalPostLength, parseQualifiedPluginActionId } from './socialPosting.js';
 export { TEAM_LIST_ACTION_ID_V1, TeamsPageV1Schema } from './teamDirectory.js';
 export {
     CanvasCommentAskAgentInputV1Schema,
@@ -29,10 +30,19 @@ export {
     CanvasDiscussionNoteV1Schema,
     CanvasEditDecisionInputV1Schema,
     CanvasEditProposeInputV1Schema,
+    DiscussionCanvasBuildPictureFieldsV1Schema,
     DocEditDecisionResultV1Schema,
     prepareCanvasDiscussionMutationV1,
 } from './canvasCollaboration.js';
 export type { CanvasDiscussionNoteV1, PrepareCanvasEditCandidateV1 } from './canvasCollaboration.js';
+export {
+    DesignBuildDecisionsV1Schema,
+    DesignBuildFailedLookV1Schema,
+    DesignBuildRepairV1Schema,
+    type DesignBuildDecisionsV1,
+    type DesignBuildFailedLookV1,
+    type DesignBuildRepairV1,
+} from '../services/artifactDesignBuilds.js';
 export {
     DiscussionCreateInputV1Schema,
     DiscussionCreateResultV1Schema,
@@ -75,7 +85,7 @@ export type { ActionContract } from './service.js';
 export { SavedHealthAlertTestResultSchema } from './notificationTest.js';
 export { NOTIFICATION_NOTIFY_ME_ACTION_ID, SAVED_HEALTH_ALERT_TEST_ACTION_ID,
     WEBHOOK_NOTIFICATION_TEST_ACTION_ID } from './notificationTest.js';
-export type { ActionExecutionOptions } from './service.js';
+export type { ActionExecutionOptions, CloudSocialScheduleBroker } from './service.js';
 export type { AccountCreationConfiguration } from './dtos/pluginActionDtoSupport.generated.js';
 export type { MachineSetupSourceV1, MachineSetupSourceEntryV1 } from './machineSetupSources.js';
 export { machineSetupApplyTargetFromPlanV1, buildMachineSetupTargetApplyInput, waitForMachineSetupOperationV1 } from './machineSetupSources.js';
@@ -179,6 +189,7 @@ export {
   EXTERNAL_ACTION_ACTION_ID_MAX_LENGTH,
   EXTERNAL_ACTION_REQUEST_ID_MAX_LENGTH_V1,
   EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES,
+  MACHINE_RPC_MAX_RESPONSE_UTF8_BYTES,
   isExternalActionResultWithinResponseEnvelopeLimitV1,
   measureExternalActionResultResponseEnvelopeUtf8BytesV1,
 } from './externalActionLimits.js';
@@ -190,7 +201,7 @@ export { readActionInputOptionValue } from './inputHints.js';
 export { resolveEffectiveActionInputFields } from './inputHints.js';
 export { seedInputByFieldHints } from './inputHints.js';
 
-export { databaseActionMetadata, databaseActionOperationClass } from './contracts.js';
+export { databaseActionMetadata, databaseActionOperationClass, projectReturnedDatabaseFailureV1 } from './contracts.js';
 export { databaseActionLocalIdV1, isDatabaseActionIdV1 } from '../database/identities.js';
 
 export { readPluginActionFailureAuthorPayload } from './service.js';

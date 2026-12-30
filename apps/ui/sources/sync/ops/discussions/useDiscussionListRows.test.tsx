@@ -173,7 +173,7 @@ it('reads only open Inbox membership for an open Discussion list at Account scal
         expect(reads[0]?.method).toBe('GET');
         const query = new URL(reads[0]!.path, 'https://home.test').searchParams;
         expect(JSON.parse(query.get('kinds')!)).toEqual(INBOX_ARTIFACT_KINDS);
-        expect(query.get('approvalStates')).toBe('["open"]');
+        expect(query.get('approvalStates')).toBe('["open","failed"]');
         expect(storage.getState().artifactsLoaded).toBe(false);
         expect(Object.keys(storage.getState().artifacts)).toHaveLength(0);
         expect(hook.getCurrent()[0]?.approvalAttentionAvailable).toBe(true);

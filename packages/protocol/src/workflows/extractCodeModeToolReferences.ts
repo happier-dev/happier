@@ -38,7 +38,7 @@ function scanJsToolReferences(source: string): { text: string; codeOnly: string 
         substitutionDepths.push(1);
         quote = null;
         text += next;
-        codeOnly += ' ';
+        codeOnly += '{';
         i += 2;
         continue;
       }
@@ -99,7 +99,7 @@ function scanJsToolReferences(source: string): { text: string; codeOnly: string 
   return { text, codeOnly };
 }
 
-const SEGMENT_RE = /(?:\.([A-Za-z_$][\w$-]*)|\[\s*['"]([^'"]+)['"]\s*\])/y;
+const SEGMENT_RE = /(?:(?:\?\.|\.)\s*([A-Za-z_$][\w$-]*)|(?:\?\.\s*)?\[\s*(['"])([^'"]+)\2\s*\])/y;
 
 function readPropertyChain(source: string, startIndex: number): readonly string[] {
   const segments: string[] = [];
@@ -109,11 +109,38 @@ function readPropertyChain(source: string, startIndex: number): readonly string[
     SEGMENT_RE.lastIndex = cursor;
     const match = SEGMENT_RE.exec(source);
     if (!match) break;
-    const segment = match[1] ?? match[2];
+    const segment = match[1] ?? match[3];
     if (segment) segments.push(segment);
     cursor = SEGMENT_RE.lastIndex;
   }
   return segments;
+}
+
+function readCallSelectors(text: string, codeOnly: string, start: number) {
+  const selector = /\s*(?:(source|tool)|(['"])(source|tool)\2)\s*:\s*/y;
+  const literal = /(['"])([^'"\\]+)\1\s*(?=[,}])/y;
+  const values: { source?: string; tool?: string } = {};
+  let propertyStart = start;
+  let depth = 0;
+  for (let cursor = start; cursor < codeOnly.length; cursor += 1) {
+    const char = codeOnly[cursor];
+    if (depth === 0 && (char === ',' || char === '}')) {
+      selector.lastIndex = propertyStart;
+      const match = selector.exec(text);
+      if (match) {
+        literal.lastIndex = selector.lastIndex;
+        const key = (match[1] ?? match[3]) === 'source' ? 'source' : 'tool';
+        values[key] = literal.exec(text)?.[2];
+      }
+      if (char === '}') return values;
+      propertyStart = cursor + 1;
+    } else if (char === '(' || char === '[' || char === '{') {
+      depth += 1;
+    } else if (char === ')' || char === ']' || char === '}') {
+      depth -= 1;
+    }
+  }
+  return {};
 }
 
 /**
@@ -147,7 +174,7 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
     mcpTools.push({ server: s, tool: t, qualified });
   };
 
-  const happierRootRe = /\bhappier(?=\s*(?:\.|\[))/g;
+  const happierRootRe = /\bhappier(?=\s*(?:\?\.|\.|\[))/g;
   for (const match of codeOnly.matchAll(happierRootRe)) {
     const chain = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length > 0) {
@@ -155,7 +182,7 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
     }
   }
 
-  const mcpRootRe = /\bmcp(?=\s*(?:\.|\[))/g;
+  const mcpRootRe = /\bmcp(?=\s*(?:\?\.|\.|\[))/g;
   for (const match of codeOnly.matchAll(mcpRootRe)) {
     const chain = readPropertyChain(text, match.index! + match[0].length);
     if (chain.length >= 2) {
@@ -164,16 +191,9 @@ export function extractCodeModeToolReferences(code: string): CodeModeToolReferen
   }
 
   const toolsCallStart = /\btools\s*\.\s*call\s*\(\s*\{/g;
-  const toolsCallBody = /([\s\S]*?)\}\s*\)/y;
   for (const match of codeOnly.matchAll(toolsCallStart)) {
-    toolsCallBody.lastIndex = match.index! + match[0].length;
-    const body = toolsCallBody.exec(text)?.[1];
-    if (body === undefined) continue;
-    const sourceMatch = /\bsource\s*:\s*['"]([^'"]+)['"]/.exec(body);
-    const toolMatch = /\btool\s*:\s*['"]([^'"]+)['"]/.exec(body);
-    if (!sourceMatch || !toolMatch) continue;
-    const source = sourceMatch[1]!;
-    const tool = toolMatch[1]!;
+    const { source, tool } = readCallSelectors(text, codeOnly, match.index! + match[0].length);
+    if (!source || !tool) continue;
     if (source === 'happier') {
       addHappier(tool);
     } else {

@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { writeFile } from 'node:fs/promises';
@@ -8,7 +7,8 @@ import test from 'node:test';
 import { captureDevTargetSyncFixture } from '../../apps/stack/scripts/testkit/core/dev_target_sync.mjs';
 import { fakeChromeCommandLine } from '../../apps/stack/scripts/testkit/core/fake_chrome_command_line.mjs';
 import { createTempFixture } from '../../apps/stack/scripts/testkit/core/temp_fixture.mjs';
-import { runQaBrowserSession, runQaBrowserWorker } from '../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserWorker } from '../../apps/stack/scripts/utils/dev_targets/qa_browser.mjs';
+import { runQaBrowserSession } from '../../apps/stack/scripts/utils/dev_targets/qa_browser_session.mjs';
 import { runRetainedReviewBrowserPhase } from '../../packages/tests/src/testkit/uiE2e/retainedReviewBrowserPhase.mjs';
 
 class ReadyCdpSocket extends EventTarget {

@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { isDeepStrictEqual } from 'node:util';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { readDeploymentEnvironmentContentForHost, requireOpenedDeploymentEnvironmentForHost } from '../../readEnvironmentForHost';
@@ -28,11 +30,11 @@ const refuse = (code: string, cause?: unknown): never => { throw Object.assign(c
 /** The bindings author seals the selected credential; the existing mounted data
  * owner installs it before the one Environment bindings CAS publishes it. */
 export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServiceHost & Readonly<{
-    open(id: string, context: ActionExecutorContext): Promise<AccountArtifact | null>;
+    open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<AccountArtifact | null>;
     sendChild(job: DeploymentChildRpcV1, context: ActionExecutorContext): Promise<unknown>;
 }>) {
     async function executeChild(job: RoleJob, context: ActionExecutorContext,
-        preparedEnvironment?: Parameters<typeof acquireOwnServerDataServiceForHost>[3]) {
+        preparedEnvironment?: Parameters<typeof acquireOwnServerDataServiceForHost>[3] & Readonly<{ plainContent?: true }>) {
         const identity = readInstallationIdentityIfExistsSync();
         if (job.machineId !== host.machineId || identity?.installationId !== job.installationId) return refuse('target_mismatch');
         let environment = preparedEnvironment;
@@ -41,15 +43,19 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
                 return refuse('client_required');
             const current = requireOpenedDeploymentEnvironmentForHost(await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.targetLinkId, context }));
             const definition = current.content.definition;
+            const opened = 'contentArtifactId' in job.input
+                ? await host.open(job.input.contentArtifactId, context, expectedDeploymentContentOwner(context, current.environment.owner)) : null;
             const candidate = 'set' in job.input ? { ok: true as const, content: { ...current.content,
                 bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings, job.input, randomUUID,
                     { railpack: definition.kind === 'repository' && definition.railpack !== undefined }) } }
                 : 'contentArtifactId' in job.input
                     ? readDeploymentEnvironmentContentForHost({ ...job.input, owner: current.environment.owner },
-                        await host.open(job.input.contentArtifactId, context), context)
+                        opened, context)
                     : refuse('invalid_action_transport_input');
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
-            environment = { ...current, content: candidate.content };
+            const { plainContent: currentPlainContent, ...detail } = current;
+            const plainContent = opened ? opened.encryptionMode === 'plain' : currentPlainContent;
+            environment = { ...detail, content: candidate.content, ...(plainContent ? { plainContent: true as const } : {}) };
         }
         if (job.use.purpose !== 'dataRole') return refuse('target_mismatch');
         const scope = await acquireOwnServerDataServiceForHost(host, { ...job.input, targetLinkId: job.targetLinkId,
@@ -62,6 +68,7 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
             const prepared = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: job.input.environmentId,
                 machineId: job.machineId, installationId: job.installationId, installationXWingSeed: seed,
                 bindings: scope.environment.content.bindings, grants: [MachineSecretGrantV1Schema.parse(job.grant)], use: scope.use,
+                requiredGrantAnchor: environment.plainContent ? undefined : scope.environment.content.secretAnchor,
                 assertCurrent: async () => { signal.throwIfAborted(); } }).finally(() => seed.fill(0));
             try {
                 const password = prepared.operationalValues.get(environmentSecretBindingIdentityV1(scope.use));
@@ -102,7 +109,7 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
                 group.push({ installation, job });
                 byMachine.set(installation.machineId, group);
             }
-            const preparedEnvironment = { ...environment, content,
+            const preparedEnvironment = { ...environment, content, ...(request.plainContent ? { plainContent: true as const } : {}),
                 targetLinks: environment.targetLinks.map(targetLink => ({ targetLink })) };
             await mapWithConcurrency([...byMachine.values()], 4, async group => {
                 for (const { installation, job } of group) {

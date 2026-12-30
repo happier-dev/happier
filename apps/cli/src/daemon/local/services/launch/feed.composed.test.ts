@@ -123,6 +123,31 @@ describe('createLocalServiceLauncherFeed', () => {
         } finally { await fs.rm(directory, { recursive: true, force: true }); }
     });
 
+    it('keeps distinct long package script IDs across a scoped Session refresh', async () => {
+        const directory = await fs.mkdtemp(join(tmpdir(), 'happier-long-package-service-'));
+        try {
+            const names = ['a'.repeat(240), 'a'.repeat(260) + 'b'];
+            for (const [index, name] of names.entries()) {
+                const child = join(directory, String(index));
+                await fs.mkdir(child);
+                await fs.writeFile(join(child, 'package.json'), JSON.stringify({ name, scripts: { dev: 'node server.js' } }));
+            }
+            const feed = createLocalServiceLauncherFeed({
+                machineId: 'machine-a', inventoryRegistry: createLocalServiceInventoryRegistry(),
+                previewRegistry: createLocalServicePreviewRegistry(),
+                runTargets: () => discoverLocalServiceRunTargets({ roots: [directory], acceptedWorkspaceRefs: [] }),
+            });
+            const read = async () => LocalServiceLauncherSnapshotV1Schema.parse(await feed.getSnapshot({
+                sessionId: 'session-long-packages', scope: 'workspace', workspaceRoot: directory,
+            })).targets;
+            const first = await read();
+            expect(first).toHaveLength(2);
+            expect(first.map(row => row.sourceClass).map(source => source?.kind === 'package_script' ? source.packageName : null).sort()).toEqual(names);
+            expect(new Set(first.map(row => row.id)).size).toBe(2);
+            expect((await read()).map(row => row.id)).toEqual(first.map(row => row.id));
+        } finally { await fs.rm(directory, { recursive: true, force: true }); }
+    });
+
     it('projects only the selected opted-in worktree assignment, including a checkout with no services', async () => {
         const directory = await fs.mkdtemp(join(tmpdir(), 'happier-ports-feed-'));
         try {
@@ -357,7 +382,7 @@ server.listen(0, '127.0.0.1', () => require('node:fs').writeFileSync(process.arg
                 const handle = await establishing;
                 await h.scan(port);
                 expect((await h.feed.getSnapshot({ workspaceRoot: h.root })).targets)
-                    .toEqual([expect.objectContaining({ id: 'project-service:leaver', serviceState: 'healthy', actions: expect.arrayContaining(['manage']) })]);
+                    .toEqual([expect.objectContaining({ id: 'project-service:leaver', serviceState: 'healthy', readiness: 'ready', actions: expect.arrayContaining(['manage']) })]);
                 await expect(handle.stop()).resolves.toMatchObject({ status: 'stopped' });
                 await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
             } finally { await h.owner.dispose(); }

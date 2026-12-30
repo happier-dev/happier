@@ -95,7 +95,7 @@ describe('ReviewFindingsList', () => {
     const screen = await renderScreen(<SelectedFindings />);
     try {
       expect(screen.findHostByTestId('review-findings:select:blocker-a')?.props.checked).toBe(false);
-      await screen.pressByTestIdAsync('happier-list-selection-mode');
+      await screen.pressByTestIdAsync('review-findings:select-mode');
       await screen.pressByTestIdAsync('review-findings:select:blocker-a');
       await screen.pressByTestIdAsync('review-findings:filter:accept');
       await screen.pressByTestIdAsync('review-findings:select:blocker-b');

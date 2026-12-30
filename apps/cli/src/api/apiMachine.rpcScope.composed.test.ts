@@ -266,7 +266,7 @@ describe('installed Machine filesystem requester custody', () => {
         if (nativeWorkspace.status !== 'satisfied') {
             return context.skip(`Native exact-Workspace enrollment prerequisite: ${nativeWorkspace.status}; this test cannot provision Git trust or groups`);
         }
-        const status = await observeAgentIsolationNativeReadiness({ installedCli, roots: [root], privateRoots: [] });
+        const { status } = await observeAgentIsolationNativeReadiness({ installedCli, roots: [root], privateRoots: [] });
         expect(status).toEqual({ kind: 'effective', platform: 'linux', agentUser: 'happier-agent' });
         const f = await createInstalledFilesystemMachineFixture({ agentIsolation: { read: () => ({ enabled: true, status, workspaceRoots: [root] }) } });
         const runtime = await createAdmittedPluginRuntimeFixture({ happyHomeDir: f.directory, controller: pluginReloadController,

@@ -38,7 +38,7 @@ export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnel
     settleDeploymentTargetResourceRemovalV1, deploymentTargetRoleWithNativeSelectorV1 } from './deploymentTargets.js';
 export { deploymentCreateBuildCommandPath, deploymentCreateOutputDirectoryPath } from './deploymentTargets.js';
 export type { HealthChecksService, HealthCheckKindContributionV1, HealthCheckKindV1, HealthCheckStatusV1, HealthCheckSubjectV1, HealthCheckResultV1, HealthCheckSourceConfigV1, SavedHealthCheckSelectorV1 } from './healthCheckKinds.js';
-export type { HealthCheckKindCatalogV1 } from './healthCheckKinds.js';
+export type { HealthCheckKindCatalogV1, ReadEnvironmentHealthLastCheckedAt } from './healthCheckKinds.js';
 export { HealthCheckKindCatalogV1ProtocolSchema } from './healthCheckKinds.js';
 export type { HealthCheckSourceSelectorV1 } from './healthCheckKinds.js';
 export { HealthCheckSourceSelectorV1ProtocolSchema } from './healthCheckKinds.js';
@@ -53,7 +53,8 @@ export { projectHealthCheckFailureFactV1 } from './healthCheckKinds.js';
 export { HealthCheckTcpConfigV1ProtocolSchema, HealthCheckDnsConfigV1ProtocolSchema, HealthCheckHeartbeatConfigV1ProtocolSchema } from './healthCheckKinds.js';
 export { SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, ENVIRONMENT_SAVED_HEALTH_READ_ACTION_REF_V1, EnvironmentSavedHealthReadActionMetadataV1, EnvironmentHealthSampleV1ProtocolSchema,
     EnvironmentSavedHealthReadInputV1ProtocolSchema } from './healthCheckKinds.js';
-export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1, HealthCheckSetupInputV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema,
+export { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1 } from './managed-services/builtinPluginId.js';
+export { HEALTH_CHECK_EVENT_REFS_V1, HEALTH_CHECK_SETUP_OPEN_ACTION_REF_V1, HealthCheckSetupInputV1ProtocolSchema, HealthCheckSetupDraftV1ProtocolSchema,
     HealthCheckHttpConfigV1ProtocolSchema, isHealthCheckLoopbackRefusedV1 } from './healthCheckKinds.js';
 export type { HealthCheckSetupInputV1, HealthCheckSetupDraftV1 } from './healthCheckKinds.js';
 export type { PluginWebhookHeartbeatManageInputV1, PluginWebhookHeartbeatManageResultV1 } from './healthCheckKinds.js';
@@ -258,6 +259,7 @@ export type { PluginReference } from './identity.js';
 export type { DecideCanvasEditProposalService } from './services/index.js';
 export type { GrowthPlacementService } from './services/index.js';
 export type { HomeMediaService } from './services/index.js';
+export type { ArtifactDesignBuildsService } from './services/artifactDesignBuilds.js';
 export type { ReportAutomationReplyDeliveredService } from './services/index.js';
 export type { PluginRemediationData } from './availability.js';
 export type { PluginServiceId } from './services/index.js';

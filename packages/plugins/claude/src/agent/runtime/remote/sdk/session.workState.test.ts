@@ -401,21 +401,20 @@ describe('Claude agent-SDK session work-state ingress', () => {
       const sentinel = (id: string) => ({ type: 'attachment', uuid: id, sessionId: providerSessionId,
         attachment: { type: 'goal_status', sentinel: true, met: false, condition: 'Same objective' } });
       await appendFile(transcriptPath, `${JSON.stringify(sentinel('old-sentinel'))}\n`);
-      await vi.waitFor(() => expect(snapshots.some(snapshot => snapshot.items.some(item => item.vendorRef === 'old-sentinel'))).toBe(true));
       expect(settled).toBe(false);
       await appendFile(transcriptPath, [sentinel('new-sentinel'), {
         type: 'user', uuid, sessionId: providerSessionId, parentUuid: 'new-sentinel',
         message: { role: 'user', content: '<command-name>/goal</command-name><command-args>Same objective</command-args>' },
       }].map(row => JSON.stringify(row)).join('\n') + '\n');
       await expect(goal).resolves.toBeUndefined();
-      expect(snapshots.at(-1)?.items).toEqual([expect.objectContaining({ vendorRef: 'new-sentinel', title: 'Same objective' })]);
+      expect(snapshots.map(snapshot => snapshot.items)).toEqual([[expect.objectContaining({ vendorRef: 'new-sentinel', title: 'Same objective' })]]);
     } finally {
       await operations.disposeProviderSession();
       await rm(baseDir, { recursive: true, force: true });
     }
   });
 
-  it('surfaces the goal work-state item from a goal_status attachment tailed off the persisted transcript JSONL', async () => {
+  it('uses a persisted Goal and checkpoints only main-thread usage from the live SDK', async () => {
     const terminalHost = createTerminalHostFixture();
     const events = createEventsFixture();
     const exec = createSdkExecFixture();
@@ -470,6 +469,16 @@ describe('Claude agent-SDK session work-state ingress', () => {
         expect(goalItem).toMatchObject({ kind: 'goal', status: 'active' });
       });
 
+      const beforeUsage = goalSnapshots.length;
+      const assistant = (parentToolUseId: string | null, output: number, stopReason: string) => ({
+        type: 'assistant', uuid: 'usage-' + output, session_id: providerSessionId, parent_tool_use_id: parentToolUseId,
+        message: { id: 'message-' + output, role: 'assistant', stop_reason: stopReason,
+          usage: { input_tokens: 1, output_tokens: output }, content: [{ type: 'text', text: 'Checking progress.' }] },
+      });
+      await exec.emit(assistant(null, 2, 'tool_use'));
+      await exec.emit(assistant('toolu-child', 40, 'end_turn'));
+      await exec.emit(assistant(null, 3, 'end_turn'));
+
       const dispose = vi.spyOn(await exec.spawnClient.mock.results[0]!.value, 'dispose');
       await exec.emit({
         type: 'result',
@@ -482,6 +491,9 @@ describe('Claude agent-SDK session work-state ingress', () => {
         duration_api_ms: 8,
       });
       await runtime.waitForTurnCompletion();
+      await vi.waitFor(() => expect(goalSnapshots.slice(beforeUsage).map(snapshot =>
+        snapshot.items.find(item => item.kind === 'goal')?.tokensUsed,
+      )).toEqual([7]));
       await vi.waitFor(() => expect(readIdleReleaseMs.mock.calls.length).toBeGreaterThan(1));
       expect(dispose).not.toHaveBeenCalled();
     } finally {
@@ -492,6 +504,66 @@ describe('Claude agent-SDK session work-state ingress', () => {
 
 
 describe('SDK workflow hook resumption', () => {
+  it('settles the SDK reply while ordered source history is still opening', async () => {
+    const exec = createSdkExecFixture();
+    const hooks = createSessionHooksFixture();
+    const history = Promise.withResolvers<{ dispose: () => Promise<void> }>();
+    const historyHandle = { dispose: vi.fn(async () => {}) };
+    const followSource = vi.fn(() => history.promise);
+    const baseCtx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service);
+    let proof: Parameters<NonNullable<typeof baseCtx.agentRuntime.transcripts.fileFollow>['follow']>[0] | undefined;
+    const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: hooks.service,
+      transcripts: { ...baseCtx.agentRuntime.transcripts, followSource, fileFollow: { follow: async request => {
+        proof = request;
+        return { id: 'proof', close: async () => {}, drainNow: async () => {} };
+      } } },
+    });
+    const operations = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', launchEnv: {}, happierSessionId: 'happy-pending-history',
+      permissionMode: 'default', enableSessionResumability: true, enableSessionWorkState: true,
+    });
+    const context = { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }) }, models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext;
+    const session = createClaudeNativeSessionRuntimeFromOperations(operations,
+      { kind: 'create', sessionId: 'happy-pending-history', cwd: '/tmp/claude-project' }, context);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = session.watch(event => events.push(event));
+    const nativeId = 'claude-pending-history';
+    const prompt = 'Please reply OK';
+    try {
+      await session.send({ inputIds: ['pending-history-input'], input: { text: prompt },
+        delivery: { kind: 'newTurn', turnId: 'pending-history-turn' } });
+      const hook = hooks.service.startServer.mock.calls[0]?.[0]?.onSessionHook;
+      if (!hook) throw new Error('Session hook server did not start');
+      await hook(nativeId, { hook_event_name: 'SessionStart', session_id: nativeId,
+        source: 'startup', transcript_path: '/tmp/claude-project/claude-pending-history.jsonl' });
+      await hook(nativeId, { hook_event_name: 'UserPromptSubmit', session_id: nativeId, prompt });
+      if (!proof) throw new Error('Missing native transcript proof follower');
+      const observed = proof.onLine({ line: JSON.stringify({ type: 'user', sessionId: nativeId,
+        message: { role: 'user', content: prompt } }), sourcePath: proof.path, sequence: 1 });
+      await vi.waitFor(() => expect(followSource).toHaveBeenCalledOnce());
+      await exec.emit({ type: 'assistant', session_id: nativeId, uuid: 'answer',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'OK' }] } });
+      await exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'OK',
+        session_id: nativeId, queued_turn_count: 0, usage: {}, modelUsage: {} });
+      await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+        kind: 'turn-complete', turnId: 'pending-history-turn',
+      })));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'provider-session-id', providerSessionId: nativeId, nativeSessionLogPath: proof.path,
+      }));
+      history.resolve(historyHandle);
+      await observed;
+    } finally {
+      history.resolve(historyHandle);
+      subscription.dispose();
+      await session.dispose();
+    }
+    expect(historyHandle.dispose).toHaveBeenCalledOnce();
+  });
+
   it('exports the SDK Session transcript after accepted-prompt follow identity admission fails', async () => {
     const root = await mkdtemp(join(tmpdir(), 'claude-follow-acquire-'));
     const providerSessionId = 'claude-follow-acquire';

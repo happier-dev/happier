@@ -20,6 +20,8 @@ import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeD
 import { openAccountSecurityForHome } from '@/components/settings/account/openAccountSecurityForHome';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { changeAccountSignInEmail } from '@/sync/api/auth/accountSecurity';
 import {
@@ -36,7 +38,7 @@ import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeAction
 import { WelcomeActionList } from '@/components/onboarding/preAuth/WelcomeActionList';
 import { AuthRouteStepFrame, type AuthRouteStepAction } from '@/components/onboarding/ui/AuthRouteStepFrame';
 import { HomeContextLine } from '@/components/onboarding/ui/ActiveRelaySummary';
-import { StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
+import { StepFieldHelp, StepForm, stepFieldLabelStyle } from '@/components/onboarding/unauthShell/StepFormParts';
 import { StepMark } from '@/components/onboarding/unauthShell/StepMark';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -190,6 +192,12 @@ function LandingRetryAction(props: Readonly<{ testID: string; onPress: () => voi
             onPress={props.onPress}
         />
     );
+}
+
+function LandingPlainHttpNotice(props: Readonly<{ landingTarget: NativeAuthLandingTargetState }>) {
+    const profile = props.landingTarget.kind === 'ready' ? getServerProfileById(props.landingTarget.serverId) : null;
+    return profile && isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(profile))
+        ? <StepFieldHelp>{t('errors.privateHomeHttpNotice')}</StepFieldHelp> : null;
 }
 
 function moveLandingStep(kind: 'step' | 'back', commit: () => void) {
@@ -626,6 +634,7 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                 ? t('settingsAccount.nativePassword.verifyDestination', { email: preview.maskedDestination })
                 : t('settingsAccount.nativePassword.verifyGeneric')}
         </Text>
+        <LandingPlainHttpNotice landingTarget={landingTarget} />
         {problemMessage ? (
             <Text accessibilityRole="alert" style={[styles.body, { color: theme.colors.status.error }]}>{problemMessage}</Text>
         ) : null}
@@ -1062,6 +1071,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 <Text testID="native-auth-reset-error" accessibilityRole="alert" accessibilityLiveRegion="polite"
                     style={[styles.body, { color: theme.colors.status.error }]}>{problemMessage}</Text>
             ) : null}
+            <LandingPlainHttpNotice landingTarget={landingTarget} />
         </StepForm>
         {/* The consequence stands right above the button it belongs to (lab direction A). */}
         <Text style={styles.consequence}>{t('settingsAccount.nativePassword.resetSignsOutOtherDevices')}</Text>

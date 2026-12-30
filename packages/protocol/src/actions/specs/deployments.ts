@@ -1,3 +1,4 @@
+import { deploymentVersionActionSpecsV1 } from './deploymentVersions.js';
 import { deploymentActionChangesAccount } from './deploymentAccountChanges.js';
 import { joinApprovalSentences, phrase } from './approvalPhrase.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
@@ -117,7 +118,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'hostedEvents', title: 'Collect hosted Product events', widget: 'boolean' },
       { path: 'collector', title: 'Collector, or null to turn off', widget: 'json' },
       { path: 'publicCollectorDomain', title: 'Public HTTPS Domain on the collector App', widget: 'json' },
-      { path: 'rotate', title: 'Rotate the ingest token', widget: 'boolean' },
+      { path: 'rotate', title: 'Replace the ingest token; the old one stops working', widget: 'boolean' },
       { path: 'confirmDelete', title: 'Delete telemetry on the previous collector', widget: 'boolean' },
     ] } as const : deploymentActionIds.isDeploymentDomainDnsActionIdV1(id) ? { description: 'Create or inspect the DNS records already required by the retained Domain. Select a DNS Action, connected account, hosted zone and TTL. A configured match does not establish public propagation, route readiness or application health.', fields: [
       { path: 'serverId', title: 'Home', widget: 'text', required: true },
@@ -209,6 +210,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       { path: 'projectSourceId', title: 'Existing Project source', widget: 'text' },
       { path: 'newProject', title: 'New Project and owner', widget: 'json' },
       { path: 'templateRef', title: 'Pinned registry app', widget: 'json', required: true },
+      { path: 'intent', title: 'If the app is already installed', widget: 'select', options: [{ value: 'add', label: 'Add another one' }] },
       { path: 'environment', title: 'Environment', widget: 'json', required: true },
       { path: 'target', title: 'Runtime target', widget: 'json', required: true },
       { path: 'destination', title: 'Stored definition', widget: 'json', required: true },
@@ -251,7 +253,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         { path: 'serverId', title: 'Home', widget: 'text', required: true },
         { path: 'environmentId', title: 'Environment', widget: 'text', required: true },
         { path: 'reason', title: 'Teardown reason', widget: 'text', required: true },
-        { path: 'mode', title: 'Preview without applying', widget: 'text' },
+        { path: 'mode', title: 'Preview without applying', widget: 'select', options: [{ value: 'preview', label: 'Preview' }] },
         { path: 'removeEnvironment', title: 'Remove saved Environment', widget: 'boolean' },
         { path: 'targetLinkId', title: 'Deployment target', widget: 'text' },
         { path: 'requestKey', title: 'Request identity', widget: 'text' },
@@ -273,7 +275,14 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         : [{ path: 'environmentId', title: 'Environment', widget: 'text' as const, required: id !== deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 }]),
       ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1
         ? [{ path: 'machineId', title: 'Machine', widget: 'text' as const },
-          { path: 'environmentIds', title: 'Exact Environment headers', widget: 'json' as const }] : []),
+          { path: 'environmentIds', title: 'Exact Environment headers', widget: 'json' as const },
+          { path: 'includeDeleted', title: 'Include deleted Environments', widget: 'boolean' as const }] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 ? [
+        { path: 'inProgressOnly', title: 'Only deployments in progress', widget: 'boolean' as const },
+        { path: 'attemptsOnly', title: 'Leave out skipped deployments', widget: 'boolean' as const }] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1
+        ? [{ path: 'live', title: 'Ask the platform what it is doing now', widget: 'boolean' as const },
+          { path: 'variables', title: 'Include the variables', widget: 'boolean' as const }] : []),
       ...(accountPage ? [{ path: 'cursor', title: 'Next page cursor', widget: 'text' as const },
         { path: 'limit', title: 'Page size', widget: 'number' as const }] : []),
       ...(dataSize ? [
@@ -283,6 +292,11 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
         { path: 'installationId', title: 'Machine installation', widget: 'text' as const, required: true },
         { path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
         { path: 'service', title: 'Database service', widget: 'text' as const, required: true },
+      ] : []),
+      ...(id === deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 ? [
+        { path: 'service', title: 'Compose service', widget: 'text' as const, required: true },
+        { path: 'copies', title: 'Copies per computer (number or {least, most, targetCpu})', widget: 'json' as const, required: true },
+        { path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
       ] : []),
       ...(isDeploymentNativeReadActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 ? [
         { path: 'deploymentId', title: id === deploymentActionIds.DEPLOYMENT_LOGS_READ_ACTION_ID_V1 ? 'Deployment receipt' : 'Active deployment', widget: 'text' as const, required: true },
@@ -317,7 +331,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
           { path: 'controllerMachineId', title: 'Controller Machine', widget: 'text' as const, required: true }] : []),
       ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1
         ? [{ path: 'expectedRevision', title: 'Environment revision', widget: 'number' as const, required: true },
-          { path: 'mode', title: 'Preview without saving', widget: 'text' as const },
+          { path: 'mode', title: 'Preview without saving', widget: 'select' as const, options: [{ value: 'preview', label: 'Preview' }] },
           { path: 'patch.buildMachineId', title: 'Build Machine', widget: 'text' as const, required: false },
           { path: 'patch.protection', title: 'Protection', widget: 'text' as const, required: false },
           { path: 'patch.deployerMode', title: 'Who can deploy', widget: 'text' as const },
@@ -385,7 +399,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       ...(id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 ? [
         { path: 'content', title: 'Authored Domain routing', widget: 'json' as const },
       ] : []),
-      ...(read || id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_CANCEL_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1
+      ...(read || id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_CANCEL_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENTS_CONTROLLER_SET_ACTION_ID_V1
         || id === deploymentActionIds.DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 || isDeploymentDomainRemoveActionIdV1(id) ? [] : [
         { path: 'contentArtifactId', title: 'Prepared content', widget: 'text' as const, required: preparedContentRequired },
         { path: 'contentHeaderVersion', title: 'Content header revision', widget: 'number' as const, required: preparedContentRequired },
@@ -405,12 +419,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
     } } : {}),
     approval: { result: 'required' }, approvalPolicy: { uiConfirmation: irreversible || rollout ? 'policy' : 'direct',
       ...(id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 && previewForInput
-        ? { uiConfirmationForInput: (input: unknown): boolean => !previewForInput(input) } : {}),
-      ...(id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 ? { uiConfirmationForInput: (input: unknown): boolean => {
-        const parsed = DeploymentActionInputSchemasV1[deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1].safeParse(input);
-        return !parsed.success || 'hostedCredential' in parsed.data
-          || ('restoreBackupId' in parsed.data && parsed.data.restoreBackupId !== undefined);
-      } } : {}) },
+        ? { uiConfirmationForInput: (input: unknown): boolean => !previewForInput(input) } : {}) },
     ...(irreversible ? { irreversible: true as const } : {}),
     ...(id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1
       ? { automationPrimarySubject: null }
@@ -436,7 +445,7 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
             ? [{ kind: 'backup' as const, serverId: target.serverId, environmentId: target.environmentId }] : [] };
         } }
         : 'environment' } : {}),
-    executionPlacement: isDeploymentTargetLinkActionIdV1(id) || rollout || dataSize || backup || backupConfigure || telemetrySet || deploymentActionIds.isDeploymentDomainDnsActionIdV1(id) || isDeploymentDomainChildActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_PREPARE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 ? 'machine' : 'account', requiredAuthority: 'account_automation', placements: [],
+    executionPlacement: isDeploymentTargetLinkActionIdV1(id) || rollout || dataSize || backup || backupConfigure || telemetrySet || deploymentActionIds.isDeploymentDomainDnsActionIdV1(id) || isDeploymentDomainChildActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_PREPARE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_OBSERVATION_GET_ACTION_ID_V1 ? 'machine' : 'account', requiredAuthority: 'account_automation', placements: [],
     ...(id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 ? {
       approvalScope: { subjectKinds: ['environment'] as const },
       executionPlacements: ['account', 'machine'],
@@ -553,8 +562,9 @@ function deploymentSpec<TId extends DeploymentActionIdV1>(id: TId, title: string
       ...(secretReferenceForField ? { referenceForField: secretReferenceForField } : {}),
     } } : {}),
     inputHints: { ...inputHints, description: deploymentPersonDescriptions[id] ?? ('description' in inputHints ? inputHints.description : undefined) },
-    ...(isDeploymentTargetLinkActionIdV1(id) || backupConfigure || backup && !isDeploymentBackupReadActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? {
-      operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' } },
+    ...(isDeploymentTargetLinkActionIdV1(id) || backupConfigure || backup && !isDeploymentBackupReadActionIdV1(id) || id === deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAIN_ADD_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MOVE_TO_REPOSITORY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_PROMOTE_ACTION_ID_V1 || id === deploymentActionIds.DEPLOYMENT_TEARDOWN_ACTION_ID_V1 ? {
+      operation: { version: 1, visibility: 'activity', progress: 'reported', presentation: { onStart: 'current' },
+        ...(id === deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 ? { cancellation: 'supported' as const } : {}) },
     } : {}),
     // Review describes the stored ref string; the interactive picker selects a ref/revision pair.
     ...(bindingListPath && !backupConfigure ? { approvalPresentation: {
@@ -611,6 +621,7 @@ const deploymentBrokerCredentialApproval = {
 // factory's entire inferred array of spread Action metadata and schemas.
 export type DeploymentActionSpecsV1 = ReadonlyArray<
   { [TId in DeploymentActionIdV1]: DeploymentActionSpec<TId> }[DeploymentActionIdV1]
+  | ReturnType<typeof deploymentVersionActionSpecsV1>[number]
   | DeploymentTargetCheckActionSpec
   | DeploymentHostedAnalyticsQueryActionSpec
   | HomeDomainActionRow<
@@ -629,6 +640,7 @@ export type DeploymentActionSpecsV1 = ReadonlyArray<
 /** Storage declarations and real daemon effects share this single Action front door. */
 function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   return [
+  ...deploymentVersionActionSpecsV1(),
   ...deploymentBrokerCredentialSpecs.map(spec => ({ ...spec, ...deploymentBrokerCredentialApproval })),
   {
     ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, 'Turn on or off the maintenance page',
@@ -767,6 +779,12 @@ function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1, 'Delete deployment environment', '/v1/deployments/environments/:environmentId/delete', 'Remove the saved Environment record after its dependencies permit deletion. Use teardown when deployed resources also need to be removed.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_DEPLOY_ACTION_ID_V1, 'Deploy environment', '/v1/deployments/environments/:environmentId/deploy', undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ROLLBACK_ACTION_ID_V1, 'Roll back deployment', '/v1/deployments/environments/:environmentId/rollback', undefined), deploymentPreparationScope: declareDeploymentPreparationScopeV1('membership'), requesterAccountContentDemandForInput: () => true },
+  { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, 'Set copies of a service', undefined,
+    'Save the wanted copies per computer and apply them to the serving Compose release.'),
+    titleKey: 'projects.deployments.overviewStatus.copies.actionTitle',
+    approvalPolicy: { uiConfirmation: 'policy' },
+    approvalPresentation: { technicalInputPaths: ['serverId', 'environmentId', 'expectedRevision'] },
+    requesterAccountContentDemandForInput: () => true },
   deploymentSpec(deploymentActionIds.DEPLOYMENT_RESTART_ACTION_ID_V1, 'Restart deployed service', undefined, 'Restart the deployed service through its current runtime target and record the outcome for the Environment.'),
   { ...deploymentSpec(deploymentActionIds.DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1, 'Restore deployment backup', undefined, 'Review or apply restoration of a selected backup snapshot into the specified destination. Review includes destination placement and effects on existing data.'),
     projectObservationInput: redactObservationInputPaths('dataCheck'),

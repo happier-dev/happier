@@ -75,6 +75,7 @@ export async function readNativeExecutionRunOfferedModel(params: Parameters<NonN
     isCurrent?: () => boolean;
     machineId?: string;
     readProviderModels?: (request: DaemonProviderModelProjectionRequestV1) => Promise<DaemonProviderModelProjectionResponseV1>;
+    withholdAccount?: true;
     preflightDependencies?: Pick<CliProbeDependencies, 'createApiClient' | 'activatePurposeBindings' | 'connectedAccountsOwner' | 'savedSecretOperationContext'>;
   }>) {
   if (params.connectedServices && !params.runtimeDescriptorV1 && params.machineId && params.readProviderModels) {
@@ -100,7 +101,7 @@ export async function readNativeExecutionRunOfferedModel(params: Parameters<NonN
     agentRegistrySnapshot: params.registrySnapshot,
     createAgentInvocationServices: params.createAgentInvocationServices,
     isAgentRegistryCurrent: params.isCurrent,
-  }, { signal: params.signal });
+  }, { signal: params.signal, withholdAccount: params.withholdAccount });
   if (!response.ok) throw modelCatalogUnavailable(params.modelId, 'preflight_failed', response.error.code);
   const catalog = AgentModelsProbeObservationSchema.safeParse(response.result);
   if (!catalog.success || catalog.data.agentId !== agentId) {

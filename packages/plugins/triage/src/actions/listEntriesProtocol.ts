@@ -31,6 +31,7 @@ import {
     TriageListScopeUnitsResultV1Schema,
     TriageSourceScopeUnitIdV1Schema,
     TriageListSortV1Schema,
+    TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1,
 } from '@happier-dev/triage-protocol/v1';
 
 import {
@@ -173,7 +174,11 @@ const listFilterFields = {
         ...TRIAGE_ATTENTION_FILTER_VALUES_V1.slice(2).map(value => defineProtocolLiteral(value)),
     ])),
     labels: facetArray(TriageListLabelFilterValueV1Schema).optional(),
-    ready: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]).optional(),
+    ready: defineProtocolUnion([
+        defineProtocolLiteral(true),
+        defineProtocolLiteral(false),
+        defineProtocolLiteral(TRIAGE_UNSTARTED_READY_ROUTE_VALUE_V1),
+    ]).optional(),
 } as const;
 export const TriageListFilterSelectionV1Schema = defineProtocolObject(listFilterFields, { policy: 'closed' });
 /** The mounted audience joins Session relationships after the shared source window.

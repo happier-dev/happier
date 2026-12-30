@@ -71,6 +71,7 @@ type ProductCopy = Readonly<{
       visitors: string; actors: string; conversion: string; change: string;
       beforeAfter: (p: Readonly<{ unit: string }>) => string;
     }>;
+    empty: Readonly<{ pages: string; sources: string; events: string; devices: string }>;
     all: Readonly<{
       top: (p: Shown) => string; entry: (p: Shown) => string; exit: (p: Shown) => string;
       referrers: (p: Shown) => string; utmSource: (p: Shown) => string; campaign: (p: Shown) => string;
@@ -201,6 +202,7 @@ export type Copy = Readonly<{
   recording: Readonly<{
     title: string;
     keptOn: (p: MachineName) => string;
+    collectorMissing: string;
     appCollector: (p: Name) => string;
     nextDeploy: string;
     vercelTracingIntegration: string;
@@ -418,6 +420,7 @@ const en: Copy = {
   recording: {
     title: 'Recording',
     keptOn: ({ machine }) => `Kept on ${machine}.`,
+    collectorMissing: 'The computer for this app’s telemetry is no longer available to you.',
     appCollector: ({ name }) => `Uses your own collector · ${name}`,
     nextDeploy: 'Changes apply at the next deploy.',
     vercelTracingIntegration: 'A configured Vercel tracing integration may receive your traces instead.',
@@ -524,7 +527,7 @@ const en: Copy = {
     releaseLive: ({ version }) => `${version} was live`,
     live: {
       count: ({ count }) => `${count} live now`,
-      lastEvent: ({ age }) => `last event ${age}`,
+      lastEvent: ({ age }) => `Last visit ${age}`,
       title: 'Live now',
       scope: ({ name }) => `${name} · last 30 min`,
       activeVisitors: 'active visitors',
@@ -573,6 +576,12 @@ const en: Copy = {
         properties: ({ count }) => `All ${count} properties`,
         browser: ({ count }) => `All ${count} browsers`,
         os: ({ count }) => `All ${count} systems`,
+      },
+      empty: {
+        pages: 'Nobody opened a page in this period.',
+        sources: 'No visitor came from another site or a campaign in this period.',
+        events: 'Your site sent no events of its own in this period.',
+        devices: 'No visitors in this period.',
       },
       deviceKinds: { desktop: 'Desktop', mobile: 'Mobile', tablet: 'Tablet' },
       search: 'Search',

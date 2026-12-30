@@ -1,14 +1,15 @@
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1, type GuestCliPayloadV1 } from '@happier-dev/protocol/features';
 import type { ManagedGuestCliBuildInputV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetPreparationBuildInputV1';
-import { ManagedGuestCliBuildTargetV1Schema, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
+import { ManagedGuestCliBuildTargetV1Schema, projectMachineProvisionerGuestCommandFailure, type ManagedGuestCliBuildTargetV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { homeGuestCliVersionIdV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
-import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { GitHubReleaseRateLimitError } from '@happier-dev/release-runtime/github';
 import { assertManagedGuestCliVersion, ManagedGuestCliReleaseError, resolveManagedGuestCliRelease } from '../../firstPartyRuntime/resolveManagedGuestCliRelease.js';
 import { doesVersionMatchReleaseRing } from '../../update/releaseRingVersion.js';
 import { resolveDescriptorApplicationOrigin } from '../../homeEnrollment/homeCarrierPolicy.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
+import { projectGuestSharedLibraryFailure } from '../flows/remoteHomeEnrollmentFailure.js';
 import { buildRemoteFirstPartyStagingCleanupCommand } from './remoteFirstPartyStagingCleanup.js';
 import { quoteRemotePathWithHomeExpansion, safeBashSingleQuote } from '../../ssh/shellQuote.js';
 import { REMOTE_SHA256_FILE_FUNCTION } from '../../ssh/shellSha256.js';
@@ -17,14 +18,60 @@ import { REMOTE_RELEASE_ARCHITECTURES, buildRemoteManagedGuestCliInstallRootComm
 import { buildRemoteSelfDownloadFirstPartyInstallCommand, executeRemoteSelfDownloadFirstPartyInstallPlan, resolveRemoteSelfDownloadFirstPartyInstallPlan,
   type RemoteSelfDownloadFirstPartyInstallPlan } from './remoteSelfDownloadFirstPartyInstallCommand.js';
 
-type RemoteText = (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+type RemoteText = (command: string, timeoutMs?: number | null) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 type ManagedGuestCliHomeTransport = Readonly<{
   signal?: AbortSignal;
   /** Scoped transport for the selected Home only. */
-  homeFetchImpl?: typeof fetch;
+  homeFetchImpl?: (input: string | URL, init?: RequestInit) => Promise<Response>;
   /** Default HTTP transport, including public releases. */
-  fetchImpl?: typeof fetch;
+  fetchImpl?: Parameters<typeof resolveManagedGuestCliRelease>[0]['fetchImpl'];
 }>;
+declare const __HAPPIER_CONTROLLER_BUILD_ORIGIN__: 'official' | undefined;
+
+export function allowsManagedGuestCliSourcePayload(): boolean {
+  return typeof __HAPPIER_CONTROLLER_BUILD_ORIGIN__ === 'undefined' || __HAPPIER_CONTROLLER_BUILD_ORIGIN__ !== 'official';
+}
+
+export function usesManagedGuestCliHomePayload(
+  identity: Pick<GuestCliIdentityV1, 'source'> | undefined,
+  personRunsInstaller?: true,
+): boolean {
+  return identity?.source === 'home-payload' && (personRunsInstaller === true || allowsManagedGuestCliSourcePayload());
+}
+
+export type ManagedGuestCliHomePlacement = Readonly<{
+  guestCli?: GuestCliIdentityV1;
+} & ({ requireHomePayload: boolean; homeUrl: string } | { requireHomePayload?: false; homeUrl?: undefined })>;
+
+export function resolveManagedGuestCliHomePlacement(input: Readonly<{
+  homeUrl?: string;
+  channel?: string;
+  managedEnrollment?: boolean;
+  guestCli?: GuestCliIdentityV1;
+}>): ManagedGuestCliHomePlacement {
+  if (!input.homeUrl) return {};
+  if (input.managedEnrollment || input.channel !== 'alpha') {
+    return { requireHomePayload: true, homeUrl: input.homeUrl, ...(input.guestCli ? { guestCli: input.guestCli } : {}) };
+  }
+  // Standalone alpha can use its own rolling release if the Home has no readable identity.
+  return allowsManagedGuestCliSourcePayload() ? {} : { requireHomePayload: false, homeUrl: input.homeUrl };
+}
+
+export async function readManagedGuestCliInstallIdentity(input: ManagedGuestCliHomeTransport & Readonly<{
+  homeUrl: string;
+  requireHomePayload?: boolean;
+  guestCli?: GuestCliIdentityV1;
+}>): Promise<GuestCliIdentityV1 | undefined> {
+  if (input.requireHomePayload !== false) return input.guestCli ?? await readManagedGuestCliIdentity(input);
+  try {
+    return await readManagedGuestCliIdentity(input);
+  } catch {
+    input.signal?.throwIfAborted();
+    // Optional discovery leaves older alpha setup on the existing signed release path.
+    return undefined;
+  }
+}
+
 const REMOTE_STAGE_CREATION_REFUSED = 73; // EX_CANTCREAT
 export type ManagedGuestCliSourceRequest = ManagedGuestCliHomeTransport & Readonly<{
   homeUrl: string;
@@ -77,10 +124,14 @@ export async function resolveManagedGuestCliSource(input: ManagedGuestCliSourceR
   Readonly<{ kind: 'home-payload' }> | Readonly<{ kind: 'public-release'; versionId: string }>
 > {
   const identity = input.guestCli ?? await readManagedGuestCliIdentity(input);
-  if (identity.source === 'home-payload' && !input.localPayloadAvailable) {
+  return await resolveManagedGuestCliInstallSource(input, identity, usesManagedGuestCliHomePayload(identity));
+}
+
+async function resolveManagedGuestCliInstallSource(input: ManagedGuestCliSourceRequest, identity: GuestCliIdentityV1, useHomePayload: boolean) {
+  if (useHomePayload && !input.localPayloadAvailable) {
     throw new SystemTaskExecutionError('guest_payload_missing', 'This Home requires its guest CLI payload. Choose a connected controller that has the payload, then retry.');
   }
-  if (identity.source === 'home-payload' && (identity.channel === 'alpha' || normalizePublicReleaseRingId(input.channel) === 'alpha')) {
+  if (useHomePayload && (identity.channel === 'alpha' || normalizePublicReleaseRingId(input.channel) === 'alpha')) {
     assertAlphaLocalPayloadVersion(identity, input.localPayloadVersion);
   }
   // An unreadable existing executable is not evidence that no CLI is installed.
@@ -91,7 +142,7 @@ export async function resolveManagedGuestCliSource(input: ManagedGuestCliSourceR
     throw new SystemTaskExecutionError('guest_cli_version_unavailable', 'The installed guest CLI version could not be read; installation was not changed.');
   }
   const installedVersion = installed.stdout.trim() === 'managed_guest_cli_absent' ? undefined : installed.stdout.trim();
-  return await selectManagedGuestCliSource(identity, input, installedVersion);
+  return await selectManagedGuestCliSource(identity, useHomePayload, input, installedVersion);
 }
 
 function assertAlphaLocalPayloadVersion(identity: GuestCliIdentityV1, candidateVersion: string | undefined): void {
@@ -108,18 +159,30 @@ function assertAlphaLocalPayloadVersion(identity: GuestCliIdentityV1, candidateV
   }
 }
 
-async function selectManagedGuestCliSource(identity: GuestCliIdentityV1,
-  input: Pick<ManagedGuestCliSourceRequest, 'localPayloadVersion' | 'signal' | 'fetchImpl'>, installedVersion?: string,
+async function selectManagedGuestCliSource(identity: GuestCliIdentityV1, useHomePayload: boolean,
+  input: Pick<ManagedGuestCliSourceRequest, 'channel' | 'localPayloadVersion' | 'signal' | 'fetchImpl'>
+    & Readonly<{ preferredChannel?: PublicReleaseRingId }>,
+  installedVersion?: string,
 ): Promise<Readonly<{ kind: 'home-payload' }> | Readonly<{ kind: 'public-release'; versionId: string }>> {
+  const official = !allowsManagedGuestCliSourcePayload();
   try {
-    if (identity.source === 'home-payload') {
+    if (useHomePayload) {
       if (installedVersion) assertManagedGuestCliVersion({ candidateVersion: input.localPayloadVersion ?? '', installedVersion });
       return { kind: 'home-payload' };
     }
-    const release = await resolveManagedGuestCliRelease({ line: identity.line, channel: identity.channel, installedVersion, signal: input.signal,
-      ...(input.fetchImpl ? { fetchImpl: input.fetchImpl } : {}) });
+    const profile = normalizePublicReleaseRingId(input.channel) || identity.channel;
+    const release = await resolveManagedGuestCliRelease({
+      line: identity.line, channel: identity.channel, installedVersion, signal: input.signal, fetchImpl: input.fetchImpl,
+      officialInstall: official ? { profile, preferredChannel: input.preferredChannel ?? profile } : undefined,
+    });
     return { kind: 'public-release', versionId: release.versionId };
   } catch (error) {
+    if (official && error instanceof ManagedGuestCliReleaseError
+      && error.code === 'managed_guest_cli_release_unavailable') {
+      throw new SystemTaskExecutionError('managed_guest_cli_signed_release_missing',
+        `No signed Happier release for this Home's version (${identity.line}) is published yet. Update the Home or the App to a released version.`,
+        { cause: error });
+    }
     if (error instanceof ManagedGuestCliReleaseError || error instanceof GitHubReleaseRateLimitError) {
       throw new SystemTaskExecutionError(error.code, error.message, { cause: error });
     }
@@ -145,6 +208,8 @@ type ManagedGuestCliBuildSourceRequest<Local extends ManagedGuestCliLocalBuildMe
   homeUrl: string;
   /** The Home itself already knows what it offers and does not ask over its own address. */
   guestCli?: GuestCliIdentityV1;
+  /** Controller release preference. The prepared image still uses the Home’s profile. */
+  preferredChannel?: PublicReleaseRingId;
   target?: Readonly<{ os: string; arch: string }>;
   guestDownload?: Readonly<{ homeId: string }>;
   readLocalPayload?: (target: ManagedGuestCliBuildTarget) => Promise<Local>;
@@ -158,7 +223,7 @@ async function resolveManagedGuestCliBuildSelection<Local extends ManagedGuestCl
   const target = parsedTarget.data;
   const { identity, descriptor } = input.guestCli ? { identity: input.guestCli, descriptor: undefined } : await readManagedGuestCliHome(input);
   const { channel } = identity;
-  const source = await selectManagedGuestCliSource(identity, input);
+  const source = await selectManagedGuestCliSource(identity, usesManagedGuestCliHomePayload(identity), input);
   if (source.kind === 'public-release') {
     return { ...source, channel, target, identity: `public-release:${source.versionId}` };
   }
@@ -314,7 +379,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
   const binaryPath = resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir });
   input.signal?.throwIfAborted();
   const guestCli = input.guestCli ?? await readManagedGuestCliIdentity(input);
-  const guestCliPayload = guestCli.source === 'home-payload'
+  const guestCliPayload = usesManagedGuestCliHomePayload(guestCli)
     ? selectManagedGuestCliPayload({ guestCli, homeUrl: input.homeUrl, target: { os: input.os, arch: input.arch } }) : undefined;
   let cleanupUpload: string | undefined;
   try {
@@ -357,7 +422,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
         ...(directStage ? [
           `curl -q --silent --fail --globoff --location --max-redirs 0 --proto '=https' -- ${safeBashSingleQuote(url.href)} > "$stage/archive" 2>/dev/null`,
         ] : []),
-      ].join('; '));
+      ].join('; '), archiveCacheDir || directStage ? null : undefined);
       const [stage, ...stageFlags] = staged.stdout.trim().split('\n');
       const cacheStatus = stageFlags.includes('cached') ? 'cached' : undefined;
       versionsDirKnownAbsent = stageFlags.includes('versions_absent');
@@ -393,7 +458,7 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
         'exit "$promotion_status"',
       ].join('\n') };
     } else {
-      const source = await resolveManagedGuestCliSource({ ...input, guestCli, binaryPath });
+      const source = await resolveManagedGuestCliInstallSource({ ...input, binaryPath }, guestCli, false);
       if (source.kind !== 'public-release') throw new SystemTaskExecutionError('guest_payload_missing', 'The Home guest CLI payload is unavailable to this transport.');
       plan = await resolveRemoteSelfDownloadFirstPartyInstallPlan({ componentId: 'happier-cli', channel: normalizePublicReleaseRingId(input.channel) ?? 'stable',
         versionId: source.versionId, os: input.os, arch: input.arch, remoteHomeDir: input.remoteHomeDir,
@@ -404,7 +469,14 @@ export async function installManagedGuestCliViaRemoteDownload(input: ManagedGues
     const result = await executeRemoteSelfDownloadFirstPartyInstallPlan({ componentId: 'happier-cli', channel: input.channel, remoteHomeDir: input.remoteHomeDir,
       plan, runRemoteText: input.runRemoteText, onPromotionBranch: input.onPromotionBranch,
       ...(versionsDirKnownAbsent ? { versionsDirKnownAbsent: true } : {}) });
-    if (result.status !== 0) throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`);
+    if (result.status !== 0) {
+      const nativeCause = projectMachineProvisionerGuestCommandFailure({
+        command: 'run', exitCode: result.status, stderr: projectGuestSharedLibraryFailure(result.stderr),
+      });
+      throw new SystemTaskExecutionError('remote_command_failed', `Guest CLI promotion failed (exit ${result.status}).`, {
+        details: { kind: 'managedNative', nativeCause },
+      });
+    }
     cleanupUpload = undefined;
     return { binaryPath: plan.binaryPath, versionId: plan.versionId, source: plan.source };
   } finally {

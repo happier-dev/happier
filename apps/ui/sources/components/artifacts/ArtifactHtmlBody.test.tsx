@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Platform, StyleSheet } from 'react-native';
+import { prepareArtifactVisualSnapshotV1 } from '@happier-dev/protocol/artifacts/artifactHtmlDocumentV1';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import type { ArtifactHtmlPreview } from '@/sync/domains/artifacts/artifactTypes';
 import { HappyError } from '@/utils/errors/errors';
@@ -13,6 +14,8 @@ vi.mock('@/text', async () => {
 });
 
 import { installHostedHtmlSandbox } from '@/dev/testkit/harness/hostedHtmlSandbox';
+import { lightTheme } from '@/theme';
+import { ArtifactBodyActionsProvider } from './artifactBodyActions';
 import { ArtifactHtmlBody } from './ArtifactHtmlBody';
 
 const platform = Platform.OS;
@@ -52,6 +55,14 @@ describe('ArtifactHtmlBody', () => {
             await screen.unmount();
         }
     });
+    it('gives a page without its own background paper to stand on, for the frame itself paints none', async () => {
+        setPlatform('web');
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => preview} />);
+        await openGuest(screen);
+        const paintOf = (testID: string) => StyleSheet.flatten(screen.findHostByTestId(testID)?.props.style).backgroundColor;
+        expect(paintOf('artifact:htmlBody')).toBe(lightTheme.colors.surface.base);
+        expect(paintOf('artifact:htmlPreview-container')).toBeUndefined();
+    });
     it('loads private opened bytes in the shared opaque bundle frame without a data URL or host bridge', async () => {
         setPlatform('web');
         const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => preview} />);
@@ -67,6 +78,39 @@ describe('ArtifactHtmlBody', () => {
         expect(screen.tree.root.findAllByType('iframe')).toHaveLength(0);
         await screen.pressByTestIdAsync('artifact:htmlPreviewRetry');
         expect((await openGuest(screen)).received.html).toContain('<h1>Report</h1>');
+    });
+
+    it('shows the page when a picture it names is not among its files', async () => {
+        setPlatform('web');
+        const bundle = artifactHtmlBundleFromBodyV1('<h1>Report</h1><img src="img/chart.png" alt="Sales by month">');
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => ({ bundle })} />);
+        const { received } = await openGuest(screen);
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
+        expect(received.html).toContain('<h1>Report</h1>');
+        expect(received.html).toContain('alt="Sales by month"');
+    });
+
+    it('shows a page snapshot as words and links where the page cannot be drawn', async () => {
+        setPlatform('web');
+        const bundle = prepareArtifactVisualSnapshotV1('<h1>Stock</h1><p>2 bags left</p><a href="https://shop.example.test/clay">Clay shop</a>');
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => ({ bundle })} />);
+        const { frame } = await openGuest(screen);
+        await act(async () => { frame.props.onError(); });
+        expect(screen.findByTestId('artifact:htmlPreviewFailed')).toBeNull();
+        expect(screen.getTextContent()).toContain('2 bags left');
+        expect(screen.getTextContent()).toContain('https://shop.example.test/clay');
+    });
+
+    it('tells its page what the snapshot said about itself that day', async () => {
+        setPlatform('web');
+        const said: (string | undefined)[] = [];
+        const body = (html: string) => <ArtifactBodyActionsProvider value={actions => { if (actions) said.push(actions.sentence); }}>
+            <ArtifactHtmlBody {...props} readPreview={async () => ({ bundle: prepareArtifactVisualSnapshotV1(html) })} />
+        </ArtifactBodyActionsProvider>;
+        await openGuest(await renderBody(body('<meta name="description" content="Stock and orders"><h1>Stock</h1>')));
+        expect(said.at(-1)).toBe('Stock and orders');
+        await openGuest(await renderBody(body('<h1>Stock</h1>')));
+        expect(said.at(-1)).toBeUndefined();
     });
 
     it('shows a failed private read without mounting a guest', async () => {

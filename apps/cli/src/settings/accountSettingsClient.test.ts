@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveBoxPublicKeyFromSeed, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
 import { describe, expect, it, vi } from 'vitest';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { logger } from '@/ui/logger';
@@ -7,8 +8,7 @@ import {
   decodeBase64,
   encodeBase64,
   encrypt,
-  libsodiumEncryptForPublicKey,
-  libsodiumPublicKeyFromSecretKey,
+  getRandomBytes,
 } from '@/api/encryption';
 import { sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 
@@ -123,10 +123,10 @@ describe('accountSettingsClient', () => {
 
   it('returns null for versioned box ciphertext (unsupported cipher)', async () => {
     const machineKey = new Uint8Array(32).fill(11);
-    const publicKey = libsodiumPublicKeyFromSecretKey(machineKey);
+    const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
     const settings = { claudeLocalPermissionBridgeEnabled: true, claudeRemoteDisableTodos: true };
     const payload = new TextEncoder().encode(JSON.stringify(settings));
-    const encrypted = libsodiumEncryptForPublicKey(payload, publicKey);
+    const encrypted = sealBoxBundle({ plaintext: payload, recipientPublicKey: publicKey, randomBytes: getRandomBytes });
     const versioned = new Uint8Array(1 + encrypted.length);
     versioned[0] = 2;
     versioned.set(encrypted, 1);

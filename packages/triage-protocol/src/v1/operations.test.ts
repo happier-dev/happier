@@ -332,7 +332,18 @@ describe('Triage get result', () => {
         expect(TriageGetResultV1Schema.safeParse({ kind: 'absent', localRef: present.localRef, comparisonSource }).success).toBe(false);
     });
 
-    it('is exactly the complete four-arm observation union', () => {
+    it('keeps content-withheld presence on the exact read without snapshot fields', () => {
+        const withheld = { kind: 'present_content_withheld', localRef: present.localRef,
+            reason: 'resource_encryption_material_unavailable' };
+        expect(TriageGetResultV1Schema.parse(withheld)).toEqual(withheld);
+        expect(TriageGetResultV1Schema.safeParse({ ...withheld, snapshot: present.snapshot }).success).toBe(false);
+        expect(TriageGetResultV1Schema.safeParse({ ...withheld, reason: 'source-forbidden' }).success).toBe(false);
+        expect(TriageScanResultV1Schema.safeParse({
+            kind: 'complete', observations: [withheld], evidence: { kind: 'walkFinished' },
+        }).success).toBe(false);
+    });
+
+    it('accepts the exact observation outcomes', () => {
         expect(TriageGetResultV1Schema.safeParse(present).success).toBe(true);
         expect(TriageGetResultV1Schema.safeParse({
             kind: 'absent',

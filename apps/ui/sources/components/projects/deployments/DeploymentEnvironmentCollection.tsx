@@ -275,7 +275,7 @@ export function useDeploymentEnvironmentRowParts(items: readonly EnvironmentItem
         platformMark: runtimeTargetLink?.source.kind === 'plugin' ? { pluginId: runtimeTargetLink.source.contribution.pluginId,
           title: platform ?? t('projects.deployments.platformLink.platform') } satisfies DeploymentPlatformIdentity : null,
         catalog: scope && item.catalogTemplate ? { scope, pin: item.catalogTemplate } : null,
-        unlinked: !runtimeTargetLink && !environment.runtimeTargetLinkId,
+        unlinked: runtimeTargetLink === null || (runtimeTargetLink === undefined && !environment.runtimeTargetLinkId),
         /** How it runs on a Machine target ("Compose" or "Railpack"); a platform names itself in Runs on. */
         runtimeKind: strategy,
         /** Where it runs in one line ("Machine · Compose", or its platform): a chooser row's distinguishing fact. */

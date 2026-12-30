@@ -100,6 +100,55 @@ describe('hosted Voice balance demand', () => {
         expect(reads()).toBe(2);
     });
 
+    it('keeps the last completed call through reopening without waiting on the balance or fetching while hidden', async () => {
+        await signInToHome(true);
+        const { settings } = getStorage().getState();
+        getStorage().setState({
+            settingsScope: { serverId, accountId: 'account-a' },
+            settings: { ...settings, voice: acceptHostedVoiceProcessing(settings.voice) },
+        });
+        homes.answer(serverId, 'POST /v1/voice/token', { body: {
+            allowed: true, token: 'provider-token', leaseId: 'lease-1', bindingNonce: 'nonce-1',
+            expiresAtMs: Date.now() + 12_000, endpointUrl: 'wss://bridge.example.test/v1/realtime', reservedSeconds: 12,
+        } });
+        const completionPath = 'POST /v1/voice/session/complete';
+        const fundingSplit = { monthlySeconds: 4, packSeconds: 3 };
+        homes.answer(serverId, completionPath, { body: { ok: true, durationSeconds: 5, fundingSplit } });
+
+        const { createBundledHostedConversationService } = await import('@/voice/registry/bundledConversationRuntimeHost');
+        const { useHappierVoiceMinutes } = await import('@/voice/minutes/happierVoiceMinutes');
+        const start = () => createBundledHostedConversationService({ signal: new AbortController().signal, isCurrent: () => true });
+        const call = start();
+        await expect(call.start({ sessionId: null })).resolves.toMatchObject({ allowed: true });
+        await call.complete({ providerConversationId: 'provider-session' });
+        expect(reads()).toBe(0);
+
+        homes.answer(serverId, path, { body: balance(58) });
+        const visible = await renderHook(() => useHappierVoiceMinutes(true));
+        await vi.waitFor(() => expect(visible.getCurrent()).not.toBeNull());
+        expect(visible.getCurrent()).toMatchObject({ lastCallFundingSplit: fundingSplit });
+        expect(reads()).toBe(1);
+
+        const pendingBalance = createDeferred<{ body: HostedVoiceBalance }>();
+        homes.answer(serverId, path, { select: () => pendingBalance.promise });
+        homes.answer(serverId, completionPath, { body: { ok: true, durationSeconds: 2 } });
+        const olderHomeCall = start();
+        await expect(olderHomeCall.start({ sessionId: null })).resolves.toMatchObject({ allowed: true });
+        await act(async () => { await olderHomeCall.complete({ providerConversationId: 'older-home-session' }); });
+        try {
+            expect(visible.getCurrent()?.lastCallFundingSplit).toBeUndefined();
+        } finally {
+            await act(async () => { pendingBalance.resolve({ body: balance(56) }); await pendingBalance.promise; });
+        }
+        await vi.waitFor(() => expect(visible.getCurrent()).toMatchObject({ remainingSeconds: 56 }));
+        expect(reads()).toBe(2);
+
+        await visible.unmount();
+        const reopened = await renderHook(() => useHappierVoiceMinutes(true));
+        await vi.waitFor(() => expect(reopened.getCurrent()).toMatchObject({ remainingSeconds: 56 }));
+        expect(reopened.getCurrent()?.lastCallFundingSplit).toBeUndefined();
+    });
+
     it('does no work while hidden, shares one visible read on an enabled Home, and refreshes only while visible', async () => {
         await signInToHome(true);
         const reply = createDeferred<{ body: HostedVoiceBalance }>();

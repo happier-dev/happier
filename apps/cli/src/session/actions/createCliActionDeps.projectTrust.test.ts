@@ -30,7 +30,7 @@ function networkBoundary() {
   });
   return vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
-    if (url.endsWith('/list')) return { status: 200, data: { rows: [{ project, revision: 3, content: { t: 'plain', v: value } }] } };
+    if (url.endsWith('/list?purpose=all')) return { status: 200, data: { rows: [{ project, revision: 3, content: { t: 'plain', v: value } }] } };
     if (url.endsWith('/read')) return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: value } } };
     expect(body).toEqual({ project, expectedRevision: 3, content: null });
     return { status: 200, data: { status: 'updated', revision: 4, cursor: 4 } };
@@ -52,7 +52,7 @@ describe('Project Trust Actions through requester CLI composition', () => {
       const portableValue = { ...value, project: portableProject };
       vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: accountCurrentness });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
-        if (url.endsWith('/list')) return { status: 200, data: { rows: [{ project: portableProject, revision: 3, content: { t: 'plain', v: portableValue } }] } };
+        if (url.endsWith('/list?purpose=all')) return { status: 200, data: { rows: [{ project: portableProject, revision: 3, content: { t: 'plain', v: portableValue } }] } };
         if (url.endsWith('/read')) return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: portableValue } } };
         expect(body).toEqual({ project: portableProject, expectedRevision: 3, content: null });
         return { status: 200, data: { status: 'updated', revision: 4, cursor: 4 } };
@@ -83,6 +83,25 @@ describe('Project Trust Actions through requester CLI composition', () => {
     expect(await owner.execute('projects.trust.revoke', { project, expectedRevision: 3, expectedEffectDigest: 'reviewed' }, context))
       .toEqual({ ok: true, result: { project, status: 'removed' } });
   });
+  it('lists and withdraws a Project with only Workflow approvals using its qualified ID', async () => {
+    const post = networkBoundary();
+    const workflow = { project, purpose: 'workflows', revision: 3, content: { t: 'plain', v: {
+      project, digestsByPath: { '.happier/workflows/suite.yaml': 'a'.repeat(64) },
+    } } };
+    post.mockImplementation(async (url, body) => {
+      if (url.endsWith('/list?purpose=all')) return { status: 200, data: { rows: [workflow] } };
+      if (url.endsWith('/read')) return { status: 200, data: { status: 'absent' } };
+      expect(body).toEqual({ project, expectedRevision: 'absent', content: null });
+      return { status: 200, data: { status: 'updated', revision: 4, cursor: 4 } };
+    });
+    const owner = executor();
+    expect(await owner.execute('projects.trust.list', {}, context)).toEqual({ ok: true, result: { trust: [
+      { project, purpose: 'workflows', revision: 3 },
+    ] } });
+    expect(await owner.execute('projects.trust.revoke', { project }, context))
+      .toEqual({ ok: true, result: { project, status: 'removed' } });
+  });
+
   it('refuses missing requester credentials and another Home without reading Trust', async () => {
     const post = networkBoundary();
     expect(await executor(false).execute('projects.trust.list', {}, context)).toMatchObject({ ok: false, errorCode: 'project_trust_access_denied' });

@@ -38,11 +38,6 @@ function createParams() {
           retryAfterMs: null,
           quotaScope: 'account',
           recoverability: 'wait',
-          connectedService: {
-            serviceId: 'openai-codex',
-            groupId: 'codex-main',
-            profileId: null,
-          },
         },
       },
     }),
@@ -224,26 +219,35 @@ describe('createBackoffSessionUsageLimitRecoveryControlAdapter', () => {
     expect(result).toMatchObject({ ok: true, status: 'ready' });
   });
 
-  it('preserves group identity when the latest issue omits profileId', async () => {
+  it('preserves the daemon-owned pool wait when the latest issue omits profileId', async () => {
     const adapter = createBackoffSessionUsageLimitRecoveryControlAdapter({
       providerId: 'codex',
       defaultNativeServiceId: 'openai-codex',
       nowMs: () => 1_700_000_000_000,
     });
 
-    const result = await adapter.checkNow?.(createParams());
+    const params = createParams();
+    params.rawSession.lastRuntimeIssue!.usageLimit!.connectedService = {
+      serviceId: 'happier.agent.codex/openai-codex', groupId: 'codex-main', profileId: null,
+    };
+    const selectedAuth = { kind: 'group', serviceId: 'happier.agent.codex/openai-codex', groupId: 'codex-main', profileId: null } as const;
+    await expect(adapter.checkNow?.(params)).resolves.toMatchObject({
+      ok: false, errorCode: 'session_usage_limit_recovery_control_inactive',
+    });
+    const result = await adapter.checkNow?.({
+      ...params,
+      metadata: { sessionUsageLimitRecoveryV1: {
+        ...createWaitingIntent(), selectedAuth, runtimeAuthRecoveryAttemptId: 'pool-attempt',
+      } },
+    });
 
     expect(result).toMatchObject({
       ok: true,
       status: 'waiting',
       metadata: {
         sessionUsageLimitRecoveryV1: {
-          selectedAuth: {
-            kind: 'group',
-            serviceId: 'happier.agent.codex/openai-codex',
-            groupId: 'codex-main',
-            profileId: null,
-          },
+          selectedAuth,
+          runtimeAuthRecoveryAttemptId: 'pool-attempt',
         },
       },
     });

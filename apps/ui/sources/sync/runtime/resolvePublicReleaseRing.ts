@@ -12,11 +12,16 @@ import { config } from '@/config';
 import { resolveAppVariant } from '@/sync/runtime/appVariant';
 
 export function resolvePreferredPublicReleaseRingIdForApp(params: Readonly<{
+    /** The channel this build is published on; a hosted App's image has the production identity on every channel. */
+    releaseChannel?: string;
     identityVariant?: string | null;
     variant: string | null | undefined;
     envAppEnv?: string;
     envExpoPublicAppEnv?: string;
 }>): PublicReleaseRingId {
+    const releaseChannelRingId = normalizePublicReleaseRingId(params.releaseChannel ?? '');
+    if (releaseChannelRingId) return releaseChannelRingId;
+
     const identityRingId = normalizeReleaseRingId(params.identityVariant ?? '');
     if (identityRingId) {
         return resolvePublicReleaseRingIdForAnyRingId(identityRingId);
@@ -45,6 +50,7 @@ export function resolvePreferredPublicReleaseRingIdForApp(params: Readonly<{
 
 export function resolvePreferredPublicReleaseRingIdForCurrentApp(): PublicReleaseRingId {
     return resolvePreferredPublicReleaseRingIdForApp({
+        releaseChannel: process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL,
         identityVariant: config.identityVariant,
         variant: config.variant,
         envAppEnv: process.env.APP_ENV,
@@ -53,6 +59,7 @@ export function resolvePreferredPublicReleaseRingIdForCurrentApp(): PublicReleas
 }
 
 export function resolvePreferredPublicReleaseRingLabelForApp(params: Readonly<{
+    releaseChannel?: string;
     identityVariant?: string | null;
     variant: string | null | undefined;
     envAppEnv?: string;
@@ -63,6 +70,7 @@ export function resolvePreferredPublicReleaseRingLabelForApp(params: Readonly<{
 
 export function resolvePreferredPublicReleaseRingLabelForCurrentApp(): PublicReleaseRingLabel {
     return resolvePreferredPublicReleaseRingLabelForApp({
+        releaseChannel: process.env.EXPO_PUBLIC_HAPPIER_RELEASE_CHANNEL,
         identityVariant: config.identityVariant,
         variant: config.variant,
         envAppEnv: process.env.APP_ENV,

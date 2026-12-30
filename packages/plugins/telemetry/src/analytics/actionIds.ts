@@ -1,4 +1,4 @@
-import { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { TELEMETRY_EVENTS_BOT_TRAFFIC_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';
 
 export const analyticsReadActionIds = {
     webVitals: 'events/web-vitals',

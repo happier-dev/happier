@@ -14,6 +14,7 @@ import { t, type TranslationKey } from '@/text';
 import type { SessionListQueryPresentation } from '@/sync/domains/session/listing/sessionListIndexPresentation';
 import type { SessionListViewContext, SessionListViewFilters } from './search/sessionListViewFilters';
 import {
+    hasSessionListHomeSelectionGap,
     resolveSessionListViewEmptyState,
     sessionListSubjectCopyKey,
     type SessionListViewEmptyStateAction,
@@ -75,7 +76,8 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const phoneTabShell = usePhoneTabNavRow() !== null;
     const presented = useLayoutPresentationActive();
     const failed = props.presentation.kind === 'partial' || props.presentation.kind === 'error';
-    const canShowHomeRecovery = !props.source && props.presentation.kind !== 'initial_loading'
+    const homeSelectionGap = hasSessionListHomeSelectionGap(props.presentation);
+    const canShowHomeRecovery = !props.source && !homeSelectionGap && props.presentation.kind !== 'initial_loading'
         && (failed || props.visibleSessionCount === 0);
     const homeUnreachable = useFailureExplainedByUnreachableHome(
         canShowHomeRecovery ? props.selectedHomeServerIds ?? NO_HOMES : NO_HOMES,
@@ -100,9 +102,10 @@ export const SessionListViewEmptyState = React.memo((props: SessionListViewEmpty
     const action = resolveAction(model.action, props);
     const label = action ? t(action.titleKey) : null;
     const title = props.source?.title ?? ('titleParams' in model ? t(model.titleKey, model.titleParams) : t(model.titleKey));
-    const affectedHomes = !props.source && model.action === 'retry' && props.presentation.kind === 'partial'
+    const affectedHomes = !props.source && props.presentation.kind === 'partial'
         ? props.presentation.unavailableHomes
-            .filter(home => home.reason === 'offline' || home.reason === 'error')
+            .filter(home => homeSelectionGap ? home.reason === 'not_selected'
+                : model.action === 'retry' && (home.reason === 'offline' || home.reason === 'error'))
             .map(({ serverId }) => resolveHomeDisplayLabel(getServerProfileById(serverId), serverId))
         : [];
     const lineTitle = [...(props.source ? [props.source.label] : affectedHomes), title].join(' · ');

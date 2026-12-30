@@ -1,10 +1,10 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, pressTestInstance, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createMachineFixture, pressTestInstance, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { createSkillsSurfaceHarness, createSkillsSurfaceItem as skill, createSkillsSurfaceLibrary as library } from '@/dev/testkit/harness/skillsSurfaceHarness';
+import { createSeededSkillsHome, createSkillsSurfaceHarness, createSkillsSurfaceItem as skill, createSkillsSurfaceLibrary as library } from '@/dev/testkit/harness/skillsSurfaceHarness';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn() }));
 // Only the remote Machine transport is replaced; projection parsing, publication and reach stay real.
@@ -21,7 +21,7 @@ vi.mock('@/components/atmosphere/glyph/glyphAtlas.native', async () => ({
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 installDisconnectedServerSocketBoundary();
 const { SkillsHomepage } = await import('./SkillsHomepage');
-const { SkillsList } = await import('./SkillsRail');
+const { SkillsList, SkillsRail } = await import('./SkillsRail');
 const { resetPromptLibraryCatalogEngineForTests } = await import('@/sync/engine/settings/promptLibraryCatalogEngine');
 const { applyPromptLibraryCatalogSnapshot, resetPromptLibraryCatalogSnapshotsForTests } = await import('@/sync/store/settings/promptLibraryCatalogSnapshot');
 const { loadDaemonMergedProjectionCacheEntry, clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
@@ -138,6 +138,26 @@ it('keeps the reach legend through refresh, names the offline Machine, and route
         await screen.update(<SkillsHomepage library={library(items, { status: 'loading', stale: true })} />);
         expect(screen.findByTestId('skills.home.legend')).not.toBeNull();
         expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
+it('retains the reach and saved skills with Retry when the library refresh fails', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-home-refresh-failure.test');
+    try {
+        const items = [skill('update', { upstream: { state: 'update_available' } })];
+        const retry = vi.fn();
+        const screen = await renderScreen(<SkillsHomepage library={library(items)} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull());
+
+        await screen.update(<SkillsHomepage library={library(items, { status: 'unavailable', errorCode: 'skill_content_unavailable', retry })} />);
+        expect(screen.findByTestId('skills.home.legend')).not.toBeNull();
+        expect(screen.findByTestId('skills.home.needs.update')).not.toBeNull();
+        expect(screen.findByTestId('skills.home.error')).not.toBeNull();
+        await act(async () => screen.pressByTestId('skills.home.error-action'));
+        expect(retry).toHaveBeenCalledOnce();
+
+        await screen.update(<SkillsHomepage library={library(items)} />);
+        expect(screen.findByTestId('skills.home.error')).toBeNull();
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
@@ -323,5 +343,28 @@ it('shows a few addable skills found on the machines from the last known scan, w
         expect(Modal.show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ params: expect.objectContaining({ modeKey: 'write' }) }) }));
         expect(screen.getTextContent()).toContain('5 skills are already on your machines');
         expect(screen.findByTestId('skills.home.found.grill-me')).not.toBeNull();
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
+it('opens the full Skill library from All skills on a Machine', async () => {
+    const { MachineCapabilitiesSection } = await import('@/components/machines/page/MachineCapabilitiesSection');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const home = await createSeededSkillsHome('https://machine-all-skills.test', {
+        skills: ['alpha', 'beta', 'delta', 'epsilon', 'omega-off'].map(id => ({ id })),
+    });
+    try {
+        await publishMachineInventoryForTest(home.storage.getState().settingsScope!, [
+            createMachineFixture({ id: 'nl2', active: true, activeAt: Date.now() }),
+        ]);
+        const screen = await renderScreen(<MachineCapabilitiesSection machineId="nl2" machineName="Studio" />);
+        await vi.waitFor(() => expect(screen.findByTestId('machine-page-capabilities.skills.all')).not.toBeNull());
+        expect(screen.findByTestId('machine-page-capabilities.skills.row.omega-off')).toBeNull();
+        await screen.pressByTestIdAsync('machine-page-capabilities.skills.all');
+        expect(navigation.push).toHaveBeenLastCalledWith('/settings/skills');
+        await screen.update(<SkillsRail variant="page" />);
+        await vi.waitFor(() => {
+            const off = screen.findByTestId('skills.rail.group.off');
+            expect(off?.findAllByProps({ testID: 'skills.rail.row.omega-off' }).length ?? 0).toBeGreaterThan(0);
+        });
     } finally { await standardCleanup(); await home.dispose(); }
 });

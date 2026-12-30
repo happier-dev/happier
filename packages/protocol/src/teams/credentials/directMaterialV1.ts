@@ -1,3 +1,4 @@
+import { SignedBrokerPermissionV1Schema } from '../../broker/brokerPermissionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
@@ -19,6 +20,7 @@ import {
   QualifiedConnectedAccountCredentialPayloadV1Schema,
   type QualifiedConnectedAccountCredentialPayloadV1,
 } from '../../connect/qualifiedConnectedAccountContentEnvelope.js';
+import { QualifiedConnectedAccountRefSchema } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import { StrictJsonValueSchema, type JsonValue } from '../../json/strictJsonValue.js';
 import { PluginContributionIdentityV1Schema, type PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
@@ -200,7 +202,7 @@ export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z
   v: z.literal(1),
   domain: z.literal('happier.team-credential-direct-material'),
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   recipientAccountId: BoundedIdentitySchema,
@@ -209,6 +211,14 @@ export const TeamCredentialDirectMaterialPayloadV1Schema = lazyZodSchema(() => z
   material: z.union([ConnectedAccountMaterialSchema, ProviderMaterialSchema]),
 }));
 export type TeamCredentialDirectMaterialPayloadV1 = z.infer<typeof TeamCredentialDirectMaterialPayloadV1Schema>;
+
+export const TeamCredentialBrokerPermissionStoredV1Schema = lazyZodSchema(() => z.extend(SignedBrokerPermissionV1Schema, {
+  t: z.literal('broker_permission'),
+  ending: z.optional(z.literal(true)),
+  // Home-owned pin for a verified Plain source; the upsert rejects client-supplied values.
+  ownerSigningPublicKey: z.optional(z.string().check(z.minLength(1))),
+}));
+export type TeamCredentialBrokerPermissionStoredV1 = z.infer<typeof TeamCredentialBrokerPermissionStoredV1Schema>;
 
 export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.discriminatedUnion('t', [
   z.strictObject({
@@ -242,16 +252,36 @@ export const TeamCredentialDirectMaterialStoredV1Schema = lazyZodSchema(() => z.
       }
     }, 'Expected a canonical X-Wing box')),
   }),
-]));
+  TeamCredentialBrokerPermissionStoredV1Schema,
+]).check(z.refine(stored => stored.t !== 'broker_permission' || stored.permission.subject.kind === 'person')));
 export type TeamCredentialDirectMaterialStoredV1 = z.infer<typeof TeamCredentialDirectMaterialStoredV1Schema>;
+
+export const TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/teams/:teamId/credential-resources/:resourceId/direct-material';
+export const ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1 = '/v2/credential-resources/:resourceId/direct-material';
 
 export const TeamCredentialDirectMaterialRouteParamsV1Schema = lazyZodSchema(() => z.strictObject({
   teamId: BoundedIdentitySchema,
   resourceId: BoundedIdentitySchema,
 }));
 
+export const AccountCredentialDirectMaterialRouteParamsV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceId: BoundedIdentitySchema,
+}));
+
+export function teamCredentialDirectMaterialPathV1(params: Readonly<{ teamId: string | null; resourceId: string }>): string {
+  const resourceId = encodeURIComponent(params.resourceId);
+  return params.teamId === null
+    ? ACCOUNT_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1.replace(':resourceId', resourceId)
+    : TEAM_CREDENTIAL_DIRECT_MATERIAL_HTTP_PATH_V1.replace(':resourceId', resourceId).replace(':teamId', encodeURIComponent(params.teamId));
+}
+
 export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() => z.discriminatedUnion('view', [
   z.strictObject({ view: z.literal('readiness') }),
+  z.strictObject({
+    view: z.literal('broker-permission-preparation'),
+    cursor: z.optional(BoundedIdentitySchema),
+  }),
+  z.strictObject({ view: z.literal('broker-permission') }),
   z.strictObject({
     view: z.literal('preparation'),
     sourceMemberKey: SourceVersionSchema,
@@ -262,6 +292,27 @@ export const TeamCredentialDirectMaterialReadQueryV1Schema = lazyZodSchema(() =>
     cursor: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(512))),
   }),
 ]));
+
+export const TeamCredentialBrokerPermissionPreparationV1Schema = lazyZodSchema(() => z.strictObject({
+  resourceRevision: z.number().check(z.int(), z.nonnegative()),
+  sourceMemberKey: SourceVersionSchema,
+  sourceVersion: SourceVersionSchema,
+  recipients: z.array(z.strictObject({
+    accountId: BoundedIdentitySchema,
+    signingPublicKey: z.string().check(z.minLength(1)),
+    fingerprint: SourceVersionSchema,
+    recipientMode: z.enum(['plain', 'e2ee']),
+    previous: z.nullable(TeamCredentialBrokerPermissionStoredV1Schema),
+    storedSourceVersion: z.nullable(SourceVersionSchema),
+  })),
+  nextCursor: z.nullable(BoundedIdentitySchema),
+}));
+
+export const TeamCredentialBrokerPermissionReadV1Schema = lazyZodSchema(() => z.strictObject({
+  account: asProtocolZod(QualifiedConnectedAccountRefSchema),
+  ownerSigningPublicKey: z.string().check(z.minLength(1)),
+  stored: TeamCredentialBrokerPermissionStoredV1Schema,
+}));
 
 export const TeamCredentialDirectMaterialConsumerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   TeamCredentialActionOperationConsumerV1Schema,
@@ -311,7 +362,7 @@ export type TeamCredentialDirectMaterialOpenRequestV1 = z.infer<
 
 const TeamCredentialDirectMaterialExpectedV1Schema = lazyZodSchema(() => z.strictObject({
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   recipientAccountId: BoundedIdentitySchema,
@@ -327,7 +378,7 @@ export const TeamCredentialDirectMaterialMineResponseV1Schema = lazyZodSchema(()
     expected: TeamCredentialDirectMaterialExpectedV1Schema,
     /** Admission-owned structural identity only; private labels never enter direct-material delivery. */
     admittedResource: z.optional(z.strictObject({
-      teamId: BoundedIdentitySchema,
+      teamId: z.nullable(BoundedIdentitySchema),
     })),
   }),
   z.strictObject({
@@ -358,7 +409,7 @@ export const TeamCredentialDirectMaterialPreparationRecipientV1Schema = lazyZodS
 
 export const TeamCredentialDirectMaterialPreparationResponseV1Schema = lazyZodSchema(() => z.strictObject({
   homeServerIdentityId: BoundedIdentitySchema,
-  teamId: BoundedIdentitySchema,
+  teamId: z.nullable(BoundedIdentitySchema),
   resourceId: BoundedIdentitySchema,
   resourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,
@@ -417,7 +468,7 @@ export const TeamCredentialDirectMaterialUpsertResponseV1Schema = lazyZodSchema(
       status: z.literal('unavailable'),
       recipientAccountId: BoundedIdentitySchema,
       sourceMemberKey: SourceVersionSchema,
-      reason: DirectMaterialUnavailableReasonSchema,
+      reason: z.union([DirectMaterialUnavailableReasonSchema, z.literal('broker_operation_unavailable')]),
     }),
   ])).check(z.maxLength(100)),
 }));

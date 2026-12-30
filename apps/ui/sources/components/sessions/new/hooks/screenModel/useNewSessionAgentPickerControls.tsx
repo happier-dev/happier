@@ -61,6 +61,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
     selectedBackendEntry: ResolvedBackendCatalogEntry | null;
     selectedBackendTargetKey: string;
     selectedRuntimeDescriptor?: RuntimeDescriptorV1 | null;
+    allowSelectedAutomaticModel?: boolean;
+    selectedModelDiscovery?: NewSessionEngineOptionDetailProps['modelDiscovery'];
     setBackendTarget: React.Dispatch<React.SetStateAction<PersistedBackendTargetRefV2>>;
     modelMode: ModelMode;
     modelSelection?: Parameters<typeof useNewSessionAgentPickerEngineSelectionState>[0]['modelSelection'];
@@ -263,6 +265,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         selectedPath: params.selectedPath,
         selectedBackendTargetKey,
         selectedRuntimeDescriptor: params.selectedRuntimeDescriptor,
+        allowSelectedAutomaticModel: params.allowSelectedAutomaticModel,
+        selectedModelDiscovery: params.selectedModelDiscovery,
         selectedModelId: String(params.modelMode),
         selectedModelSelection: params.modelSelection ?? null,
         refreshProbe: params.refreshProbe,
@@ -325,6 +329,8 @@ export function useNewSessionAgentPickerControls(params: Readonly<{
         params.includeSelectedConfiguredDefaultModel,
         params.selectedConnectedServices,
         params.selectedRuntimeDescriptor,
+        params.allowSelectedAutomaticModel,
+        params.selectedModelDiscovery,
         params.refreshProbe,
         params.resolvedBackendEntries,
         params.machineAllowedAgentIds,

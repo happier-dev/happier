@@ -1,4 +1,4 @@
-import { isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { hasApiTokenGrantLimitsV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, type AccountApiTokenSummaryV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import type { ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -6,6 +6,7 @@ import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/mode
 
 import { t, type TranslationKeyNoParams } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 
 import type { ApiTokenSettingsToken } from './apiTokenSettingsController';
 
@@ -111,6 +112,7 @@ export function resolveApiTokenOperationErrorMessageKey(error: unknown, operatio
     if (error === 'api_token_required') return 'approvalProfileConnections.failure.connectionGone';
     if (error === 'credential_authentication_evidence_limit') return 'settingsApiTokens.unattended.evidenceLimit';
     if (error === 'credential_authentication_evidence_unavailable') return 'settingsApiTokens.unattended.evidenceUnavailable';
+    if (error === 'team_authentication_required') return 'settingsApiTokens.unattended.teamSignInNeeded';
     if (error === 'outcome_unknown') {
         return operation === 'create'
             ? 'settingsApiTokens.encryption.outcomeUnknown'
@@ -202,7 +204,7 @@ export function buildApiTokenAccessSummaryParts(params: Readonly<{
             ...grant.actions.ids.map((id) => params.names.actionName(id) ?? id),
         ];
         parts.push({ kind: 'actions', names: names.slice(0, 2), more: Math.max(0, names.length - 2) });
-    } else if (isApiTokenGrantRestrictedV1(grant) || grant.approve || grant.origins.length > 0) {
+    } else if (hasApiTokenGrantLimitsV1(grant) || grant.origins.length > 0) {
         parts.push({ kind: 'allActions' });
     } else {
         parts.push({ kind: 'full' });
@@ -278,6 +280,27 @@ export function formatApiTokenAccessSummaryPart(part: ApiTokenAccessSummaryPart)
                 ? t('settingsApiTokens.summary.expired', { date: formatSummaryDate(part.at) })
                 : t('settingsApiTokens.summary.expires', { date: formatSummaryDate(part.at) });
     }
+}
+
+/**
+ * A token's list row: what it can do, then its expiry while that needs attention, else when it was last used. The record
+ * page has the exact dates.
+ */
+export function formatApiTokenRowSummary(params: Parameters<typeof buildApiTokenAccessSummaryParts>[0] & Readonly<{
+    token: Pick<AccountApiTokenSummaryV1, 'lastUsedAt'>;
+    /** The clock of the age itself; `nowMs` only moves with an expiry. */
+    usedNowMs: number;
+}>): string {
+    const { token, nowMs } = params;
+    const used = token.lastUsedAt ? t('apiTokenRecord.used', { when: formatRelativeTimeShort(Date.parse(token.lastUsedAt), params.usedNowMs) }) : '';
+    // An expired key reaches nothing, so its row says that instead of an access it no longer has.
+    if (token.expiresAt && Date.parse(token.expiresAt) <= nowMs) return [t('settingsApiTokens.status.expired'), used].filter(Boolean).join(' · ');
+    const parts = buildApiTokenAccessSummaryParts(params);
+    if (token.expiresAt && Date.parse(token.expiresAt) - nowMs <= API_TOKEN_EXPIRING_WINDOW_MS) return formatApiTokenAccessSummary(parts);
+    return [
+        formatApiTokenAccessSummary(parts.filter((part) => part.kind !== 'expiry')),
+        used,
+    ].filter(Boolean).join(' · ');
 }
 
 export function formatApiTokenAccessSummary(parts: readonly ApiTokenAccessSummaryPart[]): string {

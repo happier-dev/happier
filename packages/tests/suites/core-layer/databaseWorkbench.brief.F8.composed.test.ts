@@ -11,6 +11,7 @@ import { ProjectRepositoryObservationV1Schema } from '@happier-dev/protocol/work
 import { SessionTranscriptGetResultSchema } from '@happier-dev/protocol/actions/specs/session/transcript';
 import { SessionInputHandoffInputV1Schema, SessionInputHandoffResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputHandoffV1';
 import { readSessionInputForgeEvidenceAttachmentV1 } from '@happier-dev/protocol/sessions/messages/sessionInputForgeEvidenceV1';
+import { readSessionInputForgeEvidenceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { SessionInputResultGetResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputResultV1';
 import { SessionArchiveActionResultV1Schema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionPendingWithdrawResultV1Schema } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
@@ -42,6 +43,7 @@ import { FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS } from '../../src/testkit/fakeClaude
 import { createIsolatedFakeClaudeControlShim } from '../../src/testkit/fakeClaude';
 import { releaseFakeClaudeRuntimeContinuityTurn, waitForFakeClaudeRuntimeContinuityEffect } from '../../src/testkit/providers/fakeClaudeContinuity';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
@@ -252,7 +254,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
 
       // Select the real workload through source-owned detail, not a synthetic
       // finding or a direct call to the brief builder.
-      let selected: { input: ReturnType<typeof DatabaseFindingReadInputV1Schema.parse>;
+      let selected: { input: ReturnType<typeof DatabaseFindingReadInputV1Schema.parse>; statement: string;
         baseline: ReturnType<typeof DatabaseFindingBaselineV1Schema.parse> } | undefined;
       for (const entry of listed.findings) {
         const input = DatabaseFindingReadInputV1Schema.parse({ target, request, recordKey: entry.recordKey });
@@ -263,7 +265,7 @@ it('P4-F8-known-good-brief-delivery', async () => {
         expect(JSON.stringify(detail)).not.toContain(secret);
         if (!detail.finding.normalizedShape?.includes('dbw_f8_workload') || !/sum/iu.test(detail.finding.normalizedShape)) continue;
         expect(entry.reason).toBe('slow');
-        selected = { input, baseline: DatabaseFindingBaselineV1Schema.parse({ ...listed.observation,
+        selected = { input, statement: detail.finding.normalizedShape, baseline: DatabaseFindingBaselineV1Schema.parse({ ...listed.observation,
           summary: entry.summary, basis: detail.finding.verification.basis }) };
         break;
       }
@@ -512,6 +514,11 @@ it('P4-F8-known-good-brief-delivery', async () => {
       expect(replay).toMatchObject({ kind: 'sendResult', result: { status: 'alreadyAccepted', localId } });
       const messages = await deliveredMessages();
       expect(messages).toHaveLength(1);
+      const { raw } = messages[0]!;
+      const evidence = readSessionInputForgeEvidenceV1(isRecord(raw) ? raw.meta : undefined);
+      expect(evidence?.items.map(item => JSON.parse(item.text))).toContainEqual(expect.objectContaining({
+        currentDetail: expect.objectContaining({ normalizedShape: selected.statement }),
+      }));
       expect(JSON.stringify(messages)).not.toContain(secret);
       expect(JSON.stringify(messages).includes(fixture.postgres.selectedDatabaseUrl), 'The Session must omit the target URL').toBe(false);
 
@@ -576,15 +583,16 @@ it('P4-F8-known-good-brief-delivery', async () => {
       expect((await sessionUserMessages()).some(item => item.text?.includes('F8_OFFLINE_BRIEF'))).toBe(false);
       console.info('P4-F8-offline-withdraw passed');
 
-      const beforeArchive = await sessionUserMessages();
       const archive = await fixture.owner.execute('session.archive', { sessionId: session.sessionId });
       if (!archive.ok) throw new Error(`F8 archive setup refused (${archive.errorCode})`);
       expect(SessionArchiveActionResultV1Schema.parse(archive.result))
         .toMatchObject({ success: true, sessionId: session.sessionId });
-      expect(await send({ ...input, idempotencyKey: 'dbw-f8-archived-brief' })).toMatchObject({
-        kind: 'sendResult', result: { status: 'rejected', code: 'session_input_target_unavailable' },
-      });
-      expect(await sessionUserMessages()).toEqual(beforeArchive);
+      const readRecipient = () => fetchSessionV2(fixture.server.baseUrl, fixture.owner.credentials.token, session.sessionId);
+      expect((await readRecipient()).archivedAt).toEqual(expect.any(Number));
+      await queueBrief('F8_REOPENED_BRIEF');
+      await waitFor(async () => (await sessionUserMessages()).filter(item => item.text?.includes('F8_REOPENED_BRIEF')).length === 1,
+        { context: 'A personal Send reopens its archived Session and delivers the brief once', timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS });
+      expect((await readRecipient()).archivedAt).toBeNull();
     } finally {
       await ui.close();
     }
@@ -619,29 +627,30 @@ it('P4-F8 composes a selected statement finding when Side Chat cannot claim the 
     if (!build.ok) throw new Error(`F8 finding brief refused (${build.errorCode})`);
     const built = DatabaseFindingBriefBuildResultV1Schema.parse(build.result);
     if (!built.ok) throw new Error(`F8 finding brief unavailable (${built.code})`);
-    const [{ connectUiActionClient }, { captureActiveServerAccountScopeLifetime }, { createSessionSelectionPageReader },
-      { createSideChatPresentation }, { registerSideChatActionOwner }, { claimSideChatCurrentUiRoute }, { sync },
-      { loadDaemonMergedProjectionCacheEntry }, { COMPOSER_HOST_PROJECTION_SECTIONS },
-      { composerAttachmentDraftToView }, { createDatabaseBriefHandoffControl }] = await Promise.all([
-      import('@happier-tests/ui-action-client'),
-      import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
-      import('../../../../apps/ui/sources/components/sessions/selection/readSessionSelectionPage'),
-      import('../../../../apps/ui/sources/components/sessions/sideChat/sideChatPresentation'),
-      import('../../../../apps/ui/sources/components/sessions/sideChat/sideChatActionOwner'),
-      import('../../../../apps/ui/sources/components/appShell/currentUiContext/sideChatCurrentUiRoute'),
-      import('../../../../apps/ui/sources/sync/sync'),
-      import('../../../../apps/ui/sources/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
-      import('../../../../apps/ui/sources/sync/domains/plugins/ui/projectionSections'),
-      import('../../../../apps/ui/sources/components/sessions/composer/composerScopeAdapters'),
-      import('../../../plugins/database-workbench/src/insights/findingBrief'),
-    ]);
+    const { connectUiActionClient } = await import('@happier-tests/ui-action-client');
     const ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: fixture.owner.uiCredentials });
     try {
+      await waitFor(() => ui.isAccountReady(), { context: 'F8 picker UI Account is ready' });
+      const [{ captureActiveServerAccountScopeLifetime }, { createSessionSelectionPageReader },
+        { createSideChatPresentation }, { registerSideChatActionOwner }, { claimSideChatCurrentUiRoute },
+        { loadDaemonMergedProjectionCacheEntry }, { COMPOSER_HOST_PROJECTION_SECTIONS },
+        { composerAttachmentDraftToView }, { createDatabaseBriefHandoffControl }] = await Promise.all([
+        import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope'),
+        import('../../../../apps/ui/sources/components/sessions/selection/readSessionSelectionPage'),
+        import('../../../../apps/ui/sources/components/sessions/sideChat/sideChatPresentation'),
+        import('../../../../apps/ui/sources/components/sessions/sideChat/sideChatActionOwner'),
+        import('../../../../apps/ui/sources/components/appShell/currentUiContext/sideChatCurrentUiRoute'),
+        import('../../../../apps/ui/sources/agents/backendCatalog/loadDaemonMergedProjectionInputs'),
+        import('../../../../apps/ui/sources/sync/domains/plugins/ui/projectionSections'),
+        import('../../../../apps/ui/sources/components/sessions/composer/composerScopeAdapters'),
+        import('../../../plugins/database-workbench/src/insights/findingBrief'),
+      ]);
+      const { sync } = await import('../../../../apps/ui/sources/sync/sync');
       const lifetime = captureActiveServerAccountScopeLifetime();
       if (!lifetime) throw new Error('F8 recipient Account scope unavailable');
       const { scope } = lifetime;
       const signal = new AbortController().signal;
-      const page = await createSessionSelectionPageReader(scope, { workspace: 'any' })(null, signal);
+      const page = await createSessionSelectionPageReader(scope, { workspace: 'any' }).read(null, signal);
       const recipient = page.rows.find(row => row.address.sessionId === sessionId);
       if (!recipient) throw new Error('F8 enrolled Session is missing from the writable picker');
       const catalog = await loadDaemonMergedProjectionCacheEntry({

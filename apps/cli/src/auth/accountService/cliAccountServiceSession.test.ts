@@ -2,7 +2,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, wri
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 
@@ -16,6 +16,7 @@ const roots: string[] = [];
 const posixOnly = process.platform !== 'win32';
 
 afterEach(async () => {
+  vi.unstubAllEnvs();
   await Promise.all(roots.splice(0).map(async (root) => {
     await rm(root, { recursive: true, force: true });
   }));
@@ -68,16 +69,89 @@ async function settleLateCompletion(): Promise<void> {
 }
 
 describe('CLI Account Service session owner', () => {
-  it('locked policy admits its endpoint, rejects alternate selection, and retains the prior selection after policy removal', async () => {
+  it('keeps the saved choice on cancellation and commits a completed sign-in at the locked service', async () => {
     const happyHomeDir = await createHome();
+    const saved = service();
+    const policyService = service({
+      endpoint: 'https://company.example.test',
+      canonicalServerUrl: 'https://company.example.test',
+      serverIdentityId: 'srv_company',
+    });
+    const savedCredential = { token: 'saved-service-credential' };
     const unlocked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
-    await unlocked.selectService(service());
+    await unlocked.selectService(saved);
+    await unlocked.replaceCredential({ service: saved, credential: savedCredential });
+
     const organizationPolicy = parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","accountService":{"url":"https://company.example.test","locked":true}}');
     const locked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
     await expect(locked.readSelection()).resolves.toBeNull();
-    await expect(locked.selectService(service())).rejects.toThrow('organization_policy_locked');
-    await expect(unlocked.readSelection()).resolves.toMatchObject({ endpoint: 'https://accounts.example.test' });
-    await expect(locked.selectService(service({ endpoint: 'https://company.example.test', canonicalServerUrl: 'https://company.example.test', serverIdentityId: 'srv_company' }))).resolves.toMatchObject({ endpoint: 'https://company.example.test' });
+    await expect(locked.selectService(saved)).rejects.toThrow('organization_policy_locked');
+    await locked.selectService(policyService);
+    await expect(locked.readCredential(policyService)).resolves.toBeNull();
+
+    const controller = new AbortController();
+    await expect(locked.authenticate({
+      service: policyService,
+      signal: controller.signal,
+      timeoutMs: 1000,
+      acquireCredential: async () => {
+        controller.abort();
+        return { token: 'late-policy-service-credential' };
+      },
+    })).resolves.toEqual({ kind: 'cancelled' });
+    const reopened = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+    await expect(reopened.readSelection()).resolves.toMatchObject({ endpoint: saved.endpoint });
+    await expect(reopened.readCredential(saved)).resolves.toEqual(savedCredential);
+
+    await expect(locked.authenticate({
+      service: policyService,
+      timeoutMs: 1000,
+      acquireCredential: async () => ({ token: 'policy-service-credential' }),
+    })).resolves.toMatchObject({ kind: 'authenticated' });
+    const afterSignIn = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+    await expect(afterSignIn.readSelection()).resolves.toEqual(selectionAuthority(policyService));
+    await expect(afterSignIn.readCredential(policyService)).resolves.toEqual({ token: 'policy-service-credential' });
+    await expect(reopened.readCredential(saved)).resolves.toBeNull();
+  });
+
+  it('refreshes the identity and canonical address of the saved policy endpoint', async () => {
+    const happyHomeDir = await createHome();
+    const saved = service();
+    const refreshed = service({ serverIdentityId: 'srv_renewed', canonicalServerUrl: 'https://canonical.accounts.example.test' });
+    const organizationPolicy = parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","accountService":{"url":"https://accounts.example.test","locked":true}}');
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+    await owner.selectService(saved);
+    await owner.replaceCredential({ service: saved, credential: { token: 'old-sign-in' } });
+
+    await owner.selectService(refreshed);
+    await expect(owner.readSelection()).resolves.toEqual(selectionAuthority(refreshed));
+    await expect(owner.readCredential(refreshed)).resolves.toBeNull();
+  });
+
+  it('leaves the hidden sign-in intact when signing out under the lock', async () => {
+    const happyHomeDir = await createHome();
+    const unlocked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+    const saved = service();
+    const credential = { token: 'saved-sign-in' };
+    await unlocked.selectService(saved);
+    await unlocked.replaceCredential({ service: saved, credential });
+    const organizationPolicy = parseOrganizationPolicyV1('{"schemaVersion":1,"organization":"Example","accountService":{"url":"https://company.example.test","locked":true}}');
+    const locked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+
+    await expect(locked.readSelection()).resolves.toBeNull();
+    await locked.logout();
+    const reopened = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+    await expect(reopened.readCredential(saved)).resolves.toEqual(credential);
+  });
+
+  it('uses the alpha command name to direct an invalid Account Service address to Home setup', async () => {
+    vi.stubEnv('HAPPIER_CLI_INVOKER_NAME', 'halpha');
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir: await createHome() });
+
+    await expect(owner.selectService(service({ endpoint: 'http://accounts.example.test' }))).rejects.toMatchObject({
+      code: 'account_service_invalid_selection',
+      message: expect.stringContaining('halpha setup --home-url'),
+    });
   });
 
   it('invalid policy refuses Account-service selection without writing state', async () => {
@@ -323,6 +397,25 @@ describe('CLI Account Service session owner', () => {
     await expect(readFile(homeCredentialPath, 'utf8')).resolves.toBe('home-token');
     await expect(readFile(legacyHomeCredentialPath, 'utf8')).resolves.toBe('legacy-home-token');
     await expect(readFile(settingsPath, 'utf8')).resolves.toBe('{"servers":{"studio":{}}}');
+  });
+
+  it('remembers explicit sign-out at this service across reopening and clears it on a fresh sign-in', async () => {
+    const happyHomeDir = await createHome();
+    const owner = createCliAccountServiceSessionOwner({ happyHomeDir });
+    const selected = service();
+    await owner.selectService(selected);
+    await owner.rejectCredential(selected);
+    await expect(owner.hasDeliberateSignOut(selected)).resolves.toBe(false);
+    await owner.logout();
+
+    const reopened = createCliAccountServiceSessionOwner({ happyHomeDir });
+    await expect(reopened.hasDeliberateSignOut(selected)).resolves.toBe(true);
+    await expect(reopened.hasDeliberateSignOut({ ...selected, endpoint: selected.endpoint + '/other' })).resolves.toBe(false);
+    await expect(reopened.hasDeliberateSignOut({ ...selected, serverIdentityId: 'srv_other' })).resolves.toBe(false);
+    await reopened.authenticate({
+      service: selected, timeoutMs: 30_000, acquireCredential: async () => ({ token: 'fresh-credential' }),
+    });
+    await expect(reopened.hasDeliberateSignOut(selected)).resolves.toBe(false);
   });
 
   it('clear removes only its dedicated record and cancels pending authentication', async () => {

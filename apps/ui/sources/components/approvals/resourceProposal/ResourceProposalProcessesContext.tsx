@@ -28,7 +28,7 @@ export const ResourceProposalProcessesContext = React.memo(
   function ResourceProposalProcessesContext(
     props: Readonly<{
       machineId: string;
-      serverId: string | null;
+      serverId: string;
       /** Census process refs the proposal itself asks to stop: they are never listed as kept. */
       proposedRefs: ReadonlySet<string>;
       selectedBytes: number;

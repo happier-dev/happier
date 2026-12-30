@@ -4,7 +4,8 @@ import { act } from 'react-test-renderer';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1 } from '@happier-dev/protocol/account/publicProfile';
 import type { PublicProfileMetadataSelectionV1 } from '@happier-dev/protocol/account/publicProfileIntents';
 
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, waitForTestEvent } from '@/dev/testkit';
+import { readProjectSourceAddressMachines } from '@/components/projects/sources/projectSourceAddressMachines';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -86,12 +87,18 @@ describe('PublicProfileDetailsPanel', () => {
 
   it('adds a GitHub address resolved by the App without a Machine or visibility hint', async () => {
     const home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://profile-address.test', accountId: 'owner',
-      accountMode: 'plain' }], route: () => undefined });
+      accountMode: 'plain' }], route: (request) => {
+        if (request.method === 'GET' && request.path === '/v1/machines') return Response.json([]);
+      } });
     const { id: serverId, serverUrl } = home.homes.a!;
     try {
       publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 0 });
-      storage.getState().applyMachines([], true, { sourceServerId: serverId });
-      storage.getState().markMachineListSettled(serverId);
+      const inventory = await waitForTestEvent(
+        storage.subscribe,
+        () => readProjectSourceAddressMachines(serverId),
+        (value) => value.inventoryStatus === 'idle',
+      );
+      expect(inventory.machines).toEqual([]);
       const seen: PublicProfileMetadataSelectionV1[] = [];
       const screen = await renderScreen(<Harness scope={{ serverId, accountId: 'owner' }} onChange={next => seen.push(next)} />);
       await act(async () => {

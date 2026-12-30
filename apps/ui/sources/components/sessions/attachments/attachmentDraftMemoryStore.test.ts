@@ -81,7 +81,7 @@ describe('shared attachment source custody', () => {
                 kind: 'web', file: new File([key], `${key}.txt`, { type: 'text/plain' }),
             } }]);
         }
-        await Promise.all(keys.map(flushAttachmentDraftsForKey));
+        await Promise.all(keys.map(key => flushAttachmentDraftsForKey(key)));
         const countFiles = () => keys.flatMap(readAttachmentDraftsForKey)
             .filter(draft => draft.source.kind === 'web' && draft.source.file instanceof Blob).length;
         const counts = [countFiles()];

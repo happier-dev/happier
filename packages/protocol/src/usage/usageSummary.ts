@@ -158,8 +158,9 @@ function withoutReportIdentities(cost: UsageObservationCost, mode: UsageCostMode
 }
 
 /** Contract an admitted rich query into facts consumed by the presented slices. */
-export function projectUsageAnalyticsSummary(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest): UsageAnalyticsQueryResponse {
-    const projection = projectUsageAnalyticsSummarySteps(value, query);
+export function projectUsageAnalyticsSummary(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest,
+    chartRows?: readonly UsageAnalyticsContribution[]): UsageAnalyticsQueryResponse {
+    const projection = projectUsageAnalyticsSummarySteps(value, query, undefined, undefined, chartRows);
     let next = projection.next();
     while (!next.done) next = projection.next();
     return next.value;
@@ -189,16 +190,18 @@ export function rebaseUsageAnalyticsSummaryEnd(value: UsageAnalyticsQueryRespons
 
 /** Hosts may service I/O between existing calendar and grouped-pricing units without duplicating accounting. */
 export function* projectUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest,
-    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions, shouldYield?: () => boolean):
+    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions, shouldYield?: () => boolean,
+    chartRows?: readonly UsageAnalyticsContribution[]):
     Generator<void, UsageAnalyticsQueryResponse, void> {
     if (!value.contributions) return value;
-    const summary = yield* prepareUsageAnalyticsSummarySteps(value, query, admitted, shouldYield);
+    const summary = yield* prepareUsageAnalyticsSummarySteps(value, query, admitted, shouldYield, chartRows);
     return summary ? projectSummaryFacts(value, summary, query.costMode ?? 'auto') : value;
 }
 
 /** Prepare summary operands for hosts that retain the admitted response until wire delivery. */
 export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest,
-    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions, shouldYield?: () => boolean):
+    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions, shouldYield?: () => boolean,
+    chartRows?: readonly UsageAnalyticsContribution[]):
     Generator<void, UsageAnalyticsSummary | undefined, void> {
     if (value.summary || !value.contributions) return value.summary;
     const mode = query.costMode ?? 'auto';
@@ -210,11 +213,14 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
     const period = endMs === undefined ? undefined : resolveUsageAccountingCalendarPeriod({ accounting: value,
         period: { startMs: query.dateRange ? query.dateRange.startMs : value.coverage?.range.startMs, endMs },
         timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, observationStartMs: observationRange?.startMs });
+    const calendarRows = admitted?.calendarRows ?? rows;
     const calendar = hasUsageAccountingCalendarDemand(query) && period
-        ? (yield* projectUsageAgentAccountingCalendarSteps({ accounting: value, period,
+        ? (yield* projectUsageAgentAccountingCalendarSteps({ accounting: calendarRows === rows ? value : { ...value, contributions: calendarRows }, period,
             timeZoneOffsetMinutes: query.timeZoneOffsetMinutes, costMode: mode }, shouldYield)).projection : undefined;
     if (calendar) yield;
-    const execution = summarizeUsageExecutionSources(rows, { includeContributions: false });
+    const execution = summarizeUsageExecutionSources(rows, { includeContributions: false,
+        ...(chartRows ? { chart: { rows: chartRows,
+            bucketAt: at => resolveUsageBucketBounds(query.granularity, at, query.timeZoneOffsetMinutes) } } : {}) });
     yield;
     const groupedPricing: { pricing?: Record<string, UsagePricingPopulation>; rankedPricing?: RankedPricing; countedPricing?: boolean } =
         query.population === 'public_eligible_personal' ? {} : yield* buildSummaryPricing(value, rows, hasUsageEventCounts(rows) ? admitted : undefined, shouldYield);
@@ -222,7 +228,7 @@ export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
     if (calendar) {
         if (query.population === 'public_eligible_personal') accountingCalendar = { value: calendar };
         else {
-            const grouped = yield* buildUsageSummaryCalendarPricingSteps(calendar, rows, query, groupedPricing.pricing?.totals, shouldYield);
+            const grouped = yield* buildUsageSummaryCalendarPricingSteps(calendar, calendarRows, query, groupedPricing.pricing?.totals, shouldYield);
             accountingCalendar = { value: grouped.value, pricing: grouped.populations };
         }
         yield;

@@ -16,6 +16,7 @@ import { recordStackRuntimeUpdate, readStackRuntimeStateFile } from './utils/sta
 import { startOwnerDaemonLifecycleReconciler } from './utils/dev/daemonLifecycleReconciler.mjs';
 import { syncStackRuntimeDaemonPidFromDaemonState } from './utils/stack/runtime_daemon_state.mjs';
 import { spawnDaemonLikeProcess } from './testkit/core/spawn_daemon_like_process.mjs';
+import { buildStubHappierServerSetSource } from './testkit/core/stub_happier_cli_server_set.mjs';
 
 test('explicit daemon stop survives normal reconciliation; crash recovery and explicit start preserve the server', { timeout: 60_000 }, async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-daemon-stop-hold-', registerCleanup: false });
@@ -74,6 +75,8 @@ test('explicit daemon stop survives normal reconciliation; crash recovery and ex
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnDaemonLikeProcess } from ${JSON.stringify(helperPath)};
+const args = process.argv.slice(2);
+${buildStubHappierServerSetSource()}
 if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
   appendFileSync(${JSON.stringify(birthsPath)}, 'start\\n');
   const cliHomeDir = process.env.HAPPIER_HOME_DIR;
@@ -94,7 +97,7 @@ if (process.argv[2] === 'daemon' && process.argv[3] === 'start') {
   await recordStackRuntimeUpdate(runtimeStatePath, { stackName, processes: {},
     sourceRuntimeLaunch,
     sourceRuntimeIdentities: { daemon: { selected: 'fixture', loaded: 'fixture' } } });
-  const options = { cliBin: cliEntrypoint, cliEntrypoint, cliHomeDir, internalServerUrl: serverUrl,
+  const options = { cliBin: cliEntrypoint, cliEntrypoint, cliHomeDir, internalServerUrl: serverUrl, publicServerUrl: serverUrl,
     runtimeStatePath, stackName, env, isShuttingDown: () => false };
   const births = async () => (await readFile(birthsPath, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).length;
   const serving = async () => {

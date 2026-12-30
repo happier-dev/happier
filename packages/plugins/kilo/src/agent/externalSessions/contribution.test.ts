@@ -304,6 +304,16 @@ describe('registered Kilo JSON history', () => {
     });
   });
 
+  it('preserves partial coverage on a native miss when an active message has no parts', async () => {
+    const f = await fixture();
+    const request = { ...f.request, searchTarget: 'content' as const, searchTerm: 'absent phrase',
+      ripgrep: { run: async () => ({ exitCode: 1, stdout: '', stderr: '' }) },
+    };
+    expect(await f.reader.listCandidates(request)).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'complete' } });
+    await rm(join(f.root, 'part', 'msg_02'), { recursive: true });
+    expect(await f.reader.listCandidates(request)).toMatchObject({ ok: true, value: { candidates: [], contentCoverage: 'partial' } });
+  });
+
   it('reports unknown versions and missing parts as incomplete, and confines ids and symlinks', async () => {
     const f = await fixture();
     await f.put(f.sessionPath, { ...f.data.session, version: '99.0.0' });

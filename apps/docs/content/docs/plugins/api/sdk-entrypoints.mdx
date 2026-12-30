@@ -66,9 +66,11 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk` | Define a plugin and use the root authoring, identity, lifecycle, and error contracts. | `import { definePlugin } from '@happier-dev/plugin-sdk';` |
 | `@happier-dev/plugin-sdk/access-providers` | Access-provider declarations, route and private-network observations, role results, and composable schemas. | `import { defineAccessProviderSchemas } from '@happier-dev/plugin-sdk/access-providers';` |
 | `@happier-dev/plugin-sdk/actions` | Action, tool, command, and action-service contracts. | `import type * as Actions from '@happier-dev/plugin-sdk/actions';` |
+| `@happier-dev/plugin-sdk/actions/design-build-identity` | Read the Design Build Save Action identity in 0.3 development source. | `import { DESIGN_BUILD_SAVE_ACTION_REF_V1 } from '@happier-dev/plugin-sdk/actions/design-build-identity';` |
 | `@happier-dev/plugin-sdk/actions/external-action-limits` | Measure External Action response envelopes and read request limits. | `import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/plugin-sdk/actions/external-action-limits';` |
 | `@happier-dev/plugin-sdk/actions/input-hints` | Resolve Action input fields and normalize values using their field hints. | `import { resolveEffectiveActionInputFields } from '@happier-dev/plugin-sdk/actions/input-hints';` |
 | `@happier-dev/plugin-sdk/agents` | Cold Agent contribution and model configuration contracts. | `import type * as Agents from '@happier-dev/plugin-sdk/agents';` |
+| `@happier-dev/plugin-sdk/agents/claude-argv` | Read the directory flags accepted by the Claude CLI. | `import { CLAUDE_CLI_DIRECTORY_FLAGS } from '@happier-dev/plugin-sdk/agents/claude-argv';` |
 | `@happier-dev/plugin-sdk/agents/runtime` | Daemon-realm custom Agent runtime, factory, and session contracts. | `import type * as AgentRuntime from '@happier-dev/plugin-sdk/agents/runtime';` |
 | `@happier-dev/plugin-sdk/async` | Cancellation-aware asynchronous utility types. | `import type * as Async from '@happier-dev/plugin-sdk/async';` |
 | `@happier-dev/plugin-sdk/automations` | Automation admission and result-delivery contracts; it does not provide an Automation scheduler or run store. | `import type * as Automations from '@happier-dev/plugin-sdk/automations';` |
@@ -78,6 +80,8 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk/connected-accounts` | Daemon-realm Connected Account references, purpose bindings, health, and materialization result types. | `import type * as ConnectedAccounts from '@happier-dev/plugin-sdk/connected-accounts';` |
 | `@happier-dev/plugin-sdk/connected-accounts/request-auth` | Create the daemon-realm request-auth client from its host-issued capability file. | `import { createConnectedAccountRequestAuthClient } from '@happier-dev/plugin-sdk/connected-accounts/request-auth';` |
 | `@happier-dev/plugin-sdk/database` | Database Workbench query, capture, access, and result contracts. | `import type { DatabaseDescribeInputV1 } from '@happier-dev/plugin-sdk/database';` |
+| `@happier-dev/plugin-sdk/database/operation-results` | Fit operation results to the request's paging and response limits or bind rows to their columns. | `import { fitDatabaseOperationResult } from '@happier-dev/plugin-sdk/database/operation-results';` |
+| `@happier-dev/plugin-sdk/database/statement-table` | Lay out database rows as a declarative table and measure its size, without the other database contracts. | `import { databaseStatementTable } from '@happier-dev/plugin-sdk/database/statement-table';` |
 | `@happier-dev/plugin-sdk/database/value-draft` | Read and check one typed database value from a form, without the other database contracts. | `import { readDatabaseValueDraft } from '@happier-dev/plugin-sdk/database/value-draft';` |
 | `@happier-dev/plugin-sdk/deployment-targets` | Portable types for deployment variable ownership, metadata, and synchronization. | `import type { DeploymentTargetVariablesSyncInputV1 } from '@happier-dev/plugin-sdk/deployment-targets';` |
 | `@happier-dev/plugin-sdk/errors` | Stable Plugin error contracts and cross-bundle guards; see [Diagnostics and errors](/plugins/testing/diagnostics). | `import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';` |
@@ -107,10 +111,12 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk/scm/git` | Daemon-realm temporary Git index creation and index-path resolution through an injected Git command adapter. | `import { createGitTemporaryIndex } from '@happier-dev/plugin-sdk/scm/git';` |
 | `@happier-dev/plugin-sdk/scm/hosting` | Daemon-realm SCM hosting-provider adapter contracts. | `import type * as ScmHosting from '@happier-dev/plugin-sdk/scm/hosting';` |
 | `@happier-dev/plugin-sdk/scm/hosting/runtime` | Read the host services for the current SCM hosting-provider invocation. | `import { readCurrentHostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting/runtime';` |
+| `@happier-dev/plugin-sdk/scm/remote-identity` | Parse a Git remote URL into its source-control transport identity. | `import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm/remote-identity';` |
 | `@happier-dev/plugin-sdk/secrets` | Secret declaration, binding, and host-mediated service types. | `import type * as Secrets from '@happier-dev/plugin-sdk/secrets';` |
 | `@happier-dev/plugin-sdk/sessions` | Session handles, transcript projections, and session-service types. | `import type * as Sessions from '@happier-dev/plugin-sdk/sessions';` |
 | `@happier-dev/plugin-sdk/sessions/external` | Daemon-realm external-session source, observation, and takeover contracts. | `import type * as ExternalSessions from '@happier-dev/plugin-sdk/sessions/external';` |
 | `@happier-dev/plugin-sdk/sessions/file-stores` | Daemon-realm bounded session-file-store record and reader types. | `import type * as SessionFileStores from '@happier-dev/plugin-sdk/sessions/file-stores';` |
+| `@happier-dev/plugin-sdk/sessions/file-stores/identity` | Read a Session ID from a file name or bounded file header. | `import { parseSessionIdFromFileName } from '@happier-dev/plugin-sdk/sessions/file-stores/identity';` |
 | `@happier-dev/plugin-sdk/sessions/subagents` | Subagent observation, summary, and service types. | `import type * as Subagents from '@happier-dev/plugin-sdk/sessions/subagents';` |
 | `@happier-dev/plugin-sdk/sessions/work-state` | Agent work-state publication and summary types. | `import type * as WorkState from '@happier-dev/plugin-sdk/sessions/work-state';` |
 | `@happier-dev/plugin-sdk/settings` | Settings descriptor, snapshot, mutation, and service types. | `import type * as Settings from '@happier-dev/plugin-sdk/settings';` |
@@ -120,6 +126,7 @@ shows this boundary; carrying an id grants no access or mutation permission.
 | `@happier-dev/plugin-sdk/ui/build` | Build-realm only: read the managed Plugin UI toolchain compatibility and scaffold bindings. | `import { PUBLIC_TOOLCHAIN_SCAFFOLD_BINDINGS_V1 } from '@happier-dev/plugin-sdk/ui/build';` |
 | `@happier-dev/plugin-sdk/ui/client` | Browser-realm hosted-web bootstrap client; do not import it from a React Native renderer. | `import type * as PluginUiClient from '@happier-dev/plugin-sdk/ui/client';` |
 | `@happier-dev/plugin-sdk/ui/icon-tokens` | Read the published Plugin UI icon tokens. | `import { PLUGIN_UI_ICON_TOKENS_V1 } from '@happier-dev/plugin-sdk/ui/icon-tokens';` |
+| `@happier-dev/plugin-sdk/ui/media` | Check a stored Unsplash photo credit and image URL in a renderer without loading the media source part of the SDK. | `import { UnsplashPhotoCreditV1Schema } from '@happier-dev/plugin-sdk/ui/media';` |
 | `@happier-dev/plugin-sdk/ui/theme-surfaces` | Read the theme surface registry and address types. | `import { THEME_SURFACE_REGISTRY } from '@happier-dev/plugin-sdk/ui/theme-surfaces';` |
 | `@happier-dev/plugin-sdk/usage` | Model price and application API usage and cost projections. | `import { projectAppCallsUsageV1 } from '@happier-dev/plugin-sdk/usage';` |
 | `@happier-dev/plugin-sdk/validation` | Check and normalize untyped values with small dependency-free validators. | `import { parseTrimmedString } from '@happier-dev/plugin-sdk/validation';` |

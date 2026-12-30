@@ -63,7 +63,7 @@ export async function executeApiTokenAction(transport: ApiTokenActionTransport, 
         method: 'POST', signal: context?.signal,
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(proven?.envelope ?? body),
-    }, { retry: 'none' });
+    }, { retry: 'none', onIssued: context?.onTransportIssued });
     let raw: unknown;
     try { raw = await response.json(); } catch { return refused('invalid_action_output'); }
     if (!response.ok) {

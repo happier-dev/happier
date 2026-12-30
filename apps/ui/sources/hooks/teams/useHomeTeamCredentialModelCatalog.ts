@@ -58,8 +58,8 @@ function useObserveCatalogSelections(enabled: boolean, scope: ServerAccountScope
 
 /**
  * Recipient-safe model catalog for the exact Home selected by Session authoring.
- * The Team directory owns membership discovery and each Team resource loader
- * owns eligibility/currentness. The snapshot loader gathers Account/application
+ * The Team directory owns membership discovery. The credential snapshot loader
+ * owns eligibility and currentness for Account shares and Team resources. The snapshot loader gathers Account/application
  * discovery before Action admission; this hook only composes their projections.
  */
 export function useHomeTeamCredentialModelCatalog(input: Readonly<{
@@ -99,7 +99,7 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
     const demand = React.useMemo(() => input.agentTargetKey
         ? resolveAccountAgentTeamCredentialDemand(input.agentTargetKey, declarationContext) : null,
     [input.agentTargetKey, declarationContext]);
-    const directory = useTeamsDirectory({ enabled: enabled && serverId !== '', serverIds: serverId ? [serverId] : [] });
+    const directory = useTeamsDirectory({ enabled: enabled && serverId !== '', serverIds: serverId ? [serverId] : [], requireComplete: true });
     const scopeServerId = resolveServerProfileScopeIdForIdentifier(serverId);
     const scope = directory.scopes.find((candidate) => candidate.serverId === scopeServerId) ?? null;
     // Team loaders accept canonical Home addresses, not device-local route aliases.
@@ -112,15 +112,21 @@ export function useHomeTeamCredentialModelCatalog(input: Readonly<{
         if (!demand || demand.requirements === null) return [undefined];
         return [undefined, ...demand.applications];
     }, [demand]);
+    const accountSharesServerId = directory.kind === 'loading' ? undefined : scope?.serverId;
     const { catalogSelections, genericSelections, applicationSelections } = React.useMemo(() => {
-        const catalogSelections = rows.flatMap(({ address }) => applications.map(application =>
+        // Use the first settled membership read to coalesce the cold load.
+        // An empty or failed directory still contributes the Account audience.
+        const addresses = accountSharesServerId
+            ? [{ serverId: accountSharesServerId, teamId: null }, ...rows.map(row => row.address)]
+            : rows.map(row => row.address);
+        const catalogSelections = addresses.flatMap(address => applications.map(application =>
             homeTeamCredentialCatalogSelection(address, application, executionMachineId, input.plannedSession)));
         return {
             catalogSelections,
             genericSelections: catalogSelections.filter(selection => !selection.application),
             applicationSelections: catalogSelections.filter(selection => selection.application),
         };
-    }, [rows, applications, executionMachineId, input.plannedSession]);
+    }, [accountSharesServerId, rows, applications, executionMachineId, input.plannedSession]);
 
     // A placement change only replaces application observers. An in-flight
     // generic read still belongs to this Home and keeps its observer.

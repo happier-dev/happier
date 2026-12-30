@@ -26,11 +26,11 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
 import * as hostRuntime from './ownServerDeploymentHostRuntime';
-import { createPrepareDeploymentBackupConfigurationDestinationForHost, openDeploymentBackupDestinationForHost } from './backupDestination';
+import { createOwnServerDatabaseUsernameReaderForHost, createPrepareDeploymentBackupConfigurationDestinationForHost, openDeploymentBackupDestinationForHost } from './backupDestination';
 import { projectDeploymentFailure } from '@/deployments/deploymentFailure';
 import { createDeploymentBackupActionForHost } from '@/deployments/actions/backups';
 import { createDeploymentRestoreActionForHost } from '@/deployments/actions/restore';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import * as identityStore from '@/daemon/identity/store';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
@@ -39,7 +39,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAd
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { getRandomBytes, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { getRandomBytes } from '@/api/encryption';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { consumeDeploymentExecEnvForHost } from '@/deployments/secrets/deploymentExecEnvPort';
@@ -53,6 +53,29 @@ import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/se
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('opens an anchored PostgreSQL username for backup only with a grant sealed for that Environment', async () => {
+    const { xWingSeed, xWingPublicKey } = await machineSecretGrantTestKeys();
+    const scope = { environmentId: 'environment', machineId: 'machine', installationId: 'installed' };
+    const requiredGrantAnchor = { value: Buffer.alloc(32, 73).toString('base64url') };
+    const binding = createDeploymentVariableBindingV1({ phase: 'runtime', name: 'DB_USER',
+        source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('resource'), resourceRevision: 1 } });
+    const makeGrant = async (environmentAnchor?: typeof requiredGrantAnchor) => await sealMachineSecretGrant({
+        issuer: machineSecretGrantTestIssuer, subject: { ...scope, v: 1, kind: 'secret', resourceId: 'resource', resourceRevision: 1 },
+        environmentAnchor, installationXWingPublicKey: xWingPublicKey, content: { kind: 'secret', value: 'database_user' },
+    });
+    const readUsername = (grant: Awaited<ReturnType<typeof makeGrant>>) => {
+        const preparation = { ...scope, installationXWingSeed: xWingSeed, grants: [grant], bindings: [binding],
+            requiredGrantAnchor, async assertCurrent() {}, useRecordedRuntimeVariables: true as const };
+        return createOwnServerDatabaseUsernameReaderForHost({ preparation,
+            data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', username: 'DB_USER' } }] })('db');
+    };
+
+    await expect(readUsername(await makeGrant())).rejects.toMatchObject({
+        errorCode: 'client_required', details: { requiredFact: 'environmentVariablesSavedForContent' },
+    });
+    await expect(readUsername(await makeGrant(requiredGrantAnchor))).resolves.toMatchObject({ username: 'database_user' });
+});
 
 it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain', 'local', false, 'none'],
     ['plain', 's3', true, 'none'], ['e2ee', 's3', true, 'none'],
@@ -276,7 +299,7 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
                     resourceSelections: [], scopedGrants: [], operatingSystemAuthorization: [] }),
             });
             try {
-                const identity = readOrCreateInstallationIdentitySync();
+                const identity = await readOrCreateInstallationIdentity();
                 const cases = [
                     { reason: 'backup_required', invocation: targetActionInvocations, config: configuration.config,
                         descriptorMissing: true },

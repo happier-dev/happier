@@ -6,7 +6,7 @@ import {
   QuestionTraySpecimen,
 } from '@/components/dev/questionTray/QuestionTraySpecimen';
 
-/** Dev-only: the composer's question tray. `?scene=recommended|note|set|waiting|asleep|asleepStays`, docked on the composer; `&room=<px>` stands it alone. */
+/** Dev-only: the composer's question tray. `?scene=recommended|note|set|loading|waiting|waitingSet|taken|refused|asleep|asleepStays`, docked on the composer; `&room=<px>` stands it alone. */
 export default function QuestionTrayDevScreen() {
   const params = useLocalSearchParams<{ scene?: string; room?: string }>();
   const scene =

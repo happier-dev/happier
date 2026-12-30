@@ -495,7 +495,7 @@ it('leads Plans with the allowance the opened usage notice names, and with none 
       serviceId: `${service.pluginId}/${service.localId}`, profileId, issueFingerprint: 'issue',
       evidence: { ...window, observedAtMs: now, previousObservedAtMs: now - HOUR } } })!;
     const filters = resolveUsagePageInitialFilters(Object.fromEntries(new URL(route, 'https://app.test').searchParams));
-    return wrap(<UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId={filters.layoutId} allowance={filters.allowance}>
+    return wrap(<UsagePageCaptionHost metric={null} basisSaid={false} layoutId={filters.layoutId} allowance={filters.allowance}>
       <UsageCapacityWidget {...props} id="usage_capacity" testID="cap" />
     </UsagePageCaptionHost>);
   };
@@ -989,7 +989,7 @@ it('gives a single plan the chart width and a reset lead on Plans', async () => 
     const { UsagePageCaptionHost } = await import('../usageBodyKit');
     const { IntervalTimeline } = await import('@happier-dev/plugin-ui/presentation');
     const screen = await renderPlanAccessibility(
-      <UsagePageCaptionHost layoutId="plans" period={null} metric={null} basisSaid={false}>
+      <UsagePageCaptionHost layoutId="plans" metric={null} basisSaid={false}>
         <WidgetPresentationProvider value={{ size: 'full',
           footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'regular' },
           geometry: { width: 1100, height: 320 } }}>
@@ -1029,7 +1029,7 @@ it('keys Resets marks only when two kinds share the lanes: each window mark alre
   expect(screen.getTextContent()).not.toContain(t('usage.board.plans.legendWindowReset'));
 });
 
-it('draws Resets at Wide as the week strip, one mark per service a day with its count, never a lane per plan (U7b D-2)', async () => {
+it.each(['wide', 'medium'] as const)('draws Resets at %s on Home as the week strip, one mark per service a day with its count, never a lane per plan (U7b D-2)', async (size) => {
   const now = Date.now();
   // Three plans of one service start over the same coming day, one starts over tomorrow, one after the week.
   const sameDay = now + 2 * DAY;
@@ -1041,15 +1041,15 @@ it('draws Resets at Wide as the week strip, one mark per service a day with its 
   ];
   const { UsageResetPlannerWidget } = await import('../UsageResetPlannerWidget');
   const { IntervalTimeline } = await import('@happier-dev/plugin-ui/presentation');
-  // Home's Wide card: wide enough for side labels, so only the size can choose the strip.
+  // Home's card: wide enough for side labels, so only the size can choose the strip.
   const screen = await renderPlanAccessibility(
-    <WidgetPresentationProvider value={{ size: 'wide',
+    <WidgetPresentationProvider value={{ size,
       footprint: { columns: 2, columnSpan: 2, rowSpan: 1, width: 'full', height: 'compact' },
       geometry: { width: 1100, height: 144 } }}>
       <UsageResetPlannerWidget {...bodyProps(reads)} id="usage_resets" testID="reset" />
     </WidgetPresentationProvider>,
   );
-  expect(screen.findAllByType(IntervalTimeline), 'Wide draws no lanes').toHaveLength(0);
+  expect(screen.findAllByType(IntervalTimeline), 'the week draws no lanes').toHaveLength(0);
   expect(screen.findByTestId('reset.next')).not.toBeNull();
   expect(screen.findByTestId('reset.week')).not.toBeNull();
   await act(async () => screen.findByTestId('reset.week.plot')!.props.onLayout({ nativeEvent: { layout: { width: 700, height: 60 } } }));
@@ -1100,7 +1100,7 @@ it.each([1100, 358])('leads the Plans Resets body with the next reset its quota 
   const { WidgetSummary } = await import('@/components/widgets/frame/WidgetSummary');
   const screen = await renderPlanAccessibility(<WidgetPresentationProvider value={{ size: 'full',
     footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width, height: 640 } }}>
-    <UsagePageCaptionHost period={null} metric={null} basisSaid={false} layoutId="plans">
+    <UsagePageCaptionHost metric={null} basisSaid={false} layoutId="plans">
       <UsageResetPlannerWidget {...bodyProps([later, sooner])} id="usage_resets" testID="reset" />
     </UsagePageCaptionHost>
   </WidgetPresentationProvider>);
@@ -2686,7 +2686,7 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
   const { UsagePlanFitWidget } = await import('../UsagePlanFitWidget');
   const body = { model, slice, query, serverId: mountedHome!.homes.mounted!.id };
   const { UsagePageCaptionHost } = await import('../usageBodyKit');
-  const screen = await renderScreen(wrap(<UsagePageCaptionHost layoutId="plans" period={null} metric={null} basisSaid={false}>
+  const screen = await renderScreen(wrap(<UsagePageCaptionHost layoutId="plans" metric={null} basisSaid={false}>
     <UsageCapacityWidget {...body} id="usage_capacity" testID="cap" />
     <UsagePlanFitWidget {...body} id="usage_plan_fit" testID="fit" />
   </UsagePageCaptionHost>));
@@ -2703,7 +2703,7 @@ it('shows one connect scene across Plans for an online Machine and an Account wi
     <UsageProjectionsWidget {...body} id="usage_projections" testID="proj" />
     <UsageResetPlannerWidget {...body} id="usage_resets" testID="resets" />
   </>;
-  for (const place of [<UsagePageCaptionHost layoutId="overview" period={null} metric={null} basisSaid={false}>{alone}</UsagePageCaptionHost>, alone]) {
+  for (const place of [<UsagePageCaptionHost layoutId="overview" metric={null} basisSaid={false}>{alone}</UsagePageCaptionHost>, alone]) {
     await screen.update(wrap(place));
     expect(screen.findAllByType(SurfaceStateCard).map((state) => state.props.title))
       .toEqual([cause, t('usage.board.plans.resetsNoneConnected')]);

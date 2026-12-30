@@ -73,6 +73,16 @@ describe('machine page tabs in the workspace router', () => {
             await screen.unmount();
         } finally { warning.mockRestore(); }
     });
+    it('carries an explicit Overview through both desktop and phone routes', () => {
+        const bare = machinePageHref({ door: 'rail', target });
+        const overview = machinePageHref({ door: 'rail', target, tab: { id: 'overview' } });
+        const page = workspace(bare);
+        expect(page.target().params.tab).toBeUndefined();
+        page.openHref(overview);
+        expect(page.target().params.tab).toBe('overview');
+        expect(new URL(resolvePhoneWorkspaceTabHref(page.catalog, overview)!, 'https://app.test').searchParams.get('tab')).toBe('overview');
+    });
+
     it('honors a direct Guard link after the machine was opened on Processes, on desktop and phone', () => {
         const guardHref = machinePageHref({ door: 'rail', target, tab: { id: 'guard' } });
         const page = workspace(machinePageHref({ door: 'rail', target, tab: { id: 'processes', sort: 'memory' } }));

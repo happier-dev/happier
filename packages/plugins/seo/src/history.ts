@@ -8,7 +8,7 @@ import type { Page } from './crawler.js';
 import { noindex } from './robots.js';
 import { collectPages, DIFF_HEADER_SQL, DIFF_PAGE_SQL, jsonRow, openSeoDatabase, readJsonPage } from './database.js';
 import {
-    cloudCrawlHeaders, projectCrawl, projectPage,
+    cloudCrawlHeaders, cloudCrawlPageUrlOrderKey, projectCrawl, projectPage,
     crawlMemberPrefix, previousSuccessfulCloudCrawl, readCloudCrawlHeader, readCloudCrawlPage, readCloudCrawlPageRows, readCrawlPages,
     readPage, transferPrefix, type CloudHistoryReader, type Crawl, type CrawlRecord, type PageRow,
 } from './crawlRepository.js';
@@ -40,14 +40,6 @@ export async function listCrawls(site: Site, db: DaemonDatabase, signal: AbortSi
 export async function listPages(input: ReturnType<typeof pagesInput.parse>, db: DaemonDatabase, signal: AbortSignal) {
     const page = await readCrawlPages(db, input.siteId, input.crawlId, input.after ?? '', signal, input.limit, input.urls);
     return { items: page.items.map(row => projectPage(readPage(row))), nextCursor: page.hasMore ? page.items.at(-1)!.url : null };
-}
-
-function cloudResultPage<T extends { url: string }>(rows: readonly T[], after: string, limit?: number) {
-    const maxRows = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-    const size = Math.min(limit ?? maxRows, maxRows);
-    const start = rows.findIndex(row => row.url > after);
-    return start < 0 ? { items: [], hasMore: false }
-        : { items: rows.slice(start, start + size), hasMore: rows.length > start + size };
 }
 
 export async function listCloudPages(input: ReturnType<typeof pagesInput.parse>, service: CloudHistoryReader, signal: AbortSignal) {
@@ -173,21 +165,28 @@ function projectCloudDiffPages(
     header: DiffHeader,
     currentPage: Awaited<ReturnType<typeof readCloudCrawlPage>>,
     previousPage: Awaited<ReturnType<typeof readCloudCrawlPage>>,
+    limit: number,
 ) {
     if (!canCompare(header)) return projectDiffPage(header, { items: [], hasMore: false });
-    const page = cloudResultPage(pairDiffRows(currentPage.items, previousPage.items), '');
-    return projectDiffPage(header, { ...page, hasMore: page.hasMore || currentPage.hasMore || previousPage.hasMore });
+    const rows = pairDiffRows(currentPage.items, previousPage.items, cloudCrawlPageUrlOrderKey);
+    return projectDiffPage(header, {
+        items: rows.slice(0, limit),
+        hasMore: rows.length > limit || currentPage.hasMore || previousPage.hasMore,
+    });
 }
 
-function pairDiffRows(currentPages: readonly PageRow[], previousPages: readonly PageRow[]) {
+function pairDiffRows(currentPages: readonly PageRow[], previousPages: readonly PageRow[],
+    orderKey: (url: string) => string = url => url,
+) {
     const rows = new Map<string, DiffRow>();
-    for (const current of currentPages) rows.set(current.url, { url: current.url, current, previous: null });
+    for (const current of currentPages) rows.set(orderKey(current.url), { url: current.url, current, previous: null });
     for (const previous of previousPages) {
-        const row = rows.get(previous.url);
+        const key = orderKey(previous.url);
+        const row = rows.get(key);
         if (row) row.previous = previous;
-        else rows.set(previous.url, { url: previous.url, current: null, previous });
+        else rows.set(key, { url: previous.url, current: null, previous });
     }
-    return [...rows.keys()].sort().map(url => rows.get(url)!);
+    return [...rows.keys()].sort().map(key => rows.get(key)!);
 }
 
 export async function countCloudCrawlPages(
@@ -242,7 +241,7 @@ export async function diffCloudCrawl(siteId: string, crawlId: string,
             previous.native ? crawlMemberPrefix(previous.row.id) : transferPrefix('crawl_pages', previous.row.id), { signal }) : 0,
     ]);
     const header = buildCloudDiffHeader(selection.row, previous?.row, currentCount, previousCount);
-    return { ...projectDiffHeader(crawlId, header), ...projectCloudDiffPages(header, currentPage, previousPage) };
+    return { ...projectDiffHeader(crawlId, header), ...projectCloudDiffPages(header, currentPage, previousPage, limit) };
 }
 
 function criticalRegressionNotice(crawlId: string) {

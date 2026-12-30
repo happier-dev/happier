@@ -46,7 +46,7 @@ import { waitForPgliteDirLockRelease } from '../pglite_lock.mjs';
 import { buildServerRuntimeEnv } from '../server/server_env.mjs';
 import { ensureSourceServerWorkspacePackagesBuilt } from '../server/source_server_workspace_deps.mjs';
 import { resolveServerRuntimeLaunchSpec } from '../../runtime/launch/resolveServerRuntimeLaunchSpec.mjs';
-import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch, waitForGeneratedFiles } from '../../runtime/launch/directSourceRuntime.mjs';
+import { directSourceEditsReach, isDirectSourceRuntimeMode, prepareDirectSourceServerDatabase, resolveDirectSourceRuntimeLaunch } from '../../runtime/launch/directSourceRuntime.mjs';
 import { runServerRuntimeMigration } from '../../runtime/launch/runServerRuntimeMigration.mjs';
 import { preflightSourceRuntimeMigrations } from '../../runtime/launch/preflightSourceRuntimeMigrations.mjs';
 import { formatSourceCaptureIdentity, readSelectedSourceRuntimeRecord } from '../../runtime/shared/source_bundle_record.mjs';
@@ -762,7 +762,6 @@ export async function preflightDevServerRestart(
   ).trim() === '1';
   delete serverEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
   if (sourceRuntimeOptions) {
-    if (isDirectSourceRuntimeMode(serverEnv)) await waitForGeneratedFiles({ ...sourceRuntimeOptions, env: serverEnv });
     return { ran: true, reason: 'captured-source', sourceRuntimeLaunchSpec: await prepareCapturedDevServer({
       sourceRuntimeOptions, serverComponentName, serverEnv, currentServerDir: serverDir, trial: true,
     }) };
@@ -931,7 +930,6 @@ export async function startDevServer({
 
   const ensureWorkspacePackagesBuiltBeforeSpawn = async () => {
     if (sourceRuntimeOptions) {
-      if (isDirectSourceRuntimeMode(serverEnv)) await waitForGeneratedFiles({ ...sourceRuntimeOptions, env: serverEnv });
       sourceRuntimeLaunchSpec = await prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv,
         reuseSelected: admitPriorBuildsImmediately ? 'if-available' : false, currentServerDir: restart ? serverDir : undefined,
         preparedIdentity: preparedSourceIdentity, preparedMigrations: preparedSourceMigrations });

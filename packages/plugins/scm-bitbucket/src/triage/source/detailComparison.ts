@@ -12,7 +12,7 @@ import { readBitbucketMergeBase, readBitbucketRawDiff } from '../detail/reads.js
 import { BITBUCKET_DIFFSTAT_PAGE_LENGTH_V1, buildBitbucketRepositoryTopicDiffUrl } from '../detail/routes.js';
 import { createBitbucketFailure } from '../failures.js';
 import { getBitbucketPullRequest } from '../pullRequests.js';
-import type { BitbucketAdmittedInvocation } from './invocationAdmission.js';
+import type { BitbucketAuthorizedEntry } from './invocationAdmission.js';
 import { toTriageSourceFailure } from './failures.js';
 import { BitbucketDiffResultV1Schema, type BitbucketDiffResultV1 } from './detailContracts.js';
 import { readAuthorizedBitbucketReview } from './prepareReviewWorkspace.js';
@@ -38,7 +38,7 @@ function patchByPath(text: string): ReadonlyMap<string, string> {
 
 /** The existing detail Action also serves the admitted, immutable comparison consumed by SCM capture. */
 export async function readBitbucketComparison(
-  admitted: Extract<BitbucketAdmittedInvocation, { ok: true }>,
+  admitted: BitbucketAuthorizedEntry,
   selection: Revision | true | 'head',
   signal: AbortSignal | undefined,
 ): Promise<BitbucketDiffResultV1> {

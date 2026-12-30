@@ -1,0 +1,218 @@
+import { createTodoBlockerStateReaderV1, isTodoBlockerFinishedV1, resolveTodoReadinessV1, type TodoItemV1 } from './todoSessionLinkV1.js';
+import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
+
+export type TaskGraphRow = Readonly<{ ownerAccountId: string; todo: TodoItemV1 }>;
+export type TaskGraphInventory = Readonly<{
+  rows: readonly TaskGraphRow[];
+  unavailable: readonly TaskResourceAddressV1[];
+}>;
+type Hold = ReturnType<Parameters<typeof resolveTodoReadinessV1>[1]['hold']>;
+
+function parentAddress({ todo, ownerAccountId }: TaskGraphRow) {
+  return todo.parentId === undefined ? undefined : { ownerAccountId, taskId: todo.parentId };
+}
+
+type GraphSelection = (addresses: readonly TaskResourceAddressV1[]) => Promise<TaskGraphInventory>;
+
+function canReadParent<T>(row: TaskGraphRow, viewerAccountId: string, isReadable: (address: TaskResourceAddressV1) => T): true | T {
+  const parent = parentAddress(row);
+  return row.ownerAccountId === viewerAccountId || parent === undefined || isReadable(parent);
+}
+
+export function readTodoParentVisibilityV1(row: TaskGraphRow, viewerAccountId: string, select: GraphSelection) {
+  return canReadParent(row, viewerAccountId, async address => {
+    const { rows } = await select([address]);
+    return rows.some(({ ownerAccountId, todo }) => ownerAccountId === address.ownerAccountId && todo.id === address.taskId);
+  });
+}
+
+export function indexTodoChildrenV1(rows: Iterable<{ todo: Pick<TodoItemV1, 'id' | 'parentId'> }>) {
+  const children = new Map<string, string[]>();
+  for (const { todo } of rows) {
+    if (todo.parentId === undefined) continue;
+    const siblings = children.get(todo.parentId) ?? [];
+    siblings.push(todo.id);
+    children.set(todo.parentId, siblings);
+  }
+  return children;
+}
+
+export function readTodoDescendantIdsV1(id: string, children: ReadonlyMap<string, readonly string[]>) {
+  const seen = new Set([id]);
+  const pending = [...children.get(id) ?? []];
+  while (pending.length > 0) {
+    const child = pending.pop()!;
+    if (seen.has(child)) continue;
+    seen.add(child);
+    pending.push(...children.get(child) ?? []);
+  }
+  seen.delete(id);
+  return seen;
+}
+
+/** Resolve admitted rows once, with one selection for each missing parent level. */
+export async function readTodoReadinessGraphV1(
+  roots: readonly TaskGraphRow[],
+  inventory: TaskGraphInventory,
+  ownerAccountId: string,
+  load?: Readonly<{
+    select: GraphSelection;
+    membership: () => Promise<TaskGraphInventory | undefined>;
+  }>,
+  includeHold = true,
+) {
+  const rows = new Map<string, TaskGraphRow>();
+  const unavailable = new Map<string, TaskResourceAddressV1>();
+  const visited = new Set<string>();
+  const blockerKeys = new Set<string>();
+  const add = (loaded: TaskGraphInventory) => {
+    for (const row of loaded.rows) {
+      const key = buildTaskAddressKeyV1({ ownerAccountId: row.ownerAccountId, taskId: row.todo.id });
+      rows.set(key, row);
+      unavailable.delete(key);
+    }
+    for (const address of loaded.unavailable) {
+      const key = buildTaskAddressKeyV1(address);
+      rows.delete(key);
+      unavailable.set(key, address);
+    }
+  };
+  add(inventory);
+  add({ rows: roots, unavailable: [] });
+  if (load) {
+    let level = new Map<string, TaskResourceAddressV1>();
+    let parents = new Map<string, TaskResourceAddressV1>();
+    const queueParent = (row: TaskGraphRow) => {
+      const address = parentAddress(row);
+      if (address) parents.set(buildTaskAddressKeyV1(address), address);
+    };
+    const queueBlockers = (row: TaskGraphRow) => {
+      for (const blocker of row.todo.blockedBy ?? []) {
+        const address = readTaskBlockerAddressV1(blocker, row.ownerAccountId);
+        if (!address) continue;
+        const key = buildTaskAddressKeyV1(address);
+        blockerKeys.add(key);
+        level.set(key, address);
+      }
+    };
+    for (const row of roots) {
+      queueParent(row);
+      queueBlockers(row);
+    }
+    const requested = new Set<string>();
+    for (const [key, address] of parents) level.set(key, address);
+    while (level.size > 0) {
+      const missing = [];
+      for (const [key, address] of level) {
+        if (rows.has(key) || unavailable.has(key) || requested.has(key)) continue;
+        requested.add(key);
+        missing.push(address);
+      }
+      if (missing.length > 0) add(await load.select(missing));
+      const current = parents;
+      parents = new Map();
+      level = new Map();
+      for (const key of current.keys()) {
+        if (visited.has(key)) continue;
+        visited.add(key);
+        const row = rows.get(key);
+        if (row) {
+          queueParent(row);
+          queueBlockers(row);
+        }
+      }
+      for (const [key, address] of parents) level.set(key, address);
+    }
+  }
+
+  const groupKeys = new Set([...blockerKeys].filter(key => rows.get(key)?.todo.group));
+  const membership = load && groupKeys.size > 0 ? await load.membership() : undefined;
+  if (membership) {
+    rows.clear();
+    unavailable.clear();
+    add(membership);
+  }
+  const readBlockerState = createTodoBlockerStateReaderV1([...rows.values()], !load || membership ? ownerAccountId : undefined,
+    new Set([...unavailable.values()].map(address => address.ownerAccountId)));
+  const readAncestors = (row: TaskGraphRow) => {
+    const ancestors: TodoItemV1[] = [];
+    const seen = new Set([row.todo.id]);
+    let address = parentAddress(row);
+    while (address) {
+      const key = buildTaskAddressKeyV1(address);
+      if (seen.has(address.taskId) || unavailable.has(key)) return null;
+      const parent = rows.get(key);
+      if (!parent) break;
+      seen.add(address.taskId);
+      ancestors.push(parent.todo);
+      address = parentAddress(parent);
+    }
+    return ancestors;
+  };
+  const holds = new Map<string, Hold>();
+  const readHold = (row: TaskGraphRow): Hold => {
+    if (!includeHold) return undefined;
+    const visited = new Set<string>();
+    let current: TaskGraphRow | undefined = row;
+    let hold: Hold;
+    while (current) {
+      const { todo, ownerAccountId } = current;
+      const key = buildTaskAddressKeyV1({ ownerAccountId, taskId: todo.id });
+      if (holds.has(key)) {
+        hold = holds.get(key);
+        break;
+      }
+      if (visited.has(key)) break;
+      visited.add(key);
+      if (todo.hold !== undefined) {
+        hold = { taskId: todo.id, hold: todo.hold };
+        break;
+      }
+      const parent = parentAddress(current);
+      if (parent === undefined) break;
+      const parentKey = buildTaskAddressKeyV1(parent);
+      current = rows.get(parentKey);
+      if (current === undefined && unavailable.has(parentKey)) hold = 'unreadable';
+    }
+    for (const key of visited) holds.set(key, hold);
+    return hold;
+  };
+
+  const blockerState = (blocker: NonNullable<TodoItemV1['blockedBy']>[number], rowOwnerAccountId: string) => {
+    const address = readTaskBlockerAddressV1(blocker, rowOwnerAccountId);
+    if (!address || (address.ownerAccountId === ownerAccountId && load && !membership && groupKeys.has(buildTaskAddressKeyV1(address)))) return undefined;
+    return readBlockerState(address.ownerAccountId, address.taskId);
+  };
+
+  return {
+    ancestors: readAncestors,
+    replace: (row: TaskGraphRow) => {
+      add({ rows: [row], unavailable: [] });
+      holds.clear();
+    },
+    descendantsOf: (root: TaskResourceAddressV1) => {
+      if (!rows.get(buildTaskAddressKeyV1(root))?.todo.group) return undefined;
+      const ownerRows = [...rows.values()].filter(row => row.ownerAccountId === root.ownerAccountId);
+      const descendants = readTodoDescendantIdsV1(root.taskId, indexTodoChildrenV1(ownerRows));
+      return {
+        complete: root.ownerAccountId === ownerAccountId
+          && ![...unavailable.values()].some(address => address.ownerAccountId === root.ownerAccountId),
+        includes: (row: TaskGraphRow) => row.ownerAccountId === root.ownerAccountId
+          && !row.todo.group && descendants.has(row.todo.id),
+      };
+    },
+    unfinishedBlockers: (row: TaskGraphRow) => (row.todo.blockedBy ?? [])
+      .filter(blocker => !isTodoBlockerFinishedV1(blockerState(blocker, row.ownerAccountId))),
+    readiness: (row: TaskGraphRow) => resolveTodoReadinessV1(row.todo, {
+      ancestors: readAncestors(row),
+      blockerState: blocker => blockerState(blocker, row.ownerAccountId),
+      hold: () => readHold(row),
+    }),
+    canReadParent: (row: TaskGraphRow) => {
+      const parent = parentAddress(row);
+      if (parent === undefined) return true;
+      const key = buildTaskAddressKeyV1(parent);
+      return rows.has(key) || (row.ownerAccountId === ownerAccountId && unavailable.has(key));
+    },
+  };
+}

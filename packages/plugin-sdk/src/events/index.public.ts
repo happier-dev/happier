@@ -70,3 +70,8 @@ export { MACHINE_WORKTREE_REMOVED_HOST_EVENT_V1, PROJECT_SCRIPT_FAILED_HOST_EVEN
 export type { ProjectScriptFailedObservationV1 } from './machineServices.js';
 export { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, DEPLOYMENT_ROLLBACK_ACTION_ID_V1,
   DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from './deploymentReceipts.js';
+export {
+    FOLDER_FILE_ARRIVED_EVENT_REF_V1, isFolderFileArrivedEventRefV1, FOLDER_PENDING_READ_ACTION_REF_V1,
+    FOLDER_PENDING_RESOURCE_REF_V1, FolderPendingReadResultV1ProtocolSchema,
+} from './machineServices.js';
+export type { FolderPendingReadResultV1 } from './machineServices.js';

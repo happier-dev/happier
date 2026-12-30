@@ -6,12 +6,13 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { deriveAccountMlDsa65PublicKey } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
-import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveAccountSigningSeedV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import {
     DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1,
@@ -19,18 +20,19 @@ import {
     DeploymentHostedTargetLinkInputV1Schema, SignedPrivateBrokerOperationV1Schema,
     type SignedPrivateBrokerOperationV1,
 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import {
-    SignedDeploymentBrokerGrantMutationV1Schema,
-    openDeploymentBrokerGrantCredentialV1,
-    verifyDeploymentBrokerGrantMutationV1,
-} from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
+import { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
+import { SharedSavedSecretCreateInputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import { VERCEL_DEPLOYMENT_PLUGIN_ID_V1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
 import { SERVER_MONITOR_ADD_ON_PACK_SIZE, type AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
-import { deriveRecoveryContentKey } from '@/auth/storage/tokenStorage';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { captureActiveServerRuntimeTarget, getActiveServerSnapshot, publishActiveServerRuntimeOrigin,
+    releaseActiveServerRuntimeOrigin } from '@/sync/domains/server/serverProfiles';
+import { bindUiBrokerAccount, inspectUiDeploymentBrokerProfileCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { t } from '@/text';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -56,9 +58,9 @@ const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDeploymentActions } = await import('./deploymentActions');
-const { privateDeploymentReview } = await import('./deploymentPresentation');
+const { readHostedDeploymentTarget } = await import('./deploymentPresentation');
 const { DeploymentPrivateVercelSheet } = await import('./DeploymentPrivateVercelSheet');
-const { showDeploymentPlatformTargetSheet } = await import('./DeploymentPlatformTargetSheet');
+const { DeploymentPlatformTargetEditor, showDeploymentPlatformTargetSheet } = await import('./DeploymentPlatformTargetSheet');
 const { DeploymentEnvironmentDraft } = await import('./DeploymentEnvironmentDraft');
 type DeploymentDraftFrame = import('./DeploymentEnvironmentDraft').DeploymentDraftFrame;
 const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
@@ -101,25 +103,21 @@ async function chooseMutation(screen: Awaited<ReturnType<typeof renderScreen>>, 
     await act(async () => button.props.onPress());
 }
 
-async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 'linked' | 'draft' | 'grant' | 'grant-draft' | 'web' | 'self-hosted-web' = 'direct',
-    options?: { paired?: boolean; savedBranch?: string }) {
+async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 'linked' | 'draft' | 'signed' | 'web' | 'self-hosted-web' = 'direct') {
     const homeId = `srv_${'a'.repeat(32)}`;
     const accountId = 'owner';
     const projectSourceId = 'source-app';
     const recoverySecret = randomBytes(32);
     const token = createAccountTokenForTests(accountId, { currentAccount: true });
-    const credentials = options?.paired ? { token, encryption: { ...deriveRecoveryContentKey(recoverySecret),
-        contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret)) } }
-        : { token, secret: encodeBase64(recoverySecret, 'base64url') };
-    const cloud = mode === 'grant' || mode === 'grant-draft';
-    const draft = mode === 'draft' || mode === 'grant-draft';
+    const cloud = mode === 'signed';
+    const credentials = cloud ? { token } : { token, secret: encodeBase64(recoverySecret, 'base64url') };
+    const draft = mode === 'draft';
     const operatorEnrollment = mode === 'linked' || mode === 'draft';
     const serverId = await homes.addHome({ name: 'Broker Home', serverUrl: cloud ? HAPPIER_CLOUD_ORIGIN : `https://broker-${scenario}.test`,
-        serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: 'e2ee', credentials });
-    const currentness = createAccountEncryptionCurrentnessFixtureForCredentials(credentials);
-    homes.answer(serverId, 'GET /v1/account/encryption/currentness', { body: cloud
-        ? { ...await createSealingLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret, homeId, accountId }),
-            contentKeyFingerprint: currentness.contentKeyFingerprint } : currentness });
+        serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: cloud ? 'plain' : 'e2ee', credentials });
+    if (!cloud) homes.answer(serverId, 'GET /v1/account/encryption/currentness', {
+        body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+    });
     if (mode === 'self-hosted-web') {
         homes.answer(serverId, 'GET /v1/account/plan', { status: 404,
             body: { error: 'not_found', offers: { deploymentCredentialCustody: 'home' } } });
@@ -143,6 +141,11 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         native.manifest = { extra: { app: { happierCloudBrokerPin: {
             v: 1, homeOrigin: HAPPIER_CLOUD_ORIGIN, homeId, brokerId: enrollment.binding.brokerId,
             wrappingKey: enrollment.wrappingKey,
+            ...(mode === 'signed' ? {
+                proofLifetimeMs: enrollment.proofLifetimeMs,
+                callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+                appCallbackUrl: `${HAPPIER_CLOUD_ORIGIN}/oauth/connected-account/callback`,
+            } : {}),
         } } } };
     }
     const lifetime = account.accountLifetime;
@@ -163,6 +166,7 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         if (cloud || operatorEnrollment) homes.answer(serverId, '/v1/account/plan', { body: {
             ...plan, offers: { ...plan.offers!, deploymentCredentialCustody: 'broker' },
         } });
+        if (mode === 'signed') return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
         if (draft) {
             homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
             await screen.update(<ModalProvider><DeploymentEnvironmentDraft lifetime={lifetime} sourceId={projectSourceId}
@@ -172,7 +176,7 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
             await waitForHomeGovernance(() => expect(frame()?.step).toBe('where'));
         } else {
             await act(async () => showDeploymentPlatformTargetSheet({ name: 'Production', environment: { id: 'environment',
-                revision: 1, definition: { kind: 'repository', ...(options?.savedBranch ? { ref: options.savedBranch } : {}) },
+                revision: 1, definition: { kind: 'repository' },
                 projectSourceId, controllerMachineId: null },
             ownerAccountId: accountId, lifetime, actions, onApproval: () => {}, initialTargetKey: `${pluginId}/${runtimeTargetId}` }));
         }
@@ -189,167 +193,168 @@ async function openSheet(scenario: string, sourceRevision = 1, mode: 'direct' | 
         await act(async () => {});
         expect(homes.requests.some(request => request.path.startsWith(`/v1/projects/sources/${projectSourceId}?`))).toBe(true);
     });
-    if (cloud) return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
     await act(async () => screen.changeTextByTestId('project-deployments.broker.package', JSON.stringify(enrollment)));
     await screen.pressByTestIdAsync(submit);
     return { serverId, screen, account, enrollment, installed, frame, wrappingKey };
 }
 
-it.each(['available', 'already linked', 'different branch', 'saved branch', 'paired device',
-    'enrollment refused in sheet', 'enrollment refused in draft'] as const)('checks a Cloud Environment grant before Link (%s)', async scenario => {
-    const draft = scenario === 'enrollment refused in draft';
-    const rejectEnrollment = draft || scenario === 'enrollment refused in sheet';
-    const { serverId, screen, account, enrollment, installed, frame, wrappingKey } = await openSheet('fresh-cloud-grant', 1,
-        draft ? 'grant-draft' : 'grant', { paired: scenario === 'paired device', savedBranch: scenario === 'saved branch' ? 'release' : undefined });
-    const { providerAccountId, providerProjectId, projectSourceId } = enrollment.target;
-    const token = 'synthetic-provider-grant-token';
-    const linked = { ok: true, environmentId: 'environment', revision: 2, targetLinkId: 'settled-vercel-link', targetLinkRevision: 1 };
-    const associations: Array<ReturnType<typeof DeploymentHostedTargetLinkInputV1Schema.parse>> = [];
-    const submissions: Array<ReturnType<typeof SignedDeploymentBrokerGrantMutationV1Schema.parse>> = [];
-    const reads: string[] = [];
-    const vercelBranch = scenario === 'different branch' || scenario === 'saved branch' ? 'release' : 'main';
-    const project = { id: providerProjectId, accountId: providerAccountId, name: 'reviewed-app',
-        link: { type: 'github', org: 'example', repo: 'app', repoId: 123,
-            productionBranch: vercelBranch } };
-    if (scenario === 'already linked') {
-        const providerIdentity = { providerAccountId, providerResourceId: providerProjectId, providerEnvironment: 'production' };
-        const artifact = await account.createArtifactDocument({
-            header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Linked Vercel project' },
-            body: JSON.stringify({ providerIdentity }),
-        });
-        const environment = createDeploymentEnvironmentHeaderV1({ id: 'existing', projectSourceId,
-            owner: { kind: 'account', accountId: account.accountId }, serverId: account.serverIdentityId ?? serverId });
-        const targetLink = createDeploymentTargetLinkHeaderV1({ id: 'existing-link', environmentId: environment.id,
-            machines: [], members: [], targetKind: 'vercel',
-            source: { kind: 'plugin', contribution: { pluginId: VERCEL_DEPLOYMENT_PLUGIN_ID_V1, localId: runtimeTargetId } },
-            contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
-            contentBodyVersion: artifact.revision.bodyVersion });
-        homes.answer(serverId, 'POST /v1/deployments/targets/list', {
-            body: { ok: true, items: [{ environment, targetLink }], nextCursor: null, coverage: 'complete' },
-        });
-    }
-    setRuntimeFetch(async (input, init) => {
-        const url = new URL(input instanceof Request ? input.url : String(input));
-        if (url.hostname !== 'api.vercel.com') return homes.request(input, init);
-        expect(new Headers(init?.headers).get('authorization')).toBe(`Bearer ${token}`);
-        expect(init?.method ?? 'GET').toBe('GET');
-        reads.push(url.pathname);
-        if (url.pathname.endsWith('/projects')) return Response.json({ projects: [project], pagination: { next: null } });
-        if (url.pathname.endsWith('/custom-environments')) return Response.json({ environments: [] });
-        if (url.pathname === '/v7/deployments') return Response.json({ deployments: [{ uid: 'dpl_production', target: 'production' }] });
-        if (url.pathname.startsWith('/v1/integrations')) {
-            return Response.json({ repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app' }] });
-        }
-        expect(url.pathname).toBe(`/v9/projects/${providerProjectId}`);
-        return Response.json(project);
+it('agrees with the Action Broker binding when the active Home uses a different runtime origin', async () => {
+    const homeId = `srv_${'b'.repeat(32)}`;
+    const homeOrigin = 'https://broker-variables.test';
+    const runtimeOrigin = 'http://127.0.0.1:4123';
+    await homes.addHome({ name: 'Broker Variables', serverUrl: homeOrigin, serverIdentityId: homeId,
+        accountId: 'owner', currentAccount: true, accountEncryptionMode: 'plain' });
+    const wrappingKey = await createXWingDraft11Recipient(randomBytes(32));
+    native.manifest = { extra: { app: { happierCloudBrokerPin: {
+        v: 1, homeOrigin, homeId, brokerId: 'broker', proofLifetimeMs: 60_000,
+        wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') },
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: `${homeOrigin}/oauth/connected-account/callback`,
+    } } } };
+    setRuntimeFetch((input, init) => {
+        const url = new URL(String(input));
+        return homes.request(url.origin === runtimeOrigin ? new URL(url.pathname + url.search, homeOrigin) : input, init);
     });
-    homes.answer(serverId, 'POST /v1/deployments/environments/environment/targets', { select: input => {
-        associations.push(DeploymentHostedTargetLinkInputV1Schema.parse(input));
-        expect(JSON.stringify(input)).not.toContain(token);
-        return { body: linked };
-    } });
-    const creates: unknown[] = [];
-    if (draft) homes.answer(serverId, 'POST /v1/deployments/environments', { select: input => {
-        creates.push(input);
-        return { body: { ok: true, environmentId: linked.environmentId, projectSourceId, revision: 1 } };
-    } });
-    homes.answer(serverId, `POST ${DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1}`, { select: async input => {
-        expect(associations).toHaveLength(1);
-        const association = associations[0].hostedProvider.v;
-        const principal = association.credentialPrincipal;
-        if (principal?.kind !== 'account' || principal.target.kind !== 'hosted') throw new Error('Expected the new grant reference on Link');
-        expect(JSON.stringify(input)).not.toContain(token);
-        const signed = SignedDeploymentBrokerGrantMutationV1Schema.parse(input);
-        const request = signed.request;
-        expect(request.operation).toBe('grant.enroll');
-        if (request.operation !== 'grant.enroll') throw new Error('Expected signed grant enrollment');
-        expect(request).toMatchObject({
-            homeId: enrollment.binding.homeId, brokerId: enrollment.binding.brokerId, accountId: account.accountId,
-            ...principal.target.hostedCredential,
-            grant: {
-                projectSourceId, environmentId: linked.environmentId, targetLinkId: linked.targetLinkId,
-                providerIdentity: { providerAccountId, providerResourceId: providerProjectId, providerEnvironment: 'production' },
-                repository: { kind: 'github', repository: 'example/app' }, branch: vercelBranch, operations: ['deploy'],
-            },
-        });
-        expect(await verifyDeploymentBrokerGrantMutationV1(signed, request.signingPublicKey)).toBe(true);
-        expect(await openDeploymentBrokerGrantCredentialV1({ keyId: enrollment.wrappingKey.keyId,
-            publicKey: wrappingKey.publicKey, privateKey: wrappingKey.secretKey },
-        request, request.grant, request.signingPublicKey, request.envelope)).toBe(token);
-        submissions.push(signed);
-        if (rejectEnrollment && submissions.length === 1) {
-            return { status: 403, body: { ok: false, error: 'permission_denied', errorCode: 'permission_denied' } };
-        }
-        return { body: { ok: true, resourceRevision: request.resourceRevision } };
-    } });
+    const target = captureActiveServerRuntimeTarget();
+    const leaseId = 'broker-runtime';
     try {
-        await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.broker.token'),
-            screen.getTextContent()).not.toBeNull());
-        expect(screen.findByTestId('project-deployments.broker.package')).toBeNull();
-        await act(async () => screen.changeTextByTestId('project-deployments.broker.token', token));
-        await screen.pressByTestIdAsync(submit);
-        const check = 'project-deployments.platform.check';
-        if (!draft) await waitForHomeGovernance(() => {
-            expect(reads).toContain(`/v9/projects/${providerProjectId}/custom-environments`);
-            expect(screen.findByTestId(check)?.props.disabled, screen.getTextContent()).toBe(false);
-        });
-        if (!draft) await screen.pressByTestIdAsync(check);
-        const link = 'project-deployments.platform.link';
-        if (scenario === 'already linked' || scenario === 'different branch') {
-            await waitForHomeGovernance(() => {
-                expect(reads).toContain(`/v9/projects/${providerProjectId}`);
-                expect(screen.findByTestId(scenario === 'already linked' ? 'project-deployments.platform.duplicate'
-                    : 'project-deployments.platform.refused') ?? screen.findByTestId(link)).not.toBeNull();
+        expect(publishActiveServerRuntimeOrigin({ target, leaseId, runtimeOrigin, carrier: 'iroh' })).toBe(true);
+        expect(getActiveServerSnapshot()).toMatchObject({ serverId: homeId, serverUrl: homeOrigin, runtimeOrigin });
+        const serverId = target.serverId;
+        const account = await captureLazyActionAccountContext(serverId);
+        try {
+            expect(account.endpointUrl).toBe(homeOrigin);
+            const binding = bindUiBrokerAccount(account);
+            if (binding.kind !== 'bound') throw new Error(`Action custody is ${binding.kind}`);
+            expect(inspectUiDeploymentBrokerProfileCustody(serverId)).toEqual({
+                kind: 'bound', cloud: binding.cloud, pin: binding.broker.pin,
             });
-            expect(screen.findByTestId(link)).toBeNull();
-            expect(screen.findByTestId(scenario === 'already linked' ? 'project-deployments.platform.duplicate'
-                : 'project-deployments.platform.refused')).not.toBeNull();
-            if (scenario === 'different branch') expect(screen.getTextContent()).toContain(
-                t('projects.deployments.platformLink.brokerPilot.branchDiffers', { branch: 'main', checkedBranch: 'release' }));
-            expect(associations).toHaveLength(0);
-            expect(submissions).toHaveLength(0);
-            return;
-        }
-        await waitForHomeGovernance(() => {
-            expect(reads).toContain(`/v9/projects/${providerProjectId}`);
-            if (draft) expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false);
-            else expect(screen.findByTestId(link), screen.getTextContent()).not.toBeNull();
-        });
-        expect(associations).toHaveLength(0);
-        expect(submissions).toHaveLength(0);
-        if (draft) {
-            await act(async () => { void frame()?.press(); });
-            await waitForHomeGovernance(() => expect(frame()?.step).toBe('configure'));
-            await waitForHomeGovernance(() => expect(frame()?.primary.disabled, screen.getTextContent()).toBe(false));
-            await act(async () => { void frame()?.press(); });
-        } else {
-            await screen.pressByTestIdAsync(link);
-        }
-        if (scenario === 'paired device') {
-            await waitForHomeGovernance(() => expect(screen.root.findAllByType(SurfaceStateCard)
-                .some(card => card.props.diagnosticCode === 'broker_signer_unavailable')).toBe(true));
-            expect(associations).toHaveLength(0);
-            expect(submissions).toHaveLength(0);
-            return;
-        }
-        await waitForHomeGovernance(() => expect(submissions).toHaveLength(1));
-        if (rejectEnrollment) {
-            const noticeId = 'project-deployments.platform.enrollmentRefused';
-            const notice = await waitForHomeGovernance(() => {
-                const card = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.testID === noticeId);
-                expect(card?.props.diagnosticCode, screen.getTextContent()).toBe('permission_denied');
-                expect(card?.props.action?.label).toBe(t('common.retry'));
-                expect(card?.props.title).toContain('reviewed-app');
-                return card!;
-            });
-            expect(associations).toHaveLength(1);
-            await act(async () => { void notice.props.action.onPress(); });
-            await waitForHomeGovernance(() => expect(submissions).toHaveLength(2));
-            expect(submissions[1]).toEqual(submissions[0]);
-            expect(associations).toHaveLength(1);
-            expect(creates).toHaveLength(draft ? 1 : 0);
-        }
+        } finally { account.dispose(); }
     } finally {
+        releaseActiveServerRuntimeOrigin({ target, leaseId });
+        setRuntimeFetch((input, init) => homes.request(input, init));
+    }
+});
+
+it.each(['refused Check', 'closed while saving'] as const)('uses the ordinary Broker Saved Secret after %s', async scenario => {
+    const { serverId, screen, account, enrollment, installed, wrappingKey } = await openSheet('signed-check', 1, 'signed');
+    const { providerAccountId, providerProjectId, projectSourceId, providerEnvironment } = enrollment.target;
+    const pluginId = VERCEL_DEPLOYMENT_PLUGIN_ID_V1;
+    const token = 'synthetic-deployment-token';
+    const saveAcknowledgement = createDeferred<void>();
+    const lateCheck = createDeferred<void>();
+    let entryDigest: string | undefined;
+    let stored: ReturnType<typeof SharedSavedSecretCreateInputV1Schema.parse> | undefined;
+    const checks: Array<string | undefined> = [];
+    const catalogEntry = () => stored ? {
+        ref: `happier:shared-secret:v1:${stored.resourceId}`,
+        source: 'shared_resource', relationship: 'owner', ownerAccountId: account.accountId,
+        name: stored.displayName, kind: 'token', revision: 1, materialStatus: 'ready',
+        encryptionMode: 'plain', hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
+        storage: stored.storedContent.storage,
+        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+    } : null;
+    homes.answer(serverId, `POST ${HOME_BROKER_ENTRIES_PATH_V1}`, { select: input => {
+        const { entry } = BrokerEntrySubmissionV1Schema.parse(input);
+        expect(JSON.stringify(input)).not.toContain(token);
+        entryDigest = computeBrokerEntryDigestV1(entry);
+        return { status: 201, body: { ok: true, entryDigest } };
+    } });
+    homes.answer(serverId, 'POST /v1/account/saved-secrets/resources', { select: async input => {
+        expect(entryDigest).toBeDefined();
+        expect(JSON.stringify(input)).not.toContain(token);
+        const row = SharedSavedSecretCreateInputV1Schema.parse(input);
+        expect(row.storedContent.broker?.entryDigest).toBe(entryDigest);
+        await saveAcknowledgement.promise;
+        stored = row;
+        return { body: { resourceId: row.resourceId, revision: 1 } };
+    } });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=broker', {
+        select: () => ({ body: { resources: stored ? [catalogEntry()] : [] } }),
+    });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', {
+        select: () => ({ body: { resources: stored ? [{ resourceId: stored.resourceId, entry: catalogEntry(),
+            encryptionMode: 'plain', storedContent: stored.storedContent, recipientEnvelope: null }] : [] } }),
+    });
+    homes.answer(serverId, `POST ${DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1}`, { select: async input => {
+        expect(JSON.stringify(input)).not.toContain(token);
+        const { brokerJob } = input as { brokerJob: { input: unknown } };
+        const read = DeploymentHostedBrokerTargetReadV1Schema.parse(brokerJob.input);
+        if (read.kind === 'options') {
+            const value = read.selection.fieldPath === 'providerAccountId' ? providerAccountId
+                : read.selection.fieldPath === 'projectId' ? providerProjectId : providerEnvironment;
+            return { body: { options: [{ value, label: 'Selected' }] } };
+        }
+        checks.push(read.selection.branch);
+        if (checks.length === 1 && scenario === 'refused Check') return {
+            status: 409, body: { ok: false, error: 'deployment_conflict', errorCode: 'deployment_conflict',
+                details: { branch: 'main', checkedBranch: 'release' } },
+        };
+        if (checks.length === 2) await lateCheck.promise;
+        return { body: { kind: 'ready', provider: {
+            credentialPrincipal: { kind: 'account', accountId: account.accountId,
+                purpose: { consumer: { pluginId, localId: 'targets-inspect-v1' }, purpose: 'deploy.manage' },
+                target: { kind: 'hosted', hostedCredential: read.selection.hostedCredential } },
+            providerIdentity: { providerAccountId, providerResourceId: providerProjectId, providerEnvironment: 'production' },
+            providerEnvironment,
+            preparedNative: { projectName: 'Selected', gitBranch: read.selection.branch },
+        } } };
+    } });
+    const onPrepared = vi.fn();
+    const actions = createDeploymentActions(account.accountLifetime, projectSourceId);
+    const renderBranch = (repositoryBranch: string) => screen.update(
+        <ModalProvider><DeploymentPlatformTargetEditor name="Production" environment={{ id: 'environment', revision: 1,
+            definition: { kind: 'repository' }, projectSourceId, controllerMachineId: null, repositoryBranch }}
+            ownerAccountId={account.accountId} lifetime={account.accountLifetime} actions={actions}
+            onApproval={() => {}} onClose={() => {}} onPrepared={onPrepared} initialTargetKey={`${pluginId}/${runtimeTargetId}`} />
+        </ModalProvider>,
+    );
+    const value = 'project-deployments.platform.homeToken.value';
+    const save = 'project-deployments.platform.homeToken.save';
+    const check = 'project-deployments.platform.check';
+    const waitForCheck = () => waitForHomeGovernance(() => {
+        expect(screen.findByTestId(check)?.props.disabled, screen.getTextContent()).toBe(false);
+    });
+    try {
+        await renderBranch('main');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(value), screen.getTextContent()).not.toBeNull());
+        await act(async () => screen.changeTextByTestId(value, token));
+        await screen.pressByTestIdAsync(save);
+        await waitForHomeGovernance(() => expect(entryDigest, screen.getTextContent()).toBeDefined());
+        if (scenario === 'closed while saving') {
+            await screen.update(<ModalProvider />);
+            await act(async () => saveAcknowledgement.resolve());
+            await waitForHomeGovernance(() => expect(stored).toBeDefined());
+            await renderBranch('main');
+            await waitForCheck();
+            expect(screen.findByTestId(value)).toBeNull();
+            return;
+        }
+        await act(async () => saveAcknowledgement.resolve());
+        await waitForCheck();
+        await screen.pressByTestIdAsync(check);
+        await waitForHomeGovernance(() => {
+            const refusal = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.diagnosticCode === 'deployment_conflict');
+            expect(refusal?.props.reason).toContain('main');
+            expect(refusal?.props.reason).toContain('release');
+            expect(screen.findByTestId(value)?.props.value).toBe(token);
+        });
+        expect(onPrepared.mock.calls.some(([prepared]) => Boolean(prepared))).toBe(false);
+        await waitForCheck();
+        await screen.pressByTestIdAsync(check);
+        await waitForHomeGovernance(() => expect(checks).toEqual(['main', 'main']));
+        await renderBranch('release');
+        await act(async () => lateCheck.resolve());
+        await waitForCheck();
+        expect(onPrepared.mock.calls.some(([prepared]) => Boolean(prepared))).toBe(false);
+        await screen.pressByTestIdAsync(check);
+        await waitForHomeGovernance(() => expect(onPrepared).toHaveBeenLastCalledWith(expect.objectContaining({
+            kind: 'existing', provider: expect.objectContaining({ preparedNative: { projectName: 'Selected', gitBranch: 'release' } }),
+        })));
+        expect(checks).toEqual(['main', 'main', 'release']);
+    } finally {
+        saveAcknowledgement.resolve();
+        lateCheck.resolve();
         wrappingKey.secretKey.fill(0);
         await screen.unmount();
         account.dispose();
@@ -361,7 +366,7 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
     const { serverId, screen, account, enrollment, installed, frame } = await openSheet(`mounted-${mode}`, 1, mode);
     const inspections: SignedPrivateBrokerOperationV1[] = [];
     const links: Array<ReturnType<typeof DeploymentHostedTargetLinkInputV1Schema.parse>> = [];
-    const linked = { ok: true, environmentId: 'environment', revision: 2, targetLinkId: 'vercel-link', targetLinkRevision: 1 };
+    const linked = { ok: true, environmentId: 'environment', revision: 2, targetLinkRevision: 1 };
     const { providerAccountId, providerProjectId } = enrollment.target;
     const inspected: ReturnType<typeof readDeploymentTargetInspectionV1>[] = [];
     const fetchVercel: typeof fetch = async (url, init) => {
@@ -392,8 +397,9 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
         return { body: result };
     } });
     homes.answer(serverId, 'POST /v1/deployments/environments/environment/targets', { select: input => {
-        links.push(DeploymentHostedTargetLinkInputV1Schema.parse(input));
-        return { body: linked };
+        const link = DeploymentHostedTargetLinkInputV1Schema.parse(input);
+        links.push(link);
+        return { body: { ...linked, targetLinkId: deriveDeploymentTargetLinkIdV1(linked.environmentId, link.requestKey) } };
     } });
     const creates: unknown[] = [];
     homes.answer(serverId, 'POST /v1/deployments/environments', { select: input => {
@@ -426,21 +432,25 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
             await waitForHomeGovernance(() => expect(screen.findByTestId(linkButton)).not.toBeNull());
             await screen.pressByTestIdAsync(linkButton);
         }
-        await waitForHomeGovernance(() => expect(links).toEqual([expect.objectContaining({ hostedProvider: { t: 'plain', v: ready.provider } })]));
+        await waitForHomeGovernance(() => expect(links).toEqual([expect.objectContaining({
+            hostedProvider: { t: 'plain', v: { ...ready.provider, targetClaim: { v: 1, signature: expect.any(String) } } },
+        })]));
         if (mode === 'draft') return;
 
-        const provider = links[0].hostedProvider.v;
-        const principal = provider.credentialPrincipal;
-        if (principal?.kind !== 'account' || principal.target.kind !== 'hosted') throw new Error('Missing private Broker custody on linked target');
-        const { hostedCredential } = principal.target;
-        const { environmentId, targetLinkId, targetLinkRevision } = linked;
+        const [link] = links;
+        const provider = link.hostedProvider.v;
+        const { environmentId, targetLinkRevision } = linked;
+        const targetLinkId = deriveDeploymentTargetLinkIdV1(environmentId, link.requestKey);
         const projectSourceId = enrollment.target.projectSourceId;
         const environmentPath = `/v1/deployments/environments/${environmentId}`;
-        const detail = createDeploymentEnvironmentDetailV1();
-        homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true,
-            environment: { ...detail.environment, id: environmentId, projectSourceId, controllerMachineId: null },
-            targetLinks: detail.targetLinks.map(item => item.targetLink),
-        } });
+        const base = createDeploymentEnvironmentDetailV1();
+        const environment = { ...base.environment, id: environmentId, projectSourceId, controllerMachineId: null, revision: linked.revision };
+        const targetLink = createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId, revision: targetLinkRevision,
+            targetKind: link.targetKind, source: link.source, machines: [], members: [] });
+        homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+        const reviewed = readHostedDeploymentTarget({ environment, runtimeTargetLink: targetLink, targetLinks: [{ targetLink, content: provider }] },
+            targetLinkId, { operation: 'vercel.deploy', branch: 'main' });
+        if (!reviewed) throw new Error('Missing private Broker custody on linked target');
         const deployed: Array<ReturnType<typeof DeploymentHostedDeployAdmissionInputV1Schema.parse>> = [];
         const receipt = { ok: true, environmentId, revision: 3, deploymentId: 'deployment', deploymentRevision: 1, state: 'queued' };
         homes.answer(serverId, `POST ${environmentPath}/deploy`, { select: input => {
@@ -448,9 +458,7 @@ it.each(['linked', 'draft'] as const)('uses the enrolled destination from the mo
             return { body: receipt };
         } });
         const actions = createDeploymentActions(account.accountLifetime, projectSourceId);
-        await expect(actions.deploy({ environmentId, targetLinkId, hostedCredential, branch: 'main', ...privateDeploymentReview({
-            environmentId, projectSourceId, targetLinkId, expectedTargetLinkRevision: targetLinkRevision, hostedCredential, provider,
-        }, { operation: 'vercel.deploy', branch: 'main' }) }, { confirmed: true })).resolves.toEqual(receipt);
+        await expect(actions.deploy({ environmentId, branch: 'main', ...reviewed }, { confirmed: true })).resolves.toEqual(receipt);
         expect(deployed).toEqual([expect.objectContaining({ brokerEffect: expect.objectContaining({ request: expect.objectContaining({
             operation: 'vercel.deploy', targetLinkId, expectedTargetLinkRevision: targetLinkRevision, providerProjectId,
             providerEnvironment: provider.providerEnvironment,

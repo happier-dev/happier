@@ -242,10 +242,12 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     return resolveImmediateToolPermission({
       toolName, toolInput: input, context, facts,
       session: {
-        readCallerSession: () => ({ sessionId: session.sessionId, serverId: session.getServerBinding().serverId }),
+        readCallerSession: () => {
+          const binding = session.getServerBinding?.();
+          return binding ? { sessionId: session.sessionId, serverId: binding.serverId } : undefined;
+        },
         readConfinement: () => this.readSessionToolConfinement(toolName, input),
         acceptsListedToolApproval,
-        isListed: () => this.isAllowedBySessionToolPolicy(toolName, input),
         isAlwaysAutoApproved: () => this.isAlwaysAutoApprove(toolName),
         readWorkspaceWrites: () => this.readWorkspaceWrites(),
         isTitleDenied: () => shouldDenyAgentSessionTitleToolCall({
@@ -285,7 +287,7 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     // The preflight offer cannot answer an already pending prompt on a later mode change.
     const immediate = this.resolveImmediateDecision(toolName, input, context, facts,
       context?.buildNativeChoices?.acceptsListedToolApproval);
-    if (immediate || context?.requireExplicitApproval) return immediate;
+    if (immediate || facts.nativePlanExit || context?.requireExplicitApproval) return immediate;
 
     const { effective, mcpTool } = facts;
     if (!effective.ok) return null;
@@ -294,7 +296,9 @@ export class ProviderEnforcedPermissionHandler extends BasePermissionHandler {
     const sessionAnswer = resolveSessionAnswer({ toolName, toolInput: input, context, facts,
       recorded: this.getAllowedToolIdentifiersForOwner(owner, facts.askFirstModeVersion) });
     if (sessionAnswer) return sessionAnswer;
-    if (mcpTool?.decision.approval !== 'ask' && this.isAllowedBySessionToolPolicy(toolName, input)) {
+    if (mcpTool?.decision.approval !== 'ask'
+      && (facts.sessionModeKind !== 'plan' || sessionGrantCountsNow(facts, toolName, input))
+      && this.isAllowedBySessionToolPolicy(toolName, input)) {
       // Recording a birth-list approval as a session grant would replay it as a grant after reopen.
       return nativeDecision({ decision: 'approved' });
     }

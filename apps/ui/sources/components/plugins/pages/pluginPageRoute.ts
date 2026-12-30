@@ -5,9 +5,8 @@ import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readTriageEntryRouteSegmentV1, TRIAGE_APP_PAGE_DESTINATION_V1 } from '@happier-dev/triage-protocol/v1';
 import { buildDeploymentEnvironmentHref } from '@/components/projects/deployments/deploymentNavigation';
 import type { PluginUiHostApiSurfaceTargetV1 } from '@happier-dev/protocol/plugins/ui';
-import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { getSavedHomeConnectionAddress, type ServerProfile } from '@/sync/domains/server/serverProfiles';
-import { resolveWebappUrlFromServerUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
+import { buildHomeApplicationUrl } from '@/sync/domains/server/url/resolveWebappUrlFromServerUrl';
 import {
     APP_PAGE_MACHINE_SEGMENT,
     normalizePluginPageRouteSubPath,
@@ -22,20 +21,11 @@ export {
     type PluginAppPageMachineQualifier,
 } from './pluginAppPageRoutePath';
 
-/** Use a host-issued page route and a Home address; the browser resolves its own Account. */
-export function buildPluginPageWebRecoveryUrl(routePath: string, serverUrl: string): string | null {
-    const home = canonicalizeServerUrl(serverUrl);
-    if (!home || !routePath.startsWith('/') || /^[\/][\/\\]/u.test(routePath)) return null;
-    const webapp = new URL(resolveWebappUrlFromServerUrl(home));
-    const url = new URL(routePath, webapp);
-    if (url.origin !== webapp.origin || url.hash) return null;
-    url.searchParams.set('server', home);
-    return url.href;
-}
+export { buildHomeApplicationUrl as buildPluginPageWebRecoveryUrl };
 
 /** The browser recovery link for a saved Home: it reaches the Home at the address this device connects through. */
 export function buildPluginPageWebRecoveryUrlForHome(routePath: string, home: ServerProfile): string | null {
-    return buildPluginPageWebRecoveryUrl(routePath, getSavedHomeConnectionAddress({
+    return buildHomeApplicationUrl(routePath, getSavedHomeConnectionAddress({
         canonicalServerUrl: home.canonicalServerUrl ?? home.serverUrl,
         serverIdentityId: home.serverIdentityId,
     }));
@@ -80,7 +70,24 @@ export function readPluginAppPageLocation(subPath: string | null): Readonly<{
 /** The selected entry is part of Triage's shareable route even before its page is declared. */
 export function pluginAppPageRouteSelectsEntry(pluginId: string, subPath: string | null): boolean {
     return pluginId === TRIAGE_APP_PAGE_DESTINATION_V1.pluginId
-        && (readPluginAppPageLocation(subPath)?.subPath.split('/').some(segment => readTriageEntryRouteSegmentV1(segment) !== null) ?? false);
+        && (readPluginAppPageLocation(subPath)?.subPath.split('/').some(isTriageEntrySegment) ?? false);
+}
+
+function isTriageEntrySegment(segment: string): boolean {
+    return readTriageEntryRouteSegmentV1(segment) !== null;
+}
+
+export function buildPluginAppPageEntryDismissHref(input: Readonly<{
+    pluginId: string; localId: string; subPath: string | null; view?: string | null;
+}>): string | null {
+    if (input.pluginId !== TRIAGE_APP_PAGE_DESTINATION_V1.pluginId) return null;
+    const location = readPluginAppPageLocation(input.subPath);
+    if (!location) return null;
+    const segments = location.subPath.split('/');
+    const remaining = segments.filter(segment => !isTriageEntrySegment(segment));
+    return remaining.length === segments.length ? null : buildPluginAppPageRoutePath({
+        ...input, subPath: remaining.join('/'), machine: location.machine,
+    });
 }
 
 /** Exact app-page address before URL parsing can normalize away invalid path segments. */

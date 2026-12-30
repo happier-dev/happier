@@ -1,6 +1,6 @@
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
-import { buildCodeLinesFromTextDiff } from '@/components/ui/code/model/buildCodeLinesFromTextDiff';
+import { buildTextDiffDisplayLines } from '@/components/ui/code/diff/happier/textDiffDisplayLines';
 import { buildCodeLinesFromUnifiedDiff } from '@/components/ui/code/model/buildCodeLinesFromUnifiedDiff';
 import type { IntraLineWordDiffConfig } from '@/components/ui/code/diff/useIntraLineWordDiffConfig';
 import type { DiffFileEntry } from '@/components/ui/code/model/diff/diffViewModel';
@@ -21,8 +21,12 @@ export function buildToolFileDiffLines(file: Readonly<{
         return buildCodeLinesFromUnifiedDiff({ unifiedDiff: file.unifiedDiff, hideFilePrelude: true, intraLineDiff });
     }
     if (typeof file.oldText !== 'string' || typeof file.newText !== 'string') return [];
-    return buildCodeLinesFromTextDiff({ oldText: file.oldText, newText: file.newText,
-        contextLines: fullContext ? toolDiffContextLines(file.oldText, file.newText) : 3 });
+    return buildTextDiffDisplayLines({
+        oldText: file.oldText,
+        newText: file.newText,
+        contextLines: fullContext ? toolDiffContextLines(file.oldText, file.newText) : 3,
+        intraLineDiff,
+    });
 }
 
 export function projectToolDiffLines(lines: readonly CodeLine[], prefix: string) {

@@ -144,9 +144,13 @@ export type AttachedManagedRunFixture = Readonly<{
  * fabricated by this fixture. */
 export async function createAttachedManagedRunFixture(input: Readonly<{ directory?: string; issuedRequester?: boolean; coldProviderCatalog?: boolean; includeBundledDeclarations?: boolean;
   upstreamUrl?: string;
+  supportsReasoningEffort?: boolean;
+  spawnPrerequisiteMarkerPath?: string;
+  processEnv?: NodeJS.ProcessEnv;
   retainRetiringRunner?: boolean;
   materializationFiles?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['materializationFiles'];
   materializeInNativeHome?: true;
+  connectedAccountModels?: NonNullable<Parameters<typeof createManagedRunLaunchFixture>[0]>['connectedAccountModels'];
   resolveRunAuthority?(request: SessionExecutionRunBrokerAuthorityRequestV1, signal?: AbortSignal): SessionExecutionRunBrokerAuthorityResponseV1 | Promise<SessionExecutionRunBrokerAuthorityResponseV1>;
   requesterAccountId?: string;
   onEnsureRequesterSettingsCurrent?(): void;
@@ -159,6 +163,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   requesterSettings?: Partial<ActiveAccountSettingsSnapshot['settings']>;
   requesterSavedSecrets?: SavedSecretResourceMaterialsResponseV1;
   providerConnectionsCatalog?: (fixture: ManagedRunLaunchFixture) => NonNullable<ActiveAccountSettingsSnapshot['providerConnectionsCatalog']>;
+  readRequesterProviderConnectionsCatalog?: (initial: ActiveAccountSettingsSnapshot['providerConnectionsCatalog']) => ActiveAccountSettingsSnapshot['providerConnectionsCatalog'];
   requesterInstallationId?: () => Promise<string>;
   browserStartup?: Partial<Pick<Parameters<typeof startDaemonSessionControlRuntime>[0],
     'browserSidecarControlAdapterFactory' | 'resolveServerFeaturesSnapshot' | 'onBrowserControlRoutesReady'
@@ -174,9 +179,12 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
   reloadConfiguration();
   const fixture = await createManagedRunLaunchFixture({ directory, controller: pluginReloadController, physicalGateway: true,
     ...(input.upstreamUrl ? { upstreamUrl: input.upstreamUrl } : {}),
+    supportsReasoningEffort: input.supportsReasoningEffort,
+    spawnPrerequisiteMarkerPath: input.spawnPrerequisiteMarkerPath,
     ...(input.materializationFiles ? { materializationFiles: input.materializationFiles } : {}),
     ...(input.materializeInNativeHome ? { materializeInNativeHome: true } : {}),
     ...(input.includeBundledDeclarations ? { includeBundledDeclarations: true } : {}),
+    ...(input.connectedAccountModels ? { connectedAccountModels: input.connectedAccountModels } : {}),
     ...(input.sessionSkills ? { sessionSkills: input.sessionSkills } : {}) });
   preparationPhase = 'initial Provider authorization';
   const credentials: StoredCredentials = { token: INSTALLED_ACCOUNT_TOKEN, encryption: null };
@@ -256,6 +264,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       projectProviderModels: models.projectModels,
       projectProviderModelsForAccount: models.projectModelsForAccount,
       resolveManagedPurposeBindingIntent: fixture.gateway.purposeBindingOwner.resolveBindingIntent,
+      ...(input.connectedAccountModels ? { managedProviderOperationAuthority: fixture.gateway.operationAuthority } : {}),
       ...(input.issuedRequester ? { resolveRequesterSessionRuntimeContext: async (sessionId: string) =>
         requester?.bootstrap.getBoundSessionId() === sessionId ? requester : null,
         // This fixture lends its shared requester; cleanup above owns its disposal.
@@ -298,7 +307,7 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
       trackedSessionsByKey, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(), spawnWebhookTimeoutByKey: new Map(),
       getApiMachineForSessions: input.browserStartup?.getApiMachineForSessions ?? (() => null), spawnResourceCleanupByKey, sessionAttachCleanupByKey: new Map(),
       connectedServicesRestartRequestedSessions: new Set(), beforeShutdown: async () => {}, onHappySessionWebhook: async () => {},
-      requestShutdown: () => {}, processEnv: { NODE_ENV: 'test' } });
+      requestShutdown: () => {}, processEnv: input.processEnv ?? { NODE_ENV: 'test' } });
     if (input.issuedRequester) {
       preparationPhase = 'requester bootstrap';
       const requesterAccountId = input.requesterAccountId ?? 'account';
@@ -339,9 +348,11 @@ export async function createAttachedManagedRunFixture(input: Readonly<{ director
         }) } };
         if (path === '/v1/artifacts') return { status: 200, data: [] };
         if (path.startsWith('/v1/account/plugin-settings/')) return { status: 200, data: { status: 'absent' } };
-        if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
-          status: 'present', revision: 1, content: { t: 'plain', v: catalog?.status === 'ready' ? catalog.catalog : null },
-        } };
+        if (path === '/v1/account/entity-rows/provider-connections') {
+          const row = input.readRequesterProviderConnectionsCatalog?.(catalog) ?? catalog;
+          return { status: 200, data: { status: 'present', revision: row?.status === 'ready' ? row.revision : 1,
+            content: { t: 'plain', v: row?.status === 'ready' ? row.catalog : null } } };
+        }
         if (path === MCP_SERVER_CATALOG_ROWS_ROUTE_V1) return { status: 200, data: {
           status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, servers: [], bindings: [] } },
         } };

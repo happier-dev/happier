@@ -112,6 +112,31 @@ describe('Session-scoped Machine secret grants', () => {
             .not.toBe(machineSecretGrantSubjectKey(subjectFor('session-a', { kind: 'startEnvironment' })));
     });
 
+    it('opens a late Project only for its selected checkout and the Session key', async () => {
+        const installation = await recipientKeys();
+        const key = random(32);
+        const sessionCipher = {
+            seal: async (value: unknown) => encodeBase64(await sealSessionDataKeyBundleV0(value, key)),
+            open: async (sealed: string) => await openSessionDataKeyBundleV0(decodeBase64(sealed), key),
+        };
+        const workspaceRef = { kind: 'workspace-ref' as const, id: 'guest-workspace', serverId: 'home' };
+        const credential = { kind: 'startProject' as const, workspaceRef };
+        const subject = subjectFor('session-a', credential);
+        const project = { rows: { workspaceRefs: [{ id: workspaceRef.id, serverId: workspaceRef.serverId,
+            machineId: recipientIds.machineId, rootPath: '/work/guest-project', createdAtMs: 1 }] }, secrets: { DATABASE: 'guest-value' } };
+        const content = { kind: 'startProject' as const, project };
+        const seal = (cipher: typeof sessionCipher | null) => sealMachineSessionSecretGrantV1({ issuer, subject, sessionCipher: cipher,
+            installationXWingPublicKey: installation.publicKey, content, randomBytes: random });
+        const reader = { ...recipientIds, sessionId: 'session-a', installationXWingSeed: installation.seed, sessionCipher, issuer };
+        const grant = await seal(sessionCipher);
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant })).toEqual(content);
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: await seal(null) })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...grant, credential: {
+            ...credential, workspaceRef: { ...workspaceRef, id: 'different-workspace' },
+        } } })).toBeNull();
+        expect(await openMachineSessionSecretGrantV1({ ...reader, grant: { ...grant, credential: { kind: 'startProject' } } })).toBeNull();
+    });
+
     it('opens only on the Home and for the issuing Account it was sealed under', async () => {
         const installation = await recipientKeys();
         const subject = subjectFor('session-a', connected);

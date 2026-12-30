@@ -308,11 +308,10 @@ describe('Sentry plugin manifest', () => {
         : ['ui', 'agent', 'mcp', 'cli', 'plugin']);
       expect(actions.get(id)?.placementBindings, id).toEqual([]);
     }
-    // `scan` remains a programmatic role: no `ui` surface, so the grammar asks
-    // for no placement decision and the projection supplies none.
+    // Workflows use the agent surface. The scan does not add an App placement.
     expect(actions.get(SENTRY_ACTION_IDS.scan)?.surfaces)
-      .toEqual(sources.operations.scan.declaration.surfaces);
-    expect(actions.get(SENTRY_ACTION_IDS.scan)?.placementBindings).toBeUndefined();
+      .toEqual([...sources.operations.scan.declaration.surfaces, 'agent']);
+    expect(actions.get(SENTRY_ACTION_IDS.scan)?.placementBindings).toEqual([]);
     // The mounted-only list includes the safe project directory, never an app placement.
     expect(
       PLUGIN_MANIFEST.contributes.actions
@@ -323,6 +322,7 @@ describe('Sentry plugin manifest', () => {
     ).toEqual([
       SENTRY_ACTION_IDS.listInstances,
       SENTRY_ACTION_IDS.listScopeUnits,
+      SENTRY_ACTION_IDS.scan,
       SENTRY_ACTION_IDS.get,
       SENTRY_ACTION_IDS.readIssue,
       SENTRY_ACTION_IDS.listIssueEvents,

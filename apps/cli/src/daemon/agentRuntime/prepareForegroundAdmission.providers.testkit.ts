@@ -1,3 +1,4 @@
+import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import {
   CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
@@ -93,6 +94,8 @@ type FixtureOptions = Readonly<{
   configFileAgent?: boolean;
   linkedDependencies?: readonly LinkedDependency[];
   additionalProviderConnection?: boolean;
+  additionalProviderInitiallyDisabled?: boolean;
+  addressOnlyClaude?: boolean;
   agentId?: 'codex' | 'claude' | 'copilot' | 'gemini' | 'pi' | 'fx';
   runtimeOptions?: NonNullable<Parameters<typeof createAuthoredAdmittedPluginRuntimeFixture>[0]>['runtimeOptions'];
   settings?: SettingsOptions;
@@ -236,6 +239,8 @@ type ProviderContext = BaseContext & Readonly<{
   agentPluginId: string;
   agentTargetKey: string;
   scopeKey: string;
+  publishOtherProviderEnabled(enabled: boolean): void;
+  readProviderCatalogRequests(): number;
   publishSettings(options: SettingsOptions): Promise<void>;
   publishProfileRecord(record: ProfileRecordV1, revision: number): void;
   publishSharedSecretFailure(failure: SharedFailure): void;
@@ -429,7 +434,12 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
     app.get('/v1/account/entity-rows/profiles/transfer', async () => profileTransfer);
     app.get('/v1/account/entity-rows/profiles', async () => ({ status: 'listed', rows: profileRow ? [profileRow] : [],
       nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: profileRow?.revision ?? 'absent', transferControl: profileTransfer }));
-    app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async () => providerRow);
+    let providerCatalogRequests = 0;
+    app.get(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, async (request, reply) => {
+      if (request.headers.authorization !== `Bearer ${credentials.token}`) return reply.code(403).send({ error: 'access_denied' });
+      providerCatalogRequests += 1;
+      return providerRow;
+    });
     let sharedSecretFailure = options.sharedSecretFailure;
     app.get('/v1/account/saved-secrets/resources/materials', async (_request, reply) => {
       if (options.sharedSecretHttpStatus) return reply.code(options.sharedSecretHttpStatus).send({ error: 'access_removed' });
@@ -449,9 +459,16 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         return new Response(response.body, { status: response.statusCode, headers: { 'content-type': 'application/json' } });
       });
       await writeCredentialsLegacy({ token: credentials.token, secret: accountSecret });
-      const initialProviderSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1, connections: [{
-        v: 1, id: connectionId, source: { kind: 'contribution', contributionKey }, role: 'default', displayName: 'Gateway',
-        displayNameMode: 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
+      const addressOnlyTemplate = options.addressOnlyClaude ? normalizeCustomProviderTemplateV1({
+        name: 'Gateway', protocol: 'anthropic', baseUrl: 'https://1.1.1.1/v1', catalog: 'manual',
+      }) : null;
+      const initialProviderSettings = ProviderSettingsV1Schema.parse({ ...DEFAULT_PROVIDER_SETTINGS_V1,
+        ...(addressOnlyTemplate ? { manualModelsByConnectionId: { [connectionId]: [{ id: 'model-a', addedAt: 1 }] } } : {}),
+        connections: [{
+        v: 1, id: connectionId,
+        source: addressOnlyTemplate ? { kind: 'custom', template: addressOnlyTemplate } : { kind: 'contribution', contributionKey },
+        role: addressOnlyTemplate ? 'named' : 'default', displayName: 'Gateway',
+        displayNameMode: addressOnlyTemplate ? 'custom' : 'automatic', revision: 1, createdAt: 1, updatedAt: 1,
       }, ...(options.additionalProviderConnection ? [{
         v: 1, id: additionalConnectionId, source: { kind: 'contribution', contributionKey }, role: 'named',
         displayName: 'Other Gateway', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1,
@@ -473,9 +490,22 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         secretBindingsByConnectionId: options.agentId === 'claude' ? {} : Object.fromEntries(accountGrants.map(({ connectionId }) =>
           [connectionId, { account: { apiKey: providerSecretReference } }])),
       });
-      providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
-        content: sealProviderConnectionsContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, catalog: splitProviderSettingsV1(providerSettings).catalog }),
-      });
+      const publishOtherProviderEnabled = (enabled: boolean) => {
+        providerRow = ProviderConnectionsRowReadResponseV1Schema.parse({
+          status: 'present',
+          revision: providerRow.status === 'present' ? providerRow.revision + 1 : 1,
+          content: sealProviderConnectionsContentV1({
+            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            mode: 'e2ee',
+            material,
+            catalog: splitProviderSettingsV1({
+              ...providerSettings,
+              accountGrants: providerSettings.accountGrants.filter(grant => grant.connectionId !== additionalConnectionId || enabled),
+            }).catalog,
+          }),
+        });
+      };
+      publishOtherProviderEnabled(!options.additionalProviderInitiallyDisabled);
       let scopeKey = '';
       let currentVersion = options.settings?.version ?? 1;
       const publishSettings = async (params: SettingsOptions) => {
@@ -563,7 +593,8 @@ export async function withForegroundProviderFixture<T>(options: FixtureOptions, 
         });
       };
       return await run({ ...base, connectionId, additionalConnectionId, contributionKey, sharedReference, ownProfileSecretReference, agentId, agentPluginId, agentTargetKey,
-        get scopeKey() { return scopeKey; }, request, publishSettings,
+        get scopeKey() { return scopeKey; }, request, publishSettings, publishOtherProviderEnabled,
+        readProviderCatalogRequests: () => providerCatalogRequests,
         publishProfileRecord(record, revision) {
           profileRow = { id: record.id, revision, content: sealProfileRecordContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material, record }) };
           if (profileTransfer.status === 'absent') profileTransfer = transfer();

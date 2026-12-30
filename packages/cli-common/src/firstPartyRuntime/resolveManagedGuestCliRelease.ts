@@ -1,5 +1,5 @@
 import { fetchGitHubReleases } from '@happier-dev/release-runtime/github';
-import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { doesVersionMatchReleaseRing } from '../update/releaseRingVersion.js';
 import { compareVersions } from '../update/compareVersions.js';
@@ -59,30 +59,49 @@ export function assertManagedGuestCliVersion(params: Readonly<{
   assertNoDowngrade(params.candidateVersion, params.installedVersion);
 }
 
-/** Returns an exact acquisition version within the Home's line and channel. */
+/** Selects an exact version on the Home's line. The install profile belongs to the caller. */
 export async function resolveManagedGuestCliRelease(params: Readonly<{
   line: string;
   installedVersion?: string;
   channel: PublicReleaseRingId;
+  officialInstall?: Readonly<{ profile: PublicReleaseRingId; preferredChannel: PublicReleaseRingId }>;
   artifactSource?: FirstPartyReleaseArtifactSource;
   githubRepo?: string;
   githubToken?: string;
   userAgent?: string;
-  fetchImpl?: typeof fetch;
+  fetchImpl?: Parameters<typeof fetchGitHubReleases>[0]['fetchImpl'];
   signal?: AbortSignal;
 }>): Promise<Readonly<{ versionId: string }>> {
   assertReleaseLine(params.line);
   const source = resolveFirstPartyReleaseArtifactSource(params);
   const releases = await fetchGitHubReleases({ ...source, fetchImpl: params.fetchImpl, signal: params.signal });
   const prefix = `${getFirstPartyComponentCatalogEntry('happier-cli').rollingReleasePrefix}-v`;
+  const { officialInstall } = params;
+  let channels: readonly PublicReleaseRingId[] = [params.channel];
+  if (officialInstall) {
+    channels = officialInstall.profile === 'alpha' ? ['alpha']
+      : [...new Set([params.channel, officialInstall.preferredChannel, 'stable' as const, ...PUBLIC_RELEASE_RING_IDS])]
+        .filter(channel => channel !== 'alpha');
+  }
   let versionId: string | undefined;
+  // Another controller may have installed from a later channel: only without anything as new is a downgrade refused.
+  const keptVersion = officialInstall && params.installedVersion && readExactVersionLine(params.installedVersion)
+    ? params.installedVersion : undefined;
+  let bestPriority = channels.length * 2;
   for (const release of releases) {
     if (typeof release !== 'object' || release === null || !('tag_name' in release)
       || typeof release.tag_name !== 'string' || 'draft' in release && release.draft === true
       || !release.tag_name.startsWith(prefix)) continue;
     const candidate = release.tag_name.slice(prefix.length);
-    if (readExactVersionLine(candidate) !== params.line || !doesVersionMatchReleaseRing(candidate, params.channel)) continue;
-    if (versionId === undefined || compareVersions(candidate, versionId) > 0) versionId = candidate;
+    if (readExactVersionLine(candidate) !== params.line) continue;
+    const channelIndex = channels.findIndex(channel => doesVersionMatchReleaseRing(candidate, channel));
+    if (channelIndex < 0) continue;
+    const priority = keptVersion && compareVersions(candidate, keptVersion) < 0 ? channelIndex + channels.length : channelIndex;
+    if (priority > bestPriority) continue;
+    if (priority < bestPriority || versionId === undefined || compareVersions(candidate, versionId) > 0) {
+      versionId = candidate;
+      bestPriority = priority;
+    }
   }
   if (versionId === undefined) {
     throw new ManagedGuestCliReleaseError('managed_guest_cli_release_unavailable', `No public CLI release is available for the Home release line ${params.line} and channel ${params.channel}.`);

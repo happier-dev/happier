@@ -9,7 +9,7 @@ import { machineSetupSourceOriginKeyV1, type MachineSetupSourceEntryV1, type Mac
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
-import { prepareMachineSetupSourcesApplyInput, type MachineSetupPreparedApply, type MachineSetupReviewTarget } from './machineSetupReview';
+import { prepareMachineSetupSourcesApplyInput, type MachineSetupAdmittedApply, type MachineSetupPreparedApply, type MachineSetupReviewTarget } from './machineSetupReview';
 import { readMachineSetupSoftwareCurrentPlan } from './machineSetupSoftware';
 import { machineSetupPresetApplySource, machineSetupPresetSource, type MachineSetupPresetInput } from './machineSetupPresetChoices';
 
@@ -119,24 +119,45 @@ type MachineSetupPresetTarget = Readonly<{
     removeItemKeys?: string[];
 }>;
 
-/** Review the preset once, then replace its source copy in each exact target's plan. */
-export async function prepareMachineSetupPresetApplyInput(params: MachineSetupApplyRequest & Readonly<{
+type MachineSetupPresetReviewTarget = Pick<MachineSetupPresetTarget, 'machineId' | 'removeItemKeys'>;
+type MachineSetupPresetReviewRequest = MachineSetupApplyRequest & Readonly<{
     preset: MachineSetupPresetInput;
-    draft?: MachineSetupV1;
-    onRecipeInputsReviewed?: (setup: MachineSetupV1) => void;
 }> & (
     (MachineSetupPresetTarget & { targets?: never }) |
-    { targets: readonly Pick<MachineSetupPresetTarget, 'machineId' | 'removeItemKeys'>[] }
-)): Promise<MachineSetupPreparedApply | null> {
-    const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
+    { targets: readonly MachineSetupPresetReviewTarget[] }
+);
+type MachineSetupPresetRetryContext = Pick<MachineSetupApplyRequest, 'context' | 'isCurrent'>;
+export type MachineSetupAdmittedPresetApply = MachineSetupAdmittedApply & Readonly<{
+    requestedTargets?: readonly MachineSetupPresetReviewTarget[];
+    retryTarget?: (machineId: string, request: MachineSetupPresetRetryContext, phase: 'beforeApply' | 'afterApply') =>
+        Promise<MachineSetupAdmittedPresetApply | ActionExecuteFailure>;
+}>;
+
+/** Review the preset once, then replace its source copy in each exact target's plan. */
+export async function prepareMachineSetupPresetApplyInput(params: MachineSetupPresetReviewRequest & Readonly<{
+    draft?: MachineSetupV1;
+    onRecipeInputsReviewed?: (setup: MachineSetupV1) => void;
+}>): Promise<MachineSetupAdmittedPresetApply | ActionExecuteFailure | null> {
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
-    if (!current()) return fail('continuation_retired');
-    if (!params.preset.setup) return fail('managed_response_invalid');
+    if (!current()) return { ok: false, errorCode: 'continuation_retired', error: 'continuation_retired' };
+    if (!params.preset.setup) return { ok: false, errorCode: 'managed_response_invalid', error: 'managed_response_invalid' };
     const { reviewMachineSetupRecipeInputs } = await import('./MachineSetupRecipeInputs');
     const setup = await reviewMachineSetupRecipeInputs({ setup: params.draft ?? params.preset.setup,
         context: params.context, isCurrent: current });
     if (!setup) return null;
     params.onRecipeInputsReviewed?.(setup);
+    return planReviewedMachineSetupPreset(params, setup, params.targets);
+}
+
+async function planReviewedMachineSetupPreset(
+    params: MachineSetupPresetReviewRequest,
+    setup: MachineSetupV1,
+    requestedTargets: readonly MachineSetupPresetReviewTarget[] | undefined,
+    retry?: NonNullable<Parameters<typeof prepareMachineSetupSourcesApplyInput>[0]['retry']>,
+): Promise<MachineSetupAdmittedPresetApply | ActionExecuteFailure> {
+    const fail = (code: string): ActionExecuteFailure => ({ ok: false, errorCode: code, error: code });
+    const current = () => params.isCurrent() && !params.context.signal?.aborted;
+    if (!current()) return fail('continuation_retired');
     const baselines: Array<{ target: MachineSetupPresetTarget; plan: MachineSetupPlanResultV1 }> = [];
     const unavailableTargets: MachineSetupPlanUnavailableTargetV1[] = [];
     if (params.targets) {
@@ -181,9 +202,26 @@ export async function prepareMachineSetupPresetApplyInput(params: MachineSetupAp
     });
     const combined = params.targets !== undefined || ('appChildren' in params && params.appChildren !== undefined)
         || params.selectedMachineId !== undefined;
-    return prepareMachineSetupSourcesApplyInput({ executeAction: params.executeAction, context: params.context,
+    const prepared = await prepareMachineSetupSourcesApplyInput({ executeAction: params.executeAction, context: params.context,
         homeId: params.homeId, machineId: params.machineId, selectedMachineId: params.selectedMachineId,
-        combined, isCurrent: current, targets, unavailableTargets });
+        combined, isCurrent: current, targets, unavailableTargets, ...(retry ? { retry } : {}) });
+    if (!prepared.ok || !requestedTargets) return prepared;
+    const { unavailableTargets: leftOut } = prepared;
+    if (!leftOut?.length) return { ...prepared, requestedTargets };
+    return { ...prepared, requestedTargets, retryTarget: async (machineId, request, phase) => {
+        const target = requestedTargets.find(target => target.machineId === machineId);
+        if (!target || !leftOut.some(target => target.machineId === machineId)) return fail('invalid_parameters');
+        // Keep the host and exact reviewed inputs. Already submitted operands belong to their accepted operation.
+        return planReviewedMachineSetupPreset({
+            ...params, ...request, machineId: prepared.input.machineId, selectedMachineId: prepared.input.machineId,
+            targets: [target],
+        }, setup, requestedTargets, {
+            ...(phase === 'beforeApply' ? { retained: prepared } : {}),
+            unavailableTargets: leftOut,
+            machineId,
+            targetOrder: requestedTargets.map(target => target.machineId),
+        });
+    } };
 }
 
 /** Prerequisite recipes join the Machine's existing sources in the same reviewed effects Plan. */

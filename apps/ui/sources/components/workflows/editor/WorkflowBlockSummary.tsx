@@ -12,6 +12,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
+import { formatWorkflowWaitRule } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import {
   resolveWorkflowUnnamedHeading,
@@ -157,7 +158,7 @@ export const WorkflowBlockSummary = React.memo(function WorkflowBlockSummary(
         )}
         {block.kind === 'wait' ? (
           <Text style={workflowEditorStyles.metaText}>
-            {t(props.inLane ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}
+            {formatWorkflowWaitRule(block) ?? t(props.inLane ? 'workflows.page.blocks.waitSub' : 'workflows.page.blocks.waitSubRoot')}
           </Text>
         ) : null}
         {props.issue === null ? null : (
@@ -202,6 +203,7 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
   step: WorkflowStep;
   defaults: WorkflowEditorDraft['defaults'];
   workflowRoles: WorkflowEditorDraft['roles'] | undefined;
+  workflowInputs: WorkflowEditorDraft['inputs'] | undefined;
   authoringFacts?: SessionAuthoringControlFacts;
 }>): string {
   const { step, defaults } = params;
@@ -209,6 +211,7 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
     values: resolveEffectiveWorkflowStepExecution({ defaults }, step),
     engine: step.execution?.participant ?? readWorkflowEngineChoiceV1(defaults, step.execution),
     workflowRoles: params.workflowRoles,
+    workflowInputs: params.workflowInputs,
     ...(params.authoringFacts === undefined ? {} : { facts: params.authoringFacts }),
   });
 }
@@ -220,7 +223,7 @@ export function useWorkflowStepEngineSummary(params: Readonly<{
 export function WorkflowRetryPill(props: Readonly<{ block: WorkflowBlock; testID: string }>): React.ReactElement | null {
   const attempts = 'retry' in props.block ? props.block.retry?.maxAttempts : undefined;
   return attempts === undefined || attempts <= 1 ? null : (
-    <StatusPill testID={props.testID} variant="neutral" hideDot size="compact"
+    <StatusPill testID={props.testID} variant="neutral" hideDot size="compact" style={workflowEditorStyles.retryPill}
       label={t('workflows.canvas.retryCount', { count: attempts - 1 })} />
   );
 }
@@ -245,7 +248,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
   const defaults = draft?.defaults ?? stepPresentation?.defaults ?? {};
   const workflowRoles = draft?.roles ?? stepPresentation?.roles;
   const effective = resolveEffectiveWorkflowStepExecution({ defaults }, step);
-  const engine = useWorkflowStepEngineSummary({ step, defaults, workflowRoles,
+  const engine = useWorkflowStepEngineSummary({ step, defaults, workflowRoles, workflowInputs: draft?.inputs ?? stepPresentation?.inputs,
     ...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts }) });
   const options = useWorkflowStepOptionsSummary(draft, step, stepPresentation);
   const latestActivate = React.useRef(props.onActivate);
@@ -265,7 +268,7 @@ function WorkflowStepSummaryCard(props: Readonly<{
           testIDPrefix={`${props.testID}-engine`} />
       )}
       footAccessory={(
-        <WorkflowStepOptionChips editable={false} step={step} effective={effective} changes={options.changes}
+        <WorkflowStepOptionChips editable={false} step={step} effective={effective} workflowSettings={defaults.settings} changes={options.changes}
           onOpenOptions={openStep}
           optionsResting={props.resting}
           {...(props.authoringFacts === undefined ? {} : { authoringFacts: props.authoringFacts })}

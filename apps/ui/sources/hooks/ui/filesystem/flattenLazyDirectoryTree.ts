@@ -1,11 +1,11 @@
-import type { LazyDirectoryTreeEntry, LazyDirectoryTreeNode } from './lazyDirectoryTreeTypes';
+import type { LazyDirectoryTreeEntry, LazyDirectoryTreeMetadata, LazyDirectoryTreeNode } from './lazyDirectoryTreeTypes';
 import { isLoadedDirectory } from './lazyDirectoryTreeEntries';
 
 export function flattenLazyDirectoryTree(input: {
     directoryPath: string;
     depth: number;
     directoryEntriesByPath: Map<string, LazyDirectoryTreeEntry[]>;
-    directoryTruncationByPath: Map<string, boolean>;
+    directoryMetadataByPath: Map<string, LazyDirectoryTreeMetadata>;
     expandedDirectories: Set<string>;
     loadingDirectories: Set<string>;
     directoryErrors: Map<string, string>;
@@ -20,7 +20,8 @@ export function flattenLazyDirectoryTree(input: {
     const out: LazyDirectoryTreeNode[] = [];
 
     // A capped listing signals incompleteness before its children fill the viewport.
-    if (input.directoryTruncationByPath.get(input.directoryPath) === true) {
+    const metadata = input.directoryMetadataByPath.get(input.directoryPath);
+    if (metadata?.truncated && !metadata.nextContinuation && !metadata.continuationError) {
         out.push({
             path: `${input.directoryPath}#truncated`,
             name: '',
@@ -75,7 +76,7 @@ export function flattenLazyDirectoryTree(input: {
                     directoryPath: entry.path,
                     depth: input.depth + 1,
                     directoryEntriesByPath: input.directoryEntriesByPath,
-                    directoryTruncationByPath: input.directoryTruncationByPath,
+                    directoryMetadataByPath: input.directoryMetadataByPath,
                     expandedDirectories: input.expandedDirectories,
                     loadingDirectories: input.loadingDirectories,
                     directoryErrors: input.directoryErrors,
@@ -84,6 +85,21 @@ export function flattenLazyDirectoryTree(input: {
                 })
             );
         }
+    }
+
+    if (metadata?.nextContinuation || metadata?.continuationError) {
+        out.push({
+            path: `${input.directoryPath}\u0000more`,
+            name: '',
+            type: 'info',
+            depth: input.depth,
+            isExpanded: false,
+            isLoadingChildren: input.loadingDirectories.has(input.directoryPath),
+            parentDirectoryPath: input.directoryPath,
+            infoKind: 'more',
+            continuation: metadata.nextContinuation,
+            errorMessage: metadata.continuationError,
+        });
     }
 
     return out;

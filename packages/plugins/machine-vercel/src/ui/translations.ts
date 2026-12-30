@@ -28,7 +28,7 @@ const en = {
   "vcpus": "CPU (vCPUs)",
   "timeout": "Run timeout",
   "snapshotExpiration": "Snapshot retention",
-  "timeoutDescription": "Leave empty to use your plan maximum: 45 minutes on Hobby; 24 hours on Pro and Enterprise. Enter a shorter duration if needed. Happier does not extend runs automatically.",
+  "timeoutDescription": "At most 45 minutes on Hobby, 24 hours on Pro and Enterprise. Happier does not extend runs automatically.",
   "retentionDescription": "Use 0 for no expiry, or at least 24 hours. Retained snapshots are billed after the sandbox stops.",
   "token": "Access token",
   "signIn": "Sign in with Vercel",

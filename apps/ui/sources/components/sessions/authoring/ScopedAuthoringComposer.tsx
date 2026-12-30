@@ -506,6 +506,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
         const suggestions = await getSuggestions(null, query, {
             ...(onUpdate === undefined ? {} : { onUpdate }),
             kinds: NEW_SESSION_COMPOSER_SUGGESTION_KINDS,
+            expressionAttachments: false,
             serverId,
             workspace: resolveNewSessionFileSuggestionScope({
                 targetServerId: serverId,
@@ -579,6 +580,7 @@ const ScopedAuthoringComposerOwner = React.forwardRef<
             ? React.cloneElement(selectedOption.icon, { size: 16 }) : undefined;
         return <PluginComposerRegions before={pluginPresentation.beforeComposer} after={pluginPresentation.afterComposer}>
             <AgentInputDocumentPreview value={preview.text} references={preview.references} placeholder={props.placeholder}
+                embedded={props.panelPresentation === 'embedded'}
                 {...(props.inputAccessibilityLabel === undefined ? {} : { inputAccessibilityLabel: props.inputAccessibilityLabel })}
                 engine={context !== undefined && engineLabel !== undefined
                     ? { agentId: context.agentType ?? null, label: engineLabel, ...(engineIcon === undefined ? {} : { icon: engineIcon }) } : null}

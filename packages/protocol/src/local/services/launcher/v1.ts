@@ -1,3 +1,4 @@
+import { ProjectPackageManagerVersionV1Schema } from '../../../workspaces/projectSetup/projectManifestV1.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { WorktreePortsResultV1Schema, WorktreePortsUnavailableV1Schema, ProjectWorktreePortSlotsV1Schema } from '../../../workspaces/projectSetup/worktreePortsV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
@@ -6,12 +7,14 @@ import { BrowserViewTargetV1Schema } from '../../../browser/target/v1.js';
 import { SessionTerminalViewTargetV1Schema } from '../../../terminal/workspace.js';
 import { LocalServiceInventoryConfidenceV1Schema } from '../inventory/v1.js';
 import { LocalServiceEstablishmentFailureV1Schema } from './establishmentFailureV1.js';
+import { EnvVarRequirementSchema } from '../../../profiles/environmentVariables.js';
+import { SecretReferenceOverlayV1Schema } from '../../../profiles/secretReferenceOverlayV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
 import { WorkspaceRefV1WriteSchema, WorkspaceAddressV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { QualifiedProjectTrustProjectV1Schema } from '../../../workspaces/projectSetup/projectTrustRowV1.js';
-import { ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsentFailure.js';
+import { ProjectEnvironmentRequirementNamesV1Schema, ProjectSetupReviewV1Schema } from '../../../actions/projectSetupConsentFailure.js';
 import { ActionSurfaceSchema } from '../../../actions/metadata.js';
 import { ActionExecuteFailureSchema, ActionFailureCauseV1Schema } from '../../../actions/actionExecutionResult.js';
 import { PluginDiagnosticDataV1Schema } from '../../../daemon/pluginContributionIntrospection.js';
@@ -129,6 +132,8 @@ export const LocalServiceLaunchTargetV1Schema = lazyZodSchema(() => z.strictObje
     workspace: z.optional(WorkspaceAddressV1Schema),
     cwd: z.optional(WorkspaceRefV1WriteSchema.shape.rootPath),
     declaration: z.optional(ProjectServiceDeclarationRefV1Schema),
+    /** Candidate variable names from the launcher declaration, only on the explicit source projection. */
+    databaseFindingMembers: z.optional(z.array(z.string().check(z.minLength(1)))),
     /** Admitted Environment identity; release paths and actor attribution stay host-private. */
     environment: z.optional(z.strictObject({
       environmentId: LocalServiceLauncherIdV1Schema,
@@ -143,6 +148,7 @@ export const LocalServiceLaunchTargetV1Schema = lazyZodSchema(() => z.strictObje
     serviceState: z.optional(z.enum(['starting', 'running', 'detecting', 'healthy', 'unhealthy', 'stopping', 'stopped', 'failed'])),
     /** Supervisor-bounded and sanitized failure presentation; no private diagnostic details. */
     diagnostics: z.optional(z.array(z.extend(z.pick(PluginDiagnosticDataV1Schema, { code: true, severity: true, message: true }), {
+        details: z.optional(z.strictObject({ packageManagerVersion: ProjectPackageManagerVersionV1Schema })),
         integration: z.optional(asProtocolZod(PluginContributionIdentityV1Schema)),
         establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
     }))),
@@ -231,8 +237,8 @@ export type LocalServiceLauncherSnapshotV1 = z.infer<typeof LocalServiceLauncher
 
 export const DaemonLocalServiceLauncherSnapshotRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
-    // Explicit native-custody read: complete owned targets, not dismissible launcher suggestions.
-    projection: z.optional(z.literal('managed_bindings')),
+    // Complete owned bindings, or candidate names from the requester's scoped declarations.
+    projection: z.optional(z.enum(['managed_bindings', 'database_finding_sources'])),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     // Explicit scope discriminator: `workspace` keeps the session/workspaceRoot scoping,
     // `machine` requests the full machine view even when a session is supplied. Defaults to
@@ -265,6 +271,16 @@ export type DaemonLocalServiceLauncherSnapshotResponseV1 = z.infer<
   typeof DaemonLocalServiceLauncherSnapshotResponseV1Schema
 >;
 
+export const ProjectTestInboxLaunchBindingV1Schema = lazyZodSchema(() => z.strictObject({
+    serviceId: z.string().check(z.trim(), z.minLength(1)),
+    variable: EnvVarRequirementSchema.shape.name,
+}));
+export type ProjectTestInboxLaunchBindingV1 = z.infer<typeof ProjectTestInboxLaunchBindingV1Schema>;
+
+/** Associates saved suite rows with the launch bindings by environment variable. */
+export const ProjectOutsideServiceVariablesV1Schema = lazyZodSchema(() =>
+    z.record(z.string().check(z.minLength(1)), EnvVarRequirementSchema.shape.name));
+
 export const DaemonLocalServiceLauncherStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     targetId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -273,6 +289,10 @@ export const DaemonLocalServiceLauncherStartRequestV1Schema = lazyZodSchema(() =
     choice: z.optional(ProjectExecutionChoiceV1Schema),
     workspace: z.optional(WorkspaceAddressV1Schema),
     declaration: z.optional(ProjectServiceDeclarationRefV1Schema),
+    environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
+    testInbox: z.optional(ProjectTestInboxLaunchBindingV1Schema),
+    testSecrets: z.optional(SecretReferenceOverlayV1Schema),
+    outsideServiceVariables: z.optional(ProjectOutsideServiceVariablesV1Schema),
     expectedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     /** Move's signed child operand; consent still requires its admitted private root. */
     setupReview: z.optional(ProjectSetupReviewV1Schema),
@@ -285,6 +305,8 @@ export type DaemonLocalServiceLauncherStartRequestV1 = z.infer<
 export const LocalServiceStartApprovalReviewV1Schema = lazyZodSchema(() => z.strictObject({
     request: DaemonLocalServiceLauncherStartRequestV1Schema,
     target: WorkspaceAddressV1Schema,
+    /** Environment variable names only, scoped to this checkout and Service. */
+    databaseMembers: z.optional(z.array(z.string().check(z.minLength(1)))),
     reviewedEffect: StrictJsonValueSchema,
     reviewedEffectDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
     setup: z.strictObject({
@@ -311,8 +333,11 @@ export type LocalServiceNativePrerequisiteV1 = z.infer<typeof LocalServiceNative
 
 export { LocalServiceEstablishmentFailureV1Schema, type LocalServiceEstablishmentFailureV1 } from './establishmentFailureV1.js';
 export const LocalServiceStartFailureDetailsV1Schema = lazyZodSchema(() => z.strictObject({
-  establishmentFailure: LocalServiceEstablishmentFailureV1Schema,
-}));
+  establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
+  packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
+  requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
+}).check(z.refine(details => details.establishmentFailure !== undefined || details.packageManagerVersion !== undefined
+  || details.requirementNames !== undefined)));
 
 export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() => z.strictObject({
     failureCause: z.optional(ActionFailureCauseV1Schema),
@@ -323,6 +348,8 @@ export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() 
     reasonCode: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     prerequisite: z.optional(LocalServiceNativePrerequisiteV1Schema),
     establishmentFailure: z.optional(LocalServiceEstablishmentFailureV1Schema),
+    packageManagerVersion: z.optional(ProjectPackageManagerVersionV1Schema),
+    requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
     reviewedEffect: z.optional(StrictJsonValueSchema),
     reviewedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
     currentTarget: z.optional(LocalServiceManagedServiceActionTargetV1Schema),

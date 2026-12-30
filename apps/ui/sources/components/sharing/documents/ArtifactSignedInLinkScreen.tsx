@@ -102,7 +102,8 @@ export function ArtifactSignedInLinkScreen(props: Readonly<{ lookupId: string; s
                             rawHeader: artifact.header, sourceServerId: binding.scope.serverId }) as never);
                     } } });
             if (!result.ok && execution.isCurrent()) {
-                setFailure(readBotTemplateOpenRefusal(result) ?? (resolveActionExecutionFailureTitle(result, '') ? result : 'reopen'));
+                const presentTypedFailure = result.errorCode === 'recipient_key_unavailable' || Boolean(resolveActionExecutionFailureTitle(result, ''));
+                setFailure(presentTypedFailure ? result : readBotTemplateOpenRefusal(result) ?? 'reopen');
             }
         } catch { if (execution.isCurrent()) setFailure('reopen'); }
         finally { if (execution.isCurrent()) setPending(false); }

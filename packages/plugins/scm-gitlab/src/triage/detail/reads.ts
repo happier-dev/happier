@@ -467,16 +467,18 @@ export async function readGitlabPipelinesPage(
   const page = await readGitlabPipelineStatusesPage(input, dependencies);
   if (!page.ok) return failed(page.failure);
 
+  const unknownJobs: GitlabPipelinesReadV1['jobs'] = { rows: [], total: null, incomplete: true, projectionTruncated: false };
+  if (input.position.kind === 'continued') {
+    return succeeded(Object.freeze({ ...page.value, rollup: null, rollupPipelineId: null, jobs: unknownJobs }));
+  }
+
   const headSha = input.headSha ?? null;
-  const pipelinePage = input.position.kind === 'first'
-    ? await resolveGitlabFirstPipelineSource(page.value, input.route, headSha, dependencies)
-    : page.value;
+  const pipelinePage = await resolveGitlabFirstPipelineSource(page.value, input.route, headSha, dependencies);
   const { rows, omittedRowCount, nextUrl, incomplete } = pipelinePage;
   const hasMore = nextUrl !== null || incomplete !== null;
   const newest = input.currentOnly
     ? selectGitlabCurrentPipeline({ rows, omittedRowCount, hasMore }, headSha)
     : rows[0] ?? (omittedRowCount === 0 && !hasMore ? 'empty' : null);
-  const unknownJobs: GitlabPipelinesReadV1['jobs'] = { rows: [], total: null, incomplete: true, projectionTruncated: false };
   if (newest === null || newest === 'empty') {
     return succeeded(Object.freeze({ ...pipelinePage, rollup: null, rollupPipelineId: null,
       jobs: newest === 'empty' ? { rows: [], total: 0, incomplete: false, projectionTruncated: false } : unknownJobs,

@@ -123,6 +123,9 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
         return attempt;
     }
     const censusPresented = () => [...presentations].some(presentation => presentation.pluginIds === undefined);
+    function ensureCensus() {
+        return censusPresented() ? tail : ensure(undefined, true);
+    }
     function present(pluginIds?: readonly string[]) {
         const hadCensus = censusPresented();
         const presentation = { pluginIds };
@@ -167,7 +170,7 @@ function createAddressedAvailability(lifetime: ServerAccountScopeLifetime) {
         };
     }
     lifetime.onRetire(() => { stopChanges?.(); hydrator.reset(); store.clear(); });
-    return { store, ensure, present };
+    return { store, ensure, ensureCensus, present };
 }
 
 const addressedAvailability = new Map<string, Readonly<{
@@ -198,9 +201,10 @@ export async function readAddressedPluginAccountUiProjection(lifetime: ServerAcc
     const credential = readAddressedCredential(lifetime.scope);
     if (!credential) return null;
     const availability = getAddressedAvailability(credential);
-    const reader = availability.store.bind(lifetime.scope);
-    if (!reader.readUiProjectionInputs()) await availability.ensure();
-    return lifetime.isCurrent() && !signal?.aborted ? reader.readAccountUiProjection() : null;
+    await availability.ensureCensus();
+    return lifetime.isCurrent() && !signal?.aborted
+        ? availability.store.bind(lifetime.scope).readAccountUiProjection()
+        : null;
 }
 
 /** An imperative destination joins the exact same named read as its mounted catalog. */

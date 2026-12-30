@@ -689,6 +689,8 @@ export type CollectionNavigationRowProps = Readonly<{
     subtitleMono?: boolean;
     /** A row that is there but not active (an offline machine's last-known checkout, a saved source not open). */
     dimmed?: boolean;
+    /** Expansion of a row that triggers a menu. A disclosure keeps its own expansion state. */
+    accessibilityExpanded?: ItemProps['accessibilityExpanded'];
     /** A tree item's semantics and roving focus, from the shared tree interaction owner (a column tree). */
     treeItem?: Pick<ItemProps, 'webRole' | 'webTabIndex' | 'accessibilityLevel' | 'accessibilityExpanded' | 'accessibilityPositionInSet' | 'accessibilitySetSize' | 'pressableRef' | 'onFocus' | 'onBlur' | 'onKeyDown'>;
     /**
@@ -906,7 +908,7 @@ const CollectionColumnRow = React.memo(function CollectionColumnRow(props: Colle
                 testIDSuffix={props.testID} needsYouHighlight={needsYouFacts} /> : props.subtitleLeading}
             titleAccessory={props.titleAccessory}
             titleQualifier={props.titleQualifier}
-            accessibilityExpanded={props.disclosure ? props.disclosure.expanded : undefined}
+            accessibilityExpanded={props.disclosure?.expanded ?? props.accessibilityExpanded}
             {...(webTreeItem ? WEB_TREE_ROW_PRESS_PROPS : props.treeItem)}
             {...(webTreeItem ? null : treeFocus)}
             subtitleStyle={props.subtitleMono ? styles.monoSubtitle : undefined}

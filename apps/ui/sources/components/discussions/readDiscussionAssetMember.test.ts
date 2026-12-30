@@ -5,6 +5,7 @@ import { COMMUNITY_INDEX_HTTP_PATH_V1, HAPPIER_COMMUNITY_SOURCE_ID, hashRegistry
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { hashArtifactBinaryContent, sealArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
+import { createRegistrySourcesUiHome } from '@/dev/testkit/harness/registrySourcesUiHarness';
 import { readDiscussionAssetMembers } from './readDiscussionAssetMember';
 
 const privatePackId = '93e2e87b-df0d-4200-a3a6-f6223a48460d';
@@ -121,13 +122,14 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     const { APP_HAPPIER_COMMUNITY_SOURCE } = await import('@/registries/appRegistrySources');
     const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
     const publicReads: string[] = [];
-    let publication: 'available' | 'purged' | 'offline' = 'available';
+    let publication: number | 'offline' = 200;
     setRuntimeFetch((input, init) => {
         const url = new URL(String(input));
         if (url.origin !== new URL(APP_HAPPIER_COMMUNITY_SOURCE.url).origin) return homes.fetch(input, init);
         publicReads.push(url.pathname);
         if (publication === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
-        if (publication === 'purged' || url.pathname !== publicMemberPath) {
+        if (publication !== 200) return Promise.resolve(new Response(null, { status: publication }));
+        if (url.pathname !== publicMemberPath) {
             return Promise.resolve(new Response(null, { status: 404 }));
         }
         return Promise.resolve(new Response(Uint8Array.from(Buffer.from(pngPrefix, 'base64')), {
@@ -142,13 +144,60 @@ it('obeys the publication on reopen and uses an exact installed copy only when u
     publication = 'offline';
     await expect(readDiscussionAssetMembers(scope, [sticker, { ...sticker, version: '2' }])).resolves.toEqual([exactMember, null]);
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
-    publication = 'purged';
+    publication = 503;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([exactMember]);
+    publication = 403;
+    await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
+    publication = 404;
     await expect(readDiscussionAssetMembers(scope, [sticker])).resolves.toEqual([null]);
     await expect(readDiscussionAssetMembers(otherScope, [sticker])).resolves.toEqual([null]);
     expect(publicReads).toEqual([
         publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath.replace('/versions/1/', '/versions/2/'),
-        publicMemberPath, publicMemberPath, publicMemberPath,
+        publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath, publicMemberPath,
     ]);
+});
+
+it('uses the exact installed asset when a credentialed catalogue is unreachable', async () => {
+    const url = 'https://private-stickers.test/catalog.json';
+    const sourceId = 'installed-stickers';
+    let status = 503;
+    const { home, externalRequests } = await createRegistrySourcesUiHome('installed-discussion-stickers', {
+        source: { id: sourceId, title: 'Private stickers', format: 'happier-catalog',
+            kinds: ['asset'], url, enabled: true, addedAt: 1,
+            token: { secretRef: 'happier:shared-secret:v1:stickers-token' } },
+        savedSecretResourceIds: ['stickers-token'],
+        external: async request => request === url ? new Response(null, { status }) : null,
+    });
+    const pack = { kind: 'asset', version: '1', itemType: 'sticker',
+        items: [{ id: 'shared', label: 'Shared', mediaType: 'image/png', contentBase64: pngPrefix }] };
+    const source = { sourceId, itemId: publicPackId, version: pack.version };
+    const header = { kind: ASSET_PACK_ARTIFACT_KIND_V1, title: 'Installed private stickers',
+        storeCopy: { lineage: { source, baseContentHash: hashRegistryCopyContentV1(pack) } } };
+    const { getStorage } = await import('@/sync/domains/state/storageStore');
+    const state = getStorage().getState();
+    const scope = state.settingsScope;
+    if (!scope) throw new Error('Expected the signed-in Home');
+    home.boundary.replaceStoredRow(createPlainArtifactHttpFixture({ id: privatePackId, title: header.title,
+        isDecrypted: true, header, rawHeader: header, body: JSON.stringify(pack), headerVersion: 1, bodyVersion: 1,
+        seq: 1, createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain' }, scope.accountId));
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    try {
+        const held = await account.fetchArtifact(privatePackId);
+        if (!held?.isDecrypted) throw new Error('Expected the installed pack');
+        state.applyArtifacts([held], state.artifacts, 'browserListed');
+    } finally { account.dispose(); }
+
+    const reference = { kind: 'pack_asset' as const, packId: makeRegistryPublishedAssetPackIdV1(source)!,
+        assetId: 'shared', version: '1', label: 'Shared' };
+    const [opened] = await readDiscussionAssetMembers(scope, [reference]);
+    expect(externalRequests).toContain(url);
+    expect(opened).toEqual({ mediaType: 'image/png', bytes: Uint8Array.from(Buffer.from(pngPrefix, 'base64')) });
+    await expect(readDiscussionAssetMembers(scope, [{ ...reference, version: '2' }])).resolves.toEqual([null]);
+    status = 404;
+    await expect(readDiscussionAssetMembers(scope, [reference])).resolves.toEqual([null]);
+    status = 401;
+    await expect(readDiscussionAssetMembers(scope, [reference])).resolves.toEqual([null]);
 });
 
 // Design saves pack bodies inline. The exact read already opened that body at the

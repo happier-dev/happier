@@ -5,8 +5,9 @@ import { prepareCrewUpdateV1, type CrewArtifactV1, type CrewRowV1 } from '@happi
 import type { SessionCrewRosterV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
+import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
-import { createCrewEditorActions, type CrewActionFailure } from '@/components/settings/crews/crewEditorActions';
+import { createCrewEditorActions, type CrewActionFailure, type CrewDetail } from '@/components/settings/crews/crewEditorActions';
 import { readCrewOwnership } from '@/components/settings/crews/crewOwnerGroups';
 import { crewRowChangeFacts, crewRowChangeLabel, crewRowTitle } from '@/components/settings/crews/crewRowPresentation';
 import { useCrewDetail } from '@/components/settings/crews/useCrewCollection';
@@ -27,6 +28,8 @@ export type SessionCrewUpdateInput = Readonly<{
     scope: ServerAccountScope;
     roster: SessionCrewRosterV1;
     source: Readonly<{ crewId: string; crewName: string }>;
+    /** The Crew as the panel holds it; the summary reads it again only after someone else's newer change. */
+    opened: CrewDetail;
     /** Saved. `acknowledged` is false when the Crew was saved but this session could not clear those edits. */
     onUpdated: (name: string, acknowledged: boolean) => void;
     /** Save as a new crew: the Crew page as a draft with these changes in it. */
@@ -42,9 +45,13 @@ type UpdateState = 'idle' | 'saving' | CrewActionFailure;
 export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & SessionCrewUpdateInput) {
     const { execute, ready } = useMountedActionExecution(props.scope);
     const api = React.useMemo(() => createCrewEditorActions(execute), [execute]);
-    const { result, retry } = useCrewDetail(api, props.source.crewId, ready);
+    const [reviewsAgain, setReviewsAgain] = React.useState(false);
+    const reread = useCrewDetail(api, props.source.crewId, ready && reviewsAgain);
+    const result = React.useMemo(() => reviewsAgain ? reread.result : { ok: true as const, value: props.opened },
+        [props.opened, reread.result, reviewsAgain]);
     const catalog = useRoleCatalog(props.scope.serverId);
     const roles = React.useMemo(() => new Map(catalog.entries.map(entry => [entry.roleId, entry])), [catalog.entries]);
+    const presentEngine = useRoleEnginePresentation(props.scope.serverId);
     const titleOf = (row: CrewRowV1) => crewRowTitle(row, roles.get(row.roleId ?? ''), catalog.status);
     const [state, setState] = React.useState<UpdateState>('idle');
     const opened = result?.ok ? result.value : null;
@@ -74,7 +81,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
     if (result === null) return <SurfaceStateCard kind="loading" title={t('common.loading')} testID="session-crew-update-loading" />;
     if (!result.ok) return (
         <SurfaceStateCard kind="error" title={presentActionExecutionFailure(result, t('crews.loadFailed')).reason}
-            testID="session-crew-update-load-failed" action={{ label: t('common.retry'), onPress: retry }} />
+            testID="session-crew-update-load-failed" action={{ label: t('common.retry'), onPress: reread.retry }} />
     );
     const failure = typeof state === 'object' ? state : null;
     const team = opened !== null && readCrewOwnership(opened).teamId !== null;
@@ -88,7 +95,7 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                     return <Item key={change.rowId} testID={`session-crew-update-row:${change.rowId}`} mode="info" density="compact"
                         title={titleOf(row)} quietTitle={change.kind === 'removed'}
                         titleStyle={change.kind === 'removed' ? styles.removed : undefined}
-                        subtitle={crewRowChangeFacts(change, titleOf, { previous: opened.crew, next: reviewed.crew }).join(' · ')}
+                        subtitle={crewRowChangeFacts(change, titleOf, { previous: opened.crew, next: reviewed.crew }, presentEngine).join(' · ')}
                         detail={crewRowChangeLabel(change)} />;
                 })}
             </View>
@@ -102,9 +109,9 @@ export function SessionCrewUpdateSheet(props: CustomModalInjectedProps & Session
                 <View style={styles.end}>
                     <RoundButton size="small" display="secondary" title={t('common.cancel')} disabled={state === 'saving'} onPress={props.onClose} />
                     {failure?.errorCode === 'version_mismatch'
-                        ? <RoundButton size="small" title={t('crews.reviewAgain')} onPress={() => { retry(); setState('idle'); }} />
+                        ? <RoundButton size="small" title={t('crews.reviewAgain')} onPress={() => { setReviewsAgain(true); reread.retry(); setState('idle'); }} />
                         : <RoundButton testID="session-crew-update-confirm" size="small" title={t('crews.updateCrew')}
-                            disabled={state === 'saving' || rosterConflict || !reviewed || reviewed.changes.length === 0} onPress={() => { void update(); }} />}
+                            disabled={state === 'saving' || rosterConflict || !reviewed || reviewed.saved.length === 0} onPress={() => { void update(); }} />}
                 </View>
             </View>
         </ScrollView>

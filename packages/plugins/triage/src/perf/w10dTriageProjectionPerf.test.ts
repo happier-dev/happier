@@ -191,7 +191,7 @@ describe('W10-D Triage projection & store hot-path cost contracts', () => {
             attention: ['none', 'suggested', 'required'],
         };
 
-        const lens: Pick<TriageListLensV1, 'query' | 'filters' | 'releasedClaimVersions'> = {
+        const lens: Pick<TriageListLensV1, 'query' | 'filters'> = {
             query: '',
             filters,
         };

@@ -1,25 +1,127 @@
+import { resolveAgentCliManagedCommandPathForRuntime } from '@happier-dev/cli-common/agents/runtimeResolution';
+import { execFileWithDeadline } from '@happier-dev/cli-common/process';
+import { PluginManifestV2Schema } from '@happier-dev/protocol';
+import { PLUGIN_MANIFEST as OPEN_CODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentSessionRuntime, AgentSessionRuntimeEvent, AgentSessionSendRequest } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
-import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { applyReducedMessages, type OrderedTranscript } from '@happier-dev/session-core/transcript/orderedMessages';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
+import { pageOpenCodeTranscript } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/pageTranscript';
+import { resolveToolTranscriptSidechainId } from '../../../../ui/sources/components/tools/shell/views/resolveToolTranscriptSidechainId';
 import { describe, expect, it, vi } from 'vitest';
 
 import { describeEngine, describeEngineEffort } from './engineContract';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { projectNativeAgentCliRuntimeDescriptor } from '@/plugins/projection/registry/agentCliRuntimeDescriptor';
+import { createDeclaredAgentCliSystemToolService } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { projectPluginSystemToolContributions } from '@/plugins/runtime/exec/system/tools/definitions';
+import { createPluginExecSystemToolResolver } from '@/plugins/runtime/exec/system/tools/resolveGrant';
+import { createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
+import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
-import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun } from './host';
+import { createRunParentSession, ENGINE_MACHINE_ID, openSession, startRun, withRuntimeObserver } from './host';
 import { withOpenCodeEngine } from './opencode';
+import helperApproval from './recordings/opencode-helper-approval.conversation.json';
+import v1Retry from './recordings/opencode-v1-retry.json';
 import twoThoughts from './recordings/opencode-two-thoughts.json';
 import type { SimulatedEngine } from './types';
 
 const withOpenCodeV2Engine: typeof withOpenCodeEngine = run => withOpenCodeEngine(run, 'managed-v2');
 describeEngine('OpenCode', withOpenCodeEngine, undefined, withOpenCodeEngine, { name: 'V2', withEngine: withOpenCodeV2Engine });
 describeEngineEffort('OpenCode V2', withOpenCodeV2Engine, 'default');
+
+describe.each([['Session', openSession], ['Run', startRun]] as const)('explicit OpenCode V2 in a %s', (_surface, start) => {
+  it.each(['usual install', 'Happier install', 'daemon override'] as const)('sends from a program in the %s', source =>
+    withTempDir('happier-opencode-daemon-', async root => {
+      const manifest = PluginManifestV2Schema.parse(OPEN_CODE_MANIFEST);
+      const agent = manifest.contributes.agents[0];
+      if (!agent?.cli || !agent.catalog?.agentCliSystemTool) throw new Error('Expected the OpenCode CLI binding');
+      const runtimeSpec = projectNativeAgentCliRuntimeDescriptor({
+        agentId: agent.id, pluginId: manifest.id, title: agent.title, cli: agent.cli,
+      });
+      const windows = process.platform === 'win32';
+      const processEnv = { HOME: root, USERPROFILE: root, HAPPIER_HOME_DIR: root,
+        PATH: root, HAPPIER_OPENCODE_PATH: '', PATHEXT: '.EXE;.CMD' };
+      const bin = source === 'usual install' ? join(root, '.opencode', 'bin')
+        : source === 'Happier install' ? dirname(resolveAgentCliManagedCommandPathForRuntime(runtimeSpec, { processEnv }))
+          : join(root, 'outside-path');
+      await mkdir(bin, { recursive: true });
+      const wrapper = writeExecutableShimSync({
+        dir: bin, fileName: windows ? 'opencode.cmd' : 'opencode',
+        contents: windows ? '@echo off\r\necho 2.6.7\r\n' : '#!/bin/sh\nprintf "2.6.7\\n"\n',
+      });
+      if (source === 'daemon override') processEnv.HAPPIER_OPENCODE_PATH = wrapper;
+      const definitions = projectPluginSystemToolContributions(manifest.contributes.systemTools);
+      const systemTools = createDeclaredAgentCliSystemToolService({
+        agentId: agent.id, localAgentId: agent.id, binding: agent.catalog.agentCliSystemTool,
+        runtimeSpec, definitions, processEnv,
+        delegate: createPluginExecSystemToolResolver({ definitions, baseEnv: processEnv, registerGrant() {} }),
+      });
+      const hostExec = createStablePluginExecService({
+        systemTools, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        async resolveExecutable() { throw new Error('The vendor fixture runs only the declared version command'); },
+        async resolvePath() { throw new Error('Expected an absolute working directory'); },
+      });
+      await withOpenCodeEngine(async engine => {
+        const conversation = await start(engine, 'First message');
+        try {
+          const outcome = conversation.outcome();
+          await Promise.race([
+            outcome.then(value => expect(value).toEqual(COMPLETED)),
+            vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1)),
+          ]);
+          await engine.vendor.say('Ready to answer.');
+          await engine.vendor.finishTurn();
+          expect(await outcome).toEqual(COMPLETED);
+        } finally {
+          await conversation.dispose();
+        }
+      }, 'managed-v2', { executable: 'opencode', shape: 'preview', exec: {
+        systemTools: hostExec.systemTools,
+        async run({ executable, args = [] }, options) {
+          if (executable.kind !== 'systemTool' || args.join(' ') !== '--version') throw new Error('Expected the declared version command');
+          const { launch } = await systemTools.resolve({ toolId: executable.id, purpose: 'OpenCode engine fixture' });
+          expect(launch.executablePath).toBe(wrapper);
+          const { stdout, stderr } = await execFileWithDeadline(launch.executablePath, args, {
+            cwd: root, env: processEnv, signal: options?.signal, encoding: 'utf8', shell: windows,
+          });
+          return { termination: { observed: { kind: 'exit', exitCode: 0 }, requestedBy: { kind: 'none' } },
+            stdout: new TextEncoder().encode(String(stdout)), stderr: new TextEncoder().encode(String(stderr)),
+            stdoutTruncated: false, stderrTruncated: false };
+        },
+      } });
+    }),
+  );
+});
+
+it.each([
+  { version: 'v1', withEngine: withOpenCodeEngine, mode: 'read-only' },
+  { version: 'v1', withEngine: withOpenCodeEngine, mode: 'plan' },
+  { version: 'v2', withEngine: withOpenCodeV2Engine, mode: 'read-only' },
+  { version: 'v2', withEngine: withOpenCodeV2Engine, mode: 'plan' },
+] as const)('decides OpenCode $version workspace requests in $mode', ({ withEngine, mode }) => withEngine(async engine => {
+  const session = mode === 'plan'
+    ? await openSession({ ...engine, acpSessionModeId: 'plan' }, 'Inspect the workspace')
+    : await openSession(engine, 'Inspect the workspace', undefined, undefined, undefined, mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await expect(engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } })).resolves.toBe('allowed');
+    await expect(engine.vendor.askForTool({ name: 'Write', input: { filePath: 'sample', content: 'one' } }))
+      .resolves.toBe('refused');
+    expect(session.asked).toBe(0);
+  } finally { await session.dispose(); }
+}));
 
 describe.each([
   { executable: 'opencode', shape: 'release' },
@@ -54,6 +156,218 @@ describe.each([
   }));
 });
 
+it.each([['Session', openSession], ['Run', startRun]] as const)(
+  'uses the configured OpenCode 1 inventory for the first %s answer',
+  (surface, start) => withOpenCodeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      expect(engine.vendor.prompts[0]?.model).toBe(engine.model);
+      await engine.vendor.say('Ready to answer.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      expect(conversation.shown()).toContain('Ready to answer.');
+      expect(engine.vendor.inventoryRequests).toHaveLength(surface === 'Session' ? 4 : 2);
+      expect(new Set(engine.vendor.inventoryRequests)).toEqual(new Set(['/config/providers']));
+    } finally {
+      await conversation.dispose();
+    }
+  }),
+);
+
+async function readBackgroundShellCards(
+  conversation: Pick<Awaited<ReturnType<typeof openSession>>, 'readAppTranscriptSources'>
+    | Pick<Awaited<ReturnType<typeof startRun>>, 'readAppTranscript' | 'readRun'>,
+  callId: string,
+) {
+  const { rows, agentState } = 'readAppTranscript' in conversation ? {
+    rows: normalizeRawMessages((await conversation.readAppTranscript()).transcript?.messages.flatMap(row =>
+      row.content.t === 'plain' ? [{
+        id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+        messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+      }] : []) ?? []),
+    agentState: null,
+  } : conversation.readAppTranscriptSources();
+  const { messages } = reducer(createReducer(), rows, agentState);
+  const sidechainId = 'readRun' in conversation ? conversation.readRun()?.sidechainId : undefined;
+  const toolId = sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId: callId }) : callId;
+  return messages.flatMap(message => message.kind === 'tool-call' && message.tool.id === toolId ? [message.tool] : []);
+}
+
+const startBackgroundShellRun = (engine: Parameters<typeof startRun>[0], text: string) =>
+  startRun(engine, text, { delegate: true, provedStarter: true });
+
+describe.each([['Session', openSession], ['Run', startBackgroundShellRun]] as const)('OpenCode V2 background shell in a %s', (_surface, start) => {
+  it.each([
+    { label: 'success', state: 'completed', exit: 0, cardState: 'completed', body: 'SHELL_DONE\n' },
+    { label: 'nonzero exit', state: 'completed', exit: 7, cardState: 'error' },
+    { label: 'cancellation', state: 'cancelled', exit: undefined, cardState: 'error' },
+    { label: 'SIGTERM without exit', state: 'completed', exit: undefined, signal: 'SIGTERM', cardState: 'error' },
+    {
+      label: 'multiline command', state: 'completed', exit: 0, cardState: 'completed',
+      command: 'printf "%s\\n" SHELL_FIRST_LINE # ">\nprintf "%s\\n" SHELL_SECOND_LINE',
+      body: 'SHELL_FIRST_LINE\nSHELL_SECOND_LINE\n',
+    },
+  ] as const)('settles the original card after $label', result => withOpenCodeV2Engine(async engine => {
+    const conversation = await start(engine, 'Launch a background command');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      const callId = engine.vendor.launchBackgroundShell('command' in result ? result.command : 'echo SHELL_DONE');
+      await engine.vendor.say('The shell has started.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(conversation, callId)).toMatchObject([
+        { result: { metadata: { status: 'running' } } },
+      ]));
+      const output = 'body' in result ? result.body : undefined;
+      const signal = 'signal' in result ? result.signal : undefined;
+      engine.vendor.finishBackgroundShell(callId, { state: result.state, exit: result.exit, signal, output });
+      const stopped = signal !== undefined || result.state === 'cancelled';
+      const [card] = await vi.waitFor(async () => {
+        const cards = await readBackgroundShellCards(conversation, callId);
+        expect(cards).toMatchObject([{ state: result.cardState, result: { metadata: {
+          status: stopped ? 'cancelled' : result.state, ...(result.exit === undefined ? {} : { exit: result.exit }),
+        } } }]);
+        return cards;
+      });
+      if (output !== undefined) expect(card?.result).toMatchObject({ aggregated_output: output });
+      if (stopped) expect(resolveToolStatusIndicatorKind(card!)).toBe('stopped');
+    } finally { await conversation.dispose(); }
+  }));
+});
+
+it('replays a shell result from OpenCode history into the same Session card after opening again', () => withOpenCodeV2Engine(async engine => {
+  const first = await openSession(engine, 'Launch a background command');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const command = 'printf "%s\\n" HISTORY_FIRST\nprintf "%s\\n" HISTORY_LAST';
+    const output = 'HISTORY_FIRST\nHISTORY_LAST\n';
+    const callId = engine.vendor.launchBackgroundShell(command);
+    await engine.vendor.say('The shell has started.');
+    await engine.vendor.finishTurn();
+    expect(await first.outcome()).toEqual(COMPLETED);
+    await vi.waitFor(async () => expect(await readBackgroundShellCards(first, callId)).toMatchObject([
+      { result: { metadata: { status: 'running' } } },
+    ]));
+    engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0, output }, 'history-only');
+    const reopened = await first.reopen(null);
+    try {
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(reopened, callId)).toMatchObject([
+        { state: 'completed', result: { aggregated_output: output, metadata: { status: 'completed', exit: 0 } } },
+      ]));
+      expect(engine.vendor.syntheticPosts).toHaveLength(0);
+      await reopened.send('What happened?');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await engine.vendor.say('The shell finished.');
+      await engine.vendor.finishTurn();
+      expect(await reopened.outcome()).toEqual(COMPLETED);
+      expect(reopened.shown()).toContain('The shell finished.');
+    } finally { await reopened.dispose(); }
+  } finally { await first.dispose(); }
+}));
+
+it('replays a shell result from OpenCode history into the same Run card after host exit', () => withOpenCodeV2Engine(async engine => {
+  const run = await startBackgroundShellRun(engine, 'Launch a background command');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const callId = engine.vendor.launchBackgroundShell('true');
+    await engine.vendor.say('The shell has started.');
+    await engine.vendor.finishTurn();
+    expect(await run.outcome()).toEqual(COMPLETED);
+    await vi.waitFor(async () => expect(await readBackgroundShellCards(run, callId)).toMatchObject([
+      { result: { metadata: { status: 'running' } } },
+    ]));
+    engine.vendor.finishBackgroundShell(callId, { state: 'completed', exit: 0 }, 'history-only');
+    const reopened = await run.reopenAfterHostExit('What happened?');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+      await engine.vendor.say('The shell finished.');
+      await engine.vendor.finishTurn();
+      expect(await reopened.outcome()).toEqual(COMPLETED);
+      await vi.waitFor(async () => expect(await readBackgroundShellCards(reopened, callId)).toMatchObject([
+        { state: 'completed', result: { metadata: { status: 'completed', exit: 0 } } },
+      ]));
+    } finally { await reopened.dispose(); }
+  } finally { await run.dispose(); }
+}));
+
+it('shows the OpenCode answer woken by a background shell without showing the internal message', () => withOpenCodeV2Engine(async engine => {
+  const session = await openSession(engine, 'Launch two background commands');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const finished = engine.vendor.launchBackgroundShell('echo SHELL_DONE');
+    const other = engine.vendor.launchBackgroundShell('sleep 5');
+    await engine.vendor.say('The commands have started.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toEqual(COMPLETED);
+    engine.vendor.finishBackgroundShell(finished, { state: 'completed', exit: 0, output: 'SHELL_DONE\n' }, 'wake');
+    await engine.vendor.say('One shell has finished.');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(async () => {
+      expect(await readBackgroundShellCards(session, finished)).toMatchObject([{ result: { metadata: { status: 'completed' } } }]);
+      expect(await readBackgroundShellCards(session, other)).toMatchObject([{ result: { metadata: { status: 'running' } } }]);
+      expect(session.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : []))
+        .toContainEqual(expect.objectContaining({ type: 'text', text: 'One shell has finished.' }));
+    });
+    expect(session.shown()).not.toContain('<background-result');
+    expect(engine.vendor.prompts).toHaveLength(1);
+  } finally { await session.dispose(); }
+}));
+
+it('ends the same OpenCode background shell card after restart and queues one notice for the next turn', () => withOpenCodeV2Engine(async engine => {
+  const first = await openSession(engine, 'Start an ongoing command');
+  const notice = 'The background command you started earlier ended when OpenCode was restarted. Its result will not arrive.';
+  const readShellResults = (conversation: Awaited<ReturnType<typeof openSession>>, callId: string) =>
+    conversation.readAppTranscriptSources().rows.filter(row => row.role === 'agent'
+      && row.content.some(content => content.type === 'tool-result' && content.tool_use_id === callId));
+  const readShellCards = (conversation: Awaited<ReturnType<typeof openSession>>, callId: string) => {
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const { messages } = reducer(createReducer(), rows, agentState, [], { mainHistoryStartLoaded: true });
+    return messages.flatMap(message => message.kind === 'tool-call' && message.tool.id === callId ? [message.tool] : []);
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const callId = engine.vendor.launchBackgroundShell('sleep 300');
+    await engine.vendor.say('The command has started.');
+    await engine.vendor.finishTurn();
+    expect(await first.outcome()).toEqual(COMPLETED);
+    await vi.waitFor(() => expect(readShellCards(first, callId)).toHaveLength(1));
+    expect(readShellResults(first, callId)).toHaveLength(1);
+    const originalLocalId = readShellResults(first, callId)[0]?.localId;
+
+    const reopened = await first.reopen(null);
+    try {
+      await vi.waitFor(() => expect(readShellCards(reopened, callId)).toMatchObject([
+        { state: 'error', result: { errorCode: 'opencode_background_shell_restarted' } },
+      ]));
+      expect(engine.vendor.prompts).toHaveLength(1);
+      expect(engine.vendor.syntheticPosts).toMatchObject([{ text: notice, resume: false }]);
+
+      const onceMore = await reopened.reopen(null);
+      try {
+        expect(engine.vendor.prompts).toHaveLength(1);
+        await onceMore.send('What happened to the command?');
+        await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+        expect(engine.vendor.modelNotices).toEqual([notice]);
+        expect(engine.vendor.syntheticPosts).toHaveLength(1);
+        await engine.vendor.say('It ended.');
+        await engine.vendor.finishTurn();
+        expect(await onceMore.outcome()).toEqual(COMPLETED);
+        expect(readShellResults(onceMore, callId).map(row => row.localId)).toEqual([originalLocalId]);
+        const final = await onceMore.reopen(null);
+        try {
+          expect(readShellResults(final, callId).map(row => row.localId)).toEqual([originalLocalId]);
+          expect(readShellCards(final, callId)).toMatchObject([
+            { state: 'error', result: { errorCode: 'opencode_background_shell_restarted' } },
+          ]);
+          expect(engine.vendor.prompts).toHaveLength(2);
+          expect(engine.vendor.syntheticPosts).toHaveLength(1);
+        } finally { await final.dispose(); }
+      } finally { await onceMore.dispose(); }
+    } finally { await reopened.dispose(); }
+  } finally { await first.dispose(); }
+}));
+
 it('settles an OpenCode V2 output limit with the partial result and accepts the next Run input', () => withOpenCodeV2Engine(async engine => {
   const run = await startRun(engine, 'First prompt');
   try {
@@ -77,6 +391,28 @@ it('settles an OpenCode V2 output limit with the partial result and accepts the 
   } finally {
     await run.dispose();
   }
+}));
+
+it.each(['refused', 'completed'] as const)('shows a manual OpenCode 1 compaction that %s', outcome => withOpenCodeEngine(async engine => {
+  const session = await openSession(engine, 'Keep this conversation for the summary.');
+  const rows = () => session.readAppTranscriptSources().rows.flatMap(row =>
+    row.role === 'event' && row.content.type === 'context-compaction' ? [row.content] : []);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.say('Seed answer.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toEqual(COMPLETED);
+    if (outcome === 'refused') engine.vendor.rejectRequests('Private conversation in /home/person');
+    await session.send('/compact');
+    await vi.waitFor(() => expect(rows()).toMatchObject([
+      { trigger: 'manual', phase: 'started' },
+      outcome === 'refused'
+        ? { trigger: 'manual', phase: 'failed', sanitizedErrorPreview: 'HTTP 400' }
+        : { trigger: 'manual', phase: 'completed' },
+    ]));
+    expect(rows()[0]?.lifecycleId).toBe(rows()[1]?.lifecycleId);
+    expect(session.shown()).not.toContain('Private conversation');
+  } finally { await session.dispose(); }
 }));
 
 it('shows cancelled compaction when OpenCode V2 reports an interruption after Stop', () => withOpenCodeV2Engine(async engine => {
@@ -192,6 +528,63 @@ it('keeps the answer to a one-task Run when OpenCode rejects a waiting picture b
   }
 }));
 
+it.each([
+  ['attached-stable', 401], ['attached-stable', 403], ['attached-v2', 401], ['attached-v2', 403],
+] as const)('reports %s HTTP %s as an OpenCode server password refusal', (mode, status) =>
+  withOpenCodeEngine(async engine => {
+    const error = await openSession(engine, 'First message').then(async conversation => {
+      await conversation.dispose();
+      return null;
+    }, (failure: unknown) => failure);
+
+    const issue = classifyPrimarySessionRuntimeIssue({
+      error, cause: 'session_error', provider: 'opencode', startupPhase: 'client_start',
+    });
+    expect(issue).toMatchObject({
+      source: 'agent_session_error',
+      failureCause: { code: 'opencode_server_auth_failed', httpStatus: status },
+      sanitizedPreview: expect.stringMatching(/server.*password/i),
+    });
+    expect(engine.vendor.prompts).toHaveLength(0);
+  }, mode, undefined, status));
+
+it('reports connection refusal when the attached Stable server cannot be reached', () =>
+  withOpenCodeEngine(async engine => {
+    const error = await openSession(engine, 'First message').then(async conversation => {
+      await conversation.dispose();
+      return null;
+    }, (failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({ cause: { code: 'ECONNREFUSED' } });
+    const issue = classifyPrimarySessionRuntimeIssue({
+      error, cause: 'session_error', provider: 'opencode', startupPhase: 'client_start',
+    });
+    expect(projectRuntimeIssueForServer(issue)).toMatchObject({
+      source: 'agent_session_error', code: 'agent_session_error',
+      failureCause: { code: 'plugin_managed_service_unavailable' },
+    });
+    expect(engine.vendor.prompts).toHaveLength(0);
+  }, 'attached-stable', undefined, 'connection-refused'));
+
+it('answers the first V2 message using the configured attached-server URL and no Agent account', () =>
+  withOpenCodeEngine(async engine => {
+    const conversation = await openSession(engine, 'First message');
+    try {
+      const outcome = conversation.outcome();
+      await Promise.race([
+        outcome.then(value => expect(value).toEqual(COMPLETED)),
+        vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1)),
+      ]);
+      await engine.vendor.say('An answer from attached OpenCode V2.');
+      await engine.vendor.finishTurn();
+      expect(await outcome).toEqual(COMPLETED);
+      expect(conversation.shown()).toContain('An answer from attached OpenCode V2.');
+    } finally {
+      await conversation.dispose();
+    }
+  }, 'attached-v2'));
+
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('OpenCode as a %s', (surface, start) => {
   it.each(['attached', 'managed'] as const)('answers the first message with %s dual-surface OpenCode 1.19.6', mode => withOpenCodeEngine(async engine => {
     const conversation = await start(engine, 'First message');
@@ -303,7 +696,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     };
     const conversation = await start({ ...engine, services: { ...engine.services, storage: { daemonSession: { ...daemonSession, set } } } }, 'First message');
     try {
-      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Authentication failed') });
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/provider rejected the credential/i) });
       expect(conversation.shown()).toContain('"httpStatus":401');
       expect(conversation.shown()).not.toContain('opencode_input_custody_unknown');
     } finally {
@@ -315,7 +708,7 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     engine.vendor.refuseKey();
     const conversation = await start(engine, '/review the last change');
     try {
-      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringContaining('Authentication failed') });
+      expect(await conversation.outcome()).toEqual({ status: 'failed', reason: expect.stringMatching(/provider rejected the credential/i) });
       expect(conversation.shown()).not.toContain('opencode_input_custody_unknown');
     } finally {
       await conversation.dispose();
@@ -434,6 +827,34 @@ it('releases the idle OpenCode service after its own Workflow ends', () => withO
     await run.dispose();
   }
 }));
+
+it.each([['Session', openSession], ['Run', startRun]] as const)(
+  'settles an OpenCode 1 external-directory request in the %s workspace',
+  (_surface, start) => withOpenCodeEngine(async engine => {
+    const conversation = await start(engine, 'Read a synthetic file outside the workspace.');
+    const { vendor } = engine;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // OpenCode 1.19.0 asks for external_directory before its read of the file.
+      await vendor.replay!([{ type: 'permission.asked', properties: {
+        id: 'per_external_read', sessionID: '$conversation', permission: 'external_directory',
+        patterns: ['/fixture-outside/*'], always: ['/fixture-outside/*'],
+        metadata: { filepath: '/fixture-outside/fixture.txt', parentDir: '/fixture-outside' },
+        tool: { messageID: '$assistant', callID: 'call_outside_read' },
+      } }]);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await conversation.answer('approved');
+      const settled = vi.fn();
+      void vendor.replay!([]).then(() => settled('once'), settled);
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith('once'));
+      await vendor.say('The requested read finished.');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual(COMPLETED);
+    } finally {
+      await conversation.dispose();
+    }
+  }, 'managed'),
+);
 
 it.each([
   ['a command', { name: 'Bash', input: { command: 'touch notes.txt' } }, { command: 'touch notes.txt' }],
@@ -582,6 +1003,188 @@ it.each([
 }));
 
 
+it.each([
+  { surface: 'Session', cuts: 2 },
+  { surface: 'kept Run', cuts: 3 },
+  { surface: 'one-time Run', cuts: 2 },
+] as const)('retracts $cuts interrupted OpenCode V1 attempts in a $surface', ({ surface, cuts }) => withOpenCodeEngine(async engine => {
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'P7-G4-V1')
+    : await startRun(engine, 'P7-G4-V1', {
+      ...(surface === 'one-time Run' ? { bounded: true as const } : {}),
+      attached: createRunParentSession(engine),
+      exposeDrafts: true,
+    });
+  const rows = () => JSON.stringify(conversation.readAppTranscriptSources().rows);
+  const marker = (attempt: number) => `P7-PARTIAL-V1-${attempt}`;
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    // OpenCode 1.19.0 resets its stream on retry without changing the assistant ID.
+    // The stand-in's cut can leave a text snapshot in history without a step-finish.
+    const part = (id: string, type: string, extra?: Record<string, unknown>) => ({
+      type: 'message.part.updated', properties: { part: {
+        id, type, sessionID: '$conversation', messageID: '$assistant', ...extra,
+      } },
+    });
+    for (let attempt = 1; attempt <= cuts; attempt += 1) {
+      const partID = `prt_retry_${attempt}`;
+      const start = Date.now();
+      await engine.vendor.replay!([
+        part(`step_${attempt}`, 'step-start'),
+        part(partID, 'text', { text: '', time: { start } }),
+        { type: 'message.part.delta', properties: {
+          sessionID: '$conversation', messageID: '$assistant', partID, field: 'text', delta: marker(attempt),
+        } },
+        ...(attempt === 1 ? [] : [part(partID, 'text', { text: marker(attempt), time: { start, end: start + 1 } })]),
+        { type: 'session.status', properties: { sessionID: '$conversation', status: {
+          type: 'retry', attempt, message: 'Connection lost while reading the response', next: start + 2,
+        } } },
+        { type: 'session.status', properties: { sessionID: '$conversation', status: { type: 'busy' } } },
+      ]);
+    }
+    const start = Date.now();
+    await engine.vendor.replay!([
+      part('step_whole', 'step-start'),
+      part('prt_whole', 'text', { text: 'P7-WHOLE-V1', time: { start, end: start + 1 } }),
+      part('step_finish', 'step-finish', { reason: 'stop' }),
+    ]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    if ('readRunResponse' in conversation) {
+      if (surface === 'one-time Run') await conversation.waitForRunTerminal();
+      expect(await conversation.readRunResponse()).toMatchObject({ latestToolResult: 'P7-WHOLE-V1' });
+    }
+    expect(rows()).toContain('P7-WHOLE-V1');
+    expect(rows()).not.toContain('P7-PARTIAL-V1');
+  } finally { await conversation.dispose(); }
+}));
+
+function v1RetryPlayback(recording: keyof typeof v1Retry.cases) {
+  const capture = v1Retry.cases[recording];
+  const shift = Date.now() - capture.start;
+  // Move the capture's wall clock into this turn, keeping the vendor clock order.
+  const adaptTimes = (frames: readonly unknown[]) => JSON.parse(JSON.stringify(frames), (_key, value: unknown) =>
+    typeof value === 'number' && value >= 1798500000000 ? value + shift : value) as unknown[];
+  return { frames: capture.output, idle: adaptTimes(capture.idle), adaptTimes };
+}
+
+it.each([
+  { surface: 'Session', recording: '1.19.6 answer', expected: ['WHOLE'] },
+  { surface: 'kept Run', recording: '1.19.0 answer', expected: ['WHOLE'] },
+  { surface: 'one-time Run', recording: '1.19.6 answer', expected: ['WHOLE'] },
+  { surface: 'Session', recording: '1.19.6 tool', expected: ['BEFORE_TOOL', 'WHOLE'] },
+  { surface: 'Session', recording: '1.19.6 thinking', expected: ['WHOLE'] },
+  { surface: 'Session', recording: '1.19.6 helper', expected: ['PARENT_BEFORE', 'WHOLE', 'PARENT_WHOLE'] },
+] as const)('streams OpenCode V1 drafts and withdraws cut answers in a $surface ($recording)', ({ surface, recording, expected }) => withOpenCodeEngine(async engine => {
+  const liveRunText: string[] = [];
+  const conversation = surface === 'Session'
+    ? await openSession(engine, 'V1CUT prompt')
+    : await startRun(engine, 'V1CUT prompt', {
+      ...(surface === 'one-time Run' ? { bounded: true as const, ioMode: 'streaming' as const } : {}),
+      attached: createRunParentSession(engine),
+      exposeDrafts: true,
+      observeMessage(message) {
+        if (message.type === 'model-output' && message.textDelta !== undefined) liveRunText.push(message.textDelta);
+      },
+    });
+  type Row = ReturnType<typeof conversation.readAppTranscriptSources>['rows'][number];
+  const appRows = () => conversation.readAppTranscriptSources().rows;
+  const checkNoCuts = (value: unknown) => expect(JSON.stringify(value)).not.toMatch(/CUT[12]/);
+  const checkRows = (rows: readonly Row[]) => {
+    checkNoCuts(rows);
+    const parts = rows.flatMap(row => row.role === 'agent' ? row.content : []);
+    expect(parts.flatMap(part => part.type === 'text' && part.text.length > 0 ? [part.text] : [])).toEqual(expected);
+    if (recording === '1.19.6 thinking') {
+      expect(parts.flatMap(part => part.type === 'thinking' ? [part.thinking] : []).join('')).toMatch(/THINK1.*THINK2.*THINK3/s);
+    }
+    if (recording === '1.19.6 tool') expect(JSON.stringify(rows)).toContain('V1CUT_SAMPLE');
+  };
+  const { frames, idle, adaptTimes } = v1RetryPlayback(recording);
+  const helper = recording === '1.19.6 helper';
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    let offset = 0;
+    for (const [index, frame] of frames.entries()) {
+      if (frame.type !== 'session.status' || !('status' in frame.properties) || frame.properties.status?.type !== 'retry') continue;
+      await engine.vendor.replay!(adaptTimes(frames.slice(offset, index)));
+      const cut = 'CUT' + ('attempt' in frame.properties.status ? frame.properties.status.attempt : '');
+      if (helper) {
+        // V1 text is pending in the helper until its transcript settles.
+        await vi.waitFor(() => expect(JSON.stringify(appRows())).toContain('PARENT_BEFORE'));
+        checkNoCuts(appRows());
+      } else if (surface === 'one-time Run') {
+        await vi.waitFor(() => expect(liveRunText.join('')).toContain(cut));
+      } else {
+        await vi.waitFor(() => expect(JSON.stringify(appRows())).toContain(cut));
+        if (recording === '1.19.6 thinking') {
+          expect(JSON.stringify(appRows())).toContain(cut.replace('CUT', 'THINK'));
+        }
+      }
+      await engine.vendor.replay!(adaptTimes([frame]));
+      await vi.waitFor(() => checkNoCuts(appRows()));
+      offset = index + 1;
+    }
+    const finalDelta = frames.findIndex((frame, index) => index >= offset
+      && frame.type === 'message.part.delta' && 'delta' in frame.properties
+      && frame.properties.delta === (helper ? 'PARENT_WHOLE' : 'WHOLE'));
+    expect(finalDelta).toBeGreaterThan(offset);
+    await engine.vendor.replay!(adaptTimes(frames.slice(offset, finalDelta + 1)));
+    await vi.waitFor(() => expect(surface === 'one-time Run' ? liveRunText.join('') : JSON.stringify(appRows()))
+      .toContain(helper ? 'PARENT_WHOLE' : 'WHOLE'));
+    await engine.vendor.replay!(adaptTimes(frames.slice(finalDelta + 1)));
+    await engine.vendor.replay!(idle);
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    if ('readRunResponse' in conversation) {
+      if (surface === 'one-time Run') {
+        await conversation.waitForRunTerminal();
+        expect(liveRunText.join('')).toMatch(/CUT1.*CUT2.*WHOLE/s);
+      }
+      expect(await conversation.readRunResponse()).toMatchObject({ latestToolResult: 'WHOLE' });
+    }
+    checkRows(appRows());
+    const page = await pageOpenCodeTranscript({
+      source: { kind: 'opencodeServer', managedEndpoint: true, directory: engine.cwd },
+      dialect: 'v1',
+      providerSessionId: engine.vendor.prompts[0]!.conversation,
+      managedEndpointRead: engine.vendor.readHistory,
+      direction: 'older',
+      maxBytes: 100_000,
+      maxItems: 20,
+    });
+    checkNoCuts(page.items);
+    const historyText = page.items.flatMap(({ raw }) => {
+      if (raw.role !== 'agent' || raw.content.type !== 'acp') return [];
+      const data = raw.content.data;
+      return data && typeof data === 'object' && 'type' in data && data.type === 'message' && 'message' in data
+        ? [data.message] : [];
+    });
+    expect(historyText).toEqual(expected.filter(text => !helper || text !== 'WHOLE'));
+    const reopened = await conversation.reopen(null);
+    try {
+      checkRows(reopened.readAppTranscriptSources().rows);
+    } finally { await reopened.dispose(); }
+  } finally { await conversation.dispose(); }
+}));
+
+it('keeps the OpenCode V1 answer the person saw before stopping an unfinished step', () => withOpenCodeEngine(async engine => {
+  const conversation = await openSession(engine, 'V1CUT prompt');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const { frames, adaptTimes } = v1RetryPlayback('1.19.6 answer');
+    const beforeRetry = frames.findIndex(frame => frame.type === 'session.status'
+      && 'status' in frame.properties && frame.properties.status?.type === 'retry');
+    await engine.vendor.replay!(adaptTimes(frames.slice(0, beforeRetry)));
+    await vi.waitFor(() => expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('CUT1'));
+    await conversation.stop();
+    expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    expect(JSON.stringify(conversation.readAppTranscriptSources().rows)).toContain('CUT1');
+    const reopened = await conversation.reopen(null);
+    try {
+      expect(JSON.stringify(reopened.readAppTranscriptSources().rows)).toContain('CUT1');
+    } finally { await reopened.dispose(); }
+  } finally { await conversation.dispose(); }
+}));
+
 it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the OpenCode V2 messages named by the retry frames in a %s', surface => withOpenCodeV2Engine(async engine => {
   const conversation = surface === 'Session'
     ? await openSession(engine, 'First prompt')
@@ -620,3 +1223,281 @@ it.each(['Session', 'kept Run', 'one-time Run'] as const)('retracts only the Ope
     expect(rows).not.toContain('half 2 of an answer');
   } finally { await conversation.dispose(); }
 }));
+
+it.each(['Session', 'kept Run', 'attached kept Run'] as const)('stops OpenCode V2 helpers in a %s and accepts the next message', surface => withOpenCodeV2Engine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const observed = withRuntimeObserver(engine, event => { events.push(event); });
+  const conversation = surface === 'Session' ? await openSession(observed, 'First message')
+    : await startRun(observed, 'First message', surface === 'attached kept Run' ? { attached: createRunParentSession(observed) } : {});
+  const { vendor } = engine;
+  const heldCancellationReports = vendor.holdV2CancellationReportRequests();
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    // OpenCode 2.6.7 reports the child Session separately from the parent's subagent tool.
+    const child = vendor.openV2ChildModelRequest('ses_child');
+    const nested = vendor.openV2ChildModelRequest('ses_nested', 'ses_child');
+    const unrelated = vendor.openV2ChildModelRequest('ses_other', 'ses_other_parent');
+    const launch = async (target: { sessionID: string; assistantMessageID: string; id: string }, childSessionId: string) => {
+      await vendor.replay!([
+        { type: 'session.tool.input.started', data: { ...target, name: 'subagent' } },
+        { type: 'session.tool.called', data: { ...target, input: { description: 'Look it up', prompt: 'Check the fixtures', agent: 'general' }, executed: false } },
+        { type: 'session.tool.success', data: { ...target, content: [{ type: 'text', text: 'The subagent is working in the background.' }],
+          metadata: { sessionID: childSessionId, status: 'running', truncated: false } } },
+      ]);
+    };
+    await launch({ sessionID: 'ses_child', assistantMessageID: 'helper-reply', id: 'toolu_nested' }, 'ses_nested');
+    await launch({ sessionID: '$conversation', assistantMessageID: '$assistant', id: 'toolu_helper' }, 'ses_child');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'tool-result',
+      toolCallId: 'toolu_helper',
+      output: expect.objectContaining({ status: 'async_launched', metadata: expect.objectContaining({ sessionID: 'ses_child' }) }),
+    })));
+    await vendor.say('The helper is still working.');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(child.signal.aborted).toBe(false);
+
+    await conversation.send('Message to stop');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    const refused = vendor.openV2ChildModelRequest('ses_refused', undefined, false);
+    await launch({ sessionID: '$conversation', assistantMessageID: '$assistant', id: 'toolu_refused' }, 'ses_refused');
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'tool-result', toolCallId: 'toolu_refused', output: expect.objectContaining({ status: 'async_launched' }),
+    })));
+    await conversation.stop();
+    expect(await conversation.outcome()).toEqual({ ...COMPLETED, status: 'cancelled' });
+    await vi.waitFor(() => {
+      expect(refused.receivedInterrupt()).toBe(true);
+      expect(refused.signal.aborted).toBe(false);
+      expect(child.signal.aborted).toBe(true);
+      expect(nested.signal.aborted).toBe(true);
+      expect(unrelated.receivedInterrupt()).toBe(false);
+      expect(events.filter(event => event.kind === 'tool-result' && event.toolCallId === 'toolu_refused'))
+        .toEqual([expect.objectContaining({ output: expect.objectContaining({ status: 'async_launched' }) })]);
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'tool-result', toolCallId: 'toolu_helper', output: expect.objectContaining({ status: 'aborted' }),
+      }));
+      expect(events).toContainEqual(expect.objectContaining({
+        kind: 'tool-result', toolCallId: 'toolu_nested', output: expect.objectContaining({ status: 'aborted' }),
+        sidechainId: 'ses_child',
+      }));
+    });
+    await vi.waitFor(() => expect(conversation.working).toBe(false));
+    if (surface !== 'kept Run') await vi.waitFor(() => {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = createReducer();
+      const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+      const parentCards = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+      const readCard = (cards: typeof parentCards, toolCallId: string, scope?: string) => {
+        const id = scope ? namespaceSidechainCallId({ sidechainId: scope, toolCallId }) : toolCallId;
+        const card = cards.find(row => row.kind === 'tool-call' && row.tool.id === id);
+        if (card?.kind !== 'tool-call') throw new Error(`Missing helper card ${id}`);
+        return card.tool;
+      };
+      const helper = readCard(parentCards, 'toolu_helper', sidechainId);
+      const childSidechainId = resolveToolTranscriptSidechainId({ tool: helper, normalizedToolName: helper.name });
+      expect(childSidechainId).toBe('ses_child');
+      if (surface === 'Session') {
+        const nested = readCard(projectSidechainMessages(state, childSidechainId!), 'toolu_nested');
+        expect(resolveToolTranscriptSidechainId({ tool: nested, normalizedToolName: nested.name })).toBe('ses_nested');
+        expect(resolveToolStatusIndicatorKind(nested)).toBe('stopped');
+      }
+      expect(resolveToolStatusIndicatorKind(helper)).toBe('stopped');
+      expect(resolveToolStatusIndicatorKind(readCard(parentCards, 'toolu_refused', sidechainId))).toBe('running');
+    });
+    await conversation.send('Message after Stop');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+    expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);
+    await vendor.say('Answer after Stop');
+    await vendor.finishTurn();
+    expect(await conversation.outcome()).toEqual(COMPLETED);
+    expect(conversation.shown()).toContain('Answer after Stop');
+    expect([...heldCancellationReports]).toEqual([]);
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
+it.each([
+  ['OpenCode 1', withOpenCodeEngine],
+  ['OpenCode 2', withOpenCodeV2Engine],
+] as const)('shows the introduction above the helper card in %s', (dialect, run) => run(async ({ vendor, ...engine }) => {
+  const conversation = await openSession({ ...engine, vendor }, 'Ask a helper.');
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const text = 'I ask a helper.';
+    await vendor.say(text);
+    const input = { description: 'Look it up', prompt: 'CHILDTASK say the word' };
+    const data = { sessionID: '$conversation', assistantMessageID: '$assistant', id: 'toolu_helper' };
+    // oc1-order-helper.wire.jsonl:136–162 and oc2-order-helper.wire.jsonl:77–89.
+    await vendor.replay!(dialect === 'OpenCode 1' ? [
+      { type: 'message.part.updated', properties: { part: {
+        id: 'prt_intro', type: 'text', text, sessionID: '$conversation', messageID: '$assistant',
+        time: { start: Date.now(), end: Date.now() },
+      } } },
+      { type: 'message.part.updated', properties: { part: {
+        id: 'prt_helper', type: 'tool', tool: 'task', callID: 'toolu_helper', sessionID: '$conversation', messageID: '$assistant',
+        state: { status: 'running', input: { ...input, subagent_type: 'general' }, metadata: { sessionId: 'ses_helper' } },
+      } } },
+    ] : [
+      { type: 'session.text.ended', data: { sessionID: '$conversation', assistantMessageID: '$assistant', ordinal: 0, text } },
+      { type: 'session.tool.input.started', data: { ...data, name: 'subagent' } },
+      { type: 'session.tool.called', data: { ...data, input: { ...input, agent: 'general' }, executed: false } },
+      { type: 'session.tool.progress', data: { ...data, metadata: { sessionID: 'ses_helper', status: 'running' } } },
+    ]);
+    await vi.waitFor(() => {
+      const shown = conversation.shown();
+      expect(shown).toContain(text);
+      expect(shown).toContain('SubAgent');
+      expect(shown.indexOf(text)).toBeLessThan(shown.indexOf('SubAgent'));
+    });
+  } finally {
+    await conversation.dispose();
+  }
+}));
+
+describe.each([
+  ['OpenCode 1', withOpenCodeEngine, 'task', { subagent_type: 'general' }],
+  ['OpenCode 2', withOpenCodeV2Engine, 'subagent', { agent: 'general' }],
+] as const)('%s helper approval', (_dialect, run, toolName, agentInput) => {
+  it.each([
+    ['Session', 'approved'],
+    ['Session', 'denied'],
+    ['Run', 'approved'],
+    ['Run', 'denied'],
+  ] as const)('keeps the introduction before the helper in a %s when %s', (surface, decision) => run(async engine => {
+    const { vendor } = engine;
+    const prompt = 'Ask a helper.';
+    const conversation = surface === 'Session'
+      ? await openSession(engine, prompt)
+      : await startRun(engine, prompt, { attached: createRunParentSession(engine), exposeDrafts: true });
+    const text = 'I ask a helper.';
+    const live = createReducer();
+    const seen = new Map<string, string>();
+    const emptyTranscript = (): OrderedTranscript => ({ messageIdsOldestFirst: [], messagesById: {} });
+    let liveTranscript = emptyTranscript();
+    const readVisible = (reopened = false) => {
+      const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+      const state = reopened ? createReducer() : live;
+      const changed = reopened ? rows.filter(row => row.seq !== undefined)
+        : rows.filter(row => seen.get(row.id) !== JSON.stringify(row));
+      if (!reopened) for (const row of changed) seen.set(row.id, JSON.stringify(row));
+      // Shared Session readers receive transcript rows without the owner's AgentState.
+      const update = reducer(state, changed, surface === 'Session' ? null : agentState, [], { mainHistoryStartLoaded: true });
+      const transcript = applyReducedMessages(reopened ? emptyTranscript() : liveTranscript, update.messages, update.removedRootMessageIds);
+      if (!reopened) liveTranscript = transcript;
+      const messages = sidechainId ? projectSidechainMessages(state, sidechainId)
+        : transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+      return messages.flatMap(message => message.kind === 'agent-text' && message.text === text ? [text]
+        : message.kind === 'tool-call' && (message.tool.name === toolName || message.tool.name === 'SubAgent')
+          ? [message.tool.permission?.status ?? 'helper'] : []);
+    };
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // The recorded order: text, the native helper call, then its permission.
+      // No child session id exists yet for a call waiting to run.
+      await vendor.say(text);
+      if (toolName === 'task') {
+        await vendor.replay!([{ type: 'message.part.updated', properties: { part: {
+          id: '$textPart', type: 'text', text, sessionID: '$conversation', messageID: '$assistant',
+          time: { start: Date.now(), end: Date.now() },
+        } } }]);
+      } else {
+        await vendor.replay!([{ type: 'session.text.ended', data: {
+          sessionID: '$conversation', assistantMessageID: '$assistant', ordinal: 0, text,
+        } }]);
+      }
+      await vi.waitFor(() => expect(readVisible()).toEqual([text]));
+      const asked = vendor.askForTool({ name: toolName, input: { description: 'Look it up', prompt: 'Find the answer', ...agentInput } });
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await vi.waitFor(() => expect(readVisible()).toEqual([text, 'pending']), { timeout: 3_000 });
+      await conversation.answer(decision);
+      expect(await asked).toBe(decision === 'approved' ? 'allowed' : 'refused');
+      await vi.waitFor(() => expect(readVisible()).toEqual([text, decision]));
+      await vendor.say(decision === 'approved' ? 'The helper finished.' : 'I continued without the helper.');
+      await vendor.finishTurn();
+      expect((await conversation.outcome()).status).toBe('completed');
+      await vi.waitFor(() => {
+        expect(readVisible()).toEqual([text, decision]);
+        expect(readVisible(true)).toEqual([text, decision]);
+      });
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+});
+
+describe.each([
+  { name: 'OpenCode 1.19.6', run: withOpenCodeEngine, capture: helperApproval.oc1, callId: 'toolu_66t9315r9s',
+    parentReply: /The child was asked/ },
+  { name: 'OpenCode 2.6.7', run: withOpenCodeV2Engine, capture: helperApproval.oc2, callId: 'toolu_kzogulscph',
+    parentReply: /The child was asked/ },
+])('$name recorded helper approval', ({ run, capture, callId, parentReply }) => {
+  it('keeps the approved helper at its call between the introduction and the parent replies on reload', () => run(async engine => {
+    const conversation = await openSession(engine, capture.input);
+    const persisted = () => conversation.readAppTranscriptSources().rows.filter(row => row.seq !== undefined);
+    const read = (rows: ReturnType<typeof persisted>, state = createReducer(), base?: OrderedTranscript) => {
+      const update = reducer(state, rows, null, [], { mainHistoryStartLoaded: true });
+      const transcript = applyReducedMessages(base ?? { messageIdsOldestFirst: [], messagesById: {} }, update.messages, update.removedRootMessageIds);
+      const root = transcript.messageIdsOldestFirst.map(id => transcript.messagesById[id]!);
+      const helper = root.filter(row => row.kind === 'tool-call').find(row => row.tool.id === callId);
+      const sidechainId = helper && resolveToolTranscriptSidechainId({ tool: helper.tool, normalizedToolName: helper.tool.name });
+      const helperText = sidechainId
+        ? projectSidechainMessages(state, sidechainId).flatMap(row => row.kind === 'agent-text' ? [row.text] : [])
+        : [];
+      return { transcript, root, helper, helperText };
+    };
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.replay!(capture.steps[0]!.frames);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      const [requestId] = Object.keys(conversation.pendingAsks);
+      expect(requestId).toBeDefined();
+      const findRecordedCall = (rows: ReturnType<typeof persisted>) => rows.find(row => row.role === 'agent'
+        && row.content.some(part => part.type === 'tool-call' && part.id === callId && !part.permission));
+      const offeredRows = await vi.waitFor(() => {
+        const rows = persisted();
+        expect(read(rows).helper?.tool.permission?.status).toBe('pending');
+        expect(findRecordedCall(rows), 'the pending permission already has a committed native call').toBeDefined();
+        return rows;
+      });
+      const liveState = createReducer();
+      const offered = read(offeredRows, liveState);
+      const callSequence = findRecordedCall(offeredRows)!.seq;
+      expect(offered.helper?.seq).toBe(callSequence);
+      await conversation.answer('approved');
+      await engine.vendor.replay!(capture.steps[1]!.frames);
+      await vi.waitFor(() => {
+        expect(read(persisted()).root.some(row => row.kind === 'agent-text' && parentReply.test(row.text))).toBe(true);
+        expect(read(persisted()).helperText.join(' ')).toContain('WALNUT');
+      });
+
+      const rows = persisted();
+      const toolRows = rows.flatMap(row => row.role === 'agent'
+        ? row.content.flatMap(part => part.type === 'tool-call' ? [{ ...part, seq: row.seq }] : [])
+        : []);
+      const offers = toolRows.filter(part => part.id === requestId && part.permission);
+      expect(offers.map(part => [part.permission?.status, part.permission?.toolCallId ?? part.id])).toEqual([
+        ['pending', callId], ['approved', callId],
+      ]);
+      const calls = toolRows.filter(part => part.id === callId && !part.permission);
+      expect(calls).toMatchObject([{ seq: callSequence, input: { sidechainId: expect.any(String) } }]);
+      const fresh = read(rows);
+      const before = fresh.root.find(row => row.kind === 'agent-text' && /I ask a child/.test(row.text));
+      const after = fresh.root.filter(row => row.kind === 'agent-text' && parentReply.test(row.text));
+      expect(before).toBeDefined();
+      expect(fresh.root.filter(row => row.kind === 'tool-call' && row.tool.id === callId)).toHaveLength(1);
+      expect(fresh.helper?.tool.state).toBe('completed');
+      expect.soft(fresh.helper?.seq).toBe(callSequence);
+      const seen = new Map(offeredRows.map(row => [row.id, JSON.stringify(row)]));
+      const live = read(rows.filter(row => seen.get(row.id) !== JSON.stringify(row)), liveState, offered.transcript);
+      expect.soft(live.helper?.seq).toBe(callSequence);
+      expect.soft(live.helper?.tool.state).toBe('completed');
+      expect.soft(fresh.root.indexOf(fresh.helper!)).toBeGreaterThan(fresh.root.indexOf(before!));
+      for (const reply of after) expect.soft(fresh.root.indexOf(fresh.helper!)).toBeLessThan(fresh.root.indexOf(reply));
+      expect(fresh.root.some(row => row.kind === 'agent-text' && row.text.includes('The child says WALNUT.'))).toBe(false);
+    } finally {
+      await conversation.dispose();
+    }
+  }));
+});

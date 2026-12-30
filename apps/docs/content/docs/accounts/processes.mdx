@@ -32,7 +32,8 @@ Open **Machines**, choose a machine, then open **Processes**. Start with
 **Started by Happier**: open a session, terminal, service or run to see its
 processes. Sort by **Memory** or **CPU**, or search by name, port or command.
 Search totals show resources for matching processes. A matching owner name
-includes the whole owner in those totals.
+includes the whole owner in those totals. Clearing the search closes branches
+opened by the search and keeps branches you opened yourself.
 On a phone, opening an owner takes you to its processes. **Show details** opens
 the process's command, available ports and folder, and **How Happier knows**.
 
@@ -61,6 +62,9 @@ explicitly; it is not treated as evidence that Happier did not start a process.
 - **Not proven** is incomplete or unreadable evidence, not a claim that the
   process is unrelated. Happier refuses destructive Actions on an unknown
   process.
+
+If you open Processes from the **Left behind** widget, sorting keeps the
+**Left behind** filter until you choose **Show all**.
 
 Linux can use a systemd user scope or supported cgroup containment; without that
 support, it still uses the readable parent chain and marker. User scopes can end
@@ -121,6 +125,9 @@ What the readings mean:
   readings are live again. Use **Retry** when it is offered.
 - **Not applicable** means the session runs in a vendor's cloud, where Happier
   can't see its processes. Its tokens and cost are still in Usage.
+
+**Using the most** and **Left behind** also date retained figures when the
+machine's reachability is unknown.
 
 If the machine runs an older Happier, the tab asks you to update it there. If
 monitoring is off for the machine, the tab says so, and only the machine's custodian
@@ -239,8 +246,14 @@ requests current facts. Unwatched periods do not add history samples. The
 machine's Processes list can still show newly discovered and exited processes
 when resource readings are unavailable.
 
+While you move the pointer over the Processes list or Session Resources pane,
+new rows join the end of their group or branch. The list sorts again after the
+pointer rests.
+
 Owner trends and the one-hour detail window use observations taken while
-watched. They are temporary daemon memory, not a disk archive or server history.
+watched. When you reopen a process's details, only samples from the past hour
+appear. The daemon keeps this history temporarily in memory, without disk or
+server storage.
 After the last watch is not renewed for the shared watch window, that history
 and its CPU baseline are dropped. A daemon restart also loses them. The app can
 keep last-known rows during this app session, but does not restore them after

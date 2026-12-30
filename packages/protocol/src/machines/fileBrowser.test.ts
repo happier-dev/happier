@@ -71,6 +71,8 @@ describe('workspace file-list protocol', () => {
       ok: true, path: '/repo', truncated: false, entries: [
         { name: 'old.txt', path: '/repo/old.txt', type: 'file', size: 1, modified: -86_400_000 },
         { name: 'new.txt', path: '/repo/new.txt', type: 'file', size: 1, modified: 86_400_000 },
+        { name: 'epoch.txt', path: '/repo/epoch.txt', type: 'file', modified: 0 },
+        { name: 'undated.txt', path: '/repo/undated.txt', type: 'file' },
       ],
     }).success).toBe(true);
   });

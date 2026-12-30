@@ -6,7 +6,7 @@ import { RequesterActionChoicesV1Schema } from '../creation/sessionRequesterBoot
 
 /**
  * A person's own App or terminal tells their running Session on somebody else's computer, which can't read
- * their record or Settings, the permission mode, Off and Ask choices, and selected Approval Profile they have saved.
+ * their record or Settings, about their saved permission mode, Action choices, Approval Profile and quota wait choice.
  */
 export const SessionPersonChoicesV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
@@ -17,5 +17,6 @@ export const SessionPersonChoicesV1Schema = lazyZodSchema(() => z.strictObject({
   })),
   actionChoices: z.optional(RequesterActionChoicesV1Schema),
   approvalProfile: z.optional(z.nullable(SessionApprovalProfilePolicyV1Schema)),
+  automaticUsageLimitWait: z.optional(z.boolean()),
 }));
 export type SessionPersonChoicesV1 = z.infer<typeof SessionPersonChoicesV1Schema>;

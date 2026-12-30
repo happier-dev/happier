@@ -1,6 +1,6 @@
 import type { DiscussionMessageV1, DiscussionSummaryV1 } from './models.js';
 import { DiscussionMessageContentV1Schema, isDiscussionArtifactEditProposalContentV1 } from './content.js';
-import { z } from 'zod/mini';
+import { z } from '../zodRuntimePolicy.js';
 import type { DiscussionAnchorV1, DiscussionReplyTargetV1 } from './replyTargets.js';
 
 type DiscussionCreationTargetV1 = Readonly<{
@@ -27,13 +27,17 @@ export function withDiscussionCreationAnchorV1<T extends DiscussionCreationTarge
   return replyTarget?.kind === 'canvas_node' ? { ...created, anchor: { kind: 'canvas', canvas: replyTarget.canvas } } : created;
 }
 
+/** The Artifact identity named in a Discussion's stored anchor. */
+export function readDiscussionAnchorArtifactIdV1(anchor: DiscussionAnchorV1 | null | undefined): string | null {
+  return anchor?.kind === 'doc' ? anchor.doc.ref.artifactId : anchor?.kind === 'canvas' ? anchor.canvas.ref.artifactId : null;
+}
+
 /** The item a new Discussion comments on. An anchor alone is only a link: the first message has to be about that same item. */
 export function readCommentedArtifactIdV1({ anchor, firstMessage: { replyTarget } }: DiscussionCreationTargetV1): string | null {
-  if (anchor?.kind === 'doc' && replyTarget?.kind === 'doc_passage' && anchor.doc.ref.artifactId === replyTarget.doc.ref.artifactId) {
-    return anchor.doc.ref.artifactId;
-  }
-  return anchor?.kind === 'canvas' && replyTarget?.kind === 'canvas_node' && anchor.canvas.ref.artifactId === replyTarget.canvas.ref.artifactId
-    ? anchor.canvas.ref.artifactId : null;
+  const anchorArtifactId = readDiscussionAnchorArtifactIdV1(anchor);
+  const replyArtifactId = anchor?.kind === 'doc' && replyTarget?.kind === 'doc_passage' ? replyTarget.doc.ref.artifactId
+    : anchor?.kind === 'canvas' && replyTarget?.kind === 'canvas_node' ? replyTarget.canvas.ref.artifactId : null;
+  return anchorArtifactId === replyArtifactId ? anchorArtifactId : null;
 }
 
 /** The committed first message establishes whether an anchored Discussion was created as an item comment. */

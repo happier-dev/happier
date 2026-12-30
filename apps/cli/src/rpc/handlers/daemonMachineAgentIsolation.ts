@@ -127,10 +127,6 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         allowPrompt: false, ...(checkedPlan ? { checkedPlan } : {}),
         ...(desired.memberProvisioning ? { memberProvisioning: desired.memberProvisioning } : {}),
         verifyCurrent: verify, ...(expectedPolicy ? { expectedPolicy } : {}) }, effects);
-      const prepare = async (expectedPolicy?: MachineAgentIsolationPolicyV1) => {
-        const result = await prepareResult(expectedPolicy);
-        return 'preview' in result ? result : null;
-      };
       if (actionId === 'machines.agentIsolation.preview') {
         const tailscaleRefusal = desired.enabled ? await readAgentIsolationTailscaleReadiness({
           system: effects.nativeReadiness?.system, signal: context?.signal,
@@ -143,18 +139,21 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         // can qualify that unknown shared identity without repeating APPLY.
         const pendingStatus = prepared && 'preview' in prepared && agentIsolationMetadataFieldV1.equal(prepared.preview.policy, desiredPolicy)
           ? prepared.pendingStatus : undefined;
-        const status = pendingStatus ?? (preview.kind === 'ready' && preview.status.kind === 'unavailable'
+        const readiness = !pendingStatus && preview.kind === 'ready' && preview.status.kind === 'unavailable'
           && preview.status.code === 'provisioning_unavailable'
           && agentIsolationMetadataFieldV1.equal(preview.policy, desiredPolicy)
           && resolveMachineAgentExecutionPlacementV1({ policy: preview.policy, platform: effects.platform }) === 'sharedAgent'
           && (!preview.plan.requiresAdmin || prepared && 'preview' in prepared && prepared.attended) && preview.plan.sessionsToReplace === 0 && effects.nativeReadiness
           ? await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
             roots: preview.plan.roots.map(root => root.path), signal: context?.signal,
-            privateRoots: effects.nativeReadiness.privateRoots, system: effects.nativeReadiness.system }) : undefined);
+            privateRoots: effects.nativeReadiness.privateRoots, system: effects.nativeReadiness.system }) : undefined;
+        const status = pendingStatus ?? readiness?.status;
         if (!await verify()) throw new RpcError('Current Machine admission is required', RPC_ERROR_CODES.FORBIDDEN);
         if (status) {
           await effects.publishStatus(status);
-          return { ...preview, status: await qualifyMemberStatus(status, desiredPolicy) };
+          return MachineAgentIsolationPreviewResultV1Schema.parse({ ...preview,
+            status: await qualifyMemberStatus(status, desiredPolicy),
+            ...(readiness?.workspacePath ? { workspacePath: readiness.workspacePath } : {}) });
         }
         // A review that couldn't finish checked nothing: where isolation is on, it changes no answer Agents start by.
         if (preview.kind === 'unavailable' && !options.read().enabled)
@@ -190,11 +189,12 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
       if (!agentIsolationMetadataFieldV1.equal(previous.policy, mutation.expectedPolicy)
         && !agentIsolationMetadataFieldV1.equal(previous.policy, desiredPolicy)) return MachineAgentIsolationSetResultV1Schema.parse({
           kind: 'conflict', policy: previous.policy, metadataVersion: before.metadataVersion });
-      const prepareReviewedBasis = () => prepare(mutation.expectedPolicy).catch(() => null);
+      const prepareReviewedBasis = () => prepareResult(mutation.expectedPolicy).catch(() => null);
       const needsReview = (basis: PreparedAgentIsolationEffects) => basis.preview.plan.planDigest !== mutation.expectedPlanDigest;
       const reviewBeforeRefusal = async () => {
         const basis = await prepareReviewedBasis();
-        return !basis ? failed('unavailable') : needsReview(basis) ? await requireReview(basis) : null;
+        if (!basis || !('preview' in basis)) return failed('unavailable', basis?.setup ? operationId : undefined, basis?.setup);
+        return needsReview(basis) ? await requireReview(basis) : null;
       };
       if (!operationId) return await reviewBeforeRefusal() ?? failed('unavailable');
       const applyReviewedPolicy = async () => {
@@ -264,8 +264,8 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
           const effect = await applyAttended(basis);
           if (effect.outcome === 'applied') { attended = basis; return undefined; }
           if (effect.outcome !== 'not_applied' || effect.reasonCode !== 'plan_stale') return notApplied(effect);
-          const fresh = await prepare().catch(() => null);
-          return fresh ? await requireReview(fresh) : failed('unavailable', operationId);
+          const fresh = await prepareResult().catch(() => null);
+          return fresh && 'preview' in fresh ? await requireReview(fresh) : failed('unavailable', operationId, fresh?.setup);
         };
         let refusal: MachineAgentIsolationSetResultV1 | undefined;
         let preparedForWrite: PreparedAgentIsolationEffects | undefined;
@@ -287,7 +287,10 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
               }
             }
             const current = attended ?? await prepareReviewedBasis();
-            if (!current) return { status: 'unavailable' };
+            if (!current || !('preview' in current)) {
+              if (current?.setup) refusal = failed('unavailable', operationId, current.setup);
+              return { status: 'unavailable' };
+            }
             if (!attended) {
               if (needsReview(current)) { changed = current; return { status: 'unavailable' }; }
               refusal = await refuseAttended(current);
@@ -295,7 +298,9 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
             }
             // Attended setup must still match the reviewed native effects before publishing policy.
             if (attended && !await matchesReviewedEffect(attended, previous.policy)) {
-              changed = await prepare().catch(() => null) ?? undefined;
+              const fresh = await prepareResult().catch(() => null);
+              if (fresh && 'preview' in fresh) changed = fresh;
+              else if (fresh?.setup) refusal = failed('unavailable', operationId, fresh.setup);
               return { status: 'unavailable' };
             }
             if (!await verify()) return { status: 'unavailable' };
@@ -317,7 +322,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         // Its native settlement still requires a review of the current basis.
         if (!preparedForWrite) {
           const basis = await prepareReviewedBasis();
-          if (!basis) return failed('unavailable');
+          if (!basis || !('preview' in basis)) return failed('unavailable', basis?.setup ? operationId : undefined, basis?.setup);
           if (needsReview(basis)) return await requireReview(basis);
           refusal = await refuseAttended(basis);
           if (refusal) return refusal;
@@ -338,16 +343,18 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         const parkForReview = async (stage: 'before_native_apply' | 'native_apply_refused' | 'post_apply_check' | 'after_native_readiness',
           current?: PreparedAgentIsolationEffects | null) => {
           await publish({ kind: 'applying', phase: 'workspace' });
-          const fresh = current ?? await prepare().catch(() => null);
+          const checked = current ?? await prepareResult().catch(() => null);
+          const fresh = checked && 'preview' in checked ? checked : null;
           logger.warnLocalFile('[agent-isolation] Apply requires review', { operationId, stage,
             ...(fresh ? { comparison: compareMachineSetupEffectPlansV1(prepared.setupPlan, fresh.setupPlan),
               pendingFields: fresh.setupPlan.nativeFacts.flatMap((fact, index) => fact.status === 'satisfied' ? []
                 : [`nativeFacts[${index}].status`]) } : {}) });
-          if (!fresh) {
-            await publish({ kind: 'unavailable', code: 'provisioning_unavailable' });
-            return failed('unavailable', operationId);
+          if (!checked || !('preview' in checked)) {
+            await publish(checked ? projectMachineAgentIsolationUnavailableStatusV1(checked)
+              : { kind: 'unavailable', code: 'provisioning_unavailable' });
+            return failed('unavailable', operationId, checked?.setup);
           }
-          return await requireReview(fresh);
+          return await requireReview(checked);
         };
         await assertCurrentAdmission();
         if (!await matchesReviewedEffect(prepared, desiredPolicy)) {
@@ -385,6 +392,7 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
         // qualification may publish it; existing Sessions must first be replaced.
         let status: MachineAgentIsolationStatusV1 = !mutation.enabled && effects.readSessionsToReplace() === 0
           ? { kind: 'disabled' } : { kind: 'applying', phase: 'runtime_replacement' };
+        let workspacePath: string | undefined;
         if (mutation.enabled && effects.readSessionsToReplace() === 0) {
           // One finite CHECK after APPLY. Pending facts have no advancing event:
           // settle them with their native cause and the existing reviewed repair.
@@ -404,16 +412,22 @@ export function registerDaemonMachineAgentIsolationRpcHandlers(rpc: RpcHandlerRe
                 comparison: compareMachineSetupEffectPlansV1(prepared.setupPlan, ready.setupPlan),
                 pendingFields: ready.setupPlan.nativeFacts.flatMap((fact, index) => fact.status === 'satisfied' ? []
                   : [`nativeFacts[${index}].status`]) });
-            } else if (effects.nativeReadiness) status = await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
-              roots: ready.preview.plan.roots.map(root => root.path), signal: context?.signal,
-              privateRoots: effects.nativeReadiness.privateRoots, system: effects.nativeReadiness.system });
+            } else if (effects.nativeReadiness) {
+              ({ status, workspacePath } = await observeAgentIsolationNativeReadiness({ installedCli: resolveAgentIsolationSharedLaunchCli(effects),
+                roots: ready.preview.plan.roots.map(root => root.path), signal: context?.signal,
+                privateRoots: effects.nativeReadiness.privateRoots, system: effects.nativeReadiness.system }));
+            }
             // Changed policy or Workspace census cannot inherit the completed native proof.
             if (!await verifyEffect()) return await parkForReview('after_native_readiness');
-            if (effects.readSessionsToReplace() !== 0) status = { kind: 'applying', phase: 'runtime_replacement' };
+            if (effects.readSessionsToReplace() !== 0) {
+              status = { kind: 'applying', phase: 'runtime_replacement' };
+              workspacePath = undefined;
+            }
           } else if (observed) status = projectMachineAgentIsolationUnavailableStatusV1(observed);
         }
         await publish(status);
-        return MachineAgentIsolationSetResultV1Schema.parse({ kind: 'accepted', operationId, metadataVersion: result.metadataVersion, status: await qualifyMemberStatus(status, desiredPolicy), ...retirement });
+        return MachineAgentIsolationSetResultV1Schema.parse({ kind: 'accepted', operationId, metadataVersion: result.metadataVersion,
+          status: await qualifyMemberStatus(status, desiredPolicy), ...(workspacePath ? { workspacePath } : {}), ...retirement });
       };
       try {
         // Agent isolation and Machine Setup can both change the host's native setup.

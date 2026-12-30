@@ -29,6 +29,58 @@ describe('searchTier2Memory (embeddings rerank)', () => {
     }
   });
 
+  it('embeds once across rejected candidate windows, with a text-only fallback on provider failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-memory-embedding-windows-'));
+    try {
+      const dbPath = join(dir, 'deep.sqlite');
+      const db = openDeepIndexDb({ dbPath });
+      for (const seq of [1, 2, 3, 4]) {
+        db.insertChunk({ sessionId: 'session', seqFrom: seq, seqTo: seq,
+          createdAtFromMs: seq, createdAtToMs: seq, text: 'quartz discussion' });
+        db.upsertEmbedding({ sessionId: 'session', seqFrom: seq, seqTo: seq,
+          provider: 'local_transformers', modelId: 'model', updatedAtMs: seq,
+          embedding: new Float32Array(seq > 2 ? [-1, 0] : [1, 0]) });
+      }
+      db.close();
+
+      const query = { v: 1 as const, query: 'quartz', scope: { type: 'global' as const }, mode: 'deep' as const,
+        maxResults: 1, minScore: 0.9 };
+      let requests = 0;
+      const params = {
+        dbPath, query, previewChars: 200,
+        embeddings: { enabled: true as const, mode: 'custom' as const, presetId: null,
+          providerKind: 'local_transformers' as const, modelId: 'model', providerConfig: null,
+          blend: { ftsWeight: 0, embeddingWeight: 1 } },
+        embedQuery: async () => {
+          requests++;
+          return { providerKind: 'local_transformers' as const, modelId: 'model', vector: new Float32Array([1, 0]) };
+        },
+      };
+      const first = await searchTier2Memory(params);
+      expect(first).toMatchObject({ ok: true, hits: [{ seqFrom: 2 }], hasMore: true });
+      expect.soft(requests).toBe(1);
+      if (!first.ok || !first.nextCursor) throw new Error('Expected a continuation after the third window');
+      const next = await searchTier2Memory({ ...params, query: { ...query, cursor: first.nextCursor } });
+      expect(next).toMatchObject({ ok: true, hits: [{ seqFrom: 1 }], hasMore: false });
+      expect.soft(requests).toBe(2);
+
+      requests = 0;
+      const failed = await searchTier2Memory({ ...params, embedQuery: async () => {
+        requests++;
+        throw new Error('Embeddings provider unavailable');
+      } });
+      expect(failed).toMatchObject({ ok: true, hits: [], hasMore: false });
+      expect.soft(requests).toBe(1);
+
+      requests = 0;
+      const empty = await searchTier2Memory({ ...params, query: { ...query, query: 'unmatched' } });
+      expect(empty).toMatchObject({ ok: true, hits: [], hasMore: false });
+      expect(requests).toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('limits text-only results after selecting the larger candidate pool', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-memory-search-limit-'));
     try {

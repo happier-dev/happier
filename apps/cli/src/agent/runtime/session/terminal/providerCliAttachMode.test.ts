@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -17,7 +18,7 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import { captureAgentNativeLaunchAuthorityForHost, createStablePluginExecService } from '@/plugins/runtime/invocation/services/exec';
 
-import { createApiSessionSocketStub, bindApiSessionSocketPairMock } from '@/testkit/backends/apiSessionSocketHarness';
+import { createApiSessionSocketStub, bindApiSessionSocketPairMock, createSessionRuntimeActivityHomeStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createAccountEncryptionCurrentnessFixture, createPlainSessionFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestApiSessionClient } from '@/testkit/backends/createTestApiSessionClient';
 import { createBundledTerminalLauncher } from '@/testkit/process/terminalLauncher';
@@ -32,6 +33,7 @@ vi.mock('@/persistence', async importOriginal => ({
     ...await importOriginal<typeof import('@/persistence')>(), readStoredCredentials: async () => null,
 }));
 
+import { createSessionScopedSocketConnection } from '@/api/session/sockets';
 import { ApiSessionClient } from '@/api/session/sessionClient';
 import { createProviderCliAttachSurface, attachObservedNativeClient } from '@/session/attach/providerCliAttach';
 import type { HostProviderCliAttachSurface } from '@/session/attach/providerCliAttach';
@@ -52,13 +54,18 @@ beforeAll(async () => { launcher = await createBundledTerminalLauncher(); });
 afterAll(async () => { await launcher?.dispose(); });
 
 it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', 'concurrent', 'concurrent-detach', 'unbound', 'project-outage', 'attach-refused', 'exit-without-launch',
-    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux', 'detach-control', 'detach-write-refused'] as const)('keeps one private native presentation owner through real Session attach and Detach (restored preparation: %s)', async (restoredPreparation, { task }) => {
+    ...(process.platform === 'linux' ? ['isolated-tmux' as const] : []), 'missing-tmux', 'detach-control', 'detach-write-refused',
+    'quit', 'interrupt', 'hangup'] as const)('settles private native presentation through the real Session owner (%s)', async (restoredPreparation, { task }) => {
   await withHerdrApi(async api => {
     const root = await mkdtemp(join(tmpdir(), 'native-attach-mode-'));
     const previousHome = configuration.happyHomeDir;
     Object.assign(configuration, { happyHomeDir: root });
     const marker = join(root, 'native.json');
     const runPromptAfterDetach = restoredPreparation === 'detach-control' || restoredPreparation === 'detach-write-refused';
+    const ownExitSignal = restoredPreparation === 'quit' ? 'SIGUSR2'
+        : restoredPreparation === 'interrupt' ? 'SIGINT'
+        : restoredPreparation === 'hangup' ? 'SIGHUP' : null;
+    const agentId = ownExitSignal ? 'codex' : 'opencode';
     let detachedWrites = 0;
     let refusedDetachedWrites = 0;
     let detachRequested = false;
@@ -87,19 +94,32 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         agentStateVersion: sessionFixture.agentStateVersion,
         encryptionMode: 'plain', metadataLayoutVersion: 0, share: null,
     };
-    const sessionSocket = createApiSessionSocketStub({ connected: true, emitWithAck: async (event, payload) => {
+    const publisherHome = createSessionRuntimeActivityHomeStub({ machineId: 'machine-local' });
+    const sessionSocket = createApiSessionSocketStub({ connected: !ownExitSignal, emitWithAck: async (event, payload) => {
+        const publisherAck = publisherHome.answer(event, payload);
+        if (publisherAck !== null) return publisherAck;
         if (event !== 'update-state') throw new Error(`Unexpected socket event: ${event}`);
         const request = payload as { expectedVersion: number; agentState: string };
         serverRow = { ...serverRow, agentState: request.agentState, agentStateVersion: request.expectedVersion + 1 };
         return { result: 'success', version: serverRow.agentStateVersion, agentState: request.agentState };
     } });
     bindApiSessionSocketPairMock(transport.io, { sessionSocket, userSocket: createApiSessionSocketStub({ connected: true }) });
-    // Supported predecessor HTTP negotiation stays real against an absent feature endpoint.
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 404 })));
+    // The new connection's capability probe uses a fresh HTTP connection.
+    const featuresHome = ownExitSignal ? createServer((request, response) => {
+        if (request.url !== '/v1/features') {
+            response.writeHead(404).end();
+            return;
+        }
+        response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            features: {},
+            capabilities: { session: { publisherAuthority: { protocolVersion: 1 } } },
+        }));
+    }) : undefined;
     // Substitute only HTTP; the real Account currentness parser and Session
     // mutation admission still decide whether publication is permitted.
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
         const pathname = new URL(String(url)).pathname;
+        if (pathname === '/v1/auth/ping') return { status: 200, data: {} };
         if (pathname === '/v1/account/encryption/currentness') {
             return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
         }
@@ -107,6 +127,11 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: serverRow }) };
         }
         throw new Error(`Unexpected HTTP request: ${pathname}`);
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url) => {
+        expect(new URL(String(url)).pathname).toBe(`/v1/sessions/${sessionFixture.id}/end`);
+        serverRow = { ...serverRow, active: false };
+        return { status: 200, data: { success: true } };
     });
     vi.spyOn(axios, 'patch').mockImplementation(async (url, body) => {
         if (new URL(String(url)).pathname !== `/v2/sessions/${sessionFixture.id}`) {
@@ -143,7 +168,26 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
     let runningSession: Promise<'ended' | { error: unknown }> | undefined;
     let sendAfterDetach: (() => Promise<'prompt received' | 'ended' | { error: unknown }>) | undefined;
     try {
+        let featuresHomeUrl: string | undefined;
+        if (featuresHome) {
+            await new Promise<void>((resolve, reject) => {
+                featuresHome.once('error', reject).listen(0, '127.0.0.1', resolve);
+            });
+            const address = featuresHome.address();
+            if (!address || typeof address === 'string') throw new Error('Expected an HTTP Home address');
+            featuresHomeUrl = `http://127.0.0.1:${address.port}`;
+        }
         session = createTestApiSessionClient(ApiSessionClient, 'fixture-token', sessionFixture, {
+            ...(featuresHomeUrl && {
+                localMachineId: 'machine-local',
+                transport: {
+                    serverId: 'terminal-exit-home',
+                    serverUrl: featuresHomeUrl,
+                    createSessionSocketTransport: ({ sessionId, machineId }) => createSessionScopedSocketConnection({
+                        token: 'fixture-token', serverUrl: featuresHomeUrl, sessionId, machineId,
+                    }),
+                },
+            }),
             metadataAuthority: { kind: 'owner', credentials: { token: 'fixture-token', encryption: null } },
         });
         // This synthetic third-party Agent boundary supplies native identity and
@@ -162,13 +206,13 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             prepareTerminalPresentation: async () => ({ kind: 'provider_attach', metadata: { path: root } }),
         };
         const attach = createProviderCliAttachSurface({
-            agentId: 'opencode', resolveTarget: () => restoredPreparation === 'attach-refused'
+            agentId, resolveTarget: () => restoredPreparation === 'attach-refused'
                 ? { ok: false, reason: 'The provider session could not be found.' }
                 : { ok: true, value: { nativeId: 'native-one' } },
             createArgs: target => [target.nativeId],
             spawnProcess: (command, args, options) => spawn(command, [launcher!.path, ...args.slice(1)], options),
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: process.execPath, command: process.execPath,
-                args: ['-e', `process.on('SIGUSR2',()=>process.exit(37));require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
+                args: ['-e', `process.on('SIGUSR2',()=>process.exit(${ownExitSignal ? 0 : 37}));require('node:fs').writeFileSync(${JSON.stringify(marker)},JSON.stringify({pid:process.pid,args:process.argv.slice(1)}));setInterval(()=>{},1000)`] }),
         });
         const tmuxPresentation = restoredPreparation === 'isolated-tmux' || restoredPreparation === 'missing-tmux';
         const requesterIdentity = { kind: 'isolated' as const, separationRequired: restoredPreparation === 'isolated-tmux',
@@ -192,7 +236,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         });
         const readNativeAttachLaunchAuthority = () => launchAvailable ? captureAgentNativeLaunchAuthorityForHost(exec, 'attach') : null;
         binding = createNativeAgentProviderAttachModeBinding({ runtime, attach, session, readNativeAttachLaunchAuthority,
-            agentId: 'opencode', topology: 'shared', remoteWritable: true, startingMode: 'remote',
+            agentId, topology: 'shared', remoteWritable: true, startingMode: ownExitSignal ? 'terminal' : 'remote',
             ...(owner ? { hostPresentation: {
                 owner, preference: 'tmux' as const, sessionName: 'work', workingDirectory: root,
                 startupDeadline: () => Date.now() + task.timeout,
@@ -240,9 +284,12 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             await expect(readFile(marker)).rejects.toMatchObject({ code: 'ENOENT' });
             expect(session.getAgentStateSnapshot()?.localControl?.attached).not.toBe(true);
         }
-        if (runPromptAfterDetach) {
+        if (runPromptAfterDetach || ownExitSignal) {
             const base = createLifecycleParams({ runPermissionModePromptLoopFn: runPermissionModePromptLoop });
             runningSession = runSessionLoopLifecycle({ ...base, session, runtime: binding.runtime,
+                opts: ownExitSignal ? { ...base.opts, startingMode: 'terminal' } : base.opts,
+                sessionIsNew: restoredPreparation === 'quit',
+                initialResumeId: ownExitSignal && restoredPreparation !== 'quit' ? 'native-one' : base.initialResumeId,
                 hookRuntime: { ...runtime, setOnPromptDeliveryOutcome: base.hookRuntime.setOnPromptDeliveryOutcome },
                 runtimeDirectory: root, terminalRemoteModeLoop: binding.terminalRemoteModeLoop,
                 resolveFreshSessionSystemPrompt: resolveEmptyLifecyclePromptPlan,
@@ -255,8 +302,10 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                     runningSession!,
                 ]);
             };
-            await vi.waitFor(() => expect(session!.getAgentStateSnapshot()?.localControl?.attached).toBe(false));
-            await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'local' })).resolves.toBe(true);
+            if (!ownExitSignal) {
+                await vi.waitFor(() => expect(session!.getAgentStateSnapshot()?.localControl?.attached).toBe(false));
+                await expect(session.rpcHandlerManager.invokeLocal('switch', { to: 'local' })).resolves.toBe(true);
+            }
         }
         if (hasExternalClient) {
             // This native process already occupies the restored foreground. The
@@ -394,7 +443,19 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                 return;
             }
             await expect(Promise.race([observed, externalAttach.then(() => false)])).resolves.toBe(true);
-        } else if (!runPromptAfterDetach) terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'initial' });
+        } else if (restoredPreparation === 'attach-refused') {
+            const remote = binding.terminalRemoteModeLoop.runRemote();
+            const switching = session.rpcHandlerManager.invokeLocal('switch', { to: 'local', includeRefusal: true });
+            await expect(remote).resolves.toBe('switch');
+            terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'switch' });
+            const legacy = session.rpcHandlerManager.invokeLocal('switch', { to: 'local' });
+            await expect(switching).resolves.toEqual({
+                ok: false,
+                code: 'attach_failed',
+                message: 'The provider session could not be found.',
+            });
+            await expect(legacy).resolves.toBe(false);
+        } else if (!runPromptAfterDetach && !ownExitSignal) terminal = binding.terminalRemoteModeLoop.runTerminal({ entry: 'initial' });
         if (tmuxPresentation) {
             const result = await terminal;
             expect(result).toMatchObject({ type: 'switch', followerNotice: restoredPreparation === 'isolated-tmux'
@@ -451,12 +512,21 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
             expect(api.panes.has('managed')).toBe(true);
             return;
         }
+        if (ownExitSignal) {
+            expect(serverRow.active).toBe(true);
+            process.kill(child.pid, ownExitSignal);
+            await vi.waitFor(() => expect(() => process.kill(child.pid, 0)).toThrow());
+            await vi.waitFor(() => expect(serverRow.active).toBe(false));
+            await expect(runningSession).resolves.toBe('ended');
+            return;
+        }
         detachRequested = true;
         expect(await session.rpcHandlerManager.invokeLocal('switch', { to: 'remote' })).toBe(true);
         if (sendAfterDetach) {
             await vi.waitFor(() => expect(detachedWrites).toBeGreaterThanOrEqual(1));
             expect(refusedDetachedWrites).toBe(restoredPreparation === 'detach-control' ? 0 : 1);
             await expect(sendAfterDetach()).resolves.toBe('prompt received');
+            expect(serverRow.active).toBe(true);
             expect(() => process.kill(child.pid, 0)).toThrow();
             return;
         }
@@ -478,12 +548,15 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
     } finally {
         await binding?.runtime.resetOrDisposeRuntime();
         externalAbort.abort();
+        if (ownExitSignal) await session?.close();
         await Promise.allSettled([externalAttach, terminal, runningSession]);
-        await session?.close();
+        if (!ownExitSignal) await session?.close();
         if (runnerLock?.ok) await runnerLock.release();
         if (restoredPreparation === 'command') await pluginReloadController.shutdown();
         restoreExitBoundary?.();
-        vi.unstubAllGlobals(); vi.restoreAllMocks(); transport.io.mockReset();
+        featuresHome?.closeAllConnections();
+        if (featuresHome?.listening) await new Promise<void>(resolve => { featuresHome.close(() => resolve()); });
+        vi.restoreAllMocks(); transport.io.mockReset();
         Object.assign(configuration, { happyHomeDir: previousHome });
         await rm(root, { recursive: true, force: true });
     }

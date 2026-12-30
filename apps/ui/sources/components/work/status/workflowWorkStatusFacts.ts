@@ -1,10 +1,12 @@
-import { WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+    isWorkflowNotSetUpCodeV1, WORKFLOW_RUN_MACHINE_START_CAPACITY_WAIT_V1, WORKFLOW_TESTS_FAILED, type WorkflowRunSummaryV1,
+} from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { t } from '@/text';
 import { isTerminalWorkflowRunState, type WorkStatusInput } from './resolveWorkStatusTone';
 
 export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1, 'state'> & Partial<Pick<WorkflowRunSummaryV1,
-    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps'>>;
+    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep' | 'hasFailedSteps' | 'errorCode'>>;
 export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workflow_run' }>['facts'];
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
@@ -38,24 +40,30 @@ export function readWorkflowRunWorkStatusFacts(
     const inAttentionWindow = context.inAttentionWindow ?? (context.approvalOnly === true || summary.attentionRequired);
     // Running work in the attention window names the hold. Terminal and explicitly
     // interrupted Runs keep the outcome word, even when there is still a decision.
-    const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
+    const needsYou = (state === 'waiting_for_review' && inAttentionWindow !== false) || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
         && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
     const attentionWord = needsYou ? (summary.heldStep?.kind === 'child_session_permission' ? t('workStatus.buckets.needs_you')
         : context.approvalOnly ? t('approvals.waitingForYou')
         : state === 'waiting_for_review' || summary.heldStep
             ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you')) : undefined;
-    const outcome = summary.hasFailedSteps && state === 'succeeded' ? 'completed_with_failures' : context.outcome;
+    // A test Run says what its tests know: nothing yet when their setup stopped them, never that the Run broke.
+    const outcome = summary.hasFailedSteps && state === 'succeeded' ? 'completed_with_failures'
+        : state === 'failed' && isWorkflowNotSetUpCodeV1(summary.errorCode) ? 'not_set_up' : context.outcome;
+    const testWord = state !== 'failed' ? undefined : outcome === 'not_set_up' ? t('workflowSuites.word.notSetUp')
+        : summary.errorCode === WORKFLOW_TESTS_FAILED ? t('workflowSuites.word.testsFailed') : undefined;
     return {
         workflowCustodyState: summary.workflowCustodyState,
         ...context,
         state,
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
+        heldStep: summary.heldStep,
         inAttentionWindow,
         outcome,
-        word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? attentionWord
+        word: context.word ?? (outcome === 'completed_with_failures' ? t('workflows.runState.completed_with_failures') : undefined) ?? testWord ?? attentionWord
             ?? presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending, start: context.computerStart }, summary.startWaitReason)
-            ?? t(`workflows.runState.${state}`),
+            // Parked outside the attention window: a date ends the wait, and nobody is asked.
+            ?? (state === 'waiting_for_review' ? t('workStatus.words.waiting') : t(`workflows.runState.${state}`)),
     };
 }

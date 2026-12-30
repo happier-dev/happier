@@ -999,7 +999,8 @@ describe('TeamCredentialUsageScreen', () => {
             .toBe('CI runner');
     });
 
-    it('loads every usage page without replacing already visible slices', async () => {
+    it('finishes loading usage pages when the Home announces new usage', async () => {
+        const { handleEphemeralSocketUpdate } = await import('@/sync/engine/socket/socket');
         const serverId = await addHome();
         harness.answer(serverId, USAGE_QUERY_PATH, { body: usageResult() });
 
@@ -1034,7 +1035,25 @@ describe('TeamCredentialUsageScreen', () => {
             });
         });
         expect(screen.getTextContent()).toContain('Maya Chen');
-        releaseSecondPage();
+        harness.answer(serverId, USAGE_QUERY_PATH, {
+            body: usageResult({ breakdown: [{ key: 'account-maya', label: 'Maya Chen', requestCount: 8, tokens: 1000 }],
+                nextCursor: 'refreshed-page-2' }),
+        });
+        try {
+            await act(async () => {
+                await handleEphemeralSocketUpdate({
+                    update: { type: 'team-credential-usage-changed', resourceId: 'resource-1' },
+                    sourceServerId: serverId,
+                    addActivityUpdate: () => {},
+                    addMachineActivityUpdate: () => {},
+                    getSessionEncryption: () => null,
+                    getSession: () => undefined,
+                    applyMessages: () => {},
+                });
+            });
+        } finally {
+            releaseSecondPage();
+        }
 
         await waitForTestId(screen, 'team-credential-usage-slice:account-lin');
         expect(screen.getTextContent()).toContain('Maya Chen');

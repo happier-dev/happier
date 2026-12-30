@@ -18,7 +18,7 @@ export function importMarkdownImageConsent(
     try {
         if (markdownImageConsentState.readStrict(key) === undefined
             && hasRemoteImageConsent(readRetained(), workspaceCacheKey, filePath)) {
-            markdownImageConsentState.set(key, true);
+            markdownImageConsentState.setStrict(key, true);
         }
         importedKeys.add(key);
     } catch (error) {
@@ -29,9 +29,5 @@ export function importMarkdownImageConsent(
 }
 
 export function allowMarkdownRemoteImages(key: string): void {
-    try { markdownImageConsentState.set(key, true); }
-    catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[markdown] Remote image consent could not be persisted.');
-    }
+    markdownImageConsentState.set(key, true);
 }

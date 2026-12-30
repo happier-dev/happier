@@ -647,7 +647,8 @@ describe('executable plugin Account Collections binding', () => {
                 '[PLUGIN RUNTIME] Plugin availability report failed (non-fatal)',
                 expect.objectContaining({ failures: pluginIds.map(pluginId => ({ pluginId, code: 'plugin_collection_contract_conflict' })) }),
             ));
-            expect(attempted).toEqual(pluginIds);
+            // Both are published at once, so only who was tried counts, once each.
+            expect([...attempted].sort()).toEqual([...pluginIds].sort());
         } finally {
             debug.mockRestore();
             await owner?.changeService.shutdown();

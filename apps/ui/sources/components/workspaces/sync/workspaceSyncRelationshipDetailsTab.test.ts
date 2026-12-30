@@ -42,4 +42,23 @@ describe('createWorkspaceSyncRelationshipDetailsTab', () => {
             }),
         }));
     });
+
+    it('titles two unnamed folders by the end that tells them apart', async () => {
+        const { createWorkspaceSyncRelationshipDetailsTab } = await import('./workspaceSyncRelationshipDetailsTab');
+        const endpoint = (side: string) => ({
+            workspaceRefId: side,
+            label: `/home/person/projects/${side}/app`,
+            workspaceRef: { id: side, serverId: 'server-1', machineId: 'machine', rootPath: `/home/person/projects/${side}/app`, createdAtMs: 1 },
+            machineName: 'Mac',
+        });
+
+        const tab = createWorkspaceSyncRelationshipDetailsTab({
+            relationshipId: 'relationship-1',
+            relationship: { controllerMachineId: 'machine', mode: 'keep_synced', enabled: true },
+            alpha: endpoint('work-a'),
+            beta: endpoint('work-b'),
+        } as Parameters<typeof createWorkspaceSyncRelationshipDetailsTab>[0], 'work-a');
+
+        expect(tab.title).toBe('…/work-a/app → …/work-b/app');
+    });
 });

@@ -1,9 +1,13 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createDefaultWorkspaceContentPolicyV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { readScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
+import { act } from 'react-test-renderer';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 const { createHomeGovernanceHarness, installHomeGovernanceBoundaries } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -12,6 +16,11 @@ const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domain
 const { useAddressedWorkspaceRefResolutionById } = await import('./useWorkspaceRefById');
 const { useWorkspaceSyncRelationshipSummaries } = await import('@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries');
 const { ProjectOpenResolutionPage } = await import('../ProjectOpenResolution');
+const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { ProjectSourceWorkspaceChoice, useProjectSourceWorkspaceChoice } = await import('../sources/ProjectSourceWorkspaceChoice');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+const { installRealActionExecutorModuleLoader } = await import('@/dev/testkit/harness/actionHomesHttpHarness');
 
 afterEach(() => { standardCleanup(); });
 
@@ -23,7 +32,7 @@ function Probe(props: Readonly<{ workspaceRefId: string; serverId: string; seen:
 }
 
 /** An active Home with no checkouts, and a second signed-in Home whose census lists `listed`. */
-async function addHomes(listed: readonly Readonly<{ id: string; serverId: string; machineId: string; rootPath: string; createdAtMs: number }>[],
+async function addHomes(listed: readonly WorkspaceRefV1[],
     addressedAccountId: string | null = 'account') {
     const home = createHomeGovernanceHarness();
     installHomeGovernanceBoundaries(home);
@@ -57,6 +66,30 @@ describe('Project destination on the Home its route names', () => {
         await screen.unmount();
     });
 
+    it('retries the failed Home from the Project link without refreshing the active Home', async () => {
+        const { home, serverId, activeServerId } = await addHomes([]);
+        const path = `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`;
+        const ref = { id: 'retry-checkout', serverId, machineId: 'machine', rootPath: '/other/recovered', createdAtMs: 1 };
+        let reads = 0;
+        home.answer(serverId, `POST ${path}`, { select: () => ++reads === 1 ? { status: 503 } :
+            { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [ref] }) } });
+        function Page() {
+            const resolution = useAddressedWorkspaceRefResolutionById(ref.id, serverId);
+            return resolution.kind === 'resolved' ? <ResolvedPath path={resolution.ref.rootPath} />
+                : <ProjectOpenResolutionPage resolution={resolution} />;
+        }
+        function ResolvedPath(_props: { path: string }) { return null; }
+        const screen = await renderScreen(<Page />);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('project-open-resolution-retry')).toBeTruthy());
+            await screen.pressByTestIdAsync('project-open-resolution-retry');
+            await vi.waitFor(() => expect(screen.tree.root.findByType(ResolvedPath).props.path).toBe(ref.rootPath));
+            expect(storage.getState().profileScope?.serverId).toBe(activeServerId);
+            expect(home.requestsFor(path).map(request => new URL(request.serverUrl).host))
+                .toEqual(['other-addressed.test', 'other-addressed.test']);
+        } finally { await screen.unmount(); }
+    });
+
     it('resolves a checkout from the addressed Home census while another Home is active', async () => {
         const { serverId, activeServerId } = await addHomes([{ id: 'other-checkout', serverId: 'unused', machineId: 'machine',
             rootPath: '/Users/tester/other', createdAtMs: 1 }]);
@@ -65,6 +98,62 @@ describe('Project destination on the Home its route names', () => {
         await vi.waitFor(() => expect(seen.current).toMatchObject({ kind: 'resolved', ref: { id: 'other-checkout', serverId } }));
         expect(storage.getState().profileScope?.serverId).toBe(activeServerId);
         await screen.unmount();
+    });
+
+    it.each([true, false])('selects B’s exact checkout in the repository picker (new repository: %s)', async destination => {
+        onTestFinished(await installRealActionExecutorModuleLoader());
+        const { home, serverId, activeServerId } = await addHomes([]);
+        const source = {
+            id: 'source', revision: 1, name: 'Repository', owner: { kind: 'account', accountId: 'account' },
+            createdByAccountId: 'account', audience: [],
+            repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+                repository: { nameWithOwner: 'team/repo', visibility: 'private' }, protocol: 'https' },
+        } as const;
+        const repositoryIdentity = readScmHostingRepositoryIdentity({ ...source.repository.provider,
+            nameWithOwner: source.repository.repository.nameWithOwner })!;
+        const checkout = { id: 'same-id', serverId, machineId: 'same-machine', rootPath: '/other/repository', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision }, repositoryIdentity };
+        const release = createDeferred<void>();
+        home.answer(serverId, 'GET /v1/projects/sources/source', { body: { ok: true, source, canManage: true } });
+        home.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { select: async () => {
+            await release.promise;
+            return { body: createPlainProjectAccountRowListFixture({ workspaceRefs: [checkout] }) };
+        } });
+        const scope = { serverId: activeServerId, accountId: 'account' };
+        storage.getState().applyProjectAccountRowsForScope(scope, {
+            scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ ...checkout, serverId: activeServerId, rootPath: '/current/repository' }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {},
+        });
+
+        function Picker({ lifetime }: { lifetime: NonNullable<ReturnType<typeof useServerCredentialAccountScopeBinding>['binding']> }) {
+            const [value, onChange] = React.useState<ProjectAccountWorkspaceRefKeyV1 | null>(null);
+            const model = useProjectSourceWorkspaceChoice({ lifetime, sourceId: source.id, value, destination });
+            return <ProjectSourceWorkspaceChoice model={model} value={value} onChange={onChange} testID="checkout-picker" />;
+        }
+        function Page() {
+            const { binding } = useServerCredentialAccountScopeBinding(serverId);
+            return binding ? <Picker lifetime={binding} /> : null;
+        }
+        const screen = await renderScreen(<Page />);
+        try {
+            await vi.waitFor(() => {
+                expect(screen.findAllByType(SurfaceStateCard).some(card =>
+                    card.props.testID === 'checkout-picker.loading' && card.props.kind === 'loading')).toBe(true);
+                expect(screen.findByType(DropdownMenu).props.items).toEqual([]);
+            });
+            await act(async () => release.resolve());
+            const id = `${serverId}:${checkout.id}`;
+            await vi.waitFor(() => expect(screen.findByType(DropdownMenu).props.items).toEqual([
+                expect.objectContaining({ id, subtitle: checkout.rootPath }),
+            ]));
+            await act(async () => screen.findByType(DropdownMenu).props.onSelect(id));
+            expect(screen.findByType(DropdownMenu).props.selectedId).toBe(id);
+            expect(storage.getState().profileScope?.serverId).toBe(activeServerId);
+        } finally {
+            release.resolve();
+            await screen.unmount();
+        }
     });
 
     it('lists the addressed checkout’s sync links while another Home remains active', async () => {

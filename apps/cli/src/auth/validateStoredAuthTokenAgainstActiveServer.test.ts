@@ -15,7 +15,7 @@ vi.mock('@/auth/terminalAuthEnrollmentRuntime', () => ({
   acquireTerminalAuthEnrollmentRuntime: descriptorRuntimeMock.acquire,
 }));
 vi.mock('@/server/homeTarget', () => ({
-  resolveCurrentCliHomeTarget: descriptorRuntimeMock.resolveTarget,
+  resolveCurrentCliHomeTargetWithProfile: async () => ({ target: await descriptorRuntimeMock.resolveTarget(), keptEnrollment: null }),
 }));
 
 describe('validateStoredAuthTokenAgainstActiveServer', () => {
@@ -83,6 +83,18 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
       httpStatus: null,
       reasonCode: 'request_error',
     });
+  });
+
+  it.each(['proxy', 'certificate'] as const)('reports a protected Home %s failure', async kind => {
+    const { InvalidHomeProxyConfigurationError } = await import('@/utils/proxy/resolveProxyForUrl');
+    const { HomeClientCertificateUnavailableError } = await import('@/server/homeClientCertificateFiles');
+    const failure = kind === 'proxy'
+      ? new InvalidHomeProxyConfigurationError()
+      : new HomeClientCertificateUnavailableError('missing');
+    const { validateStoredAuthTokenAgainstServer } = await import('./validateStoredAuthTokenAgainstActiveServer');
+    await expect(validateStoredAuthTokenAgainstServer({
+      token: 'fixture', baseUrl: 'https://home.example.test', fetchImpl: async () => { throw failure; },
+    })).resolves.toEqual({ state: 'unknown', httpStatus: null, reasonCode: failure.code });
   });
 
   it('preserves a typed redirect refusal for an injected profile transport', async () => {
@@ -195,9 +207,11 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
       close,
     });
     let featuresStatus = 200;
+    let answeredByHome = true;
     let homeServerIdentityId = descriptor.homeServerIdentityId;
     global.fetch = vi.fn<typeof fetch>(async url => {
       if (new URL(String(url)).pathname === '/v1/account/profile') return Response.json({ id: 'account-iroh' });
+      if (!answeredByHome) return new Response('Gateway authentication required', { status: 401 });
       if (featuresStatus !== 200) return Response.json({ error: 'invalid_token' }, { status: featuresStatus });
       return Response.json({ features: {}, homeConnectionDescriptor: descriptor,
         capabilities: { serverIdentity: { serverIdentityId: homeServerIdentityId } } });
@@ -213,6 +227,8 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
     await expect(validate()).resolves.toMatchObject({ state: 'unknown', reasonCode: 'HOME_FEATURES_HTTP_ERROR' });
     featuresStatus = 401;
     await expect(validate()).resolves.toEqual({ state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' });
+    answeredByHome = false;
+    await expect(validate()).resolves.toEqual({ state: 'unknown', httpStatus: 401, reasonCode: 'HOME_FEATURES_HTTP_ERROR' });
   });
 
   it('accepts the sign-in of a Restricted computer at the one Machine it may read', async () => {

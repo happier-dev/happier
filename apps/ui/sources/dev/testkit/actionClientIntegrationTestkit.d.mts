@@ -271,7 +271,10 @@ type UiDaemonVoiceAgent = Readonly<{
         initialContext: string;
         verbosity: 'short';
         existingRunId?: string;
-    }>): Promise<Readonly<{ voiceAgentId: string }>>;
+    }>): Promise<Readonly<{
+        voiceAgentId: string;
+        voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
+    }>>;
     sendTurn(params: UiVoiceAgentTurn): Promise<Readonly<{ assistantText: string }>>;
     startTurnStream(params: UiVoiceAgentTurn): Promise<Readonly<{ streamId: string }>>;
     cancelTurnStream(params: UiVoiceAgentAddress & Readonly<{ streamId: string }>): Promise<Readonly<{ ok: true }>>;
@@ -296,15 +299,22 @@ export function connectUiActionClient(params: Readonly<{
         usesDefaultExecutor?: true;
     }>;
     submitSessionMessage(sessionId: string, text: string, file?: Readonly<{ name: string; bytes: Uint8Array<ArrayBuffer> }>,
-        recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1):
-        Promise<Readonly<{ type: string; localId?: string; errorCode?: string; errorMessage?: string }>>;
+        recipient?: import('@happier-dev/protocol/messages/structured/participantMessageV1').ParticipantRecipientV1,
+        metaOverrides?: Record<string, unknown>):
+        Promise<import('../../sync/domains/session/input/types.js').SubmitSessionUserMessageResult>;
     openSession(sessionId: string): Promise<Readonly<{ text(): string; close(): void; issue(): unknown; readAgain(): Promise<void>; readOlder(): Promise<void>;
         status(): Promise<Readonly<{ state: string; stop: boolean; active: boolean; presence: unknown; latestTurnStatus: unknown; followEnded: string | null }>>;
+        settledQuestion(request: Readonly<{ id: string; createdAt: number }>): Promise<string | null>;
+        requestCreatedAt(requestId: string, turnId?: string): number | undefined;
         questions(): Promise<import('@happier-dev/session-core/pending').SessionPendingRequest[]>;
+        giveQuestion(input: Omit<Parameters<typeof import('../../sync/ops/questions/questionHandover.js')['giveQuestion']>[0], 'scope' | 'sessionId'>):
+            Promise<import('../../sync/ops/questions/questionHandover.js').QuestionHandoverOutcome>;
         openFile(name: string): Promise<string | null>;
         ask(method: string, input: Readonly<Record<string, unknown>>): Promise<unknown> }>>;
     createPrivateSavedSecret(input: Readonly<{ name: string; kind: 'password' | 'token'; value: string }>): Promise<
         Readonly<{ kind: 'secret'; ref: string; resourceRevision: number }>>;
+    readDeploymentEnvironment(environmentId: string): Promise<
+        import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentEnvironmentDetailV1>>;
     readDeploymentReceipt(environmentId: string, deploymentId: string): Promise<
         import('@happier-dev/deployments').DeploymentReadResultV1<import('@happier-dev/deployments/contracts/v1').DeploymentReceiptDetailV1>>;
     executeVoiceSpawn(input: unknown, effectId: string): Promise<string>;
@@ -387,6 +397,12 @@ export function connectFreshVercelThroughDeploymentUi(params: Readonly<{
     providerFetch: typeof globalThis.fetch;
 }>): Promise<import('@happier-dev/protocol/connect/qualified-connected-account-persistence').QualifiedConnectedAccountRef>;
 
+export function withUiSessionSpawnNew<T>(
+    signIn: Pick<Parameters<typeof submitUiSessionSpawnNew>[0], 'serverUrl' | 'addressAnchorUrl' | 'accountSecret'>,
+    run: (submit: (params: Omit<Parameters<typeof submitUiSessionSpawnNew>[0], 'serverUrl' | 'addressAnchorUrl' | 'accountSecret'>)
+        => ReturnType<typeof submitUiSessionSpawnNew>) => Promise<T>,
+): Promise<T>;
+
 export function submitUiSessionSpawnNew(params: Readonly<{
     serverUrl: string;
     addressAnchorUrl?: string;
@@ -394,7 +410,7 @@ export function submitUiSessionSpawnNew(params: Readonly<{
     input: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewInputV2;
     machineHomeDir: string;
     userAttemptId: string;
-}>): Promise<unknown>;
+}>): Promise<import('../../sync/ops/actions/sessionSpawnNewAction').SessionSpawnNewActionResult>;
 
 export function createAccountOutputFixture(params: Readonly<{
     serverId: string; homeId: string; baseUrl: string; ownerToken: string; ownerAccountId: string;
@@ -444,6 +460,7 @@ export function readProjectSourcesCatalog(lifetime: ProjectSetupScopeLifetime, e
 }>;
 export const projectSetupStorage: Readonly<{getState(): Readonly<{
     profileScope?: ProjectSetupScope | null;
+    settings: Readonly<{ analyticsOptOut: boolean }>;
     applySessions: import('../../sync/store/domains/sessions.js').SessionsDomain['applySessions'];
     applyMachines: import('../../sync/store/domains/machines.js').MachinesDomain['applyMachines'];
 }>}>;

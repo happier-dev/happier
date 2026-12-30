@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
-import { copyFile, mkdir } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { copyFile, mkdir, readFile, realpath } from 'node:fs/promises';
+import { basename, isAbsolute, join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -118,6 +118,29 @@ function resolveExtraEnv(
   return typeof extraEnv === 'function' ? extraEnv(context) : extraEnv;
 }
 
+async function assertInstalledDaemonRuntime(homeDir: string, packageRoot: string): Promise<void> {
+  const root = await realpath(packageRoot);
+  const logsDir = join(homeDir, 'logs');
+  const runtimes = new Map<string, number>();
+  const logs = existsSync(logsDir) ? readdirSync(logsDir) : [];
+  for (const log of logs.filter((name) => name.endsWith('.log'))) {
+    const contents = await readFile(join(logsDir, log), 'utf8');
+    for (const [, entrypoint] of contents.matchAll(/\[DAEMON RUN\] Runtime \S+ (.+) built [^\r\n]+/g)) {
+      runtimes.set(entrypoint, (runtimes.get(entrypoint) ?? 0) + 1);
+    }
+  }
+  if (!runtimes.size) {
+    throw new Error('No daemon runtime identity in the test logs');
+  }
+  for (const [entrypoint, count] of runtimes) {
+    const path = relative(root, await realpath(entrypoint));
+    if (!path || path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)) {
+      throw new Error(`Daemon ran from ${entrypoint}, outside the installed CLI package ${root}`);
+    }
+    console.log(`Verified ${count} daemon runtime log entries from ${entrypoint}`);
+  }
+}
+
 export async function prepareIsolatedDaemonTestHome(options: {
   prefix: string;
   logCopyPrefix?: string;
@@ -128,6 +151,7 @@ export async function prepareIsolatedDaemonTestHome(options: {
   const sourceServerUrl = configuration.serverUrl;
   const sourceWebappUrl = configuration.webappUrl;
   const sourcePublicServerUrl = configuration.publicServerUrl;
+  const installedPackageRoot = process.env.HAPPIER_CLI_TEST_INSTALLED_PACKAGE_ROOT;
 
   // Inside the worker's disposable Home, which is removed as a whole when the file ends.
   const parentDir = join(sourceHomeDir, 'tmp');
@@ -171,6 +195,7 @@ export async function prepareIsolatedDaemonTestHome(options: {
             runPrefix: options.logCopyPrefix,
           });
         }
+        if (installedPackageRoot) await assertInstalledDaemonRuntime(homeDir, installedPackageRoot);
       } finally {
         envScope.restore();
         reloadConfiguration();

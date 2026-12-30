@@ -1,3 +1,4 @@
+import { ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { REVIEW_LIST_PAGE_LIMIT_DEFAULT_V1 } from '@happier-dev/protocol/reviews/reviewListV1';
@@ -240,7 +241,7 @@ it('revalidates the opened Review on a warm mount without reading its Artifact a
     const artifact = reviewArtifact('reopened-review-latency');
     const baseline = detailResponse(artifact);
     const { computeReviewContentArtifactTagV1 } = await import('@happier-dev/protocol/reviews/reviewListV1');
-    const tag = computeReviewContentArtifactTagV1(baseline.contentArtifact);
+    const tag = computeReviewContentArtifactTagV1(ArtifactHttpReadV1Schema.parse(baseline.contentArtifact));
     const reads: string[] = [];
     const standalone: string[] = [];
     let reopening = false;

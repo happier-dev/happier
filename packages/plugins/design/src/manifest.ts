@@ -4,24 +4,26 @@ import { defineContributionProtocol } from '@happier-dev/plugin-sdk/contribution
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { DESIGN_FRAME_PRESETS } from './artifacts/designFramePresets.js';
 import { starterWork } from './artifacts/designWorkCreation.js';
-import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from './actions/designActionIds.js';
+import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID, DESIGN_PLUGIN_VERSION, designActionName } from './actions/designActionIds.js';
 import { DESIGN_REPO_MANIFEST_PATH_PATTERN } from './actions/designRepoContracts.js';
 import { designAccountStorageAccess, designActions } from './actions/designActions.js';
 import { designBlockActions } from './actions/designBlockActions.js';
+import { designBuildActions } from './actions/designBuildActions.js';
 import { designCommentActions } from './actions/designCommentActions.js';
 import { designPanelStartAction } from './actions/designPanelActions.js';
 import { designPanelResultActions } from './actions/designPanelResultActions.js';
 import { designPreviewActions, designPreviewSources } from './actions/designPreviewActions.js';
-import { designProposalActions } from './actions/designProposalActions.js';
+import { designProposalActions, DESIGN_REFINEMENT_ATTACHMENT } from './actions/designProposalActions.js';
 import { designRepoActions } from './actions/designRepoActions.js';
 import { designMediaActions } from './actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from './actions/designBackgroundRemoval.js';
 import { designExportActions } from './actions/designExportActions.js';
 import { designFigmaImportActions } from './actions/designFigmaImportActions.js';
 import { designMixActions, DESIGN_MIX_ATTACHMENT } from './actions/designMixActions.js';
-import { DESIGN_MIX_ATTACHMENT_ID } from './actions/designAttachmentIds.js';
+import { DESIGN_MIX_ATTACHMENT_ID, DESIGN_REFINEMENT_ATTACHMENT_ID } from './actions/designAttachmentIds.js';
 import { designRenderActions } from './actions/designRenderDeclarations.js';
 import { designCheckoutAccess, designSessionImageAccess, designSourceActions } from './actions/designSourceActions.js';
+import { DESIGN_ILLUSTRATIONS_SOURCE } from './registry/illustrationsSource.js';
 import { DesignEvidenceV1Schema } from './sources/designEvidenceV1.js';
 import { DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from './workflows/designPanel.js';
 import {
@@ -54,6 +56,8 @@ const evidenceExtractionProtocol = defineContributionProtocol({
     },
 });
 
+const { id: illustrationsId, ...illustrationsSource } = DESIGN_ILLUSTRATIONS_SOURCE;
+
 export const plugin = definePlugin({
     resources: {
       'i18n-en': { kind: 'asset', path: 'src/i18n/en.json', contentType: 'application/json' },
@@ -70,7 +74,7 @@ export const plugin = definePlugin({
       'i18n-zh-hant': { kind: 'asset', path: 'src/i18n/zh-Hant.json', contentType: 'application/json' },
     },
     id: DESIGN_PLUGIN_ID,
-    version: '0.0.0',
+    version: DESIGN_PLUGIN_VERSION,
     displayName: { key: 'plugin.design.name', fallback: 'Design' },
     description: { key: 'plugin.design.description', fallback: 'Create design work and generate React from your design layers.' },
     entrypoints: { daemon: './.happier-plugin-build/daemon.js' },
@@ -79,8 +83,7 @@ export const plugin = definePlugin({
     contributionPoints: { 'evidence-extract': evidenceExtractionProtocol.point() },
     registrySources: {
         ...DESIGN_MD_REGISTRY_CONTRIBUTIONS_V1,
-        illustrations: { title: { key: 'plugins.design.text.designIllustrations', fallback: 'Design illustrations' }, format: 'happier-catalog', kinds: ['asset'],
-            packageContent: { path: 'src/registry/illustrations.json' } },
+        [illustrationsId]: illustrationsSource,
     },
     accountCollections: { [designPreviewSources.id]: designPreviewSources },
     actions: {
@@ -98,6 +101,7 @@ export const plugin = definePlugin({
         ...designMixActions,
         ...designRenderActions,
         ...designBlockActions,
+        ...designBuildActions,
         [DESIGN_ACTION_IDS.panelStart]: designPanelStartAction,
         [DESIGN_ACTION_IDS.guide]: {
             title: { key: 'plugins.design.actions.guide', fallback: 'Read the Design guide' },
@@ -121,7 +125,7 @@ export const plugin = definePlugin({
                     + 'When someone picks a design, refine it with a proposal. If none of the designs work and no direction was given, ask what felt wrong or ask for a reference, then try a different idea. '
                     + 'For a sent Explore badge, use the previous round when Panel Start accepts a previous input. Omit the brief, target, system, evidence, engines and judge engine unless the person explicitly changes one. '
                     + 'If wording is the open choice, offer two or three versions in the question. '
-                    + 'Start implementation when the person presses Implement or asks to build. Treat preferences and comments as feedback. '
+                    + 'Start implementation when the person presses Build this or asks to build. Treat preferences and comments as feedback. '
                     + 'Describe relevant details from references in the brief because generators cannot open the attachments. Quote any wording the person wants kept.\n\n'
                     + `Open or create a Design work. To change a design that is already open or saved, don’t create another one: read it with ${designActionName(DESIGN_ACTION_IDS.read)}, then save the change with ${designActionName(DESIGN_ACTION_IDS.edit)}. Send the frame revision with the Artifact revision or repository save basis. `
                     + 'After a conflict, reopen the work. Use the export Actions to get frame code or design tokens. '
@@ -158,7 +162,10 @@ export const plugin = definePlugin({
             contentClasses: ['text'], relativePathPattern: DESIGN_REPO_MANIFEST_PATH_PATTERN,
         },
     },
-    composer: { attachments: { [DESIGN_MIX_ATTACHMENT_ID]: DESIGN_MIX_ATTACHMENT } },
+    composer: { attachments: {
+        [DESIGN_MIX_ATTACHMENT_ID]: DESIGN_MIX_ATTACHMENT,
+        [DESIGN_REFINEMENT_ATTACHMENT_ID]: DESIGN_REFINEMENT_ATTACHMENT,
+    } },
     ui: { translations: [
       { locale: 'en', resourceId: 'i18n-en' },
       { locale: 'de', resourceId: 'i18n-de' },

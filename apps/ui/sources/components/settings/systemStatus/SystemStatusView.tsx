@@ -587,7 +587,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                 }
                 if (fetchEntry.status === 'error') {
                   // A daemon check that could not be read is a fact about the check, not an alarm about the machine.
-                  return <Text style={{ color: theme.colors.text.secondary }}>{t('systemStatus.machine.fetchDoctorSnapshot.invalid')}</Text>;
+                  return <Text style={{ color: theme.colors.text.secondary }}>{fetchEntry.detail}</Text>;
                 }
                 if (fetchEntry.status === 'ready') {
                   const daemonServerUrl = fetchEntry.snapshot.server.serverUrl;

@@ -42,6 +42,7 @@ export function createProtectedRawSessionTargetGuard(params: Readonly<{
     const sessionAttachment = params.transferRouting?.sessionId === sessionId
         && params.transferRouting.method === rpcMethod
         && SessionTransferRpcMethodV1Schema.safeParse(rpcMethod).success;
+    const confirmedMachineId = sessionAttachment ? params.transferRouting?.machineId : undefined;
     const readBinding = (target: SocketDataCarrier) => {
         const sourceType = readSocketClientType(params.callerSocket);
         // A current API-token viewer is Account automation, not an Agent Session
@@ -53,13 +54,16 @@ export function createProtectedRawSessionTargetGuard(params: Readonly<{
         if (params.knownSessionSource || sourceType !== 'user-scoped' && sourceType !== 'machine-scoped' && !attachmentViewer
             || readSocketClientType(target) !== 'session-scoped' || readSocketData(target).userId !== params.targetUserId) return null;
         const binding = readSessionScopedSocketBinding({ data: target.data });
-        return binding?.proof === 'machine-access-key' && binding.sessionId === sessionId && binding.machineId ? binding : null;
+        return binding?.proof === 'machine-access-key' && binding.sessionId === sessionId && binding.machineId
+            && (!confirmedMachineId || binding.machineId === confirmedMachineId) ? binding : null;
     };
     return {
         targetGuard: {
             filterTargets: async targets => targets,
             runOperation: async ({ target, readLatestTarget, operation }) => {
-                if (readSocketClientType(target) !== 'session-scoped') return { status: 'current', value: await operation() };
+                if (readSocketClientType(target) !== 'session-scoped') {
+                    return confirmedMachineId ? { status: 'refused', response: forbidden } : { status: 'current', value: await operation() };
+                }
                 const binding = readBinding(target);
                 const latest = binding ? await readLatestTarget() : null;
                 return !binding || !latest || !isDeepStrictEqual(binding, readBinding(latest))

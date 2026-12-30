@@ -213,6 +213,10 @@ describe('portable Account PR Watch Action', () => {
             expect(isValidPluginJsonSchemaValue(validateRow, { ...obligation?.value, payload: legacyPayload })).toBe(true);
         } finally { await f.kit.dispose(); }
     });
+    it('stores a Session start failure without copying the list of reasons, which grows', async () => {
+        const stored = JSON.stringify(CHANNEL_STATE_COLLECTION.schema);
+        for (const reason of ['profile_program_path_missing', 'model_not_allowed', 'member_setup_required']) expect(stored).not.toContain(reason);
+    });
     it.each(['accepted', 'alreadyAccepted'] as const)('retains a queued %s Fix after Session startup fails', async status => {
         const f = await configuredFixFixture();
         try {

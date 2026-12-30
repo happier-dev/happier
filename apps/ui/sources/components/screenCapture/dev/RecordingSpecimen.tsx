@@ -65,6 +65,7 @@ function createSpecimenMedia(): RecordingMediaAccess {
             play: () => set(true),
             pause: () => set(false),
             readTime,
+            setRate: () => {},
             subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         },
     };

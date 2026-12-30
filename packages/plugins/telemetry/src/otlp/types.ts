@@ -163,6 +163,7 @@ export type OtlpIngestResult =
     | { accepted: false; retryable: boolean; message: string; status?: 503 | 507 };
 
 export interface AnalyticsReceiverOptions {
+    readPublicPageFile?: NonNullable<import('@happier-dev/plugin-sdk').DeploymentTelemetryServiceV1['readPublicPageFile']>;
     admit(request: IncomingMessage, publicKey: string | null): OtlpAdmission<{
         partition: string;
         browser: boolean;

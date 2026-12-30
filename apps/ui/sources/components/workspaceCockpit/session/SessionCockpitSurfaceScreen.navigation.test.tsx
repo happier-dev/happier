@@ -27,12 +27,13 @@ function renderScreen(element: React.ReactElement) {
 }
 
 const persistedStorage = vi.hoisted(() => new Map<string, string>());
-const canonicalSessionPluginRuntime = vi.hoisted(() => ({ values: [] as object[] }));
+const canonicalSessionPluginRuntime = vi.hoisted(() => ({ values: [] as object[], observers: 0 }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 const cockpitNavigatorState = vi.hoisted(() => ({
     activeSurface: 'chat',
     pathname: '/session/session-1',
     goBack: null as null | (() => void),
+    navigate: null as null | ((surface: string) => void),
     unhandledActions: [] as string[],
     hardwareBackHandlers: [] as Array<() => boolean>,
     /** Hardware Back exists only on Android; React Native Web reports BackHandler as unsupported. */
@@ -197,6 +198,7 @@ vi.mock('@react-navigation/bottom-tabs', async () => {
             }, []);
             cockpitNavigatorState.activeSurface = activeSurface;
             cockpitNavigatorState.goBack = goBack;
+            cockpitNavigatorState.navigate = navigate;
             const navigation = {
                 canGoBack: () => historyRef.current.length > 1,
                 emit: () => ({ defaultPrevented: false }),
@@ -244,13 +246,17 @@ vi.mock('react-native-safe-area-context', async () =>
 vi.mock('@/components/sessions/shell/SessionView', async () => {
     const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
     return {
-    SessionView: (props: Record<string, unknown> & { contentOverride?: React.ReactNode }) => {
+    SessionView: (props: Record<string, unknown> & {
+        contentOverride?: React.ReactNode;
+        navigationPublication?: React.ReactNode;
+    }) => {
         const [composerDraft, setComposerDraft] = React.useState('');
         const pane = useAppPaneScope(typeof props.scopeId === 'string' ? props.scopeId : 'session:session-1');
         const onBackPress = useSessionRouteBack(useDestinationRouter());
         return React.createElement(
             'SessionView',
             { ...props, composerDraft, setComposerDraft, pane, onBackPress },
+            props.navigationPublication,
             props.contentOverride ?? null,
         );
     },
@@ -361,9 +367,13 @@ vi.mock('@/components/sessions/plugins/useSessionPluginRuntime', async (importOr
             machineId: address ? 'machine-1' : null,
             serverId: address?.serverId ?? null,
         });
-        if (address?.serverId === 'server-1' && address.sessionId === 'session-1') {
-            canonicalSessionPluginRuntime.values.push(runtime);
-        }
+        const observed = address?.serverId === 'server-1' && address.sessionId === 'session-1';
+        React.useEffect(() => {
+            if (!observed) return;
+            canonicalSessionPluginRuntime.observers += 1;
+            return () => { canonicalSessionPluginRuntime.observers -= 1; };
+        }, [observed]);
+        if (observed) canonicalSessionPluginRuntime.values.push(runtime);
         return runtime;
     },
 }));
@@ -374,6 +384,7 @@ vi.mock('@/components/appShell/panes/hooks/useDetailsTabCount', () => ({
     useDetailsTabCount: () => 0,
 }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('@/hooks/session/useUserMessageHistory', () => ({
     useUserMessageHistoryRemoteEntries: () => ({
         rows: [],
@@ -409,13 +420,19 @@ async function seedTranscript() {
     const { storage } = await import('@/sync/domains/state/storageStore');
     const { createReducer } = await import('@happier-dev/session-core/reducer');
     const { localSettingsParse } = await import('@/sync/domains/settings/localSettings');
+    const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const session = createSessionFixture({ id: 'session-1', serverId: 'server-1', seq: 3 });
     const messages = [userMessage('m3', 3, 'Run the tests')];
     const messagesById = Object.fromEntries(messages.map((message) => [message.id, message]));
-    storage.setState({ localSettings: localSettingsParse({}), sessionMessages: { 'session-1': {
-        messageIdsOldestFirst: messages.map((message) => message.id), messagesById, messagesMap: messagesById,
-        reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null,
-        messagesVersion: 1, isLoaded: true,
-    } } });
+    storage.setState({
+        localSettings: localSettingsParse({}),
+        sessions: { [session.id]: session },
+        sessionMessages: { [session.id]: {
+            messageIdsOldestFirst: messages.map((message) => message.id), messagesById, messagesMap: messagesById,
+            reducerState: createReducer(), latestThinkingMessageId: null, latestThinkingMessageActivityAtMs: null,
+            messagesVersion: 1, isLoaded: true,
+        } },
+    });
 }
 
 /**
@@ -518,7 +535,7 @@ async function loadCockpitHarness(): Promise<React.ComponentType<Readonly<{
     const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
     const { SessionCockpitSurfaceNavigationProvider } = await import('./SessionCockpitSurfaceNavigation');
     const { SessionCockpitPanePresentationBoundary } = await import('./SessionCockpitTabNavigator');
-    const { SessionCockpitSurfaceScreen } = await import('./SessionCockpitSurfaceScreen');
+    const { SessionCockpitSurfaceScreenTestHost: SessionCockpitSurfaceScreen } = await import('@/dev/testkit/fixtures/SessionCockpitSurfaceScreenTestHost');
     const { PluginSurfacePaneLaunchScope, PluginSurfaceDestinationNavigationBindingProvider } = await import('@/components/plugins/surfaces/pluginSurfaceDestinationNavigation');
     const { SessionBoardContinuityProvider } = await import('@/components/sessions/board/SessionBoardContinuity');
 
@@ -1237,6 +1254,25 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(screen.findByTestId('session-board-screen')).toBeTruthy();
     });
 
+    it('keeps one exact Session plugin runtime observation across Chat, Files, Git and Work', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { SessionCockpitChromeRegistryProvider } = await import('./SessionCockpitChromeRegistry');
+        const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+        await renderScreen(
+            <AppPaneProvider>
+                <SessionCockpitChromeRegistryProvider>
+                    <SessionCockpitTabNavigator initialSurface="chat" routeServerId="server-1"
+                        scopeId="session:session-1" sessionId="session-1" terminalTabAvailable={false} />
+                </SessionCockpitChromeRegistryProvider>
+            </AppPaneProvider>,
+        );
+        for (const surface of ['browse', 'git', 'agents', 'chat']) {
+            await act(async () => cockpitNavigatorState.navigate?.(surface));
+            expect(cockpitNavigatorState.activeSurface).toBe(surface);
+        }
+        expect(canonicalSessionPluginRuntime.observers).toBe(1);
+    });
+
     it('shares focused-item continuity across the production multi-scene navigator and clears it before Board Back', async () => {
         cockpitNavigatorState.platformOS = 'android';
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
@@ -1298,6 +1334,15 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         });
         expect(chatScene.findByType('SessionView' as never).props.composerDraft).toBe('composer draft');
 
+        await act(async () => cockpitNavigatorState.goBack?.());
+        expect(cockpitNavigatorState.activeSurface).toBe('chat');
+        await act(async () => {
+            const handled = [...cockpitNavigatorState.hardwareBackHandlers].reverse().some(handler => handler());
+            expect(handled).toBe(false);
+        });
+        expect(screen.tree.findByType('SessionBoardPane' as never).props.focusedItemId).toBe('item-1');
+
+        await act(async () => cockpitNavigatorState.navigate?.('board'));
         await act(async () => {
             expect(cockpitNavigatorState.hardwareBackHandlers.at(-1)?.()).toBe(true);
         });
@@ -1482,7 +1527,7 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         expect(presentedPage).toBe('inventory');
     });
 
-    it('routes a mounted cockpit plugin tab through the shared qualified resolver', async () => {
+    it('delivers launch input while the cockpit plugin tab is shown without focus', async () => {
         const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
         const connection = await restoreServerAccountForTest({ serverUrl: 'https://cockpit.example.test', serverIdentityId: 'srv_cockpit' });
         const projection = createCockpitPluginProjection();
@@ -1500,9 +1545,12 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         };
         const events: string[] = [];
         const CockpitHarness = await loadCockpitHarness();
-        const screen = await renderScreen(
-            <CockpitHarness events={events} initialSurface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit" />,
-        );
+        const { DestinationInstanceContext } = await import('@/components/appShell/workspace/destinationInstanceContext');
+        const page = (visible: boolean, focused: boolean) => <DestinationInstanceContext.Provider value={{
+            tabId: 'cockpit', ref: { kind: 'session', params: { id: 'session-1' } }, pathname: '/session/session-1',
+            visible, focused, isFocused: () => focused, stackOwned: true,
+        }}><CockpitHarness events={events} initialSurface={REVIEW_PLUGIN_SURFACE} routeServerId="srv_cockpit" /></DestinationInstanceContext.Provider>;
+        const screen = await renderScreen(page(false, false));
         const host = screen.tree.findByType('PluginSurfacePlacementHost' as never);
         const openSurface = host.props.binding?.openSurface as undefined | ((request: Readonly<{
             destination: { pluginId: string; localId: string };
@@ -1519,8 +1567,10 @@ describe('SessionCockpitSurfaceScreen navigation surface', () => {
         });
 
         expect(events).toEqual([`surface:${REVIEW_PLUGIN_SURFACE}`]);
-        expect(screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput)
-            .toEqual({ issueId: '42' });
+        const launchInput = () => screen.tree.findByType('PluginSurfacePlacementHost' as never).props.launchInput;
+        expect(launchInput()).toBeUndefined();
+        await screen.update(page(true, false));
+        expect(launchInput()).toEqual({ issueId: '42' });
         await screen.unmount();
         await connection.dispose();
     });

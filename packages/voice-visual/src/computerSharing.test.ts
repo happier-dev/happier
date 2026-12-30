@@ -1,7 +1,7 @@
 import type { ImageMarkV1 } from '@happier-dev/protocol/sessions/media/imageMarksV1';
 import { expect, it, vi } from 'vitest';
 
-import { createComputerShareDisclosure, createVoicePictureMarks } from './computerSharing.js';
+import { createComputerShareDisclosure, createVoicePictureMarks, executeComputerAnnotation } from './computerSharing.js';
 
 it('discloses display exposure and submits the exact standalone target to its admission owner', async () => {
     const mount = new AbortController();
@@ -24,6 +24,19 @@ it('retirement before confirmation never opens the source', async () => {
     mount.abort();
     await expect(review.share()).resolves.toMatchObject({ errorCode: 'tool_cancelled' });
     expect(admit).not.toHaveBeenCalled();
+});
+
+it('refuses to update an unknown Voice mark and leaves both layers intact', () => {
+    const marks = createVoicePictureMarks(new AbortController().signal);
+    const picture = { id: 'held', image: { width: 640, height: 480, scale: 1 } };
+    const mark = { id: 'person-mark', kind: 'arrow', color: 'blue', size: 'm', from: { x: 10, y: 10 }, to: { x: 30, y: 30 } } as const;
+    marks.present(picture);
+    marks.update(picture, 'person', [mark]);
+    const held = marks.read();
+    expect(executeComputerAnnotation(marks, { actionId: 'media.annotation.apply', input: {
+        target: { kind: 'capture', captureRef: picture.id }, operations: [{ kind: 'mark.update', mark }],
+    } })).toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
+    expect(marks.read()).toBe(held);
 });
 
 it('keeps both authors on one picture and retires late edits even when the next picture has the same size', () => {

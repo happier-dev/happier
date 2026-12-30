@@ -4,7 +4,7 @@ import { createAutomationRunFixture } from '@/dev/testkit/fixtures/workflowRunFi
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { AutomationV3RunDetailSchema, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationV3RunDetailSchema, type AutomationV3RunListItem } from '@happier-dev/protocol/automations/automationApiV3';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -28,14 +28,16 @@ function runRow(overrides: Partial<AutomationV3RunListItem> = {}) {
 }
 
 /** The signed-in Account's Home, answering the Run's detail and its Automation's first page. */
-async function serveRun(row: AutomationV3RunListItem) {
+async function serveRun(row: AutomationV3RunListItem, historyFailure = false) {
     const features = createRootLayoutFeaturesResponse({ features: { automations: { enabled: true }, workflows: { enabled: true } } });
     served = await serveAccountHomes({
         homes: [{ key: 'runs', serverUrl: 'https://occurrence-detail.test', accountId: ACCOUNT_ID, accountMode: 'plain', currentAccount: true }],
-        route: ({ path }) => path === DETAIL_PATH ? Response.json(AutomationV3RunDetailSchema.parse({ ...row,
+        route: ({ path, url }) => path === DETAIL_PATH && url.searchParams.get(AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY) === '1'
+            ? Response.json(AutomationV3RunDetailSchema.parse({ ...row,
             triggerEvidenceEnvelope: null, executionInputEnvelope: null, resultEnvelope: null, errorDetailEnvelope: null,
             legacySummaryCiphertext: null, executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [] }))
-            : path === RUNS_PATH ? Response.json({ runs: [row], nextCursor: null })
+            : path === RUNS_PATH ? historyFailure ? Response.json({ error: 'unavailable' }, { status: 503 })
+                : Response.json({ runs: [row], nextCursor: null })
             : path.startsWith('/v1/features') ? Response.json(features) : undefined,
     });
     const home = served;
@@ -60,6 +62,22 @@ describe('useWorkflowOccurrenceRunDetail reads', () => {
             expect(hook.getCurrent().run?.id).toBe('run-1');
         });
         expect({ page: reads(RUNS_PATH), detail: reads(DETAIL_PATH) }).toEqual({ page: 1, detail: 1 });
+        await hook.unmount();
+    });
+
+    it('keeps the exact Run usable when its Automation history fails to load', async () => {
+        const { reads } = await serveRun(runRow(), true);
+        const { useWorkflowOccurrenceRunDetail } = await import('./useWorkflowOccurrenceRunDetail');
+        const hook = await renderHook(() => useWorkflowOccurrenceRunDetail({
+            target: { kind: 'occurrence', automationId: 'auto-1', runId: 'run-1' }, serverId: null, active: true,
+        }));
+        await vi.waitFor(() => {
+            expect(reads(RUNS_PATH)).toBe(1);
+            expect(hook.getCurrent().loading).toBe(false);
+            expect(hook.getCurrent().run?.id).toBe('run-1');
+            expect(hook.getCurrent().loadFailed).toBe(false);
+            expect(hook.getCurrent()).toHaveProperty('historyLoadFailed', true);
+        });
         await hook.unmount();
     });
 

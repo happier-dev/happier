@@ -54,7 +54,9 @@ Happier Community is a built-in Store source in 0.3 development. It uses the
 official server for your build's release channel, including when you use a
 self-hosted Home. If that server's Community Index is unavailable, you can still
 browse your other sources. Selecting a Community item checks that exact
-listing or version again.
+listing or version again. When the website Store offers **Like** or **Follow
+creator**, the button opens the exact listing in Happier. Sign in to your
+Account there to like the listing or follow its creator.
 
 When your own Home has its Community Index enabled, its Store appears as a
 second source under the Home's name, or as **This Home's Store** if the Home has
@@ -75,10 +77,11 @@ for themselves. If a Workflow can't be saved without it, **Use** opens an
 unsaved copy in the editor. Fill in your own, then save. When a later version
 names no Agent, an update keeps the one you set as the Workflow's default.
 
-In 0.3 development, the Community Store refuses to publish a Workflow bundle
-if any Workflow in it needs an Agent from the recipient's Machine before it
-can be saved. If you open an existing bundle with this problem, you can't add
-it from the Store.
+If only the main Workflow needs setup, **Use** opens its draft. When you
+save it, Happier also saves private copies of its bundled Workflows and Prompts.
+Happier creates no copies until you press **Save**. Its Automations stay off
+until you turn them on. A bundled Workflow must already be usable before the
+bundle can be published or added.
 
 ## Updating Store copies in 0.3 development
 
@@ -87,7 +90,9 @@ listing for a newer version. Use the editor menu to update the saved copy. If
 you have edited the Workflow or one of its bundled Workflows or Prompts, compare your edits
 with the offered version before replacing the copy. You can also open the newer
 version as a separate Workflow. Canceling replacement keeps the instructions
-your Workflow currently uses.
+your Workflow currently uses. If the newer version needs an Agent, the Workflow
+opens in the same setup you use when adding a copy from its listing. Choose the
+Agent and save to finish the update.
 
 When you open a Design Work or Design System copied from the Store, select
 **Update available** to apply a newer version. If you have edited the saved
@@ -98,13 +103,16 @@ open the newer version separately.
 When you open the Store listing of a Prompt, skill, Role, Preset, Board, widget,
 approval profile or Project setup you already copied, and the listing has a newer
 version, select **Update** to bring your copy to it. The copy keeps its folder,
-tags and favorite. If you have edited it, Happier asks first: replace your
-changes, or **Add as a separate copy** and keep yours. When an Agent asks to
+tags and favorite. If you have edited it, choose **Compare** to review your
+copy alongside the offered version. Close the comparison to return to the
+choices. Choose **Update** to replace your edits, or **Add as a separate copy**
+to keep both. When an Agent asks to
 update one of your copies, you review it before anything changes.
 
 To find newer versions of everything you copied this way, open **Store → Updates**,
 clear the Project filter if selected, and select **Check now**. **Review** opens
-the listing at its newer version.
+the listing at its newer version. An item its source no longer has stays listed,
+and your copy keeps working.
 
 A Bot installed from the Store checks the original listing when you open its
 template information. Review the available version there and choose which
@@ -116,6 +124,9 @@ In **Publish to Store**, choose **Add images** to include images with the
 public listing. Publishing Design Work starts with images from its frozen
 frames. Move images into the order you want. The first is the cover
 unless you choose a different one. You can also publish without images.
+
+People see the images on the listing's page in Happier and on the web, in
+your order. They can press one to open them all full screen.
 
 To update the gallery later, open the listing from **My listings**. Add,
 remove, or reorder images, and select the cover before you save. The change
@@ -163,11 +174,17 @@ Community Index operator granted verification to that listing. It does not mean
 that Happier made the item or that its publisher's Account or public profile is
 verified. Listings without the grant have no verification badge.
 
+In the website Store, select **Verified creators** to browse or search for listings
+with a verification badge. The badge shows whether the listing was reviewed by
+the Index or verified through a domain or GitHub account.
+
 An operator with **Manage Community Index** permission can grant or revoke the
 badge using the Home moderation controls. The corresponding Actions are
 `operator.community_index.listing.verification.grant` and
 `operator.community_index.listing.verification.revoke`; each takes the listing's
-`slug` and a `reason`. The development CLI exposes these as
+`slug` and a `reason`. Grant also takes the version and publisher byline in
+`reviewedPublication`. If either changed before the grant takes effect, review
+the current publication and make a new request. The development CLI exposes these as
 `happier operator community-index listing verification grant` and `revoke`.
 Consult the [host Action catalog](/plugins/api/host-actions) for current argument
 schemas and approval requirements. The reason is recorded in Home Activity.
@@ -184,7 +201,8 @@ listing's own Index receives the report. When the listing belongs to another
 Home, the App submits it as a public report.
 
 In the Home Console, operators can restrict a listing or restore it from an
-open report for that listing. The **Activity** timeline records the operator's
+open report for that listing. The report shows the listing as it is now, with its
+pictures and description. The **Activity** timeline records the operator's
 decision and reason. Publishers can submit an appeal from **My listings**.
 
 ## App templates in development
@@ -211,23 +229,21 @@ Environment for a new deploy attempt before adding the Domain.
 ## Coder server and Docker workspaces in development
 
 The unreleased 0.3 Machine recipes include **Coder** for Debian/Ubuntu Linux
-with systemd. It installs Coder 2.39.0 through the official installer. Install
+with systemd. In the Store, find it under **Software**. It installs the current
+stable package from Coder's official GitHub releases. Install
 **Docker Engine** first if this server will provision Docker workspaces. Supply
 your credential-free external HTTPS URL; the recipe listens on
 `127.0.0.1:3000`. Configure your HTTPS reverse proxy before connecting clients
 or workspace agents. Coder uses its built-in PostgreSQL database for this
 starter installation; preserve the service user's data directory.
 
-For a container deployment, choose **Coder** from the Store's app templates.
-It includes PostgreSQL 17 with a generated database password managed by the
-ordinary deployment secret owner, a persistent database volume, and a required
-HTTP Domain. Set **Docker socket group ID** to the numeric group owning
-`/var/run/docker.sock` on the Linux Machine (`stat -c %g /var/run/docker.sock`).
-The reviewed Docker socket mount lets Coder provision sibling containers on
-that host. Complete Coder's first-user setup privately in its web UI; neither
-recipe creates or prints an administrator password.
+If the Machine has a `docker` group, setup adds the `coder` service user to it,
+so Coder can create workspace containers on that Machine. Complete Coder's
+first-user setup privately in its web UI; the recipe doesn't create or print an
+administrator password.
 
-The **Coder Docker workspaces** project starter uses Coder's official repository.
+The **Coder Docker workspaces** project starter, under **Starters** in the
+Store, uses Coder's official repository.
 Its build instructions select the `v2.39.0` Docker example under
 `examples/templates/docker`. Import that directory as a template in Coder,
 including its `build` directory. The example keeps the workspace home in a
@@ -249,7 +265,7 @@ network failure. Back up PostgreSQL before an upgrade; Coder does not support
 rolling its database back by installing an older binary.
 
 The vendor basis is Coder's [Docker installation guide](https://coder.com/docs/install/server/docker),
-[official v2.39.0 installer](https://github.com/coder/coder/blob/v2.39.0/install.sh),
+[official releases](https://github.com/coder/coder/releases),
 [Docker template](https://github.com/coder/coder/tree/v2.39.0/examples/templates/docker),
 and [upgrade guidance](https://coder.com/docs/install/operate/upgrade/), checked
 on November 13, 2026. This development entry does not establish release certification.
@@ -351,7 +367,7 @@ uses the Plugin update flow.
 
 ### Chrome Web Store (development)
 
-The built-in Chrome Web Store source uses the store’s unofficial search and detail endpoints. Browse shows featured extensions, the Google collection and the Extensions category. These endpoints are not an official Google API and can become unavailable when the store changes. The source then shows the registry’s unavailable state; paste-link or extension-ID installation remains available. Download, CRX3 verification, update checks and permission review use the managed browser extension flow.
+The built-in Chrome Web Store source uses the store’s unofficial search and detail endpoints. Browse shows featured extensions, collections and categories. Select a collection or category to load its extensions. If the category cannot be loaded, select **Retry** on its page. These endpoints are not an official Google API and can become unavailable when the store changes. The source then shows the registry’s unavailable state; paste-link or extension-ID installation remains available. Download, CRX3 verification, update checks and permission review use the managed browser extension flow.
 
 ## Related
 

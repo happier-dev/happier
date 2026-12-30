@@ -7,6 +7,9 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, openW
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { actionSpecToActionDefinitionV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -28,6 +31,7 @@ import * as daemonControlClient from '@/daemon/controlClient';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { clearActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { emptyAccountSettingsHistoryCaptureResponse } from '@/settings/accountSettings/emptyAccountSettingsHistoryCapture.testkit';
@@ -48,6 +52,12 @@ const machineRpc = vi.hoisted(() => vi.fn());
 vi.mock('axios', async importOriginal => {
     const actual = await importOriginal<typeof import('axios')>();
     return { ...actual, default: { ...actual.default, get: http.get, post: http.post,
+        request: async (config: Parameters<typeof actual.default.request>[0]) => {
+            if (new URL(String(config.url)).pathname !== '/v1/home/governance/get') return actual.default.request(config);
+            expect(config.method).toBe('POST');
+            expect(HomeGovernanceGetInputV1Schema.parse(config.data)).toEqual({ projection: 'session_defaults' });
+            return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+        },
         isAxiosError: (value: unknown) => Boolean(value && typeof value === 'object' && 'response' in value) } };
 });
 vi.mock('@/session/transport/rpc/machineRpc', async (importOriginal) => ({
@@ -206,7 +216,9 @@ async function createBoundaryHarness(holdRetainedSource?: () => Promise<void>, s
         finally { boundaryTimings.push({ phase: `GET ${new URL(args[0]).pathname}`, durationMs: performance.now() - startedAt }); }
     });
     const writeHttp = async (url: string, operation: Readonly<Record<string, unknown>>, config: Readonly<{ headers: Record<string, string> }>) => {
-        expect(new URL(url).pathname).toBe('/v3/automations/runs/workflow-storage');
+        const path = new URL(url).pathname;
+        if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return projectAccountRowsReadHttpResponse([], path, operation);
+        expect(path).toBe('/v3/automations/runs/workflow-storage');
         storageOperations.push(operation);
         boundaryObservations.push(`POST ${new URL(url).pathname} ${String(operation.operation)}`);
         if (operation.operation === 'get' && acceptedEnvelope === undefined) {

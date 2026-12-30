@@ -11,6 +11,7 @@ import {
 } from './gitCheckpointRollbackScope';
 import { resolveRepositoryCheckpointAvailability } from '../availability';
 import type { ScmBackendContext } from '../../types';
+import { hasGitBinaryPatchMarker } from '../../hasGitBinaryPatchMarker';
 import {
     classifyGitCheckpointCommandFailure,
     createGitCheckpointTemporaryIndex,
@@ -465,7 +466,7 @@ export async function applyGitCheckpointReversePatch(input: Readonly<{
             diagnostics: [failure.reason, failure.error],
         };
     }
-    if (/GIT binary patch|Binary files .* differ/i.test(diff.stdout)) {
+    if (hasGitBinaryPatchMarker(diff.stdout)) {
         return {
             status: 'unavailable',
             changedPaths: [],

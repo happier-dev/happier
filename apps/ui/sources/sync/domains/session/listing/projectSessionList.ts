@@ -18,6 +18,7 @@ export function createProjectSessionListMatcher(input: Readonly<{
     project: QualifiedProjectKeyV1;
     viewer: ServerAccountScope | null;
     workspaceRefs?: readonly WorkspaceRefV1[];
+    includeNonUserFacing?: boolean;
 }>): (row: SessionListRenderableSession | undefined, serverId: string) => ReturnType<typeof matchSessionProjectScopeV1> {
     const viewer = selectActiveServerAccountScopeForServer(input.viewer, input.project.serverId);
     const workspaceContext = { ...workspaceRefResolutionContextV1(),
@@ -31,7 +32,7 @@ export function createProjectSessionListMatcher(input: Readonly<{
             || !row) return 'miss';
         const previous = matches.get(row);
         if (previous !== undefined) return previous;
-        if (!isUserFacingSession(row)) {
+        if (!input.includeNonUserFacing && !isUserFacingSession(row)) {
             matches.set(row, 'miss');
             return 'miss';
         }

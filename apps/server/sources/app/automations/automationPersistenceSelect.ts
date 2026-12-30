@@ -131,7 +131,7 @@ export const automationRunCauseSelect = {
     originKind: true,
     triggerId: true,
     causeKind: true, causeTriggerKind: true, causeTriggerRevision: true, causeOccurredAt: true,
-    causeEventPluginId: true, causeEventLocalId: true, causeScheduledFor: true,
+    causeEventPluginId: true, causeEventLocalId: true, causeScheduledFor: true, causeScheduleTimezone: true,
     causeSessionLifecycleEvent: true, causeSourceSessionId: true, causeSourceTurnId: true,
     causeSourceProjectId: true,
     causeRunLifecycleEvidenceJson: true,
@@ -153,7 +153,7 @@ export const automationRunItemSelect = {
     ...automationRunUpdateSelect,
     originKind: true, originSessionId: true,
     cloudSiteId: true, cloudJobKind: true, cloudScheduledPostId: true, cloudTeamId: true, cloudMediaHandoffs: true, cloudGrowthTarget: true, claimedByWorkerId: true,
-    workflowAcceptedSnapshotEnvelope: true, managedCreationId: true,
+    workflowAcceptedSnapshotEnvelope: true, managedCreationId: true, admittedPresetPlacement: true,
     accountId: true,
     legacyManualIdempotencyKey: true, occurrenceEvidenceEqualityTag: true,
     triggerEvidenceEnvelope: true, executionInputEnvelope: true,
@@ -210,17 +210,43 @@ export const automationRunWithAutomationSelect = {
     },
 } satisfies Prisma.AutomationRunSelect;
 
-/**
- * The succeeded Run whose reading counts as a trigger's latest: the newest admitted one, since an older
- * Run can finish later. The filter on both cause columns lets AutomationRun_trigger_cause_created_id_state_idx
- * answer it without sorting the trigger's history.
- */
-export function latestSucceededTriggerRunQuery(run: Readonly<{
+type TriggerRunScope = Readonly<{
     accountId: string; triggerId: string; causeTriggerKind: AutomationRun["causeTriggerKind"];
-}>) {
+}>;
+
+// Use admission order because an older Run can finish later. The cause filters
+// let AutomationRun_trigger_cause_created_id_state_idx provide this order.
+function latestTriggerRunQuery(run: TriggerRunScope) {
     return {
         where: { accountId: run.accountId, triggerId: run.triggerId, causeKind: "trigger",
-            causeTriggerKind: run.causeTriggerKind, state: "succeeded" },
+            causeTriggerKind: run.causeTriggerKind },
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    } satisfies Prisma.AutomationRunFindFirstArgs;
+}
+
+export function latestSucceededTriggerRunQuery(run: TriggerRunScope) {
+    const query = latestTriggerRunQuery(run);
+    return { ...query, where: { ...query.where, state: "succeeded" } } satisfies Prisma.AutomationRunFindFirstArgs;
+}
+
+const quietObservationOutcome = { state: "skipped", errorCode: "no_work" } as const;
+
+export function releasedObservationReservationKey(run: Pick<AutomationRun, "id" | "state" | "errorCode">): string | null {
+    if (run.state !== quietObservationOutcome.state || run.errorCode !== quietObservationOutcome.errorCode) return null;
+    // The reservation accepts only base64url keys. Keep the confirmed reading visible
+    // without holding the key that the next admitted Run needs.
+    return `confirmed:${run.id}`;
+}
+
+/** A quiet Run that reserved a reading can supersede an earlier finding. */
+export function latestObservedTriggerRunQuery(run: TriggerRunScope) {
+    const query = latestTriggerRunQuery(run);
+    return {
+        ...query,
+        where: {
+            ...query.where,
+            observationReservationKey: { not: null },
+            OR: [{ state: "succeeded" }, quietObservationOutcome],
+        },
     } satisfies Prisma.AutomationRunFindFirstArgs;
 }

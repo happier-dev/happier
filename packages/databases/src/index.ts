@@ -7,5 +7,6 @@ export * from './rows.js';
 export * from './statsComparisons.js';
 export {
     DatabaseReadRoleError, generateDatabaseReadRoleName, planDatabaseReadRoleRetirement, planDatabaseReadRoleSetup, type DatabaseReadRolePlan, type DatabaseReadRoleFailure,
-    type DatabaseReadRoleConnection, type DatabaseReadRoleSetupResult, type DatabaseReadRoleVerificationResult,
+    type DatabaseReadRoleConnection, type DatabaseReadRoleExactSetupResult, type DatabaseReadRoleLogin,
+    type DatabaseReadRoleSetupResult, type DatabaseReadRoleVerificationResult,
 } from './readRoleSetup.js';

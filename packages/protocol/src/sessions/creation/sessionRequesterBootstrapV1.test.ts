@@ -12,7 +12,8 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnve
 import { ManagedMachineActionInputSchemasV1, readMachineSetupPlanChildInputV1 } from '../../machines/managed/actionsV1.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
-import { verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
+import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { verifyScopedWorkProofsV1, verifyRequesterAccountKeyProofV1, type AccountProofKeysV1 } from '../../crypto/accountKeyProofV1.js';
 import { ed25519 } from '@noble/curves/ed25519';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '../../actions/externalActionExecutionAuthorization.js';
 import { joinExternalActionInvocationContentV1, sealExternalActionRequestV2, splitExternalActionInvocationContentV1, openExternalActionRequestV2, openExternalActionResponseV2, prepareExternalActionResponseV2 } from '../../actions/externalActionEncryption.js';
@@ -251,6 +252,60 @@ describe('requester bootstrap installation confidentiality', () => {
       if (sealedFor === 'this request') expect(opened).not.toBeNull();
       else expect(opened).toBeNull();
     });
+  });
+
+  it.each(['plain', 'e2ee'] as const)('carries a one-time Project Copy to the guest source (%s)', mode => {
+    const source = tweetnacl.sign.keyPair();
+    const receiver = tweetnacl.sign.keyPair();
+    const sourceRoute = { machineId: 'source', installationId: 'source-installation' };
+    const receivingInstallation = { machineId: 'receiver', ...installationRecipientAnswerFixture(receiver, 'receiver-installation') };
+    const home = 'home';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
+      accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: home, machineId: receivingInstallation.machineId, installationId: receivingInstallation.installationId,
+      accountEncryptionMode: mode, actionId: 'projects.open', requestId: 'copy', restrictedTarget: true,
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: receivingInstallation.machineId },
+      workspaceSyncAdmission: { relationshipId: 'copy-id', sourceWorkspaceRefId: 'src',
+        source: { ...sourceRoute, actorAccountId: 'guest', custodianAccountId: 'guest', role: 'manage', encryptionMode: mode } },
+    } });
+    const from = { id: 'src', serverId: home, machineId: sourceRoute.machineId, rootPath: '/guest/source', createdAtMs: 1 };
+    const to = { id: 'dst', serverId: home, machineId: receivingInstallation.machineId, rootPath: '/guest/copy', createdAtMs: 1 };
+    const rows = { workspaceRefs: [from, to] };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const request = { serverId: home, machineId: to.machineId, source: { kind: 'workspace' as const, workspaceId: from.id,
+      checkout: { serverId: home, workspaceId: from.id, machineId: from.machineId, rootPath: from.rootPath } },
+      materialization: { kind: 'sync' as const, targetPath: to.rootPath, workspaceAction: { kind: 'copy_once' as const,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } };
+    const contentRoot = tweetnacl.randomBytes(32);
+    const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
+      ...installationRecipientFixture(receiver, receivingInstallation.installationId), randomBytes: tweetnacl.randomBytes,
+      restrictedProjectCopy: { request, rows, receivingInstallation,
+        source: { ...sourceRoute, ...installationRecipientFixture(source, sourceRoute.installationId) } },
+      ...(mode === 'e2ee' ? { accountProofKeys: { contentRoot },
+        transportMaterial: { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } } : {}),
+    });
+    const receiverInput = { machineId: to.machineId, installationId: receivingInstallation.installationId,
+      serverIdentityId: home, installationXWing: installationXWingFixture(receiver.secretKey) };
+    const receiving = bootstrap.openRestrictedProjectCopyReceiverV1({ authorization: sealed, ...receiverInput });
+    expect(receiving?.rows).toEqual(rows);
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...receiverInput, authorization: sealed,
+      purpose: { kind: 'external_action' } })).toBeNull();
+    if (!receiving) throw new Error('Expected the receiving copy context');
+    const forwarded = { ...authorization, requesterAccountContext: receiving.source };
+    const sourceInput = { ...sourceRoute, serverIdentityId: home, authorization: forwarded,
+      installationXWing: installationXWingFixture(source.secretKey), request };
+    const opened = bootstrap.openRestrictedProjectCopySourceV1(sourceInput);
+    expect(opened).toMatchObject({ rows, receivingInstallation });
+    expect(bootstrap.openRestrictedProjectCopySourceV1({ ...sourceInput, installationXWing: receiverInput.installationXWing })).toBeNull();
+    if (!opened) throw new Error('Expected the source copy context');
+    if (mode === 'e2ee') {
+      expect(verifyRequesterAccountKeyProofV1({ ...opened.provenRequest, accepts: { contentRoot } })).toBe(true);
+      const changed = { ...opened.provenRequest.request, receivingInstallation: { ...receivingInstallation,
+        ...installationRecipientAnswerFixture(tweetnacl.sign.keyPair(), receivingInstallation.installationId) } };
+      expect(verifyRequesterAccountKeyProofV1({ request: changed, proof: opened.provenRequest.proof, accepts: { contentRoot } })).toBe(false);
+    } else {
+      expect(opened.provenRequest.proof).toBeUndefined();
+    }
   });
 
   it('opens teardown data only for the signed retained copy and recipient installation', () => {
@@ -569,6 +624,59 @@ describe('requester bootstrap installation confidentiality', () => {
     const genericWorkflow = { ...authorization, binding: { ...authorization.binding, workflowActionOrigin: undefined } };
     expect(() => bootstrap.sealManagedControllerActionCodecV1({ authorization: genericWorkflow, material,
       ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes })).toThrow();
+  });
+
+  it('opens a detached Run request with proofs for the current and preceding roots', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const target = { kind: 'machine' as const, machineId: 'runner' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'run-list', binding: {
+      accountId: 'person', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.list', requestId: 'read-runs', requestEnvelopeDigest: 'a'.repeat(43), target,
+      admittedMachineRole: 'use',
+    } });
+    const opener = { machineId: target.machineId, installationId: 'installation', serverIdentityId: 'home',
+      installationXWing: installationXWingFixture(receiver.secretKey), includeInvocation: true as const };
+    const keys = [new Uint8Array(32).fill(21), new Uint8Array(32).fill(19)];
+    const send = (byte: number, guestWorkProofKeys?: readonly Uint8Array[]) => bootstrap.sealManagedControllerActionCodecV1({
+      authorization, material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(byte) },
+      ...installationRecipientFixture(receiver), guestWorkProofKeys, randomBytes: tweetnacl.randomBytes,
+    });
+    const original = bootstrap.openManagedControllerActionCodecV1({ ...opener, authorization: send(22, keys) });
+    expect(original?.guestWorkProof?.proofs).toHaveLength(2);
+    const changed = bootstrap.openManagedControllerActionCodecV1({ ...opener, authorization: send(23) });
+    const proof = original?.guestWorkProof;
+    expect(proof && keys.every(key => verifyScopedWorkProofsV1({ ...proof, key }))).toBe(true);
+    expect(proof && changed && verifyScopedWorkProofsV1({
+      proofs: proof.proofs, request: { ...proof.request, codec: { machineKey: encodeBase64(changed.material.machineKey) } }, key: keys[0]!,
+    })).toBe(false);
+  });
+
+  it('refuses the plain start form for an encrypted guest', () => {
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(31));
+    const target = { kind: 'machine' as const, machineId: 'shared-machine' };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'scoped-run', binding: {
+      accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', machineId: target.machineId, installationId: 'installation', accountEncryptionMode: 'e2ee',
+      actionId: 'execution.run.start', requestId: 'start-run', requestEnvelopeDigest: 'a'.repeat(43), target,
+      admittedMachineRole: 'use', restrictedTarget: true,
+    } });
+    const plainStart = { backgroundStartMode: 'plain' as const, runSignIns: { defaultsByAgentTargetKey: {}, accounts: [] } };
+    expect(() => bootstrap.sealManagedControllerActionCodecV1({ ...plainStart, authorization,
+      material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(22) },
+      ...installationRecipientFixture(receiver), randomBytes: tweetnacl.randomBytes,
+    })).toThrow();
+
+    const recipient = { machineId: target.machineId, installationId: 'installation' };
+    const seal = bootstrap.prepareInstallationSealer({ ...installationRecipientFixture(receiver), ...recipient,
+      randomBytes: tweetnacl.randomBytes });
+    const signedStart = { v: authorization.v, token: authorization.token, binding: authorization.binding };
+    const requesterAccountContext = seal({ v: 1, authorization: signedStart, purpose: { kind: 'managed_controller_codec' },
+      codec: { machineKey: encodeBase64(new Uint8Array(32).fill(22)) }, ...plainStart },
+    new TextEncoder().encode(createCanonicalJsonSigningInput(signedStart)));
+    expect(bootstrap.openManagedControllerActionCodecV1({ ...recipient, serverIdentityId: 'home', includeInvocation: true,
+      authorization: { ...authorization, requesterAccountContext },
+      installationXWing: installationXWingFixture(receiver.secretKey) })).toBeNull();
   });
 
   it('carries the Account proof of an own reviewed Setup leaf', () => {
@@ -1153,6 +1261,8 @@ describe('requester bootstrap installation confidentiality', () => {
       ciphertext: `${ciphertext[0] === 'A' ? 'B' : 'A'}${ciphertext.slice(1)}` } })).toBeNull();
   });
 
+  const requesterPrompt = { inheritedBlocks: ['A selected prompt'], sessionBlocks: [] };
+
   it('seals the Run key beside the guest sign-in for the admitted installation only', async () => {
     const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(3));
     const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(4));
@@ -1172,7 +1282,10 @@ describe('requester bootstrap installation confidentiality', () => {
     const credentials = { token: 'guest-sign-in', accountXWingPublicKey: encodeBase64(accountRecipient.publicKey) };
     const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('../../account/settings/sessionAgentSpawnPolicyV1.js');
     const { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } = await import('../../account/settings/sessionAgentStartAllowListsV1.js');
-    const workflowRunBirth = { launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey),
+    const workflowRunBirth = { signIns: { defaultsByAgentTargetKey: {}, accounts: [],
+      startContent: { kind: 'workflow' as const, steps: [{ leafPath: ['selected'], content: { prompts: requesterPrompt } }] } },
+      originSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'origin-applied-model', roleIds: ['builder'], memoryEnabled: false },
+      launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 }, runDataKey: encodeBase64(runDataKey),
       dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
         contentRoot, dataKey: runDataKey, randomBytes: tweetnacl.randomBytes })) };
     const purpose = { kind: 'external_action' } as const;
@@ -1186,6 +1299,9 @@ describe('requester bootstrap installation confidentiality', () => {
     const open = (candidate: typeof recipient) => bootstrap.openExternalActionRequesterAccountContextV1({ ...route,
       authorization: sealed, installationXWing: { recipient: candidate, kem } });
     expect(open(recipient)).toMatchObject({ credentials, workflowRunBirth });
+    expect(bootstrap.WorkflowRunBirthV1Schema.safeParse({ ...workflowRunBirth,
+      originSelection: { ...workflowRunBirth.originSelection, notes: 'private' } }).success).toBe(false);
+    expect(JSON.stringify(sealed)).not.toContain(requesterPrompt.inheritedBlocks[0]);
     expect(open(otherInstallation)).toBeNull();
     expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...route, authorization: sealed })).toBeNull();
     // Neither half may go alone: the Run key without the guest's public key, or a sign-in without the Run key.
@@ -1211,7 +1327,9 @@ describe('requester bootstrap installation confidentiality', () => {
       actionId: 'execution.run.start', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
       fullRequesterStart: true, ...changed,
     } });
-    const runSignIns = { defaultsByAgentTargetKey: {}, accounts: [{ content: { refusal: 'access_only_expired' as const },
+    const runSignIns = { defaultsByAgentTargetKey: {},
+      startContent: { kind: 'direct' as const, content: { prompts: requesterPrompt } },
+      accounts: [{ content: { refusal: 'access_only_expired' as const },
       account: { service: { pluginId: 'happier.connected-services', localId: 'openai-codex' }, accountId: 'bea-work' } }] };
     const purpose = { kind: 'external_action' } as const;
     const input = { authorization: start(), credentials: { token: 'guest-sign-in' }, purpose, runSignIns,
@@ -1364,22 +1482,35 @@ describe('requester bootstrap installation confidentiality', () => {
     expect(open({ ...signedStart('another-start'), requesterAccountContext: sealed.requesterAccountContext }, { recipient, kem })).toBeNull();
   });
 
-  it('opens only the paired runner sign-ins and Reviewer Role for the addressed Review start', () => {
+  it('opens only the paired runner sign-ins and Reviewer Role for the addressed Review start', async () => {
+    const homeId = 'srv_review_home';
+    const accountId = 'requester';
     const installation = tweetnacl.sign.keyPair();
-    const authorization = (requestId: string, installationId: string) => ExternalActionExecutionAuthorizationV1Schema.parse({
+    const documentEdition = {
+      ref: { kind: 'doc' as const, artifactId: 'document', serverId: homeId },
+      revision: { headerVersion: 3, bodyVersion: 2 },
+      title: 'Release notes', markdown: 'Selected edition text',
+    };
+    const authorization = (requestId: string, installationId: string, document = false) => ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1, token: 'signed-start', binding: {
-        accountId: 'requester', custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
-        serverIdentityId: 'home', machineId: 'machine', installationId, accountEncryptionMode: 'e2ee',
+        accountId, custodianAccountId: 'custodian', authentication: { kind: 'account', tokenEpoch: 0 },
+        serverIdentityId: homeId, machineId: 'machine', installationId, accountEncryptionMode: 'e2ee',
         actionId: 'review.start', requestId, requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
         restrictedReviewStartCodec: true,
+        ...(document ? { reviewDocumentSubject: { kind: 'document', artifactId: documentEdition.ref.artifactId,
+          bodyVersion: documentEdition.revision.bodyVersion } } : {}),
       },
     });
-    const dataKey = tweetnacl.randomBytes(32);
-    const restrictedReviewBirth = {
-      reviewDataKey: encodeBase64(dataKey),
-      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'review',
-        contentRoot: tweetnacl.randomBytes(32), dataKey, randomBytes: tweetnacl.randomBytes })),
-    };
+    const { createFirstAccountPqEnrollmentFromRecoverySecretV1 } = await import('../../crypto/accountPqEnrollment.js');
+    const { deriveAccountContentRootV2 } = await import('../../crypto/keyDerivation.js');
+    const recoverySecret = tweetnacl.randomBytes(32);
+    const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+      homeId, accountId, recoverySecret, randomBytes: tweetnacl.randomBytes,
+    });
+    const restrictedReviewBirth = await bootstrap.sealRestrictedReviewBirthV1({
+      homeId, accountId, contentRoot: deriveAccountContentRootV2(recoverySecret), dataKey: tweetnacl.randomBytes(32),
+      currentness: { mode: 'e2ee', signedXWingRecipient }, randomBytes: tweetnacl.randomBytes,
+    });
     const runSignIns = { defaultsByAgentTargetKey: {}, accounts: [{
       account: { service: { pluginId: 'happier.connected-services', localId: 'openai-codex' }, accountId: 'chosen' },
       content: { refusal: 'connected_account_not_lendable' as const },
@@ -1400,12 +1531,25 @@ describe('requester bootstrap installation confidentiality', () => {
       overrides: { reviewer, scout: { roleId: 'scout' } } } } })).toThrow();
     const open = (request = sealed, installationId = 'installation', key = installation.secretKey) =>
       bootstrap.openManagedControllerActionCodecV1({ authorization: request, machineId: 'machine',
-        installationId, serverIdentityId: 'home', installationXWing: installationXWingFixture(key), includeInvocation: true });
+        installationId, serverIdentityId: homeId, installationXWing: installationXWingFixture(key), includeInvocation: true });
     const withSealedBox = (requestId: string, installationId: string) => ({
       ...authorization(requestId, installationId), requesterAccountContext: sealed.requesterAccountContext,
     });
     expect(open()).toMatchObject({ restrictedReviewBirth, runSignIns, reviewRoles });
     expect(open(seal({}))).not.toHaveProperty('reviewRoles');
+    const documentStart = authorization('review-document', 'installation', true);
+    expect(open(seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition } }, documentStart)))
+      .toMatchObject({ restrictedReviewBirth: { documentEdition } });
+    expect(() => seal({}, documentStart)).toThrow();
+    expect(() => seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition: {
+      ...documentEdition, ref: { ...documentEdition.ref, artifactId: 'other-document' },
+    } } }, documentStart)).toThrow();
+    expect(() => seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition: {
+      ...documentEdition, revision: { ...documentEdition.revision, bodyVersion: 3 },
+    } } }, documentStart)).toThrow();
+    expect(() => seal({ restrictedReviewBirth: { ...restrictedReviewBirth, documentEdition: {
+      ...documentEdition, provenance: { savedBy: 'someone else' },
+    } } }, documentStart)).toThrow();
     expect(open(withSealedBox('other-review', 'installation'))).toBeNull();
     expect(open(withSealedBox('review-press', 'other-installation'), 'other-installation', tweetnacl.sign.keyPair().secretKey)).toBeNull();
   });

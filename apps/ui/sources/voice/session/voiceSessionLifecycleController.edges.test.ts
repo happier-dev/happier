@@ -330,10 +330,8 @@ describe('voice session lifecycle edge contracts', () => {
         const config = readLocalConversationVoiceSettings(voice);
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
             ...voice, providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
-                ...config, tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: false,
-                    localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-                        voiceId: 'af_heart', speed: 1, execution: 'daemon' },
-                },
+                ...config, stt: { ...config.stt, provider: 'local_neural',
+                    localNeural: { assetId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', language: 'en', execution: 'daemon' } },
             } } },
         } } });
         const controller = createVoiceSessionLifecycleController();
@@ -368,8 +366,11 @@ describe('voice session lifecycle edge contracts', () => {
             await waitForTestEvent(controller.subscribe, controller.getSnapshot, snapshot => snapshot.status === 'disconnected' && !snapshot.canStop);
             expect(controller.getSnapshot()).toMatchObject({
                 status: 'disconnected', canStop: false, errorCode: 'provider_error',
-                errorMessage: 'daemon_voice_inference_model_not_installed', errorRecoveryAction: 'retry',
+                errorMessage: 'daemon_voice_inference_model_not_installed', errorRecoveryAction: 'select_speech_engine',
             });
+            const { resolveVoiceSurfaceRecovery } = await import('@/components/voice/surface/resolveVoiceSurfaceRecovery');
+            expect(resolveVoiceSurfaceRecovery('select_speech_engine', controller.getSnapshot().errorMessage))
+                .toMatchObject({ kind: 'install_model', labelKey: 'voice.readiness.actions.install_model' });
             const failure = controller.getSnapshot();
             expect(getVoiceAdapterRegistry().get('local_conversation')?.getSnapshot()).toEqual(failure);
             expect(coordinator.getSnapshot().leaseCount).toBeGreaterThan(0);
@@ -647,15 +648,116 @@ describe('voice session lifecycle edge contracts', () => {
                 controller.rearmAfterCredentialAuthorityChange({ globalBindingAuthorityChanged: true });
             }
             if (retirement === 'provider') {
-                controller.setConfiguredProviderId('off');
+                controller.setConfiguredProviderId('local_direct');
                 controller.setConfiguredProviderId(OPENAI_PROVIDER_ID);
+                expect(controller.getSnapshot()).toEqual({
+                    adapterId: null, sessionId: null, status: 'disconnected', mode: 'idle', canStop: false,
+                });
             }
             await controller.retry('another-visible-session');
             expect(environment.providerFetch.mock.calls.length).toBe(providerRequests);
             expect(controller.getSnapshot().canStop).toBe(false);
             expect(controller.getAttemptTargetSessionAddress()).toBeNull();
+            if (retirement === 'provider') {
+                await controller.toggle(target);
+                expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+                expect(controller.getAttemptTargetSessionAddress()).toEqual(target);
+            }
         } finally { await attempt.dispose(); }
     }, 120_000);
+
+    it.each(['valid', 'expired', 'changed'] as const)(
+        'recovers a WebRTC call with completed dialogue and %s credential authority',
+        async (authority) => {
+            const attempt = await createOpenAiAttempt();
+            const { browser, controller, environment, runtime } = attempt;
+            const initialFetch = environment.providerFetch.getMockImplementation()!;
+            const mints: string[] = [];
+            const offers: string[] = [];
+            environment.providerFetch.mockImplementation(async (request, init) => {
+                const authorization = new Headers(init?.headers).get('authorization') ?? '';
+                if (String(request).endsWith('/v1/realtime/client_secrets')) {
+                    mints.push(authorization);
+                    return new Response(JSON.stringify(environment.createClientAuthProviderResponse(
+                        `ephemeral-${mints.length}`, Math.floor(Date.now() / 1000) + 60,
+                    )), { status: 200, headers: { 'content-type': 'application/json' } });
+                }
+                if (String(request).endsWith('/v1/realtime/calls')) {
+                    offers.push(authorization);
+                    return new Response('answer-sdp', { status: 201 });
+                }
+                return initialFetch(request, init);
+            });
+            const now = Date.now();
+            const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+            try {
+                await controller.toggle(null);
+                expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+                const firstPeer = browser.peer;
+                expect(mints).toHaveLength(1);
+                expect(offers).toEqual(['Bearer ephemeral-1']);
+                const { voiceSessionBindingStore } = await import('@/voice/binding/voiceConversationBindingStore');
+                const { readCanonicalVoiceTranscriptSnapshot } = await import('@/voice/transcript/voiceConversationTranscript');
+                const binding = voiceSessionBindingStore.getState().getByControlSessionId(runtime.controlSessionId);
+                if (!binding) throw new Error('Expected the admitted Voice conversation');
+                firstPeer.channel.message(JSON.stringify({
+                    type: 'conversation.item.input_audio_transcription.completed',
+                    event_id: 'person-event', item_id: 'person-final', transcript: 'Remember the blue notebook.',
+                }));
+                firstPeer.channel.message(JSON.stringify({
+                    type: 'response.output_audio_transcript.done', event_id: 'reply-event', response_id: 'reply',
+                    item_id: 'reply-final', transcript: 'I will remember the blue notebook.',
+                }));
+                firstPeer.channel.message(JSON.stringify({
+                    type: 'response.done', event_id: 'reply-done', response: { id: 'reply', status: 'completed', output: [{
+                        type: 'message', role: 'assistant', id: 'reply-final',
+                        content: [{ type: 'output_audio', transcript: 'I will remember the blue notebook.' }],
+                    }] },
+                }));
+                await vi.waitFor(() => expect(
+                    readCanonicalVoiceTranscriptSnapshot(binding.conversationSessionId),
+                ).toEqual([
+                    expect.objectContaining({ role: 'user', text: 'Remember the blue notebook.' }),
+                    expect.objectContaining({ role: 'assistant', text: 'I will remember the blue notebook.' }),
+                ]));
+                firstPeer.channel.message(JSON.stringify({
+                    type: 'response.output_audio_transcript.done', event_id: 'unfinished-event', response_id: 'unfinished',
+                    item_id: 'unfinished-item', transcript: 'Unfinished speech',
+                }));
+
+                await runtime.adapter.prepareTextTurn!({
+                    controlSessionId: runtime.controlSessionId,
+                    conversationSessionId: binding.conversationSessionId,
+                    text: 'It is on the second shelf.',
+                })({ localId: 'earlier-typed-turn', deliveryCommand: 'interrupt_and_send', onAccepted: async () => {} });
+
+                if (authority === 'changed') await environment.installConnectedAccountSettings();
+                if (authority !== 'valid') clock.mockReturnValue(now + 61_000);
+                expect(controller.getSnapshot()).toMatchObject({ status: 'connected' });
+                expect(mints).toHaveLength(1);
+                await runtime.requestReconnect();
+                if (authority === 'changed') {
+                    expect(controller.getSnapshot()).toMatchObject({ status: 'error', errorCode: 'voice_account_operation_cancelled' });
+                    expect(mints).toHaveLength(1);
+                    expect(offers).toEqual(['Bearer ephemeral-1']);
+                    return;
+                }
+                expect(controller.getSnapshot()).toMatchObject({ status: 'connected', canStop: true });
+                expect(mints).toEqual(authority === 'valid' ? [mints[0]] : [mints[0], mints[0]]);
+                expect(offers).toEqual(['Bearer ephemeral-1', authority === 'valid' ? 'Bearer ephemeral-1' : 'Bearer ephemeral-2']);
+                expect(browser.peers[1]!.channel.sent.map(frame => JSON.parse(frame)).filter(
+                    frame => frame.type === 'conversation.item.create' && frame.item.role !== 'system',
+                )).toEqual([
+                    { type: 'conversation.item.create', item: { type: 'message', role: 'user',
+                        content: [{ type: 'input_text', text: 'Remember the blue notebook.' }] } },
+                    { type: 'conversation.item.create', item: { type: 'message', role: 'assistant',
+                        content: [{ type: 'output_text', text: 'I will remember the blue notebook.' }] } },
+                    { type: 'conversation.item.create', item: { type: 'message', role: 'user',
+                        content: [{ type: 'input_text', text: 'It is on the second shelf.' }] } },
+                ]);
+            } finally { clock.mockRestore(); await attempt.dispose(); }
+        }, 120_000,
+    );
 
     it('holds routine connectivity through the exact active Voice attempt', async () => {
         const { target } = await configureLocalProvider('local_conversation');

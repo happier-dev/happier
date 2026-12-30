@@ -1,3 +1,4 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -170,23 +171,23 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         serverHttpBaseUrl, context }) ?? createCredentialedAccountArtifactStore(credentials);
     const databaseRead = createEnvironmentDatabaseReaderAdmission({ credentials: captured?.credentials, serverHttpBaseUrl, context });
     type ReadAdmission = NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened'];
-    const open = async (artifactId: string, current: ActionExecutorContext, admitOpened?: ReadAdmission) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
+    const open = async (artifactId: string, current: ActionExecutorContext, admitOpened?: ReadAdmission, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
         signal: current.signal, prepareRecipients: false, includeSharedAudience: false,
         ...(scopedRead ? { admitOpened } : {}),
-        allowHostedDeploymentRead: current.authority !== 'account_automation',
+        expectedOwner, allowHostedDeploymentRead: current.authority !== 'account_automation',
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
     }));
-    const openMany = async (artifactIds: readonly string[], current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.readArtifactContents(artifactIds, {
+    const openMany = async (artifactIds: readonly string[], current: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.readArtifactContents(artifactIds, {
         signal: current.signal,
-        allowHostedDeploymentRead: current.authority !== 'account_automation',
+        expectedOwner, allowHostedDeploymentRead: current.authority !== 'account_automation',
         authorizationHeaders: async request => await headers(current, authorization?.binding.actionId ?? 'deployments.environments.get', request)
             ?? refuse('action_forbidden'),
     }));
-    const openWithCustodian = (artifactId: string, current: ActionExecutorContext, admitOpened?: ReadAdmission) =>
+    const openWithCustodian = (artifactId: string, current: ActionExecutorContext, admitOpened?: ReadAdmission, expectedOwner?: ArtifactOwnerV1) =>
         openEnvironmentArtifactWithCustodianFallback({
-            artifactId, serverId, serverHttpBaseUrl, context: current, admitOpened,
-            openAsRequester: () => open(artifactId, current, admitOpened),
+            artifactId, serverId, serverHttpBaseUrl, context: current, admitOpened, expectedOwner,
+            openAsRequester: () => open(artifactId, current, admitOpened, expectedOwner),
             assertRequesterCurrent: () => assertCurrent(current),
             custodian: captured
                 ? { credentials: captured.credentials, serverIdentityId: captured.serverIdentityId, isCurrent: captured.isCurrent }
@@ -308,6 +309,7 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
     };
     return {
         serverId, machineId, credentialOwnerAccountId, credentials, serverHttpBaseUrl, readConnectedAccountPurposes,
+        ...(saved ? { savedSecretOperationContext: saved } : {}),
         resolveRequesterIdentity: config.resolveRequesterIdentity,
         ...(config.acquireServiceExportForward ? { acquireServiceExportForward: config.acquireServiceExportForward } : {}),
         resolveEnvironmentApprovalScope: deployment.resolveEnvironmentApprovalScope,
@@ -334,23 +336,23 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
                     metadata = await readEnvironmentMetadata(current);
                     return metadata;
                 },
-                async open(artifactId, current) {
+                async open(artifactId, current, expectedOwner) {
                     const needed = metadata
                         ? metadata.targetLinks.filter(hasDeploymentArtifactContentV1)
                             .filter(targetLink => isNeededTargetLink(metadata!.environment, targetLink))
                         : [];
                     const selected = metadata;
                     const admitOpened = selected && databaseRead?.forContent(selected.environment, selected.targetLinks);
-                    const environmentRead = openWithCustodian(artifactId, current, admitOpened).then(opened => {
+                    const environmentRead = openWithCustodian(artifactId, current, admitOpened, expectedOwner).then(opened => {
                         custodianOpenedEnvironmentContent = opened.custodianOpened;
                         return opened.document;
                     });
                     const linkReads = selected && databaseRead
                         ? Promise.allSettled(needed.map(link => openWithCustodian(link.contentArtifactId, current,
-                            databaseRead.forContent(selected.environment, selected.targetLinks, link.id)).then(opened => opened.document)))
+                            databaseRead.forContent(selected.environment, selected.targetLinks, link.id), expectedOwner).then(opened => opened.document)))
                         : needed.length === 0 ? Promise.resolve([])
-                            : needed.length === 1 ? Promise.allSettled([open(needed[0]!.contentArtifactId, current)])
-                                : openMany(needed.map(link => link.contentArtifactId), current);
+                            : needed.length === 1 ? Promise.allSettled([open(needed[0]!.contentArtifactId, current, undefined, expectedOwner)])
+                                : openMany(needed.map(link => link.contentArtifactId), current, expectedOwner);
                     const [environmentResult, linkResults] = await Promise.all([
                         Promise.allSettled([environmentRead]).then(([result]) => result!),
                         linkReads,
@@ -403,6 +405,7 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
     Readonly<{ receipt: NonNullable<DeploymentTargetRoleAdmissionForHost['receipt']> }>,
     host: DeploymentTargetRoleAdmissionHost, context: ActionExecutorContext) {
     const { environment, receipt } = admission;
+    const sourceLink = environment.targetLinks.find(row => row.targetLink.id === receipt.deployment.targetLinkId)?.targetLink.source;
     const controller = admission.executionEnvironment ?? receipt.deployment.acceptedExecution!.controller;
     return async (_request: import('@happier-dev/plugin-sdk').DeploymentSourceMaterializationRequestV1,
         signal?: AbortSignal): Promise<AdmittedDeploymentSourceV1> => {
@@ -410,13 +413,14 @@ export function createDeploymentTargetRoleSourceAdmissionForHost(admission: Depl
         if (receipt.content.sourceIntent?.kind === 'repositoryRef') {
             throw createActionExecuteFailureError({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' });
         }
+        const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
+            serverId: host.serverId, environmentId: environment.environment.id });
         const source = await readDeploymentSourceIntentForHost({ request: { environment, sourceIntent: receipt.content.sourceIntent,
-            context, requireWorkspace: true }, host: { credentials: host.credentials, serverId: host.serverId,
+            context, requireWorkspace: true, retainFolderExport: true,
+            folderTargetPluginId: sourceLink?.kind === 'plugin' ? sourceLink.contribution.pluginId : undefined }, host: { credentials: host.credentials, serverId: host.serverId,
             serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: controller.machineId,
             resolveRequesterIdentity: host.resolveRequesterIdentity,
             signal, assertAuthority: assertCurrent } });
-        const identity = await resolveOwnServerDeploymentIdentityForHost({ happierHomeDir: configuration.happyHomeDir,
-            serverId: host.serverId, environmentId: environment.environment.id });
         return { environmentId: environment.environment.id, environmentInstanceId: identity.environmentInstanceId,
             deploymentId: receipt.deployment.id, machineId: controller.machineId, installationId: controller.installationId,
             deploymentRoot: identity.deploymentRoot, artifactDirectory: join(configuration.happyHomeDir, 'tmp', 'deployment-source'),

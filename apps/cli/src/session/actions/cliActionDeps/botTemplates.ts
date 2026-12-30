@@ -140,18 +140,23 @@ export function createCliBotTemplateActionDeps(
       },
       isSameServerId: (left, right) => host.isSameActionHomeId(left) && host.isSameActionHomeId(right),
       recipient: { content: host.content,
+        allocateLibraryArtifactId: (caller, source) => {
+          const { store, authorizationHeaders } = requireArtifactAccess(caller);
+          return store.allocateLibraryArtifactId(source, { signal: caller.signal, authorizationHeaders });
+        },
         reportAcceptedVersion: async (input, reportContext) => {
           const { store, authorizationHeaders } = requireArtifactAccess(reportContext);
           await store.reportTemplateAcceptedVersion(input, reportContext.signal, { authorizationHeaders });
-        }, readSession: readOwnedSession, writeInstance: async (ref, instance, instanceContext) => {
+        }, readSession: readOwnedSession, writeInstance: async (ref, instance, instanceContext, settings) => {
         const credentials = params.credentials ?? refuse('not_authenticated');
         const { createSessionStateFieldMetadataUpdater } = await import('@happier-dev/agents/session/state/metadataWriters');
         const updater = createSessionStateFieldMetadataUpdater('intent.templateInstance', instance, undefined, null);
+        const { seedSessionBotSettingsV1 } = await import('@happier-dev/protocol/sessions/identity/sessionBotV1');
         const { updateSessionMetadataForTarget } = await import('@/session/services/updateSessionMetadataForTarget');
         const result = await updateSessionMetadataForTarget({ credentials, idOrPrefix: ref.sessionId,
           expectedSessionId: ref.sessionId,
           resolveAuthorizationHeaders: await metadataHeaders(instanceContext, 'template.instantiate'),
-          updater: (metadata, mutation) => updater(metadata, mutation?.metadataRevision),
+          updater: (metadata, mutation) => seedSessionBotSettingsV1(updater(metadata, mutation?.metadataRevision), settings),
           currentness: { signal: instanceContext.signal },
         });
         if (!result.ok) refuse(result.code);

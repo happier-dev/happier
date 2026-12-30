@@ -18,12 +18,14 @@ import { TEAM_OAUTH_INVITATION_HEADER_V1 } from '@happier-dev/protocol/auth/exte
 import { HOSTED_TERMS_OPT_IN_CONTEXTS_HEADER } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1 } from '@happier-dev/protocol/discussions/participants';
 import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { log } from "@/utils/logging/log";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
 import { onShutdown } from "@/utils/process/shutdown";
 import { Fastify } from "./types";
 import { installHomeIrohIngress } from './irohIngress';
+import { resolveConfiguredApiListenPort } from '@/app/runtime/startupReceipt';
 import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
 import { authRoutes } from "./routes/auth/authRoutes";
 import { pushRoutes } from "./routes/push/pushRoutes";
@@ -50,6 +52,7 @@ import { registerCloudScheduledSocialPostRoutes } from '@/app/growth/cloudSchedu
 import { startHostedGrowthMediaDelivery } from "@/app/growth/hostedGrowthMediaDelivery";
 import { projectSourceRoutes } from "./routes/projects/projectSourceRoutes";
 import { registerDeploymentRoutes } from "./routes/deployments/deploymentRoutes";
+import { registerHomeBrokerRoutes } from "./routes/deployments/registerHomeBrokerRoutes";
 import { registerBackupVaultRoutes } from "@/app/backupVault/routes";
 import { registerHomeEconomicsRoutes } from '@/app/economics/homeEconomicsRoutes';
 import { registerProviderOfferRoutes } from '@/app/providerOffers/providerOfferRoutes';
@@ -153,6 +156,7 @@ export const API_CORS_ALLOWED_HEADERS = [
     EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     EXTERNAL_ACTION_REVIEWED_CHILD_HEADER,
     ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
+    DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1,
     MACHINE_ACCESS_CLASS_READ_HEADER_V1,
     savedSecretMaterialsPredecessorReadV1.headerName,
     'idempotency-key',
@@ -174,6 +178,7 @@ export const API_CORS_EXPOSED_HEADERS = [
     CHANGES_AFTER_CURSOR_HTTP_HEADER,
     'server-timing',
     'x-happier-retry-reason',
+    'retry-after',
     'x-happier-sql-stats',
     'x-happier-sql-n1',
     'etag',
@@ -253,7 +258,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
             const env = tx ? await readHomeConfigEnvInTx(tx) : await readHomeConfigEnv();
             if (tx) {
                 return prepared
-                    ? readPreparedHomeCredentialDestination({ env, prepared })
+                    ? readPreparedHomeCredentialDestination({ env, prepared, continuityStore, tx })
                     : undefined;
             }
             return await readHomeConnectionDescriptor({
@@ -310,6 +315,7 @@ export function registerApiRoutes(typed: Fastify, params: Readonly<{
     registerGrowthMediaDeliveryRoute(typed, mediaDelivery.delivery);
     projectSourceRoutes(typed, { resolveSetupLinkTarget: async () => await resolveAuthEmailApplicationLinkTarget() });
     registerDeploymentRoutes(typed, registerHostedAnalyticsRoutes(typed));
+    registerHomeBrokerRoutes(typed);
     registerBackupVaultRoutes(typed, { env: process.env });
     accessKeysRoutes(typed);
     devRoutes(typed);
@@ -417,7 +423,10 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
     // Socket relay services must be available before route composition so
     // server HTTP routes can open PMS relay tunnels without a test-only seam.
     const localServiceRuntimes = createLocalServiceRouteRuntimes(process.env);
-    startSocket(typed, { resolveLocalServicePreviewContext: localServiceRuntimes.preview.resolvePreviewContext });
+    startSocket(typed, {
+        resolveLocalServicePreviewContext: localServiceRuntimes.preview.resolvePreviewContext,
+        homeConnectionDescriptorContinuityStore: params.homeConnectionDescriptorContinuityStore,
+    });
 
     // Home search is I/O-free until an authenticated search demands its visible Session scopes.
     const homeSearchConfig = resolveHomeSearchRuntimeConfig(process.env);
@@ -447,7 +456,7 @@ export async function startApi(params: Readonly<Partial<ServerRoleVoiceMint> & {
     }
 
     // Start HTTP 
-    const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3005;
+    const port = resolveConfiguredApiListenPort(process.env);
     await app.listen({ port, host: resolveApiListenHost(process.env) });
     await irohIngress.listen().catch(() => {
         log({ module: 'iroh', level: 'warn' }, 'Home Iroh ingress unavailable; ordinary HTTP remains available');

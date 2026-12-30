@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { XWING_DRAFT11_SEED_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { EmbedCredentialInputV1Schema, EmbedCredentialRequestV1Schema } from '@happier-dev/protocol/embed';
 import { actionSchemas } from './leads-fixture/contracts.mjs';
@@ -31,18 +32,16 @@ export async function createLivePageBootstrap({ endpoint, issuer, store, userId,
   const lead = store.listLeads(userId).find((entry) => entry.id === leadId);
   if (!lead) throw new Error('lead_forbidden');
   if (!lead.sessionId) throw new Error('lead_session_required');
-  const seed = randomBytes(32);
-  try {
-    const embedPublicKey = encodeBase64(deriveBoxPublicKeyFromSeed(seed), 'base64url');
-    const credential = EmbedCredentialInputV1Schema.parse(await issuer.issue(userId, {
-      sessionId: lead.sessionId,
-      embedPublicKey,
-      reason: 'open',
-    }));
-    return { endpoint, sessionId: lead.sessionId, token: credential.token };
-  } finally {
-    seed.fill(0);
-  }
+  const seed = randomBytes(XWING_DRAFT11_SEED_BYTES);
+  const recipient = await createXWingDraft11Recipient(seed).finally(() => seed.fill(0));
+  const embedPublicKey = encodeBase64(recipient.publicKey, 'base64url');
+  recipient.secretKey.fill(0);
+  const credential = EmbedCredentialInputV1Schema.parse(await issuer.issue(userId, {
+    sessionId: lead.sessionId,
+    embedPublicKey,
+    reason: 'open',
+  }));
+  return { endpoint, sessionId: lead.sessionId, token: credential.token };
 }
 
 /** CRM records are dev-only memory; host reloads retain them, server restarts reset them. */

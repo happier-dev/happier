@@ -26,6 +26,7 @@ import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/t
 import { createArtifactListHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { Modal } from '@/modal';
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
@@ -72,7 +73,7 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
             builder: { roleId: 'builder', engine: { agentTargetKey: builderEngine } },
         } },
     }] } : {});
-    const state: { refusePresets: boolean; holdPresets?: Promise<void>; onArtifactCreate?: (id: unknown) => Promise<Response | undefined> } = { refusePresets: false };
+    const state: { refusePresets: boolean; refuseCrew?: boolean; holdPresets?: Promise<void>; onArtifactCreate?: (id: unknown) => Promise<Response | undefined> } = { refusePresets: false };
     const served = await serveActionHomes({
         homes: [
             { key: 'home', serverUrl: 'https://crew-setup.test', accountId: 'owner', currentAccount: true },
@@ -108,6 +109,9 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
                 if (request.method === 'GET' && request.path === '/v1/artifacts') return createArtifactListHttpResponse(request.url, []);
                 return undefined;
             }
+            if (state.refuseCrew && request.method === 'POST' && request.path === '/v1/artifacts/delivery') {
+                return Response.json({ error: 'forbidden' }, { status: 403 });
+            }
             if (request.method === 'POST' && request.path === '/v1/artifacts') {
                 const refused = await state.onArtifactCreate?.(Object(request.body).id);
                 if (refused) return refused;
@@ -129,10 +133,22 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
     const banner = (id: string) => screen.findAllByType(AttentionBanner).find(entry => entry.props.testID === id);
     const row = (rowId: string) => [stored().lead, ...stored().members].find(candidate => candidate?.rowId === rowId);
     const setupLabel = (rowId: string) => find(`crew.row.${rowId}.setup.trigger`)?.props.accessibilityLabel as string | undefined;
+    const openBuildMenu = async () => {
+        await vi.waitFor(() => expect(find('crew.row.build.menu')).toBeTruthy());
+        const readMenu = () => screen.findAllByType(DropdownMenu).map(node => node.props as DropdownMenuProps).find(props => {
+            if (typeof props.trigger !== 'function') return false;
+            const trigger = props.trigger({ open: false, toggle: () => {}, openMenu: () => {}, closeMenu: () => {}, selectedItem: null });
+            return React.isValidElement<{ testID?: string }>(trigger) && trigger.props.testID === 'crew.row.build.menu';
+        });
+        const closedMenu = readMenu();
+        if (!closedMenu) throw new Error('Crew row menu is missing');
+        await act(async () => { closedMenu.onOpenChange(true); });
+        return readMenu()!;
+    };
     const agentRows = (): readonly AgentInputChipPickerOption[] => screen.findAllByType(AgentInputChipPickerPopover)
         .flatMap(picker => picker.props.open ? picker.props.options : []);
     return {
-        presets, state, serverId: served.homes.home!.id, text: () => screen.getTextContent(), find, banner, press,
+        openBuildMenu, presets, state, serverId: served.homes.home!.id, text: () => screen.getTextContent(), find, banner, press,
         agentChoices: () => agentRows().filter(option => !option.disabled).map(option => option.id), agentRows, row, setupLabel, stored,
         presetWrites: () => served.requests
             .filter(request => request.method === 'POST' && request.path === PROFILE_RECORDS_ROUTE_V1)
@@ -149,18 +165,9 @@ async function openCrew({ background = false, saved = [], gonePreset, goneCrew, 
             screen = await mount();
         },
         async saveBuildAsRole() {
-            await vi.waitFor(() => expect(find('crew.row.build.menu')).toBeTruthy());
-            const readMenu = () => screen.findAllByType(DropdownMenu).map(node => node.props as DropdownMenuProps).find(props => {
-                if (typeof props.trigger !== 'function') return false;
-                const trigger = props.trigger({ open: false, toggle: () => {}, openMenu: () => {}, closeMenu: () => {}, selectedItem: null });
-                return React.isValidElement<{ testID?: string }>(trigger) && trigger.props.testID === 'crew.row.build.menu';
-            });
-            const closedMenu = readMenu();
-            if (!closedMenu) throw new Error('Crew row menu is missing');
-            await act(async () => { closedMenu.onOpenChange(true); });
-            const menu = readMenu();
-            const action = menu?.items.find(item => item.id === 'save-role');
-            if (!menu || !action) throw new Error('Save as a role menu is missing');
+            const menu = await openBuildMenu();
+            const action = menu.items.find(item => item.id === 'save-role');
+            if (!action) throw new Error('Save as a role menu is missing');
             await act(async () => { menu.onSelect(action.id); });
             await vi.waitFor(() => expect(row('build')?.roleId).not.toBe('builder'));
             const roleId = row('build')!.roleId!;
@@ -190,7 +197,7 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
     f.state.refusePresets = true;
     await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.banner('crew.row.build.failure')?.props).toMatchObject({ title: t('crews.saveFailed'), details: ['profile_revision_conflict'] }));
-    expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: { kind: 'managed' } } });
+    expect(f.row('build')).not.toHaveProperty('setup');
 
     f.state.refusePresets = false;
     await f.press('crew.row.build.setup.custom.use');
@@ -212,6 +219,48 @@ it('saves a Custom agent as a preset, uses it in the row, and offers it again fr
     expect(f.setupLabel('build')).toBe('Setup: Careful builder');
 });
 
+it('saves a row\u2019s Custom agent as a preset from the row\u2019s menu, and keeps the typed name with the reason when refused', async () => {
+    const f = await openCrew();
+    // Only a Custom agent is this row's own; the other Setups already have a name.
+    expect((await f.openBuildMenu()).items.map(item => item.id)).not.toContain('save-preset');
+    await f.seedBuildSetup({ kind: 'custom', setup: { ...EMPTY_SESSION_SETUP, placement: { kind: 'managed' } } });
+    let prompt: NonNullable<Parameters<typeof Modal.prompt>[2]> | undefined;
+    // The modal host is the presentation boundary; the row's own handler runs through its options.
+    const shown = vi.spyOn(Modal, 'prompt').mockImplementation(async (_title, _message, options) => { prompt = options; return null; });
+    onTestFinished(() => shown.mockRestore());
+    const menu = await f.openBuildMenu();
+    expect(menu.items.find(item => item.id === 'save-preset')?.title).toBe(t('crews.saveAsPreset'));
+    await act(async () => { menu.onSelect('save-preset'); });
+    const confirm = async (name: string) => {
+        let reason: string | null = null;
+        await act(async () => { await prompt!.beforeConfirm!(name).catch((error: unknown) => { reason = prompt!.describeFailure!(error); }); });
+        return reason;
+    };
+
+    expect(await confirm('  ')).toBe(t('profiles.nameRequired'));
+    expect(f.presetWrites()).toEqual([]);
+    f.state.refusePresets = true;
+    expect(await confirm('Careful builder')).toBe(t('crews.saveFailed'));
+    expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: { kind: 'managed' } } });
+    expect(f.crewWrites()).toBe(0);
+
+    // Once the Preset is saved the name is done; what the Crew refused is the row's to say and to try again.
+    f.state.refusePresets = false;
+    f.state.refuseCrew = true;
+    expect(await confirm(' Careful builder ')).toBeNull();
+    expect(f.banner('crew.row.build.failure')).toBeDefined();
+    expect(f.row('build')?.setup).toMatchObject({ kind: 'custom' });
+    f.state.refuseCrew = false;
+    const refusedWrites = f.crewWrites();
+    await f.press('crew.row.build.failure.action');
+    await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'preset' }));
+    expect(f.row('build')?.setup).toEqual({ kind: 'preset', presetId: f.presets[0]?.id, presetName: 'Careful builder' });
+    expect(f.presets).toHaveLength(1);
+    expect(f.presets[0]?.content).toMatchObject({ v: { definition: { profile: { name: 'Careful builder', placement: { kind: 'managed' } } } } });
+    expect(f.crewWrites()).toBe(refusedWrites + 1);
+    expect((await f.openBuildMenu()).items.map(item => item.id)).not.toContain('save-preset');
+});
+
 it('sets a Crew row placement without saving the reader’s personal Role engine', async () => {
     const builderEngine = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
     const f = await openCrew({ builderEngine });
@@ -220,6 +269,8 @@ it('sets a Crew row placement without saving the reader’s personal Role engine
     await f.press('crew.row.build.setup.custom.open');
     await f.press('crew.row.build.setup.custom.placement');
     await f.press('crew.row.build.setup.custom.placement.menu:managed');
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('newSession.folder.noFolder')));
+    await f.press('crew.row.build.setup.custom.use');
 
     await vi.waitFor(() => {
         const setup = f.row('build')?.setup;
@@ -240,7 +291,7 @@ it.each([{ refused: false }, { refused: true }])('finishes saving a Custom agent
     f.state.refusePresets = refused;
     await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.presetWrites()).toHaveLength(1));
-    await f.press('crew.row.build');
+    await f.press('crew.row.build.close');
     expect(f.find('crew.row.build.setup.custom')).toBeFalsy();
     release();
     if (refused) {
@@ -275,12 +326,19 @@ it('saves the Custom agent on the Crew Home while another Account is focused', a
     expect(f.setupLabel('build')).toBe('Setup: Crew Home only');
 });
 
-it('applies a Custom agent to the row as each choice is made, and writes nothing before one', async () => {
+it('gives the row a Custom agent on Use here, and leaves it alone on Cancel or without a choice', async () => {
     const f = await openCrew();
     await f.openRow('build');
     await f.press('crew.row.build.setup.trigger');
     await f.press('crew.row.build.setup.custom.open');
-    await f.press('crew.row.build.setup.custom.done');
+    await f.press('crew.row.build.setup.custom.use');
+    expect(f.find('crew.row.build.setup.custom')).toBeFalsy();
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    await f.press('crew.row.build.setup.custom.placement');
+    await f.press('crew.row.build.setup.custom.placement.menu:automatic');
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('profiles.launchPlacement.automatic')));
+    await f.press('crew.row.build.setup.custom.cancel');
     expect(f.crewWrites()).toBe(0);
 
     await f.press('crew.row.build.setup.trigger');
@@ -289,8 +347,8 @@ it('applies a Custom agent to the row as each choice is made, and writes nothing
     await f.press('crew.row.build.setup.custom.placement.menu:automatic');
     // A menu applies its choice one frame after it closes; the chip says when it has.
     await vi.waitFor(() => expect(f.find('crew.row.build.setup.custom.placement')?.props.accessibilityLabel).toContain(t('profiles.launchPlacement.automatic')));
+    await f.press('crew.row.build.setup.custom.use');
     await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'custom', setup: { placement: 'automatic' } }), { timeout: 10_000 });
-    await f.press('crew.row.build.setup.custom.done');
     expect(f.crewWrites()).toBe(1);
     expect(f.presets).toEqual([]);
     await f.reopen();
@@ -389,25 +447,65 @@ it('offers a crew only where the row can lead it', async () => {
     }
 });
 
-it('keeps the crew readable, says it is offline, and takes edits again when the Home is back', async () => {
+it('chooses a row\u2019s setup in the shared picker: search, a chip for each kind, and Add an agent', async () => {
+    const saved = ['Careful builder', 'Quick fix'].map(name => ProfileRowV1Schema.parse({ id: name, revision: 1, content: { t: 'plain', v: {
+        v: 1, id: name, definition: { kind: 'inline', profile: LaunchProfileV2Schema.parse({ v: 3, id: name, name, createdAt: 0, updatedAt: 0 }) },
+        enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+    } } }));
+    const f = await openCrew({ saved });
+    await f.openRow('build');
+    await f.press('crew.row.build.setup.trigger');
+    const preset = (name: string) => `crew.row.build.setup:preset:${name}`;
+    await vi.waitFor(() => expect(f.find(preset('Quick fix'))).toBeTruthy());
+    await vi.waitFor(() => expect(f.find('crew.row.build.setup:crew:website')).toBeTruthy());
+
+    await f.press('contextual-start-who-filter:crew');
+    expect(f.find('crew.row.build.setup:crew:website')).toBeTruthy();
+    expect(f.find(preset('Quick fix'))).toBeFalsy();
+    await f.press('contextual-start-who-filter:all');
+
+    await f.type('contextual-start-who:header:input', 'careful');
+    await vi.waitFor(() => expect(f.find(preset('Quick fix'))).toBeFalsy());
+    await f.press(preset('Careful builder'));
+    await vi.waitFor(() => expect(f.row('build')?.setup).toMatchObject({ kind: 'preset', presetName: 'Careful builder' }));
+    expect(f.find('contextual-start-composer')).toBeFalsy();
+
+    await f.press('crew.row.build.setup.trigger');
+    await f.press('crew.row.build.setup.custom.open');
+    expect(f.find('contextual-start-composer')).toBeFalsy();
+    expect(f.find('crew.row.build.setup.custom')).toBeTruthy();
+});
+
+it.each([
+    [null, 'memoryContext.memory.offlineHeld'],
+    ['server_restarting', 'homeGovernance.runtime.waitingForHome'],
+] as const)('keeps the crew readable during a Home interruption (%s) and takes edits again when the Home is back', async (reason, noticeKey) => {
     const f = await openCrew();
     await f.openRow('build');
     await f.type('crew.name', 'Delivery team');
     // The realtime store's own connectivity write, as the endpoint supervisor reports it.
-    const connect = (status: 'offline' | 'online') => act(async () => storage.getState().setEndpointConnectivity({
-        status, reason: null, attempt: 1, nextRetryAt: null, lastConnectedAt: 1_000, lastDisconnectedAt: 2_000, lastErrorMessage: null,
+    const connect = (status: 'offline' | 'connecting' | 'online') => act(async () => storage.getState().setEndpointConnectivity({
+        status, reason: status === 'online' ? null : reason, attempt: 1, nextRetryAt: null, lastConnectedAt: 1_000, lastDisconnectedAt: 2_000, lastErrorMessage: null,
     }));
     onTestFinished(() => storage.getState().resetEndpointConnectivity());
 
-    // The Home's own first check reports later than the page opens, and would overwrite this.
-    await vi.waitFor(() => expect(storage.getState().endpointStatus).toBe('online'));
-    await connect('offline');
-    await vi.waitFor(() => expect(f.find('crew.offline')).toBeTruthy());
+    // The Home's own late checks still report `online` while the page settles, so the outage is reported until it shows.
+    await vi.waitFor(async () => {
+        await connect('offline');
+        expect(f.find('crew.offline')).toBeTruthy();
+    });
+    expect(f.text()).toContain(t(noticeKey));
     expect(f.find('crew.row.build')).toBeTruthy();
     expect(f.find('crew.name')).toBeFalsy();
     expect(f.find('crew.row.build.setup.trigger')).toBeFalsy();
     expect(f.find('crew.start')?.props.disabled).toBe(true);
     expect(f.crewWrites()).toBe(0);
+
+    if (reason === 'server_restarting') {
+        await connect('connecting');
+        expect(f.text()).toContain(t(noticeKey));
+        expect(f.find('crew.name')).toBeFalsy();
+    }
 
     await connect('online');
     await vi.waitFor(() => expect(f.find('crew.name')?.props.value).toBe('Delivery team'));
@@ -420,7 +518,7 @@ it('saves the Roles a copied crew brings side by side, and after a refusal sends
     const recipient = readCurrentServerCredentialAccountScopeLifetime(f.serverId)!;
     const role = (name: string) => RoleArtifactV1Schema.parse({ name, instructions: roleInstructionsFromTextV1(name), runsAs: { kind: 'session' },
         workspaceWrites: 'allow', secondOpinion: 'off', enabled: true });
-    const draft = preparePortableCrewDraft({ v: 1, presets: [], roles: ['One', 'Two', 'Three'].map(role), crew: { name: 'Release', members: [1, 2, 3].map(at => (
+    const draft = await preparePortableCrewDraft({ v: 1, presets: [], roles: ['One', 'Two', 'Three'].map(role), crew: { name: 'Release', members: [1, 2, 3].map(at => (
         { rowId: `row-${at}`, as: 'session' as const, roleId: `role-${at}`, job: 'Help' })) } }, recipient.scope);
     const [one, two, three] = draft.roles.map(entry => entry.roleId);
     const sent: unknown[] = [];
@@ -445,7 +543,7 @@ it('lets a row take the preset a copied crew brings, and names its engine before
     const f = await openCrew();
     const recipient = readCurrentServerCredentialAccountScopeLifetime(f.serverId)!;
     const targetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'claude', sourceKind: 'built_in' });
-    const draft = preparePortableCrewDraft({ v: 1, roles: [], presets: [LaunchProfileV2Schema.parse({
+    const draft = await preparePortableCrewDraft({ v: 1, roles: [], presets: [LaunchProfileV2Schema.parse({
         v: 3, id: 'preset-1', name: 'Careful release', placement: 'automatic', createdAt: 0, updatedAt: 0,
         preferredAgentTargetKey: targetKey,
         preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'copied-engine' } },
@@ -463,7 +561,11 @@ it('lets a row take the preset a copied crew brings, and names its engine before
         await vi.waitFor(() => expect(screen.findByTestId(id)).toBeTruthy());
         await screen.pressByTestIdAsync(id);
     };
-    const meta = () => String(screen.findAllByType(Item).find(item => item.props.testID === row)?.props.titleMeta ?? '');
+    // Closed the facts end the title's line; open, where the title is the name's field, they stand beside it.
+    const meta = () => {
+        const heading = screen.findAllByType(Item).find(item => item.props.testID === row)?.props;
+        return String(heading?.titleMeta ?? heading?.detail ?? '');
+    };
     const field = () => String(screen.findByTestId(`${row}.setup.trigger`)?.props.accessibilityLabel ?? '');
 
     await press(row);

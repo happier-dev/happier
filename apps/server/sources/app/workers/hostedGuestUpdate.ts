@@ -3,14 +3,13 @@ import { PUBLIC_RELEASE_RING_IDS } from '@happier-dev/release-runtime/releaseRin
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { compareHomeGuestCliV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
-import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
 import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
 import { assertManagedGuestCliUpdateHome, normalizeRemoteFirstPartyHomeDir } from '@happier-dev/cli-common/machines/managed/reconcile';
 import { DEDICATED_DAEMON_INSTALL_HOME, resolveManagedGuestCliBuildIdentity, resolveRemoteFirstPartyInstallLayout } from '@happier-dev/cli-common/systemTasks/nativeRemoteSshBootstrap';
-import { readHostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
+import { readHostedCredentialRef, readStoredManagedRetention } from '@/app/machines/managed/managedMachineProjection';
 import { readManagedAdmissionState, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { readServerGuestCliIdentity, readServerReleaseVersion } from '@/app/runtime/serverRelease';
 import { db } from '@/storage/db';
@@ -117,7 +116,7 @@ async function withHostedGuest<T>(row: HostedGuestRow, io: HostedGuestIO, cli: '
     // This also asks the new Happier for this computer's identity, so one that does not run here never replaces the daemon.
     const { nativeExecutor: executor, service, close } = await runManagedMachineProviderSandboxProvision({
         plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: row.id, choices,
-        retention: RetentionV1Schema.parse(row.retention), signal: io.signal, fetch: io.fetch, requestId: row.admittedActionRequestId, ...policy,
+        retention: readStoredManagedRetention(row.retention), signal: io.signal, fetch: io.fetch, requestId: row.admittedActionRequestId, ...policy,
         retainedResult: nativeResult, reportResult: async () => {},
         guest: { preset: { ...preset, launch }, guestCli: { ...guestCli, channel: installedChannel },
             ...(installed ? { installed: true as const } : {}),

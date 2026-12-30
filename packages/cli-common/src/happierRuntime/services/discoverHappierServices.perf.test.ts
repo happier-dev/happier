@@ -249,7 +249,8 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                         if (cmd === 'powershell.exe') {
                             if (!args.some((arg) => arg.includes('.GetFolder('))) {
                                 statusQueries.push([...args]);
-                                return JSON.stringify({ exists: true, enabled: true, stateValue: 4 });
+                                return JSON.stringify(['happier-daemon.default', 'happier-daemon.missing-wrapper', 'happier-server-stable']
+                                    .map((taskName) => ({ taskName, status: { exists: true, enabled: true, stateValue: 4 } })));
                             }
                             return JSON.stringify([
                                 '\\Happier\\happier-daemon.default',
@@ -302,7 +303,7 @@ describe('discoverHappierServices performance and multi-platform contracts', () 
                 missingTaskWrapper,
                 verifiedSystemWrapper,
             ].sort());
-            expect(statusQueries).toHaveLength(3);
+            expect(statusQueries).toHaveLength(1);
             expect(statusQueries.some((args) => args.some((arg) => arg.includes('candidate-unregistered')))).toBe(false);
         } finally {
             await rm(root, { recursive: true, force: true });

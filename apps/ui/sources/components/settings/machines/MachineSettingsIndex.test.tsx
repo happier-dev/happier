@@ -68,9 +68,12 @@ installHomeGovernanceBoundaries(home);
 installMachinesSettingsCommonModuleMocks({
   text: async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key, params) =>
-      key === 'settingsOverview.machinesOnlineCount' || key === 'settingsOverview.machinesOfflineCount'
-        ? `${key} ${params?.count}` : key });
+    return createTextModuleMock({ translate: (key, params) => {
+      if (key === 'settingsOverview.asOf') return `${key} ${params?.time}`;
+      if (key === 'allMachines.machinesCount') return `${params?.count} Machines`;
+      return key === 'settingsOverview.machinesOnlineCount' || key === 'settingsOverview.machinesOfflineCount'
+        ? `${key} ${params?.count}` : key;
+    } });
   },
   reactNative: async () => {
     const { createReactNativeWebMock } =
@@ -350,6 +353,24 @@ it.each(['index', 'rail'] as const)('refreshes a retained offline %s roster row 
   expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOnline');
 });
 
+it('announces that an offline Machine needs pairing again in the fleet row', async () => {
+  const { t } = await import('@/text');
+  const box = machine('studio', 'Studio', 'studio.local');
+  await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle',
+    machines: [{ ...box, active: false, pairingRequired: true }] }]);
+  const tree = await renderPage();
+  const row = () => tree.findAll(node => node.props.testID === 'machines.index.row.machine:srv_a:studio'
+    && typeof node.props.onPress === 'function')[0]!;
+
+  expect(row().props.accessibilityLabel).toContain(t('machineDetailPage.pairAgain.signedOut'));
+
+  await act(async () => {
+    storage.getState().applyMachines([{ ...box, active: false }], false, { sourceServerId: 'srv_a' });
+  });
+  expect(row().props.accessibilityLabel).toContain('settingsOverview.machineOffline');
+  expect(row().props.accessibilityLabel).not.toContain(t('machineDetailPage.pairAgain.signedOut'));
+});
+
 it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns, named on the group heading; offline rows keep their status line alone (INVENTORY Q4)', async () => {
   const ReactNative = await import('react-native');
   const dimensions = vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 3, fontScale: 1 });
@@ -378,6 +399,101 @@ it('gives a phone index row the popover\'s aligned CPU, Memory and Disk columns,
   } finally {
     dimensions.mockRestore();
   }
+});
+
+it.each([
+  { layout: 'unfocused split pane', width: 720, phone: false },
+  { layout: 'phone stack', width: 390, phone: true },
+])('reads all visible CPU figures in a $layout only while the page is shown', async ({ width, phone }) => {
+  const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+  const { RouteModalPortalScope } = await import('@/components/navigation/RouteModalPortalScope');
+  const { MachineSummaryStrip } = await import('@/components/machines/summary/MachineSummaryStrip');
+  const { Dimensions } = await import('react-native');
+  const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 900, fontScale: 1, scale: 1 });
+  const { uiMachineSummaryMetrics, machinesIndexViewV1 } = storage.getState().localSettings;
+  const fleet = [
+    { serverId: 'srv_a', id: 'CPU-A', busyPct: 12 },
+    { serverId: 'srv_a', id: 'CPU-B', busyPct: 92 },
+    { serverId: 'srv_b', id: 'CPU-Birch', busyPct: 41 },
+  ];
+  const inventory = (serverId: string) => fleet.filter(entry => entry.serverId === serverId)
+    .map(entry => machine(entry.id, entry.id, `${entry.id}.local`));
+  vitalsRpc.mockImplementation(async ({ machineId, method, signal }) => {
+    if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+      return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+    }
+    if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+      const answer = createDeferred<unknown>();
+      signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+      return answer.promise;
+    }
+    return { state: 'reporting', sample: { v: 1, sampledAt: Date.now(), intervalMs: 15_000,
+      cpu: { reported: true, busyPct: fleet.find(entry => entry.id === machineId)?.busyPct ?? 0 },
+      memory: { reported: false, reason: 'unavailable' }, disk: { reported: false, reason: 'unavailable' },
+      network: { reported: false, reason: 'unavailable' } },
+      series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+  });
+  pageViewport.useRealScroller = true;
+  onTestFinished(async () => {
+    pageViewport.useRealScroller = false;
+    dimensions.mockRestore();
+    vitalsRpc.mockReset();
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, machinesIndexViewV1 }));
+  });
+  await setMachines([
+    { serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: inventory('srv_a') },
+    { serverId: 'srv_b', serverName: 'Home B', status: 'idle', machines: inventory('srv_b') },
+  ], { currentAccount: true });
+  await primeFeatures();
+  await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu'], machinesIndexViewV1: 'list' }));
+
+  const destination = { kind: 'settings', params: { pageId: 'machines' } } as const;
+  const navigation = { push: routerPushSpy, replace: routerReplaceSpy, back: () => {} };
+  const page = (visible: boolean) => <DestinationInstanceHost tabId="machines" pathname="/settings/machines" ref={destination}
+    navigation={navigation} phone={phone} stackOwned={phone} focused={phone && visible} visible={visible}>
+    <RouteModalPortalScope><MachinesSettingsView /></RouteModalPortalScope>
+  </DestinationInstanceHost>;
+  const content = { getBoundingClientRect: () => ({ top: 0, left: 0, width, height: 900 }) };
+  const screen = await renderScreen(page(false), {
+    createNodeMock: element => {
+      if (String(element.type) === 'ScrollView') return { getInnerViewRef: () => content };
+      const child: unknown = element.props.children;
+      // The DOM boundary reports an empty, shrink-to-content metric cell at zero width before its first sample.
+      const emptyCell = React.isValidElement<{ layout?: string; availability?: unknown }>(child)
+        && child.type === MachineSummaryStrip && child.props.layout === 'cells' && !child.props.availability;
+      return { getBoundingClientRect: () => ({ top: 100, left: 0, width: emptyCell ? 0 : width, height: 32 }) };
+    },
+  });
+  const metric = ({ serverId, id }: typeof fleet[number]) => screen.tree.findHostByTestId(phone
+    ? `machines.index.columns.machine:${serverId}:${id}` : `machines.index.metric.machine:${serverId}:${id}.cpu`);
+  const reads = () => vitalsRpc.mock.calls.map(([call]) => call).filter(call =>
+    call.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT || call.method === RPC_METHODS.MACHINES_VITALS_GET
+    || call.method === RPC_METHODS.DAEMON_VITALS_WATCH);
+  await act(async () => {
+    const stage = screen.tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+      && typeof node.props.onLayout === 'function')[0]!;
+    const scroller = screen.tree.findAllByType('ScrollView').find(node => typeof node.props.onLayout === 'function')!;
+    const layout = { nativeEvent: { layout: { x: 0, y: 0, width, height: 900 } } };
+    scroller.props.onLayout(layout);
+    stage.props.onLayout(layout);
+  });
+  await flushHookEffects();
+  expect(reads(), phone ? 'covered phone page' : 'hidden workspace tab').toEqual([]);
+
+  await screen.update(page(true));
+  await waitForHomeGovernance(() => {
+    for (const entry of fleet) expect(metric(entry), `CPU shown for ${entry.id}`).toBeTruthy();
+  });
+  await waitForHomeGovernance(() => {
+    const admissions = reads().filter(call => call.method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT)
+      .map(call => `${call.serverId}:${call.machineId}`);
+    expect(admissions.sort(), 'one source admission for each shown Machine').toEqual(fleet.map(({ serverId, id }) => `${serverId}:${id}`));
+    for (const entry of fleet) {
+      const value = metric(entry)?.findAll(node => typeof node.type === 'string' && node.props.children === `${entry.busyPct}%`);
+      expect(value?.length, `CPU figure for ${entry.id}`).toBeGreaterThan(0);
+    }
+  });
+  await screen.unmount();
 });
 
 it('shows a first reading failure once in the Machines column and each index layout until Retry succeeds', async () => {
@@ -1166,6 +1282,72 @@ describe('All machines (the Settings door index)', () => {
     }
   });
 
+  it('keeps only the sampled disk reading and its time when a Grid machine goes offline', async () => {
+    const { machineResourceStore } = await import('@/sync/domains/machines/resources/machineResourceStore');
+    const { resolveMachineResourceKey } = await import('@/sync/domains/machines/resources/machineRpc');
+    const { formatAppDataBytes } = await import('@/utils/datetime/formatAppDataBytes');
+    const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+    const { uiMachineSummaryMetrics, machinesIndexViewV1 } = storage.getState().localSettings;
+    const sampledAt = Date.now() - 60_000;
+    const read = machine('disk-read', 'Disk read', 'read.local');
+    const unread = { ...machine('disk-unread', 'Disk unread', 'unread.local'), active: false, activeAt: 1 };
+    vitalsRpc.mockImplementation(async ({ method, signal }: { method: string; signal?: AbortSignal }) => {
+      if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
+        return { protocolVersion: 1, result: { ok: false, reasonCode: 'stream_unsupported' } };
+      }
+      if (method === RPC_METHODS.DAEMON_VITALS_WATCH) {
+        const answer = createDeferred<unknown>();
+        signal?.addEventListener('abort', () => answer.resolve({ changed: false }), { once: true });
+        return answer.promise;
+      }
+      return { state: 'reporting', sample: { v: 1, sampledAt, intervalMs: 15_000,
+        cpu: { reported: true, busyPct: 20 },
+        memory: { reported: true, totalBytes: 100, availableBytes: 80, usedBytes: 20, pressure: { level: 'calm', source: 'psi' } },
+        disk: { reported: true, homeVolumeId: 'data', volumes: [
+          { id: 'data', label: 'Data', mount: '/data', totalBytes: 1000, availableBytes: 400 },
+        ] }, network: { reported: false, reason: 'unavailable' } },
+        series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } };
+    });
+    onTestFinished(async () => {
+      vitalsRpc.mockReset();
+      await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics, machinesIndexViewV1 }));
+    });
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [read, unread] }], { currentAccount: true });
+    await act(async () => storage.getState().applyLocalSettings({ uiMachineSummaryMetrics: ['cpu', 'memory', 'disk'], machinesIndexViewV1: 'grid' }));
+    const key = await resolveMachineResourceKey({ serverId: 'srv_a', machineId: read.id });
+    expect(key?.expectedAccountId).toBe('account-a');
+    await act(async () => { await machineResourceStore.read({ ...key!, view: 'summary' }); });
+
+    const tree = await renderPage();
+    await act(async () => tree.findAll(node => node.props?.testID === 'machines.index.collection:stage'
+      && typeof node.props?.onLayout === 'function')[0]!.props.onLayout({
+      nativeEvent: { layout: { x: 0, y: 0, width: 1440, height: 900 } },
+    }));
+    const card = (id: string) => tree.findHostByTestId(`machines.index.card.machine:srv_a:${id}`);
+    const words = (id: string) => card(id)?.findAll(node => typeof node.type === 'string'
+      && typeof node.props.children === 'string').map(node => node.props.children);
+    const disk = formatAppDataBytes(400, { kind: 'storage' });
+    const asOf = `settingsOverview.asOf ${formatAsOfTime(sampledAt)}`;
+    await waitForHomeGovernance(() => expect(words(read.id)).toEqual(expect.arrayContaining(['20%', disk])));
+    await act(async () => storage.getState().applyMachineActivityUpdates([
+      { id: read.id, active: false, activeAt: 2 },
+    ], { sourceServerId: 'srv_a' }));
+
+    await waitForHomeGovernance(() => {
+      const row = tree.findAll(node => node.props.testID === `machines.index.row.machine:srv_a:${read.id}`
+        && typeof (node.props.accessibilityLabel ?? node.props['aria-label']) === 'string')[0];
+      expect(row?.props.accessibilityLabel ?? row?.props['aria-label']).toContain('settingsOverview.machineOffline');
+    });
+    await waitForHomeGovernance(() => {
+      expect(words(read.id), 'retained disk figure on the offline card').toContain(disk);
+    });
+    expect(words(read.id)).toContain(asOf);
+    expect(words(read.id)?.filter(word => word === '—')).toHaveLength(2);
+    expect(words(read.id)).not.toContain('20%');
+    expect(words(read.id)).not.toContain(formatAppDataBytes(80, { kind: 'memory' }));
+    expect(words(unread.id)).toEqual([]);
+  });
+
   it('keeps 400-card Grid packing and grouping held during detail and rank-only receipts', async () => {
     const model = await import('../../../../../../packages/plugin-ui/src/presentation/collection/collectionModel');
     const pack = vi.spyOn(model, 'resolveHappierCollectionGridRows');
@@ -1309,6 +1491,49 @@ describe('All machines (the Settings door index)', () => {
     await waitForHomeGovernance(() => expect(inputs).toHaveLength(2));
     expect(inputs[1]).toMatchObject({ managedId: 'mine', intent: 'suspend', when: 'now', expectedRevision: 3 });
     expect(alert).toHaveBeenCalledOnce();
+  });
+
+  it('says in an opened Stop menu on which day the files would go, and nothing where no rule is known', async () => {
+    const text = await import('@/text');
+    const { formatCalendarDate } = await import('@/utils/datetime/cachedIntlFormatters');
+    const translate = vi.spyOn(text, 't').mockImplementation((key: string, params?: unknown) =>
+      params && typeof params === 'object' && 'date' in params ? `${key} ${params.date}` : key);
+    onTestFinished(() => translate.mockRestore());
+    const cloud = (id: string, localId: string): ManagedMachineV1 => {
+      const provider = { pluginId: `happier.machine.${localId}`, localId };
+      return { id, homeId: 'srv_a', custodianAccountId: 'account-a', allocation: 'bound', creationState: 'active',
+        launch: { provider, schemaVersion: 1, name: id, choices: {} },
+        resource: { contributionRef: provider, schemaVersion: 1, value: { nativeId: id } },
+        desired: 'start', desiredWhen: 'now', intentRevision: 3, wakeOnAcceptedMessage: false, retention: { kind: 'until-delete' },
+        observation: { availability: 'present', observedAt: 1, power: 'running' } };
+    };
+    // At the same provider, but the Home pays: as the Home sends it, with the preset that says so.
+    const { launch, resource, ...lifecycle } = cloud('paid', 'boat') as Extract<ManagedMachineV1, { launch: unknown }>;
+    const paid = { machine: { ...lifecycle, preset: { id: 'paid-preset', revision: 1, contentEncryptionMode: 'plain' },
+        hostedLifecycle: { state: 'running', deleteAt: null } },
+      presetContent: { recipientEnvelope: null, content: { t: 'plain', v: { v: 1, name: 'paid', launch,
+        funding: { kind: 'home', size: 'small' }, nativeResult: { kind: 'bound', resource } } } } };
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [machine('studio', 'Studio', 'studio.local')] }],
+      { currentAccount: true });
+    home.answer(homeProfiles.get('srv_a')!, 'POST /v1/machines/managed/actions/list',
+      { body: { machines: [cloud('own', 'boat'), cloud('unruled', 'hetzner'), paid] } });
+    const tree = await renderPage();
+    const trigger = (id: string) => tree.findAll(node => node.props.testID === `machines.index.row.managed:srv_a:${id}`)
+      .flatMap(node => node.findAll(child => child.props.triggerIcon === 'more'))[0]!;
+    // What the shared menu is given to draw, once this row's own menu is open.
+    const stopItem = async (id: string) => {
+      await act(async () => trigger(id).props.onOpenChange(true));
+      const item = tree.findAll(node => Array.isArray(node.props.items) && node.props.open === true && node.props.popoverAccessibilityLabel)
+        .flatMap(node => node.props.items as readonly { id: string; title: string; subtitle?: string }[]).find(row => row.id === 'stop');
+      await act(async () => trigger(id).props.onOpenChange(false));
+      return { title: item?.title, subtitle: item?.subtitle };
+    };
+    const day = (days: number) => `cloudComputers.filesDeletedIfStoppedNow ${formatCalendarDate(Date.now() + days * 86_400_000).replace(/ /g, '\u00a0')}`;
+    // A person's own account follows its provider's rule; a computer the Home pays for follows the Home's.
+    const title = 'managedMachines.actions.stop';
+    expect.soft(await stopItem('own')).toEqual({ title, subtitle: day(14) });
+    expect.soft(await stopItem('paid')).toEqual({ title, subtitle: day(30) });
+    expect.soft(await stopItem('unruled')).toEqual({ title, subtitle: undefined });
   });
 
   it('opens retained pending compute in the same Home without ordinary Machine RPC glyphs', async () => {
@@ -2027,7 +2252,7 @@ describe('Presets in the Machines collection', () => {
     const content = { getBoundingClientRect: () => ({ top: 0, left: 0, width: 360, height: fleet.length * 48 }) };
     const screen = await renderScreen(<MachineCollectionRail />, {
       createNodeMock: element => {
-        if (element.type === 'ScrollView') return { getInnerViewRef: () => content };
+        if (String(element.type) === 'ScrollView') return { getInnerViewRef: () => content };
         const testID: unknown = element.props.testID;
         if (testID === 'settings.machines.row.srv_a.fleet-199') return { scrollIntoView: reveal };
         if (typeof testID === 'string' && testID.startsWith('settings.machines.rail.row-window.')) {
@@ -2124,6 +2349,31 @@ describe('Presets in the Machines collection', () => {
     expect(row()).toBeDefined();
     await act(async () => refreshReply.resolve());
     await screen.unmount();
+  });
+
+  it('leaves preset usage unknown while the host inventory is unreadable', async () => {
+    const { MachinePresetsIndex, MachinePresetsPage } = await import('./presets/MachinePresetsIndex');
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [] }]);
+    const profileId = homeProfiles.get('srv_a')!;
+    home.answer(profileId, '/v1/machines/presets/list', { body: { kind: 'listed', presets: [
+      createPlainManagedMachinePresetFixture({
+        id: 'build', homeId: 'srv_a', revision: 1, owner: { kind: 'account', accountId: 'account-a' },
+        name: 'Build recipe',
+        launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build box', choices: {} },
+      }),
+    ] } });
+    const screen = await renderScreen(<MachinePresetsIndex />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('preset-table.row.preset:srv_a:build')).toBeTruthy());
+      await act(async () => { await vi.waitFor(() => expect(home.requests.some(request =>
+        request.path === '/v1/machines/managed/actions/list')).toBe(true)); });
+      const inUse = () => screen.tree.findByType(MachinePresetsPage).props.inUseByKey?.get('preset:srv_a:build');
+      await waitForHomeGovernance(() => expect(inUse()).toBe(0));
+      await act(async () => storage.setState({ machineListStatusByServerId: { srv_a: 'loading' } }));
+      expect(inUse()).toBeUndefined();
+      await act(async () => storage.setState({ machineListStatusByServerId: { srv_a: 'idle' } }));
+      await waitForHomeGovernance(() => expect(inUse()).toBe(0));
+    } finally { await screen.unmount(); }
   });
 
   it('explains Duplicate save refusals and Archive revision conflicts from the Home', async () => {

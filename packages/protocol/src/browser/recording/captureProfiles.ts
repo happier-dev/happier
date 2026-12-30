@@ -264,7 +264,9 @@ export function resolveBrowserRecordingAvailability(
         return createUnavailableReason(
           'browser_recording_adapter_unavailable',
           'captureUnavailable',
-          'Browser recording is unavailable for this adapter.',
+          input.adapterKind === 'chromiumSidecar'
+            ? 'No managed Browser that can record is running. If its page is still opening, start the recording again once the page answers.'
+            : 'Browser recording is unavailable for this adapter.',
         );
       case 'capture':
       case 'engine':

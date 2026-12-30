@@ -1,14 +1,13 @@
 import * as React from 'react';
-import { useShallow } from 'zustand/react/shallow';
 
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import type { SelectionListStep } from '@/components/ui/selectionList';
 import { selectLocalServiceLaunchTargets, useLocalServiceLauncherState } from '@/sync/domains/local/services/launch';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useSessionDisplayNameProjections } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
-import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { projectSessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
 import { useSessionTerminalDescribeContext, useSessionTerminalTabDescriptors } from '../presentation/useSessionTerminalPresentation';
 import { readShownTerminals, selectOtherSessionTerminals, selectOwnUnshownTerminals, useListedMachineTerminals } from '../listedMachineTerminals';
@@ -46,18 +45,15 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
     const machineTarget = useSessionMachineTarget(sessionId || null, serverId);
     const machineId = machineTarget?.machineId ?? null;
 
-    const listed = useListedMachineTerminals({ active, machineId, serverId });
+    const { listed, canOpenNewShell } = useListedMachineTerminals({ active, machineId, serverId, sessionId });
     const shownTerminals = React.useMemo(() => readShownTerminals(sessionId, scopeId, workspace.tabs), [scopeId, sessionId, workspace.tabs]);
     const foreign = React.useMemo(() => selectOtherSessionTerminals({ listed, sessionId, shownTerminals }), [listed, shownTerminals, sessionId]);
     const ownUnshown = React.useMemo(() => selectOwnUnshownTerminals({ listed, sessionId, shownTerminals }), [listed, shownTerminals, sessionId]);
     const listedKeys = React.useMemo(() => [...foreign, ...ownUnshown].map((entry) => entry.terminalKey), [foreign, ownUnshown]);
     const listedSummaries = useTerminalSurfaceSummaries(listedKeys);
-    const foreignSessionIds = React.useMemo(() => [...new Set(foreign.map((entry) => entry.sessionId!))], [foreign]);
-    const sessionNamesScope = React.useMemo(() => ({ sessions: foreignSessionIds }), [foreignSessionIds]);
-    const sessionNames: Record<string, string> = useStorage(useShallow((state): Record<string, string> => Object.fromEntries(foreignSessionIds.map((id) => {
-        const session = (state.sessions as Record<string, Parameters<typeof getSessionName>[0] | undefined>)[id];
-        return [id, session ? getSessionName(session, serverId) : t('sessionsList.sessionFallbackLabel')];
-    }))), sessionNamesScope);
+    const foreignAddresses = React.useMemo(() => [...new Set(foreign.map((entry) => entry.sessionId!))]
+        .map((sessionId) => ({ sessionId, serverId })), [foreign, serverId]);
+    const sessionNames = useSessionDisplayNameProjections(foreignAddresses, projectSessionDisplayTitle);
 
     // Package scripts are offered only for a typed query, so an empty Jump never reads the launcher.
     const wantsScripts = active && input.query.trim().length > 0;
@@ -69,10 +65,12 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
 
     const model = React.useMemo(() => {
         const summaryByKey = new Map(listedKeys.map((key, index) => [key, listedSummaries[index] ?? null]));
+        const namesBySession = new Map(foreignAddresses.map(({ sessionId }, index) => [sessionId, sessionNames[index]]));
         return buildTerminalJumpModel({
             tabs,
             workspaceTabs: workspace.tabs,
             activeTabId: workspace.activeTabId,
+            canOpenNewShell,
             sessionId,
             shownTerminals,
             machineId,
@@ -80,10 +78,10 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
             basePath: machineTarget?.basePath ?? null,
             listed,
             readSummary: (key) => summaryByKey.get(key) ?? null,
-            readSessionName: (id) => sessionNames[id] ?? t('sessionsList.sessionFallbackLabel'),
+            readSessionName: (id) => namesBySession.get(id) ?? t('sessionsList.sessionFallbackLabel'),
             scripts,
         }, input.query);
-    }, [context.sessionMachineName, input.query, listed, listedKeys, listedSummaries, machineId, machineTarget?.basePath, scripts, sessionId, shownTerminals, sessionNames, tabs, workspace.activeTabId, workspace.tabs]);
+    }, [canOpenNewShell, context.sessionMachineName, foreignAddresses, input.query, listed, listedKeys, listedSummaries, machineId, machineTarget?.basePath, scripts, sessionId, shownTerminals, sessionNames, tabs, workspace.activeTabId, workspace.tabs]);
 
     const actionExecute = React.useMemo(() => createFrontDoorActionExecute(), []);
     const activate = React.useCallback(async (optionId: string, placement: 'bottom' | 'details' = 'bottom') => {

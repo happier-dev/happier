@@ -186,6 +186,24 @@ describe('R11 navigation', () => {
       expect(container.querySelector('#wl-title')?.textContent).toBe('Email confirmed.');
       expect(modal.querySelector('.wl-primary')).toBeNull();
     });
+    const close = modal.querySelector('[aria-label="Close"]');
+    expect(close).toBeInstanceOf(HTMLButtonElement);
+    const forwardTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    document.activeElement?.dispatchEvent(forwardTab);
+    expect.soft(forwardTab.defaultPrevented).toBe(true);
+    expect.soft(document.activeElement === close).toBe(true);
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    expect(container.querySelector('[aria-modal="true"]')).toBeNull();
+    await act(async () => container.querySelector<HTMLAnchorElement>('.nav__cta')!.click());
+    expect(container.querySelector('[aria-modal="true"] input[type="email"]')).toBeTruthy();
+    expect(container.querySelector('[aria-modal="true"] .wl-primary')).toBeNull();
+  });
+
+  it.each(['email-confirmed', 'email-unsubscribed'])('focuses Close on arrival from %s', async (result) => {
+    window.history.replaceState(null, '', `/?alpha=${result}`);
+    const container = await mountNav();
+    const modal = container.querySelector('[aria-modal="true"]')!;
+    expect(document.activeElement).toBe(modal.querySelector('[aria-label="Close"]'));
   });
 
   it('shows the formatted star count from the same-origin Worker', async () => {
@@ -333,6 +351,9 @@ describe('R11 navigation', () => {
     ).toMatch(/Open Discord/);
     expect(window.location.search).toBe('?ref=x');
     expect(window.location.hash).toBe('');
+    await act(async () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
+    await act(async () => container.querySelector<HTMLAnchorElement>('.nav__cta')!.click());
+    expect(container.querySelector(`[aria-modal="true"] a[href="${DISCORD_INVITE_URL}"]`)).toBeTruthy();
   });
 
   it('opens the GitHub success state with Discord as the next step', async () => {

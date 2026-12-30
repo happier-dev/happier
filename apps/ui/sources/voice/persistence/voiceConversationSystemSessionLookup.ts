@@ -1,13 +1,14 @@
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import {
     isVoiceConversationCustodySessionMetadata as isFullVoiceConversationCustodySessionMetadata,
+    isLegacyVoiceConversationCustodySessionMetadata,
 } from '@happier-dev/protocol/voice/sessionBinding';
 
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
-import { isVoiceTranscriptHistorySessionMetadata } from './voiceTranscriptHistorySession';
 
 export {
+    isVoiceConversationHistorySessionMetadata,
     isVoiceConversationSystemSessionMetadata,
     VOICE_CONVERSATION_SYSTEM_SESSION_KEY,
     VOICE_CONVERSATION_RETIRED_SYSTEM_SESSION_KEY,
@@ -22,14 +23,7 @@ export {
 export function isVoiceConversationCustodySessionMetadata(metadata: unknown): boolean {
     const systemSession = readSystemSessionMetadataFromMetadata({ metadata });
     if (systemSession) return isFullVoiceConversationCustodySessionMetadata(metadata);
-    return typeof metadata === 'object' && metadata !== null
-        && 'hiddenSystemSession' in metadata && metadata.hiddenSystemSession === true
-        && 'systemSessionKind' in metadata && metadata.systemSessionKind === 'voice_custody';
-}
-
-/** Read-only History also contains targetless realtime transcripts, which cannot resume an Agent. */
-export function isVoiceConversationHistorySessionMetadata(metadata: unknown): boolean {
-    return isVoiceConversationCustodySessionMetadata(metadata) || isVoiceTranscriptHistorySessionMetadata(metadata);
+    return isLegacyVoiceConversationCustodySessionMetadata(metadata);
 }
 
 export function resolveVoiceConversationSessionMetadataFromState(state: any, sessionId: string): unknown {

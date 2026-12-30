@@ -25,6 +25,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createAccountSealCurrentnessFixture, createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { publishTriageAttentionV1 } from '@happier-dev/triage-sources/runtime';
+import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol/v1';
 import { buildTriageEntryRouteSegmentV1 } from '@happier-dev/triage-protocol/v1';
 import { notifyRetainedSessionPullRequestUpdateForInvocation } from '../../../../../../../packages/plugins/channels/src/sessionPullRequestNotifications';
 
@@ -92,9 +93,9 @@ it.each(['plain', 'e2ee'] as const)('reads credentials once for a %s plugin-nati
       Parameters<typeof notifyRetainedSessionPullRequestUpdateForInvocation>[1];
     const notify = (watchMode: 'notify' | 'analyse', retainedLeaderId: string, event: object) =>
       notifyRetainedSessionPullRequestUpdateForInvocation({ watchMode, retainedLeaderId, sessionId: 'session-bound',
-        update: { v: 1, bindingId: 'binding-1', sessionId: 'session-bound', pullRequest: { repository: 'acme/widgets', number: 5 },
+        update: SessionPullRequestUpdateV1Schema.parse({ v: 1, bindingId: 'binding-1', sessionId: 'session-bound', pullRequest: { repository: 'acme/widgets', number: 5 },
           head: { sha: 'head-1', ref: 'fix/widgets' }, events: [{ id: '1', revision: '1', occurredAt: 1,
-            author: { kind: 'person', principalId: '99' }, ...event }] } as Parameters<typeof notifyRetainedSessionPullRequestUpdateForInvocation>[0]['update'],
+            author: { kind: 'person', principalId: '99' }, ...event }] }),
       }, context);
     await notify('analyse', 'agent-works-on-it', { kind: 'comment', body: 'Please look' });
     await notify('notify', 'own-push', { kind: 'push', sha: 'head-1', ref: 'fix/widgets', writer: 'own' });

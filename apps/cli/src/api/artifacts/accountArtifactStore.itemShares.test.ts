@@ -5,6 +5,8 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actio
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
@@ -55,7 +57,13 @@ async function fixture() {
   vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown, config) => home.handle('POST', new URL(url).pathname, body, config));
   const storeOf = (signedIn: typeof credentials) => createAccountArtifactStore({ credentials: signedIn, serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
   const store = storeOf(credentials);
-  const dataKey = async (id: string) => (await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey: String(home.rows.get(id)!.dataEncryptionKey), purpose: 'artifact' }))!;
+  const dataKey = async (artifactId: string) => {
+    const dataEncryptionKey = String(home.rows.get(artifactId)!.dataEncryptionKey);
+    const key = await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose: ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1, artifactId })
+      ?? await openResourceDataKeyEnvelope({ credentials, dataEncryptionKey, purpose: 'artifact' });
+    if (!key) throw new Error('Expected the stored Artifact key');
+    return key;
+  };
   /** Shares the folder with carol, whose record holds these items. */
   const folderShare = (items: readonly string[]) => store.executeSharedFolderAction(SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.setGrant,
     { folderId: 'retained', principal: { kind: 'account', accountId: 'carol' }, accessLevel: 'view' }, { keyholder: true,
@@ -102,11 +110,11 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     expect(await f.sealed(id)).toMatchObject({ sealedFor: { artifactId: id } });
   });
 
-  it('treats a header that belongs to another item as unreadable', async () => {
+  it('refuses an own item served with the key and header of another item', async () => {
     const f = await fixture();
     const id = await f.create('Plan'), other = await f.create('Other');
     f.home.rows.set(id, { ...f.home.rows.get(other)!, id });
-    await expect(f.store.read(id)).rejects.toMatchObject({ code: 'artifact_encryption_material_unavailable' });
+    await expect(f.store.read(id)).rejects.toMatchObject({ code: 'saved_content_authorship_required' });
     expect(await f.store.read(other)).toMatchObject({ body: 'Other' });
   });
 
@@ -124,6 +132,21 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     await f.record(document => shareArtifactWithV1(document, ids[1]!, { kind: 'team', teamId: 'team-1' }));
     await f.store.read(ids[1]!);
     expect(f.holders(ids[1]!)).toEqual(['carol', 'dave']);
+  });
+
+  it('prepares an encrypted version draft only for the locally recorded recipients', async () => {
+    const f = await fixture();
+    const environmentId = 'version-environment';
+    const artifactId = '42cef420-0214-4aeb-97ce-0e69c65fd9dc';
+    f.home.grant('carol');
+    f.home.grant('dave');
+    await f.record(document => shareArtifactWithV1(document, artifactId, carol));
+    await f.store.create({
+      artifactId,
+      header: { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId, title: 'Version' },
+      body: 'Private version wording', versionEnvironmentId: environmentId,
+    });
+    expect(f.holders(artifactId)).toEqual(['carol']);
   });
 
   it('delivers a share to the person it names now, not to everybody the Home lists', async () => {

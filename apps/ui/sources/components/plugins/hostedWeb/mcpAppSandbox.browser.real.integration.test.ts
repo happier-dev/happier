@@ -2,11 +2,11 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { chromium, webkit } from 'playwright';
 import { describe, expect, it } from 'vitest';
+import { buildWebAppContentSecurityPolicy, WEB_APP_SANDBOX_PATH } from '@happier-dev/protocol/webAppCsp';
 
 import { resolveMcpAppFrameCsp } from './mcpAppFramePresentation';
 
 const host = 'https://host.example.test';
-const proxy = 'https://sandbox.example.test';
 const connect = 'https://connect.example.test';
 const resources = 'https://assets.example.test';
 const undeclared = 'https://unlisted.example.test';
@@ -116,9 +116,10 @@ describe.each([{ name: 'Chromium', engine: chromium, available: true },
             await page.route('**/*', async (route) => {
                 const url = new URL(route.request().url());
                 if (url.origin === host) {
-                    await route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Host</title>' });
-                } else if (url.origin === proxy) {
-                    await route.fulfill({ contentType: 'text/html', body: sandbox });
+                    const documentPathname = url.pathname;
+                    const body = documentPathname === WEB_APP_SANDBOX_PATH ? sandbox : '<!doctype html><title>Host</title>';
+                    await route.fulfill({ contentType: 'text/html', body, headers: { 'Content-Security-Policy':
+                        buildWebAppContentSecurityPolicy({ html: body, pathname: documentPathname, documentPathname }).enforced } });
                 } else {
                     paths.push(url.pathname);
                     await route.fulfill({
@@ -130,28 +131,28 @@ describe.each([{ name: 'Chromium', engine: chromium, available: true },
             });
             await page.goto(host);
             const { csp, policy } = resolveMcpAppFrameCsp({ connectDomains: [connect], resourceDomains: [resources] });
-            await page.evaluate(({ host, proxy, html, csp, policy }) => {
+            await page.evaluate(({ host, html, csp, policy }) => {
                 const frame = document.createElement('iframe');
-                frame.setAttribute('sandbox', 'allow-scripts allow-same-origin');
-                frame.src = proxy + '#hostOrigin=' + encodeURIComponent(host);
+                frame.setAttribute('sandbox', 'allow-scripts');
+                frame.src = '/mcp-app-sandbox.html#hostOrigin=' + encodeURIComponent(host);
                 const events: string[] = [];
                 document.body.dataset.events = '';
                 addEventListener('message', (event) => {
-                    if (event.source !== frame.contentWindow || event.origin !== proxy) return;
+                    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
                     const { method, params } = event.data;
                     if (method === 'ui/notifications/sandbox-proxy-ready') {
                         frame.contentWindow?.postMessage({
                             jsonrpc: '2.0', method: 'ui/notifications/sandbox-resource-ready',
                             params: { html, csp, _meta: { contentSecurityPolicy: policy } },
-                        }, proxy);
+                        }, '*');
                     } else if (method === 'ui/initialize') {
-                        frame.contentWindow?.postMessage({ jsonrpc: '2.0', id: 1, result: {} }, proxy);
+                        frame.contentWindow?.postMessage({ jsonrpc: '2.0', id: 1, result: {} }, '*');
                     }
                     events.push(method === 'tools/call' ? params.name : method);
                     document.body.dataset.events = events.join(',');
                 });
                 document.body.append(frame);
-            }, { host, proxy, html: viewHtml, csp, policy });
+            }, { host, html: viewHtml, csp, policy });
             const view = page.frameLocator('iframe').frameLocator('iframe').locator('#result');
             await view.waitFor();
             await expect.poll(() => view.getAttribute('data-fetch')).toBe('ok');

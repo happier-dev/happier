@@ -331,11 +331,12 @@ describe("automationRunRetentionRule", () => {
         });
 
         const now = new Date("2026-08-12T00:00:00.000Z");
-        const previewEnv = { HAPPIER_SERVER_RETENTION__DRY_RUN: "true" };
+        const previewEnv = { NODE_ENV: "test", HAPPIER_SERVER_RETENTION__DRY_RUN: "true" };
         await runRetentionSweep({ policy: readRetentionPolicyFromEnv(previewEnv), env: previewEnv, scheduled: true, now });
         expect(await db.automationWorkerClaimReceipt.count({ where: { accountId: account.id } })).toBe(2);
 
-        const sweep = await runRetentionSweep({ policy: readRetentionPolicyFromEnv({}), env: {}, scheduled: true, now });
+        const env = { NODE_ENV: "test" };
+        const sweep = await runRetentionSweep({ policy: readRetentionPolicyFromEnv(env), env, scheduled: true, now });
         expect(sweep.details.automationWorkerClaimReceiptExpiry).toMatchObject({ expiredRowsDeleted: 1 });
         await expect(db.automationWorkerClaimReceipt.findMany({
             select: { id: true },

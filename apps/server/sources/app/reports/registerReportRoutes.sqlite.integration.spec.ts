@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import tweetnacl from 'tweetnacl';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
@@ -8,7 +8,8 @@ import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { REPORT_SNAPSHOT_RENDER_PATH_V1 } from '@happier-dev/protocol/reports/reportRenderV1';
+import { loadSharp } from '@/storage/blob/sharpRuntime';
+import { REPORT_SNAPSHOT_RENDER_PATH_V1, ReportSnapshotRenderResponseV1Schema } from '@happier-dev/protocol/reports/reportRenderV1';
 import { REPORT_SNAPSHOT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reports/reportSnapshotV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { registerReportRoutes } from './registerReportRoutes';
@@ -42,6 +43,21 @@ function reportSnapshotBody(): Uint8Array {
     }) }));
 }
 
+async function pdfPageText(bytesBase64: string): Promise<string[]> {
+    const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const loading = getDocument({ data: privacyKit.decodeBase64(bytesBase64) });
+    try {
+        const pdf = await loading.promise;
+        return await Promise.all(Array.from({ length: pdf.numPages }, async (_, index) => {
+            const page = await pdf.getPage(index + 1);
+            const { items } = await page.getTextContent();
+            return items.flatMap(item => 'str' in item ? [item.str] : []).join(' ');
+        }));
+    } finally {
+        await loading.destroy();
+    }
+}
+
 describe('Report snapshot render route (real SQLite Artifact read)', () => {
     let harness: LightSqliteHarness | undefined;
 
@@ -72,15 +88,37 @@ describe('Report snapshot render route (real SQLite Artifact read)', () => {
             expect(rendered.json()).toMatchObject({ html: expect.stringContaining('Sales'),
                 attachments: [expect.objectContaining({ cid: 'board-report-chart.png', mime: 'image/png' })] });
 
-            const withPdf = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
-                headers: { 'x-test-user-id': plainOwner.id }, payload: { artifactId: plainArtifactId, pdf: true } });
-            expect(withPdf.json().attachments.map((file: { filename: string }) => file.filename)).toEqual(['board-report-chart.png', 'Sales board 2026-12-07.pdf']);
+            const sharp = await loadSharp();
+            const renderPicture = vi.spyOn(sharp.prototype as Pick<ReturnType<typeof sharp>, 'toBuffer'>, 'toBuffer');
+            try {
+                const withPdf = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                    headers: { 'x-test-user-id': plainOwner.id }, payload: { artifactId: plainArtifactId, pdf: true } });
+                expect(withPdf.statusCode).toBe(200);
+                const digest = ReportSnapshotRenderResponseV1Schema.parse(withPdf.json());
+                expect(digest.html).toContain('cid:board-report-chart.png');
+                expect(digest.attachments.map(({ filename }) => filename)).toEqual(['board-report-chart.png', 'Sales board 2026-12-07.pdf']);
+                expect(digest.attachments[0]).toMatchObject({ cid: 'board-report-chart.png', mime: 'image/png' });
+                expect(Array.from(privacyKit.decodeBase64(digest.attachments[0]!.bytesBase64).slice(0, 8)))
+                    .toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+                expect(renderPicture).toHaveBeenCalledTimes(1);
+                renderPicture.mockClear();
 
-            const downloaded = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
-                headers: { 'x-test-user-id': plainOwner.id }, payload: { shownSnapshot: reportSnapshot() } });
-            expect(downloaded.statusCode).toBe(200);
-            const pdf = downloaded.json().attachments.find((file: { mime: string }) => file.mime === 'application/pdf');
-            expect(Buffer.from(pdf.bytesBase64, 'base64').subarray(0, 5).toString()).toBe('%PDF-');
+                const downloaded = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
+                    headers: { 'x-test-user-id': encryptedOwner.id }, payload: { shownSnapshot: reportSnapshot() } });
+                expect(downloaded.statusCode).toBe(200);
+                const download = ReportSnapshotRenderResponseV1Schema.parse(downloaded.json());
+                const pdf = download.attachments.find(file => file.mime === 'application/pdf');
+                const digestPdf = digest.attachments[1]!;
+                expect(pdf).toMatchObject({ filename: digestPdf.filename });
+                const before = await pdfPageText(digestPdf.bytesBase64);
+                expect(before).toHaveLength(1);
+                expect(before[0]).toContain('Daily revenue');
+                expect(await pdfPageText(pdf!.bytesBase64)).toEqual(before);
+                expect(renderPicture).toHaveBeenCalledTimes(0);
+                expect(download).toEqual({ html: '', attachments: [pdf] });
+            } finally {
+                renderPicture.mockRestore();
+            }
 
             const refused = await app.inject({ method: 'POST', url: REPORT_SNAPSHOT_RENDER_PATH_V1,
                 headers: { 'x-test-user-id': encryptedOwner.id }, payload: { artifactId: encryptedArtifactId } });

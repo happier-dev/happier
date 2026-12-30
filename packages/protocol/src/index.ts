@@ -919,6 +919,7 @@ export {
   PersistedAgentTargetRefV1Schema,
   PersistedBackendTargetRefV2Schema,
   buildBackendTargetKeyV2,
+  isBackendTargetKeyV2,
   normalizeBackendTargetKeyV2Input,
   convertBackendTargetRefV2ToV1,
   parseBackendTargetKeyV2,
@@ -3470,7 +3471,7 @@ export {
   McpServerCatalogMutationV1Schema, applyMcpServerCatalogMutationV1, type McpServerCatalogMutationV1,
   listMcpServerCatalogSavedSecretRefsV1, rewriteMcpServerCatalogSavedSecretRefsV1,
   remapMcpServerCatalogSavedSecretReferencesV1,
-  McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1, type McpServerCatalogSourceTransferV1,
+  McpServerCatalogSnapshotV1Schema, type McpServerCatalogSnapshotV1,
   type McpServerCatalogSourceCleanupV1, type McpServerCatalogUnavailableReasonV1,
 } from './mcp/servers/serverCatalogV1.js';
 export {
@@ -9063,6 +9064,7 @@ export {
   InteractionTransientAuthorRequestV1Schema,
   InteractionTransientChoiceV1Schema,
   InteractionTransientQuestionV1Schema,
+  InteractionTransientQuestionArtifactReferenceV1Schema,
   InteractionTransientQuestionAnswerV1Schema,
   InteractionTransientRequestStampV1Schema,
   InteractionTransientRequestV1Schema,
@@ -9090,6 +9092,7 @@ export {
   type InteractionTransientConfirmationResultV1,
   type InteractionTransientQuestionAnswerV1,
   type InteractionTransientQuestionV1,
+  type InteractionTransientQuestionArtifactReferenceV1,
   type InteractionTransientQuestionsAuthorRequestV1,
   type InteractionTransientQuestionsResultV1,
   type InteractionTransientRequestV1,
@@ -9822,6 +9825,7 @@ export * from './artifacts/artifactPassageV1.js';
 export * from './artifacts/artifactCollaborationActionsV1.js';
 export * from './artifacts/artifactCollaborationActionIdsV1.js';
 export * from './artifacts/artifactBinaryV1.js';
+export * from './artifacts/artifactDesignBuildV1.js';
 export * from './storage/binaryBlobV1.js';
 export * from './transfers/attachments/attachmentPayloadV1.js';
 export * from './transfers/attachments/attachmentLimitsV1.js';
@@ -9860,6 +9864,8 @@ export {
   type SessionProviderCliAttachPrepareResultV1,
 } from './sessions/control/sessionProviderCliAttachPrepareV1.js';
 export * from './reviews/reviewPublicationEvidence.js';
+export { REVIEW_IMPROVE_STOP_REASON_V1, readReviewImproveStopReasonV1, type ReviewImproveStopReasonV1 } from './reviews/reviewApplyV1.js';
+export * from './reviews/reviewTryItV1.js';
 export * from './projects/openProjectV1.js';
 export * from './projects/openProjectDraftV1.js';
 export {
@@ -9916,3 +9922,11 @@ export * from './account/settings/themeProfiles.js';
 export * from './bots/templates/botTemplateV1.js';
 export * from './bots/templates/botTemplateArtifactSharingV1.js';
 export * from './mcp/servers/portableMcpDefinitionV1.js';
+
+export * from './deployments/deploymentVersionsV1.js';
+export {
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+} from './deployments/deploymentActionIdsV1.js';
+export { deploymentVersionWriteHttpPathV1 } from './actions/specs/deploymentVersions.js';

@@ -1,6 +1,10 @@
 import * as React from 'react';
-import { ReviewEngineInventorySchema, selectReviewEngineProfileRowV1, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
-import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { ReviewEngineInventorySchema, type ReviewEngineInventory, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
+import { projectReviewRunnerOptionContextV1, ReviewEngineInputSchema,
+    type ReviewEngineInput, type ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
+import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { readReviewInventoryItemForReviewer, readReviewInventoryOptionsProfile } from '@/components/sessions/runs/launcher/reviewLauncherSelection';
 import type { ReviewArtifactV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { resolveReviewRunContinuityV1, type ReviewNewRoundRefusalV1, type ReviewNewRoundScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { prepareWorkflowRunStartV1, type WorkflowReviewNewRoundReviewerV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
@@ -26,13 +30,14 @@ import { createWorkflowRunDetailActions } from '@/sync/domains/workflows/workflo
 import { useExecutableParticipantLabels } from '@/components/sessions/authoring/useExecutableParticipantLabel';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 
+import { followReviewContinuation } from './reviewContinuation';
 import { projectReviewNewRoundStart, ReviewNewRoundDialog, type ReviewNewRoundPullRequest, type ReviewNewRoundReviewer, type ReviewNewRoundStart } from './ReviewNewRoundDialog';
 
 type Round = ReviewArtifactV1['rounds'][number];
-type CostConsent = ReviewNewRoundReviewer['costConsent'];
-type PricedWorkflowReviewer = Omit<WorkflowReviewNewRoundReviewerV1, 'continuity'>
-    & Readonly<{ continuity: WorkflowReviewNewRoundReviewerV1['continuity'] | 'unavailable'; costConsent: CostConsent }>;
-const NO_PREVIEW_ROWS: readonly PricedWorkflowReviewer[] = Object.freeze([]);
+type PreviewedWorkflowReviewer = Omit<WorkflowReviewNewRoundReviewerV1, 'continuity'>
+    & Readonly<{ continuity: WorkflowReviewNewRoundReviewerV1['continuity'] | 'unavailable';
+        profile?: ReturnType<typeof readReviewInventoryOptionsProfile>; engine?: ReviewEngineListItem; optionsDraft?: ReviewEngineInput }>;
+const NO_PREVIEW_ROWS: readonly PreviewedWorkflowReviewer[] = Object.freeze([]);
 type NativeRef = Extract<Round['runs'][number], { kind: 'execution' }>;
 type Execution = ReturnType<typeof useMountedActionExecution>;
 type RoundScopeChoice = Readonly<{
@@ -40,12 +45,12 @@ type RoundScopeChoice = Readonly<{
     scope?: ReviewNewRoundScopeV1;
     onRangeRefusal?: (refusal: ReviewNewRoundRefusalV1) => void;
 }>;
-import { reviewRoundReviewerIdentity, type reviewRosterOf } from '../reviewRoundReviewers';
+import { reviewRoundReviewerIdentity, type ReviewRoundCrew, type reviewRosterOf } from '../reviewRoundReviewers';
 import { readReviewerRoleEngine, readReviewerSessionModelSelection, useReviewerEngineChanges } from './reviewerEngineChange';
 import type { ReviewRetriedReviewer } from './useReviewNewRound';
 type PreviewFailure = Readonly<{ message: string; code?: string }>;
 type WorkflowPreview = Readonly<{ kind: 'loading' } | { kind: 'failed'; failure: PreviewFailure }
-    | { kind: 'ready'; machineId: string; directory: string | null; reviewers: readonly PricedWorkflowReviewer[];
+    | { kind: 'ready'; runId: string; machineId: string; directory: string | null; reviewers: readonly PreviewedWorkflowReviewer[];
         /** Why no reviewer can run as it is; picking another Agent or model for one still can. */
         refusal?: PreviewFailure }>;
 
@@ -57,55 +62,53 @@ function previewFailure(error: unknown): PreviewFailure {
 }
 
 async function readNewRoundInventory(execute: Execution['execute'], machineId: string,
-    reviewers: readonly ReviewReviewerSelectionV1[]): Promise<ReviewEngineInventory> {
+    reviewers: readonly ReviewReviewerSelectionV1[], includeExecutionRunProfiles = false): Promise<ReviewEngineInventory> {
     if (!reviewers.some(reviewer => reviewer.kind === 'engine')) return { items: [] };
     const profileSelections = reviewers.flatMap(reviewer => reviewer.kind === 'engine' && reviewer.profileId
         ? [{ engineId: reviewer.engineId, profileId: reviewer.profileId,
             ...(reviewer.profileSourceCustody ? { profileSourceCustody: reviewer.profileSourceCustody } : {}) }] : []);
     const result = await execute('review.engines.list', { sessionId: null, machineId, includeDisabled: false,
+        ...(includeExecutionRunProfiles ? { includeExecutionRunProfiles: true } : {}),
         engineIds: [...new Set(reviewers.flatMap(reviewer => reviewer.kind === 'engine' ? [reviewer.engineId] : []))],
         ...(profileSelections.length ? { profileSelections } : {}) }, { executionRunTargetMachineId: machineId });
     if (!result.ok) throw createActionExecuteFailureError(result);
     return ReviewEngineInventorySchema.parse(result.result);
 }
 
-function costForReviewer(inventory: ReviewEngineInventory, reviewer: ReviewReviewerSelectionV1) {
-    if (reviewer.kind !== 'engine') return undefined;
-    const matchesEngine = (item: ReviewEngineListItem) => item.engineId === reviewer.engineId || item.value === reviewer.engineId;
-    const item = reviewer.profileId
-        ? selectReviewEngineProfileRowV1(inventory.selectionItems ?? inventory.items,
-            { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine)
-        : inventory.items.find(matchesEngine);
+/** Refuses with the engine's own reason when it can't review. */
+function requireReviewerEngine(item: ReviewEngineListItem | undefined): ReviewEngineListItem {
     if (!item?.enabled) {
         const errorCode = item?.unavailableCode;
         if (errorCode) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode });
         throw new Error(t('common.unavailable'));
     }
-    return item.costConsent && { ...item.costConsent, profileId: item.profileId };
+    return item;
 }
 
 /** Each reviewer starts on its own, so one that is not available never keeps the others from running. */
-export function priceWorkflowReviewers(inventory: ReviewEngineInventory,
-    roster: readonly WorkflowReviewNewRoundReviewerV1[]): readonly PricedWorkflowReviewer[] {
+export function checkWorkflowReviewers(inventory: ReviewEngineInventory,
+    roster: readonly WorkflowReviewNewRoundReviewerV1[]): readonly PreviewedWorkflowReviewer[] {
     let refusal: unknown;
-    const priced = roster.map((row): PricedWorkflowReviewer => {
+    const previewed = roster.map((row): PreviewedWorkflowReviewer => {
         try {
-            return { ...row, costConsent: costForReviewer(inventory, row.reviewer) };
+            if (row.reviewer.kind !== 'engine') return row;
+            const item = requireReviewerEngine(readReviewInventoryItemForReviewer(inventory, row.reviewer));
+            return { ...row, engine: item, profile: readReviewInventoryOptionsProfile(inventory, item) };
         } catch (error) {
             refusal ??= error;
-            return { ...row, continuity: 'unavailable', costConsent: undefined };
+            return { ...row, continuity: 'unavailable' };
         }
     });
-    if (refusal !== undefined && !priced.some(row => row.reviewer.kind !== 'person' && row.continuity !== 'unavailable')) throw refusal;
-    return priced;
+    if (refusal !== undefined && !previewed.some(row => row.reviewer.kind !== 'person' && row.continuity !== 'unavailable')) throw refusal;
+    return previewed;
 }
 
 /** The rows stay when none of their engines can run: picking another Agent or model there is the way on. */
 function previewWorkflowReviewers(inventory: ReviewEngineInventory, roster: readonly WorkflowReviewNewRoundReviewerV1[]) {
     try {
-        return { reviewers: priceWorkflowReviewers(inventory, roster) };
+        return { reviewers: checkWorkflowReviewers(inventory, roster) };
     } catch (error) {
-        return { refusal: previewFailure(error), reviewers: roster.map((row): PricedWorkflowReviewer => ({ ...row, costConsent: undefined,
+        return { refusal: previewFailure(error), reviewers: roster.map((row): PreviewedWorkflowReviewer => ({ ...row,
             ...(row.reviewer.kind === 'person' ? {} : { continuity: 'unavailable' as const }) })) };
     }
 }
@@ -129,6 +132,9 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     retried?: readonly ReviewRetriedReviewer[];
     /** The retried reviewers are the round's whole roster. */
     retriedEveryone?: boolean;
+    /** Who the whole round has, and who is retried. */
+    crew?: ReviewRoundCrew;
+    retriedCrew?: ReviewRoundCrew;
 }>) {
     const [preview, setPreview] = React.useState<WorkflowPreview>({ kind: 'loading' });
     // A Review started before reviewer retry existed refuses it; the same dialog then offers the ordinary New round.
@@ -140,10 +146,14 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
     React.useEffect(() => {
         const controller = new AbortController();
         setPreview({ kind: 'loading' });
-        void createWorkflowRunDetailActions({ accountLifetime: props.lifetime }).getRun(props.runId, controller.signal, { includeUsage: false })
-            .then(async opened => {
+        const actions = createWorkflowRunDetailActions({ accountLifetime: props.lifetime });
+        const read = (runId: string) => actions.getRun(runId, controller.signal, { includeUsage: false });
+        // A Run has one next round. When that one ended before its round began, the next starts from it; a retry repeats
+        // the round itself.
+        void (retried ? Promise.resolve(props.runId) : followReviewContinuation(props.runId, read).then(({ sourceRunId }) => sourceRunId))
+            .then(read).then(async opened => {
                 const prepared = prepareWorkflowRunStartV1({ definition: opened.authoredDefinition,
-                    acceptedContext: opened.acceptedContext, replay: { runId: props.runId, intent: 'another_round' } });
+                    acceptedContext: opened.acceptedContext, replay: { runId: opened.run.id, intent: 'another_round' } });
                 if (controller.signal.aborted) return;
                 // A retry reads and prices only the reviewers it runs again; another reviewer's engine never blocks it.
                 const roster = prepared.reviewReviewers && retried
@@ -153,8 +163,8 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
                     setPreview({ kind: 'failed', failure: { message: t('common.unavailable') } });
                     return;
                 }
-                const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer));
-                if (!controller.signal.aborted) setPreview({ kind: 'ready', machineId,
+                const inventory = await readNewRoundInventory(props.execute, machineId, roster.map(row => row.reviewer), true);
+                if (!controller.signal.aborted) setPreview({ kind: 'ready', runId: opened.run.id, machineId,
                     directory: opened.acceptedContext.workspaceTarget?.project.directory ?? null, ...previewWorkflowReviewers(inventory, roster) });
             }).catch(error => {
                 if (!controller.signal.aborted) setPreview({ kind: 'failed', failure: previewFailure(error) });
@@ -164,6 +174,11 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [attempt, props.execute, props.lifetime, props.runId, retriedKey]);
     const rows = preview.kind === 'ready' ? preview.reviewers : NO_PREVIEW_ROWS;
+    const patchOptions = (id: string, patch: Record<string, unknown>) => {
+        setPreview(previous => previous.kind !== 'ready' ? previous : { ...previous,
+            reviewers: previous.reviewers.map(row => row.id !== id || row.reviewer.kind !== 'engine' ? row : { ...row,
+                optionsDraft: ReviewEngineInputSchema.parse(projectNativeJsonValueForTransport({ ...(row.optionsDraft ?? row.reviewer.options), ...patch })) }) });
+    };
     const selected = React.useMemo(() => rows.map(row => row.reviewer), [rows]);
     const engines = useReviewerEngineChanges({ serverId: props.lifetime.scope.serverId,
         machineId: preview.kind === 'ready' ? preview.machineId : null, directory: preview.kind === 'ready' ? preview.directory : null });
@@ -183,24 +198,35 @@ export function WorkflowReviewNewRoundDialog(props: CustomModalInjectedProps & R
             mark: reviewer.kind === 'model' ? <ExecutionRunAgentMark size={18}
                 agentId={resolveBundledAgentIdFromContributionIdentity(reviewer.launch.agentTarget.identity)} />
                 : recorded.agentId ? <ExecutionRunAgentMark size={18} agentId={recorded.agentId} /> : null,
-            continuity: row.continuity, costConsent: row.costConsent };
+            continuity: row.continuity };
         const model = reviewer.kind === 'engine' ? readReviewerSessionModelSelection(reviewer)
             : reviewer.kind === 'model' ? readAuthoredSessionModelSelection(reviewer.launch) : undefined;
-        return [engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId), model)];
+        const rowWithEngine = engines.present(presented, readWorkflowReviewerEngine(reviewer, recorded.agentId), model);
+        if (reviewer.kind !== 'engine' || !row.profile || engines.changed.has(row.id)) return [rowWithEngine];
+        const engineKey = row.engine?.value ? readBackendTargetKeyV2(row.engine.value) : undefined;
+        const target = engineKey ? parseBackendTargetKeyV2(engineKey) : undefined;
+        return [{ ...rowWithEngine, profileOptions: { profile: row.profile, options: row.optionsDraft ?? reviewer.options ?? {},
+            predicateContext: projectReviewRunnerOptionContextV1(reviewer,
+                !row.engine?.runnerAgents?.length && target && 'identity' in target ? target.identity : undefined),
+            onPatch: patch => patchOptions(row.id, patch) } }];
     });
     // Nothing could run as it was; a reviewer given another Agent or model can.
     const refusal = preview.kind === 'failed' ? preview.failure
         : preview.kind === 'ready' && engines.changed.size === 0 ? preview.refusal : undefined;
     return <ReviewNewRoundDialog {...props} reviewers={[...reviewers, ...props.people]} retrying={retriedReviewers?.map(reviewer => reviewer.name)}
+        crew={retriedReviewers ? props.retriedCrew : props.crew}
         retryingEveryone={Boolean(retriedReviewers && props.retriedEveryone)} ready={preview.kind === 'ready' && !refusal} loading={preview.kind === 'loading'}
         reason={refusal?.message ?? null} reasonCode={refusal?.code}
         onRetry={refusal ? retry : undefined}
-        onStart={async costConsent => {
+        onStart={async () => {
             if (preview.kind !== 'ready') return { ok: false, message: t('common.unavailable') };
-            const result = await props.execute('review.new_round', { runId: props.runId, continuedReviewId: props.reviewId,
+            const reviewers = Object.fromEntries([...preview.reviewers.flatMap(row =>
+                row.optionsDraft && row.reviewer.kind === 'engine'
+                    ? [[row.id, { kind: 'options' as const, options: row.optionsDraft }] as const] : []), ...engines.changed]);
+            const result = await props.execute('review.new_round', { runId: preview.runId, continuedReviewId: props.reviewId,
                 ...(props.scope === undefined ? {} : { scope: props.scope }),
                 ...(retried ? { reviewerIds: [...retried] } : {}),
-                ...(engines.changed.size > 0 ? { reviewers: Object.fromEntries(engines.changed) } : {}), ...(costConsent ? { costConsent: true } : {}) }, {
+                ...(Object.keys(reviewers).length > 0 ? { reviewers } : {}) }, {
                 externalActionTarget: { kind: 'machine', machineId: preview.machineId } });
             if (!result.ok && retried && result.errorCode === 'review_reviewer_retry_unavailable') {
                 setRetryRefused(true);
@@ -229,7 +255,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const headers = useExecutionRunHeaders(props.lifetime, references);
     const snapshot = headers.owner?.read(source);
     const run = snapshot?.run;
-    const [costs, setCosts] = React.useState<Readonly<{ ready: boolean; costConsent?: CostConsent; failure?: PreviewFailure }>>({ ready: false });
+    const [engineCheck, setEngineCheck] = React.useState<Readonly<{ ready: boolean; failure?: PreviewFailure }>>({ ready: false });
     const profileSourceCustodyKey = JSON.stringify(run?.profileSourceCustody ?? null);
     const nativeSelection = React.useMemo((): ReviewReviewerSelectionV1 | null => run?.backendTarget.kind === 'builtInAgent'
         ? { kind: 'engine', engineId: run.backendTarget.agentId, ...(run.profileId ? { profileId: run.profileId } : {}),
@@ -239,35 +265,44 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
         [run?.backendTarget.kind, run?.backendTarget.kind === 'builtInAgent' ? run.backendTarget.agentId : null, run?.profileId, profileSourceCustodyKey]);
     React.useEffect(() => {
         let active = true;
-        if (!nativeSelection) { setCosts({ ready: Boolean(run) }); return; }
-        setCosts({ ready: false });
+        if (!nativeSelection) { setEngineCheck({ ready: Boolean(run) }); return; }
+        setEngineCheck({ ready: false });
         void readNewRoundInventory(props.execute, props.reference.machineId, [nativeSelection])
             .then(inventory => {
-                if (active) setCosts({ ready: true, costConsent: costForReviewer(inventory, nativeSelection) });
+                const item = nativeSelection.kind === 'engine' ? readReviewInventoryItemForReviewer(inventory, nativeSelection) : undefined;
+                if (!active) return;
+                requireReviewerEngine(item);
+                setEngineCheck({ ready: true });
             })
-            .catch(error => { if (active) setCosts({ ready: false, failure: previewFailure(error) }); });
+            .catch(error => { if (active) setEngineCheck({ ready: false, failure: previewFailure(error) }); });
         return () => { active = false; };
     }, [nativeSelection, props.execute, props.reference.machineId, refresh, Boolean(run)]);
     const continuity = run ? resolveReviewRunContinuityV1(run, { kind: 'new_round' }) : null;
     const engines = useReviewerEngineChanges({ serverId: props.lifetime.scope.serverId, machineId: props.reference.machineId });
     const changed = run ? engines.changed.get(run.runId) : undefined;
-    const ready = Boolean(run && (costs.ready || changed) && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
+    const [reviewerRequired, requireReviewer] = React.useState(false);
+    const needsReviewer = reviewerRequired && !changed;
+    const ready = Boolean(run && !needsReviewer && (engineCheck.ready || changed) && !snapshot?.loading && !snapshot?.failed && !snapshot?.unavailable);
     const reviewer = run ? engines.present({ id: run.runId,
         label: resolveExecutionRunBackendLabel(run.backendTarget) ?? resolveExecutionRunTitle(run),
         mark: <ExecutionRunAgentMark agentId={resolveExecutionRunAgentMarkId(run.backendTarget, theme)} size={18} />,
         // A finite engine resuming its interrupted scan says so; the Run owner decides it (reviewSavedWorkAvailable).
-        continuity: !continuity?.ok ? 'unavailable' : continuity.savedWork ? 'continues_saved_work' : continuity.continuity,
-        ...(costs.costConsent ? { costConsent: costs.costConsent } : {}) }, readReviewerRoleEngine(run.backendTarget,
+        continuity: !continuity?.ok ? 'unavailable' : continuity.savedWork ? 'continues_saved_work' : continuity.continuity }, readReviewerRoleEngine(run.backendTarget,
         run.resolvedSelection?.modelSelection ?? run.resolvedSelection?.teamCredentialModel?.modelId ?? run.resolvedSelection?.modelId,
         run.requestedConfiguration?.reasoningEffort), readReviewerSessionModelSelection(run.resolvedSelection)) : null;
-    // Another Agent or model never asks what the one it replaces costs, or whether that one can run.
-    const costFailure = changed ? undefined : costs.failure;
-    const onStart: ReviewNewRoundStart = async costConsent => {
+    // Another Agent or model never asks whether the one it replaces can run.
+    const engineFailure = changed ? undefined : engineCheck.failure;
+    const onStart: ReviewNewRoundStart = async () => {
         const result = await props.execute('review.new_round', { runId: props.reference.runId, continuedReviewId: props.reviewId,
             ...(props.scope === undefined ? {} : { scope: props.scope }),
             ...(props.reference.sessionId ? { sessionId: props.reference.sessionId } : { target: { kind: 'detached' } }),
-            ...(changed ? { reviewer: changed } : {}), ...(costConsent ? { costConsent: true } : {}) }, props.reference.sessionId ? undefined : {
+            ...(changed ? { reviewer: changed } : !props.reference.sessionId && run?.reviewChoicesReceipt
+                ? { reviewChoicesReceipt: run.reviewChoicesReceipt } : {}) }, props.reference.sessionId ? undefined : {
             executionRunTargetMachineId: props.reference.machineId });
+        if (!changed && !props.reference.sessionId && !result.ok && result.errorCode === 'requester_agent_credential_isolation_unavailable') {
+            requireReviewer(true);
+            return { ok: false, message: null };
+        }
         return projectReviewNewRoundStart(result, props.onRangeRefusal);
     };
     const failed = snapshot?.failed || snapshot?.unavailable;
@@ -278,7 +313,7 @@ export function NativeReviewNewRoundDialog(props: CustomModalInjectedProps & Rou
     const failedReason = !sessionId || !blocked ? t('common.unavailable') : blocked === 'machineOffline'
         ? t('sessionAgentActivity.roster.unavailable.machineOfflineUnnamed') : t(SESSION_EXECUTION_RUN_LAUNCH_UNAVAILABLE_KEYS[blocked]);
     return <ReviewNewRoundDialog {...props} reviewers={reviewer ? [reviewer, ...props.people] : props.people}
-        ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !changed && !costs.ready && !costs.failure)} onStart={onStart}
-        reason={costFailure?.message ?? (failed ? failedReason : null)}
-        reasonCode={costFailure?.code} onRetry={failed || costFailure ? retry : undefined} />;
+        ready={ready} loading={(snapshot?.loading ?? true) || Boolean(run && !changed && !engineCheck.ready && !engineCheck.failure)} onStart={onStart}
+        reason={needsReviewer ? t('reviewWalkthrough.start.chooseOwnAgentSignIn') : engineFailure?.message ?? (failed ? failedReason : null)}
+        reasonCode={engineFailure?.code} onRetry={failed || engineFailure ? retry : undefined} />;
 }

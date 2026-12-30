@@ -15,6 +15,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.text.primary,
     opacity: 0.05,
   },
+  // A tab with its name is as wide as the name: the mark spans it, as it spans the tab's height.
+  named: { left: 0, right: 0 },
 }));
 
 /**
@@ -23,13 +25,13 @@ const styles = StyleSheet.create((theme) => ({
  * `radius` is the tab bar metrics' `activePillRadius`, concentric with the capsule.
  */
 export function TabBarSelectionPill(
-  props: Readonly<{ radius: number; testID?: string }>,
+  props: Readonly<{ radius: number; named?: boolean; testID?: string }>,
 ) {
   return (
     <View
       pointerEvents="none"
       testID={props.testID}
-      style={[styles.pill, { borderRadius: props.radius }]}
+      style={[styles.pill, props.named ? styles.named : null, { borderRadius: props.radius }]}
     />
   );
 }

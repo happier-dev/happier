@@ -204,7 +204,8 @@ it('posts an approved second opinion question only to the reviewer the person ap
   const accountActor = { v: 1 as const, accountId, profile: null };
   const source = { kind: 'session' as const, message: { kind: 'session' as const, session: { serverId, sessionId }, messageId: 'source-answer' } };
   const retry = { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' };
-  const created = prepareAnchoredDiscussionCreateV1({ source, title: 'Second look', quote: 'Source answer', ...retry });
+  const selectedQuote = '```\n  alder,\n    birch,\n```';
+  const created = prepareAnchoredDiscussionCreateV1({ source, title: 'Second look', quote: selectedQuote, ...retry });
   const question = prepareSecondOpinionQuestionV1({ discussionId: 'discussion', sessionId: reviewerSessionId, question: 'Check this answer',
     questionLocalId: retry.questionLocalId, quoteMessageId: 'quote' });
   const placement = { executionTarget: { serverId, machineId }, directory: { kind: 'path' as const, path: '/work' } };
@@ -268,7 +269,8 @@ it('posts an approved second opinion question only to the reviewer the person ap
       reviewers: [{ ...reviewer, sourceAccess: 'read', runtimeAccountId: accountId, audienceAccountIds: [accountId], missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true } }] });
     approval = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'agent', sessionId },
       actionId: 'discussion.second_opinion.start', summary: 'Ask for a second opinion', decision: { kind: 'approve', authority: 'present_user', decidedAtMs: 2 },
-      actionArgs: { intent: 'ask', source, title: 'Second look', question: 'Check this answer', reviewers: [reviewer], publisherSessionId: sessionId, retry, confirmedPreview },
+      actionArgs: { intent: 'ask', source, title: 'Second look', question: 'Check this answer', selectedQuote,
+        reviewers: [reviewer], publisherSessionId: sessionId, retry, confirmedPreview },
       executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId, serverIdentityId, accountId, sessionId, machineId,
         caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 }, actionId: 'discussion.second_opinion.start', requestId: 'request', sessionInputSource } });
     const publication = DiscussionAgentCreateRequestV1Schema.parse({ v: 1, operation: 'create', sessionId,
@@ -276,6 +278,9 @@ it('posts an approved second opinion question only to the reviewer the person ap
         participants: [{ kind: 'account', accountId: 'added-reader' }], firstMessage: { localId: retry.quoteLocalId,
           content: { t: 'plain', v: created.firstMessage.content }, mentionedAccountIds: [] } } });
     expect.soft(await verify(launch, publication), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });
+    expect(await verify(launch, { ...publication, request: { ...publication.request, firstMessage: {
+      ...publication.request.firstMessage, content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Source answer' }] } },
+    } } })).toBeNull();
     expect(await verify(launch, { ...publication, request: { ...publication.request,
       participants: [{ kind: 'account', accountId: 'other-reader' }] } })).toBeNull();
     expect(await verify(launch), name).toMatchObject({ serverIdentityId, sourceSession: sessionInputSource });

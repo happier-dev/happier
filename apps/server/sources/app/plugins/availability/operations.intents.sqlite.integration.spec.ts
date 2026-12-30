@@ -6,6 +6,7 @@ import { inReadSnapshot } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createPluginAvailabilityOperations } from "./operations";
+import { sharedDeclarationStorageCases } from './sharedDeclaration.testkit';
 import { resolveCurrentClaimablePluginMachineMaterializationTx } from "./claimableMaterializations";
 import { createReleaseLessDeclarationV1, mergeReleaseLessDeclarationV2, readCurrentMachinePluginDeclarationsV1, readCurrentPluginDeclarationV1,
     resolveCurrentPluginDeclarationsTx } from "./currentDeclaration";
@@ -40,6 +41,8 @@ describe("Availability intent reads on SQLite", () => {
         harness = await createLightSqliteHarness({ tempDirPrefix: "happier-plugin-intents-sqlite-", initAuth: false, initFiles: false });
     }, 180_000);
     afterAll(async () => { await harness?.close(); });
+
+    sharedDeclarationStorageCases('sqlite');
 
     it("stores a project restriction in Account enablement and preserves it across existing writers", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });

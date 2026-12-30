@@ -86,6 +86,11 @@ const AgentSessionConfigurationSnapshotCoreV1Schema = lazyZodSchema(() => z.stri
   providerEnvironment: z.optional(AgentSessionProviderEnvironmentV1Schema),
 }));
 
+/** Person-authored Session choices carried with one admitted Send. */
+export const AgentSessionSelectionV1Schema = lazyZodSchema(() =>
+  z.pick(AgentSessionConfigurationSnapshotCoreV1Schema, { mode: true, model: true, options: true }));
+export type AgentSessionSelectionV1 = z.infer<typeof AgentSessionSelectionV1Schema>;
+
 export const AgentSessionModeAndOptionsV1Schema = lazyZodSchema(() =>
   z.pick(AgentSessionConfigurationSnapshotCoreV1Schema, { mode: true, options: true }));
 

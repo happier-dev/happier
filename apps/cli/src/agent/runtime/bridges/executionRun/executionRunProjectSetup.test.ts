@@ -1,10 +1,48 @@
 import { EventEmitter, once } from 'node:events';
 import { describe, expect, it } from 'vitest';
-import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+import { ActionOperationSnapshotV1Schema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions';
+import { RetainedExecutionRunRecordSchema, projectRetainedExecutionRunState } from './retainedState';
+import type { ExecutionRunState } from './executionRunTypes';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createExecutionRunProjectSetupProjection, createExecutionRunProjectSetupProjectionOwner, projectExecutionRunSetupBase } from './executionRunProjectSetup';
 
 describe('Execution Run setup snapshot publication', () => {
+  it.each([
+    { name: 'scheduled Workflow', originWorkflowRunId: 'scheduled', workflowOwnsRunFailure: true, expected: 'scheduled' },
+    { name: 'manual or older Workflow', originWorkflowRunId: 'manual-or-older', expected: undefined },
+    { name: 'direct Run', expected: undefined },
+    { name: 'scheduled Workflow with an unavailable requester Home', originWorkflowRunId: 'scheduled',
+      workflowOwnsRunFailure: true, code: 'project_requester_home_unavailable', expected: undefined },
+    { name: 'scheduled Workflow whose Run host was lost before recording a turn', originWorkflowRunId: 'scheduled',
+      workflowOwnsRunFailure: true, code: 'execution_run_host_lost', noTurn: true, expected: undefined },
+  ] as const)('projects the notification owner for a failed $name', ({ name: _name, expected, ...fixture }) => {
+    const { code = 'agent_stopped_with_error', noTurn = false, ...origin } = { code: undefined, noTurn: false, ...fixture };
+    const run: ExecutionRunState = {
+      runId: 'child', callId: 'call', sidechainId: 'sidechain', sessionId: null, depth: 0,
+      intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, backendId: 'claude',
+      instructions: 'Do the work', permissionMode: 'workspace_write', retentionPolicy: 'resumable',
+      runClass: 'long_lived', ioMode: 'request_response', status: 'failed', startedAtMs: 1, finishedAtMs: 2, error: { code },
+      ...(noTurn ? {} : { inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'turn', inputIds: ['input'], state: 'failed' } } }),
+      ...origin,
+    };
+    const retained = RetainedExecutionRunRecordSchema.parse(JSON.parse(JSON.stringify({
+      ownerPid: null, state: projectRetainedExecutionRunState(run),
+    })));
+    const snapshot = projectExecutionRunSetupBase(retained.state, { accountId: 'account', machineId: 'machine' });
+    const operation = ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: 1 });
+    expect(operation).toMatchObject({ operationId: 'child', state: 'failed', error: { errorCode: code } });
+    expect(operation.originRunId).toBe(expected);
+  });
+
+  it.each(['succeeded', 'cancelled'] as const)('publishes a valid %s operation for a Run with a reason', (status) => {
+    const scope = { accountId: 'account', machineId: 'machine' };
+    const error = status === 'succeeded' ? { code: 'codex_output_limit' } : { code: 'execution_run_transcript_custody_unavailable' };
+    const snapshot = projectExecutionRunSetupBase({ runId: 'run', status, startedAtMs: 1, finishedAtMs: 2, error }, scope);
+
+    const operation = ActionOperationSnapshotV1Schema.parse({ ...snapshot, revision: 1 });
+    expect(operation.state).toBe(status);
+    expect(operation).not.toHaveProperty('error');
+  });
   it('publishes equal progress and owner facts once, and still carries their real changes', () => {
     const scope = { accountId: 'account', machineId: 'machine' };
     let publications = 0;

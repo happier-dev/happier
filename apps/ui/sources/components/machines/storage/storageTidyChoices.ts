@@ -12,6 +12,7 @@ export const MIN_STORAGE_DURATION_DAYS = 1;
 export const LOG_RETENTION_PRESET_DAYS = [7, 14, 30, 90] as const;
 export const TRASH_EMPTY_PRESET_DAYS = [1, 7, 30] as const;
 export const SUGGEST_UNUSED_PRESET_DAYS = [14, 30, 90] as const;
+export const AGENT_SESSION_CLEANUP_PRESET_DAYS = [30, 90, 180, 365] as const;
 export const SCAN_TIME_PRESETS = ['00:00', '03:00', '06:00', '12:00', '18:00', '21:00'] as const;
 export const FOREVER_ID = 'forever';
 

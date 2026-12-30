@@ -49,7 +49,7 @@ afterEach(async () => {
   navigation.push.mockClear();
 });
 
-async function createHome(name: string, accountId: string): Promise<Home> {
+async function createHome(name: string, accountId: string, documentBody?: string): Promise<Home> {
   const features = createRootLayoutFeaturesResponse();
   for (const id of ['sharing.session', 'sessions.conversations'] as const) {
     if (!tryWriteServerEnabledBitInPlace(features, id, true)) throw new Error(`Cannot enable ${id}`);
@@ -59,7 +59,7 @@ async function createHome(name: string, accountId: string): Promise<Home> {
   const fixture = await createSessionFilesViewFixture({ serverUrl, serverIdentityId, accountId, featureOverrides: { features: features.features },
     request: async (url, init) => new URL(String(url)).pathname.startsWith('/v1/discussions')
       ? await discussions.request(url, init) : Response.json({}, { status: 404 }) });
-  const body = `Passage on ${name}.`;
+  const body = documentBody ?? `Passage on ${name}.`;
   const artifact: DecryptedArtifact = { id: ID, sourceServerId: fixture.scope.serverId, title: `Notes on ${name}`, isDecrypted: true,
     header: { kind: 'markdown', title: `Notes on ${name}` }, body, ownerAccountId: accountId, access: 'owner', storageMode: 'plain',
     headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
@@ -126,6 +126,20 @@ it('sends a comment to the Home its document link names, where the next open rea
     requests: discussions.requests.slice(sentBefore).map(request => `${request.method} ${request.serverId} ${request.path}`),
   }).toEqual({ comments: ['1'], asked: [other.serverId], requests: expect.any(Array) }), WAIT);
   const discussionId = other.thread.stored()!.discussion.id;
+  navigation.params = { discussionId, serverId: other.serverId };
+  const thread = await current.render(<DiscussionRouteScreen kind="discussion" />);
+  await vi.waitFor(() => expect(thread.getTextContent()).toContain('Notes on other-home'), WAIT);
+  expect(thread.getTextContent()).not.toContain('Notes on current-home');
+  navigation.push.mockClear();
+  await thread.pressByTestIdAsync('session-discussion-anchor');
+  const anchorUrl = new URL(String(navigation.push.mock.lastCall?.[0]), 'https://app.test');
+  expect(anchorUrl.pathname).toBe(`/artifacts/${ID}`);
+  navigation.params = { id: ID, ...Object.fromEntries(anchorUrl.searchParams) };
+  await thread.unmount();
+  const anchor = await current.render(<ArtifactDetailScreen />);
+  await vi.waitFor(() => expect(anchor.getTextContent()).toContain('Notes on other-home'), WAIT);
+  expect(anchor.getTextContent()).not.toContain('Notes on current-home');
+  await anchor.unmount();
   const replyRoute = `/v1/discussions/${discussionId}/messages`;
   discussions.answer(other.serverId, `POST ${replyRoute}`, {
     select: () => ({ status: 400, body: { error: 'discussion_encryption_mode_mismatch' } }),
@@ -159,6 +173,58 @@ it('sends a comment to the Home its document link names, where the next open rea
   expect(other.thread.messages).toHaveLength(1);
   await margin.unmount();
   await reopened.unmount();
+});
+
+it('opens both addressed passage threads in a retained phone Doc', async () => {
+  const beginning = 'Start of the release notes.';
+  const ending = 'The rollback checklist is at the end.';
+  const body = [beginning, ...Array.from({ length: 10 }, (_, index) => `Release detail ${index + 1}.`), ending].join('\n\n');
+  const home = await createHome('passage-home', 'alice-on-passage-home', body);
+  const scope = { serverId: home.scope.serverId, accountId: home.accountId };
+  const { ArtifactDetailScreen } = await import('@/app/(app)/artifacts/[id]');
+  const { DiscussionRouteScreen } = await import('@/components/discussions/DiscussionRouteScreen');
+  const { createArtifactActionsClient } = await import('./artifactActionsClient');
+
+  const writeComment = async (quote: string, comment: string, thread: Home['thread']) => {
+    const start = body.indexOf(quote);
+    const passage = captureDocPassageV1({
+      ref: { kind: 'doc', artifactId: ID, serverId: scope.serverId },
+      revision: { headerVersion: 1, bodyVersion: 1 }, source: body, range: { start, end: start + quote.length },
+    });
+    const { href } = createArtifactActionsClient(scope).startPassageComment(passage, 'plain');
+    navigation.params = Object.fromEntries(new URL(href, 'https://app.test').searchParams);
+    const composer = await home.render(<DiscussionRouteScreen kind="new" />);
+    await vi.waitFor(() => expect(composer.findByTestId('new-session-composer-input')).not.toBeNull(), WAIT);
+    await act(async () => composer.changeTextByTestId('new-session-composer-input', comment));
+    await vi.waitFor(() => expect(composer.findByTestId('new-session-composer-send')?.props.disabled).toBe(false), WAIT);
+    await composer.pressByTestIdAsync('new-session-composer-send');
+    await vi.waitFor(() => expect(thread.stored()).not.toBeNull(), WAIT);
+    await composer.unmount();
+    return thread.stored()!;
+  };
+  const firstText = 'Check the start of the release notes.';
+  const first = await writeComment(beginning, firstText, home.thread);
+  const secondThread = answerDiscussionThreadForTests(discussions, home.serverId, {
+    accountId: home.accountId, discussionId: 'second-thread', loseCreate: false, loseFirstRejoin: false,
+  });
+  const secondText = 'Confirm the rollback checklist.';
+  const second = await writeComment(ending, secondText, secondThread);
+  discussions.answer(home.serverId, 'GET /v1/discussions', { select: (_input, request) => {
+    const query = new URL(request.url).searchParams;
+    return { body: { discussions: query.get('anchorDocArtifactId') === ID
+      ? [first, second].map(row => ({ ...row.discussion, firstMessage: row.firstMessage })) : [], nextCursor: null } };
+  } });
+
+  const deepLink = (thread: string) => ({ id: ID, serverId: home.serverId, thread });
+  navigation.params = deepLink(first.discussion.id);
+  const doc = await home.render(<ArtifactDetailScreen />);
+  try {
+    await vi.waitFor(() => expect(doc.getTextContent()).toContain(firstText), WAIT);
+    navigation.params = deepLink(second.discussion.id);
+    await doc.update(home.wrap(<ArtifactDetailScreen />));
+    await vi.waitFor(() => expect(doc.getTextContent()).toContain(secondText), WAIT);
+    expect(doc.getTextContent()).not.toContain(firstText);
+  } finally { await doc.unmount(); }
 });
 
 it.each([

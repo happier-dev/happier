@@ -129,12 +129,13 @@ describe('fetchAndApplyMachines request override', () => {
             applyMachines: (machines, replace) => store.getState().applyMachines(machines, replace),
             onRowsObserved: observed,
             request: async (path, init) => {
-                if (path === '/v1/machines/read-batch') {
+                const url = new URL(path, 'https://home.test');
+                if (url.pathname === '/v1/machines/read-batch') {
                     const demand = JSON.parse(String(init.body)) as { machineIds: string[] };
                     exactSelections.push(demand.machineIds);
                     return createMachineReadBatchResponseFixture(demand, id => id === historical.id ? historical : null);
                 }
-                const projection = new URL(path, 'https://home.test').searchParams.get('revokedProjection');
+                const projection = url.searchParams.get('revokedProjection');
                 censusQueries.push(projection);
                 return jsonResponse([active, homeUnderstandsProjection && projection === 'compact' ? compact : historical]);
             },
@@ -196,8 +197,9 @@ describe('fetchAndApplyMachines request override', () => {
         let sparse = false;
         let lastNamedRow: typeof fleet[number] | undefined;
         const request = async (path: string, init?: RequestInit) => {
-            requests.push(new URL(path, 'https://home.test').pathname);
-            if (path === '/v1/machines/read-batch') {
+            const { pathname } = new URL(path, 'https://home.test');
+            requests.push(pathname);
+            if (pathname === '/v1/machines/read-batch') {
                 const { machineIds } = JSON.parse(String(init?.body)) as { machineIds: string[] };
                 selections.push(machineIds);
                 return createMachineReadBatchResponseFixture({ machineIds }, id => {
@@ -245,7 +247,6 @@ describe('fetchAndApplyMachines request override', () => {
             isSessionMessagesLoaded: () => false,
             invalidate: { machines: async machineIds => { await refresh(machineIds); } },
             invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
         });
         expect(result.status).toBe('complete');
         expect(requests).toEqual(['/v1/machines/read-batch']);
@@ -294,7 +295,7 @@ describe('fetchAndApplyMachines request override', () => {
         await fetchAndApplyMachines({
             credentials: legacyCredentials, expectedAccountMode: 'plain', encryption: null, machineDataKeys: new Map(),
             machineIds: [runner.id, formerComputer.id, 'missing'], exactSelection: 'reconcileMissing', replace: true, throwOnError: true,
-            request: async (path, init) => path === '/v1/machines/read-batch'
+            request: async (path, init) => new URL(path, 'https://home.test').pathname === '/v1/machines/read-batch'
                 ? createMachineReadBatchResponseFixture(init.body, id => namedRows.get(id) ?? null)
                 : jsonResponse([censusComputer]),
             applyMachines: (rows, replace) => store.getState().applyMachines(rows, replace),

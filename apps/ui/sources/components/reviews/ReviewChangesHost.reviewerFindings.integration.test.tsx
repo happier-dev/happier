@@ -32,7 +32,7 @@ import type { ExecutionRunState } from '../../../../cli/src/agent/runtime/bridge
 import { readSliceFinding } from '../../../../../packages/plugins/review-slices/src/agent/reviews/state';
 import { normalizeRoborevReview } from '../../../../../packages/plugins/review-panels/src/agent/reviews/document';
 import { normalizeDeepSecFindings } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/findings';
-import { parseDeepSecCommentOutMarkdown } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/commentOut';
+import { parseDeepSecExport } from '../../../../../packages/plugins/review-deepsec/src/agent/reviews/exportOutput';
 import { createCodeRabbitAgentOutput } from '../../../../../packages/plugins/review-coderabbit/src/agent/reviews/agentOutput';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '../../../../cli/src/testkit/scm/scmBackendContractFixtures';
 import { captureScmComparison, deleteCapturedScmComparison } from '../../../../cli/src/scm/comparisons/captureScmComparison';
@@ -87,7 +87,9 @@ async function saveCapturedRound(cwd: string, baseOid: string, headOid: string) 
     }, {
         reviewRecords: records, comparisonTarget: { kind: 'machine', machineId: 'm1' }, sourceKind: 'direct', startedAt: 2,
         captureComparison: async input => {
-            const { comparison } = await withCaptureScope(() => captureScmComparison(input));
+            const { source: requestedSource } = input;
+            if (!requestedSource) throw new Error('Expected the review comparison source');
+            const { comparison } = await withCaptureScope(() => captureScmComparison({ ...input, source: requestedSource }));
             captures.push({ cwd, comparisonId: comparison.id });
             return comparison;
         },
@@ -120,8 +122,8 @@ function reviewerFindings(reviewer: Reviewer, startLine = 2, fileOnly = false): 
     if (reviewer === 'roborev') return normalizeRoborevReview({ structured_output: { schema_version: 3,
         summary: 'Reviewed', verdict: 'fail', findings: [{ problem: finding.title, severity: 'high', fix: 'Add each price.',
             file: 'total.ts', start_line: startLine, end_line: startLine }] } }).findings;
-    if (reviewer === 'deepsec') return normalizeDeepSecFindings(parseDeepSecCommentOutMarkdown(
-        `### total.ts:${startLine}\n**Severity:** high\n\n${finding.summary}\n`));
+    if (reviewer === 'deepsec') return normalizeDeepSecFindings(parseDeepSecExport(JSON.stringify([{
+        title: finding.title, description: finding.summary, severity: 'HIGH', metadata: { filePath: 'total.ts', lineNumbers: [startLine] } }])));
     if (reviewer === 'coderabbit') {
         const chunks: string[] = [];
         const output = createCodeRabbitAgentOutput(chunk => chunks.push(chunk));
@@ -284,6 +286,8 @@ it.each([
         }
 
         let capturedFile: ScmDiffFileResponse | undefined;
+        const commentRequests: Array<string | null> = [];
+        let testCommentRecovery = Boolean(retained);
         const createFixture = async (savedRound?: Awaited<ReturnType<typeof saveCapturedRound>>) => {
             const kv = savedRound ? createAccountKvHttpFixture() : null;
             const view = await createSessionFilesViewFixture({
@@ -303,6 +307,14 @@ it.each([
                         });
                     }
                     if (path === '/v1/reviews/comments') {
+                        if (testCommentRecovery) {
+                            const cursor = new URL(String(url)).searchParams.get('cursor');
+                            commentRequests.push(cursor);
+                            if (commentRequests.length === 1 || commentRequests.length === 3) {
+                                return Response.json({ error: 'unavailable' }, { status: 500 });
+                            }
+                            if (!cursor) return Response.json({ items: [], cursor: 'next' });
+                        }
                         return Response.json({ items: stored, cursor: null });
                     }
                     return kv ? kv.handleFetch(url, init) : Response.json({}, { status: 404 });
@@ -352,15 +364,15 @@ it.each([
             } });
             const round = { reviewId: retained.reviewRound.reviewId, roundOrdinal: retained.reviewRound.roundOrdinal, observedHead: comparison.endpoints.after ?? undefined };
             const view = fixture;
-            const openFilesAndFindSavedFinding = async () => {
+            const openFilesAndFindSavedFinding = async (props: React.ComponentProps<typeof HappierReviewRoundChanges>) => {
                 const panel = await view.render(
                     <PluginUiPresentationHostProviderInternal host={host}>
-                        <HappierReviewRoundChanges {...round} />
+                        <HappierReviewRoundChanges {...props} />
                     </PluginUiPresentationHostProviderInternal>,
                 );
                 try {
                     const filesTab = 'scm-comparison-view:files';
-                    await expect.poll(() => panel.findByTestId(filesTab) !== null, 'the saved round exposes Files').toBe(true);
+                    await expect.poll(() => panel.findByTestId(filesTab) !== null, { message: 'the saved round exposes Files' }).toBe(true);
                     await panel.pressByTestIdAsync(filesTab);
                     const body = panel.findByType(WorkspaceScmReviewBody);
                     const viewport = body.findAll(node => typeof node.props.onLayout === 'function')[0];
@@ -369,24 +381,45 @@ it.each([
                     await expect.poll(() => ({
                         files: panel.findByTestId('captured-comparison-files') !== null,
                         reads: view.requests.map(request => request.method),
-                    }), 'Files renders the saved capture').toMatchObject({
+                    }), { message: 'Files renders the saved capture' }).toMatchObject({
                         files: true,
                         reads: expect.arrayContaining([RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE]),
                     });
                     await expect.poll(() => ({
                         requested: view.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_FILE),
                         result: capturedFile,
-                    }), 'the mounted Changes pane receives saved B from the daemon').toMatchObject({
+                    }), { message: 'the mounted Changes pane receives saved B from the daemon' }).toMatchObject({
                         requested: true, result: { success: true, diff: expect.stringContaining('+  return prices.reduce((sum, price) => sum - price, 0);') },
                     });
+                    if (testCommentRecovery) {
+                        const comparisonReads = [...view.requests];
+                        const retry = 'review-round-changes:comments-retry';
+                        const more = 'review-round-changes:comments-more';
+                        await expect.poll(() => panel.findByTestId(retry) !== null).toBe(true);
+                        await panel.pressByTestIdAsync(retry);
+                        await expect.poll(() => panel.findByTestId(more) !== null).toBe(true);
+                        expect(commentRequests).toEqual([null, null]);
+                        await panel.pressByTestIdAsync(more);
+                        await expect.poll(() => ({
+                            requests: [...commentRequests],
+                            recoveryVisible: panel.findByTestId(more) != null && panel.getTextContent().includes('Retry'),
+                        })).toEqual({ requests: [null, null, 'next'], recoveryVisible: true });
+                        expect(panel.findByTestId('captured-comparison-files')).not.toBeNull();
+                        await panel.pressByTestIdAsync(more);
+                        expect(commentRequests).toEqual([null, null, 'next', 'next']);
+                        await expect.poll(() => panel.findByTestId('review-finding-anchor:saved-claude')).not.toBeNull();
+                        expect(view.requests).toEqual(comparisonReads);
+                        testCommentRecovery = false;
+                    }
                     await expect.poll(() => panel.findByTestId('review-finding-anchor:saved-claude') !== null,
-                        'the finding is visible in the captured gutter').toBe(true);
+                        { message: 'the finding is visible in the captured gutter' }).toBe(true);
                 } finally {
                     await panel.unmount();
                 }
             };
-            await openFilesAndFindSavedFinding();
-            await openFilesAndFindSavedFinding();
+            await openFilesAndFindSavedFinding(round);
+            // A Review opened as its own entry names no round: its current one opens.
+            await openFilesAndFindSavedFinding({ reviewId: round.reviewId });
             expect(fixture.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE)).toBe(true);
             expect(fixture.requests.some(request => request.method === RPC_METHODS.SCM_DIFF_FILE)).toBe(true);
             return;

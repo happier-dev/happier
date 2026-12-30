@@ -33,6 +33,12 @@ import { createExternalContributionFixtures, createNativeAgentRuntimeSessionPlan
   createNativeSessionClientTestPort, createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
+import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { resolveExecutionRunConnectedServicesSelection } from '@/agent/runtime/bridges/executionRun/runtime/connectedServicesEnv';
+import { createRunnerExecutionRunProviderLaunchServices } from '@/daemon/agentRuntime/runnerExecutionRunProviderLaunch';
+import { resolveRunnerAgentSessionDescriptorForLease } from '@/daemon/spawn/prepareAgentRuntimeSessionBridge';
+import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { projectConnectedAccountCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { getProviderContribution } from '@/providers/registry/lookup';
@@ -59,6 +65,105 @@ const selectSource = (agentTargetKey: string, modelId: string) => ({ v: 2 as con
   source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId,
 } });
 describe('Provider-managed Connected Account purpose launch', () => {
+  it.each([
+    { registry: 'daemon', agent: 'same', bindings: 'Provider' },
+    { registry: 'daemon', agent: 'different', bindings: 'Provider' },
+    { registry: 'Session', agent: 'same', bindings: 'Provider' },
+    { registry: 'Session', agent: 'different', bindings: 'Provider' },
+    { registry: 'Session', agent: 'different', bindings: 'inherited mixed' },
+    { registry: 'Session', agent: 'different', bindings: 'explicit mixed' },
+    { registry: 'daemon', agent: 'different', bindings: 'direct Voice' },
+    { registry: 'Session', agent: 'different', bindings: 'direct Voice' },
+  ] as const)('starts the $agent Agent from the $registry registry with $bindings bindings',
+    async ({ registry, agent, bindings }) => {
+      await withConfiguredDaemonTestHome({ prefix: 'purpose-run-inherit-' }, async ({ homeDir }) => {
+        const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+          physicalGateway: true, connectedAccountModels: [{ id: 'example', name: 'Example' }],
+          connectedAccounts: [{ purpose: 'native', service: 'native', required: false, credentialKinds: ['token'],
+            materializationKinds: ['httpHeaders'] }],
+        });
+        const resources = createProviderLaunchResourceScope();
+        try {
+          const backendTarget = { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } } as const;
+          const runtimeBackendTarget = { kind: 'backend', backendId: fixture.agentId } as const;
+          const parentTarget = agent === 'same' ? backendTarget
+            : { kind: 'agent', identity: { pluginId: 'acme.parent', localId: 'agent' } } as const;
+          const catalogEntry = fixture.lease.registry.contributes.agentDefinitionsById.get(fixture.agentId)?.catalogEntry;
+          const descriptor = await resolveRunnerAgentSessionDescriptorForLease({ target: runtimeBackendTarget, lease: fixture.lease });
+          const binding = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.sessionRunnerFactoryBinding;
+          if (!catalogEntry || !descriptor || !binding) throw new Error('Expected the child Agent contribution and runner');
+          const nativeServiceId = 'acme.managed-run/native';
+          const nativeSignIn = { source: 'connected', selection: 'profile', profileId: 'child-native' } as const;
+          const connectedServices: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+            ...ConnectedServiceBindingsV2Schema.parse(retainedServices).bindingsByServiceId,
+            ...(bindings === 'Provider' || bindings === 'direct Voice' ? {} : {
+              [nativeServiceId]: nativeSignIn,
+              'acme.parent/other': { source: 'connected', selection: 'profile', profileId: 'parent-native' },
+            }),
+          } };
+          const child = resolveExecutionRunChildSelection({
+            backendTarget, lifecycle: 'attached', agentCatalogEntry: catalogEntry,
+            providerRegistry: registry === 'Session'
+              ? createResolvedContributionRegistry({ agents: fixture.lease.registry.contributes.agents })
+              : fixture.lease.registry.contributes,
+            ...(bindings === 'explicit mixed' ? {
+              modelSelection: selectSource(fixture.agentTargetKey, 'example').ref, connectedServices,
+            } : {}),
+            parent: { status: 'applied', backendTarget: parentTarget, modelId: 'example',
+              modelSelection: selectSource(agent === 'same' ? fixture.agentTargetKey : 'agent:acme.parent/agent', 'example').ref,
+              connectedServices,
+            },
+          });
+          const prepare = {
+            providerAccountId: 'account', machineId: fixture.machineId, happyHomeDir: homeDir, featureEnabled: true,
+            accountSettingsSnapshot: fixture.snapshot, readCurrentnessRefusal: async () => null,
+            resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+          };
+          const providerLaunch = registry === 'Session' ? createRunnerExecutionRunProviderLaunchServices({
+            agent: { descriptor, binding }, backendTarget: runtimeBackendTarget, runtimeRegistryLease: fixture.lease,
+            retainCleanup: resources.register, resolvePreparation: async () => prepare,
+          }) : undefined;
+          const runtimeInput = {
+            ...prepare, ...child, backendTarget: runtimeBackendTarget, runnerAgentTarget: backendTarget, agentId: fixture.agentId, runId: 'inherited-provider-run',
+            scope: registry === 'Session' ? 'session_owned' as const : 'detached' as const,
+            providerLaunch, selection: child.modelSelection, resolveProvidersFeatureEnabled: () => true,
+            resolveAccountSettingsSnapshot: async () => fixture.snapshot,
+            runtimeRegistryLease: fixture.lease, retainCleanup: resources.register,
+          };
+          if (bindings === 'direct Voice') {
+            const prepared = await prepareExecutionRunRuntimeProviderLaunch({ ...runtimeInput, backgroundTaskDirect: 'voice_auto' });
+            expect(prepared.generateBackgroundTaskText?.createStreaming).toBeTypeOf('function');
+            expect(prepared.retainedConnectedServices).toEqual(ConnectedServiceBindingsV2Schema.parse(retainedServices));
+            return;
+          }
+          const prepared = await prepareExecutionRunRuntimeProviderLaunch(runtimeInput);
+          expect(prepared.providerBinding).toMatchObject({
+            source: { kind: 'connected_account', account: connectedAccountTarget.account },
+            model: { id: 'example' },
+          });
+          const nativeLaunch = resolveExecutionRunConnectedServicesSelection({
+            backendId: fixture.agentId, backendSourceKind: 'configured', agentCatalogEntry: catalogEntry,
+            contributions: fixture.lease.registry.contributes, connectedServices: prepared.connectedServices,
+            launchAuthority: 'installed_account',
+          });
+          if (bindings === 'explicit mixed') {
+            await expect(nativeLaunch).rejects.toMatchObject({ executionRunErrorCode: 'connected_service_binding_unsupported' });
+          } else if (bindings === 'inherited mixed') {
+            expect(prepared).toHaveProperty('retainedConnectedServices', {
+              v: 2, bindingsByServiceId: { ...ConnectedServiceBindingsV2Schema.parse(retainedServices).bindingsByServiceId, [nativeServiceId]: nativeSignIn },
+            });
+            await expect(nativeLaunch).resolves.toEqual({ source: 'explicit', hadCredentials: null,
+              bindings: { v: 2, bindingsByServiceId: { [nativeServiceId]: nativeSignIn } } });
+          } else {
+            await expect(nativeLaunch).resolves.toBeNull();
+          }
+        } finally {
+          await resources.release();
+          await fixture.cleanup();
+        }
+      });
+    });
+
   it('launches a pool Session on the account whose native catalog offers the chosen model', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-pool-model-' }, async ({ homeDir }) => {
       const accountIds = ['first', 'second'];

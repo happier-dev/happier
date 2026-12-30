@@ -14,7 +14,7 @@ import { MACHINE_TERMINAL_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/ac
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { MACHINE_AGENT_INSTALL_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { isAcceptedCommandExitCodeV1, WorkflowMachineCommandRunnerOutputV1Schema } from '@happier-dev/protocol/workflows/commandOutputV1';
 import { MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -74,6 +74,7 @@ export function createCliMachineActionDeps(
         request: { command: input.command, ...(input.env ? { env: input.env } : {}),
           ...(input.stdin === undefined ? {} : { stdin: JSON.stringify(input.stdin) }),
           ...(input.successExitCodes !== undefined ? { successExitCodes: input.successExitCodes } : {}),
+          ...(input.report ? { report: input.report } : {}),
           cwd: project.directory, cwdMode: 'explicit', timeout: 0,
           ...(context.actionCaller?.kind === 'workflowRun'
             ? { outputTailMaxBytes: MAX_AUTOMATION_STORED_ENVELOPE_UTF8_BYTES } : {}) },
@@ -86,12 +87,13 @@ export function createCliMachineActionDeps(
       const response = raw as Record<string, unknown>;
       // Pre-process refusals may omit output; a successful command must carry
       // complete output rather than fabricating an empty result after an effect.
-      const output = WorkflowMachineCommandOutputV1Schema.safeParse({
+      const output = WorkflowMachineCommandRunnerOutputV1Schema.safeParse({
         exitCode: response.exitCode === undefined && !response.success ? -1 : response.exitCode,
         stdout: response.stdout === undefined && !response.success ? '' : response.stdout,
         stderr: response.stderr === undefined && !response.success ? '' : response.stderr,
         ...(response.stdoutTruncated === undefined ? {} : { stdoutTruncated: response.stdoutTruncated }),
         ...(response.stderrTruncated === undefined ? {} : { stderrTruncated: response.stderrTruncated }),
+        ...(input.report && response.report !== undefined ? { report: response.report } : {}),
       });
       if (!output.success) return { ok: false, errorCode: 'action_failed', error: 'Command result is invalid' };
       const cancelled = response.error === 'Command cancelled';

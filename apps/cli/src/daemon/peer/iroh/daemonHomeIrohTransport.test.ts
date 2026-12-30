@@ -248,6 +248,100 @@ describe('prepareDaemonHomeIrohTransport', () => {
     }
   });
 
+  it('uses the saved HTTPS route before Iroh and never probes the announced HTTP route', async () => {
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    try {
+      await withTempDir('happier-daemon-https-proxy-', async homeDir => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const proxy = 'https://proxy.example.test';
+        const privateOrigin = 'http://home.local:3005';
+        const bridge = 'http://127.0.0.1:48123';
+        const profile = await addServerProfile({ name: 'Proxy Home', serverUrl: proxy, webappUrl: proxy, use: true });
+        await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: profile.id, observation: 'exact',
+          descriptor: { ...descriptor, canonicalServerUrl: privateOrigin,
+            endpoints: [{ kind: 'https', url: privateOrigin }, ...descriptor.endpoints] } });
+        const contacted: string[] = [];
+        const transport = await prepareDaemonHomeIrohTransport({
+          profile: await getServerProfile(profile.id), applicationCarrierEligibility: 'automatic', token: 'fixture-account-token',
+          runtime: { available: true, ensureHomeTunnel: async () => ({
+            runtimeOrigin: bridge, observedPath: 'direct', release: async () => {},
+          }) } as never,
+          probe: async ({ serverUrl }) => {
+            contacted.push(serverUrl);
+            return serverUrl === proxy ? { status: 'server_unreachable' } : { status: 'ready' };
+          },
+          publishRuntimeOrigin: () => () => {},
+        });
+        try {
+          expect(transport.carrier).toBe('iroh');
+          expect(contacted[0]).toBe(proxy);
+          expect(contacted).toContain(bridge);
+          expect(contacted).not.toContain(privateOrigin);
+        } finally {
+          await transport.release();
+        }
+      });
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+    }
+  });
+
+  it.each(['saved', 'invocation'] as const)('uses the %s forward and keeps the HTTPS enrollment address', async forwardSource => {
+    const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
+      'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
+    try {
+      await withTempDir('happier-daemon-home-forward-', async homeDir => {
+        envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_ACTIVE_SERVER_ID: undefined,
+          HAPPIER_SERVER_URL: undefined, HAPPIER_LOCAL_SERVER_URL: undefined,
+          HAPPIER_PUBLIC_SERVER_URL: undefined, HAPPIER_WEBAPP_URL: undefined });
+        reloadConfiguration();
+        const proxy = 'https://proxy.example.test';
+        const announcedUrl = 'http://home.local:3005';
+        const forward = 'http://127.0.0.1:48540';
+        const profile = await addServerProfile({
+          name: 'Proxy Home', serverUrl: proxy, webappUrl: proxy, use: true,
+          ...(forwardSource === 'saved' ? { localServerUrl: forward } : {}),
+        });
+        expect(await adoptServerProfileHomeConnectionDescriptor({
+          expectedProfileId: profile.id, observation: 'exact',
+          descriptor: { ...descriptor, canonicalServerUrl: announcedUrl,
+            endpoints: [{ kind: 'https', url: announcedUrl }, ...descriptor.endpoints] },
+        })).toMatchObject({ outcome: 'updated' });
+        if (forwardSource === 'invocation') envScope.patch({ HAPPIER_LOCAL_SERVER_URL: forward });
+        reloadConfiguration();
+        expect(configuration.apiServerUrl).toBe(forward);
+
+        const contacted: string[] = [];
+        const transport = await prepareDaemonHomeIrohTransport({
+          runtime: null, profile: await resolveCurrentDaemonHomeProfile(), applicationCarrierEligibility: 'standard_only',
+          token: 'fixture-account-token',
+          probe: async ({ serverUrl }) => {
+            contacted.push(serverUrl);
+            return { status: 'ready' };
+          },
+        });
+        try {
+          expect.soft(resolveServerHttpBaseUrl()).toBe(forward);
+          expect(await resolveCurrentCliHomeTarget()).toMatchObject({
+            applicationUrl: proxy, canonicalAuthUrl: announcedUrl,
+          });
+          expect(contacted).toContain(forward);
+          expect(contacted).not.toContain(announcedUrl);
+        } finally {
+          await transport.release();
+        }
+      });
+    } finally {
+      envScope.restore();
+      reloadConfiguration();
+    }
+  });
+
   it('verifies the current saved route after its captured standard transport becomes stale', async () => {
     const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);

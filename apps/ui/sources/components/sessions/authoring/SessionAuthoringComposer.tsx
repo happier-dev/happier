@@ -16,6 +16,7 @@ export type SessionAuthoringComposerDictation = TextInputDictation;
 
 export function useSessionAuthoringComposerDictation(input: Readonly<{
     composerRef: ComposerRefV1 | null;
+    fieldLabel?: string;
     enabled: boolean;
     presented: boolean;
     editable: boolean;
@@ -29,6 +30,7 @@ export function useSessionAuthoringComposerDictation(input: Readonly<{
     );
     return useTextInputDictation({
         controlId: composerKey,
+        fieldLabel: input.fieldLabel,
         enabled: input.enabled,
         presented: input.presented,
         editable: input.editable,
@@ -57,6 +59,7 @@ export type SessionAuthoringComposerProps = MultiTextInputProps & Readonly<{
 
 function SessionAuthoringComposerDictationAccessory(props: Readonly<{
     composerRef: ComposerRefV1 | null;
+    fieldLabel?: string;
     presented: boolean;
     editable: boolean;
     transcriptionSessionId: string | null;
@@ -66,7 +69,7 @@ function SessionAuthoringComposerDictationAccessory(props: Readonly<{
     render: NonNullable<SessionAuthoringComposerProps['renderDictationAccessory']>;
 }>): React.ReactElement {
     const dictation = useSessionAuthoringComposerDictation({
-        composerRef: props.composerRef, enabled: true, presented: props.presented, editable: props.editable,
+        composerRef: props.composerRef, fieldLabel: props.fieldLabel, enabled: true, presented: props.presented, editable: props.editable,
         transcriptionSessionId: props.transcriptionSessionId, inputRef: props.inputRef, stateRef: props.stateRef,
     });
     React.useLayoutEffect(() => {
@@ -140,6 +143,7 @@ const SessionAuthoringComposerSurface = React.forwardRef<
                 : null}
             {dictationEnabled && renderDictationAccessory
                 ? <SessionAuthoringComposerDictationAccessory composerRef={composerRef} presented={presented}
+                    fieldLabel={inputProps.accessibilityLabel ?? inputProps.placeholder}
                     editable={inputProps.editable !== false} transcriptionSessionId={transcriptionSessionId ?? null}
                     inputRef={inputRef} stateRef={stateRef} focusRef={dictationFocus} render={renderDictationAccessory} />
                 : null}

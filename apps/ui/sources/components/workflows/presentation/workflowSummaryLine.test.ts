@@ -8,8 +8,10 @@ vi.mock('@/text', async () => {
   });
 });
 
-import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { formatWorkflowSummaryLine } from './workflowSummaryLine';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { formatWorkflowConditionSentence } from './workflowConditionPresentation';
+import { formatWorkflowSummaryLine, formatWorkflowSummaryStepName } from './workflowSummaryLine';
 
 const step = (id: string, name: string | undefined, text: string) => ({
   kind: 'step' as const,
@@ -22,6 +24,22 @@ const step = (id: string, name: string | undefined, text: string) => ({
 
 /** The line under a workflow's title (owner 2026-11-15): generated from the workflow, never stored. */
 describe('formatWorkflowSummaryLine', () => {
+  it.each([
+    ['ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)', 'ECHO Prior result: Check (JavaScript)'],
+    ['ECHO Prior result: [Check v1.2?!](happier-ref:workflowInput:0). Continue.', 'ECHO Prior result: Check v1.2?!'],
+  ])('reads an inline label as part of the first sentence: %s', (prompt, label) => {
+    const block = step('review', undefined, prompt);
+    const draft = createWorkflowEditorDraft({ draftId: 'd', name: 'Review', blocks: [block] });
+    expect(formatWorkflowSummaryLine(draft, { trigger: null })).toBe(label);
+    expect(formatWorkflowSummaryStepName(block)).toBe(label);
+  });
+
+  it('names a mentioned file as its chip does and does not end the sentence inside its name', () => {
+    const file = { kind: MENTION_KIND_V1.file, ref: buildMentionRefForKindV1(MENTION_KIND_V1.file, 'docs/launch-plan.md'), token: '@docs/launch-plan.md', label: 'launch-plan.md' };
+    const block = step('update', undefined, `Update ${file.token} with the dates. Keep it short.`);
+    expect(formatWorkflowSummaryStepName({ ...block, document: { ...block.document, references: [file] } })).toBe('update launch-plan.md with the dates');
+  });
+
   it('reads when it runs, then each top-level step, as one line', () => {
     const draft = createWorkflowEditorDraft({
       draftId: 'd',
@@ -87,6 +105,28 @@ describe('formatWorkflowSummaryLine', () => {
     expect(formatWorkflowSummaryLine(draft, { trigger: null })).toBe(
       'Open → PR review',
     );
+  });
+
+  it('names the condition of a step that runs only sometimes, and of an If nobody named', () => {
+    const urgent = { kind: 'exists', value: { kind: 'input', name: 'urgent' } } as const;
+    const draft = {
+      ...createWorkflowEditorDraft({
+        draftId: 'd',
+        name: 'Page',
+        blocks: [
+          step('a', 'Look', 'Look.'),
+          { ...step('b', 'Page the owner', 'Page.'), onlyWhen: urgent },
+          { kind: 'if', id: 'c', when: urgent, then: [step('d', 'Escalate', 'x')], otherwise: [] },
+        ] as never,
+      }),
+      inputs: [{ name: 'urgent', valueType: 'boolean', required: false }],
+    } as WorkflowEditorDraft;
+    const condition = formatWorkflowConditionSentence(draft, urgent);
+    const [look, page, branch] = formatWorkflowSummaryLine(draft, { trigger: null })!.split(' → ');
+    expect(look).toBe('Look');
+    expect(page).toMatch(/^page the owner /);
+    expect(page).toContain(JSON.stringify({ condition }));
+    expect(branch).toBe(`workflows.sentence.if ${condition}`);
   });
 
   it('says nothing for an empty workflow', () => {

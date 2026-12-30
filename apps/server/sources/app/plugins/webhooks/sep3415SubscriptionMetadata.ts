@@ -9,6 +9,7 @@ import {
     SEP3415_WEBHOOK_CONTRIBUTION_LOCAL_ID_V1,
     type McpEventsSubscribeResult,
 } from "@happier-dev/protocol/mcp/protocol2026V1";
+import { Sep3415HomeRenewalV1Schema, type Sep3415HomeRenewalV1 } from "@happier-dev/protocol/plugins/webhooks/managedRepositoryWebhookRpcV1";
 import type { Prisma } from "@prisma/client";
 
 import { getDbProviderFromEnv, resolveDbSqlDialect } from "@/config/databaseProvider";
@@ -170,27 +171,49 @@ export async function readDueSep3415WebhookSubscriptions(params: Readonly<{
     return rows.map(({ policyJson, ...endpoint }) => ({ ...endpoint, routingPolicy: JSON.parse(policyJson) as unknown }));
 }
 
-/**
- * When the next short grant must be renewed, always later than now: a refused or lapsed grant arms nothing and stays
- * with the hourly pass. Expiries are stored as UTC ISO strings, which sort as text.
- */
-export async function readNextSep3415ShortGrantRenewalAt(now: Date): Promise<Date | null> {
+/** Expiries are stored as UTC ISO strings, which sort as text. */
+function sep3415GrantsServingTriggers() {
     const { sql, identifier, readPolicyText, activeGrant, servesEnabledTrigger } = sep3415RoutingPolicySql();
-    const expiry = readPolicyText("sep3415Subscription", "expiresAt");
-    const [next] = await db.$queryRaw<Array<{ expiresAt: string }>>(sql`
-        SELECT ${expiry} AS ${identifier("expiresAt")}
-        FROM ${identifier("PluginWebhookEndpoint")}
-        WHERE ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}
+    return { sql, identifier, expiry: readPolicyText("sep3415Subscription", "expiresAt"), served: sql`
+        ${identifier("pluginId")} = ${SEP3415_MCP_EVENTS_PLUGIN_ID_V1}
             AND ${identifier("enabled")} = TRUE
             AND ${identifier("revokedAt")} IS NULL
             AND ${identifier("releasedAt")} IS NULL
             AND ${activeGrant}
-            AND ${servesEnabledTrigger}
-            AND ${expiry} > ${sep3415RenewalDeadline(now, SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1).toISOString()}
-        ORDER BY ${expiry} ASC LIMIT 1
+            AND ${servesEnabledTrigger}` };
+}
+
+/**
+ * When the next short grant must be renewed, always later than now: a refused or lapsed grant arms nothing and stays
+ * with the hourly pass. `lapsesAt` is the next expiry itself, when open pages must hear that events stop.
+ */
+export async function readNextSep3415GrantDeadlines(now: Date): Promise<Readonly<{ renewAt: Date | null; lapsesAt: Date | null }>> {
+    const { sql, identifier, expiry, served } = sep3415GrantsServingTriggers();
+    const renewable = sep3415RenewalDeadline(now, SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1).toISOString();
+    const [next] = await db.$queryRaw<Array<{ renewable: string | null; lapsing: string | null }>>(sql`
+        SELECT MIN(CASE WHEN ${expiry} > ${renewable} THEN ${expiry} END) AS ${identifier("renewable")},
+            MIN(${expiry}) AS ${identifier("lapsing")}
+        FROM ${identifier("PluginWebhookEndpoint")}
+        WHERE ${served} AND ${expiry} > ${now.toISOString()}
     `);
-    const expiryMs = next && readSep3415SubscriptionExpiryMs(next.expiresAt);
-    return expiryMs === undefined ? null : new Date(expiryMs - SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1);
+    const renewMs = next?.renewable ? readSep3415SubscriptionExpiryMs(next.renewable) : undefined;
+    const lapseMs = next?.lapsing ? readSep3415SubscriptionExpiryMs(next.lapsing) : undefined;
+    return {
+        renewAt: renewMs === undefined ? null : new Date(renewMs - SEP3415_SHORT_GRANT_RENEWAL_LEAD_MS_V1),
+        lapsesAt: lapseMs === undefined ? null : new Date(lapseMs),
+    };
+}
+
+/** The Accounts with a grant that ran out between the two times and was not renewed. */
+export async function readSep3415LapsedGrantAccounts(from: Date, now: Date): Promise<string[]> {
+    const { sql, identifier, expiry, served } = sep3415GrantsServingTriggers();
+    const rows = await db.$queryRaw<Array<{ accountId: string }>>(sql`
+        SELECT DISTINCT ${identifier("accountId")} FROM ${identifier("PluginWebhookEndpoint")}
+        WHERE ${served} AND ${identifier("accountId")} IS NOT NULL
+            AND ${expiry} >= ${from.toISOString()} AND ${expiry} <= ${now.toISOString()}
+        ORDER BY ${identifier("accountId")} ASC
+    `);
+    return rows.map(row => row.accountId);
 }
 
 /** The signed route advances its safe watermark in the same commit as the admitted occurrence. */
@@ -263,6 +286,7 @@ export type Sep3415StoredSubscriptionMetadataV1 = Readonly<{
     eventName?: string;
     callbackUrl: string;
     mcpEndpointUrl?: string;
+    homeRenewal?: Sep3415HomeRenewalV1;
     inputArgs?: Readonly<Record<string, unknown>>;
     ttlMs?: number;
     expiresAt?: string;
@@ -307,6 +331,7 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
         record.inputArgs && typeof record.inputArgs === "object" && !Array.isArray(record.inputArgs)
             ? (record.inputArgs as Readonly<Record<string, unknown>>)
             : undefined;
+    const homeRenewal = record.homeRenewal === undefined ? undefined : Sep3415HomeRenewalV1Schema.safeParse(record.homeRenewal);
     return {
         v: 1,
         subscriptionId: record.subscriptionId,
@@ -314,6 +339,7 @@ export function readStoredSep3415SubscriptionMetadata(routingPolicy: unknown): S
         ...(typeof record.eventName === "string" ? { eventName: record.eventName } : {}),
         callbackUrl: record.callbackUrl,
         ...(typeof record.mcpEndpointUrl === "string" ? { mcpEndpointUrl: record.mcpEndpointUrl } : {}),
+        ...(homeRenewal?.success ? { homeRenewal: homeRenewal.data } : {}),
         ...(inputArgs ? { inputArgs } : {}),
         ...(typeof record.ttlMs === "number" && Number.isFinite(record.ttlMs) && record.ttlMs > 0
             ? { ttlMs: record.ttlMs }

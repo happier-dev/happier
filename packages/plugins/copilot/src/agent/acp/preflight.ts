@@ -2,7 +2,8 @@ import type { AgentPreflightSessionControlsContributionV1 } from '@happier-dev/p
 
 import { projectCopilotPreflightModels } from './modelControls.js';
 import { prepareCopilotConnectedAccount } from '../runtime/connectedAccount.js';
-import { COPILOT_ACP_COMMAND } from './command.js';
+import { COPILOT_ACP_COMMAND, COPILOT_HEADLESS_COMMAND } from './command.js';
+import { readCopilotAutoTierModels } from './autoTiers.js';
 
 export { COPILOT_ACP_COMMAND } from './command.js';
 
@@ -14,20 +15,32 @@ export const COPILOT_PREFLIGHT_SESSION_CONTROLS = Object.freeze({
       catalogConfidence: prepared.models?.catalogConfidence, dispose: prepared.dispose };
   },
   catalogs: Object.freeze({ kind: 'acp' as const, command: COPILOT_ACP_COMMAND }),
-  jsonRpcCommands: [COPILOT_ACP_COMMAND],
-  async probeModels(context) {
-    const controls = await context.probeDeclaredAcpSessionControls?.(COPILOT_ACP_COMMAND);
-    if (!controls) return null;
-    const models = projectCopilotPreflightModels(controls);
-    if (!controls.refreshError) return models;
-    const { observedAt, refreshErrorMessage, failureCause } = controls;
-    return {
-      availableModels: models ?? [],
-      source: models === null ? 'unavailable' : 'dynamic',
-      refreshError: true,
-      ...(observedAt === undefined ? {} : { observedAt }),
-      ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
-      ...(failureCause === undefined ? {} : { failureCause }),
+  jsonRpcCommands: [COPILOT_ACP_COMMAND, COPILOT_HEADLESS_COMMAND],
+  async probeModels(context, observePartialModels) {
+    const acp = async () => {
+      const controls = await context.probeDeclaredAcpSessionControls?.(COPILOT_ACP_COMMAND);
+      if (!controls) return null;
+      const models = projectCopilotPreflightModels(controls);
+      const { observedAt, refreshErrorMessage, failureCause } = controls;
+      const refresh = controls.refreshError ? {
+        source: models === null ? 'unavailable' : 'dynamic',
+        refreshError: true,
+        ...(observedAt === undefined ? {} : { observedAt }),
+        ...(refreshErrorMessage === undefined ? {} : { refreshErrorMessage }),
+        ...(failureCause === undefined ? {} : { failureCause }),
+      } : null;
+      const project = (availableModels: unknown[] | null) => refresh
+        ? { ...refresh, availableModels: availableModels ?? [] }
+        : availableModels;
+      observePartialModels?.(project(models));
+      return { models, project };
     };
+    const native = context.withDeclaredJsonRpcClient?.(COPILOT_HEADLESS_COMMAND, async client =>
+      readCopilotAutoTierModels(await client.request('models.list', {})),
+    ).catch(() => []);
+    const [baseline, tiers] = await Promise.all([acp(), native]);
+    if (!baseline) return null;
+    const { models, project } = baseline;
+    return project(models && tiers?.length ? [...models, ...tiers] : models);
   },
 } satisfies AgentPreflightSessionControlsContributionV1);

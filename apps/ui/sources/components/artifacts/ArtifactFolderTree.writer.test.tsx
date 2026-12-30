@@ -100,12 +100,13 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
     if (askFirst || browser) await fixture.hydrateAccountSettings();
     const testID = browser ? 'artifacts:folders' : 'folders';
     const treeRef = React.createRef<ArtifactFolderTreeHandle>();
-    const screen = await renderScreen(<ModalProvider>{browser ? <AppPaneProvider><ArtifactsBrowser artifacts={[{
+    const render = (hasDocument: boolean) => <ModalProvider>{browser ? <AppPaneProvider><ArtifactsBrowser artifacts={hasDocument ? [{
         id: 'document', title: 'Notes', isDecrypted: true, header: { title: 'Notes', folderId: documentFolderId }, headerVersion: 1,
         bodyVersion: 1, seq: 1, body: 'Notes', createdAt: 1, updatedAt: 1, access: 'owner', storageMode: 'plain',
-    }]} folders={documentFolderId ? folders : undefined} loaded loadFailed={false} onRetry={() => {}} usage={null} /></AppPaneProvider>
+    }] : []} folders={initial.length > 0 ? folders : undefined} loaded loadFailed={false} onRetry={() => {}} usage={null} /></AppPaneProvider>
         : <CoreCollectionScope><FolderCreateControl tree={treeRef} /><ArtifactFolderTree ref={treeRef} testID={testID} accessibilityLabel="Folders"
-            filter={{ query: '', kind, sort: 'title_asc' }} onOpenArtifact={() => {}} /></CoreCollectionScope>}</ModalProvider>);
+            filter={{ query: '', kind, sort: 'title_asc' }} onOpenArtifact={() => {}} /></CoreCollectionScope>}</ModalProvider>;
+    const screen = await renderScreen(render(true));
     const createControl = browser ? 'artifacts:folders:new' : 'folders:create';
     if (!holdFirstRead) await vi.waitFor(() => expect(initial.length ? screen.findByTestId(`${testID}:row:folder:${initial[0]!.id}`)
         : screen.findAll(node => node.props.testID === createControl && node.props.disabled === false).length).toBeTruthy());
@@ -121,7 +122,7 @@ async function setup(kind: 'all' | 'prompt', initial: readonly { id: string; nam
         const menu = screen.findAll(node => node.props.testID === `folders:menu:folder:${folderId}` && typeof node.props.onSelect === 'function')[0];
         await act(async () => { menu!.props.onSelect(id); });
     };
-    return { screen, read, boundary, changeName, select, releaseFirstRead, readCount: () => catalogReads,
+    return { screen, removeLastDocument: () => screen.update(render(false)), read, boundary, changeName, select, releaseFirstRead, readCount: () => catalogReads,
         setOutcome: (next: typeof outcome) => { outcome = next; },
         holdCatalogWrites: () => {
             let release!: () => void;
@@ -500,6 +501,24 @@ it('finds a document behind a collapsed folder path and restores that disclosure
     expect(screen.findByTestId(doc)).toBeTruthy();
     await changeQuery('');
     expect(screen.findByTestId(doc)).toBeNull();
+});
+
+it('keeps folders navigable and editable after the last document disappears', async () => {
+    const state = await setup('all', [
+        { id: 'ops', name: 'Operations', parentId: null },
+        { id: 'notes', name: 'Notes folder', parentId: 'ops' },
+    ], true, false, false, 'notes');
+    await state.removeLastDocument();
+    const prefix = 'artifacts:folders';
+    await vi.waitFor(() => expect(state.screen.findByTestId(`${prefix}:row:folder:ops`)).toBeTruthy());
+    if (!state.screen.findByTestId(`${prefix}:row:folder:notes`)) {
+        await state.screen.pressByTestIdAsync(`${prefix}:disclosure:folder:ops`);
+    }
+    const menu = state.screen.findAll(node => node.props.testID === `${prefix}:menu:folder:notes` && typeof node.props.onSelect === 'function')[0];
+    await act(async () => menu!.props.onSelect('rename'));
+    await state.changeName('Archived notes');
+    await state.screen.pressByTestIdAsync(`${prefix}:edit:save`);
+    await vi.waitFor(() => expect(state.read().folders).toContainEqual({ id: 'notes', name: 'Archived notes', parentId: 'ops' }));
 });
 
 it('starts the same inline editor from the Artifacts browser toolbar', async () => {

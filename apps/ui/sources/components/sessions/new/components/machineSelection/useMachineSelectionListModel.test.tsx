@@ -1723,15 +1723,17 @@ describe('useMachineSelectionListModel', () => {
 
     it('offers a failed Home an explicit retry into the canonical Machine refresh owner', async () => {
         const fixture = createFixture();
-        const failedGroups = fixture.groups.map((group) => ({ ...group, error: true }));
+        const failedGroups = [...fixture.groups, {
+            serverId: 'server-b', serverName: 'Server B', loading: false, signedOut: false, error: true, machines: [],
+        }];
         const onRefreshMachines = vi.fn();
         const onRefreshPools = vi.fn();
         const rendered = await renderHook(() => useMachineSelectionListModel({
             ...buildParams({ ...fixture, groups: failedGroups }, makeHandlers()),
             poolGroups: [{
-                serverId: 'server-a',
-                accountId: 'account-a',
-                serverName: 'Server A',
+                serverId: 'server-b',
+                accountId: 'account-b',
+                serverName: 'Server B',
                 status: 'idle',
                 projectionReady: true,
                 pools: [{
@@ -1749,14 +1751,14 @@ describe('useMachineSelectionListModel', () => {
 
         const section = poolSectionOf(rendered.getCurrent());
         if (section?.kind !== 'static') throw new Error('expected the Pool section');
-        const retry = section.options.find((option) => option.id === 'pool-refresh:server-a');
+        const retry = section.options.find((option) => option.id === 'pool-refresh:server-b');
         // One cause, one row: the failure in words and its Retry at the row's end, never a second row.
         expect(retry?.label).toBe('machinePools.refreshFailed');
         expect(retry?.accessibilityLabel).toContain('common.retry');
         expect(retry?.rightAccessory).toBeTruthy();
         expect(retry?.disabled).toBeFalsy();
         retry?.onSelect?.();
-        expect(onRefreshMachines).toHaveBeenCalledOnce();
+        expect(onRefreshMachines).toHaveBeenCalledExactlyOnceWith('server-b');
         expect(onRefreshPools).not.toHaveBeenCalled();
         await rendered.unmount();
     });
@@ -2120,6 +2122,43 @@ describe('useMachineSelectionListModel · Run on order (lab m-pick)', () => {
             expect(mark.id.endsWith(mark.icon.props.machineId ?? '<none>')).toBe(true);
         }
         await rendered.unmount();
+    });
+
+    it('filters an empty fleet’s offers by Kind and keeps preset Retry beside One-off', async () => {
+        const fixture = createFixture();
+        const groups = fixture.groups.map(group => ({ ...group, machines: [] }));
+        const preset: ManagedMachineSelectionOffer = {
+            id: 'sandbox-preset', homeId: 'server-a', kind: 'preset', presetId: 'node',
+            title: 'Node 22', provisionerKind: 'sandbox', onSelect: vi.fn(),
+        };
+        const cloud: ManagedMachineSelectionOffer = {
+            id: 'cloud-preset', homeId: 'server-a', kind: 'preset', presetId: 'gpu',
+            title: 'GPU box', provisionerKind: 'cloud', onSelect: vi.fn(),
+        };
+        const oneOff: ManagedMachineSelectionOffer = {
+            id: 'one-off', homeId: 'server-a', kind: 'one-off', title: 'One-off', onSelect: vi.fn(),
+        };
+        const retry = vi.fn();
+        const props = { ...buildParams(fixture, makeHandlers()), groups, selectedMachine: null, onConnectMachine: vi.fn() };
+        const failed = { managedMachines: [oneOff], managedMachinesFailure: { onRetry: retry } };
+        const view = (failure = false) => <NewSessionMachineSelectionContent {...props}
+            {...(failure ? failed : { managedMachines: [preset, cloud, oneOff] })} />;
+        const rendered = await renderScreen(view());
+        try {
+            const rows = () => (rendered.findByType(SelectionList).props as React.ComponentProps<typeof SelectionList>)
+                .rootStep.sections.flatMap(section => section.kind === 'static' ? section.options.map(option => option.id) : []);
+            expect(rows()).toEqual(expect.arrayContaining([preset.id, cloud.id, oneOff.id]));
+            await checkCollectionFilterValue(rendered.root, 'new-session-machine-filter-open', 'kind', 'cloud');
+            expect(rows()).toEqual(expect.arrayContaining([cloud.id, oneOff.id]));
+            expect(rows()).not.toContain(preset.id);
+
+            await act(async () => { rendered.update(view(true)); });
+            expect(rows()).toEqual(expect.arrayContaining(['managed-presets-failed', oneOff.id]));
+            await rendered.pressByTestIdAsync('new-session-machine-managed-presets-failed');
+            expect(retry).toHaveBeenCalledOnce();
+        } finally {
+            await rendered.unmount();
+        }
     });
 
     it('narrows every section by Kind from the search funnel, and the token × brings them back (machine-pick-1204 p-filter)', async () => {

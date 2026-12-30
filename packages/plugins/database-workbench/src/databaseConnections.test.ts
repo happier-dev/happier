@@ -10,16 +10,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { TLSSocket } from 'node:tls';
 import { promisify } from 'node:util';
-import { DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
+import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_FORGET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { DatabaseDescriptorV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseEnginesServiceV1 } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
     DATABASE_CONNECTION_PERSONAL_SECRET_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SAVE_FOR_TEAM_ACTION_LOCAL_ID_V1,
     DATABASE_CONNECTION_SHARE_READ_ONLY_ACTION_LOCAL_ID_V1, DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE,
 } from './actionIdsDatabaseConnections.js';
-import { openDatabaseConnection } from './connection.js';
 import { databaseConnections, listDatabaseConnectionDescriptors, listDatabaseConnectionPage, resolveConnection } from './databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from './daemonStorage.testkit.js';
 import { plugin } from './manifest.js';
@@ -84,22 +84,45 @@ it('projects the connection engine with its existing value-free login reference'
     }
 });
 
-it('says that the database refused the connection when the saved login no longer works', async () => {
+it.each([
+    { name: 'refuses the saved login', reply: true, code: 'database_connection_refused', nativeErrorCode: '28P01', guidance: 'check the connection’s login' },
+    { name: 'cuts the connection during login', reply: false, code: 'database_target_unavailable', nativeErrorCode: undefined, guidance: 'Check that the database is running and reachable' },
+])('explains what to check when PostgreSQL $name', async ({ reply, code, nativeErrorCode, guidance }) => {
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: plugin.manifest.id });
+    const target = { kind: 'connection', ownerAccountId: 'alice', connectionId: 'shop' } as const;
+    const chosenMachine = { machineId: 'laptop', installationId: 'installation' };
+    await collection.put({ connectionId: target.connectionId, ownerAccountId: target.ownerAccountId,
+        savedSecretRef: 'shop-login', agentAccess: 'none', label: 'Shop', engine: 'postgresql', placement: 'machine',
+        originMachine: chosenMachine, originScope: { kind: 'machine', serverId: 'home', accountId: target.ownerAccountId } },
+    { expectedRevision: 'absent' });
+    const accountStorage: PluginAccountStorageScope = {
+        get kv(): never { throw new Error('Connections are stored in their Collection'); },
+        collection: (declared) => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+    };
     const refusal = Buffer.from('SFATAL\0VFATAL\0C28P01\0Mlogin refused\0\0');
     const header = Buffer.alloc(5);
     header.write('E');
     header.writeUInt32BE(refusal.length + 4, 1);
     const server = createServer(socket => {
         socket.on('error', () => {});
-        socket.once('data', () => socket.end(Buffer.concat([header, refusal])));
+        socket.once('data', () => {
+            if (reply) socket.end(Buffer.concat([header, refusal]));
+            else socket.end();
+        });
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
-        await expect(openDatabaseConnection({ databaseEngines: computerOwnerEngines, access: 'read',
-            connectionString: `postgresql://writer:old@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=disable` }))
-            .rejects.toMatchObject({ code: 'database_connection_refused',
-                data: { failureCause: { phase: 'database.connection.open', nativeErrorCode: '28P01' } } });
+        await expect(resolveConnection(target, 'read', {
+            requesterAccount: { accountId: target.ownerAccountId }, chosenMachine, agentCaller: false, authority: 'present_user',
+            signal: new AbortController().signal, databaseEngines: computerOwnerEngines, accountStorage,
+            secrets: { async readSavedSecret(ref) {
+                if (ref !== 'shop-login') throw new Error('Unknown Saved Secret');
+                return `postgresql://writer:old@127.0.0.1:${(server.address() as AddressInfo).port}/shop?sslmode=disable`;
+            } },
+        }))
+            .rejects.toMatchObject({ code, message: expect.stringContaining(guidance),
+                data: { failureCause: { phase: 'database.connection.open', ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }) } } });
     } finally {
         await new Promise<void>(resolve => server.close(() => resolve()));
     }
@@ -214,7 +237,8 @@ it('connects a database on the chosen Machine without a checkout, named after it
     const directory = await mkdtemp(join(tmpdir(), 'dbw-machine-connect-'));
     const file = join(directory, 'shop.db');
     const unexpected = async (): Promise<never> => { throw new Error('Connecting only reads the Saved Secret'); };
-    const secrets = { readSavedSecret: async () => `sqlite:${file}`, saveShared: unexpected, status: unexpected,
+    const readSavedSecret = vi.fn(async () => `sqlite:${file}`);
+    const secrets = { readSavedSecret, saveShared: unexpected, status: unexpected,
         get: unexpected, set: unexpected, delete: unexpected };
     const accountStorage = {
         get kv(): never { throw new Error('Connections are stored in their Collection'); },
@@ -222,16 +246,18 @@ it('connects a database on the chosen Machine without a checkout, named after it
     } as never;
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: { databaseEngines: computerOwnerEngines,
         storage: { ...createMemoryDaemonStorageFixture().storage, account: accountStorage }, secrets } });
-    const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
+    const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { serverIdentityId: 'home', machineId: 'laptop', installationId: 'installation' },
         agentCaller: false, authority: 'present_user' as const };
     try {
         new DatabaseSync(file).close();
-        const scope = { kind: 'machine', serverId: 'home', accountId: 'alice' } as const;
+        const scope = { kind: 'machine', serverId: 'my-local-profile', accountId: 'alice' } as const;
         const connect = (accountId: string) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
             { scope: { ...scope, accountId }, savedSecretRef: 'shop-login' }, invocation);
         const connected = DatabaseDescriptorV1Schema.parse(await connect('alice'));
         expect(connected).toMatchObject({ label: 'sqlite', engine: 'sqlite',
             placement: { serverId: 'home', accountId: 'alice', machineId: 'laptop', installationId: 'installation' } });
+        if (connected.target.kind !== 'connection') throw new Error('Expected a saved connection');
+        expect((await collection.get(connected.target.connectionId))?.value.originScope).toEqual({ ...scope, serverId: 'home' });
         // Reopening reads the stored connection, on that Machine only.
         const reopen = (machineId: string, databaseEngines: DatabaseEnginesServiceV1 | undefined = computerOwnerEngines) => resolveConnection(connected.target, 'read', {
             ...invocation, chosenMachine: { machineId, installationId: 'installation' }, databaseEngines,
@@ -241,7 +267,18 @@ it('connects a database on the chosen Machine without a checkout, named after it
         expect(reopened.descriptor.placement.machineId).toBe('laptop');
         await expect(reopen('laptop', { ...computerOwnerEngines, mayUseComputerFiles: async () => false }))
             .rejects.toMatchObject({ code: 'database_shared_computer_refused' });
-        await expect(reopen('desktop')).rejects.toMatchObject({ code: 'database_target_unavailable' });
+        const agent = { ...invocation, agentCaller: true, sessionId: 'database-session' };
+        const run = (machineId: string, installationId: string) => kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1), {
+            operation: 'statement.run', target: connected.target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] },
+        }, { ...agent, chosenMachine: { machineId, installationId } });
+        await expect(run('laptop', 'installation')).resolves.toMatchObject({ ok: true });
+        readSavedSecret.mockClear();
+        await expect(run('desktop', 'desktop-installation')).rejects.toMatchObject({
+            code: 'database_target_unavailable',
+            message: 'This database is saved on another computer. The Session must run there.',
+            details: { machineId: 'laptop' },
+        });
+        expect(readSavedSecret).not.toHaveBeenCalled();
         await expect(connect('bob')).rejects.toMatchObject({ code: 'database_target_unavailable' });
     } finally {
         await kit.dispose();
@@ -282,7 +319,7 @@ describe('a connection that is already shared with a Team', () => {
                 },
                 status: unexpected, get: unexpected, set: unexpected, delete: unexpected,
             } } });
-        const invocation = { requesterAccount: { accountId: 'olivia' }, chosenMachine: { machineId: 'laptop', installationId: 'installation' },
+        const invocation = { requesterAccount: { accountId: 'olivia' }, chosenMachine: { machineId: 'laptop', installationId: 'installation', serverIdentityId: 'home' },
             agentCaller: false, authority: 'present_user' as const };
         const connect = () => kit.invokeAction(databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1),
             { scope: { kind: 'machine', serverId: 'home', accountId: 'olivia' }, savedSecretRef: ownerLogin }, invocation);

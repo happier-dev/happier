@@ -16,6 +16,7 @@ import { compactHomePath } from '@/ui/format/styles';
 import type { SessionActionSelectorRow } from '@/ui/ink/SessionActionSelector';
 import { formatSessionListMetadataUpgradeNotice } from './session/sessionListPresentation';
 import { buildAttachSelectionModel, buildAttachSelectionModelFromSessions, formatAttachIneligibilityFooter } from './attachInteractiveSelection';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type FetchSessionsPageFn = typeof fetchSessionsPage;
 
@@ -250,7 +251,7 @@ export function formatResumeSelectionFooter(hint: ResumeSelectionFooterHint): st
   const metadataUpgradeNotice = formatSessionListMetadataUpgradeNotice(hint.metadataUpgradeRequiredCount);
   if (metadataUpgradeNotice) fragments.push(metadataUpgradeNotice);
   if (hint.activeRunningCount > 0) {
-    fragments.push(`${hint.activeRunningCount} ${sessionWord(hint.activeRunningCount)} running; use \`happier attach\` to attach a terminal.`);
+    fragments.push(`${hint.activeRunningCount} ${sessionWord(hint.activeRunningCount)} running; use \`${readCliToolName()} attach\` to attach a terminal.`);
   }
   if (hint.ineligibleCount > 0) {
     fragments.push(`${hint.ineligibleCount} ${sessionWord(hint.ineligibleCount)} cannot be resumed; see reasons above.`);

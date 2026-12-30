@@ -25,6 +25,20 @@ describe('canonical 0.3 compact list transport', () => {
         expect(request.mock.calls).toHaveLength(1);
     });
 
+    it('reads the list and a Session of a newer Home that carry something this release does not know', async () => {
+        const known = createPlainV2SessionRecordFixture({ id: 'newer-home' });
+        const access = known.effectiveAccess!;
+        const later = { ...known,
+            effectiveAccess: { ...access, laterField: true, capabilities: { ...access.capabilities, laterRight: true } },
+            displayProjectionV1: { v: 1, laterField: true }, lastRuntimeIssue: { v: 1, code: 'later_issue' } };
+        expect(parseCompatSessionByIdResponse({ session: later })?.session).toEqual(known);
+        const row = createCompactSessionListRowFixture(known);
+        const request = async () => Response.json({ sessions: [{ ...row,
+            effectiveAccess: later.effectiveAccess, lastRuntimeIssue: later.lastRuntimeIssue }], nextCursor: null, hasNext: false });
+        const page = await fetchSessionListPageCompat({ request, token: 'compact-list', limit: 50 });
+        expect(page.sessions).toEqual([row]);
+    });
+
     it('reports a missing current list route without fetching an old full-list endpoint', async () => {
         const paths: string[] = [];
         const request = vi.fn(async (path: string) => {

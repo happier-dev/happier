@@ -105,6 +105,22 @@ function toZeroCopyBuffer(data: Uint8Array): Buffer {
     return Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
 }
 
+async function removePrivateObjectsWithPrefix(
+    client: InstanceType<typeof import('minio').Client>, bucket: string, prefix: string,
+): Promise<number> {
+    const objects: Array<{ name: string; versionId: string | undefined }> = [];
+    for await (const item of client.listObjects(bucket, prefix, true, { IncludeVersion: true })) {
+        if (item && 'name' in item && typeof item.name === 'string') {
+            objects.push({ name: item.name, versionId: writtenVersionId(item) });
+        }
+    }
+    for (const { name, versionId } of objects) {
+        if (versionId) await client.removeObject(bucket, name, { versionId });
+        else await client.removeObject(bucket, name);
+    }
+    return objects.length;
+}
+
 const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
 
 /**
@@ -113,17 +129,8 @@ const PRIVATE_OBJECT_ACL = { 'x-amz-acl': 'private' };
  */
 async function removeLeftoverPrivacyProbes(client: InstanceType<typeof import('minio').Client>, bucket: string): Promise<void> {
     try {
-        const leftovers: Array<{ name: string; versionId: string | undefined }> = [];
-        for await (const item of client.listObjects(bucket, PRIVACY_PROBE_PREFIX, true, { IncludeVersion: true })) {
-            if (item && typeof item === 'object' && 'name' in item && typeof item.name === 'string') {
-                leftovers.push({ name: item.name, versionId: writtenVersionId(item) });
-            }
-        }
-        for (const { name, versionId } of leftovers) {
-            if (versionId) await client.removeObject(bucket, name, { versionId });
-            else await client.removeObject(bucket, name);
-        }
-        if (leftovers.length > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: leftovers.length }, 'Removed private S3 storage probe objects left by an earlier start');
+        const count = await removePrivateObjectsWithPrefix(client, bucket, PRIVACY_PROBE_PREFIX);
+        if (count > 0) log({ module: 'files', level: 'warn', leftoverPrivacyProbes: count }, 'Removed private S3 storage probe objects left by an earlier start');
     } catch (error) {
         log({ module: 'files', level: 'warn', errorClass: error instanceof Error ? error.name : 'unknown' },
             'Could not list or remove leftover private S3 storage probe objects');
@@ -290,6 +297,9 @@ export async function initFilesS3FromEnv(env: NodeJS.ProcessEnv = process.env): 
             },
             async deletePrivateFile(key) {
                 await s3client.removeObject(privateBucket, normalizePrivateFileKey(key));
+            },
+            async deletePrivateFileTree(key) {
+                await removePrivateObjectsWithPrefix(s3client, privateBucket, `${normalizePrivateFileKey(key)}/`);
             },
         }, async () => {
             try {
@@ -460,6 +470,12 @@ export async function readPrivateFile(key: string): Promise<Uint8Array> {
 
 export async function deletePrivateFile(key: string): Promise<void> {
     await deleteFromPrivateBackend(await requirePrivateFilesBackend(), key);
+}
+
+export async function deletePrivateFileTree(key: string): Promise<void> {
+    const files = await requirePrivateFilesBackend();
+    if (!files.deletePrivateFileTree) throw new PrivateStorageUnavailableError('backend_unavailable');
+    await files.deletePrivateFileTree(key);
 }
 
 async function deleteFromPrivateBackend(files: PrivateFileOperations, key: string): Promise<void> {

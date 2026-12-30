@@ -6,7 +6,7 @@ import { TriageReadActionsResultV1Schema } from '../actions/actionsCatalogProtoc
 import { TRIAGE_READ_SESSION_HANDOFF_CHOICES_ACTION_REF_V1 } from '@happier-dev/triage-protocol/v1';
 import { planTriageOfferableActionsV1, planTriageOfferedActionsV1, type TriageActionV1 } from '../settings/actions.js';
 
-import type { TriageActionProfilePreferencesV1 } from './actionLaunch.js';
+import type { TriageActionProfilePreferencesV1, TriageCheckingMachineV1 } from './actionLaunch.js';
 import { resolveTriageActionPlacementV1 } from './actionLaunch.js';
 import { readTriageProjectRegistryV1 } from './projectCandidates.js';
 import type { TriageForgeIdentityV1 } from './launchPlacement.js';
@@ -19,10 +19,11 @@ export function resolveTriageActionPlacementFromRegistryV1(
     repository: TriageForgeIdentityV1 | undefined,
     registry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined,
     reviewSource?: TriageSourceInstanceRefV1['source'],
+    checkingMachine?: TriageCheckingMachineV1,
 ) {
     const projects = registry?.status === 'read' ? registry.projects : [];
     const placement = resolveTriageActionPlacementV1({
-        workspaceMode: action.workspaceMode, profile, forge: repository,
+        workspaceMode: action.workspaceMode, profile, forge: repository, checkingMachine,
         projects,
         registryComplete: registry?.status === 'read' && registry.complete,
     });

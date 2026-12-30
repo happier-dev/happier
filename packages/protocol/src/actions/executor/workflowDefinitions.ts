@@ -16,13 +16,25 @@ import { WorkflowDefinitionImportRequestV1Schema, WorkflowDefinitionImportResult
   WorkflowDefinitionExportRequestV1Schema } from '../../workflows/actionsV1.js';
 import { parseWorkflowDocumentJsonIngressV1, parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentJsonV1,
   readWorkflowDocumentAuthoredDetailsV1, serializeWorkflowDocumentYamlV1 } from '../../workflows/workflowDocumentV1.js';
-import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
-import { workflowDefinitionPreviewAgentsV1, workflowDefinitionPreviewReviewScopesV1, workflowDefinitionPreviewStepsV1 } from '../../workflows/workflowStepLabel.js';
+import { applyWorkflowDefinitionEditsV1, countWorkflowStepsV1, updateWorkflowBlock, type WorkflowDefinitionEditRequestV1 } from '../../workflows/workflowDefinitionEditV1.js';
+import { projectWorkflowDefinitionPreviewV1 } from '../../workflows/workflowStepLabel.js';
 import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugins/contributions/strictJsonValue.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
-import type { WorkflowDefinitionV1, WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+import { walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowActionFieldBindingV1,
+  type WorkflowActionValueReferenceV1,
+  type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
+import { readWorkflowValuePathV1 } from '../../workflows/workflowReferenceV1.js';
+import { mapWorkflowActionFieldReferencesV1, mapWorkflowActionJsonTextLiteralsV1 } from '../../workflows/workflowActionTextV1.js';
+import { REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from '../actionIds.js';
+import { readActionSecretInputPaths } from '../actionInputHintsRuntime.js';
+import { projectTargetActionApprovalInput } from '../targetActionApprovalInputProjection.js';
+import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
+import { formatQualifiedPluginActionId, type QualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
+import type { ActionDefinitionSummaryV1 } from '../actionDefinitionV1.js';
+import { omitLegacyReviewCostOptionV1, omitLegacyReviewReviewerCostOptionV1 } from '../../reviews/reviewStart.js';
+import { isRecord } from '../../inputs/inputRecords.js';
 import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollaborationActionsV1.js';
 import type { WorkflowActionExecuteArgs } from './types.js';
 import type { z } from '../../zodRuntimePolicy.js';
@@ -30,11 +42,14 @@ import { canDeleteArtifactV1, type ArtifactCallerAccessV1, type ArtifactLockedAv
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, type ArtifactListSelectionOptionsV1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactKindCoverageV1 } from '../../artifacts/artifactKindV1.js';
 import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
+import { collectAddedWorkflowTeamReferencesV1, reviewTeamArtifactReferencesV1 } from '../../artifacts/teamArtifactReferenceV1.js';
+import type { ResourceTeamShareScopeV1 } from '../../teams/resourceGrantAccessV1.js';
 import { artifactSavedByFromActionContextV1, type ArtifactBodyV1, type ArtifactRevisionProvenanceV1, type ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
 import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifacts/artifactSavedByV1.js';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
+import { retainStoredFields } from '../../json/retainStoredFields.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '../../workflows/workflowAuthoringEqualityV1.js';
@@ -64,6 +79,7 @@ export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   ownerAccountId?: string; owner?: ArtifactOwnerV1; access: ArtifactCallerAccessV1;
   ownerDisplayName?: string | null;
   sharedTeamIds?: readonly string[];
+  sharedWithTeamScope?: ResourceTeamShareScopeV1;
   body?: ArtifactBodyV1 | null; bodyVersion?: number; availability?: ArtifactLockedAvailabilityV1;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
@@ -117,14 +133,77 @@ function normalize(definition: unknown, context?: WorkflowIngressContextV1,
   return validated.normalizedDefinition;
 }
 
+function cleanSavedReviewRoster(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(omitLegacyReviewReviewerCostOptionV1) : value;
+}
+
+function cleanSavedReviewStep(value: unknown): unknown {
+  return isRecord(value) && Array.isArray(value.reviewers)
+    ? { ...value, reviewers: cleanSavedReviewRoster(value.reviewers) } : value;
+}
+
+function cleanSavedReviewRosterMap(
+  value: unknown, clean: (value: unknown, key: string) => unknown,
+): unknown {
+  return isRecord(value)
+    ? Object.fromEntries(Object.entries(value).map(([key, member]) => [key, clean(member, key)])) : value;
+}
+
+function cleanSavedReviewBinding(
+  binding: WorkflowActionFieldBindingV1, clean: (value: unknown) => unknown,
+  cleanMember?: (value: unknown, key: string) => unknown,
+): WorkflowActionFieldBindingV1 {
+  const cleanLiteral = (ref: WorkflowActionValueReferenceV1, normalize: (value: unknown) => unknown): WorkflowActionValueReferenceV1 => {
+    if (ref.kind !== 'literal') return ref;
+    const value = normalize(ref.value);
+    return sameStrictJsonValue(ref.value, value) ? ref : { ...ref, value: projectNativeJsonValueForTransport(value) };
+  };
+  if (cleanMember && binding.kind === 'list') {
+    return { ...binding, items: binding.items.map((item, index) => cleanLiteral(item, value => cleanMember(value, String(index)))) };
+  }
+  if (cleanMember && binding.kind === 'object') {
+    return { ...binding, fields: Object.fromEntries(Object.entries(binding.fields)
+      .map(([key, ref]) => [key, cleanLiteral(ref, value => cleanMember(value, key))])) };
+  }
+  return binding.kind === 'literal' ? cleanLiteral(binding, clean) : binding;
+}
+
+/** Retire fields at the writer so older Workflow editions and frozen Run inputs retain their original bytes. */
+function omitLegacySavedReviewConsent(definition: WorkflowDefinitionV1): WorkflowDefinitionV1 {
+  const blocks = [definition.blocks, definition.onRunFailure ?? [], definition.alwaysAtEnd ?? []]
+    .flatMap(list => walkWorkflowBlocks(list));
+  let saved = definition;
+  for (const block of blocks) {
+    if (block.kind !== 'action') continue;
+    if (block.actionId !== REVIEW_START_ACTION_ID_V1 && block.actionId !== REVIEW_NEW_ROUND_ACTION_ID_V1) continue;
+    const { costConsent, newRoundCostConsent, ...input } = block.input;
+    const clean = (field: string, normalize: (value: unknown) => unknown, member?: (value: unknown, key: string) => unknown) => {
+      const binding = input[field];
+      if (binding) input[field] = cleanSavedReviewBinding(binding, normalize, member);
+    };
+    if (block.actionId === REVIEW_START_ACTION_ID_V1) {
+      const cleanEngine = (value: unknown, engineId: string) => omitLegacyReviewCostOptionV1(engineId, value);
+      clean('reviewers', cleanSavedReviewRoster, omitLegacyReviewReviewerCostOptionV1);
+      clean('steps', value => Array.isArray(value) ? value.map(cleanSavedReviewStep) : value, cleanSavedReviewStep);
+      clean('engines', value => cleanSavedReviewRosterMap(value, cleanEngine), cleanEngine);
+    } else {
+      clean('reviewer', omitLegacyReviewReviewerCostOptionV1);
+      clean('reviewers', value => cleanSavedReviewRosterMap(value, omitLegacyReviewReviewerCostOptionV1), omitLegacyReviewReviewerCostOptionV1);
+    }
+    if (costConsent !== undefined || newRoundCostConsent !== undefined || !sameStrictJsonValue(block.input, input)) {
+      saved = updateWorkflowBlock(saved, block.id, current => current.kind === 'action' ? { ...current, input } : current);
+    }
+  }
+  return saved;
+}
+
 function savedBy(caller?: DefinitionCaller): WorkflowDefinitionSavedByV1 | undefined {
   return artifactSavedByFromActionContextV1(caller);
 }
 
 function header(definitionId: string, revision: WorkflowArtifactRevisionV1, metadata: Metadata, definition: WorkflowDefinitionV1) {
   return WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: 'workflow-definition.v1', definitionId, revision, metadata,
-    previewSteps: workflowDefinitionPreviewStepsV1(definition.blocks), previewAgents: workflowDefinitionPreviewAgentsV1(definition),
-    previewReviewScopes: workflowDefinitionPreviewReviewScopesV1(definition.blocks) });
+    ...projectWorkflowDefinitionPreviewV1(definition) });
 }
 
 export function assertRevisionMatches(actual: WorkflowArtifactRevisionV1, expected: WorkflowArtifactRevisionV1) {
@@ -150,7 +229,7 @@ function contentUnavailable(reason: WorkflowDefinitionContentUnavailableReasonV1
     details: { reason: code === 'history_not_readable' ? code : reason } });
 }
 
-function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDefinitionV1 {
+function openDefinitionBody(body: ArtifactBodyV1 | null | undefined) {
   if (body === null || body === undefined) throw contentUnavailable('missing_body');
   if (typeof body !== 'string') throw contentUnavailable('invalid_body');
   let candidate: unknown;
@@ -159,11 +238,149 @@ function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDe
   if (!parsedBody.success) throw contentUnavailable('history_not_readable');
   const validation = validateWorkflowDefinition(parsedBody.data.definition);
   if (!validation.valid || !validation.normalizedDefinition) throw contentUnavailable('history_not_readable');
-  return validation.normalizedDefinition;
+  return { definition: validation.normalizedDefinition, previous: parsedBody.data, raw: candidate };
+}
+
+/** Save pairs extensions only for the Workflow lists that declare row identity. */
+function workflowStoredListIdentityFields(definition: WorkflowDefinitionV1) {
+  const fields = new Map<readonly unknown[], string>([[definition.inputs, 'name']]);
+  for (const root of [definition.blocks, definition.onRunFailure, definition.alwaysAtEnd]) {
+    if (!root) continue;
+    fields.set(root, 'id');
+    for (const block of walkWorkflowBlocks(root)) {
+      if (block.kind === 'parallel') fields.set(block.branches, 'id');
+      for (const { blocks } of workflowChildLists(block)) fields.set(blocks, 'id');
+    }
+  }
+  return fields;
+}
+
+/** Runtime references contribute no saved bytes. An authored input default does. */
+function readAuthoredReadingOperand(definition: WorkflowDefinitionV1, reference: WorkflowActionValueReferenceV1 | undefined) {
+  if (reference?.kind === 'literal') return reference.value;
+  if (reference?.kind !== 'input') return undefined;
+  const value = definition.inputs.find(input => input.name === reference.name)?.default;
+  return value === undefined ? undefined : readWorkflowValuePathV1(value, reference.path ?? []);
+}
+
+type ReadWorkflowReadingActionDefinition = (id: QualifiedPluginActionId, context?: WorkflowIngressContextV1, caller?: DefinitionCaller)
+  => Promise<ActionDefinitionSummaryV1 | undefined>;
+
+function readWorkflowReadingSaveOperands(definition: WorkflowDefinitionV1, source: WorkflowActionFieldBindingV1 | undefined) {
+  let isReference: ((value: JsonValue) => boolean) | undefined;
+  let authored: Readonly<{ action?: JsonValue; inputs?: JsonValue }> | undefined;
+  if (source?.kind === 'list') {
+    return { invalid: { path: '/input/source', message: 'A reading source must be an object.' } } as const;
+  }
+  if (source?.kind === 'text') {
+    const knownOperands = mapWorkflowActionFieldReferencesV1(source, reference => {
+      const value = readAuthoredReadingOperand(definition, reference);
+      return value === undefined ? reference : { kind: 'literal', value };
+    });
+    let parsedSource: JsonValue | undefined;
+    if (knownOperands.kind === 'text') {
+      mapWorkflowActionJsonTextLiteralsV1(knownOperands, (value, isRuntimeValue) => {
+        parsedSource = value;
+        isReference = isRuntimeValue;
+        return value;
+      }, false);
+    } else if (knownOperands.kind === 'literal') {
+      parsedSource = knownOperands.value;
+    }
+    if (parsedSource !== undefined && isReference?.(parsedSource)) return {};
+    if (!isJsonObject(parsedSource)) {
+      return { invalid: { path: '/input/source', message: 'A reading source must be a JSON object.' } } as const;
+    }
+    authored = parsedSource;
+  } else if (source?.kind === 'object') {
+    authored = { action: readAuthoredReadingOperand(definition, source.fields.action),
+      inputs: readAuthoredReadingOperand(definition, source.fields.inputs) };
+  } else {
+    const value = readAuthoredReadingOperand(definition, source);
+    if (isJsonObject(value)) authored = value;
+  }
+  const inputs = authored?.inputs;
+  if (inputs === undefined || isReference?.(inputs)) return {};
+  if (!isJsonObject(inputs)) {
+    return { invalid: { path: '/input/source/inputs', message: 'A reading source needs an input object.' } } as const;
+  }
+  if (!Object.keys(inputs).length) return {};
+  const identity = PluginContributionIdentityV1Schema.safeParse(authored?.action);
+  return { id: identity.success ? formatQualifiedPluginActionId(identity.data) : undefined, inputs, isReference };
+}
+
+function authoredReadingInputForComparison(value: JsonValue, isReference?: (value: JsonValue) => boolean): unknown {
+  if (!isReference) return value;
+  // The text reader's temporary marker strings can also be authored literals in another revision.
+  // Undefined cannot occur in admitted JSON and keeps a runtime slot distinct from every literal.
+  if (isReference(value)) return undefined;
+  if (Array.isArray(value)) return value.map(item => authoredReadingInputForComparison(item, isReference));
+  if (isJsonObject(value)) return Object.fromEntries(Object.entries(value).map(([key, item]) =>
+    [key, authoredReadingInputForComparison(item, isReference)]));
+  return value;
+}
+
+async function prepareWorkflowReadingInputsForSave(
+  definition: WorkflowDefinitionV1,
+  previous: WorkflowDefinitionV1 | undefined,
+  context: WorkflowIngressContextV1 | undefined,
+  caller: DefinitionCaller | undefined,
+  readDefinition: ReadWorkflowReadingActionDefinition | undefined,
+) {
+  const priorSources = new Map<string, WorkflowActionFieldBindingV1>();
+  if (previous) {
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(previous))) {
+      if (block.kind === 'action' && block.actionId === WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 && block.input.source) {
+        priorSources.set(block.id, block.input.source);
+      }
+    }
+  }
+  for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
+    if (block.kind !== 'action' || block.actionId !== WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1) continue;
+    const invalid = (path: string, message: string) => Object.assign(new Error('workflow_reading_input_invalid'), {
+      code: 'invalid_input', details: { issues: [{ code: 'invalid_input', path, blockId: block.id, severity: 'error', message }] },
+    });
+    const source = block.input.source;
+    if (source?.kind === 'text') {
+      // Save only the effective JSON, so a duplicate key cannot retain a shadowed operand in the Artifact.
+      const portableSource = mapWorkflowActionJsonTextLiteralsV1(source, value => value, true);
+      if (!portableSource) throw invalid('/input/source', 'A reading source must be a JSON object.');
+      block.input.source = portableSource;
+    }
+    const { invalid: issue, id, inputs, isReference } = readWorkflowReadingSaveOperands(definition, block.input.source);
+    if (issue) throw invalid(issue.path, issue.message);
+    if (!inputs) continue;
+    caller?.signal?.throwIfAborted();
+
+    const priorSource = priorSources.get(block.id);
+    if (id && previous && priorSource) {
+      const prior = readWorkflowReadingSaveOperands(previous, priorSource);
+      if (prior.id === id && prior.inputs && sameStrictJsonValue(
+        authoredReadingInputForComparison(prior.inputs, prior.isReference),
+        authoredReadingInputForComparison(inputs, isReference),
+      )) continue;
+    }
+
+    const selected = id ? await readDefinition?.(id, context, caller) : undefined;
+    caller?.signal?.throwIfAborted();
+    if (!selected || selected.id !== id) {
+      throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable', details: {
+        code: 'target_unavailable', reason: 'selection_unavailable',
+        issues: [{ code: 'target_unavailable', path: '/input/source/inputs', blockId: block.id, severity: 'error',
+          message: 'Select a Machine that has this reading action installed.' }],
+      } });
+    }
+    const projected = projectTargetActionApprovalInput(inputs, readActionSecretInputPaths(selected, inputs, { includeInactive: true }), isReference);
+    if (!projected || projected.confidentialPaths.length > 0) {
+      throw invalid('/input/source/inputs', 'Use a runtime binding for private reading inputs.');
+    }
+  }
 }
 
 export function createWorkflowDefinitionActions(params: Readonly<{
   artifactStore: Store;
+  allocateDefinitionId?: (owner?: ArtifactOwnerV1, signal?: AbortSignal) => Promise<string>;
+  referenceServerId?: string;
   encodeListCursor: (row: WorkflowDefinitionArtifactHeaderRow) => string;
   /** Host-specific Account admission, in addition to the canonical Agent policy below. */
   assertDefinitionWriteAllowed?: (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => void | Promise<void>;
@@ -171,28 +388,32 @@ export function createWorkflowDefinitionActions(params: Readonly<{
   removeWorkflowTriggers?: (definitionId: string, caller?: DefinitionCaller) => Promise<ActionExecuteFailure | undefined>;
   saveWorkflowSchedule?: ReturnType<typeof createWorkflowTriggerActions>['saveWorkflowSchedule'];
   readPluginWorkflows?: WorkflowPluginSourceReaderV1;
+  readReadingActionDefinition?: ReadWorkflowReadingActionDefinition;
   readWorkflowTriggerSummaries?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowSummaries'];
   readWorkflowTriggerEvents?: ReturnType<typeof createWorkflowTriggerActions>['readWorkflowTriggerEvents'];
 }>) {
   const normalizeForSave = async (input: Readonly<{ definitionId: string; definition: unknown;
     intendedTriggers?: CreateInput['intendedTriggers'] }>, context?: WorkflowIngressContextV1) => {
-    const { definition, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context));
+    const { definition: editable, editability } = prepareEditableWorkflowDefinitionV1(normalize(input.definition, context));
     if (editability) throw Object.assign(new Error('workflow_definition_invalid'), {
       code: 'invalid_input', details: { issues: [editability.issue] },
     });
+    const definition = omitLegacySavedReviewConsent(editable);
     if (collectWorkflowTriggerEventReferencesV1(definition).length === 0) return definition;
     if (!params.readWorkflowTriggerEvents) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
     const triggerEvents = await params.readWorkflowTriggerEvents({ workflow: input.definitionId,
       ...(input.intendedTriggers === undefined ? {} : { intendedTriggers: input.intendedTriggers }) });
     return normalize(definition, context, triggerEvents);
   };
-  const assertWriteAllowed = async (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
+  const assertWriteAllowed = async (definition: WorkflowDefinitionV1, context?: WorkflowIngressContextV1,
+    caller?: DefinitionCaller, previous?: WorkflowDefinitionV1) => {
     const unavailable = () => Object.assign(new Error('definition_exceeds_authority'), {
       code: 'definition_exceeds_authority', details: { code: 'definition_exceeds_authority', cause: { code: 'target_unavailable' } },
     });
     // Missing caller wiring must never acquire the unrestricted human path.
     if (!caller || !caller.surface && caller.authority !== 'present_user' && caller.actionCaller?.kind !== 'host') throw unavailable();
     await params.assertDefinitionWriteAllowed?.(definition, context, caller);
+    await prepareWorkflowReadingInputsForSave(definition, previous, context, caller, params.readReadingActionDefinition);
     if (!isWorkflowTriggerAgentCallerV1(caller)) return;
     const policy = SessionAgentSpawnPolicyV1StrictSchema.safeParse(caller.sessionAgentSpawnPolicyV1);
     const authority = caller.agentStartContext;
@@ -240,10 +461,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }, parsedHeader.data)) {
       throw contentUnavailable('revision_mismatch');
     }
-    const definition = openDefinitionBody(artifact.body);
+    const body = openDefinitionBody(artifact.body);
     const saver = readArtifactSavedByV1(artifact, {
       accountId: params.artifactStore.readListScope?.()?.accountId, accountMode: artifact.readerAccountMode });
-    return { definitionId, revision: artifact.revision, definition, metadata: parsedHeader.data.metadata, access: artifact.access,
+    return { definitionId, revision: artifact.revision, definition: body.definition, metadata: parsedHeader.data.metadata, access: artifact.access,
+      stored: { body, header: { raw: artifact.header, previous: parsedHeader.data } },
       ...(artifact.owner ? { owner: artifact.owner }
         : artifact.ownerAccountId ? { owner: { kind: 'account' as const, accountId: artifact.ownerAccountId } } : {}),
       ...(saver ? { savedBy: saver } : {}),
@@ -269,16 +491,19 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }
   });
   // A write receipt describes committed root content; execution discovery is a read concern.
-  const receipt = ({ owner: _owner, ...value }: Awaited<ReturnType<typeof read>>) => ({ ...value,
+  const receipt = ({ owner: _owner, stored: _stored, ...value }: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
   const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean }>) => {
-    const { owner: _owner, ...value } = await read(input);
+    const { owner: _owner, stored: _stored, ...value } = await read(input);
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, definition, ...(editability ? { editability } : {}),
       destinations: options?.includeDestinations === false ? deriveWorkflowDestinationsV1({ definition }) : await destinations(definition, input.signal ? { signal: input.signal } : {}) };
   };
-  const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, definition: WorkflowDefinitionV1,
+  const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, nextDefinition: WorkflowDefinitionV1,
     existing: Awaited<ReturnType<typeof read>>, caller?: DefinitionCaller) => {
+    const starterOrigin = existing.definition.starterOrigin;
+    const definition = starterOrigin === undefined || nextDefinition.starterOrigin === starterOrigin
+      ? nextDefinition : { ...nextDefinition, starterOrigin };
     const metadata = {
       ...input.metadata,
       ...(input.metadata.storeCopy !== undefined
@@ -288,11 +513,32 @@ export function createWorkflowDefinitionActions(params: Readonly<{
         ? { publishedAs: input.metadata.publishedAs }
         : existing.metadata.publishedAs ? { publishedAs: existing.metadata.publishedAs } : {}),
     };
-    if (sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition) && sameStrictJsonValue(existing.metadata, metadata)) return receipt(existing);
+    if (sameWorkflowDefinitionAuthoringContentV1(omitLegacySavedReviewConsent(existing.definition), definition) && sameStrictJsonValue(existing.metadata, metadata)) return receipt(existing);
+    if (existing.owner?.kind === 'team') {
+      const teamId = existing.owner.teamId;
+      const serverId = params.referenceServerId ?? caller?.serverId ?? undefined;
+      const references = collectAddedWorkflowTeamReferencesV1(existing.definition, definition, teamId, serverId);
+      const unreadable = references.length === 0 ? [] : await reviewTeamArtifactReferencesV1({
+        teamId, serverId, references,
+        list: options => params.artifactStore.list({ ...options, signal: caller?.signal }),
+      });
+      if (unreadable.length > 0) throw Object.assign(new Error('workflow_definition_invalid'), {
+        code: 'invalid_input', effectAttempted: false,
+        details: { issues: unreadable.map(({ path, title, what }) => ({
+          code: 'target_unavailable', severity: 'error', message: title ?? what,
+          path: '/' + path.map(segment => String(segment).replaceAll('~', '~0').replaceAll('/', '~1')).join('/'),
+        })) },
+      });
+    }
     const nextRevision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
+    const { header: storedHeader, body: storedBody } = existing.stored;
+    const nextHeader = retainStoredFields(storedHeader.raw, storedHeader.previous,
+      header(input.definitionId, nextRevision, metadata, definition));
+    // Reusing a stored list must preserve the authored order of its JSON result fields.
+    const nextBody = retainStoredFields(storedBody.raw, storedBody.previous, { kind: 'workflow-definition.v1', definition },
+      { listIdentityFields: workflowStoredListIdentityFields(storedBody.previous.definition), compareObjectKeyOrder: true });
     const result = await params.artifactStore.update({ artifactId: input.definitionId,
-      expectedRevision: input.expectedRevision, header: header(input.definitionId, nextRevision, metadata, definition),
-      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller) });
+      expectedRevision: input.expectedRevision, header: nextHeader, body: JSON.stringify(nextBody), savedBy: savedBy(caller) });
     if (!result.ok) throw createActionExecuteFailureError({
       ok: false, error: result.error,
       errorCode: result.errorCode === 'version_mismatch' ? 'currentness_conflict' : result.errorCode,
@@ -505,6 +751,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           const identity = WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId);
           if (!identity.success) continue;
           let stepCount: number | null = null;
+          let purpose = readableHeader?.purpose;
           let reason: WorkflowDefinitionContentUnavailableReasonV1 = readableHeader ? 'missing_body'
             : parsed.success ? 'revision_mismatch' : 'invalid_header';
           if (readableHeader && artifact.bodyVersion !== undefined) {
@@ -512,12 +759,13 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             else {
               try {
                 // An exact read already carries its body; a listed legacy row opens it through the batch owner.
-                const opened = exactSelection ? openDefinitionBody(artifact.body) : (() => {
+                const opened = exactSelection ? openDefinitionBody(artifact.body).definition : (() => {
                   const legacy = legacyOpenings.get(artifact.artifactId)!;
                   if (!legacy.ok) throw legacy.error;
                   return legacy.definition;
                 })();
                 stepCount = countWorkflowStepsV1(opened.blocks);
+                purpose = opened.purpose;
               } catch (error) {
                 // Only this record's validated content failure is isolated. Transport,
                 // authorization, currentness and Account-mode errors stay at their owners.
@@ -548,7 +796,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           const displayMetadata = WorkflowDefinitionArtifactHeaderV1ReadSchema.shape.metadata.safeParse(artifact.header.metadata);
           // Destinations and the body are a definition's detail: `get` resolves them when it is opened.
           const definition: WorkflowDefinitionListResultV1['definitions'][number] = stepCount !== null && readableHeader
-            ? { ...readableHeader, ...facts, contentStatus: 'available', stepCount }
+            ? { ...readableHeader, ...facts, ...(purpose === undefined ? {} : { purpose }), contentStatus: 'available', stepCount }
             : { kind: 'workflow-definition.v1', definitionId: identity.data,
               revision: readableHeader?.revision ?? (physicalRevision.success ? physicalRevision.data : null),
               metadata: displayMetadata.success ? displayMetadata.data : null, ...facts,
@@ -590,15 +838,17 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       if (input.schedule && !saveWorkflowSchedule) {
         throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
       }
-      const definition = await normalizeForSave(input, context);
+      const definitionId = input.definitionId ?? await params.allocateDefinitionId?.(input.owner, caller?.signal);
+      if (definitionId === undefined) throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+      const definition = await normalizeForSave({ ...input, definitionId }, context);
       await assertWriteAllowed(definition, context, caller);
       const initialRevision = { headerVersion: 1, bodyVersion: 1 };
       const conflict = () => Object.assign(new Error('workflow_definition_create_conflict'), { code: 'currentness_conflict' });
       let failure: { error: unknown } | undefined;
       let committed: WorkflowDefinitionArtifactReadResult | null | undefined;
       try {
-        committed = (await params.artifactStore.create({ artifactId: input.definitionId, ...(input.owner ? { owner: input.owner } : {}),
-          header: header(input.definitionId, initialRevision, input.metadata, definition),
+        committed = (await params.artifactStore.create({ artifactId: definitionId, ...(input.owner ? { owner: input.owner } : {}),
+          header: header(definitionId, initialRevision, input.metadata, definition),
           body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller),
           includeAcknowledgedContent: true }))?.acknowledged;
       } catch (error) {
@@ -608,7 +858,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       // Home answers a used id with the row it already holds, and a lost answer or
       // same-id race may have committed one. Only exactly this Workflow counts as saved;
       // an absent row leaves the original transport failure intact.
-      committed ??= await params.artifactStore.read(input.definitionId);
+      committed ??= await params.artifactStore.read(definitionId);
       if (!committed) {
         if (failure && !(failure.error && typeof failure.error === 'object' && (failure.error as { code?: unknown }).code === 'conflict')) throw failure.error;
         throw conflict();
@@ -616,13 +866,13 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       // The same content under another owner is not what was asked for.
       const teamId = (owner: ArtifactOwnerV1 | undefined) => owner?.kind === 'team' ? owner.teamId : null;
       if (teamId(committed.owner) !== teamId(input.owner)) throw failure ? failure.error : conflict();
-      const existing = parseReadArtifact(input.definitionId, committed);
+      const existing = parseReadArtifact(definitionId, committed);
       if (!sameWorkflowDefinitionAuthoringContentV1(existing.definition, definition)
         || !sameStrictJsonValue(existing.metadata, input.metadata)) throw conflict();
       const accepted = receipt(existing);
       if (input.schedule) {
         try {
-          await saveWorkflowSchedule?.({ ...input.schedule, definitionId: input.definitionId,
+          await saveWorkflowSchedule?.({ ...input.schedule, definitionId,
             definition: accepted.definition, metadata: accepted.metadata, owner: input.owner }, caller);
         } catch (error) {
           if (!isConfirmedActionWriteRefusal(error)
@@ -638,9 +888,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     },
     update: async (input: UpdateInput, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
       const definition = await normalizeForSave(input, context);
-      await assertWriteAllowed(definition, context, caller);
       const existing = await read({ definitionId: input.definitionId });
       assertRevisionMatches(existing.revision, input.expectedRevision);
+      await assertWriteAllowed(definition, context, caller, existing.definition);
       return save(input, definition, existing, caller);
     },
     edit: async (input: WorkflowDefinitionEditRequestV1, context?: WorkflowIngressContextV1, caller?: DefinitionCaller) => {
@@ -658,7 +908,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       }
       const { name, ...candidate } = edited.draft;
       const definition = await normalizeForSave({ definitionId: input.definitionId, definition: candidate }, context);
-      await assertWriteAllowed(definition, context, caller);
+      await assertWriteAllowed(definition, context, caller, existing.definition);
       const saved = await save({ definitionId: input.definitionId, expectedRevision: input.expectedRevision,
         metadata: { ...existing.metadata, title: name } }, definition, existing, caller);
       return { definition: saved.definition, revision: saved.revision, metadata: saved.metadata, changedBlockIds: [...edited.changedBlockIds] };

@@ -8,7 +8,7 @@ import { HOME_WORKOS_SETUP_SETTINGS, TEAM_WORKOS_SETUP_SETTINGS } from './teamAu
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
-import { createIdentityAdministrationClient } from './identityAdministrationClient';
+import { createIdentityAdministrationClient, type ScopedIdentityConnectionV1 } from './identityAdministrationClient';
 import { useIdentityAdministration } from './useIdentityAdministration';
 import { useIdentityConnectionReadFailure } from './identityAdministrationPresentation';
 import {
@@ -60,7 +60,8 @@ export function IdentityWorkosSetupContent(props: Readonly<{
     const create = async () => {
         if (!canCreate || pending || savedConnection || !displayName.trim()) return;
         setPending(true); setFailure(null);
-        const openPortal = async (connectionId: string) => {
+        const openPortal = async (connection: ScopedIdentityConnectionV1) => {
+            const connectionId = connection.id;
             const reportPortalFailure = (code: string) => setSavedConnection({ id: connectionId, portalFailure: code });
             const followPortal = async (value: Readonly<{ url: string }>) => {
                 try {
@@ -75,9 +76,10 @@ export function IdentityWorkosSetupContent(props: Readonly<{
                 reportPortalFailure('workos_portal_open_failed');
             };
             try {
-                const link = await client.execute('teams.identity.workos.adminPortalLink.create', {
+                const link = await client.executeWorkosAdminPortal({
                     v: 1, teamId: props.teamId, connectionId, intent: 'sso',
-                }, { onApprovalSucceeded: followPortal, onApprovalFailed: reportPortalFailure });
+                }, { binding: connection.workosBroker, displayName: connection.provider.displayName },
+                { onApprovalSucceeded: followPortal, onApprovalFailed: reportPortalFailure });
                 if (link.ok) await followPortal(link.value);
                 else if ('approvalPending' in link) setSavedConnection({ id: connectionId, portalFailure: null });
                 else reportPortalFailure(link.failure.code);
@@ -87,10 +89,10 @@ export function IdentityWorkosSetupContent(props: Readonly<{
         };
         try {
             const result = await client.execute('teams.identity.workos.connection.create', { v: 1, teamId: props.teamId, displayName: displayName.trim() }, {
-                onApprovalSucceeded: (value) => openPortal(value.connection.id),
+                onApprovalSucceeded: (value) => openPortal(value.connection),
                 onApprovalFailed: setFailure,
             });
-            if (result.ok) await openPortal(result.value.connection.id);
+            if (result.ok) await openPortal(result.value.connection);
             else if (!('approvalPending' in result)) setFailure(result.failure.code);
         } catch { setFailure('home_unreachable'); }
         finally { setPending(false); }

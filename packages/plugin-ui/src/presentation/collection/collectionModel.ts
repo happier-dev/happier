@@ -1,6 +1,7 @@
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 
 import { resolveHappierRovingSelection } from './semantics.js';
+import type { HappierCollectionPresentation } from './collectionTable.js';
 import type { HappierWorkStatusTone } from '../work/workStatus.js';
 import type { DropTargetProps } from '../../components/EntityDragDrop.js';
 
@@ -45,7 +46,7 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
   /** Viewport position supplied by the active presentation; navigation eligibility stays here. */
   pageTargetKey?: string;
   sections: readonly (readonly string[])[];
-  presentation: 'table' | 'list' | 'board' | 'grid';
+  presentation: HappierCollectionPresentation;
   columns?: number;
   /** The grid's drawn rows ({@link resolveHappierCollectionGridRows}); else rows of `columns`. */
   gridRows?: readonly (readonly string[])[];
@@ -58,6 +59,8 @@ export function resolveHappierCollectionSpatialFocus(input: Readonly<{
   const enabled = (key: string) => input.eligibleKeys === undefined || input.eligibleKeys.has(key);
   const index = keys.indexOf(input.from);
   if (index < 0) return null;
+  // Flow's arrows follow the rendered graph's geometry. Range selection is resolved before this.
+  if (input.presentation === 'flow' && input.key.startsWith('Arrow')) return null;
   if (input.presentation === 'board') {
     const column = input.sections.findIndex(section => section.includes(input.from));
     const row = input.sections[column]!.indexOf(input.from);
@@ -104,12 +107,16 @@ export type HappierCollectionGroup = Readonly<{
   key: string;
   /** The group's visible and semantic name. An empty title groups the rows without a label. */
   title: string;
+  /** A Board column's own mark, in front of its name. */
+  mark?: ReactNode;
   /**
    * How many items the group holds when the caller shows only some of them (a compact Browse section with "See all"):
    * its header count says the total, never the number of cards on screen. Omitted, the header counts its rows.
    */
   count?: number;
   description?: string;
+  /** The description reports a failure ("2 didn't pass"): it takes the danger ink. */
+  descriptionTone?: 'danger';
   /**
    * `section`: the group heads its own part of the surface instead of banding a tally of rows (lab session-resources
    * r3b `tab-linked`, "Linked processes"): a section title, its description whole on its own line beneath, no count.
@@ -125,9 +132,12 @@ export type HappierCollectionGroup = Readonly<{
   /**
    * What the group says when it has no rows ("Nothing needs you right now."), in a list or table: the group keeps its
    * band, counted 0, over this one quiet line instead of disappearing. The caller sets it only while the claim is
-   * true (the read is complete and nothing narrows it). Board columns keep their empty lanes through `retainEmpty`.
+   * true (the read is complete and nothing narrows it). Board columns keep their empty lanes through `retainEmpty`; a
+   * dense one says this line in its lane.
    */
   emptyStatement?: string;
+  /** On a dense Board: what stands at the head of the column, before its cards. */
+  lead?: ReactNode;
   /**
    * The page section this group is one part of, when groups nest one level ("Deployed by Happier · 3 environments"
    * › "shop · Production"). In a page list, consecutive groups naming one section share its heading and one sheet,

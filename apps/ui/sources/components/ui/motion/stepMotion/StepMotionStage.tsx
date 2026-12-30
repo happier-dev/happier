@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { Dimensions, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { Dimensions, PixelRatio, Platform, StyleSheet, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
+import { frontGlyphCoversPoint } from '@happier-dev/brand/glyph-scene';
 import normalizeColor from '@react-native/normalize-colors';
 import { useUnistyles } from 'react-native-unistyles';
 
@@ -450,7 +451,13 @@ function createStepMotionStage(
             if (!view || !inside(event)) return true;
             const { testID, rect } = readNativeStepAnchor(event, view);
             return testID === undefined || !shown(rect.y + rect.height / 2);
-        } : animation.grammar === 'home' ? (event: GestureResponderEvent) => inside(event) && !shown(event.nativeEvent.pageY) : undefined;
+        } : animation.grammar === 'home' ? (event: GestureResponderEvent) => {
+            if (!inside(event)) return false;
+            const elapsed = (performance.now() - animation.epoch) / 1000;
+            const point = { x: event.nativeEvent.pageX, y: event.nativeEvent.pageY };
+            const dpr = PixelRatio.get();
+            return scene(elapsed).some(layer => layer.kind === 'front' && frontGlyphCoversPoint(layer, grid.cell, dpr, point));
+        } : undefined;
         active = { layer: layer.key, animation, endpoints, interactiveOpening: input.interactiveOpening, coversTouch, stop: skip,
             retargetOpening: input.interactiveOpening ? (destination) => {
                 if (destination === layer) return;

@@ -98,4 +98,12 @@ describe('plugin Action reference generator', () => {
       renderPluginActionReferenceMarkdown(),
     );
   });
+
+  it('renders per-action input guidance as a bold label rather than a heading so the TOC only lists actions', () => {
+    const markdown = renderPluginActionReferenceMarkdown();
+    const actionIds = readRenderedActionIds(markdown);
+    expect(actionIds.length).toBeGreaterThan(0);
+    expect(markdown.match(/^### Input guidance$/gmu)).toBeNull();
+    expect(markdown.match(/^\*\*Input guidance\*\*$/gmu)?.length).toBe(actionIds.length);
+  }, 0);
 });

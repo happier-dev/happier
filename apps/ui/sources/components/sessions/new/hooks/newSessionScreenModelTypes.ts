@@ -1,6 +1,9 @@
+import type { BotDraftInstructions, BotDraftStartModel, BotTemplateDraftModel } from '@/components/sessions/bots/draft/botTemplateDraftModel';
+import type { AgentUiCloudDeclarationV1 } from '@happier-dev/protocol/plugins/contributions/agentUiGrammar';
 import type { SessionSpaceMembershipTargetV1 } from '@happier-dev/protocol/actions';
 import type { SessionBotFaceV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { NewSessionTemporaryComputerLaunch } from '../components/NewSessionLaunchSurface';
+import type { HandleCreateSessionOptions } from './useCreateNewSession';
 
 import type { NewSessionSimplePanelProps } from '@/components/sessions/new/components/NewSessionSimplePanel';
 import type {
@@ -45,6 +48,12 @@ export type NewSessionBotCreationModel = Readonly<{
     face?: SessionBotFaceV1 | null;
     /** Keeps a face choice with the draft (no server write); absent where the draft cannot be written. */
     onFaceChange?: (face: SessionBotFaceV1 | null) => void;
+    /** The template this Bot is made from, and what it still needs here. */
+    template?: BotTemplateDraftModel;
+    /** The template's instructions for this one Bot; a Bot of the person's own keeps the Instructions chip. */
+    instructions?: BotDraftInstructions;
+    /** Where it starts, when its computer is off or refused; the draft offers the ones that can do it. */
+    start?: BotDraftStartModel;
 }>;
 
 export type PrepareManagedMachinePresetForFirstStart = (
@@ -91,6 +100,10 @@ export type NewSessionSimpleScreenProps = NewSessionSimplePanelProps & Readonly<
 
 export type NewSessionScreenModel =
     Readonly<{
+        checkoutSubmission?: Readonly<{
+            agent: Readonly<{ agentId: string; agentName: string }> | null;
+            submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null;
+        }>;
         managedDefaults?: Readonly<{
             context: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
             agentTarget: import('@happier-dev/protocol/teams/managedDefaults').ResolvedManagedSessionDefaults['agentTarget'];
@@ -98,6 +111,10 @@ export type NewSessionScreenModel =
             projectRead: ReturnType<typeof import('@/hooks/projects/useProjectSessionDefaults').useProjectSessionDefaults>;
             unavailableDefaults?: import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1').ProjectSessionDefaultsGetOutputV1['unavailableDefaults'];
         }>;
+        /** Agent-specific placeholder for a Task's editable message. */
+        taskInputPlaceholder?: string;
+        /** Sources for the setup shown in the plain New Session composer. */
+        sessionStartComposerSources?: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1;
         /** Editable local draft context; presentation is supplied by the creation host. */
         spaceMembership?: SessionSpaceMembershipTargetV1 | null;
         setSpaceMembership?: (next: SessionSpaceMembershipTargetV1 | null) => void;
@@ -105,6 +122,7 @@ export type NewSessionScreenModel =
             snapshot: import('@/sync/domains/machines/machineIsolationPolicy').MachineIsolationPresentationV1;
             agentEnvironment?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['agentEnvironment'];
             hostedByHome?: boolean;
+            homePictureLimits?: AgentUiCloudDeclarationV1['inputPictures'];
             /** The chosen Machine, for the outcome line (`SessionIsolationOutcomeLine`). */
             serverId: string | null;
             machineName: string | null;

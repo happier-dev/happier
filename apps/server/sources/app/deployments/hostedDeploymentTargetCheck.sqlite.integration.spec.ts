@@ -7,49 +7,12 @@ import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymen
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { hostedTargetChecks, hostedTargetOptions, normalEnvironment, repository, tokenValue, vercel } from './hostedDeploymentTargetRead.testFixture';
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
 const serverId = `srv_${'c'.repeat(32)}`;
 const checkPath = '/v1/deployments/targets/check';
 const secretsPath = '/v1/account/saved-secrets/resources';
-const tokenValue = 'fixture-provider-credential';
-const repository = {
-    provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-    repository: { nameWithOwner: 'example/backend' }, protocol: 'https' as const,
-};
-const normalEnvironment = { kind: 'native', selection: { kind: 'production' } };
-const vercel = {
-    target: { pluginId: 'happier.deploy.vercel', localId: 'runtime' },
-    fields: { providerAccountId: 'team_exact', projectId: 'prj_exact', providerEnvironment: normalEnvironment },
-};
-const cases = [
-    { ...vercel, origin: 'https://api.vercel.com', providerResourceId: 'prj_exact', method: 'GET', calls: 2,
-        respond: (path: string) => path === '/v9/projects/prj_exact'
-            ? { id: 'prj_exact', accountId: 'team_exact', name: 'backend', link: {
-                type: 'github', org: 'example', repo: 'backend', repoId: 123, productionBranch: 'main' } }
-            : { repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'backend' }] } },
-    { target: { pluginId: 'happier.deploy.railway', localId: 'runtime' },
-        fields: { providerAccountId: 'project', providerEnvironment: { kind: 'native', selection: {
-            projectId: 'project', environmentId: 'environment', serviceId: 'service' } } },
-        origin: 'https://backboard.railway.com', providerResourceId: 'service', method: 'POST', calls: 1,
-        respond: () => ({ data: { serviceInstance: { serviceId: 'service', environmentId: 'environment',
-            serviceName: 'backend', service: { projectId: 'project' }, source: { repo: 'example/backend' } },
-        gitHubRepoAccessAvailable: { hasAccess: true } } }) },
-    { target: { pluginId: 'happier.deploy.cloudflare', localId: 'workers' },
-        fields: { providerAccountId: 'a'.repeat(32), providerEnvironment: { kind: 'native', selection: {
-            kind: 'script', scriptName: 'backend', workerTag: 'b'.repeat(32) } } },
-        origin: 'https://api.cloudflare.com', providerResourceId: 'b'.repeat(32), method: 'GET', calls: 2,
-        respond: (path: string) => ({ success: true, result: path.endsWith('/triggers') ? [
-            { trigger_uuid: 'trigger-selected', external_script_id: 'b'.repeat(32),
-                repo_connection: { provider_type: 'github', provider_account_name: 'example', repo_name: 'backend', repo_id: '123' } },
-        ] : { id: 'b'.repeat(32), name: 'backend' } }) },
-    { target: { pluginId: 'happier.deploy.cloudflare', localId: 'pages' },
-        fields: { providerAccountId: 'cf_account', providerEnvironment: normalEnvironment, preparedNative: { projectName: 'backend' } },
-        origin: 'https://api.cloudflare.com', providerResourceId: 'cf_project', method: 'GET', calls: 1,
-        respond: () => ({ success: true, result: { id: 'cf_project', name: 'backend', production_branch: 'main',
-            source: { type: 'github', config: { owner: 'example', repo_name: 'backend' } } } }) },
-];
-
 async function withTargetFixture(verify: (fixture: Awaited<ReturnType<typeof targetFixture>>) => Promise<void>) {
     await withAuthenticatedTestApp(app => {
         registerDeploymentRoutes(app);
@@ -98,7 +61,7 @@ describe('Home platform target check', () => {
     afterEach(() => vi.unstubAllGlobals());
     afterAll(async () => { if (sqlite) await sqlite.close(); });
 
-    it.each(cases)('checks a Git target on $origin with no Machine', async ({ target, fields, providerResourceId, method, origin, calls, respond }) => {
+    it.each(hostedTargetChecks)('checks a Git target on $origin with no Machine', async ({ target, fields, providerResourceId, method, origin, calls, respond }) => {
         await withTargetFixture(async ({ input, request, save }) => {
             const credential = await save('api_deploy');
             const upstream = vi.fn<typeof fetch>(async (url, init) => {
@@ -125,28 +88,19 @@ describe('Home platform target check', () => {
         });
     });
 
-    it.each([
-        { target: vercel.target, fieldPath: 'providerAccountId', fields: {}, origin: cases[0].origin,
-            path: '/v10/projects',
-            upstream: { projects: [{ id: 'prj_exact', name: 'backend', accountId: 'team_exact' }], pagination: { next: null } },
-            value: 'team_exact' },
-        { target: vercel.target, fieldPath: 'projectId', fields: { providerAccountId: 'team_exact' }, origin: cases[0].origin,
-            path: '/v10/projects',
-            upstream: { projects: [{ id: 'prj_exact', name: 'backend', accountId: 'team_exact' }], pagination: { next: 123 } },
-            value: 'prj_exact', nextCursor: 'until:123' },
-        { target: cases[1].target, fieldPath: 'providerEnvironment',
-            fields: { providerAccountId: 'project', railwayEnvironmentId: 'environment' }, origin: cases[1].origin,
-            path: '/graphql/v2', upstream: { data: { environment: { id: 'environment', projectId: 'project',
-                serviceInstances: { edges: [{ node: { serviceId: 'service', serviceName: 'backend', deletedAt: null } }],
-                    pageInfo: { hasNextPage: false, endCursor: null } } } } },
-            value: { kind: 'native', selection: { projectId: 'project', environmentId: 'environment', serviceId: 'service' } } },
-        { target: cases[2].target, fieldPath: 'providerEnvironment', fields: { providerAccountId: 'a'.repeat(32) },
-            origin: cases[2].origin, path: `/client/v4/accounts/${'a'.repeat(32)}/workers/scripts`,
-            upstream: { success: true, result: [{ id: 'backend', tag: 'b'.repeat(32) }] },
-            value: { kind: 'native', selection: { kind: 'script', scriptName: 'backend', workerTag: 'b'.repeat(32) } } },
-        { target: cases[3].target, fieldPath: 'providerEnvironment', fields: { providerAccountId: 'cf_account' },
-            origin: cases[3].origin, path: null, upstream: null, value: normalEnvironment },
-    ])('lists $target.pluginId/$target.localId $fieldPath on Home with no Machine', async ({ target, fieldPath, fields, origin, path, upstream, value, nextCursor }) => {
+    it('names both branches when a Home-held key checks a Project that deploys another branch', async () => {
+        await withTargetFixture(async ({ input, request, save }) => {
+            const hostedCredential = await save('api_deploy');
+            vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url =>
+                Response.json(hostedTargetChecks[0].respond(new URL(String(url)).pathname))));
+            const check = async (branch: string) => (await request('POST', checkPath, { ...input, hostedCredential, branch })).json();
+            expect(await check('release')).toMatchObject({ ok: false, errorCode: 'deployment_conflict',
+                details: { branch: 'release', checkedBranch: 'main' } });
+            expect(await check('main')).toMatchObject({ kind: 'ready' });
+        });
+    });
+
+    it.each(hostedTargetOptions)('lists $target.pluginId/$target.localId $fieldPath on Home with no Machine', async ({ target, fieldPath, fields, origin, path, upstream, value, nextCursor }) => {
         await withTargetFixture(async ({ input, request, save }) => {
             const hostedCredential = await save('api_deploy');
             const fetchProvider = vi.fn<typeof fetch>(async (url, init) => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { resolveMachineRecipeStepInputsV1, type MachineRecipeV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { evaluateInputPredicate } from '@happier-dev/protocol/inputs';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachineSetupNativeBackend,
@@ -6,22 +6,26 @@ import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachine
 import { tailscaleMembershipPrograms } from './membership.js';
 import { tailscaleRelayAccessProvider } from './index.js';
 
-function machine(initialOnline = true, initialState = 'Running', initialWantRunning = true) {
+function machine(initialOnline = true, initialState = 'Running', initialWantRunning = true, resumeSync: 'immediate' | 'delayed' | 'offline' = 'immediate') {
     let state = initialState;
     let wantRunning = initialWantRunning;
     let online = initialOnline;
     let operator = 'daemon-user';
+    let statusReadsAfterUp = 0;
     const commands: MachineSetupNativeCommand[] = [];
     const nativeEffects: string[][] = [];
     const backend = createMachineSetupNativeBackend({ run: async command => {
         commands.push(command);
-        if (command.args[0] === 'status') return { code: 0, stdout: JSON.stringify({ BackendState: state,
-            ...(state === 'NeedsLogin' ? {} : { HaveNodeKey: true }), Self: { Online: online } }), stderr: '' };
+        if (command.args[0] === 'status') {
+            if (resumeSync === 'delayed' && nativeEffects.some(args => args[0] === 'up') && ++statusReadsAfterUp > 1) online = true;
+            return { code: 0, stdout: JSON.stringify({ BackendState: state,
+                ...(state === 'NeedsLogin' ? {} : { HaveNodeKey: true }), Self: { Online: online } }), stderr: '' };
+        }
         if (command.args[0] === 'debug') return { code: 0, stdout: JSON.stringify({ OperatorUser: operator, WantRunning: wantRunning }), stderr: '' };
         nativeEffects.push([...command.args]);
         if (command.args[0] === 'down') { wantRunning = false; if (state !== 'NeedsLogin') state = 'Stopped'; }
         else if (command.args[0] === 'logout') { state = 'NeedsLogin'; online = false; wantRunning = false; }
-        else if (command.args[0] === 'up') { state = 'Running'; online = true; wantRunning = true; }
+        else if (command.args[0] === 'up') { state = 'Running'; online = resumeSync === 'immediate'; wantRunning = true; }
         else if (command.args[0] === 'set') operator = command.args[1]!.slice('--operator='.length);
         return { code: 0, stdout: '', stderr: '' };
     } });
@@ -59,6 +63,27 @@ describe('reviewed builtin Tailscale membership through the native interpreter',
         expect(await applyMachineSetupEffectPlan({ plan: reviewed, backend: f.backend })).toMatchObject({ status: 'applied' });
         expect(f.nativeEffects).toEqual(state === 'NeedsLogin' ? [] : [['logout']]);
         expect(f.state()).toBe('NeedsLogin');
+    });
+
+    it.each([
+        { connection: 'delayed', expected: 'applied' },
+        { connection: 'offline', expected: 'failed' },
+    ] as const)('reports a retained login with a $connection control connection as $expected', async ({ connection, expected }) => {
+        const f = machine(false, 'Stopped', false, connection);
+        const reviewed = await plan(f.backend, false);
+        // Advance the confirmation deadline without waiting on the offline case.
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        try {
+            const result = applyMachineSetupEffectPlan({ plan: reviewed, backend: f.backend });
+            const assertion = expect(result).resolves.toMatchObject(connection === 'offline'
+                ? { status: expected, stepId: 'tailscale-resume', reason: 'required_fact_unavailable' }
+                : { status: expected, completedStepIds: ['tailscale-resume'] });
+            if (connection === 'offline') await vi.advanceTimersByTimeAsync(30_000);
+            await assertion;
+            expect(f.nativeEffects).toEqual([['up']]);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('does not accept a Running but offline local node as a completed connection', async () => {

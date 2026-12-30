@@ -3,7 +3,8 @@ import type { HomeComputeReadV1 } from '@happier-dev/protocol/home/governance';
 import type { HomeComputeAccessV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 
 import { useDestinationVisibility } from '@/components/appShell/workspace/destinationInstanceContext';
-import { isComputeOutdated, useComputeWrite, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { computeProviderUpdates, isComputeOutdated, useComputeWrite, type ComputeOutcome, type ComputeOwner, type ComputeState, type ComputeWriteResult } from '@/components/settings/compute/computeOwner';
+import { asksComputePolicy } from '@/components/settings/compute/computePresentation';
 import type { HomeAdministrationContext } from '@/components/settings/home/governance/homeAdministrationContext';
 import { homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { homeGovernanceFailureNotice, homePagedReadFailureLabel } from '@/components/settings/home/governance/homeGovernanceLabels';
@@ -14,6 +15,7 @@ import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRea
 import { homeComputeRead, subscribeHomeComputeChange } from '@/sync/engine/home/governance/homeComputeRead';
 import {
   connectHomeComputeProvider,
+  deleteUnrecordedComputer,
   listHomeComputeMachines,
   removeHomeComputeProvider,
   replaceHomeComputeProviderKey,
@@ -22,6 +24,10 @@ import {
   stopHomeComputeMachine,
 } from '@/sync/ops/home/homeComputeOperations';
 import type { HomeGovernanceValueMutationOutcome } from '@/sync/ops/home/homeGovernanceOperations';
+import {
+  brokerComputeUnavailable, prepareComputeProviderConnect, prepareComputeProviderReplace, prepareHomeComputeBrokerAbandonment,
+  prepareHomeComputeBrokerWithdrawal, previewHomeComputeBrokerRemoval,
+} from '@/sync/ops/home/homeComputeBroker';
 import { t } from '@/text';
 
 import { showHomeComputeKeySheet } from './HomeComputeKeySheet';
@@ -37,6 +43,7 @@ export function useHomeCompute(serverId: string) {
 export type HomeComputeOwner = ComputeOwner<HomeComputeReadV1> & Readonly<{
   setAccess: (change: (access: HomeComputeAccessV1) => HomeComputeAccessV1) => Promise<ComputeWriteResult>;
   setDailySpend: (dailySpendUsd: number | null) => Promise<ComputeWriteResult>;
+  setMonthlySpend?: (monthlySpendUsd: number | null) => Promise<ComputeWriteResult>;
 }>;
 
 /** The Home as the owner of its compute providers, for the pages it shares with a Team. */
@@ -71,16 +78,58 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       state,
       canChange: mutationsAvailable && state.read?.isDeploymentLocked === false && state.failure === null,
       canChangeMachines: mutationsAvailable,
-      setProviders: (change) => write(({ revision, providers }) =>
-        settle(setHomeComputeProviders({ scope, expectedRevision: revision, providers: [...change(providers.map(({ entry }) => entry))] }))),
-      setDailySpend: (dailySpendUsd) => write(({ revision }) => settle(setHomeComputeProviders({ scope, expectedRevision: revision, dailySpendUsd }))),
-      setAccess: (change) => write(({ revision, access }) => settle(setHomeComputeAccess({ scope, expectedRevision: revision, access: change(access) }))),
-      connect: (input) => write(({ revision }) => settle(connectHomeComputeProvider({ scope, expectedRevision: revision, ...input }))),
-      replaceKey: (input) => write(({ revision }) => settle(replaceHomeComputeProviderKey({ scope, expectedRevision: revision, ...input }))),
-      remove: (providerId) => write(({ revision }) => settle(removeHomeComputeProvider({ scope, expectedRevision: revision, providerId }))),
+      setProviders: (change) => write((read) => settle(setHomeComputeProviders({ scope, expectedRevision: read.revision,
+        ...asksComputePolicy(read), providers: computeProviderUpdates(read.providers, change) }))),
+      setDailySpend: (dailySpendUsd) => write((read) =>
+        settle(setHomeComputeProviders({ scope, expectedRevision: read.revision, dailySpendUsd, ...asksComputePolicy(read) }))),
+      ...(state.read?.payerSpendLimits === undefined ? {} : {
+        setMonthlySpend: (monthlySpendUsd: number | null) => write((read) =>
+          settle(setHomeComputeProviders({ scope, expectedRevision: read.revision, monthlySpendUsd, ...asksComputePolicy(read) }))),
+      }),
+      setAccess: (change) => write((read) =>
+        settle(setHomeComputeAccess({ scope, expectedRevision: read.revision, access: change(read.access), ...asksComputePolicy(read) }))),
+      connect: (input) => write(async read => {
+        const prepared = await prepareComputeProviderConnect({ scope, read }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : connectHomeComputeProvider({ scope, ...asksComputePolicy(read), ...prepared }));
+      }),
+      replaceKey: (input) => write(async read => {
+        const prepared = await prepareComputeProviderReplace({ scope, read }, input);
+        return settle('kind' in prepared ? Promise.resolve(prepared)
+          : replaceHomeComputeProviderKey({ scope, ...asksComputePolicy(read), ...prepared }));
+      }),
+      previewRemoval: async (entry) => {
+        const result = entry.broker ? await previewHomeComputeBrokerRemoval(scope, entry.broker) : brokerComputeUnavailable;
+        return result.kind === 'succeeded' ? result : {
+          kind: 'failed', failure: { code: result.failure.code, ...homeGovernanceFailureNotice(result.failure, { effect: 'read' }) },
+          isOutdated: isComputeOutdated(result.failure),
+        };
+      },
+      remove: (providerId, confirmation) => write(async (read) => {
+        const { revision, providers } = read;
+        const request = { scope, expectedRevision: confirmation?.revision ?? revision, providerId };
+        const entry = providers.find(({ entry }) => entry.id === providerId)?.entry.broker;
+        if (!confirmation && !entry) return settle(removeHomeComputeProvider({ ...request, ...asksComputePolicy(read) }));
+        if (entry && confirmation) {
+          const brokerRequest = { ...request, ...asksComputePolicy(read), includeProviderPolicy: true } as const;
+          const { removal } = confirmation;
+          if (removal.kind === 'homeOnly') {
+            return settle(removeHomeComputeProvider({ ...brokerRequest, removeWithoutBrokerWithdrawal: true }));
+          }
+          if (removal.kind === 'withdrawal') {
+            const withdrawal = await prepareHomeComputeBrokerWithdrawal(scope, entry).catch(() => null);
+            if (withdrawal) return settle(removeHomeComputeProvider({ ...brokerRequest, withdrawal }));
+          } else {
+            const abandonment = await prepareHomeComputeBrokerAbandonment(scope, entry, removal.managedIds).catch(() => null);
+            if (abandonment) return settle(removeHomeComputeProvider({ ...brokerRequest, abandonment }));
+          }
+        }
+        return settle(Promise.resolve(brokerComputeUnavailable));
+      }),
       subscribeMachineChanges,
       listMachines: (cursor) => listHomeComputeMachines({ scope, cursor }),
       stopMachine: (managedId) => settle(stopHomeComputeMachine({ scope, managedId })),
+      deleteLeftover: (computer) => settle(deleteUnrecordedComputer({ scope, ...computer })),
       machinesReadFailure: {
         label: (failure) => homePagedReadFailureLabel(failure, t('homeGovernance.compute.runningFailed')),
         render: (failed) => <HomePagedReadFailure {...failed} fallback={t('homeGovernance.compute.runningFailed')} serverId={scope.serverId} />,
@@ -91,7 +140,8 @@ export function useHomeComputeOwner(context: HomeAdministrationContext): HomeCom
       words: () => ({
         which: t('homeGovernance.compute.which'),
         whichBody: t(state.read?.plansDecide ? 'homeGovernance.compute.whichPlans'
-          : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody' : 'homeGovernance.compute.whichEveryone'),
+          : state.read?.access.who === 'nobody' ? 'homeGovernance.compute.whichNobody'
+            : state.read?.access.who === 'selected' ? 'homeGovernance.compute.whichChosen' : 'homeGovernance.compute.whichEveryone'),
         hourPriceBody: t('homeGovernance.compute.hourPriceBody', { size: cloudComputerSizeText('standard') }),
         machinesEmptyTitle: t('homeGovernance.compute.runningEmptyTitle'),
         machinesEmptyBody: t('homeGovernance.compute.runningEmptyBody'),

@@ -225,6 +225,8 @@ export type ConnectedAccountDirectExportProjectionV1 = z.infer<typeof ConnectedA
 /** The plugin declares public metadata explicitly; all other credential/configuration fields remain private. */
 export const PluginConnectedAccountAccessOnlyExportV1Schema = lazyZodSchema(() => z.strictObject({
   contractVersion: z.literal(CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1),
+  /** Only the account owner’s own Machine may use this export for personal work. Team exports are independent. */
+  personalSessionOwnMachineOnly: z.optional(z.literal(true)),
   accessTokenKey: QualifiedConnectedAccountCredentialKeyV1Schema,
   expiresAtMsKey: QualifiedConnectedAccountCredentialKeyV1Schema,
   /** This sign-in can give a token that doesn't run out. Without an expiry it is such a token, not one of unknown age. */
@@ -238,6 +240,13 @@ export type PluginConnectedAccountAccessOnlyExportV1 = z.infer<typeof PluginConn
 
 export const PluginConnectedAccountDirectExportV2Schema = lazyZodSchema(() => z.strictObject({
   contractVersion: z.literal(CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1),
+  /** Only the account owner’s own Machine may use this export for personal work. Team exports are independent. */
+  personalSessionOwnMachineOnly: z.optional(z.literal(true)),
+  /** Fields this mode allows the App to copy into the existing Home Cloud consent. */
+  homeCloudCredentialFields: z.optional(z.array(QualifiedConnectedAccountCredentialKeyV1Schema).check(
+    z.minLength(1),
+    z.refine(fields => new Set(fields).size === fields.length, 'Home Cloud credential fields must be distinct.'),
+  )),
 }));
 export type PluginConnectedAccountDirectExportV2 = z.infer<
   typeof PluginConnectedAccountDirectExportV2Schema
@@ -362,10 +371,16 @@ export const PluginConnectedAccountAuthenticationModeV2Schema =
       outcomeReconciliation: PluginConnectedAccountOutcomeReconciliationV2Schema,
       configuration: z.optional(PluginConnectedAccountConfigurationV2Schema),
       clientConfiguration: z.optional(PluginConnectedAccountClientConfigurationV2Schema),
+      /** Only for an authorization code exchanged for a fixed token. */
+      directExport: z.optional(PluginConnectedAccountDirectExportV2Schema),
       accessOnlyExport: z.optional(PluginConnectedAccountAccessOnlyExportV1Schema),
       /** Credential keys this mode's runtime stores secret material under; the canonical token keys need no entry. */
       secretCredentialKeys: z.optional(z.array(QualifiedConnectedAccountCredentialKeyV1Schema)),
     }).check(z.superRefine((mode, context) => {
+      if (mode.directExport !== undefined && mode.credentialKind !== 'token') {
+        context.addIssue({ code: 'custom', path: ['directExport'],
+          message: 'Authorization-code direct export requires a fixed token.' });
+      }
       if (mode.postAuthenticationFieldIds !== undefined
         && (mode.configuration?.scope !== 'account'
           || new Set(mode.postAuthenticationFieldIds).size !== mode.postAuthenticationFieldIds.length
@@ -415,8 +430,8 @@ export function resolveConnectedAccountDirectExportContractV1(
   mode: PluginConnectedAccountAuthenticationModeV2,
   credentialKind?: ConnectedServiceCredentialKind,
 ): ConnectedAccountDirectExportContractV1 | null {
-  if (mode.accessOnlyExport && credentialKind !== 'token') return mode.accessOnlyExport.contractVersion;
-  return mode.kind === 'manual' && credentialKind !== 'oauth' ? mode.directExport?.contractVersion ?? null : null;
+  const { accessOnlyExport, directExport } = resolveConnectedAccountExportDeclarationV1(mode, credentialKind);
+  return accessOnlyExport?.contractVersion ?? directExport?.contractVersion ?? null;
 }
 
 /** The declaration behind that contract, for the material owner below. */
@@ -425,23 +440,35 @@ export type ConnectedAccountExportDeclarationV1 = Readonly<{
   directExport?: PluginConnectedAccountDirectExportV2;
 }>;
 
+export const CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED = 'connected_account_own_machine_required';
+export const CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE =
+  'This subscription can’t be used on someone else’s computer. Use an API key, choose another Agent, or start on your own computer.';
+
+export function readPersonalConnectedAccountSessionRefusalV1(
+  declaration: ConnectedAccountExportDeclarationV1,
+  ownMachine: boolean,
+): typeof CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED | null {
+  return !ownMachine && (declaration.accessOnlyExport?.personalSessionOwnMachineOnly || declaration.directExport?.personalSessionOwnMachineOnly)
+    ? CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED : null;
+}
+
 export function resolveConnectedAccountExportDeclarationV1(
   mode: PluginConnectedAccountAuthenticationModeV2,
   credentialKind?: ConnectedServiceCredentialKind,
 ): ConnectedAccountExportDeclarationV1 {
-  const contract = resolveConnectedAccountDirectExportContractV1(mode, credentialKind);
-  if (contract !== null && contract === mode.accessOnlyExport?.contractVersion) return { accessOnlyExport: mode.accessOnlyExport };
-  if (contract !== null && mode.kind === 'manual' && contract === mode.directExport?.contractVersion) return { directExport: mode.directExport };
-  return {};
+  if (mode.accessOnlyExport && credentialKind !== 'token') return { accessOnlyExport: mode.accessOnlyExport };
+  const exportsFixedToken = mode.kind === 'manual' && credentialKind !== 'oauth'
+    || mode.kind === 'oauthAuthorizationCode' && mode.credentialKind === 'token' && credentialKind === 'token';
+  return exportsFixedToken && mode.directExport ? { directExport: mode.directExport } : {};
 }
 
-/** When the access token ends: `Infinity` for one that doesn't run out, `null` when that isn't known. */
+/** Returns the recorded deadline, `Infinity` when absent, or `null` for an invalid timestamp. */
 export function readConnectedAccountAccessOnlyExpiryMsV1(
   declaration: PluginConnectedAccountAccessOnlyExportV1,
   credential: QualifiedConnectedAccountCredentialPayloadV1,
 ): number | null {
   const stored = credential.values[declaration.expiresAtMsKey];
-  if (!stored && declaration.expiryOptional) return Infinity;
+  if (stored === undefined || (stored === '' && declaration.expiryOptional)) return Infinity;
   const expiry = Number(stored);
   return Number.isFinite(expiry) && expiry > 0 ? expiry : null;
 }

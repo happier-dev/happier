@@ -13,6 +13,7 @@ import { Modal } from '@/modal';
 import { createComputerControlClient, subscribeToComputerSourceRetirement, type ComputerActionExecute, type ComputerMachinePersonScope } from '@/sync/domains/computer/computerControlClient';
 import { readProductionMachineRpcLocalMachineId } from '@/sync/domains/machines/peer/mediation/rpc/productionRoute';
 import { readServerAccountScopeOwnerLifetime, areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useVoiceVisualPreferences, VOICE_VISUAL_DEFAULTS } from '@/sync/domains/settings/voiceSettings';
 import { t } from '@/text';
 import { desktopHostKind, desktopHostPlatform } from '@/utils/platform/desktopHost';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -82,10 +83,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const regionWatch = getLocalVoiceVisualSessionAddress() ? null : feature?.regionWatch;
     const readRegion = () => active && regionWatch ? regionWatch.read(active) : null;
     const region = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readRegion, readRegion);
+    const readWatchStream = () => active && regionWatch ? regionWatch.readStream(active) : null;
+    const watchStream = React.useSyncExternalStore(regionWatch?.subscribe ?? noSubscription, readWatchStream, readWatchStream);
     const watchingRegion = region?.status === 'watching';
-    const watchStream = active && watchingRegion ? regionWatch?.readStream(active) : null;
     const nativeHere = !!active && desktopHostKind() === 'tauri' && desktopHostPlatform() === 'macos'
         && readProductionMachineRpcLocalMachineId(accountLifetime.scope.serverId) === scope.machineId;
+    const { pointOnScreenEnabled: pointsOnScreen } = useVoiceVisualPreferences(nativeHere ? accountLifetime.scope : null, VOICE_VISUAL_DEFAULTS);
     const nativePicture = React.useMemo(() => {
         let current: ComputerScreenPicture | null = null;
         const listeners = new Set<() => void>();
@@ -105,10 +108,10 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     const nativeReady = React.useSyncExternalStore(nativePicture.subscribe, nativePicture.available, nativePicture.available);
     const guidedPictureId = guidance?.marks.length ? picture?.id : null;
     const [presentation, setPresentation] = React.useState<GuidancePresentation | null>(null);
-    const currentPresentation = nativeReady && nativeHere && presentation?.binding === active
+    const currentPresentation = nativeReady && pointsOnScreen && presentation?.binding === active
         && presentation?.pictureId === guidedPictureId ? presentation : null;
     React.useEffect(() => {
-        if (!feature || !active || !nativeHere || !nativeReady || !guidedPictureId) return;
+        if (!feature || !active || !pointsOnScreen || !nativeReady || !guidedPictureId) return;
         const lifetime = new AbortController();
         const publish = (state: GuidancePresentation['state']) => {
             if (!lifetime.signal.aborted && !active.signal.aborted) {
@@ -139,7 +142,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             }
         })();
         return () => lifetime.abort();
-    }, [active, feature, guidedPictureId, nativeHere, nativePicture, nativeReady]);
+    }, [active, feature, guidedPictureId, pointsOnScreen, nativePicture, nativeReady]);
     const nativeState = currentPresentation?.state;
     const nativeHandle = nativeState && 'handle' in nativeState ? nativeState.handle : null;
     const nativeRefusal = nativeState && 'code' in nativeState ? nativeState.code : null;
@@ -164,8 +167,8 @@ export function useMachineComputerVoiceShare(input: Readonly<{
     function toggleRegionWatch() {
         const viewer = mount.current?.signal;
         if (!active || !regionWatch || !viewer || viewer.aborted) return;
-        if (watchingRegion) feature?.stopWatching(active);
-        else startRegionWatch?.();
+        if (watchStream) feature?.stopWatching(active);
+        else void startRegionWatch?.();
     }
     function leaveHeldPicture() {
         setEditing(false);
@@ -183,7 +186,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             onDocumentChange: document => { active.marks.update(picture, 'person', document.marks); },
             onInteract: leaveHeldPicture,
             onPoint: point => { feature?.recordComputerPoint(active, picture.id, point); },
-            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion } : {}),
+            ...(regionWatch ? { onWatchRegion: toggleRegionWatch, watchingRegion: !!watchStream || watchingRegion } : {}),
         } : undefined;
 
     function stopVoiceSharing() {
@@ -209,7 +212,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
             const reviewShare = (access: typeof availableAccess) => registered.reviewComputerShare({
                 source: { machineId: scope.machineId, target, provider }, access, processingDestination: session?.title ?? pictureDelivery.destination ?? processingDestination,
                 ...(!session && pictureDelivery.destination ? { imageDestination: pictureDelivery.destination } : {}), ...(targetTitle ? { title: targetTitle } : {}),
-            }, { sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal });
+            }, {
+                sourceId, accountLifetime: readServerAccountScopeOwnerLifetime(accountLifetime), signal: lifetime.signal,
+                allowUse: availableAccess === 'use',
+                onShared: next => subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId },
+                    next.sourceId, next.signal, next.release),
+            });
             const review = reviewShare(availableAccess === 'use' ? defaultAccess : availableAccess);
             const disclosure = review.disclosure;
             const sourceTitle = targetTitle || t('computerUse.presentation.tabFallback');
@@ -236,9 +244,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     .consentToTarget({ target, provider }, availableAccess, lifetime.signal);
                 if (lifetime.signal.aborted || (consent.ok && consent.value.sourceId !== sourceId)) return;
             }
-            const next = await (checked ? reviewShare('use') : review).share();
-            if (!('marks' in next) || next.signal.aborted) return;
-            subscribeToComputerSourceRetirement({ ...scope, serverId: accountLifetime.scope.serverId }, next.sourceId, next.signal, next.release);
+            await (checked ? reviewShare('use') : review).share();
         } finally {
             if (!lifetime.signal.aborted) setPending(false);
         }
@@ -246,7 +252,12 @@ export function useMachineComputerVoiceShare(input: Readonly<{
 
     async function annotate() {
         if (!active || active.signal.aborted) return;
-        if (picture?.uri) { setEditing(true); return; }
+        const still = active.marks.read()?.picture;
+        if (still?.uri) {
+            active.marks.present({ ...still, chosen: true });
+            setEditing(true);
+            return;
+        }
         const paneSignal = mount.current?.signal;
         if (!paneSignal || paneSignal.aborted) return;
         setPending(true);
@@ -276,7 +287,7 @@ export function useMachineComputerVoiceShare(input: Readonly<{
                     <RoundButton size="small" display="secondary" testID="computer-voice-guidance-draw"
                         title={t('files.annotate.tools.freehand')} onPress={() => void setGuidanceMode('draw')} />
                 </> : null}
-                {guidedPictureId && (!nativeHere || !nativeReady || nativeRefusal) ? <SurfaceStateCard
+                {guidedPictureId && (!nativeHere || (pointsOnScreen && (!nativeReady || nativeRefusal))) ? <SurfaceStateCard
                     kind="unavailable" size="line" testID="computer-voice-guidance-fallback"
                     title={t(nativeHere ? 'voicePresence.nativeGuidance.viewerFallback' : 'voicePresence.nativeGuidance.localMacOnly')}
                     diagnosticCode={nativeRefusal} /> : null}

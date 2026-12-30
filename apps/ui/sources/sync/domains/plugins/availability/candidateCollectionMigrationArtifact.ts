@@ -379,9 +379,7 @@ async function materializeExactCandidateSource(input: Readonly<{
             artifact: input.artifact,
             artifactGraph: input.graph,
             source: materialized.source,
-            files: new Map(materialized.files.map(
-                ({ file, bytes }) => [file.relativePath, { file, bytes }] as const,
-            )),
+            files: new Map(materialized.files.map((entry) => [entry.file.relativePath, entry])),
         }),
     });
 }

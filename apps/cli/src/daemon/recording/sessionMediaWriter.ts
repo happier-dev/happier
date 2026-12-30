@@ -203,7 +203,10 @@ export function createBrowserRecordingSessionMediaWriter<R extends RecordingSess
             localId: target.messageLocalId,
             meta: attachSessionMediaMeta({}, [{
               ...persisted.item,
-              ...(recording.outcomeReason ? { browserRecording: { outcomeReason: recording.outcomeReason } } : {}),
+              ...(recording.outcomeReason ? { browserRecording: {
+                outcomeReason: recording.outcomeReason,
+                ...(recording.actionChapters.length ? { actionChapters: recording.actionChapters } : {}),
+              } } : {}),
             }], []),
           }, ...(context ? [context] as const : [])).catch(error => {
             throw new RecordingSaveError('transcript_attach_failed', { cause: error });
@@ -218,7 +221,6 @@ export function createBrowserRecordingSessionMediaWriter<R extends RecordingSess
     },
 
     async discardRecording({ recording, beforeEffect }) {
-      if (!recording.mediaRef) return;
       await discardWorkspaceDraft(recording.recordingId, beforeEffect);
     },
   };

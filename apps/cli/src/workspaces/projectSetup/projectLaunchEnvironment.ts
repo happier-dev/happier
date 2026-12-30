@@ -31,7 +31,10 @@ function projectOptionalLaunchWarning(
         const parsed = PluginDiagnosticDataV1Schema.safeParse({
             code: diagnostic.code, message: diagnostic.message, severity: 'warning',
         });
-        if (parsed.success) return parsed.data;
+        if (parsed.success) {
+            const { code, severity, message } = parsed.data;
+            return { code, severity, ...(message !== undefined ? { message } : {}) };
+        }
     }
     return {
         code: contribution.code,
@@ -53,8 +56,18 @@ export type PreparedProjectLaunchInput = Readonly<{
     /** A contribution replaced launch values with listeners this daemon holds, so the process outlives them only until the daemon does. */
     daemonBoundEnvironment?: true;
 }>;
-export type ProjectLaunchEnvironmentPreparation = Readonly<{ kind: 'prepared'; launchInput: PreparedProjectLaunchInput }>
+export type ProjectLaunchEnvironmentPreparation = Readonly<{
+    kind: 'prepared';
+    launchInput: PreparedProjectLaunchInput;
+    missingConfigNames?: readonly string[];
+}>
     | Readonly<{ kind: 'refused'; code: 'project_environment_binding_unavailable'; diagnostics: readonly ProjectDotenvDiagnostic[] }>;
+
+const REQUIRED_CONFIG_MISSING = 'required_config_missing';
+
+export function readMissingProjectConfigNames(refusal: Extract<ProjectLaunchEnvironmentPreparation, { kind: 'refused' }>): string[] {
+    return refusal.diagnostics.flatMap(({ code, name }) => code === REQUIRED_CONFIG_MISSING && name ? [name] : []);
+}
 
 /** The one merge policy for Project child environments. Materialized secrets join at final native production. */
 export function composeProjectLaunchEnvironment(input: Readonly<{
@@ -89,10 +102,13 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
     projectEnvironment?: Environment; profileEnvironment?: Environment; invocationEnvironment?: ProcessEnvInput;
     runtimeEnvironment?: Environment; dotenvPreparation?: ProjectDotenvPreparation; service?: ProjectServiceLaunchEnvironmentInput;
     platform?: NodeJS.Platform;
+    allowMissingRequiredConfig?: true;
+    suppliedConfigNames?: readonly string[];
 }>): Promise<ProjectLaunchEnvironmentPreparation> {
     const originalEnvironment = Object.freeze({ ...input.originalEnvironment });
     const layers = { ...input, originalEnvironment };
     const identity = (name: string) => (input.platform ?? process.platform) === 'win32' ? name.toUpperCase() : name;
+    const suppliedConfig = new Set(input.suppliedConfigNames?.map(identity));
     const dotenv = input.dotenvPreparation ?? createProjectDotenvPreparation(input.workspace.rootPath, originalEnvironment);
     const configNames = input.requirements.filter(requirement => requirement.kind === 'config').map(requirement => requirement.name);
     const privateInput = await dotenv.read(configNames);
@@ -174,23 +190,33 @@ export async function prepareProjectLaunchEnvironment(input: Readonly<{
             else accepted[name] = values[0]!;
         }
         if (Object.keys({ ...defaults, ...accepted }).some(name => identity(name) === 'PORT')) portSource = 'fixed';
-        const merged = mergeProcessEnv({ baseEnv: original, explicitEnv: { ...defaults, ...accepted }, platform: input.platform });
+        const admittedSources = Object.fromEntries(Object.entries(input.invocationEnvironment ?? {}).filter(([name]) => suppliedConfig.has(identity(name))));
+        const merged = mergeProcessEnv({ baseEnv: original, explicitEnv: { ...defaults, ...accepted, ...admittedSources }, platform: input.platform });
         for (const name of Object.keys(environment)) delete environment[name];
         Object.assign(environment, merged);
         if (conflict) serviceDiagnostics.push({ code: 'replacement_key_conflict', severity: 'warning',
             message: 'Service integrations requested conflicting launch settings.' });
     }
     const valuesByIdentity = new Map(Object.entries(environment).map(([name, value]) => [identity(name), value]));
+    const missingConfig: (ProjectDotenvDiagnostic & { name: string })[] = [];
     for (const requirement of input.requirements) {
         if (requirement.kind !== 'config') continue;
         const value = valuesByIdentity.get(identity(requirement.name));
-        if (requirement.required && (value === undefined || value === '') || value?.includes('\0')) {
+        if (value?.includes('\0')) {
             await Promise.all(releases.map(release => release()));
             return { kind: 'refused',
-            code: 'project_environment_binding_unavailable', diagnostics: [{ name: requirement.name, file: 'environment', code: 'unreadable_definition' }] };
+                code: 'project_environment_binding_unavailable', diagnostics: [{ name: requirement.name, file: 'environment', code: 'unreadable_definition' }] };
+        }
+        if (requirement.required && !suppliedConfig.has(identity(requirement.name)) && (value === undefined || value === '')) {
+            missingConfig.push({ name: requirement.name, file: 'environment', code: REQUIRED_CONFIG_MISSING });
         }
     }
-    return { kind: 'prepared', launchInput: { environment: Object.freeze(environment), originalEnvironment, ...(portSource ? { portSource } : {}),
+    if (missingConfig.length && !input.allowMissingRequiredConfig) {
+        await Promise.all(releases.map(release => release()));
+        return { kind: 'refused', code: 'project_environment_binding_unavailable', diagnostics: missingConfig };
+    }
+    return { kind: 'prepared',
+        ...(missingConfig.length ? { missingConfigNames: missingConfig.map(({ name }) => name) } : {}), launchInput: { environment: Object.freeze(environment), originalEnvironment, ...(portSource ? { portSource } : {}),
         provenance: privateInput.sources, serviceDiagnostics,
         ...(daemonBoundEnvironment ? { daemonBoundEnvironment: true as const } : {}),
         ...(releases.length ? { releaseServiceEnvironment: async () => { await Promise.all(releases.map(release => release())); } } : {}) } };

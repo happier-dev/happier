@@ -15,6 +15,7 @@ import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { buildSessionListServerScopedRowKey } from '@/sync/domains/session/listing/sessionListKeyNormalization';
 import { useSessionListRowRenderablesForItems } from '@/sync/domains/state/storage';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
@@ -44,8 +45,12 @@ export type SessionSelectionListMode =
     | Readonly<{ kind: 'single' }>
     | Readonly<{ kind: 'multiple'; selectedIds: ReadonlySet<string>; onToggle: (address: SessionAddress) => void }>;
 
-function RowMeta({ row, testID }: Readonly<{ row: SessionSelectionRow; testID: string }>) {
+const NO_ADDRESSES: readonly SessionAddress[] = [];
+
+function RowMeta({ row, testID, live }: Readonly<{ row: SessionSelectionRow; testID: string; live: boolean }>) {
     const { theme } = useUnistyles();
+    // Only a row on screen is mounted, so a Session further down the list stays unopened.
+    useSessionContentDemand(live ? [row.address] : NO_ADDRESSES, { tag: 'sessionSelection.readTitle', hydrate: 'unsettled', contentDemand: 'list-display' });
     const color = row.statusTone === 'danger' ? theme.colors.status.error
         : row.statusTone === 'attention' ? theme.colors.status.actionRequired : theme.colors.status.default;
     return <View testID={`${testID}-meta-${row.address.sessionId}`} style={styles.sessionMeta}>
@@ -120,7 +125,10 @@ export type SessionSelectionListProps = (
     selectedOptionId?: string;
     /** `inline`: one line carries status and place, for a popover too narrow for a meta column (lab `sc`). */
     rowPresentation?: 'meta' | 'inline';
-    /** In-process picker rows can repaint from their exact bodyless list projection. */
+    /**
+     * In-process picker rows. `inline` rows repaint from their exact bodyless list projection; `meta` rows
+     * ask for their Session's title while they are on screen, and the caller's labels follow it.
+     */
     liveRowDetails?: true;
     /** Titles the `focused` and `recent` row groups; without it the rows stand in one section. */
     groupTitles?: Readonly<{ focused: string; recent: string }>;
@@ -195,10 +203,10 @@ export const SessionSelectionList = React.memo(function SessionSelectionList(pro
                 subtitleLines: 1,
             } : {
                 subtitle: row.disabledReason ?? (row.subtitle || undefined),
-                rightAccessory: <RowMeta row={row} testID={props.testID} />,
+                rightAccessory: <RowMeta row={row} testID={props.testID} live={props.liveRowDetails === true} />,
             }),
         };
-    }, [inline, live, multipleSelectedIds, onToggle, props.disabled, props.pendingOptionId, props.testID,
+    }, [inline, live, multipleSelectedIds, onToggle, props.disabled, props.liveRowDetails, props.pendingOptionId, props.testID,
         searchActive, searchRenderables, theme.colors.text.secondary]);
     const sections = React.useMemo<readonly SelectionListSectionDescriptor[]>(() => {
         const { groupTitles } = props;

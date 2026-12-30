@@ -326,6 +326,14 @@ export function getVoiceSessionSnapshot(): VoiceSessionSnapshot {
   return finalizeCanonicalSnapshot(DEFAULT_SNAPSHOT);
 }
 
+/** An ended refusal remains visible on its own Session and on account-wide Voice. */
+export function projectVoiceSnapshotForSession(
+  snapshot: VoiceSessionSnapshot, requested: SessionAddress | null, incumbent: SessionAddress | null,
+): VoiceSessionSnapshot {
+  return requested && incumbent && !areSessionAddressesEqual(requested, incumbent) && canDismissVoiceSessionFailedAttempt(snapshot)
+    ? DEFAULT_SNAPSHOT : snapshot;
+}
+
 /** Read the Start-admitted Machine for this exact attempt and Home, never a later preference. */
 export function readAdmittedVoiceSessionExecutionTarget(input: Readonly<{
   adapterId: string;
@@ -492,7 +500,8 @@ export async function readVoiceSharePictureDelivery(): Promise<Readonly<{ destin
     return null; // The call itself says why it could not start.
   }
   const visual = sessionId ? adapter?.resolveVisualTurn?.(sessionId) : null;
-  return { destination, seesPictures: !!(destination || visual?.nativeDestination || visual?.helper) };
+  destination ??= visual?.nativeDestination ?? undefined;
+  return { destination, seesPictures: !!(destination || visual?.helper) };
 }
 
 /** Surfaces preparing work for this attempt share its optional registration. */

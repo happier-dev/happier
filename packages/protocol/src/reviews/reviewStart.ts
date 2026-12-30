@@ -18,14 +18,24 @@ import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/inte
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
 import { AuthoredAgentParticipantSelectionV1Schema, ExecutableSessionParticipantSelectionV1Schema, ExecutableModelParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { ReviewRequestedReviewerInputV1Schema } from './reviewHumanV1.js';
-import { ReviewRoundBindingV1Schema } from './reviewRoundBindingV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import { ReviewFindingSeveritySchema } from './reviewFindingClassification.js';
-import { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
-import { buildQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
+import { ReviewDocumentSubjectV1Schema, ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
+import { agentRoutingIdAddressesContributionIdentityV1, buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '../plugins/contributionIdentity.js';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1 } from '../generated/agents/bundledAgentIdentitiesV1.js';
+import { isSessionModelRefSourceBound } from '../providers/selection/v2.js';
+import { resolveEffectiveInputFields } from '../inputs/inputFieldRuntime.js';
+import type { InputHintsDescriptor } from '../inputs/inputFields.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { readInputPath, readInputPredicatePaths } from '../inputs/inputPredicates.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '../actions/externalActionApi.js';
+import { isApiTokenGrantActionAllowedV1, isApiTokenGrantRestrictedV1 } from '../auth/apiTokenGrant.js';
+import { REVIEW_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { computeCanonicalDomainSeparatedHexDigest } from '../crypto/canonicalDigest.js';
 import { deriveWorkflowReplacementId } from '../workflows/workflowInvocationIdentityV1.js';
+import { ReviewTryItInputV1Schema } from './reviewTryItV1.js';
 
 /**
  * Canonical, cross-surface input contract for starting reviews.
@@ -44,7 +54,7 @@ export const ReviewBaseSchema = lazyZodSchema(() => z.union([
 ]));
 export type ReviewBase = z.infer<typeof ReviewBaseSchema>;
 
-export { ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
+export { ReviewDocumentSubjectV1Schema, type ReviewDocumentSubjectV1, ReviewEngineIdSchema, type ReviewEngineId } from './reviewKindsV1.js';
 
 const ReviewJsonInputSchema = lazyZodSchema(() => asProtocolZod(defineProtocolJsonValue()));
 export const ReviewEngineInputSchema = lazyZodSchema(() => z.record(z.string(), ReviewJsonInputSchema));
@@ -96,23 +106,70 @@ export const ReviewEngineReviewerSelectionV1Schema = lazyZodSchema(() => z.stric
 })));
 export type ReviewEngineReviewerSelectionV1 = z.infer<typeof ReviewEngineReviewerSelectionV1Schema>;
 
+type ReviewRunnerSelection = Pick<ReviewEngineReviewerSelectionV1, 'runnerAgentTarget' | 'teamCredentialModel' | 'modelSelection'>;
+
+export function hasExplicitReviewRunnerBindingV1(selection: ReviewRunnerSelection): boolean {
+  return Boolean(selection.runnerAgentTarget || selection.teamCredentialModel
+    || (selection.modelSelection && isSessionModelRefSourceBound(selection.modelSelection)));
+}
+
+export function projectReviewRunnerOptionContextV1(selection: ReviewRunnerSelection,
+  fallbackIdentity?: PluginContributionIdentityV1 | null, explicitlySelected = hasExplicitReviewRunnerBindingV1(selection),
+): Readonly<{ reviewRunnerAgent: string | undefined; reviewRunnerSelected: boolean }> {
+  const identity = selection.runnerAgentTarget?.identity ?? fallbackIdentity;
+  return { reviewRunnerAgent: identity ? buildQualifiedPluginContributionKey(identity) : undefined,
+    reviewRunnerSelected: explicitlySelected };
+}
+
+export function readHiddenReviewRunnerOptionPathsV1<TText>(inputHints: InputHintsDescriptor<TText> | undefined,
+  options: unknown, context: ReturnType<typeof projectReviewRunnerOptionContextV1>,
+): readonly string[] {
+  return resolveEffectiveInputFields({ inputHints }, { ...readRecord(options), ...context }, { includeHidden: true })
+    .filter(field => !field.visible && readInputPath(options, field.path) !== undefined
+      && readInputPredicatePaths(field.visibleWhen).includes('reviewRunnerAgent'))
+    .map(field => field.path);
+}
+
 // Every reviewer crosses Action JSON transport, including additive native launch metadata.
+const sessionReviewerFields = {
+  includeSessionTranscript: z.optional(z.boolean()),
+  targetIds: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
+};
 export const ReviewReviewerSelectionV1Schema = lazyZodSchema(() => asProtocolZod(projectZodProtocolSchema(z.discriminatedUnion('kind', [
   ReviewEngineReviewerSelectionV1Schema,
-  z.extend(ExecutableSessionParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
-  z.extend(ExecutableModelParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
-  z.extend(AuthoredAgentParticipantSelectionV1Schema, { includeSessionTranscript: z.optional(z.boolean()) }),
+  z.extend(ExecutableSessionParticipantSelectionV1Schema, sessionReviewerFields),
+  z.extend(ExecutableModelParticipantSelectionV1Schema, sessionReviewerFields),
+  z.extend(AuthoredAgentParticipantSelectionV1Schema, sessionReviewerFields),
   z.strictObject({ kind: z.literal('person'), ...ReviewRequestedReviewerInputV1Schema.shape }),
 ]))));
 export type ReviewReviewerSelectionV1 = z.infer<typeof ReviewReviewerSelectionV1Schema>;
 /** Native launch drafts before the existing JSON transport admission. */
 export type ReviewReviewerSelectionInputV1 = z.input<typeof ReviewReviewerSelectionV1Schema>;
 
-export const ReviewStepV1Schema = lazyZodSchema(() => z.strictObject({
-  kind: z.enum(['review', 'verify']),
+const reviewStepFields = {
   reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
   instructions: z.string().check(z.trim(), z.minLength(1)),
-}));
+};
+export const ReviewStepV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ ...reviewStepFields, kind: z.enum(['review', 'verify']), shareFindings: z.optional(z.literal(true)) }),
+  z.strictObject({ ...reviewStepFields, kind: z.literal('try'), tryIt: ReviewTryItInputV1Schema }),
+]).check(z.superRefine((step, ctx) => {
+  const targets = new Set(step.kind === 'try' ? step.tryIt.targets.map(target => target.targetId) : []);
+  step.reviewers.forEach((reviewer, index) => {
+    if (reviewer.kind === 'engine' || reviewer.kind === 'person') {
+      if (step.kind === 'try') ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'kind'], message: 'A Try it reviewer must run in a Session' });
+      return;
+    }
+    if (!reviewer.targetIds) return;
+    if (step.kind !== 'try') {
+      ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds'], message: 'Target selection requires a Try it step' });
+      return;
+    }
+    reviewer.targetIds.forEach((id, targetIndex) => {
+      if (!targets.has(id)) ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds', targetIndex], message: 'Target is absent from this Try it step' });
+    });
+  });
+})));
 export type ReviewStepV1 = z.infer<typeof ReviewStepV1Schema>;
 
 /** Provenance identifies the intentional stage selection, never its reusable engine id. */
@@ -139,6 +196,15 @@ function reviewExecutableRosterForStartV1(input: Pick<ReviewStartInput, 'reviewe
 
 export function reviewReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
   return reviewExecutableRosterForStartV1(input).map(({ id }) => id);
+}
+
+export function reviewTranscriptReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
+  return reviewExecutableRosterForStartV1(input).flatMap(({ reviewer, id }) => reviewer.includeSessionTranscript === true ? [id] : []);
+}
+
+/** The reviewers that try the running app instead of reading the changes. */
+export function reviewTryItReviewerIdsForStartV1(input: Pick<ReviewStartInput, 'reviewers' | 'steps'>): string[] {
+  return reviewReviewerIdsForStartV1(input).filter(id => input.steps?.[readReviewReviewerSlotV1(id)!.stepIndex]?.kind === 'try');
 }
 
 /** Projects the admitted roster with display facts from the Session and Agent catalog owners. */
@@ -181,6 +247,12 @@ export const ReviewReviewerChangeV1Schema = lazyZodSchema(() => ReviewEngineRevi
     'A new round cannot share a Session with a Team; share it first'),
 ));
 
+export const ReviewWorkflowReviewerUpdateV1Schema = lazyZodSchema(() => z.union([
+  ReviewReviewerChangeV1Schema,
+  z.strictObject({ kind: z.literal('options'), options: ReviewEngineInputSchema }),
+]));
+type ReviewWorkflowReviewerUpdateV1 = z.infer<typeof ReviewWorkflowReviewerUpdateV1Schema>;
+
 type ReviewSessionOptions = ReviewEngineReviewerSelectionV1['sessionConfigOptionOverrides'];
 
 /** Per-option launch defaults are carried into both native starts and retained reviewer slots. */
@@ -200,24 +272,29 @@ const SHARED_ENGINE_LAUNCH_KEYS = ['runnerAgentTarget', 'modelId', 'modelSelecti
  * stay with the other reviewers: another engine never takes over the model of the one it replaces.
  */
 export function changeReviewReviewersV1(input: ReviewStartInput,
-  changes: Readonly<Record<string, ReviewEngineReviewerSelectionV1>>): ReviewStartInput | null {
-  const ids = new Set(reviewReviewerIdsForStartV1(input));
-  if (Object.keys(changes).some(id => !ids.has(id))) return null;
+  changes: Readonly<Record<string, ReviewWorkflowReviewerUpdateV1>>): ReviewStartInput | null {
+  const occupiedSlots = new Map(reviewExecutableRosterForStartV1(input).map(({ id, reviewer }) => [id, reviewer]));
+  if (Object.entries(changes).some(([id, change]) => {
+    const reviewer = occupiedSlots.get(id);
+    return !reviewer || (change.kind === 'options' && reviewer.kind !== 'engine');
+  })) return null;
   const fields: Record<string, unknown> = input;
   const shared = Object.fromEntries(SHARED_ENGINE_LAUNCH_KEYS.flatMap(key => fields[key] === undefined ? [] : [[key, fields[key]]]));
   const roster = (reviewers: readonly ReviewReviewerSelectionV1[], stepIndex: number) => reviewers.map((reviewer, reviewerIndex) => {
     const change = changes[reviewReviewerIdForSelectionV1(reviewerIndex, stepIndex)];
-    if (!change) {
+    if (change?.kind !== 'engine') {
       if (reviewer.kind !== 'engine') return reviewer;
       const sessionConfigOptionOverrides = mergeReviewSessionConfigOptionsV1(input.sessionConfigOptionOverrides, reviewer.sessionConfigOptionOverrides);
-      return { ...shared, ...reviewer, ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}) };
+      return { ...shared, ...reviewer, ...(change ? { options: change.options } : {}),
+        ...(sessionConfigOptionOverrides ? { sessionConfigOptionOverrides } : {}) };
     }
     return { ...(reviewer.kind === 'engine' && reviewer.roleId ? { roleId: reviewer.roleId } : {}),
       ...(reviewer.kind !== 'person' && reviewer.includeSessionTranscript ? { includeSessionTranscript: true } : {}), ...change };
   });
-  return ReviewStartInputSchema.parse({ ...Object.fromEntries(Object.entries(input).filter(([key]) => !(key in shared))),
+  const updated = ReviewStartInputSchema.safeParse({ ...Object.fromEntries(Object.entries(input).filter(([key]) => !(key in shared))),
     reviewers: roster(input.reviewers, 0),
     ...(input.steps ? { steps: input.steps.map((step, index) => ({ ...step, reviewers: roster(step.reviewers, index) })) } : {}) });
+  return updated.success ? updated.data : null;
 }
 
 /** Read compatibility for observed persisted pre-roster Run inputs, once at this owner. */
@@ -241,6 +318,27 @@ export function decodeLegacyReviewStartInput(value: unknown): unknown {
   })) };
 }
 
+/** Older Review inputs can include a DeepSec option retired from its strict profile schema. */
+export function omitLegacyReviewCostOptionV1(engineId: string, options: ReviewEngineInput): ReviewEngineInput;
+export function omitLegacyReviewCostOptionV1(engineId: string, options: unknown): unknown;
+export function omitLegacyReviewCostOptionV1(engineId: string, options: unknown): unknown {
+  const record = readRecord(options);
+  if (!Object.hasOwn(record, 'confirmedCostWarning')) return options;
+  const targetKey = readBackendTargetKeyV2(engineId);
+  const target = targetKey ? parseBackendTargetKeyV2(targetKey) : null;
+  const routingId = target?.kind === 'agent' ? buildQualifiedPluginContributionKey(target.identity) : engineId;
+  if (!agentRoutingIdAddressesContributionIdentityV1(routingId, BUNDLED_AGENT_CONTRIBUTION_IDENTITIES_V1.deepsec)) return options;
+  const { confirmedCostWarning: _legacy, ...activeOptions } = record;
+  return activeOptions;
+}
+
+export function omitLegacyReviewReviewerCostOptionV1<T>(reviewer: T): T {
+  const record = readRecord(reviewer);
+  if (record.kind !== 'engine' || typeof record.engineId !== 'string') return reviewer;
+  const options = omitLegacyReviewCostOptionV1(record.engineId, record.options);
+  return options === record.options ? reviewer : { ...reviewer, options };
+}
+
 /** Read the bound engine reviewer's options; other direct Runs retain their explicit engine-map key. */
 export function readReviewEngineOptionsV1(input: Pick<ReviewStartInput, 'reviewers' | 'engines'>, fallbackEngineId?: string): ReviewEngineInput | undefined;
 export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: string): unknown;
@@ -251,11 +349,11 @@ export function readReviewEngineOptionsV1(input: unknown, fallbackEngineId?: str
   const selection = selected && typeof selected === 'object' && !Array.isArray(selected)
     ? selected as Record<string, unknown> : undefined;
   const reviewer = selection?.kind === 'engine' ? selection : undefined;
-  if (reviewer?.options !== undefined) return reviewer.options;
   const engineId = typeof reviewer?.engineId === 'string' ? reviewer.engineId : fallbackEngineId;
-  const engines = record.engines;
-  return engineId !== undefined && engines && typeof engines === 'object' && !Array.isArray(engines)
-    ? (engines as Record<string, unknown>)[engineId] : undefined;
+  if (reviewer?.options !== undefined) {
+    return engineId === undefined ? reviewer.options : omitLegacyReviewCostOptionV1(engineId, reviewer.options);
+  }
+  return engineId === undefined ? undefined : omitLegacyReviewCostOptionV1(engineId, readRecord(record.engines)[engineId]);
 }
 
 /** Shared by public start validation and direct execution-run scope admission. */
@@ -277,15 +375,18 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     cwd: ExecutionRunStartRequestBaseSchema.shape.cwd,
     reviewers: z.array(ReviewReviewerSelectionV1Schema).check(z.minLength(1)),
     steps: z.optional(z.array(ReviewStepV1Schema).check(z.minLength(1))),
-    then: z.optional(z.enum(['report', 'fix'])),
+    then: z.optional(z.enum(['report', 'fix', 'improve'])),
+    automaticFixRounds: z.optional(z.number().check(z.int(), z.positive())),
     // Host-bound leaves reuse the admitted round; composition inputs retain only reviewId.
     reviewRound: z.optional(ReviewRoundBindingV1Schema),
     reviewReviewerId: z.optional(z.string().check(z.minLength(1))),
     reviewRoundSettlement: z.optional(z.enum(['execution', 'workflow'])),
-    /** Fresh paid acknowledgement for this prepared pass; null denotes the initial pass. */
+    // Accepted on older Review inputs and approval artifacts.
     newRoundCostConsent: z.optional(z.nullable(z.boolean())),
     instructions: z.string().check(z.trim(), z.minLength(1)),
-    scope: z._default(ReviewScopeSchema, 'changes'),
+    subject: z.optional(ReviewDocumentSubjectV1Schema),
+    // The explicit scope makes older hosts refuse a Document request before any SCM work.
+    scope: z._default(z.union([ReviewScopeSchema, z.literal('document')]), 'changes'),
     sourceSession: z.optional(ActionSessionAddressV1Schema),
     outputs: z.optional(ReviewOutputSelectionSchema.shape.outputs),
     comparisonId: z.optional(z.string().check(z.minLength(1))),
@@ -319,8 +420,22 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
     teamCredentialModel: zMini.optional(TeamCredentialProviderModelSelectionV1Schema),
     teamCredentialSessionBindingConsent: zMini.optional(ExecutionRunTeamCredentialSessionBindingConsentV1Schema),
   }).check(z.superRefine((value, ctx) => {
+    value.reviewers.forEach((reviewer, index) => {
+      if ('targetIds' in reviewer && reviewer.targetIds !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['reviewers', index, 'targetIds'], message: 'Target selection requires a Try it step' });
+      }
+    });
     if ('engineIds' in value) {
       ctx.addIssue({ code: 'custom', path: ['engineIds'], message: 'Choose the review roster through reviewers' });
+    }
+    if ((value.scope === 'document') !== Boolean(value.subject)) {
+      ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A Document Review requires its saved edition and Document scope.' });
+    }
+    if (value.subject && (value.changeType !== 'uncommitted'
+      || value.base.kind !== 'none' || value.headRef || value.comparisonId || value.scmReviewScope
+      || value.scmPullRequestReviewScope || value.selectedPaths || value.selectedFiles || value.source
+      || value.sourceSession || value.outputs?.includes('walkthrough') || value.narrator || (value.then && value.then !== 'report'))) {
+      ctx.addIssue({ code: 'custom', path: ['subject'], message: 'A saved Document edition is reviewed on its own.' });
     }
     if (hasConflictingReviewScope(value)) {
       ctx.addIssue({ code: 'custom', path: ['scope'], message: 'Repository reviews cannot be restricted to selected files, a captured comparison or pull request' });
@@ -369,6 +484,18 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
 export const ReviewStartInputSchema = ReviewStartInputFieldsSchema;
 export type ReviewStartInput = z.infer<typeof ReviewStartInputSchema>;
 
+/** Normalize a new Review recipe without rewriting older inputs or approval artifacts. */
+export function omitLegacyReviewCostFieldsV1(input: ReviewStartInput): ReviewStartInput {
+  const { costConsent: _legacyConsent, newRoundCostConsent: _legacyRoundConsent, ...review } = input;
+  return {
+    ...review,
+    engines: Object.fromEntries(Object.entries(review.engines).map(([id, options]) =>
+      [id, omitLegacyReviewCostOptionV1(id, options)])),
+    reviewers: review.reviewers.map(omitLegacyReviewReviewerCostOptionV1),
+    ...(review.steps ? { steps: review.steps.map(step => ({ ...step, reviewers: step.reviewers.map(omitLegacyReviewReviewerCostOptionV1) })) } : {}),
+  };
+}
+
 const ReviewSessionRosterV1Schema = lazyZodSchema(() => z.object({
   reviewers: ReviewStartInputFieldsSchema.shape.reviewers, steps: ReviewStartInputFieldsSchema.shape.steps,
   sourceSession: ReviewStartInputFieldsSchema.shape.sourceSession,
@@ -389,13 +516,63 @@ export function requiresReviewWorkflowCompositionV1(input: Readonly<{
   reviewRound?: unknown; steps?: unknown; then?: unknown; reviewers?: unknown;
 }>): boolean {
   const reviewers = Array.isArray(input.reviewers) ? input.reviewers : undefined;
-  return !input.reviewRound && (input.steps !== undefined || input.then === 'fix'
+  return !input.reviewRound && (input.steps !== undefined || (input.then === 'fix' || input.then === 'improve')
     || reviewers !== undefined && (reviewers.length !== 1 || reviewers[0]?.kind !== 'engine'));
 }
 
-/** An admitted signed Start (detached, or by an API token in a Session) spends one Review identity for its original invocation. */
-export function deriveAdmittedDetachedReviewIdV1(binding: Pick<ExternalActionExecutionAuthorizationBindingV1,
-  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>): string {
-  return deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,
+type ReviewInvocationIdentity = Pick<ExternalActionExecutionAuthorizationBindingV1,
+  'serverIdentityId' | 'accountId' | 'machineId' | 'installationId' | 'requestId' | 'requestEnvelopeDigest'>;
+
+function isLimitedTokenReviewBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  return 'credentialId' in binding
+    && binding.accountId === binding.custodianAccountId && binding.installationId !== undefined
+    && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+    && binding.grant.oauth === undefined && binding.grant.targets === null && isApiTokenGrantRestrictedV1(binding.grant)
+    && isApiTokenGrantActionAllowedV1(binding.grant, REVIEW_START_ACTION_ID_V1);
+}
+
+export function isSealedLimitedTokenReviewBindingV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+  return binding?.accountEncryptionMode === 'e2ee' && isLimitedTokenReviewBindingV1(binding);
+}
+
+function limitedTokenReviewNamespace(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if (!isSealedLimitedTokenReviewBindingV1(binding) || !('credentialId' in binding)) return undefined;
+  const suffix = computeCanonicalDomainSeparatedHexDigest('happier.review.token-machine-id.v1', [
+    binding.serverIdentityId, binding.accountId, binding.machineId, binding.installationId, binding.credentialId,
+  ]);
+  return `b${suffix.slice(0, 3)}-${suffix.slice(3, 15)}`;
+}
+
+/** Version 8, variant b carries the signed token and installation namespace in the existing Review ID. */
+export function isSealedLimitedTokenReviewIdV1(reviewId: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-b[0-9a-f]{3}-[0-9a-f]{12}$/.test(reviewId);
+}
+
+export function matchesSealedLimitedTokenReviewIdV1(
+  binding: ExternalActionExecutionAuthorizationBindingV1 | undefined, reviewId: string,
+): boolean {
+  return binding !== undefined && isSealedLimitedTokenReviewIdV1(reviewId)
+    && reviewId.slice(19) === limitedTokenReviewNamespace(binding);
+}
+
+/** The generated Workflow has one Run identity for the admitted Review. */
+export function deriveAdmittedReviewWorkflowRunIdV1(reviewId: string): string {
+  return deriveWorkflowReplacementId([REVIEW_START_ACTION_ID_V1, reviewId, 'workflow']);
+}
+
+/** The built-in Workflow consumes the first round of the Review created by this admitted start. */
+export function readLimitedTokenReviewWorkflowV1(binding: ExternalActionExecutionAuthorizationBindingV1 | undefined) {
+  if (binding?.actionId !== REVIEW_START_ACTION_ID_V1
+    || (binding.accountEncryptionMode !== 'plain' && binding.accountEncryptionMode !== 'e2ee')
+    || !isLimitedTokenReviewBindingV1(binding)) return;
+  const reviewId = deriveAdmittedDetachedReviewIdV1(binding);
+  return { binding, reviewId, runId: deriveAdmittedReviewWorkflowRunIdV1(reviewId) };
+}
+
+/** One Review identity for the original signed invocation, including a retry of it. */
+export function deriveAdmittedDetachedReviewIdV1(binding: ExternalActionExecutionAuthorizationBindingV1 | ReviewInvocationIdentity): string {
+  const occurrence = deriveWorkflowReplacementId(['review.start.artifact', binding.serverIdentityId, binding.accountId,
     binding.machineId, binding.installationId, binding.requestId, binding.requestEnvelopeDigest]);
+  const namespace = 'target' in binding ? limitedTokenReviewNamespace(binding) : undefined;
+  return namespace ? `${occurrence.slice(0, 14)}8${occurrence.slice(15, 19)}${namespace}` : occurrence;
 }

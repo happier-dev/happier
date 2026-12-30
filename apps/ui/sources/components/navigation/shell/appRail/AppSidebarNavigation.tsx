@@ -9,6 +9,7 @@ import {
   ColumnRowGroup,
   useColumnRowHeight,
 } from '@/components/appShell/destinations/ColumnDestinationRows';
+import { isCompactAppDestinationInvokable } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { CompactAppDestinationBadge } from '@/components/appShell/destinations/CompactAppDestinationBadge';
 import { CollectionShellColumnScope } from '@/components/ui/lists/collection/CollectionList';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
@@ -33,7 +34,7 @@ import { AppRailBotPin } from './AppRailBots';
 import { AppRailSlot } from './AppRailSlot';
 import { AppRailHoverScope } from './AppShellPeek';
 import { APP_RAIL_ICON_GLYPH_SIZE_PX, APP_RAIL_ITEM_SIZE_PX, APP_RAIL_ITEM_SLOT_PX } from './appRailMetrics';
-import type { AppRailEntry, AppRailPlacementItem } from './appRailModel';
+import { isActiveAppRailItem, type AppRailEntry, type AppRailPlacementItem } from './appRailModel';
 import {
   AppRailPopoverSideContext,
   type AppRailPopoverSide,
@@ -242,7 +243,7 @@ const AppSidebarNavigationPart = React.memo(function AppSidebarNavigationPart(
         entries={overflow}
         bots={rowBots}
         botNeighbors={botNeighbors}
-        active={overflow.some((entry) => entry.id === activeId)}
+        active={overflow.some(item => isActiveAppRailItem(item, activeId))}
         onOpen={open}
         onCustomize={customize}
         renderFooter={renderFooter}
@@ -393,12 +394,12 @@ const AppSidebarDestinationRow = React.memo(function AppSidebarDestinationRow(
   }>,
 ) {
   const { entry, onOpen } = props;
-  const unavailable = entry.availability !== 'available';
+  const invokable = isCompactAppDestinationInvokable(entry);
   const onPress = React.useCallback(() => onOpen(entry), [entry, onOpen]);
   const signal =
     entry.kind === 'builtin' &&
     entry.signal === 'inboxCount' &&
-    !unavailable ? (
+    entry.availability === 'available' ? (
       <AppRailInboxRowSignal testID={`app-sidebar-nav:${entry.id}-badge`} />
     ) : entry.kind === 'plugin' && entry.badge ? (
       <CompactAppDestinationBadge destination={entry} />
@@ -407,7 +408,7 @@ const AppSidebarDestinationRow = React.memo(function AppSidebarDestinationRow(
     <ColumnRow
       testID={`app-sidebar-nav:${entry.id}`}
       href={
-        !unavailable && entry.activation === 'navigate' ? entry.routePath : null
+        invokable && entry.activation === 'navigate' ? entry.routePath : null
       }
       title={entry.title}
       icon={entry.icon}
@@ -415,8 +416,8 @@ const AppSidebarDestinationRow = React.memo(function AppSidebarDestinationRow(
       rightElement={signal}
       rowHeight={props.rowHeight}
       selected={props.active}
-      disabled={unavailable}
-      onPress={unavailable ? undefined : onPress}
+      disabled={!invokable}
+      onPress={invokable ? onPress : undefined}
       onLongPress={props.onCustomize}
     />
   );

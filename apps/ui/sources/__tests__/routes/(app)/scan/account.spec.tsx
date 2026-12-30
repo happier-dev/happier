@@ -53,7 +53,7 @@ installScanRouteCommonModuleMocks({
 
 // The scanner's connection warning reads the app's auth owner; load it after the module mocks above.
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
-const { clearTerminalConnectPresentation, takeTerminalConnectRouteHandoff, terminalConnectResumeHref } = await import('@/auth/terminal/terminalConnectContinuation');
+const { clearTerminalConnectPresentation, readTerminalConnectQuestion, terminalConnectResumeHref } = await import('@/auth/terminal/terminalConnectContinuation');
 const { buildTerminalConnectDeepLink } = await import('@/utils/path/terminalConnectUrl');
 function renderScanRoute(element: React.ReactElement, options?: Readonly<{ signedIn?: boolean }>) {
     return renderScreen(<InjectedAuthProvider credentials={null} authenticatedDisplay={options?.signedIn}>{element}</InjectedAuthProvider>);
@@ -157,7 +157,7 @@ describe('/scan/account', () => {
         }
 
         expect(routerReplaceSpy).toHaveBeenCalledExactlyOnceWith(terminalConnectResumeHref());
-        expect(takeTerminalConnectRouteHandoff()?.presentation).toMatchObject({
+        expect(readTerminalConnectQuestion(null)?.presentation).toMatchObject({
             kind: 'ready', request: { publicKeyB64Url },
         });
         expect(requests.filter(request => request === 'GET /v1/auth/request/status')).toHaveLength(1);

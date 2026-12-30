@@ -1,3 +1,4 @@
+import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import {
   DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION,
   readDeploymentDefinitionSourceKindV1,
@@ -12,7 +13,7 @@ import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-d
 import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCredentialModelCatalog';
-import { Platform, View } from 'react-native';
+import { View } from 'react-native';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { randomUUID } from '@/platform/randomUUID';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -27,6 +28,7 @@ import {
 } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { seedInputByFieldHints, writeInputPath } from '@happier-dev/protocol/inputs/inputFieldRuntime';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readInputPath } from '@happier-dev/protocol/inputs/inputPredicates';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -79,10 +81,6 @@ import { DeploymentPlatformCredentialDisclosure } from './DeploymentPlatformCred
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { CustomModalInjectedProps } from '@/modal/types';
-import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
-import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/accountPlanResource';
-import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
 import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -99,7 +97,8 @@ import type { createDeploymentActions, DeploymentUiInspectPlatformTargetResult }
 import { isJsonObject, projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPrivateVercelSheet } from './DeploymentPrivateVercelSheet';
-import { DeploymentPlatformEnrollmentRefusal, DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
+import { canSendHostedDeploymentVariables, deploymentNeedsMachine, useDeploymentCustody } from './useDeploymentCustody';
+import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
   platformTargetCredentialRef,
@@ -110,7 +109,7 @@ import {
   readProviderCreate,
   type PreparedPlatformTargetLink,
   readPlatformReviewNotice,
-  readPlatformResourceName,
+  sendSavedPlatformVariables,
   readPlatformGitCreateReview,
   type DeploymentHostedCredentialPin,
   readPlatformReviewRuntime,
@@ -123,11 +122,10 @@ import {
 } from './platformTargetLink';
 import { managedDataTargets } from './managedData';
 import { useActionFieldCreation } from '@/components/sessions/actions/useActionFieldCreation';
-import { prepareInstalledVercelGrant, type InstalledVercelEnrollmentRefusal, type InstalledVercelGrant } from '@/sync/api/deployments/installedVercelGrant';
-import { loadAppConfig } from '@/sync/runtime/appConfig';
+
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { DeploymentHostedCredentialField } from './DeploymentHostedCredentialField';
 
-const selectDeploymentCredentialCustody = (entry: AccountPlanEntry) => entry.data?.offers?.deploymentCredentialCustody ?? entry.deploymentCredentialCustody;
 
 type Actions = ReturnType<typeof createDeploymentActions>;
 type TargetMode = 'existing' | 'create' | 'createParent';
@@ -137,7 +135,7 @@ type LinkRefusal = Extract<Awaited<ReturnType<Actions['link']>>, { ok: false }>
 export type DeploymentPlatformLinkActions = Pick<
   Actions,
   'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'
->;
+> & Partial<Pick<Actions, 'setBindings'>>;
 
 type PlatformLinkEnvironment = Readonly<{
   projectSourceId: string;
@@ -152,6 +150,7 @@ type PlatformEditorEnvironment = Readonly<{
   repositoryBranch?: string | null;
 }> & (
   | (PlatformLinkEnvironment & Readonly<{ id?: string; revision?: number; newProject?: never }>)
+  | Readonly<{ projectSourceId?: string; controllerMachineId: string; id?: never; revision?: never; newProject?: never }>
   | Readonly<{ newProject: DeploymentNewProjectV1; controllerMachineId: string | null; projectSourceId?: never; id?: never; revision?: never }>
 );
 
@@ -165,9 +164,12 @@ export type DeploymentPlatformTargetSheetInput = Readonly<{
   onApproval: (artifactId: string) => void;
   /** The platform already chosen in the draft, so the person never picks it twice. */
   initialTargetKey?: string | null;
+  /** The Environment saved variables before this link: a successful link sends them on. */
+  hasSavedVariables?: boolean;
   /** A wizard can hand the already-acknowledged association to this sheet before its operation arrives. */
   initialRecovery?: DeploymentTargetLinkProvisionedResultV1['recovery'];
-  onLinked?: () => void;
+  /** Linked, with what became of the saved variables: the ones left are settled in Variables. */
+  onLinked?: (linked: Readonly<{ variablesLeft: boolean }>) => void;
   /** The page's recovery router, for a refusal's next step (Source details, Settings, …). */
   onOpenRecoveryDestination?: (destination: DeploymentFailureRecoveryDestinationV1) => void;
 }>;
@@ -292,11 +294,10 @@ export function DeploymentPlatformTargetEditor(
      * the rows stand bare inside it and Check closes them.
      */
     presentation?: 'section' | 'card';
-    renderSetup?: (content: React.ReactNode, moreSettings: React.ReactNode) => React.ReactNode;
+    renderSetup?: (content: React.ReactNode, moreSettings: React.ReactNode, repositoryAccessNotice: React.ReactNode) => React.ReactNode;
     /**
      * Deploy an app draws the platform's own rows (status, connection, account, resource and their check) in its Where
-     * row: the editor publishes them to this outlet, which the host's list shows through `HappierNodeOutletView`, and keeps
-     * only what a press leaves (recovery, link outcome) for `renderSetup`.
+     * row through `HappierNodeOutletView`. Setup can show the Git access notice when it doesn't draw those rows.
      */
     placeSlot?: HappierNodeOutlet;
     /** This editor's credential choice for the host's Where line. */
@@ -425,25 +426,11 @@ export function DeploymentPlatformTargetEditor(
     : targets.find((entry) => entry.key === targetKey) ?? targets[0] ?? null;
   const hosted = props.environment.controllerMachineId === null;
   const serverId = props.lifetime.scope.serverId;
-  const activeServer = getActiveServerSnapshot();
-  const activeHome = areServerProfileIdentifiersEquivalent(activeServer.serverId, serverId);
-  const profile = getServerProfileById(serverId);
-  const configuredHomeUrls = [profile?.canonicalServerUrl, profile?.serverUrl,
-    ...(activeHome ? [activeServer.serverUrl, activeServer.runtimeOrigin] : []),
-  ];
-  const cloudHome = configuredHomeUrls.some(url => typeof url === 'string' && isHappierCloudHomeOrigin(url));
-  const installedPin = React.useMemo(() => (cloudHome ? loadAppConfig().happierCloudBrokerPin : undefined), [cloudHome]);
-  const grantPin = installedPin && configuredHomeUrls.some(url => {
-    if (!url || !isHappierCloudHomeOrigin(url)) return false;
-    return new URL(url).origin === installedPin.homeOrigin;
-  }) ? installedPin : null;
-  const [installedGrant, setInstalledGrant] = React.useState<InstalledVercelGrant | null>(null);
-  React.useEffect(() => () => installedGrant?.dispose(), [installedGrant]);
-  const custody = useAccountPlan(selectDeploymentCredentialCustody, { enabled: hosted && activeHome && !cloudHome });
+  const { activeHome, cloudHome, custody, legacyBrokerOnly, signedSavedSecrets, hostedVariablesPlacement } = useDeploymentCustody(serverId, hosted, props.lifetime);
   const brokerTarget = target !== null && requiresPrivateBrokerDeploymentCustodyV1(target.pluginId, target.targetKind);
-  // The client identifies Cloud by the configured endpoint, independently of the Home's offer.
-  const privateCustody = hosted && !installedGrant && (cloudHome || custody === 'broker'
-    || (brokerTarget && (!activeHome || custody !== 'home')));
+  const privateCustody = hosted && !signedSavedSecrets
+    && (legacyBrokerOnly || (brokerTarget && (!activeHome || custody !== 'home')));
+  const needsMachine = hosted && deploymentNeedsMachine(legacyBrokerOnly, target);
   const { projectSourceId, newProject, id: environmentId } = props.environment;
   const privateDraftRefusal = privateCustody && newProject ? t('projects.widgets.sourceRequired') : null;
   // Create new makes the resource for an existing Environment here, or for the draft's Environment once it exists. The
@@ -458,7 +445,9 @@ export function DeploymentPlatformTargetEditor(
   const form = React.useMemo(() => create && target
     ? { ...target, ...create, inspectLocalId: create.localId, inspectActionId: create.actionId } : target, [target, create]);
   const [selectedMethod, setSourceMethod] = React.useState<DeploymentSourceMethodV1>('gitIntegration');
-  const hostMethod = props.sourceMethod !== undefined && target?.sourceMethods.includes(props.sourceMethod) ? props.sourceMethod : undefined;
+  const folderSource = sourceKind === 'folder';
+  const desiredMethod = folderSource ? 'upload' : props.sourceMethod;
+  const hostMethod = desiredMethod !== undefined && target?.sourceMethods.includes(desiredMethod) ? desiredMethod : undefined;
   const sourceMethod = hostMethod ?? (target?.sourceMethods.includes(selectedMethod) ? selectedMethod : target?.sourceMethods[0]);
   const [platformMenuOpen, setPlatformMenuOpen] = React.useState(false);
   const [account, setAccount] =
@@ -476,7 +465,7 @@ export function DeploymentPlatformTargetEditor(
   }, [onAccountChange, editorTargetKey, account, choseTeam]);
   React.useEffect(() => () => onAccountChange?.(null), [onAccountChange]);
   const [savedHostedCredential, setHostedCredential] = React.useState<DeploymentHostedCredentialPin | null>(null);
-  const hostedCredential = installedGrant?.credential ?? savedHostedCredential;
+  const hostedCredential = savedHostedCredential;
   const hasCredential = hosted ? hostedCredential !== null : selectedCredentialRef !== null;
   const teamResourcesEnabled = useFeatureEnabled('teams.credentialResources', {
     scopeKind: 'spawn',
@@ -496,19 +485,8 @@ export function DeploymentPlatformTargetEditor(
   const [outcome, setOutcome] = React.useState<PlatformInspectOutcome | null>(
     null,
   );
-  // Changing controllerMachineId invalidates an existing-mode Check without remounting the editor.
-  const previousControllerMachineId = React.useRef(props.environment.controllerMachineId);
-  React.useEffect(() => {
-    if (previousControllerMachineId.current === props.environment.controllerMachineId) return;
-    previousControllerMachineId.current = props.environment.controllerMachineId;
-    if (mode === 'existing') {
-      setOutcome(null);
-      props.onPrepared?.(null);
-    }
-  }, [props.environment.controllerMachineId, mode, props.onPrepared]);
-  const [busy, setBusy] = React.useState<'check' | 'link' | null>(null);
+  const [busy, setBusy] = React.useState<'check' | 'link' | 'variables' | null>(null);
   const [linkRefused, setLinkRefused] = React.useState<Readonly<{ code: string; details?: unknown; failureCause?: ActionExecuteFailure['failureCause'] }> | null>(null);
-  const [enrollmentRefusal, setEnrollmentRefusal] = React.useState<InstalledVercelEnrollmentRefusal | null>(null);
   // Add a token runs the one shared connect flow for this service; its account becomes this link's account,
   // and the platform's own choices and Check (what the token can do) follow in place.
   const firstConnection = useFirstConnection(props.lifetime, hosted ? null : form?.service ?? null, (connected) => {
@@ -523,7 +501,7 @@ export function DeploymentPlatformTargetEditor(
   const connectionNeeded = needsConnect || connectionPending || firstConnection.awaitingPublication || firstConnection.unavailable;
   const sourceRead = useProjectSource(props.lifetime, projectSourceId ?? null);
   const source = sourceRead.source?.source ?? null;
-  const repositorySelector = newProject?.repository ?? source?.repository;
+  const repositorySelector = folderSource ? undefined : newProject?.repository ?? source?.repository;
   const repository = React.useMemo(
     () => readProjectSourceRepositoryIdentityV1(repositorySelector),
     [repositorySelector],
@@ -546,6 +524,19 @@ export function DeploymentPlatformTargetEditor(
     return name;
   }, [knownResourceNames, repositoryName, resourceNameRule, takesRepositoryBranch]);
   const projectBranch = source?.defaultRef ?? source?.repository?.repository.defaultBranch;
+  const checkedBranch = hosted && signedSavedSecrets && brokerTarget
+    ? props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? newProject?.repository?.repository.defaultBranch ?? undefined
+    : undefined;
+  const checkBasis = JSON.stringify([props.environment.controllerMachineId, checkedBranch]);
+  const previousCheckBasis = React.useRef(checkBasis);
+  React.useLayoutEffect(() => {
+    if (previousCheckBasis.current === checkBasis) return;
+    previousCheckBasis.current = checkBasis;
+    if (mode === 'existing') {
+      setOutcome(null);
+      props.onPrepared?.(null);
+    }
+  }, [checkBasis, mode, props.onPrepared]);
   const draftBranch = usesDraftBranch ? props.environment.repositoryBranch : projectBranch;
   const seededValues = React.useMemo(() => {
     const staged = Object.entries(newParent?.defaults ?? {}).reduce(
@@ -556,8 +547,9 @@ export function DeploymentPlatformTargetEditor(
       ...(takesRepositoryBranch && (usesDraftBranch || staged.productionBranch === undefined)
         ? { productionBranch: draftBranch } : {}),
       ...(hostMethod && form?.fields.some(field => field.path === 'sourceMethod') ? { sourceMethod: hostMethod } : {}),
+      ...(folderSource ? { providerEnvironment: { kind: 'native', selection: { kind: 'production' } } } : {}),
     }, repository);
-  }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent]);
+  }, [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch, hostMethod, newParent, folderSource]);
   const inspectsOutput = seededValues.sourceMethod === 'upload'
     && create?.fields.some(field => field.path === deploymentCreateOutputDirectoryPath) === true;
   const checkout = useOwnSourceCheckout(inspectsOutput ? projectSourceId ?? '' : '', props.lifetime.scope.serverId, 'machine');
@@ -608,8 +600,8 @@ export function DeploymentPlatformTargetEditor(
   );
   const effectiveFields = React.useMemo(() => form
     ? resolveEffectiveActionInputFields(
-      { inputHints: { fields: [...form.fields] } }, draft ?? values, { includeHidden: true },
-    ) : [], [form, draft, values]);
+      { inputHints: { fields: form.fields.filter(field => !folderSource || (field.path !== 'productionBranch' && field.path !== 'providerEnvironment')) } }, draft ?? values, { includeHidden: true },
+    ) : [], [form, draft, values, folderSource]);
   const fields = React.useMemo(
     () => disclosePlatformFields(effectiveFields, values),
     [effectiveFields, values],
@@ -661,9 +653,9 @@ export function DeploymentPlatformTargetEditor(
     [form, draft, fields, cursors, recoveryForm, recoveryDraft, recoveryFields],
   );
   // The Home reads the platform's choices with the chosen token, as it will check and deploy; no Machine is asked.
-  const hostedDeploymentTarget = React.useMemo(() => hosted && hostedCredential && target && !privateDraftRefusal ? {
+  const hostedDeploymentTarget = React.useMemo(() => hosted && hostedCredential && target && !privateDraftRefusal && (newProject || projectSourceId) ? {
     controllerMachineId: null,
-    ...(newProject ? { newProject } : { projectSourceId, ...(environmentId ? { environmentId } : {}) }),
+    ...(newProject ? { newProject } : { projectSourceId: projectSourceId!, ...(environmentId ? { environmentId } : {}) }),
     target: { pluginId: target.pluginId, localId: target.targetId }, hostedCredential,
   } : undefined, [hosted, hostedCredential, target, newProject, projectSourceId, environmentId, privateDraftRefusal]);
   const optionsMachineId = !hosted && props.environment.controllerMachineId
@@ -677,7 +669,6 @@ export function DeploymentPlatformTargetEditor(
     accountLifetime: props.lifetime,
     ...(optionsMachineId ? { machineId: optionsMachineId } : {}),
     ...(hostedDeploymentTarget ? { hostedDeploymentTarget } : {}),
-    readHostedDeploymentOptions: installedGrant?.readOptions,
   });
   const fieldCreation = useActionFieldCreation({
     declarations: platformsState.status === 'ready' ? platformsState.declarations : undefined,
@@ -775,7 +766,6 @@ export function DeploymentPlatformTargetEditor(
     setAccount(null);
     setTeamResource(null);
     setHostedCredential(null);
-    setInstalledGrant(null);
     if (newParent) setMode('create');
     resetValues(mode !== 'existing' ? targets.find(entry => entry.key === id)?.create?.fields ?? null : null);
     setCursors({});
@@ -895,9 +885,18 @@ export function DeploymentPlatformTargetEditor(
   };
 
   const { onClose, onApproval, onLinked, actions } = props;
-  const finishAssociation = useEventCallback(() => { onClose(); onLinked?.(); });
+  const variablesLeft = React.useRef(false);
+  const finishAssociation = useEventCallback(() => { onClose(); onLinked?.({ variablesLeft: variablesLeft.current }); });
+  const sendVariables = async (linked: Readonly<{ environmentId: string; revision: number; hostedBrokerEntry?: HostedDeploymentBrokerEntryV1 }>) => {
+    if (!props.hasSavedVariables || !actions.setBindings) return;
+    if (hosted && (privateCustody || !canSendHostedDeploymentVariables(hostedVariablesPlacement, linked.hostedBrokerEntry))) {
+      variablesLeft.current = true;
+      return;
+    }
+    setBusy('variables');
+    variablesLeft.current = !(await sendSavedPlatformVariables(actions.setBindings, linked, onApproval)).allSent;
+  };
   const connect = firstConnection.connect;
-  const grantConsent = installedGrant ? t('projects.deployments.platformLink.brokerPilot.grantConsent') : null;
   const applyInspection = useEventCallback((inspected: Awaited<ReturnType<Actions['checkPlatformTarget']>>) => {
     if (inspected.kind === 'alreadyLinked') {
       setLinkSettlement(inspected.association);
@@ -905,14 +904,14 @@ export function DeploymentPlatformTargetEditor(
     }
     setOutcome(inspected);
     if (inspected.kind === 'ready') props.onPrepared?.({ kind: 'existing', provider: inspected.provider,
-      reviewNotice: [readPlatformReviewNotice(inspected.provider), grantConsent].filter(Boolean).join(' ') || null,
-      ...(installedGrant ? { grant: installedGrant } : {}) });
+      reviewNotice: readPlatformReviewNotice(inspected.provider) });
   });
   const check = async () => {
     const checkingController = props.environment.controllerMachineId;
     // The Home checks with the chosen token; a Machine checks with the chosen connection.
     const placement = hosted ? hostedDeploymentTarget
-      : selectedCredentialRef && projectSourceId ? { projectSourceId, ...(environmentId ? { environmentId } : {}),
+      : selectedCredentialRef && (projectSourceId || (folderSource && checkingController && !environmentId))
+        ? { ...(projectSourceId ? { projectSourceId } : {}), ...(environmentId ? { environmentId } : {}),
         ...(checkingController ? { controllerMachineId: checkingController } : {}),
         credentialRef: selectedCredentialRef } : null;
     if (!target || !draft || !placement || busy) return;
@@ -936,20 +935,18 @@ export function DeploymentPlatformTargetEditor(
       const mutableFields: Record<string, MutableJson> = Object.fromEntries(
         Object.entries(operands).map(([k, v]) => [k, toMutableJson(v)]),
       );
-      if (installedGrant && !source) throw Object.assign(new Error('deployment_content_unavailable'), { code: 'deployment_content_unavailable' });
-      const inspected = installedGrant && source ? await installedGrant.check({ ...draft, sourceMethod: 'gitIntegration' }, {
-        owner: source.owner, environmentId, branch: props.environment.repositoryBranch ?? props.environment.definition?.ref ?? projectBranch ?? undefined,
-        target: { pluginId: target.pluginId, localId: target.targetId }, targetKind: target.targetKind,
-      })
-        : await actions.checkPlatformTarget({
+      const inspected = await actions.checkPlatformTarget({
         ...placement,
         target: { pluginId: target.pluginId, localId: target.targetId },
         fields: mutableFields,
+        ...(checkedBranch === undefined ? {} : { branch: checkedBranch }),
+        ...(hosted && repository ? { brokerReview: { repository, environmentRevision: props.environment.revision,
+          inspectActionId: target.inspectLocalId, purpose: target.purpose } } : {}),
       });
-      if (!shouldContinue() || !props.lifetime.isCurrent() || previousControllerMachineId.current !== checkingController) return;
+      if (!shouldContinue() || !props.lifetime.isCurrent() || previousCheckBasis.current !== checkBasis) return;
       applyInspection(inspected);
     } catch (error) {
-      if (!shouldContinue() || !props.lifetime.isCurrent() || previousControllerMachineId.current !== checkingController) return;
+      if (!shouldContinue() || !props.lifetime.isCurrent() || previousCheckBasis.current !== checkBasis) return;
       const refusal = readDeploymentActionError(error);
       if (refusal.kind === 'approval') { onClose(); onApproval(refusal.artifactId); return; }
       if (refusal.kind === 'refused') setOutcome(refusal);
@@ -962,12 +959,6 @@ export function DeploymentPlatformTargetEditor(
     setBusy('link');
     setLinkRefused(null);
     try {
-      if (enrollmentRefusal) {
-        const result = await enrollmentRefusal.retry();
-        if ('receipt' in result) setEnrollmentRefusal(result);
-        else if (result.ok) finishAssociation();
-        return;
-      }
       if (!target || outcome?.kind !== 'ready' || !props.environment.id || props.environment.revision === undefined) return;
       const resourceId = outcome.provider.providerIdentity.providerResourceId;
       const resourceField = fields.find(field => field.widget === 'select' && getValueAtPath(values, field.path) === resourceId);
@@ -979,16 +970,10 @@ export function DeploymentPlatformTargetEditor(
         provider: outcome.provider,
         ...(resourceTitle ? { title: resourceTitle } : {}),
       });
-      // This sheet is the person's confirmation of the exact Link and any reviewed grant.
-      const result = await (installedGrant
-        ? installedGrant.link((requestKey, signal) => actions.link({ ...input, requestKey }, { confirmed: true, signal }), outcome.provider)
-        : actions.link(input, { confirmed: true }));
-      if ('receipt' in result) {
-        setEnrollmentRefusal(result);
-        return;
-      }
+      const result = await actions.link(input, { confirmed: true });
       if (result.ok) {
-        onClose();
+        await sendVariables(result);
+        if (shouldContinue()) finishAssociation();
         return;
       }
       if (result.error === 'provider_scope_already_linked') setLinkSettlement(result);
@@ -1030,6 +1015,8 @@ export function DeploymentPlatformTargetEditor(
       if (!shouldContinue()) return;
       if (result.ok) {
         setLinkSettlement(null);
+        await sendVariables(result);
+        if (!shouldContinue()) return;
         if (result.productionBranchOutcome) { setCreatedBranchOutcome(result.productionBranchOutcome); return; }
         finishAssociation(); return;
       }
@@ -1084,7 +1071,7 @@ export function DeploymentPlatformTargetEditor(
   // outcome line says what Deploy does once the provider answers, and a refusal says itself under the fields.
   const autoCheck = props.presentation === 'card' && Boolean(props.setChrome === undefined && onPrepared) && !create;
   const autoCheckKey = autoCheck && draft && hasCredential && !missing && drawn.canCheck && !connectionNeeded && !reviewingCreate
-    ? JSON.stringify([props.environment.controllerMachineId, draft]) : null;
+    ? JSON.stringify([checkBasis, draft]) : null;
   const autoChecked = React.useRef<string | null>(null);
   const runAutoCheck = useEventCallback(() => { void check(); });
   // A choice made while a read is out reads again once it settles; each draft is read once.
@@ -1112,6 +1099,7 @@ export function DeploymentPlatformTargetEditor(
     key: string;
     notice: string | null;
     runtime: ReturnType<typeof readPlatformReviewRuntime>;
+    repositoryAccessGrantUrl?: string;
     refusal?: Extract<DeploymentUiInspectPlatformTargetResult, { ok: false }>;
   }> | null>(null);
   const selectSoleConnection = useEventCallback((
@@ -1148,7 +1136,9 @@ export function DeploymentPlatformTargetEditor(
       .then(result => {
         if (!isCurrent()) return;
         const value = result.ok ? result.value : null;
+        const grantUrl = readInputPath(value, 'preparedNative.repositoryAccessUnobservable.grantUrl');
         setCreateNotice({ key, notice: readPlatformReviewNotice(value), runtime: readPlatformReviewRuntime(value),
+          ...(typeof grantUrl === 'string' ? { repositoryAccessGrantUrl: grantUrl } : {}),
           ...(!result.ok && needsGitInspection ? { refusal: result } : {}) });
       });
   });
@@ -1163,8 +1153,8 @@ export function DeploymentPlatformTargetEditor(
   const awaitingNotice = (props.presentation === 'card' || needsGitInspection) && noticeKey !== null && currentNotice === null;
   const waitingOnRead = Boolean(connectionPending || firstConnection.awaitingPublication || awaitingNotice || (draft && reservedResource)
     || (autoCheck && busy === 'check'));
-  const privateCheckUnavailable = Platform.OS === 'web' ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
-    : cloudHome && !grantPin ? t('projects.deployments.platformLink.brokerPilot.grantPinUnavailable') : null;
+  const privateCheckUnavailable = readInstalledBrokerClient() === null ? t('projects.deployments.platformLink.brokerPilot.nativeOnly')
+    : cloudHome ? t('projects.deployments.platformLink.brokerPilot.grantPinUnavailable') : null;
   const privateCheck = t('projects.deployments.platformLink.brokerPilot.check');
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
     : privateCustody ? privateDraftRefusal ?? (brokerTarget ? privateCheckUnavailable ?? privateCheck : null)
@@ -1209,7 +1199,7 @@ export function DeploymentPlatformTargetEditor(
   }, [onPrepared, create, createRecovery, recoveryReady, recoveryDraft]);
   // Before Connect there is nothing to check or link: no disabled Check anywhere, the connection leads (DESIGN-ACCEPT C1).
   const onPrimaryPress = useEventCallback(() => { void (create || createRecovery ? createOrFinish() : ready && !onPrepared ? link() : check()); });
-  const primaryTestID = createdBranchOutcome || provisioned || outcomeUnknown || duplicate || pendingLink || unresolvedLink || enrollmentRefusal
+  const primaryTestID = createdBranchOutcome || provisioned || outcomeUnknown || duplicate || pendingLink || unresolvedLink
     || !target || ((create || createRecovery) && onPrepared) || connectionNeeded || (privateCustody && (!ready || onPrepared)) ? null
     : create || createRecovery ? 'project-deployments.platform.create'
       : ready && !onPrepared ? 'project-deployments.platform.link' : 'project-deployments.platform.check';
@@ -1229,7 +1219,7 @@ export function DeploymentPlatformTargetEditor(
   const doneTitle = showDone ? t('common.done') : null;
   const footer = React.useMemo(() => (
     <ModalCardFooterActions {...(showCancel ? { cancel: { onPress: onClose, testID: 'project-deployments.platform.cancel', disabled: primaryLoading } } : {})}>
-      {doneTitle !== null ? <RoundButton testID="project-deployments.platform.done" size="normal" title={doneTitle} onPress={finishAssociation} />
+      {doneTitle !== null ? <RoundButton testID="project-deployments.platform.done" size="normal" title={doneTitle} loading={primaryLoading} disabled={primaryLoading} onPress={finishAssociation} />
         : primary ? <RoundButton size="normal" {...primary} /> : null}
     </ModalCardFooterActions>
   ), [showCancel, onClose, finishAssociation, primaryLoading, doneTitle, primary]);
@@ -1359,7 +1349,10 @@ export function DeploymentPlatformTargetEditor(
     setCursors({});
     resetFrom();
   });
-  const accountChooser = installedGrant || connectionNeeded || !target || (privateCustody && (!brokerTarget || !projectSourceId)) ? null : privateCustody && projectSourceId ? (
+  const accountChooser = needsMachine && target ? (
+    <SurfaceStateCard testID="project-deployments.platform.needsMachine" size="line" kind="unavailable"
+      title={t('projects.deployments.platformLink.needsMachine', { platform: target.title })} />
+  ) : connectionNeeded || !target || (privateCustody && (!brokerTarget || !projectSourceId)) ? null : privateCustody && projectSourceId ? (
       privateCheckUnavailable === null ? (
         <SectionActionButton testID="project-deployments.platform.private-inspection" icon="lock"
           disabled={busy !== null} title={privateCheck} onPress={() => {
@@ -1370,21 +1363,13 @@ export function DeploymentPlatformTargetEditor(
               props: { lifetime: props.lifetime, projectSourceId,
                 ...(props.environment.id ? { environmentId: props.environment.id } : {}),
                 check: actions.checkPlatformTarget, platform: target.title,
-                target: { pluginId: target.pluginId, localId: target.targetId }, onInspected: applyInspection,
-                ...(grantPin ? { onGrantToken: (token: string) => {
-                    if (!shouldContinue() || !props.lifetime.isCurrent()) return;
-                    setInstalledGrant(prepareInstalledVercelGrant({
-                      lifetime: props.lifetime, projectSourceId, pin: grantPin,
-                    }, token));
-                    resetValues();
-                    setCursors({});
-                    resetFrom();
-                  } } : {}) } });
+                target: { pluginId: target.pluginId, localId: target.targetId }, onInspected: applyInspection } });
           }} />
       ) : <SurfaceStateCard size="line" kind="unavailable" title={privateCheckUnavailable} />
   ) : hosted ? (
     <DeploymentHostedCredentialField key={target.key} lifetime={props.lifetime} platform={target.title}
-      value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate} />
+      value={hostedCredential} onChange={chooseHostedCredential} disabled={busy !== null || reviewingCreate}
+      brokerCustody={signedSavedSecrets} checkRefused={outcome?.kind === 'refused' || outcome?.kind === 'needsGitAccess'} />
   ) : (
     <ConnectedAccountPurposeTargetChooser
       key={`${target.key}:${buildQualifiedPluginContributionKey(form!.service)}`}
@@ -1455,6 +1440,15 @@ export function DeploymentPlatformTargetEditor(
       readDeploymentConnectionPermissionRemedy(createdBranchOutcome.failureCause.errorCode ?? undefined, createdBranchOutcome.failureCause)]
         .filter(Boolean).join(' ')}
     {...(createdBranchOutcome.status === 'set' ? {} : { diagnosticCode: createdBranchOutcome.failureCause.errorCode ?? undefined })} /> : null;
+  const repositoryAccessGrantUrl = linkRefused ? undefined : currentNotice?.repositoryAccessGrantUrl;
+  const inspectState = drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : (
+    <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
+      refusal={createRefusal} repositoryAccessGrantUrl={repositoryAccessGrantUrl}
+      {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
+        onClose();
+        props.onOpenRecoveryDestination?.(destination);
+      } } : {})} />
+  );
   const placeRows = (
       sourceRefusal ? (
       <SurfaceStateCard testID="project-deployments.platform.sourceRefused" size="line" kind="unavailable"
@@ -1551,7 +1545,7 @@ export function DeploymentPlatformTargetEditor(
           {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
             title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
           {card && !privateCustody ? null : accountChooser}
-          {!privateCustody && !installedGrant && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
+          {!privateCustody && !create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
             methods={target.sourceMethods}
             value={sourceMethod}
             disabled={busy !== null || reviewingCreate}
@@ -1600,18 +1594,11 @@ export function DeploymentPlatformTargetEditor(
             title={reviewMissing} />
         ) : null}
         {/* One cause, one message: a failed choices read is the sheet's message, not a stale Check result too. */}
-        {installedGrant && outcome?.kind === 'ready' && outcome.provider.preparedNative?.gitBranch
+        {signedSavedSecrets && brokerTarget && outcome?.kind === 'ready' && outcome.provider.preparedNative?.gitBranch
           ? <Item mode="info" title={t('projects.deployments.branch')}
               detail={[outcome.provider.repositoryAccess?.repository.repository, outcome.provider.preparedNative.gitBranch].filter(Boolean).join(' · ')} />
           : null}
-        {!props.onPrepared && outcome?.kind === 'ready' && grantConsent
-          ? <Text style={deploymentSheetStyles.lead}>{grantConsent}</Text> : null}
-        {enrollmentRefusal || drawn.failure || createRecovery || (autoCheck && outcome?.kind === 'ready') ? null : <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={outcome}
-          refusal={createRefusal}
-          {...(props.onOpenRecoveryDestination ? { onOpenRecovery: (destination: DeploymentFailureRecoveryDestinationV1) => {
-            onClose();
-            props.onOpenRecoveryDestination?.(destination);
-          } } : {})} />}
+        {inspectState}
       </>
     )
   );
@@ -1622,6 +1609,8 @@ export function DeploymentPlatformTargetEditor(
           {create ? t('projects.deployments.platformLink.leadCreate', { platform: target.title }) : t('projects.deployments.platformLink.lead')}
         </Text>}
         {createdBranchState ?? (placeApart ? null : placeRows)}
+        {busy === 'variables' ? <SurfaceStateCard testID="project-deployments.platform.sendingVariables" size="line" kind="loading"
+          title={t('projects.deployments.sendingVariables')} /> : null}
         {placeApart && showFields && createRecovery ? createRecoveryRows : null}
         {/* Setup's place card names the connection in its Account field; the recorded provider ids are the linked
             Environment's to show (its platform access section), never a group at rest in the card (R4 N6). */}
@@ -1644,10 +1633,7 @@ export function DeploymentPlatformTargetEditor(
         {outcomeUnknown ? <SurfaceStateCard testID="project-deployments.platform.outcomeUnknown" size="line" kind="error"
           title={t('projects.deployments.platformLink.outcomeUnknown')}
           reason={t('projects.deployments.platformLink.outcomeUnknownBody')} /> : null}
-        {enrollmentRefusal ? (
-          <DeploymentPlatformEnrollmentRefusal project={readPlatformResourceName(outcome?.kind === 'ready' ? outcome.provider : undefined, target?.title) ?? props.name}
-            error={enrollmentRefusal.error} retry={() => { void link(); }} busy={busy !== null} />
-        ) : linkRefused?.code === 'needsGitAccess' ? (
+        {linkRefused?.code === 'needsGitAccess' ? (
           <DeploymentPlatformInspectState platform={target?.title ?? ''} outcome={null} refusal={linkRefused} />
         ) : linkRefused ? (
           <SurfaceStateCard
@@ -1683,13 +1669,13 @@ export function DeploymentPlatformTargetEditor(
   ) : null;
   // With the place drawn apart, Setup gets this body only when a press left something to say there.
   const pressOutcomeShown = Boolean(createdBranchState) || (showFields && Boolean(createRecovery)) || unresolvedLink || pendingLink
-    || provisioned !== null || Boolean(providerUrl) || outcomeUnknown || linkRefused !== null || enrollmentRefusal !== null;
+    || provisioned !== null || Boolean(providerUrl) || outcomeUnknown || linkRefused !== null;
   // Published after every commit, so the host's outlet shows this render's rows without re-rendering the host.
   const placeSlot = props.placeSlot;
   React.useLayoutEffect(() => { placeSlot?.set(place); });
   React.useLayoutEffect(() => () => placeSlot?.set(null), [placeSlot]);
   return props.renderSetup ? props.renderSetup(placeApart && !pressOutcomeShown ? null : content,
-    privateCustody ? null : moreSettings.map(renderField)) : content;
+    privateCustody ? null : moreSettings.map(renderField), placeApart && repositoryAccessGrantUrl ? inspectState : null) : content;
 }
 
 /**

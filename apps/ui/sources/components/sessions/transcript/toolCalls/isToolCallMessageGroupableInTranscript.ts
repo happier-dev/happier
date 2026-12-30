@@ -1,6 +1,8 @@
+import { isAskUserQuestionToolName } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { readTranscriptToolResultCardKind } from '../references/transcriptToolResultCardModel';
 import { readReviewToolRunId } from '@/components/sessions/reviews/messages/projectReviewToolMessage';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 import { isSessionMessageInvocationAnchor } from '../references/readSessionMessageInvocation';
 import { hasToolCarriedStructuredResultCard } from '../structured/structuredToolResultCards';
 
@@ -26,6 +28,12 @@ export function isToolCallMessageGroupableInTranscript(message: Message): messag
 
     // Files the agent hands to the person are part of its reply.
     if (message.tool.name === 'SendUserFile') return false;
+
+    // A question to the person and what they answered are part of the conversation, never one of the folded steps.
+    if (isAskUserQuestionToolName(message.tool.name)) return false;
+
+    // So are a plan the person was asked about, their answer, and the way to the work it became.
+    if (normalizeToolNameForView(message.tool.name) === 'ExitPlanMode') return false;
 
     // An unanswered permission, question or credential request owns interactive
     // controls; ordinary tool disclosure must never conceal those controls.

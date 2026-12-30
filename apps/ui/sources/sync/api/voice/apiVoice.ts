@@ -16,9 +16,11 @@ import {
     hostedVoiceBalanceSchema,
     hostedVoiceDeadlineCauseSchema,
     hostedVoicePurposeSchema,
+    hostedVoiceSessionCompletionSchema,
     type HappierVoicePersonaId,
     type HostedVoiceBalance,
     type HostedVoiceDeadlineCause,
+    type HostedVoiceFundingSplit,
     type HostedVoicePurpose,
 } from '@happier-dev/protocol/voice/hostedVoice';
 
@@ -234,7 +236,7 @@ async function postHappierVoiceSessionLifecycle(
     params: { leaseId: string; providerConversationId?: string } | { endRunning: true },
     errorPrefix: string,
     options?: { timeoutMs?: number; request?: ServerFetch },
-): Promise<void> {
+): Promise<HostedVoiceFundingSplit | undefined> {
     const timeoutMs = options?.timeoutMs ?? 5000;
 
     const controller = new AbortController();
@@ -258,6 +260,11 @@ async function postHappierVoiceSessionLifecycle(
             // telemetry/log sinks, and response bodies can contain PII or internal details.
             throw new Error(`${errorPrefix} (${response.status})`);
         }
+        if (path === '/v1/voice/session/complete') {
+            // Older Homes can acknowledge completion without providing settlement details.
+            const parsed = hostedVoiceSessionCompletionSchema.safeParse(await response.json().catch(() => undefined));
+            if (parsed.success) return parsed.data.fundingSplit;
+        }
     } finally {
         if (balanceScope) invalidateConditionalHttpCacheForScope(balanceScope);
         clearTimeout(timer);
@@ -268,7 +275,7 @@ export async function completeHappierVoiceSession(
     credentials: AuthCredentials,
     params: { leaseId: string; providerConversationId: string },
     options?: { timeoutMs?: number; request?: ServerFetch },
-): Promise<void> {
+): Promise<HostedVoiceFundingSplit | undefined> {
     return postHappierVoiceSessionLifecycle(
         credentials,
         '/v1/voice/session/complete',
@@ -284,7 +291,7 @@ export async function releaseHappierVoiceSession(
     params: { leaseId: string } | { endRunning: true },
     options?: { timeoutMs?: number; request?: ServerFetch },
 ): Promise<void> {
-    return postHappierVoiceSessionLifecycle(
+    await postHappierVoiceSessionLifecycle(
         credentials,
         '/v1/voice/session/release',
         params,

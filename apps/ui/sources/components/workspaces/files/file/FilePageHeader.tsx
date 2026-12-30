@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform, StyleSheet as NativeStyleSheet, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { PluginUiHostedFileHeadV1, PluginUiHostedFileHeadPressV1 } from '@happier-dev/protocol/plugins/ui';
 
 import { DetailsTabHeader, type DetailsTabHeaderAction, type DetailsTabHeaderMetaFact } from '@/components/appShell/panes/details/header/DetailsTabHeader';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -18,13 +19,15 @@ import { Text } from '@/components/ui/text/Text';
 import type { WorkspaceFileEditorHeaderModel } from '@/components/workspaces/files/details/workspaceFileDetails/workspaceFileEditorHeaderModel';
 import type { FilePageDetailsModel } from './useFilePageDetailsActions';
 import { Typography } from '@/constants/Typography';
-import { resolveScmDiffAreaLabel } from '@/scm/diff/diffAreaLabels';
+import type { CustomModalCallerProps } from '@/modal/types';
+import { resolveScmDiffAreaLabels } from '@/scm/diff/diffAreaLabels';
 import type { ScmProjectInFlightOperation } from '@/sync/runtime/orchestration/projectManager';
 import { t } from '@/text';
 import { useFloatingChromeClearance } from '@/components/ui/layout/useFloatingChromeClearance';
 
 import { FilePageAttributionFact, FilePageDeletionFact } from './FilePageAttributionFact';
-import { FilePageBreadcrumb } from './FilePageBreadcrumb';
+import { FilePageBreadcrumb, readFilePageCrumbsText } from './FilePageBreadcrumb';
+import type { ConnectedEditorDialogProps } from './ConnectedEditorDialog';
 import { resolveFileMenuItems, type FileMenuContext } from './fileMenus';
 import { resolveFilePageEditControl, type FileDiffMode, type FileDisplayMode, type FilePageEditControl, type FilePageMode, type FilePageModeOption } from './filePageModel';
 
@@ -46,6 +49,29 @@ const BACKGROUND_CHOICES = [
     { id: 'dark', titleKey: 'files.viewer.backgroundDark' },
 ] as const;
 
+export type FilePageConnectedEditorReview = CustomModalCallerProps<ConnectedEditorDialogProps> & Readonly<{
+    id: string;
+    /** The name the person gave the connection; it tells several apart in the menu. */
+    editor: string;
+}>;
+
+export type HostedFileHeadControls = Readonly<{
+    head: PluginUiHostedFileHeadV1;
+    press: (press: PluginUiHostedFileHeadPressV1) => void;
+}>;
+
+export async function showFilePageConnectedEditorReview(review: FilePageConnectedEditorReview): Promise<void> {
+    const [{ Modal }, { ConnectedEditorDialog }] = await Promise.all([import('@/modal'), import('./ConnectedEditorDialog')]);
+    Modal.show({
+        component: ConnectedEditorDialog, webPlacement: 'top',
+        chrome: {
+            kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
+            dimensions: { size: 'md', width: 500 },
+        },
+        props: { file: review.file, server: review.server, onOpen: review.onOpen },
+    });
+}
+
 /**
  * The File page's `⋯` rows from the one item list (`fileMenus.ts`), for the built-in and plugin-viewer headers alike:
  * Background is a chooser (Checkerboard · Light · Dark, remembered per kind on the device, FV4s), Copy path
@@ -55,9 +81,11 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
     details?: FilePageDetailsModel | null;
     wrapChecked?: boolean;
     downloadBusy?: boolean;
+    connectedEditors?: readonly FilePageConnectedEditorReview[];
+    hostedHead?: HostedFileHeadControls;
 }> = {}): PageHeaderMenuAction[] {
     const background = extras.details?.background ?? null;
-    return resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
+    const items = resolveFileMenuItems(context, surface).flatMap((item): PageHeaderMenuAction[] => {
         if (item.id === 'background' && !background) return [];
         return [{
             id: item.id,
@@ -82,12 +110,37 @@ export function buildFilePageMenuActions(context: FileMenuContext, surface: 'pag
             onSelect: (intent) => item.run(intent),
         }];
     });
+    const hosted = extras.hostedHead;
+    // The saved file goes there: what is typed here is saved or cancelled first.
+    const editors = hosted && hosted.head.mode !== 'view' ? [] : extras.connectedEditors ?? [];
+    const editorRows = editors.map((review): PageHeaderMenuAction => ({
+        id: `connected-editor-${review.id}`,
+        testID: `file-menu-connected-editor-${review.id}`,
+        title: editors.length === 1 ? t('files.pane.page.connectedEditorOpenInYours')
+            : `${t('files.pane.page.connectedEditorOpenIn', { editor: review.editor })}…`,
+        category: 'editor',
+        onSelect: () => showFilePageConnectedEditorReview(review),
+    }));
+    const hostedRows = hosted?.head.menu?.map((row): PageHeaderMenuAction => ({
+        id: `hosted-file-${row.id}`,
+        title: row.label,
+        subtitle: row.detail,
+        category: 'share',
+        ...(row.busy || row.note ? { disabled: true } : {}),
+        ...(row.busy ? { loading: true } : {}),
+        onSelect: () => { if (!row.busy && !row.note) hosted.press({ press: 'menu', id: row.id }); },
+    })) ?? [];
+    // What the viewer can make of the file stands with Download; another editor follows.
+    const download = items.findIndex(({ id }) => id === 'download') + 1;
+    const rows = download ? [...items.slice(0, download), ...hostedRows, ...items.slice(download)] : [...items, ...hostedRows];
+    const changes = rows.findIndex(({ category }) => category === 'change');
+    return changes < 0 ? [...rows, ...editorRows] : [...rows.slice(0, changes), ...editorRows, ...rows.slice(changes)];
 }
 
 /**
  * The `⋯` rows with one identity while what they show is unchanged. `buildFilePageMenuActions` rebuilds every row
  * (and its handler closure) on each page render; the header memoizes on this list, so a render that changes no row
- * must hand it the same array. Each retained row calls the latest row at the same position, so a handler never
+ * must hand it the same array. Each retained row calls the latest row with the same identity, so a handler never
  * runs stale state.
  */
 export function useRetainedMenuActions(actions: readonly PageHeaderMenuAction[]): readonly PageHeaderMenuAction[] {
@@ -96,19 +149,19 @@ export function useRetainedMenuActions(actions: readonly PageHeaderMenuAction[])
     const retained = React.useRef<Readonly<{ shape: string; actions: readonly PageHeaderMenuAction[] }> | null>(null);
     const shape = JSON.stringify(actions, (_key, value: unknown) => typeof value === 'function' ? '[handler]' : value);
     if (retained.current?.shape !== shape) {
-        const delegate = (rows: readonly PageHeaderMenuAction[], path: readonly number[]): readonly PageHeaderMenuAction[] => rows.map((row, index) => {
-            const at = [...path, index];
+        const delegate = (rows: readonly PageHeaderMenuAction[], path: readonly string[]): readonly PageHeaderMenuAction[] => rows.map((row) => {
+            const at = [...path, row.id];
             return {
                 ...row,
                 ...(row.children ? { children: delegate(row.children, at) } : {}),
                 onSelect: (intent) => {
                     let current: readonly PageHeaderMenuAction[] | undefined = latest.current;
                     let target: PageHeaderMenuAction | undefined;
-                    for (const position of at) {
-                        target = current?.[position];
+                    for (const id of at) {
+                        target = current?.find((candidate) => candidate.id === id);
                         current = target?.children;
                     }
-                    return target?.onSelect(intent);
+                    return target?.disabled ? undefined : target?.onSelect(intent);
                 },
             };
         });
@@ -133,6 +186,8 @@ export type FilePageHeaderProps = Readonly<{
     providerFacts?: readonly DetailsTabHeaderMetaFact[] | null;
     /** Who last changed the file and when (the facts line's last fact). */
     attribution?: Readonly<{ agentName: string | null; requesterName: string | null; updatedAt: number | null }> | null;
+    savedInEditorAt?: number | null;
+    activityFact?: React.ReactNode;
     /** The lifecycle-admitted current write replaces settled attribution, independently of Track. */
     writing?: Readonly<{ agentName: string; line: number | null }> | null;
     /** A file deleted on disk: who and when, then Restore, in the attribution's place (lab FV2d). */
@@ -181,6 +236,7 @@ export type FilePageHeaderProps = Readonly<{
     fileEditorEnabled?: boolean;
     /** The page's one Edit / Done / Save decision (`resolveFilePageEditControl`); without it the header resolves it. */
     edit?: FilePageEditControl | null;
+    hostedHead?: HostedFileHeadControls;
     editor?: WorkspaceFileEditorHeaderModel;
     isEditingFile?: boolean;
     onStartEditingFile?: () => void;
@@ -218,7 +274,11 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     const indexStaging = !virtualSelectionEnabled;
     const iconSize = 16;
 
-    const editControl = props.edit !== undefined ? props.edit : resolveFilePageEditControl({
+    const hosted = props.hostedHead;
+    const hostedViewing = hosted?.head.mode === 'view';
+    const hostedSaving = hosted?.head.mode === 'saving';
+    const hostedEditing = hosted?.head.mode === 'editing' || hostedSaving;
+    const editControl = hosted ? null : props.edit !== undefined ? props.edit : resolveFilePageEditControl({
         fileEditorEnabled: props.fileEditorEnabled === true,
         isEditingFile: editing,
         editor,
@@ -257,7 +317,8 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     ) : null;
     const statusNode = editorStatusPill ?? pagePill;
 
-    const findButton = props.find ? (
+    const find = hosted ? hostedViewing && hosted.head.find ? { onOpen: () => hosted.press({ press: 'find' }) } : null : props.find;
+    const findButton = find ? (
         <IconButton
             testID="file-header-find"
             variant="plain"
@@ -265,11 +326,11 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             interactiveTargetGapPx={theme.space.s4}
             iconSize={iconSize}
             iconName="magnifying-glass"
-            selected={props.find.active === true}
+            selected={'active' in find && find.active === true}
             accessibilityRole="button"
             accessibilityLabel={t('find.open')}
             tooltip={t('find.open')}
-            onPress={props.find.onOpen}
+            onPress={find.onOpen}
         />
     ) : null;
 
@@ -292,10 +353,23 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     // A phone's band keeps only the view choice and Find (the review bar holds its bottom edge, rvp P1): its diff
     // has one column, and a comment starts from a selection (the selection toolbar) instead of a mode.
     const phoneBand = useSurfaceStateSize() === 'phone';
+    const hostedEditButton = phoneBand && hostedViewing && hosted.head.edit ? (
+        <IconButton
+            testID="file-details-edit"
+            variant="plain"
+            size={30}
+            interactiveTargetGapPx={theme.space.s4}
+            iconSize={iconSize}
+            iconName="pencil-simple"
+            accessibilityLabel={t('common.edit')}
+            tooltip={t('common.edit')}
+            onPress={() => hosted.press({ press: 'edit' })}
+        />
+    ) : null;
     const diffPresentationToggle = Platform.OS === 'web' && isDiffDisplay && !phoneBand;
     const commentToggle = reviewCommentsEnabled === true && Boolean(onToggleCommentMode) && !phoneBand;
     const accessory = !toolbarBelow && props.accessory ? props.accessory : null;
-    const hasBandControls = Boolean((!toolbarBelow && (modeSegment || findButton)) || accessory || expandButton || statusNode || diffPresentationToggle || commentToggle);
+    const hasBandControls = Boolean((!toolbarBelow && (modeSegment || findButton)) || hostedEditButton || accessory || expandButton || statusNode || diffPresentationToggle || commentToggle);
     const bandControls = hasBandControls ? (
         <View testID="file-details-view-actions" style={styles.bandControls}>
             {!toolbarBelow ? modeSegment : null}
@@ -319,6 +393,7 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             ) : null}
             {accessory}
             {!toolbarBelow ? findButton : null}
+            {hostedEditButton}
             {expandButton}
         </View>
     ) : undefined;
@@ -355,15 +430,38 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             testID: editControl.kind === 'edit' ? 'file-details-edit' : editControl.kind === 'done' ? 'file-details-done' : 'file-details-save',
         });
     }
+    if (hostedViewing && hosted.head.edit && !phoneBand) {
+        buttons.push({
+            label: t('common.edit'),
+            iconName: 'pencil-simple',
+            testID: 'file-details-edit',
+            onPress: () => hosted.press({ press: 'edit' }),
+        });
+    }
+    if (hostedEditing) {
+        buttons.push({
+            label: t('common.cancel'),
+            testID: 'file-details-cancel',
+            disabled: hostedSaving,
+            onPress: () => hosted.press({ press: 'cancel' }),
+        }, {
+            label: t('common.save'),
+            testID: 'file-details-save',
+            tone: 'primary',
+            busy: hostedSaving,
+            disabled: hostedSaving || !hosted.head.unsaved,
+            onPress: () => hosted.press({ press: 'save' }),
+        });
+    }
 
     const areaItems = React.useMemo(() => {
-        const areaVocabulary = indexStaging ? 'index' : 'selection';
         const ids: FileDiffMode[] = [];
         if (hasPendingDelta) ids.push('pending');
         if (hasIncludedDelta) ids.push('included');
         if (hasIncludedDelta && hasPendingDelta) ids.push('both');
-        return ids.map((id) => ({ id, label: resolveScmDiffAreaLabel(id, areaVocabulary) }));
-    }, [hasIncludedDelta, hasPendingDelta, indexStaging]);
+        const labels = resolveScmDiffAreaLabels(ids.includes('included'));
+        return ids.map((id) => ({ id, label: labels[id] }));
+    }, [hasIncludedDelta, hasPendingDelta]);
     // Which layer of the change to show is a choice only when there are two (a one-option field is noise).
     const controls = isDiffDisplay && areaItems.length > 1 && !editing ? (
         <View testID="file-details-view-controls" style={styles.controls}>
@@ -419,11 +517,17 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
     const breadcrumb = props.filePath && (props.filePath.includes('/') || props.breadcrumbRoot) ? (
         <FilePageBreadcrumb filePath={props.filePath} rootLabel={props.breadcrumbRoot} onOpenFolder={props.onOpenFolder} testID="file-details-dir" />
     ) : null;
-    const separated = meta.length > 0 || breadcrumb !== null;
-    const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={separated} />
+    // On a phone the header itself parts the path from who wrote the file, on one row or two.
+    const separated = meta.length > 0 || (breadcrumb !== null && !phoneBand);
+    const savedInEditor = props.savedInEditorAt != null
+        ? <FilePageAttributionFact agentName={null} requesterName={null} updatedAt={props.savedInEditorAt}
+            savedInEditor separated={separated} testID="file-page-connected-editor-saved" />
+        : null;
+    const trailingSeparated = separated || savedInEditor !== null;
+    const attribution = props.deletion ? <FilePageDeletionFact {...props.deletion} separated={trailingSeparated} />
         : props.writing ? <FilePageAttributionFact agentName={props.writing.agentName} requesterName={null} updatedAt={null}
-            writing={props.writing} separated={separated} />
-        : props.attribution ? <FilePageAttributionFact {...props.attribution} separated={separated} /> : null;
+            writing={props.writing} separated={trailingSeparated} />
+        : props.attribution ? <FilePageAttributionFact {...props.attribution} separated={trailingSeparated} /> : null;
 
     return (
         <View testID="file-action-toolbar">
@@ -432,11 +536,19 @@ export const FilePageHeader = React.memo(function FilePageHeader(props: FilePage
             <DetailsTabHeader
                 testID="file-details-header"
                 title={props.fileName ?? ''}
+                titleControl={hostedEditing && hosted.head.unsaved ? (title) => (
+                    <>
+                        {title}
+                        <StatusPill testID="file-editor-status-pill" variant="neutral" hideDot label={t('files.editing.statusUnsaved')} />
+                    </>
+                ) : undefined}
                 leading={props.fileName ? <FileIcon fileName={props.fileName} size={18} appearance="line" /> : undefined}
-                metaLeading={breadcrumb ?? undefined}
+                metaLeading={props.activityFact ? <>{breadcrumb}{props.activityFact}</> : breadcrumb ?? undefined}
+                metaLeadingText={breadcrumb && !props.activityFact ? readFilePageCrumbsText(props.filePath!, props.breadcrumbRoot) : undefined}
                 meta={meta}
-                metaTrailing={attribution}
+                metaTrailing={savedInEditor ? <>{savedInEditor}{attribution}</> : attribution}
                 actions={bandControls}
+                actionsFit={hosted ? 'compact' : undefined}
                 buttons={buttons}
                 controls={controls}
                 menuActions={props.menuActions}

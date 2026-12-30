@@ -24,7 +24,7 @@ import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/use
 import { useStorage } from '@/sync/domains/state/storageStore';
 import type { ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
 import { useExecutionRunTeamCredentialModel } from './useExecutionRunTeamCredentialModel';
-import { applyExecutionRunChildSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
+import { applyExecutionRunModelPickerSelection, clearExecutionRunChildSelection, readExecutionRunOptionValues, setExecutionRunOptionValue } from './executionRunChildChoice';
 
 /** Mount the exact Agent's Team demand only while its model detail is open. */
 type AgentModelPickerProps = Readonly<{
@@ -175,8 +175,7 @@ function ExecutionRunAgentModelPickerContent(props: AgentModelPickerProps) {
                 onSelectOptionControlValue={selectOptionValue}
                 title={t('agentInput.model.title')}
                 fallbackLabel={t('runPage.menu.selectionChoose')}
-                onSelect={(ref, binding) => setSelection(previous => ref
-                    ? applyExecutionRunChildSelection(previous, ref, binding) : clearExecutionRunChildSelection(previous))}
+                onSelect={(ref, binding) => setSelection(previous => applyExecutionRunModelPickerSelection(previous, props.choice.targetKey, ref, binding))}
             />
         </>
     );

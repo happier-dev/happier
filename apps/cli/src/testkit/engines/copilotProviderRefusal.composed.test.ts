@@ -43,7 +43,8 @@ describe('Copilot 401 recovery', () => {
         expect(await session.outcome()).toMatchObject({ status: 'failed' });
         const notice = session.readAppTranscriptSources().rows.map(row => readRuntimeIssueMessageMeta(row.meta)).find(Boolean);
         expect(notice?.code).toBe(code);
-        expect(presentSessionRuntimeIssue(notice).summary).toContain(summary);
+        const presentation = presentSessionRuntimeIssue(notice);
+        expect(code === 'provider_endpoint_unauthorized' ? presentation.transcriptSummary : presentation.summary).toContain(summary);
       } finally { await session.dispose(); }
     }));
 

@@ -2,12 +2,15 @@ import * as React from 'react';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { Button, defineUiSurface, ErrorState, Markdown, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, Markdown, Stack, Status, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAccountIdV1 } from './identity.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
 import { presentInternalTaskReadFailure } from './readFailure.js';
 import { presentTriageMountedUiActionFailure } from '../ui/mountedActions.js';
+import { TriageDiscussionQuote } from '../ui/detail/discussionQuotes.js';
+import { readDiscussionTaskBody } from '../ui/detail/formatDiscussionTaskBody.js';
+import { InternalTaskLinks } from './taskLinks.js';
 
 type Task = Extract<PluginActionResultById['tasks.internal.list'], { status: 'ok' }>['todos'][number];
 
@@ -23,15 +26,14 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
       && isInternalTaskReferenceV1(entryRef)
       ? parsed.data : null;
   }, [context.launchInput]);
+  const { accountEncryptionMode } = useSurfaceContext();
   const taskId = input?.observation.entryRef.entryId ?? null;
   const collisionScope = input?.observation.entryRef.collisionScope ?? null;
   const taskKey = JSON.stringify([collisionScope, taskId]);
   const ownerAccountId = input === null || collisionScope === 'personal' ? undefined
     : internalTaskOwnerAccountIdV1(input.observation.entryRef, '') ?? undefined;
-  const admittedDetail = React.useMemo(() => {
-    const parsed = readInternalTaskDetailDataV1(input?.detailData);
-    return parsed?.state !== undefined ? parsed : null;
-  }, [input?.detailData]);
+  const detailData = React.useMemo(() => readInternalTaskDetailDataV1(input?.detailData), [input?.detailData]);
+  const admittedDetail = detailData?.state === undefined ? null : detailData;
   const sourceUpdatedAtMs = input?.observation.sourceUpdatedAtMs ?? null;
   const snapshotVersion = input?.observation.snapshot.version ?? null;
   const [read, setRead] = React.useState<Readonly<{ host: typeof host; taskKey: string; task: Task | null; failed: boolean; reason?: string }> | null>(null);
@@ -45,7 +47,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
     };
     void host.executeAction('tasks.internal.read', { taskId, ...(ownerAccountId === undefined ? {} : { ownerAccountId }) }, { signal: controller.signal }).then(result => {
       if (controller.signal.aborted) return;
-      if (result.status === 'refused') { setRead({ host, taskKey, task: null, failed: true, reason: result.reason }); return; }
+      if (result.status === 'refused' || result.status === 'present_content_withheld') { setRead({ host, taskKey, task: null, failed: true, reason: result.reason }); return; }
       if (result.status !== 'applied') { fail(); return; }
       setRead({ host, taskKey, task: result.todo, failed: false });
     }).catch(async (error: unknown) => {
@@ -59,9 +61,9 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   const currentRead = read?.host === host && read.taskKey === taskKey ? read : null;
   if (taskId === null || (admittedDetail === null && currentRead !== null && currentRead.task === null)) {
     // A shared task says which of its two refusals this is; missing and revoked look identical by design.
-    const reason = ownerAccountId === undefined ? undefined : currentRead?.reason;
-    return <ErrorState title={presentInternalTaskReadFailure(reason, text)
-      ?? text('plugins.triage.internal.unavailable', 'This task could not be read')} />;
+    const reason = currentRead?.reason === 'task_not_found' && ownerAccountId === undefined ? undefined : currentRead?.reason;
+    return <ErrorState {...presentInternalTaskReadFailure(reason, text, accountEncryptionMode)
+      ?? { title: text('plugins.triage.internal.unavailable', 'This task could not be read') }} />;
   }
   const detail = admittedDetail ?? currentRead?.task ?? null;
   // Still reading: one quiet reading line where the notes go, the size the chapter settles to when it has none (the
@@ -78,14 +80,28 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
     {/* The last good read stays; a failed refresh over it is one quiet line, not an error card above the notes. */}
     {failed ? <Status tone="warning" label={text('plugins.triage.internal.unavailable', 'This task could not be read')} /> : null}
     {detail.notes?.trim()
-      ? <Markdown value={detail.notes} />
+      ? <InternalTaskNotes notes={detail.notes} discussionQuoteAuthors={detailData?.discussionQuoteAuthors} />
       // No notes yet: one quiet line where they will go (the Notes pencil writes them), never an empty chapter. A
       // View-only reader cannot add any, so for them the chapter simply holds nothing.
       : access === 'view' ? null
         : <Text variant="reading" tone="muted" value={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes…')} />}
     {/* Labels are a typed property: the aggregate's PropertyList draws them once, above the notes. */}
-    {detail.links?.map(link => <Button key={link.url} title={link.title || link.url} variant="plain"
-      onPress={() => host.openExternalLink(link.url)} />)}
+    {detail.links === undefined ? null : <InternalTaskLinks links={detail.links} signal={context.signal} />}
+  </Stack>;
+}
+
+/** A task made from a Discussion leads with what was said there, each under who said it; the rest are its notes. */
+function InternalTaskNotes({ notes, discussionQuoteAuthors }: Readonly<{
+  notes: string;
+  discussionQuoteAuthors: NonNullable<ReturnType<typeof readInternalTaskDetailDataV1>>['discussionQuoteAuthors'];
+}>): React.ReactElement {
+  const body = React.useMemo(() => readDiscussionTaskBody(notes), [notes]);
+  const accounts = React.useMemo(() => new Map(discussionQuoteAuthors?.map(({ name, accountId }) => [name, accountId])),
+    [discussionQuoteAuthors]);
+  if (body.quotes.length === 0) return <Markdown value={notes} />;
+  return <Stack gap="medium">
+    {body.quotes.map((quote, index) => <TriageDiscussionQuote key={index} author={quote.author} authorAccountId={accounts.get(quote.author)} words={quote.text} />)}
+    {body.notes.trim() ? <Markdown value={body.notes} /> : null}
   </Stack>;
 }
 

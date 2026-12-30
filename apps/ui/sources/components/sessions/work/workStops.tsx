@@ -1,0 +1,649 @@
+import * as React from 'react';
+
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { parseActionExecuteFailure, projectUnexpectedActionFailureV1, type SelectedTargetOutcome } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+
+import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
+import { resolveAgentIdFromFlavor } from '@/agents/registry/registryCore';
+import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
+import { createSessionActionTarget, readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
+import { executeSessionAction } from '@/components/sessions/actions/sessionActionExecution';
+import { SESSION_ACTION_RESUME_ID } from '@/components/sessions/actions/sessionActionIds';
+import { selectedTargetActionFailure } from '@/components/sessions/actions/selectedTargetOutcome';
+import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { randomUUID } from '@/platform/randomUUID';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { isSessionHeldByPersonStop } from '@/sync/domains/session/control/sessionStopHold';
+import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
+import { resolveResumeFailurePresentation } from '@/sync/domains/session/resume/resolveResumeFailurePresentation';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionPresentationControl } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { getStorage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
+import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
+import { useSessionSelector } from '@/sync/store/hooks';
+import { useSettingsValues } from '@/sync/store/settingsReadHooks';
+import type { WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
+import { t } from '@/text';
+import { sessionNameInCrew } from '@/utils/sessions/sessionCrewNames';
+import { fireAndForget } from '@/utils/system/fireAndForget';
+
+import { readSessionRelationRecord } from './reportSubtree';
+import {
+    executeSelectedWorkStop,
+    readSelectedWorkStopTarget,
+    resolveCurrentWorkStopTarget,
+    retrySelectedWorkStopTargets,
+    type SelectedWorkStopLead,
+    type SelectedWorkStopOutcome,
+    type SelectedWorkStopTarget,
+} from './selectedWorkStop';
+import type { SessionReportsMembership } from './useSessionArchivedReports';
+import { readWorkItemGroupInput } from './workBoardProjection';
+import { readWorkSessionKey, type WorkItem } from './workProjection';
+
+export type WorkStopRecord = SelectedWorkStopOutcome & Readonly<{
+    atMs: number;
+    /** When it first gave no answer, kept while it is asked again. */
+    unansweredSinceMs?: number;
+    stopTurnId?: string;
+    continuation?: Readonly<{ localId: string; message: string }>;
+    leadSessionId: string;
+}>;
+
+/** What a row says about a Stop the person asked for, until its own state shows the end. */
+export type WorkStopView =
+    | Readonly<{ kind: 'stopping' }>
+    | Readonly<{ kind: 'waits_for_approval' }>
+    | Readonly<{ kind: 'no_answer'; sinceMs: number }>
+    | Readonly<{ kind: 'refused'; reason?: string }>;
+
+export function readWorkStopView(item: WorkItem, record: WorkStopRecord | undefined): WorkStopView | null {
+    if (!record || item.status.state === 'stopped' || item.status.bucket === 'finished') return null;
+    switch (record.status) {
+        case 'pending':
+            return record.code === 'approval_request_created' ? { kind: 'waits_for_approval' } : { kind: 'stopping' };
+        case 'unconfirmed':
+            return { kind: 'no_answer', sinceMs: record.atMs };
+        case 'refused':
+            return { kind: 'refused', ...(record.reason ? {
+                reason: resolveActionExecutionErrorMessage({ code: record.code, message: record.reason, failureCause: record.failureCause }, record.reason,
+                    { targetUnavailableMessage: t('sessionInfo.stopSessionControlUnavailable') }),
+            } : {}) };
+        case 'done':
+            return null;
+    }
+}
+
+type WorkGoOnTarget = SelectedWorkStopTarget & Readonly<{ kind: 'session' }>;
+export type WorkGoOnOutcome = SelectedTargetOutcome<WorkGoOnTarget>;
+/** Why the helper's agent did not start, in the words every Resume control uses. */
+function describeStartFailure(errorDetail: unknown): string {
+    const failure = resolveResumeFailurePresentation({ errorCode: 'resume_failed', errorDetail }, t('session.resumeFailed'));
+    return 'message' in failure ? failure.message : t('session.resumeFailed');
+}
+
+function readGoOnSendOutcome(target: WorkGoOnTarget, result: unknown): WorkGoOnOutcome {
+    const receipt = SessionMessageSendResultV1Schema.safeParse(result);
+    if (!receipt.success) return { target, status: 'unconfirmed', code: 'invalid_action_output' };
+    const sent = receipt.data;
+    if ('startFailure' in sent) return { target, status: 'refused', code: 'resume_failed', reason: describeStartFailure(sent.startFailure) };
+    if (!('code' in sent)) return { target, status: 'done' };
+    if (sent.status === 'outcomeUnknown') return { target, status: 'unconfirmed', code: sent.code };
+    return {
+        target, status: 'refused', code: sent.code,
+        ...(sent.status === 'failed' && sent.code === 'resume_failed' ? { reason: describeStartFailure(sent.errorDetail) } : {}),
+        ...('failureCause' in sent ? { failureCause: sent.failureCause } : {}),
+    };
+}
+
+/** The Home settled this message without a start, so its identity can't be sent again: the next press is a new message. */
+function isClosedMessage(result: unknown): boolean {
+    const sent = SessionMessageSendResultV1Schema.safeParse(result);
+    return sent.success && (sent.data.status === 'failed' || sent.data.status === 'cancelled');
+}
+
+/** The one way a helper that stands still goes on: its message, or its start where no message is owed. */
+async function sendGoOn(
+    target: WorkGoOnTarget, session: ReturnType<typeof createSessionActionTarget>, continuation: WorkStopRecord['continuation'],
+): Promise<Readonly<{ outcome: WorkGoOnOutcome; closed: boolean }>> {
+    let outcome: WorkGoOnOutcome = { target, status: 'unconfirmed', code: 'invalid_action_output' };
+    let closed = false;
+    try {
+        await executeSessionAction({ actionId: SESSION_ACTION_RESUME_ID, target: session, context: { operations: {
+            resumeSession: async sessionId => {
+                const { serverId, expectedAccountId } = target;
+                const actionContext = {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId,
+                } satisfies NonNullable<Parameters<typeof executeAction>[2]>;
+                const response = continuation
+                    ? await createFrontDoorActionExecute(undefined, {
+                        sessionMessageAuthoringInput: () => ({ sessionId, ...continuation }),
+                    })(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, ...continuation }, {
+                        ...actionContext, actionRequestId: continuation.localId,
+                    })
+                    : await executeAction(SESSION_OPEN_ACTION_ID_V1, { sessionId, serverId, intent: 'resume' }, actionContext);
+                if (!response.ok) {
+                    outcome = selectedTargetActionFailure(target, response);
+                    return false;
+                }
+                const receipt = classifyHomeActionOutcome(response);
+                if (receipt.kind === 'approval_pending') outcome = { target, status: 'pending', code: 'approval_request_created' };
+                if (receipt.kind !== 'completed') return false;
+                if (continuation) {
+                    outcome = readGoOnSendOutcome(target, receipt.result);
+                    closed = isClosedMessage(receipt.result);
+                    return outcome.status === 'done';
+                }
+                if (receipt.result && typeof receipt.result === 'object'
+                    && 'status' in receipt.result && receipt.result.status === 'opened') {
+                    outcome = { target, status: 'done' };
+                    return true;
+                }
+                return false;
+            },
+        } } });
+    } catch (error) {
+        outcome = selectedTargetActionFailure(target, parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null));
+    }
+    return { outcome, closed };
+}
+
+/** Why the last Go on did not reach this agent, or null. */
+export function describeGoOnFailure(outcome: WorkGoOnOutcome | undefined): string | null {
+    if (outcome?.status === 'unconfirmed') return t('stepIn.noAnswer');
+    return outcome?.status === 'refused' ? resolveActionExecutionErrorMessage(
+        { code: outcome.code, message: outcome.reason, failureCause: outcome.failureCause },
+        outcome.reason && outcome.reason !== outcome.code ? outcome.reason : t('session.resumeFailed'),
+    ) : null;
+}
+
+/** One agent of a Stop all that never confirmed it. While it is asked again, `asking` holds. */
+export type SilentWorkAgent = Readonly<{ key: string; name: string; sessionId?: string; sinceMs: number; asking: boolean }>;
+
+/** What a Stop all left behind, from its own answers, until everyone of it goes on again. */
+export type WorkStandstill = Readonly<{
+    stoppedAtMs: number;
+    /** The lead and every known helper stand still, so nothing starts until the person says so. */
+    standsStill: boolean;
+    keys: ReadonlySet<string>;
+    stoppedCount: number;
+    silent: readonly SilentWorkAgent[];
+    /** Those a Go on reaches now. */
+    waiting: readonly Readonly<{ key: string; name: string }>[];
+    failures: readonly string[];
+    /** Everything stands still only when every helper is known. */
+    helpers: SessionReportsMembership;
+}>;
+
+/** A helper whose last turn failed and that a new message reaches. `outcome` is of this failure's own Try again. */
+export type FailedWorkHelper = Readonly<{ key: string; outcome?: WorkGoOnOutcome }>;
+
+/** One Try again for one failed turn. */
+type FailedAttempt = Readonly<{ turnId: string | null; localId: string; outcome: WorkGoOnOutcome }>;
+
+export type StoppedWorkHelper = Readonly<{ key: string; stoppedAtMs: number }>;
+
+export type WorkStops = Readonly<{
+    lead: SelectedWorkStopLead | null;
+    /** Whether every helper of the lead is known here. */
+    helpers: SessionReportsMembership;
+    records: ReadonlyMap<string, WorkStopRecord>;
+    stop: (targets: readonly SelectedWorkStopTarget[]) => void;
+    /** Stops the lead with those under it, as one act: `keys` name helpers, the lead is its own. */
+    stopAll: (keys: readonly string[]) => void;
+    /** A Stop all is still being answered. */
+    stoppingAll: boolean;
+    standstill: WorkStandstill | null;
+    retryable: (keys: readonly string[]) => readonly SelectedWorkStopTarget[];
+    retry: (keys: readonly string[]) => void;
+    stoppedHelpers: readonly StoppedWorkHelper[];
+    goOnOutcomes: ReadonlyMap<string, WorkGoOnOutcome>;
+    goOn: (keys: readonly string[]) => Promise<readonly WorkGoOnOutcome[]>;
+    failedHelpers: ReadonlyMap<string, FailedWorkHelper>;
+    /** Goes on with helpers that failed, the way Go on does after a Stop. */
+    tryAgain: (keys: readonly string[]) => Promise<readonly WorkGoOnOutcome[]>;
+}>;
+
+const NO_STOPS: WorkStops = {
+    lead: null, helpers: 'known', records: new Map(), stop: () => {}, stopAll: () => {}, stoppingAll: false, standstill: null, retryable: () => [], retry: () => {},
+    stoppedHelpers: [], goOnOutcomes: new Map(), goOn: async () => [], failedHelpers: new Map(), tryAgain: async () => [],
+};
+const WorkStopsContext = React.createContext<WorkStops>(NO_STOPS);
+const WorkStandstillContext = React.createContext<WorkStandstill | null>(null);
+const executeAction = createFrontDoorActionExecute();
+const RESUME_SETTINGS = ['backendEnabledByTargetKey'] as const;
+
+function readWorkSession(lead: SelectedWorkStopLead, item: WorkItem | undefined) {
+    if (item?.kind !== 'session' || item.open.kind !== 'session') return null;
+    const address = item.changeAddress;
+    if (!address || address.leadSessionId !== lead.sessionId || address.expectedAccountId !== lead.expectedAccountId
+        || address.target.serverId !== lead.serverId || address.target.sessionId !== item.open.sessionId) return null;
+    const state = getStorage().getState();
+    const input = readSessionRelationRecord(state.sessions, item.open.sessionId, lead.serverId, state.sessionListRowsByServerId);
+    return input ? readSessionPresentationControl(input) : null;
+}
+
+/** How the Crew and the chat name this agent. */
+function readWorkAgentName(lead: SelectedWorkStopLead, item: WorkItem): string {
+    const session = readWorkSession(lead, item);
+    return session ? sessionNameInCrew(session, readSessionRolesV1(readSessionOwnerMetadataView(session)), lead.serverId) : item.title;
+}
+
+/** The lead has no row of its own; for a Stop it is one agent like its helpers. */
+function leadWorkItem(lead: SelectedWorkStopLead, status: WorkStatusPresentation, canStop: boolean): WorkItem {
+    const key = readWorkSessionKey(lead.sessionId);
+    const { sessionId, serverId, expectedAccountId } = lead;
+    return {
+        key, kind: 'session', title: t('crews.lead'), agentId: null, facts: [], parentKey: null, level: 0, status, progress: null,
+        open: { kind: 'session', sessionId },
+        changeAddress: { leadSessionId: sessionId, expectedAccountId, target: { serverId, sessionId } },
+        ...(canStop ? { stopAddress: { leadSessionId: sessionId, target: { key, serverId, expectedAccountId, kind: 'session', sessionId } } } : {}),
+    };
+}
+
+export function readWorkSessionActionTarget(lead: SelectedWorkStopLead, item: WorkItem) {
+    const session = readWorkSession(lead, item);
+    return session ? createSessionActionTarget({ session, serverId: lead.serverId }) : null;
+}
+
+/** The Stop by a person its Session keeps until it goes on: what stands here again after a reload. */
+function readStoredStop(lead: SelectedWorkStopLead, item: WorkItem | undefined): WorkStopRecord | null {
+    if (item?.status.state !== 'stopped' || item.open.kind !== 'session') return null;
+    const session = readWorkSession(lead, item);
+    const hold = session ? readSessionExplicitStopV1FromMetadata(readSessionOwnerMetadataView(session)) : null;
+    if (!session || !hold || 'status' in hold || hold.managerSessionId) return null;
+    const { serverId, expectedAccountId } = lead;
+    return {
+        target: { key: item.key, kind: 'session', sessionId: item.open.sessionId, serverId, expectedAccountId }, status: 'done',
+        atMs: hold.requestedAtMs, leadSessionId: lead.sessionId, stopTurnId: session.latestTurnId ?? undefined,
+        continuation: session.latestTurnStatus === 'cancelled' ? { localId: randomUUID(), message: t('stepIn.goOnMessage') } : undefined,
+    };
+}
+
+/** A stopped helper the App holds only by its list name, which says neither who stopped it nor how it goes on. */
+function isStopUnread(lead: SelectedWorkStopLead, item: WorkItem | undefined): boolean {
+    if (item?.status.state !== 'stopped' || item.open.kind !== 'session' || !readWorkSession(lead, item)) return false;
+    const state = getStorage().getState();
+    const input = readSessionRelationRecord(state.sessions, item.open.sessionId, lead.serverId, state.sessionListRowsByServerId);
+    return input !== undefined && 'record' in input && !input.baseSession?.metadata;
+}
+
+function readStoppedHelper(record: WorkStopRecord, lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
+    const target = record.target;
+    if (record.status === 'pending' || record.leadSessionId !== lead.sessionId || target.kind !== 'session'
+        || item?.status.state !== 'stopped' || item.open.kind !== 'session'
+        || target.sessionId !== item.open.sessionId || target.serverId !== lead.serverId
+        || target.expectedAccountId !== lead.expectedAccountId) return null;
+    const current = readWorkSession(lead, item);
+    if (!current || (record.stopTurnId && current.latestTurnId && record.stopTurnId !== current.latestTurnId)) return null;
+    const hold = readSessionExplicitStopV1FromMetadata(readSessionOwnerMetadataView(current));
+    if (hold && ('status' in hold || hold.managerSessionId)) return null;
+    const session = createSessionActionTarget({ session: current, serverId: lead.serverId, resumeCapabilityOptions });
+    return session.canResume && session.isOwnedByCurrentUser && !session.isArchived ? { target, session } : null;
+}
+
+function readFailedHelper(lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
+    if (item?.open.kind !== 'session' || readWorkItemGroupInput(item).lastAttempt !== 'failed') return null;
+    const current = readWorkSession(lead, item);
+    if (!current) return null;
+    const session = createSessionActionTarget({ session: current, serverId: lead.serverId, resumeCapabilityOptions });
+    // A failed turn leaves its agent running, where the message is enough.
+    if (!session.isOwnedByCurrentUser || session.isArchived || !(session.isActive || session.canResume)) return null;
+    const { serverId, expectedAccountId } = lead;
+    const target: WorkGoOnTarget = { key: item.key, kind: 'session', sessionId: item.open.sessionId, serverId, expectedAccountId };
+    return { target, session, turnId: current.latestTurnId ?? null };
+}
+
+/** Asked and not answered yet; a Stop that waits for an approval stands in its row. */
+function isBeingStopped(record: WorkStopRecord | undefined): boolean {
+    return record?.status === 'pending' && record.code !== 'approval_request_created';
+}
+
+/** Confirmed, while its Session still runs with the Stop on it. The Stop goes from the Session once it is started again. */
+function isStillEnding(lead: SelectedWorkStopLead, item: WorkItem | undefined, record: WorkStopRecord | undefined, goOn: WorkGoOnOutcome | undefined): boolean {
+    if (record?.status !== 'done' || isGoingOn(goOn)) return false;
+    const session = readWorkSession(lead, item);
+    return session?.active === true && isSessionHeldByPersonStop(session);
+}
+
+/** Asked to go on, or gone on already: nothing more to press for it. */
+function isGoingOn(outcome: WorkGoOnOutcome | undefined): boolean {
+    return outcome?.status === 'pending' || outcome?.status === 'done';
+}
+
+function hasWorkingHelper(rows: ReadonlyMap<string, WorkItem>, except: ReadonlySet<string>): boolean {
+    return [...rows.values()].some(item => item.kind === 'session' && item.status.bucket === 'working' && !except.has(item.key));
+}
+
+/**
+ * Once every agent of a Stop all has answered or is known not to. An agent that has not is named until it does, also
+ * after the others went on.
+ */
+function readWorkStandstill(input: Readonly<{
+    lead: SelectedWorkStopLead; keys: readonly string[];
+    records: ReadonlyMap<string, WorkStopRecord>; rows: ReadonlyMap<string, WorkItem>;
+    stoppedHelpers: readonly StoppedWorkHelper[]; unread: readonly string[]; goOnOutcomes: ReadonlyMap<string, WorkGoOnOutcome>; helpers: SessionReportsMembership;
+}>): WorkStandstill | null {
+    const { goOnOutcomes, keys, lead, records, rows } = input;
+    const leadKey = readWorkSessionKey(lead.sessionId);
+    const members = keys.flatMap(key => {
+        const record = records.get(key);
+        const item = rows.get(key);
+        return record && item ? [{ key, item, record, view: readWorkStopView(item, record) }] : [];
+    });
+    if (!members.some(({ key }) => key === leadKey)) return null;
+    const silent = members.flatMap(({ key, item, record, view }): SilentWorkAgent[] => {
+        const asking = record.unansweredSinceMs !== undefined && isBeingStopped(record);
+        return view?.kind === 'no_answer' || (view && asking)
+            ? [{ key, name: readWorkAgentName(lead, item), ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}), sinceMs: record.unansweredSinceMs ?? record.atMs, asking }] : [];
+    });
+    if (members.some(({ key, item, record }) => isStillEnding(lead, item, record, goOnOutcomes.get(key))
+        || (isBeingStopped(record) && !silent.some(agent => agent.key === key)))) return null;
+    const leadRecord = records.get(leadKey);
+    const leadGoesOn = goOnOutcomes.get(leadKey)?.status;
+    const standsStill = leadRecord !== undefined && rows.get(leadKey)?.status.state === 'stopped'
+        && leadGoesOn !== 'pending' && leadGoesOn !== 'done'
+        && !hasWorkingHelper(rows, new Set([leadKey, ...silent.map(({ key }) => key)]));
+    const waiting = [...input.stoppedHelpers.map(({ key }) => key), ...input.unread].flatMap(key => {
+        const item = keys.includes(key) ? rows.get(key) : undefined;
+        return item ? [{ key, name: readWorkAgentName(lead, item) }] : [];
+    });
+    if (!standsStill && silent.length === 0 && waiting.length === 0) return null;
+    return {
+        stoppedAtMs: leadRecord ? leadRecord.unansweredSinceMs ?? leadRecord.atMs : Math.min(...members.map(({ record }) => record.atMs)), standsStill, keys: new Set(keys),
+        stoppedCount: members.filter(({ item }) => item.status.state === 'stopped').length,
+        silent, waiting, helpers: input.helpers, failures: [...new Set(waiting.flatMap(({ key }) => describeGoOnFailure(goOnOutcomes.get(key)) ?? []))],
+    };
+}
+
+/** What a stopped helper's agent can do on its computer now, from the owner every Resume control reads. */
+function StoppedHelperResumeFacts(props: Readonly<{
+    itemKey: string; sessionId: string; serverId: string; onFacts: (itemKey: string, facts: ResumeCapabilityOptions) => void;
+}>) {
+    const { itemKey, sessionId, serverId, onFacts } = props;
+    const state = getStorage().getState();
+    const input = readSessionRelationRecord(state.sessions, sessionId, serverId, state.sessionListRowsByServerId);
+    const metadata = input ? readSessionOwnerMetadataView(readSessionPresentationControl(input)) : null;
+    const { resumeCapabilityOptions } = useResumeCapabilityOptions({
+        agentId: resolveAgentIdFromSessionMetadata(metadata) ?? resolveAgentIdFromFlavor(metadata?.flavor ?? null),
+        machineId: useSessionReachableMachineTarget(sessionId, serverId)?.machineId ?? null,
+        serverId, settings: useSettingsValues(RESUME_SETTINGS),
+    });
+    React.useEffect(() => onFacts(itemKey, resumeCapabilityOptions), [itemKey, onFacts, resumeCapabilityOptions]);
+    return null;
+}
+
+/** Every Stop a person asks for in one Session's Work: from a row, its menu, or several at once. */
+export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
+    sessionId?: string;
+    binding?: ServerAccountScopeLifetime;
+    rows: ReadonlyMap<string, WorkItem>;
+    leadStatus?: WorkStatusPresentation | null;
+    helpers?: SessionReportsMembership;
+}>>) {
+    const { binding, helpers = 'known', leadStatus, sessionId } = props;
+    const lead = React.useMemo<SelectedWorkStopLead | null>(() => binding?.isCurrent() && sessionId
+        ? { sessionId, serverId: binding.scope.serverId, expectedAccountId: binding.scope.accountId } : null, [binding, sessionId]);
+    const leadCanStop = useSessionSelector(sessionId ?? '', binding?.scope.serverId,
+        session => session !== null && readSessionCanStop(session));
+    const rows = React.useMemo(() => {
+        const row = lead && leadStatus ? leadWorkItem(lead, leadStatus, leadCanStop) : null;
+        return row ? new Map(props.rows).set(row.key, row) : props.rows;
+    }, [lead, leadCanStop, leadStatus, props.rows]);
+    const [stoppedTogether, setStoppedTogether] = React.useState<readonly string[]>([]);
+    const [ownRecords, setRecords] = React.useState<ReadonlyMap<string, WorkStopRecord>>(NO_STOPS.records);
+    const [goOnOutcomes, setGoOnOutcomes] = React.useState<ReadonlyMap<string, WorkGoOnOutcome>>(NO_STOPS.goOnOutcomes);
+    const [attempts, setAttempts] = React.useState<ReadonlyMap<string, FailedAttempt>>(new Map());
+    const [resumeFacts, setResumeFacts] = React.useState<ReadonlyMap<string, ResumeCapabilityOptions>>(new Map());
+    const onResumeFacts = React.useCallback((key: string, facts: ResumeCapabilityOptions) => {
+        setResumeFacts(previous => previous.get(key) === facts ? previous : new Map(previous).set(key, facts));
+    }, []);
+    const currentRows = React.useRef(rows);
+    currentRows.current = rows;
+    /** Who was known when a Stop all was pressed before all helpers were; null once it reached them all. */
+    const knownAtStopAll = React.useRef<Set<string> | null>(null);
+    const latest = React.useRef(ownRecords);
+    const latestGoOn = React.useRef(goOnOutcomes);
+    const latestAttempts = React.useRef(attempts);
+    const readCurrent = React.useCallback((key: string) => {
+        const row = currentRows.current.get(key);
+        return binding?.isCurrent() && lead && row ? readSelectedWorkStopTarget(row, lead) : null;
+    }, [binding, lead]);
+    /** One line in the lead's chat about what was accepted. The lead itself is no helper of it. */
+    const record = React.useCallback((kind: 'stopped' | 'stopped_all' | 'went_on' | 'went_on_all', keys: readonly string[]) => {
+        if (!binding || !lead) return;
+        const helpers = keys.flatMap(key => {
+            const item = key === readWorkSessionKey(lead.sessionId) ? undefined : currentRows.current.get(key);
+            return item ? [{ name: readWorkAgentName(lead, item), ...(item.open.kind === 'session' ? { sessionId: item.open.sessionId } : {}) }] : [];
+        });
+        if (helpers.length > 0 || kind === 'stopped_all' || kind === 'went_on_all') recordSessionWorkEvent({ lifetime: binding, leadSessionId: lead.sessionId, kind, helpers });
+    }, [binding, lead]);
+    const stop = React.useCallback((targets: readonly SelectedWorkStopTarget[], all?: 'press' | 'late') => {
+        if (!lead) return;
+        const asked = targets.flatMap(target => latest.current.get(target.key)?.status === 'pending'
+            ? [] : resolveCurrentWorkStopTarget(target, readCurrent(target.key)) ?? []);
+        if (asked.length === 0) return;
+        const turns = new Map(asked.flatMap(target => {
+            if (target.kind !== 'session') return [];
+            const session = readWorkSession(lead, currentRows.current.get(target.key));
+            const stopTurnId = session?.latestTurnId ?? undefined;
+            // Keep the text and identity of this Stop's one message across an uncertain reply.
+            const continuation = hasProjectedActiveTurn(session?.latestTurnStatus)
+                ? { localId: randomUUID(), message: t('stepIn.goOnMessage') } : undefined;
+            return [[target.key, { stopTurnId, continuation }]];
+        }));
+        const previousGoOn = new Map(latestGoOn.current);
+        for (const target of asked) previousGoOn.delete(target.key);
+        if (previousGoOn.size !== latestGoOn.current.size) {
+            latestGoOn.current = previousGoOn;
+            setGoOnOutcomes(previousGoOn);
+        }
+        const stopping = executeSelectedWorkStop({
+            targets: asked,
+            onOutcome: outcome => {
+                if (!binding?.isCurrent()) return;
+                const atMs = Date.now();
+                const unansweredSinceMs = latest.current.get(outcome.target.key)?.unansweredSinceMs ?? (outcome.status === 'unconfirmed' ? atMs : undefined);
+                const next = new Map(latest.current);
+                next.set(outcome.target.key, {
+                    ...outcome, ...turns.get(outcome.target.key), atMs, leadSessionId: lead.sessionId,
+                    ...(unansweredSinceMs === undefined || outcome.status === 'done' ? {} : { unansweredSinceMs }),
+                });
+                latest.current = next;
+                setRecords(next);
+            },
+        });
+        fireAndForget(stopping.then(({ outcomes }) => {
+            const stopped = outcomes.filter(outcome => outcome.status === 'done' || (outcome.status === 'pending' && outcome.code !== 'approval_request_created'))
+                .map(({ target }) => target.key);
+            if (stopped.length > 0 && all !== 'late') record(all ? 'stopped_all' : 'stopped', all ? [] : stopped);
+        }), { tag: 'WorkStopsProvider.stop' });
+    }, [binding, lead, readCurrent, record]);
+    // An agent that stands still has answered a Stop whose reply was lost. Its next start is no silence.
+    React.useEffect(() => {
+        const ended = [...latest.current].filter(([key, record]) => record.status === 'unconfirmed' && rows.get(key)?.status.state === 'stopped');
+        if (ended.length === 0) return;
+        const next = new Map(latest.current);
+        for (const [key, record] of ended) next.set(key, { ...record, status: 'done' });
+        latest.current = next;
+        setRecords(next);
+    }, [ownRecords, rows]);
+    const stopAll = (keys: readonly string[]) => {
+        if (!lead) return;
+        const targets = [readWorkSessionKey(lead.sessionId), ...keys].flatMap(key => readCurrent(key) ?? []);
+        setStoppedTogether(targets.map(target => target.key));
+        stop(targets, 'press');
+        knownAtStopAll.current = helpers === 'reading' ? new Set(currentRows.current.keys()) : null;
+    };
+    // The same press reaches each helper that a later page brings in.
+    React.useEffect(() => {
+        const known = knownAtStopAll.current;
+        if (!known) return;
+        const late = [...rows.keys()].flatMap(key => known.has(key) ? [] : readCurrent(key) ?? []);
+        for (const { key } of late) known.add(key);
+        if (helpers !== 'reading') knownAtStopAll.current = null;
+        if (late.length === 0) return;
+        setStoppedTogether(previous => [...previous, ...late.map(({ key }) => key)]);
+        stop(late, 'late');
+    }, [helpers, readCurrent, rows, stop]);
+    // What was answered here comes first; a Stop from before a reload is read from the Session it stopped.
+    const storedStops = lead ? [...rows.values()].flatMap(item => ownRecords.has(item.key) ? [] : readStoredStop(lead, item) ?? []) : [];
+    const records = storedStops.length === 0 ? ownRecords : new Map([...storedStops.map(record => [record.target.key, record] as const), ...ownRecords]);
+    const leadKey = lead ? readWorkSessionKey(lead.sessionId) : null;
+    const standing = [...records.keys()].filter(key => rows.get(key)?.status.state === 'stopped');
+    const unread = lead ? [...rows.values()].flatMap(item => !isGoingOn(goOnOutcomes.get(item.key)) && !isBeingStopped(records.get(item.key))
+        && isStopUnread(lead, item) ? [item.key] : []) : [];
+    // A lead that was stopped alone is its own chat's matter; with all its helpers it is a Stop all.
+    const stoppedKeys = leadKey !== null && standing.includes(leadKey) && standing.length > 1
+        && !hasWorkingHelper(rows, new Set([leadKey]))
+        ? [...new Set([...stoppedTogether, ...standing, ...unread])] : stoppedTogether;
+    const retryable = (keys: readonly string[]) => retrySelectedWorkStopTargets(
+        keys.flatMap(key => latest.current.get(key) ?? []), target => readCurrent(target.key),
+    );
+    const stoppedHelpers = lead ? [...records.values()].flatMap(record => {
+        const key = record.target.key;
+        const outcome = goOnOutcomes.get(key);
+        return !isGoingOn(outcome) && readStoppedHelper(record, lead, rows.get(key), resumeFacts.get(key))
+            ? [{ key, stoppedAtMs: record.atMs }] : [];
+    }) : [];
+    const standstill = lead ? readWorkStandstill({ lead, keys: stoppedKeys, records, rows, stoppedHelpers, unread, goOnOutcomes, helpers }) : null;
+    const stoppingAll = standstill === null && stoppedTogether.some(key => isBeingStopped(records.get(key))
+        || (lead !== null && isStillEnding(lead, rows.get(key), records.get(key), goOnOutcomes.get(key))));
+    const goOn = async (keys: readonly string[]) => {
+        if (!binding?.isCurrent() || !lead) return [];
+        if (leadKey !== null && keys.includes(leadKey)) knownAtStopAll.current = null;
+        const publish = (record: WorkStopRecord, outcome: WorkGoOnOutcome) => {
+            if (!binding.isCurrent() || latest.current.get(outcome.target.key) !== record) return;
+            latestGoOn.current = new Map(latestGoOn.current).set(outcome.target.key, outcome);
+            setGoOnOutcomes(latestGoOn.current);
+        };
+        // Whoever does not go on stays named here, also when the Stop was read from before a reload.
+        if (leadKey !== null && keys.includes(leadKey)) setStoppedTogether(stoppedKeys);
+        const missed: string[] = [];
+        // A helper stopped here may be held only by its list name by the time of this press: it is read first, too.
+        const toRead = keys.flatMap(key => {
+            const item = currentRows.current.get(key);
+            return !isGoingOn(latestGoOn.current.get(key)) && item?.open.kind === 'session' && isStopUnread(lead, item)
+                ? [{ key, item, target: { key, kind: 'session' as const, sessionId: item.open.sessionId, serverId: lead.serverId, expectedAccountId: lead.expectedAccountId } }] : [];
+        });
+        const settleReads = (outcomeOf: (read: typeof toRead[number]) => WorkGoOnOutcome | null) => {
+            const next = new Map(latestGoOn.current);
+            for (const read of toRead) {
+                const outcome = outcomeOf(read);
+                if (outcome) next.set(read.key, outcome); else next.delete(read.key);
+            }
+            latestGoOn.current = next;
+            setGoOnOutcomes(next);
+        };
+        if (toRead.length > 0) {
+            settleReads(({ target }) => ({ target, status: 'pending' }));
+            await Promise.allSettled(toRead.map(({ target }) =>
+                sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId: target.serverId, hydrateMessages: false })));
+            if (!binding.isCurrent()) return [];
+            settleReads(({ key, item, target }) => {
+                if (!isStopUnread(lead, item)) return null;
+                missed.push(key);
+                return { target, status: 'unconfirmed', code: 'session_unreadable' };
+            });
+        }
+        const outcomes = await Promise.all([...new Set(keys)].flatMap(key => {
+            if (!latest.current.has(key)) {
+                const stored = readStoredStop(lead, currentRows.current.get(key));
+                if (stored) {
+                    latest.current = new Map(latest.current).set(key, stored);
+                    setRecords(latest.current);
+                }
+            }
+            const record = latest.current.get(key);
+            const previous = latestGoOn.current.get(key);
+            if (!record || isGoingOn(previous) || missed.includes(key)) return [];
+            const helper = readStoppedHelper(record, lead, currentRows.current.get(key), resumeFacts.get(key));
+            if (!helper) {
+                missed.push(key);
+                // What the button was drawn from no longer holds: said here, so a press is never without an answer.
+                if (record.target.kind === 'session') publish(record, { target: { ...record.target, kind: 'session' }, status: 'refused', code: 'resume_failed' });
+                return [];
+            }
+            const { target, session } = helper;
+            publish(record, { target, status: 'pending' });
+            return [(async (): Promise<WorkGoOnOutcome> => {
+                const { outcome, closed } = await sendGoOn(target, session, record.continuation);
+                publish(record, outcome);
+                if (closed && record.continuation && latest.current.get(key) === record) {
+                    latest.current = new Map(latest.current).set(key, {
+                        ...record, continuation: { ...record.continuation, localId: randomUUID() },
+                    });
+                    setRecords(latest.current);
+                }
+                return outcome;
+            })()];
+        }));
+        const wentOn = outcomes.filter(({ status }) => status === 'done').map(({ target }) => target.key);
+        if (wentOn.includes(readWorkSessionKey(lead.sessionId))) {
+            // Everybody but those that never confirmed the Stop, or that did not start.
+            record('went_on_all', [...new Set([...(standstill?.silent.map(({ key }) => key) ?? []), ...missed, ...outcomes.filter(({ status }) => status !== 'done').map(({ target }) => target.key)])]);
+        } else record('went_on', wentOn);
+        return outcomes;
+    };
+    const failedHelpers = lead ? new Map([...rows.values()].flatMap(item => {
+        const failed = readFailedHelper(lead, item, resumeFacts.get(item.key));
+        const attempt = attempts.get(item.key);
+        return failed ? [[item.key, { key: item.key, ...(attempt?.turnId === failed.turnId ? { outcome: attempt.outcome } : {}) }] as const] : [];
+    })) : NO_STOPS.failedHelpers;
+    const tryAgain = async (keys: readonly string[]) => {
+        if (!binding?.isCurrent() || !lead) return [];
+        const wentOn: string[] = [];
+        const outcomes = await Promise.all([...new Set(keys)].map(async key => {
+            const failed = readFailedHelper(lead, currentRows.current.get(key), resumeFacts.get(key));
+            if (!failed) return [];
+            const { target, session, turnId } = failed;
+            const previous = latestAttempts.current.get(key);
+            const same = previous?.turnId === turnId ? previous : undefined;
+            if (same?.outcome.status === 'pending' || same?.outcome.status === 'done') return [same.outcome];
+            // One failure is answered by one message, also when its first reply was lost.
+            const localId = same?.localId ?? randomUUID();
+            const publish = (outcome: WorkGoOnOutcome, nextId = localId) => {
+                if (!binding.isCurrent()) return;
+                latestAttempts.current = new Map(latestAttempts.current).set(key, { turnId, localId: nextId, outcome });
+                setAttempts(latestAttempts.current);
+            };
+            publish({ target, status: 'pending' });
+            const { outcome, closed } = await sendGoOn(target, session, { localId, message: t('stepIn.goOnMessage') });
+            publish(outcome, closed ? randomUUID() : localId);
+            if (outcome.status === 'done') wentOn.push(key);
+            return [outcome];
+        }));
+        record('went_on', wentOn);
+        return outcomes.flat();
+    };
+    return (
+        <WorkStopsContext.Provider value={{ lead, helpers, records, stop, stopAll, stoppingAll, standstill, retryable, retry: keys => stop(retryable(keys)), stoppedHelpers, goOnOutcomes, goOn, failedHelpers, tryAgain }}>
+            {lead ? [...records.values()].map(({ status, target }) => status !== 'pending' && target.kind === 'session'
+                && rows.get(target.key)?.status.state === 'stopped' ? (
+                    <StoppedHelperResumeFacts key={target.key} itemKey={target.key} sessionId={target.sessionId} serverId={lead.serverId} onFacts={onResumeFacts} />
+                ) : null) : null}
+            {lead ? [...rows.values()].map(item => item.open.kind === 'session' && readWorkItemGroupInput(item).lastAttempt === 'failed' ? (
+                <StoppedHelperResumeFacts key={`failed:${item.key}`} itemKey={item.key} sessionId={item.open.sessionId} serverId={lead.serverId} onFacts={onResumeFacts} />
+            ) : null) : null}
+            <WorkStandstillContext.Provider value={standstill}>
+                {props.children}
+            </WorkStandstillContext.Provider>
+        </WorkStopsContext.Provider>
+    );
+}
+
+export function useWorkStandstill(): WorkStandstill | null {
+    return React.useContext(WorkStandstillContext);
+}
+
+export function useWorkStops(): WorkStops {
+    return React.useContext(WorkStopsContext);
+}

@@ -1,6 +1,6 @@
 import type { ReachRulesV1 } from './reachRuleV1.js';
 import { resolveReachV1, type ReachDecisionV1 } from './resolveReachV1.js';
-import { resolveSkillReachV1 } from '../prompts/library/skills/firstPartySkillsV1.js';
+import { resolveSkillReachV1 } from '../prompts/library/skills/firstPartySkillReachV1.js';
 import type { FeatureId } from '../features/catalog.js';
 
 export type ReachProjectionV1 = readonly Readonly<{ machineId: string; agents: readonly Readonly<{ agentId: string } & ReachDecisionV1>[] }>[];

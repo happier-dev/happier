@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { gscServiceRef } from '@happier-dev/plugins-seo/identity';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
-import { GSC_OAUTH_TOKEN_URL } from '@/app/growth/gscOAuth';
+import { GSC_OAUTH_SCOPE, GSC_OAUTH_TOKEN_URL } from '@/app/growth/gscOAuth';
+import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { registerGscOAuthRoutes } from './registerGscOAuthRoutes';
 
@@ -39,3 +42,53 @@ it('stops the held Google exchange when the caller leaves', async () => {
         await vi.waitFor(() => expect(googleSignal?.aborted).toBe(true));
     });
 });
+
+it.each([HAPPIER_CLOUD_ORIGIN, 'https://api-alpha.happier.dev'])(
+    'keeps Google OAuth grants at the owner’s Home when the deployment is %s', async cloud => {
+        const client = { clientId: 'home-web', clientSecret: 'test-only' };
+        const { id } = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const google = vi.fn(async () => Response.json({
+            access_token: 'google-access', token_type: 'Bearer', expires_in: 3600,
+            scope: GSC_OAUTH_SCOPE, refresh_token: 'google-refresh',
+        }));
+        vi.stubGlobal('fetch', google);
+        const grants = [
+            { kind: 'authorizationCode', code: 'google-code', verifier: 'test-verifier', redirectUri: 'https://own.example/return' },
+            { kind: 'refreshToken', refreshToken: 'retained-refresh' },
+        ];
+        const env = { HAPPIER_GSC_OAUTH_WEB_CLIENT: JSON.stringify(client) };
+        const exchange = async (expected: 'accepted' | 'refused') =>
+            await withAuthenticatedTestApp(registerGscOAuthRoutes, async app => {
+                for (const grant of grants) {
+                    const response = await app.inject({
+                        method: 'POST', url: '/v1/connect/qualified/oauth/token', headers: { 'x-test-user-id': id },
+                        payload: { service: gscServiceRef, modeId: 'oauth', clientId: client.clientId, grant },
+                    });
+                    if (expected === 'accepted') {
+                        expect(response.statusCode).toBe(200);
+                        expect(response.json()).toMatchObject({ accessToken: 'google-access', refreshToken: 'google-refresh' });
+                    } else {
+                        expect.soft(response.statusCode).toBe(503);
+                        expect.soft(response.json()).toEqual({ error: 'broker_operation_unavailable' });
+                    }
+                }
+            });
+        for (const broker of [undefined, 'https://broker.example.test']) {
+            harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: 'https://own.example',
+                HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: broker });
+            await exchange('accepted');
+        }
+        expect(google).toHaveBeenCalledTimes(4);
+        google.mockClear();
+
+        harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: 'https://own.example',
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://broker.example.test',
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: 'configured-Broker-token' });
+        await exchange('refused');
+        expect(google).not.toHaveBeenCalled();
+
+        harness.resetEnv({ ...env, HAPPIER_CANONICAL_SERVER_URL: cloud });
+        await exchange('refused');
+        expect(google).not.toHaveBeenCalled();
+    },
+);

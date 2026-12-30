@@ -7,6 +7,7 @@ import { LINEAR_ACTIONS, LINEAR_PLUGIN_ID } from './contracts.js';
 import { LINEAR_AUTOMATION_EVENT_REF, LINEAR_AUTOMATION_SOURCE_CONTRACT_VERSION,
   LINEAR_AUTOMATION_WEBHOOK_ID, LinearAutomationSourceConfigSchema, LinearWebhookIssueSchema,
   normalizeLinearWebhookAutomationEvent, readLinearWebhookTriggerKind } from './automationEvents.js';
+import { linearEntryRef } from './source.js';
 
 const ignored = { kind: 'settled', disposition: 'ignored' } as const;
 // The SDK's observation builder must produce evidence or exit before admission.
@@ -71,6 +72,8 @@ export async function receiveLinearAutomationWebhook(raw: unknown,
         return { occurrenceId: input.delivery.providerDeliveryId, occurredAt: normalized.occurredAt,
           observationReceivedAt: input.delivery.receivedAtMs, observedDelta: 0,
           payload: { issue: normalized.issue, actor: normalized.actor,
+            ...(eventKind === 'issueAssigned'
+              ? { reviewTarget: { entryRef: linearEntryRef(normalized.issue.id), assignment: true as const } } : {}),
             ...(normalized.commentBody ? { commentBody: normalized.commentBody } : {}) } };
       },
     }, context, input.endpoint.webhookEndpointId);

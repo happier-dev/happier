@@ -4,6 +4,7 @@ export {
     PluginUiOpenExpressionPickerRequestV1Schema,
     PluginUiOpenPageMachinePickerRequestV1Schema,
     PluginUiPageBackRequestV1Schema,
+    PluginUiProposeAnswerRequestV1Schema,
     PluginUiQuickReactionsRequestV1Schema,
     PluginUiQuickReactionsResultV1Schema,
     type PluginUiQuickReactionsRequestV1,
@@ -16,6 +17,7 @@ export {
     type PluginUiOpenExpressionPickerRequestV1,
     type PluginUiOpenPageMachinePickerRequestV1,
     type PluginUiPageBackRequestV1,
+    type PluginUiProposeAnswerRequestV1,
     type PluginUiSuggestExpressionsRequestV1,
     type PluginUiSuggestExpressionsResultV1,
     type PluginUiResolveExpressionRequestV1,
@@ -26,8 +28,13 @@ export {
   PLUGIN_UI_HOST_API_VERSIONS_V1,
   isPluginUiHostMethodSupportedInVersionV1,
   PLUGIN_UI_HOST_API_COMPATIBLE_RANGE_V1,
+  PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
+  PLUGIN_UI_HOST_API_HOSTED_BASELINE_RANGE_V1,
+  PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
+  PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1,
   PLUGIN_UI_HOST_API_VERSION_V1,
   PLUGIN_UI_HOST_METHODS_V1,
+  PLUGIN_UI_INSTALLED_HOST_METHODS_V1,
   PLUGIN_UI_HOST_SUBSCRIPTION_METHODS_V1,
   PLUGIN_UI_HOST_TRANSPORT_OPERATIONS_V1,
   PluginUiHostApiRequestMethodV1Schema,
@@ -38,12 +45,18 @@ export {
   type PluginUiHostSubscriptionMethodV1,
   type PluginUiHostTransportOperationV1,
 } from './hostApiDefinition.js';
-export { resolvePluginUiHostApiVersionV1 } from './hostApi.js';
+export { isPluginUiHostApiNegotiatedVersionV1, resolvePluginUiHostApiVersionV1 } from './hostApiVersion.js';
 export { projectPluginUiRenderContextForHostApiVersionV1 } from './hostApiPresentation.js';
 export { PluginUiSetPageNavigationRequestV1Schema } from './pageNavigation.js';
 export type { PluginUiPageNavigationV1, PluginUiPageNavigationItemV1, PluginUiPageNavigationProjectionV1 } from './pageNavigation.js';
 export * from './storedImage.js';
-export { PluginUiSetUnsavedChangesRequestV1Schema } from './hostApiRequests.js';
+export {
+  PluginUiHostedFileHeadPressV1Schema,
+  PluginUiSetHeadRequestV1Schema,
+  PluginUiSetUnsavedChangesRequestV1Schema,
+  type PluginUiHostedFileHeadV1,
+  type PluginUiHostedFileHeadPressV1,
+} from './hostApiRequests.js';
 export { PluginUiOpenSideChatRequestV1Schema, type PluginUiOpenSideChatRequestV1 } from './hostApiRequests.js';
 export type { PluginUiOpenSurfaceRequestV1, PluginUiNewSessionActionDefaultV1, PluginUiMountedActionReferenceV1 } from './hostApiRequests.js';
 export * from './entityDragDrop.js';

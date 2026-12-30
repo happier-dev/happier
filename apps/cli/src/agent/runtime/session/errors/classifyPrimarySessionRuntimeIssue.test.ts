@@ -244,15 +244,20 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
     },
   );
 
-  it.each([new Error('PRIVATE_PREPARATION_DETAILS'), new StructuredInputComposerAttachmentUnavailableError()])(
-    'keeps a failed host preparation out of Provider outage classification', (error) => {
+  it.each([
+    ['preparation_pending', new Error('PRIVATE_PREPARATION_DETAILS')],
+    // Nothing in this Session can open the attachment, so waiting doesn't help.
+    ['attachment_unavailable', new StructuredInputComposerAttachmentUnavailableError()],
+  ] as const)(
+    'keeps a failed host preparation out of Provider outage classification (%s)', (code, error) => {
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex',
         error, preparingPrompt: true, occurredAt: 100 });
-      expect(issue).toMatchObject({ code: 'preparation_pending', source: 'dependency_failure' });
+      expect(issue).toMatchObject({ code, source: 'dependency_failure' });
       expect(issue.sanitizedPreview).toMatch(/prompt.*prepared/iu);
       expect(JSON.stringify(issue)).not.toContain('PRIVATE_');
       const published = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex',
-        error: { code: issue.code, details: { v: 1, source: issue.source } }, occurredAt: 100 });
+        error: { code: issue.code, details: { v: 1, source: issue.source,
+          ...(issue.failureCause ? { failureCause: issue.failureCause } : {}) } }, occurredAt: 100 });
       expect(published).toEqual(issue);
     },
   );
@@ -394,7 +399,7 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       details: { v: 1, source: 'auth_error' } };
     const native = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', error: diagnostic, occurredAt: 100 });
     expect(native).toMatchObject({ code: diagnostic.code, source: 'auth_error',
-      sanitizedPreview: 'Sign in to Codex or choose a Codex account.' });
+      sanitizedPreview: 'Sign in to Codex or choose an account for Codex.' });
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
       error: Object.assign(new Error('PRIVATE_UPSTREAM_BODY'), { diagnostic }) })).toEqual(native);
     expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', occurredAt: 100,
@@ -763,6 +768,27 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       },
     });
     expect(issue.usageLimit?.connectedService).toBeUndefined();
+  });
+
+  it.each([
+    { label: 'hidden usage limit', status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota' } },
+      line: 'Usage limit reached' },
+    { label: 'visible usage limit', status: 429, body: { error: { type: 'insufficient_quota', code: 'insufficient_quota',
+      message: 'Your API credit is exhausted.' } }, line: 'Usage limit reached: Your API credit is exhausted.' },
+  ])('publishes the human sentence for an OpenCode $label', async ({ status, body, line }) => {
+    const { buildOpenCodeProviderErrorIssue, projectOpenCodeRuntimeIssueDiagnostic } = await import('../../../../../../../packages/plugins/opencode/src/agent/runtime/server/openCodeRuntimeEvents');
+    const { readNativeFailureReason } = await import('@/api/session/client/transport/mutations/projectRuntimeIssueForServer');
+    const responseBody = JSON.stringify(body);
+    const nativeIssue = buildOpenCodeProviderErrorIssue({ code: 'opencode_provider_error', occurredAt: 1_000,
+      error: { name: 'APIError', data: { statusCode: status,
+        message: `Provider request failed with HTTP ${status}: ${responseBody}`, responseBody } },
+    });
+    const issue = classifyPrimarySessionRuntimeIssue({
+      provider: 'opencode', cause: 'session_error', occurredAt: 1_000, error: projectOpenCodeRuntimeIssueDiagnostic(nativeIssue),
+    });
+    const published = projectRuntimeIssueForServer(issue);
+    expect(published).toMatchObject({ source: 'usage_limit', usageLimit: { limitCategory: 'usage_limit' } });
+    expect(readNativeFailureReason(issue, published)?.line ?? published.sanitizedPreview).toBe(line);
   });
 
   it.each([[null, 'manual'], ['pool-a', 'switch_account']] as const)(

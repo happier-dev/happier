@@ -1,3 +1,4 @@
+import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,9 +14,115 @@ import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalConte
 import { connectSessionToolScript } from '@/cli/commands/toolsSessionMcp';
 import type { ScriptToolConnection } from './runCodeModeBroker';
 import { extractCodeModeToolReferences } from './extractCodeModeToolReferences';
+import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { resolveWorkflowCodeResultContract } from '@happier-dev/protocol/workflows/workflowResultFieldsV1';
+import { WorkflowDefinitionV1Schema, type WorkflowResultContract } from '@happier-dev/protocol/workflows/workflowV1';
+import { validateWorkflowDefinition } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { runWorkflowCodeStep } from './runWorkflowCodeStep';
 
+function parseCodeDefinition(code: string, output?: WorkflowResultContract) {
+  return WorkflowDefinitionV1Schema.parse({
+    version: 1, inputs: [], defaults: {},
+    blocks: [{ kind: 'code', id: 'check', code, input: [], output }],
+  });
+}
+
+const noToolsConnection: ScriptToolConnection = {
+  execute: async () => ({ ok: true, result: null }),
+  close: () => undefined,
+};
+
 describe('runWorkflowCodeStep', () => {
+  it.each<{
+    name: string;
+    schema: PluginJsonSchemaV2;
+    value: Parameters<typeof validateExecutionRunProfileResult>[0];
+    path: string;
+  }>([
+    { name: 'a string root', schema: { type: 'string' }, value: 'ready', path: '' },
+    { name: 'an array root', schema: { type: 'array', items: { type: 'integer' } }, value: [1], path: '' },
+    { name: 'a string constant root', schema: { const: 'ready' }, value: 'ready', path: '' },
+    {
+      name: 'the previously rejected explicit reserved type',
+      schema: { type: 'object', properties: { outcome: { type: 'boolean' } } },
+      value: { outcome: true }, path: '/properties/outcome',
+    },
+    {
+      name: 'a required Boolean outcome enumeration',
+      schema: { type: 'object', required: ['outcome'], properties: { outcome: { enum: [true, false] } } },
+      value: { outcome: true }, path: '/properties/outcome',
+    },
+    {
+      name: 'a required numeric summary constant',
+      schema: { type: 'object', required: ['summary'], properties: { summary: { const: 1 } } },
+      value: { summary: 1 }, path: '/properties/summary',
+    },
+    {
+      name: 'a required summary with only numeric or Boolean alternatives',
+      schema: { type: 'object', required: ['summary'], properties: { summary: { anyOf: [{ type: 'number' }, { type: 'boolean' }] } } },
+      value: { summary: false }, path: '/properties/summary',
+    },
+  ])('refuses $name at workflow validation', async ({ schema, value, path }) => {
+    const code = `return ${JSON.stringify(value)};`;
+    const output = { kind: 'json', schema } as const;
+    expect(validateExecutionRunProfileResult(value, output).ok).toBe(true);
+    await expect(runWorkflowCodeStep({ code, placement: 'machine', connection: noToolsConnection }))
+      .resolves.toMatchObject({ ok: false, errorCode: 'invalid_code_step_output' });
+    expect(validateWorkflowDefinition(parseCodeDefinition(code, output)).issues).toContainEqual(expect.objectContaining({
+      code: 'invalid_result_contract', path: `/blocks/0/output/schema${path}`,
+    }));
+  });
+
+  it.each<{
+    name: string;
+    output?: WorkflowResultContract;
+    value: Record<string, string | number | boolean | null>;
+  }>([
+    { name: 'omitted output', value: { ready: true } },
+    { name: 'legacy Text output', output: { kind: 'text' }, value: { ready: true } },
+    { name: 'Decision output', output: { kind: 'decision', decisions: ['continue', 'stop'] }, value: { decision: 'continue' } },
+    {
+      name: 'an object alternative and a mixed enum with a viable decision',
+      output: { kind: 'json', schema: { anyOf: [
+        { type: 'string' },
+        {
+          type: 'object',
+          required: ['decision', 'fingerprint', 'summary'],
+          properties: {
+            decision: { enum: [true, 'continue'] },
+            outcome: { enum: [true, false] },
+            fingerprint: { type: 'integer' },
+            summary: { anyOf: [{ type: 'number' }, { type: 'null' }] },
+          },
+        },
+      ] } },
+      value: { decision: 'continue', fingerprint: 1, summary: null, ready: true },
+    },
+  ])('accepts $name through the Code worker and declared result contract', async ({ output, value }) => {
+    const code = `return ${JSON.stringify(value)};`;
+    const definition = parseCodeDefinition(code, output);
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    const block = definition.blocks[0];
+    if (block?.kind !== 'code') throw new Error('Expected parsed Code step');
+    const result = await runWorkflowCodeStep({ code: block.code, placement: 'machine', connection: noToolsConnection });
+    expect(result).toMatchObject({ ok: true, output: value });
+    if (!result.ok) throw new Error(result.error);
+    expect(validateExecutionRunProfileResult(StrictJsonValueSchema.parse(result.output), resolveWorkflowCodeResultContract(block).effective))
+      .toEqual({ ok: true, value });
+  });
+
+  it('can finish with a duration longer than the platform timer limit', async () => {
+    const result = await runWorkflowCodeStep({
+      code: 'return { complete: true };',
+      placement: 'machine',
+      connection: { execute: async () => ({ ok: true, result: null }), close: () => undefined },
+      timeoutMs: 25 * 24 * 60 * 60 * 1000,
+    });
+    expect(result).toMatchObject({ ok: true, output: { complete: true } });
+  });
+
   it.runIf(process.platform === 'linux')(
     'transforms upstream JSON and invokes happier.* + mcp.* through the canonical broker and approval handler',
     async () => {
@@ -189,8 +296,38 @@ describe('runWorkflowCodeStep', () => {
     expect(result).toMatchObject({
       ok: false,
       errorCode: 'code_step_timeout',
+      failureCause: {
+        phase: 'workflow.code.timeout',
+        errorClass: 'Error',
+        errorCode: 'code_step_timeout',
+        nativeErrorReason: 'before_possible_reply',
+      },
     });
     expect(elapsedMs).toBeLessThan(5_000);
+  });
+
+  it.each([
+    { tool: 'session.status.get', call: 'happier.session.status.get({})', beforePossibleReply: true },
+    { tool: 'session.user_action.answer', call: 'happier.session.user_action.answer({})', beforePossibleReply: false },
+    { tool: 'reply', call: 'mcp.external.reply({})', beforePossibleReply: false },
+  ])('reports whether the timeout preceded a possible reply after $call', async ({ tool, call, beforePossibleReply }) => {
+    const result = await runWorkflowCodeStep({
+      code: `await ${call}; while (true) {}`,
+      placement: 'machine',
+      connection: { execute: async () => ({ ok: true, result: null }), close: vi.fn() },
+      timeoutMs: 1_000,
+    });
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'code_step_timeout',
+      calls: [{ operation: 'call', tool, ok: true }],
+      failureCause: { phase: 'workflow.code.timeout', errorClass: 'Error', errorCode: 'code_step_timeout' },
+    });
+    if (result.ok) throw new Error('Expected the Code worker to time out');
+    const cause = ActionFailureCauseV1Schema.parse(result.failureCause);
+    expect('nativeErrorReason' in cause ? cause.nativeErrorReason : undefined)
+      .toBe(beforePossibleReply ? 'before_possible_reply' : undefined);
   });
 
   it.each([
@@ -365,6 +502,26 @@ describe('runWorkflowCodeStep', () => {
     ]);
   });
 
+  it('does not report a runtime probe failure from an already running Code worker', async () => {
+    const result = await runWorkflowCodeStep({
+      code: `
+        throw Object.assign(new Error('worker started'), {
+          code: 'provider_unavailable',
+          failureCause: {
+            phase: 'workflow.code.runtime_probe', errorClass: 'Error',
+            errorCode: 'provider_unavailable', httpStatus: null,
+          },
+        });
+      `,
+      placement: 'machine',
+      connection: { execute: vi.fn(), close: vi.fn() },
+      timeoutMs: 10_000,
+    });
+
+    expect(result).toMatchObject({ ok: false, error: 'worker started' });
+    expect(result).not.toHaveProperty('failureCause.phase', 'workflow.code.runtime_probe');
+  });
+
   it('D1-R7: launches the shipped SEA-compatible absolute .cjs worker script instead of inline -e', async () => {
     const connection: ScriptToolConnection = { execute: vi.fn(), close: vi.fn() };
     const result = await runWorkflowCodeStep({
@@ -420,8 +577,12 @@ describe('runWorkflowCodeStep', () => {
     };
     const result = await runWorkflowCodeStep({
       code: `
+        process.stdout.write('{"stage":"check","count":1}\\n');
         const { spawnSync } = process.getBuiltinModule('node:child_process');
-        const child = spawnSync(process.execPath, ['-e', 'process.stdout.write("progress without newline")'], {
+        const child = spawnSync(process.execPath, ['-e', \`
+          process.stdout.write('{"type":"error","code":"E_CHECK","message":"diagnostic"}\\\\n');
+          process.stdout.write('progress without newline');
+        \`], {
           stdio: ['ignore', 'inherit', 'inherit'],
         });
         if (child.status !== 0) throw child.error ?? new Error('Progress subprocess failed');
@@ -436,7 +597,9 @@ describe('runWorkflowCodeStep', () => {
     expect(result).toMatchObject({
       ok: true,
       output: { outcome: 'continue', summary: 'ran-in-sandbox' },
-      logs: 'progress without newline\n',
+      logs: '{"stage":"check","count":1}\n'
+        + '{"type":"error","code":"E_CHECK","message":"diagnostic"}\n'
+        + 'progress without newline\n',
     });
   });
 

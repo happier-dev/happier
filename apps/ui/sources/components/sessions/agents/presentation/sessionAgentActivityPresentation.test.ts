@@ -101,7 +101,7 @@ describe('resolveSessionAgentActivityPresentation', () => {
             entry: entry({ status: 'waiting', attentionKinds: ['user_action'] }),
         });
 
-        expect(presentation.attention).toMatchObject({ label: 'Needs your answer', variant: 'attention' });
+        expect(presentation.attention).toMatchObject({ label: 'Waits for your answer', variant: 'attention' });
     });
 
     it('shows one concise label for both kinds while naming both to a screen reader', () => {

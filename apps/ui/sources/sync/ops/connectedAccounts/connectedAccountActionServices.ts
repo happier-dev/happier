@@ -8,6 +8,7 @@ export type UiConnectedAccountActionServicesInput = Readonly<{
     pluginId: string;
     actionId?: string;
     actionInput?: unknown;
+    sessionId?: string;
     connectedAccountPurposeBinding?: ConnectedAccountInvocationPurposeBinding;
     occurrenceId: string;
     accountLifetime: ActiveServerAccountScopeLifetime;
@@ -16,7 +17,7 @@ export type UiConnectedAccountActionServicesInput = Readonly<{
     registerRawForRedaction(value: string): void;
 }>;
 
-type UiConnectedAccountActionServices = Required<Pick<ConnectedAccountsService, 'resolveSelection'>> & Pick<
+type UiConnectedAccountActionServices = Required<Pick<ConnectedAccountsService, 'resolveSelection' | 'runBrokerOperation'>> & Pick<
     ConnectedAccountsService,
     'getBinding' | 'materialize' | 'listAccounts' | 'materializeListedAccount'
 >;
@@ -52,6 +53,9 @@ export function createUiConnectedAccountActionServices(
         },
         async getBinding(purpose, options) {
             return (await loadImpl()).getBinding(purpose, options);
+        },
+        async runBrokerOperation(request, options) {
+            return (await loadImpl()).runBrokerOperation(request, options);
         },
         async materialize(purpose, request, options) {
             return (await loadImpl()).materialize(purpose, request, options);

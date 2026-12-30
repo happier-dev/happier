@@ -17,8 +17,12 @@ export type DoctorRuntimeInventory = Readonly<{
   credentials: Awaited<ReturnType<typeof readStoredCredentials>>;
   daemonStatus: Awaited<ReturnType<typeof readDaemonStatusSnapshot>> | undefined;
   installations: Awaited<ReturnType<typeof readDoctorInstallations>>;
-  services: Awaited<ReturnType<typeof readDoctorServices>>;
-  warnings: Awaited<ReturnType<typeof readDoctorWarnings>>;
+  services: Awaited<ReturnType<typeof readDoctorServices>>['snapshot'];
+  warnings: Awaited<ReturnType<typeof readDoctorWarnings>>['warnings'];
+  serviceEntries?: Readonly<{
+    inventory: Awaited<ReturnType<typeof readDoctorServices>>['entries'];
+    repair: Awaited<ReturnType<typeof readDoctorWarnings>>['repairServices'];
+  }>;
   localRelays: Awaited<ReturnType<typeof readDoctorRelays>>;
   resourceVitals?: DoctorSnapshotResourceVitals;
 }>;
@@ -39,7 +43,7 @@ export async function readDoctorRuntimeInventory(): Promise<DoctorRuntimeInvento
     readDoctorRelays().catch(() => ({ relays: [] })),
   ]);
 
-  const [warnings, rawResourceVitals] = await Promise.all([
+  const [{ warnings, repairServices }, rawResourceVitals] = await Promise.all([
     readDoctorWarnings({
       ...(daemonStatus ? { daemonStatus } : {}),
       runtimeProvenance: resolveAuthoritativePackagedRuntimeProjectRoot({ moduleUrl: import.meta.url })?.provenance,
@@ -56,7 +60,8 @@ export async function readDoctorRuntimeInventory(): Promise<DoctorRuntimeInvento
     credentials,
     daemonStatus,
     installations,
-    services,
+    services: services.snapshot,
+    serviceEntries: { inventory: services.entries, repair: repairServices },
     warnings,
     localRelays,
     ...(resourceVitals?.success ? { resourceVitals: resourceVitals.data } : {}),

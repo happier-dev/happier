@@ -19,32 +19,38 @@ import { configuration } from '@/configuration';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { answerLatestTurnInputsRead, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset } from './continueSessionAfterUsageLimitReset';
+import { continueAccountQualifiedSessionAfterUsageLimitReset, continueSessionAfterUsageLimitReset, continueSingleAccountUsageLimitReset } from './continueSessionAfterUsageLimitReset';
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createSessionConnectedServiceRuntimeAuthRefreshHandler } from '../sessionRuntimeAuthRefresh';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
 import { readQualifiedConnectedAccountCredentialIdentity, readQualifiedConnectedAccountCredentialMaterial } from '../qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { reportConnectedServiceRuntimeAuthFailureToDaemon } from '../runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
-import { classifySelectedConnectedServiceRuntimeFailure } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { classifySelectedConnectedServiceRuntimeFailure, sanitizeConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { createNativeAgentSessionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClaudeRuntimeAuthIdentity } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/requestIdentity';
 import { classifyClaudeConnectedServiceRuntimeAuthFailure } from '../../../../../../packages/plugins/claude/src/agent/auth/services/runtime/failure';
+import { createPiAgentRuntime } from '../../../../../../packages/plugins/pi/src/agent/runtime/engine';
+import { hostBoundaries } from '../../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
+import { PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID } from '../../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth/purposes';
+import { PI_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../../../../../packages/plugins/pi/src/agent/auth/services/requestAuth';
 import type { ConnectedServiceRuntimeFailureClassification } from '../runtimeAuth/types';
 import { createConnectedServiceContinuationMessageDispatcher } from './createConnectedServiceContinuationMessageDispatcher';
 import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from '../runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { resolveRoutedUsageLimitRecoveryResumePromptMode } from '@/session/usageLimitRecoveryControls/resolveRoutedUsageLimitRecoveryResumePromptMode';
 import { createConnectedServiceContinuationHandler, resolveConnectedServiceContinuationInterruptionForSwitch } from './switchRecovery';
 import { USAGE_LIMIT_CONTINUATION_RESUME_PROMPT } from './continuationResumePrompt';
 
 // HTTP is the process boundary. Keep issue validation, continuation identity,
 // Session authoring, envelopes and ordinary Pending transport real.
-const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
+const http = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn(), patch: vi.fn() }));
 vi.mock('axios', async importOriginal => {
   const axios = await importOriginal<typeof import('axios')>();
   return { ...axios, default: Object.assign(axios.default, http) };
@@ -364,12 +370,263 @@ describe('continueSessionAfterUsageLimitReset', () => {
     http.post.mockResolvedValue({ status: 200, data: { didWrite: true, terminal: false } });
   });
 
+  it('resumes once at reset after Pi reports a terminal ChatGPT limit on one connected account', async () => {
+    const directory = await createTempDir('happier-pi-single-account-reset-');
+    const pi = hostBoundaries();
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const piServiceId = 'happier.agent.codex/openai-codex';
+    const profileId = 'account-1';
+    const credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const localId = 'pi-request';
+    const turnId = 'native-turn-accepted';
+    pi.getBinding.mockImplementation(async purpose => purpose === PI_OPENAI_CODEX_REQUEST_AUTH_PURPOSE_ID
+      ? { purpose, service, account: { service, accountId: profileId }, target: { kind: 'account', displayName: 'Primary' } } : null);
+
+    const { rawSession } = fixture({ latestTurnId: turnId, latestTurnStatus: 'in_progress', lastRuntimeIssue: null },
+      [createTurnInputFixture({ localId })]);
+    const metadata = { machineId: 'this-machine', connectedServices: { v: 2, bindingsByServiceId: {
+      [piServiceId]: { source: 'connected', selection: 'profile', profileId },
+    } } };
+    rawSession.metadata = JSON.stringify(metadata);
+    let nowMs = Date.now();
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => ({ status: 'not_group_selection' }),
+      continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+        intent, ...context, credentials, machineId: 'this-machine', scheduler, nowMs: () => nowMs,
+        readAccount: async () => ({ providerAccountId: null, credentialRevision }),
+        readActiveBinding: () => undefined,
+      }),
+    });
+    let runtime: AgentSessionRuntime | undefined;
+    try {
+      runtime = await createPiAgentRuntime().sessions.open({
+        kind: 'create', sessionId, cwd: directory,
+        launchEnvironment: { values: { PI_CODING_AGENT_DIR: directory,
+          [PI_REQUEST_AUTH_CAPABILITY_PATH_ENV]: join(directory, 'capability.json') }, unset: [] },
+        configuration: {
+          mode: { value: null, updatedAtMs: 0 },
+          model: { value: 'openai-codex/gpt-5.5', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {},
+        },
+      }, pi.context);
+      const events: AgentSessionRuntimeEvent[] = [];
+      runtime.watch(event => events.push(event));
+      await expect(runtime.send({ inputIds: [localId], input: { text: 'Do the work' },
+        delivery: { kind: 'newTurn', turnId } })).resolves.toMatchObject({ status: 'admitted' });
+
+      // Replay Pi's native process records. The refusal is first visible at message_start.
+      const refusal = { role: 'assistant', provider: 'openai-codex', model: 'gpt-5.5',
+        stopReason: 'error', content: [],
+        errorMessage: 'You have hit your ChatGPT usage limit (plus plan). Try again in ~3 min.' };
+      await pi.emit({ type: 'agent_start' });
+      await pi.emit({ type: 'turn_start' });
+      await pi.emit({ type: 'message_start', message: refusal });
+      await pi.emit({ type: 'message_end', message: refusal });
+      await pi.emit({ type: 'turn_end', message: refusal, toolResults: [] });
+      await pi.emit({ type: 'agent_end', messages: [refusal] });
+      await pi.emit({ type: 'agent_settled' });
+      const failure = events.find(event => event.kind === 'turn-failed');
+      if (!failure) throw new Error('Expected the terminal Pi turn failure');
+      expect(failure.turnId).toBe(turnId);
+      const failedIssue = classifyPrimarySessionRuntimeIssue({ provider: 'pi', cause: 'session_error',
+        error: failure.diagnostic, occurredAt: failure.emittedAtMs, agentTurnId: failure.agentTurnId });
+      expect(failedIssue).toMatchObject({ code: 'usage_limit',
+        usageLimit: { connectedService: { serviceId: piServiceId } } });
+      const classified = classifySelectedConnectedServiceRuntimeFailure(failure.diagnostic,
+        [{ kind: 'profile', serviceId: piServiceId, profileId, credentialRevision }], [piServiceId]);
+      if (!classified || !classified.resetsAtMs) throw new Error('Expected the selected account reset');
+      const resetAtMs = classified.resetsAtMs;
+      nowMs = failure.emittedAtMs;
+      rawSession.latestTurnStatus = 'failed';
+      rawSession.lastRuntimeIssue = failedIssue;
+      const classification = { ...classified, runtimeIssueFingerprint: buildUsageLimitIssueFingerprint(failedIssue) };
+      await reportConnectedServiceRuntimeAuthFailureToDaemon({
+        sessionId, classification, inputLocalId: localId,
+        notify: async report => {
+          const accepted = sanitizeConnectedServiceRuntimeFailureClassification(report.classification);
+          if (!accepted) throw new Error('Expected the daemon to read the classified failure');
+          await scheduler.beginClassifiedFailure({ sessionId, classification: accepted, reportId: report.reportId,
+            inputLocalId: report.inputLocalId });
+          const intent = scheduler.readForSession(sessionId)[0]!;
+          await scheduler.settleResultByKey({ sessionId, serviceId: piServiceId, profileId, groupId: null,
+            expectedAttemptId: intent.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetAtMs,
+            result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } } });
+          return { ok: true };
+        },
+      });
+      const waiting = scheduler.readForSession(sessionId)[0]!;
+      expect(waiting).toMatchObject({ status: 'waiting', nextRetryAtMs: expect.any(Number), lastError: 'awaiting_limit_reset' });
+      rawSession.metadata = JSON.stringify({ ...metadata,
+        sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(waiting) });
+      expect(http.post).not.toHaveBeenCalled();
+
+      nowMs = waiting.nextRetryAtMs!;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(scheduler.readForSession(sessionId)[0]?.status).toBe('resumed_awaiting_proof');
+      expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
+        expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }), expect.anything());
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(http.post).toHaveBeenCalledOnce();
+    } finally {
+      scheduler.dispose();
+      await runtime?.dispose();
+      await removeTempDir(directory);
+    }
+  });
+
+  it.each(['before acceptance', 'after acceptance'] as const)(
+    'follows the same single account reset for an input refused %s', async refusal => {
+    const beforeAcceptance = refusal === 'before acceptance';
+    const { rawSession, metadata } = fixture(beforeAcceptance
+      ? { latestTurnId: null, latestTurnStatus: null, lastRuntimeIssue: null }
+      : { latestTurnId: 'interrupted-turn' });
+    const originalLocalId = 'failed-input';
+    const classification: ConnectedServiceRuntimeFailureClassification = {
+      kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+      resetsAtMs: 200, retryAfterMs: null, quotaScope: 'account', providerLimitId: null,
+      action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+      sourceProviderAccountId: 'quota-subject',
+      ...(beforeAcceptance
+        ? { rejectedInput: { localId: originalLocalId, occurredAt: 100 } }
+        : { runtimeIssueFingerprint: 'usage-limit:claude:interrupted-turn:100:200' }),
+    };
+    let now = 110;
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async () => ({ status: 'waiting' }),
+      continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+        intent, ...context, credentials, machineId: 'this-machine', scheduler, nowMs: () => now,
+        readAccount: async () => ({ providerAccountId: 'quota-subject', credentialRevision: null }),
+        readActiveBinding: () => undefined,
+      }),
+    });
+    try {
+      await scheduler.beginClassifiedFailure({ sessionId, classification, inputLocalId: originalLocalId,
+        reportId: 'failed-input:100', usageLimitContinuation: !beforeAcceptance });
+      const intent = scheduler.readForSession(sessionId)[0]!;
+      expect(intent.inputContinuations).toHaveLength(1);
+      await scheduler.settleResultByKey({
+        sessionId, serviceId, profileId: classification.profileId, groupId: null,
+        expectedAttemptId: intent.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: 200,
+        result: { status: 'recovery_action_required', action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+      });
+      Object.assign(metadata.sessionUsageLimitRecoveryV1, {
+        issueFingerprint: classification.runtimeIssueFingerprint ?? intent.attemptId, runtimeAuthRecoveryAttemptId: intent.attemptId,
+      });
+      rawSession.metadata = JSON.stringify(metadata);
+      http.patch.mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } });
+      now = 250;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      if (beforeAcceptance) {
+        expect(http.post).not.toHaveBeenCalled();
+        expect(http.patch).toHaveBeenCalledWith(
+          expect.stringContaining(`/v2/sessions/${sessionId}/pending/${originalLocalId}/action`),
+          { expectedQuotaRefusalAtMs: 100, requestedAction: { v: 1, kind: 'enqueue' } }, expect.anything(),
+        );
+      } else {
+        expect(http.post).toHaveBeenCalledOnce();
+        expect(http.patch).not.toHaveBeenCalled();
+      }
+      const acceptedLocalId = beforeAcceptance ? originalLocalId : http.post.mock.calls[0]?.[1]?.localId;
+      expect(acceptedLocalId).toEqual(expect.any(String));
+      expect(scheduler.readForSession(sessionId)[0]).toMatchObject({ status: 'resumed_awaiting_proof',
+        inputContinuations: [{ localId: acceptedLocalId }] });
+    } finally { scheduler.dispose(); }
+  });
+
+  it.each([
+    { lateByMs: 3_000, firstAnswer: 'cannot_check', resultStatus: 'not_group_selection' },
+    { lateByMs: 20_000, firstAnswer: 'unavailable', resultStatus: 'recovery_action_required' },
+  ] as const)('releases the same refused input once when the account frees late ($lateByMs ms)', async ({
+    lateByMs, firstAnswer, resultStatus,
+  }) => {
+    const resetAtMs = 100_000;
+    const localId = 'refused-input';
+    const { rawSession, metadata } = fixture({ latestTurnId: null, latestTurnStatus: null, lastRuntimeIssue: null });
+    let nowMs = resetAtMs - 2_000;
+    const providerAttempts: number[] = [];
+    const quotaChecks: number[] = [];
+    const providerReadyAtMs = resetAtMs + 4 * lateByMs;
+    const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
+      nowMs: () => nowMs,
+      recover: async () => ({ status: 'not_group_selection' }),
+      continueAfterUsageLimitReset: (intent, context) => continueSingleAccountUsageLimitReset({
+        intent, ...context, credentials, machineId: 'this-machine', scheduler, nowMs: () => nowMs,
+        readAccount: async () => ({ providerAccountId: 'quota-subject', credentialRevision: null }),
+        readActiveBinding: () => undefined,
+        checkAccount: async () => {
+          quotaChecks.push(nowMs);
+          if (quotaChecks.length === 1) return firstAnswer;
+          return nowMs < providerReadyAtMs ? 'waiting' : 'ready';
+        },
+      }),
+    });
+    const reportRefusal = async (occurredAt: number) => {
+      const classification: ConnectedServiceRuntimeFailureClassification = {
+        kind: 'usage_limit', limitCategory: 'usage_limit', serviceId, profileId: 'account-1', groupId: null,
+        resetsAtMs: resetAtMs, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
+        action: null, planType: null, rateLimits: null, source: 'structured_provider_error',
+        sourceProviderAccountId: 'quota-subject', rejectedInput: { localId, occurredAt },
+      };
+      const attempt = await scheduler.beginClassifiedFailure({ sessionId, classification, inputLocalId: localId,
+        reportId: `${localId}:${occurredAt}`, usageLimitContinuation: false });
+      expect(attempt.status).toBe('scheduled');
+      const waiting = await scheduler.settleResultByKey({ sessionId, serviceId, profileId: classification.profileId, groupId: null,
+        expectedAttemptId: attempt.attemptId, classificationFailureKind: 'usage_limit', classificationResetsAtMs: resetAtMs,
+        result: resultStatus === 'not_group_selection' ? { status: resultStatus }
+          : { status: resultStatus, action: { kind: 'profile_action_required', reason: 'usage_limit' } },
+      });
+      if (!waiting) throw new Error('Expected the new refusal to schedule a quota wait');
+      rawSession.metadata = JSON.stringify({ ...metadata,
+        sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(waiting),
+      });
+    };
+    http.patch.mockImplementation(async () => {
+      providerAttempts.push(nowMs);
+      return { status: 200, data: { ok: true, didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } };
+    });
+    try {
+      await reportRefusal(nowMs);
+      expect(scheduler.readForSession(sessionId)[0]?.nextRetryAtMs).toBe(resetAtMs);
+      nowMs = resetAtMs;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(providerAttempts).toEqual([resetAtMs]);
+
+      nowMs = resetAtMs + lateByMs;
+      await reportRefusal(nowMs);
+      const nextLookAtMs = resetAtMs + 2 * lateByMs;
+      expect(scheduler.readForSession(sessionId)[0]?.nextRetryAtMs).toBe(nextLookAtMs);
+      const readInputContinuation = () => scheduler.readInputContinuation({
+        sessionId, inputLocalId: localId, failureOccurredAt: resetAtMs + lateByMs, signal: AbortSignal.timeout(1_000),
+      });
+      await expect(readInputContinuation()).resolves.toEqual({ kind: 'waiting' });
+
+      nowMs = nextLookAtMs;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      expect(providerAttempts).toEqual([resetAtMs]);
+      expect(scheduler.readForSession(sessionId)[0]?.nextRetryAtMs).toBe(providerReadyAtMs);
+
+      nowMs = providerReadyAtMs;
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      await scheduler.wake({ sessionId, reason: 'timer' });
+      await expect(readInputContinuation()).resolves.toEqual({ kind: 'continued', localId });
+      expect(quotaChecks).toEqual([resetAtMs, nextLookAtMs, providerReadyAtMs]);
+      expect(providerAttempts).toEqual([resetAtMs, providerReadyAtMs]);
+      expect(http.patch).toHaveBeenLastCalledWith(
+        expect.stringContaining(`/v2/sessions/${sessionId}/pending/${localId}/action`),
+        { expectedQuotaRefusalAtMs: resetAtMs + lateByMs, requestedAction: { v: 1, kind: 'enqueue' } }, expect.anything(),
+      );
+      expect(http.post).not.toHaveBeenCalled();
+    } finally { scheduler.dispose(); }
+  });
+
   it.each([true, false])('admits an ordinary send-now continuation with active projection=%s', async (active) => {
     const input = fixture({ active });
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
       expect.objectContaining({ localId: expect.stringMatching(/^connected-service-continuation:/),
-        deliveryMode: 'continuation_if_no_queued_user_input', requestedAction: { v: 1, kind: 'send_now' },
+        requestedAction: { v: 1, kind: 'send_now' },
         content: { t: 'plain', v: expect.objectContaining({ role: 'user', content: {
           type: 'text', text: 'Usage limits are lifted. Continue where you left off.',
         } }) },
@@ -514,15 +771,33 @@ describe('continueSessionAfterUsageLimitReset', () => {
       expect(admitted).not.toHaveBeenCalled();
     });
 
-    it('leaves another person\u2019s turn to the message already waiting', async () => {
-      const input = fixture({}, [storedInput(guestAccountId)]);
+    it.each(['reset', 'manual'] as const)('admits another person\u2019s continuation before the message already waiting (%s)', async route => {
+      const stopped = admittedInput(guestAccountId, 'plan', sharedModes);
+      const input = fixture({}, [stopped]);
       const read = http.get.getMockImplementation()!;
       http.get.mockImplementation(async (url: string) => url.endsWith('/pending')
-        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued' }] } } : read(url));
-      http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
-      expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
-      expect(admitted).not.toHaveBeenCalled();
-      expect(postedModes()).toEqual(['queued_user_input_only']);
+        ? { status: 200, data: { pending: [{ localId: 'newer', status: 'queued', requestedAction: { v: 1, kind: 'enqueue' } }] } } : read(url));
+
+      if (route === 'reset') {
+        expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'continued' });
+      } else {
+        const switched = createConnectedServiceContinuationHandler({
+          credentials, resumePromptMode: 'standard', resolveInterruption: () => 'none',
+        });
+        expect(await switched({ sessionId, attemptId: 'by-hand', action: 'restart_requested',
+          switchReason: 'manual', endedWait: recovery })).toMatchObject({ status: 'enqueued' });
+      }
+      expect(admitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId, requestedAction: { v: 1, kind: 'send_now' },
+        localId: expect.stringMatching(/^connected-service-continuation:/),
+      }), expect.anything());
+      const { record } = sentOn();
+      expect(readSessionInputRequest(record.meta, 'stored')).toMatchObject({
+        actionRequestAttributionV1: { requester: { accountId: guestAccountId }, requestRef: stopped.localId },
+        permission: { requestedPermissionCeiling: 'plan' },
+      });
+      // Only the priority continuation was admitted. The existing message was never started or rewritten.
+      expect(http.post).not.toHaveBeenCalled();
     });
 
     it('continues another person\u2019s turn in their name while the queued message waits for helpers', async () => {
@@ -655,24 +930,130 @@ describe('continueSessionAfterUsageLimitReset', () => {
       resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input,
         interruptedSessionId: sessionId }),
     })({ sessionId, attemptId: 'by-hand', action, switchReason: 'manual', ...(endedWait ? { endedWait } : {}) });
-    const prompts = () => http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.content.v.content.text]);
+    const prompts = () => http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.requestedAction, body.content.v.content.text]);
     fixture({ active: action === 'hot_applied' });
     await switched();
     expect(prompts()).toEqual([]);
     await switched(recovery);
-    expect(prompts()).toEqual([['continuation_if_no_queued_user_input', 'Continue where you left off']]);
+    expect(prompts()).toEqual([[undefined, { v: 1, kind: 'send_now' }, 'Continue where you left off']]);
     http.post.mockClear();
     await switched({ ...recovery, resumePromptMode: 'custom' });
-    expect(prompts()).toEqual([['continuation_if_no_queued_user_input', 'Pick up the work']]);
+    expect(prompts()).toEqual([[undefined, { v: 1, kind: 'send_now' }, 'Pick up the work']]);
     http.post.mockClear();
     await switched({ ...recovery, resumePromptMode: 'off' });
     expect(postedModes()).toEqual(['queued_user_input_only']);
     http.post.mockClear();
-    for (const moved of [{ archivedAt: 1 }, { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'in_progress' as const }]) {
+    const { metadata } = fixture();
+    const cancelled = { metadata: JSON.stringify({ ...metadata,
+      sessionUsageLimitRecoveryV1: { ...recovery, status: 'cancelled', nextCheckAtMs: null } }) };
+    for (const moved of [cancelled, { archivedAt: 1 }, { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'in_progress' as const }]) {
       fixture(moved);
       await switched(recovery).catch(() => undefined);
     }
     expect(prompts()).toEqual([]);
+  });
+
+  describe.each([true, false])('after the sign-in that ended its Turn (still running: %s)', active => {
+    const selection = (binding: ConnectedServiceBindingsV2['bindingsByServiceId'][string]): ConnectedServiceBindingsV2 =>
+      ({ v: 2, bindingsByServiceId: { [serviceId]: binding } });
+    const ownAccount = selection({ source: 'connected', selection: 'profile', profileId: 'account-1' });
+    const signedOut = (groupId: string | null = null, profileId: string | null = 'account-1'): SessionRuntimeIssueV1 => ({
+      ...issue, code: 'provider_endpoint_auth_required', source: 'auth_error',
+      usageLimit: { ...issue.usageLimit!, resetAtMs: null, connectedService: { serviceId, profileId, groupId } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
+    });
+    const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
+      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off' } = {}) => {
+      http.post.mockClear();
+      const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
+      fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
+      await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: null, resumePromptMode,
+        resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input, interruptedSessionId: sessionId }),
+      })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
+      return http.post.mock.calls.map(([, body]) => body);
+    };
+    const pool = selection({ source: 'connected', selection: 'group', groupId: 'pool-1' });
+
+    it('goes on once, with the account itself and with the pool it came from', async () => {
+      const [sent, ...more] = await signInAgain();
+      expect(more).toEqual([]);
+      expect(sent).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
+        // Home adds nothing when a newer message already waits there.
+        deliveryMode: 'continuation_if_no_queued_user_input',
+        content: { v: { content: { text: 'Continue where you left off' } } } });
+      // A second press, another tab, or a computer that restarted in between offers the same message.
+      expect((await signInAgain()).map(body => body.localId)).toEqual([sent.localId]);
+      expect(await signInAgain({ lastRuntimeIssue: signedOut('pool-1') }, pool)).toHaveLength(1);
+      // An Agent whose Turn names no account: it ran on the one the Session had.
+      for (const unnamed of [{ ...signedOut(), usageLimit: undefined }, signedOut(null, null)]) {
+        expect(await signInAgain({ lastRuntimeIssue: unnamed })).toHaveLength(1);
+      }
+      // Codex says that its sign-in ran out or couldn't be renewed; the person does the same about it.
+      for (const failureReason of ['auth_expired', 'refresh_failed'] as const) {
+        expect(await signInAgain({ lastRuntimeIssue: { ...signedOut(), failureCause: { phase: 'authentication', failureReason } } })).toHaveLength(1);
+      }
+    });
+
+    it('goes on again when the same account is refused in a later Turn', async () => {
+      const [first] = await signInAgain();
+      const [second, ...more] = await signInAgain({ latestTurnId: 'later-failed-turn' });
+      expect(more).toEqual([]);
+      expect(second.localId).not.toBe(first.localId);
+      expect((await signInAgain({ latestTurnId: 'later-failed-turn' })).map(body => body.localId)).toEqual([second.localId]);
+    });
+
+    it('leaves the start to a message that already waits, with Continue switched on', async () => {
+      const waiting = ['my-own-message'];
+      http.post.mockImplementation(async (_url: string, body: { localId: string; deliveryMode?: string }) => {
+        // Home's own rule for a continuation while a person's message waits.
+        const suppressed = body.deliveryMode === 'continuation_if_no_queued_user_input' && waiting.length > 0;
+        if (!suppressed) waiting.push(body.localId);
+        return { status: 200, data: { didWrite: !suppressed, terminal: false, ...(suppressed ? { suppressed: true } : {}) } };
+      });
+      await signInAgain();
+      expect(waiting).toEqual(['my-own-message']);
+      waiting.pop();
+      const [sent] = await signInAgain();
+      expect(waiting).toEqual([sent.localId]);
+    });
+
+    it('only lets waiting messages go when the person switched the Continue message off', async () => {
+      expect((await signInAgain({}, ownAccount, { resumePromptMode: 'off' })).map(body => body.deliveryMode)).toEqual(['queued_user_input_only']);
+    });
+
+    it('starts nothing that this very sign-in did not interrupt', async () => {
+      const stopped = JSON.stringify({ ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined,
+        sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 120 } });
+      for (const changed of [
+        { metadata: stopped }, { archivedAt: 1 }, { lastRuntimeIssue: issue }, { lastRuntimeIssue: null },
+        { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'cancelled' as const }, { latestTurnStatus: 'in_progress' as const },
+      ]) expect(await signInAgain(changed), JSON.stringify(changed)).toEqual([]);
+      // The refusal of another account, a lent one (named or not), another service, and no act of the person.
+      expect(await signInAgain({}, selection({ source: 'connected', selection: 'profile', profileId: 'account-2' }))).toEqual([]);
+      expect(await signInAgain({ lastRuntimeIssue: signedOut('pool-2') }, pool)).toEqual([]);
+      const lent: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'team_resource', resourceId: 'lent', deliveryMode: 'brokered' } } };
+      expect(await signInAgain({ lastRuntimeIssue: signedOut(null, null) }, lent)).toEqual([]);
+      expect(await signInAgain({ lastRuntimeIssue: { ...signedOut(), usageLimit: undefined } }, lent)).toEqual([]);
+      expect(await signInAgain({}, ownAccount, { service: 'happier.agent.codex/openai-codex' })).toEqual([]);
+      expect(await signInAgain({}, ownAccount, { switchReason: 'automatic_runtime_failure' })).toEqual([]);
+    });
+  });
+
+  it('uses the same Pending identity for a reset and a concurrent manual switch', async () => {
+    const input = fixture();
+    expect(await continueSessionAfterUsageLimitReset({ ...input, readiness: 'provider_ready' }))
+      .toEqual({ status: 'continued' });
+    const automatic = http.post.mock.calls[0]?.[1];
+    expect(automatic).toMatchObject({ localId: expect.any(String) });
+    input.rawSession.metadata = JSON.stringify({ ...input.metadata, connectedServices: {
+      v: 2, bindingsByServiceId: { [serviceId]: { source: 'connected', selection: 'profile', profileId: 'account-2' } },
+    } });
+    const switched = createConnectedServiceContinuationHandler({
+      credentials, resumePromptMode: 'standard', resolveInterruption: () => 'none',
+    });
+    await switched({ sessionId, attemptId: 'by-hand', action: 'restart_requested', switchReason: 'manual', endedWait: recovery });
+    expect(http.post.mock.calls[1]?.[1]).toMatchObject({ localId: automatic.localId });
   });
 
   it('uses the requested prompt mode when a switch ends a wait', async () => {
@@ -707,7 +1088,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     })).toEqual({ status: 'continued' });
     expect(http.post).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(`/v2/sessions/${sessionId}/pending`),
-      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' }, deliveryMode: 'continuation_if_no_queued_user_input' }),
+      expect.objectContaining({ requestedAction: { v: 1, kind: 'send_now' } }),
       expect.anything(),
     );
   });
@@ -905,7 +1286,8 @@ describe('continueSessionAfterUsageLimitReset', () => {
       input.rawSession.metadata = JSON.stringify(input.metadata);
       now = 250;
       await scheduler.wake({ sessionId, reason: 'timer' });
-      expect(postedModes()).toEqual(goesOn ? ['continuation_if_no_queued_user_input'] : []);
+      expect(http.post.mock.calls.map(([, body]) => [body.deliveryMode, body.requestedAction]))
+        .toEqual(goesOn ? [[undefined, { v: 1, kind: 'send_now' }]] : []);
       expect(scheduler.readForSession(sessionId).some(intent => intent.status === 'resumed_awaiting_proof')).toBe(goesOn);
     } finally { scheduler.dispose(); }
   });
@@ -1015,7 +1397,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
     expect(http.post.mock.calls[1]?.[1]).toEqual(http.post.mock.calls[0]?.[1]);
   });
 
-  it('honors atomic Pending suppression when user input is queued', async () => {
+  it('honors Home suppression when the failed turn is cancelled during Pending admission', async () => {
     const input = fixture();
     http.post.mockResolvedValue({ status: 200, data: { didWrite: false, terminal: false, suppressed: true } });
     expect(await continueSessionAfterUsageLimitReset(input)).toEqual({ status: 'suppressed' });
@@ -1047,9 +1429,27 @@ describe('continueSessionAfterUsageLimitReset', () => {
       ['the message may join the helpers\u2019 work', helpersWork, [queued('steer_if_active')], 'after_runtime_idle'],
       ['the Session is stopped', { ...helpersWork, active: false }, [queued('enqueue')], 'after_runtime_idle'],
       ['nothing is queued', helpersWork, [], 'after_runtime_idle'],
-    ] as const)('leaves the start to the Home when %s', async (_case, session, pending, pendingQueueDeliveryTiming) => {
-      await continueSessionAfterUsageLimitReset({ ...withQueue(session, pending), pendingQueueDeliveryTiming });
-      expect(postedModes()).toEqual(['continuation_if_no_queued_user_input']);
+    ] as const)('asks Home for the continuation first and leaves any queued message in place when %s', async (_case, session, pending, pendingQueueDeliveryTiming) => {
+      const input = withQueue(session, pending);
+      // A conditional continuation would lose to the queued row at Home. The
+      // exact send-now asks Home to start only the continuation, leaving the row under its existing policy.
+      http.post.mockImplementation(async (_url, body) => {
+        const suppressed = pending.length > 0 && body.deliveryMode !== undefined;
+        return { status: 200, data: { didWrite: !suppressed, terminal: false, suppressed } };
+      });
+      expect(await continueSessionAfterUsageLimitReset({ ...input, pendingQueueDeliveryTiming })).toEqual({ status: 'continued' });
+      expect(http.post).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('/pending'),
+        expect.objectContaining({
+          localId: expect.stringMatching(/^connected-service-continuation:/),
+          requestedAction: { v: 1, kind: 'send_now' },
+          content: { t: 'plain', v: expect.objectContaining({
+            role: 'user', content: { type: 'text', text: USAGE_LIMIT_CONTINUATION_RESUME_PROMPT },
+          }) },
+        }),
+        expect.anything(),
+      );
+      expect(postedModes()).toEqual([undefined]);
     });
 
     it('goes on after an account switch, too', async () => {

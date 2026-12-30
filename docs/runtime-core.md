@@ -116,6 +116,12 @@ returns the Session it already made before any of these checks. The guard return
 the existing typed refusal before vendor dispatch for a stricter ceiling,
 mediated approval requirements, or a Machine policy that excludes YOLO.
 
+In 0.3 development, the Broker verifies a signed Send press before Home accepts
+the input into Pending. Home retains the resulting admission reference with the
+queued input. When the input reaches dispatch, the Broker claims the same
+operation record for the exact accepted input. A press that expires while
+waiting in Pending can still be dispatched.
+
 Native skill changes use the strict `catalog-changed` Session runtime event with
 `catalog: 'skills'`. The host publishes a content-free observation token in
 `agentState.nativeCatalogChangesV1.skills`. The existing Session catalog reader
@@ -202,6 +208,12 @@ persistence and native-provider limits belong to those boundary owners. Run
 markers retain the result's byte size as a nonnegative safe integer independently
 of its content size.
 
+A finite Review can attach `reviewProgress` to an existing `run-progress` event.
+The live Run header and Session update expose the latest positions as
+`{ kind: 'slice', phase: 'start' | 'done', index, total }` for Clawpatch or
+`{ kind: 'scan', index, total }` for DeepSec. These producer-reported counts
+carry no paths or log text. The controller keeps the snapshot for the active Run.
+
 In 0.3 development, a native finite Run or conversation send that throws a
 typed `PluginError` publishes its code, message, details, cause and remediation
 through the existing terminal diagnostic. The finite Run's fallback mapper
@@ -221,6 +233,11 @@ tool result. The development transport and plugin declarations have no tool-call
 watchdog budget; initialization, idle and prompt-completion waits retain their
 existing owners and cancellation behavior.
 
+In 0.3 development, stopping a turn records an unconfirmed outcome for a generic
+helper launched in that turn whose terminal result is still missing. A launch
+acknowledgment leaves the helper pending. The Agent's terminal result settles
+the same card, including when it arrives after Stop.
+
 ACP `session/prompt` provider errors, including JSON-RPC internal errors (`-32603`)
 and Gemini's HTTP-shaped codes (`400`, `429`), settle a failed turn even when
 generation produced no assistant output. JSON-RPC invalid-request, method-not-found
@@ -234,11 +251,11 @@ An ACP Agent may project an exact native error emitted as assistant text through
 `sessionUpdates.projectOutputDiagnostic`. The host applies that Agent-owned codec
 once to the final assistant segment at terminal completion, validates its existing
 diagnostic carrier and publishes a failed Session turn or finite Run. Copilot's
-`projectOutputFailureNotice` codec combines the exact native HTTP error wording
-with ACP message provenance. The host consumes the candidate as a failure notice
-when it is the entire final assistant segment of an `end_turn`, so authentication
-failures and exhausted throttling do not appear in the answer. Tagged model
-answers continue through the assistant output path.
+`projectOutputFailureNotice` codec recognizes an untagged ACP chunk that starts
+with `Error: `. The host consumes it as a failure notice when it is the entire
+final assistant segment of an `end_turn`. Authentication and provider limit
+notices keep their specific recovery guidance. Copilot tags model answers
+with message IDs, including answers that start with `Error: `.
 Antigravity uses it for the exact Gemini invalid-API-key response returned the same way.
 Ordinary prose, quoted errors and code examples remain assistant content. This
 executable development-source contract requires matching SDK, host and plugin
@@ -400,6 +417,10 @@ other surveyed ACP Agents gain no idle capability merely by sharing usage or
 transcript readers. Finite Execution Runs have no persistent Session idle flow.
 
 The canonical compaction event projector folds lifecycle events into one row.
+ACP definitions can identify a provider-marked internal assistant update via
+`sessionUpdates.isInternalAssistantUpdate`. The host skips it before tracking
+the turn's answer or emitting transcript traffic. The compaction lifecycle
+uses its own events and keeps its existing transcript row.
 The shared attention classifier makes only idle-origin compaction quiet across
 plain and encrypted Sessions: no unread, meaningful list activity, foreground
 turn or ready/push notification. Measured before/after counts remain optional;
@@ -754,8 +775,10 @@ native connection retry policy. An app-server `error`, including one with
 or proven process loss releases ownership and publishes the typed failure.
 
 In 0.3 development, an Agent's correlated retry notification adds bounded
-`retry` evidence to `turn-progress`: a positive attempt count and a closed reason,
-never native error prose. The host turn lifecycle alone projects the current
+`retry` evidence to `turn-progress` with a closed reason, an attempt count when
+available, and `nextRetryAtMs` when the Agent supplies the next retry time in
+absolute Unix milliseconds. The payload excludes native error prose. The host
+turn lifecycle alone projects the current
 `retrying` phase through registered `runtime.turnProgress` into shared-only
 `sessionTurnProgressV1` metadata, so owners and shared editors read the same fact.
 Repeated evidence does not republish unchanged phase state. Matching foreground
@@ -764,7 +787,9 @@ turn-id observation alone is not recovery. This is visibility, not a retry budge
 or a new turn-settlement authority. Agents without a concrete retry signal do not
 manufacture one. The existing activity/phase presenter owns visible copy: “Can’t
 reach” with the Agent's name for `connection_failed` and `server_error`, “Trying
-again” for the rest.
+again” for the rest. The App displays “Trying again in …” while a supplied
+deadline is in the future, using the server-aligned clock. Reopening uses the
+persisted deadline, and expiry restores the ordinary label.
 
 ACP Agents can supply retry evidence through a Session update or the current
 turn's extension context. FX reports live recovery through
@@ -1299,9 +1324,20 @@ eligibility. No second question, queue, handler writer or escalation timer is ad
 
 In 0.3 development source, the daemon's planned-restart activity gate also reads
 child work from the Session's live Execution Run manager. A retained idle Run
-does not prevent replacement; an active child turn defers the signal. The execution
-registry's existing change notifications wake that wait. The daemon lifetime or
-Connected Account deferral owner cancels it before a late signal can escape.
+allows replacement. An active child turn defers the signal, and the execution
+registry's existing change notifications wake that wait. Once the planned
+restart holds input admission, the retiring host can still deliver steering
+or interrupt input to a working Run. Fresh input to a resting Run waits at
+Home until admission reopens or the new host takes it. The daemon's Run list
+also treats a claim or handover in flight as active until the Agent takes the
+input, the refusal or release settles the handover, or the handover ends with
+an unknown outcome. Preparing the restart waits for claims already in flight.
+An uncertain input stays visible at Home without holding replacement after
+the Run's turn ends. This covers the gap after a cancelled
+turn and the transfer after a connected account refuses an input. An input
+already admitted for such a reopen can continue under the hold. Ordinary Run readers still see native turn activity.
+The daemon lifetime or Connected Account deferral owner cancels the planned
+restart before a late signal can escape.
 Only accepted exact foreground-turn custody updates the restart deferral queue;
 legacy transcript notifications without a turn identity retain their downstream
 recovery role but cannot mark the foreground busy or clear a live turn. Busy
@@ -1392,16 +1428,32 @@ and Droid Cloud Sessions on the addressed Home. The person selects a saved
 vendor environment or workspace and a Connected Account. Home admits the
 original requester and commits the Session, its placement and its first
 Pending input. The retained placement is a Home arm of `runtimeMachineTarget`.
-The vendor services own execution in the selected workspace.
+The vendor services own execution in the selected workspace. For an ordinary
+Home Start from a Task, the App sets `deferInitialInput` so Home can allocate
+the Session without waking its publisher. The App takes the Task for that
+Session and sends the first turn, including pictures, through ordinary Send.
+The private Broker signer already binds a Session ID to Start. The App takes
+the Task for that ID before staging pictures or signing Start. If Start
+definitely refuses before birth, the App releases that exact claim. An
+uncertain Start retains the claim and replays the original creation key and
+input. Both routes keep the first turn's local ID on retry.
 
 The Home publisher and CLI host use the portable lifecycle in
 `packages/agent-session-host` with their own host and publication ports.
 Home's publisher registers a generation in the existing Session presence
 owner and writes through the existing Session transcript, Turn and Pending
 owners. Reopen admits the current requester and restores the retained vendor
-Session and workspace. Stop Turn reports a cancellation refusal to the
-requester and leaves the Turn active. Stop Session retires the publisher after
-admission, even if the vendor refuses cancellation or the connection is gone.
+Session and workspace. The App unarchives a Session before Resume. Archive's
+prerequisite Stop does not create an explicit Stop hold, so a fresh message
+can unarchive the Session and wake its publisher. Stop Turn acknowledges the
+request once dispatched to the direct vendor. Its transcript records the
+stopped Turn when the runtime confirms cancellation, including when a reopened
+publisher takes up that run. An immediate refusal reports the cause and leaves
+the Turn active. A refusal after acknowledgement records the vendor's reason
+in the Session transcript while that Turn is still active, so a person can
+read it after reopening the Session and retry Stop. Stop Session retires the
+publisher after admission, even if the vendor refuses cancellation or the
+connection is gone.
 When that happens, Home settles the Turn as cancelled and the transcript
 shows that the vendor may still be working. Reopening can recover a later
 vendor reply while the Turn stays cancelled.
@@ -1412,11 +1464,33 @@ resumes. If saving fails, Home logs the error and continues retiring the
 publisher. When the vendor accepts the Stop, its final state still determines
 the Turn's terminal outcome.
 
+Before sending each waiting input, the ordinary Home publisher reads the
+Session owner's current mode, model, and option choices. It applies the
+choices under the input's requester and keeps the Session's admitted policy.
+The vendor runtime decides which changes it can apply. A refused change
+keeps the input waiting with the runtime's diagnostic. The mode picker marks
+the mode active when the runtime publishes the observed selection.
+
 When Home observes the end of an accepted native turn, it settles a waiting
 input using the last committed root assistant answer attributed to that turn.
 A replay can recover the same answer by its vendor message ID after a publisher
 restart. An input without an attributed answer settles without a reply result.
 The CLI, Session-to-Session requests, and Workflow steps share that outcome.
+
+When Home takes up a running Cursor Cloud turn, it restores open transcript
+rows from the shared writer's checkpoints. Cursor uses the already committed
+text and tools to skip replayed events and trim a cumulative final result.
+Home also restores pending calls from the same checkpoint so the shared
+transcript projector can settle them when the turn ends.
+For Broker-backed Sessions, Home sends the retained checkpoint with the take-up
+request. The shared transcript projector continues to close text rows at tool calls.
+
+When a Cursor Cloud run ends, Home uses the same run-usage reader as the
+computer host and sends available token counts to Session usage ingest for
+its turn. The reply and ready state are published independently of the read.
+Home binds the read to the sender's invocation when Cursor accepts the run.
+A recovered run can publish its reply after restart. Home skips the usage read
+when the sender's invocation is unavailable.
 
 Stopping a Workflow Run withdraws its waiting input from a Home-hosted Cloud
 Session. If the input has started, Home targets the native turn linked to that
@@ -1429,8 +1503,32 @@ uses the admitted requester context, including a signed agent Session
 requester. Persisted reads follow Session reader access. On-demand vendor
 refresh also requires `submitAgentInput` and an active publisher. Viewers and
 link recipients read committed transcript updates through their available
-Session read surfaces. This Home placement refuses E2EE before starting a
-Session or executing an effect.
+Session read surfaces. The Account owner can also consent to a plain Cloud
+Session on a Home that allows it. The [Account encryption contract](encryption-account.md#home-cloud-sessions-03-development)
+describes the disclosure and credential custody.
+
+For Broker-held credentials, the private `/v1/broker/sessions` route opens the
+vendor runtime for the lifetime of the response. A retained Start binds the
+vendor Session to the Home Session. The Broker masks credential text before
+streaming observations, and Home publishes them through its Session owners.
+When the Start stream closes before input acceptance reaches Home, Home can
+recover the exact turn from the Broker’s committed Start and attach to it.
+A replacement Start still requires a proven failure before the vendor effect.
+Use matching Home and Broker 0.3 builds for Start recovery and transcript
+take-up. An earlier Start record without a vendor turn ID leaves input
+custody uncertain after stream loss.
+
+Broker-backed Cloud Sessions accept text input. Before signing a Send with
+explicit model options, the App checks the options against the model catalog.
+If the catalog is unavailable, the App reports the failure and keeps the input
+available to retry. A Workflow follow-up needs a signed Send admission before
+Home queues it. The Broker resolves the Session's current credential before a
+waiting Send starts. A reply already running can
+finish after credential withdrawal. Editing or removing Pending input changes
+the Home queue. If the Broker already admitted the Send, it can still execute
+the original text. After restoring a Broker database from backup, reconcile
+earlier Sends and their outcomes before resuming execution. Sends settled after
+the backup may otherwise run again.
 
 ## Native Agent seam
 
@@ -1610,8 +1708,10 @@ Detached Session-primary Runs use `sessions.open(request, context)` with Run
 scope. Opening never submits the initial input. Bounded and long-lived Runs
 keep that conversation through Run settlement. Bounded Runs can admit an
 interrupt replacement or an output repair turn on the same conversation. A
-provider length stop fails the bounded Run. The host checks the Agent's
-declared turn and Run-context capabilities before opening. Reopening retains
+provider length stop fails the bounded Run unless Review recovers usable
+findings. In that case the saved round and finished Review Action report a
+partial reviewer result with the output-limit reason. The host checks the
+Agent's declared turn and Run-context capabilities before opening. Reopening retains
 canonical credential preparation and exact native checkpoint admission.
 
 Native Session and Run openings project the admitted configuration through the
@@ -1696,6 +1796,14 @@ without matching evidence leaves custody unknown. A Run's steer that fails befor
 it is handed to the Agent is refused too; unless it was sent for this very turn,
 it then waits for its own.
 
+In 0.3 development, the working Run turn can finish after a steer reports
+uncertain custody. Its answer or failure follows the turn's own accepted input,
+and the added message keeps its own Pending status until custody is resolved.
+A refused message restores the preceding input anchor, so a resting Run can
+still report work the Agent starts on its own. When Stop clears a queued
+message before the Agent reads it, that refusal settles only the message.
+The turn settles on its own outcome, and a kept Run can accept another message.
+
 The new conversation operation also enforces each input's resolved public
 `permissionIntent` before native input effects. The host derives it through the
 same Run authority owner from the Run mode, original causal ceiling and current
@@ -1759,6 +1867,16 @@ environment before daemon launch authorization, using the same platform-aware
 composer. Explicit request values take precedence. Reused Session services read
 the final scope after late profile or Provider materialization; Run services keep
 their own scope. This applies to bundled and installed Agents.
+
+Provider CLI attach can request the non-secret environment names the Agent
+declares for its native CLI. The live Session launch supplies those values
+after configuration and launch preparation. The same names go through the
+launch authority for Separate users. Sign-in material keeps its dedicated
+launch path. An exclusive provider attachment can carry a remote handover
+check on its prepared presentation. The switch handler runs it before retiring
+the terminal. A refusal keeps pending App input queued and leaves the terminal
+attached. Pi uses this check when its known writer loses the bridge connection
+and publishes the reason to the Session transcript.
 Codex's live app-server Goal and usage checks use the opened runtime's retained
 native client. The host selects `AgentSessionRuntime.goals` and
 `AgentSessionRuntime.usageLimitRecovery` ahead of their factory facets;
@@ -2081,9 +2199,11 @@ runtime reports no model. The runner's daemon client keeps the Provider code of
 a daemon refusal that arrives without a cause. A Side Conversation start,
 a delegate start and an Agent's start refusal pass the cause through unchanged.
 The cause is diagnostic only: it never fences prompts.
-In 0.3 development source, an attached, Role-free Run that would inherit a
-known direct Team credential returns `execution_run_child_choice_required`
-with `noRunCreated`. Missing registrations and failed validation still return
+In 0.3 development source, a Run in a Session on a direct Team model inherits
+that model on the same Agent. With another Agent or model id it returns
+`execution_run_child_choice_required` with `noRunCreated`. A reader asks for a
+direct model with `includeDirectTeamModel`; without it the Session's owner answers
+`direct_custody`, as it does for every other kind of start. Missing registrations and failed validation still return
 the generic start-context refusal through Actions.
 
 A Run another person starts in the owner's Session without naming an account
@@ -2289,6 +2409,11 @@ process-local listener. Carrier acquisition failures retain their typed cause.
 Existing runners launched with an older daemon-local route need replacement
 through their normal lifecycle before they consume this correction.
 
+A command typed in a terminal uses the same connection when the saved Home has a
+private endpoint and its saved plain HTTP address doesn't answer as that Home, as on
+a second computer. Commands marked `ownsHomeConnection` in `commandDescriptors.ts`
+manage this computer or open their own connection and are left out.
+
 Native Home and Machine tunnel listeners share authenticated connection custody.
 After QUIC closes, the next local TCP connection reacquires the same descriptor
 EndpointId through that owner and retains the published listener origin. Healthy
@@ -2435,6 +2560,12 @@ outcome and typed identity registration are passive. The same lifecycle event
 fanout supplies Runtime Activity and provider-session identity metadata, preserving
 provider startup output until the transcript reader attaches. Native runtime
 hooks continue to own prompt delivery, cancellation and turn completion.
+
+For a new Session explicitly resuming a native conversation, the opened Agent
+can offer an optional title reader. The host starts the read after establishing
+Session custody and continues startup. The canonical metadata writer fills an
+empty title, preserving launch titles and concurrent renames. A title derived
+from message text can be written only if the transcript is kept in Home.
 
 In 0.3 development source, prompt Artifact preparation uses the admitted Session
 HTTP route for the active Home; a saved descriptor supplies Home identity rather
@@ -2829,10 +2960,15 @@ evidence. See [machine processes](cli-architecture.md#machine-processes-03-devel
 
 The daemon stages a confirmed unexpected host loss as an exact Turn failure with
 the `session_host_lost` runtime issue. Follow can deliver that failed outcome from
-the retained Turn. The Home gives that Turn the prompts it had accepted, because the
-host could not record them; where the answer ended stays unknown. The App transcript
-and `happier session history` say below the answer that it was cut off. A deliberate Stop settles an active Turn as cancelled through
-the existing Stop path. Outstanding questions retain their own lifecycle.
+the retained Turn. The Home gives that Turn the prompts it had accepted because the
+host could not record them. When the daemon can write the Session transcript, it
+commits the ordinary failed-turn row and publishes the acknowledged sequence as
+the Turn's end anchor. A reader who had caught up can then see the failure in the
+Session list and Inbox until they read that row. A Session without an available
+transcript writer still settles, with no new failure row. The App transcript and
+`happier session history` say the answer was cut off. A deliberate Stop settles
+an active Turn as cancelled through the existing Stop path. Outstanding questions
+retain their own lifecycle.
 
 Startup reattaches live runners through the existing Session markers. Dead-runner
 markers instead enter [orphan settlement](../apps/cli/src/daemon/sessions/publishOrphanedStartupSessionEnds.ts)
@@ -2955,6 +3091,8 @@ attribution or coverage remains incomplete rather than a claim that all requeste
 work was recovered.
 
 Session absence requires exact committed runtime activity and a current Pending projection: the runner reads the authoritative Session snapshot once per Session socket connection (and whenever its projection is unknown), after which live `pending-changed` updates keep it current, so idle activity reads issue no Session read. Absence also requires no accepted, returned-batch, preparing or dispatched input custody. Content-free host notifications invalidate observations; they do not authorize idle. A foreign requester's unavailable Session transport remains unknown. External execution markers are observed on demand through the existing registry's native directory watcher; uncovered or failed observation cannot prove idle.
+
+The Run host checkpoints a live Agent's reported activity in the retained Run record. The daemon's execution-run inventory counts that report through a completed answer and across a daemon restart while the reporting host survives. An idle report or loss of the host clears the contribution. The Run's turn and readiness keep their existing meaning for follow-up messages.
 
 In 0.3 development source, that same Session live-work read also includes live
 host subagents, Agent activity headlines, and pending permission/question requests.
@@ -3504,6 +3642,19 @@ See [Providers](providers.md#managed-subscription-backed-gateways) for source
 authority and the remaining composed-validation boundary.
 
 ## Session path and owners
+
+An eligible fresh local terminal Session can start while its Home is away.
+Foreground daemon admission fixes the Session ID, creation tag and content
+envelope using the exact sign-in's last accepted Account mode and the Home's
+known feature and write policy. The ordinary host reads its initial metadata
+and content key from the private attach file and queues messages in the
+durable outbox. The Machine connection's return lets the pending admission
+submit the prepared create. The host enables its first Home connection,
+publisher and snapshot reads after the create confirms its ID, key envelope
+and mode. If the Home has yet to supply the required information, the first
+start needs the Home. An ended Session or a final refusal keeps its unsent
+messages on the computer. A daemon restart before confirmation ends the
+pending admission while the terminal continues locally.
 
 In 0.3 development source, Session awareness carries task progress from the
 compact work-state display. The work-state owner counts completed task and
@@ -4493,7 +4644,10 @@ mutations refused with HTTP 400 or 422 settle as
 an exact turn end with a matching, committed non-positive receipt settles through
 that same rejection path, preserving its decision and original mutation. Home
 replays that decision by mutation id, so timer, reconnect and restart recovery
-do not redeliver the deterministic refusal or report positive delivery. Unrelated queued
+do not redeliver the deterministic refusal or report positive delivery. When a lost
+host had saved its turn's start but Home had not confirmed it, the daemon sends that
+saved start before its exact end; the end then finds its turn, and the next host's
+repeat of the start is answered from Home's receipt. Unrelated queued
 mutations can continue, while explicit failed prerequisites retain the existing
 dependency-failure behavior. Authentication recovery, transient transport
 failures and unmatched receipts keep their existing custody. This does not
@@ -4627,11 +4781,18 @@ foreground CLI sessions without a daemon. It uses the common recovery scheduler
 and control router. At a scheduled reset the router uses a native quota probe
 when available. A reported reset can drive continuation for a provider without
 a probe. Codex readiness and Claude wait timing use the latest reset across
-exhausted windows. If an exhausted window has no known reset, the wait uses
-the existing recovery backoff. Transient probe failures retain the authorized wait. Inactive waits are
+exhausted windows. When Claude supplies only reset text, Happier interprets the
+time using the provider's time zone at the reset, including clock changes.
+If an exhausted window has no known reset, the wait uses the existing recovery backoff. Transient probe failures retain the authorized wait. Inactive waits are
 restored after machine-control registration and wake through fresh session
 resolution. Native quota and credential failures without a Connected Account selection do not enter
 Connected Account authentication recovery.
+
+A background Run on the computer's own Agent sign-in uses the announced time
+when its Account selects **Automatically wait and resume**. At the reset it
+can continue the same Agent conversation once. Stop ends the wait. In **Ask**
+mode, or for an untimed limit, exhausted credit or a sign-in refusal, the Run
+reports the provider failure.
 
 Home projects an owner-only wait marker when an owner metadata write arms or clears ordinary recovery. It holds the Session ID, intent revision, state and due time. Reconnect recovers armed markers, and the existing scheduler wakes at the due time and verifies the exact current revision, access and locality before opening owner metadata. A change to an unrelated Session does not drive wait discovery.
 
@@ -4655,10 +4816,11 @@ execution. An Agent with its own outcome check decides that itself. For every ot
 Agent a finished turn settles the wait when the launch selected exactly one account
 and the provider reported output tokens for that turn (`usage-observed` with scope
 `turn_delta`). A local command also finishes a turn, without asking the provider, so its
-end settles nothing. A pool or several selected accounts still need a quota reading,
-because the turn does not say which account served it. That is about limits only: after a
-renewed or replaced sign-in, any finished turn the provider answered shows that the Session
-works again and settles that recovery, also in a pool. The process keeps reporting the
+end settles nothing. A pool or several selected accounts need evidence identifying
+which account served the turn. A fresh quota reading can wake recovery and can
+settle a quota-only wait when automatic continuation is off. After a renewed or
+replaced sign-in, any finished turn the provider answered settles sign-in
+recovery, including in a pool. The process keeps reporting the
 accounts it was launched with. An in-place sign-in refresh moves only the credential
 revision, so that revision is not compared, and the proof carries the refreshed one.
 
@@ -4722,6 +4884,19 @@ not prove provider quota recovery. Explicit cancellation or subsequent Agent
 activity can also end the wait presentation. A failed reset request releases its
 checking state for retry. This development-source integration
 still requires composed loaded-runtime validation.
+
+For Session recovery, the continuation dispatcher derives a Pending local ID from
+the Session, recovery attempt and interrupted turn. If the runner dies after the
+Agent may have accepted the continuation, Pending preserves
+`delivery_outcome_uncertain` unless the runner left proof that dispatch had not
+started. See [Pending delivery](pending-delivery.md).
+
+On a live Run host, opening the replacement Agent conversation keeps the Run's
+wait visible until the continuation is accepted or the attempt ends. The native
+recovery attempt assigns the continuation input ID and correlates acceptance
+with that ID. If the Run host dies after the scheduler releases the
+continuation, the interrupted Run ends with `execution_run_host_lost` without
+sending the continuation again.
 
 Protocol's `buildUsageLimitIssueFingerprint` owns issue identity across reporting,
 controls, and presentation. Runtime-auth classification captures the accepted
@@ -4903,7 +5078,11 @@ provider completion. An unrelated sentinel or echo cannot acknowledge the comman
 When an authenticated SessionStart changes the native Session id, the source
 discards the preceding transcript's learned id before processing the new file.
 The new sentinel can then join its exact command echo even when that idle query
-starts a fresh native conversation.
+starts a fresh native conversation. A revision-checked SDK Set uses the revision
+from that publication. For a live Set with conditions, the Session work-state
+owner supplies the committed snapshot. When an active turn defers the edit,
+the RPC may return the existing turn-end acknowledgement. A later refusal
+appears in the Session.
 Native settlement failures may carry the closed, content-free
 `goalControlFailure.phase` receipt through the SDK, host router, Action result
 and UI Goal operation reader. CLI JSON failure envelopes retain the same facet
@@ -5376,7 +5555,10 @@ doesn't have is refused with that name.
 The birth seed also preapproves listed external MCP calls for admitted Channels
 inputs without producing a reusable remote grant. Later interactive approvals
 remain source-bound; causal, workspace-role and Happier Action ceilings still
-apply. A listed builtin writer does not bypass a read-only ceiling.
+apply. In Read only and Plan, the shared immediate permission policy refuses
+workspace writes before listed tools or remembered approvals can grant them. It
+uses the current Session mode for new requests and for pending requests that the
+mode change can settle.
 
 In 0.3 development source, Claude's SDK permission adapter returns a tool denial
 with a message for mode and policy refusals and for the approval card's Deny
@@ -5914,7 +6096,10 @@ existing qualified Account-scoped coordinator and shared group lease. The Run
 materializes the committed generation into its own activation independently of
 the parent Session's native generation application. The parent Session retains
 its own turn and application owner. Requester currentness, purpose authority and
-Run generation admission continue through their existing checks.
+Run generation admission continue through their existing checks. If the pool moves
+before the first input of a fresh detached long-lived Run, startup retires the
+unused activation, materializes the pool again and attempts admission once more.
+A second change is returned as the generation refusal before input is sent.
 
 In 0.3 development source, [`ExecutionRunHostBridge`](../apps/cli/src/agent/runtime/bridges/executionRun/ExecutionRunHostBridge.ts)
 supplies attachment context to [`startExecutionRun`](../apps/cli/src/agent/runtime/bridges/executionRun/startExecutionRun.ts).
@@ -6148,11 +6333,12 @@ Action request identity. An uncertain Send is never replayed automatically.
 
 Some Agents end their turn at the first refused tool and report it as complete.
 The Run permission scope keeps the tool it refused last; a tool allowed later in
-the turn clears it. When the turn completes on that refusal without any assistant
-text, `refusedToolTurnEnd.ts` fails it with `execution_run_tool_refused`, and the
-Run error's `refusedTool` carries the tool's name and whether the Run is
-read-only. A one-time Run fails; a kept Run fails that turn and takes the next
-message. An empty answer without a refusal stays a success. The Session socket
+the turn clears it. A later successful tool result can also show that the Agent
+continued. When the turn completes at the refusal without an assistant answer
+after it, `refusedToolTurnEnd.ts` fails it with `execution_run_tool_refused`, and
+the Run error's `refusedTool` carries the tool's name and read-only status.
+A one-time Run fails. A kept Run can take the next message after the failed turn,
+and marks the turn stopped when the person chose No. An empty answer without a refusal stays a success. The Session socket
 carries only the code, never the tool's name. The conversation of a kept Run gets
 one row that names the refused tool; its `runtimeRefusedToolV1` lets the App word
 it in the reader's language, and the Run's page then leaves out its own line.
@@ -6237,6 +6423,11 @@ and detached Runs enter the existing Connected Account recovery pipeline before
 terminal Run projection. Session and Run scope share classification, policy,
 result disposition, temporary-throttle waiting and continuation admission;
 scope adapters supply the exact target, account materialization and cancellation.
+When a provider limit reaches a surviving Session-hosted Run during daemon
+replacement, the report uses the Session reconnect signal. The replacement
+daemon reattaches the existing account registration using the live runner and
+its retained activation receipt, then the ordinary recovery pipeline selects
+an available account or schedules the wait.
 Provider-native failure facts without a member identity are qualified against
 the current registered binding, never an invented account selection. A Run
 disposes its failed native runtime before rematerializing, resumes the same native
@@ -6249,6 +6440,19 @@ state, List and activity carry only the wait status, reason and times. The
 target is held by the live Run controller until the wait ends and is never
 persisted with the Run. Refused recovery or native resume failure follows the
 ordinary terminal failure path.
+
+If the Run host ends with an unreleased wait, the daemon restores the
+detached Run through the normal retained resume path, using the existing
+scheduler entry and the interrupted input saved in the protected Run record.
+At the reset, the daemon uses the existing inactive Session wake path for an
+attached Run whose Session is closed. That Session host restores the wait,
+continuing the interrupted turn before it takes newer queued input. Reopening resolves
+the same requester's current authorization and account material again. A
+Workflow's recovery owner stops an expired or cancelled step before resuming
+its Run. Stop also clears the scheduler entry for a Run with no live process.
+If the host ends after the scheduler releases the wait, the Run ends with
+`execution_run_host_lost`; the replacement host does not send the input again.
+
 Pre-admission rejection and unknown input custody remain authoritative and do
 not authorize automatic continuation, even when their diagnostics retain
 provider health evidence. Successful native completion records the same
@@ -6282,6 +6486,12 @@ In 0.3 development, terminal detached history is removable through the existing
 admission; the registry's existing per-Run writer joins pending checkpoints and
 removes the retained state and visibility marker, including predecessor filenames.
 Deletion leaves the native conversation at the Agent untouched.
+
+The same history writer handles attached Runs after the Session's physical
+deletion. The registry checkpoints the Home identity with the Session ID so
+the installed Account's Account-change feed can retire all attached histories
+for that conversation. The feed's Account scope still owns the computer's
+existing Session operation records. See [the deletion Action](actions.md).
 
 Current development readers also recover the registry's former identity-encoded
 sealed basenames. After checking the payload identity, the existing per-Run
@@ -6427,12 +6637,31 @@ original Run. Follow preferences still control reports for other launch
 origins. Use matching 0.3 readers for this optional outcome. Current readers
 also accept earlier stored WorkerUpdates without it.
 
-In current development source, a failed Session input or detached Run input with
-a typed usage-limit issue projects the Workflow leaf as `needs_attention` and
-interrupts the Run. The existing Run detail and Needs you projections retain the
-provider's reset time and recovery details; they do not schedule an automatic
-retry. The person continues from that step, in the same conversation or with a
-fresh Agent: after the reset the provider named, or at once when it named none.
+In current development source, the Workflow Session executor asks the local
+runtime-auth recovery scheduler about an exact input that failed with a typed
+usage-limit issue. The executor and startup recovery follow each continuation
+through the same observer. A scheduled pool reset keeps the step running and
+shows why it is waiting. The scheduler wakes the exact input observer when
+recovery admits a continuation or ends, including after daemon restart. If
+recovery releases the original Pending input, the observer reads its newly
+accepted turn under the same ID. The Workflow keeps the original input
+correspondence and totals usage across distinct observed inputs. Stop after a
+restart cancels the input currently running. An ended recovery supplies its typed
+reason as the step failure. The step's authored limit begins when an Agent first
+accepts the input, including a continuation that follows refusal before acceptance.
+Waiting for an account before acceptance is outside that limit. The stored cutoff
+covers the continued reply and later scheduler waits, including after daemon
+restart. Workflow Cancel and the authored deadline use Session Stop to end the
+wait for the step's exact input. The Session remains open. Daemon shutdown
+leaves the step available for startup recovery to rejoin. If the Home refuses access to a continued reply,
+the Workflow ends the step with that refusal.
+
+When the scheduler answers that no local recovery exists, or a detached Run
+input ends with a typed usage-limit issue, the Workflow projects the leaf as
+`needs_attention` and interrupts the Run. Run detail and Needs you retain the
+provider's reset time and recovery details. The person can continue in the same
+conversation or with a fresh Agent after the named reset, or at once when the
+provider named none.
 Reattach is offered only when the step's own answer is no longer the usage limit.
 Failed original-reply custody retains the exact Session turn's typed issue in
 that same projection. The Agent producer owns quota classification and reset
@@ -6554,12 +6783,16 @@ these owner APIs; this source seam does not itself certify their integration.
 
 ## Retained SCM output publication
 
-In 0.3 development source, a proven input refusal before any provider effect
-settles an idle retained Run through the execution bridge's existing terminal
-owner. The profile's terminal hook publishes failed saved outputs while retaining
-usable earlier content. Pending keeps the refused input blocked; recovery admits
-a separate input rather than replaying that refused row. A refused intervention cannot end
-another active turn, and uncertain provider effects retain their existing custody.
+In 0.3 development source, the execution bridge settles an input refusal before
+any provider effect. A retained Run with a settled answer stays open and can
+accept another input, including after its Agent reopens the conversation. The
+refused message keeps its own reason. Pending keeps that message blocked, and
+the Run transcript carries the provider's reason when available. First-input
+failures and refusals received after Send admits the input still settle through
+the terminal path and preserve usable saved outputs. If the Agent reports on
+its own while a Send is refused, its report remains in the Run history.
+A refused intervention cannot end another active turn, and uncertain provider
+effects retain their existing custody.
 Host pre-effect checks do not replace an incumbent turn's accepted input anchor.
 Native dispatch installs its custody fence before effects are possible; only a
 positive durable refusal can retain the active incumbent anchor. An unknown
@@ -6634,6 +6867,11 @@ through the existing startup or turn outcome. Returning null keeps the default
 host diagnosis. This optional in-process SDK hook adds no wire field or stored
 format.
 
+The runtime transcript omits a whitespace-only assistant reply that has never
+been published. Leading whitespace stays with later visible text. A terminal
+update can still clear an already published draft, and a turn can settle without
+an assistant transcript sequence.
+
 CodeBuddy distinguishes authentication, network failure and an empty model reply
 using the numeric ACP code and its native category. Its quota projector uses
 the native business code, quota subject and an explicit reset time when present.
@@ -6656,6 +6894,15 @@ Grok names background reply chunks by native prompt ID. The optional
 notification. The ACP host commits the streamed text for that Session and reply
 ID, using the existing transcript event and row format. The foreground prompt
 and Run answer keep their own lifecycle.
+
+### Native ACP child Stop (0.3 development)
+
+The ACP host publishes the existing Stop control for a live native child
+launch when the Agent declares its control contract and the peer supports it.
+Qwen Code 0.21.0 and newer expose the native launch tool-use ID in the
+Session task snapshot. The Qwen definition resolves that ID to one Agent
+task and sends Qwen's cancellation request for it. The ACP host owns the
+transcript address and control admission. This lookup runs on Stop.
 
 ## Rules for changes
 

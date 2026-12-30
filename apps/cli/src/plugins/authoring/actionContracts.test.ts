@@ -139,6 +139,8 @@ describe('generatePluginActionContracts', () => {
         .rejects.toMatchObject({ code: 'ENOENT' });
       await expect(readFile(join(generatedActionsDirectory, 'index.d.ts'), 'utf8'))
         .rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(join(generatedActionsDirectory, 'package.json'), 'utf8'))
+        .rejects.toMatchObject({ code: 'ENOENT' });
       await expect(readFile(join(authorActionsDirectory, 'index.js'), 'utf8'))
         .resolves.toBe('export const authorOwned = true;\n');
     } finally {

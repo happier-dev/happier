@@ -14,6 +14,7 @@ import {
   Collection,
   Columns,
   Column,
+  ContentInset,
   DataTable,
   DetailsPaneFooter,
   Icon,
@@ -44,7 +45,7 @@ import type {
   SeoSeverity,
   SeoTagRow,
 } from './model.js';
-import { severityWord, SeverityDot, SeverityGlyph, SuccessDot } from './parts.js';
+import { filterHeader, severityWord, SeverityDot, SeverityGlyph, SuccessDot } from './parts.js';
 
 export type SeoAuditMode = 'audit' | 'diff';
 export type SeoPageAction = 'open' | 'preview' | 'fix';
@@ -422,6 +423,7 @@ function SiteAudit(props: SeoAuditProps) {
             }
           : null
       }
+      header={filterHeader(filter)}
       search={{
         label: text('plugins.seo.ui.searchIssuesAndPages', 'Search issues and pages'),
         placeholder: text('plugins.seo.ui.searchIssuesAndPages', 'Search issues and pages'),
@@ -540,6 +542,7 @@ function DeployDiff(props: SeoAuditProps) {
             minListWidth={320}
             minDetailWidth={320}
             preferredListRatio={1}
+            header={filterHeader(filter)}
             search={{
               label: text('plugins.seo.ui.searchChangedPages', 'Search changed pages'),
               placeholder: text('plugins.seo.ui.searchChangedPages', 'Search changed pages'),
@@ -596,7 +599,7 @@ export function SeoAudit(props: SeoAuditProps) {
   const text = usePluginTranslation();
   return (
     <Stack gap="medium" grow testID="seo-audit-tab">
-      <Row gap="small" align="center" wrap>
+      <ContentInset><Row gap="small" align="center" wrap>
         <Select
           label={text('plugins.seo.ui.auditView', 'Audit view')}
           presentation="segmented"
@@ -609,7 +612,7 @@ export function SeoAudit(props: SeoAuditProps) {
         />
         <Stack grow />
         {props.crawledLine !== null ? <Text variant="meta" tone="secondary" value={props.crawledLine} /> : null}
-      </Row>
+      </Row></ContentInset>
       {props.mode === 'audit' ? (
         <SiteAudit {...props} />
       ) : (

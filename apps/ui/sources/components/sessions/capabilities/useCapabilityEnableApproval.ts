@@ -20,21 +20,23 @@ type CapabilityEnableApprovalController = ReturnType<typeof createCapabilityEnab
 type SharedLatest = Readonly<{ alwaysWrite: ReachRuleWriteV1 | null; key: string;
     decide(decision: 'approve' | 'reject'): Promise<boolean> }>;
 type SharedController = Readonly<{ controller: CapabilityEnableApprovalController;
-    rules: ReturnType<typeof createReachRulesController> }>;
+    rules: ReturnType<typeof createReachRulesController>;
+    execute: ReturnType<typeof createRequestOwnedActionExecution> }>;
 type MountedView = React.RefObject<{ current: SharedLatest; source: ReachRulesSource; scope: ServerAccountScope | null }>;
 type Receipt = Readonly<{ snapshot: CapabilityEnableApprovalSnapshot; undoChange: ReturnType<SharedController['rules']['getUndoChange']> }>;
-const idle: CapabilityEnableApprovalSnapshot = { status: 'idle', approved: false, errorCode: null, alwaysWrite: null };
+const idle: CapabilityEnableApprovalSnapshot = { status: 'idle', approved: false, failure: null, alwaysWrite: null };
 /**
  * One decision per approval: the attention tray and the transcript row both draw this request, and the tray's
  * copy leaves as soon as the approval settles. Both share the controller, so the settled line, a pending
  * Always write and its failure stay visible where the request remains. Full controllers leave with their last
- * view/operation; later views restore only the acknowledged save/retry snapshot and rules inverse.
+ * view/operation; later views restore only the save/retry or Undo snapshot and rules inverse.
  */
 const sharedControllers = createRequestOwnedControllerStore<SharedController, MountedView, Receipt>({
     create(readView, receipt) {
         const { current, source, scope } = readView()!.current;
         const key = current.key;
-        const rules = createReachRulesController(source, createRequestOwnedActionExecution(scope), undefined, receipt?.undoChange);
+        const execute = createRequestOwnedActionExecution(scope);
+        const rules = createReachRulesController(source, execute, undefined, receipt?.undoChange);
         const controller = createCapabilityEnableApprovalController({
             get alwaysWrite() {
                 const view = readView()?.current.current;
@@ -47,12 +49,12 @@ const sharedControllers = createRequestOwnedControllerStore<SharedController, Mo
             changeRules: rules.change,
             undoRules: rules.undoLast,
         }, receipt?.snapshot);
-        return { controller, rules };
+        return { controller, rules, execute };
     },
     subscribe: (shared, listener) => shared.controller.subscribe(listener),
     checkpoint(shared) {
         const snapshot = shared.controller.getSnapshot();
-        return snapshot.status === 'always_saved' || snapshot.status === 'always_failed'
+        return snapshot.approved
             ? { snapshot, undoChange: snapshot.status === 'always_saved' ? shared.rules.getUndoChange() : null } : null;
     },
 });
@@ -104,9 +106,13 @@ export function useCapabilityEnableApproval(input: Readonly<{
     const undoSession = React.useCallback(async () => {
         const current = input.approval.execution;
         const parsed = current?.ok ? SessionCapabilitiesSetOutputV1Schema.safeParse(current.result) : null;
-        if (!request || !parsed?.success || !parsed.data.ok) return { ok: false as const, error: 'nothing_to_undo' };
-        return execution.execute('session.capabilities.set', buildExistingSessionCapabilitiesActionInput({ sessionId: request.sessionId, kind: request.kind, id: request.id, state: parsed.data.previous }));
-    }, [input.approval.execution, request, execution.execute]);
+        if (!request || !parsed?.success || !parsed.data.ok) return { ok: false as const, errorCode: 'nothing_to_undo', error: 'nothing_to_undo' };
+        const inverse = buildExistingSessionCapabilitiesActionInput({
+            sessionId: request.sessionId, kind: request.kind, id: request.id, state: parsed.data.previous,
+        });
+        return sharedControllers.run(key, shared => shared.controller.undoSession(() =>
+            shared.execute('session.capabilities.set', inverse))) ?? { ok: false as const, errorCode: 'nothing_to_undo', error: 'nothing_to_undo' };
+    }, [input.approval.execution, request, key]);
     const choose = React.useCallback((choice: 'session' | 'always' | 'reject') =>
         sharedControllers.run(key, shared => shared.controller.choose(choice)) ?? Promise.resolve(), [key]);
     const undoAlways = React.useCallback(() => sharedControllers.run(key, shared => shared.controller.undoAlways())

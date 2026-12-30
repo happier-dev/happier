@@ -14,6 +14,7 @@ import {
   IdentityEligibleProviderV1Schema,
   TeamIdentityConnectionListInputV1Schema,
   TeamIdentityConnectionRefInputV1Schema,
+  TeamIdentityConnectionRemoveInputV1Schema,
   TeamIdentityConnectionSettingsUpdateInputV1Schema,
   TeamIdentityConnectionTestConsumeInputV1Schema,
   TeamIdentityConnectionRemoveResultV1Schema,
@@ -48,6 +49,7 @@ export const HomeIdentityEligibleProviderV1Schema = lazyZodSchema(() => Identity
 export type HomeIdentityEligibleProviderV1 = z.infer<typeof HomeIdentityEligibleProviderV1Schema>;
 export const HomeIdentityConnectionListInputV1Schema = lazyZodSchema(() => z.omit(TeamIdentityConnectionListInputV1Schema, { teamId: true }));
 export const HomeIdentityConnectionRefInputV1Schema = lazyZodSchema(() => z.omit(TeamIdentityConnectionRefInputV1Schema, { teamId: true }));
+export const HomeIdentityConnectionRemoveInputV1Schema = lazyZodSchema(() => z.omit(TeamIdentityConnectionRemoveInputV1Schema, { teamId: true }));
 export const HomeIdentityConnectionCreateInputV1Schema = IdentityConnectionCreateInputV1Schema;
 export const HomeIdentityConnectionSettingsUpdateInputV1Schema = lazyZodSchema(() => z.omit(TeamIdentityConnectionSettingsUpdateInputV1Schema, { teamId: true }));
 export const HomeIdentityConnectionTestStartInputV1Schema = HomeIdentityConnectionRefInputV1Schema;

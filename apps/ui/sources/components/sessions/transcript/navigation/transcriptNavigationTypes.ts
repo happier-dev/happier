@@ -1,3 +1,5 @@
+import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import type { WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type {
     TranscriptJumpResult,
     TranscriptJumpScope,
@@ -98,6 +100,14 @@ export type TranscriptNavigationLoadedMessage = Readonly<{
     loaded?: boolean;
     /** Ancestor context has its own sequence space. */
     contextSegment?: TranscriptNavigationContextSegment;
+    /** AgentState permission projections use their transcript time without a stored sequence. */
+    unsequencedPermissionProjection?: true;
+    /** A followed update: its text is the Agent's, so the row is named by its source and outcome instead. */
+    followInput?: SessionFollowInputV1;
+    /** The report card a followed update belongs to, whose head names the update. */
+    followCard?: Readonly<{ inputLocalId: string; update: WorkerUpdateV1 }>;
+    /** Joins a loaded followed update to its report card. */
+    localId?: string;
     /** Present on loaded tool rows only. */
     tool?: TranscriptNavigationToolFacts | null;
     /**

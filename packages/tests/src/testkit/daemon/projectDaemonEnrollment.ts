@@ -67,18 +67,19 @@ export async function readEnrolledProjectDaemonHome(params: Readonly<{
   homeDir: string;
   serverId: string;
   accountToken: string;
+  cliServerId?: string;
 }>) {
   const { homeDir } = params;
-  const { activeServerId, descriptor, descriptorAuthority } = await readProjectDaemonHomeProfile(homeDir);
-  if (typeof activeServerId !== 'string') {
-    throw new Error('Production terminal login did not persist Machine registration');
+  const { profileId, descriptor, descriptorAuthority } = await readProjectDaemonHomeProfile(homeDir, params.cliServerId);
+  if (typeof profileId !== 'string') {
+    throw new Error('Production terminal login did not persist its Home profile');
   }
   if (descriptorAuthority !== 'exact' || descriptor?.homeServerIdentityId !== params.serverId) {
-    throw new Error(`Production terminal login did not persist its authenticated Home descriptor in active profile ${activeServerId}`);
+    throw new Error(`Production terminal login did not persist its authenticated Home descriptor in profile ${profileId}`);
   }
   const { serversDir } = resolveCliHomeStoragePaths(homeDir);
-  const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, activeServerId));
+  const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(serversDir, profileId));
   const machineId = registration && resolveRegisteredMachineId(registration, readAccountIdFromToken(params.accountToken));
   if (!machineId) throw new Error('Production terminal login omitted its Account Machine identity');
-  return { homeDir, serverId: activeServerId, machineId };
+  return { homeDir, serverId: profileId, machineId };
 }

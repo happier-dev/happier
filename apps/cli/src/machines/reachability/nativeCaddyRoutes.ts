@@ -13,7 +13,7 @@ import { readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from
 import { logger } from '@/ui/logger';
 import { isLoopbackHostname, normalizeHostnameForLoopbackCheck } from '@happier-dev/protocol/server/urls/loopbackHostname';
 export type { NativeCaddyRoutePlacement, NativeCaddyRemoval } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { CaddyDomainMaterializationError, caddyPublicHttpServerId, materializeCaddyDomainRouteV1, materializeCaddyDomainRemovalV1, materializeCaddyDomainReplicaSetV1,
+import { CaddyDomainMaterializationError, caddyPublicHttpServerId, materializeCaddyDomainRouteV1, materializeCaddyDomainRemovalV1, materializeCaddyDomainReplicaSetV1, materializeCaddyLocalReplicaProxy,
     type CaddyDomainRouteInput, type CaddyDomainRouteMaterial, type CaddyDomainRouteRemovalInput } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
 
 type NativeCaddyFailureDiagnostics = Readonly<{
@@ -65,6 +65,11 @@ type RootName = 'server' | 'http' | 'tls';
 type Snapshot = Record<RootName, ConfigRoot | undefined>;
 type Resource = Readonly<{ root: RootName; path: readonly string[]; id: string; desired?: unknown; expected?: unknown }>;
 const object = (value: unknown): value is JsonRecord => value !== null && typeof value === 'object' && !Array.isArray(value);
+function at(value: unknown, path: readonly (string | number)[]): unknown {
+    for (const segment of path) value = typeof segment === 'number' ? Array.isArray(value) ? value[segment] : undefined
+        : object(value) ? value[segment] : undefined;
+    return value;
+}
 const id = (value: unknown) => object(value) && typeof value['@id'] === 'string' ? value['@id'] : undefined;
 const serverPath = (placement: Pick<NativeCaddyRoutePlacement, 'nativeServer'>) => `/config/apps/http/servers/${encodeURIComponent(placement.nativeServer)}`;
 function collection(snapshot: Snapshot, resource: Resource): unknown[] {
@@ -91,13 +96,9 @@ function matchesMaterial(current: unknown, resource: Resource, request: RouteReq
     if (resource.root === 'server' && resource.path.length === 1 && resource.path[0] === 'routes'
         && request.route.basicAuth?.some(account => !account.bcryptHash)) {
         const comparable: unknown = structuredClone(current);
-        let accounts: unknown = comparable;
         // Only the codec's exact authentication account slots are opaque on
         // observe/remove. Every other byte, username and account count compares.
-        for (const segment of ['handle', 0, 'routes', 0, 'handle', 0, 'providers', 'http_basic', 'accounts']) {
-            accounts = typeof segment === 'number' ? Array.isArray(accounts) ? accounts[segment] : undefined
-                : object(accounts) ? accounts[segment] : undefined;
-        }
+        const accounts = at(comparable, ['handle', 0, 'routes', 0, 'handle', 0, 'providers', 'http_basic', 'accounts']);
         if (!Array.isArray(accounts) || accounts.length !== request.route.basicAuth.length) return false;
         for (const [index, expected] of request.route.basicAuth.entries()) {
             const account: unknown = accounts[index];
@@ -169,9 +170,7 @@ function foreignHostRoute(value: unknown, material: Pick<CaddyDomainRouteMateria
 }
 
 /** One finite native admission. DNS, TLS observation, app health and Home authorization retain their owners. */
-export function createNativeCaddyRoutes(host: Readonly<{
-    machineId: string; installationId: string; privateKey: Uint8Array; exchange: NativeCaddyAdminExchange;
-}>) {
+function nativeCaddyConfigAccess(exchange: NativeCaddyAdminExchange) {
     const adminRefusal = (status: number, method: string, path: string) => {
         const writing = method !== 'GET';
         const phase = `deployment.domain.caddy.admin.${writing ? 'write' : 'read'}`;
@@ -189,13 +188,83 @@ export function createNativeCaddyRoutes(host: Readonly<{
         });
     };
     const readRoot = async (request: Pick<RouteRequest, 'signal'>, path: string): Promise<ConfigRoot> => {
-        const response = await host.exchange({ method: 'GET', path, signal: request.signal });
+        const response = await exchange({ method: 'GET', path, signal: request.signal });
         if (response.status !== 200) throw adminRefusal(response.status, 'GET', path);
         if (!object(response.value) || !response.etag) {
             throw new Error('native_route_unavailable');
         }
         return { value: response.value, etag: response.etag, path };
     };
+    const write = async (request: Pick<RouteRequest, 'signal'>, snapshot: ConfigRoot, method: 'PUT' | 'PATCH' | 'DELETE', path: string, value?: unknown) => {
+        request.signal?.throwIfAborted();
+        const response = await exchange({ method, path, value, etag: snapshot.etag, signal: request.signal });
+        if (response.status === 412) throw new NativeRouteRefusal('conflict', 'route_conflict');
+        if (response.status < 200 || response.status >= 300) throw adminRefusal(response.status, method, path);
+    };
+    return { adminRefusal, readRoot, write };
+}
+
+/** A local project can renew its installed replica proxies using its exact
+ * native names. The installed Domain, including authentication and TLS, stays
+ * under the ordinary route owner. */
+export async function renewNativeCaddyLocalCopies(input: Readonly<{
+    exchange: NativeCaddyAdminExchange;
+    servers: readonly string[];
+    knownNames: ReadonlySet<string>;
+    servingNames: readonly string[];
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const { readRoot, write, adminRefusal } = nativeCaddyConfigAccess(input.exchange);
+    const changed: { previous: ConfigRoot; candidate: Record<string, unknown> }[] = [];
+    try {
+        for (const server of input.servers) {
+            const path = `/config/apps/http/servers/${encodeURIComponent(server)}/routes`;
+            const response = await input.exchange({ method: 'GET', path, signal: input.signal });
+            if (response.status === 404) continue;
+            if (response.status !== 200) throw adminRefusal(response.status, 'GET', path);
+            if (!Array.isArray(response.value)) continue;
+            for (const entry of response.value) {
+                if (!object(entry)) continue;
+                const routeId = id(entry);
+                const match = routeId?.match(/^happier-route-(.+)-(privateOrigin|public)$/u);
+                if (!match) continue;
+                const ids = nativeCaddyDomainRouteIdsV1(match[1]!, match[2] === 'public' ? 'public' : 'privateOrigin');
+                // The Domain codec marks a local proxy separately from a
+                // redirect or forwarded private origin.
+                const handles = at(entry, ['handle', 0, 'routes']);
+                const installed = Array.isArray(handles) ? at(handles.at(-1), ['handle']) : undefined;
+                if (!Array.isArray(installed) || !installed.some(handler => object(handler)
+                    && handler.handler === 'vars' && handler.happierLocalProxy === ids.proxyId)) continue;
+                const proxyPath = `/id/${encodeURIComponent(ids.proxyId)}`;
+                const previous = await readRoot(input, proxyPath);
+                if (id(previous.value) !== ids.proxyId) throw new NativeRouteRefusal('conflict', 'route_conflict');
+                const candidate = materializeCaddyLocalReplicaProxy(previous.value, input.knownNames, input.servingNames);
+                if (!candidate || isDeepStrictEqual(candidate, previous.value)) continue;
+                await write(input, previous, 'PATCH', proxyPath, candidate);
+                changed.push({ previous, candidate });
+                if (!isDeepStrictEqual((await readRoot(input, proxyPath)).value, candidate)) {
+                    throw new NativeRouteRefusal('conflict', 'route_conflict');
+                }
+            }
+        }
+    } catch (error) {
+        for (const { previous, candidate } of changed.reverse()) {
+            try {
+                const current = await readRoot({}, previous.path);
+                if (isDeepStrictEqual(current.value, candidate)) await write({}, current, 'PATCH', current.path, previous.value);
+            } catch (cleanup) {
+                logger.warnLocalFile('[Deployment] Caddy copy renewal cleanup failed',
+                    readUnexpectedActionErrorDiagnosticV1(cleanup));
+            }
+        }
+        throw error;
+    }
+}
+
+export function createNativeCaddyRoutes(host: Readonly<{
+    machineId: string; installationId: string; privateKey: Uint8Array; exchange: NativeCaddyAdminExchange;
+}>) {
+    const { adminRefusal, readRoot, write } = nativeCaddyConfigAccess(host.exchange);
     const read = async (request: RouteRequest): Promise<Snapshot> => {
         const [server, http, tls] = await Promise.all([
             readRoot(request, serverPath(request.placement)),
@@ -248,12 +317,6 @@ export function createNativeCaddyRoutes(host: Readonly<{
             result.kind === 'absent' ? 'route_absent' : 'reason' in result ? result.reason : 'required_fact_unavailable',
             'reason' in result ? { details: result.details, failureCause: result.failureCause } : {});
         return materialExposure(installed, material);
-    };
-    const write = async (request: Pick<RouteRequest, 'signal'>, snapshot: ConfigRoot, method: 'PUT' | 'PATCH' | 'DELETE', path: string, value?: unknown) => {
-        request.signal?.throwIfAborted();
-        const response = await host.exchange({ method, path, value, etag: snapshot.etag, signal: request.signal });
-        if (response.status === 412) throw new NativeRouteRefusal('conflict', 'route_conflict');
-        if (response.status < 200 || response.status >= 300) throw adminRefusal(response.status, method, path);
     };
     const failure = (error: unknown, signal: AbortSignal | undefined, issued: boolean): NativeCaddyRouteResult => {
         if (error instanceof CaddyDomainMaterializationError) return { kind: issued ? 'unknown' : 'unavailable', reason: error.code };

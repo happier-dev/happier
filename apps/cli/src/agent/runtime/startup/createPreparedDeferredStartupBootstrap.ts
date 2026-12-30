@@ -132,7 +132,7 @@ export async function createPreparedDeferredStartupBootstrap(params: Readonly<{
     createPendingMessageComposerAdmissionControls: params.createPendingMessageComposerAdmissionControls,
     machineAdmissionTransport: params.machineAdmissionTransport,
     initializeBackendApiContext: params.initializeBackendApiContext,
-  });
+  }, timing);
 
   return createTimedDeferredStartupBootstrap({
     bootstrap,

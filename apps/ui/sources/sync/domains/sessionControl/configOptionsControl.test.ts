@@ -51,7 +51,7 @@ describe('computeSessionConfigOptionControls', () => {
         const model = catalog?.availableModels[0];
         expect(model?.extendedContextModelId).toBe(extendedContextModelId);
         expect(resolveExtendedContextModelIdForToggle({ enabled: true, model: model ? {
-            value: model.id, label: model.name, description: '', extendedContextModelId: model.extendedContextModelId,
+            value: model.id, extendedContextModelId: model.extendedContextModelId,
         } : null })).toBe(extendedContextModelId);
     });
     it('never rebinds an advertised model-scoped control as standalone when another model is selected', () => {

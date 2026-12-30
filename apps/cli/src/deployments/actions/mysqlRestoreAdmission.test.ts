@@ -14,7 +14,7 @@ import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets
 
 it('restores MySQL only from the requester’s retained Run for this Environment into the reviewed fresh target', async () => {
     await withTempDir('mysql-restore-admission-', async root => {
-        const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+        const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
         const { installationId } = identity;
         vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const installation = vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);

@@ -155,8 +155,10 @@ export function ChangesGlance(props: Readonly<{
         return summary ? { kind: 'ready', summary } : { kind: 'notRepo' };
     }, [snapshot]);
     const review = React.useCallback(() => {
-        if (props.onOpenReview) props.onOpenReview({});
-        else openDetailsTab(createSessionScmReviewDetailsTab(), { intent: 'pinned' });
+        // The glance shows the working tree's totals, so Review opens those changes.
+        const target = { comparison: { kind: 'workingTree' as const } };
+        if (props.onOpenReview) props.onOpenReview(target);
+        else openDetailsTab(createSessionScmReviewDetailsTab(target), { intent: 'pinned' });
     }, [openDetailsTab, props.onOpenReview]);
     const walkThrough = React.useCallback(() => {
         const target = { comparison: { kind: 'workingTree' as const }, view: 'walkthrough' as const };

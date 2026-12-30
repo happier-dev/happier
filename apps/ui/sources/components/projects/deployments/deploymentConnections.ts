@@ -43,3 +43,24 @@ export function projectDeploymentConnections(detail: DeploymentEnvironmentDetail
     : items.length === 0 ? 'empty' : 'ready';
   return { status, items, declarations, domains: { status: domains.status, reason: domains.reason ?? null, coverage: domains.coverage, hasNextPage: domains.hasNextPage } } as const;
 }
+
+/** The declared links by what they name: each service's own addresses and volumes, and what the whole Environment has.
+ * A link that names no service the Environment runs is never attached to one by inference. */
+export function groupDeploymentConnections(items: readonly DeploymentConnection[], services: readonly string[]) {
+  const once = (edges: readonly DeploymentConnection[], keyOf: (edge: DeploymentConnection) => string) =>
+    [...new Map(edges.map(edge => [keyOf(edge), edge])).values()];
+  const known = new Set(services);
+  const shared = items.filter(edge => edge.service === null || !known.has(edge.service));
+  return {
+    services: services.map(service => {
+      const own = items.filter(edge => edge.service === service);
+      return { service, database: own.find(edge => edge.kind === 'database') ?? null,
+        addresses: once(own.filter(edge => edge.kind === 'domain'), edge => edge.id),
+        volumes: once(own.filter(edge => edge.kind === 'volume'), edge => edge.resource) };
+    }),
+    addresses: once(shared.filter(edge => edge.kind === 'domain'), edge => edge.id),
+    // Several variables that read one Environment are one link to it.
+    uses: once(shared.filter(edge => edge.kind !== 'domain'), edge => `${edge.kind}:${edge.targetEnvironmentId ?? edge.id}`),
+  };
+}
+export type DeploymentConnectionGroups = ReturnType<typeof groupDeploymentConnections>;

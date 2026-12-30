@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { UsageTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
+import { UsageWriteTimingBoundsV1Schema } from '../../usage/usageTimingV1.js';
 
 import { SessionIdSchema } from '../idsV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
@@ -37,7 +37,7 @@ export type SessionInputSettlementValidationV1 = z.infer<
   typeof SessionInputSettlementValidationV1Schema
 >;
 
-export const SessionPendingAdmissionSettlementRequestV1Schema = lazyZodSchema(() => z.strictObject({
+export const SessionPendingAdmissionSettlementRequestV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   sessionId: asProtocolZod(SessionIdSchema),
   localId: PendingLocalIdSchema,
@@ -45,7 +45,7 @@ export const SessionPendingAdmissionSettlementRequestV1Schema = lazyZodSchema(()
     z.strictObject({
       kind: z.literal('admit'),
       finalContent: SessionStoredMessageContentSchema,
-      usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+      usageTimingV1: UsageWriteTimingBoundsV1Schema,
       /** Original request evidence from the exact target publisher, never from an Account request. */
       requestEqualityEvidenceV1: z.optional(SessionInputRequestEqualityEvidenceV1Schema),
       validation: z.optional(SessionInputSettlementValidationV1Schema),

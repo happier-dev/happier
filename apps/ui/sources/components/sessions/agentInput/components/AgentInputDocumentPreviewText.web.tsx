@@ -109,6 +109,8 @@ export function AgentInputDocumentPreviewText(
       paddingBottom: props.fieldInset === false ? 0 : FIELD_PADDING_Y,
       maxHeight,
     }),
+    // Outside a field the text reads whole; only the live field scrolls inside its own height.
+    ...(props.fieldInset === false ? { maxHeight: undefined } : {}),
     // The picture sits inside its activating button, whose own alignment must not reach the text.
     textAlign: 'start' as const,
     cursor: 'text',

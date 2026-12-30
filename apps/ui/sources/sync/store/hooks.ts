@@ -8,6 +8,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { retainAutomationCatalogDemand, retainAutomationRunHistoryDemand } from '../domains/automations/automationReadDemand';
 import { readDeferredWorkflowRunIds, retainWorkflowRunReadDemand } from '../domains/workflows/workflowRunReadDemand';
 import { areServerAccountScopesEqual } from '../domains/scope/serverAccountScope';
+import { isPendingOutboxProjectionVisible } from '../engine/pending/pendingOutboxProjectionIdentity';
 import { readMachineField, type MachineFieldContent } from './machineFieldRead';
 import { subscribeMachineField, subscribeMachineFields, subscribeServerScopedMachineRecords, type ServerScopedMachineRecordTarget } from './machineFieldSubscription';
 import { useSetting, useLocalSetting } from './settingsReadHooks';
@@ -36,6 +37,7 @@ import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
+import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import {
   readPendingRequestSummaryFromSession,
@@ -44,7 +46,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { selectReviewFollowUps, type ReviewFollowUpEntry } from './reviewFollowUps';
 import { ALWAYS_ACTIVE, useActiveGatedExternalStore, type ActiveSignal } from '@/utils/react/activeGatedExternalStore';
-import type { ReturnedAnswerEntry } from './sessionReturnedAnswers';
+import { readQueuedSessionReturnedAnswers, type ReturnedAnswerEntry } from './sessionReturnedAnswers';
 import { EMPTY_SESSION_USER_MESSAGE_HISTORY, EMPTY_USER_MESSAGE_HISTORY, type SessionUserMessageHistory } from './sessionUserMessageHistory';
 import { hasExecutionRunSignals } from '../domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { shallow } from 'zustand/shallow';
@@ -93,6 +95,7 @@ import {
   listOpenApprovalArtifactsForSession,
   listApprovalArtifactIdsNeedingHydrationForSession,
   listOpenApprovalInboxArtifactHydrationRequests,
+  isInboxApprovalRowCandidate,
   listDiscussionRequesterApprovals,
   listTranscriptApprovalArtifactsForSession,
   type ApprovalSettledPresentation,
@@ -102,7 +105,6 @@ import {
   type OpenApprovalSessionReference,
 } from '../domains/artifacts/approvalArtifacts';
 import { useApprovalsDecidingHere } from '../domains/artifacts/approvalsDecidingHere';
-import { countEnabledAutomationDefinitionsLinkedToSession } from '../domains/automations/automationSessionLink';
 import type { LocalSettings } from '../domains/settings/localSettings';
 import type { SessionMobileSurface } from '@/components/workspaceCockpit/session/sessionCockpitState';
 import type { ProjectRememberedSelectionId } from '@/components/workspaceCockpit/project/projectCockpitState';
@@ -117,7 +119,7 @@ import {
 import type { AgentTextMessage, Message } from "@happier-dev/session-core/messages";
 import { findLatestUserTextMessage, isFollowedByUserTextMessage } from '../domains/messages/latestUserTextMessage';
 import { messageAttentionImpact } from "@happier-dev/session-core/messages";
-import { projectSidechainMessages } from "@happier-dev/session-core/reducer";
+import { projectSidechainMessages, projectSidechainToolMessage } from "@happier-dev/session-core/reducer";
 import type {
   Settings,
   SettingsWriteDelta,
@@ -929,6 +931,7 @@ export function useSessionDirectoryKind(sessionId: string, serverId?: string | n
 export type SessionInteractionSource = Readonly<{
   access: Session['access'];
   active: Session['active'];
+  processLost: boolean;
 }>;
 
 /**
@@ -958,6 +961,7 @@ export function useSessionInteractionSource(
       return {
         access: session.access,
         active: session.active,
+        processLost: isSessionProcessLost(session),
       };
     },
     shallow,
@@ -2444,25 +2448,38 @@ export function useSessionTranscriptIds(sessionId: string, enabled: boolean = tr
   );
 }
 
+/** An empty chat shows its Goal itself, so the row that notes the Goal's change doesn't fill it. */
+function holdsOnlyGoalNotes(session: StorageState['sessionMessages'][string] | undefined): boolean {
+  const ids = session?.messageIdsOldestFirst ?? [];
+  return ids.length > 0 && ids.every((id) => {
+    const message = session?.messagesById[id];
+    return message?.kind === 'agent-event' && message.event.type === 'goal-changed';
+  });
+}
+
 /**
  * Whether the Session's transcript holds committed messages, and whether it has loaded. A reader that decides only
  * on emptiness (show the timeline or a placeholder) subscribes here, so a message arriving in a non-empty transcript
  * publishes nothing to it; `useSessionTranscriptIds` re-publishes on every arrival.
  */
-export function useSessionTranscriptCommittedPresence(sessionId: string): Readonly<{ hasCommittedMessages: boolean; isLoaded: boolean }> {
+export function useSessionTranscriptCommittedPresence(sessionId: string): Readonly<{ hasCommittedMessages: boolean; onlyGoalNotes: boolean; isLoaded: boolean }> {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
       return {
         hasCommittedMessages: (session?.messageIdsOldestFirst?.length ?? 0) > 0,
+        onlyGoalNotes: holdsOnlyGoalNotes(session),
         isLoaded: session?.isLoaded ?? false,
       };
     }), { sessionMessages: [normalizedSessionId] }
   );
 }
 
-export function useForkedTranscriptSnapshot(sessionId: string, options?: Readonly<{ textUpdates?: boolean }>): ForkedTranscriptSnapshot | null {
+export function useForkedTranscriptSnapshot(
+  sessionId: string,
+  options?: Parameters<typeof getForkedTranscriptSnapshotCached>[2],
+): ForkedTranscriptSnapshot | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(
     useShallow((state) => getForkedTranscriptSnapshotCached(state, normalizedSessionId, options))
@@ -2500,12 +2517,16 @@ export function useSessionTailContiguousBoundary(sessionId: string): SessionMess
 }
 
 /** Key-scoped presentation facts; unrelated transcript arrivals retain the selected array's identity. */
-export function useSessionReturnedAnswers(sessionId: string, requestKeys: readonly string[]): readonly ReturnedAnswerEntry[] {
+export function useSessionReturnedAnswers(
+  sessionId: string, requestKeys: readonly string[], accountScope?: ServerAccountScope | null,
+): readonly ReturnedAnswerEntry[] {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(useShallow((state) => {
-    const index = state.sessionMessages[normalizedSessionId]?.returnedAnswersByRequest;
-    return requestKeys.flatMap(key => index?.[key] ?? []);
-  }), { sessionMessages: [normalizedSessionId] });
+    if (!requestKeys.length) return [];
+    const committed = state.sessionMessages[normalizedSessionId]?.returnedAnswersByRequest;
+    const queued = readQueuedSessionReturnedAnswers(state.sessionPending[normalizedSessionId]?.messages, accountScope);
+    return requestKeys.flatMap(key => committed?.[key] ?? queued[key] ?? []);
+  }), { sessionMessages: [normalizedSessionId], sessionPending: [normalizedSessionId] });
 }
 
 /** Shell support is one fact, not a subscription to the transcript's token-wide snapshot. */
@@ -2874,19 +2895,20 @@ function hasTerminalPrimaryTurnStatus(status: PrimaryTurnStatusV1 | null | undef
 export function useSessionPendingMessages(
   sessionId: string,
   recipient?: PendingMessage['recipient'],
+  accountScope?: ServerAccountScope | null,
 ): { messages: PendingMessage[]; discarded: DiscardedPendingMessage[]; isLoaded: boolean; readState?: 'loading' | 'error' } {
   const normalizedSessionId = normalizeSessionId(sessionId);
   const scope = React.useMemo<StorageSubscriptionScope>(
     () => ({ sessionPending: [normalizedSessionId] }),
     [normalizedSessionId],
   );
+  const isVisible = (message: PendingMessage) =>
+    isPendingMessageForRecipient(message, recipient) && isPendingOutboxProjectionVisible(message, accountScope);
   const messages = useStorage(useShallow((state) =>
-    (state.sessionPending[normalizedSessionId]?.messages ?? emptyArray)
-      .filter((message) => isPendingMessageForRecipient(message, recipient))
+    (state.sessionPending[normalizedSessionId]?.messages ?? emptyArray).filter(isVisible)
   ), scope);
   const discarded = useStorage(useShallow((state) =>
-    (state.sessionPending[normalizedSessionId]?.discarded ?? emptyArray)
-      .filter((message) => isPendingMessageForRecipient(message, recipient))
+    (state.sessionPending[normalizedSessionId]?.discarded ?? emptyArray).filter(isVisible)
   ), scope);
   const isLoaded = useStorage((state) => state.sessionPending[normalizedSessionId]?.isLoaded ?? false, scope);
   const readState = useStorage((state) => state.sessionPending[normalizedSessionId]?.readState, scope);
@@ -3002,12 +3024,13 @@ function summarizeCommittedSessionMessagesForUnread(
   );
 }
 
-export function useMessage(sessionId: string, messageId: string): Message | null {
+export function useMessage(sessionId: string, messageId: string, options?: Readonly<{ includeSidechainTool?: boolean }>): Message | null {
   const normalizedSessionId = normalizeSessionId(sessionId);
   return useStorage(
     useShallow((state) => {
       const session = state.sessionMessages[normalizedSessionId];
-      const message = session?.messagesById?.[messageId] ?? null;
+      const message = session?.messagesById?.[messageId]
+        ?? (options?.includeSidechainTool && session ? projectSidechainToolMessage(session.reducerState, messageId) : null);
       if (!message) {
         return {
           message: null,
@@ -3603,6 +3626,22 @@ export function useIsMachineListSettled(serverId: string | null | undefined): bo
   }, serverId ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
 }
 
+/** Whether this Home's computers were never read here, and nothing says yet that they can't be. */
+export function useIsMachineListUnread(serverId: string | null | undefined): boolean {
+  useServerProfilesGeneration(Boolean(serverId));
+  return useStorage((state) => {
+    if (!serverId) return false;
+    const { machines, status } = resolveServerScopedMachineInventory<Machine>({
+      serverId,
+      activeServerId: '',
+      activeMachines: [],
+      machineListByServerId: state.machineListByServerId ?? {},
+      machineListStatusByServerId: state.machineListStatusByServerId,
+    });
+    return machines === null && status !== 'error' && status !== 'signedOut';
+  }, serverId ? MACHINE_INVENTORY_SCOPE : EMPTY_STORAGE_SCOPE);
+}
+
 export function useIsActiveMachineListSettled(): boolean {
   return useIsMachineListSettled(useActiveServerSnapshot().serverId);
 }
@@ -3651,6 +3690,13 @@ export function useMachinePoolListForServer(serverId: string): MachinePoolViewV1
   return useStorage(
     (state) => state.machinePoolListByServerId[serverId] ?? null,
     { machinePoolListByServerId: serverId ? [serverId] : [] },
+  );
+}
+
+export function useMachinePoolLoadLimitsSupported(serverId: string): boolean {
+  return useStorage(
+    (state) => state.machinePoolLoadLimitsSupportedByServerId[serverId] === true,
+    { machinePoolLoadLimitsSupportedByServerId: serverId ? [serverId] : [] },
   );
 }
 
@@ -3982,15 +4028,15 @@ export function useServerScopedMachineRecords(targets: readonly ServerScopedMach
 }
 
 export function useServerScopedMachine(serverId: string | null | undefined, machineId: string | null | undefined): Machine | null;
-export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select: (machine: Machine | null) => T): T;
-export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select?: (machine: Machine | null) => T): T | Machine | null {
+export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select: (machine: Machine | null) => T, loadHistorical?: boolean): T;
+export function useServerScopedMachine<T>(serverId: string | null | undefined, machineId: string | null | undefined, select?: (machine: Machine | null) => T, loadHistorical?: boolean): T | Machine | null {
   const normalizedMachineId = typeof machineId === 'string' ? machineId.trim() : '';
   const targets = React.useMemo(() => [{ serverId, machineId: normalizedMachineId }], [serverId, normalizedMachineId]);
   const [value, historicalDemand] = useServerScopedMachineRecordSelection(targets, state => {
     const machine = normalizedMachineId ? resolveServerScopedMachine(state, serverId, normalizedMachineId) : null;
     return [select ? select(machine) : machine, machine?.historicalContentOmitted ? normalizedMachineId : undefined] as const;
   });
-  useHistoricalMachineContent(serverId, historicalDemand);
+  useHistoricalMachineContent(serverId, loadHistorical === false ? undefined : historicalDemand, loadHistorical !== undefined);
   return value;
 }
 
@@ -4012,14 +4058,19 @@ export function useServerScopedMachineLabelState(
 }
 
 /** Inline references can omit the Machine's name when the Home cannot show one. */
-export function useServerScopedMachineName(serverId: string | null | undefined, machineId: string | null | undefined): string | null {
-  return useServerScopedMachineNameState(serverId, machineId, true) ?? null;
+export function useServerScopedMachineName(
+  serverId: string | null | undefined,
+  machineId: string | null | undefined,
+  { loadHistorical = true }: Readonly<{ loadHistorical?: boolean }> = {},
+): string | null {
+  return useServerScopedMachineNameState(serverId, machineId, true, loadHistorical) ?? null;
 }
 
 function useServerScopedMachineNameState(
   serverId: string | null | undefined,
   machineId: string | null | undefined,
   nameOnly: boolean,
+  loadHistorical = true,
 ): string | null | undefined {
   const store = getStorage();
   const id = machineId?.trim() ?? '';
@@ -4029,7 +4080,7 @@ function useServerScopedMachineNameState(
   const [label, historicalDemand, scopeId, accountId, managedHomeId, managedId, hint] = useServerScopedMachineRecordSelection(targets, state => {
     if (!id) return [null, undefined] as const;
     const machine = resolveServerScopedMachine(state, serverId, id);
-    const historicalDemand = machine?.historicalContentOmitted ? id : undefined;
+    const historicalDemand = loadHistorical && machine?.historicalContentOmitted ? id : undefined;
     const previous = settled.current;
     const accountId = state.profileScope?.accountId;
     const scopeId = resolveServerProfileScopeIdForIdentifier(serverId || getActiveServerSnapshot().serverId);
@@ -4065,15 +4116,18 @@ function useServerScopedMachineNameState(
 function useHistoricalMachineContent(
   serverId: string | null | undefined,
   demand: string | readonly string[] | undefined,
+  cancelOnRelease = false,
 ): void {
   React.useEffect(() => {
     if (!demand?.length) return;
     const home = serverId || getActiveServerSnapshot().serverId;
     const machineIds = typeof demand === 'string' ? [demand] : demand;
-    void sync.refreshMachines({ serverId: home, machineIds }).catch(() => {
+    const controller = cancelOnRelease ? new AbortController() : undefined;
+    void sync.refreshMachines({ serverId: home, machineIds, signal: controller?.signal }).catch(() => {
       // A later open or Machine change can acquire the row again.
     });
-  }, [serverId, demand]);
+    return () => controller?.abort();
+  }, [serverId, demand, cancelOnRelease]);
 }
 
 function useServerScopedMachineSnapshot<T>(
@@ -4475,10 +4529,10 @@ export function useSessionLastMobileSurface(
     if (!currentStorageKey || !predecessorStorageKey || !predecessorSurface) return;
     const currentPredecessorSurface = sessionLastMobileSurfaceState.read(predecessorStorageKey);
     if (!currentPredecessorSurface) return;
-    if (sessionLastMobileSurfaceState.read(currentStorageKey) === undefined) {
-      sessionLastMobileSurfaceState.set(currentStorageKey, currentPredecessorSurface);
+    const currentSurface = sessionLastMobileSurfaceState.read(currentStorageKey);
+    if (sessionLastMobileSurfaceState.setWithPersistenceResult(currentStorageKey, currentSurface ?? currentPredecessorSurface)) {
+      sessionLastMobileSurfaceState.remove(predecessorStorageKey);
     }
-    sessionLastMobileSurfaceState.remove(predecessorStorageKey);
   }, [currentStorageKey, predecessorStorageKey, predecessorSurface]);
 
   return selection.surface;
@@ -4503,8 +4557,9 @@ export function usePersistSessionLastMobileSurface(): (
     if (!persistenceKeys) return;
     const currentStorageKey = persistenceKeys.realmQualifiedStorageKey;
     const predecessorStorageKey = persistenceKeys.predecessorServerQualifiedStorageKey;
-    sessionLastMobileSurfaceState.set(currentStorageKey, surface);
-    sessionLastMobileSurfaceState.remove(predecessorStorageKey);
+    if (sessionLastMobileSurfaceState.setWithPersistenceResult(currentStorageKey, surface)) {
+      sessionLastMobileSurfaceState.remove(predecessorStorageKey);
+    }
   }, [activeServer.serverId]);
 }
 
@@ -4670,8 +4725,9 @@ export function useOpenApprovalSessionReferences(): ReadonlyArray<OpenApprovalSe
 
 export function useOpenApprovalArtifactsForSession(
   target: SessionAddress | null | undefined,
+  enabled?: boolean,
 ): ReadonlyArray<OpenApprovalAttentionArtifactForSession> {
-  useSessionOpenApprovalBodyDemand(target);
+  useSessionOpenApprovalBodyDemand(enabled === false ? null : target, enabled !== undefined);
   return useSessionApprovalArtifacts(target, null, 'open');
 }
 
@@ -4684,7 +4740,7 @@ export function readOpenApprovalIdsForSession(state: StorageState, target: Sessi
 }
 
 /**
- * A mounted approval row reads its own body (quick actions, requester, review). The Inbox list itself
+ * A mounted approval row reads its own body (quick actions, requester, review, why it failed). The Inbox list itself
  * groups and counts from header facts, so only rows a person can see read bodies.
  */
 export function useOpenApprovalArtifactBodyDemand(
@@ -4692,7 +4748,8 @@ export function useOpenApprovalArtifactBodyDemand(
   requestedServerId?: string,
 ): void {
   const serverId = useStorage(state => state.isDataReady ? state.profileScope?.serverId ?? null : null);
-  const request = artifact && (requestedServerId === undefined || areServerProfileIdentifiersEquivalent(serverId, requestedServerId)) ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId, true)[0] ?? null : null;
+  const request = artifact && (requestedServerId === undefined || areServerProfileIdentifiersEquivalent(serverId, requestedServerId))
+    ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId, true, isInboxApprovalRowCandidate)[0] ?? null : null;
   const requestServerId = request?.serverId ?? null;
   const artifactId = request?.artifactId ?? null;
   const needsBody = artifact?.body === undefined;
@@ -4706,7 +4763,7 @@ export function useOpenApprovalArtifactBodyDemand(
 }
 
 /** A mounted Session surface demands bodies only for its own open requests (the shell count reads headers). */
-function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefined): void {
+function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefined, cancelOnRelease = false): void {
   const sessionId = target?.sessionId;
   const approvalScope = React.useMemo<StorageSubscriptionScope>(
     () => (sessionId ? { artifactApprovalArtifactsBySessionId: [sessionId] } : EMPTY_STORAGE_SCOPE),
@@ -4724,10 +4781,12 @@ function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefi
   React.useEffect(() => {
     const missingIds: string[] = JSON.parse(missingKey);
     if (!serverId || missingIds.length === 0) return;
-    void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
-      log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
+    const controller = cancelOnRelease ? new AbortController() : undefined;
+    void sync.hydrateSessionApprovalArtifacts(serverId, missingIds, controller?.signal).catch(error => {
+      if (!controller?.signal.aborted) log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
     });
-  }, [serverId, missingKey]);
+    return () => controller?.abort();
+  }, [serverId, missingKey, cancelOnRelease]);
 }
 
 /**
@@ -4745,7 +4804,7 @@ export function useComposerApprovalArtifactsForSession(
 }
 
 /** A visible Session discovers its receipts by relationship, independently of the open Inbox census. */
-function useSessionApprovalArtifactDiscovery(serverId: string | null | undefined, sessionIds: readonly string[]): void {
+export function useSessionApprovalArtifactDiscovery(serverId: string | null | undefined, sessionIds: readonly string[]): void {
   const scope = useAccountSettingsScope();
   const profilesGeneration = useServerProfilesGeneration();
   const key = JSON.stringify([...new Set(sessionIds)].sort());
@@ -4975,43 +5034,6 @@ export function useAutomationDefinitionsById(automationIds: readonly string[]): 
   }))), { automations: automationIds });
 }
 
-export function useEnabledAutomationsCountForSession(
-  sessionId: string | null | undefined,
-  options: Readonly<{ enabled?: boolean; serverId?: string | null }> = {},
-): number {
-  const normalizedSessionId = normalizeSessionId(sessionId);
-  const enabled = options.enabled !== false;
-  useAutomationCatalogRead(enabled && !!normalizedSessionId, options.serverId);
-  const selector = React.useMemo(() => {
-    let previousIsDataReady: boolean | null = null;
-    let previousAutomations: StorageState['automations'] | null = null;
-    let previousCount = 0;
-
-    return (state: StorageState): number => {
-      if (!enabled || !normalizedSessionId || !state.isDataReady) {
-        previousIsDataReady = state.isDataReady;
-        previousAutomations = state.automations;
-        previousCount = 0;
-        return previousCount;
-      }
-
-      if (state.isDataReady === previousIsDataReady && state.automations === previousAutomations) {
-        return previousCount;
-      }
-
-      previousIsDataReady = state.isDataReady;
-      previousAutomations = state.automations;
-      previousCount = countEnabledAutomationDefinitionsLinkedToSession(
-        Object.values(state.automations),
-        normalizedSessionId,
-      );
-      return previousCount;
-    };
-  }, [enabled, normalizedSessionId]);
-
-  return useStorage(selector);
-}
-
 export function useAutomation(
   automationId: string,
   options: Readonly<{ serverId?: string | null }> = {},
@@ -5107,6 +5129,7 @@ export function useWorkflowRun(runId: string | null | undefined, options: Readon
 type UseWorkflowRunRowsOptions = Readonly<{
   scope?: import('@/sync/domains/scope/serverAccountScope').ServerAccountScope | null;
   retainDemand?: boolean;
+  includeRow?: (row: WorkflowRunListRow) => boolean;
 }>;
 
 export function useWorkflowRunRows(
@@ -5129,6 +5152,7 @@ export function useWorkflowRunRows(
   const isOptionsArg = scopeOrOptions !== null && typeof scopeOrOptions === 'object' && !('serverId' in scopeOrOptions);
   const scope = isOptionsArg ? scopeOrOptions.scope : scopeOrOptions;
   const retainDemand = (isOptionsArg ? scopeOrOptions.retainDemand : options?.retainDemand) === true;
+  const includeRow = isOptionsArg ? scopeOrOptions.includeRow : undefined;
   const runIdsKey = runIds.length === 0 ? '' : runIds.join('\u0000');
   const activeLifetime = useActiveServerAccountScopeLifetime(scope === undefined && runIds.length > 0);
   const rowScope = scope === undefined ? activeLifetime?.scope ?? null : scope;
@@ -5144,7 +5168,7 @@ export function useWorkflowRunRows(
   }, [activeLifetime, retainDemand, runIdsKey, scope?.serverId, scope?.accountId]);
   const selectRows = React.useCallback((state: StorageState) => runIds.length === 0
     ? emptyArray as WorkflowRunListRow[]
-    : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope), [runIds, rowScope]);
+    : resolveWorkflowRunRows(state.workflowRunsById, runIds, rowScope, includeRow), [includeRow, runIds, rowScope]);
   return useStorage(selectRows, subscription, shallow);
 }
 
@@ -5200,13 +5224,20 @@ export function useArtifactRows(artifactIds: readonly string[]): readonly (Decry
   return useStorage(useShallow((state) => artifactIds.map(id => state.artifacts[id] ?? null)), scope);
 }
 
+const ARTIFACTS_SCOPE_SUBSCRIPTION: StorageSubscriptionScope = Object.freeze({ artifacts: true });
+
 export function useArtifactsCount(): number {
-  return useStorage(
-    useShallow((state) => {
-      // Count only non-draft artifacts
-      return Object.values(state.artifacts).filter((a) => !a.draft).length;
-    })
-  );
+  return useStorage((state) => {
+    // Count only non-draft artifacts without allocating intermediate arrays.
+    let count = 0;
+    const artifacts = state.artifacts;
+    for (const id in artifacts) {
+      if (!Object.hasOwn(artifacts, id)) continue;
+      const artifact = artifacts[id];
+      if (artifact && !artifact.draft) count += 1;
+    }
+    return count;
+  }, ARTIFACTS_SCOPE_SUBSCRIPTION);
 }
 
 

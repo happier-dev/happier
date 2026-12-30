@@ -138,6 +138,11 @@ enum DesktopBrowserViewEvent {
         view_id: String,
         event: keyboard::BrowserKeyboardEvent,
     },
+    HoveredLinkChanged {
+        browser_session_id: String,
+        view_id: String,
+        destination: Option<String>,
+    },
     PageInfoChanged {
         browser_session_id: String,
         view_id: String,
@@ -1804,6 +1809,20 @@ impl WryDesktopBrowserView {
                 let message = request.into_body();
                 if message == "happier:history-changed" {
                     publish_native_page_info(&history_info.key, &history_info.inner);
+                } else if let Some(payload) = message.strip_prefix("happier:browser-hovered-link:") {
+                    // This is a guest-authored display hint, scoped by the native view key.
+                    // It has no command path and never enters the diagnostics buffer.
+                    if let Ok(destination) = serde_json::from_str::<Option<String>>(payload) {
+                        let sender = history_info.inner.lock().expect("browser state lock poisoned")
+                            .event_senders.get(&history_info.key).cloned();
+                        if let Some(sender) = sender {
+                            (sender.0)(DesktopBrowserViewEvent::HoveredLinkChanged {
+                                browser_session_id: history_info.key.browser_session_id.clone(),
+                                view_id: history_info.key.view_id.clone(),
+                                destination,
+                            });
+                        }
+                    }
                 } else if let Some(event) = keyboard::parse_keyboard_message(&message) {
                     // Focusing a DOM field cannot release the child view's native responder.
                     if let Some(host) = host_window.app_handle().get_webview_window(host_window.label()) {

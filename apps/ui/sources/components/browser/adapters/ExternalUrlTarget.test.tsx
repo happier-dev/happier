@@ -11,6 +11,8 @@ import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actio
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
+import { BrowserStatusBar } from '../BrowserStatusBar';
 import { ExternalUrlTarget } from './ExternalUrlTarget';
 
 const openExternalUrlMock = vi.hoisted(() => vi.fn(async (_url: string) => true));
@@ -93,6 +95,36 @@ describe('ExternalUrlTarget (web)', () => {
         expect(screen.findByTestId('external-url')).toBeTruthy();
     });
 
+    it('names the host over the loading frame until the first page shows, and not again for the next ones', async () => {
+        setReducedMotionPreferenceOverride(true);
+        try {
+            const loading = { ...createExternalUrlView(), loadingState: 'loading' as const };
+            const screen = await renderScreen(<ExternalUrlTarget testID="external-url" view={loading} />);
+            expect(screen.findByType('iframe')).toBeTruthy();
+            expect(screen.findHostByTestId('external-url-first-picture')).toBeTruthy();
+            expect(screen.getTextContent()).toContain('example.com');
+            await screen.update(<ExternalUrlTarget testID="external-url" view={createExternalUrlView()} />);
+            expect(screen.findHostByTestId('external-url-first-picture')).toBeNull();
+            await screen.update(<ExternalUrlTarget testID="external-url" view={loading} />);
+            expect(screen.findHostByTestId('external-url-first-picture')).toBeNull();
+        } finally {
+            setReducedMotionPreferenceOverride(null);
+        }
+    });
+
+    it('uncovers a slow page that may already be painting', async () => {
+        vi.useFakeTimers();
+        const screen = await renderScreen(
+            <ExternalUrlTarget testID="external-url" view={{ ...createExternalUrlView(), loadingState: 'loading' }} />,
+        );
+        expect(screen.findHostByTestId('external-url-first-picture')?.props.pointerEvents).toBe('auto');
+        await act(async () => { vi.advanceTimersByTime(5000); });
+        const cover = screen.findHostByTestId('external-url-first-picture');
+        // Fading or gone: it takes no press from the page.
+        expect(cover === null || cover.props.pointerEvents === 'none').toBe(true);
+        expect(screen.findHostByTestId('external-url-slow-hint')).toBeTruthy();
+    });
+
     it('keeps a slow page loading with a quiet hint and an escape, and drops the hint when it loads (E-OE F07)', async () => {
         vi.useFakeTimers();
         const view = createExternalUrlView();
@@ -152,11 +184,14 @@ describe('ExternalUrlTarget (web)', () => {
             const [state, setState] = React.useState<ReturnType<typeof createBrowserControlState>>(() => ({ ...createBrowserControlState(),
                 viewsById: { [initialView.viewId]: initialView } }));
             const view = state.viewsById[initialView.viewId];
-            return <ExternalUrlTarget testID="external-url" view={view}
-                onOpenInSystemBrowser={openInSystemBrowser(view)} onLifecycle={lifecycle => {
-                    const event = browserViewLifecycleEvent(view, lifecycle);
-                    if (event) setState(previous => applyBrowserControlEvent(previous, event));
-                }} />;
+            return <>
+                <BrowserStatusBar testID="retained-page-status" view={view} onRetry={() => {}} />
+                <ExternalUrlTarget testID="external-url" view={view}
+                    onOpenInSystemBrowser={openInSystemBrowser(view)} onLifecycle={lifecycle => {
+                        const event = browserViewLifecycleEvent(view, lifecycle);
+                        if (event) setState(previous => applyBrowserControlEvent(previous, event));
+                    }} />
+            </>;
         }
         const screen = await renderScreen(<PendingNavigation />);
         await act(async () => {
@@ -164,6 +199,7 @@ describe('ExternalUrlTarget (web)', () => {
         });
         const action = screen.findByTestId('external-url-non-framable-action');
         expect(action).toBeTruthy();
+        expect(screen.findHostByTestId('retained-page-status') !== null).toBe(false);
         await act(async () => { (action?.props as { onPress?: () => void }).onPress?.(); });
         await vi.waitFor(() => { expect(openExternalUrlMock).toHaveBeenCalledWith(destination); });
     });

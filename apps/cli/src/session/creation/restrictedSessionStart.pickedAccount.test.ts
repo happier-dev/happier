@@ -1,12 +1,35 @@
 import axios from 'axios';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+  CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1,
+  ConnectedAccountCatalogRowReadResponseV1Schema,
+} from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import {
+  QualifiedConnectedAccountGroupRefSchema,
+  QualifiedConnectedAccountGroupV4Schema,
+} from '@happier-dev/protocol/connect/qualifiedConnectedAccountProjectionsV4';
+import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4QueryCodec';
+import { projectPrivateLabelForRecipientV1, sealPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import {
+  matchesTeamCredentialProviderApplicationV1,
+  TeamCredentialProviderApplicationV1Schema,
+} from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import {
+  TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
+  TeamCredentialResourceCatalogEntryV1Schema,
+  TeamCredentialResourceDiscoverInputV1Schema,
+  teamCredentialDisplayNamePrivateLabelBindingV1,
+} from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 const transport = vi.hoisted(() => ({ call: vi.fn() }));
 // The authenticated Machine RPC transport is the genuine network boundary.
 vi.mock('@/session/transport/rpc/machineRpc', () => ({ callExactMachineRpc: transport.call }));
 
 import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { prepareRestrictedSessionStart } from './restrictedSessionStart';
 
 afterEach(() => vi.restoreAllMocks());
@@ -53,4 +76,106 @@ it('prepares a start on another person\'s Machine with the pool\'s current accou
     startValues: { connectedAccountModel: { descriptor: { id: 'muse-1' }, credentialKind: 'token' } } });
   expect(transport.call.mock.calls.map(([call]) => [call.method, call.serverUrl, call.machineId, call.request.connectedServices]))
     .toEqual([[RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, serverHttpBaseUrl, ownMachineId, second]]);
+});
+
+describe('Restricted Session with the current shared Pool account', () => {
+  let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
+  beforeAll(async () => {
+    runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+      runtimeOptions: { pluginIds: ['happier.agent.codex', 'happier.provider.cliproxyapi'] } });
+  });
+  afterAll(async () => { await runtime?.dispose(); });
+
+  it.each([
+    { pick: 'explicit', machineId: 'colleague-machine', custodianAccountId: 'colleague' },
+    { pick: 'default', machineId: 'colleague-machine', custodianAccountId: 'colleague' },
+    { pick: 'explicit', machineId: 'own-restricted-machine', custodianAccountId: 'requester' },
+    { pick: 'default', machineId: 'own-restricted-machine', custodianAccountId: 'requester' },
+  ] as const)('uses the $pick Pool on $machineId', async ({ pick, machineId, custodianAccountId }) => {
+    const serverHttpBaseUrl = `https://shared-pool-${pick}-${machineId}.test`;
+    const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`, encryption: null };
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const agentTarget = { kind: 'agent' as const, identity: { pluginId: service.pluginId, localId: 'codex' } };
+    const agentTargetKey = 'agent:happier.agent.codex/codex';
+    const groupId = 'pool';
+    const groupRef = { service, groupId };
+    const teamCredential = { teamId: 'team-sharing-with-requester', resourceId: 'colleague-account' };
+    const { teamId, resourceId } = teamCredential;
+    const modelId = 'gpt-6-luna';
+    const resourceRevision = 7;
+    const application = TeamCredentialProviderApplicationV1Schema.parse({
+      agentTargetKey,
+      implementationIdentity: { pluginId: 'happier.provider.cliproxyapi', localId: 'cliproxyapi' },
+      endpointTemplateId: 'cliproxyapi-openai-responses', protocol: 'openai-responses',
+    });
+    const group = QualifiedConnectedAccountGroupV4Schema.parse({
+      v: 1, ref: groupRef, incarnation: 'csgi_0123456789ABCDEFGHJKMNPQRS', displayName: 'Pool', policy: {},
+      activeConnectedAccountId: null, activeTeamCredentialMemberKey: 'borrowed', generation: 1,
+      runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1,
+      members: [
+        { v: 1, connectedAccountId: 'own-account', state: {}, createdAt: 1, updatedAt: 1 },
+        { v: 1, memberKey: 'borrowed', teamCredential, state: {}, createdAt: 1, updatedAt: 1 },
+      ],
+    });
+    const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+      id: resourceId, teamId, resourceRevision,
+      displayName: projectPrivateLabelForRecipientV1({
+        stored: sealPrivateLabelV1({ mode: 'plain', binding: teamCredentialDisplayNamePrivateLabelBindingV1(resourceId), value: 'Shared account' }),
+        recipientAccountId: 'requester',
+      }),
+      readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
+      directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed', connectedServiceSelections: [],
+      sourcePresentation: { kind: 'connected_service', service },
+      providerModels: [{
+        selection: { kind: 'team_credential_provider_model', ...teamCredential, expectedResourceRevision: resourceRevision,
+          deliveryMode: 'brokered', agentTargetKey, modelId },
+        descriptor: { id: modelId, name: 'Shared model' }, sourceRevision: 'shared-catalog-7', availability: 'available', application,
+      }],
+    });
+    const purposeCatalog = ConnectedAccountCatalogRowReadResponseV1Schema.parse({ status: 'present', revision: 3,
+      content: { t: 'plain', v: { key: 'purposes', value: { v: 1, bindings: [{ purpose: { consumer: agentTarget.identity, purpose: 'primary' },
+        target: { kind: 'group', service, groupId } }] } } } });
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (input, config) => {
+      const url = new URL(String(input));
+      expect(url.origin).toBe(serverHttpBaseUrl);
+      expect(config?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      if (url.pathname === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
+      if (url.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 7 }) };
+      if (url.pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`) return { status: 200, data: purposeCatalog };
+      if (url.pathname === '/v4/connect/qualified/group') {
+        expect(parseQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, url.searchParams.get('group'))).toEqual(groupRef);
+        return { status: 200, data: { group } };
+      }
+      throw new Error(`Unexpected requester Home read: ${url.pathname}`);
+    });
+    vi.spyOn(axios, 'request').mockImplementation(async ({ url, method, headers, data }) => {
+      expect(url).toBe(`${serverHttpBaseUrl}${TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1}`);
+      expect(method).toBe('POST');
+      expect(headers?.Authorization).toBe(`Bearer ${credentials.token}`);
+      const request = TeamCredentialResourceDiscoverInputV1Schema.parse(data);
+      expect(request).toMatchObject({ teamIds: [teamId], resourceIds: [resourceId], executionMachineId: machineId });
+      const applications = request.applications ?? (request.application ? [request.application] : []);
+      expect(applications).toContainEqual(application);
+      const applicationPages = applications.map(offered => ({
+        resources: matchesTeamCredentialProviderApplicationV1(offered, application) ? [resource] : [], nextCursor: null,
+      }));
+      return { status: 200, data: { resources: applicationPages[0]?.resources ?? [], applicationPages, nextCursor: null, failures: [] } };
+    });
+    transport.call.mockClear();
+    const connectedServices = { v: 2 as const, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected' as const, selection: 'group' as const, groupId },
+    } };
+    const result = await prepareRestrictedSessionStart({
+      credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId, custodianAccountId, isCurrent: async () => true,
+      spawnInput: { agentTarget, ...(pick === 'explicit' ? { connectedServices } : {}) },
+    });
+    expect(result).toMatchObject({ ok: true, modelSelection: { v: 2, ref: {
+      source: 'team_resource', ...teamCredential, expectedResourceRevision: resourceRevision, deliveryMode: 'brokered', agentTargetKey, modelId,
+    } } });
+    expect(result.ok && result.connectedServices).toEqual({ v: 2, bindingsByServiceId: {} });
+    expect(get.mock.calls.some(([url]) => new URL(String(url)).pathname === `${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`))
+      .toBe(pick === 'default');
+    expect(transport.call).not.toHaveBeenCalled();
+  });
 });

@@ -49,7 +49,7 @@ import {
 } from '@/components/artifacts/artifactBrowserModel';
 import { artifactKindFact } from '@/components/artifacts/artifactKindPresentation';
 import { sync } from '@/sync/sync';
-import { confirmSelectedRemoval, describeSelectedArtifactRemoval } from '@/components/artifacts/confirmSelectedRemoval';
+import { artifactRemovalWithdrawsPublicLink, confirmSelectedRemoval, describeSelectedArtifactRemoval } from '@/components/artifacts/confirmSelectedRemoval';
 import { canRemoveArtifact, useArtifactOperations } from '@/components/artifacts/useArtifactOperations';
 import { formatStorageDay } from '@/components/machines/storage/storageCategoryText';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -299,6 +299,7 @@ export function AccountStorageBody(
       {limit?.state === 'full' ? (
         <ArtifactQuotaNotice
           testID="storage:quota"
+          standing="full"
           placement="page-section"
           quota={{
             budget: 'account',
@@ -1153,7 +1154,8 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
       const lines = verb === 'delete' ? artifacts.map(({ item, artifact }) => describeSelectedArtifactRemoval(itemTitle(item), artifact))
         : targets.map(({ label }) => label);
       if (!await confirmSelectedRemoval(lines, verb === 'trim' ? t('artifacts.browser.storageView.confirm.trimConfirm')
-        : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'))) return;
+        : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'),
+        verb === 'delete' && artifacts.some(({ artifact }) => artifactRemovalWithdrawsPublicLink(artifact)))) return;
       const { executeCatalogActionTargets } = await import('@/components/sessions/actions/openCatalogAction');
       await executeCatalogActionTargets(targets);
       if (verb === 'remove' && changedCount > 0) props.onChanged?.();

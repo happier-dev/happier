@@ -6,7 +6,7 @@ import { stopDaemonSession } from '@/daemon/controlClient';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
-import { listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
+import { keepScopedSessionStoppedByPerson, listSessionMarkers, removeSessionMarkerIfOwned } from '@/daemon/sessionRegistry';
 import { createStopSession } from '@/daemon/sessions/stopSession';
 import { projectSessionStopOutcomeV1, SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
@@ -171,9 +171,10 @@ async function stopSessionOnOwningMachine(params: Readonly<{
         : { status: 'incomplete', reason: 'target_daemon_unavailable' };
     }
     const result = StopSessionResultSchema.safeParse(response);
-    return result.success
-      ? result.data
-      : { status: 'incomplete', reason: 'target_daemon_unavailable' };
+    if (result.success) return result.data;
+    const daemonRefusal = readActionFailureEnvelope(response, { treatReturnedErrorEnvelopeAsFailure: true });
+    if (daemonRefusal?.failureCause?.phase === 'rpc.admission.session_action_origin') return daemonRefusal;
+    return { status: 'incomplete', reason: 'target_daemon_unavailable' };
   } catch (error) {
     const failureCause = projectActionFailureCauseV1(error, 'stop.owner_rpc');
     const rpcErrorCode = readRpcErrorCode(error);
@@ -201,6 +202,17 @@ async function stopSessionOnOwningMachine(params: Readonly<{
       && error.details && 'reason' in error.details && error.details.reason === 'machine_offline') {
       return { status: 'incomplete', reason: 'target_daemon_unavailable', failureCause,
         effectAttempted: false, [MACHINE_STOP_NOT_SENT]: true };
+    }
+    if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
+      && failureCause.phase === 'rpc.admission.session_action_origin'
+      && isRpcError(error)) {
+      return {
+        ok: false,
+        errorCode: rpcErrorCode,
+        error: error.message,
+        failureCause,
+        ...('effectAttempted' in error && error.effectAttempted === false ? { effectAttempted: false } : {}),
+      };
     }
     if (rpcErrorCode === RPC_ERROR_CODES.FORBIDDEN
       || rpcErrorCode === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED
@@ -456,8 +468,12 @@ export async function requestSessionStop(params: Readonly<{
     }
     phase = 'read_account_currentness';
     const localStop = params.localOwningMachineStop;
+    const stopAdmission = params.externalAction?.context.externalActionExecutionAuthorization?.binding.sessionStopAdmission;
+    const admittedMachineId = stopAdmission?.sessionId === resolved.sessionId ? stopAdmission.machineId : undefined;
     // An encrypted guest's Run can't open its Session's private facts; its recovery already proved the Session is this Machine's.
-    const { accountCurrentness, owningMachine } = localStop && params.credentials.heldWorkflowRun
+    const { accountCurrentness, owningMachine } = admittedMachineId
+      ? { accountCurrentness: null, owningMachine: { ok: true as const, machineId: admittedMachineId, stopRefusal: undefined } }
+      : localStop && params.credentials.heldWorkflowRun
       ? { accountCurrentness: null, owningMachine: { ok: true as const, machineId: localStop.machineId, stopRefusal: undefined } }
       : await readStopOwningMachine({ credentials: params.credentials, rawSession,
         ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
@@ -467,6 +483,7 @@ export async function requestSessionStop(params: Readonly<{
         ok: true,
         sessionId: resolved.sessionId,
         stopped: false,
+        effectAttempted: false,
         stopOutcome: {
           status: 'physical_stop_unconfirmed',
           reason: 'target_daemon_unavailable',
@@ -490,23 +507,36 @@ export async function requestSessionStop(params: Readonly<{
       return { ...owningMachine.stopRefusal, code: owningMachine.stopRefusal.errorCode };
     }
     phase = 'write_stop_intent';
-    await recordSessionStopIntent({
-      credentials: params.credentials,
-      sessionId: resolved.sessionId,
-      rawSession,
-      requestId: stopRequestId,
-      actionContext: params.actionContext ?? params.externalAction?.context,
-      stopIntent: params.stopIntent,
-      ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-      ...(accountCurrentness ? { accountEncryptionCurrentness: accountCurrentness } : {}),
-      ...(signal ? { signal } : {}),
-    }).catch(error => {
+    try {
+      // The admitted guest's host can keep the wake hold without opening Account-private metadata.
+      const stopBinding = params.externalAction?.context.externalActionExecutionAuthorization?.binding;
+      const scopedHold = params.stopIntent === 'explicit_stop' && controlIntent === 'manager'
+        && stopBinding?.accountEncryptionMode === 'e2ee' && stopBinding.accountId !== stopBinding.custodianAccountId
+        && admittedMachineId && stopAdmission && stopAdmission.installationId === params.externalAction?.installationId;
+      if (scopedHold) signal?.throwIfAborted();
+      if (!scopedHold || !await keepScopedSessionStoppedByPerson(resolved.sessionId, {
+        serverId: stopAdmission.homeId, accountId: stopAdmission.accountId,
+        machineId: stopAdmission.machineId, installationId: stopAdmission.installationId,
+      })) {
+        await recordSessionStopIntent({
+          credentials: params.credentials,
+          sessionId: resolved.sessionId,
+          rawSession,
+          requestId: stopRequestId,
+          actionContext: params.actionContext ?? params.externalAction?.context,
+          stopIntent: params.stopIntent,
+          ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
+          ...(accountCurrentness ? { accountEncryptionCurrentness: accountCurrentness } : {}),
+          ...(signal ? { signal } : {}),
+        });
+      }
+    } catch (error) {
       holdFailure = readSessionMetadataMutationFailureCodeV1(error);
       logger.infoFile('[SESSION STOP] Stop hold not recorded', {
         sessionId: resolved.sessionId, phase, code: holdFailure,
         classification: classifyServerEndpointError(error),
       });
-    });
+    }
     if (!rawSession.active && rawSession.lifecycleStateReason === MACHINE_DELETED_SESSION_LIFECYCLE_REASON) {
       return { ok: true, sessionId: resolved.sessionId, stopped: false,
         stopOutcome: { status: 'already_stopped', reason: 'no_runtime_session_inactive' } };

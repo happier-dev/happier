@@ -1,13 +1,14 @@
-// @happier-test-preparation source
 // The process adapter loads cli-common's checked-out command invocation source.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import net from 'node:net';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
 import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { getProcessGroupId } from '../proc/ownership.mjs';
 import {
   isTcpPortFree,
   killPortListeners,
@@ -53,6 +54,7 @@ test('listener discovery preserves timeout instead of manufacturing an empty lis
   const error = Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });
   const result = await listListenPidsWithStatus(34567, {
     platform: 'linux',
+    procRoot: '/not-readable',
     resolveCommandPathImpl: async () => '/usr/bin/lsof',
     runCaptureImpl: async () => { throw error; },
   });
@@ -70,6 +72,7 @@ test('Linux listener discovery reads the exact socket from ss without a process-
   // numeric TCP listener format, including shared sockets and IPv6 addresses.
   const observe = (candidatePids) => listListenPidsWithStatus(34567, {
     platform: 'linux',
+    procRoot: '/not-readable',
     candidatePids,
     resolveCommandPathImpl: async (command) => `/usr/bin/${command}`,
     runCaptureImpl: async (command, args) => {
@@ -86,9 +89,35 @@ test('Linux listener discovery reads the exact socket from ss without a process-
   assert.deepEqual(await observe([702]), { status: 'ok', supported: true, pids: [702] });
 });
 
+test('Linux answers about a free port and about named processes without reading every process', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const server = net.createServer().listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const { port } = server.address();
+  const observe = (options) => listListenPidsWithStatus(port, {
+    resolveCommandPathImpl: async (command) => { throw new Error(`${command} reads every process`); },
+    ...options,
+  });
+  const path = process.env.PATH;
+  process.env.PATH = '';
+  t.after(() => { process.env.PATH = path; });
+  const processGroupId = await getProcessGroupId(process.pid);
+
+  const own = { status: 'ok', supported: true, pids: [process.pid] };
+  assert.deepEqual(await observe({ candidatePids: [process.ppid, process.pid] }), own);
+  assert.deepEqual(await observe({ processGroupId }), own);
+  assert.equal((await observe({ candidatePids: [process.ppid] })).status, 'error');
+  server.close();
+  await once(server, 'close');
+  assert.deepEqual(await observe(), { status: 'ok', supported: true, pids: [] });
+});
+
 test('Linux socket-table listeners without a process identity remain inconclusive', async () => {
   const result = await listListenPidsWithStatus(34567, {
     platform: 'linux',
+    procRoot: '/not-readable',
     resolveCommandPathImpl: async () => '/usr/bin/ss',
     runCaptureImpl: async () => 'LISTEN 0 128 127.0.0.1:34567 0.0.0.0:*',
   });
@@ -98,7 +127,7 @@ test('Linux socket-table listeners without a process identity remain inconclusiv
 test('Linux listener discovery retains lsof when ss is unavailable or a process group is requested', async () => {
   for (const processGroupId of [undefined, 801]) {
     const result = await listListenPidsWithStatus(34567, {
-      platform: 'linux', processGroupId,
+      platform: 'linux', procRoot: '/not-readable', processGroupId,
       resolveCommandPathImpl: async (command) => command === 'lsof' || processGroupId ? `/usr/bin/${command}` : '',
       runCaptureImpl: async (command) => {
         if (command !== '/usr/bin/lsof') throw new Error('ss cannot prove process-group membership');
@@ -389,6 +418,7 @@ test('port allocation and binding share the Stack observation budget under contr
 test('listener discovery permits a valid OS observation beyond its old one-second cutoff', async () => {
   const result = await listListenPidsWithStatus(34567, {
     platform: 'linux',
+    procRoot: '/not-readable',
     resolveCommandPathImpl: async () => '/usr/bin/ss',
     runCaptureImpl: async (_command, _args, { timeoutMs }) => {
       if (timeoutMs < 1_500) throw Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' });

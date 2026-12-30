@@ -309,7 +309,10 @@ export function createStubGithubTransport(input: Readonly<{
     signal: input.signal ?? new AbortController().signal,
     services: {
       connectedAccounts,
-      http: createPluginHttpFixture({ request: http.request }),
+      http: createPluginHttpFixture({ request: http.request, async requestStream(request, options) {
+        const { body, ...response } = await http.request(request, options);
+        return { ...response, chunks: { async *[Symbol.asyncIterator]() { yield body; } }, async dispose() {} };
+      } }),
       actions: {
         execute: async (action: PluginReference, actionInput: unknown) => {
           if (input.executeAction === undefined) {

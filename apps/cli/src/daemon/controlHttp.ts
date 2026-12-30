@@ -2,7 +2,9 @@ import { stat } from 'node:fs/promises';
 import { loadUndici } from '@/utils/loadUndici';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 
-export const DAEMON_CONTROL_TOKEN_HEADER = 'x-happier-daemon-token';
+import { DAEMON_CONTROL_TOKEN_HEADER, resolveDaemonControlTimeoutMs } from './controlTokenHeader';
+
+export { DAEMON_CONTROL_TOKEN_HEADER };
 export const DAEMON_CONTROL_HOME_PROFILE_HEADER = 'x-happier-home-profile';
 
 // Only this client can report that it never dispatched the request.
@@ -14,10 +16,12 @@ export type DaemonControlRequestOptions = {
   target?: Readonly<{ pid: number; httpPort: number; controlToken?: string }>;
 };
 
-type DaemonPostOptions = DaemonControlRequestOptions & {
+type DaemonPostOptions = Omit<DaemonControlRequestOptions, 'target'> & {
+  target?: DaemonControlRequestOptions['target'] | null;
   authorityCeiling?: 'account_automation';
   homeProfileId?: string;
   mutation?: boolean;
+  allowLocalSessionControl?: true;
   authScope?: 'daemon-control' | 'connected-service-run-materialize';
   authTokenOverride?: string;
   includeFailureDiagnostics?: true;
@@ -54,6 +58,11 @@ function getSharedDaemonControlDispatcher(Agent: LoadedUndiciAgentCtor): LoadedU
   return dispatcher;
 }
 
+/** A local listener can vanish before connecting or while the response is in flight. */
+export function isDaemonControlConnectionLost(code: unknown): boolean {
+  return code === 'ECONNREFUSED' || code === 'ECONNRESET' || code === 'UND_ERR_SOCKET';
+}
+
 export async function closeDaemonControlHttpDispatcher(): Promise<void> {
   const entry = sharedDaemonControlDispatcher;
   sharedDaemonControlDispatcher = null;
@@ -79,7 +88,7 @@ async function readDaemonStateStatKey(stateFilePath: string): Promise<string | n
   }
 }
 
-async function resolveDaemonControlState(): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
+export async function resolveDaemonControlState(allowLocalSessionControl?: true): Promise<Readonly<{ pid: number; httpPort: number; controlToken?: string }> | null> {
   const [{ configuration }, persistence] = await Promise.all([
     import('@/configuration'),
     import('@/persistence'),
@@ -98,7 +107,8 @@ async function resolveDaemonControlState(): Promise<Readonly<{ pid: number; http
   cachedDaemonState = null;
   const state = await reader();
   if (!state?.httpPort) {
-    return null;
+    const local = allowLocalSessionControl ? state?.localSessionControl : undefined;
+    return state && local ? { pid: state.pid, ...local } : null;
   }
   if (statKey !== null) {
     const postReadStatKey = await readDaemonStateStatKey(stateFilePath);
@@ -190,7 +200,7 @@ export function resolveDaemonStopAcknowledgementTimeoutMs(
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 10_000;
 }
 
-async function resolveTimeout(path: string, options: DaemonControlRequestOptions): Promise<number | null> {
+async function resolveTimeout(path: string, options: Pick<DaemonControlRequestOptions, 'timeoutMs'>): Promise<number | null> {
   if (options.timeoutMs === null) return null;
   if (options.timeoutMs !== undefined) {
     // An explicit deadline belongs to the containing caller, not this phase.
@@ -218,7 +228,7 @@ async function resolveTimeout(path: string, options: DaemonControlRequestOptions
     const raw = env.HAPPIER_DAEMON_SPAWN_HTTP_TIMEOUT;
     return positiveTimeout(raw?.trim() ? raw : env.HAPPIER_DAEMON_HTTP_TIMEOUT, DEFAULT_SESSION_WEBHOOK_TIMEOUT_MS, 300_000);
   }
-  return positiveTimeout(env.HAPPIER_DAEMON_HTTP_TIMEOUT, 10_000, 300_000);
+  return resolveDaemonControlTimeoutMs(env);
 }
 
 async function logControlError(message: string): Promise<void> {
@@ -232,7 +242,7 @@ async function logControlError(message: string): Promise<void> {
 // HTTP JSON is an untyped external boundary. Existing control callers validate
 // their own domain responses; new callers must do the same before consuming it.
 export async function daemonPost(path: string, body?: unknown, options: DaemonPostOptions = {}): Promise<any> {
-  const state = options.target ?? await resolveDaemonControlState();
+  const state = options.target === undefined ? await resolveDaemonControlState(options.allowLocalSessionControl) : options.target;
   if (!state?.httpPort) {
     const error = 'No daemon running, no state file found';
     await logControlError(error);

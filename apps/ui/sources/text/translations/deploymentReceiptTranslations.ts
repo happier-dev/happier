@@ -74,6 +74,7 @@ type ReceiptCopy = Readonly<{
   detailsRemoved: string;
   prunedTitle: string;
   prunedBody: (params: { sha: string }) => string;
+  prunedChangedBody: string;
   promotionSourceRemoved: (params: { name: string }) => string;
   promoteOrDeployAnotherVersion: string;
   deployShaAgain: (params: { sha: string }) => string;
@@ -177,6 +178,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Receipt details were removed.",
     prunedTitle: "This release was cleaned up",
     prunedBody: ({ sha }) => "It can’t restart as it was. Deploying {sha} again builds that commit fresh as a new deployment; the result can differ if a base image changed since.".replace('{sha}', sha),
+    prunedChangedBody: "It can’t restart as it was, and the saved Compose file has changed since. Deploy starts the current one.",
     promotionSourceRemoved: ({ name }) => "This version came from {name}, which was removed.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promote or deploy another version.",
     deployShaAgain: ({ sha }) => "Deploy {sha} again".replace('{sha}', sha),
@@ -278,6 +280,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Les détails du reçu ont été supprimés.",
     prunedTitle: "Cette version a été nettoyée",
     prunedBody: ({ sha }) => "Elle ne peut pas redémarrer telle quelle. Redéployer {sha} reconstruit ce commit dans un nouveau déploiement ; le résultat peut différer si une image de base a changé.".replace('{sha}', sha),
+    prunedChangedBody: "Elle ne peut pas redémarrer telle quelle, et le fichier Compose enregistré a changé depuis. Déployer lance le fichier actuel.",
     promotionSourceRemoved: ({ name }) => "Cette version venait de {name}, qui a été supprimé.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promouvez ou déployez une autre version.",
     deployShaAgain: ({ sha }) => "Redéployer {sha}".replace('{sha}', sha),
@@ -379,6 +382,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Die Belegdetails wurden gelöscht.",
     prunedTitle: "Diese Version wurde bereinigt",
     prunedBody: ({ sha }) => "Sie kann nicht wie zuvor neu starten. {sha} erneut bereitzustellen baut diesen Commit neu als neue Bereitstellung; das Ergebnis kann abweichen, wenn sich ein Basis-Image geändert hat.".replace('{sha}', sha),
+    prunedChangedBody: "Sie kann nicht wie zuvor neu starten, und die gespeicherte Compose-Datei hat sich seitdem geändert. Bereitstellen startet die aktuelle.",
     promotionSourceRemoved: ({ name }) => "Diese Version stammt aus der entfernten Umgebung {name}.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Stufe eine andere Version hoch oder stelle sie bereit.",
     deployShaAgain: ({ sha }) => "{sha} erneut bereitstellen".replace('{sha}', sha),
@@ -480,6 +484,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Se eliminaron los detalles del recibo.",
     prunedTitle: "Esta versión se limpió",
     prunedBody: ({ sha }) => "No puede reiniciarse tal como estaba. Volver a desplegar {sha} compila ese commit de nuevo como un despliegue nuevo; el resultado puede variar si cambió una imagen base.".replace('{sha}', sha),
+    prunedChangedBody: "No puede reiniciarse tal como estaba y el archivo Compose guardado ha cambiado desde entonces. Desplegar inicia el actual.",
     promotionSourceRemoved: ({ name }) => "Esta versión procedía del entorno {name}, que se eliminó.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promociona o despliega otra versión.",
     deployShaAgain: ({ sha }) => "Desplegar {sha} de nuevo".replace('{sha}', sha),
@@ -581,6 +586,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "I dettagli della ricevuta sono stati rimossi.",
     prunedTitle: "Questa versione è stata ripulita",
     prunedBody: ({ sha }) => "Non può ripartire com’era. Distribuire di nuovo {sha} ricompila quel commit come nuova distribuzione; il risultato può differire se un’immagine di base è cambiata.".replace('{sha}', sha),
+    prunedChangedBody: "Non può ripartire com’era e il file Compose salvato è cambiato da allora. Distribuisci avvia quello attuale.",
     promotionSourceRemoved: ({ name }) => "Questa versione proveniva dall’ambiente {name}, che è stato rimosso.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promuovi o distribuisci un’altra versione.",
     deployShaAgain: ({ sha }) => "Distribuisci di nuovo {sha}".replace('{sha}', sha),
@@ -682,6 +688,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Os detalhes do recibo foram removidos.",
     prunedTitle: "Esta versão foi limpa",
     prunedBody: ({ sha }) => "Ela não pode reiniciar como estava. Implantar {sha} de novo compila esse commit como uma nova implantação; o resultado pode diferir se uma imagem base mudou.".replace('{sha}', sha),
+    prunedChangedBody: "Ela não pode reiniciar como estava, e o arquivo Compose salvo mudou desde então. Implantar inicia o atual.",
     promotionSourceRemoved: ({ name }) => "Esta versão veio do ambiente {name}, que foi removido.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promova ou implante outra versão.",
     deployShaAgain: ({ sha }) => "Implantar {sha} de novo".replace('{sha}', sha),
@@ -783,6 +790,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Els detalls del rebut s’han suprimit.",
     prunedTitle: "Aquesta versió s’ha netejat",
     prunedBody: ({ sha }) => "No es pot reiniciar tal com era. Tornar a desplegar {sha} compila aquest commit de nou com un desplegament nou; el resultat pot variar si ha canviat una imatge base.".replace('{sha}', sha),
+    prunedChangedBody: "No es pot reiniciar tal com era i el fitxer Compose desat ha canviat des d’aleshores. Desplegar inicia l’actual.",
     promotionSourceRemoved: ({ name }) => "Aquesta versió venia de l’entorn {name}, que s’ha suprimit.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promociona o desplega una altra versió.",
     deployShaAgain: ({ sha }) => "Torna a desplegar {sha}".replace('{sha}', sha),
@@ -884,6 +892,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Szczegóły potwierdzenia zostały usunięte.",
     prunedTitle: "Ta wersja została usunięta",
     prunedBody: ({ sha }) => "Nie może wystartować tak jak wcześniej. Ponowne wdrożenie {sha} buduje ten commit od nowa jako nowe wdrożenie; wynik może się różnić, jeśli zmienił się obraz bazowy.".replace('{sha}', sha),
+    prunedChangedBody: "Nie może wystartować tak jak wcześniej, a zapisany plik Compose zmienił się od tego czasu. Wdrożenie uruchomi obecny plik.",
     promotionSourceRemoved: ({ name }) => "Ta wersja pochodziła ze środowiska {name}, które zostało usunięte.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Promuj lub wdróż inną wersję.",
     deployShaAgain: ({ sha }) => "Wdróż {sha} ponownie".replace('{sha}', sha),
@@ -985,6 +994,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "Подробности записи удалены.",
     prunedTitle: "Эта версия очищена",
     prunedBody: ({ sha }) => "Её нельзя перезапустить как было. Повторное развёртывание {sha} заново соберёт этот коммит как новое развёртывание; результат может отличаться, если изменился базовый образ.".replace('{sha}', sha),
+    prunedChangedBody: "Её нельзя перезапустить как было, а сохранённый файл Compose с тех пор изменился. Развёртывание запустит текущий файл.",
     promotionSourceRemoved: ({ name }) => "Эта версия была взята из удалённого окружения {name}.".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "Продвиньте или разверните другую версию.",
     deployShaAgain: ({ sha }) => "Развернуть {sha} снова".replace('{sha}', sha),
@@ -1086,6 +1096,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "記録の詳細は削除されました。",
     prunedTitle: "このリリースはクリーンアップされました",
     prunedBody: ({ sha }) => "元のままでは再起動できません。{sha} を再デプロイすると、そのコミットを新しいデプロイとして一から構築します。ベースイメージが変わっていると結果が異なる場合があります。".replace('{sha}', sha),
+    prunedChangedBody: "元のままでは再起動できず、保存済みの Compose ファイルもその後変更されています。デプロイすると現在のファイルで開始します。",
     promotionSourceRemoved: ({ name }) => "このバージョンの昇格元の環境「{name}」は削除されました。".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "別のバージョンを昇格またはデプロイしてください。",
     deployShaAgain: ({ sha }) => "{sha} を再デプロイ".replace('{sha}', sha),
@@ -1187,6 +1198,7 @@ export const deploymentReceiptTranslations = {
     detailsRemoved: "记录的详细信息已移除。",
     prunedTitle: "此版本已被清理",
     prunedBody: ({ sha }) => "它无法按原样重新启动。重新部署 {sha} 会将该提交作为新部署重新构建；如果基础镜像已变化，结果可能不同。".replace('{sha}', sha),
+    prunedChangedBody: "它无法按原样重新启动，而且保存的 Compose 文件此后已更改。部署会使用当前文件启动。",
     promotionSourceRemoved: ({ name }) => "此版本来自已移除的环境「{name}」。".replace('{name}', () => name),
     promoteOrDeployAnotherVersion: "请提升或部署其他版本。",
     deployShaAgain: ({ sha }) => "重新部署 {sha}".replace('{sha}', sha),

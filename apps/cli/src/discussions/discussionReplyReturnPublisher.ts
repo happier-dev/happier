@@ -54,6 +54,7 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
       const failure = classifySessionMessageReplyPublicationFailureV1(result.error, phase);
       return failure ? { ...result, failure } : result;
     };
+    let verifiedAnswerSettingsUnread = false;
     const withoutReceipt = (result: ActionExecuteResult,
       phase: SessionMessageReplyPublicationFailureV1['phase']): DiscussionReplyReturnPublicationResult => {
       const correlation = 'kind' in original ? { discussionId: original.discussion.discussion.discussionId,
@@ -71,8 +72,14 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
             pending: { kind: 'approval', artifactId: approval.data.artifactId } };
         }
       }
-      const failure = classifySessionMessageReplyPublicationFailureV1(result.ok ? 'action_outcome_unknown' : result.errorCode, phase)
+      const actionFailure = classifySessionMessageReplyPublicationFailureV1(result.ok ? 'action_outcome_unknown' : result.errorCode, phase)
         ?? classifySessionMessageReplyPublicationFailureV1('action_outcome_unknown', phase);
+      // A retained native return cannot recover the finished Turn's signed caller.
+      // An unreadable settings snapshot can still temporarily prevent a verified direct answer.
+      const failure = actionFailure && !original.workflow && !verifiedAnswerSettingsUnread && phase === 'action_admission' && !result.ok
+        && result.errorCode === 'approval_requester_unavailable'
+        && result.failureCause?.phase === 'approval.origin.requester_confirmation'
+        ? { ...actionFailure, retryable: false } : actionFailure;
       logger.warnLocalFile('[Discussion reply return] Action has no publication receipt', { ...correlation,
         errorCode: failure?.code ?? 'action_outcome_unknown', phase, retryable: failure?.retryable ?? true });
       const domain = !result.ok && DiscussionAgentPostResponseV1Schema.safeParse({ v: 1, ok: false, error: result.errorCode });
@@ -166,7 +173,8 @@ export function createDiscussionReplyReturnPublisher(params: Readonly<{
         credentials: params.credentials,
       });
       const accountSettings = provider.getAccountSettings?.();
-      verifiedPersonDiscussionAnswer = accountSettings != null;
+      verifiedAnswerSettingsUnread = accountSettings == null;
+      verifiedPersonDiscussionAnswer = !verifiedAnswerSettingsUnread;
       actionsSettingsProvider = { ...provider, getAccountSettings: () => accountSettings ?? null,
         getActionsSettings: () => accountSettings?.actionsSettingsV1 ?? normalizeActionsSettingsV1(undefined) };
     }

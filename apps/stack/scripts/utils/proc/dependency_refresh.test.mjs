@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import assert from 'node:assert/strict';
 import { cp, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

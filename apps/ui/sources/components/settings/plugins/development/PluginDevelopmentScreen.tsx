@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { useIsFocused, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -97,9 +97,8 @@ function PluginSourceRootDraft(props: Readonly<{
  */
 export const PluginDevelopmentScreen = React.memo(function PluginDevelopmentScreen() {
     const router = useRouter();
-    const isFocused = useIsFocused();
     const shouldContinue = useMountedShouldContinue();
-    const state = usePluginSettingsScreenState({ focused: isFocused, projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
+    const state = usePluginSettingsScreenState({ projectionSections: PLUGIN_EXECUTION_ORIGIN_CANDIDATE_SECTIONS });
     const openPluginAuthoringSession = usePluginAuthoringSession({
         serverId: state.executionServerId,
         machineId: state.executionMachineId,

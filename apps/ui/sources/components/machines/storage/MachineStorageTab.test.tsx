@@ -1,16 +1,16 @@
 import * as React from 'react';
-import { Platform } from 'react-native';
+import { Animated, Platform } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DiskScanStateV1, HappierStorageSummaryV1, MachineStorageCategoryListResultV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
-import type { LocalHistorySessionRowV1, LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
+import { LOCAL_HISTORY_NOTICE_DAYS, type LocalHistorySessionRowV1, type LocalHistorySessionsListResultV1, type LocalHistoryStatusResultV1 } from '@happier-dev/protocol/storage/localHistoryV1';
 import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { DiskScanStateV1Schema, HappierStorageSummaryV1Schema, MachineStorageScanStartInputV1Schema } from '@happier-dev/protocol/storage/storageV1';
-import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { MachineResourcesPolicyPatchV1Schema, MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import type { WorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { peekTempData } from '@/utils/sessions/tempDataStore';
 
@@ -20,6 +20,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { collectRenderedTestIds } from '@/dev/testkit/render/collectRenderedTestIds';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
+import { formatStorageDay } from './storageCategoryText';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -31,6 +32,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { Machine } from '@/sync/domains/state/storageTypes';
+import { ItemList } from '@/components/ui/lists/ItemList';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { MachinePageListHostContext, type MachinePageListHost } from '@/components/machines/page/machinePageContext';
 
@@ -111,6 +113,7 @@ const { machineStorageStore } = await import('@/sync/domains/machines/storage/ma
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { MachineStorageTab } = await import('./MachineStorageTab');
+const { MachineAlertsPage } = await import('../vitals/MachineAlertsPage');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const GB = 1_000_000_000;
@@ -213,7 +216,7 @@ async function holdingSession(serverId: string) {
     const metadata = createSessionFixture().metadata;
     if (!metadata) throw new Error('The canonical Session fixture must have readable metadata');
     const session = installSessionActionFixture({ homes: home, storage, serverId, session: { id: 'sess-1',
-        metadata: { ...metadata, path: '/Users/leeroy/dev/happier/.dev/worktree/live', host: 'leeroy-mbp', homeDir: '/Users/leeroy', machineId: 'machine', flavor: 'codex' } } });
+        metadata: { ...metadata, summary: { text: 'Keep my release session', updatedAt: 1 }, path: '/Users/leeroy/dev/happier/.dev/worktree/live', host: 'leeroy-mbp', homeDir: '/Users/leeroy', machineId: 'machine', flavor: 'codex' } } });
     const http = createSessionMetadataHttpBoundary(() => ({ [session.id]: session }));
     // Keep the real owner metadata writer available: resource Stop must leave it untouched.
     const answer = { select: async (_input: unknown, request: Readonly<{ url: string; init: RequestInit | undefined }>) => {
@@ -240,10 +243,10 @@ describe('MachineStorageTab', () => {
         };
         const row: LocalHistorySessionRowV1 = {
             source, remoteSessionId: 'first', title: 'Bring session logs home', project: 'happier',
-            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 2, linkedSessionId: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 2, linkedSessionId: 'linked-session',
             leavesAtMs: null, kept: false, ref: null, item: null,
         };
-        const { screen } = await mount({ id: 'storage' }, {}, rpc => {
+        const { screen, serverId } = await mount({ id: 'storage' }, {}, rpc => {
             if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
             if (rpc.method === LOCAL_HISTORY_ACTION.status) return status;
             if (rpc.method === LOCAL_HISTORY_ACTION.list) {
@@ -256,11 +259,12 @@ describe('MachineStorageTab', () => {
             && rpc.payload?.agentSessions === true);
         const totalsReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.status
             && rpc.payload?.includeTotals === true);
+        const listReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list);
         await vi.waitFor(() => expect(screen.findByTestId('machine-storage-agent-sessions-entry')).not.toBeNull());
         await vi.waitFor(() => expect(historyWatches()).toHaveLength(1));
         await vi.waitFor(() => expect(totalsReads()).toHaveLength(1));
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
-        expect(transport.rpc.mock.calls.some(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list)).toBe(false);
+        expect(listReads()).toHaveLength(0);
         await screen.pressByTestIdAsync('machine-storage-agent-sessions-entry');
         expect(screen.findByTestId('machine-storage-agent-sessions')).not.toBeNull();
         expect(screen.findByTestId('machine-storage-page-back')).not.toBeNull();
@@ -269,14 +273,231 @@ describe('MachineStorageTab', () => {
         });
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
         expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.subagents', { count: 2 }));
+        expect(listReads()).toHaveLength(1);
+        const linked = screen.root.findAll(node => node.props.label === t('machineStorage.localHistory.linked')
+            && typeof node.props.onPress === 'function')[0];
+        expect(linked).toBeDefined();
+        await act(async () => { linked!.props.onPress(); });
+        expect(routerPush).toHaveBeenCalledWith(`/session/linked-session?serverId=${serverId}`);
         await screen.pressByTestIdAsync('local-history-next');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Follow-up changes'));
         expect(screen.getTextContent()).not.toContain('Bring session logs home');
+        expect(listReads()).toHaveLength(2);
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 1000 } } });
+        });
+        // The column that orders the list names it; pressing it again turns the order round.
+        await screen.pressByTestIdAsync('local-history-sort-activity');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Bring session logs home'));
+        expect(listReads()).toHaveLength(3);
+        expect(listReads().at(-1)?.[0].payload).toMatchObject({ sort: 'oldest' });
+        expect(listReads().at(-1)?.[0].payload?.cursor).toBeUndefined();
         expect(historyWatches()).toHaveLength(1);
         expect.soft(totalsReads(), 'opening detail reuses the loaded totals').toHaveLength(1);
         await screen.pressByTestIdAsync('machine-storage-page-back');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Codex'));
         expect(totalsReads(), 'returning to overview reuses the same totals').toHaveLength(1);
+        expect(listReads()).toHaveLength(3);
+    });
+
+    it('keeps the previous history page during a search and reads only when the query changes', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'first', title: 'First conversation', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        const answerSearch = createDeferred<unknown>();
+        const watches: ReturnType<typeof createDeferred<unknown>>[] = [];
+        const summary = { ...SUMMARY, agentSessionsAvailable: true, itemsRevision: 1 };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return summary;
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH) {
+                const pending = createDeferred<unknown>();
+                watches.push(pending);
+                return pending.promise;
+            }
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                return rpc.payload?.search ? answerSearch.promise : { rows: [row], nextCursor: null, totalCount: 1 };
+            }
+        });
+        const reads = (method: string) => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === method);
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-session-first')).not.toBeNull());
+        await vi.waitFor(() => expect(watches.length).toBeGreaterThan(0));
+        expect(reads(LOCAL_HISTORY_ACTION.list)).toHaveLength(1);
+        expect(reads(LOCAL_HISTORY_ACTION.status)).toHaveLength(1);
+
+        await act(async () => {
+            watches.at(-1)!.resolve({ changed: true, summary: { ...summary, revision: summary.revision + 1, itemsRevision: 2 } });
+        });
+        expect.soft(reads(LOCAL_HISTORY_ACTION.list), 'worktree and suggestion updates leave history alone').toHaveLength(1);
+        expect.soft(reads(LOCAL_HISTORY_ACTION.status), 'worktree and suggestion updates leave history totals alone').toHaveLength(1);
+
+        await act(async () => { screen.changeTextByTestId('local-history-search', ' A title '); });
+        const submit = () => act(async () => { screen.findHostByTestId('local-history-search')!.props.onSubmitEditing(); });
+        await submit();
+        await submit();
+        expect.soft(screen.findByTestId('local-history-session-first'), 'pending search leaves the previous result visible').not.toBeNull();
+        expect.soft(screen.findByTestId('local-history-refreshing')).not.toBeNull();
+        expect.soft(reads(LOCAL_HISTORY_ACTION.list).filter(([rpc]) => rpc.payload?.search === 'A title')).toHaveLength(1);
+        await act(async () => {
+            answerSearch.resolve({ rows: [{ ...row, remoteSessionId: 'match', title: 'A title' }], nextCursor: null, totalCount: 1 });
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-session-match')).not.toBeNull());
+        expect(screen.findByTestId('local-history-session-first')).toBeNull();
+        expect(screen.findByTestId('local-history-refreshing')).toBeNull();
+        await act(async () => { screen.changeTextByTestId('local-history-search', 'a title'); });
+        await submit();
+        expect(reads(LOCAL_HISTORY_ACTION.list)).toHaveLength(2);
+    });
+
+    it('says on the Storage overview what each Agent is about to remove and opens its own sessions', async () => {
+        const store = (agentId: string, label: string, extra: Partial<LocalHistoryStatusResultV1['sources'][number]>) => ({
+            source: { agentId, sourceKey: 'native' }, label, storage: 'files' as const, canKeep: true, retention: null, olderThanDays: null,
+            count: 4, sizeBytes: GB, ...extra });
+        const retention = { currentDays: null, never: false, defaultDays: 30, minDays: 1, presets: [30, 90], neverDays: null, writable: true };
+        const dueAt = Date.now() - 10_000;
+        const kept: LocalHistorySessionRowV1 = {
+            source: { agentId: 'claude', sourceKey: 'native' }, remoteSessionId: 'kept', title: 'Kept Session', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null };
+        const { screen } = await mount({ id: 'storage' }, { metadata: { ...machine().metadata!, keptDueAtMs: dueAt } }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { keptDueAtMs: dueAt, sources: [
+                store('claude', 'Claude Code', { retention, leavingSoonCount: 14, sizeBytes: 3 * GB }),
+                store('codex', 'Codex', { leavingSoonCount: 0, sizeBytes: 2 * GB }),
+                // A computer that does not report the count: the row says nothing rather than none.
+                store('gemini', 'Gemini CLI', { retention }),
+            ] } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: [kept] };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [], nextCursor: null, totalCount: 0 };
+        }, true);
+        const row = (agentId: string, index: number) => screen.getTextContent(screen.findByTestId(`machine-storage-agent-sessions-${agentId}-${index}`)!);
+        const leaveSoon = t('machineStorage.localHistory.leaveSoon', { count: 14 });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-agent-sessions-claude-0')).not.toBeNull(); });
+        expect(row('claude', 0)).toMatch(new RegExp(`14\\s*${leaveSoon}`, 'u'));
+        expect(row('codex', 1)).toContain(t('machineStorage.localHistory.agentStays'));
+        expect(row('gemini', 2)).not.toContain(leaveSoon);
+        expect(screen.getTextContent(screen.findByTestId('machine-storage-sentence')!))
+            .toContain(t('machineStorage.localHistory.agentsKeepAnother', { amount: '6 GB' }));
+
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-kept-review')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-storage-kept-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { props: { rows: LocalHistorySessionRowV1[] } };
+        expect(shown.props.rows.map(entry => entry.remoteSessionId)).toEqual(['kept']);
+
+        await screen.pressByTestIdAsync('machine-storage-agent-sessions-codex-1');
+        const lists = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list).map(([rpc]) => rpc.payload);
+        await vi.waitFor(() => expect(lists()).toMatchObject([{ source: { agentId: 'codex', sourceKey: 'native' } }]));
+    });
+
+    it('offers no Linked filter on a computer of another Account, which never answers it there', async () => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, { isShared: true,
+            access: { role: 'manage', custodian: { accountId: 'somebody-else', displayName: 'Somebody' }, resourceMode: 'plain', accessState: 'ready' } }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true,
+                retention: null, olderThanDays: null, count: 1, sizeBytes: GB }], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            return rpc.method === LOCAL_HISTORY_ACTION.list ? { rows: [], nextCursor: null, totalCount: 0, projectFacets: { paths: ['/work/site'], complete: true } } : undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('local-history-filter:kept')).not.toBeNull()); });
+        expect(screen.findByTestId('local-history-filter:linked')).toBeNull();
+    });
+
+    it('filters by Kept, Linked and one Project where the computer lists its Projects, and pages with a range', async () => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const row = (id: string): LocalHistorySessionRowV1 => ({ source, remoteSessionId: id, title: id, project: '/work/one/app',
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null, leavesAtMs: null, kept: false, ref: null, item: null });
+        let unavailableSources: LocalHistorySessionsListResultV1['unavailableSources'];
+        const projectFacets = { paths: ['/work/one/app', '/work/two/app', '/work/site'], complete: false };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [{ source, label: 'Claude Code', storage: 'files', canKeep: true,
+                retention: null, olderThanDays: null, count: 5, sizeBytes: GB }], keptDueAtMs: null } satisfies LocalHistoryStatusResultV1;
+            if (rpc.method !== LOCAL_HISTORY_ACTION.list) return undefined;
+            const query = rpc.payload!;
+            if (query.linked) return { rows: [row('l1')], nextCursor: null, totalCount: 1, projectFacets, annotationsIncomplete: true };
+            if (query.projectPath) return { rows: [row('p1')], nextCursor: null, totalCount: 1, projectFacets: { paths: [query.projectPath], complete: true } };
+            if (query.kept) return { rows: [row('k1')], nextCursor: null, totalCount: 1, projectFacets, ...(unavailableSources && { unavailableSources }) };
+            if (query.cursor === '4') return { rows: [row('s5')], nextCursor: null, totalCount: 5, projectFacets };
+            if (query.cursor === '2') return { rows: [row('s3'), row('s4')], nextCursor: '4', totalCount: 5, projectFacets };
+            return { rows: [row('s1'), row('s2')], nextCursor: '2', totalCount: 5, projectFacets };
+        });
+        const lists = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list).map(([rpc]) => rpc.payload);
+        const shows = (id: string) => vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId(`local-history-session-${id}`)).not.toBeNull(); });
+        const range = (from: number, to: number) => t('machineStorage.localHistory.range', { from, to, total: 5 });
+        await shows('s1');
+        expect(screen.getTextContent()).toContain(range(1, 2));
+        expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.showMore', { count: 2 }));
+        await screen.pressByTestIdAsync('local-history-next');
+        await shows('s3');
+        expect(screen.getTextContent()).toContain(range(3, 4));
+        // One is left, whatever the page before it held.
+        expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.showMore', { count: 1 }));
+        await screen.pressByTestIdAsync('local-history-next');
+        await shows('s5');
+        expect(screen.getTextContent()).toContain(range(5, 5));
+        await screen.pressByTestIdAsync('local-history-previous');
+        await shows('s3');
+        expect(screen.getTextContent()).toContain(range(3, 4));
+
+        await screen.pressByTestIdAsync('local-history-filter:kept');
+        await shows('k1');
+        expect(lists().at(-1)).toMatchObject({ kept: true });
+        const filterText = (id: string) => screen.getTextContent(screen.findByTestId(`local-history-filter:${id}`)!);
+        expect(filterText('kept')).toContain('1');
+        expect(lists().at(-1)?.cursor).toBeUndefined();
+        await screen.pressByTestIdAsync('local-history-filter:linked');
+        await shows('l1');
+        expect(lists().at(-1)?.kept).toBeUndefined();
+        // Some links could not be checked: the list says it may be short.
+        expect(screen.findByTestId('local-history-links-partial')).not.toBeNull();
+        expect(filterText('linked')).not.toContain('1');
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 390 } } });
+        });
+        await screen.pressByTestIdAsync('local-history-filter:all');
+        await shows('s1');
+        // A phone offers every filter, open or not.
+        expect(screen.findByTestId('local-history-filter:kept')).not.toBeNull();
+        expect(screen.findByTestId('local-history-filter:linked')).not.toBeNull();
+        await act(async () => {
+            screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 1000 } } });
+        });
+        // A store that could not be read leaves Kept without an exact number.
+        unavailableSources = [{ source, label: 'Claude Code', code: 'unavailable', retryable: true }];
+        await screen.pressByTestIdAsync('local-history-filter:kept');
+        await shows('k1');
+        expect(filterText('kept')).not.toContain('1');
+        await screen.pressByTestIdAsync('local-history-filter:all');
+        await shows('s1');
+
+        await screen.pressByTestIdAsync('local-history-project.trigger');
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('local-history-project:/work/two/app')).not.toBeNull(); });
+        await screen.pressByTestIdAsync('local-history-project:/work/two/app');
+        await shows('p1');
+        expect(lists().at(-1)).toMatchObject({ projectPath: '/work/two/app' });
+        // The chosen Project's own answer names it alone; the others stay to be chosen.
+        await screen.pressByTestIdAsync('local-history-project.trigger');
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('local-history-project:/work/site')).not.toBeNull(); });
+    });
+
+    it('offers a computer that lists no Projects only what it can filter by', async () => {
+        const source = { agentId: 'claude', sourceKey: 'native' };
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows: [{ source, remoteSessionId: 's1', title: 's1', project: null,
+                updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null, leavesAtMs: null, kept: false, ref: null, item: null }],
+                nextCursor: null, totalCount: 1 };
+        });
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('local-history-session-s1')).not.toBeNull(); });
+        expect(screen.findByTestId('local-history-filter:leavingSoon')).not.toBeNull();
+        expect(screen.findByTestId('local-history-filter:kept')).toBeNull();
+        expect(screen.findByTestId('local-history-filter:linked')).toBeNull();
+        expect(screen.findByTestId('local-history-project.trigger')).toBeNull();
+        expect(screen.findHostByTestId('local-history-project')).not.toBeNull();
     });
 
     it('lists only Agents with sessions or a period to set, and tells two stores of one Agent apart', async () => {
@@ -366,8 +587,12 @@ describe('MachineStorageTab', () => {
             }
         });
         if (sizing) {
-            await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([rpc]) =>
-                rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH && rpc.payload?.sinceRevision === SUMMARY.revision)).toBe(true));
+            await vi.waitFor(() => {
+                const opening = transport.rpc.mock.calls.find(([rpc]) =>
+                    rpc.method === RPC_METHODS.DAEMON_STORAGE_WATCH && rpc.payload?.agentSessions === true);
+                expect(opening).toBeDefined();
+                expect(opening?.[0].payload).not.toHaveProperty('sinceRevision');
+            });
             await vi.waitFor(() => expect(screen.getTextContent()).toContain('Claude Code'), { timeout: 1000 });
         }
         const inventoryLabel = unavailable ? t('machineStorage.localHistory.failed') : 'Native OpenCode log';
@@ -384,6 +609,37 @@ describe('MachineStorageTab', () => {
             label: 'Claude Code', period: t('machineStorage.localHistory.years', { years: 100 }),
         })));
         expect(screen.getTextContent()).toContain(inventoryLabel);
+    });
+
+    it('shows inventory after retry even while disk sizing has failed', async () => {
+        const source = { agentId: 'codex', sourceKey: 'default' };
+        const row: LocalHistorySessionRowV1 = {
+            source, remoteSessionId: 'retry-log', title: 'Recovered Codex log', project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: null, subagentTranscripts: null, linkedSessionId: null,
+            leavesAtMs: null, kept: false, ref: null, item: null,
+        };
+        let unavailable = true;
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return {
+                ...SUMMARY, agentSessionsAvailable: true,
+                measurement: { status: 'failed', hasMeasured: true, error: 'Disk sizing failed' },
+            };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: null };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) {
+                if (unavailable) throw new RpcError('Inventory unavailable', 'agent_unavailable');
+                return { rows: [row], nextCursor: null, totalCount: 1 };
+            }
+        });
+        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+        const title = t('machineStorage.localHistory.failed');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(title));
+        unavailable = false;
+        const errorCard = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.title === title);
+        const retry = errorCard?.props.action;
+        if (!retry) throw new Error('Expected the local history retry action');
+        await act(async () => { retry.onPress(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(row.title));
+        expect(screen.getTextContent()).not.toContain(title);
     });
 
     it('lengthens Claude retention at once and shortens it only after the person confirms how many logs go', async () => {
@@ -419,14 +675,16 @@ describe('MachineStorageTab', () => {
             });
             await screen.pressByTestIdAsync(`${period}:${id}`);
         };
+        // The period reads in bold inside its sentence, so the text comes in parts.
+        const bare = (text: string) => text.replace(/\s+/g, '');
         const periodText = (days: number) => t('machineStorage.localHistory.retentionDays', {
-            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days }),
+            days: t('machineStorage.localHistory.days', { days }),
         });
         modal.current!.spies.confirm.mockClear();
 
         await choose('3650');
         await vi.waitFor(() => expect(writes).toMatchObject([{ source: claude, days: 3650, expectedCurrentDays: 365 }]));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(3650)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(3650))));
         expect(previews).toEqual([]);
         expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
 
@@ -443,10 +701,10 @@ describe('MachineStorageTab', () => {
         modal.current!.spies.confirm.mockResolvedValueOnce(true);
         await choose('30');
         await vi.waitFor(() => expect(writes).toMatchObject([{ days: 3650 }, { source: claude, days: 30, expectedCurrentDays: 3650 }]));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(30))));
         expect(modal.current!.spies.confirm).toHaveBeenCalledTimes(2);
         // The shorter period leaves two logs leaving soon; the page says so without being left and opened again.
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leavingSoonCount', { count: 2 })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.leaveWithin', { count: 2, days: LOCAL_HISTORY_NOTICE_DAYS })));
     });
 
     it('says Claude retention changed, shows the new period and saves against it on the next choice', async () => {
@@ -481,10 +739,12 @@ describe('MachineStorageTab', () => {
             });
             await screen.pressByTestIdAsync(`${period}:${id}`);
         };
+        // The period reads in bold inside its sentence, so the text comes in parts.
+        const bare = (text: string) => text.replace(/\s+/g, '');
         const periodText = (days: number) => t('machineStorage.localHistory.retentionDays', {
-            label: 'Claude Code', days: t('machineStorage.localHistory.days', { days }),
+            days: t('machineStorage.localHistory.days', { days }),
         });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(30)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(30))));
         const readsBefore = statusReads;
         modal.current!.spies.alert.mockClear();
         // Claude itself moved the period to 90 days after the page showed 30.
@@ -493,14 +753,369 @@ describe('MachineStorageTab', () => {
         await choose('365');
         await vi.waitFor(() => expect(modal.current!.spies.alert.mock.calls.at(-1)?.[1]).toBe(t('machineStorage.localHistory.changed')), { timeout: 5_000 });
         await vi.waitFor(() => expect(statusReads).toBeGreaterThan(readsBefore), { timeout: 5_000 });
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(90)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(90))));
 
         await choose('365');
         await vi.waitFor(() => expect(writes).toMatchObject([
             { source: claude, days: 365, expectedCurrentDays: 30 },
             { source: claude, days: 365, expectedCurrentDays: 90 },
         ]));
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(periodText(365)));
+        await vi.waitFor(() => expect(bare(screen.getTextContent())).toContain(bare(periodText(365))));
+    });
+
+    describe('Session logs a person can remove', () => {
+        const pi = { agentId: 'pi', sourceKey: 'native' };
+        const codex = { agentId: 'codex', sourceKey: 'native' };
+        const logRow = (id: string, source: typeof pi, verdict: StorageItemV1['verdict'], code: StorageItemV1['reason']['code'],
+            extra: Partial<LocalHistorySessionRowV1> = {}): LocalHistorySessionRowV1 => {
+            const entry: StorageItemV1 = { ...item(id, id, 64, verdict, code), categoryId: 'agentSessions', path: `/Users/leeroy/logs/${id}.jsonl` };
+            return { source, remoteSessionId: id, title: id, project: null, updatedAtMs: SUMMARY.sizedAt, sizeBytes: 64, subagentTranscripts: 0,
+                linkedSessionId: null, leavesAtMs: null, kept: false, ref: { itemId: entry.itemId, path: entry.path }, item: entry, ...extra };
+        };
+        const files = { storage: 'files' as const, canKeep: false, retention: null, olderThanDays: null, count: 5, sizeBytes: 320 };
+        const allowed = { bulkRemove: { allowed: true as const }, cleanup: { allowed: true as const } };
+        const codexHeld = { allowed: false as const, reason: 'codex_retained_by_rule' as const };
+        const piRows = () => [logRow('old-one', pi, 'caution', 'not_rebuildable'), logRow('old-two', pi, 'caution', 'not_rebuildable')];
+        const cleanupId = 'local-history-retention-pi-native-cleanup';
+
+        /** The machine as this page meets it: its lists, pile and Trash; what a test adds is answered first. */
+        async function mountLogs(input: Readonly<{ sources: LocalHistoryStatusResultV1['sources']; rows: LocalHistorySessionRowV1[]; answer?: (rpc: Rpc) => unknown; deferMove?: Promise<void>; pileFreesBytes?: number }>) {
+            const calls: Rpc[] = [];
+            let pile: Array<Record<string, unknown>> = [];
+            let trashed: string[] = [];
+            let revision = 1;
+            const pileSummary = () => ({ count: pile.length, freesBytes: input.pileFreesBytes ?? pile.length * 64, droppedSinceLastView: [] });
+            viewport.count = 20;
+            const mounted = await mount({ id: 'storage', page: 'agentSessions' }, {}, rpc => {
+                calls.push(rpc);
+                const answered = input.answer?.(rpc);
+                if (answered !== undefined) return answered;
+                switch (rpc.method) {
+                    case RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET: return { ...SUMMARY, agentSessionsAvailable: true, pile: pileSummary() };
+                    case LOCAL_HISTORY_ACTION.status: return { sources: input.sources, keptDueAtMs: null };
+                    case LOCAL_HISTORY_ACTION.list: {
+                        const rows = input.rows.filter(row => !trashed.includes(row.remoteSessionId));
+                        return { rows, nextCursor: null, totalCount: rows.length };
+                    }
+                    case RPC_METHODS.DAEMON_STORAGE_PILE_GET: return { revision, items: pile, summary: pileSummary() };
+                    case RPC_METHODS.DAEMON_STORAGE_PILE_SET: {
+                        revision += 1;
+                        const remove = (rpc.payload?.remove as string[] | undefined) ?? [];
+                        pile = [...pile.filter(entry => !remove.includes(String(entry.itemId))),
+                            ...((rpc.payload?.add as Array<Record<string, unknown>> | undefined) ?? []).map(resolved)];
+                        return { revision, items: pile, summary: pileSummary() };
+                    }
+                    case RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK: return {
+                        items: pile.map(ref => ({ ref, expect: `expect-${String(ref.itemId)}`, verdict: 'caution', reason: { code: 'not_rebuildable' }, size: size(64), absorbs: [] })),
+                        staying: [], countedOnceBytes: 0, totalFreesBytes: pile.length * 64, trashVolumes: [{ volumeId: 'mac', trashAvailable: true }] };
+                    case RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE: {
+                        trashed = (rpc.payload?.items as Array<{ ref: { itemId: string } }>).map(entry => entry.ref.itemId);
+                        pile = pile.filter(entry => !trashed.includes(String(entry.itemId)));
+                        const result = { batchId: 'batch-logs', mode: 'trash', inTrashBytes: trashed.length * 64, freedBytes: 0,
+                            trashEntryIds: trashed.map(id => `e-${id}`), outcomes: trashed.map(itemId => ({ itemId, status: 'moved' })) };
+                        return input.deferMove ? input.deferMove.then(() => result) : result;
+                    }
+                    case RPC_METHODS.DAEMON_STORAGE_TRASH_RESTORE: {
+                        const back = trashed;
+                        trashed = [];
+                        return { outcomes: back.map(id => ({ entryId: `e-${id}`, status: 'restored', path: `/Users/leeroy/logs/${id}.jsonl` })) };
+                    }
+                    default: return undefined;
+                }
+            });
+            return { ...mounted, calls };
+        }
+        const seen = (assert: () => void) => vi.waitFor(async () => { await act(async () => {}); assert(); }, { timeout: 5_000 });
+        afterEach(() => { viewport.count = 3; });
+
+        it('opens directly ticked Session logs selected and names their loss', async () => {
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(), pileFreesBytes: 0,
+            });
+            for (const id of ['old-one', 'old-two']) {
+                await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)?.props.accessibilityLabel)
+                    .toBe(t('machineStorage.pile.collectLabel', { title: id })));
+                await act(async () => { screen.pressByTestId(`local-history-session-${id}-collect`); });
+            }
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            await seen(() => expect(calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET)).toHaveLength(2));
+            expect.soft(screen.getTextContent()).not.toContain(t('machineStorage.pile.frees', { amount: formatMachineBytes(0, 'storage') }));
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-two')).not.toBeNull());
+            expect.soft(setChrome.mock.calls.at(-1)?.[0]).toMatchObject({ title: t('machineStorage.review.title', { count: 2 }) });
+            expect(sheet.findByTestId('machine-storage-review-row-old-one')?.props.accessibilityState?.checked).toBe(true);
+            expect(sheet.getTextContent()).toContain(t('machineStorage.reasons.not_rebuildable'));
+        });
+
+        async function openLogReview(screen: Awaited<ReturnType<typeof mountLogs>>['screen']) {
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-pile-review'); });
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+            const Sheet = shown.component;
+            const setChrome = vi.fn();
+            const sheet = await renderScreen(<Sheet {...shown.props} onClose={vi.fn()} setChrome={setChrome} />);
+            return { sheet, setChrome };
+        }
+
+        const switchCleanup = async (screen: Awaited<ReturnType<typeof mountLogs>>['screen'], on: boolean) => {
+            await seen(() => expect(screen.findByTestId(`${cleanupId}-switch`)).not.toBeNull());
+            await act(async () => { screen.findByTestId(`${cleanupId}-switch`)!.props.onValueChange(on); });
+        };
+
+        it('keeps the ticked Session logs that leave from the pile, and offers it on the row only where no box can', async () => {
+            const claude = { agentId: 'claude', sourceKey: 'native' };
+            const leavesAtMs = Date.now() + 3 * 86400_000;
+            const { screen } = await mountLogs({
+                sources: [{ source: claude, label: 'Claude Code', ...files, ...allowed, canKeep: true }],
+                rows: [logRow('leaves', claude, 'caution', 'not_rebuildable', { leavesAtMs }), logRow('stays', claude, 'caution', 'not_rebuildable'),
+                    logRow('linked', claude, 'forbidden', 'facts_unavailable', { leavesAtMs, linkedSessionId: 'happier-1' })],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-stays-collect')).not.toBeNull());
+            expect(screen.findByTestId('local-history-session-leaves-keep')).toBeNull();
+            expect(screen.findByTestId('local-history-session-linked-keep')).not.toBeNull();
+            await act(async () => { screen.pressByTestId('local-history-session-stays-collect'); });
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            expect(screen.findByTestId('machine-storage-pile-keep')).toBeNull();
+            await act(async () => { screen.pressByTestId('local-history-session-leaves-collect'); });
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-keep')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-pile-keep'); });
+            const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as { props: { rows: LocalHistorySessionRowV1[] } };
+            expect(shown.props.rows.map(row => row.remoteSessionId)).toEqual(['leaves']);
+        });
+
+        it('offers Undo immediately after moving only part of the Agent Sessions pile', async () => {
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+            });
+            for (const id of ['old-one', 'old-two']) {
+                await seen(() => expect(screen.findByTestId(`local-history-session-${id}-collect`)).not.toBeNull());
+                await act(async () => { screen.pressByTestId(`local-history-session-${id}-collect`); });
+            }
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-two')?.props.accessibilityState?.checked).toBe(true));
+            await act(async () => { sheet.pressByTestId('machine-storage-review-row-old-two'); });
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
+            await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).toBeNull());
+            expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toMatchObject([
+                { payload: { items: [{ ref: { itemId: 'old-one' } }] } },
+            ]);
+            expect(screen.findByTestId('local-history-session-old-two')).not.toBeNull();
+            expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull();
+            expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull();
+            await screen.pressByTestIdAsync('machine-storage-pile-undo');
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
+        });
+
+        it('follows the Session move receipt while the Storage refresh is still held', async () => {
+            let finishMove!: () => void;
+            const deferMove = new Promise<void>(resolve => { finishMove = resolve; });
+            let finishSummary!: () => void;
+            const deferSummary = new Promise<void>(resolve => { finishSummary = resolve; });
+            let holdSummary = false;
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(), deferMove,
+                answer: rpc => holdSummary && rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET
+                    ? deferSummary.then(() => ({ ...SUMMARY, agentSessionsAvailable: true })) : undefined,
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one-collect')).not.toBeNull());
+            await act(async () => { screen.pressByTestId('local-history-session-old-one-collect'); });
+            const { sheet, setChrome } = await openLogReview(screen);
+            await seen(() => expect(sheet.findByTestId('machine-storage-review-row-old-one')).not.toBeNull());
+            const row = sheet.findByTestId('machine-storage-review-row-old-one');
+            if (!row?.props.accessibilityState?.checked) {
+                await act(async () => { sheet.pressByTestId('machine-storage-review-row-old-one'); });
+            }
+            const footer = await renderScreen(setChrome.mock.calls.at(-1)?.[0].footer as React.ReactElement);
+            const pileReads = calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET).length;
+            const summaryReads = calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET).length;
+            holdSummary = true;
+            try {
+                await act(async () => { footer.pressByTestId('machine-storage-review-confirm'); });
+                expect.soft(screen.getTextContent()).toContain('Moving to Trash…');
+                expect.soft(screen.findByTestId('machine-storage-pile-review') === null).toBe(true);
+                finishMove();
+                await seen(() => expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(summaryReads + 1));
+                expect.soft(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull();
+                expect.soft(screen.findByTestId('machine-storage-pile-review') === null).toBe(true);
+                expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_PILE_GET)).toHaveLength(pileReads);
+                expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(1);
+                expect(calls.filter(rpc => rpc.method === RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE)).toMatchObject([
+                    { payload: { items: [{ ref: { itemId: 'old-one' }, claimedVerdict: 'caution' }] } },
+                ]);
+            } finally {
+                holdSummary = false;
+                finishMove();
+                finishSummary();
+            }
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).toBeNull());
+            await act(async () => { screen.pressByTestId('machine-storage-pile-undo'); });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
+        });
+
+        it('describes an overdue log as leaving at the next cleanup and still gives future dates', async () => {
+            const past = new Date(2020, 6, 12).getTime();
+            const future = Date.now() + 14 * 86400_000;
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }],
+                rows: [logRow('overdue', pi, 'caution', 'not_rebuildable', { leavesAtMs: past }),
+                    logRow('future', pi, 'caution', 'not_rebuildable', { leavesAtMs: future })],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-future')).not.toBeNull());
+            expect.soft(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.leavesOn', { date: formatStorageDay(past) }));
+            expect.soft(screen.getTextContent()).toContain('Leaves at the Agent’s next cleanup');
+            expect(screen.getTextContent()).toContain(formatStorageDay(future));
+        });
+
+        it('gives compact Session activity its own line and makes the linked reason the link', async () => {
+            const project = 'Very long project path that can fill the whole subtitle at 390 pixels';
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }],
+                rows: [logRow('linked', pi, 'forbidden', 'facts_unavailable', { linkedSessionId: 'happier-1', project })],
+            });
+            await act(async () => {
+                screen.findHostByTestId('machine-storage-agent-sessions')!.props.onLayout({ nativeEvent: { layout: { width: 390 } } });
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-linked')).not.toBeNull());
+            expect.soft(screen.getTextContent()).not.toContain(`${project} · ${formatStorageDay(SUMMARY.sizedAt)}`);
+            expect.soft(screen.getTextContent()).not.toMatch(/Linked, so it stays\s*Linked/);
+            expect(screen.getTextContent()).toContain(formatStorageDay(SUMMARY.sizedAt));
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.staysLinked'));
+        });
+
+        it('gives a Session that stays no box and says why, and offers Codex and database Agents no control', async () => {
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed },
+                    { source: codex, label: 'Codex', ...files, bulkRemove: codexHeld, cleanup: codexHeld }],
+                rows: [...piRows(), logRow('running', pi, 'forbidden', 'in_use'), logRow('kept', pi, 'forbidden', 'always_kept'),
+                    logRow('linked', pi, 'forbidden', 'facts_unavailable', { linkedSessionId: 'happier-1' }),
+                    logRow('unchecked', pi, 'forbidden', 'facts_unavailable'), logRow('codex-log', codex, 'caution', 'not_rebuildable')],
+            });
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one-collect')).not.toBeNull());
+            for (const id of ['running', 'kept', 'linked', 'unchecked', 'codex-log']) {
+                expect(screen.findByTestId(`local-history-session-${id}`)).not.toBeNull();
+                expect(screen.findAllHostsByTestId(`local-history-session-${id}-collect`)).toHaveLength(0);
+            }
+            const text = screen.getTextContent();
+            for (const why of ['inUse', 'staysKept', 'staysLinked', 'staysUnchecked', 'cleanupOff'] as const) {
+                expect(text).toContain(t(`machineStorage.localHistory.${why}`));
+            }
+            expect(screen.findByTestId(`${cleanupId}-switch`)).not.toBeNull();
+            expect(screen.findByTestId('local-history-retention-codex-native-cleanup-switch')).toBeNull();
+        });
+
+        it('turns cleanup on only after the first batch is confirmed and shows the batch again when it changed', async () => {
+            let batches = 0;
+            const previews: unknown[] = [];
+            const writes: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.preview) {
+                        previews.push(rpc.payload);
+                        batches += 1;
+                        return { count: batches, bytes: batches * 64, reviewedBatch: `batch-${batches}` };
+                    }
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
+                    writes.push(rpc.payload);
+                    // Another Session became due while the person read the second preview.
+                    if (writes.length === 1) throw new RpcError('The due Sessions changed', 'local_history_batch_changed');
+                    return { olderThanDays: rpc.payload?.olderThanDays, applied: rpc.payload?.olderThanDays === 90
+                        ? { batchId: 'cleanup-1', mode: 'trash', inTrashBytes: 192, freedBytes: 0, trashEntryIds: ['e-old-one'], outcomes: [{ itemId: 'old-one', status: 'moved' }] } : null };
+                },
+            });
+            const days = t('machineStorage.localHistory.days', { days: 90 });
+            const body = (count: number) => t('machineStorage.localHistory.cleanupPreview', { count, size: formatMachineBytes(count * 64, 'storage'), days });
+            const confirm = modal.current!.spies.confirm;
+            confirm.mockClear();
+
+            confirm.mockResolvedValueOnce(false);
+            await switchCleanup(screen, true);
+            await seen(() => expect(confirm).toHaveBeenCalledTimes(1));
+            expect(confirm.mock.calls[0]?.slice(0, 2)).toEqual([t('machineStorage.localHistory.cleanupTitle', { label: 'Pi' }), body(1)]);
+            expect(writes).toEqual([]);
+
+            confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+            await switchCleanup(screen, true);
+            await seen(() => expect(writes).toHaveLength(2));
+            expect(confirm.mock.calls.slice(1).map(call => call[1])).toEqual([body(2), body(3)]);
+            expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: 90, reviewedBatch: 'batch-2' }, { olderThanDays: 90, reviewedBatch: 'batch-3' }]);
+            // The moved batch offers Undo where every other move to Trash does.
+            await seen(() => expect(screen.findByTestId('machine-storage-pile-undo')).not.toBeNull());
+        });
+
+        it('switches cleanup off at once without asking', async () => {
+            const writes: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays: 90 }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
+                    writes.push(rpc.payload);
+                    return { olderThanDays: null, applied: null };
+                },
+            });
+            modal.current!.spies.confirm.mockClear();
+            await seen(() => expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn'));
+            await switchCleanup(screen, false);
+            await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupAvailable')));
+            expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: null, expectedCurrentDays: 90 }]);
+            expect(modal.current!.spies.confirm).not.toHaveBeenCalled();
+        });
+
+        it('shows the saved cleanup period and warns when the first move did not finish', async () => {
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed }], rows: piRows(),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.preview) return { count: 1, bytes: 64, reviewedBatch: 'first-batch' };
+                    if (rpc.method === LOCAL_HISTORY_ACTION.setCleanup) {
+                        return { olderThanDays: 90, applied: null, applicationFailure: { errorCode: 'EIO' } };
+                    }
+                    return undefined;
+                },
+            });
+            modal.current!.spies.confirm.mockResolvedValueOnce(true);
+            await switchCleanup(screen, true);
+            await seen(() => expect(modal.current!.spies.alert).toHaveBeenCalledWith(
+                t('common.warning'), t('machineStorage.localHistory.cleanupApplicationFailed'),
+            ));
+            expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOn'));
+            expect(screen.findByTestId(`${cleanupId}.trigger`)).not.toBeNull();
+            expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull();
+        });
+
+        it('can turn cleanup off after the last log has gone to Trash', async () => {
+            const writes: unknown[] = [];
+            const { screen } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files, ...allowed, olderThanDays: 90, count: 0, sizeBytes: 0 }],
+                rows: [],
+                answer: rpc => {
+                    if (rpc.method !== LOCAL_HISTORY_ACTION.setCleanup) return undefined;
+                    writes.push(rpc.payload);
+                    return { olderThanDays: null, applied: null };
+                },
+            });
+            await switchCleanup(screen, false);
+            await seen(() => expect(writes).toMatchObject([{ agentId: 'pi', olderThanDays: null, expectedCurrentDays: 90 }]));
+        });
+
+        it('shows the page as before on a computer that refuses the cleanup question', async () => {
+            const { screen, calls } = await mountLogs({
+                sources: [{ source: pi, label: 'Pi', ...files }],
+                rows: piRows().map(row => ({ ...row, item: row.item && { ...row.item, verdict: 'forbidden', reason: { code: 'facts_unavailable' }, collectable: false } })),
+                answer: rpc => {
+                    if (rpc.method === LOCAL_HISTORY_ACTION.status && rpc.payload?.includeCleanupCapabilities) throw new RpcError('Invalid input', 'action_failed');
+                    return undefined;
+                },
+            });
+            await seen(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.cleanupOff')));
+            await seen(() => expect(screen.findByTestId('local-history-session-old-one')).not.toBeNull());
+            expect(screen.findAllHostsByTestId('local-history-session-old-one-collect')).toHaveLength(0);
+            expect(screen.findByTestId(`${cleanupId}-switch`)).toBeNull();
+            expect(screen.findByTestId('machine-storage-pile-review')).toBeNull();
+            expect(screen.getTextContent()).not.toContain(t('machineStorage.localHistory.staysUnchecked'));
+            expect(calls.filter(call => call.method === LOCAL_HISTORY_ACTION.status)).toHaveLength(2);
+        });
     });
 
     it('shows a source refusal alongside healthy Local History entries', async () => {
@@ -558,9 +1173,11 @@ describe('MachineStorageTab', () => {
                 return { changed: 1 };
             }
         });
+        const listReads = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.list);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(first.title));
         await screen.pressByTestIdAsync('local-history-filter:leavingSoon');
         await vi.waitFor(() => expect(screen.findByTestId('local-history-next')).not.toBeNull());
+        expect(listReads()).toHaveLength(2);
         await screen.pressByTestIdAsync('local-history-next');
         await vi.waitFor(() => {
             expect(screen.getTextContent()).toContain(last.title);
@@ -583,6 +1200,9 @@ describe('MachineStorageTab', () => {
         await screen.pressByTestIdAsync('local-history-previous');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(first.title));
         expect(screen.getTextContent()).not.toContain(last.title);
+        expect(listReads().map(([rpc]) => [rpc.payload?.leavingSoon, rpc.payload?.cursor])).toEqual([
+            [undefined, undefined], [true, undefined], [true, 'last'], [true, 'last'], [true, undefined],
+        ]);
     });
 
     it.each(['incomplete', 'refused'] as const)('restores a due Machine reminder after a %s read and reads only the visible Keep card', async failure => {
@@ -771,6 +1391,52 @@ describe('MachineStorageTab', () => {
         await sheet.unmount();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('machineStorage.localHistory.dueCount', { count: 1 })));
         expect([during, dueReads() - before]).toEqual([0, 1]);
+    });
+
+    it('lets three kept sessions go together and restores all three on refusal', async () => {
+        const source = { agentId: 'claude', sourceKey: 'claudeConfig::' };
+        const dueAt = Date.now() - 10_000;
+        const rows: LocalHistorySessionRowV1[] = Array.from({ length: 3 }, (_, i) => ({
+            source, remoteSessionId: `review-bulk-${i}`, title: `Kept Session ${i}`, project: null,
+            updatedAtMs: SUMMARY.sizedAt, sizeBytes: GB, subagentTranscripts: 0, linkedSessionId: null,
+            leavesAtMs: Date.now() + 60_000, kept: true, ref: null, item: null,
+        }));
+        const refusal = createDeferred<{ changed: number }>();
+        let released = false;
+        const { screen } = await mount({ id: 'storage', page: 'agentSessions' }, {
+            metadata: { ...machine().metadata!, keptDueAtMs: dueAt },
+        }, rpc => {
+            if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, agentSessionsAvailable: true };
+            if (rpc.method === LOCAL_HISTORY_ACTION.status) return { sources: [], keptDueAtMs: released ? null : dueAt };
+            if (rpc.method === LOCAL_HISTORY_ACTION.list) return { rows, nextCursor: null, totalCount: rows.length };
+            if (rpc.method === LOCAL_HISTORY_ACTION.due) return { rows: released ? [] : rows };
+            if (rpc.method === LOCAL_HISTORY_ACTION.letGo) return released ? { changed: rows.length } : refusal.promise;
+        });
+        const submitted = () => transport.rpc.mock.calls.filter(([rpc]) => rpc.method === LOCAL_HISTORY_ACTION.letGo)
+            .map(([rpc]) => rpc.payload?.items);
+        await vi.waitFor(() => expect(screen.findByTestId('local-history-due-review')).not.toBeNull());
+        await screen.pressByTestIdAsync('local-history-due-review');
+        const shown = modal.current!.spies.show.mock.calls.at(-1)?.[0] as {
+            component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown>;
+        };
+        const Sheet = shown.component;
+        const sheet = await renderScreen(<Sheet {...shown.props} onClose={() => {}} />);
+        await sheet.pressByTestIdAsync('keep-stack-view:list');
+        await sheet.pressByTestIdAsync('keep-stack-finish');
+        const items = rows.map(({ source, remoteSessionId }) => ({ source, remoteSessionId }));
+        await vi.waitFor(() => expect(submitted()).toEqual([items]));
+        expect(sheet.findByTestId('keep-or-let-go-all-set')).toBeNull();
+
+        await act(async () => refusal.reject(new Error('Machine refused retention update')));
+        await vi.waitFor(() => {
+            for (const row of rows) expect(sheet.getTextContent()).toContain(row.title);
+        });
+        expect(sheet.findByTestId('keep-or-let-go-all-set')).toBeNull();
+
+        released = true;
+        await sheet.pressByTestIdAsync('keep-stack-finish');
+        await vi.waitFor(() => expect(sheet.findByTestId('keep-or-let-go-all-set')).not.toBeNull());
+        expect(submitted()).toEqual([items, items]);
     });
 
     it('sets Never from the Keep review for that card’s native source', async () => {
@@ -963,6 +1629,31 @@ describe('MachineStorageTab', () => {
         });
     });
 
+    it.each([RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, RPC_METHODS.DAEMON_STORAGE_WATCH])
+        ('ends first sizing when %s refuses Machine access, and reads again on Try again', async refusedMethod => {
+            let refused = true;
+            const reply = createDeferred<never>();
+            const { screen } = await mount({ id: 'storage' }, {}, ({ method }) => {
+                if (refused && method === refusedMethod) return reply.promise;
+                if (refused && method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+                    return { ...SUMMARY, sizedAt: 0, storageOpenAvailable: true,
+                        measurement: { status: 'measuring', hasMeasured: false } };
+                }
+            });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-sizing')).not.toBeNull());
+            await act(async () => { reply.reject(new RpcError('Private Machine diagnostic', 'RPC_FORBIDDEN')); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-retry')).not.toBeNull());
+            expect(screen.findByTestId('machine-storage-sizing')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('machineStorage.states.machineAccessDenied'));
+            expect(screen.getTextContent()).not.toContain('Private Machine diagnostic');
+            await act(async () => { screen.pressByTestId('machine-storage-error-details-toggle'); });
+            expect(screen.getTextContent()).toContain('RPC_FORBIDDEN');
+            refused = false;
+            await act(async () => { screen.pressByTestId('machine-storage-retry'); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage')).not.toBeNull());
+            expect(screen.findByTestId('machine-storage-error')).toBeNull();
+        });
+
     it.each([
         ['typed', 'storage_permission_denied', 'storage.trash.read', 'EACCES'],
         ['0.2 EACCES', 'action_failed', 'dispatch', 'EACCES'],
@@ -1047,6 +1738,24 @@ describe('MachineStorageTab', () => {
         expect(screen.findByTestId('machine-storage-protected-add')).toBeNull();
     });
 
+    it('keeps the added folder visible and explains a built-in protection refusal', async () => {
+        const path = '/Users/leeroy/Documents';
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { protectedFolders: [{ path, addedAt: 1 }] } });
+        const removals: unknown[] = [];
+        const { screen } = await mount({ id: 'storage', page: 'protected' }, {
+            metadata: { ...machine().metadata!, resourcesPolicyV1: policy },
+        }, rpc => {
+            if (rpc.method !== RPC_METHODS.DAEMON_STORAGE_PROTECTED_REMOVE) return undefined;
+            removals.push(rpc.payload?.path);
+            return { status: 'unsupported', reason: 'built_in_protection' };
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('machine-storage-protected-0-remove')).not.toBeNull());
+        await screen.pressByTestIdAsync('machine-storage-protected-0-remove');
+        await vi.waitFor(() => expect(removals).toEqual([path]));
+        expect(screen.findByTestId('machine-storage-protected-0')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain("This folder is always kept. Its built-in protection can’t be removed."));
+    });
+
     it('retains sized content but removes cleanup controls while policy is unavailable', async () => {
         const suggestion = item('pnpm', 'pnpm store', GB, 'safe', 'downloads_again');
         let unavailablePolicy = false;
@@ -1067,6 +1776,31 @@ describe('MachineStorageTab', () => {
         expect(screen.getTextContent()).not.toContain('pnpm store');
         expect(screen.getTextContent()).not.toContain(t('machineStorage.breakdown.canGo'));
         expect(screen.findByTestId('machine-storage-pile')).toBeNull();
+    });
+    it('says a machine has no worktrees and offers nothing to search or filter', async () => {
+        const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) => {
+            if (method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST) return { revision: 1, items: [] };
+            return undefined;
+        });
+        await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-worktrees-empty')).not.toBeNull()); });
+        expect(screen.getTextContent()).not.toContain(t('machineStorage.worktrees.none'));
+        expect(screen.findByTestId('machine-storage-worktrees-find')).toBeNull();
+    });
+    it('names a worktree by its branch, and says when it has none', async () => {
+        const tree = (id: string, extra: Partial<StorageItemV1>): StorageItemV1 => ({ ...item(id, id, GB, 'safe', 'merged_clean'),
+            kind: 'worktree', categoryId: 'worktrees', evidence: ['scm_registered_worktree'], path: `/Users/leeroy/dev/project/.dev/worktree/${id}`, ...extra });
+        const { screen } = await mount({ id: 'storage', page: 'worktrees' }, {}, ({ method }) => method === RPC_METHODS.DAEMON_STORAGE_WORKTREES_LIST
+            ? { revision: 1, items: [tree('named', { worktreeBranch: 'issues/282-pi-contract' }), tree('detached', { worktreeBranch: null }), tree('unknown', {})] } : undefined);
+        const text = (id: string) => screen.getTextContent(screen.findByTestId(`machine-storage-worktree-${id}`)!);
+        await vi.waitFor(async () => { await act(async () => {}); expect(screen.findByTestId('machine-storage-worktree-named')).not.toBeNull(); });
+        const registered = t('machineStorage.evidence.scm_registered_worktree');
+        expect(text('named')).toContain('issues/282-pi-contract');
+        expect(text('named')).not.toContain(registered);
+        expect(text('detached')).toContain(t('files.detachedHead'));
+        expect(text('unknown')).toContain(registered);
+        await act(async () => { screen.changeTextByTestId('machine-storage-worktrees-find', '282-PI'); });
+        expect(screen.findByTestId('machine-storage-worktree-named')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-worktree-unknown')).toBeNull();
     });
     it('refreshes mounted worktree evidence search when the language changes', async () => {
         await preloadTranslationsForSettings('fr');
@@ -1554,12 +2288,14 @@ describe('MachineStorageTab', () => {
     it.each([
         { threshold: { freeFraction: 0.05 }, free: 80 * GB, total: 1_000 * GB, full: false, volumeId: 'mac' },
         { threshold: { freeFraction: 0.2 }, free: 150 * GB, total: 1_000 * GB, full: true, volumeId: 'mac' },
-        { threshold: { freeBytes: 100 * GB }, free: 80 * GB, total: 500 * GB, full: true, volumeId: 'work' },
+        { threshold: { freeBytes: 100 * GB }, free: 10 * GB, total: 100 * GB, full: true, volumeId: 'work', afterCleanup: '35 GB' },
+        { threshold: { freeBytes: 100 * GB }, free: 10 * GB, total: 30 * GB, full: true, volumeId: 'work', afterCleanup: '30 GB' },
         { threshold: { freeBytes: 100 * GB }, free: 150 * GB, total: 2_000 * GB, full: false, volumeId: 'mac' },
         { threshold: { freeFraction: 0.1 }, free: 80 * GB, total: 1_000 * GB, full: true, volumeId: 'mac' },
-    ])('reviews the selected disk using its configured threshold $threshold and always preselects Trash', async ({ threshold, free, total, full, volumeId }) => {
+    ])('reviews the selected disk using its configured threshold $threshold and always preselects Trash', async ({ threshold, free, total, full, volumeId, afterCleanup }) => {
         const ref = { itemId: 'cache', path: volumeId === 'work' ? '/Volumes/Work/cache' : '/Users/leeroy/cache' };
-        const pile = { count: 1, freesBytes: GB, droppedSinceLastView: [] };
+        const reclaimable = volumeId === 'work' ? 25 * GB : GB;
+        const pile = { count: 1, freesBytes: reclaimable, droppedSinceLastView: [] };
         const summary = { ...SUMMARY, pile, volumes: SUMMARY.volumes.map(volume => volume.volume.volumeId === volumeId
             ? { ...volume, totalBytes: total, freeBytes: free } : volume) };
         const own = machine();
@@ -1568,7 +2304,7 @@ describe('MachineStorageTab', () => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return summary;
             if (method === RPC_METHODS.DAEMON_STORAGE_PILE_GET) return { revision: 1, items: [resolved(ref)], summary: pile };
             if (method === RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK) return { items: [{ ref: resolved(ref), expect: 'checked', verdict: 'safe',
-                reason: { code: 'rebuilds' }, size: size(GB), absorbs: [] }], staying: [], countedOnceBytes: 0, totalFreesBytes: GB,
+                reason: { code: 'rebuilds' }, size: size(reclaimable), absorbs: [] }], staying: [], countedOnceBytes: 0, totalFreesBytes: reclaimable,
                 trashVolumes: [{ volumeId, trashAvailable: true }] };
             return undefined;
         });
@@ -1585,14 +2321,31 @@ describe('MachineStorageTab', () => {
         // What moves now leaves the Trash after the machine's own number of days: a day, never "on when it empties".
         if (full) expect(where.props.subtitle).toBe(t('machineStorage.review.whereTrashFullRebuild', { volume: label, date: formatStorageDay(Date.now() + 7 * 86_400_000) }));
         expect(sheet.getTextContent()).toContain(t('machineStorage.review.moveToTrash', { count: 1 }));
+        if (afterCleanup) {
+            expect(sheet.findByTestId('machine-storage-volume-work-after')).not.toBeNull();
+            expect(sheet.getTextContent()).toContain(t('machineStorage.volumes.afterCleanupFree', { free: afterCleanup }));
+            expect(sheet.getTextContent()).not.toContain(t('machineStorage.volumes.inPile'));
+        }
     });
 
     it('queries unfiltered Large files, optional sizes and Old whole-day ages through the real scan Action, retaining values on invalid or canceled input', async () => {
         const scan: DiskScanStateV1 = { scanId: 'custom-scan', target: { volumeId: 'mac' }, status: 'complete', startedAt: 1, finishedAt: 2,
             progress: { sizedBytes: GB, usedBytes: GB, items: 1 }, unreadable: { counts: { permission: 0, os_private: 0, timeout: 0, io: 0 }, examples: [] },
             fullDiskAccess: { state: 'not_applicable', binary: { name: 'happier-support', path: '/x' } } };
+        const largeFiles = [
+            { name: 'just-below', bytes: 1_231 * GB },
+            { name: 'at-threshold', bytes: 1_234 * GB },
+        ].map(({ name, bytes }) => ({
+            nodeId: `/${name}`, parentId: '/', name, kind: 'file', size: size(bytes), logicalBytes: bytes,
+            items: 1, changedAt: 1, childCount: 0, verdict: 'safe', collectable: true,
+            flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
+        }));
         const { screen } = await mount({ id: 'storage', view: 'disk', files: 'large' }, {}, ({ method, payload }) => {
             if (method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) return { ...SUMMARY, wholeDisk: { enabled: true, scans: [scan] } };
+            const view = payload?.view as { tab?: string; minBytes?: number } | undefined;
+            if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET && view?.tab === 'large') {
+                return { state: scan, nodes: largeFiles.filter(node => node.size.allocatedBytes >= (view.minBytes ?? 0)), coverage: [] };
+            }
             if (method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) return { state: scan, nodes: (payload?.view as { olderThanDays?: number } | undefined)?.olderThanDays === 45 ? [{
                 nodeId: '/Users/leeroy/notes', parentId: '/Users/leeroy', name: 'notes', kind: 'file', size: size(20), logicalBytes: 20, items: 1,
                 changedAt: Date.now() - 60 * 86_400_000, childCount: 0, verdict: 'safe', collectable: true, flags: { happier: false, protection: 'none', atLeast: false, inUse: false },
@@ -1604,9 +2357,13 @@ describe('MachineStorageTab', () => {
         async function expectView(view: Record<string, unknown>) {
             await vi.waitFor(async () => { await act(async () => {}); expect(lastView()).toEqual(view); });
         }
-        async function custom(testId: string, raw: string | null) {
+        async function custom(testId: string, raw?: string | null) {
             const prompts = modal.current!.spies.prompt.mock.calls.length;
-            modal.current!.spies.prompt.mockResolvedValueOnce(raw);
+            if (raw === undefined) {
+                modal.current!.spies.prompt.mockImplementationOnce(async (_title, _body, options) => options?.defaultValue ?? null);
+            } else {
+                modal.current!.spies.prompt.mockResolvedValueOnce(raw);
+            }
             await act(async () => { screen.pressByTestId(`${testId}.trigger`); });
             await vi.waitFor(async () => {
                 await act(async () => {});
@@ -1630,6 +2387,14 @@ describe('MachineStorageTab', () => {
         await expectView({ tab: 'large', depth: 1, minBytes: 10_000_000 });
         await custom('machine-storage-disk-large-min', '2.5 MB');
         await expectView({ tab: 'large', depth: 1, minBytes: 2_500_000 });
+        await custom('machine-storage-disk-large-min');
+        await expect(modal.current!.spies.prompt.mock.results.at(-1)!.value).resolves.toBe('2.5 MB');
+        await custom('machine-storage-disk-large-min', '1.234 TB');
+        await expectView({ tab: 'large', depth: 1, minBytes: 1_234 * GB });
+        await custom('machine-storage-disk-large-min');
+        await expectView({ tab: 'large', depth: 1, minBytes: 1_234 * GB });
+        expect(screen.findByTestId('machine-storage-disk-row-/at-threshold')).not.toBeNull();
+        expect(screen.findByTestId('machine-storage-disk-row-/just-below')).toBeNull();
         await custom('machine-storage-disk-large-min', '1 B');
         await expectView({ tab: 'large', depth: 1, minBytes: 1 });
         await custom('machine-storage-disk-large-min', '0');
@@ -1839,6 +2604,46 @@ describe('MachineStorageTab', () => {
         expect(seed?.trigger?.kind).toBe('schedule');
         expect(seed?.definition?.blocks[0]).toMatchObject({ document: { text: expect.stringContaining('Move items to Trash') } });
     });
+    it.each(['Alerts', 'Keeping it tidy'] as const)('saves the full custom disk limit from %s when confirmed untouched and accepts edits', async surface => {
+        const original = { freeBytes: 12_345_000_000 };
+        let policy = MachineResourcesPolicyV1Schema.parse({ v: 1, alerts: { disk: { enabled: true, threshold: original } } });
+        const own = machine({ metadata: { ...machine().metadata!, resourcesPolicyV1: policy } });
+        const saved: (typeof policy.alerts.disk.threshold)[] = [];
+        const { screen: storageScreen, serverId } = await mount({ id: 'storage' }, own, ({ method, payload }) => {
+            if (method !== RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return undefined;
+            const threshold = MachineResourcesPolicyPatchV1Schema.parse(payload?.patch).alerts?.disk?.threshold;
+            if (!threshold) throw new Error('Expected a disk threshold edit');
+            saved.push(threshold);
+            policy = { ...policy, alerts: { ...policy.alerts, disk: { ...policy.alerts.disk, threshold } } };
+            return { status: 'applied', policy, revision: 1 + saved.length };
+        }, false, null, undefined, 'answered', true);
+        let screen = storageScreen;
+        if (surface === 'Alerts') {
+            await storageScreen.unmount();
+            screen = await renderScreen(<ItemList><MachineAlertsPage serverId={serverId} machine={own} machineName="leeroy-mbp" /></ItemList>);
+        }
+        const field = 'machine-alerts-disk-threshold';
+        const prompt = modal.current!.spies.prompt;
+        async function confirmCustom(reply: Parameters<typeof prompt.mockImplementationOnce>[0]) {
+            const count = saved.length;
+            prompt.mockImplementationOnce(reply);
+            await vi.waitFor(() => expect(screen.findHostByTestId(`${field}.trigger`)?.props.disabled).toBe(false));
+            await act(async () => { screen.pressByTestId(`${field}.trigger`); });
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(screen.findByTestId(`${field}:custom`), screen.getTextContent()).not.toBeNull();
+            });
+            await act(async () => { screen.pressByTestId(`${field}:custom`); });
+            await vi.waitFor(() => expect(saved).toHaveLength(count + 1));
+        }
+        await act(async () => { await vi.waitFor(() => expect(screen.getTextContent()).toContain('12.3 GB')); });
+        await confirmCustom(async (_title, _body, options) => options?.defaultValue ?? null);
+        expect(saved[0]).toEqual(original);
+        await confirmCustom(async () => '12.346 GB');
+        await confirmCustom(async () => '15.5%');
+        expect(saved).toEqual([original, { freeBytes: 12_346_000_000 }, { freeFraction: 0.155 }]);
+    });
+
     it('says what Happier holds, draws each disk with its share and lists kinds biggest first with what can go', async () => {
         const { screen, setParams } = await mount({ id: 'storage' });
         await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('machine-storage-sentence')).not.toBeNull()); });
@@ -2068,8 +2873,19 @@ describe('MachineStorageTab', () => {
         expect(text).toContain(t('machineStorage.worktrees.collectAll', { count: 2 }));
         const pileSets = () => calls.filter(call => call.method === RPC_METHODS.DAEMON_STORAGE_PILE_SET);
 
-        await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-a-collect'); });
-        await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
+        // The platform has Reduce Motion off here; the person's Minimal preference still stops travel.
+        await act(async () => {
+            storage.getState().applySettings(settingsParse({ ...storage.getState().settings, visualEffectsLevel: 'minimal' }), 2);
+        });
+        const timing = vi.spyOn(Animated, 'timing');
+        try {
+            await act(async () => { screen.pressByTestId('machine-storage-worktree-wt-a-collect'); });
+            await act(async () => { await vi.waitFor(() => expect(pileSets()).toHaveLength(1)); });
+            await vi.waitFor(() => expect(screen.findByTestId('machine-storage-pile-review')).not.toBeNull());
+            expect(timing.mock.calls.some(([, config]) => config.toValue === 1 && config.duration === 240)).toBe(false);
+        } finally {
+            timing.mockRestore();
+        }
         expect(pileSets()[0]!.payload!.add).toEqual([{ itemId: 'wt-a', path: ITEMS[0]!.path }]);
 
         // The Project header collects all that can go: only wt-b remains, never the Keep or unchecked one.
@@ -2353,6 +3169,7 @@ describe('MachineStorageTab', () => {
         const Sheet = shown.component;
         const sheet = await renderScreen(<Sheet {...shown.props} onClose={close} />);
         await act(async () => { await vi.waitFor(() => expect(sheet.findByTestId('machine-storage-review-row-wt-live')).not.toBeNull()); });
+        expect(sheet.findByTestId('machine-storage-review-row-wt-live')?.props.accessibilityLabel).toContain('Keep my release session');
         // Keep starts unticked (AGW-6); the person ticks it and unticks the Safe neighbour.
         expect(sheet.getTextContent()).not.toContain('Stop the session and remove');
         await act(async () => { sheet.pressByTestId('machine-storage-review-row-wt-live'); });
@@ -2773,6 +3590,35 @@ describe('MachineStorageTab', () => {
         }
         const enabled = () => ({ metadata: { ...machine().metadata!, resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, storage: { wholeDiskEnabled: true } }) } });
         const retainedFolder = scanState({ scanId: 'retained', target: { folderPath: '/Users/leeroy/old' } });
+
+
+        it('offers only indexed folder-scan ancestors and reopens their children', async () => {
+            const { HappierBreadcrumb } = await import('@happier-dev/plugin-ui/presentation');
+            const path = '/Users/leeroy/old';
+            const root = { ...folder(path, '/Users/leeroy'), childCount: 1 };
+            const child = { ...folder(`${path}/docs`, path), childCount: 1 };
+            const reads: Array<string | undefined> = [];
+            const { screen } = await mount({ id: 'storage', view: 'disk' }, enabled(), rpc => {
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET) {
+                    return { ...SUMMARY, wholeDisk: { enabled: true, scans: [retainedFolder] } };
+                }
+                if (rpc.method === RPC_METHODS.DAEMON_STORAGE_SCAN_GET) {
+                    const nodeId = (rpc.payload?.view as { nodeId?: string } | undefined)?.nodeId;
+                    reads.push(nodeId);
+                    return { state: retainedFolder, coverage: [], root: nodeId ? child : root, nodes: nodeId ? [] : [child] };
+                }
+            }, true);
+            const crumbs = () => screen.findByType(HappierBreadcrumb).props.items as Array<{ label: string; onPress?: () => void }>;
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('docs'));
+            expect(crumbs().map(crumb => crumb.label)).toEqual(['old']);
+            expect(crumbs()[0]?.onPress).toBeUndefined();
+            await screen.pressByTestIdAsync(`machine-storage-disk-row-${child.nodeId}`);
+            await vi.waitFor(() => expect(crumbs().map(crumb => crumb.label)).toEqual(['old', 'docs']));
+            await act(async () => { crumbs()[0]!.onPress!(); });
+            await vi.waitFor(() => expect(crumbs().map(crumb => crumb.label)).toEqual(['old']));
+            expect(screen.findByTestId(`machine-storage-disk-row-${child.nodeId}`)).not.toBeNull();
+            expect([...new Set(reads)]).toEqual([undefined, child.nodeId]);
+        });
 
         it.each([
             ['the folder picker', 'machine-storage-disk-folder'],

@@ -20,9 +20,9 @@ import {
   type NativeStackNavigationEventMap,
   type NativeStackNavigationOptions,
 } from 'expo-router/build/react-navigation/native-stack/index';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } from '@/components/appShell/workspace/WorkspaceNavigationContext';
-import { useGlassNavigationTheme } from '@/components/ui/glass/GlassNavigationThemeProvider';
 import { PluginSurfaceFocusEligibilityPortalSibling } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
 import { splitWebRouteModalState } from './routeModalPresentation';
@@ -82,7 +82,7 @@ export function WebRouteModalStackView(
   }>,
 ) {
   const { state, navigation, descriptors, screens } = props;
-  const { colors } = useGlassNavigationTheme();
+  const { theme } = useUnistyles();
   const navigationTheme = useTheme();
   const preventedRoutes = useRoutesWithRemovalPrevented();
   // The workspace can push a hosted page without moving its parked Expo scene.
@@ -169,7 +169,7 @@ export function WebRouteModalStackView(
               dismissible={
                 preventedRoutes.has(route.key) ? false : undefined
               }
-              background={colors.background}
+              background={theme.colors.background.canvas}
             />
           ))}
         </PluginSurfaceFocusEligibilityPortalSibling>

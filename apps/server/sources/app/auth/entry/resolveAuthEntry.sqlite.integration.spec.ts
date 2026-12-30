@@ -1,4 +1,4 @@
-import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
+import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, AuthEntryProjectionV1Schema, AuthEntryRequestV1Schema, FEATURES_RESPONSE_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Prisma } from '@prisma/client';
 import Fastify from 'fastify';
@@ -1020,6 +1020,7 @@ describe('resolveAuthEntry', () => {
 
     it.each(['confirmed', 'cancelled'] as const)('reopens a held invitation while its paid seat waits and after it is %s', async (status) => {
         harness.resetEnv({
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: 'true',
             HAPPIER_FEATURE_PLANS__ENABLED: 'true', HAPPIER_PLANS__CONFIG: 'cloud', POLAR_ACCESS_TOKEN: 'test-token',
         });
         const team = await activeInvitation();
@@ -1035,14 +1036,15 @@ describe('resolveAuthEntry', () => {
             signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
         });
         const app = routeApp();
-        const read = async (accountId: string) => {
+        const teamScope = { kind: 'team', teamId: team.id } as const;
+        const read = async (accountId: string, scope: ReturnType<typeof AuthEntryRequestV1Schema.parse>['scope'] = { kind: 'invitation', continuation }) => {
             const response = await app.inject({
                 method: 'POST', url: '/v1/auth/entry',
                 headers: { authorization: `Bearer ${await tokenFor(accountId)}` },
-                payload: { v: 1, scope: { kind: 'invitation', continuation } },
+                payload: { v: 1, scope },
             });
             expect(response.statusCode, response.body).toBe(200);
-            return response.json();
+            return AuthEntryProjectionV1Schema.parse(response.json());
         };
         const accept = () => inTx((tx) => acceptTeamInvitationPostAuthContinuationInTx(tx, {
             continuation, accountId: requester.id,
@@ -1054,6 +1056,11 @@ describe('resolveAuthEntry', () => {
             expect(await accept()).toEqual({ outcome: 'used' });
             expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'seat_pending' });
             expect(await read(stranger.id)).toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
+            expect(await read(stranger.id, teamScope)).toMatchObject({ state: 'admission_required' });
+            if (status === 'confirmed') {
+                // A lost response can leave the authenticated Account with just the Team route.
+                expect(await read(requester.id, teamScope)).toMatchObject({ state: 'unavailable', reason: 'seat_pending' });
+            }
             const request = await db.teamSeatRequest.findUniqueOrThrow({
                 where: { invitationId: invitation.id, accountId: requester.id },
             });
@@ -1061,8 +1068,10 @@ describe('resolveAuthEntry', () => {
             if (status === 'confirmed') {
                 await db.teamMembership.create({ data: { teamId: team.id, accountId: requester.id, role: 'member' } });
                 expect(await read(requester.id)).toMatchObject({ state: 'already_member', team: { teamId: team.id } });
+                expect(await read(requester.id, teamScope)).toMatchObject({ state: 'already_member', team: { teamId: team.id } });
             } else {
                 expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'seat_declined' });
+                expect(await read(requester.id, teamScope)).toMatchObject({ state: 'admission_required' });
             }
             await db.repeatKey.update({ where: { key: continuation.reference }, data: { expiresAt: new Date(0) } });
             expect(await read(requester.id)).toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
@@ -1167,7 +1176,37 @@ describe('resolveAuthEntry', () => {
             v: 1, scope: { kind: 'invitation', continuation },
         });
         const env = { HAPPIER_FEATURE_TEAMS__ENABLED: '1' };
-        const entry = await resolveAuthEntry(request, { env, principal: { accountId: account.id } });
+        const credentialFor = (accountId: string) => auth.createToken(accountId, undefined, {
+            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+            authenticationEvidence: [{ kind: 'home_method', methodId: 'mtls' }],
+        });
+        const app = routeApp();
+        const read = async (payload: typeof request, accountId: string) => {
+            const response = await app.inject({
+                method: 'POST', url: '/v1/auth/entry',
+                headers: { authorization: `Bearer ${await credentialFor(accountId)}` },
+                payload,
+            });
+            expect(response.statusCode).toBe(200);
+            return AuthEntryProjectionV1Schema.parse(response.json());
+        };
+        let entry: Awaited<ReturnType<typeof read>>;
+        try {
+            const original = await read(AuthEntryRequestV1Schema.parse({
+                v: 1, scope: { kind: 'invitation', token: INVITATION_TOKEN },
+            }), account.id);
+            expect(original).toMatchObject({
+                state: 'admission_required', currentAccountRecipientStatus: 'verification_required',
+            });
+            expect(original.state === 'admission_required' && original.actions.some((action) => action.kind === 'switch_account')).toBe(true);
+            expect(await read(request, other.id)).toMatchObject({
+                state: 'unavailable', reason: 'invitation_unavailable',
+            });
+            entry = await read(request, account.id);
+        } finally {
+            await app.close();
+        }
+        expect(entry.state === 'admission_required' && entry.actions.some((action) => action.kind === 'switch_account')).toBe(false);
         expect(entry).toMatchObject({
             state: 'admission_required',
             scope: { kind: 'invitation' },
@@ -1194,7 +1233,23 @@ describe('resolveAuthEntry', () => {
         await expect(inTx((tx) => acceptTeamInvitationPostAuthContinuationInTx(tx, {
             continuation, accountId: account.id,
         }))).resolves.toMatchObject({ outcome: 'joined', teamId: team.id });
-        expect(await db.repeatKey.findUnique({ where: { key: continuation.reference } })).toBeNull();
+        // Reopening the exact reference after losing the Join answer reads current membership.
+        await expect(resolveAuthEntry(request, { env, principal: { accountId: account.id } }))
+            .resolves.toMatchObject({ state: 'already_member', team: { teamId: team.id } });
+        await expect(inTx((tx) => acceptTeamInvitationPostAuthContinuationInTx(tx, {
+            continuation, accountId: account.id,
+        }))).resolves.toMatchObject({ outcome: 'already_member', teamId: team.id });
+        await expect(resolveAuthEntry(request, { env, principal: { accountId: other.id } }))
+            .resolves.toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
+
+        const membership = { teamId: team.id, accountId: account.id };
+        await db.teamMembership.delete({ where: { teamId_accountId: membership } });
+        await expect(inTx((tx) => acceptTeamInvitationPostAuthContinuationInTx(tx, {
+            continuation, accountId: account.id,
+        }))).resolves.toEqual({ outcome: 'used' });
+        expect(await db.teamMembership.count({ where: membership })).toBe(0);
+        await expect(resolveAuthEntry(request, { env, principal: { accountId: account.id } }))
+            .resolves.toMatchObject({ state: 'unavailable', reason: 'invitation_unavailable' });
     });
 
     it('projects transferable invitation mailbox verification as a server-owned admission fact', async () => {

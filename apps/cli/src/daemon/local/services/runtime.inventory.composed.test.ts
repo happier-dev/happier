@@ -258,16 +258,18 @@ describe('Services inventory admission', () => {
             const fact = { pid, ppid, processStartTimeMs, command, cwd: workspacePath };
             facts.set(pid, { ...fact, censusRow: { ...processFactToCensusRow(fact), principal: { kind: 'uid', value: 'test-user' } } });
         }
+        let clock = 1_000_000;
+        const scan = vi.fn(async () => ({
+            listeners: [], processes: new Map(), workspaces: [], diagnostics: [],
+            readProcessFacts: async (seeds: readonly number[]) => {
+                expect(seeds).toEqual([root.pid]);
+                return facts;
+            },
+        }));
         const runtime = createLocalServicesDaemonRuntime({
-            machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false,
+            machineId, terminalRegistry, inventoryEnabled: () => true, startLoop: false, now: () => clock,
             activeSessionProcessPids: () => [root.pid],
-            scan: async () => ({
-                listeners: [], processes: new Map(), workspaces: [], diagnostics: [],
-                readProcessFacts: async (seeds) => {
-                    expect(seeds).toEqual([root.pid]);
-                    return facts;
-                },
-            }),
+            scan,
             processOwnershipRuntime: createProcessOwnershipRuntime({ daemonScopeKey: scope, platform: 'linux', listRoots: () => [root] }),
             stopBackgroundProgramTree: async ({ targets }) => {
                 expect(targets).toEqual([{ pid: 1002, start: { startTimeMs: 150 } }]);
@@ -275,7 +277,32 @@ describe('Services inventory admission', () => {
                 return { status: 'complete', outcomes: [{ pid: 1002, outcome: 'ended' }] };
             },
         });
+        const listPids = async () => {
+            const listed = await runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId, includePrograms: true });
+            if (!listed.changed) throw new Error('missing program list');
+            return listed.snapshot.programs?.map(program => program.pid);
+        };
         try {
+            // Showing the count never scans; asking for the programs reads what runs now.
+            await expect(runtime.inventoryRoutes.watchSessionProgramSummary({ sessionId }))
+                .resolves.toEqual({ changed: true, snapshot: { runningCount: 0, ports: [] } });
+            expect(scan).not.toHaveBeenCalled();
+            expect(await listPids()).toEqual([1002]);
+            expect(await listPids()).toEqual([1002]);
+            expect(scan).toHaveBeenCalledTimes(1);
+            const lateWorker = { pid: 1004, ppid: 1001, processStartTimeMs: 300, command: 'python late.py', cwd: workspacePath };
+            facts.set(1004, { ...lateWorker, censusRow: { ...processFactToCensusRow(lateWorker), principal: { kind: 'uid', value: 'test-user' } } });
+            clock += 60_000;
+            const abort = new AbortController();
+            const held = runtime.inventoryRoutes.watchSessionProgramSummary({
+                sessionId, includePrograms: true, held: { runningCount: 0, ports: [], programs: [] }, signal: abort.signal,
+            });
+            await expect(held).resolves.toMatchObject({ changed: true, snapshot: { runningCount: 1 } });
+            expect(scan).toHaveBeenCalledTimes(1);
+            expect((await listPids())?.sort()).toEqual([1002, 1004]);
+            expect(scan).toHaveBeenCalledTimes(2);
+            facts.delete(1004);
+            clock += 60_000;
             const inventory = LocalServiceInventorySnapshotV1Schema.parse(
                 projectLocalServiceInventorySnapshotV1(await runtime.refreshInventoryNow()),
             );

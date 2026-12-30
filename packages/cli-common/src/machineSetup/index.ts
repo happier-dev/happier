@@ -1,3 +1,4 @@
+import type { MachineRepairNativeResultV1 } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { readMachineSetupInitialPresenceV1 } from './initialPresence.js';
 export { readMachineSetupInitialPresenceV1 } from './initialPresence.js';
 import { MachineSetupEffectError } from './effectError.js';
@@ -76,7 +77,7 @@ function isUnconfirmedNativeProcessStop(error: unknown): boolean {
 }
 
 export interface MachineSetupBackend {
-    observe(step: MachineRecipeStepV1 | MachineRecipeCheckV1): Promise<MachineSetupStepObservationV1>;
+    observe(step: MachineRecipeStepV1 | MachineRecipeCheckV1, phase?: 'verify'): Promise<MachineSetupStepObservationV1>;
     /** Only the native useradd owner can report that this invocation created an account. */
     apply(step: MachineRecipeStepV1, observed?: MachineSetupStepObservationV1): Promise<void | Readonly<{ createdUser: true }>>;
     /** Retire private files owned by this finite invocation, including on cancellation. */
@@ -143,6 +144,7 @@ export type MachineSetupApplyResultV1 = Readonly<{
     comparison?: MachineSetupPlanComparisonV1;
     /** Public-only evidence from the same effective native receiver check. */
     sshHostKeys?: readonly MachineSetupNativeSshHostKeyV1[];
+    repairAccess?: MachineRepairNativeResultV1;
 }>;
 
 /** CHECK and its isolation preview expose the same native prerequisite and repair. */
@@ -152,6 +154,7 @@ export function readMachineSetupObservationFailureV1(observation: MachineSetupSt
         ...(observation.reason ? { reason: observation.reason } : {}),
         requiredFact: typeof observation.facts.requiredFact === 'string' ? observation.facts.requiredFact : observation.stepId,
         ...(typeof observation.facts.remedy === 'string' ? { remedy: observation.facts.remedy } : {}),
+        ...(Array.isArray(observation.facts.missingPrograms) ? { missingPrograms: observation.facts.missingPrograms } : {}),
     });
     return failure.success ? failure.data : undefined;
 }
@@ -209,15 +212,20 @@ export function findMachineSetupBlockingObservationV1(plan: Pick<MachineSetupEff
     'steps' | 'nativeFacts' | 'checks' | 'checkFacts' | 'selectedCheckIds'>): MachineSetupStepObservationV1 | undefined {
     const selected = plan.selectedCheckIds === undefined ? undefined : new Set(plan.selectedCheckIds);
     const awaiting = stepsAwaitingEarlierEffects(plan);
-    return plan.nativeFacts.find((fact, index) => (fact.status === 'unsupported' || fact.status === 'unavailable')
-        && !awaiting.has(fact.stepId) && !canStartBeforeFail2banProbe(plan, plan.steps[index], fact))
-        ?? plan.checkFacts?.find((fact, index) => {
-            if (fact.status !== 'unsupported' && fact.status !== 'unavailable') return false;
-            const check = plan.checks?.[index];
-            if (plan.steps.length && check && (isMachineSetupPackageUnavailableV1(check, fact)
-                || isMachineSetupPackageManagerUnavailableV1(check, fact))) return false;
-            return fact.status === 'unavailable' || !plan.steps.length || selected === undefined || selected.has(fact.stepId);
-        });
+    const blocked = plan.nativeFacts.filter((fact, index) => (fact.status === 'unsupported' || fact.status === 'unavailable')
+        && !awaiting.has(fact.stepId) && !canStartBeforeFail2banProbe(plan, plan.steps[index], fact));
+    const first = blocked[0];
+    if (first) {
+        const missingPrograms = [...new Set(blocked.flatMap(fact => Array.isArray(fact.facts.missingPrograms) ? fact.facts.missingPrograms : []))];
+        return missingPrograms.length ? { ...first, facts: { ...first.facts, missingPrograms } } : first;
+    }
+    return plan.checkFacts?.find((fact, index) => {
+        if (fact.status !== 'unsupported' && fact.status !== 'unavailable') return false;
+        const check = plan.checks?.[index];
+        if (plan.steps.length && check && (isMachineSetupPackageUnavailableV1(check, fact)
+            || isMachineSetupPackageManagerUnavailableV1(check, fact))) return false;
+        return fact.status === 'unavailable' || !plan.steps.length || selected === undefined || selected.has(fact.stepId);
+    });
 }
 function observationLockKey(item: MachineRecipeStepV1 | MachineRecipeCheckV1): string | null {
     if ((item.kind === 'package' || item.kind === 'packageHold') && item.manager !== 'apt') {
@@ -472,6 +480,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
             }
             const daemonUsername = input.daemonUsername ?? (isMachineSetupBootstrapBasisV1(plan.basis) ? 'happier' : undefined);
             const awaiting = stepsAwaitingEarlierEffects({ steps: plan.steps, nativeFacts });
+            let presenceFacts: MachineSetupStepObservationV1[] | undefined;
             const potentialEffects = new Set(potentialEffectSteps[planIndex]);
             for (let index = 0; index < plan.steps.length; index++) {
                 const step = plan.steps[index]!;
@@ -500,6 +509,12 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 if (observed.status === 'unsupported' || observed.status === 'unavailable' && !startBeforeProbe) {
                     const failure = readMachineSetupObservationFailureV1(observed);
                     return result(observed.status, step.id, observed.reason, failure?.requiredFact, failure);
+                }
+                // Keep preflight evidence except where a missing prerequisite deferred the first observation.
+                if (initialPresence[planIndex] === 'unknown' && awaiting.has(step.id)
+                    && (observed.status === 'satisfied' || observed.status === 'drifted')) {
+                    presenceFacts ??= [...nativeFacts];
+                    presenceFacts[index] = observed;
                 }
                 captureHostKey(planIndex, observed);
                 if (observed.status === 'satisfied' && !establishesAdministrator) continue;
@@ -550,7 +565,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 }
                 let verified: MachineSetupStepObservationV1;
                 try {
-                    verified = await input.backend.observe(step);
+                    verified = await input.backend.observe(step, 'verify');
                 } catch (error) {
                     if (isUnconfirmedNativeProcessStop(error)) throw error;
                     // The effect already completed; lost verification (including an
@@ -561,6 +576,7 @@ export async function applyMachineSetupEffectPlans(input: Readonly<{
                 if (verified.status !== 'satisfied') return result('failed', step.id, verified.reason ?? 'required_fact_unavailable');
                 captureHostKey(planIndex, verified);
             }
+            if (presenceFacts) initialPresence[planIndex] = readMachineSetupInitialPresenceV1({ ...plan, nativeFacts: presenceFacts }) ?? 'unknown';
         }
         return result('applied');
     } catch (error) {

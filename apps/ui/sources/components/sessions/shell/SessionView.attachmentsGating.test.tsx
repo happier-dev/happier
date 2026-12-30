@@ -9,6 +9,10 @@ import { createPlainSessionByIdResponseFixture, createSessionFixture, createSess
 import { createAnsweredMachineFixture, createMachineFixture, createPlainMachineRowFixture, createReadyMachineAgentInventoryFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { SessionSendMessageInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -221,6 +225,8 @@ function serverFeatures(serverId: string) {
     ? featureEnabledState['attachments.uploads'] === true
     : serverId === attachmentsFeatureScopeState.enabledForServerId;
   tryWriteServerEnabledBitInPlace(response, 'attachments.uploads', attachmentsEnabled);
+  tryWriteServerEnabledBitInPlace(response, 'attachments.homeSessionPictures',
+    attachmentsEnabled && featureEnabledState['attachments.homeSessionPictures'] === true);
   for (const feature of ['machines.transfer', 'machines.transfer.directPeer', 'machines.peerMediation'] as const) {
     tryWriteServerEnabledBitInPlace(response, feature, true);
   }
@@ -340,6 +346,7 @@ describe('SessionView attachments gating', () => {
     attachmentsTransferAvailableState.value = true;
     attachmentsFeatureScopeState.enabledForServerId = null;
     featureEnabledState['attachments.uploads'] = false;
+    featureEnabledState['attachments.homeSessionPictures'] = false;
     actualUploadAvailability = false;
     availabilityProbeRenders = 0;
     actualGoalsEnabled = false;
@@ -377,7 +384,8 @@ describe('SessionView attachments gating', () => {
         }
         if (path === '/v1/machines/m1') return Response.json({ machine: createTransferMachineRow() });
         if (path === '/v2/sessions/s1' && (init?.method ?? 'GET') === 'GET') {
-          return Response.json(createPlainSessionByIdResponseFixture(sessionState.session));
+          const body = createPlainSessionByIdResponseFixture(sessionState.session);
+          return Response.json({ session: { ...body.session, runtimePlacement: sessionState.session.runtimePlacement } });
         }
         if (path === '/v2/sessions/s1/pending') return Response.json({ pending: [] });
         if (path === '/v1/sessions/s1/messages') return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
@@ -463,7 +471,7 @@ describe('SessionView attachments gating', () => {
     expect(storage.getState().sessions.s1.thinking).toBe(false);
   });
 
-  it('tells the transcript that an inactive Session is out of reach while its Machine is offline', async () => {
+  it('keeps the transcript answerable while only the Machine of its Session is offline', async () => {
     const tree = (await renderScreen(<AppPaneProvider>
           <SessionView id="s1" />
         </AppPaneProvider>)).tree;
@@ -477,7 +485,7 @@ describe('SessionView attachments gating', () => {
     });
 
     await waitForHomeGovernance(() => expect(uploadPrerequisites.machineReachability).toBe('unreachable'));
-    await waitForHomeGovernance(() => expect(readInteraction()).toMatchObject({ permissionDisabledReason: 'inactive', machineOffline: true }));
+    await waitForHomeGovernance(() => expect(readInteraction()).toMatchObject({ canApprovePermissions: true, permissionDisabledReason: undefined, machineOffline: true }));
   });
 
   it('does not wire drag/drop/paste attachments when attachments.uploads is disabled', async () => {
@@ -519,6 +527,272 @@ describe('SessionView attachments gating', () => {
     expect(chip?.collapsedOptionsPopover?.rootStep).toMatchObject({
       sections: [{ options: expect.arrayContaining([expect.objectContaining({ id: 'add-file', disabled: false })]) }],
     });
+  });
+
+  it('sends a guest picture to the Session Home while its Cursor answer is running', async () => {
+    featureEnabledState['attachments.uploads'] = true;
+    featureEnabledState['attachments.homeSessionPictures'] = true;
+    attachmentsTransferAvailableState.value = false;
+    sessionState.session = createSessionFixture({ ...sessionState.session, runtimePlacement: { kind: 'home' },
+      access: createSessionAccessFixture('edit'), pendingVersion: 0, latestTurnStatus: 'in_progress',
+      latestTurnStatusObservedAt: Date.now(),
+      metadata: { path: '', host: '', flavor: 'cursor',
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+      },
+    });
+    applySessionFixture();
+    const previousAnswer = answerHome;
+    const pictureBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const requests: unknown[] = [];
+    answerHome = async (url, init) => {
+      const target = new URL(String(url));
+      if (init?.method === 'POST' && target.pathname === '/v1/session-input-pictures') {
+        requests.push({ home: target.origin, sessionId: target.searchParams.get('sessionId'),
+          bearer: new Headers(init.headers).get('authorization'),
+          bytes: [...new Uint8Array(await new Response(init.body).arrayBuffer())] });
+        return Response.json({ uploadId: 'guest-picture' });
+      }
+      if (init?.method === 'POST'
+        && target.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}`) {
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+        const input = SessionSendMessageInputSchema.parse(request.input);
+        if (!('message' in input) || !input.localId) throw new Error('Expected an identified Session message');
+        requests.push({ home: target.origin, bearer: new Headers(init.headers).get('authorization'), input });
+        return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+          execution: { ok: true, result: { status: 'accepted', localId: input.localId } } });
+      }
+      return previousAnswer(url, init);
+    };
+    const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" routeServerId={sessionHomeId} /></AppPaneProvider>, true);
+    expect(sessionState.session.access?.level).toBe('edit');
+    expect(readSessionOwnerMetadataView(sessionState.session)).toBeNull();
+    const composer = () => screen.tree.findByType(AgentInput);
+    await renderer.act(async () => {
+      composer().props.onChangeText('Explain this picture');
+      await composer().props.onAttachmentsAdded?.([], { sources: [{
+        kind: 'memory', name: 'picture.png', mimeType: 'image/png', bytes: pictureBytes,
+      }] });
+    });
+    await sendComposerAndWaitForTerminal(composer());
+    const address = { home: 'https://attachments-session.test', bearer: `Bearer ${account.credentials.token}` };
+    expect(requests, JSON.stringify(modalAlertSpy.mock.lastCall)).toEqual([
+      { ...address, sessionId: 's1', bytes: [...pictureBytes] },
+      { ...address, input: expect.objectContaining({ sessionId: 's1', message: 'Explain this picture',
+        homePictureUploadIds: ['guest-picture'], requestedAction: { v: 1, kind: 'enqueue' } }) },
+    ]);
+  });
+
+  it.each([
+    ['session_encryption_mode_mismatch', true, 'attachments.alerts.homePictureEncryptionMismatch'],
+    ['storage_policy_requires_plaintext', true, 'attachments.alerts.homePictureEncryptionMismatch'],
+    ['session_encryption_mode_mismatch', false, 'session.pendingMessages.admissionRejected.encryptionModeMismatch'],
+  ] as const)('reports %s for a Home composer Send with picture=%s', async (code, withPicture, expectedReason) => {
+    featureEnabledState['attachments.uploads'] = true;
+    featureEnabledState['attachments.homeSessionPictures'] = true;
+    attachmentsTransferAvailableState.value = false;
+    sessionState.session = createSessionFixture({ ...sessionState.session, runtimePlacement: { kind: 'home' }, pendingVersion: 0,
+      metadata: { path: '', host: '', flavor: 'cursor',
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+      },
+    });
+    applySessionFixture();
+    const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>, true);
+    const composer = () => screen.tree.findByType(AgentInput);
+    const previousAnswer = answerHome;
+    const posts: string[] = [];
+    answerHome = async (url, init) => {
+      const { pathname } = new URL(String(url));
+      if (init?.method === 'POST' && pathname === '/v1/session-input-pictures') {
+        posts.push('picture');
+        return Response.json({ error: code }, { status: 404 });
+      }
+      if (init?.method === 'POST' && pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}`) {
+        posts.push('send');
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+        return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+          execution: { ok: false, errorCode: code, error: code } });
+      }
+      return previousAnswer(url, init);
+    };
+    await renderer.act(async () => {
+      composer().props.onChangeText('Explain this');
+      if (withPicture) {
+        await composer().props.onAttachmentsAdded([], { sources: [{
+          kind: 'memory', name: 'picture.png', mimeType: 'image/png', bytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+        }] });
+      }
+    });
+    await sendComposerAndWaitForTerminal(composer());
+    await waitForHomeGovernance(() => expect(modalAlertSpy.mock.lastCall?.[1]).toBe(expectedReason));
+    expect(posts).toEqual([withPicture ? 'picture' : 'send']);
+  });
+
+  it.each([
+    ['rejoins a picture Send after reopening and clears its draft on late Home confirmation', false, false],
+    ['settles a picture Send with its original input before sending the edited draft', true, false],
+    ['clears a replayed picture Send on a definite outer Action refusal and sends the edited draft', true, true],
+  ] as const)('%s', async (_scenario, editDraft, outerRefusal) => {
+    featureEnabledState['attachments.uploads'] = true;
+    featureEnabledState['attachments.homeSessionPictures'] = true;
+    attachmentsTransferAvailableState.value = false;
+    sessionState.session = createSessionFixture({ ...sessionState.session, runtimePlacement: { kind: 'home' }, pendingVersion: 0,
+      metadata: { path: '', host: '', flavor: 'cursor',
+        runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+      },
+    });
+    applySessionFixture();
+    const workspaceMaxFileBytes = 1024;
+    storage.getState().applySettingsLocal({ attachmentsUploadsMaxFileBytes: workspaceMaxFileBytes });
+    const sessionScreen = () => renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>, true);
+    let screen = await sessionScreen();
+    expect(sessionState.session.runtimePlacement).toEqual({ kind: 'home' });
+    expect(sessionUsesCloudRuntime(readSessionOwnerMetadataView(sessionState.session))).toBe(true);
+    const composer = () => screen.tree.findByType(AgentInput);
+    await waitForHomeGovernance(() => {
+      const chip: AgentInputExtraActionChip | undefined = composer().props.extraActionChips
+        .find((entry: AgentInputExtraActionChip) => entry.controlId === 'attachments');
+      const options = chip?.collapsedOptionsPopover?.rootStep?.sections.flatMap(section => section.kind === 'static' ? section.options : []);
+      expect(options).toEqual(expect.arrayContaining([expect.objectContaining({ id: 'add-image', disabled: false })]));
+      expect(options).not.toContainEqual(expect.objectContaining({ id: 'add-file' }));
+    });
+
+    const pictureBytes = new Uint8Array(workspaceMaxFileBytes + 1);
+    pictureBytes.set([0x89, 0x50, 0x4e, 0x47]);
+    const received: unknown[] = [];
+    const sentMessages: { localId: string; message: string }[] = [];
+    let stageCount = 0;
+    let disposition: 'rejected' | 'unknown' | 'accepted' | 'outerRefusal' = 'rejected';
+    const previousAnswer = answerHome;
+    answerHome = async (url, init) => {
+      const target = new URL(String(url));
+      if (target.pathname === '/v1/session-input-pictures' && init?.method === 'POST') {
+        received.push({ sessionId: target.searchParams.get('sessionId'),
+          bytes: [...new Uint8Array(await new Response(init.body).arrayBuffer())] });
+        return Response.json({ uploadId: `staged-picture-${++stageCount}` });
+      }
+      if (target.pathname === `${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}${SESSION_MESSAGE_SEND_ACTION_ID_V1}` && init?.method === 'POST') {
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+        const sent = SessionSendMessageInputSchema.parse(request.input);
+        if (!('message' in sent) || !sent.localId) throw new Error('Expected an identified Session message');
+        sentMessages.push({ localId: sent.localId, message: sent.message });
+        received.push({ ...sent, requestId: request.requestId });
+        if (disposition === 'outerRefusal') {
+          disposition = 'accepted';
+          return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+            execution: { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } });
+        }
+        return Response.json({ v: 1, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, requestId: request.requestId,
+          execution: { ok: true, result: disposition === 'rejected'
+            ? { status: 'rejected', code: 'session_input_target_unavailable' }
+            : disposition === 'unknown'
+            ? { status: 'outcomeUnknown', localId: sent.localId, code: 'outcome_unknown' }
+            : { status: 'accepted', localId: sent.localId } } });
+      }
+      if (target.pathname.startsWith('/v1/session-input-pictures/staged-picture-') && init?.method === 'DELETE') {
+        received.push({ discarded: target.searchParams.get('sessionId') });
+        return new Response(null, { status: 204 });
+      }
+      return previousAnswer(url, init);
+    };
+    await renderer.act(async () => {
+      composer().props.onChangeText('Explain this picture');
+      await composer().props.onAttachmentsAdded([], {
+        sources: [{ kind: 'memory', name: 'picture.png', mimeType: 'image/png', bytes: pictureBytes }],
+      });
+    });
+    expect(readComposerText(composer())).toBe('Explain this picture');
+    expect(composer().props.attachmentRowItems).toEqual([expect.objectContaining({ label: 'picture.png' })]);
+    expect(received).toEqual([]);
+    await sendComposerAndWaitForTerminal(composer());
+    const stagedPicture = { sessionId: 's1', bytes: [...pictureBytes] };
+    const actionInput = expect.objectContaining({ sessionId: 's1', requestId: expect.any(String), message: expect.stringContaining('Explain this picture'), homePictureUploadIds: ['staged-picture-1'] });
+    expect(received, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
+      stagedPicture, actionInput, { discarded: 's1' },
+    ]);
+    expect(readComposerText(composer())).toBe('Explain this picture');
+    expect(composer().props.attachmentRowItems).toEqual([expect.objectContaining({ label: 'picture.png' })]);
+    received.length = 0;
+    disposition = 'unknown';
+    await sendComposerAndWaitForTerminal(composer());
+    expect(received, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
+      stagedPicture, expect.objectContaining({ sessionId: 's1', homePictureUploadIds: ['staged-picture-2'] }),
+    ]);
+    const firstInput = sentMessages[1]!;
+    await waitForHomeGovernance(() => expect(readComposerText(composer())).toBe('Explain this picture'));
+    await screen.unmount();
+    screen = await sessionScreen();
+    await waitForHomeGovernance(() => {
+      expect(readComposerText(composer())).toBe('Explain this picture');
+      expect(composer().props.attachmentRowItems).toEqual([expect.objectContaining({ label: 'picture.png' })]);
+    });
+    const firstAction = received[1];
+    received.length = 0;
+    if (editDraft) {
+      const nextPicture = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01]);
+      await renderer.act(async () => {
+        composer().props.attachmentRowItems[0].onRemove();
+        composer().props.onChangeText('Explain the replacement');
+        await composer().props.onAttachmentsAdded([], {
+          sources: [{ kind: 'memory', name: 'another.png', mimeType: 'image/png', bytes: nextPicture }],
+        });
+      });
+      expect(composer().props.attachmentRowItems).toEqual([expect.objectContaining({ label: 'another.png' })]);
+      if (outerRefusal) {
+        disposition = 'outerRefusal';
+      } else {
+        await sendComposerAndWaitForTerminal(composer());
+        expect(received, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([firstAction]);
+        expect(readComposerText(composer())).toBe('Explain the replacement');
+        expect(composer().props.attachmentRowItems).toEqual([expect.objectContaining({ label: 'another.png' })]);
+        disposition = 'accepted';
+        received.length = 0;
+      }
+      await sendComposerAndWaitForTerminal(composer());
+      expect(received, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
+        firstAction,
+        ...(outerRefusal ? [{ discarded: 's1' }] : []),
+        { sessionId: 's1', bytes: [...nextPicture] },
+        expect.objectContaining({ sessionId: 's1', localId: expect.any(String), message: 'Explain the replacement',
+          homePictureUploadIds: ['staged-picture-3'] }),
+      ]);
+      expect(sentMessages.at(-1)?.localId).not.toBe(firstInput.localId);
+      await waitForHomeGovernance(() => {
+        expect(readComposerText(composer())).toBe('');
+        expect(composer().props.attachmentRowItems).toEqual([]);
+      });
+      return;
+    }
+
+    await sendComposerAndWaitForTerminal(composer());
+    expect(received, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([firstAction]);
+
+    await renderer.act(async () => {
+      storage.getState().applyMessages('s1', [{
+        id: 'confirmed-picture-message', localId: firstInput.localId, seq: 1, createdAt: 1,
+        role: 'user', content: { type: 'text', text: firstInput.message }, isSidechain: false,
+      }]);
+    });
+    await waitForHomeGovernance(() => {
+      expect(readComposerText(composer())).toBe('');
+      expect(composer().props.attachmentRowItems).toEqual([]);
+    });
+
+    disposition = 'accepted';
+    received.length = 0;
+    const nextPicture = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x01]);
+    await renderer.act(async () => {
+      await composer().props.onAttachmentsAdded([], {
+        sources: [{ kind: 'memory', name: 'another.png', mimeType: 'image/png', bytes: nextPicture }],
+      });
+    });
+    await sendComposerAndWaitForTerminal(composer());
+    expect(received, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([
+      { sessionId: 's1', bytes: [...nextPicture] },
+      expect.objectContaining({ sessionId: 's1', localId: expect.any(String), message: '',
+        homePictureUploadIds: ['staged-picture-3'] }),
+    ]);
+    expect(sentMessages.at(-1)?.localId).not.toBe(firstInput.localId);
+    expect(attachmentTransfers.size).toBe(0);
   });
 
   it('fails closed when neither a live Session nor a Machine carrier is available', async () => {

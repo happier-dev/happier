@@ -16,6 +16,7 @@ import {
   type PluginAgentContributionV2,
 } from '@happier-dev/protocol';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
+import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { deriveLinkFromHostedMetadata } from '@happier-dev/agents';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -66,6 +67,7 @@ import { applyConnectedServiceStateSharingDescriptor } from '@/daemon/connectedS
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExternalSessionSourceSurface } from '@/session/actions/externalSessions/providerOpsResolution';
+import { mapExternalSessionProviderFailureToExternalSessionsError } from '@/session/actions/externalSessions/responseErrors';
 import { validateExternalMachineSource } from '@/api/session/external/security/validateExternalMachineSource';
 import { loadLinkedExternalSessionFromRaw } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -630,6 +632,48 @@ describe('configured external-session source materializer', () => {
       await rm(root, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('pages the final External Sessions rows within the byte budget without losing either source', async () => {
+    const basis = { accountSettingsRevision: 'multi-source-list' };
+    const composition = await createConfiguredPluginExternalSessionsAdapter({
+      basis,
+      readCurrentBasis: () => basis,
+      isCurrent: () => true,
+      resolveProviderOps: async (agentId) => ({
+        validateSource: ({ source }) => ({ ok: true, source }),
+        listCandidates: async () => ({
+          candidates: [{
+            remoteSessionId: `${agentId}-session`,
+            title: `${agentId} – ${'Weekly review '.repeat(12)}`,
+            updatedAtMs: agentId === 'codex' ? 2 : 1,
+          }],
+          nextCursor: null,
+        }),
+        pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: null, hasMore: false, truncated: false }),
+        readAfterTranscript: async () => ({ outcome: 'already_current' }),
+      } satisfies ExternalSessionProviderOps),
+      agents: [agent(), agent(readManifestAgentContribution(PI_PLUGIN_MANIFEST, 'pi'))],
+      account: { connectedServicesV2: [] },
+    });
+    try {
+      const complete = await composition.authorService.list({ limit: 2 });
+      expect(complete.items.map(({ ref }) => ref.remoteSessionId)).toEqual(['codex-session', 'pi-session']);
+      expect(complete.nextCursor).toBeNull();
+
+      const maxBytes = Buffer.byteLength(JSON.stringify(complete)) - 1;
+      const first = await composition.authorService.list({ limit: 2, maxBytes });
+      expect(first.items).toEqual(complete.items.slice(0, 1));
+      expect(Buffer.byteLength(JSON.stringify(first))).toBeLessThanOrEqual(maxBytes);
+      if (!first.nextCursor) throw new Error('Expected a continuation for the second source');
+
+      const second = await composition.authorService.list({ limit: 2, maxBytes, cursor: first.nextCursor });
+      expect(second.items).toEqual(complete.items.slice(1));
+      expect(Buffer.byteLength(JSON.stringify(second))).toBeLessThanOrEqual(maxBytes);
+      expect(second.nextCursor).toBeNull();
+    } finally {
+      composition.dispose();
+    }
+  });
 
   it('refuses a malformed Account profile while keeping both Agents available', async () => {
     const basis = { accountSettingsRevision: 'malformed-profile' };
@@ -1655,6 +1699,37 @@ describe('configured external-session source materializer', () => {
       for (const handle of fileHandles) await handle.close();
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('reports the attached OpenCode health refusal through the history response and lists again after recovery', async () => {
+    const contributionPath = '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution.js';
+    const { createOpenCodeExternalSessionsContribution } = await import(contributionPath);
+    const source = { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096', directory: '/repo' };
+    let healthy = false;
+    const ops = providerOpsFromRealContribution(createOpenCodeExternalSessionsContribution({ env: {} }),
+      { pluginId: OPENCODE_PLUGIN_MANIFEST.id, agentId: 'opencode' }, async () => async ({ pathAndQuery }) => {
+        const path = pathAndQuery.split('?')[0];
+        const response = path === '/api/health' && !healthy
+          ? new Response('private proxy diagnostics', { status: 503 })
+          : path === '/api/info' && healthy
+            ? Response.json({ version: '2.6.7', pid: 123, urls: [], paths: {} })
+            : path === '/api/session' && healthy
+              ? Response.json({ data: [{ id: 'existing', time: { created: 1, updated: 2 }, location: { directory: '/repo' } }] })
+              : new Response(null, { status: 404 });
+        return { ok: response.ok, status: response.status, statusText: response.statusText,
+          headers: Object.fromEntries(response.headers), body: response.body };
+      });
+
+    const refusal = await ops.listCandidates({ source, limit: 10 }).catch((error: unknown) =>
+      mapExternalSessionProviderFailureToExternalSessionsError(error));
+    expect(ExternalSessionsCandidatesListResponseSchema.parse(refusal)).toEqual({
+      ok: false, errorCode: 'agent_error', error: 'opencode_managed_server_unhealthy', retryable: true,
+    });
+
+    healthy = true;
+    await expect(ops.listCandidates({ source, limit: 10 })).resolves.toMatchObject({
+      candidates: [{ remoteSessionId: 'existing' }],
+    });
   });
 
   it('reopens the retained OpenCode Session from the exact store its native start selected', async () => {

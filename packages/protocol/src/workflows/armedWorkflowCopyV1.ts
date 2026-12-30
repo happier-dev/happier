@@ -12,6 +12,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { ProviderConnectionIdSchema } from '../providers/ids.js';
 import { listValueRefSecretIdsV1 } from '../valueRefs/valueRefV1.js';
+import { LeveledSettingChoicesV1Schema } from '../teams/leveledSettingsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowDefinitionMetadataV1Schema, WorkflowDefinitionSavedByV1Schema } from './workflowDefinitionV1.js';
 import { parseWorkflowDefinitionRefV1, WorkflowDefinitionRefV1StringSchema } from './workflowDefinitionRefV1.js';
@@ -80,6 +81,19 @@ const KeptLaunchPresetVersionV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type KeptLaunchPresetVersionV1 = z.infer<typeof KeptLaunchPresetVersionV1Schema>;
 
+export const KeptWorkflowWorkSettingsV1Schema = lazyZodSchema(() => z.strictObject({
+  member: z.optional(LeveledSettingChoicesV1Schema),
+  project: z.optional(LeveledSettingChoicesV1Schema),
+}));
+export type KeptWorkflowWorkSettingsV1 = z.infer<typeof KeptWorkflowWorkSettingsV1Schema>;
+
+const KeptWorkflowSavedSettingsV1Schema = lazyZodSchema(() => z.strictObject({
+  savedAt: z.number().check(z.int(), z.nonnegative()),
+  sharedProjectId: z.optional(z.string().check(z.minLength(1))),
+  privateSettings: KeptWorkflowWorkSettingsV1Schema,
+}));
+export type KeptWorkflowSavedSettingsV1 = z.infer<typeof KeptWorkflowSavedSettingsV1Schema>;
+
 /**
  * Which saved versions a sealed start holds and who can open it. It stays in the trigger's own encrypted content, so a
  * later save compares with what the person confirmed and not with what the Home says about it.
@@ -87,6 +101,8 @@ export type KeptLaunchPresetVersionV1 = z.infer<typeof KeptLaunchPresetVersionV1
 export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject({
   bodyVersions: z.record(WorkflowDefinitionRefV1StringSchema, z.number().check(z.int(), z.nonnegative())),
   holder: z.optional(ArmedWorkflowHolderV1Schema),
+  savedWorkSettings: z.optional(KeptWorkflowSavedSettingsV1Schema),
+  hasSelectedStartContent: z.optional(z.literal(true)),
   /** Which version of each AI account the copy on another person's computer holds, as `readKeptAccountVersionV1` says. */
   accounts: z.optional(z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: z.nullable(z.string()),
@@ -112,7 +128,9 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
 export type ArmedWorkflowVersionsV1 = z.infer<typeof ArmedWorkflowVersionsV1Schema>;
 
 export function readArmedWorkflowHolderV1(grant: AutomationArmingGrantV1): ArmedWorkflowHolderV1 | undefined {
-  if (grant.issuerMode === 'private_provision_broker') return { kind: 'broker', brokerId: grant.brokerArm.brokerId };
+  if (grant.issuerMode === 'private_provision_broker') {
+    return { kind: 'broker', brokerId: grant.brokerRental ? grant.brokerRental.brokerId : grant.brokerArm.brokerId };
+  }
   if (grant.issuerMode === 'hosted_escrow') return { kind: 'home' };
   const delegate = grant.armingDelegation?.delegate;
   return delegate?.kind === 'teamController'

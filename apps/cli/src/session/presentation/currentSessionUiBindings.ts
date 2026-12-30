@@ -16,7 +16,7 @@ export type CurrentSessionCapabilityBinding = Readonly<{
   >;
   readPermissionMode: () => string;
   readTurnStartingInputId?: (turnId: string) => string | null;
-  applyPermissionModeIntent?: (mode: NonNullable<PermissionResult['mode']>) => Promise<void>;
+  preparePermissionModeIntent?: (toolName?: string) => (decision: PermissionResult) => Promise<void>;
   createMediaService?(
     authorizeSourceRoot: (canonicalRoot: string) => boolean | Promise<boolean>,
   ): SessionMediaService;

@@ -1,10 +1,16 @@
 import * as React from 'react';
 
-import { useStorage } from '@/sync/domains/state/storageStore';
+import { storage, useStorage } from '@/sync/domains/state/storageStore';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { ActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import type { StorageState } from '@/sync/store/types';
+import {
+    areSessionMachineTargetInputsEqual,
+    resolveSessionMachinesForServerId,
+} from '@/sync/domains/session/resolveMachineTargetForSessionFromState';
 
+import { areActivityRequestMachineInputsEqual, createActivityRequestMachineReachabilitySelector,
+    readActivityRequestMachineInputs, subscribeActivityRequestMachineReachability } from './activityRequestMachineReachability';
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
 import type { ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
 import { useActivityBoundaryRefresh } from './useActivityBoundaryRefresh';
@@ -32,6 +38,8 @@ type Projected = Readonly<{ nextAttentionBoundaryMs: number | null }>;
  * projection and again after a freshness boundary, so a boundary always re-projects completely.
  */
 export type ActivitySourceProjector<T extends Projected> = Readonly<{
+    /** Re-attribute Sessions when this Home's Machines change their display target, or any Home's when null. */
+    machineTargetServerId?: string | null;
     /** Called when the source moved. */
     project: (input: ActivitySourceProjectionInput) => T;
     /** Called for a publication the source owner found nothing in, so a changed-id reader keeps its revision. */
@@ -69,6 +77,30 @@ function audienceScopesKey(scopes: ReadonlyMap<string, ServerAccountScope>): str
     return JSON.stringify([...scopes].map(([home, scope]) => [home, scope.serverId, scope.accountId]).sort());
 }
 
+type MachineTargetInputs = Pick<StorageState, 'machines' | 'machineListByServerId' | 'machineListStatusByServerId'>;
+
+function haveMachineTargetInputsChanged(
+    previous: MachineTargetInputs,
+    next: MachineTargetInputs,
+    serverId: string | null,
+    activeServerId: string,
+): boolean {
+    if (previous.machines === next.machines
+        && previous.machineListByServerId === next.machineListByServerId
+        && previous.machineListStatusByServerId === next.machineListStatusByServerId) return false;
+
+    const homes = serverId === null
+        ? new Set([activeServerId, ...Object.keys(previous.machineListByServerId), ...Object.keys(next.machineListByServerId)])
+        : [serverId];
+    for (const home of homes) {
+        if (!areSessionMachineTargetInputsEqual(
+            resolveSessionMachinesForServerId(previous, home),
+            resolveSessionMachinesForServerId(next, home),
+        )) return true;
+    }
+    return false;
+}
+
 type SharedProjectionStateIdentity = Readonly<{
     isDataReady: StorageState['isDataReady'];
     sessions: StorageState['sessions'];
@@ -79,6 +111,8 @@ type SharedProjectionStateIdentity = Readonly<{
     sessionListRenderableDelta: StorageState['sessionListRenderableDelta'];
     projectAccountRows: StorageState['projectAccountRows'];
     profileScope: StorageState['profileScope'];
+    requestMachineInputs: ReturnType<typeof readActivityRequestMachineInputs>;
+    machineTargets?: MachineTargetInputs;
     sessionMessages?: StorageState['sessionMessages'];
     sessionOrganizationTagAssignmentsBySessionKey?: StorageState['sessionOrganizationTagAssignmentsBySessionKey'];
     sessionOrganizationFolderAssignmentsBySessionKey?: StorageState['sessionOrganizationFolderAssignmentsBySessionKey'];
@@ -88,6 +122,7 @@ function readSharedProjectionStateIdentity(
     state: StorageState,
     includeSessionMessages: boolean,
     includeFollowRuleFacts: boolean,
+    includeMachineTargets: boolean,
 ): SharedProjectionStateIdentity {
     return {
         isDataReady: state.isDataReady,
@@ -99,6 +134,12 @@ function readSharedProjectionStateIdentity(
         sessionListRenderableDelta: state.sessionListRenderableDelta,
         projectAccountRows: state.projectAccountRows,
         profileScope: state.profileScope,
+        requestMachineInputs: readActivityRequestMachineInputs(state),
+        ...(includeMachineTargets ? { machineTargets: {
+            machines: state.machines,
+            machineListByServerId: state.machineListByServerId,
+            machineListStatusByServerId: state.machineListStatusByServerId,
+        } } : {}),
         ...(includeSessionMessages ? { sessionMessages: state.sessionMessages } : {}),
         ...(includeFollowRuleFacts ? {
             sessionOrganizationTagAssignmentsBySessionKey: state.sessionOrganizationTagAssignmentsBySessionKey,
@@ -122,6 +163,7 @@ function isSameSharedProjectionStateIdentity(
         && previous.sessionListRenderableDelta === next.sessionListRenderableDelta
         && previous.projectAccountRows === next.projectAccountRows
         && previous.profileScope === next.profileScope
+        && areActivityRequestMachineInputsEqual(previous.requestMachineInputs, next.requestMachineInputs)
         && (!includeSessionMessages || previous.sessionMessages === next.sessionMessages)
         && (!includeFollowRuleFacts || (
             previous.sessionOrganizationTagAssignmentsBySessionKey === next.sessionOrganizationTagAssignmentsBySessionKey
@@ -140,8 +182,11 @@ function createSharedProjection<T extends Projected>(inputs: Inputs, createProje
     });
     const sourceDetail = inputs.detail ?? { audienceScopes: inputs.audienceScopes };
     let projector = createProjector();
+    const machineTargetServerId = projector.machineTargetServerId;
     let previousStateIdentity: SharedProjectionStateIdentity | undefined;
+    const projectReachability = createActivityRequestMachineReachabilitySelector();
     let previousSelected: ActivityAttentionSource | undefined;
+    let base: MountedActivityAttentionSource | undefined;
     let source: MountedActivityAttentionSource | undefined;
     let published: T | undefined;
     let expired = false;
@@ -155,21 +200,33 @@ function createSharedProjection<T extends Projected>(inputs: Inputs, createProje
             // wraps each consumer read in a fresh root Proxy, so identity comparison on `state`
             // missed across mounted consumers while reading the slice fields here keeps every
             // consumer's Proxy key tracking intact.
-            const stateIdentity = readSharedProjectionStateIdentity(state, includeSessionMessages, includeFollowRuleFacts);
-            if (published && !expired && previousStateIdentity
-                && isSameSharedProjectionStateIdentity(previousStateIdentity, stateIdentity, includeSessionMessages, includeFollowRuleFacts)) {
+            const stateIdentity = readSharedProjectionStateIdentity(
+                state, includeSessionMessages, includeFollowRuleFacts, machineTargetServerId !== undefined,
+            );
+            const lastStateIdentity = previousStateIdentity;
+            previousStateIdentity = stateIdentity;
+            const machineTargetsChanged = machineTargetServerId !== undefined
+                && lastStateIdentity?.machineTargets !== undefined && stateIdentity.machineTargets !== undefined
+                && haveMachineTargetInputsChanged(
+                    lastStateIdentity.machineTargets, stateIdentity.machineTargets, machineTargetServerId, inputs.activeServer.serverId,
+                );
+            if (published && !expired && !machineTargetsChanged && lastStateIdentity
+                && isSameSharedProjectionStateIdentity(lastStateIdentity, stateIdentity, includeSessionMessages, includeFollowRuleFacts)) {
                 return published;
             }
-            previousStateIdentity = stateIdentity;
             const selected = selectSource(state);
-            if (expired) {
+            if (!base || previousSelected !== selected) base = { ...selected, ...sourceDetail };
+            const requestMachineReachability = projectReachability(base, state, nowMs);
+            if (expired || machineTargetsChanged) {
                 expired = false;
                 projector = createProjector();
-            } else if (published && previousSelected === selected) {
+            } else if (published && previousSelected === selected && source?.requestMachineReachability === requestMachineReachability) {
                 projector.observeUnchangedSource?.(state);
                 return published;
             }
-            if (!source || previousSelected !== selected) source = { ...selected, ...sourceDetail };
+            if (!source || previousSelected !== selected || source.requestMachineReachability !== requestMachineReachability) {
+                source = { ...base, requestMachineReachability };
+            }
             previousSelected = selected;
             published = retain(published, projector.project({ source, nowMs, state }));
             return published;
@@ -264,6 +321,8 @@ export function useSharedActivitySourceDetailProjection<T extends Projected, R e
     return useSharedProjection(useActivityStoreSourceDetail(), createProjector, retain, options);
 }
 
+const subscribeHiddenActivity = () => () => {};
+
 function useSharedProjection<T extends Projected, R extends Projected>(
     detail: ActivitySourceDetail | null,
     createProjector: ActivitySourceProjectorFactory<T>,
@@ -293,7 +352,11 @@ function useSharedProjection<T extends Projected, R extends Projected>(
         const value = shared.select(state);
         return pick ? pick(value) : value as unknown as R;
     }, [boundaryVersion, pick, presented, shared]);
-    const value = useStorage(select);
+    useStorage(select);
+    const read = React.useCallback(() => select(storage.getState()), [select]);
+    const value = React.useSyncExternalStore(
+        presented ? subscribeActivityRequestMachineReachability : subscribeHiddenActivity, read, read,
+    );
     if (presented) held.current = value;
     const boundaryMs = presented ? value.nextAttentionBoundaryMs : null;
     const refresh = React.useCallback(() => {

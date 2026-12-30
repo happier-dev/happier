@@ -753,6 +753,13 @@ export function spawnSupervisedPluginProcess(input: SpawnSupervisedPluginProcess
         return attempt;
     };
     const handle: PluginProcessHandle = Object.freeze({
+        ...(process.platform !== 'win32' ? {
+            async interrupt(): Promise<boolean> {
+                if (observed || requestedBy || child.exitCode !== null || child.signalCode !== null
+                    || (child instanceof SessionHolderChild && child.hasExitedAgent)) return false;
+                return child.kill('SIGINT');
+            },
+        } : {}),
         async write(data: Uint8Array) {
             await writeStdin(data);
         },

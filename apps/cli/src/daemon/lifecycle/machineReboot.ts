@@ -1,5 +1,5 @@
 import type { ActionExecuteResult, ActionOperationDomainRefV1, MachineRebootInputV1, MachineRebootResultV1 } from '@happier-dev/protocol';
-import { projectMachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
+import { MACHINE_RESTART_CONFIRM_DISPATCH_PHASE_V1, projectMachineRebootResultV1 } from '@happier-dev/protocol/actions/specs/machine/reboot';
 import type { MachineDeploymentReferencesPageV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
@@ -41,6 +41,8 @@ export type MachineRebootDirectTargetInvocation = Readonly<{
      * Without one (the maintenance window) the Machine client reads as its own Account. */
     canReadEnvironments?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     readDeploymentReferences?: () => Promise<MachineDeploymentReferencesPageV1>;
+    automaticRestart?: (report: Readonly<{ phase: 'dispatch'; operationId: string; bootedAt: number }
+        | { phase: 'cancel'; operationId: string }>) => Promise<boolean>;
 }>;
 
 type RebootOperation = Pick<Parameters<Parameters<HostActionOperationRuntime['observeExecution']>[0]['execute']>[0],
@@ -122,6 +124,7 @@ export function createMachineRebootAction(input: Readonly<{
                             bootedAt: host.bootedAt, expectedRunningServiceIds: [], expectedRunningServicesKnown: false,
                         };
                         const accepted = () => ({ kind: 'accepted' as const, operation: { operationId }, bootedAt: basis.bootedAt });
+                        let restartReceiptUnavailable = false;
                         let finalMaintenance: Exclude<Awaited<ReturnType<typeof readMachineMaintenanceAdmission>>, { kind: 'eligible' }> | undefined;
                         const tasks = getLiveSystemTasksRunnerAdapter();
                         let taskReference!: Readonly<{ taskId: string }>;
@@ -152,6 +155,11 @@ export function createMachineRebootAction(input: Readonly<{
                                         ...(references ? { domains: references.references.flatMap(reference => reference.deploymentDomains ?? [])
                                             .filter(domain => domain.machineId === target.machineId && domain.installationId === target.installationId) } : {}),
                                     };
+                                    if (request.automaticRestart
+                                        && !await request.automaticRestart({ phase: 'dispatch', operationId, bootedAt: basis.bootedAt })) {
+                                        restartReceiptUnavailable = true;
+                                        return;
+                                    }
                                     // Set BEFORE writing the one irreversible frame.
                                     // Transport loss can no longer prove no dispatch.
                                     mayHaveDispatched = true;
@@ -174,6 +182,7 @@ export function createMachineRebootAction(input: Readonly<{
                                 verifyCurrent: async boundary => {
                                     if (taskSignal.aborted || !await verifyCurrent()) return false;
                                     if (boundary !== 'reboot_dispatch') return true;
+                                    if (restartReceiptUnavailable) return false;
                                     // Only final dispatch reads all live work again.
                                     // Earlier root frames check local custody only.
                                     const maintenance = await readMachineMaintenanceAdmission(routes.inventory, maintenanceExclusions);
@@ -181,8 +190,15 @@ export function createMachineRebootAction(input: Readonly<{
                                     return !taskSignal.aborted && await verifyCurrent();
                                 } });
                             if (result.outcome === 'not_applied') {
+                                await request.automaticRestart?.({ phase: 'cancel', operationId });
                                 positivelyNotDispatched = true;
                                 outcome = lifecycleRefusal ? domain({ kind: 'unavailable', reason: lifecycleRefusal })
+                                    : restartReceiptUnavailable ? {
+                                        ok: false, errorCode: 'required_fact_unavailable', error: 'required_fact_unavailable',
+                                        details: { kind: 'unavailable', reason: 'required_fact_unavailable' } satisfies MachineRebootResultV1,
+                                        failureCause: { phase: MACHINE_RESTART_CONFIRM_DISPATCH_PHASE_V1,
+                                            errorClass: 'Error', errorCode: 'required_fact_unavailable', httpStatus: null },
+                                    }
                                     : result.reasonCode === 'cancelled' ? failure('cancelled')
                                     : finalMaintenance ? domain({ kind: 'blocked', reasons: [...finalMaintenance.reasons] })
                                     : result.reasonCode === 'plan_stale' ? failure('plan_changed')

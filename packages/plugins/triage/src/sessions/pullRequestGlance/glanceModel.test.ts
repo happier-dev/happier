@@ -62,6 +62,19 @@ describe('PR glance projection', () => {
     expect(review([])).toEqual({ kind: 'none' });
   });
 
+  it('keeps comments from a partial review read inconclusive unless the forge gave a decision', () => {
+    const reviewers = [{ id: 'a', name: 'Ada', verb: 'commented' }] as const;
+    expect(projectPullRequestStatusFactsV1(status({
+      review: { decision: null, incomplete: true, reviewers: [...reviewers] },
+    })).review).toEqual({ kind: 'unknown' });
+    expect(projectPullRequestStatusFactsV1(status({
+      review: { decision: null, incomplete: false, reviewers: [...reviewers] },
+    })).review).toEqual({ kind: 'none' });
+    expect(projectPullRequestStatusFactsV1(status({
+      review: { decision: 'approved', incomplete: true, reviewers: [...reviewers] },
+    })).review).toEqual({ kind: 'approved', people: [] });
+  });
+
   it.each([
     { state: 'passed' as const, expected: 'unknown' },
     { state: 'failed' as const, expected: 'failing' },
@@ -299,6 +312,28 @@ describe('PR glance projection', () => {
         }),
       ).watch,
     ).toEqual({ kind: 'paused', mode: 'notify', machine: 'MacBook Pro' });
+  });
+
+  it.each([
+    { base: 3, total: 6 },
+    { base: 2, total: 5 },
+    { base: null, total: null },
+  ])('shows the remaining allowance after continuing with a base limit of $base', ({ base, total }) => {
+    const activeWatch = {
+      ...binding().watch,
+      policy: { mode: 'autoFix' as const, archiveAfterMerge: false },
+      fixAttemptLimit: base,
+      roundsStarted: 4,
+      progress: { roundsStarted: 4, continuationRounds: 3, activeRound: { obligationId: 'o', started: true } },
+    };
+    expect(projectPullRequestGlanceV1(binding({ watch: activeWatch })).watch)
+      .toEqual({ kind: 'fixing', mode: 'autoFix', round: 4, limit: total });
+    if (total !== null) {
+      expect(projectPullRequestGlanceV1(binding({
+        watch: { ...activeWatch, reason: 'exhausted', roundsStarted: total,
+          progress: { roundsStarted: total, continuationRounds: 3 } },
+      })).watch).toEqual({ kind: 'exhausted', mode: 'autoFix', rounds: total });
+    }
   });
 
   it('a merged link ends the facts and reports the terminal state', () => {

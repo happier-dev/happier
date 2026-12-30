@@ -460,7 +460,7 @@ describe('one selected money basis across Usage bodies', () => {
     const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, status: 'available', value: accounting }] },
       bundledUsageModelPriceCatalog).results[0]!;
     const screen = await renderScreen(<UsageChartInteractions>
-      <UsagePageCaptionHost period={query.period} metric="cost" basisSaid costBasisKind="api_equivalent">
+      <UsagePageCaptionHost metric="cost" basisSaid costBasisKind="api_equivalent">
         <UsageCostFactsWidget {...base} query={query} slice={slice} id="usage_cost_facts" testID="facts" />
       </UsagePageCaptionHost>
     </UsageChartInteractions>);
@@ -508,7 +508,7 @@ describe('one selected money basis across Usage bodies', () => {
         <UsageBreakdownsWidget {...props} id="usage_breakdowns" testID="agents" />
       </WidgetFrameBodyCaptionContext.Provider>;
       await renderScreen(basisSaid === null ? card
-        : <UsagePageCaptionHost period={props.query.period} metric="cost" basisSaid={basisSaid}>{card}</UsagePageCaptionHost>);
+        : <UsagePageCaptionHost metric="cost" basisSaid={basisSaid}>{card}</UsagePageCaptionHost>);
       return caption.read() ?? '';
     };
     expect(await read(null)).toContain(t('usage.board.page.kindReported'));

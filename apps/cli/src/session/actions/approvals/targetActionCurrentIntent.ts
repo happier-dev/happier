@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import { TargetActionApprovalRequestV1Schema, StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
@@ -5,6 +6,7 @@ import { resolvePluginLocalizedStringV2Text as resolveLocalizedConfirmationText 
 import type { TargetActionCurrentIntentRequest, TargetActionCurrentIntentResult } from '@/plugins/runtime/invocation/actionExecutor';
 import type { BlockingApprovalWaitDecision } from '@happier-dev/protocol/actions/blockingApprovalCoordinator';
 import { createLiveApprovalDecision } from './liveDecision';
+import { readApprovedAskCollectionData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { settleApprovalExecutionOriginReplayInputsV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { settleTargetActionApprovalReplayInputs } from '@happier-dev/protocol/approvals/targetActionApprovalRequestTransition';
@@ -71,10 +73,12 @@ function createTargetActionApprovalRequestCandidate(
     ...(action.accountId ? { accountId: action.accountId } : {}),
     ...(action.resourceId ? { resourceId: action.resourceId } : {}),
     ...(currentIntent.answeringApp ? { answeringApp: currentIntent.answeringApp } : {}),
+    ...(currentIntent.messageActionReference ? { messageActionReference: currentIntent.messageActionReference } : {}),
     sourceCustody: action.sourceCustody,
     policyFingerprint: action.policyFingerprint,
     subjectFingerprint: fingerprint,
     ...(liveOnly || action.environmentApprovalScope === undefined ? {} : { environmentApprovalScope: action.environmentApprovalScope }),
+    ...(action.artifactApprovalScope ? { artifactApprovalScope: action.artifactApprovalScope } : {}),
     ...(replayPlacement === undefined ? {} : { replayPlacement }),
     ...(retainedOrigin === undefined ? {} : { executionOriginV1: retainedOrigin }),
     ...(action.deciderRequirement === undefined ? {} : { deciderRequirement: action.deciderRequirement }),
@@ -85,8 +89,9 @@ function createTargetActionApprovalRequestCandidate(
     // An Action that asks no question of its own is named by its declared title. One line: readers take a second one
     // for the App's own description.
     summary: resolveLocalizedConfirmationText(confirmation?.title ?? action.title ?? 'Action approval required').replace(/\s+/g, ' ').trim(),
-    ...(confirmation?.body
-      ? { detail: resolveLocalizedConfirmationText(confirmation.body) }
+    ...((confirmation?.body || currentIntent.preparedInputDetail)
+      ? { detail: [confirmation?.body ? resolveLocalizedConfirmationText(confirmation.body) : undefined,
+        currentIntent.preparedInputDetail].filter(Boolean).join('\n') }
       : {}),
   } as const;
   const parsed = TargetActionApprovalRequestV1Schema.safeParse(candidate);
@@ -137,7 +142,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       const request = await deps.read(artifactId);
       traceExternalActionInnerStage('contributed.target_invoke.approval', { artifactId, approvalStatus: request?.status ?? null });
       return request;
-    }, signal, subscribeChanges });
+    }, signal, subscribeChanges, effectLifetime: currentIntent.effectLifetime });
     let created: Awaited<ReturnType<typeof deps.create>>;
     try { created = await deps.create(proposedRequest, ready => {
       traceExternalActionInnerStage('contributed.target_invoke.approval', { artifactId: ready.artifactId, approvalStatus: ready.request.status });
@@ -201,11 +206,16 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
       || decidedRequest.data.subjectFingerprint !== fingerprint
       || decidedRequest.data.qualifiedActionId !== request.qualifiedActionId
       || !sameStrictJsonValue(decidedRequest.data.environmentApprovalScope, request.environmentApprovalScope)
+      || !sameStrictJsonValue(decidedRequest.data.artifactApprovalScope, request.artifactApprovalScope)
+      || !sameStrictJsonValue(decidedRequest.data.messageActionReference, request.messageActionReference)
       || decidedRequest.data.accountId !== request.accountId
       || decidedRequest.data.executionOriginV1?.accountId !== request.executionOriginV1?.accountId
       || !sameStrictJsonValue(settleTargetActionApprovalReplayInputs(decidedRequest.data).input,
         settleTargetActionApprovalReplayInputs(request, decidedRequest.data.status).input)) {
       return { status: 'unavailable', code: 'plugin_action_current_intent_mismatch', mismatch: { field: 'fingerprint_source' } };
+    }
+    if (result.decision === 'failed') {
+      throw createActionExecuteFailureError(result.failure);
     }
     if (result.decision === 'canceled') {
       return { status: 'rejected', code: 'approval_canceled' };
@@ -231,8 +241,10 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     const claimed = await writeExecution(executionClaim);
     if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     const approvedBy = readApprovingPersonV1(decidedRequest.data);
+    const approvedCollections = result.decisionAuthorization && readApprovedAskCollectionData(request.executionOriginV1, result.decisionAuthorization);
     return { status: 'approved', fingerprint, artifactId, ...(approvedBy ? { approvedBy } : {}),
       ...(result.decisionAuthorization ? { decisionAuthorization: result.decisionAuthorization } : {}),
+      ...(approvedCollections ? { approvedCollections } : {}),
       ...(isApprovalPersonReviewedV1(decidedRequest.data) ? {} : { personReviewed: false }),
       ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
       settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {

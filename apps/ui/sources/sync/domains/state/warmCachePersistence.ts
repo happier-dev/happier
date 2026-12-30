@@ -2,6 +2,7 @@ import { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSumm
 export { UsageSummaryCacheV1Schema, type UsageSummaryCacheV1 } from './usageSummaryCache';
 import { HomeHubLayoutV1Schema } from '@happier-dev/protocol/home';
 import { MMKV } from 'react-native-mmkv';
+import { Platform } from 'react-native';
 import { ArtifactCoarseKindV1Schema } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ArtifactCallerAccessV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
@@ -40,7 +41,7 @@ import { AccountStatusV1Schema, HomeCapabilitiesV1Schema, HomeGovernanceSetupSta
 
 import { readStorageScopeFromEnv, scopedStorageId } from '@/utils/system/storageScope';
 import { prepareWarmCacheEncryptionKey, readResolvedWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
-import { deleteBrowserRecord, deleteBrowserRecordsByPrefix, listBrowserRecords, readBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
+import { deleteBrowserRecord, deleteBrowserRecordsByPrefix, deleteBrowserRecordsWhere, listBrowserRecords, readBrowserRecord, updateBrowserRecords } from './browserRecordStorage';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { yieldToEventLoop } from '@/sync/encryption/cryptoBatchYield';
 import { SESSION_CONTENT_AVAILABILITIES } from '@/sync/domains/session/encryptedContentAvailability';
@@ -72,6 +73,7 @@ type WarmCacheSavedValue = Readonly<{
 }>;
 
 const warmCacheSavedValueByKey = new Map<string, WarmCacheSavedValue>();
+const preparingPluginUiRecords = new Map<string, Promise<void>>();
 
 type WarmCacheStorageFailure = Readonly<{
     operation: 'open' | 'read' | 'write' | 'delete' | 'enumerate' | 'serialize';
@@ -194,6 +196,15 @@ function purgeLegacyPlaintextWarmCache(storageScope: string | null): void {
  * disk indefinitely. Neither half can reject: both failures mean "cold boot", never "broken boot".
  */
 export async function prepareWarmCacheStorage(): Promise<void> {
+    if (isWebRuntime() && !usesVolatileBrowserStorage()) {
+        const storage = getWarmCacheStorage();
+        const keys = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
+        if (keys.ok) {
+            for (const key of keys.value) {
+                if (isPluginUiProjectionCacheKey(key)) attemptWarmCacheStorage('delete', () => storage!.delete(key), key);
+            }
+        }
+    }
     purgeLegacyPlaintextWarmCache(warmCacheStorageScope());
     await prepareWarmCacheEncryptionKey();
 }
@@ -277,6 +288,13 @@ const FOUND_WARM_CACHE_PREFIX = 'found-warm-cache-v1:';
  * unencrypted instance, so there is nothing there to retire.
  */
 const PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX = 'plugin-ui-projection-warm-cache-v1';
+function isPluginUiProjectionCacheKey(key: string): boolean {
+    return key.startsWith(`${PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX}:`);
+}
+
+function canUseBrowserPluginUiCache(): boolean {
+    return !usesVolatileBrowserStorage() && typeof indexedDB !== 'undefined';
+}
 const HOME_HUB_LAYOUT_WARM_CACHE_PREFIX = 'home-hub-layout-warm-cache-v1';
 const ARTIFACT_INVENTORY_WARM_CACHE_PREFIX = 'artifact-inventory-warm-cache-v1';
 
@@ -334,34 +352,60 @@ function forgetSessionListQueryWarmCache(serverId: string, accountId: string): v
 }
 
 /** Forget the projections the Home can supply again before this Account next opens. */
-export function forgetAccountWarmCache(serverId: string, accountId: string): void {
+export async function forgetAccountWarmCache(serverId: string, accountId: string): Promise<boolean> {
     retireHomeHubLayoutWarmCache(serverId, accountId);
     forgetSessionListQueryWarmCache(serverId, accountId);
     pendingMachineDisplayWarmCacheSaves.delete(`${normalizeScopePart(serverId)}\u0000${normalizeScopePart(accountId)}`);
-    for (const prefix of [SESSION_LIST_WARM_CACHE_PREFIX, MACHINE_DISPLAY_WARM_CACHE_PREFIX, PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX,
+    for (const prefix of [SESSION_LIST_WARM_CACHE_PREFIX, MACHINE_DISPLAY_WARM_CACHE_PREFIX,
         ARTIFACT_INVENTORY_WARM_CACHE_PREFIX, USAGE_SUMMARY_WARM_CACHE_PREFIX, HOME_GOVERNANCE_VIEWER_WARM_CACHE_PREFIX,
         WORK_BOARD_SUMMARIES_WARM_CACHE_PREFIX]) {
         const key = buildScopedKey(prefix, serverId, accountId);
         if (key) forgetScopedRecord(key);
     }
     const scopeSuffix = buildScopedKey('', serverId, accountId);
-    if (scopeSuffix) forgetWarmCacheWhere(key => key.startsWith(FOUND_WARM_CACHE_PREFIX)
+    if (scopeSuffix) forgetStoredWarmCacheRecordsWhere(key => key.startsWith(FOUND_WARM_CACHE_PREFIX)
         && key.slice(FOUND_WARM_CACHE_PREFIX.length).replace(/^[^:]+:[^:]*:/u, ':') === scopeSuffix);
+    const pluginKey = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!pluginKey) return true;
+    if (!isWebRuntime()) return forgetScopedRecord(pluginKey);
+    clearBrowserPluginUiProjection(pluginKey);
+    const legacy = attemptWarmCacheStorage('delete', () => getWarmCacheStorage()?.delete(pluginKey), pluginKey);
+    try {
+        if (canUseBrowserPluginUiCache()) await writeBrowserPluginUiProjection(pluginKey, undefined);
+        return legacy.ok;
+    } catch {
+        return false;
+    }
 }
 
 /**
- * Everything saved here for the Accounts whose keys match; the caller removes the browser's own records.
+ * Everything saved here for the Accounts whose keys match, including browser records.
  * False when something may still be stored: the store could not be opened or refused. An embedded page stores nothing.
  */
-export function forgetWarmCacheWhere(matches: (key: string) => boolean): boolean {
+export async function forgetWarmCacheWhere(matches: (key: string) => boolean): Promise<boolean> {
+    const removed = forgetStoredWarmCacheRecordsWhere(matches);
+    if (Platform.OS !== 'web' || !canUseBrowserPluginUiCache()) return removed;
+    try {
+        await deleteBrowserRecordsWhere(matches);
+        return removed;
+    } catch {
+        return false;
+    }
+}
+
+function forgetStoredWarmCacheRecordsWhere(matches: (key: string) => boolean): boolean {
     for (const [key, { serverId, accountId }] of pendingMachineDisplayWarmCacheSaves) {
         if (matches(`${serverId}:${accountId}`)) pendingMachineDisplayWarmCacheSaves.delete(key);
     }
     const storage = getWarmCacheStorage();
     const stored = attemptWarmCacheStorage('enumerate', () => storage?.getAllKeys() ?? []);
     let removed = stored.ok && (storage !== null || isEmbedWindowContext());
-    for (const key of new Set([...warmCacheSavedValueByKey.keys(), ...(stored.ok ? stored.value : [])])) {
-        if (matches(key) && !forgetScopedRecord(key) && storage) removed = false;
+    for (const key of new Set([...warmCacheSavedValueByKey.keys(), ...preparingPluginUiRecords.keys(), ...(stored.ok ? stored.value : [])])) {
+        if (!matches(key)) continue;
+        if (isWebRuntime() && isPluginUiProjectionCacheKey(key)) {
+            clearBrowserPluginUiProjection(key);
+            if (!attemptWarmCacheStorage('delete', () => storage?.delete(key), key).ok) removed = false;
+        } else if (!forgetScopedRecord(key) && storage) removed = false;
     }
     return removed;
 }
@@ -371,13 +415,20 @@ subscribeHomeCredentialMutations(event => {
         const previous = homeAccountCredentialScope(event.serverId, event.previousCredentials?.token);
         const next = homeAccountCredentialScope(event.serverId, event.credentials?.token);
         if (previous && next && previous.accountId !== next.accountId) {
+            if (isWebRuntime()) {
+                const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, previous.serverId, previous.accountId);
+                if (key) clearBrowserPluginUiProjection(key);
+            }
             retireHomeHubLayoutWarmCache(previous.serverId, previous.accountId);
             forgetSessionListQueryWarmCache(previous.serverId, previous.accountId);
         }
         return;
     }
     if (isWebRuntime() && event.removedAccountId) {
-        forgetAccountWarmCache(event.serverId, event.removedAccountId);
+        const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, event.serverId, event.removedAccountId);
+        if (key) clearBrowserPluginUiProjection(key);
+        retireHomeHubLayoutWarmCache(event.serverId, event.removedAccountId);
+        forgetSessionListQueryWarmCache(event.serverId, event.removedAccountId);
         return;
     }
     retireHomeHubLayoutWarmCache(event.serverId);
@@ -498,6 +549,7 @@ export const SessionListCacheEntryV1Schema = z.object({
     // The Bot marker (`metadata.bot`), flattened like the fields above. Without it a cold-restored
     // Bot reads as an ordinary Session until its metadata changes, so the Bots roster loses it.
     bot: z.optional(z.boolean()),
+    botPausedAt: z.optional(z.nullable(z.number())),
     // The no-folder marker (`sessionDirectoryV1.kind === 'managed'`), flattened like the fields above.
     // Without it a cold-restored row reads its private folder as a workspace to show.
     managedSessionDirectory: z.optional(z.boolean()),
@@ -1306,13 +1358,26 @@ export function loadPluginUiProjectionWarmCacheEntries(
     serverId: string | null | undefined,
     accountId: string | null | undefined,
 ): Record<string, PluginUiProjectionCacheEntryV1> {
+    const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId);
+    if (isWebRuntime()) return peekScopedRecord(key) ?? EMPTY_PLUGIN_UI_PROJECTION_WARM_CACHE_ENTRIES;
     const loaded = loadScopedRecord(
-        buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId),
+        key,
         PluginUiProjectionCacheEntriesSchema,
         deserializePluginUiProjectionCache,
     );
     if (!loaded) return EMPTY_PLUGIN_UI_PROJECTION_WARM_CACHE_ENTRIES;
     return normalizeEmptyWarmCacheRecord(loaded);
+}
+
+function clearBrowserPluginUiProjection(key: string): void {
+    preparingPluginUiRecords.delete(key);
+    warmCacheSavedValueByKey.set(key, { raw: null, value: EMPTY_PLUGIN_UI_PROJECTION_WARM_CACHE_ENTRIES });
+}
+
+function writeBrowserPluginUiProjection(key: string, raw: string | undefined): Promise<void> {
+    // Queue the write immediately on the same record store as Account removal.
+    // A replacement needs no read of the previous (potentially large) value.
+    return updateBrowserRecords([], () => ({ values: new Map([[key, raw]]), result: undefined }));
 }
 
 // Only this owner's copied, frozen entries prove that *all* retained fields
@@ -1364,9 +1429,31 @@ function publishPluginUiProjectionPresentations(
     return Object.freeze(published);
 }
 
-/** Exact-scope hydration runs before the credential/Sync owner publishes consumers. */
-export function preparePluginUiProjectionWarmCacheEntries(serverId: string, accountId: string): void {
+/** Start exact-scope hydration early. Browser readers can proceed before it settles. */
+export function preparePluginUiProjectionWarmCacheEntries(serverId: string, accountId: string): Promise<void> | void {
     const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId);
+    if (!key || isEmbedWindowContext()) return;
+    if (isWebRuntime()) {
+        if (warmCacheSavedValueByKey.has(key) || !canUseBrowserPluginUiCache()) return;
+        const pending = preparingPluginUiRecords.get(key);
+        if (pending) return pending;
+        const prepared = readBrowserRecord(key).then(raw => {
+            if (preparingPluginUiRecords.get(key) !== prepared || warmCacheSavedValueByKey.has(key)) return;
+            const parsed = raw === undefined ? undefined : createStoredReadSchema(PluginUiProjectionCacheEntriesSchema)
+                .parse(deserializePluginUiProjectionCache(raw));
+            const value = parsed ? publishPluginUiProjectionPresentations(parsed) : EMPTY_PLUGIN_UI_PROJECTION_WARM_CACHE_ENTRIES;
+            warmCacheSavedValueByKey.set(key, { raw: raw ?? null, value });
+        }).catch(() => {
+            // Browser storage is optional. The normal live projection supplies a cold cache.
+            if (preparingPluginUiRecords.get(key) === prepared && !warmCacheSavedValueByKey.has(key)) {
+                warmCacheSavedValueByKey.set(key, { raw: null, value: EMPTY_PLUGIN_UI_PROJECTION_WARM_CACHE_ENTRIES });
+            }
+        }).finally(() => {
+            if (preparingPluginUiRecords.get(key) === prepared) preparingPluginUiRecords.delete(key);
+        });
+        preparingPluginUiRecords.set(key, prepared);
+        return prepared;
+    }
     // Every credential binding of this scope calls here (one per mounted reader). Once the held
     // value is this owner's publication, re-reading the whole stored record only re-proves it;
     // readers still compare stored bytes, and other bytes they admit are prepared on the next call.
@@ -1385,6 +1472,20 @@ export function savePluginUiProjectionWarmCacheEntries(
 ): void {
     const key = buildScopedKey(PLUGIN_UI_PROJECTION_WARM_CACHE_PREFIX, serverId, accountId);
     if (!key || isEmbedWindowContext()) return;
+    if (isWebRuntime()) {
+        const previous = peekScopedRecord<Record<string, PluginUiProjectionCacheEntryV1>>(key);
+        const value = publishPluginUiProjectionPresentations(entries, previous);
+        if (value === previous) return;
+        const encoded = canUseBrowserPluginUiCache() && hasAnyOwnEntries(value)
+            ? attemptWarmCacheStorage('serialize', () => serializePluginUiProjectionCache(value), key)
+            : null;
+        warmCacheSavedValueByKey.set(key, { raw: null, value });
+        if (!canUseBrowserPluginUiCache() || encoded?.ok === false) return;
+        void writeBrowserPluginUiProjection(key, encoded?.value).catch(() => {
+            // The live publication remains available when this browser refuses the copy.
+        });
+        return;
+    }
     // A pending/unavailable keystore has not admitted retained custody. Do not
     // derive a presentation that the existing persistence owner cannot publish.
     if (!getWarmCacheStorage() && !warmCacheStorageUnopenable) return;

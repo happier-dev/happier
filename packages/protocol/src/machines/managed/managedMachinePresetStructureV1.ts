@@ -14,6 +14,7 @@ export const ManagedMachinePresetOwnerV1Schema = lazyZodSchema(() => z.union([
   AccountPrincipalRefV1Schema, TeamPrincipalRefV1Schema,
 ]));
 export const ManagedMachinePresetLimitV1Schema = lazyZodSchema(() => z.strictObject({ maximum: z.number().check(z.int(), z.positive()) }));
+export const WorkflowRunEndEffectV1Schema = lazyZodSchema(() => z.enum(['delete', 'stop', 'keep']));
 /** Structural fields only; semantic creation/delegation checks belong to the refined schema below. */
 export function createManagedMachinePresetV1BaseShape<Choices extends z.core.$ZodType>(_choices: Choices) {
   return {
@@ -32,6 +33,7 @@ export function createManagedMachinePresetV1BaseShape<Choices extends z.core.$Zo
     controllerPoolId: z.optional(MachinePoolIdV1Schema),
     retention: mini.optional(ReusableRetentionV1Schema),
     stopWhenQuiet: z.optional(z.boolean()),
+    workflowRunEndEffect: z.optional(WorkflowRunEndEffectV1Schema),
     wakeOnAcceptedMessage: z.optional(z.boolean()),
     /** Explicit opt-in; visibility alone never grants Team acquire authority. */
     teamAcquireDelegated: z.optional(z.boolean()),

@@ -1,12 +1,17 @@
-import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
+import { HomeCarrierPolicyError } from '@happier-dev/cli-common/homeEnrollment';
+import type { ManagedConnectionFailure, ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 
 import { readAuthenticationStatus, readHomeRefusalCode } from '@/api/client/httpStatusError';
 import { ConfiguredHomeGatewayRefusal, HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 
-export function readProtectedHomeReadinessFailure(
-  error: unknown,
-): Extract<ReadinessProbeResult, { status: 'server_unreachable' }> | undefined {
+type ProtectedHomeReadinessFailure = Extract<ReadinessProbeResult, { status: 'server_unreachable' }> & Readonly<{
+  failure: ManagedConnectionFailure & Readonly<{
+    code: InvalidHomeProxyConfigurationError['code'] | ConfiguredHomeGatewayRefusal['code'] | HomeClientCertificateUnavailableError['code'];
+  }>;
+}>;
+
+export function readProtectedHomeReadinessFailure(error: unknown): ProtectedHomeReadinessFailure | undefined {
   if (error instanceof InvalidHomeProxyConfigurationError) {
     return {
       status: 'server_unreachable',
@@ -53,4 +58,13 @@ export function classifyTransportErrorToProbeResult(
     ...(reasonCode ? { reasonCode } : {}),
     errorMessage: error instanceof Error ? error.message : 'Authentication failed',
   };
+}
+
+/** Only an availability failure allows another carrier to acquire the Home. */
+export function allowsHomeCarrierFallbackAfterApplicationProbe(
+  error: unknown,
+  readiness?: Exclude<ReadinessProbeResult, Readonly<{ status: 'ready' }>>,
+): boolean {
+  if (!readiness) return error instanceof HomeCarrierPolicyError && error.code === 'unavailable';
+  return readiness.status === 'retry_later' || (readiness.status === 'server_unreachable' && !readiness.failure);
 }

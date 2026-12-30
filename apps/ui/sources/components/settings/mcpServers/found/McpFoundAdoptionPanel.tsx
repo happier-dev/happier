@@ -69,11 +69,9 @@ export const McpFoundAdoptionPanel = React.memo(function McpFoundAdoptionPanel(
           answers={answers}
           secrets={props.secrets}
           scope={props.scope}
-          canFlip={false}
           hideHead
           showAttention={attempted}
           onRow={adoption.setValue}
-          onFlip={() => undefined}
           testID={`${props.testID}.server.${server.name}`}
         />
       ))}

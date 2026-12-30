@@ -2,8 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import * as catalog from '@/agents/catalog/catalog';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import {
+    createSessionOwnerMetadataV1,
+    projectSessionOwnerCompatibilityViewV1,
+    projectSessionSharedMetadataV1,
+} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { MetadataSchema } from '@happier-dev/session-core/state';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { ResumeCapabilityOptions } from '@/agents/runtime/resumeCapabilities';
 import { buildResumeSessionBaseOptionsFromSession } from './resumeSessionBase';
+import { buildResumeHappySessionRpcParams } from './resumeSessionPayload';
 
 const CODEX_AGENT_TARGET = {
     kind: 'agent',
@@ -132,6 +140,60 @@ describe('buildResumeSessionBaseOptionsFromSession', () => {
             'openai-codex': { source: 'connected', selection: 'profile', profileId: 'codex-work' },
         },
     } as const;
+
+    it('builds a resume request for a retained 0.2.29 Goose Session only when its Registry Agent is available', () => {
+        const backendId = 'registry-f6f3c5c8f04a-goose';
+        const metadata = {
+            path: '/tmp',
+            host: 'host.local',
+            flavor: 'goose',
+            acpTransportV1: { v: 1, provider: 'goose' },
+            gooseSessionId: '20261229_7',
+        };
+        const converted = createSessionOwnerMetadataV1({ metadata }, 'stored');
+        if (!converted.ok) throw new Error('Goose Session could not be opened');
+        const ownerMetadataView = projectSessionOwnerCompatibilityViewV1({
+            sharedMetadata: projectSessionSharedMetadataV1({ metadata }),
+            ownerMetadata: converted.ownerMetadata,
+        });
+        const sessions = [
+            createSessionFixture({ metadata }),
+            createSessionFixture({ metadata: null, metadataLayoutVersion: 1, ownerMetadataView: MetadataSchema.parse(ownerMetadataView) }),
+        ];
+        for (const session of sessions) {
+            expect(buildResumeSessionBaseOptionsFromSession({
+                sessionId: 's1',
+                session,
+                resumeCapabilityOptions: resumeOptionsWithLoadCapableBackends(['other-backend']),
+            })).toBeNull();
+
+            expect(buildResumeSessionBaseOptionsFromSession({
+                sessionId: 's1',
+                session,
+                resumeCapabilityOptions: resumeOptionsWithLoadCapableBackends([backendId]),
+            })).toEqual({
+                sessionId: 's1',
+                machineId: 'm1',
+                directory: '/tmp',
+                sessionEncryptionMode: 'plain',
+                backendTarget: { kind: 'configuredAcpBackend', backendId },
+            });
+        }
+    });
+
+    it('carries the displayed Session mode through the resume wire schema', () => {
+        const session = createSessionFixture({ encryptionMode: 'e2ee',
+            metadata: { path: '/tmp', host: 'host.local', machineId: 'm1', flavor: 'claude', claudeSessionId: 'previous' } });
+        const base = buildResumeSessionBaseOptionsFromSession({
+            sessionId: 's1', session, resumeCapabilityOptions: { accountSettings: {} },
+        });
+        expect(base).not.toBeNull();
+        if (!base) return;
+        expect(buildResumeHappySessionRpcParams({ sessionId: base.sessionId, machineId: 'm1', directory: '/tmp',
+            agentTarget: base.agentTarget, backendTarget: base.backendTarget, sessionEncryptionMode: base.sessionEncryptionMode })).toMatchObject({
+            type: 'resume-session', sessionId: 's1', sessionEncryptionMode: 'e2ee',
+        });
+    });
 
     it('returns null when session metadata is missing', () => {
         expect(buildResumeSessionBaseOptionsFromSession({

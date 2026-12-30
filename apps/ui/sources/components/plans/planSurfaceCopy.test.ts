@@ -295,6 +295,8 @@ describe('yearly plans', () => {
     const endsAt = Date.UTC(2027, 11, 12, 12);
     const member = { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt, renews: true, graceEndsAt: null, overdue: false } as const;
 
+    const offer = { name: member.name, prices: [month, year] };
+
     it('carries a yearly price into the ladder on the web only', () => {
         const plans = [{ ...plan('plus', 699, 500), prices: [month, year] }];
         const ladder = () => buildPlanLadder({ baseLimits: null, plans, currentPlanId: null });
@@ -306,26 +308,26 @@ describe('yearly plans', () => {
     });
 
     it('states the price the person really pays at the next date, and none it does not know', () => {
-        expect(formatPlanPeriod(member, [month, year])).toContain('$6.99');
-        const yearly = formatPlanPeriod({ ...member, interval: 'year' }, [month, year])!;
+        expect(formatPlanPeriod(member, offer)).toContain('$6.99');
+        const yearly = formatPlanPeriod({ ...member, interval: 'year' }, offer)!;
         expect(yearly).toContain('$69 a year');
         expect(yearly).not.toContain('$6.99');
-        const ending = formatPlanPeriod({ ...member, interval: 'year', nextInterval: 'month' }, [month, year])!;
+        const ending = formatPlanPeriod({ ...member, interval: 'year', nextInterval: 'month' }, offer)!;
         expect(ending).toContain('$6.99 a month');
         expect(ending).not.toContain('$69 ');
         // Yearly was withdrawn from sale: its subscriber keeps it, and the page has no price to print for it.
-        const withdrawn = formatPlanPeriod({ ...member, interval: 'year' }, [month])!;
+        const withdrawn = formatPlanPeriod({ ...member, interval: 'year' }, { ...offer, prices: [month] })!;
         expect(withdrawn).toContain('2027');
         expect(withdrawn).not.toContain('$');
     });
 
     it.each(['app_store', 'play'])('states the renewal date of a %s subscription without quoting the hosted offer', (source) => {
-        expect(formatPlanPeriod({ ...member, source }, [month, year])).toBe(formatPlanPeriod(member, []));
+        expect(formatPlanPeriod({ ...member, source }, offer)).toBe(formatPlanPeriod(member));
     });
 
     it('states the renewal date of a Team seat without the price of a personal plan', () => {
-        const seat = formatPlanPeriod({ ...member, via: 'team', source: 'team' }, [month, year])!;
-        expect(seat).toBe(formatPlanPeriod(member, []));
+        const seat = formatPlanPeriod({ ...member, via: 'team', source: 'team' }, offer)!;
+        expect(seat).toBe(formatPlanPeriod(member));
         expect(seat).not.toContain('$');
     });
 });

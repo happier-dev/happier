@@ -2,13 +2,17 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import type { SessionWorkStateSnapshot } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { SessionWorkStateContent } from './SessionWorkStateContent';
+import { SessionWorkStatePopover } from './SessionWorkStatePopover';
+import { AgentInputActionMenuSubmenuContext } from '@/components/sessions/agentInput/selection/agentInputActionMenuSubmenu';
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -157,13 +161,14 @@ function goalControlElement(params: Readonly<{
     snapshot?: SessionWorkStateSnapshot;
     onSetGoal?: Mock;
     onClearGoal?: Mock;
+    requestClose?: Mock;
 }>) {
     return <SessionWorkStateContent
         open
         snapshot={params.snapshot ?? goalSnapshot()}
         editableGoal
         showEmptyGoalControls
-        requestClose={vi.fn()}
+        requestClose={params.requestClose ?? vi.fn()}
         onSetGoal={params.onSetGoal ?? vi.fn(async () => ({ ok: true }))}
         onClearGoal={params.onClearGoal ?? vi.fn(async () => ({ ok: true }))}
         continuation={{
@@ -211,6 +216,46 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         execute.mockReset();
         confirm.mockReset();
         alert.mockReset();
+    });
+
+    it('closes the whole + menu once the Goal is saved and goes back to it on Cancel', async () => {
+        installTriggerHost([]);
+        const returnToMenu = vi.fn();
+        const requestClose = vi.fn();
+        const onSetGoal = vi.fn(async () => ({ ok: true }));
+        const inMenu = (snapshot: SessionWorkStateSnapshot) => (
+            <AgentInputActionMenuSubmenuContext.Provider value={{ returnToMenu, onSurfacePointerChange: () => {} }}>
+                {goalControlElement({ nativeGoalOwner: false, snapshot, onSetGoal, requestClose })}
+            </AgentInputActionMenuSubmenuContext.Provider>
+        );
+        let tree!: renderer.ReactTestRenderer;
+        await act(async () => { tree = renderer.create(inMenu({ ...goalSnapshot(), primaryItemId: null, items: [] })); });
+        renderedTrees.push(tree);
+
+        await act(async () => findByTestId(tree, 'session-goal-cancel-button', 'onPress').props.onPress());
+        expect(returnToMenu).toHaveBeenCalledTimes(1);
+        expect(requestClose).not.toHaveBeenCalled();
+
+        await act(async () => { tree.unmount(); });
+        await act(async () => { tree = renderer.create(inMenu({ ...goalSnapshot(), primaryItemId: null, items: [] })); });
+        renderedTrees.splice(renderedTrees.length - 1, 1, tree);
+        await act(async () => findByTestId(tree, 'session-goal-objective-input', 'onChangeText').props.onChangeText('Every retry state has customer copy'));
+        await act(async () => findByTestId(tree, 'session-goal-save-button', 'onPress').props.onPress());
+        expect(onSetGoal).toHaveBeenCalledTimes(1);
+        await act(async () => { tree.update(inMenu(goalSnapshot())); });
+
+        expect(requestClose).toHaveBeenCalledTimes(1);
+        expect(returnToMenu).toHaveBeenCalledTimes(1);
+    });
+
+    it('offers Retry when the first Keep going read fails and recovers the enabled switch', async () => {
+        installTriggerHost([keepGoingSet({ maxRounds: 5, strikes: 2, secondOpinion: false })]);
+        execute.mockResolvedValueOnce({ ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' });
+        const tree = await renderGoalControl({ nativeGoalOwner: false });
+        await vi.waitFor(() => expect(hasTestId(tree, 'session-goal-keep-going-read-failed-action')).toBe(true));
+        await act(async () => findByTestId(tree, 'session-goal-keep-going-read-failed-action', 'onPress').props.onPress());
+        await vi.waitFor(() => expect(findByTestId(tree, 'session-goal-keep-going-switch').props.value).toBe(true));
+        expect(hasTestId(tree, 'session-goal-keep-going-read-failed-action')).toBe(false);
     });
 
     it('detaches Keep going from the opened Home while another Home stays focused', async () => {
@@ -447,5 +492,173 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         expect(hasTestId(tree, 'session-goal-continuation-failure')).toBe(true);
         expect(hasTestId(tree, 'session-goal-keep-going-switch')).toBe(false);
 
+    });
+
+    it.each([
+        ['changed meanwhile', 'goal_revision_conflict', 'session.workState.notChangedTitle', 'goalControl.conditions.changedMeanwhile'],
+        ['an older computer', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, 'session.workState.unsupportedTitle', 'session.staleRunner.banner.updateDaemonBody'],
+    ])('sends the changed lines against the Goal the person saw, and keeps them when the save is refused (%s)', async (_name, code, title, message) => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const condition = { id: 'offer', name: 'Offer', kind: 'qualitative' as const, words: 'The same everywhere', mustStay: false, proof: 'self' as const };
+        const at = (revision: string): SessionWorkStateSnapshot => ({ ...base, items: [{ ...base.items[0]!, revision, conditions: [condition] }] });
+        const onSetGoal = vi.fn(async () => ({ ok: false as const, error: code, errorCode: code }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot: at('r1'), onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+        const target = () => findByTestId(tree, 'session-goal-condition-edit-offer-target', 'onChangeText').props;
+        await press('session-goal-edit-button');
+        await act(async () => { target().onChangeText('10% off everywhere'); });
+        await act(async () => { tree.update(goalControlElement({ nativeGoalOwner: false, snapshot: at('r2'), onSetGoal })); });
+        await press('session-goal-save-button');
+        expect(onSetGoal).toHaveBeenCalledWith({
+            conditions: [{ ...condition, words: '10% off everywhere' }], expectedRevision: 'r1', resumeInactiveWithInitialGoal: false,
+        }, expect.anything());
+        expect(alert).toHaveBeenCalledWith(title, message);
+        expect(target().value).toBe('10% off everywhere');
+        await press('session-goal-cancel-edit-button');
+        await press('session-goal-edit-button');
+        expect(target().value).toBe('The same everywhere');
+    });
+
+    it.each([
+        ['a first Goal, while somebody else sets one', false],
+        ['another sentence, while somebody else changes it', true],
+    ])('keeps %s, and saves nothing over the other change', async (_name, existing) => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const at = (title: string, revision: string): SessionWorkStateSnapshot => ({ ...base, items: [{ ...base.items[0]!, title, revision }] });
+        const before: SessionWorkStateSnapshot = existing ? at('Sell the planters', 'r1') : { ...base, items: [], primaryItemId: null };
+        const onSetGoal = vi.fn(async () => ({ ok: true as const }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot: before, onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+        const sentence = () => findByTestId(tree, 'session-goal-objective-input', 'onChangeText').props;
+        if (existing) await press('session-goal-edit-button');
+        await act(async () => { sentence().onChangeText('Sell the last forty'); });
+        await act(async () => { tree.update(goalControlElement({ nativeGoalOwner: false, snapshot: at('Give them away', 'r2'), onSetGoal })); });
+        expect(sentence().value).toBe('Sell the last forty');
+        await press('session-goal-save-button');
+        expect(onSetGoal).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenCalledWith('session.workState.notChangedTitle', 'goalControl.conditions.changedMeanwhile');
+        expect(sentence().value).toBe('Sell the last forty');
+        // Cancel shows the Goal as it is now, and a new change of it is saved.
+        await press('session-goal-cancel-edit-button');
+        await press('session-goal-edit-button');
+        expect(sentence().value).toBe('Give them away');
+        await act(async () => { sentence().onChangeText('Give them all away'); });
+        await press('session-goal-save-button');
+        expect(onSetGoal).toHaveBeenCalledWith({ objective: 'Give them all away', resumeInactiveWithInitialGoal: false }, expect.anything());
+    });
+
+    it('sends a person\'s answer for the Goal they read, stays open, and says so when it was not saved', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const mine = { id: 'mine', name: 'Copy', kind: 'qualitative' as const, words: 'Reads well', mustStay: false, proof: 'person' as const };
+        const at = (goalCapabilities: Record<string, boolean>): SessionWorkStateSnapshot => ({ ...base, items: [{ ...base.items[0]!, goalCapabilities,
+            revision: 'r1', conditions: [mine, { ...mine, id: 'checked', proof: 'self' as const }] }] });
+        const requestClose = vi.fn();
+        const onSetGoal = vi.fn(async (): Promise<{ ok: true } | { ok: false; error: string; errorCode: string }> => ({ ok: true }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot: at({ canEdit: true }), onSetGoal, requestClose });
+        expect(hasTestId(tree, 'session-goal-condition-checked-looked')).toBe(false);
+        const yes = () => act(async () => { await findByTestId(tree, 'session-goal-condition-mine-looked', 'onPress').props.onPress(); });
+        await yes();
+        expect(onSetGoal).toHaveBeenCalledWith({ conditionAnswer: { conditionId: 'mine', revision: 'r1', answer: 'yes' } }, expect.anything());
+        expect(alert).not.toHaveBeenCalled();
+        expect(requestClose).not.toHaveBeenCalled();
+
+        onSetGoal.mockResolvedValueOnce({ ok: false, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' });
+        await yes();
+        expect(alert).toHaveBeenCalledWith('session.workState.notChangedTitle', 'goalControl.conditions.answerNotSaved');
+
+        const reader = await renderGoalControl({ nativeGoalOwner: false, snapshot: at({ canEdit: false }) });
+        expect(hasTestId(reader, 'session-goal-condition-mine')).toBe(true);
+        expect(hasTestId(reader, 'session-goal-condition-mine-looked')).toBe(false);
+    });
+
+    it('opens the pressed line to change it, and leaves a condition nobody can answer out only after asking', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const known = { id: 'offer', name: 'Offer', kind: 'qualitative' as const, words: 'The same everywhere', mustStay: false, proof: 'self' as const };
+        const phone = { ...known, id: 'phone', name: 'It works on an old iPhone', words: 'Every page' };
+        const invocation = { runId: 'run', invocationId: 'check' } as never;
+        const answer = { conditionId: 'phone', revision: 'r1', verdict: 'not_known' as const, invocation,
+            condition: { kind: 'qualitative' as const, name: phone.name, words: phone.words } } as never;
+        const snapshot: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, revision: 'r1', conditions: [known, phone], conditionAnswers: [answer] }] };
+        const onSetGoal = vi.fn(async () => ({ ok: false as const, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot, onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+
+        // Only the line that was looked at and couldn't be answered offers it.
+        expect(hasTestId(tree, 'session-goal-condition-offer-leave-out')).toBe(false);
+        await press('session-goal-condition-phone-leave-out');
+        expect(onSetGoal).not.toHaveBeenCalled();
+        await press('session-goal-condition-phone-leave-out-yes');
+        expect(onSetGoal).toHaveBeenCalledWith({ conditions: [known], expectedRevision: 'r1', resumeInactiveWithInitialGoal: false }, expect.anything());
+        expect(alert).toHaveBeenCalledWith('session.workState.notChangedTitle', 'goalControl.conditions.leaveOutNotSaved');
+
+        await press('session-goal-condition-offer-edit');
+        expect(findByTestId(tree, 'session-goal-condition-edit-offer-target', 'autoFocus').props.autoFocus).toBe(true);
+        expect(findByTestId(tree, 'session-goal-condition-edit-phone-target', 'autoFocus').props.autoFocus).toBe(false);
+    });
+
+    it('takes a condition with fixed cases out only with a reason, from its line and from the editor', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const known = { id: 'offer', name: 'Offer', kind: 'qualitative' as const, words: 'The same everywhere', mustStay: false, proof: 'self' as const };
+        const suite = { ...known, id: 'suite', name: 'All services answer', caseIds: ['pay', 'mail'] };
+        const answer = { conditionId: 'suite', revision: 'r1', verdict: 'not_known' as const, invocation: { runId: 'run', invocationId: 'check' },
+            condition: { kind: 'qualitative' as const, name: suite.name, words: suite.words } } as never;
+        const snapshot: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, revision: 'r1', conditions: [known, suite], conditionAnswers: [answer] }] };
+        const onSetGoal = vi.fn(async () => ({ ok: false as const, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot, onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+        const say = (testID: string, words: string) => act(async () => { findByTestId(tree, testID, 'onChangeText').props.onChangeText(words); });
+        const saved = { conditions: [known], expectedRevision: 'r1', conditionChangeReason: 'Mail was retired.', resumeInactiveWithInitialGoal: false };
+
+        await press('session-goal-condition-suite-leave-out');
+        expect(findByTestId(tree, 'session-goal-condition-suite-leave-out-yes', 'onPress').props.disabled).toBe(true);
+        await say('session-goal-condition-suite-leave-out-reason', ' Mail was retired. ');
+        await press('session-goal-condition-suite-leave-out-yes');
+        expect(onSetGoal).toHaveBeenLastCalledWith(saved, expect.anything());
+        // It was refused: the words are still there for the next try.
+        await press('session-goal-condition-suite-leave-out');
+        expect(findByTestId(tree, 'session-goal-condition-suite-leave-out-reason', 'onChangeText').props.value).toBe(' Mail was retired. ');
+
+        onSetGoal.mockClear();
+        await press('session-goal-edit-button');
+        expect(hasTestId(tree, 'session-goal-condition-reason')).toBe(false);
+        await press('session-goal-condition-edit-suite-remove');
+        await press('session-goal-save-button');
+        expect(onSetGoal).not.toHaveBeenCalled();
+        await say('session-goal-condition-reason', 'Mail was retired.');
+        await press('session-goal-save-button');
+        expect(onSetGoal).toHaveBeenLastCalledWith(saved, expect.anything());
+    });
+
+    it('says where a waiting Goal stands from the badge above the message field too', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const waiting: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, status: 'pending', goalApplication: { status: 'pending' } }] };
+        storage.setState({ sessions: { [SESSION_ID]: createSessionFixture({ id: SESSION_ID, serverId: getActiveServerSnapshot().serverId }) } });
+        const { continuation } = goalControlElement({ nativeGoalOwner: true }).props;
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => { tree = renderer.create(<SessionWorkStatePopover open anchorRef={{ current: null }} snapshot={waiting}
+            editableGoal continuation={continuation} onRequestClose={vi.fn()} onSetGoal={vi.fn()} onClearGoal={vi.fn()} />); });
+        renderedTrees.push(tree!);
+        expect(hasTestId(tree!, 'session-goal-standing-start')).toBe(true);
+        expect(hasTestId(tree!, 'session-goal-keep-going-switch')).toBe(true);
+    });
+
+    it('gives a Goal the agent refused to it again, with the same sentence', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const refused: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, status: 'blocked',
+            goalApplication: { status: 'refused', errorCode: 'native_goal_refused' } }] };
+        const onSetGoal = vi.fn(async () => ({ ok: true as const }));
+        storage.setState({ sessions: { [SESSION_ID]: createSessionFixture({ id: SESSION_ID, serverId: getActiveServerSnapshot().serverId }) } });
+        const tree = await renderGoalControl({ nativeGoalOwner: true, snapshot: refused, onSetGoal });
+        await act(async () => { await findByTestId(tree, 'session-goal-standing-set-again', 'onPress').props.onPress(); });
+        expect(onSetGoal).toHaveBeenCalledWith({
+            objective: 'Every retry state has customer copy', resumeInactiveWithInitialGoal: false,
+        }, expect.anything());
     });
 });

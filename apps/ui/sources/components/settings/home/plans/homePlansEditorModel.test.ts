@@ -130,15 +130,28 @@ describe('homePlansEditorModel', () => {
     ).toEqual({ path: PRO_SESSIONS, value: 1000 });
   });
 
-  it('under Reset all sends only the edits made on top of it, and counts every limit that would move', () => {
+  it('under Reset all sends exactly the limits it counts, so an override without a row stays', () => {
+    const hidden = homePlanLimitPath('pro', 'hostedHomesMax');
+    const read = homePlansEditorReadFixture({ overrides: { ...OVERRIDES, [hidden]: 2 } });
+    expect(read.fields.find((field) => field.path === hidden)?.isOverridden).toBe(true);
+    const fields = buildHomePlansFields(read);
     const draft = draftOf(
       { [PRO_SERVERS]: text('5'), [PLUS_PINS]: { kind: 'default' } },
       true,
     );
-    expect(homePlansChangeInput(fields, draft, 'en')).toEqual({
-      changes: [{ path: PRO_SERVERS, value: 5 }],
-      resetAll: true,
-    });
+    const { changes, ...rest } = homePlansChangeInput(fields, draft, 'en');
+    expect(rest).toEqual({});
+    expect(changes).toHaveLength(4);
+    expect(changes).toEqual(expect.arrayContaining([
+      { path: PRO_SERVERS, value: 5 },
+      { path: PLUS_PINS, reset: true },
+      { path: PLUS_FILES, reset: true },
+      { path: 'graceDays', reset: true },
+    ]));
+    // Typing an override's own value back on top of Reset all keeps it.
+    expect(
+      homePlansChangeInput(fields, draftOf({ [PLUS_PINS]: text('150') }, true), 'en').changes,
+    ).not.toContainEqual(expect.objectContaining({ path: PLUS_PINS }));
     const staged = summarizeHomePlansDraft(fields, draft, 'en');
     expect(staged).toMatchObject({
       count: 4,

@@ -40,7 +40,7 @@ describe('Board digest Action', () => {
       html: '<p>Revenue</p><img src="cid:chart">',
       attachments: [{ cid: 'chart', filename: 'chart.png', mime: 'image/png', bytesBase64: 'AQID' }],
       open: { kind: 'workflow_run', runId: 'workflow-1' },
-    }), expect.objectContaining(context));
+    }), expect.objectContaining(context), { channelsOnly: true });
   });
 
   it('keeps a typed render refusal out of the notification delivery path', async () => {

@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { WorkflowReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
@@ -11,8 +13,10 @@ import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 
+import { ExperimentStart } from './ExperimentStart';
 import { WorkflowReviewValue } from './WorkflowReviewCard';
 import { readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
 import {
@@ -34,13 +38,20 @@ export function WorkflowRunReportCard(
     /** The reported reference in the person's words ("Draft release notes · Sections"). */
     referenceLabel: string | null;
     testIDPrefix: string;
+    /** Where the Run ran: a measured result can be improved from there. Without it the number only stands here. */
+    improve?: Readonly<{ serverId: string | null; target?: WorkflowAuthoringTarget }>;
     style?: StyleProp<ViewStyle>;
   }>,
 ): React.ReactElement {
   const [showsRaw, setShowsRaw] = React.useState(false);
+  const [improving, setImproving] = React.useState(false);
   const writeClipboard = useClipboardWrite();
   const { value, contract } = props.report;
   const prefix = props.testIDPrefix;
+  const measured = React.useMemo(() => {
+    const reading = WorkflowReadingV1Schema.safeParse(value).data;
+    return reading?.kind === 'value' ? { objective: `${reading.subject}: ${reading.measure}`, now: { value: reading.value, unit: reading.unit } } : null;
+  }, [value]);
   const raw =
     typeof value === 'string' && contract?.kind !== 'json'
       ? value
@@ -56,6 +67,9 @@ export function WorkflowRunReportCard(
   const title = t(isAnswers ? 'workflows.run.report.answers' : 'workflows.run.report.title');
   const action = (
     <View style={styles.actions}>
+      {measured && props.improve ? (
+        <RoundButton testID={`${prefix}-improve`} size="small" display="secondary" title={t('experiments.improve')} onPress={() => setImproving(true)} />
+      ) : null}
       <IconButton
         testID={`${prefix}-copy`}
         variant="plain"
@@ -132,6 +146,9 @@ export function WorkflowRunReportCard(
           )}
         </ItemGroup>
       </ListPresentationProvider>
+      {improving && measured && props.improve ? (
+        <ExperimentStart {...props.improve} known={measured} onClose={() => setImproving(false)} />
+      ) : null}
     </View>
   );
 }

@@ -47,7 +47,16 @@ vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
 vi.mock('expo-router/build/react-navigation/native/index', async () => ({ ...(await import('@/dev/testkit/mocks/reactNavigation'))
     .createReactNavigationNativeMock({ usePreventRemove: locked => boundary.preventRemove(locked) }),
     useIsFocused: () => boundary.focused }));
-vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/text', async () => {
+    const { en } = await import('@/text/translations/en');
+    return (await import('@/dev/testkit/mocks/text')).createTextModuleMock({
+        translate: (key, params) => {
+            if (key === 'connect.browserHomeUnreachable') return en.connect.browserHomeUnreachable;
+            if (key === 'connect.addRequesterDeviceTitle') return en.connect.addRequesterDeviceTitle({ device: String(params?.device) });
+            return key;
+        },
+    });
+});
 // Native camera SDK only: scanner permission, deduplication and restore routing remain real.
 vi.mock('expo-camera', () => ({ CameraView: 'CameraView',
     useCameraPermissions: () => [boundary.permission, boundary.requestPermission] }));
@@ -74,6 +83,11 @@ const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/R
 const { StepWaysRow } = await import('@/components/onboarding/unauthShell/StepFormParts');
 const { FIRST_RUN_WORKFLOW_LAYER, StepMotionLayer } = await import('@/components/ui/motion/stepMotion/StepMotionLayer');
 
+const { fetchPushTokens } = await import('@/sync/api/session/apiPush');
+const { fetchSessionOrganizationSnapshot } = await import('@/sync/api/session/sessionOrganizationApi');
+
+const privateOrigin = 'http://192.168.10.11:3005';
+let observeHomeRequests: Array<{ path: string; protocol: string; signedIn: boolean }> | null = null;
 const home = HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: 'srv_home_b',
     canonicalServerUrl: 'https://home-b.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home-b.test' }] });
 const homes = createHomeGovernanceHarness();
@@ -229,6 +243,14 @@ beforeEach(async () => {
     http.complete.mockReset().mockImplementation(() => Response.json({}));
     setRuntimeFetch(async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
+        if (observeHomeRequests && (url.origin === privateOrigin || url.origin === home.canonicalServerUrl)
+            && (url.pathname === '/v2/session-organization' || url.pathname === '/v1/push-tokens')) {
+            observeHomeRequests.push({ path: url.pathname, protocol: url.protocol, signedIn: new Headers(init?.headers).has('Authorization') });
+            return url.pathname === '/v1/push-tokens' ? Response.json({ tokens: [] }) : Response.json({ error: 'Not found' }, { status: 404 });
+        }
+        if (observeHomeRequests && url.origin === privateOrigin && url.pathname === '/v1/features') {
+            return Response.json(features);
+        }
         if (url.origin !== home.canonicalServerUrl && url.origin !== focusedRuntimeOrigin) return homes.request(input, init);
         const bearer = new Headers(init?.headers).get('Authorization');
         const request: HttpRequest = { url, body: init?.body ? JSON.parse(String(init.body)) as Record<string, unknown> : {},
@@ -245,7 +267,8 @@ beforeEach(async () => {
             const credentials = await TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
             if (credentials) return Response.json(createAccountEncryptionCurrentnessFixtureForCredentials(credentials));
         }
-        if (url.pathname === '/v1/auth/pairing/consume') return Response.json({});
+        if (url.pathname === '/v1/auth/pairing/consume') return Response.json({ success: true });
+        if (url.origin === privateOrigin && url.pathname === '/health') return Response.json({ status: 'ok' });
         return handler ? await waitForNetworkResponseForTests(Promise.resolve(handler(request)), init?.signal) : homes.request(input, init);
     });
 });
@@ -375,6 +398,26 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-retry')).toBeNull();
         await expectNoAdoption();
     });
+    it('ends a browser scan after one attempt when its private Home route requires a relay', async () => {
+        vi.useFakeTimers();
+        vi.stubGlobal('location', { origin: 'https://app.test', href: 'https://app.test/restore' });
+        const worker = installBrowserIrohSharedWorkerBoundary({ respond: () => Response.json(features) });
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({ ...home, revision: 2,
+            endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] });
+        const screen = await mount();
+        const { completion } = await beginScan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptor }));
+
+        // A terminal result must render before either a retry wake or invite expiration.
+        const firstResult = screen.getTextContent();
+        await act(async () => { await vi.advanceTimersByTimeAsync(120_000); await completion; });
+        expect.soft(firstResult).toContain('This browser can’t reach this Home. An HTTPS address for this Home can help.');
+        expect.soft(screen.getTextContent()).not.toContain('connect.pairingQrExpired');
+        expect.soft(screen.findByTestId('restore-enrollment-retry')).toBeNull();
+        expect.soft(boundary.retried).not.toHaveBeenCalled();
+        expect(worker.commands.filter(command => command.kind === 'acquireLease')).toHaveLength(0);
+        await expectNoAdoption();
+    });
+
     it('retries transient browser-Iroh setup and probes the exact Home through its real semantic carrier', async () => {
         vi.useFakeTimers(); vi.spyOn(Math, 'random').mockReturnValue(0);
         vi.stubGlobal('location', { origin: 'https://app.test', href: 'https://app.test/restore' });
@@ -429,6 +472,209 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-done')).not.toBeNull();
         expect(boundary.alert).not.toHaveBeenCalled();
     });
+    it.each([
+        { saved: 'nowhere', asks: false }, { saved: 'at another address', asks: true },
+        { saved: 'from another link', asks: false }, { saved: 'from another link, signed in', asks: true },
+        { saved: 'from another link, signed in, and twice', asks: false },
+    ] as const)('joins a private HTTP Home from its code (saved $saved, asks: $asks)', async ({ saved, asks }) => {
+        // An https page may not contact a plain http address at all.
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        const { Modal } = await import('@/modal');
+        const answer = createDeferred<boolean>();
+        const confirm = vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
+        const descriptorAt = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
+        await profiles.removeServerProfile(targetHomeId);
+        const earlier = 'http://192.168.10.12:3005';
+        if (saved !== 'nowhere') await profiles.adoptHomeProfile({ descriptor: descriptorAt(earlier), source: saved === 'at another address' ? 'manual' : 'qr',
+            descriptorAuthority: saved === 'at another address' ? 'current_connection_observation' : 'advisory' });
+        if (saved.includes('signed in')) await TokenStorage.setCredentialsForServerUrl(earlier, { serverId: home.homeServerIdentityId },
+            { token: createAccountTokenForTests('kept-sign-in') });
+        if (saved.endsWith('twice')) {
+            const key = [...localStorage.store.keys()].find((name) => name.endsWith('server-state-v1'))!;
+            const state = JSON.parse(localStorage.store.get(key)!);
+            state.servers[focusedHomeId].legacyServerIds = [home.homeServerIdentityId];
+            localStorage.store.set(key, JSON.stringify(state));
+            expect(profiles.resolveServerProfileForPortableIdentity(home.homeServerIdentityId).kind).toBe('ambiguous');
+        }
+        features.capabilities.server.canonicalServerUrl = privateOrigin;
+        focusedRuntimeOrigin = privateOrigin;
+        const poll = hold();
+        if (!asks) http.poll.mockImplementationOnce(() => poll.promise);
+        const screen = await mount({ entryIntent: 'enter_home' });
+        const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptorAt(privateOrigin) });
+        const homesBefore = structuredClone(profiles.listServerProfiles());
+        const { completion } = await beginScan(screen, invite);
+        if (asks) {
+            await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
+            // The question says it; the page behind and the page after a no stay silent.
+            expect(confirm.mock.calls[0]![1]).toContain('errors.privateHomeHttpNotice');
+            expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
+            answer.resolve(false);
+            await act(async () => { await completion; });
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(requests).toEqual([]);
+            expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
+            // Nobody refused anything: the camera is live again, and the code still in front of it doesn't ask by itself.
+            expect(screen.getTextContent()).not.toContain('connect.pairingRejected');
+            await scan(screen, invite);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(profiles.listServerProfiles()).toEqual(homesBefore);
+            await scan(screen, HomeQrInviteV2Schema.parse({ ...invite, pairId: 'pair-c' }));
+            expect(confirm).toHaveBeenCalledTimes(2);
+            return;
+        }
+        if (saved.endsWith('twice')) {
+            // Nothing says which of the two the code means, so nothing is joined.
+            await act(async () => { await completion; });
+            expect(new Set(requests.map(({ url }) => url.pathname))).toEqual(new Set(['/v1/features', '/health']));
+            expect(requests.filter(({ token }) => token !== null)).toEqual([]);
+            return;
+        }
+        await vi.waitFor(() => expect(http.poll).toHaveBeenCalled());
+        // Said while this device joins; the code itself was the person's choice.
+        expect(screen.getTextContent().split('errors.privateHomeHttpNotice')).toHaveLength(2);
+        poll.resolve(await authorized(observed('/v2/auth/account/request').at(-1)!));
+        await act(async () => { await completion; });
+        expect(confirm).not.toHaveBeenCalled();
+        expect(boundary.replace).toHaveBeenCalledWith('/');
+        expect(new Set(requests.map(({ url }) => url.origin))).toEqual(new Set([privateOrigin]));
+    });
+    it('tells the ways under a pasted link which Home the page or its question calls not encrypted', async () => {
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        const { Modal } = await import('@/modal');
+        const answer = createDeferred<boolean>();
+        vi.spyOn(Modal, 'confirm').mockReturnValue(answer.promise);
+        const at = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
+        await profiles.removeServerProfile(targetHomeId);
+        await profiles.adoptHomeProfile({ descriptor: at('http://192.168.10.12:3005'), source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        const saved = profiles.resolveServerProfileForPortableIdentity(home.homeServerIdentityId);
+        let submit!: (link: string) => Promise<boolean>;
+        let said: string | undefined;
+        const screen = await mount({ entryIntent: 'enter_home', embedded: true,
+            renderPairingLinkEntry: (send, plainHttpProfileId) => { submit = send; said = plainHttpProfileId; return null; } });
+        const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: at(privateOrigin) });
+        expect(said).toBeUndefined();
+        let completion!: Promise<boolean>;
+        await act(async () => { completion = submit(buildHomeQrInviteDeepLink({ invite })); });
+        await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+        expect(said).toBe(saved.kind === 'resolved' ? saved.profile.id : null);
+        expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
+        answer.resolve(false);
+        await act(async () => { await completion; });
+    });
+    it.each(['first open', 'route', 'opened link'] as const)('takes a cancelled address question back to where the link came from ($0)', async (entry) => {
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const at = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
+        await profiles.removeServerProfile(targetHomeId);
+        await profiles.adoptHomeProfile({ descriptor: at('http://192.168.10.12:3005'), source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        const link = buildHomeQrInviteDeepLink({ invite: HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: at(privateOrigin) }) });
+        const screen = entry === 'first open' ? await renderScreen(<AuthProvider initialCredentials={null}>
+            <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+                <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={() => {}} />
+            </StepMotionLayer>
+        </AuthProvider>) : await mountRestoreRoute(entry === 'route'
+            ? '/restore?view=link' : redirectSystemPath({ path: link, initial: true }), false);
+        if (entry !== 'opened link') {
+            await act(async () => screen.findByTestId('restore-pairing-link-input')!.props.onChangeText(link));
+        }
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        await flushHookEffects();
+
+        expect(screen.getTextContent()).not.toContain('connect.pairingRejected');
+        expect(requests).toEqual([]);
+        if (entry === 'opened link') {
+            expect(screen.findByType('CameraView')).toBeTruthy();
+            expect(confirm).toHaveBeenCalledTimes(1);
+            return;
+        }
+        expect(screen.findByTestId('restore-pairing-link-input')!.props.value).toBe(link);
+        expect(screen.findByTestId('restore-pairing-link-error')).toBeNull();
+        await screen.pressByTestIdAsync('restore-pairing-link-submit');
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
+    });
+    it('reads session organization at the address used to add the Home', async () => {
+        await profiles.removeServerProfile(targetHomeId);
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home,
+            canonicalServerUrl: privateOrigin,
+            endpoints: [...home.endpoints, { kind: 'iroh', endpointId: 'a'.repeat(64) }],
+        });
+        features.capabilities.server.canonicalServerUrl = privateOrigin;
+        observeHomeRequests = [];
+        try {
+            const screen = await mount({ entryIntent: 'enter_home' });
+            await scan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptor }));
+            const profile = profiles.getServerProfileById(descriptor.homeServerIdentityId);
+            expect(profile?.addressSelection).toMatchObject({
+                canonicalServerUrl: privateOrigin, enteredUrl: home.canonicalServerUrl, useCanonical: false,
+            });
+            expect(boundary.replace).toHaveBeenCalledWith('/');
+            const credentials = await TokenStorage.getCredentialsForServerUrl(privateOrigin, { serverId: profile!.id });
+            expect(Boolean(credentials)).toBe(true);
+            await fetchSessionOrganizationSnapshot({ credentials: credentials!, serverUrl: privateOrigin });
+            await expect(fetchPushTokens(credentials!, { apiEndpoint: privateOrigin })).resolves.toEqual([]);
+            // The App may read the organization by itself as well.
+            expect(new Set(observeHomeRequests!.map(request => JSON.stringify(request)))).toEqual(new Set([
+                JSON.stringify({ path: '/v2/session-organization', protocol: 'https:', signedIn: true }),
+                JSON.stringify({ path: '/v1/push-tokens', protocol: 'https:', signedIn: true }),
+            ]));
+        } finally {
+            observeHomeRequests = null;
+        }
+    });
+    it.each(['identified', 'address only', 'with a descriptor'] as const)('enrolls a signed-out saved HTTPS Home (%s)', async savedAs => {
+        await profiles.removeServerProfile(targetHomeId);
+        const saved = savedAs === 'with a descriptor'
+            ? await profiles.adoptHomeProfile({ descriptor: home, source: 'manual' })
+            : savedAs === 'identified'
+            ? await profiles.adoptHomeProfile({
+                descriptor: { serverUrl: home.canonicalServerUrl, homeServerIdentityId: home.homeServerIdentityId },
+                source: 'manual',
+            })
+            : await profiles.upsertServerProfile({ serverUrl: home.canonicalServerUrl, source: 'manual' });
+        await profiles.setActiveServerId(saved.id);
+        const descriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home,
+            revision: home.revision + 1,
+            canonicalServerUrl: 'http://127.0.0.1:3005',
+            endpoints: [...home.endpoints, { kind: 'iroh', endpointId: 'a'.repeat(64) }],
+        });
+        expect(profiles.getServerProfileById(saved.id)?.homeConnectionDescriptor)
+            .toEqual(savedAs === 'with a descriptor' ? home : undefined);
+        features.capabilities.server.canonicalServerUrl = descriptor.canonicalServerUrl;
+
+        const screen = await mount({ entryIntent: 'enter_home' });
+        await vi.waitFor(() => expect(screen.findAllByType('CameraView').length).toBeGreaterThan(0));
+        await scan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptor }));
+
+        expect(http.poll).toHaveBeenCalled();
+        expect(boundary.replace).toHaveBeenCalledWith('/');
+        expect(profiles.getServerProfileById(saved.id)).toMatchObject({
+            homeConnectionDescriptor: descriptor,
+            addressSelection: { enteredUrl: home.canonicalServerUrl, useCanonical: false },
+        });
+        expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: saved.id }))
+            .toEqual({ token: enrolledToken });
+        expect(requests.every(request => request.url.origin === home.canonicalServerUrl)).toBe(true);
+    });
+    it('leaves the enrollment code usable when the saved Home rejects the descriptor', async () => {
+        const conflictingDescriptor = HomeConnectionDescriptorV1Schema.parse({
+            ...home,
+            endpoints: [...home.endpoints, { kind: 'iroh', endpointId: 'b'.repeat(64) }],
+        });
+        const screen = await mount();
+        await scan(screen, HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: conflictingDescriptor }));
+
+        expect(screen.getTextContent()).toContain('terminal.invalidConnectionLinkDescription');
+        expect(http.start).not.toHaveBeenCalled();
+        expect(http.request).not.toHaveBeenCalled();
+        expect(http.poll).not.toHaveBeenCalled();
+        expect(profiles.getServerProfileById(targetHomeId)?.homeConnectionDescriptor).toEqual(home);
+    });
+
     it('ignores an advisory descriptor retarget and persists the exact V2 invite Home', async () => {
         http.features.mockImplementation(() => Response.json({ ...features, homeConnectionDescriptor: HomeConnectionDescriptorV1Schema.parse({
             ...home, canonicalServerUrl: 'https://retarget.test', endpoints: [{ kind: 'https', url: 'https://retarget.test' }], revision: 2,
@@ -445,9 +691,9 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await flushHookEffects();
         expect(observed('/v1/auth/pairing/start')).toHaveLength(0);
         expect(observed('/v1/auth/account/response')).toHaveLength(0);
-        // One family sheet asks: the device by name, its Home, Add phone and Don't add, and no other exit.
+        // The question shows the name reported by the invite and the Home it would join.
         expect(screen.findByTestId('restore-requester-approval-title')).not.toBeNull();
-        expect(screen.getTextContent()).toContain('connect.addRequesterDeviceTitle');
+        expect(screen.getTextContent()).toMatch(/device that says it’s/i);
         expect(screen.getTextContent()).toContain('connect.addRequesterDeviceLead');
         expect(screen.getTextContent()).not.toContain('setupOnboarding.addHomeTitle');
         expect(screen.findByTestId('restore-enrollment-cancel')).not.toBeNull();
@@ -465,16 +711,18 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(profiles.getActiveServerSnapshot().serverId).toBe(focusedHomeId);
     });
     it.each([
-        { name: 'a named phone', label: 'Marta’s phone', approve: 'connect.addRequesterDevice' },
-        { name: 'an unnamed device', label: null, approve: 'connect.addRequesterDeviceUnnamed' },
-    ])('answers the question for $name with a primary that names what it asks about', async ({ label, approve }) => {
+        { name: 'a named device', label: 'Marta’s browser' },
+        { name: 'an unnamed device', label: null },
+    ])('asks about $name with an Add device action', async ({ label }) => {
         await trustTargetHome();
         const screen = await mount();
         await scan(screen, await reverseInvite(label));
         const button = screen.findAllByTestId('restore-enrollment-approve').find(node => typeof node.props.action === 'function');
-        expect(button?.props.title).toBe(approve);
+        expect(button?.props.title).toBe('connect.addRequesterDeviceUnnamed');
+        if (label) expect(screen.getTextContent()).toContain(label);
+        else expect(screen.getTextContent()).toContain('connect.addRequesterDeviceUnnamedTitle');
     });
-    it('declines a requester invite back to where the person was, with one line that can ask again', async () => {
+    it('declines a requester invite on its Home before leaving the question', async () => {
         await trustTargetHome();
         const onBack = vi.fn();
         const screen = await mount({ onBack });
@@ -482,13 +730,14 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         await scan(screen, invite);
         await screen.pressByTestIdAsync('restore-enrollment-cancel');
         expect(onBack).toHaveBeenCalledOnce();
-        expect(requests.filter(request => request.url.pathname.startsWith('/v1/auth/pairing/'))).toEqual([]);
+        expect(observed('/v1/auth/pairing/start').map(request => request.body)).toEqual([
+            expect.objectContaining({ direction: 'requester_displays', pairId: invite.pairId }),
+        ]);
+        expect(observed('/v1/auth/pairing/consume').map(request => request.body)).toEqual([
+            { pairId: invite.pairId, intent: 'reject' },
+        ]);
         expect(observed('/v1/auth/account/response')).toHaveLength(0);
-        const notices = readPresentationNotices();
-        expect(notices).toEqual([expect.objectContaining({ emphasis: 'connect.requesterDeviceNotAddedNamed',
-            message: 'connect.requesterDeviceNotAddedNamed connect.requesterCodeWorksUntil', action: expect.objectContaining({ label: 'connect.openRequesterAgain' }) })]);
-        notices[0]!.action!.run();
-        expect(boundary.push).toHaveBeenCalledWith(expect.stringMatching(/^\/restore\?pairingHandoff=home-qr-/));
+        expect(readPresentationNotices()).toEqual([expect.objectContaining({ message: 'connect.requesterDeviceNotAddedNamed' })]);
     });
     it('asks for a fresh scan when the Home refuses a conflicting requester pair id', async () => {
         await trustTargetHome();
@@ -921,6 +1170,24 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         http.poll.mockImplementation(request => authorized(request));
         await act(async () => { await vi.advanceTimersByTimeAsync(1_000); await completion; });
     });
+    it('retries the accepted pairing when a credential poll fails', async () => {
+        http.poll.mockImplementationOnce(() => new Response(null, { status: 400 }));
+        const screen = await mount();
+        await scan(screen);
+        const accepted = observed('/v1/auth/pairing/request');
+        expect(accepted).toHaveLength(1);
+        expect(observed('/v2/auth/account/request').at(-1)?.body.publicKey).toBe(accepted[0]?.body.publicKey);
+
+        await screen.pressByTestIdAsync('restore-enrollment-retry');
+
+        await vi.waitFor(async () => {
+            const credentials = await TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
+            expect(Boolean(credentials)).toBe(true);
+        });
+        expect(observed('/v1/auth/pairing/request')).toHaveLength(1);
+        expect(observed('/v2/auth/account/request').at(-1)?.body.publicKey).toBe(accepted[0]?.body.publicKey);
+    });
+
     it.each([
         ['expired', 410, {}, 'connect.pairingQrExpired'],
         ['rejected', 200, { state: 'rejected' }, 'connect.pairingRejectedBody'],
@@ -935,17 +1202,25 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.findByTestId('restore-enrollment-scan-new') !== null).toBe(needsNewCode);
         expect(boundary.alert).not.toHaveBeenCalled(); await expectNoAdoption();
     });
-    it('keeps the key saved for this Home when the person declines a scanned sign-in for another Account', async () => {
+    it.each(['the same address', 'a new address'])('keeps the key saved for this Home when the person declines a scanned sign-in for another Account (%s)', async (address) => {
         const { Modal } = await import('@/modal');
         const key = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(7));
         const saved = { token: createAccountTokenForTests('earlier-account'),
             encryption: { machineKey: encodeBase64(key.secretKey), publicKey: encodeBase64(key.publicKey) } };
+        // The device still has the old address when the Home announces a new one.
+        const newUrl = address === 'a new address' ? 'https://home-b-moved.test' : null;
+        if (newUrl) {
+            const moved = { ...home, canonicalServerUrl: newUrl, revision: 2, endpoints: [{ kind: 'https', url: newUrl }] };
+            activeInvite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: moved });
+            features.capabilities.server.canonicalServerUrl = newUrl;
+            focusedRuntimeOrigin = newUrl;
+        }
         const read = () => TokenStorage.getCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId });
         await TokenStorage.setCredentialsForServerUrl(home.canonicalServerUrl, { serverId: targetHomeId }, saved);
         const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
         http.poll.mockImplementation(request => authorized(request));
         const screen = await mount();
-        await scan(screen);
+        await scan(screen, activeInvite);
         expect(confirm).toHaveBeenCalledTimes(1);
         expect(screen.getTextContent()).toContain('settingsAccount.accountKeyReplacement.kept');
         expect(await read()).toEqual(saved);
@@ -997,6 +1272,18 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(boundary.replace).toHaveBeenCalledWith('/');
         expect(boundary.preventRemove).toHaveBeenLastCalledWith(false);
     });
+    it('reopens link entry for an expired trusted Home link delivered by the OS', async () => {
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const invite = { ...activeInvite, issuedAtMs: Date.now() - 120_000, expiresAtMs: Date.now() - 1_000 };
+        const link = buildHomeQrInviteDeepLink({ invite });
+        const screen = await mountRestoreRoute(redirectSystemPath({ path: link, initial: true }), false);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connect.pairingQrExpired'));
+        expect(screen.findByTestId('restore-enrollment-scan-new')).toBeNull();
+        await screen.pressByTestIdAsync('restore-enrollment-paste-new');
+        await vi.waitFor(() => expect(screen.findByTestId('restore-pairing-link-input')).not.toBeNull());
+    });
+
     it.each(['scan', 'paste'] as const)('returns to the exact Team invitation after %s restores the Account', async (way) => {
         vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const returnTo = '/teams/team-1/sign-in?' + new URLSearchParams({

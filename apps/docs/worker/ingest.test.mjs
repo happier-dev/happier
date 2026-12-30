@@ -16,6 +16,16 @@ for (const { path, target, request } of [
         target: 'https://eu-assets.i.posthog.com/static/array.js',
         request: { method: 'GET' },
     },
+    {
+        path: '/ingest//other.example/page?v=1',
+        target: 'https://eu.i.posthog.com//other.example/page?v=1',
+        request: { method: 'GET' },
+    },
+    {
+        path: '/ingest/\\other.example/page?v=1',
+        target: 'https://eu.i.posthog.com//other.example/page?v=1',
+        request: { method: 'GET' },
+    },
 ]) {
     test(`forwards ${path} to PostHog without visitor credentials`, async (t) => {
         const upstream = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 200 }));

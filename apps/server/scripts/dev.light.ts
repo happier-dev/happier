@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { applyLightDefaultEnv } from '../sources/flavors/light/env';
 import { buildLightDevPlan } from './dev.lightPlan';
 import { runCommand } from './runCommand';
+import { pathToFileURL } from 'node:url';
 
 async function main() {
     const env: NodeJS.ProcessEnv = { ...process.env };
@@ -28,7 +29,9 @@ async function main() {
     await runCommand('pnpm', plan.startLightArgs, env);
 }
 
-main().catch((err) => {
-    console.error(err);
-    process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    main().catch((err) => {
+        console.error(err);
+        process.exit(1);
+    });
+}

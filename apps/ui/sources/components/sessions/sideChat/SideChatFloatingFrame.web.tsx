@@ -6,9 +6,7 @@ import {
   type FloatingWindowResizeEdge,
   type FrameRect,
 } from '@happier-dev/plugin-ui/presentation';
-import { useUnistyles } from 'react-native-unistyles';
 
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import {
   EntityDragDropLayerProvider,
@@ -60,7 +58,6 @@ function readDomElement(ref: React.RefObject<unknown>): Element | null {
 export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
   props: SideChatFloatingFrameProps,
 ): React.ReactNode {
-  const { theme } = useUnistyles();
   const frame = React.useRef<HTMLDivElement>(null);
   const lastPainted = React.useRef<PaintedGeometry | null>(null);
   const runtime = useEntityDragDropRuntime();
@@ -284,9 +281,7 @@ export const SideChatFloatingFrame = React.memo(function SideChatFloatingFrame(
           cursor: 'nwse-resize',
           touchAction: 'none',
         }}
-      >
-        <Icon name="resize" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
-      </button>
+      />
     </div>
   );
 });

@@ -196,6 +196,34 @@ describe('Session log screen', () => {
         expect(machineReadSessionLogTailMock).toHaveBeenCalledWith('machine-1', { path: sessionLogPath, maxBytes: 200000 }, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     });
 
+    it('withholds the previous log and its copy actions when the target changes', async () => {
+        setRouteSession('/logs/first.log', 'machine-1');
+        const { SessionLogScreen } = await import('@/app/(app)/session/[id]/log');
+        const screen = await renderScreen(<SessionLogScreen />);
+        const row = (title: string) => screen.findByProps({ title });
+        const tail = () => row('sessionLog.copyVisibleTitle').props.copy;
+
+        expect(tail()).toBe('tail line');
+        let finishPreviousRead: ((result: MachineReadSessionLogTailMockResponse) => void) | undefined;
+        machineReadSessionLogTailMock.mockImplementationOnce(() => new Promise(resolve => {
+            finishPreviousRead = resolve;
+        }));
+        await act(async () => row('sessionLog.refreshTailTitle').props.onPress());
+        expect(tail()).toBe('tail line');
+
+        await act(async () => setRouteSession(null, null));
+        expect(row('sessionLog.logPathTitle').props.copy).toBe(false);
+        expect(tail()).toBe(false);
+        expect(screen.findByProps({ code: 'sessionLog.noOutputYet' })).toBeDefined();
+
+        machineReadSessionLogTailMock.mockResolvedValueOnce({ success: true, path: '/logs/second.log', tail: 'second tail' });
+        await act(async () => setRouteSession('/logs/second.log', 'machine-1'));
+        expect(tail()).toBe('second tail');
+        await act(async () => finishPreviousRead?.({ success: true, path: '/logs/first.log', tail: 'late first tail' }));
+        expect(row('sessionLog.logPathTitle').props.copy).toBe('/logs/second.log');
+        expect(tail()).toBe('second tail');
+    });
+
     it('does not fetch log tail when log path is unavailable', async () => {
         const { default: SessionLogScreen } = await import('@/app/(app)/session/[id]/log');
 

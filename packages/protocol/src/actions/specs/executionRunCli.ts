@@ -1,5 +1,6 @@
 import { lazyActionSpecRecord } from '../lazyActionSpecValue.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { WorkspacePathSpellingV1Schema } from '../../workspaces/workspacePathSpellingV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 
 import {
@@ -98,7 +99,7 @@ const ExecutionRunCliPermissionModeSchema = lazyZodSchema(() => z.string().check
 
 export const ExecutionRunStartCliInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.nullable(SessionSelectorSchema)),
-  cwd: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  cwd: z.optional(WorkspacePathSpellingV1Schema),
   intent: ExecutionRunIntentSchema,
   agent: z.optional(ExecutionRunCliAgentSchema),
   crewRowId: z.optional(CrewRowV1Schema.shape.rowId),

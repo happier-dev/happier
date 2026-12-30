@@ -82,8 +82,6 @@ const ALLOWED_RAW_LOCAL_PROJECTION_FILES = new Set([
     // Demo supplies its own Sync runtime and Action backend with no live Account credential (d75d8117e0c).
     'demoMode/runtime/createDemoSyncRuntime.ts',
     'demoMode/runtime/demoSettingsRuntime.ts',
-    'voice/qa/voiceQaRecordedAudioController.ts',
-    'voice/qa/voiceQaTemporarySettingsScope.ts',
 ]);
 
 function walkSourceFiles(root: string): string[] {

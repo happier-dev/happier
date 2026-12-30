@@ -117,6 +117,23 @@ describe('buildNewSessionScreenVariantModel', () => {
         }
     });
 
+    it('identifies who shared a personal credential in the Temporary computer start review', () => {
+        const base = buildNewSessionAuthoringDraftFromTempData({
+            directory: '/workspace',
+            executionTarget: { kind: 'temporary_computer', serverId: 'home-a', artifactTarget: 'linux-x64', workspace: { kind: 'choose_on_endpoint' } },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            permissionMode: 'default',
+        });
+        const source = { teamId: null, resourceId: 'shared-account', teamName: 'Grace Hopper', accountName: '' };
+        const draft: SessionAuthoringDraft = { ...base, teamCredentialBindings: [{
+            v: 1, slot: { kind: 'provider_model' }, resourceId: source.resourceId,
+            expectedResourceRevision: 7, deliveryMode: 'brokered', teamId: null,
+        }] };
+        expect(buildVariant(false, undefined, { creationReview: {
+            draft, serverId: 'home-a', teamCredentialPresentation: { serverId: 'home-a', sources: [source] },
+        } })).toHaveProperty('creationReviewSummary', t('session.sharing.sharedBy', { name: source.teamName }));
+    });
+
     it.each([false, true])('says what a continued Session carries over (wizard=%s)', (wizard) => {
         expect(buildVariant(wizard, undefined, { carriedOver: 'The conversation comes along.' }))
             .toHaveProperty('creationReviewSummary', 'The conversation comes along.');

@@ -16,7 +16,7 @@ import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresent
 import { leavesNewSession, NewSessionEmbeddedHostProvider, type NewSessionEmbeddedHost } from '../navigation/newSessionHost';
 import { useNewSessionDockPillShown, useNewSessionShellHost } from '../navigation/newSessionEntry';
 import { isDockPaneShown, readNewSessionDockContentArea, resolveNewSessionDockPaneElement } from './newSessionDockPane';
-import type { NewSessionDockMove } from './newSessionDockMove';
+import { resolveNewSessionDockMoveGeometry, type NewSessionDockMove } from './newSessionDockMove';
 import { NewSessionDockMoveFrame } from './NewSessionDockMoveFrame';
 import { dockedBandRampHeight, dockedBandRise } from './dockedBandGeometry';
 import { usePageBarShown } from '@/components/navigation/mobile/chrome/pageBarChromeFold';
@@ -92,7 +92,8 @@ const DockPaneObserver = React.memo(function DockPaneObserver(props: Readonly<{
         const area = readNewSessionDockContentArea();
         const measure = (element: Element) => {
             const rect = element.getBoundingClientRect();
-            const next = { left: Math.round(rect.left), width: Math.round(rect.width), bottom: Math.round(rect.bottom) };
+            const left = Math.round(rect.left);
+            const next = { left, width: Math.round(rect.right) - left, bottom: Math.round(rect.bottom) };
             onMeasure((previous) => previous && previous.left === next.left && previous.width === next.width
                 && previous.bottom === next.bottom ? previous : next);
         };
@@ -133,7 +134,7 @@ function useDockPane(enabled: boolean, followsPage: boolean, windowWidth: number
     const pane: DockPane = enabled && measured ? measured : { left: 0, width: windowWidth, bottom: windowHeight };
     const observer = enabled ? <DockPaneObserver origin={shell?.origin ?? null} followsPage={followsPage}
         openRequest={shell?.focusRequest ?? 0} onMeasure={setMeasured} /> : null;
-    return { pane, observer };
+    return { pane, observer, coverSeat: enabled ? measured ?? undefined : undefined };
 }
 
 /**
@@ -145,7 +146,7 @@ function useDockSeat(presented: boolean, followsPage: boolean) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
     const phone = isMobileLayoutWidth(width);
-    const { pane, observer } = useDockPane(presented && Platform.OS === 'web' && !phone, followsPage, width, height);
+    const { pane, observer, coverSeat } = useDockPane(presented && Platform.OS === 'web' && !phone, followsPage, width, height);
     const sessionComposerGap = useSessionViewContentBottomSpacing(pane.width);
     // The card keeps half the margin a Session composer keeps under it (its gap and its own bottom padding): a
     // floating card reads as hovering too high at the full margin (owner 11-08). The pill keeps the Session's band.
@@ -165,7 +166,7 @@ function useDockSeat(presented: boolean, followsPage: boolean) {
     const pillBottom = height - pane.bottom + Math.max(0, (bandBelowComposer - OVERLAY_CAPSULE_BUTTON_SIZE) / 2);
     // Where the resting dock's bottom edge stands above its pane's bottom (the bar under a phone dock included).
     const seatAbovePane = Math.max(0, reach.bottom - (height - pane.bottom));
-    return { phone, pane, observer, reach, pillBottom, clearedChrome, composerWidth, columnWidth, seatAbovePane };
+    return { phone, pane, observer, reach, pillBottom, clearedChrome, composerWidth, columnWidth, seatAbovePane, coverSeat };
 }
 
 /** The folded dock: a capsule in the card's seat that names it and marks a draft with text. Pressing it is New again. */
@@ -336,7 +337,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
 }>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
-    const { phone, pane, observer, reach, clearedChrome, composerWidth, columnWidth, seatAbovePane } = useDockSeat(shown, false);
+    const { phone, pane, observer, reach, clearedChrome, composerWidth, columnWidth, seatAbovePane, coverSeat } = useDockSeat(shown, false);
     const { width: windowWidth, height: windowHeight } = useWindowDimensions();
     const { claimScreen } = shell;
     // Native Back belongs to the expanded card while its input has focus.
@@ -360,8 +361,8 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
     const [dockHeight, setDockHeight] = React.useState(0);
     const frostRise = dockedBandRise(cardTop, usePageBarShown());
     React.useEffect(() => {
-        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise);
-    }, [dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
+        if (dockHeight > 0) reportPageCover(moved ? 0 : seatAbovePane + dockHeight, frostRise, coverSeat);
+    }, [coverSeat, dockHeight, frostRise, moved, reportPageCover, seatAbovePane]);
     const onDockLayout = React.useCallback((event: LayoutChangeEvent) => {
         const measured = event.nativeEvent.layout.height;
         setDockHeight((previous) => Math.abs(previous - measured) < 0.5 ? previous : measured);
@@ -382,9 +383,12 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
         ...shell.host,
         documentActive: shell.retained,
         onOpenStartedSession: openCreated,
+        onLeavePendingLaunch: fold,
         composerPanelRef: panelRef,
         // After the draft's own actions, on its title line (a Bot's name) or else its status row.
-        statusTrailingActions: <DockedHostActions phone={phone} onFold={fold} onClose={dismiss} />,
+        ...(shell.host.pageOwned
+            ? { onClosePageOwned: dismiss }
+            : { statusTrailingActions: <DockedHostActions phone={phone} onFold={fold} onClose={dismiss} /> }),
     }), [dismiss, fold, openCreated, panelRef, phone, shell.host, shell.retained]);
     const draftId = typeof shell.host.params.draftId === 'string' ? shell.host.params.draftId : null;
     const activeBefore = React.useRef(active);
@@ -430,11 +434,13 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
     const dockWidth = storedWidth === null ? composerWidth : Math.min(columnWidth, Math.max(minWidth, storedWidth));
     // The dock's seat in the window: where a move starts from, and with that move, where a companion rests clear of it.
     const seat = { x: pane.left + (pane.width - dockWidth) / 2, y: windowHeight - reach.bottom - dockHeight, width: dockWidth, height: dockHeight };
-    const dockX = seat.x + (moved ? move?.x ?? 0 : 0);
-    const dockY = seat.y + (moved ? move?.y ?? 0 : 0);
+    const geometry = resolveNewSessionDockMoveGeometry(
+        seat, { x: 0, y: 0, width: windowWidth, height: windowHeight }, movable ? move : null,
+    );
+    const { x, y, width, height } = geometry.rect;
     React.useEffect(() => {
-        if (dockHeight > 0) reportComposer(0, 0, 0, { x: dockX, y: dockY, width: dockWidth, height: dockHeight, centred: false });
-    }, [dockHeight, dockWidth, dockX, dockY, reportComposer]);
+        if (height > 0) reportComposer(0, 0, 0, { x, y, width, height, centred: false });
+    }, [height, reportComposer, width, x, y]);
     // The frost clears within the page column: it never spills over the navigation column or a side panel.
     const sideRoom = Math.max(0, (pane.width - dockWidth) / 2);
     // The seat follows the route, the window and the bar under it; the card's content does not. One element per
@@ -478,7 +484,7 @@ const DockedComposer = React.memo(function DockedComposer({ shown, reportPageCov
         style={phone ? [pointer.webStyle, { width: '100%' }] : [styles.desktopSeat, pointer.webStyle, { marginLeft: pane.left, width: pane.width, marginBottom: reach.bottom }]}>
         <NewSessionDockMoveFrame enabled={movable} offset={move} onMove={setMove} onLifted={setLifted} cardRef={panelRef}
             seat={seat}
-            available={{ x: 0, y: 0, width: windowWidth, height: windowHeight }}>
+            geometry={geometry}>
             {dock}
         </NewSessionDockMoveFrame>
     </View>;

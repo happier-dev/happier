@@ -5,9 +5,18 @@ import {
     projectTriageBulkEntryOutcomesV1,
     projectTriageBulkSeedOutcomesV1,
     summarizeTriageBulkSettlementV1,
+    wasTriageTaskTakenFirstV1,
 } from './bulkSessionOutcome.js';
 
 describe('bulk per-entry settlement', () => {
+    it('offers bulk retry only for an unresolved outside Take', () => {
+        const pending = { v: 1, type: 'linkPending', sessionId: 'unused', disposition: 'created' } as const;
+        expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: { status: 'unavailable' } })).toBe(false);
+        expect(wasTriageTaskTakenFirstV1({ ...pending, outsideTake: {
+            status: 'refused', reason: 'on_hold', task: { ownerAccountId: 'account', taskId: 'task-a' },
+        } })).toBe(true);
+    });
+
     const entries = [
         {
             entryRef: {

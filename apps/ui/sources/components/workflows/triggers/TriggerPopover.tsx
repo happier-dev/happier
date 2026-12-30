@@ -1,12 +1,15 @@
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { isAgentInitiatedApprovalRequiredByDefault } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { HappierFieldRow } from '@happier-dev/plugin-ui/presentation';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { AutomationScheduleTriggerInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { TriggerTargetV1} from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
@@ -18,8 +21,9 @@ import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/p
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu, STATED_FIELD_MENU_MIN_WIDTH_PX, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, STATED_FIELD_MENU_MIN_WIDTH_PX, type DropdownMenuFooterNote, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -40,6 +44,7 @@ import { useActiveServerAccountScope, useSessionReferenceTarget } from '@/sync/d
 import { t } from '@/text';
 import { useViewportClass } from '@/utils/platform/useViewportClass';
 import { ActionInputFields } from '@/components/sessions/actions/ActionInputFields';
+import { MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { SessionAuthoringControls } from '@/components/sessions/authoring/controls/SessionAuthoringControls';
 import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
@@ -63,6 +68,8 @@ const LazyWorkflowRunInputs = retryableLazy(async () => ({
 
 import { SessionLifecycleFilterFields } from './SessionLifecycleFilterFields';
 import { presentScheduleHold, type ScheduleHold } from './scheduleHoldPresentation';
+import { describeTriggerSteps } from './sessionTriggerGroups';
+import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
 import { formatNextScheduledRunTime, readNextScheduledRunRefreshAtMs, formatTriggerSummary } from './formatTriggerSummary';
 import {
     NOTIFY_ME_ACTION_ID,
@@ -88,16 +95,17 @@ import {
     type TriggerWhenValue,
 } from './sessionTriggerForm';
 import { createWorkflowTriggerStartWhen, readWorkflowTriggerStartId } from './workflowTriggerStarts';
-import { formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
+import { formatOnceScheduleInstant, formatScheduleTimeInput, readOnceDateTimeBound, resolveOnceSchedule } from './triggerSchedule';
 import { LocalDateTimeEditor } from '@/components/ui/dateTime/LocalDateTimeEditor';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useTriggerScheduleCommands } from './useTriggerScheduleCommands';
 import { ScheduleTimeZoneField } from './ScheduleTimeZoneField';
 import { useProposedScheduleOccurrence } from './useProposedScheduleOccurrence';
+import { useScheduleNextDates } from './useScheduleNextDates';
 import { formatNotificationSendTo, useNotificationSendToChoice } from './useNotificationSendToChoice';
 import { useNotifyMeChannelOptions, useTriggerWorkflowDefinition, type SendToOption } from './useTriggerThenOptions';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { SessionTriggerPullRequestPicker } from './SessionTriggerPullRequestPicker';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import type { WorkflowReferenceOption } from '../presentation/workflowReferenceOptions';
@@ -111,6 +119,12 @@ export type TriggerKindAvailability = Readonly<Partial<Record<SessionTriggerWhen
 
 export type TriggerWorkflowOption = WorkflowReferenceOption;
 
+type ActionApproval = 'ask' | 'automatic';
+type ScheduledActionOperands = Readonly<{
+    then: Extract<TriggerThenValue, { kind: 'doAction' }>;
+    project: WorkflowRunsOnTargetV1 | null;
+}>;
+
 type TriggerPopoverBaseProps = Readonly<{
     /** Lends this editor's controls to the currently mounted page. */
     currentUiContextCommandScope?: string;
@@ -121,6 +135,9 @@ type TriggerPopoverBaseProps = Readonly<{
     boundaryRef?: React.ComponentProps<typeof Popover>['boundaryRef'];
     /** The kinds **When** offers, in order; an entry in `unavailableKinds` is listed with its reason. */
     whenKinds: readonly SessionTriggerWhenKind[];
+    changeWhen?: (next: SessionTriggerWhenKind, previous: TriggerWhenValue) => TriggerWhenValue | undefined;
+    /** Keep authored inputs when only another part of a saved trigger changes. */
+    preserveUneditedWorkflowInputs?: boolean;
     unavailableKinds?: TriggerKindAvailability;
     /** The contextual Session a new lifecycle kind listens to; placement can remain Account-scoped. */
     sessionId: string | null;
@@ -128,7 +145,7 @@ type TriggerPopoverBaseProps = Readonly<{
     scope?: 'session' | 'account';
     pullRequestLinks?: readonly Readonly<{ repository: string; number: number }>[];
     /** `null` adds a new trigger. */
-    initial: TriggerFormValue | null;
+    initial: TriggerFormValue | Readonly<{ when: Extract<TriggerWhenValue, { kind: 'schedule' }>; enabled: boolean; then?: never }> | null;
     workflowOptions: readonly TriggerWorkflowOption[];
     /** The Workflow already committed by this open Activity form. */
     fixedWorkflow?: Pick<TriggerWorkflowOption, 'ref' | 'title'>;
@@ -139,8 +156,14 @@ type TriggerPopoverBaseProps = Readonly<{
      * has none (07 S4) and its write carries no target.
      */
     showThen?: boolean;
+    scheduledActionApproval?: Readonly<{
+        project: WorkflowRunsOnTargetV1 | null;
+        askByDefault?: boolean;
+        saved?: ScheduledActionOperands & Readonly<{ approval: ActionApproval; askOnEdit: boolean }>;
+    }>;
     /** A placement with a fixed zone for recurring schedules shows the same zone it submits. */
     recurringScheduleTimezone?: string;
+    recurringOnly?: boolean;
     /** The title of a new trigger's popover; defaults to "New trigger". */
     newTitle?: string;
     /** The line under the title (a saved trigger's next occurrence), when its owner knows it. */
@@ -151,8 +174,28 @@ type TriggerPopoverBaseProps = Readonly<{
     savedScheduleHold?: ScheduleHold;
     /** A retained Automation that cannot be edited remains visible with its owner's refusal. */
     submitRefusal?: string;
-    /** The owning editor controls this saved schedule; this surface still presents its placement. */
-    readOnly?: Readonly<{ notice: string }>;
+    /** Opens the file that refusal is about. */
+    onOpenFile?: () => void;
+    /**
+     * The owning editor controls this saved schedule; this surface still presents its placement.
+     * `canTurnOn`: it is only off, so its Turn on stays.
+     */
+    readOnly?: Readonly<{ notice: string; canTurnOn?: true }>;
+    /** What is already saved beside a new trigger: a section of its own above the form, which keeps its title. */
+    savedSection?: Readonly<{ title: string; content: React.ReactNode }>;
+    /** Whose words a refused save uses: a Data View schedule's own. */
+    problemScope?: 'schedule';
+    /**
+     * The Home already saved this new schedule but it isn't running yet. The form gives way to the saved
+     * schedule, and submitting retries that one instead of saving another.
+     */
+    committedSchedule?: Readonly<{
+        schedule: AutomationScheduleTriggerInput['schedule'];
+        startsAt: number;
+        retry: () => Promise<void | false>;
+    }>;
+    /** What is being created is read once, at submit: an edit made while it saves would be lost, so the form is locked. */
+    lockWhileSubmitting?: boolean;
     /** A pushed host editor shares this shell and preserves the trigger draft underneath it. */
     pushedPage?: TriggerPopoverPushedPage;
     /** Reviewed legacy edit: opening never writes; the disclosure stays above the rows. */
@@ -175,6 +218,8 @@ type TriggerPopoverBaseProps = Readonly<{
     actionChoices?: ActionChoices;
     /** A new trigger's starting Then ("Add to a workflow…" starts on Run a workflow); defaults to Send a prompt. */
     initialThenKind?: TriggerThenKind;
+    /** A new trigger's starting prompt, for a Then that starts on Send a prompt. */
+    initialPrompt?: string;
     initialEventSeed?: PluginEventAutomationSetupSeed;
     /** Whether opening with `initialEventSeed` jumps straight into the pushed Event editor. Defaults to `Boolean(initialEventSeed)`. */
     autoOpenEventEditor?: boolean;
@@ -264,6 +309,7 @@ type TriggerPopoverWrite<Trigger> = Readonly<{
     target: ReturnType<typeof buildTriggerTarget>;
     inputs: Readonly<Record<string, JsonValue>>;
     observationOnly?: Readonly<{ kind: 'observationOnly' }>;
+    actionApproval?: ActionApproval;
 }>;
 
 export type TriggerPopoverProps = TriggerPopoverBaseProps & (
@@ -314,7 +360,7 @@ const styles = StyleSheet.create((theme) => ({
         width: '100%',
     },
     // The pushed page's Back keeps its own width at the page's leading edge, never a full-width bar.
-    back: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s12, alignItems: 'flex-start' },
+    back: { paddingTop: theme.space.s12, alignItems: 'flex-start' },
 }));
 
 
@@ -340,6 +386,7 @@ function whenDescription(kind: TriggerWhenValue['kind'], sessionScoped: boolean)
         case 'sessionIdle':
         case 'costThresholdReached':
         case 'sessionPrUpdated':
+        case 'turnCommitted':
         case 'turnTestsFailed':
         case 'planProposed':
         case 'prComment':
@@ -366,16 +413,20 @@ export function FieldSelect(props: Readonly<{
     search?: boolean;
     items: readonly DropdownMenuItem[];
     selectedId: string | null;
+    /** The stored value's name when no choice stands for it (a Then this form does not write). */
+    selectedLabel?: string;
     onSelect: (id: string) => void;
     onOpenChange?: (open: boolean) => void;
     stackField?: boolean;
-    /** The menu's line when it has no rows (a list still loading, or none to choose). */
-    emptyLabel?: string;
+    /** The menu's line when it has no rows. Null hides it while a footer explains the state. */
+    emptyLabel?: string | null;
+    footerNote?: DropdownMenuFooterNote;
+    footer?: React.ReactNode;
     /** An option that acts in place (a retry) and leaves the menu open on its result. */
     keepsOpen?: (id: string) => boolean;
     /** The stored value no longer resolves: the field wears the invalid border instead of looking chosen. */
     invalid?: boolean;
-    /** The choices are names somebody gave: their menu opens at a readable width, not at a narrow field's. */
+    /** The choices are longer than their narrow field (names somebody gave, a month's days): the menu opens at a readable width. */
     listsNames?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
@@ -408,11 +459,14 @@ export function FieldSelect(props: Readonly<{
             selectedId={props.selectedId}
             {...(props.keepsOpen === undefined ? {} : { closeOnSelect: false })}
             {...(props.emptyLabel === undefined ? {} : { emptyLabel: props.emptyLabel })}
+            {...(props.footerNote === undefined ? {} : { footerNote: props.footerNote })}
+            footer={props.footer}
             onSelect={scope === undefined ? select : id => { void commands.invoke('select', { id }); }}
             // A description wraps; a truncated consequence is no consequence.
             itemTrigger={{
                 title: props.title,
                 ...(props.subtitle === undefined ? {} : { subtitle: props.subtitle }),
+                ...(props.selectedLabel === undefined ? {} : { detailFormatter: selected => selected?.title ?? props.selectedLabel ?? null }),
                 ...(props.invalid ? { field: { invalid: true } } : {}),
                 itemProps: { subtitleLines: 0, accessoryLayout: props.stackField ? 'stacked' : accessoryLayout },
             }}
@@ -420,6 +474,16 @@ export function FieldSelect(props: Readonly<{
             {...(props.listsNames ? { matchTriggerWidth: false, maxWidthCap: STATED_FIELD_MENU_MIN_WIDTH_PX, popoverAnchorAlign: 'end' as const } : {})}
         />
     );
+}
+
+/** Steps this form does not write keep their name, and say what the form leaves out: the one step's condition, or how many there are. */
+function describeKeptThen(target: TriggerTargetV1): Readonly<{ selectedLabel: string; subtitle?: string }> {
+    const selectedLabel = describeTriggerSteps(target);
+    const blocks = target.kind === 'inline' ? target.definition.blocks : [];
+    const only = blocks.length === 1 ? blocks[0] : undefined;
+    if (target.kind === 'inline' && only && 'onlyWhen' in only && only.onlyWhen !== undefined) return { selectedLabel,
+        subtitle: t('workflows.page.inspector.onlyWhenSentence', { condition: formatWorkflowConditionSentence(target.definition, only.onlyWhen) }) };
+    return blocks.length > 1 ? { selectedLabel, subtitle: t('workflows.triggers.row.steps', { count: blocks.length }) } : { selectedLabel };
 }
 
 /**
@@ -448,6 +512,11 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         ? { ...when, timezone: props.recurringScheduleTimezone } : when;
     const contextualWhen = isNew ? seedContextualWhen(displayedWhen) : displayedWhen;
     function changeWhenKind(kind: SessionTriggerWhenKind): void {
+        const customized = props.changeWhen?.(kind, when);
+        if (customized !== undefined) {
+            setWhen(customized);
+            return;
+        }
         const next = carryPullRequestApprovalProfile(createDefaultWhen(kind, props.pullRequestLinks), when, savedWhen);
         if (isSessionLifecycleWhen(when) && isSessionLifecycleWhen(next)) {
             const startId = readWorkflowTriggerStartId(next);
@@ -465,7 +534,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const allowsObservationOnly = triggerScope === 'account' && props.showThen !== false;
     const observationOnly = allowsObservationOnly && when.kind === 'pluginEvent' ? when.observationOnly : undefined;
     const [draftThen, setThen] = React.useState<TriggerThenValue>(() => props.initial?.then
-        ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' }) : createDefaultThen(props.initialThenKind ?? 'sendPrompt')));
+        ?? (props.initialActionTargets?.[0] ? readTriggerThen(props.initialActionTargets[0], { kind: 'detached_run' })
+            : props.initialPrompt === undefined ? createDefaultThen(props.initialThenKind ?? 'sendPrompt') : { kind: 'sendPrompt', prompt: props.initialPrompt }));
+    const savedThen = React.useRef(draftThen).current;
     const fixedWorkflowRef = props.fixedWorkflow?.ref;
     const then = React.useMemo<TriggerThenValue>(() => fixedWorkflowRef !== undefined
         && (draftThen.kind !== 'runWorkflow' || draftThen.ref !== fixedWorkflowRef)
@@ -482,8 +553,15 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const workflow = useTriggerWorkflowDefinition(!observationOnly && then.kind === 'runWorkflow' ? then.ref : null,
         props.libraryWorkflowsAvailable !== false, props.accountLifetime);
     const inlineDefinition = props.showThen !== false && !observationOnly && then.kind === 'kept' && then.target.kind === 'inline' ? then.target.definition : null;
+    const trigger = React.useMemo(() => props.manual || props.creatingSession || contextualWhen === null ? null
+        : buildTriggerDefinition({ when: contextualWhen, enabled, sessionId: props.sessionId }), [props.manual, props.creatingSession, props.sessionId, contextualWhen, enabled]);
+    const initialTrigger = React.useMemo(() => props.creatingSession ? buildInitialTriggerDefinition({ when, enabled }) : null,
+        [props.creatingSession, when, enabled]);
+    const displayedTrigger = props.creatingSession ? initialTrigger : trigger;
+    const schedule = displayedTrigger?.kind === 'schedule' ? displayedTrigger.schedule : undefined;
     const inputFields = React.useMemo(() => projectSessionTriggerWorkflowInputFields({
         when,
+        schedules: schedule === undefined ? undefined : [schedule],
         inputs: inlineDefinition?.inputs ?? workflow.definition?.inputs ?? [],
         definition: inlineDefinition ?? workflow.definition ?? undefined,
         values: then.kind === 'runWorkflow' || then.kind === 'kept' ? then.inputs : {},
@@ -493,7 +571,7 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         } } : {}),
         deferOriginSessionDefault: props.creatingSession === true,
         manual: props.manual,
-    }), [when, inlineDefinition, workflow.definition, then, rawInputText, props.sessionId, props.creatingSession, props.manual, originServerId]);
+    }), [when, schedule, inlineDefinition, workflow.definition, then, rawInputText, props.sessionId, props.creatingSession, props.manual, originServerId]);
     const changeThen = (next: TriggerThenValue) => {
         if (next.kind !== then.kind || (next.kind === 'runWorkflow' && then.kind === 'runWorkflow' && next.ref !== then.ref)) {
             setRawInputText({});
@@ -504,11 +582,6 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             ? { ...next, input: { ...actionDefault.input, ...next.input } } : next);
     };
 
-    const trigger = React.useMemo(() => props.manual || props.creatingSession || contextualWhen === null ? null
-        : buildTriggerDefinition({ when: contextualWhen, enabled, sessionId: props.sessionId }), [props.manual, props.creatingSession, props.sessionId, contextualWhen, enabled]);
-    const initialTrigger = React.useMemo(() => props.creatingSession ? buildInitialTriggerDefinition({ when, enabled }) : null,
-        [props.creatingSession, when, enabled]);
-    const displayedTrigger = props.creatingSession ? initialTrigger : trigger;
     const sessionScoped = triggerScope === 'session';
     const showThen = props.showThen ?? true;
     const needsTarget = showThen && !observationOnly;
@@ -536,6 +609,24 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         }
         : null;
     const target = needsTarget ? buildTriggerTarget(then, triggerScope) : null;
+    const [approvalDraft, setApprovalDraft] = React.useState<'ask' | ScheduledActionOperands>();
+    const scheduledApproval = props.scheduledActionApproval;
+    const actionId = scheduledApproval && !props.manual && needsTarget && when.kind === 'schedule' && then.kind === 'doAction'
+        ? ActionIdSchema.safeParse(then.actionId) : null;
+    const approvalOperands = scheduledApproval && then.kind === 'doAction' && actionId?.success
+        && isAgentInitiatedApprovalRequiredByDefault(actionId.data)
+        ? { then, project: scheduledApproval.project } : null;
+    const matchesOperands = (basis: ScheduledActionOperands) => approvalOperands !== null
+        && sameStrictJsonValue(approvalOperands.then, basis.then) && sameStrictJsonValue(approvalOperands.project, basis.project);
+    const savedApproval = scheduledApproval?.saved;
+    const editedServiceJob = savedApproval?.askOnEdit === true && !matchesOperands(savedApproval);
+    const requiresExactApproval = scheduledApproval?.askByDefault === true || savedApproval?.askOnEdit === true;
+    const defaultApproval = scheduledApproval?.askByDefault || editedServiceJob ? 'ask' : savedApproval?.approval ?? 'automatic';
+    const approval = approvalDraft === undefined ? defaultApproval
+        : approvalDraft === 'ask' || requiresExactApproval && !matchesOperands(approvalDraft) ? 'ask' : 'automatic';
+    // Leave the owner's implicit consent alone unless the person chooses a different mode.
+    const actionApproval = approvalOperands !== null && (scheduledApproval?.askByDefault || editedServiceJob
+        || approval !== (savedApproval?.approval ?? 'automatic')) ? approval : undefined;
     const runDefinition = target?.kind === 'inline' ? target.definition : workflow.definition;
     const approvalHost = React.useMemo(() => ({ definition: runDefinition, triggerSet: props.triggerSet }),
         [runDefinition, props.triggerSet]);
@@ -547,7 +638,9 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     // Saved forms may omit the private definition. Retain their When until the user
     // changes it; only a changed When needs to build a replacement definition.
     const whenUnchanged = when === savedWhen;
-    const complete = !props.readOnly && !refused && props.pushedPage === undefined && (whenUnchanged || props.manual || displayedTrigger !== null) && (!needsTarget || (target !== null && !promptDestination.deleted)) && unavailableWhen === undefined
+    const committedSchedule = props.committedSchedule;
+    const locked = props.lockWhileSubmitting === true && pending && !committedSchedule;
+    const complete = committedSchedule !== undefined || !props.readOnly && !refused && props.pushedPage === undefined && (whenUnchanged || props.manual || displayedTrigger !== null) && (!needsTarget || (target !== null && !promptDestination.deleted)) && unavailableWhen === undefined
         && (observationOnly || props.hostComplete !== false) && (!needsTarget || then.kind !== 'runWorkflow'
             || (workflow.status === 'ready' && !inputFields.some((field) => field.blocking)))
         && (inlineDefinition === null || !inputFields.some((field) => field.blocking));
@@ -564,12 +657,13 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         setFailure(null);
         return operation()
             .then((result) => { if (close && result !== false) props.onRequestClose(); })
-            .catch((error: unknown) => setFailure(resolveWorkflowProblemPresentation(error)))
+            .catch((error: unknown) => setFailure(resolveWorkflowProblemPresentation(error, props.problemScope)))
             .finally(() => setPending(false));
     }, [pending, props]);
 
     const submit = (context?: ActionExecutorContext) => {
         if (!complete) return;
+        if (committedSchedule) return run(committedSchedule.retry);
         if (observationOnly && whenUnchanged) {
             props.onRequestClose();
             return;
@@ -583,7 +677,10 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             : submittedInitialTrigger?.kind === 'schedule' ? submittedInitialTrigger.schedule : null;
         const submittedWhen = submittedSchedule?.kind === 'once' ? readScheduleWhen(submittedSchedule) : contextualWhen ?? when;
         if (submittedWhen !== when && (!props.recurringScheduleTimezone || submittedSchedule?.kind === 'once')) setWhen(submittedWhen);
-        const inputs = observationOnly ? {} : then.kind === 'runWorkflow' || inlineDefinition !== null ? buildSessionTriggerWorkflowInputs({ when,
+        const preserveInputs = props.preserveUneditedWorkflowInputs && draftThen === savedThen
+            && Object.keys(rawInputText).length === 0;
+        const inputs = observationOnly ? {} : preserveInputs && then.kind === 'runWorkflow' ? then.inputs
+            : then.kind === 'runWorkflow' || inlineDefinition !== null ? buildSessionTriggerWorkflowInputs({ when,
             fields: inputFields, declarations: inlineDefinition?.inputs ?? workflow.definition?.inputs ?? [],
             retainedInputs: then.kind === 'runWorkflow' || then.kind === 'kept' ? then.inputs : {} })
             : then.kind === 'kept' ? then.inputs : {};
@@ -591,13 +688,19 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
         const value = { when: submittedWhen, then: submittedThen, enabled };
         return run(() => props.creatingSession
             ? props.onSubmit(value, { trigger: submittedInitialTrigger, target, inputs }, context)
-            : props.onSubmit(value, { trigger: submittedTrigger, target, inputs, ...(observationOnly ? { observationOnly } : {}) }, context));
+            : props.onSubmit(value, { trigger: submittedTrigger, target, inputs,
+                ...(observationOnly ? { observationOnly } : {}),
+                ...(actionApproval === undefined ? {} : { actionApproval }),
+            }, context));
     };
     const scheduleUnchanged = when.kind === 'schedule' && savedWhen?.kind === 'schedule'
         && when.expression === savedWhen.expression && when.timezone === savedWhen.timezone && when.everyMs === savedWhen.everyMs
         && when.once?.scheduledAt === savedWhen.once?.scheduledAt && when.once?.date === savedWhen.once?.date
         && when.once?.time === savedWhen.once?.time && when.once?.relative === savedWhen.once?.relative;
-    const preview = useProposedScheduleOccurrence(enabled && !scheduleUnchanged && props.pushedPage === undefined
+    // A monthly rule names its next dates, so a saved one is read too.
+    const namesDates = when.kind === 'schedule' && when.schedule?.repeat === 'monthlyWeekday';
+    // A refused trigger has no schedule to edit, so there is no occurrence to promise.
+    const preview = useProposedScheduleOccurrence(enabled && !committedSchedule && props.submitRefusal === undefined && (!scheduleUnchanged || namesDates) && props.pushedPage === undefined
         && displayedTrigger?.kind === 'schedule' ? displayedTrigger.schedule : null, props.accountLifetime);
     const nextRunAt = enabled && scheduleUnchanged ? props.savedNextRunAt ?? null
         : preview?.status === 'ready' ? preview.nextRunAt : null;
@@ -606,13 +709,16 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
     const scheduleError = preview?.status === 'invalid_schedule' ? t('workflows.triggers.popover.invalidSchedule') : null;
     const cronError = displayedWhen.kind === 'schedule' && displayedWhen.schedule === null
         && displayedTrigger?.kind === 'schedule' && displayedTrigger.schedule.kind === 'cron' ? scheduleError : null;
-    const previewSubtitle = preview?.status === 'failed' ? preview.message
+    // A monthly schedule's own row says why its dates are missing.
+    const previewSubtitle = preview?.status === 'failed' ? namesDates ? null : preview.message
         : preview?.status === 'loading' ? t('common.loading') : cronError === null ? scheduleError : null;
-    const subtitle = nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
+    // A saved schedule that isn't running has no occurrence to promise; its rows name its start time.
+    const subtitle = committedSchedule ? undefined : nextRunAt === null ? previewSubtitle ?? props.subtitle : t('workflows.triggers.popover.nextOccurrence', {
         time: formatNextScheduledRunTime(nextRunAt, enabled, nowMs, scheduleUnchanged ? presentScheduleHold(props.savedScheduleHold, nextRunAt, nowMs) : null),
     });
     const failureMessage = props.submitRefusal ?? (failure === null ? null : failure.code === 'legacy_conversion_unsupported'
-        ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
+        // The saved schedule's own notice says what happened; only the reason is new.
+        || committedSchedule ? failure.message : `${t('workflows.triggers.section.saveFailed')} ${refusedPreset
             ? t('workflows.triggers.custody.refusals.presetManagedByOtherMemberNamed', { preset: refusedPreset.name }) : failure.message}`);
     const commandScope = props.currentUiContextCommandScope;
     const commands = useCurrentUiContextLocalCommands(commandScope === undefined ? [] : [{
@@ -653,8 +759,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
             open
             phonePresentation="sheet"
             sheetHeaderAction={!isNew && !eventEditing && !props.pushedPage && failureMessage === null ? completion : undefined}
-            sheetSubtitle={eventEditing || props.pushedPage ? undefined : unavailableWhen ?? subtitle}
-            accessibilityLabel={props.pushedPage?.title ?? (eventEditing ? t('workflows.triggers.popover.configureEvent') : title)}
+            sheetSubtitle={eventEditing || props.pushedPage || props.savedSection ? undefined : unavailableWhen ?? subtitle}
+            accessibilityLabel={props.pushedPage?.title ?? (eventEditing ? t('workflows.triggers.popover.configureEvent') : props.savedSection?.title ?? title)}
             anchorRef={props.anchorRef}
             boundaryRef={props.boundaryRef}
             maxWidthCap={TRIGGER_POPOVER_WIDTH}
@@ -687,19 +793,19 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                 // The floating theme surface every popover shares (DESIGN.md floating glass).
                 <FloatingOverlay maxHeight={maxHeight} scrollEnabled edgeFades={TRIGGER_POPOVER_EDGE_FADES} surfaceChrome="theme" arrow={placement ? { placement } : false} footer={<RoundButtonSizeScope size="small" presentation="uniform"><View style={styles.foot}>
                             {failureMessage === null ? null : <Text testID={`${props.testID}-failure`} accessibilityLiveRegion="polite" style={styles.failure}>{failureMessage}</Text>}
-                            {!isNew && failureMessage !== null ? completion : null}
+                            {!isNew && failureMessage !== null && props.submitRefusal === undefined ? completion : null}
                             {isNew ? (
                                 <>
                                     <RoundButton size="small" display="inverted"
                                         testID={`${props.testID}-cancel`}
-                                        title={t('workflows.triggers.popover.cancel')}
+                                        title={t(committedSchedule ? 'common.close' : 'workflows.triggers.popover.cancel')}
                                         onPress={props.onRequestClose}
                                     />
                                     <View style={styles.footEnd}>
                                         <RoundButton
                                             testID={`${props.testID}-submit`}
                                             size="small"
-                                            title={props.submitLabel ?? t('workflows.triggers.popover.addTrigger')}
+                                            title={committedSchedule ? t('common.retry') : props.submitLabel ?? t('workflows.triggers.popover.addTrigger')}
                                             disabled={!complete}
                                             loading={pending}
                                             onPress={handleSubmit}
@@ -708,12 +814,14 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                 </>
                             ) : (
                                 <>
+                                    {props.onOpenFile ? <RoundButton size="small" display="secondary" testID={`${props.testID}-open-file`}
+                                        title={t('workflows.triggers.row.openFile')} onPress={props.onOpenFile} /> : null}
                                     {props.onHistory ? <RoundButton size="small" display="inverted" testID={`${props.testID}-history`}
                                         title={t("workflows.destination.history.title")} onPress={props.onHistory} /> : null}
                                     {props.onRunNow ? <RoundButton size="small" display="secondary" testID={`${props.testID}-run-now`}
                                         title={t('workflows.editor.runNow')} disabled={pending || props.onToggleEnabled?.enabled === false}
                                         onPress={() => run(props.onRunNow!, false)} /> : null}
-                                    {props.onToggleEnabled && (!props.readOnly || props.onToggleEnabled.enabled) ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
+                                    {props.onToggleEnabled && (!props.readOnly || props.readOnly.canTurnOn || props.onToggleEnabled.enabled) ? <RoundButton size="small" display="inverted" testID={`${props.testID}-toggle`}
                                         title={t(props.onToggleEnabled.enabled ? 'workflows.triggers.popover.turnOff' : 'workflows.triggers.popover.turnOn')}
                                         disabled={pending} onPress={props.onToggleEnabled.onPress} /> : null}
                                     {props.onDelete ? (
@@ -732,22 +840,36 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                             )}
                         </View></RoundButtonSizeScope>}>
                     <ListPresentationProvider value="page" pageInsets="contained">
-                    <View testID={props.testID} style={styles.surface}>
+                    <View testID={props.testID} style={styles.surface} pointerEvents={locked ? 'none' : undefined}
+                        {...(Platform.OS === 'web' && locked ? { inert: true } : {})}>
                         {/* The popover is a configuration page (07 §3 Sections): its title is the
                             summary, its description the next occurrence, and Done is its one primary,
                             beside the title (lab T1). */}
                         {/* The popover is the surface: its rows sit on it directly, with no card inside it (lab T1). */}
                         {/* Done stays on the title line beside the next occurrence (lab T1), never dropped beneath it. */}
+                        {/* A phone sheet's header names its first section: the saved ones, or else the form. */}
+                        {props.savedSection ? <ItemGroup testID={`${props.testID}-saved`} header={presentation === 'sheet' ? 'none' : 'section'} surface="none"
+                            title={presentation === 'sheet' ? undefined : props.savedSection.title}>{props.savedSection.content}</ItemGroup> : null}
                         <ItemGroup
-                            header={presentation === 'sheet' ? 'none' : 'section'}
+                            header={presentation === 'sheet' && !props.savedSection ? 'none' : 'section'}
                             surface="none"
-                            title={presentation === 'sheet' ? undefined : title}
+                            title={presentation === 'sheet' && !props.savedSection ? undefined : title}
                             {...(unavailableWhen !== undefined ? { description: unavailableWhen }
                                 : subtitle === undefined ? {} : { description: subtitle })}
                             {...(isNew || presentation === 'sheet' || failureMessage !== null ? {} : { action: completion, actionLayout: 'trailing' as const })}
                         >
                             {props.submitNotice ? <Item mode="info" title={props.submitNotice} titleLines={0} showChevron={false} /> : null}
-                            {props.readOnly ? <>
+                            {committedSchedule ? <>
+                                <Item testID={`${props.testID}-committed`} mode="info" title={t('workflows.triggers.hosted.scheduleSavedNotRunning')} titleLines={0} showChevron={false} />
+                                <Item testID={`${props.testID}-committed-schedule`} mode="info" title={t('workflows.triggers.popover.when')}
+                                    subtitle={committedSchedule.schedule.kind === 'cron' ? committedSchedule.schedule.timezone ?? undefined : undefined}
+                                    detail={formatTriggerSummary({ kind: 'schedule', schedule: committedSchedule.schedule })} wrapDetail showChevron={false} />
+                                {/* A one-time schedule's When row already is its start time. */}
+                                {committedSchedule.schedule.kind === 'once' ? null : <Item testID={`${props.testID}-committed-start`} mode="info"
+                                    title={t('settingsNotifications.quietHours.startTime')}
+                                    detail={formatOnceScheduleInstant(committedSchedule.startsAt)} wrapDetail showChevron={false} />}
+                                {typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
+                            </> : props.readOnly ? <>
                                 <Item testID={`${props.testID}-read-only`} mode="info" title={props.readOnly.notice} titleLines={0} showChevron={false} />
                                 {typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}
                             </> : props.submitRefusal === undefined ? <>
@@ -779,13 +901,16 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     if (kind !== undefined) changeWhenKind(kind);
                                 }}
                             />}
-                            {displayedTrigger?.kind === 'sessionLifecycle' && displayedTrigger.policy.kind === 'currentTurn' ? <Item
-                                testID={`${props.testID}-current-turn`}
+                            {displayedTrigger?.kind === 'sessionLifecycle'
+                                && (displayedTrigger.policy.kind === 'currentTurn' || displayedTrigger.policy.kind === 'firstMatch') ? <Item
+                                testID={`${props.testID}-${displayedTrigger.policy.kind === 'currentTurn' ? 'current-turn' : 'next-time'}`}
                                 mode="info" title={t('workflows.triggers.card.howOften')}
-                                detail={t('workflows.triggers.card.howOftenKind.thisTurn')} showChevron={false} /> : null}
+                                detail={t(displayedTrigger.policy.kind === 'currentTurn'
+                                    ? 'workflows.triggers.card.howOftenKind.thisTurn' : 'workflows.triggers.card.howOftenKind.nextTime')}
+                                showChevron={false} /> : null}
                             {!props.manual && displayedWhen.kind === 'schedule' ? <ScheduleRows testID={props.testID}
-                                currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError}
-                                recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined}
+                                currentUiContextCommandScope={commandScope} when={displayedWhen} cronError={cronError} preview={preview}
+                                recurringTimezoneFixed={props.recurringScheduleTimezone !== undefined} recurringOnly={props.recurringOnly}
                                 onChange={next => setWhen(next.kind === 'schedule' && next.once === undefined && when.kind === 'schedule'
                                     && props.recurringScheduleTimezone ? { ...next, timezone: when.timezone } : next)} /> : null}
                             {!props.manual && isSessionLifecycleWhen(when) ? <Item
@@ -821,7 +946,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         <FieldSelect
                                             testID={`${props.testID}-then`}
                                             title={t('workflows.triggers.then.label')}
-                                            {...(then.kind === 'sendPrompt' && sessionScoped ? { subtitle: t('workflows.triggers.then.sendPromptDescription') } : {})}
+                                            {...(then.kind === 'sendPrompt' && sessionScoped ? { subtitle: t('workflows.triggers.then.sendPromptDescription') }
+                                                : then.kind === 'kept' ? describeKeptThen(then.target) : {})}
                                             items={thenItems}
                                             selectedId={then.kind === 'kept' ? null : then.kind}
                                             onSelect={(id) => {
@@ -846,11 +972,13 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                         sendToOptions={notifyChannels.result?.kind === 'failed' ? EMPTY_SEND_TO_OPTIONS : notifyChannels.result?.options ?? EMPTY_SEND_TO_OPTIONS}
                                         sendToFailure={sendToFailure}
                                         scope={triggerScope}
+                                        accountScope={props.accountLifetime === null ? null : props.accountLifetime?.scope}
                                         machineId={props.machineId ?? null}
                                         sessionPlacement={props.sessionPlacement}
                                         serverId={props.serverId ?? null}
                                         directory={props.directory ?? null}
                                         workflowFields={inputFields}
+                                        nextRunAt={nextRunAt}
                                         rawInputText={rawInputText}
                                         onChangeInputText={(name, text) => setRawInputText((current) => ({ ...current, [name]: text }))}
                                         onChangeInputValue={(name, value) => {
@@ -887,8 +1015,14 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     ) : null}
                                 </>
                             ) : null}
-                            {/* Outside events name their own approval profile above; every other start is the person's yes for the steps. */}
-                            {props.manual || observationOnly || then.kind === 'sendPrompt'
+                            {approvalOperands !== null ? <SegmentedChoiceItem<ActionApproval>
+                                title={t('inbox.approvals')} testIDPrefix="scheduled-action-approval" value={approval}
+                                onChange={choice => setApprovalDraft(choice === 'ask' ? 'ask' : approvalOperands)}
+                                options={[
+                                    { id: 'ask', label: t('settingsApiTokens.grant.deployApproval.ask') },
+                                    { id: 'automatic', label: t('settingsApiTokens.grant.deployApproval.automatic') },
+                                ]} />
+                                : props.manual || observationOnly || then.kind === 'sendPrompt'
                                 || when.kind === 'pluginEvent' || when.kind === 'prComment' || when.kind === 'ciFailed' ? null
                                 : <Item testID={`${props.testID}-steps-dont-ask`} mode="info" title={t('workflows.triggers.popover.stepsDontAsk')}
                                     titleLines={0} showChevron={false} />}
@@ -945,12 +1079,29 @@ function TriggerSheetPushedPage(props: Readonly<{
     return null;
 }
 
+/** Repeat's six choices in one row beside the label (lab agents-at-work, story 4). */
+const REPEATS_BESIDE_WIDTH = 436;
+
+/** The fields that stand beside their labels share one width; a longer value widens its own. */
+const BESIDE_FIELD_STYLE = { minWidth: 174, maxWidth: '100%' } as const;
+
+/** A short choice beside its label on every screen, a phone too. */
+export function BesideSelect(props: Readonly<Pick<React.ComponentProps<typeof ValueFieldSelect>, 'testID' | 'items' | 'selectedId' | 'onSelect'> & { title: string }>) {
+    return <Item title={props.title} showChevron={false} accessoryLayout="inline" accessoryMaxWidth="row"
+        rightElement={<View style={BESIDE_FIELD_STYLE}><ValueFieldSelect fill testID={props.testID} label={props.title} items={props.items}
+            selectedId={props.selectedId} onSelect={props.onSelect} /></View>} />;
+}
+
 /** Repeat · Day · At, or the expression a schedule was written with when it is not a simple one. */
 export function ScheduleRows(props: Readonly<{
     currentUiContextCommandScope?: string;
     recurringTimezoneFixed?: boolean;
     recurringOnly?: boolean;
     cronError?: string | null;
+    /** The host's own read of this draft's next occurrences; without one a monthly schedule reads its dates here. */
+    preview?: ReturnType<typeof useProposedScheduleOccurrence>;
+    /** Every field stands beside its label, Repeats too; a phone then draws Repeats as one select. */
+    fieldsBeside?: true;
     testID: string;
     when: Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
     onChange: (next: TriggerWhenValue) => void;
@@ -960,16 +1111,20 @@ export function ScheduleRows(props: Readonly<{
     const { when } = props;
     const triggerFieldLayout = useTriggerFieldLayout();
     const stackField = props.pairedField !== undefined;
-    const accessoryLayout = stackField ? 'stacked' : triggerFieldLayout;
+    const accessoryLayout = stackField ? 'stacked' : props.fieldsBeside ? 'inline' : triggerFieldLayout;
     const schedule = when.schedule;
     const commands = useTriggerScheduleCommands(props);
-    const repeatField = stackField || commands.useRepeatSelect ? <FieldSelect
+    const nextDates = useScheduleNextDates(when, props.preview);
+    const repeatField = props.fieldsBeside && (commands.useRepeatSelect || triggerFieldLayout === 'stacked') ? <BesideSelect
+        testID={`${props.testID}-repeat`} title={t('workflows.triggers.popover.repeat')}
+        items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
+        selectedId={commands.repeatValue} onSelect={commands.changeRepeat} /> : stackField || commands.useRepeatSelect ? <FieldSelect
         testID={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')}
         stackField={stackField}
         items={commands.repeatOptions.map(option => ({ id: option.id, title: option.label }))}
         selectedId={commands.repeatValue} onSelect={commands.changeRepeat} /> : <SegmentedChoiceItem
-        accessoryLayout="stacked" labelSize="field" testIDPrefix={`${props.testID}-repeat`}
+        {...(props.fieldsBeside ? { besideWidth: REPEATS_BESIDE_WIDTH } : { accessoryLayout: 'stacked' as const, labelSize: 'field' as const })} testIDPrefix={`${props.testID}-repeat`}
         title={t('workflows.triggers.popover.repeat')} value={commands.repeatValue}
         onChange={commands.changeRepeat} options={commands.repeatOptions} />;
     const repeatRow = props.pairedField === undefined ? repeatField
@@ -991,17 +1146,19 @@ export function ScheduleRows(props: Readonly<{
         </>;
     }
     const timezoneRow = when.everyMs !== undefined ? null : <Item title={t('workflows.triggers.popover.timezone')} showChevron={false}
-        accessoryLayout={accessoryLayout}
+        accessoryLayout={accessoryLayout} {...(props.fieldsBeside ? { accessoryMaxWidth: 'row' as const } : {})}
         {...(props.recurringTimezoneFixed ? { detail: commands.timezone } : {
-            rightElement: <ScheduleTimeZoneField testID={`${props.testID}-timezone`}
-                value={commands.timezone} onChange={commands.changeTimezone} />,
+            rightElement: props.fieldsBeside
+                ? <View style={BESIDE_FIELD_STYLE}><ScheduleTimeZoneField testID={`${props.testID}-timezone`} fill value={commands.timezone} onChange={commands.changeTimezone} /></View>
+                : <ScheduleTimeZoneField testID={`${props.testID}-timezone`} value={commands.timezone} onChange={commands.changeTimezone} />,
         })} />;
+    const UnitSelect = props.fieldsBeside ? BesideSelect : FieldSelect;
     if (commands.interval !== null) {
         return <>{repeatRow}
             <FieldValueItem accessoryLayout={accessoryLayout} testID={`${props.testID}-period`}
                 title={t('workflows.triggers.popover.interval.period')} kind="integer"
                 value={commands.interval.amount} onCommit={commands.commitIntervalAmount} />
-            <FieldSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')} stackField={stackField}
+            <UnitSelect testID={`${props.testID}-unit`} title={t('workflows.triggers.popover.interval.unit')} {...(props.fieldsBeside ? {} : { stackField })}
                 selectedId={commands.interval.unit} items={commands.interval.units} onSelect={commands.changeIntervalUnit} />
             {timezoneRow}
         </>;
@@ -1011,12 +1168,13 @@ export function ScheduleRows(props: Readonly<{
             accessoryLayout={accessoryLayout} testID={`${props.testID}-expression`}
             title={t('workflows.triggers.popover.expression')}
             value={when.expression} monospace autoCapitalize="none" error={props.cronError}
-            onCommit={commands.commitExpression} />{timezoneRow}</>;
+            readDraftRef={commands.expressionDraftRef} onCommit={commands.commitExpression} />{timezoneRow}</>;
     }
     return (
         <>
             {repeatRow}
-            {commands.weekday !== null ? (
+            {commands.weekday === null ? null : props.fieldsBeside ? <BesideSelect testID={`${props.testID}-day`} title={t('workflows.triggers.popover.day')}
+                items={commands.weekday.options} selectedId={commands.weekday.value} onSelect={commands.weekday.change} /> : (
                 <FieldSelect
                     currentUiContextCommandScope={props.currentUiContextCommandScope === undefined ? undefined : `${props.currentUiContextCommandScope}-day`}
                     testID={`${props.testID}-day`}
@@ -1025,8 +1183,9 @@ export function ScheduleRows(props: Readonly<{
                     items={commands.weekday.options}
                     selectedId={commands.weekday.value}
                     onSelect={commands.weekday.change}
+                    listsNames={accessoryLayout !== 'stacked' && schedule.repeat === 'monthlyWeekday'}
                 />
-            ) : null}
+            )}
             <FieldValueItem
                 // A clock is a short value: beside its label, beneath it only on a phone.
                 accessoryLayout={accessoryLayout === 'stacked' ? 'stacked' : 'inline'}
@@ -1037,6 +1196,8 @@ export function ScheduleRows(props: Readonly<{
                 onCommit={commands.commitTime}
             />
             {timezoneRow}
+            {nextDates !== null ? <Item testID={`${props.testID}-next-dates`} mode="info" title={t('workflows.triggers.popover.nextDates')}
+                {...(nextDates.failed ? { subtitle: nextDates.text, subtitleLines: 0 } : { detail: nextDates.text, wrapDetail: true })} showChevron={false} /> : null}
         </>
     );
 }
@@ -1059,11 +1220,14 @@ export function ThenRows(props: Readonly<{
     sendToOptions: readonly SendToOption[] | null;
     sendToFailure: SendToFailure | null;
     scope: 'session' | 'account';
+    accountScope?: ServerAccountScope | null;
     machineId: string | null;
     sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     serverId: string | null;
     directory: string | null;
     workflowFields: readonly WorkflowRunInputFieldState[];
+    /** The next date this schedule falls on, as its Home computed it. */
+    nextRunAt?: number | null;
     rawInputText: Readonly<Record<string, string>>;
     onChangeInputText: (name: string, text: string) => void;
     onChangeInputValue: (name: string, value: JsonValue | undefined) => void;
@@ -1087,7 +1251,7 @@ export function ThenRows(props: Readonly<{
                     {props.scope === 'account' && then.runsIn?.kind !== 'session' ? (
                         <PromptAgentRows testID={props.testID} then={then} onChange={props.onChange}
                             machineId={props.machineId} sessionPlacement={props.sessionPlacement}
-                            serverId={props.serverId} directory={props.directory} />
+                            serverId={props.serverId} accountScope={props.accountScope} directory={props.directory} />
                     ) : null}
                     <Item
                         title={t('workflows.triggers.then.promptLabel')}
@@ -1167,7 +1331,7 @@ export function ThenRows(props: Readonly<{
                         />
                     )}
                     <React.Suspense fallback={null}>
-                        <LazyWorkflowRunInputs fields={props.workflowFields} values={then.inputs} rawTextValues={props.rawInputText}
+                        <LazyWorkflowRunInputs fields={props.workflowFields} nextRunAt={props.nextRunAt} values={then.inputs} rawTextValues={props.rawInputText}
                             optionsConsumer={then.ref === null ? undefined : { kind: 'workflow', workflow: then.ref }}
                             onChangeText={props.onChangeInputText} onChangeValue={props.onChangeInputValue}
                             pending={props.pending} machineId={props.machineId} serverId={props.serverId}
@@ -1177,7 +1341,7 @@ export function ThenRows(props: Readonly<{
             );
         case 'kept':
             return then.target.kind !== 'inline' ? null : <React.Suspense fallback={null}>
-                <LazyWorkflowRunInputs fields={props.workflowFields}
+                <LazyWorkflowRunInputs fields={props.workflowFields} nextRunAt={props.nextRunAt}
                     values={then.inputs} rawTextValues={props.rawInputText} onChangeText={props.onChangeInputText}
                     onChangeValue={props.onChangeInputValue} pending={props.pending} machineId={props.machineId}
                     serverId={props.serverId} prefix={`${props.testID}-input`} />
@@ -1193,6 +1357,7 @@ export function PromptAgentRows(props: Readonly<{
     machineId: string | null;
     sessionPlacement?: WorkflowRunsOnTargetV1['sessionPlacement'];
     serverId: string | null;
+    accountScope?: ServerAccountScope | null;
     directory: string | null;
 }>) {
     const activeScope = useActiveServerAccountScope();
@@ -1213,11 +1378,16 @@ export function PromptAgentRows(props: Readonly<{
         if (values.agentTarget != null || retainedEngine !== undefined || defaultAgentTarget == null) return;
         props.onChange({ ...props.then, selection: { ...props.then.selection, agentTarget: defaultAgentTarget } });
     }, [values.agentTarget, retainedEngine, defaultAgentTarget, props.then, props.onChange]);
-    return <SessionAuthoringControls presentation="fields" fields={['agentTarget', 'connectedServices']} values={values}
-        facts={facts} testIDPrefix={`${props.testID}-agent`}
-        onChangeFields={(fields) => props.onChange({ ...props.then, selection: { ...props.then.selection, ...fields } })}
-        onChangeField={(field, value) => props.onChange({ ...props.then,
-            selection: { ...props.then.selection, [field]: value } })} />;
+    return (
+        <>
+            <SessionAuthoringControls presentation="fields" fields={['agentTarget', 'connectedServices']} values={values}
+                facts={facts} testIDPrefix={`${props.testID}-agent`}
+                onChangeFields={(fields) => props.onChange({ ...props.then, selection: { ...props.then.selection, ...fields } })}
+                onChangeField={(field, value) => props.onChange({ ...props.then,
+                    selection: { ...props.then.selection, [field]: value } })} />
+            <MissingRegistryAgentNotice backendTarget={values.agentTarget} serverId={serverId} scope={props.accountScope} />
+        </>
+    );
 }
 
 const RUNS_IN_KINDS = ['newSession', 'session', 'backgroundRun'] as const;
@@ -1287,7 +1457,7 @@ function RunsInRows(props: Readonly<{
                     onOpenChange={setSessionOpen}
                     title={t('workflows.triggers.then.session')}
                     listsNames
-                    items={[...sessionMenu.leadingItems, ...(stored === null ? [] : [stored]),
+                    items={[...(sessionMenu.retryItem ? [sessionMenu.retryItem] : []), ...(stored === null ? [] : [stored]),
                         ...existingSessions.map((option) => ({ id: option.sessionId, title: option.label, ...workflowSessionOptionRow(option) }))]}
                     {...(sessionMenu.emptyLabel === undefined ? {} : { emptyLabel: sessionMenu.emptyLabel })}
                     selectedId={props.runsIn.sessionId}

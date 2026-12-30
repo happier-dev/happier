@@ -19,7 +19,7 @@ function toLocalDateKey(timestamp: number): string {
 }
 
 /** Whole local calendar days between a timestamp and now: the one day boundary groups and their rows share. */
-function countCalendarDaysAgo(timestamp: number, nowMs: number): number {
+export function countCalendarDaysAgo(timestamp: number, nowMs: number): number {
     const groupDate = new Date(timestamp);
     const sessionDateOnly = new Date(groupDate.getFullYear(), groupDate.getMonth(), groupDate.getDate());
     const now = new Date(nowMs);
@@ -44,6 +44,11 @@ function dateGroupTitle(diffDays: number): string {
 export function formatDayGroupedAgeShort(timestamp: number, nowMs: number): string {
     const diffDays = countCalendarDaysAgo(timestamp, nowMs);
     return diffDays <= 0 ? formatRelativeTimeShort(timestamp, nowMs) : t('time.daysAgoShort', { count: diffDays });
+}
+
+/** The calendar day alone, in the words its group's title uses: "Today", "Yesterday", "6 days ago". */
+export function formatCalendarDayAge(timestamp: number, nowMs: number): string {
+    return dateGroupTitle(countCalendarDaysAgo(timestamp, nowMs));
 }
 
 /** A full row age uses the same day as its group, keeping minute and hour precision for today. */

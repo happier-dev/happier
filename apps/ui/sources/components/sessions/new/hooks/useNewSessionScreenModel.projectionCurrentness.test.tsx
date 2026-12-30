@@ -362,7 +362,7 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionCapabilitiesPrefetch', () 
 }));
 
 vi.mock('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist', () => ({
-    useNewSessionDraftAutoPersist: () => {},
+    useNewSessionDraftAutoPersist: () => ({ armDebouncedPersist: () => {}, flushPendingDraft: () => {} }),
 }));
 
 vi.mock('@/utils/system/fireAndForget', () => ({

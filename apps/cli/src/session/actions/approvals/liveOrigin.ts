@@ -12,6 +12,7 @@ import { decideApprovalRequestTransition } from '@happier-dev/protocol/approvals
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { createUserScopedSocketConnection } from '@/api/session/sockets';
 import { resolveSessionControlSocketConnectTimeoutMs, resolveSessionControlSocketAckTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type LiveRequest = ApprovalRequest | TargetActionApprovalRequestV1;
 type Prepared = Awaited<ReturnType<ReturnType<typeof createActionExecutor>['prepare']>>;
@@ -84,7 +85,7 @@ export function createLiveCliApprovalOrigin(params: Readonly<{
       || context.externalActionCredential || context.externalActionExecutionAuthorization || context.rpcSessionAuthorization
       || context.causalPermissionAuthority || context.callerInputConstraints
       || origin.accountId !== params.accountId) {
-      throw originUnavailable('This command cannot wait for an approval with its current sign-in. Run `happier auth login` with the Account that should approve it, then run the command again. The Action did not run.');
+      throw originUnavailable(`This command cannot wait for an approval with its current sign-in. Run \`${readCliToolName()} auth login\` with the Account that should approve it, then run the command again. The Action did not run.`);
     }
     context.signal?.throwIfAborted();
     const published = gate();

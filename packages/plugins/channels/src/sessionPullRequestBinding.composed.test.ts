@@ -56,7 +56,7 @@ describe('registered Session PR URL attach', () => {
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? viewer
         : path === '/repositories/77/issues/comments' ? []
-        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : /^\/(?:repos\/acme\/widgets|repositories\/77)\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
@@ -200,7 +200,7 @@ describe('registered Session PR URL attach', () => {
       // Setup reads repository/viewer; test reads viewer/comment access. The
       // admitted endpoint and audience each need only their own native read.
       expect(requests.map(request => new URL(request.url).pathname).sort()).toEqual([
-        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repositories/77/issues/comments',
+        '/repos/acme/widgets', '/repositories/77/issues/12', '/repositories/77/issues/comments',
         '/search/users', '/user', '/user',
       ]);
       expect(completions).toEqual([{ v: 1, session: { serverId: 'srv_plugin_testkit', sessionId: 'session-1' } }]);
@@ -217,7 +217,7 @@ describe('registered Session PR URL attach', () => {
       expect((await state.get(result.bindingId))?.value.payload).toMatchObject({ enabled: false, target: {
         kind: 'session', sessionId: 'session-1', pullRequestLink: { repository: 'acme/widgets', number: 12 },
       } });
-      expect(requests.some(request => new URL(request.url).pathname === '/repos/acme/widgets/issues/12')).toBe(true);
+      expect(requests.some(request => new URL(request.url).pathname === '/repositories/77/issues/12')).toBe(true);
       expect(requests.every(request => request.method === undefined || request.method === 'GET')).toBe(true);
       await expect(core.invokeAction('session-pull-request-binding-v1', { ...input, expectedRepositoryId: '88' }, {
         surface: 'mcp', services,
@@ -332,7 +332,7 @@ describe('registered Session PR URL attach', () => {
       expect(materializedAccounts.length).toBeGreaterThan(0);
       for (const account of materializedAccounts) expect(account).toEqual(rejoinCredential);
       expect(requests.map(request => new URL(request.url).pathname).sort()).toEqual([
-        '/repos/acme/widgets', '/repos/acme/widgets/issues/12', '/repositories/77/issues/comments',
+        '/repos/acme/widgets', '/repositories/77/issues/12', '/repositories/77/issues/comments',
         '/search/users', '/user', '/user',
       ]);
       expect(await state.get(String(connectionId))).toEqual(retainedConnection);
@@ -398,7 +398,7 @@ describe('registered Session PR URL attach', () => {
         && input !== null && typeof input === 'object' && !('cursor' in input))).toHaveLength(1);
       expect(execute.mock.calls.filter(([id]) => id === 'session.status.get')).toHaveLength(1);
       expect(requests.filter(request => new URL(request.url).pathname === '/repos/acme/widgets')).toHaveLength(1);
-      expect(requests.filter(request => new URL(request.url).pathname === '/repos/acme/widgets/issues/13')).toHaveLength(1);
+      expect(requests.filter(request => new URL(request.url).pathname === '/repositories/77/issues/13')).toHaveLength(1);
       expect(peerCompletions).toHaveLength(beforeBulkCompletion + 1);
       expectLinkedPullRequests(await core.invokeAction('session-pull-request-binding-v1', {
         kind: 'attach', sessionId: 'session-1', credentialRef: rejoinCredential,
@@ -555,7 +555,7 @@ describe('registered Session PR URL attach', () => {
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
         : path === '/repositories/77/issues/comments' ? []
-        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : /^\/(?:repos\/acme\/widgets|repositories\/77)\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);
@@ -670,7 +670,7 @@ describe('registered Session PR URL attach', () => {
       const body = path === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
         : path === '/user' ? { id: 99, login: 'native-user' }
         : path === '/repositories/77/issues/comments' ? []
-        : /^\/repos\/acme\/widgets\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
+        : /^\/(?:repos\/acme\/widgets|repositories\/77)\/issues\/[0-9]+$/.test(path) ? { id: 288 + Number(path.split('/').at(-1)), number: Number(path.split('/').at(-1)), title: 'Existing PR', pull_request: {} }
         : path === '/search/users' ? { items: [{ id: 99, login: 'native-user', type: 'User' }] }
         : undefined;
       if (body === undefined) throw new Error(`Unexpected GitHub read ${path}`);

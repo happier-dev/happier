@@ -29,13 +29,13 @@ import { t } from '@/text';
 const TRAILING_GLYPH_BLEED_PX = (AGENT_INPUT_QUIET_ICON_SIZE_PX - resolveIconButtonGlyphSize(AGENT_INPUT_QUIET_ICON_SIZE_PX)) / 2;
 
 export const NewSessionComposerCloseButton = React.memo(function NewSessionComposerCloseButton(
-    props: Readonly<{ onPress: () => void }>,
+    props: Readonly<{ onPress: () => void; inComposerRail?: boolean }>,
 ): React.ReactElement {
     const edges = useStatusRowIconHitEdges();
     return (
-        <View style={styles.closeSeat}>
+        <View style={props.inComposerRail ? undefined : styles.closeSeat}>
             <IconButton testID="new-session-composer-close" variant="plain" iconName="x" tooltipPlacement="top"
-                size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={edges}
+                size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={props.inComposerRail ? undefined : edges}
                 accessibilityLabel={t('common.close')} tooltip={t('common.close')} onPress={props.onPress} />
         </View>
     );

@@ -9,8 +9,11 @@ export const MCP_COLLECTION_ROUTE = SETTINGS_ROUTES.mcp;
 export const MCP_NEW_SERVER_ROUTE = `${MCP_COLLECTION_ROUTE}/new`;
 export const MCP_FOUND_ROUTE = SETTINGS_ROUTES.mcpFound;
 
-export function mcpServerRoute(serverId: string, options?: Readonly<{ afterAdd?: boolean }>): string {
-    return `${MCP_COLLECTION_ROUTE}/${encodeURIComponent(serverId)}${options?.afterAdd ? '?afterAdd=1' : ''}`;
+/** `homeId` names the Home that holds the server, for a link opened from another Home; ordinary links leave it out. */
+export function mcpServerRoute(serverId: string, options?: Readonly<{ afterAdd?: boolean; homeId?: string }>): string {
+    const query = [options?.afterAdd ? 'afterAdd=1' : null, options?.homeId ? `homeId=${encodeURIComponent(options.homeId)}` : null]
+        .filter(Boolean).join('&');
+    return `${MCP_COLLECTION_ROUTE}/${encodeURIComponent(serverId)}${query ? `?${query}` : ''}`;
 }
 
 export type McpServerCollectionRow = Readonly<{

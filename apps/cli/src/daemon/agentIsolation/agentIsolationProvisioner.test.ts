@@ -21,6 +21,7 @@ describe.runIf(process.platform !== 'win32')('isolation provisioning daemon iden
       const native = createMachineSetupNativeBackend({ run: async ({ executable }) => {
         if (executable === 'getent') return { code: 0, stdout: 'happier-agent:x:41001:41000::/home/agent:/usr/sbin/nologin\n', stderr: '' };
         if (executable === 'getfacl') return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
+        if (executable === 'setfacl') return { code: 0, stdout: '', stderr: '' };
         throw new Error(`Unexpected native command ${executable}`);
       } });
       // Only OS observations are substituted; native ACL CHECK, intent and isolation projection stay real.
@@ -36,7 +37,7 @@ describe.runIf(process.platform !== 'win32')('isolation provisioning daemon iden
           compareAndSwap: async () => ({ status: 'unavailable' }) }, status: { kind: 'disabled' } }, boundary.effects);
       expect(result).toMatchObject({ kind: 'unavailable', setup: { outcome: 'not_applied', reasonCode: 'native_check_unavailable',
         failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable', requiredFact: 'commandExecutable',
-          remedy: 'Install the acl package on this Machine, then try again.' } } });
+          missingPrograms: ['getfacl'], remedy: 'Install the acl package on this Machine, then try again.' } } });
       expect(boundary.mutations).toEqual([]);
     } finally { await rm(root, { recursive: true, force: true }); }
   });

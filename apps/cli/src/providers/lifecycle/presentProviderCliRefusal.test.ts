@@ -28,13 +28,19 @@ describe('Provider CLI refusal presentation', () => {
     for (const code of ProviderErrorCodeV1Schema.options) {
       const error = createProviderErrorV1(code);
       const presentation = presentProviderCliRefusal(error);
-      expect(presentation.join('\n'), code).toContain(code);
+      if (code === 'provider_gateway_machine_offline') {
+        expect(presentation.join(' ')).toBe(
+          'The computer this gateway runs on is offline. Start it, or choose another one for the gateway.',
+        );
+      } else {
+        expect(presentation.join('\n'), code).toContain(code);
+        expect(presentation[0], code).toMatch(/^[A-Z].*\.\s\(/);
+      }
       expect(presentation).toHaveLength(2);
       expect(presentation.every((line) => line.length > 0 && line.length <= 512), code).toBe(true);
       // A code missing from the summary table still renders two bounded lines that contain
       // the code, so the assertions above cannot tell a real sentence from `undefined`.
       // Both lines must be sentences the user can act on.
-      expect(presentation[0], code).toMatch(/^[A-Z].*\.\s\(/);
       expect(presentation[0], code).not.toContain('undefined');
       expect(presentation[1], code).toMatch(/^[A-Z].*\.$/);
     }

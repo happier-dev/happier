@@ -87,9 +87,8 @@ async function runWorker(input) {
 /** Capture only guest build inputs. The builder never compiles a moving seat checkout. */
 async function buildDirectGuestPackage({ sourceRepoDir, directStackBaseDir }, signal, onTiming) {
   const { existsSync } = await import('node:fs');
-  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { mkdir, mkdtemp, rm } = await import('node:fs/promises');
   const { join } = await import('node:path');
-  const { tmpdir } = await import('node:os');
   const { captureSourceWebBuildInputs } = await import('./build_source_runtime.mjs');
   const { buildSourceGuestPayload, readSourceGuestPayloadTargets, SOURCE_GUEST_TOOL_ARCHIVES, sourceGuestPayloadEnvironment } = await import('./source_guest_payload.mjs');
   const { BuildInputDriftError, readBuildInputIdentity, withBuildInputDependencies, withSingleTrailingBuildPass } = await import('../../../../scripts/workspaces/buildInputConvergence.mjs');
@@ -99,7 +98,10 @@ async function buildDirectGuestPackage({ sourceRepoDir, directStackBaseDir }, si
   const targets = readSourceGuestPayloadTargets(env);
   if (!targets) return { environment: { [GUEST_PACKAGE_METADATA_ENV]: env[GUEST_PACKAGE_METADATA_ENV] ?? 'null' } };
 
-  const scratchDir = await mkdtemp(join(tmpdir(), 'hstack-direct-guest-'));
+  // In the Stack's own cache: a Home that is stopped during the build leaves it behind, and stopping the Stack removes it.
+  const cacheDir = join(directStackBaseDir, 'cache');
+  await mkdir(cacheDir, { recursive: true });
+  const scratchDir = await mkdtemp(join(cacheDir, 'guest-capture-'));
   try {
     return await withBuildInputDependencies({ sourceDir: sourceRepoDir, component: 'daemon', env, signal }, async (env, dependencies) => {
       const readArchiveFiles = () => readWorkspaceBuildInputs(sourceRepoDir, {

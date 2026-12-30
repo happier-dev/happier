@@ -5,6 +5,7 @@ import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { acquireAccountChangePublicationLocksInTx } from "@/app/changes/markAccountChanged";
 import { publishTeamsChangedInTx, readTeamChangePublicationAudienceInTx } from "../teamChanges";
+import { publishTeamCredentialResourceChangedInTx } from "./resourcePublication";
 
 export type TeamCredentialBrokerPoolReferenceSummary = Readonly<{
     assignmentCount: number;
@@ -35,7 +36,7 @@ export async function readTeamCredentialBrokerPoolReferenceSummaryInTx(
     });
     if (!custodian) return { assignmentCount, visibleTeamNames: [], witness };
 
-    const teamIds = [...new Set(resources.map(({ teamId }) => teamId))];
+    const teamIds = [...new Set(resources.flatMap(({ teamId }) => teamId === null ? [] : [teamId]))];
     const memberships: { team: { name: string } }[] = [];
     for (const ids of portableQueryChunks({ values: teamIds, bindingsPerValue: 1, fixedBindings: 3 })) {
         memberships.push(...await tx.teamMembership.findMany({
@@ -47,11 +48,16 @@ export async function readTeamCredentialBrokerPoolReferenceSummaryInTx(
     return { assignmentCount, visibleTeamNames, witness };
 }
 
-async function readBrokerPoolTeamIdsInTx(tx: Tx, input: Readonly<{ custodianAccountId: string; poolId: string }>): Promise<readonly string[]> {
-    const resources = await tx.teamCredentialResource.findMany({
-        where: { custodianAccountId: input.custodianAccountId, brokerPoolId: input.poolId }, select: { teamId: true },
-    });
-    return [...new Set(resources.map(row => row.teamId))].sort();
+async function readBrokerPoolResourceEffectsInTx(tx: Tx, input: Readonly<{ custodianAccountId: string; poolId: string }>) {
+    const where = { custodianAccountId: input.custodianAccountId, brokerPoolId: input.poolId };
+    const resources = await tx.teamCredentialResource.findMany({ where, select: { teamId: true } });
+    const teamIds = [...new Set(resources.flatMap(({ teamId }) => teamId === null ? [] : [teamId]))].sort();
+    const personalRecipients = resources.some(({ teamId }) => teamId === null)
+        ? await tx.teamCredentialAccountGrant.findMany({
+            where: { resource: { ...where, teamId: null } }, select: { accountId: true }, distinct: ["accountId"],
+        })
+        : null;
+    return { hasReferences: resources.length > 0, teamIds, personalRecipients };
 }
 
 /** Pure resource-effect audience for a Pool deletion's early Account admission. */
@@ -59,11 +65,12 @@ export async function readTeamCredentialBrokerPoolAdmissionAccountIdsInTx(
     tx: Tx,
     input: Readonly<{ custodianAccountId: string; poolId: string }>,
 ): Promise<readonly string[]> {
-    const teamIds = await readBrokerPoolTeamIdsInTx(tx, input);
+    const { teamIds, personalRecipients } = await readBrokerPoolResourceEffectsInTx(tx, input);
     const publicationAccountIds = await readTeamChangePublicationAudienceInTx(tx, {
         teamIds, additionalAccountIds: [input.custodianAccountId], discussions: 'unchanged',
     });
-    return [...new Set([input.custodianAccountId, ...publicationAccountIds])].sort();
+    return [...new Set([input.custodianAccountId, ...publicationAccountIds,
+        ...(personalRecipients ?? []).map(({ accountId }) => accountId)])].sort();
 }
 
 /** Admit the complete publication cohort before the deleting caller takes its Pool row. */
@@ -91,11 +98,8 @@ export async function clearTeamCredentialBrokerPoolReferencesInTx(
     tx: Tx,
     input: Readonly<{ custodianAccountId: string; poolId: string }>,
 ): Promise<void> {
-    const affected = await tx.teamCredentialResource.findMany({
-        where: { custodianAccountId: input.custodianAccountId, brokerPoolId: input.poolId },
-        select: { teamId: true },
-    });
-    if (affected.length === 0) return;
+    const { hasReferences, teamIds, personalRecipients } = await readBrokerPoolResourceEffectsInTx(tx, input);
+    if (!hasReferences) return;
     await tx.teamCredentialResource.updateMany({
         where: { custodianAccountId: input.custodianAccountId, brokerPoolId: input.poolId },
         data: { brokerPoolId: null, revision: { increment: 1 } },
@@ -103,9 +107,15 @@ export async function clearTeamCredentialBrokerPoolReferencesInTx(
     await publishTeamsChangedInTx(
         tx,
         {
-            teamIds: [...new Set(affected.map((row) => row.teamId))],
+            teamIds,
             additionalAccountIds: [input.custodianAccountId],
         },
         { discussions: 'unchanged' },
     );
+    if (personalRecipients) {
+        await publishTeamCredentialResourceChangedInTx(tx, {
+            teamId: null, custodianAccountId: input.custodianAccountId,
+            accountIds: personalRecipients.map(({ accountId }) => accountId),
+        });
+    }
 }

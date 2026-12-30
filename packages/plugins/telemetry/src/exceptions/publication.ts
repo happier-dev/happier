@@ -104,6 +104,7 @@ export function createExceptionIssuePublisher(
           occurrenceId,
           entryRef,
           title: row.value.title,
+          sourceLabel: record.configured.locator?.displayLabel,
         });
       }));
     };

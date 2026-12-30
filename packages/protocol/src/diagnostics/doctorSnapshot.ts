@@ -96,7 +96,7 @@ export const DaemonHomeRouteObservationSchema = lazyZodSchema(() => z.union([
   z.object({ carrier: z.literal('iroh'), certificateReason: z.optional(z.literal('missing')) }),
   z.object({ carrier: z.null(), certificateReason: HomeClientCertificateFailureReasonSchema }),
   z.object({ carrier: z.null(), proxyReason: z.literal('invalid_home_proxy_configuration') }),
-  z.object({ carrier: z.null(), waitingReason: z.enum(['home_unreachable', 'home_identity_mismatch']) }),
+  z.object({ carrier: z.null(), waitingReason: z.enum(['home_unreachable', 'home_identity_mismatch', 'sign_in_refused']) }),
   z.object({ carrier: z.null(), readinessRefusal: z.object({ status: z.int().check(z.minimum(400), z.maximum(499)), retryable: z.boolean() }) }),
 ]));
 

@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PublicCoverageV1Schema, PublicPeriodV1Schema, PublicUsageFactsV1Schema } from './publicProfile.js';
-import { UsageAgentCalendarSchema } from '../usage/usageAgentCalendar.js';
+import { UsageAgentCalendarSchema } from '../usage/usageAgentCalendarSchema.js';
 import { UsageAccountingSessionMembershipSchema } from '../usage/usageAccountingMembership.js';
 
 export const PublicProfilePrivateFactsSchema = lazyZodSchema(() => z.pick(PublicUsageFactsV1Schema, {

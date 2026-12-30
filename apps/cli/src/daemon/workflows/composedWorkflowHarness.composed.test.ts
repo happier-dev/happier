@@ -1,3 +1,22 @@
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { createBrowserDaemonRuntimeActionExecutor } from '@/daemon/browser/actions/runtimeActionExecutor';
+import { createBrowserDaemonControlBroker } from '@/daemon/browser/control/broker';
+import { createBrowserDaemonControlRoutes } from '@/daemon/browser/control/routes';
+import { createBrowserDaemonFeatureGate } from '@/daemon/browser/featureGate';
+import { createBrowserRequestRulesOwner } from '@/daemon/browser/sidecar/requestRulesOwner';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { projectCliAccountCallerContext } from '@/session/actions/createCliActionDeps';
+import { WorkflowRunStorageHttpOperationSchema } from '../../../../server/sources/app/workflows/runs/workflowRunStorageHttpOperation';
+import { ArtifactAccessRecipientCensusResponseV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpReadV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { SessionLookupByTagsRequestV2Schema, SessionLookupByTagsResponseV2Schema, V2SessionRecordSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -18,6 +37,8 @@ import { SessionPullRequestUpdateV1Schema } from '@happier-dev/channels-protocol
 import { getAgentCliRuntimeSpec } from '@happier-dev/agents/cli/runtime';
 import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { buildConfiguredAcpBackendSessionMetadata } from '@/agent/acp/catalog/configured/sessionMetadata';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1,
+  WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_RUN_SUMMARY_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -28,6 +49,7 @@ import {
   createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
   AutomationRunCauseSchema,
+  WorkflowDefinitionV1Schema,
   AutomationTriggerIdSchema,
   AutomationStoredWorkflowDefinitionV2Schema,
   AutomationDefinitionDetailSchema,
@@ -66,16 +88,27 @@ import {
 import type { WaitForSessionInputReplyResult } from '@/session/services/sendSessionMessage';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { readSessionInputRequest, settleSessionInputRequestV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputRequest, readSessionInputCausalPermissionAuthorityV1, settleSessionInputRequestV2, SessionInputWorkflowV2Schema, withSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { WorkflowAcceptedOriginV1, WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { deriveMachineSetupCombinedRunIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { createMachineSetupEffectPlan } from '@happier-dev/cli-common/machineSetup';
 import { createMachineUpdatesRolloutActionDeps } from '@/machines/setup/composeMachineUpdates';
 import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
+import { bindProcessLogger, Logger } from '@/ui/logger';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
-import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import {
+  WorkflowRunAddressedSummariesResultV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunSummariesRequestV1Schema,
+} from '@happier-dev/protocol/workflows/actionsV1';
+import { WORKFLOW_NOT_SET_UP, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
+import { readWorkflowTestOutcomeV1, WORKFLOW_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { collectWorkflowPullRequestTests } from './workflowPullRequestReport';
+import { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution } from './workflowPullRequestPublisher';
+import { buildWorkflowPullRequestAutomationFixture, createWorkflowPullRequestPublicationTestkit } from './workflowPullRequestPublication.testkit';
+import { GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
+import { CONFIGURED_ACCOUNT } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { buildWorkflowActionContext } from './daemonRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { ActionOperationSnapshotV1Schema } from '@happier-dev/protocol/actions/operations/v1';
@@ -92,7 +125,9 @@ import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/a
 import { AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
 import { resolveBuiltinWorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { materializeWorkflowStarterExample, WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { managedMachineActionEndpointPathV1, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { projectManagedMachinePresetForRecipientV1, replaceManagedMachinePresetLaunchNameV1, sealManagedMachinePresetContentV1,
   transitionManagedMachinePresetContentEncryptionModeV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -101,6 +136,7 @@ import {
   AUTOMATION_TEMPLATE_V02_MCP_EXISTING_ENCRYPTED, AUTOMATION_TEMPLATE_V02_MCP_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_MCP_SELECTION,
 } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { projectWorkflowPermissionRequests } from '../../../../../apps/ui/sources/components/workflows/run/workflowPermissionRequests';
+import { installVitestRnShim } from '../../../../../apps/ui/sources/dev/vitestRnShim';
 import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import { PROFILE_ROWS_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
@@ -132,6 +168,19 @@ import type { SessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 const nativeLaunchBoundary = vi.hoisted(() => ({ child: null as ChildProcess | null,
   cancel: null as import('../spawn/startupLaunchCancellation').CancelStartupLaunch | null }));
+installVitestRnShim();
+
+// The real App projection imports Expo at module load. Use the existing native boundary.
+vi.mock('react-native-unistyles', async () => (
+  await import('../../../../../apps/ui/sources/dev/testkit/runtime/unistylesRuntime')
+).createUnistylesRuntime());
+vi.mock('@shopify/react-native-skia', async () => (
+  await import('../../../../../apps/ui/sources/dev/testkit/mocks/reactNativeSkia')
+).createReactNativeSkiaMock());
+vi.mock('expo-updates', async () => (
+  await import('../../../../../apps/ui/sources/dev/testkit/mocks/expoUpdates')
+).createExpoUpdatesMock());
+
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return { ...actual, spawn: (...args: Parameters<typeof actual.spawn>) =>
@@ -245,7 +294,7 @@ import { createTestGitScmBackendRegistry, runGit } from '@/scm/rpc/__tests__/tes
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { bindAutomationWorkflowInputs, isWorkflowJsonObject } from './input';
-import { createProductionWorkflowRunCoordinator } from './production';
+import { createProductionWorkflowRunCoordinator, DurableWorkflowCoordinatorStore } from './production';
 import { createWorkflowSessionStepExecutor, type WorkflowSessionStartup } from './sessionStepExecutor';
 import { createAdmittedWorkflowSessionHost, runAdmittedObservedWorkflowSessionStartup as runObservedWorkflowSessionStartup } from './workflowSessionStartup.testkit';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
@@ -553,13 +602,13 @@ function leafLabel(text: string): string {
 
 function sessionInputBoundary(
   outcomes: Readonly<Record<string, LeafOutcome | Extract<WaitForSessionInputReplyResult, { ok: true }>['result']>> = {},
-  hooks: Readonly<{ sessionId?: string; onObserve?: (label: string, signal?: AbortSignal) => Promise<void> }> = {},
+  hooks: Readonly<{ sessionId?: string; onObserve?: (label: string, signal?: AbortSignal) => Promise<void>; validateProtocol?: boolean }> = {},
 ) {
   const destinationSessionId = hooks.sessionId ?? sessionId;
-  const enqueue = vi.fn(async (request: Readonly<{ text: string }>) => ({
-    status: 'accepted' as const,
-    localId: leafLabel(request.text),
-  }));
+  const enqueue = vi.fn(async (request: Parameters<typeof import('./stepExecution').enqueueWorkflowSessionInput>[0]) => {
+    if (hooks.validateProtocol) SessionInputWorkflowV2Schema.parse(request.workflow);
+    return { status: 'accepted' as const, localId: leafLabel(request.text) };
+  });
   const observe = vi.fn(async (request: Parameters<typeof import('./stepExecution').observeWorkflowSessionInputResult>[0]) => {
     // The Session boundary reports the persisted input before its terminal turn.
     await request.onInputMaterialized?.(Date.now());
@@ -593,7 +642,7 @@ function sessionInputBoundary(
  */
 function workflowDaemonProcess(input: Readonly<{
   storage: Readonly<{ execute: WorkflowRunStorageTestkit['execute'] }>;
-  sessionInput?: ReturnType<typeof sessionInputBoundary>;
+  sessionInput?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['sessionInput'];
   machineAdmissionTransport?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['machineAdmissionTransport'];
   directory: string;
   machineId?: string;
@@ -606,10 +655,14 @@ function workflowDaemonProcess(input: Readonly<{
   readActualConversation?: boolean;
   materializeWithHomeSources?: boolean;
   readLaunchProfile?: NonNullable<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readLaunchProfile']>;
+  preparePullRequestPublication?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['preparePullRequestPublication'];
+  onCommittedTransition?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['onCommittedTransition'];
+  readWorkflowDefinition?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['effects']['readWorkflowDefinition'];
   onReviewEntered?: (entry: Readonly<{ runId: string }>) => Promise<void>;
   sessionStartup?: WorkflowSessionStartup;
   detachedRun?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['detachedRun'];
   action?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['action'];
+  readTryItView?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['execution']['readTryItView'];
   prepareAcceptedWorkspaceTarget?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['prepareAcceptedWorkspaceTarget'];
   copyScheduledProjectFiles?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['copyScheduledProjectFiles'];
   resolveRequesterFolder?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['resolveRequesterFolder'];
@@ -655,6 +708,7 @@ function workflowDaemonProcess(input: Readonly<{
       ...(resolveHomeMaterializer ? await resolveHomeMaterializer({ machineId: workflowMachineId, directory }) : {
         effects: {
           resolveTargetAvailability: async () => true,
+          readWorkflowDefinition: input.readWorkflowDefinition,
           ...(input.readLaunchProfile ? { readLaunchProfile: input.readLaunchProfile } : {}),
           readActionContract: async actionId => {
             const parsed = ActionIdSchema.safeParse(actionId);
@@ -678,7 +732,8 @@ function workflowDaemonProcess(input: Readonly<{
       resolveExistingSessionConversation: input.readActualConversation
         ? async params => await resolveWorkflowSessionConversation({ ...params, credentials: input.credentials ?? { token: 'token', encryption: null } })
         : async () => ({ sessionId: input.conversationSessionId ?? sessionId, machineId: workflowMachineId, directory: input.directory, agentTarget }),
-      ...(input.sessionInput ? { sessionInput: input.sessionInput as never } : {}),
+      ...(input.sessionInput ? { sessionInput: input.sessionInput } : {}),
+      readTryItView: input.readTryItView,
       detachedRun: input.detachedRun ?? { actionExecutor: unusedRunActions as never, buildActionContext: actionContext as never },
     },
     // The daemon-applied plugin process is a real boundary. Exercise its real
@@ -690,7 +745,8 @@ function workflowDaemonProcess(input: Readonly<{
     copyScheduledProjectFiles: input.copyScheduledProjectFiles,
     resolveRequesterFolder: input.resolveRequesterFolder,
     workspaceScm: createGitWorkflowWorkspaceTestDependencies(),
-    onCommittedTransition: vi.fn(),
+    preparePullRequestPublication: input.preparePullRequestPublication,
+    onCommittedTransition: input.onCommittedTransition ?? vi.fn(),
     onReviewEntered: input.onReviewEntered ?? vi.fn(),
     storage: input.storage as never,
   });
@@ -915,6 +971,7 @@ it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches t
 
 it.each([
   ['ordinary', 'plain', 'owner'],
+  ['ordinary', 'plain', 'guest'],
   ['claim-lost-during-startup', 'plain', 'owner'],
   ['restart-before-birth', 'plain', 'owner'],
   ['restart-before-input', 'plain', 'owner'],
@@ -933,17 +990,28 @@ it.each([
   const directory = await projectDirectory();
   const { encryption, accountSecret, prepare } = await createDirectRunKeyFixture(accountMode);
   const guest = requester === 'guest';
+  const authoredQuiet = guest && mode === 'ordinary';
   const requesterId = guest ? 'guest-account' : accountId;
+  if (authoredQuiet) {
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', machineId, workDepth: 0,
+      metadata: JSON.stringify({ machineId, path: directory, permissionMode: 'safe-yolo',
+        claudeSessionId: 'native-lead', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+    }));
+  }
   const machineAdmission = guest ? { actorAccountId: requesterId, custodianAccountId: accountId, machineId,
     installationId: 'fixture-installation', role: 'use' as const, encryptionMode: 'plain' as const } : undefined;
   const credentials: StoredCredentials = { token: guest ? 'guest-token' : 'token',
     encryption: accountMode === 'e2ee' ? { type: 'legacy', secret: accountSecret } : null };
   const { runCrypto, keyCensus } = await prepare(runId, 3);
-  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget, connectedServices: {
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: { agentTarget,
+    ...(authoredQuiet ? { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } } : {}),
+    connectedServices: {
     v: 2, bindingsByServiceId: { 'happier.agent.claude/claude-subscription': { source: 'native' },
       'happier.agent.claude/anthropic': { source: 'native' } },
   } }, blocks: [
-    step('first', { document: { text: 'FX44_FIRST', references: [], attachments: [] } }),
+    step('first', { document: { text: 'FX44_FIRST', references: [], attachments: [] },
+      ...(authoredQuiet ? { execution: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } } } : {}) }),
     step('producer', { document: { text: 'FX44_PRODUCE', references: [], attachments: [] },
       result: { kind: 'json', schema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'], additionalProperties: false } } }),
     step('consumer', { document: { text: 'FX44_CONSUME', references: [], attachments: [] },
@@ -957,13 +1025,29 @@ it.each([
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 200 })));
   vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
     const parsed = new URL(String(url));
-    if (guest && parsed.pathname.includes(`/sessions/${childId}`)) {
+    if (guest && (parsed.pathname.includes(`/sessions/${childId}`) || authoredQuiet && parsed.pathname.includes(`/sessions/${sessionId}`))) {
       expect(options?.headers?.Authorization).toBe('Bearer guest-token');
     }
     if (parsed.pathname.endsWith(`/v1/artifacts/${definitionId}/access/recipients`)) return { status: 200, data: {
       artifactId: definitionId, ownerAccountId: requesterId, access: 'owner', encryptionMode: 'plain',
       dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [] } };
     if (parsed.pathname.endsWith(`/v1/artifacts/${definitionId}`)) return { status: 200, data: artifact };
+    if (authoredQuiet && parsed.pathname === '/v1/account/entity-rows/prompt-library') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { status: 'listed', rows: [] } };
+    }
+    if (authoredQuiet && parsed.pathname === '/v1/account/profile') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { id: requesterId } };
+    }
+    if (authoredQuiet && parsed.pathname === '/v1/account/encryption') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    }
+    if (authoredQuiet && parsed.pathname.endsWith('/v1/artifacts') && parsed.searchParams.get('kinds') === '["role.v1"]') {
+      expect(options?.headers?.Authorization).toBe('Bearer guest-token');
+      return { status: 200, data: { items: [], hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 } } };
+    }
     if (parsed.pathname.endsWith(`/v1/sessions/${childId}/turns`)) return { status: 200,
       data: SessionTurnsProjectionV1Schema.parse(buildSessionTurnsProjectionV1({ sessionId: childId, updatedAt: Date.now(), turns })) };
     if (parsed.pathname.endsWith('/reply')) return await readSessionReadiness(String(url));
@@ -983,7 +1067,8 @@ it.each([
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, bodyWrittenBy: requesterId };
     return { status: 200, data: artifact };
   });
-  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId, origin: { kind: 'direct' },
+  const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId,
+    origin: { kind: 'direct', ...(authoredQuiet ? { originSessionId: sessionId } : {}) },
     ...(accountMode === 'e2ee' ? { acceptedEnvelope: await sealDirectAccepted({ runId, directory, definition, runCrypto }), keyCensus } : {}) });
   if (accountMode === 'plain') {
     const artifactStore = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
@@ -1002,6 +1087,7 @@ it.each([
     const admitted = await actions({ actionId: 'workflow.run.start', input: { runId,
       source: { kind: 'saved', definitionId, revision: { headerVersion: 1, bodyVersion: 1 } } },
       context: { surface: 'rpc', authority: 'account_automation', callerPermissionMode: 'safe-yolo',
+        ...(authoredQuiet ? { defaultSessionId: sessionId } : {}),
         causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'safe-yolo' },
         externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } });
     expect(admitted).toMatchObject({ admission: 'created' });
@@ -1019,6 +1105,9 @@ it.each([
     launches++;
     if (mode === 'restart-before-birth') throw new Error('Simulated daemon exit before Session commit');
     const metadata = buildCommittedLaunchMetadata({ options, directory, accountSettings: {} });
+    if (authoredQuiet) expect(metadata).toMatchObject({
+      lastNotifiedManagerSessionId: sessionId, tellLeadWhenQuietAfterMs: null,
+    });
     const sessionMetadata = { ...metadata, machineId, permissionMode: 'default',
       runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
     freshSessionRecords.set(childId, createSessionRecordFixture({ id: childId, active: true, encryptionMode: accountMode, machineId,
@@ -1129,6 +1218,20 @@ it.each([
     expect(launches).toBe(1);
     expect(prompts.map(text => text.split('\n')[0])).toEqual(['FX44_FIRST', 'FX44_PRODUCE', 'FX44_CONSUME']);
     expect(prompts[2]).toContain('FX44_NAMED_VALUE');
+    if (authoredQuiet) {
+      const reopened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: requesterId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()!) });
+      if (reopened.kind !== 'available') throw new Error(reopened.kind);
+      expect(reopened.content.materializedLeaves).toEqual(expect.arrayContaining([
+        expect.objectContaining({ blockId: 'first', selection: expect.objectContaining({
+          helperQuietReport: { value: { afterMinutes: null }, source: 'step', lock: null, groupConflict: false },
+        }) }),
+        expect.objectContaining({ blockId: 'producer', selection: expect.objectContaining({
+          helperQuietReport: { value: { afterMinutes: 5 }, source: 'workflow', lock: null, groupConflict: false },
+        }) }),
+      ]));
+    }
     expect(openRowProgress(kit, rowFor(kit, 'first', runCrypto)!, runCrypto).result).toBe('FX44_STARTED');
     expect(openRowProgress(kit, rowFor(kit, 'producer', runCrypto)!, runCrypto).result).toEqual({ name: 'FX44_NAMED_VALUE' });
     expect(openRowProgress(kit, rowFor(kit, 'consumer', runCrypto)!, runCrypto).result).toBe('FX44_CONSUMED');
@@ -2000,7 +2103,7 @@ it('retires the old Judge observation writer while reclaim preserves the late re
   const runId = '41414141-4141-4141-8141-414141414161';
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(),
     blocks: [step('stage-one'), step('judge', { execution: { executionTarget: { kind: 'detached_run' },
-      conversation: { kind: 'fresh' } } }), step('judge-next', { execution: {
+      conversation: { kind: 'fresh' }, settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } }), step('judge-next', { execution: {
         executionTarget: { kind: 'detached_run' }, conversation: { kind: 'from_step', producer: { blockId: 'judge', scope: { kind: 'current' } } },
       } })] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
@@ -2033,7 +2136,7 @@ it('retires the old Judge observation writer while reclaim preserves the late re
       if (actionId === 'execution.run.start') {
         starts++;
         if (starts === 2) {
-          expect(value).toMatchObject({ resumeHandle: providerResumeIdentity });
+          expect(value).toMatchObject({ resumeHandle: providerResumeIdentity, tellLeadWhenQuietAfterMs: 180_000 });
           expect(openRowProgress(kit, rowFor(kit, 'judge')!).execution)
             .toMatchObject({ providerResumeIdentity });
           continuedInputId = String((value as { localInputId: string }).localInputId);
@@ -2103,15 +2206,17 @@ it('retires the old Judge observation writer while reclaim preserves the late re
   }
 });
 
-it('settles a detached Workflow danger refusal even when its native Agent swallows the tool error', async () => {
+it.each([null, 3])('retains the quiet choice (%s) and settles a detached Workflow danger refusal when its Agent swallows the tool error', async afterMinutes => {
   const native = await installedNativeWorkflowFixture();
   const { directory, machineId, accountId, credentials, executor } = native;
   const pluginId = 'acme.workflow-refusal';
   const runId = '41414141-4141-4141-8141-414141414164';
   const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {
     ...retainedConversationDefaults(), permissionMode: 'default',
+    settings: { coordinationHelperQuietReport: { afterMinutes: 21 } },
     agentTarget: { kind: 'agent', identity: { pluginId, localId: 'default' } } },
-    blocks: [step('danger', { execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' } } })] };
+    blocks: [step('danger', { execution: { executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' },
+      settings: { coordinationHelperQuietReport: { afterMinutes } } } })] };
   const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, machineId, accountId });
   const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId, state: 'claimed', origin: { kind: 'direct' }, acceptedEnvelope });
   let context: import('@happier-dev/plugin-sdk/agents/runtime').AgentExecutionRunRuntimeContextV1 | undefined;
@@ -2194,6 +2299,11 @@ it('settles a detached Workflow danger refusal even when its native Agent swallo
       error: { code: 'approval_requester_unavailable' }, inputTurns: { last: {
         state: 'failed', inputIds: [execution.localInputId],
       } } });
+    const { readRetainedExecutionRunRecord } = await import('@/daemon/executionRunRegistry');
+    const retained = await readRetainedExecutionRunRecord(execution.runId);
+    expect(retained?.state.launch).toMatchObject({
+      tellLeadWhenQuietAfterMs: afterMinutes === null ? null : afterMinutes * 60_000,
+    });
     expect(kit.run()).toMatchObject({ state: 'interrupted' });
   } finally {
     abort.abort(new WorkflowRuntimeInterruption());
@@ -3410,7 +3520,7 @@ describe('composed Workflow front door and claimed execution', () => {
     expect(launches).toBe(scenario === 'uncertain_sibling' ? 3 : 2);
   });
 
-  it('settles a personless Workflow Action refusal through the accepted context and coordinator', async () => {
+  it.each(['workflow', 'test'] as const)('settles a personless %s Action refusal through the accepted context and coordinator', async purpose => {
     const runId = '17171717-1717-4717-8717-171717171718';
     const directory = await projectDirectory();
     const input = {
@@ -3419,7 +3529,7 @@ describe('composed Workflow front door and claimed execution', () => {
     };
     getActionSpec('discussion.post').inputSchema.parse(input);
     const acceptedEnvelope = await sealDirectAccepted({ runId, directory, deliverResult: true,
-      definition: { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [{ kind: 'action',
+      definition: { version: 1, ...(purpose === 'test' ? { purpose } : {}), inputs: [], defaults: retainedConversationDefaults(), blocks: [{ kind: 'action',
         id: 'publish', actionId: 'discussion.post', input: Object.fromEntries(Object.entries(input)
           .map(([key, value]) => [key, { kind: 'literal', value }])) }] } });
     const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
@@ -3436,7 +3546,7 @@ describe('composed Workflow front door and claimed execution', () => {
         defaultSessionId: execution.originSessionId, serverId: 'server-1', runtimeAccountId: accountId }),
       observeRun: async () => { throw new Error('No native Run should start'); },
     } })({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
-    expect(result).toMatchObject({ state: 'failed' });
+    expect(result).toMatchObject({ state: 'failed', ...(purpose === 'test' ? { reason: 'workflow_not_set_up' } : {}) });
     const leaf = rowFor(kit, 'publish');
     expect(leaf).toMatchObject({ lifecycle: 'failed' });
     expect(openRowProgress(kit, leaf!)).toMatchObject({ reason: { code: 'approval_requester_unavailable' } });
@@ -3610,6 +3720,90 @@ describe('composed Workflow front door and claimed execution', () => {
       state: 'succeeded', workflowCustodyState: 'settled',
       originDeliveryAckRevision: 0,
     });
+  });
+
+  it.each([
+    { mode: 'plain', withdrawn: false }, { mode: 'e2ee', withdrawn: false }, { mode: 'e2ee', withdrawn: true },
+  ] as const)('returns an approved guest Workflow to its asking Session ($mode, withdrawn $withdrawn)', async ({ mode, withdrawn }) => {
+    const requesterId = 'guest-account';
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const { encryption, admissionCensus, homeId } = await createDirectRunKeyFixture(mode, 1, requesterId);
+    const definitionId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [step('work')],
+      finalOutput: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] } };
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterId,
+      origin: { kind: 'direct', originSessionId: sessionId }, keyCensus: admissionCensus(runId) });
+    const owner = createWorkflowRunActionOwner({ storage: kit,
+      resolveAccountId: async () => requesterId,
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Guest report' } }) },
+      resolveEncryption: async () => encryption,
+      resolveRunReportPolicy: async () => ({ preset: 'important' }),
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+      resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    });
+    // The App's verified approval replay is this Action owner's input boundary.
+    const approved = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      defaultSessionId: sessionId, serverIdentityId: homeId, runtimeAccountId: requesterId,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+      approvedActionReplay: { origin: { surface: 'agent', authority: 'account_automation', accountId: requesterId,
+        caller: { kind: 'session', sessionId } } },
+    } as const;
+    await expect(owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      input: { runId, source: { kind: 'saved', definitionId, revision } }, context: approved,
+    })).resolves.toMatchObject({ admission: 'created' });
+    expect(kit.calls.find(operation => operation.operation === 'admit')).toMatchObject({ origin: { originSessionId: sessionId } });
+    const sessionCurrent = !withdrawn;
+    await expect(workflowDaemonProcess({ directory, storage: kit, accountId: requesterId, encryption, sessionInput: sessionInputBoundary(),
+      credentials: { token: 'guest-session-token', encryption: null },
+    })({ runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: encryption.witness,
+      acceptedEnvelope: kit.acceptedEnvelope()!,
+    })).resolves.toMatchObject({ state: 'succeeded' });
+
+    // The Home storage boundary serves the real committed envelope and honours its admission marker.
+    const acknowledgements: number[] = [];
+    const openGuestSession = () => createWorkflowOriginContextInputPort({ accountId: requesterId, originSessionId: sessionId, machineId,
+      resolveEncryption: async () => encryption, isCurrent: async () => sessionCurrent,
+      readOriginBinding: async () => sessionCurrent,
+      readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => undefined, onError: error => { throw error; },
+      storage: { execute: async operation => {
+        if (operation.operation === 'delivery.pull') {
+          expect(operation.originSessionId).toBe(sessionId);
+          const run = kit.run();
+          const ack = acknowledgements.at(-1) ?? run.originDeliveryAckRevision;
+          return { runs: ack !== null && ack < run.revision
+            ? [{ run: { ...run, originDeliveryAckRevision: ack }, acceptedEnvelope: kit.acceptedEnvelope(), resultEnvelope: kit.resultEnvelope() }]
+            : [], nextCursor: null };
+        }
+        if (operation.operation === 'delivery.ack') {
+          expect(sessionCurrent).toBe(true);
+          expect(operation.runId).toBe(runId);
+          const revision = Number(operation.revision);
+          acknowledgements.push(revision);
+          return { acknowledgedRevision: revision };
+        }
+        return await kit.execute(operation);
+      } },
+    });
+    const signal = new AbortController().signal;
+    const port = openGuestSession();
+    if (withdrawn) {
+      expect(await port.take(signal)).toBeNull();
+      expect(await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 })).toEqual([]);
+      expect(acknowledgements).toEqual([]);
+      await expect(owner.execute({ actionId: WORKFLOW_RUN_GET_ACTION_ID_V1, input: { runId }, context: approved }))
+        .resolves.toMatchObject({ run: { state: 'succeeded' }, result: 'work' });
+      return;
+    }
+    expect(await port.take(signal)).toMatchObject({ kind: 'worker_update', update: { workerId: runId, ownerState: 'succeeded' } });
+    const reports = await port.prepareWorkerUpdates!({ signal, maxUtf8Bytes: 65536 });
+    expect(reports).toHaveLength(1);
+    expect(acknowledgements).toEqual([]);
+    reports[0]!.acknowledgeAccepted();
+    expect(await port.take(signal)).toBeNull();
+    expect(acknowledgements).toEqual([kit.run().revision]);
+    expect(await openGuestSession().take(signal)).toBeNull();
   });
 
   it.each<{
@@ -4096,14 +4290,18 @@ describe('composed Automation workflow claim and optional receipt', () => {
         await writeFile(join(directory, 'selected-file.txt'), claim.runId);
         return { ok: true as const, directory };
       });
-      // A retained arm without action-signing material can still start and reach a human Wait.
-      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: restricted ? [
-        { kind: 'wait', id: 'review', execution: {}, document: { text: 'Review the prepared checkout', references: [], attachments: [] } },
-      ] : [
-        { kind: 'action', id: 'command', actionId: 'machines.command.run',
-          input: { command: { kind: 'literal', value: kind === 'admitted remote copy' ? 'pwd && cat selected-file.txt' : 'pwd' } } },
-        ...(checksGit ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
-      ] };
+      // Keep the accepted guest Run at its Wait while inspecting the later Agent steps.
+      const definition: WorkflowDefinitionV1 = { version: 1, inputs: [],
+        defaults: restricted ? { agentTarget, settings: { coordinationHelperQuietReport: { afterMinutes: 14 } } } : {},
+        blocks: restricted ? [
+          { kind: 'wait', id: 'review', execution: {}, document: { text: 'Review the prepared checkout', references: [], attachments: [] } },
+          step('inherit-quiet-report'),
+          step('disable-quiet-report', { execution: { settings: { coordinationHelperQuietReport: { afterMinutes: null } } } }),
+        ] : [
+          { kind: 'action', id: 'command', actionId: 'machines.command.run',
+            input: { command: { kind: 'literal', value: kind === 'admitted remote copy' ? 'pwd && cat selected-file.txt' : 'pwd' } } },
+          ...(checksGit ? [{ kind: 'action' as const, id: 'git-status', actionId: 'scm.status.snapshot' as const, input: {} }] : []),
+        ] };
       let stored: AutomationDefinitionDetail | undefined;
       const unexpected = async (): Promise<never> => { throw new Error('unexpected_automation_effect'); };
       const triggers = createAccountWorkflowTriggerActions({
@@ -4292,12 +4490,19 @@ describe('composed Automation workflow claim and optional receipt', () => {
       if (restricted) {
         expect(kit.run(), JSON.stringify(outcome)).toMatchObject({ state: 'waiting_for_review' });
         expect(rowFor(kit, 'review', runCrypto)).toBeDefined();
-        expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
+        const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
           binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
           envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()),
-        })).toMatchObject({ kind: 'available', content: { workspaceTarget: { project: {
-          machineId, directory: sourceDirectory, checkoutRootPath: sourceDirectory,
-        } } } });
+        });
+        expect(opened).toMatchObject({ kind: 'available', content: {
+          workspaceTarget: { project: { machineId, directory: sourceDirectory, checkoutRootPath: sourceDirectory } },
+        } });
+        if (opened.kind !== 'available') throw new Error(opened.kind);
+        for (const blockId of ['inherit-quiet-report', 'disable-quiet-report']) {
+          const leaf = opened.content.materializedLeaves.find(candidate => candidate.blockId === blockId);
+          expect(leaf?.selection).toBeDefined();
+          expect(leaf?.selection).not.toHaveProperty('helperQuietReport');
+        }
         expect(copyScheduledProjectFiles).not.toHaveBeenCalled();
         return;
       }
@@ -4338,7 +4543,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     },
   );
 
-  it('adds and claims a scheduled Agent workflow with its Preset write restriction and connected profile intact at launch', async () => {
+  it('adds and claims a scheduled Agent workflow with its quiet choice, Preset write restriction and connected profile intact at launch', async () => {
     const runId = '34343434-3434-4434-8434-343434343434';
     const directory = await projectDirectory();
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
@@ -4375,6 +4580,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
       randomBytes: length => new Uint8Array(length).fill(9), newId: () => `connected-${++id}`,
     });
     const added = await triggers.add({ target: { kind: 'inline', definition }, project: { machineId, directory },
+      settings: { coordinationHelperQuietReport: { afterMinutes: 23 } },
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000,
         scheduleExpr: null, timezone: null } } }, { surface: 'ui', authority: 'present_user' });
     expect(WorkflowTriggerWriteResultV1Schema.parse(added)).toMatchObject({ triggerRevision: 0,
@@ -4447,7 +4653,17 @@ describe('composed Automation workflow claim and optional receipt', () => {
       } });
     await executeClaimedRun({ machineId, claimClient: client, claimed, heartbeatMs: 60_000, leaseDurationMs: 120_000,
       coordinateWorkflowRun: coordinate });
+    expect(openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(kit.acceptedEnvelope()!),
+    })).toMatchObject({ kind: 'available', content: { materializedLeaves: [
+      expect.objectContaining({ blockId: 'connected-work', selection: expect.objectContaining({
+        helperQuietReport: { value: { afterMinutes: 23 }, source: 'automation', lock: null, groupConflict: false },
+      }) }),
+    ] } });
     expect(launches).toEqual([expect.objectContaining({ connectedServices, workspaceWrites: 'deny' })]);
+    // The originless scheduled Session is itself the lead.
+    expect(launches[0]).not.toHaveProperty('tellLeadWhenQuietAfterMs');
     expect(openRowProgress(kit, rowFor(kit, 'connected-work')!).result).toBe('connected-work');
     expect(WorkflowRunSummaryV1Schema.parse(kit.run())).toMatchObject({ state: 'succeeded', heldCount: 0, attentionRequired: false });
   });
@@ -4690,6 +4906,171 @@ describe('composed Automation workflow claim and optional receipt', () => {
     expect(await coordinate({ ...claim, expectedRevision: kit.run().revision, acceptedEnvelope })).toMatchObject({ state: 'succeeded' });
     expect(offered).toHaveLength(1);
   });
+
+  it.each([
+    { due: '2026-02-02T08:00:00Z', startDate: '2026-01-01', endDate: '2026-01-31' },
+    { due: '2026-03-02T08:00:00Z', startDate: '2026-02-01', endDate: '2026-02-28' },
+  ])('delivers the repeated result prompt and period to the origin Session for $due', async ({ due, startDate, endDate }) => {
+    const { createRepeatResultForm } = await import('../../../../../apps/ui/sources/components/workflows/repeat/repeatResult');
+    const { buildTriggerDefinition, buildTriggerTarget } = await import('../../../../../apps/ui/sources/components/workflows/triggers/sessionTriggerForm');
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const automationId = 'monthly-result';
+    const triggerId = 'monthly-result-schedule';
+    const serverId = 'server-1';
+    const prompt = 'Summarize the support requests for the monthly report.';
+    const form = createRepeatResultForm({
+      result: { serverId, returned: { v: 1, at: 20, by: { kind: 'session', id: sessionId } }, returnedVersion: 1,
+        artifact: { id: 'report', title: 'Monthly report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 20, updatedAt: 20 } },
+      session: {
+        serverId, sessionId,
+        turns: [{ turnId: 'original-turn', status: 'completed', initiator: 'user',
+          startedAt: 10, updatedAt: 30, terminalAt: 30,
+          transcriptAnchors: { startUserMessageSeq: 1, startSeqInclusive: 1, endSeqInclusive: 2 } }],
+        messages: [{ kind: 'user-text', id: 'original-input', seq: 1, localId: 'original-input', createdAt: 10, text: prompt },
+          // The Agent's own step that kept the report proves which turn made it.
+          { kind: 'tool-call', id: 'saved', seq: 2, localId: null, createdAt: 20, children: [],
+            tool: { id: 'saved', name: 'mcp__happier__action_execute', state: 'completed', createdAt: 20, startedAt: 20, completedAt: 20, description: null,
+              input: { actionId: 'artifact.publish_from_file', input: { path: 'report.html', title: 'Monthly report' } },
+              result: { ok: true, result: { artifactId: 'report', revision: { headerVersion: 1, bodyVersion: 1 } } } } }],
+      },
+      timezone: 'Europe/Amsterdam',
+    });
+    const target = buildTriggerTarget(form.then);
+    const trigger = buildTriggerDefinition({ when: form.when, enabled: true, sessionId });
+    if (target?.kind !== 'inline' || trigger?.kind !== 'schedule' || trigger.schedule.kind !== 'cron') {
+      throw new Error('Expected an inline Workflow and recurring schedule');
+    }
+    const scheduledFor = Date.parse(due);
+    const cause = AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
+      occurredAt: scheduledFor, evidence: { scheduledFor },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }),
+    });
+
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', machineId,
+      metadata: JSON.stringify({ machineId, path: directory, claudeSessionId: 'native-session',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+    }));
+    const kit = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'claimed',
+      origin: { kind: 'automation', automationId } });
+    const origin = createWorkflowOriginContextInputPort({
+      accountId, machineId, originSessionId: sessionId,
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      storage: { execute: async operation => operation.operation === 'delivery.pull'
+        ? { runs: [{ run: kit.run(), acceptedEnvelope: kit.acceptedEnvelope(), hasOriginInputCandidates: true }], nextCursor: null }
+        : await kit.execute(operation) },
+      readDispatchFact: async () => 'not_dispatched', onDispatchedInput: () => {},
+      onError: error => { throw error; },
+    });
+    const inputs: Awaited<ReturnType<typeof origin.take>>[] = [];
+    const sessionInput = sessionInputBoundary();
+    sessionInput.observe.mockImplementation(async request => {
+      inputs.push(await origin.take(request.signal ?? new AbortController().signal));
+      await request.onInputMaterialized?.(Date.now());
+      return { ok: true, sessionId, localId: request.localId, result: { kind: 'final_text', text: 'Monthly report done.' } };
+    });
+    const coordinateWorkflowRun = workflowDaemonProcess({ storage: kit, directory, sessionInput, readActualConversation: true });
+    await executeClaimedRun({
+      machineId, coordinateWorkflowRun, heartbeatMs: 60_000, leaseDurationMs: 120_000,
+      claimClient: { heartbeatRun: async request => Date.now() + request.leaseDurationMs, failRun: vi.fn() },
+      claimed: {
+        protocol: 'v3', accountCurrentness: currentness, admittedScheduleTimezone: trigger.schedule.timezone,
+        automation: { id: automationId, name: 'Monthly report', enabled: true, scopeSessionId: sessionId },
+        run: { id: runId, automationId, triggerId, cause, causeWorkDepth: 0, attempt: 1, revision: 0,
+          recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 120_000, resultDelivery: { kind: 'none' },
+          executionInputEnvelope: JSON.stringify({ t: 'plain', v: AutomationStoredWorkflowDefinitionV2Schema.parse({
+            inlineDefinition: target.definition, workspace: { directory }, executionTarget: { kind: 'session' },
+          }) }),
+        },
+      },
+    });
+
+    const first = inputs[0];
+    if (first?.kind !== 'workflow_step') throw new Error('The origin Session did not receive a Workflow step');
+    expect(first.workflowInvocation).toMatchObject({ runId });
+    expect(first.text).toContain(prompt);
+    expect(first.text).toContain(startDate);
+    expect(first.text).toContain(endDate);
+    expect(kit.run().state).toBe('succeeded');
+  });
+
+  it.each([
+    { scenario: 'command only', extraLeaf: null },
+    { scenario: 'Agent step', extraLeaf: step('continue-source') },
+    { scenario: 'Session message Action', extraLeaf: {
+      kind: 'action', id: 'message-source', actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+      input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Continue the source turn' } },
+    } },
+    { scenario: 'Session input handoff Action', extraLeaf: {
+      kind: 'action', id: 'handoff-to-source', actionId: SESSION_INPUT_HANDOFF_ACTION_ID_V1,
+      input: { v: { kind: 'literal', value: 1 }, sessionChoice: { kind: 'literal', value: { kind: 'existing', session: sessionId } },
+        delivery: { kind: 'literal', value: 'send' }, input: { kind: 'literal', value: { text: 'Continue the source turn' } },
+        idempotencyKey: { kind: 'literal', value: 'lifecycle-handoff' } },
+    } },
+  ] satisfies ReadonlyArray<{ scenario: string; extraLeaf: WorkflowDefinitionV1['blocks'][number] | null }>)(
+    'admits the lifecycle test starter unless it continues the source Session ($scenario)', async ({ extraLeaf }) => {
+      const directory = await projectDirectory();
+      const runId = randomUUID();
+      const automationId = 'automation-lifecycle-test';
+      const triggerId = AutomationTriggerIdSchema.parse('test-after-every-turn-trigger');
+      const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'test-after-every-turn')!;
+      const selected = materializeWorkflowStarterExample(starter, { session: { sessionId, machineId, serverId: 'server-1' } });
+      if (selected.status !== 'ready' || selected.example.trigger?.kind !== 'sessionLifecycle') {
+        throw new Error('Expected the test starter to have a Session lifecycle trigger');
+      }
+      const { definition, trigger } = selected.example;
+      const evidence = { v: 1 as const, kind: trigger.kind, event: 'parentTurnCompleted' as const,
+        sourceSessionId: sessionId, sourceTurnId: 'source-turn', occurredAt: 1 };
+      const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: trigger.kind, triggerId,
+        triggerRevision: 0, occurredAt: evidence.occurredAt,
+        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence }),
+        evidence: { event: evidence.event, sourceSessionId: sessionId, sourceTurnId: evidence.sourceTurnId, policy: trigger.policy } });
+      const account = await createDirectRunKeyFixture('e2ee');
+      const kit = createWorkflowRunStorageTestkit({ runId, machineId, state: 'claimed', keyCensus: account.admissionCensus(runId),
+        origin: { kind: 'automation', automationId } });
+      const sessionInput = sessionInputBoundary();
+      const commandResult = { exitCode: 0, stdout: 'Tests passed', stderr: '' };
+      const machineCommandRun = vi.fn(async () => commandResult);
+      const coordinate = workflowDaemonProcess({ storage: kit, directory, sessionInput, encryption: account.encryption,
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: account.accountSecret } },
+        action: {
+          executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+          buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+          observeRun: async () => { throw new Error('Command should not start a detached Run'); },
+        },
+      });
+      const payload = AutomationStoredWorkflowDefinitionV2Schema.parse({
+        workspace: { directory }, executionTarget: { kind: 'session' },
+        inlineDefinition: extraLeaf ? { ...definition, blocks: [...definition.blocks, extraLeaf] } : definition,
+      });
+      const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+      const definitionEnvelope = JSON.stringify({ t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+        writePolicy, kind: 'automation_template_payload', material: account.material!.material, payload, randomBytes,
+      }) });
+      const triggerDefinitionEnvelope = JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+        mode: 'e2ee', writePolicy, material: account.material!.material, randomBytes,
+        binding: { v: 1, automationId, triggerId, triggerRevision: 0, triggerKind: trigger.kind },
+        definition: { kind: trigger.kind, subject: { kind: 'session', serverId: 'server-1', sessionId },
+          events: [evidence.event], policy: trigger.policy },
+      }));
+
+      const outcome = await coordinate({ runId, automationId, attempt: 1, expectedRevision: 0,
+        accountCurrentness: account.encryption.witness, automationCause: cause, causeWorkDepth: 0,
+        definitionEnvelope, triggerDefinitionEnvelope });
+      if (extraLeaf) {
+        expect(outcome).toEqual({ state: 'failed', reason: 'self_target', blockId: extraLeaf.id, admission: 'refused' });
+        expect(kit.acceptedEnvelope()).toBeNull();
+        expect(machineCommandRun).not.toHaveBeenCalled();
+      } else {
+        expect(outcome).toMatchObject({ state: 'succeeded' });
+        expect(kit.acceptedEnvelope()).not.toBeNull();
+        expect(machineCommandRun).toHaveBeenCalledWith(expect.objectContaining({ command: 'npm test' }), expect.anything());
+      }
+      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    },
+  );
 
   it('refuses a V2 lifecycle Workflow whose materialized conversation is its own source', async () => {
     const directory = await projectDirectory();
@@ -5069,14 +5450,25 @@ describe('composed Automation workflow claim and optional receipt', () => {
     expect(claimClient.startRun).not.toHaveBeenCalled();
   });
 
-  it.each([['plain', false], ['e2ee', false], ['plain', true], ['e2ee', true]] as const)(
-    'settles a scheduled fieldless Wait across Account cursor writes and a fresh daemon claim (%s; saved=%s)', async (mode, savedSource) => {
+  it.each([
+    { mode: 'plain', savedSource: false }, { mode: 'e2ee', savedSource: false },
+    { mode: 'plain', savedSource: true }, { mode: 'e2ee', savedSource: true },
+    { mode: 'plain', savedSource: true, calendar: true },
+  ] as const)(
+    'settles a scheduled Wait across Account cursor writes and a fresh daemon claim ($mode; saved=$savedSource; previous calendar month=$calendar)',
+    async ({ mode, savedSource, ...schedule }) => {
+    const calendar = 'calendar' in schedule;
+    const period = { startDate: '2025-12-01', endDate: '2025-12-31' };
     const runId = '98989898-9898-4989-8989-989898989898';
     const directory = await projectDirectory();
-    const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [
+    const definition: WorkflowDefinitionV1 = { version: 1, inputs: calendar
+      ? [{ name: 'period', valueType: 'json', required: true,
+        defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }]
+      : [], defaults: calendar ? retainedConversationDefaults() : {}, blocks: [
       { kind: 'wait', id: 'approval', execution: {}, document: { text: 'Continue', references: [], attachments: [] } },
+      ...(calendar ? [step('work', { input: [{ kind: 'input', name: 'period' }] })] : []),
     ] };
-    const scheduledFor = 1_714_000_000_000;
+    const scheduledFor = calendar ? Date.parse('2026-01-01T00:30:00Z') : 1_714_000_000_000;
     const { encryption, admissionCensus, accountSecret, enrolled, homeId } = await createDirectRunKeyFixture(mode, null);
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
@@ -5173,6 +5565,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
           causeWorkDepth: 0, cause, automationEvidenceEnvelope: null, triggerId: cause.triggerId, triggerRetired: false },
         automation: { id: row.id, name: row.name, enabled: row.enabled, workflowDefinitionId: row.workflowDefinitionId },
         accountCurrentness: encryption.witness,
+        ...(calendar && parentAttempt === 1 ? { admittedScheduleTimezone: 'Europe/Amsterdam' } : {}),
       });
       const claimClient = createAutomationClaimClient({ token, createPublisherHeader: async () => null });
       const executeClaim = async () => {
@@ -5214,9 +5607,21 @@ describe('composed Automation workflow claim and optional receipt', () => {
       expect(kit.acceptedEnvelope()).toBe(admittedEnvelope);
       expect(kit.operations().filter(operation => operation === 'accepted-snapshot.resolve')).toHaveLength(1);
       expect(kit.rowById(held.id)?.index).toMatchObject({ lifecycle: 'completed', attempt: '0' });
-      expect(kit.rows()).toHaveLength(2);
-      expect(kit.resultEnvelope()).toBeNull();
-      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+      if (calendar) {
+        expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+        const prompt = String(sessionInput.enqueue.mock.calls[0]?.[0]?.text ?? '');
+        expect(prompt).toContain(period.startDate);
+        expect(prompt).toContain(period.endDate);
+        const reopened = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+          actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+          context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' },
+        }));
+        expect(reopened.acceptedContext?.inputs).toEqual({ period });
+      } else {
+        expect(kit.rows()).toHaveLength(2);
+        expect(kit.resultEnvelope()).toBeNull();
+        expect(sessionInput.enqueue).not.toHaveBeenCalled();
+      }
       if (savedSource) {
         const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...runCrypto,
           binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
@@ -5225,6 +5630,87 @@ describe('composed Automation workflow claim and optional receipt', () => {
           revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'person', accountId } } } });
       }
     } finally { get?.mockRestore(); post?.mockRestore(); }
+  });
+
+  it.each([
+    { due: '2026-01-01T00:30:00Z', timeZone: 'Europe/Amsterdam', startDate: '2025-12-01', endDate: '2025-12-31' },
+    { due: '2026-02-01T08:30:00Z', timeZone: 'America/Los_Angeles', startDate: '2026-01-01', endDate: '2026-01-31' },
+    { due: '2026-01-01T00:30:00Z', timeZone: 'Europe/Amsterdam', startDate: '2025-12-01', endDate: '2025-12-31', runNow: true },
+    { due: '2026-01-01T00:30:00Z', timeZone: null, startDate: '2025-11-01', endDate: '2025-11-30', runNow: true },
+  ])('binds the previous calendar month from the admitted instant $due (zone $timeZone, Run now $runNow)',
+    async ({ due, timeZone, startDate, endDate, runNow }) => {
+    const runId = '99999999-9999-4999-8999-999999999999';
+    const directory = await projectDirectory();
+    const scheduledFor = Date.parse(due);
+    const definition: WorkflowDefinitionV1 = {
+      version: 1,
+      inputs: [{ name: 'period', valueType: 'json', required: true,
+        defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }],
+      defaults: retainedConversationDefaults(),
+      blocks: [step('work', { input: [{ kind: 'input', name: 'period' }] })],
+      finalOutput: { kind: 'result', producer: { blockId: 'work', scope: { kind: 'current' } }, path: [] },
+    };
+    const cause = AutomationRunCauseSchema.parse(runNow ? { kind: 'manual', invokedAt: scheduledFor } : {
+      kind: 'trigger',
+      triggerId: 'trigger-1',
+      triggerKind: 'schedule',
+      triggerRevision: 4,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({
+        triggerId: 'trigger-1',
+        evidence: { v: 1, kind: 'schedule', scheduledFor },
+      }),
+      occurredAt: scheduledFor,
+      evidence: { scheduledFor },
+    });
+    const kit = createWorkflowRunStorageTestkit({
+      runId, machineId, origin: { kind: 'automation', automationId: 'automation-1' },
+    });
+    const sessionInput = sessionInputBoundary();
+    const coordinate = workflowDaemonProcess({ storage: kit, sessionInput, directory });
+    const claimClient = { startRun: vi.fn(), heartbeatRun: vi.fn(async (request: { leaseDurationMs: number }) => Date.now() + request.leaseDurationMs), succeedRun: vi.fn(), failRun: vi.fn() };
+    await executeClaimedRun({
+      machineId, claimClient,
+      heartbeatMs: 60_000, leaseDurationMs: 120_000, coordinateWorkflowRun: coordinate as never,
+      claimed: {
+        protocol: 'v3',
+        accountCurrentness: currentness,
+        admittedScheduleTimezone: timeZone,
+        automation: { id: 'automation-1', workflowDefinitionId: null, scopeSessionId: null },
+        run: {
+          id: runId,
+          automationId: 'automation-1',
+          attempt: 0, leaseExpiresAt: Date.now() + 120_000,
+          revision: 0,
+          causeWorkDepth: 0,
+          origin: { kind: 'automation', automationId: 'automation-1' },
+          recipeKind: 'workflow-v2',
+          executionInputEnvelope: JSON.stringify({
+            t: 'plain',
+            v: AutomationStoredWorkflowDefinitionV2Schema.parse({
+              inlineDefinition: definition, workspace: { directory }, executionTarget: { kind: 'session' },
+            }),
+          }),
+          automationEvidenceEnvelope: null,
+          cause,
+          triggerId: cause.kind === 'trigger' ? cause.triggerId : null,
+        },
+      } as never,
+    });
+
+    expect(sessionInput.enqueue).toHaveBeenCalledOnce();
+    const sentText = String(sessionInput.enqueue.mock.calls[0]?.[0]?.text ?? '');
+    expect(leafLabel(sentText)).toBe('work');
+    expect(sentText).toContain(startDate);
+    expect(sentText).toContain(endDate);
+    expect(rowFor(kit, 'work')?.lifecycle).toBe('completed');
+    expect(kit.run().state).toBe('succeeded');
+    const owner = createWorkflowRunActionOwner({ resolveAccountId: async () => accountId, storage: kit,
+      definitions: { get: vi.fn() }, resolveEncryption: async () => ({ kind: 'available', witness: currentness }) });
+    const reopened = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+      context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' },
+    }));
+    expect(reopened.acceptedContext?.inputs).toEqual({ period: { startDate, endDate } });
   });
 
   it('admits a scheduled zero-input one-prompt workflow through the canonical binder into its literal child input', async () => {
@@ -5312,7 +5798,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
   });
 });
 
-async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWriteV2At: number | null = 1) {
+async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWriteV2At: number | null = 1, requesterAccountId = accountId) {
   const accountSecret = new Uint8Array(32).fill(7);
   const homeId = 'srv_0123456789abcdefghijklmnopqrstuv';
   const material = mode === 'e2ee' ? createAccountScopedCryptoMaterialSnapshotV1({
@@ -5324,11 +5810,11 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
       contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) },
         writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At }), material }
     : { kind: 'available', witness: currentness };
-  const enrolled = material ? await createArtifactOwnerRecipientFixture({ homeId, accountId, accountSecret }) : undefined;
+  const enrolled = material ? await createArtifactOwnerRecipientFixture({ homeId, accountId: requesterAccountId, accountSecret }) : undefined;
   const ownerRecipient = enrolled && projectVerifiedOtherResourceRecipientV1(enrolled.signedXWingRecipient.binding);
 
   const admissionCensus = (runId: string) => ({
-    ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId }),
+    ...createPlainWorkflowRunKeyCensusFixture({ runId, accountId: requesterAccountId }),
     encryptionMode: mode, ownerAccountCurrentness: encryption.witness,
     ...(ownerRecipient ? { ownerWriteRecipient: { kind: 'other' as const,
       publicKey: encodeBase64(ownerRecipient.publicKey), bindingFingerprint: ownerRecipient.bindingFingerprint } } : {}),
@@ -5342,7 +5828,7 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
     homeId,
     async prepare(runId: string, keyByte: number) {
       const census = admissionCensus(runId);
-      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId, encryption, census,
+      const { runCrypto, recipientKeyEnvelopes } = await prepareWorkflowRunDataKeyV1({ accountId: requesterAccountId, encryption, census,
         randomBytes: length => new Uint8Array(length).fill(keyByte) });
       const ownerEnvelope = recipientKeyEnvelopes[0]?.encryptedDataKey ?? null;
       const keyCensus = { ...census, dataEncryptionKey: ownerEnvelope, callerDataEncryptionKey: ownerEnvelope };
@@ -5350,6 +5836,1185 @@ async function createDirectRunKeyFixture(mode: 'plain' | 'e2ee', accountScopedWr
     },
   };
 }
+
+it.each(['shared', 'private', 'default', 'withdrawn'] as const)('starts a Workflow Run with the requester’s %s Preset', async access => {
+  const runId = randomUUID();
+  const directory = await projectDirectory();
+  const requesterAccountId = 'preset-member';
+  const { encryption, prepare, accountSecret } = await createDirectRunKeyFixture('e2ee', 1, requesterAccountId);
+  const { runCrypto, keyCensus } = await prepare(runId, 3);
+  const targetKey = 'agent:happier.agent.codex/codex';
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'release-preset',
+    name: 'Release Preset', createdAt: 1, updatedAt: 1, preferredAgentTargetKey: targetKey,
+    ...(access === 'default' ? {} : {
+      preferredModelSelection: { v: 2, updatedAt: 1, ref: { source: 'native', agentTargetKey: targetKey, modelId: 'preset-model' } },
+      defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+    }) });
+  const input = {
+    cwd: directory, intent: 'agent', instructions: 'Check the release', presetId: preset.id,
+    retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+  };
+  const workflowInput = { ...input, ...(access === 'shared' ? { waitForCompletion: true } : {}) };
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action',
+    id: 'start-agent', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: Object.fromEntries(Object.entries(workflowInput)
+      .map(([key, value]) => [key, { kind: 'literal', value }])) }] };
+  const starts: unknown[] = [];
+  const presetRefusal = { executionRunStart: { runCreation: 'noRunCreated',
+    refusal: { code: 'profile_unavailable', phase: 'agent_start_context' } } };
+  const presetCause = { errorCode: 'target_unavailable', diagnostic: { reason: 'profile_unavailable' } };
+  let withdrawn = false;
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    // The Preset owner's response and the native launch are host boundaries.
+    profileActionExecute: async (request, context) => {
+      expect(context.runtimeAccountId).toBe(requesterAccountId);
+      if (context.actionCaller?.kind === 'workflowRun') {
+        expect(context.actionCaller.authenticatedStarterV1?.requester.accountId).toBe(requesterAccountId);
+      }
+      expect(request).toMatchObject({ actionId: 'launch_profiles.read', input: { id: preset.id } });
+      return { ok: true, result: withdrawn ? { status: 'unavailable', reason: 'not_found' } : {
+        status: 'present', profile: preset,
+        location: { kind: 'artifact', artifactId: preset.id, headerVersion: 1, bodyVersion: 1, access: access === 'private' || access === 'default' ? 'owner' : 'view' },
+      } };
+    },
+    executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: machineId }),
+    executionRunStart: async (_sessionId, request) => {
+      starts.push(request);
+      return { runId: 'preset-child', callId: 'preset-call', sidechainId: 'preset-call' };
+    },
+    executionRunWait: async (_sessionId, request) => {
+      expect(request.runId).toBe('preset-child');
+      // Withdraw access after the host has admitted the child.
+      withdrawn = true;
+      return { ok: true, status: 'succeeded', result: { run: {
+        runId: 'preset-child', callId: 'preset-call', sidechainId: 'preset-call',
+        intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+        status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
+      } } };
+    },
+  });
+  const directly = () => executor.execute(EXECUTION_RUN_START_ACTION_ID_V1, input, {
+    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+    runtimeAccountId: requesterAccountId, serverId: 'server-1', serverIdentityId: 'server-1', executionRunTargetMachineId: machineId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+  });
+  const direct = await directly();
+  expect(direct, JSON.stringify(direct)).toMatchObject({ ok: true });
+  const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto, accountId: requesterAccountId,
+    authenticatedStarterV1: { requestRef: 'preset-workflow-request', requester: { serverId: 'server-1', accountId: requesterAccountId } } });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId: requesterAccountId,
+    origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+  const selectedPreset = { launchProfileId: preset.id, permissionMode: 'read_only',
+    backendTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    ...(access === 'default' ? { childSelection: 'agentDefault' }
+      : { modelSelection: { agentTargetKey: targetKey, modelId: 'preset-model' } }) };
+  expect(starts).toMatchObject([selectedPreset]);
+  starts.length = 0;
+  withdrawn = access === 'withdrawn';
+  if (withdrawn) {
+    expect(await directly()).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: presetRefusal, failureCause: presetCause });
+  }
+  const coordinate = workflowDaemonProcess({ directory, storage, encryption, accountId: requesterAccountId,
+    credentials: { token: 'preset-member-token', encryption: { type: 'legacy', secret: accountSecret } },
+    action: { executor, buildContext: async execution => ({
+      ...buildWorkflowActionContext(execution), serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: requesterAccountId,
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } },
+      sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      agentStartContext: { caller: { kind: 'originless', runId: execution.runId, runDepth: execution.workDepth },
+        baseline: { machineId, directory }, roles: {}, ledSubtreeSessionIds: [], workDepthLimit: 4,
+        callerPermissionCeiling: execution.authorization.admittedPermissionCeiling },
+    }), observeRun: async () => { throw new Error('An immediate Run start does not observe the child'); } },
+  });
+  const result = await coordinate({ runId, attempt: 0, expectedRevision: 0, accountCurrentness: encryption.witness, acceptedEnvelope });
+  const invocation = rowFor(storage, 'start-agent', runCrypto);
+  const progress = invocation && openRowProgress(storage, invocation, runCrypto);
+  if (access === 'withdrawn') {
+    expect(result).toMatchObject({ state: 'failed', reason: 'target_unavailable' });
+    expect(progress, JSON.stringify(result)).toMatchObject({
+      reason: { code: 'target_unavailable', failureCause: presetCause },
+    });
+    expect(starts).toEqual([]);
+  } else {
+    expect(result, JSON.stringify(progress)).toMatchObject({ state: 'succeeded' });
+    expect(starts).toMatchObject([selectedPreset]);
+    if (access === 'shared') {
+      expect(withdrawn).toBe(true);
+      expect(await directly()).toMatchObject({ ok: false, errorCode: 'target_unavailable', details: presetRefusal, failureCause: presetCause });
+    }
+  }
+});
+
+it.each([
+  ['retained failures', undefined, ['setup-step', 'first', 'cleanup']],
+  // The App sends the reviewed steps themselves, bound to the saved suite they come from.
+  ['retained failures of an App start', undefined, ['setup-step', 'first', 'cleanup']],
+  // CI names only the computer and the folder. The first Run saved the Workspace found for them.
+  ['retained failures of a repository suite', undefined, ['setup-step', 'first', 'cleanup']],
+  ['explicit', { kind: 'exact', tests: [{ blockId: 'second' }] }, ['setup-step', 'second', 'cleanup']],
+  ['loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
+    ['setup-step', 'second', 'cleanup']],
+  ['W1 wrapped loop row', { kind: 'exact', tests: [{ blockId: 'second', scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }] }] },
+    ['setup-step', 'before-second', 'second', 'after-second', 'cleanup']],
+  ['changed', { kind: 'changed_files', complete: true, paths: ['src/second/file.ts'] }, ['setup-step', 'second', 'cleanup']],
+  ['unpatterned', { kind: 'changed_files', complete: true, paths: ['other/file.ts'] }, ['setup-step', 'third', 'cleanup']],
+  ['none', { kind: 'changed_files', complete: true, paths: ['other/file.ts'] }, []],
+  ['incomplete', { kind: 'changed_files', complete: false, paths: ['other/file.ts'] }, ['setup-step', 'first', 'second', 'third', 'cleanup']],
+  ['unavailable', { kind: 'changed_files', complete: true }, ['setup-step', 'first', 'second', 'third', 'cleanup']],
+] as const)('starts a saved suite with %s test selection', async (scenario, testSelection, expected) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const definitionId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const tests = new Map<string, { revision: typeof revision; definition: WorkflowDefinitionV1 }>();
+  const blocks = ['first', 'second', 'third'].map(id => {
+    const artifactId = randomUUID();
+    tests.set(artifactId, { revision, definition: { version: 1, purpose: 'test',
+      ...(scenario === 'unpatterned' && id === 'third' ? {} : { pathPatterns: [`src/${id}/**`] }),
+      inputs: [], defaults: retainedConversationDefaults(), blocks: [step(id)] } });
+    return { kind: 'workflow' as const, id, workflowRef: artifactId, input: {}, onFailure: { then: 'continue' as const } };
+  });
+  const wrapped = scenario === 'W1 wrapped loop row';
+  const loopRow = wrapped || scenario === 'loop row';
+  const members: WorkflowDefinitionV1['blocks'] = wrapped ? blocks.map((test) => ({
+    kind: 'group', id: `wrap-${test.id}`,
+    body: [...(test.id === 'third' ? [] : [{
+      kind: 'group' as const, id: `setup-${test.id}`, purpose: 'setup' as const, body: [step(`before-${test.id}`)],
+    }]), test],
+    always: [step(`after-${test.id}`)],
+  })) : blocks;
+  const testBlocks: WorkflowDefinitionV1['blocks'] = loopRow ? [members[0]!, {
+    kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [members[1]!],
+  }, members[2]!] : members;
+  const definition: WorkflowDefinitionV1 = { version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('setup-step')] }, ...testBlocks], alwaysAtEnd: [step('cleanup')] };
+  const saved = structuredClone(definition);
+  let currentDefinition = definition;
+  const retainedFailures = testSelection === undefined;
+  const workflow = 'repo:.happier/workflows/suite.yaml';
+  const fromRepository = scenario === 'retained failures of a repository suite';
+  const source = () => fromRepository ? { kind: 'repo', workflow } : scenario === 'retained failures of an App start'
+    ? { kind: 'inline', sourceArtifactId: definitionId, definition: currentDefinition } : { kind: 'saved', definitionId, revision };
+  const nextRunId = randomUUID();
+  const next = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId, origin: { kind: 'direct' } });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const prepareWorkspace = vi.fn(async () => ({ ok: true as const,
+    workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory,
+      ...(fromRepository ? { workspaceRefId: 'suite-checkout' } : {}) } } }));
+  const admitProjectWorkspace = vi.fn(async () => ({ ok: true as const, prepareWorkspace,
+    ...(fromRepository ? { openRepository: async () => ({ get: async () => ({ workflow, path: '.happier/workflows/suite.yaml',
+      digest: 'a'.repeat(64), consent: 'trusted' as const, yaml: 'suite',
+      document: { kind: 'happier.workflow' as const, version: 1 as const, definition: currentDefinition } }) }) } : {}) }));
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage: { execute: async (operation, options) =>
+      await (operation.runId === nextRunId ? next : storage).execute(operation, options) },
+    definitions: { get: async () => ({ definitionId, revision, definition: currentDefinition, metadata: { title: 'Suite selection' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact'
+        ? { sourceKey: ref.artifactId, definitionId: ref.artifactId, ...tests.get(ref.artifactId)! } : null,
+    } }),
+    admitProjectWorkspace,
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  await owner.execute({
+    actionId: 'workflow.run.start',
+    input: WorkflowRunStartRequestV1Schema.parse({ runId, source: source(), testSelection }),
+    context,
+  });
+  const sessionInput = sessionInputBoundary(retainedFailures ? { first: 'failed', second: 'failed' } : {});
+  const result = await workflowDaemonProcess({ directory, storage, sessionInput })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+    acceptedEnvelope: storage.acceptedEnvelope()!,
+  });
+  if (retainedFailures) {
+    expect(result).toMatchObject({ state: 'failed' });
+    currentDefinition = { ...definition, blocks: definition.blocks.filter(block => block.id !== 'second') };
+    const start = () => owner.execute({
+      actionId: 'workflow.run.start',
+      input: WorkflowRunStartRequestV1Schema.parse({ runId: nextRunId, source: source(),
+        testSelection: { kind: 'failed_in_run', runId } }),
+      context,
+    });
+    const selection = { tests: [{ blockId: 'first', scope: [] }], missingTests: [{ blockId: 'second', scope: [] }] };
+    expect(await start()).toMatchObject({ admission: 'created', testSelection: selection });
+    expect(await start()).toMatchObject({ admission: 'existing', testSelection: selection });
+    const retryInput = sessionInputBoundary();
+    expect(await workflowDaemonProcess({ directory, storage: next, sessionInput: retryInput })({
+      runId: nextRunId, attempt: 0, expectedRevision: next.run().revision, accountCurrentness: currentness,
+      acceptedEnvelope: next.acceptedEnvelope()!,
+    })).toMatchObject({ state: 'succeeded' });
+    expect(retryInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expected);
+    return;
+  }
+  expect(result).toMatchObject(scenario === 'none' ? { state: 'skipped', reason: 'no_matching_tests' } : { state: 'succeeded' });
+  expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expected);
+  if (scenario === 'none') {
+    expect(admitProjectWorkspace).not.toHaveBeenCalled();
+    expect(prepareWorkspace).not.toHaveBeenCalled();
+  }
+  if (scenario === 'explicit' || scenario === 'changed' || loopRow) {
+    for (const id of ['first', 'third']) {
+      const row = rowFor(storage, id)!;
+      expect(row.lifecycle).toBe('skipped');
+      expect(openRowProgress(storage, row).reason?.code).toBe('not_selected');
+    }
+  }
+  if (loopRow) {
+    const occurrences = storage.rows().flatMap(({ index }) => {
+      const progress = openRowProgress(storage, index);
+      return progress.invocationPath.blockId === 'second' && progress.invocationPath.scope.length === 1 ? [{
+        scope: progress.invocationPath.scope, lifecycle: index.lifecycle, reason: progress.reason?.code,
+      }] : [];
+    });
+    expect(occurrences).toEqual([
+      { scope: [{ kind: 'iteration', blockId: 'matrix', index: 0 }], lifecycle: 'skipped', reason: 'not_selected' },
+      { scope: [{ kind: 'iteration', blockId: 'matrix', index: 1 }], lifecycle: 'completed', reason: undefined },
+    ]);
+  }
+  if (scenario === 'incomplete' || scenario === 'unavailable') {
+    const reopened = await owner.execute({ actionId: 'workflow.run.get', input: { runId }, context });
+    expect(reopened).toMatchObject({ acceptedContext: { testSelection: { changedFilesIncomplete: true } } });
+  }
+  expect(definition).toEqual(saved);
+});
+
+it.each(['inline', 'saved', 'suite', 'helper', 'open failure', 'late open'] as const)('owns the Browser for an ordinary %s Workflow start', async (kind) => {
+  const { captureWorkflowReviewV1 } = await import('@happier-dev/protocol/workflows/workflowReviewCaptureV1');
+  const { createBrowserAutomationCdpAdapter } = await import('../browser/automation/adapters/cdp');
+  type Query = import('../browser/automation/adapters/cdp').BrowserAutomationCdpPageQueryInput;
+  const { createBrowserAutomationDaemonService } = await import('../browser/automation/service');
+  const { createBrowserAutomationRoutes } = await import('../browser/automation/routes');
+  const { readBrowserSurfaceSessionAccountIdV1 } = await import('@happier-dev/protocol/browser/session/surfaceId');
+  const { createBrowserStoragePartitionOwner } = await import('../browser/storage/partitions');
+  const { createBrowserProfileStore, deriveSessionBrowserProfileId } = await import('../browser/profiles/store');
+  type BrowserCommand = import('@happier-dev/protocol/browser/control/v1').BrowserCommandV1;
+  const directory = await projectDirectory();
+  const requester = 'workflow-requester';
+  const runId = randomUUID();
+  const definitionId = randomUUID();
+  const childId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const appUrl = 'https://ledger.test/';
+  const scenario = { scenarioId: 'ledger', targetId: 'desktop', attempt: 1 };
+  const draft = captureWorkflowReviewV1({
+    kind: 'review', reviewId: 'review', reviewerId: 'tester', roundOrdinal: 1, scenarios: [scenario],
+  }, {
+    v: 1, targets: [{ targetId: 'desktop', kind: 'browser' }], scenarios: [{ scenarioId: 'ledger', title: 'Ledger' }],
+    recordings: [], notCovered: [],
+    steps: [{ ...scenario, stepId: 'ready', occurrence: 1, title: 'Ledger ready', verdict: 'passed', verification: 'checked', moments: [],
+      actions: [{ actionId: 'browser.automation.check', requestId: 'recorded-check', status: 'succeeded', input: {
+        v: 1, automationRequestId: 'recorded-check', browserSessionId: 'recorded-session', viewId: 'recorded-view',
+        navigationGeneration: 1, requestedBy: 'system', requesterRef: { kind: 'workflow', id: 'review' },
+        actionKind: 'check', payload: { locator: 'text=Ready', expect: { kind: 'visible' } },
+      } }],
+    }],
+  }).drafts[0]!.definition!;
+  const rules = { v: 1, services: [{ id: 'ledger', name: 'Ledger', mode: 'answers', origins: ['https://ledger.test'], answers: [] }] };
+  const setup = draft.blocks[0]!;
+  if (setup.kind !== 'group') throw new Error('Expected captured setup');
+  const openPage = setup.body[0]!;
+  const checkPage = draft.blocks[1]!;
+  if (openPage.kind !== 'action' || checkPage.kind !== 'action') throw new Error('Expected captured open and check');
+  const secondPage = { ...openPage, id: 'second_page', input: {
+    ...openPage.input, viewId: { kind: 'literal', value: 'authored-view' } as const,
+  } };
+  const helper: WorkflowDefinitionV1 = { version: 1, inputs: draft.inputs, defaults: {}, blocks: [setup] };
+  const child: WorkflowDefinitionV1 = { ...draft, blocks: [{
+    kind: 'action', id: 'rules', actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, input: { rules: { kind: 'literal', value: rules } },
+  }, ...draft.blocks] };
+  const definition: WorkflowDefinitionV1 = kind === 'suite' ? { ...draft, purpose: 'suite', blocks: [
+    setup,
+    { kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [{
+      kind: 'workflow', id: 'member', workflowRef: childId, input: { app_url: { kind: 'input', name: 'app_url' } },
+    }] },
+  ] } : kind === 'helper' ? { ...draft, blocks: [
+    { kind: 'workflow', id: 'sign_in', workflowRef: childId, input: { app_url: { kind: 'input', name: 'app_url' } } },
+    { ...checkPage, input: { ...checkPage.input, navigationGeneration: { kind: 'literal', value: 1 } } },
+  ] } : kind === 'saved' ? { ...child, blocks: [child.blocks[0]!, setup, {
+    ...checkPage, input: { ...checkPage.input, navigationGeneration: {
+      kind: 'result', producer: { blockId: setup.id, scope: { kind: 'current' } },
+      path: [openPage.id, 'events', 'last', 'navigationGeneration'],
+    } },
+  }, secondPage] }
+    : kind === 'late open' ? { ...draft, blocks: [{ ...setup, body: [{ ...openPage, timeoutMs: 200 }] }, checkPage] } : child;
+  const storage = createWorkflowRunStorageTestkit({ runId, accountId: requester, machineId, origin: { kind: 'direct' } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => requester,
+    storage,
+    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Ledger' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === childId
+        ? { sourceKey: childId, definitionId: childId, revision, definition: kind === 'helper' ? helper : child } : null,
+    } }),
+    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true,
+      workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
+  });
+  const source = kind === 'inline' ? { kind: 'inline', definition } as const : { kind: 'saved', definitionId, revision } as const;
+  await expect(owner.execute({
+    actionId: 'workflow.run.start',
+    input: { runId, source, inputs: { app_url: appUrl } },
+    context: { surface: kind === 'inline' ? 'ui' : 'cli', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } },
+  })).resolves.toMatchObject({ admission: 'created', run: { id: runId } });
+
+  const profileRoot = join(directory, 'browser-storage');
+  const profiles = createBrowserProfileStore({ storageRootDirectory: profileRoot,
+    partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: profileRoot }) });
+  const purge = vi.spyOn(profiles, 'purgeForSessionDeleted');
+  const open = new Map<string, Extract<BrowserCommand, { kind: 'openView' }>>();
+  const engines = new Set<string>();
+  const closedAtPurge: boolean[] = [];
+  let lateAnswer = false;
+  const commands: BrowserCommand[] = [];
+  const checks: Query[] = [];
+  const broker = createBrowserDaemonControlBroker();
+  broker.registerAdapter({
+    adapterKind: 'chromiumSidecar', supportsOpenView: () => true, ownsView: ({ viewId }) => open.has(viewId),
+    listViews: sessionId => [...open.values()].filter(view => view.browserSessionId === sessionId)
+      .map(({ browserSessionId, viewId, target, platform }) => ({
+        browserSessionId, viewId, target, platform, sourceId: viewId, adapterKind: 'chromiumSidecar', events: [],
+      })),
+    async dispatchCommand(command, scope) {
+      commands.push(command);
+      if (command.kind !== 'openView' && command.kind !== 'closeView') throw new Error('Unexpected Browser command');
+      const { browserSessionId, viewId, commandId } = command;
+      if (command.kind === 'openView') {
+        const profileId = deriveSessionBrowserProfileId(browserSessionId);
+        if (!engines.has(browserSessionId)) {
+          engines.add(browserSessionId);
+          profiles.register({ profileId, storageMode: 'ephemeral', owner: { kind: 'session', id: browserSessionId },
+            cleanupOnSessionClose: true, beforePurge: async () => {
+              closedAtPurge.push(![...open.values()].some(view => view.browserSessionId === browserSessionId));
+              engines.delete(browserSessionId);
+            } });
+          await mkdir(profiles.resolveProfileDirectory(profileId), { recursive: true });
+        }
+        if (kind === 'open failure') return { v: 1, commandId, status: 'failed',
+          error: { code: 'adapter_unavailable', message: 'Open failed', retryable: false } };
+        if (kind === 'late open') {
+          const signal = scope?.signal;
+          if (!signal) throw new Error('Expected open deadline');
+          if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+          // The remote Browser accepted this Open before the Action deadline fired.
+          await new Promise<void>(resolve => setImmediate(resolve));
+          lateAnswer = true;
+        }
+        open.set(viewId, command);
+        if (kind === 'saved' && viewId === runId) open.set('popup', { ...command, viewId: 'popup' });
+      } else {
+        open.delete(viewId);
+      }
+      return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
+        events: command.kind === 'openView' ? [{
+          kind: 'navigationCommitted', eventId: commandId, occurredAt: 1, browserSessionId, viewId,
+          navigationGeneration: 1, currentUrl: appUrl,
+        }] : [] };
+    },
+  });
+  const hasOpenView = (id: string) => commands.some(command =>
+    command.browserSessionId === id && 'viewId' in command && open.has(command.viewId));
+  const openWhenRulesStopped: string[] = [];
+  const rulesOwner = createBrowserRequestRulesOwner({ isOpen: hasOpenView, stop: async id => {
+    if (hasOpenView(id)) openWhenRulesStopped.push(id);
+  } });
+  const rulesSet = vi.spyOn(rulesOwner, 'set');
+  const control = createBrowserDaemonControlRoutes({ broker, profiles, requestRules: rulesOwner });
+  const featureGate = createBrowserDaemonFeatureGate({
+    env: { NODE_ENV: 'test' },
+    resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+      features: { browser: { enabled: true, internal: { enabled: true }, sidecar: { enabled: true },
+        viewTargets: { enabled: true }, automation: { enabled: true } } },
+    }) }),
+  });
+  await featureGate.refresh();
+  const met = kind !== 'inline';
+  const openFailed = kind === 'open failure' || kind === 'late open';
+  const automationService = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({ transport: {
+    ownsView: ({ viewId }) => open.has(viewId),
+    // Open reported generation 1; an independent navigation committed before this step.
+    getNavigationGeneration: () => 2,
+    dispatchControlCommand: async () => { throw new Error('Unexpected Browser automation navigation'); },
+    dispatchPageQuery: async query => {
+      checks.push(query);
+      return { ok: true, data: { check: { met, expected: 'visible', observed: met ? 'visible' : 'missing' } } };
+    },
+  } }) });
+  const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ control, featureGate,
+    automation: createBrowserAutomationRoutes({ service: automationService }) });
+  const action = {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) =>
+      ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('Recorded Browser checks do not launch an Agent Run'); },
+  };
+  const automationRequestIds: string[] = [];
+  const result = await workflowDaemonProcess({ directory, storage, accountId: requester, sessionInput: sessionInputBoundary(), action })({
+    runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+    acceptedEnvelope: storage.acceptedEnvelope()!,
+  }).then(result => {
+    for (const check of checks) {
+      automationRequestIds.push(...automationService.getTimeline(check).entries.map(entry => entry.automationRequestId));
+    }
+    return result;
+  }).finally(() => automationService.dispose());
+  expect(result).toMatchObject(met && !openFailed ? { state: 'succeeded' } : { state: 'failed', reason: openFailed ? 'workflow_not_set_up' : 'workflow_tests_failed' });
+  if (!met) expect(openRowProgress(storage, rowFor(storage, 'step_1')!).reason?.code).toBe('browser_check_not_met');
+  const opens = commands.filter(command => command.kind === 'openView');
+  const closes = commands.filter(command => command.kind === 'closeView');
+  expect(opens).toHaveLength(kind === 'suite' ? 3 : kind === 'saved' ? 2 : 1);
+  expect(opens[0]!.viewId).toBe(runId);
+  const sessions = [...new Set(opens.map(command => command.browserSessionId))];
+  expect(sessions).toHaveLength(kind === 'suite' ? 3 : 1);
+  expect(sessions.every(sessionId => readBrowserSurfaceSessionAccountIdV1(sessionId) === requester)).toBe(true);
+  expect(closes.map(command => command.viewId)).toEqual(kind === 'suite'
+    ? [opens[1]!.viewId, opens[2]!.viewId, runId] : kind === 'saved'
+      ? [runId, 'popup', 'authored-view'] : kind === 'open failure' ? [] : [runId]);
+  expect(purge.mock.calls.map(([{ sessionId }]) => sessionId).toSorted()).toEqual(sessions.toSorted());
+  expect(closedAtPurge).toEqual(sessions.map(() => true));
+  for (const sessionId of sessions) {
+    await expect(fsPromises.stat(profiles.resolveProfileDirectory(deriveSessionBrowserProfileId(sessionId))))
+      .rejects.toMatchObject({ code: 'ENOENT' });
+  }
+  expect(open.size).toBe(0);
+  expect(engines.size).toBe(0);
+  expect(openWhenRulesStopped).toEqual([]);
+  expect(lateAnswer).toBe(kind === 'late open');
+  const checkedOpens = openFailed ? [] : kind === 'suite' ? opens.slice(1) : opens.slice(0, 1);
+  expect(checks.map(check => [check.browserSessionId, check.viewId, check.navigationGeneration])).toEqual(checkedOpens
+    .map(command => [command.browserSessionId, command.viewId, 2]));
+  if (!openFailed && kind !== 'helper') {
+    expect(rulesSet.mock.calls.map(([id]) => id)).toEqual(checks.map(check => check.browserSessionId));
+  }
+  const requests = [...commands.map(command => command.commandId), ...automationRequestIds];
+  expect(new Set(requests).size).toBe(requests.length);
+});
+
+it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standalone', 'reclaimed', 'cancelled', 'stopped'] as const)(
+  'settles prepared Browser misses at the owning test boundary (%s)', async scenario => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const nextRunId = randomUUID();
+    const definitionId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const retry = createWorkflowRunStorageTestkit({ runId: nextRunId, machineId, origin: { kind: 'direct' } });
+    const origin = 'http://localhost:43719';
+    const address = origin + '/after';
+    const message = 'Outside · GET ' + address;
+    const browserIds = { missing: 'missing-browser', both: 'both-browser', shared: 'shared-browser' } as const;
+    const prepare = (id: keyof typeof browserIds) => ({
+      kind: 'action' as const, id: 'prepare-' + id, actionId: BROWSER_REQUEST_RULES_ACTION_IDS_V1.set,
+      input: {
+        browserSessionId: { kind: 'literal' as const, value: browserIds[id] },
+        rules: { kind: 'literal' as const, value: { v: 1, services: [{ id: 'outside', name: 'Outside',
+          mode: 'answers', origins: [origin], answers: [] }] } },
+      },
+    });
+    const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+      version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
+    });
+    const children = {
+      green: test([step('green-check')]),
+      red: test([step('red-check')]),
+      missing: test([prepare('missing'), step('missing-check')]),
+      both: test([prepare('both'), step('both-check')]),
+    };
+    const childRefs = { green: randomUUID(), red: randomUUID(), missing: randomUUID(), both: randomUUID() };
+    const member = (id: keyof typeof children) => ({
+      kind: 'workflow' as const, id, workflowRef: childRefs[id], input: {}, onFailure: { then: 'continue' as const },
+    });
+    const membersInOrder = [member('green'), member('red'), member('missing'), member('both')];
+    const blocks: WorkflowDefinitionV1['blocks'] = scenario === 'loop' ? [{
+      kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [member('missing')],
+    }] : scenario === 'parallel' ? [{
+      kind: 'parallel', id: 'lanes', maxConcurrent: 2, failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'left', blocks: [member('missing'), step('release')] }, { id: 'right', blocks: [member('both')] }],
+    }] : scenario === 'shared' || scenario === 'thrown' ? [
+      { kind: 'group', id: 'setup', purpose: 'setup', body: [prepare('shared'), step('shared-request')] },
+      scenario === 'shared' ? member('green') : step('red-check'),
+    ] : scenario === 'setup only' ? [member('green'), member('missing')]
+      : scenario === 'cancelled' ? [member('missing'), member('red'), {
+        kind: 'wait', id: 'held', document: { text: 'Stop here', references: [], attachments: [] },
+      }]
+      : scenario === 'stopped' ? [member('missing'), member('red'), prepare('shared'), step('shared-request')]
+      : scenario === 'reclaimed' ? [...membersInOrder.slice(0, -1), step('restart-check'), member('both')]
+      : membersInOrder;
+    const definition: WorkflowDefinitionV1 = scenario === 'standalone' ? children.missing
+      : { ...test(blocks), purpose: 'suite',
+        ...(scenario === 'cancelled' ? { alwaysAtEnd: [step('cleanup')] } : {}) };
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage: { execute: async (operation, options) =>
+        await (operation.runId === nextRunId ? retry : storage).execute(operation, options) },
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Prepared Browser suite' } }) },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+        readWorkflowDefinition: async ref => {
+          if (ref.kind !== 'artifact') return null;
+          const id = (Object.keys(children) as Array<keyof typeof children>).find(id => member(id).workflowRef === ref.artifactId);
+          return id ? { sourceKey: ref.artifactId, definitionId: ref.artifactId, revision, definition: children[id] } : null;
+        },
+      } }),
+      admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }) }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+    const source = { kind: 'saved', definitionId, revision } as const;
+    await owner.execute({ actionId: 'workflow.run.start', input: { runId, source }, context });
+
+    // The managed process and its network request are the only Browser boundary fixtures.
+    const open = new Set<string>();
+    const rules = createBrowserRequestRulesOwner({ isOpen: id => open.has(id), stop: async id => { open.delete(id); } });
+    const control = createBrowserDaemonControlRoutes({ broker: createBrowserDaemonControlBroker(), requestRules: rules });
+    const featureGate = createBrowserDaemonFeatureGate({
+      env: { NODE_ENV: 'test' },
+      resolveServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+        features: { browser: { enabled: true, internal: { enabled: true }, sidecar: { enabled: true },
+          viewTargets: { enabled: true }, automation: { enabled: true } } },
+      }) }),
+    });
+    await featureGate.refresh();
+    const runtimeActionExecute = createBrowserDaemonRuntimeActionExecutor({ control, featureGate });
+    const action = {
+      executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+      buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) =>
+        ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+      observeRun: async () => { throw new Error('Preparing a Browser does not launch a Run'); },
+    };
+    let iteration = 0;
+    const restart = new AbortController();
+    const stop = new AbortController();
+    const rightOpened = Promise.withResolvers<void>();
+    const rightMayRequest = Promise.withResolvers<void>();
+    const sessionInput = sessionInputBoundary({ 'red-check': 'failed', ...(scenario === 'parallel' ? {} : { 'both-check': 'failed' }) }, {
+      onObserve: async label => {
+        if (label === 'restart-check' && !restart.signal.aborted) {
+          restart.abort(new Error('simulated_daemon_restart'));
+          restart.signal.throwIfAborted();
+        }
+        if (label === 'release') {
+          expect.soft([...open]).toEqual([browserIds.both]);
+          rightMayRequest.resolve();
+          return;
+        }
+        const id = label === 'missing-check' ? browserIds.missing : label === 'both-check' ? browserIds.both
+          : label === 'shared-request' ? browserIds.shared : undefined;
+        if (!id) return;
+        const policy = rules.forBrowser(id);
+        expect(policy).toBeDefined();
+        open.add(id);
+        if (scenario === 'parallel') {
+          if (id === browserIds.both) {
+            rightOpened.resolve();
+            await rightMayRequest.promise;
+          } else await rightOpened.promise;
+        }
+        if (scenario === 'loop' && iteration++ === 1 || scenario === 'parallel' && id === browserIds.both) return;
+        expect(policy!.answerRequest({ method: 'GET', address: address + '?ignored=fixture' })).toEqual({ kind: 'block' });
+        if (scenario === 'stopped' && id === browserIds.shared && !stop.signal.aborted) {
+          storage.requestControl('cancel_requested');
+          stop.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        }
+      },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: storage.run().revision,
+      accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! };
+    const run = (options?: { attempt?: number; signal?: AbortSignal }) =>
+      workflowDaemonProcess({ directory, storage, sessionInput, action })({
+        ...claim, expectedRevision: storage.run().revision, ...options,
+      });
+    if (scenario === 'reclaimed') {
+      await expect(run({ signal: restart.signal })).rejects.toThrow();
+      expect(restart.signal.aborted).toBe(true);
+      expect.soft(rowFor(storage, 'missing')).toMatchObject({ lifecycle: 'failed' });
+      expect(rowFor(storage, 'both')).toBeUndefined();
+    }
+    if (scenario === 'cancelled') {
+      await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
+      storage.requestControl('cancel_requested');
+      await storage.execute({ operation: 'transition', runId, parentAttempt: 1, expectedRevision: storage.run().revision,
+        state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+    }
+    const reason = ['shared', 'standalone', 'thrown'].includes(scenario) ? 'browser_request_unanswered'
+      : scenario === 'setup only' || scenario === 'loop' || scenario === 'parallel' ? 'workflow_not_set_up' : 'workflow_tests_failed';
+    const state = scenario === 'cancelled' || scenario === 'stopped' ? 'cancelled' : 'failed';
+    const result = await run(scenario === 'cancelled' ? { attempt: 1 } : scenario === 'stopped' ? { signal: stop.signal } : undefined);
+    expect.soft(result).toMatchObject({ state, reason,
+      ...(['shared', 'standalone', 'thrown', 'stopped'].includes(scenario) ? { reasonMessage: message } : {}) });
+    expect.soft([...open]).toEqual([]);
+    await expect.soft(owner.execute({ actionId: 'workflow.run.get', input: { runId }, context }))
+      .resolves.toMatchObject({ run: { state, ...(state === 'failed' ? { errorCode: reason } : {}) } });
+    if (state === 'cancelled' || scenario === 'shared' || scenario === 'thrown' || scenario === 'standalone') {
+      const root = rowFor(storage, '$root')!;
+      await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: root.id }, context }))
+        .resolves.toMatchObject({ invocation: { index: { lifecycle: state }, progress: {
+          reason: { code: reason, ...(scenario === 'cancelled' ? {} : { message }) },
+        } } });
+    }
+    if (scenario === 'thrown') {
+      expect.soft(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['shared-request']);
+      const row = rowFor(storage, 'red-check')!;
+      await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: row.id }, context }))
+        .resolves.toMatchObject({ invocation: { index: { lifecycle: 'failed' }, progress: {
+          reason: { code: 'browser_request_unanswered', message },
+        } } });
+    }
+    const members = scenario === 'loop' ? [
+      { blockId: 'missing', row: [{ blockId: 'matrix', index: 0 }], outcome: 'not_set_up' },
+      { blockId: 'missing', row: [{ blockId: 'matrix', index: 1 }], outcome: 'passed' },
+    ] : scenario === 'parallel' ? [{ blockId: 'missing', outcome: 'not_set_up' }, { blockId: 'both', outcome: 'passed' }]
+      : scenario === 'shared' ? [{ blockId: 'green', outcome: 'passed' }]
+      : scenario === 'setup only' ? [{ blockId: 'green', outcome: 'passed' }, { blockId: 'missing', outcome: 'not_set_up' }]
+      : scenario === 'mixed' || scenario === 'reclaimed' ? [
+        { blockId: 'green', outcome: 'passed' }, { blockId: 'red', outcome: 'failed' },
+        { blockId: 'missing', outcome: 'not_set_up' }, { blockId: 'both', outcome: 'failed' },
+      ] : undefined;
+    if (members) {
+      await expect.soft(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+        context: { surface: 'rpc', authority: 'account_automation' } }))
+        .resolves.toMatchObject({ runSummaries: [{ memberResults: members }] });
+    }
+    for (const [id, code] of [['missing', 'browser_request_unanswered'], ['both', 'workflow_tests_failed']] as const) {
+      if (!members?.some(item => item.blockId === id && item.outcome !== 'passed')) continue;
+      const row = rowFor(storage, id)!;
+      await expect.soft(owner.execute({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: row.id }, context }))
+        .resolves.toMatchObject({ invocation: { index: { lifecycle: 'failed' }, progress: { reason: { code, message } } } });
+    }
+    if (scenario === 'setup only') {
+      await expect(owner.execute({ actionId: 'workflow.run.start', input: { runId: nextRunId, source,
+        testSelection: { kind: 'failed_in_run', runId } }, context })).resolves.toMatchObject({
+        testSelection: { tests: [{ blockId: 'missing', scope: [] }] },
+      });
+    }
+  },
+);
+
+it.each([
+  ['test', false, 'failed'],
+  ['test', true, 'succeeded'],
+  [undefined, false, 'succeeded'],
+] as const)('settles a browser check with purpose %s and expectation met %s', async (purpose, met, state) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const actionId = 'browser.automation.check';
+  const request = {
+    v: 1, automationRequestId: 'check-request', browserSessionId: 'browser-session', viewId: 'view',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: runId },
+    actionKind: 'check', payload: { locator: 'text=Ready', expect: { kind: 'visible' } },
+  };
+  const check = { met, expected: 'visible', observed: met ? 'visible' : 'missing' };
+  const browserResult = {
+    v: 1, automationRequestId: request.automationRequestId, status: 'succeeded', durationMs: 1,
+    adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+    navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+    check,
+  };
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, ...(purpose ? { purpose } : {}), inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'action', id: 'check', actionId,
+      input: Object.fromEntries(Object.entries(request).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+    alwaysAtEnd: [step('cleanup')],
+  };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const sessionInput = sessionInputBoundary();
+  const runtimeActionExecute = vi.fn(async () => browserResult);
+  const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, action: {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('A browser check does not launch a Run'); },
+  } });
+  const result = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope });
+
+  expect(runtimeActionExecute).toHaveBeenCalledOnce();
+  expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(['cleanup']);
+  expect.soft(result).toMatchObject(state === 'failed' ? { state, reason: 'workflow_tests_failed' } : { state });
+  const row = rowFor(storage, 'check')!;
+  expect.soft(row.lifecycle).toBe(state === 'failed' ? 'failed' : 'completed');
+  const progress = openRowProgress(storage, row);
+  expect.soft(progress.result).toMatchObject({ check });
+  expect(progress.reason?.code).toBe(state === 'failed' ? 'browser_check_not_met' : undefined);
+});
+
+it('keeps runtime backtest operands out of plaintext invocation history and agent inspection through Retry and Replay', async () => {
+  const { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const directory = await projectDirectory();
+  const day = 86_400_000;
+  const to = 80 * day;
+  const privateOperand = 'synthetic-runtime-reading-operand';
+  const source = { action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+    inputs: { connection: { password: privateOperand } }, measure: 'dispatched', unit: 'parcels', subject: 'east',
+    granularity: 'day', rangeInput: 'window' };
+  const definition: WorkflowDefinitionV1 = { version: 1, defaults: retainedConversationDefaults(),
+    inputs: [{ name: 'selectedSource', valueType: 'json', required: true }], blocks: [
+      { kind: 'action', id: 'backtest', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: {
+        source: { kind: 'input', name: 'selectedSource' }, previewTo: { kind: 'literal', value: to },
+        kind: { kind: 'literal', value: 'threshold' }, seasonality: { kind: 'literal', value: 'none' },
+        direction: { kind: 'literal', value: 'above' }, threshold: { kind: 'literal', value: 25 },
+      } },
+    ],
+  };
+  const originalId = randomUUID();
+  const replayId = randomUUID();
+  const artifactId = 'selected-source-workflow';
+  const original = createWorkflowRunStorageTestkit({ runId: originalId, machineId, origin: { kind: 'direct' } });
+  const replay = createWorkflowRunStorageTestkit({ runId: replayId, machineId, origin: { kind: 'direct' } });
+  const storage = { execute: (operation: Parameters<WorkflowRunStorageTestkit['execute']>[0],
+    options?: Parameters<WorkflowRunStorageTestkit['execute']>[1]) => {
+    const runId = operation.operation === 'list' ? operation.request.runId : 'runId' in operation ? operation.runId : undefined;
+    return (runId === replayId ? replay : original).execute(operation, options);
+  } };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId, storage,
+    definitions: { get: async () => ({ definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Selected-source reading' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    observeRecovery: ({ run, progress }) => observeWorkflowInvocationRecoveryEvidence({
+      runId: run.id, machineId, progress, credentials: { token: 'token', encryption: null },
+      getRun: async () => { throw new Error('Backtest must not launch a separate Run'); },
+    }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const person = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const operands: unknown[] = [];
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(), workflowAction: actions,
+    // This is the backtest's one call to the external reading provider.
+    invokeContributedAction: async request => {
+      operands.push(request.input);
+      if (operands.length === 1) return { ok: false, errorCode: 'action_failed', error: 'action_failed' };
+      return { ok: true, result: { kind: 'series', measure: 'dispatched', unit: 'parcels', subject: 'east',
+        period: { from: 44 * day, to }, series: { periods: [{ period: { from: to - day, to }, value: 40 }],
+          provenance: { queryRef: 'east', completeness: { complete: true } } } } };
+    },
+  });
+  const claim = (kit: WorkflowRunStorageTestkit, attempt: number) => ({
+    runId: kit.run().id, attempt, expectedRevision: kit.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope: kit.acceptedEnvelope()!,
+  });
+  const execute = (kit: WorkflowRunStorageTestkit, attempt: number) => workflowDaemonProcess({
+    directory, storage: kit, action: { executor,
+      buildContext: async execution => ({ ...buildWorkflowActionContext(execution), serverId: 'server-1',
+        runtimeAccountId: accountId, bypassApprovals: true, actionCaller: { kind: 'host' } }),
+      observeRun: async () => { throw new Error('Backtest must not launch a separate Run'); },
+    },
+  })(claim(kit, attempt));
+
+  const start = (runId: string, from?: string) => actions({
+    actionId: 'workflow.run.start', context: person,
+    input: { runId, source: { kind: 'inline', definition,
+      ...(from ? { replay: { runId: from } } : { sourceArtifactId: artifactId }) },
+      ...(from ? {} : { inputs: { selectedSource: source } }),
+    },
+  });
+  const assertHistory = async (kit: WorkflowRunStorageTestkit, lifecycle: 'completed' | 'failed') => {
+    const row = kit.rows().map(({ index }) => index).find(index =>
+      index.lifecycle === lifecycle && openRowProgress(kit, index).invocationPath.blockId === 'backtest')!;
+    expect(row.lifecycle).toBe(lifecycle);
+    const progress = openRowProgress(kit, row);
+    expect(progress.execution).toMatchObject({ kind: 'action', input: { source: { subject: 'east' } } });
+    expect.soft(JSON.stringify(progress)).not.toContain(privateOperand);
+    const inspected = await executor.execute('workflow.run.invocations.get', { runId: kit.run().id, invocationId: row.id },
+      { surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+        callerPermissionMode: 'safe-yolo', actionCaller: { kind: 'host' }, bypassApprovals: true });
+    expect(inspected).toMatchObject({ ok: true, result: { invocation: { index: { id: row.id, lifecycle } } } });
+    expect.soft(JSON.stringify(inspected)).not.toContain(privateOperand);
+    return row;
+  };
+  await expect(start(originalId)).resolves.toMatchObject({ admission: 'created' });
+  await expect(execute(original, 0)).resolves.toMatchObject({ state: 'interrupted' });
+  const failed = await assertHistory(original, 'failed');
+  await expect(start(replayId, originalId)).resolves.toMatchObject({ admission: 'created' });
+  await expect(execute(replay, 0)).resolves.toMatchObject({ state: 'succeeded' });
+  await assertHistory(replay, 'completed');
+
+  const details = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(await actions({
+    actionId: 'workflow.run.invocations.get', input: { runId: originalId, invocationId: failed.id }, context: person,
+  }));
+  const retry = details.invocation.recoveryAvailability?.retry;
+  expect(retry).toMatchObject({ kind: 'available' });
+  if (retry?.kind !== 'available') throw new Error('Backtest could not be retried');
+  await expect(actions({ actionId: 'workflow.run.invocations.retry', context: person,
+    input: { runId: originalId, expectedRevision: original.run().revision, invocation: { recordId: failed.id },
+      causalInvocationIds: retry.causalInvocationIds, conversation: 'fresh_agent', input: { kind: 'original' } },
+  })).resolves.toMatchObject({ disposition: 'accepted' });
+  // Supply the worker with its next Home claim after the real Retry mutation.
+  await original.execute({ operation: 'transition', runId: originalId, parentAttempt: 1,
+    expectedRevision: original.run().revision, state: 'claimed', checkpointEnvelope: original.checkpointEnvelope()! });
+  await expect(execute(original, 1)).resolves.toMatchObject({ state: 'succeeded' });
+  await assertHistory(original, 'completed');
+
+  expect(operands).toEqual(Array.from({ length: 3 }, () => ({
+    connection: { password: privateOperand }, window: { from: 44 * day, to },
+  })));
+});
+
+it('starts the unassigned locator repair in a fresh Codex Session for the Run requester', async () => {
+  const { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1,
+    WORKFLOW_RUN_START_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { ExternalActionTargetV1Schema } = await import('@happier-dev/protocol/actions/externalActionTargetV1');
+  const { workflowLocatorRepairSearchRunIdV1 } = await import('@happier-dev/protocol/workflows/workflowLocatorRepairV1');
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const searchId = workflowLocatorRepairSearchRunIdV1(runId);
+  const definitionId = randomUUID();
+  const testId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const request = { v: 1, automationRequestId: 'old-save', browserSessionId: 'ledger', viewId: 'ledger',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: runId },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: { kind: 'css', selector: '#save' } } };
+  const test: WorkflowDefinitionV1 = { version: 1, purpose: 'test', inputs: [], defaults: {}, blocks: [{
+    kind: 'action', id: 'save', actionId: 'browser.automation.click',
+    input: Object.fromEntries(Object.entries(request).map(([field, value]) => [field, { kind: 'literal', value }])),
+  }] };
+  const definition: WorkflowDefinitionV1 = { ...test, purpose: 'suite', blocks: [
+    { kind: 'workflow', id: 'test', workflowRef: testId, input: {} },
+  ] };
+  const saved = { definitionId, revision, definition, metadata: { title: 'Ledger' }, access: 'owner' as const };
+  const project = { machineId, directory };
+  const requester = { serverId: 'home', accountId: 'ledger-requester' };
+  const context = { surface: 'ui' as const, authority: 'present_user' as const, bypassApprovals: true,
+    runtimeAccountId: requester.accountId,
+    callerPermissionMode: 'safe-yolo' as const, externalActionTarget: { kind: 'machine' as const, machineId, project },
+    actionRequestAttributionV1: { requestRef: 'ledger-repair', requester, persona: { serverId: 'home', sessionId: 'author-session' }, origin: null } };
+  const codex = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+  const red = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const search = createWorkflowRunStorageTestkit({ runId: searchId, machineId, origin: { kind: 'direct' } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: async (operation, options) => {
+      const id = operation.operation === 'list' ? operation.request.runId : 'runId' in operation ? operation.runId : undefined;
+      return (id === searchId ? search : red).execute(operation, options);
+    } },
+    definitions: { get: async () => saved },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async ({ context: startContext }) => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === testId
+        ? { definition: test, sourceKey: testId } : null,
+      readScheduledRoleManagedDefaults: async () => ({
+        personalProjectDefaults: { defaultAgentTarget:
+          startContext.actionRequestAttributionV1?.requester?.accountId === requester.accountId ? codex : agentTarget },
+      }),
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  let canOpenSavedTest = false;
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    workflowAction: actions,
+    executeOrdinaryChildAction: async ({ actionId, input, context: childContext }) => {
+      ExternalActionTargetV1Schema.parse(childContext.externalActionTarget);
+      if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
+        expect(childContext.actionRequestAttributionV1?.requester).toEqual(requester);
+        if (!canOpenSavedTest) return { ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' };
+        return { ok: true, result: input.definitionId === testId ? { ...saved, definitionId: testId, definition: test } : saved };
+      }
+      if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) throw new Error('Unexpected repair Action');
+      return { ok: true, result: await owner.execute({ actionId, input: WorkflowRunStartRequestV1Schema.parse(input), context: childContext }) };
+    },
+    runtimeActionExecute: async () => ({
+      v: 1, automationRequestId: request.automationRequestId, status: 'failed', errorCode: 'selector_not_found', durationMs: 1,
+      adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+      navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+    }),
+  });
+  const claim = (storage: WorkflowRunStorageTestkit) => ({ runId: storage.run().id, attempt: 0,
+    expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! });
+  await owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, context,
+    input: { runId, source: { kind: 'inline', sourceArtifactId: definitionId, definition }, executionTarget: { kind: 'session' } } })
+    .catch(error => { throw new Error(JSON.stringify(error)); });
+  await expect(workflowDaemonProcess({ directory, storage: red, action: { executor,
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('The Browser click does not start a Run'); },
+  } })(claim(red))).resolves.toMatchObject({ state: 'failed' });
+  const occurrence = rowFor(red, 'save')!;
+  expect(openRowProgress(red, occurrence).reason?.code).toBe('selector_not_found');
+  const input = { runId, occurrences: [occurrence.id] };
+  await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, {
+    ...context, runtimeAccountId: accountId,
+    actionRequestAttributionV1: { ...context.actionRequestAttributionV1, requester: { ...requester, accountId } },
+  })).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+  await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context))
+    .resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+  canOpenSavedTest = true;
+  const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context);
+  if (!started.ok) throw new Error(JSON.stringify(started));
+  expect(started.result).toMatchObject({ run: { id: searchId } });
+
+  const launch = vi.fn(raw => SpawnDaemonSessionRequestSchema.parse(raw));
+  freshSessionBoundary = raw => {
+    launch(raw);
+    return { type: 'success', sessionId: 'codex-search', sessionCreationOutcome: {
+      disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+    } };
+  };
+  const searchInput = sessionInputBoundary({}, { sessionId: 'codex-search' });
+  searchInput.observe.mockImplementation(async request => {
+    await request.onInputMaterialized?.(Date.now());
+    return { ok: true, sessionId: request.sessionId, localId: request.localId,
+      result: { kind: 'final_text', text: JSON.stringify({ repairs: [{ occurrence: occurrence.id, noRepair: 'No replacement.' }] }) } };
+  });
+  await expect(workflowDaemonProcess({ directory, storage: search, sessionInput: searchInput })(claim(search)))
+    .resolves.toMatchObject({ state: 'succeeded' });
+  expect(launch.mock.results.map(result => result.value)).toEqual([
+    expect.objectContaining({ backendTarget: expect.objectContaining({ backendId: 'codex' }), permissionMode: 'read-only' }),
+  ]);
+});
+
+it.each([
+  ['failed', 'selector_not_found', false],
+  ['failed', 'selector_ambiguous', true],
+  ['timed_out', 'timed_out', false],
+  ['stale', 'stale_navigation', false],
+  ['policy_denied', 'blocked_by_policy', false],
+  ['unsupported', 'unsupported_action', false],
+] as const)('settles a Browser click with status %s and reason %s (continue: %s)', async (status, errorCode, continueOnFailure) => {
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const actionId = 'browser.automation.click';
+  const request = {
+    v: 1, automationRequestId: 'check-request', browserSessionId: 'browser-session', viewId: 'view',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: runId },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: 'text=Save filter' },
+  };
+  const browserResult = {
+    v: 1, automationRequestId: request.automationRequestId, status, errorCode, durationMs: 1,
+    adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+    navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+  };
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, ...(continueOnFailure ? {} : { purpose: 'test' as const }), inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'action', id: 'click', actionId,
+      ...(continueOnFailure ? { onFailure: { then: 'continue' as const } } : {}),
+      input: Object.fromEntries(Object.entries(request).map(([key, value]) => [key, { kind: 'literal', value }])) }],
+    alwaysAtEnd: [step('cleanup')],
+  };
+  const acceptedEnvelope = await sealDirectAccepted({ runId, directory, definition });
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+  const sessionInput = sessionInputBoundary();
+  const runtimeActionExecute = vi.fn(async () => browserResult);
+  const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, action: {
+    executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), runtimeActionExecute }),
+    buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+    observeRun: async () => { throw new Error('A browser click does not launch a Run'); },
+  } });
+  const result = await coordinate({ runId, attempt: 0, expectedRevision: storage.run().revision,
+    accountCurrentness: currentness, acceptedEnvelope });
+
+  expect(runtimeActionExecute).toHaveBeenCalledOnce();
+  expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(['cleanup']);
+  expect.soft(result).toMatchObject({ state: continueOnFailure ? 'succeeded' : 'failed' });
+  const row = rowFor(storage, 'click')!;
+  expect.soft(row.lifecycle).toBe('failed');
+  const progress = openRowProgress(storage, row);
+  expect.soft(progress.result).toMatchObject({ status, errorCode });
+  expect(progress.reason?.code).toBe(errorCode);
+});
+
+it.each([
+  ['mixed tests', 'plain'], ['mixed tests', 'e2ee'],
+  ['shared setup', 'plain'], ['shared setup', 'e2ee'],
+  ['loop', 'plain'], ['cleanup only', 'plain'], ['inline cleanup only', 'plain'],
+  ['empty selection', 'plain'], ['standalone', 'plain'], ['standalone empty', 'plain'],
+  ['passed', 'plain'], ['stopped before a step', 'plain'],
+] as const)(
+  'settles and reopens the authored QA result: %s (%s)', async (scenario, mode) => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const childRefs = { red: randomUUID(), unready: randomUUID(), green: randomUUID() };
+    const child = (id: keyof typeof childRefs) => ({
+      kind: 'workflow', id, workflowRef: childRefs[id], input: {}, onFailure: { then: 'continue' },
+    } as const);
+    const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+      version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
+    });
+    const checkTitle = 'Private authored check H4';
+    const setupTitle = 'Private authored setup step H4';
+    const setup = { kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness', { name: setupTitle })] } as const;
+    const children = {
+      red: test([step('check', { name: checkTitle })]),
+      unready: test([setup, step('unreached')]),
+      green: test([step('green')]),
+    };
+    const blocks: WorkflowDefinitionV1['blocks'] = scenario === 'mixed tests' ? [child('red'), child('unready'), child('green')]
+      : scenario === 'shared setup' ? [setup, child('green')]
+      : scenario === 'loop' ? [{ kind: 'loop', id: 'loop',
+        repetition: { kind: 'count', count: { kind: 'literal', value: 2 } }, body: [child('red')] }]
+      : scenario === 'empty selection' ? [{ ...child('green'), onlyWhen: {
+        kind: 'compare', operator: 'eq', left: { kind: 'literal', value: 1 }, right: { kind: 'literal', value: 2 },
+      } }]
+      : [child('green')];
+    const cleanup = step('cleanup');
+    const definition: WorkflowDefinitionV1 = scenario === 'standalone' ? children.red
+      : scenario === 'passed' || scenario === 'stopped before a step' ? children.green
+      : scenario === 'standalone empty' ? { ...test([{ ...step('unreached'), runWhen: 'failure' }]), alwaysAtEnd: [cleanup] }
+      : scenario === 'inline cleanup only' ? { ...test([...blocks, { ...cleanup, runWhen: 'always' }]), purpose: 'suite' }
+      : { ...test(blocks), purpose: 'suite', alwaysAtEnd: [cleanup] };
+    const keyFixture = await createDirectRunKeyFixture(mode);
+    const { runCrypto, keyCensus } = await keyFixture.prepare(runId, 3);
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory, runCrypto,
+      readWorkflowDefinition: async ref => {
+        if (ref.kind !== 'artifact') return null;
+        const key = (Object.keys(childRefs) as Array<keyof typeof childRefs>).find(key => childRefs[key] === ref.artifactId);
+        return key ? { sourceKey: ref.artifactId, definition: children[key] } : null;
+      },
+    });
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope, keyCensus });
+    const readSummary = async (storagePort: Parameters<typeof createWorkflowRunActionOwner>[0]['storage'] = storage) => await createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage: storagePort, definitions: { get: vi.fn() },
+      resolveEncryption: async () => keyFixture.encryption,
+      prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    }).execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+      context: { surface: 'rpc', authority: 'account_automation' } });
+    if (scenario === 'stopped before a step') {
+      await storage.execute({ operation: 'cancel', runId, expectedRevision: storage.run().revision });
+      expect(storage.run().state).toBe('cancelled');
+      expect(storage.rows()).toEqual([]);
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'not_run', at: storage.run().finishedAt }] });
+      return;
+    }
+    const sessionInput = sessionInputBoundary({
+      ...(scenario === 'mixed tests' || scenario === 'standalone' ? { check: 'failed' } : {}),
+      ...(scenario === 'shared setup' || scenario === 'mixed tests' ? { readiness: 'failed' } : {}),
+      ...(scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { cleanup: 'failed' } : {}),
+    });
+    if (scenario === 'loop') sessionInput.observe.mockResolvedValueOnce({
+      ok: true, sessionId, localId: 'check', result: { kind: 'failed', message: 'First iteration failed' },
+    });
+    const result = await workflowDaemonProcess({ directory, storage, sessionInput, encryption: keyFixture.encryption })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: keyFixture.encryption.witness, acceptedEnvelope,
+    });
+    const expected = scenario === 'passed' ? { state: 'succeeded' } : scenario === 'cleanup only' || scenario === 'inline cleanup only' ? { state: 'succeeded', completedWithFailures: true }
+      : scenario === 'empty selection' || scenario === 'standalone empty' ? { state: 'skipped', reason: 'no_matching_tests' }
+      : { state: 'failed', reason: scenario === 'shared setup' ? 'workflow_not_set_up' : 'workflow_tests_failed' };
+    expect(result).toMatchObject(expected);
+    const reopened = await storage.execute({ operation: 'get', runId });
+    expect(reopened).toMatchObject({ run: { state: expected.state, ...('reason' in expected ? { errorCode: expected.reason } : {}) } });
+    if (!('reason' in expected)) expect(storage.run().errorCode).toBeUndefined();
+    const replacement = sessionInputBoundary();
+    await expect(workflowDaemonProcess({ directory, storage, sessionInput: replacement, encryption: keyFixture.encryption })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: keyFixture.encryption.witness, acceptedEnvelope,
+    })).resolves.toEqual(result);
+    expect(replacement.enqueue).not.toHaveBeenCalled();
+    await expect(storage.execute({ operation: 'get', runId })).resolves.toEqual(reopened);
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId, storage, definitions: { get: vi.fn() },
+      resolveEncryption: async () => keyFixture.encryption,
+      prepareWorkspace: async () => ({ ok: true,
+        workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+    });
+    await expect(owner.execute({ actionId: 'workflow.run.wait', input: { runId, timeoutSeconds: 1 },
+      context: { surface: 'rpc', authority: 'account_automation' },
+    })).resolves.toMatchObject({ observation: 'terminal', run: storage.run() });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(
+      scenario === 'mixed tests' ? ['check', 'readiness', 'green', 'cleanup']
+        : scenario === 'shared setup' ? ['readiness', 'cleanup'] : scenario === 'passed' ? ['green'] : scenario === 'loop' ? ['check', 'check', 'cleanup']
+        : scenario === 'empty selection' || scenario === 'standalone empty' ? ['cleanup']
+        : scenario === 'standalone' ? ['check'] : ['green', 'cleanup']);
+    if (scenario === 'mixed tests' || scenario === 'shared setup') {
+      const progressFor = (id: string) => openRowProgress(storage, rowFor(storage, id, runCrypto)!, runCrypto);
+      expect(progressFor('readiness').reason).toMatchObject({
+        code: 'session_input_failed', message: 'Provider rejected the required step input',
+      });
+      expect(progressFor('setup').reason?.code).toBe('workflow_not_set_up');
+      if (scenario === 'shared setup') expect(rowFor(storage, 'green', runCrypto)).toBeUndefined();
+      else expect(progressFor('unready').reason?.code).toBe('workflow_not_set_up');
+      const at = storage.run().finishedAt;
+      const member = (blockId: keyof typeof childRefs, outcome: string) =>
+        ({ blockId, outcome, workflowRef: childRefs[blockId], at,
+          ...(outcome === 'not_run' ? {} : { invocationId: rowFor(storage, blockId, runCrypto)!.id }),
+          ...(outcome === 'failed' ? { errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle, failedStepInvocationId: rowFor(storage, 'check', runCrypto)!.id } : {}),
+          ...(outcome === 'not_set_up' ? { errorCode: 'workflow_not_set_up', failedStepTitle: setupTitle, failedStepInvocationId: rowFor(storage, 'readiness', runCrypto)!.id } : {}),
+        });
+      const reads = vi.fn(async (...args: Parameters<typeof storage.execute>) => await storage.execute(...args));
+      const home = 'http://workflow-home.test';
+      const transport = mode === 'e2ee' ? vi.spyOn(axios, 'post').mockClear().mockImplementation(async (url, body: unknown) => {
+        expect(url).toBe(home + WORKFLOW_RUN_STORAGE_HTTP_PATH);
+        expect(body).toEqual({ operation: 'summaries', request: { runIds: [runId] }, pageByteLimit: expect.any(Number) });
+        if (typeof body !== 'object' || body === null || !('request' in body)
+          || !('pageByteLimit' in body) || typeof body.pageByteLimit !== 'number') throw new Error('Invalid storage request');
+        const data = await reads({ operation: 'summaries', request: WorkflowRunSummariesRequestV1Schema.parse(body.request),
+          pageByteLimit: body.pageByteLimit });
+        expect(data).toMatchObject({ acceptedEnvelopesByRunId: { [runId]: acceptedEnvelope } });
+        for (const title of [checkTitle, setupTitle]) {
+          expect(JSON.stringify(body)).not.toContain(title);
+          expect(JSON.stringify(data)).not.toContain(title);
+        }
+        return { data };
+      }) : undefined;
+      const logPath = join(directory, 'summary.log');
+      let restoreLogger: (() => void) | undefined;
+      if (transport) {
+        const oldLogLevel = process.env.HAPPIER_LOG_LEVEL;
+        process.env.HAPPIER_LOG_LEVEL = 'debug';
+        const capturedLogger = new Logger({ logFilePath: logPath, allowDangerousRemoteLogging: false, pruneCurrentProcessLogs: false });
+        if (oldLogLevel === undefined) delete process.env.HAPPIER_LOG_LEVEL;
+        else process.env.HAPPIER_LOG_LEVEL = oldLogLevel;
+        restoreLogger = bindProcessLogger(capturedLogger);
+        capturedLogger.debug('Reading encrypted Run summaries');
+      }
+      try {
+        await expect(readSummary(transport ? createWorkflowRunStorageClient({ token: 'test-token', serverHttpBaseUrl: home })
+          : { execute: reads })).resolves.toEqual({ runSummaries: [{ runId, purpose: 'suite', at: storage.run().finishedAt,
+          outcome: scenario === 'mixed tests' ? 'failed' : 'not_set_up',
+          errorCode: expected.reason, failedStepTitle: scenario === 'mixed tests' ? checkTitle : setupTitle,
+          failedStepInvocationId: rowFor(storage, scenario === 'mixed tests' ? 'check' : 'readiness', runCrypto)!.id,
+          memberResults: scenario === 'mixed tests'
+            ? [member('red', 'failed'), member('unready', 'not_set_up'), member('green', 'passed')]
+            : [member('green', 'not_run')],
+        }] });
+      } finally {
+        restoreLogger?.();
+      }
+      if (transport) {
+        expect(transport).toHaveBeenCalledTimes(1);
+        const log = await readFile(logPath, 'utf8');
+        expect(log).toContain('Reading encrypted Run summaries');
+        expect(log).not.toContain(checkTitle);
+        expect(log).not.toContain(setupTitle);
+      }
+      expect(reads.mock.calls.map(([operation]) => operation.operation)).toEqual(['summaries']);
+    }
+    if (scenario === 'passed') {
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{ runId, purpose: 'test', outcome: 'passed', at: storage.run().finishedAt }] });
+    }
+    if (scenario === 'standalone') {
+      await expect(readSummary()).resolves.toEqual({ runSummaries: [{
+        runId, purpose: 'test', outcome: 'failed', errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle, at: storage.run().finishedAt,
+        failedStepInvocationId: rowFor(storage, 'check')!.id,
+      }] });
+    }
+    if (scenario === 'loop') {
+      const rows = storage.rows().filter(({ index }) => openRowProgress(storage, index).invocationPath.blockId === 'red');
+      expect(rows.map(({ index }) => index.lifecycle)).toEqual(['failed', 'completed']);
+      await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+        context: { surface: 'rpc', authority: 'account_automation' },
+      })).resolves.toMatchObject({ runSummaries: [{ memberResults: [
+        { blockId: 'red', row: [{ blockId: 'loop', index: 0 }], outcome: 'failed',
+          errorCode: 'workflow_tests_failed', failedStepTitle: checkTitle },
+        { blockId: 'red', row: [{ blockId: 'loop', index: 1 }], outcome: 'passed' },
+      ] }] });
+    }
+  },
+);
 
 it.each([
   ['root', 'failed', false],
@@ -5369,9 +7034,12 @@ it.each([
   const context = { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'safe-yolo' as const,
     externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory } } };
   const stopped = outcome === 'no_work' || outcome === 'cancelled';
+  const finishSummary = 'No files needed review in this revision.';
+
   const makeDefinition = (prompt: string): WorkflowDefinitionV1 => {
     const body: WorkflowDefinitionV1['blocks'] = outcome === 'no_work'
-      ? [{ kind: 'finish', id: 'work', outcome: 'no_work' }, step('after')]
+      ? [step('inspect'), { kind: 'finish', id: 'work', outcome: 'no_work',
+        summary: { kind: 'result', producer: { blockId: 'inspect', scope: { kind: 'current' } }, path: [] } }, step('after')]
       : [step('work', outcome === 'recovered' ? { onFailure: { then: 'continue', steps: [step('explain')] } }
         : outcome === 'condition_false' ? { onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: 1 },
           right: { kind: 'literal', value: 2 } } } : {}),
@@ -5424,7 +7092,8 @@ it.each([
   const original = await start(definition);
   const originalInput = sessionInputBoundary(outcome === 'cancelled'
     ? { work: { kind: 'cancelled', message: 'Provider stopped the turn' }, cleanup: 'failed' }
-    : stopped || outcome === 'cleanup_failed' || outcome === 'condition_false' ? { cleanup: 'failed' } : { work: 'failed' });
+    : outcome === 'no_work' ? { inspect: { kind: 'final_text', text: finishSummary }, cleanup: 'failed' }
+    : outcome === 'cleanup_failed' || outcome === 'condition_false' ? { cleanup: 'failed' } : { work: 'failed' });
   const originalResult = await run(original, originalInput);
   const failure = { state: 'failed', reason: 'session_input_failed' };
   const bodyStop = outcome === 'no_work' ? { state: 'skipped', reason: 'no_work' }
@@ -5433,18 +7102,27 @@ it.each([
     ? { state: 'succeeded' } : failure);
   expect(rowFor(original, 'work')?.lifecycle).toBe(outcome === 'no_work' || outcome === 'cleanup_failed' ? 'completed'
     : outcome === 'cancelled' ? 'cancelled' : outcome === 'condition_false' ? 'skipped' : 'failed');
+  const reopen = (storage: WorkflowRunStorageTestkit) =>
+    owner.execute({ actionId: 'workflow.run.get', input: { runId: storage.run().id }, context });
+  if (outcome === 'no_work') {
+    await expect(reopen(original)).resolves.toMatchObject({ run: { state: 'skipped', skippedSummary: finishSummary } });
+    const replacement = sessionInputBoundary();
+    await expect(run(original, replacement)).resolves.toEqual(originalResult);
+    expect(replacement.enqueue).not.toHaveBeenCalled();
+  }
   if (stopped) {
     // The failed cleanup is selectable in Debug, even when the body stopped quietly.
     expect(rowFor(original, 'cleanup')?.lifecycle).toBe('failed');
     expect(originalInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
-      .toEqual([...(outcome === 'cancelled' ? ['work'] : []), 'cleanup', 'root-cleanup']);
+      .toEqual([outcome === 'cancelled' ? 'work' : 'inspect', 'cleanup', 'root-cleanup']);
   }
 
   let prior = original;
-  for (const prompt of outcome === 'failed' ? ['revised cleanup', 'final cleanup'] : ['revised cleanup']) {
+  for (const prompt of outcome === 'failed' || outcome === 'no_work' ? ['revised cleanup', 'final cleanup'] : ['revised cleanup']) {
     const replay = await start(makeDefinition(prompt), prior);
     const interruption = new AbortController();
-    const sessionInput = sessionInputBoundary({}, { onObserve: async label => {
+    const cleanupFails = outcome === 'no_work' && prior === original;
+    const sessionInput = sessionInputBoundary(cleanupFails ? { [prompt]: 'failed' } : {}, { onObserve: async label => {
       if (restart && prior === original && label === prompt && !interruption.signal.aborted) {
         interruption.abort(new Error('daemon_restart'));
         interruption.signal.throwIfAborted();
@@ -5462,13 +7140,249 @@ it.each([
     expect(result).toMatchObject(stopped ? bodyStop : publishes ? { state: 'succeeded' } : failure);
     expect(replay.run().state).toBe(stopped ? bodyStop.state : publishes ? 'succeeded' : 'failed');
     if (stopped) {
-      await expect(owner.execute({ actionId: 'workflow.run.get', input: { runId: replay.run().id }, context }))
-        .resolves.toMatchObject({ run: { state: bodyStop.state } });
+      expect.soft(await reopen(replay)).toMatchObject({ run: { state: bodyStop.state,
+        ...(outcome === 'no_work' ? { skippedSummary: finishSummary } : {}) } });
     }
     expect(rowFor(replay, 'work')).toBeUndefined();
-    expect(rowFor(replay, 'cleanup')?.lifecycle).toBe('completed');
+    expect(rowFor(replay, 'cleanup')?.lifecycle).toBe(cleanupFails ? 'failed' : 'completed');
     prior = replay;
   }
+});
+
+it.each(['A', 'B'] as const)('opens the actual Run %s producer after two edited occurrence replays', async (producerRun) => {
+  const directory = await projectDirectory();
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const resultReference = { kind: 'result', producer: { blockId: 'first', scope: { kind: 'current' } }, path: [] } as const;
+  const makeDefinition = (first: string, second: string, handler = 'explain'): WorkflowDefinitionV1 => ({
+    version: 1, inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [
+      step('first', { document: { text: first, references: [], attachments: [] } }),
+      step('second', { document: { text: second, references: [], attachments: [] }, input: [{ ...resultReference }],
+        onFailure: { then: 'stop', steps: [step('explain', { document: { text: handler, references: [], attachments: [] } })] } }),
+    ],
+    finalOutput: { ...resultReference },
+  });
+  const definition = makeDefinition('first', 'second');
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow for repeated replay' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const run = async (definition: WorkflowDefinitionV1, sessionInput: ReturnType<typeof sessionInputBoundary>,
+    prior?: WorkflowRunStorageTestkit, cut?: string) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    stores.set(runId, storage);
+    const attempt = prior && cut ? rowFor(prior, cut)! : undefined;
+    if (attempt) expect(attempt.lifecycle).toBe(cut === 'first' ? 'completed' : 'failed');
+    const admitted = await actions({
+      actionId: 'workflow.run.start',
+      input: { runId, source: { kind: 'inline', sourceArtifactId, definition,
+        ...(prior && attempt ? { replay: { intent: 'from_occurrence', runId: prior.run().id, sourceAttemptId: attempt.id,
+          fromOccurrencePath: openRowProgress(prior, attempt).invocationPath } } : {}) } },
+      context,
+    });
+    expect(admitted).toMatchObject({ admission: 'created' });
+    const result = await workflowDaemonProcess({ storage, sessionInput, directory })({
+      runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()!,
+    });
+    return { storage, result, prompts: sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
+  };
+
+  const a = await run(definition, sessionInputBoundary({ second: 'failed', explain: 'failed' }));
+  expect(a.result.state).toBe('failed');
+  expect(a.prompts).toEqual(['first', 'second', 'explain']);
+  expect(rowFor(a.storage, 'second')?.lifecycle).toBe('failed');
+  expect(rowFor(a.storage, 'explain')?.lifecycle).toBe('failed');
+  if (producerRun === 'A') {
+    const handler = await run(makeDefinition('first', 'second', 'edited handler'), sessionInputBoundary(), a.storage, 'explain');
+    expect(handler.result).toMatchObject({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+    expect(handler.prompts).toEqual([]);
+  }
+  const b = await run(makeDefinition(producerRun === 'A' ? 'first' : 'edited first', 'edited second'),
+    sessionInputBoundary({ 'edited second': 'failed' }), a.storage, producerRun === 'A' ? 'second' : 'first');
+  expect(b.result.state).toBe('failed');
+  expect(b.prompts).toEqual(producerRun === 'A' ? ['edited second', 'explain'] : ['edited first', 'edited second', 'explain']);
+  const inputs = sessionInputBoundary();
+  const c = await run(makeDefinition(producerRun === 'A' ? 'first' : 'edited first', 'final second'), inputs, b.storage, 'second');
+  expect(c.result.state).toBe('succeeded');
+  expect(c.prompts).toEqual(['final second']);
+  const answer = producerRun === 'A' ? 'first' : 'edited first';
+  expect(inputs.enqueue.mock.calls[0]?.[0].text).toContain(answer);
+  const result = WorkflowActionOutputSchemasV1['workflow.run.get'].parse(
+    await actions({ actionId: 'workflow.run.get', input: { runId: c.storage.run().id }, context }));
+  expect(result).toMatchObject({ result: answer, replay: { sourceRunId: b.storage.run().id } });
+  const source = result.finalOutputSource!;
+  const opened = await actions({ actionId: 'workflow.run.invocations.get',
+    input: { runId: source.runId, invocationId: source.recordId }, context });
+  const producer = producerRun === 'A' ? a.storage : b.storage;
+  expect(opened).toMatchObject({ invocation: {
+    index: { runId: producer.run().id, id: rowFor(producer, 'first')!.id }, progress: { result: answer },
+  } });
+});
+
+it('runs commands added to Starting state around the saved suite test', async () => {
+  const { addSuiteCommand, readSuiteStartingState } = await import(
+    '../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState');
+  const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import(
+    '../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring');
+  const { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } = await import(
+    '@happier-dev/protocol/workflows/workflowDocumentV1');
+
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const definitionId = randomUUID();
+  const testId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const draft = buildWorkflowEditorDraftFromDefinition({ draftId: definitionId, name: 'Command suite', definition: {
+    version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'workflow', id: 'check', workflowRef: testId, input: {}, onFailure: { then: 'continue' } }],
+  } });
+  const commands = ['printf "before test"', 'printf "after test"'];
+  const edited = addSuiteCommand(addSuiteCommand(draft, 'beforeAll', commands[0]!), 'afterAll', commands[1]!);
+  const validated = validateWorkflowEditorDraft(edited);
+  if (!validated.valid || !validated.normalizedDefinition) throw new Error(JSON.stringify(validated.issues));
+  const parsed = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1({
+    kind: 'happier.workflow', version: 1, title: edited.name, definition: validated.normalizedDefinition,
+  }));
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  const definition = parsed.document.definition;
+  const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: definitionId, name: edited.name, definition });
+  expect(readSuiteStartingState(reopened).moments.map(({ moment }) => moment)).toEqual(['beforeAll', 'afterAll']);
+
+  const child: WorkflowDefinitionV1 = { version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [step('inside-test')] };
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage,
+    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: edited.name } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === testId
+        ? { sourceKey: testId, definitionId: testId, revision, definition: child } : null,
+    } }),
+    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({
+      ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+    }) }),
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const source = { kind: 'saved', definitionId, revision } as const;
+  await owner.execute({
+    actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: WorkflowRunStartRequestV1Schema.parse({ runId, source }), context,
+  });
+  const sessionInput = sessionInputBoundary();
+  const machineCommandRun = vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+  const action = { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+    buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) => ({
+      ...buildWorkflowActionContext(execution), bypassApprovals: true,
+    }), observeRun: async () => { throw new Error('Command does not launch a Run'); } };
+  await expect(workflowDaemonProcess({ directory, storage, sessionInput, action })({ runId, attempt: 0,
+    expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! }))
+    .resolves.toMatchObject({ state: 'succeeded' });
+  expect(machineCommandRun.mock.calls).toEqual(commands.map(command => [expect.objectContaining({ command }), expect.anything()]));
+  expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['inside-test']);
+  const [before, after] = machineCommandRun.mock.invocationCallOrder;
+  expect(before).toBeLessThan(sessionInput.enqueue.mock.invocationCallOrder[0]!);
+  expect(after).toBeGreaterThan(sessionInput.enqueue.mock.invocationCallOrder[0]!);
+});
+
+it.each(['plain', 'e2ee'] as const)('retains the original failed Command reading after two occurrence replays (%s)', async mode => {
+  const directory = await projectDirectory();
+  const { encryption, admissionCensus } = await createDirectRunKeyFixture(mode);
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const definition: WorkflowDefinitionV1 = { version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
+    { kind: 'action', id: 'measure', actionId: 'machines.command.run', report: { kind: 'reading' },
+      input: { command: { kind: 'literal', value: 'exit 7' } },
+      onFailure: { then: 'continue', steps: [step('record-failure')] } },
+    step('report'),
+  ] };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition, metadata: { title: 'Workflow with a failed measurement' } }) },
+    resolveEncryption: async () => encryption, randomBytes,
+    resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const report = { reading: { kind: 'unavailable', reason: 'command_failed' },
+    revision: 'original-commit', environment: 'source', runner: machineId } as const;
+  const machineCommandRun = vi.fn(async () => ({ exitCode: 7, stdout: '', stderr: '', report }));
+  const action = { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+    buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) => ({
+      ...buildWorkflowActionContext(execution), bypassApprovals: true,
+    }), observeRun: async () => { throw new Error('Command does not launch a Run'); } };
+  const run = async (prompt: string, prior?: Readonly<{ storage: WorkflowRunStorageTestkit; runCrypto: WorkflowRunDataKeyV1 }>) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, keyCensus: admissionCensus(runId) });
+    stores.set(runId, storage);
+    const fromOccurrencePath = { blockId: 'report', scope: [] };
+    await expect(actions({ actionId: 'workflow.run.start', context, input: { runId,
+      source: { kind: 'inline', sourceArtifactId, definition: { ...definition,
+        blocks: [definition.blocks[0]!, step('report', { document: { text: prompt, references: [], attachments: [] } })] },
+        ...(prior ? { replay: { intent: 'from_occurrence', runId: prior.storage.run().id,
+          sourceAttemptId: rowFor(prior.storage, 'report', prior.runCrypto)!.id,
+          fromOccurrencePath } } : {}) },
+    } })).resolves.toMatchObject({ admission: 'created' });
+    const acceptedEnvelope = storage.acceptedEnvelope()!;
+    const sessionInput = sessionInputBoundary();
+    await expect(workflowDaemonProcess({ directory, storage, sessionInput, action, encryption })({ runId, attempt: 0,
+      expectedRevision: storage.run().revision, accountCurrentness: encryption.witness, acceptedEnvelope }))
+      .resolves.toMatchObject({ state: 'succeeded' });
+    expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+      .toEqual(prior ? [prompt] : ['record-failure', prompt]);
+    const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: WorkflowRunRecipientCensusResponseV1Schema.parse(
+      await storage.execute({ operation: 'run-key.census', runId })) });
+    if (resolved.kind !== 'available') throw new Error(resolved.reason);
+    return { storage, runCrypto: resolved.encryption.runCrypto };
+  };
+  const original = await run('report');
+  const originalInvocation = rowFor(original.storage, 'measure', original.runCrypto)!;
+  const { runId, id, attempt } = originalInvocation;
+  const reading = { reading: report.reading, source: { revision: report.revision, environment: report.environment, runner: report.runner,
+    invocation: { runId, invocationRecordId: id, invocationAttempt: attempt } } };
+  await expect(actions({ actionId: 'workflow.run.invocations.get', input: { runId, invocationId: id }, context })).resolves.toMatchObject({
+    invocation: { index: { lifecycle: 'failed' }, progress: { reason: { code: 'command_failed' }, reading } },
+  });
+
+  let prior = original;
+  for (const prompt of ['edited report', 'final report']) {
+    const replay = await run(prompt, prior);
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ ...replay.runCrypto,
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: replay.storage.run().id },
+      envelope: parseWorkflowStoredContentEnvelopeV1(replay.storage.acceptedEnvelope()!),
+    });
+    if (opened.kind !== 'available' || !('executionSeed' in opened.content) || opened.content.executionSeed?.kind !== 'replay') {
+      throw new Error('Replay seed did not open');
+    }
+    const priorCommand = opened.content.executionSeed.source.facts.find(fact => fact.index.id === id);
+    expect.soft(priorCommand, prompt).toMatchObject({ index: { runId, id, lifecycle: 'failed' },
+      progress: { reason: { code: 'command_failed' }, reading } });
+    expect(priorCommand?.progress.result).toBeUndefined();
+    expect(rowFor(replay.storage, 'measure', replay.runCrypto)).toBeUndefined();
+    prior = replay;
+  }
+  expect(machineCommandRun).toHaveBeenCalledOnce();
 });
 
 it('preserves the typed reason from a mixed Parallel result across occurrence replays', async () => {
@@ -5943,7 +7857,7 @@ describe.each(['plain', 'e2ee'] as const)('composed exact result live/recovery p
     expect(ordinaryFact.replyOutcome).toEqual(observed.kind === 'fulfilled' ? observed.outcome : undefined);
     if (observed.kind === 'failed' && 'runtimeIssueV1' in observed) {
       expect(ordinaryIndex.lifecycle).toBe('needs_attention');
-      expect(ordinaryFact.reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: observed.runtimeIssueV1 });
+      expect(ordinaryFact.reason).toMatchObject({ code: 'usage_limit', runtimeIssueV1: observed.runtimeIssueV1 });
     } else {
       expect(ordinaryFact.reason ?? {}).not.toHaveProperty('runtimeIssueV1');
     }
@@ -6008,13 +7922,13 @@ describe('a usage limit in a step', () => {
     const sessionInput = sessionInputBoundary({ work: usageLimit });
     const result = await workflowDaemonProcess({ storage: kit, sessionInput, directory, credentials: { token, encryption: null } })({
       runId, attempt: 0, expectedRevision: 0, accountCurrentness: currentness, acceptedEnvelope });
-    expect(openRowProgress(kit, rowFor(kit, 'work')!).reason).toMatchObject({ code: 'session_input_failed', runtimeIssueV1: usageLimit.runtimeIssueV1 });
+    expect(openRowProgress(kit, rowFor(kit, 'work')!).reason).toMatchObject({ code: 'usage_limit', runtimeIssueV1: usageLimit.runtimeIssueV1 });
     return { kit, result, sent: () => sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
   }
 
   it('leaves the Run waiting for the person on their own computer', async () => {
     const { kit, result, sent } = await reachLimit('token');
-    expect(result).toMatchObject({ state: 'interrupted', reason: 'session_input_failed' });
+    expect(result).toMatchObject({ state: 'interrupted', reason: 'usage_limit' });
     expect(kit.run()).toMatchObject({ state: 'interrupted', workflowCustodyState: 'pending' });
     expect(sent()).toEqual(['work']);
   });
@@ -6023,7 +7937,7 @@ describe('a usage limit in a step', () => {
     const { kit, result, sent } = await reachLimit(`e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'sign-in',
       provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' },
       restrictedMachine: { v: 1, homeId: 'home', machineId, installationId: 'installation' } })).toString('base64url')}.signature`);
-    expect(result).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
+    expect(result).toMatchObject({ state: 'failed', reason: 'usage_limit' });
     expect(kit.run()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
     expect(rowFor(kit, 'work')?.lifecycle).toBe('failed');
     expect(sent()).toEqual(['work', 'cleanup']);
@@ -6393,6 +8307,65 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     },
   );
 
+  it.each([false, true])('keeps the tool refusal with the detached Workflow step (answered=%s)', async answered => {
+    const runId = randomUUID();
+    const directory = await projectDirectory();
+    const answer = 'Draft checked separately.';
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, inputs: [], defaults: retainedConversationDefaults(),
+      blocks: [
+        step('draft', {
+          execution: {
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } },
+            executionTarget: { kind: 'detached_run' }, conversation: { kind: 'fresh' },
+          },
+        }),
+        step('publish', { input: [{ kind: 'result', producer: { blockId: 'draft', scope: { kind: 'current' } }, path: [] }] }),
+      ],
+    };
+    const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory });
+    const kit = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' }, acceptedEnvelope });
+    const sessionInput = sessionInputBoundary();
+    const code = 'execution_run_interaction_unavailable';
+    const message = 'Bash was refused. Nobody could be asked to approve it.';
+    const detachedRun: NonNullable<Parameters<typeof workflowDaemonProcess>[0]['detachedRun']> = {
+      buildActionContext: () => ({ surface: 'agent', authority: 'account_automation' }),
+      actionExecutor: { execute: async (actionId, input) => {
+        if (actionId === 'execution.run.start') {
+          const { localInputId } = input as { localInputId: string };
+          return { ok: true, result: { runId: localInputId, callId: 'call', sidechainId: 'sidechain' } };
+        }
+        if (actionId !== 'execution.run.get') throw new Error(`Unexpected detached Action ${actionId}`);
+        const { runId: id } = input as { runId: string };
+        return { ok: true, result: { run: {
+          runId: id, callId: 'call', sidechainId: 'sidechain', intent: 'agent',
+          backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, permissionMode: 'default',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+          inputTurns: { occurrenceId: 'occurrence', last: {
+            turnId: 'turn', inputIds: [id], state: answered ? 'completed' : 'failed',
+            error: { code, message, refusedTool: { name: 'Bash', readOnly: false, reasonCode: code } },
+            ...(answered ? { result: { kind: 'text', value: answer } } : {}),
+          } },
+        } } };
+      } },
+    };
+    await workflowDaemonProcess({ directory, storage: kit, sessionInput, detachedRun })({
+      runId, attempt: 0, expectedRevision: kit.run().revision, accountCurrentness: currentness, acceptedEnvelope,
+    });
+    const draft = rowFor(kit, 'draft')!;
+    expect(draft.lifecycle).toBe(answered ? 'completed' : 'failed');
+    const progress = openRowProgress(kit, draft);
+    expect(progress.reason).toMatchObject({ code, message });
+    if (answered) {
+      expect(progress.result).toBe(answer);
+      expect(rowFor(kit, 'publish')?.lifecycle).toBe('completed');
+    } else {
+      expect(progress).not.toHaveProperty('result');
+      expect(rowFor(kit, 'publish')).toBeUndefined();
+      expect(sessionInput.enqueue).not.toHaveBeenCalled();
+    }
+  });
+
   it.each([
     'parallel items', 'inner loop', 'inner group', 'parallel branch', 'failure handler', 'single step', 'resume', 'attention',
   ] as const)('settles only definitive provider failures caught above the body (%s)', async shape => {
@@ -6569,6 +8542,7 @@ describe('composed fresh-process reconstruction over durable rows', () => {
         },
       ],
       finalOutput: { kind: 'result', producer: { blockId: 'counted', scope: { kind: 'current' } }, path: [] },
+      observationFingerprint: { kind: 'result', producer: { blockId: 'seed', scope: { kind: 'current' } }, path: [] },
     };
     const kit = createWorkflowRunStorageTestkit({
       runId, machineId, origin: { kind: 'direct' },
@@ -6610,25 +8584,28 @@ describe('composed fresh-process reconstruction over durable rows', () => {
     });
 
     const replacement = sessionInputBoundary();
-    await expect(workflowDaemonProcess({ storage: kit, sessionInput: replacement, directory })({
+    const result = await workflowDaemonProcess({ storage: kit, sessionInput: replacement, directory })({
       ...claim, expectedRevision: kit.run().revision,
-    } as never)).resolves.toMatchObject({
+    });
+    const output = [{ work: 'work' }, { work: 'work' }, { work: 'work' }];
+    expect(result).toMatchObject({
       state: 'succeeded',
-      finalOutput: [{ work: 'work' }, { work: 'work' }, { work: 'work' }],
+      finalOutput: output,
+      finalResult: { result: { kind: 'json', value: output }, producerInvocation: { recordId: loopRow!.id } },
+      observationFingerprint: 3,
     });
     // The replacement resolves the count from the persisted `seed` row rather
     // than a rescanned name, replays nothing, and runs only iteration one.
     expect(replacement.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['work', 'work']);
     expect(kit.run().state).toBe('succeeded');
 
+    const committed = await kit.execute({ operation: 'get', runId });
     const completedRestart = sessionInputBoundary();
     await expect(workflowDaemonProcess({ storage: kit, sessionInput: completedRestart, directory })({
       ...claim, expectedRevision: kit.run().revision,
-    } as never)).resolves.toMatchObject({
-      state: 'succeeded',
-      finalOutput: [{ work: 'work' }, { work: 'work' }, { work: 'work' }],
-    });
+    })).resolves.toEqual(result);
     expect(completedRestart.enqueue).not.toHaveBeenCalled();
+    await expect(kit.execute({ operation: 'get', runId })).resolves.toEqual(committed);
   });
 
   it('reconstructs all prior evaluator outcomes through the production store without replaying evaluator turns', async () => {
@@ -7246,4 +9223,1076 @@ describe('composed practical large Run without invented limits', () => {
       .resolves.toMatchObject({ state: 'succeeded' });
     expect(sessionInput.enqueue).toHaveBeenCalledTimes(files.length);
   }, 120_000);
+});
+
+async function pullRequestPublicationFixture() {
+  const directory = await projectDirectory();
+  runGit(directory, ['init']);
+  const commit = (title: string) => {
+    runGit(directory, ['-c', 'user.name=Workflow Test', '-c', 'user.email=workflow@example.test',
+      'commit', '--allow-empty', '-m', title]);
+    return runGit(directory, ['rev-parse', 'HEAD']);
+  };
+  const requester = 'qa-requester';
+  const noSourceRequester = 'qa-requester-without-source';
+  const kit = await createWorkflowPullRequestPublicationTestkit(requester, machineId);
+  onTestFinished(kit.dispose);
+  const refs = { red: randomUUID(), unready: randomUUID(), green: randomUUID() };
+  const test = (blocks: WorkflowDefinitionV1['blocks']): WorkflowDefinitionV1 => ({
+    version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks,
+  });
+  const children = {
+    red: test([step('check')]),
+    unready: test([{ kind: 'group', id: 'setup', purpose: 'setup', body: [step('readiness')] }, step('ready')]),
+    green: test([step('green')]),
+  };
+  const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+  const click = {
+    v: 1, automationRequestId: 'old-save', browserSessionId: 'ledger', viewId: 'ledger',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'workflow', id: 'qa' },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: { kind: 'css', selector: '#save' } },
+  };
+  const locatorTest = test([{ kind: 'action', id: 'save', actionId: 'browser.automation.click',
+    input: Object.fromEntries(Object.entries(click).map(([field, value]) => [field, { kind: 'literal', value }])),
+  }]);
+  const definition: WorkflowDefinitionV1 = {
+    version: 1, purpose: 'suite', pullRequests: { status: true }, inputs: [],
+    defaults: retainedConversationDefaults(), alwaysAtEnd: [step('cleanup')],
+    blocks: Object.entries(refs).map(([id, workflowRef]) => ({ id, kind: 'workflow', workflowRef, input: {}, onFailure: { then: 'continue' } })),
+  };
+  const definitionId = randomUUID();
+  let artifact: ReturnType<typeof ArtifactCreateHttpResponseV1Schema.parse> | undefined;
+  let artifactOwner = requester;
+  let savedBy = requester;
+  const runStores = new Map<string, WorkflowRunStorageTestkit>();
+  vi.spyOn(axios, 'get').mockImplementation(async url => {
+    if (url.endsWith(`/v1/artifacts/${definitionId}/access/recipients`)) return { status: 200, data: ArtifactAccessRecipientCensusResponseV1Schema.parse({
+      artifactId: definitionId, ownerAccountId: artifactOwner, access: 'owner', encryptionMode: 'plain',
+      dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+    }) };
+    if (url.endsWith(`/v1/artifacts/${definitionId}`)) return { status: 200, data: ArtifactHttpReadV1Schema.parse(artifact) };
+    const response = await readSessionReadiness(url);
+    if ('session' in response.data) V2SessionRecordSchema.parse(response.data.session);
+    return response;
+  });
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body: unknown, options) => {
+    if (url.endsWith(WORKFLOW_RUN_STORAGE_HTTP_PATH)) {
+      const operation = WorkflowRunStorageHttpOperationSchema.parse(JSON.parse(JSON.stringify(body)));
+      const store = 'runId' in operation && operation.runId ? runStores.get(operation.runId) : undefined;
+      if (!store) throw new Error('Unknown Workflow storage request');
+      // Axios exposes a generic signal interface, while the in-process fixture uses AbortSignal.
+      const signal = options?.signal instanceof AbortSignal ? options.signal : undefined;
+      return { status: 200, data: await store.execute(operation, { signal }) };
+    }
+    if (!url.endsWith('/v1/artifacts')) {
+      const response = await writeSessionReadiness(url, SessionLookupByTagsRequestV2Schema.parse(body));
+      return { ...response, data: SessionLookupByTagsResponseV2Schema.parse(response.data) };
+    }
+    const input = ArtifactJsonCreateHttpInputV1Schema.parse(body);
+    artifact = ArtifactCreateHttpResponseV1Schema.parse({ ...input, id: definitionId, ownerAccountId: artifactOwner, access: 'owner', encryptionMode: 'plain',
+      headerVersion: 1, bodyVersion: 1, publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+      ...(savedBy === artifactOwner ? { bodyWrittenBy: savedBy } : {}) });
+    return { status: 200, data: artifact };
+  });
+  const diagnostics: Array<{ runId: string; code: string }> = [];
+  let onFinishing: ((publication: Promise<void>) => Promise<void>) | undefined;
+
+  async function run(headSha: string, owner: string, passes: boolean, restart = false, author = owner, triggerAsks = false, fork = false, signed = false, locatorFailure = false) {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: owner })).toString('base64url')}.signature`;
+    const credentials: StoredCredentials = { token, encryption: null };
+    if (!artifact || artifactOwner !== owner || savedBy !== author) {
+      artifactOwner = owner;
+      savedBy = author;
+      const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
+      await store.create({ artifactId: definitionId, header: { kind: 'workflow-definition.v1', definitionId,
+        revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Pull request suite' } },
+      savedBy: { kind: 'person', accountId: author }, body: JSON.stringify({ kind: 'workflow-definition.v1', definition }) });
+    }
+    const runId = randomUUID();
+    const { cause, triggerId: _triggerId, ...claimInputs } = buildWorkflowPullRequestAutomationFixture({
+      runId, headSha, definitionId, accountId: owner, directory, scopeSessionId: sessionId, triggerAsks, fork,
+    });
+    const { automationId } = claimInputs;
+    const storageFixture = createWorkflowRunStorageTestkit({ runId, machineId, accountId: owner, state: 'claimed',
+      origin: { kind: 'automation', automationId, cause } });
+    runStores.set(runId, storageFixture);
+    const storageClient = createWorkflowRunStorageClient({
+      token, machineId, serverHttpBaseUrl: 'https://workflow-home.test', createPublisherHeader: async () => null,
+    });
+    const storage = { ...storageFixture, execute: storageClient.execute };
+    const sessionInput = sessionInputBoundary(passes ? {} : { check: 'failed', readiness: 'failed' }, { validateProtocol: true });
+    const publisher = createWorkflowPullRequestPublisher({
+      serverId: 'server-1', webappUrl: 'https://app.example.test', prepare: kit.prepare,
+      note: (runId, code) => { diagnostics.push({ runId, code }); },
+      buildContext: async publication => projectCliAccountCallerContext({
+        ...buildWorkflowActionContext(workflowRunFollowUpActionExecution(publication), {
+          serverId: 'server-1', accountId: owner, machineId, installationId: 'qa-test-installation',
+        }),
+        serverId: 'server-1', serverIdentityId: 'srv_qa-home',
+        executionRunTargetMachineId: machineId,
+        ...(signed ? { admittedHostWorkflowRequester: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: owner, custodianAccountId: accountId,
+          machineId, installationId: 'qa-test-installation', role: 'use', encryptionMode: 'plain' }) } : {}),
+      }, readAccountIdFromToken(credentials.token)),
+    });
+    const repairHandoffs: string[][] = [];
+    let notificationSeen = false;
+    let published: Promise<void> | undefined;
+    const interruption = new AbortController();
+    if (restart) kit.provider.observePending(() => interruption.abort(new WorkflowRuntimeInterruption()));
+    const coordinate = workflowDaemonProcess({ directory, storage, sessionInput, accountId: owner, credentials,
+      machineAdmissionTransport: async () => { throw new Error('Unexpected Machine relay for a retained Session'); },
+      ...(locatorFailure ? { action: {
+        executor: createActionExecutor({
+          ...createUnavailableActionTransportDeps(),
+          runtimeActionExecute: async ({ input }) => {
+            const request = BrowserAutomationActionRequestV1Schema.parse(input);
+            return {
+              v: 1, automationRequestId: request.automationRequestId, status: 'failed', errorCode: 'selector_not_found', durationMs: 1,
+              adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+              navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+            };
+          },
+        }),
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('The Browser click does not start a Run'); },
+      } } : {}),
+      readWorkflowDefinition: async ref => {
+        if (ref.kind !== 'artifact') return null;
+        const id = (Object.keys(refs) as Array<keyof typeof refs>).find(key => refs[key] === ref.artifactId);
+        return id ? { sourceKey: ref.artifactId, definition: WorkflowDefinitionV1Schema.parse(id === 'red' && locatorFailure ? locatorTest : children[id]) } : null;
+      },
+      preparePullRequestPublication: publisher,
+      onCommittedTransition: async transition => {
+        const { publishPullRequest, locatorRepair } = transition;
+        if (locatorFailure && locatorRepair) repairHandoffs.push([...(await locatorRepair.readOccurrences())]);
+        if (transition.publicationRecovery) {
+          published = publishPullRequest?.();
+          return published ? { followUps: published } : undefined;
+        }
+        await (async () => {
+          expect(storage.run(), JSON.stringify(storage.run())).toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+          expect(sessionInput.enqueue.mock.calls.map(([input]) => leafLabel(input.text))).toEqual(
+            locatorFailure ? ['readiness', 'green', 'cleanup']
+              : passes ? ['check', 'readiness', 'ready', 'green', 'cleanup'] : ['check', 'readiness', 'green', 'cleanup'],
+          );
+          expect(kit.provider.statuses.get(headSha)?.state).not.toBe(passes ? 'success' : 'failure');
+          notificationSeen = true;
+        })();
+        published = (async () => {
+          if (!publishPullRequest) throw new Error('Expected the committed publication');
+          // Model stopping after the terminal commit and notification, before dispatch.
+          if (restart) return;
+          const publication = publishPullRequest();
+          await onFinishing?.(publication);
+          await publication;
+        })();
+        return { followUps: published };
+      },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: storage.run().revision, workflowDefinitionId: definitionId,
+      ...claimInputs, accountCurrentness: currentness, automationCause: cause,
+    };
+    const readAccepted = async () => {
+      const loaded = await storage.execute({ operation: 'get', runId });
+      expect(loaded).toMatchObject({ acceptedEnvelope: expect.any(String) });
+      return (loaded as { acceptedEnvelope: string }).acceptedEnvelope;
+    };
+    const runActions = createWorkflowRunActionOwner({
+      storage, resolveAccountId: async () => owner, resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    });
+    const readRun = () => runActions.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
+      context: { surface: 'ui', authority: 'present_user' } });
+    if (fork) {
+      await expect(coordinate(claim)).resolves.toMatchObject({ state: 'waiting_for_review' });
+      expect(kit.provider.statuses.has(headSha)).toBe(false);
+      const review = storage.rows().find(row => row.index.lifecycle === 'waiting_for_review')?.index;
+      if (!review) throw new Error('Expected the fork admission review');
+      await runActions.execute({ actionId: 'workflow.run.invocations.complete_review',
+        input: { runId, invocation: { recordId: review.id }, expectedContentRevision: review.contentRevision,
+          mode: 'use_result' },
+        context: { surface: 'ui', authority: 'present_user' } });
+      await expect(coordinate({ ...claim, expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+    } else if (restart) {
+      await expect(coordinate({ ...claim, signal: interruption.signal })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      kit.provider.observePending(undefined);
+      expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: 'pending' });
+      const materializationsBeforeRecovery = kit.provider.stub.materializations.length;
+      await expect(coordinate({ ...claim, acceptedEnvelope: await readAccepted(), expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      await published;
+      expect(kit.provider.statuses.get(headSha)).toMatchObject({ state: 'pending' });
+      await expect(coordinate({ ...claim, acceptedEnvelope: await readAccepted(), expectedRevision: storage.run().revision }))
+        .resolves.toMatchObject({ state: 'succeeded' });
+      await published;
+      expect(kit.provider.stub.materializations.slice(materializationsBeforeRecovery).map(value => value.account?.accountId))
+        .toEqual(expect.arrayContaining([CONFIGURED_ACCOUNT.accountId]));
+    } else {
+      await expect(coordinate(claim)).resolves.toMatchObject({ state: passes ? 'succeeded' : 'failed' });
+    }
+    expect(notificationSeen).toBe(true);
+    await published;
+    if (locatorFailure) {
+      expect(storage.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+      const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId: owner, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(await readAccepted()),
+      });
+      expect(accepted).toMatchObject({ kind: 'available', content: { origin: {
+        actionPolicy: { approvalProfileId: triggerAsks ? 'builtin:external_restricted' : null, approvalProfileSource: 'trigger' },
+      } } });
+      const missingControl = rowFor(storageFixture, 'save');
+      if (!missingControl) throw new Error('Expected the failed Browser click');
+      expect(openRowProgress(storageFixture, missingControl)).toMatchObject({ reason: { code: 'selector_not_found' } });
+      expect(repairHandoffs, fork ? 'fork after commit approval' : 'own pull request').toEqual(fork ? [] : [[missingControl.id]]);
+    }
+    return { runId, readRun, repairHandoffs, replay: async () => {
+      const result = await coordinate({ ...claim, expectedRevision: storage.run().revision, acceptedEnvelope: await readAccepted() });
+      await published;
+      return result;
+    } };
+  }
+  return { commit, diagnostics, kit, noSourceRequester, requester, run,
+    whenFinishing: (observe: typeof onFinishing) => { onFinishing = observe; } };
+}
+
+it('publishes the admitted requester’s QA suite through GitHub and edits its comment on the next commit', async () => {
+  const { commit, diagnostics, kit, noSourceRequester, requester, run, whenFinishing } = await pullRequestPublicationFixture();
+  expect(requester).not.toBe(accountId);
+  const firstHead = commit('Failing test suite');
+  kit.provider.setHead(firstHead);
+  // GitHub takes the first status only after the suite has finished.
+  const slowPending = Promise.withResolvers<void>();
+  kit.provider.holdPending(slowPending.promise);
+  whenFinishing(async publication => {
+    await Promise.race([publication, new Promise(resolve => setTimeout(resolve, 1_000))]);
+    slowPending.resolve();
+  });
+  const first = await run(firstHead, requester, false);
+  whenFinishing(undefined);
+  await vi.waitFor(() => expect(kit.provider.writes).toHaveLength(3));
+  const committed = await first.readRun();
+  expect(committed).toHaveProperty('acceptedContext');
+  expect(committed).not.toHaveProperty('acceptedContext.pullRequestPublication');
+  expect(kit.provider.writes.map(write => write.operation), JSON.stringify({ diagnostics, invocations: kit.invocations,
+    asks: kit.asks.length, requests: kit.provider.stub.requests.map(request => request.url),
+    materializations: kit.provider.stub.materializations })).toEqual(['status', 'status', 'create']);
+  expect(kit.asks).toHaveLength(0);
+  expect(kit.provider.statuses.get(firstHead)).toMatchObject({ state: 'failure', target_url: expect.stringContaining(first.runId) });
+  expect(kit.provider.comments.get('comment-1')).toMatch(/1 of 3 failed[\s\S]*red.*failed[\s\S]*unready.*couldn’t be set up[\s\S]*1 passed/i);
+  await first.replay();
+  expect(kit.provider.writes).toHaveLength(3);
+
+  const nextHead = commit('Passing test suite');
+  kit.provider.setHead(nextHead);
+  await run(nextHead, requester, true, true);
+  expect(kit.provider.writes.slice(3).map(write => write.operation)).toEqual(['status', 'status', 'edit']);
+  expect(kit.provider.writes.at(-1)).toMatchObject({ id: 'comment-1' });
+  expect(kit.provider.statuses.get(nextHead)).toMatchObject({ state: 'success' });
+  const moved = await run(commit('Stale event'), requester, true);
+  await expect(moved.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'pending', code: 'head_advanced' },
+  } });
+  expect(kit.provider.writes).toHaveLength(6);
+
+  const disconnectedHead = commit('No eligible source');
+  kit.provider.setHead(disconnectedHead);
+  const disconnected = await run(disconnectedHead, noSourceRequester, true);
+  expect(kit.provider.writes).toHaveLength(6);
+  await expect(disconnected.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'source', code: 'sourceUnavailable' },
+  } });
+  expect(kit.invocations.filter(call => call.accountId === noSourceRequester)).toHaveLength(1);
+  await disconnected.replay();
+  expect(kit.invocations.filter(call => call.accountId === noSourceRequester)).toHaveLength(1);
+  expect(kit.invocations.every(call => call.accountId !== accountId)).toBe(true);
+  expect(kit.provider.stub.materializations.every(value => value.account?.accountId === CONFIGURED_ACCOUNT.accountId)).toBe(true);
+
+  const reviewHead = commit('Default Action approval policy');
+  kit.provider.setHead(reviewHead);
+  await run(reviewHead, requester, false, false, 'another-author');
+  const { status } = GITHUB_CHECK_PUBLICATION_ACTION_IDS_V1;
+  expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status]);
+  const askHead = commit('Trigger configured to ask');
+  kit.provider.setHead(askHead);
+  await run(askHead, requester, false, false, requester, true);
+  expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
+  expect(kit.provider.writes).toHaveLength(6);
+
+  expect(kit.asks[1]?.executionOriginV1?.accountId).toBe(requester);
+  const decision = await kit.approve(1);
+  expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+  expect(kit.provider.statuses.get(askHead)).toMatchObject({ state: 'failure' });
+  expect(kit.provider.writes.slice(6)).toMatchObject([{ operation: 'status' }, { operation: 'edit', id: 'comment-1' }]);
+
+  const signedHead = commit('Foreign enrolled requester');
+  kit.provider.setHead(signedHead);
+  const signed = await run(signedHead, requester, true, false, requester, true, false, true);
+  await expect(signed.readRun()).resolves.toMatchObject({ acceptedContext: {
+    pullRequestPublication: { phase: 'source', code: 'pull_request_approval_replay_unavailable' },
+  } });
+  expect(kit.asks).toHaveLength(2);
+  expect(kit.provider.writes).toHaveLength(8);
+
+  const forkHead = commit('Fork checked after admission');
+  kit.provider.setHead(forkHead);
+  await run(forkHead, requester, true, false, requester, false, true);
+  expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
+  expect(kit.provider.statuses.get(forkHead)).toMatchObject({ state: 'success' });
+}, 120_000);
+
+it.each(['approve', 'reject'] as const)('looks for a repair once when the person answers the GitHub question with %s', async decision => {
+  const { commit, kit, requester, run } = await pullRequestPublicationFixture();
+  const head = commit('Missing control while GitHub waits for an answer');
+  kit.provider.setHead(head);
+  const red = await run(head, requester, false, false, requester, true, false, false, true);
+  expect(kit.asks).toHaveLength(1);
+  expect(kit.provider.writes).toEqual([]);
+  await red.replay();
+  await expect(kit.approve(0, decision)).resolves.toMatchObject({ ok: true });
+  await red.replay();
+  expect(red.repairHandoffs).toHaveLength(1);
+  if (decision === 'reject') expect(kit.provider.writes).toEqual([]);
+  else expect(kit.provider.statuses.get(head)).toMatchObject({ state: 'failure' });
+}, 120_000);
+
+it.each(['own pull request', 'approved fork'] as const)(
+  'applies automatic locator repair policy to a %s when the trigger runs by itself',
+  async source => {
+    const { commit, kit, requester, run } = await pullRequestPublicationFixture();
+    const fork = source === 'approved fork';
+    const head = commit(fork ? 'Missing control in admitted fork' : 'Missing control in own pull request');
+    kit.provider.setHead(head);
+    await run(head, requester, false, false, requester, false, fork, false, true);
+  },
+);
+
+it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test', 'App repair off',
+  'unbound inline', 'App saved step changed'] as const)('uses the schema-checked repair transport when %s', async scenario => {
+  const {
+    WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+    WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+  } = await import('@happier-dev/protocol/actions/actionIds');
+  const { openWorkflowProgressStoredEnvelopeV1 } = await import('@happier-dev/protocol');
+  const { ExternalActionTargetV1Schema } = await import('@happier-dev/protocol/actions/externalActionApi');
+  const { WorkflowDefinitionGetRequestV1Schema, WorkflowDefinitionUpdateRequestV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+  const { BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, BROWSER_VIEW_OPEN_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIdsBrowser');
+  const { createHappierActionIngressExecutor } = await import('@/agent/permissions/happierActionPermission');
+  const { enqueueWorkflowSessionInput } = await import('./stepExecution');
+  const {
+    readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1, workflowLocatorRepairViewIdV1,
+    WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1,
+  } = await import('@happier-dev/protocol/workflows/workflowLocatorRepairV1');
+  const { BrowserOpenViewCommandV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
+  const { BrowserAutomationActionRequestV1Schema } = await import('@happier-dev/protocol/browser/automation/v1');
+  const { createBrowserAutomationDaemonService } = await import('@/daemon/browser/automation/service');
+  const { WorkflowDefinitionV1Schema } = await import('@happier-dev/protocol/workflows/workflowV1');
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const rootId = randomUUID();
+  const testId = randomUUID();
+  const searchRunId = workflowLocatorRepairSearchRunIdV1(runId);
+  const oldLocator = { kind: 'css', selector: '#save' };
+  const locator = { kind: 'css', selector: '#keep' };
+  const clickInput = {
+    v: 1, automationRequestId: 'save', browserSessionId: sessionId, viewId: 'suite',
+    navigationGeneration: 1, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'suite-agent' },
+    actionKind: 'click', timeoutMs: 1000, payload: { locator: oldLocator },
+  };
+  const target = { kind: 'externalUrl', targetId: 'test-page', url: 'http://localhost:3000/test' };
+  const openInput = { browserSessionId: sessionId, viewId: 'suite', kind: 'openView', commandId: 'open-suite',
+    target, platform: 'web', engineOverride: 'managed', profileId: 'saved-sign-in' };
+  const test: WorkflowDefinitionV1 = {
+    version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [
+      { kind: 'action', id: 'open', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1,
+        input: Object.fromEntries(Object.entries(openInput).map(([key, value]) => [key, { kind: 'literal', value }])) },
+      { kind: 'action', id: 'save', actionId: 'browser.automation.click',
+        input: Object.fromEntries(Object.entries(clickInput).map(([key, value]) => [key, { kind: 'literal', value }])) },
+    ],
+  };
+  const suite: WorkflowDefinitionV1 = {
+    ...test, purpose: 'suite', defaults: { agentTarget }, blocks: [{ kind: 'workflow', id: 'test', workflowRef: testId, input: {} }],
+  };
+  const isApp = scenario.startsWith('App') || scenario === 'unbound inline';
+  const startedDefinitionId = scenario === 'App test' || scenario === 'App saved step changed' ? testId : rootId;
+  // Only a suite looks by itself: the choice to turn that off belongs to suites.
+  const looksByItself = startedDefinitionId === rootId && scenario !== 'App repair off' && scenario !== 'unbound inline';
+  const definitions = new Map(([[rootId, suite], [testId, test]] as const).map(([id, definition]) => [id, {
+    definitionId: id, definition, revision: { headerVersion: 1, bodyVersion: 1 },
+    metadata: { title: id }, access: 'owner' as const,
+  } as const]));
+  const readDefinition = (id: string) => {
+    const current = definitions.get(id);
+    if (!current) throw Object.assign(new Error('definition_not_found'), { code: 'definition_not_found' });
+    return current;
+  };
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const placement = { kind: 'machine' as const, machineId, project: { machineId, directory } };
+  const context = { surface: 'ui' as const, authority: 'present_user' as const,
+    callerPermissionMode: 'safe-yolo' as const, externalActionTarget: placement };
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: async (operation, options) => {
+      const id = operation.operation === 'list' ? operation.request.runId : operation.runId;
+      const storage = id ? stores.get(id) : undefined;
+      if (!storage) throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      return await storage.execute(operation, options);
+    } },
+    definitions: { get: async input => readDefinition(input.definitionId) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async leaf => scenario === 'Agent not installed'
+        && leaf.blockId === WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1
+        ? { code: 'target_unavailable', reason: 'agent_not_installed' } : true,
+      readWorkflowDefinition: async ref => ref.kind === 'artifact'
+        ? { definition: readDefinition(ref.artifactId).definition, sourceKey: ref.artifactId } : null,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const start = async (input: unknown, placementContext = context) => {
+    const request = WorkflowRunStartRequestV1Schema.parse(input);
+    if (!request.runId) throw new Error('test_expected_run_id');
+    stores.set(request.runId, createWorkflowRunStorageTestkit({ runId: request.runId, machineId, origin: { kind: 'direct' } }));
+    return await owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: request, context: placementContext });
+  };
+  const executor = createActionExecutor({
+    ...createUnavailableActionTransportDeps(),
+    workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true,
+      definitions: unexpectedWorkflowDefinitions(), runs: owner }),
+    // Simulate the transport to the definition store and the selected Machine.
+    executeOrdinaryChildAction: async ({ actionId, input, context }) => {
+      const target = ExternalActionTargetV1Schema.parse(context.externalActionTarget);
+      if (target.kind !== 'machine') throw new Error('test_expected_machine_target');
+      if (actionId === WORKFLOW_RUN_START_ACTION_ID_V1) {
+        return { ok: true, result: await start(input, { ...context, externalActionTarget: target }) };
+      }
+      if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
+        const { definitionId } = WorkflowDefinitionGetRequestV1Schema.parse(input);
+        if (!definitionId) throw new Error('test_expected_saved_definition');
+        return { ok: true, result: readDefinition(definitionId) };
+      }
+      if (actionId === WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1) {
+        const request = WorkflowDefinitionUpdateRequestV1Schema.parse(input);
+        const current = readDefinition(request.definitionId);
+        if (request.expectedRevision.bodyVersion !== current.revision.bodyVersion) {
+          return { ok: false, error: 'currentness_conflict', errorCode: 'currentness_conflict' };
+        }
+        const updated = { ...current, definition: WorkflowDefinitionV1Schema.parse(request.definition),
+          revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 } };
+        definitions.set(request.definitionId, updated);
+        return { ok: true, result: updated };
+      }
+      throw new Error('test_unexpected_child_action');
+    },
+    runtimeActionExecute: async ({ actionId, input }) => {
+      if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
+        const { commandId } = BrowserOpenViewCommandV1Schema.parse(input);
+        return { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] };
+      }
+      const request = BrowserAutomationActionRequestV1Schema.parse(input);
+      const visible = request.actionKind === 'click' && JSON.stringify(request.payload.locator) === JSON.stringify(locator);
+      return {
+        v: 1, automationRequestId: request.automationRequestId,
+        ...(visible ? { status: 'succeeded' } : { status: 'failed', errorCode: 'selector_not_found' }),
+        durationMs: 1, adapterKind: 'chromiumSidecar', fidelity: 'cdp', trustedInput: false,
+        navigationGenerationBefore: 1, navigationGenerationAfter: 1, controlEpochBefore: 0, controlEpochAfter: 0,
+      };
+    },
+  });
+  const execute = async (id: string, extra?: Partial<Parameters<typeof workflowDaemonProcess>[0]>) => {
+    const storage = stores.get(id)!;
+    return await workflowDaemonProcess({ directory, storage, sessionInput: sessionInputBoundary(),
+      action: {
+        executor, buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('test_browser_click_started_a_run'); },
+      }, ...extra,
+    })({ runId: id, attempt: 0, expectedRevision: storage.run().revision,
+      accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! });
+  };
+
+  const saved = readDefinition(startedDefinitionId);
+  await start({ runId, source: isApp
+    ? { kind: 'inline', ...(scenario === 'unbound inline' ? {} : { sourceArtifactId: startedDefinitionId }),
+      definition: { ...saved.definition, defaults: { agentTarget }, automaticLocatorRepair: scenario !== 'App repair off' } }
+    : { kind: 'saved', definitionId: startedDefinitionId, revision: saved.revision },
+    executionTarget: { kind: 'session' } });
+  const automatic: { occurrences?: string[] } = {};
+  await expect(execute(runId, { onCommittedTransition: async transition => {
+    automatic.occurrences = await transition.locatorRepair?.readOccurrences();
+  } })).resolves.toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+  const failure = stores.get(runId)?.rows().find(({ index, contentEnvelope }) => {
+    if (index.lifecycle !== 'failed') return false;
+    const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
+      v: 1, purpose: 'invocation_progress', accountId, runId, recordId: index.id, sequence: index.sequence,
+      parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt,
+    }, envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) });
+    if (progress.kind !== 'available') throw new Error('Workflow progress unavailable');
+    return progress.content.invocationPath.blockId === 'save';
+  });
+  expect(failure).toBeDefined();
+  if (scenario === 'App saved step changed') {
+    const current = readDefinition(testId);
+    const click = test.blocks[1]!;
+    if (click.kind !== 'action') throw new Error('test_expected_click');
+    definitions.set(testId, { ...current, definition: { ...test, blocks: [test.blocks[0]!, { ...click, input: {
+      ...click.input, payload: { kind: 'literal', value: { locator: { kind: 'css', selector: '#another-save' } } },
+    } }] }, revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 } });
+  }
+  const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, {
+    runId, occurrences: [failure!.index.id],
+  }, { ...context, actionRequestId: searchRunId });
+  if (scenario === 'unbound inline' || scenario === 'App saved step changed') {
+    expect(started).toMatchObject({ ok: false,
+      errorCode: scenario === 'unbound inline' ? 'source_unavailable' : 'currentness_conflict' });
+    expect(automatic.occurrences).toBeUndefined();
+    return;
+  }
+  if (scenario === 'Agent not installed') {
+    expect(started, JSON.stringify(started)).toMatchObject({
+      ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_not_installed' },
+    });
+    expect(stores.get(searchRunId)?.acceptedEnvelope()).toBeNull();
+    expect(stores.get(runId)?.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+    return;
+  }
+  expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: searchRunId } } });
+  expect(automatic.occurrences).toEqual(looksByItself ? [failure!.index.id] : undefined);
+
+  await expect(executor.execute('workflow.run.list', { runId: searchRunId }, context))
+    .resolves.toMatchObject({ ok: true, result: { runs: [{ id: searchRunId }] } });
+  const searchStore = stores.get(searchRunId)!;
+  const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId: searchRunId },
+    envelope: parseWorkflowStoredContentEnvelopeV1(searchStore.acceptedEnvelope()!),
+  });
+  if (opened.kind !== 'available') throw new Error('test_missing_search_snapshot');
+  const search = readWorkflowLocatorRepairSearchStepV1(opened.content.authoredDefinition);
+  if (!search) throw new Error('test_missing_search_step');
+  let searchSessionId = 'copied-search-session';
+  let spawningRunId: string = randomUUID();
+  freshSessionBoundary = raw => {
+    const request = SpawnDaemonSessionRequestSchema.parse(raw);
+    if (request.sessionCreationTag) freshSessionCreationTags.set(request.sessionCreationTag, searchSessionId);
+    freshSessionRecords.set(searchSessionId, createSessionRecordFixture({
+      id: searchSessionId, active: true, encryptionMode: 'plain', machineId,
+      origin: { kind: 'run_step', runId: spawningRunId }, workDepth: 1,
+      metadata: JSON.stringify({ ...buildCommittedLaunchMetadata({ options: request, directory, accountSettings: {} }),
+        machineId, runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
+    }));
+    return { type: 'success', sessionId: searchSessionId, sessionCreationOutcome: {
+      disposition: 'created', organizationPlacement: { folderId: null, tagIds: [] },
+    } };
+  };
+  const browser = createBrowserAutomationDaemonService({ adapter: {
+    adapterKind: 'chromiumSidecar', getNavigationGeneration: () => 1,
+    execute: async () => ({ status: 'succeeded', fidelity: 'cdp', trustedInput: true,
+      resultSummary: { check: { met: true, expected: '1', observed: '1' } } }),
+  } });
+  onTestFinished(() => browser.dispose());
+  // Anybody can write this step into a shared Workflow. Only the search the host started may use the Browser unasked.
+  let copiedStepInput: { prompt: string; grant: unknown } | undefined;
+  await start({ runId: spawningRunId, source: { kind: 'inline', definition: opened.content.authoredDefinition },
+    inputs: opened.content.inputs, executionTarget: { kind: 'session' } });
+  await execute(spawningRunId, {
+    sessionInput: { ...sessionInputBoundary({}, { sessionId: searchSessionId }), enqueue: enqueueWorkflowSessionInput },
+    machineAdmissionTransport: async raw => {
+      const { content } = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+      if (content.t !== 'plain') throw new Error('Expected plain Session input');
+      const record = content.v as { meta: unknown; content: { text: string } };
+      const admission = readSessionInputRequest(record.meta);
+      copiedStepInput = { prompt: record.content.text, grant: admission?.v === 2 ? admission.reviewVerification : 'unread' };
+      return { status: 'rejected', code: 'session_input_invalid' };
+    },
+  });
+  expect(copiedStepInput?.prompt).toContain('Investigate the failed Browser locators');
+  expect(copiedStepInput?.grant).toBeUndefined();
+  expect(copiedStepInput?.prompt).not.toContain(`: ${BROWSER_VIEW_OPEN_ACTION_ID_V1} {`);
+  stores.delete(spawningRunId);
+  searchSessionId = 'repair-browser-session';
+  spawningRunId = searchRunId;
+
+  const outcomes: Record<string, Extract<WaitForSessionInputReplyResult, { ok: true }>['result']> = {};
+  const repairs: { occurrence: string; locator: typeof locator; reason: string; requestId: string }[] = [];
+  let transportFailure: unknown;
+  const searchExecution = await execute(searchRunId, {
+    sessionInput: { ...sessionInputBoundary(outcomes, { sessionId: searchSessionId }), enqueue: enqueueWorkflowSessionInput },
+    machineAdmissionTransport: async raw => {
+      try {
+        const request = SessionPendingEnqueueByMachineRequestV1Schema.parse(raw);
+        expect(request.sessionId).toBe(searchSessionId);
+        if (request.content.t !== 'plain') throw new Error('Expected plain Session input');
+        const record = request.content.v;
+        if (!record || typeof record !== 'object' || !('meta' in record) || !('content' in record)) {
+          throw new Error('Expected the produced Session input');
+        }
+        const content = record.content;
+        if (!content || typeof content !== 'object' || !('text' in content) || typeof content.text !== 'string') {
+          throw new Error('Expected the repair prompt on the Session input');
+        }
+        const prompt = content.text;
+        const readBrowserCall = (actionId: string): unknown => {
+          const start = `: ${actionId} {`;
+          const call = prompt.split('\n').find(line => line.includes(start));
+          if (!call) throw new Error(`Missing ${actionId} from the repair prompt`);
+          return JSON.parse(call.slice(call.indexOf(start) + start.length - 1).replaceAll('<this Session ID>', searchSessionId));
+        };
+        const inputAdmission = readSessionInputRequest(record.meta);
+        if (inputAdmission?.v !== 2) throw new Error('Expected protected Workflow input');
+        const receipt = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const settled = settleSessionInputRequestV2({
+          request: inputAdmission, inputAdmissionReceipt: receipt, currentSessionPermissionCeiling: 'default',
+        });
+        const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(
+          withSessionInputAuthority(null, settled), 'stored', receipt,
+        );
+        const ingress = createHappierActionIngressExecutor({
+          callerSession: { sessionId: searchSessionId, serverId: 'server-1' },
+          readPermission: () => ({ mode: 'default', witness: { causalPermissionAuthority } }),
+          executor: { execute: async (actionId, input) => {
+            expect(getActionSpec(actionId).inputSchema.safeParse(input).success).toBe(true);
+            if (actionId === BROWSER_VIEW_OPEN_ACTION_ID_V1) {
+              const { commandId } = BrowserOpenViewCommandV1Schema.parse(input);
+              return { ok: true, result: { v: 1, commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] } };
+            }
+            if (actionId !== BROWSER_AUTOMATION_CHECK_ACTION_ID_V1 && actionId !== 'browser.automation.click'
+              && actionId !== 'browser.automation.snapshot') throw new Error(`Unexpected Browser Action: ${actionId}`);
+            const result = await browser.execute(BrowserAutomationActionRequestV1Schema.parse(input),
+              { callerSessionId: searchSessionId }, actionId);
+            return { ok: true, result };
+          } },
+        });
+        for (const [ordinal, occurrence] of search.marker.occurrences.entries()) {
+          const view = { browserSessionId: searchSessionId, viewId: workflowLocatorRepairViewIdV1(ordinal) };
+          expect(causalPermissionAuthority).toMatchObject({ admittedPermissionCeiling: 'read-only', reviewVerification: {
+            verify: true, tryIt: {
+              browserSessionId: searchSessionId, viewIds: [view.viewId], profileIdsByView: { [view.viewId]: 'saved-sign-in' },
+            },
+          } });
+          expect(causalPermissionAuthority?.reviewVerification).not.toHaveProperty('reviewId');
+          const open = BrowserOpenViewCommandV1Schema.parse(readBrowserCall(BROWSER_VIEW_OPEN_ACTION_ID_V1));
+          expect(open).toMatchObject({ ...view, target, profileId: 'saved-sign-in' });
+          expect(await ingress.execute(BROWSER_VIEW_OPEN_ACTION_ID_V1, open)).toMatchObject({ ok: true });
+          const snapshot = BrowserAutomationActionRequestV1Schema.parse(readBrowserCall('browser.automation.snapshot'));
+          const automation = { ...snapshot, navigationGeneration: 1 };
+          expect(await ingress.execute('browser.automation.snapshot', { ...automation, automationRequestId: 'snapshot' }))
+            .toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          expect(await ingress.execute('browser.automation.click', { ...automation, automationRequestId: 'replay-click',
+            actionKind: 'click', payload: { locator: oldLocator } })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          const requestId = `check-${ordinal}`;
+          const suggestedCheck = BrowserAutomationActionRequestV1Schema.parse(readBrowserCall(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1));
+          expect(suggestedCheck.payload).toMatchObject({ expect: { kind: 'count', value: 1 } });
+          const check = { ...suggestedCheck, navigationGeneration: 1, automationRequestId: requestId,
+            payload: { ...suggestedCheck.payload, locator } };
+          expect(await ingress.execute(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, { ...check, viewId: 'another-view' }))
+            .toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+          expect(await ingress.execute(BROWSER_AUTOMATION_CHECK_ACTION_ID_V1, check))
+            .toMatchObject({ ok: true, result: { status: 'succeeded' } });
+          repairs.push({ occurrence, locator, reason: 'The control was renamed.', requestId });
+        }
+        outcomes[request.localId] = { kind: 'final_text', text: JSON.stringify({ repairs }) };
+        return { status: 'accepted', localId: request.localId };
+      } catch (error) {
+        transportFailure = error;
+        return { status: 'rejected', code: 'session_input_invalid' };
+      }
+    },
+    readTryItView: async view => ({ recordings: [], actions: browser.readReviewActions(view) }),
+  });
+  if (transportFailure) throw transportFailure;
+  expect(searchExecution).toMatchObject({ state: 'succeeded' });
+
+  const searchRow = rowFor(searchStore, WORKFLOW_LOCATOR_REPAIR_STEP_ID_V1);
+  if (!searchRow) throw new Error('Missing repair search result');
+  expect(openRowProgress(searchStore, searchRow).result).toMatchObject({
+    repairs: [{ kind: 'verified', locator }],
+  });
+
+  const accepted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
+    { runId: searchRunId, occurrences: repairs.map(repair => repair.occurrence) }, context);
+  expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { writes: [{ definitionRef: testId, outcome: { kind: 'updated' } }],
+    rerun: { admission: 'created' } } });
+  const repaired = readDefinition(testId).definition;
+  expect(repaired).toEqual({ ...test, blocks: test.blocks.map(block => block.kind === 'action' && block.id === 'save' ? {
+    ...block, input: { ...block.input, payload: { kind: 'literal', value: { locator } } },
+  } : block) });
+  expect(readDefinition(rootId).definition).toEqual(suite);
+  const rerun = [...stores.keys()].find(id => id !== runId && id !== searchRunId);
+  expect(rerun).toBeDefined();
+  await expect(execute(rerun!)).resolves.toMatchObject({ state: 'succeeded' });
+  expect(stores.get(runId)?.run()).toMatchObject({ state: 'failed', errorCode: 'workflow_tests_failed' });
+});
+
+describe('W1 wrapped suite recovery', () => {
+  it.each(['uninterrupted', 'reclaimed'] as const)(
+    'settles a failed setup in one loop row and runs the next row (%s)', async mode => {
+      const directory = await projectDirectory();
+      const runId = randomUUID();
+      const workflowRef = randomUUID();
+      const defaults = retainedConversationDefaults();
+      const child: WorkflowDefinitionV1 = {
+        version: 1, purpose: 'test', inputs: [], defaults, blocks: [step('check-row')],
+      };
+      const definition: WorkflowDefinitionV1 = {
+        version: 1, purpose: 'suite', inputs: [], defaults, blocks: [{
+          kind: 'loop', id: 'matrix', repetition: { kind: 'count', count: { kind: 'literal', value: 2 } },
+          body: [{
+            kind: 'group', id: 'row-wrapper', body: [
+              { kind: 'group', id: 'row-setup', purpose: 'setup', body: [step('prepare-row')] },
+              { kind: 'workflow', id: 'row-test', workflowRef, input: {}, onFailure: { then: 'continue' } },
+            ],
+            always: [step('clean-row')],
+          }],
+        }],
+      };
+      const acceptedEnvelope = await sealDirectAccepted({ runId, definition, directory,
+        readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === workflowRef
+          ? { sourceKey: workflowRef, definition: child } : null,
+      });
+      const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' },
+        state: 'claimed', acceptedEnvelope });
+      const claim = { runId, attempt: 1, expectedRevision: storage.run().revision,
+        accountCurrentness: currentness, acceptedEnvelope };
+      const firstInput = sessionInputBoundary();
+      firstInput.observe.mockResolvedValueOnce({ ok: true, sessionId, localId: 'prepare-row',
+        result: { kind: 'failed', message: 'First row is unavailable' } });
+      const replacementInput = sessionInputBoundary();
+      if (mode === 'reclaimed') {
+        const interruption = new AbortController();
+        const lostProcessStorage: Pick<WorkflowRunStorageTestkit, 'execute'> = {
+          execute: async (operation, options) => {
+            interruption.signal.throwIfAborted();
+            const response = await storage.execute(operation, options);
+            if (operation.operation === 'invocations.fact' && operation.lifecycle === 'failed'
+              && operation.invocationId === rowFor(storage, 'row-setup')?.id) {
+              // Home has the terminal setup fact. Close this process before it can persist the test's row.
+              interruption.abort(new WorkflowRuntimeInterruption());
+            }
+            return response;
+          },
+        };
+        await expect(workflowDaemonProcess({ directory, storage: lostProcessStorage, sessionInput: firstInput })({
+          ...claim, signal: interruption.signal, storageSignal: interruption.signal,
+        })).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+        const setup = rowFor(storage, 'row-setup')!;
+        expect(setup.lifecycle).toBe('failed');
+        expect(openRowProgress(storage, setup).reason?.code).toBe('workflow_not_set_up');
+        expect(rowFor(storage, 'row-test')).toBeUndefined();
+        expect(firstInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['prepare-row']);
+        await storage.execute({ operation: 'transition', runId, expectedRevision: storage.run().revision,
+          state: 'claimed', checkpointEnvelope: storage.checkpointEnvelope()! });
+      }
+      const result = await workflowDaemonProcess({ directory, storage,
+        sessionInput: mode === 'reclaimed' ? replacementInput : firstInput })({
+        ...claim, attempt: mode === 'reclaimed' ? claim.attempt + 1 : claim.attempt, expectedRevision: storage.run().revision,
+      });
+      expect.soft(result).toMatchObject({ state: 'failed', reason: 'workflow_not_set_up' });
+      expect.soft([...firstInput.enqueue.mock.calls, ...replacementInput.enqueue.mock.calls].map(([request]) => leafLabel(request.text)))
+        .toEqual(['prepare-row', 'clean-row', 'prepare-row', 'check-row', 'clean-row']);
+      const owner = createWorkflowRunActionOwner({
+        resolveAccountId: async () => accountId, storage, definitions: { get: vi.fn() },
+        resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+      });
+      await expect(owner.execute({ actionId: 'workflow.run.summaries', input: { runIds: [runId] },
+        context: { surface: 'rpc', authority: 'account_automation' } }))
+        .resolves.toMatchObject({ runSummaries: [{ outcome: 'not_set_up', memberResults: [
+          { blockId: 'row-test', row: [{ blockId: 'matrix', index: 0 }], outcome: 'not_set_up', errorCode: 'workflow_not_set_up' },
+          { blockId: 'row-test', row: [{ blockId: 'matrix', index: 1 }], outcome: 'passed' },
+        ] }] });
+    },
+  );
+});
+
+describe('W1 wrapped suite outcomes', () => {
+  it.each([
+    {
+      scenario: 'middle setup failure',
+      outcomes: { 'before-second': 'failed' },
+      expectedMembers: [['first', 'passed'], ['second', 'not_set_up'], ['third', 'passed']],
+      expectedRun: { state: 'failed', reason: WORKFLOW_NOT_SET_UP },
+      expectedCalls: ['before-first', 'test-first', 'after-first', 'before-second', 'after-second',
+        'before-third', 'test-third', 'after-third'],
+    },
+    {
+      scenario: 'middle setup failure and a later test failure',
+      outcomes: { 'before-second': 'failed', 'test-fourth': 'failed' },
+      expectedMembers: [['first', 'passed'], ['second', 'not_set_up'], ['third', 'passed'], ['fourth', 'failed']],
+      expectedRun: { state: 'failed', reason: WORKFLOW_TESTS_FAILED },
+      expectedCalls: ['before-first', 'test-first', 'after-first', 'before-second', 'after-second',
+        'before-third', 'test-third', 'after-third', 'before-fourth', 'test-fourth', 'after-fourth'],
+    },
+    {
+      scenario: 'first cleanup failure',
+      outcomes: { 'after-first': 'failed' },
+      expectedMembers: [['first', 'passed'], ['second', 'passed'], ['third', 'passed']],
+      expectedRun: { state: 'succeeded', completedWithFailures: true },
+      expectedCalls: ['before-first', 'test-first', 'after-first', 'before-second', 'test-second', 'after-second',
+        'before-third', 'test-third', 'after-third'],
+    },
+    {
+      scenario: 'suite-level setup failure',
+      outcomes: { 'before-suite': 'failed' },
+      expectedMembers: [['first', 'not_run'], ['second', 'not_run'], ['third', 'not_run']],
+      expectedRun: { state: 'failed', reason: WORKFLOW_NOT_SET_UP },
+      expectedCalls: ['before-suite'],
+    },
+  ] as const)('settles and reopens a suite with $scenario', async ({
+    outcomes, expectedMembers, expectedRun, expectedCalls,
+  }) => {
+    const directory = await projectDirectory();
+    const runId = randomUUID();
+    const retryRunId = randomUUID();
+    const definitionId = randomUUID();
+    const revision = { headerVersion: 1, bodyVersion: 1 };
+    const rootSetupFailed = 'before-suite' in outcomes;
+    const children = new Map<string, WorkflowDefinitionV1>();
+    const wrappers: WorkflowDefinitionV1['blocks'] = expectedMembers.map(([id]) => {
+      const workflowRef = randomUUID();
+      children.set(workflowRef, {
+        version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(), blocks: [step(`test-${id}`)],
+      });
+      return {
+        kind: 'group', id: `wrap-${id}`,
+        body: [
+          { kind: 'group', id: `setup-${id}`, purpose: 'setup', body: [step(`before-${id}`)] },
+          { kind: 'workflow', id, workflowRef, input: {}, onFailure: { then: 'continue' } },
+        ],
+        always: [step(`after-${id}`)],
+      };
+    });
+    const definition: WorkflowDefinitionV1 = {
+      version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+      blocks: rootSetupFailed
+        ? [{ kind: 'group', id: 'suite-setup', purpose: 'setup', body: [step('before-suite')] }, ...wrappers]
+        : wrappers,
+    };
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+    const retry = createWorkflowRunStorageTestkit({ runId: retryRunId, machineId, origin: { kind: 'direct' } });
+    const owner = createWorkflowRunActionOwner({
+      resolveAccountId: async () => accountId,
+      storage: { execute: async (operation, options) =>
+        await (operation.runId === retryRunId ? retry : storage).execute(operation, options) },
+      definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: 'Wrapped suite' } }) },
+      resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+      resolveMaterializationContext: async () => ({ effects: {
+        resolveTargetAvailability: async () => true,
+        readWorkflowDefinition: async ref => {
+          if (ref.kind !== 'artifact') return null;
+          const child = children.get(ref.artifactId);
+          return child ? { sourceKey: ref.artifactId, definitionId: ref.artifactId, revision, definition: child } : null;
+        },
+      } }),
+      admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({
+        ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+      }) }),
+    });
+    const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+      externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+    const source = { kind: 'saved', definitionId, revision } as const;
+    await owner.execute({
+      actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: WorkflowRunStartRequestV1Schema.parse({ runId, source }), context,
+    });
+    const sessionInput = sessionInputBoundary(outcomes);
+    const run = (store: WorkflowRunStorageTestkit, boundary: ReturnType<typeof sessionInputBoundary>) =>
+      workflowDaemonProcess({ directory, storage: store, sessionInput: boundary })({
+        runId: store.run().id, attempt: 0, expectedRevision: store.run().revision, accountCurrentness: currentness,
+        acceptedEnvelope: store.acceptedEnvelope()!,
+      });
+    const result = await run(storage, sessionInput);
+    expect.soft(result).toMatchObject(expectedRun);
+    expect.soft(storage.run()).toMatchObject({
+      state: expectedRun.state, ...('reason' in expectedRun ? { errorCode: expectedRun.reason } : {}),
+    });
+    expect.soft(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(expectedCalls);
+
+    const opened = storage.rows().map(({ index }) => ({ index, progress: openRowProgress(storage, index) }));
+    const byBlock = (blockId: string) => opened.find(({ progress }) => progress.invocationPath.blockId === blockId);
+    if (rootSetupFailed) {
+      expect.soft(opened.filter(({ progress }) => progress.blockKind === 'workflow')).toEqual([]);
+    }
+    if ('before-second' in outcomes) {
+      expect.soft(byBlock('before-second')?.progress.reason?.code).toBe('session_input_failed');
+      expect.soft(byBlock('setup-second')?.progress.reason?.code).toBe(WORKFLOW_NOT_SET_UP);
+      expect.soft(byBlock('second')).toMatchObject({
+        index: { lifecycle: 'failed' }, progress: { reason: { code: WORKFLOW_NOT_SET_UP } },
+      });
+    }
+    if ('after-first' in outcomes) {
+      expect.soft(byBlock('after-first')).toMatchObject({
+        index: { lifecycle: 'failed' }, progress: { reason: { code: 'session_input_failed' } },
+      });
+    }
+
+    const listed = listWorkflowSuiteTestsV1(definition);
+    expect.soft(listed.map(({ id }) => id)).toEqual(expectedMembers.map(([id]) => id));
+    expect.soft(listed.map(({ id }) => [
+      id,
+      readWorkflowTestOutcomeV1(opened.filter(({ progress }) =>
+        progress.blockKind === 'workflow' && progress.invocationPath.blockId === id)),
+    ])).toEqual(expectedMembers);
+
+    const checkpoint = openWorkflowCheckpointStoredEnvelopeV1({
+      mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(storage.checkpointEnvelope()!),
+    });
+    if (checkpoint.kind !== 'available') throw new Error(checkpoint.kind);
+    const retained = await DurableWorkflowCoordinatorStore.load({
+      accountId, runId, machineId, parentAttempt: 0, revision: storage.run().revision, storage,
+      rootRecordId: checkpoint.content.rootRecordId, checkpoint: checkpoint.content,
+      encryption: { witness: currentness, runCrypto: { mode: 'plain' } },
+    });
+    const records = await retained.listByLifecycle({ runId, lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 });
+    expect.soft(collectWorkflowPullRequestTests(records, definition).map(({ testId, attempts }) =>
+      [testId, readWorkflowTestOutcomeV1(attempts)])).toEqual(rootSetupFailed ? [] : expectedMembers);
+
+    const summary = WorkflowRunAddressedSummariesResultV1Schema.parse(await owner.execute({
+      actionId: WORKFLOW_RUN_SUMMARY_ACTION_ID_V1, input: { runIds: [runId] },
+      context: { surface: 'rpc', authority: 'account_automation' },
+    })).runSummaries[0];
+    const memberResults = summary?.memberResults ?? null;
+    expect.soft(memberResults?.map(({ blockId, outcome }) => [blockId, outcome])).toEqual(expectedMembers);
+    const invocations = opened.map(({ index }) => index);
+    const { projectWorkflowInvocationStructure } = await import('../../../../../apps/ui/sources/components/workflows/run/workflowInvocationStructure');
+    const { projectWorkflowSuiteTests } = await import('../../../../../apps/ui/sources/components/workflows/run/workflowSuiteResult');
+    const projected = projectWorkflowSuiteTests({
+      definition, settled: true, memberResults, invocations,
+      structure: projectWorkflowInvocationStructure({
+        definition, invocations, progressByInvocationId: new Map(opened.map(({ index, progress }) => [index.id, progress])),
+      }),
+    });
+    expect.soft(projected.map(({ blockId, status }) => [blockId, status])).toEqual(expectedMembers);
+    if ('before-second' in outcomes) {
+      expect.soft(projected.find(({ blockId }) => blockId === 'second')).toMatchObject({
+        status: 'not_set_up', invocationId: byBlock('second')?.index.id ?? expect.any(String),
+      });
+    }
+    if ('before-second' in outcomes && !('test-fourth' in outcomes)) {
+      await expect(owner.execute({
+        actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+        input: WorkflowRunStartRequestV1Schema.parse({ runId: retryRunId, source, testSelection: { kind: 'failed_in_run', runId } }),
+        context,
+      })).resolves.toMatchObject({ admission: 'created', testSelection: { tests: [{ blockId: 'second', scope: [] }] } });
+      const retryInput = sessionInputBoundary();
+      await expect(run(retry, retryInput)).resolves.toMatchObject({ state: 'succeeded' });
+      expect(retryInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)))
+        .toEqual(['before-second', 'test-second', 'after-second']);
+    }
+  });
+});
+
+it.each([
+  { mode: 'edited replay', initialRevision: 'v1' },
+  { mode: 'seeded Test Step', initialRevision: 'v1' },
+  { mode: 'seeded Test Step without a Goal', initialRevision: null },
+] as const)('uses the judged Goal revision in $mode', async ({ mode, initialRevision }) => {
+  const directory = await projectDirectory();
+  const sourceArtifactId = 'def-1';
+  const stores = new Map<string, WorkflowRunStorageTestkit>();
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo', defaultSessionId: sessionId,
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const setGoalRevision = (revision: string | null) => {
+    freshSessionRecords.set(sessionId, createSessionRecordFixture({ id: sessionId, active: true, encryptionMode: 'plain', machineId,
+      metadata: JSON.stringify({ machineId, path: directory, claudeSessionId: 'native-session',
+        runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+        ...(revision === null ? {} : { sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 10, primaryItemId: 'goal',
+          items: [{ id: 'goal', kind: 'goal', origin: 'happier', status: 'active', title: 'Ship', revision, updatedAt: 10, createdAt: 1 }] } }),
+      }),
+    }));
+  };
+  const revisionReference = { kind: 'session_context_field', field: 'goal.revision',
+    producer: { blockId: 'judge', scope: { kind: 'current' } } } as const;
+  const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+  const label = 'Goal revision';
+  const token = formatInlineReferenceTokenV1({ label, ref });
+  const message = initialRevision === null ? {
+    kind: 'text' as const,
+    document: { text: `Judged revision: ${token}`, references: [{ kind: MENTION_KIND_V1.workflowInput, label, ref, token }] },
+    input: [revisionReference],
+  } : revisionReference;
+  const makeDefinition = (title: string): WorkflowDefinitionV1 => ({
+    version: 1, inputs: [], defaults: retainedConversationDefaults(), blocks: [
+      step('judge', { input: [{ kind: 'session_context', recentTurns: 0 }] }),
+      { kind: 'action', id: 'notify', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+        title: { kind: 'literal', value: title },
+        message,
+      } },
+    ],
+  });
+  const originalDefinition = makeDefinition('Original notice');
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage: { execute: (operation, options) => stores.get(operation.runId)!.execute(operation, options) },
+    definitions: { get: async () => ({ definitionId: sourceArtifactId, revision: { headerVersion: 1, bodyVersion: 1 },
+      definition: originalDefinition, metadata: { title: 'Goal revision' } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+    } }),
+    prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } } }),
+  });
+  const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: async () => true,
+    definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  const run = async (definition: WorkflowDefinitionV1, prior?: WorkflowRunStorageTestkit, reclaim?: boolean) => {
+    const runId = randomUUID();
+    const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct', originSessionId: sessionId } });
+    stores.set(runId, storage);
+    const attempt = prior ? rowFor(prior, 'notify')! : undefined;
+    if (attempt) expect(attempt.lifecycle).toBe('completed');
+    const fromOccurrencePath = prior && attempt ? openRowProgress(prior, attempt).invocationPath : undefined;
+    const selected = prior && attempt && fromOccurrencePath ? mode === 'edited replay'
+      ? { replay: { intent: 'from_occurrence', runId: prior.run().id, sourceAttemptId: attempt.id, fromOccurrencePath } }
+      : { testStep: { fromOccurrencePath, seed: { seededFromRunId: prior.run().id, sourceAttemptId: attempt.id } } }
+      : undefined;
+    const source = { kind: 'inline' as const, sourceArtifactId, definition, ...selected };
+    await expect(actions({ actionId: 'workflow.run.start', input: { runId, source }, context }))
+      .resolves.toMatchObject({ admission: 'created' });
+    const sessionInput = sessionInputBoundary();
+    const delivered: Array<{ title?: string; message: string }> = [];
+    const coordinate = (transport: Pick<WorkflowRunStorageTestkit, 'execute'>) => workflowDaemonProcess({
+      storage: transport, sessionInput, directory, action: {
+        executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), notificationsNotifyMe: async ({ title, message }) => {
+          delivered.push({ title, message });
+          return { attemptedChannels: 1, deliveredChannels: 1 };
+          },
+        }),
+        buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
+        observeRun: async () => { throw new Error('A notification does not launch a Run'); },
+      }
+    })({ runId, attempt: 0, expectedRevision: storage.run().revision, accountCurrentness: currentness,
+      acceptedEnvelope: storage.acceptedEnvelope()! });
+    if (reclaim) {
+      const disconnected = new Error('initialize receipt lost during daemon exit');
+      await expect(coordinate({ execute: async (operation, options) => {
+        const response = await storage.execute(operation, options);
+        if (operation.operation === 'initialize') throw disconnected;
+        return response;
+      } })).rejects.toThrow(disconnected.message);
+      expect(storage.run().state).toBe('running');
+      expect(rowFor(storage, 'notify')).toBeUndefined();
+    }
+    const result = await coordinate(storage);
+    return { storage, result, delivered, prompts: sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text)) };
+  };
+
+  const expectedMessage = initialRevision ?? 'Judged revision: null';
+  setGoalRevision(initialRevision);
+  const original = await run(originalDefinition);
+  expect(original.result).toMatchObject({ state: 'succeeded' });
+  expect(original.prompts).toEqual(['judge']);
+  expect(original.delivered).toEqual([{ title: 'Original notice', message: expectedMessage }]);
+
+  setGoalRevision('v2');
+  const edited = await run(makeDefinition('Edited notice'), original.storage, mode === 'edited replay');
+  expect(edited.result, JSON.stringify(edited.result)).toMatchObject({ state: 'succeeded' });
+  expect(edited.prompts).toEqual([]);
+  expect(edited.delivered).toEqual([{ title: 'Edited notice', message: expectedMessage }]);
+  if (mode === 'edited replay') {
+    const replayed = await run(makeDefinition('Second edit'), edited.storage);
+    expect(replayed.result).toMatchObject({ state: 'succeeded' });
+    expect(replayed.prompts).toEqual([]);
+    expect(replayed.delivered).toEqual([{ title: 'Second edit', message: 'v1' }]);
+  }
 });

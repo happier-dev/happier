@@ -240,9 +240,10 @@ describe('manifest authoring contract', () => {
     });
 
     it('keeps the public manifest barrel aligned with its canonical author exports', async () => {
-        const sourceText = await readFile(new URL('./manifest.ts', import.meta.url), 'utf8');
+        const publicBarrel = new URL('./manifest/index.public.ts', import.meta.url);
+        const sourceText = await readFile(publicBarrel, 'utf8');
         const sourceFile = ts.createSourceFile(
-            'manifest.ts',
+            publicBarrel.pathname,
             sourceText,
             ts.ScriptTarget.Latest,
             true,
@@ -273,7 +274,7 @@ describe('manifest authoring contract', () => {
 
         const publicExports = manifestPublicInventory.symbols.filter((symbol) => symbol.specifier === './manifest');
         expect(publicExports.length).toBeGreaterThan(0);
-        expect(exportedNames).toEqual(expect.arrayContaining(publicExports.map((symbol) => symbol.exportName)));
+        expect(exportedNames.sort()).toEqual(publicExports.map((symbol) => symbol.exportName).sort());
         expect(Object.keys(publicManifestSdk).sort()).toEqual(publicExports
             .filter((symbol) => symbol.kind === 'value')
             .map((symbol) => symbol.exportName)

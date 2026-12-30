@@ -167,6 +167,24 @@ describe('workspace state', () => {
         expect(parseWorkspaceLayout(serializeWorkspaceLayout(reopened))).toEqual(reopened);
     });
 
+    it('reopens the last real tab in its closed split when a blank tab followed it', () => {
+        let state = createWorkspaceState(tab('a'));
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: { ...tab('b'), pinned: false } });
+        state = reduceWorkspaceState(state, { type: 'splitTab', tabId: 'b', sourceGroupId: 'group:1', targetGroupId: 'group:1',
+            newGroupId: 'group:2', axis: 'row', placement: 'after', availableSizePx: 1000, minimumFirstSizePx: 320, minimumSecondSizePx: 320 });
+        const root = state.root;
+        const blank = { ...tab('blank', 'newTab'), pinned: false };
+        state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:2', tab: blank });
+        expect(state.groups['group:2'].tabIds).toEqual(['b', 'blank']);
+        state = reduceWorkspaceState(state, { type: 'closeTabs', groupId: 'group:2', tabIds: ['b', 'blank'], newTab: tab('fallback', 'newTab') });
+        expect(state.groups['group:2']).toBeUndefined();
+
+        const reopened = reduceWorkspaceState(state, { type: 'reopenTab' });
+        expect(reopened.root).toEqual(root);
+        expect(reopened.groups['group:2'].tabIds).toEqual(['b']);
+        expect(reopened.focusedGroupId).toBe('group:2');
+    });
+
     it('keeps closed-tab history local to this window lifetime, excluding remote closes and replaced previews', () => {
         let state = createWorkspaceState(tab('a'));
         state = reduceWorkspaceState(state, { type: 'openTab', groupId: 'group:1', tab: tab('preview', 'session', true) });

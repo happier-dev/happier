@@ -11,7 +11,7 @@ import { encodeExternalActionHttpBodyV1, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION
 import { encodeRequestOrigin, REQUEST_ORIGIN_HEADER } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { installAxiosProxySupport } from '@/utils/proxy/axiosProxy';
 import { HOME_CARRIER_ADMISSION_HEADER, readHomeCarrierAdmissionHeaders } from '@/utils/proxy/homeCarrierAdmission';
-import { prepareConfiguredManagedCertificateForUrl, readConfiguredHomeGatewayRefusal, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { readConfiguredHomeGatewayRefusal, resolveConfiguredAccountServiceTransportForUrl, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 import type { CertificateScope } from '@/utils/proxy/resolveManagedHomeHttpsTransport';
 import { HomeClientCertificateUnavailableError, readProtectedHomeConnectionFailure } from '@/server/homeClientCertificateFiles';
 import { assertSavedHttpHomeAnswering } from './savedHttpHomeAnswer';
@@ -70,7 +70,7 @@ async function scopeRequest(client: AxiosInstance, config: AxiosRequestConfig | 
     await assertSavedHttpHomeAnswering(url, { signal, timeoutMs: config?.timeout, token: String(authorization[1]).replace(/^Bearer /u, '') });
   }
   const homeTransport = purpose === 'accountService'
-    ? await prepareConfiguredManagedCertificateForUrl(url, purpose, { signal })
+    ? await resolveConfiguredAccountServiceTransportForUrl(url, { signal })
     : await resolveConfiguredHomeTransportForUrl(url, signal);
   const carrierAdmission = readHomeCarrierAdmissionHeaders(url);
   const managedHome = homeTransport && 'managed' in homeTransport ? homeTransport : undefined;

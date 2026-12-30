@@ -70,6 +70,8 @@ export function useNewSessionBackendTargetState(params: Readonly<{
 }>): Readonly<{
     backendTarget: PersistedBackendTargetRefV2;
     authoredBackendTarget: PersistedBackendTargetRefV2 | null;
+    targetStartSource: import('@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1').SessionStartComposerSourcesV1['target'];
+    configuredTargetUnavailable: boolean;
     /** The Agent shown is only this device's guess: used last, or the default. */
     isDeviceDefault: boolean;
     /** Nobody chose an Agent, and what decides the default is still being read: `backendTarget` may change by itself. */
@@ -316,6 +318,10 @@ export function useNewSessionBackendTargetState(params: Readonly<{
     return {
         backendTarget,
         authoredBackendTarget,
+        targetStartSource: previewStart?.ok && previewStart.provenance.target !== 'account' ? previewStart.provenance.target
+            : authoredBackendTarget ? 'composer' : isBuiltInDefault ? 'none'
+                : purposeDefaultTargets.length > 0 ? 'account' : 'member',
+        configuredTargetUnavailable,
         isDeviceDefault: followsAccountPurposeDefault && purposeDefaultTargets.length === 0 && backendTarget === baseTarget,
         awaitsDefaultAgent: backendTarget === baseTarget && ((awaitsRememberedAgent && !lastUsedAgent && !lastUsedBackendTarget) || awaitsMachineAnswer),
         previewStart,

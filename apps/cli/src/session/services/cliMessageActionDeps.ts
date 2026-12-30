@@ -1,10 +1,12 @@
 import { hasUnsupportedParticipantTeamMessageContentV1, readParticipantRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
+import { readHostExactSessionMaterial } from '@/session/transport/cliActionTransport';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import type { ObservedEarlierBlockedPendingMessage } from '@/session/services/sendSessionMessage';
 import { openSessionInputWaitDeadline } from './sessionInputWaitDeadline';
 import { describeUncertainInputChoices } from './transcript/uncertainInputItems';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readAuthenticatedActionRequesterAccountIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { isScmDiffSummaryRunAction } from '@happier-dev/protocol/actions/actionSpecs';
 import { isScmRefineInputPurposeV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { randomUUID } from 'node:crypto';
@@ -12,7 +14,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { readSessionAccessProjectionRoleV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { isPermissionModeGrantedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { SessionBridgeLifecycleHookEventIdV1, ActionExecutorDeps, ActionExecutorContext, ComposerAttachmentInputV1, SessionMessageSendResultV1 } from '@happier-dev/protocol';
 import { rejectUnavailableSessionInputV1, derivePluginSessionInputLocalIdV1, deriveWorkflowSessionInputLocalIdV2, buildTrustedHostSessionInputAdmissionV1, SessionInputSourceSessionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
@@ -111,12 +113,6 @@ function projectSessionMessageSendActionResult(
   if (result.ok) return { status: 'accepted', localId: result.localId };
   return null;
 }
-/** A host without Account keys opens and seals with the key it holds for its one Session. */
-function readHostExactSessionMaterial(params: CliActionDepsParams, sessionId: string) {
-  const material = params.credentials?.encryption ? null : params.resolveExactSessionEncryptionMaterial?.(sessionId);
-  return material ? { sessionId, material } : undefined;
-}
-
 export function createCliMessageActionDeps(
   params: CliActionDepsParams,
   { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome }: Readonly<{
@@ -155,6 +151,7 @@ export function createCliMessageActionDeps(
       displayText,
       messageMeta,
       requestedAction,
+      requireOwnBoundResultKey,
       actionCaller,
       authoredInput,
       idempotencyKey,
@@ -435,6 +432,11 @@ export function createCliMessageActionDeps(
       const callerRoot = context?.externalActionExecutionAuthorization;
       const inputRoot = pluginCaller && callerRoot && callerRoot.binding.actionId !== 'session.message.send'
         && callerRoot.binding.accountId === callerRoot.binding.custodianAccountId ? undefined : callerRoot;
+      // Keep the mounted Action's requester when the new Session send spends its own authority.
+      const mountedUiAccountId = context?.mountedHostedUiEffect && callerRoot && !inputRoot
+        ? readAuthenticatedActionRequesterAccountIdV1(callerRoot.binding) : null;
+      const mountedUiInputRequester = mountedUiAccountId && callerRoot
+        ? { accountId: mountedUiAccountId, serverId: callerRoot.binding.serverIdentityId } : undefined;
       let notifySessionAttachmentAcceptance: (() => Promise<unknown>) | undefined;
       if (attachments && attachments.length > 0) {
         if (!pluginCaller || !pluginLocalId) {
@@ -756,6 +758,10 @@ export function createCliMessageActionDeps(
             ...(observationSignal ? { signal: observationSignal } : {}),
           });
           if (!observed.ok) return await failObservation(observed.code, undefined, observed.failureCause);
+          if (observed.blockedSend && observed.result.kind === 'failed'
+            && observed.result.runtimeIssueV1?.code === 'execution_run_not_found') {
+            return await failObservation(observed.result.runtimeIssueV1.code, observed.result.runtimeIssueV1, undefined, observed.result.message);
+          }
           const blocked = observed.blockedSend && projectSessionMessageSendActionResult(observed.blockedSend);
           if (blocked) {
             await release();
@@ -882,6 +888,7 @@ export function createCliMessageActionDeps(
           ...(source?.recovery?.kind === 'emptyReply' ? { resumeInactiveSession: false } : {}),
           executionAuthority: context?.presentUserSessionSend ? 'present_user' : context?.authority,
           ...(inputRoot ? { callerInputAuthorization: inputRoot } : {}),
+          ...(mountedUiInputRequester ? { mountedUiInputRequester } : {}),
           credentials,
           idOrPrefix: sessionId,
           serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
@@ -974,7 +981,8 @@ export function createCliMessageActionDeps(
         && !sessionInputSource && (!actionCaller || actionCaller.kind === 'host');
       if (bringsChoices && recipient?.kind === 'execution_run' && executionRunLocalId) {
         const reopened = await reopenRunForTerminalMessage?.(sessionId, recipient.runId, context);
-        if (reopened && !reopened.ok) {
+        if (reopened && !reopened.ok
+          && !(reopened.errorCode === 'execution_run_input_required' && requestedAction?.kind === 'recover_execution_run')) {
           const cause = reopened.errorCode;
           if (cause !== 'execution_run_not_running' && cause !== 'execution_run_resume_required' && cause !== 'execution_run_input_required') return reopened;
           const { refuseFinishedExecutionRunInput } = await import('@/session/services/sendSessionMessage');
@@ -1005,6 +1013,7 @@ export function createCliMessageActionDeps(
         serverId: context?.serverId ?? params.serverId ?? configuration.activeServerId,
         ...(context?.expectedSessionAddress ? { expectedSessionAddress: context.expectedSessionAddress } : {}),
         ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
+        ...(requireOwnBoundResultKey ? { requireOwnBoundResultKey } : {}),
         ...provenSender,
         ...hostTargetMachine,
         message: admittedMessageText,
@@ -1013,8 +1022,10 @@ export function createCliMessageActionDeps(
         requestedAction,
         // Original Session input, Home OAuth Sends and root-bounded Refine children
         // are protected even when the caller omits reply. Causal proofs take precedence.
-        ...(inputAdmission ? { inputAdmission } : (isOwnHomeMcpSessionSendV1(context?.externalActionExecutionAuthorization?.binding)
-          || reply !== undefined || callerSurface === 'cli' || callerSurface === 'ui' || callerSurface === 'voice' || context?.externalActionExecutionAuthorization
+        ...(waitsAtHome ? { inputAdmission: buildTrustedHostSessionInputAdmissionV1('mcp') }
+          : inputAdmission ? { inputAdmission } : (isOwnHomeMcpSessionSendV1(context?.externalActionExecutionAuthorization?.binding)
+          || reply !== undefined || callerSurface === 'cli' || callerSurface === 'ui' || context?.surface === 'ui'
+          || callerSurface === 'voice' || context?.externalActionExecutionAuthorization
           && (isOriginalSessionInputExternalActionCustody(context.externalActionExecutionAuthorization.binding)
             || isScmRefineInputPurposeV1({ authorization: context.externalActionExecutionAuthorization,
               effectActionId: 'session.message.send', sessionId, localId, requestedAction, recipient,
@@ -1048,20 +1059,27 @@ export function createCliMessageActionDeps(
       if (!result.ok && result.code === 'machine_admission_transport_unavailable'
         && (!actionCaller || actionCaller.kind === 'host')
         && canRouteOriginalAccountInput) {
-        // Standalone host children use the same ingress as a top-level
-        // protected Send when no authenticated Machine socket is available.
-        const execution = await dispatchOriginalInput({ message: admittedMessageText, requestedAction,
-          ...(recipient ? { recipient } : {}), ...(executionRunLocalId ? { localId: executionRunLocalId } : localId ? { localId } : {}),
-          ...(messageMeta || admittedAttachmentMeta ? { messageMeta: { ...(messageMeta ?? {}), ...(admittedAttachmentMeta ?? {}) } } : {}),
-          ...(displayText ? { displayText } : {}),
-          ...(permissionModeOverride ? { permissionModeOverride } : {}),
-          ...(modelOverride !== undefined ? { modelOverride } : {}), ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
-          ...(reply === undefined ? { timeoutSeconds: normalizedTimeoutSeconds }
-            : { reply, ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }) }) });
-        // As in the App: an approved request's answer reaches such a Session through the Home, like its person's messages.
-        if (!isActionRefusedWithoutRequesterSignInV1(execution)
-          || !isHostApprovalResultInputV1({ authority: context?.authority, actionCaller, localId })) return execution.ok ? execution.result : execution;
-        result = await sendInput(true);
+        const attribution = context?.actionRequestAttributionV1;
+        const requester = attribution?.requester;
+        // Home derives the sender from the guest's own sign-in, as it does for the App's approval result.
+        if (isHostApprovalResultInputV1({ authority: context?.authority, actionCaller, localId })
+          && !params.machineAdmissionTransport && requestedAction?.kind === 'enqueue'
+          && resolvedSendSessionTarget && readSessionAccessProjectionRoleV1(resolvedSendSessionTarget.rawSession) === 'owner'
+          && (!attribution || requester?.accountId === readAccountIdFromToken(credentials.token)
+            && requester?.serverId === (context?.serverIdentityId ?? params.serverIdentityId))) {
+          result = await sendInput(true);
+        } else {
+          // Other standalone host children use the protected Send ingress.
+          const execution = await dispatchOriginalInput({ message: admittedMessageText, requestedAction,
+            ...(recipient ? { recipient } : {}), ...(executionRunLocalId ? { localId: executionRunLocalId } : localId ? { localId } : {}),
+            ...(messageMeta || admittedAttachmentMeta ? { messageMeta: { ...(messageMeta ?? {}), ...(admittedAttachmentMeta ?? {}) } } : {}),
+            ...(displayText ? { displayText } : {}),
+            ...(permissionModeOverride ? { permissionModeOverride } : {}),
+            ...(modelOverride !== undefined ? { modelOverride } : {}), ...(providerConnectionId !== undefined ? { providerConnectionId } : {}),
+            ...(reply === undefined ? { timeoutSeconds: normalizedTimeoutSeconds }
+              : { reply, ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }) }) });
+          return execution.ok ? execution.result : execution;
+        }
       }
       const admissionResult = projectSessionMessageSendActionResult(result);
       if (!result.ok) {
@@ -1070,6 +1088,7 @@ export function createCliMessageActionDeps(
           ok: false,
           errorCode: result.code,
           error: result.code,
+          ...(result.effectAttempted === false ? { effectAttempted: false } : {}),
           ...(result.candidates ? { candidates: result.candidates } : {}),
           ...(result.message ? { message: result.message } : {}),
           ...(result.failureCause ? { failureCause: result.failureCause } : {}),

@@ -14,6 +14,7 @@ import { sameArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactAcc
 import { hasDeploymentArtifactContentV1, isLiveDeploymentContentRowV1, type LiveDeploymentContentRowV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { explainLockedEnvironmentToItsOwner } from './openEnvironmentArtifactForHost';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner, needsDeploymentContentAuthorship, type DeploymentContentReaderContext } from './deploymentContentOwner';
 
 type OpenedEnvironmentArtifact = DeploymentArtifactDocumentV1 & Pick<AccountArtifact, 'authoredBy' | 'encryptionMode'>
     & Partial<Pick<AccountArtifact, 'access'>> & Readonly<{ finishDeviceUpdate?: true }>;
@@ -26,10 +27,9 @@ type EnvironmentReference = Parameters<typeof readDeploymentEnvironmentArtifactV
 
 /** The content reader checks the bytes returned by this open, including batched and retained reads. */
 export function readDeploymentEnvironmentContentForHost(reference: EnvironmentReference, opened: OpenedEnvironmentArtifact | null,
-    context: Pick<ActionExecutorContext, 'authority'>) {
+    context: DeploymentContentReaderContext) {
     const result = readDeploymentEnvironmentArtifactV1(reference, opened);
-    if (result.ok && context.authority === 'account_automation' && reference.owner?.kind !== 'team'
-        && opened?.encryptionMode === 'e2ee' && opened.access === 'owner') {
+    if (result.ok && opened && needsDeploymentContentAuthorship(context, reference.owner, opened)) {
         const selectedId = reference.environmentId ?? reference.preparedEnvironmentId ?? reference.id;
         const bound = selectedId !== undefined && opened.header.environmentId === selectedId;
         requireSavedContentAuthorship(bound ? opened.authoredBy : undefined, 'environment', opened.finishDeviceUpdate);
@@ -101,7 +101,7 @@ type EnvironmentReadHost = Readonly<{
         context: ActionExecutorContext;
         linkCoordinatesForPlugin?: string;
     }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
-    open(artifactId: string, context: ActionExecutorContext): Promise<OpenedEnvironmentArtifact | null>;
+    open(artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedEnvironmentArtifact | null>;
     assertCurrent(context: ActionExecutorContext): Promise<void>;
 }>;
 
@@ -127,7 +127,8 @@ async function openEnvironmentForHost<Environment extends DeploymentEnvironmentD
     if (request.expectedOwner && !sameArtifactOwnerV1(request.expectedOwner, detail.environment.owner))
         throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
     const environment = admit(detail.environment);
-    const opened = await host.open(environment.contentArtifactId, request.context).catch((error: unknown) => {
+    const expectedOwner = expectedDeploymentContentOwner(request.context, environment.owner);
+    const opened = await host.open(environment.contentArtifactId, request.context, expectedOwner).catch((error: unknown) => {
         throw explainLockedEnvironmentToItsOwner(error, request.context, detail.environment.owner);
     });
     const content = readDeploymentEnvironmentContentForHost(detail.environment, opened, request.context);
@@ -166,7 +167,7 @@ export async function executeOpenedDeploymentEnvironmentGetForHost(
             linkCoordinatesForPlugin?: string;
             context: ActionExecutorContext;
         }>): Promise<Extract<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema>, { ok: true }>>;
-        open(artifactId: string, context: ActionExecutorContext): Promise<OpenedEnvironmentArtifact | null>;
+        open(artifactId: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedEnvironmentArtifact | null>;
         assertCurrent(context: ActionExecutorContext): Promise<void>;
     }>,
 ): Promise<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema> | ActionExecuteFailure | null> {

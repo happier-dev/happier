@@ -94,8 +94,9 @@ export function projectGithubRepositoryCapabilities(
     issueAssigneeRemove: operation(entryKind !== 'pull-request'),
     issueLabelAdd: operation(entryKind !== 'pull-request'),
     issueLabelRemove: operation(entryKind !== 'pull-request'),
-    // Who may edit is GitHub's per-comment `viewerCanUpdate`; this states only the archive.
+    // Who may edit or delete is GitHub's per-comment answer; this states only the archive.
     commentEdit: operation(false),
+    commentDelete: operation(false),
     commentCreate: operation(false),
   } satisfies Record<keyof typeof GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1, GithubCapabilityAvailabilityV1>);
   const mergeMethod = (setting: boolean | null): GithubCapabilityAvailabilityV1 => {

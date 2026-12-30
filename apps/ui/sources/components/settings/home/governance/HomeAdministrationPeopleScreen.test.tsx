@@ -410,26 +410,30 @@ describe('HomeAdministrationPeopleScreen', () => {
         expect(harness.requestsFor(LIST_PATH)).toHaveLength(0);
     });
 
-    it('keeps the pages already read when the Home stops answering mid-list', async () => {
+    it.each(['page', 'rail'] as const)('retries the failed next page in the %s and keeps the first page', async (surface) => {
         const home = await addAdministeredHome();
         harness.answer(home, LIST_PATH, {
             body: { items: [homeAccountRowFixture('ada')], nextCursor: 'cursor-2' },
         });
 
-        const screen = await renderPeople(home);
-        await waitForHomeGovernance(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-people-load-more');
-        });
+        const { HomePeopleCollectionRail } = await import('./HomePeopleCollectionRail');
+        const screen = surface === 'page' ? await renderPeople(home)
+            : await renderScreen(<HomePeopleCollectionRail serverId={home} selectedAccountId={null} />);
+        const prefix = surface === 'page' ? 'home-people' : 'home-people-rail';
+        await waitForHomeGovernance(() => expect(screen.findByTestId(prefix + '-load-more')).not.toBeNull());
 
         harness.answer(home, LIST_PATH, { status: 503, body: { error: 'unavailable' } });
-        await screen.pressByTestIdAsync('home-people-load-more');
+        await screen.pressByTestIdAsync(prefix + '-load-more');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(prefix + '-retry')).not.toBeNull());
+        expect(screen.findByTestId(prefix + '-row:ada')).not.toBeNull();
 
-        await waitForHomeGovernance(() => {
-            expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-people-retry');
-        });
-        // The page already read stays on screen instead of blanking.
-        expect(collectRenderedTestIds(screen.tree.toJSON())).toContain('home-people-row:ada');
-        expect(harness.requestsFor(LIST_PATH)[1]?.input).toEqual({ cursor: 'cursor-2' });
+        harness.answer(home, LIST_PATH, { body: { items: [homeAccountRowFixture('grace')], nextCursor: null } });
+        await screen.pressByTestIdAsync(prefix + '-retry');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(prefix + '-row:grace')).not.toBeNull());
+        expect(harness.requestsFor(LIST_PATH).map(({ input }) => input)).toEqual([
+            {}, { cursor: 'cursor-2' }, { cursor: 'cursor-2' },
+        ]);
+        expect(screen.findByTestId(prefix + '-row:ada')).not.toBeNull();
     });
 
     it('reloads the exact Home roster after the focused viewer role or status changes', async () => {

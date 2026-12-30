@@ -170,8 +170,13 @@ describe('Triage activation', () => {
     const contributor = await createPluginTestkit({ manifest: definition.manifest, module: definition });
     const invoker = createTestkitActionInvoker({ spawn: [mode === 'spawnRefused'
       ? { type: 'error', code: 'permission_denied', retryable: false } : spawnSuccess()] });
+    const takes: JsonValue[] = [];
     const actions = { execute: async (id: string, input: JsonValue) => {
       if (id === 'projects.list') return { items: [], truncated: false };
+      if (id === 'tasks.internal.create') {
+        takes.push(input);
+        return { status: 'applied', scope: { serverId: 'server-a', accountId: 'account-a' }, todo: { id: 'outside-task', version: 1 } };
+      }
       if (id === 'session.spawn_new' || id === 'session.message.send' || id === 'session.open') {
         return invoker.execute(id, PLUGIN_ACTION_INPUT_SCHEMAS[id].parse(input));
       }
@@ -196,9 +201,14 @@ describe('Triage activation', () => {
         if (mode === 'spawnRefused') {
           expect(rows).toHaveLength(0);
           expect(result).toMatchObject({ status: 'single', result: { type: 'creationFailed', failureCode: 'permission_denied' } });
+          expect(takes).toEqual([]);
         } else {
           expect(rows).toHaveLength(1);
           expect(result).toMatchObject({ status: 'single', result: { type: 'opened', sessionId: 'session-a', linkTag: rows[0]!.rowId } });
+          expect(takes).toEqual([expect.objectContaining({
+            fields: expect.objectContaining({ about: entryRef }),
+            claim: expect.objectContaining({ kind: 'take', attemptBinding: { sessionId: 'session-a' } }),
+          })]);
         }
       }, TRIAGE_PLUGIN, actions, { plugin: contributor, descriptor: fixture.descriptor });
     } finally { await contributor.dispose(); }

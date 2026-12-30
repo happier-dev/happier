@@ -200,14 +200,16 @@ describe('bundled Conversation runtime host tool projection', () => {
         .map((tool) => tool.name);
       const listTool = lease.host.getRealtimeClientToolDefinitions({ exposure: 'voice_assistant' })
         .find((tool) => tool.name === 'listSessions');
-      expect(Object.keys(listTool?.parameters.properties ?? {}).sort()).toEqual(['cursor', 'limit']);
+      expect(Object.keys(listTool?.parameters.properties ?? {}).sort()).toEqual(['cursor', 'limit', 'serverId']);
       expect(names).toContain('action_execute');
       expect(names).toEqual(expect.arrayContaining(['searchActionSpecs', 'getActionSpec']));
       expect(names).not.toContain(nonHotPath?.bindings?.voiceClientToolName);
       const expectedHotPathNames = enabled.filter((spec) =>
         isVoicePromptHotPathSpec(spec) || spec.id === 'action.spec.search' || spec.id === 'action.spec.get',
       ).map((spec) => spec.bindings?.voiceClientToolName);
-      expect(names.filter((name) => name !== 'action_execute').sort()).toEqual([...expectedHotPathNames, 'media_annotation_apply'].sort());
+      expect(names.filter((name) => name !== 'action_execute').sort()).toEqual([
+        ...expectedHotPathNames, 'endVoiceCall', 'getVoiceWatches', 'media_annotation_apply', 'reviewMyQuestions', 'stopVoiceWatch',
+      ].sort());
     } finally {
       lease.revoke();
     }
@@ -289,7 +291,7 @@ describe('bundled Conversation runtime host tool projection', () => {
       if (!generic) throw new Error('Expected generic Voice tool');
       await expect(generic.execute({ actionId: 'ui.current_context.read', input: {} }))
         .resolves.toMatchObject({ ok: true, result: { navigation: { area: 'settings', screen: 'settings/voice' } } });
-      await expect(generic.execute({ actionId: 'session.message.send', input: { message: 'do not send' } }))
+      await expect(generic.execute({ actionId: 'session.message.send', input: { message: 'do not send', sessionTitle: null } }))
         .rejects.toMatchObject({ code: 'voice_effect_call_custody_required' });
       storage.setState((current) => ({ ...current, settings: { ...current.settings, voice: {
         ...current.settings.voice, privacy: { ...current.settings.voice.privacy, currentUiContextMode: 'off' },

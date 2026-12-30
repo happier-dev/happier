@@ -171,7 +171,7 @@ it.each(failedOriginalReplyScenarios)(
   const progress = opened.content;
   expect(progress.replyOutcome).toMatchObject(replyOutcome);
   expect(progress.reason).toMatchObject({
-    code: providerRateLimit ? 'provider_endpoint_rate_limited' : 'session_input_failed',
+    code: issue.code,
     runtimeIssueV1: {
       code: issue.code, source: issue.source,
       ...(attentionRequired ? { usageLimit: issue.usageLimit } : {}),
@@ -590,10 +590,12 @@ it.each(['plain', 'e2ee'] as const)('takes only the answer that names its own Wo
     observeReply: true, throughSignedStart: true, onAttentionRequired: async () => {}, serverId: 'home', observation: { kind: 'absolute_deadline', deadlineMs: Date.now() + 5_000 },
     resolvedSessionTarget: { ok: true, ...(ctx ? { mode: 'e2ee' as const, ctx } : { mode: 'plain' as const, ctx }), sessionId, accountEncryptionCurrentness: null,
       rawSession: createSessionRecordFixture({ id: sessionId, encryptionMode: mode, metadata: '{}', active: true }) } });
-  const right = answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
+  const right = answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') });
   for (const [content, result] of [
     [stored(right), { kind: 'final_text', text: 'An answer' }],
-    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({ runtimeTurnId: 'answer-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('first') })), { kind: 'failed' }],
+    [stored(answerRow({ runtimeTurnId: 'pre-limit-turn', [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
+    [stored(answerRow({ [WORKFLOW_ANSWER_META_KEY_V1]: invocation('second') })), { kind: 'failed' }],
     [stored(answerRow({})), { kind: 'failed' }],
     // Home knows the Run and its records, so it could write this mark itself into a row nobody sealed.
     ...(ctx ? [[plain(right), { kind: 'failed' }]] as const : []),
@@ -690,6 +692,65 @@ it.each(['signed-start', 'api-token'] as const)('uses the held failure while the
   expect(lateCustodyReads).toEqual([]);
 });
 
+it.each(['reply', 'expiry', 'cancel'] as const)('settles a 30-day Workflow Home wait by %s', async settlement => {
+  vi.useFakeTimers();
+  const nativeTimeoutLimit = 2 ** 31 - 1;
+  // Model the Node timer boundary on the same clock as the Workflow deadline.
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation(delay => {
+    const timeout = new AbortController();
+    setTimeout(() => timeout.abort(), delay > nativeTimeoutLimit ? 1 : delay);
+    return timeout.signal;
+  });
+
+  const sessionId = 'c' + 'f'.repeat(24);
+  const localId = 'long-workflow-reply';
+  const session = createSessionRecordFixture({ id: sessionId, encryptionMode: 'plain', metadata: '{}', active: true });
+  const progress = { v: 1, mode: 'wait', disposition: 'observing' };
+  const outcome = { kind: 'pass' };
+  const deadlineMs = Date.now() + 30 * 24 * 60 * 60 * 1_000;
+  const caller = new AbortController();
+  const held = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    const { pathname, searchParams } = new URL(url);
+    if (pathname.includes('/pending')) return { status: 200, data: { pending: [{ localId, status: 'queued' }] } };
+    if (pathname.endsWith(`/by-local-id/${localId}`)) throw Object.assign(new Error('Message not found'), {
+      isAxiosError: true, response: { status: 404, data: { error: 'Message not found' } },
+    });
+    if (pathname.endsWith('/reply')) {
+      if (searchParams.get('wait') !== 'settled') return { status: 200, data: { v: 1, status: 'available', progress } };
+      held.resolve();
+      await Promise.race([reply.promise, new Promise<never>((_, reject) => {
+        config?.signal?.addEventListener?.('abort', () => reject(new Error('Held request cancelled')), { once: true });
+      })]);
+      return { status: 200, data: { v: 1, settled: 'reply', reply: {
+        v: 1, status: 'available', progress: { ...progress, outcome },
+      } } };
+    }
+    throw new Error(`Unexpected Workflow reply read: ${url}`);
+  });
+  const waiting = observeWorkflowSessionInputResult({
+    credentials: { token: 'workflow-test-token', encryption: null }, sessionId, localId,
+    deadlineMs, observeThroughHomeReplyWait: true, signal: caller.signal,
+    resolvedSessionTarget: { ok: true, mode: 'plain', ctx: null, sessionId, accountEncryptionCurrentness: null, rawSession: session },
+  });
+  let settled = false;
+  void waiting.then(() => { settled = true; });
+  await held.promise;
+  await vi.advanceTimersByTimeAsync(nativeTimeoutLimit + 10);
+  expect(settled).toBe(false);
+  if (settlement === 'reply') {
+    reply.resolve();
+    await expect(waiting).resolves.toMatchObject({ ok: true, localId, result: { kind: 'fulfilled', outcome } });
+  } else if (settlement === 'expiry') {
+    await vi.advanceTimersByTimeAsync(deadlineMs - Date.now());
+    await expect(waiting).resolves.toMatchObject({ ok: true, localId, result: { kind: 'pending' } });
+  } else {
+    caller.abort();
+    await expect(waiting).resolves.toMatchObject({ ok: false, code: 'cancelled' });
+  }
+});
+
 it('keeps a signed wait for a person through a lost connection and a restarted Home', async () => {
   const sessionId = 'c' + 'b'.repeat(24);
   const localId = 'signed-long-wait';
@@ -769,7 +830,7 @@ it.each([1_900_000_000_000, null, undefined])('carries the exact failed turn usa
     kind: 'happier.workflow-progress.v1', blockKind: 'step', invocationPath: { blockId: 'work', scope: [] },
     attempt: '0', logicalInvocationRecordId: 'leaf',
   }), { reason: result.code, ...('runtimeIssueV1' in result ? { runtimeIssueV1: result.runtimeIssueV1 } : {}) });
-  expect(progress.reason).toEqual({ code: 'session_input_failed', ...(issue ? { runtimeIssueV1: issue } : {}) });
+  expect(progress.reason).toEqual({ code: issue?.code ?? 'session_input_failed', ...(issue ? { runtimeIssueV1: issue } : {}) });
 });
 
 it.each(['single', 'shared', 'quiet'] as const)('captures only the host-settled final reply with %s inputs and exact turn anchors', async (mode) => {

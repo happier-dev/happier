@@ -16,6 +16,7 @@ import {
   removeStoredCredentialsForServerId,
   writeCredentialsTokenOnly,
   writeCredentialsTokenOnlyForServerId,
+  writeStoredCredentialsForServerId,
 } from '@/persistence';
 import { deriveServerIdFromUrl } from '@/server/serverId';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
@@ -141,6 +142,22 @@ it.each(['clear', 'remove', 'deliberate'] as const)('binds a fresh sign-in after
     expect(await hasDeliberateHomeSignOut(id)).toBe(false);
     select(previousAddress, id);
     expect(await readStoredCredentials()).toBeNull();
+  });
+});
+
+it.each([
+  ['token only', () => writeCredentialsTokenOnlyForServerId('local-stack', { token: 'second-sign-in' })],
+  ['whole', () => writeStoredCredentialsForServerId('local-stack', { token: 'second-sign-in', encryption: null })],
+] as const)('ends a deliberate sign-out when a new sign-in is saved for that profile (%s)', async (_name, save) => {
+  await withTempDir('happier-credential-address-', async dir => {
+    vi.stubEnv('HAPPIER_HOME_DIR', dir);
+    select(first, 'local-stack');
+    await writeCredentialsTokenOnly({ token: 'first-sign-in' });
+    await clearCredentials({ deliberateSignOut: true });
+    expect(await hasDeliberateHomeSignOut('local-stack')).toBe(true);
+    await save();
+    expect((await readStoredCredentials())?.token).toBe('second-sign-in');
+    expect(await hasDeliberateHomeSignOut('local-stack')).toBe(false);
   });
 });
 

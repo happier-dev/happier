@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { slackConnectedAccountRuntime } from './connectedAccountRuntime.js';
 
 const mode = slackConnectedAccountRuntime.authentication.modes['bot-tokens'];
@@ -43,6 +43,8 @@ function readContext(auth: Context): Parameters<typeof slackConnectedAccountRunt
   };
 }
 
+afterEach(() => { vi.unstubAllGlobals(); });
+
 describe('Slack Connected Account runtime', () => {
   it('stores both credentials only after bot identity and Socket Mode credential verification', async () => {
     const stored = new Map<string, string>();
@@ -54,6 +56,7 @@ describe('Slack Connected Account runtime', () => {
   });
 
   it('connects from a browser, which may not send Slack an Authorization header', async () => {
+    vi.stubGlobal('document', {});
     const stored = new Map<string, string>();
     const ctx = context(stored);
     const request = ctx.services.http.request;
@@ -65,6 +68,26 @@ describe('Slack Connected Account runtime', () => {
     await expect(complete({ fields: { botToken: 'xoxb-test', appToken: 'xapp-test' } }, ctx))
       .resolves.toMatchObject({ status: 'connected', accountId: 'team:T1:app:A1:bot:U1' });
     expect(stored).toEqual(new Map([['botToken', 'xoxb-test'], ['appToken', 'xapp-test']]));
+  });
+
+  it.each([401, 503, 'no answer'] as const)('does not save credentials on a computer when the app-level token gets %s', async (status) => {
+    const stored = new Map<string, string>();
+    const ctx = context(stored);
+    const request = ctx.services.http.request;
+    ctx.services.http.request = async (input, options) => {
+      if (!input.url.includes('apps.connections.open')) return await request(input, options);
+      if (status === 'no answer') throw new TypeError('fetch failed');
+      return { status, finalUrl: input.url, headers: {}, body: new Uint8Array() };
+    };
+    const rejected = status === 401;
+    const diagnostic = { code: rejected ? 'slack_credentials_rejected' : 'slack_identity_unavailable' };
+    await expect(complete({ fields: { botToken: 'xoxb-test', appToken: 'xapp-test' } }, ctx))
+      .resolves.toMatchObject({ status: rejected ? 'rejected' : 'unavailable', diagnostic });
+    expect(stored.size).toBe(0);
+    stored.set('botToken', 'xoxb-test');
+    stored.set('appToken', 'xapp-test');
+    await expect(slackConnectedAccountRuntime.status(readContext(ctx)))
+      .resolves.toMatchObject({ status: rejected ? 'reconnectRequired' : 'unavailable', diagnostic });
   });
 
   it('does not retain a valid bot token when the app credential is rejected', async () => {

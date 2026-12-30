@@ -67,6 +67,8 @@ export function stage(canvas, cell, draw = () => {}) {
 const LETTERS = { 0: [7, 5, 5, 5, 7], 1: [2, 6, 2, 2, 7], 2: [7, 1, 7, 4, 7], 3: [7, 1, 7, 1, 7], 4: [5, 5, 7, 1, 1], 5: [7, 4, 7, 1, 7], 6: [7, 4, 7, 5, 7], 7: [7, 1, 1, 2, 2], 8: [7, 5, 7, 5, 7], 9: [7, 5, 7, 1, 7], z: [7, 1, 2, 4, 7], '?': [7, 1, 3, 0, 2], '!': [2, 2, 2, 0, 2], ':': [0, 2, 0, 2, 0] };
 export function letters(me, text, x, y, fill, size = 1) { [...text].forEach((l, i) => (LETTERS[l] || []).forEach((row, j) => { for (let k = 0; k < 3; k++) if (row & (4 >> k)) me.box(x + (i * 4 + k) * size, y + j * size, size, size, fill); })); }
 /** A picture written as rows of characters; `ink` gives each character its colour. */
-export function picture(me, rows, x, y, ink) { rows.forEach((row, j) => [...row].forEach((ch, i) => { if (ink[ch]) me.box(x + i, y + j, 1, 1, ink[ch]); })); }
+export function picture(me, rows, x, y, ink, size = 1) { rows.forEach((row, j) => [...row].forEach((ch, i) => { if (ink[ch]) me.box(x + i * size, y + j * size, size, size, ink[ch]); })); }
 /** Asleep: small z's that rise and fade. */
 export function snore(me, x, y, t, fill) { for (let i = 0; i < 2; i++) { const k = (t / 2.6 + i / 2) % 1; me.c.globalAlpha = Math.sin(k * Math.PI); letters(me, 'z', x + k * 5 + i, y - k * 12, fill); } me.c.globalAlpha = 1; }
+/** Where a part of the page lies on a stage, in cells: the words decide where things stand. Its middle, its foot, its top and its sides. */
+export const spot = (area, me, node) => { const a = area.getBoundingClientRect(), r = node.getBoundingClientRect(), c = (v) => Math.round(v / me.cell); return { x: c(r.left - a.left + r.width / 2), y: c(r.bottom - a.top), top: c(r.top - a.top), l: c(r.left - a.left), r: c(r.right - a.left) }; };

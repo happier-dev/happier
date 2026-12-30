@@ -324,7 +324,10 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
         };
         expect(await updateSessionMetadataEnvelopeTuple(pendingPatch)).toMatchObject({ ok: true,
             recipientCursors: expect.arrayContaining([expect.objectContaining({ accountId: current.account.id })]),
-            runtimeProjection: { newAgentRequests: [question] },
+            runtimeProjection: {
+                newAgentRequests: [question],
+                newAgentRequestCreatedAtById: { question: 100 },
+            },
         });
         expect(await current.readSummary()).toEqual({
             pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 1, pendingRequestObservedAt: new Date(100),
@@ -346,6 +349,31 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
         expect((await current.readViewer())?.attention.needsAttention).toBe(false);
     });
 
+    it("keeps a request that arrives with summary fields of a newer computer", async () => {
+        const current = await seed();
+        const app = createAuthenticatedTestApp();
+        registerSessionPatchRoute(app);
+        await app.ready();
+        try {
+            const { actorUserId, sessionId, ...patch } = current.ownerPatch(0);
+            const ciphertext = JSON.stringify({ requests: { approval: {
+                kind: "permission", tool: "Bash", turnId: "turn-1", createdAt: 100,
+            } } });
+            const response = await app.inject({ method: "PATCH", url: `/v2/sessions/${sessionId}`,
+                headers: { "x-test-user-id": actorUserId,
+                    ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) },
+                payload: { ...patch, agentState: { ...patch.agentState, ciphertext }, activitySummaryV1: {
+                    pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestNewestCreatedAt: 100,
+                    laterSummaryField: true, newUserActionRequiredOccurrences: [{ requestId: "approval", sourceTurnId: "turn-1",
+                        requestKind: "permission", occurredAt: 100, laterOccurrenceField: "new" }],
+                } } });
+            expect(response.statusCode).toBe(200);
+            expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { agentState: true } }))
+                .toEqual({ agentState: ciphertext });
+            expect((await current.readViewer())?.attention.reasons).toContain("permission_required");
+        } finally { await app.close(); }
+    });
+
     it("keeps an equal legacy Agent-state refresh silent while a real request change reaches the viewer", async () => {
         const current = await seed(0);
         const write = (ciphertext: string, expectedVersion: number) => updateSessionAgentState({
@@ -360,6 +388,7 @@ describe("Session metadata tuple pending summary (SQLite)", () => {
             userActionRequiredOccurrences: [{ ...question, occurredAt: 100 }] }))
             .toMatchObject({ ok: true, version: 1,
                 newAgentRequests: [question],
+                newAgentRequestCreatedAtById: { question: 100 },
                 recipientCursors: expect.arrayContaining([expect.objectContaining({ accountId: current.account.id })]) });
         expect((await current.readViewer())?.attention.needsAttention).toBe(true);
         const cursor = await db.accountChange.findUnique({ where: { accountId_kind_entityId: {

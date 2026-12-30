@@ -9,6 +9,7 @@ import type { ExecService, PluginExecSpawnRequest, PluginProcessResult } from '@
 import * as entry from '../index.js';
 import { CLOUDFLARE_BUILD_IMAGE, CLOUDFLARE_WRANGLER_VERSION } from './pagesBuild.js';
 
+const manifestFingerprint = 'sha256:' + 'a'.repeat(64);
 const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudflare' }, accountId: 'recorded-profile' };
 const input = { v: 1, serverId: 'home', environmentId: 'environment', expectedRevision: 1, credentialRef,
   credentialPrincipal: { kind: 'account', accountId: 'owner', purpose: { consumer: { pluginId: entry.manifest.id,
@@ -27,7 +28,7 @@ function result(exitCode = 0): PluginProcessResult {
   return { termination: { observed: { kind: 'exit', exitCode }, requestedBy: { kind: 'none' } }, stdout: new Uint8Array(),
     stderr: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false };
 }
-async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
+async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate' | 'malformedCreate' | 'denied' | 'cached' | 'observeLost' | 'observeDenied' | 'monorepo' | 'acceptedQueued' | 'assetRejected' | 'hash503' | 'preview' | 'editedBuild' | 'ignoredBuildUpdate' = 'success', preparedBundle = workerBundle, missingAssetCount = 0, largeAssetBytes = 0) {
   const extraAssets = Array.from({ length: missingAssetCount }, (_, index) => ({
     path: `asset-${index}.txt`, hash: index.toString(16).padStart(32, '0'), contentType: 'text/plain',
   }));
@@ -44,6 +45,9 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
   }
   const controller = new AbortController();
   const requests: HttpRequest[] = [];
+  const projectRequests: HttpRequest[] = [];
+  let buildConfig = mode === 'editedBuild' || mode === 'ignoredBuildUpdate' ? { build_command: 'npm run wrong', destination_dir: 'wrong' }
+    : mode === 'monorepo' ? { root_dir: 'apps/web' } : {};
   const disposeProcess = vi.fn(async () => {});
   const spawn = vi.fn(async (request: PluginExecSpawnRequest) => {
     const mount = request.args?.find(arg => arg.startsWith('type=bind,source='));
@@ -77,11 +81,21 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
     systemTools: { async resolve() { return { executable: { kind: 'systemTool', id: 'docker' }, executablePath: '/native/docker' }; } },
     clients: { spawn: unsupported, connectJsonRpc: unsupported } };
   const materialize = vi.fn(async () => ({ environmentId: 'environment', environmentInstanceId: 'instance', deploymentId: 'receipt',
-    machineId: 'controller', installationId: 'installation', rootPath: sourceRoot, manifestFingerprint: 'approved-source',
+    machineId: 'controller', installationId: 'installation', rootPath: sourceRoot, manifestFingerprint: manifestFingerprint,
     assertCurrent: async () => {}, commit: unsupported, abort: async () => {} }));
   const http = createPluginHttpFixture({ async request(request) {
-    requests.push(request);
     const path = new URL(request.url).pathname;
+    if (path.endsWith('/projects/existing-pages')) {
+      projectRequests.push(request);
+      if (request.method === 'PATCH' && mode !== 'ignoredBuildUpdate') {
+        buildConfig = JSON.parse(new TextDecoder().decode(request.body)).build_config;
+      }
+      return { status: mode === 'denied' ? 403 : 200, headers: {},
+        body: new TextEncoder().encode(JSON.stringify({ success: true, result: {
+          id: 'project-id', name: 'existing-pages', production_branch: 'main', build_config: buildConfig,
+        } })) };
+    }
+    requests.push(request);
     if (mode === 'assetRejected' && path.endsWith('/check-missing')) {
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: false,
         errors: [{ code: 10000, message: 'private-provider-detail private-upload-jwt' }], result: null })) };
@@ -111,7 +125,7 @@ async function fixture(mode: 'success' | 'buildFailure' | 'cancel' | 'lostCreate
       body: new TextEncoder().encode(JSON.stringify({ success: true, result: value })) };
   } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http, exec, deploymentSource: { materialize } } });
-  return { root, sourceRoot, kit, requests, spawn, disposeProcess, materialize, controller,
+  return { root, sourceRoot, kit, requests, projectRequests, spawn, disposeProcess, materialize, controller,
     invoke: (extra = {}) => kit.invokeAction('pages-upload', { ...input, ...extra }, { signal: controller.signal }),
     async dispose() { await kit.dispose(); await rm(root, { recursive: true, force: true }); } };
 }
@@ -120,7 +134,7 @@ it('uploads only pinned-container output with project JWT missing-assets/hash ma
   const h = await fixture();
   try {
     expect(await h.invoke()).toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact',
-      uploadProvenance: { sourceManifestFingerprint: 'approved-source', build: { location: 'controller',
+      uploadProvenance: { sourceManifestFingerprint: manifestFingerprint, build: { location: 'controller',
         image: CLOUDFLARE_BUILD_IMAGE, toolchain: { name: 'wrangler', version: CLOUDFLARE_WRANGLER_VERSION },
         outputManifestFingerprint: expect.stringMatching(/^sha256:[a-f0-9]{64}$/) } } });
     expect(h.materialize).toHaveBeenCalledExactlyOnceWith({ environmentId: 'environment', deploymentId: 'receipt' }, { signal: expect.any(AbortSignal) });
@@ -196,10 +210,10 @@ it('builds the configured monorepo application while keeping approved sibling pa
   } finally { await h.dispose(); }
 });
 
-it.each(['buildFailure', 'cancel'] as const)('sends zero provider requests after %s and disposes the foreground build', async mode => {
+it.each(['buildFailure', 'cancel'] as const)('sends no provider writes after %s and disposes the foreground build', async mode => {
   const h = await fixture(mode);
   try {
-    await expect(h.invoke()).rejects.toMatchObject(mode === 'cancel' ? { code: 'plugin_action_aborted' } : { code: 'deployment_failed',
+    await expect(h.invoke()).rejects.toMatchObject(mode === 'cancel' ? { code: 'plugin_action_aborted' } : { code: 'cloudflare_pages_build_failed',
       data: { details: { phase: 'build' }, failureCause: { phase: 'deployment.cloudflare.build', errorClass: 'Error' } } });
     expect(h.requests).toEqual([]);
     expect(h.disposeProcess).toHaveBeenCalledOnce();
@@ -213,6 +227,7 @@ it('observes a retained deployment without materializing, building or replaying 
     expect(await h.invoke({ providerDeploymentId: 'deployment-exact' })).toMatchObject({ state: 'succeeded', providerDeploymentId: 'deployment-exact' });
     expect(h.materialize).not.toHaveBeenCalled();
     expect(h.spawn).not.toHaveBeenCalled();
+    expect(h.projectRequests).toEqual([]);
     expect(h.requests.map(request => request.method)).toEqual(['GET']);
   } finally { await h.dispose(); }
 });
@@ -261,7 +276,8 @@ it('preserves provider denial as a closed nonretryable failure before any asset/
   const h = await fixture('denied');
   try {
     await expect(h.invoke()).rejects.toMatchObject({ code: 'deployment_access_denied', retryable: false });
-    expect(h.requests.map(request => request.method)).toEqual(['GET']);
+    expect(h.projectRequests.map(request => request.method)).toEqual(['GET']);
+    expect(h.requests).toEqual([]);
   } finally { await h.dispose(); }
 });
 
@@ -348,5 +364,56 @@ it('publishes the pinned upload to the named Pages preview branch', async () => 
     const publication = h.requests.filter(request => request.url.endsWith('/deployments'));
     expect(publication).toHaveLength(1);
     expect(new TextDecoder().decode(publication[0]?.body)).toContain('name="branch"\r\n\r\nfeature/site\r\n');
+  } finally { await h.dispose(); }
+});
+
+it('publishes a reviewed folder as Pages Production without synthetic commit metadata', async () => {
+  const h = await fixture();
+  try {
+    expect(await h.invoke({ sourceIntent: { kind: 'folder', workspaceId: 'ws',
+      manifestFingerprint: manifestFingerprint, fileCount: 1, totalBytes: 10, excludedPaths: [] } })).toMatchObject({
+      providerDeploymentId: 'deployment-exact', uploadProvenance: { sourceManifestFingerprint: manifestFingerprint },
+    });
+    const creation = h.requests.find(request => request.method === 'POST' && request.url.endsWith('/deployments'))!;
+    const form = await new Response(new Uint8Array(creation.body as Uint8Array), { headers: {
+      'content-type': creation.headers!['content-type']!,
+    } }).formData();
+    expect(form.get('branch')).toBe('main');
+    expect(form.has('commit_hash')).toBe(false);
+    expect(form.has('commit_dirty')).toBe(false);
+    expect(form.get('manifest')).toBe(JSON.stringify({ '/binary.bin': 'pinned-vendor-hash' }));
+  } finally { await h.dispose(); }
+});
+
+it('uses the corrected Cloudflare build settings on the next upload', async () => {
+  const h = await fixture('editedBuild');
+  try {
+    const project = { credentialRef, providerAccountId: 'account', providerResourceId: 'project-id', projectName: 'existing-pages' };
+    await expect(h.kit.invokeAction('pages-build-settings-read', project))
+      .resolves.toEqual({ buildCommand: 'npm run wrong', outputDirectory: 'wrong' });
+    await expect(h.kit.invokeAction('pages-build-settings-update', { ...project, providerResourceId: 'replaced', buildCommand: '', outputDirectory: '.' }))
+      .rejects.toMatchObject({ code: 'provider_response_invalid' });
+    await expect(h.kit.invokeAction('pages-build-settings-update', { ...project, buildCommand: '', outputDirectory: '.' }))
+      .resolves.toEqual({ buildCommand: '', outputDirectory: '.' });
+    expect(await h.invoke()).toMatchObject({ state: 'succeeded' });
+    const program = new TextDecoder().decode(h.spawn.mock.calls[0]?.[0].stdin);
+    expect(program).not.toContain('npm run build');
+    expect(program).not.toContain('npm run wrong');
+    expect(program).toContain('"outputDirectory":"."');
+    const changes = h.projectRequests.filter(request => request.method === 'PATCH');
+    expect(changes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(changes[0].body)))
+      .toEqual({ build_config: { build_command: '', destination_dir: '.' } });
+  } finally { await h.dispose(); }
+});
+
+it('refuses to report saved build settings when Cloudflare returns the previous settings', async () => {
+  const h = await fixture('ignoredBuildUpdate');
+  try {
+    const project = { credentialRef, providerAccountId: 'account', providerResourceId: 'project-id', projectName: 'existing-pages' };
+    await expect(h.kit.invokeAction('pages-build-settings-update', { ...project, buildCommand: '', outputDirectory: '.' }))
+      .rejects.toMatchObject({ code: 'provider_response_invalid' });
+    await expect(h.kit.invokeAction('pages-build-settings-read', project))
+      .resolves.toEqual({ buildCommand: 'npm run wrong', outputDirectory: 'wrong' });
   } finally { await h.dispose(); }
 });

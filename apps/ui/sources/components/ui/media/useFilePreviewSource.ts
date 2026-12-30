@@ -16,17 +16,26 @@ import {
 } from '@/sync/domains/sessionFilePreviews/createSessionFilePreviewSource';
 import { ImagePreviewCache, resolveImagePreviewCacheKey, type ImagePreviewCacheProgress, type ImagePreviewCacheValue } from './imagePreviewCache';
 import { buildWorkspacePreviewIdentity } from './buildWorkspacePreviewIdentity';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
+
+/** `text`: a small preview made of text (first lines, a page standing still). It is held like any other preview. */
+export type ResourceFilePreviewBytes = Uint8Array | Readonly<{ bytes: Uint8Array; mimeType: string }>
+    | Readonly<{ text: string; mimeType: string }> | Readonly<{ rawBytes: Uint8Array }>;
 
 export type ResourceFilePreviewSource = Readonly<{
     kind: 'resource';
     /** Qualified resource/message/blob identity, including the owning Home and Account. */
     id: string;
     name: string;
-    readBytes: (signal: AbortSignal) => Promise<Uint8Array>;
     lifetime: Pick<ServerAccountScopeLifetime, 'isCurrent' | 'onRetire'>;
-}>;
+}> & (Readonly<{
+    readBytes: (signal: AbortSignal) => Promise<ResourceFilePreviewBytes>;
+}> | Readonly<{
+    resolveWorkspaceFile: (signal: AbortSignal) => Promise<Readonly<{
+        scope: WorkspaceScopeBase; filePath: string; accountScope: ServerAccountScope;
+    }>>;
+}>);
 
 export type FilePreviewSource =
     | Readonly<{ kind: 'workspace'; scope: WorkspaceScopeBase; filePath: string }>
@@ -58,10 +67,11 @@ export type FilePreviewProgress = Readonly<{ receivedBytes: number; totalBytes: 
 export type FilePreviewSourceState =
     | Readonly<{ status: 'disabled'; uri: null; error: null }>
     | Readonly<{ status: 'loading'; uri: null; error: null; progress?: FilePreviewProgress }>
-    | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string }>
+    | Readonly<{ status: 'loaded'; uri: string; error: null; byteLength?: number; mimeType?: string; text?: string; bytes?: Uint8Array }>
     | Readonly<{ status: 'error'; uri: null; error: string; errorCode: string | null }>;
 
-const PREVIEW_CACHE_LIMITS = { maxEntries: 32, maxTotalBytes: 96 * 1024 * 1024 } as const;
+/** The bytes are the resource; the count only ends very long lists of very small pictures. */
+const PREVIEW_CACHE_LIMITS = { maxEntries: 256, maxTotalBytes: 96 * 1024 * 1024 } as const;
 const imagePreviewCache = new ImagePreviewCache({ ...PREVIEW_CACHE_LIMITS, now: () => Date.now() });
 // Process-global: the test setup empties it before each test, like other module state.
 (globalThis as unknown as { [key: symbol]: Map<string, () => void> | undefined })[Symbol.for('happier.vitest.testResets')]
@@ -86,7 +96,9 @@ function previewState(value: ImagePreviewCacheValue): FilePreviewSourceState {
     if (value.status === 'error') return { status: 'error', uri: null, error: value.error, errorCode: value.errorCode ?? null };
     return { status: 'loaded', uri: value.uri, error: null,
         ...(typeof value.byteLength === 'number' ? { byteLength: value.byteLength } : {}),
-        ...(value.mimeType ? { mimeType: value.mimeType } : {}) };
+        ...(value.mimeType ? { mimeType: value.mimeType } : {}),
+        ...(value.text === undefined ? {} : { text: value.text }),
+        ...(value.bytes === undefined ? {} : { bytes: value.bytes }) };
 }
 
 export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePreviewSourceState {
@@ -210,11 +222,41 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
             setProgress(previous => previous?.identity === identity && sameShownProgress(previous.value, value)
                 ? previous : { identity, value });
         };
+        const readResourcePreview = async (
+            current: ResourceFilePreviewSource, signal: AbortSignal, onProgress: (value: ImagePreviewCacheProgress) => void,
+        ) => {
+            if ('resolveWorkspaceFile' in current) {
+                const file = await current.resolveWorkspaceFile(signal);
+                return createSessionFilePreviewSource({
+                    ...file, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress,
+                });
+            }
+            const resource = await current.readBytes(signal);
+            if ('rawBytes' in resource) {
+                signal.throwIfAborted();
+                const bytes = resource.rawBytes;
+                if (normalizedMaxBytes !== null && bytes.byteLength > normalizedMaxBytes) {
+                    return { status: 'error', error: t('files.imagePreviewTooLarge'), errorCode: 'too_large' } as const;
+                }
+                return { status: 'loaded', uri: '', bytes, byteLength: bytes.byteLength } as const;
+            }
+            if ('text' in resource) {
+                signal.throwIfAborted();
+                return { status: 'loaded', uri: '', text: resource.text, mimeType: resource.mimeType, byteLength: resource.text.length * 2 } as const;
+            }
+            return createBytesPreviewSource({
+                bytes: resource instanceof Uint8Array ? resource : resource.bytes,
+                mimeType: resource instanceof Uint8Array ? mimeType : resource.mimeType,
+                fileName: filePath,
+                maxBytes: normalizedMaxBytes,
+                signal,
+            });
+        };
         const load = async (signal: AbortSignal, onProgress: (value: ImagePreviewCacheProgress) => void): Promise<ImagePreviewCacheValue> => {
             const current = sourceRef.current;
             try {
                 const result = current.kind === 'resource'
-                    ? await createBytesPreviewSource({ bytes: await current.readBytes(signal), fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, signal })
+                    ? await readResourcePreview(current, signal, onProgress)
                     : current.kind === 'composerStage'
                     ? await createComposerStagedMediaPreviewSource({ handle: current.handle, maxBytes: normalizedMaxBytes, signal })
                     : current.kind === 'attachment'
@@ -222,6 +264,7 @@ export function useFilePreviewSource(input: UseFilePreviewSourceInput): FilePrev
                     : current.kind === 'bytes'
                     ? await createBytesPreviewSource({ bytes: current.bytes, fileName: filePath, mimeType, maxBytes: normalizedMaxBytes, signal })
                     : await createSessionFilePreviewSource({ scope: scope!, filePath, mimeType, maxBytes: normalizedMaxBytes, expectedSizeBytes: sizeBytes, signal, onProgress });
+                if ('status' in result) return result;
                 if (!result.ok) return { status: 'error', error: result.errorCode === 'too_large' ? t('files.imagePreviewTooLarge') : result.error || t('files.fileReadFailed'),
                     ...(result.errorCode ? { errorCode: result.errorCode } : {}) };
                 return { status: 'loaded', uri: result.source.uri, byteLength: result.source.byteLength, mimeType: result.source.mimeType, cleanup: cleanupPreviewSource(result.source) };

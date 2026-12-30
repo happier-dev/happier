@@ -12,7 +12,6 @@ import { type PasswordEnvelopeKdfV1 } from '@happier-dev/protocol/auth/accountPa
 import { formatRecoveryKey } from '@happier-dev/protocol/auth/recoveryKey';
 import { recoverPasswordEnvelopeSecret, withPasswordRecoveryEnvelope, type PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import type { ServerFetch } from '@/sync/http/client';
-import { ServerScopedTransportUnavailableError } from '@/sync/runtime/homeCarrier';
 import { t } from '@/text';
 import type { CustomModalInjectedProps } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
@@ -95,10 +94,7 @@ export function RecoveryKeyUnlockModal(props: Props) {
                 const address = props.readAddress();
                 const problem = describeEmailPasswordFailure(error,
                     address ? { homeLabel: resolveHomeDisplayAddressForUrl(address.serverUrl) } : {});
-                // Refused or unreachable: nothing was sent, so nothing was wrong with what the person typed.
-                const unsent = problem.messageKey === 'errors.homeIdentityMismatch'
-                    || error instanceof ServerScopedTransportUnavailableError || error instanceof TypeError;
-                setFailure(unsent ? resolveEmailPasswordProblemMessage(problem) : t('settingsAccount.nativePassword.signInFailed'));
+                setFailure(resolveEmailPasswordProblemMessage(problem));
                 passwordRef.current?.focus();
             }
         } finally {

@@ -4,7 +4,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
-import { expandDisclosureAsync, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { expandDisclosureAsync, installBrowserClipboardBoundary, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createWorkspaceSyncHarness } from '@/dev/testkit/harness/workspaceSyncHarness';
 
 const machineRpc = vi.hoisted(() => vi.fn());
@@ -86,6 +87,80 @@ describe('workspace sync selected previews', () => {
         expect(screen.getTextContent()).toContain('rpc.handler');
         expect(screen.getTextContent()).toContain('credential_scope_denied');
         expect(screen.getTextContent()).toContain('machine_manage_required');
+        await screen.unmount();
+    });
+
+    const deep = '/tmp/claude-1001/-home-someone--workspace/1815bd97-e454-487a-adac-99c18433e5d7/two';
+    it.each([
+        { name: 'two folders of one computer', machines: ['machine-a', 'machine-a'],
+            paths: [`${deep}/work-a/browser5-src`, `${deep}/work-b/browser5-dst`],
+            shown: ['machine-a · …/browser5-src', 'machine-a · …/browser5-dst'] },
+        { name: 'two folders of one computer with one name', machines: ['machine-a', 'machine-a'],
+            paths: [`${deep}/work-a/app`, `${deep}/work-b/app`],
+            shown: ['machine-a · …/work-a/app', 'machine-a · …/work-b/app'] },
+        { name: 'two folders of one computer with one label', machines: ['machine-a', 'machine-a'], label: 'Website',
+            paths: [`${deep}/work-a/app`, `${deep}/work-b/app`],
+            shown: ['machine-a · …/work-a/app', 'machine-a · …/work-b/app'] },
+        { name: 'one labelled path on two computers', machines: ['machine-a', 'machine-b'], label: 'Website',
+            paths: [`${deep}/app`, `${deep}/app`], shown: ['machine-a · Website', 'machine-b · Website'] },
+        { name: 'one path on two computers', machines: ['machine-a', 'machine-b'],
+            paths: [`${deep}/app`, `${deep}/app`], shown: ['machine-a · …/app', 'machine-b · …/app'] },
+        { name: 'short paths', machines: ['machine-a', 'machine-b'],
+            paths: ['/work/left', '~/right'], shown: ['machine-a · /work/left', 'machine-b · ~/right'] },
+        { name: 'Windows paths', machines: ['machine-a', 'machine-a'],
+            paths: ['C:\\Users\\someone\\work-a\\app', 'C:\\Users\\someone\\work-b\\app'],
+            shown: ['machine-a · …\\work-a\\app', 'machine-a · …\\work-b\\app'] },
+    ])('tells $name apart by the end of the path, and still gives the whole path', async ({ machines, paths, shown, label }) => {
+        const copied = vi.fn(async (_text: string) => {});
+        installBrowserClipboardBoundary(copied);
+        const { storage } = await import('@/sync/domains/state/storage');
+        applyProjectAccountRowsFixture(storage, { relationships: [...storage.getState().projectAccountRows?.relationships ?? []],
+            workspaceRefs: ['hub', 'spoke'].map((id, index) => ({ id, serverId: workspace.serverId, machineId: machines[index]!,
+                rootPath: paths[index]!, createdAtMs: 1, ...(label ? { label } : {}) })) });
+        const decision = { status: 'included' as const };
+        const inspection = WorkspaceSyncConflictInspectRpcResultV1Schema.parse({
+            controllerMachineId: 'machine-a', hubWorkspaceRefId: 'hub', path: 'notes.txt',
+            endpoints: [
+                { workspaceRefId: 'hub', outcome: 'observed', observation: a, selections: [{ relationshipId: 'link-1', side: 'alpha', decision }] },
+                { workspaceRefId: 'spoke', outcome: 'observed', observation: b, selections: [{ relationshipId: 'link-1', side: 'beta', decision }] },
+            ],
+            versions: [{ endpointWorkspaceRefIds: ['hub'], entry: a }, { endpointWorkspaceRefIds: ['spoke'], entry: b }],
+            coverage: { complete: true },
+        });
+        machineRpc.mockImplementation(async ({ method }: { method: string }) => {
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICT_INSPECT) return inspection;
+            if (method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_CONFLICTS_LIST) return { status: 'page', relationshipId: 'link-1',
+                totalCount: 1, nextCursor: null, conflicts: [{ relationshipId: 'link-1', path: 'notes.txt', alpha: a, beta: b }] };
+            return {};
+        });
+        const { WorkspaceSyncConflictDetailsView } = await import('./WorkspaceSyncConflictDetailsView');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(React.createElement(WorkspaceSyncConflictDetailsView, { resource: {
+            kind: 'workspaceSyncConflicts', hubWorkspaceRefId: 'hub', workspaceRefId: 'spoke',
+            controllerMachineId: 'machine-a', serverId: workspace.serverId, initialPath: 'notes.txt',
+        } }));
+        const radios = () => screen.findAll(node => typeof node.type === 'string' && node.props.role === 'radio');
+        await vi.waitFor(() => expect(radios()).toHaveLength(2));
+        for (const side of [0, 1]) {
+            await act(async () => { radios()[side]!.props.onClick?.({ preventDefault() {}, stopPropagation() {} }); radios()[side]!.props.onPress?.(); });
+            expect(radios()[side]!.props['aria-checked']).toBe(true);
+            // The chosen side is named the same way in its card and on the action that replaces files.
+            expect(screen.findAll(node => node.props.role === 'radio' || node.props.accessibilityRole === 'radio')
+                .some(node => node.props.title === shown[side])).toBe(true);
+            const action = screen.find(node => node.props.title === t('workspaceSync.review.useNamedVersion', { name: shown[side]! }));
+            expect(action.props.accessibilityLabel).toContain(paths[side]);
+            expect(radios()[side]!.props['aria-label'] ?? radios()[side]!.props.accessibilityLabel).toContain(paths[side]);
+        }
+        // A folder's own row under the link hands out its whole path.
+        const decided = `${shown[0]} ↔ ${shown[1]} · ${t('workspaceSync.review.selectionIncluded')}`;
+        const copyRow = screen.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function'
+            && node.findAll(child => child.props.children === decided).length > 0 && node.props.role !== 'radio').at(-1);
+        await act(async () => { copyRow!.props.onPress(); });
+        await vi.waitFor(() => expect(copied).toHaveBeenCalledWith(paths[1]));
+        // The whole path is written once for each side, not again in every row that names it.
+        const writtenOut = screen.getTextContent().split(paths[0]!).length - 1;
+        if (shown[0]!.endsWith(paths[0]!)) expect(writtenOut).toBeGreaterThan(0);
+        else expect(writtenOut).toBe(paths[0] === paths[1] ? 2 : 1);
         await screen.unmount();
     });
 

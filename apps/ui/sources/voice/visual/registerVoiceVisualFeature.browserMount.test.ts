@@ -1,8 +1,13 @@
 import { existsSync } from 'node:fs';
+import { createElement } from 'react';
+import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
+import { installImageAnnotationCanvasBoundary } from '@/dev/testkit/mocks/imageAnnotationCanvas';
+import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
 import { decodeVoiceActionRequest } from '@happier-dev/protocol/voice/actions';
+import type { VoiceAgentClient } from '@/voice/agent/types';
 import { registerVoiceVisualFeature } from './registerVoiceVisualFeature';
 
 const { machineRpc, download } = vi.hoisted(() => ({ machineRpc: vi.fn(), download: vi.fn() }));
@@ -35,7 +40,7 @@ async function mountedBrowser(access: 'see' | 'use') {
     }, surface.signal);
     expect(picker?.disclose({ key: 'draft', access })?.share()).toBe(true);
     const selection = feature.readVoiceVisualSelection('attempt')!;
-    return { feature, attempt, surface, selection };
+    return { feature, attempt, surface, selection, picker };
 }
 
 async function mountBrowserControl(selection: Awaited<ReturnType<typeof mountedBrowser>>['selection']) {
@@ -106,6 +111,28 @@ async function mountBrowserDraft(
 }
 
 describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))('mounted Browser Voice', () => {
+    it('withdraws the shared Browser tab on private entry until the person shares again', async () => {
+        const { feature, attempt, selection, picker } = await mountedBrowser('see');
+        function PrivateEntry() {
+            usePrivateEntry(true);
+            return null;
+        }
+        try {
+            expect(selection.signal.aborted).toBe(false);
+            const form = await renderScreen(createElement(PrivateEntry));
+            try {
+                expect(selection.signal.aborted).toBe(true);
+            } finally {
+                await form.unmount();
+            }
+            expect(feature.readVoiceVisualSelection('attempt')).toBeNull();
+            expect(picker?.disclose({ key: 'other', access: 'see' })?.share()).toBe(true);
+            expect(feature.readVoiceVisualSelection('attempt')?.target.viewId).toBe('other');
+        } finally {
+            attempt.abort();
+        }
+    });
+
     it('retires a prepared picture when the same shared tab changes page', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { viewId, navigationGeneration } = selection.target;
@@ -220,7 +247,377 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         }
     });
 
-    it.each(['crop', 'element', 'arrow', 'large', 'wide'] as const)('sends one framed Browser picture from the %s tool', async (tool) => {
+    it.each([
+        ['auto', 'open draft'],
+        ['live_watch', 'open draft'],
+        ['auto', 'voice-only arrow'],
+        ['live_watch', 'voice-only arrow'],
+    ] as const)('uses the %s Browser policy for a %s in Hosted Voice', async (observationMode, drawing) => {
+        const { EventEmitter, once } = await import('node:events');
+        const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+        const { createGeminiLlm } = await import('../../../../../packages/voice-realtime-bridge/src/adapters');
+        const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+        const { encodeOpenAiInputImage } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishRegisteredBrowserViews } = await import('@/sync/domains/browser/actions/runtimeControlRegistry');
+        const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView, navigate } = await mountBrowserControl(selection);
+        const width = 120;
+        const height = 80;
+        let stopAnnotation: (() => void) | undefined;
+        const canvas = installImageAnnotationCanvasBoundary({ width, height, pixels: new Uint8ClampedArray(width * height * 4) });
+        const storage = getStorage();
+        const previous = storage.getState();
+        const personMark = { id: 'my-mark', kind: 'rectangle', rect: { x: 10, y: 10, width: 20, height: 15 },
+            color: 'blue', size: 'm' } as const;
+        const arrow = { id: 'voice-arrow', kind: 'arrow', from: { x: 600, y: 600 }, to: { x: 900, y: 900 },
+            color: 'red', size: 'm' } as const;
+        const moved = { ...arrow, to: { x: 800, y: 700 } };
+        const { MediaAnnotationApplyInputV1Schema } = await import('@happier-dev/protocol/actions/mediaAnnotationAction');
+        const toolName = 'media_annotation_apply';
+        const captureLabel = '[captureId of preceding image] ';
+        type Edit = { kind: 'mark.add' | 'mark.update'; mark: typeof arrow | typeof moved };
+        type ToolInput = { target: { kind: 'capture'; captureRef: string }; operations: Edit[] };
+        type ProviderPart = { inlineData?: { data: string }; text?: string;
+            functionCall?: { name: string; args: ToolInput };
+            functionResponse?: { name: string; response: { output: unknown } } };
+        type ProviderRequest = { contents: { parts: ProviderPart[] }[] };
+        const requests: ProviderRequest[] = [];
+        const readCaptureId = (parts: ProviderPart[]) =>
+            parts.find(part => part.text?.startsWith(captureLabel))?.text?.slice(captureLabel.length);
+        let fixtureInput: ((request: ProviderRequest) => ToolInput) | undefined;
+        vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+            const request: ProviderRequest = JSON.parse(String(init.body));
+            requests.push(request);
+            const input = fixtureInput?.(request);
+            fixtureInput = undefined;
+            const parts = input ? [{ functionCall: { id: 'arrow-edit-' + requests.length, name: toolName, args: input } }]
+                : [{ text: 'Fixture response.' }];
+            return new Response('data: ' + JSON.stringify({
+                candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+                usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 2 },
+            }) + '\n\n');
+        });
+        const socket = new EventEmitter();
+        const replies = new EventEmitter();
+        const send = (frame: unknown) => socket.emit('message', Buffer.from(JSON.stringify(frame)));
+        const stopBridge = openVoiceSession(socket as Parameters<typeof openVoiceSession>[0], 'hosted-arrow', 'conversation', {
+            llm: createGeminiLlm({ model: 'gemini-2.5-flash-lite', apiKey: 'fixture' }),
+            stt() { throw new Error('Expected text input in the socket probe'); },
+            tts: { async *synthesize() {} },
+        }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
+        (code) => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true });
+        send({ type: 'session.update', session: { tools: [{ type: 'function', name: toolName, parameters: { type: 'object' } }] } });
+        const respond = async () => {
+            const done = once(replies, 'response.done', { signal: AbortSignal.timeout(3000) });
+            send({ type: 'response.create', response: { output_modalities: ['text'] } });
+            const { response } = (await done)[0];
+            expect(response.status).toBe('completed');
+            return response;
+        };
+        const ask = async (text: string, ...edits: Array<(request: ProviderRequest) => ToolInput>) => {
+            const turn = await feature.prepareSharedSpokenTurn(text, 'Happier Voice', attempt.signal);
+            const image = turn?.status === 'sent' ? turn.result.images[0] : undefined;
+            const input = image && encodeOpenAiInputImage(image);
+            send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [
+                { type: 'input_text', text }, ...(input ? [input, { type: 'input_text', text: captureLabel + image.captureId }] : []),
+            ] } });
+            if (input && turn?.status === 'sent') turn.result.source.didSendImage?.();
+            const toolCount = edits.length;
+            fixtureInput = edits.shift();
+            let response = await respond();
+            const parts = requests.at(-1)?.contents.at(-1)?.parts ?? [];
+            const results = [];
+            for (let toolIndex = 0; toolIndex < toolCount; toolIndex += 1) {
+                const call = response.output.find((item: { type: string }) => item.type === 'function_call');
+                expect(call?.name).toBe(toolName);
+                const result = feature.executeComputerAnnotation({ actionId: 'media.annotation.apply',
+                    input: MediaAnnotationApplyInputV1Schema.parse({ ...JSON.parse(call.arguments), scope }) });
+                results.push(result);
+                send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.call_id,
+                    output: JSON.stringify(result) } });
+                fixtureInput = edits.shift();
+                response = await respond();
+            }
+            return { captureId: readCaptureId(parts), parts, images: parts.flatMap(part => part.inlineData ? [part.inlineData.data] : []), results };
+        };
+        const apply = (captureId: string, operation: Edit) =>
+            feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+                scope, target: { kind: 'capture', captureRef: captureId }, operations: [operation],
+            } });
+        const machine = createMachineFixture({ id: selection.machineId });
+        const freshBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+        const offerFreshPicture = (bytes = freshBytes) => {
+            const { browserSessionId, viewId } = selection.target;
+            machineRpc.mockResolvedValueOnce({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
+                v: 1, kind: 'browserScreenshot', contextId: 'fresh', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
+                navigationGeneration: readView()!.navigationGeneration, fidelity: 'cdp', lifecycleState: 'available',
+                redactionLevel: 'none', capturedAtMs: 5, viewport: { width: 1, height: 1 },
+                media: { mediaId: 'fresh', mediaKind: 'image', width: 1, height: 1, sizeBytes: bytes.length,
+                    file: { sessionId: browserSessionId, storage: 'daemon', path: '/captures/fresh.png', mimeType: 'image/png', sha256: 'a'.repeat(64) } },
+            }) });
+            download.mockImplementationOnce(async ({ destination }) => {
+                await destination.writeBytes(bytes);
+                await destination.close();
+                return { ok: true };
+            });
+        };
+        try {
+            storage.setState({
+                settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
+                    visual: { ...previous.settings.voice.visual, observationMode: drawing === 'open draft' ? observationMode : 'auto' } } },
+                machineRecordsByServerId: { ...previous.machineRecordsByServerId,
+                    [scope.serverId]: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, happyHomeDir: '/machine-home' } } },
+                },
+            });
+            if (drawing === 'voice-only arrow') {
+                const beforeSave = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGOQ9638DwADWQHl6rx1TwAAAABJRU5ErkJggg==', 'base64');
+                const navigationGeneration = readView()!.navigationGeneration;
+                offerFreshPicture(beforeSave);
+                const first = await ask('Where is Save?');
+                expect(first.images).toEqual([beforeSave.toString('base64')]);
+                expect(first.captureId).toBeDefined();
+                expect(apply(first.captureId!, { kind: 'mark.add', mark: arrow })).toEqual({ status: 'replaced' });
+
+                storage.setState(({ settings }) => ({ settings: { ...settings, voice: { ...settings.voice,
+                    visual: { ...settings.voice.visual, observationMode } } } }));
+                if (observationMode === 'auto') offerFreshPicture();
+                const afterSave = await ask('Did that work?');
+                expect(afterSave.images).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
+                expect(afterSave.captureId).not.toBe(first.captureId);
+                expect(readView()!.navigationGeneration).toBe(navigationGeneration);
+                expect(machineRpc).toHaveBeenCalledTimes(observationMode === 'auto' ? 2 : 1);
+                return;
+            }
+
+            const draft = await mountBrowserDraft(selection, readView, { uri: 'data:image/png;base64,CQ==', width, height, scale: 1 });
+            const { adapter } = draft;
+            stopAnnotation = draft.stopAnnotation;
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: personMark }] });
+            const first = await ask('Was ist in meinem Rechteck?', request => ({
+                target: { kind: 'capture', captureRef: readCaptureId(request.contents.at(-1)?.parts ?? [])! },
+                operations: [{ kind: 'mark.add', mark: arrow }],
+            }));
+            expect(first.images).toEqual(['CQgH']);
+            expect(first.captureId).toBeDefined();
+            expect(first.results).toEqual([{ status: 'replaced' }]);
+            const rectanglePaths = canvas.draws.splice(0);
+            expect(rectanglePaths).toHaveLength(1);
+            const followUp = await ask('Verschiebe den Pfeil.');
+            expect(followUp.images).toEqual(['CQgH']);
+            expect(followUp.parts).toContainEqual({ text: '[captureId of preceding image] ' + first.captureId });
+            expect(canvas.outputs.map(pixels => pixels.length)).toEqual([width * height * 4, width * height * 4]);
+            expect(canvas.draws.slice(0, rectanglePaths.length)).toEqual(rectanglePaths);
+            expect(canvas.draws.length).toBeGreaterThan(rectanglePaths.length);
+            expect(apply(followUp.captureId!, { kind: 'mark.update', mark: moved })).toEqual({ status: 'replaced' });
+            expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                .toEqual([{ ...moved, from: { x: 72, y: 48 }, to: { x: 96, y: 56 } }]);
+            expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+            if (observationMode === 'auto') offerFreshPicture();
+            const unrelated = await ask('How many seconds are in an hour?');
+            expect(unrelated.images).toEqual(['CQgH']);
+            expect(unrelated.captureId).toBe(first.captureId);
+            expect(machineRpc).not.toHaveBeenCalled();
+            const wrongPicture = (request: ProviderRequest): ToolInput => {
+                const captureRef = readCaptureId(request.contents.at(-1)?.parts ?? []);
+                expect(captureRef).toBeDefined();
+                expect(captureRef).not.toBe(first.captureId);
+                return { target: { kind: 'capture', captureRef: captureRef! }, operations: [{ kind: 'mark.update', mark: arrow }] };
+            };
+            const heldPictureAfterRefusal = (request: ProviderRequest): ToolInput => {
+                const lastParts = request.contents.at(-1)?.parts ?? [];
+                expect(lastParts.map(part => part.functionResponse).filter(Boolean)).toMatchObject([{
+                    name: toolName, response: { output: { status: 'unavailable', reason: 'annotation.targetUnavailable' } },
+                }]);
+                const context = request.contents.flatMap(content => content.parts);
+                // The current picture is still available within this turn. The prior tool call names the held picture.
+                expect(context.flatMap(part => part.inlineData ? [part.inlineData.data] : []))
+                    .toEqual([freshBytes.toString('base64')]);
+                const captureIds = context.flatMap(part => part.text?.startsWith(captureLabel)
+                    ? [part.text.slice(captureLabel.length)] : []);
+                expect(captureIds).toHaveLength(1);
+                expect(captureIds).not.toContain(first.captureId);
+                const previous = context.find(part => part.functionCall?.name === toolName)?.functionCall;
+                if (!previous) throw new Error('Expected the prior model tool call in the next Gemini request');
+                expect(previous.args.target.captureRef).toBe(first.captureId);
+                expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                    .toEqual([{ ...moved, from: { x: 72, y: 48 }, to: { x: 96, y: 56 } }]);
+                expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+                return { target: previous.args.target, operations: [{
+                    kind: 'mark.update', mark: { ...previous.args.operations[0]!.mark, to: arrow.to },
+                }] };
+            };
+            const afterUnrelated = observationMode === 'auto'
+                ? await ask('And in a day? Move that arrow again.', wrongPicture, heldPictureAfterRefusal)
+                : await ask('And in a day?');
+            expect(afterUnrelated.images).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
+            expect(afterUnrelated.captureId).not.toBe(first.captureId);
+            expect(canvas.encodeCount()).toBe(3);
+
+            if (observationMode === 'auto') {
+                expect(afterUnrelated.results).toEqual([
+                    { status: 'unavailable', reason: 'annotation.targetUnavailable' },
+                    { status: 'replaced' },
+                ]);
+                expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                    .toEqual([{ ...arrow, from: { x: 72, y: 48 }, to: { x: 108, y: 72 } }]);
+                expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+
+                // A new edit is pending when this tab navigates. Automatic should show the new page instead.
+                await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: { ...personMark, id: 'my-other-mark' } }] });
+                const beforeNavigation = await ask('What else is here?');
+                expect(beforeNavigation.captureId).toBe(first.captureId);
+                expect(apply(first.captureId!, { kind: 'mark.update', mark: moved })).toEqual({ status: 'replaced' });
+                navigate();
+                publishRegisteredBrowserViews();
+                offerFreshPicture();
+                const afterNavigation = await ask('What is on this page?');
+                expect(afterNavigation.images).toEqual([freshBytes.toString('base64')]);
+                expect(afterNavigation.captureId).not.toBe(first.captureId);
+            } else {
+                expect(apply(first.captureId!, { kind: 'mark.update', mark: arrow })).toEqual({ status: 'replaced' });
+            }
+            feature.stopSharing(selection);
+            expect((await ask('Verschiebe den Pfeil noch einmal.')).images).toEqual([]);
+        } finally {
+            stopBridge();
+            storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings,
+                machineRecordsByServerId: previous.machineRecordsByServerId });
+            machineRpc.mockReset();
+            download.mockReset();
+            stopAnnotation?.();
+            stopControl();
+            attempt.abort();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(['auto', 'live_watch'] as const)('sends only current, new Browser drawings through Local Voice in %s', async (observationMode) => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView } = await mountBrowserControl(selection);
+        const { VOICE_REALTIME_CONTROL_LIMITS } = await import('@/voice/runtime/connection/VoiceRealtimeConnection');
+        const oversizedImage = Buffer.alloc(VOICE_REALTIME_CONTROL_LIMITS.outboundControlBytes);
+        const source = { uri: `data:image/png;base64,${oversizedImage.toString('base64')}`, width: 1000, height: 1000, scale: 1 };
+        const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView, source);
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const { streamVoiceAgentTurn } = await import('@/voice/agent/streamVoiceAgentTurn');
+        const storage = getStorage();
+        const previous = storage.getState();
+        const machine = createMachineFixture({ id: selection.machineId });
+        const personMark = { id: 'my-mark', kind: 'rectangle', rect: { x: 10, y: 10, width: 40, height: 40 },
+            color: 'blue', size: 'm' } as const;
+        const arrow = { id: 'voice-arrow', kind: 'arrow', from: { x: 0, y: 0 }, to: { x: 100, y: 100 },
+            color: 'red', size: 'm' } as const;
+        const startTurnStream = vi.fn<VoiceAgentClient['startTurnStream']>(async () => ({ streamId: 'answer' }));
+        const unexpected = async () => { throw new Error('Unexpected Voice daemon request'); };
+        const client: VoiceAgentClient = {
+            startTurnStream,
+            readTurnStream: async () => ({ streamId: 'answer', events: [], nextCursor: 0, done: true }),
+            start: unexpected, sendTurn: unexpected, welcome: unexpected, cancelTurnStream: unexpected,
+            commit: unexpected, stop: unexpected,
+        };
+        const ask = async (text: string) => {
+            const prepared = await feature.prepareSharedSpokenTurn(text, 'Local conversation', attempt.signal, true);
+            await streamVoiceAgentTurn({ sessionId: 'voice',
+                handle: { client, voiceAgentId: 'run', rpcSessionId: 'voice' }, userText: text, displayUserText: text,
+                picture: prepared?.status === 'sent' ? prepared.result : undefined });
+            return startTurnStream.mock.lastCall?.[0].images ?? [];
+        };
+        const bitmap = { width: 1, height: 1, close() {} };
+        const decode = vi.fn(async () => bitmap);
+        const startedDecode = createDeferred<void>();
+        const finishDecode = createDeferred<typeof bitmap>();
+        vi.stubGlobal('createImageBitmap', decode);
+        vi.stubGlobal('OffscreenCanvas', class {
+            getContext() { return { drawImage() {} }; }
+            async convertToBlob(options: ImageEncodeOptions) { return new Blob([Uint8Array.of(9)], { type: options.type }); }
+        });
+        try {
+            storage.setState({ settingsScope: scope, settings: { ...previous.settings, voice: { ...previous.settings.voice,
+                visual: { ...previous.settings.voice.visual, observationMode } } },
+                machineRecordsByServerId: { ...previous.machineRecordsByServerId,
+                    [scope.serverId]: { [machine.id]: { ...machine, metadata: { ...machine.metadata!, happyHomeDir: '/machine-home' } } },
+                } });
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: personMark }] });
+            const [first] = await ask('Where is Save?');
+            const original = first?.annotation;
+            if (!original) throw new Error('Expected an addressable Browser picture');
+            expect(original.marks?.marks).toEqual([personMark]);
+            expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+                scope, target: { kind: 'capture', captureRef: original.captureId }, operations: [{ kind: 'mark.add', mark: arrow }],
+            } })).toEqual({ status: 'replaced' });
+
+            const second = await ask('Can you move the arrow?');
+            expect(second).toHaveLength(1);
+            expect(second[0]?.base64).toBe(first.base64);
+            const next = second[0]?.annotation;
+            if (!next) throw new Error('Expected an addressable Browser picture');
+            expect(next.marks?.marks).toEqual([personMark]);
+            expect(next.voiceMarks?.marks).toEqual([arrow]);
+            const moved = { ...arrow, to: { x: 150, y: 200 } };
+            expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+                scope, target: { kind: 'capture', captureRef: next.captureId }, operations: [{ kind: 'mark.update', mark: moved }],
+            } })).toEqual({ status: 'replaced' });
+            expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                .toEqual([moved]);
+            decode.mockImplementationOnce(async () => {
+                startedDecode.resolve();
+                return finishDecode.promise;
+            });
+            const preparing = ask('What are you pointing at?');
+            await startedDecode.promise;
+            feature.readBrowserPictures(scope, selection.target)?.dismiss();
+            finishDecode.resolve(bitmap);
+            expect.soft(await preparing).toEqual([]);
+            expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+
+            const freshMark = { ...personMark, id: 'fresh-mark', rect: { ...personMark.rect, x: 50 } };
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: freshMark }] });
+            const [edited] = await ask('What did I circle?');
+            expect(edited?.annotation?.marks?.marks).toEqual([personMark, freshMark]);
+            expect(edited?.annotation?.voiceMarks).toBeUndefined();
+
+            const freshBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==', 'base64');
+            if (observationMode === 'auto') {
+                const { browserSessionId, viewId, navigationGeneration } = selection.target;
+                machineRpc.mockResolvedValueOnce({ protocolVersion: 1, result: BrowserContextItemV1Schema.parse({
+                    v: 1, kind: 'browserScreenshot', contextId: 'fresh', sourceViewId: viewId, sourceAdapterKind: 'chromiumSidecar',
+                    navigationGeneration, fidelity: 'cdp', lifecycleState: 'available', redactionLevel: 'none',
+                    capturedAtMs: 5, viewport: { width: 1, height: 1 },
+                    media: { mediaId: 'fresh', mediaKind: 'image', width: 1, height: 1, sizeBytes: freshBytes.length,
+                        file: { sessionId: browserSessionId, storage: 'daemon', path: '/captures/fresh.png', mimeType: 'image/png', sha256: 'a'.repeat(64) } },
+                }) });
+                download.mockImplementationOnce(async ({ destination }) => {
+                    await destination.writeBytes(freshBytes);
+                    await destination.close();
+                    return { ok: true };
+                });
+            }
+            const unchanged = await ask('And what else?');
+            expect.soft(unchanged.map(image => image.base64)).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
+            expect(unchanged[0]?.annotation?.marks).toBeUndefined();
+
+            const canvas = installImageAnnotationCanvasBoundary();
+            const attachment = feature.readSharedObservation('Attach drawing to Session', 'session_attachment');
+            expect(await attachment?.readImage(attempt.signal)).toEqual({ kind: 'image', mimeType: 'image/png', bytes: Uint8Array.of(9, 8, 7) });
+            expect(canvas.draws).toHaveLength(2);
+            feature.stopSharing(selection);
+            expect(await feature.prepareSharedSpokenTurn('after-stop', 'Local conversation', attempt.signal, true)).toBeNull();
+        } finally {
+            storage.setState({ settingsScope: previous.settingsScope, settings: previous.settings,
+                machineRecordsByServerId: previous.machineRecordsByServerId });
+            machineRpc.mockReset();
+            download.mockReset();
+            stopAnnotation();
+            stopControl();
+            attempt.abort();
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it.each(['crop', 'element', 'arrow'] as const)('sends one Browser picture in the visible frame from the %s tool', async (tool) => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { stopControl, readView } = await mountBrowserControl(selection);
         const source = { uri: 'data:image/png;base64,CQ==', width: 1920, height: 1080, scale: 2 };
@@ -232,8 +629,6 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         ]);
         // The arrow points toward a button beyond its tip, close to the right edge.
         const subject = tool === 'arrow' ? { x: 1880, y: 302, width: 32, height: 18 }
-            : tool === 'large' ? { x: 220, y: 140, width: 1520, height: 820 }
-            : tool === 'wide' ? { x: 110, y: 220, width: 1250, height: 100 }
             : { x: 1440, y: 740, width: 64, height: 32 };
         const element = createBrowserAnnotatorElementTool({
             source,
@@ -306,25 +701,9 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 expect(repeated?.status).not.toBe('sent');
                 expect(machineRpc).not.toHaveBeenCalled();
             } else {
-                expect(-dx).toBeLessThanOrEqual(subject.x);
-                expect(-dy).toBeLessThanOrEqual(subject.y);
-                expect(width - dx).toBeGreaterThanOrEqual(subject.x + subject.width);
-                expect(height - dy).toBeGreaterThanOrEqual(subject.y + subject.height);
-                expect(-dx).toBeGreaterThanOrEqual(0);
-                expect(-dy).toBeGreaterThanOrEqual(0);
-                expect(width - dx).toBeLessThanOrEqual(source.width);
-                expect(height - dy).toBeLessThanOrEqual(source.height);
-                if (tool === 'large') {
-                    expect({ width, height }).toEqual({ width: source.width, height: source.height });
-                } else {
-                    expect(width * height).toBeLessThanOrEqual(source.width * source.height / 2);
-                    expect(width).toBeGreaterThanOrEqual(source.width / 2);
-                    expect(height).toBeGreaterThanOrEqual(source.height / 2);
-                }
-                if (tool === 'arrow') {
-                    expect(-dx).toBeLessThanOrEqual(1650);
-                    expect(-dy).toBeLessThanOrEqual(165);
-                }
+                expect(dx).toBeCloseTo(0);
+                expect(dy).toBeCloseTo(0);
+                expect({ width, height }).toEqual({ width: source.width, height: source.height });
                 if (tool === 'element') expect(fillText).toHaveBeenCalledWith('Save', expect.any(Number), expect.any(Number));
             }
         } finally {
@@ -354,6 +733,36 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             expect(canvas.outputs[0]).toHaveLength(4);
             expect(canvas.events).toContain('opaqueFill');
             expect(machineRpc).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllGlobals();
+            stopAnnotation();
+            stopControl();
+            attempt.abort();
+            machineRpc.mockReset();
+        }
+    });
+
+    it('discloses a covered Browser drawing once to Hosted Voice and never replaces it with fresh pixels', async () => {
+        const { feature, selection, attempt } = await mountedBrowser('see');
+        const { stopControl, readView } = await mountBrowserControl(selection);
+        const { adapter, stopAnnotation } = await mountBrowserDraft(selection, readView);
+        const { installImageAnnotationCanvasBoundary } = await import('@/dev/testkit/mocks/imageAnnotationCanvas');
+        const canvas = installImageAnnotationCanvasBoundary();
+        try {
+            await adapter.applyOperations?.({ operations: [{ kind: 'mark.add', mark: {
+                id: 'secret', kind: 'blur', rect: { x: 0, y: 0, width: 1, height: 1 }, size: 's',
+            } }] });
+            const first = await feature.prepareSharedSpokenTurn('first', 'Happier Voice', attempt.signal);
+            expect(first).toMatchObject({ status: 'sent', result: { images: [{
+                bytes: new Uint8Array([9, 8, 7]),
+            }] } });
+            if (first?.status !== 'sent') throw new Error('Expected the covered Browser picture');
+            expect(first.result.images[0]?.captureId).toBeUndefined();
+            expect(canvas.events).toContain('opaqueFill');
+            first.result.source.didSendImage?.();
+            expect(await feature.prepareSharedSpokenTurn('second', 'Happier Voice', attempt.signal)).toBeNull();
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(canvas.encodeCount()).toBe(1);
         } finally {
             vi.unstubAllGlobals();
             stopAnnotation();

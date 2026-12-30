@@ -143,7 +143,7 @@ it('shares a saved skill from its own page', async () => {
     await act(async () => { await share().onSelect(); });
     expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({
       artifactId: 'release-notes', kind: 'prompt_bundle.v2',
-      linkPath: '/settings/skills/release-notes?serverId=srv_skill_share' }) }));
+      linkPath: '/settings/skills/release-notes' }) }));
   } finally { show.mockRestore(); await screen.unmount(); await home.dispose(); }
 });
 

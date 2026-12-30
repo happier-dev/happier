@@ -474,15 +474,17 @@ async function createAccountWithReplacedKey() {
     }),
   );
 
+  let oldRecoveryKey = "";
   const replacement = await withPasswordRecoveryEnvelope(
     { request: requestFor(null), readAddress: () => null, email, password },
     async (unlocked) => {
+      oldRecoveryKey = formatRecoveryKey(unlocked.secret, unlocked.locator);
       const prepared = await prepareAccountRecoveryKeyRotation({
         request,
         accountId,
         homeId,
         homeOrigin: homeUrl,
-        currentBackup: formatRecoveryKey(unlocked.secret, unlocked.locator),
+        currentBackup: oldRecoveryKey,
         password: {
           authKey: unlocked.authKey,
           wrappingKey: unlocked.wrappingKey,
@@ -500,6 +502,7 @@ async function createAccountWithReplacedKey() {
   return {
     accountId,
     email,
+    oldRecoveryKey,
     newRecoveryKey: replacement,
     originalContentKey,
     older,
@@ -863,6 +866,26 @@ it.each([
     });
   },
 );
+
+it('explains why a replaced recovery key cannot sign in and accepts the current key', async () => {
+  database.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'disabled' });
+  navigation.dismissTo.mockClear();
+  const account = await createAccountWithReplacedKey();
+  await openNewDevice();
+  screen = await renderScreen(
+    <AuthProvider initialCredentials={null}>
+      <RestoreScreen />
+    </AuthProvider>,
+  );
+  await typeRecoveryKey(account.oldRecoveryKey);
+  await vi.waitFor(() => {
+    expect(screen!.findByTestId('restore-manual-secret-error'), describeScreen()).not.toBeNull();
+  }, { timeout: integrationTimeout });
+  expect(screen!.getTextContent()).toContain(t('errors.recoveryKeyDoesNotOpenAccount'));
+  expect(navigation.dismissTo).not.toHaveBeenCalled();
+  await typeRecoveryKey(account.newRecoveryKey);
+  await vi.waitFor(() => expect(navigation.dismissTo).toHaveBeenCalledWith('/'), { timeout: integrationTimeout });
+});
 
 it('signing in again restores the original content key on a device that saved the new key without it', async () => {
   database.resetEnv({ HAPPIER_AUTH_SIGN_IN_SERVICE_MODE: 'disabled' });

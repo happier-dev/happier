@@ -545,6 +545,69 @@ describe('OpenCode catalog observation', () => {
     } finally { await operations.resetOrDisposeRuntime(); }
   });
 
+  it('reopens with its configured model when the saved choice disappears', async () => {
+    const baseUrl = 'http://127.0.0.1:49196';
+    const ctx = createManagedServiceContext({ managedServerBaseUrl: baseUrl });
+    const sessionId = 'ses-saved';
+    const directory = '/repo';
+    const handle = managedServiceHandle({
+      baseUrl,
+      request: async ({ pathAndQuery }) => {
+        const path = new URL(pathAndQuery, baseUrl).pathname;
+        const payload = path === '/global/health' ? { healthy: true }
+          : path === '/config/providers' ? { providers: [{ id: 'example', models: {
+              active: { id: 'active', name: 'Active', capabilities: { input: ['text'] } },
+            } }], default: { example: 'active' } }
+          : path === '/config' || path === '/global/config' ? { model: 'example/active' }
+          : path === '/agent' || path === '/command' ? []
+          : {};
+        return { ok: true, status: 200, statusText: '', headers: { 'content-type': 'application/json' },
+          body: new Response(JSON.stringify(payload)).body };
+      },
+    });
+    vi.mocked(ctx.managedServices.supervise).mockResolvedValue(handle);
+    const assembly = await createOpenCodeServerRuntimeAssembly({
+      ctx, directory, happierSessionId: 'happy-resume',
+      endpoint: { mode: 'external-attach', baseUrl, credential: null },
+      request: {
+        kind: 'resume', sessionId: 'happy-resume', cwd: directory, providerSessionId: sessionId, restoreSavedModel: true,
+        configuration: { mode: { value: null, updatedAtMs: 0 },
+          model: { value: 'example/retired', updatedAtMs: 1, selectionSource: 'explicit' },
+          permissionIntent: { value: null, updatedAtMs: 0 }, options: {} },
+      },
+    });
+    try {
+      expect(assembly.runtime.unavailableSavedModel).toEqual({ requestedModelId: 'example/retired', activeModelId: 'example/active' });
+    } finally {
+      await assembly.runtime.dispose();
+      await assembly.dispose();
+    }
+  });
+
+  it('keeps the active model when a reopened Session reads its retired model in history', async () => {
+    const client = createClientFixture();
+    client.providersList = async () => [{ id: 'example', models: { active: { id: 'active' } } }];
+    client.defaultModelGet = async () => ({ providerID: 'example', modelID: 'active' });
+    client.setMessages([{
+      info: { id: 'old-answer', sessionID: 'ses-1', role: 'assistant', parentID: 'old-prompt',
+        providerID: 'example', modelID: 'retired', time: { created: 1_000, completed: 2_000 }, finish: 'stop' },
+      parts: [{ type: 'text', text: 'Earlier answer' }],
+    }]);
+    const operations = await createStartedRuntime({
+      client, dialect: 'v1', openRequest: { kind: 'resume', providerSessionId: 'ses-1' },
+    });
+    try {
+      await operations.updateSessionRuntimeConfig({ modelId: 'example/retired' }, () => {});
+      expect(operations.readModelCatalog().currentModelId).toBe('example/active');
+
+      await operations.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+
+      expect(operations.readModelCatalog().currentModelId).toBe('example/active');
+    } finally {
+      await operations.resetOrDisposeRuntime();
+    }
+  });
+
   it('publishes observed inventory separately from native assistant model readback', async () => {
     const client = createClientFixture();
     client.providersList = async () => [{ id: 'example', models: { text: { id: 'text', name: 'Text', capabilities: { input: ['text'], tools: false } } } }];
@@ -603,6 +666,63 @@ describe('OpenCode catalog observation', () => {
 });
 
 describe('createOpenCodeServerRuntime', () => {
+  it.each([400, null])('reports the V1 summary result after OpenCode accepts /compact (status %s)', async (status) => {
+    const client = createClientFixture();
+    const operations = createOpenCodeServerRuntime({ ctx: createContextFixture().ctx,
+      directory: '/repo', happierSessionId: 'happy-session-1', client,
+      dialect: 'v1', providerModelId: 'anthropic/sonnet',
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
+    await operations.openSession({ kind: 'create' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      expect(await runtime.compact({ compactionId: 'manual-compact', trigger: 'manual' })).toEqual({ status: 'admitted' });
+      expect(events.filter(event => event.kind === 'context-compaction').map(event => event.phase)).toEqual(['started']);
+      await operations.handleProviderEvent({ type: 'message.updated', properties: { info: {
+        sessionID: 'ses-1', id: 'summary', parentID: 'compact-request', role: 'assistant', summary: true,
+        time: { created: 1, completed: 2 },
+        ...(status === null ? {} : { error: { name: 'APIError', data: {
+          statusCode: status,
+          message: 'private conversation /home/person apiKey=sk-private',
+        } } }),
+      } } });
+      expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+        { compactionId: 'manual-compact', phase: 'started', trigger: 'manual' },
+        status === null
+          ? { compactionId: 'manual-compact', phase: 'completed', trigger: 'manual' }
+          : { compactionId: 'manual-compact', phase: 'failed', trigger: 'manual',
+              diagnostic: { message: `HTTP ${status}` } },
+      ]);
+      expect(JSON.stringify(events)).not.toContain('private conversation');
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
+  it.each([
+    [{ type: 'provider.invalid-request', status: 400, message: 'Private conversation in /home/person' }, 'HTTP 400'],
+    [{ type: 'compaction.failed', message: 'Compaction produced no summary' }, 'Compaction produced no summary'],
+  ] as const)('reports safe V2 manual compaction failures (%j)', async (error, preview) => {
+    const operations = createOpenCodeServerRuntime({ ctx: createContextFixture().ctx,
+      directory: '/repo', happierSessionId: 'happy-session-1', client: createClientFixture(),
+      dialect: 'v2', providerModelId: 'anthropic/sonnet',
+      mcpRegistration: readyMcpRegistration, mcpProjection: emptyMcpProjection });
+    await operations.openSession({ kind: 'create' });
+    const runtime = createNativeSessionRuntimeForTest(operations);
+    const events: AgentSessionRuntimeEvent[] = [];
+    const subscription = runtime.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+    try {
+      expect(await runtime.compact({ compactionId: 'manual-compact', trigger: 'manual' })).toEqual({ status: 'admitted' });
+      await operations.handleProviderEvent({ type: 'session.next.compaction.ended', properties: {
+        sessionID: 'ses-1', reason: 'manual', error,
+      } });
+      expect(events.filter(event => event.kind === 'context-compaction')).toMatchObject([
+        { compactionId: 'manual-compact', phase: 'started', trigger: 'manual' },
+        { compactionId: 'manual-compact', phase: 'failed', trigger: 'manual', diagnostic: { message: preview } },
+      ]);
+      expect(JSON.stringify(events)).not.toContain('Private conversation');
+    } finally { subscription.dispose(); await runtime.dispose(); }
+  });
+
   it('retains typed native compaction event failures', async () => {
     const failureCause = { code: 'provider_endpoint_unavailable', phase: 'turn_start',
       failureReason: 'permission_denied', httpStatus: 503 } as const;
@@ -2091,7 +2211,7 @@ describe('createOpenCodeServerRuntime', () => {
       const normalized = normalizeOpenCodeV2Event(type, data);
       await runtime.handleProviderEvent({ payload: { type: normalized.type, properties: normalized.properties } });
     }
-    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'native-launch', toolName: 'subagent',
+    expect(nativeEvents).toContainEqual(expect.objectContaining({ kind: 'tool-call', toolCallId: 'native-launch', toolName: 'SubAgent',
       input: { agent: 'explore', prompt: 'Work', background: true, sidechainId: 'late-child' } }));
     expect(nativeEvents.find((event) => event.kind === 'tool-call' && event.toolCallId === 'native-launch')).not.toHaveProperty('turnId');
     await runtime.cancelTurn();
@@ -4129,7 +4249,7 @@ describe('createOpenCodeServerRuntime', () => {
     } finally { await run.dispose(); }
   });
 
-  it('answers what OpenCode would repeat from the Session answer, and asks again in Plan', async () => {
+  it('reuses a Session answer in OpenCode and sends an automatic rejection in Plan', async () => {
     const rpc = new ServerBoundPermissionRpcHandlerManager('opencode-session-answer');
     const session = createMutableApiSessionClientFixture({ sessionId: 'opencode-session-answer', overrides: {
       rpcHandlerManager: rpc as unknown as ApiSessionClient['rpcHandlerManager'],
@@ -4144,7 +4264,7 @@ describe('createOpenCodeServerRuntime', () => {
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, client });
     // OpenCode 2.x: `save` is what its own "always" would keep for the whole project; 1.x calls it `always`.
-    const ask = async (id: string, request: Record<string, unknown>, choiceId?: string) => {
+    const ask = async (id: string, request: Record<string, unknown>, choiceId?: string, refusal?: string) => {
       const event = normalizeOpenCodeV2Event('permission.asked', { id, sessionID: 'ses-1', ...request });
       const pending = runtime.handleProviderEvent({ payload: { type: event.type, properties: event.properties } });
       if (choiceId) {
@@ -4154,7 +4274,8 @@ describe('createOpenCodeServerRuntime', () => {
       }
       await pending;
       expect(client.permissionReply).toHaveBeenLastCalledWith(expect.objectContaining({
-        requestId: id, reply: choiceId === 'deny' ? 'reject' : 'once',
+        requestId: id, reply: choiceId === 'deny' || refusal ? 'reject' : 'once',
+        ...(refusal ? { message: refusal } : {}),
       }));
     };
     const build = { action: 'shell', resources: ['npm run build'], save: ['npm run *'] };
@@ -4167,7 +4288,12 @@ describe('createOpenCodeServerRuntime', () => {
       await ask('directory-again', directory);
       await ask('other-directory', { ...directory, resources: ['/etc/*'], save: ['/etc/*'] }, 'deny');
       handler.setPermissionMode('plan');
-      await ask('plan', build, 'deny');
+      const refusal = 'permission_exceeds_ceiling: Show your plan and wait for the person to start work.';
+      await ask('plan', build, undefined, refusal);
+      expect(session.__getAgentState().requests ?? {}).toEqual({});
+      expect(Object.values(session.__getAgentState().completedRequests ?? {})).toContainEqual(
+        expect.objectContaining({ status: 'denied', reason: 'plan_write_refused', source: 'native_tool_approval' }),
+      );
     } finally {
       lifetime.abort();
       await handler.abortPendingRequestsAndFlush('test cleanup');
@@ -5624,7 +5750,7 @@ describe('createOpenCodeServerRuntime', () => {
           agentId: 'opencode',
           code: 'opencode_empty_provider_response',
           source: 'agent_session_error',
-          sanitizedPreview: expect.stringContaining('did not publish assistant'),
+          sanitizedPreview: expect.stringContaining('without writing an answer'),
         }),
       }),
       expect.objectContaining({
@@ -7541,17 +7667,17 @@ describe('createOpenCodeServerRuntime', () => {
     await status('', retry);
     expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toHaveLength(0);
     await status('ses-1', retry);
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', turnId: 'retry-turn', retry: { attempt: 3, reason: 'unknown' } }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', turnId: 'retry-turn', retry: { attempt: 3, reason: 'unknown', nextRetryAtMs: retry.next } }));
     await status('ses-1', { type: 'busy' });
     await status('ses-1', { type: 'busy' });
     const progress = events.filter(event => event.kind === 'turn-progress');
     expect(progress.slice(-2)).toEqual([
-      expect.objectContaining({ retry: { attempt: 3, reason: 'unknown' } }),
+      expect.objectContaining({ retry: { attempt: 3, reason: 'unknown', nextRetryAtMs: retry.next } }),
       expect.not.objectContaining({ retry: expect.anything() }),
     ]);
     expect(progress.filter(event => !event.retry)).toHaveLength(1);
     await status('ses-1', { ...retry, attempt: 0 });
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown' } }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown', nextRetryAtMs: retry.next } }));
     await runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
       sessionID: 'ses-1', messageID: 'retry-answer', partID: 'retry-answer-part', partType: 'text', delta: 'Recovered',
     } });
@@ -7565,6 +7691,47 @@ describe('createOpenCodeServerRuntime', () => {
     expect(events.some(event => event.kind === 'turn-failed' || event.kind === 'turn-complete')).toBe(false);
     if (scope === 'session') expect(events.every(event => AgentSessionRuntimeEventSchema.safeParse(event).success)).toBe(true);
     await native.dispose();
+  });
+
+  it.each([
+    { waitMs: 45_000, attempt: 1 },
+    { waitMs: 120_000, attempt: 1 },
+    { waitMs: 600_000, attempt: 1 },
+    { waitMs: 45_000, attempt: 0 },
+  ])('shows the first V1 retry during a $waitMs ms upstream wait (native attempt $attempt)', async ({ waitMs, attempt }) => {
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    const runtime = await createStartedRuntime({ ctx, harness, client, dialect: 'v1' });
+    runtime.beginTurnLifecycle('upstream-retry-turn');
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const status = { type: 'retry', attempt, message: 'Service Unavailable', next: now + waitMs };
+    const emitStatus = (value: unknown) => runtime.handleProviderEvent({
+      type: 'session.status', properties: { sessionID: 'ses-1', status: value },
+    });
+    try {
+      await emitStatus({ type: 'busy' });
+      vi.mocked(client.sessionStatus).mockResolvedValue(status);
+      await runtime.waitForTurnCompletion();
+      const retries = () => runtimeEvents.filter(event => event.kind === 'turn-progress' && event.retry);
+      expect(retries()).toEqual([expect.objectContaining({
+        turnId: 'upstream-retry-turn', retry: { attempt: 1, reason: 'unknown', nextRetryAtMs: status.next },
+      })]);
+      await runtime.waitForTurnCompletion();
+      await emitStatus({ ...status, attempt: 1 });
+      expect(retries()).toHaveLength(1);
+      expect(client.sessionAbort).not.toHaveBeenCalled();
+
+      await runtime.cancelTurn();
+      await emitStatus(status);
+      expect(retries()).toHaveLength(1);
+      expect(client.sessionAbort).toHaveBeenCalledOnce();
+      expect(runtimeEvents).toContainEqual(expect.objectContaining({ kind: 'turn-cancelled', turnId: 'upstream-retry-turn' }));
+      expect(runtimeEvents.some(event => event.kind === 'turn-failed')).toBe(false);
+    } finally {
+      clock.mockRestore();
+      await runtime.resetOrDisposeRuntime();
+    }
   });
 
   it('keeps accepting same-message text across a retry notification in V1', async () => {
@@ -7592,15 +7759,16 @@ describe('createOpenCodeServerRuntime', () => {
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, harness, client });
     runtime.beginTurnLifecycle('v2-retry-turn');
-    const retry = (sessionID: string) => normalizeOpenCodeV2Event('session.retry.scheduled', { sessionID, at: Date.now() + 1000 });
+    const nextRetryAtMs = Date.now() + 1000;
+    const retry = (sessionID: string) => normalizeOpenCodeV2Event('session.retry.scheduled', { sessionID, at: nextRetryAtMs });
     client.emitProviderEvent(retry('ses-other'));
     client.emitProviderEvent(retry('ses-1'), { provenance: 'untrusted-observation', connectionGeneration: 1 });
     client.emitProviderEvent(retry('ses-1'));
     client.emitProviderEvent(retry('ses-1'));
     await flushMicrotasks();
     expect(runtimeEvents.filter(event => event.kind === 'turn-progress')).toEqual([
-      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 1, reason: 'unknown' } }),
-      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 2, reason: 'unknown' } }),
+      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 1, reason: 'unknown', nextRetryAtMs } }),
+      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 2, reason: 'unknown', nextRetryAtMs } }),
     ]);
     await runtime.cancelTurn();
     const settledEventCount = runtimeEvents.length;
@@ -7610,18 +7778,19 @@ describe('createOpenCodeServerRuntime', () => {
     runtime.beginTurnLifecycle('v2-next-turn');
     client.emitProviderEvent(retry('ses-1'));
     await flushMicrotasks();
-    expect(runtimeEvents.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'v2-next-turn', retry: { attempt: 1, reason: 'unknown' } });
+    expect(runtimeEvents.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'v2-next-turn', retry: { attempt: 1, reason: 'unknown', nextRetryAtMs } });
     await runtime.resetOrDisposeRuntime();
   });
 
-  it('publishes the Provider reason when ending a long V2 scheduled retry', async () => {
+  it('publishes the Provider reason and deadline when handing off a long V2 rate limit retry', async () => {
     const message = "This request would exceed your account's rate limit. Please try again later.";
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, harness, client });
     runtime.beginTurnLifecycle('v2-long-retry-turn');
+    const retryAt = Date.now() + 899_999;
     const scheduled = normalizeOpenCodeV2Event('session.retry.scheduled', {
-      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: Date.now() + 899_999,
+      sessionID: 'ses-1', assistantMessageID: 'msg-a', attempt: 2, at: retryAt,
       error: {
         type: 'provider.rate-limit', message, status: 429, retryAfterMs: 7_200_000,
         response: { body: JSON.stringify({ type: 'error', error: { type: 'rate_limit_error', message }, request_id: 'req_x' }) },
@@ -7632,8 +7801,9 @@ describe('createOpenCodeServerRuntime', () => {
       kind: 'turn-failed',
       turnId: 'v2-long-retry-turn',
       issue: expect.objectContaining({
-        code: 'opencode_session_retry', source: 'agent_status_error',
-        failureCause: expect.objectContaining({ phase: 'turn', providerErrorMessage: message }),
+        code: 'opencode_session_retry', source: 'usage_limit',
+        failureCause: expect.objectContaining({ phase: 'turn', failureReason: 'usage_limit', providerErrorMessage: message }),
+        usageLimit: expect.objectContaining({ limitCategory: 'usage_limit', resetAtMs: retryAt }),
       }),
     }));
     expect(client.sessionAbort).toHaveBeenCalledWith({ sessionId: 'ses-1' });
@@ -7641,8 +7811,6 @@ describe('createOpenCodeServerRuntime', () => {
   });
 
   it.each([
-    { label: 'long retry', message: "This request would exceed your account's rate limit. Please try again later.",
-      code: 'opencode_session_retry', source: 'agent_status_error' },
     { label: 'endpoint refusal', message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?',
       code: 'provider_endpoint_unreachable', source: 'agent_status_error' },
     { label: 'usage-limit override', message: 'The usage limit has been reached', code: 'usage_limit', source: 'usage_limit' },
@@ -7679,28 +7847,25 @@ describe('createOpenCodeServerRuntime', () => {
       await lifecycle.drainAcceptedLifecycle();
 
       expect(statusIssues).toEqual([expect.objectContaining({ code, source, agentId: 'opencode' })]);
+      const historyIssue = statusIssues[0];
       expect(historyRows).toEqual([
-        expect.objectContaining({ body: { type: 'message', message: label === 'long retry'
-          ? `OpenCode turn failed: ${message}` : expect.any(String) },
-          meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0] }) }),
+        expect.objectContaining({ body: { type: 'message', message: expect.any(String) },
+          meta: expect.objectContaining({ runtimeIssueV1: historyIssue }) }),
         expect.objectContaining({ body: { type: 'turn_failed', id: expect.any(String) },
-          meta: expect.objectContaining({ runtimeIssueV1: statusIssues[0], runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
+          meta: expect.objectContaining({ runtimeIssueV1: historyIssue, runtimeEventKind: 'turn-failed', runtimeTurnId: turnId }) }),
       ]);
       for (const row of historyRows) {
         const outcome = readAssistantTurnFailure({ role: 'agent', content: { type: 'acp', provider: 'opencode', data: row.body }, meta: row.meta });
-        expect(outcome).toMatchObject({ kind: 'failed', runtimeIssueV1: statusIssues[0] });
+        expect(outcome).toMatchObject({ kind: 'failed', runtimeIssueV1: historyIssue });
         if (!outcome) throw new Error('The real History writer must produce a readable input failure');
         expect(resultFromAssistantTurnOutcome(outcome, { serverId: 'server-1', sessionId }))
-          .toMatchObject({ kind: 'failed', runtimeIssueV1: statusIssues[0] });
+          .toMatchObject({ kind: 'failed', runtimeIssueV1: historyIssue });
       }
       const issue = SessionRuntimeIssueV1Schema.parse(statusIssues[0]);
       if (label === 'endpoint refusal') {
         expect(issue.failureCause).toEqual({ phase: 'turn', code: 'provider_endpoint_unreachable', failureReason: 'unclassified_provider_error' });
-      } else if (source === 'usage_limit') {
-        expect(issue.failureCause).toEqual({ phase: 'turn', failureReason: 'usage_limit' });
       } else {
-        expect(issue.failureCause).toMatchObject({ phase: 'turn', failureReason: 'unclassified_provider_error' });
-        expect(issue.failureCause).not.toHaveProperty('providerErrorMessage');
+        expect(issue.failureCause).toEqual({ phase: 'turn', failureReason: 'usage_limit' });
       }
       // The retry event carries a sentence without a provider error code.
       expect(issue.failureCause?.providerErrorCode).toBeUndefined();
@@ -8090,6 +8255,58 @@ describe('createOpenCodeServerRuntime', () => {
     } finally {
       subscription.dispose();
       await native.dispose();
+    }
+  });
+
+  it('retains the connected provider refusal when V1 idles before saving its assistant after 67 seconds of retries', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_000);
+    const { ctx, harness, runtimeEvents } = createContextFixture();
+    const client = createClientFixture();
+    let userId = '';
+    vi.mocked(client.sessionPromptImplementation).mockImplementationOnce(async ({ messageId }) => {
+      userId = messageId ?? '';
+    });
+    const runtime = await createStartedRuntime({ ctx, client, harness });
+    try {
+      beginTestHostTurn(runtime);
+      await runtime.sendTurnPrompt('Spend');
+      const sessionID = 'ses-1';
+      const providerError = { name: 'APIError', data: { statusCode: 429, isRetryable: true,
+        message: 'You exceeded your current quota, please check your plan and billing details.',
+        responseBody: '{"error":{"code":"insufficient_quota"}}',
+      } };
+      const user = { info: { id: userId, sessionID, role: 'user', time: { created: 1_000 } },
+        parts: [{ type: 'text', text: 'Spend' }] };
+      const assistant = { id: 'msg-refused', sessionID, role: 'assistant', parentID: userId,
+        providerID: 'openai', time: { created: 1_001 } };
+      client.setMessages([user, { info: assistant, parts: [] }]);
+      let elapsed = 0;
+      for (const [index, delay] of [2_000, 4_000, 8_000, 17_000, 36_000].entries()) {
+        await runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID,
+          status: { type: 'busy' },
+        } });
+        await runtime.handleProviderEvent({ type: 'session.status', properties: { sessionID,
+          status: { type: 'retry', attempt: index + 1, next: Date.now() + delay, message: providerError.data.message },
+        } });
+        elapsed += delay;
+        vi.setSystemTime(1_000 + elapsed);
+      }
+      await runtime.handleProviderEvent({ type: 'session.error', properties: { sessionID, error: providerError } });
+      await runtime.handleProviderEvent({ type: 'session.idle', properties: { sessionID } });
+      const failures = () => runtimeEvents.filter(event => event.kind === 'turn-failed');
+      expect(failures()).toHaveLength(0);
+
+      const info = { ...assistant, error: providerError, time: { ...assistant.time, completed: Date.now() } };
+      client.setMessages([user, { info, parts: [] }]);
+      await runtime.handleProviderEvent({ type: 'message.updated', properties: { info } });
+      expect(failures()).toEqual([expect.objectContaining({ issue: expect.objectContaining({
+        source: 'usage_limit', nativeProviderFailure: { providerId: 'openai', httpStatus: 429 },
+        failureCause: expect.objectContaining({ providerErrorCode: 'insufficient_quota' }),
+      }) })]);
+    } finally {
+      await runtime.resetOrDisposeRuntime();
+      vi.useRealTimers();
     }
   });
 
@@ -8844,6 +9061,103 @@ describe('createOpenCodeServerRuntime', () => {
     expect(client.sessionAbort).not.toHaveBeenCalled();
   });
 
+  describe.each(['session', 'execution run'] as const)('native retry status for a %s', scope => {
+    it('attributes the 210-second retry to the Provider of the dispatched input', async () => {
+      const { ctx, harness, runtimeEvents } = createContextFixture();
+      const client = createClientFixture();
+      const runtime = await createStartedRuntime({
+        ctx, client, harness, ...(scope === 'execution run' ? { executionRunId: 'limit-run' } : {}),
+      });
+      try {
+        runtime.beginTurnLifecycle('retry-turn');
+        const { providerUserMessageId } = await runtime.sendTurnPrompt('Do the work');
+        const user = await client.sessionMessage({ sessionId: 'ses-1', messageId: providerUserMessageId });
+        const row = asRecord(user);
+        client.setMessages([{ ...row, info: { ...asRecord(row?.info), model: { providerID: 'openai', modelID: 'gpt-5.6' } } }]);
+        const resetAtMs = Date.now() + 210_000;
+        await expect(runtime.handleProviderEvent({ type: 'session.status', properties: {
+          sessionID: 'ses-1', status: { type: 'retry', attempt: 2, message: 'Rate limit exceeded', next: resetAtMs },
+        } })).rejects.toThrow(expect.objectContaining({ name: 'OpenCodeRetryStatusError' }));
+        expect(runtimeEvents.find(event => event.kind === 'turn-failed')).toMatchObject({
+          turnId: 'retry-turn',
+          issue: { nativeProviderFailure: { providerId: 'openai' }, usageLimit: {
+            limitCategory: 'usage_limit', resetAtMs, quotaScope: 'account',
+          } },
+        });
+        expect(client.sessionAbort).toHaveBeenCalledOnce();
+      } finally {
+        await runtime.resetOrDisposeRuntime();
+      }
+    });
+
+    it.each([
+      // OpenRouter standard 429 body: https://openrouter.ai/docs/api_reference/limits
+      { message: 'Rate limit exceeded', waitMs: 297_073, expected: 'usage_limit',
+        quotaScope: 'account', evidence: undefined },
+      { message: 'HTTP 429: Rate limit exceeded', waitMs: 209_999, expected: 'usage_limit',
+        quotaScope: 'account', evidence: undefined },
+      // OpenRouter daily account cap captured in https://github.com/can1357/oh-my-pi/issues/4832
+      { message: '429 Rate limit exceeded: free-models-per-day', waitMs: 209_999, expected: 'usage_limit',
+        quotaScope: 'account', evidence: 'terminal_text' },
+      { message: 'Please try again later.', waitMs: 210_000, expected: null },
+      { message: 'Provider is overloaded', waitMs: 210_000, expected: null },
+      { message: 'Service Unavailable: HTTP 503. Rate limit status unknown.', waitMs: 210_000, expected: null },
+      { message: 'Too Many Requests. Retry in 4 minutes.', waitMs: 210_000, expected: 'usage_limit' },
+      { message: 'Too Many Requests', waitMs: 120_000, expected: 'usage_limit' },
+      { message: 'Too Many Requests', waitMs: 119_999, expected: null },
+      { message: 'Cannot connect to API: Unable to connect. Is the computer able to access the url?', waitMs: 2_000,
+        expected: 'unclassified_provider_error', code: 'provider_endpoint_unreachable' },
+      { message: 'Too Many Requests', waitMs: 40_000, expected: null },
+      { message: 'Quota exceeded. Check your plan and billing details.', waitMs: null, expected: 'usage_limit' },
+    ])('projects $message with $waitMs ms as $expected', async ({ message, waitMs, expected, code, quotaScope, evidence }) => {
+      const { ctx, harness, runtimeEvents } = createContextFixture();
+      const client = createClientFixture();
+      const runtime = await createStartedRuntime({
+        ctx, client, harness, ...(scope === 'execution run' ? { executionRunId: 'limit-run' } : {}),
+      });
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      runtime.beginTurnLifecycle('test-turn');
+      try {
+        const handle = runtime.handleProviderEvent({ type: 'session.status', properties: {
+          sessionID: 'ses-1', status: { type: 'retry', attempt: 1, message,
+            ...(waitMs === null ? {} : { next: now + waitMs }) },
+        } });
+        const failure = () => runtimeEvents.find(event => event.kind === 'turn-failed');
+        if (expected === null) {
+          await expect(handle).resolves.toBeUndefined();
+          expect(failure()).toBeUndefined();
+          expect(client.sessionAbort).not.toHaveBeenCalled();
+          return;
+        }
+
+        await expect(handle).rejects.toThrow(expect.objectContaining({ name: 'OpenCodeRetryStatusError' }));
+        expect(client.sessionAbort).toHaveBeenCalledOnce();
+        expect(failure()).toMatchObject({
+          ...(scope === 'session' ? { sessionId: 'happy-session-1' } : { executionRunId: 'limit-run' }),
+          turnId: 'test-turn',
+          issue: {
+            code: code ?? 'opencode_session_retry',
+            failureCause: { failureReason: expected },
+            ...(expected === 'usage_limit' ? {
+              source: 'usage_limit',
+              usageLimit: { limitCategory: 'usage_limit', retryAfterMs: waitMs,
+                resetAtMs: waitMs === null ? null : now + waitMs },
+            } : {}),
+          },
+        });
+        if (quotaScope) {
+          expect(failure()?.issue.usageLimit?.quotaScope).toBe(quotaScope);
+          expect(failure()?.issue.usageLimitEvidence).toBe(evidence);
+        }
+        if (expected !== 'usage_limit') expect(failure()?.issue.usageLimit).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+        await runtime.resetOrDisposeRuntime();
+      }
+    });
+  });
+
   // OpenCode 1.19.6 session/retry.ts emits these two allowance statuses. The Free
   // status depends on its action reason because its message does not label a limit.
   it.each([
@@ -8895,6 +9209,61 @@ describe('createOpenCodeServerRuntime', () => {
         state: { status: 'running' },
       };
     }
+
+    it('preserves a classified provider refusal when OpenCode exits during retry cleanup', async () => {
+      const client = createClientFixture();
+      const abortRequested = Promise.withResolvers<void>();
+      const abortResponse = Promise.withResolvers<void>();
+      vi.mocked(client.sessionAbort).mockImplementationOnce(async () => {
+        abortRequested.resolve();
+        return await abortResponse.promise;
+      });
+      const executionRunId = 'retry-exit-run';
+      let snapshot = managedServiceSnapshot();
+      const operations = await createStartedRuntime({
+        client, executionRunId, readManagedServiceSnapshot: () => snapshot,
+      });
+      await operations.handleProviderEvent({ type: 'server.connected', properties: {} });
+      const run = createOpenCodeExecutionRunConversation({
+        operations, executionRunId, disposeOperations: () => operations.resetOrDisposeRuntime(),
+      });
+      const events: AgentExecutionRunConversationEventV1[] = [];
+      run.watch(event => events.push(event));
+      let retry: Promise<unknown> | undefined;
+      try {
+        await expect(run.send({ inputIds: ['retry-input'], input: { text: 'Do the work' },
+          delivery: { kind: 'newTurn', turnId: 'retry-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+        const [message] = await client.sessionMessages({ sessionId: 'ses-1' });
+        const user = asRecord(message);
+        client.setMessages([{ ...user, info: { ...asRecord(user?.info), model: { providerID: 'openai', modelID: 'native-model' } } }]);
+        const resetAtMs = Date.now() + 210_000;
+        retry = operations.handleProviderEvent({ type: 'session.status', properties: {
+          sessionID: 'ses-1', status: { type: 'retry', attempt: 2, message: 'HTTP 429: Rate limit exceeded', next: resetAtMs },
+        } }).catch(error => error);
+        await Promise.race([abortRequested.promise, retry.then(() => {
+          throw new Error('OpenCode did not stop the native retry');
+        })]);
+        snapshot = managedServiceSnapshot({
+          state: 'unhealthy',
+          diagnostics: [{ code: 'plugin_managed_server_process_exited', severity: 'error' }],
+        });
+        await operations.observeManagedServiceSnapshot({ snapshot });
+        expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'runtime-ended')).toEqual([
+          expect.objectContaining({ kind: 'turn-failed', turnId: 'retry-turn', diagnostic: expect.objectContaining({
+            code: 'opencode_session_retry',
+            details: expect.objectContaining({ nativeProviderFailure: { providerId: 'openai' },
+              usageLimit: expect.objectContaining({ resetAtMs }) }),
+          }) }),
+          expect.objectContaining({ kind: 'runtime-ended', diagnostic: expect.objectContaining({
+            code: 'opencode_managed_server_unhealthy',
+          }) }),
+        ]);
+      } finally {
+        abortResponse.resolve();
+        await retry;
+        await run.dispose();
+      }
+    });
 
     it('fails the active turn exactly once when the managed service is lost with unreconciled tool work', async () => {
       const { ctx, harness, runtimeEvents } = createContextFixture();
@@ -9342,6 +9711,66 @@ describe('createOpenCodeServerRuntime', () => {
       expect(userTextEvents(runtimeEvents)).toHaveLength(0);
       expect(committedAssistantEvents(runtimeEvents)).toHaveLength(1);
     });
+
+    it.each(['required MCP', 'model selection'] as const)(
+      'mirrors an identical native turn after a pre-dispatch %s refusal and reopening',
+      async (refusal) => {
+        vi.useFakeTimers();
+        const dispatchedAt = 1_798_430_635_800;
+        vi.setSystemTime(dispatchedAt);
+        const { ctx: baseContext, harness, runtimeEvents } = createContextFixture();
+        const ctx = { ...baseContext, sessions: { ...baseContext.sessions, current: {
+          ...baseContext.sessions.current,
+          transcripts: {
+            reconcileSourceIdentities: async () => ({
+              committedSourceMessageIds: [],
+              hostAuthoredUserMessageIds: [],
+              coverage: { complete: true, unmappedUsers: 0, unmappedAgents: 0 },
+            }),
+            publishSessionEvent: async () => {},
+          },
+        } } };
+        const client = createClientFixture();
+        const prompt = 'Check the terminal configuration';
+        const runtime = await createStartedRuntime({
+          ctx, client, harness,
+          ...(refusal === 'required MCP' ? { mcpRegistration: Promise.resolve({
+            requiredHappier: { status: 'failed', error: new Error('MCP registration refused') },
+            registeredServers: [],
+          }) } : {}),
+        });
+        try {
+          beginTestHostTurn(runtime);
+          const send = runtime.sendTurnPrompt(prompt, refusal === 'model selection'
+            ? { modelId: 'missing/model' } : undefined);
+          await expect(send).rejects.toMatchObject(refusal === 'model selection'
+            ? { code: 'provider_model_not_found' } : { code: 'opencode_mcp_registration_failed' });
+          expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+        } finally {
+          await runtime.resetOrDisposeRuntime();
+        }
+
+        vi.setSystemTime(dispatchedAt + 1_000);
+        client.setMessages([
+          externalUserMessage('native-user', prompt, dispatchedAt + 500),
+          externalTerminalAssistantMessage('native-answer', 'Native answer', dispatchedAt + 1_000),
+        ]);
+        const reopened = await createStartedRuntime({
+          ctx, client, harness, openRequest: { kind: 'resume', providerSessionId: 'ses-1' },
+        });
+        try {
+          await reopened.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+          await reopened.handleProviderEvent({ payload: { type: 'server.connected', properties: {} } });
+          expect(userTextEvents(runtimeEvents)).toEqual([expect.objectContaining({ text: prompt })]);
+          expect(committedAssistantEvents(runtimeEvents)).toEqual([
+            expect.objectContaining({ body: expect.objectContaining({ message: 'Native answer' }) }),
+          ]);
+          expect(client.sessionPromptAsync).not.toHaveBeenCalled();
+        } finally {
+          await reopened.resetOrDisposeRuntime();
+        }
+      },
+    );
 
     it('mirrors settled TUI-authored user + assistant messages into the transcript when no Happier turn is active', async () => {
       const { ctx, harness, runtimeEvents } = createContextFixture();

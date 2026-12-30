@@ -76,6 +76,10 @@ describe('artifactBrowserModel', () => {
         expect(['design_work.v1', 'design_system.v1'].map(kind => classifyArtifactViewKind(artifact(kind, { kind, title: 'Pricing page refresh' }))))
             .toEqual(['design', 'designSystem']);
     });
+    it('names a web page as a page, one file or a folder with its pictures', () => {
+        expect(['text/html', 'application/vnd.happier.html-bundle+json'].map(mime => classifyArtifactViewKind(
+            artifact(mime, { kind: 'html', mime, title: 'Summer sale' })))).toEqual(['page', 'page']);
+    });
     it('opens a shared approval profile in its settings owner and keeps it out of generic documents', () => {
         const row = artifact('profile/id', { kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1, name: 'Deploy', title: 'Deploy' }, { access: 'view' });
         expect(resolveArtifactOpenRoute(row)).toBe('/settings/actions/profiles/profile%2Fid');
@@ -469,6 +473,13 @@ describe('artifactBrowserModel', () => {
             .toEqual({ kind: 'code', text: '{"name":"app"}', language: 'JSON' });
         for (const text of ['{placeholder} goes in the header', '[Link](https://example.test) to the plan'])
             expect(readArtifactPreview(artifact('prose', { title: 'Notes' }, { body: text }))).toEqual({ kind: 'markdown', text });
+    });
+
+    it('previews a saved .csv as a table, also from an excerpt that was cut inside a quote', () => {
+        const table = { kind: 'table', headers: ['Product', 'Price'], rows: [['Mug, tall', '€24.00']], alignments: ['default', 'right'] };
+        expect(readArtifactPreview(artifact('prices', { title: 'Prices', mime: 'text/csv' }, { body: 'Product,Price\n"Mug, tall",€24.00\n' }))).toEqual(table);
+        expect(readArtifactPreview(artifact('prices', { title: 'prices.csv', excerpt: 'Product;Price\n"Mug, tall";€24.00\n"Bow' })))
+            .toMatchObject({ kind: 'table', headers: table.headers, rows: [...table.rows, ['Bow']] });
     });
 
     it('recovers authored text from an excerpt the header clip cut inside its stored envelope', () => {

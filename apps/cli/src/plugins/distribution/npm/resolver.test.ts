@@ -48,8 +48,8 @@ describe('resolveNpmArtifactMetadata', () => {
   };
 
   it('selects first-party registry compatibility using the requested npm identity', async () => {
-    const projection = compatibilityProjection('1.0.0', undefined, [], 'happier.asciinema');
-    const packageName = '@happier-dev/plugins-asciinema';
+    const projection = compatibilityProjection('1.0.0', undefined, [], 'happier.database.duckdb');
+    const packageName = '@happier-dev/plugins-database-duckdb';
     const result = await resolveNpmArtifactMetadata({
       request: { ...base, packageName, selection: { ...base.selection, packageName }, selector: { kind: 'tag', value: 'latest' } },
       client: jsonClient({ name: packageName, 'dist-tags': { latest: '1.0.0' }, versions: {

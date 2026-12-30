@@ -44,6 +44,52 @@ describe('public Session portable declarative rendering', () => {
         expect(html).toContain('Content-Security-Policy');
         expect(html).not.toContain('unsafe-eval');
     });
+    it.each([
+        { counts: [24, 13, 3, 0], total: '40', unit: 1, marks: [24, 13, 3, 0] },
+        { counts: [2140, 312, 3, 0], total: '2,455', unit: 50, marks: [43, 7, 1, 0] },
+    ])('draws admitted counted groups with exact accessible counts and $unit per mark', ({ counts, total, unit, marks }) => {
+        const groups = [
+            { name: 'Ready', state: 'known', example: 'Unit tests' },
+            { name: 'Needs review', state: 'needsYou', example: 'Billing' },
+            { name: 'Follow-up', state: 'asks', example: 'Rollout' },
+            { name: 'Deferred', state: 'known', example: 'Backlog' },
+        ];
+        const authored = getActionSpec('session.board.item.upsert').inputSchema.parse({
+            ...externalTableVisual,
+            item: { ...externalTableVisual.item, source: { kind: 'declarative', document: { version: 1, root: {
+                kind: 'countedGroups', label: 'Work items', rows: [],
+                data: { kind: 'value', value: groups.map((group, index) => ({ ...group, count: counts[index] })) },
+                name: { path: ['name'], type: 'string' },
+                count: { path: ['count'], type: 'number' },
+                state: { path: ['state'], type: 'string' },
+                example: { path: ['example'], type: 'string' },
+            } } } },
+        });
+        if (authored.item.source.kind !== 'declarative') throw new Error('Expected the admitted counted groups document');
+        const mounted = mountThroughReactNativeWeb(createElement('div', null,
+            buildPublicSessionDeclarativeView(authored.item.source.document, createSurfaceContext().theme)));
+        try {
+            const list = mounted.container.querySelector('[role="list"]')!;
+            expect(list.getAttribute('aria-label')).toBe(`Work items, ${total} in all`);
+            const legend = list.querySelector('[data-testid="plugin-declarative-countedGroups-total"]');
+            expect(legend?.textContent).toBe(unit === 1 ? `${total} in all` : `${total} in all · each mark is ${unit}`);
+            const rows = [...list.querySelectorAll('[role="listitem"]')];
+            expect(rows.map(row => row.getAttribute('aria-label'))).toEqual([
+                `Ready, ${counts[0].toLocaleString('en-US')}, I know this, Unit tests`,
+                `Needs review, ${counts[1]}, I need you here, Billing`,
+                'Follow-up, 3, I’ll ask you, Rollout',
+                'Deferred, 0, I know this, Backlog',
+            ]);
+            // The SVG packs the marks into one path. Each closed subpath draws one mark.
+            expect(rows.map(row => {
+                const drawing = row.querySelector('svg');
+                if (!drawing) return 0;
+                expect(drawing.getAttribute('aria-hidden')).toBe('true');
+                return [...drawing.querySelectorAll('path')]
+                    .reduce((count, path) => count + (path.getAttribute('d')?.match(/z/giu)?.length ?? 0), 0);
+            })).toEqual(marks);
+        } finally { mounted.unmount(); }
+    });
     it('renders the authored multi-series chart after snapshot projection while excluding undisplayed data', () => {
         const authored = getActionSpec('session.board.item.upsert').inputSchema.parse({ ...externalChartVisual,
             item: { ...externalChartVisual.item, source: { kind: 'declarative', document: {
@@ -81,6 +127,21 @@ describe('public Session portable declarative rendering', () => {
             expect(rows[2]).toEqual(expect.stringContaining('North: 3'));
             expect(rows[2]).toEqual(expect.stringContaining('South: —'));
             expect(mounted.container.textContent).not.toContain('undisplayed-secret');
+        } finally { mounted.unmount(); }
+    });
+    it('writes its plain words in the face of the page around it, not the browser\'s own', () => {
+        const { theme } = createSurfaceContext();
+        const root = PluginDeclarativeNodeV2Schema.parse({ kind: 'stack', children: [
+            { kind: 'text', text: 'Source: Database query' }, { kind: 'status', label: 'Data as of', value: 'noon' },
+        ] });
+        const mounted = mountThroughReactNativeWeb(createElement('div', null, buildPublicSessionDeclarativeView({ version: 1, root },
+            { ...theme, typography: { ...theme.typography, body: { ...theme.typography.body, fontFamily: 'PageFace' } } })));
+        try {
+            const faces = ['Source: Database query', 'Data as of', 'noon'].map(words => {
+                const element = [...mounted.container.querySelectorAll('*')].filter(node => node.textContent === words).at(-1)!;
+                return getComputedStyle(element).fontFamily;
+            });
+            expect(faces).toEqual(['PageFace', 'PageFace', 'PageFace']);
         } finally { mounted.unmount(); }
     });
     it('gives each child of a vertical stack the full width and lets only a horizontal stack wrap', () => {

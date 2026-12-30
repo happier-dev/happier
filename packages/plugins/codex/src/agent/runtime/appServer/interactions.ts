@@ -129,6 +129,7 @@ type CodexQuestion = Readonly<{
   prompt: string;
   options: readonly Readonly<{ value: string; label: string; description?: string }>[];
   allowCustom: boolean;
+  isSecret?: true;
   required: boolean;
   multiple: boolean;
 }>;
@@ -165,6 +166,7 @@ function toPluginQuestion(question: CodexQuestion): InteractionTransientAuthorQu
       id: question.id,
       prompt: question.prompt,
       type: 'text',
+      ...(question.isSecret ? { isSecret: true } : {}),
       required: question.required,
     };
   }
@@ -182,6 +184,7 @@ function toPluginQuestion(question: CodexQuestion): InteractionTransientAuthorQu
     type: question.multiple ? 'multipleChoice' : 'singleChoice',
     required: question.required,
     choices,
+    ...(question.isSecret ? { isSecret: true } : {}),
     ...(question.allowCustom ? { allowCustom: true } : {}),
   };
 }
@@ -214,6 +217,7 @@ function normalizeToolQuestions(value: unknown): CodexQuestion[] {
       prompt,
       options: readChoiceOptions(record?.options),
       allowCustom: record?.isOther === true,
+      ...(record?.isSecret === true ? { isSecret: true } : {}),
       required: true,
       multiple: false,
     });
@@ -512,7 +516,8 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
     'item/tool/requestUserInput',
     async (raw, signal) => {
       if (!matchesOwnThread(raw)) return { answers: {} };
-      if (isCodexApprovalRequestUserInput(raw.questions)) {
+      const questions = normalizeToolQuestions(raw.questions);
+      if (!questions.some(question => question.isSecret) && isCodexApprovalRequestUserInput(raw.questions)) {
         const itemKey = toolItemKey(raw, readString(raw.itemId));
         const subject = itemKey ? approvalSubjectsByItem.get(itemKey) : undefined;
         const replyForOutcome = (outcome: CodexApprovalOutcome) => {
@@ -533,7 +538,6 @@ export function registerCodexAppServerInteractionHandlers(params: Readonly<{
         }, signal);
         return replyForOutcome(approvalOutcome(result));
       }
-      const questions = normalizeToolQuestions(raw.questions);
       const answers = await askQuestions(params.ui, questions, signal);
       if (!answers) return { answers: {} };
       return {

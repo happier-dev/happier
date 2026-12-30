@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
 import type { AgentExecutionRunConversationEventV1, AgentExecutionRunRuntimeContextV1, AgentSessionModelsSnapshot, AgentSessionModelsSource, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionModesSnapshot, AgentSessionModesSource } from '@happier-dev/plugin-sdk/agents/runtime';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceSnapshot } from '@happier-dev/plugin-sdk/managed-services';
 
 import { createOpenCodeServerRuntimeAssembly } from './assembly.js';
@@ -1415,6 +1416,25 @@ describe('OpenCode server managed-service assembly', () => {
     } finally {
       await assembly.dispose();
     }
+  });
+
+  it('opens the Session on a second server when the first ended before it was ready', async () => {
+    const onFirstDispose = vi.fn();
+    const ctx = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49195' });
+    vi.mocked(ctx.managedServices.supervise).mockResolvedValueOnce(managedServiceHandle({
+      baseUrl: 'http://127.0.0.1:49194', onDispose: onFirstDispose,
+      waitError: new PluginError({ code: 'plugin_managed_service_establishment_failed', message: 'Managed service establishment failed',
+        details: { establishmentFailure: { cause: 'process_exited', exitCode: 1 } } }),
+    }));
+
+    const assembly = await createOpenCodeServerRuntimeAssembly({
+      ctx, directory: '/repo', happierSessionId: 'happy-session-second-start', endpoint: { mode: 'managed-spawn' },
+      request: { kind: 'create', sessionId: 'happy-session-second-start', cwd: '/repo' },
+    });
+    await assembly.dispose();
+
+    expect(onFirstDispose).toHaveBeenCalledOnce();
+    expect(ctx.managedServices.supervise).toHaveBeenCalledTimes(2);
   });
 
   it('releases an acquired managed server when startup health does not settle', async () => {

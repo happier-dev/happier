@@ -7,10 +7,10 @@ import { installTimerCensus, renderHook, standardCleanup } from '@/dev/testkit';
 import { createRegistryPluginCatalogFixture, createRegistryNpmPackageFixture } from '@/dev/testkit/fixtures/registryPluginCatalog';
 import { installPromptRegistriesCommonModuleMocks } from '@/components/settings/prompts/registries/promptRegistriesScreenTestHelpers';
 
-const discoveryRoute = vi.hoisted(() => ({ pathname: '/', reset: undefined as (() => void) | undefined }));
+const discoveryRoute = vi.hoisted(() => ({ pathname: '/', params: {} as Record<string, string>, reset: undefined as (() => void) | undefined }));
 installPromptRegistriesCommonModuleMocks({ storage: original => original(), router: async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    const router = createExpoRouterMock({ pathname: () => discoveryRoute.pathname });
+    const router = createExpoRouterMock({ pathname: () => discoveryRoute.pathname, params: () => discoveryRoute.params });
     discoveryRoute.reset = router.resetParams;
     return router.module;
 }, modal: async () =>
@@ -27,6 +27,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { renderSettingsView } = await import('@/dev/testkit/harness/settingsViewHarness');
 const { PluginSettingsHomeScreen } = await import('./PluginSettingsHomeScreen');
 const { PluginListingScreen } = await import('./listing/PluginListingScreen');
+const { PluginDetailScreen } = await import('./detail/PluginDetailScreen');
 const { PluginAddModal } = await import('./add/openPluginAddModal');
 const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
 function renderAddDialog(params: React.ComponentProps<typeof PluginAddModal>['params']) {
@@ -370,7 +371,7 @@ async function setup(suffix: string, options: Parameters<typeof setupCatalog>[1]
         const state = hook.getCurrent();
         console.error('Registry discovery boundary:', JSON.stringify({ requests, homeRequests: fixture.requests,
             sourceId: state.selectedDiscoverSourceId, entries: state.discoverEntries.map(entry => ({ id: entry.id, version: entry.version })),
-            loading: state.loadingDiscover, loadingMore: state.loadingMoreDiscover, nextCursor: state.discoverNextCursor, error: state.discoverError }));
+            loading: state.loadingDiscover, loadingMore: state.loadingMoreDiscover, hasNextPage: state.discoverHasNextPage, error: state.discoverError }));
     });
     await waitForHomeGovernance(() => expect(hook.getCurrent().canRefreshDiscover).toBe(true));
     return { ...catalog, hook };
@@ -475,7 +476,7 @@ it('pages Community npm through the real format reader and clears its continuati
     await act(async () => { hook.getCurrent().setActiveView('discover'); hook.getCurrent().setSelectedDiscoverSourceId(COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries, 'Community npm first page').toHaveLength(1));
     expect(hook.getCurrent().discoverEntries[0]).toMatchObject({ id: 'sample.one', version: '1.0.0', sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 });
-    expect(hook.getCurrent().discoverNextCursor).not.toBeNull();
+    expect(hook.getCurrent().discoverHasNextPage).toBe(true);
     await act(async () => { hook.getCurrent().loadMoreDiscover(); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries, 'Community npm continuation').toHaveLength(2));
     expect(hook.getCurrent().discoverEntries.map(entry => entry.id)).toEqual(['sample.one', 'sample.two']);
@@ -483,7 +484,103 @@ it('pages Community npm through the real format reader and clears its continuati
     await act(async () => { hook.getCurrent().setDiscoverSearchText('absent'); });
     await act(async () => { hook.getCurrent().refreshDiscover(); });
     await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries).toEqual([]));
-    expect(hook.getCurrent().discoverNextCursor).toBeNull();
+    expect(hook.getCurrent().discoverHasNextPage).toBe(false);
+});
+
+it('retries only the failed source continuation and hides More when no healthy page remains', async () => {
+    const npm = npmBoundary();
+    let fail = true;
+    const { sourceId, sourceUrl, requests } = await setup('npm-continuation-retry', {
+        handleExternalRequest: async url => {
+            if (fail && new URL(url).searchParams.get('from') === '1') return new Response(null, { status: 503 });
+            return npm(url);
+        },
+    });
+    const screen = await renderSettingsView(<AppPaneProvider><PluginSettingsHomeScreen /></AppPaneProvider>);
+    const more = 'settings.plugins.marketplace.loadMore';
+    const retry = 'settings.plugins.marketplace.discover.sources.retry';
+    const entry = (pluginId: string) => `settings.plugins.marketplace.entry.${COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1}.${pluginId}`;
+    await screen.pressByTestIdAsync('settings.plugins.management.view:discover');
+    await waitForHomeGovernance(() => {
+        expect(screen.findByTestId(`settings.plugins.marketplace.entry.${sourceId}.sample.plugin`)).not.toBeNull();
+        expect(screen.findByTestId(entry('sample.one'))).not.toBeNull();
+        expect(screen.findByTestId(more)).not.toBeNull();
+    });
+
+    await screen.pressByTestIdAsync(more);
+    await waitForHomeGovernance(() => expect(screen.findByTestId(retry)).not.toBeNull());
+    expect.soft(screen.findByTestId(more)).toBeNull();
+
+    fail = false;
+    requests.length = 0;
+    await screen.pressByTestIdAsync(retry);
+    await waitForHomeGovernance(() => {
+        expect(requests.filter(url => new URL(url).pathname === '/-/v1/search')
+            .map(url => new URL(url).searchParams.get('from'))).toEqual(['1']);
+        expect(screen.findByTestId(entry('sample.two'))).not.toBeNull();
+    });
+    expect(requests).not.toContain(sourceUrl);
+    expect(screen.findByTestId(entry('sample.one'))).not.toBeNull();
+});
+
+it('reports a Home connection failure retrying a continuation and recovers at its cursor', async () => {
+    const npm = npmBoundary();
+    let failSource = true;
+    const { hook, fixture, requests } = await setup('npm-continuation-home-retry', {
+        handleExternalRequest: async url => {
+            if (failSource && new URL(url).searchParams.get('from') === '1') return new Response(null, { status: 503 });
+            return npm(url);
+        },
+    });
+    const npmSourceId = COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1;
+    await browse(hook);
+    await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries).toContainEqual(
+        expect.objectContaining({ id: 'sample.one', sourceId: npmSourceId }),
+    ));
+    await act(async () => hook.getCurrent().loadMoreDiscover());
+    await waitForHomeGovernance(() => expect(hook.getCurrent().resolveDiscoverRetry(npmSourceId)).toBeDefined());
+
+    const { pushRuntimeFetchOverlay } = await import('@/utils/system/runtimeFetch');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { readHeldAccountSettings } = await import('@/sync/domains/settings/actionsSettings');
+    const settingsScope = storage.getState().settingsScope!;
+    const home = new URL(fixture.home.serverUrl).origin;
+    let settingsReadFailed = false;
+    const disconnectHome = pushRuntimeFetchOverlay(next => async (input, init) => {
+        const url = new URL(String(input));
+        if (url.origin === home && url.pathname === '/v2/account/settings') {
+            settingsReadFailed = true;
+            throw new TypeError('Failed to fetch');
+        }
+        return next(input, init);
+    });
+    try {
+        await act(async () => {
+            const retry = hook.getCurrent().resolveDiscoverRetry(npmSourceId)!;
+            storage.setState({ settingsScope: null });
+            try {
+                // An uncached policy read must reach Home during admission.
+                expect(readHeldAccountSettings(settingsScope)).toBeNull();
+                await Promise.allSettled([retry()]);
+            } finally {
+                storage.setState({ settingsScope });
+            }
+        });
+        expect(settingsReadFailed).toBe(true);
+        expect(hook.getCurrent().discoverError).toBeTruthy();
+        expect(hook.getCurrent().discoverEntries).toContainEqual(expect.objectContaining({ id: 'sample.one' }));
+        expect(hook.getCurrent().resolveDiscoverRetry(npmSourceId)).toBeDefined();
+    } finally {
+        disconnectHome();
+    }
+
+    failSource = false;
+    requests.length = 0;
+    await act(async () => { await hook.getCurrent().resolveDiscoverRetry(npmSourceId)!(); });
+    expect(hook.getCurrent().discoverError).toBeNull();
+    expect(hook.getCurrent().discoverEntries).toContainEqual(expect.objectContaining({ id: 'sample.two' }));
+    expect(requests.filter(url => new URL(url).pathname === '/-/v1/search')
+        .map(url => new URL(url).searchParams.get('from'))).toEqual(['1']);
 });
 
 it('settles the latest selected source while an earlier catalog response is still pending', async () => {
@@ -609,6 +706,26 @@ it.each(['catalog', 'npm'] as const)('retries the selected Browse listing after 
     ]);
     expect(reads.filter(read => read.action === 'registries.items.list')).toHaveLength(listsBeforeOpen);
     expect(screen.findByTestId(row)).not.toBeNull();
+    await screen.unmount();
+});
+
+it.each([true, false])('opens the missing DuckDB management link with a Store listing or recovery (listed=%s)', async listed => {
+    const pluginId = 'happier.database.duckdb';
+    const { fixture } = await setupCatalog(`duckdb-detail-${listed}`, {
+        curatedEntries: listed ? [{ pluginId, title: 'DuckDB', review: 'approved' }] : [],
+    });
+    discoveryRoute.params = { name: 'DuckDB' };
+    onTestFinished(() => { discoveryRoute.params = {}; });
+    const screen = await renderSettingsView(<AppPaneProvider><PluginDetailScreen pluginId={pluginId} /></AppPaneProvider>);
+    const recovery = 'settings.plugins.detail.readOnlySnapshot';
+    if (listed) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('settings.plugins.listing.install')).not.toBeNull());
+    } else {
+        await waitForHomeGovernance(() => expect(screen.findByTestId(recovery)).not.toBeNull());
+        expect(screen.findByTestId('settings.plugins.listing.install')).toBeNull();
+    }
+    expect(screen.getTextContent()).toContain('DuckDB');
+    expect(fixture.mutations).toEqual([]);
     await screen.unmount();
 });
 
@@ -765,4 +882,32 @@ it('previews a Git link before Review and installs only from Review (Add from Gi
     await screen.pressByTestIdAsync('plugins.add.git.review');
     expect(review).toHaveBeenCalledExactlyOnceWith(expect.any(Function));
     await screen.unmount();
+});
+
+it('sends a withdrawn listing back to Browse', async () => {
+    const { sourceId } = await setupCatalog('browse-detail-withdrawn-source');
+    discoveryRoute.pathname = '/plugins';
+    const restoreWindow = vi.spyOn((await import('react-native')).Dimensions, 'get')
+        .mockReturnValue({ width: 1440, height: 900, scale: 2, fontScale: 1 });
+    onTestFinished(() => {
+        discoveryRoute.pathname = '/';
+        discoveryRoute.reset?.();
+        restoreWindow.mockRestore();
+    });
+    const row = `settings.plugins.marketplace.entry.${sourceId}.sample.plugin`;
+    const screen = await renderSettingsView(<AppPaneProvider><PluginSettingsHomeScreen /></AppPaneProvider>);
+    const { useRegistrySourceMutations } = await import('@/registries/useRegistrySourceMutations');
+    const mutation = await renderHook(() => useRegistrySourceMutations());
+    await screen.pressByTestIdAsync('settings.plugins.management.view:discover');
+    await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+    await screen.pressByTestIdAsync(row);
+    await waitForHomeGovernance(() => expect(screen.findAll(node => node.props.testID === 'settings.plugins.listing.header'
+        && node.props.title === 'Sample Plugin').length).toBeGreaterThan(0));
+    await waitForHomeGovernance(() => expect(mutation.getCurrent().ready).toBe(true));
+    await act(async () => { await mutation.getCurrent().update({ sourceId, enabled: false }); });
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const missing = () => screen.findAll(node => node.type === SurfaceStateCard
+        && node.props.testID === 'settings.plugins.listing.missing')[0];
+    await waitForHomeGovernance(() => expect(missing()).not.toBeNull());
+    expect(missing()?.props.action?.label).toBe('settingsPlugins.catalog.browse');
 });

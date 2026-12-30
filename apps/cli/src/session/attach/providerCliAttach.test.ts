@@ -3,6 +3,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { readAgentLaunchFrame } from '@/daemon/agentIsolation/agentLaunchFrame';
+import { prepareSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalTransport';
+import { authorizeResolvedProjectExecLaunchForHost } from '@/plugins/runtime/invocation/services/exec';
+import { withTempDir } from '@/testkit/fs/tempDir';
 
 import { createManagedServiceDurabilityOwner } from '@/plugins/runtime/invocation/services/managedServiceDurability';
 import { createDaemonManagedServiceEndpointReadOwner } from '@/plugins/runtime/invocation/services/daemonManagedServiceEndpointReadOwner';
@@ -29,6 +34,67 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 });
 
 describe('createProviderCliAttachSurface', () => {
+    it.skipIf(process.platform !== 'linux')('delivers the declared Session directory through Separate users launch authority', async () => {
+        await withTempDir('happier-attach-isolated-', async cwd => {
+            const agentUid = process.getuid!();
+            const transport = await prepareSessionMcpLocalTransport({ agentUid });
+            const controller = new AbortController();
+            const folderKey = 'VENDOR_AGENT_DIR';
+            const folder = join(cwd, 'configured agent directory');
+            const fixture = createTerminalLauncherFixture();
+            fixture.child.once('message', () => setImmediate(() => fixture.child.emit('exit', 0, null)));
+            const surface = createProviderCliAttachSurface({
+                agentId: 'opencode',
+                resolveTarget: () => ({ ok: true, value: {} }),
+                createArgs: () => ['attach'],
+                resolveLaunchSpec: () => ({ command: '/managed/agent', args: [] }),
+                nonSecretLaunchEnvironmentKeys: [folderKey],
+                env: { [folderKey]: join(cwd, 'attach-default') },
+                spawnProcess: fixture.spawnProcess,
+            });
+            let nativeEnvironment: Readonly<Record<string, string>> | undefined;
+            try {
+                const result = await surface.attachManaged({
+                    sessionId: 'member-session', metadata: {}, workingDirectory: cwd,
+                    readSessionLaunchEnvironment: keys => Object.fromEntries(
+                        keys.filter(key => key === folderKey).map(key => [key, folder]),
+                    ),
+                    async onAttached() {},
+                    nativeLaunchAuthority: {
+                        signal: controller.signal,
+                        async admit() {},
+                        async resolveSystemTool() { throw new Error('Already resolved'); },
+                        async authorize(launch) {
+                            if (!launch.cwd) throw new Error('Expected the Session workspace');
+                            const authorized = await authorizeResolvedProjectExecLaunchForHost({
+                                launch: { ...launch, cwd: launch.cwd },
+                                signal: controller.signal, assertCurrent() {}, agentNativeLaunch: true,
+                                // Supply the OS observation and decode the real launch frame without starting sudo.
+                                agentIsolation: { read: () => ({
+                                    enabled: true,
+                                    status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },
+                                    workspaceRoots: [cwd],
+                                    localTransport: { agentUid },
+                                    launch: { managedHappierBinaryPath: '/opt/happier/cli/current/happier',
+                                        runtimeHome: join(cwd, 'runtime'), selectedEnvironmentKeys: [], selectedMaterials: [],
+                                        sessionMcpContext: transport.localContext },
+                                }) },
+                            });
+                            if (!authorized.stdinPreamble) throw new Error('Expected a Separate users launch frame');
+                            const frame = await readAgentLaunchFrame(Readable.from([authorized.stdinPreamble], { objectMode: false }));
+                            nativeEnvironment = frame.environment;
+                            return authorized;
+                        },
+                    },
+                });
+                expect(result).toMatchObject({ ok: true });
+                expect(nativeEnvironment).toHaveProperty(folderKey, folder);
+            } finally {
+                controller.abort();
+                await transport.retire();
+            }
+        });
+    });
     it.each(['session', 'explicit'] as const)('keeps hosted Session environments isolated in %s attach probes and native launches', async (environmentSource) => {
         vi.stubEnv('ATTACH_SCOPE_MARKER', 'host-process');
         try {
@@ -155,7 +221,7 @@ describe('createProviderCliAttachSurface', () => {
             }),
             resolveLaunchSpec: () => ({ source: 'managed', resolvedPath: '/fixture/opencode', command: '/fixture/opencode', args: [] }),
             env: { OPENCODE_SERVER_PASSWORD: 'ambient-wrong', OPENCODE_PASSWORD: 'ambient-wrong' },
-            fetchFn,
+            fetchFn: fetchFn as unknown as typeof fetch,
             spawnProcess,
         });
         const metadata = {

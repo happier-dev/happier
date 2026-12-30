@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { registrySourceSupportsKindV1 } from '@happier-dev/protocol/registries';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import { listAppRegistrySources } from '@/registries/appRegistrySources';
 import * as actionFrontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -62,7 +64,7 @@ function footerActions(footer: unknown) {
 
 describe('New app registry gallery', () => {
   it('renders safely and cannot advance without an available starter selection', async () => {
-    // A fresh client without a registry supplier has no bundled synchronous fallback.
+    // Catalog availability alone does not choose a starter.
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
     // Continue waits for a choice; the other ways in (Already built, the catalog) keep it on the dialog.
     expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(true);
@@ -102,10 +104,18 @@ describe('the start subtitle and footer (lab f-b1)', () => {
   });
 });
 
-async function starterHome(serverUrl: string, catalogResponse?: Promise<Response>, onRead?: () => void, settings?: object) {
+const BUNDLED_STARTER_SOURCE_ID = 'happier.deployment.templates/starters';
+
+async function starterHome(serverUrl: string, options: {
+  catalogResponse?: Promise<Response>;
+  onRead?: () => void;
+  settings?: object;
+  disabledSourceIds?: string[];
+} = {}) {
+  const { catalogResponse, onRead, settings, disabledSourceIds = [] } = options;
   const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
   return createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
-    key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
+    key: 'registry-sources', value: { v: 2, disabledSourceIds, sources: [{
       id: 'starter-catalog', title: 'Project starters', format: 'happier-catalog', kinds: ['starter'],
       url: serverUrl + '/starters.json', enabled: true, addedAt: 0,
     }] },
@@ -120,7 +130,7 @@ async function starterHome(serverUrl: string, catalogResponse?: Promise<Response
 it('opens Deploy an app with one registry-sources read and no Prompt Library catalog activation', async () => {
   const { PROMPT_LIBRARY_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
   const projectCatalog = vi.fn();
-  const fixture = await starterHome('https://new-app-registry-source-demand.test', undefined, projectCatalog);
+  const fixture = await starterHome('https://new-app-registry-source-demand.test', { onRead: projectCatalog });
   const start = fixture.requests.length;
   const screen = await renderScreen(<NewAppScreen onClose={() => {}} starter={{ itemId: 'static-website' }} />);
   try {
@@ -143,7 +153,7 @@ it('opens Deploy an app with one registry-sources read and no Prompt Library cat
 
 it('reads starters only when the gallery opens and keeps the deep-linked starter for configuration', async () => {
   const reads = vi.fn();
-  const fixture = await starterHome('https://new-app-starter-demand.test', undefined, reads);
+  const fixture = await starterHome('https://new-app-starter-demand.test', { onRead: reads });
   const screen = await renderScreen(<NewAppScreen onClose={() => {}} startOn="describe" starter={{ itemId: 'static-website' }} />);
   try {
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.auto.description')).not.toBeNull());
@@ -166,11 +176,11 @@ it('reads starters only when the gallery opens and keeps the deep-linked starter
   }
 });
 
-it('names the failed app catalog without saying visible catalog apps are hidden', async () => {
+it.each([true, false])('names the failed app catalog without claiming the rest is here (another catalog answers: %s)', async anotherAnswers => {
   const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
   const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
   const { t } = await import('@/text');
-  const serverUrl = 'https://new-app-app-catalog-failure.test';
+  const serverUrl = `https://new-app-app-catalog-failure-${anotherAnswers}.test`;
   const readyUrl = serverUrl + '/ready.json';
   const failedUrl = serverUrl + '/failed.json';
   const readySource = deriveMarketplaceSourceId(readyUrl);
@@ -185,7 +195,7 @@ it('names the failed app catalog without saying visible catalog apps are hidden'
     key: 'registry-sources', value: { v: 2,
       disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
       sources: [
-        { id: readySource, url: readyUrl, title: 'Public catalog', format: 'happier-catalog', kinds: ['app'], enabled: true, addedAt: 1 },
+        { id: readySource, url: readyUrl, title: 'Public catalog', format: 'happier-catalog', kinds: ['app'], enabled: anotherAnswers, addedAt: 1 },
         { id: failedSource, url: failedUrl, title: failedTitle, format: 'happier-catalog', kinds: ['app'], enabled: true, addedAt: 1 },
       ],
     },
@@ -195,13 +205,13 @@ it('names the failed app catalog without saying visible catalog apps are hidden'
     try {
       await waitForHomeGovernance(() => {
         expect(failed).toHaveBeenCalled();
-        expect(screen.getTextContent()).toContain('Workshop Web');
+        if (anotherAnswers) expect(screen.getTextContent()).toContain('Workshop Web');
         expect(screen.findByTestId('newApp.appCatalogFailure:' + failedSource)).not.toBeNull();
       });
       const text = screen.getTextContent();
       expect(text).not.toContain(t('capabilities.store.sourcesHidden', { count: 1 }));
       expect(text).toContain(t('promptLibrary.registriesStatus.unreachableSource', { source: failedTitle }));
-      expect(sourceReads).toHaveBeenCalledTimes(1);
+      expect(sourceReads).toHaveBeenCalledTimes(anotherAnswers ? 1 : 0);
     } finally { await screen.unmount(); }
   } finally {
     await standardCleanup();
@@ -231,6 +241,45 @@ it('leads the catalog tiles with the app that is called what was searched for', 
       await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.catalog.backup')).not.toBeNull());
       await act(async () => { screen.changeTextByTestId('newApp.code.address', 'postgresql'); });
       await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.catalog.postgresql')).not.toBeNull());
+    } finally { await screen.unmount(); }
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('leads the catalog tiles with the app whose repository was pasted, and keeps them for a repository no app has', async () => {
+  const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
+  const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+  const serverUrl = 'https://new-app-pasted-catalog-repository.test';
+  const sourceUrl = serverUrl + '/apps.json';
+  const app = (itemId: string, title: string) => ({ itemId, app: {
+    schemaVersion: 1, title, compose: { document: 'services:\n  app:\n    image: nginx:1\n', profiles: [], services: ['app'] },
+    variables: [], generatedSecrets: [], domains: [], volumes: [],
+  } });
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
+    key: 'registry-sources', value: { v: 2, disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
+      sources: [{ id: deriveMarketplaceSourceId(sourceUrl), url: sourceUrl, title: 'Public catalog', format: 'happier-catalog',
+        kinds: ['app'], enabled: true, addedAt: 1 }] },
+  }, 'updated', { handleRequest: async path => path === '/apps.json' ? Response.json({ schemaVersion: 1, apps: [
+    app('9router', '9router'), app('activepieces', 'Activepieces'), app('linkding', 'Linkding'),
+  ] }) : null });
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    const tiles = () => ['9router', 'activepieces', 'linkding'].filter(id => screen.findByTestId(`newApp.catalog.${id}`) !== null);
+    const paste = (address: string) => act(async () => { screen.changeTextByTestId('newApp.code.address', address); });
+    try {
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'activepieces']));
+      await paste('https://github.com/sissbruecker/linkding');
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'linkding']));
+      const text = screen.getTextContent();
+      expect(text.indexOf('Linkding')).toBeLessThan(text.indexOf('9router'));
+      await paste('https://github.com/acme/ops-tools');
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'activepieces']));
+      await paste('sissbruecker/linkding');
+      await waitForHomeGovernance(() => expect(tiles()).toEqual(['9router', 'linkding']));
+      const shortAddressText = screen.getTextContent();
+      expect(shortAddressText.indexOf('Linkding')).toBeLessThan(shortAddressText.indexOf('9router'));
     } finally { await screen.unmount(); }
   } finally {
     await standardCleanup();
@@ -381,11 +430,19 @@ it('keeps the selected starter and writing while adding a Machine, including can
 it('shows the catalog loading state until its first registry response arrives', async () => {
   let releaseCatalog: (response: Response) => void = () => {};
   const catalogResponse = new Promise<Response>(resolve => { releaseCatalog = resolve; });
-  const fixture = await starterHome('https://new-app-starter-loading.test', catalogResponse);
+  const readCatalog = vi.fn();
+  const fixture = await starterHome('https://new-app-starter-loading.test', {
+    catalogResponse, onRead: readCatalog, disabledSourceIds: [BUNDLED_STARTER_SOURCE_ID],
+  });
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
     await searchStarters(screen, 'static');
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.loading')).toBeTruthy());
+    await waitForHomeGovernance(() => {
+      expect(readCatalog).toHaveBeenCalled();
+      expect(screen.findByTestId('newApp.loading')).toBeTruthy();
+    });
+    expect(screen.findByTestId('newApp.starter:static-website')).toBeNull();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
     const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
     await act(async () => releaseCatalog(Response.json(catalog)));
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
@@ -399,14 +456,21 @@ it('shows the catalog loading state until its first registry response arrives', 
 
 it('searches starters with the same field as Your code (lab f1src: one search)', async () => {
   const fixture = await starterHome('https://new-app-starter-search.test');
-  const reads: Array<{ kind: unknown; query: unknown }> = [];
+  const record = fixture.read().record;
+  if (record.key !== 'registry-sources') throw new Error('Expected the registry sources row');
+  const sources = listAppRegistrySources({ record: record.value, pluginSources: [] });
+  const expectedReads = (['starter', 'app'] as const).flatMap(kind => sources
+    .filter(source => source.enabled && registrySourceSupportsKindV1(source, kind))
+    .map(source => ({ kind, query: 'expo', sourceIds: [source.id] })));
+  const reads: Array<{ kind: unknown; query: unknown; sourceIds: unknown }> = [];
   const create = actionFrontDoor.createFrontDoorActionExecute;
   const observer = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
     const execute = create(...args);
     return Object.assign((...invocation: Parameters<typeof execute>) => {
       const [action, input] = invocation;
-      if (action === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && input && typeof input === 'object' && 'kind' in input && 'query' in input) {
-        reads.push({ kind: input.kind, query: input.query });
+      if (action === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && input && typeof input === 'object'
+        && 'kind' in input && 'query' in input) {
+        reads.push({ kind: input.kind, query: input.query, sourceIds: 'sourceIds' in input ? input.sourceIds : undefined });
       }
       return execute(...invocation);
     }, { prepare: execute.prepare, confirmed: execute.confirmed });
@@ -426,12 +490,12 @@ it('searches starters with the same field as Your code (lab f1src: one search)',
       expect(reads.filter(read => read.query)).toEqual([]);
       await act(async () => { await vi.advanceTimersByTimeAsync(200); });
     } finally { vi.useRealTimers(); }
-    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeNull());
-    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy();
-    expect(reads.filter(read => read.query)).toEqual(expect.arrayContaining([
-      { kind: 'starter', query: 'expo' }, { kind: 'app', query: 'expo' },
-    ]));
-    expect(reads.filter(read => read.query)).toHaveLength(2);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy());
+    expect(screen.findByTestId('newApp.starter:static-website')).toBeNull();
+    // Independent source reads may settle in any order. Each source gets just the final term.
+    const searchReads = reads.filter(read => read.query);
+    expect(searchReads).toEqual(expect.arrayContaining(expectedReads));
+    expect(searchReads).toHaveLength(expectedReads.length);
   } finally {
     observer.mockRestore();
     await standardCleanup();
@@ -459,11 +523,29 @@ it('reads a pasted repository link as a link, never as a starter search', async 
   }
 });
 
-it('says starters come from an online Machine when none is online, and an empty Store only when one is (AUTO-LIVE F2)', async () => {
+it('lets a fresh Home with no Machine browse and select bundled starters', async () => {
+  const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-app-bundled-starters.test', {
+    key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] },
+  }, 'updated');
+  try {
+    const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
+    await searchStarters(screen, 'static');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy());
+    expect(screen.findByTestId('newApp.allStarters')).toBeTruthy();
+    expect(screen.findByTestId('newApp.needsMachine')).toBeNull();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
+    await screen.pressByTestIdAsync('newApp.starter:static-website');
+    expect(screen.findByTestId('newApp.continue')?.props.disabled).toBe(false);
+  } finally {
+    await standardCleanup();
+    await fixture.dispose();
+  }
+});
+
+it('shows an empty starter catalog when no sources are enabled, regardless of Machine presence', async () => {
   for (const online of [false, true]) {
-    // No starter source answers yet: nothing supplies the starters package on this fresh Home.
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(`https://new-app-starters-${online ? 'online' : 'none'}.test`, {
-      key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } }, 'updated');
+      key: 'registry-sources', value: { v: 2, disabledSourceIds: [BUNDLED_STARTER_SOURCE_ID], sources: [] } }, 'updated');
     try {
       if (online) {
         const { storage } = await import('@/sync/domains/state/storageStore');
@@ -474,12 +556,10 @@ it('says starters come from an online Machine when none is online, and an empty 
         await publishMachineInventoryForTest(scope, [createMachineFixture({ activeAt: Date.now() })]);
       }
       const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
-      const settled = online ? 'newApp.startersEmpty' : 'newApp.needsMachine';
-      await waitForHomeGovernance(() => expect(screen.findByTestId(settled)).toBeTruthy());
-      expect(screen.findByTestId(online ? 'newApp.needsMachine' : 'newApp.startersEmpty')).toBeNull();
-      // All starters would leave the step for an empty Store page: with nothing to browse it is not offered, and the
-      // line above says why (DESIGN-ACCEPT-OWNED-1202 §1).
+      await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.startersEmpty')).toBeTruthy());
+      expect(screen.findByTestId('newApp.needsMachine')).toBeNull();
       expect(screen.findByTestId('newApp.allStarters')).toBeNull();
+      expect(screen.findByTestId('newApp.describeApp')).toBeTruthy();
       await screen.unmount();
     } finally {
       await standardCleanup();
@@ -489,7 +569,9 @@ it('says starters come from an online Machine when none is online, and an empty 
 });
 
 it('makes an unavailable starter supplier visible instead of an empty gallery', async () => {
-  const fixture = await starterHome('https://new-app-starter-failure.test', Promise.resolve(new Response('Unavailable', { status: 503 })));
+  const fixture = await starterHome('https://new-app-starter-failure.test', {
+    catalogResponse: Promise.resolve(new Response('Unavailable', { status: 503 })),
+  });
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.catalogFailure:starter-catalog')).toBeTruthy());
@@ -515,7 +597,7 @@ it('shows a single starter state while a search replaces an unavailable Machine 
   });
   const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
     key: 'registry-sources', value: { v: 2,
-      disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
+      disabledSourceIds: [...BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id), BUNDLED_STARTER_SOURCE_ID],
       sources: [{ id: deriveMarketplaceSourceId(url), title: 'Project starters', format: 'happier-catalog',
         kinds: ['starter'], url, enabled: true, addedAt: 1 }],
     },
@@ -523,14 +605,20 @@ it('shows a single starter state while a search replaces an unavailable Machine 
   const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
   try {
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.needsMachine')).not.toBeNull());
+    expect(screen.findByTestId('newApp.loading')).toBeNull();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
     retrying = true;
     await act(async () => screen.changeTextByTestId('newApp.code.address', 'Expo'));
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.loading')).not.toBeNull());
     expect(screen.findByTestId('newApp.needsMachine')).toBeNull();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
+    expect(screen.findByTestId('newApp.starter:expo-blank')).toBeNull();
     const catalog = JSON.parse(readFileSync(new URL('../../../../../../packages/plugins/deployment-templates/resources/registry/starters.json', import.meta.url), 'utf8'));
     await act(async () => release(Response.json(catalog)));
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).not.toBeNull());
     expect(screen.findByTestId('newApp.loading')).toBeNull();
+    expect(screen.findByTestId('newApp.needsMachine')).toBeNull();
+    expect(screen.findByTestId('newApp.startersEmpty')).toBeNull();
   } finally {
     release(Response.json({}));
     await screen.unmount();
@@ -539,8 +627,8 @@ it('shows a single starter state while a search replaces an unavailable Machine 
 });
 
 it('opens Create one inside phone New App and returns with the writing intact', async () => {
-  const fixture = await starterHome('https://new-app-starter-managed-back.test', undefined, undefined, {
-    managedMachineCreationEnabled: true,
+  const fixture = await starterHome('https://new-app-starter-managed-back.test', {
+    settings: { managedMachineCreationEnabled: true },
   });
   try {
     const { NewAppMachineSetup } = await import('./NewAppMachineSetup');

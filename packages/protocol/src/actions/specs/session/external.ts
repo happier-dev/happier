@@ -644,6 +644,7 @@ function createExternalSessionActionSpecs() {
   } satisfies PreNormalizedActionSpec,
   {
     id: 'sessions.external.transcript.page', returnsContent: 'none', executionPlacement: 'machine', approval: {result: 'required'},
+    originalExecution: { sessionReceiver: 'linked_source_machine' },
     title: 'Page external Session transcript',
     description: 'Read a bounded transcript page for an external provider session.',
     safety: 'safe',

@@ -1,6 +1,8 @@
 import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
+
 import { createToolCallMessageFixture, renderScreen } from '@/dev/testkit';
 import { layoutHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { installToolCallsGroupViewCommonModuleMocks } from '@/components/sessions/transcript/turns/toolCalls/toolCallsGroupViewTestHelpers';
@@ -251,6 +253,34 @@ describe('ToolCallsGroupUnitHeaderRow', () => {
             },
         });
         expect(screen.getTextContent()).toContain('errors.permissionDenied');
+    });
+
+    it.each([
+        [PLAN_WRITE_REFUSED_REASON_V1, 'errors.planWriteRefused'],
+        [READ_ONLY_WRITE_REFUSED_REASON_V1, 'errors.readOnlyWriteRefused'],
+    ])('names the mode while its only refused tool is hidden (%s)', async (reason, label) => {
+        const common = createTranscriptSessionCommonPropsFixture();
+        const { tool } = createToolCallMessageFixture();
+        const toolMessages = [createToolCallMessageFixture({
+            tool: { ...tool, state: 'error', permission: { id: 'p1', status: 'denied', reason } },
+        })];
+        const toolChromeCommon = {
+            ...common.toolChromeCommon,
+            toolViewTimelineChromeMode: 'activity_feed' as const,
+            transcriptToolCallsCollapsedPreviewCount: 0,
+        };
+        const closed = await renderHeaderRow({ ...common, toolChromeCommon, toolMessages });
+        expect(closed.findByTestId('tool-calls-group-status:permission_denied')?.props.accessibilityLabel).toBe(label);
+
+        const open = await renderHeaderRow({ ...common, toolChromeCommon, toolMessages, expanded: true });
+        expect(open.findByTestId('tool-calls-group-status:permission_denied')).toBeNull();
+
+        const previewed = await renderHeaderRow({
+            ...common,
+            toolChromeCommon: { ...toolChromeCommon, transcriptToolCallsCollapsedPreviewCount: 1 },
+            toolMessages,
+        });
+        expect(previewed.findByTestId('tool-calls-group-status:permission_denied')).toBeNull();
     });
 
     it('reports a refused Action call as refused instead of a success check', async () => {

@@ -11,7 +11,7 @@ import { isSessionAccountWithheld } from '@/agent/runtime/lifecycle/withheldSess
 import type { McpServerConfig } from '@/agent';
 import type { AgentLaunchSelectedMaterial } from '@/daemon/agentIsolation/agentLaunchFrame';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
-import { prepareHostMcpStdioTransport, type AdmittedMcpStdioRuntime, type PrepareMcpStdioTransport } from './supervisedStdioTransport';
+import type { AdmittedMcpStdioRuntime, PrepareMcpStdioTransport } from './supervisedStdioTransport';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalTransport';
 import { resolveSessionAgentMcpContextFile } from '@/subprocess/supervision/sessionTargetRelay';
 import type { createSessionMcpCustomToolsBridge, ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge, SessionCustomMcpServer } from './sessionMcpToolsBridge';
@@ -33,7 +33,7 @@ import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { isSessionHappierToolsEnabled, readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import { SESSION_RUN_PROMPT_READ_ACTION_IDS_V1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
+import { SessionCapabilityNoticeV1Schema, SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY, type SessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import type { AccountSettings, ActionExecutorDeps, SessionCapabilitySelectionV1, SessionRunPromptReadActionIdV1 } from '@happier-dev/protocol';
 import { readLoadedMcpNativeServerNames, type McpServerIdentity } from './assignMcpWireNames';
 import { detectProviderMcpServers } from '../providerDetection/detectProviderMcpServers';
@@ -463,6 +463,7 @@ type DetachedRunMcpInput = Readonly<{
     operationContext: SavedSecretOperationContextV1;
     resolveAccountSettingsSnapshot: AccountSettingsSnapshotResolver;
     openRequestAuth?: OpenDetachedMcpRequestAuth;
+    savedSecretMaterializer?: ManagedMcpSavedSecretMaterializer;
   }>;
   capabilitySelection?: SessionCapabilitySelectionV1;
   projectContext?: ProjectSessionDefaultsContextSelectionV1;
@@ -505,9 +506,9 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
     }
     return null;
   }
-  const { operationContext, resolveAccountSettingsSnapshot: resolver, openRequestAuth } = input.scope;
+  const { operationContext, resolveAccountSettingsSnapshot: resolver, openRequestAuth, savedSecretMaterializer } = input.scope;
   // The person's servers stay sealed for this Machine: their Run works without them, unless it was asked for with one.
-  if (operationContext.settingsWithheld) {
+  if (operationContext.settingsWithheld && !savedSecretMaterializer) {
     if (input.capabilitySelection?.mcp?.forceIncludeServerIds.length) return refuseMcpExecutionSource('requester_authority_unavailable');
     return null;
   }
@@ -663,6 +664,7 @@ async function resolveDetachedRunMcp(input: DetachedRunMcpInput): Promise<Prepar
       snapshot,
       selection: selected,
       operationContext,
+      ...(savedSecretMaterializer ? { savedSecretMaterializer } : {}),
       secretSources: input.runtimeRegistry?.secretSources,
       signal: input.signal,
       async materialize(savedSecretMaterializer) {
@@ -899,9 +901,9 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items: [...nativeDiscoveryNotices, ...items] });
     items = notice.items;
     const previous = SessionCapabilityNoticeV1Schema.safeParse(
-      persistNoticeTransitions
+      lastSessionNotice ?? (persistNoticeTransitions
         ? (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1
-        : lastSessionNotice,
+        : undefined),
     );
     const facts = (value: SessionCapabilityNoticeV1) => JSON.stringify(value.items.map(item =>
       JSON.stringify([item.kind, item.itemId ?? null, item.name, item.code, item.detail ?? null])).sort());
@@ -915,19 +917,20 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
           type: 'message',
           message: notice.items.map(item => `${item.name} couldn't start · ${item.detail ?? item.code}`).join('\n'),
           [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: notice,
-        }, persistNoticeTransitions ? `capability-notice:${randomUUID()}` : undefined, { awaitDelivery: false });
+        }, persistNoticeTransitions ? `${SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX}${randomUUID()}` : undefined, { awaitDelivery: false });
         if (!admitted.persisted) return;
       }
     }
     if (operationContext && !await operationContext.isCurrent()) {
       throw new McpServerCatalogUnavailableError('scope-retired');
     }
-    if (!persistNoticeTransitions) {
-      lastSessionNotice = notice;
-      return;
-    }
-    // An empty set records recovery in private metadata without publishing a notice.
-    await params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice }));
+    lastSessionNotice = notice;
+    if (!persistNoticeTransitions) return;
+    // The local journal already admitted the notice. This projection deduplicates future preparations,
+    // including after silent recovery, and can wait for Home without holding up local startup.
+    void Promise.resolve()
+      .then(() => params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice })))
+      .catch(() => logger.debug('[mcp] Could not persist capability notice metadata'));
   };
   let mcpSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings> | null = null;
   if (accountCredentials && !managedMcpExplicitlyEmpty) {
@@ -1113,10 +1116,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
   const { createSessionMcpCustomToolsBridge } = await import('./sessionMcpToolsBridge');
   const prepareTransport: PrepareMcpStdioTransport | undefined = params.admittedStdio && !admittedManagedMcp
     ? (config, signal) => params.admittedStdio!.prepareTransport({ config, selectedMaterials, signal })
-    : reviewedMcpEnvironment ? (config, signal) => prepareHostMcpStdioTransport({
-      command: config.command, args: config.args, cwd: params.directory, inheritDefaultEnvironment: false,
-      environment: buildScopedProcessEnv({ baseEnv: reviewedMcpEnvironment, explicitEnv: config.env }), signal,
-    }) : undefined;
+    : reviewedMcpEnvironment ? async (config, signal) => {
+      const { prepareHostMcpStdioTransport } = await import('./supervisedStdioTransport');
+      return prepareHostMcpStdioTransport({
+        command: config.command, args: config.args, cwd: params.directory, inheritDefaultEnvironment: false,
+        environment: buildScopedProcessEnv({ baseEnv: reviewedMcpEnvironment, explicitEnv: config.env }), signal,
+      });
+    } : undefined;
   const pool = createSessionCustomMcpClientPool({
     processEnv: params.admittedStdio?.environment ?? env,
     signal: sourceSignal,
@@ -1154,6 +1160,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
         wireName, input.args, {
           buildNativeChoices: facts => createMcpPermissionChoices('mcp.tool', facts.mcpTool),
           signal,
+          ...(input.nativeToolCallId ? { toolCallId: input.nativeToolCallId } : {}),
           ...(input.requesterAccountId ? { requesterAccountId: input.requesterAccountId, lifetime: 'occurrence' } : {}),
           ...(witness ? { turnId: witness.turnId, causalPermissionAuthority: witness.causalPermissionAuthority ?? null } : {}),
           callerPermissionMode: mode,

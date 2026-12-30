@@ -137,6 +137,7 @@ import type { ConnectedServiceRuntimeRegistry } from '../connectedServices/runti
 
 /** Exact live Session Account ports; owned by ordinary daemon Session lifecycle, never serialized. */
 export type RequesterSessionRuntimeContext = Readonly<{
+  resolveExactSessionEncryptionMaterial?: NonNullable<Parameters<typeof import('@/session/actions/createCliActionExecutorFromCredentials').createCliActionExecutorFromCredentials>[0]['resolveExactSessionEncryptionMaterial']>;
   bootstrap: AdmittedRequesterSessionBootstrap;
   /** One observation of admission, custody and retirement; signal cancels, never selects retry policy. */
   isCurrent(signal?: AbortSignal): Promise<boolean>;
@@ -411,6 +412,10 @@ type RequesterSessionBirth = Readonly<{
 export type AdmittedRequesterSessionBootstrap = Readonly<{
   /** This installation holds no key to the requester's Settings; `accountSettingsContext` carries only the withheld policy. */
   settingsWithheld?: true;
+  /** Reuses the existing exact-Ask store for a Session that cannot open its Account's items. */
+  readOwnApprovalStore?: (
+    resolveServerFeaturesSnapshot: Parameters<typeof import('@/session/actions/approvals/artifactStore').createCliApprovalsArtifactStore>[0]['resolveServerFeaturesSnapshot'],
+  ) => Promise<ReturnType<typeof import('@/session/actions/approvals/artifactStore').createCliApprovalsArtifactStore>>;
   credentials: StoredCredentials;
   /** Host-verified Machine custodian identity; caller origin never grants native credentials. */
   allowNativeAccountCredentials: boolean;
@@ -793,12 +798,22 @@ async function prepareRequesterSessionBootstrapForAccount(
         ...(invocation ? { invocation } : {}),
         ...(signal ? { signal } : {}),
       });
+    let ownApprovalStore: ReturnType<NonNullable<AdmittedRequesterSessionBootstrap['readOwnApprovalStore']>> | undefined;
+    const readOwnApprovalStore: AdmittedRequesterSessionBootstrap['readOwnApprovalStore'] = currentness.mode === 'e2ee' && !credentials.encryption
+      ? resolveServerFeaturesSnapshot => ownApprovalStore ??= import('@/session/actions/approvals/artifactStore').then(
+        ({ createCliApprovalsArtifactStore }) => createCliApprovalsArtifactStore({
+          credentials, serverId: attribution.serverId, ...(homeServerIdentityId ? { serverIdentityId: homeServerIdentityId } : {}),
+          serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, operationContext: savedSecretOperationContext,
+          resolveServerFeaturesSnapshot,
+        }))
+      : undefined;
     admitted = true;
     return { admitted: Object.freeze({ credentials, ...(preparedSessionId ? { preparedSessionId } : {}),
       allowNativeAccountCredentials: ownMachine && machineAdmission?.actorAccountId === attribution.accountId,
       attribution, ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
       serverHttpBaseUrl: input.boundary.serverHttpBaseUrl, accountEncryptionMode: currentness.mode, accountSettingsContext,
       ...(settingsWithheld ? { settingsWithheld: true as const } : {}),
+      ...(readOwnApprovalStore ? { readOwnApprovalStore } : {}),
       savedSecretOperationContext, readLaunchCatalogRevisions, isCurrent, dispose, getBoundSessionId: () => bound?.sessionId ?? null, bindSession, bindExistingSession,
       transferLaunchCleanup: () => { cleanup = null; },
       ensureAccountSettingsCurrent: async signal => await settingsPublication.ensureCurrent(signal)

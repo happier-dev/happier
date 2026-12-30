@@ -140,16 +140,19 @@ describe('Home widget switched off by its atmosphere moment', () => {
     });
 });
 
-it.each(['usage_daily', 'usage_breakdowns'] as const)('holds the %s caption line while the card has no read, without showing its configured cost basis', async id => {
+it.each([
+    ['usage_daily', 'usage.board.page.dailyUsage', false],
+    ['usage_breakdowns', 'usage.widgets.usage_breakdowns', true],
+] as const)('says the name %s rests on before its read, holds a line only for the caption that will come, and never its cost basis', async (id, name, held) => {
     const definition = { kind: 'builtin', id } as const;
     const daily: WidgetInstanceV1 = { v: 1, id: `home-${id}`, definition, bindings: { costBasis: { kind: 'value', value: 'auto' } } };
     const screen = await renderScreen(<Projection><HubWidgetSection instance={daily} widget={readWidgetDescriptor(null, definition)!}
         frameStyle="card" menu={null} tracker={createNearViewportTracker({ quantum: 40, initialViewportHeight: 0 })}
         testID="home-daily" /></Projection>);
 
-    expect(screen.getTextContent()).toContain(`usage.widgets.${id}`);
+    expect(screen.getTextContent()).toContain(name);
     expect(screen.getTextContent()).not.toContain('widgetAdd.inputLabels.bestAvailableCost');
-    expect(screen.findByTestId('home-daily.frame.source.held')).not.toBeNull();
+    expect(screen.findByTestId('home-daily.frame.source.held') !== null).toBe(held);
 });
 
 describe('a widget that follows its group', () => {

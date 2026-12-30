@@ -1126,16 +1126,25 @@ describe('SessionWidgetHost installed surface placements', () => {
         // installed SDK, nonce-bound bridge and Board apply the frame events.
         let contentHeight = 453;
         let resized: (() => void) | undefined;
+        let captureGuestClick: ((event: unknown) => void) | undefined;
+        let bubbleGuestClick: ((event: unknown) => void) | undefined;
+        const navigateGuest = vi.fn();
         const realm: Parameters<typeof hostedWebSdk.installHostedWebPluginUiHostApiClientBootstrap>[0] = {
             MessageChannel: class { readonly port1 = channel.port1; readonly port2 = channel.port2; },
             parent: { postMessage(message, _origin, ports) { receiveFromFrame(message, ports); } },
-            addEventListener() {},
-            removeEventListener() {},
+            addEventListener(type, listener) { if (type === 'click') bubbleGuestClick = listener; },
+            removeEventListener(type) { if (type === 'click') bubbleGuestClick = undefined; },
         };
         Object.defineProperties(realm, {
             __HAPPIER_UI_FRAME_BOOTSTRAP_V1__: { value: JSON.parse(config) },
-            document: { value: { documentElement: { getBoundingClientRect: () => ({ height: contentHeight }) },
-                body: { get scrollHeight() { return contentHeight; } } } },
+            __HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__: { value: document?.includes('__HAPPIER_UI_FRAME_EXTERNAL_LINKS_V1__') },
+            location: { value: { href: 'about:srcdoc', assign: navigateGuest } },
+            document: { value: {
+                documentElement: { getBoundingClientRect: () => ({ height: contentHeight }) },
+                body: { get scrollHeight() { return contentHeight; } },
+                addEventListener(_type: 'click', listener: (event: unknown) => void) { captureGuestClick = listener; },
+                removeEventListener() { captureGuestClick = undefined; },
+            } },
             ResizeObserver: { value: class {
                 constructor(callback: () => void) { resized = callback; }
                 observe() {}
@@ -1146,6 +1155,21 @@ describe('SessionWidgetHost installed surface placements', () => {
         await act(async () => { expect(hostedWebSdk.installHostedWebPluginUiHostApiClientBootstrap(realm)).toBe(true); });
         await act(async () => receiveFromFrame({ jsonrpc: '2.0', method: 'ui/notifications/sandbox-document-loaded' }));
         await vi.waitFor(() => expect(channel.port2PostMessage).toHaveBeenCalledWith(expect.objectContaining({ kind: 'bootstrap' })));
+        stage = 'following a section link inside the mounted widget';
+        const guestFrame = screen.root.findByType('iframe');
+        const anchor = { href: 'https://installed-widget.test/wrapper#next', getAttribute: () => '#next' };
+        const click = {
+            button: 0, isTrusted: true, preventDefault: vi.fn(),
+            target: { closest: () => anchor },
+        };
+        captureGuestClick?.(click);
+        expect(anchor.href).toBe('https://installed-widget.test/wrapper#next');
+        expect(click.preventDefault).not.toHaveBeenCalled();
+        bubbleGuestClick?.(click);
+        expect(navigateGuest).toHaveBeenCalledExactlyOnceWith('about:srcdoc#next');
+        expect(channel.port1PostMessage).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'openExternal' }));
+        expect(screen.root.findByType('iframe')).toBe(guestFrame);
+
         stage = 'applying the iframe’s initial height';
         const expectViewportHeight = async (height: number) => {
             await flushHookEffects({ cycles: 1, frames: 2 });
@@ -1173,6 +1197,18 @@ describe('SessionWidgetHost installed surface placements', () => {
             ...item, revision: 'rev-3', state: { kind: 'ready', item: { ...fixed, height: fitted } },
         }));
         await expectViewportHeight(410);
+
+        stage = 'renaming the fitted widget without resetting its mounted body';
+        if (fixed.source.kind !== 'widget') throw new Error('Expected a configured widget');
+        await screen.update(renderWidget({
+            ...item, revision: 'rev-4', state: { kind: 'ready', item: {
+                ...fixed, title: 'Renamed widget', height: fitted,
+                source: { ...fixed.source, instance: { ...fixed.source.instance, displayName: 'Renamed widget' } },
+            } },
+        }));
+        await expectViewportHeight(410);
+        expect(screen.root.findByType('iframe')).toBe(guestFrame);
+
         const distinctReports = channel.port1PostMessage.mock.calls
             .map(([message]) => message)
             .filter(message => message && typeof message === 'object' && Reflect.get(message, 'kind') === 'heightChanged');

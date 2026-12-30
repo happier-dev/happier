@@ -15,6 +15,8 @@ export type VendorPrompt = Readonly<{
   conversation: string;
   /** The active ACP mode when the vendor received the prompt, when offered. */
   mode?: string;
+  /** Whether the vendor's turn or process policy admitted native writes, when observed. */
+  readOnlyWorkspace?: boolean;
   /** The vendor conversation this process was told to continue; null when it started a new one. */
   resumed: string | null;
 }>;
@@ -85,7 +87,7 @@ export type SimulatedEngine = Readonly<{
   /** Host owners of a Session that the simulated vendor calls back into. */
   sessionOwners?: Partial<NativeAgentSessionHostServiceOwners>;
   sessionPlan?: Pick<Parameters<typeof import('@/agent/runtime/registry/engineRegistry/nativeAgentSession').createNativeAgentRuntimeSessionPlan>[0],
-    'externalSessionHostOperations' | 'reportSessionMetadataToDaemon'>;
+    'externalSessionHostOperations' | 'reportSessionMetadataToDaemon' | 'prepareTeamCredentialProviderBinding'>;
   /** What the plugin declares about its connected accounts; needed for a Run on one. */
   connectedAccountLaunch?: AgentConnectedAccountLaunchContributionV1;
   cliSessionCommand?: AgentCliSessionCommandDeclarationV1;
@@ -93,6 +95,7 @@ export type SimulatedEngine = Readonly<{
   configuredAcp?: AcpCatalogDefinitionV1;
   cwd: string;
   env?: Readonly<Record<string, string>>;
+  nativeArgs?: readonly string[];
   launchSecret?: Readonly<{ name: string; value: string }>;
   model: string;
   configOptions?: Readonly<Record<string, string>>;
@@ -144,4 +147,5 @@ export type CloudEngine = Readonly<{
   emptyOutcome?: { failure: string } | { statusMessageId: RegExp };
   quietFailure?: string;
   lateStopRace?: true;
+  stopFailure?: string;
 }>;

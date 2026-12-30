@@ -41,7 +41,7 @@ export function StepRowWayButton(
 }
 
 type StepBackSlot = Readonly<{
-  onBack: () => void;
+  onBack: () => 'step' | 'parent';
   /** `row`: a computer, where Back stands in the step's own row; `platform`: a phone's top-left back. */
   placement: 'row' | 'platform';
   claim: () => () => void;
@@ -61,7 +61,14 @@ export function useStepBackSlot(onBack: (() => void) | undefined, placement: Ste
   const [rowClaims, setRowClaims] = React.useState(0);
   const enabled = onBack != null;
   const slot = React.useMemo<StepBackSlot | null>(() => enabled ? {
-    onBack: () => (override.current ?? parent.current)?.(),
+    onBack: () => {
+      if (override.current) {
+        override.current();
+        return 'step';
+      }
+      parent.current?.();
+      return 'parent';
+    },
     placement,
     claim: () => {
       setRowClaims((count) => count + 1);

@@ -62,5 +62,11 @@ export function PluginLiveStreamViewer(props: HappierLiveStreamProps & Readonly<
     const state = failure ? VIEWER_UNREACHABLE_STATE : playerState ?? (admission?.key === referenceKey && !source ? UNAVAILABLE_STATE : WAITING_STATE);
     // Portable author styling crosses into the incumbent React Native style boundary here.
     return <View style={props.style as StyleProp<ViewStyle>}><LiveStreamPlayer state={state} testID={props.testID ?? 'plugin-live-stream'}
-        {...(playerState?.avccChunks?.length ? { avcc: { chunks: playerState.avccChunks } } : {})} /></View>;
+        {...(playerState?.avccChunks?.length ? { avcc: {
+            chunks: playerState.avccChunks,
+            onConsumed: playerState.onAvccConsumed,
+            onDecoded: playerState.onFrameDecoded,
+            onFailure: playerState.onDecoderFailure,
+            onRecoveryRequired: playerState.onDecoderRecoveryRequired,
+        } } : {})} /></View>;
 }

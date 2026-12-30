@@ -1,5 +1,5 @@
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
-import type { SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip';
+import type { SessionInstrumentStripConnectionStatus, SessionInstrumentStripLineAction } from '@/components/sessions/agentInput/instrumentStrip';
 import { t } from '@/text';
 
 import { resolveAgentSessionStartBlock } from './machineAgentPresentation';
@@ -14,6 +14,13 @@ export type AgentSessionStartBlockLine = Readonly<{
     action?: SessionInstrumentStripLineAction;
     secondaryAction?: SessionInstrumentStripLineAction;
 }>;
+
+/** The line as the status strip draws it, the same above New Session's composer and above an editor's own controls. */
+export function presentAgentSessionStartBlockLine(line: AgentSessionStartBlockLine,
+    colors: Readonly<{ foreground: string; textForeground: string }>): SessionInstrumentStripConnectionStatus {
+    const { text, detail, wrapText, action, secondaryAction } = line;
+    return { text, detail, wrapText, action, secondaryAction, isPulsing: false, color: colors.textForeground, dotColor: colors.foreground };
+}
 
 /**
  * Why the chosen agent can't start on the chosen machine, said once on the composer's status line (lab

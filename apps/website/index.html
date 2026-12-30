@@ -7,8 +7,10 @@
             (() => {
                 try {
                     if (location.pathname !== '/' && location.pathname !== '/index.html') return;
-                    const q = new URLSearchParams(location.search).get('intro');
-                    if (q === '0') return;
+                    const query = new URLSearchParams(location.search);
+                    const q = query.get('intro');
+                    // Back from joining Discord (?alpha=): the page opens on its result.
+                    if (q === '0' || (query.has('alpha') && q !== '1')) return;
                     let seen = false;
                     let lab = {};
                     try {

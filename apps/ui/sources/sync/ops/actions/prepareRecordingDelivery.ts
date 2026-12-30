@@ -65,6 +65,11 @@ async function drawFrames(source: RecordingDeliverySource, selected: readonly Re
     finally { URL.revokeObjectURL(uri); }
 }
 
+function selectAddressedRecordingFrame(document: RecordingDocument, sourceTimeMs: number): RecordingSelectedFrame {
+    return { sourceTimeMs, clipTimeMs: Math.max(0, sourceTimeMs - document.trim.startMs),
+        document: readRecordingFrameDocument(document, sourceTimeMs), notes: [] };
+}
+
 type RecordingPreparationOptions = Readonly<{
     imageOnly?: boolean; frameAtMs?: number; signal?: AbortSignal; controls?: MediaPlayerVideoControls;
 }>;
@@ -76,8 +81,7 @@ export async function prepareNativeRecordingDelivery(source: RecordingDeliverySo
     const document = source.document ?? await loadNativeRecordingDocument(source.result.captureRef);
     const projection = projectRecordingDocument(document);
     const selected = options.frameAtMs === undefined ? (options.imageOnly ? projection.frames.slice(0, 1) : projection.frames)
-        : [{ sourceTimeMs: options.frameAtMs, clipTimeMs: options.frameAtMs - document.trim.startMs,
-            document: readRecordingFrameDocument(document, options.frameAtMs), notes: [] }];
+        : [selectAddressedRecordingFrame(document, options.frameAtMs)];
     const pins = new Set(document.pins);
     if (projection.defaultPinMs !== null) pins.add(projection.defaultPinMs);
     const frames = await drawFrames(source, selected, options.signal, options.controls, pins);
@@ -138,8 +142,7 @@ export async function readRecordingDeliveryFrame(captureRef: string, sourceTimeM
     signal?.throwIfAborted();
     sourceTimeMs = toRecordingTimeMs(sourceTimeMs);
     const [result, document] = await Promise.all([readCaptureResult(captureRef), loadNativeRecordingDocument(captureRef)]);
-    const selected = { sourceTimeMs, clipTimeMs: sourceTimeMs - document.trim.startMs,
-        document: readRecordingFrameDocument(document, sourceTimeMs), notes: [] };
+    const selected = selectAddressedRecordingFrame(document, sourceTimeMs);
     const frames = await drawFrames({ result, document }, [selected], signal);
     if ('ok' in frames) return frames;
     const [frame] = frames;

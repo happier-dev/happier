@@ -11,6 +11,7 @@ import type { ServerProfile } from '@/sync/domains/server/serverProfiles';
 import type { PersonalHomeFacts } from './personalHomeBootstrapTypes';
 import { usePersonalHomeBootstrapRuntime } from './usePersonalHomeBootstrapRuntime';
 import { usePersonalHomeBootstrapController } from './usePersonalHomeBootstrapController';
+import { derivePersonalHomeSetupProgress } from '../setup/personalHomeSetupProgress';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -790,6 +791,28 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
         });
     });
 
+    it('reports each step of a new Home when it is proven, in order, while the one operation still runs', async () => {
+        const reported: number[] = [];
+        const hook = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            const controller = usePersonalHomeBootstrapController({
+                readFacts: runtime.readFacts,
+                operations: { 'ensure-home-ready': runtime.operations['ensure-home-ready'] },
+            });
+            const { completedMilestones, working } = derivePersonalHomeSetupProgress(controller.snapshot);
+            if (controller.isOperating && working && reported.at(-1) !== completedMilestones) reported.push(completedMilestones);
+            return controller;
+        });
+        for (let cycle = 0; cycle < 80 && !hook.getCurrent().snapshot.homeReady; cycle += 1) {
+            await act(async () => { await vi.dynamicImportSettled(); vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        expect(hook.getCurrent().snapshot.homeReady).toBe(true);
+        // Two facts proven in one flush may arrive together; none waits for the end and none goes back.
+        expect(reported).toEqual([...reported].sort((left, right) => left - right));
+        expect(reported).toEqual(expect.arrayContaining([0, 2, 3, 4]));
+    });
+
     it.each([
         { release: 'available', detail: 'existing_runtime_credentials', version: '0.3.0-manual-bridge' },
         { release: 'unavailable', detail: 'cli_acquisition_resolvingRelease_failed', version: '0.2.6-dev.119.1' },
@@ -956,12 +979,17 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
         expect(readbackIndex).toBeGreaterThan(closureInstallSpecIndex);
         expect(bootstrapSpecs.slice(readbackIndex).every((spec) => spec.kind === 'relay.runtime.status.v1')).toBe(true);
 
-        // 2. Purpose/canonical URL and anonymous signup reached the task specs through the fixed
-        //    Personal Home env map (signup enabled during loopback bootstrap, then disabled).
-        expect(mutations.map((spec) => spec.params.env)).toMatchObject([
-            { AUTH_ANONYMOUS_SIGNUP_ENABLED: '1' },
-            { AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
-        ]);
+        // Bootstrap uses the fixed Personal Home settings. Closing signup uses the
+        // relay host's policy-only restart and retains the installed settings.
+        expect(mutations[0]?.params.env).toMatchObject({
+            AUTH_ANONYMOUS_SIGNUP_ENABLED: '1',
+            HAPPIER_SERVER_HOST: '127.0.0.1',
+            PORT: '3005',
+            HAPPIER_CANONICAL_SERVER_URL: harness.CANONICAL_SERVER_URL,
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+            HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+        });
+        expect(mutations[1]?.params.env).toEqual({ AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' });
         expect(mutations[0]?.params.expectedPersonalHomeState).toEqual({
             installed: false,
             canonicalServerUrl: null,
@@ -978,13 +1006,6 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
             expect(spec.params.purpose).toEqual({
                 kind: 'personal-home',
                 canonicalServerUrl: harness.CANONICAL_SERVER_URL,
-            });
-            expect(spec.params.env).toMatchObject({
-                HAPPIER_SERVER_HOST: '127.0.0.1',
-                PORT: '3005',
-                HAPPIER_CANONICAL_SERVER_URL: harness.CANONICAL_SERVER_URL,
-                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-                HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
             });
             expect(spec.params.env).not.toHaveProperty('HAPPIER_PUBLIC_SERVER_URL');
         }
@@ -1372,31 +1393,46 @@ describe('usePersonalHomeBootstrapRuntime system-task composition', () => {
         harness.markBootstrapStarted();
         await runHookOperation(() => hook.getCurrent().operations['ensure-home-ready']!(initialFacts));
 
-        // The answer is recorded and this Home's service switched, but another service did not follow.
-        const convergenceFailure = {
+        // This Home's service starts, but the setup task still fails to switch another service.
+        harness.setSetupFailureAfterApproval({
             code: 'cli_choice_service_convergence_failed',
-            message: "This computer's background services could not all be moved to the chosen Happier CLI: happier-daemon.default (systemctl failed)",
-        };
-        harness.setSetupFailureAfterApproval(convergenceFailure);
-        const facts = await runHookOperation(() => hook.getCurrent().readFacts());
-        let failure: unknown = null;
-        try {
-            await runHookOperation(() => hook.getCurrent().operations['prepare-computer']!(facts, { trigger: 'automatic' }));
-        } catch (error) {
-            failure = error;
+            message: 'A background service could not be moved to the chosen CLI.',
+        });
+        const setup = await renderHook(() => {
+            const runtime = usePersonalHomeBootstrapRuntime();
+            return usePersonalHomeBootstrapController({
+                readFacts: runtime.readFacts,
+                operations: { 'prepare-computer': runtime.operations['prepare-computer'] },
+            });
+        });
+        for (let cycle = 0; cycle < 80 && !setup.getCurrent().error; cycle += 1) {
+            await act(async () => { await vi.dynamicImportSettled(); vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
         }
-        // The typed task error survives into recovery, not just its text.
-        expect(failure).toMatchObject({ code: 'cli_choice_service_convergence_failed' });
 
-        // Retry: this Home's daemon now reads ready, yet the retry reruns the convergence with the
-        // recorded choice instead of taking the readiness fast path.
+        const blocked = setup.getCurrent().snapshot;
+        expect(blocked).toMatchObject({
+            phase: 'blocked',
+            daemonReady: true,
+            action: 'retry',
+            detail: { code: 'cli_choice_service_convergence_failed' },
+        });
+        expect(derivePersonalHomeSetupProgress(blocked).steps.at(-1)).toEqual({
+            milestone: 'daemon-ready',
+            state: 'failed',
+        });
+
         harness.setSetupFailureAfterApproval(null);
-        const retryFacts = await runHookOperation(() => hook.getCurrent().readFacts());
         const setupCountBefore = harness.recordedSpecs().filter((spec) => spec.kind === 'setup.thisComputer.v1').length;
-        await runHookOperation(() => hook.getCurrent().operations['prepare-computer']!(retryFacts, {
-            trigger: 'retry',
-            previousErrorCode: 'cli_choice_service_convergence_failed',
-        }));
+        await act(async () => setup.getCurrent().retry());
+        for (let cycle = 0; cycle < 80 && setup.getCurrent().snapshot.phase !== 'ready'; cycle += 1) {
+            await act(async () => { await vi.dynamicImportSettled(); vi.runOnlyPendingTimers(); });
+            await flushHookEffects();
+        }
+        expect(setup.getCurrent().snapshot.phase).toBe('ready');
+        expect(derivePersonalHomeSetupProgress(setup.getCurrent().snapshot).steps.at(-1)?.state).toBe('done');
+        await setup.unmount();
+        const retryFacts = await runHookOperation(() => hook.getCurrent().readFacts());
         const setupSpecs = harness.recordedSpecs().filter((spec) => spec.kind === 'setup.thisComputer.v1');
         expect(setupSpecs).toHaveLength(setupCountBefore + 1);
         expect(setupSpecs.at(-1)?.params).toMatchObject({ convergeCliChoice: true });

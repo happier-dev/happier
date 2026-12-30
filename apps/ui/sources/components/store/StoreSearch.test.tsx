@@ -56,8 +56,77 @@ it('filters by the admitted verification fact rather than creator name or listin
 const fields = Object.fromEntries(['kind', 'source', 'category', 'job', 'verified'].map(id =>
     [id, { label: id, icon: 'list' as const, valueLabel: (value: string) => value }])) as React.ComponentProps<typeof StoreSearch>['fields'];
 
-it('aborts superseded Open VSX searches and renders only the newest Store query', async () => {
-    const serverUrl = 'https://store-theme-demand.test';
+it.each(['Themes', 'Store search'])('shows completed Open VSX rows on %s while Community is pending', async surface => {
+    const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
+    const { APP_HAPPIER_COMMUNITY_SOURCE: community } = await import('@/registries/appRegistrySources');
+    const { StoreThemeKind } = await import('./StoreKindScreen');
+    const { storeThemeSummary } = await import('./catalog/storeThemes');
+    const openVsx = BUILT_IN_REGISTRY_SOURCES_V1.find(source => source.format === 'open-vsx')!;
+    const openVsxUrl = new URL(openVsx.url);
+    const held = createDeferred<Response>();
+    const missingCommunity = () => Response.json({ error: 'not_found' }, { status: 404 });
+    let communityRequests = 0;
+    let openVsxRequests = 0;
+    const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://store-pending-source.test', {
+        key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] },
+    }, 'updated', { handleExternalRequest: async url => {
+        if (url === community.url) {
+            communityRequests += 1;
+            return held.promise;
+        }
+        const target = new URL(url);
+        if (target.origin !== openVsxUrl.origin || target.pathname !== `${openVsxUrl.pathname}/-/search`) return null;
+        openVsxRequests += 1;
+        return Response.json({ offset: 0, totalSize: 1, extensions: [{
+            namespace: 'publisher', name: 'palette', version: '1.0.0', displayName: 'Palette',
+        }] });
+    } });
+    onTestFinished(async () => {
+        held.resolve(missingCommunity());
+        await standardCleanup();
+        await fixture.dispose();
+    });
+
+    const sourceIds = [community.id, openVsx.id];
+    const query = surface === 'Themes' ? '' : 'Palette';
+    let current!: { titles: readonly string[]; loading: boolean };
+    const screen = await renderScreen(surface === 'Themes'
+        ? <StoreThemeKind input={{ query, sourceIds }} demand={{ presented: true }}>
+            {list => { current = { titles: list.items.map(item => storeThemeSummary(item).title), loading: list.loading }; return null; }}
+        </StoreThemeKind>
+        : <StoreSearch kind="theme" initialQuery={query} demand={{ presented: true }} sourceIds={sourceIds} fields={fields}>
+            {state => {
+                current = { titles: state.rows.flatMap(row => {
+                    const projection = state.projections.get(row);
+                    return projection ? [projection.summary.title] : [];
+                }), loading: state.lists.theme?.loading === true };
+                return null;
+            }}
+        </StoreSearch>);
+    await waitForHomeGovernance(() => {
+        expect(communityRequests).toBe(1);
+        expect(openVsxRequests).toBe(1);
+    });
+    let healthyTitles: readonly string[] = [];
+    // The control consumes the same Open VSX read and proves its page has already been decoded and projected.
+    const control = await renderScreen(<StoreThemeKind input={{ query, sourceIds: [openVsx.id] }} demand={{ presented: true }}>
+        {list => { healthyTitles = list.items.map(item => storeThemeSummary(item).title); return null; }}
+    </StoreThemeKind>);
+    await waitForHomeGovernance(() => expect(healthyTitles).toEqual(['Palette']));
+    const whileCommunityPending = current;
+    await act(async () => held.resolve(missingCommunity()));
+    await waitForHomeGovernance(() => expect(current).toEqual({ titles: ['Palette'], loading: false }));
+    expect({ openVsxRequests, communityRequests }).toEqual({ openVsxRequests: 1, communityRequests: 1 });
+    await control.unmount();
+    await screen.unmount();
+    expect(whileCommunityPending).toEqual({ titles: ['Palette'], loading: true });
+});
+
+it.each(['one source', 'two sources'])('retires superseded Open VSX searches with %s and renders only the newest Store query', async mode => {
+    const parallel = mode === 'two sources';
+    const siblingId = 'held-theme-source';
+    const siblingQueries: (string | null)[] = [];
+    const serverUrl = parallel ? 'https://store-theme-parallel-demand.test' : 'https://store-theme-demand.test';
     const sourceId = 'theme-source';
     const requests: string[] = [];
     const retired = createDeferred<Response>();
@@ -69,13 +138,25 @@ it('aborts superseded Open VSX searches and renders only the newest Store query'
         key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{
             id: sourceId, title: 'Theme source', url: `${serverUrl}/api`, kinds: ['theme'],
             format: 'open-vsx', enabled: true, addedAt: 1,
-        }] },
+        }, ...(parallel ? [{
+            id: siblingId, title: 'Held theme source', url: `${serverUrl}/held`, kinds: ['theme' as const],
+            format: 'open-vsx' as const, enabled: true, addedAt: 2,
+        }] : [])] },
     }, 'updated', { handleRequest: async (path, init) => {
+        if (path.startsWith('/held/-/search')) {
+            const query = new URL(path, serverUrl).searchParams.get('query');
+            siblingQueries.push(query);
+            if (query === 'P') {
+                supersededSignal = init?.signal;
+                return retired.promise;
+            }
+            return Response.json({ offset: 0, totalSize: 0, extensions: [] });
+        }
         if (!path.startsWith('/api/')) return null;
         requests.push(path);
         if (!path.startsWith('/api/-/search')) return new Response(null, { status: 404 });
         const query = new URL(path, serverUrl).searchParams.get('query');
-        if (query === 'P') {
+        if (query === 'P' && !parallel) {
             supersededSignal = init?.signal;
             return retired.promise;
         }
@@ -90,15 +171,20 @@ it('aborts superseded Open VSX searches and renders only the newest Store query'
         await fixture.dispose();
     });
     let current!: StoreSearchState;
-    const screen = await renderScreen(<StoreSearch kind="theme" demand={{ presented: true }} sourceIds={[sourceId]}
+    const screen = await renderScreen(<StoreSearch kind="theme" demand={{ presented: true }} sourceIds={parallel ? [sourceId, siblingId] : [sourceId]}
         fields={fields}>{state => { current = state; return null; }}</StoreSearch>);
-    await waitForHomeGovernance(() => expect(current.lists.theme?.items).toHaveLength(32));
+    await waitForHomeGovernance(() => expect(current.lists.theme?.loading).toBe(false));
+    expect(current.lists.theme?.items).toHaveLength(32);
     expect(current.rows).toHaveLength(32);
     expect(requests).toHaveLength(1);
     expect(requests.every(path => path.startsWith('/api/-/search'))).toBe(true);
     await act(async () => current.setQuery('P'));
-    expect(current.lists.theme?.items).toHaveLength(0);
+    if (!parallel) expect(current.lists.theme?.items).toHaveLength(0);
     await waitForHomeGovernance(() => expect(supersededSignal?.aborted).toBe(false));
+    if (parallel) {
+        await waitForHomeGovernance(() => expect(current.lists.theme?.items).toMatchObject([{ title: 'Palette intermediate' }]));
+        expect(current.lists.theme?.loading).toBe(true);
+    }
     vi.useFakeTimers();
     try {
         for (const query of ['Pa', 'Palette']) {
@@ -113,10 +199,12 @@ it('aborts superseded Open VSX searches and renders only the newest Store query'
     } finally {
         vi.useRealTimers();
     }
-    await waitForHomeGovernance(() => expect(current.lists.theme?.items).toMatchObject([{ title: 'Palette current' }]));
+    await waitForHomeGovernance(() => expect(current.lists.theme?.loading).toBe(false));
+    expect(current.lists.theme?.items).toMatchObject([{ title: 'Palette current' }]);
     await act(async () => retired.resolve(result('retired')));
     expect(current.lists.theme?.items).toMatchObject([{ title: 'Palette current' }]);
     expect(requests.map(path => new URL(path, serverUrl).searchParams.get('query'))).toEqual([null, 'P', 'Palette']);
+    if (parallel) expect(siblingQueries).toEqual([null, 'P', 'Palette']);
     await screen.unmount();
 });
 

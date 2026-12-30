@@ -409,6 +409,52 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await hook.unmount();
     });
 
+    it('aaw-ao-template first Send holds even text-only input for the committed Session and reuses the message id after refusal', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn();
+        const firstTurn = 'First message for the copied Bot';
+        const promptStore = createNewSessionPromptStore(firstTurn);
+        const { composerDocument, clearAcceptedSnapshot } = createComposerDocument({
+            attachments: [],
+            snapshot: createComposerSnapshot({ text: firstTurn, attachments: [] }),
+        });
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            isCreating: false,
+            promptStore,
+            handleCreateSession,
+            selectedProfileId: null,
+            selectedMachineId: 'target-machine',
+            firstMessageRequiresSession: true,
+            composerDocument,
+        }));
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(handleCreateSession).toHaveBeenCalledTimes(1);
+        const options = handleCreateSession.mock.calls[0]?.[0] as HandleCreateSessionOptions;
+        expect(options.initialMessage).toBe('skip');
+        if (!options.afterCreated) throw new Error('expected the committed Session continuation');
+        expect(followUpSpawnedSessionWithServerScopeSpy).not.toHaveBeenCalled();
+        followUpSpawnedSessionWithServerScopeSpy.mockRejectedValueOnce(new Error('response lost'));
+        const launchAttempt = createLaunchAttempt();
+        const target = { sessionId: 'copied-bot', sessionTarget: { serverId: 'server-a', accountId: 'account-a', sessionId: 'copied-bot' },
+            effectiveSpawnServerId: 'server-a', launchAttempt };
+        await expect(options.afterCreated(target)).rejects.toThrow('response lost');
+        expect(promptStore.getPrompt()).toBe(firstTurn);
+        await options.afterCreated(target);
+        expect(followUpSpawnedSessionWithServerScopeSpy.mock.calls).toEqual([
+            [expect.objectContaining({ sessionId: 'copied-bot', initialMessageText: firstTurn, messageLocalId: launchAttempt.firstTurnLocalId })],
+            [expect.objectContaining({ sessionId: 'copied-bot', initialMessageText: firstTurn, messageLocalId: launchAttempt.firstTurnLocalId })],
+        ]);
+        await act(async () => {
+            options.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'copied-bot' });
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        expect(clearAcceptedSnapshot).toHaveBeenCalledTimes(1);
+        await hook.unmount();
+    });
+
     it('routes a text-only mounted Composer through one coordinator admission and preserves text edited before acceptance', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const promptStore = createNewSessionPromptStore('Original text-only first turn');
@@ -1341,6 +1387,59 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         expect(remounted.getCurrent().drafts).toHaveLength(0);
     });
 
+    it('keeps the first Send identity from the file upload through Bot message admission when its reply is lost', async () => {
+        const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
+        const handleCreateSession = vi.fn<(options?: HandleCreateSessionOptions) => void>();
+        const scope = { serverId: 'target-home', accountId: 'creator' };
+        const sessionTarget = { ...scope, sessionId: 'copied-bot' };
+        const launchAttempt = createLaunchAttempt();
+        const input = createNewSessionPromptStore('Read my file');
+        const { composerDocument } = createComposerDocument({ attachments: [],
+            snapshot: createComposerSnapshot({ text: 'Read my file', attachments: [] }),
+        });
+        uploadAttachmentDraftsToSessionSpy.mockResolvedValue({
+            success: true, path: '.happier/uploads/note.txt', sizeBytes: 12, sha256: 'a'.repeat(64),
+            attachmentHandle: { v: 1, sessionId: sessionTarget.sessionId, id: 'issued-note' },
+        });
+        followUpSpawnedSessionWithServerScopeSpy.mockRejectedValueOnce(new Error('response lost'));
+        const hook = await renderHook(() => useNewSessionAttachmentsController({
+            flowId: 'flow-bot-first-file', isCreating: false, firstMessageRequiresSession: true,
+            promptStore: input, handleCreateSession, targetServerId: scope.serverId, selectedProfileId: null,
+            baseActionChips: [], composerDocument,
+        }));
+        await act(async () => {
+            hook.getCurrent().addPickedAttachments([{
+                kind: 'native', uri: 'file:///tmp/note.txt', name: 'note.txt', sizeBytes: 12, mimeType: 'text/plain',
+            }]);
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        await act(async () => {
+            hook.getCurrent().handleSend();
+            await flushHookEffects({ cycles: 1, turns: 1 });
+        });
+        const options = handleCreateSession.mock.calls[0]?.[0];
+        if (!options?.afterCreated) throw new Error('expected the committed Session to own the first message');
+        await act(async () => {
+            const { readRecoverableAttachmentDrafts } = await import('@/components/sessions/attachments/recoverableAttachmentDrafts');
+            const failure: unknown = await options.afterCreated!({ sessionId: sessionTarget.sessionId, sessionTarget, launchAttempt })
+                .then(() => null, error => error);
+            expect(failure).toMatchObject({ message: 'response lost' });
+            expect(readRecoverableAttachmentDrafts(failure)).toMatchObject([{
+                source: { uri: 'file:///tmp/note.txt' },
+                attachmentHandle: { v: 1, sessionId: sessionTarget.sessionId, id: 'issued-note' },
+            }]);
+        });
+        expect(uploadAttachmentDraftsToSessionSpy).toHaveBeenCalledWith(expect.objectContaining({
+            sessionTarget, messageLocalId: launchAttempt.firstTurnLocalId,
+        }));
+        expect(followUpSpawnedSessionWithServerScopeSpy).toHaveBeenCalledWith(expect.objectContaining({
+            sessionId: sessionTarget.sessionId, messageLocalId: launchAttempt.firstTurnLocalId,
+            metaOverrides: { happierStructuredInputV1: { v: 1, sessionAttachments: [{ v: 1, sessionId: sessionTarget.sessionId, id: 'issued-note' }] } },
+        }));
+        expect(hook.getCurrent().drafts).toHaveLength(1);
+        await hook.unmount();
+    });
+
     it('names the Session from a first-line TITLE and follows up with only the body when attachments defer the first turn', async () => {
         const { useNewSessionAttachmentsController } = await import('./useNewSessionAttachmentsController');
         const handleCreateSession = vi.fn();
@@ -1578,8 +1677,8 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
         await act(async () => {
             createOptions.onAfterCreatedSettled({ status: 'accepted', sessionId: 'session-1' });
         });
-        expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('draft-1');
-        expect(deleteWorkspaceReviewCommentDraftSpy).not.toHaveBeenCalledWith('draft-2');
+        expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('draft-1', expect.objectContaining({ id: 'draft-1' }));
+        expect(deleteWorkspaceReviewCommentDraftSpy).not.toHaveBeenCalledWith('draft-2', expect.anything());
     });
 
     it('reads a first-line TITLE before review comments wrap the daemon first turn', async () => {
@@ -1879,7 +1978,7 @@ describe('useNewSessionAttachmentsController (attachments.uploads)', () => {
                 happierStructuredInputV1: { v: 1, sessionAttachments: [{ v: 1, sessionId: 'session-1', id: 'issued-note' }] },
             },
         }));
-        expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('draft-1');
+        expect(deleteWorkspaceReviewCommentDraftSpy).toHaveBeenCalledWith('draft-1', expect.objectContaining({ id: 'draft-1' }));
     });
 
     it('hides the review comments chip when the selected path changes away from the matching workspace', async () => {

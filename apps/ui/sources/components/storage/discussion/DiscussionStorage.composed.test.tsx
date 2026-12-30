@@ -41,7 +41,7 @@ import { saveFileBytes } from '@/sync/runtime/files/saveFileBytes';
 
 // Navigation is the platform boundary: the route's params are the router's, and a press is a push.
 const routerMock = vi.hoisted(() => ({
-  spies: null as unknown as { push: ReturnType<typeof vi.fn> },
+  spies: null as unknown as { push: ReturnType<typeof vi.fn>; replace: ReturnType<typeof vi.fn> },
   state: {
     pathname: '/discussions/discussion-1',
     params: {} as Record<string, string>,
@@ -907,6 +907,23 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
     }
   });
 
+  it('settles an old Storage link to a forgotten Home without requesting inventory', async () => {
+    const disconnect = await serve();
+    try {
+      const url = new URL(buildDiscussionStorageRouteHref({ serverId: 'forgotten-home', discussionId: DISCUSSION }), 'https://app.test');
+      routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+      const page = await renderDiscussionStorageWithCommands(<DiscussionStorageRoute />);
+      await vi.waitFor(() => expect(page.findHostByTestId('discussion-storage-unavailable')).not.toBeNull());
+      expect(scopedReads).toEqual([]);
+      expect(accountReads).toEqual([]);
+      await page.pressByTestIdAsync('unavailable-destination.back');
+      expect(routerMock.spies.replace).toHaveBeenLastCalledWith('/discussions');
+      await page.unmount();
+    } finally {
+      await disconnect();
+    }
+  });
+
   it('on a phone pushes the Storage page, which reads the Discussion’s scope once per page', async () => {
     const disconnect = await serve();
     try {
@@ -1162,6 +1179,33 @@ describe('Storage from a Discussion’s Details (storage-view lab scene 5 A)', (
       } finally {
         await screen.unmount();
       }
+    } finally {
+      await disconnect();
+    }
+  });
+
+  it('retries names only for files still in the Discussion inventory', async () => {
+    let removed = false;
+    const disconnect = await serve({ failFirstExactRead: true, removedElsewhere: () => removed });
+    try {
+      const scope = getActiveServerAccountScope()!;
+      const url = new URL(buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: DISCUSSION }), 'https://app.test');
+      routerMock.state = { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+      const page = await renderDiscussionStorageWithCommands(<DiscussionStorageRoute />);
+      await layOut(page);
+      await vi.waitFor(() => expect(page.findHostByTestId('storage:discussion:names-failed')).not.toBeNull());
+      expect(page.findHostByTestId(`storage:discussion:file:${TRACE}`)).not.toBeNull();
+      removed = true;
+      await act(async () => {
+        publishMountedDiscussionChanges({ ...scope, changes: [{ kind: 'discussion', entityId: DISCUSSION, cursor: 3, changedAt: 3,
+          hint: { ...DISCUSSION_CHANGE_HINT_V1, messageChanges: { latestSeq: 2, previousResourceCursor: 0, previous: [] } },
+        }] });
+      });
+      await vi.waitFor(() => expect(page.findHostByTestId(`storage:discussion:file:${TRACE}`)).toBeNull());
+      await page.pressByTestIdAsync('storage:discussion:names-failed:retry');
+      await vi.waitFor(() => expect(textOf(page.findHostByTestId(`storage:discussion:file:${VIDEO}`))).toContain('checkout-bug-repro.mov'));
+      expect(exactReads.at(-1)).toEqual([{ discussionId: DISCUSSION, messageId: 'message-1' }]);
+      await page.unmount();
     } finally {
       await disconnect();
     }

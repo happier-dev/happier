@@ -1,10 +1,8 @@
-import { loadAdmittedPluginProcessRegistrations as loadAdmittedPlugins } from '../activation/admittedProcessPlugins';
 import type { BackgroundServiceContext, BackgroundServiceRunner } from '@happier-dev/plugin-sdk/background-services';
 import type { JsonValue } from '@happier-dev/protocol';
 
-import { resolveAgentContributionQualifiedId } from '@/plugins/projection/registry/agentRoutingIdentity';
 import type { AdmittedBackgroundServicePlugin } from './backgroundServiceProcessSource';
-import { createBackgroundServiceProcessServices, type PreparedBackgroundServiceProcessOperationServices } from './backgroundServiceProcessServices';
+import type { createBackgroundServiceProcessServices, PreparedBackgroundServiceProcessOperationServices } from './backgroundServiceProcessServices';
 import type { CreateAgentInvocationServices } from '../../invocation/services/types';
 import { createBackgroundServiceManagedEndpointReadHost, type OpenBackgroundServiceManagedEndpointRead } from './backgroundServiceManagedEndpointRead';
 
@@ -58,6 +56,7 @@ export async function resolveBackgroundServiceProcessBootstrap(
     bootstrap: BackgroundServiceProcessBootstrap,
     options: Readonly<{ loadHostEntry?: BackgroundServiceProcessHostEntryLoader }> = {},
 ): Promise<Readonly<{
+    entry: BackgroundServiceProcessBootstrap['entry'];
     run(context: BackgroundServiceContext | HostBackgroundServiceProcessContext): Promise<void>;
     dispose(): Promise<void>;
 }>> {
@@ -87,6 +86,11 @@ export async function resolveBackgroundServiceProcessBootstrap(
             if (!admittedAgent || admittedAgent.pluginId !== input.pluginId || admittedAgent.occurrenceId !== input.occurrenceId) {
                 throw new Error('background_service_process_agent_context_unavailable');
             }
+            const [{ createBackgroundServiceProcessServices }, { resolveAgentContributionQualifiedId }] = await Promise.all([
+                import('./backgroundServiceProcessServices'),
+                import('@/plugins/projection/registry/agentRoutingIdentity'),
+            ]);
+            signal.throwIfAborted();
             local = createBackgroundServiceProcessServices({
                 metadata: {
                     plugin: { id: input.pluginId, version: input.pluginVersion },
@@ -138,7 +142,7 @@ export async function resolveBackgroundServiceProcessBootstrap(
         }
     };
     const registry = plugins.length > 0
-        ? await loadAdmittedPlugins(plugins, bootstrap.entry === 'plugin' ? bootstrap.payload.generation : 0, createAgentInvocationServices,
+        ? await (await import('../activation/admittedProcessPlugins')).loadAdmittedPluginProcessRegistrations(plugins, bootstrap.entry === 'plugin' ? bootstrap.payload.generation : 0, createAgentInvocationServices,
             undefined, { managedEndpointRead })
         : null;
     const readers: HostBackgroundServiceProcessContext['agentRuntimesByAgentId'] = registry
@@ -162,6 +166,7 @@ export async function resolveBackgroundServiceProcessBootstrap(
         }
         const runner: BackgroundServiceRunner = selected.registration.value;
         return {
+            entry: 'plugin',
             run: async (context) => {
                 if (!('plugin' in context)) throw new Error('background_service_process_plugin_context_unavailable');
                 await run(context, () => runner(context));
@@ -173,6 +178,7 @@ export async function resolveBackgroundServiceProcessBootstrap(
         if (!options.loadHostEntry) throw new Error('background_service_process_host_entry_unavailable');
         const entry = await options.loadHostEntry(bootstrap.entryId);
         return {
+            entry: 'host',
             run: async (context) => await run(context, () => entry.run({
                 signal: context.signal,
                 services: Object.fromEntries(Object.entries(context.services)),

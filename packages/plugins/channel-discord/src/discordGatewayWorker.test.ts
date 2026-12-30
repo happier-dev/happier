@@ -694,7 +694,9 @@ describe('Discord Gateway worker', () => {
     expect(reportConnectionStatus).toHaveBeenNthCalledWith(3, 'ready');
   });
 
-  it('settles an incumbent admission before a resumed socket can admit later product data', async () => {
+  it('acknowledges Gateway heartbeats while blocking resumed product admissions behind their incumbent', async () => {
+    vi.useFakeTimers();
+    const heartbeatJitter = vi.spyOn(Math, 'random').mockReturnValue(0.25);
     const immediateClock = {
       now: () => Date.now(),
       setTimeout: (callback: () => void, delayMs: number) => globalThis.setTimeout(callback, delayMs),
@@ -748,6 +750,22 @@ describe('Discord Gateway worker', () => {
           embeds: [],
         },
       },
+      {
+        op: 0,
+        s: 5,
+        t: 'MESSAGE_CREATE',
+        d: {
+          id: 'message-later-c',
+          channel_id: 'channel-later-c',
+          timestamp: '2024-01-01T00:00:02.000Z',
+          type: 0,
+          content: 'C',
+          author: { id: 'human-c', bot: false },
+          mentions: [{ id: 'bot-1' }],
+        },
+      },
+      { op: 1, d: null },
+      { op: 11, d: null },
     ]);
     const openWebSocket = vi.fn(async () => (
       openWebSocket.mock.calls.length === 1 ? firstSocket : secondSocket
@@ -756,16 +774,8 @@ describe('Discord Gateway worker', () => {
     const incumbentAdmissionStarted = new Promise<void>((resolve) => { markIncumbentAdmissionStarted = resolve; });
     let rejectIncumbentAdmission!: (reason: Error) => void;
     const incumbentAdmission = new Promise<void>((_resolve, reject) => { rejectIncumbentAdmission = reject; });
-    let releaseLaterChannelLookup!: () => void;
-    const laterChannelLookup = new Promise<void>((resolve) => { releaseLaterChannelLookup = resolve; });
-    let laterChannelLookupStarted = false;
-    const getChannel = vi.fn(async ({ channelId }: Readonly<{ channelId: string }>) => {
-      if (channelId === 'channel-later-b') {
-        laterChannelLookupStarted = true;
-        await laterChannelLookup;
-      }
-      return { channelId, kind: 'direct' as const };
-    });
+    const getChannel = vi.fn(async ({ channelId }: Readonly<{ channelId: string }>) =>
+      ({ channelId, kind: 'direct' as const }));
     const admitObservation = vi.fn(async (input: unknown) => {
       const admission = ConversationProviderObservationIngestInputV1Schema.parse(input);
       const occurrenceId = admission.entry.observation.kind === 'fullText'
@@ -793,22 +803,71 @@ describe('Discord Gateway worker', () => {
       clock: immediateClock,
     });
 
-    await incumbentAdmissionStarted;
-    await vi.waitFor(() => expect(firstSocket.receive).toHaveBeenCalledTimes(4));
-    firstSocket.close({ code: 4_000, reason: 'force reconnect with A unsettled' });
-    await vi.waitFor(() => expect(openWebSocket).toHaveBeenCalledTimes(2));
-    await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 0));
-    expect(laterChannelLookupStarted).toBe(false);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await incumbentAdmissionStarted;
+      expect(firstSocket.receive).toHaveBeenCalledTimes(4);
+      firstSocket.close({ code: 4_000, reason: 'force reconnect with A unsettled' });
 
-    releaseLaterChannelLookup();
-    rejectIncumbentAdmission(new Error('A could not be admitted.'));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(openWebSocket).toHaveBeenCalledTimes(2);
+      expect.soft(sentGatewayOpcodeCount(secondSocket, 1)).toBe(2);
+      expect(secondSocket.close).not.toHaveBeenCalled();
+      expect(getChannel.mock.calls.map(([request]) => request.channelId)).toEqual(['channel-incumbent-a']);
 
-    await expect(worker.result).resolves.toEqual({ kind: 'historyGap', reason: 'applicationAdmissionLost' });
-    expect(admitObservation).toHaveBeenCalledTimes(1);
-    expect(getChannel).not.toHaveBeenCalledWith(
-      { channelId: 'channel-later-b' },
-      expect.objectContaining({ signal: expect.any(AbortSignal) }),
-    );
+      rejectIncumbentAdmission(new Error('A could not be admitted.'));
+
+      await expect(worker.result).resolves.toEqual({ kind: 'historyGap', reason: 'applicationAdmissionLost' });
+      expect(admitObservation).toHaveBeenCalledTimes(1);
+      expect(getChannel.mock.calls.map(([request]) => request.channelId)).toEqual(['channel-incumbent-a']);
+    } finally {
+      rejectIncumbentAdmission(new Error('The fixture has stopped.'));
+      worker.stop();
+      await worker.result;
+      heartbeatJitter.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('admits a message tagging the bot and a role without a member lookup', async () => {
+    vi.useFakeTimers();
+    const socket = socketUntilClosed([
+      { op: 10, d: { heartbeat_interval: 60_000 } },
+      { op: 0, s: 1, t: 'READY', d: { session_id: 'mixed-mention', resume_gateway_url: 'wss://gateway.discord.gg' } },
+      { op: 0, s: 2, t: 'MESSAGE_CREATE', d: {
+        id: 'mixed-message', channel_id: 'channel-1', guild_id: 'guild-1',
+        timestamp: '2024-01-01T00:00:00.000Z', type: 0, content: 'hello',
+        author: { id: 'human-1', bot: false }, mentions: [{ id: 'bot-1' }], mention_roles: ['role-1'],
+      } },
+    ]);
+    const getGuildMember = vi.fn(async () => { throw new Error('The member endpoint is unavailable'); });
+    const admitObservation = vi.fn(async () => undefined);
+    const worker = startDiscordGatewayWorker({
+      connection: { connectionId: 'mixed-mention', authorityEpoch: 8, applicationId: 'application-1', botUserId: 'bot-1',
+        token: 'bot-token', runtime: { requiresFullSharedMessageContent: false },
+        applicationMessageContentIntentPermission: { kind: 'disabled', source: 'flags' } },
+      api: {
+        getGatewayBot: async () => gatewayBot(),
+        getChannel: async () => ({ channelId: 'channel-1', kind: 'shared' }),
+        getGuildMember,
+      },
+      webSockets: { openWebSocket: async () => socket },
+      admitObservation,
+      signal: new AbortController().signal,
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(admitObservation).toHaveBeenCalledWith(expect.objectContaining({
+        entry: expect.objectContaining({ observation: expect.objectContaining({
+          observation: expect.objectContaining({ message: expect.objectContaining({ id: 'mixed-message' }) }),
+        }) }),
+      }), expect.anything());
+      expect(getGuildMember).not.toHaveBeenCalled();
+    } finally {
+      worker.stop();
+      await worker.result;
+      vi.useRealTimers();
+    }
   });
 
   it('does not admit resumed product data after an incumbent current role read fails', async () => {

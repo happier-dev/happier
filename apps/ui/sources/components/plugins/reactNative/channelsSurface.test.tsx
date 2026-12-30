@@ -118,7 +118,7 @@ const refuseSharing = async (): Promise<never> => {
   throw new Error('Channels UI does not share Account Collection rows.');
 };
 /** Channels UI never reads or writes row sharing; every sharing member refuses. */
-const refusedSharing = Object.freeze({ setGrant: refuseSharing, listGrants: refuseSharing, revokeGrant: refuseSharing,
+const refusedSharing = Object.freeze({ setGrant: refuseSharing, listGrants: refuseSharing, revokeGrant: refuseSharing, revokeTeamGrants: refuseSharing,
   sharedWithMe: refuseSharing, get: refuseSharing, put: refuseSharing });
 
 function createChannelsSettingsSurfaceContextFixture(

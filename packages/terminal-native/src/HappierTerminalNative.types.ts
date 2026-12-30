@@ -153,6 +153,7 @@ export type TerminalNativeModule = Readonly<{
   focusSurface?: (surfaceId: string) => Promise<void> | void;
   clearSurface?: (surfaceId: string) => Promise<void> | void;
   disposeSurface?: (surfaceId: string) => Promise<void> | void;
+  sendArrow?: (surfaceId: string, direction: 'up' | 'down' | 'left' | 'right', ctrl: boolean, alt: boolean) => Promise<boolean>;
   copySelection?: (surfaceId: string) => Promise<unknown> | unknown;
   getQaCapabilities?: () => unknown;
   qaInjectRendererCrash?: (surfaceId: string) => Promise<unknown> | unknown;

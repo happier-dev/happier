@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import * as undici from 'undici';
-import { afterEach, expect, it, vi } from 'vitest';
+import { beforeAll, afterEach, expect, it, vi } from 'vitest';
+import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { registerAuthoredAccountActionRelease } from '@/plugins/runtime/accountPluginActions.testkit';
 import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -42,6 +43,14 @@ import { manifest } from '../../../../../packages/plugins/klipy/src/manifest';
 // Settings bootstrap, portable activation, and the installed KLIPY handler stay real.
 vi.mock('undici', async importOriginal => ({ ...await importOriginal<typeof import('undici')>(), fetch: vi.fn() }));
 afterEach(() => { vi.mocked(undici.fetch).mockReset(); vi.unstubAllGlobals(); resetActiveAccountSettingsSnapshotForTests(); process.exitCode = 0; });
+
+beforeAll(async () => {
+    const prepared = await prepareSourceCliPluginUiArtifacts({
+        repoRoot: resolve(import.meta.dirname, '../../../../..'),
+        workspaceNames: ['plugins-klipy'],
+    });
+    expect(prepared?.pluginFailures).toEqual([]);
+});
 
 it.each([
     { ask: true, ingress: 'cli' }, { ask: false, ingress: 'cli' },

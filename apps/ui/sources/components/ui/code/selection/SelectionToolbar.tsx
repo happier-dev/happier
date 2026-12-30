@@ -43,7 +43,7 @@ export type SelectionToolbarProps = Readonly<{
   onComment?: (() => unknown) | null;
   onCopy: () => unknown;
   testID?: string;
-  /** Surface-owned actions replace Ask and Comment; Copy keeps its place after them. */
+  /** Surface-owned actions appear before Copy. */
   actions?: readonly SelectionToolbarAction[] | null;
 }>;
 
@@ -125,16 +125,6 @@ export function SelectionToolbar(
             accessibilityLabel={t('files.askSelection.toolbarLabel')}
             testID={props.testID ?? 'selection-toolbar'}
           >
-            {props.actions ? props.actions.map((action) => (
-              <SelectionToolbarItem
-                key={action.id}
-                label={action.label}
-                icon={glyph(action.icon)}
-                shortcut={action.primary ? shortcut : undefined}
-                onPress={action.onPress}
-                testID={`selection-toolbar-${action.id}`}
-              />
-            )) : <>
             {props.onAsk ? (
               <View style={styles.askGroup}>
                 <SelectionToolbarItem
@@ -184,7 +174,16 @@ export function SelectionToolbar(
                 testID="selection-toolbar-comment"
               />
             ) : null}
-            </>}
+            {props.actions?.map((action) => (
+              <SelectionToolbarItem
+                key={action.id}
+                label={action.label}
+                icon={glyph(action.icon)}
+                shortcut={action.primary ? shortcut : undefined}
+                onPress={action.onPress}
+                testID={`selection-toolbar-${action.id}`}
+              />
+            ))}
             {props.actions?.length || props.onAsk || props.onComment ? (
               <View style={styles.separator} />
             ) : null}

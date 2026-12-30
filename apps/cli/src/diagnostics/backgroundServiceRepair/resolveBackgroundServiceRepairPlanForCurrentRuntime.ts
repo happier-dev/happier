@@ -1,4 +1,4 @@
-import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceListEntries } from '../../daemon/service/cli';
+import { resolveDaemonServiceCliRuntimeFromEnv, resolveDaemonServiceListEntries, type DaemonServiceListEntry } from '../../daemon/service/cli';
 import { isDaemonServiceModeSupported } from '../../daemon/service/assertDaemonServiceModeSupported';
 import type { DaemonServiceMode } from '../../daemon/service/plan';
 
@@ -8,9 +8,10 @@ export async function resolveBackgroundServiceRepairPlanForCurrentRuntime(params
   preferredMode: DaemonServiceMode;
   includeAllModes: boolean;
   systemUser: string;
+  services?: readonly DaemonServiceListEntry[];
 }>): Promise<Readonly<{
   runtime: ReturnType<typeof resolveDaemonServiceCliRuntimeFromEnv>;
-  services: readonly Awaited<ReturnType<typeof resolveDaemonServiceListEntries>>[number][];
+  services: readonly DaemonServiceListEntry[];
   scannedModes: readonly DaemonServiceMode[];
   plan: ReturnType<typeof buildBackgroundServiceRepairPlan>;
 }>> {
@@ -23,14 +24,13 @@ export async function resolveBackgroundServiceRepairPlanForCurrentRuntime(params
     : ([params.preferredMode] as const)
   ).filter((mode) => isDaemonServiceModeSupported(runtime.platform, mode));
 
-  const serviceLists = await Promise.all(scannedModes.map(async (mode) => {
+  const services = params.services ?? (await Promise.all(scannedModes.map(async (mode) => {
     const modeRuntime = resolveDaemonServiceCliRuntimeFromEnv({
       mode,
       systemUser: params.systemUser,
     });
     return await resolveDaemonServiceListEntries(modeRuntime, { mode, systemUser: params.systemUser });
-  }));
-  const services = serviceLists.flat();
+  }))).flat();
   const plan = buildBackgroundServiceRepairPlan({
     uid: runtime.uid,
     currentReleaseChannel: runtime.channel,

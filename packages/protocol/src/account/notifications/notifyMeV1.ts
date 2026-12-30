@@ -1,12 +1,21 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
+import { AccountNoticeAllowTaskWorkV1Schema } from '../../activity/accountNoticeRecoveryV1.js';
 import { HealthCheckAlertChannelV1Schema } from '../../deployments/healthCheckSourceV1.js';
+
+const notifyMeDataViewFields = {
+  artifactId: z.string().check(z.minLength(1)),
+  revision: z.number().check(z.int(), z.positive()),
+};
+export const NotificationsNotifyMeDataViewV1Schema = lazyZodSchema(() => z.strictObject(notifyMeDataViewFields));
 
 export const NotificationsNotifyMeOpenV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('session'), sessionId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('workflow_run'), runId: z.string().check(z.minLength(1)) }),
+  z.strictObject({ kind: z.literal('data_view'), ...notifyMeDataViewFields }),
 ]));
+export type NotificationsNotifyMeOpenV1 = z.infer<typeof NotificationsNotifyMeOpenV1Schema>;
 
 /** JSON-safe notification attachment bytes; the host decodes them into the SDK attachment contract. */
 export const NotificationsNotifyMeAttachmentV1Schema = lazyZodSchema(() => z.strictObject({
@@ -22,6 +31,7 @@ export const NotificationsNotifyMeInputV1Schema = lazyZodSchema(() => z.strictOb
   html: z.optional(z.string()),
   attachments: z.optional(z.array(NotificationsNotifyMeAttachmentV1Schema)),
   open: z.optional(NotificationsNotifyMeOpenV1Schema),
+  allowTaskWork: z.optional(AccountNoticeAllowTaskWorkV1Schema),
   channels: z.optional(z.array(z.string().check(z.minLength(1)))),
   channelDestinations: z.optional(z.array(HealthCheckAlertChannelV1Schema)),
 }).check(z.superRefine((value, context) => {

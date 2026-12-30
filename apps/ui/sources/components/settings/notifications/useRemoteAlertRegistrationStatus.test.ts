@@ -322,6 +322,45 @@ describe('remote alert registration status', () => {
         await hook.unmount();
     });
 
+    it('finishes a replacement status read while the retired response is still held', async () => {
+        const home = await restoreRemoteAlertHome('https://remote-alert-replacement.example', 'account-replacement', 8);
+        const scope = { serverId: home.id, accountId: 'account-replacement' };
+        getStorage().getState().activateProfileScope(scope);
+        getStorage().setState({
+            settingsScope: scope, settingsVersion: 8, settings: settingsParse({ sessionRemoteAlertsEnabled: true }),
+        });
+        let finishInitial!: (response: Response) => void;
+        const initial = new Promise<Response>(resolve => { finishInitial = resolve; });
+        let reads = 0;
+        const response = () => Response.json({
+            v: 2, accountRemoteAlerts: { settingsVersion: 8, status: 'current' }, tokens: [],
+        });
+        setRuntimeFetch(async (url, init) => {
+            const path = new URL(url instanceof Request ? url.url : String(url)).pathname;
+            if (path === '/v1/auth/ping') return Response.json({});
+            if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+            if (path === '/v2/account/settings') return accountSettingsResponse(init, 8);
+            if (path !== '/v1/push-tokens') return new Response(null, { status: 404 });
+            reads += 1;
+            return reads === 1 ? initial : response();
+        });
+        let deviceEnabled = true;
+        const hook = await renderHook(() => useRemoteAlertRegistrationStatus({ enabled: true, serverId: home.id, deviceEnabled }));
+        try {
+            await waitForHomeGovernance(() => expect(reads).toBe(1));
+            deviceEnabled = false;
+            await hook.rerender();
+            await waitForHomeGovernance(() => expect(hook.getCurrent().registration).toMatchObject({
+                accountPolicy: 'current', supported: true, deviceEnrollment: 'disabled', refreshing: false,
+            }));
+            expect(reads).toBe(2);
+        } finally {
+            finishInitial(response());
+            await hook.unmount();
+        }
+    });
+
     it('re-probes native capability on Refresh so a mounted screen can become enrollable', async () => {
         const home = await restoreRemoteAlertHome('https://remote-alert-refresh.example', 'account-refresh', 8);
         const scope = { serverId: home.id, accountId: 'account-refresh' };

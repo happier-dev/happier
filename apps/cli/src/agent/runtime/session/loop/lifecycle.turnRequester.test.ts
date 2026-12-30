@@ -100,10 +100,12 @@ it.each([
   'the Agent started itself for the owner\u2019s work',
   'the owner typed in the terminal',
   'the Agent started without saying why',
+  'the Agent resumed a continuation from before the host opened',
   'taken over from a crashed process',
 ] as const)('names the owner on the row that closes a turn %s', async begins => {
   // Without a known cause it is the owner's only where nobody else ever wrote.
-  const alone = begins === 'the Agent started without saying why' || begins === 'taken over from a crashed process';
+  const unknownContinuation = begins === 'the Agent resumed a continuation from before the host opened';
+  const alone = unknownContinuation || begins === 'the Agent started without saying why' || begins === 'taken over from a crashed process';
   const base = createLifecycleParams({ policyAgentId: 'codex' });
   Object.assign(base.session, { requiresDurableTurnCompletionMarker: true, getServerIdentityId: () => 'srv_turn_requester' });
   let listener: (event: AgentSessionRuntimeEvent) => void = () => {};
@@ -150,7 +152,8 @@ it.each([
           vi.stubEnv('HAPPIER_SESSION_HOLDER_ADOPTED_TURN_V1', 'own-turn');
           createSessionHolderAdoptedTurnReader()();
         }
-        emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider' });
+        emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider',
+          ...(unknownContinuation ? { causedByTurnId: 'previous-runtime-turn', continuationId: 'previous-runtime-task' } : {}) });
         await vi.waitFor(() => expect(native.readActiveTurnAdmissionWitness?.()?.actionRequestAttributionV1).toMatchObject({ requester: { accountId: 'owner' } }));
         emit({ kind: 'message-delta', turnId: 'own-turn', channel: 'assistant', text: 'It goes on.' });
       } else if (begins !== 'the owner typed in the terminal') emit({ kind: 'turn-start', turnId: 'own-turn', startedBy: 'provider', causedByTurnId: 'owner-turn', continuationId: 'task' });

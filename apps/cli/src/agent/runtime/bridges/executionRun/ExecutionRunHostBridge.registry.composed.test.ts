@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { realpathSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { z } from 'zod';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 // The fixture's real publication policy imports fs; load it before replacing that boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
@@ -15,14 +17,26 @@ vi.mock('node:fs', async (importOriginal) => {
 
 import { runRequesterAttributionCase, withAdmittedSessionRun, type AdmittedSessionRunFixture } from './testkit/admittedSessionRun.composed';
 
-import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol';
-import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema,
+  ReviewCommentCreateRequestV1Schema, ReviewCommentV1Schema } from '@happier-dev/protocol';
+import { createActionExecutor, freezeActionCompletionContractV1, getActionSpec, prepareActionCompletionV1,
+  readActionCompletionRunObservationV1, resumeActionCompletionV1 } from '@happier-dev/protocol/actions';
+import { EXECUTION_RUN_START_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { readBackendTargetRefV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { AGENT_TURN_OUTPUT_LIMIT } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import { listExecutionRunMarkers } from '@/daemon/executionRunRegistry';
+import { createExecutionRunLiveWorkProducer, listExecutionRunMarkers, readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { createManagedActivityInventory } from '@/daemon/lifecycle/managedActivity';
+import { createClaudeNativeRuntime } from '../../../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import {
+  createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
+} from '../../../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
+import { createClaudeAgentSdkTurnOperations } from '../../../../../../../packages/plugins/claude/src/agent/runtime/remote/sdk/session';
+import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester';
 import { createHostWorkerUpdatePublication } from '@/agent/runtime/session/contextOnly/hostWorkerUpdatePublication';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 
@@ -34,16 +48,19 @@ import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { acquireExecutionRunRuntimeSnapshot } from '@/rpc/handlers/executionRuns/acquireExecutionRunRuntimeSnapshot';
 import type { ExecutionRunHostBridge } from './ExecutionRunHostBridge';
-import { projectExecutionRunGetResponse } from './publicState';
+import { projectExecutionRunGetResponse, projectExecutionRunSessionUpdateState } from './publicState';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 import { createReviewRunCommentService } from '@/agent/executionRuns/profiles/review/reviewComments';
+import type { ReviewCommentActionExecutor } from '@/agent/reviews/comments/executor';
 import { runWithScmAccountScope } from '@/scm/accountScope';
 import { captureScmComparison, readCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
+import { scmDiffSummaryResultStore } from '@/agent/executionRuns/tasks/scmDiffSummary/results/resultStore';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import type {
   AgentExecutionRunConversationEventV1,
+  AgentExecutionRunConversationRuntimeV1,
   AgentSessionRuntimeEvent,
   AgentSessionSendRequest,
 } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -70,6 +87,280 @@ const rawStart = (fixture: AdmittedSessionRunFixture, input: Record<string, unkn
   }, presentUser);
 
 describe('ExecutionRunHostBridge admitted registry integration', () => {
+  it.each(['session', 'detached'] as const)('counts a reported Claude command after the %s Run answers', async scope => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const sdk = createSdkExecFixture();
+        const boundary = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: sdk.service });
+        const runtime = createClaudeNativeRuntime({
+          resolveSupportsEffort: async () => false, resolveSupportsSystemPromptSnapshotOff: async () => false,
+          openSession: async ({ request }) => createClaudeAgentSdkTurnOperations({
+            ctx: boundary, directory: request.cwd, happierSessionId: request.sessionId, launchEnv: {},
+            permissionMode: 'default', enableSessionResumability: true, publishTranscriptMessages: true,
+          }),
+        });
+        fixture.nativeOpen.mockImplementation((request, context) => Promise.resolve(runtime.sessions.open(request, context)));
+        fixture.nativeDetachedOpen.mockImplementation((request, context) => Promise.resolve(runtime.sessions.open(request, {
+          ...context, services: { ...context.services, exec: createDetachedClaudeExec(sdk),
+            logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+          executionRun: { ...context.executionRun, services: { ...context.executionRun.services,
+            hooks: boundary.agentRuntime.sessionHooks, fileFollow: boundary.agentRuntime.transcripts.fileFollow,
+          } },
+        })));
+        const { runId } = await fixture.start({ ...(scope === 'detached' ? { sessionId: null, intent: 'agent' } : {}), instructions: '',
+          retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1 });
+        const openInventory = () => createManagedActivityInventory({ producers: [createExecutionRunLiveWorkProducer()] });
+        let inventory = openInventory();
+        const providerSessionId = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
+        const emit = (row: Record<string, unknown>) => sdk.emit({ session_id: providerSessionId, ...row });
+        const answer = async (text: string) => {
+          await emit({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text }] } });
+          await emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, result: text, queued_turn_count: 0 });
+          await vi.waitFor(async () => expect(await readRun(fixture, runId)).toMatchObject({
+            status: 'running', turnInFlight: false, inputTurns: { last: { state: 'completed', result: { kind: 'text', value: text } } },
+          }));
+        };
+        let messageNumber = 0;
+        const sendMessage = (message: string) => fixture.bridge!.send(runId, { message, localInputId: `message-${++messageNumber}` });
+        const startCommand = (taskId: string) => emit({
+          type: 'system', subtype: 'task_started', task_id: taskId, tool_use_id: `toolu_${taskId}`, task_type: 'local_bash',
+        });
+        try {
+          const first = await sendMessage('Answer without background work');
+          expect(first, JSON.stringify(first)).toMatchObject({ ok: true });
+          if (scope === 'session') await sdk.emitSessionHook(providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
+            transcript_path: join(fixture.directory, 'native.jsonl') });
+          await answer('No command');
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
+
+          await expect(sendMessage('Leave a command running')).resolves.toMatchObject({ ok: true });
+          await startCommand('reported-command');
+          await answer('Command is running');
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'busy', reasons: ['execution_run'] }));
+          inventory.dispose();
+          await fixture.restartDaemon();
+          inventory = openInventory();
+          await expect(inventory.readDecision()).resolves.toMatchObject({ kind: 'busy', reasons: ['execution_run'] });
+
+          await expect(sendMessage('Answer again while it runs')).resolves.toMatchObject({ ok: true });
+          await answer('Still running');
+          await emit({ type: 'system', subtype: 'task_notification', task_id: 'reported-command', tool_use_id: 'toolu_reported-command', status: 'completed' });
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
+
+          await expect(sendMessage('Leave one more command running')).resolves.toMatchObject({ ok: true });
+          await startCommand('interrupted-command');
+          await answer('Second command is running');
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'busy', reasons: ['execution_run'] }));
+          await sdk.exitWith({ exitCode: null, signal: 'SIGKILL' });
+          await vi.waitFor(async () => expect(await inventory.readDecision()).toMatchObject({ kind: 'idle' }));
+        } finally {
+          inventory.dispose();
+          await stop(fixture, runId);
+        }
+      },
+    });
+  });
+
+  it('settles a native input rejection on Resume through the Run host with its original cause and custody', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true,
+      machineRunAgentIsolation: requester => ({
+        requesterIdentity: { kind: 'isolated', requester, separationRequired: false },
+        read: () => undefined,
+      }),
+      run: async fixture => {
+        const bridge = fixture.bridge!;
+        const runId = 'retained-native-run';
+        const providerSessionId = 'retained-provider-session';
+        const localInputId = 'retained-native-input';
+        const actionRequestId = 'retained-native-send';
+        const agentId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+          fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity)!;
+        const backendTarget = { kind: 'builtInAgent' as const, agentId };
+        await retainExecutionRunState({
+          runId, callId: 'retained-call', sidechainId: 'retained-sidechain', sessionId: null,
+          depth: 0, intent: 'agent', backendTarget, backendId: agentId, instructions: '',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+          status: 'cancelled', startedAtMs: 1, finishedAtMs: 2, launch: { cwd: fixture.directory },
+          requesterWorkAttributionV1: fixture.requesterWorkAttributionV1,
+          resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId },
+        });
+        const diagnostic = { code: 'provider_request_rejected', severity: 'error' as const, details: { failureCause: {
+          phase: 'turn_start', failureReason: 'unclassified_provider_error', providerErrorCode: -32602,
+          providerErrorMessage: 'The request contains an invalid input parameter',
+        } } };
+        const dispose = vi.fn(async () => {});
+        let emit: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+        const send = vi.fn<AgentExecutionRunConversationRuntimeV1['send']>(async input => {
+          emit?.({ kind: 'input-rejected', inputIds: input.inputIds, diagnostic, retryable: false });
+          return { status: 'rejected', diagnostic };
+        });
+        fixture.nativeDetachedOpen.mockImplementation(async () => ({
+          watch(listener) { emit = listener; return { dispose() {} }; },
+          send, dispose,
+        }));
+        const rpc = createExecutionRunRpcActionDeps({ manager: bridge, context: { sessionId: null, cwd: fixture.directory },
+          isExecutionRunsEnabled: () => true, policy: { boundedTimeoutMs: null,
+            reviewBoundedTimeoutMs: null, maxTurns: null, allowIoModes: new Set(['streaming', 'request_response']) } });
+        const caller = { requesterWorkAttributionV1: fixture.requesterWorkAttributionV1, actionRequestId };
+        const result = await rpc.detachedExecutionRunSend!(null, { runId, resume: true, localInputId, message: 'Submit this input once' }, caller);
+        const error = 'This message was not accepted: The request contains an invalid input parameter. Change it, then send again.';
+        expect(result).toMatchObject({ ok: false, errorCode: diagnostic.code, error, failureCause: {
+          phase: 'agent.turn_start', errorCode: diagnostic.code, nativeErrorCode: '-32602', httpStatus: null, requestId: actionRequestId,
+        } });
+        expect(ExecutionRunGetResponseSchema.parse(await rpc.executionRunGet!(null, { runId }, caller)).run)
+          .toMatchObject({ status: 'failed', error: { code: diagnostic.code, message: error,
+            failureCause: { phase: 'agent.turn_start', nativeErrorCode: '-32602', requestId: actionRequestId } } });
+        await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+        expect(fixture.nativeDetachedOpen).toHaveBeenCalledOnce();
+        expect(fixture.nativeDetachedOpen.mock.calls[0]?.[0]).toMatchObject({ kind: 'resume', checkpointId: providerSessionId });
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].inputIds).toEqual([localInputId]);
+      },
+    });
+  });
+
+  it('counts only a lead’s direct Run while its turn works', async () => {
+    await withAdmittedSessionRun({ directOwner: true, resume: true, run: async fixture => {
+      const direct = createNativeSessionBoundary();
+      const personal = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementationOnce(direct.open).mockImplementationOnce(personal.open);
+      const bridge = fixture.bridge!;
+      const session = fixture.session;
+      const publication = createHostWorkerUpdatePublication({ getSession: () => session, agentId: 'codex' });
+      session.setExecutionRunWorkerUpdateSource(bridge);
+      publication.bind(session);
+      const started = await fixture.start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable',
+        launchOrigin: { kind: 'session', sessionId: session.sessionId } });
+      let other: Awaited<ReturnType<AdmittedSessionRunFixture['start']>> | undefined;
+      try {
+        await vi.waitFor(() => expect(direct.opens, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(1));
+        expect(await send(fixture, started.runId, 'Inspect.')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(direct.inputs, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(1));
+        other = await fixture.start({ launchOrigin: { kind: 'session', sessionId: session.sessionId }, personStarterAccountId: 'alice' });
+        const otherRunId = other.runId;
+        await vi.waitFor(() => expect(personal.inputs, JSON.stringify(bridge.getPublic(otherRunId))).toHaveLength(1));
+        expect(session.readActiveExecutionRunCount()).toBe(1);
+        direct.complete();
+        await vi.waitFor(() => expect(bridge.getPublic(started.runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+        expect(session.readActiveExecutionRunCount()).toBe(0);
+        expect(await send(fixture, started.runId, 'Now inspect the result.')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(direct.inputs, JSON.stringify(bridge.getPublic(started.runId))).toHaveLength(2));
+        expect(session.readActiveExecutionRunCount()).toBe(1);
+      } finally {
+        publication.dispose();
+        await stop(fixture, started.runId);
+        if (other) await stop(fixture, other.runId);
+      }
+    } });
+  });
+
+  it.each([
+    { name: 'prose and fenced JSON', answer: (json: string) => `Here is the change analysis.\n\`\`\`json\n${json}\n\`\`\`` },
+    { name: 'bare JSON', answer: (json: string) => json },
+    { name: 'prose around an unfenced object', answer: (json: string) => `Here is the change analysis.\n${json}\nThat covers the tracked change.` },
+    { name: 'plain prose on regeneration', answer: () => 'The change updates the unit conversion.', regenerates: true },
+    { name: 'unknown change reference on regeneration', answer: (json: string) => {
+      const output = JSON.parse(json);
+      output.walkthrough.otherChangeRefs = ['outside-comparison'];
+      return JSON.stringify(output);
+    }, regenerates: true },
+  ])('publishes the text model’s saved Walkthrough and proposal: $name', async ({ answer, regenerates }) => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'text-analysis' });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'updated unit conversion\n');
+      await withAdmittedSessionRun({ directOwner: true, resume: true, machineRunOwner: true, sessionDirectory: repo.rootPath,
+        machineRunAgentIsolation: requester => ({
+          requesterIdentity: { kind: 'isolated', requester, separationRequired: false }, read: () => undefined,
+        }),
+        runtimePluginIds: ['happier.scm.backend.git'], run: async fixture => {
+          const bridge = fixture.bridge!;
+          const inputs: AgentSessionSendRequest['input'][] = [];
+          let complete: ((text: string) => void) | undefined;
+          fixture.nativeDetachedOpen.mockImplementation(async () => {
+            let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
+            return {
+              watch(listener) { publish = listener; return { dispose() {} }; },
+              async send(request) {
+                inputs.push(request.input);
+                const { turnId } = request.delivery;
+                publish?.({ kind: 'input-accepted', inputIds: request.inputIds, delivery: request.delivery });
+                publish?.({ kind: 'turn-start', turnId, startedBy: 'host' });
+                complete = text => {
+                  publish?.({ kind: 'message-delta', turnId, channel: 'assistant', text });
+                  publish?.({ kind: 'turn-complete', turnId });
+                };
+                return { status: 'admitted' };
+              },
+              async cancel(request) { return { status: 'notRunning', turnId: request.turnId }; },
+              async dispose() {},
+            };
+          });
+          const requester = fixture.requesterWorkAttributionV1;
+          const inRequesterAccount = <T>(effect: () => T) => runWithScmAccountScope(requester.accountId, effect);
+          const { comparison } = await inRequesterAccount(() => captureScmComparison({
+            cwd: repo.rootPath, source: { kind: 'workingTree' },
+          }));
+          const change = comparison.inventory.files[0]!.occurrences[0]!;
+          const walkthrough = { title: 'Updated units', intro: 'This change updates the unit conversion.',
+            stops: [], otherChangeRefs: [change.alias!] };
+          const group = { id: 'units', message: 'fix: update units', rationale: 'Keep the conversion update together.',
+            changeRefs: [change.alias!] };
+          const json = JSON.stringify({ walkthrough, commitPlan: { groups: [group], leftOutChangeRefs: [] } });
+          const start = (prior?: { resultId: string; expectedRevision: number }) => fixture.start({
+            intent: 'scm_diff_summary', sessionId: null, cwd: repo.rootPath, retentionPolicy: 'resumable', runClass: 'long_lived',
+            ioMode: 'streaming', requesterWorkAttributionV1: requester,
+            localInputId: globalThis.crypto.randomUUID(), modelId: 'text-only',
+            readNativeOfferedModel: async () => ({ id: 'text-only', name: 'Text only' }),
+            intentInput: { cwd: repo.rootPath, source: comparison.source, comparisonId: comparison.id,
+              outputs: ['walkthrough', 'commitPlan'], ...prior },
+          });
+          const readSaved = (resultId: string) => inRequesterAccount(() =>
+            scmDiffSummaryResultStore.read({ cwd: repo.rootPath, resultId }));
+          const first = await start();
+          await vi.waitFor(() => expect(inputs, JSON.stringify(bridge.getPublic(first.runId))).toHaveLength(1));
+          expect(inputs[0]?.outputSchema).toBeUndefined();
+          const prompt = inputs[0]?.text;
+          expect(prompt).toContain('"walkthrough":');
+          expect(prompt).toContain('"otherChangeRefs":');
+          expect(prompt).toContain('"commitPlan":');
+          expect(prompt).toContain('"leftOutChangeRefs":');
+          const provisioned = await projectExecutionRunGetResponse(bridge.get(first.runId)!, { includeStructured: true }, bridge);
+          const payload = provisioned.structuredMeta?.payload;
+          if (!payload || !('resultId' in payload) || typeof payload.resultId !== 'string') throw new Error('Missing saved result ID');
+          const { resultId } = payload;
+          const savedValue = {
+            walkthrough: { ...walkthrough, otherChangeRefs: [change.id] },
+            commitPlan: { groups: [{ ...group, changeRefs: [change.id] }], leftOutChangeRefs: [] },
+          };
+          complete!(regenerates ? json : answer(json));
+          await vi.waitFor(() => expect(bridge.getPublic(first.runId)).toMatchObject({ status: 'running', turnInFlight: false }));
+          await vi.waitFor(async () => expect(await readSaved(resultId)).toMatchObject({ success: true, result: { output: { outputs: {
+            walkthrough: { state: 'complete', value: savedValue.walkthrough },
+            commitPlan: { state: 'complete', value: savedValue.commitPlan },
+          } } } }));
+          if (regenerates) {
+            const saved = await readSaved(resultId);
+            if (!saved.success) throw new Error(saved.error);
+            const next = await start({ resultId, expectedRevision: saved.result.revision });
+            await vi.waitFor(() => expect(inputs, JSON.stringify(bridge.getPublic(next.runId))).toHaveLength(2));
+            complete!(answer(json));
+            await vi.waitFor(() => expect(bridge.getPublic(next.runId)).toMatchObject({ turnInFlight: false }));
+            await vi.waitFor(async () => expect(await readSaved(resultId)).toMatchObject({ success: true, result: { output: { outputs: {
+              walkthrough: { state: 'partial', reasonCode: 'invalid_output', value: savedValue.walkthrough },
+              commitPlan: { state: 'partial', reasonCode: 'invalid_output', value: savedValue.commitPlan },
+            } } } }));
+          }
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
+  });
+
   it('starts another round and sends a follow-up on the kept Review after the daemon is replaced', async () => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'kept-review' });
     const records = createInMemoryReviewRecordPortV1();
@@ -132,6 +423,54 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       await rm(repo.rootPath, { recursive: true, force: true });
     }
   });
+
+  it.each([undefined, '   ', 'Outer instructions with Session context.'])(
+    'delivers the admitted Review instructions in the first native prompt (outer: %j)', async outer => {
+      const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'direct-review-prompt' });
+      const nested = 'Look for a stale conversion factor.';
+      try {
+        await writeFile(join(repo.rootPath, repo.trackedPath), 'updated conversion factor\n');
+        runScmExecutable(repo.rootPath, 'git', ['commit', '-am', 'Conversion change']);
+        const commit = runScmExecutable(repo.rootPath, 'git', ['rev-parse', 'HEAD']);
+        await withAdmittedSessionRun({ directOwner: true, agentNativeHome: true, sessionDirectory: repo.rootPath,
+          runtimePluginIds: ['happier.scm.backend.git'], run: async fixture => {
+            const native = createNativeSessionBoundary();
+            fixture.nativeOpen.mockImplementation(native.open);
+            const sessionId = fixture.session.sessionId;
+            const actions = createExecutionRunRpcActionDeps({ manager: fixture.bridge!,
+              context: { sessionId, cwd: repo.rootPath,
+                serverId: fixture.requesterWorkAttributionV1.serverId, serverUrl: fixture.serverHttpBaseUrl,
+                runtimeAccountId: fixture.requesterWorkAttributionV1.accountId,
+                readPromptCredentials: async () => fixture.credentials,
+                readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1 },
+              isExecutionRunsEnabled: () => true,
+              policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+            });
+            const result = await actions.executionRunStart(sessionId, {
+              intent: 'review', cwd: repo.rootPath, backendTarget: { kind: 'agent', identity: fixture.agentIdentity },
+              ...(outer === undefined ? {} : { instructions: outer }),
+              permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+              modelSelection: null, connectedServices: null,
+              intentInput: ReviewStartInputSchema.parse({ sessionId, cwd: repo.rootPath, scope: 'changes',
+                changeType: 'committed', source: { kind: 'commit', commit },
+                reviewers: [{ kind: 'engine', engineId: 'fixture' }], instructions: nested }),
+            });
+            expect(result, `Session Run admission: ${JSON.stringify({ result, daemon: fixture.daemonObservations })}`).toMatchObject({ runId: expect.any(String) });
+            const { runId } = ExecutionRunStartResponseSchema.parse(result);
+            try {
+              await vi.waitFor(async () => expect([native.inputs.length, (await readRun(fixture, runId)).error])
+                .toEqual([1, undefined]));
+              expect(JSON.stringify(native.inputs[0])).toContain(outer?.trim() || nested);
+            } finally {
+              await stop(fixture, runId);
+              await wait(fixture, runId);
+            }
+          } });
+      } finally {
+        await rm(repo.rootPath, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('starts a committed Review with fresh evidence in the shared Session requester Account', async () => {
     const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-session' });
@@ -208,6 +547,97 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         expect(await listExecutionRunMarkers()).toEqual([]);
       },
     });
+  });
+
+  it('keeps findings and the model output-limit reason in the saved round and finished Review Action', async () => {
+    const repo = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'limited-review' });
+    const records = createInMemoryReviewRecordPortV1();
+    const workspace = { machineId: 'fixture-machine', path: repo.rootPath };
+    const persisted: Array<ReturnType<typeof ReviewCommentV1Schema.parse>> = [];
+    const executeComments: ReviewCommentActionExecutor = async () => ({ items: persisted, cursor: null });
+    executeComments.createBatch = async items => items.map(({ input, principal }) => {
+      const { eventEnvelope, authorIntent, clientMutationId, appearance, ...fields } = ReviewCommentCreateRequestV1Schema.parse(input);
+      if (!principal) throw new Error('Review finding lacks a principal');
+      const id = `comment-${fields.findingId}`;
+      const comment = ReviewCommentV1Schema.parse({ ...fields, v: 1, id, threadId: id,
+        accountId: 'alice', bodyVersion: 1, author: principal.actor,
+        state: 'proposed', flags: {}, dispositions: {}, edits: [], transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
+      persisted.push(comment);
+      return { ok: true, comment, replayed: false };
+    });
+    const reviewComments = createReviewRunCommentService({ cwd: repo.rootPath, scope: { workspace },
+      reviewRecords: records, execute: executeComments });
+    try {
+      await writeFile(join(repo.rootPath, repo.trackedPath), 'updated unit conversion\n');
+      await withAdmittedSessionRun({ directOwner: true, sessionDirectory: repo.rootPath,
+        runtimePluginIds: ['happier.scm.backend.git'], reviewComments, run: async fixture => {
+          const bridge = fixture.bridge!;
+          const native = createNativeSessionBoundary();
+          fixture.nativeOpen.mockImplementation(native.open);
+          const requester = fixture.requesterWorkAttributionV1;
+          const { sessionId } = fixture.session;
+          const engineId = readAgentRoutingIdForContributionIdentity(indexAgentRoutingIdsByContributionIdentity(
+            fixture.admittedRuntime.registry.contributes.agents), fixture.agentIdentity);
+          if (!engineId) throw new Error('Missing admitted Review engine');
+          let startError: unknown;
+          const start = createActionExecutor({
+            reviewRecords: () => records,
+            reviewEnginesList: async () => ({ items: [{ value: engineId, engineId,
+              label: 'Fixture review engine', enabled: true, retentionPolicy: 'ephemeral',
+              capabilities: { structuredNarration: false } }] }),
+            executionRunStart: async (targetSessionId, request) => {
+              try {
+                // The simulated Agent is registered under the fixture's runtime alias.
+                return await fixture.start({ ...request, backendTarget: { kind: 'builtInAgent', agentId: engineId },
+                  sessionId: targetSessionId, cwd: repo.rootPath, requesterWorkAttributionV1: requester });
+              } catch (error) {
+                startError = error;
+                throw error;
+              }
+            },
+            executionRunCheckProtocolV2: async () => ({ ok: true }),
+          });
+          const { comparison } = await runWithScmAccountScope(requester.accountId, () => captureScmComparison({
+            cwd: repo.rootPath, sessionId, source: { kind: 'workingTree' },
+          }));
+          const { reviewRound } = await records.start({ reviewId: 'limited-review', title: 'Review', subjectKind: 'comparison',
+            sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], comparisonId: comparison.id, startedAt: 1 });
+          const launch = await start.execute(REVIEW_START_ACTION_ID_V1, {
+            sessionId, cwd: repo.rootPath, scope: 'changes', changeType: 'uncommitted', instructions: 'Review the unit conversion.',
+            comparisonId: comparison.id, reviewRound, reviewers: [{ kind: 'engine', engineId }],
+          }, { surface: 'ui', serverId: requester.serverId, runtimeAccountId: requester.accountId });
+          const declaration = getActionSpec(REVIEW_START_ACTION_ID_V1).completion;
+          const prepared = prepareActionCompletionV1(declaration, launch);
+          if (!declaration || prepared.kind !== 'awaiting' || !prepared.state.awaitedRuns?.length) {
+            throw new Error(`The Review did not start its reviewer: ${JSON.stringify({ launch, daemon: fixture.daemonObservations })}`, { cause: startError });
+          }
+          const [{ runId }] = prepared.state.awaitedRuns;
+          await vi.waitFor(() => expect(native.inputs, JSON.stringify(bridge.getPublic(runId))).toHaveLength(1));
+
+          const finding = { id: 'incorrect-units', title: 'Incorrect units', severity: 'high', category: 'correctness',
+            filePath: repo.trackedPath, startLine: 1, summary: 'The result uses the wrong units.' };
+          const errorCode = AGENT_TURN_OUTPUT_LIMIT;
+          native.complete(`{"findings":[${JSON.stringify(finding)}`, undefined, { code: 'codex_output_limit', severity: 'error' });
+          await bridge.waitForTerminal(runId);
+          const run = await bridge.getForRequest(runId, sessionId, requester, { refreshRetained: true, scopedWorkProof: undefined });
+          if (!run) throw new Error('Missing finished reviewer Run');
+          const snapshot = await projectExecutionRunGetResponse(run, { includeStructured: true }, bridge);
+          expect(snapshot).toMatchObject({ run: { error: { code: errorCode } },
+            structuredMeta: { payload: { reviewOutcome: 'partial', findings: [{ title: finding.title }] } } });
+          expect(persisted).toMatchObject([{ finding: { title: finding.title } }]);
+          expect((await records.read(reviewRound.reviewId))?.rounds[0]).toMatchObject({
+            state: 'partial', reviewerOutcomes: [{ runId, outcome: 'partial', reason: { run: 'completed', errorCode } }],
+          });
+          const completed = await resumeActionCompletionV1({ actionId: REVIEW_START_ACTION_ID_V1,
+            completion: freezeActionCompletionContractV1(declaration), state: prepared.state, resolveDeclaration: () => declaration,
+            observeRun: async observed => observed.runId === runId
+              ? readActionCompletionRunObservationV1(snapshot) : { kind: 'outcome_uncertain', code: 'run_not_found' } });
+          expect(completed).toMatchObject({ kind: 'completed', value: { commentIds: [persisted[0]?.id],
+            perEngineOutcome: [{ runId, outcome: 'completed', reviewOutcome: 'partial', errorCode }] } });
+        } });
+    } finally {
+      await rm(repo.rootPath, { recursive: true, force: true });
+    }
   });
 
   it.each([true, false])('completes an attached execution-only Review through the public Action (explicit runner: %s)', async explicitRunner => {
@@ -590,7 +1020,7 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         // A Workflow's Action step starts its Runs without a step sink: the Run itself says what it used.
         // Read as Get and Wait do: a finished Run comes back from its stored record.
         const readRun = async (runId: string) => projectExecutionRunGetResponse(
-          (await bridge.getForRequest(runId, null, fixture.requesterWorkAttributionV1, { refreshRetained: true }))!, {}, bridge);
+          (await bridge.getForRequest(runId, null, fixture.requesterWorkAttributionV1, { refreshRetained: true, scopedWorkProof: undefined }))!, {}, bridge);
         const actionChild = await fixture.start({ ...launch, workflowRunId: 'fixture-workflow' });
         await bridge.waitForTerminal(actionChild.runId);
         expect(await readRun(actionChild.runId)).toMatchObject({ run: { status: 'succeeded' }, usage: { inputTokens: 8, outputTokens: 4 } });
@@ -647,6 +1077,61 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
         }) }));
       }
     } });
+  });
+
+  it('keeps the original strict Session launch origin in every public Run publication', async () => {
+    // The immediately previous release rejected any other field in this nested wire object.
+    const previousSessionOrigin = z.strictObject({
+      kind: z.literal('session'),
+      sessionId: z.string(),
+      draftCorrelationId: z.string().optional(),
+      crewRowId: z.string().optional(),
+    });
+    const transcriptCalls = new Map<string, unknown>();
+    const sessionUpdates = new Map<string, unknown>();
+    await withAdmittedSessionRun({ directOwner: true, resume: true,
+      observeTranscriptObservation: input => {
+        const { content } = SessionTranscriptObservationInputSchema.parse(input);
+        if (typeof content === 'string' || content.t !== 'plain') return;
+        const data = readRecord(readRecord(readRecord(content.v).content).data);
+        if (data.type === 'tool-call' && typeof data.callId === 'string') {
+          transcriptCalls.set(data.callId, readRecord(data.input).launchOrigin);
+        }
+      },
+      observePublicRunState: run => {
+        sessionUpdates.set(run.runId, projectExecutionRunSessionUpdateState(run).launchOrigin);
+      },
+      run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementation(native.open);
+        const origin = { kind: 'session' as const, sessionId: fixture.session.sessionId,
+          draftCorrelationId: 'owner-draft', crewRowId: 'owner-crew-row' };
+        const startedBy = { requestLocalId: 'private-original-request' };
+        const { runId, callId } = await fixture.start({ launchOrigin: { ...origin, startedBy },
+          retentionPolicy: 'resumable' });
+        await native.waitForInputs(1);
+        await vi.waitFor(() => {
+          expect(transcriptCalls.has(callId)).toBe(true);
+          expect(sessionUpdates.has(runId)).toBe(true);
+        });
+        const assertPreviousOrigin = (published: unknown, surface: string) => {
+          expect.soft(previousSessionOrigin.safeParse(published), surface)
+            .toMatchObject({ success: true, data: origin });
+        };
+        assertPreviousOrigin((await readRun(fixture, runId)).launchOrigin, 'Run Get/List state');
+        assertPreviousOrigin(sessionUpdates.get(runId), 'Session Run update frame');
+        assertPreviousOrigin(transcriptCalls.get(callId), 'Session transcript Run tool call');
+        const readMarker = async () => (await listExecutionRunMarkers()).find(marker => marker.runId === runId);
+        await vi.waitFor(async () => expect((await readMarker())?.status).toBe('running'));
+        assertPreviousOrigin((await readMarker())?.launchOrigin, 'running daemon marker');
+        native.complete();
+        await wait(fixture, runId);
+        await vi.waitFor(async () => expect((await readMarker())?.status).toBe('succeeded'));
+        assertPreviousOrigin((await readMarker())?.launchOrigin, 'terminal daemon marker');
+        expect((await readRetainedExecutionRunRecord(runId))?.state.launch?.launchOrigin)
+          .toEqual({ ...origin, startedBy });
+      },
+    });
   });
 
   it('writes a running marker on start and a terminal marker on completion', async () => {
@@ -745,6 +1230,39 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('starts a custom profile only on a Machine where its selected prompt is available', async () => {
+    await withAdmittedSessionRun({ profile: true, profilePromptMachineId: 'admitted-machine', run: async fixture => {
+      const native = createNativeSessionBoundary();
+      fixture.nativeOpen.mockImplementation(native.open);
+      const { pluginId } = fixture.agentIdentity;
+      const profileSourceCustody = fixture.admittedRuntime.registry.readPluginSourceCustody!(pluginId);
+      const started = await fixture.start({ intent: 'memory_hints', profileId: `${pluginId}/memory`, profileSourceCustody });
+      await native.waitForInputs(1);
+      expect(JSON.stringify(native.inputs[0])).toContain('Contributed memory policy');
+      native.complete();
+      await wait(fixture, started.runId);
+    } });
+  });
+
+  it('keeps hidden optional augmentation silent and refuses a custom profile that selected it', async () => {
+    const machineId = 'nonmatching-machine';
+    await withAdmittedSessionRun({ machineId, profile: true, profilePromptMachineId: 'admitted-machine', run: async fixture => {
+      const { pluginId } = fixture.agentIdentity;
+      const registry = fixture.admittedRuntime.registry;
+      const onOptionalUnavailable = vi.fn();
+      await expect(registry.resolvePromptAssetBlocks({
+        agentId: `${pluginId}/${fixture.agentIdentity.localId}`, machineId, onOptionalUnavailable,
+      })).resolves.toEqual([]);
+      expect(onOptionalUnavailable).not.toHaveBeenCalled();
+
+      const failure = await rawStart(fixture, {
+        intent: 'memory_hints', profileId: `${pluginId}/memory`, profileSourceCustody: registry.readPluginSourceCustody!(pluginId),
+      });
+      expect(failure).toMatchObject({ ok: false, errorCode: 'PLUGIN_PROMPT_ASSET_POLICY_DENIED' });
+      expect(fixture.nativeOpen).not.toHaveBeenCalled();
+    } });
+  });
+
   it('refuses a fresh Run after its authoritative contribution snapshot is retired', async () => {
     await withAdmittedSessionRun({ run: async fixture => {
       await fixture.admittedRuntime.dispose();
@@ -805,6 +1323,35 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
     } });
   });
 
+  it('returns a completed Run to the scoped Session that launched it when its report policy is unreadable', async () => {
+    const computerOwnerAccountId = 'installed-account';
+    await runRequesterAttributionCase('protected child', false, {
+      directOwner: true, resume: true, computerOwnerAccountId, runReportPreferencesUnavailable: 'present_user_required',
+      run: async fixture => {
+        const native = createNativeSessionBoundary();
+        fixture.nativeOpen.mockImplementationOnce(native.open);
+        const sessionId = fixture.session.sessionId;
+        const { accountId } = fixture.requesterWorkAttributionV1;
+        expect(accountId).not.toBe(computerOwnerAccountId);
+        expect(fixture.credentials.requesterSessionCredentialScope?.requesterSession).toMatchObject({
+          sessionId, attribution: { accountId }, machineAdmission: { custodianAccountId: computerOwnerAccountId },
+        });
+        const { runId } = await fixture.start({ instructions: '', runClass: 'long_lived', retentionPolicy: 'resumable',
+          launchOrigin: { kind: 'session', sessionId } });
+        await vi.waitFor(() => expect(native.opens).toHaveLength(1), { timeout: 10_000 });
+        expect(await send(fixture, runId, 'Inspect.')).toMatchObject({ ok: true });
+        await vi.waitFor(() => expect(native.inputs).toHaveLength(1), { timeout: 10_000 });
+        native.end({ cause: 'processExited', retryable: false, diagnostic: {
+          code: 'usage_limit', message: 'Vendor diagnostic', severity: 'error',
+        } });
+        await wait(fixture, runId);
+        expect(await readRun(fixture, runId)).toMatchObject({ status: 'failed', error: { code: 'usage_limit' } });
+        const pending = await fixture.bridge!.prepareWorkerUpdates(sessionId, { signal: new AbortController().signal });
+        expect(pending.map(item => item.update.workerId)).toEqual([runId]);
+      },
+    });
+  });
+
   it.each(['failed', 'succeeded'] as const)('delivers one %s Run notice to its launching Session when the start does not say', async status => {
     const notices: { sessionId: string; localId: string }[] = [];
     await withAdmittedSessionRun({ directOwner: true, resume: true,
@@ -816,8 +1363,32 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const sibling = createNativeSessionBoundary();
       fixture.nativeOpen.mockImplementationOnce(completed.open).mockImplementationOnce(sibling.open);
       const sessionId = fixture.session.sessionId;
-      const first = await fixture.start({ retentionPolicy: 'resumable',
-        launchOrigin: { kind: 'session', sessionId } });
+      const { accountId, serverId } = fixture.requesterWorkAttributionV1;
+      const turnRequester = createTurnRequester(fixture.session);
+      const actions = createExecutionRunRpcActionExecutor({ manager: fixture.bridge!,
+        context: { cwd: fixture.directory, sessionId, ...fixture.requesterWorkAttributionV1, runtimeAccountId: accountId,
+          readHomeServerIdentityId: () => serverId, serverUrl: fixture.serverHttpBaseUrl,
+          readPromptCredentials: () => fixture.credentials,
+          readRequesterWorkAttributionV1: async () => fixture.requesterWorkAttributionV1 },
+        isExecutionRunsEnabled: () => true,
+        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      });
+      const result = await actions.execute(EXECUTION_RUN_START_ACTION_ID_V1, {
+        sessionId, backendTarget: { kind: 'agent', identity: fixture.agentIdentity }, intent: 'delegate',
+        instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+        modelSelection: null, connectedServices: null,
+        launchOrigin: { kind: 'session', sessionId, draftCorrelationId: 'owner-draft' },
+      }, { surface: 'rpc', authority: 'present_user', runtimeAccountId: accountId,
+        rpcSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      if (!result.ok) throw new Error(result.errorCode);
+      const first = ExecutionRunStartResponseSchema.parse(result.result);
+      const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount',
+        actorAccountId: 'contributor', sessionRelationship: 'sharedEditor' });
+      turnRequester.observe({ role: 'user', localId: 'contributor-input', content: { type: 'text', text: 'Previous input' },
+        inputAdmissionReceipt, actionRequestAttributionV1: deriveSessionInputActionRequestAttributionV1({
+          persona: { serverId, sessionId }, requestRef: 'contributor-input', messageRole: 'user', inputAdmissionReceipt, origin: null,
+        }) });
       await completed.waitForInputs(1);
       const second = await fixture.start();
       await sibling.waitForInputs(1);
@@ -828,11 +1399,6 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       fixture.session.setExecutionRunWorkerUpdateSource(bridge);
       publication.bind(fixture.session);
       const wake = fixture.session.waitForExecutionRunWorkerUpdateChange(controller.signal);
-      const actions = createExecutionRunRpcActionExecutor({ manager: bridge,
-        context: { cwd: fixture.directory, sessionId },
-        isExecutionRunsEnabled: () => true,
-        policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
-      });
       const terminal = actions.execute(EXECUTION_RUN_WAIT_ACTION_ID_V1, { sessionId, runId: first.runId },
         { surface: 'rpc', authority: 'present_user', signal: controller.signal });
       try {
@@ -857,7 +1423,13 @@ describe('ExecutionRunHostBridge admitted registry integration', () => {
       const signal = new AbortController().signal;
       const notice = await fixture.session.takeExecutionRunWorkerUpdate(signal);
       expect(notice?.update.workerId).toBe(first.runId);
-      await vi.waitFor(() => expect(notices).toEqual([{ sessionId, localId: notice!.localId }]));
+      if (!notice) throw new Error('Expected the finished Run wake');
+      expect(await turnRequester.resolve({ text: '', localId: notice.localId,
+        actionRequestAttributionV1: notice.actionRequestAttributionV1,
+        hostContextOnly: { ...notice, commitHostEvent: async () => undefined } })).toMatchObject({
+        requester: { serverId, accountId },
+      });
+      await vi.waitFor(() => expect(notices).toEqual([{ sessionId, localId: notice.localId }]));
       const update = notice?.update;
       expect(update).toMatchObject({
         ownerState: status,

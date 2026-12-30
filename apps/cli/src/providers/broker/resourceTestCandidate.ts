@@ -54,7 +54,7 @@ export function isTeamCredentialSourceModelProjectionFailureV1(
  * local model projector as catalog and resource Test. */
 export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
   machineId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;
@@ -94,7 +94,7 @@ export async function resolveTeamCredentialBrokerEligibility(input: Readonly<{
  * projection or a scan of the broker Machine's registered Agents. */
 export async function resolveTeamCredentialResourceSourceCatalogs(input: Readonly<{
   machineId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;
@@ -149,7 +149,7 @@ export async function resolveTeamCredentialBrokerSourceCatalogObservation(
 
 function buildRequest(input: Readonly<{
   requestId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   candidate: Candidate;
 }>): TeamCredentialResourceTestApplicationRequestV1 {
@@ -201,7 +201,7 @@ function buildRequest(input: Readonly<{
  */
 export async function resolveTeamCredentialResourceTestCandidate(input: Readonly<{
   machineId: string;
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   expectedResourceRevision: number;
   source: TeamCredentialSourceBindingV1;

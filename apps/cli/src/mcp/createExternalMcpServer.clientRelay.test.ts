@@ -46,6 +46,28 @@ const credentials = { token: 'mcp-test-token', encryption: null, credentialProve
 const workspace = { ok: true, tabs: [], groups: [], splits: [], rootNodeId: 'main', focusedGroupId: 'main', maximizedGroupId: null };
 
 describe('standalone MCP client Action admission', () => {
+  it('refuses Voice History outside the Session bound to standalone MCP', async () => {
+    const sessionId = 'mcp-voice-bound-session';
+    const actionId = 'ui.voice_global.conversations.list';
+    const { mcp } = createExternalMcpServer({ credentials, defaultSessionId: sessionId, daemonControlTarget: null });
+    const client = new Client({ name: 'session-limited-voice-history', version: '1' });
+    const [serverTransport, clientTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await mcp.connect(serverTransport);
+      await client.connect(clientTransport);
+      for (const input of [{}, { conversationSessionAddress: { serverId: 'mcp-home', sessionId: 'other-session' } }]) {
+        const result = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
+        expect(result).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('"errorCode":"session_unavailable"') }] });
+      }
+      const addressed = await client.callTool({ name: 'action_execute', arguments: { actionId,
+        input: { conversationSessionAddress: { serverId: 'mcp-home', sessionId } },
+      } });
+      expect(addressed).toMatchObject({ isError: true, content: [{ type: 'text', text: expect.stringContaining('"errorCode":"daemon_unavailable"') }] });
+    } finally {
+      await client.close();
+      await mcp.close();
+    }
+  });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
   it('carries uploaded Session image handles through the signed standalone Send relay', async () => {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
@@ -119,16 +120,17 @@ export const ServicesColumn = React.memo(function ServicesColumn() {
   const router = useRouter();
   const openNewApp = useOpenNewApp();
   const serverId = lifetime?.scope.serverId ?? null;
+  const canDeploy = useDeploymentNewWorkEnabled(selectedServerId ?? serverId);
   const create = React.useMemo(
-    () => ({
+    () => canDeploy ? ({
       label: t('newApp.title'),
       testID: 'services-column:deploy',
       onPress: () => {
         const project = servicesColumnNewAppContext(selection);
         openNewApp(null, null, project ? { ...project, projectSourceServerId: selectedServerId ?? serverId } : undefined);
       },
-    }),
-    [openNewApp, selectedServerId, selection, serverId],
+    }) : null,
+    [canDeploy, openNewApp, selectedServerId, selection, serverId],
   );
   const navigate = React.useCallback(
     (href: string) => router.push(href as never),
@@ -508,7 +510,7 @@ export const ServicesColumnView = React.memo(function ServicesColumnView(
         ) : null}
         {[...openEnvironments].flatMap((environmentId) => {
           const machineId = machineOf(environmentId);
-          return machineId && serverId ? [<ProjectsTreeEnvironmentRead key={environmentId} onChildren={publishChildren}
+          return machineId && serverId ? [<ProjectsTreeEnvironmentRead key={environmentId} onChildren={publishChildren} showUsage
             environment={{ environmentId, serverId, machineId }} />] : [];
         })}
         {/* The tree's rows in drawn order, disclosed children included: the one list-row rule runs between them. */}

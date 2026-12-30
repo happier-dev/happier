@@ -1,5 +1,5 @@
 import type { MachineServiceDiscoveryCandidateV1, MachineServiceIdentityV1, MachineServiceRowV1, MachineServiceWatchV1 } from '@happier-dev/protocol';
-import { DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 } from '@happier-dev/deployments';
+import { DEPLOYMENT_RUNNING_UNVERIFIED_REASON_V1 } from '@happier-dev/deployments/projection/deploymentHealthAggregate';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { managedServiceEndpointHostPolicyForMode, readManagedServiceEndpointUrl } from '@happier-dev/protocol/plugins/managedServiceEndpointUrl';
 import type { ProjectManagedServiceHandle } from '@/plugins/runtime/invocation/services/managedServicesOwner';
@@ -118,7 +118,9 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
             const prior = previous?.health;
             const stableHealth = prior && prior.status === health.status && prior.freshness === health.freshness
                 && prior.reason === health.reason && prior.expectedDown === health.expectedDown && prior.since === health.since ? prior : Object.freeze(health);
-            const configuration = facts ? facts.configuration ? { ports: facts.configuration.ports } : null : undefined;
+            const configuration = facts ? facts.configuration ? { ports: facts.configuration.ports,
+                ...(facts.configuration.replicas === null ? {} : { replicas: facts.configuration.replicas }),
+                ...(facts.configuration.copiesUnavailable ? { copiesUnavailable: facts.configuration.copiesUnavailable } : {}) } : null : undefined;
             const capabilities = handle.kind === 'adopted' || handle.kind === 'infrastructure' ? handle.capabilities : {
                 exec: Boolean(handle.executeServiceCommand),
                 start: handle.kind === 'environment' && handle.nativeControlCapabilities?.start === true,
@@ -139,6 +141,8 @@ export function createMachineServiceRowProjection(watchRevision: (watch: Machine
                 ...(native || checkResult ? { health: stableHealth } : {}),
                 ...(facts?.accounting ? { accounting: sameStrictJsonValue(previous?.accounting, facts.accounting)
                     ? previous!.accounting : Object.freeze({ ...facts.accounting }) } : {}),
+                ...(facts?.runningCopies === undefined ? {} : { runningCopies: facts.runningCopies }),
+                ...(facts?.lastCopyChange ? { lastCopyChange: facts.lastCopyChange } : {}),
                 ...(facts ? { configuration: sameStrictJsonValue(previous?.configuration, configuration)
                     ? previous!.configuration : configuration } : {}),
                 ...(handle.kind === 'environment' ? { environmentId: handle.environmentId } : {}),

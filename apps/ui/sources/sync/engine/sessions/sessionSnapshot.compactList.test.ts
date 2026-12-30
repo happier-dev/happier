@@ -453,6 +453,32 @@ it('batches missing ordinary display documents even when no full Session hydrati
     } finally { release(); }
 });
 
+it('preserves a known encrypted Session across a plain list observation', async () => {
+    const serverId = 'retained-mode-home';
+    const credentials = { token: 'retained-mode-account' };
+    const previous = buildSessionListRenderableFromSession(createSessionFixture({
+        id: 'retained-mode-session', serverId, encryptionMode: 'e2ee',
+    }));
+    storage.getState().applyServerScopedSessionListRows(serverId, [previous], { source: 'rowOnly', mode: 'replace' });
+    const row = createPlainSessionCurrentProjectionRecordFixture({ id: previous.id });
+    const request = vi.fn(async () => Response.json({
+        sessions: [createCompactSessionListRowFixture(row)], hasNext: false,
+    }));
+    const openKeys = vi.fn(async (values: readonly string[]) => values.map(() => null));
+    await fetchAndApplySessions({
+        serverId, credentials, accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        contentDemand: 'list-projection', request,
+        encryption: { decryptEncryptionKeys: openKeys, initializeSessions: async () => {}, removeSessionEncryption: () => {}, getSessionEncryption: () => null },
+        sessionDataKeys: new Map(),
+        getCurrentSessionListRenderable: id => storage.getState().sessionListRowsByServerId[serverId]?.[id],
+        applySessionListRenderables: rows => storage.getState().applyServerScopedSessionListRows(serverId, rows, { source: 'rowOnly', mode: 'replace' }),
+        applySessions: () => {}, log: { log() {} },
+    });
+    expect(storage.getState().sessionListRowsByServerId[serverId]?.[row.id]?.encryptionMode).toBe('e2ee');
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(openKeys).not.toHaveBeenCalled();
+});
+
 it('withdraws retained owner display at the real store when a compact row changes key', () => {
     const serverId = 'compact-audience-home';
     const previous = buildSessionListRenderableFromSession({ ...createSessionFixture({ id: 'audience-row',

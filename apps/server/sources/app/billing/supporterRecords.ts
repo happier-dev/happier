@@ -10,6 +10,8 @@ import {
 import { importContributorPassInTx } from "@/app/supporter/contributorRecords";
 import type { Tx } from "@/storage/inTx";
 
+import { readEarlierRevenueCatPaidPeriodsInTx, type RevenueCatSubscriptionReceiptRange } from "./revenueLedger";
+
 /**
  * Owner of `SupporterRecord`, the one supporter fact (plans-and-support PROGRAM, State).
  *
@@ -70,22 +72,49 @@ export function isSupporterCode(value: string): boolean {
     return SupporterCodeV1Schema.safeParse(value).success;
 }
 
+type SupporterGrant = Readonly<{ kind: string | null; grantedAt: Date | null }>;
+
 /** A store restore moves the number while the destination owns the resulting record. */
-export async function transferSupporterRecordInTx(tx: Tx, from: string, to: string): Promise<boolean> {
+export async function transferSupporterRecordInTx(
+    tx: Tx, from: string, to: string, replacement?: Readonly<{
+        matches: (source: SupporterGrant, target: SupporterGrant) => boolean | Promise<boolean>;
+        now: Date;
+    }>,
+): Promise<boolean> {
     const sourceWhere = isSupporterCode(from) ? { code: from } : { accountId: from };
     const toCode = isSupporterCode(to);
     const targetWhere = toCode ? { code: to } : { accountId: to };
-    const source = await tx.supporterRecord.findUnique({ where: sourceWhere, select: { id: true, number: true, kind: true } });
-    const target = await tx.supporterRecord.findUnique({ where: targetWhere, select: { id: true, number: true, code: true } });
-    if (!source || source.number === null || source.kind === "github_sponsor" || (target && target.number !== null)) return false;
-    if (!toCode && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
-    if (target) await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
+    const grant = { id: true, number: true, kind: true, grantedAt: true } as const;
+    const source = await tx.supporterRecord.findUnique({ where: sourceWhere, select: grant });
+    const target = await tx.supporterRecord.findUnique({ where: targetWhere, select: {
+        ...grant, code: true, publicName: true, publicLink: true, githubLogin: true, discordUserId: true,
+    } });
+    if (!source || source.number === null || source.kind === "github_sponsor") return false;
+    if (!toCode && !target && !await tx.account.findUnique({ where: { id: to }, select: { id: true } })) return false;
+    if (target?.number != null) {
+        if (!replacement || !await replacement.matches(source, target)) return false;
+        // Keep the issued number in the allocator. The reserved value is outside the public code grammar.
+        await tx.supporterRecord.update({
+            where: { id: target.id },
+            data: {
+                accountId: null, code: `retired-number:${target.number}`, revokedAt: replacement.now,
+                kind: null, grantedAt: null, recurringActive: false, recurringSince: null,
+                publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
+            },
+            select: { id: true },
+        });
+    } else if (target) {
+        await tx.supporterRecord.delete({ where: { id: target.id }, select: { id: true } });
+    }
     await tx.supporterRecord.update({
         where: { id: source.id },
         data: {
             accountId: toCode ? null : to,
             code: toCode ? to : target?.code ?? generateSupporterCode(),
-            publicName: null, publicLink: null, githubLogin: null, discordUserId: null,
+            publicName: target?.publicName ?? null,
+            publicLink: target?.publicLink ?? null,
+            githubLogin: target?.githubLogin ?? null,
+            discordUserId: target?.discordUserId ?? null,
         },
         select: { id: true },
     });
@@ -116,6 +145,16 @@ export type SupporterPurchaseFacts = Readonly<{
     earned: boolean;
     /** At least one refunded purchase and no paid purchase left. */
     revoked: boolean;
+    /** A cancellation notice may refer to a purchase whose number has already moved. */
+    revokesExistingOnly?: true;
+    /** A provider reported a refund without an exact earning payment date. */
+    refundWithoutPurchaseDate?: true;
+    /** Exact order dates of fully refunded Polar purchases that earn Supporter status. */
+    refundedPolarSupporterPurchaseDates?: readonly number[];
+    /** Starts of the refunded subscription periods, also while another purchase earns the status. */
+    refundedPeriodStarts?: readonly number[];
+    /** Store periods whose earlier receipts can be matched to the current purchase. */
+    storeReceiptRanges?: readonly RevenueCatSubscriptionReceiptRange[];
     recurringActive: boolean;
     kind: SupporterKindV1;
     /** When support started, from the provider's earliest purchase. */
@@ -135,23 +174,52 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
     /** Set when `ref` is a supporter code carried from another server. */
     code: string | null;
     facts: SupporterPurchaseFacts;
+    /** Verified Store purchase refunds for this grant, including evidence from a transfer counterpart. */
+    refundedStandalonePurchaseDates?: readonly number[];
+    storeReceiptCorrected?: boolean;
     now: Date;
 }>): Promise<Readonly<{ changed: boolean; revokedNow: boolean }>> {
     const existing = params.accountId
         ? await tx.supporterRecord.findUnique({ where: { accountId: params.accountId }, select: { id: true, ...SUPPORTER_RECORD_SELECT } })
         : await tx.supporterRecord.findUnique({ where: { code: params.code ?? "" }, select: { id: true, ...SUPPORTER_RECORD_SELECT } });
     const { facts } = params;
-    // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
-    const purchased = facts.earned || facts.revoked;
-    if (!existing && !purchased) return { changed: false, revokedNow: false };
+    if (facts.revokesExistingOnly && existing?.number == null) return { changed: false, revokedNow: false };
+    if (!existing && !facts.earned && !facts.revoked) return { changed: false, revokedNow: false };
     // Billing can withdraw its own purchase, but a verified sponsorship earned the Pack independently.
     const independentlyEarned = existing?.kind === "github_sponsor" && existing.revokedAt === null;
     // An empty provider read cannot restore a refunded purchase. Keep its revocation until
     // there is positive purchase evidence again.
+    const grantStandaloneRefunded = existing?.kind === "supporter_once" && existing.grantedAt !== null
+        && params.refundedStandalonePurchaseDates?.includes(existing.grantedAt.getTime()) === true;
+    // The Store reports only a subscription's latest period. A standing grant with another date than
+    // the refunded periods was paid by a period that still counts; it moves with the record at a transfer.
+    const grantPeriodRefunded = existing?.grantedAt != null
+        && facts.refundedPeriodStarts?.includes(existing.grantedAt.getTime()) === true;
+    const grantPolarPurchaseRefunded = existing?.grantedAt != null
+        && facts.refundedPolarSupporterPurchaseDates?.includes(existing.grantedAt.getTime()) === true;
+    const snapshotRefundedGrant = grantStandaloneRefunded || grantPeriodRefunded || grantPolarPurchaseRefunded;
+    const grantAt = existing?.grantedAt ?? null;
+    const ranges = facts.storeReceiptRanges ?? [];
+    const grantCouldBeEarlierStorePeriod = grantAt !== null && ranges.some(({ firstPurchaseAt, latestPurchaseAt }) =>
+        firstPurchaseAt <= grantAt && grantAt < latestPurchaseAt);
+    // The subscriber response cannot report corrections to a previous Store period. Use the Account's receipts.
+    const storeHistory = params.accountId && !independentlyEarned && ranges.length > 0
+        && (snapshotRefundedGrant || (grantCouldBeEarlierStorePeriod && (params.storeReceiptCorrected || facts.refundedPeriodStarts?.length)))
+        ? await readEarlierRevenueCatPaidPeriodsInTx(tx, params.accountId, ranges, grantAt) : null;
+    const grantRefunded = snapshotRefundedGrant || storeHistory?.grantRefunded === true;
+    const earlierStorePurchaseAt = grantRefunded || existing?.revokedAt != null ? storeHistory?.earliestPaidAt ?? null : null;
+    const earned = facts.earned || earlierStorePurchaseAt !== null;
+    // A refunded purchase was still a purchase: it reserves the number, shown again if paid later.
+    const purchased = earned || facts.revoked;
+    const revoke = !earned && (grantRefunded
+        || (facts.revoked && (existing?.grantedAt == null || facts.refundWithoutPurchaseDate === true)));
     let revokedAt = existing?.revokedAt ?? null;
-    if (facts.revoked && !independentlyEarned) revokedAt ??= params.now;
-    else if (facts.earned) revokedAt = null;
-    const grantedAt = facts.firstPurchaseAt ?? params.now;
+    if (revoke && !independentlyEarned) revokedAt ??= params.now;
+    else if (earned) revokedAt = null;
+    const snapshotPurchaseAt = facts.earned ? facts.firstPurchaseAt : null;
+    const grantedAt = earlierStorePurchaseAt && (!snapshotPurchaseAt || earlierStorePurchaseAt < snapshotPurchaseAt)
+        ? earlierStorePurchaseAt : facts.firstPurchaseAt ?? params.now;
+    const kind = !facts.earned && earlierStorePurchaseAt ? "plan" : facts.kind;
     const recurringSince = facts.recurringActive ? facts.latestRecurringPurchaseAt ?? null : null;
 
     if (!existing) {
@@ -180,8 +248,11 @@ export async function applySupporterPurchaseFactsInTx(tx: Tx, params: Readonly<{
         revokedAt?: Date | null;
     } = {};
     if (purchased && existing.number === null) data.number = await allocateSupporterNumberInTx(tx);
-    if (purchased && !independentlyEarned && existing.kind !== facts.kind) data.kind = facts.kind;
-    if (purchased && existing.grantedAt === null) data.grantedAt = grantedAt;
+    if ((earned || (revoke && existing.kind === null)) && !independentlyEarned
+        && existing.kind !== kind) data.kind = kind;
+    // When the purchase that earned the grant was refunded, the one that earns it now dates it, under the same number.
+    if (purchased && (existing.grantedAt === null || (earned && !independentlyEarned
+        && (existing.revokedAt !== null || grantRefunded) && existing.grantedAt.getTime() !== grantedAt.getTime()))) data.grantedAt = grantedAt;
     if (existing.recurringActive !== facts.recurringActive) {
         data.recurringActive = facts.recurringActive;
         data.recurringSince = recurringSince;

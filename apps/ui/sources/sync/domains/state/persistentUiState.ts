@@ -10,6 +10,15 @@ export class UiStatePersistenceError extends Error {
     }
 }
 
+let storageWriteWarningReported = false;
+
+function handleWriteRefusal(error: unknown, strict: boolean): void {
+    if (strict) throw new UiStatePersistenceError(error);
+    if (storageWriteWarningReported) return;
+    storageWriteWarningReported = true;
+    console.warn('[ui-state] Device state could not be saved.');
+}
+
 /** Keyed projections over the existing device KV owner, never another settings blob. */
 export function createPersistentUiState<T>(
     namespace: string, parse: (value: unknown) => T, options?: Readonly<{ syncWebKeys: boolean | 'subscribed' }>,
@@ -17,7 +26,8 @@ export function createPersistentUiState<T>(
     const prefix = `ui-state:${namespace}:`;
     const values = new Map<string, T>();
     let snapshot: Readonly<Record<string, T>> | undefined;
-    const loadedKeys = new Set<string>();
+    // true is durably loaded. A refused write records its attempted bytes (undefined for removal).
+    const loadedKeys = new Map<string, true | string | undefined>();
     let allLoaded = false;
     const listeners = new Set<() => void>();
     const keyedListeners = new Map<string, Set<() => void>>();
@@ -37,12 +47,12 @@ export function createPersistentUiState<T>(
         for (const subscriptions of prefixListeners.values()) for (const listener of subscriptions) listener();
     });
     const readStrict = (key: string, admission?: (value: unknown) => T): T | undefined => {
-        if (admission) {
+        if (admission || (loadedKeys.has(key) && loadedKeys.get(key) !== true)) {
             // Migration must inspect the actual destination, even if a tolerant
             // presentation read has already cached a fallback for these bytes.
             try {
                 const raw = getPersistenceStorage().getString(prefix + key);
-                return raw === undefined ? undefined : admission(JSON.parse(raw));
+                return raw === undefined ? undefined : (admission ?? parse)(JSON.parse(raw));
             } catch (error) {
                 throw error instanceof UiStatePersistenceError ? error : new UiStatePersistenceError(error);
             }
@@ -57,12 +67,13 @@ export function createPersistentUiState<T>(
                 values.set(key, parse(value));
                 snapshot = undefined;
             }
-            loadedKeys.add(key);
+            loadedKeys.set(key, true);
         }
         return values.get(key);
     };
     const read = (key: string): T | undefined => {
         ensureWebObservation();
+        if (loadedKeys.has(key) && loadedKeys.get(key) !== true) return values.get(key);
         try { return readStrict(key); } catch (error) {
             if (!(error instanceof UiStatePersistenceError)) throw error;
             console.warn('[ui-state] Device state could not be read.');
@@ -85,7 +96,13 @@ export function createPersistentUiState<T>(
     };
     const publish = (key: string, keyedOnly = false) => {
         snapshot = undefined;
-        if (!keyedOnly) for (const listener of listeners) listener();
+        if (!keyedOnly) {
+            for (const [selectedPrefix, keys] of prefixIndexes) {
+                if (!values.has(key)) keys.delete(key);
+                else if (key.startsWith(selectedPrefix)) keys.add(key);
+            }
+            for (const listener of listeners) listener();
+        }
         for (const listener of keyedListeners.get(key) ?? []) listener();
         if (keyedOnly) return;
         for (const [selectedPrefix, subscriptions] of prefixListeners) {
@@ -103,6 +120,7 @@ export function createPersistentUiState<T>(
             if (!event.key?.startsWith(browserPrefix) || event.storageArea !== web.localStorage) return;
             const key = event.key.slice(browserPrefix.length);
             if (keyedOnly && !keyedListeners.has(key)) return;
+            if (loadedKeys.has(key) && loadedKeys.get(key) !== true) return;
             const previous = values.get(key);
             values.delete(key);
             loadedKeys.delete(key);
@@ -110,27 +128,43 @@ export function createPersistentUiState<T>(
         });
         webObservationStarted = true;
     }
-    const set = (key: string, value: T): void => {
+    const retain = (key: string, value: T, persisted: true | string) => {
+        values.set(key, value);
+        loadedKeys.set(key, persisted);
+        publish(key);
+    };
+    const set = (key: string, value: T, strict: boolean): boolean => {
         ensureWebObservation();
         const serialized = JSON.stringify(value);
         if (serialized === undefined) throw new TypeError('UI state must be JSON serializable');
-        const storage = getPersistenceStorage();
+        const previous = loadedKeys.get(key);
+        if (!strict && previous === serialized) return false;
+        let persisted: true | string = true;
         try {
-            if (storage.getString(prefix + key) === serialized) return;
-            storage.set(prefix + key, serialized);
-        } catch (error) { throw new UiStatePersistenceError(error); }
-        values.set(key, value);
-        loadedKeys.add(key);
-        for (const [selectedPrefix, keys] of prefixIndexes) if (key.startsWith(selectedPrefix)) keys.add(key);
-        publish(key);
+            const storage = getPersistenceStorage();
+            if (storage.getString(prefix + key) !== serialized) storage.set(prefix + key, serialized);
+            else if (!loadedKeys.has(key) || (previous === true && JSON.stringify(values.get(key)) === serialized)) return true;
+        } catch (error) {
+            handleWriteRefusal(error, strict);
+            persisted = serialized;
+        }
+        retain(key, value, persisted);
+        return persisted === true;
     };
-    const remove = (key: string): void => {
-        read(key);
-        if (!values.has(key)) return;
-        try { getPersistenceStorage().delete(prefix + key); } catch (error) { throw new UiStatePersistenceError(error); }
-        values.delete(key);
-        for (const keys of prefixIndexes.values()) keys.delete(key);
-        publish(key);
+    const remove = (key: string, strict: boolean): void => {
+        ensureWebObservation();
+        const previous = strict ? readStrict(key) : read(key);
+        // A cached miss says nothing about what another webview stored since; a strict removal reaches the device.
+        if (!strict && previous === undefined && !values.has(key)) return;
+        try {
+            getPersistenceStorage().delete(prefix + key);
+            loadedKeys.set(key, true);
+        } catch (error) {
+            handleWriteRefusal(error, strict);
+            loadedKeys.set(key, undefined);
+        }
+        const changed = values.delete(key);
+        if (changed) publish(key);
     };
     const subscribeKey = (key: string, listener: () => void) => {
         ensureWebObservation(true);
@@ -147,6 +181,7 @@ export function createPersistentUiState<T>(
         let selected: Readonly<Record<string, T>> | undefined;
         const readSelected = (refresh = false): Readonly<Record<string, T>> => {
             if (selected && !refresh) return selected;
+            ensureWebObservation();
             let keys: Iterable<string> = selection;
             if (typeof selection === 'string') {
                 try {
@@ -154,12 +189,13 @@ export function createPersistentUiState<T>(
                     if (!index) {
                         index = new Set(getPersistenceStorage().getAllKeys()
                             .filter(key => key.startsWith(prefix + selection)).map(key => key.slice(prefix.length)));
+                        for (const key of values.keys()) if (key.startsWith(selection)) index.add(key);
                         prefixIndexes.set(selection, index);
                     }
                     keys = index;
                 } catch {
                     console.warn('[ui-state] Device state could not be read.');
-                    return selected = {};
+                    keys = [...values.keys()].filter(key => key.startsWith(selection));
                 }
             }
             const entries: [string, T][] = [];
@@ -195,8 +231,12 @@ export function createPersistentUiState<T>(
         readAll,
         read,
         readStrict,
-        set,
-        remove,
+        set: (key: string, value: T): void => { set(key, value, false); },
+        setWithPersistenceResult: (key: string, value: T): boolean => set(key, value, false),
+        retainWhileStorageUnavailable: (key: string, value: T): void => retain(key, value, JSON.stringify(value)),
+        remove: (key: string) => remove(key, false),
+        setStrict: (key: string, value: T): void => { set(key, value, true); },
+        removeStrict: (key: string) => remove(key, true),
         subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
         subscribeKey,
         observe,

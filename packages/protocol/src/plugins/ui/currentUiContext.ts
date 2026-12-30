@@ -69,7 +69,7 @@ export const PluginUiContextEnrichmentV1Schema = lazyZodSchema(() => z.strictObj
   detail: z.optional(PluginUiJsonValueV1Schema),
   commands: z.optional(z.array(CurrentUiCommandDeclarationV1Schema)),
   /**
-   * The last edit an agent made through this mount, with the call to the same Action that reverses
+   * The last agent edit observed by this mount, with the call to the same Action that reverses
    * it (`applied`) or puts it back (`undone`). The host offers it only in the Session that made the
    * edit, runs it as the person, and returns the settlement through `watchCurrentUiAction`. The
    * Action's own revision check refuses a stale call. `input` carries a whole inverse, so it has the
@@ -79,6 +79,8 @@ export const PluginUiContextEnrichmentV1Schema = lazyZodSchema(() => z.strictObj
     title: CurrentUiTextV1Schema,
     detail: z.optional(CurrentUiTextV1Schema),
     state: z.enum(['applied', 'undone']),
+    /** Session attributed by the saved record when the mount observed the edit there. */
+    observedSessionId: z.optional(CurrentUiTextV1Schema),
     action: PluginContributionLocalIdZodSchema,
     input: PluginUiJsonValueV1Schema,
   })),
@@ -110,6 +112,9 @@ export type CurrentUiContextSnapshotV1 = z.infer<typeof CurrentUiContextSnapshot
 export const CurrentUiContextReadResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...CurrentUiContextSnapshotV1Schema.shape,
   revealableTargets: z.optional(z.array(CurrentUiCommandDescriptorV1Schema)),
+  // The local App supplies the admitted location to Voice. Captured snapshots omit these ids.
+  session: z.optional(z.strictObject({ sessionId: CurrentUiTextV1Schema, title: z.optional(CurrentUiTextV1Schema) })),
+  executionRun: z.optional(z.strictObject({ sessionId: CurrentUiTextV1Schema, runId: CurrentUiTextV1Schema })),
 }));
 export type CurrentUiContextReadResultV1 = z.infer<typeof CurrentUiContextReadResultV1Schema>;
 

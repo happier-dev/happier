@@ -136,6 +136,51 @@ it('opens Environment and needed Link artifacts concurrently without reading unn
     } finally { clearTimeout(barrierTimer); restore(); await app.close(); }
 });
 
+it('uses the selected Account owner for batched deployment Links', async () => {
+    const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
+    const selected = stored.state.environment.targetLinks[0]!;
+    const accountId = 'custody-account';
+    const owner = { kind: 'account' as const, accountId };
+    const environment = { ...stored.state.environment.environment, owner };
+    const second = createDeploymentTargetLinkHeaderV1({
+        ...selected.targetLink, id: 'second-data-link', contentArtifactId: 'second-data-link-artifact',
+    });
+    const app = fastify();
+    registerAccountHomeHttp(app, { accountId, serverId: 'home' });
+    const artifacts = registerAccountArtifactRoutes(app, accountId, { encryptionMode: 'plain' });
+    const encode = encodePlainArtifactStoredContent;
+    const linkHeader = encode({ kind: 'deployment-target-link.v1', title: 'Data', environmentId: environment.id });
+    const linkBody = encode({ body: JSON.stringify(selected.content) });
+    artifacts.seed(environment.contentArtifactId,
+        encode({ kind: 'deployment-environment.v1', title: 'Environment', environmentId: environment.id }),
+        encode({ body: JSON.stringify(stored.state.environment.content) }));
+    artifacts.seed(selected.targetLink.contentArtifactId, linkHeader, linkBody);
+    artifacts.seed(second.contentArtifactId, linkHeader, linkBody, undefined, { ownerAccountId: 'colleague', access: 'edit' });
+    app.get('/v1/deployments/environments/:environmentId', async () => ({
+        ok: true, environment, targetLinks: [selected.targetLink, second],
+    }));
+
+    const origin = 'https://link-batch.test';
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    try {
+        const token = `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const host = await createDeploymentTargetRoleAdmissionHost({}, {
+            resolveRequesterIdentity: stored.host.resolveRequesterIdentity,
+            readCurrentMachineId: () => 'controller',
+            accountExecution: { credentials: { token, encryption: null }, serverUrl: origin,
+                serverIdentityId: 'home', isCurrent: async () => true },
+        });
+        if (!host) throw new Error('Expected captured Account host');
+        const scope = { serverId: 'home', environmentId: environment.id, includeDataTargetLinkContent: true as const };
+        const manual = await readDeploymentTargetEnvironmentForHost({ ...scope, context: { authority: 'present_user' } }, host);
+        expect(manual.targetLinks.map(row => row.content)).toEqual([selected.content, selected.content]);
+        await expect(readDeploymentTargetEnvironmentForHost({ ...scope, context: {
+            authority: 'account_automation', runtimeAccountId: accountId,
+            automaticDeploymentOwner: { environmentId: environment.id, owner },
+        } }, host)).rejects.toMatchObject({ code: 'deployment_content_unavailable' });
+    } finally { restore(); await app.close(); }
+});
+
 it('preserves Environment failure precedence over Link failure and Link array-order failure precedence', async () => {
     const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
     const selected = stored.state.environment.targetLinks[0]!;
@@ -1215,7 +1260,7 @@ it('carries admitted requesterAccountEncryptionMode on signed requesterHttpProje
     }
 });
 
-it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/read and 1 assertCurrent pass (F3)', async () => {
+it('batches managed data target link reads and shares their Account mode check (F3)', async () => {
     const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
     const baseLink = stored.state.environment.targetLinks[0]!;
     const header = stored.state.environment.environment;
@@ -1298,11 +1343,11 @@ it('batches N managed data target link artifact reads into 1 POST /v1/artifacts/
             expect(detail.targetLinks.find(row => row.targetLink.id === link.targetLink.id)?.content).toEqual(link.content);
         }
         expect(detail.targetLinks.find(row => row.targetLink.id === detached.id)?.content).toBeUndefined();
-        // F3 cost contract: N=3 link GETs -> 0 GETs + 1 batch POST /v1/artifacts/read;
-        // link-fetch assertCurrent drops N->1 (total isCurrent: 12 -> 10 for N=3 links).
+        // F3: One Link batch authorization and one shared Account mode lookup.
+        // The metadata and Environment reads and the final authority check account for the other six calls.
         expect(singleLinkGetCount).toBe(0);
         expect(batchReadPayloads).toEqual([dataLinks.map(link => link.targetLink.contentArtifactId)]);
-        expect(isCurrent).toHaveBeenCalledTimes(10);
+        expect(isCurrent).toHaveBeenCalledTimes(8);
     } finally {
         restore();
         await app.close();

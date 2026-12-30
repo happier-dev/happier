@@ -233,10 +233,17 @@ export function applyClaudeTitleRecord(
         : Object.freeze({ ...current, fallbackTitle });
 }
 
+function projectClaudeTitle(accumulator: ClaudeTitleAccumulator):
+    | Readonly<{ title: string; titleSource: 'saved' | 'message' }>
+    | Readonly<{ title: null; titleSource: null }> {
+    const savedTitle = accumulator.customTitle ?? accumulator.aiTitle;
+    if (savedTitle !== null) return { title: savedTitle, titleSource: 'saved' };
+    if (accumulator.fallbackTitle !== null) return { title: accumulator.fallbackTitle, titleSource: 'message' };
+    return { title: null, titleSource: null };
+}
+
 export function resolveClaudeTitle(accumulator: ClaudeTitleAccumulator): string | null {
-    return accumulator.customTitle
-        ?? accumulator.aiTitle
-        ?? accumulator.fallbackTitle;
+    return projectClaudeTitle(accumulator).title;
 }
 
 const TITLE_RECORD_NEEDLES = [Buffer.from('"custom-title"'), Buffer.from('"ai-title"')];
@@ -275,6 +282,7 @@ async function scanClaudeTitleTail(params: Readonly<{
     remoteSessionId: string;
     identity: ClaudeTranscriptIdentity;
     fileSystem: JsonlScannerFileSystem | undefined;
+    signal?: AbortSignal;
 }>): Promise<ClaudeTitleTailScan> {
     let handle: Awaited<ReturnType<typeof open>> | undefined;
     const readRaw = async (position: number, length: number): Promise<Buffer> => {
@@ -331,6 +339,7 @@ async function scanClaudeTitleTail(params: Readonly<{
         };
         const done = () => accumulator.customTitleSeen === true && accumulator.aiTitleSeen === true;
         while (end > 0 && !done()) {
+            params.signal?.throwIfAborted();
             const length = Math.min(TITLE_SCAN_CHUNK_MAX_BYTES, end);
             const start = end - length;
             const chunk = await readChunk(start, length);
@@ -372,14 +381,15 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
     remoteSessionId: string;
     previousState?: unknown;
     fileSystem?: JsonlScannerFileSystem;
-}>): Promise<Readonly<{
-    title: string | null;
+    signal?: AbortSignal;
+}>): Promise<ReturnType<typeof projectClaudeTitle> & Readonly<{
     cwd: string | null;
     createdAtMs: number | null;
     indexState: ClaudeTitleIndexState;
 }>> {
     let previousState = readClaudeTitleIndexState(params.previousState);
     for (let attempt = 0; attempt < 2; attempt += 1) {
+        params.signal?.throwIfAborted();
         const before = await readTranscriptIdentity(params.filePath);
         const sameFile = previousState !== null
             && previousState.device === before.device
@@ -392,7 +402,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
             && previousState.ctimeNs === before.ctimeNs;
         if (unchanged && previousState) {
             return Object.freeze({
-                title: resolveClaudeTitle(previousState),
+                ...projectClaudeTitle(previousState),
                 cwd: previousState.cwd,
                 createdAtMs: previousState.createdAtMs,
                 indexState: previousState,
@@ -409,6 +419,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
         let stoppedAtIncompleteTail = false;
         if (canResume) {
             while (offsetBytes < before.sizeBytes) {
+                params.signal?.throwIfAborted();
                 const page = await readClaudeTitlePage(
                     params.filePath,
                     offsetBytes,
@@ -446,6 +457,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
                 remoteSessionId: params.remoteSessionId,
                 identity: before,
                 fileSystem: params.fileSystem,
+                signal: params.signal,
             });
             // The first user text and working directory come from the head.
             let head: ClaudeTitleAccumulator = Object.freeze({ customTitle: null, aiTitle: null, fallbackTitle: null });
@@ -453,6 +465,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
             let headMaxBytes = HEAD_SCAN_INITIAL_MAX_BYTES;
             let headMaxItems = HEAD_SCAN_INITIAL_MAX_ITEMS;
             headScan: while (headOffsetBytes < tail.verifiedThroughBytes && (head.fallbackTitle === null || cwd === null)) {
+                params.signal?.throwIfAborted();
                 const page = await readClaudeTitlePage(
                     params.filePath,
                     headOffsetBytes,
@@ -486,6 +499,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
         }
 
         const after = await readTranscriptIdentity(params.filePath);
+        params.signal?.throwIfAborted();
         if (
             transcriptIdentitiesEqual(before, after)
             && (
@@ -509,7 +523,7 @@ export async function readClaudeJsonlSessionTitleWithIndex(params: Readonly<{
                 createdAtMs,
             });
             return Object.freeze({
-                title: resolveClaudeTitle(indexState),
+                ...projectClaudeTitle(indexState),
                 cwd: indexState.cwd,
                 createdAtMs: indexState.createdAtMs,
                 indexState,

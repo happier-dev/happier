@@ -59,6 +59,7 @@ export default function TeamDefaultsDevScreen() {
         scope={TEAM_SCOPE}
         access={memberDefaultsAccess(TEAM_SCOPE, context.team.capabilities)}
         writable={context.canMutate}
+        save={ignore}
       />
     </ItemList>
   );

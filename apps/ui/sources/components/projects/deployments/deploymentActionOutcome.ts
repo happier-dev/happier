@@ -9,6 +9,7 @@ import type { DeploymentDomainHealthCoverageV1, DeploymentPreviewEnrollmentV1, D
 import type { DeploymentNativeCleanupWarningV1 } from '@happier-dev/protocol/deployments/deploymentReceiptResultV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { HappyError } from '@/utils/errors/errors';
+import { t } from '@/text';
 
 import { readActionApprovalRequestCreatedError } from '@/sync/ops/actions/actionResult';
 
@@ -162,6 +163,12 @@ export function readDeploymentActionError(
       || failure.effectAttempted !== undefined || failure.requestId !== undefined ? { failure } : {}) };
 }
 
+/** The computer itself refused this person: nobody shared it with them. Their access to the Environment is as it was. */
+export function readDeploymentComputerNotShared(cause: ActionExecuteFailure['failureCause'], machine: string | null): string | null {
+  return cause?.phase === 'rpc.admission.machine' && cause.errorCode === 'access_denied'
+    ? t('projects.deployments.overviewStatus.computerNotShared', { machine }) : null;
+}
+
 export function readDeploymentInventoryFailure(error: unknown): ActionExecuteFailure | null {
   const outcome = readDeploymentActionError(error);
   return outcome.kind === 'refused'
@@ -301,5 +308,5 @@ export function useDeploymentChangePress(
     if (lastPress.current) await press(lastPress.current, lastAt.current ?? undefined);
   }, [press]);
   const banner = createDeploymentOutcomeController(outcome, review, retry);
-  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner };
+  return { running, outcome, outcomeAt, followup, cleanupWarnings, press, retry, banner, dismissOutcome: () => setOutcome(null) };
 }

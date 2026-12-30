@@ -25,8 +25,12 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { bindToHostedSessionScope, readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { containsTranscriptSecretMask, TRANSCRIPT_SECRET_REDACTED } from '@happier-dev/protocol/sessions/messages/transcriptBodySemanticProjection';
+export { containsTranscriptSecretMask, TRANSCRIPT_SECRET_REDACTED };
 import { TEXT_TAIL_ELLIPSIS } from '@happier-dev/protocol/activity/liveToolOutput';
 import {
+    longestOverlap,
+    omitUnfinishedSecretTail,
     readExecPolicyCommand,
     redactPermissionGrantFields,
     redactTranscriptContent,
@@ -137,13 +141,6 @@ function registerIn(store: Map<string, number>, secret: string): () => void {
             store.set(secret, count - 1);
         }
     };
-}
-
-export const TRANSCRIPT_SECRET_REDACTED = '[redacted]';
-
-/** Whether stored text carries this masker's marker (a reader of the stored form can name the cause). */
-export function containsTranscriptSecretMask(text: string): boolean {
-    return text.includes(TRANSCRIPT_SECRET_REDACTED);
 }
 
 /** Register a live secret; the returned function releases this registration. */
@@ -286,24 +283,4 @@ export function redactLiveTranscriptOutput(output: string): string {
         text = text.slice(longestOverlap(matcher.secrets, (secret, length) => text.startsWith(secret.slice(-length))));
     }
     return `${cut ? TEXT_TAIL_ELLIPSIS : ''}${omitUnfinishedSecretTail(text, matcher.secrets)}`;
-}
-
-function omitUnfinishedSecretTail(text: string, secrets: readonly string[]): string {
-    const unfinished = longestOverlap(secrets, (secret, length) => text.endsWith(secret.slice(0, length)), text.length);
-    return text.slice(0, text.length - unfinished);
-}
-
-/** The longest proper part of any secret that `matches`. */
-function longestOverlap(
-    secrets: readonly string[],
-    matches: (secret: string, length: number) => boolean,
-    textLength = Infinity,
-): number {
-    let longest = 0;
-    for (const secret of secrets) {
-        for (let length = Math.min(secret.length - 1, textLength); length > longest; length -= 1) {
-            if (matches(secret, length)) longest = length;
-        }
-    }
-    return longest;
 }

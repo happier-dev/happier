@@ -21,6 +21,7 @@ import { SelectionList, type SelectionListStep } from '@/components/ui/selection
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { Modal } from '@/modal';
 import { t } from '@/text';
+import { describePublicLinkRemoval } from '@/components/artifacts/confirmSelectedRemoval';
 
 import type { BoardCard } from '../model/boardCards';
 import type { BoardHomes } from '../model/useBoardContent';
@@ -51,6 +52,7 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
     dispatch: WorkBoardUiSaveQueue['dispatch'];
     /** Removes a pick with the board's live membership, so an item a section still holds keeps its place. */
     onRemoveItem: (ref: BoardItemRefV1) => void;
+    hasOpenPublicLink?: boolean;
     /** Present only for who may delete the Board: its owner. */
     onDeleted?: () => void;
     open: boolean;
@@ -127,7 +129,7 @@ export const BoardSettingsButton = Object.assign(React.memo(function BoardSettin
                                     onDelete={props.onDeleted ? async () => {
                                         const confirmed = await Modal.confirm(
                                             t('boards.settings.deleteConfirmTitle'),
-                                            t('boards.settings.deleteConfirmBody'),
+                                            describePublicLinkRemoval(t('boards.settings.deleteConfirmBody'), props.hasOpenPublicLink === true),
                                             { confirmText: t('boards.settings.delete'), destructive: true },
                                         );
                                         if (!confirmed) return;

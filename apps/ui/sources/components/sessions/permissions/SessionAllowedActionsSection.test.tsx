@@ -1,13 +1,18 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { SESSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { getPreferredLanguage, preloadTranslations, t } from '@/text';
 import { commitPreferredLanguage } from '@/text/preferredLanguage';
@@ -52,12 +57,13 @@ function group(
   state: SessionApprovalConsentsState,
   write = recordingWriter().write,
   catalog: typeof CATALOG | null = null,
+  serverId = 'home-1',
 ) {
   // A page section: its header (title, description, Add an Action) is drawn on a page list.
   return (
     <ItemList>
       <SessionAllowedActionsGroup
-        serverId="home-1"
+        serverId={serverId}
         state={state}
         setRow={write}
         ready
@@ -140,6 +146,73 @@ describe('Session › Allowed › Actions', () => {
   it('names an allowed tab attachment with the Browser steps it also allows', async () => {
     const screen = await renderScreen(group({ status: 'ready', rows: [{ actionId: 'browser.bridge.attachTab', audience: 'agent', mode: 'allowed' }] }));
     expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.browserTabs'));
+  });
+
+  it('names an unopened Design when its Account Home delivers the header', async () => {
+    const accountId = 'allowed-design-owner';
+    const designId = 'unopened-checkout-design';
+    const unavailableId = 'unavailable-design';
+    const title = 'Checkout redesign';
+    const releaseHeaders = createDeferred<void>();
+    const home = await serveAccountHomes({
+      homes: [{ key: 'home', serverUrl: 'https://allowed-design.test', accountId }],
+      route: async (request) => {
+        if (request.path !== '/v1/artifacts/read' || request.method !== 'POST' || request.accountId !== accountId) return;
+        await releaseHeaders.promise;
+        return createArtifactReadBatchHttpResponse(request.body, (artifactId) => artifactId === designId ? {
+          artifactId,
+          ok: true,
+          artifact: {
+            id: artifactId,
+            ownerAccountId: accountId,
+            access: 'owner',
+            kind: 'other',
+            kindHint: DESIGN_WORK_ARTIFACT_KIND_V1,
+            encryptionMode: 'plain',
+            publicAudience: 'none',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent({ kind: DESIGN_WORK_ARTIFACT_KIND_V1, title }),
+            headerVersion: 1,
+            bodyVersion: 1,
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        } : { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false });
+      },
+    });
+    onTestFinished(async () => {
+      releaseHeaders.resolve();
+      await home.dispose();
+    });
+    const screen = await renderScreen(group({
+      status: 'ready',
+      rows: [designId, unavailableId].map((artifactId) => ({
+        actionId: publish, audience: 'agent', scope: { kind: 'artifact', artifactId }, mode: 'allowed',
+      })),
+    }, undefined, CATALOG, home.homes.home!.id));
+    const label = (target: string) => t('sessionRemotePermissionGrants.consent.onTarget', { target });
+    const fallback = label(t('approvals.publicLinkFields.document'));
+    expect(screen.getTextContent().split(fallback)).toHaveLength(3);
+    expect(screen.getTextContent()).not.toContain(label(title));
+
+    await act(async () => { releaseHeaders.resolve(); });
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(label(title)));
+    expect(screen.getTextContent().split(fallback)).toHaveLength(2);
+  });
+
+  it('removes just the allowed Design from the Session', async () => {
+    const { writes, write } = recordingWriter();
+    const scope = { kind: 'artifact', artifactId: 'design-artifact' } as const;
+    const screen = await renderScreen(group({ status: 'ready',
+      rows: [{ actionId: publish, audience: 'agent', scope, mode: 'allowed' }],
+    }, write, CATALOG));
+    expect(screen.getTextContent()).toContain(t('sessionRemotePermissionGrants.consent.onTarget', {
+      target: t('approvals.publicLinkFields.document'),
+    }));
+    const key = JSON.stringify([publish, scope.kind, scope.artifactId]);
+    await screen.pressByTestIdAsync(`session-allowed-action:${key}:mode:default`);
+    expect(writes).toEqual([{ actionId: publish, audience: 'agent', scope, mode: 'default' }]);
   });
 
   it('changes and removes a row with one write each, keeping a removed row in place for this visit', async () => {

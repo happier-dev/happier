@@ -5,6 +5,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import nacl from 'tweetnacl';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { stubUndiciFetch } from '@/testkit/http/stubUndiciFetch';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, projectDeploymentPreparationAdmissionV1, projectExternalActionDeploymentMetadataEnvironmentIdV1, projectExternalActionDeploymentNativeEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -67,6 +68,8 @@ it.each(['account', 'terminal', 'legacy'] as const)('refuses implicit create bef
 it.each([
     ['deployments.environments.create', 'preview', true], ['deployments.environments.create', 'apply', true],
     ['deployments.environments.create', 'preview', false], ['deployments.environments.create', 'apply', false],
+    ['deployments.environments.create', 'apply', true, 'host', false, false, undefined, 'observe team'],
+    ['deployments.environments.create', 'apply', true, 'host', false, false, undefined, 'reviewed team'],
     ['deployments.environments.create', 'apply', false, 'host', false, true],
     ['deployments.environments.create', 'apply', false, 'host', false, false, 'retained'],
     ['deployments.environments.create', 'apply', false, 'host', false, false, 'cold'],
@@ -89,7 +92,7 @@ it.each([
     ['session.spawn_new', 'execute', false], ['session.spawn_new', 'prepare', false],
     ['session.spawn_new', 'ordinary', false],
     ['session.spawn_new', 'ordinary-root', false],
-] as const)('admits %s (%s, explicit=%s, caller=%s, repository=%s, preparedPreview=%s, authoredPreview=%s) at Home even on the own local daemon', async (actionId, mode, explicit, caller: 'host' | 'plugin' = 'host', repositoryWorkspace = false, preparedPreview = false, authoredPreview?: 'retained' | 'cold') => {
+] as const)('admits %s (%s, explicit=%s, caller=%s, repository=%s, preparedPreview=%s, authoredPreview=%s, foreignCreate=%s) at Home', async (actionId, mode, explicit, caller: 'host' | 'plugin' = 'host', repositoryWorkspace = false, preparedPreview = false, authoredPreview?: 'retained' | 'cold', foreignCreate?: 'observe team' | 'reviewed team') => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-deployment-preview-',
         env: { HAPPIER_SERVER_URL: 'https://home.test', HAPPIER_WEBAPP_URL: 'https://home.test' } }, async () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 1,
@@ -114,7 +117,12 @@ it.each([
         const move = actionId === 'deployments.environments.moveToRepository';
         const workspaceMachine = { ...machine, id: 'repository-daemon', installationId: 'repository-installation' };
         const originMachine = { ...machine, id: 'origin-host', installationId: 'origin-installation' };
-        const selectedMachine = preparedPreview || authoredPreview === 'retained' ? originMachine : move || template && repositoryWorkspace ? workspaceMachine : machine;
+        const colleagueMachine = { ...machine, id: 'colleague-controller', installationId: 'colleague-installation',
+            access: { ...machine.access, custodian: { accountId: 'colleague', displayName: 'Colleague' } } };
+        const selectedMachine = foreignCreate ? colleagueMachine : preparedPreview || authoredPreview === 'retained' ? originMachine
+            : move || template && repositoryWorkspace ? workspaceMachine : machine;
+        const observedOwner = { kind: 'team', teamId: 'source-team' };
+        const reviewedOwner = { kind: 'team', teamId: 'reviewed-team' };
         const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
         const workspace = { id: 'repository-workspace', serverId: 'srv_home', machineId: workspaceMachine.id,
             rootPath: '/repository/app', createdAtMs: 1, repositoryIdentity: repository, source: { sourceId: 'source', revision: 1 } };
@@ -193,10 +201,11 @@ it.each([
             firstTargetLink: { contentArtifactId: 'prepared-runtime', contentHeaderVersion: 1, contentBodyVersion: 1,
                 machines: [{ machineId: originMachine.id, installationId: originMachine.installationId }] },
         } : { mode, serverId: 'srv_home', projectSourceId: 'source', name: 'App', requestKey: 'create-app',
-            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: selectedMachine.id,
+            ...(foreignCreate === 'reviewed team' ? { expectedOwner: reviewedOwner } : {}),
             definition: { from: 'catalogApp', templateRef: { sourceId: 'apps', itemId: 'app', version: '1',
                 ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } } },
-            firstTargetLink: { machines: [{ machineId: machine.id, installationId: machine.installationId }] }, bindings: [], domainBindings: [] };
+            firstTargetLink: { machines: [{ machineId: selectedMachine.id, installationId: selectedMachine.installationId }] }, bindings: [], domainBindings: [] };
         const partial = template && mode === 'apply' && caller === 'host'
             ? { kind: 'partial', phase: 'deploy', savedSecrets: [], errorCode: 'deployment_failed' } : null;
         const expected = partial
@@ -211,13 +220,18 @@ it.each([
             : String(url).endsWith('/v1/account/encryption/currentness') ? { status: 200, data: { mode: 'plain', version: 1,
                 signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
             : String(url).includes('/v1/machines/') ? { status: 200, data: { machine:
-                [machine, workspaceMachine, originMachine].find(row => String(url).endsWith(`/v1/machines/${row.id}`)) } }
+                [machine, workspaceMachine, originMachine, colleagueMachine].find(row => String(url).endsWith(`/v1/machines/${row.id}`)) } }
                 : { status: 200, data: move || repositoryWorkspace ? [machine, workspaceMachine, originMachine] : [machine] });
         const homeRequests = vi.spyOn(axios, 'request').mockImplementation(async request => {
             if (new URL(request.url!).pathname === '/v1/home/governance/get')
                 return { status: 200, data: { homeDefaults: null } };
             if (new URL(request.url!).pathname === managedMachineActionEndpointPathV1('machines.managed.list'))
                 return { status: 200, data: { machines: [] } };
+            if (foreignCreate && new URL(request.url!).pathname === '/v1/projects/sources/source') {
+                expect(request.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+                return { status: 200, data: { ok: true, canManage: true,
+                    source: { id: 'source', revision: 1, name: 'Team project', owner: observedOwner, audience: [], createdByAccountId: 'colleague' } } };
+            }
             if (authoredPreview && new URL(request.url!).pathname === '/v1/deployments/environments') {
                 expect(new URL(request.url!).searchParams.get('projectSourceId')).toBe('source');
                 expect(new URL(request.url!).searchParams.get('previewTemplateEnvironmentId')).toBe('template');
@@ -238,8 +252,10 @@ it.each([
         const requests: string[] = [];
         const envelopes: unknown[] = [];
         const boundaryFailures: unknown[] = [];
-        vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
             try {
+            const otherComputerSignIn = answerOtherComputerSignIn(String(url), body, config);
+            if (otherComputerSignIn) return otherComputerSignIn;
             if (String(url).includes('/v1/account/project-rows/'))
                 return projectAccountRowsReadHttpResponse([createPlainProjectAccountRefRow(workspace)], String(url), body);
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -248,7 +264,8 @@ it.each([
             const deploymentNativeAdmission = projectExternalActionDeploymentNativeEnvelopeAdmissionV1({ actionId, envelope: request.envelope });
             if (String(url).endsWith('/execution-authorization')) return { status: 200, data: JSON.parse(JSON.stringify({ v: 1, token: 'home-proof', installationRecipient: installationRecipientAnswerFixture(keys, selectedMachine.installationId), binding: {
                 accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
-                serverIdentityId: 'srv_home', custodianAccountId: 'owner', machineId: selectedMachine.id, installationId: selectedMachine.installationId,
+                serverIdentityId: 'srv_home', custodianAccountId: selectedMachine.access.custodian.accountId,
+                machineId: selectedMachine.id, installationId: selectedMachine.installationId,
                 actionId, requestId: request.envelope.requestId, target: request.envelope.target,
                 environmentId: deploymentNativeAdmission?.environmentId ?? projectExternalActionDeploymentMetadataEnvironmentIdV1(actionId, input),
                 deploymentNativeAdmission,
@@ -261,7 +278,7 @@ it.each([
             else if (actionId !== 'deployments.restart') expect(request.executionAuthorization?.requesterAccountContext).toBeDefined();
             return { status: 200, data: { v: 1, actionId,
                 requestId: request.envelope.requestId, execution: partial ? { ok: true, result: partial } : expected } };
-            } catch (error) { boundaryFailures.push(error); throw error; }
+            } catch (error) { boundaryFailures.push({ url, error }); throw error; }
         });
         const app = createDaemonControlApp({ machineId: machine.id, controlToken: 'fixture-control',
             getChildren: () => [], stopSession: async () => ({ status: 'not_found' }),
@@ -290,7 +307,7 @@ it.each([
             }
             const executor = createCliActionExecutorFromCredentials({ credentials,
                 ...(!setupSpawn ? { externalActionClient: true } : {}),
-                ...(explicit ? { machineId: template ? 'remote-runtime' : move ? 'origin-host' : machine.id } : {}),
+                ...(explicit ? { machineId: foreignCreate ? colleagueMachine.id : template ? 'remote-runtime' : move ? 'origin-host' : machine.id } : {}),
                 serverId: configuration.activeServerId, serverIdentityId: 'srv_home', serverApiUrl: 'https://home.test',
                 actionsSettingsProvider: createActionSettingsProvider({ accountSettings }) });
             const context = { ...(caller === 'plugin' ? { surface: 'plugin' as const,
@@ -302,11 +319,14 @@ it.each([
             })() : await executor.execute(actionId, input, context);
             expect(boundaryFailures).toEqual([]);
             if (template && !repositoryWorkspace) expect(machineReads.mock.calls.map(([url]) => String(url))).toContain('https://home.test/v1/machines/controller');
-            for (const envelope of envelopes) expect(envelope).toMatchObject({ v: 1, input,
+            const sentInput = foreignCreate === 'observe team' ? { ...input, expectedOwner: observedOwner } : input;
+            for (const envelope of envelopes) expect(envelope).toMatchObject({ v: 1, input: sentInput,
                 target: { kind: 'machine', machineId: selectedMachine.id } });
             expect(requests, JSON.stringify(result)).toEqual([`https://home.test/v1/actions/${actionId}/execution-authorization`,
                 `https://home.test/v1/actions/${actionId}`]);
             expect(result).toMatchObject(expected);
+            if (foreignCreate === 'reviewed team') expect(homeRequests.mock.calls.filter(([request]) =>
+                request.url?.includes('/v1/projects/sources/'))).toHaveLength(0);
             if (setupSpawn || template || move || authoredPreview)
                 expect(localTransport.mock.calls.filter(([url]) => String(url).endsWith('/actions/root/execute'))).toEqual([]);
             if (move || template && repositoryWorkspace) expect(homeRequests.mock.calls.filter(([request]) =>

@@ -6,6 +6,7 @@ import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { encodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
+import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import { createLightSqliteHarness } from './lightSqliteHarness.ts';
 import { createDatabaseIntegrationHarness } from './databaseIntegrationHarness.ts';
 import { createAuthenticatedTestApp } from '../app/api/testkit/sqliteFastify.ts';
@@ -27,6 +28,7 @@ import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol
 import { AccountPqEnrollmentMutationResponseV1Schema, enrollAccountFromRecoverySecretV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { startSocket } from '../app/api/socket.ts';
+import { stopLocalMachinePresenceTimeout } from '../app/presence/timeout.ts';
 import { auth } from '../app/auth/auth.ts';
 import { readCachedServerIdentityIdForHotPath } from '../app/serverIdentity/serverIdentity.ts';
 import { createArtifact } from '../app/artifacts/artifactWriteService.ts';
@@ -57,18 +59,24 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
     const closeListener = async () => {
         if (!home) return;
         const listener = home;
+        const stopSocket = closeSocket;
         home = undefined;
+        closeSocket = undefined;
         listener.server.closeAllConnections();
-        try { await closeSocket?.(); }
+        try { await stopSocket?.(); }
         finally { await listener.close(); }
     };
     const close = async () => {
         try { await closeListener(); }
         finally {
-            try { await harness.close(); }
+            // Disconnects can schedule presence deadlines. Drain their owner before closing this Home's database.
+            try { await stopLocalMachinePresenceTimeout(); }
             finally {
-                setDefaultCACertificates(previousCaCertificates);
-                await tls?.cleanup();
+                try { await harness.close(); }
+                finally {
+                    setDefaultCACertificates(previousCaCertificates);
+                    await tls?.cleanup();
+                }
             }
         }
     };
@@ -142,7 +150,9 @@ export async function createDeploymentSocketHome({ encryptionMode = 'plain', cre
         const homeConnectionDescriptorContinuityStore = createHomeConnectionDescriptorContinuityStoreForServer(process.env);
         if (!homeConnectionDescriptorContinuityStore) throw new Error('Home descriptor continuity unavailable');
         const listen = async port => {
-            home = createAuthenticatedTestApp({ authentication: 'real', https: { cert, key } });
+            home = createAuthenticatedTestApp({
+                authentication: 'real', https: { cert, key }, bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
+            });
             // Routes capture the presence port during registration, as in startApi.
             closeSocket = startSocket(home);
             registerDeploymentRoutes(home);

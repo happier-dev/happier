@@ -7,6 +7,7 @@ import {
     HOME_ADDRESS_MISMATCH_AUTH_CODE,
     HOME_IDENTITY_MISMATCH_AUTH_CODE,
 } from '@/auth/flows/authenticationFailure';
+import { readHomeCertificateRecoveryGateway } from '@/auth/flows/authenticationFailure';
 import { HappyError } from '@/utils/errors/errors';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isAbortError } from '@/sync/http/abortError';
@@ -164,6 +165,12 @@ export function describeEmailPasswordFailure(
     if (code === 'reauthentication_required' && context.passwordEnrollmentMail) {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.enrollmentProofRequired' };
     }
+    if (code === 'password-enrollment-external-auth-unavailable' && error instanceof HappyError) {
+        const gatewayUrl = readHomeCertificateRecoveryGateway(error.details);
+        if (gatewayUrl) {
+            return { field: 'form', messageKey: 'homesJourneys.certificate.gatewayElsewhere', params: { address: gatewayUrl } };
+        }
+    }
     if (code === 'method_not_available' || code === 'unavailable' || code === 'action_disabled' || code === 'present_user_required'
         || code === 'reauthentication_required' || code === 'password-enrollment-external-auth-unavailable') {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.unavailable' };
@@ -225,7 +232,7 @@ export function describeEmailPasswordFailure(
     if (code === 'password_not_accepted') {
         return { field: 'password', messageKey: 'settingsAccount.nativePassword.passwordRequirements' };
     }
-    if (code === 'authentication_failed') {
+    if (code === 'authentication_failed' || (error instanceof Error && error.message === 'password_authentication_failed')) {
         if (context.credentialField === 'accountKey') {
             return { field: 'form', messageKey: 'settingsAccount.nativePassword.accountVerificationFailed' };
         }
@@ -238,7 +245,7 @@ export function describeEmailPasswordFailure(
     if (status === null && !(error instanceof HappyError)) {
         return { field: 'form', messageKey: 'settingsAccount.nativePassword.offline' };
     }
-    // Only `authentication_failed` (above) is a credential verdict. Anything unrecognised is the
+    // Only a recognised authentication failure is a credential verdict. Anything unrecognised is the
     // Home's failure to complete the request, said as such rather than blamed on the password.
     return { field: 'form', messageKey: 'settingsAccount.nativePassword.serverUnavailable' };
 }
@@ -276,6 +283,9 @@ export function resolveEmailPasswordProblemMessage(problem: EmailPasswordProblem
     }
     if (problem.messageKey === 'welcome.serverIncompatibleBody') {
         return t('welcome.serverIncompatibleBody', { serverUrl: problem.params?.serverUrl ?? '' });
+    }
+    if (problem.messageKey === 'homesJourneys.certificate.gatewayElsewhere') {
+        return t('homesJourneys.certificate.gatewayElsewhere', { address: problem.params?.address ?? '' });
     }
     return tLoose(problem.messageKey);
 }

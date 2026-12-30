@@ -21,7 +21,7 @@ export type HappierCliChoice =
 export function resolveHappierCliChoiceStatePath(params: Readonly<{
   processEnv?: NodeJS.ProcessEnv;
 }> = {}): string {
-  return joinPathForPathShape(resolveFirstPartyInstallHomeDir(params.processEnv ?? process.env), 'cli-choice.json');
+  return joinPathForPathShape(resolveFirstPartyInstallHomeDir(params.processEnv ?? process.env, 'stable'), 'cli-choice.json');
 }
 
 function parseHappierCliChoice(raw: string): HappierCliChoice | null {

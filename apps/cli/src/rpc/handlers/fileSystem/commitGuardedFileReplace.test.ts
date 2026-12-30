@@ -1,10 +1,13 @@
 import { createHash } from 'node:crypto';
-import { chmod, copyFile, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { openSync } from 'node:fs';
+import { chmod, copyFile, mkdtemp, readFile, readdir, readlink, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commitGuardedFileReplace } from './commitGuardedFileReplace';
 import fileHashVectors from '../../../../../../packages/protocol/src/actions/__fixtures__/fileHashVectors.json';
+
+vi.mock('node:fs', { spy: true });
 
 const hash = (bytes: string | Buffer) => createHash('sha256').update(bytes).digest('hex');
 const roots: string[] = [];
@@ -44,6 +47,65 @@ describe('commitGuardedFileReplace', () => {
     });
     expect(result).toMatchObject({ success: false, errorCode: 'hash_mismatch' });
     expect(await readFile(path, 'utf8')).toBe('agent changed this');
+  });
+
+  it.each(['bytes', 'staged'] as const)('reads the destination once for a successful %s replacement', async kind => {
+    const { root, path } = await fixture();
+    const stage = join(root, 'upload');
+    await writeFile(path, 'opened');
+    const destination = await realpath(path);
+    if (kind === 'staged') await writeFile(stage, 'replacement');
+
+    expect(await commitGuardedFileReplace({
+      destPath: path,
+      expectation: hash('opened'),
+      source: kind === 'bytes'
+        ? { kind, bytes: Buffer.from('replacement') }
+        : { kind, path: stage, sha256: hash('replacement') },
+    })).toEqual({ success: true, hash: hash('replacement') });
+    expect(vi.mocked(openSync).mock.calls.filter(([file]) => file === destination)).toHaveLength(1);
+    expect(await readFile(path, 'utf8')).toBe('replacement');
+  });
+
+  it('publishes only one complete file when two absent-only writes reach publication together', async () => {
+    const { root, path } = await fixture();
+    const prepared = Promise.withResolvers<void>();
+    let ready = 0;
+    const write = (value: string) => commitGuardedFileReplace({
+      destPath: path, expectation: null, source: { kind: 'bytes', bytes: Buffer.from(value) },
+      prepareCommit: async () => {
+        ready += 1;
+        if (ready === 2) prepared.resolve();
+        await prepared.promise;
+      },
+    });
+
+    const values = ['first draft', 'second draft'];
+    const results = await Promise.all(values.map(write));
+    const winner = results.findIndex(result => result.success);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results[1 - winner]).toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+    expect(await readFile(path, 'utf8')).toBe(values[winner]);
+    expect(await readdir(root)).toEqual(['file']);
+  });
+
+  it('refuses the second replacement when two writers prepared against the same bytes', async () => {
+    const { path } = await fixture();
+    await writeFile(path, 'opened');
+    const prepared = Promise.withResolvers<void>();
+    let ready = 0;
+    const values = ['first replacement', 'second replacement'];
+    const results = await Promise.all(values.map(value => commitGuardedFileReplace({
+      destPath: path, expectation: hash('opened'), source: { kind: 'bytes', bytes: Buffer.from(value) },
+      prepareCommit: async () => {
+        if (++ready === values.length) prepared.resolve();
+        await prepared.promise;
+      },
+    })));
+    const winner = results.findIndex(result => result.success);
+    expect(results.filter(result => result.success)).toHaveLength(1);
+    expect(results[1 - winner]).toMatchObject({ success: false, errorCode: 'hash_mismatch' });
+    expect(await readFile(path, 'utf8')).toBe(values[winner]);
   });
 
   it.each(['bytes', 'staged'] as const)('checks related file hashes at publication for %s writes', async kind => {
@@ -114,6 +176,19 @@ describe('commitGuardedFileReplace', () => {
       .toMatchObject({ success: false, errorCode: 'hash_mismatch' });
     expect(await readFile(path, 'utf8')).toBe('before');
     expect(await readdir(root)).toEqual(['file']);
+  });
+
+  it.each(['move', 'bytes'] as const)('refuses to publish a new file by %s over a link whose target is missing', async kind => {
+    const { root, path } = await fixture();
+    const link = join(root, 'link');
+    await writeFile(path, 'before');
+    await symlink('generated-later', link);
+    expect(await commitGuardedFileReplace({ destPath: link, expectation: null, source: kind === 'move'
+      ? { kind, path, expectedHash: hash('before') } : { kind, bytes: Buffer.from('mine') } }))
+      .toMatchObject({ success: false, errorCode: 'expected_file_absent' });
+    expect(await readlink(link)).toBe('generated-later');
+    expect(await readFile(path, 'utf8')).toBe('before');
+    expect(await readdir(root)).toEqual(['file', 'link']);
   });
 
   it('updates the real target of a symlink, preserving its permission bits', async () => {

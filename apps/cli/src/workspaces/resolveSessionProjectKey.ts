@@ -87,7 +87,7 @@ export async function resolveSessionProjectKey(input: SessionProjectPromptStackI
 
 export type SessionBirthProjectPlacement =
   | Readonly<{ projectKey: null }>
-  | Readonly<{ projectKey: string; workspaceId: string }>;
+  | Readonly<{ projectKey: string; workspaceId: string; projectSourceId?: string }>;
 
 /** Plugin admission and birth consume the same exact checkout observation per launch path. */
 export function createSessionBirthProjectLookup(input: Pick<SessionProjectPromptStackInput,
@@ -139,7 +139,8 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
       const scm = await inspect({ candidatePath: directory, includeRepositoryIdentity: true, signal });
       if (scm.kind === 'undetermined' || !await observation.isCurrent()) return undefined;
       if (scm.kind === 'not_a_repository') return association.kind === 'none'
-        ? { projectKey: null } : { projectKey: association.projectKey, workspaceId: association.workspaceRef.id };
+        ? { projectKey: null } : { projectKey: association.projectKey, workspaceId: association.workspaceRef.id,
+          projectSourceId: association.workspaceRef.source?.sourceId };
       if (scm.kind !== 'inspected' || !homeId) return undefined;
       const workspaceRefs = observation.snapshot.workspaceRefs;
       const { inspection, repositoryIdentity } = scm.location;
@@ -149,7 +150,7 @@ export function createSessionBirthProjectLookup(input: Pick<SessionProjectPrompt
       const { projectKey } = projectWorkspaceRefV1(resolved.ref);
       // Registration owns any enrichment that would change the accepted Project.
       if (enrichWorkspaceRefV1(resolved.ref, { repositoryIdentity }, workspaceRefs).projectKey !== projectKey) return undefined;
-      return { projectKey, workspaceId: resolved.ref.id };
+      return { projectKey, workspaceId: resolved.ref.id, projectSourceId: resolved.ref.source?.sourceId };
     },
   };
 }

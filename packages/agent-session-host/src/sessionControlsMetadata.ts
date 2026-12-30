@@ -1,8 +1,32 @@
+import { isDeepStrictEqual } from 'node:util';
+import type { AgentSessionModesSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+
 import {
   projectSessionModesV1Compatibility,
   type SessionOwnerCompatibilityViewV1,
   type SessionOwnerModeCatalogV2,
 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+
+/** Project observed inventory and accepted current facts; desired mode overrides are not evidence. */
+export function projectSessionRuntimeModes(params: Readonly<{
+  agentId: string;
+  snapshot: AgentSessionModesSnapshot;
+  previous?: SessionOwnerModeCatalogV2 | null;
+}>): SessionOwnerModeCatalogV2 | null {
+  const previous = params.previous?.agentId === params.agentId ? params.previous : null;
+  if (params.snapshot.modes === null && !params.snapshot.currentModeId) return previous;
+  const currentModeId = (params.snapshot.currentModeId || previous?.currentModeId) ?? null;
+  const modes = params.snapshot.modes ?? previous?.availableModes;
+  if (!modes) return null;
+  if (previous?.currentModeId === currentModeId && isDeepStrictEqual(previous.availableModes, modes)) return previous;
+  return {
+    v: 2,
+    agentId: params.agentId,
+    updatedAt: params.snapshot.observedAt ?? previous?.updatedAt ?? 0,
+    currentModeId,
+    availableModes: [...modes],
+  };
+}
 
 type SessionControlMetadataPatch = Pick<SessionOwnerCompatibilityViewV1,
   'sessionModesV1' | 'sessionModesV2' | 'acpSessionModesV1' | 'sessionModelsV1' | 'sessionConfigOptionsV1'>;

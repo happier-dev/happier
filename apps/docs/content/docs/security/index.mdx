@@ -69,6 +69,7 @@ end-to-end encrypted Accounts:
   shared folders.
 - The machine identifier and project folder path associated with a Review comment.
 - Device names shown in the Devices list.
+- Team names.
 - Traffic from a private preview of a local service as it passes through the Home.
 
 Under `optional` or `plaintext_only`, add session content itself to that list
@@ -88,6 +89,9 @@ encryption mode.
   account encryption material by design — and the value is protected by
   authentication, authorization and TLS rather than by encryption the operator
   cannot undo.
+
+In 0.3 development builds, the Saved Secret editor shows a notice before saving
+on a plaintext Account. You can save directly from the editor.
 
 Server-side at-rest sealing (`server_sealed`, the default for plain accounts;
 see [Encryption and plaintext storage](/self-hosting/encryption)) applies only

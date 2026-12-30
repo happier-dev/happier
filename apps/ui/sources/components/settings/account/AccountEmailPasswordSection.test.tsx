@@ -20,6 +20,7 @@ import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1, PlainAccountPasswordCredentialV1Sc
 import { createPasswordCredentialMutationDigestV1, createPasswordCredentialTargetDigestV1, PasswordMutationChallengeV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { nativePasswordTranslations } from '@/text/translations/nativePasswordTranslations';
 
+const routeParams = vi.hoisted(() => ({ current: {} as Record<string, string>, reset: () => {} }));
 const native = vi.hoisted(() => ({ platform: 'web' as 'web' | 'ios', openURL: vi.fn(async () => {}), openAuthSession: vi.fn() }));
 const nativeStorage = new Map<string, string>();
 installTokenStorageWebPlatformMocks({ reactNative: async () => {
@@ -35,7 +36,12 @@ vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
+    const mock = createExpoRouterMock({ params: () => routeParams.current });
+    routeParams.reset = mock.resetParams;
+    return mock.module;
+});
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
 // Native/browser auth-session SDK is the external provider window boundary.
 vi.mock('expo-web-browser', () => ({ openAuthSessionAsync: native.openAuthSession }));
@@ -54,6 +60,7 @@ const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 const { Modal } = await import('@/modal');
 // The present-user Ask carries a review; resolve its lazy card before per-case confirmation deadlines.
 await import('@/components/approvals/ActionConfirmationReview');
+const { AccountSecuritySettingsScreen } = await import('./AccountSecuritySettingsScreen');
 const { AccountEmailPasswordSection } = await import('./AccountEmailPasswordSection');
 const { resetAccountSecurityProjectionStoreForTests } = await import('./accountSecurityProjectionStore');
 const enrollment = await import('@/sync/ops/account/accountEncryptionFirstKeyExternalAuth');
@@ -81,6 +88,8 @@ function deferred<T>() {
 }
 
 beforeEach(() => {
+    routeParams.current = {};
+    routeParams.reset();
     resetAccountSecurityProjectionStoreForTests();
     native.platform = 'web';
     nativeStorage.clear();
@@ -127,8 +136,15 @@ async function setupHome(mode: 'plain' | 'e2ee' = 'plain', enrolled = true, link
     } });
     homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_ENROLL_PATH_V1}`, { select: input => {
         const request = AccountPasswordEnrollRequestV1Schema.parse(input);
-        currentProjection = AccountSecurityGetResponseV1Schema.parse({ ...currentProjection,
-            nativeEmail: request.email, password: { status: 'enrolled', revision: 1 } });
+        currentProjection = AccountSecurityGetResponseV1Schema.parse({
+            ...currentProjection,
+            nativeEmail: request.email,
+            password: {
+                status: 'enrolled',
+                revision: 1,
+                ...(request.kind === 'plain' ? { kdf: request.targetCredential.kdf } : {}),
+            },
+        });
         return { body: AccountPasswordMutationResponseV1Schema.parse({ v: 1, status: 'enrolled' }) };
     } });
     homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_REMOVE_PATH_V1}`, { select: () => {
@@ -212,6 +228,26 @@ it('loads the canonical projection and opens the enrolled Plain password form', 
     await openPasswordForm();
     expect(screen?.findByTestId('settings-account-change-password-form')).not.toBeNull();
     expect(screen?.findByTestId('settings-account-current-password')).not.toBeNull();
+});
+
+it.each([
+    { operation: 'change', enrolled: false, message: 'This Account has no password yet. You can set one in Account > Security.' },
+    { operation: 'remove', enrolled: false, message: 'This Account has no password yet. You can set one in Account > Security.' },
+    { operation: 'enroll', enrolled: true, message: 'This Account already has a password.' },
+] as const)('explains why a password $operation request is unavailable', async ({ operation, enrolled, message }) => {
+    await setupHome('plain', enrolled);
+    const onUnavailable = vi.fn();
+    const approval = await renderSection({
+        passwordApproval: { operation, onUnavailable, onCancel: vi.fn(), onComplete: vi.fn() },
+    });
+
+    await vi.waitFor(() => expect(approval.getTextContent()).toContain('Close'));
+    const presented = approval.getTextContent();
+    const close = approval.findAll(node => typeof node.props.onPress === 'function' && approval.getTextContent(node) === 'Close').at(-1);
+    expect(close).toBeDefined();
+    await act(async () => { close?.props.onPress(); });
+    expect(onUnavailable).toHaveBeenCalledOnce();
+    expect(presented).toContain(message);
 });
 
 it('retires old Account work and never renders or republishes its projection after a Home switch', async () => {
@@ -474,7 +510,7 @@ it('shows the proof requirement on the email step if the Home refuses enrollment
 });
 
 it.each(['plain', 'e2ee'] as const)('uses the device key for %s enrollment after mailbox verification', async mode => {
-    await setupHome(mode, false, false, true);
+    await setupHome(mode, false, true, true);
     homes.answer(homeId, `POST ${ACCOUNT_PASSWORD_MUTATION_CHALLENGE_PATH_V1}`, { select: input => {
         const request = PasswordMutationPreparationRequestV1Schema.parse(input);
         expect(request).toMatchObject({ action: 'connect', normalizedNativeEmail: 'person@example.test' });
@@ -492,7 +528,10 @@ it.each(['plain', 'e2ee'] as const)('uses the device key for %s enrollment after
             }),
         }) }) };
     } });
-    await renderSection({ verificationToken });
+    routeParams.current = { serverId: homeId, verificationToken };
+    screen = await renderScreen(<AuthProvider initialCredentials={connection!.credentials}>
+        <AccountSecuritySettingsScreen />
+    </AuthProvider>);
     await vi.waitFor(() => expect(screen?.findByTestId('settings-account-new-password')).not.toBeNull());
     await fillPasswords(false, true);
     await screen!.pressByTestIdAsync('settings-account-change-password-submit');
@@ -506,6 +545,21 @@ it.each(['plain', 'e2ee'] as const)('uses the device key for %s enrollment after
     expect(native.openAuthSession).not.toHaveBeenCalled();
     expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1)).toHaveLength(0);
     expect(JSON.stringify(homes.requests)).not.toContain(password);
+
+    if (mode === 'plain') {
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-password-remove')).not.toBeNull());
+        await screen!.pressByTestIdAsync('settings-account-password-remove');
+        await act(async () => screen!.changeTextByTestId('settings-account-current-password', password));
+        await screen!.pressByTestIdAsync('settings-account-remove-password-submit');
+        await vi.waitFor(() => expect(screen?.findByTestId('settings-account-password-remove')).toBeNull());
+
+        await openPasswordForm();
+        await act(async () => screen!.changeTextByTestId('settings-account-password-enroll-email', 'next@example.test'));
+        expect(screen!.findByTestId('settings-account-new-password')).toBeNull();
+        await screen!.pressByTestIdAsync('settings-account-change-password-submit');
+        await vi.waitFor(() => expect(homes.requestsFor(ACCOUNT_PASSWORD_ENROLL_EMAIL_REQUEST_PATH_V1).map(request =>
+            AccountPasswordEnrollEmailRequestV1Schema.parse(request.input).email)).toEqual(['next@example.test']));
+    }
 });
 
 it('echoes a requested sign-in email change only as a masked address', async () => {

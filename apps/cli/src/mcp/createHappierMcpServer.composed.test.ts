@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
@@ -43,7 +44,7 @@ import { createCommittedContributedActionDefinitionLister, createCommittedContri
 import { createDaemonPluginActionExecutor } from '@/session/actions/createDaemonPluginActionExecutor';
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -71,7 +72,7 @@ import { ApprovalRequestV2Schema, decodePlainArtifactStoredContent } from '@happ
 import { deriveSessionMessageReplyReturnLocalIdV1, SessionMessageReplyReadResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { forEachJsonSchemaChild, type JsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { AgentModelsProbeObservationSchema, AgentConfigOptionsProbeObservationSchema } from '@happier-dev/protocol/capabilities';
-import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { readCompleteActionSpecV1, readHostActionDiscoveryDefinition, resolveActionCatalogSurfaceProjection } from '@happier-dev/protocol/actions/actionCatalog';
 import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import type { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { registerExecutionRunHandlers } from '@/rpc/handlers/executionRuns';
@@ -102,13 +103,11 @@ import { createTurnRequester } from '@/agent/runtime/session/turn/turnRequester'
 import { buildPiRpcArgs } from '../../../../packages/plugins/pi/src/agent/runtime/rpc/args';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
-
-// The native socket fixture owns TMPDIR. Isolate only its OS-user startup
-// lock from running native Agents, preserving the real lock and JSON-RPC path.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
+import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createProtectedFirstInputHomeHarness } from '@/testkit/backends/protectedFirstInputHome.composed.testkit';
+import { withCodexEngine } from '@/testkit/engines/codex';
+import { openSession } from '@/testkit/engines/host';
 
 const env = process.env;
 
@@ -722,7 +721,11 @@ describe('createHappierMcpServer real host admission', () => {
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1));
         const asked = ask('message-between', between, 2);
         await agent.takes(2);
-        if (types) expect(await changesAccount(), 'the message of the guest').toBe(false);
+        if (types) {
+          expect(await changesAccount(), 'the message of the guest').toBe(false);
+          const created = await act('tasks.internal.create', { fields: { title: 'A task proposed by the guest' } });
+          expect(JSON.stringify(created)).toContain('Ask the Session owner to send this request');
+        }
         await agent.answers('An answer to the message.');
         await asked;
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(2));
@@ -1243,7 +1246,7 @@ describe('createHappierMcpServer real host admission', () => {
         });
         // Only the daemon knows this Machine's installed engines. The Review start itself never leaves the Session host.
         expect(daemonActionIds).toEqual(['review.engines.list']);
-        expect(manager?.listPublicForRequest({}, sessionId)).toEqual([]);
+        expect(manager?.listPublicForRequest({}, sessionId, undefined, undefined, undefined)?.runs).toEqual([]);
       } finally {
         await client.close(); await bridge.happierMcpServer.stop(); await authority.close();
         registration.dispose(); await manager?.dispose(); await catalogs.close();
@@ -1321,7 +1324,7 @@ describe('createHappierMcpServer real host admission', () => {
         { code: 'invalid_value', path: ['ioMode'], acceptedValues: ['streaming'] },
       ]);
       expect(content.text).not.toContain(request.instructions);
-      expect(manager?.listPublicForRequest({}, sessionId)).toEqual([]);
+      expect(manager?.listPublicForRequest({}, sessionId, undefined, undefined, undefined)?.runs).toEqual([]);
       const discovery = CallToolResultSchema.parse(await client.callTool(resolveOptions({ actionId: 'execution.run.start', fieldPath: 'intent' })));
       expect(discovery.isError ?? false, JSON.stringify(discovery)).toBe(false);
       const optionContent = discovery.content.find(item => item.type === 'text');
@@ -1831,6 +1834,7 @@ describe('createHappierMcpServer real host admission', () => {
           descriptor: { id: teamSelection.modelId, name: 'Muse 1.2' }, application, sourceRevision: 'rev-2', availability: 'available' }],
       };
       const { createActionExecutor, NO_TEAM_CAPABILITIES_V1 } = await import('@happier-dev/protocol');
+      const { TeamCredentialResourceDiscoverInputV1Schema } = await import('@happier-dev/protocol/teams/credentials/resourceV1');
       const { buildCommittedLaunchMetadata } = await import('@/agent/runtime/createSessionMetadata');
       const { SessionModelSelectionV2Schema, sessionModelSelectionV2TeamBindingIntent } = await import('@happier-dev/protocol/providers/selection/v2');
       const persisted = new Map<string, { metadata: unknown; bindings: unknown }>();
@@ -1844,14 +1848,19 @@ describe('createHappierMcpServer real host admission', () => {
             definition: { endpointTemplates: [{ id: 'responses', protocol: 'openai-responses' }], managedRuntime: { endpointTemplateIds: ['responses'] } },
           } } } },
         }) as unknown as MachineProjection,
-        homeDomainAction: async ({ actionId }) => actionId === 'teams.list'
-          ? { items: [{ id: 'team-1', name: 'Engineering', description: null, logo: null, archivedAt: null, recovery: null,
+        homeDomainAction: async ({ actionId, input }) => {
+          if (actionId === 'teams.list') return { items: [{ id: 'team-1', name: 'Engineering', description: null, logo: null, archivedAt: null, recovery: null,
             viewerRole: 'member', capabilities: NO_TEAM_CAPABILITIES_V1, counts: null,
             admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
             policy: { v: 1, sessionCreationPolicy: 'private_default', externalSharingPolicy: 'allowed',
               defaultSessionHistoryAccess: 'from_membership', admissionMode: 'invite_only', authenticationPolicy: null },
-          }], nextCursor: null }
-          : { resources: [resource], failures: [], nextCursor: null },
+          }], nextCursor: null };
+          const { applications } = TeamCredentialResourceDiscoverInputV1Schema.parse(input);
+          return { resources: applications ? [] : [resource], failures: [], nextCursor: null,
+            ...(applications ? { applicationPages: applications.map(query => ({
+              resources: 'implementationIdentity' in query ? [resource] : [], nextCursor: null,
+            })) } : {}) };
+        },
         providerActionExecute: async () => ({ ok: true, result: { status: 'success', agentTargetKey, groups: [], teamCredentialResources: [resource] } }),
         sessionSpawnNew: async args => {
           // The launch transport and Home store are fixture boundaries. Project the real committed
@@ -1980,6 +1989,63 @@ describe('createHappierMcpServer real host admission', () => {
     } finally { await daemon.close(); }
   });
 
+  it('keeps every available Action spec readable inline over native MCP', async () => {
+    const sessionId = 'c666666666666666666666671';
+    const metadata = createTestMetadata({ machineId: 'machine-1', path: '/repo' });
+    const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => metadata,
+      features: { features: { workflows: { enabled: true }, executionRuns: { enabled: true } }, capabilities: {} } });
+    const runtime = createHappierMcpServer(hostClient(sessionId, {
+      getMetadataSnapshot: () => metadata, getCurrentSessionLocation: () => ({ machineId: 'machine-1', path: '/repo' }),
+      getServerFeaturesSnapshot: () => daemon.serverFeaturesSnapshot,
+    }), { sessionCredentials: daemon.credentials });
+    try {
+      await withMcpClient(runtime, async client => {
+        const { tools } = await client.listTools();
+        for (const tool of tools) {
+          expect.soft(tool.description?.length ?? 0, tool.name).toBeLessThan(4096);
+          expect.soft(JSON.stringify(tool.inputSchema).length, tool.name).toBeLessThan(50_000);
+        }
+        const read = async (id: string, schemaPath?: string) => {
+          const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get',
+            arguments: { id, ...(schemaPath ? { schemaPath } : {}) } }));
+          const content = reply.content[0];
+          if (content?.type !== 'text') throw new Error('Missing discovery payload');
+          return { text: content.text, payload: JSON.parse(content.text), isError: reply.isError };
+        };
+        const { ACTION_IDS } = await import('@happier-dev/protocol/actions/actionIds');
+        for (const id of ['session.spawn_new', ...ACTION_IDS.filter(id => id !== 'session.spawn_new')]) {
+          const root = await read(id);
+          if (root.isError && root.payload.errorCode === 'action_disabled' && id !== 'session.spawn_new') continue;
+          expect(root.isError, root.text).not.toBe(true);
+          PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(root.payload);
+          expect.soft(root.text.length, id).toBeLessThan(50_000);
+        }
+
+        for (const actionId of ['session.spawn_new', 'execution.run.start', 'subagents.delegate.start', 'session.input.handoff'] as const) {
+          const definition = await readCompleteActionSpecV1({ actionId, read: async ({ schemaPath }) => {
+            const response = await read(actionId, schemaPath);
+            expect(response.isError, response.text).not.toBe(true);
+            expect(response.text.length, `${actionId} ${schemaPath ?? 'overview'}`).toBeLessThan(50_000);
+            return response.payload;
+          } });
+          const spec = getActionSpec(actionId);
+          const canonical = readHostActionDiscoveryDefinition(spec, { surface: 'agent', includeOutputSchema: true });
+          expect(definition.inputSchema).toEqual(canonical.inputSchema);
+          expect(definition.outputSchema).toEqual(canonical.outputSchema);
+          expect(definition.completion).toEqual(canonical.completion);
+          expect(definition.inputHints).toEqual(canonical.inputHints);
+          if (actionId !== 'session.input.handoff') {
+            const example = definition.examples?.mcp?.argsExample;
+            expect(example, actionId).toBeDefined();
+            const decoded: unknown = JSON.parse(example!);
+            const effective = resolveActionCatalogSurfaceProjection(spec, 'agent').inputSchema.safeParse(decoded);
+            expect(effective.success, JSON.stringify(effective.error?.issues)).toBe(true);
+          }
+        }
+      });
+    } finally { await daemon.close(); }
+  });
+
   it('discovers complete widget and Board inputs over MCP and reads output schemas explicitly', async () => {
     const sessionId = 'c666666666666666666666666';
     const daemon = await installAccountCatalogDaemonTransport({ sessionId, readMetadata: () => createTestMetadata() });
@@ -1998,30 +2064,16 @@ describe('createHappierMcpServer real host admission', () => {
         .toHaveProperty('includeOutputSchema');
       expect(tools.tools.find(tool => tool.name === 'action_spec_get')?.inputSchema.properties)
         .toHaveProperty('schemaPath');
-      const readDefinition = async (id: string, includeOutputSchema = false) => {
-        const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: { id, includeOutputSchema } }));
-        expect(reply.isError, id).not.toBe(true);
-        const text = reply.content.find(content => content.type === 'text');
-        if (!text || text.type !== 'text') throw new Error('Missing discovery result');
-        expect(text.text.length, id).toBeLessThan(50000);
-        const payload: unknown = JSON.parse(text.text);
-        const result = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(payload);
-        const definition = ActionDiscoveryDefinitionV1Schema.parse(result.actionSpec);
-        for (const entry of result.schemaSections ?? []) {
-          const part = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: { id, schemaPath: entry.path } }));
-          const partText = part.content.find(content => content.type === 'text');
-          if (!partText || partText.type !== 'text') throw new Error('Missing schema section');
-          expect(partText.text.length, entry.path).toBeLessThan(50000);
-          const section = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(JSON.parse(partText.text)).schemaSection;
-          if (!section) throw new Error('Missing schema section');
-          const [root, , name] = entry.path.slice(1).split('/');
-          const schema = root === 'inputSchema' ? definition.inputSchema : definition.outputSchema;
-          if (!schema || !name) throw new Error('Unknown schema root');
-          const definitions = schema.definitions && typeof schema.definitions === 'object' ? schema.definitions : {};
-          schema.definitions = { ...definitions, [name.replace(/~1/g, '/').replace(/~0/g, '~')]: section.schema };
-        }
-        return definition;
-      };
+      const readDefinition = (id: string, includeOutputSchema = false) => readCompleteActionSpecV1({
+        actionId: id, includeOutputSchema, read: async input => {
+          const reply = CallToolResultSchema.parse(await client.callTool({ name: 'action_spec_get', arguments: input }));
+          expect(reply.isError, id).not.toBe(true);
+          const text = reply.content.find(content => content.type === 'text');
+          if (text?.type !== 'text') throw new Error('Missing discovery result');
+          expect(text.text.length, input.schemaPath ?? id).toBeLessThan(50_000);
+          return JSON.parse(text.text);
+        },
+      });
       for (const id of ['widgets.catalog.list', 'boards.apply', 'home.hub.layout.update', 'session.board.item.upsert'] as const) {
         const definition = await readDefinition(id);
         expect(definition.id).toBe(id);
@@ -2270,6 +2322,79 @@ describe('createHappierMcpServer real host admission', () => {
       await daemon.close();
     }
   });
+
+  it.each(['colleague', 'owner'] as const)('commits the workspace file returned for the %s through MCP', sender =>
+    withCodexEngine(async engine => {
+      const home = await createProtectedFirstInputHomeHarness({ artifactPublication: true });
+      try {
+        const input = 'Return the report in result.md';
+        const stored = await home.createSession(input, {
+          enqueueImmediately: false, enqueueViaAccountHttp: true, pairedTerminal: true,
+          metadata: { path: engine.cwd },
+        });
+        try {
+          const file = { kind: 'workspace_file', sessionId: stored.sessionId, path: 'result.md' } as const;
+          await updateMachineRegistration(() => ({ machineId: stored.machineId, accountId: stored.accountId }));
+          await writeFile(join(engine.cwd, file.path), '# Report\n');
+          const inputId = await (sender === 'colleague' ? stored.enqueueSharedInput(input) : stored.enqueueOwnerInput(input));
+          const conversation = await openSession(engine, null, undefined, undefined, stored);
+          try {
+            await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining(input)]));
+            const inputRow = (await stored.readTranscript()).find(row => row.localId === inputId);
+            const actorAccountId = inputRow?.inputAdmissionReceipt?.actorAccountId;
+            expect(actorAccountId).toEqual(expect.any(String));
+            expect(actorAccountId === stored.accountId).toBe(sender === 'owner');
+            expect(conversation.readActiveTurnAdmissionWitness()?.actionRequestAttributionV1?.requester?.accountId).toBe(actorAccountId);
+
+            const runner = applyRunnerMcpSessionContext(stored.client, {
+              getActiveTurnAdmissionWitness: conversation.readActiveTurnAdmissionWitness,
+            });
+            await withMcpClient(createHappierMcpServer(runner, {
+              authorityScope: 'account', credentials: stored.credentials,
+              actionsSettingsProvider: createActionSettingsProvider({ allowEnvironmentOverride: false,
+                accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
+                  approvalWaivedSurfaces: { [SESSION_UPDATE_POST_ACTION_ID_V1]: ['agent'] } } }),
+              }),
+            }), async client => {
+              const summary = 'Returned a report';
+              const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute',
+                arguments: { actionId: SESSION_UPDATE_POST_ACTION_ID_V1, input: { summary, deliverables: [file] } } }));
+              const reply = response.content.find(item => item.type === 'text');
+              if (!reply || reply.type !== 'text') throw new Error('Missing MCP Action result');
+              expect(response.isError, reply.text).toBe(false);
+              const result: unknown = JSON.parse(reply.text);
+              expect(result).toMatchObject({ persisted: true, sessionId: stored.sessionId, localId: expect.any(String) });
+              if (!result || typeof result !== 'object' || !('localId' in result)) throw new Error('Missing committed report id');
+              const committed = (await stored.readTranscript()).filter(row => row.localId === result.localId);
+              const createdIds = vi.mocked(axios.post).mock.calls
+                .filter(([url]) => new URL(url).pathname === '/v1/artifacts')
+                .map(([, body]) => body.id);
+              const [artifactId] = createdIds;
+              const deliverable = sender === 'colleague'
+                ? { ...file, notKept: { code: 'permission_denied' } }
+                : { kind: 'artifact', artifactId: expect.any(String), bodyVersion: 1, sourcePath: file.path };
+              expect({ committed, createdIds }).toMatchObject({
+                committed: [{ content: { t: 'plain', v: {
+                  role: 'agent', content: { type: 'event', data: { type: 'worker-report', summary,
+                    deliverables: [sender === 'owner' && artifactId ? { ...deliverable, artifactId } : deliverable] } },
+                } } }],
+                createdIds: sender === 'colleague' ? [] : [expect.any(String)],
+              });
+            });
+          } finally {
+            try {
+              if (engine.vendor.prompts.length > 0) await engine.vendor.finishTurn();
+            } finally {
+              await conversation.dispose();
+            }
+          }
+        } finally {
+          await stored.close();
+        }
+      } finally {
+        await home.close();
+      }
+    }), 120_000);
 
   it.each([
     { asks: 'nothing', actions: {}, waived: true, run: false, posts: true },
@@ -2527,7 +2652,9 @@ describe('createHappierMcpServer real host admission', () => {
     const secret = new Uint8Array(32).fill(17);
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'cross-session-account' })).toString('base64url')}.fixture`,
       encryption: mode === 'plain' ? null : { type: 'legacy' as const, secret } };
-    const accountSettingsSnapshot: NonNullable<Parameters<typeof setActiveAccountSettingsSnapshot>[0]> = { source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+    const rawSettings = { workDepthLimit: 4 };
+    const accountSettingsSnapshot: NonNullable<Parameters<typeof setActiveAccountSettingsSnapshot>[0]> = {
+      source: 'network', settings: accountSettingsParse(rawSettings), rawSettings,
       settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
       scopeKey: runWithServerHttpBaseUrl(origin, () => resolveAccountSettingsScopeKey(credentials)),
       promptLibraryCatalog: { status: 'ready', rows: [], tombstones: [], diagnostics: [] },
@@ -2555,7 +2682,7 @@ describe('createHappierMcpServer real host admission', () => {
     const admitted: Parameters<NonNullable<import('@/api/session/sessionClient').ApiSessionClientOptions['machineAdmissionTransport']>>[0][] = [];
     const features = { status: 'ready' as const, provenance: 'authenticated' as const, features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) };
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode }));
-    app.get('/v1/account/settings', async () => ({ settings: null, settingsVersion: 0 }));
+    app.get('/v1/account/settings', async () => ({ settings: rawSettings, settingsVersion: 1 }));
     app.get<{ Params: { sessionId: string } }>('/v2/sessions/:sessionId', async request => {
       const id = request.params.sessionId;
       const metadata = id === targetId ? targetMetadata : createTestMetadata();
@@ -2611,7 +2738,7 @@ describe('createHappierMcpServer real host admission', () => {
           causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
         });
         const binding = await resolveRunnerMcpServers({
-          session: source, credentials, accountSettings: accountSettingsParse({}),
+          session: source, credentials, accountSettings: accountSettingsSnapshot.settings,
           machineId: 'source-machine', directory: '/repo', resolvedMcpServers: {},
           // The Session host decides whose MCP servers may start here, and which Account the Run reads with.
           readExecutionSource: async () => ({ kind: 'local_user' }),
@@ -3061,6 +3188,49 @@ describe('createHappierMcpServer', () => {
     }, { getPermissionMode: () => 'plan' });
   });
 
+  it('keeps a held Session in Plan when its Agent tries to leave or start work', async () => {
+    const sessionId = 'c111111111111111111111116';
+    let metadata = createTestMetadata({ flavor: 'codex' });
+    const { releaseSessionModeIntent } = await import('@/agent/runtime/identity/metadata/ownerRuntimeFacts');
+    await withTitleHost(sessionId, () => accountSettingsParse({}), async fixture => {
+      const call = (actionId: string, input: unknown) => fixture.runtime.executeTool({
+        toolName: 'action_execute', args: { actionId, input },
+      });
+      expect(await call('session.title.set', { title: 'Before Plan' })).toMatchObject({ ok: true });
+      expect(await call('session.mode.set', { modeId: 'plan' })).toMatchObject({ ok: true });
+      const hold = metadata.sessionModeOverrideV1;
+      expect(hold?.modeId).toBe('plan');
+      const operationsBefore = fixture.daemonOperations().length;
+      for (const [actionId, input] of [
+        ['session.mode.set', { modeId: 'default' }],
+        ['session.goal.set', { objective: 'Implement it' }],
+        ['session.spawn_new', { prompt: 'Implement it' }],
+        ['execution.run.start', { prompt: 'Implement it' }],
+      ] as const) {
+        expect.soft(await call(actionId, input), actionId).toMatchObject({
+          ok: false, errorCode: 'permission_exceeds_ceiling', error: expect.stringContaining('wait for the person'),
+        });
+      }
+      expect(fixture.daemonOperations()).toHaveLength(operationsBefore);
+      if (!hold?.modeId) throw new Error('Expected the Session owner to store its hold');
+      metadata = releaseSessionModeIntent(metadata, { modeId: hold.modeId, updatedAt: hold.updatedAt }, hold.updatedAt + 1);
+      expect(await call('session.title.set', { title: 'After Plan' })).toMatchObject({ ok: true });
+    }, { getMetadataSnapshot: () => metadata, applySessionPlanConfinement: async () => true,
+      updateMetadataAsCurrentPublisher: async (update: (current: typeof metadata) => typeof metadata) => { metadata = update(metadata); },
+    });
+  });
+
+  it('refuses Plan entry for an Agent the host cannot confine', async () => {
+    const metadata = createTestMetadata({ flavor: 'pi' });
+    await withTitleHost('c111111111111111111111117', () => accountSettingsParse({}), async fixture => {
+      expect(await fixture.runtime.executeTool({ toolName: 'action_execute', args: {
+        actionId: 'session.mode.set', input: { modeId: 'plan' },
+      } })).toMatchObject({ ok: false, errorCode: 'session_plan_confinement_unavailable', error: expect.stringContaining('wait for the person') });
+      expect(fixture.daemonOperations()).toHaveLength(0);
+      expect(metadata.sessionModeOverrideV1).toBeUndefined();
+    }, { getMetadataSnapshot: () => metadata });
+  });
+
   it('uses account action settings for in-session MCP approval policy when provided', async () => {
     const settings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {
       'session.title.set': { approvalRequiredSurfaces: ['agent'] },
@@ -3277,6 +3447,7 @@ describe('createHappierMcpServer', () => {
       'session.title.set': { disabledSurfaces: ['mcp'] },
     } } });
     await withTitleHost('c111111111111111111111114', () => settings, async fixture => withMcpClient(fixture.runtime, async client => {
+      expect((await client.listTools()).tools.map(tool => tool.name)).toContain('change_title');
       const accepted = CallToolResultSchema.parse(await client.callTool({ name: 'change_title', arguments: { title: 'Agent title' } }));
       expect(accepted.isError, JSON.stringify(accepted)).not.toBe(true);
       expect(fixture.readSharedMetadata()).toMatchObject({ summary: { text: 'Agent title' } });

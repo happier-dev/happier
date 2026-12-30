@@ -2,7 +2,7 @@ import * as React from 'react';
 import { ExecutionRunGetResponseSchema, type ExecutionRunGetResponse, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { ReviewArtifactV1, ReviewRunReferenceV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 
-import { describeReviewFollowUpFailure, resolveReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
+import { describeReviewFollowUpFailure, resolveReviewFollowUpAvailability, reviewFollowUpMachineUnavailable } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
 import { normalizeReviewFindingsMessagePayload } from '@/components/sessions/reviews/messages/reviewFindingsMessageDisplay';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -237,9 +237,10 @@ export function useReviewQuestionRuns(params: Readonly<{
             if (!demanded.has(member.runId)) return member;
             const read = runReads.get(member.runId);
             return { ...member, questions: read?.member?.questions ?? member.questions,
-                followUp: !read?.unavailableReason && read?.member
-                    ? read.member.followUp : { available: false as const,
-                        reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
+                followUp: read?.unavailableReason === 'temporarily_unavailable'
+                    ? reviewFollowUpMachineUnavailable()
+                    : !read?.unavailableReason && read?.member ? read.member.followUp
+                        : { available: false as const, reason: describeReviewFollowUpFailure('review_follow_up_resume_unavailable') } };
         });
     }, [references, runReads, storedMembers, storedQuestions]);
     const visibleMembers = summaries === undefined ? members : settledMembers;

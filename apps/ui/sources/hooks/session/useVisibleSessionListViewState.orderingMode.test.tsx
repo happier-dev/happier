@@ -803,7 +803,7 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
         ]);
     });
 
-    it.each(['both', 'top', 'inPlace'] as const)('does not turn background unread into Needs-you under %s placement', async placement => {
+    it.each(['both', 'top', 'inPlace'] as const)('honors the background unread preference under %s placement', async placement => {
         viewState.placement = placement;
         viewState.source = [{ type: 'session', sessionId: 'background-unread', serverId: 's1', section: 'active', groupKey: 'server:s1:active', groupKind: 'active' }];
         viewState.rowsByServerId = { s1: { 'background-unread': makeSessionRow('background-unread', {
@@ -818,7 +818,9 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
             viewState.backgroundWorkAttentionMode = preference;
             await hook.rerender();
             expect(row()).toBeDefined();
-            expect(row()?.attentionPlacementReason).toBeUndefined();
+            expect(row()?.attentionPlacementReason).toBe(
+                placement !== 'inPlace' && preference === 'showUnread' ? 'unread' : undefined,
+            );
         }
         const retainedVisibleSessionListIndex = hook.getCurrent()?.visibleSessionListIndex;
         await hook.unmount();
@@ -1899,6 +1901,23 @@ describe('useVisibleSessionListViewState (index pipeline)', () => {
             expect.objectContaining({ type: 'header', headerKind: 'project' }),
             expect.objectContaining({ type: 'session', sessionId: 'direct-session' }),
         ]);
+    });
+
+    it('refreshes quiet Recent activity headings at local midnight without a store write', async () => {
+        const beforeMidnight = new Date(2026, 1, 17, 23, 59, 59).getTime();
+        vi.useFakeTimers();
+        vi.setSystemTime(beforeMidnight);
+        viewState.source = makeSourceIndex(['quiet']);
+        viewState.rowsByServerId = { s1: { quiet: makeSessionRow('quiet', {
+            createdAt: beforeMidnight - 60_000, updatedAt: beforeMidnight - 60_000,
+            meaningfulActivityAt: beforeMidnight - 60_000,
+        }) } };
+        const hook = await renderHook(() => useVisibleSessionListViewState('all', { layout: 'recent_activity' }));
+        const heading = () => hook.getCurrent()?.visibleSessionListIndex?.find(item => item.type === 'header');
+        await flushHookEffects();
+        expect(heading()).toMatchObject({ headerKind: 'date', groupKey: 'recent:day:2026-02-17', title: 'Today' });
+        await flushHookEffects({ advanceTimersMs: 1_000, cycles: 1, turns: 2 });
+        expect(heading()).toMatchObject({ headerKind: 'date', title: 'Yesterday' });
     });
 
     it('moves a wake-only session out of Working at its deadline while reported work stays', async () => {

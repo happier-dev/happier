@@ -115,6 +115,27 @@ describe('deriveExecutionRunSubagents status derivation', () => {
         expect(row('running')).toMatchObject({ status: 'running', isActive: true });
     });
 
+    it('uses the recorded call start and finish when reopening a retained Run', () => {
+        const runId = 'run_elapsed';
+        const start = createRunToolMessage({
+            id: 'retained-run', runId, createdAt: 500, state: 'running',
+            input: { backendId: 'codex', intent: 'delegate', runClass: 'bounded' },
+        });
+        start.tool.startedAt = 1_000;
+        const running = findTranscriptExecutionRunState([start], runId)!;
+        expect(buildExecutionRunPublicStateFromTranscriptState(running)).toMatchObject({ startedAtMs: 1_000 });
+        expect(buildExecutionRunPublicStateFromTranscriptState(running)).not.toHaveProperty('finishedAtMs');
+
+        const end: ToolCallMessage = {
+            ...start,
+            tool: { ...start.tool, state: 'completed', completedAt: 17_000, result: { status: 'succeeded', runId } },
+        };
+        const finished = findTranscriptExecutionRunState([end], runId)!;
+        expect(buildExecutionRunPublicStateFromTranscriptState(finished)).toMatchObject({
+            status: 'succeeded', startedAtMs: 1_000, finishedAtMs: 17_000,
+        });
+    });
+
     it('projects additive launch-origin fields from retained transcript tool payloads', () => {
         const launchOrigin = {
             kind: 'discussion',
@@ -312,6 +333,21 @@ describe('deriveExecutionRunSubagents status derivation', () => {
             result: { runId: 'run_3333ccccdd', status: 'canceled' },
         })];
         expect(deriveStatus(legacyCanceled, 'run_3333ccccdd')).toBe('cancelled');
+    });
+
+    it('makes a stopped Run addressable again after the registry reports it running', () => {
+        const runId = 'run_4444ddddee';
+        const start = createRunToolMessage({ id: 'start', runId, state: 'running' });
+        const stop = createRunToolMessage({ id: 'stop', runId, state: 'completed', result: { ok: true } });
+        stop.tool = { ...stop.tool, name: 'execution_run_stop' };
+        const messages = [start, stop];
+        expect(deriveExecutionRunSubagents({ messages })).toMatchObject([
+            { status: 'cancelled', recipient: null },
+        ]);
+
+        expect(deriveExecutionRunSubagents({
+            messages, activeExecutionRuns: [{ runId, status: 'running', runClass: 'long_lived' }],
+        })).toMatchObject([{ status: 'running', recipient: { kind: 'execution_run', runId } }]);
     });
 
     it('keeps the live run registry stronger than a finished transcript call', () => {

@@ -55,7 +55,6 @@ describe('probeAgentModelsBestEffort (authoritative preflight unavailable)', () 
     resolvePreflightSessionControlsProbeAdapterMock.mockResolvedValue({
       failureCacheStrategy: 'cooldown',
       probeModelsRaw: probeModelsRawMock,
-      cliModelsCommandArgs: ['--list-models'],
     });
   });
 

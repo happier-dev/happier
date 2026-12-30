@@ -65,6 +65,14 @@ export async function repairTeamResourceEnvelopes(params: Readonly<{
                 .catch((error: unknown) => log.log(`Task key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
         })(),
         (async () => {
+            if (candidates && candidates.discussions !== true) return;
+            const accountLifetime = captureActiveServerAccountScopeLifetime();
+            if (!accountLifetime || !areServerAccountScopesEqual(accountLifetime.scope, scope)) return;
+            const { prepareOwedDiscussionRecipientKeys } = await import('@/sync/api/discussions/discussionActions');
+            await prepareOwedDiscussionRecipientKeys(scope, () => isCurrent() && accountLifetime.isCurrent())
+                .catch((error: unknown) => log.log(`Discussion key repair deferred: ${error instanceof Error ? error.message : 'unavailable'}`));
+        })(),
+        (async () => {
             if (candidates?.artifacts === false) return;
             if (!isCurrent()) return;
             await prepareOwedArtifactRecipientKeys({

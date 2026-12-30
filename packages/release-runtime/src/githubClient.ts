@@ -1,6 +1,6 @@
 import { fetchWithCredentialRedirectRefusal } from './httpRedirects.js';
 
-type FetchImpl = typeof fetch;
+type FetchImpl = (input: string | URL, init?: RequestInit) => Promise<Response>;
 
 /** Public failure facts only; request headers and upstream prose never cross this seam. */
 export type GitHubReleaseFailure =
@@ -218,44 +218,26 @@ async function fetchGitHubReleaseByTag(params: Readonly<{
   retryDelayMs?: number;
 }>): Promise<unknown> {
   params.signal?.throwIfAborted();
-  if (params.assetsOnly) return fetchGitHubReleaseAssetsByTag(params);
-  const rememberQuota = readReleaseQuota(params);
-  const userAgent = String(params.userAgent ?? '').trim() || 'happier-release-runtime';
-  const token = String(params.githubToken ?? '').trim();
-  const url = buildGitHubReleaseTagUrl(params.githubRepo, params.tag, params.apiBaseUrl);
-  const headers: Record<string, string> = {
-    'user-agent': userAgent,
-    accept: 'application/vnd.github+json',
-  };
-  if (token) headers.authorization = `Bearer ${token}`;
-
+  const context = `[github] failed to resolve release tag ${params.tag}`;
+  const read = params.assetsOnly
+    ? () => fetchGitHubReleaseAssetsByTag(params)
+    : () => fetchGitHubReleaseJson({
+        ...params,
+        url: buildGitHubReleaseTagUrl(params.githubRepo, params.tag, params.apiBaseUrl),
+        context,
+      });
   const attempts = Math.max(1, Math.floor(params.transientNotFoundAttempts ?? 3));
   const retryDelayMs = Math.max(0, Math.floor(params.retryDelayMs ?? 250));
-  const fetchImpl = params.fetchImpl ?? (nativeTransport ? undefined : globalThis.fetch);
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      if (fetchImpl) {
-        const response = token
-          ? await fetchWithCredentialRedirectRefusal(url, { headers, signal: params.signal }, fetchImpl)
-          : await fetchImpl(url, { headers, signal: params.signal });
-        if (!response.ok) {
-          throw responseError(`[github] failed to resolve release tag ${params.tag}`, response);
-        }
-        return response.json();
-      }
-      return await nativeTransport!.requestJson({ url, headers, signal: params.signal });
+      return await read();
     } catch (error) {
       params.signal?.throwIfAborted();
-      const normalized = normalizeGitHubRequestError({
-        context: `[github] failed to resolve release tag ${params.tag}`,
-        error,
-      });
-      rememberQuota(normalized);
-      if (readGitHubReleaseHttpStatus(normalized) !== 404 || attempt >= attempts) throw normalized;
+      if (readGitHubReleaseHttpStatus(error) !== 404 || attempt >= attempts) throw error;
       if (retryDelayMs > 0) await delay(retryDelayMs, params.signal);
     }
   }
-  throw createHttpError(`[github] failed to resolve release tag ${params.tag}`, 404);
+  throw createHttpError(context, 404);
 }
 
 async function fetchGitHubReleaseJson(params: Readonly<{
@@ -280,7 +262,8 @@ async function fetchGitHubReleaseJson(params: Readonly<{
   try {
     if (fetchImpl) {
       const response = token
-        ? await fetchWithCredentialRedirectRefusal(params.url, { headers, signal: params.signal }, fetchImpl)
+        ? await fetchWithCredentialRedirectRefusal(params.url, { headers, signal: params.signal },
+          (target, init) => fetchImpl(typeof target === 'string' || target instanceof URL ? target : target.url, init))
         : await fetchImpl(params.url, { headers, signal: params.signal });
       if (!response.ok) {
         throw responseError(params.context, response);
@@ -292,6 +275,7 @@ async function fetchGitHubReleaseJson(params: Readonly<{
     return await nativeTransport!.requestJson({ url: params.url, headers, signal: params.signal });
   } catch (error) {
     params.signal?.throwIfAborted();
+    if (error instanceof SyntaxError) throw error;
     const normalized = normalizeGitHubRequestError({
       context: params.context,
       error,
@@ -319,21 +303,20 @@ async function fetchGitHubReleases(params: Readonly<{
   githubToken?: string;
   fetchImpl?: FetchImpl;
   signal?: AbortSignal;
-  maxPages?: number;
 }>): Promise<readonly unknown[]> {
   const repo = params.githubRepo.trim();
   if (!repo) throw new Error('[github] githubRepo is required');
-  // GitHub allows 100 rows per page. Search older releases unless the vendor
-  // defines a smaller release feed.
-  // https://docs.github.com/en/rest/releases/releases#list-releases (2026-11-15)
+  // GitHub allows 100 rows per page and rejects requests beyond its first 1,000 results.
+  // https://docs.github.com/en/rest/releases/releases#list-releases
   const pageSize = 100;
+  const lastGitHubPage = Math.ceil(1_000 / pageSize);
   const releases: unknown[] = [];
   for (let page = 1; ; page += 1) {
     const url = `${(params.apiBaseUrl ?? 'https://api.github.com').replace(/\/$/, '')}/repos/${repo}/releases?per_page=${pageSize}&page=${page}`;
     const rows = await fetchGitHubReleaseJson({ ...params, url, context: '[github] failed to list releases' });
     if (!Array.isArray(rows)) throw new Error('[github] invalid release list response');
     releases.push(...rows);
-    if (rows.length < pageSize || page === params.maxPages) return releases;
+    if (rows.length < pageSize || page === lastGitHubPage) return releases;
   }
 }
 

@@ -36,7 +36,7 @@ it.each([
         <KeepStack
             items={items}
             onKeep={(item) => { kept.push(item.id); return firstWrite.promise; }}
-            onLetGo={(item) => { letGo.push(item.id); return firstWrite.promise; }}
+            onLetGo={(released) => { letGo.push(...released.map(item => item.id)); return firstWrite.promise; }}
             onComplete={() => {}}
         />,
     );

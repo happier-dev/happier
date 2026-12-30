@@ -14,7 +14,7 @@ import { CLOUDFLARE_BUILD_IMAGE_PIN, CLOUDFLARE_BUILD_NODE_VERSION, CLOUDFLARE_W
 const credentialRef = { service: { pluginId: entry.manifest.id, localId: 'cloudflare' }, accountId: 'profile' };
 it.each([
   { product: 'pages', sourceMethod: 'upload', notices: ['final at creation', 'Uploads build on the selected Machine'] },
-  { product: 'workers', sourceMethod: 'upload', notices: ['Pushing to the repository will not deploy'] },
+  { product: 'workers', sourceMethod: 'upload', notices: ['Uploads build on the selected Machine'] },
   { product: 'workers', sourceMethod: 'gitIntegration', notices: ['Workers Builds', 'branch'] },
 ])('inspects the $product $sourceMethod notice before Create without resource discovery', async ({ product, sourceMethod, notices }) => {
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry });
@@ -60,7 +60,10 @@ it.each(['targets-inspect-v1', 'pages-inspect'])('reports unobservable Pages Git
       providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
       sourceMethod: 'gitIntegration',
       ...(localId === 'targets-inspect-v1' ? { product: 'pages' } : {}),
-    })).rejects.toMatchObject({ code: 'repository_access_unobservable' });
+    })).resolves.toMatchObject({ preparedNative: {
+      reviewNotice: expect.stringContaining('Deploys the latest commit on the configured branch.'),
+      repositoryAccessUnobservable: { grantUrl: 'https://dash.cloudflare.com/?to=/:account/workers-and-pages' },
+    } });
     expect(request).not.toHaveBeenCalled();
   } finally { await kit.dispose(); }
 });

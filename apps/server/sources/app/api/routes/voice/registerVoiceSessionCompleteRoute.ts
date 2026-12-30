@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { hostedVoiceSessionCompletionSchema } from "@happier-dev/protocol/voice/hostedVoice";
 import { isResolvedServerFeatureEnabledForGating, resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { type VoiceSessionLifecycleBody, voiceSessionLifecycleBodySchema } from "./voiceSessionLifecycleSchemas";
@@ -15,10 +16,7 @@ export function registerVoiceSessionCompleteRoute(app: Fastify): void {
         schema: {
             body: voiceSessionLifecycleBodySchema,
             response: {
-                200: z.object({
-                    ok: z.literal(true),
-                    durationSeconds: z.number().check(z.int(), z.minimum(0)),
-                }),
+                200: hostedVoiceSessionCompletionSchema,
                 404: z.object({
                     ok: z.literal(false),
                     reason: z.literal("not_found"),
@@ -39,7 +37,7 @@ export function registerVoiceSessionCompleteRoute(app: Fastify): void {
         }
 
         const result = await completeVoiceSession({
-            userId, leaseId, providerConversationId,
+            userId, leaseId, providerConversationId, includeFundingSplit: true,
         });
         return result.ok
             ? reply.send(result)

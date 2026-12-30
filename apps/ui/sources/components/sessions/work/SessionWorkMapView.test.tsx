@@ -1,3 +1,4 @@
+import { EMPTY_WORK_PIECE_PROJECTION } from './workPieces';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -67,6 +68,7 @@ describe('SessionWorkMapView', () => {
             report('busy', { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' }),
         ];
         const projection: WorkProjection = {
+            ...EMPTY_WORK_PIECE_PROJECTION,
             sessions,
             workflows: [],
             backgroundRuns: [],
@@ -105,6 +107,7 @@ describe('SessionWorkMapView', () => {
         const { projectSessionWorkMap } = await import('./workMapProducer');
         const busy = { ...report('busy', { state: 'thinking', bucket: 'working', tone: 'neutral', attentionType: null, word: 'Working' }), facts: ['asks a question'] };
         const projection: WorkProjection = {
+            ...EMPTY_WORK_PIECE_PROJECTION,
             sessions: [busy], workflows: [], backgroundRuns: [], agents: [], projectCommands: [], archivedSessions: [],
             summary: { outstanding: 1, needsYou: 0, stalled: 0, sessions: 1, runs: 0 },
         };

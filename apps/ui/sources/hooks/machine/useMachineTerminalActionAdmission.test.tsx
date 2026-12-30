@@ -399,7 +399,8 @@ describe('Project terminal admission through canonical Machine Actions', () => {
                 return { ok: true, terminalId: 'woken', reused: false };
             });
             const hook = await renderHook(() => useMachineTerminalActionAdmission({ terminalKey, machineId: 'machine', serverId, scopeId, memberId: member.id }));
-            const admit = (intent: 'passive' | 'explicit') => hook.getCurrent().admit({ terminalKey, cwd: '/tmp', sessionId: 'asleep-session' }, false,
+            // A plain shell on a chosen computer belongs to that computer, so its request names no Session.
+            const admit = (intent: 'passive' | 'explicit') => hook.getCurrent().admit({ terminalKey, cwd: '/tmp' }, false,
                 new AbortController().signal, undefined, undefined, intent);
             const opened = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.DAEMON_TERMINAL_ENSURE).length;
             try {

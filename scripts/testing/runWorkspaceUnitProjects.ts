@@ -1,4 +1,4 @@
-import { access, glob, readFile, rm, writeFile } from 'node:fs/promises';
+import { glob, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,18 +14,12 @@ const cwdSetup = fileURLToPath(new URL('./vitestProjectCwd.mjs', import.meta.url
 
 async function createProject(rootDir: string, workspace: WorkspaceManifest): Promise<TestProjectConfiguration> {
   const root = resolve(rootDir, workspace.workspaceDirectory);
-  // Current package-owned configs are vitest.config.ts. Packages without one
-  // use the same root baseline as their standalone Vitest command.
-  let configPath = resolve(root, 'vitest.config.ts');
-  let projectRoot = root;
-  try {
-    await access(configPath);
-    // A root given here replaces the config's own, and its includes would then find nothing.
-    projectRoot = resolve(root, (await loadConfigFromFile({ command: 'serve', mode: 'test' }, configPath))?.config.root ?? '.');
-  } catch (error) {
-    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
-    configPath = resolve(rootDir, 'vitest.config.ts');
-  }
+  const files = await readdir(root);
+  const configName = ['vitest.config.ts', 'vitest.config.mts'].find((name) => files.includes(name));
+  const configPath = configName ? resolve(root, configName) : resolve(rootDir, 'vitest.config.ts');
+  const workspaceConfig = configName ? await loadConfigFromFile({ command: 'serve', mode: 'test' }, configPath) : null;
+  // An explicit root overrides the package config's root and needs to preserve its includes.
+  const projectRoot = resolve(root, workspaceConfig?.config.root ?? '.');
   const cwdPlugin: Plugin = {
     name: 'happier-package-test-cwd',
     config(config) {
@@ -108,7 +102,7 @@ export async function runWorkspaceUnitProjects(options: {
     const previousExitCode = process.exitCode;
     const jsonOutput = process.env.HAPPIER_UNIT_JSON_OUTPUT;
     const jsonParts: string[] = [];
-    const passed: WorkspaceManifest[] = [];
+    const tested: WorkspaceManifest[] = [];
     let selectedModuleCount = 0;
     try {
       Object.assign(process.env, poolEnv);
@@ -137,9 +131,8 @@ export async function runWorkspaceUnitProjects(options: {
             failures.push(`${workspace.workspaceDirectory}: Vitest failed`);
           } else if (selectedModules.length === 0) {
             if (!options.filters?.length && await hasTestFiles(resolve(options.rootDir, workspace.workspaceDirectory))) failures.push(`${workspace.workspaceDirectory}: no test files matched`);
-          } else {
-            passed.push(workspace);
           }
+          if (selectedModules.length > 0) tested.push(workspace);
           for (const error of vitest.state.getUnhandledErrors()) {
             const message = error !== null && typeof error === 'object' && 'message' in error ? error.message : undefined;
             failures.push(String(message ?? error));
@@ -161,7 +154,8 @@ export async function runWorkspaceUnitProjects(options: {
         else process.env[key] = value;
       }
     }
-    for (const workspace of passed) await runHook(workspace, 'test:unit:checks');
+    // Also after a red test, so that one run shows everything that is red.
+    for (const workspace of tested) await runHook(workspace, 'test:unit:checks');
   }
   if (failures.length > 0) throw new Error(`Unit project suite failed:\n${failures.map((failure) => `- ${failure}`).join('\n')}`);
 }

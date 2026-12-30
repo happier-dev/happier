@@ -6,7 +6,6 @@ import {
   SESSION_ORGANIZATION_FOLDER_DELETE_ASSIGNMENTS_DEFAULT,
   SESSION_ORGANIZATION_MAX_ASSIGNMENTS_PER_MUTATION,
   SESSION_ORGANIZATION_MAX_FOLDERS,
-  SESSION_ORGANIZATION_MAX_ID_LENGTH,
   SESSION_ORGANIZATION_MAX_KEY_LENGTH,
   SESSION_ORGANIZATION_MAX_LABELS,
   SESSION_ORGANIZATION_MAX_ORDER_ENTRIES_PER_SCOPE,
@@ -16,9 +15,10 @@ import {
   SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENT_BEHAVIORS,
   SESSION_ORGANIZATION_TAG_DELETE_ASSIGNMENTS_DEFAULT,
 } from './constants.js';
+import { SessionOrganizationIdSchema, SetSessionFolderAssignmentRequestSchema } from './folderAssignmentInputV1.js';
+export { SetSessionFolderAssignmentRequestSchema } from './folderAssignmentInputV1.js';
 import { SessionOrganizationContentEnvelopeSchema } from './contentSchemas.js';
 import {
-  OrganizationFolderEntityKindV1Schema,
   SessionFolderAssignmentMutationResultSchema,
   SessionFolderAssignmentSchema,
   SessionOrganizationFolderSchema,
@@ -26,9 +26,8 @@ import {
 import { SessionOrganizationOrderEntrySchema, SessionOrganizationOrderItemKindSchema, SessionOrganizationOrderScopeKindSchema } from './ordering.js';
 import { SessionOrganizationLabelKindSchema, SessionOrganizationLabelSchema } from './ordering.js';
 import { SessionOrganizationPinSchema, SessionOrganizationPinSurfaceSchema } from './pins.js';
-import { SessionOrganizationTagSchema, SessionTagAssignmentSchema } from './tags.js';
+import { SessionOrganizationTagSchema, SessionTagAssignmentSchema, type SessionOrganizationTag } from './tags.js';
 
-const SessionOrganizationIdSchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_ID_LENGTH)));
 const SessionOrganizationKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_KEY_LENGTH)));
 const SessionOrganizationSortKeySchema = lazyZodSchema(() => z.string().check(z.trim(), z.minLength(1), z.maxLength(SESSION_ORGANIZATION_MAX_SORT_KEY_LENGTH)));
 
@@ -105,10 +104,6 @@ export const DeleteSessionOrganizationFolderResponseSchema = lazyZodSchema(() =>
   }));
 export type DeleteSessionOrganizationFolderResponse = z.infer<typeof DeleteSessionOrganizationFolderResponseSchema>;
 
-export const SetSessionFolderAssignmentRequestSchema = lazyZodSchema(() => z.strictObject({
-    folderId: z.nullable(SessionOrganizationIdSchema),
-    entityKind: z.optional(OrganizationFolderEntityKindV1Schema),
-  }));
 export type SetSessionFolderAssignmentRequest = z.infer<typeof SetSessionFolderAssignmentRequestSchema>;
 
 export const SetSessionFolderAssignmentResponseSchema = SessionFolderAssignmentMutationResultSchema;
@@ -151,6 +146,37 @@ export const CreateOrUpdateSessionOrganizationTagRequestSchema = lazyZodSchema((
     display: z.nullable(SessionOrganizationContentEnvelopeSchema),
   }));
 export type CreateOrUpdateSessionOrganizationTagRequest = z.infer<typeof CreateOrUpdateSessionOrganizationTagRequestSchema>;
+
+/** Logical create input; the Home still receives the upsert wire contract. */
+export const SessionOrganizationTagCreateActionInputSchema = lazyZodSchema(() => z.partial(z.extend(
+    CreateOrUpdateSessionOrganizationTagRequestSchema, { name: z.string().check(z.trim(), z.minLength(1)) },
+)).check(z.refine(input => input.name === undefined
+    ? input.display !== undefined && input.tagKey !== undefined && input.sortKey !== undefined
+    : input.display === undefined, { message: 'Supply a name or the complete tag display input' })));
+
+export function formatSessionOrganizationOpaqueIdV1(prefix: 'tag' | 'folder', uuid: string): string {
+    return `${prefix}_${uuid.replace(/[^a-zA-Z0-9]/g, '')}`;
+}
+
+export async function prepareSessionOrganizationTagCreateV1<T extends Pick<SessionOrganizationTag, 'tagId' | 'tagKey'>>(params: Readonly<{
+    input: unknown;
+    mode: 'plain' | 'e2ee';
+    allocateTagId(): string;
+    readTags(): Promise<readonly T[]>;
+}>): Promise<{ kind: 'existing'; tag: T } | { kind: 'write'; request: CreateOrUpdateSessionOrganizationTagRequest }> {
+    const { name, tagId, tagKey, sortKey, display } = SessionOrganizationTagCreateActionInputSchema.parse(params.input);
+    if (params.mode === 'e2ee' && (tagKey !== undefined || tagId !== undefined)) {
+        const tags = await params.readTags();
+        const existing = tags.find(tag => tag.tagKey === tagKey) ?? tags.find(tag => tag.tagId === tagId);
+        if (existing) return { kind: 'existing', tag: existing };
+    }
+    const displayEnvelope = name === undefined ? display ?? null : { t: 'plain' as const, v: { label: name } };
+    if (params.mode === 'plain' && tagKey !== undefined) {
+        return { kind: 'write', request: { ...(tagId ? { tagId } : {}), tagKey, sortKey: sortKey ?? null, display: displayEnvelope } };
+    }
+    const opaqueId = params.allocateTagId();
+    return { kind: 'write', request: { tagId: opaqueId, tagKey: opaqueId, sortKey: null, display: displayEnvelope } };
+}
 
 export const CreateOrUpdateSessionOrganizationTagResponseSchema = lazyZodSchema(() => z.strictObject({
     tag: SessionOrganizationTagSchema,

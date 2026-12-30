@@ -13,6 +13,7 @@ type AppPaneScopeHostStorageModuleFactory = (
 
 type InstallAppPaneScopeHostCommonModuleMocksOptions = Readonly<{
     getDimensions?: () => PaneDimensions;
+    getPlatformOS?: () => 'android' | 'ios' | 'web';
     getLocalSetting?: (key: string) => unknown;
     /** Observes persisted local-setting writes (pane widths). */
     onSetLocalSetting?: (key: string, value: unknown) => void;
@@ -23,6 +24,7 @@ type InstallAppPaneScopeHostCommonModuleMocksOptions = Readonly<{
 const appPaneScopeHostModuleState = vi.hoisted(() => ({
     options: {
         getDimensions: undefined as (() => PaneDimensions) | undefined,
+        getPlatformOS: undefined as InstallAppPaneScopeHostCommonModuleMocksOptions['getPlatformOS'],
         getLocalSetting: undefined as ((key: string) => unknown) | undefined,
         onSetLocalSetting: undefined as ((key: string, value: unknown) => void) | undefined,
         reactNative: undefined as AppPaneScopeHostReactNativeModuleFactory | undefined,
@@ -37,8 +39,11 @@ vi.mock('react-native', async () => {
         ...createCapturingFlatListMock().module,
         ...createCapturingSectionListMock().module,
         Platform: {
-            OS: 'web',
-            select: (value: Record<string, unknown>) => value.web ?? value.default,
+            get OS() { return appPaneScopeHostModuleState.options.getPlatformOS?.() ?? 'web'; },
+            select: (value: Record<string, unknown>) => {
+                const os = appPaneScopeHostModuleState.options.getPlatformOS?.() ?? 'web';
+                return os === 'web' ? value.web ?? value.default : value[os] ?? value.native ?? value.default;
+            },
         },
         View: 'View',
         useWindowDimensions: () =>
@@ -70,6 +75,7 @@ export function installAppPaneScopeHostCommonModuleMocks(
 ) {
     appPaneScopeHostModuleState.options = {
         getDimensions: options.getDimensions,
+        getPlatformOS: options.getPlatformOS,
         getLocalSetting: options.getLocalSetting,
         onSetLocalSetting: options.onSetLocalSetting,
         reactNative: options.reactNative,

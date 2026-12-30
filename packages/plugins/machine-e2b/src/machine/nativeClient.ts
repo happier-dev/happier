@@ -2,7 +2,7 @@ import { isMachineProvisionerCreateRefusal, MANAGED_NATIVE_NO_MATCH_V1, quoteMac
 import { E2B_ACCESS_PROBE_PATH, E2B_API_ORIGIN } from '../api.js';
 import { E2bNativeError, projectE2bNativeFailure } from './nativeFailure.js';
 import { decodeBase64, encodeBase64, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
-import { readMachineProvisionerCredentialRefusal, assertMachineProvisionerGuestCommandSucceeded, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerCheckResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
+import { readMachineProvisionerCredentialRefusal, assertMachineProvisionerGuestCommandSucceeded, observeMachineProvisionerNativeRead, projectMachineProvisionerDeleteReadback, type MachineProvisionerBootstrapCarrierV1, type MachineProvisionerInventoryDeleteResultV1, type MachineProvisionerCheckResultV1, type MachineProvisionerNativeExecResultV1, type MachineProvisionerObservationV1, type MachineProvisionerPowerResultV1, type MachineProvisionerRenewResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
 import { BILLING, CONTRIBUTION, reference, ROLE_SCHEMAS, RECONCILIATION, type E2bLaunch, type E2bResource, type E2bOperation } from './schemas.js';
 import { executeEnvd, type EnvdSession } from './envd.js';
 
@@ -13,19 +13,33 @@ const text = defineProtocolString({ minLength: 1 });
 const sandboxIdentityFields = { sandboxID: text };
 const sandboxIdentitySchema = defineProtocolObject(sandboxIdentityFields, open);
 const identitySchema = defineProtocolObject({ ...sandboxIdentityFields, envdAccessToken: text.optional() }, open);
-const listedSchema = defineProtocolObject({ sandboxID: text,
-  metadata: defineProtocolObject({ 'happier-managed-id': text.optional() }, open).optional(),
-}, open);
+const inventoryMark = (scope: { homeId: string; connectionId: string }) => ({
+  'happier-home-id': scope.homeId, 'happier-compute-connection-id': scope.connectionId,
+});
+const metadata = defineProtocolObject({
+  'happier-managed-id': text.optional(), 'happier-home-id': text.optional(),
+  'happier-compute-connection-id': text.optional(),
+}, open).optional();
+const listedSchema = defineProtocolObject({ sandboxID: text, metadata }, open);
+function readInventoryItem(entry: ReturnType<typeof listedSchema.parse>, scope: { homeId: string; connectionId: string }) {
+  const { sandboxID, metadata } = entry;
+  const managedId = metadata?.['happier-managed-id'];
+  if (!managedId || metadata?.['happier-home-id'] !== scope.homeId
+      || metadata['happier-compute-connection-id'] !== scope.connectionId) return null;
+  return { nativeId: sandboxID, managedId };
+}
 const detailSchema = defineProtocolObject({ sandboxID: text,
   cpuCount: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
   memoryMB: defineProtocolNumber({ integer: true, minimum: 128 }).optional(),
   diskSizeMB: defineProtocolNumber({ integer: true, minimum: 0 }).optional(),
   state: defineProtocolUnion([defineProtocolLiteral('running'), defineProtocolLiteral('paused')]),
   endAt: text, envdAccessToken: text.optional(),
-  metadata: defineProtocolObject({ 'happier-managed-id': text.optional() }, open).optional(),
+  metadata,
 }, open);
 type Acquisition = ReturnType<typeof RECONCILIATION.result.parse>;
 type Destruction = ReturnType<typeof RECONCILIATION.destroyResult.parse>;
+type AcquisitionDuration = Readonly<{ deadlineAt?: number; finiteRun?: true }>;
+type AcquisitionOptions = AcquisitionDuration & Readonly<{ homeCompute?: Readonly<{ homeId: string; connectionId: string }> }>;
 // E2B refuses a longer timeout than the plan's longest run, which is one hour on
 // the smallest plan (docs.e2b.dev/billing, 2026-12-24). Setup fits inside it,
 // and `renew` moves the end on while the Home or a device wants the machine on.
@@ -122,36 +136,47 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
     });
     requireSuccess(response);
   }
-  async function listManagedSandboxes(managedId: string) {
+  async function* listSandboxPages(tags: Record<string, string>) {
     let next: string | null = null;
-    const matches = new Set<string>();
+    const tokens = new Set<string>();
     do {
-      const query = new URLSearchParams({ metadata: new URLSearchParams({ 'happier-managed-id': managedId }).toString(), state: 'running,paused' });
+      const query = new URLSearchParams({ metadata: new URLSearchParams(tags).toString(), state: 'running,paused' });
       if (next) query.set('nextToken', next);
       const response = await http('/v2/sandboxes?' + query);
       const value = await json(response);
       if (!Array.isArray(value)) throw invalid();
-      for (const entry of value) {
+      yield value.map(entry => {
         const decoded = listedSchema.safeParse(entry);
         if (!decoded.success) throw invalid();
-        if (decoded.data.metadata?.['happier-managed-id'] === managedId) matches.add(decoded.data.sandboxID);
-      }
+        return decoded.data;
+      });
       next = response.headers.get('x-next-token');
+      if (next && tokens.has(next)) throw invalid();
+      if (next) tokens.add(next);
     } while (next);
+  }
+  async function listManagedSandboxes(managedId: string) {
+    const matches = new Set<string>();
+    for await (const page of listSandboxPages({ 'happier-managed-id': managedId })) {
+      for (const entry of page) if (entry.metadata?.['happier-managed-id'] === managedId) matches.add(entry.sandboxID);
+    }
     return matches;
   }
   const timeoutForDeadline = (deadlineAt?: number) => deadlineAt === undefined ? RUN_SECONDS
     : Math.max(1, Math.min(RUN_SECONDS, Math.ceil((deadlineAt - observedAt) / 1000)));
-  const launchWithDeadline = (launch: E2bLaunch, deadlineAt?: number): E2bLaunch => deadlineAt === undefined ? launch
-    : { ...launch, onTimeout: 'kill', timeoutSeconds: timeoutForDeadline(deadlineAt) };
+  const launchWithDeadline = (launch: E2bLaunch, { deadlineAt, finiteRun }: AcquisitionDuration): E2bLaunch => deadlineAt === undefined ? launch
+    : { ...launch, onTimeout: finiteRun ? 'kill' : 'pause', timeoutSeconds: timeoutForDeadline(deadlineAt) };
 
-  async function recover(operation: E2bOperation, deadlineAt?: number): Promise<Acquisition> {
+  async function recover(operation: E2bOperation, duration: AcquisitionDuration = {}): Promise<Acquisition> {
     try {
       const matches = await listManagedSandboxes(operation.managedId);
       if (matches.size === 0) return unknown(operation, MANAGED_NATIVE_NO_MATCH_V1);
       if (matches.size !== 1) return unknown(operation);
-      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, launchWithDeadline(operation.launch, deadlineAt))), origin: 'created' as const } };
-    } catch (error) { return projectE2bNativeFailure(error, () => unknown(operation)); }
+      return { kind: 'bound', resource: { ...reference(resourceOf([...matches][0]!, operation.managedId, launchWithDeadline(operation.launch, duration))), origin: 'created' as const } };
+    } catch (error) {
+      return projectE2bNativeFailure(error, () =>
+        unknown(operation, safeCode(error) === 'credential_unavailable' ? 'credential_unavailable' : undefined));
+    }
   }
   async function inspect(resource: E2bResource): Promise<MachineProvisionerObservationV1> {
     try {
@@ -282,7 +307,9 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
   async function destroy(input: ReturnType<typeof RECONCILIATION.destroyInput.parse>): Promise<Destruction> {
     if ('nativeOperation' in input) {
       const recovered = await recover(input.nativeOperation);
-      if (recovered.kind !== 'bound') return { kind: 'unknown', code: 'e2b_acquisition_unconfirmed' };
+      if (recovered.kind !== 'bound') return { kind: 'unknown',
+        code: recovered.kind === 'unknown' && recovered.recovery.reason === 'credential_unavailable'
+          ? recovered.recovery.reason : 'e2b_acquisition_unconfirmed' };
       return destroy({ resource: recovered.resource.value });
     }
     if (!await read(input.resource)) return { kind: 'confirmed' };
@@ -301,20 +328,22 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       } catch (error) { signal.throwIfAborted(); return projectE2bNativeFailure(error, () => ({ available: false, code: safeCode(error), status: 'E2B unavailable' })); }
     },
     /** `templateId` is the template that has the launch's size. */
-    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId, deadlineAt?: number): Promise<Acquisition> {
+    async acquire(choices: E2bLaunch, managedId: string, templateId = choices.templateId,
+        options: AcquisitionOptions = {}): Promise<Acquisition> {
       // Vendor Idempotency-Key: lowercase letters/digits/hyphens, 1–255.
       if (!/^[a-z0-9-]{1,255}$/u.test(managedId)) return { kind: 'rejected', code: 'invalid_request' };
-      const launch = launchWithDeadline(choices, deadlineAt);
+      const launch = launchWithDeadline(choices, options);
+      const { deadlineAt, homeCompute } = options;
       const operation: E2bOperation = { kind: 'acquire', managedId, launch };
       const pauseAtTimeout = launch.onTimeout !== 'kill';
       try {
             const response = await http('/v2/sandboxes', 'POST', {
                 templateID: templateId,
-                timeout: pauseAtTimeout ? RUN_SECONDS : launch.timeoutSeconds ?? RUN_SECONDS,
+                timeout: deadlineAt === undefined && pauseAtTimeout ? RUN_SECONDS : launch.timeoutSeconds ?? RUN_SECONDS,
                 autoPause: pauseAtTimeout,
                 ...(pauseAtTimeout ? { autoPauseMemory: true } : {}),
                 autoResume: { enabled: false },
-                metadata: { 'happier-managed-id': managedId },
+                metadata: { 'happier-managed-id': managedId, ...(homeCompute ? inventoryMark(homeCompute) : {}) },
             }, { 'idempotency-key': managedId });
         const credentialRefusal = readMachineProvisionerCredentialRefusal(response.status);
         if (credentialRefusal) return { kind: 'rejected', code: credentialRefusal };
@@ -328,6 +357,31 @@ export function createE2bNativeClient(request: typeof fetch, signal: AbortSignal
       } catch (error) { return projectE2bNativeFailure(error, () => safeCode(error) === 'credential_unavailable' ? { kind: 'rejected', code: 'credential_unavailable' } : pending(operation)); }
     },
     recover, inspect, exec, power, renew, destroy,
+    inventory: {
+      async inspect(scope: Readonly<{ homeId: string; connectionId: string }>, item: Readonly<{ nativeId: string; managedId: string }>) {
+        if (!/^[a-zA-Z0-9-]+$/u.test(item.nativeId)) return { kind: 'mismatch' as const };
+        const path = '/sandboxes/' + encodeURIComponent(item.nativeId);
+        const response = await http(path);
+        if (response.status === 404) return { kind: 'missing' as const };
+        const current = readInventoryItem(listedSchema.parse(await json(response)), scope);
+        if (current?.nativeId !== item.nativeId || current.managedId !== item.managedId) {
+          return { kind: 'mismatch' as const };
+        }
+        return { kind: 'matched' as const, async remove(): Promise<MachineProvisionerInventoryDeleteResultV1> {
+          const deleted = await http(path, 'DELETE');
+          if (deleted.status !== 404) requireSuccess(deleted);
+          return { kind: 'gone' };
+        } };
+      },
+      async *pages(scope: Readonly<{ homeId: string; connectionId: string }>) {
+        for await (const page of listSandboxPages(inventoryMark(scope))) {
+          yield page.flatMap(entry => {
+            const item = readInventoryItem(entry, scope);
+            return item ? [item] : [];
+          });
+        }
+      },
+    },
     async bootstrap(_resource: E2bResource): Promise<MachineProvisionerBootstrapCarrierV1> {
       return { kind: 'native', transport: { contributionRef: CONTRIBUTION, schemaVersion: 1 }, daemonStartup: 'native-process' };
     },

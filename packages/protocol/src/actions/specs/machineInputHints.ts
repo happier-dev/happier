@@ -61,7 +61,8 @@ const effectFields = (options: readonly ActionInputOption[]): ActionInputFieldHi
 // wrapped recipient keys remain in replay custody, never in review rows.
 const presetContentFields = (prefix: string): ActionInputFieldHint[] => [
   { path: `${prefix}contentEncryptionMode`, title: 'Content encryption mode', widget: 'text' },
-  { path: `${prefix}content.t`, title: 'Content', widget: 'text' },
+  { path: `${prefix}content.t`, title: 'Content', widget: 'select', options: [
+    { value: 'plain', label: 'Not end-to-end encrypted', labelKey: 'settingsAccount.notEndToEndEncrypted' }] },
   { path: `${prefix}content.v`, title: 'Preset configuration', widget: 'json', required: true,
     visibleWhen: { op: 'eq', path: `${prefix}content.t`, value: 'plain' } },
   { path: `${prefix}recipients.[].accountId`, title: 'Recipients', widget: 'text' },
@@ -145,13 +146,15 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'expectedResourceRevision', title: 'Credential revision', widget: 'number', required: true },
     { path: 'expectedSourceRevision', title: 'Source revision', widget: 'text', required: true },
     { path: 'expectedProviderTicket', title: 'Accepted source reference', widget: 'text', required: true }],
-  'machines.managed.bootstrap.retry': [home, managed, intentRevision],
+  'machines.managed.bootstrap.retry': [home, managed, intentRevision,
+    { path: 'signInAgain', title: 'Sign your Account in again on this computer, with full access', widget: 'boolean' }],
   'machines.managed.setup.skip': [home, managed, intentRevision],
   'machines.setup.plan': [home,
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
     { path: 'sources.0.setup.items.0.selection.ref', title: 'Software', widget: 'select',
       visibleWhen: { op: 'eq', path: 'sources.0.setup.items.0.kind', value: 'softwareRecipe' },
-      optionsSourceId: 'machines.setup.software.available' }],
+      optionsSourceId: 'machines.setup.software.available' },
+    { path: 'checkAccess', title: 'Check access', widget: 'select', options: [{ value: 'administrator', label: 'As administrator' }] }],
   'machines.setup.apply': [home,
     { path: 'machineId', title: 'Machine id', widget: 'text', required: true },
     { path: 'targets.0.sources.0.setup.items.0.selection.ref', title: 'Software', widget: 'select',
@@ -170,7 +173,12 @@ export const MANAGED_MACHINE_INPUT_FIELDS = {
     { path: 'failurePolicy', title: 'Workflow failure policy', widget: 'text', required: true }],
   'machines.managed.cancel': [home, managed, intentRevision],
   'machines.managed.power.set': effectFields(nativeEffectOptions.filter(option => option.value !== 'delete')),
-  'machines.managed.delete': [...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')),
+  'machines.managed.delete': [
+    ...effectFields(nativeEffectOptions.filter(option => option.value === 'delete')).map(field =>
+      field.path === 'managedId' || field.path === 'when'
+        ? { ...field, visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'providerInventory' } } } as const
+        : field),
+    { path: 'providerInventory', title: 'Provider computer with no Happier record', widget: 'json' },
     { path: 'reviewedDependencies', title: 'Dependencies reviewed', widget: 'boolean', required: true }],
   'machines.managed.rebuild': [home,
     { path: 'managedMachineId', title: 'Managed machine id', widget: 'text', required: true }, revision,

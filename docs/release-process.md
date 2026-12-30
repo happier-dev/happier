@@ -1324,6 +1324,7 @@ currently registers this workflow for manual dispatch only.
 It also builds the CLI programs for all five release targets with
 the release's own command, unsigned, and starts each one. A green Docker job says
 nothing about the CLI. The same jobs build and start the Server program without the App's files.
+Set `skip_cli` on a dispatch to build only the Docker images; the weekly build ignores it.
 
 The CLI and Server release builds install with `HAPPIER_INSTALL_SCOPE: cli,release-runtime`:
 the programs are compiled from source, so the packages a source Server loads aren't built.
@@ -1383,12 +1384,14 @@ permission to dispatch and observe the deploy run.
 The deploy job (`scripts/pipeline/deploy/deploy-hosted-images.mjs`) updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API
 before worker. It refuses applications still configured with a Git source. API and worker deployments
-are sequential: each waits for Swarm convergence on the requested image and every
-replica's container health check before the next deployment starts. A paused or
-rolled-back update fails the deploy run. The existing deploy job timeout bounds
-a rollout that remains pending; there is no separate retry budget.
+are sequential. For an existing service, the job waits for a newer, completed Swarm
+update even when the image and settings are identical. Running replicas must belong
+to that update and have the requested image and runtime settings. A completed
+update with no replicas or mismatched service settings fails, as does a paused or
+rolled-back update. The existing deploy job timeout bounds a rollout that remains
+pending.
 
-Rollout observation uses Dokploy v0.30.10's `docker.getConfig` (service, task and
+Rollout observation uses Dokploy v0.32.1's `docker.getConfig` (service, task and
 container inspect) and `docker.getServiceContainersByAppName`, including the
 application's remote `serverId`. The existing API key must have `docker.read`.
 Every selected server application needs a replicated service with at least one
@@ -1410,6 +1413,20 @@ and `docker.read` permissions), `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_AP
 as `HAPPIER_WEBAPP_SERVER_URL`; an absent production URL fails instead of
 selecting the preview API). Keep `CF_WEBHOOK_DEPLOY_CLIENT_ID` /
 `CF_WEBHOOK_DEPLOY_CLIENT_SECRET` when the API is behind Cloudflare Access.
+The worker must have one replica and
+`stop-first` for updates and rollbacks, because it owns the timers. An explicit
+update or rollback config may leave the order empty to use Docker's `stop-first`
+default. A missing config uses Dokploy's `start-first` default.
+`DOKPLOY_<ENVIRONMENT>_API_APPLICATION_ID` can name several applications, separated by
+commas, for [API replicas on one host](../apps/docs/content/docs/self-hosting/scaling.mdx):
+each has one replica and its own `HAPPIER_AUTOMATION_WORKER_API_SOCKETS` path, the
+worker has all of them. They are updated in the listed order, the worker last, and
+confirmed only with one replica running on its own paths. No two services can share an
+application.
+The first deployment of an application may create its Swarm service: Dokploy's own
+replica and health check settings then stand in for the missing service. The hosted
+alpha server runs with the community catalogue on and Account creation off, and the
+hosted alpha web App gets no server URL, so it starts with a Home of one's own.
 Store and desktop app builds take the PostHog key from `EXPO_PUBLIC_POSTHOG_KEY`
 only for the production build identity; a dev or preview identity (`internaldev`,
 `internalpreview`, `publicdev`, `preview`) sends no analytics unless

@@ -611,6 +611,43 @@ describe("OIDC offboarding refresh (integration)", () => {
         await app.close();
     });
 
+    it("keeps an existing eligible Cloud identity signed in without renewing its legacy token", async () => {
+        applyOidcOffboardingEnv([{
+            id: "okta",
+            type: "oidc",
+            displayName: "Acme Okta",
+            issuer: oidcIssuer,
+            clientId: "oidc_client",
+            clientSecret: "oidc_secret",
+            redirectUrl: "https://api.example.test/v1/oauth/okta/callback",
+            storeRefreshToken: true,
+            scopes: "openid profile email offline_access",
+            allow: { groupsAny: ["eng"] },
+        }]);
+        enforceRefreshTokenRotation = true;
+        const { app, accountId } = await authenticateAccount(11);
+        const identity = await db.accountIdentity.findFirstOrThrow({
+            where: { accountId, provider: "okta" },
+            select: { id: true, token: true },
+        });
+        expect(identity.token).not.toBeNull();
+        await db.accountIdentity.update({
+            where: { id: identity.id },
+            data: { eligibilityNextCheckAt: new Date(0) },
+        });
+        applyEnvValues({ HAPPIER_CANONICAL_SERVER_URL: "https://api.happier.dev" });
+        refreshGrantCount = 0;
+
+        await expect(enforceLoginEligibility({ accountId, readEnv: async () => process.env, now: new Date() }))
+            .resolves.toEqual({ ok: true });
+        expect.soft(refreshGrantCount).toBe(0);
+        await expect(db.accountIdentity.findUnique({
+            where: { id: identity.id },
+            select: { token: true },
+        })).resolves.toEqual({ token: identity.token });
+        await app.close();
+    });
+
     it("persists a rotated refresh token when the grant carries no current claims", async () => {
         applyOidcOffboardingEnv([{
             id: "okta",

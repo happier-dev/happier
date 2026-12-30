@@ -10,8 +10,11 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 type MountedOwner = Readonly<{ scope: ServerAccountScope; isCurrent: () => boolean }>;
 type WorkReadOwner = MountedOwner & Readonly<{
     sessionId: string;
+    fallback?: symbol;
     read: () => Readonly<{ projection: WorkProjection; transcriptLoaded: boolean;
         managedRuns: Readonly<{ phase: 'idle' | 'loading' | 'loaded' | 'failed'; refreshFailed: boolean }> }>;
+    readGuest?: () => ReturnType<WorkReadOwner['read']>;
+    subscribe?: (listener: () => void, audience: 'owner' | 'guest') => () => void;
 }>;
 type InboxReadOwner = MountedOwner & (
     | Readonly<{ read: () => InboxActionReadSnapshot }>
@@ -25,7 +28,7 @@ const workOwners = new Set<WorkReadOwner>();
 const inboxOwners = new Set<InboxReadOwner>();
 const addressListeners = new Set<() => void>();
 let mountedReadAddresses: readonly MountedReadAddress[] = [];
-function publishMountedReadAddresses(): void {
+function publishMountedReadAddresses(workOwnerChanged = false): void {
     const next: MountedReadAddress[] = [];
     for (const owner of workOwners) if (!next.some(address => address.actionId === 'session.work.get'
         && address.sessionId === owner.sessionId && areServerAccountScopesEqual(address.scope, owner.scope))) {
@@ -33,12 +36,13 @@ function publishMountedReadAddresses(): void {
     }
     for (const owner of inboxOwners) if (!next.some(address => address.actionId === 'inbox.get'
         && areServerAccountScopesEqual(address.scope, owner.scope))) next.push({ scope: owner.scope, actionId: 'inbox.get' });
-    if (next.length === mountedReadAddresses.length && next.every((address, index) => {
+    const unchanged = next.length === mountedReadAddresses.length && next.every((address, index) => {
         const previous = mountedReadAddresses[index];
         return previous?.actionId === address.actionId && previous.sessionId === address.sessionId
             && areServerAccountScopesEqual(previous.scope, address.scope);
-    })) return;
-    mountedReadAddresses = next;
+    });
+    if (!unchanged) mountedReadAddresses = next;
+    if (unchanged && !workOwnerChanged) return;
     for (const listener of addressListeners) listener();
 }
 export const getMountedWorkReadAddresses = (): readonly MountedReadAddress[] => mountedReadAddresses;
@@ -47,9 +51,19 @@ export function subscribeMountedWorkReadOwners(listener: () => void): () => void
     return () => { addressListeners.delete(listener); };
 }
 export function registerMountedWorkReadOwner(owner: WorkReadOwner): () => void {
-    workOwners.add(owner);
-    publishMountedReadAddresses();
-    return () => { workOwners.delete(owner); publishMountedReadAddresses(); };
+    const mountedOwner = { ...owner, isCurrent: () => workOwners.has(mountedOwner) && owner.isCurrent() };
+    workOwners.add(mountedOwner);
+    publishMountedReadAddresses(true);
+    return () => { workOwners.delete(mountedOwner); publishMountedReadAddresses(true); };
+}
+export function findMountedWorkReadOwner(scope: ServerAccountScope, sessionId: string): WorkReadOwner | undefined {
+    let fallback: WorkReadOwner | undefined;
+    for (const owner of workOwners) {
+        if (owner.sessionId !== sessionId || !areServerAccountScopesEqual(owner.scope, scope) || !owner.isCurrent()) continue;
+        if (owner.fallback === undefined) return owner;
+        fallback ??= owner;
+    }
+    return fallback;
 }
 export function registerMountedInboxReadOwner(owner: InboxReadOwner): () => void {
     inboxOwners.add(owner);
@@ -96,6 +110,24 @@ function canonicalInboxItem(item: InboxItem, scope: ServerAccountScope) {
     return projectInboxReadItemV1(item);
 }
 
+export async function readMountedInboxSnapshot(scope: ServerAccountScope, signal?: AbortSignal) {
+    const owners = [...inboxOwners].filter(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
+    const owner = owners.find(owner => 'read' in owner) ?? owners[0];
+    if (!owner) return null;
+    const snapshot = 'read' in owner ? owner.read() : await owner.readOnDemand(signal);
+    signal?.throwIfAborted();
+    if (!snapshot || !owner.isCurrent()) return null;
+    const { model } = snapshot;
+    // The captured Home/Account addresses this mounted owner, not every row's source.
+    // Preserve the owner's admitted multi-Home rows and their exact navigation addresses.
+    const audienceScope = model.source.audienceScopes?.get(scope.serverId);
+    if (audienceScope && !areServerAccountScopesEqual(audienceScope, scope)) return null;
+    if (model.discussionAttention.source && !areServerAccountScopesEqual(model.discussionAttention.source.scope, scope)) {
+        return null;
+    }
+    return { snapshot, isCurrent: owner.isCurrent };
+}
+
 export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellAction']> = async ({ actionId, input, context }) => {
     context.signal?.throwIfAborted();
     if (actionId !== 'session.work.get' && actionId !== 'inbox.get') throw new Error('unsupported_mounted_read');
@@ -103,10 +135,7 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     const scope = { serverId: context.serverId, accountId: context.runtimeAccountId };
     if (actionId === 'session.work.get') {
         const { sessionId } = AppShellActionInputSchemas[actionId].parse(input);
-        // Retained routes and opened panes may mount the same canonical semantic producer.
-        // Any current source at its exact address answers; mounts never merge or own new state.
-        const owner = [...workOwners].find(owner => owner.sessionId === sessionId
-            && areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
+        const owner = findMountedWorkReadOwner(scope, sessionId);
         if (!owner) return { status: 'unavailable' };
         const snapshot = owner.read();
         if (!owner.isCurrent()) return { status: 'unavailable' };
@@ -118,30 +147,21 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
         if (items.length === 0 && !presentation.nothingYet) {
             return { status: presentation.managedUnavailable || managedRuns.refreshFailed ? 'unavailable' : 'loading' };
         }
+        const { summary } = projection;
         const result = AppShellActionOutputSchemas[actionId].parse({ status: 'ready', sessionId,
-            summary: { ...projection.summary }, items, managedRuns: { phase: managedRuns.phase, refreshFailed: managedRuns.refreshFailed } });
+            // The App's summary also carries counts for its own header; the Action's contract names these five.
+            summary: { outstanding: summary.outstanding, needsYou: summary.needsYou, stalled: summary.stalled,
+                sessions: summary.sessions, runs: summary.runs }, items, managedRuns: { phase: managedRuns.phase, refreshFailed: managedRuns.refreshFailed } });
         context.signal?.throwIfAborted();
         return owner.isCurrent() ? result : { status: 'unavailable' };
     }
     AppShellActionInputSchemas[actionId].parse(input);
-    const owners = [...inboxOwners].filter(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
-    const owner = owners.find(owner => 'read' in owner) ?? owners[0];
-    if (!owner) return { status: 'unavailable' };
-    const snapshot = 'read' in owner ? owner.read() : await owner.readOnDemand(context.signal);
-    context.signal?.throwIfAborted();
-    if (!snapshot || !owner.isCurrent()) return { status: 'unavailable' };
-    const { model, liveItemsIncomplete } = snapshot;
-    // Each source admits its own rows. Incomplete Artifact coverage must not hide
-    // current work from the other owners, or certify an empty Inbox as caught up.
+    const admitted = await readMountedInboxSnapshot(scope, context.signal);
+    if (!admitted) return { status: 'unavailable' };
+    const { model, liveItemsIncomplete } = admitted.snapshot;
+    // Incomplete Artifact coverage must not certify an empty Inbox as caught up.
     if (!model.hasContent && (!model.showCaughtUp || liveItemsIncomplete)) return { status: model.isLoading ? 'loading' : 'unavailable' };
-    // The captured Home/Account addresses this mounted owner, not every row's source.
-    // Preserve the owner's admitted multi-Home rows and their exact navigation addresses.
-    const audienceScope = model.source.audienceScopes?.get(scope.serverId);
-    if (audienceScope && !areServerAccountScopesEqual(audienceScope, scope)) return { status: 'unavailable' };
-    if (model.discussionAttention.source && !areServerAccountScopesEqual(model.discussionAttention.source.scope, scope)) {
-        return { status: 'unavailable' };
-    }
-    const items = model.items.map(item => canonicalInboxItem(item, scope));
+    const items = model.ungroupedItems.map(item => canonicalInboxItem(item, scope));
     if (items.some(item => item === null)) return { status: 'unavailable' };
     if (model.workGroups.some(group => group.items.some(item => item.kind === 'workflow_run'))
         && (!model.workflowAttention.serverId
@@ -167,8 +187,10 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
     if (groups.some(value => value === null)) return { status: 'unavailable' };
     const artifactCurrent = model.artifactSource.phase === 'current';
     const artifactFailed = model.artifactSource.phase === 'partial' || model.artifactSource.phase === 'failed';
-    const liveSourceFailed = model.executionRunAttention.failed || liveItemsIncomplete;
-    const result = AppShellActionOutputSchemas[actionId].parse({ status: artifactCurrent && !liveSourceFailed ? 'ready' : 'partial', groups, items,
+    const liveSourceFailed = model.executionRunAttention.failed || liveItemsIncomplete
+        || model.workflowAttention.phase === 'failed' || model.workflowAttention.refreshFailed
+        || model.automationAttention.phase === 'failed' || model.automationAttention.refreshFailed;
+    const result = AppShellActionOutputSchemas[actionId].parse({ status: model.isComplete && artifactCurrent && !liveSourceFailed ? 'ready' : 'partial', groups, items,
         coverage: { discussions: model.discussionAttention.coverage,
             sources: [{ source: 'notices', status: artifactCurrent ? 'complete' : 'partial',
                 ...(artifactFailed ? { reason: 'content_unavailable' } : {}) },
@@ -184,8 +206,8 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
                 && areServerProfileIdentifiersEquivalent(operation.serverId, scope.serverId)
                 ? [{ serverId: operation.serverId, operationId: operation.snapshot.operationId, reason }] : []),
         isLoading: model.isLoading,
-        refreshFailed: artifactFailed || model.workflowAttention.refreshFailed || model.automationAttention.refreshFailed || liveSourceFailed,
+        refreshFailed: artifactFailed || liveSourceFailed,
     });
     context.signal?.throwIfAborted();
-    return owner.isCurrent() ? result : { status: 'unavailable' };
+    return admitted.isCurrent() ? result : { status: 'unavailable' };
 };

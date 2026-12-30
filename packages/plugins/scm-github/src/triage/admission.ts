@@ -10,7 +10,6 @@ import { readGithubTriageKindId } from './contribution.js';
 import { GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
 import { buildGithubCollisionScope } from './identity.js';
 import { parseGithubRoutingToken, type GithubRepositoryRouteV1 } from './locator.js';
-import { openGithubTriageClient, resolveGithubTriageInstance } from './operations.js';
 import { createGithubRepositoryReader, type GithubRepositoryReadV1 } from './repositories.js';
 import type { GithubTriageEntryLocalRefV1, GithubTriageKindIdV1 } from './types.js';
 
@@ -76,6 +75,7 @@ export async function admitGithubEntryInvocation(
     return Object.freeze({ ok: false as const, failure: GITHUB_KIND_UNSUPPORTED_FAILURE });
   }
 
+  const { openGithubTriageClient, resolveGithubTriageInstance } = await import('./operations.js');
   const resolved = resolveGithubTriageInstance(input.instance);
   if (!resolved.ok) return Object.freeze({ ok: false as const, failure: resolved.failure });
 

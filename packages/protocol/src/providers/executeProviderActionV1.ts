@@ -1,6 +1,6 @@
 import { PairingContentRelinkRequiredError } from '../crypto/pairingProvisioning.js';
 import { normalizeActionExecutorThrownError } from '../actions/executor/normalizeActionExecutorThrownError.js';
-import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
+import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, type ActionExecuteFailure, type ActionExecuteResult } from '../actions/actionExecutionResult.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from '../actions/executor/types.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { readMachineRpcFailureReply, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
@@ -147,6 +147,22 @@ export async function completeSavedProviderConnectionV1(request: ProviderActionR
   }
 }
 
+type AccountProviderActionExecuteV1 = (
+  request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant?: ProviderMachineGrantV1 | ProviderMachineNotAskedV1,
+) => Promise<ActionExecuteResult>;
+
+/** The target refused the request before anything was sent. The saved connection stays with its Account. */
+export async function recoverProviderActionWithoutMachineV1(
+  request: ProviderActionRequestV1, context: ActionExecutorContext, machineId: string, refusal: ActionExecuteFailure,
+  account: AccountProviderActionExecuteV1, mayEnableWithoutMachine?: () => boolean | Promise<boolean>,
+): Promise<ActionExecuteResult | undefined> {
+  if (!refusal.failureCause || !isActionRefusedWithoutRequesterSignInV1(refusal) || context.externalActionExecutionAuthorization) return undefined;
+  const ownership = resolveProviderActionOwnershipV1(request);
+  if (ownership.owner !== 'machine' || !ownership.answeredWithoutMachine) return undefined;
+  if (resolveProviderActionRpcRouteV1(request.actionId)?.mutation && !await mayEnableWithoutMachine?.()) return undefined;
+  return account(request, context, { machineId, cause: refusal.failureCause });
+}
+
 /** One dispatch owner: Account catalog semantics and exact-machine runtime effects. */
 export function createProviderActionExecuteV1(host: Readonly<{
   assertCurrent(context: ActionExecutorContext, request: ProviderActionRequestV1): void;
@@ -155,8 +171,8 @@ export function createProviderActionExecuteV1(host: Readonly<{
   rpc(input: Readonly<{ machineId: string; method: string; request: ProviderActionRequestV1; context: ActionExecutorContext;
     operationTimeoutMs?: null }>): Promise<unknown>;
   setDefault(input: ProviderDefaultModelSelectionMutationV1, context: ActionExecutorContext): Promise<Pick<AccountSettingsMutationResult, 'status'>>;
-  account?(request: ProviderActionRequestV1, context: ActionExecutorContext, machineGrant?: ProviderMachineGrantV1 | ProviderMachineNotAskedV1): Promise<ActionExecuteResult>;
-  /** This device may turn a connection on for a Machine it can't ask: the person's own App, not a paired terminal, whose request is asked about there. */
+  account?: AccountProviderActionExecuteV1;
+  /** A device with the person's own signed-in Account can enable a saved connection without asking the Machine. */
   enablesWithoutMachine?: true;
 }>): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   const execute = async (request: ProviderActionRequestV1, context: ActionExecutorContext): Promise<ActionExecuteResult> => {
@@ -254,11 +270,9 @@ export function createProviderActionExecuteV1(host: Readonly<{
         ['action_account_scope_changed', 'scope-retired', 'server_scope_mismatch', 'not_authenticated'].includes(String(caught.code))) throw caught;
       const typed = ProviderErrorV1Schema.safeParse(caught);
       const refusal = parseActionExecuteFailure(caught);
-      // Nothing was sent. The start brings the connection along, so the person still sees and chooses its saved models for that Machine.
-      if (refusal?.failureCause && host.account && isActionRefusedWithoutRequesterSignInV1(refusal) && !context.externalActionExecutionAuthorization
-        && resolveProviderActionOwnershipV1(request).answeredWithoutMachine && (!mutation || host.enablesWithoutMachine)) {
-        return host.account(request, context, { machineId, cause: refusal.failureCause });
-      }
+      const recovered = refusal && host.account
+        && await recoverProviderActionWithoutMachineV1(request, context, machineId, refusal, host.account, () => host.enablesWithoutMachine === true);
+      if (recovered) return recovered;
       if (refusal && !isActionOutcomeUnknownErrorCodeV1(refusal.errorCode) && refusal.errorCode !== 'invalid_action_output') return refusal;
       const rpcCode = readRpcErrorCode(caught);
       const refusedBeforeEffect = readRecord(caught).effectAttempted === false

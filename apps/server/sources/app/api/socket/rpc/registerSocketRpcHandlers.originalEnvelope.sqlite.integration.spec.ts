@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'v
 import type { Socket } from 'socket.io';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     buildAccountStoredContentCompatibilitySocketAuthV1 } from '@happier-dev/protocol';
+import { buildSessionCreationDirectoryPreflightRequestV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { RPC_METHODS, RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { ExternalActionMachineRpcExecutionV1Schema, type ExternalActionExecutionAuthorizationV1,
@@ -92,7 +93,7 @@ describe('retained original Action envelopes through the Home relay', () => {
             await relay(fixture, { receiverMachineId: birth.target.id, receiverInstallationId: birth.target.installationId!,
                 authorization: source.externalActionExecution.authorization, envelope: source.originalActionEnvelope,
                 method, effectActionId: 'session.spawn_new', params: method === RPC_METHODS.SESSION_SPAWN_NEW
-                    ? source.params : { directory: { kind: 'path', path: '/review' } } });
+                    ? source.params : buildSessionCreationDirectoryPreflightRequestV1({ kind: 'path', path: '/review' }) });
         });
 
     it.each(['projects.script.run', 'projects.compute.exec'] as const)(

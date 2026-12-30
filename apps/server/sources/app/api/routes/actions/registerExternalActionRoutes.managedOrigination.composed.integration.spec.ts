@@ -3541,27 +3541,31 @@ describe('composed CLI managed Action origination', () => {
             };
             const first = await settleDelete(admitted.machine.intentRevision);
             expect(rowAtNativeRead).toMatchObject({ desired: 'delete', desiredWhen: 'now', enrolledMachineId: null });
-            if (state === 'in-flight') {
-                expect(first.terminal).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
+            expect(first.terminal).toMatchObject({ kind: 'found', operation: { state: 'failed' } });
+            const unresolved = await row();
+            if (state === 'canceled') {
+                // An empty Docker inventory can precede a late container, so only confirmed cleanup frees the slot.
+                expect(unresolved).toMatchObject({ creationState: 'canceled', allocation: 'may-exist', nativeOperationRef: null });
+                expect(nativeRequests.filter(([command]) => command === 'rm')).toEqual([]);
+            } else {
                 expect(nativeRequests.filter(([command]) => command === 'rm')).toEqual([['rm', '--force', nativeId]]);
                 expect(exists).toBe(true);
-                await expect(acquire(crypto.randomUUID())).rejects.toMatchObject({ code: 'preset_limit_reached' });
-                removalAllowed = true;
             }
-            const { operationId, terminal } = state === 'in-flight' ? await settleDelete((await row()).intentRevision) : first;
+            await expect(acquire(crypto.randomUUID())).rejects.toMatchObject({ code: 'preset_limit_reached' });
+            exists = true;
+            removalAllowed = true;
+            const { operationId, terminal } = await settleDelete(unresolved.intentRevision);
             expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', actionId: 'machines.managed.delete',
                 domainRef: { kind: 'managedMachine', id: admitted.machine.id } } });
             const cleaned = await row();
             expect(cleaned).toMatchObject({ desired: 'delete', allocation: 'confirmed-absent', resource: null, nativeOperationRef: null });
-            if (state === 'canceled') {
-                expect(cleaned.creationState).toBe('canceled');
-                expect(nativeRequests).toHaveLength(1);
-            }
+            if (state === 'canceled') expect(cleaned.creationState).toBe('canceled');
             const next = await acquire(crypto.randomUUID());
             expect(next.machine.id).not.toBe(admitted.machine.id);
             expect(next.machine.preset?.id).toBe(presetId);
             expect(exists).toBe(false);
-            expect(nativeRequests.filter(([command]) => command === 'rm')).toHaveLength(state === 'in-flight' ? 2 : 0);
+            expect(nativeRequests.filter(([command]) => command === 'rm')).toEqual(
+                Array.from({ length: state === 'in-flight' ? 2 : 1 }, () => ['rm', '--force', nativeId]));
             for (const actionId of ['action.operations.get', 'action.operations.list'] as const) {
                 const target = { kind: 'machine' as const, machineId: selected.controller.machineId };
                 const readInput = { serverId: homeId, machineId: target.machineId,
@@ -3579,8 +3583,7 @@ describe('composed CLI managed Action origination', () => {
                     .toMatchObject({ kind: 'found', operation: { operationId, state: 'succeeded' } });
                 else {
                     const listed = await operations.handlers.listV2({}, readContext);
-                    const expected = state === 'in-flight' ? [first.operationId, operationId] : [operationId];
-                    expect(listed.items.map(item => item.operationId).sort()).toEqual(expected.sort());
+                    expect(listed.items.map(item => item.operationId).sort()).toEqual([first.operationId, operationId].sort());
                 }
             }
             expect(artifactWrites).toBe(0);

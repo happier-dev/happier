@@ -3,7 +3,9 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { AgentState, Metadata } from '@/api/types';
 import { initializeBackendRunSession } from './initializeBackendRunSession';
-import { DaemonSessionReadinessError } from './startupSideEffects';
+import { DaemonSessionReadinessError, reportSessionToDaemonIfRunning } from './startupSideEffects';
+import { configuration } from '@/configuration';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { logger } from '@/ui/logger';
 
 describe('initializeBackendRunSession attachment', () => {
@@ -86,6 +88,48 @@ describe('initializeBackendRunSession attachment', () => {
 
     expect(refused).toEqual([]);
     expect(reported).toEqual([expect.objectContaining({ hostPid: 4242, lifecycleState: 'running' })]);
+  });
+
+  it.each([
+    { startedBy: 'terminal', canWrite: true },
+    { startedBy: 'daemon', canWrite: false },
+  ] as const)('reports the current process when reopening a Session from $startedBy', async ({ startedBy, canWrite }) => {
+    let stored = createTestMetadata({ startedBy, version: '0.2.29' });
+    const state = { controlledByUser: false };
+    const sessionId = `reopened-from-${startedBy}`;
+    const session = {
+      sessionId,
+      ensureMetadataSnapshot: async () => stored,
+      canWriteOwnerMetadata: () => canWrite,
+      getMetadataSnapshot: () => stored,
+      updateMetadata: async (update: (current: Metadata) => Metadata) => {
+        if (!canWrite) throw new Error('The runner does not have the owner key');
+        stored = update(stored);
+      },
+      close: async () => undefined,
+    } as unknown as ApiSessionClient;
+    const reports: Metadata[] = [];
+    const result = await initializeBackendRunSession({
+      api: { sessionSyncClient: () => session },
+      existingSessionId: sessionId,
+      sessionAttachSecret: { encryptionMode: 'plain', snapshot: {
+        metadata: stored, metadataVersion: 1, agentState: state, agentStateVersion: 1,
+      } },
+      metadata: createTestMetadata({ startedBy, hostPid: process.pid, version: configuration.currentCliVersion }),
+      state, uiLogPrefix: '[reopen]', requireDaemonAckOnAttach: true,
+      startupMetadataOverrides: { permissionModeOverride: null },
+    }, {
+      reportSessionToDaemonIfRunningFn: report => reportSessionToDaemonIfRunning(report, {
+        notifyDaemonSessionStartedFn: async (_id, metadata) => {
+          reports.push(metadata);
+          return { status: 'ok' };
+        },
+      }),
+    });
+
+    expect(result.attachedToExistingSession).toBe(true);
+    expect(stored.version).toBe('0.2.29');
+    expect(reports.map(metadata => metadata.version)).toEqual([configuration.currentCliVersion]);
   });
 
   it('reports a start the daemon never acknowledged as ended by the host', async () => {

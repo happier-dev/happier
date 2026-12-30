@@ -57,6 +57,7 @@ import { useDeploymentReceiptBuilderName } from './DeploymentUploadProvenance';
 import { domainOperands, type createDeploymentActions } from './deploymentActions';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
+import { DeploymentTabState } from './DeploymentTabState';
 import {
   useDeploymentEnvironment,
   useDeploymentEnvironmentDomains,
@@ -253,6 +254,8 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
       ? projectOpenedDeploymentHistoryEntryV1(runningReceipt, deploymentStateLabel(runningReceipt.deployment.state))
       : { ...runningReceipt.deployment, source: null, failure: null, steps: [] };
   }, [deploymentId, historyAttempt, runningReceipt]);
+  const failedRead = deploymentId && !props.answerLost && latest === null && runningRead.snapshot.status === 'unavailable'
+    && (history.result.status === 'unavailable' || history.result.status === 'denied') ? history.result : null;
   const running = latest === null || isDeploymentAttemptGoing(latest.state);
   // The latest attempt decides the phase: still going, failed, canceled, or settled (then the serving receipt names the
   // address). A canceled first deploy serves nothing, so it never reads as Serving now (R6 D12).
@@ -277,7 +280,7 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
     if (admitted || phase === 'unconfirmed') onPhase(phase, liveUrl ? formatDeploymentLiveAddress(liveUrl) : null);
   }, [onPhase, admitted, phase, liveUrl]);
   const cancellation = useDeploymentCancellation({
-    receipt: runningReceipt?.content ? runningReceipt : null,
+    receipt: runningReceipt?.content ? runningReceipt : null, environment: detail,
     cancel: props.cancel ?? null,
     // The wizard has no approval inbox of its own: a Stop that needs approval goes to the host's request.
     review,
@@ -437,20 +440,32 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   // Framed, the run's header is the sheet's head (UI-FIDELITY-R4 R4-3) and its Cancel the footer's (R6-LIVE N1); the card
   // keeps its steps and log.
   const canceledServing = phase === 'cancelled' && serving;
-  const headTitle = !framed ? null : run ? run.title : canceledServing ? t('projects.deployments.deployCanceledLine') : null;
-  const headLead = !framed ? null : run ? run.lead ?? null : canceledServing ? stillServing : null;
+  const headTitle = !framed ? null : failedRead ? subject.appName ?? subject.environmentTitle
+    : run ? run.title : canceledServing ? t('projects.deployments.deployCanceledLine') : null;
+  const headLead = !framed || failedRead ? null : run ? run.lead ?? null : canceledServing ? stillServing : null;
   const { onFramedHead } = props;
   const canceling = cancellation.press.running || cancellation.cancelRequested;
   // A deploy that can no longer stop isn't offered the press again; another refusal can be tried again.
   const tooLate = cancellation.cancelRefusal?.code === 'deployment_cancel_too_late';
   const cancelDisabled = !canceling && (!cancellation.canCancel || cancellation.press.reviewPending || tooLate);
-  const offersCancel = phase === 'deploying';
+  const offersCancel = phase === 'deploying' && !failedRead;
   const pressCancel = useEventCallback(cancellation.pressCancel);
   React.useEffect(() => {
     onFramedHead?.(headTitle === null ? null : { title: headTitle, lead: headLead,
       ...(interruptedBuild ? { canRetry: true as const } : {}),
       cancel: offersCancel ? { busy: canceling, disabled: cancelDisabled, press: pressCancel } : null });
   }, [onFramedHead, headTitle, headLead, interruptedBuild, offersCancel, canceling, cancelDisabled, pressCancel]);
+  if (failedRead) {
+    return <DeploymentTabState
+      result={failedRead.status === 'unavailable' ? {
+        ...failedRead,
+        retry: async () => { await Promise.all([failedRead.retry(), runningRead.refresh()]); },
+      } : failedRead}
+      testID="newApp.deploy.live.read"
+      errorTitle={t('projects.deployments.historyErrorTitle')}
+      emptyTitle={t('projects.deployments.historyEmpty')}
+    />;
+  }
   if (phase === 'unconfirmed' && !framed) {
     // Happier lost the deploy's outcome (a Cancel the provider never confirmed): said as its receipt says it, never as
     // Serving now (R6 D12).

@@ -146,8 +146,9 @@ describe('SessionBoardPane placement composition', () => {
             />,
         );
 
-        const isFromAnotherPerson = harness.hostActionInput?.isFromAnotherPerson as (itemId: string) => boolean;
-        expect([isFromAnotherPerson('item-1'), isFromAnotherPerson('missing')]).toEqual([true, false]);
+        const readItem = harness.hostActionInput?.readItem as (itemId: string) => unknown;
+        expect(readItem('item-1')).toMatchObject({ state: { kind: 'ready', item: { fromAnotherPerson: true } } });
+        expect(readItem('missing')).toBeUndefined();
         expect(harness.hostActionInput).toEqual(expect.objectContaining({
             serverId: harness.homeId,
             sessionId: 'session-1',

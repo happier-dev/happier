@@ -1,5 +1,6 @@
 import { isSessionStateFieldActionId, resolveSessionStateFieldActionWrite } from '../../sessionStateFieldActions.js';
-import { readTriggeredQuestionCreatedAt } from '../../actionApprovalPolicy.js';
+import { readTriggeredSessionAttentionCreatedAt } from '../../actionApprovalPolicy.js';
+import { hasPresentUserActionConsentV1 } from '../../decisionAuthority.js';
 import { resolveSessionControlTarget, resolveSessionIdFromInput, resolveServerIdForSession } from '../sessionScope.js';
 import { completeActionResult, isDeferredApprovalResult, normalizeActionExecutorThrownError } from '../resultProjection.js';
 import { normalizeId, readNullableString } from '../inputReading.js';
@@ -22,7 +23,7 @@ import {
 import type { ActionExecutorContext } from '../types.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
 import type { ActionExecuteResult, ActionExecutorDeps } from '../types.js';
-import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
+import { ActionIdSchema, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1, type ActionId } from '../../actionIds.js';
 import { SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
 import { SessionStatusResultSchema } from '../../../sessions/control/contract.js';
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '../../../sessions/permissions/nativeChoicesV1.js';
@@ -61,6 +62,7 @@ function readUserActionDecision(raw: unknown): 'approve' | 'reject' | 'request_c
 
 export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'actionId' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
   isSameHome: (targetServerId: unknown, currentServerId: string | null | undefined, ctx: ActionExecutorContext) => boolean;
+  executeFollowUp: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
   const { actionId, parsed, ctx, deps, data, isSameHome } = inv;
 
@@ -76,6 +78,14 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
             ctx.invocationServices?.templateInstructionsSessionId === sessionId);
           const reviewedBasis = ctx.approvedActionReplay?.sessionStateFieldBasis;
           const res = await deps.sessionStateFieldSet({ context: ctx, actionId, sessionId, ...write,
+            ...(write.fieldId === 'intent.workCapacityLimit' ? {
+              offerWorkflowWorkCapacity: async (requested: Readonly<Record<string, number | null>>): Promise<void> => {
+                for (const [runId, workCapacityShare] of Object.entries(requested)) {
+                  await inv.executeFollowUp(WORKFLOW_RUN_EDIT_ACTION_ID_V1, { runId, workCapacityShare },
+                    { ...ctx, defaultSessionId: sessionId, ...(serverId ? { serverId } : {}) }).catch(() => null);
+                }
+              },
+            } : {}),
             ...(serverId ? { serverId } : {}),
             ...(reviewedBasis?.actionId === actionId ? { expectedFieldBasis: reviewedBasis.basis } : {}) });
           return completeActionResult(res);
@@ -272,7 +282,7 @@ export async function dispatchSessionControls1(inv: Pick<CoreInvocation, 'action
   return null;
 }
 
-export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'actionId' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
+export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'actionId' | 'admittedInput' | 'parsed' | 'ctx' | 'deps' | 'data'> & Readonly<{
   isSameHome: (targetServerId: unknown, currentServerId: string | null | undefined, ctx: ActionExecutorContext) => boolean;
   executeFollowUp: (actionId: ActionId, input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
 }>): Promise<ActionExecuteResult | null> {
@@ -296,6 +306,8 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
           const occurrence = pending?.find(request => request.requestId === data.requestId
             && (data.turnId === undefined || data.turnId === null || request.turnId === data.turnId));
           const followUp = readOfferedPermissionFollowUp(occurrence?.nativeChoices, nativeChoice);
+          const requestCreatedAt = readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'permission')
+            ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
           const res = await deps.sessionPermissionRespond({
             sessionId,
             context: ctx,
@@ -304,6 +316,7 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             ...(followUp ? { hasOfferedFollowUp: true as const } : {}),
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             turnId: hasOwn(data, 'turnId') ? readNullableString(data.turnId) : null,
+            ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
             ...(data.mode === undefined ? {} : { mode: SessionPermissionRespondPayloadV1Schema.shape.mode.parse(data.mode) }),
             ...(typeof data.reason === 'string' ? { reason: data.reason } : {}),
             ...(Array.isArray(data.allowedTools) ? { allowedTools: data.allowedTools } : {}),
@@ -335,12 +348,21 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
             return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.user_action.answer' };
           }
           const serverId = resolveServerIdForSession(deps, ctx, sessionId);
+          const disposition = parsed.data as Pick<AdmittedActionInputById['session.user_action.answer'], 'disposition' | 'handover' | 'handoverLocalId'>;
           const requestCreatedAt = data.disposition === 'pass_up' ? undefined
-            : readTriggeredQuestionCreatedAt(parsed.data, ctx)
+            : (disposition.disposition ? undefined : readTriggeredSessionAttentionCreatedAt(parsed.data, ctx, 'user_action'))
               ?? (typeof data.requestCreatedAt === 'number' ? data.requestCreatedAt : undefined);
+          // Only the stored replay may waive automatic question policy, for
+          // the exact Session and occurrence bound into the reviewed input.
+          const replay = ctx.approvedActionReplay;
+          const reviewedAnswer = replay?.personDecision === true && replay.artifactId !== undefined
+            && ctx.presentUserApproval?.artifactId === replay.artifactId
+            && requestCreatedAt !== undefined && requestCreatedAt === data.requestCreatedAt && sessionId === data.sessionId
+            && hasPresentUserActionConsentV1(actionId, inv.admittedInput, ctx);
           const res = await deps.sessionUserActionAnswer({
             sessionId,
             context: ctx,
+            ...(reviewedAnswer ? { reviewedAnswer: true } : {}),
             requestId: hasOwn(data, 'requestId') ? readNullableString(data.requestId) : null,
             ...(typeof data.turnId === 'string' ? { turnId: data.turnId } : {}),
             ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
@@ -357,7 +379,9 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
                     : [],
               };
             }) : [],
-            ...(data.disposition === 'pass_up' ? { disposition: 'pass_up' as const } : {}),
+            ...(disposition.disposition ? { disposition: disposition.disposition } : {}),
+            ...(disposition.handover ? { handover: disposition.handover } : {}),
+            ...(disposition.handoverLocalId ? { handoverLocalId: disposition.handoverLocalId } : {}),
             ...(readUserActionDecision(data.decision) ? { decision: readUserActionDecision(data.decision) } : {}),
             ...(typeof data.reason === 'string' ? { reason: data.reason } : {}),
             ...(hasOwn(data, 'updatedPermissions') ? { updatedPermissions: data.updatedPermissions } : {}),
@@ -402,17 +426,21 @@ export async function dispatchSessionControls2(inv: Pick<CoreInvocation, 'action
         if (actionId === SESSION_CONFIG_OPTION_SET_ACTION_ID_V1) {
           const sessionId = resolveSessionIdFromInput(parsed.data, ctx);
           if (!sessionId) return { ok: false, errorCode: 'session_not_selected', error: 'session_not_selected' };
-          if (!deps.sessionConfigOptionSet) {
-            return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-          }
-          const target = await resolveSessionControlTarget(deps, ctx, sessionId);
-          if (!target.ok) return target;
-          const { ok: _resolved, ...address } = target;
-          const result = await deps.sessionConfigOptionSet({
-            ...address,
-            configId: String(data.configId),
+          const request = {
+            sessionId, configId: String(data.configId),
             valueId: data.valueId === null ? null : String(data.valueId),
-          }, ctx);
+          };
+          const serverId = ctx.expectedSessionAddress?.serverId ?? resolveServerIdForSession(deps, ctx, sessionId);
+          let result: unknown = await deps.sessionConfigOptionIntentSet?.({ ...request, serverId: serverId ?? null }, ctx);
+          if (result == null) {
+            if (!deps.sessionConfigOptionSet) {
+              return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+            }
+            const target = await resolveSessionControlTarget(deps, ctx, sessionId);
+            if (!target.ok) return target;
+            const { machineId, serverId: targetServerId } = target;
+            result = await deps.sessionConfigOptionSet({ ...request, machineId, serverId: targetServerId }, ctx);
+          }
           const refusal = readActionFailureEnvelope(result);
           if (refusal) return refusal;
           const receipt = SessionConfigOptionWriteReceiptSchema.safeParse(result);

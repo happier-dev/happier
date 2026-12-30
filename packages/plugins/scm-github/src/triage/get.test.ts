@@ -120,8 +120,8 @@ describe('GitHub triage get', () => {
       if (request.url.endsWith('/graphql')) {
         if (state === 'unavailable') return { status: 403, body: {} };
         return githubChecksBatchResponse(request, state === 'superseded' ? { pullRequest: {
-          headRefOid: 'b'.repeat(40), commits: { nodes: [] },
-        } } : { nodes: Array.from({ length: state === 'empty' ? 0 : 250 }, () => ({
+          headRefOid: 'b'.repeat(40), reviewDecision: 'CHANGES_REQUESTED', commits: { nodes: [] },
+        } } : { reviewDecision: 'CHANGES_REQUESTED', nodes: Array.from({ length: state === 'empty' ? 0 : 250 }, () => ({
           __typename: 'CheckRun', status: state === 'running' ? 'IN_PROGRESS' : 'COMPLETED',
           conclusion: state === 'passing' ? 'SUCCESS' : 'FAILURE',
         })), ...(state === 'partial' ? { errors: [{ message: 'Partial checks response', path: ['row0'] }] } : {}) });
@@ -131,6 +131,9 @@ describe('GitHub triage get', () => {
     const result = TriageGetResultV1Schema.parse(toTriageGetResult(observation, createTriageSourceV1Fixture().configuredInstance));
     expect(result.kind).toBe('present');
     if (result.kind !== 'present') return;
+    const review = result.snapshot.facts.find(fact => fact.id === 'github/review-decision');
+    if (state === 'superseded' || state === 'unavailable') expect(review).toBeUndefined();
+    else expect(review).toMatchObject({ value: { kind: 'status', value: 'Changes requested', tone: 'danger' } });
     const checks = result.snapshot.facts.find(fact => fact.id === 'github/checks');
     if (state === 'empty') expect(checks).toBeUndefined();
     else expect(checks).toMatchObject({

@@ -1,10 +1,8 @@
-import { randomBytes } from 'node:crypto';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { loadHomeCompute, readHomeComputerLaunch } from '@/app/sandboxes/homeComputeProviders';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod/mini';
 
-import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { PrivateBrokerPublicKeyV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
@@ -39,7 +37,6 @@ import {
     type PrivateProvisionBrokerArmWithdrawalReceiptV1,
     type PrivateProvisionBrokerOperationReceiptV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
-import { decodeCanonicalBase64UrlFixedLength } from '@happier-dev/protocol/machines/peer/mediation/strictBase64Url';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 
 import {
@@ -48,6 +45,7 @@ import {
     renewPrivateProvisionBrokerOperation,
     runPrivateProvisionBrokerLifecycle,
 } from './privateProvisionBrokerEffect';
+import { readPinnedBrokerReceiptSeed, signBrokerReceipt } from './privateBrokerReceiptSigning';
 import { isPrivateBrokerDueOccurrence } from './privateBrokerSchedule';
 import type { connectPrivateProvisionBrokerStore } from './privateProvisionBrokerStore';
 import { brokerFailure, brokerUnavailable, brokerUncertain } from './runPrivateBrokerOperation';
@@ -69,14 +67,6 @@ function readPinnedArm(serialized: string): PrivateProvisionBrokerArmV1 | null {
     return serialized === '' ? null : PrivateProvisionBrokerArmV1Schema.parse(JSON.parse(serialized));
 }
 
-async function readDelegateSeed(arm: PrivateProvisionBrokerArmV1, encoded: string): Promise<Uint8Array | null> {
-    const seed = decodeCanonicalBase64UrlFixedLength(encoded, 32);
-    if (!seed) return null;
-    if (encodeBase64(await deriveAccountMlDsa65PublicKey(seed), 'base64url') === arm.armingDelegation.delegate.mlDsa65Pk) return seed;
-    seed.fill(0);
-    return null;
-}
-
 /** What was signed in the clear, for the Home to read, is what was sealed for the Broker. */
 async function sealsWhatItShows(arm: PrivateProvisionBrokerArmV1, key: PrivateProvisionBrokerKey): Promise<boolean> {
     const opened = await openPrivateProvisionBrokerArmV1(key, arm);
@@ -89,7 +79,7 @@ async function sealsWhatItShows(arm: PrivateProvisionBrokerArmV1, key: PrivatePr
         || preset.homeId !== arm.homeId || preset.id !== arm.presetId
         || createCanonicalJsonSigningInput(preset.content.funding ?? null) !== createCanonicalJsonSigningInput(arm.funding)
         || digestPrivateProvisionBrokerSetupV1(preset) !== arm.setupDigest) return false;
-    const seed = await readDelegateSeed(arm, opened.delegateSigningSeed);
+    const seed = await readPinnedBrokerReceiptSeed(opened.delegateSigningSeed, arm.armingDelegation.delegate.mlDsa65Pk);
     seed?.fill(0);
     return seed !== null;
 }
@@ -99,17 +89,12 @@ async function createWithdrawalReceipt(
     arm: PrivateProvisionBrokerArmV1, key: PrivateProvisionBrokerKey,
 ): Promise<PrivateProvisionBrokerArmWithdrawalReceiptV1 | null> {
     const signingSeed = await readPrivateProvisionBrokerArmDelegateV1(key, arm);
-    const seed = signingSeed && await readDelegateSeed(arm, signingSeed);
+    const seed = signingSeed && await readPinnedBrokerReceiptSeed(signingSeed, arm.armingDelegation.delegate.mlDsa65Pk);
     if (!seed) return null;
-    try {
-        const { brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId } = arm;
-        const unsigned = { v: 1 as const, brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId, state: 'withdrawn' as const };
-        return PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse({ ...unsigned, receiptSignature: encodeBase64(await signAccountMlDsa65(
-            createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(unsigned), seed, length => new Uint8Array(randomBytes(length)),
-        ), 'base64url') });
-    } finally {
-        seed.fill(0);
-    }
+    const { brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId } = arm;
+    const unsigned = { v: 1 as const, brokerId, homeId, accountId, armId, automationId, templateVersion, triggerId, state: 'withdrawn' as const };
+    const receiptSignature = await signBrokerReceipt(createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(unsigned), seed);
+    return PrivateProvisionBrokerArmWithdrawalReceiptV1Schema.parse({ ...unsigned, receiptSignature });
 }
 
 async function verifyStoredProvisionReceipt(result: unknown, occurrence: PrivateProvisionBrokerOccurrenceV1) {
@@ -260,14 +245,16 @@ export function registerPrivateProvisionBrokerRoutes(app: FastifyInstance, setti
         if (!compute) return reply.code(503).send(brokerUncertain());
         // The Home only names the entry. What it stands for comes from the Broker's own list.
         const entry = compute.providers.find(item => item.entry.id === operation.provider);
-        const launch = entry ? readHomeComputerLaunch(entry, arm.funding.size) : null;
+        const selection = entry && readHomeComputerLaunch(entry, arm.funding.size);
+        const launch = selection && selection !== 'policy_excluded' ? selection : null;
+        const refusalCode = selection === 'policy_excluded' ? 'home_compute_policy_excluded' : 'provider_unavailable';
         const occurrence = { arm, scheduledFor };
-        const consumed = await store.consumeProvision({ brokerId, armId, operationId, scheduledFor, launch,
+        const consumed = await store.consumeProvision({ brokerId, armId, operationId, scheduledFor, launch, refusalCode,
             leaseExpiresAt: operation.leaseExpiresAt, maxLeaseSeconds: arm.maxLeaseSeconds,
             occurrenceExpiresAt: scheduled ? readPrivateProvisionLatestEndV1(occurrence) : undefined,
             provider: operation.provider }).catch(() => undefined);
         if (consumed === undefined) return reply.code(503).send(brokerUncertain());
-        if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure('provider_unavailable'));
+        if (!consumed) return launch ? reply.code(403).send(brokerUnavailable()) : reply.code(409).send(brokerFailure(refusalCode));
         if (consumed.kind === 'replay') {
             return await verifyStoredProvisionReceipt(consumed.result, occurrence) ?? reply.code(503).send(brokerUncertain());
         }

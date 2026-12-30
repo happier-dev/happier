@@ -2,11 +2,14 @@ import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/pro
 import { createHash, type Hash } from 'node:crypto';
 import { ContentPublicKeyFingerprintSchema } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { applyHttpEntityTagPolicy, sendJsonWithHttpEntityTag } from '@/app/api/utils/httpEntityTag';
+import { appendHttpVaryHeader } from '@/app/api/utils/httpEntityTagOnSend';
+import type { ArtifactHistoryWriterV1 } from '@happier-dev/protocol/artifacts/artifactSavedByV1';
 import { projectArtifactHttpAuthority, projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
 import { createArtifactHttpMutation, updateArtifactHintsBatchHttpMutation, updateArtifactHttpMutation } from '@/app/artifacts/artifactMutationHttpResponse';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
+import { registerArtifactDesignBuildRoutes } from './registerArtifactDesignBuildRoutes';
 import { registerScheduledArtifactRecipientRoute } from './scheduledArtifactRecipient';
 import { ArtifactCoarseKindV1Schema, ArtifactStoredKindV1Schema, ArtifactTeamResourceKindV1Schema, type ArtifactTeamResourceKindV1, ArtifactKindWriteBatchInputV1Schema,
     ArtifactKindWriteBatchResponseV1Schema, ArtifactKindCoverageV1Schema, type ArtifactCoarseKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -31,7 +34,7 @@ import {
     type ArtifactInventoryItemForCaller,
 } from "@/app/artifacts/artifactAccessService";
 import { parseArtifactListCursor } from "@/app/artifacts/artifactListCursor";
-import { artifactReadWithoutCurrentCensusV1, ArtifactBinaryBodyPresenceV1Schema, ArtifactHttpReadV1Schema, ArtifactKeyNotHeldReadRefusalV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
+import { ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1, ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1, artifactReadWithoutCurrentCensusV1, ArtifactBinaryBodyPresenceV1Schema, ArtifactHttpReadV1Schema, ArtifactKeyNotHeldReadRefusalV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactReadBatchHttpInputV1Schema, ArtifactReadBatchHttpResponseV1Schema,
     type ArtifactReadBatchResponseV1, type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { Fastify } from "../../types";
 import { z } from "zod/mini";
@@ -111,6 +114,9 @@ const artifactListItemSchema = z.object({
     canDelete: ArtifactHttpReadV1Schema.shape.canDelete,
     ownerDisplayName: ArtifactHttpReadV1Schema.shape.ownerDisplayName,
     publicAudience: z.enum(['retained', 'none']),
+    sharedWithOthers: ArtifactHttpReadV1Schema.shape.sharedWithOthers,
+    hasOpenDesignPreviewLink: ArtifactHttpReadV1Schema.shape.hasOpenDesignPreviewLink,
+    hasOpenLinkedPublication: ArtifactHttpReadV1Schema.shape.hasOpenLinkedPublication,
     sharedTeamIds: z.optional(z.array(z.string())),
     sharedWithTeamScope: ArtifactHttpReadV1Schema.shape.sharedWithTeamScope,
     encryptionMode: ArtifactAccessRecipientCensusResponseV1Schema.shape.encryptionMode,
@@ -151,7 +157,8 @@ function formatArtifactTeamAuthority(artifact: Pick<ArtifactInventoryItemForCall
 
 function formatArtifactMetaEntry(artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }): string {
     const sharedTeams = artifact.sharedTeamIds === undefined ? '' : artifact.sharedTeamIds.join(',');
-    let out = `${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}|${sharedTeams}|${artifact.sharedWithTeamScope ?? ''}|${artifact.encryptionMode ?? ''}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${artifact.storedSizeBytes ?? ''}|${'availability' in artifact ? artifact.availability : ''}`;
+    let out = `${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}${artifact.hasOpenDesignPreviewLink ? '|preview-link' : ''}${artifact.hasOpenLinkedPublication ? '|linked-publication' : ''}|${sharedTeams}|${artifact.sharedWithTeamScope ?? ''}|${artifact.encryptionMode ?? ''}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${artifact.storedSizeBytes ?? ''}|${'availability' in artifact ? artifact.availability : ''}`;
+    if (artifact.sharedWithOthers !== undefined) out += `|shared=${artifact.sharedWithOthers}`;
     if (!('availability' in artifact)) {
         out += `|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}`;
         if (artifact.hasBinaryBody) out += '|binary';
@@ -186,16 +193,19 @@ export const computeArtifactListPageEtagForTest = computeArtifactListPageEtag;
 
 function computeArtifactReadEtag(artifact: Parameters<typeof projectArtifactHttpRead>[0]): string {
     const sharedTeams = artifact.sharedTeamIds === undefined ? '' : artifact.sharedTeamIds.join(',');
-    const acc = `ar1|${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}|${sharedTeams}|${artifact.encryptionMode}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}|${artifact.bodyWrittenBy ?? ''}`;
+    let acc = `ar1|${artifact.id}|${artifact.kind ?? ''}|${artifact.kindHint ?? ''}|${artifact.ownerAccountId}|${artifact.ownerDisplayName ?? ''}|${artifact.access}${formatArtifactTeamAuthority(artifact)}|${artifact.publicAudience}${artifact.hasOpenDesignPreviewLink ? '|preview-link' : ''}${artifact.hasOpenLinkedPublication ? '|linked-publication' : ''}|${sharedTeams}|${artifact.encryptionMode}|${artifact.headerVersion}|${artifact.bodyVersion}|${artifact.seq}|${artifact.createdAt.getTime()}|${artifact.updatedAt.getTime()}|${formatArtifactBytesFingerprint(artifact.header)}|${formatArtifactBytesFingerprint(artifact.body)}|${formatArtifactBytesFingerprint(artifact.provenance)}|${formatArtifactBytesFingerprint(artifact.provenanceDataEncryptionKey)}|${formatArtifactBytesFingerprint(artifact.dataEncryptionKey)}|${artifact.bodyWrittenBy ?? ''}`;
+    if (artifact.sharedWithOthers !== undefined) acc += `|shared=${artifact.sharedWithOthers}`;
     return `"${createHash('sha256').update(acc).digest('hex')}"`;
 }
 
 function computeArtifactRevisionsEtag(
     retentionCount: number,
     revisions: readonly Readonly<{ bodyVersion: number; body: Uint8Array; provenance: Uint8Array | null; createdAt: Date; sizeBytes: number }>[],
+    historyWriters?: readonly ArtifactHistoryWriterV1[],
 ): string {
     const hash = createHash('sha256');
     hash.update(`r${retentionCount}:${revisions.length}|`);
+    if (historyWriters) hash.update(JSON.stringify(historyWriters));
     for (const rev of revisions) {
         hash.update(`${rev.bodyVersion}:${rev.createdAt.getTime()}:${rev.sizeBytes}|`);
         updateHashBytes(hash, rev.body);
@@ -208,7 +218,8 @@ function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
     return {
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact),
-        publicAudience: artifact.publicAudience,
+        publicAudience: artifact.publicAudience, hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
         ...(artifact.sharedWithTeamScope === undefined ? {} : { sharedWithTeamScope: artifact.sharedWithTeamScope }),
         encryptionMode: artifact.encryptionMode, header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
@@ -223,13 +234,15 @@ function projectArtifactReadableListItem(artifact: ArtifactListItemForCaller) {
 
 function projectArtifactListItem(artifact: ArtifactInventoryItemForCaller & { storedSizeBytes?: number }) {
     const size = artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes };
-    if (!('availability' in artifact)) return { ...projectArtifactReadableListItem(artifact), ...size };
+    const audience = artifact.sharedWithOthers === undefined ? {} : { sharedWithOthers: artifact.sharedWithOthers };
+    if (!('availability' in artifact)) return { ...projectArtifactReadableListItem(artifact), ...size, ...audience };
     return { id: artifact.id, kind: artifact.kind, kindHint: artifact.kindHint,
-        ...projectArtifactHttpAuthority(artifact), ownerDisplayName: artifact.ownerDisplayName, publicAudience: artifact.publicAudience,
+        ...projectArtifactHttpAuthority(artifact), ownerDisplayName: artifact.ownerDisplayName, publicAudience: artifact.publicAudience, hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
+        hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),
         sharedWithTeamScope: artifact.sharedWithTeamScope, encryptionMode: artifact.encryptionMode,
         availability: artifact.availability, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
-        seq: artifact.seq, createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime(), ...size };
+        seq: artifact.seq, createdAt: artifact.createdAt.getTime(), updatedAt: artifact.updatedAt.getTime(), ...size, ...audience };
 }
 
 /** Retain the exact read's owner recovery versus granted-caller refusal semantics. */
@@ -256,6 +269,7 @@ export function artifactsRoutes(app: Fastify) {
     registerScheduledArtifactRecipientRoute(app);
     registerArtifactEditProposalRoutes(app);
     registerArtifactUploadRoutes(app);
+    registerArtifactDesignBuildRoutes(app);
     app.get('/v1/account/encryption/artifacts', {
         preHandler: app.authenticate,
         config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, 'artifacts') },
@@ -351,15 +365,15 @@ export function artifactsRoutes(app: Fastify) {
             if (!result.ok) return result.error === 'artifact_not_found'
                 ? reply.code(404).send({ error: 'Artifact not found' })
                 : reply.code(503).send({ error: 'artifact_content_unavailable' });
-            return sendJsonWithHttpEntityTag(request, reply, { retentionCount: result.retentionCount, revisions: result.revisions });
+            return sendJsonWithHttpEntityTag(request, reply, { retentionCount: result.retentionCount, revisions: result.revisions, historyWriters: result.historyWriters });
         }
         const result = await listArtifactBodyRevisions(address);
         if (!result.ok) return result.error === 'artifact_not_found'
             ? reply.code(404).send({ error: 'Artifact not found' })
             : reply.code(503).send({ error: 'artifact_content_unavailable' });
-        const etag = computeArtifactRevisionsEtag(result.retentionCount, result.revisions);
+        const etag = computeArtifactRevisionsEtag(result.retentionCount, result.revisions, result.historyWriters);
         if (applyHttpEntityTagPolicy(request, reply, { etag }).notModified) return reply.code(304).send(undefined);
-        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision) });
+        return reply.send({ retentionCount: result.retentionCount, revisions: result.revisions.map(projectRevision), historyWriters: result.historyWriters });
     });
 
     app.get('/v1/artifacts/:id/revisions/:bodyVersion', {
@@ -528,7 +542,9 @@ export function artifactsRoutes(app: Fastify) {
             } catch { return reply.code(400).send({ error: 'Failed to get artifacts' }); }
         }
 
+        appendHttpVaryHeader(reply, 'Accept');
         const page = await listArtifactHeaderPageForCaller({ actorAccountId: userId, limit: listLimit, cursor,
+            includeSharedWithOthers: request.headers.accept === ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1,
             sharedWithTeamId: query.sharedWithTeamId, teamResourceKind: query.teamResourceKind, sharedFolderId: query.sharedFolderId,
             ...(request.authAuthority ? { credential: readSessionAccessAuthenticationFromRequest(request) } : {}),
             ...(query.sharedWithTeamId && request.authAuthority
@@ -592,6 +608,7 @@ export function artifactsRoutes(app: Fastify) {
         const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
         const captured = await readArtifactBatchForCaller({ actorAccountId: request.userId,
             artifactIds: request.body.artifactIds, projection,
+            includeSharedWithOthers: request.headers['content-type'] === ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
             allowHistoricalContentWithoutCensus: request.headers[headerName] === headerValue,
             ...(request.authAuthority ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
         const response: ArtifactReadBatchResponseV1 | ArtifactReadHeadersBatchResponseV1 = projection === 'headers'
@@ -649,10 +666,12 @@ export function artifactsRoutes(app: Fastify) {
         const userId = request.userId;
         const { id } = request.params;
 
+        appendHttpVaryHeader(reply, 'Accept');
         const admission = request.externalActionDeploymentChildArtifactRead;
         const read = admission && 'artifact' in admission ? admission
             : await readArtifactForCaller({ actorAccountId: userId, artifactId: id,
                 projectSourceId: request.query.projectSourceId, admittedContent: admission,
+                includeSharedWithOthers: !admission && request.headers.accept === ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1,
                 requireProjectSourceReference: request.externalActionRootActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1,
                 ...(request.authAuthority ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
         if (!read.ok) {
@@ -752,12 +771,14 @@ export function artifactsRoutes(app: Fastify) {
     app.get('/v1/artifacts/:id/access/recipients', {
         preHandler: app.authenticate,
         schema: { params: accessParams, querystring: z.strictObject({ projectSourceId: z.optional(z.string().check(z.minLength(1))),
+            versionEnvironmentId: z.optional(z.string().check(z.minLength(1))),
             projectSourcePatch: z.optional(z.pipe(z.pipe(z.string(), z.transform(value => {
                 try { return JSON.parse(value) as unknown; } catch { return value; }
             })), ProjectSourcePublicationPatchV1Schema)) }), response: { 200: ArtifactAccessRecipientCensusResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
         const result = await readArtifactRecipientCensus({ actorAccountId: request.userId, artifactId: request.params.id,
             projectSourceId: request.query.projectSourceId, projectSourcePatch: request.query.projectSourcePatch,
+            versionEnvironmentId: request.query.versionEnvironmentId,
             authentication: readSessionAccessAuthenticationFromRequest(request) },
             candidateMutationGuard(request, request.params.id));
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });

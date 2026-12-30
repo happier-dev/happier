@@ -354,14 +354,14 @@ function assertRemoteVersionCommandSucceeded(
 
 export async function pruneRemoteFirstPartyVersions(params: Readonly<{
   layout: RemoteFirstPartyInstallLayout;
-  runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+  runRemoteText: (command: string, timeoutMs?: number | null) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   onWarning?: (message: string) => void;
 }>): Promise<Readonly<{ retainedVersionCount: number }>> {
   const inventory = await params.runRemoteText(buildRemoteFirstPartyVersionInventoryCommand(params.layout));
   assertRemoteVersionCommandSucceeded('inventory', inventory);
   const evaluation = evaluateRemoteFirstPartyRetention({ layout: params.layout, inventory: inventory.stdout });
   if (!evaluation.command) return { retainedVersionCount: evaluation.retainedVersionCount };
-  const result = await params.runRemoteText(evaluation.command);
+  const result = await params.runRemoteText(evaluation.command, null);
   assertRemoteVersionCommandSucceeded('retention', result);
   if (result.stdout.split('\n').includes(RETENTION_OBSERVATION_UNAVAILABLE)) {
     warnFirstPartyRetentionObservationUnavailable(params.onWarning);
@@ -370,9 +370,10 @@ export async function pruneRemoteFirstPartyVersions(params: Readonly<{
 }
 
 /** The selected install path already identifies the component and release ring. */
-export async function readNewerRemoteFirstPartyVersion(params: Readonly<{
+export async function readReusableRemoteFirstPartyVersion(params: Readonly<{
   layout: RemoteFirstPartyInstallLayout;
   candidateVersion: string;
+  reuseSameVersion?: boolean;
   runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string }>>;
 }>): Promise<string | undefined> {
   const exactVersion = new RegExp(`^${MANAGED_GUEST_CLI_EXACT_VERSION_PATTERN}$`);
@@ -381,9 +382,9 @@ export async function readNewerRemoteFirstPartyVersion(params: Readonly<{
   // A Home-supplied CLI uses the archive digest as its install version ID.
   const result = await params.runRemoteText(`if [ -x ${binary} ]; then ${binary} --version; fi`);
   const installedVersion = result.stdout.trim();
-  if (result.status === 0 && exactVersion.test(installedVersion)
-    && compareVersions(installedVersion, params.candidateVersion) > 0) return installedVersion;
-  return undefined;
+  if (result.status !== 0 || !exactVersion.test(installedVersion)) return undefined;
+  if (params.reuseSameVersion && installedVersion === params.candidateVersion) return installedVersion;
+  return compareVersions(installedVersion, params.candidateVersion) > 0 ? installedVersion : undefined;
 }
 
 export function resolveRemoteInstalledFirstPartyBinaryPath(params: Readonly<{

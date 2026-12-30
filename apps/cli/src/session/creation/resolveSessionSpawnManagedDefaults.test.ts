@@ -331,6 +331,20 @@ describe('Session spawn defaults at admission', () => {
     });
     expect(resolved.connectedServices.bindingsByServiceId).not.toHaveProperty(serviceId);
   });
+  it('admits a helper Session with the Account quiet choice when the Team read fails', async () => {
+    const failure = { ok: false, effectAttempted: false, errorCode: 'permission_denied', error: 'Team defaults access denied' } as const;
+    const rawAccountSettings = { coordinationHelperQuietReport: { afterMinutes: null } };
+    const resolved = await resolveSessionSpawnManagedDefaults({
+      executionTarget: { serverId: 'home', machineId: 'machine' }, agentTarget: target, primaryTeamId: 'team',
+    }, {
+      agentId: 'codex', organizationPolicy: { status: 'absent' }, helperSessionBirth: true,
+      accountSettings: accountSettingsParse(rawAccountSettings), rawAccountSettings,
+      readTeam: async () => failure, readHome: async () => ({ homeDefaults: null }),
+    });
+    expect(resolved.quietReport).toMatchObject({ status: 'available', source: 'member', value: { afterMinutes: null } });
+    expect(resolved.unavailableDefaults).toContainEqual(failure);
+  });
+
   it('uses the admitted settings published while a cold purpose is loaded', async () => {
     let settings = accountSettingsParse({});
     const resolved = await resolveSessionSpawnManagedDefaults({ executionTarget: { serverId: 'home', machineId: 'machine' },

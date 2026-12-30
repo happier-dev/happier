@@ -56,20 +56,10 @@ export function useProfileEnvRequirements(
         return required.every((req) => Boolean(meta[req.name]?.isSet));
     }, [meta, required]);
 
-    const metaSummary = useMemo(() => {
-        return Object.fromEntries(
-            required.map((req) => {
-                const entry = meta[req.name];
-                return [
-                    req.name,
-                    {
-                        isSet: Boolean(entry?.isSet),
-                        display: entry?.display ?? 'unset',
-                    },
-                ] as const;
-            }),
-        );
-    }, [meta, required]);
+    const metaSummary = useMemo(() => Object.fromEntries(required.flatMap(({ name }) => {
+        const entry = meta[name];
+        return entry ? [[name, { isSet: entry.isSet, display: entry.display }] as const] : [];
+    })), [meta, required]);
 
     return {
         required,

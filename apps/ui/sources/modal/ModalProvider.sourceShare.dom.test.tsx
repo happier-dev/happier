@@ -28,6 +28,7 @@ vi.mock('@legendapp/list/react-native', async () =>
 const { Dimensions } = await import('react-native');
 const { ModalProvider, useVisibleModalKind } = await import('./ModalProvider');
 const { bindWorkspaceBrowserHistory, createWorkspaceBrowserTransport } = await import('@/components/appShell/workspace/workspaceBrowserTransport');
+const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
 const { CurrentRouteLocationProvider, readCurrentRouteLocation } = await import('@/components/appShell/workspace/currentRouteLocation');
 const { resolvePressTriggerAnchor } = await import('@/components/ui/popover/resolvePointerMenuAnchor');
 const { projectSourceRoute } = await import('@/components/projects/sources/projectSourceNavigation');
@@ -74,6 +75,8 @@ it('restores the same Share for two Sources after opening Friends and focusing i
     let holdBetaMirror = false;
     let traversed: (() => void) | undefined;
     let key = 0;
+    let withdrawBeforeFriends = false;
+    let setScenePresented = (_presented: boolean) => {};
     const browser = createWorkspaceBrowserTransport({
         history: window.history,
         getHref: () => window.location.pathname + window.location.search,
@@ -82,13 +85,26 @@ it('restores the same Share for two Sources after opening Friends and focusing i
         mirror: href => {
             renderAddress(href);
             if (!(holdFriendsMirror && href === '/friends') && !(holdBetaMirror && href === projectSourceRoute(beta.id))) publishMirror(href);
+            if (href !== '/friends') setScenePresented(true);
             traversed?.();
         },
     });
     const unbind = bindWorkspaceBrowserHistory({ acceptPopState: browser.acceptPopState });
-    expo.push = href => browser.commit(href, {
+    const commitFriends = (href: string) => browser.commit(href, {
         tabId: 'friends', groupId: 'main', target: { kind: 'friends', params: {} },
     }, false, 1);
+    expo.push = href => {
+        if (withdrawBeforeFriends) setScenePresented(false);
+        else commitFriends(href);
+    };
+
+    function HostedScreen() {
+        const [presented, setPresented] = React.useState(true);
+        setScenePresented = setPresented;
+        return <PluginSurfaceFocusEligibilityProvider active={presented}>
+            <ModalProvider><Screen /></ModalProvider>
+        </PluginSurfaceFocusEligibilityProvider>;
+    }
 
     function Screen() {
         const [href, setHref] = React.useState<string>(projectSourceRoute(alpha.id));
@@ -129,12 +145,21 @@ it('restores the same Share for two Sources after opening Friends and focusing i
         await act(async () => control.click());
     };
     const sourceName = () => byId('share-source')?.textContent;
+    async function expectClosedAfterWithdrawal() {
+        expect(byId('visible-modal')?.textContent).toBe('custom');
+        expect(byId('project-source-share-modal')).toBeInstanceOf(HTMLElement);
+        await act(async () => setScenePresented(false));
+        expect(byId('visible-modal')?.textContent, 'closed without a departure').toBe('');
+        await vi.waitFor(() => expect(byId('project-source-share-modal')).toBeNull());
+        await act(async () => setScenePresented(true));
+        expect(byId('visible-modal')?.textContent).toBe('');
+        expect(byId('project-source-share-modal')).toBeNull();
+    }
     async function openFriends(name: string) {
         await click('share-source');
         expect(byId('project-source-share-modal')?.textContent).toContain(name);
         await click('project-source-share-browse:account');
         await click('project-source-share-directory-empty-find-friends');
-        expect(window.location.pathname).toBe('/friends');
     }
     async function searchThenReturn(name: string) {
         await click('search-people');
@@ -156,8 +181,11 @@ it('restores the same Share for two Sources after opening Friends and focusing i
 
     try {
         browser.enterHref(projectSourceRoute(alpha.id), true);
-        await act(async () => root.render(<ModalProvider><Screen /></ModalProvider>));
+        await act(async () => root.render(<HostedScreen />));
+        await click('share-source');
+        await expectClosedAfterWithdrawal();
         await openFriends(alpha.name);
+        expect(window.location.pathname).toBe('/friends');
         await searchThenReturn(alpha.name);
         await click('project-source-share-done');
         await vi.waitFor(() => expect(byId('project-source-share-modal')).toBeNull());
@@ -166,10 +194,18 @@ it('restores the same Share for two Sources after opening Friends and focusing i
         await click('select-beta');
         expect(sourceName()).toBe(`Share ${beta.name}`);
         holdFriendsMirror = true;
+        withdrawBeforeFriends = true;
         await openFriends(beta.name);
+        // The layout can hide before the workspace publishes the destination.
+        expect(window.location.pathname + window.location.search).toBe(projectSourceRoute(beta.id));
+        await vi.waitFor(() => expect(byId('project-source-share-modal')).toBeNull());
+        expect(byId('visible-modal')?.textContent, 'retained while Friends is opening').toBe('custom');
+        await act(async () => { commitFriends('/friends'); });
+        expect(window.location.pathname).toBe('/friends');
         holdBetaMirror = false;
         expect(byId('visible-modal')?.textContent).toBe('');
         await searchThenReturn(beta.name);
+        await expectClosedAfterWithdrawal();
     } finally {
         await act(async () => root.unmount());
         unbind();

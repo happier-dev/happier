@@ -97,7 +97,8 @@ OpenCode `always` are translated at the provider boundary.
 
 `askQuestions` takes `InteractionTransientQuestionsAuthorRequestV1`: an explicit
 `kind: 'questions'` and a non-empty `questions` array. The author-level question
-shape has optional `required`, `allowCustom`, and choice labels:
+shape has optional `required`, `allowCustom`, and choice labels. A question needs an
+answer unless you set `required: false`:
 
 ```ts
 const questions = await context.services.interactions.askQuestions({

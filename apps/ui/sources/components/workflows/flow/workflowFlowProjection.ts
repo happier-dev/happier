@@ -10,7 +10,7 @@ import {
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import { t } from '@/text';
 import { resolveWorkflowConditionHeadline } from '@/components/workflows/presentation/workflowConditionPresentation';
-import { formatWorkflowLoopSentence } from '../presentation/workflowContainerSentences';
+import { formatWorkflowLoopSentence, formatWorkflowLoopTurn } from '../presentation/workflowContainerSentences';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { buildHappierWorkMap, type HappierWorkMap, type HappierWorkMapPlaced } from '@happier-dev/plugin-ui/presentation';
 
@@ -69,12 +69,21 @@ export function projectWorkflowFlow(
     & Readonly<{ cardNames?: boolean }> = {},
 ): WorkflowFlowProjection {
   const promptNamed = new Set<string>();
-  const repeatDetails = new Map<string, string>();
+  /** What the List says under a block's name: when a loop ends, or when a step runs only sometimes. */
+  const blockDetails = new Map<string, string>();
   const labels: WorkMapProjectionLabelsV1 = {
     block: (block, fallbackLabel, nodeId) => {
       const reference = workflowBlockReferenceLabel(block, fallbackLabel);
       if (cardNames !== true) return reference;
-      if (block.kind === 'loop' && nodeId === block.id) repeatDetails.set(nodeId, formatWorkflowLoopSentence(definition, block));
+      if (nodeId === block.id) {
+        const details = [
+          ...(block.kind === 'loop' ? [formatWorkflowLoopTurn(definition, block) ?? formatWorkflowLoopSentence(definition, block)] : []),
+          ...('onlyWhen' in block && block.onlyWhen !== undefined ? [t('workflows.page.inspector.onlyWhenSentence', {
+            condition: resolveWorkflowConditionHeadline(definition, block.onlyWhen).sentence,
+          })] : []),
+        ];
+        if (details.length > 0) blockDetails.set(nodeId, details.join(' · '));
+      }
       const name = workflowBlockCardName(block, fallbackLabel);
       if (name !== reference) promptNamed.add(nodeId);
       return name;
@@ -105,7 +114,10 @@ export function projectWorkflowFlow(
   } : {};
   const nodes = projectWorkMapV1(definition, labels, { frozenChildren, blockLabels, ...options })
     .map(node => {
-      const detail = repeatDetails.get(node.nodeId) ?? closingLists[node.kind];
+      const own = blockDetails.get(node.nodeId);
+      // A group's lane count stays beside when it runs.
+      const detail = own === undefined ? closingLists[node.kind]
+        : node.labelDetail === undefined ? own : `${node.labelDetail} · ${own}`;
       return declareFlowNode({ ...node, observed: false,
       ...(promptNamed.has(node.nodeId) ? { labelLines: 1 as const } : {}),
         ...(detail === undefined ? {} : { labelDetail: detail }) });
@@ -205,12 +217,14 @@ export type WorkflowFlowNodeRunState = Readonly<{
   /** Exact physical invocation row selected by Run detail. */
   invocationId: string;
   lifecycle: WorkflowInvocationLifecycleV1;
-  statusPresentation?: Pick<import('../presentation/workflowLifecyclePresentation').WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'>;
+  statusPresentation?: import('../presentation/workflowLifecyclePresentation').WorkflowRecordedStatus;
   /** Scoped occurrence identity, e.g. the current item or iteration. */
   occurrenceLabel?: string;
   /** The loops this occurrence sits in, outermost first: the coordinates the item selector groups by. */
   repetitions?: readonly WorkflowFlowRunStateRepetition[];
   attempt?: string;
+  /** The If choice recorded for this exact invocation. */
+  selectedBranch?: 'then' | 'otherwise';
   /** Worker-recorded timing of this exact physical attempt, absent for unopened/older rows. */
   timing?: WorkflowProgressEnvelopeV1['timing'];
   /** Exact completed item pipelines; concurrency is the frozen author's choice. */
@@ -261,12 +275,16 @@ export function listWorkflowFlowNotTakenNodeIds(
   };
   for (const node of projection.nodes) {
     if (node.kind !== 'if') continue;
+    const occurrences = runStates?.get(node.nodeId)?.filter(state => state.lifecycle !== 'superseded') ?? [];
+    const hasUnrecordedChoice = occurrences.length === 0 || occurrences.some(state => state.selectedBranch === undefined);
     const taken: string[] = [];
     const untaken: string[] = [];
     for (const childNodeId of node.childNodeIds) {
       const kind = projection.nodesById.get(childNodeId)?.kind;
       if (kind !== 'thenBranch' && kind !== 'otherwiseBranch') continue;
-      if (ran(childNodeId)) taken.push(childNodeId);
+      const branch = kind === 'thenBranch' ? 'then' : 'otherwise';
+      if (occurrences.some(state => state.selectedBranch === branch)
+          || (hasUnrecordedChoice && ran(childNodeId))) taken.push(childNodeId);
       else untaken.push(childNodeId);
     }
     if (taken.length > 0) {
@@ -281,6 +299,23 @@ export function listWorkflowFlowNotTakenNodeIds(
     }
   }
   return notTaken;
+}
+
+/** The nodes a Run holds nothing of, neither the node's own occurrence nor one of anything inside it. */
+export function listWorkflowFlowUnreachedNodeIds(
+  projection: WorkflowFlowProjection,
+  runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>,
+): ReadonlySet<string> {
+  const unreached = new Set<string>();
+  const reached = (nodeId: string): boolean => {
+    // Every child is visited, so a node inside a reached group is still judged by itself.
+    const inside = (projection.nodesById.get(nodeId)?.childNodeIds ?? []).map(reached).includes(true);
+    if (inside || (runStates.get(nodeId)?.length ?? 0) > 0) return true;
+    unreached.add(nodeId);
+    return false;
+  };
+  for (const node of projection.nodes) if (node.parentNodeId === null) reached(node.nodeId);
+  return unreached;
 }
 
 /**

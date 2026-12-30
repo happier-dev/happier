@@ -205,6 +205,29 @@ describe('Home Voice setup demand', () => {
         await act(async () => { setVoiceSessionSnapshot({ ...idle, status: 'connected' }); keep(4); });
         expect(hook.getCurrent()).toBe(false);
         await act(async () => setVoiceSessionSnapshot({ ...idle, status: 'disconnected' }));
+        expect(hook.getCurrent()).toBe(true); // Its words aren't loaded here, as after a reload.
+
+        // Three calls in which nobody spoke leave three notes and no exchange.
+        const { buildVoiceTranscriptNoteMeta } = await import('@/voice/transcript/voiceTranscriptNoteMeta');
+        const notes: Message[] = [1, 2, 3].map(seq => ({
+            kind: 'agent-text', id: `note-${seq}`, localId: null, seq, createdAt: seq, text: 'Voice continued.',
+            meta: buildVoiceTranscriptNoteMeta({ continuation: { v: 1, deviceId: 'device', conversation: { serverId, sessionId: 'kept-call' } } }),
+        }));
+        const meta = { happier: { kind: 'conversation_turn.v1', payload: { v: 1 },
+            conversationTurnOriginV1: { v: 1, channel: 'realtime_conversation', modality: 'voice' } } } as const;
+        const said: Message = { kind: 'user-text', id: 'said', localId: 'voice-realtime:retained:user:said',
+            seq: 4, createdAt: 4, text: 'Hello', meta };
+        const reply: Message = { kind: 'agent-text', id: 'reply', localId: 'voice-realtime:retained:assistant:reply',
+            seq: 5, createdAt: 5, text: 'Hi', meta };
+        const load = (messages: Message[]) => storage.setState(state => ({
+            sessionMessages: { ...state.sessionMessages, 'kept-call': createSessionMessagesFixture({
+                isLoaded: true, messageIdsOldestFirst: messages.map(message => message.id),
+                messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+            }) },
+        }));
+        await act(async () => load(notes));
+        expect(hook.getCurrent()).toBe(false);
+        await act(async () => load([...notes, said, reply]));
         expect(hook.getCurrent()).toBe(true);
     });
 

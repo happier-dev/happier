@@ -7,6 +7,7 @@ import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { DeploymentEnvironmentUpdateInputV1Schema, DeploymentEnvironmentUpdateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -184,6 +185,90 @@ function createExactLimitMultibyteResult() {
 }
 
 describe('executeExternalAction', () => {
+  it.each([
+    ['plain', 'present_user'],
+    ['e2ee', 'present_user'],
+    ['plain', 'account_automation'],
+    ['e2ee', 'account_automation'],
+  ] as const)('applies the Restricted Project Copy admission in %s mode as %s', async (mode, authority) => {
+    const source = tweetnacl.sign.keyPair();
+    const receiver = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(22));
+    const sourceRoute = { machineId: 'source', installationId: 'source-installation' };
+    const receivingInstallation = { machineId: 'receiver', ...installationRecipientAnswerFixture(receiver, 'receiver-installation') };
+    const home = 'srv_home';
+    const target = { kind: 'machine' as const, machineId: receivingInstallation.machineId };
+    const binding = { serverIdentityId: home, accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+      actionId: 'projects.open', requestId: 'copy', target };
+    const from = { id: 'src', serverId: home, machineId: sourceRoute.machineId, rootPath: '/guest/source', createdAtMs: 1 };
+    const to = { id: 'dst', serverId: home, machineId: target.machineId, rootPath: '/guest/copy', createdAtMs: 1 };
+    const rows = { workspaceRefs: [from, to] };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const request = { serverId: home, machineId: to.machineId, source: { kind: 'workspace' as const, workspaceId: from.id,
+      checkout: { serverId: home, workspaceId: from.id, machineId: from.machineId, rootPath: from.rootPath } },
+      materialization: { kind: 'sync' as const, targetPath: to.rootPath, workspaceAction: { kind: 'copy_once' as const,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
+    const envelope = mode === 'e2ee'
+      ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
+        input: request, randomBytes: tweetnacl.randomBytes })
+      : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input: request });
+    const authorization = sealExternalActionRequesterAccountContextV1({
+      authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
+        ...binding, custodianAccountId: 'owner', machineId: target.machineId, installationId: receivingInstallation.installationId,
+        accountEncryptionMode: mode, admittedMachineRole: 'use', restrictedTarget: true,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+        workspaceSyncAdmission: { relationshipId: 'copy-id', sourceWorkspaceRefId: from.id,
+          source: { ...sourceRoute, actorAccountId: 'guest', custodianAccountId: 'guest', role: 'manage', encryptionMode: mode } },
+      } }),
+      purpose: { kind: 'external_action' },
+      ...installationRecipientFixture(receiver, receivingInstallation.installationId),
+      randomBytes: tweetnacl.randomBytes,
+      restrictedProjectCopy: { request, rows, receivingInstallation,
+        source: { ...sourceRoute, ...installationRecipientFixture(source, sourceRoute.installationId) } },
+      ...(mode === 'e2ee' ? { accountProofKeys: { contentRoot: new Uint8Array(32).fill(27) }, transportMaterial: material } : {}),
+    });
+    const projectsOpen = vi.fn(async () => ({ kind: 'opened' as const, setup: 'notRequired' as const,
+      directory: to.rootPath, workspace: { serverId: home, machineId: to.machineId, workspaceId: to.id, rootPath: to.rootPath } }));
+    const credentials = { encryption: null, credentialProvenance: 'stored_session' as const,
+      token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` };
+    const executor = createCliActionExecutor({
+      token: credentials.token, credentials, sessionId: '', mode: 'plain', ctx: null,
+      serverId: home, serverIdentityId: home, serverHttpBaseUrl: 'https://restricted-copy.test',
+      externalActionMachineRequestPrivateKey: receiver.secretKey,
+      externalActionMachineInstallationId: receivingInstallation.installationId,
+      pluginActionExecutionOwner: 'current_process',
+      machineActionDirectTargetTransport: { machineId: target.machineId, openProject: projectsOpen,
+        invoke: async () => { throw new Error('Expected the installed Project Open owner'); } },
+      actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1, actions: {
+        'projects.open': { approvalRequiredSurfaces: ['ui'] },
+      } }) },
+    });
+    const result = await executeExternalAction({
+      actionId: binding.actionId, envelope,
+      principal: { accountId: binding.accountId, authentication: binding.authentication, authority },
+      currentMachineId: target.machineId, currentInstallationId: receivingInstallation.installationId,
+      currentAccountId: 'owner', currentServerId: home,
+      machineAdmission: { machineId: target.machineId, installationId: receivingInstallation.installationId,
+        actorAccountId: binding.accountId, custodianAccountId: 'owner', role: 'use', encryptionMode: mode },
+      executionAuthorization: authorization, receivingCustody: testAccountActionCustody,
+      externalActionMachineRequestPrivateKey: receiver.secretKey, verifyExecutionAuthorization: async () => true,
+      executor, resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+    });
+    const execution = result.kind !== 'response' ? null : envelope.v === 2
+      ? openExternalActionResponseV2({ envelope: result.response, binding, material, request: envelope })
+      : result.response.v === 1 ? result.response.execution : null;
+    if (authority === 'present_user') {
+      expect(execution).toMatchObject({ ok: true, result: { kind: 'opened', directory: to.rootPath } });
+      expect(projectsOpen).toHaveBeenCalledOnce();
+    } else {
+      expect(execution).toMatchObject({ ok: false });
+      expect(projectsOpen).not.toHaveBeenCalled();
+    }
+  });
+
   it.each(['committed', 'missing', 'rotated', 'current'] as const)('uses the managed start birth observation without running the original Action again (%s)', async birth => {
     const actionId = 'session.spawn_new';
     const target = { kind: 'machine', machineId: 'managed-guest' } as const;
@@ -3966,7 +4051,7 @@ describe('executeExternalAction', () => {
       .toMatchObject({ ok: false, errorCode: 'target_not_local' });
   });
 
-  it.each(['controller', 'plugin', 'requester Home', 'untyped'] as const)('keeps a %s reviewed-child preparation refusal before dispatch', async kind => {
+  it.each(['controller', 'plugin', 'requester Home', 'untyped', 'syntax'] as const)('keeps a %s reviewed-child preparation refusal before dispatch', async kind => {
     const target = { kind: 'machine' as const, machineId: 'machine-1' };
     const input = { homeId: 'srv_home' };
     const failureCause = { phase: 'machines.managed.list', errorClass: 'Error',
@@ -3980,6 +4065,7 @@ describe('executeExternalAction', () => {
         if (kind === 'controller') throw new ManagedMachineControllerError('controller_unavailable', 503, undefined, failureCause);
         if (kind === 'plugin') throw new PluginError({ code: 'controller_unavailable', message: privateMessage, failureCause });
         if (kind === 'requester Home') rethrowRequesterHomeReadFailure({ response: { status: 503 } });
+        if (kind === 'syntax') throw new SyntaxError(privateMessage);
         throw Object.assign(new Error(privateMessage), { code: 'controller_unavailable' });
       },
       managedMachineAction,
@@ -3995,6 +4081,8 @@ describe('executeExternalAction', () => {
     expect(result).toMatchObject({ kind: 'response', response: { execution: {
       ok: false, effectAttempted: false,
       ...(kind === 'untyped' ? { errorCode: 'action_not_admitted' }
+        : kind === 'syntax' ? { errorCode: 'internal_error',
+          failureCause: { phase: 'machines.managed.list', errorClass: 'SyntaxError', errorCode: null } }
         : kind === 'requester Home' ? { errorCode: 'project_requester_home_unavailable',
           failureCause: { nativeErrorReason: 'server_error', httpStatus: 503 } }
         : { errorCode: 'controller_unavailable', error: 'controller_unavailable', failureCause }),

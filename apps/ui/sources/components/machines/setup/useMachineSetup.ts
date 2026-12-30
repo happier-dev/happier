@@ -303,15 +303,20 @@ export function useMachineSetup(
     [scopeKey],
   );
 
+  const reviewAttempt = React.useRef<AbortController | null>(null);
   const prepare = React.useCallback(
     async (intent: MachineSetupReviewIntent, removeItemKeys?: string[]) => {
-      const ctx = context();
-      if (!binding?.isCurrent() || !ctx || !homeId || pending) return;
+      const actionContext = context();
+      if (!binding?.isCurrent() || !actionContext || !homeId || pending === 'apply' || reviewAttempt.current) return;
+      const attempt = new AbortController();
+      reviewAttempt.current = attempt;
+      const retirement = binding.onRetire(() => attempt.abort());
+      const ctx = { ...actionContext, signal: attempt.signal };
+      const isCurrent = () => binding.isCurrent() && !attempt.signal.aborted;
       setPending('review');
       setFailure(null);
       setReview({ intent, prepared: null });
       try {
-        const isCurrent = () => binding.isCurrent();
         let prepared: MachineSetupPreparedApply | MachineSetupPreparedRemove | null;
         if (intent.kind === 'preset') {
           prepared = await prepareMachineSetupPresetApplyInput({
@@ -388,9 +393,13 @@ export function useMachineSetup(
                                   contentEncryptionMode: source.contentEncryptionMode, setupRevision: intent.setupRevision }
                                 : source)
                             : baseline.sources,
-                        ...(intent.kind === 'presetUpdate' ? { candidatePreset: {
-                          presetId: intent.presetId, presetRevision: intent.presetRevision,
-                        } } : {}),
+                        ...(intent.kind === 'presetUpdate' ? {
+                          candidatePreset: { presetId: intent.presetId, presetRevision: intent.presetRevision },
+                          ...(baseline.sources.some(source => source.kind === 'accountPresetOpaque'
+                            && source.contentEncryptionMode === 'e2ee' && source.presetId === intent.presetId
+                            && source.presetRevision < intent.presetRevision)
+                            ? { preset: { id: intent.presetId, revision: intent.presetRevision } } : {}),
+                        } : {}),
                         ...(intent.kind === 'stop' ? { current: baseline } : {}),
                         desiredRevision: baseline.desiredRevision,
                         ...(removeItemKeys?.length ? { removeItemKeys } : {}),
@@ -398,7 +407,7 @@ export function useMachineSetup(
                     ],
                   });
         }
-        if (!binding.isCurrent()) return;
+        if (!isCurrent()) return;
         if (!prepared) { setReview(null); return; }
         if (prepared.ok) setReview({ intent, prepared });
         else {
@@ -412,12 +421,16 @@ export function useMachineSetup(
           });
         }
       } catch {
-        if (binding.isCurrent()) {
+        if (isCurrent()) {
           setReview(null);
           setFailure({ code: 'managed_request_failed', during: 'review' });
         }
       } finally {
-        setPending(null);
+        retirement.dispose();
+        if (reviewAttempt.current === attempt) {
+          reviewAttempt.current = null;
+          setPending(null);
+        }
       }
     },
     [binding, context, homeId, machineId, pending, plan],
@@ -472,6 +485,11 @@ export function useMachineSetup(
   }, [approval, binding, context, opened, pending, review, reviewedSteps]);
 
   const cancelReview = React.useCallback(() => {
+    if (reviewAttempt.current) {
+      reviewAttempt.current.abort();
+      reviewAttempt.current = null;
+      setPending(null);
+    }
     setReview(null);
     setFailure((previous) => (previous?.during === 'check' ? previous : null));
   }, []);

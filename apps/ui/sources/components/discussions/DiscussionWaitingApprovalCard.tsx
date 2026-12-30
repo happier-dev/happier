@@ -11,11 +11,15 @@ import { useFailedApprovalDismissal } from '@/components/tools/shell/approvals/f
 import { ApprovalDecisionFooter } from '@/components/tools/shell/approvals/ApprovalDecisionFooter';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecision } from '@/components/approvals/ApprovalInlineDecision';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
-import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { useDiscussionSessionAgentIdProjection, useDiscussionSessionLabelProjection } from './discussionSessionLabel';
+import { DiscussionTaskReturnDraft, useDiscussionTaskReturnReview } from './DiscussionTaskReturnReview';
+import { readApprovalDecisionFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -31,6 +35,8 @@ export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaiti
   approvalId: string;
   serverId: string;
   returnHref?: string;
+  /** What the host insets this card by, so a Task's draft can start at the thread's faces. */
+  textInset?: number;
   /** Rendered when the request cannot be decided here. */
   fallback?: React.ReactElement;
 }>) {
@@ -92,16 +98,26 @@ function Card(props: Readonly<{
   request: BuiltInApproval['request'];
   serverId: string;
   returnHref?: string;
+  textInset?: number;
   fallback: React.ReactElement;
 }>) {
   const router = useRouter();
   const phone = useDeviceType() === 'phone';
   const { artifact, request } = props;
   const sessionId = request.v === 2 ? request.executionOriginV1.sessionId ?? request.createdBy.sessionId ?? '' : '';
-  const decision = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId);
+  const draftApproval = useDiscussionDraftApproval(request, props.serverId);
+  const taskReturn = useDiscussionTaskReturnReview(draftApproval, props.serverId);
+  const inline = useInlineApprovalDecision({ id: artifact.id, header: artifact.header ?? null }, request, sessionId, props.serverId,
+    undefined, taskReturn?.prepareApprove);
+  // This card shows everything a Task's result is reviewed for, so it is decided here and not on its page.
+  const decision = React.useMemo(() => taskReturn && inline.review?.admission?.status === 'available'
+    ? { ...inline, decidesHere: true } : inline, [inline, taskReturn]);
+  const reviewAgain = taskReturn?.retry;
+  React.useEffect(() => {
+    if (readApprovalDecisionFailure(inline.failure?.cause)?.errorCode === 'discussion_audience_changed') reviewAgain?.();
+  }, [inline.failure, reviewAgain]);
   const titleInput = readApprovalArtifactTitleInput(artifact, props.parsed, [sessionId]);
   const requestTitle = useApprovalRequestTitle(titleInput, props.serverId).title;
-  const draftApproval = useDiscussionDraftApproval(request, props.serverId);
   const draft = draftApproval !== null;
   // Who is waiting leads the card (lab T2-A), as the list line names them; a request that names no one keeps the
   // Action's own title with the generic line.
@@ -109,8 +125,11 @@ function Card(props: Readonly<{
     () => (sessionId ? [{ serverId: props.serverId, sessionId }] : EMPTY_WAITING_SESSION_ADDRESSES),
     [props.serverId, sessionId],
   );
+  // A Session nobody has listed or opened on this device has no name or Agent yet, so the card asks for the one it shows.
+  useSessionContentDemand(waitingSessionAddresses, { tag: 'discussion.waitingSession', hydrate: 'unsettled', contentDemand: 'list-display' });
   const waitingName = useSessionDisplayNameProjections(
     waitingSessionAddresses, useDiscussionSessionLabelProjection(true))[0]?.trim() || null;
+  const agentId = useSessionDisplayNameProjections(waitingSessionAddresses, useDiscussionSessionAgentIdProjection())[0] ?? null;
   const title = waitingName
     ? t(draft ? 'session.collaboration.discussion.home.draftWaitingNamed' : 'session.collaboration.discussion.home.approvalPendingNamed', { name: waitingName })
     : requestTitle;
@@ -120,6 +139,23 @@ function Card(props: Readonly<{
     router.push(buildApprovalHref(artifact.id, props.serverId, props.returnHref) as Href);
   }, [artifact.id, props.returnHref, props.serverId, router]);
   if (!decision.decidesHere) return props.fallback;
+  const bar = (leading?: React.ReactElement) => <ApprovalInlineDecisionBar
+    decision={decision}
+    testIDPrefix="session-discussion-waiting-approval"
+    layout={phone ? 'stacked' : 'inline'}
+    onOpenPage={openPage}
+    openPageLabel={t('approvals.review')}
+    approveLabel={draftApproval?.postLabel}
+    declineLabel={draftApproval?.declineLabel}
+    approveDisabled={taskReturn !== null && taskReturn.prepareApprove === null}
+    leading={leading}
+    notArrived={leading ? { title: t('session.collaboration.discussion.draftReview.notArrived'),
+      reason: t('session.collaboration.discussion.draftReview.stillHere'), again: t('session.collaboration.discussion.draftReview.again') } : undefined}
+  />;
+  if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"
+    testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset ?? 0}
+    agent={{ id: agentId, machineId: null, name: agentId ? resolveAgentCatalogTitle(agentId) : t('session.collaboration.discussion.viaAgent') }}
+    footer={bar} />;
   return (
     <ApprovalPromptChrome
       testID="session-discussion-waiting-approval"
@@ -131,15 +167,7 @@ function Card(props: Readonly<{
       tone="attention"
       footer={
         <View style={phone ? styles.stacked : undefined}>
-          <ApprovalInlineDecisionBar
-            decision={decision}
-            testIDPrefix="session-discussion-waiting-approval"
-            layout={phone ? 'stacked' : 'inline'}
-            onOpenPage={openPage}
-            openPageLabel={t('approvals.review')}
-            approveLabel={draftApproval?.postLabel}
-            declineLabel={draftApproval?.declineLabel}
-          />
+          {bar()}
         </View>
       }
     >

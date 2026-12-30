@@ -1,3 +1,6 @@
+import { z } from 'zod/mini';
+import { SessionSystemRecordSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecord';
+import { SessionSystemRecordStoredSchema } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -8,8 +11,10 @@ import { SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER, SESSION_SYSTEM_RECORDS_PRO
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
+import { auth } from '@/app/auth/auth';
 import { bindSessionBoardMutationRequestV1, SessionBoardAuthoredItemUpsertInputV1Schema } from '@happier-dev/protocol/sessions/board/actions';
-import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
+import { SessionSurfaceItemV1Schema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { applySessionBoardItemPlacementV1 } from '@happier-dev/protocol/sessions/board/layoutOperations';
 import { resolveTranscriptSessionBoardItemReferenceV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -65,7 +70,7 @@ describe('Session visual creator persistence', () => {
     let harness: LightSqliteHarness | undefined;
     let cliModules: Awaited<ReturnType<typeof readCliModules>>;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-visual-creator-', initAuth: false, initEncrypt: true, initFiles: true,
+        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-visual-creator-', initAuth: true, initEncrypt: true, initFiles: true,
             env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_SESSIONS_BOARD__ENABLED: '1' } });
         await expect(initializeSessionSystemRecordsProtocolV1Activation(db)).resolves.toBe(true);
         // Cold cross-workspace module preparation belongs to the suite bootstrap,
@@ -73,6 +78,69 @@ describe('Session visual creator persistence', () => {
         cliModules = await readCliModules();
     }, 300_000);
     afterAll(async () => { resetSessionSystemRecordsProtocolV1ActivationForTests(); await harness?.close(); });
+
+    it.each(['legacy', 'viewer writer'] as const)('returns the %s Board read projection on both authenticated routes', async projection => {
+        const compatibilityHeaders = projection === 'legacy' ? {} : { accept: 'application/json;happier-session-system-record-projection=viewer-writer-v1' };
+        const legacyRecord = z.strictObject({ ...SessionSystemRecordSchema.shape, content: SessionSystemRecordStoredSchema.shape.content });
+        const makeAccount = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const [owner, first, second] = await Promise.all([makeAccount(), makeAccount(), makeAccount()]);
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        for (const collaborator of [first, second]) {
+            await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+                createdByAccountId: owner.id, accountId: collaborator.id, accessLevel: 'edit' } });
+        }
+        const headers = (id: string) => ({ 'x-test-user-id': id,
+            [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE });
+        const app = createAuthenticatedTestApp();
+        registerSessionBoardRoutes(app);
+        registerSessionSystemRecordRoutes(app);
+        const write = async (id: string, expectedItemRevision: string | null, title: string) => {
+            const mutation = bindSessionBoardMutationRequestV1({ sessionId: session.id, mutation: {
+                operation: 'upsert_item', itemId: 'visual', expectedItemRevision,
+                itemContent: { t: 'plain', v: { v: 1, title, frame: 'card', destination: 'board', height: { mode: 'auto', fallback: 'regular' },
+                    source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: title } } } } },
+                ...(expectedItemRevision === null ? { placement: { expectedLayoutRevision: null, layoutContent: {
+                    t: 'plain', v: { v: 1, tabs: [{ id: 'main', title: 'Main', items: [{ itemId: 'visual', width: 'medium' }] }] },
+                } } } : {}),
+            } });
+            const response = await app.inject({ method: mutation.method, url: mutation.path, headers: headers(id), payload: mutation.body });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json().itemRevision as string;
+        };
+        const root = `/v2/sessions/${session.id}/system-records`;
+        const reads = async (writer?: string) => {
+            for (const reader of [owner.id, first.id, second.id]) {
+                for (const path of [`${root}/record?owner=host&namespace=surface&kind=item.v1&localId=visual`,
+                    `${root}?owner=host&namespace=surface&kind=item.v1`]) {
+                    const response = await app.inject({ method: 'GET', url: path, headers: { ...headers(reader), ...compatibilityHeaders } });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const body = response.json();
+                    const record = body.record ?? body.records[0];
+                    expect(record.address.localId).toBe('visual');
+                    expect(record).not.toHaveProperty('contentWriterAccountId');
+                    if (projection === 'legacy') {
+                        expect(legacyRecord.safeParse(record).success).toBe(true);
+                    } else if (reader === writer) {
+                        expect(record).toHaveProperty('contentWrittenByViewer', true);
+                    } else {
+                        expect(record).not.toHaveProperty('contentWrittenByViewer');
+                    }
+                }
+            }
+        };
+        try {
+            const start = await write(first.id, null, 'First collaborator’s content');
+            await reads(first.id);
+            const revised = await write(first.id, start, 'First collaborator’s revision');
+            await reads(first.id);
+            expect(await write(second.id, start, 'First collaborator’s revision')).toBe(revised);
+            await reads(first.id);
+            const sharedRevision = await write(second.id, revised, 'Second collaborator’s edit');
+            await reads();
+            await write(second.id, sharedRevision, 'Second collaborator’s second edit');
+            await reads();
+        } finally { await app.close(); }
+    });
 
     it('stores the installed Design Panel widget and its Session and Run bindings through the Board route', async () => {
         const account = await db.account.create({ data: { publicKey: `design-panel-${randomUUID()}`, encryptionMode: 'plain' } });
@@ -217,6 +285,110 @@ describe('Session visual creator persistence', () => {
             });
         } finally { await app.close(); }
     });
+
+    it('leaves a Board write from an approved button unattributed', async () => {
+        const [owner, editor] = await Promise.all(['owner', 'editor'].map(() =>
+            db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id,
+            createdByAccountId: owner.id, accountId: editor.id, accessLevel: 'edit' } });
+        const [ownerToken, editorToken] = await Promise.all([owner, editor].map(account =>
+            auth.createToken(account.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user' })));
+        const actionId = 'session.board.item.upsert';
+        const item = { v: 1, title: 'Result', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
+            source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Written by the owner' } } } };
+        const input = SessionBoardAuthoredItemUpsertInputV1Schema.parse({
+            sessionId: session.id, itemId: 'approved-item', expectedItemRevision: null, destination: 'transcript', item,
+        });
+        const button = bindSessionBoardMutationRequestV1({ sessionId: session.id, mutation: {
+            operation: 'upsert_item', itemId: 'owner-button', expectedItemRevision: null, itemContent: {
+                t: 'plain', v: { ...item, destination: 'transcript', source: { kind: 'declarative', document: { version: 1,
+                    root: { kind: 'action', hostAction: actionId, label: 'Publish', input } } } },
+            },
+        } });
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        const ceilings: unknown[] = [];
+        app.addHook('onRequest', async (request: FastifyRequest) => {
+            if (request.method === button.method && request.url === button.path) {
+                ceilings.push(request.headers[AUTHORITY_CEILING_HEADER_V1]);
+            }
+        });
+        registerSessionListingRoutes(app);
+        registerSessionSystemRecordRoutes(app);
+        registerSessionBoardRoutes(app);
+        registerAccountEncryptionRoutes(app);
+        artifactsRoutes(app);
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        try {
+            const published = await app.inject({ method: button.method, url: button.path, payload: button.body,
+                headers: { authorization: `Bearer ${ownerToken}` } });
+            expect(published.statusCode, published.body).toBe(200);
+            ceilings.length = 0;
+            const source = await app.inject({ method: 'GET',
+                url: `/v2/sessions/${session.id}/system-records/record?owner=host&namespace=surface&kind=item.v1&localId=owner-button`,
+                headers: { authorization: `Bearer ${editorToken}`,
+                    [SESSION_SYSTEM_RECORDS_PROTOCOL_HTTP_HEADER]: SESSION_SYSTEM_RECORDS_PROTOCOL_V1_HTTP_HEADER_VALUE } });
+            expect(source.statusCode, source.body).toBe(200);
+            const content = SessionSystemRecordStoredReadResponseSchema.parse(source.json()).record?.content;
+            const visual = SessionSurfaceItemV1Schema.parse(content?.t === 'plain' ? content.v : undefined);
+            const node = visual.source.kind === 'declarative' ? visual.source.document.root : undefined;
+            if (node?.kind !== 'action' || node.hostAction !== actionId) throw new Error('Expected the owner’s Board button');
+
+            const [{ runWithServerHttpBaseUrl }, , { createCliApprovalsArtifactStore },
+                , , { createUnavailableActionTransportDeps }] = cliModules;
+            const serverId = 'visual-home';
+            const credentials = { token: editorToken, encryption: null };
+            const [{ createSessionBoardActionAdapter, prepareSessionBoardItemForUi }, { createSessionSystemRecordRepository }] =
+                await Promise.all([
+                    importWorkspaceSource<{
+                        createSessionBoardActionAdapter: (options: unknown) => ActionExecutorDeps['sessionBoardAction'];
+                        prepareSessionBoardItemForUi: ActionExecutorDeps['sessionBoardPrepareItem'];
+                    }>('../../../../../ui/sources/sync/api/session/sessionBoardActions'),
+                    importWorkspaceSource<{ createSessionSystemRecordRepository: (options: unknown) => unknown }>(
+                        '../../../../../ui/sources/sync/domains/sessionSystemRecords/repository'),
+                ]);
+            const transport = {
+                scope: { serverId, accountId: editor.id },
+                request: (path: string, init?: RequestInit, issuance?: Readonly<{ onIssued?: () => void }>) => {
+                    const headers = new Headers(init?.headers);
+                    headers.set('authorization', `Bearer ${editorToken}`);
+                    issuance?.onIssued?.();
+                    return fetch(new URL(path, origin), { ...init, headers });
+                },
+            };
+            const boardDeps = {
+                sessionBoardAction: createSessionBoardActionAdapter({ ...transport, session: { serverId, sessionId: session.id },
+                    repository: createSessionSystemRecordRepository(transport), contentContext: { mode: 'plain' },
+                    capabilities: { readTranscript: true, editSessionRecords: true }, ownsSession: false, boardEnabled: true }),
+                sessionBoardPrepareItem: prepareSessionBoardItemForUi,
+            };
+            await runWithServerHttpBaseUrl(origin, async () => {
+                const executor = createActionExecutor({
+                    ...createUnavailableActionTransportDeps(), ...boardDeps,
+                    ...createCliApprovalsArtifactStore({ credentials, serverId }),
+                    isApprovalExecutionOriginCurrent: async ({ origin }) => origin.serverId === serverId && origin.accountId === editor.id,
+                });
+                const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+                    serverId, serverIdentityId: serverId, runtimeAccountId: editor.id, defaultSessionId: session.id } as const;
+                const actionsSettings = normalizeActionsSettingsV1({ v: 1, actions: {},
+                    callerSurfacePolicies: { foreign_session_html: { [actionId]: 'ask_first' } } });
+                const pending = await executor.execute(node.hostAction, node.input, {
+                    ...context, actionRequestId: 'board-button', callerSurface: 'foreign_session_html', agentAuthoredContent: true,
+                    actionsSettings,
+                });
+                expect(pending).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+                if (!pending.ok || !pending.result || typeof pending.result !== 'object' || !('artifactId' in pending.result)
+                    || typeof pending.result.artifactId !== 'string') throw new Error('Expected a pending Board write');
+                expect(ceilings).toEqual([]);
+                const decision = await executor.execute('approval.request.decide', { artifactId: pending.result.artifactId, decision: 'approve' },
+                    { ...context, actionRequestId: 'approve-board-button', actionsSettings });
+                expect(decision, JSON.stringify(decision)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+                const record = await db.sessionSystemRecord.findFirstOrThrow({ where: { sessionId: session.id,
+                    kind: 'item.v1', localId: input.itemId }, select: { contentWriterAccountId: true } });
+                expect({ ceilings, writer: record.contentWriterAccountId }).toEqual({ ceilings: ['account_automation'], writer: null });
+            });
+        } finally { await app.close(); }
+    }, 60_000);
 
     it('persists exact visual content without creation attribution and retains item CAS', async () => {
         const account = await db.account.create({ data: { publicKey: `creator-${randomUUID()}`, encryptionMode: 'plain' } });

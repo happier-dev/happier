@@ -75,7 +75,8 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
   const { catalog } = props;
   const { collection, detecting, machineAgents } = useAgentCollection(catalog, '');
   const providersEnabled = useFeatureEnabled('providers');
-  const declarationMachineId = catalog.targetSelection.selectedTarget?.machineId ?? catalog.projectionScope?.machineId;
+  const selectedTarget = catalog.targetSelection.selectedTarget;
+  const declarationMachineId = selectedTarget?.machineId ?? catalog.projectionScope?.machineId;
   const providerRows = React.useMemo(() => {
     if (!providersEnabled) return [];
     const context = providerDeclarationContext(declarationMachineId, catalog.declarationProjection);
@@ -105,8 +106,8 @@ export const AgentSettingsHome = React.memo(function AgentSettingsHome(
     router.push(PROVIDERS_ROUTE as never);
   }, [router]);
   const openProvider = React.useCallback((row: AgentProviderRow) => {
-    router.push(newProviderRoute(row.declaration.contributionKey) as never);
-  }, [router]);
+    router.push(newProviderRoute(row.declaration.contributionKey, { machine: selectedTarget ?? undefined }) as never);
+  }, [router, selectedTarget]);
 
   const needs = React.useMemo(
     () => collection.onMachine.filter((row) => row.trouble),

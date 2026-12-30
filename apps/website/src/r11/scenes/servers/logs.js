@@ -10,7 +10,7 @@ const LINES = [
   ['10:38:31', 'Error: connect ECONNREFUSED 172.18.0.3:5432', 'key'], ['10:38:32', 'GET /healthz 502 30001ms', 'bad'], ['10:38:33', `retry with API_KEY=${s('rye-and-company-1987')}`],
   ['10:38:40', 'retrying database connection (attempt 4)'], ['10:38:52', `session ${s('maya-at-the-counter')} kept, cart saved`], ['10:42:02', 'GET /healthz 502 30002ms', 'bad'],
 ];
-const VIEWS = ['What the server wrote', 'What the agent reads'], T = { cover: 3, found: 5.4, len: 14 };
+const VIEWS = ['What the server wrote', 'What the agent reads'], T = { cover: 0.6, found: 2.2, len: 10 };
 
 export const html = `<div class="lo" data-v="1" data-found><ol>${LINES.map(([time, text, kind = ''], i) => `<li${kind ? ` data-k="${kind}"` : ''} style="--i:${i}"><i>${time}</i><span>${text}</span></li>`).join('')}</ol>
   <div class="lo__f"><div class="lo__k" role="group" aria-label="Whose eyes">${VIEWS.map((v, i) => `<button type="button" aria-pressed="${i === 1}">${v}</button>`).join('')}</div><p>${mark('claude')}<span>The shop can’t reach its database since deploy 43. The secrets stay on the server.</span></p></div></div>`;

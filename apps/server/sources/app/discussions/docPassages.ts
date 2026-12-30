@@ -1,6 +1,6 @@
 import { DiscussionReplyTargetV1Schema, type DiscussionCanvasNodeReplyTargetV1, type DiscussionDocPassageReplyTargetV1, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { hasResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
-import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, isDesignArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { DiscussionCreateRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { readCommentedArtifactIdV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import { DiscussionMessageContentV1Schema, DiscussionMessageContentV1StoredSchema, isDiscussionArtifactEditProposalContentV1 } from '@happier-dev/protocol/discussions/content';
@@ -258,6 +258,7 @@ export function validateDiscussionDocContentSource(input: Readonly<{
     const parsed = DiscussionMessageContentV1StoredSchema.safeParse(input.content.v);
     if (!parsed.success) return false;
     const value = parsed.data;
+    if (!('kind' in value) && value.canvasBuildPicture) return input.root && input.source?.kind === 'canvas';
     if ('kind' in value && (value.kind === 'canvas_node_comment' || value.kind === 'canvas_edit_proposal')) {
         const node = value.kind === 'canvas_node_comment' ? value.node : value.proposal.target;
         return input.source?.kind === 'canvas' && node.ref.artifactId === input.source.ref.artifactId
@@ -303,8 +304,8 @@ async function readDiscussionDocSourceInTx(tx: Tx, input: Readonly<{
     if (input.requireEdit && !hasResourceAccessLevelV1(read.artifact.access, 'edit')) {
         return discussionFailure('discussion_publication_read_only');
     }
-    if (input.source.kind === 'canvas' && read.artifact.kindHint !== DESIGN_WORK_ARTIFACT_KIND_V1
-        && read.artifact.kindHint !== DESIGN_PREVIEW_ARTIFACT_KIND_V1) {
+    if (input.source.kind === 'canvas' && (!isDesignArtifactKindV1(read.artifact.kindHint)
+        || (input.requireEdit && read.artifact.kindHint === DESIGN_SYSTEM_ARTIFACT_KIND_V1))) {
         return discussionFailure('discussion_invalid_reply_target');
     }
     return discussionSuccess({ encryptionMode: read.artifact.encryptionMode });

@@ -305,8 +305,12 @@ describe('UI/testing public type contract', () => {
             .toEqualTypeOf<CanonicalDeclarativeNodeOfKind<'actionPanel'>['children'][number]['kind']>();
         expectTypeOf<PluginDeclarativeCollectionListNodeV2>()
             .branded.toEqualTypeOf<CanonicalDeclarativeNodeOfKind<'collectionList'>>();
+        type CanonicalComposerApplyEffect = NonNullable<CanonicalDeclarativeNodeOfKind<'action'>['effect']>;
+        // Check the closed operation vocabulary directly, then compare the flattened DTO's full structure.
+        expectTypeOf<PluginDeclarativeComposerApplyEffectV1['operations'][number]['kind']>()
+            .toEqualTypeOf<CanonicalComposerApplyEffect['operations'][number]['kind']>();
         expectTypeOf<PluginDeclarativeComposerApplyEffectV1>()
-            .toEqualTypeOf<NonNullable<CanonicalDeclarativeNodeOfKind<'action'>['effect']>>();
+            .branded.toEqualTypeOf<CanonicalComposerApplyEffect>();
         expectTypeOf<PluginDeclarativeControlV2>()
             .toEqualTypeOf<CanonicalDeclarativeNodeOfKind<'field'>['control']>();
         expectTypeOf<PluginDeclarativeItemNodeV2>()

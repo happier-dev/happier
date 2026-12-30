@@ -17,7 +17,7 @@ import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAcc
 import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
-export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string;
+export type MachineServiceEnvironmentHeader = Readonly<{ title: string; projectSourceId: string; manage: boolean;
   catalog?: DeploymentEnvironmentCatalogIdentity; railpack?: true }>;
 const NO_ENVIRONMENTS: DeploymentEnvironmentReadCollectionV1['items'] = Object.freeze([]);
 
@@ -167,7 +167,7 @@ export function useMachineServiceEnvironments(input: Readonly<{
   // An answered read settles loading; omission alone carries no permission decision.
   const settled = read.snapshot.status === 'ready' || read.snapshot.status === 'unavailable';
   const headers = React.useMemo(() => new Map(items.map(item => [item.environment.id, {
-    title: item.title, projectSourceId: item.environment.projectSourceId,
+    title: item.title, projectSourceId: item.environment.projectSourceId, manage: item.environment.capabilities.manage,
     ...(item.railpack ? { railpack: item.railpack } : {}),
     ...(lifetime && item.catalogTemplate ? { catalog: { pin: item.catalogTemplate, scope: lifetime.scope } } : {}),
   }])), [items, lifetime]);

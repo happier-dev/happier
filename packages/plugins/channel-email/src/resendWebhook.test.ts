@@ -93,10 +93,12 @@ describe('Resend inbound webhook', () => {
     { to: resendAddress, receivedFor: otherAddress, recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
     { to: mailbox, receivedFor: resendAddress.toUpperCase(), recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: true, admitted: true },
     { to: mailbox, receivedFor: resendAddress, recipient: resendAddress, dmarc: 'fail', currentEndpoint: true, acknowledged: false, admitted: false },
+    { to: mailbox, dmarc: null, currentEndpoint: true, acknowledged: false, admitted: false },
+    { to: mailbox, dmarc: 'pass', mismatchedReceipt: true, currentEndpoint: true, acknowledged: false, admitted: false },
     { to: mailbox, receivedFor: resendAddress, recipient: resendAddress, dmarc: 'pass', trustedMailbox: false, currentEndpoint: true, acknowledged: true, admitted: false },
     { to: mailbox, receivedFor: otherAddress, recipient: resendAddress, dmarc: 'pass', currentEndpoint: true, acknowledged: false, admitted: false },
     { to: mailbox, dmarc: 'pass', currentEndpoint: false, acknowledged: false, admitted: false },
-  ])('settles transport and Channels admission separately ($to, $receivedFor, $dmarc, $currentEndpoint, birth=$birthMessage, unsupported=$unsupported)', async ({ to, receivedFor, recipient, dmarc, trustedMailbox = true, currentEndpoint, acknowledged, admitted, birthMessage = false, unsupported }) => {
+  ])('settles transport and Channels admission separately ($to, $receivedFor, $dmarc, $currentEndpoint, mismatchedReceipt=$mismatchedReceipt, birth=$birthMessage, unsupported=$unsupported)', async ({ to, receivedFor, recipient, dmarc, mismatchedReceipt = false, trustedMailbox = true, currentEndpoint, acknowledged, admitted, birthMessage = false, unsupported }) => {
     const kit = await createPluginTestkit({ manifest: emailPlugin.manifest, module: emailPlugin });
     try {
       const sourceMessageId = unsupported === 'longId' ? `<${'a'.repeat(501)}@example.com>` : messageId;
@@ -164,9 +166,10 @@ describe('Resend inbound webhook', () => {
       });
       const request = vi.fn(async () => ({
         status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
-          object: 'email', id: emailId, from: 'alice@example.com', to: [to], message_id: sourceMessageId,
+          object: 'email', id: mismatchedReceipt ? '99999999-2222-3333-4444-555555555555' : emailId,
+          from: 'alice@example.com', to: [to], message_id: sourceMessageId,
           ...(receivedFor === undefined ? {} : { received_for: [receivedFor] }),
-          authentication: { dmarc }, headers: { 'authentication-results': 'forged; dmarc=pass' },
+          authentication: dmarc === null ? null : { dmarc }, headers: { 'authentication-results': 'forged; dmarc=pass' },
         })),
       }));
       const materialize = vi.fn(async (..._args: unknown[]) => ({ kind: 'environment', env: { HAPPIER_EMAIL_RESEND_API_KEY: 're_test' } }));
@@ -193,7 +196,12 @@ describe('Resend inbound webhook', () => {
           },
         } as unknown as PluginServices,
       } as PluginInvocationContext;
-      await expect(receive(requestPayload, context)).resolves.toEqual({ kind: 'settled', disposition: acknowledged ? 'accepted' : 'ignored' });
+      const result = await receive(requestPayload, context);
+      if (mismatchedReceipt) {
+        expect(result).toEqual({ kind: 'deadLetter', code: 'email_resend_invalid_configuration' });
+      } else {
+        expect(result).toEqual({ kind: 'settled', disposition: acknowledged ? 'accepted' : 'ignored' });
+      }
       expect(request).toHaveBeenCalledTimes(currentEndpoint ? 1 : 0);
       const obligations = [...state.rows.values()].filter(row => row.value['record-kind'] === 'ingress-obligation');
       if (currentEndpoint) expect(request).toHaveBeenCalledWith(expect.objectContaining({

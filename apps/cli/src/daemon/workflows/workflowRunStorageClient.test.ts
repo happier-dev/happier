@@ -4,10 +4,10 @@ import { encodeBase64 } from '@happier-dev/protocol';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1, PluginInstallationManifestPublisherHeaderV1Schema } from '@happier-dev/protocol/plugins/installations/manifests';
 import * as currentMachineInstallation from '@/daemon/identity/currentMachineInstallation';
 
-const { post } = vi.hoisted(() => ({ post: vi.fn() }));
+const { get, post } = vi.hoisted(() => ({ get: vi.fn(), post: vi.fn() }));
 vi.mock('axios', async importOriginal => {
   const { default: axios } = await importOriginal<typeof import('axios')>();
-  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } }, post } };
+  return { default: { defaults: {}, getUri: axios.getUri.bind(axios), isAxiosError: axios.isAxiosError, interceptors: { request: { use: vi.fn() } }, get, post } };
 });
 
 import type { CreatePluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -17,7 +17,28 @@ import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
 import { captureServerHttpBaseUrl, publishServerHttpRuntimeOrigin } from '@/api/client/serverHttpBaseUrl';
 
 describe('workflow Run storage client', () => {
-  beforeEach(() => { post.mockReset(); });
+  beforeEach(() => { get.mockReset(); post.mockReset(); });
+
+  it('only sends the film format to a Home advertising it', async () => {
+    const client = createWorkflowRunStorageClient({
+      token: 'requester', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => 'signed-publisher',
+    });
+    const target = { runId: 'test-run', invocationId: 'test-invocation' };
+    const receipt = { parentAttempt: 1, filmEnvelope: 'receipt' };
+    get.mockRejectedValueOnce({ response: { status: 404 } });
+    await expect(client.writeFilm(target, receipt)).resolves.toEqual('unsupported');
+    expect(post).not.toHaveBeenCalled();
+
+    get.mockResolvedValueOnce({ data: { workflowRunFilm: 1 } });
+    post.mockResolvedValueOnce({ data: { saved: true } });
+    await expect(client.writeFilm(target, receipt)).resolves.toEqual('saved');
+    expect(post.mock.calls[0]?.[0]).toBe('https://home.test/v3/workflow-runs/test-run/invocations/test-invocation/film');
+    expect(post.mock.calls[0]?.[2].headers).toMatchObject({
+      Authorization: 'Bearer requester',
+      [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: 'signed-publisher',
+    });
+  });
 
   it('follows an explicit live Home binding when its carrier is replaced', async () => {
     let release = publishServerHttpRuntimeOrigin('https://first-home.test', 'https');
@@ -146,6 +167,25 @@ describe('workflow Run storage client', () => {
     expect(post).toHaveBeenCalledWith('https://home.test/v3/automations/runs/workflow-storage', body, expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'Bearer token', 'x-happier-plugin-installation-manifest-publisher': 'signed-publisher' }),
     }));
+  });
+
+  it('signs pressed Run reads with the installation that holds the Run', async () => {
+    post.mockResolvedValue({ data: { observed: true } });
+    const createPublisherHeader = vi.fn(async () => 'signed-publisher');
+    const client = createWorkflowRunStorageClient({
+      token: 'full-owner-token', machineId: 'machine-1', pressedRunId: 'guest-run', serverHttpBaseUrl: 'https://home.test', createPublisherHeader,
+    });
+    for (const operation of ['get', 'run-key.census', 'invocations.list', 'invocations.recover'] as const) {
+      await expect(client.execute({ operation, runId: 'guest-run' })).resolves.toEqual({ observed: true });
+      const body = { operation, runId: 'guest-run', publisherMachineId: 'machine-1' };
+      expect(createPublisherHeader).toHaveBeenLastCalledWith({
+        method: 'POST', path: '/v3/automations/runs/workflow-storage', body,
+      });
+      expect(post.mock.lastCall?.[1]).toEqual(body);
+      expect(post.mock.lastCall?.[2].headers[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]).toBe('signed-publisher');
+    }
+    await client.execute({ operation: 'get', runId: 'own-run' });
+    expect(post.mock.lastCall?.[1]).toEqual({ operation: 'get', runId: 'own-run' });
   });
 
   it('mints fresh publisher proofs for signed observation reads after a long idle', async () => {

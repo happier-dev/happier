@@ -590,13 +590,15 @@ function renderComposedSurface(input: Readonly<{
     native?: Readonly<{ placement: PluginUiSurfacePlacementProjection; backend: PluginReactNativeLoaderBackend;
         projectContext: React.ComponentProps<typeof PluginSurfacePlacementHost>['projectContext'] }>;
     onReader: (reader: CurrentUiContextReader | null) => void;
+    withReviewModal?: boolean;
 }>): React.ReactElement {
     const focusEligible = input.focusEligible ?? true;
+    const ContextHost = input.withReviewModal ? ModalProvider : React.Fragment;
     return (
         <InjectedAuthProvider credentials={connection?.credentials ?? null}>
             <MainAppTabStateProvider>
                 <AppPaneProvider>
-                    <CurrentUiContextProvider>
+                    <ContextHost><CurrentUiContextProvider>
                         <PluginSurfaceFocusEligibilityProvider
                             active={focusEligible}
                             currentUiContextActive={focusEligible}
@@ -617,7 +619,7 @@ function renderComposedSurface(input: Readonly<{
                             ) : null}
                         </PluginSurfaceFocusEligibilityProvider>
                         <CurrentUiReaderProbe onReader={input.onReader} />
-                    </CurrentUiContextProvider>
+                    </CurrentUiContextProvider></ContextHost>
                 </AppPaneProvider>
             </MainAppTabStateProvider>
         </InjectedAuthProvider>
@@ -780,7 +782,10 @@ afterEach(async () => {
 });
 
 describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
-    it('executes the mounted release Preview through its real opaque current-context command and retires it', async () => {
+    it.each([
+        { review: false, scenario: 'updates the visible editor' },
+        { review: true, scenario: 'updates the editor after its own review covers it' },
+    ])('executes the mounted release Preview through its real opaque current-context command and $scenario', async ({ review }) => {
         const { activate: activateForgeClient, renderSurface: renderForgeSurface } = await import('../../../../../../packages/plugins/scm-github/src/ui/forge/renderForgeSurface');
         const { GITHUB_RELEASE_ACTIONS_V1, GITHUB_RELEASE_ACTION_IDS_V1, GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 } = await import('../../../../../../packages/plugins/scm-github/src/releases/contribution');
         const { GITHUB_PLUGIN_ID } = await import('../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts');
@@ -881,12 +886,12 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
             machineId: CLIENT_ACTION_ORIGIN.materializationRef.machineId, repositoryIdentity: repository });
         expect(projectContext.target?.repository).toEqual(repository);
         expect(evaluatePluginUiPolicy(releasePlacement, projectContext.policyContext)).toMatchObject({ visible: true, enabled: true });
-        const screen = await renderScreen(renderComposedSurface({ serverId, subPath: 'compose',
+        const screen = await renderScreen(renderComposedSurface({ serverId, subPath: 'compose', withReviewModal: review,
             pluginUiProjection: releaseProjection, native: { placement: releasePlacement, backend,
                 projectContext }, onReader: value => { reader = value; } }));
         const currentReader = requireReader(reader);
-        const unregister = registerCurrentUiContextActionPort(invocationSurface => createCurrentUiContextVoiceToolPort({
-            reader: currentReader, invocationSurface, readProjection: () => releaseProjection, readNavigationBinding: () => null,
+        const unregister = registerCurrentUiContextActionPort((invocationSurface, hostAction) => createCurrentUiContextVoiceToolPort({
+            reader: currentReader, invocationSurface, hostAction, readProjection: () => releaseProjection, readNavigationBinding: () => null,
         }));
         try {
             await vi.waitFor(() => expect(currentReader.readCurrentUiContext()?.commands.some(command => command.title === 'Preview'), JSON.stringify({
@@ -926,10 +931,52 @@ describe('CurrentUiContextProvider + PluginSurfaceHost composition', () => {
                 GITHUB_RELEASE_ACTION_IDS_V1.listReleases,
                 GITHUB_RELEASE_ACTION_IDS_V1.readLatestRelease,
             ]));
-            await act(async () => {
-                expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: command.id },
-                    context: { surface: 'agent' } })).toMatchObject({ ok: true, result: { value: { status: 'applied' } } });
-            });
+            if (review) {
+                const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+                const { setActionApprovalOverride } = await import('@happier-dev/protocol/actions/actionSettings');
+                const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                const context = {
+                    surface: 'cli' as const, authority: 'present_user' as const, serverId,
+                    actionsSettings: setActionApprovalOverride({ settings: { v: 1, actions: {} }, surface: 'cli',
+                        actionId: formatQualifiedPluginActionId({ pluginId: GITHUB_PLUGIN_ID, localId: GITHUB_RELEASE_MOUNTED_ACTION_ID_V1 }),
+                        approvalRequired: true }),
+                };
+                const contextAreas: string[] = [];
+                const unsubscribe = currentReader.subscribe(() => {
+                    const area = currentReader.readCurrentUiContext()?.navigation.area;
+                    if (area) contextAreas.push(area);
+                });
+                let settled: Awaited<ReturnType<typeof executeCurrentUiContextAction>> | undefined;
+                const cancellation = new AbortController();
+                let result!: ReturnType<typeof executeCurrentUiContextAction>;
+                await act(async () => {
+                    result = executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+                        input: { commandId: command.id }, context: { ...context, signal: cancellation.signal } },
+                        { context, execute: createDefaultActionExecutor().execute }).then(outcome => (settled = outcome));
+                });
+                const confirmation = 'app-shell-confirmation-confirm';
+                try {
+                    await vi.waitFor(() => {
+                        expect(settled, JSON.stringify({ settled, contextAreas })).toBeUndefined();
+                        expect(contextAreas).toContain('modal');
+                        expect(screen.findByTestId(confirmation)).not.toBeNull();
+                        expect(currentReader.readCurrentUiContext()?.commands.some(row => row.id === command.id)).toBe(false);
+                        expect(currentReader.resolveCurrentUiCommand(command.id)).toBeNull();
+                        expect(initial?.retirementSignal.aborted).toBe(false);
+                    });
+                    await screen.pressByTestIdAsync(confirmation);
+                    await expect(result).resolves.toMatchObject({ ok: true, result: { value: { status: 'applied' } } });
+                } finally {
+                    unsubscribe();
+                    cancellation.abort();
+                    await result;
+                }
+            } else {
+                await act(async () => {
+                    expect(await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke', input: { commandId: command.id },
+                        context: { surface: 'agent' } })).toMatchObject({ ok: true, result: { value: { status: 'applied' } } });
+                });
+            }
             await vi.waitFor(() => {
                 expect(currentReader.readCurrentUiContext()?.detail).toMatchObject({ mountId: mountedId, preview: true });
                 expect(screen.root.findAll(node => typeof node.type === 'string'

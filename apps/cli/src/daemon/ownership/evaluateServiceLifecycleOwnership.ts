@@ -1,4 +1,5 @@
 import type { CurrentDaemonOwner, DaemonOwnerEvaluation } from '@/daemon/ownership/evaluateCurrentDaemonOwner';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type DaemonServiceLifecycleConflict =
   | Readonly<{ kind: 'unknown-owner-conflict'; owner: CurrentDaemonOwner }>
@@ -70,7 +71,7 @@ export function renderDaemonServiceLifecycleOwnershipConflict(params: Readonly<{
       title: 'A manually started daemon currently owns this relay.',
       lines: [
         ...buildOwnerDetails(owner),
-        `Use \`happier daemon stop\` before trying to ${actionDescription}.`,
+        `Use \`${readCliToolName()} daemon stop\` before trying to ${actionDescription}.`,
       ],
     };
   }
@@ -82,7 +83,7 @@ export function renderDaemonServiceLifecycleOwnershipConflict(params: Readonly<{
     title: 'Another background service currently owns this relay.',
     lines: [
       ...buildOwnerDetails(owner),
-      `Use \`happier service stop\` or \`happier service repair\` before trying to ${actionDescription}.`,
+      `Use \`${readCliToolName()} service stop\` or \`${readCliToolName()} service repair\` before trying to ${actionDescription}.`,
     ],
   };
 }
@@ -106,7 +107,7 @@ export function renderDaemonServiceStopOwnershipNote(params: Readonly<{
       lines: [
         ...buildOwnerDetails(owner),
         'A different background service currently owns this relay.',
-        'Use `happier service stop` from the currently owning installation, or run `happier service status` to inspect the active owner.',
+        `Use \`${readCliToolName()} service stop\` from the currently owning installation, or run \`${readCliToolName()} service status\` to inspect the active owner.`,
       ],
     };
   }
@@ -117,7 +118,7 @@ export function renderDaemonServiceStopOwnershipNote(params: Readonly<{
       lines: [
         ...buildOwnerDetails(owner),
         'A manual relay runtime currently owns this relay.',
-        'Use `happier daemon stop` if you also want to stop the current relay owner.',
+        `Use \`${readCliToolName()} daemon stop\` if you also want to stop the current relay owner.`,
       ],
     };
   }
@@ -150,7 +151,7 @@ export function renderDaemonServiceRepairOwnershipNote(params: Readonly<{
       lines: [
         ...buildOwnerDetails(owner),
         'A manual relay runtime currently owns this relay.',
-        'Use `happier daemon stop` or `happier daemon restart` if you also need to switch the current relay owner.',
+        `Use \`${readCliToolName()} daemon stop\` or \`${readCliToolName()} daemon restart\` if you also need to switch the current relay owner.`,
       ],
     };
   }

@@ -33,7 +33,7 @@ import { mayHoldFavoriteModelPresentation, migrateFavoriteModelPresentationsFrom
 
 import { publishAccountSettingsPersistenceMutation } from './accountSettingsPersistenceSubscriptions';
 import { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, pendingAccountSettingsKey, migratePendingThemeProfileInputToScope } from './pendingAccountSettingsPersistence';
-export { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, readPendingAccountSettingsPersistenceMutationToken, THEME_PROFILE_MIGRATION_PENDING_KEY } from './pendingAccountSettingsPersistence';
+export { loadPendingAccountSettings, loadPendingAccountSettingsState, savePendingAccountSettings, subscribeOtherTabsPendingAccountSettings, readPendingAccountSettingsChoices, readPendingAccountSettingsPersistenceMutationToken, THEME_PROFILE_MIGRATION_PENDING_KEY } from './pendingAccountSettingsPersistence';
 export { subscribePendingAccountSettingsPersistenceMutations } from './accountSettingsPersistenceSubscriptions';
 export { subscribeAccountSettingsPersistenceMutations } from './accountSettingsPersistenceSubscriptions';
 
@@ -43,7 +43,8 @@ export { subscribeAccountSettingsPersistenceMutations } from './accountSettingsP
  * remains the authority, and a restart always begins by reading current bytes.
  */
 export function readAccountSettingsPersistenceMutationToken(scope: AccountSettingsScope): string | null {
-    return getPersistenceStorage().getString(accountSettingsKey(scope)) ?? null;
+    const record = getPersistenceStorage().getString(accountSettingsKey(scope));
+    return record ? record + (getPersistenceStorage().getString(newerAccountSettingsKey(scope)) ?? '') : null;
 }
 
 // Startup themes use the same exact-scope cache written by the active store.
@@ -66,6 +67,11 @@ export function loadActiveAccountSettingsScope(): AccountSettingsScope | null {
 
 function accountSettingsKey(scope: AccountSettingsScope): string {
     return `account-settings:v2:${accountSettingsScopeKeySuffix(scope)}`;
+}
+
+/** What changed in the accepted document since the record above, kept while this device has no room for the whole record. */
+function newerAccountSettingsKey(scope: AccountSettingsScope): string {
+    return `account-settings-newer:v1:${accountSettingsScopeKeySuffix(scope)}`;
 }
 
 
@@ -227,8 +233,21 @@ function saveAccountSettingsEnvelope(
     scope: AccountSettingsScope,
     settings: Settings,
     version: number | null,
-): void {
+    durableElsewhere = false,
+    accepted = settings,
+): boolean {
     assertNoUnsealedSettingsSecretValues(settings);
+    if (accepted !== settings) assertNoUnsealedSettingsSecretValues(accepted);
+    return persistAccountSettingsEnvelope(scope, settings, version, durableElsewhere, accepted);
+}
+
+function persistAccountSettingsEnvelope(
+    scope: AccountSettingsScope,
+    settings: Settings,
+    version: number | null,
+    durableElsewhere: boolean,
+    accepted: Settings,
+): boolean {
     const storage = getPersistenceStorage();
     const key = accountSettingsKey(scope);
     const previous = storage.getString(key);
@@ -271,32 +290,93 @@ function saveAccountSettingsEnvelope(
             ]),
         ),
     };
-    const envelope = { settings: persistedSettings, version, nativeNotificationPreviews };
+    const covered = readCoveredSettings(settings, accepted);
+    const envelope = { settings: persistedSettings, version, ...(covered.length > 0 ? { covered } : {}), nativeNotificationPreviews };
     const serialized = JSON.stringify(envelope);
-    if (previous === serialized) return;
+    if (previous === serialized) return true;
     if (previous) {
         if (!parsedPrevious) {
             try { previousEnvelope = JSON.parse(previous); } catch {
                 // A malformed prior cache must be replaced by the current complete envelope.
             }
         }
-        if (!migratedLegacyDevicePreferences && previousEnvelope !== undefined && areSnapshotProjectionsEquivalent(previousEnvelope, envelope)) return;
+        if (!migratedLegacyDevicePreferences && previousEnvelope !== undefined && areSnapshotProjectionsEquivalent(previousEnvelope, envelope)) return true;
     }
-    storage.set(key, serialized);
+    try {
+        storage.set(key, serialized);
+        storage.delete(newerAccountSettingsKey(scope));
+    } catch (cause) {
+        if (!durableElsewhere) throw new Error('Settings could not be saved on this device.', { cause });
+        if (!saveNewerAccountSettings(scope, previousEnvelope, accepted, version)) return false;
+    }
     // Exact-Home consumers also observe admission of synchronized policy, even
     // when its consumed preferences equal the unsynchronized envelope's values.
     const previousSettings = isPlainRecord(previousEnvelope) && isPlainRecord(previousEnvelope.settings)
         && (typeof previousEnvelope.version === 'number') === (version !== null)
         ? previousEnvelope.settings : undefined;
     publishAccountSettingsPersistenceMutation(scope, previousSettings, persistedSettings);
+    return true;
 }
 
-export function loadAccountSettings(scope: AccountSettingsScope): { settings: unknown; version: number | null } {
+/** What waiting changes cover in the accepted document; an entry without a value was not set there. */
+type CoveredSettings = readonly (readonly [key: string, value?: unknown])[];
+
+function readCoveredSettings(shown: Settings, accepted: Settings): CoveredSettings {
+    if (shown === accepted) return [];
+    const [shownRecord, acceptedRecord] = [shown, accepted] as unknown as readonly Record<string, unknown>[];
+    return [...new Set([...Object.keys(shownRecord!), ...Object.keys(acceptedRecord!)])]
+        .filter(key => !areAccountSettingsJsonValuesEqual(shownRecord![key], acceptedRecord![key]))
+        .map(key => acceptedRecord![key] === undefined ? [key] : [key, acceptedRecord![key]]);
+}
+
+function applyCoveredSettings(settings: Record<string, unknown>, covered: CoveredSettings): Record<string, unknown> {
+    const document = { ...settings };
+    for (const [key, ...value] of covered) {
+        if (value.length > 0) document[key] = value[0];
+        else delete document[key];
+    }
+    return document;
+}
+
+function saveNewerAccountSettings(scope: AccountSettingsScope, record: unknown, accepted: Settings, version: number | null): boolean {
+    if (!isPlainRecord(record) || !isPlainRecord(record.settings)) return false;
+    const stored = applyCoveredSettings(record.settings, (record.covered ?? []) as CoveredSettings);
+    const changes = readCoveredSettings(stored as Settings, accepted);
+    if (version === null || (typeof record.version === 'number' && record.version >= version)) return changes.length === 0;
+    // An empty newer delta supersedes any previous compact update.
+    try {
+        getPersistenceStorage().set(newerAccountSettingsKey(scope), JSON.stringify({ version, changes }));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function loadNewerAccountSettings(scope: AccountSettingsScope, version: unknown): { version: number; changes: CoveredSettings } | null {
+    const raw = getPersistenceStorage().getString(newerAccountSettingsKey(scope));
+    if (!raw) return null;
+    try {
+        const newer = JSON.parse(raw) as { version: number; changes: CoveredSettings };
+        return typeof version === 'number' && version >= newer.version ? null : newer;
+    } catch {
+        return null;
+    }
+}
+
+function loadWaitingAccountSettings(scope: AccountSettingsScope, waiting = loadPendingAccountSettings(scope)): Partial<Settings> {
+    return stripMigratedSessionOrganizationSettings(stripLocalOnlyAccountSettings(waiting) as Record<string, unknown>) as Partial<Settings>;
+}
+
+/**
+ * `accepted` reads the document the Home accepted; otherwise the settings shown, with the changes waiting on this device:
+ * another tab may have saved the record without them.
+ */
+export function loadAccountSettings(scope: AccountSettingsScope, { accepted = false } = {}): { settings: unknown; version: number | null } {
     const raw = getPersistenceStorage().getString(accountSettingsKey(scope));
     if (!raw) return { settings: {}, version: null };
-    let parsed: { settings?: unknown; version?: unknown };
+    let parsed: { settings?: unknown; version?: unknown; covered?: CoveredSettings };
     try {
-        parsed = JSON.parse(raw) as { settings?: unknown; version?: unknown };
+        parsed = JSON.parse(raw) as typeof parsed;
     } catch {
         return { settings: {}, version: null };
     }
@@ -309,6 +389,14 @@ export function loadAccountSettings(scope: AccountSettingsScope): { settings: un
         }
     } catch {
         console.warn('[machines] Retained target history could not be migrated; keeping its source.');
+    }
+    if (isPlainRecord(parsed.settings)) {
+        if (parsed.covered) parsed.settings = applyCoveredSettings(parsed.settings, parsed.covered);
+        const newer = loadNewerAccountSettings(scope, parsed.version);
+        if (newer) parsed = { settings: applyCoveredSettings(parsed.settings as Record<string, unknown>, newer.changes), version: newer.version };
+    }
+    if (!accepted && isPlainRecord(parsed.settings)) {
+        parsed.settings = { ...parsed.settings, ...loadWaitingAccountSettings(scope) };
     }
     const hydratedSettings = hydrateAccountSettingsFromLocalPersistence(parsed.settings);
     const parsedSettings = isPlainRecord(hydratedSettings)
@@ -359,6 +447,44 @@ export function readAccountSettingsForScope(
 
 export function saveAccountSettings(scope: AccountSettingsScope, settings: Settings, version: number): void {
     saveAccountSettingsEnvelope(scope, settings, version);
+}
+
+type AccountSettingsDocument = Readonly<{ settings: Settings; version: number | null }>;
+
+/**
+ * What this device shows for an Account: the newest document its Home accepted, with the changes still waiting laid over it.
+ * Every event (own save, refusal, push, another tab, local change, reload) comes through here and is computed afresh.
+ */
+export function resolveAccountSettings(scope: AccountSettingsScope, event: Readonly<{
+    /** The accepted document this App holds, for a device whose storage refused a newer one. */
+    held?: AccountSettingsDocument;
+    /** A document the Home accepted. */
+    incoming?: AccountSettingsDocument;
+    /** A change made on this device; what of it doesn't wait for the Home belongs to this device alone. */
+    local?: Partial<Settings>;
+    /** Defaults to the changes this device keeps for that Account. */
+    waiting?: Partial<Settings>;
+}>): { settings: Settings; accepted: Settings; version: number | null; tookIncoming: boolean } {
+    const { held, incoming, local = {} } = event;
+    const saved = loadAccountSettings(scope, { accepted: true });
+    const newest = held && (saved.version === null || saved.version < (held.version ?? 0))
+        ? held : { settings: settingsParse(saved.settings), version: saved.version };
+    const tookIncoming = incoming !== undefined && (incoming.version ?? 0) >= (newest.version ?? 0);
+    const { settings: document, version } = tookIncoming ? incoming : newest;
+    const waiting = loadWaitingAccountSettings(scope, event.waiting);
+    const own = Object.fromEntries(Object.entries(local).filter(([key]) => !Object.hasOwn(waiting, key)));
+    const accepted = Object.keys(own).length > 0 ? applySettings(document, own) : document;
+    const settings = Object.keys(waiting).length > 0 ? applySettings(accepted, { ...waiting, ...local }) : accepted;
+    return { settings, accepted, version, tookIncoming };
+}
+
+/**
+ * `durableElsewhere`: the edit is durable in the pending journal or the Home has accepted the snapshot.
+ * Returns false if this device could not store it then.
+ */
+export function saveResolvedAccountSettings(scope: AccountSettingsScope,
+    resolved: Readonly<{ settings: Settings; accepted: Settings; version: number | null }>, durableElsewhere: boolean): boolean {
+    return saveAccountSettingsEnvelope(scope, resolved.settings, resolved.version, durableElsewhere, resolved.accepted);
 }
 
 export async function prepareAccountSettingsScopeForActivation(
@@ -441,7 +567,7 @@ export async function prepareAccountSettingsScopeForActivation(
             savePendingAccountSettings(legacyScope, {});
         }
         if (Object.keys(legacyPendingLocalOnlySettings).length > 0) {
-            const current = loadAccountSettings(scope);
+            const current = loadAccountSettings(scope, { accepted: true });
             const currentSettings = settingsParse(current.settings);
             const currentEnvelopeExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
             const currentLocalOnlySettings = currentEnvelopeExists
@@ -479,7 +605,7 @@ export async function prepareAccountSettingsScopeForActivation(
             continue;
         }
 
-        const current = loadAccountSettings(scope);
+        const current = loadAccountSettings(scope, { accepted: true });
         const currentSettings = settingsParse(current.settings);
         const currentEnvelopeExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
         const currentLocalOnlySettings = currentEnvelopeExists
@@ -503,11 +629,7 @@ export async function prepareAccountSettingsScopeForActivation(
             savePendingAccountSettings(scope, mergedPendingSettings);
         }
 
-        const mergedSettings = applySettings(currentSettings, {
-            ...mergedLocalOnlySettings,
-            ...mergedPendingSettings,
-        });
-        saveAccountSettingsEnvelope(scope, mergedSettings, current.version);
+        saveAccountSettingsEnvelope(scope, applySettings(currentSettings, mergedLocalOnlySettings), current.version);
         storage.set(legacyCachedMigrationKey, '1');
     }
 
@@ -519,7 +641,7 @@ export async function prepareAccountSettingsScopeForActivation(
 
         const currentEnvelopeExists = typeof storage.getString(accountSettingsKey(scope)) === 'string';
         if (currentEnvelopeExists) {
-            const current = loadAccountSettings(scope);
+            const current = loadAccountSettings(scope, { accepted: true });
             const currentSettings = settingsParse(current.settings);
             const currentSettingsMigration = migrateNestedServerIds(currentSettings as Record<string, unknown>);
             if (currentSettingsMigration.changed) {

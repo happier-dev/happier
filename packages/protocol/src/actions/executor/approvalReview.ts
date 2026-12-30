@@ -6,7 +6,7 @@ import type { ActionExecutorContext } from './types.js';
 import { isPresentUserHostInvocation, isStandaloneTerminalCliInvocation, isHomeAdmittedPresentUserHostInvocation, pluginActionInvokeConfirmationMismatchV1, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { readExternalActionBindingAuthority } from '../externalActionBindingAuthority.js';
 import { isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
-import { isProjectFiniteActionIdV1 } from '../projectActionIdsV1.js';
+import { isProjectFiniteActionIdV1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from '../projectActionIdsV1.js';
 import { admitDeploymentHomeInputV1 } from './deploymentHomeAdmission.js';
 import { getActionSpec } from '../actionSpecs.js';
 import type { ApprovalRequest } from '../../approvals/approvalRequestV1.js';
@@ -27,7 +27,8 @@ export function bindPresentUserActionConfirmationV1(actionId: ActionId, input: u
   const normalizedInput = parsed.success ? parsed.data : input;
   // The executor names the Home before digests; confirmation answers that same admitted intent.
   const home = isDeploymentActionIdV1(actionId) || isProjectFiniteActionIdV1(actionId)
-    ? admitDeploymentHomeInputV1(normalizedInput, context, undefined) : null;
+    ? admitDeploymentHomeInputV1(normalizedInput, context, undefined,
+      actionId === TEST_INBOX_CODE_READ_ACTION_ID_V1 ? 'projectService' : 'workspace') : null;
   const admittedInput = home && 'input' in home ? home.input : normalizedInput;
   const reviewed = reviewedDeploymentInput === undefined ? undefined : StrictJsonValueSchema.safeParse(reviewedDeploymentInput).data;
   return { ...context, authority: 'present_user', actionCaller: { kind: 'host' }, presentUserConfirmation: {
@@ -95,6 +96,12 @@ function confirmationMismatch(actionId: ActionId, input: unknown, context: Actio
     || !sameStrictJsonValue(confirmation.target ?? null, context.externalActionTarget ?? null)) return { field: 'binding' };
   return confirmation.inputDigest === (inputDigest ?? computeActionInputApprovalDigestV1(actionId, input, context.sessionTargetsV1))
     ? null : { field: 'fingerprint_source' };
+}
+
+/** Match a completed confirmation before disclosing its selected data. The executor consumes it. */
+export function hasMatchingPresentUserActionConfirmationV1(actionId: ActionId, input: unknown,
+  context: ActionExecutorContext): boolean {
+  return confirmationMismatch(actionId, input, context) === null;
 }
 
 /** Consume the host's completed confirmation for this exact normalized invocation. */

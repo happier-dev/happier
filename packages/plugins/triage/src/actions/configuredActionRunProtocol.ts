@@ -7,7 +7,7 @@ import { TriageEntryRefV1Schema, TriageSourceInstanceIdV1Schema, TriageSessionHa
 import { ScmComparisonSourceProtocolSchema } from '@happier-dev/plugin-sdk/scm';
 import { TRIAGE_SESSION_HANDOFF_ACTION_REF_V1 } from '@happier-dev/triage-sources/runtime';
 import { TriageActionIdV1Schema, TriageActionRecordV1Schema } from '../settings/actions.js';
-import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TriageStartEntrySessionSettledDraftV1Schema, TriagePullRequestReviewChoiceV1Schema, TriageStartPullRequestReviewResultV1Schema, TriagePullRequestReviewInstructionsV1Schema, TriageStartEntrySessionDestinationV1Schema, TriageStartEntrySessionDeliveryV1Schema, TriageStartEntrySessionResumeV1Schema } from './entrySessionProtocol.js';
+import { TriageStartEntrySessionInputV1Schema, TriageStartEntrySessionResultV1Schema, TriageStartEntrySessionSettledDraftV1Schema, TriagePullRequestReviewChoiceV1Schema, TriageStartPullRequestReviewResultV1Schema, TriagePullRequestReviewInstructionsV1Schema, TriageStartEntrySessionDestinationV1Schema, TriageStartEntrySessionDeliveryV1Schema, TriageStartEntrySessionResumeV1Schema, TriageEntrySessionTakeV1Schema } from './entrySessionProtocol.js';
 import { TriageEntrySessionLinkDisplayV1Schema } from './sessionLinksProtocol.js';
 import { TriageNewSessionFailureV1Schema } from '../ui/header/newSessionSeedCommand.js';
 import { TriageWorkspaceModeV1Schema } from '../sessions/entrySessionWorkspace.js';
@@ -68,6 +68,7 @@ const handoffStartInputMembers = {
     workspaceMode: TriageWorkspaceModeV1Schema,
     entryRef: TriageEntryRefV1Schema.optional(), display: TriageEntrySessionLinkDisplayV1Schema.optional(),
     destination: TriageStartEntrySessionDestinationV1Schema, delivery: TriageStartEntrySessionDeliveryV1Schema,
+    take: TriageEntrySessionTakeV1Schema.optional(),
 };
 type HandoffStartInputSchema = ReturnType<typeof defineProtocolObject<typeof handoffStartInputMembers, { readonly policy: 'closed' }>>;
 export interface TriageHandoffStartAuthoredInputV1 extends ProtocolSchemaInput<HandoffStartInputSchema> {}
@@ -120,12 +121,18 @@ const sendPresentation = defineProtocolObject({
     sessionTitle: text,
 }, { policy: 'closed' });
 
+const taskTake = defineProtocolObject({
+    take: TriageEntrySessionTakeV1Schema,
+    delivery: TriageStartEntrySessionDeliveryV1Schema,
+}, { policy: 'closed' });
+
 type ConfiguredActionInputMembers = {
     v: ReturnType<typeof defineProtocolLiteral<1>>;
     handoff: typeof TriageSessionHandoffInputV1Schema;
     recipientStopNotice: ReturnType<typeof recipientStopNotice.optional>;
     sendPresentation: ReturnType<typeof sendPresentation.optional>;
     singleIntent: ReturnType<typeof singleIntent.optional>;
+    taskTake: ReturnType<typeof taskTake.optional>;
     drafts: ReturnType<ReturnType<typeof defineProtocolArray<typeof TriageStartEntrySessionSettledDraftV1Schema>>['optional']>;
     reviewChoices: ReturnType<typeof TriagePullRequestReviewChoiceV1Schema.optional>;
     resumeStart: ReturnType<typeof TriageConfiguredStartRecoveryV1Schema.optional>;
@@ -138,6 +145,7 @@ export const TriageRunConfiguredActionInputV1Schema: ConfiguredActionInputSchema
     recipientStopNotice: recipientStopNotice.optional(),
     sendPresentation: sendPresentation.optional(),
     singleIntent: singleIntent.optional(),
+    taskTake: taskTake.optional(),
     /** Shared destination uses one draft; per-entry destinations carry drafts in entry order. */
     drafts: defineProtocolArray(TriageStartEntrySessionSettledDraftV1Schema).optional(),
     /** Explicit engines and optional canonical launch selection for formal Review. */

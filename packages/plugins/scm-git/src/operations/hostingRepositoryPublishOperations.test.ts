@@ -447,7 +447,7 @@ describe('git hosting repository publish operation', { timeout: 20_000 }, () => 
                 const body = url.endsWith('/user/orgs') ? []
                     : url.endsWith('/user') ? { login: 'happier-dev' }
                     : { full_name: 'happier-dev/project', html_url: 'https://github.com/happier-dev/project',
-                        clone_url: 'https://github.com/happier-dev/project.git', private: true };
+                        clone_url: 'https://github.com/happier-dev/project.git', private: true, visibility: 'private' };
                 return {
                     ok: true, status: 200, statusText: 'OK',
                     json: async () => body,

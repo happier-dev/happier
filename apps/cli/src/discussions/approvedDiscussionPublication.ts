@@ -1,3 +1,5 @@
+import { resolveApprovalRequestExecutionInput } from '@happier-dev/protocol/approvals/approvalRequestTransition';
+import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import axios from '@/api/client/credentialAxios';
 import { StoredApprovalRequestSchema, admitApprovalRequesterDecisionV1, isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -184,7 +186,13 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     const docMutation = approval.actionId === 'doc.comment.reply' || approval.actionId === 'doc.edit.propose'
       ? prepareDocDiscussionMutationV1(approval.actionId, approval.actionArgs, params.serverId) : undefined;
     let actionId: string = docMutation?.actionId ?? approval.actionId;
-    let actionInput: unknown = docMutation?.input ?? approval.actionArgs;
+    const admitted = resolveApprovalRequestExecutionInput(approval);
+    if (!admitted.ok) return null;
+    const taskReturn = isDiscussionTaskReturnApproval(approval);
+    let actionInput: unknown = docMutation?.input ?? admitted.input;
+    if (taskReturn && (params.callerAuthority !== 'present_user' || approval.decision?.narrowedInput === undefined
+      || !actionInput || typeof actionInput !== 'object' || !('reviewedAudience' in actionInput)
+      || typeof actionInput.reviewedAudience !== 'string')) return null;
     if (actionId !== 'discussion.create' && actionId !== 'discussion.post' && actionId !== 'discussion.reply'
       && actionId !== 'discussion.second_opinion.start') return null;
     // The Artifact is Account-writable data. The replay owner requires actual
@@ -236,7 +244,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       if (!sourceHome || !await isServerProfileHomeIdentity(params.serverId, sourceHome)) return null;
       const quote = await readDiscussionSecondOpinionSourceV1(root.data.source, params.executeSourceAction, sourceContext);
       const expectedCreate = prepareAnchoredDiscussionCreateV1({ source: root.data.source, title: root.data.title, quote,
-        creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
+        selectedQuote: root.data.selectedQuote, creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
         participants: projectConfirmedSecondOpinionParticipantsV1(root.data) });
       if ('operation' in params.request) {
         actionId = 'discussion.create';
@@ -284,7 +292,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     if ('operation' in params.request) {
       if (actionId === 'discussion.post') {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(actionInput);
-        if (!post.success || !('anchorTask' in post.data)) return null;
+        if (!post.success || !('anchorTask' in post.data) || post.data.reviewedAudience !== undefined) return null;
         const localId = post.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' });
         actionInput = projectDiscussionTaskFirstPostV1(post.data, localId);
         actionId = 'discussion.create';
@@ -334,6 +342,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       await admitCliDiscussionForMutation({ ...params, row: summary });
       const key = await openCliDiscussionKey(params.credentials, summary);
       const body = params.request.request;
+      if (body.reviewedAudience !== input.data.reviewedAudience) return null;
       const content = DiscussionMessageContentV1Schema.parse(openSessionStoredContent({ ...crypto(key), content: body.content }));
       if ((body.docEditProposal === true) !== isDiscussionArtifactEditProposalContentV1(content)) return null;
       if (serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...messageIntent(input.data) })
@@ -356,7 +365,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
         const decidingAccountId = approval.requesterConfirmation
           ? params.requesterApprovalDecision?.actor.accountId : origin.accountId;
         if (!decidingAccountId) return null;
-        draftReview = { artifactId: params.artifactId, decidingAccountId };
+        draftReview = { artifactId: params.artifactId, decidingAccountId, ...(taskReturn ? { taskReturn: true as const } : {}) };
       }
     }
     params.signal?.throwIfAborted();

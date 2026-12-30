@@ -1,7 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { DeploymentDomainAuthoredContentV1Schema, DeploymentDomainNativeTargetV1Schema } from './deploymentDomainContentV1.js';
 import { MachineCaddyPrivateBindingV1Schema } from '../machines/setup/machineFirewallV1.js';
-import { DeploymentAppMachineBindingV1Schema } from '../machines/machinePublishedContentV1.js';
+import { DeploymentAppMachineBindingV1Schema } from './deploymentTelemetryV1.js';
 export { DeploymentDomainContentV1Schema, type DeploymentDomainContentV1 } from './deploymentDomainContentV1.js';
 export { DeploymentDomainTunnelOwnershipV1Schema, DeploymentDomainTunnelOwnershipV1ProtocolSchema,
     DeploymentDomainTunnelDispositionV1Schema, DeploymentDomainTunnelDispositionV1ProtocolSchema,

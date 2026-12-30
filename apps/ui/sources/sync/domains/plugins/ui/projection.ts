@@ -54,6 +54,11 @@ export type { PluginUiDeclaredExecution } from '../availability/bundledPluginUiA
 
 type UnknownRecord = Readonly<Record<string, unknown>>;
 
+/** Account releases can use the same contribution ID for different executable artifacts. */
+export function accountClientArtifactBundleId(bundleId: string, artifactId: string): string {
+    return `${bundleId}:${artifactId}`;
+}
+
 export { reconcilePluginUiProjectionValue } from './projectionPublication';
 
 /** Observation time remains an Availability fact, not an input to UI declarations. */
@@ -1430,7 +1435,8 @@ export function normalizePluginUiProjection(
                 resource: Object.freeze({ ...entry.resource }),
                 actions: Object.freeze(entry.actions.map((action) => Object.freeze({ ...action }))),
                 renderer: Object.freeze({ ...(asRecord(entry.renderer) ?? {}) }),
-                placement: Object.freeze({ ...entry.placement }),
+                // The host reads the section's document for the admitted plugin occurrence.
+                placement: Object.freeze({ ...entry.placement, occurrenceId: readString(entry.occurrenceId) ?? undefined }),
                 ...(runtime ? { runtime: Object.freeze({ ...runtime }) } : {}),
             });
         } else {

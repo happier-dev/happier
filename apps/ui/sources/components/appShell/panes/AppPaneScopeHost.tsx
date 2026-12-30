@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces';
 import { followSignal, PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
     createPluginSurfacePaneLaunchStore,
+    PluginDetailsActionNavigationContext,
     PluginSurfaceDestinationNavigationBindingProvider,
     stagePluginSurfacePaneLaunch,
     usePluginSurfaceDestinationNavigationBinding,
@@ -22,8 +23,10 @@ import { PluginReactNativeUnavailable } from '@/components/plugins/reactNative/P
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { RetainedPanelSurface } from '@/components/ui/panels/RetainedPanelSurface';
 import { ModalPaneBoundaryView } from '@/components/ui/panels/ModalPaneBoundary';
+import { useProjectPageBack } from '@/components/projects/detail/projectPageBack';
 import { useDeviceType } from '@/utils/platform/responsive';
-import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { useDestinationFocusSignal, useDestinationInstanceKey, useDestinationPresentationSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { readPaneScopeInstanceKey } from './paneScopeIdentity';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useAppPaneContext } from './AppPaneProvider';
 import { AppPaneContext } from './AppPaneContext';
@@ -33,7 +36,6 @@ import type { PaneMainColumnDescriptor, PaneMainColumnState } from './mainColumn
 import { AppPaneScopeControls } from './AppPaneScopeControls';
 import { RightSidebarActionsContext, type RightSidebarActions } from '@/components/appShell/rightSidebar/rightSidebarActions';
 import { RightPanePlacementReporterContext, type RightPanePresentation } from './rightPanePlacement';
-import type { ResolvedPaneLayout } from '@/components/ui/panels/paneBreakpoints';
 import { resolvePluginUiRuntimeFormFactor } from './layout/resolveMultiPaneDeviceType';
 import {
     resolveSelectedPaneDestination,
@@ -49,6 +51,7 @@ import {
     usePluginDetailsDestinationNavigationOwners,
 } from './details/surfaces/pluginDetailsDestination';
 import { useAppPaneScope } from './hooks/useAppPaneScope';
+import { useActivePaneScope } from './hooks/useActivePaneScope';
 import { useAppPaneActionRailVisible } from './hooks/useAppPaneActionRailVisible';
 import { useOptionalAppPaneScopeLayout } from './hooks/useAppPaneScopeLayout';
 import { PluginSideColumnPluginContext } from '@/components/plugins/surfaces/pluginSurfaceMachineChip';
@@ -301,16 +304,12 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     // Focus only starts and stops this scope's activation and reconciliation: followed by subscription,
     // so a tab switch does not render the pane scope.
     const screenFocus = useDestinationFocusSignal();
-    // Activation reads the current creation input; resizing or changing preferences
-    // must not activate the scope again. The reducer ignores it for retained scopes.
-
-    // The page on screen owns the active scope; a page left behind (still mounted under the one on
-    // screen) releases it, so "the current page's right sidebar" always names the page the user sees.
-    React.useEffect(() => followSignal(screenFocus, (screenFocused) => {
-        if (!screenFocused) return;
-        dispatch({ type: 'activateScope', scopeId: props.scopeId });
-        return () => dispatch({ type: 'releaseScope', scopeId: props.scopeId });
-    }), [dispatch, props.scopeId, screenFocus]);
+    const presentation = useDestinationPresentationSignal();
+    const instanceKey = useDestinationInstanceKey();
+    // A qualified scope has one owner. A shared scope still reconciles from the active page.
+    const recovery = instanceKey !== null && readPaneScopeInstanceKey(props.scopeId) === instanceKey
+        ? presentation : screenFocus;
+    useActivePaneScope(props.scopeId);
 
     const rightOpen = isSelectedPaneSlotVisible(right, 'right', props.selectedPaneTabKey);
     const bottomOpen = isSelectedPaneSlotVisible(bottom, 'bottom', props.selectedPaneTabKey);
@@ -326,23 +325,24 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     const arrangement = arrangementHonoured ? preference.arrangement : 'session';
     const destinationDetails = props.destinationDetails;
     const destinationOwnsDetails = destinationDetails !== undefined;
+    // Native phones show an opened Project resource in place of its list.
+    const projectDetailsArePage = !besidePage && Platform.OS !== 'web' && paneAdapter?.surfaceScope?.targetKind === 'project';
     const presentDetailsOverlay = detailsPaneEnabled && detailsOverlayOpen;
     const keepDetailsMounted = props.selectedPaneTabKey === undefined && (arrangement === 'editor' || presentDetailsOverlay || (destinationOwnsDetails
         ? destinationDetails !== null
         : detailsPaneEnabled ? detailsOpen : false));
     // The full-screen Terminal takes the phone page while Details keeps the open editor mounted.
     const effectiveDetailsOpen = keepDetailsMounted && (besidePage || !terminalPageActive);
-    const mainHiddenPreference = mainHidden;
-    const resolveMainHidden = React.useCallback((layout: ResolvedPaneLayout) => (
-        props.mainColumn !== undefined && mainHiddenPreference && layout.kind !== 'single'
-        && (rightOpen || effectiveDetailsOpen)
-    ), [effectiveDetailsOpen, mainHiddenPreference, props.mainColumn, rightOpen]);
-    React.useEffect(() => followSignal(screenFocus, (screenFocused) => {
-        // Route-owned details cannot be seen by the reducer. Reconcile them here with every host.
-        if (props.selectedPaneTabKey === undefined && screenFocused && mainHiddenPreference && !rightOpen && !effectiveDetailsOpen) {
-            dispatch({ type: 'setMainHidden', scopeId: props.scopeId, hidden: false });
-        }
-    }), [dispatch, effectiveDetailsOpen, mainHiddenPreference, props.scopeId, props.selectedPaneTabKey, rightOpen, screenFocus]);
+    React.useEffect(() => {
+        // The narrow layout can temporarily drop the empty editor or put Terminal in its place.
+        if (!besidePage) return;
+        return followSignal(recovery, (ownerShown) => {
+            // Route-owned details cannot be seen by the reducer.
+            if (props.selectedPaneTabKey === undefined && ownerShown && mainHidden && !rightOpen && !effectiveDetailsOpen) {
+                dispatch({ type: 'setMainHidden', scopeId: props.scopeId, hidden: false });
+            }
+        });
+    }, [besidePage, dispatch, effectiveDetailsOpen, mainHidden, props.scopeId, props.selectedPaneTabKey, recovery, rightOpen]);
     const drawerControls = React.useRef<Readonly<{ open(): void; close(): void }> | null>(null);
     const receiveDrawerControls = React.useCallback((controls: typeof drawerControls.current) => {
         drawerControls.current = controls;
@@ -471,38 +471,20 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         openPaneDestination(resolution, true)
     ), [openPaneDestination]);
     const detailsDestinationMount = React.useMemo(() => {
-        if (paneSurfaceScope?.targetKind === 'session') {
-            return {
-                sessionId: paneSurfaceScope.sessionId,
-                agentId: paneSurfaceScope.agentId,
-                machineId: paneSurfaceScope.machineId,
-                serverId: paneSurfaceScope.serverId,
-                platform: paneSurfaceScope.platform,
-                formFactor: runtimeAdmission.formFactor,
-                projectionPhase: paneSurfaceScope.projectionPhase,
-                projectionInteractionEnabled: paneSurfaceScope.projectionPhase === 'current'
-                    && paneSurfaceScope.interactionEnabled === true,
-            };
-        }
-        if (paneSurfaceScope?.targetKind === 'project') {
-            return {
-                projectId: paneSurfaceScope.projectId,
-                projectContext: paneSurfaceScope.projectContext,
-                policyContext: paneSurfaceScope.policyContext,
-                machineId: paneSurfaceScope.machineId,
-                serverId: paneSurfaceScope.serverId,
-                platform: paneSurfaceScope.platform,
-                formFactor: runtimeAdmission.formFactor,
-                projectionPhase: paneSurfaceScope.projectionPhase,
-                projectionInteractionEnabled: paneSurfaceScope.projectionPhase === 'current'
-                    && paneSurfaceScope.interactionEnabled === true,
-            };
-        }
         return {
-            machineId: null,
-            serverId: null,
-            projectionPhase: 'unavailable' as const,
-            projectionInteractionEnabled: false,
+            ...(paneSurfaceScope?.targetKind === 'session' ? {
+                sessionId: paneSurfaceScope.sessionId, agentId: paneSurfaceScope.agentId,
+            } : paneSurfaceScope?.targetKind === 'project' ? {
+                projectId: paneSurfaceScope.projectId, projectContext: paneSurfaceScope.projectContext,
+                policyContext: paneSurfaceScope.policyContext,
+            } : {}),
+            machineId: paneSurfaceScope?.machineId ?? null,
+            serverId: paneSurfaceScope?.serverId ?? null,
+            platform: paneSurfaceScope?.platform,
+            formFactor: runtimeAdmission.formFactor,
+            projectionPhase: paneSurfaceScope?.projectionPhase ?? 'unavailable' as const,
+            projectionInteractionEnabled: paneSurfaceScope?.projectionPhase === 'current'
+                && paneSurfaceScope.interactionEnabled === true,
         };
     }, [paneSurfaceScope, runtimeAdmission.formFactor]);
     const openDetailsTabWindow = React.useCallback((tab: Parameters<typeof pane.openDetailsTab>[0]) => (
@@ -530,9 +512,12 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     });
     const destinationPlacements = React.useMemo(() => {
         const placements = paneProjection ? selectPluginDestinationSurfacePlacements(paneProjection) : [];
+        if (paneSurfaceScope?.targetKind === 'app') {
+            return placements.filter(placement => placement.binding.container === 'detailsTab');
+        }
         return props.pageDestinationPlacements === undefined ? placements
             : [...placements.filter(placement => placement.binding.container !== 'appPage'), ...props.pageDestinationPlacements];
-    }, [paneProjection, props.pageDestinationPlacements]);
+    }, [paneProjection, paneSurfaceScope?.targetKind, props.pageDestinationPlacements]);
     const targetNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: paneProjection,
         placements: destinationPlacements,
@@ -544,11 +529,11 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         enclosingOpenSurface: enclosingNavigationBinding?.openSurface,
     });
     const paneNavigationBinding = paneSurfaceScope ? targetNavigationBinding : null;
-    const rightPaneOwner = React.useMemo(() => paneSurfaceScope
+    const rightPaneOwner = React.useMemo(() => paneSurfaceScope && paneSurfaceScope.targetKind !== 'app'
         ? { container: 'rightPane' as const, handler: openPaneDestination, openWindow: openPaneDestinationInWindow }
         : null,
     [openPaneDestination, openPaneDestinationInWindow, paneSurfaceScope]);
-    const bottomPaneOwner = React.useMemo(() => paneSurfaceScope
+    const bottomPaneOwner = React.useMemo(() => paneSurfaceScope && paneSurfaceScope.targetKind !== 'app'
         ? { container: 'bottomPane' as const, handler: openPaneDestination, openWindow: openPaneDestinationInWindow }
         : null,
     [openPaneDestination, openPaneDestinationInWindow, paneSurfaceScope]);
@@ -603,6 +588,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         paneSurfaceTargetId,
         paneSurfaceTargetKind,
         props.onPluginSurfaceOpenChange,
+        props.scopeId,
     ]);
     React.useEffect(() => {
         publishedOpenSurface?.publish();
@@ -743,10 +729,18 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         pane.closeDetails();
     }, [closeDestinationDetails, destinationOwnsDetails, pane.closeDetails, pane.closeDetailsOverlay, presentDetailsOverlay]);
 
+    useProjectPageBack(projectDetailsArePage && !destinationOwnsDetails && effectiveDetailsOpen && detailsPane !== null, onCloseDetails, 'details');
+
     const onCloseBottom = React.useCallback(() => {
         pane.closeBottom();
     }, [pane.closeBottom]);
 
+    const detailsActionNavigation = React.useMemo(() => (
+        detailsPaneEnabled && detailsPaneBuiltinAdapter && publishedOpenSurface
+            && (paneSurfaceTargetKind === 'app' || paneSurfaceTargetKind === 'session')
+            ? { targetKind: paneSurfaceTargetKind, openSurface: publishedOpenSurface.handler }
+            : null
+    ), [detailsPaneEnabled, detailsPaneBuiltinAdapter, paneSurfaceTargetKind, publishedOpenSurface]);
     const wrapScopeContent = props.wrapScopeContent;
     const wrapContent = React.useCallback((content: React.ReactElement) => (
         // A scope without a target of its own (the App's pages) keeps the enclosing app-target binding.
@@ -758,7 +752,6 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                     surfaceScope={paneSurfaceScope}
                     descriptor={props.mainColumn}
                     rightOpen={presentedRightOpen}
-                    detailsOpen={effectiveDetailsOpen}
                     sideAvailable={besidePage && ((rightSidebarAdapter !== null && rightSidebarAdapter.available !== false) || rightPaneBuiltinAdapter !== null)}
                     arrangementHonoured={arrangementHonoured}
                     onControlsChange={props.onMainColumnControlsChange}
@@ -766,12 +759,14 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                     setSideVisible={setSideVisible}
                     sideActions={sideActions}
                 >
-                    {wrapScopeContent ? wrapScopeContent(content) : content}
+                    <PluginDetailsActionNavigationContext.Provider value={detailsActionNavigation}>
+                        {wrapScopeContent ? wrapScopeContent(content) : content}
+                    </PluginDetailsActionNavigationContext.Provider>
                 </AppPaneScopeControls>
             </RightPanePlacementReporterContext.Provider>
             </RightSidebarActionsContext.Provider>
         </PluginSurfaceDestinationNavigationBindingProvider>
-    ), [effectiveDetailsOpen, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.arrangement, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
+    ), [arrangementHonoured, besidePage, detailsActionNavigation, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
         presentedRightOpen, rightPaneBuiltinAdapter, rightSidebarAdapter, setMainHidden, setSideVisible, wrapScopeContent]);
 
     if (props.selectedPaneTabKey !== undefined) {
@@ -800,7 +795,10 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             rightOpen={presentedRightOpen}
             rightPlacement={rightOpen ? rightPlacement : 'side'}
             detailsOpen={effectiveDetailsOpen}
-            destinationOwnsDetails={destinationOwnsDetails && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
+            destinationOwnsDetails={destinationOwnsDetails
+                ? destinationDetails?.companion !== true && destinationDetails?.overPage !== true
+                : projectDetailsArePage}
+            detailsArePage={projectDetailsArePage && destinationDetails?.companion !== true && destinationDetails?.overPage !== true}
             detailsOverPage={destinationDetails?.overPage}
             detailsCompanion={destinationDetails?.companion}
             detailsHostPluginNavigation={destinationDetails?.hostsPluginNavigation}
@@ -808,8 +806,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
             detailsOpenedFrom={destinationDetails?.companion === true ? 'main' : detailsOpenedFrom}
             bottomOpen={bottomOpen}
             arrangement={arrangement}
-            mainHidden={props.mainColumn !== undefined && mainHiddenPreference}
-            resolveMainHidden={resolveMainHidden}
+            mainHidden={props.mainColumn !== undefined && mainHidden}
             onSetMainHidden={setMainHidden}
             onMainDrawerControlsChange={receiveDrawerControls}
             onBeforeMainDrawerOpen={captureMainDrawerFocus}
@@ -885,7 +882,7 @@ export const AppPaneScopeHost = React.memo((props: AppPaneScopeHostProps) => {
         resourceNavigationRef.current = binding;
         props.onPluginSurfaceNavigationBindingChange?.(binding);
     }, [props.onPluginSurfaceNavigationBindingChange]);
-    return <PluginDetailsDestinationLaunchScope accountLifetime={surfaceScope !== undefined
+    return <PluginDetailsDestinationLaunchScope scopeId={props.scopeId} accountLifetime={surfaceScope !== undefined
         ? surfaceScope.accountLifetime ?? null
         : undefined}>
         <AppPaneScopeHostContent {...props} paneAdapter={paneAdapter}

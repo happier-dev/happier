@@ -12,6 +12,7 @@ import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, Execut
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { readAgentStartupFailureDetails, readSessionRuntimeFailureCause, sanitizeSessionRuntimeIssueV1, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { INPUT_REFUSED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
@@ -89,8 +90,8 @@ export class ExecutionRunTurnStoppedByPersonError extends Error {
   }
 }
 
-/** What a turn that ended on a refused tool failed with; the error below is made from it. */
-export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool): AgentRuntimeDiagnosticDataV1 {
+/** A refused tool can end the turn or accompany its answer. */
+export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRunRefusedTool, completed = false): AgentRuntimeDiagnosticDataV1 {
   const { name, readOnly, reasonCode } = refusedTool;
   const refusal = readOnly
     ? `This Run is read-only, so ${name} was refused`
@@ -98,10 +99,21 @@ export function createExecutionRunRefusedToolDiagnostic(refusedTool: ExecutionRu
   const reason = reasonCode ? ` (${reasonCode})` : '';
   const explanation = reasonCode === 'execution_run_interaction_unavailable' ? describeToolPermissionRefusalV1(reasonCode) : undefined;
   return {
-    code: EXECUTION_RUN_TOOL_REFUSED, severity: 'error',
-    message: `${refusal}${explanation ? `. ${explanation}` : `${reason}.`} The Agent stopped there without an answer.`,
+    code: completed ? 'execution_run_interaction_unavailable' : EXECUTION_RUN_TOOL_REFUSED,
+    severity: completed ? 'warning' : 'error',
+    message: `${refusal}${explanation ? `. ${explanation}` : `${reason}.`}${completed ? '' : ' The Agent stopped there without an answer.'}`,
     details: { refusedTool: { name, readOnly, ...(reasonCode ? { reasonCode } : {}) } },
   };
+}
+
+/** Nobody can answer this Run's request, so it ends here and names the tool when the request was for one. */
+export function createExecutionRunInteractionUnavailableError(toolName?: string): Error {
+  const code = 'execution_run_interaction_unavailable';
+  if (!toolName) return createExecutionRunCodedError(code, 'Execution-run permission interaction target is unavailable');
+  return Object.assign(
+    createExecutionRunCodedError(code, `${toolName} was refused. ${describeToolPermissionRefusalV1(code)}`),
+    { refusedTool: { name: toolName, readOnly: false, reasonCode: code } satisfies ExecutionRunRefusedTool },
+  );
 }
 
 export function readExecutionRunRefusedTool(error: unknown): ExecutionRunRefusedTool | undefined {
@@ -374,7 +386,10 @@ export function sanitizeExecutionRunError(
     safeUxDiagnostic ? { uxDiagnostic: safeUxDiagnostic, details: { ...details, uxDiagnostic: safeUxDiagnostic } } : {});
 }
 
-export function createExecutionRunProviderRefusal(error: ProviderErrorV1, message: string = error.code): Error & { code: string } {
+export function createExecutionRunProviderRefusal(
+    error: ProviderErrorV1,
+    message = error.code === 'provider_model_config_option_unsupported' ? describeProviderRefusalV1(error) : error.code,
+): Error & { code: string } {
   return Object.assign(new Error(message), { code: error.code, details: { providerError: error } });
 }
 

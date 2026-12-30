@@ -17,6 +17,7 @@ export type MachinePresetCreationDraft = Readonly<{ launch: NonNullable<ManagedM
 export type MachinePresetEditDraft = Readonly<Pick<ManagedMachinePresetContentV1, 'name' | 'setup' | 'preparation' | 'projectFiles' | 'credentialBroker' | 'hostedProviderSecretRef' | 'funding'> & {
     /** Undefined deliberately removes creation; the CRUD owner must clear both persisted fields. */
     creation?: MachinePresetCreationDraft;
+    workflowRunEndEffect?: ManagedMachinePresetV1['workflowRunEndEffect'];
 }>;
 
 export type SavedMachinePresetReference = Readonly<{ serverId: string; id: string; name: string }>;
@@ -48,7 +49,7 @@ export function machinePresetEditContinuationDraft(continuation: MachinePresetEd
 
 /** Full draft content; absence is not an update-patch instruction to retain old creation. */
 export function machinePresetEditDraftContent(draft: MachinePresetEditDraft): Pick<MachinePresetCreateDraftInput,
-    'privateContent' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'simultaneousLimit'> {
+    'workflowRunEndEffect' | 'privateContent' | 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'simultaneousLimit'> {
     const creation = draft.creation;
     return {
         privateContent: { v: 1, name: draft.name,
@@ -61,6 +62,7 @@ export function machinePresetEditDraftContent(draft: MachinePresetEditDraft): Pi
             // The permission belongs to the account a launch names, so it leaves with either one.
             ...(draft.hostedProviderSecretRef ? { hostedProviderSecretRef: draft.hostedProviderSecretRef } : {}),
             ...(draft.funding ? { funding: draft.funding } : {}) },
+        ...(draft.workflowRunEndEffect === undefined ? {} : { workflowRunEndEffect: draft.workflowRunEndEffect }),
         ...(creation ? {
             ...(creation.controllerPoolId ? { controllerPoolId: creation.controllerPoolId }
                 : creation.controller ? { controller: creation.controller } : {}),
@@ -85,7 +87,7 @@ export function machinePresetEditDraftUpdatePatch(draft: MachinePresetEditDraft)
 
 /** A preset's own choices under a new name, for Duplicate: its setup, image and creation choices, never its id or history. */
 export function machinePresetCopyDraft(preset: Readonly<Pick<ManagedMachinePresetContentV1, 'launch' | 'setup' | 'preparation' | 'projectFiles' | 'credentialBroker' | 'hostedProviderSecretRef' | 'funding'>
-    & Pick<ManagedMachinePresetV1, 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'simultaneousLimit'>>,
+    & Pick<ManagedMachinePresetV1, 'controller' | 'controllerPoolId' | 'retention' | 'wakeOnAcceptedMessage' | 'simultaneousLimit' | 'workflowRunEndEffect'>>,
     name: string): MachinePresetEditDraft {
     return { name,
         ...(preset.setup == null ? {} : { setup: preset.setup }),
@@ -94,6 +96,7 @@ export function machinePresetCopyDraft(preset: Readonly<Pick<ManagedMachinePrese
         ...(preset.credentialBroker === true ? { credentialBroker: true } : {}),
         ...(preset.hostedProviderSecretRef ? { hostedProviderSecretRef: preset.hostedProviderSecretRef } : {}),
         ...(preset.funding ? { funding: preset.funding } : {}),
+        ...(preset.workflowRunEndEffect === undefined ? {} : { workflowRunEndEffect: preset.workflowRunEndEffect }),
         ...(preset.launch ? { creation: { launch: preset.launch,
             ...(preset.controllerPoolId ? { controllerPoolId: preset.controllerPoolId }
                 : preset.controller ? { controller: preset.controller } : {}),

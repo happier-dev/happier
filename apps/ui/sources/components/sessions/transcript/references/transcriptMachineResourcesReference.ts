@@ -62,11 +62,6 @@ export function readTranscriptMachineResourcesCall(
   if (listId) {
     if (tool.state !== 'completed') return null;
     const input = readHappierActionCallInput(tool.name, tool.input);
-    const machineId =
-      isRecord(input) && typeof input.machineId === 'string'
-        ? input.machineId
-        : null;
-    if (!machineId) return null;
     for (const candidate of readHappierActionToolResultCandidates(
       tool.result,
       tool.input,
@@ -76,7 +71,7 @@ export function readTranscriptMachineResourcesCall(
         return {
           kind: 'processes',
           answer: parsed.data,
-          machineId,
+          machineId: parsed.data.machineId,
           serverId:
             isRecord(input) && typeof input.serverId === 'string'
               ? input.serverId

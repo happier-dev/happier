@@ -285,6 +285,8 @@ export interface ScmBackend {
     fileAtRevision?(input: {
         context: ScmBackendContext;
         request: ScmFileAtRevisionRequest;
+        fetchMissingCommit?: true;
+        signal?: AbortSignal;
     }): Promise<ScmFileAtRevisionResponse>;
     diffCommit(input: {
         context: ScmBackendContext;

@@ -58,6 +58,7 @@ export function registerConnectedServiceCredentialRoutesV2(
         200: z.object({ success: z.literal(true), credentialRevision: z.string() }),
         400: z.unknown(),
         413: z.object({ error: z.literal("connect_credential_invalid") }),
+        503: z.object({ error: z.literal('broker_operation_unavailable') }),
         409: z.union([
           AccountScopedWritePolicyChangedResponseSchema,
           z.object({ error: z.literal(CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch) }),
@@ -108,6 +109,9 @@ export function registerConnectedServiceCredentialRoutesV2(
     });
     if (result.status === 'account_scoped_write_policy_changed') {
       return reply.code(409).send({ error: result.status, currentness: result.currentness });
+    }
+    if (result.status === 'broker_operation_unavailable') {
+      return reply.code(503).send({ error: result.status });
     }
     if (result.status === "provider_identity_mismatch") {
       return reply.code(409).send({ error: CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch });

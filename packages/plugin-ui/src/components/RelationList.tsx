@@ -1,5 +1,5 @@
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
-import { useMemo, useState, type ReactElement } from 'react';
+import { useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 
 import { HAPPIER_COLLECTION_LIST_METRICS } from '../presentation/collection/CollectionList.js';
@@ -28,6 +28,8 @@ export type RelationListEntry = Readonly<{
   status?: TaskStatusCategory;
   /** One quiet trailing fact ("Ready to merge", "Codex"). */
   detail?: string;
+  /** Who has it (a face or an Agent's mark), at the row's end under a chapter that names the relation. */
+  who?: ReactNode;
   /** Opens the related thing. */
   onOpen?(): void;
   /**
@@ -163,6 +165,7 @@ export function RelationList(props: RelationListProps): ReactElement {
             {...(entry.designation === undefined ? {} : { designation: entry.designation })}
             {...(entry.unavailable === true ? { quiet: true, mark: <TaskStatusGlyph category="backlog" /> }
               : entry.status === undefined ? {} : { mark: <TaskStatusGlyph category={entry.status} /> })}
+            {...(entry.who == null ? {} : { who: entry.who })}
             {...(entry.onOpen === undefined || entry.unavailable === true ? {} : { onOpen: entry.onOpen })}
             {...(entry.unavailable === true || (entry.onRemove === undefined && entry.removeAction === undefined) ? {} : {
               remove: (
@@ -182,7 +185,7 @@ export function RelationList(props: RelationListProps): ReactElement {
         {props.more === undefined ? null : <RelationRow title={props.more} quiet />}
         {action === undefined ? null : (
           <View testID={props.testID === undefined ? undefined : `${props.testID}.addRow`}
-            style={{ height: HAPPIER_COLLECTION_ROW_METRICS.height.compact, justifyContent: 'center', alignItems: 'flex-start' }}>
+            style={{ minHeight: HAPPIER_COLLECTION_ROW_METRICS.height.compact, justifyContent: 'center', alignItems: 'flex-start' }}>
             {action}
           </View>
         )}
@@ -257,6 +260,7 @@ function RelationRow(props: Readonly<{
   title: string;
   designation?: string;
   mark?: ReactElement;
+  who?: ReactNode;
   quiet?: boolean;
   onOpen?(): void;
   remove?: ReactElement;
@@ -275,6 +279,7 @@ function RelationRow(props: Readonly<{
         <Text variant="body" tone={props.quiet === true ? 'secondary' : 'neutral'} value={props.title} numberOfLines={1} />
       </View>
       {props.designation === undefined ? null : <Text variant="meta" tone="secondary" value={props.designation} numberOfLines={1} />}
+      {props.who === undefined ? null : <View style={RELATION_ROW_WHO_STYLE}>{props.who}</View>}
     </>
   );
   const removeShown = props.remove !== undefined && (!precisePointer || hovered || focused);
@@ -313,5 +318,6 @@ const RELATION_ROW_LINE_STYLE = Object.freeze({ flex: 1, minWidth: 0, flexDirect
 const RELATION_ROW_MARK_STYLE = Object.freeze({ width: HAPPIER_COLLECTION_LIST_METRICS.rowGlyphBox, alignItems: 'center' as const,
   justifyContent: 'center' as const });
 const RELATION_ROW_TITLE_STYLE = Object.freeze({ flexShrink: 1, minWidth: 0 });
+const RELATION_ROW_WHO_STYLE = Object.freeze({ flexShrink: 0, marginLeft: 'auto' as const });
 const RELATION_ROW_REMOVE_STYLE = Object.freeze({ flexShrink: 0 });
 const RELATION_ROW_REMOVE_HIDDEN_STYLE = Object.freeze({ flexShrink: 0, opacity: 0 });

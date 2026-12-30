@@ -14,13 +14,13 @@ import { Text } from '@/components/ui/text/Text';
 import { getAutomationRunDetail } from '@/sync/api/automations/apiAutomations';
 import { listAutomationDefinitionRuns } from '@/sync/api/automations/apiAutomationRuns';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { canSignHostedDataViewHere } from '@/sync/domains/workflows/hostedDataViewBroker';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { mustCreateHostedDataViewAutomationAgain, newHostedDataViewAutomationDraft, renewHostedDataViewAutomation } from '@/sync/domains/workflows/hostedDataViewAutomation';
 import { captureActionAccountTransport } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
-import { formatWorkflowProblemMessage, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, hostedWorkflowNeedsNewBrokerConsent, isHostedWorkflowLoginIneligible } from '../presentation/workflowProblemPresentation';
 
 type ReadState = { kind: 'closed' | 'loading' | 'unavailable' | 'failed' }
     | { kind: 'open'; result: Extract<HostedDataViewReadResultV1, { ok: true }> };
@@ -29,7 +29,9 @@ type RenewalTarget = Readonly<{ automationId: string; artifactId: string; trigge
 
 /** A presentation affordance for the worker's typed hosted View and saved-login failures. */
 export function getHostedDataViewRenewalReason(code: string | null): string | null {
-    if (code === 'data_view_rearm_required') return t('workflows.bi.hostedResultNeedsRearm');
+    if (code === 'data_view_rearm_required' || hostedWorkflowNeedsNewBrokerConsent(code)) {
+        return t('workflows.bi.hostedResultNeedsRearm');
+    }
     if (code === 'resource_changed' || isHostedWorkflowLoginIneligible(code)) {
         return t('workflows.triggers.hosted.cloudReadableLogin');
     }
@@ -197,7 +199,7 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                     title={t('workflows.bi.hostedResultRenewed')} mode="info" showChevron={false} />
                 : createAgain ? <Item testID="hosted-data-view-result-create-again"
                     title={t('workflows.bi.hostedResultCreateAgain')} titleLines={0} mode="info" showChevron={false} />
-                : !canSignHostedDataViewHere() ? <Item testID="hosted-data-view-result-renew"
+                : readInstalledBrokerClient() === null ? <Item testID="hosted-data-view-result-renew"
                     title={t('workflows.bi.hostedResultRenew')} subtitle={t('workflows.bi.hostedBrokerSignerUnavailable')}
                     mode="info" showChevron={false} />
                 : <Item testID="hosted-data-view-result-renew"
@@ -208,6 +210,8 @@ export function HostedDataViewRunResult({ runId, accountLifetime, focused, renew
                 <>
                     <Item testID="hosted-data-view-result"
                         title={t(renewal ? 'workflows.bi.hostedPreviousResultTitle' : 'workflows.bi.hostedResultTitle')}
+                        subtitle={result.sourceRevision === undefined ? undefined
+                            : t('workflows.bi.savedQueryRevision', { revision: result.sourceRevision })}
                         mode="info" showChevron={false}
                         rightElement={currentResult && sideChat ? <SectionActionButton title={t('sideChat.new')} onPress={() => {
                             if (accountLifetime.isCurrent()) sideChat.openDraft(accountLifetime.scope, { params: {}, recordRef });

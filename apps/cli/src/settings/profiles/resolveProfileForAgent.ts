@@ -16,14 +16,6 @@ const REMOVED_LEGACY_PROFILE_ALIASES = new Map<string, string>([
   ['gemini (default)', 'gemini'],
 ]);
 
-function resolveRemovedLegacyProfileId(query: string): string | null {
-  return REMOVED_LEGACY_PROFILE_ALIASES.get(query.trim().toLocaleLowerCase()) ?? null;
-}
-
-export function isRemovedLegacyProfileId(profileId: string): boolean {
-  return resolveRemovedLegacyProfileId(profileId) !== null;
-}
-
 /** The person's own command named a preset it can't start; every command prints this text as it is. */
 class ProfileArgumentError extends Error {
   readonly code = 'invalid_arguments' as const;
@@ -83,19 +75,16 @@ export function resolveProfileForAgent(params: Readonly<{
 }>): CliAiLaunchProfile {
   const backendTarget = params.backendTarget ?? (params.agentId
     ? { kind: 'builtInAgent' as const, agentId: params.agentId } : null);
-  const assertCompatible = (profile: CliAiLaunchProfile): CliAiLaunchProfile => {
+  const assertEnabled = (profile: CliAiLaunchProfile): void => {
+    if (profile.enabled === false) {
+      throw new ProfileArgumentError(`Profile "${profile.name}" (${profile.id}) is disabled.`);
+    }
+  };
+  const assertSelectableSlim = (profile: LaunchProfileV2): LaunchProfileV2 => {
+    assertEnabled(profile);
     if (backendTarget) assertProfileCompatibleWithBackendTarget(profile, backendTarget);
     return profile;
   };
-  const queriedProfile = params.customProfiles.find((profile) => profile.id === params.query)
-    ?? params.customProfiles.find((profile) => profile.name.toLocaleLowerCase() === params.query.toLocaleLowerCase());
-  if (queriedProfile?.enabled === false) {
-    throw new ProfileArgumentError(`Profile "${queriedProfile.name}" (${queriedProfile.id}) is disabled.`);
-  }
-  const removedLegacyProfileId = resolveRemovedLegacyProfileId(params.query);
-  if (removedLegacyProfileId) {
-    throw new RemovedLegacyProfileError(removedLegacyProfileId);
-  }
   const slimProfiles = params.customProfiles.filter((profile): profile is LaunchProfileV2 => isLaunchProfileV2(profile));
   const exactSlim = slimProfiles.find((profile) => profile.id === params.query);
   const legacyProfiles = params.customProfiles.filter((profile): profile is AIBackendProfile => !isLaunchProfileV2(profile));
@@ -111,26 +100,25 @@ export function resolveProfileForAgent(params: Readonly<{
   const terminalSourceProfileId = slim?.id ?? params.query.trim();
   if (params.terminalMigratedProfileIds?.has(terminalSourceProfileId)) {
     if (!slim) throw new MigratedLegacyProfileError(params.query.trim());
-    return assertCompatible(slim);
+    return assertSelectableSlim(slim);
   }
-  if (slim && resolved.ok && !exactSlim) {
-    throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList([slim, resolved.profile])}. Use --profile <id>.`);
+  const legacyNameMatches = resolved.ok
+    ? resolved.resolvedBy === 'name' ? [resolved.profile] : []
+    : resolved.reason === 'ambiguous_name' ? resolved.candidates : [];
+  const nameMatches = [...slimNameMatches, ...legacyNameMatches];
+  if (!exactSlim && nameMatches.length > 1) {
+    throw new ProfileArgumentError(`Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(nameMatches)}. Use --profile <id>.`);
   }
-  if (slim) return assertCompatible(slim);
+  if (slim) return assertSelectableSlim(slim);
 
   if (!resolved.ok) {
-    if (resolved.reason === 'ambiguous_name') {
-      throw new ProfileArgumentError(
-        `Ambiguous profile name "${params.query}". Matches: ${formatCandidatesList(resolved.candidates)}. Use --profile <id>.`,
-      );
-    }
+    const removedLegacyProfileId = REMOVED_LEGACY_PROFILE_ALIASES.get(params.query.trim().toLocaleLowerCase());
+    if (removedLegacyProfileId) throw new RemovedLegacyProfileError(removedLegacyProfileId);
     throw new ProfileArgumentError(`Unknown profile "${params.query}". Run "happier profiles list" to see available profiles.`);
   }
 
   const profile = resolved.profile;
-  if (isRemovedLegacyProfileId(profile.id)) {
-    throw new RemovedLegacyProfileError(profile.id);
-  }
+  assertEnabled(profile);
   if (isLegacyProviderMigrationSourceProfileId(profile.id) && params.terminalMigratedProfileIds === undefined) {
     throw new ProviderProfileMigrationFactsUnavailableError(profile.id);
   }

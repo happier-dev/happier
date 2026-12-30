@@ -114,15 +114,17 @@ export async function installRemoteCliForManageHostDefault(params: Readonly<{
   knownHostsMode: 'app' | 'system';
   channel: RemoteSshTaskChannel;
   purpose?: 'personal-home';
+  emit?: Parameters<typeof createOpenSshRemoteCliTransport>[0]['emit'];
   signal?: AbortSignal;
 }>): Promise<void> {
-  const { ssh, auth, channel, knownHostsMode, purpose, signal } = params;
+  const { ssh, auth, channel, knownHostsMode, purpose, signal, emit } = params;
   const knownHosts = resolveBootstrapSshKnownHosts(ssh, knownHostsMode);
   await installRemoteCli({
     channel,
     purpose,
     signal,
     transport: createOpenSshRemoteCliTransport({
+      emit,
       ssh: buildRemoteSshConnection(ssh, auth),
       auth,
       channel,
@@ -305,7 +307,7 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
   const auth = resolveOpenSshAuth(ssh);
   return createRemoteSshPersonalHomeRelocationDestination({
     ...params,
-    runPersonalHomeCommand: async ({ args, resultContract, signal }) => await runRemotePersonalHomeCommandDefault({
+    runPersonalHomeCommand: async ({ args, resultContract, signal, timeoutMs }) => await runRemotePersonalHomeCommandDefault({
       ssh: params.ssh,
       auth: params.auth,
       knownHostsMode: params.knownHostsMode,
@@ -313,6 +315,7 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
       mode: params.mode,
       args,
       resultContract,
+      timeoutMs,
       ...(signal ? { signal } : {}),
     }),
     transferPersonalHomeArchive: async ({ direction, localPath, remotePath, signal }) => {
@@ -328,6 +331,7 @@ export function createRemoteSshPersonalHomeRelocationDestinationDefault(params: 
           localPath,
           remotePath,
           connectTimeoutSec: 10,
+          timeoutMs: null,
           ...(signal ? { signal } : {}),
         });
       } catch (error) {

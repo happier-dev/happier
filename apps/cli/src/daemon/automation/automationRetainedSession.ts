@@ -16,7 +16,7 @@ export async function resolveAutomationTemplateRetainedSession(params: Readonly<
     ...(params.signal ? { signal: params.signal } : {}) });
   params.signal?.throwIfAborted();
   if (!session || session.id !== params.sessionId) return null;
-  const encryptionMode = resolveSessionStoredContentEncryptionMode(session);
+  const encryptionMode = resolveSessionStoredContentEncryptionMode(session, false, { credentials: params.credentials });
   if (encryptionMode !== 'e2ee') return { sessionId: session.id, encryptionMode };
   // One lazy lease opens the Session key here and the template at the caller, which may run outside this Home's scope.
   const serverBaseUrl = resolveServerHttpBaseUrl();

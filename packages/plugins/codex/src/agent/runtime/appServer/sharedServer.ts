@@ -303,7 +303,7 @@ function defaultDependencies(prepareDirectory: () => ReturnType<ExecService['pre
 export function buildCodexSharedAppServerSpawnRequest(input: Readonly<{
   executable: ManagedExecutableRef;
   processEnv: CodexAppServerEnv;
-  /** The native startup admission's own overrides (`withCodexNativeStartupLock`), not Session overrides. */
+  /** Overrides resolved by native startup admission, including launch overrides for this Session. */
   startupConfigOverrides: readonly string[];
   disableUserMcpServers: boolean;
   enableRealtimeConversation: boolean;

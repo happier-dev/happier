@@ -4,8 +4,9 @@ import { act } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { setWorkflowInputs } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import type { WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowInputDefinitionSchema, type WorkflowInputDefinition } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import { WorkflowInputsEditor } from './WorkflowInputsEditor';
@@ -154,6 +155,32 @@ describe('Workflow inputs table', () => {
     expect(drafts.at(-1)?.inputs.map((input) => input.name)).toEqual(['base']);
     await screen.unmount();
   });
+});
+
+it('takes an input from the month before the start, and gives it back', async () => {
+  const drafts: WorkflowEditorDraft[] = [];
+  const initial = { ...createWorkflowEditorDraft({ draftId: 'month' }), inputs: [
+    { name: 'period', valueType: 'string' as const, required: false, default: 'May' },
+    { name: 'tone', valueType: 'string' as const, required: false, enum: ['warm', 'plain'] },
+  ] };
+  const screen = await renderScreen(<InputsHost initial={initial} onDraft={(draft) => drafts.push(draft)} />);
+  // A choice keeps its own options.
+  expect(screen.findByTestId('wf-input-1-default-from-trigger')).toBeNull();
+  await act(async () => { screen.findAllByType(DropdownMenu).find(menu => menu.props.testID === 'wf-input-0-default-from')!.props.onSelect('previousMonth'); });
+  const period = drafts.at(-1)!.inputs[0]!;
+  expect(WorkflowInputDefinitionSchema.parse(JSON.parse(JSON.stringify(period)))).toMatchObject({ name: 'period', valueType: 'json',
+    required: true, defaultFrom: { kind: 'previous_calendar_month', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } });
+  expect(screen.findByTestId('wf-input-0-default')).toBeNull();
+  expect(screen.getTextContent()).toContain('Previous month');
+
+  await act(async () => {
+    screen.root.find((node) => node.props?.testID === 'wf-input-0-required' && typeof node.props?.onValueChange === 'function')
+      .props.onValueChange(false);
+  });
+  const plain = drafts.at(-1)!.inputs[0]!;
+  expect(WorkflowInputDefinitionSchema.parse(JSON.parse(JSON.stringify(plain)))).toEqual({ name: 'period', valueType: 'json', required: false });
+  expect(textInput(screen, 'wf-input-0-default').props.value).toBe('');
+  await screen.unmount();
 });
 
 describe('More settings', () => {

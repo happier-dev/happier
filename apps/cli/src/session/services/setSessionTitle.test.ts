@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { resolveCodingPromptBehaviorV1 } from '@happier-dev/protocol/prompts/codingPromptBehaviorV1';
-import { generateBackgroundSessionTitle } from '@/agent/executionRuns/tasks/sessionTitle';
+import { generateBackgroundSessionTitle, nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
 import { logger } from '@/ui/logger';
 import { setSessionTitle } from './setSessionTitle';
 
@@ -31,6 +31,7 @@ it('writes the background title from the first prompt with default settings', as
     behavior: resolveCodingPromptBehaviorV1({}),
     requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
     userText: 'Fix the build on Linux', signal: new AbortController().signal, isCurrent: () => true,
+    isTranscriptKeptOutsideHome: () => false,
   };
   await generateBackgroundSessionTitle(input);
   expect(runTitleModel).toHaveBeenCalledWith(expect.objectContaining({
@@ -62,6 +63,7 @@ it.each([
       behavior: resolveCodingPromptBehaviorV1({}),
       requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
       userText: '\n  Fix the   build on Linux\n\nHere is the log: …', signal: new AbortController().signal, isCurrent: () => true,
+      isTranscriptKeptOutsideHome: () => false,
     });
     expect(metadata.summary).toMatchObject({ text: 'Fix the build on Linux', source: 'background_task' });
     expect(infoFile.mock.calls.filter(([message]) => message === 'Background Session title model produced no title')).toEqual([
@@ -70,6 +72,36 @@ it.each([
   } finally {
     infoFile.mockRestore();
   }
+});
+
+it.each([
+  { outcome: 'returns nothing', answer: '', title: undefined },
+  { outcome: 'gives a title', answer: 'Fix Linux build', title: 'Fix Linux build' },
+])('keeps the first message off the Home for a Session whose messages stay with the Agent when the title model $outcome', async ({ answer, title }) => {
+  runTitleModel.mockImplementationOnce(async () => answer);
+  let metadata: Record<string, unknown> = {};
+  if (title) updateSessionMetadataForTargetMock.mockImplementationOnce(async ({ updater }: {
+    updater: (metadata: Record<string, unknown>) => Record<string, unknown>;
+  }) => ({ ok: true, sessionId: 's1', version: 3, metadata: metadata = updater(metadata) }));
+  updateSessionMetadataForTargetMock.mockClear();
+
+  await generateBackgroundSessionTitle({
+    credentials: { token: 'token' } as never,
+    behavior: resolveCodingPromptBehaviorV1({}),
+    requester: {}, metadata: null, sessionId: 's1', sessionAgentTargetKey: 'agent:codex',
+    userText: 'My private first message', signal: new AbortController().signal, isCurrent: () => true,
+    isTranscriptKeptOutsideHome: () => true,
+  });
+  if (title) expect(metadata.summary).toMatchObject({ text: title });
+  else expect(updateSessionMetadataForTargetMock).not.toHaveBeenCalled();
+});
+
+it('gives a guest Session no first-message title when its messages stay with the Agent', async () => {
+  const updateMetadata = vi.fn(async () => {});
+  await nameSessionAfterFirstMessage({
+    session: { updateMetadata, isTranscriptKeptOutsideHome: () => true }, userText: 'My private first message', startedAt: 10,
+  });
+  expect(updateMetadata).not.toHaveBeenCalled();
 });
 
 describe('setSessionTitle', () => {

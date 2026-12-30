@@ -36,6 +36,26 @@ function makePullRequest(number: number) {
 }
 
 describe('usageWorkPresentation O(N) cost contracts & parity', () => {
+  it('leaves unallocated branch detail and nonselected price facts unread by the Work overview', () => {
+    let priceFactReads = 0;
+    let branchDetailReads = 0;
+    const contributions: UsageWorkContribution[] = Array.from({ length: 20 }, (_, index) => ({
+      id: `c-${index}`, sessionId: 'session', turnId: `turn-${index}`, observedAtMs: index,
+      agentId: 'claude', modelId: 'model', machineId: 'machine', projectKey: 'project', workspaceId: null,
+      source: 'runtime', tokens: baseTokens, cost: { reportedUsd: 0.1, estimatedUsd: null, currency: 'USD',
+        get pricingSource() { priceFactReads++; return 'effective_model_prices' as const; } },
+    }));
+    const graph = allocateUsageOutcomes({ contributions, evidence: [] });
+    const summary = summarizeUsageWork({ ...graph, branchAllocations: graph.branchAllocations.map(allocation => ({
+      ...allocation,
+      get evidence() { branchDetailReads++; return allocation.evidence; },
+    })) }, contributions, { metric: 'cost', costBasis: 'reported' });
+
+    expect([summary.total, summary.unallocated, summary.projects[0]?.sessions[0]?.amount]).toEqual([2, 2, 2]);
+    expect(summary.branches).toEqual([]);
+    expect({ priceFactReads, branchDetailReads }).toEqual({ priceFactReads: 0, branchDetailReads: 0 });
+  });
+
   it('avoids O(N^2) groupUsageWorkTurns spread copies and redundant breakdown folding in summarizeUsageWorkSession', () => {
     const count = 300;
     let breakdownEntryReads = 0;

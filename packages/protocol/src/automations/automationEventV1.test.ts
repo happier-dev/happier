@@ -9,6 +9,7 @@ it('admits a source-owned native completion without a separate Event trigger', (
   const { sourceInstanceId: _source, ...unbound } = occurrence;
   expect(AutomationEventAdmitInputV1Schema.safeParse(unbound).success).toBe(false);
 });
+import { connectedAccountActionFormSelectionV1JsonSchema } from '../connect/connectedAccountPurposeBindings.js';
 import { QualifiedConnectedAccountRefJsonSchema } from '../connect/qualifiedConnectedAccountPersistence.js';
 
 import {
@@ -431,6 +432,22 @@ describe('Automation event V1 contracts', () => {
       eligible: true,
       source,
     })).toMatchObject({ source: { connectedAccountPurposeBindings: source.connectedAccountPurposeBindings } });
+
+    const retainedDeclaration = (teamSharesOnly: boolean) => ({
+      v: 1,
+      eligible: true,
+      source: {
+        ...source,
+        sourceConfigSchema: {
+          ...source.sourceConfigSchema,
+          properties: { credentialRef: connectedAccountActionFormSelectionV1JsonSchema(
+            teamSharesOnly ? { teamSharesOnly: true } : undefined,
+          ) },
+        },
+      },
+    });
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse(retainedDeclaration(true)).success).toBe(true);
+    expect(PluginEventAutomationDeclarationV1Schema.safeParse(retainedDeclaration(false)).success).toBe(false);
 
     expect(PluginEventAutomationDeclarationV1Schema.safeParse({
       v: 1,

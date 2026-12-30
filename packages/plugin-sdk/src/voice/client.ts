@@ -1,6 +1,7 @@
 /** @moduleRealm client */
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import type { CapabilitySupport } from '@happier-dev/protocol/providers/capabilities/v1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { HostedVoiceDeadlineCause, HostedVoicePurpose } from '@happier-dev/protocol/voice/hostedVoice';
 import type {
@@ -28,6 +29,7 @@ export type {
 import type {
     VoiceRealtimeJsonValue,
     VoiceRealtimeToolCallV1 as VoiceRealtimeToolCall,
+    VoiceRealtimeToolDelivery,
     VoiceRealtimeToolResultV1 as VoiceRealtimeToolResult,
     VoiceTranscriptCanonicalEventV1 as VoiceTranscriptCanonicalEvent,
     VoiceTranscriptLadderMapper,
@@ -213,9 +215,12 @@ export type VoiceSdkHandleConnectionDriver = Readonly<{
                 ? TEvent
                 : never,
         ): void;
-        onRemoteClose(reason: string): void;
+        /** Pass `failure` on when wrapping a driver: with it the call ends and shows the cause, without it the host reconnects. */
+        onRemoteClose(reason: string, failure?: Error): void;
     }>): Promise<void>;
     sendControl(event: VoiceRealtimeJsonValue): Promise<void>;
+    /** Observe an inbound control after the host admits it. */
+    onReceived?(event: VoiceRealtimeJsonValue): void;
     beginOutputInterruptionCandidate?(): ReturnType<VoiceRealtimeConnection['beginOutputInterruptionCandidate']>;
     resolveOutputInterruptionCandidate?(resolution: VoiceOutputInterruptionResolution): void;
     setOutputFocusState?(state: VoiceOutputFocusState): void;
@@ -240,6 +245,10 @@ export type VoiceConnectionMediaHost = Readonly<{
             onOpen(input: Readonly<{
                 sendJson(value: VoiceRealtimeJsonValue): Promise<void>;
             }>): void | Promise<void>;
+            /** Observe an inbound control after the host admits it. */
+            onReceived?(event: VoiceRealtimeJsonValue): void;
+            /** Observe an accepted ordinary send, excluding controls sent by onOpen. */
+            onSent?(event: VoiceRealtimeJsonValue): void;
         }>;
     }>): VoiceRealtimeConnection;
     createPcmConnection(input: Readonly<{
@@ -493,6 +502,11 @@ export type VoiceProviderExecutionAuthority =
         agentSessionRealtime: PluginVoiceAgentSessionRealtimeService;
     }>;
 
+export type VoiceReplayTextTurn = Readonly<{ role: 'user' | 'assistant'; text: string }>;
+export type PrepareVoiceConversationReplay = (
+    recipient: Readonly<{ endpoint: string; account?: 'home_hosted' | 'provider_connection' }>,
+) => (accept?: (turns: readonly VoiceReplayTextTurn[], maxSeedChars: number) => boolean) => readonly VoiceReplayTextTurn[];
+
 export type RealtimeVoiceProviderProtocol = Readonly<{
     preflight?(input: Readonly<{
         controlSessionId: string;
@@ -512,17 +526,21 @@ export type RealtimeVoiceProviderProtocol = Readonly<{
         credentials: VoiceCredentialAccess<'prepare'>;
         /** Resolves a selected custom Provider connection in the current Account. Preparation owns any admitted result. */
         providerConnections?: Readonly<{
-            resolveBearer(input: Readonly<{ connectionId: string; protocol: string }>): Promise<
-                Readonly<{ kind: 'ready'; baseUrl: string; bearer: string }> | VoiceRealtimeDecline
+            resolveBearer(input: Readonly<{ connectionId: string; protocol: string; modelId?: string }>): Promise<
+                Readonly<{ kind: 'ready'; baseUrl: string; bearer: string;
+                    model?: Readonly<{ name: string; connectionName: string; imageInput?: CapabilitySupport }> }> | VoiceRealtimeDecline
             >;
         }>;
         /** Host-composed standalone policy. Attached Agent sessions own their native prompt. */
         attemptPolicy?: VoiceRealtimeAttemptPolicy;
         providerConversation: VoiceProviderConversationService | null;
         hostedConversation: VoiceHostedConversationService | null;
+        /** Bundled direct-media host only. Take the available replay at service connection startup. */
+        prepareConversationReplay?: PrepareVoiceConversationReplay;
         signal: AbortSignal;
     }>): Promise<VoiceRealtimePreparation>;
     decodeControl(event: VoiceRealtimeJsonValue): readonly VoiceRealtimeCanonicalEvent[];
+    /** With an itemId, clear_input discards that committed input when the provider supports it. */
     encodeTurnControl(
         action: VoiceTurnControlAction,
         payload?: VoiceRealtimeJsonValue,
@@ -586,7 +604,7 @@ export type RealtimeVoiceProviderRuntime = Readonly<{
         /** Notify immediately before provider-owned greeting or host-readback input opens a response. */
         onSyntheticResponseRequested?: () => void;
     }>): Promise<VoiceRealtimeConnection>;
-    encodeToolResults(results: readonly VoiceRealtimeToolResult[]): readonly VoiceRealtimeJsonValue[];
+    encodeToolResults(results: readonly VoiceRealtimeToolDelivery[]): readonly VoiceRealtimeJsonValue[];
     encodeToolContinuation(responseId: string): VoiceRealtimeJsonValue;
     beforeToolContinuation?(responseId: string, signal: AbortSignal): Promise<void>;
     /** Verbatim host text; completed means this utterance actually finished playing. */

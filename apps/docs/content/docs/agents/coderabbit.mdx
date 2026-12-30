@@ -96,8 +96,10 @@ In 0.3 development, CodeRabbit reviews the code that is checked out:
   and files you already staged.
 - **Staged changes** run when nothing else is pending. Otherwise choose
   **Pending changes**.
-- A branch, commit or pull request must be checked out, and the files it changes
-  must have no uncommitted changes. Changes to other files do not matter.
+- **Unstaged** works only if there are no staged changes.
+- For a branch, commit or pull request, the reviewed commit must be checked
+  out. Happier asks CodeRabbit to review the committed changes from the
+  selected base.
 
 When one of these does not hold, the review stops before CodeRabbit starts and
 says what to do.

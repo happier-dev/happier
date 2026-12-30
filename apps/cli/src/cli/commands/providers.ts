@@ -4,7 +4,8 @@ import { errorFrame } from '@happier-dev/cli-common/output';
 import type { CommandContext } from '@/cli/commandRegistry';
 import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { ProviderCliError } from './providers/types';
-import { hasFlag } from './providers/args';
+import { hasFlag, readFlag } from './providers/args';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { resolveProviderCliDependencies } from './providers/deps';
 
 
@@ -33,15 +34,23 @@ export async function handleProvidersCliCommand(
                 `Agent setup moved to 'happier agents ${subcommand}'; 'happier providers' now manages model providers`,
             );
         }
-        const deps = json || context.signal
-            ? await resolveDependencies({ signal: context.signal, ...(json ? { promptOutput: 'stderr' } : {}) })
-            : await resolveDependencies();
-        const { executeProvidersCommand } = await import('./providers/index');
-        const result = await executeProvidersCommand(
-            args,
-            deps,
-            context.signal ? { signal: context.signal } : {},
-        );
+        const result = await (async () => {
+            if (subcommand === 'enable' && hasSessionMcpContext() && readFlag(args.slice(1), '--machine')) {
+                const { executeProviderCliSetEnabled } = await import('./providers/index');
+                const [{ createProviderCliActionMethods }, { executeAgentShellAction }] = await Promise.all([
+                    import('./providers/actionDependencies'), import('@/session/actions/agentShellAction'),
+                ]);
+                const deps = createProviderCliActionMethods(async (actionId, input) =>
+                    await executeAgentShellAction(actionId, input, { signal: context.signal })
+                    ?? { ok: false, errorCode: 'session_unavailable', error: 'The Session is unavailable.' });
+                return executeProviderCliSetEnabled(args, subcommand, deps);
+            }
+            const deps = json || context.signal
+                ? await resolveDependencies({ signal: context.signal, ...(json ? { promptOutput: 'stderr' } : {}) })
+                : await resolveDependencies();
+            const { executeProvidersCommand } = await import('./providers/index');
+            return executeProvidersCommand(args, deps, context.signal ? { signal: context.signal } : {});
+        })();
         if (!result.ok) {
             throw new ProviderCliError(result.error.code, result.error.message, result.error.details);
         }
@@ -61,14 +70,19 @@ export async function handleProvidersCliCommand(
         const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
         if (await tryHandleApprovalRequestCreated({ envelopeKind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
             json, result: cliError.details })) return;
+        const { isSessionWithoutRequesterSignInCauseV1 } = await import('@happier-dev/protocol/auth/restrictedMachineCredentialScope');
+        const restrictedEnable = args[0] === 'enable' && isSessionWithoutRequesterSignInCauseV1(cliError.failureCause);
+        const message = restrictedEnable
+            ? (await import('@/cli/commands/session/shared/projectCliActionFailure')).PROVIDER_ENABLE_FROM_OWN_ACCOUNT_MESSAGE
+            : cliError.message;
         if (json) {
             const { describeProviderRefusalV1, readProviderRefusalV1 } = await import('@happier-dev/protocol/providers/refusalTextV1');
             const refusal = readProviderRefusalV1({ error: cliError.message, errorCode: cliError.code, details: cliError.details });
-            const message = refusal ? describeProviderRefusalV1(refusal) : cliError.message;
             await printJsonEnvelope({
                 ok: false,
                 kind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
-                error: { code: cliError.code, message, ...(cliError.details === undefined ? {} : { details: cliError.details }) },
+                error: { code: cliError.code, message: refusal ? describeProviderRefusalV1(refusal, undefined, { cliOwnComputer: true }) : message,
+                    ...(cliError.details === undefined ? {} : { details: cliError.details }) },
             }, { exitCode: 1 });
             return;
         }
@@ -83,9 +97,9 @@ export async function handleProvidersCliCommand(
         const typed = ProviderErrorV1Schema.safeParse(cliError.details);
         console.error(typed.success
             // The described sentence names the Provider, the computer and the command; the other lines are its context.
-            ? errorFrame('The provider refused the request', [describeProviderRefusalV1(typed.data),
+            ? errorFrame('The provider refused the request', [describeProviderRefusalV1(typed.data, undefined, { cliOwnComputer: true }),
                 ...presentProviderCliRefusal(typed.data).slice(2)])
-            : errorFrame(cliError.message));
+            : errorFrame(message));
         process.exitCode = 1;
     }
 }

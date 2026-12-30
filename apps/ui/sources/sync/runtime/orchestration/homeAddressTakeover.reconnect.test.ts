@@ -1,5 +1,11 @@
 import { ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
-import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { createServer, type RequestListener } from 'node:http';
+import { createServer as createHttpsServer, type ServerOptions } from 'node:https';
+import { networkInterfaces } from 'node:os';
+import { getCACertificates, setDefaultCACertificates } from 'node:tls';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { Server as SocketServer } from 'socket.io';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -19,7 +25,7 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
 const takeover = await createAddressTakeoverHarness();
 const serverRuntime = await import('@/sync/domains/server/serverRuntime');
-const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
+const { adoptHomeProfile, getServerProfileById, removeServerProfile, resetServerProfilesRuntimeForTests, setServerProfileIdentityForUrl } = await import('@/sync/domains/server/serverProfiles');
 const { createConcurrentServerSocketTransport } = await import('@/sync/runtime/orchestration/concurrentServerConnections/createConcurrentServerSocketTransport');
 const { createServerRequestForExplicitServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
 const { createServerScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
@@ -34,6 +40,7 @@ const { acquireServerReachabilitySupervisor, invalidateAllServerReachabilitySupe
 /** A machine with a real HTTP and Socket.IO server. It counts sign-ins it was sent and never keeps one. */
 async function startSocketMachine(identity: string, port: number, options: Readonly<{
     refuses?: true; renewedToken?: string; /** Instead of a Home that names itself. */ features?: 'login page' | 'names no identity';
+    host?: string; tls?: ServerOptions;
 }> = {}) {
     const { refuses = false, renewedToken } = options;
     let held: Promise<void> | null = null;
@@ -41,15 +48,21 @@ async function startSocketMachine(identity: string, port: number, options: Reado
     let pings = 0;
     let signIns = 0;
     let requests = 0;
-    const http = createServer((request, response) => {
+    const signedRequests: Array<{ method: string | undefined; path: string }> = [];
+    const rpcMethods: string[] = [];
+    const socketAddress = options.host ?? '127.0.0.1';
+    const onRequest: RequestListener = (request, response) => {
         const chunks: Buffer[] = [];
         request.on('data', (chunk: Buffer) => chunks.push(chunk));
         request.on('end', async () => {
             requests += 1;
             const signed = [request.url, ...request.rawHeaders, Buffer.concat(chunks).toString('utf8')]
                 .some((part) => part?.includes(credentials.token));
-            if (signed) signIns += 1;
             const path = new URL(request.url ?? '/', 'http://machine').pathname;
+            if (signed) {
+                signIns += 1;
+                signedRequests.push({ method: request.method, path });
+            }
             const renewed = renewedToken !== undefined && request.headers.authorization === `Bearer ${renewedToken}`;
             const renewal = renewedToken !== undefined && path === ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1;
             const refused = refuses && !renewed && !renewal && !path.startsWith('/v1/features');
@@ -69,17 +82,24 @@ async function startSocketMachine(identity: string, port: number, options: Reado
                     ? createRootLayoutFeaturesResponse({ capabilities: options.features === 'names no identity' ? {} : { serverIdentity: { serverIdentityId: identity } } })
                     : path.startsWith('/v1/account/encryption') ? createPlainAccountEncryptionCurrentnessFixture() : { ok: true }));
         });
-    });
+    };
+    const http = options.tls ? createHttpsServer(options.tls, onRequest) : createServer(onRequest);
     const sockets = new SocketServer(http, { path: '/v1/updates/', cors: { origin: '*' } });
     sockets.on('connection', (socket) => {
         if (socket.handshake.auth.token === credentials.token) signIns += 1;
+        socket.on('rpc-call', ({ method }: { method: string }, acknowledge: (result: unknown) => void) => {
+            rpcMethods.push(method);
+            acknowledge({ ok: true });
+        });
     });
-    await new Promise<void>((resolve, reject) => http.once('error', reject).listen(port, '127.0.0.1', resolve));
+    await new Promise<void>((resolve, reject) => http.once('error', reject).listen(port, socketAddress, resolve));
     let closed = false;
     const bound = http.address();
     if (!bound || typeof bound === 'string') throw new Error('Missing loopback address');
     return {
-        address: `http://127.0.0.1:${bound.port}`,
+        address: `${options.tls ? 'https' : 'http'}://${socketAddress}:${bound.port}`,
+        signedRequests: () => [...signedRequests],
+        rpcMethods: () => [...rpcMethods],
         signIns: () => signIns,
         requests: () => requests,
         /** Holds every identity answer until the returned function is called. */
@@ -119,6 +139,112 @@ describe('a focused plain-HTTP Home whose connection is lost and started again',
         apiSocket.disconnect();
         await Promise.all(machines.splice(0).map((machine) => machine.close()));
         await takeover.dispose();
+    });
+
+    it('uses the saved application address for requests and sockets after reopening', async () => {
+        const privateHost = Object.values(networkInterfaces()).flat().find(address =>
+            address?.family === 'IPv4' && !address.internal
+            && /^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)/.test(address.address))?.address;
+        if (!privateHost) throw new Error('A private IPv4 interface is required for the two-listener fixture');
+        const fixture = await createEphemeralTlsServerFixture();
+        const previousCertificates = getCACertificates();
+        try {
+            const [key, cert, ca] = await Promise.all([
+                readFile(fixture.privateKeyPath), readFile(fixture.leafCertificatePath), readFile(fixture.caCertificatePath, 'utf8'),
+            ]);
+            setDefaultCACertificates([...previousCertificates, ca]);
+            const application = await start(HOME, 0, { tls: { key, cert } });
+            const announced = await start(HOME, 0, { host: privateHost });
+            const control = await fetch(`${announced.address}/v1/features`);
+            expect(control.ok).toBe(true);
+            await control.text();
+
+            const descriptor = { v: 1 as const, homeServerIdentityId: HOME, canonicalServerUrl: announced.address,
+                revision: 1, endpoints: [{ kind: 'https' as const, url: application.address }] };
+            await adoptHomeProfile({ descriptor, source: 'qr', reachedApplicationOrigin: application.address });
+            await serverRuntime.upsertAndActivateServer({ serverUrl: 'https://other-home.example.test' });
+            await TokenStorage.setCredentialsForServerUrl(announced.address, { serverId: HOME }, credentials);
+
+            const requests = () => createServerFetchAtEndpoint({ endpointUrl: announced.address, serverId: HOME, credentials });
+            const readAndWrite = async () => {
+                const request = requests();
+                for (const [path, method] of [['/v2/session-organization', 'GET'], ['/v1/account/settings', 'POST']] as const) {
+                    const response = await request(path, { method }, { retry: 'none' });
+                    expect(response.ok).toBe(true);
+                    await response.text();
+                }
+            };
+            await readAndWrite();
+            resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            await readAndWrite();
+            expect(application.signedRequests()).toEqual([
+                { path: '/v2/session-organization', method: 'GET' }, { path: '/v1/account/settings', method: 'POST' },
+                { path: '/v2/session-organization', method: 'GET' }, { path: '/v1/account/settings', method: 'POST' },
+            ]);
+
+            const { resolveServerScopedTransport } = await import('./serverScopedRpc/resolveServerScopedTransport');
+            const connect = async () => resolveServerScopedTransport({
+                profile: getServerProfileById(HOME)!, credentials, probeReadinessOnce: true,
+            });
+            const selected = await connect();
+            const { socket, transport } = createConcurrentServerSocketTransport({ serverUrl: announced.address,
+                runtimeOrigin: selected.runtimeOrigin, carrier: selected.carrier, token: credentials.token });
+            try {
+                await transport.connect();
+                for (const method of [RPC_METHODS.DAEMON_PLUGIN_STORED_IMAGE_READ, RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE]) {
+                    await expect(socket.timeout(3_000).emitWithAck('rpc-call', { method })).resolves.toEqual({ ok: true });
+                }
+                expect(application.rpcMethods()).toEqual([RPC_METHODS.DAEMON_PLUGIN_STORED_IMAGE_READ, RPC_METHODS.DAEMON_FILESYSTEM_READ_FILE]);
+                expect(application.signIns()).toBeGreaterThan(application.signedRequests().length);
+                expect(announced.signIns()).toBe(0);
+            } finally {
+                await transport.disconnect();
+                await selected.release();
+            }
+
+            await application.close();
+            await expect(requests()('/v2/session-organization', undefined, { retry: 'none', timeoutMs: 2_000 })).rejects.toBeInstanceOf(Error);
+            await expect(requests()('/v1/account/settings', { method: 'POST' }, { retry: 'none', timeoutMs: 2_000 })).rejects.toBeInstanceOf(Error);
+            const offline = await connect();
+            expect(offline.runtimeOrigin).toBe(application.address);
+            const { transport: offlineSocket } = createConcurrentServerSocketTransport({ serverUrl: announced.address,
+                runtimeOrigin: offline.runtimeOrigin, carrier: offline.carrier, token: credentials.token });
+            try {
+                await expect(offlineSocket.connect()).rejects.toBeInstanceOf(Error);
+            } finally {
+                await offlineSocket.destroy();
+                await offline.release();
+            }
+            expect(announced.signIns()).toBe(0);
+            expect(announced.rpcMethods()).toEqual([]);
+            expect(announced.requests()).toBe(1);
+
+            await adoptHomeProfile({ descriptor, source: 'url', addressSelection: {
+                serverIdentityId: HOME, canonicalServerUrl: announced.address, enteredUrl: announced.address, useCanonical: true,
+            } });
+            resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+            await readAndWrite();
+            expect(announced.signIns()).toBeGreaterThan(0);
+
+            // Saved at HTTP before its Home described itself: typed in the first start, or by an earlier App.
+            for (const source of ['manual', 'url', 'qr'] as const) {
+                await removeServerProfile(getServerProfileById(HOME)!.id);
+                await serverRuntime.upsertAndActivateServer({ source, serverUrl: announced.address });
+                const saved = await setServerProfileIdentityForUrl(announced.address, HOME);
+                expect(saved).toMatchObject({ source, serverIdentityId: HOME });
+                expect(saved?.addressSelection).toBeUndefined();
+                await TokenStorage.setCredentialsForServerUrl(announced.address, { serverId: HOME }, credentials);
+                await adoptHomeProfile({ descriptor, source, descriptorAuthority: 'current_connection_observation' });
+                resetServerProfilesRuntimeForTests({ preserveGenerations: true });
+                await readAndWrite();
+                const opened = await connect();
+                expect(opened.runtimeOrigin).toBe(announced.address);
+                await opened.release();
+            }
+        } finally {
+            setDefaultCACertificates(previousCertificates);
+            await fixture.cleanup();
+        }
     });
 
     async function connectAtHome() {

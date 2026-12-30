@@ -2,7 +2,7 @@ import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBar
 import * as React from 'react';
 import { View } from 'react-native';
 
-import { Icon } from '@/components/ui/icons/Icon';
+import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SelectionActionBar, type SelectionActionBarAction } from '@/components/ui/selection/SelectionActionBar';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardShortcutHandlers } from '@/keyboard/runtime';
@@ -22,8 +22,11 @@ export type TranscriptSelectionToolbarAction = Readonly<{
     testID: string;
     label: string;
     accessibilityLabel?: string;
+    /** The action's own glyph, where a narrow bar shows it without its words. */
+    icon?: IconName;
     primary?: boolean;
-    onPress: (messages: ReadonlyArray<TranscriptSelectionToolbarMessage>) => void | Promise<void>;
+    /** `true` once the selection has served its purpose: the bar then closes. */
+    onPress: (messages: ReadonlyArray<TranscriptSelectionToolbarMessage>) => void | boolean | Promise<void | boolean>;
 }>;
 
 const TRANSCRIPT_SELECTION_COPY_FEEDBACK_MS = 1200;
@@ -38,9 +41,9 @@ export function TranscriptSelectionToolbar(props: Readonly<{
     formatSelection?: (messages: ReadonlyArray<TranscriptSelectionToolbarMessage>) => string | null;
     selectionUnavailableText?: string;
     /**
-     * The caller's own selection actions. At most one is `primary` (what this selection was made for,
-     * e.g. Ask an agent); it stays beside Copy, and Send to session then waits under ⋯ with the rest,
-     * so the bar keeps one primary. Without a primary every action stays inline, as on a Session.
+     * The caller's own selection actions, all beside Copy. At most one is `primary` (what this selection
+     * was made for, e.g. Make a task); Send to session then waits under ⋯, so the bar keeps one primary.
+     * Without a primary Send to session stays inline too, as on a Session.
      */
     additionalActions?: ReadonlyArray<TranscriptSelectionToolbarAction>;
     onExportSelection?: (selectedIds: ReadonlySet<string>) => void;
@@ -69,15 +72,16 @@ export function TranscriptSelectionToolbar(props: Readonly<{
         [props.selectableMessagesInOrder, state.selectedIds],
     );
     const formattedSelection = React.useMemo(() => {
-        if (selectedMessages.length === 0) return null;
+        if (selectedMessages.length === 0 || (props.formatSelection && selectedMessages.length !== state.selectedIds.size)) return null;
         return props.formatSelection
             ? props.formatSelection(selectedMessages)
             : formatSelectedMessagesForClipboard(selectedMessages, {
                 format: props.bulkCopyFormat,
                 roleLabels: props.roleLabels,
             });
-    }, [props.bulkCopyFormat, props.formatSelection, props.roleLabels, selectedMessages]);
-    const selectionUnavailable = selectedMessages.length > 0 && formattedSelection === null;
+    }, [props.bulkCopyFormat, props.formatSelection, props.roleLabels, selectedMessages, state.selectedIds.size]);
+    const selectionUnavailable = (props.formatSelection ? state.selectedIds.size : selectedMessages.length) > 0
+        && formattedSelection === null;
 
     const handleCopy = React.useCallback(async () => {
         if (formattedSelection === null || busyAction) return;
@@ -107,11 +111,11 @@ export function TranscriptSelectionToolbar(props: Readonly<{
         if (selectedMessages.length === 0 || selectionUnavailable || busyAction) return;
         setBusyAction('additional');
         try {
-            await action.onPress(selectedMessages);
+            if (await action.onPress(selectedMessages) === true) actions.exit();
         } finally {
             setBusyAction(null);
         }
-    }, [busyAction, selectedMessages, selectionUnavailable]);
+    }, [actions, busyAction, selectedMessages, selectionUnavailable]);
 
     const handleSend = React.useCallback(async () => {
         if (!props.onSendToSession || selectedMessages.length === 0 || selectionUnavailable || busyAction) return;
@@ -173,10 +177,10 @@ export function TranscriptSelectionToolbar(props: Readonly<{
             testID: action.testID,
             label: action.label,
             accessibilityLabel: action.accessibilityLabel,
-            // The caller's primary (Ask Agent) is the one this selection was made for; the rest wait under ⋯.
-            ...(action.primary ? { emphasis: 'primary' as const } : callerPrimary ? { placement: 'menu' as const } : {}),
+            // What this selection was made for says so in words, on a phone too.
+            ...(action.primary ? { emphasis: 'primary' as const, presentation: 'label' as const } : {}),
             disabled: outwardDisabled,
-            renderIcon: (color: string, size: number) => <Icon name="sparkle" size={size} color={color} />,
+            renderIcon: (color: string, size: number) => <Icon name={action.icon ?? 'sparkle'} size={size} color={color} />,
             onPress: () => handleAdditionalAction(action),
         })),
     ];

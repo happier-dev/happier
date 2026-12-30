@@ -4,7 +4,7 @@ import { HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1 } from '@happier-dev/protocol/
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import { actionOperationPresentationCoordinator } from '@/components/inbox/actionOperations/actionOperationPresentationRuntime';
-import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
+import { getSessionInputFailureLabelKey, isAnotherAccountsUnsentMessage, isRetryableNewSessionFirstTurn } from '@/components/sessions/pending/pendingMessageVisualState';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { t } from '@/text';
 import { hasSessionInputAtHome, readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
@@ -138,21 +138,22 @@ export function hasManualNewSessionFirstTurnArrived(params: Readonly<{
     return hasSessionInputAtHome({ scope: params.authorScope, sessionId: params.sessionId, localId }).catch(() => false);
 }
 
-/**
- * An unconfirmed first message may have arrived. One look at the text Home stores under its id, before a draft
- * or a notice offers it again: equal text is delivered; no text, another text or a failed read stays unconfirmed.
- */
+/** Confirm an uncertain first input against the content Home holds under its original id. */
 export async function confirmNewSessionFirstTurn(params: Readonly<{
     sessionId: string;
     authorScope: ServerAccountScope;
     text: string | null | undefined;
+    expectedHomePictureUploadIds?: readonly string[];
 }>, result: SessionSpawnNewInitialInputDispositionV1): Promise<SessionSpawnNewInitialInputDispositionV1> {
-    if (result.status !== 'outcomeUnknown' || !params.text) return result;
+    if (result.status !== 'outcomeUnknown' || params.text == null) return result;
     try {
-        const waiting = await readWaitingFirstTurn({ ...params, localId: result.localId });
-        if (waiting?.text === params.text) return { status: 'alreadyAccepted', localId: result.localId };
+        if (params.expectedHomePictureUploadIds === undefined) {
+            const waiting = await readWaitingFirstTurn({ ...params, localId: result.localId });
+            if (waiting?.text === params.text) return { status: 'alreadyAccepted', localId: result.localId };
+        }
         const arrival = await readConflictingSessionMessageArrival({ scope: params.authorScope, sessionId: params.sessionId,
-            localId: result.localId, message: params.text, isCurrent: () => true });
+            localId: result.localId, message: params.text,
+            expectedHomePictureUploadIds: params.expectedHomePictureUploadIds, isCurrent: () => true });
         return arrival === 'arrived' ? { status: 'alreadyAccepted', localId: result.localId } : result;
     } catch {
         return result;
@@ -160,7 +161,11 @@ export async function confirmNewSessionFirstTurn(params: Readonly<{
 }
 
 export function projectSettledNewSessionFirstTurn(
-    params: NewSessionFirstTurnProjection & Readonly<{ authorScope: ServerAccountScope }>,
+    params: NewSessionFirstTurnProjection & Readonly<{
+        authorScope: ServerAccountScope;
+        sourceKey?: string;
+        homePictures?: Extract<PendingMessage['pendingLaunch'], { state: 'unresolved' }>['homePictures'];
+    }>,
     result: SessionSpawnNewInitialInputDispositionV1 | null,
     authoredInput?: SessionSpawnNewInitialInputV1,
 ): void {
@@ -179,7 +184,11 @@ export function projectSettledNewSessionFirstTurn(
             ...(authoredInput?.structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: authoredInput.structuredInput } : {}),
             ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: params.sessionId, comments: review.comments } } } : {}),
         },
-    }, refusalLabel ? { state: 'failed', draftId: null, message: t(refusalLabel) } : { state: 'unresolved' });
+    }, {
+        ...(refusalLabel ? { state: 'failed', draftId: null, message: t(refusalLabel) } : { state: 'unresolved' }),
+        ...(params.sourceKey === undefined ? {} : { sourceKey: params.sourceKey }),
+        ...(params.homePictures ? { homePictures: params.homePictures } : {}),
+    });
 }
 
 /**
@@ -193,8 +202,32 @@ export function settleNewSessionFirstTurnLaunch(params: Readonly<{
 }>): void {
     const row = storage.getState().sessionPending[params.sessionId]?.messages
         .find(message => message.localId === params.localId && message.pendingLaunch !== undefined);
-    if (!row) return;
-    storage.getState().upsertPendingMessage(params.sessionId, { ...row, pendingLaunch: params.settlement });
+    if (!row?.pendingLaunch) return;
+    const previous = row.pendingLaunch.state === 'starting' ? undefined : row.pendingLaunch;
+    storage.getState().upsertPendingMessage(params.sessionId, {
+        ...row,
+        pendingLaunch: {
+            ...(previous?.homePictures ? { homePictures: previous.homePictures } : {}),
+            ...(previous?.sourceKey === undefined ? {} : { sourceKey: previous.sourceKey }),
+            ...params.settlement,
+        },
+    });
+}
+
+/** Find the original Session for an unresolved send from a source that has reopened. */
+export function findPendingNewSessionFirstTurnBySource(params: Readonly<{
+    sourceKey: string;
+    text: string;
+    authorScope: ServerAccountScope;
+}>): Readonly<{ sessionId: string; localId: string }> | null {
+    for (const [sessionId, bucket] of Object.entries(storage.getState().sessionPending)) {
+        const message = bucket.messages.find(row => isRetryableNewSessionFirstTurn(row)
+            && row.pendingLaunch.state === 'unresolved'
+            && row.pendingLaunch.sourceKey === params.sourceKey && row.text === params.text
+            && !isAnotherAccountsUnsentMessage(row, params.authorScope));
+        if (message?.localId) return { sessionId, localId: message.localId };
+    }
+    return null;
 }
 
 /** The launch handed its first input to another owner (for example the Session's own composer draft). */

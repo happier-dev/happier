@@ -1030,8 +1030,10 @@ describe('deployment detail admission cost', () => {
             targetKind: 'ownServer', state: 'configured', ...await content('deployment-target-link.v1') } });
         const created: { contentArtifactId: string }[] = [];
         for (const id of ['dom-a', 'dom-b', 'dom-c', 'dom-d']) {
-            created.push(await db.deploymentDomain.create({ data: { id, environmentId: environment.id,
-                targetLinkId: target.id, createdByAccountId: owner.id, state: 'active', ...await content('deployment-domain.v1') } }));
+            const domainContent = await content('deployment-domain.v1');
+            await db.deploymentDomain.create({ data: { id, environmentId: environment.id,
+                targetLinkId: target.id, createdByAccountId: owner.id, state: 'active', ...domainContent } });
+            created.push(domainContent);
         }
         const first = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
             { serverId, domainIds: ['dom-d', 'dom-b'], limit: 1 } as never));

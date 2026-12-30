@@ -1,5 +1,5 @@
 import type { BotTemplateOpenInputV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
-import type { BotTemplateContentV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
+import type { BotTemplateDraftV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 
 import { selectArtifactDestination, showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
@@ -17,6 +17,7 @@ import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveAc
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { copyBotTemplateDraft, requestBotTemplateDraft, readSessionTemplateDraftRef } from './openBotTemplate';
+import { prepareBotTemplateCopy } from './prepareBotTemplateCopy';
 
 type Execution = ReturnType<typeof useMountedActionExecution>;
 type Open = (address: BotTemplateOpenInputV1) => void;
@@ -57,14 +58,16 @@ export function showBotTemplateDraftNew(scope: ServerAccountScope, owner: Artifa
     });
 }
 
-export function showBotTemplateDraftCopy(scope: ServerAccountScope, readContent: () => Promise<BotTemplateContentV1>,
+export function showBotTemplateDraftCopy(scope: ServerAccountScope, readDraft: () => Promise<BotTemplateDraftV1>,
     open: Open, isCurrent: () => boolean) {
     chooseBot(scope, t('artifacts.browser.actions.copyTo'), ({ serverId, sessionId }) => {
         if (!isCurrent()) return;
         showArtifactCopyDestinationSheet({ scope, copy: async (owner, execution) => {
             try {
-                const content = await readContent();
+                const draft = await readDraft();
                 if (!execution.isCurrent()) return false;
+                const content = await prepareBotTemplateCopy(draft, owner, scope.serverId, execution);
+                if (!content || !execution.isCurrent()) return false;
                 const result = await copyBotTemplateDraft(execution.execute, {
                     content, owner, sourceSessionRef: { serverId, sessionId },
                     open: value => { if (execution.isCurrent()) open(value); },

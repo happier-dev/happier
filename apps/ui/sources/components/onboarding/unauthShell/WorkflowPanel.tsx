@@ -16,6 +16,8 @@ import { useHomeArrival } from '@/components/hub/homeArrival';
 import { BrandWordmark } from './BrandWordmark';
 import { useArrivalWordsFade, useOpeningWordsFade } from './useArrivalFade';
 import { WelcomeFooterLinks } from './WelcomeFooterLinks';
+import { useWizardBrowserBack } from '../preAuth/useWizardBrowserBack';
+
 import { STEP_ROW_BUTTON_PX, StepBackContext, StepRowBackButton, UNAUTH_BACK_TEST_ID, useStepBackSlot, WIDE_STEP_COLUMN_PX, WideStepColumnContext } from './stepBack';
 
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
@@ -88,10 +90,12 @@ export type WorkflowPanelProps = Readonly<{
     /** Shows the compact mobile product mark on focused public entry flows. */
     showMobileWordmark?: boolean;
     onBack?: () => void;
+    backLocked?: boolean;
+    wizardBrowserBack?: boolean;
     transitionKey: string;
     warmStepMotion?: boolean;
     presentation?: WorkflowPanelPresentation;
-    /** `minLimb`, on a computer's Welcome: where the planet's upper edge may start, clear of the column. */
+    /** `minLimb`, on the Welcome: where the planet's upper edge may start, clear of the column's words. */
     onColumnLayout?: (event: LayoutChangeEvent, minLimb?: number) => void;
     /** The same place when the column has moved without a new layout of its own. */
     onWelcomeMinLimb?: (minLimb: number) => void;
@@ -122,15 +126,19 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const isFullBleed = props.presentation === 'fullBleed';
     const focused = useOptionalScreenIsFocused();
     const { slot: backSlot, inRow } = useStepBackSlot(focused ? props.onBack : undefined, isMobile || isFullBleed ? 'platform' : 'row');
+    const backLocked = focused && props.backLocked === true;
+    useWizardBrowserBack(
+        focused && props.wizardBrowserBack === true, props.transitionKey, props.isWelcomeStep, backSlot?.onBack, backLocked,
+    );
     // Android Back and Escape use the same slot as the visible control.
-    useNativeBackLayerBackHandler(backSlot !== null, () => {
+    useNativeBackLayerBackHandler(backSlot !== null || backLocked, () => {
         backSlot?.onBack();
         return true;
     });
     useEscapeLayer({
-        enabled: backSlot !== null,
+        enabled: backSlot !== null || backLocked,
         priority: ESCAPE_LAYER_PRIORITIES.pane,
-        onEscape: () => backSlot?.onBack(),
+        onEscape: () => { backSlot?.onBack(); },
     });
     // A step that draws Back itself (in its row on a computer, or a dead end's pill on any device) claims the slot.
     const cornerBack = !inRow;
@@ -249,8 +257,10 @@ export const WorkflowPanel = React.memo(function WorkflowPanel(props: WorkflowPa
     const welcomeColumnHeight = React.useRef<number | null>(null);
     const placeWelcomeColumn = React.useCallback((y: number, height: number) => {
         setHeaderClearance(Math.max(0, Math.floor(y - headerBottom)));
-        return isMobile ? undefined : y + height + planetGap;
-    }, [headerBottom, isMobile, planetGap]);
+        // A phone's column ends with the Home door and, without room above, the notice. Both stand on their own surface
+        // over the planet, so it only stays below the words above that door.
+        return isMobile ? y + height - welcomeOverflow - CORNER_PILL_HEIGHT_PX : y + height + planetGap;
+    }, [headerBottom, isMobile, planetGap, welcomeOverflow]);
     const onWelcomeColumnLayout = React.useCallback((event: LayoutChangeEvent) => {
         const { y, height } = event.nativeEvent.layout;
         welcomeColumnHeight.current = height;

@@ -39,7 +39,7 @@ export async function loadCaptureCostPricingContext(context: PluginInvocationCon
         readOverrides: async () => {
             const settings = await context.services.actions.execute('settings.get', { anchor: 'usage.modelPrices' }, { signal: context.signal });
             if (isPluginActionApprovalRequestCreated(settings)) throw new PluginError({ code: 'approval_required' });
-            return UsageModelPriceOverridesV1Schema.parse('unset' in settings ? {} : settings.value);
+            return UsageModelPriceOverridesV1Schema.parse('value' in settings ? settings.value : {});
         },
         readCatalog: async selectedIds => {
             const prices = await context.services.actions.execute('usage.prices.get', { modelIds: selectedIds }, { signal: context.signal });

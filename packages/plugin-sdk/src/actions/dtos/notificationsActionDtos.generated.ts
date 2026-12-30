@@ -14,7 +14,15 @@ export type NotificationsActionInputById = {
             bytesBase64: string;
             cid?: string | undefined;
         }[];
-        open?: undefined | ActionDtoShape_07cf7febdec961ca | ActionDtoShape_76600ef31f2b415c;
+        open?: undefined | {
+            artifactId: string;
+            revision: number;
+            kind: 'data_view';
+        } | ActionDtoShape_07cf7febdec961ca | ActionDtoShape_76600ef31f2b415c;
+        allowTaskWork?: undefined | {
+            taskId: string;
+            expectedVersion: number;
+        };
         channels?: string[] | undefined;
         channelDestinations?: ActionDtoShape_72c108cd08944e69;
     };

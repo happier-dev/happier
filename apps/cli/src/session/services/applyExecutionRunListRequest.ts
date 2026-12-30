@@ -9,6 +9,7 @@ type ListableExecutionRun = Pick<ExecutionRunPublicState, 'backendTarget' | 'sta
 export function applyExecutionRunListRequest<Run extends ListableExecutionRun>(
     runs: readonly Run[],
     request: ExecutionRunListRequest,
+    canRead?: (run: Run) => boolean,
 ): Run[] {
     const requestedBackendId =
         typeof request.backendId === 'string' && request.backendId.trim().length > 0 ? request.backendId.trim() : null;
@@ -23,10 +24,10 @@ export function applyExecutionRunListRequest<Run extends ListableExecutionRun>(
 
     const selected = runs.filter((run) => {
         if (requestedStatus && run.status !== requestedStatus) return false;
-        if (requestedBackendTargetKey) {
-            return buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) === requestedBackendTargetKey;
-        }
-        return !requestedBackendId || matchesExecutionRunLegacyBackendId(run.backendTarget, requestedBackendId);
+        const matchesBackend = requestedBackendTargetKey
+            ? buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)) === requestedBackendTargetKey
+            : !requestedBackendId || matchesExecutionRunLegacyBackendId(run.backendTarget, requestedBackendId);
+        return matchesBackend && (canRead?.(run) ?? true);
     });
     selected.sort((left, right) => right.startedAtMs - left.startedAtMs || left.runId.localeCompare(right.runId));
     return requestedLimit === null ? selected : selected.slice(0, requestedLimit);

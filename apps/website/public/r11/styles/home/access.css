@@ -1,0 +1,59 @@
+/* Home, access: a wall from edge to edge, and every opening in it is somebody's own. */
+.sc--access { --wall: #5d2f49; --wall-2: #401d31; --floor: #341a2a; --skirt: #7a4462; --out: #ffd98a; --wood: #b57d52; --line: #ffd9e6; color: #fff1f4; background: var(--wall); }
+:root[data-theme="light"] .sc--access { --wall: #f3b48f; --wall-2: #d98f66; --floor: #e39c74; --skirt: #fbd3b9; --out: #fff7dc; --wood: #9a6237; --line: #7c3a1c; color: #341508; }
+.scenes .sc--access :is(.sc__h p, .sc__more, .sc__more a:hover) { color: inherit; }
+.sc--access .crw { --u: max(1px, 100vw / 2000); position: relative; height: calc(var(--h) * var(--u)); margin-top: -14px; overflow-x: clip; }
+.sc--access .crw__d { position: absolute; left: 50%; top: 0; width: calc(2000 * var(--u)); height: calc(var(--h) * var(--u)); margin-left: calc(-1000 * var(--u)); overflow: visible; }
+.sc--access .acc__o { opacity: 0; }
+.sc--access .acc__o[data-on] { opacity: 1; }
+.sc--access .acc__cut { fill: var(--wall-2); stroke: var(--wall-2); }
+.sc--access .acc__sky { fill: var(--out); }
+.sc--access .acc__saw { fill: none; stroke: var(--line); stroke-width: 2; stroke-dasharray: 5 5; opacity: 0; }
+.sc--access .acc__sil :not(g) { fill: var(--c); stroke: var(--c); stroke-width: 15px; stroke-linejoin: round; stroke-linecap: round; opacity: 1; }
+.sc--access .acc__sil [fill="none"] { fill: none; stroke-width: 31px; }
+.sc--access .acc__sil.acc__cut { --c: var(--wall-2); }
+.sc--access .acc__sil.acc__sky { --c: var(--out); }
+.sc--access .acc__sil.acc__piece { --c: var(--skirt); }
+.sc--access .acc__chip { fill: var(--skirt); opacity: 0; transform-box: fill-box; transform-origin: center; }
+.sc--access .acc__h { opacity: 0; transition: opacity .2s; }
+.sc--access [data-thing="0"] .acc__h--0, .sc--access [data-thing="1"] .acc__h--1, .sc--access [data-thing="2"] .acc__h--2, .sc--access [data-thing="3"] .acc__h--3 { opacity: 1; }
+.sc--access .acc__lie { transform: scaleY(-.26); opacity: 0; }
+.sc--access .acc__w { position: absolute; left: calc(50% + var(--x) * var(--u)); top: calc((var(--y) - 320) * var(--u)); width: calc(230 * var(--u)); height: calc(320 * var(--u) + 70px); translate: -50% 0; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; border-radius: 18px; font-size: 15px; line-height: 1.3; text-align: center; }
+.sc--access .acc__w span { max-width: 116px; min-height: 2.6em; }
+.sc--access .acc__w b { font-size: 17px; font-weight: 600; }
+.sc--access .acc__w[data-out] :is(b, span) { opacity: .82; }
+.sc--access .acc__w:hover span { text-decoration: underline; text-underline-offset: 4px; }
+.sc--access .acc__say { position: absolute; left: calc(50% + var(--x, 0) * var(--u)); top: calc(66 * var(--u)); translate: -50% -100%; margin: 0; padding: 9px 16px; border-radius: 16px; background: #fffaf0; color: #1c1a17; font-size: 17px; font-weight: 500; line-height: 1.3; white-space: nowrap; pointer-events: none; opacity: 0; transform: translateY(8px) scale(.9); transition: opacity .15s, transform .3s cubic-bezier(.3, 1.6, .5, 1); }
+.sc--access .acc__say[data-on] { opacity: 1; transform: none; }
+/* Somebody calls from behind the wall: no bubble comes through. */
+.sc--access .acc__say[data-through] { top: calc(210 * var(--u)); background: none; color: inherit; font-style: italic; opacity: 0; }
+.sc--access .acc__say[data-through][data-on] { opacity: .9; }
+.sc--access .acc__f { margin-top: -1px; padding: 2px 0 clamp(44px, 6vh, 68px); background: var(--floor); }
+.sc--access .acc__t { position: relative; z-index: 2; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 4px; padding: 0 16px; }
+.sc--access .acc__t button { height: 44px; padding: 0 20px; border-radius: 22px; font-size: 16px; font-weight: 500; background: color-mix(in oklab, currentColor 12%, transparent); }
+.sc--access .acc__t [aria-pressed="true"] { background: #fff8ee; color: #341508; }
+:root[data-theme="light"] .sc--access .acc__t [aria-pressed="true"] { background: #341508; color: #fff3e9; }
+.sc--access .acc__l { margin: 20px auto 0; padding: 0 24px; max-width: 68ch; text-align: center; font-size: 15px; line-height: 1.45; text-wrap: balance; }
+@media (max-width: 819px) {
+  .sc--access .crw { --u: .54px; margin-top: 40px; }
+  .sc--access .acc__f { padding-top: 78px; }
+  .sc--access .acc__w { font-size: 13px; line-height: 1.25; width: 128px; justify-content: flex-start; padding-top: calc(320 * var(--u) + 86px); height: calc(320 * var(--u) + 144px); }
+  .sc--access .acc__w b { font-size: 15px; }
+  .sc--access .acc__say { font-size: 15px; }
+  .sc--access .acc__t { margin-top: 0; }
+  .sc--access .acc__t button { padding: 0 12px; font-size: 14.5px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .sc--access .acc__o[data-on] .acc__arm { animation: acc-out .5s .16s cubic-bezier(.3, 1.6, .5, 1) backwards; }
+  .sc--access .acc__o[data-on] .acc__chip { animation: acc-chip .75s ease-in; }
+  .sc--access .acc__o[data-on] .acc__saw { animation: acc-saw .28s linear; }
+  .sc--access .acc__o[data-on] .acc__lie { animation: acc-lie 1.15s; }
+  .sc--access .acc__type { animation: acc-type .22s infinite alternate; }
+  .sc--access .pp__e { animation: acc-look 5s infinite; }
+}
+@keyframes acc-out { from { transform: translate(0, 14px) scale(.2); opacity: 0; } }
+@keyframes acc-chip { 0%, 22% { opacity: 1; transform: none; } 90% { opacity: 1; } 100% { opacity: 0; transform: translate(20px, 112px) rotate(130deg); } }
+@keyframes acc-saw { from { opacity: 1; } to { opacity: 0; } }
+@keyframes acc-lie { 0%, 12% { opacity: 1; transform: scaleY(1); } 66% { opacity: 1; transform: scaleY(-.3); } 74% { transform: scaleY(-.22); } 84% { opacity: 1; transform: scaleY(-.3); } 100% { opacity: 0; transform: scaleY(-.3); } }
+@keyframes acc-type { to { transform: translateY(2.500px); } }
+@keyframes acc-look { 0%, 22% { transform: translateX(-3px); } 26%, 52% { transform: translateX(3px); } 56%, 100% { transform: none; } }

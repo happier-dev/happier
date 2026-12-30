@@ -1,7 +1,8 @@
 import * as React from 'react';
 
 import type { Session } from '@/sync/domains/state/storageTypes';
-import { useStorage } from '@/sync/domains/state/storage';
+import { storage, useSessionListRowAndDetailSelector, useStorage } from '@/sync/domains/state/storage';
+import { isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
 import { buildSessionMetadataStabilitySignatureValue } from '@/sync/domains/session/metadata/sessionMetadataStability';
 import { resolveServerIdForSessionIdFromLocalState } from '@/sync/runtime/orchestration/serverScopedRpc/resolveServerIdForSessionIdFromLocalCache';
 import { areServerProfileIdentifiersEquivalent, getActiveServerId } from '@/sync/domains/server/serverProfiles';
@@ -16,7 +17,9 @@ import {
     resolveSessionListHomeSubscriptionKeys,
 } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { buildSessionFromListRenderable } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 type ShellVisibleAgentStateRequestSignature = ReadonlyArray<readonly [
     string,
@@ -135,6 +138,7 @@ export function buildSessionViewShellSessionSignature(session: Session): string 
         pendingUserActionRequestCount: session.pendingUserActionRequestCount ?? null,
         pendingRequestObservedAt: session.pendingRequestObservedAt ?? null,
         pendingActivationAuthorization: session.pendingActivationAuthorization ?? null,
+        replacementContinuation: session.replacementContinuation ?? null,
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         // latestUsage moves with each usage report of a turn; its readers subscribe to the usage owner
         // (useSessionUsage), so it is not a shell fact either.
@@ -183,6 +187,18 @@ export function selectSessionViewShellSessionForRouteState(
     }
 
     return session;
+}
+
+/** An affordance reads only the known denial for its own Session and Home. */
+export function useSessionViewWriteKnownDenied(sessionId: string, serverId: string | null): boolean {
+    const select = React.useCallback((state: StorageState) => {
+        if (!serverId) return false;
+        return isSessionWriteKnownDenied(
+            selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
+                ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId),
+        );
+    }, [serverId, sessionId]);
+    return useSessionListRowAndDetailSelector(serverId ?? '', serverId ? sessionId : '', select, Object.is);
 }
 
 const EMPTY_SHELL_FALLBACK_SCOPE = Object.freeze({});
@@ -371,6 +387,56 @@ const EMPTY_SCOPED_KEYS: readonly string[] = Object.freeze([]);
  * does not own is someone else's (`foreign_session_html`). Missing or unknown ownership reads as not owned.
  */
 export function useSessionOwnedByViewer(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return useSessionAccessSelection(sessionId, serverId, session => readProjectedOwnership(session) === true);
+}
+
+function readProjectedOwnership(session: Pick<Session, 'access'> | null): boolean | null {
+    return session?.access ? session.access.role === 'owner' : null;
+}
+
+/** Start can be pressed from an Inbox request before the Session access projection arrives. */
+export async function resolveSessionOwnedByViewer(sessionId: string, account: ServerAccountScopeLifetime): Promise<boolean | null> {
+    if (!account.isCurrent()) return null;
+    const projected = readProjectedOwnership(selectSessionAccessSource(storage.getState(), sessionId, account.scope.serverId));
+    if (projected !== null) return projected;
+    const { readSessionPresentationSnapshotsBySessionId } = await import('@/sync/ops/sessionPendingNavigationDetails');
+    const snapshots = await readSessionPresentationSnapshotsBySessionId(account.scope, [sessionId], { isCurrent: account.isCurrent });
+    const exact = snapshots.get(sessionId);
+    return exact?.kind === 'available' ? readProjectedOwnership(exact.session) : null;
+}
+
+export function selectSessionRunActionOwner(
+    state: Parameters<typeof selectSessionViewShellSessionForRouteState>[0],
+    sessionId: string,
+    serverId: string | null | undefined,
+): boolean {
+    const session = selectSessionAccessSource(state, sessionId, serverId);
+    return session !== null && isSessionAccessOwner(session.access, session.accessLevel);
+}
+
+export function useSessionRunActionOwner(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return useSessionAccessSelection(sessionId, serverId, session =>
+        session !== null && isSessionAccessOwner(session.access, session.accessLevel));
+}
+
+export function useSessionRunControlAccess(sessionId: string | null, serverId: string | null | undefined): boolean {
+    return useSessionAccessSelection(sessionId, serverId, session => session !== null && hasSessionAgentInputAccess(session));
+}
+
+function selectSessionAccessSource(
+    state: Parameters<typeof selectSessionViewShellSessionForRouteState>[0],
+    sessionId: string,
+    serverId: string | null | undefined,
+) {
+    return selectSessionViewShellSessionForRouteState(state, sessionId, serverId)
+        ?? readSessionListRowForServerId(state.sessionListRowsByServerId, serverId, sessionId);
+}
+
+function useSessionAccessSelection(
+    sessionId: string | null,
+    serverId: string | null | undefined,
+    select: (session: Session | ReturnType<typeof readSessionListRowForServerId>) => boolean,
+): boolean {
     const scope = React.useMemo(() => {
         if (sessionId === null) return { sessions: EMPTY_SCOPED_KEYS, sessionListRowsByServerId: EMPTY_SCOPED_KEYS };
         const homeKeys = resolveSessionListHomeSubscriptionKeys(serverId);
@@ -380,5 +446,5 @@ export function useSessionOwnedByViewer(sessionId: string | null, serverId: stri
         };
     }, [sessionId, serverId]);
     return useStorage(state => sessionId !== null
-        && selectSessionViewShellSessionForRouteState(state, sessionId, serverId)?.access?.role === 'owner', scope);
+        && select(selectSessionAccessSource(state, sessionId, serverId)), scope);
 }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Import-time defaults (Account service, Cloud identity) also model an unconfigured source build.
 vi.hoisted(() => vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', ''));
-import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { setActiveServerId, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 import {
@@ -96,6 +96,24 @@ describe('resolveThisComputerConnection', () => {
         })).toBeNull();
     });
 
+    it('distinguishes saved, unnamed Homes by the active Home label and peer address', async () => {
+        const activeRelayUrl = 'https://active.example.test';
+        const daemonServerUrl = 'https://daemon.example.test';
+        const active = await upsertServerProfile({ serverUrl: activeRelayUrl, name: '' });
+        await setActiveServerId(active.id, { scope: 'device' });
+        await upsertServerProfile({ serverUrl: daemonServerUrl, name: '' });
+        expect(resolveThisComputerConnection({
+            daemon: { ...healthyDaemon, daemonServerUrl },
+            activeRelayUrl,
+            activeLocalRelayUrl: null,
+            appAccountId: 'acct_app',
+            appAccountLabel: null,
+        })).toMatchObject({
+            homeLabel: t('settingsAccount.thisHomeTitle'),
+            daemonHomeLabel: daemonServerUrl,
+        });
+    });
+
     it('uses generic Home labels for unknown profiles when the daemon serves a different relay', () => {
         expect(resolveThisComputerConnection({
             daemon: { ...healthyDaemon, daemonServerUrl: 'https://other-home.example.test', daemonAccountId: 'acct_other_home' },
@@ -139,7 +157,8 @@ describe('projectThisComputerServiceRowsForApp — the tray\'s rows (R16 c)', ()
     });
 
     it('is pending before any status read, and failed when the read carried no rows', () => {
-        expect(projectThisComputerServiceRowsForApp({ status: null, ...appHome })).toEqual({ status: 'pending' });
+        expect(projectThisComputerServiceRowsForApp({ status: undefined, ...appHome })).toEqual({ status: 'pending' });
+        expect(projectThisComputerServiceRowsForApp({ status: null, ...appHome })).toEqual({ status: 'failed' });
         expect(projectThisComputerServiceRowsForApp({
             status: { ...healthyDaemon, serviceRows: null, serviceRowsComplete: true },
             ...appHome,

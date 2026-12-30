@@ -1,4 +1,4 @@
-import { projectArchiveInstallableSource } from '@/plugins/projection/registry/managedDependencyExecutables';
+import { projectArchiveInstallableSource, projectManagedJavaScriptPackageSource } from '@/plugins/projection/registry/managedDependencyExecutables';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionOutputDiagnostic, withActionFailureCauseDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { isDeepStrictEqual } from 'node:util';
@@ -321,8 +321,7 @@ export function createStablePluginManagedDependenciesHost(params: Readonly<{
                         : {}),
                 })
                 : source.declaration.kind === 'managedJavaScriptPackage'
-                    ? { kind: 'managed_package' as const, packageManager: 'managed_js_runtime' as const,
-                        packageName: source.declaration.packageName, version: source.declaration.version }
+                    ? projectManagedJavaScriptPackageSource(source.declaration)
                 : source.declaration.kind === 'githubReleaseBinary'
                     ? (() => {
                         const { kind: _kind, installId: _installId, ...declaration } = source.declaration;

@@ -1,17 +1,16 @@
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
-import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
+import { fetchWithConfiguredHomeTransport, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { createLoopbackReadinessProbe, HOME_IDENTITY_MISMATCH_FAILURE_CODE } from '@/api/connection/createLoopbackReadinessProbe';
+import { readProtectedHomeReadinessFailure } from '@/api/connection/classifyTransportErrorToProbeResult';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
-import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
+import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 
 import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
@@ -30,6 +29,7 @@ import { acquireTerminalAuthEnrollmentRuntime } from './terminalAuthEnrollmentRu
  */
 export type StoredTokenValidationReason =
   | HomeEnrollmentCarrierFailure['reason']
+  | NonNullable<ReturnType<typeof readProtectedHomeReadinessFailure>>['failure']['code']
   | TerminalAuthEnrollmentVerificationErrorCode
   | 'missing-token'
   | 'missing-server-url'
@@ -42,7 +42,7 @@ export type StoredTokenValidationReason =
 
 export type ActiveServerStoredTokenValidationResult = Readonly<
   /** `accountLabel`: a readable name for the validated account (username, else display name), never an email. */
-  | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null }
+  | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null; keptApplicationUrl?: string }
   | { state: 'invalid'; httpStatus: number; reasonCode: StoredTokenValidationReason }
   | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason }
 >;
@@ -68,6 +68,12 @@ function readAccountProfileLabel(body: unknown): string | null {
     .filter(Boolean)
     .join(' ');
   return displayName || null;
+}
+
+function readProtectedHomeValidationFailure(error: unknown) {
+  const readiness = readProtectedHomeReadinessFailure(error);
+  if (!readiness) return undefined;
+  return { state: 'unknown' as const, httpStatus: readiness.failure.status ?? null, reasonCode: readiness.failure.code };
 }
 
 function readRequestFailureReason(error: unknown): StoredTokenValidationReason {
@@ -154,11 +160,8 @@ export async function validateStoredAuthTokenAgainstServer(
   } catch (error) {
     params.signal?.throwIfAborted();
     if (error instanceof CredentialRequestRedirectError) throw error;
-    return {
-      state: 'unknown',
-      httpStatus: null,
-      reasonCode: readRequestFailureReason(error),
-    };
+    return readProtectedHomeValidationFailure(error)
+      ?? { state: 'unknown', httpStatus: null, reasonCode: readRequestFailureReason(error) };
   }
 }
 
@@ -168,8 +171,13 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   prepareToken?: (serverHttpBaseUrl: string) => Promise<string>,
 ): Promise<ActiveServerStoredTokenValidationResult> {
   signal?.throwIfAborted();
-  const target = await resolveCurrentCliHomeTarget().catch(() => null);
+  const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
   signal?.throwIfAborted();
+  if (selection?.keptEnrollment?.kind === 'public_only') {
+    return { state: 'unknown', httpStatus: null, reasonCode: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED' };
+  }
+  const target = selection?.target;
+  const keptHttps = selection?.keptEnrollment?.kind === 'https';
   if (!target?.descriptor) {
     const baseUrl = resolveServerHttpBaseUrl();
     return validateStoredAuthTokenAgainstServer({
@@ -181,22 +189,26 @@ export async function validateStoredAuthTokenAgainstActiveServer(
 
   let acquired: Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>;
   try {
-    acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
+    acquired = keptHttps
+      ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal, 'standard_only', selection?.keptEnrollment?.redirect)
+      : await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
   } catch (error) {
     signal?.throwIfAborted();
-    if (!(error instanceof HomeClientCertificateUnavailableError || error instanceof InvalidHomeProxyConfigurationError)) throw error;
-    // The protected transport could not reach the Home to validate this sign-in.
-    return { state: 'unknown', httpStatus: null, reasonCode: readRequestFailureReason(error) };
+    const failure = readProtectedHomeValidationFailure(error);
+    if (!failure) throw error;
+    return failure;
   }
   if (!acquired.ok) {
     // The carrier's typed refusal (for example `identity_mismatch`) is the cause.
-    return { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };
+    return readProtectedHomeValidationFailure(acquired.error)
+      ?? { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };
   }
   const baseUrl = acquired.runtime.runtimeOrigin;
   try {
     if (prepareToken) token = await prepareToken(baseUrl);
     signal?.throwIfAborted();
-    return await validateStoredAuthTokenOnEnrollmentRuntime(token, target, acquired.runtime, signal);
+    const validation = await validateStoredAuthTokenOnEnrollmentRuntime(token, target, acquired.runtime, signal);
+    return keptHttps && validation.state === 'valid' ? { ...validation, keptApplicationUrl: baseUrl } : validation;
   } finally {
     await acquired.close().catch(() => undefined);
   }
@@ -204,7 +216,7 @@ export async function validateStoredAuthTokenAgainstActiveServer(
 
 async function validateStoredAuthTokenOnEnrollmentRuntime(
   token: string,
-  target: NonNullable<Awaited<ReturnType<typeof resolveCurrentCliHomeTarget>>>,
+  target: ResolvedHomeTarget,
   runtime: TerminalAuthEnrollmentRuntime,
   signal?: AbortSignal,
 ): Promise<ActiveServerStoredTokenValidationResult> {
@@ -216,12 +228,18 @@ async function validateStoredAuthTokenOnEnrollmentRuntime(
     const snapshot = await observeServerFeaturesSnapshot({
       serverUrl: baseUrl,
       token,
+      readHomeRefusal: true,
+      redirect: runtime.featuresRedirect,
       ...(signal ? { signal } : {}),
     });
-    // Acquisition has already authenticated the carrier. Its 401 rejects the
-    // stored bearer before the Home can return an authenticated descriptor.
-    if (snapshot.status === 'error' && snapshot.reason === 'response_status' && snapshot.httpStatus === 401) {
-      return { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' };
+    if (snapshot.status === 'error' && snapshot.httpStatus !== undefined) {
+      if (snapshot.homeRefused && snapshot.httpStatus === 401) {
+        return { state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' };
+      }
+      if (!snapshot.homeRefused) {
+        const gatewayFailure = readProtectedHomeValidationFailure(readConfiguredHomeGatewayRefusal(baseUrl, snapshot.httpStatus));
+        if (gatewayFailure) return gatewayFailure;
+      }
     }
     verifyTerminalAuthEnrollmentRuntime({
       target,
@@ -236,11 +254,10 @@ async function validateStoredAuthTokenOnEnrollmentRuntime(
   } catch (error) {
     signal?.throwIfAborted();
     if (error instanceof CredentialRequestRedirectError) throw error;
-    return {
-      state: 'unknown',
-      httpStatus: null,
-      // A verification refusal carries its own typed code, such as `HOME_AUTHORITY_MISMATCH`.
-      reasonCode: error instanceof TerminalAuthEnrollmentVerificationError ? error.code : readRequestFailureReason(error),
-    };
+    if (error instanceof TerminalAuthEnrollmentVerificationError) {
+      return { state: 'unknown', httpStatus: error.status ?? null, reasonCode: error.code };
+    }
+    return readProtectedHomeValidationFailure(error)
+      ?? { state: 'unknown', httpStatus: null, reasonCode: readRequestFailureReason(error) };
   }
 }

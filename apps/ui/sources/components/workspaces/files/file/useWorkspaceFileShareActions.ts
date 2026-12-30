@@ -54,6 +54,7 @@ export type WorkspaceFileShareActionsInput = Readonly<{
     machineReachable: boolean;
     unavailableReason: string;
     cachedContent?: WorkspaceFileCachedContent | null;
+    readOpenedContent?: () => WorkspaceFileCachedContent | null;
     composer?: Readonly<{ scope: EntityDragScopeV1; ref: ComposerRefV1; workspace: FileSuggestionScope | null }> | null;
     onSaveAsArtifact?: FileShareCallback;
 }>;
@@ -82,14 +83,16 @@ export function useWorkspaceFileShareActions(input: WorkspaceFileShareActionsInp
     const source = input.machineReachable && workspaceSource.kind === 'workspace' ? workspaceSource
         : resolveWorkspaceFileDownloadSource({ workspaceScope: input.workspaceScope, asZip: false, cachedContent: input.cachedContent });
     const runDownload = (action?: WorkspaceFileDownloadAction) => reportFileShareFailure(async () => {
-        if (!input.machineReachable && (action === 'open' || source.kind !== 'held')) throw new Error(input.unavailableReason);
+        // What the person sees; a file its viewer never showed (still opening, too large) goes as it is on the computer.
+        const content = input.readOpenedContent?.() ?? (source.kind === 'held' ? source.content : undefined);
+        if (!input.machineReachable && (action === 'open' || !content)) throw new Error(input.unavailableReason);
         const result = await transfers.startDownload({ path: input.path, asZip: false,
             action,
-            ...(source.kind === 'held' ? { cachedContent: source.content } : {}),
+            ...(content ? { cachedContent: content } : {}),
         });
         if (!result.ok && !result.canceled) throw new Error(result.error);
     });
-    const download = source.kind !== 'unavailable' ? () => runDownload() : undefined;
+    const download = input.readOpenedContent || source.kind !== 'unavailable' ? () => runDownload() : undefined;
     const openInDefaultApp = download && canOpenFileInDefaultApp(resolveFileViewerKind({ path: input.path }).mimeType)
         ? () => runDownload('open') : undefined;
     const target = input.linkInput?.target;

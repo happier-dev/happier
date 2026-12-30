@@ -58,7 +58,7 @@ describe('inline suggestions through the code intelligence controller', () => {
             });
         } finally { f.controller.dispose(); }
     });
-    it('settles suggestions through a refused physical usage write and records later requests after recovery', async () => {
+    it('settles suggestions through a refused physical usage write and keeps counting after recovery', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
         const { fileEditorAiSuggestionUsageState } = await import('@/sync/domains/state/filePaneUiState');
         const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
@@ -85,7 +85,7 @@ describe('inline suggestions through the code intelligence controller', () => {
             f.requests[0].resolve({ status: 'ok', kind: 'ai.inlineSuggest', version: 1, text: 'first' });
             await vi.runAllTimersAsync();
             expect(f.controller.inlineSuggestions.getSnapshot()).toMatchObject({ status: 'ready', suggestion: { text: 'first' } });
-            expect(readFileEditorAiSuggestionUsage(scope)).toMatchObject({ requested: 0, valid: 0 });
+            expect(readFileEditorAiSuggestionUsage(scope)).toMatchObject({ requested: 1, valid: 1 });
             expect(diagnostic).toHaveBeenCalled();
             expect(diagnostic.mock.calls.flat().join(' ')).not.toContain('private device error details');
 
@@ -95,7 +95,7 @@ describe('inline suggestions through the code intelligence controller', () => {
             f.requests[1].resolve({ status: 'ok', kind: 'ai.inlineSuggest', version: 1, text: 'recovered' });
             await vi.runAllTimersAsync();
             expect(f.controller.inlineSuggestions.getSnapshot()).toMatchObject({ status: 'ready', suggestion: { text: 'recovered' } });
-            expect(readFileEditorAiSuggestionUsage(scope)).toMatchObject({ requested: 1, valid: 1 });
+            expect(readFileEditorAiSuggestionUsage(scope)).toMatchObject({ requested: 2, valid: 2 });
 
             const programmerError = new TypeError('invalid usage producer');
             expect(() => recordFileEditorAiSuggestionUsage(scope, { get kind(): 'requested' { throw programmerError; } })).toThrow(programmerError);

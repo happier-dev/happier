@@ -1,5 +1,8 @@
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto, writeDesignCopiedMediaAttribution, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { projectDesignPlacementParameters } from '../artifacts/designParameters.js';
 import { describeApprovalRequestFields, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { expect, it } from 'vitest';
@@ -7,6 +10,7 @@ import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessio
 import { DesignWorkV1Schema, editDesignWorkLayers, locateDesignGrade, type DesignFrameV1 } from '../artifacts/designWorkV1.js';
 import { addDesignGrading, DESIGN_NEUTRAL_LEVELS } from '../ui/editor/designGrading.js';
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
+import { DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 import { designMixActions, prepareMix } from './designMixActions.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 import { projectDesignDiscussionMessage, projectDesignDiscussionRead } from './designCommentActions.js';
@@ -48,29 +52,48 @@ it('shows everything Implement sends to the Session: the instruction, the parts 
             expect.objectContaining({ title: 'Design notes', entries: [expect.objectContaining({ label: 'States', value: 'Keep focus on the card.' })] }),
         ]);
         await expect(f.invoke(ids.mixHandoff, mixed)).resolves.toMatchObject({ kind: 'sendResult' });
-        const { text } = sentInput(f.sends);
-        expect(text).toContain('Use the destination palette');
-        expect(text).toContain('Keep its typography');
-        // A mix isn't the saved revision, and what is sent says so.
-        expect(text).toContain('parts from other designs');
+        const { text, attachments } = sentInput(f.sends);
+        expect(text).toBe(DESIGN_BUILD_MESSAGE);
+        const { attachments: [resolved] } = await f.resolveAttachment(attachments![0]!);
+        if (resolved?.status !== 'ready') throw new Error('Missing Mix context');
+        expect(JSON.parse(resolved.context!)).toMatchObject({
+            intentNotes: mixed.intentNotes,
+            authoredInstructions: 'Use the destination palette\nVariant 1: Keep its typography',
+            selection: { kind: 'mix' },
+        });
     } finally { await f.dispose(); }
 });
 
-it.each([['drawn', 'As drawn'], ['refined', 'Your refinement']] as const)(
-    'shows the displayed Design selection %s in the confirmation and the receiving Session',
-    async (displayedSelection, label) => {
+it.each([['drawn', 'As drawn', 'First selected section', 1], ['refined', 'Your refinement', 'Refined section', 2]] as const)(
+    'sends the displayed %s frame and its views to the receiving Session',
+    async (displayedSelection, label, expectedText, bodyVersion) => {
         const fixture = await createDesignMixFixture();
         try {
+            const mobile = { id: 'mobile', name: 'Mobile', width: 390, height: 844 };
+            const desktop = { id: 'desktop', name: 'Desktop', width: 1440, height: 900 };
+            const unrelated = { id: 'one-frame', name: 'Presentation', width: 1366, height: 768, frameOnly: true as const };
+            fixture.rows.get('first')!.viewports = [mobile, desktop, unrelated];
+            const refined = work('Refined section');
+            refined.viewports = [mobile, desktop, unrelated];
+            fixture.advance('first', refined, { packagePrevious: true });
+            const destination = bodyVersion === 1 ? pinned('first') : { ...pinned('first'), revision: fixture.revisions.get('first')! };
             const input = {
-                destination: pinned('first'), variants: [], displayedSelection,
+                destination, variants: [], displayedSelection,
                 sessionId: session.sessionId, idempotencyKey: 'implement-panel-selection',
             };
             expect(asks(designMixActions[ids.mixHandoff], input).rows).toContainEqual(
                 expect.objectContaining({ title: 'Design selection', value: label }),
             );
             await expect(fixture.invoke(ids.mixHandoff, input)).resolves.toMatchObject({ kind: 'sendResult' });
-            expect(sentInput(fixture.sends).text).toContain(label);
-            expect(sentInput(fixture.sends).text).toContain('revision 1');
+            const sent = sentInput(fixture.sends);
+            expect(sent.text).toBe(DESIGN_BUILD_MESSAGE);
+            const delivered = await fixture.resolveAttachment(sent.attachments![0]!);
+            expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
+                { destination, displayedSelection, selection: { kind: 'revision', revision: destination.revision }, bundle: { destination: {
+                    frame: { layerTree: { nodes: { copy: { text: expectedText } } } },
+                    viewports: [mobile, desktop].map(({ id, width, height }) => ({ id, width, height })),
+                } } },
+            ]);
         } finally { await fixture.dispose(); }
     },
 );
@@ -156,8 +179,10 @@ it('retains authored intent and pinned recovery references when the inline attac
         const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
-        expect(JSON.parse(outcome.context!)).toEqual({
+        expect(JSON.parse(outcome.context!)).toMatchObject({
             destination: selection.destination, variants: [], intentNotes, bundleStatus: 'attachment_limit',
+            selection: { kind: 'revision', revision: selection.destination.revision },
+            views: { viewports: expect.arrayContaining([expect.objectContaining({ width: expect.any(Number) })]), modeIds: expect.any(Array) },
         });
     } finally { await f.dispose(); }
 });
@@ -174,9 +199,13 @@ it('delivers the rejected round draft through Session handoff and preserves the 
         const delivered = await f.resolveAttachment(sentInput(f.sends).attachments![0]!);
         const outcome = delivered.attachments[0];
         if (outcome?.status !== 'ready') throw new Error('Missing handoff context');
-        expect(JSON.parse(outcome.context!)).toMatchObject({ bundle: { destination: { frame: draftFrame } } });
-        // What is sent says which saved revision it is, and that these changes aren't saved in it.
-        expect(sentInput(f.sends).text).toContain(`revision ${destination.revision.bodyVersion}`);
+        expect(JSON.parse(outcome.context!)).toMatchObject({
+            bundle: { destination: { frame: draftFrame } },
+            selection: { kind: 'mix', work: { frames: {
+                [draftFrame.frameId]: { layerTree: draftFrame.layerTree, frameRevision: destination.frameRevision },
+            } } },
+        });
+        expect(sentInput(f.sends).text).toBe(DESIGN_BUILD_MESSAGE);
         await expect(f.invoke(ids.mixHandoff, { destination, variants: [], displayedVersion: 'Round 3',
             sessionId: session.sessionId, idempotencyKey: 'implement-claimed-version' })).rejects.toThrow();
         expect(f.revisions.get(destination.ref.artifactId)).toEqual(destination.revision);
@@ -465,7 +494,7 @@ it('admits Implement as the Team requester in the exact receiving Session', asyn
         expect(f.messageWrites).toEqual([expect.objectContaining({ ...session,
             context: expect.objectContaining({ expectedAccountId: 'requester', runtimeAccountId: 'requester' }),
             requestedAction: { v: 1, kind: 'enqueue' },
-            message: expect.stringContaining(selection.instruction),
+            message: DESIGN_BUILD_MESSAGE,
             attachments: [expect.objectContaining({ value: expect.objectContaining({
                 value: expect.objectContaining({ destination: selection.destination }),
             }) })],
@@ -479,7 +508,7 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
         await expect(f.invoke(ids.mixHandoff, { ...selection, sessionId: session.sessionId, idempotencyKey: 'implement-mix' }))
             .resolves.toMatchObject({ kind: 'sendResult', session, result: { status: 'accepted' } });
         expect(f.sends).toEqual([{ session, idempotencyKey: 'implement-mix', input: {
-            text: expect.stringContaining(selection.instruction), attachments: [expect.objectContaining({
+            text: DESIGN_BUILD_MESSAGE, attachments: [expect.objectContaining({
                 value: expect.objectContaining({ value: expect.objectContaining({
                     destination: selection.destination, variants: expect.arrayContaining([
                         expect.objectContaining({ ...pinned('first'), selections: selection.variants[0]!.selections }),
@@ -488,8 +517,22 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
             })],
         } }]);
         const request = f.sends[0] as { input: ReturnType<typeof SessionInputHandoffInputV1Schema.parse>['input'] };
-        expect(request.input.text).toContain('Keep its typography');
         const delivered = await f.resolveAttachment(request.input.attachments![0]!);
+        const secondMix = { ...selection, variants: [selection.variants[1]!] };
+        await expect(f.invoke(ids.mixHandoff, { ...secondMix, sessionId: session.sessionId, idempotencyKey: 'implement-second-mix' }))
+            .resolves.toMatchObject({ kind: 'sendResult', session });
+        const secondAttachment = sentInput(f.sends.slice(1)).attachments![0]!;
+        expect(secondAttachment.value.key).not.toBe(request.input.attachments![0]!.value.key);
+        const secondDelivered = await f.resolveAttachment(secondAttachment);
+        const secondResult = secondDelivered.attachments[0];
+        if (secondResult?.status !== 'ready') throw new Error('Missing second Mix context');
+        const secondContext = JSON.parse(secondResult.context!) as {
+            destination: unknown;
+            bundle: { destination: { frame: DesignFrameV1 } };
+        };
+        expect(secondContext.destination).toEqual(selection.destination);
+        expect(Object.values(secondContext.bundle.destination.frame.layerTree.nodes).filter(layer => layer.kind === 'text'))
+            .toEqual([{ kind: 'text', text: 'Second selected text' }]);
         expect(f.rows.get('destination')).toEqual(work('Existing design'));
         await expect(f.invoke(ids.mixApply, selection)).resolves.toMatchObject({ kind: 'applied' });
         const applied = f.rows.get('destination')!.frames[frameId]!;
@@ -498,7 +541,11 @@ it('sends the composed frame that Apply writes, with its pinned recipe and autho
         ]));
         expect(applied.layerTree.nodes.copy).toBeUndefined();
         expect(delivered.attachments.map(item => item.status === 'ready' && JSON.parse(item.context!))).toMatchObject([
-            { destination: selection.destination, bundle: { destination: { frame: { layerTree: applied.layerTree } } } },
+            {
+                destination: selection.destination,
+                authoredInstructions: 'Use the destination palette\nVariant 1: Keep its typography',
+                bundle: { destination: { frame: { layerTree: applied.layerTree } } },
+            },
         ]);
     } finally { await f.dispose(); }
 });
@@ -531,25 +578,150 @@ it('hands off one exact Panel frame from a retained Design package with no Mix s
     } finally { await f.dispose(); }
 });
 
-it('does not substitute a different Work’s asset with the same local id', async () => {
-    const f = await createDesignMixFixture();
+it.each([true, false])('applies a packaged image from another Work and reuses matching bytes: %s', async sameBytes => {
+    const destinationPicture = { assetId: 'cover', mime: 'image/png', bytes: Uint8Array.of(1) };
+    const sourcePicture = sameBytes ? { ...destinationPicture, assetId: 'source-cover' }
+        : { ...destinationPicture, bytes: Uint8Array.of(2) };
+    const pictures = sameBytes ? [destinationPicture, sourcePicture] : [sourcePicture];
+    const f = await createDesignMixFixture({ pictures });
     try {
-        for (const id of ['destination', 'first']) {
-            const body = f.rows.get(id)!;
-            const tree = body.frames[frameId]!.layerTree;
-            body.assets = ['cover'];
-            tree.nodes.cover = { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: {}, styles: {}, assetId: 'cover' };
-            tree.roots.push('cover');
-            f.rows.set(id, DesignWorkV1Schema.parse(body));
+        f.rows.get('destination')!.assets = [destinationPicture.assetId];
+        const source = f.rows.get('first')!;
+        source.assets = [sourcePicture.assetId];
+        const pictureTree = importDesignHtml('<img data-design-param="cover-field" alt="Cover">');
+        const image = pictureTree.nodes[pictureTree.roots[0]!]!;
+        if (image.kind !== 'element') throw new Error('Expected the source image');
+        image.assetId = sourcePicture.assetId;
+        Object.assign(image.attributes, writeDesignCopiedMediaAttribution({
+            credit: { text: 'Ada', url: 'https://example.com/ada' }, rights: { label: 'CC BY 4.0' },
+        }, sourcePicture.assetId));
+        const placed = placeDesignBlock({
+            id: 'hero', title: 'Hero', revision: 1, layerTree: pictureTree,
+            parameters: [{ kind: 'image', key: 'cover-field', label: 'Cover', defaultAssetId: sourcePicture.assetId }],
+        }, 'system', () => 'cover');
+        source.frames[frameId]!.layerTree = placed.layerTree;
+        source.parameters = placed.parameters;
+        if (!sameBytes) {
+            // The retained source and the destination declare the same id with different bytes.
+            f.advance('first', work('New source head'), { packagePrevious: true });
+            pictures[0] = destinationPicture;
         }
         const input = { ...selection, variants: [{ ...pinned('first'), selections: [
             { nodeId: 'cover', target: { kind: 'insert', parentId: 'card', index: 0 } },
         ] }] };
-        await expect(f.invoke(ids.mixApply, input)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
-        expect(f.revisions.get('destination')).toEqual(revision);
-        await expect(f.invoke(ids.mixHandoff, { ...input, sessionId: session.sessionId, idempotencyKey: 'implement-mix' }))
+        const handoff = { ...input, sessionId: session.sessionId, idempotencyKey: 'implement-mix' };
+        if (sameBytes) {
+            await expect(f.invoke(ids.mixHandoff, handoff)).resolves.toMatchObject({ kind: 'sendResult' });
+        } else {
+            await expect(f.invoke(ids.mixHandoff, handoff)).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+            expect(f.sends).toHaveLength(0);
+        }
+        f.artifactReads.length = 0;
+        await expect(f.invoke(ids.mixApply, input)).resolves.toMatchObject({ kind: 'applied' });
+        const assetId = sameBytes ? 'cover' : createDesignPackageAssetV1(sourcePicture.mime, sourcePicture.bytes).assetId;
+        expect(f.artifactReads.filter(id => id === 'first')).toHaveLength(sameBytes ? 1 : 2);
+        const saved = f.rows.get('destination')!;
+        expect(saved.assets).toEqual(sameBytes ? ['cover'] : ['cover', assetId]);
+        expect(saved.parameters).toContainEqual(expect.objectContaining({ kind: 'image', defaultAssetId: assetId }));
+        const tree = saved.frames[frameId]!.layerTree;
+        expect(tree.nodes.card).toMatchObject({ children: [expect.any(String), 'copy'] });
+        const parent = tree.nodes.card;
+        if (parent?.kind !== 'element') throw new Error('Expected the destination layer');
+        const copiedImage = parent.children[0]!;
+        const copied = tree.nodes[copiedImage];
+        if (copied?.kind !== 'element') throw new Error('Expected the copied image');
+        expect(copied).toMatchObject({ tag: 'img', assetId });
+        expect(designMediaCreditParts(copied)).toContainEqual({ text: 'Ada', href: 'https://example.com/ada' });
+        expect(projectDesignPlacementParameters(saved, frameId, copiedImage)).toMatchObject([
+            { value: { kind: 'asset', assetId }, edited: false },
+        ]);
+        const reopened = decodeDesignPackageV1(f.storedBodyAt('destination', f.revisions.get('destination')!).bytes!);
+        expect(reopened.assets.get('cover')?.bytes).toEqual(destinationPicture.bytes);
+        expect(reopened.assets.get(assetId)?.bytes).toEqual(sourcePicture.bytes);
+    } finally { await f.dispose(); }
+});
+
+it.each(['font-family', 'font'] as const)('copies the packaged face used in %s into a Mix and restores the earlier Work with Undo', async property => {
+    const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 0x01));
+    const face = { assetId: font.assetId, family: 'Brand Face', style: 'normal', weight: '400' };
+    const f = await createDesignMixFixture({ pictures: [font], fontFaces: [face], team: true });
+    try {
+        const source = f.rows.get('first')!;
+        const destination = f.rows.get('destination')!;
+        const mode = { id: 'day', name: 'Day', kind: 'light' as const, tokens: { '--sc-font': '"Brand Face"' } };
+        source.themeModes = [mode];
+        destination.themeModes = [mode];
+        source.assets = [font.assetId];
+        const declaration = property === 'font' ? '400 16px var(--sc-font)' : 'var(--sc-font)';
+        source.frames[frameId]!.layerTree = importDesignHtml(`<header style="${property}:${declaration}">Brand headline</header>`);
+        const nodeId = source.frames[frameId]!.layerTree.roots[0]!;
+        const original = structuredClone(destination);
+        const input = { destination: pinned('destination'), variants: [{ ...pinned('first'), selections: [
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 0 } },
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 1 } },
+        ] }] };
+        const result = await f.invoke(ids.mixApply, input);
+        expect(result).toMatchObject({ kind: 'applied' });
+        const savedRevision = f.revisions.get('destination')!;
+        const reopened = decodeDesignPackageV1(f.storedBodyAt('destination', savedRevision).bytes!);
+        expect(reopened.fontFaces).toEqual([face]);
+        expect([...reopened.assets.keys()]).toEqual([font.assetId]);
+        expect(reopened.assets.get(font.assetId)?.bytes).toEqual(font.bytes);
+        expect(DesignWorkV1Schema.parse(JSON.parse(reopened.snapshot)).assets).toEqual([font.assetId]);
+        expect(reopened.snapshot).toContain('Brand headline');
+        f.artifactReads.length = 0;
+        await expect(f.invoke(ids.mixApply, { ...input, destination: {
+            ...input.destination, revision: savedRevision, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
+        } })).resolves.toMatchObject({ kind: 'applied' });
+        expect(f.artifactReads.filter(id => id === 'first')).toHaveLength(1);
+        const latest = f.revisions.get('destination')!;
+        const mixedAgain = decodeDesignPackageV1(f.storedBodyAt('destination', latest).bytes!);
+        expect(mixedAgain.fontFaces).toEqual([face]);
+        expect([...mixedAgain.assets.keys()]).toEqual([font.assetId]);
+        await f.invoke(ids.restore, { ref: input.destination.ref, expectedRevision: latest, bodyVersion: revision.bodyVersion });
+        const restored = f.storedBodyAt('destination', f.revisions.get('destination')!);
+        expect(restored.bytes).toBeUndefined();
+        expect(DesignWorkV1Schema.parse(JSON.parse(restored.body as string))).toMatchObject({ assets: original.assets, themeModes: original.themeModes,
+            frames: { [frameId]: { layerTree: original.frames[frameId]!.layerTree } } });
+        await expect(f.invoke(ids.mixApply, { ...input, destination: {
+            ...input.destination, revision: f.revisions.get('destination')!, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
+        }, proposal: { localId: 'font-mix' } })).rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
+        expect(f.proposals).toHaveLength(0);
+    } finally { await f.dispose(); }
+});
+
+it('carries a picture from a Panel drawing whose destination never used it, and Undo removes it', async () => {
+    const picture = createDesignPackageAssetV1('image/png', Uint8Array.of(137, 80, 78, 71));
+    const f = await createDesignMixFixture({ pictures: [picture], team: true });
+    try {
+        const source = f.rows.get('first')!;
+        source.assets = [picture.assetId];
+        const tree = importDesignHtml('<img alt="Panel cover">');
+        const nodeId = tree.roots[0]!;
+        const layer = tree.nodes[nodeId];
+        if (layer?.kind !== 'element') throw new Error('Expected the picture layer');
+        layer.assetId = picture.assetId;
+        source.frames[frameId]!.layerTree = tree;
+        const input = { destination: pinned('destination'), variants: [{ ...pinned('first'), selections: [
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 0 } },
+            { nodeId, target: { kind: 'insert', parentId: 'card', index: 1 } },
+        ] }] };
+        await expect(f.invoke(ids.mixApply, { ...input, proposal: { localId: 'picture-mix' } }))
             .rejects.toMatchObject({ code: 'design_mix_asset_unavailable' });
-        expect(f.sends).toHaveLength(0);
+        expect(f.proposals).toHaveLength(0);
+        await expect(f.invoke(ids.mixApply, input)).resolves.toMatchObject({ kind: 'applied' });
+        const savedRevision = f.revisions.get('destination')!;
+        const reopened = decodeDesignPackageV1(f.storedBodyAt('destination', savedRevision).bytes!);
+        expect([...reopened.assets.keys()]).toEqual([picture.assetId]);
+        expect(reopened.assets.get(picture.assetId)?.bytes).toEqual(picture.bytes);
+        const saved = DesignWorkV1Schema.parse(JSON.parse(reopened.snapshot));
+        expect(saved.assets).toEqual([picture.assetId]);
+        const copies = Object.values(saved.frames[frameId]!.layerTree.nodes).filter(node => node.kind === 'element' && node.tag === 'img');
+        expect(copies).toEqual([expect.objectContaining({ assetId: picture.assetId }), expect.objectContaining({ assetId: picture.assetId })]);
+        await f.invoke(ids.restore, { ref: input.destination.ref, expectedRevision: savedRevision, bodyVersion: revision.bodyVersion });
+        const restored = f.storedBodyAt('destination', f.revisions.get('destination')!);
+        expect(restored.bytes).toBeUndefined();
+        expect(f.rows.get('destination')!.assets).toEqual([]);
     } finally { await f.dispose(); }
 });
 
@@ -641,5 +813,64 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
             designName: 'Shown Design', changeCount: 2,
             [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: { bodyVersion: revision.bodyVersion } } } } },
         });
+    } finally { await f.dispose(); }
+});
+
+it.each([false, true])('does not attach the previous picture credit on a second Mix (linked=%s)', async linked => {
+    const initial = { assetId: 'first-picture', mime: 'image/png', bytes: Uint8Array.of(1) };
+    const local = { assetId: 'cover', mime: initial.mime, bytes: initial.bytes };
+    const replacement = { assetId: 'replacement', mime: 'image/gif', bytes: Uint8Array.of(2) };
+    const receiving = { ...replacement, assetId: local.assetId };
+    const pictures = [initial, local, replacement];
+    const f = await createDesignMixFixture({ pictures });
+    try {
+        f.rows.get('destination')!.assets = [local.assetId, replacement.assetId];
+        const first = f.rows.get('first')!;
+        first.assets = [initial.assetId];
+        const tree = importDesignHtml('<img alt="Cover">');
+        const nodeId = tree.roots[0]!;
+        const subject = tree.nodes[nodeId]!;
+        if (subject.kind !== 'element') throw new Error('Expected a picture');
+        subject.assetId = initial.assetId;
+        Object.assign(subject.attributes, linked ? {
+            [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto({
+                imageUrl: 'https://images.unsplash.com/original',
+                credit: { text: 'Ada', url: 'https://unsplash.com/@ada', providerUrl: 'https://unsplash.com/' },
+            }, initial.assetId),
+        } : writeDesignCopiedMediaAttribution({ credit: { text: 'Ada' }, rights: { label: 'CC BY 4.0' } }, initial.assetId));
+        first.frames[frameId]!.layerTree = tree;
+        const insert = (nodeId: string) => [{ nodeId, target: { kind: 'insert' as const, parentId: 'card', index: 0 } }];
+        await f.invoke(ids.mixApply, { destination: pinned('destination'),
+            variants: [{ ...pinned('first'), selections: insert(nodeId) }] });
+        function picture(id: string) {
+            const frame = f.rows.get(id)!.frames[frameId]!;
+            const layer = Object.values(frame.layerTree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
+            if (layer?.kind !== 'element') throw new Error('Expected the copied picture');
+            return layer;
+        }
+        const copied = picture('destination');
+        expect(copied.assetId).toBe(local.assetId);
+        expect(designMediaCreditParts(copied, readDesignUnsplashPhoto(copied)).map(part => part.text).join('')).toContain('Ada');
+
+        const localWork = f.rows.get('destination')!;
+        const localFrame = localWork.frames[frameId]!;
+        const copiedId = Object.entries(localFrame.layerTree.nodes).find(([, node]) => node === copied)![0];
+        await f.invoke(ids.edit, { ref: pinned('destination').ref, expectedRevision: f.revisions.get('destination')!,
+            frameId, expectedFrameRevision: localFrame.frameRevision, mutationId: 'replace-picture',
+            operations: [{ op: 'set_asset', nodeId: copiedId, assetId: replacement.assetId }] });
+        const edited = picture('destination');
+        expect(edited.assetId).toBe(replacement.assetId);
+        expect(designMediaCreditParts(edited, readDesignUnsplashPhoto(edited))).toEqual([]);
+
+        pictures[1] = receiving;
+        f.rows.get('second')!.assets = [receiving.assetId];
+        await f.invoke(ids.mixApply, { destination: pinned('second'), variants: [{ ...pinned('destination'),
+            revision: f.revisions.get('destination')!, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
+            selections: insert(copiedId),
+        }] });
+        const saved = picture('second');
+        expect.soft(saved.assetId).toBe(receiving.assetId);
+        expect.soft(readDesignUnsplashPhoto(saved)).toBeUndefined();
+        expect(designMediaCreditParts(saved, readDesignUnsplashPhoto(saved))).toEqual([]);
     } finally { await f.dispose(); }
 });

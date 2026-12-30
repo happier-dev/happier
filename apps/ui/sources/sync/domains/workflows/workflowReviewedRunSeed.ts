@@ -1,3 +1,5 @@
+import { REVIEW_PREPARE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { decodeLegacyReviewStartInput, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import type {
     WorkflowDefinitionV1} from '@happier-dev/protocol/workflows/workflowV1';
 import type {
@@ -7,12 +9,15 @@ import type {
 import type {
     JsonValue,
 } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowProjectTargetV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import { projectWorkflowCaptureMetadata, type WorkflowCaptureMetadata } from './workflowCaptureMetadata';
 
+import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 import { workflowDefinitionPromptTitle } from './workflowBlockLabel';
+import { buildWorkflowReviewRecipe } from './workflowReviewRecipe';
 import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
 
 /**
@@ -30,10 +35,9 @@ import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
  * accepted input value.
  */
 
-export type WorkflowReviewedRunSeed = Readonly<{
+export type WorkflowReviewedRunSeed = Readonly<WorkflowCaptureMetadata & {
     name: string;
     description?: string;
-    captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
     /** The accepted host placement, so the new Run starts where the old one ran. */
     project: WorkflowProjectTargetV1;
     /** The accepted definition with root Agent-step runtime choices pinned for a fresh admission. */
@@ -73,9 +77,8 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
         name: params.acceptedContext.metadata?.title ?? workflowDefinitionPromptTitle(params.definition) ?? '',
         ...(params.acceptedContext.metadata?.description === undefined
             ? {} : { description: params.acceptedContext.metadata.description }),
-        ...(params.acceptedContext.metadata?.captureProvenance === undefined
-            ? {} : { captureProvenance: params.acceptedContext.metadata.captureProvenance }),
-        project: workspaceTarget.project,
+        ...projectWorkflowCaptureMetadata(params.acceptedContext.metadata ?? undefined),
+        project: projectAcceptedWorkflowRunTarget(workspaceTarget.project),
         definition: prepared.definition,
         executionTarget,
         inputs: prepared.inputs!,
@@ -85,6 +88,25 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
             reasonCode: params.reasonCode,
         }),
     };
+}
+
+/** Saving a composed Review authors a fresh Review start. Run recovery uses the accepted graph. */
+export function buildWorkflowSaveFromRunSeed(params: Parameters<typeof buildWorkflowReviewedRunSeed>[0]): WorkflowReviewedRunSeed {
+    const seed = buildWorkflowReviewedRunSeed(params);
+    const prepare = seed.definition.blocks[0];
+    if (prepare?.kind !== 'action' || prepare.actionId !== REVIEW_PREPARE_ROUND_ACTION_ID_V1) return seed;
+    const reviewInput = prepare.input.reviewInput;
+    if (reviewInput?.kind !== 'input' || reviewInput.path?.length) return seed;
+    const parsed = ReviewStartInputSchema.safeParse(decodeLegacyReviewStartInput(seed.inputs[reviewInput.name]));
+    if (!parsed.success) return seed;
+
+    const { reviewRound: _round, reviewReviewerId: _reviewer, reviewRoundSettlement: _settlement,
+        reviewRetryFromRunId: _retry, comparisonId, ...review } = parsed.data;
+    // The selector can capture a fresh comparison. A comparison selected by ID alone remains explicit.
+    const recipe = buildWorkflowReviewRecipe({ ...review,
+        ...(comparisonId !== undefined && (review.source === undefined || prepare.input.comparison === undefined) ? { comparisonId } : {}),
+    });
+    return { ...seed, ...recipe };
 }
 
 const WORKFLOW_REVIEWED_RUN_SEED_KIND = 'happier.workflow-reviewed-run-seed.v1' as const;

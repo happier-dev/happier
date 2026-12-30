@@ -37,6 +37,7 @@ export type TranscriptFindSnapshot = Readonly<{
     options: FindOptions;
     status: FindStatus;
     pageDirection: PageDirection | null;
+    seedUnavailable: boolean;
 }>;
 /** Where the matches are, for the overview ruler: matched messages in transcript order and the current one. */
 export type TranscriptFindOverview = Readonly<{ messageIds: readonly string[]; currentMessageId: string | null }>;
@@ -148,7 +149,7 @@ function buildHighlightedRow(
 
 /** One mounted transcript owns Find; messages and paging remain owned by its source. */
 export function createTranscriptFindModel(input: TranscriptFindModelInput) {
-    let snapshot: TranscriptFindSnapshot = { open: false, query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' }, pageDirection: null };
+    let snapshot: TranscriptFindSnapshot = { open: false, query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' }, pageDirection: null, seedUnavailable: false };
     let matches: readonly TranscriptFindMatch[] = [];
     let current: TranscriptFindMatch | null = null;
     let currentIndex = -1;
@@ -228,12 +229,12 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
     }
     function emit(status: FindStatus, pageDirection = snapshot.pageDirection) {
-        snapshot = { ...snapshot, status, pageDirection };
+        snapshot = { ...snapshot, status, pageDirection, seedUnavailable: failedSearch === 'seed' };
         for (const listener of listeners) listener();
     }
     function coverage(history: TranscriptFindCorpus['history']): FindCoverage {
         const corpus = input.readCorpus();
-        return resolveTranscriptFindCoverage({ ...corpus, history, stopped, partialErrors: failedSearch !== null,
+        return resolveTranscriptFindCoverage({ ...corpus, history, stopped, partialErrors: failedSearch !== null && failedSearch !== 'seed',
             hasUnreadableText: corpus.hasUnreadableText || incompleteProjectionCount > 0 });
     }
     function publishOverviewForIds(messageIds: readonly string[]) {
@@ -364,15 +365,18 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         matches = next;
         if (seedTarget) {
             const target = seedTarget;
-            const foundIndex = matches.findIndex((match) => messageMatchesTarget(match.message, target));
+            const foundIndex = searching === 'seed' ? -1 : matches.findIndex((match) => messageMatchesTarget(match.message, target));
             setCurrent(foundIndex >= 0 ? matches[foundIndex]! : null, foundIndex);
-            if (current) seedTarget = null;
+            if (current) {
+                seedTarget = null;
+                failedSearch = null;
+            }
         } else {
             const prevCurrent = current;
             const foundIndex = prevCurrent ? matches.findIndex((match) => sameMatch(prevCurrent, match)) : -1;
             if (foundIndex >= 0) {
                 setCurrent(matches[foundIndex]!, foundIndex);
-            } else if (selectFirst && matches.length > 0) {
+            } else if (selectFirst && failedSearch !== 'seed' && matches.length > 0) {
                 setCurrent(matches[0]!, 0);
             } else {
                 setCurrent(null);
@@ -399,6 +403,7 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
         return startReveal();
     }
     function select(match: TranscriptFindMatch | null, index?: number) {
+        if (failedSearch === 'seed') failedSearch = null;
         setCurrent(match, index);
         // Stepping changes selection, not the admitted corpus. Source changes
         // rematch through refresh; reveal publishes only the changed rows once.
@@ -478,7 +483,14 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
                 select(matches[wrapIndex] ?? null, wrapIndex);
             }
         },
-        stop() { invalidateOperation(); searching = null; stopped = true; seedTarget = null; recompute(false); },
+        stop() {
+            if (searching === 'seed') failedSearch = 'seed';
+            else stopped = true;
+            invalidateOperation();
+            searching = null;
+            seedTarget = null;
+            recompute(false);
+        },
         close() { invalidateOperation(); searching = null; stopped = false; failedSearch = null; seedTarget = null; snapshot = { ...snapshot, open: false }; matches = []; setCurrent(null); clearProjections(); clearRows(); emit({ kind: 'idle' }, null); },
     };
     return {
@@ -507,18 +519,23 @@ export function createTranscriptFindModel(input: TranscriptFindModelInput) {
             if (targetLoaded) return pending = revealPromise;
             const token = operation;
             const context = startNavigation();
+            const target: TranscriptJumpTarget = seed.target.kind === 'seq' ? { ...seed.target, exact: true } : seed.target;
             pending = (async () => {
                 // Target-window/older loading and cancellation stay with the jump owner.
-                const result = await input.jumpToTarget(seed.target, context);
+                const result = await input.jumpToTarget(target, context);
                 await input.afterLoad?.();
                 if (!snapshot.open || token !== operation) return;
                 searching = null;
-                const unavailable = result.status === 'not-found' || result.status === 'aborted';
-                if (unavailable) seedTarget = null;
-                await recompute(unavailable, true);
+                if (result.status === 'not-found' || result.status === 'aborted') {
+                    // A cold transcript can still publish the exact hit after the viewport jump settles.
+                    if (result.status === 'aborted' || result.reason !== 'unavailable') seedTarget = null;
+                    failedSearch = 'seed';
+                }
+                await recompute(false, true);
             })().catch(() => {
                 if (!snapshot.open || token !== operation) return;
                 searching = null;
+                seedTarget = null;
                 failedSearch = 'seed';
                 recompute(false);
             });

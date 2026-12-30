@@ -5,8 +5,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { dispatchOriginalAccountAction } from './externalActionExecutionAuthorization';
 import { ManagedGetOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1, ManagedMachinePresetV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { installationRecipientAnswerFixture, installationXWingFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { sealExternalActionRequestV2, prepareExternalActionResponseV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { openExternalActionRequestV2, sealExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -90,4 +93,99 @@ it.each(['plain', 'e2ee'] as const)('rejoins an unknown %s Workflow acquisition 
     expect(await invoke(start, project, { ...credentials, token: otherAccountToken }))
         .toMatchObject({ ok: false, errorCode: 'currentness_conflict' });
     expect(minted).toHaveLength(1);
+});
+
+it('refuses the foreign computer named by an encrypted member’s Team Preset acquire', async () => {
+    const homeId = 'srv_home';
+    const accountId = 'member';
+    const custodianAccountId = 'team-owner';
+    const controller = { machineId: 'team-controller', installationId: 'team-installation' };
+    const installedMachineId = 'foreign-guest';
+    const managedId = 'accepted-team-computer';
+    const runId = '22222222-2222-4222-8222-222222222222';
+    const presetId = 'saved-team-preset';
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token = `${encode({ alg: 'none' })}.${encode({ sub: accountId, tokenEpoch: 7,
+        provenance: { v: 1, kind: 'account', authority: 'present_user' } })}.signature`;
+    const credentials = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(61) } };
+    const { default: nacl } = await import('tweetnacl');
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(62));
+    const guestKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const controllerAccess = { custodian: { accountId: custodianAccountId },
+        installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') };
+    const launch = { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'Team guest', choices: {} };
+    const preset = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId, revision: 4, controller, teamAcquireDelegated: true,
+        owner: { kind: 'team', teamId: 'company' }, contentEncryptionMode: 'plain', recipients: [],
+        content: { t: 'plain', v: { v: 1, name: 'Team Preset', launch } } });
+    const row = ManagedGetOutputV1Schema.parse({ id: managedId, homeId, custodianAccountId, enrollmentAccountId: accountId,
+        controller, launch, enrolledMachineId: installedMachineId, allocation: 'bound', creationState: 'active',
+        resource: { contributionRef: launch.provider, schemaVersion: 1, value: { resourceId: 'native-guest' } },
+        desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false });
+    const route = '/v1/actions/machines.managed.acquire';
+    const paths: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        paths.push(path);
+        if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (path === `/v1/machines/${installedMachineId}`) {
+            return { status: 200, data: { machine: { id: installedMachineId, kind: 'persistent', active: true,
+                accessClass: 'restricted', installationId: 'guest-installation', revokedAt: null, replacedByMachineId: null,
+                dataEncryptionKey: null, runnerContentKeyBinding: null,
+                ...machineRowKeysFixture(guestKeys, 'guest-installation'),
+                access: { custodian: { accountId: 'foreign-account', displayName: 'Foreign Account' }, role: 'use', resourceMode: 'e2ee',
+                    accessState: 'ready', sessionStart: 'scoped', effectiveAccessClass: 'restricted' } } } };
+        }
+        throw new Error(`Unexpected GET ${path}`);
+    });
+    let acquired: unknown;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        const path = new URL(String(url)).pathname;
+        paths.push(path);
+        if (path === '/v1/machines/managed/actions/get') {
+            if ('creationRequestId' in body) return { status: 404, data: { code: 'managed_not_found' } };
+            expect(body).toEqual({ homeId, managedId });
+            return { status: 200, data: row };
+        }
+        if (path === '/v1/machines/presets/get') return { status: 200, data: { kind: 'found', preset } };
+        if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) {
+            return { status: 200, data: { kind: 'resolved', controller, controllerAccess } };
+        }
+        if (path === `${route}/execution-authorization`) {
+            const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            return { status: 200, data: { v: 1, token: 'home-team-preset-authorization',
+                installationRecipient: installationRecipientAnswerFixture(keys, controller.installationId),
+                binding: { serverIdentityId: homeId, accountId, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
+                    target: envelope.target, authentication: { kind: 'account', tokenEpoch: 7 }, ...controller, custodianAccountId,
+                    accountEncryptionMode: 'e2ee', managedAcquireDelegation: true,
+                    requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        }
+        if (path === route) {
+            const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            if (envelope.v !== 2 || !executionAuthorization) throw new Error('Expected the signed controller acquisition');
+            const material = openManagedControllerActionCodecV1({ authorization: executionAuthorization, serverIdentityId: homeId,
+                ...controller, installationXWing: installationXWingFixture(keys.secretKey) });
+            if (!material) throw new Error('Expected the controller to open the acquisition');
+            const binding = projectExternalActionEncryptionBindingV2(executionAuthorization.binding);
+            acquired = openExternalActionRequestV2({ envelope, binding, material,
+                projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 })?.input;
+            return { status: 200, data: prepareExternalActionResponseV2({ request: envelope, binding, material,
+                executedMachineId: controller.machineId, randomBytes: length => new Uint8Array(length).fill(66),
+                execution: { ok: true, result: { managedId } } }).response };
+        }
+        throw new Error(`Unexpected POST ${path}`);
+    });
+    const project = { machineId: 'authored-machine', directory: '/repo',
+        sessionPlacement: { kind: 'preset' as const, homeId, presetId } };
+    const start = WorkflowRunStartRequestV1Schema.parse({ runId, source: { kind: 'inline', definition: { version: 1,
+        defaults: {}, blocks: [{ kind: 'action', id: 'command', actionId: 'machines.command.run',
+            input: { command: { kind: 'literal', value: 'echo reviewed' } } }] } } });
+    const result = await dispatchOriginalAccountAction({ actionId: 'workflow.run.start', input: start,
+        requestId: 'member-press', target: { kind: 'machine', machineId: project.machineId, project },
+        credentials, serverHttpBaseUrl: 'https://home.test', serverIdentityId: homeId, authority: 'present_user',
+        invocation: { surface: 'cli', authority: 'present_user', caller: { kind: 'host' } } });
+    expect(acquired, JSON.stringify({ result, paths })).toMatchObject({ reuse: true });
+    expect(acquired).not.toHaveProperty('agentStart');
+    expect(paths.filter(path => path === `/v1/machines/${installedMachineId}`)).toHaveLength(1);
+    expect(paths.filter(path => path.startsWith('/v1/actions/'))).toEqual([`${route}/execution-authorization`, route]);
+    expect(result).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
 });

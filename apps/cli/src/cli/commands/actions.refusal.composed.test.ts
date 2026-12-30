@@ -31,6 +31,7 @@ import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from '@/mcp/runtime/sessionMcpLocalContext';
 import { installAxiosFastifyAdapter, installAxiosRequestMethodAdapter } from '@/testkit/http/axiosAdapter';
 import Fastify from 'fastify';
+import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { registerPlainArtifactRoutes } from '@/session/actions/widgetApproval.testkit';
 import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { handleActionsCommand } from './actions';
@@ -113,6 +114,68 @@ it.each([
     } finally {
       output.restore();
       error.mockRestore();
+    }
+  });
+});
+
+it('directs a stored CLI sign-in to sign in again when Home ends it between Prompt Actions', async () => {
+  const origin = 'http://127.0.0.1:48253';
+  const home = Fastify();
+  let signedIn = true;
+  home.addHook('onRequest', async (request, reply) => {
+    if (!signedIn && request.headers.authorization) return reply.code(401).send({ error: 'invalid_token' });
+  });
+  const features = FeaturesResponseSchema.parse({ features: {} });
+  home.get('/v1/features/authenticated', async () => features);
+  home.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+  home.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
+  home.get('/v1/account/profile', async () => ({ id: 'owner' }));
+  home.get('/v2/account/settings', async () => ({ content: null, version: 0 }));
+  home.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({ status: 'listed', rows: [] }));
+  registerPlainArtifactRoutes(home, 'owner');
+  const restoreHttp = installAxiosFastifyAdapter({ app: home, origin });
+  onTestFinished(async () => { restoreHttp(); await home.close(); });
+  vi.stubGlobal('fetch', async (url: string | URL | Request, options?: RequestInit) => {
+    const headers = Object.fromEntries(new Headers(options?.headers ?? (url instanceof Request ? url.headers : undefined)));
+    const response = await home.inject({ url: String(url instanceof Request ? url.url : url), headers });
+    return new Response(response.body, { status: response.statusCode });
+  });
+
+  await withConfiguredDaemonTestHome({ prefix: 'cli-prompt-ended-sign-in-', env: {
+    HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_CLI_INVOKER_NAME: 'happier',
+  } }, async () => {
+    const claims = { sub: 'owner', tokenEpoch: 0, provenance: { v: 1, kind: 'account', authority: 'present_user' } };
+    await writeCredentialsTokenOnly({ token: `header.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.signature` });
+    const output = captureStdoutJsonOutput();
+    try {
+      const create = ['invoke', 'prompt_doc.create', '--input-json',
+        JSON.stringify({ title: 'Switchback', markdown: 'A saved prompt.' }), '--json'];
+      await handleActionsCommand(create);
+      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: true, data: { artifactId: expect.any(String) } });
+      const { artifactId } = output.json<{ data: { artifactId: string } }>().data;
+      const read = ['invoke', 'prompt_doc.get', '--input-json', JSON.stringify({ artifactId }), '--yes', '--json'];
+      output.chunks.length = 0;
+      await handleActionsCommand(read);
+      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: true, data: { artifactId, markdown: 'A saved prompt.' } });
+
+      const list = ['invoke', 'prompts.library.list', '--input-json', '{}', '--json'];
+      output.chunks.length = 0;
+      await handleActionsCommand(list);
+      expect(output.json(), output.chunks.join('')).toMatchObject({ ok: true, data: { items: [expect.objectContaining({ artifactId })] } });
+
+      signedIn = false;
+      for (const [action, code] of [[read, 'not_authenticated'], [create, 'not_authenticated'], [list, 'invalid_token']] as const) {
+        output.chunks.length = 0;
+        await handleActionsCommand(action);
+        expect.soft(output.json(), action[1]).toMatchObject({ ok: false, error: {
+          code,
+          message: expect.stringMatching(/signed in again.*happier auth login --force/i),
+          failureCause: { httpStatus: 401 },
+        } });
+        expect.soft(process.exitCode, action[1]).toBe(1);
+      }
+    } finally {
+      output.restore();
     }
   });
 });

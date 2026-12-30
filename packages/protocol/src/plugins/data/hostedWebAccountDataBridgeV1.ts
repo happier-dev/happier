@@ -22,7 +22,7 @@ import { PluginUiJsonValueV1Schema } from '../contributions/ui/json.js';
 import { AccountDataCollectionValueV1Schema } from './collectionLogicalValueV1.js';
 import { PluginCollectionBatchAssertV1Schema } from './collectionRowV1.js';
 import { PluginCollectionLogicalQueryV1Schema } from './collectionQueryWireV1.js';
-import { PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeGrantRequestV1Schema,
+import { PluginCollectionSharingSetGrantRequestV1Schema, PluginCollectionSharingRevokeGrantRequestV1Schema, PluginCollectionSharingRevokeTeamGrantsRequestV1Schema,
   PluginCollectionSharingAddressV1Schema, PluginCollectionSharingListRequestV1Schema } from './collectionSharingV1.js';
 export { PLUGIN_HOSTED_WEB_ACCOUNT_DATA_BRIDGE_KIND_V1 } from './hostedWebAccountDataBridgeKindV1.js';
 
@@ -62,6 +62,9 @@ const PluginHostedWebAccountDataCollectionOperationV1Schema = lazyZodSchema(() =
   z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.revokeGrant'),
     definition: PluginHostedWebAccountDataDefinitionV1Schema,
     arguments: z.tuple([PluginCollectionRowIdV1Schema, z.pick(PluginCollectionSharingRevokeGrantRequestV1Schema, { principal: true })]) }),
+  z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.revokeTeamGrants'),
+    definition: PluginHostedWebAccountDataDefinitionV1Schema,
+    arguments: z.tuple([PluginCollectionSharingRevokeTeamGrantsRequestV1Schema.shape.rowIds]) }),
   z.strictObject({ kind: z.literal('data'), operation: z.literal('collection.sharing.sharedWithMe'),
     definition: PluginHostedWebAccountDataDefinitionV1Schema,
     arguments: z.tuple([z.pick(PluginCollectionSharingListRequestV1Schema, { cursor: true, limit: true, sharedWithTeamId: true, query: true })]) }),

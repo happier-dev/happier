@@ -11,6 +11,7 @@ import {
   memberDefaultsConflicts,
   memberDefaultsSummary,
   readMemberDefaults,
+  withApprovalProfile,
   withPermissionMode,
   withPlacement,
 } from './memberDefaults';
@@ -194,8 +195,18 @@ describe('member defaults', () => {
 });
 
 describe('memberDefaultsSummary', () => {
+  it('distinguishes a named approval profile, explicit None, and inheritance', () => {
+    const named = withApprovalProfile({}, 'team-profile');
+    const none = withApprovalProfile(named, null);
+    expect(memberDefaultsSummary(named).approvalProfile).toBe('set');
+    expect(memberDefaultsSummary(none).approvalProfile).toBe('none');
+    expect(memberDefaultsSummary(withApprovalProfile(none, undefined)).approvalProfile).toBe('unset');
+  });
+
   it('says nothing is set for an empty layer', () => {
-    expect(memberDefaultsSummary({})).toEqual({ machine: false, agents: 0 });
+    expect(memberDefaultsSummary({})).toEqual({ machine: false, agents: 0, approvalProfile: 'unset', work: false });
+    expect(memberDefaultsSummary({ settings: {} }).work).toBe(false);
+    expect(memberDefaultsSummary({ settings: { coordinationHelperQuietReport: { afterMinutes: null } } }).work).toBe(true);
   });
 
   it('counts each Agent once whatever it sets, and the Machine apart', () => {
@@ -204,6 +215,6 @@ describe('memberDefaultsSummary', () => {
       permissionModeByAgentTargetKey: { [CLAUDE]: 'read-only', codex: 'read-only' },
       modelByAgentTargetKey: { [CLAUDE]: {} as never, cursor: {} as never },
       connectedServicesByAgentTargetKey: { gemini: [], opencode: [{ purpose: 'git' } as never] },
-    } as ManagedSessionDefaultsV1)).toEqual({ machine: true, agents: 4 });
+    } as ManagedSessionDefaultsV1)).toEqual({ machine: true, agents: 4, approvalProfile: 'unset', work: false });
   });
 });

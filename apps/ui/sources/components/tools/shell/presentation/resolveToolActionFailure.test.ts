@@ -58,6 +58,15 @@ describe('resolveToolActionFailure', () => {
             summary: t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }) });
     });
 
+    // Seen live 12-30: a start refused while the plan waited told the person to choose a lower permission mode.
+    it('says quietly that an Agent went beyond what it may do now', () => {
+        const failure = resolveToolActionFailure(actionCall('session.spawn_new', { errorCode: 'permission_exceeds_ceiling',
+            error: 'permission_exceeds_ceiling: This Action is unavailable in plan mode.' }));
+        expect(failure?.outcome).toBe('refused');
+        expect(failure?.summary).toBeTruthy();
+        expect(failure?.summary).not.toBe(t('organizationPolicy.permissionModeChangeRefused'));
+    });
+
     it('explains the Machine admission owner Manage refusal', () => {
         const tool = actionCall('action.invoke', { ok: false, errorCode: 'credential_scope_denied',
             error: 'credential_scope_denied', failureCause: { phase: 'execution_authorization',

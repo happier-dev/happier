@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { decodeBase64 } from '../crypto/base64.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
@@ -7,7 +7,7 @@ import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCu
 import { admitArtifactRecipientsV1, admitEnvironmentDatabaseReadersV1, admitEnvironmentDeployersV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
 import { openArtifactSealedHeaderV1 } from './artifactSealedForV1.js';
-import { admitItemRecipientsV1, editItemShareV1, editSharedFolderV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1 } from '../teams/itemShareRecordV1.js';
+import { admitItemRecipientsV1, editItemShareV1, editSharedFolderV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1, type ItemSharesV1 } from '../teams/itemShareRecordV1.js';
 import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { keepArtifactProjectSourceV1, nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from './artifactProjectSourceV1.js';
 
@@ -235,6 +235,24 @@ describe('for whom the owner\'s computer opens an Environment to deploy it', () 
 
 describe('who gets the key of content that belongs to a Project', () => {
   const people = ['owner', 'member', 'project-reader', 'link-guest', 'stranger'];
+  let recipients: ArtifactAccessRecipientCensusResponseV1['recipients'];
+  beforeAll(async () => {
+    const homeId = 'srv_artifact-project-admission';
+    recipients = await Promise.all(people.map(async (recipientAccountId): Promise<(typeof recipients)[number]> => {
+      const signedXWingRecipient = await createFirstAccountPqEnrollmentFromRecoverySecretV1({
+        accountId: recipientAccountId, homeId, recoverySecret: randomBytes(32), randomBytes,
+      });
+      return {
+        recipientAccountId,
+        contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+        signedXWingRecipient,
+        recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+        contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(createAccountPqCurrentBindingSigningInput(signedXWingRecipient.binding)),
+        encryptedDataKey: null,
+        recipientContentPublicKeyFingerprint: null,
+      };
+    }));
+  });
   const record = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [
     { id: projectSourceShareIdV1('project'), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['project-reader', 'member'] } },
     { id: 'link-content', audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['link-guest'] } },
@@ -244,8 +262,7 @@ describe('who gets the key of content that belongs to a Project', () => {
   const admitted = async (accountId: string, header: object, sealedFor: object, publishedTo?: string, own: ItemSharesV1 | 'unreadable' | null = accountId === 'owner' ? record : null) => {
     const opened = openArtifactSealedHeaderV1({ ...header, sealedFor: { artifactId: 'content', ...sealedFor } }, 'content')!;
     const { admits } = await admitArtifactRecipientsV1({ artifactId: 'content', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee', dataEncryptionKey: 'key',
-      callerDataEncryptionKey: 'key', recipients: people.map(recipientAccountId => ({ recipientAccountId, encryptedDataKey: null, contentPublicKeyFingerprint: 'print',
-        recipientContentPublicKeyFingerprint: null, contentKey: { status: 'available' } })) } as never, {
+      callerDataEncryptionKey: 'key', recipients }, {
       accountId, publishedTo, readOpenedItem: async () => ({ ...opened, privateDetails: null }),
       readRecorded: async () => own === 'unreadable' ? null : item => admitItemRecipientsV1(own, item.artifactId) });
     return people.filter(admits);

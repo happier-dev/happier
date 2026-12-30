@@ -24,6 +24,7 @@ export type OutboundMcpPeer = Readonly<{
   clientInfo: Implementation;
   capabilities: ClientCapabilities;
   signal?: AbortSignal;
+  onResourceWatchEnded?: (uri: string) => void;
 }>;
 type McpListenParams = ReturnType<typeof McpSubscriptionsListenRequestSchema.parse>['params'];
 export type OutboundMcpListen = (params: McpListenParams, options: Readonly<{
@@ -121,6 +122,7 @@ export function createOutboundMcpTransport(
             return;
           }
           if (watch.acknowledged) {
+            peer.onResourceWatchEnded?.(watch.uri);
             if (isJSONRPCErrorResponse(message)) reportError(ProtocolError.fromError(message.error.code, message.error.message, message.error.data));
             return;
           }
@@ -266,6 +268,12 @@ export function createOutboundMcpTransport(
       const request = { ...message, params: { ...message.params, _meta: { ...message.params?._meta, ...metadata } } };
       const uri = message.params?.uri;
       if (typeof uri === 'string' && message.method === 'resources/subscribe') {
+        for (const existing of watches.values()) {
+          if (existing.kind === 'legacy' && existing.uri === uri && existing.acknowledged) {
+            acknowledgeRequest(request.id);
+            return;
+          }
+        }
         const watch = { kind: 'legacy' as const, uri, acknowledged: false };
         watches.set(request.id, watch);
         try {
@@ -275,8 +283,9 @@ export function createOutboundMcpTransport(
             params: { _meta: request.params._meta, notifications: { resourceSubscriptions: [uri] } },
           }, options);
         } catch (error) {
-          watches.delete(request.id);
+          const ended = watches.delete(request.id);
           if (!watch.acknowledged) throw error;
+          if (ended) peer.onResourceWatchEnded?.(watch.uri);
           reportError(error);
           return;
         }

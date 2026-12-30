@@ -87,7 +87,7 @@ async function reviewMatchesCanonicalCredentialSelectionInTx(
         tx,
         homeServerIdentityId: row.homeServerIdentityId,
         creatorAccountId: row.creatorAccountId,
-        teamId: stored.data.request.selection.teamId,
+        selection: stored.data.request.selection,
     });
     return displayFacts !== null && pluginJsonValuesEqual(displayFacts, review.displayFacts);
 }

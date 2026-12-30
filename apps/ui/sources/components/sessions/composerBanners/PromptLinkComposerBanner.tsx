@@ -25,11 +25,15 @@ export const SessionPromptLinkOfferContext = React.createContext<Readonly<{
     offer: PromptLinkOffer;
 }> | null>(null);
 
+type PromptLinkAutomaticInsertion = { observedEditableDraft: boolean };
+
 export function usePromptLinkComposerBanner(offer: PromptLinkOffer | null) {
     const collapse = useComposerBannerCollapse('promptLink', { persistence: 'ephemeral' });
     const [settledOffer, setSettledOffer] = React.useState<PromptLinkOffer | null>(null);
-    const [entry, setEntry] = React.useState({ offer, revision: 0 });
-    if (entry.offer !== offer) setEntry({ offer, revision: entry.revision + 1 });
+    const [entry, setEntry] = React.useState({ offer, revision: 0, automaticInsertion: { observedEditableDraft: false } });
+    if (entry.offer !== offer) {
+        setEntry({ offer, revision: entry.revision + 1, automaticInsertion: { observedEditableDraft: false } });
+    }
     const previousOffer = React.useRef(offer);
     React.useEffect(() => {
         if (previousOffer.current === offer) return;
@@ -50,7 +54,7 @@ export function usePromptLinkComposerBanner(offer: PromptLinkOffer | null) {
             onPress: collapse.toggle,
         },
     }) : null, [activeOffer, collapse]);
-    return { offer: activeOffer, entryRevision: entry.revision, statusBadge, collapsed: collapse.collapsed, toggle: collapse.toggle, dismiss };
+    return { offer: activeOffer, entryRevision: entry.revision, automaticInsertion: entry.automaticInsertion, statusBadge, collapsed: collapse.collapsed, toggle: collapse.toggle, dismiss };
 }
 
 export type PromptLinkTargetRow = Readonly<{
@@ -66,6 +70,7 @@ export type PromptLinkComposerBannerProps = Readonly<{
     offer: PromptLinkOffer;
     scope: ServerAccountScope;
     composerRef: ComposerRefV1;
+    automaticInsertion?: PromptLinkAutomaticInsertion;
     /** A synced-draft conflict must settle before the link can edit the document. */
     blocked: boolean;
     collapsed: boolean;
@@ -89,7 +94,7 @@ function LinkedTextPreview({ text, offsets }: Readonly<{ text: string; offsets: 
 const noTargetRows: readonly PromptLinkTargetRow[] = [];
 
 export function PromptLinkComposerBanner({
-    offer, scope, composerRef, blocked, collapsed, onHide, onDismiss, targetRows = noTargetRows,
+    offer, scope, composerRef, automaticInsertion, blocked, collapsed, onHide, onDismiss, targetRows = noTargetRows,
 }: PromptLinkComposerBannerProps) {
     const presented = useLayoutPresentationActive();
     const [snapshot, setSnapshot] = React.useState<ComposerSnapshotV1 | null>(null);
@@ -97,7 +102,8 @@ export function PromptLinkComposerBanner({
     const [showWhere, setShowWhere] = React.useState(false);
     const initialRevision = React.useRef<number | null>(null);
     const pending = React.useRef(false);
-    const observedEditableDraft = React.useRef(false);
+    const localAutomaticInsertion = React.useRef<PromptLinkAutomaticInsertion>({ observedEditableDraft: false });
+    const insertion = automaticInsertion ?? localAutomaticInsertion.current;
     const appliedRevision = React.useRef<number | null>(null);
 
     React.useEffect(() => {
@@ -153,10 +159,10 @@ export function PromptLinkComposerBanner({
     }, [composerRef, draftState, offer.text, onDismiss, scope, snapshot]);
 
     React.useEffect(() => {
-        if (observedEditableDraft.current || draftState === 'waiting') return;
-        observedEditableDraft.current = true;
+        if (insertion.observedEditableDraft || draftState === 'waiting') return;
+        insertion.observedEditableDraft = true;
         if (draftState === 'empty' && offer.text) void apply('replace', true);
-    }, [apply, draftState, offer.text]);
+    }, [apply, draftState, insertion, offer.text]);
 
     if (collapsed) return null;
     const conflict = phase !== 'applied' && draftState === 'conflict' && offer.text.length > 0;

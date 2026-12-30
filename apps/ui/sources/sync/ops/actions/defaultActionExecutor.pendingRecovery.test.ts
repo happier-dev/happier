@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createSessionFixture, standardCleanup } from '@/dev/testkit';
 import { ApprovalRequestV2Schema, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -220,11 +221,11 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(homes.requestsFor('/v1/actions/session.open')).toEqual([]);
         expect(homes.requests.filter(request => request.method === 'DELETE')).toEqual([]);
     });
-    it.each(['starts the Session', 'only waits'] as const)('lets the Home release a held message to a Machine that runs the Session without the person\'s sign-in (%s)', async release => {
+    it.each(['person', 'agent', 'approved agent', 'only waits'] as const)('lets the Home release a held message to a Machine that runs the Session without the person\'s sign-in (%s)', async release => {
         const { serverId, context } = await targetFixture('session.pending.action.set');
         const session = createSessionFixture({ id: 'session', serverId, encryptionMode: 'plain', active: false,
             metadata: { path: '/repo', host: 'machine', machineId: 'shared-machine', flavor: 'claude', version: '999.0.0',
-                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestedAtMs: 10, requestId: 'stop' } } });
+                sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestedAtMs: 30, requestId: 'stop' } } });
         const { storage } = await import('@/sync/domains/state/storage');
         storage.setState({ sessions: { session } });
         homes.answer(serverId, 'GET /v2/sessions/session', { body: createPlainSessionByIdResponseFixture(session) });
@@ -236,24 +237,44 @@ describe('registered UI Pending recovery Action delivery', () => {
             createdAt: 20, updatedAt: 25, rawRecord: { role: 'user', content: { type: 'text', text: 'Retain this input' }, meta: {} } });
 
         const released: unknown[] = [];
-        homes.answer(serverId, 'PATCH /v2/sessions/session/pending/input/action', { select: body => {
-            released.push(body);
+        homes.answer(serverId, 'PATCH /v2/sessions/session/pending/input/action', { select: (body, { init }) => {
+            released.push({ body, ceiling: new Headers(init?.headers).get(AUTHORITY_CEILING_HEADER_V1) });
             return { body: { didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } };
         } });
 
-        const starts = release === 'starts the Session';
+        const starts = release !== 'only waits';
         const requestedAction = { v: 1, kind: 'enqueue' } as const;
-        const result = starts ? await createDefaultActionExecutor().execute('session.pending.sendNow',
-            { sessionId: 'session', localId: 'input', serverId, deliveryIntent: 'deliver_and_resume' }, context)
-            : await createDefaultActionExecutor().execute('session.pending.action.set', { sessionId: 'session', localId: 'input', serverId, requestedAction }, context);
+        const input = { sessionId: 'session', localId: 'input', serverId };
+        const releaseInput = { ...input, deliveryIntent: 'deliver_and_resume' as const };
+        const caller = { kind: 'session' as const, sessionId: 'agent-session', turnDepth: 0, starterDepth: 0 };
+        const actions = createDefaultActionExecutor();
+        const result = await (async () => {
+            if (!starts) return actions.execute('session.pending.action.set', { ...input, requestedAction }, context);
+            if (release === 'agent') {
+                const receive = createUiClientActionReverseHandler({ serverId, accountId: 'pending-owner', isCurrent: () => true });
+                const agent = createActionExecutor({
+                    clientActionExecute: async request => (await receive(buildUiActionDispatchRequestV1(request),
+                        { signal: new AbortController().signal })).execution,
+                });
+                return agent.execute('session.pending.sendNow', releaseInput, {
+                    surface: 'agent', authority: 'account_automation', actionRequestId: 'agent-action', actionCaller: caller,
+                    serverId, runtimeAccountId: 'pending-owner', defaultSessionMachineId: 'shared-machine',
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'session.pending.sendNow': ['agent'] } }),
+                });
+            }
+            return actions.execute('session.pending.sendNow', releaseInput, release === 'approved agent' ? {
+                ...context, approvedActionReplay: { artifactId: 'agent-ask', origin: { authority: 'account_automation', surface: 'agent', caller } },
+            } : context);
+        })();
 
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: starts ? { type: 'retry_scheduled' } : { didUpdate: true } });
-        expect(released).toEqual([{ requestedAction, ...(starts ? { resumeWhenAvailable: true } : {}) }]);
+        expect(released).toEqual([{ body: { requestedAction, ...(starts ? { resumeWhenAvailable: true } : {}) },
+            ceiling: release === 'agent' || release === 'approved agent' ? 'account_automation' : null }]);
         expect(homes.requests.filter(request => request.path.startsWith('/v1/actions/'))).toEqual([]);
-        // Only a release that also asks for the start ends the person's own Stop.
+        // Only the person's own press ends their Stop.
         const stopEnded = () => homes.requests.some(request => request.method === 'PATCH' && request.path === '/v2/sessions/session'
             && !JSON.stringify((request.input as { ownerMetadata?: unknown }).ownerMetadata).includes('sessionExplicitStopV1'));
-        if (starts) await vi.waitFor(() => expect(stopEnded()).toBe(true));
+        if (release === 'person') await vi.waitFor(() => expect(stopEnded()).toBe(true));
         else {
             await new Promise(resolve => setTimeout(resolve, 100));
             expect(stopEnded()).toBe(false);
@@ -348,7 +369,7 @@ describe('registered UI Pending recovery Action delivery', () => {
             const actions = createDefaultActionExecutor();
             const executor: Pick<typeof actions, 'execute'> = { execute: async (actionId, input, context) => {
                 const result = await actions.execute(actionId, input, forAgent ? { ...context, approvedActionReplay: {
-                    artifactId: 'agent-ask', origin: { surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session', turnDepth: 0, starterDepth: 0 } } } } : context);
+                    artifactId: 'agent-ask', origin: { authority: 'account_automation', surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session', turnDepth: 0, starterDepth: 0 } } } } : context);
                 results.push(result);
                 return result;
             } };
@@ -404,7 +425,7 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(await createDefaultActionExecutor().execute(actionId, input, context)).toEqual({ ok: true,
             result: actionId === 'session.pending.sendAsNew' ? { newLocalId: 'replacement' }
                 : actionId === 'session.pending.action.set' ? { didUpdate: true, requestedAction: { v: 1, kind: 'enqueue' } } : { ok: true } });
-        expect(Modal.confirm).toHaveBeenCalledTimes(actionId === 'session.pending.action.set' ? 0 : 1);
+        expect(Modal.confirm).toHaveBeenCalledTimes(actionId === 'session.pending.sendAsNew' ? 1 : 0);
         expect(homes.requestsFor(path)).toMatchObject([{ serverId }]);
         expect(homes.requests.filter(request => request.path.includes('/delivery/') || request.path.endsWith('/input/action'))).toHaveLength(1);
     });
@@ -426,9 +447,9 @@ describe('registered UI Pending recovery Action delivery', () => {
         expect(homes.requestsFor(path)).toHaveLength(1);
     });
 
-    it('does not mutate a dismissal when confirmation is denied', async () => {
+    it('does not mutate a dismissal when a saved Ask is declined', async () => {
         const actionId = 'session.pending.dismiss';
-        const { path, input, context } = await targetFixture(actionId);
+        const { path, input, context } = await targetFixture(actionId, 'ask');
         vi.mocked(Modal.confirm).mockResolvedValueOnce(false);
         expect(await createDefaultActionExecutor().execute(actionId, input, context)).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
         expect(homes.requestsFor(path)).toEqual([]);

@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { listPendingRequests } from '@happier-dev/session-core/pending';
+import { AgentStateSchema } from '@happier-dev/session-core/state';
+import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import type { ActionExecuteResult, ActionId } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 
+import type { AgentSessionModelsSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
 import { readSessionAuthoredDisplayV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { createAccountSessionClientTransport } from '@/api/client/createAccountSessionClientTransport';
@@ -42,7 +47,7 @@ import { ApiSessionClient } from './sessionClient';
 import { createHappierMcpServer } from '@/mcp/createHappierMcpServer';
 import { createSessionDaemonAuthorityFixture } from '@/mcp/runtime/sessionDaemonAuthority.testkit';
 import { nameSessionAfterFirstMessage } from '@/agent/executionRuns/tasks/sessionTitle';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { deriveSessionGitIdentityKeyV1 } from '@happier-dev/protocol/scm/sessionGitIdentityV1';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 
@@ -209,7 +214,7 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
 
     it.each(cases)('publishes once, at start, the key other people seal their Git name to, for $name', async guest => {
         const gitIdentityKeyV1 = deriveSessionGitIdentityKeyV1({ homeId: HOME_ID, sessionId: SESSION_ID,
-            installationPrivateKey: decodeBase64(readOrCreateInstallationIdentitySync().privateKey, 'base64url') });
+            installationPrivateKey: decodeBase64((await readOrCreateInstallationIdentity()).privateKey, 'base64url') });
         fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
         const { client, tuplePatches } = createGuestClient(guest, [
             { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
@@ -220,6 +225,83 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(guest.openAgentState(patch!.sharedMetadata.ciphertext ?? '')).toEqual({ ...SHARED, gitIdentityKeyV1 });
         await client.publishGitIdentityKey();
         expect(tuplePatches()).toHaveLength(1);
+    });
+
+    it.each(cases)('publishes the reported model with only the exact Session key for $name', async guest => {
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches, getAccountEncryptionCurrentness } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+        ]);
+        let snapshot: AgentSessionModelsSnapshot = { models: null };
+        let observe: ((value: AgentSessionModelsSnapshot) => void) | undefined;
+        const publisher = createSessionRuntimeModelsPublisher({
+            agentId: 'opencode', session: client,
+            source: {
+                read: () => snapshot,
+                subscribe: listener => {
+                    observe = listener;
+                    return { dispose() { observe = undefined; } };
+                },
+            },
+            publishSharedModelPresentation: modelId => client.publishObservedModelPresentation('opencode', modelId),
+        });
+        onTestFinished(() => publisher.dispose());
+
+        snapshot = { models: null, currentModelId: 'requested-model', currentModelEvidence: 'request_ack' };
+        observe?.(snapshot);
+        await publisher.flush();
+        expect(tuplePatches()).toEqual([]);
+
+        snapshot = { models: [{ id: 'private-catalog-row', name: 'Private catalog row' }],
+            currentModelId: 'actual-model', currentModelEvidence: 'provider_observed' };
+        observe?.(snapshot);
+        await publisher.flush();
+        observe?.({ ...snapshot, models: [{ id: 'new-private-row', name: 'New private row' }] });
+        await publisher.flush();
+        const [patch, ...extra] = tuplePatches();
+        expect(patch?.mode).toBe('owner');
+        if (patch?.mode !== 'owner') throw new Error('expected the exact Session-key tuple');
+        expect(extra).toEqual([]);
+        expect(guest.openAgentState(patch.sharedMetadata.ciphertext ?? '')).toEqual({
+            ...SHARED, agentPresentation: { agentId: 'opencode', modelId: 'actual-model' },
+        });
+        expect(patch.ownerMetadata).toEqual(guest.ownerEnvelope);
+        expect(fetchSessionByIdCompatMock).toHaveBeenCalledWith(expect.objectContaining({
+            token: MACHINE_BEARER, sessionId: SESSION_ID, sessionDetailProof: DETAIL_PROOF,
+        }));
+        expect(patchSessionMetadataEnvelopeTupleMock).not.toHaveBeenCalled();
+        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+        expect(getAccountEncryptionCurrentness).not.toHaveBeenCalled();
+    });
+
+    it.each(cases)('shares and clears the admitted wait under the Session key for $name', async guest => {
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 6 }, agentState: { version: 2 } },
+        ]);
+        const attemptId = 'guest-attempt';
+        const wait = { status: 'waiting' as const, runtimeAuthRecoveryAttemptId: attemptId, issueFingerprint: 'guest-issue',
+            armedAtMs: 2, resetAtMs: 30, nextCheckAtMs: 30, attemptCount: 0 };
+
+        await client.publishScopedUsageLimitWait(wait, attemptId);
+        const [armed] = tuplePatches();
+        if (armed?.mode !== 'owner') throw new Error('expected a Session-key tuple patch');
+        expect(guest.openAgentState(armed.sharedMetadata.ciphertext ?? '')).toEqual({ ...SHARED, usageLimitWaitV1: wait });
+        expect(armed.ownerMetadata).toEqual(guest.ownerEnvelope);
+        expect(armed).not.toHaveProperty('usageLimitWaitV1');
+        expect(client.getMetadataSnapshot()).toMatchObject({ usageLimitWaitV1: wait });
+
+        fetchSessionByIdCompatMock.mockResolvedValue({ ...guest.raw({ metadataVersion: 5, agentStateVersion: 2 }),
+            metadata: armed.sharedMetadata.ciphertext });
+        await client.publishScopedUsageLimitWait(null, attemptId);
+        const [, cleared] = tuplePatches();
+        if (cleared?.mode !== 'owner') throw new Error('expected a Session-key tuple patch');
+        expect(guest.openAgentState(cleared.sharedMetadata.ciphertext ?? '')).toEqual(SHARED);
+        expect(cleared.ownerMetadata).toEqual(guest.ownerEnvelope);
+        expect(cleared).not.toHaveProperty('usageLimitWaitV1');
+        expect(client.getMetadataSnapshot()).not.toHaveProperty('usageLimitWaitV1');
+        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
     });
 
     it('ends a long first message at a whole word', async () => {
@@ -269,18 +351,24 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(client.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('builder');
     });
 
-    // The computer keeps the Role its person started with. After a change that one is out of date, so the daemon must drop it.
-    it.each(['before', 'after'] as const)('tells its daemon about a Role changed %s the Agent opened', async changed => {
+    it.each(['before', 'after'] as const)('tells its daemon about a Role choice and a notes edit made %s the Agent opened', async changed => {
         const { client } = createGuestClient(cases[0]!, []);
         const told: unknown[] = [];
         const open = () => client.bindOwnerRuntimeFactsPublisher(async facts => { told.push(facts); });
         if (changed === 'after') open();
         await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
+        const edit = { actionId: 'session.notes.set', input: { sessionId: SESSION_ID, notes: 'updated notes' } } as const;
+        await expect(client.enqueueRegisteredSessionStateFieldMutation({ ...role('ui'), mutationId: 'changed-notes',
+            fieldId: 'intent.sessionRoles', op: { kind: 'set', value: { notes: 'updated notes', overrides: {}, sessionRoles: {} } },
+            sessionRoleEdit: edit })).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
         if (changed === 'before') open();
-        await vi.waitFor(() => expect(told).toEqual([{ sessionRoles: { edit: { actionId: 'session.role.set', input: { sessionId: SESSION_ID, roleId: 'builder' } } } }]));
+        await vi.waitFor(() => expect(told).toEqual([
+            { sessionRoles: { edit: { actionId: 'session.role.set', input: { sessionId: SESSION_ID, roleId: 'builder' } } } },
+            { sessionRoles: { edit } },
+        ]));
     });
 
-    it('keeps its Role when the daemon could not drop the one it keeps', async () => {
+    it('keeps its Role when the daemon could not store the change', async () => {
         const { client } = createGuestClient(cases[0]!, []);
         client.bindOwnerRuntimeFactsPublisher(async () => { throw new Error('daemon away'); });
         await expect(client.enqueueRegisteredSessionStateFieldMutation(role('ui'))).rejects.toMatchObject({ code: 'session_role_not_saved' });
@@ -303,10 +391,51 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
             getServerFeaturesSnapshot: () => ({ status: 'ready' as const, features: FeaturesResponseSchema.parse({ features: { bots: { enabled: true } }, capabilities: {} }) }) }), { authorityScope: 'session', sessionCredentials: { token: MACHINE_BEARER, encryption: null },
             actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => null } });
         onTestFinished(async () => { await runtime.mcp.close(); await daemon.close(); vi.unstubAllEnvs(); });
-        return (actionId: ActionId, input: object) => runtime.executeTool({ toolName: 'action_execute', args: { actionId, input } });
+        return (actionId: ActionId, input: object, toolCallId?: string) => runtime.executeTool({
+            toolName: 'action_execute', args: { actionId, input }, ...(toolCallId ? { toolCallId } : {}),
+        });
     }
     const savedByOwnProcess = { ok: false as const, errorCode: 'session_field_saved_by_own_process', error: 'session_field_saved_by_own_process' };
     const withoutSignIn = refuseAgentActionWithoutRequesterSignInV1();
+
+    it.each(cases)('reopens the visual question raised by the Action for $name', async guest => {
+        let version = 2;
+        let stored = guest.raw({ metadataVersion: 4, agentStateVersion: version });
+        fetchSessionByIdCompatMock.mockImplementation(async () => stored);
+        const acceptWrite = () => {
+            const patch = tuplePatches().at(-1)!;
+            if (patch.mode !== 'owner' || !patch.agentState.ciphertext) throw new Error('Expected the Session Agent state');
+            version += 1;
+            stored = { ...stored, agentState: patch.agentState.ciphertext, agentStateVersion: version };
+            return { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 4 }, agentState: { version } };
+        };
+        const { client, tuplePatches } = createGuestClient(guest, [acceptWrite, acceptWrite, acceptWrite, acceptWrite]);
+        class QuestionHandler extends BasePermissionHandler {
+            protected getLogPrefix() { return '[visual question]'; }
+        }
+        new QuestionHandler(client);
+        const execute = await openAgentTools(client, withoutSignIn);
+        const picture = { artifactId: 'layout-current', bodyVersion: 7, description: 'Current dashboard' };
+        const optionPicture = { artifactId: 'layout-new', bodyVersion: 1, description: 'A larger chart' };
+        const page = { artifactId: 'layout-picker', bodyVersion: 2, description: 'Compare the two layouts' };
+        const raised = await execute('session.needs_you.raise', {
+            mode: 'continue', type: 'decision', assumption: 'Use the current layout',
+            questions: [{ id: 'layout', type: 'singleChoice', prompt: 'Which layout?', picture, page,
+                choices: [{ id: 'new', label: 'New', picture: optionPicture }] }],
+        }, 'visual-question-tool-call');
+        expect(raised, JSON.stringify({ raised, agentStateVersion: version })).toMatchObject({ ok: true });
+        const rawAgentState = String(stored.agentState);
+        if (stored.encryptionMode === 'e2ee') {
+            expect(rawAgentState).not.toContain(picture.artifactId);
+            expect(rawAgentState).not.toContain(page.description);
+        }
+        const reopened = AgentStateSchema.parse(guest.openAgentState(rawAgentState));
+        expect(listPendingRequests({ sessionId: SESSION_ID, agentState: reopened, active: true,
+            actionConfirmations: null, presentationCompletedRequests: null, projected: null })).toMatchObject([{
+            kind: 'user_action', arguments: { questions: [{ id: 'layout', question: 'Which layout?', picture, page,
+                options: [{ id: 'new', label: 'New', picture: optionPicture }] }] },
+        }]);
+    });
 
     it.each(cases.flatMap(guest => [savedByOwnProcess, withoutSignIn].map(answer => ({ name: guest.name, code: answer.errorCode, guest, answer }))))(
         "saves its Agent's title and Bot face with the Session key when the daemon answers $code, for $name", async ({ guest, answer }) => {

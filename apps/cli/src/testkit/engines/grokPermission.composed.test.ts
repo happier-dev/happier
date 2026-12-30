@@ -97,7 +97,7 @@ it('still stops a Grok Session when a person refuses the same command', () => wi
   } finally { await session.dispose(); }
 }));
 
-it('delivers the next Grok Session input after cancellation evidence, with the old RPC still pending', () => withGrokEngine(async engine => {
+it('waits for the cancelled Grok prompt reply before delivering the next Session input', () => withGrokEngine(async engine => {
   const session = await openSession(engine, 'Inspect recent changes');
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
@@ -113,6 +113,11 @@ it('delivers the next Grok Session input after cancellation evidence, with the o
     }]);
     expect(await session.outcome()).toMatchObject({ status: 'cancelled' });
     await session.send('Continue without using the shell');
+    // Widen the gap between the cancellation notification and the matching reply.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const promptsBeforeReply = engine.vendor.prompts.length;
+    await engine.vendor.replay!([permissionRejected]);
+    expect(promptsBeforeReply).toBe(1);
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     expect(engine.vendor.prompts[1]?.text).toContain('Continue without using the shell');
     await engine.vendor.say('The requested review is ready.');
@@ -228,4 +233,44 @@ it.each([
       : { outcome: 'accepted', answers: { [prompt]: ['Other'] } });
     expect(question!.allowCustom).toBe(expectedCustom);
   } finally { await session.dispose(); }
+}));
+
+it.each(['Session', 'Run'] as const)('names the tagged Grok MCP tool in a %s approval', surface => withGrokEngine(async engine => {
+  const prompt = 'Run the MCP tool named ok from the good server.';
+  const conversation = surface === 'Session'
+    ? await openSession(engine, prompt)
+    : await startRun(engine, prompt, { attached: createRunParentSession(engine) });
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    // Grok 2 reports the MCP tool through a tagged wrapper in both updates and permission offers.
+    const toolCall = {
+      toolCallId: 'call_1bf9s0kpcf', kind: 'other', title: 'good__ok',
+      rawInput: { variant: 'MCPTool', tool_name: 'good__ok', tool_input: {} },
+      _meta: { 'x.ai/tool': {
+        version: 1, name: 'use_tool', kind: 'use_tool', namespace: 'grok_build', label: 'Use Tool', read_only: false,
+      } },
+    };
+    await engine.vendor.replay!([{
+      method: 'session/update', params: { sessionId: '$conversation',
+        update: { sessionUpdate: 'tool_call_update', ...toolCall, locations: [] } },
+    }]);
+    const reply = engine.vendor.requestAcpExtension!('session/request_permission', {
+      toolCall, options: options.slice(0, 3),
+    });
+    await vi.waitFor(() => expect(conversation.openAsks).toBe(1), { timeout: 15_000 });
+    const [request] = Object.values(conversation.pendingAsks);
+    expect.soft(request?.tool).toBe('mcp__good__ok');
+    expect.soft(request?.arguments).not.toHaveProperty('tool_input');
+    await conversation.answer('approved');
+    expect(await reply).toMatchObject({ outcome: { outcome: 'selected', optionId: 'allow-once' } });
+    await engine.vendor.replay!([{
+      method: 'session/update', params: { sessionId: '$conversation',
+        update: { sessionUpdate: 'tool_call_update', ...toolCall, status: 'completed',
+          rawOutput: { type: 'MCP', tool_name: 'ok', server_name: 'good', output: { OkayOutput: 'OKTEXT' } } } },
+    }]);
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent' ? row.content : [])
+      .find(content => content.type === 'tool-call')).toMatchObject({ name: 'mcp__good__ok' });
+  } finally { await conversation.dispose(); }
 }));

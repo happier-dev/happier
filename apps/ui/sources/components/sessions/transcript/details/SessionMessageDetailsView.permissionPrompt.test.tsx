@@ -59,6 +59,7 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 
 vi.mock('@/hooks/session/useSessionRunningExecutionRuns', () => ({
     useSessionRunningExecutionRuns: () => [],
+    useSessionFinishedExecutionRuns: () => [],
 }));
 
 vi.mock('@/components/sessions/model/useExternalSessionRuntime', () => ({
@@ -215,6 +216,21 @@ describe('SessionMessageDetailsView permission prompt fallback', () => {
             owningMessageId: 'message-1',
             serverId: 'home-b',
             interaction: expect.objectContaining({ canApprovePermissions: true }),
+        }));
+    });
+
+    it('gives the tool page a new interaction only when what it may do changed, not for each arriving message', async () => {
+        const { SessionMessageDetailsView } = await import('./SessionMessageDetailsView');
+        const view = (current: typeof session) => React.createElement(SessionMessageDetailsView, { sessionId: session.id, session: current, message });
+        toolFullViewSpy.mockClear();
+        const screen = await renderScreen(view(session));
+        const interactions = () => new Set(toolFullViewSpy.mock.calls.map(([props]) => props.interaction));
+        const first = interactions().size;
+        for (const seq of [1, 2, 3]) await screen.update(view({ ...session, seq, updatedAt: seq + 1 }));
+        expect(interactions().size).toBe(first);
+        await screen.update(view({ ...session, historicalContentReadOnly: true }));
+        expect(toolFullViewSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+            interaction: expect.objectContaining({ canApprovePermissions: false }),
         }));
     });
 

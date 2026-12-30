@@ -14,7 +14,7 @@ import type {
     QualifiedConnectedAccountRef,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
-import { buildCredentialsSecretRoute } from '../collection/connectedServicesCollectionRoutes';
+import { buildCredentialsSecretRoute, CONNECTED_SERVICES_COLLECTION_ROUTE } from '../collection/connectedServicesCollectionRoutes';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -71,8 +71,10 @@ const EMPTY_GROUPS: UseQualifiedConnectedAccountGroupsResult = {
     source: null,
     groups: [],
     error: null,
+    observationError: null,
     mutating: false,
     refresh: async () => {},
+    refreshObservedGroup: async () => {},
     create: async () => null,
     patch: async () => null,
     delete: async () => false,
@@ -200,13 +202,12 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
     const sharedPoolCandidates = React.useMemo<readonly QualifiedPoolSharedCandidate[]>(() =>
         sharedCatalog.resources.flatMap(resource => {
             const source = resource.sourcePresentation;
-            if (source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
+            if (resource.teamId === null || source?.kind !== 'connected_service' || source.service.pluginId !== service.pluginId
                 || source.service.localId !== service.localId) return [];
             const key = `${resource.teamId}:${resource.id}`;
             return [{
                 teamCredential: { teamId: resource.teamId, resourceId: resource.id },
                 title: sharedCatalog.displayNames[resource.id] || lockedLabel(resource.displayName)?.title || t('teams.credentials.title'),
-                // Without its name, a share says who shared it.
                 subtitle: [sharedCatalog.teamNameById[resource.teamId], sharedCatalog.displayNames[resource.id] === null ? resourceSharerLabel(resource) : null]
                     .filter(Boolean).join(' · ') || undefined,
                 eligible: resource.poolMemberEligible === true && sharedCatalog.resourceStatusByKey.get(key)?.kind === 'current',
@@ -218,11 +219,7 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
         if (route) router.push(route);
     }, [router, service]);
 
-    /**
-     * Leave a focused screen whose entity no longer exists (deleted pool,
-     * disconnected account). A deep link may have no stack entry to pop, so the
-     * service detail is the deterministic fallback destination.
-     */
+    /** Return to the service after deleting a pool or discarding its draft. */
     const leaveFocusedScreen = React.useCallback(() => {
         if (router.canGoBack()) {
             router.back();
@@ -426,6 +423,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 // Mutations here report failure by returning null and setting this;
                 // without it a rejected change just reconciles away silently.
                 error={groups.error}
+                observationError={groups.observationError}
+                onRetryObservation={groups.refreshObservedGroup}
                 {...(shareServerId && props.teamCredentialResourcesEnabled === true ? {
                     shareSource: {
                         kind: 'connected_pool',
@@ -557,9 +556,8 @@ export const ConnectedAccountServiceContent = React.memo(function ConnectedAccou
                 onReconnect={onReconnect}
                 {...(accountIsRevisioned && props.onDisconnectAccount ? {
                     onDisconnect: async () => {
-                        // The account is gone once revoked; its detail screen is not.
                         if (await props.onDisconnectAccount?.(account)) {
-                            leaveFocusedScreen();
+                            router.dismissTo(`/(app)${CONNECTED_SERVICES_COLLECTION_ROUTE}`);
                         }
                     },
                 } : {})}

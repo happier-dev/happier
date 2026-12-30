@@ -1,6 +1,7 @@
 import { HANDOFF_FINITE_EXPORT_SERVER_ORIGIN, HandoffFiniteExportPreparedV1Schema,
     type HandoffFiniteExportPrepareV1 } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { readVerifiedMachineSocketInstallationIdFromSocketData } from '@/app/api/socket/machineSocketInstallationProof';
@@ -50,6 +51,7 @@ export async function prepareSessionHandoffFiniteCarrier(input: Readonly<{
     if (response.result && typeof response.result === 'object' && 'errorCode' in response.result) {
         if (response.result.errorCode === 'transport_unavailable') return unavailable;
         if (response.result.errorCode === 'handoff_export_forbidden') return { kind: 'refused' as const };
+        if (response.result.errorCode === MACHINE_ENDPOINT_PROOF_REQUIRED) return { kind: MACHINE_ENDPOINT_PROOF_REQUIRED };
     }
     const prepared = HandoffFiniteExportPreparedV1Schema.safeParse(response.result);
     return prepared.success ? { kind: 'ready' as const, carrier, prepared: prepared.data, allowServerRelay }

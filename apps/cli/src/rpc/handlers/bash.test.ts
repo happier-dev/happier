@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import * as processBoundary from '@happier-dev/cli-common/process';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it, vi } from 'vitest';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -13,6 +14,7 @@ import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
+import { runScmExecutable } from '@/testkit/scm/scmBackendContractFixtures';
 
 // The Home identity/current admission are the transport boundary; the handler,
 // selector, OS subprocess and process custody stay real.
@@ -250,6 +252,31 @@ describe('registerBashHandler', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+    it('runs the complete quoted command through the native default shell', async () => {
+        const { handlers, registrar } = createRegistrar();
+        registerBashHandler(registrar as never, process.cwd());
+        const command = `"${process.execPath}" -e "process.stdout.write(process.argv[1])" "price page"`;
+        await expect(handlers.get(RPC_METHODS.BASH)!({ command, timeout: 0 }, ownerContext()))
+            .resolves.toMatchObject({ success: true, exitCode: 0, stdout: 'price page' });
+    });
+
+    it('hands the complete command to the OS shell when selecting Windows', async () => {
+        const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        // The worker has no Windows shell. Capture its planned launch at the native process boundary.
+        const launch = vi.spyOn(processBoundary, 'execFileWithDeadline').mockResolvedValue({ stdout: '', stderr: '' });
+        try {
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            const { handlers, registrar } = createRegistrar();
+            registerBashHandler(registrar as never, process.cwd());
+            const command = 'npm run bench -- --json --suite "price page"';
+            await expect(handlers.get(RPC_METHODS.BASH)!({ command, timeout: 0 }, ownerContext()))
+                .resolves.toMatchObject({ success: true });
+            expect(launch).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
+        } finally {
+            launch.mockRestore();
+            Object.defineProperty(process, 'platform', platformDescriptor);
+        }
+    });
     it.each(['native', 'windows'] as const)('applies explicit environment values with %s key identity through a real process', async mode => {
         const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
         const nativePlatform = process.platform;
@@ -272,6 +299,49 @@ describe('registerBashHandler', () => {
             vi.unstubAllEnvs();
         }
     });
+    it.each(['valid', 'missing', 'malformed', 'truncated', 'failed', 'accepted-nonzero', 'without-repository', 'without-commit', 'ordinary'] as const)(
+        'settles a %s report independently from the worker process exit', async (scenario) => {
+            const directory = await mkdtemp(join(tmpdir(), 'happier-bash-report-'));
+            try {
+                const { handlers, registrar } = createRegistrar();
+                registerBashHandler(registrar as never, directory);
+                if (scenario !== 'without-repository') runScmExecutable(directory, 'git', ['init', '--quiet']);
+                if (scenario !== 'without-repository' && scenario !== 'without-commit') {
+                    runScmExecutable(directory, 'git', ['-c', 'user.name=Report test', '-c', 'user.email=report@example.test',
+                        'commit', '--quiet', '--allow-empty', '-m', 'report']);
+                }
+                const reading = {
+                    kind: 'value', measure: 'failures', unit: 'requests', subject: 'checkout',
+                    period: { from: 100, to: 200 },
+                    value: 7, coverage: 'complete',
+                };
+                const contents = scenario === 'missing' ? '' : scenario === 'malformed' ? '{invalid'
+                    : scenario === 'truncated' ? ' '.repeat(2048) + JSON.stringify(reading) : JSON.stringify(reading);
+                const exitCode = scenario === 'failed' || scenario === 'accepted-nonzero' ? 7 : 0;
+                const output = await handlers.get(RPC_METHODS.BASH)!({
+                    argv: [process.execPath, '-e', `process.stdout.write(${JSON.stringify(contents)}); process.exitCode = ${exitCode};`],
+                    outputTailMaxBytes: 512,
+                    ...(scenario === 'accepted-nonzero' ? { successExitCodes: [7] } : {}),
+                    ...(scenario === 'ordinary' ? {} : { report: { kind: 'reading' } }),
+                });
+                expect(output).toMatchObject({ success: exitCode === 0, exitCode });
+                if (scenario === 'ordinary') {
+                    expect(output).not.toHaveProperty('report');
+                } else {
+                    const reasons = { missing: 'missing_report', malformed: 'malformed_report', truncated: 'truncated_report',
+                        failed: 'command_failed' };
+                    expect(output).toMatchObject({ report: { runner: 'machine',
+                        reading: scenario in reasons
+                            ? { kind: 'unavailable', reason: reasons[scenario as keyof typeof reasons] } : reading } });
+                    if (scenario === 'without-repository' || scenario === 'without-commit') {
+                        expect(output).not.toHaveProperty('report.revision');
+                    } else {
+                        expect(output).toHaveProperty('report.revision', runScmExecutable(directory, 'git', ['rev-parse', 'HEAD']));
+                    }
+                }
+            } finally { await rm(directory, { recursive: true, force: true }); }
+        },
+    );
     it.each([0, 7])('retains explicitly requested output suffixes without changing command exit %s', async exitCode => {
         const { handlers, registrar } = createRegistrar();
         registerBashHandler(registrar as never, process.cwd());

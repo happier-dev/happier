@@ -26,7 +26,8 @@ type SessionBannerAction = Readonly<{
     onPress: () => void | Promise<void>;
     testID: string;
     disabled?: boolean;
-    variant?: 'secondary' | 'quiet';
+    /** `raised` is the way on the person most likely wants, with a fill and an edge of its own beside or in place of the primary one. */
+    variant?: 'secondary' | 'quiet' | 'raised';
 }>;
 
 export type WarningActionBannerProps = Readonly<{
@@ -171,7 +172,8 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                         // Concentric with the banner surface: inner radius = outer radius - the inset between them.
                         borderRadius: theme.parts.composer.radius - BANNER_PADDING_VERTICAL,
                         paddingHorizontal: theme.space.s10,
-                        backgroundColor: theme.colors.button.secondary.background,
+                        backgroundColor: action.variant === 'raised' ? theme.colors.edge.fill : theme.colors.button.secondary.background,
+                        ...(action.variant === 'raised' ? { borderWidth: 1, borderColor: theme.colors.border.strong } : {}),
                         opacity: action.disabled ? 0.45 : pressed ? motionTokens.press.opacity : 1,
                     }, focusRingStyle({ focused, color: theme.colors.border.focus })]}
                 >
@@ -179,7 +181,7 @@ export function WarningActionBanner(props: WarningActionBannerProps): React.Reac
                         ...Typography.variant('meta', 'semiBold'),
                         color: action.variant === 'quiet'
                             ? theme.colors.text.secondary
-                            : theme.colors.button.secondary.tint,
+                            : action.variant === 'raised' ? theme.colors.text.primary : theme.colors.button.secondary.tint,
                     }}>
                         {action.label}
                     </Text>

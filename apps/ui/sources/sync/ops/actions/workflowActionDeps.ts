@@ -1,9 +1,13 @@
+import { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+
+import { reconcileInstalledBrokerWebhookPermissions } from './actionBrokerWebhookPermission';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
-import { Platform } from 'react-native';
+import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
+import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
 import type { AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { seoSitesListRef } from '@happier-dev/seo-protocol/v1';
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -12,7 +16,11 @@ import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/r
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { WorkflowRunSummaryV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowActionOutputSchemasV1, WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRunStartRequestV1Schema, parseWorkflowRunStartActionResultReferenceV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { ManagedBrokerRentalJobV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { hasActiveTerminalRecoveryKey } from '@/auth/terminal/resolveProvisioningMaterial';
+import { prepareUiBrokerRentalStart } from '@/sync/api/machines/brokerRentalAccountStart';
+import { waitForUiBrokerRentalEnrollment } from '@/sync/api/machines/brokerRentalAccountEnrollment';
 import type { ActionExecutorDeps, WorkflowActionExecute, WorkflowActionExecuteArgs } from '@happier-dev/protocol/actions/executor/types';
 import { ensureHostedTermsOptIn, hostedTermsDeclined } from '@/components/account/auth/ensureHostedTermsOptIn';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -42,7 +50,7 @@ import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { SessionGoalGetRequestV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { isWorkflowHostAdmittedChildActionIdV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { ExternalActionTargetV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_RESUME_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { projectAccountEncryptionIdentity, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createAccountScopedCryptoMaterialSnapshotV1, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
@@ -55,6 +63,9 @@ import { ActionExecuteFailureSchema, type ActionExecuteFailure, createActionExec
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
+import { BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, CloudComputerOfferV1Schema } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { bindUiBrokerAccountCustody } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
+import { prepareBrokerRentalSchedule, withdrawBrokerRentalSchedule } from './actionBrokerRentalSchedule';
 import { createMachinePresetActionClient } from '@/sync/api/machines/managedMachinePresets';
 import { getServerFeaturesSnapshot, observeAuthenticatedServerFeaturesFresh } from '@/sync/api/capabilities/serverFeaturesClient';
 import { resolveRuntimeFeatureDecisionFromSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
@@ -73,6 +84,7 @@ import {
     readAutomationTriggerEventDeclarations,
     reconcileAutomationDefinition,
     runAutomationDefinitionNow,
+    updateAutomationSchedulePolicy,
 } from '@/sync/api/automations/apiAutomations';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { resolveScopedAccountEncryption, resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
@@ -90,7 +102,7 @@ import { AutomationRunStateV3Schema } from '@happier-dev/protocol/automations/au
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { loadDaemonMergedProjectionCacheEntry, loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { projectedActionToDefinition } from '@/components/appShell/currentUiContext/contributedActionDefinition';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { createPluginUiProjectedActionResolver, isPluginProjectedActionExecutable } from '@/sync/domains/plugins/ui/projection';
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
@@ -121,7 +133,7 @@ import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { executeDefaultActionInCapturedAccount } from './lazyDefaultActionExecutor';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { MACHINE_PREPARED_BIRTH_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { prepareAutomationKeptStartGrantV1, sealKeptWorkflowStartV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { requireMachineRequesterCustodyAccessV1 } from '@happier-dev/protocol/sessions/creation/requesterCustodyAccessV1';
@@ -129,7 +141,8 @@ import { readOpenedExecutorKeyPin } from '@/sync/api/externalActionAccountTransp
 import { loadMachineRowRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { prepareRequesterSessionForSpawn } from './requesterSessionSpawnPreparation';
 import { prepareInstalledRequestSealerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { canRequestWorkflowRunRetainedHistoryV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol/actions/executor/workflowRunActions';
+import { isRetainedWorkflowRunCensusV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { readMachineWorkflowPluginSource } from '../machineWorkflowPluginSource';
@@ -139,6 +152,7 @@ import { listWorkflowRunTeamIdsV1 } from '@happier-dev/protocol/workflows/workfl
 import { createUiAccountRoleSourceReader, readUiAccountRoleOverrides, readUiRequesterRoles } from '@/sync/ops/roles/roleSources';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
+import { readInstalledBrokerClient } from '@/sync/runtime/installedBrokerClient';
 import { freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 
 function targetUnavailable(): never {
@@ -225,9 +239,12 @@ export type UiWorkflowAction = WorkflowActionExecute
     & ((args: WorkflowActionExecuteArgs, confirmation: WorkflowStartConfirmation) => ReturnType<WorkflowActionExecute>)
     & Readonly<{
     actionAutomationChecks: ReturnType<typeof createWorkflowActorConsentPortV1> & Required<Pick<ActionAutomationPortV1, 'wait' | 'cancel'>>;
+    readCheckHistory: ReturnType<typeof createWorkflowAccountRunActionOwner>['readCheckHistory'];
+    readCheckHistoryPage: ReturnType<typeof createWorkflowAccountRunActionOwner>['readCheckHistoryPage'];
     prepareSessionInitialTriggers: (input: Omit<Parameters<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>[0], 'caller' | 'project'>, signal?: AbortSignal) =>
         ReturnType<ReturnType<typeof createAccountWorkflowTriggerActions>['prepareSessionInitialTriggers']>;
     openOwnActionTriggers: ReturnType<typeof createAccountWorkflowTriggerActions>['openOwnActionTriggers'];
+    reconcileWebhookEndpointPermissions: ReturnType<typeof createAccountWorkflowTriggerActions>['reconcileWebhookEndpointPermissions'];
     prepareTriggerMutation: NonNullable<WorkflowActionExecute['prepareTriggerMutation']>;
     checkRetryApproval: NonNullable<WorkflowActionExecute['checkRetryApproval']>;
     /** The start's effective target, including a Project inherited from the origin Session. */
@@ -274,8 +291,12 @@ export function createUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflo
     const resolveStartContext: UiWorkflowAction['resolveStartContext'] = args => read().resolveStartContext(args);
     const openOwnActionTriggers: UiWorkflowAction['openOwnActionTriggers'] = references => read().openOwnActionTriggers(references);
     const turnOffPrivateProvisionWorkflows: UiWorkflowAction['turnOffPrivateProvisionWorkflows'] = signal => read().turnOffPrivateProvisionWorkflows(signal);
+    const reconcileWebhookEndpointPermissions: UiWorkflowAction['reconcileWebhookEndpointPermissions'] =
+        (webhookEndpointId, signal) => read().reconcileWebhookEndpointPermissions(webhookEndpointId, signal);
     const prepareSessionInitialTriggers: UiWorkflowAction['prepareSessionInitialTriggers'] = (input, signal) => read().prepareSessionInitialTriggers(input, signal);
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows });
+    const readCheckHistory: UiWorkflowAction['readCheckHistory'] = (triggerIds, signal) => read().readCheckHistory(triggerIds, signal);
+    const readCheckHistoryPage: UiWorkflowAction['readCheckHistoryPage'] = (triggerId, cursor, signal) => read().readCheckHistoryPage(triggerId, cursor, signal);
+    return Object.assign(execute, { actionAutomationChecks, readCheckHistory, readCheckHistoryPage, openOwnActionTriggers, prepareTriggerMutation, prepareSessionInitialTriggers, checkRetryApproval, resolveStartContext, turnOffPrivateProvisionWorkflows, reconcileWebhookEndpointPermissions });
 }
 
 function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction {
@@ -304,21 +325,24 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const directory = resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath: metadata?.path?.trim() ?? '' }).machinePath;
         return directory ? { machineId, directory } : undefined;
     };
-    const prepareKeptWorkflow = async ({ id: machineId, access }: MachinePublishedRowV1,
+    const prepareKeptWorkflow = async ({ id: machineId, access, accessClass }: MachinePublishedRowV1,
         { installationId, installationXWingPublicKey }: NonNullable<Awaited<ReturnType<typeof loadMachineRowRecipientV1>>>,
-        readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>) => {
+        readKeptWorkflow: NonNullable<NonNullable<Parameters<typeof deliverRequesterCustody>[1]>['readKeptWorkflow']>,
+        accountMode: 'plain' | 'e2ee', captureWorkSettings = false) => {
         const homeId = account.serverIdentityId;
         if (!homeId || !access) targetUnavailable();
         const { readKeptWorkflowSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
         const readSessionKey = async (sessionId: string): Promise<Uint8Array | null> => {
+            if (accountMode === 'plain') return null;
             const [named] = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope, activeRequest: account.request },
                 authority => readOwnSessionKeysOnMachine({ authority, sessionIds: [sessionId], machineId,
                     signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
             return named?.dataKey ?? null;
         };
+        const requesterSettings = account.readSettings();
         const [start, settings, census, encryption] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
-                async (start, renewal) => {
+                async (start, renewal, keepStartContent) => {
                     const { prepareKeptWorkflowPresets } = await import('./prepareKeptWorkflowPresets');
                     const { readWorkflowStartApprovalProfileSnapshot } = await import('./readWorkflowStartApprovalProfiles');
                     const { definition, workflowCopy } = start;
@@ -329,26 +353,38 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                         : [], account.invocationSignal);
                     const { launchProfiles, launchPresets, startEnvironments } = await prepareKeptWorkflowPresets(account, start, renewal, account.invocationSignal);
                     const kept = await readKeptWorkflowSignInsInContext(account, { ...start, launchProfiles },
-                        { machineId, custodianAccountId: access.custodian.accountId }, account.invocationSignal);
+                        { machineId, custodianAccountId: access.custodian.accountId }, renewal, account.invocationSignal, keepStartContent,
+                        accessClass === 'restricted' && account.accountId !== access.custodian.accountId ? (await requesterSettings).sessionDefaultPermissionModeByTargetKey : undefined);
                     return { ...kept, launchProfiles, launchPresets, ...approvals, ...(startEnvironments.length ? {
                         signIns: { accounts: [], defaultsByAgentTargetKey: {}, ...kept.signIns, startEnvironments },
                     } : {}) };
-                }, readSessionKey), account.readSettings(),
-            runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
-                { signal: account.invocationSignal }),
-            resolveEncryption(account.invocationSignal),
+                }, readSessionKey, captureWorkSettings && params.homeDomainAction ? async workspace => {
+                    const [{ readKeptWorkflowSavedSettingsV1 }, { createUiManagedSessionDefaultsContextLoader },
+                        { resolveServerProfileScopeIdForIdentifier }, rawSettings] = await Promise.all([
+                        import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
+                        import('@/sync/api/projects/projectSessionDefaultsActions'),
+                        import('@/sync/domains/server/serverProfiles'),
+                        account.readRawSettings(),
+                    ]);
+                    const serverId = resolveServerProfileScopeIdForIdentifier(account.serverId);
+                    return readKeptWorkflowSavedSettingsV1(workspace && { ...workspace, serverId },
+                        createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, {
+                            surface: 'ui', signal: account.invocationSignal,
+                        }), rawSettings);
+                } : undefined), requesterSettings,
+            accountMode === 'e2ee' ? runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
+                { signal: account.invocationSignal }) : undefined,
+            accountMode === 'e2ee' ? resolveEncryption(account.invocationSignal) : undefined,
         ]);
         account.assertCurrent();
-        const contentRoot = isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
+        const computer = { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey };
+        if (accountMode === 'plain') return { start, settings, computer, mode: 'plain' as const };
+        const contentRoot = encryption && isAvailableE2eeAutomationAccountEncryptionV1(encryption) ? encryption.material.material.contentRoot : undefined;
         if (!contentRoot) throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         const runKeyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse(census);
-        return (templateVersion = start.templateVersion) => sealKeptWorkflowStartV1({
-            start: { ...start, templateVersion }, settings, contentRoot, runKeyCensus,
-            computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
-            armingGrantId: randomUUID(), randomBytes: getRandomBytes });
+        return { start, settings, computer, mode: 'e2ee' as const, contentRoot, runKeyCensus, randomBytes: getRandomBytes };
     };
-    // Account authoring stays local. Only shared targets need the existing
-    // private installation channel to retain the requester's own sign-in.
+    // Both paths start with the published, pinned installation. A Restricted start returns its grant to the Automation write.
     const deliverRequesterCustody: NonNullable<WorkflowAccountRunActionDeps['workflowRequesterCustody']>['retain'] = async (input, options) => {
         const readKeptWorkflow = options?.readKeptWorkflow;
         account.assertCurrent();
@@ -357,21 +393,32 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const machine = (await readMachineRows({ readTransport, projection: MACHINE_PREPARED_BIRTH_PROJECTION_V1,
             machineIds: [input.machineId], includeAccessClass: true, signal: account.invocationSignal })).get(input.machineId);
         account.assertCurrent();
+        const restricted = machine?.accessClass === 'restricted';
+        if (options?.keptStartKind === 'conversation' && !restricted) return;
         const custodyAccess = await requireMachineRequesterCustodyAccessV1({ requesterAccountId: account.accountId, machine,
-            // For a schedule the person's own device seals the Workflow it runs beside their sign-in, never an Account key.
-            scopedStart: readKeptWorkflow !== undefined,
-            accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal) });
+            scopedStart: readKeptWorkflow !== undefined && (!restricted || options?.keptStartKind !== undefined),
+            accountEncryptionMode: () => account.resolveAccountMode(account.invocationSignal), keptStartRefusal: options?.keptStartRefusal });
         if (custodyAccess === 'local') return;
         if (custodyAccess === 'unavailable' || !machine) targetUnavailable();
         const recipient = await loadMachineRowRecipientV1(machine);
         account.assertCurrent();
-        if (!recipient) targetUnavailable();
+        if (!recipient || (input.machineInstallationId !== undefined && input.machineInstallationId !== recipient.installationId)) targetUnavailable();
         const accountMode = await account.resolveAccountMode(account.invocationSignal);
         const seal = prepareInstalledRequestSealerV1({ ...recipient, machineId: input.machineId, randomBytes: getRandomBytes,
             executorKeyPin: accountMode === 'e2ee' ? readOpenedExecutorKeyPin(account, input.machineId) : undefined });
+        if (restricted && readKeptWorkflow) {
+            if (accountMode !== 'plain' && accountMode !== 'e2ee') targetUnavailable();
+            const material = await prepareKeptWorkflow(machine, recipient, readKeptWorkflow, accountMode, true);
+            const { triggerId: _triggerId, session: _session, ...start } = material.start;
+            return await prepareAutomationKeptStartGrantV1({ ...material, start, machineRole: machine.access?.role, armingGrantId: randomUUID(),
+                keepStartContent: start.signIns?.startContent?.kind === 'keep_saved' });
+        }
         const requesterBootstrap = await prepareRequesterSessionForSpawn(account, input.machineId, account.invocationSignal);
-        const sealArmedWorkflow = readKeptWorkflow && accountMode === 'e2ee'
-            ? await prepareKeptWorkflow(machine, recipient, readKeptWorkflow) : undefined;
+        const material = readKeptWorkflow && accountMode === 'e2ee'
+            ? await prepareKeptWorkflow(machine, recipient, readKeptWorkflow, accountMode) : undefined;
+        const sealArmedWorkflow = material?.mode === 'e2ee' ? (templateVersion = material.start.templateVersion) => sealKeptWorkflowStartV1({
+            ...material, start: { ...material.start, templateVersion }, armingGrantId: randomUUID(),
+        }) : undefined;
         const deliver = async (armedWorkflow?: string) => {
             account.assertCurrent();
             const payload = seal({
@@ -495,30 +542,40 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 throw error;
             }
         }),
+        updateSchedulePolicy: (automationId, input, signal) => current(async () => {
+            const detail = await updateAutomationSchedulePolicy(account.credentials, automationId, input, account,
+                signal ?? account.invocationSignal);
+            account.assertCurrent();
+            if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
+                storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
+            }
+            return detail;
+        }),
         create: async (input, _beforeWrite, signal, caller) => {
             const captured = await withSiteAnalytics(input, caller, signal);
             return admitHostedComputerTerms(caller, () => createAutomationDefinition(account.credentials, captured, account, { hostedWorkflowSite: true }));
         },
         reconcile: async (automationId, input, previous, _beforeWrite, signal, caller) => {
-            if (previous?.hostedDataViewArtifactId) {
-                await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
+            const disarm = previous?.hostedDataViewArtifactId
+                ? await disarmHostedDataViewTriggers(previous, triggerId => !input.enabled
                     || input.removedTriggers.some(trigger => trigger.triggerId === triggerId)
                     || input.triggers.some(trigger => trigger.kind === 'existing' && trigger.triggerId === triggerId && trigger.enabled === false),
-                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
-            }
+                { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal })
+                : undefined;
             const captured = await withSiteAnalytics(input, caller, signal);
             const detail = await admitHostedComputerTerms(caller, () => reconcileAutomationDefinition(account.credentials, automationId, captured, account, { hostedWorkflowSite: true }));
             if (areServerAccountScopesEqual(account.accountLifetime.scope, getActiveServerAccountScope())) {
                 storage.getState().applyAutomationDefinitionDetail(detail, { replaceEqualRevision: true });
             }
-            return detail;
+            return disarm ? { ...detail, ...disarm } : detail;
         },
         delete: async (automationId, previous, signal) => {
-            if (previous?.hostedDataViewArtifactId) {
-                await disarmHostedDataViewTriggers(previous, () => true,
-                    { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal });
-            }
-            return current(() => deleteAutomationDefinition(account.credentials, automationId, account));
+            const disarm = previous?.hostedDataViewArtifactId
+                ? await disarmHostedDataViewTriggers(previous, () => true,
+                    { accountLifetime: account.accountLifetime, signal: signal ?? account.invocationSignal })
+                : undefined;
+            const deleted = await current(() => deleteAutomationDefinition(account.credentials, automationId, account));
+            return disarm ? { ...deleted, ...disarm } : deleted;
         },
         runNow: (automationId, options, caller) => admitHostedComputerTerms(caller, () => runAutomationDefinitionNow(account.credentials, automationId, account,
             resolveHostStampedAuthority(caller ?? {}) === 'present_user' ? options : { ...options, authorityCeiling: 'account_automation' })),
@@ -543,7 +600,35 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return source ? [source] : [];
     };
+    const readWorkflowContributedActionDefinitions = async (selection: Readonly<{ id: QualifiedPluginActionId }>, machineId: string | undefined,
+        caller: WorkflowActionExecuteArgs['context'] | undefined) => {
+        const identity = parseQualifiedPluginActionId(selection.id);
+        if (!identity) return [];
+        if (!machineId) return await params.listContributedActionDefinitions?.(selection) ?? [];
+        account.assertCurrent();
+        const inputs = await loadDaemonMergedProjectionInputs({
+            machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
+            signal: caller?.signal ?? account.invocationSignal, sections: mountedPluginUiSections(identity.pluginId),
+        });
+        account.assertCurrent();
+        const projection = inputs?.pluginUiProjection;
+        if (!projection) return [];
+        const action = createPluginUiProjectedActionResolver(projection.actionsById)(identity);
+        return action && isPluginProjectedActionExecutable(action) ? [{ ...projectedActionToDefinition(action, projection),
+            ...(action.secretInputPaths === undefined ? {} : { secretInputPaths: action.secretInputPaths }) }] : [];
+    };
+    const listContributedActionDefinitions: NonNullable<Parameters<typeof createAccountWorkflowTriggerActions>[0]['listContributedActionDefinitions']>
+        = async (selection, caller, placement) => readWorkflowContributedActionDefinitions(selection,
+            placement?.machineId ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined), caller);
     const definitions = createWorkflowDefinitionActions({
+        readReadingActionDefinition: async (id, context, caller) => {
+            const machineId = caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId
+                : context?.machineId ?? resolveUiAccountActionFallbackMachineId(account) ?? undefined;
+            return machineId ? (await readWorkflowContributedActionDefinitions({ id }, machineId, caller))[0] : undefined;
+        },
+        allocateDefinitionId: async (owner, signal) => owner?.kind === 'team' ? randomUUID()
+            : account.allocateLibraryArtifactId(undefined, signal),
+        referenceServerId: account.serverId,
         artifactStore: {
             ...workflowArtifactStore,
             readPublicLinkResource: (id, signal) => account.readArtifactPublicLinkResource(id, signal, { prepareRecipientKeys: false }),
@@ -557,7 +642,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const machineId = resolveUiAccountActionFallbackMachineId(account);
             if (!machineId) {
                 if (resolveUiAccountActionFallbackMachineId(account, { allowUnreachableFallback: true }) === null) return [];
-                if (workflow !== undefined) return targetUnavailable();
+                if (workflow !== undefined) {
+                    throw Object.assign(new Error('target_unavailable'), {
+                        code: 'target_unavailable',
+                        details: { code: 'target_unavailable', reason: 'machine_check_failed' },
+                    });
+                }
                 return undefined;
             }
             if (workflow !== undefined) return readPluginWorkflowOnMachine(machineId, workflow, signal);
@@ -631,9 +721,12 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return run.data;
     };
+    const canBorrowRetainedRunKeys = account.credentialAuthorityKind === 'account'
+        && !isLegacyHomeAccountToken(account.credentials.token) && !account.prepareRequest;
     const prefetchedRunGets = new WeakMap<AbortSignal, Promise<unknown>>();
     const runs = createWorkflowAccountRunActionOwner({
         definitions,
+        readScheduledRepositoryFiles: (refs, signal) => triggers.readScheduledRepositoryFiles(refs, signal),
         signWorkflowActionApproval: async (message, signal) => {
             throwIfAborted(signal);
             return await withInstalledAccountRecoverySigningSeed({
@@ -676,6 +769,23 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 ? { witness: { mode: 'e2ee' }, material: current.material, readPredecessorHistory: current.readPredecessorHistory }
                 : { witness: { mode: 'plain' } };
         },
+        ...(canBorrowRetainedRunKeys ? { resolveRetainedRunDataKeyOpener: async (signal?: AbortSignal) => {
+            account.assertCurrent();
+            throwIfAborted(signal);
+            const encryption = await resolveScopedAccountEncryption({ serverId: account.serverId, serverUrl: account.endpointUrl,
+                credentials: account.credentials });
+            account.assertCurrent();
+            throwIfAborted(signal);
+            const reader = resolveSessionContentReader(encryption, account.serverId);
+            if (!reader) return null;
+            return async (envelope: string) => {
+                const key = await reader.decryptEncryptionKey(envelope, { accountId: account.accountId, serverId: account.serverId,
+                    dataKeyPurpose: 'workflow-run', workClass: 'interactive', signal, shouldContinue: account.accountLifetime.isCurrent });
+                account.assertCurrent();
+                throwIfAborted(signal);
+                return key;
+            };
+        } } : {}),
         normalizeAbsolutePath: resolveAbsolutePath,
         sessionRead: createUiSessionRead(account),
         sessionList: async (input) => {
@@ -689,58 +799,22 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
     const turnOffPrivateProvisionWorkflows = (signal?: AbortSignal) => triggers.turnOffPrivateProvisionWorkflows(signal ? { signal } : undefined);
     const renewsTrigger = params.workflowTriggerArmingPreset !== undefined && 'renewal' in params.workflowTriggerArmingPreset;
     const triggers: ReturnType<typeof createAccountWorkflowTriggerActions> = createAccountWorkflowTriggerActions({
-        preparePrivateGscSchedule: async ({ cloudGrowth, automationId, triggerId, triggerRevision, schedule, enrollment: suppliedEnrollment }, signal) => {
-            account.assertCurrent();
-            signal?.throwIfAborted();
-            const unavailable = () => Object.assign(new Error('broker_signer_unavailable'), { code: 'broker_signer_unavailable' });
-            if (Platform.OS === 'web') throw unavailable();
-            const [{ Modal }, { t }, { PrivateGscOAuthEnrollmentSchema }, { writeHostedSearchConsoleConsent }] = await Promise.all([
-                import('@/modal'), import('@/text'), import('@happier-dev/protocol/growth/privateGscOAuth'),
-                import('@/sync/domains/workflows/hostedSearchConsoleBroker'),
-            ]);
-            account.assertCurrent();
-            signal?.throwIfAborted();
-            let raw: unknown = suppliedEnrollment;
-            if (!raw) {
-                const packageText = await Modal.prompt(t('projects.deployments.platformLink.brokerPilot.package'),
-                    t('projects.deployments.platformLink.brokerPilot.packageBody'),
-                    { inputType: 'secure-text', confirmText: t('projects.deployments.platformLink.brokerPilot.usePackage') });
-                account.assertCurrent();
-                signal?.throwIfAborted();
-                if (packageText === null) throw unavailable();
-                try { raw = JSON.parse(packageText); } catch { throw unavailable(); }
-            }
-            const enrollment = PrivateGscOAuthEnrollmentSchema.safeParse(raw);
-            if (!enrollment.success || enrollment.data.binding.homeId !== account.serverIdentityId
-                || enrollment.data.binding.accountId !== account.accountId
-                || enrollment.data.binding.projectId !== cloudGrowth.siteId
-                || enrollment.data.property !== cloudGrowth.gscProperty
-                || enrollment.data.connectedAccountId !== cloudGrowth.connectedAccountId
-                || enrollment.data.binding.resourceId !== cloudGrowth.secret.resourceId
-                || enrollment.data.binding.resourceRevision !== cloudGrowth.secret.revision) throw unavailable();
-            const consent = await writeHostedSearchConsoleConsent(account, enrollment.data, {
-                operation: 'gsc.arm', startsAt: Date.now() + schedule.everyMs, schedule,
-                property: cloudGrowth.gscProperty, connectedAccountId: cloudGrowth.connectedAccountId,
-                siteId: cloudGrowth.siteId, automationId, triggerId, triggerRevision }, signal);
-            if (!('startsAt' in consent)) {
-                throw Object.assign(new Error('broker_operation_outcome_uncertain'), { code: 'broker_operation_outcome_uncertain' });
-            }
-            return { startsAt: consent.startsAt, enrollment: enrollment.data };
+        reconcileWebhookPermissions: async (change, signal) => {
+            const binding = bindUiBrokerAccount(account, signal);
+            if (binding.kind === 'bound') await reconcileInstalledBrokerWebhookPermissions(binding.broker, change);
         },
-        withdrawPrivateGscSchedule: async ({ enrollment, ...scope }, signal) => {
-            const { writeHostedSearchConsoleConsent } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
-            await writeHostedSearchConsoleConsent(account, enrollment, { operation: 'gsc.disarm', ...scope }, signal);
+        preparePrivateGscSchedule: async (draft, signal) => {
+            const { prepareHostedSearchConsoleSchedule } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
+            return prepareHostedSearchConsoleSchedule(account, draft, signal);
         },
-        withdrawPrivateGscAccess: async (enrollment, reason, signal) => {
-            const { writeHostedSearchConsoleConsent } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
-            await writeHostedSearchConsoleConsent(account, enrollment, { operation: 'gsc.withdraw' }, signal);
-            if (reason === 'removed') {
-                const { publishSearchConsoleAccessWithdrawnNotice } = await import('@/components/workflows/presentation/workflowPostWriteNotice');
-                publishSearchConsoleAccessWithdrawnNotice();
-            }
+        withdrawPrivateGscSchedule: async (permission, signal, withdrawalTarget) => {
+            const { withdrawHostedSearchConsoleSchedule } = await import('@/sync/domains/workflows/hostedSearchConsoleBroker');
+            await withdrawHostedSearchConsoleSchedule(account, permission, signal, withdrawalTarget);
         },
         registerPrivateProvisionArm: (arm, signal) => registerProvisionArm(account, arm, signal),
-        withdrawPrivateProvisionArm: (arm, signal) => withdrawProvisionArm(account, arm, signal),
+        withdrawPrivateProvisionArm: (arm, signal) => 'kind' in arm
+            ? withdrawBrokerRentalSchedule(bindUiBrokerAccountCustody(account, signal), account.accountId, arm)
+            : withdrawProvisionArm(account, arm, signal),
         ...(renewsTrigger ? { automaticRenewal: { accountId: account.accountId } } : {}),
         readActionsSettings: async () => (await account.readSettings()).actionsSettingsV1,
         readApprovalProfileVersions: async (ids, signal) => {
@@ -750,24 +824,51 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         readProviderConnections: async () => (await import('@/sync/api/account/apiProviderCatalog'))
             .readProviderCatalogInContext(account, account.invocationSignal),
         readRequesterRoles: (roleIds, signal) => readUiRequesterRoles(account, signal ?? account.invocationSignal, roleIds),
-        listContributedActionDefinitions: async (selection, caller, placement) => {
-            const machineId = placement?.machineId
-                ?? (caller?.externalActionTarget?.kind === 'machine' ? caller.externalActionTarget.machineId : undefined);
-            if (!machineId) return await params.listContributedActionDefinitions?.(selection) ?? [];
-            const identity = parseQualifiedPluginActionId(selection.id);
-            if (!identity) return [];
-            account.assertCurrent();
-            const inputs = await loadDaemonMergedProjectionInputs({
-                machineId, serverId: account.serverId, accountLifetime: account.accountLifetime,
-                signal: caller?.signal ?? account.invocationSignal, sections: mountedPluginUiSections(identity.pluginId),
-            });
-            account.assertCurrent();
-            const projection = inputs?.pluginUiProjection;
-            if (!projection) return [];
-            const action = createPluginUiProjectedActionResolver(projection.actionsById)(identity);
-            return action && isPluginProjectedActionExecutable(action) ? [projectedActionToDefinition(action, projection)] : [];
-        },
+        listContributedActionDefinitions,
         workflowRequesterCustody,
+        runBrokerRentalNow: (input, caller) => withActionAccountRequestSignal(account, caller.signal, async signal => {
+            account.assertCurrent();
+            signal?.throwIfAborted();
+            if (readInstalledBrokerClient() === null || account.credentialAuthorityKind !== 'account'
+                || !hasActiveTerminalRecoveryKey(account.credentials)) {
+                throw Object.assign(new Error('automation_rearm_required'), { code: 'automation_rearm_required' });
+            }
+            const { accountId, automationId, brokerId, homeId, presetId, templateVersion, triggerId } = input;
+            const bound = bindUiBrokerAccountCustody(account, signal);
+            if (!signal || accountId !== account.accountId || !bound || bound.pin.brokerId !== brokerId || bound.pin.homeId !== homeId) {
+                return targetUnavailable();
+            }
+            const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
+            account.assertCurrent();
+            if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
+            const operationId = randomUUID();
+            const job = await prepareUiBrokerRentalStart({ account, funding: input.funding, operationId, signal,
+                workflow: { automationId, templateVersion, triggerId },
+                retention: { kind: 'run', endsAt: Date.now() + input.durationMs } });
+            if (!job) return targetUnavailable();
+            const { executeUiManagedAccountAcquire } = await import('@/sync/api/machines/managedMachineAccountAcquire');
+            const { managedId } = await executeUiManagedAccountAcquire({ account, context: {
+                    ...caller, signal, originalActionEnvelope: undefined,
+                }, signal, requestId: operationId, presetSnapshot: result.preset,
+                input: { selection: { kind: 'preset', homeId, id: presetId, revision: result.preset.revision },
+                    homeFunding: input.funding, brokerRental: ManagedBrokerRentalJobV1Schema.parse(job) },
+            });
+            const machineId = await waitForUiBrokerRentalEnrollment({ account, managedId, operationId, signal });
+            account.assertCurrent();
+            const brokerRental = { managedId, operationId };
+            const start = await execute({
+                actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                input: WorkflowRunStartRequestV1Schema.parse({ ...input.workflow, runId: operationId, brokerRental }),
+                context: { ...caller, originalActionEnvelope: undefined,
+                    externalActionTarget: { kind: 'machine', machineId }, signal },
+                signal,
+            });
+            const refusal = ActionExecuteFailureSchema.safeParse(start);
+            if (refusal.success) throw createActionExecuteFailureError(refusal.data);
+            if (parseWorkflowRunStartActionResultReferenceV1(start)?.runId !== operationId) return targetUnavailable();
+            return current(() => runAutomationDefinitionNow(account.credentials, automationId, { ...account, invocationSignal: signal },
+                { brokerRental, idempotencyKey: input.idempotencyKey }));
+        }),
         prepareArm: createUiWorkflowTriggerPrepareArm({ account, runStorage, observedPreset: params.workflowTriggerArmingPreset,
             readArmedRunContentRoot: async signal => {
                 const current = await resolveEncryption(signal);
@@ -776,9 +877,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             if (input.armingCustody !== 'hosted' || !input.presetTarget || !input.scheduled
                 || input.presetTarget.homeId !== account.serverIdentityId) return null;
             // A browser can't sign for the Broker, so saving there again never helps.
-            if (Platform.OS === 'web') throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
+            if (readInstalledBrokerClient() === null) throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
             const { homeId, presetId } = input.presetTarget;
-            const { triggerId, trigger, withdrawalPublicKey } = input.scheduled;
+            const reviewed = input.scheduled;
+            const { triggerId, trigger, withdrawalPublicKey } = reviewed;
             const result = await createMachinePresetActionClient(account).execute('machines.presets.get', { homeId, id: presetId }, { signal });
             account.assertCurrent();
             if (result.kind !== 'found') throw Object.assign(new Error(result.code), { code: result.code });
@@ -802,11 +904,6 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 const code = !home && !observation.features.capabilities.server.canonicalServerUrl
                     ? 'home_sign_in_address_missing' : 'admission_unavailable';
                 throw Object.assign(new Error(code), { code });
-            }
-            const broker = await readTrustedProvisionBroker(account, signal);
-            if (!broker) {
-                await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
-                throw Object.assign(new Error('automation_broker_changed'), { code: 'automation_broker_changed' });
             }
             const { prepareHostedWorkflowAutomationArmV1 } = await import('@/sync/ops/machines/managedMachinePresetCustody');
             account.assertCurrent();
@@ -834,7 +931,32 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     runKeyCensus: { ownerAccountId: account.accountId, ownerAccountCurrentness: current.witness,
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(owner.recipient.publicKey),
                             bindingFingerprint: owner.recipient.bindingFingerprint } },
-                }, authoring: { resources: input.resources, privateBroker: { broker, home, triggerId, trigger, withdrawalPublicKey } },
+                }, authoring: { resources: input.resources },
+                readPrivateProvision: async funding => {
+                    if (funding?.kind === 'home') {
+                        const response = await account.request(BROKER_CLOUD_COMPUTER_START_OFFER_PATH_V1, { method: 'GET', signal });
+                        account.assertCurrent();
+                        signal?.throwIfAborted();
+                        if (response.status !== 404) {
+                            if (!response.ok) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
+                            const offer = CloudComputerOfferV1Schema.parse(await response.json());
+                            const providers = offer.providers?.filter(provider => provider.sizes?.includes(funding.size));
+                            if (providers?.[0]?.entryDigest) {
+                                const bound = bindUiBrokerAccountCustody(account, signal);
+                                if (!bound?.pin.rentalReceiptPublicKey) {
+                                    throw Object.assign(new Error('automation_installed_app_required'), { code: 'automation_installed_app_required' });
+                                }
+                                return { brokerRental: prepareBrokerRentalSchedule(bound, home, reviewed, providers) };
+                            }
+                        }
+                    }
+                    const broker = await readTrustedProvisionBroker(account, signal);
+                    if (!broker) {
+                        await setHostedWorkflowCustody(account, { enabled: false }, turnOffPrivateProvisionWorkflows, signal);
+                        throw Object.assign(new Error('automation_broker_changed'), { code: 'automation_broker_changed' });
+                    }
+                    return { privateBroker: { broker, home, triggerId, trigger, withdrawalPublicKey } };
+                },
             });
         } }),
         resolveMaterializer: async (target, caller) => {
@@ -849,8 +971,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     }, authority => readSessionSnapshotForAuthority({ authority, sessionId, signal,
                         includeTurns: false, isCurrent: account.accountLifetime.isCurrent }));
                     account.assertCurrent();
-                    const machineId = opened.session ? readSessionOwnerMetadataView(opened.session)?.machineId?.trim() : null;
-                    return machineId ? { target: { sessionId }, machineId } : null;
+                    const metadata = opened.session ? readSessionOwnerMetadataView(opened.session) : undefined;
+                    const machineId = metadata?.machineId?.trim();
+                    return machineId ? { target: { sessionId }, machineId, metadata } : null;
                 }),
                 callMachineAction: input => withActionAccountRequestSignal(account, input.signal, async signal => {
                     const result = await machineRpcWithServerScope({ machineId: input.machineId,
@@ -865,14 +988,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 ...(params.homeDomainAction ? { readScheduledRoleManagedDefaults: (project, machine) =>
                     withActionAccountRequestSignal(account, machine.signal, async signal => {
                         const [{ loadWorkspaceManagedSessionDefaultsContextV1 }, { createUiManagedSessionDefaultsContextLoader },
-                            { resolveServerProfileScopeIdForIdentifier }] = await Promise.all([
+                            { resolveServerProfileScopeIdForIdentifier }, { projectStoredAccountLeveledSettingsV1 }] = await Promise.all([
                             import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
                             import('@/sync/api/projects/projectSessionDefaultsActions'),
                             import('@/sync/domains/server/serverProfiles'),
+                            import('@happier-dev/protocol/teams/leveledSettingsV1'),
                         ]);
-                        return loadWorkspaceManagedSessionDefaultsContextV1({ ...project,
-                            serverId: resolveServerProfileScopeIdForIdentifier(account.serverId),
-                        }, createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, { ...caller, signal }));
+                        const [defaults, storedSettings] = await Promise.all([
+                            loadWorkspaceManagedSessionDefaultsContextV1({ ...project,
+                                serverId: resolveServerProfileScopeIdForIdentifier(account.serverId),
+                            }, createUiManagedSessionDefaultsContextLoader(account, params.homeDomainAction!, { ...caller, signal })),
+                            account.readRawSettings(),
+                        ]);
+                        return { ...defaults, memberDefaults: { ...defaults.memberDefaults,
+                            settings: projectStoredAccountLeveledSettingsV1(storedSettings) } };
                     }) } : {}),
                 readSetupConnectedServiceFacts: async (choices, target, overrides, machine) => {
                     const { readSessionStartConnectedServiceFactsInContext } = await import('./readSessionStartConnectedServiceFacts');
@@ -963,6 +1092,18 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const machineId = selection?.project?.machineId;
             const resolved = await resolveWorkflowDefinitionRefV1(ref, {
                 signal: selection?.caller?.signal,
+                readRepository: async workflow => {
+                    const project = selection?.project;
+                    if (!project) return null;
+                    const result = await executeRelay({
+                        actionId: WORKFLOW_DEFINITION_GET_ACTION_ID_V1, input: { workflow },
+                        context: { surface: 'ui', ...selection?.caller, serverId: account.serverId, runtimeAccountId: account.accountId,
+                            externalActionTarget: { kind: 'machine', machineId: project.machineId, project } },
+                    });
+                    const failure = ActionExecuteFailureSchema.safeParse(result);
+                    if (failure.success) throw createActionExecuteFailureError(failure.data);
+                    return projectWorkflowRepositoryDefinitionV1(WorkflowRepositoryDefinitionGetResultV1Schema.parse(result));
+                },
                 readPluginWorkflows: machineId === undefined ? definitions.readPluginWorkflows
                     : (workflow, signal) => workflow === undefined ? Promise.resolve([]) : readPluginWorkflowOnMachine(machineId, workflow, signal),
                 readArtifact: (definitionId, signal) => definitions.read({ definitionId, ...(signal ? { signal } : {}) }),
@@ -1112,14 +1253,15 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const restrictedResource = args.context.externalActionTarget && args.context.externalActionTarget.kind !== 'machine';
         const directMachineInvocationGet = args.actionId === 'workflow.run.invocations.get'
             && args.context.externalActionTarget?.kind === 'machine';
-        const recoveryRunId = args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1
+        const coordinatorRunId = args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1
+            || args.actionId === WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1
             || (args.actionId === WORKFLOW_RUN_RESUME_ACTION_ID_V1 && args.input.mode === 'recover') ? args.input.runId : undefined;
         const machineOrHostOperation = args.actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-            || recoveryRunId !== undefined
+            || coordinatorRunId !== undefined
             || directMachineInvocationGet
             || (args.actionId === 'workflow.trigger.run_now' && isWorkflowTriggerAgentCallerV1(args.context))
             || (isWorkflowHostAdmittedChildActionIdV1(args.actionId) && args.context.authority !== 'present_user');
-        return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, recoveryRunId, directMachineInvocationGet };
+        return { accountOperation: ordinaryAccountCredential && !restrictedResource && !machineOrHostOperation, coordinatorRunId, directMachineInvocationGet };
     };
     // The one owner of a start's effective target: an omitted Project comes from the admitted origin
     // Session, resolved before review so the requester review, its confirmation and the relay share it.
@@ -1147,8 +1289,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         // trigger or definition write consumes the host's agent-start policy
         // and materializer.
         let result: unknown;
+        let capacityOriginSessionId: string | undefined;
         try {
-            const { accountOperation, recoveryRunId, directMachineInvocationGet } = resolveExecutionPlacement(args);
+            const { accountOperation, coordinatorRunId, directMachineInvocationGet } = resolveExecutionPlacement(args);
             // Account reads are admitted by the Workflow executor; ordinary Machine operations
             // consume the same UI policy before relaying. Scoped credentials keep host admission.
             if (ordinaryAccountCredential && !accountOperation) {
@@ -1167,12 +1310,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 }
                 if (startContext !== args.context) relayArgs = { ...args, context: startContext };
             }
-            if (ordinaryAccountCredential && args.context.externalActionTarget === undefined && recoveryRunId !== undefined) {
-                // Recovery belongs to the retained Run's Machine. A reachable Account
-                // relay is not a resource target and can fail the Run's target binding.
-                const run = await readRunSummary(recoveryRunId, args.signal ?? args.context.signal);
-                if (run.machineId === null) targetUnavailable();
-                relayArgs = { ...args, context: { ...args.context,
+            const target = args.context.externalActionTarget;
+            const editingCapacity = args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1;
+            if (ordinaryAccountCredential && !restrictedResource && coordinatorRunId !== undefined
+                && (editingCapacity || target === undefined)) {
+                // The retained Run binds its coordinator and lead on the same Account read.
+                const run = await readRunSummary(coordinatorRunId, args.signal ?? args.context.signal);
+                if (run.machineId === null || (target?.kind === 'machine' && target.machineId !== run.machineId)) {
+                    targetUnavailable();
+                }
+                if (editingCapacity) {
+                    if (run.ownerAccountId !== account.accountId || !run.origin.originSessionId) targetUnavailable();
+                    capacityOriginSessionId = run.origin.originSessionId;
+                }
+                if (target === undefined) relayArgs = { ...args, context: { ...args.context,
                     externalActionTarget: { kind: 'machine', machineId: run.machineId } } };
             }
             if (ordinaryAccountCredential && !restrictedResource && directMachineInvocationGet) {
@@ -1206,12 +1357,19 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     context: { ...args.context, signal: routedController.signal },
                 };
                 const runId = args.input.runId;
-                const rawGetPromise = runStorage.execute({ operation: 'get', runId }, { signal: routedController.signal });
+                const requestHistory = canBorrowRetainedRunKeys && canRequestWorkflowRunRetainedHistoryV1(args.context);
+                const rawGetPromise = runStorage.execute({ operation: 'get', runId,
+                    ...(requestHistory ? { retainedHistory: true } : {}) }, { signal: routedController.signal });
                 prefetchedRunGets.set(routedController.signal, rawGetPromise);
                 try {
                     let run: WorkflowRunSummaryV1 | undefined;
+                    let historyOnly = false;
                     try {
                         const stored = await rawGetPromise;
+                        if (requestHistory && stored && typeof stored === 'object' && 'keyCensus' in stored) {
+                            const census = WorkflowRunRecipientCensusResponseV1Schema.safeParse(stored.keyCensus);
+                            historyOnly = census.success && isRetainedWorkflowRunCensusV1(census.data);
+                        }
                         const parsed = WorkflowRunSummaryV1Schema.safeParse(
                             stored && typeof stored === 'object' && 'run' in stored ? stored.run : undefined,
                         );
@@ -1228,7 +1386,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     }
                     const target = args.context.externalActionTarget;
                     let relaySucceeded = false;
-                    if (run?.state === 'interrupted' && run.machineId !== null
+                    if (!historyOnly && run?.state === 'interrupted' && run.machineId !== null
                         && (!target || (target.kind === 'machine' && target.machineId === run.machineId))) {
                         try {
                             const observed = await executeRelay({
@@ -1285,6 +1443,14 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         }
         const failure = WorkflowActionFailureV1Schema.safeParse(result);
         if (failure.success) return failure.data;
+        if (args.actionId === WORKFLOW_RUN_EDIT_ACTION_ID_V1 && capacityOriginSessionId) {
+            const receipt = WorkflowActionOutputSchemasV1[WORKFLOW_RUN_EDIT_ACTION_ID_V1].safeParse(result);
+            if (!receipt.success || receipt.data.originSessionId !== capacityOriginSessionId
+                || receipt.data.runId !== args.input.runId || receipt.data.workCapacityShare !== args.input.workCapacityShare) {
+                return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+            }
+            return receipt.data;
+        }
         if (savedOccurrence) {
             // Project only after the trigger owner has admitted and bound the exact receipt.
             // An addressed Home must not publish private content into another focused Account.
@@ -1330,7 +1496,9 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             await executeAccount.cancelAutomaticCheck(args);
         },
     };
-    return Object.assign(execute, { actionAutomationChecks, openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
+    return Object.assign(execute, { actionAutomationChecks, readCheckHistory: runs.readCheckHistory, readCheckHistoryPage: runs.readCheckHistoryPage,
+        openOwnActionTriggers: triggers.openOwnActionTriggers, turnOffPrivateProvisionWorkflows,
+        reconcileWebhookEndpointPermissions: triggers.reconcileWebhookEndpointPermissions,
         prepareSessionInitialTriggers: async (input: Parameters<UiWorkflowAction['prepareSessionInitialTriggers']>[0], signal?: AbortSignal) => {
             account.assertCurrent();
             if (!ordinaryAccountCredential || !account.serverIdentityId) targetUnavailable();

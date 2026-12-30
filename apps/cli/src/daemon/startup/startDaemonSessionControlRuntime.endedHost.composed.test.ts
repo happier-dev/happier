@@ -8,14 +8,18 @@ import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/cont
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { bootstrapMachineSyncRuntime, retireMachineSyncRuntimeAttempt } from '@/daemon/machine/bootstrapMachineSyncRuntime';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { keepScopedSessionStoppedByPerson, removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import type { StoredCredentials } from '@/persistence';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
-import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { projectSpawnValidationFailure, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { readRestrictedSessionHttpAuthority } from '@/daemon/spawn/commitRestrictedDaemonSessionBirth';
+import { resolveRestrictedDaemonSessionAttach } from '@/daemon/spawn/resolveRestrictedDaemonSessionAttach';
+import { logger } from '@/ui/logger';
 import { createApiMachineTransportFixture } from '@/testkit/apiMachineTransport';
+import { createDeferred } from '@/testkit/async/deferred';
 import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -57,11 +61,11 @@ const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
  * starts and its decision about each of them are real, wired as the daemon wires them.
  */
 async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult,
-    endedIsGuests = false, oldPid = 2147482911, endedIsSealed = false) {
+    endedIsGuests = false, oldPid = 2147482911, endedIsSealed = false, sharedExit = false) {
     const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
     envScope.patch({ HAPPIER_HOME_DIR: home });
     reloadConfiguration();
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const metadata = { ...createTestMetadata({ flavor: 'codex', happyHomeDir: home }), machineId, path: home, host: 'host' };
     // An encrypted guest's Session: this computer keeps only the start their Home signed, and can't read the Session.
     const messageAccountId = endedIsSealed ? 'guest-account' : accountId;
@@ -70,16 +74,41 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         start: { v: 1, token: 'signed-start', binding: { serverIdentityId: 'home', accountId: messageAccountId, machineId, installationId,
             actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain', custodianAccountId: accountId,
             requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), restrictedTarget: true, target: { kind: 'machine', machineId } } } } satisfies TrackedSession['scopedSessionRequester'];
-    const host = (pid: number): TrackedSession => ({
+    const host = (pid: number, id = sessionId): TrackedSession => ({
         ...(endedIsSealed ? { scopedSessionRequester } : {}),
-        trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: sessionId, ...(pid === process.pid ? {} : { processStartTimeMs: 1000 }),
-        spawnOptions: { directory: home, existingSessionId: sessionId }, happySessionMetadataFromLocalWebhook: { ...metadata, hostPid: pid },
+        trackingKey: sharedExit ? mintSessionTrackingKey() : legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: id,
+        ...(pid === process.pid ? {} : { processStartTimeMs: 1000 }),
+        spawnOptions: { directory: home, existingSessionId: id }, happySessionMetadataFromLocalWebhook: { ...metadata, hostPid: pid },
     });
     const oldHost = host(oldPid);
     const tracked = new Map([[oldHost.trackingKey, oldHost]]);
-    if (endedIsSealed) await writeSessionMarker({ trackingKey: oldHost.trackingKey, pid: oldPid, processStartTimeMs: 1000, happySessionId: sessionId,
-        respawn: { version: 1, directory: home }, scopedSessionRequester });
-    let status: 'waiting' | 'failed' | null = 'waiting';
+    const messages = new Map([
+        [sessionId, 'host_retired_before_dispatch'],
+        ['also-returned', 'host_retired_before_dispatch'],
+        ['previously-returned', 'host_retired_before_dispatch'],
+        ['hand-stopped', 'host_retired_before_dispatch'],
+        ['possibly-dispatched', 'delivery_outcome_uncertain'],
+    ]);
+    const remember = async (runner: TrackedSession) => await writeSessionMarker({
+        trackingKey: runner.trackingKey, pid: oldPid, processStartTimeMs: 1000, happySessionId: runner.happySessionId!,
+        respawn: { version: 1, directory: home }, scopedSessionRequester,
+    });
+    if (endedIsSealed) await remember(oldHost);
+    if (sharedExit) {
+        for (const id of messages.keys()) {
+            if (id === sessionId) continue;
+            const runner = host(oldPid, id);
+            await remember(runner);
+            if (id === 'previously-returned') await removeSessionMarker(runner.trackingKey);
+            else tracked.set(runner.trackingKey, runner);
+        }
+        await keepScopedSessionStoppedByPerson('hand-stopped');
+    }
+    const reconnectReading = createDeferred<void>();
+    const finishReconnectRead = createDeferred<void>();
+    let holdingReconnectRead = false;
+    const consumed: string[] = [];
+    let status: 'waiting' | 'failed' | null = sharedExit ? null : 'waiting';
     let request = waiting;
     const session = () => createSessionRecordFixture({
         id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000, archivedAt: null,
@@ -92,6 +121,33 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
             signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
         if (pathname === '/v2/sessions') return { status: 200, data: { sessions: status === 'waiting' && !endedIsSealed ? [createCompactSessionListRowFixture(session())] : [], nextCursor: null, hasNext: false } };
+        if (sharedExit) {
+            const [, id, pending] = /^\/v2\/sessions\/([^/]+)(\/pending)?$/u.exec(pathname) ?? [];
+            if (id && messages.has(id)) {
+                expect(options?.headers).toHaveProperty(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER);
+                const reason = messages.get(id);
+                const waiting = !consumed.includes(id);
+                if (pending) return { status: 200, data: { pendingVersion: 1, pending: waiting ? [{
+                    localId: `message-${id}`, status: 'blocked', deliveryStatus: { status: 'blocked', reason },
+                    requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 1050, updatedAt: 1050,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on.' } } },
+                    personMessageAt: 1050,
+                }] : [] } };
+                // The reconnect read captured its snapshot before the runner returned the input.
+                const beforeReturn = holdingReconnectRead && id === sessionId;
+                if (beforeReturn) {
+                    holdingReconnectRead = false;
+                    reconnectReading.resolve();
+                    await finishReconnectRead.promise;
+                }
+                const pendingCount = waiting && !beforeReturn ? 1 : 0;
+                return { status: 200, data: V2SessionByIdResponseSchema.parse({
+                    session: { ...session(), id, pendingCount, pendingBlockedCount: pendingCount }, accessKey: { machineEnvelope: null },
+                    restrictedRuntimeAdmission: { v: 1 },
+                }) };
+            }
+            if (pathname === '/v2/follows/pending-receivers') return { status: 200, data: { ok: true, v: 1, sessionIds: [] } };
+        }
         // The Home shows another person's Session only beside the start it signed.
         if (endedIsSealed && pathname === `/v2/sessions/${sessionId}` && !(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER in (options?.headers ?? {}))) return { status: 404, data: { error: 'Session not found' } };
         if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: session(),
@@ -104,6 +160,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     });
     const refusals: unknown[] = [];
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (sharedExit && String(url).endsWith('/v2/follows/pending-receivers')) return { status: 200, data: { ok: true, v: 1, sessionIds: [] } };
         if (!String(url).endsWith('/pending/activation/fail')) throw new Error(`Unexpected Home write: ${String(url)}`);
         refusals.push(body);
         status = 'failed';
@@ -114,6 +171,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: 'home', machineId });
     const starts: SpawnSessionOptions[] = [];
     const guestReads: string[] = [];
+    let recoverAfterAccessReset: (() => void | Promise<void>) | undefined;
     // The daemon's machine connection; only its socket to the Home is replaced.
     const machine = await bootstrapMachineSyncRuntime({
         cliVersion: 'test', machineId, credentials, preferredHost: 'host', happyHomeDir: home, happyLibDir: home,
@@ -122,7 +180,12 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         createConnectedApiMachine: () => ({ ...createApiMachineTransportFixture(), connect: () => {},
             setRPCHandlers: () => ({ restoreSessionAccountUsageLimitRecovery: async () => {} }), registerLiveStreamRelayRoutes: () => {},
             listPendingRequesterSessionBootstraps: async () => [], listWaitingGuestStarts: async () => [],
-            onPendingSessionActivationHint: () => () => {}, waitForStartupAgentIsolation: async () => true,
+            onPendingSessionActivationHint: () => () => {},
+            onSessionAccessReset: (recover: () => void | Promise<void>) => {
+                recoverAfterAccessReset = recover;
+                return () => {};
+            },
+            waitForStartupAgentIsolation: async () => true,
             requestSessionMessageReplyRecoveryForSession: async () => {},
             emitExternalSessionTranscriptUpdate: () => {}, sendMachineLiveStreamRelayEnvelope: () => {},
         }) as never,
@@ -131,15 +194,35 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         spawnSession: async () => { throw new Error('A waiting start is an internal resume'); },
         spawnSessionForInternalResume: async (options, pendingActivation) => {
             // While a host lives, the daemon itself answers "already running" and refreshes what it keeps about that host.
-            if (tracked.size > 0) return await runtime.spawnSessionForInternalResume(options, pendingActivation);
+            const id = options.existingSessionId ?? options.scopedSessionReopen?.sessionId;
+            if ([...tracked.values()].some(runner => runner.happySessionId === id)) {
+                return await runtime.spawnSessionForInternalResume(options, pendingActivation);
+            }
+            if (sharedExit && id) {
+                const authorization = options.spawnActionContext?.externalActionExecutionAuthorization;
+                const reopen = options.scopedSessionReopen;
+                const authority = authorization && readRestrictedSessionHttpAuthority(authorization, token);
+                if (!authority || !reopen || !authorization) throw new Error('A scoped start needs its signed attach');
+                const attach = await resolveRestrictedDaemonSessionAttach({
+                    sessionId: id, binding: authorization.binding, authority, token, sessionKeyDigest: reopen.requester.sessionKeyDigest,
+                    waitingMessageId: reopen.waitingMessageId, localPersonStopAt: reopen.localPersonStopAt,
+                });
+                if (attach && 'resumeRefusal' in attach && attach.resumeRefusal) return projectSpawnValidationFailure(attach.resumeRefusal);
+                expect(attach?.ok).toBe(true);
+                // The new Agent process is the boundary. Like the publisher, it consumes the returned row before replying.
+                expect(messages.get(id)).toBe('host_retired_before_dispatch');
+                expect(options.scopedSessionReopen?.waitingMessageId).toBe(`message-${id}`);
+                expect(consumed).not.toContain(id);
+                consumed.push(id);
+            }
             starts.push(options);
             return start(options, pid => {
-                const next = { ...host(pid), spawnOptions: options };
+                const next = { ...host(pid, id), spawnOptions: options };
                 tracked.set(next.trackingKey, next);
                 return next;
             });
         },
-        stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async () => tracked.size > 0,
+        stopSession: async () => ({ status: 'stopped' }), isSessionAlreadyRunning: async id => [...tracked.values()].some(runner => runner.happySessionId === id),
         resolveCurrentMachineExecutionOriginContext,
         readRequesterSessionCredentialBindings: async () => ({ status: 'ready', bindings: [...endedIsGuests ? [sessionId] : [], 'guest-session-1', 'guest-session-2'].map(id => ({
             happyHomeDir: home, sessionId: id, attribution: { serverId: 'home', accountId: 'guest-account', machineId, installationId } })) }),
@@ -163,7 +246,7 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
         spawnWebhookTimeoutByKey: new Map(),
         getApiMachineForSessions: () => connected ? {
             // The Home already sees the ended host's Session as inactive.
-            captureMachineSessionTerminal: async () => ({ v: 1, status: 'already_inactive', sessionId }),
+            captureMachineSessionTerminal: async (id: string) => ({ v: 1, status: 'already_inactive', sessionId: id }),
             enqueueDaemonTerminalExactTurnEnd: async () => {}, retireDaemonTerminalSessionMutationOutbox: () => {},
         } as never : null,
         spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: plannedRestarts, isShuttingDown: () => shuttingDown,
@@ -172,7 +255,9 @@ async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host:
     });
     connected = true;
     return {
-        runtime, tracked, oldHost, starts, checks, refusals, guestReads,
+        runtime, tracked, oldHost, starts, checks, refusals, guestReads, consumed,
+        reconnectReading: reconnectReading.promise, finishReconnectRead: () => finishReconnectRead.resolve(),
+        recoverAfterReconnect: async () => { holdingReconnectRead = true; await recoverAfterAccessReset!(); },
         /** The Home names the waiting message again, as it does each time a host connects. */
         messageNamedAgain: async () => await machine.recoverWaitingSessionStart(sessionId),
         messageTaken: () => { status = null; },
@@ -336,3 +421,29 @@ it('starts nothing after a person stopped the Session, though its host ends the 
         expect(daemon.checks).not.toHaveBeenCalled();
     } finally { await daemon.close(); }
 });
+
+it('takes each returned input once after one shared runner exits during reconnect', async () => {
+    const daemon = await daemonWithWorkingHost(options => ({ type: 'success', sessionId: options.scopedSessionReopen!.sessionId }),
+        false, 2147482911, true, true);
+    const warn = vi.spyOn(logger, 'warn');
+    const reconnect = daemon.recoverAfterReconnect();
+    try {
+        await daemon.reconnectReading;
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => {
+            for (const id of [sessionId, 'also-returned', 'hand-stopped', 'possibly-dispatched']) {
+                expect(daemon.checks).toHaveBeenCalledWith(id, undefined);
+            }
+        });
+        daemon.finishReconnectRead();
+        await reconnect;
+        await Promise.all(daemon.checks.mock.results.map(result => result.value));
+        expect(daemon.consumed.toSorted()).toEqual([sessionId, 'also-returned', 'previously-returned'].toSorted());
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('Scoped Session hand-stopped could not be reopened'),
+            expect.objectContaining({ refusal: 'held_by_person' }));
+    } finally {
+        daemon.finishReconnectRead();
+        await reconnect;
+        await daemon.close();
+    }
+}, 15_000);

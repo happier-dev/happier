@@ -100,6 +100,21 @@ describe('SessionRowLayoutEditor', () => {
     }
   });
 
+  it('lets the phone preview progress chip yield to the title when app text is enlarged', async () => {
+    const { CollectionRowBadges } = await import('@/components/ui/lists/collection/CollectionRowContent');
+    const original = resolveSessionRowPreviewSamples()[0]!;
+    const sample = { ...original, parts: {}, changes: undefined };
+    const screen = await renderScreen(<SessionRowLayoutPreview layout={{ preset: 'calm' }}
+      mark="none" words={false} phone sample={sample} />);
+    const badgeCount = () => screen.findAllByType(CollectionRowBadges)
+      .flatMap(badges => badges.findAll(node => typeof node.type === 'string'
+        && node.props.testID?.startsWith('session-row-progress-chip:'))).length;
+    expect(badgeCount()).toBe(0);
+    await act(async () => storage.getState().applyLocalSettings({ uiFontScale: 1.5 }, { persist: false }));
+    expect(screen.findAllByType(SessionRowProgressChip)).toHaveLength(1);
+    expect(badgeCount()).toBe(1);
+  });
+
   // UI system boundary review BR-4: the draft is drawn with Sessions as the list will show them, not with slot names.
   it('draws the draft with sample Sessions that carry real values, never the slot names the tiles use', async () => {
     const screen = await renderEditor();

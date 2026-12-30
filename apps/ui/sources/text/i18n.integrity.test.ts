@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { getThemeSurfaceReference } from '@happier-dev/plugin-sdk/ui';
 import { ACTION_ID_FAMILIES_V1, type ActionIdFamilyV1 } from '@happier-dev/protocol/actions/actionIds';
+import { BrowserAutomationActionKindV1Schema } from '@happier-dev/protocol/browser/automation/v1';
 import { resolvePluginUiFrameworkTranslations } from '@/components/plugins/surfaces/pluginUiFrameworkTranslations';
 import { actionIdFamilyTitleKey } from '@/components/settings/actions/actionSettingsFamily';
 
@@ -115,6 +116,16 @@ describe('i18n integrity', () => {
             }
         }
     });
+    it('localizes each Home picture refusal in every supported locale', () => {
+        for (const [locale, root] of Object.entries({ ca, de, es, fr, it: itLocale, ja, pl, pt, ru, zhHans, zhHant })) {
+            for (const key of ['homePictureInvalid', 'homePictureUploadUnavailable', 'homePictureEncryptionMismatch'] as const) {
+                const message = root.attachments.alerts[key];
+                expect(message, `${locale}: ${key}`).toMatch(/\S/);
+                expect(message, `${locale}: ${key}`).not.toBe(en.attachments.alerts[key]);
+            }
+        }
+        expect(zhHant.attachments.alerts.homePictureEncryptionMismatch).not.toBe(zhHans.attachments.alerts.homePictureEncryptionMismatch);
+    });
     it('resolves every canonical Action family title at each public locale root', () => {
         for (const family of Object.keys(ACTION_ID_FAMILIES_V1) as ActionIdFamilyV1[]) {
             const key = actionIdFamilyTitleKey(family);
@@ -220,6 +231,12 @@ describe('i18n integrity', () => {
     // Shape parity is asserted rather than key presence alone so that a leaf which changes from a
     // string to a formatter in `en` — a real source of runtime `t(...)` breakage — also fails here.
     it('keeps the browser and local-services namespaces complete in every supported locale', () => {
+        const missingActionLabels = BrowserAutomationActionKindV1Schema.options.filter((kind) => {
+            const label = readTranslationLeaf(en, `browserShell.devtools.automation.action.${kind}`);
+            return typeof label !== 'string' || label.trim().length === 0;
+        });
+        expect(missingActionLabels).toEqual([]);
+
         const locales = [
             { code: 'ru', root: ru },
             { code: 'pl', root: pl },
@@ -293,6 +310,19 @@ describe('i18n integrity', () => {
         // It is closed: every Voice leaf now exists in all eleven locales, and a missing
         // key here would silently render that Voice surface in English again.
         expect(missing).toEqual([]);
+    });
+
+    it('ships the job Workflow example and job input copy in every locale', () => {
+        for (const [locale, root] of Object.entries({ en, ru, pl, es, fr, it: itLocale, pt, ca, de, zhHans, zhHant, ja })) {
+            for (const key of [
+                'workflows.examples.workThroughAJob.title',
+                'workflows.examples.workThroughAJob.description',
+                'workflows.examples.jobTask.title',
+                'workflows.examples.jobTask.description',
+            ]) {
+                expect(readTranslationLeaf(root, key), `${locale}.${key}`).toEqual(expect.stringMatching(/\S/));
+            }
+        }
     });
 
     it('keeps plural Automation trigger and exact-turn copy localized with stable identities', () => {

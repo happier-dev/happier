@@ -288,7 +288,9 @@ it('lets an agent invoke the mounted editor pages and companion through opaque c
                 { commandId: sentence.id }, { surface: 'agent' })).toMatchObject({ ok: false });
         });
         expect(selectPage).not.toHaveBeenCalled();
-        await act(async () => storage.getState().applySettingsForScope(scope, settings, 3));
+        await act(async () => {
+            storage.getState().applySettingsForScope(scope, settings, 3);
+        });
         for (const id of ['sentence', 'steps', 'events']) {
             const item = model!.items.find(candidate => candidate.id === id)!;
             const command = commands().find(candidate => candidate.title === item.title);

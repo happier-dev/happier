@@ -5,10 +5,11 @@
  */
 import { AGENT_ROSTER, agentHref } from '../agentRoster';
 import { OWN_COMPUTERS, PROVIDERS as PLACES } from './machine-providers.js';
-import { CUSTOM, PROVIDERS as MODEL_SOURCES, SUBSCRIPTIONS } from './model-providers.js';
+import { ALSO_MODELS, CUSTOM, PROVIDERS as MODEL_SOURCES, SUBSCRIPTIONS } from './model-providers.js';
 import {
     ALERTS,
     ANY_ASSISTANT,
+    ANY_SPEECH,
     ASSISTANTS,
     BACKUPS,
     BROWSERS,
@@ -19,10 +20,14 @@ import {
     DATA_SOURCES,
     DEPLOY_TARGETS,
     ERROR_SOURCES,
+    HOME_HOSTS,
+    HOME_MONITORING,
     MONITORING,
     NETWORK,
+    PICTURES,
     SIGN_IN_PROVIDERS,
     SOCIAL,
+    TERMINALS,
     TRACKERS,
     VAULTS,
     VOICES,
@@ -78,6 +83,7 @@ export const INTEGRATION_GROUPS: IntegrationGroup[] = [
         items: [
             ...SUBSCRIPTIONS.map((s) => ({ ...s, does: 'Your subscription, in other agents', href: PROVIDERS_PAGE })),
             ...MODEL_SOURCES.map((p) => ({ id: p.id, name: p.name, mark: p.mark, does: MODEL_DOES[p.kind], href: PROVIDERS_PAGE })),
+            ...ALSO_MODELS.map((m) => ({ ...m, href: PROVIDERS_PAGE })),
             { ...CUSTOM, does: 'OpenAI or Anthropic compatible', href: PROVIDERS_PAGE },
         ],
     },
@@ -124,7 +130,7 @@ export const INTEGRATION_GROUPS: IntegrationGroup[] = [
         icon: 'rocket',
         say: 'Put it online, on your own server or a platform.',
         more: { href: '/features/deployments', label: 'More on deployments' },
-        items: [...DEPLOY_TARGETS, ...NETWORK],
+        items: [...DEPLOY_TARGETS, ...HOME_HOSTS, ...NETWORK],
     },
     {
         id: 'data',
@@ -156,7 +162,7 @@ export const INTEGRATION_GROUPS: IntegrationGroup[] = [
         icon: 'pulse',
         say: 'What your app is doing, ready for an agent to look into.',
         more: { href: '/features/monitoring', label: 'More on monitoring' },
-        items: [...ERROR_SOURCES, ...MONITORING],
+        items: [...ERROR_SOURCES, ...MONITORING, ...HOME_MONITORING],
     },
     {
         id: 'voices',
@@ -164,7 +170,7 @@ export const INTEGRATION_GROUPS: IntegrationGroup[] = [
         icon: 'voice',
         say: 'Talk to your agents with a cloud voice, or keep it on your device.',
         more: { href: '/features/voice', label: 'More on Voice' },
-        items: VOICES,
+        items: [...VOICES, ANY_SPEECH],
     },
     {
         id: 'browsers',
@@ -173,6 +179,22 @@ export const INTEGRATION_GROUPS: IntegrationGroup[] = [
         say: 'Where agents open, click and check what they built.',
         more: { href: '/features/browser', label: 'More on the browser' },
         items: BROWSERS,
+    },
+    {
+        id: 'terminals',
+        name: 'Terminals',
+        icon: 'terminal',
+        say: 'The agent’s own terminal keeps running where you like it.',
+        more: { href: '/features/terminal', label: 'More on the terminal' },
+        items: TERMINALS,
+    },
+    {
+        id: 'pictures',
+        name: 'Photos and GIFs',
+        icon: 'capture',
+        say: 'For a design, and for the answer that needs no words.',
+        more: { href: '/features/design', label: 'More on Design' },
+        items: PICTURES,
     },
     {
         id: 'social',

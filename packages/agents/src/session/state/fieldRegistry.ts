@@ -5,6 +5,7 @@ import type { SessionStateFieldDescriptor } from './_types.js';
 export const SESSION_STATE_FIELD_REGISTRY = {
   'intent.approvalProfileId': { id: 'intent.approvalProfileId', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.memoryEnabled': { id: 'intent.memoryEnabled', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
+  'intent.workCapacityLimit': { id: 'intent.workCapacityLimit', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.voicePreference': { id: 'intent.voicePreference', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.templateDraftRef': { id: 'intent.templateDraftRef', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },
   'intent.templateInstance': { id: 'intent.templateInstance', class: 'intent', conflictPolicy: 'bindingOwned', deliveryClass: 'durable_required' },

@@ -23,7 +23,7 @@ type SessionListRenderModels = ReturnType<typeof useSessionListRenderModels>;
 type RowSubscriptionProps = Readonly<{ rowSubscriptionKeys: ReadonlySet<string> | null }>;
 import { computeVisibleSessionListIndex } from '@/sync/domains/session/listing/computeVisibleSessionListIndex';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerId, removeServerProfile, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 
 function makeRenderable(id: string, metadata: SessionListRenderableSession['metadata']): SessionListRenderableSession {
     return {
@@ -209,17 +209,18 @@ describe('useSessionListRenderModels', () => {
 
     it('ignores Machine receipt updates and retains unrelated row displays on a real Machine rename', async () => {
         const previousState = storage.getState();
+        const serverId = getActiveServerId();
         const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { buildMachineDisplayRenderableFromMachine } = await import('@/sync/domains/machines/machineDisplayRenderable');
         const rows = ['a', 'b'].map(id => makeRenderable(id, { machineId: `machine-${id}`, host: `${id}.local`, path: `/repo-${id}` }));
         const machines = rows.map(row => buildMachineDisplayRenderableFromMachine(createMachineFixture({
             id: row.metadata!.machineId!, metadata: { ...createMachineFixture().metadata!, host: row.metadata!.host!, displayName: row.id },
         })));
-        storage.setState({ sessionListRowsByServerId: { 'display-home': Object.fromEntries(rows.map(row => [row.id, row])) },
+        storage.setState({ sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) },
             machineDisplayById: Object.fromEntries(machines.map(machine => [machine.id, machine])) });
         const common = {
             paneState: { summary: { sessionsReady: true, sessionCount: 2 },
-                visibleSessionListIndex: rows.map(row => ({ type: 'session' as const, serverId: 'display-home', sessionId: row.id })),
+                visibleSessionListIndex: rows.map(row => ({ type: 'session' as const, serverId, sessionId: row.id })),
                 hasHiddenInactiveSessions: false, folderFeatureEnabledServerIds: [], showLoading: false, showEmptyState: false },
             collapsedGroupKeys: {}, workspaceLabels: {}, workspaceRefs: [], pinnedKeySet: new Set<string>(), sessionTags: {},
             selectedSessionId: null, showServerBadge: false, showPinnedServerBadge: false,
@@ -248,6 +249,41 @@ describe('useSessionListRenderModels', () => {
         } finally {
             await hook.unmount();
             storage.setState(previousState, true);
+        }
+    });
+
+    it('reads the Machine name from the Session’s Home when two Homes carry the same Machine id', async () => {
+        const previousState = storage.getState();
+        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { buildMachineDisplayRenderableFromMachine } = await import('@/sync/domains/machines/machineDisplayRenderable');
+        const firstHome = await upsertServerProfile({ serverUrl: 'https://label-primary.example.test', name: 'Primary' });
+        const secondHome = await upsertServerProfile({ serverUrl: 'https://label-secondary.example.test', name: 'Secondary' });
+        const first = createMachineFixture({ id: 'shared-id', metadata: { ...createMachineFixture().metadata!, host: 'primary.local', displayName: 'First box' } });
+        const second = createMachineFixture({ id: first.id, metadata: { ...createMachineFixture().metadata!, host: 'secondary.local', displayName: 'Second box' } });
+        const primary = makeRenderable('first-session', { machineId: first.id, host: 'primary.local', path: '/first' });
+        const secondary = makeRenderable('second-session', { machineId: second.id, host: 'secondary.local', path: '/second' });
+        storage.setState({
+            machineDisplayById: { [first.id]: buildMachineDisplayRenderableFromMachine(first) },
+            machineListByServerId: { [firstHome.id]: [first], [secondHome.id]: [second] },
+            sessionListRowsByServerId: { [firstHome.id]: { [primary.id]: primary }, [secondHome.id]: { [secondary.id]: secondary } },
+        });
+        const hook = await renderHook(() => useSessionListRenderModels({
+            paneState: { summary: { sessionsReady: true, sessionCount: 2 },
+                visibleSessionListIndex: [{ type: 'session', serverId: firstHome.id, sessionId: primary.id },
+                    { type: 'session', serverId: secondHome.id, sessionId: secondary.id }],
+                hasHiddenInactiveSessions: false, folderFeatureEnabledServerIds: [], showLoading: false, showEmptyState: false },
+            collapsedGroupKeys: {}, workspaceLabels: {}, workspaceRefs: [], pinnedKeySet: new Set<string>(), sessionTags: {},
+            selectedSessionId: null, showServerBadge: false, showPinnedServerBadge: false,
+            rowViewModelMode: 'deferred', clocksActive: false,
+        }));
+        try {
+            expect(hook.getCurrent().reachableSessionDisplayById.get(primary.id)?.machineLabel).toBe('First box');
+            expect(hook.getCurrent().reachableSessionDisplayById.get(secondary.id)?.machineLabel).toBe('Second box');
+        } finally {
+            await hook.unmount();
+            storage.setState(previousState, true);
+            await removeServerProfile(secondHome.id);
+            await removeServerProfile(firstHome.id);
         }
     });
 

@@ -6,6 +6,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
+import { readPreviousMonthDefault } from '@/sync/domains/workflows/workflowAuthoring';
+import { readDeviceTimeZone } from '@/utils/datetime/cachedIntlFormatters';
 import { isWorkflowAgentChoiceInput } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import type { WorkflowEditorInput } from '@/sync/domains/workflows/workflowEditorDraft';
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
@@ -65,7 +67,9 @@ const styles = StyleSheet.create((theme) => ({
     head: { ...Typography.variant('meta', 'semiBold'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s4 },
     nameCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     typeCol: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
-    defaultCol: { flexGrow: 2, flexShrink: 1, flexBasis: 0, minWidth: 0 },
+    // Beside Name and Required alone, a short type stays whole on a phone.
+    typeColCompact: { flexGrow: 3 },
+    defaultCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     descriptionCol: { flexGrow: 3, flexShrink: 1, flexBasis: 0, minWidth: 0 },
     requiredCol: { width: 72, alignItems: 'flex-start' },
     moreCol: { width: 32, alignItems: 'center' },
@@ -86,8 +90,12 @@ const styles = StyleSheet.create((theme) => ({
     cellFocused: { borderColor: theme.colors.border.strong, backgroundColor: theme.colors.input.background },
     cellInvalid: { borderColor: theme.colors.state.danger.foreground },
     quiet: { ...Typography.variant('body'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s6 },
-    typeTrigger: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s6, alignSelf: 'flex-start' },
-    typeText: { ...Typography.variant('body'), color: theme.colors.text.primary },
+    typeTrigger: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2, paddingHorizontal: theme.space.s6, alignSelf: 'flex-start', maxWidth: '100%' },
+    // In the row's own sheet the choice stands on its label's edge.
+    sheetTrigger: { marginLeft: -theme.space.s6 },
+    defaultCell: { flexDirection: 'row', alignItems: 'center' },
+    defaultText: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
+    typeText: { ...Typography.variant('body'), color: theme.colors.text.primary, flexShrink: 1 },
     foot: {
         flexDirection: 'row',
         flexWrap: 'wrap',
@@ -135,6 +143,14 @@ const TYPE_ITEMS = (rowId: string): DropdownMenuItem[] => [
     { id: AGENT_TYPE, testID: `${rowId}-type-${AGENT_TYPE}`, title: t('agentInput.agent.sectionTitle') },
     { id: PARTICIPANT_TYPE, testID: `${rowId}-type-${PARTICIPANT_TYPE}`, title: t('workflows.inputs.typeParticipant') },
     { id: PARTICIPANT_LIST_TYPE, testID: `${rowId}-type-${PARTICIPANT_LIST_TYPE}`, title: t('workflows.inputs.typeParticipants') },
+];
+
+const PREVIOUS_MONTH = 'previousMonth';
+const NO_DEFAULT = 'none';
+const DEFAULT_ITEMS = (rowId: string): DropdownMenuItem[] => [
+    { id: NO_DEFAULT, testID: `${rowId}-default-from-${NO_DEFAULT}`, title: t('workflows.inputs.noDefault') },
+    { id: PREVIOUS_MONTH, testID: `${rowId}-default-from-${PREVIOUS_MONTH}`, title: t('workflows.inputs.previousMonth'),
+        subtitle: t('workflows.inputs.previousMonthHint') },
 ];
 
 /** A table cell edited in place: its value as text, the field box only while it has the caret. */
@@ -194,6 +210,8 @@ function WorkflowInputRow(props: Readonly<{
     const defaultRepair = defaultInvalid ? describeWorkflowInputRepair({ valueType: input.valueType, errorCode: 'invalid_input' }) : null;
     const rowId = `${props.testIDPrefix}-input-${props.index}`;
     const [typeOpen, setTypeOpen] = React.useState(false);
+    const [defaultOpen, setDefaultOpen] = React.useState(false);
+    const defaultItems = React.useMemo(() => DEFAULT_ITEMS(rowId), [rowId]);
     const [moreOpen, setMoreOpen] = React.useState(props.compact && defaultInvalid);
     const moreAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(null);
     const typeItems = React.useMemo(() => TYPE_ITEMS(rowId), [rowId]);
@@ -238,12 +256,52 @@ function WorkflowInputRow(props: Readonly<{
         ...input,
         ...(description.length === 0 ? { description: undefined } : { description }),
     });
+    const previousMonth = readPreviousMonthDefault(input) !== null;
+    const typeLabel = (title: string | undefined) => previousMonth ? t('workflows.inputs.typeMonth') : title ?? '';
+    // Only an input typed in place can take its month from the start; a choice keeps its own options.
+    const takesMonth = previousMonth || input.inputType === undefined && input.optionsSourceId === undefined && input.enum === undefined;
+    const selectDefault = (id: string) => {
+        setDefaultOpen(false);
+        if ((id === PREVIOUS_MONTH) === previousMonth) return;
+        const { default: _default, defaultFrom: _defaultFrom, ...base } = inputWithoutUnresolvedDefault;
+        setDefaultText('');
+        // The start fills it in, so it is always there; the zone is for a start whose schedule names none.
+        props.onChange(id === PREVIOUS_MONTH ? { ...base, valueType: 'json', required: true,
+            defaultFrom: { kind: 'previous_calendar_month', timeZone: readDeviceTimeZone() ?? undefined } } : { ...base, required: false });
+    };
+    const defaultMenu = !takesMonth ? null : <DropdownMenu
+        testID={`${rowId}-default-from`}
+        open={defaultOpen}
+        onOpenChange={setDefaultOpen}
+        items={defaultItems}
+        selectedId={previousMonth ? PREVIOUS_MONTH : input.default === undefined && unresolvedDefaultText === undefined ? NO_DEFAULT : null}
+        matchTriggerWidth={false}
+        onSelect={selectDefault}
+        trigger={({ toggle }) => (
+            <HappierPressable
+                testID={`${rowId}-default-from-trigger`}
+                accessibilityRole="button"
+                accessibilityLabel={previousMonth ? `${t('workflows.inputs.defaultValue')}: ${t('workflows.inputs.previousMonth')}` : t('workflows.inputs.defaultValue')}
+                hasPopup="menu"
+                expanded={defaultOpen}
+                onPress={toggle}
+                style={(state) => [styles.typeTrigger, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+                    focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
+            >
+                {previousMonth ? <Text numberOfLines={1} style={styles.typeText}>{t('workflows.inputs.previousMonth')}</Text> : null}
+                <Icon name={defaultOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+            </HappierPressable>
+        )}
+    />;
     // A required input has no fallback: a run must supply it, so its Default cell says so quietly.
-    const defaultCell = input.required
+    const typedDefaultCell = input.required
         ? <Text style={styles.quiet} accessibilityLabel={t('workflows.inputs.defaultValue')}>{'\u2014'}</Text>
         : <InputCell testID={`${rowId}-default`} value={defaultText} onChangeText={changeDefault}
             accessibilityLabel={defaultRepair ?? t('workflows.inputs.defaultValue')} placeholder={t('workflows.inputs.defaultValue')}
             invalid={defaultInvalid} />;
+    const defaultCell = previousMonth ? defaultMenu : <View style={styles.defaultCell}>
+        <View style={styles.defaultText}>{typedDefaultCell}</View>{defaultMenu}
+    </View>;
     const descriptionCell = <InputCell testID={`${rowId}-description`} value={input.description ?? ''} onChangeText={changeDescription}
         accessibilityLabel={t('workflows.inputs.descriptionPlaceholder')} placeholder={t('workflows.inputs.descriptionPlaceholder')} />;
     return (
@@ -252,7 +310,7 @@ function WorkflowInputRow(props: Readonly<{
                 <InputCell testID={`${rowId}-name`} value={input.name} monospace onChangeText={(name) => props.onChange({ ...input, name })}
                     accessibilityLabel={t('workflows.inputs.namePlaceholder')} placeholder={t('workflows.inputs.namePlaceholder')} />
             </View>
-            <View style={styles.typeCol}>
+            <View style={[styles.typeCol, props.compact ? styles.typeColCompact : null]}>
                 <DropdownMenu
                     testID={`${rowId}-type`}
                     open={typeOpen}
@@ -265,14 +323,14 @@ function WorkflowInputRow(props: Readonly<{
                         <HappierPressable
                             testID={`${rowId}-type-trigger`}
                             accessibilityRole="button"
-                            accessibilityLabel={`${t('workflows.inputs.typeLabel')}: ${selectedItem?.title ?? ''}`}
+                            accessibilityLabel={`${t('workflows.inputs.typeLabel')}: ${typeLabel(selectedItem?.title)}`}
                             hasPopup="menu"
                             expanded={typeOpen}
                             onPress={toggle}
                             style={(state) => [styles.typeTrigger, state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
                                 focusRingStyle({ focused: state.focused, color: theme.colors.border.focus })]}
                         >
-                            <Text numberOfLines={1} style={styles.typeText}>{selectedItem?.title ?? ''}</Text>
+                            <Text numberOfLines={1} style={styles.typeText}>{typeLabel(selectedItem?.title)}</Text>
                             <Icon name={typeOpen ? 'caret-up' : 'caret-down'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
                         </HappierPressable>
                     )}
@@ -287,7 +345,8 @@ function WorkflowInputRow(props: Readonly<{
                     value={input.required}
                     onValueChange={(required) => props.onChange(required
                         ? { ...inputWithoutUnresolvedDefault, required: true, default: undefined }
-                        : { ...input, required: false })}
+                        // Without the start's own month there is a plain, empty default again.
+                        : { ...input, required: false, ...(previousMonth ? { defaultFrom: undefined } : {}) })}
                 />
             </View>
             <View style={styles.moreCol} ref={moreAnchorRef} collapsable={false}>
@@ -323,11 +382,16 @@ function WorkflowInputRow(props: Readonly<{
                                 {props.compact ? (
                                     <>
                                         <Text style={styles.sheetLabel}>{t('workflows.inputs.defaultColumn')}</Text>
-                                        {input.required ? <Text style={styles.quiet}>{t('workflows.inputs.required')}</Text> : (
-                                            <FieldTextInput testID={`${rowId}-default-sheet`} value={defaultText} onChangeText={changeDefault}
-                                                placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
-                                                error={defaultRepair} />
-                                        )}
+                                        {previousMonth ? <View style={styles.sheetTrigger}>{defaultMenu}</View> : <View style={styles.defaultCell}>
+                                            <View style={styles.defaultText}>
+                                                {input.required ? <Text style={styles.quiet}>{t('workflows.inputs.required')}</Text> : (
+                                                    <FieldTextInput testID={`${rowId}-default-sheet`} value={defaultText} onChangeText={changeDefault}
+                                                        placeholder={t('workflows.inputs.defaultValue')} accessibilityLabel={t('workflows.inputs.defaultValue')}
+                                                        error={defaultRepair} />
+                                                )}
+                                            </View>
+                                            {defaultMenu}
+                                        </View>}
                                         <Text style={styles.sheetLabel}>{t('workflows.inputs.descriptionColumn')}</Text>
                                         <FieldTextInput testID={`${rowId}-description-sheet`} value={input.description ?? ''} onChangeText={changeDescription}
                                             placeholder={t('workflows.inputs.descriptionPlaceholder')} accessibilityLabel={t('workflows.inputs.descriptionPlaceholder')} />
@@ -371,7 +435,7 @@ export function WorkflowInputsEditor(props: Readonly<{
                 {props.inputs.length === 0 ? null : (
                     <View style={styles.headRow} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
                         <Text style={[styles.head, styles.nameCol]}>{t('workflows.inputs.nameColumn')}</Text>
-                        <Text style={[styles.head, styles.typeCol]}>{t('workflows.inputs.typeLabel')}</Text>
+                        <Text style={[styles.head, styles.typeCol, compact ? styles.typeColCompact : null]}>{t('workflows.inputs.typeLabel')}</Text>
                         {compact ? null : <Text style={[styles.head, styles.defaultCol]}>{t('workflows.inputs.defaultColumn')}</Text>}
                         {compact ? null : <Text style={[styles.head, styles.descriptionCol]}>{t('workflows.inputs.descriptionColumn')}</Text>}
                         <Text style={[styles.head, styles.requiredCol]}>{t('workflows.inputs.required')}</Text>

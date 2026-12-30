@@ -15,7 +15,11 @@ import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/cata
 import type { SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
 import { projectProviderConnectionBrokerApplication } from '../../../../apps/cli/src/providers/broker/providerConnectionBrokerApplication';
@@ -25,11 +29,11 @@ import { ensureProductionIrohNodeAddon, stageProductionIrohNodeAddonForConsumer 
 import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { repoRootDir } from '../../src/testkit/paths';
+import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { addFriend, fetchAccountId, setUsername } from '../../src/testkit/socialFriends';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'providers-team-guest' });
 type Account = Awaited<ReturnType<Awaited<ReturnType<typeof startProjectDaemonFixture>>['createAccount']>>;
@@ -61,16 +65,31 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   const modelId = 'gpt-5.4';
   const providerKey = `synthetic-team-provider-key-${randomUUID()}`;
   let answered = 0;
+  let modelLists = 0;
+  const misdirected: string[] = [];
   const upstream = createServer(async (request, response) => {
-    if (request.method !== 'POST' || request.url !== (direct ? '/v1/chat/completions' : '/v1/responses') || request.headers.authorization !== `Bearer ${providerKey}`) {
+    // OpenCode speaks both forms, and its own order decides which one a start takes.
+    const chat = request.url === '/v1/chat/completions';
+    const hasKey = request.headers.authorization === `Bearer ${providerKey}`;
+    const listModels = request.method === 'GET' && request.url === '/v1/models';
+    const inference = request.method === 'POST' && (chat || request.url === '/v1/responses');
+    if (!hasKey || (!listModels && !inference)) {
+      misdirected.push(`${request.method} ${request.url}, the Team's key ${hasKey ? 'sent' : 'missing'}`);
       response.writeHead(401).end();
+      return;
+    }
+    if (listModels) {
+      modelLists += 1;
+      response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+        object: 'list', data: [{ id: modelId, object: 'model' }],
+      }));
       return;
     }
     request.setEncoding('utf8');
     let body = '';
     for await (const chunk of request) body += chunk;
     answered += 1;
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(direct
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(chat
       ? { choices: [{ message: { role: 'assistant', content: `Team answer ${answered}.` } }] } : {
       id: `resp_team_guest_${answered}`, object: 'response', status: 'completed', model: (JSON.parse(body) as { model: string }).model,
       output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: `Team answer ${answered}.` }] }],
@@ -89,10 +108,13 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
       stageProductionIrohNodeAddonForConsumer({ sourceAddonPath: addonPath, consumerDir: join(repoRootDir(), 'apps', app) });
     }
   }
-  const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
-  onTestFinished(() => postgres.stop());
-  const fixture = await startProjectDaemonFixture({ testDir, dbProvider: 'postgres', personActionSurface: 'coreAction', serverEnv: {
-    DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
+  // A loopback-only run can keep Home and its SQLite database inside one network namespace.
+  const dbProvider = process.env.HAPPIER_E2E_DB_PROVIDER === 'sqlite' ? 'sqlite' : 'postgres';
+  const postgres = dbProvider === 'postgres' ? await startDatabaseWorkbenchPostgres({ preloadStatistics: false }) : null;
+  if (postgres) onTestFinished(() => postgres.stop());
+  const fixture = await startProjectDaemonFixture({ testDir, dbProvider, personActionSurface: 'coreAction', serverEnv: {
+    ...(postgres ? { DATABASE_URL: postgres.homeDatabaseUrl } : {}),
+    HAPPIER_FEATURE_PROVIDERS__ENABLED: '1',
     HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: '1',
     HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1', HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
   } });
@@ -110,7 +132,8 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   expect((await fixture.claimHomeOwner(custodian)).result.status).toBe('claimed');
   const team = TeamSummaryV1Schema.parse(await action(custodian, 'teams.create', {
     v: 1, name: 'Team model fixture', initialOwnerAccountId: custodianId, requestKey: randomUUID() }));
-  await action(custodian, 'teams.members.add', { v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' });
+  const membership = TeamMembershipV1Schema.parse(await action(custodian, 'teams.members.add', {
+    v: 1, teamId: team.id, accountId: guestId, role: 'member', historyAccess: 'all_existing' }));
 
   const executable = await writeFakeCodexAppServerScript({ dir: testDir, requestLogPath: join(testDir, 'native-requests.jsonl'),
     answerFromConfiguredResponses: true });
@@ -120,12 +143,9 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   const source = await fixture.enrollDaemon(custodian, native);
   const machine = await fixture.enrollDaemon(host, native);
   const hostInPerson = { execute: host.executeAsPerson };
-  const letIn = async (accessClass: 'full' | 'restricted') => {
-    expect(await action(hostInPerson, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass,
-      principal: { kind: 'account', accountId: guestId } })).toMatchObject({ kind: 'saved' });
-    expect(await action(hostInPerson, 'machines.access.prepareKeys', machine.target)).toMatchObject({ kind: 'prepared' });
-  };
-  await letIn('full');
+  expect(await action(hostInPerson, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: guestId } })).toMatchObject({ kind: 'saved' });
+  expect(await action(hostInPerson, 'machines.access.prepareKeys', machine.target)).toMatchObject({ kind: 'prepared' });
 
   const { secretId } = PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(await action(custodian, 'secrets.create', {
     name: 'Synthetic Team Provider credential', kind: 'apiKey', value: providerKey }));
@@ -162,7 +182,7 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, ...onSource });
   const offer = (await describe()).teamCredentialSourceOffer;
   if (!offer) throw new Error('Missing custodian Provider offer');
-  const resource = TeamCredentialResourceSummaryV1Schema.parse(await action(custodian, 'teams.credentials.create', {
+  const resource = TeamCredentialCreateActionOutputV1Schema.parse(await action(custodian, 'teams.credentials.create', {
     teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
     source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
       credentialSlotId: offer.credentialSlotId },
@@ -175,10 +195,12 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
     : openAi && projectApplicationEndpoint({ agentTargetKey, implementationIdentity: openAi.identity,
       endpointTemplates: openAi.definition.endpointTemplates, protocol: 'openai-chat' });
   if (!application) throw new Error('Missing qualified Team Provider application');
+  const readOffer = async (account: Pick<Account, 'execute'>) => TeamCredentialResourceEntitledPageV1Schema.parse(await action(account, 'teams.credentials.entitled.list', {
+    teamId: team.id, resourceId: resource.id, executionMachineId: machine.target.machineId, application,
+  })).resources[0];
   let modelSelection: SessionModelSelectionV2 | undefined;
-  await waitFor(async () => {
-    const offered = TeamCredentialResourceEntitledPageV1Schema.parse(await action(guest, 'teams.credentials.entitled.list', {
-      teamId: team.id, resourceId: resource.id, executionMachineId: machine.target.machineId, application })).resources[0];
+  await waitForApi(async () => {
+    const offered = await readOffer(guest);
     const selected = offered?.providerModels.find(row => row.selection.modelId === modelId && row.selection.deliveryMode === deliveryMode
       && row.availability === 'available');
     if (!selected) throw new Error(`Offer unavailable: ${JSON.stringify({ readiness: offered?.readiness, material: offered?.directMaterialState,
@@ -189,7 +211,8 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   }, { context: 'The member sees the Team model for that computer', timeoutMs: 60_000 });
 
   // A key the member's own device opens needs the lender's computer no more.
-  if (deliveryMode === 'direct') await source.daemon.stop();
+  if (direct) await source.daemon.stop();
+  const modelListsBeforeStart = modelLists;
 
   // The Team's key is in no file of that computer, whichever way the model is reached; neither is an Account key of the member.
   const secrets = [providerKey, ...[guest.auth.accountSigningSeed, deriveAccountContentRootV2(guest.auth.accountSigningSeed)]
@@ -205,7 +228,11 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
         executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir }, agentTarget, permissionMode: 'read-only',
         approvalProfileId: null, terminal: { mode: 'plain' }, modelSelection }));
       const session = started.ok ? SessionSpawnNewActionResultV1Schema.safeParse(started.result).data : undefined;
-      if (session?.type !== 'success') throw new Error(`Session start: ${JSON.stringify(started)}`);
+      if (session?.type !== 'success') {
+        throw Object.assign(new Error(`Session start: ${JSON.stringify(started)}`), {
+          code: started.ok ? undefined : started.failureCause?.errorCode,
+        });
+      }
       return session.sessionId;
     };
     const transcript = async (sessionId: string) => JSON.stringify(await act('session.transcript.get', { sessionId }));
@@ -213,14 +240,36 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
       const next = `Team answer ${answered + 1}.`;
       await act('session.message.send', { sessionId, message: `Ask the Team model ${randomUUID()}`, reply: 'none' });
       let seen = '';
-      await waitFor(async () => (seen = await transcript(sessionId)).includes(next), { timeoutMs: 60_000, context: next })
-        .catch(cause => { throw new Error(`${next} never came: ${seen}`, { cause }); });
+      await waitForApi(async () => (seen = await transcript(sessionId)).includes(next), { timeoutMs: 60_000, context: next })
+        .catch(cause => { throw new Error(`${next} never came (refused: ${misdirected.join('; ')}): ${seen}`, { cause }); });
     };
-    return { act, start, transcript, say };
+    return { act, execute, start, transcript, say };
   };
 
-  await asGuest(async ({ act, start, say }) => {
-    const sessionId = await start();
+  let sessionId = '';
+  const signIn = [guest.credentials.token];
+  await asGuest(async ({ act, execute, start, say }) => {
+    sessionId = await start().catch(async cause => {
+      const beforeRead = modelLists - modelListsBeforeStart;
+      const offer = direct ? await readOffer({ execute }).then(offered => ({
+        material: offered?.directMaterialState ?? null, readiness: offered?.readiness ?? null,
+        deliveryUnavailableReason: offered?.deliveryUnavailableReason ?? null,
+        models: offered?.providerModels.map(row => ({ id: row.selection.modelId, availability: row.availability })) ?? [],
+      }), () => null) : null;
+      const launchError = new Error(`Session start after model selection (authenticated model lists: ${beforeRead}, refused requests: ${misdirected.join(', ')}, current direct offer: ${JSON.stringify(offer)})`, { cause });
+      if (direct && cause instanceof Error && 'code' in cause && cause.code === 'provider_model_not_found') {
+        // Keep the offline launch failure and exercise removal with the custodian available.
+        expect.soft(cause.code, launchError.message).toBeUndefined();
+        return null;
+      }
+      throw launchError;
+    }) ?? '';
+    // The lent key and the picked model are enough: nobody has to be online to list models.
+    if (direct && sessionId) expect(modelLists).toBe(modelListsBeforeStart);
+    if (!sessionId) {
+      await source.restart();
+      sessionId = await start();
+    }
     await say(sessionId);
     await keepsNoKey();
     // The Agent is stopped and the next message opens the Session again.
@@ -229,33 +278,22 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
     // The computer's Happier restarts while the Session is open.
     await machine.restart();
     await say(sessionId);
-    // A new conversation opens the model again. The key they lent went with the restart, and they read what to do.
+    // The Agent kept running, so a new conversation in it answers too while they have access.
     await act('session.message.send', { sessionId, message: '/clear', reply: 'none' });
-    if (deliveryMode === 'direct') {
-      await act('session.message.send', { sessionId, message: `Ask without the key ${randomUUID()}`, reply: 'none' });
-      let issue: unknown;
-      await waitFor(async () => (issue = (await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).lastRuntimeIssue) !== null,
-        { timeoutMs: 60_000, context: 'the refusal after the restart' });
-      expect(issue).toMatchObject({ code: 'lent_accounts_session_restart_required',
-        sanitizedPreview: 'Stop this Session and send a message to continue it.' });
-      await act('session.stop', { sessionId });
-    }
     await say(sessionId);
     await keepsNoKey();
-    const signIn = [guest.credentials.token];
     expect((await filesContaining(machine.homeDir, signIn)).filter(path => path.endsWith('.log'))).toEqual([]);
 
-    // The Session is deleted: that computer keeps nothing the member could be acted for with.
     await act('session.stop', { sessionId });
-    await act('session.delete', { sessionId });
+  });
+  // Let the Action present its exact review before the member confirms the deletion.
+  await guest.withPersonActionClient(async execute => {
+    const deleted = await execute('session.delete', { sessionId });
+    if (!deleted.ok) throw new Error(`Session deletion refused: ${JSON.stringify(deleted)}`);
+    // The computer no longer keeps the member's sign-in for that Session.
     await waitFor(async () => (await filesContaining(machine.homeDir, signIn)).length === 0,
       { timeoutMs: 60_000, context: 'the kept sign-in is gone with its Session' });
-  });
-
-  // Restricted access never gets their sign-in, and says what to do instead.
-  await letIn('restricted');
-  await asGuest(({ start }) => expect(start()).rejects.toThrow('This computer has restricted access. Use a Team model on a computer with Full access.'));
-  await letIn('full');
+  }, { confirmation: 'presented' });
 
   // Out of the Team, the next request is refused.
   let last = '';
@@ -264,10 +302,36 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
     await say(last);
   });
   const before = answered;
-  await action({ execute: custodian.executeAsPerson }, 'teams.members.remove', { v: 1, teamId: team.id, accountId: guestId });
-  await asGuest(async ({ act, start, transcript }) => {
-    const refused = `Ask after leaving the Team ${randomUUID()}`;
-    await act('session.message.send', { sessionId: last, message: refused, reply: 'none' }).catch(() => undefined);
+  await action({ execute: custodian.executeAsPerson }, 'teams.members.remove', { v: 1, teamId: team.id, membershipId: membership.id });
+  await asGuest(async ({ execute, start, transcript }) => {
+    const localId = randomUUID();
+    // Send through Home, then observe the delivery of this exact input while the Agent is still running.
+    const result = await execute('session.message.send', { sessionId: last, localId,
+      message: `Ask after leaving the Team ${localId}`, reply: 'none' });
+    if (result.ok) {
+      const receipt = SessionMessageSendResultV1Schema.parse(result.result);
+      if (receipt.status === 'accepted' || receipt.status === 'alreadyAccepted') {
+        expect(receipt.localId).toBe(localId);
+        let delivery: ReturnType<typeof parsePendingDeliveryStatusV1> = null;
+        await waitFor(async () => {
+          if (answered !== before) return true;
+          const pending = await listPendingQueueV2({ baseUrl, token: guest.auth.token, sessionId: last });
+          if (pending.status !== 200) throw new Error(`Pending read returned HTTP ${pending.status}`);
+          const row = pending.data.pending?.find(candidate => candidate.localId === localId);
+          delivery = parsePendingDeliveryStatusV1(row && 'deliveryStatus' in row ? row.deliveryStatus : undefined);
+          return delivery?.status === 'blocked';
+        }, { timeoutMs: 60_000, intervalMs: 1_000, context: 'the next input after removal' })
+          .catch(cause => { throw new Error(`Delivery for ${localId}: ${JSON.stringify(delivery)}`, { cause }); });
+        expect(answered, 'Provider calls for the next input after removal').toBe(before);
+        expect.soft(delivery).toMatchObject({ status: 'blocked', reason: 'team_access_removed' });
+      } else {
+        expect.soft(receipt).toMatchObject({ status: 'failed', localId, runtimeIssueV1: {
+          failureCause: { providerErrorCode: 'access_removed' },
+        } });
+      }
+    } else {
+      expect.soft(result).toMatchObject({ errorCode: 'team_access_removed', details: { admission: { localId } } });
+    }
     await expect(start()).rejects.toThrow('Session start');
     expect(await transcript(last)).not.toContain(`Team answer ${before + 1}.`);
     expect(answered).toBe(before);

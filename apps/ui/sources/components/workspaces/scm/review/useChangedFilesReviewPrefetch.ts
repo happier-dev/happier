@@ -30,6 +30,7 @@ export type ChangedFilesReviewPrefetchState = Readonly<{
 export const SCM_REVIEW_PREFETCH_CONCURRENCY = 3;
 
 export function useChangedFilesReviewPrefetch(input: Readonly<{
+    active?: boolean;
     sessionId: string;
     snapshotSignature: string | null;
     diffArea: ScmDiffArea;
@@ -51,7 +52,8 @@ export function useChangedFilesReviewPrefetch(input: Readonly<{
     const viewabilityEnabled = input.rows.length > 0;
 
     const prefetchEnabled = (
-        Boolean(input.sessionId)
+        input.active !== false
+        && Boolean(input.sessionId)
         && Boolean(input.snapshotSignature)
         && viewabilityConfig.enabled
     );

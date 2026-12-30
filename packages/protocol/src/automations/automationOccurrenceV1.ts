@@ -199,7 +199,8 @@ export const AutomationSessionLifecycleOccurrenceEvidenceV1Schema = lazyZodSchem
     sourceTurnId: z.optional(boundedNfcString(256, 'Source turn identifiers')),
     /** Optional content-free deduplication key (e.g. threshold crossing id or PR event id). */
     signalId: z.optional(boundedNfcString(256, 'Signal identifiers')),
-  }),
+  }).check(z.refine(value => value.event !== 'turnCommitted' || value.sourceTurnId !== undefined,
+    { path: ['sourceTurnId'], message: 'A commit occurrence requires a source turn' })),
 ]));
 export type AutomationSessionLifecycleOccurrenceEvidenceV1 = z.infer<
   typeof AutomationSessionLifecycleOccurrenceEvidenceV1Schema
@@ -377,7 +378,9 @@ function occurrenceKeyParts(input:
           input.evidence.sourceSessionId,
           // Cost keeps the existing once-per-Session identity even when its cause can name a turn.
           input.evidence.event === 'costThresholdReached' ? '' : input.evidence.sourceTurnId ?? '',
-          input.evidence.signalId ?? String(input.evidence.occurredAt),
+          input.evidence.event === 'turnCommitted' ? '' : input.evidence.signalId ?? String(input.evidence.occurredAt),
+          // One tool call can offer a replacement plan. Retries keep the original offer time.
+          ...(input.evidence.event === 'planProposed' ? [String(input.evidence.occurredAt)] : []),
         ];
       }
       if (!('sourceTurnId' in input.evidence)) {
@@ -393,8 +396,8 @@ function occurrenceKeyParts(input:
         input.evidence.sourceSessionId,
         input.evidence.sourceTurnId,
         input.evidence.event === 'userActionRequired' ? input.evidence.requestId ?? '' : '',
-        ...(input.evidence.event === 'userActionRequired' && input.evidence.requestKind === 'user_action'
-          ? [String(input.evidence.occurredAt)] : []),
+        // One tool call can ask again after an answer. A request shown again keeps its first time.
+        ...(input.evidence.event === 'userActionRequired' ? [String(input.evidence.occurredAt)] : []),
       ];
     }
     if (input.evidence.kind === 'runLifecycle') {

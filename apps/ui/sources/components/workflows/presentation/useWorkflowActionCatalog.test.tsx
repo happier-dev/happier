@@ -6,6 +6,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { act, Children, isValidElement, useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import type { WorkflowSentenceEditorIntent } from '../authoring/workflowSentenceAuthoring';
 import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { WORKFLOW_EFFECT_ACTION_IDS_V1 } from '@happier-dev/protocol/workflows';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -45,6 +47,7 @@ const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRu
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
+const { readWorkflowApprovalStarts, readWorkflowApprovalReading } = await import('./workflowApprovalStarts');
 const { useWorkflowActionCatalog } = await import('./useWorkflowActionCatalog');
 const { useWorkflowAuthoringHost } = await import('../screens/useWorkflowAuthoringHost');
 const { useWorkflowTriggerEventOptions } = await import('../triggers/useWorkflowTriggerEventOptions');
@@ -76,7 +79,7 @@ const projection = {
 
 function releaseEventProjection(nativePresence = false, deploymentFailure = false, watcher?: Readonly<{
     materializationId: string; generation: number;
-}>) {
+}>, strangersCanWrite?: true) {
     const { pluginId, localId } = deploymentFailure ? DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed : { pluginId: 'acme.deploy', localId: 'released' };
     const declared = DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
         protocolVersion: 1, projection: watcher ? { ...projection, generation: watcher.generation } : projection,
@@ -88,6 +91,7 @@ function releaseEventProjection(nativePresence = false, deploymentFailure = fals
                 automation: { v: 1, eligible: true, subjectKinds: ['environment'],
                     ...(deploymentFailure ? { completesActionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1], completionOutcome: 'failed' } : {}),
                     source: { sourceContractVersion: 1,
+                    ...(strangersCanWrite ? { strangersCanWrite } : {}),
                     ...(nativePresence ? { nativeActivity: { kind: 'machinePresence', transition: 'offline' } } : {}),
                     supportedObservationTransports: ['checkpointedPull'], sourceConfigSchema: { type: 'object' },
                     setupActionRef: { pluginId, localId: 'setup' } } } },
@@ -428,6 +432,37 @@ describe('useWorkflowActionCatalog', () => {
             expect(hook.getCurrent().events).toEqual(expect.arrayContaining([
                 expect.objectContaining({ eventRef: { pluginId: 'acme.deploy', localId: 'released' } }),
             ]));
+        } finally { await hook.unmount(); }
+    });
+
+    it('reopens an older outside Event without a saved approval profile as Restricted', async () => {
+        deferred = releaseEventProjection(false, false, undefined, true);
+        storage.getState().applySettingsForScope({ serverId, accountId: 'account-a' }, settingsParse({}), 2);
+        const hook = await renderHook(() => useWorkflowTriggerEventOptions({ machineId: 'machine-1', serverId, enabled: true }));
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            const trigger = {
+                id: 'release', revision: 1, enabled: true, createdAt: 1, updatedAt: 1,
+                kind: 'pluginEvent', sourceSelectorId: 'source-1', triggerDefinitionEnvelope: 'stored-definition',
+                eventRef: { pluginId: 'acme.deploy', localId: 'released' }, sourceContractVersion: 1,
+                observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+            };
+            const reopen = (storedTrigger: object) => {
+                const saved = WorkflowTriggerSetV1Schema.parse({
+                    automationId: 'set-1', revision: 1, enabled: true, health: 'available',
+                    project: { machineId: 'machine-1', directory: '/src/project' }, triggers: [storedTrigger],
+                });
+                const inputs = [saved, EMPTY_WORKFLOW_TRIGGER_DRAFT, hook.getCurrent().events] as const;
+                return readWorkflowApprovalReading({ starts: readWorkflowApprovalStarts(...inputs) });
+            };
+            expect(reopen(trigger)).toEqual({
+                kind: 'byStart', outside: { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start' },
+                otherwise: { profileId: undefined, from: 'none' },
+            });
+            expect(reopen({ ...trigger, defaultApprovalProfileId: null })).toEqual({
+                kind: 'byStart', outside: { profileId: null, from: 'trigger' },
+                otherwise: { profileId: undefined, from: 'none' },
+            });
         } finally { await hook.unmount(); }
     });
 

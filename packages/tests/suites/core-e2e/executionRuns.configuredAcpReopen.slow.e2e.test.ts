@@ -71,6 +71,7 @@ for await (const line of createInterface({ input: process.stdin })) {
           supportsLoadSession: true, supportsModels: 'yes', supportsModes: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no',
         }, createdAt: 1, updatedAt: 1 },
     }, { presentUserConfirmation: { actionId: 'agents.acp.backends.upsert' } });
+    if (!saved.ok) throw new Error(`Configured ACP backend registration failed: ${saved.errorCode}`);
     expect(saved).toMatchObject({ ok: true, result: { backend: { id: backendId } } });
     const machineId = machine.target.machineId;
     const cwd = machine.workspaceDir;
@@ -108,9 +109,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       // The fixture hard-kills its exact daemon PID and waits for exit before starting the replacement.
       await machine.restart(async () => {});
       expect(machine.daemon.state.pid).not.toBe(hostPid);
-      const lost = await execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 30 }, target);
-      expect(lost, JSON.stringify(lost)).toMatchObject({
-        ok: true, result: { ok: true, status: 'succeeded', result: { run: { runId, status: 'succeeded' }, latestToolResult: expected } },
+      const retained = await execute('execution.run.get', address, target);
+      if (!retained.ok) throw new Error(JSON.stringify(retained));
+      expect(ExecutionRunGetResponseSchema.parse(retained.result)).toMatchObject({
+        run: { runId, lifecycle: { state: 'recoverable' },
+          inputTurns: { last: { state: 'completed', inputIds: [localInputId] } } },
+        latestToolResult: expected,
       });
       const nextInputId = randomUUID();
       const sent = await execute('execution.run.send', { ...address, message: 'Continue on the same thread.',

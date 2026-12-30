@@ -2,7 +2,8 @@ import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 import { isMachineReplaced } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { useAtmosphereMoment } from '@/components/atmosphere/atmosphereMoments';
-import { useAllMachines } from '@/sync/domains/state/storage';
+import { retainDeep } from '@/sync/domains/state/structuralSharing';
+import { useMachineListForServerSelection } from '@/sync/store/hooks';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import { PAIRING_QR_MOMENT_SUPPORTED } from './PairingQrMoment';
@@ -25,7 +26,7 @@ function selectPairingMachineNames(allMachines: readonly Machine[]): string[] {
     return current.map((machine) => names.get(machine.id) ?? '').filter(Boolean);
 }
 
-export function usePairingQrMoment(source: PairingQrMomentSource) {
+export function usePairingQrMoment(source: PairingQrMomentSource, serverId: string | null) {
     const qr = useAtmosphereMoment('qr');
     const pairing = useAtmosphereMoment('pairing');
     const { theme } = useUnistyles();
@@ -39,7 +40,14 @@ export function usePairingQrMoment(source: PairingQrMomentSource) {
         scene = advanceQrMoment(state.scene, panel, performance.now());
         setState({ key, scene });
     }
-    const machines = useAllMachines(selectPairingMachineNames);
+    const selectNames = React.useMemo(() => {
+        let names: string[] | undefined;
+        return (machines: readonly Machine[]) => {
+            names = retainDeep(names, selectPairingMachineNames(machines));
+            return names;
+        };
+    }, []);
+    const machines = useMachineListForServerSelection(serverId, selectNames);
     const options = { reducedMotion: qr.reducedMotion, pairing: pairing.on };
     const drawing = selectQrMomentFrame(scene, performance.now(), options).request !== null;
     return { drawing, scene, theme: theme.dark ? 'dark' as const : 'light' as const, machines, ...options };

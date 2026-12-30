@@ -19,7 +19,11 @@ export const publicProfilePictureWritingReuseKey = 'public-profile-picture-writi
 export const publicProfilePictureRejectedReuseKey = 'public-profile-picture-rejected-v1:';
 export const publicProfilePictureAppliedReuseKey = 'public-profile-picture-applied-v1:';
 
-const privatePrefixes = [artifactBlobWritingUploadPrefix, discussionAttachmentWritingUploadPrefix,
+export const homeSessionInputPictureUploadPrefix = 'home-session-input-picture-v1:';
+
+export const workflowRunFileUploadPrefix = 'workflow-run-file-v1:';
+
+const privatePrefixes = [workflowRunFileUploadPrefix, homeSessionInputPictureUploadPrefix, artifactBlobWritingUploadPrefix, discussionAttachmentWritingUploadPrefix,
     publicProfilePictureWritingReuseKey, artifactBlobRejectedUploadPrefix, artifactBlobConversionUploadPrefix,
     discussionAttachmentRejectedUploadPrefix, discussionAttachmentConversionUploadPrefix,
     publicProfilePictureRejectedReuseKey, publicProfilePictureAppliedReuseKey];
@@ -30,20 +34,29 @@ export function isAccountPrivateFileUpload(row: Readonly<{ reuseKey: string | nu
     return reuseKey !== null && privatePrefixes.some(prefix => reuseKey.startsWith(prefix));
 }
 
-export async function isAccountPrivateFileUploadActiveInTx(tx: Tx, accountId: string): Promise<boolean> {
+async function readActiveAccountPrivateFileUploadModeInTx(tx: Tx, accountId: string): Promise<'plain' | 'e2ee' | null> {
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, 'content');
+    if (fence.status !== 'ready') return null;
     const account = await tx.account.findUnique({ where: { id: accountId }, select: { status: true } });
-    return fence.status === 'ready' && account?.status === 'active';
+    return account?.status === 'active' ? fence.account.currentness.encryptionMode : null;
+}
+
+export async function isAccountPrivateFileUploadActiveInTx(tx: Tx, accountId: string): Promise<boolean> {
+    return await readActiveAccountPrivateFileUploadModeInTx(tx, accountId) !== null;
 }
 
 /** Capture the exact private locator before IO, under the existing Account fence. */
 export async function captureAccountPrivateFileUploadInTx(tx: Tx, input: Readonly<{
     accountId: string; path: string; reuseKey: string;
-    metadata?: Readonly<{ width: number; height: number; thumbhash: string; storedSizeBytes?: bigint }>;
+    id?: string;
+    requirePlainAccount?: true;
+    metadata?: Readonly<{ width?: number; height?: number; thumbhash?: string; storedSizeBytes?: bigint }>;
 }>): Promise<Readonly<{ id: string }> | null> {
-    if (!await isAccountPrivateFileUploadActiveInTx(tx, input.accountId)) return null;
+    const mode = await readActiveAccountPrivateFileUploadModeInTx(tx, input.accountId);
+    if (mode === null) return null;
+    if (input.requirePlainAccount && mode !== 'plain') throw new PrivateUploadAccountModeMismatchError();
     return await tx.uploadedFile.create({ data: { accountId: input.accountId, path: input.path,
-        reuseKey: input.reuseKey, ...input.metadata }, select: { id: true } });
+        reuseKey: input.reuseKey, ...(input.id === undefined ? {} : { id: input.id }), ...input.metadata }, select: { id: true } });
 }
 
 /** Domain owners settle writing custody atomically with their own authoritative binding. */
@@ -165,14 +178,14 @@ export async function deleteAccountPrivateFileUploads(
 }
 
 /**
- * Delete a candidate that no row records any more, because its Account was erased while it was written.
+ * Delete a candidate that no row records any more.
  * Every candidate has a random name of its own, so this can never be another entry's file.
  */
 export async function deleteUnrecordedPrivateFile(path: string): Promise<void> {
     try { await deletePrivateFile(path); }
     catch (error) {
         warn({ module: 'private-files', path, ...readUnexpectedActionErrorDiagnosticV1(error) },
-            'An upload outlived its erased Account and its file could not be deleted. Delete this private file by hand.');
+            'An upload outlived its custody and its file could not be deleted. Delete this private file by hand.');
         throw error;
     }
 }
@@ -184,6 +197,8 @@ export async function deleteUnrecordedPrivateFile(path: string): Promise<void> {
  */
 export async function discardAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string;
+    /** The caller keeps a custody row after successful settlement. */
+    deleteIfUnrecorded?: true;
 }>): Promise<void> {
     const { accountId, path, writingReuseKey, rejectedReuseKey } = input;
     const claimed = await db.uploadedFile.updateMany({
@@ -191,8 +206,11 @@ export async function discardAccountPrivateFileCandidate(input: Readonly<{
         data: { reuseKey: rejectedReuseKey },
     });
     if (claimed.count === 0) {
-        // Erasing the Account removed the entry together with everything that could use the file.
-        if (!await db.account.findUnique({ where: { id: accountId }, select: { id: true } })) await deleteUnrecordedPrivateFile(path);
+        const retained = input.deleteIfUnrecorded
+            ? await db.uploadedFile.findUnique({ where: { accountId_path: { accountId, path } }, select: { id: true } })
+            // Some callers remove custody when their saved content starts owning the file.
+            : await db.account.findUnique({ where: { id: accountId }, select: { id: true } });
+        if (!retained) await deleteUnrecordedPrivateFile(path);
         return;
     }
     await deletePrivateFile(path);
@@ -208,18 +226,40 @@ export async function discardAfterRefusal(discard: () => Promise<void>): Promise
     }
 }
 
+export class PrivateUploadAccountUnavailableError extends Error {
+    constructor() {
+        super('Private upload Account is unavailable');
+        this.name = 'PrivateUploadAccountUnavailableError';
+    }
+}
+
+export class PrivateUploadAccountModeMismatchError extends Error {
+    constructor() {
+        super('This private upload requires a plaintext Account');
+        this.name = 'PrivateUploadAccountModeMismatchError';
+    }
+}
+
 /** Capture before external IO; a failed write retains exact private cleanup custody. */
 export async function writeAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string; bytes: PrivateFileWrite;
-}>): Promise<void> {
-    await assertPrivateStorageAvailable();
+    id?: string;
+    storedSizeBytes?: bigint;
+    requirePlainAccount?: true;
+    deleteIfUnrecorded?: true;
+}>): Promise<Readonly<{ id: string }>> {
+    // Plain-only uploads settle the Account policy before touching the blob backend.
+    if (!input.requirePlainAccount) await assertPrivateStorageAvailable();
     const captured = await inTx(tx => captureAccountPrivateFileUploadInTx(tx, {
-        accountId: input.accountId, path: input.path, reuseKey: input.writingReuseKey,
+        accountId: input.accountId, path: input.path, reuseKey: input.writingReuseKey, id: input.id,
+        requirePlainAccount: input.requirePlainAccount,
+        ...(input.storedSizeBytes === undefined ? {} : { metadata: { storedSizeBytes: input.storedSizeBytes } }),
     }));
-    if (!captured) throw new Error('Private upload Account is unavailable');
+    if (!captured) throw new PrivateUploadAccountUnavailableError();
     try { await writePrivateFile(input.path, input.bytes); }
     catch (error) {
         await discardAfterRefusal(() => discardAccountPrivateFileCandidate(input));
         throw error;
     }
+    return captured;
 }

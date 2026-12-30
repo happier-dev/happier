@@ -134,7 +134,7 @@ export type DaemonProviderModelsRequestV1 = z.infer<typeof DaemonProviderModelsR
  */
 export const DaemonProviderTeamCredentialResourceTestCandidateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   machineId: ProviderMachineIdSchema,
-  teamId: z.string().check(z.minLength(1), z.maxLength(256)),
+  teamId: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,
@@ -171,7 +171,7 @@ export type DaemonProviderTeamCredentialResourceTestCandidateResponseV1 = z.infe
  * credentials, endpoint details, model catalog, or application bytes. */
 const DaemonProviderTeamCredentialBrokerEligibilityRequestBaseV1Schema = lazyZodSchema(() => z.object({
   machineId: ProviderMachineIdSchema,
-  teamId: z.string().check(z.minLength(1), z.maxLength(256)),
+  teamId: z.nullable(z.string().check(z.minLength(1), z.maxLength(256))),
   resourceId: z.string().check(z.minLength(1), z.maxLength(256)),
   expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
   source: TeamCredentialSourceBindingV1Schema,
@@ -949,14 +949,19 @@ const DaemonProviderReasoningEffortSupportV1Schema = lazyZodSchema(() => z.union
   })),
 ]));
 
+const teamCredentialProtocolByRequestKind = {
+  openai_responses: 'openai-responses',
+  openai_chat_completions: 'openai-chat',
+  anthropic_messages: 'anthropic',
+} as const;
+
 export function readTeamCredentialRequestProtocolKindForApplicationV1(protocol: string) {
-  return protocol === 'openai-responses'
-    ? 'openai_responses'
-    : protocol === 'openai-chat'
-      ? 'openai_chat_completions'
-      : protocol === 'anthropic'
-        ? 'anthropic_messages'
-        : null;
+  return (Object.keys(teamCredentialProtocolByRequestKind) as Array<keyof typeof teamCredentialProtocolByRequestKind>)
+    .find(kind => teamCredentialProtocolByRequestKind[kind] === protocol) ?? null;
+}
+
+export function readTeamCredentialApplicationProtocolForRequestKindV1(kind: keyof typeof teamCredentialProtocolByRequestKind) {
+  return teamCredentialProtocolByRequestKind[kind];
 }
 
 export const DaemonProviderTeamCredentialRequestPolicySupportV1Schema = lazyZodSchema(() => z.strictObject({
@@ -1220,15 +1225,13 @@ export const DaemonProviderCurrentSelectionRecoveryV1Schema = lazyZodSchema(() =
 export type DaemonProviderCurrentSelectionRecoveryV1 = z.infer<typeof DaemonProviderCurrentSelectionRecoveryV1Schema>;
 
 /**
- * One connection whose requested refresh settled with the existing typed
- * Provider failure. A projection can still succeed partially: usable groups
- * render from their observations while every failed connection carries its
- * own typed recovery fact beside them.
+ * The typed failure for one requested source, beside the groups that could
+ * be read. Connected accounts carry their identity in the error target.
  */
 const DaemonProviderModelProjectionRefreshFailureV1Schema = lazyZodSchema(() => z.strictObject({
-  connectionId: ProviderConnectionIdSchema,
+  connectionId: z.optional(ProviderConnectionIdSchema),
   error: ProviderErrorV1Schema,
-}));
+}).check(z.refine(failure => failure.connectionId !== undefined || failure.error.connectedAccountTarget !== undefined)));
 export type DaemonProviderModelProjectionRefreshFailureV1 = z.infer<
   typeof DaemonProviderModelProjectionRefreshFailureV1Schema
 >;

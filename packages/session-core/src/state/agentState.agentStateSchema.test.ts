@@ -5,6 +5,26 @@ import { AgentStateSchema } from "./agentState.js";
 import { listPendingRequests } from '../pending/listPendingRequests.js';
 
 describe('AgentStateSchema', () => {
+    it('retains a valid plan link and keeps legacy or malformed entries readable', () => {
+        const request = { tool: 'ExitPlanMode', arguments: {}, createdAt: 1 };
+        const entries = {
+            legacy: request,
+            linked: { ...request, revisesPlanRequestId: 'first-plan' },
+            malformed: { ...request, revisesPlanRequestId: { future: true } },
+        };
+        const state = AgentStateSchema.parse(JSON.stringify({
+            requests: entries,
+            completedRequests: Object.fromEntries(Object.entries(entries).map(([id, entry]) =>
+                [id, { ...entry, status: 'denied', completedAt: 2 }])),
+        }));
+        for (const map of [state.requests, state.completedRequests]) {
+            expect(map?.linked).toMatchObject({ revisesPlanRequestId: 'first-plan' });
+            expect(map?.legacy).not.toHaveProperty('revisesPlanRequestId');
+            expect(map?.malformed).toEqual(expect.objectContaining(request));
+            expect(map?.malformed).not.toEqual(expect.objectContaining({ revisesPlanRequestId: { future: true } }));
+        }
+    });
+
     it('reads optional startup progress and ignores unknown progress without discarding Session state', () => {
         const state = { controlledByUser: false, workStatus: 'waiting_for_startup_lock' };
         expect(AgentStateSchema.parse(JSON.stringify(state))).toMatchObject(state);

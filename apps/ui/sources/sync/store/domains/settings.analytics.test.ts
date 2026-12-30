@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
 import { clearPersistence } from '@/sync/domains/state/persistence';
+import { LOCAL_SETTINGS_STORAGE_KEY } from '@/sync/domains/state/persistenceStorageKeys';
+import { buildLocalSettingsSnapshot } from '@/track/settingsAnalytics/buildLocalSettingsSnapshot';
 import { loadLocalSettings } from '@/sync/domains/state/settingsPersistence';
 import { createSettingsDomain } from './settings';
 
@@ -91,6 +94,54 @@ describe('createSettingsDomain local settings analytics', () => {
             }),
         );
         expect(mocks.tracking.capture).toHaveBeenCalledTimes(2);
+    });
+
+    it('reports the choices written by the three device notification controls after importing old settings', async () => {
+        store.set(LOCAL_SETTINGS_STORAGE_KEY, JSON.stringify({
+            localNotificationsEnabled: true,
+            localNotificationsForegroundBehavior: 'silent',
+            activityBadgesEnabled: true,
+        }));
+        const api = createTestStore();
+        const { foregroundBehavior, localEnabled, badgesEnabled } = NOTIFICATIONS_SETTINGS.settings;
+        const changes = [
+            { control: foregroundBehavior, previous: 'silent', next: 'off', key: 'foregroundBehavior' },
+            { control: localEnabled, previous: true, next: false, key: 'localNotificationsEnabled' },
+            { control: badgesEnabled, previous: true, next: false, key: 'badgeEnabled' },
+        ] as const;
+
+        for (const { control, previous, next } of changes) {
+            const binding = control.storage;
+            if (binding?.scope !== 'local' || !('kind' in binding) || binding.kind !== 'localOwner') {
+                throw new Error('Expected the notification preference to have a device-local owner');
+            }
+            expect(binding.read(api.getState().localSettings)).toBe(previous);
+            await binding.commit(api.getState().localSettings, next, (delta) => {
+                api.getState().applyLocalSettings(delta, { source: 'ui' });
+            });
+            expect(binding.read(api.getState().localSettings)).toBe(next);
+        }
+
+        expect.soft(mocks.tracking.capture.mock.calls).toEqual(changes.map(({ key, previous, next }) => [
+            'setting_changed',
+            expect.objectContaining({
+                setting_key: `attentionDeviceOverridesV1__${key}`,
+                scope: 'local_setting',
+                identity_scope: 'device_user',
+                source: 'ui',
+                prev_value: previous,
+                next_value: next,
+            }),
+        ]));
+        const { properties } = buildLocalSettingsSnapshot(loadLocalSettings());
+        expect.soft(properties).toMatchObject({
+            local_setting__attentionDeviceOverridesV1__foregroundBehavior: 'off',
+            local_setting__attentionDeviceOverridesV1__localNotificationsEnabled: false,
+            local_setting__attentionDeviceOverridesV1__badgeEnabled: false,
+        });
+        expect(properties).not.toHaveProperty('local_setting__localNotificationsEnabled');
+        expect(properties).not.toHaveProperty('local_setting__localNotificationsForegroundBehavior');
+        expect(properties).not.toHaveProperty('local_setting__activityBadgesEnabled');
     });
 
     it('skips local setting persistence and analytics when the normalized value is unchanged', async () => {

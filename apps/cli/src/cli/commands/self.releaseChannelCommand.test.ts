@@ -465,7 +465,7 @@ describe('happier self release-channel command', () => {
             expect(spawnHappyCLIMock).not.toHaveBeenCalled();
             const out = output.logs.join('\n');
             expect(out).toContain('Default release channel set to preview.');
-            expect(out).toContain('happier service restart');
+            expect(out).toContain('hprev service restart');
             expect(out).toContain('preview release-channel');
         } finally {
             output.restore();

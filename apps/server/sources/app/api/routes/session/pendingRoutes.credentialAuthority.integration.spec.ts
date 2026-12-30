@@ -279,7 +279,10 @@ describe("Pending HTTP credential authority (integration)", () => {
             operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2, 3] } },
             operationProtocolCapabilitiesRevision: 1,
         } });
-        await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted" } });
+        await db.session.update({ where: { id: sessionId }, data: { currentStorageState: "hosted", active: true,
+            runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(), accountId: fixture.accountId,
+                sessionId, machineId: fixture.machineId, installationId: fixture.installationId },
+        } });
         const editor = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
         await db.sessionGrant.create({ data: { principalKind: "account", sessionId, createdByAccountId: fixture.accountId,
             accountId: editor.id, accessLevel: "edit", canApprovePermissions: false } });
@@ -290,8 +293,8 @@ describe("Pending HTTP credential authority (integration)", () => {
         const readOnly = { permissionModes: ["read-only" as const] };
         const app = createApp();
         const base = `/v2/sessions/${sessionId}/execution-runs/run-a/pending`;
-        const send = async (token: string, localId = randomUUID()) => ({ localId, response: await app.inject({ method: "POST", url: base,
-            headers: headers(token), payload: { v: 1, localId, targetMachineId: fixture.machineId, messageRole: "user",
+        const send = async (token: string, localId = randomUUID(), namesMachine = true) => ({ localId, response: await app.inject({ method: "POST", url: base,
+            headers: headers(token), payload: { v: 1, localId, ...(namesMachine ? { targetMachineId: fixture.machineId } : {}), messageRole: "user",
                 content: { t: "plain", v: { role: "user", content: { type: "text", text: "Run input" },
                     meta: { happier: { kind: "participant_message.v1", payload: { recipient: { kind: "execution_run", runId: "run-a" } } } } } } } }) });
         const receiptOf = async (localId: string) => (await db.sessionPendingMessage.findUniqueOrThrow({
@@ -322,8 +325,16 @@ describe("Pending HTTP credential authority (integration)", () => {
             expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(2);
 
             const person = await auth.createToken(editor.id, undefined, { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
-            const editorInput = await send(person);
+            const editorInput = await send(person, randomUUID(), false);
             expect(editorInput.response.statusCode, editorInput.response.body).toBe(200);
+            expect(await receiptOf(editorInput.localId)).toMatchObject({ targetExecutionRunId: 'run-a', inputAdmissionReceipt: {
+                actorAccountId: editor.id, sessionRelationship: 'sharedEditor',
+            } });
+            await db.sessionGrant.updateMany({ where: { sessionId, accountId: editor.id }, data: { accessLevel: 'view' } });
+            expect((await send(person, randomUUID(), false)).response.statusCode).toBe(403);
+            await db.sessionGrant.deleteMany({ where: { sessionId, accountId: editor.id } });
+            expect((await send(person, randomUUID(), false)).response.statusCode).toBe(404);
+            expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(3);
         } finally { await app.close(); }
     });
 

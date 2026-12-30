@@ -27,6 +27,7 @@ import {
     encodePlainArtifactStoredContent,
     PluginAvailabilityActionHttpPathsV1,
     PluginAvailabilityIntentReadActionOutputV1Schema,
+    PluginAvailabilityIntentSetActionOutputV1Schema,
     PluginAvailabilityIntentsListActionOutputV1Schema,
     PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
     PluginAvailabilityCollectionWritersClaimActionInputV1Schema,
@@ -2209,6 +2210,78 @@ describe("plugin Availability operations", () => {
                 .resolves.toMatchObject({ pluginIds: [PLUGIN_ID] });
         });
 
+        it("enables built-in saved lists on an account with no computer", async () => {
+            await db.account.create({ data: { id: ACCOUNT_ID, encryptionMode: "plain" } });
+            const cliRoot = new URL("../../../../../cli/", import.meta.url);
+            const locator = { manifestRelativePath: "assets/bundled-plugin-manifests/telemetry.json" };
+            const declaration = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator, fileURLToPath(cliRoot)));
+            if (!declaration.ok) throw new Error("Bundled Telemetry declaration failed admission");
+            const pluginId = declaration.manifest.id;
+            const refs = normalizePluginAccountCollectionContractsV1({
+                pluginId,
+                contributions: declaration.manifest.contributes.accountCollections,
+            }).map(({ pluginId, collectionId, schemaVersion, contractDigest }) => ({ pluginId, collectionId, schemaVersion, contractDigest }));
+            const issues = refs.find(ref => ref.collectionId === "exception-issues");
+            if (!issues) throw new Error("Bundled Telemetry no longer declares exception-issues");
+
+            const secondAccountId = `${ACCOUNT_ID}-second`;
+            await db.account.create({ data: { id: secondAccountId, encryptionMode: "plain" } });
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const enable = (writableCollections: typeof refs, accountId = ACCOUNT_ID, selectedPluginId = pluginId,
+                    expectedRevision: string | null = null) => app.inject({
+                    method: "POST",
+                    url: PluginAvailabilityActionHttpPathsV1["account.plugins.availability.intent.set"],
+                    headers: { "x-test-user-id": accountId },
+                    payload: { pluginId: selectedPluginId, desiredVersion: null, enabled: true, offlineUiHosting: "disabled",
+                        expectedRevision, writableCollections },
+                });
+                const forged = await enable([{ ...issues, collectionId: "another-list" }]);
+                expect(forged.statusCode, forged.body).toBe(400);
+                const privatePlugin = await enable([claimedRef(CLAIMED_TASKS_V1)], ACCOUNT_ID, PLUGIN_ID);
+                expect(privatePlugin.statusCode, privatePlugin.body).toBe(400);
+                const enabled = await enable(refs);
+                expect(enabled.statusCode, enabled.body).toBe(200);
+                expect(enabled.json()).toMatchObject({ intent: { pluginId, enabled: true, writableCollections: refs } });
+                const homeSelected = await enable([], secondAccountId);
+                expect(homeSelected.statusCode, homeSelected.body).toBe(200);
+                expect(homeSelected.json()).toMatchObject({ intent: { pluginId, enabled: true, writableCollections: refs } });
+                const { intent: homeIntent } = PluginAvailabilityIntentSetActionOutputV1Schema.parse(homeSelected.json());
+                const replayed = await enable([], secondAccountId, pluginId, homeIntent.revision);
+                expect(replayed.statusCode, replayed.body).toBe(200);
+                expect(replayed.json()).toEqual(homeSelected.json());
+            });
+            await expect(readCurrentPluginCollectionContract({
+                accountId: ACCOUNT_ID, request: { ref: issues, omitContract: true },
+            })).resolves.toEqual({ access: "writable" });
+
+            const newerCollection = declaration.manifest.contributes.accountCollections.find(collection => collection.id === issues.collectionId);
+            if (!newerCollection) throw new Error("Bundled Telemetry has no exception-issues contribution");
+            const newerVersion = { ...newerCollection, schemaVersion: issues.schemaVersion + 1 };
+            const machineManifest = { ...declaration.manifest, version: "1.0.0",
+                contributes: { ...declaration.manifest.contributes, accountCollections: [newerVersion] } };
+            const publisher = { machineId: MACHINE_ID, installationId: "machine-installation-availability", keyPair: tweetnacl.sign.keyPair() };
+            await db.machine.create({ data: { id: publisher.machineId, accountId: ACCOUNT_ID, metadata: "{}",
+                installationId: publisher.installationId, installationPublicKey: new Uint8Array(publisher.keyPair.publicKey) } });
+            const path = PLUGIN_AVAILABILITY_COLLECTION_WRITERS_CLAIM_BATCH_HTTP_PATH_V1;
+            const body = { claims: [{ manifest: machineManifest }] };
+            await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async app => {
+                const claimed = await app.inject({ method: "POST", url: path, payload: body, headers: {
+                    "x-test-user-id": ACCOUNT_ID, [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]:
+                        createSignedPluginInstallationPublisherHeader({ ...publisher, path, body }),
+                } });
+                expect(claimed.statusCode, claimed.body).toBe(200);
+                expect(claimed.json()).toEqual({ results: [{ pluginId }] });
+            });
+            const service = operations();
+            const { intent } = await service.readIntent({ accountId: ACCOUNT_ID, input: { pluginId } });
+            if (!intent) throw new Error("Availability returned no intent after the Machine claim");
+            expect(intent.writableCollections).toContainEqual(expect.objectContaining({ collectionId: issues.collectionId, schemaVersion: newerVersion.schemaVersion }));
+            await expect(service.setIntent({ accountId: ACCOUNT_ID, input: {
+                pluginId, desiredVersion: null, enabled: true, offlineUiHosting: "disabled", expectedRevision: intent.revision,
+                writableCollections: intent.writableCollections,
+            } })).resolves.toEqual({ intent });
+        });
+
         it("withdraws and restores a release-less plugin while preserving its claimed collection contracts", async () => {
             await seedAccountAndMachine();
             const service = operations();
@@ -4153,11 +4226,19 @@ describe("plugin Availability operations", () => {
         })).resolves.toEqual({ seq: 3 });
     });
 
-    it.each([null, "historyGap"])("deletes source and catalog status only for a removed materialization and keeps a missed-events notice (%s)", async (code) => {
+    it.each([
+        { scenario: "retrying without recorded dispositions", code: "watcher_error", observedCount: 0, admittedCount: 0, skippedCount: 0 },
+        { scenario: "missed events", code: "historyGap", observedCount: 0, admittedCount: 0, skippedCount: 0 },
+        { scenario: "recorded dispositions", code: null, observedCount: 2, admittedCount: 1, skippedCount: 1 },
+    ])("withdraws catalog status and preserves trigger history when a materialization stops reporting ($scenario)", async ({
+        code, observedCount, admittedCount, skippedCount,
+    }) => {
         await seedAccountAndMachine();
         const service = operations();
         const removedMaterializationId = "install-epoch-removed";
         const retainedMaterializationId = "install-epoch-retained";
+        const state = code === "historyGap" ? "attention" : code === "watcher_error" ? "backingOff" : "observing";
+        const nextRetryAt = state === "backingOff" ? new Date("2026-01-02T00:00:00.000Z") : null;
         const materialization = (input: Readonly<{
             materializationId: string;
             pluginId: string;
@@ -4243,8 +4324,12 @@ describe("plugin Availability operations", () => {
                     reporterMachineInstallationId: "machine-installation-availability",
                     reporterMaterializationId: materializationId,
                     reporterSourceCustody: { kind: "development", registeredRootId: `generation-${index}` },
-                    state: code === null ? "observing" : "attention",
+                    state,
                     code,
+                    nextRetryAt,
+                    observedCount,
+                    admittedCount,
+                    skippedCount,
                 },
             });
             await db.automationEventSourceCatalogStatus.create({
@@ -4277,13 +4362,23 @@ describe("plugin Availability operations", () => {
             },
         })).resolves.toMatchObject({ outcome: "replaced" });
 
-        // A starting computer reports its plugins one by one; the missed events stay known until Catch up settles them.
+        // An observer can republish the same materialization after starting up.
+        // Its next status report must still have the trigger revision's counters as its base.
         await expect(db.automationEventSourceStatus.findMany({
-            select: { reporterMaterializationId: true, code: true },
+            select: {
+                reporterMaterializationId: true, state: true, code: true, nextRetryAt: true,
+                observedCount: true, admittedCount: true, skippedCount: true,
+            },
             orderBy: { triggerId: "asc" },
         })).resolves.toEqual([
-            ...(code === "historyGap" ? [{ reporterMaterializationId: removedMaterializationId, code }] : []),
-            { reporterMaterializationId: retainedMaterializationId, code },
+            {
+                reporterMaterializationId: removedMaterializationId, state: code === "historyGap" ? "attention" : "uninitialized",
+                code: code === "historyGap" ? code : null, nextRetryAt: null, observedCount, admittedCount, skippedCount,
+            },
+            {
+                reporterMaterializationId: retainedMaterializationId, state, code, nextRetryAt,
+                observedCount, admittedCount, skippedCount,
+            },
         ]);
         await expect(db.automationEventSourceCatalogStatus.findMany({
             select: { reporterMaterializationId: true },

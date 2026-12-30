@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { View, findNodeHandle, Platform, type LayoutChangeEvent, type TextStyle } from 'react-native';
+import { View, Platform, type LayoutChangeEvent, type TextStyle } from 'react-native';
 import { requireNativeViewManager } from 'expo-modules-core';
 import { useUnistyles } from 'react-native-unistyles';
 import { Typography } from '@/constants/Typography';
@@ -48,11 +48,9 @@ export interface MultiTextInputHandle {
     setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
-    flushPendingTextChange: () => string;
+    flushPendingTextChange: (reason?: 'submit') => string;
     focus: () => void;
     blur: () => void;
-    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => void;
-    getReactNodeTag: () => number | null;
     getCaretRect: () => CaretRect | null;
     subscribeCaretRect: (listener: () => void) => () => void;
     offsetAtPoint: (point: Readonly<{ x: number; y: number }>) => Promise<number | null>;
@@ -407,8 +405,6 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         flushPendingTextChange: () => textRef.current,
         focus: () => { sendCommand(input => input.focus()); },
         blur: () => { sendCommand(input => input.blur()); },
-        measureInWindow: callback => { inputRef.current?.measureInWindow(callback); },
-        getReactNodeTag: () => inputTagRef.current ?? findNodeHandle(inputRef.current as unknown as React.Component | null),
         getCaretRect: () => caretRectRef.current,
         subscribeCaretRect(listener) {
             caretListenersRef.current.add(listener);

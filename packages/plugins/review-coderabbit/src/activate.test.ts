@@ -113,8 +113,8 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
   });
 
   it('preserves the host process diagnostic beside native findings', async () => {
-    const result = await runFixture({ records: [finding, { ...complete, findings: 1 }], processFailure: hostProcessDiagnostic });
-    expect(result.events.at(-1)?.kind).toBe('run-complete');
+    const result = await runFixture({ records: [finding], processFailure: hostProcessDiagnostic });
+    expect(result.events.at(-1)).toMatchObject({ kind: 'run-complete', diagnostic: hostProcessDiagnostic });
     expect(result.output).toMatchObject({
       reviewOutcome: 'partial',
       findings: [expect.objectContaining({ title: 'Validate redirect' })],
@@ -279,6 +279,8 @@ describe('CodeRabbit native review contract (CLI 0.9.5 documented agent events)'
     const auth = await runFixture({ records: [{ type: 'error', errorType: 'auth', code: 'reauthentication_required', retryable: false }], exitCode: 1 });
     const terminal = auth.events.at(-1);
     expect(terminal).toMatchObject({ kind: 'run-failed', diagnostic: { code: 'coderabbit_auth', details: { source: 'auth_error' } } });
+    expect(auth.output.overviewMarkdown).toMatch(/connected account[^.]*reconnect[^.]*in Happier/i);
+    expect(auth.output.overviewMarkdown).toMatch(/machine[^.]*coderabbit auth login/i);
     expect(readSessionRuntimeFailureCause(terminal?.kind === 'run-failed' ? terminal.diagnostic : undefined))
       .toMatchObject({ phase: 'turn', failureReason: 'authentication_required' });
   });

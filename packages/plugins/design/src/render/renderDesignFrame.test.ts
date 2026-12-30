@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { createElement, type CSSProperties } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 
@@ -7,6 +9,7 @@ import { exportDesignCode } from '../artifacts/designExport.js';
 import { createDesignMediaSourceAsset } from '../artifacts/designMediaImport.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { DesignWorkV1Schema, editLayers } from '../artifacts/designWorkV1.js';
+import { designShapeLayer } from '../ui/editor/designLayerCommands.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
 
@@ -104,6 +107,35 @@ function edited(
   edit(next.nodes, next.roots);
   return next;
 }
+
+it('exports a padded Stack with border-box sizing and respects authored sizing', () => {
+  const { layerTree, layerId } = designShapeLayer('stack', { x: 0, y: 0 });
+  const stack = layerTree.nodes[layerId]!;
+  if (stack.kind !== 'element') throw new Error('Expected the Stack element');
+  stack.attributes.class = 'stack';
+  const base = { viewport: { width: 250, height: 120 }, tokens: {} };
+  const host = document.createElement('div');
+  const unrelated = document.createElement('div');
+  document.body.append(host, unrelated);
+  try {
+    host.innerHTML = exportDesignCode('html-css', { ...base, frame: frame(layerTree, { stylesheet: '' }) }).code;
+    const exported = host.querySelector<HTMLElement>('.stack')!;
+    const size = getComputedStyle(exported);
+    expect(size.width).toBe('240px');
+    expect(size.minHeight).toBe('96px');
+    expect(size.padding).toBe('16px');
+    expect(size.boxSizing).toBe('border-box');
+    expect(getComputedStyle(unrelated).boxSizing).not.toBe('border-box');
+
+    host.innerHTML = exportDesignCode('html-css', {
+      ...base, frame: frame(layerTree, { stylesheet: '.stack { box-sizing: content-box }' }),
+    }).code;
+    expect(getComputedStyle(host.querySelector<HTMLElement>('.stack')!).boxSizing).toBe('content-box');
+  } finally {
+    host.remove();
+    unrelated.remove();
+  }
+});
 
 it('only loads linked photos on a standalone frozen preview with network access', () => {
   const img = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
@@ -633,6 +665,29 @@ describe('attachDesignFrameRenderer', () => {
     expect(headline.style.fontSize).toBe('30px');
   });
 
+  it('keeps a promoted layer indexed when its former parent moves beneath it', () => {
+    const host = mountHost();
+    const renderer = attachDesignFrameRenderer(host);
+    const tree = DesignLayerTreeV1Schema.parse({ roots: ['parent'], nodes: {
+      parent: el('div', ['child']), child: el('div', []),
+    } });
+    const scene = frame(tree);
+    renderer.render(input(scene), { skipLayerId: 'parent' });
+    const moved = editLayers(scene, [
+      { op: 'move', nodeId: 'child', parentId: null },
+      { op: 'move', nodeId: 'parent', parentId: 'child' },
+    ], scene.frameRevision + 1).frame;
+    renderer.render(input(moved));
+
+    const promoted = layer(host, 'child');
+    expect(layer(host, 'parent').parentElement).toBe(promoted);
+    expect(renderer.layerElement('child')).toBe(promoted);
+    let hit: string | null = null;
+    host.addEventListener('pointerdown', event => { hit = renderer.layerIdAt(event); });
+    promoted.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }));
+    expect(hit).toBe('child');
+  });
+
   it('finds the innermost drawn layer on an event path through the shadow root', () => {
     const host = mountHost();
     const renderer = attachDesignFrameRenderer(host);
@@ -751,6 +806,26 @@ it.each(['ISC', 'MIT', 'CC0', 'Not stated'])('retains %s icon attribution withou
   expect(code).toContain('data-design-credit="Icon Author"');
   expect(code).not.toContain('<figcaption');
 });
+describe.each(['react-inline', 'react-tailwind'] as const)('%s export', format => {
+  it.each([
+    ['source order', '.card { padding-left: 4px; padding: 8px; padding-left: 24px; }'],
+    ['selector specificity', '#hero { padding-left: 24px; } .card { padding: 8px; }'],
+  ])('renders the winning left inset by %s', (_reason, stylesheet) => {
+    const tree = DesignLayerTreeV1Schema.parse({ roots: ['card'], nodes: {
+      card: el('section', [], { attributes: { class: 'card', id: 'hero' } }),
+    } });
+    const { code } = exportDesignCode(format, {
+      frame: frame(tree, { stylesheet }), viewport: { width: 120, height: 80 }, tokens: {},
+    });
+    const style = /<section[^>]*\bstyle=\{(\{[^}]*\}) as CSSProperties\}/u.exec(code)?.[1];
+    if (!style) throw new Error('Expected the exported section styles');
+    const container = document.createElement('div');
+    container.innerHTML = renderToStaticMarkup(createElement('section', { style: JSON.parse(style) as CSSProperties }));
+    expect(container.querySelector('section')?.style.paddingLeft).toBe('24px');
+    expect(container.querySelector('section')?.style.paddingRight).toBe('8px');
+  });
+});
+
 it('includes required vector credits in SVG-only exports through the HTML branch', () => {
   const tree = DesignLayerTreeV1Schema.parse({ roots: ['icon'], nodes: {
     icon: el('svg', [], { namespace: 'svg', attributes: { 'data-design-credit': 'Icon Author', 'data-design-rights': 'CC-BY 4.0' } }),

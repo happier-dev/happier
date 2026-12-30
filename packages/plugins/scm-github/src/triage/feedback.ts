@@ -8,6 +8,7 @@ import type { GithubApiClientV1 } from '../observations/githubApiClient.js';
 
 import type { GithubRepositoryRouteV1 } from './locator.js';
 import { GITHUB_ROUTE_BODY_MISMATCH_FAILURE } from './errors.js';
+import { canDeleteGithubComment } from './mutations/comments.js';
 import { sendGithubGraphqlRequest } from './mutations/graphql.js';
 import {
   projectGithubDetailIdentifierV1,
@@ -64,6 +65,7 @@ export type GithubFeedbackCommentV1 = Readonly<{
   truncated?: true;
   /** GitHub's own `viewerCanUpdate`: the viewer may edit this body. */
   editable?: true;
+  deletable?: true;
   suggestions?: readonly ScmSuggestionV1[];
 }>;
 
@@ -168,7 +170,7 @@ const COMMENTS_QUERY = `query GithubFeedbackComments(
     databaseId
     pullRequest(number: $number) {
       comments(last: $commentCount, before: $commentCursor) {
-        nodes { id author { login } body createdAt url viewerCanUpdate }
+        nodes { id author { login } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete }
         pageInfo { hasPreviousPage startCursor }
       }
     }
@@ -182,14 +184,14 @@ const ISSUE_COMMENTS_QUERY = `query GithubFeedbackComments(
     databaseId
     issue(number: $number) {
       comments(last: $commentCount, before: $commentCursor) {
-        nodes { id author { login } body createdAt url viewerCanUpdate }
+        nodes { id author { login } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete }
         pageInfo { hasPreviousPage startCursor }
       }
     }
   }
 }`;
 
-const REVIEW_COMMENT_FIELDS = `id author { login } body createdAt url viewerCanUpdate
+const REVIEW_COMMENT_FIELDS = `id author { login } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete
   path diffHunk line originalLine originalStartLine commit { oid } originalCommit { oid } outdated`;
 
 const THREADS_QUERY = `query GithubFeedbackThreads(
@@ -262,7 +264,7 @@ const ALL_FEEDBACK_QUERY = `query GithubFeedbackAll(
     pullRequest(number: $number) {
       reviewDecision
       comments(last: $commentCount) {
-        nodes { id author { login } body createdAt url viewerCanUpdate }
+        nodes { id author { login } body createdAt url viewerCanUpdate viewerDidAuthor viewerCanDelete }
         pageInfo { hasPreviousPage startCursor }
       }
       reviewThreads(last: $threadCount) {
@@ -351,6 +353,7 @@ function decodeComment(raw: unknown, diffSide?: unknown): GithubFeedbackCommentV
     url: projectGithubDetailWebUrlV1(raw.url),
     ...(truncated ? { truncated: true as const } : {}),
     ...(raw.viewerCanUpdate === true ? { editable: true as const } : {}),
+    ...(canDeleteGithubComment(raw) ? { deletable: true as const } : {}),
     ...(suggestions.length ? { suggestions } : {}),
   });
 }

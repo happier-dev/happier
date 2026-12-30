@@ -1,6 +1,11 @@
 import { DaemonHomeRouteObservationSchema, type DaemonHomeRouteObservation } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
+import { resolveManagedCliToolNameForRing } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing } from '@/cli/runtime/publicReleaseChannel';
+import { formatHomeSignInAgain } from '@/auth/formatHomeSignInAgain';
 import type { ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { describeHomeCertificateFailure, describeHomeGatewayRefusal, HOME_GATEWAY_REFUSAL_REASON } from '@/server/homeClientCertificateFiles';
+
+export const daemonWaitingForHomeMessage = 'The daemon is running and waits for its Home';
 
 const homeWaitingMessages = {
   home_unreachable: 'Can’t reach this Home at its saved address. This computer keeps trying and connects when the Home is back.',
@@ -17,6 +22,10 @@ export function readDaemonHomeGatewayRefusal(readiness: ReadinessProbeResult): D
   const failure = readiness.status === 'server_unreachable' ? readiness.failure : undefined;
   if (failure?.reason !== HOME_GATEWAY_REFUSAL_REASON || failure.status === undefined) return undefined;
   return { carrier: null, readinessRefusal: { status: failure.status, retryable: failure.retryable } };
+}
+
+export function isDaemonWaitingForSignIn(homeRoute: DaemonHomeRouteObservation | undefined): boolean {
+  return homeRoute?.carrier === null && 'waitingReason' in homeRoute && homeRoute.waitingReason === 'sign_in_refused';
 }
 
 export function readPublishedDaemonHomeRoute(value: unknown): DaemonHomeRouteObservation | undefined {
@@ -41,6 +50,10 @@ export function readDaemonStartBlockedByHome(
 export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRouteObservation): Promise<string> {
   if (observation.carrier === null) {
     if ('waitingReason' in observation) {
+      if (observation.waitingReason === 'sign_in_refused') {
+        const command = resolveManagedCliToolNameForRing(readCliProcessReleaseRing());
+        return formatHomeSignInAgain(command);
+      }
       const message = homeWaitingMessages[observation.waitingReason];
       if (observation.waitingReason !== 'home_identity_mismatch') return message;
       const [{ configuration }, { formatDifferentHomeRefusal, getServerProfile }] = await Promise.all([
@@ -57,7 +70,9 @@ export async function formatPublishedDaemonHomeRoute(observation: DaemonHomeRout
     }
     if ('proxyReason' in observation) return 'Protected Home proxy configuration is invalid';
     const { configuration } = await import('@/configuration');
-    return describeHomeCertificateFailure(observation.certificateReason, configuration.activeServerId);
+    return describeHomeCertificateFailure(observation.certificateReason, configuration.activeServerId, {
+      restartServiceAfterChoosingFiles: true,
+    });
   }
   if (observation.carrier === 'standard') return 'Standard';
   return observation.certificateReason === 'missing' ? 'Iroh (HTTPS client certificate missing)' : 'Iroh';

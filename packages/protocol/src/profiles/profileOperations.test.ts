@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createProfileDuplicateDraftV1, createProfileOperations, setBuiltinProfileEnabledPreferenceV1, setProfileFavoritePreferenceV1, type ProfileOperationsPorts } from './profileOperations.js';
+import { createProfileDuplicateDraftV1, createProfileOperations, saveExistingUnrenamedProfileV1, setBuiltinProfileEnabledPreferenceV1, setProfileFavoritePreferenceV1, type ProfileOperationsPorts } from './profileOperations.js';
 import { ProfileRecordV1Schema, openProfileRecordContentV1, type ProfileRecordV1 } from './profileRecordV1.js';
 import type { ProfileCatalogSnapshotV1 } from './profileCatalogV1.js';
 import { EnvironmentVariableSchema, EnvVarRequirementSchema } from './environmentVariables.js';
@@ -506,6 +506,53 @@ describe('Profile semantic operations', () => {
       legacyCloneSource: draft.legacyCloneSource })).toMatchObject({ status: 'updated', id: 'artifact-copy' });
     expect(captured).toMatchObject({ operation: 'clone-legacy', record: { definition: { kind: 'legacy', profile: { id: 'artifact-copy' } },
       secretBindings: { TOKEN: inherited, MASKED: null } } });
+  });
+  it.each(['inline', 'artifact', 'unrenamed inline'] as const)('keeps newer settings in a legacy %s Preset save and honors an explicit reset', async variant => {
+    const kind = variant === 'artifact' ? 'artifact' : 'inline';
+    const settings = { coordinationHelperQuietReport: { afterMinutes: null }, futureChoice: { enabled: true } };
+    const accepted = { ...profile, settings, description: 'Remove this description' };
+    const artifact = { artifactId: 'published-a', header: { kind: 'launch-profile.v1', profileId: 'a', name: 'Alpha' },
+      body: JSON.stringify({ kind: 'launch-profile.v1', profile: accepted, secretBindings: {} }), access: 'edit' as const,
+      revision: { headerVersion: 2, bodyVersion: 3 } };
+    let record = ProfileRecordV1Schema.parse({ ...row, definition: kind === 'inline'
+      ? { kind, profile: accepted } : { kind, artifactId: artifact.artifactId } });
+    let revision = 4;
+    const writeRecord: ProfileOperationsPorts['writeRecord'] = async input => {
+      record = input.record;
+      return { status: 'updated', id: record.id, revision: ++revision };
+    };
+    const owner = createProfileOperations({
+      readCatalog: () => ({ ...activeAuthority, status: 'ready',
+        records: [{ record, revision }], diagnostics: [], referenceGuardRevision: 5 }),
+      artifactsById: () => new Map([[artifact.artifactId, artifact]]),
+      writeRecord,
+      writeArtifactProfile: async ({ profile: saved }) => {
+        artifact.body = JSON.stringify({ kind: 'launch-profile.v1', profile: saved, secretBindings: {} });
+        artifact.header = { ...artifact.header, name: saved.name };
+        artifact.revision = { headerVersion: artifact.revision.headerVersion + 1, bodyVersion: artifact.revision.bodyVersion + 1 };
+        return { status: 'updated', artifactRevision: artifact.revision };
+      },
+      deleteRecord: async input => ({ status: 'updated', id: input.id, revision: 5 }),
+    });
+    function open() {
+      const result = owner.read({ id: profile.id });
+      if (result.status !== 'present' || !isLaunchProfileV2(result.profile)) throw new Error('Expected the saved Preset');
+      return result.profile;
+    }
+    const save: typeof owner.save = variant === 'unrenamed inline'
+      ? async input => {
+        const result = await saveExistingUnrenamedProfileV1(input, { record, revision }, writeRecord);
+        if (!result) throw new Error('Expected the addressed inline save');
+        return result;
+      }
+      : owner.save;
+    const { settings: _settings, description: _description, ...legacyDraft } = open();
+    const name = variant === 'unrenamed inline' ? legacyDraft.name : 'A new name';
+    expect(await save({ profile: { ...legacyDraft, name } })).toMatchObject({ status: 'updated' });
+    expect(open()).toMatchObject({ name, settings });
+    expect(open()).not.toHaveProperty('description');
+    expect(await save({ profile: { ...open(), settings: { futureChoice: settings.futureChoice } } })).toMatchObject({ status: 'updated' });
+    expect(open().settings).toEqual({ futureChoice: settings.futureChoice });
   });
   it('creates only private membership for a shared view-only Profile and edits its private fields', async () => {
     let catalog: ProfileCatalogSnapshotV1 = { ...activeAuthority, status: 'ready', records: [], diagnostics: [], referenceGuardRevision: 'absent' };

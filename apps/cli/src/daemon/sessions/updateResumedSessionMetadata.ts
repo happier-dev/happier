@@ -1,8 +1,7 @@
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { StoredCredentials } from '@/persistence';
-import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
-import { openSessionEncryptionContextFromCredentials, resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
+import { openSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
 type MetadataUpdate = Extract<Parameters<typeof updateSessionMetadataEnvelopeTupleWithRetry>[0]['mutation'], { kind: 'metadata' }>['update'];
@@ -20,14 +19,13 @@ export async function updateResumedSessionMetadata(input: Readonly<{
   if (!rawSession) throw Object.assign(new Error('The retained Session is unavailable'), { code: 'session_not_found' });
   const update = await input.prepareUpdate(rawSession);
   const accountEncryptionCurrentness = await fetchAccountEncryptionCurrentness({ token: credentials.token, credentials, signal });
-  const initialSnapshot = await readSessionMetadataTupleWriterSnapshot({ credentials, rawSession, accountEncryptionCurrentness });
-  const mode = resolveSessionStoredContentEncryptionMode(rawSession);
-  const ctx = mode === 'e2ee' ? await openSessionEncryptionContextFromCredentials(credentials, rawSession) : null;
-  if (mode === 'e2ee' && !ctx) throw Object.assign(new Error('Session encryption is unavailable'), { code: 'metadata_privacy_upgrade_required' });
+  const { snapshot: initialSnapshot, cryptoContext } = await openSessionMetadataTupleWriterSnapshot({
+    credentials, rawSession, accountEncryptionCurrentness,
+  });
   signal?.throwIfAborted();
   const retained = await updateSessionMetadataEnvelopeTupleWithRetry({
     token: credentials.token, sessionId, authority: { kind: 'owner', credentials, accountEncryptionCurrentness }, initialSnapshot,
-    ...(ctx ? { mode: 'e2ee', ctx } as const : { mode: 'plain', ctx: null } as const),
+    ...cryptoContext,
     mutation: { kind: 'metadata', update },
     currentness: signal ? { signal } : undefined,
   });

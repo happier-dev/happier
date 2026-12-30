@@ -1207,6 +1207,39 @@ describe('firewall through the same P10 installed root invocation', () => {
         expect(f.readTable()).toBe(initial.rules);
     });
 
+    it('opens TCP 22 through the Setup Firewall review after Network closes public SSH', async () => {
+        const f = await fixture('preauthorized');
+        await f.setFirewallFacts({ interfaces: { ens18: externalInterface('10.10.0.4') },
+            ssh4: 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n' });
+        await turnFirewallOn(f, ['18089']);
+        expect(f.readTable()).toContain('tcp dport 22 accept');
+        const savedPublicSsh = { kind: 'closed' } as const;
+        const closed = await runElevatedMachineFirewallPlans({
+            machineId: 'machine', operationId: 'close-public-ssh',
+            basis: { kind: 'setup', machineId: 'machine', desiredRevision: 1 },
+            firewallIntent: MachineFirewallTransitionIntentV1Schema.parse({
+                v: 1, kind: 'retainSsh', caddy: {}, publicSsh: savedPublicSsh,
+            }),
+            onStage: async ({ planIndex }) => planIndex === 0 ? 'continue' : 'commit',
+        }, f.deps);
+        expect(closed, JSON.stringify(closed)).toMatchObject({ outcome: 'applied' });
+        expect(f.readTable()).not.toContain('tcp dport 22 accept');
+
+        const { recipePlans, deps } = await reviewFirewall(f, ['18089', '22'], 1);
+        const { basis } = recipePlans[0]!.plan;
+        if (basis.kind !== 'setup' || !basis.selection) throw new Error('Expected the Firewall review');
+        const reopened = await applyMachineSetup({ homeId: 'home', machineId: 'machine', requesterAccountId: 'owner',
+            userHomeDirectory: os.root, platform: 'linux', hostEnvironment: {}, isCurrent: async () => true,
+            setup: { items: [{ kind: 'softwareRecipe', selection: basis.selection }] },
+            recipePlans, elevation: deps, readDaemonProof: async () => ({ status: 'ready' }),
+            environmentIo: { resolveTool: async () => null, run: async () => ({ exitCode: 1, stdout: '' }) },
+            operation: { actionRequestId: 'reopen-in-setup', signal: new AbortController().signal,
+                operationProgress: { update() {} }, operationOwnerUpdate: { update() {} } } });
+        expect(reopened, JSON.stringify(reopened)).toMatchObject({ ok: true });
+        expect(f.readTable()).toContain('tcp dport 22 accept');
+        expect(await f.fs.readFile(f.disk(rulesPath), 'utf8')).toBe(f.readTable());
+    });
+
     it('requires a fresh review before APPLY when reviewed service ingress overlaps actual protected SSH', async () => {
         const f = await fixture('ask');
         await f.setFirewallFacts({ interfaces: {

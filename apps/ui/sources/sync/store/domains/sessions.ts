@@ -143,6 +143,7 @@ import {
     SESSION_RESUMING_PRESENTATION_TIMEOUT_MS,
 } from '@/sync/domains/session/attention/runtimePresentation';
 import { reconcileLatestUsageContextSnapshotModel } from "@happier-dev/session-core/reducer";
+import { reconcileSessionViewerRequestCounts } from '@/sync/domains/session/readState/sessionViewer';
 import { reconcileSessionTupleProjection } from '@/sync/domains/session/sessionTupleApplyCurrentness';
 import {
     buildMachineDisplaysByIdFromMachineList,
@@ -209,7 +210,7 @@ export function shouldRetireSessionCarrierForServer(
  * unqualified boundary the write side uses.
  */
 export function isSessionRetiredForServer(
-    deletedSessionIds: Readonly<Record<string, string | true>>,
+    deletedSessionIds: Readonly<SessionsDomain['deletedSessionIds']>,
     sessionId: string,
     serverId: string | null | undefined,
 ): boolean {
@@ -218,7 +219,9 @@ export function isSessionRetiredForServer(
     if (tombstone === true) return true;
     const normalizedServerId = normalizeTrimmedString(serverId);
     if (!normalizedServerId) return true;
-    return areServerProfileIdentifiersEquivalent(tombstone, normalizedServerId);
+    return typeof tombstone === 'string'
+        ? areServerProfileIdentifiersEquivalent(tombstone, normalizedServerId)
+        : tombstone.some(home => areServerProfileIdentifiersEquivalent(home, normalizedServerId));
 }
 
 /**
@@ -381,7 +384,7 @@ export type SessionsDomain = ActiveSessionMachineState & {
      * rather than inferring absence. Fresh data for the retired Home through `applySessions`
      * (for example a share granted again) lifts the retirement.
      */
-    deletedSessionIds: Record<string, string | true>;
+    deletedSessionIds: Record<string, string | readonly string[] | true>;
     sessionListRenderableDelta: import('./sessionListIndexFinalization').SessionListRenderableDelta;
     /** Canonical qualified rows. Presence here does not imply ordinary-list membership. */
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
@@ -985,7 +988,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
         const ordinaryMembershipChanges = Object.entries(state.ordinarySessionListMembershipByServerId)
             .flatMap(([key, ids]) => areServerProfileIdentifiersEquivalent(key, serverId)
                 ? [{ serverId: key, addedSessionIds: [], removedSessionIds: ids ?? [] }] : []);
-        const removedSessionIds = [...new Set(ordinaryMembershipChanges.flatMap(change => change.removedSessionIds))];
+        const removedSessionIds = [...new Set(Object.entries(state.sessionListRowsByServerId)
+            .flatMap(([key, rows]) => nextRowsByServerId[key] ? [] : Object.keys(rows)))];
         const nextStateBase = {
             ...state,
             sessionListRowsByServerId: nextRowsByServerId,
@@ -1000,14 +1004,15 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             state,
             nextStateBase,
             nextIndexByServerId !== state.sessionListIndexByServerId,
-            serverId === activeServerId && removedSessionIds.length > 0,
+            serverId === activeServerId && ordinaryMembershipChanges.some(change => change.removedSessionIds.length > 0),
             false,
             { warmCacheEventName: 'sync.store.sessions.renderables.clear.warmCache' },
             {
                 saveImmediately: saveWarmSessionCacheImmediately,
                 scheduleDeferredSave: scheduleWarmSessionCacheSave,
             },
-            removedSessionIds.length > 0 ? { changedSessionIds: [], removedSessionIds, ordinaryMembershipChanges } : undefined,
+            removedSessionIds.length > 0 || ordinaryMembershipChanges.length > 0
+                ? { changedSessionIds: [], removedSessionIds, ordinaryMembershipChanges } : undefined,
         );
     });
 
@@ -1295,7 +1300,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             let mergedOrdinaryMembershipByServerId = state.ordinarySessionListMembershipByServerId;
             const ordinaryMembershipChanges: OrdinarySessionMembershipChange[] = [];
             let ordinaryMembershipDeltaComplete = true;
-            let deletedSessionIds: Record<string, string | true> = state.deletedSessionIds;
+            let deletedSessionIds = state.deletedSessionIds;
             let mergedArchivedMembershipByServerId = state.archivedSessionListMembershipByServerId;
             const inactiveOwnerServerIdsNeedingIndexRebuild = new Set<string>();
             let mergedRenderables: Record<string, SessionListRenderableSession> = activeRows;
@@ -1358,7 +1363,14 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 // Fresh data for the retired Home (for example a share granted again) lifts its retirement.
                 if (isSessionRetiredForServer(deletedSessionIds, incomingSession.id, ownerServerId)) {
                     if (deletedSessionIds === state.deletedSessionIds) deletedSessionIds = { ...deletedSessionIds };
-                    delete deletedSessionIds[incomingSession.id];
+                    const retirement = deletedSessionIds[incomingSession.id];
+                    const otherHomes = ownerServerId && typeof retirement !== 'string' && retirement !== true
+                        ? retirement.filter(home => !areServerProfileIdentifiersEquivalent(home, ownerServerId)) : [];
+                    if (otherHomes.length > 0) {
+                        deletedSessionIds[incomingSession.id] = otherHomes.length === 1 ? otherHomes[0] : otherHomes;
+                    } else {
+                        delete deletedSessionIds[incomingSession.id];
+                    }
                 }
                 const ownerRowsKey = resolveSessionListHomeKey(mergedRowsByServerId, ownerServerId);
                 const ownerRows = ownerRowsKey ? mergedRowsByServerId[ownerRowsKey] : {};
@@ -1370,7 +1382,10 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     && orderedSession.meaningfulActivityAt == null
                     ? { ...previousRenderable, meaningfulActivityAt: undefined }
                     : previousRenderable;
-                const session = reconcileSessionLifecycleProjection(previousLifecycle, orderedSession);
+                const lifecycleSession = reconcileSessionLifecycleProjection(previousLifecycle, orderedSession);
+                const viewer = reconcileSessionViewerRequestCounts(previousRenderable?.viewer,
+                    reconcileSessionViewerRequestCounts(previousSession?.viewer, lifecycleSession.viewer));
+                const session = viewer === lifecycleSession.viewer ? lifecycleSession : { ...lifecycleSession, viewer };
                 // Use centralized resolver for consistent state management
                 const presence = session.presence;
 
@@ -1643,21 +1658,20 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     () => ({ renderables: Object.keys(mergedRenderables).length }),
                     () => {
                         didReachablePeerReevaluation = true;
-                        const previousReachableRenderables = activeRows;
                         const nextReachableRenderables = applyReachableTargetsToSessionListRenderables({
                             sessions: mergedRenderables,
                             sessionRecords: mergedSessions,
+                            changedSessionIds: new Set([...hydratedSessionIds, ...changedRenderableSessionIds]),
                             machineRecords: state.machines,
                             getProjectForSession: state.getProjectForSession,
                         });
 
-                        for (const sessionId of new Set([
-                            ...Object.keys(previousReachableRenderables),
-                            ...Object.keys(nextReachableRenderables),
-                        ])) {
-                            const previousRenderable = previousReachableRenderables[sessionId];
+                        if (nextReachableRenderables === mergedRenderables) return;
+
+                        for (const sessionId in nextReachableRenderables) {
                             const nextRenderable = nextReachableRenderables[sessionId];
-                            if (!nextRenderable) continue;
+                            if (!nextRenderable || nextRenderable === mergedRenderables[sessionId]) continue;
+                            const previousRenderable = activeRows[sessionId];
                             const renderableChangeImpact = resolveSessionListRenderableChangeImpact(previousRenderable, nextRenderable, {
                                 sessionListIndexSettings,
                             });
@@ -1692,14 +1706,8 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                             ) {
                                 needsProjectManagerUpdate = true;
                             }
-
-                            if (needsSessionListIndexRebuild && needsProjectManagerUpdate) {
-                                break;
-                            }
                         }
-                        if (nextReachableRenderables !== mergedRenderables) {
-                            mergedRenderables = nextReachableRenderables;
-                        }
+                        mergedRenderables = nextReachableRenderables;
                     },
                 );
             }
@@ -2100,39 +2108,64 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         : candidateArchivedMembership;
                 }
 
-                const previousOrdinaryMembershipSet = new Set(previousOrdinaryMembership);
-                const nextOrdinaryMembershipSet = new Set(nextOrdinaryMembership);
-                const addedOrdinarySessionIds = nextOrdinaryMembership.filter(
-                    (sessionId) => !previousOrdinaryMembershipSet.has(sessionId),
-                );
-                const removedOrdinarySessionIds = previousOrdinaryMembership.filter(
-                    (sessionId) => !nextOrdinaryMembershipSet.has(sessionId),
-                );
-                const publishedChangedSessionIds = [...new Set([
-                    ...changedSessionIds,
-                    ...addedOrdinarySessionIds,
-                ])];
+                const membershipUnchanged = nextOrdinaryMembership === previousOrdinaryMembership;
+                let previousOrdinaryMembershipSet: Set<string> | null = null;
+                let nextOrdinaryMembershipSet: Set<string> | null = null;
+                let addedOrdinarySessionIds: string[];
+                let removedOrdinarySessionIds: string[];
+                let publishedChangedSessionIds: string[];
+                if (membershipUnchanged) {
+                    addedOrdinarySessionIds = [];
+                    removedOrdinarySessionIds = [];
+                    publishedChangedSessionIds = changedSessionIds.length > 1
+                        ? [...new Set(changedSessionIds)]
+                        : changedSessionIds;
+                } else {
+                    previousOrdinaryMembershipSet = new Set(previousOrdinaryMembership);
+                    nextOrdinaryMembershipSet = new Set(nextOrdinaryMembership);
+                    addedOrdinarySessionIds = nextOrdinaryMembership.filter(
+                        (sessionId) => !previousOrdinaryMembershipSet!.has(sessionId),
+                    );
+                    removedOrdinarySessionIds = previousOrdinaryMembership.filter(
+                        (sessionId) => !nextOrdinaryMembershipSet!.has(sessionId),
+                    );
+                    publishedChangedSessionIds = [...new Set([
+                        ...changedSessionIds,
+                        ...addedOrdinarySessionIds,
+                    ])];
+                }
                 const settings = resolveSessionListIndexRebuildSettings(state.settings);
                 let listViewFieldChangeCount = addedOrdinarySessionIds.length + removedOrdinarySessionIds.length;
                 let didAnyImmediateWarmCacheRelevantRenderableChange = addedOrdinarySessionIds.length > 0
                     || removedOrdinarySessionIds.length > 0;
                 let didAnyDeferredWarmCacheRelevantRenderableChange = false;
-                let needsOrdinaryIndexRebuild = nextOrdinaryMembership !== previousOrdinaryMembership
+                let needsOrdinaryIndexRebuild = !membershipUnchanged
                     || (previousIndex != null && previousIndexKey !== serverId);
-                for (const { previous, next } of changedRows) {
-                    if (!previousOrdinaryMembershipSet.has(next.id) && !nextOrdinaryMembershipSet.has(next.id)) continue;
-                    const impact = resolveSessionListRenderableChangeImpact(previous, next, {
-                        sessionListIndexSettings: settings,
-                    });
-                    if (impact.needsSessionListIndexRebuild) {
-                        needsOrdinaryIndexRebuild = true;
-                        listViewFieldChangeCount += 1;
-                    }
-                    if (impact.didWarmCacheRelevantRenderableChange) {
-                        if (!impact.needsSessionListIndexRebuild && impact.isWarmCacheProgressOnlyChange) {
-                            didAnyDeferredWarmCacheRelevantRenderableChange = true;
-                        } else {
-                            didAnyImmediateWarmCacheRelevantRenderableChange = true;
+                if (changedRows.length > 0) {
+                    const unchangedMembershipSet = membershipUnchanged && changedRows.length > 2
+                        ? new Set(nextOrdinaryMembership)
+                        : null;
+                    for (const { previous, next } of changedRows) {
+                        if (membershipUnchanged) {
+                            if (unchangedMembershipSet
+                                ? !unchangedMembershipSet.has(next.id)
+                                : !nextOrdinaryMembership.includes(next.id)) continue;
+                        } else if (!previousOrdinaryMembershipSet!.has(next.id) && !nextOrdinaryMembershipSet!.has(next.id)) {
+                            continue;
+                        }
+                        const impact = resolveSessionListRenderableChangeImpact(previous, next, {
+                            sessionListIndexSettings: settings,
+                        });
+                        if (impact.needsSessionListIndexRebuild) {
+                            needsOrdinaryIndexRebuild = true;
+                            listViewFieldChangeCount += 1;
+                        }
+                        if (impact.didWarmCacheRelevantRenderableChange) {
+                            if (!impact.needsSessionListIndexRebuild && impact.isWarmCacheProgressOnlyChange) {
+                                didAnyDeferredWarmCacheRelevantRenderableChange = true;
+                            } else {
+                                didAnyImmediateWarmCacheRelevantRenderableChange = true;
+                            }
                         }
                     }
                 }
@@ -2154,7 +2187,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 const didMembershipChange = nextOrdinaryMembership !== previousOrdinaryMembership
                     || nextArchivedMembership !== previousArchivedMembership;
                 if (nextRows === previousRows && !didMembershipChange && !needsOrdinaryIndexRebuild && !hasScopeAliases) {
-                    syncPerformanceTelemetry.count(eventName, {
+                    syncPerformanceTelemetry.countLazy(eventName, () => ({
                         incoming: sessions.length,
                         previous: Object.keys(previousRows).length,
                         changed: 0,
@@ -2167,7 +2200,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         staleMetadataPreserved: staleMetadataPreservedCount,
                         stalePendingFlagsPreserved: stalePendingFlagsPreservedCount,
                         warmCacheRelevant: 0,
-                    });
+                    }));
                     return state;
                 }
 
@@ -2202,8 +2235,21 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                         buildOrdinaryIndex,
                     )
                     : previousIndex;
+                // Live updates carry no read state and rebuild the row from the full Session, so an
+                // accepted row hands its viewer facts to the full Session unless that one saw more.
+                let nextSessions = state.sessions;
+                for (const { next } of changedRows) {
+                    const session = state.sessions[next.id];
+                    if (!session || !next.viewer || next.seq < session.seq
+                        || !areServerProfileIdentifiersEquivalent(session.serverId, serverId)) continue;
+                    const viewer = retainDeep(session.viewer, reconcileSessionViewerRequestCounts(session.viewer, next.viewer));
+                    if (viewer === session.viewer) continue;
+                    if (nextSessions === state.sessions) nextSessions = { ...state.sessions };
+                    nextSessions[next.id] = { ...session, viewer };
+                }
                 const nextStateBase = {
                     ...state,
+                    sessions: nextSessions,
                     sessionListRowsByServerId: nextRowsByServerId,
                     ordinarySessionListMembershipByServerId: publishSessionListHomeValue(
                         state.ordinarySessionListMembershipByServerId, serverId,
@@ -2218,7 +2264,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     sessionListIndexByServerId: publishSessionListHomeValue(state.sessionListIndexByServerId, serverId, nextIndex),
                 };
 
-                syncPerformanceTelemetry.count(eventName, {
+                syncPerformanceTelemetry.countLazy(eventName, () => ({
                     incoming: sessions.length,
                     previous: Object.keys(previousRows).length,
                     changed: changedSessionIds.length,
@@ -2231,7 +2277,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                     staleMetadataPreserved: staleMetadataPreservedCount,
                     stalePendingFlagsPreserved: stalePendingFlagsPreservedCount,
                     warmCacheRelevant: (didAnyImmediateWarmCacheRelevantRenderableChange || didAnyDeferredWarmCacheRelevantRenderableChange) ? 1 : 0,
-                });
+                }));
 
                 const isActiveServer = Boolean(activeServerId) && serverId === activeServerId;
                 const shouldPublishDelta = publishedChangedSessionIds.length > 0
@@ -3274,6 +3320,16 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             // Fence every list read already in flight for this exact Home (or every
             // Home, when no Home was addressed) before its response can reinsert the row.
             recordSessionRetirement(sessionId, targetServerId);
+            const previousRetirement = state.deletedSessionIds[sessionId];
+            let retirement = previousRetirement;
+            if (!targetServerId) {
+                retirement = true;
+            } else if (!previousRetirement) {
+                retirement = targetServerId;
+            } else if (previousRetirement !== true && !isSessionRetiredForServer(state.deletedSessionIds, sessionId, targetServerId)) {
+                retirement = typeof previousRetirement === 'string'
+                    ? [previousRetirement, targetServerId] : [...previousRetirement, targetServerId];
+            }
             const retireActiveCarrier = shouldRetireSessionCarrierForServer(
                 state.sessions[sessionId]?.serverId,
                 targetServerId,
@@ -3412,20 +3468,9 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 ordinarySessionListMembershipByServerId: remainingOrdinaryMembershipByServerId,
                 archivedSessionListMembershipByServerId: remainingArchivedMembershipByServerId,
                 sessionListIndexByServerId: remainingIndexByServerId,
-                // The only durable record that this id is gone rather than merely uncached.
-                // Another Home's deletion cannot tombstone this bare id: its hydrated
-                // carrier remains authoritative even when that carrier's list row is evicted.
-                // The value is the Home this retirement addressed, so a same-id carrier on
-                // another Home is not read as deleted; `true` means no Home was addressed
-                // and every Home's row went, which is what the loops above just did.
-                ...(retireActiveCarrier
-                    ? {
-                        deletedSessionIds: {
-                            ...state.deletedSessionIds,
-                            [sessionId]: targetServerId ?? (true as const),
-                        },
-                    }
-                    : {}),
+                deletedSessionIds: retirement !== previousRetirement
+                    ? { ...state.deletedSessionIds, [sessionId]: retirement }
+                    : state.deletedSessionIds,
                 sessionMessages: remainingSessionMessages,
                 ...(remainingSessionPending !== state.sessionPending ? { sessionPending: remainingSessionPending } : {}),
                 sessionUserMessageHistory: retireActiveCarrier

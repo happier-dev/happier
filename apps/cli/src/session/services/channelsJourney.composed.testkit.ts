@@ -1,4 +1,4 @@
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
 import { expect, vi } from 'vitest';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
@@ -24,6 +24,7 @@ import { createPluginSessionsInventory, type PluginSessionsInventoryParams } fro
 import { projectExternalShareableTranscriptPage } from './transcript/projectExternalShareableTranscriptPage';
 import { selectPendingProviderInvocation } from '../../../../server/sources/app/session/pending/selectPendingProviderInvocation';
 import { createChannelsJourneyFixture } from '../../../../../packages/plugins/channels/src/testkit/channelsJourney';
+import { channelsTargetedContributionServices } from '../../../../../packages/plugins/channels/src/testkit/operationOnlyTargetedContributionsFixture';
 import { createCurrentConversationConnectionFixture } from '../../../../../packages/plugins/channels/src/testkit/currentConnectionFixture';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_DELIVERIES_COLLECTION } from '../../../../../packages/plugins/channels/src/collections';
 import { CHANNELS_PROVIDER_POINT_REF, PLUGIN_MANIFEST } from '../../../../../packages/plugins/channels/src/manifest';
@@ -58,6 +59,7 @@ function record(value: unknown): Record<string, unknown> {
 }
 
 export async function createCliChannelsJourney(input: {
+  beforeSessionDetailResponse?: (signal: AxiosRequestConfig['signal']) => Promise<void>;
   machineId?: string;
   sessionId?: string;
   loseAdmissionResponseFor?: string;
@@ -177,7 +179,7 @@ export async function createCliChannelsJourney(input: {
   // HTTP and authenticated machine transport are genuine process boundaries.
   // The Session handle, Action adapter/executor, admission envelope and
   // transcript producer beneath these boundaries are the production owners.
-  const http = vi.spyOn(axios, 'get').mockImplementation(async url => {
+  const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
     if (String(url).endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
     const messages = new URL(String(url));
     const messageSessionId = decodeURIComponent(messages.pathname.split('/')[3] ?? '');
@@ -197,7 +199,10 @@ export async function createCliChannelsJourney(input: {
           .map(({ sidechainId: _sidechainId, ...row }) => ({ ...row, updatedAt: row.createdAt })) } }) };
     }
     const id = [...sessions.keys()].find(candidate => String(url).includes(`/v2/sessions/${candidate}`));
-    if (id) return { status: 200, data: { session: sessions.get(id) } };
+    if (id) {
+      await input.beforeSessionDetailResponse?.(config?.signal);
+      return { status: 200, data: { session: sessions.get(id) } };
+    }
     if (String(url).includes('/v1/access-keys/')) return { status: 200, data: { accessKey: 'existing' } };
     throw new Error(`Unexpected HTTP read ${String(url)}`);
   });
@@ -320,7 +325,7 @@ export async function createCliChannelsJourney(input: {
   const inventory = createPluginSessionsInventory({ credentials: { token: 'journey-token', encryption: null }, signal: new AbortController().signal,
     currentSessionId: null, sessionScopes: [{ access: ['read', 'write'] }], isCurrent: isCoreCurrent,
     readStoragePolicy: async () => 'optional', readAccountEncryptionCurrentness: async () => currentness,
-    fetchById: async ({ sessionId }) => sessions.get(sessionId) ?? null,
+    ...(input.beforeSessionDetailResponse ? {} : { fetchById: async ({ sessionId }) => sessions.get(sessionId) ?? null }),
     external: { capabilities: unavailable, list: unavailable, closeList: unavailable, attach: unavailable,
       readTranscript: unavailable, followTranscript: unavailable, takeover: unavailable },
     createHandleCapabilities: () => ({ listSystemRecords: unavailable, upsertSystemRecord: unavailable,
@@ -518,6 +523,9 @@ export async function createCliChannelsJourney(input: {
     return { ...context, ...reference };
   }
   return { ...core, pending, delivered, admissions, sessions, inventory, creations, spawnRequests, transcriptPages, diagnostics, answer, answerQueuedInputs, validateWrites, rpcRequests, readReceivingActionContext,
+    pollWithSignal: (signal: AbortSignal) => core.kit.invokeAction('journey/poll', {}, {
+      surface: 'plugin', signal, services: channelsTargetedContributionServices(core.kit, [definition.manifest]),
+    }),
     async dispose() { await core.dispose(); await provider.dispose(); http.mockRestore(); writes.mockRestore(); rpcBoundary.mockRestore();
       exactMachineRpcBoundary.mockRestore(); machineRpcBoundary.mockRestore();
       activeCore = undefined;

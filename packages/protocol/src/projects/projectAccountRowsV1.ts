@@ -99,12 +99,16 @@ export const ProjectRequestRowsV1Schema = lazyDefinition(() => z.strictObject({
         }) }))),
 }));
 export type ProjectRequestRowsV1 = z.infer<typeof ProjectRequestRowsV1Schema>;
+/** Named, because every sealed start holds one: written out each time, the declarations grow past what the compiler can write. */
+export interface StartProjectV1 {
+    rows: ProjectRequestRowsV1;
+    secrets?: Record<string, string> | undefined;
+}
 /** The one Project a Session on another person's computer works in, as its person has it, with the values of the secrets it names by variable. */
-export const StartProjectV1Schema = lazyDefinition(() => z.strictObject({
+export const StartProjectV1Schema: z.ZodMiniType<StartProjectV1> = lazyDefinition(() => z.strictObject({
     rows: ProjectRequestRowsV1Schema,
     secrets: z.optional(z.record(z.string().check(z.minLength(1)), z.string())),
 }));
-export type StartProjectV1 = z.infer<typeof StartProjectV1Schema>;
 export const ProjectAccountRowPayloadV1Schema = lazyDefinition(() => z.union([
     z.strictObject({ key: ProjectAccountWorkspaceRefKeyV1Schema, value: ProjectAccountWorkspaceRefV1Schema })
         .check(z.refine(payload => payload.key.id === payload.value.id && payload.key.serverId === payload.value.serverId, 'Workspace row identity mismatch')),

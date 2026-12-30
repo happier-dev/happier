@@ -1,5 +1,5 @@
 import { cloudCrawlHeaders, listCloudHistory, readCloudCrawlHeader, readCloudCrawlPageRows, readMachineDeployCrawlHeader, type CloudHistoryReader, type DeployCrawlHeader } from './crawlRepository.js';
-import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { isPluginError, PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { growthGscDimensionRowPrefix, growthGscWindowEndingAt, growthPlacementHasCloudHistory, type GrowthGscWindow } from '@happier-dev/plugin-sdk/protocol';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
@@ -8,7 +8,7 @@ import { CRITICAL_NOTIFICATION } from './history.js';
 import { GSC_API_ORIGIN, GSC_INSPECT_ORIGIN, GSC_PURPOSE, gscAccountRef } from './gscContract.js';
 import { collectPages, GSC_DAILY_SQL, GSC_DEPLOYS_SQL, GSC_DIMENSION_SQL, GSC_LATEST_FINAL_SQL, GSC_UNOBSERVED_SQL, openSeoDatabase, readJsonPage } from './database.js';
 import { keywordCannibalization, trackedKeywords } from './keywords.js';
-import { gscStorageProperty, readCloudSearchHistory, readCloudGscJointEvidence, readNativeGscPageWindow, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
+import { gscStorageProperty, readCloudSearchHistory, readCloudGscJointEvidence, readMachineBingDays, readNativeGscPageWindow, readNativeGscSyncState, readTransferredGscCutoff, readTransferredSearchDimensions, replaceSearchWindow, storeSearchRows } from './searchPerformance.js';
 import { noindex } from './robots.js';
 import { httpUrl, readHistoryPlacement, readSite, sites, text, writeSiteHistory, type Site } from './sites.js';
 import { SEO_ACTION_IDS, SEO_PLUGIN_ID } from './seoActionIds.js';
@@ -311,9 +311,7 @@ export function fetchHostedGscSync(input: {
     coveredDeployPageStarts?: readonly string[]; includeQueryPages?: boolean; http: Parameters<typeof createSearchClient>[2]; signal: AbortSignal;
 }): Promise<HostedGscSyncSnapshot> {
     const { latestFinalDate, gscProperty, accessToken, http, signal, deployDays, coveredDeployPageStarts, includeQueryPages } = input;
-    if (!gscProperty.trim() || (latestFinalDate !== undefined
-        && (!/^\d{4}-\d{2}-\d{2}$/.test(latestFinalDate) || !Number.isFinite(Date.parse(latestFinalDate))
-            || date(Date.parse(latestFinalDate)) !== latestFinalDate))) {
+    if (!gscProperty.trim() || (latestFinalDate !== undefined && !isSearchAnalyticsDate(latestFinalDate))) {
         throw new PluginError({ code: 'invalid_input' });
     }
     return fetchSearchRows(createSearchClient(gscProperty, { authorization: `Bearer ${accessToken}` }, http, signal),
@@ -322,9 +320,8 @@ export function fetchHostedGscSync(input: {
 
 export async function syncSearch(input: ReturnType<typeof gscSyncInput.parse>, context: PluginInvocationContext, publish: (siteId: string) => void): Promise<JsonValue> {
     const { value: site } = await readSite(input.siteId, context, true);
-    const { placement } = await readHistoryPlacement(site.id, context);
+    const { placement } = await readHistoryPlacement(site.id, context, 'machineWrite');
     if (placement?.placement.kind === 'cloud') return { skipped: 'cloud_placement' as const };
-    if (placement?.placement.kind === 'moving') return { skipped: 'placement_moving' as const };
     const db = await openSeoDatabase(context);
     const { signal } = context;
     const property = site.gscProperty ?? '';
@@ -369,11 +366,16 @@ function deployDay(deploy: Pick<DeployRow, 'deploymentObservedAt' | 'startedAt'>
     return californiaDate(deploy.deploymentObservedAt ?? deploy.startedAt);
 }
 
+function deployWindows(day: string) {
+    return {
+        before: { startDate: offset(day, -7), endDate: offset(day, -1) },
+        after: { startDate: day, endDate: offset(day, 6) },
+    };
+}
+
 function finalizedDeployWindows(day: string, latest: string | null) {
-    const after = { startDate: day, endDate: offset(day, 6) };
-    return latest && after.endDate <= latest
-        ? { before: { startDate: offset(day, -7), endDate: offset(day, -1) }, after }
-        : null;
+    const windows = deployWindows(day);
+    return latest && windows.after.endDate <= latest ? windows : null;
 }
 
 function deployPageWindows(deployDays: readonly string[], latest: string | null) {
@@ -405,7 +407,63 @@ type DeployComparison = { status: 'awaiting_final_data'; changes: [] }
     | { status: 'comparable'; before: Window; after: Window; incomplete: boolean; changes: DeployChange[] };
 
 export type SeoReport = Awaited<ReturnType<typeof projectSearchReport>>;
-export type SeoDeployComparisonReport = { deployComparison: DeployComparison };
+type BingDay = Pick<DailyRow, 'date' | 'clicks' | 'impressions'>;
+type BingTotals = Window & Pick<BingDay, 'clicks' | 'impressions'>;
+type BingDeployComparison = { status: 'awaiting_final_data' | 'insufficient_data' }
+    | { status: 'unavailable'; code: string }
+    | { status: 'comparable'; before: BingTotals; after: BingTotals };
+type BingComparisonReader = (startDate: string) => Promise<readonly BingDay[]>;
+
+export type SeoDeployComparisonReport = {
+    deployComparison: DeployComparison;
+    gscComparisonError?: string;
+    bingDeployComparison?: BingDeployComparison;
+};
+
+export async function compareBingDeploy(deploy: Parameters<typeof deployDay>[0], read: BingComparisonReader,
+    signal: AbortSignal): Promise<BingDeployComparison> {
+    const windows = deployWindows(deployDay(deploy));
+    try {
+        const daily = await read(windows.before.startDate);
+        if ((daily.at(-1)?.date ?? '') < windows.after.endDate) return { status: 'awaiting_final_data' };
+        const byDay = new Map(daily.map(row => [row.date, row]));
+        const total = (period: Window) => {
+            const result = { ...period, clicks: 0, impressions: 0 };
+            for (let date = period.startDate; date <= period.endDate; date = offset(date, 1)) {
+                const row = byDay.get(date);
+                if (!row) return null;
+                result.clicks += row.clicks;
+                result.impressions += row.impressions;
+            }
+            return result;
+        };
+        const before = total(windows.before);
+        const after = total(windows.after);
+        return before && after ? { status: 'comparable', before, after } : { status: 'insufficient_data' };
+    } catch (error) {
+        signal.throwIfAborted();
+        if (!isPluginError(error)) throw error;
+        return { status: 'unavailable', code: error.code };
+    }
+}
+
+async function projectSearchImpact(deploy: DeployRow | undefined, latest: string | null,
+    search: Parameters<typeof projectDeployComparison>[2], sources: { readBing?: BingComparisonReader; hasGoogle: boolean },
+    signal: AbortSignal): Promise<SeoDeployComparisonReport> {
+    if (!deploy) throw new PluginError({ code: 'gsc_deploy_not_found' });
+    if (!sources.readBing) return { deployComparison: await projectDeployComparison(deploy, latest, search) };
+    const pending: DeployComparison = { status: 'awaiting_final_data', changes: [] };
+    const google = sources.hasGoogle
+        ? projectDeployComparison(deploy, latest, search).then(deployComparison => ({ deployComparison })).catch(error => {
+            signal.throwIfAborted();
+            if (!isPluginError(error)) throw error;
+            return { deployComparison: pending, gscComparisonError: error.code };
+        })
+        : { deployComparison: pending };
+    const [result, bingDeployComparison] = await Promise.all([google, compareBingDeploy(deploy, sources.readBing, signal)]);
+    return { ...result, bingDeployComparison };
+}
+
 export type SeoCountryChoices = { countries: string[] };
 
 async function getLatestFinalDate(db: DaemonDatabase, siteId: string, property: string, signal: AbortSignal) {
@@ -535,11 +593,16 @@ export async function auditSearch(input: ReturnType<typeof gscAuditInput.parse>,
     const { windowStart } = growthGscWindowEndingAt(endDate);
     const rows = await search(['query', 'page'], { startDate: windowStart, endDate });
     const tracked = site.keywordAttachments?.length ? await trackedKeywords(site.id, context) : new Set<string>();
-    await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
-        const scope = { siteId: site.id, source: 'gsc' as const, property };
-        await replaceSearchWindow(tx, scope, ['query_page'], windowStart, endDate, signal);
-        await storeSearchRows(tx, scope, [], queryPageDimensions(rows, windowStart, endDate), signal);
-    }, { signal }));
+    // Export drains admitted history work before reading a page. An audit whose
+    // fetch finds a move already in progress returns fresh findings without caching them.
+    const { placement } = await readHistoryPlacement(site.id, context, 'transfer');
+    if (!placement || placement.placement.kind === 'machine') {
+        await writeSiteHistory(site.id, context, () => db.transaction(async tx => {
+            const scope = { siteId: site.id, source: 'gsc' as const, property };
+            await replaceSearchWindow(tx, scope, ['query_page'], windowStart, endDate, signal);
+            await storeSearchRows(tx, scope, [], queryPageDimensions(rows, windowStart, endDate), signal);
+        }, { signal }));
+    }
     return keywordCannibalization(rows.map(({ keys: [keyword, url], impressions }) => ({ keyword, url, impressions })), tracked);
 }
 
@@ -576,8 +639,13 @@ export async function readCloudCannibalization(site: Site, service: CloudHistory
     return retainedKeywordFindings(site, rows, context);
 }
 
+export function isSearchAnalyticsDate(value: string): boolean {
+    const timestamp = Date.parse(value);
+    return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(timestamp) && date(timestamp) === value;
+}
+
 function searchDate(value: string | undefined) {
-    if (value !== undefined && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || date(Date.parse(value)) !== value)) {
+    if (value !== undefined && !isSearchAnalyticsDate(value)) {
         throw new PluginError({ code: 'gsc_invalid_date' });
     }
     return value ?? null;
@@ -589,7 +657,6 @@ export async function reportPlacedSearch(input: ReturnType<typeof gscReportInput
     if (!row) throw new PluginError({ code: 'seo_site_not_found' });
     const { placement } = await readHistoryPlacement(input.siteId, context);
     if (growthPlacementHasCloudHistory(placement)) return reportCloudSearch(input, context, row.value);
-    if (placement?.placement.kind === 'moving') throw new PluginError({ code: 'placement_conflict' });
     return context.services.actions.execute({ pluginId: SEO_PLUGIN_ID, localId: SEO_ACTION_IDS.gscReportLocal }, input,
         { signal: context.signal, machineId: placement?.placement.kind === 'machine'
             ? placement.placement.machineId : row.value.homeMachineId }) as Promise<JsonValue>;
@@ -672,14 +739,16 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
         const history = await readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily');
         return reportCountryChoices(history.daily.at(-1)?.date ?? null, search);
     }
+    const sources = { hasGoogle: !!site.gscProperty,
+        readBing: site.bingProperty ? async () => (await readCloudSearchHistory(service, site, 'bing', context.signal, 'daily')).daily : undefined };
     if (input.comparisonOnly) {
         const [history, selected] = await Promise.all([
-            readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily'),
+            sources.hasGoogle || !sources.readBing ? readCloudSearchHistory(service, site, 'gsc', context.signal, 'daily') : undefined,
             input.compareDeployCrawlId === undefined ? undefined
                 : readCloudCrawlHeader(service, site.id, input.compareDeployCrawlId, context.signal),
         ]);
         const deploy = selected?.row.deployment_id ? projectDeployHeader(selected.row) : undefined;
-        return { deployComparison: await projectDeployComparison(deploy, history.daily.at(-1)?.date ?? null, search) };
+        return projectSearchImpact(deploy, history?.daily.at(-1)?.date ?? null, search, sources, context.signal);
     }
     const [history, crawlHeaders] = await Promise.all([
         readCloudSearchHistory(service, site, 'gsc', context.signal),
@@ -710,7 +779,7 @@ async function reportCloudSearch(input: ReturnType<typeof gscReportInput.parse>,
     const pages = projectDimension('page');
     const { unobserved, deploys } = projectCloudSearchCrawls(pages, crawls, latestPages);
     return projectSearchReport(input, { daily, queries: projectDimension('query'), pages,
-        unobserved, deploys, latestFinalDate }, search);
+        unobserved, deploys, latestFinalDate }, search, sources, context.signal);
 }
 
 export async function reportSearch(input: ReturnType<typeof gscReportInput.parse>, context: PluginInvocationContext, db: DaemonDatabase, site: Site): Promise<SeoReport | SeoDeployComparisonReport | SeoCountryChoices> {
@@ -727,11 +796,13 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
     const property = await gscStorageProperty(db, site.id, site.gscProperty ?? '', signal);
     const latestFinalDate = await getLatestFinalDate(db, site.id, property, signal);
     if (input.countriesOnly) return reportCountryChoices(latestFinalDate, search);
+    const sources = { hasGoogle: !!site.gscProperty,
+        readBing: site.bingProperty ? (startDate: string) => readMachineBingDays(db, site, signal, startDate) : undefined };
     if (input.comparisonOnly) {
         const row = input.compareDeployCrawlId === undefined ? undefined
             : await readMachineDeployCrawlHeader(db, site.id, input.compareDeployCrawlId, signal);
         const deploy = row ? projectDeployHeader(row) : undefined;
-        return { deployComparison: await projectDeployComparison(deploy, latestFinalDate, search) };
+        return projectSearchImpact(deploy, latestFinalDate, search, sources, signal);
     }
     const readDeploys = () => collectPages<DeployRow>(last => readJsonPage(db, GSC_DEPLOYS_SQL,
         [site.id, last?.crawlId ?? null, last?.startedAt ?? null, last?.crawlId ?? null], 'started_at, id', signal));
@@ -751,14 +822,14 @@ export async function reportSearch(input: ReturnType<typeof gscReportInput.parse
             GSC_UNOBSERVED_SQL, [site.id, property, window?.windowStart ?? null, window?.windowEnd ?? null, last?.url ?? ''], 'url', signal)),
         readDeploys(),
     ]);
-    return projectSearchReport(input, { daily, queries, pages, unobserved, deploys, latestFinalDate }, search);
+    return projectSearchReport(input, { daily, queries, pages, unobserved, deploys, latestFinalDate }, search, sources, signal);
 }
 
 async function projectSearchReport(input: ReturnType<typeof gscReportInput.parse>, data: Readonly<{
     daily: DailyRow[]; queries: DimensionRow[]; pages: DimensionRow[];
     unobserved: { url: string; robotsMeta: string | null; impressions: number | null }[];
     deploys: DeployRow[]; latestFinalDate: string | null;
-}>, search: (groupBy: Dimension[], window: Window) => Promise<SearchRow[]>) {
+}>, search: Parameters<typeof projectDeployComparison>[2], sources: Parameters<typeof projectSearchImpact>[3], signal: AbortSignal) {
     const { daily, queries, pages, unobserved, deploys, latestFinalDate } = data;
     daily.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
     queries.sort((a, b) => b.impressions - a.impressions);
@@ -779,14 +850,14 @@ async function projectSearchReport(input: ReturnType<typeof gscReportInput.parse
         notInTopRows: indexable.filter(row => row.impressions === null).map(row => row.url),
         zeroImpressionsCoverage: 'reported_top_rows' as const,
     };
-    const deployComparison = input.compareDeployCrawlId
-        ? await projectDeployComparison(deploys.find(row => row.crawlId === input.compareDeployCrawlId), latestFinalDate, search)
-        : null;
+    const impact = input.compareDeployCrawlId
+        ? await projectSearchImpact(deploys.find(row => row.crawlId === input.compareDeployCrawlId), latestFinalDate, search, sources, signal)
+        : { deployComparison: null };
     const impressionsByDate = new Map(daily.map(row => [row.date, row.impressions]));
     return { daily: daily.filter(({ date }) => (!input.startDate || date >= input.startDate) && (!input.endDate || date <= input.endDate)),
         latestFinalDate, queries, pages,
         deploys: deploys.map(deploy => ({ ...deploy, impressionsChange: deployImpressions(deploy, impressionsByDate, daily[0]?.date, latestFinalDate) })),
-        opportunities, deployComparison };
+        opportunities, ...impact };
 }
 
 async function projectDeployComparison(deploy: DeployRow | undefined, latestFinalDate: string | null,

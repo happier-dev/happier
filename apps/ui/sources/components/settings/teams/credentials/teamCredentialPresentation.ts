@@ -32,6 +32,8 @@ import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountD
 import type { TeamCredentialResourceState } from './readinessPresentation';
 import { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
 export { deliveryModeLabel } from '@/sync/domains/teams/teamCredentialDeliveryPresentation';
+import { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
+export { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { teamCredentialConnectionChangedMessage, teamCredentialConnectionOffMessage, teamCredentialReconnectPresentation } from './sourceHealthPresentation';
 import { isTeamCredentialSourceUnobserved } from '@/sync/domains/teams/teamCredentialResourceStatus';
 import type { TeamCredentialShareState } from '@/sync/domains/teams/teamCredentialShareContract';
@@ -108,12 +110,6 @@ export function sourceKindLabel(source: TeamCredentialSourceBindingV1 | TeamCred
         case 'provider':
             return t('teams.credentials.source.providerConnection');
     }
-}
-
-/** Who shared a credential, where the Home disclosed it. */
-export function resourceSharerLabel(resource: Readonly<{ sourceOwnerDisplayName: string | null }>): string | null {
-    const name = resource.sourceOwnerDisplayName?.trim();
-    return name ? t('session.sharing.sharedBy', { name }) : null;
 }
 
 /** A row whose name this Account can't open: the service it is for, when known, helps to tell it from the next one. */
@@ -523,6 +519,8 @@ export function credentialFailureMessage(
             return failure.details && typeof failure.details === 'object'
                 && 'message' in failure.details && typeof failure.details.message === 'string'
                 ? failure.details.message : t('common.unavailable');
+        case 'encryption_unavailable':
+            return t('connectedServices.errors.catalogEncryptionUnavailable');
         case 'share_requires_account_key':
             return t('teams.credentials.share.keyBody');
         case 'share_record_unavailable':
@@ -542,6 +540,8 @@ export function credentialFailureMessage(
         case 'broker_unavailable':
             if (brokerPlacement === null) return `${t('teams.credentials.detail.brokerLabel')}: ${t('teams.credentials.detail.brokerNotChosen')}`;
             return t('teams.credentials.errors.brokerUnavailable');
+        case 'broker_signer_unavailable':
+            return t('deploymentRecovery.remedy.broker_signer_unavailable');
         case 'source_owner_required':
             return t('teams.credentials.errors.sourceOwnerRequired');
         case 'resource_corrupt':

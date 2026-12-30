@@ -71,7 +71,7 @@ function harness(createReplyLost = false, observedRuntime: 'qemu' | 'gvisor' | '
 }
 
 // Native process boundary only: checkpoint state, lost replies and exact deletion.
-function preparationHarness(options: { lostCheckpointReply?: boolean; failedSetup?: boolean; foreignCheckpoint?: boolean; lostWarmReply?: boolean } = {}) {
+function preparationHarness(options: { lostCheckpointReply?: boolean; failedSetup?: boolean; beforeSetupFailure?: () => Promise<void>; foreignCheckpoint?: boolean; lostWarmReply?: boolean } = {}) {
     const h = harness();
     const requests: PluginExecSpawnRequest[] = [];
     const builder = 'happier-prepared-build-one';
@@ -120,8 +120,11 @@ function preparationHarness(options: { lostCheckpointReply?: boolean; failedSetu
         if (args.includes('spaces') && args.includes('add')) return result({ id: 'local:happier-warm', provider: 'local' });
         if (args.includes('spaces') && args.includes('ls')) return result({ spaces: [...spaces].map(([id, image]) => ({ id, image, provider: 'local' })) });
         const response = await h.run(request);
-        return options.failedSetup && args.includes('shell') && args.at(-1)?.includes("'sh' '-s'")
-            ? { ...response, termination: { observed: { kind: 'exit', exitCode: 17 }, requestedBy: { kind: 'none' } } } : response;
+        if (options.failedSetup && args.includes('shell') && args.at(-1)?.includes("'sh' '-s'")) {
+            await options.beforeSetupFailure?.();
+            return { ...response, termination: { observed: { kind: 'exit', exitCode: 17 }, requestedBy: { kind: 'none' } } };
+        }
+        return response;
     };
     return { requests, run, copiedBytes: h.copiedBytes, state: () => ({ checkpoint: saved, builder: present }) };
 }
@@ -229,15 +232,26 @@ describe('credential-free native Cua preparation', () => {
         expect(native.requests.filter(request => request.args?.includes('checkpoint'))).toHaveLength(1);
         expect(native.requests.filter(request => request.args?.includes('create'))).toHaveLength(1);
     });
-    it('does not checkpoint failed setup and lets owned cleanup settle the builder', async () => {
-        const native = preparationHarness({ failedSetup: true });
+    it.each(['sandbox', 'space'] as const)('reports a stranded %s builder after setup fails and lets Retry clean up', async prefix => {
+        const setupStarted = Promise.withResolvers<void>();
+        const releaseSetup = Promise.withResolvers<void>();
+        const native = preparationHarness({ failedSetup: true, beforeSetupFailure: () => {
+            setupStarted.resolve();
+            return releaseSetup.promise;
+        } });
         const h = await activated(true, native.run);
-        await expect(h.action('sandbox-prepare-build')({ operationId: 'one', input: preparationInput('sandbox', launch, 'exit 17') }, h.context))
-            .rejects.toMatchObject({ code: 'cua_setup_failed' });
+        const inspect = () => h.action(`${prefix}-prepare-inspect`)({ operationId: 'one', launch }, h.context);
+        const build = h.action(`${prefix}-prepare-build`)({ operationId: 'one', input: preparationInput(prefix, launch, 'exit 17') }, h.context);
+        const failedBuild = expect(build).rejects.toMatchObject({ code: 'cua_setup_failed' });
+        await setupStarted.promise;
+        const running = await inspect().finally(() => releaseSetup.resolve());
+        await failedBuild;
         expect(native.requests.some(request => request.args?.includes('checkpoint'))).toBe(false);
-        const retained = await h.action('sandbox-prepare-inspect')({ operationId: 'one', launch }, h.context);
-        if (retained.kind !== 'unknown') throw new Error('Expected the original builder to be recoverable');
-        expect(await h.action('sandbox-prepare-destroy')({ nativeOperation: retained.nativeOperationRef }, h.context)).toEqual({ kind: 'confirmed' });
+        const retained = await inspect();
+        expect(retained).toMatchObject({ kind: 'failed', code: 'cua_cleanup_incomplete' });
+        if (retained.kind !== 'failed') throw new Error('Expected the original builder to be recoverable');
+        expect(running).toMatchObject({ kind: 'pending', nativeOperationRef: retained.nativeOperationRef });
+        expect(await h.action(`${prefix}-prepare-destroy`)({ nativeOperation: retained.nativeOperationRef }, h.context)).toEqual({ kind: 'confirmed' });
         expect(native.state()).toEqual({ checkpoint: false, builder: false });
     });
     it.each([['sandbox', 'qemu'], ['space', 'qemu'], ['space', 'runc']] as const)(
@@ -858,6 +872,17 @@ describe('consumed Cua local provisioner roles', () => {
             detachedDaemonStartArgv: ['true'] };
         await expect(h.action('sandbox-exec')({ resource: { ...resource, runtimeId: 'gvisor' }, argv: ['true'], processConfig }, h.context))
             .rejects.toMatchObject({ code: 'cua_guest_daemon_hold_unavailable' });
+    });
+    it.each(['sandbox', 'space'] as const)('distinguishes an unreadable %s catalog from an unavailable choice', async prefix => {
+        const native = harness();
+        let unreadable = true;
+        const h = await activated(true, request => unreadable && request.args?.includes('images')
+            ? Promise.resolve(result(null)) : native.run(request));
+        const acquire = (choice: typeof launch) => h.action(`${prefix}-acquire`)({ launch: choice, managedId }, h.context);
+        expect(await acquire(launch)).toEqual({ kind: 'rejected', code: 'provider_unavailable' });
+        unreadable = false;
+        expect(await acquire({ ...launch, imageId: 'ghcr.io/trycua/cloud:1' })).toEqual({ kind: 'rejected', code: 'invalid_request' });
+        expect(native.requests.some(request => request.args?.includes('create'))).toBe(false);
     });
     it('rejects unavailable native setup before acquisition without inventing a recovery resource', async () => {
         const h = await activated(false);

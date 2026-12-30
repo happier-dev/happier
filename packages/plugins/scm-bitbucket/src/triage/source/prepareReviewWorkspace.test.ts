@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { describe, expect, it, vi } from 'vitest';
 
+import { BITBUCKET_SCM_HOSTING_PROVIDER_ID } from '../../bitbucketContracts.js';
 import pullRequestSelf from '../fixtures/pullRequestSelf.json' with { type: 'json' };
 import { decodeBitbucketPullRequestRow } from '../entries.js';
 import { encodeBitbucketConfiguration } from '../instance.js';
@@ -301,6 +302,7 @@ describe('Bitbucket selected-PR review workspace preparation', () => {
       {
         cwd: '/selected/repository',
         displayName: 'fix/poller-deadline',
+        connectedAccount: { providerId: BITBUCKET_SCM_HOSTING_PROVIDER_ID, account: accountRef('account-1') },
         sourceTip: {
           repository: {
             kind: 'bitbucket',

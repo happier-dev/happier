@@ -153,7 +153,9 @@ function row<TId extends MachineTerminalActionId>(actionId: TId, title: string, 
         { path: 'rows', title: 'Rows', widget: 'text' as const },
         { path: 'launch', title: 'Launch intent', widget: 'json' as const },
         { path: 'sessionId', title: 'Owning Session ID', widget: 'text' as const },
-      ] : actionId === 'machines.terminal.list' ? [] : [{ path: 'terminalId', title: 'Terminal ID', widget: 'text' as const, required: true }]),
+      ] : actionId === 'machines.terminal.list' ? [
+        { path: 'machineShell', title: 'Include whether a shell can be opened', widget: 'boolean' as const },
+      ] : [{ path: 'terminalId', title: 'Terminal ID', widget: 'text' as const, required: true }]),
       ...(actionId === 'machines.terminal.read' ? [
         { path: 'byteOffset', title: 'Byte offset', widget: 'text' as const, required: true },
         { path: 'maxBytes', title: 'Maximum bytes', widget: 'text' as const },

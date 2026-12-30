@@ -9,7 +9,7 @@ import { createPluginCompatibilityProjectionV1 } from '@happier-dev/protocol/plu
 import { createMarketplaceNpmDiscoveryProjectionV1 } from '@happier-dev/protocol/marketplace/marketplaceIndexV1';
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } from '@happier-dev/protocol/marketplace/internal';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HAPPIER_COMMUNITY_SOURCE_ID, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1 } from '@happier-dev/protocol/registries';
@@ -59,17 +59,17 @@ describe('Account marketplace sources and exact install seam', () => {
   });
   afterEach(async () => { vi.unstubAllGlobals();vi.mocked(undici.fetch).mockReset(); resetActiveAccountSettingsSnapshotForTests();
     await Promise.all(homes.splice(0).map(removeTempDir)); });
-  it('keeps Community on the build Account Service and reports a disabled Index', async () => {
+  it('keeps Community on the build Account Service, shows it as empty where it is not offered and names an outage', async () => {
     accountSources([]);
     const activeHome = 'https://self-hosted.example.test';
     const catalogUrl = new URL('/v1/community-index/catalog.json',
       configuration.buildDefaultProfile.accountService?.url ?? HAPPIER_CLOUD_ORIGIN).href;
-    let enabled = true;
+    let refusal: number | null = null;
     vi.mocked(undici.fetch).mockImplementation(async url => {
       expect(String(url)).toBe(catalogUrl);
-      return enabled
+      return refusal === null
         ? new undici.Response(JSON.stringify({ v: 1, kind: 'happier-catalog', items: [] }))
-        : new undici.Response(null, { status: 404 });
+        : new undici.Response(null, { status: refusal });
     });
     await runWithServerHttpBaseUrl(activeHome, async () => {
       const read = () => createCliRegistryHostV1().execute('registries.items.list', {
@@ -78,11 +78,30 @@ describe('Account marketplace sources and exact install seam', () => {
       await expect(read()).resolves.toMatchObject({ pages: [{
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'ok' },
       }] });
-      enabled = false;
+      refusal = 404;
+      await expect(read()).resolves.toMatchObject({ pages: [{
+        sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'ok' }, items: [],
+      }] });
+      refusal = 503;
       await expect(read()).resolves.toMatchObject({ pages: [{
         sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'unreachable' },
       }] });
     });
+  });
+  it('reads the Community catalog of the alpha channel, though the alpha names no sign-in service', async () => {
+    accountSources([]);
+    vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', 'alpha');
+    try {
+      reloadConfiguration();
+      expect(configuration.buildDefaultProfile.accountService).toBeUndefined();
+      vi.mocked(undici.fetch).mockImplementation(async () => new undici.Response(null, { status: 503 }));
+      const sources = await runWithServerHttpBaseUrl('https://self-hosted.example.test', () => readCliRegistrySourcesV1());
+      expect(sources.find(({ id }) => id === HAPPIER_COMMUNITY_SOURCE_ID))
+        .toMatchObject({ url: 'https://api-alpha.happier.dev/v1/community-index/catalog.json' });
+    } finally {
+      vi.unstubAllEnvs();
+      reloadConfiguration();
+    }
   });
   it("lists this Home's own Community index beside the official one while the Home has it switched on", async () => {
     accountSources([]);
@@ -251,6 +270,26 @@ describe('Account marketplace sources and exact install seam', () => {
     expect(await resolveExactMarketplaceListingForInstall({ happyHomeDir: home, ...input }, service))
       .toMatchObject({ ok: false, code: 'install_unavailable' });
   });
+  it('distinguishes a limited npm search from no matching packages on a plugin ID lookup', async () => {
+    const target = { sourceId: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, pluginId: 'acme.community' };
+    accountSources([]);
+    for (const [status, message] of [
+      [200, /no exact marketplace package/i],
+      [429, /too many requests/i],
+    ] as const) {
+      const home = await createTempDir('happier-marketplace-npm-search-');
+      homes.push(home);
+      vi.mocked(undici.fetch).mockImplementation(async (request) => {
+        expect(String(request)).toContain('/-/v1/search');
+        return status === 200
+          ? new undici.Response(JSON.stringify({ total: 0, objects: [] }), { status })
+          : new undici.Response(null, { status });
+      });
+      expect(await resolveExactMarketplaceListingForInstall({ happyHomeDir: home, ...target }))
+        .toMatchObject({ ok: false, code: 'install_unavailable', message: expect.stringMatching(message) });
+    }
+  });
+
   it('keeps pinned npm versions out of latest cache reuse and refuses a removed packument version', async () => {
     const home = await createTempDir('happier-marketplace-account-npm-pin-u3-'); homes.push(home);
     accountSources([]);

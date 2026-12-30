@@ -46,9 +46,15 @@ export function useUnsavedDraftNavigationGuard(params: Readonly<{
     canLeaveHistoryWithoutDiscard?: () => boolean;
     /** A source-owning host can retire a pending decision without touching its replacement draft. */
     captureDecisionCurrentness?: () => () => boolean;
+    enabled?: boolean;
+    /** Settle pending editor work before asking about or continuing a departure. */
+    prepareGuard?: ActiveUnsavedChangesGuard['prepareGuard'];
+    /** Read pending editor state synchronously for browser unload. */
+    readDirtyOnUnload?: () => boolean;
     tag: string;
 }>): Readonly<{ requestLeave: () => void; requestLeaveAndWait: (isCurrent?: () => boolean) => Promise<boolean>; requestBack: () => void; allowSavedNavigation: () => void }> {
     const { isDirty, navigation, onDiscard, onLeave, onBack = onLeave, onSave, captureDecisionCurrentness, canLeaveHistoryWithoutDiscard, tag } = params;
+    const { prepareGuard } = params;
     const localDirtyRef = React.useRef(isDirty);
     localDirtyRef.current = isDirty;
     const isDirtyRef = params.isDirtyRef ?? localDirtyRef;
@@ -94,8 +100,9 @@ export function useUnsavedDraftNavigationGuard(params: Readonly<{
         continueOnSave: false,
         onHistoryLeave: onBack,
         canLeaveHistoryWithoutDiscard,
+        prepareGuard,
         tag,
-    }), [canLeaveHistoryWithoutDiscard, discard, isDirtyRef, onBack, onSave, requestDecision, tag]);
+    }), [canLeaveHistoryWithoutDiscard, discard, isDirtyRef, onBack, onSave, prepareGuard, requestDecision, tag]);
 
     useUnsavedChangesBeforeRemoveGuard({
         focused: params.focused,
@@ -108,6 +115,10 @@ export function useUnsavedDraftNavigationGuard(params: Readonly<{
         continueOnSave: false,
         onHistoryLeave: onBack,
         canLeaveHistoryWithoutDiscard,
+        enabled: params.enabled,
+        prepareGuard,
+        readDirtyOnUnload: params.readDirtyOnUnload,
+        interceptWhenClean: prepareGuard !== undefined,
         onContinue: continueNavigation,
         tag,
     });

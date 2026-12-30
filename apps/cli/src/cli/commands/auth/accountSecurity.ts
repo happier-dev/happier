@@ -18,6 +18,7 @@ import { assertCommandArguments, readFlagValue } from '@/cli/commands/shared/arg
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { AuthSecretsStdinError, expandAuthSecretsFromStdin } from './stdinSecrets';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export class AccountSecurityCommandError extends Error {
   constructor(
@@ -27,7 +28,7 @@ export class AccountSecurityCommandError extends Error {
     const messages: Readonly<Record<string, string>> = {
       unsupported: 'This Home does not support this operation. Update it and try again.',
       invalid_arguments: ACCOUNT_SECURITY_USAGE,
-      not_authenticated: 'Run happier auth login for the selected Home first.',
+      not_authenticated: `Run ${readCliToolName()} auth login for the selected Home first.`,
       present_user_required:
         'Use the selected Home’s stored interactive login to manage Account security. API tokens cannot change passwords or email.',
       cancelled: 'The Account security operation was cancelled before any change began.',

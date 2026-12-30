@@ -14,7 +14,11 @@ export function getModelOverrideForSpawn(session: Session, agentTargetKey: strin
     return choice?.modelSelection ? { modelSelection: choice.modelSelection } : null;
 }
 
-export function readSessionModelAuthoringChoice(session: Session, agentTargetKey: string): Readonly<{
+export function readSessionModelAuthoringChoice(
+    session: Session,
+    agentTargetKey: string,
+    includeRecordedAutomatic = false,
+): Readonly<{
     modelSelection: SessionModelSelection | null;
     updatedAt: number;
 }> | undefined {
@@ -33,7 +37,13 @@ export function readSessionModelAuthoringChoice(session: Session, agentTargetKey
     if (metadataUpdatedAt !== undefined) {
         const automatic = metadataSelection && !isSessionModelRefSourceBound(metadataSelection.ref)
             && isNativeAutomaticModelSelectionInputV1({ modelId: metadataSelection.ref.modelId });
-        return { modelSelection: automatic ? null : metadataSelection, updatedAt: metadataUpdatedAt };
+        if (automatic) {
+            const modelSelection: SessionModelSelection | null = includeRecordedAutomatic
+                ? { v: 2, updatedAt: metadataUpdatedAt, ref: { source: 'native', agentTargetKey, modelId: 'default' } }
+                : null;
+            return { modelSelection, updatedAt: metadataUpdatedAt };
+        }
+        return { modelSelection: metadataSelection, updatedAt: metadataUpdatedAt };
     }
 
     if (localUpdatedAt === null || !localModelId) return undefined;

@@ -6,6 +6,8 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
 
 import { createSessionDataKeyFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { getStorage } from '@/sync/domains/state/storageStore';
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { Session } from '@/sync/domains/state/storageTypes';
 
@@ -19,6 +21,7 @@ type MoveInput = Parameters<typeof moveSessionByRecap>[0];
 function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Session> = {}) {
     let stored = { flavor: 'claude', path: '/home/ada/app', host: 'own', homeDir: '/home/ada', machineId: OWN, permissionMode: 'default', ...metadata } as unknown as Metadata;
     let active = true;
+    let seq = 7;
     const steps: string[] = [];
     const started: Parameters<MoveInput['startThere']>[] = [];
     const resumed: Parameters<MoveInput['resumeHere']>[] = [];
@@ -26,7 +29,7 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         const owner = createSessionOwnerMetadataV1({ metadata: stored });
         if (!owner.ok) throw new Error(owner.unsupportedFields.join(', '));
         const { ownerMetadata } = owner;
-        return createSessionFixture({ id: 'session-1', encryptionMode: 'e2ee', seq: 7, active, metadata: stored,
+        return createSessionFixture({ id: 'session-1', encryptionMode: 'e2ee', seq, active, metadata: stored,
             [SESSION_OWNER_METADATA_PROJECTION]: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata) }, ...facts });
     };
     const move = async (targetMachineId: string, overrides: Partial<MoveInput> = {}) => await moveSessionByRecap({
@@ -48,7 +51,8 @@ function sessionWorld(metadata: Record<string, unknown> = {}, facts: Partial<Ses
         resumeHere: async (...args) => { steps.push('resume'); resumed.push(args); return null; },
         ...overrides,
     });
-    return { move, steps, started, resumed, metadata: () => stored, write: (next: Metadata) => { stored = next; } };
+    return { move, steps, started, resumed, read, metadata: () => stored, write: (next: Metadata) => { stored = next; },
+        advanceTranscript: (nextSeq: number) => { seq = nextSeq; } };
 }
 
 describe('moveSessionByRecap', () => {
@@ -73,6 +77,33 @@ describe('moveSessionByRecap', () => {
         expect(await world.move(OWN, { targetPath: '/home/ada/app' })).toMatchObject({ ok: true });
         expect(world.resumed[0]?.[1]).toEqual({ machineId: OWN, basePath: '/home/ada/app' });
         expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/app', seenSeq: 7 } });
+    });
+
+    it.each(['hosted', 'machine_only'] as const)('handles a %s Session after the source withdraws access', async currentStorageState => {
+        const storage = getStorage();
+        const previous = storage.getState();
+        try {
+            storage.setState({
+                machineListByServerId: { home: [createMachineFixture({ id: OWN })] },
+                machineListStatusByServerId: { home: 'idle' },
+            });
+            const world = sessionWorld({ machineId: BENS, flavor: 'opencode' }, {
+                active: false, currentStorageState, lifecycleStateReason: 'machine_access_withdrawn',
+            });
+            const result = await world.move(OWN, { readForeignMachineRole: () => undefined, targetPath: '/home/ada/other' });
+
+            if (currentStorageState === 'machine_only') {
+                expect(result).toBeNull();
+                expect(world.steps).toEqual([]);
+            } else {
+                expect(result).toMatchObject({ ok: true, result: { status: { status: 'completed' } } });
+                expect(world.steps).toEqual(['write', 'resume']);
+                expect(world.resumed[0]?.[0]).toMatchObject({ id: 'session-1' });
+                expect(world.metadata()).toMatchObject({ machineId: OWN, moveRecapV1: { machineId: OWN, path: '/home/ada/other' } });
+            }
+        } finally {
+            storage.setState(previous, true);
+        }
     });
 
     it.each([false, true])('places a managed directory on its destination (runner already published: %s)', async published => {
@@ -210,6 +241,135 @@ describe('moveSessionByRecap', () => {
         for (const target of [BENS, 'machine-other']) {
             expect(await world.move(target, { readForeignMachineRole: () => 'manage', checkFolder: async () => refused })).toEqual(refused);
         }
+        expect(world.steps).toEqual([]);
+    });
+
+    it('returns over the retained link with the own computer in charge and resumes only after file finalization', async () => {
+        const world = sessionWorld({ machineId: BENS, path: '/home/ben/app' });
+        const result = await world.move(OWN, {
+            targetPath: '/home/ada/app',
+            workspaceAction: { kind: 'relationship', relationshipId: 'original-link', flushBeforeCommit: true },
+            runWorkspaceHandoff: async (source, receive, routeToTarget) => {
+                expect(source).toBe(BENS);
+                expect(routeToTarget).toBe(true);
+                world.steps.push('prepare');
+                const authorization = {} as Parameters<typeof receive>[1];
+                expect(await receive({ phase: 'leave' }, authorization)).toEqual({ ok: true });
+                world.steps.push('finalize');
+                expect(await receive({ phase: 'start', handoffId: 'return', targetPath: '/home/ada/app' }, authorization)).toEqual({ ok: true });
+                return { ok: true, result: { handoffId: 'return', workspace: { kind: 'relationship', relationshipId: 'original-link', created: false },
+                    status: { handoffId: 'return', status: 'completed', phase: 'finalizing', recoveryActions: [] } } };
+            },
+        });
+        expect(result).toMatchObject({ ok: true, result: { workspace: { relationshipId: 'original-link' } } });
+        expect(world.resumed[0]?.[0].id).toBe('session-1');
+        expect(world.steps).toEqual(['prepare', 'stop', 'finalize', 'write', 'resume']);
+    });
+
+    it.each(['metadata write', 'Session read'] as const)('offers recovery when the %s throws after Stop during leave', async failedStep => {
+        const world = sessionWorld();
+        const result = await world.move(BENS, {
+            targetPath: '/target',
+            workspaceAction: { kind: 'linked_workspace' },
+            ...(failedStep === 'metadata write'
+                ? { updateMetadata: async () => { throw new Error('metadata write'); } }
+                : { readSession: async () => { throw new Error('Session read'); } }),
+            runWorkspaceHandoff: async (_source, receive) => {
+                await expect(receive({ phase: 'leave' }, {} as Parameters<typeof receive>[1])).rejects.toThrow(failedStep);
+                return { ok: false, errorCode: 'target_unavailable', errorMessage: 'Could not leave' };
+            },
+        });
+        expect(world.steps).toEqual(['stop']);
+        expect(result).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'Could not leave',
+            details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } });
+    });
+
+    it.each(['workspace_sync_conflict', 'outcome_unknown'])('derives recovery from a %s result after a lost leave reply', async errorCode => {
+        const world = sessionWorld();
+        const result = await world.move(BENS, {
+            targetPath: '/target',
+            workspaceAction: { kind: 'linked_workspace' },
+            runWorkspaceHandoff: async (_source, receive) => {
+                await receive({ phase: 'leave' }, {} as Parameters<typeof receive>[1]);
+                return { ok: false, errorCode, errorMessage: errorCode, details: { reason: 'reply_lost',
+                    ...(errorCode === 'outcome_unknown' ? { handoffRecovery: { kind: 'session_handoff_source_stopped' } } : {}) } };
+            },
+        });
+        expect(world.steps).toEqual(['stop', 'write']);
+        expect(result).toEqual({ ok: false, errorCode, error: errorCode, details: { reason: 'reply_lost',
+            ...(errorCode === 'workspace_sync_conflict' ? { handoffRecovery: { kind: 'session_handoff_source_stopped' } } : {}) } });
+    });
+
+    it('uses the App start refusal after resuming the source when the Agent is missing', async () => {
+        const world = sessionWorld();
+        const refused = { ok: false as const, errorCode: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING, error: 'Agent is missing' };
+        const result = await world.move(BENS, {
+            targetPath: '/target',
+            workspaceAction: { kind: 'linked_workspace' },
+            startThere: async () => refused,
+            runWorkspaceHandoff: async (_source, receive) => {
+                const authorization = {} as Parameters<typeof receive>[1];
+                expect(await receive({ phase: 'leave' }, authorization)).toEqual({ ok: true });
+                expect(await receive({ phase: 'start', handoffId: 'move', targetPath: '/target' }, authorization))
+                    .toMatchObject({ ok: false, errorCode: refused.errorCode });
+                return { ok: false, errorCode: refused.errorCode, errorMessage: 'Could not start',
+                    details: { handoffRecovery: { kind: 'session_handoff_source_stopped' } } };
+            },
+        });
+        expect(world.steps).toEqual(['stop', 'write', 'resume']);
+        expect(result).toEqual(refused);
+    });
+
+    it.each([[OWN, BENS], [BENS, OWN]])('uses the latest transcript for a still-stopped Session (%s to %s)', async (source, target) => {
+        const world = sessionWorld({ machineId: source });
+        const resumedAtSeq: number[] = [];
+        const startedAtSeq: number[] = [];
+        const result = await world.move(target, {
+            targetPath: '/target',
+            workspaceAction: { kind: 'relationship', relationshipId: 'link', flushBeforeCommit: true },
+            startThere: async (_moved, from) => {
+                if (!('movesSession' in from)) throw new Error('Expected to move the Session');
+                expect(world.read().active).toBe(false);
+                const leftAt = await from.movesSession.leave();
+                if (typeof leftAt !== 'number') return leftAt;
+                startedAtSeq.push(leftAt);
+                expect(from.movesSession.recap).toMatchObject({ beganAsFork: true });
+                return { ok: true };
+            },
+            resumeHere: async current => {
+                expect(world.read().active).toBe(false);
+                resumedAtSeq.push(current.seq);
+                return null;
+            },
+            runWorkspaceHandoff: async (_source, receive) => {
+                const authorization = {} as Parameters<typeof receive>[1];
+                expect(await receive({ phase: 'leave' }, authorization)).toEqual({ ok: true });
+                world.advanceTranscript(11);
+                world.write({ ...world.metadata(), forkV1: {
+                    v: 1, parentSessionId: 'parent', parentCutoffSeqInclusive: 3, createdAtMs: 1, strategy: 'replay',
+                } });
+                expect(await receive({ phase: 'start', handoffId: 'move', targetPath: '/target' }, authorization)).toEqual({ ok: true });
+                return { ok: true, result: { handoffId: 'move', workspace: { kind: 'relationship', relationshipId: 'link', created: false },
+                    status: { handoffId: 'move', status: 'completed', phase: 'finalizing', recoveryActions: [] } } };
+            },
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(world.steps.filter(step => step === 'stop')).toHaveLength(1);
+        if (target === BENS) {
+            expect(startedAtSeq).toEqual([11]);
+            expect(world.metadata().moveRecapV1).toMatchObject({ seenSeq: 11 });
+        } else {
+            expect(resumedAtSeq).toEqual([11]);
+        }
+    });
+
+    it('refuses to create a new link on return before leaving', async () => {
+        const world = sessionWorld({ machineId: BENS, path: '/home/ben/app' });
+        const result = await world.move(OWN, {
+            workspaceAction: { kind: 'linked_workspace' },
+            runWorkspaceHandoff: async () => { throw new Error('An unselected Workspace Sync link cannot lead the return'); },
+        });
+        expect(result).toMatchObject({ ok: false, errorCode: 'unsupported_action' });
         expect(world.steps).toEqual([]);
     });
 

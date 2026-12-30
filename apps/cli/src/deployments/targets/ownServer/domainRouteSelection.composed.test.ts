@@ -103,11 +103,15 @@ it.each([
     });
 });
 
+const retainedTunnelId = 'environment-tunnel';
 const retainedConnector = {
     subject: { v: 1 as const, kind: 'connectorToken' as const, machineId: 'a', installationId: 'installed-a',
-        provider: { kind: 'builtin' as const, id: 'cloudflareNamed' as const }, connectorId: 'environment-tunnel' },
+        provider: { kind: 'builtin' as const, id: 'cloudflareNamed' as const }, connectorId: retainedTunnelId },
     imageRef: 'cloudflare/cloudflared:2026.10.0', version: '2026.10.0', networkName: 'deployed_default',
-    tokenPath: '/etc/cloudflared/happier-environment-tunnel.token', token: 'fixture-private-connector-token', id: 'f'.repeat(64),
+    tokenPath: '/etc/cloudflared/happier-environment-tunnel.token',
+    token: Buffer.from(JSON.stringify({ a: 'fixture-account', t: retainedTunnelId,
+        s: Buffer.from('fixture-private-connector-token').toString('base64') })).toString('base64'),
+    id: 'f'.repeat(64),
 };
 
 const seedFs = vi.hoisted(() => ({ root: '' }));

@@ -11,10 +11,7 @@ import type {
   SessionRequesterHandoffWorkspaceCaptureRpcRequestV1Schema,
 } from './sessionRequesterBootstrapV1.js';
 
-export const INSTALLATION_KEY_REFUSAL_CODES_V1 = ['installation_key_unbound', 'installation_key_mismatch'] as const;
-export function isInstallationKeyRefusalV1(code: string): code is typeof INSTALLATION_KEY_REFUSAL_CODES_V1[number] {
-  return INSTALLATION_KEY_REFUSAL_CODES_V1.some(refusal => refusal === code);
-}
+export { INSTALLATION_KEY_REFUSAL_CODES_V1, isInstallationKeyRefusalV1 } from './installationKeyRefusalCodesV1.js';
 export const installationKeyRefusedMessage = (machine: string) => `If the computer was just updated, wait a minute and try again. Otherwise, update or restart Happier on ${machine}, then try again. If it still fails, open Happier on a device where you signed in with your recovery key, or pair the computer again. Nothing was sent to it.`;
 
 export const PQ_ACCOUNT_FOREIGN_MACHINE = 'pq_account_foreign_machine' as const;
@@ -108,7 +105,7 @@ export function createAccountUpgradeRequiredFailure(): ActionExecuteFailure & Re
     failureCause: { ...failure.failureCause!, nativeErrorReason: ACCOUNT_UPGRADE_REQUIRED_REASON } };
 }
 
-export const TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE = "This Team’s cloud computers can’t be started from an encrypted account yet. Choose one of your own computers, or a computer someone shared with you.";
+export const TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE = "Open this preset in the App and start it there with one press. From an encrypted account, the command line can't approve the Team's new computer.";
 export const TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON = 'team_preset_encrypted_account';
 
 /** A Team Preset's start on another person's controller has no encrypted form yet. */

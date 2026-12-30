@@ -53,9 +53,13 @@ const find = createPdfFindModel({ reveal: match => { viewer?.revealMatch(match);
 const unsubscribe = find.subscribe(() => {
     const snapshot = find.getSnapshot();
     viewer?.setFindMatches(snapshot.matches, snapshot.current);
-    if (snapshot.status.kind === 'results' || snapshot.status.kind === 'searching') {
-        send({ type: 'find', current: snapshot.status.current ?? 0, total: snapshot.status.total, complete: snapshot.status.kind === 'results' });
-    } else if (snapshot.status.kind === 'idle') send({ type: 'find', current: 0, total: 0, complete: true });
+    const { status } = snapshot;
+    if (status.kind === 'results') {
+        send({ type: 'find', current: status.current ?? 0, total: status.total, complete: true,
+            ...(status.coverage === 'complete' ? {} : { coverage: status.coverage }) });
+    } else if (status.kind === 'searching') {
+        send({ type: 'find', current: status.current ?? 0, total: status.total, complete: false });
+    } else if (status.kind === 'idle') send({ type: 'find', current: 0, total: 0, complete: true });
 });
 const container = () => {
     const element = document.getElementById('pdf-pages');

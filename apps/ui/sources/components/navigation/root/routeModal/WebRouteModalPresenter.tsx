@@ -2,6 +2,10 @@ import * as React from 'react';
 import type { CSSProperties } from 'react';
 import { Drawer } from 'vaul';
 
+import { readDocumentFocusReturnRef, readDocumentFocusReturnTarget, restoreFocusToBestTarget } from '@/keyboard/focusReturn';
+
+import { AppShellContentPaneContext } from '@/components/navigation/shell/appShellContentPane';
+
 import { isTransparentRoutePresentation } from './routeModalPresentation';
 
 type CssLength = number | string;
@@ -32,7 +36,7 @@ export type WebRouteModalPresenterProps = Readonly<{
   options: WebRouteModalOptions;
   /** `false` while the route prevents its removal; otherwise the route's `gestureEnabled` decides. */
   dismissible?: boolean;
-  /** The card's ground (the navigation theme background). */
+  /** The card's ground: solid, because a page lies behind it. The navigation theme's background clears for the atmosphere. */
   background: string;
   renderScreen: () => React.ReactNode;
   /** Called once the presentation has closed (scrim, Escape, drag); the caller pops the route. */
@@ -216,11 +220,15 @@ function readFadeFromIndex(
   return typeof undimmed === 'number' ? undimmed + 1 : 0;
 }
 
+type WebRouteModalLayerProps = WebRouteModalPresenterProps & Readonly<{
+  onCloseAutoFocus: (event: Event) => void;
+}>;
+
 /**
  * A card or bottom sheet around a modal route: centred over a scrim when the window is wide, a sheet
  * that drags down to close when narrow. Changing between the two keeps the same screen and its state.
  */
-function WebRouteModalCard(props: WebRouteModalPresenterProps) {
+function WebRouteModalCard(props: WebRouteModalLayerProps) {
   const { options } = props;
   const [open, setOpen] = React.useState(true);
   const isSheet = !useIsCardViewport();
@@ -279,6 +287,7 @@ function WebRouteModalCard(props: WebRouteModalPresenterProps) {
         <Drawer.Content
           aria-describedby={undefined}
           className="happier-route-modal-content"
+          onCloseAutoFocus={props.onCloseAutoFocus}
           style={
             isSheet && fitToContents
               ? { ...drawerContentStyle, height: 'auto' }
@@ -297,7 +306,10 @@ function WebRouteModalCard(props: WebRouteModalPresenterProps) {
             <Drawer.Title className="happier-route-modal-hidden">
               {resolveAccessibilityTitle(options)}
             </Drawer.Title>
-            <div className="happier-route-modal-body" style={bodyStyle}>{props.renderScreen()}</div>
+            <div className="happier-route-modal-body" style={bodyStyle}>
+              {/* The card is its own sheet: what its screen paints must not measure the shell's page behind it. */}
+              <AppShellContentPaneContext.Provider value={null}>{props.renderScreen()}</AppShellContentPaneContext.Provider>
+            </div>
           </div>
         </Drawer.Content>
       </Drawer.Portal>
@@ -306,7 +318,7 @@ function WebRouteModalCard(props: WebRouteModalPresenterProps) {
 }
 
 /** A transparent route: a bare full-window layer that the screen paints itself. */
-function WebRouteModalTransparentLayer(props: WebRouteModalPresenterProps) {
+function WebRouteModalTransparentLayer(props: WebRouteModalLayerProps) {
   return (
     <Drawer.Root
       key={`${props.routeKey}-transparent`}
@@ -318,7 +330,11 @@ function WebRouteModalTransparentLayer(props: WebRouteModalPresenterProps) {
       }}
     >
       <Drawer.Portal>
-        <Drawer.Content aria-describedby={undefined} className="happier-route-modal-transparent">
+        <Drawer.Content
+          aria-describedby={undefined}
+          className="happier-route-modal-transparent"
+          onCloseAutoFocus={props.onCloseAutoFocus}
+        >
           <Drawer.Title className="happier-route-modal-hidden">
             {resolveAccessibilityTitle(props.options)}
           </Drawer.Title>
@@ -337,9 +353,18 @@ function WebRouteModalTransparentLayer(props: WebRouteModalPresenterProps) {
 export function WebRouteModalPresenter(
   props: WebRouteModalPresenterProps,
 ): React.ReactElement {
+  // The navigation control lives outside the drawer, so capture it before the drawer takes focus.
+  const [opener] = React.useState(() =>
+    typeof document === 'undefined' ? null : readDocumentFocusReturnRef(document),
+  );
+  const onCloseAutoFocus = (event: Event) => {
+    if (!readDocumentFocusReturnTarget(document) && restoreFocusToBestTarget(opener)) {
+      event.preventDefault();
+    }
+  };
   return isTransparentRoutePresentation(props.options) ? (
-    <WebRouteModalTransparentLayer {...props} />
+    <WebRouteModalTransparentLayer {...props} onCloseAutoFocus={onCloseAutoFocus} />
   ) : (
-    <WebRouteModalCard {...props} />
+    <WebRouteModalCard {...props} onCloseAutoFocus={onCloseAutoFocus} />
   );
 }

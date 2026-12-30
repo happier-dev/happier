@@ -1,3 +1,7 @@
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { bindMemberReviewLaunch } from './memberReviewLaunch';
 import { createFixtureConversationOpener } from '@/testkit/backends/createFixtureConversationOpener';
 import type { AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { getSessionCommittedTranscriptLocalIds, loadCommittedTranscriptLocalIdBaseline } from '@happier-dev/agent-session-host/committedTranscriptLocalIdBaseline';
@@ -70,6 +74,59 @@ import {
 afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+});
+
+it.each(['required', 'missing-binding', 'undeclared'] as const)('uses the declared finite Run placement (%s)', async placement => {
+    const services = createUnavailablePluginServices();
+    if (placement !== 'missing-binding') bindMemberReviewLaunch(services.exec, async () => {
+        throw new PluginError({ code: 'agent_isolation_unavailable', message: 'The required Linux user is unavailable.' });
+    });
+    const attribution = { accountId: 'member', machineId: 'machine', installationId: 'install', serverId: 'home' };
+    const requesterIdentity = { kind: 'isolated' as const, separationRequired: true, homeServerIdentityId: 'home',
+        requester: attribution };
+    const memberIdentity = { ...deriveAgentIsolationMemberIdentity(requesterIdentity), agentUid: 1010, agentGid: 1010 };
+    let directOpens = 0;
+    const runtime: AgentRuntime = { executionRuns: {
+        ...(placement !== 'undeclared' ? { memberProcess: true as const } : {}),
+        open(request, context) {
+            if (request.kind !== 'create') throw new Error('Expected a new Run');
+            directOpens += 1;
+            return createFiniteExecutionRunHostRuntime({
+                request, signal: context.signal,
+                unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+                mapFailure: () => ({ code: 'native_failed', severity: 'error' }),
+                async execute() { return { status: 'complete' }; },
+            });
+        },
+    } };
+    const host = createNativeAgentExecutionRunHostRuntime({
+        runtime, services: Promise.resolve(services), supportsResume: false,
+        lease: { pluginId: 'example.finite', pluginVersion: '1.0.0', agentId: 'example.finite/default',
+            localAgentId: 'default', occurrenceId: 'member-placement', isCurrent: () => true },
+        options: { cwd: '/repo', runId: 'member-placement', scope: 'detached', backendId: 'example.finite/default',
+            permissionMode: 'read_only', start: { profileId: 'delegate' }, projectLaunchContext: {
+                isCurrent: () => true, resolveRuntime: async () => null,
+                async prepareNativeOperation(_cwd, signal) {
+                    return { requesterIdentity, homeServerIdentityId: 'home', memberIdentity, workingDirectory: '/repo',
+                        signal, materialTarget: { runtimeHome: '/member/operation', memberIdentity },
+                        agentIsolation: { requesterIdentity, read: () => undefined }, async dispose() {} };
+                },
+            } },
+    });
+    try {
+        if (placement !== 'undeclared') {
+            await expect(host.provisionRuntime({ initialPrompt: 'start' })).rejects.toMatchObject({
+                code: 'agent_isolation_unavailable',
+            });
+            expect(directOpens).toBe(0);
+        } else {
+            await host.provisionRuntime({ initialPrompt: 'start' });
+            await host.waitForTurnCompletion!();
+            expect(directOpens).toBe(1);
+        }
+    } finally {
+        await host.dispose();
+    }
 });
 
 it('keeps finite native cleanup and its credentials alive after host terminal retirement', async () => {
@@ -168,6 +225,67 @@ it.each([
         }
         if (support === true) expect(delivered?.outputSchema).toEqual(outputSchema);
         else expect(delivered).not.toHaveProperty('outputSchema');
+    } finally { await host.dispose(); }
+});
+
+it.each(['complete', 'cancel'] as const)('publishes the retained Run helper transcript through %s', async ending => {
+    const runId = 'attached-run';
+    const sidechainId = 'run-sidechain';
+    const helperId = 'native-helper';
+    const boundary = createNativeSessionBoundary();
+    const host = createNativeAgentSessionInteractionHostRuntime({
+        runtime: { sessions: { open: boundary.open } },
+        lease: { pluginId: 'acme.native', pluginVersion: '1.0.0', agentId: 'acme.native/default',
+            localAgentId: 'default', occurrenceId: 'native-helper-test', isCurrent: () => true },
+        options: { cwd: '/repo', runId, scope: 'session_owned', backendId: 'acme.native/default',
+            permissionMode: 'read_only', start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'ephemeral' } },
+        sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: true },
+        createSessionContext: ({ services, signal }) =>
+            createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+    });
+    try {
+        const { runtimeId } = await host.provisionRuntime();
+        const ctrl: ExecutionRunBackendController = {
+            kind: 'backend', controllerOccurrenceId: 'native-helper-test', backend: host, backendSupportsResume: false, runtimeId,
+            buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null, cancelled: false,
+            turnCount: 0, turnEpoch: 0, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+            admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+            terminalPromise: Promise.resolve(), resolveTerminal() {},
+        };
+        const written: import('@/api/session/sessionMessageTypes').ACPMessageData[] = [];
+        const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
+            ctrl, runId, sidechainId, computeSidechainStreamText: text => text,
+            sendAcp: async (_provider, body) => { written.push(body); },
+            parentProvider: 'qwen', runs: new Map(), backendSupportsResume: false,
+            writeActivityMarker: async () => {}, getNowMs: () => 2,
+        }));
+        try {
+            await host.deliverInput(runtimeId, { text: 'Start a helper' });
+            await boundary.waitForInputs(1);
+            boundary.emit({ kind: 'tool-call', toolCallId: 'read', path: 'parent.md' });
+            boundary.emit({ kind: 'tool-call', toolCallId: 'read', path: 'helper.md', sidechainId: helperId });
+            boundary.emit({ kind: 'tool-result', toolCallId: 'read', output: 'parent file' });
+            boundary.emit({ kind: 'message-delta', text: 'Helper answer', sidechainId: helperId });
+            if (ending === 'complete') {
+                boundary.emit({ kind: 'tool-result', toolCallId: 'read', output: 'helper file', sidechainId: helperId });
+                boundary.complete('Parent answer');
+                await host.waitForTurnCompletion?.();
+            } else {
+                await host.cancel(runtimeId);
+            }
+            await ctrl.pendingHostBarrier;
+            expect(written.filter(row => row.sidechainId === helperId)).toEqual([
+                expect.objectContaining({ type: 'tool-call', callId: 'sc:native-helper:read' }),
+                expect.objectContaining({ type: 'message', message: 'Helper answer' }),
+                expect.objectContaining({ type: 'tool-result', callId: 'sc:native-helper:read',
+                    ...(ending === 'complete' ? { output: 'helper file' } : { isError: true }) }),
+            ]);
+            expect(written.filter(row => row.sidechainId === sidechainId)).toEqual([
+                expect.objectContaining({ type: 'tool-call', callId: 'sc:run-sidechain:read' }),
+                expect.objectContaining({ type: 'tool-result', callId: 'sc:run-sidechain:read', output: 'parent file' }),
+            ]);
+            expect(ctrl.buffer).toBe(ending === 'complete' ? 'Parent answer' : '');
+        } finally { unsubscribe(); }
     } finally { await host.dispose(); }
 });
 
@@ -1191,7 +1309,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
             const result = await delivery.delivery.deliver({
                 role: 'user', content: { type: 'text', text: 'Inspect this input' }, localId: 'pending-input',
                 authorAccountId: 'alice', inputAdmissionReceipt: null, pendingProviderAction: 'send',
-            });
+            }, new AbortController().signal);
             expect(result).toEqual({ status: 'admitted' });
             expect(authorizeProviderEffect).toHaveBeenCalledOnce();
             expect(requests[0]?.inputIds).toEqual(['pending-input']);
@@ -1229,10 +1347,10 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 pendingProviderAction: 'send' as const,
             };
             rejectNext = true;
-            await delivery.delivery.deliver(retryInput);
+            await delivery.delivery.deliver(retryInput, new AbortController().signal);
             expect(outcomes.at(-1)).toMatchObject({ kind: 'rejected_before_effect', localId: 'retry-input' });
             rejectNext = false;
-            expect(await delivery.delivery.deliver(retryInput)).toEqual({ status: 'admitted' });
+            expect(await delivery.delivery.deliver(retryInput, new AbortController().signal)).toEqual({ status: 'admitted' });
             expect(requests.at(-1)?.inputIds).toEqual(['retry-input']);
             expect(authorizeProviderEffect).toHaveBeenCalledTimes(3);
         } finally {
@@ -1428,21 +1546,21 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                         token, start: mentionStart, end: mentionStart + token.length }] } },
             };
             try {
-                expect((await delivery.delivery.deliver(firstInput)).status).toBe('rejected_before_effect');
+                expect((await delivery.delivery.deliver(firstInput, new AbortController().signal)).status).toBe('rejected_before_effect');
                 expect(preparedInputs).toEqual([]);
                 authorized = true;
                 const requestCountBeforePreparation = requests.length;
-                expect((await delivery.delivery.deliver(firstInput)).status).toBe('rejected_before_effect');
+                expect((await delivery.delivery.deliver(firstInput, new AbortController().signal)).status).toBe('rejected_before_effect');
                 expect(requests).toHaveLength(requestCountBeforePreparation);
                 publicationReady = true;
                 if (occurrence === 'create') {
                     const rejectedInput = { ...firstInput, localId: 'create-rejected' };
-                    await delivery.delivery.deliver(rejectedInput);
+                    await delivery.delivery.deliver(rejectedInput, new AbortController().signal);
                     // The canonical outcome event, not the command result, proves refusal.
                     expect(outcomes).toMatchObject([{ kind: 'rejected_before_effect', localId: rejectedInput.localId }]);
                     expect(requests.at(-1)?.input.text).toContain('<happier_session_run>');
                 }
-                expect(await delivery.delivery.deliver(firstInput)).toEqual({ status: 'admitted' });
+                expect(await delivery.delivery.deliver(firstInput, new AbortController().signal)).toEqual({ status: 'admitted' });
                 expect(requests.at(-1)?.input.text).toContain('<happier_session_run>');
                 expect(requests.at(-1)?.input.text).toContain('session-parent');
                 expect(requests.at(-1)?.input.text).toContain('Saved captured explanation');
@@ -1456,7 +1574,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                 expect(requests.at(-1)?.input.text).toContain('discussion.read');
                 expect(requests.at(-1)?.input.text).not.toContain('discussion.post');
                 expect((await delivery.delivery.deliver({ ...firstInput, localId: `${occurrence}-second`,
-                    content: { type: 'text', text: 'Second input' }, meta: undefined })).status).toBe('admitted');
+                    content: { type: 'text', text: 'Second input' }, meta: undefined }, new AbortController().signal)).status).toBe('admitted');
                 expect(requests.at(-1)?.input.text).toContain('Second input');
                 expect(requests.at(-1)?.input.text).not.toContain('<happier_session_run>');
                 expect(requests.at(-1)?.input.text).not.toContain('Saved captured explanation');
@@ -1465,7 +1583,7 @@ describe('createNativeAgentExecutionRunHostRuntime', () => {
                     preparationGate = new Promise<void>((resolve) => { finishPreparation = resolve; });
                     const preparationStarted = new Promise<void>((resolve) => { onPreparationStarted = resolve; });
                     const requestsBeforePreparation = requests.length;
-                    const preparing = delivery.delivery.deliver({ ...firstInput, localId: `${occurrence}-${invalidation}` });
+                    const preparing = delivery.delivery.deliver({ ...firstInput, localId: `${occurrence}-${invalidation}` }, new AbortController().signal);
                     await preparationStarted;
                     if (invalidation === 'cancelled') controller.cancelled = true;
                     if (invalidation === 'replaced') controller.runtimeId = 'replacement-runtime';

@@ -530,6 +530,53 @@ it("names a Session's turn by its Agent and carries the Agent's mark (lab events
     title: t('workflows.events.agentTurnStarted', { agent: resolveAgentCatalogTitle('claude') }) });
 });
 
+it('shows why a Run skipped when live Activity arrives before History', async () => {
+  const { useWorkflowActivityFeed } = await import('@/sync/domains/workflows/useWorkflowActivityFeed');
+  const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const historyRequested = createDeferred<void>();
+  const releaseHistory = createDeferred<void>();
+  const finishedAt = new Date(Date.now() + 1000).toISOString();
+  const skipped = createWorkflowRunSummaryFixture({ id: 'events-skipped-before-history', ownerAccountId: 'event-account',
+    state: 'skipped', skippedReason: 'unchanged', revision: 2, finishedAt, updatedAt: finishedAt });
+  workflowResponse = async actionId => {
+    expect(actionId).toBe('workflow.run.list');
+    historyRequested.resolve();
+    await releaseHistory.promise;
+    return { ok: true, result: { runs: [skipped], metadataByRunId: {}, projection: 'activity' } };
+  };
+  const feed = await renderHook(() => useWorkflowActivityFeed({ lifetime, active: true }));
+  try {
+    await historyRequested.promise;
+    await act(async () => {
+      getStorage().getState().upsertWorkflowRuns([workflowRunRowFromSummary(skipped)], lifetime.scope);
+      publishHomeAccountChange(lifetime.scope.serverId, [`workflow-run:${skipped.id}`], { workflowRunsMaterialized: true });
+      socketApplyFrame.flushNow();
+    });
+    expect(feed.getCurrent().retained).toBeNull();
+    const projection = feed.getCurrent().projection;
+    const [key] = projection.getKeys();
+    expect(key).toBeDefined();
+    const event = await renderHook(() => {
+      const fact = useWorkflowEventFact(projection, key!);
+      return useWorkflowEventPresentation(fact, lifetime.scope, undefined, true, true);
+    });
+    expect(event.getCurrent()?.fact).toMatchObject({ runId: skipped.id, coverage: 'live' });
+    const liveReason = event.getCurrent()?.subtitle;
+    await act(async () => releaseHistory.resolve());
+    await expect.poll(() => feed.getCurrent().retained?.runs[0]?.id).toBe(skipped.id);
+    await act(async () => socketApplyFrame.flushNow());
+    expect(projection.getKeys()).toEqual([key]);
+    const reason = t('workflows.triggers.row.skippedUnchanged');
+    expect([liveReason, event.getCurrent()?.subtitle]).toEqual([reason, reason]);
+    expect(event.getCurrent()?.lines).toContainEqual(expect.objectContaining({ key: 'result', value: reason }));
+  } finally {
+    releaseHistory.resolve();
+  }
+});
+
 it('settles the first Events history failure and recovers to an empty feed on Retry', async () => {
   const { WorkflowEventsListening, WorkflowEventsRows, useWorkflowEventsFeed } = await import('./WorkflowEventsList');
   const { CollectionSkeletonRows } = await import('@/components/ui/lists/collection/CollectionList');

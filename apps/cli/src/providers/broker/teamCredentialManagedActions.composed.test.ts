@@ -86,6 +86,9 @@ import { PLUGIN_MANIFEST as AGENT37 } from '../../../../../packages/plugins/mach
 import { PLUGIN_MANIFEST as BOAT } from '../../../../../packages/plugins/machine-boat/src/manifest';
 import { PLUGIN_MANIFEST as HETZNER } from '../../../../../packages/plugins/machine-hetzner/src/index';
 import { PLUGIN_MANIFEST as DIGITALOCEAN } from '../../../../../packages/plugins/machine-digitalocean/src/manifest';
+import { PLUGIN_MANIFEST as DOCKER } from '../../../../../packages/plugins/machine-docker-sandboxes/src/manifest';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { DOCKER_SANDBOXES_PROVISIONER_ID } from '../../../../../packages/plugins/machine-docker-sandboxes/src/machine/provider';
 
 import { createLightSqliteHarness, createAccountTokenForTests } from '../../../../server/sources/testkit/lightSqliteHarness';
 import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
@@ -235,9 +238,10 @@ describe('two-Account Team provisioner managed entry point', () => {
   }
 
   it.for([
-    { name: 'shared controller', ownedE2ee: false },
-    { name: 'owned E2EE controller from Hetzner Configure', ownedE2ee: true },
-  ])('lists only the admitted requester’s Hetzner options on the $name', async ({ ownedE2ee }, test) => {
+    { name: 'shared controller', ownedE2ee: false, broadCatalog: false },
+    { name: 'owned E2EE controller from Hetzner Configure', ownedE2ee: true, broadCatalog: false },
+    { name: 'broad catalog on owned controller', ownedE2ee: true, broadCatalog: true },
+  ])('$name lists only the admitted requester’s Hetzner options', async ({ ownedE2ee, broadCatalog }, test) => {
     const { signal, onTestFinished } = test;
     await openHome(test, 'shared-controller-catalog-');
     const service = HETZNER.contributes.connectedAccountDescriptors[0]!;
@@ -291,7 +295,7 @@ describe('two-Account Team provisioner managed entry point', () => {
     app.addHook('onResponse', async (request, reply) => {
       const path = request.routeOptions.url;
       if (request.externalActionExecutionAuthorized === true
-        && (path === '/v1/teams/list' || path === '/v1/teams/credential-resources/entitled/list')) {
+        && (path === '/v1/teams/list' || path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)) {
         signedTeamReads.push({ accountId: request.userId, path, status: reply.statusCode });
       }
       if (request.method === 'GET' && request.routeOptions.url === '/v4/connect/qualified/accounts') {
@@ -322,7 +326,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       machineId: broker.id, installationId: brokerInstallationId, keys: brokerKeys });
     if (ownedE2ee) await presence.connect({ baseUrl: serverUrl, accountId: owner.id,
       machineId: shared.machine.id, installationId, keys: signing });
-    const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [HETZNER.id],
+    const openingRuntime = createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: broadCatalog ? [HETZNER.id, DOCKER.id] : [HETZNER.id],
       scopedActionRuntime: { credentials, actionsSettingsProvider: createActionSettingsProvider() } } });
     onTestFinished(async () => {
       const runtime = await openingRuntime.catch(() => undefined);
@@ -360,7 +364,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] }, authority: 'current_connection' });
     const { createManagedMachineAcquisitionDriver } = await import('@/machines/managed/acquire');
     const authority = createManagedProviderOperationAuthority({ materializationBaseDir: native.happyHomeDir,
-      purposeBindingOwner: purposes, listActionFormConnectedAccountOptions: purposes.listActionFormConnectedAccountOptions,
+      purposeBindingOwner: purposes, createActionFormConnectedAccountOptionsReader: purposes.createActionFormConnectedAccountOptionsReader,
       requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
       resolveRequestAuthHttpPort: () => { throw new Error('Catalog cannot open credential material'); },
       createRedactionLease: () => createProviderRedactionLease({ values: [] }) });
@@ -439,6 +443,17 @@ describe('two-Account Team provisioner managed entry point', () => {
       };
       const account = await captureLazyActionAccountContext(profile.id, signal);
       onTestFinished(() => account.dispose());
+      if (broadCatalog) {
+        const result = await executeManagedMachineNativeAction({ account, actionId, input: { homeId, controller }, signal,
+          context: { surface: 'ui', authority: 'present_user', actionRequestId: crypto.randomUUID() } });
+        expect(result).toMatchObject({ ok: true, result: {
+          provisioners: expect.arrayContaining([
+            expect.objectContaining({ contribution, credentialPurposes: [expect.objectContaining({ options: [sharedOption] })] }),
+            expect.objectContaining({ contribution: { pluginId: DOCKER.id, localId: DOCKER_SANDBOXES_PROVISIONER_ID } }),
+          ]),
+        } });
+        return;
+      }
       const result = await executeManagedMachineNativeAction({ account, actionId, input, signal,
         context: { surface: 'ui', authority: 'present_user', actionRequestId: crypto.randomUUID() } });
       expect(result).toMatchObject({ ok: true, result: { provisioners: [{ contribution, credentialPurposes: [
@@ -447,7 +462,7 @@ describe('two-Account Team provisioner managed entry point', () => {
       expect(inventoryReads).toEqual([{ accountId: owner.id, signed: true }]);
       expect(signedTeamReads).toEqual([
         { accountId: owner.id, path: '/v1/teams/list', status: 200 },
-        { accountId: owner.id, path: '/v1/teams/credential-resources/entitled/list', status: 200 },
+        { accountId: owner.id, path: TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, status: 200 },
       ]);
       return;
     }
@@ -468,8 +483,9 @@ describe('two-Account Team provisioner managed entry point', () => {
       installationId, role: 'manage', encryptionMode: 'plain',
     } })).rejects.toMatchObject({ code: 'credential_unavailable' });
     await db.teamMembership.update({ where: { id: shared.membership.id }, data: { status: 'suspended' } });
-    await expect(list(await admit())).rejects.toMatchObject({ phase: 'resource_catalog' });
-    await expect(list(await admit(true))).rejects.toMatchObject({ phase: 'resource_catalog' });
+    const accessRemoved = { code: 'session_team_credential_binding_rejected', reason: 'access_removed' };
+    await expect(list(await admit())).rejects.toMatchObject(accessRemoved);
+    await expect(list(await admit(true))).rejects.toMatchObject(accessRemoved);
     await db.machine.update({ where: { id: controller.machineId }, data: { installationId: crypto.randomUUID() } });
     await expect(list(requester)).rejects.toMatchObject({
       code: 'action_forbidden', response: { status: 401 }, failureCause: { phase: 'home.authorization.machine_identity', httpStatus: 401 },
@@ -809,7 +825,7 @@ describe('two-Account Team provisioner managed entry point', () => {
         await db.pluginMachineMaterialization.updateMany({ where: { machineId: controller.machineId, pluginId: manifest.id },
           data: { archiveDigestSha256: loadedDeclaration.manifestDigestSha256 } });
       }
-      const readRequesterFormOptions = () => {
+      const createRequesterFormOptionsReader = () => {
         const api = createConnectedServiceCredentialApi(credentials);
         const getAccountEncryptionMode = () => api.getAccountEncryptionMode();
         const persistence = createQualifiedConnectedAccountDaemonPersistence({ credentials, getAccountEncryptionMode,
@@ -825,11 +841,11 @@ describe('two-Account Team provisioner managed entry point', () => {
               serverId: 'two-account-home', serverHttpBaseUrl: serverUrl }).homeDomainAction!,
             privateLabelOpen: createCliPrivateLabelActionOpener(credentials),
           }),
-        }).listActionFormConnectedAccountOptions;
+        }).createActionFormConnectedAccountOptionsReader;
       };
       const authority = createManagedProviderOperationAuthority({ materializationBaseDir: happyHomeDir,
         purposeBindingOwner: account.purposeRuntime.purposes,
-        ...(manifest.id === HETZNER.id ? { listActionFormConnectedAccountOptions: readRequesterFormOptions() } : {}),
+        ...(manifest.id === HETZNER.id ? { createActionFormConnectedAccountOptionsReader: createRequesterFormOptionsReader() } : {}),
         requestAuthRegistry: createConnectedAccountRequestAuthSubjectRegistry(),
         resolveRequestAuthHttpPort: () => { throw new Error('These provider Actions declare no request-auth uses'); },
         createRedactionLease: () => createProviderRedactionLease({ values: [] }) });

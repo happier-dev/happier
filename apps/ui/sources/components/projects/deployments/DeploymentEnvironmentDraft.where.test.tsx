@@ -53,6 +53,39 @@ const repository = ProjectSourceRepositorySelectorV1Schema.parse({
   repository: { nameWithOwner: 'bob/storefront', cloneUrl: 'https://github.com/bob/storefront.git' }, protocol: 'https',
 });
 
+it.each([false, true])('discloses a shared database host at Where (shared: %s)', async (isShared) => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Deploy', serverUrl: 'https://draft-shared-database.test', accountId: 'alice',
+    serverIdentityId: `srv_${'6'.repeat(32)}`, currentAccount: true });
+  const { accountLifetime } = await captureLazyActionAccountContext(serverId);
+  const previous = storage.getState();
+  const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+  const { ModalProvider } = await import('@/modal');
+  const { t } = await import('@/text');
+  const catalogApp = { title: 'PostgreSQL', templateRef: { sourceId: 'catalog', itemId: 'postgresql', version: '1',
+    ref: { kind: 'version' as const, version: '1' } }, template: DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'PostgreSQL',
+    compose: { document: 'services:\n  postgres:\n    image: postgres:17\n', profiles: [], services: ['postgres'] },
+    variables: [], generatedSecrets: [], domains: [], volumes: [] }) };
+  const machine = createMachineFixture({ id: 'database-host', installationId: 'installation', activeAt: Date.now(), isShared });
+  await publishMachineInventoryForTest(accountLifetime.scope, [machine]);
+  const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
+    <DeploymentEnvironmentDraft lifetime={accountLifetime} catalogApp={catalogApp} sourceId={null} phone={false}
+      initialMachineId={machine.id} actions={createDeploymentActions(accountLifetime)} steps={{ onFrame: () => {}, onExit: () => {} }}
+      onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+  </ModalProvider></InjectedAuthProvider>);
+  try {
+    const notice = t('machines.sharing.recipientTrustLead', { machine: machine.metadata!.host });
+    await waitForHomeGovernance(() => {
+      expect(screen.getTextContent()).toContain(machine.metadata!.host);
+      expect(screen.getTextContent().split(notice)).toHaveLength(isShared ? 2 : 1);
+    });
+  } finally {
+    await screen.unmount();
+    storage.setState(previous);
+    await homes.reset();
+  }
+});
+
 function connectedAccount(accountId: string, displayName: string) {
   return {
     ref: { service: DEPLOYMENT_TARGETS_TEST_SERVICE, accountId },

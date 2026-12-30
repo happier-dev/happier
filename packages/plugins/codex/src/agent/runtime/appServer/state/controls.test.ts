@@ -2,13 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
     hasCodexAppServerCollaborationMode,
-    readCodexAppServerSessionControls,
+    readCodexAppServerModels,
+    readCodexAppServerModes,
     resolveCodexAppServerCollaborationModeSelection,
 } from './controls';
 
 describe('Codex app-server session controls', () => {
     it('preserves the observed native model display name and never invents one from an unknown id', async () => {
-        const snapshot = await readCodexAppServerSessionControls({ client: { request: async method => method === 'model/list'
+        const snapshot = await readCodexAppServerModels({ client: { request: async method => method === 'model/list'
             ? { data: [{ id: 'gpt-6-luna', model: 'gpt-6-luna', displayName: 'GPT-6-Luna' }, { id: 'unknown-native-model' }] }
             : [] } });
         expect(snapshot.availableModels).toEqual([
@@ -16,7 +17,7 @@ describe('Codex app-server session controls', () => {
         ]);
     });
     it('tags the live model list with Codex-owned cost tiers by model family, leaving unknown ids untiered', async () => {
-        const snapshot = await readCodexAppServerSessionControls({ client: { request: async method => method === 'model/list'
+        const snapshot = await readCodexAppServerModels({ client: { request: async method => method === 'model/list'
             ? { data: ['gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-reserve', 'gpt-5.4-mini', 'unknown-native-model']
                 .map(id => ({ id, displayName: id })).concat([{ id: 'gpt-7-luna', displayName: 'gpt-7-luna', costTier: 'premium' } as never]) }
             : [] } });
@@ -26,7 +27,7 @@ describe('Codex app-server session controls', () => {
         });
     });
     it.each(['rejected', 'malformed', 'empty'] as const)('distinguishes %s model discovery from an unavailable observation', async (outcome) => {
-        const snapshot = await readCodexAppServerSessionControls({
+        const snapshot = await readCodexAppServerModels({
             client: { request: async (method) => {
                 if (method !== 'model/list') return [];
                 if (outcome === 'rejected') throw new Error('provider unavailable');
@@ -67,22 +68,17 @@ describe('Codex app-server session controls', () => {
             }),
         };
 
-        const snapshot = await readCodexAppServerSessionControls({
+        const snapshot = await readCodexAppServerModels({
             client,
-            authMethod: 'oauth_cli',
-            currentModeId: 'plan',
             currentModelId: 'gpt-5.5',
             currentServiceTier: 'fast',
         });
-        expect(client.request).toHaveBeenCalledWith('collaborationMode/list', {});
-        expect(client.request).toHaveBeenCalledWith('model/list', {});
+        await expect(readCodexAppServerModes(client)).resolves.toEqual([
+            { id: 'plan', name: 'Plan', description: 'Think first' },
+            { id: 'default', name: 'Default' },
+        ]);
         expect(snapshot).toEqual({
             modelsObserved: true,
-            availableModes: [
-                { id: 'plan', name: 'Plan', description: 'Think first' },
-                { id: 'default', name: 'Default' },
-            ],
-            currentModeId: 'plan',
             currentModelId: 'gpt-5.5',
             availableModels: [
                 {
@@ -103,7 +99,6 @@ describe('Codex app-server session controls', () => {
                     ],
                 },
             ],
-            configOptions: [],
         });
     });
 
@@ -140,9 +135,8 @@ describe('Codex app-server session controls', () => {
             }),
         };
 
-        const snapshot = await readCodexAppServerSessionControls({
+        const snapshot = await readCodexAppServerModels({
             client,
-            authMethod: null,
             currentModelId: 'gpt-5.6-sol',
             currentServiceTier: 'priority',
         });

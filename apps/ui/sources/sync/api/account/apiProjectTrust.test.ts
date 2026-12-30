@@ -170,7 +170,7 @@ describe('Project Trust captured UI Account API', () => {
             homes.answer(scope.serverId, readPath, { body: { status: 'absent' } });
             expect(await client.readWorkflowFiles(project)).toEqual({ project, expectedRevision: 'absent', digestsByPath: {} });
             homes.answer(scope.serverId, mutatePath, { body: { status: 'updated', revision: 3, cursor: 1 } });
-            await client.rememberWorkflowFiles({ ...saved, digestsByPath: { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) } });
+            await client.rememberWorkflowFiles(saved, { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) });
             expect(homes.requestsFor(mutatePath).map(request => request.input)).toEqual([{ purpose: 'workflows', project, expectedRevision: 2,
                 content: { t: 'plain', v: { project, digestsByPath: { ...digestsByPath, '.happier/workflows/child.yaml': 'b'.repeat(64) } } } }]);
         } finally { captured.dispose(); }

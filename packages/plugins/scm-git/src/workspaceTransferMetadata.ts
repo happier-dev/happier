@@ -1,3 +1,5 @@
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
+
 import type { ScmWorkspaceIntegrationWorkspaceTransferInput } from './types.js';
 
 import { inspectGitCheckoutIdentity } from './checkoutIdentity.js';
@@ -47,15 +49,17 @@ export function isGitWorkspaceTransferMetadata(value: unknown): value is GitWork
         return false;
     }
 
+    const hasHeadRevision = typeof candidate.headRevision === 'string'
+        && ScmCommitOidSchema.safeParse(candidate.headRevision.toLowerCase()).success;
+
     if (candidate.checkoutKind === 'branch') {
         return typeof candidate.branchName === 'string'
             && candidate.branchName.trim().length > 0
-            && (candidate.headRevision == null || /^[0-9a-f]{40}$/i.test(candidate.headRevision));
+            && (candidate.headRevision == null || hasHeadRevision);
     }
 
     if (candidate.checkoutKind === 'detached') {
-        return typeof candidate.headRevision === 'string'
-            && /^[0-9a-f]{40}$/i.test(candidate.headRevision);
+        return hasHeadRevision;
     }
 
     return false;

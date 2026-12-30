@@ -22,7 +22,6 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import type { Socket } from 'socket.io-client';
 import type { StorageState } from '@/sync/store/types';
 import { shallow } from 'zustand/vanilla/shallow';
-import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import { clearSessionSurfaceVisibilityForServerScopeReset } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
@@ -119,7 +118,6 @@ let transcriptIdsLoadedState = true;
 let transcriptLoadIssueState: any = null;
 let concurrentSessionListCacheByServerIdState: Record<string, any> = {};
 const fixtureSettings = {
-    ...settingsDefaults,
     experiments: true,
     sessionMessageSendMode: 'agent_queue' as const,
     sessionBusySteerSendPolicy: 'steer_immediately' as const,
@@ -568,7 +566,7 @@ async function renderScreen(...args: Parameters<typeof renderCanonicalScreen>) {
 }
 
 function applyFixturePreferences() {
-    shellStorage.setState({ settings: fixtureSettings });
+    shellStorage.getState().applySettingsLocal(fixtureSettings);
     shellStorage.getState().applyLocalSettings({ uiMultiPanePanelsEnabled: false }, { persist: false });
 }
 
@@ -914,6 +912,27 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         const settled = await renderSessionView();
         expect(settled.findAllByType('EmptyMessages')).toHaveLength(1);
         await settled.unmount();
+    });
+
+    it.each([
+        { holds: 'only the note that its Goal was set', said: false },
+        { holds: 'something said as well', said: true },
+    ])('shows an empty chat as empty while it holds only a Goal note (it holds $holds)', async ({ said }) => {
+        const messages = [
+            { id: 'goal-note', kind: 'agent-event', role: 'agent', createdAt: 1, event: { type: 'goal-changed' } },
+            ...(said ? [{ id: 'said', kind: 'user-text', role: 'user', createdAt: 2, text: 'Hello' }] : []),
+        ];
+        sessionState.seq = messages.length;
+        committedMessagesState = messages;
+        committedMessagesLoadedState = true;
+        transcriptIdsState = messages.map((message) => message.id);
+        transcriptIdsLoadedState = true;
+        pendingLoadedState = true;
+
+        const screen = await renderSessionView();
+        expect(screen.findAllByType('EmptyMessages')).toHaveLength(said ? 0 : 1);
+        expect(screen.findAllByType('ChatList')).toHaveLength(said ? 1 : 0);
+        await screen.unmount();
     });
 
     it('settles a seq-only transcript read failure on the retry banner instead of a second spinner', async () => {
@@ -1828,7 +1847,11 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await flushHookEffects({ cycles: 5, turns: 5 });
 
         expect(chatListRenderSpy).not.toHaveBeenCalled();
-        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, { reason: 'session_open' });
+        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, {
+            reason: 'session_open', accountLifetime: expect.objectContaining({ scope: expect.objectContaining({
+                serverId: runtime.accountScope?.serverId,
+            }) }),
+        });
 
         await screen.unmount();
     });

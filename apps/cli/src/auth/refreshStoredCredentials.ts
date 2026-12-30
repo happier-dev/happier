@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { HttpStatusError } from '@/api/client/httpStatusError';
 import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
 import { fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import {
@@ -6,6 +7,7 @@ import {
   ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1,
   ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1,
   AccountMachineRefreshBootstrapResponseV1Schema,
+  AccountRefreshCredentialErrorV1Schema,
   AccountRefreshCredentialResponseV1Schema,
   PredecessorMachineCredentialScopeV1Schema,
 } from '@happier-dev/protocol/auth/refreshCredential';
@@ -76,11 +78,20 @@ async function bootstrapRetainedTerminal(
   return await replaceStoredCredentialsForServerIdIfCurrent(serverId, current, { ...current, token });
 }
 
+export class StoredSignInRenewalRefused extends HttpStatusError {
+  readonly code = 'invalid_refresh_credential';
+
+  constructor() {
+    super(401, 'Home refused to renew this sign-in');
+  }
+}
+
 type RenewalOptions = Readonly<{
   request?: (path: string, init: RequestInit) => Promise<Response>;
   serverHttpBaseUrl?: string;
   signal?: AbortSignal;
   timeoutMs?: number;
+  throwOnSignInRefusal?: boolean;
 }>;
 
 export async function renewStoredCredentialsForServerId(
@@ -119,6 +130,7 @@ export async function renewStoredProfileCredential(
   // The requester's own app renews their sign-in; the daemon then rewrites this Session's private file.
   if (current.requesterSessionCredentialScope) return current;
   const refreshCredential = current.refreshCredential;
+  const detectRenewalRefusal = Boolean(refreshCredential && input.throwOnSignInRefusal);
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const request = input.request ?? ((path: string, init: RequestInit) =>
     fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
@@ -129,7 +141,8 @@ export async function renewStoredProfileCredential(
       await assertSavedHttpHomeAnswering(serverHttpBaseUrl, { signal, serverId });
       const response = await request(path, { ...init, signal });
       return { ok: response.ok, status: response.status,
-        data: response.ok ? await response.json().catch(() => null) : null };
+        data: response.ok || (detectRenewalRefusal && response.status === 401)
+          ? await response.json().catch(() => null) : null };
     }, input.signal).catch(() => null);
   if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) {
     return await bootstrapRetainedTerminal(serverId, current, readResponse);
@@ -142,7 +155,13 @@ export async function renewStoredProfileCredential(
       ...(!refreshCredential ? { Authorization: `Bearer ${current.token}` } : {}) },
     body: JSON.stringify(refreshCredential ? { refreshCredential } : {}),
   });
-  if (!response?.ok) return current;
+  if (!response?.ok) {
+    if (detectRenewalRefusal && response?.status === 401
+      && AccountRefreshCredentialErrorV1Schema.safeParse(response.data).success) {
+      throw new StoredSignInRenewalRefused();
+    }
+    return current;
+  }
   const parsed = AccountRefreshCredentialResponseV1Schema.safeParse(response.data);
   if (!parsed.success) return current;
   if (input.signal?.aborted) return current;
@@ -150,10 +169,7 @@ export async function renewStoredProfileCredential(
     { ...current, token: parsed.data.token, refreshCredential: parsed.data.refreshCredential });
 }
 
-export async function renewStoredCredentialsForActiveHome(input: Readonly<{
-  request?: (path: string, init: RequestInit) => Promise<Response>;
-  signal?: AbortSignal;
-  timeoutMs?: number;
+export async function renewStoredCredentialsForActiveHome(input: Omit<RenewalOptions, 'serverHttpBaseUrl'> & Readonly<{
   selectedCredentials?: StoredCredentials;
 }> = {}): Promise<StoredCredentials | null> {
   const serverId = configuration.activeServerId;

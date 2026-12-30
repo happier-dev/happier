@@ -27,7 +27,7 @@ type ActiveBrokerJobRow = Readonly<{
     brokerCapabilitiesRevision?: number | bigint | null;
 }> & (Readonly<{
     resourceId: string;
-    teamId: string;
+    teamId: string | null;
     custodianAccountId: string;
     revision: number | bigint;
     sourceBindingJson: string;

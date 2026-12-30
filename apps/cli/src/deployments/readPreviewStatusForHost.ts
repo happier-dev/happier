@@ -12,13 +12,17 @@ import {
 } from '@happier-dev/deployments';
 import { readDeploymentReceiptArtifactV1 } from '@happier-dev/deployment-protocol';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
-import { readDeploymentDomainArtifactV1, readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { expectedDeploymentContentOwner } from './deploymentContentOwner';
+import { readDeploymentDomainContentForHost } from './readDomainForHost';
+import { readDeploymentDomainServingUrlV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { deploymentSettledReceiptStateV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1, projectDeploymentPreviewDomainStateV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 import type { z } from 'zod/mini';
 import { readDeploymentEnvironmentContentForHost, type readDeploymentEnvironmentForHost, type readRetainedDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { openDeploymentReceiptForHost } from './readReceiptForHost';
-import { startsOnlyPreviewDatabase } from './previewDataProvision';
+import { startsOnlyPreviewDatabase } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
 
 type Receipt = Extract<z.infer<typeof DeploymentReceiptGetResultV1Schema>, { ok: true }>;
 type EnvironmentListPage = Extract<z.infer<typeof DeploymentEnvironmentListResultV1Schema>, { ok: true }>;
@@ -165,6 +169,8 @@ export async function readDeploymentPreviewStatusForHost(
     context: ActionExecutorContext,
     host: Parameters<typeof openDeploymentReceiptForHost>[2] & Readonly<{
         readEnvironment(environmentId: string): ReturnType<typeof readRetainedDeploymentEnvironmentForHost>;
+        open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1):
+            ReturnType<Parameters<typeof openDeploymentReceiptForHost>[2]['open']>;
         listDomains(environmentId: string, cursor?: string): ReturnType<NonNullable<ActionExecutorDeps['deploymentAction']>>;
     }>,
 ) {
@@ -194,6 +200,7 @@ export async function readDeploymentPreviewStatusForHost(
         const servesApp = !startsOnlyPreviewDatabase(receipt);
         let domainState: ReturnType<typeof projectDeploymentPreviewDomainStateV1> = 'domainless';
         let cursor: string | undefined;
+        const expectedOwner = expectedDeploymentContentOwner(context, environment.owner);
         if (servesApp) do {
             const raw = await host.listDomains(environment.id, cursor);
             if ('errorCode' in raw) return raw;
@@ -201,7 +208,8 @@ export async function readDeploymentPreviewStatusForHost(
             if (!page.ok) return page;
             for (const domain of page.domains) {
                 if (!isLiveDeploymentContentRowV1(domain) || !isReadyDeploymentPreviewDomainV1(domain, link)) continue;
-                const opened = readDeploymentDomainArtifactV1(domain, await host.open(domain.contentArtifactId, context));
+                const opened = readDeploymentDomainContentForHost(domain, await host.open(domain.contentArtifactId, context, expectedOwner),
+                    context, environment, { actionId: DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 });
                 if (opened.ok) targetUrl = readDeploymentDomainServingUrlV1(opened.content);
                 if (targetUrl !== null) break;
             }

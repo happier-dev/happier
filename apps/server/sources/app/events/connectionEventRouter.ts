@@ -12,6 +12,7 @@ import {
 import {
     ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT,
     CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT,
+    HOME_PUBLIC_ADDRESS_CHANGED_EVENT,
     parseAccountChangeRowsDelivery,
     parseCredentialQualifiedSessionDelivery,
     type AccountChangeRowsDeliveryV1,
@@ -110,6 +111,7 @@ type AccountChangeRowsGroup = {
 
 export class EventRouter {
     private accountChangeRowsTails = new Map<string, Promise<void>>();
+    private accountChangeDeliveryListeners = new Map<string, Set<(delivery: AccountChangeRowsDeliveryV1) => void>>();
     private accountChangeRowsDemandDelivery = new WeakMap<object, AccountChangeRowsDemandDelivery>();
     private userConnections = new Map<string, Set<ClientConnection>>();
     private io: SocketRoomEmitter | null = null;
@@ -265,6 +267,11 @@ export class EventRouter {
     announceSignInPolicyChange(): void {
         this.receiveSignInPolicyChange();
         this.broadcastServerSideEvent?.(SIGN_IN_POLICY_CHANGED_EVENT, { v: 1 });
+    }
+
+    /** The holder re-reads the committed Home settings after a Save on another API replica. */
+    async announceHomePublicAddressChange(): Promise<void> {
+        await this.broadcastServerSideEvent?.(HOME_PUBLIC_ADDRESS_CHANGED_EVENT, { v: 1 });
     }
 
     private readonly sessionInputReplyChangeListeners = new Set<(change: SessionInputReplyChange | null) => void>();
@@ -753,12 +760,22 @@ export class EventRouter {
         }, (recipients, payload) => localIo.to(recipients.map(({ socket }) => socket.id)).emit('update', payload));
     }
 
+    onAccountChangeDelivery(accountId: string, listener: (delivery: AccountChangeRowsDeliveryV1) => void): () => void {
+        const listeners = this.accountChangeDeliveryListeners.get(accountId) ?? new Set();
+        listeners.add(listener);
+        this.accountChangeDeliveryListeners.set(accountId, listeners);
+        return () => {
+            if (listeners.delete(listener) && listeners.size === 0) this.accountChangeDeliveryListeners.delete(accountId);
+        };
+    }
+
     /**
      * Per Account on this node, wakes are delivered in arrival order, recipients resolved in turn,
      * so each socket's pages stay contiguous.
      */
     private enqueueAccountChangeRowsDelivery(delivery: AccountChangeRowsDeliveryV1,
         resolveRecipients: () => Promise<readonly AccountChangeRowsRecipient[]>, send: SendAccountChangeRows): Promise<void> {
+        this.accountChangeDeliveryListeners.get(delivery.accountId)?.forEach(listener => listener(delivery));
         const previous = this.accountChangeRowsTails.get(delivery.accountId) ?? Promise.resolve();
         const tail = previous.then(async () => this.deliverAccountChangeRows(delivery, await resolveRecipients(), send)).catch((error: unknown) => {
             recordEventFanoutDrop({ eventName: "update", reason: "no_matching_connections" });

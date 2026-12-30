@@ -4,15 +4,17 @@ import {
   type FollowEventDeliveryV1, type FollowEventKindV1, type FollowEventV1, type FollowPolicyV1,
 } from './sessionFollowPolicyV1.js';
 
+type EditableFollowEvent = FollowEventV1 & { kind: FollowEventKindV1 };
+
 export type FollowPolicyEditorEventV1 = Readonly<{
-  event: FollowEventV1;
+  event: EditableFollowEvent;
   delivery: FollowEventDeliveryV1['delivery'];
   voice: boolean;
 }>;
 export type FollowPolicyEditorEditV1 =
   | Readonly<{ kind: 'preset'; preset: FollowPolicyV1['preset'] }>
   | Readonly<{ kind: 'voice'; enabled: boolean }>
-  | Readonly<{ kind: 'event'; event: FollowEventV1; delivery?: FollowEventDeliveryV1['delivery']; voice?: boolean }>;
+  | Readonly<{ kind: 'event'; event: EditableFollowEvent; delivery?: FollowEventDeliveryV1['delivery']; voice?: boolean }>;
 export type FollowPolicyEditorModelV1 = Readonly<{
   policy: FollowPolicyV1;
   preset: FollowPolicyV1['preset'];
@@ -30,7 +32,7 @@ export function projectFollowPolicyEditorV1(
   const value = FollowPolicyV1Schema.parse(policy);
   const policies = [value, ...additionalPolicies];
   const events = projectFollowEventConditionPickerV1({ usage: 'follow', supportedFollowEvents })
-    .flatMap((choice): FollowEventV1[] => {
+    .flatMap((choice): EditableFollowEvent[] => {
       const kind = FollowEventKindV1Schema.parse(choice.condition.kind);
       return kind === 'needs_you' ? FollowNeedsYouTypeV1Schema.options.map(type => ({ kind, type })) : [{ kind }];
     })
@@ -52,10 +54,17 @@ function customPolicy(policy: FollowPolicyV1): Extract<FollowPolicyV1, { preset:
   for (const row of projectFollowPolicyEditorV1(policy).events) result = setEvent(result, row.event, row);
   return result;
 }
-function setEvent(policy: Extract<FollowPolicyV1, { preset: 'custom' }>, event: FollowEventV1, setting: FollowEventDeliveryV1): Extract<FollowPolicyV1, { preset: 'custom' }> {
+function setEvent(policy: Extract<FollowPolicyV1, { preset: 'custom' }>, event: EditableFollowEvent, setting: FollowEventDeliveryV1): Extract<FollowPolicyV1, { preset: 'custom' }> {
   return { preset: 'custom', events: event.kind === 'needs_you'
     ? { ...policy.events, needs_you: { ...policy.events.needs_you, [event.type]: { delivery: setting.delivery, voice: setting.voice } } }
     : { ...policy.events, [event.kind]: { delivery: setting.delivery, voice: setting.voice } } };
+}
+
+/** A fresh Workflow step reports its urgent events to the origin; the Run reports its own outcome. */
+export function narrowWorkflowStepFollowPolicyV1(policy: FollowPolicyV1): FollowPolicyV1 {
+  if (policy.preset === 'quiet') return policy;
+  const { update_posted: _report, finished: _success, ...events } = customPolicy(policy).events;
+  return { preset: 'custom', events };
 }
 
 /** Immutable form edit; persistence and delivery continue through the existing owners. */

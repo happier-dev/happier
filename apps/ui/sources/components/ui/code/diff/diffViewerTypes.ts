@@ -1,5 +1,5 @@
 import type { CodeLinesViewProps } from '@/components/ui/code/view/CodeLinesView';
-import type { CodeLine } from '@/components/ui/code/model/codeLineTypes';
+import type { CodeLine, CodeLineCommentTarget } from '@/components/ui/code/model/codeLineTypes';
 import type { ReactNode } from 'react';
 import type { FindController } from '@happier-dev/plugin-ui/presentation';
 import type { ReviewUnit } from '@happier-dev/protocol/scm/comparisonOccurrences';
@@ -111,7 +111,7 @@ export type DiffViewerBaseProps = Readonly<{
     interactionMode?: CodeLinesViewProps['interactionMode'];
     rangeSelectionActive?: CodeLinesViewProps['rangeSelectionActive'];
     onPressLine?: CodeLinesViewProps['onPressLine'];
-    onPressLineRange?: CodeLinesViewProps['onPressLineRange'];
+    onPressLineRange?: (lines: readonly CodeLine[], side?: CodeLineCommentTarget['diffSide']) => void;
     pressLineWhenNotSelectable?: CodeLinesViewProps['pressLineWhenNotSelectable'];
     onPressAddComment?: CodeLinesViewProps['onPressAddComment'];
     isCommentActive?: (line: CodeLine, side?: 'before' | 'after') => boolean;
@@ -150,6 +150,7 @@ export type TextDiffViewerProps = DiffViewerBaseProps & Readonly<{
     oldText: string;
     newText: string;
     contextLines?: number;
+    precomputedLines?: readonly CodeLine[];
     /**
      * `prose`: R5, the reading face for instructions people read (two labelled sides, proportional type,
      * soft bands, no hunk headers). `code` (default) is the code diff.

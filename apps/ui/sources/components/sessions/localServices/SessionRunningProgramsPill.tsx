@@ -29,6 +29,12 @@ import { confirmServiceTerminalClosures, type ServiceTerminalClosure } from './t
 
 export type SessionRunningProgramStatus = 'running' | 'stopping' | 'exited_error' | 'stale';
 
+export type SessionRunningProgramPreview = Readonly<{
+    id: string;
+    label: string;
+    target: LocalServiceBrowserOpenTarget;
+}>;
+
 export type SessionRunningProgramItem = Readonly<{
     id: string;
     name: string;
@@ -46,14 +52,14 @@ export type SessionRunningProgramItem = Readonly<{
     ports?: readonly number[];
     /** HTTP/HTTPS preview URL; only present for HTTP listeners so Open preview is HTTP-only. */
     previewUrl?: string;
-    /** Optional canonical browser target for useServicesOpenInBrowser. */
-    browserOpenTarget?: LocalServiceBrowserOpenTarget;
+    previews?: readonly SessionRunningProgramPreview[];
     outputTerminal?: SessionTerminalViewTargetV1;
 }>;
 
 export type SessionRunningProgramsPillProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     summary?: LocalServiceSessionProgramSummaryV1 | null;
+    guest?: boolean;
     /** Static lists are ready by default. Live lists use the inventory feed's read status. */
     inventoryStatus?: 'loading' | 'error' | 'ready';
     hasUnlistedPrograms?: boolean;
@@ -71,7 +77,7 @@ export type SessionRunningProgramsPillProps = Readonly<{
     open?: boolean;
     onOpenChange?: (open: boolean) => void;
     /** Opens HTTP preview via the canonical useServicesOpenInBrowser owner. */
-    onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
+    onOpenPreview?: (program: SessionRunningProgramItem, target?: LocalServiceBrowserOpenTarget) => void | Promise<unknown>;
     onStop?: (program: SessionRunningProgramItem, terminalAlreadyWarned?: boolean) => void | Promise<unknown>;
     /** Restart is available for failed launches and running rows with a recorded command. */
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -226,9 +232,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     rowActions: {
         flexDirection: 'row',
+        flexWrap: 'wrap',
         alignItems: 'center',
         gap: theme.space.s4,
-        flexShrink: 0,
+        maxWidth: '100%',
     },
     actionDisabled: {
         opacity: 0.45,
@@ -306,6 +313,7 @@ type PopoverBodyProps = Readonly<{
     machineName?: string | null;
     /** What the pill counts; the panel says it while there is no list to show. */
     runningCount: number;
+    guestRunningLabel: string | null;
     exitedCount: number;
     inventoryStatus?: SessionRunningProgramsPillProps['inventoryStatus'];
     hasUnlistedPrograms?: boolean;
@@ -314,7 +322,7 @@ type PopoverBodyProps = Readonly<{
     programs: readonly SessionRunningProgramItem[];
     disconnected: boolean;
     lastSeenAt?: number | null;
-    onOpenPreview?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
+    onOpenPreview?: SessionRunningProgramsPillProps['onOpenPreview'];
     onStop?: SessionRunningProgramsPillProps['onStop'];
     onRestart?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
     onShowOutput?: (program: SessionRunningProgramItem) => void | Promise<unknown>;
@@ -335,7 +343,9 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
     const runner = useLocalServiceActionRunner({ presentation: 'inline' });
     const isError = program.status === 'exited_error';
     const isStopping = program.status === 'stopping';
-    const hasHttpPreview = Boolean(program.previewUrl || program.browserOpenTarget);
+    const previews = program.previews ?? (program.previewUrl ? [null] : []);
+    const multiplePreviews = previews.length > 1;
+    const openPreviewLabel = t('localServices.runningPrograms.openPreview');
     const metaParts: string[] = [];
     const uptimeMs = program.uptimeStartedAt === undefined ? program.uptimeMs : Math.max(0, Date.now() - program.uptimeStartedAt);
     if (props.sessionTitle) metaParts.push(props.sessionTitle);
@@ -398,23 +408,27 @@ export function SessionRunningProgramRow(props: ProgramRowProps): React.ReactEle
                     </View>
 
                     <View style={styles.rowActions}>
-                        {!isError && hasHttpPreview && props.onOpenPreview ? (
+                        {!isError && props.onOpenPreview ? previews.map(preview => (
                             <RoundButton
-                                testID={`session-program-open-preview-${program.id}`}
+                                key={preview?.id ?? program.id}
+                                testID={`session-program-open-preview-${program.id}${multiplePreviews ? `-${preview?.id}` : ''}`}
                                 size="small"
                                 display="secondary"
-                                title={t('localServices.runningPrograms.openPreview')}
+                                title={multiplePreviews ? preview?.label : openPreviewLabel}
+                                accessibilityLabel={multiplePreviews ? `${openPreviewLabel} ${preview?.label}` : openPreviewLabel}
                                 disabled={actionsDisabled}
                                 leading={<Icon name="arrow-square-out" size={13} color={theme.colors.text.primary} />}
                                 onPress={() => {
                                     void runner.run({
                                         id: 'open',
                                         failureTitle: t('localServices.actions.failureTitle.open', { service: program.name }),
-                                        action: async () => props.onOpenPreview?.(program),
+                                        action: async () => preview
+                                            ? props.onOpenPreview?.(program, preview.target)
+                                            : props.onOpenPreview?.(program),
                                     });
                                 }}
                             />
-                        ) : null}
+                        )) : null}
 
                         {isError && program.outputTerminal && props.onShowOutput ? (
                             <RoundButton
@@ -566,7 +580,9 @@ const SessionRunningProgramsPopoverBody = React.memo(function SessionRunningProg
                         {status ? <Text style={styles.emptyTitle}>{status}</Text> : null}
                         {unlistedPrograms}
                         {!unlistedPrograms && props.runningCount > 0 ? (
-                            <Text style={styles.emptyDescription}>{t('localServices.pane.running', { count: props.runningCount })}</Text>
+                            <Text style={styles.emptyDescription}>
+                                {props.guestRunningLabel ?? t('localServices.pane.running', { count: props.runningCount })}
+                            </Text>
                         ) : null}
                         {props.exitedCount > 0 ? (
                             <Text style={styles.emptyDescription}>{`${props.exitedCount} ${t('localServices.runningPrograms.exited', { count: props.exitedCount })}`}</Text>
@@ -647,7 +663,7 @@ export function SessionRunningProgramsPill(
         [props.programs],
     );
 
-    const runningCount = props.summary?.runningCount ?? runningPrograms.length;
+    const runningCount = props.summary?.programs?.length ?? props.summary?.runningCount ?? runningPrograms.length;
     const exitedCount = props.summary ? (props.summary.exitedCount ?? 0) : errorPrograms.length;
     const reportedCount = props.summary ? runningCount + exitedCount : props.programs.length;
     const hasVisibleItems = runningCount > 0
@@ -658,8 +674,16 @@ export function SessionRunningProgramsPill(
         return null;
     }
 
+    let guestRunningLabel: string | null = null;
+    if (props.guest && props.summary && !props.summary.programs && runningCount > 0) {
+        const previewCount = new Set(props.summary.ports).size;
+        // The compact guest summary reports ports and an indication of other work.
+        guestRunningLabel = previewCount > 0
+            ? t('localServices.runningPrograms.guestPreviewCount', { count: previewCount })
+            : t('localServices.runningPrograms.guestSomethingRunning');
+    }
     const uniquePorts = props.summary?.ports ?? [...new Set(runningPrograms.flatMap(program => program.ports ?? []))];
-    const portsSummary = uniquePorts.length > 0 ? uniquePorts.map((port) => `:${port}`).join(' ') : null;
+    const portsSummary = !guestRunningLabel && uniquePorts.length > 0 ? uniquePorts.map((port) => `:${port}`).join(' ') : null;
 
     const pillDotStatus: ServiceRowStatus = disconnected
         ? 'stale'
@@ -676,7 +700,9 @@ export function SessionRunningProgramsPill(
                     testID={pillTestId}
                     accessibilityRole="button"
                     accessibilityLabel={
-                        disconnected
+                        guestRunningLabel
+                            ? disconnected ? `${guestRunningLabel} · ${formatOfflineDetail(props.lastSeenAt)}` : guestRunningLabel
+                            : disconnected
                             ? formatDisconnectedSummary(reportedCount, props.lastSeenAt)
                             : exitedCount > 0
                                 ? [
@@ -702,7 +728,9 @@ export function SessionRunningProgramsPill(
                         status={pillDotStatus}
                         testID={`${pillTestId}-dot`}
                     />
-                    {compact ? (
+                    {guestRunningLabel ? (
+                        <Text numberOfLines={1} style={disconnected ? styles.pillMuted : styles.pillWord}>{guestRunningLabel}</Text>
+                    ) : compact ? (
                         <Text style={disconnected ? styles.pillMuted : styles.pillCount}>{String(reportedCount)}</Text>
                     ) : disconnected ? (
                         <Text style={styles.pillMuted}>
@@ -764,6 +792,7 @@ export function SessionRunningProgramsPill(
                         maxHeight={maxHeight}
                         programs={props.programs}
                         runningCount={runningCount}
+                        guestRunningLabel={guestRunningLabel}
                         exitedCount={exitedCount}
                         inventoryStatus={props.inventoryStatus}
                         machineName={props.machineName}

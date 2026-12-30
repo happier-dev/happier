@@ -7,14 +7,14 @@ const T = { said: 4.4, find: 5.2, off: 6.7, price: 8.3, ask: 9.8, end: 17 };
 const ASK = ['Ready to go live', 'Say yes, or tap.'];
 const JACKET = '<svg viewBox="0 0 200 200"><path d="M70 34 44 48 26 112l22 8 8-22v72h88V98l8 22 22-8-18-64-26-14-16 14H86z" fill="var(--jacket)"/><path d="M100 48v122M66 118h22M112 118h22" stroke="rgba(0,0,0,.35)" stroke-width="3" fill="none"/><path d="M84 34q16 22 32 0" fill="none" stroke="rgba(0,0,0,.35)" stroke-width="4"/></svg>';
 
-export const html = ({ id, more, hostedVoice }) => `${head({ id, h2: 'Say it. Watch it happen.' })}
+export const html = ({ id, more }) => `${head({ id, h2: 'Say it. Watch it happen.' })}
   <p class="vo__q">${WORDS.map((w, i) => `<span>${i ? '' : '“'}${w}${i === WORDS.length - 1 ? '”' : ' '}</span>`).join('')}</p><canvas class="vo__w" aria-hidden="true"></canvas>
   <div class="vo card"><header><i></i><i></i><i></i><b>Your shop</b></header>
     <div class="vo__g"><div class="vo__pic is-on" aria-hidden="true">${JACKET}<em>−20%</em></div>
       <div class="vo__f"><h3>Winter jacket</h3><p>Price<span class="vo__p"><s>€180</s><b>€144</b></span></p><p>Discount<span class="vo__d">20%</span></p><span class="vo__b">Publish</span></div></div>
     <div class="vo__a is-on"><p><b>${ASK[0]}</b><span>${ASK[1]}</span></p><button type="button" data-no>Not yet</button><button type="button" class="act" data-yes>Yes, publish</button></div>
     <span class="vo__me" aria-hidden="true">${cursor()}<em>Happier</em></span></div>
-  <p class="fn__f">Works in your own apps, on your own computer. ${hostedVoice ? 'Talk with any model you like, or with Happier Voice.' : 'Talk with your own agent, your own keys or a local model.'}</p><p class="sc__more">${more}</p>`;
+  <p class="fn__f">Works in your own apps, on your own computer. Talk with any model you like, or with Happier Voice.</p><p class="sc__more">${more}</p>`;
 
 export function mount(el) {
   const words = [...el.querySelectorAll('.vo__q span')], canvas = el.querySelector('.vo__w'), shop = el.querySelector('.vo'), pointer = el.querySelector('.vo__me'), price = el.querySelector('.vo__p b'), was = el.querySelector('.vo__p s'), discount = el.querySelector('.vo__d');

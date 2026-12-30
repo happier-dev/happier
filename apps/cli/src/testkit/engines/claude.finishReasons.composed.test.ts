@@ -195,10 +195,11 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
     } finally { await conversation.dispose(); }
   }));
 
-  it('shows a prompt hook rejection once', () => withClaudeEngine(async engine => {
+  it('fails a prompt refused by a hook and takes the next input', () => withClaudeEngine(async engine => {
     const conversation = await start(engine, 'First message');
     const reason = 'Blocked by policy.';
     const notice = `UserPromptSubmit operation blocked by hook:\n${reason}`;
+    const result = `${notice}\n\nOriginal prompt: First message`;
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
       await engine.vendor.replay!([
@@ -213,16 +214,21 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
         },
         {
           type: 'result', subtype: 'success', is_error: false, num_turns: 0, stop_reason: null,
-          result: notice, prompt_ending: { kind: 'blocked_by_hook' }, uuid: '$id', session_id: '$conversation',
+          result, prompt_ending: { kind: 'blocked_by_hook' }, uuid: '$id', session_id: '$conversation',
         },
       ]);
-      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      expect(await conversation.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining(reason) });
       if ('readRun' in conversation) {
-        expect(conversation.readRun()?.inputTurns?.last?.result).toEqual({ kind: 'text', value: notice });
+        expect(conversation.readRun()?.inputTurns?.last).toMatchObject({ state: 'failed' });
       } else {
-        await vi.waitFor(() => expect(conversation.readAppTranscriptSources().rows
-          .filter(row => JSON.stringify(row.content).includes(reason))).toHaveLength(1));
+        expect(conversation.readAppTranscriptSources().rows
+          .filter(row => JSON.stringify(row.content).includes('Original prompt:'))).toHaveLength(0);
       }
+      await conversation.send('Try again.');
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
+      await engine.vendor.say('The next answer.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
     } finally { await conversation.dispose(); }
   }));
 

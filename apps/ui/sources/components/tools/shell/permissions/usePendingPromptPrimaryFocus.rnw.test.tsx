@@ -41,6 +41,7 @@ describe('Next answer focus through React Native Web', () => {
         { kind: 'choice', placement: 'prompt' },
         { kind: 'choice', placement: 'card' },
         { kind: 'choice', placement: 'timeline' },
+        { kind: 'inline-choice', placement: 'timeline' },
         { kind: 'text', placement: 'prompt' },
         { kind: 'permission', placement: 'prompt' },
         { kind: 'action', placement: 'prompt' },
@@ -49,7 +50,7 @@ describe('Next answer focus through React Native Web', () => {
         const requestId = 'question-1';
         const input = kind === 'text'
             ? { questions: [{ id: 'answer', question: 'Describe your choice', selection: 'text', required: true }] }
-            : { questions: [{ question: 'Do you prefer River or Meadow?', header: 'Claude question',
+            : { questions: [{ question: 'Do you prefer River or Meadow?', ...(kind === 'inline-choice' ? {} : { header: 'Question about a choice' }),
                 options: [{ label: 'River', description: 'I prefer River' }, { label: 'Meadow', description: 'I prefer Meadow' }], multiSelect: false }] };
         const tool = makeToolCall({ name: 'AskUserQuestion', state: 'running', input,
             permission: { id: requestId, status: 'pending' } });
@@ -87,7 +88,8 @@ describe('Next answer focus through React Native Web', () => {
                             toolViewDetailLevelDefaultLocalControl: settingsDefaults.toolViewDetailLevelDefaultLocalControl,
                             toolViewDetailLevelByToolName: {}, toolViewExpandedDetailLevelDefault: 'summary',
                             toolViewExpandedDetailLevelByToolName: {}, toolViewTapAction: 'expand',
-                            permissionPromptSurface: 'composer', toolViewTimelineFeedDefaultExpanded: false,
+                            permissionPromptSurface: kind === 'inline-choice' ? 'transcript' : 'composer',
+                            toolViewTimelineFeedDefaultExpanded: false,
                         }} />;
         const tree = () => wrapWithSessionTranscriptSource(<React.Suspense fallback={<div data-testid="hydrating" />}><AppPaneProvider>
             {renderAnswer()}
@@ -96,6 +98,9 @@ describe('Next answer focus through React Native Web', () => {
         await React.act(async () => root!.render(tree()));
         const testID = kind === 'text' ? 'ask-user-question.freeform:0' : kind === 'permission' ? 'permission-footer.allow'
             : kind === 'action' ? 'action-confirmation-approve' : 'ask-user-question.option:0:0';
+        if (kind === 'inline-choice') {
+            expect(container.textContent?.split(input.questions[0]!.question)).toHaveLength(2);
+        }
         const first = container.querySelector<HTMLElement>(`[data-testid="${testID}"]`);
         expect(first).not.toBeNull();
         expect(document.activeElement).toBe(first);

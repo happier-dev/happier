@@ -406,7 +406,7 @@ extension HomeTileModel {
       // The usual range is a comparison: it never stands in for a stale stamp, and a hidden amount hides it too.
       if !stale, !sensitive, let usual = s.usual {
         let range = widgetString("usual.range", HomeFormat.value(usual.low, unit: s.unit, compact: true), HomeFormat.value(usual.high, unit: s.unit, compact: true))
-        stamps = [activitySentence([range, clock])] + stamps
+        stamps = [activitySentence([range, clock ?? ""])] + stamps
       }
     case let .meter(meter):
       form = .meter(meter, paceAt: now)

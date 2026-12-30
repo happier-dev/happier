@@ -724,7 +724,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
     resourceId: string,
     signal: AbortSignal,
   ): Promise<Readonly<{
-    teamId?: string;
+    teamId?: string | null;
     source: TeamCredentialSourceBindingV1;
     brokerPlacement: TeamCredentialBrokerPlacementV1 | null;
     revision: number;
@@ -742,7 +742,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
   openProviderConnectionTransport: ProviderConnectionHttpTransport['open'];
   resolveExactSelection?(input: Readonly<{
     machineId: string;
-    teamId: string;
+    teamId: string | null;
     resourceId: string;
     expectedResourceRevision: number;
     source: ProviderConnectionSource;
@@ -775,7 +775,7 @@ export function createProviderConnectionBrokerSourceOpen(input: Readonly<{
         ? await (async () => {
           if (
             !input.resolveExactSelection
-            || !resource?.teamId
+            || resource?.teamId === undefined
             || !request.modelId
             || !request.sourceRevision
           ) return null;

@@ -8,6 +8,7 @@ import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflow
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { WorkflowDefinitionArtifactHeaderV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { readApprovalActionTitle } from '@/components/approvals/approvalRequestTitle';
@@ -27,10 +28,13 @@ import { applyMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests }
 import { getBuiltInProfile } from '@/sync/domains/profiles/profileUtils';
 import { getProfileDisplayName } from '@/components/profiles/profileDisplay';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPaneScope';
+import { resolvePaneTabParentDestination } from '../panes/paneTabWindowTransfer';
 import * as workspaceRoutes from '@/components/appShell/workspace/workspaceRoutes';
 import * as workspaceRefs from '@/sync/domains/workspaces/workspaceRefs';
 import {
-    readDestinationInstanceTitle,
+    hrefForDestinationRef,
+    resolveWorkspaceDestinationInstanceRoute, readDestinationInstanceTitle,
     resolveCompactAppDestinations,
     resolveDestinationRefFromHref,
     useDestinationInstanceTitles,
@@ -75,6 +79,14 @@ afterEach(() => {
 });
 
 describe('Project destination instance titles', () => {
+    it('uses the parent Project title for a detached file tab', () => {
+        const parent = resolvePaneTabParentDestination({ kind: 'paneTab', ...scope, layoutId: 'work',
+            scopeId: buildProjectPaneScopeId(lumen.id, lumen.serverId), tabKey: 'file:src/main.ts' });
+        if (!parent) throw new Error('Expected the detached file’s Project');
+        expect(readDestinationInstanceTitle(catalog, parent, { fallbackTitle: 'Previously shown Project' })).toBe(lumen.label);
+        expect(hrefForDestinationRef(catalog, parent)).toBe(`/projects/${lumen.id}?serverId=${lumen.serverId}`);
+    });
+
     it('does not notify tab title readers for Account preference changes', async () => {
         const entries = [{ key: 'tab', ref: destination('/settings/appearance') }];
         const hook = await renderHook(() => useDestinationInstanceTitleSources(catalog, entries));
@@ -268,6 +280,20 @@ describe('Project destination instance titles', () => {
         expect(hook.getCurrent().get('1')).not.toBe(t('artifacts.notFound'));
         await hook.unmount();
     });
+    it('names the Inbox page of past decisions History, with its own mark, before that page has loaded', () => {
+        const ref = destination('/inbox/history');
+        expect(readDestinationInstanceTitle(catalog, ref)).toBe('History');
+        // The loaded page's own headline does not rename it.
+        expect(readDestinationInstanceTitle(catalog, ref, { publishedTitle: { ref, title: 'What was decided', source: 'page' } })).toBe('History');
+        expect(resolveWorkspaceDestinationInstanceRoute(catalog, ref).presentation?.icon).toBe('clock-counter-clockwise');
+    });
+
+    it('gives an open Session the conversation glyph and leaves the house to Home', () => {
+        const icon = (href: string) => resolveWorkspaceDestinationInstanceRoute(catalog, destination(href)).presentation?.icon;
+        expect(icon('/session/s1')).toBe('chats-circle');
+        expect(icon('/')).toBe('house');
+    });
+
     it('restores a decided approval subject before and after its artifact arrives without a mounted page', async () => {
         const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,
@@ -375,9 +401,13 @@ describe('Project destination instance titles', () => {
         }
     });
 
-    it('keeps the settled status of a plugin Approval once its body loads, and names none from its header alone', () => {
+    it.each([
+        { status: 'executed', outcome: 'executed', execution: { executedAtMs: 3, ok: true, result: { published: true } } },
+        { status: 'failed', outcome: 'not_run', execution: { executedAtMs: 3, ok: false,
+            errorCode: 'provider_connection_invalid', error: 'provider_connection_invalid', effectAttempted: false } },
+    ])('names the plugin Approval outcome $outcome only after loading its body', ({ status, outcome, execution }) => {
         const request = TargetActionApprovalRequestV1Schema.parse({
-            v: 1, kind: 'plugin_target_action', status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+            v: 1, kind: 'plugin_target_action', status, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'cli' }, requestedSurface: 'cli',
             qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' },
             secretInputPaths: [], inputFields: [{ path: 'releaseTag', title: 'Release tag' }],
@@ -388,7 +418,7 @@ describe('Project destination instance titles', () => {
                 serverId: scope.serverId, accountId: 'account-a', machineId: 'machine-exact',
                 actionId: 'action.invoke', requestId: 'plugin-executed' },
             decision: { kind: 'approve', decidedAtMs: 2 },
-            execution: { executedAtMs: 3, ok: true, result: { published: true } },
+            execution,
         });
         const artifact: DecryptedArtifact = { id: 'plugin-executed', isDecrypted: true, title: request.summary,
             header: buildTargetActionApprovalArtifactHeaderV1(request),
@@ -402,7 +432,39 @@ describe('Project destination instance titles', () => {
             expect(cold).not.toContain(' · ');
             storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts,
                 [artifact.id]: { ...artifact, body: JSON.stringify(request), bodyVersion: 1 } } }));
-            expect(readDestinationInstanceTitle(catalog, ref)).toBe(`${cold} · ${formatApprovalStatusLabel('executed')}`);
+            expect(readDestinationInstanceTitle(catalog, ref)).toBe(`${cold} · ${formatApprovalStatusLabel(outcome)}`);
+        } finally {
+            storage.setState((state) => ({ ...state, artifacts: before }));
+        }
+    });
+
+    it('names a refused confidential entry as Not entered in its retained tab', () => {
+        const actionId = 'browser.automation.secret.fill';
+        const actionArgs = { serverId: scope.serverId, sessionId: 'session-1', machineId: 'machine-1', purpose: 'Sign in',
+            browserSessionId: 'browser-1', viewId: 'view-1', tabId: 'tab-1', frameId: 'frame-1',
+            documentId: 'document-1', navigationGeneration: 1, origin: 'https://example.com',
+            field: { fieldId: 'password', focusId: 'focus-1', locator: '#password' } };
+        const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 3,
+            createdBy: { surface: 'system', sessionId: 'session-1' }, requestedSurface: 'ui',
+            actionId, summary: 'Sign in', actionArgs,
+            executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+                serverId: scope.serverId, accountId: scope.accountId, sessionId: 'session-1', machineId: 'machine-1',
+                target: { kind: 'session', sessionId: 'session-1' }, actionId, requestId: 'secret-entry' },
+            decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' },
+            execution: { executedAtMs: 3, effectAttempted: true, ok: true, result: { status: 'refused', code: 'target_changed' } },
+        });
+        const artifact: DecryptedArtifact = { id: 'secret-entry', isDecrypted: true, title: request.summary,
+            header: buildApprovalRequestArtifactHeaderV1(request), createdAt: 1, updatedAt: 3, headerVersion: 1, seq: 1 };
+        const before = storage.getState().artifacts;
+        try {
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts, [artifact.id]: artifact } }));
+            const ref = destination(`/inbox/approvals/${artifact.id}`);
+            const cold = readDestinationInstanceTitle(catalog, ref);
+            expect(cold).toBeTruthy();
+            expect(cold).not.toContain(' · ');
+            storage.setState((state) => ({ ...state, artifacts: { ...state.artifacts,
+                [artifact.id]: { ...artifact, body: JSON.stringify(request), bodyVersion: 1 } } }));
+            expect(readDestinationInstanceTitle(catalog, ref)).toBe(`${cold} · ${formatApprovalStatusLabel('not_entered')}`);
         } finally {
             storage.setState((state) => ({ ...state, artifacts: before }));
         }

@@ -243,10 +243,13 @@ describe('external-linked durable takeover continuation', () => {
         },
         validateProgressSelection: async () => undefined,
         publishProgress: async () => undefined,
-        runAdmitted: async (admitted: ExternalSessionOperationRecordV1, admission?: ExternalSessionOperationAccountAdmission) =>
-          await runner.resume({
+        runAdmitted: async (admitted: ExternalSessionOperationRecordV1, admission?: ExternalSessionOperationAccountAdmission) => {
+          const outcome = await runner.resume({
             sessionId: admitted.request.sessionId, operationId: admitted.operationId, revision: admitted.revision,
-          }, admission),
+          }, admission);
+          if (outcome.ok && !('progress' in outcome)) throw new Error('expected retained takeover progress');
+          return outcome;
+        },
       };
       const start = createExternalSessionTakeoverStartActionExecutor(dependencies);
       const result = await start.start({ request });
@@ -1872,7 +1875,7 @@ describe('external-linked durable takeover continuation', () => {
           retryTargetPhase: 'admitting',
         },
       });
-      if (!first.ok) throw new Error('expected failed durable progress');
+      if (!first.ok || !('progress' in first)) throw new Error('expected failed durable progress');
 
       await expect(runner.retry({
         sessionId: record.request.sessionId,
@@ -2114,7 +2117,7 @@ describe('external-linked durable takeover continuation', () => {
           },
         },
       });
-      if (!ambiguous.ok) throw new Error('expected ambiguous admission progress');
+      if (!ambiguous.ok || !('progress' in ambiguous)) throw new Error('expected ambiguous admission progress');
       expect(resumeSession).not.toHaveBeenCalled();
 
       await expect(runner.resume({

@@ -362,6 +362,10 @@ export const AgentUiCloudDeclarationV1Schema = lazyZodSchema(() => z.strictObjec
     })),
   }),
   textOnlyKey: z.optional(AgentUiTranslationKeySchema),
+  inputPictures: z.optional(z.strictObject({
+    maxCount: z.number().check(z.int(), z.minimum(1)),
+    maxFileBytes: z.number().check(z.int(), z.minimum(1)),
+  })),
   vendorLink: z.optional(z.strictObject({
     labelKey: AgentUiTranslationKeySchema,
     url: AgentUiCloudHttpsV1Schema,

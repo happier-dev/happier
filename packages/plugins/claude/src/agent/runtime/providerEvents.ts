@@ -37,6 +37,10 @@ export const ClaudeSdkTurnCheckpointSchema = zUnion([
   ClaudeSdkUuidSchema,
 ]);
 
+export const ClaudeNativeCommandSchema = zObject({
+  name: zString(), description: zOptional(zString()), canonicalName: zOptional(zString()),
+});
+
 export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   (<T extends ZodMiniObject>(schema: T) => zClone(schema, { ...schema._zod.def, catchall: zNever() }) as ZodMiniObject<T['shape'], ZodCore.$strict>)(zExtend(ProviderTurnEventBaseSchema, {
     kind: zLiteral('skill-usage'),
@@ -52,7 +56,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   })),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('available-commands'),
-    commands: zArray(zObject({ name: zString(), description: zOptional(zString()) })),
+    commands: zArray(ClaudeNativeCommandSchema),
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('context-compaction'),
@@ -98,6 +102,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
     kind: zLiteral('turn-progress'),
     retry: zOptional(zStrictObject({
       attempt: zNumber().check(zInt(), zPositive()),
+      nextRetryAtMs: zOptional(zNumber().check(zInt(), zNonnegative())),
       reason: zEnum(['connection_failed', 'rate_limited', 'server_error', 'unknown']),
     })),
     typedInTerminal: zOptional(zLiteral(true)),
@@ -121,6 +126,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('message-delta'),
+    streamMessageId: zOptional(providerIdentity()),
     sidechainId: zOptional(providerIdentity()),
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     delta: zUnknown(),
@@ -157,6 +163,7 @@ export const ClaudeProviderEventSchema = zDiscriminatedUnion('kind', [
   }),
   zExtend(ProviderEventBaseSchema, {
     kind: zLiteral('transcript-agent-message-committed'),
+    streamMessageId: zOptional(providerIdentity()),
     sidechainId: zOptional(providerIdentity()),
     turnId: zOptional(zString().check(zTrim(), zMinLength(1))),
     agentId: zString().check(zTrim(), zMinLength(1)),

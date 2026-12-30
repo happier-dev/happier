@@ -102,6 +102,7 @@ export async function createTeamInvitation(params: Readonly<{
     recipientEmail: string | null;
     /** Only where the seat's price was shown to the billing owner beside the press. */
     approveSeat?: boolean;
+    purchaseShown?: string;
     requestKey: string;
     /**
      * The invoking surface's mount lifetime.
@@ -127,7 +128,7 @@ export async function createTeamInvitation(params: Readonly<{
             historyAccess: params.historyAccess,
             recipientEmail: params.recipientEmail,
             requestKey: params.requestKey,
-            ...(params.approveSeat ? { approveSeat: true as const } : {}),
+            ...(params.approveSeat ? { approveSeat: true as const, ...(params.purchaseShown ? { purchaseShown: params.purchaseShown } : {}) } : {}),
         },
         parse: (value) => TeamInvitationCreateResultV1Schema.parse(value),
         ...(params.signal ? { signal: params.signal } : {}),

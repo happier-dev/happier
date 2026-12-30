@@ -1,3 +1,4 @@
+import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isManagedCreatorLifecycleInvocationV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ownerShareRefusal } from './machineOwnerShareMaterial';
@@ -2460,8 +2461,12 @@ async function authorizeMachineRpcRoute(
             targetWorkspaceRefId: privateRecovery.data.targetWorkspaceRefId,
           }) ?? null : null;
       const privateSyncExecution = privateSyncLookup?.kind === 'matched' ? privateSyncLookup.capture : null;
+      const restrictedProjectCopy = workspaceTargetPhase && writerTargetRouting !== undefined
+        && request.callerInputAuthorization !== undefined
+        && hasRestrictedProjectCopySourceV1(request.callerInputAuthorization.binding);
       if (privateRecovery?.success && privateSyncLookup?.kind === 'native_admitted') return authorized;
       if (privateSyncLookup?.kind === 'private_unavailable'
+        || restrictedProjectCopy && !privateSyncExecution
         // The owner's other links are this computer's own; anybody else's lives in that person's folder.
         || privateRecovery && !privateSyncExecution && context.actorAccountId !== context.custodianAccountId) {
         return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };
@@ -2600,11 +2605,20 @@ async function authorizeMachineRpcRoute(
   const sessionRule = resolveSocketRpcSessionAuthorization(request.method);
   if (sessionRule?.serverMintedContext === 'session.read') {
     const authorization = parseSocketRpcAuthorizationContext(request.authorization);
-    if (authorization?.kind !== 'session.read') return forbidden('session_authorization');
     const requestedSessionId = readSessionIdFromParams(request.params, request.method);
-    return requestedSessionId && requestedSessionId === authorization.sessionId
+    if (authorization?.kind === 'session.read') {
+      return requestedSessionId && requestedSessionId === authorization.sessionId
+        ? { ok: true }
+        : forbidden('session_target');
+    }
+    // Only Home can route a released owner's read, with a custodian admission on installed Machines.
+    const admission = request.machineAdmission;
+    return sessionRule.releasedOwnerMachineRead && requestedSessionId
+      && (!admission || admission.actorAccountId === admission.custodianAccountId)
+      && request.authorization === undefined && source === 'authenticated_home_socket'
+      && machine && request.method === `${machine.machineId}:${sessionRule.method}`
       ? { ok: true }
-      : forbidden('session_target');
+      : forbidden('session_authorization');
   }
   if (sessionRule?.method === SESSION_RPC_METHODS.SESSION_DELETE && request.machineAdmission !== undefined) {
     const targeted = TargetedActionRpcRequestV1Schema.safeParse(request.params);

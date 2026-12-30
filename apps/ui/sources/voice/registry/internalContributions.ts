@@ -39,3 +39,10 @@ export function getBundledVoiceProviderEntry(providerId: string): VoiceProviderR
   const entry = getBundledBaseVoiceProviderRegistry().get(providerId);
   return entry?.source.kind === 'bundled' ? entry : null;
 }
+
+/** Executable in the App. The owning Session's daemon admits each native call. */
+export function isBundledAgentSessionRealtimeProvider(providerId: string): boolean {
+  const entry = getBundledVoiceProviderEntry(providerId);
+  return entry?.kind === 'voice.conversation-provider.v1'
+    && entry.declaration?.execution?.kind === 'experimental_agent_session_realtime';
+}

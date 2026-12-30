@@ -25,6 +25,7 @@ import {
   createClaudeWorkflowSystemRecordBridge,
 } from '../workflowRecords/workflowRuntime.js';
 import { isClaudeSidechainRuntimeEvidence } from '../hooks/sidechain.js';
+import type { ClaudeGoalPublicationReceipt } from './goalControl/nativeControl.js';
 import { extractToolUseBlocksFromSdkMessage } from './remote/sdk/streamEvents.js';
 import type {
   ClaudeAgentSdkContext,
@@ -129,25 +130,27 @@ export function createClaudeTodoWriteObserver(
 
 export function createClaudeNativeGoalWorkStatePublisher(
   context: AgentSessionRuntimeContext,
-): (snapshot: SessionWorkStateV1) => Promise<void> {
+): (snapshot: SessionWorkStateV1, goalControl?: 'set' | 'clear') => Promise<ClaudeGoalPublicationReceipt> {
   const publisher = context.workState.publisher('goals');
   let sourceSequence = 0;
-  return async (snapshot) => {
+  return async (snapshot, goalControl) => {
     const items = snapshot.items
       .map(toNativeGoalWorkStateItem)
       .filter((item): item is WorkStateItem => item !== null);
     const primaryLocalId = items.some((item) => item.localId === snapshot.primaryItemId)
       ? snapshot.primaryItemId
       : null;
-    await publisher.publish({
+    return await publisher.publish({
       sourceSequence: ++sourceSequence,
       observedAtMs: snapshot.updatedAt,
+      ...(goalControl === undefined ? {} : { goalControl }),
       items,
       primaryLocalId,
     }).then((result) => {
       if (result.status !== 'applied' && result.status !== 'unchanged') {
         throw new Error('diagnostic' in result ? result.diagnostic.code : 'agent_work_state_publication_unconfirmed');
       }
+      return { status: result.status, revision: result.revision };
     }).catch((error) => {
       context.services.logger.warn('[Claude] native goal work-state publication failed', {
         error: error instanceof Error ? error.message : String(error),
@@ -322,6 +325,7 @@ export function createClaudeNativeExecutionRunAgentSdkContext(
     agentRuntime: {
       exec: createClaudeNativeSdkQueryContext(context.services.exec, (message) => context.services.logger.warn(message), services.nativeLaunch, context.services.logger),
       fileFollow: services.fileFollow,
+      ...(services.publishRunNotice ? { publishRunNotice: services.publishRunNotice } : {}),
       hooks: services.hooks,
       toolExecution: services.toolExecution,
       ...(services.inputFiles ? { inputFiles: services.inputFiles } : {}),

@@ -52,7 +52,8 @@ describe('projectSourceTeamMove CI token reissue', () => {
         { name: 'retires a fully replaced live family child-first', sharedRoot: false, loseReply: false },
         { name: 'preserves another Project when Move completes', sharedRoot: true, loseReply: false },
         { name: 'preserves another Project on a partial Move and retry', sharedRoot: true, loseReply: true },
-    ])('$name', async ({ sharedRoot, loseReply }) => {
+        { name: 'does not replace a limited token whose rules the person never signed', sharedRoot: false, loseReply: false, limitedRoot: true },
+    ])('$name', async ({ sharedRoot, loseReply, limitedRoot }) => {
         const accountSecret = new Uint8Array(32).fill(17);
         const serverIdentityId = 'srv_e2ee_move_tokens';
         const contentKeyFingerprint = convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(
@@ -86,7 +87,7 @@ describe('projectSourceTeamMove CI token reissue', () => {
             expiresAt: null,
             hasEncryptionAccess: true,
             hasUnattendedTeamAccess: false,
-            grant: API_TOKEN_FULL_GRANT_V1,
+            grant: limitedRoot ? { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['default'] } : API_TOKEN_FULL_GRANT_V1,
             parentTokenId: null,
             activeChildCount: sharedRoot ? 2 : 1,
             embedConfig: null,
@@ -264,6 +265,11 @@ describe('projectSourceTeamMove CI token reissue', () => {
             },
         );
         const result = await execute(deps);
+        if (limitedRoot) {
+            expect(result).toMatchObject({ kind: 'held' });
+            expect(order).toEqual([]);
+            return;
+        }
 
         expect(revocations(plan.children)).toEqual(retirementIds.map(tokenId => ({ tokenId })));
         expect(result, JSON.stringify({ result, order })).toMatchObject({

@@ -1,25 +1,30 @@
+import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectHostedDeploymentInspectionOperands } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
 import { findExistingDeploymentTargetLinkV1, readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createActionExecuteFailureError, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema, PRIVATE_VERCEL_BROKER_PLUGIN_ID, type DeploymentBrokerInspectionInputV1,
-    type DeploymentTargetCheckResultV1, type DeploymentTargetHostedCheckInputV1, type DeploymentTargetHostedOptionsInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+    type DeploymentHostedTargetReadV1, type DeploymentTargetCheckResultV1, type DeploymentTargetHostedCheckInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { mintDeploymentTargetCheckSecretUseInTx, readHostedTargetCheckScopeInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { readPinnedHostedDeploymentBrokerEntryDigestInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readPlatformDeploymentContributionKey, readPlatformDeploymentTarget } from '@/app/workers/platformTargetRole';
 import { prepareHostedApiDeploymentTargetRead } from '@/app/workers/hostedWorkerExecution';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { plainDeploymentTargetLinkReadInput, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import { listDeploymentTargetLinksInTx } from './deploymentTargetLinkReadService';
-import { submitPrivateBrokerOperation } from './privateBroker/submitPrivateBrokerOperation';
+import { submitPrivateBrokerOperation, submitPrivateBrokerRequest } from './privateBroker/submitPrivateBrokerOperation';
 
 function failure(errorCode: string): ActionExecuteFailure {
     return { ok: false, errorCode, error: errorCode };
 }
 
-export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCheckInputV1 | DeploymentTargetHostedOptionsInputV1,
+export async function readHostedDeploymentTarget({ brokerJob, ...input }: DeploymentHostedTargetReadV1,
     requesterAccountId: string, requestId: string, authentication: DeploymentAuthentication, signal: AbortSignal,
 ) {
     if (isPrivateBrokerCredentialResourceId(input.hostedCredential.resourceId)) return failure('broker_operation_unavailable');
@@ -28,33 +33,52 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
     const target = readPlatformDeploymentTarget(key);
     // The Saved Secret open records Home Activity before the provider call.
     const prepared = await inTx(async tx => {
-        const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, { ...input, requesterAccountId, requestId, authentication });
+        const admitted = await mintDeploymentTargetCheckSecretUseInTx(tx, {
+            ...input, requesterAccountId, requestId, authentication, reportCheckSignerUnavailable: !('fieldPath' in input),
+        });
         if (!admitted.ok) return admitted;
         const repository = readProjectSourceRepositoryIdentityV1(admitted.repository);
         if (!repository) return { ok: false as const, error: 'repository_required' };
-        if ('fieldPath' in input) {
-            const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, { kind: 'options', input }, signal);
-            return adapter.ok ? { ...adapter, owner: admitted.owner } : adapter;
+        const operation = 'fieldPath' in input
+            ? { kind: 'options' as const, input }
+            : { kind: 'inspect' as const, input: projectHostedDeploymentInspectionOperands({
+                selection: input, repository, requesterAccountId, target, environment: admitted.environment,
+            }) };
+        const pinned = await readPinnedHostedDeploymentBrokerEntryDigestInTx(tx, requesterAccountId, input.hostedCredential, authentication);
+        if (!pinned.ok) return pinned;
+        const { entryDigest } = pinned;
+        if (entryDigest || brokerJob) {
+            if (!entryDigest || !brokerJob || authentication.authenticationAuthority !== 'present_user') {
+                return { ok: false as const, error: 'broker_signer_unavailable' };
+            }
+            const { actionId, homeId, requester, entries } = brokerJob.press.request;
+            if (actionId !== DEPLOYMENT_TARGET_CHECK_ACTION_ID_V1 || homeId !== input.serverId
+                || requester.accountId !== requesterAccountId || requester.sessionId !== null
+                || entries.length !== 1 || entries[0]?.entryDigest !== entryDigest) {
+                return { ok: false as const, error: 'broker_signer_unavailable' };
+            }
+            const expected = operation.kind === 'options'
+                ? { kind: 'options', selection: input }
+                : { kind: 'check', selection: input, operands: operation.input };
+            if (createCanonicalJsonSigningInput(brokerJob.input) !== createCanonicalJsonSigningInput(expected)) {
+                return { ok: false as const, error: 'deployment_conflict' };
+            }
+            return { ok: true as const, owner: admitted.owner, read: async () => {
+                const result = await submitPrivateBrokerRequest(BROKER_JOBS_PATH_V1, brokerJob, BrokerJobSuccessV1Schema, signal);
+                if (!result.ok) throw createActionExecuteFailureError(result);
+                return result.result;
+            } };
         }
-        const fields = { ...input.fields };
-        delete fields.environmentId;
-        delete fields.expectedRevision;
-        const operands = {
-            ...fields, v: 1, serverId: input.serverId, repository, sourceMethod: 'gitIntegration',
-            ...(admitted.environment ? { environmentId: admitted.environment.id, expectedRevision: admitted.environment.revision } : {}),
-            credentialPrincipal: { kind: 'account', accountId: requesterAccountId, purpose: {
-                consumer: { pluginId: input.target.pluginId, localId: target.inspectActionId }, purpose: target.purpose,
-            }, target: { kind: 'hosted', hostedCredential: input.hostedCredential } },
-        };
-        const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, { kind: 'inspect', input: operands }, signal);
-        if (!adapter.ok) return adapter;
-        return { ...adapter, owner: admitted.owner };
+        const adapter = await prepareHostedApiDeploymentTargetRead(tx, admitted.use, key, operation, signal);
+        return adapter.ok ? { ...adapter, owner: admitted.owner } : adapter;
     });
     if (!prepared.ok) return failure(prepared.error);
     let output: unknown;
     try {
         output = await prepared.read();
     } catch (error) {
+        const refusal = parseActionExecuteFailure(error);
+        if (refusal) return refusal;
         if (!isPluginError(error)) throw error;
         return { ...failure(error.code),
             ...(error.code === 'missing_option_dependency' && error.details !== undefined ? { details: error.details } : {}),
@@ -64,8 +88,18 @@ export async function readHostedDeploymentTarget(input: DeploymentTargetHostedCh
         const parsed = DeploymentTargetHostedOptionsResultV1Schema.safeParse(output);
         return parsed.success ? parsed.data : failure('provider_response_invalid');
     }
-    const inspection = readDeploymentTargetInspectionV1(output);
-    return projectHostedTargetAssociation(inspection, input, target.targetKind, prepared.owner, requesterAccountId, authentication);
+    const inspection = brokerJob
+        ? DeploymentTargetCheckResultV1Schema.safeParse(output).data ?? failure('provider_response_invalid')
+        : readDeploymentTargetInspectionV1(output);
+    const result = await projectHostedTargetAssociation(inspection, input, target.targetKind, prepared.owner, requesterAccountId, authentication);
+    if (input.branch !== undefined && 'kind' in result && result.kind === 'ready') {
+        const checkedBranch = result.provider.preparedNative?.gitBranch;
+        // A platform that names no branch has nothing to compare for a key the Home holds.
+        if ((brokerJob || checkedBranch !== undefined) && input.branch !== checkedBranch) return { ...failure('deployment_conflict'), details: {
+            branch: input.branch, ...(checkedBranch === undefined ? {} : { checkedBranch }),
+        } };
+    }
+    return result;
 }
 
 /** Broker authority is independent of this Home-side association lookup. */

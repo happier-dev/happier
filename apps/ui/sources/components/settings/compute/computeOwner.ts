@@ -8,8 +8,9 @@ import { Modal } from '@/modal';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { HomeGovernanceQueryOutcome } from '@/sync/ops/home/homeGovernanceActionExecution';
+import type { HomeComputeBrokerRemoval } from '@/sync/ops/home/homeComputeBroker';
 
-import type { ComputeMachine, ComputeRead } from './computePresentation';
+import type { ComputeInventory, ComputeLeftover, ComputeMachine, ComputeRead } from './computePresentation';
 
 /** A refusal in the owner's own words; `code` only to tell a refused key from everything else. */
 export type ComputeFailure = Readonly<{ code: string | null; title: string; body: string }>;
@@ -31,7 +32,13 @@ export type ComputeState<Read> = Readonly<{
   refresh: () => void;
 }>;
 
-export type ComputeKeySheetTarget = Readonly<{ kind: 'connect' }> | Readonly<{ kind: 'replace'; providerId: string }>;
+export type ComputeProviderTermsReview = Readonly<{
+  revision: number;
+  terms: Pick<HomeComputeProviderV1, 'machinesAtOnce' | 'allowedSizes' | 'monthlySpendUsd' | 'standardHourUsd'>;
+}>;
+
+export type ComputeKeySheetTarget = Readonly<{ kind: 'connect' }>
+  | Readonly<{ kind: 'replace'; providerId: string; review?: ComputeProviderTermsReview }>;
 
 /**
  * Who has providers of its own to start cloud computers with: a Home or a Team. The pages are the same for both; what
@@ -50,14 +57,18 @@ export type ComputeOwner<Read extends ComputeRead = ComputeRead> = Readonly<{
   /** Computers can be stopped and deleted while providers can't be changed (a deployment that sets them). */
   canChangeMachines: boolean;
   setProviders: (change: (entries: readonly HomeComputeProviderV1[]) => readonly HomeComputeProviderV1[]) => Promise<ComputeWriteResult>;
-  connect: (input: Omit<HomeComputeProviderConnectInputV1, 'expectedRevision'>) => Promise<ComputeWriteResult>;
-  replaceKey: (input: Omit<HomeComputeProviderKeyReplaceInputV1, 'expectedRevision'>) => Promise<ComputeWriteResult>;
-  remove: (providerId: string) => Promise<ComputeWriteResult>;
+  connect: (input: Omit<Extract<HomeComputeProviderConnectInputV1, { key: string }>, 'expectedRevision'>) => Promise<ComputeWriteResult>;
+  replaceKey: (input: Omit<Extract<HomeComputeProviderKeyReplaceInputV1, { key: string }>, 'expectedRevision'>
+    & Readonly<{ review?: ComputeProviderTermsReview }>) => Promise<ComputeWriteResult>;
+  previewRemoval?: (entry: HomeComputeProviderV1) => Promise<ComputeOutcome<HomeComputeBrokerRemoval>>;
+  remove: (providerId: string, confirmation?: Readonly<{ revision: number; removal: HomeComputeBrokerRemoval }>) => Promise<ComputeWriteResult>;
   subscribeMachineChanges?: (onChange: () => void) => () => void;
-  listMachines: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<ComputeMachine>>>;
+  listMachines: (cursor: string | null) => Promise<HomeGovernanceQueryOutcome<HomePage<ComputeMachine> & Readonly<{ inventory?: ComputeInventory }>>>;
   stopMachine: (managedId: string) => Promise<ComputeOutcome<unknown>>;
   /** Where the owner's list keeps stopped computers, they can also be deleted. */
   deleteMachine?: (managedId: string) => Promise<ComputeOutcome<unknown>>;
+  /** A computer the provider still has without a Happier record. */
+  deleteLeftover: (computer: ComputeLeftover) => Promise<ComputeOutcome<unknown>>;
   machinesReadFailure: Readonly<{
     label: (failure: HomeActionFailure) => string;
     render: (props: Readonly<{ testID: string; failure: HomeActionFailure; reload: () => void }>) => React.ReactNode;
@@ -95,6 +106,18 @@ export function useComputeWrite<Read>(state: ComputeState<Read>, adopt: (read: R
     queue.current = turn.catch(() => {});
     return turn;
   });
+}
+
+/**
+ * The changed list as the Home takes it. An entry names its sizes only when they changed: the Home keeps what it isn't
+ * told, and it would refuse one the provider has stopped offering. The Broker part is never written.
+ */
+export function computeProviderUpdates(
+  rows: ComputeRead['providers'], change: Parameters<ComputeOwner['setProviders']>[0],
+): Omit<HomeComputeProviderV1, 'broker'>[] {
+  const entries = rows.map(({ entry }) => entry);
+  return change(entries).map(({ broker: _broker, allowedSizes, ...entry }) => ({ ...entry,
+    ...(allowedSizes === entries.find(({ id }) => id === entry.id)?.allowedSizes ? {} : { allowedSizes }) }));
 }
 
 export function isComputeOutdated(failure: HomeActionFailure): boolean {

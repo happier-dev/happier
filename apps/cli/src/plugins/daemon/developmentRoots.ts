@@ -3,8 +3,9 @@ import { lstatSync, realpathSync, statSync } from 'node:fs';
 import { access, readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
-import { z } from 'zod/mini';
+import { resolveBundledDaemonEntryPath } from '@happier-dev/cli-common/sourceRuntimeEntries';
 import type { PluginDevelopmentControlResultV1, PluginDevelopmentPhaseV1, PluginDevelopmentStatusV1 } from '@happier-dev/protocol/capabilities';
+import { z } from 'zod/mini';
 
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { readBundledDevelopmentPluginIdAtRoot } from '@/plugins/runtime/bundledActivationSource';
@@ -185,7 +186,8 @@ async function listCollectionCandidates(rootPath: string): Promise<readonly stri
         if (!candidateStat.isFile() && !candidateStat.isDirectory()) return null;
         return await isPluginCandidate(canonicalPath, candidateStat.isDirectory()) ? canonicalPath : null;
       } catch (error) {
-        if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null;
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ELOOP') return null;
         throw error;
       }
     }));
@@ -748,7 +750,9 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
         reconciling: false,
         reconcileAgain: false,
       });
+      const alreadyObserved = sources.get(canonicalRoot)?.owners.size;
       await attachSource(canonicalRoot, canonicalRoot, sdkRegistryOrigin, preparation);
+      if (alreadyObserved && sdkRegistryOrigin) await invalidate(canonicalRoot, preparation);
     } else if (registered.kind === 'explicit' && registered.sdkRegistryOrigin !== sdkRegistryOrigin) {
       throw new Error('Unregister the plugin development root before changing its SDK registry');
     } else {
@@ -954,9 +958,10 @@ export function createDaemonPluginDevelopmentRootsOwner(params: Readonly<{
       if (firstPartyPluginId && !sources.has(registeredRootId)) {
         try {
           const canonicalRoot = realpathSync(registeredRootId);
-          const entryPath = frozenSourceRuntime
-            ? join(registeredRootId, 'dist', 'index.js')
-            : join(registeredRootId, 'src', 'index.ts');
+          const entryPath = resolveBundledDaemonEntryPath(
+            registeredRootId,
+            frozenSourceRuntime ? 'dist' : 'source',
+          );
           const canonicalEntry = realpathSync(entryPath);
           if (
             canonicalRoot !== registeredRootId

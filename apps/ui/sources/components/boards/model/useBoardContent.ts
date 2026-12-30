@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { canSessionListFilterIncludeRunsV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { useShallow } from 'zustand/react/shallow';
@@ -47,6 +48,7 @@ import {
     createBoardCardProjection,
     createBoardSummaryProjection,
     createBoardMachineSessionProjection,
+    readBoardTaskStatusSessionRefs,
     type BoardCard,
     type BoardCardFacts,
     type BoardWorkflowFacts,
@@ -644,10 +646,11 @@ function useBoardFacts(membership: BoardMembership, homes: BoardHomes, enabled =
         const linked = new Map(members.filter(member => member.ref.kind === 'session').map(member => [member.key, member]));
         for (const member of members) {
             if (member.ref.kind !== 'task') continue;
-            for (const link of membership.taskItems?.get(member.key)?.linkedSessions ?? []) {
-                const ref = sessionRef(link.serverId, link.sessionId);
+            const task = membership.taskItems?.get(member.key);
+            if (!task) continue;
+            for (const ref of readBoardTaskStatusSessionRefs(member.ref.qualifiedId.serverId, task)) {
                 const key = buildWorkBoardItemKeyV1(ref);
-                if (!linked.has(key)) linked.set(key, { key, ref, picked: false, sourced: true, available: homes.isHomeMounted(link.serverId) });
+                if (!linked.has(key)) linked.set(key, { key, ref, picked: false, sourced: true, available: homes.isHomeMounted(ref.qualifiedId.serverId) });
             }
         }
         return [...linked.values()];
@@ -932,21 +935,23 @@ export function useBoardLiveSummary(board: WorkBoardV1, options?: Readonly<{ nee
 }
 
 /** The open board's live cards: homes → membership → cards, the one chain every Boards surface mounts. */
-export function useBoardLiveCards(board: WorkBoardV1, options?: Readonly<{ enabled?: boolean }>): Readonly<{
+export function useBoardLiveCards(board: WorkBoardV1): Readonly<{
     homes: BoardHomes;
     membership: ReturnType<typeof useBoardMembership>;
     cards: readonly BoardCard[];
     widgets: readonly WorkBoardWidgetPlacementV1[];
+    presented: boolean;
 }> {
+    const presented = useDestinationPresentation();
     const homes = useBoardHomes();
-    const membership = useBoardMembership(board, homes, options?.enabled ?? true);
+    const membership = useBoardMembership(board, homes, presented);
     const isSessionVisible = useSessionRecordingVisibility();
-    const cards = useBoardCards(membership, homes, options);
+    const cards = useBoardCards(membership, homes, { enabled: presented });
     const widgets = useBoardWidgets(board);
     // Withheld pending cards are still members. An unanswered card-only Board is opening,
     // rather than an answered empty Board; retain membership for layout pruning and removal.
     const presentationMembership = React.useMemo(() => membership.settled && cards.length < membership.members.filter(member => member.ref.kind !== 'session'
         || isSessionVisible({ serverId: member.ref.qualifiedId.serverId, sessionId: member.ref.qualifiedId.id })).length
         ? { ...membership, settled: false } : membership, [membership, cards, isSessionVisible]);
-    return { homes, membership: presentationMembership, cards, widgets };
+    return { homes, membership: presentationMembership, cards, widgets, presented };
 }

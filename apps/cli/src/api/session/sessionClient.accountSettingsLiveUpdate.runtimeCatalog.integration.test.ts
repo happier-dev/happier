@@ -482,6 +482,81 @@ describe('ApiSessionClient live account settings convergence', () => {
         expect(await reader.readCurrentAutonomousCheckIn(origin)).toBeNull();
     });
 
+    it('reads the receiving Session’s next repair limit from its Project and current raw Me', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        const accountScope = resolveAccountSettingsScopeKey(credentials);
+        const installedScope = resolveAccountSettingsScopeKey({ token: 'installed-token', encryption: null });
+        let version = 0;
+        function publish(rawSettings: Record<string, unknown>, scopeKey = accountScope) {
+            setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+                settingsVersion: ++version, loadedAtMs: version, settingsSecretsReadKeys: [], scopeKey });
+        }
+
+        const { client: receiving } = createClient({
+            autonomousCheckInManagedDefaults: { teamDefaults: {
+                team: { settings: { automaticFixRounds: { maxRounds: 6 } } }, groups: {},
+            } },
+        }, 'repair-receiver');
+        let projectMaxRounds = 2;
+        const { client: otherProject } = createClient({
+            autonomousCheckInManagedDefaults: { projectDefaults: { settings: { automaticFixRounds: { maxRounds: 2 } } } },
+            readManagedDefaults: async () => ({ projectDefaults: { settings: { automaticFixRounds: { maxRounds: projectMaxRounds } } } }),
+        }, 'repair-project');
+        const { client: noChoices } = createClient({}, 'repair-default');
+
+        publish({});
+        expect(await noChoices.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'default', value: { maxRounds: 3 } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'team', value: { maxRounds: 6 } });
+        publish({ automaticFixRounds: { maxRounds: null } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'member', value: { maxRounds: null } });
+        expect(await otherProject.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'project', value: { maxRounds: 2 } });
+        projectMaxRounds = 4;
+        expect(await otherProject.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'available', source: 'project', value: { maxRounds: 4 } });
+        publish({ automaticFixRounds: { maxRounds: 0 } });
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'repair_required', source: 'member' });
+
+        publish({ automaticFixRounds: { maxRounds: 42 } }, installedScope);
+        expect(await receiving.readCurrentAutomaticFixRounds()).toMatchObject({ status: 'unavailable' });
+    });
+
+    it('uses the admitted Project check-in at a Follow wake, then the Member and Team as nearer choices are cleared', async () => {
+        const credentials = { token: 'fake-token', encryption: null } as const;
+        readStoredCredentialsMock.mockResolvedValue(credentials);
+        for (const [index, [personalProjectDefaults, memberChoice, expected]] of ([
+            [{ settings: { coordinationAutonomousCheckIn: { afterTurns: null } } }, true, { afterTurns: null }],
+            [{}, true, { afterTurns: 2 }],
+            [{}, false, { afterTurns: 7 }],
+        ] as const).entries()) {
+            const rawSettings = memberChoice ? { coordinationAutonomousCheckIn: { afterTurns: 2 } } : {};
+            setActiveAccountSettingsSnapshot({ source: 'network', rawSettings, settings: accountSettingsParse(rawSettings),
+                settingsVersion: index + 1, loadedAtMs: index + 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
+            const { client, sessionSocket } = createClient({
+                autonomousCheckInManagedDefaults: {
+                    personalProjectDefaults,
+                    teamDefaults: { team: { settings: { coordinationAutonomousCheckIn: { afterTurns: 7 } } }, groups: {} },
+                },
+                getServerFeaturesSnapshot: () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+                    features: { sessions: { enabled: true, autonomousExchange: { enabled: true } } }, capabilities: {},
+                }) }),
+            });
+            sessionSocket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
+                if (event !== SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1) throw new Error(`Unexpected event ${event}`);
+                const request = SessionFollowObservePendingRequestV1Schema.parse(payload);
+                expect(request.wakeAdmission?.autonomousCheckIn).toEqual(expected);
+                return { ok: true, v: 1, sessionId: request.sessionId, publisherGeneration: '1',
+                    currentSourceSessionIds: ['source'], observations: [],
+                    wakeAdmission: { status: 'allowed', originatingDiscussion: null } };
+            });
+            const frontier = { transcriptSeq: 0, readyEventSeq: 0, agentStateVersion: 0, turn: null };
+            expect(await client.observePendingSessionFollow({ wakeAdmission: {
+                eventLocalId: 'session-follow-wake:project',
+                observations: [{ sourceSessionId: 'source', relation: 'follower', policy: { preset: 'everything' },
+                    expected: frontier, consumed: { ...frontier, transcriptSeq: 1 } }],
+            } })).toMatchObject({ wakeAdmission: { status: 'allowed' } });
+        }
+    });
+
     // The live #1060 runner read a disk cache its daemon had just written, so Home
     // still served that same revision: a same-revision read must confirm it.
     it.each([
@@ -595,7 +670,7 @@ describe('ApiSessionClient live account settings convergence', () => {
         }] } };
         expect(await client.observePendingSessionFollow(options)).toMatchObject({ wakeAdmission: { status: 'allowed' } });
         expect(requestDiscussion).toHaveBeenCalledWith(expect.objectContaining({
-            url: 'http://discussion-wake.test/v1/discussions/originating-discussion/settings',
+            url: 'http://discussion-wake.test/v1/discussions/originating-discussion/settings?responderSlots=1',
         }));
         override = { afterTurns: 5 };
         expect(await client.observePendingSessionFollow(options)).toMatchObject({

@@ -4,7 +4,7 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 
@@ -26,6 +26,11 @@ import { AgentInventoryProbeInputSchema } from '@happier-dev/protocol/actions/ac
 import { createCapabilitiesService } from '@/capabilities/service';
 import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, rm: vi.fn(actual.rm) };
+});
 
 afterAll(async () => { await pluginReloadController.shutdown(); });
 
@@ -293,9 +298,12 @@ describe('native Agent preflight home directory intent', () => {
             });
             if (mode === 'prepared') expect.soft(AgentInventoryProbeInputSchema.safeParse({ modelId: 'chosen-native-model' }).success).toBe(true);
             const method = mode === 'passive' ? 'probePassiveRealtimeSetup' : mode === 'environment' || mode === 'files_models' ? 'probeModels' : 'probeCatalogs';
-            const probe = (additionalBindings: ConnectedServiceBindingsV2['bindingsByServiceId'] = {}) => runWithServerHttpBaseUrl('https://preflight-account.example.test', () => invokeCliPreflightMethod(agentId, method, {
+            const probe = (
+                additionalBindings: ConnectedServiceBindingsV2['bindingsByServiceId'] = {},
+                modelId = mode === 'prepared' ? 'chosen-native-model' : '',
+            ) => runWithServerHttpBaseUrl('https://preflight-account.example.test', () => invokeCliPreflightMethod(agentId, method, {
                 cwd: root, bypassCache: true,
-                ...(mode === 'prepared' ? { modelId: 'chosen-native-model' } : {}),
+                ...(modelId ? { modelId } : {}),
                 ...(mode === 'files_ambient' ? {} : { environmentVariables: { ACME_TOKEN: 'fake-explicit-token' } }),
                 ...(mode === 'native' ? {} : { connectedServices: { v: 2, bindingsByServiceId: {
                     'acme.preflight-account/credential': { source: 'connected', selection: 'profile', profileId: 'selected-account' },
@@ -319,6 +327,26 @@ describe('native Agent preflight home directory intent', () => {
             return service.invoke({ id: `cli.${agentId}`, method });
             };
             const response = await invokeProbe();
+            if (mode === 'files_explicit' || mode === 'prepared') {
+                const { rm: realRemove } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+                const materialized = join(root, 'home', 'daemon', 'connected-services', 'materialized');
+                const failRemoval = vi.mocked(rm).mockImplementation(async (path, options) => {
+                    const [key, ...agentPath] = relative(materialized, String(path)).split(sep);
+                    if (options?.recursive && key && key !== '..' && agentPath.join('/') === agentId) {
+                        throw Object.assign(new Error('Fixture removal denied'), { code: 'EACCES' });
+                    }
+                    return await realRemove(path, options);
+                });
+                try {
+                    if (mode === 'files_explicit') {
+                        await expect(probe()).resolves.toEqual(response);
+                    } else {
+                        await expect(probe({}, '')).rejects.toMatchObject({ code: 'agent_startup_model_reconciliation_failed' });
+                    }
+                } finally {
+                    failRemoval.mockImplementation(realRemove);
+                }
+            }
             if (mode === 'passive') {
                 expect(response, JSON.stringify(response)).toMatchObject({ ok: true, result: { v: 1, status: 'unavailable', failureCause: {
                     phase: 'capabilities.preflight.passive_realtime_setup', errorClass: 'TypeError', errorCode: null, httpStatus: null,

@@ -134,7 +134,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
       vendor: 'Factory',
       command: 'happier droid',
       standfirst:
-        'Use Factory Droid over ACP on your own machine and follow the session from any device. In 0.3 development, send work to a saved Factory environment or browse sessions from your connected Factory account.',
+        'Use Factory Droid over ACP on your own machine and follow the session from any device. Send work to a saved Factory environment or browse sessions from your connected Factory account.',
       tags: ['mcp'],
       chips: ['Native MCP', 'ACP'],
     },
@@ -196,7 +196,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
     headline: 'Oh My Pi',
     card: {
       vendor: 'can1357',
-      command: 'happier ohMyPi',
+      command: 'happier ohmypi',
       standfirst:
         'The standalone omp coding CLI with its own release line. Run it on your machine with connected accounts and live session sync.',
       tags: ['pool'],
@@ -259,7 +259,7 @@ export const AGENT_ROSTER: ReadonlyArray<RosterAgent> = [
       vendor: 'Any ACP CLI',
       command: 'happier custom-acp',
       standfirst:
-        'Wire in any CLI that speaks the Agent Client Protocol (ACP) as a first-class backend without waiting for a release.',
+        'Wire in any CLI that speaks the Agent Client Protocol (ACP) as a first-class backend without waiting for a release. goose comes from the ACP Registry this way, and sessions you started with it in an older Happier go on.',
       tags: ['mcp'],
       chips: ['Native MCP', 'Custom ACP'],
     },

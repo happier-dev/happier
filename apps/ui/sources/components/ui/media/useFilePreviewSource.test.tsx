@@ -88,6 +88,20 @@ vi.mock('expo-file-system', () => ({
     },
 }));
 
+vi.mock('expo-image', () => ({ Image: (props: object) => React.createElement('DecodedImage', props) }));
+
+const readPosterFrame = vi.hoisted(() => vi.fn());
+vi.mock('@/components/workspaces/files/file/videoFrameAccess', () => ({
+    withVideoFrameSource: (_uri: string, read: (controls: { readFrame: typeof readPosterFrame }) => unknown) =>
+        Promise.resolve().then(() => read({ readFrame: readPosterFrame })),
+}));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => {
+    const { createCapturingLegendListMock } = await import('@/dev/testkit/mocks/legendList');
+    return createCapturingLegendListMock({
+        original: await importOriginal<Record<string, unknown>>(), renderItems: true,
+    }).module;
+});
+
 describe('useFilePreviewSource', () => {
     let transfer: ReturnType<typeof createSessionFileNativeTransferBoundary>;
     let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
@@ -285,6 +299,49 @@ describe('useFilePreviewSource', () => {
         await closed.unmount();
         await inline.unmount();
         await stage.unmount();
+    });
+
+    it('downloads corrected bytes once when the inline picture is retried after decode failure', async () => {
+        const { ImageWell } = await import('./ImageWell');
+        const readBytes = vi.fn().mockResolvedValueOnce(new Uint8Array([0, 0, 0]))
+            .mockResolvedValue(new Uint8Array([7, 8, 9]));
+        const source = { kind: 'resource' as const, id: 'decode-retry', name: 'retry.png', readBytes,
+            lifetime: { isCurrent: () => true, onRetire: () => ({ dispose() {} }) } };
+        const picture = (title: string) => <ImageWell testID="retry-well" kind="image" title={title} alphaCapable={false} layout="inline"
+            source={{ source, enabled: true, retryCount: 2, cacheKey: 'same-picture', mimeType: 'image/png', sizeBytes: 3 }} />;
+        const screen = await renderScreen(picture('Picture'));
+        const decoded = () => screen.findByTestId('retry-well-picture');
+        try {
+            await vi.waitFor(() => expect(decoded()?.type).toBe('DecodedImage'));
+            expect(files.get(decoded()!.props.source.uri)?.chunks).toEqual([new Uint8Array([0, 0, 0])]);
+            await act(async () => { decoded()!.props.onError({ error: 'Invalid image bytes' }); });
+            const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+            const retry = screen.findAllByType(SurfaceStateCard)[0]?.props.action;
+            expect(retry).toBeDefined();
+            await act(async () => { await retry.onPress(); });
+            await vi.waitFor(() => expect(files.get(decoded()?.props.source.uri)?.chunks).toEqual([new Uint8Array([7, 8, 9])]));
+            await screen.update(picture('Updated title'));
+            expect(files.get(decoded()?.props.source.uri)?.chunks).toEqual([new Uint8Array([7, 8, 9])]);
+            expect(readBytes).toHaveBeenCalledTimes(2);
+        } finally { await screen.unmount(); }
+    });
+
+    it('reads raw Office preview bytes on demand once for each retained edition', async () => {
+        const first = new Uint8Array([1, 2, 3]);
+        const second = new Uint8Array([4, 5, 6]);
+        const readBytes = vi.fn().mockResolvedValueOnce({ rawBytes: first }).mockResolvedValueOnce({ rawBytes: second });
+        const source = { kind: 'resource' as const, id: 'office-preview-editions', name: 'Prices.xlsx', readBytes,
+            lifetime: { isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } };
+        const hidden = await renderHook(() => useFilePreviewSource({ source, cacheKey: 'first', enabled: false }));
+        expect(readBytes).not.toHaveBeenCalled();
+        await hidden.unmount();
+
+        for (const [cacheKey, bytes] of [['first', first], ['first', first], ['second', second]] as const) {
+            const preview = await renderHook(() => useFilePreviewSource({ source, cacheKey, enabled: true }));
+            await vi.waitFor(() => expect(preview.getCurrent()).toMatchObject({ status: 'loaded', bytes }));
+            await preview.unmount();
+        }
+        expect(readBytes).toHaveBeenCalledTimes(2);
     });
 
     it('retires cache-owned resource bytes after the last preview consumer unmounts', async () => {
@@ -653,6 +710,38 @@ describe('useFilePreviewSource', () => {
         expect(transfer.prepares).toHaveLength(1);
         await joined.unmount();
         await first.unmount();
+    });
+
+    it.each([true, false])('settles a gallery video tile after its platform decoder answers (supported: %s)', async (supported) => {
+        const { GalleryGrid } = await import('@/components/workspaces/files/gallery/GalleryGrid');
+        const { classifyGalleryFile, groupGalleryMedia } = await import('@/hooks/workspaces/files/gallery/galleryModel');
+        const { HappierUiEnvironmentProvider, projectHappierUiEnvironment } = await import('@happier-dev/plugin-ui/environment');
+        const { createSurfaceContextFixture } = await import('@happier-dev/plugin-sdk/testing');
+        const name = supported ? 'good-clip.mp4' : 'unsupported-clip.mp4';
+        transfer.setPayload(Uint8Array.of(1, 2, 3, 4), name);
+        readPosterFrame.mockReset();
+        if (supported) readPosterFrame.mockResolvedValue({ uri: 'data:image/png;base64,still', durationSeconds: 2 });
+        else readPosterFrame.mockRejectedValue(new DOMException('Unsupported video', 'NotSupportedError'));
+        const item = classifyGalleryFile({ name, path: name, sizeBytes: 4, modifiedMs: 1 }, fixture.scope, 'folder')!;
+        const { sections } = groupGalleryMedia([item]);
+        const environment = projectHappierUiEnvironment(createSurfaceContextFixture());
+        const open = vi.fn();
+        const screen = await fixture.render(<HappierUiEnvironmentProvider environment={environment}>
+            <GalleryGrid folders={[]} sections={sections} loading={false} stale={false} insetPx={12}
+                onOpenItem={open} />
+        </HappierUiEnvironmentProvider>);
+        try {
+            const grid = screen.findAll(node => typeof node.props.onLayout === 'function')[0]!;
+            await act(async () => grid.props.onLayout({ nativeEvent: { layout: { width: 340, height: 800, x: 0, y: 0 } } }));
+            await vi.waitFor(() => expect(readPosterFrame).toHaveBeenCalledOnce());
+            if (supported) {
+                await vi.waitFor(() => expect(JSON.stringify(screen.tree.toJSON())).toContain('data:image/png;base64,still'));
+            } else {
+                await vi.waitFor(() => expect(screen.findAll(node => node.props.children === name).length).toBeGreaterThan(0));
+            }
+            await act(async () => screen.pressByTestId(`gallery-tile-${name}`));
+            expect(open).toHaveBeenCalledWith(0);
+        } finally { await screen.unmount(); }
     });
 
     it('does not take ownership of pre-materialized URIs', async () => {

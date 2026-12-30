@@ -31,6 +31,7 @@ export type ResolveSessionHandoffWorkspaceContextInput = Readonly<{
   sourceSessionPath: string;
   targetMachineId: string;
   targetRootPath?: string;
+  returnControllerMachineId?: string;
 }>;
 
 const contextErrorMessages = {
@@ -47,8 +48,14 @@ export function resolveSessionHandoffWorkspaceContext(
   const resolved = resolveWorkspaceSyncHandoffRoute({
     ...input,
     relationshipId: input.action.kind === 'relationship' ? input.action.relationshipId : undefined,
-    relationships: input.relationships.map(validateWorkspaceSyncRelationship),
+    relationships: input.relationships.map(validateWorkspaceSyncRelationship).filter(relationship =>
+      !input.returnControllerMachineId || relationship.mode === 'keep_both_in_sync'
+        && relationship.controllerMachineId === input.returnControllerMachineId),
   });
+  if (resolved.ok && input.returnControllerMachineId
+    && (resolved.route.relationships.length !== 1 || resolved.controllerMachineId !== input.returnControllerMachineId)) {
+    throw Object.assign(new Error(contextErrorMessages.relationship_target_mismatch), { code: 'relationship_target_mismatch' });
+  }
   if (!resolved.ok) {
     throw Object.assign(new Error(contextErrorMessages[resolved.code]), { code: resolved.code });
   }

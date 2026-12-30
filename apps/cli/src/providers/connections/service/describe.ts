@@ -14,6 +14,7 @@ import {
   getProviderContribution,
   resolveProviderContributionRegistryEntry,
 } from '@/providers/registry/lookup';
+import type { ProviderEndpointDnsEvidence } from '@/providers/registry/types';
 import { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import { parseProviderError, redactProviderSettingsDiagnostic } from './settings';
 import type {
@@ -52,19 +53,64 @@ async function readAdvisoryProjection<T>(read: () => Promise<readonly T[]>): Pro
   }
 }
 
+type ProviderConnectionDescriptionInput = Readonly<{
+  machineId: string;
+  connectionId?: string;
+  authoringPreview?: DaemonProviderConnectionsDescribeRequestV1['authoringPreview'];
+  registryProjection?: ProviderConnectionRegistryProjection;
+  lifetime?: ProviderOperationLifetime;
+  admitSavedSecrets?: boolean;
+  loadDescribeProjection?: LoadProviderConnectionDescribeProjection;
+  onConnection?: (view: ProviderConnectionView) => void;
+}>;
+
+type ProviderConnectionDiscoveryProjection = Omit<ProviderConnectionDescription, 'localInstallations' | 'localInstallationsStatus'> & Readonly<{
+  installationRegistry: ProviderConnectionRegistryProjection['registry'] | null;
+  lifetime: ProviderOperationLifetime;
+}>;
+
 export async function describeProviderConnections(
   deps: ProviderConnectionServiceDeps,
-  input: Readonly<{
-    machineId: string;
-    connectionId?: string;
-    authoringPreview?: DaemonProviderConnectionsDescribeRequestV1['authoringPreview'];
-    registryProjection?: ProviderConnectionRegistryProjection;
-    lifetime?: ProviderOperationLifetime;
-    admitSavedSecrets?: boolean;
-    loadDescribeProjection?: LoadProviderConnectionDescribeProjection;
-  }>,
+  input: ProviderConnectionDescriptionInput,
   admittedSnapshot?: ProviderConnectionServiceSnapshot,
 ): Promise<ProviderConnectionServiceResult<ProviderConnectionDescription>> {
+  const projection = await readProviderConnectionDiscoveryProjection(deps, input, admittedSnapshot);
+  if (projection.status === 'error') return projection;
+  const { installationRegistry, lifetime, ...description } = projection;
+
+  const localInstallationsReader = deps.localInstallations;
+  let installationRead: ProviderLocalInstallationReadResult = {
+    status: description.discoveryCandidatesTruncated || installationRegistry !== null ? 'incomplete' : 'complete', installations: [],
+  };
+  if (installationRegistry !== null && localInstallationsReader) {
+    try {
+      installationRead = await localInstallationsReader({
+        machineId: input.machineId,
+        registry: installationRegistry,
+        candidates: description.discoveryCandidates,
+        signal: lifetime.signal,
+      });
+    } catch {
+      installationRead = { status: 'incomplete', installations: [] };
+    }
+  }
+  const localInstallations = installationRead.installations.map((installation) => ({
+    ...installation,
+    managedStartAvailable: installation.managedStartAvailable
+      && deps.startManagedProviderRuntime !== undefined,
+  }));
+  return {
+    ...description,
+    localInstallations,
+    localInstallationsStatus: installationRead.status,
+  };
+}
+
+export async function readProviderConnectionDiscoveryProjection(
+  deps: ProviderConnectionServiceDeps,
+  input: ProviderConnectionDescriptionInput,
+  admittedSnapshot?: ProviderConnectionServiceSnapshot,
+): Promise<ProviderConnectionServiceResult<ProviderConnectionDiscoveryProjection>> {
   if (!deps.featureGate.isEnabled('providers')) {
     return {
       status: 'error',
@@ -96,6 +142,8 @@ export async function describeProviderConnections(
     return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: input.machineId }) };
   }
   const connectionId = input.connectionId;
+  const onConnection = connectionId === undefined && input.authoringPreview === undefined && !admission.scoped
+    ? input.onConnection : undefined;
   const selected = connectionId !== undefined
     ? settings.connections.filter((connection) => connection.id === connectionId)
     : settings.connections;
@@ -141,20 +189,16 @@ export async function describeProviderConnections(
   // authorization below remain independently fail-closed.
   let compatibilityProjection: ReturnType<NonNullable<typeof deps.acquireCompatibilityProjection>> = null;
   try {
-    if (!admission.scoped) compatibilityProjection = deps.acquireCompatibilityProjection?.() ?? null;
+    compatibilityProjection = deps.acquireCompatibilityProjection?.() ?? null;
   } catch {
     compatibilityProjection = null;
   }
   let views: ProviderConnectionView[];
   try {
-    const dnsEvidenceByConnectionId = await deps.collectDnsEvidenceForConnections({
-      providerSettings: settings,
-      connectionIds: selected.map(connection => connection.id),
-      machineId: input.machineId,
-      registry,
-      lifetime,
-    });
-    views = await Promise.all(selected.map(async (connection): Promise<ProviderConnectionView> => {
+    const projectConnection = async (
+      connection: (typeof selected)[number],
+      dnsEvidence: ProviderEndpointDnsEvidence,
+    ): Promise<ProviderConnectionView> => {
       const contribution = connection.source.kind === 'contribution'
         ? getProviderContribution(registry, connection.source.contributionKey)
         : null;
@@ -205,7 +249,6 @@ export async function describeProviderConnections(
         return { ...effective, ...providerEndpointPolicySecurityFactsV1(template),
           ...(template.publicHeaderHints ? { publicHeaderHints: template.publicHeaderHints } : {}) };
       };
-      const dnsEvidence = dnsEvidenceByConnectionId.get(connection.id) ?? new Map();
       const resolution = deps.resolveConnection({
         providerSettings: settings,
         connectionId: connection.id,
@@ -396,9 +439,31 @@ export async function describeProviderConnections(
         probeObservationIdentity: runtimeProjection.probeObservationIdentity,
         runtime: gatewayRuntime ? { ...runtimeProjection.summary, gateway: gatewayRuntime } : runtimeProjection.summary,
       };
-    }));
+    };
+    const selectedById = new Map<string, (typeof selected)[number]>(selected.map(connection => [connection.id, connection]));
+    const pendingViews = new Map<string, Promise<ProviderConnectionView>>();
+    await deps.collectDnsEvidenceForConnections({
+      providerSettings: settings,
+      connectionIds: [...selectedById.keys()],
+      machineId: input.machineId,
+      registry,
+      lifetime,
+      onConnectionResolved: (connectionId, { evidence, error }) => {
+        if (error) throw error;
+        const pending = projectConnection(selectedById.get(connectionId)!, evidence).then(view => {
+          if (!lifetime.signal?.aborted) onConnection?.(view);
+          return view;
+        });
+        // Another connection can still be resolving DNS when this view rejects.
+        void pending.catch(() => {});
+        pendingViews.set(connectionId, pending);
+      },
+    });
+    views = await Promise.all(selected.map(connection => pendingViews.get(connection.id)!));
   } finally {
-    await compatibilityProjection?.release();
+    const projection = compatibilityProjection;
+    compatibilityProjection = null;
+    await projection?.release();
   }
 
   const available = admission.scoped ? [] : projectAvailableProviderContributionsV1({
@@ -421,33 +486,12 @@ export async function describeProviderConnections(
         connections: views,
       }))
     : [];
-  const localInstallationsReader = deps.localInstallations;
-  let installationRead: ProviderLocalInstallationReadResult = {
-    status: admission.scoped || discoveryEnabled ? 'incomplete' : 'complete', installations: [],
-  };
-  if (discoveryEnabled && localInstallationsReader) {
-    try {
-      installationRead = await localInstallationsReader({
-        machineId: input.machineId,
-        registry: discoveryRegistry,
-        candidates: discoveryCandidates,
-        signal: lifetime.signal,
-      });
-    } catch {
-      installationRead = { status: 'incomplete', installations: [] };
-    }
-  }
-  const localInstallations = installationRead.installations.map((installation) => ({
-    ...installation,
-    managedStartAvailable: installation.managedStartAvailable
-      && deps.startManagedProviderRuntime !== undefined,
-  }));
   return {
     status: 'success', connections: views, available,
     discoveryCandidates: [...discoveryCandidates],
     discoveryCandidatesTruncated: admission.scoped,
-    localInstallations: [...localInstallations],
-    localInstallationsStatus: installationRead.status,
+    installationRegistry: discoveryEnabled ? discoveryRegistry : null,
+    lifetime,
     diagnostics: diagnostics.map(redactProviderSettingsDiagnostic),
     diagnosticsTruncated: false,
     availableTruncated: admission.scoped,

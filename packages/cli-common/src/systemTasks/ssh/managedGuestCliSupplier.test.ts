@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
-import { prepareManagedGuestCliBuildInput, resolveManagedGuestCliBuildIdentity, resolveManagedGuestCliSource, installManagedGuestCliViaRemoteDownload, selectManagedGuestCliPayload } from './managedGuestCliSupplier.js';
+import { prepareManagedGuestCliBuildInput, readManagedGuestCliInstallIdentity, resolveManagedGuestCliHomePlacement, resolveManagedGuestCliBuildIdentity, resolveManagedGuestCliSource, installManagedGuestCliViaRemoteDownload, selectManagedGuestCliPayload } from './managedGuestCliSupplier.js';
 import { GuestCliIdentityV1Schema, type GuestCliIdentityV1 } from '@happier-dev/protocol/features';
 import { createCliPayloadFixture } from '../testkit/createCliPayloadFixture.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
@@ -427,6 +427,150 @@ describe('managed guest CLI source supplier', () => {
     };
     return { boundary, urls };
   };
+  it.each(['home-payload', 'public-release'] as const)('uses the Home line and ring for an official controller with %s', async source => {
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const http = homeFetch(source, ['0.3.8', '0.3.4-preview.1', '0.4.0-preview.1'], 'preview');
+    await expect(resolveManagedGuestCliSource({
+      homeUrl: 'https://home.example', channel: 'stable', binaryPath: '/missing/happier', fetchImpl: http.boundary,
+      runRemoteText: async () => ({ status: 0, stdout: 'managed_guest_cli_absent', stderr: '' }),
+    })).resolves.toEqual({ kind: 'public-release', versionId: '0.3.4-preview.1' });
+    await expect(resolveManagedGuestCliBuildIdentity({
+      homeUrl: 'https://home.example', target: { os: 'linux', arch: 'x64' }, fetchImpl: http.boundary,
+    })).resolves.toMatchObject({ identity: 'public-release:0.3.4-preview.1' });
+  });
+  it.skipIf(process.platform === 'win32').each([
+    { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: ['0.2.9-alpha.1', '0.3.8-alpha.1', '0.3.9-alpha.1', '0.3.20-dev.1', '0.4.0-alpha.1'], version: '0.3.9-alpha.1' },
+    { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: ['0.3.9-alpha.1', '0.4.0-alpha.1'], version: '0.3.9-alpha.1', publicHome: true },
+    { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: [], version: '0.3.9-alpha.1', olderHome: 'absent' },
+    { profile: 'alpha', folder: '.happier-alpha/cli-alpha', versions: [], version: '0.3.9-alpha.1', olderHome: 'unreadable' },
+    { profile: 'stable', folder: '.happier/cli', versions: ['0.2.99', '0.3.8', '0.3.9', '0.3.20-preview.1', '0.4.0'], version: '0.3.9' },
+    { profile: 'publicdev', folder: '.happier/cli-dev', versions: ['0.3.8', '0.3.9'], version: '0.3.9', managed: true },
+  ] as const)('installs an official SSH release in its existing $profile profile (olderHome=$olderHome, publicHome=$publicHome, managed=$managed)', async row => {
+    const { profile, folder, version, versions } = row;
+    const managed = 'managed' in row;
+    const olderHome = 'olderHome' in row ? row.olderHome : undefined;
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const homeUrl = 'https://home.example';
+    const fixture = await createCliPayloadFixture();
+    const home = await mkdtemp(join(tmpdir(), 'happier-signed-guest-profile-'));
+    const placement = resolveManagedGuestCliHomePlacement({ homeUrl, channel: profile, managedEnrollment: managed });
+    let published: readonly string[] = managed ? versions.slice(0, 1) : versions;
+    const mirror = createServer((_request, response) => {
+      response.end(JSON.stringify(published.map(v => ({ tag_name: `cli-v${v}`, draft: false }))));
+    });
+    try {
+      await new Promise<void>(resolve => mirror.listen(0, '127.0.0.1', resolve));
+      const address = mirror.address();
+      if (!address || typeof address === 'string') throw new Error('Expected HTTP listener');
+      vi.stubEnv('NODE_ENV', 'development');
+      vi.stubEnv('HAPPIER_FIRST_PARTY_RELEASE_API_BASE_URL', `http://127.0.0.1:${address.port}`);
+      const fixtureBinary = join(fixture.payloadRoot, 'happier');
+      const original = await readFile(fixtureBinary, 'utf8');
+      const install = () => installRemoteFirstPartyComponentPayload({ componentId: 'happier-cli', channel: profile, ...placement }, {
+        homeFetchImpl: olderHome === 'absent' ? async () => Response.json({ capabilities: {} })
+          : olderHome === 'unreadable' ? async () => new Response(null, { status: 503 }) : homeFetch('publicHome' in row ? 'public-release' : 'home-payload', [], 'publicdev').boundary,
+        resolveRemoteReleaseTarget: async () => ({ os: 'linux', arch: 'x64' }),
+        runRemoteText: async ({ remoteCommand }) => {
+          try {
+            return { status: 0, ...await exec('/bin/sh', ['-c', remoteCommand], { env: { ...process.env, HOME: home } }) };
+          } catch (error) {
+            if (!(error instanceof Error) || !('stdout' in error) || !('stderr' in error)) throw error;
+            return { status: 1, stdout: String(error.stdout), stderr: String(error.stderr) };
+          }
+        },
+        copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
+          await cp(localPath, join(home, remotePath, basename(localPath)), { recursive: true });
+        },
+        // Stand in for the signed release download. Exercise real guest placement and promotion.
+        preparePayload: async ({ channel, versionId }) => {
+          if (olderHome) {
+            expect(channel).toBe('alpha');
+            expect(versionId).toBeUndefined(); // Existing signed rolling alpha lookup.
+          } else if (!('publicHome' in row)) {
+            expect(versionId).toBeDefined();
+          }
+          const acquired = versionId ?? ('publicHome' in row ? '0.4.0-alpha.1' : version);
+          await writeFile(fixtureBinary, original.replace('#!/bin/sh\n', `#!/bin/sh\nif [ "${'$'}{1:-}" = --version ]; then echo ${acquired}; exit 0; fi\n`));
+          return { componentId: 'happier-cli', channel, versionId: acquired, payloadRoot: fixture.payloadRoot, source: null, cleanup: async () => {} };
+        },
+      });
+      if (managed) {
+        await expect(install()).resolves.toMatchObject({ versionId: versions[0], binaryPath: `$HOME/${folder}/current/happier` });
+        published = versions;
+      }
+      await expect(install()).resolves.toMatchObject({ versionId: version, binaryPath: `$HOME/${folder}/current/happier` });
+      const installed = await exec(join(home, folder, 'current/happier'), ['--version']);
+      expect(installed.stdout.trim()).toBe(version);
+      expect(await readFile(join(home, folder, 'current.version'), 'utf8')).toBe(`${version}\n`);
+    } finally {
+      mirror.closeAllConnections();
+      await new Promise<void>(resolve => mirror.close(() => resolve()));
+      await exec('chmod', ['-R', 'u+w', home]);
+      await fixture.cleanup();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { channel: 'preview', versions: ['0.3.30', '0.3.9-preview.1'], version: '0.3.9-preview.1' },
+    { channel: 'stable', versions: ['0.3.9-preview.1', '0.3.30-alpha.1'], version: '0.3.9-preview.1' },
+    { channel: 'stable', versions: ['0.3.30', '0.3.9-dev.1'], version: '0.3.9-dev.1' },
+    { channel: 'stable', versions: ['0.3.30', '0.3.9-alpha.1'], version: '0.3.30', homeChannel: 'alpha' },
+    { channel: 'stable', versions: ['0.3.9', '0.3.10-preview.1'], version: '0.3.10-preview.1', installed: '0.3.10-preview.1' },
+    { channel: 'stable', versions: ['0.3.8-dev.1', '0.3.9'], version: '0.3.9', installed: '0.3.9' },
+  ] as const)('orders eligible official release fallbacks for $channel: $versions', async row => {
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const http = homeFetch('public-release', row.versions, 'homeChannel' in row ? row.homeChannel : 'publicdev');
+    await expect(resolveManagedGuestCliSource({
+      homeUrl: 'https://home.example', channel: row.channel, binaryPath: '/missing/happier', fetchImpl: http.boundary,
+      runRemoteText: async () => ({ status: 0, stdout: ('installed' in row && row.installed) || 'managed_guest_cli_absent', stderr: '' }),
+    })).resolves.toEqual({ kind: 'public-release', versionId: row.version });
+  });
+
+  it('honors readable Home identity for standalone official alpha and leaves it optional for older Homes', async () => {
+    const homeUrl = 'https://home.example';
+    expect(resolveManagedGuestCliHomePlacement({ homeUrl, channel: 'alpha' })).toEqual({});
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const placement = resolveManagedGuestCliHomePlacement({ homeUrl, channel: 'alpha' });
+    expect(placement).toEqual({ homeUrl, requireHomePayload: false });
+    await expect(readManagedGuestCliInstallIdentity({
+      ...placement, homeUrl, homeFetchImpl: homeFetch('public-release').boundary,
+    })).resolves.toEqual({ source: 'public-release', line: '0.3', channel: 'stable' });
+    await expect(readManagedGuestCliInstallIdentity({
+      ...placement, homeUrl, homeFetchImpl: async () => { throw new TypeError('fetch failed'); },
+    })).resolves.toBeUndefined();
+    await expect(readManagedGuestCliInstallIdentity({
+      ...placement, homeUrl, homeFetchImpl: homeFetch('home-payload', [], 'preview').boundary,
+    })).resolves.toEqual({ source: 'home-payload', line: '0.3', channel: 'preview' });
+  });
+  it('still refuses an official downgrade when nothing as new is published', async () => {
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    await expect(resolveManagedGuestCliSource({
+      homeUrl: 'https://home.example', channel: 'stable', binaryPath: '/guest/happier',
+      fetchImpl: homeFetch('home-payload', ['0.3.8', '0.3.9'], 'publicdev').boundary,
+      runRemoteText: async () => ({ status: 0, stdout: '0.3.10-preview.1', stderr: '' }),
+    })).rejects.toMatchObject({ code: 'managed_guest_cli_release_downgrade' });
+  });
+  it('gives an official controller an actionable refusal when the source Home has no compatible release', async () => {
+    vi.stubGlobal('__HAPPIER_CONTROLLER_BUILD_ORIGIN__', 'official');
+    const guestCli = GuestCliIdentityV1Schema.parse({
+      source: 'home-payload', line: '0.3', channel: 'stable', payloads: [{
+        target: { os: 'linux', arch: 'x64' }, sha256: 'a'.repeat(64), url: '/v1/runtime/guest-cli/payloads/linux/x64',
+      }],
+    });
+    const http = homeFetch('home-payload', ['0.2.99', '0.3.4-alpha.1', '0.4.1']);
+    const transferArchive = vi.fn();
+    await expect(installManagedGuestCliViaRemoteDownload({
+      homeUrl: 'https://home.example', channel: 'stable', os: 'linux', arch: 'x64',
+      guestCli, fetchImpl: http.boundary, transferArchive,
+      runRemoteText: async () => ({ status: 0, stdout: 'managed_guest_cli_absent', stderr: '' }),
+    })).rejects.toMatchObject({
+      code: 'managed_guest_cli_signed_release_missing',
+      message: expect.stringMatching(/no signed Happier release.*0\.3.*update the Home or the App/i),
+    });
+    expect(transferArchive).not.toHaveBeenCalled();
+    expect(http.urls).not.toContain('https://home.example/v1/runtime/guest-cli/payloads/linux/x64');
+  });
   it('retains the actual development payload identity and projects only installation material', async () => {
     const prepare = (identity: string) => prepareManagedGuestCliBuildInput({ homeUrl: 'https://home.example',
       target: { os: 'linux', arch: 'x64' }, fetchImpl: homeFetch('home-payload').boundary,

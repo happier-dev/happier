@@ -22,7 +22,7 @@ export const en = {
         /** A tool wants to run and someone has to approve it. */
         permission: 'Needs approval',
         /** The agent asked a question and is waiting on an answer. */
-        userAction: 'Needs your answer',
+        userAction: 'Waits for your answer',
         /**
          * Both at once. The badge stays one short phrase so a dense row does not grow a second
          * line; `bothDescription` is what a screen reader hears, and it names both facts.
@@ -69,7 +69,6 @@ export const en = {
             machineOfflineUnnamed: 'Starting agents needs this machine online.',
             sessionInactive: 'This session has stopped. Resume it to start agents here.',
             externalRunnerInactive: 'This session was started outside Happier. Take over the session to start agents here.',
-            sharedSession: 'Only this session’s owner can start agents here. Start them from a session of your own.',
         },
     },
     summaryA11y: ({ title, status }: { title: string; status: string }) => `${title}, ${status}`,

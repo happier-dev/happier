@@ -11,6 +11,7 @@ import { probeRuntimeImport } from '../../utils/proc/runtimeImportProbe.mjs';
 import { sourceBuildNodeArgs } from '../../utils/proc/runSourceBuildCommand.mjs';
 
 import { prepareSourceRuntimeProducer, admitSourceRuntimeReload, normalizeSourceCapturedAfter, readLatestBuiltSourceRevision, retainPlacedStackControl } from '../../build/build_source_runtime.mjs';
+import { reportGeneratedMismatch } from '../../build/source_revision_selection.mjs';
 import { canResolveSourceRevisions, parseSourceOverlayPaths, readSourceRevisionDescriptor, resolveSourceRevisionIdentity, sourceRevisionIdentity, writeSourceRevisionDescriptor } from '../../build/source_revision.mjs';
 import { prepareSourceQaWebUi } from '../../build/build_source_web_ui.mjs';
 import { prepareSourceTreeRuntimeComponents, recordSourceTreeBases, resolveSourceTreeRevision, selectsSourceTreeReload, sourceRevisionTreesRoot } from '../../build/source_revision_tree.mjs';
@@ -74,12 +75,14 @@ export function resolveSourceRuntimeReloadArguments({ args }) {
 }
 
 /** `--rev`, else HEAD for an overlay (`--overlay` or the Stack's `HAPPIER_STACK_SOURCE_OVERLAY`),
- * else the newest built revision, else HEAD. Every host then prepares this exact revision. */
+ * else the newest built revision, else HEAD, or the nearest version that has its generated files. Every host then prepares this exact revision. */
 async function resolveReloadSourceRevision({ request, repoDir, stackBaseDir, env }) {
   const overlay = request.overlay ?? parseSourceOverlayPaths(env.HAPPIER_STACK_SOURCE_OVERLAY ?? '');
-  const rev = request.rev ?? (request.overlay !== undefined || overlay.length ? 'HEAD'
-    : await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) ?? 'HEAD');
-  return await resolveSourceRevisionIdentity({ repoDir, rev, overlay });
+  const named = request.rev ?? (request.overlay !== undefined || overlay.length ? 'HEAD' : undefined);
+  const rev = named ?? await readLatestBuiltSourceRevision({ repoDir, stackBaseDir }) ?? 'HEAD';
+  const identity = await resolveSourceRevisionIdentity({ repoDir, rev, overlay });
+  const mismatch = await reportGeneratedMismatch({ repoDir, revision: identity.revision, starts: named === undefined });
+  return mismatch && named === undefined ? await resolveSourceRevisionIdentity({ repoDir, rev: mismatch.nearest }) : identity;
 }
 
 /** Called by the existing restart owner before any incumbent retirement. */

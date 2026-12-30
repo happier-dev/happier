@@ -58,7 +58,7 @@ export type ModelCatalogRow = Readonly<{
   progress: number | null;
   /** Declared size of the artifact whose daemon runtime is loaded, or null; not RSS. */
   loadedArtifactBytes: number | null;
-  /** Verified upstream language codes, or null when unknown. */
+  /** Verified language coverage of this pack, or null when unknown. */
   languages: readonly string[] | null;
   /** Compressed upstream archive bytes, not installed size, transfer bytes or RAM. */
   archiveBytes: number | null;
@@ -236,8 +236,7 @@ export function buildModelCatalogRowsForKind(
           ? actionError?.operation === 'install'
           : installed || state === 'not_installed' || isUnfinishedInstall(state)),
       removal: installedByDaemon ? 'common.remove'
-        : ((!actionFailed || actionError?.operation === 'install') && isUnfinishedInstall(resolved.state))
-          ? 'common.discard' : null,
+        : isUnfinishedInstall(resolved.state) ? 'common.discard' : null,
       canSetDefault: !statusUnavailable && runtimeSupported && installed
         && (entry.kind === 'tts_sherpa' || entry.streamingCapable),
       licenseReview: status?.licenseReview ?? null,

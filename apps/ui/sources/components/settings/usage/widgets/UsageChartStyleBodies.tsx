@@ -9,13 +9,15 @@ import {
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageAgentAccountingCalendar } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { projectProviderAccountUsageBestUsedWeek } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { t } from '@/text';
 import { usageAgentTitle } from '@/sync/domains/usage/usageLabels';
+import { formatUsageCalendarDate } from '@/sync/domains/usage/usageCalendarPresentation';
 import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity, useWidgetFrameBodySummary } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import {
   usageConstellationLabels, usageCrewLabels, usageDaylightLabels, usageOrbitLabels, usageParallelLabels,
-  usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
+  usageRecordsCaption, usageRiverLabels, usageRunLengthLabels, usageShippedLabels, usageSkyLabels, usageWeekTideLabels,
 } from './usageChartLabels';
 import { formatUsageDuration, formatUsageDurationExact, usagePlanetLabels } from './usageHowYouWorkPresentation';
 import {
@@ -92,8 +94,8 @@ export function useStyleCaption(style: string, detail?: string | null) {
 }
 
 /**
- * A Rhythm Style is the card's name ("Sky of days", "Week tide"): sibling Rhythm cards must not all read "Rhythm"
- * (USAGE-ACCEPT #11). The caption keeps only the measure. A name the person gave the widget still wins at the frame.
+ * A chart Style is the card's name ("Sky of days", "Crew", "Agent river"): sibling cards must not all read "Rhythm" or
+ * "Agents" (USAGE-ACCEPT #11). The caption keeps only the measure. A name the person gave the widget still wins at the frame.
  */
 export function useRhythmStyleName(style: string, detail: string | null) {
   const identity = React.useMemo(() => ({ title: style }), [style]);
@@ -291,10 +293,10 @@ export function UsageCrewBody(props: UsageChartStyleBodyProps) {
   const coverage = React.useMemo(() => resolveUsageCrewCoverage((calendar?.periodSummary.agents ?? []).map(entry => entry.coverage.accounting)),
     [calendar]);
   const shares = React.useMemo(() => calendar ? projectUsageAgentShares(calendar, metric, coverage.rows) : null, [calendar, metric, coverage.rows]);
-  // The frame already titles the card; the caption keeps only what the rows need: the metric when the lens does not say
-  // it, what an active day is, and a coverage word every row shares (design clarity 1203 #8).
+  // The Style names the card; the caption keeps what the rows need: the metric when the lens does not say it, what an
+  // active day is, and a coverage word every row shares.
   const shownCrew = useUsageCardCaptionFacts(props.query);
-  useWidgetFrameBodyCaption(joinUsageCaption(shownCrew.period, shownCrew.metric ? usageChartMetricName(metric) : null,
+  useRhythmStyleName(t('usage.board.charts.inputCrew'), joinUsageCaption(shownCrew.period, shownCrew.metric ? usageChartMetricName(metric) : null,
     shares?.length ? usageActiveDayBasis('usage') : null, coverage.header));
   const agents = React.useMemo(() => (shares ?? []).flatMap((share) => share.agentId === null ? [] : [host.agent(share.agentId)]), [shares, host.agent]);
   if (!shares || shares.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
@@ -309,7 +311,7 @@ export function UsageCrewBody(props: UsageChartStyleBodyProps) {
 export function UsageRiverStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const shownRiver = useUsageCardCaptionFacts(props.query);
-  useStyleCaption(t('usage.board.charts.inputRiver'), shownRiver.metric ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : null);
+  useRhythmStyleName(t('usage.board.charts.inputRiver'), joinUsageCaption(shownRiver.period, shownRiver.metric ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : null));
   const calendar = useCalendar(props);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
   const accounting = props.slice.accounting;
@@ -337,7 +339,7 @@ export function UsageShippedStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
   const title = t('usage.board.charts.inputShipped');
-  useStyleCaption(title);
+  useRhythmStyleName(title, useUsageCardCaptionFacts(props.query).period);
   const model = React.useMemo(() => projectUsageShippedModel(props.slice), [props.slice]);
   const colourBy = props.presentation?.colourBy === 'accent' ? 'accent' : 'agent';
   const agents = React.useMemo(() => [...new Set(colourBy === 'agent' && model?.mode === 'weeks' ? model.weeks.flatMap((week) => week.spines.filter((spine) => spine !== 'mixed')) : [])].map(host.agent),
@@ -420,7 +422,8 @@ export function UsagePlanetBody(props: UsageChartStyleBodyProps) {
 export function UsageSteeringStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const unknown = formatHappierDataValue(null);
-  useStyleCaption(t('usage.board.charts.inputSteering'));
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useRhythmStyleName(t('usage.board.charts.inputSteering'), period);
   const model = React.useMemo(() => projectUsageSteeringModel(props.slice), [props.slice]);
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId ? [host.agent(row.agentId)] : []), [model, host.agent]);
   // Busy agents that nobody steered or answered from a phone are a measured zero, said once ("No steering recorded"),
@@ -474,28 +477,34 @@ export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
   // Only the streak counts days with usage, so only its row says so: a record turn or merged work aren't days.
-  useRhythmStyleName(t(USAGE_RECORDS_STYLE_NAME), null);
+  useRhythmStyleName(t(USAGE_RECORDS_STYLE_NAME), useUsageCardCaptionFacts(props.query).period);
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
-  if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
+  const bestUsedWeek = React.useMemo(() => projectProviderAccountUsageBestUsedWeek(props.slice.quota), [props.slice.quota]);
+  const shortDate = (ms: number) => formatUsageCalendarDate(ms, props.query.timeZoneOffsetMinutes,
+    { month: 'short', day: 'numeric' }, getAppFormattingLocale());
   const dates = usageChartDateLabels(props.query);
   const agents = new Set((props.slice.howYouWork?.agentCalendar?.days ?? []).flatMap((day) => day.agents.flatMap((entry) => entry.agentId ? [entry.agentId] : [])));
   const records = [
-    facts.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
+    facts?.longestStreak ? { id: 'streak', title: t('usage.board.charts.recordStreak'), value: [facts.longestStreak.bound === 'at_least' ? t('usage.board.page.atLeast') : null,
       t('usage.board.charts.daysCount', { count: facts.longestStreak.days })].filter(Boolean).join(' '),
       detail: `${recordStreakRange(facts.longestStreak, dates.short)} · ${usageActiveDayBasis('usage')}` } : null,
-    facts.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value, facts.currency),
+    facts?.busiestDay ? { id: 'busiest', title: t('usage.board.charts.recordBusiestDay'), value: formatUsageChartMetric(metric, facts.busiestDay.value, facts.currency),
       detail: `${usageChartMetricName(metric)} · ${dates.day(facts.busiestDay.date)}` } : null,
-    facts.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,
-    facts.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
+    facts?.peakParallel ? { id: 'peak', title: t('usage.board.charts.recordPeak'), value: t('usage.board.charts.turnsCount', { count: facts.peakParallel.count }), detail: dates.day(facts.peakParallel.date) } : null,
+    facts?.longestClosedTurn ? { id: 'turn', title: t('usage.board.charts.recordLongestTurn'), value: formatUsageDuration(facts.longestClosedTurn.ms),
       detail: facts.longestClosedTurn.agentId ? host.agent(facts.longestClosedTurn.agentId).name : usageAgentTitle('') } : null,
-    facts.mergedPrs === null ? null : { id: 'merged', title: t('usage.board.page.mergedPrs'), value: formatHappierDataValue(facts.mergedPrs, getAppFormattingLocale()),
+    facts?.mergedPrs == null ? null : { id: 'merged', title: t('usage.board.page.mergedPrs'), value: formatHappierDataValue(facts.mergedPrs, getAppFormattingLocale()),
       detail: usagePeriodPhrase(props.query) },
-    facts.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
+    facts?.mostAgents ? { id: 'agents', title: t('usage.board.charts.recordMostAgents'), value: t('usage.board.charts.countOf', { count: facts.mostAgents.count, total: agents.size }),
       detail: dates.day(facts.mostAgents.date) } : null,
+    bestUsedWeek ? { id: 'best-used-week', title: t('usage.board.charts.recordBestUsedWeek'), value: usageChartPercent(bestUsedWeek.usedFraction),
+      detail: [joinUsageCaption(bestUsedWeek.meterLabel, t('usage.board.charts.recordRange', {
+        from: shortDate(bestUsedWeek.window.windowStartAtMs), to: shortDate(bestUsedWeek.window.resetAtMs),
+      })), bestUsedWeek.planLabel].filter(Boolean).join('\n') } : null,
   ].filter((record): record is NonNullable<typeof record> => record !== null);
   if (records.length === 0) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.records`}>
-    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} testID={`${props.testID}.recordsList`} />
+    <UsagePersonalRecords theme={host.theme} paint={host.paint} model={records} label={t('usage.board.charts.recordsA11y')} caption={usageRecordsCaption()} testID={`${props.testID}.recordsList`} />
     <UsageChartFooter slice={props.slice} testID={props.testID} onRetry={props.model.refresh} />
   </View>;
 }

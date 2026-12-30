@@ -8,6 +8,7 @@ import { useRouter as useHomeRouter } from '@/components/appShell/workspace/dest
 import { useUnistyles } from 'react-native-unistyles';
 
 import type { AuthEntryOptions } from '@/components/account/auth/useAuthEntryOptions';
+import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AccountServiceEntryOptions } from '@/components/account/auth/useAccountServiceEntryOptions';
 import type { AccountServiceSelectionFormProps } from '@/components/account/auth/AccountServiceSelectionForm';
 import type { AccountDirectoryKeyLoginOutcome } from '@/components/account/auth/AccountDirectoryKeyLoginForm';
@@ -450,12 +451,34 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
         }
     }, [stepId]);
+    const accountServiceEntry = props.accountServiceEntry;
+    const automaticService = accountServiceEntry?.status === 'ready'
+        && (accountServiceEntry.selectedInWelcome || accountServiceEntry.effectiveSignInService.kind !== 'self')
+        ? accountServiceEntry.discovery : null;
+    const automaticServiceAction = automaticService?.automaticAuthenticationAction;
+    const automaticAvailable = props.presented !== false && props.isHomeAuthenticated === false
+        && !props.returnedFromPasswordRecovery && !hasPendingDestination;
+    const attemptedServices = React.useRef(new Set<string>());
+    React.useEffect(() => {
+        if (!automaticAvailable || !automaticService || automaticServiceAction?.execution.kind !== 'mtls'
+            || welcomeAuthenticationRef.current || (stepId !== 'welcome' && stepId !== 'auth')
+            || !props.onContinueWithAccountServiceProvider) return;
+        const serviceKey = JSON.stringify([automaticService.endpointUrl, automaticService.serverIdentityId]);
+        if (attemptedServices.current.has(serviceKey)) return;
+        attemptedServices.current.add(serviceKey);
+        void runWelcomeAuthenticationAction({
+            ...automaticServiceAction,
+            authority: { purpose: 'account_service', service: createVerifiedAccountServiceAuthority(automaticService) },
+            intendedHome: props.authEntryOptions.requestedHomeTarget ?? null,
+        }, props.onContinueWithAccountServiceProvider, undefined, true);
+    }, [automaticAvailable, automaticService, automaticServiceAction, props.authEntryOptions.requestedHomeTarget,
+        props.onContinueWithAccountServiceProvider, runWelcomeAuthenticationAction, stepId]);
     const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
     const automaticTarget = props.authEntryOptions.requestedHomeTarget;
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
-    const automaticEntryAvailable = props.presented !== false && props.isHomeAuthenticated === false && authoritativeEntry
-        && !props.returnedFromPasswordRecovery && !props.accountServiceEntry?.selectedInWelcome && !hasPendingDestination;
+    const automaticEntryAvailable = automaticAvailable && authoritativeEntry && !automaticServiceAction
+        && !accountServiceEntry?.selectedInWelcome;
     React.useEffect(() => {
         if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
         if (stepId !== 'auth_problem') setAuthenticationProblem(null);
@@ -566,11 +589,11 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
 
     const addHomePaths = React.useMemo(() => resolveAddHomePaths({
         entry: 'signed_out',
-        cloudAvailable: setupPolicy.relay.allowHappierCloud,
+        cloudAvailable: canonicalCloudUrl !== '',
         localAvailable: props.isDesktopShell ? canCreatePersonalHome : setupPolicy.relay.allowLocalRelayHost,
         sshAvailable: wizardCapabilities.allowRemoteSshRelayChoice,
         directAvailable: canConnectHomeByAddress(setupPolicy),
-    }), [canCreatePersonalHome, props.isDesktopShell, setupPolicy, wizardCapabilities.allowRemoteSshRelayChoice]);
+    }), [canCreatePersonalHome, canonicalCloudUrl, props.isDesktopShell, setupPolicy, wizardCapabilities.allowRemoteSshRelayChoice]);
 
     const { relayProfileId, locked: isWhereLocked } = state.context.relaySelection;
     const selectedSavedRelayProfile = stepId === 'relay_select' && relayProfileId && relayProfileId !== 'active'
@@ -786,11 +809,14 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 return;
             }
             if (!state.context.relaySelection.locked) {
-                dispatch({ type: 'wizard/setRelaySelection', relaySelection: buildDefaultRelaySelection({ preselectCurrentHome: false }) });
+                dispatch({ type: 'wizard/setRelaySelection', relaySelection: buildDefaultRelaySelection({
+                    preselectCurrentHome: false,
+                    ownHomeAvailable: addHomePaths.some((path) => path.id === 'server_home' && path.place === 'thisComputer'),
+                }) });
             }
             dispatch({ type: 'wizard/goToStep', stepId: 'relay_select' });
         } });
-    }, [homeRouter, setupPolicy.relay.allowRelaySelection, state.context.relaySelection.locked]);
+    }, [addHomePaths, homeRouter, setupPolicy.relay.allowRelaySelection, state.context.relaySelection.locked]);
 
     const handleOpenRelaySelectionPreservingSelection = React.useCallback(() => {
         if (!setupPolicy.relay.allowRelaySelection) {
@@ -1329,7 +1355,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         showBack: Boolean(resolvedOnBack),
         showSkip: activeSkipOverride ? !activeSkipOverride.hidden : undefined,
         navigationLocked: restoreNavigationLocked,
-        onBack: resolvedOnBack,
+        onBack: restoreNavigationLocked ? null : resolvedOnBack,
         onSkip: onSkip ?? null,
         onPrimary: onPrimary ?? null,
         primaryLabel: activePrimaryOverride?.label ?? primaryLabel,

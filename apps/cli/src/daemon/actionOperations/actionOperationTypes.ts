@@ -90,6 +90,7 @@ export type ResolvedTrackedAction = Readonly<{
 /** Exact existing host-sink updates; private remote continuations consume this owner. */
 export const ActionOperationProgressUpdateSchema = z.strictObject({ label: z.optional(z.string()),
   phase: z.optional(ActionOperationProgressPhaseV1Schema), queueAhead: z.optional(z.number()),
+  review: z.optional(z.strictObject({ title: z.string(), destination: z.string() })),
   current: z.optional(z.number()), total: z.optional(z.number()), steps: z.optional(z.readonly(z.array(ActionOperationProgressStepV1Schema))), approval: z.optional(ActionApprovalRequestCreatedResultSchema) });
 export type ActionOperationProgressUpdate = Readonly<z.infer<typeof ActionOperationProgressUpdateSchema>>;
 
@@ -112,7 +113,7 @@ export interface ActionOperationDomainOwner {
   refreshSetupReview?(scope: ActionOperationQueryScope, operationId: string, fresh?: boolean): Promise<void>;
   decideSetupReview?(scope: ActionOperationQueryScope, operationId: string,
     workspace: import('@happier-dev/protocol/workspaces/workspaceRefV1').WorkspaceAddressV1,
-    phase: 'setup' | 'teardown', decision: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
+    phase: 'setup' | 'teardown', decision?: ActionOperationSetupDecision): Promise<ActionOperationSnapshotV1 | null>;
   waitForTerminal?(scope: ActionOperationQueryScope, operationId: string, signal?: AbortSignal,
     options?: Readonly<{ includeSetupReview?: true; includeManagedPrompt?: true; sinceRevision?: number }>): Promise<ActionOperationSnapshotV1 | null>;
   subscribe(input: Readonly<{

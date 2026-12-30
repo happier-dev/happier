@@ -300,6 +300,7 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
             id: profile.id,
             label: getProfileDisplayName(profile),
             ...(profile.description === undefined ? {} : { subtitle: profile.description }),
+            ...(profile.settings === undefined ? {} : { settings: profile.settings }),
         }));
     }, [launchProfiles, profilesDemanded]);
 
@@ -324,14 +325,10 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
         response: machineCapabilitiesSnapshot?.response,
     });
 
-    // An MCP selection is previewed for an Agent against one exact Machine and
-    // folder; without both there is no truthful preview, so the field stays
-    // explicitly unavailable rather than showing an unscoped list.
-    const mcp = React.useMemo<SessionAuthoringMcpContext | undefined>(() => (
-        machineId === null || directory.length === 0
-            ? undefined
-            : { machineId, machineName, directory, serverId }
-    ), [directory, machineId, machineName, serverId]);
+    const mcp = React.useMemo<SessionAuthoringMcpContext>(
+        () => ({ machineId, machineName, directory, serverId }),
+        [directory, machineId, machineName, serverId],
+    );
 
     /**
      * The Home and execution Machine a Connected Service binding is authored against.
@@ -340,8 +337,8 @@ export function useSessionAuthoringControlFacts(params: Readonly<{
      * the field opens no Team subscriptions.
      */
     const connectedServices = React.useMemo<SessionAuthoringConnectedServicesContext>(
-        () => ({ serverId, machineId }),
-        [serverId, machineId],
+        () => ({ serverId, machineId, machineName }),
+        [serverId, machineId, machineName],
     );
 
     return React.useMemo<SessionAuthoringCatalogFacts>(() => ({

@@ -2,7 +2,8 @@ import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages
 
 import { buildSessionMessagesPath } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
-import { readMessageDisplayText } from "@happier-dev/session-core/messages";
+import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
+import { isHostWrittenInput, readHostFollowInputMeta, readMessageDisplayText } from "@happier-dev/session-core/messages";
 
 import {
     runSessionMessagesPagePipeline,
@@ -43,6 +44,10 @@ export type SessionMessageHistoryRemoteRow = Readonly<{
     createdAt: number;
     role: SessionMessageHistoryRemoteRole;
     text: string;
+    /** Set on a followed update, whose text is written for the Agent and never shown. */
+    followInput?: SessionFollowInputV1;
+    /** The host wrote this for the Agent: it's no prompt of the person, so nobody gets it back to send again. */
+    hostWritten?: true;
 }>;
 
 export type FetchUserMessageHistoryPageResult =
@@ -113,7 +118,10 @@ function buildHistoryRow(message: NormalizedMessage): SessionMessageHistoryRemot
 
     if (message.role === 'user') {
         const text = readMessageDisplayText({ text: message.content.text, displayText: message.meta?.displayText });
-        return text.trim() ? { ...identity, role: 'user', text } : null;
+        if (!text.trim()) return null;
+        const followInput = readHostFollowInputMeta(message.meta);
+        return { ...identity, role: 'user', text, ...(followInput ? { followInput } : {}),
+            ...(isHostWrittenInput(message) ? { hostWritten: true as const } : {}) };
     }
     if (message.role === 'agent') {
         const agentText = readAgentHistoryText(message.content);

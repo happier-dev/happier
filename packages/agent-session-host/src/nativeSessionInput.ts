@@ -14,6 +14,7 @@ import type { RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 export type NativeInputCorrelation = Readonly<{
     discussionAddressing?: DiscussionAddressingV1;
     actionRequestAttributionV1?: ActionRequestAttributionV1;
+    requestLocalId?: string;
     sealedGitIdentityV1?: string;
     inputId: string;
     turnId: string;
@@ -21,6 +22,7 @@ export type NativeInputCorrelation = Readonly<{
     userMessageSeq: number | null;
     userMessageSeqs?: readonly number[];
     causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
+    callerPermissionMode?: AgentInvocationTurnAdmissionWitness['callerPermissionMode'];
     authorityInputId?: string;
     admissionAbortController?: AbortController;
     agentStartCaller?: AgentStartSessionCallerV1;
@@ -83,6 +85,8 @@ export type NativeAgentNewTurnAdmissionOptions = Readonly<{
     signal: AbortSignal;
     /** Nobody sends a message for this turn now, so it brings no Git name. */
     keepsGitName?: true;
+    /** Home confirmed the present Session owner or an editor who may still steer sent this Pending input. */
+    verifiedPresentPendingInput?: 'owner' | 'editor';
 }>;
 
 export function copyCausalPermissionAuthorityForNativeRuntime(
@@ -112,6 +116,7 @@ export function createNativeAgentTurnAdmissionWitness(
     }
     return Object.freeze({
         inputId: correlation.inputId,
+        ...(correlation.requestLocalId ? { requestLocalId: correlation.requestLocalId } : {}),
         ...(correlation.discussionAddressing ? { discussionAddressing: Object.freeze({ ...correlation.discussionAddressing }) } : {}),
         ...(correlation.actionRequestAttributionV1 ? {
             actionRequestAttributionV1: materializeActionRequestAttributionV1(correlation.actionRequestAttributionV1),
@@ -125,6 +130,7 @@ export function createNativeAgentTurnAdmissionWitness(
         ...(causalPermissionAuthority
             ? { causalPermissionAuthority }
             : {}),
+        ...(correlation.callerPermissionMode !== undefined ? { callerPermissionMode: correlation.callerPermissionMode } : {}),
         ...(correlation.agentStartCaller ? {
             agentStartCaller: Object.freeze({ ...correlation.agentStartCaller }),
         } : {}),
@@ -164,6 +170,7 @@ export function resolveNativeInputCorrelation(
     }
     return Object.freeze({
         inputId,
+        ...(meta?.requestLocalId ? { requestLocalId: meta.requestLocalId } : {}),
         ...(discussionAddressing ? { discussionAddressing: Object.freeze({ ...discussionAddressing }) } : {}),
         ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
         ...(meta?.sealedGitIdentityV1 ? { sealedGitIdentityV1: meta.sealedGitIdentityV1 } : {}),
@@ -174,6 +181,7 @@ export function resolveNativeInputCorrelation(
         ...(causalPermissionAuthority
             ? { causalPermissionAuthority }
             : {}),
+        ...(meta?.callerPermissionMode !== undefined ? { callerPermissionMode: meta.callerPermissionMode } : {}),
         ...(agentStartCaller ? { agentStartCaller: Object.freeze(agentStartCaller) } : {}),
     });
 }

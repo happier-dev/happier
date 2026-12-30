@@ -324,7 +324,7 @@ describe('paired terminal Action admission', () => {
         });
     });
 
-    it.each([false, true])('returns a typed Session-create refusal before dispatch when its Machine is unavailable (missing: %s)', async missing => {
+    it('refuses Session creation before dispatch when the Machine is missing', async () => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-session-create-offline-' }, async () => {
             const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 4,
                 provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
@@ -332,12 +332,9 @@ describe('paired terminal Action admission', () => {
             const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
             const input = { creationKey: 'offline-create', executionTarget: { serverId: configuration.activeServerId, machineId },
                 directory: { kind: 'managed' }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } };
-            const machine = { id: machineId, kind: 'persistent', active: false, revokedAt: null, replacedByMachineId: null,
-                access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
-                    role: 'manage', resourceMode: 'plain', accessState: 'ready' }) };
             vi.spyOn(axios, 'get').mockImplementation(async url => {
-                if (String(url).endsWith('/v1/machines')) return { status: 200, data: missing ? [] : [machine] };
-                if (String(url).endsWith(`/v1/machines/${machineId}`)) return { status: missing ? 404 : 200, data: { machine } };
+                if (String(url).endsWith('/v1/machines')) return { status: 200, data: [] };
+                if (String(url).endsWith(`/v1/machines/${machineId}`)) return { status: 404 };
                 if (String(url).endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
                 throw new Error('Unexpected Home read');
             });
@@ -349,8 +346,7 @@ describe('paired terminal Action admission', () => {
                 resolveServerFeaturesSnapshot: async () => ({ status: 'unsupported', reason: 'endpoint_missing' }),
                 actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
             expect(await executor.execute('session.spawn_new', input, { surface: 'cli' })).toMatchObject({
-                ok: false, errorCode: missing ? 'access_denied' : 'machine_offline',
-                ...(missing ? {} : { details: { machineId } }),
+                ok: false, errorCode: 'access_denied',
             });
             expect(post).not.toHaveBeenCalled();
             expect(localRequests).toEqual([]);
@@ -558,7 +554,7 @@ describe('paired terminal Action admission', () => {
                 }
                 // This computer's own sign-in queues at Home for the Session's own Machine, before that Machine is ready.
                 expect(url).toBe(`https://home.test/v2/sessions/${sessionId}/pending`);
-                expect(body).toMatchObject({ localId: input.localId, targetMachineId: machineId, messageRole: 'user' });
+                expect(body).toMatchObject({ localId: input.localId, messageRole: 'user' });
                 expect(body).not.toHaveProperty('content');
                 expect(decryptSessionPayload({ ctx: { encryptionKey: secret, encryptionVariant: 'legacy' }, ciphertextBase64: (body as { ciphertext: string }).ciphertext }))
                     .toMatchObject({ content: { text: input.message } });
@@ -585,6 +581,8 @@ describe('paired terminal Action admission', () => {
             expect(await mismatched.execute('session.message.send', input, { surface: 'cli' }))
                 .toMatchObject({ ok: false, errorCode: 'target_unavailable' });
             expect(requests).toHaveLength(2);
+            expect(requests[0]).not.toHaveProperty('targetMachineId');
+            expect(requests[1]).toHaveProperty('targetMachineId', machineId);
         });
     });
 
@@ -1049,6 +1047,8 @@ describe('paired terminal Action admission', () => {
 
     it.each([
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null },
+        { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null, machineInitiallyOffline: true },
+        { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: 'machine_offline', machineInitiallyOffline: true },
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: 'server_unreachable', requesterProbeUnavailable: true },
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null, discoverIdentity: true },
         { outerTarget: false, daemonAccountId: 'owner', authority: undefined, errorCode: null, discoverIdentity: true, prepare: true },
@@ -1070,7 +1070,7 @@ describe('paired terminal Action admission', () => {
                 executionTarget: { serverId, machineId: 'own-machine' }, directory: { kind: 'managed' },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } });
             const keys = nacl.sign.keyPair();
-            const machine = { id: 'own-machine', kind: 'persistent', active: true, revokedAt: null, replacedByMachineId: null,
+            const machine = { id: 'own-machine', kind: 'persistent', active: !('machineInitiallyOffline' in scenario), revokedAt: null, replacedByMachineId: null,
                 installationId: 'installed', installationPublicKey: Buffer.from(keys.publicKey).toString('base64'),
                 dataEncryptionKey: null, runnerContentKeyBinding: null,
                 access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'owner', displayName: 'Owner' },
@@ -1102,6 +1102,11 @@ describe('paired terminal Action admission', () => {
                     serverIdentityId: 'srv_home', installationXWing: installationXWingFixture(keys.secretKey), includeInvocation: true });
                 expect(opened?.credentials).toEqual({ token });
                 admittedInvocations.push(opened?.invocation);
+                if (errorCode === 'machine_offline') {
+                    const refusal = projectExternalActionHttpError('target_unavailable', request.envelope.requestId, undefined, undefined, undefined,
+                        { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' });
+                    return { status: refusal.statusCode, data: refusal.payload };
+                }
                 return { status: 200, data: { v: 1, actionId: 'session.spawn_new', requestId: request.envelope.requestId,
                     execution: { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } } } };
             });
@@ -1126,6 +1131,9 @@ describe('paired terminal Action admission', () => {
                 : await executor.execute('session.spawn_new', input, context);
             if (errorCode === null) expect(result, JSON.stringify({ result, admittedInvocations })).toEqual(
                 { ok: true, result: { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' } });
+            else if (errorCode === 'machine_offline') expect(result, JSON.stringify(result)).toMatchObject({
+                ok: false, errorCode, details: { reason: 'machine_offline', remedy: 'reconnect_machine' },
+            });
             else expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode, error: errorCode });
             expect(loopbackExecutions).toEqual([]);
             if ('requesterProbeUnavailable' in scenario) expect(homePost).not.toHaveBeenCalled();

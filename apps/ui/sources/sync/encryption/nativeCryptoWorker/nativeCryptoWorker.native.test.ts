@@ -96,6 +96,44 @@ describe('createNativeCryptoWorker native', () => {
         expect(decryptDataKeyEnvelopeV1SharedMaterialBatch).toHaveBeenCalledWith(['envelope-1', 'envelope-2'], request.material);
     });
 
+    const perItemRequest = {
+        scope: { accountId: 'account', serverId: 'server', generation: 1 },
+        items: [
+            { envelopeBase64: 'self-1', selfWrappingKeyBase64: 'item-key-1' },
+            { envelopeBase64: 'legacy' },
+            { envelopeBase64: 'self-2', selfWrappingKeyBase64: 'item-key-2' },
+        ],
+        material: { recipientSecretKeyOrSeedBase64: 'legacy-key' },
+    };
+
+    it('sends an item-key batch through one native bridge call with its shared legacy key', async () => {
+        const decryptDataKeyEnvelopeV1PerItemMaterialBatch = vi.fn(async () => ['opened-1', null, 'opened-2']);
+        const decryptDataKeyEnvelopeV1SharedMaterialBatch = vi.fn();
+        nativeModuleMock.requireNativeModule.mockReturnValueOnce({
+            decryptDataKeyEnvelopeV1PerItemMaterialBatch,
+            decryptDataKeyEnvelopeV1SharedMaterialBatch,
+        });
+        const { createNativeCryptoWorker } = await import('./nativeCryptoWorker.native');
+
+        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1(perItemRequest)).resolves.toEqual({
+            status: 'ok', source: 'native', items: ['opened-1', null, 'opened-2'],
+        });
+        expect(decryptDataKeyEnvelopeV1PerItemMaterialBatch).toHaveBeenCalledExactlyOnceWith(perItemRequest.items, perItemRequest.material);
+        expect(decryptDataKeyEnvelopeV1SharedMaterialBatch).not.toHaveBeenCalled();
+    });
+
+    it('reports the existing unavailable error on a native build with only the shared bridge', async () => {
+        const decryptDataKeyEnvelopeV1SharedMaterialBatch = vi.fn();
+        nativeModuleMock.requireNativeModule.mockReturnValueOnce({ decryptDataKeyEnvelopeV1SharedMaterialBatch });
+        const { createNativeCryptoWorker } = await import('./nativeCryptoWorker.native');
+
+        await expect(createNativeCryptoWorker().decryptDataKeyEnvelopeV1(perItemRequest)).rejects.toMatchObject({
+            code: 'native_crypto_worker_unavailable',
+            failureReason: NATIVE_CRYPTO_WORKER_PROBE_FAILURE_REASON.missing,
+        });
+        expect(decryptDataKeyEnvelopeV1SharedMaterialBatch).not.toHaveBeenCalled();
+    });
+
     it('passes only Protocol-admitted OTHER bodies to the native batch', async () => {
         const { ct, seed } = xWingVectors.kem[0];
         const { secretbox, dataKey } = xWingVectors.fixedEnvelopes[0];

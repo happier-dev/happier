@@ -1,3 +1,4 @@
+import { ReviewedTeamArtifactIdsV1Schema } from '../../auth/accountErasureReviewBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDispositionV1Schema } from '../../machines/managed/managedDependencyV1.js';
@@ -5,7 +6,7 @@ import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.
 import { PluginContributionIdentityV1Schema } from '../../plugins/contributionIdentity.js';
 
 import { AccountDisplayProfileV1Schema } from '../../account/accountDisplayProfileV1.js';
-import { AccountPlanQuotaV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
+import { AccountPlanQuotaV1Schema, AccountPlanRenewalTargetV1Schema, BillingPlanChangeSourceV1Schema, PlanIntervalV1Schema } from '../../plans/accountPlanV1.js';
 import { TeamRoleV1Schema } from '../../teams/team.js';
 import { TeamArtifactCustodyLossV1Schema } from '../../artifacts/artifactOwnerV1.js';
 import { HomeAdministrationEventV1Schema, HomeBillingRefundRefusalReasonV1Schema } from './audit.js';
@@ -219,6 +220,7 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }),
   manualGrant: z.optional(z.nullable(z.strictObject({
+    grantId: z.optional(z.string().check(z.minLength(1))),
     planId: z.string(),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
   }))),
@@ -235,17 +237,20 @@ export const HomeBillingPersonGetResultV1Schema = lazyZodSchema(() => z.strictOb
   providerPlans: z.array(z.strictObject({
     planId: z.string(), source: z.string(),
     interval: z.optional(PlanIntervalV1Schema),
+    nextInterval: z.optional(PlanIntervalV1Schema),
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     endsAt: z.nullable(z.number().check(z.int(), z.minimum(0))),
     renews: z.boolean(),
   })),
   quota: z.nullable(AccountPlanQuotaV1Schema),
 }));
 
-/** A Home grant changes an Account's effective plan through Billing reconciliation. */
+/** A Home grant supplies endsAt; a confirmed paid change supplies effectiveAt and the payer shown. */
 export const HomeBillingPlanSetInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   planId: z.string().check(z.minLength(1)),
   effectiveAt: z.optional(z.enum(['now', 'renewal'])),
+  reviewedSource: z.optional(BillingPlanChangeSourceV1Schema),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
   endsAt: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0)))),
 }));
@@ -262,6 +267,8 @@ export type HomeBillingQueueListInputV1 = z.infer<typeof HomeBillingQueueListInp
 export const HomeBillingPlanCancelInputV1Schema = lazyZodSchema(() => z.strictObject({
   accountId: z.string().check(z.minLength(1)),
   target: z.optional(z.enum(['grant', 'polar'])),
+  /** The reviewed Home grant to end, when its ID was available on the read. */
+  grantId: z.optional(z.string().check(z.minLength(1))),
   /** Required to cancel a Polar subscription. Another one is never canceled in its place. */
   subscriptionId: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
@@ -275,7 +282,8 @@ export const HomeBillingPlanCancelResultV1Schema = lazyZodSchema(() => z.discrim
     refund: z.discriminatedUnion('status', [
       z.strictObject({ status: z.literal('not_requested') }),
       z.strictObject({ status: z.literal('submitted'), orderId: z.string(), refundId: z.string(),
-        amountCents: z.number().check(z.int(), z.positive()), providerStatus: z.enum(['pending', 'succeeded']) }),
+        amountCents: z.number().check(z.int(), z.positive()), currency: z.optional(z.string().check(z.regex(/^[a-z]{3}$/))),
+        providerStatus: z.enum(['pending', 'succeeded']) }),
       z.strictObject({ status: z.literal('refused'), reason: HomeBillingRefundRefusalReasonV1Schema,
         providerStatus: z.optional(z.number().check(z.int(), z.minimum(400), z.maximum(499))) }),
       z.strictObject({ status: z.literal('outcome_unknown'), orderId: z.string() }),
@@ -322,6 +330,7 @@ export const HomeBillingResetGrantInputV1Schema = lazyZodSchema(() => z.strictOb
   accountId: z.string().check(z.minLength(1)),
   meter: z.string().check(z.minLength(1)),
   amount: z.number().check(z.int(), z.positive()),
+  key: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
 export const HomeBillingResetGrantResultV1Schema = lazyZodSchema(() => z.strictObject({
@@ -333,13 +342,21 @@ export const HomeBillingResetTokenIssueInputV1Schema = lazyZodSchema(() => z.str
   accountId: z.string().check(z.minLength(1)),
   meter: z.string().check(z.minLength(1)),
   amount: z.number().check(z.int(), z.positive()),
+  key: z.optional(z.string().check(z.minLength(1))),
   reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }));
-export const HomeBillingResetTokenIssueResultV1Schema = lazyZodSchema(() => z.strictObject({
-  token: z.string().check(z.minLength(1)),
-  grantId: z.string().check(z.minLength(1)),
-  claimExpiresAt: z.number().check(z.int(), z.minimum(0)),
-}));
+export const HomeBillingResetTokenIssueResultV1Schema = lazyZodSchema(() => z.union([
+  z.strictObject({
+    token: z.string().check(z.minLength(1)),
+    grantId: z.string().check(z.minLength(1)),
+    claimExpiresAt: z.number().check(z.int(), z.minimum(0)),
+  }),
+  z.strictObject({
+    grantId: z.string().check(z.minLength(1)),
+    status: z.literal('redeemed'),
+    redeemedAt: z.number().check(z.int(), z.minimum(0)),
+  }),
+]));
 
 export const HomeBillingBulkInputV1Schema = lazyZodSchema(() => z.strictObject({
   filter: z.strictObject(homeBillingPeopleSelectionShape()),
@@ -432,6 +449,7 @@ export type HomeAccountGetInputV1 = z.infer<typeof HomeAccountGetInputV1Schema>;
 
 export const HomeAccountDeleteInputV1Schema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(HomeAccountTargetInputV1Schema, {
   managedResourceDispositions: z.optional(z.array(ManagedResourceDispositionV1Schema)),
+  reviewedTeamArtifactIds: z.optional(ReviewedTeamArtifactIdsV1Schema),
 })));
 export type HomeAccountDeleteInputV1 = z.infer<typeof HomeAccountDeleteInputV1Schema>;
 

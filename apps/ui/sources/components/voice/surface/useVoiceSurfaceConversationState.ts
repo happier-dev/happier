@@ -18,7 +18,7 @@ import { getPreferredLanguage } from '@/text';
 
 import {
     mergeVoiceSurfaceTranscriptEntries,
-    resolveVoiceSurfaceLatestTranscriptText,
+    prepareVoiceSurfaceLatestTranscriptText,
     type VoiceSurfaceTranscriptEntry,
 } from './mergeVoiceSurfaceTranscriptEntries';
 
@@ -117,19 +117,27 @@ export function useVoiceSurfaceLatestTranscriptText(params: VoiceSurfaceConversa
         };
     }, [openConversationSessionId, params.transcriptEnabled]);
     const read = React.useMemo(() => {
-        let cached: Readonly<{ slice: unknown; canonical: readonly CanonicalVoiceTranscriptItem[]; text: string | null }> | null = null;
+        let cached: Readonly<{
+            slice: unknown;
+            canonical: readonly CanonicalVoiceTranscriptItem[];
+            project: ReturnType<typeof prepareVoiceSurfaceLatestTranscriptText> | null;
+            text: string | null;
+        }> | null = null;
         return (): string | null => {
             if (!params.transcriptEnabled || !openConversationSessionId) return null;
             const state = storage.getState();
             const slice = state.sessionMessages[openConversationSessionId];
             const canonical = readCanonicalVoiceTranscriptSnapshot(openConversationSessionId);
             if (cached && cached.slice === slice && cached.canonical === canonical) return cached.text;
-            // Canonical overlays need every matching persisted timestamp to keep
-            // old live items from being re-dated after the latest stored row.
-            const persisted = selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId,
-                canonical.length === 0 ? { limit: 1 } : undefined);
-            const text = resolveVoiceSurfaceLatestTranscriptText(persisted, canonical);
-            cached = { slice, canonical, text };
+            let project = cached?.slice === slice ? cached?.project ?? null : null;
+            if (!project && canonical.length > 0) {
+                project = prepareVoiceSurfaceLatestTranscriptText(
+                    selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId),
+                );
+            }
+            const text = project ? project(canonical)
+                : selectVoiceTranscriptEntriesForConversationSession(state, openConversationSessionId, { limit: 1 })[0]?.text ?? null;
+            cached = { slice, canonical, project, text };
             return text;
         };
     }, [openConversationSessionId, params.transcriptEnabled, language]);

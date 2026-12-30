@@ -22,6 +22,7 @@ import { InteractionTransientAuthorRequestV1Schema } from '@happier-dev/plugin-s
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
 import {
   ANTHROPIC_CONNECTED_ACCOUNT_SERVICE,
+  GITHUB_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
   OPENAI_CONNECTED_ACCOUNT_SERVICE,
 } from '@happier-dev/plugin-sdk/connected-accounts';
@@ -2236,13 +2237,14 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
-  it('attributes live Pi usage to two successive Happier turns and a resumed turn', async () => {
+  it('attributes measured Pi usage after unmeasured failures and keeps resumed history incomplete', async () => {
     const nativeSessionId = 'pi-provider-session-1';
-    const assistantEnd = (input: number) => ({
+    const assistantEnd = (input: number, model = 'openai/gpt-4.1-mini', stopReason?: string) => ({
       type: 'message_end',
-      message: { role: 'assistant', model: 'openai/gpt-4.1-mini',
-        content: [{ type: 'text', text: 'done' }],
-        usage: { input, output: 4, reasoning: 0, cacheRead: 0, cacheWrite: 0, totalTokens: input + 4 } },
+      message: { role: 'assistant', model, stopReason,
+        content: input === 0 ? [] : [{ type: 'text', text: 'done' }],
+        usage: { input, output: input ? 4 : 0, reasoning: input ? 2 : 0, cacheRead: 0, cacheWrite: 0,
+          totalTokens: input ? input + 4 : 0, cost: { total: 0 } } },
     });
     const stats = (input: number, output: number) => ({
       sessionId: nativeSessionId,
@@ -2252,7 +2254,8 @@ describe('createPiRuntimeOperations', () => {
     });
 
     async function runTurns(capture: Capture, turns: Array<{
-      id: string; inputs: number[]; stats: ReturnType<typeof stats>;
+      id: string; inputs: ReturnType<typeof assistantEnd>[]; stats: ReturnType<typeof stats>;
+      before?: ReturnType<typeof assistantEnd>[];
     }>) {
       const runtime = await createRuntime(capture);
       const events: AgentSessionRuntimeEvent[] = [];
@@ -2272,15 +2275,14 @@ describe('createPiRuntimeOperations', () => {
           });
           await waitForWrittenCount(capture, index + 1);
           await emit(capture, { type: 'agent_start' });
-          for (const input of turn.inputs) {
-            const record = assistantEnd(input);
+          for (const record of [...turn.before ?? [], ...turn.inputs]) {
             await emit(capture, record);
             await emit(capture, { ...record, type: 'turn_end' });
           }
-          for (const [call, input] of turn.inputs.entries()) {
-            const { model, usage } = assistantEnd(input).message;
+          for (const [call, record] of [...turn.inputs, ...turn.before ?? []].entries()) {
+            const { model, usage, stopReason } = record.message;
             await emit(capture, { type: PI_ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId,
-              inferenceId: `${turn.id}-${call}`, model, usage, timestamp: 100 + call });
+              inferenceId: `${turn.id}-${call}`, model, usage, stopReason, timestamp: 100 + call });
           }
           await emit(capture, { type: 'agent_end', willRetry: false });
           await ackLastCommand(capture);
@@ -2303,24 +2305,26 @@ describe('createPiRuntimeOperations', () => {
     }
 
     const fresh = await runTurns({ specs: [], written: [] }, [
-      { id: 'first', inputs: [3305, 90], stats: stats(3395, 8) },
-      { id: 'second', inputs: [80], stats: stats(3475, 12) },
+      { id: 'first', before: [assistantEnd(0, 'unmeasured-1', 'error'), assistantEnd(0, 'unmeasured-2', 'aborted')],
+        inputs: [assistantEnd(3305), assistantEnd(90, undefined, 'error')], stats: stats(3395, 8) },
+      { id: 'second', inputs: [assistantEnd(80, 'openai/gpt-4.1')], stats: stats(3475, 12) },
     ]);
     const resumed = await runTurns({ specs: [], written: [], initialRecords: [assistantEnd(3475)] }, [
-      { id: 'resumed', inputs: [50], stats: stats(3525, 16) },
+      { id: 'resumed', inputs: [assistantEnd(50)], stats: stats(3525, 16) },
     ]);
 
     expect([...fresh, ...resumed].filter(e => e.scope === 'turn_delta')).toMatchObject([
-      { turnId: 'first', tokens: { total: 3309, reasoning: 0 },
+      { turnId: 'first', tokens: { total: 3309, reasoning: 2 },
         modelId: 'openai/gpt-4.1-mini', metadata: { usageAccounting: { nativeSessionId, inferenceId: 'first-0' } } },
       { turnId: 'first', tokens: { total: 94 } },
       { turnId: 'second', tokens: { total: 84 } },
       { turnId: 'resumed', tokens: { total: 54 } },
     ]);
     expect(fresh.filter(e => e.scope === 'session_cumulative')).toMatchObject([
-      { turnId: null, tokens: { total: 3403 }, modelId: 'openai/gpt-4.1-mini',
+      { turnId: null, tokens: { total: 3403, reasoning: 4 }, modelId: 'openai/gpt-4.1-mini',
         metadata: { usageAccounting: { nativeSessionId, historyComplete: true } } },
-      { turnId: null, tokens: { total: 3487 } },
+      { turnId: null, tokens: { total: 3487, reasoning: 6 }, modelId: null,
+        metadata: { usageAccounting: { historyComplete: true } } },
     ]);
     expect(resumed.filter(e => e.scope === 'session_cumulative')).toMatchObject([
       { turnId: null, tokens: { total: 3541 }, metadata: { usageAccounting: { historyComplete: false } } },
@@ -2529,16 +2533,16 @@ describe('createPiRuntimeOperations', () => {
     await runtime.dispose();
   });
 
-  it('applies canonical reasoning_effort runtime config updates to Pi thinking level', async () => {
+  it.each([['high', 'high'], ['none', 'off']])('applies the canonical effort %s as Pi thinking level %s', async (effort, level) => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createRuntime(capture);
 
-    const update = runtime.updateConfiguration!(configuration({ reasoning_effort: 'high' }));
+    const update = runtime.updateConfiguration!(configuration({ reasoning_effort: effort }));
     await waitForWrittenCount(capture, 1);
 
     expect(capture.written.at(-1)).toEqual(expect.objectContaining({
       type: 'set_thinking_level',
-      level: 'high',
+      level,
     }));
 
     await ackLastCommand(capture);
@@ -3210,9 +3214,10 @@ describe('createPiRuntimeOperations', () => {
       errorMessage: 'Provider failure detail must remain private',
     });
     await emit(capture, { type: 'auto_retry_start', attempt: 2 });
-    expect(parseEvents(events).filter(event => event.kind === 'turn-progress')).toEqual([
+    const retries = parseEvents(events).filter(event => event.kind === 'turn-progress');
+    expect(retries).toEqual([
       expect.objectContaining({ kind: 'turn-progress', turnId: 'host-retry-turn',
-        retry: { attempt: 1, reason: 'unknown' } }),
+        retry: { attempt: 1, reason: 'unknown', nextRetryAtMs: retries[0]!.emittedAtMs + 2000 } }),
       expect.objectContaining({ kind: 'turn-progress', turnId: 'host-retry-turn',
         retry: { attempt: 2, reason: 'unknown' } }),
     ]);
@@ -3349,6 +3354,48 @@ describe('createPiRuntimeOperations', () => {
       }),
     ]));
     await runtime.dispose();
+  });
+
+  it.each([false, true])('preserves an admitted Copilot text throttle when native retry is %s', async willRetry => {
+    const capture: Capture = { specs: [], written: [] };
+    const serviceId = buildQualifiedPluginContributionKey(GITHUB_CONNECTED_ACCOUNT_SERVICE);
+    const runtime = await createPiRuntimeOperations({
+      ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'happier-session-1', initialSessionId: 'pi-provider-session-1',
+      nativeModelServices: new Map([['github-copilot', serviceId]]),
+    });
+    const events: AgentSessionRuntimeEvent[] = [];
+    runtime.watch(event => events.push(event));
+    try {
+      const prompt = sendPrompt(runtime, 'hello');
+      await waitForWrittenCount(capture, 1);
+      await ackLastCommand(capture);
+      await expect(prompt).resolves.toMatchObject({ status: 'admitted' });
+
+      await emit(capture, { type: 'message_end', message: {
+        role: 'assistant', provider: 'github-copilot', content: [], stopReason: 'error',
+        errorMessage: 'OAuth refresh failed for github-copilot: 429 Try again later',
+      } });
+      await emit(capture, { type: 'agent_end', willRetry });
+
+      if (!willRetry) {
+        expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({
+          diagnostic: { details: { failureCause: { httpStatus: 429 }, usageLimit: {
+            limitCategory: 'rate_limit', connectedService: { serviceId, profileId: null, groupId: null },
+          } } },
+        });
+        return;
+      }
+
+      await emit(capture, { type: 'turn_start', turnId: 'retried-turn' });
+      await emit(capture, { type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', delta: 'continued' },
+        message: { role: 'assistant', content: [{ type: 'text', text: 'continued' }] },
+      });
+      await emit(capture, { type: 'agent_end', willRetry: false });
+      expect(events.filter(event => event.kind === 'turn-failed' || event.kind === 'turn-complete'))
+        .toMatchObject([{ kind: 'turn-complete' }]);
+    } finally { await runtime.dispose(); }
   });
 
   it('publishes only the latest Provider diagnostic when a Pi retry also fails', async () => {

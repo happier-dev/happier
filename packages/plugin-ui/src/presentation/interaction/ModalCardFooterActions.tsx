@@ -7,6 +7,8 @@ export type HappierModalCardFooterActionsProps = Readonly<{
   note?: React.ReactNode;
   phoneSheet?: boolean;
   preservePhoneActionOrder?: boolean;
+  /** A phone sheet leaves `cancel` to its head's X. This keeps it in the footer too: left of the one main action, or last under several. */
+  phoneCancel?: boolean;
   gap: number;
   children?: React.ReactNode;
 }>;
@@ -56,27 +58,34 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
 export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsProps, 'children'> & Readonly<{
   actions: readonly HappierModalCardFooterAction[];
   surfaceBinding?: ReturnType<typeof useThemeSurfaceBinding>;
-  wrapping?: 'fit' | 'fillPair';
+  wrapping?: 'fit' | 'fillPair' | 'fillLast';
   testID?: string;
 }>) {
   const { actions, surfaceBinding, testID, gap } = props;
   if (props.phoneSheet) {
     // Phone pairs normally put the primary first. A result sheet can keep its declared reading order.
     const stacked = actions.length > 1;
-    const ordered = actions.length === 2 && !props.preservePhoneActionOrder ? [...actions].reverse() : actions;
+    const cancel = props.phoneCancel && props.cancel ? [{ key: 'cancel', action: props.cancel }] : [];
+    // Side by side while both fit whole; otherwise the main action stands above Cancel.
+    if (cancel.length > 0 && actions.length === 1) return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
+      style={[styles.row, styles.wrappingPair, { gap }, surfaceBinding?.style]}>
+      {[...cancel, ...actions].map(({ key, action }) => <View key={key} style={styles.fillPairAction}>{action}</View>)}
+    </View>;
+    const ordered = [...(actions.length === 2 && !props.preservePhoneActionOrder ? [...actions].reverse() : actions), ...cancel];
     return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
       style={[stacked ? styles.phoneStack : styles.phoneRow, { gap }, surfaceBinding?.style]}>
       {ordered.map(({ key, action }) => <View key={key}
         style={stacked ? null : styles.phoneAction}>{action}</View>)}
     </View>;
   }
-  const fillPair = props.wrapping === 'fillPair' && actions.length === 2;
+  const fillLast = props.wrapping === 'fillLast' && actions.length === 2;
+  const fillPair = fillLast || props.wrapping === 'fillPair' && actions.length === 2;
   return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
     style={[styles.row, fillPair ? styles.wrappingPair : props.wrapping && styles.wrappingRow, { gap }, surfaceBinding?.style]}>
     {props.note != null || !props.wrapping ? <View style={styles.lead}>{props.note}</View> : null}
     {props.cancel ? <View style={styles.fixedAction}>{props.cancel}</View> : null}
     {actions.map(({ key, action }, index) => (
-      <View key={key} style={fillPair ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
+      <View key={key} style={fillPair && !(fillLast && index === 0) ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
         : index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
     ))}
   </View>;

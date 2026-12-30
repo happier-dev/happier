@@ -647,15 +647,16 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
     const scope = (requester: ProcessRequester) => requester.accountId === requester.custodianAccountId && options.allProcessesVisible() ? 'all' as const : 'happier' as const;
     async function list(request: MachineProcessesAssociatedListInputV1, requester: ProcessRequester) {
         await prepare();
-        // Port presentation follows the inventory watch. Unrelated endpoint/HTTP
-        // probes must not hold the custody rows (or their fresh identity checks).
+        // Answer from the published inventory while its owner refreshes stale ports.
         const observedPorts = options.localServiceRoutes?.readCurrentSnapshot();
+        void options.localServiceRoutes?.getSnapshot().catch(() => undefined);
         const read = await capture('shared');
         return project(read, { ...request, scope: request.scope ?? 'happier', view: request.view ?? 'tree' }, requester, false, { ports: observedPorts });
     }
     async function detailed(request: MachineProcessesGetInputV1 | MachineProcessesCheckInputV1, requester: ProcessRequester, detailToken?: string) {
         await prepare();
         const observedPorts = options.localServiceRoutes?.readCurrentSnapshot();
+        if ('ref' in request) void options.localServiceRoutes?.getSnapshot().catch(() => undefined);
         const read = await capture('fresh');
         if (read.status !== 'ok') throw new Error(`Process evidence unavailable: ${read.reason}`);
         const answer = await project(read, { machineId: request.machineId, scope: scope(requester), view: 'tree', ...(detailToken ? { detailToken } : {}) }, requester, true, { ports: observedPorts });
@@ -732,7 +733,8 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             return { row, ...(owner ? { owner } : {}), ...(row && answer.history?.[row.ref] ? { history: [...answer.history[row.ref]] } : {}) };
         },
         async check(request: MachineProcessesCheckInputV1, requester: ProcessRequester): Promise<MachineProcessesCheckResultV1> {
-            const { answer, unreadable } = await detailed(request, requester);
+            // One process carries why it's this owner's, as `get` does: the kill confirmation shows it.
+            const { answer, unreadable } = await detailed(request, requester, request.refs.length === 1 ? request.refs[0] : undefined);
             const rows = visibleRows(answer);
             const rowByPid = new Map<number, ProcessRowV1 | NotHappierRowV1>();
             for (const row of rows) {

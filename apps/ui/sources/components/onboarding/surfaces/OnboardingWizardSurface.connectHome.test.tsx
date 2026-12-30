@@ -184,7 +184,7 @@ describe('first-run custom Home address connection', () => {
         const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { adoptHomeProfile, listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
-        const focused = await adoptHomeProfile({ descriptor: { canonicalServerUrl: 'https://focused-home.example.test' }, source: 'manual' });
+        const focused = await adoptHomeProfile({ descriptor: { serverUrl: 'https://focused-home.example.test' }, source: 'manual' });
         const { setActiveServerAndSwitch } = await import('@/sync/domains/server/activeServerSwitch');
         await setActiveServerAndSwitch({ serverId: focused.id, scope: 'device' });
         const { AuthProvider } = await import('@/auth/context/AuthContext');

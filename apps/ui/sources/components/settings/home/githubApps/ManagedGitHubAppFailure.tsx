@@ -28,6 +28,9 @@ const FORM_FAILURE_MESSAGES: ReadonlyMap<string, () => string> = new Map([
     [GITHUB_INSTALLATION_ID_REQUIRED, () => t('identityAdministration.githubInstallationIdRequired')],
     [GITHUB_ORGANIZATION_ID_REQUIRED, () => t('identityAdministration.githubOrganizationIdRequired')],
     [GITHUB_INSTALLATION_IDS_REQUIRED, () => t('identityAdministration.githubInstallationIdsRequired')],
+    ['github_app_mismatch', () => t('identityAdministration.githubKeyMismatch')],
+    ['revision_conflict', () => t('identityAdministration.githubAppChanged')],
+    ['connected_account_oauth_completion_invalid', () => t('identityAdministration.githubSetupUnfinished')],
 ]);
 
 /**

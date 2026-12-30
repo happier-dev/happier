@@ -5,6 +5,7 @@ import type {
 } from '@happier-dev/protocol/rpc';
 
 import { t, type TranslationKeyNoParams } from '@/text';
+import { presentProviderCompatibilityReasons } from '@/providers/connection/compatibilityReasonPresentation';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { endpointProtocolLabel } from '@/providers/connection/endpointProtocolLabel';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -35,6 +36,7 @@ export type ProviderModelRowPresentation = Readonly<{
         error: ProviderErrorV1 | null;
     }> | null;
     selectionDisabled: boolean;
+    compatibilityDetail?: string;
 }>;
 
 function endpointStatusLabel(status: ProviderModelProjectionEndpointHealth | undefined): string | null {
@@ -189,6 +191,10 @@ export function presentProviderModelRow(input: Readonly<{
         label,
         description: details.length > 0 ? details.join(' · ') : undefined,
         primaryStatus,
+        ...(primaryStatus?.kind === 'compatibility' && compatibility?.result.status === 'incompatible'
+            ? { compatibilityDetail: presentProviderCompatibilityReasons(compatibility.result.reasons)
+                .map(({ descriptionKey }) => t(descriptionKey)).join(' · ') }
+            : {}),
         selectionDisabled: (input.purpose !== 'preference' && (authorizationError !== null
             || (input.modelLoadPreflightPolicy === 'required' && input.loadState === 'unloaded')))
             || compatibilityBlocksSelection

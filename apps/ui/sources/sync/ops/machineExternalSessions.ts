@@ -2,6 +2,10 @@ import { EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT
 import { projectExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createFrontDoorActionExecute } from './actions/frontDoorRuntimeActionExecutor';
 import { requireActionSuccess } from './actions/actionResult';
+import { captureLazyActionAccountContext } from './actions/actionAccountContext';
+import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
+import { randomUUID } from '@/platform/randomUUID';
+import { HappyError } from '@/utils/errors/errors';
 import {
     ExternalSessionOperationActionResponseV1Schema,
     ExternalSessionMaterializeStartResponseV1Schema,
@@ -427,9 +431,30 @@ export async function machineExternalSessionStatusGet(
     });
 }
 
-type MachineExternalSessionTranscriptOpts = MachineExternalSessionsOpts & Readonly<{ linkedSessionId?: string }>;
+type MachineExternalSessionTranscriptOpts = MachineExternalSessionsOpts & Readonly<{
+    linkedSessionId?: string;
+    retainedSessionTranscript?: true;
+}>;
 
 const executeExternalSessionTranscriptAction = createFrontDoorActionExecute();
+
+async function runRetainedSessionTranscriptAction(
+    actionId: typeof EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID | typeof EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID,
+    input: ExternalSessionTranscriptPageRequest | ExternalSessionTranscriptReadAfterRequest,
+    opts: MachineExternalSessionTranscriptOpts,
+): Promise<unknown> {
+    if (!opts.serverId || !opts.accountId || opts.linkedSessionId !== input.remoteSessionId) {
+        throw new HappyError('target_mismatch', false, { code: 'target_mismatch' });
+    }
+    const account = await captureLazyActionAccountContext(opts.serverId, opts.signal, undefined,
+        { serverId: opts.serverId, accountId: opts.accountId });
+    const result = await executeOriginalAccountMachineAction({
+        account, actionId, input, machineId: input.machineId, requestId: randomUUID(), authority: 'present_user',
+        sessionTarget: { kind: 'session', sessionId: input.remoteSessionId }, signal: opts.signal,
+    });
+    requireActionSuccess(result, actionId);
+    return result.result;
+}
 
 async function runCloudExternalSessionTranscriptAction(
     actionId: typeof EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID | typeof EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID,
@@ -457,6 +482,8 @@ export async function machineExternalSessionTranscriptPage(
     input: ExternalSessionTranscriptPageRequest,
     opts?: MachineExternalSessionTranscriptOpts,
 ): Promise<ExternalSessionTranscriptPageResponse> {
+    if (opts?.retainedSessionTranscript) return ExternalSessionTranscriptPageResponseSchema.parse(
+        await runRetainedSessionTranscriptAction(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, input, opts));
     if (!projectExternalSessionCloudActionScopeV1(EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, input)) {
         return callExternalSessionTranscriptPageRpc(input, opts);
     }
@@ -469,6 +496,8 @@ export async function machineExternalSessionTranscriptReadAfter(
     input: ExternalSessionTranscriptReadAfterRequest,
     opts?: MachineExternalSessionTranscriptOpts,
 ): Promise<ExternalSessionTranscriptReadAfterResponse> {
+    if (opts?.retainedSessionTranscript) return ExternalSessionTranscriptReadAfterResponseSchema.parse(
+        await runRetainedSessionTranscriptAction(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, input, opts));
     if (!projectExternalSessionCloudActionScopeV1(EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, input)) {
         return callExternalSessionTranscriptReadAfterRpc(input, opts);
     }

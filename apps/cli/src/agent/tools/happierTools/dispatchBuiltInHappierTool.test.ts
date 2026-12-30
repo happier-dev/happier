@@ -2,6 +2,7 @@ import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { describe, expect, it, vi } from 'vitest';
 import Ajv from 'ajv';
+import { z } from 'zod';
 import {
   ActionsSettingsV1Schema,
   ActionDefinitionV1Schema,
@@ -20,8 +21,10 @@ import { parseTrustedHappierToolsShellBridgeCommand } from './runtime/buildHappi
 
 import { listBuiltInHappierTools } from './listBuiltInHappierTools';
 import { dispatchBuiltInHappierTool } from './dispatchBuiltInHappierTool';
+import { projectSessionBoundActionToolInputSchema } from './actionToolContext';
 import type { HappierBuiltInToolDispatchResult } from './types';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
+import { readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 
 const directMcpExecutionSettings = ActionsSettingsV1Schema.parse({ v: 1, actions: {
   'review.start': { toolExposureModes: { mcp: 'direct' } },
@@ -212,27 +215,30 @@ describe('built-in Happier tools', () => {
       surface: 'agent', executor: createActionExecutor(createUnavailableActionTransportDeps()),
     });
     const describeMemoryTool = async (id: string, sessionMachineId?: string) => {
-      const discover = async (schemaPath?: string) => {
-        const response = await dispatchBuiltInHappierTool({
-          toolName: 'action_spec_get', args: { id, schemaPath, includeOutputSchema: false },
-          sessionId: 'invoking-session', sessionMachineId,
-          deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
-        });
-        if (!response.ok) throw new Error(`Action discovery failed: ${response.errorCode}`);
-        return PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(response.result);
-      };
-      const root = await discover();
-      const schema = ActionDefinitionV1Schema.parse(root.actionSpec).inputSchema;
-      const definitions: Record<string, unknown> = {};
-      for (const section of root.schemaSections ?? []) {
-        if (!section.path.startsWith('/inputSchema/')) continue;
-        const fetched = (await discover(section.path)).schemaSection;
-        if (!fetched) throw new Error('Missing input schema section');
-        definitions[section.path.split('/').at(-1)!.replace(/~1/g, '/').replace(/~0/g, '~')] = fetched.schema;
-      }
-      return new Ajv({ strict: false, validateFormats: false }).compile({
-        ...schema, ...(Object.keys(definitions).length ? { definitions } : {}),
+      const sessionId = 'invoking-session';
+      const definition = await readCompleteActionSpecV1({
+        actionId: id, includeOutputSchema: false, read: async args => {
+          const response = await dispatchBuiltInHappierTool({
+            toolName: 'action_spec_get', args, sessionId, sessionMachineId,
+            deps: { changeTitle: async () => ({ success: true }), executeActionByToolName },
+          });
+          if (!response.ok) throw new Error(`Action discovery failed: ${response.errorCode}`);
+          if (!args.schemaPath) {
+            const overview = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(response.result).actionSpec.inputSchema;
+            const arms: unknown[] = Array.isArray(overview.anyOf) ? overview.anyOf : [overview];
+            for (const arm of arms) {
+              const { required } = z.looseObject({ required: z.array(z.string()).optional() }).parse(arm);
+              expect(required?.includes('machineId') ?? false).toBe(sessionMachineId === undefined);
+            }
+          }
+          return response.result;
+        },
       });
+      const inputSchema = projectSessionBoundActionToolInputSchema({
+        actionId: id, inputSchema: definition.inputSchema,
+        context: { defaultSessionId: sessionId, defaultSessionMachineId: sessionMachineId },
+      }) as typeof definition.inputSchema;
+      return new Ajv({ strict: false, validateFormats: false }).compile(inputSchema);
     };
 
     const historical = { sessionId: 'historical-session', seqFrom: 1, seqTo: 2 };
@@ -262,25 +268,16 @@ describe('built-in Happier tools', () => {
       surface: 'agent',
       executor: createActionExecutor(createUnavailableActionTransportDeps()),
     });
-    const readCompleteInputSchema = async (result: unknown) => {
-      // The real Action discovery boundary returns the canonical named-section
-      // projection. Fetch its definitions before compiling its local references.
-      const root = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(result);
-      const definition = ActionDefinitionV1Schema.parse(root.actionSpec);
-      const definitions: Record<string, unknown> = {};
-      for (const section of (root.schemaSections ?? []).filter(section => section.path.startsWith('/inputSchema/'))) {
+    const readCompleteInputSchema = async (result: unknown) => (await readCompleteActionSpecV1({
+      actionId, includeOutputSchema: false, read: async input => {
+        if (!input.schemaPath) return result;
         const fetched = await dispatchBuiltInHappierTool({ toolName: 'action_spec_get',
-          args: { id: definition.id, schemaPath: section.path, includeOutputSchema: false }, sessionId: 'sess-1',
+          args: input, sessionId: 'sess-1',
           deps: { changeTitle: async () => ({ success: true }), executeActionByToolName } });
         if (!fetched.ok) throw new Error(`Action section unavailable: ${fetched.errorCode}`);
-        const response = PUBLIC_ACTION_OUTPUT_SCHEMAS['action.spec.get'].parse(fetched.result);
-        if (!response.schemaSection) throw new Error('Action discovery omitted its requested schema section');
-        expect(response.schemaSection.path).toBe(section.path);
-        const name = section.path.split('/').at(-1)!.replace(/~1/g, '/').replace(/~0/g, '~');
-        definitions[name] = response.schemaSection.schema;
-      }
-      return { ...definition.inputSchema, ...(Object.keys(definitions).length ? { definitions } : {}) };
-    };
+        return fetched.result;
+      },
+    })).inputSchema;
     if (actionId === 'template.draft') {
       const draftResult = await dispatchBuiltInHappierTool({ toolName: 'action_spec_get',
         args: { id: 'template.draft' }, sessionId: 'sess-1',

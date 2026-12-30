@@ -56,15 +56,27 @@ describe('admitted managed resize', () => {
                 ? { observedAt: 5, availability: 'present', power: 'running', size } : { kind: 'confirmed' } });
         expect(value).toMatchObject({ result: { kind: 'confirmed' }, observation: { power: 'running', reason } });
     });
-    it('restarts a running guest once and confirms from observed size, using the approved size', async () => {
+    it.each([true, false])('confirms the approved size after restart (size reported immediately=%s)', async (sizeReportedImmediately) => {
         const calls: unknown[] = [];
+        let runningReadsAfterResize = 0;
         let power = 'running';
         let memoryBytes = 2 * 1024 ** 3;
         const size = { memoryBytes: 4 * 1024 ** 3 };
         const value = await executeManagedMachineResize({ machine, size, provisioner: restartingProvisioner,
             invoke: async (role, body): ReturnType<ManagedNativeInvocation> => {
                 calls.push({ role, body });
-                if (role === 'inspect') return { observedAt: 1, availability: 'present', power, size: { memoryBytes } };
+                if (role === 'inspect') {
+                    if (power === 'running' && memoryBytes === size.memoryBytes) {
+                        runningReadsAfterResize += 1;
+                        if (runningReadsAfterResize === 1 && !sizeReportedImmediately) {
+                            return { observedAt: 1, availability: 'present', power };
+                        }
+                        if (runningReadsAfterResize > (sizeReportedImmediately ? 1 : 2)) {
+                            throw new Error('Provider could not repeat a confirmed size observation');
+                        }
+                    }
+                    return { observedAt: 1, availability: 'present', power, size: { memoryBytes } };
+                }
                 if (role === 'resize') { memoryBytes = size.memoryBytes; return { kind: 'confirmed' }; }
                 if (role === 'power') { power = (body as { intent: string }).intent === 'stop' ? 'stopped' : 'running'; return { kind: 'confirmed' }; }
                 throw new Error(role);

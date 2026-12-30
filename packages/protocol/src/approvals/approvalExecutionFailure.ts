@@ -5,10 +5,12 @@ import type { ActionExecuteFailure } from '../actions/actionExecutionResult.js';
 import { ApprovalRequestConflictFailureDetailsV1Schema, ActionFailureCauseV1Schema, AccountActionHttpFailureDetailsV1Schema, ClientActionFailureDetailsV1Schema, ClientActionRpcFailureCodeV1Schema } from '../actions/actionExecutionResult.js';
 import * as z from '../zodRuntimePolicy.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
-import { ActionIdSchema, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { ActionIdSchema, REVIEW_APPLY_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WorkflowActionIdV1Schema, isPluginDevLoopActionIdV1, type ActionId } from '../actions/actionIds.js';
+import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
+import { SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE } from '../sessions/messages/sessionInputAdmissionRejectionV1.js';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
-import { WorkflowActionFailureV1Schema, WorkflowTargetUnavailableDetailsV1Schema } from '../workflows/workflowProgressV1.js';
-import { WorkflowMachineCommandOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
+import { WorkflowActionFailureV1Schema, readActionStartTargetUnavailableDetailsV1 } from '../workflows/workflowProgressV1.js';
+import { WorkflowMachineCommandRunnerOutputV1Schema, isAcceptedCommandExitCodeV1 } from '../workflows/commandOutputV1.js';
 import { isFilesystemActionId } from '../actions/filesystemActionFamily.js';
 import { DiagnosticsActionIdSchema, DiagnosticsActionOutputSchemas } from '../actions/diagnosticsActionFamily.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from '../actions/accountLifecycleActionIdsV1.js';
@@ -48,12 +50,15 @@ import {
 } from '../sessions/board/actions.js';
 import { SessionBoardActionIdV1Schema } from '../sessions/board/actionIds.js';
 import { MachinePresetActionIdV1Schema, MachinePresetActionOutputSchemasV1 } from '../machines/managed/machinePresetActionsV1.js';
-import { ManagedMachineActionIdV1Schema, ManagedMachineActionOutputSchemasV1 } from '../machines/managed/actionsV1.js';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
+import { ManagedDeleteActionResultV1Schema, ManagedMachineActionIdV1Schema, ManagedMachineActionOutputSchemasV1 } from '../machines/managed/actionsV1.js';
 import { MachinePoolResolveResultV1Schema } from '../machines/pools/v1.js';
 import { MachineReachabilityConfigureInputV1Schema, MachineReachabilityConfigureFailureDetailsV1Schema,
   MachineReachabilityBusyFailureDetailsV1Schema } from '../machines/reachability/actionsV1.js';
 import { ProjectWorkerActionOutputSchemasV1 } from '../actions/specs/projectWorkers.js';
 import { ActionOperationCancelV1ResponseSchema, ManagedNativeFailureDetailsV1Schema, FiniteCommandFailureDetailsV1Schema } from '../actions/operations/v1.js';
+import { REVIEW_APPLY_FINDINGS_CHANGED_V1, ReviewApplyFindingsChangedDetailsV1Schema,
+  ReviewFindingsApplyInputV1Schema } from '../reviews/reviewApplyV1.js';
 import { ApprovalStaleFailureDetailsSchema, buildApprovalOriginFailure } from './approvalStaleReason.js';
 import { isPluginErrorData } from '../plugins/errors.js';
 import { AgentRuntimeJsonValueV1Schema } from '../runtime/agentSessionV1.js';
@@ -73,6 +78,7 @@ import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifie
 import { DeploymentInvalidV1Schema } from '../deployments/deploymentInvalidV1.js';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, deploymentOperationForRootActionV1, isDeploymentActionIdV1, isDeploymentBackupActionIdV1, isDeploymentDomainChildActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainFailureDetailsV1Schema } from '../deployments/deploymentDomainV1.js';
+import { BrowserAutomationActionResultV1Schema } from '../browser/automation/v1.js';
 import { MachineRebootResultV1Schema } from '../actions/specs/machine/reboot.js';
 import { DeploymentFailureRecoveryV1Schema, projectDeploymentDomainFailureStorageDetailsV1, readDeploymentMoveStorageFailureDetailsV1 } from '../deployments/deploymentFailureRecoveryV1.js';
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '../deployments/deploymentReceiptEventsV1.js';
@@ -81,6 +87,8 @@ import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority
 import { digestApprovalReceiptValueV1 } from './approvalReceiptFactsV1.js';
 import { isApprovalRequestV2TerminalStatus } from './approvalRequestStatus.js';
 import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, projectOpenProjectRefusalV1 } from '../projects/openProjectV1.js';
+import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1, PROJECT_PREPARE_ACTION_ID_V1, PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE, ProjectEnvironmentBindingFailureDetailsV1Schema } from '../actions/projectSetupConsentFailure.js';
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
 import {
   DaemonLocalServiceLauncherStartRequestV1Schema,
@@ -116,10 +124,19 @@ function parseStrictApprovalFailure(input: Readonly<{
   }>;
   failure: ActionExecuteFailure;
 }>, storedRead = false, admittedReceipt = false): ActionExecuteFailure | null {
+  if (input.request.actionId === REVIEW_APPLY_ACTION_ID_V1 && input.failure.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1) {
+    const details = ReviewApplyFindingsChangedDetailsV1Schema.safeParse(input.failure.details);
+    if (!details.success) return null;
+    if (admittedReceipt) return { ...input.failure, details: details.data };
+    const args = ReviewFindingsApplyInputV1Schema.safeParse(input.request.actionArgs);
+    const requestedIds = args.success && 'text' in args.data ? new Set(args.data.commentIds) : null;
+    return requestedIds && details.data.commentIds.every(id => requestedIds.has(id))
+      ? { ...input.failure, details: details.data } : null;
+  }
   // A start refusal keeps which start check refused, for direct and nested starts alike.
   const startRefusal = input.failure.errorCode === 'target_unavailable'
-    ? WorkflowTargetUnavailableDetailsV1Schema.safeParse(input.failure.details) : null;
-  if (startRefusal?.success) return { ...input.failure, details: startRefusal.data };
+    ? readActionStartTargetUnavailableDetailsV1(input.failure.details) : undefined;
+  if (startRefusal) return { ...input.failure, details: startRefusal };
   const workflowRefusal = readActionFailurePresentationV1(input.failure.errorCode, input.failure.details);
   if (workflowRefusal) return { ...input.failure,
     details: workflowRefusal.startRefusal ?? (workflowRefusal.message === null ? undefined : { message: workflowRefusal.message }) };
@@ -184,8 +201,8 @@ function parseStrictApprovalFailure(input: Readonly<{
     && (input.failure.errorCode === 'command_failed' || input.failure.errorCode === 'command_cancelled')) {
     // The authorized command result stays in its approval's private custody;
     // safe Action Event evidence continues to carry only the outcome code.
-    const details = (storedRead ? createStoredReadSchema(WorkflowMachineCommandOutputV1Schema)
-      : WorkflowMachineCommandOutputV1Schema).safeParse(input.failure.details);
+    const details = (storedRead ? createStoredReadSchema(WorkflowMachineCommandRunnerOutputV1Schema)
+      : WorkflowMachineCommandRunnerOutputV1Schema).safeParse(input.failure.details);
     const schema = getActionSpec(input.request.actionId).inputSchema;
     const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
     if (args.success && details.success && input.failure.errorCode === 'command_failed') {
@@ -284,6 +301,13 @@ function parseStrictApprovalFailure(input: Readonly<{
       return (admittedReceipt || args.success && details.data.environmentId === args.data.environmentId)
         && expectedCode === input.failure.errorCode ? { ...input.failure, details: details.data } : null;
     }
+  }
+  if ((input.request.actionId === 'browser.automation.tap' || input.request.actionId === 'browser.automation.press')
+    && input.failure.errorCode === 'policy_denied') {
+    // The approved step stopped before a form. Whoever asked needs that form for its own question.
+    const details = (storedRead ? createStoredReadSchema(BrowserAutomationActionResultV1Schema)
+      : BrowserAutomationActionResultV1Schema).safeParse(input.failure.details);
+    return details.success && details.data.interactionResult?.kind === 'form' ? { ...input.failure, details: details.data } : null;
   }
   if (input.request.actionId === 'machines.reboot') {
     const details = (storedRead ? createStoredReadSchema(MachineRebootResultV1Schema) : MachineRebootResultV1Schema).safeParse(input.failure.details);
@@ -504,7 +528,9 @@ function parseStrictApprovalFailure(input: Readonly<{
   }
   if (input.request.actionId === 'discussion.second_opinion.start') {
     const stopped = readSecondOpinionFailure(input.failure.details);
-    return stopped?.errorCode === input.failure.errorCode ? { ...input.failure, details: stopped.details } : null;
+    if (stopped?.errorCode !== input.failure.errorCode) return null;
+    const failureCause = input.failure.failureCause ?? stopped.failureCause;
+    return { ...input.failure, details: stopped.details, ...(failureCause === undefined ? {} : { failureCause }) };
   }
   if (input.request.actionId === 'settings.set') {
     if (input.failure.errorCode !== 'account_settings_invalid') return null;
@@ -516,6 +542,15 @@ function parseStrictApprovalFailure(input: Readonly<{
     return details.success ? { ...input.failure, details: details.data } : null;
   }
   const projectActionId = input.request.actionId;
+  if (input.failure.errorCode === PROJECT_ENVIRONMENT_BINDING_UNAVAILABLE
+    && (projectActionId === PROJECT_PREPARE_ACTION_ID_V1 || projectActionId === PROJECT_SCRIPT_RUN_ACTION_ID_V1
+      || projectActionId === PROJECT_COMPUTE_EXEC_ACTION_ID_V1)) {
+    const schema = PROJECT_ACTION_INPUT_SCHEMAS_V1[projectActionId];
+    const args = (storedRead ? createStoredReadSchema(schema) : schema).safeParse(input.request.actionArgs);
+    const details = ProjectEnvironmentBindingFailureDetailsV1Schema.safeParse(input.failure.details);
+    return details.success && (admittedReceipt || args.success && args.data.workspace.serverId === input.request.executionOriginV1.serverId)
+      ? { ...input.failure, details: details.data } : null;
+  }
   if (projectActionId === 'projects.script.run' || projectActionId === 'projects.compute.exec') {
     const inputSchema = PROJECT_ACTION_INPUT_SCHEMAS_V1[projectActionId];
     const args = (storedRead ? createStoredReadSchema(inputSchema) : inputSchema)
@@ -659,10 +694,13 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
   if (request.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1) {
     const result = createStoredReadSchema(DaemonLocalServiceLauncherStartResponseV1Schema).safeParse(request.execution?.result);
     if (!result.success || result.data.status === 'succeeded' || !result.data.reasonCode) return null;
-    const { reasonCode, establishmentFailure, failureCause } = result.data;
+    const { reasonCode, establishmentFailure, failureCause, requirementNames } = result.data;
     return { ok: false, errorCode: reasonCode, error: reasonCode,
       ...(failureCause === undefined ? {} : { failureCause }),
-      ...(establishmentFailure === undefined ? {} : { details: { establishmentFailure } }) };
+      ...(establishmentFailure !== undefined || requirementNames !== undefined ? { details: {
+        ...(establishmentFailure !== undefined ? { establishmentFailure } : {}),
+        ...(requirementNames !== undefined ? { requirementNames } : {}),
+      } } : {}) };
   }
   if (isFilesystemActionId(request.actionId)) {
     const spec = getActionSpec(request.actionId);
@@ -697,7 +735,7 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
     || request.actionId === 'projects.service.placement.set'
     ? request.actionId : null;
   const familySchema = preset.success ? MachinePresetActionOutputSchemasV1[preset.data]
-    : managed.success ? ManagedMachineActionOutputSchemasV1[managed.data]
+    : managed.success ? (managed.data === MANAGED_DELETE_ACTION_ID_V1 ? ManagedDeleteActionResultV1Schema : ManagedMachineActionOutputSchemasV1[managed.data])
       : request.actionId === 'machines.pools.resolve' ? MachinePoolResolveResultV1Schema
         : mutationId ? ProjectWorkerActionOutputSchemasV1[mutationId]
           : request.actionId === 'action.operations.cancel' ? ActionOperationCancelV1ResponseSchema
@@ -750,6 +788,13 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
   }
   if (!familySchema) {
     const failure = readDeclaredDomainFailure(schema, result);
+    if (failure?.errorCode === 'session_input_target_unavailable' && request.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+      const admission = createStoredReadSchema(SessionInputAdmissionResultV1Schema).safeParse(result);
+      const failureCause = admission.success && admission.data.status === 'rejected' ? admission.data.failureCause : undefined;
+      if (failureCause?.errorCode === 'target_unavailable') {
+        return { ...failure, error: SESSION_INPUT_TARGET_UNAVAILABLE_MESSAGE, failureCause };
+      }
+    }
     if (failure && isProviderActionIdV1(request.actionId) && result && typeof result === 'object' && 'error' in result) {
       const error = createStoredReadSchema(ProviderErrorV1Schema).safeParse(result.error);
       if (error.success && error.data.code === failure.errorCode) {
@@ -775,10 +820,14 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
 function readSecondOpinionFailure(value: unknown): ActionExecuteFailure | null {
   const result = createStoredReadSchema(DiscussionSecondOpinionStartResultV1Schema).safeParse(value);
   if (!result.success || result.data.status !== 'preview_changed' && result.data.status !== 'pending') return null;
-  return result.data.status === 'pending'
-    ? { ok: false, errorCode: result.data.errorCode, error: result.data.errorCode, details: result.data }
-    : { ok: false, errorCode: 'preview_changed', details: result.data, effectAttempted: false,
-      error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' };
+  if (result.data.status === 'pending') {
+    const { errorCode, failure } = result.data;
+    const failureCause = failure?.failureCause;
+    return { ok: false, errorCode, error: errorCode, details: result.data,
+      ...(failureCause === undefined ? {} : { failureCause }) };
+  }
+  return { ok: false, errorCode: 'preview_changed', details: result.data, effectAttempted: false,
+    error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' };
 }
 
 /** A JSON bag accepting failure-looking fields does not declare failure semantics. */

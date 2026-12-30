@@ -206,6 +206,24 @@ async function pressKey(
 }
 
 describe('List multi-selection capability', () => {
+  it('extends to either eligible edge from a focused non-selectable row', async () => {
+    const { container, unmount } = mount(<Harness />);
+    try {
+      await chooseRow(container, 'Bravo');
+      await pressKey(container, 'Bravo', 'ArrowDown');
+      expect(document.activeElement).toBe(optionNamed(container, 'Charlie'));
+      await pressKey(container, 'Charlie', 'End', { shiftKey: true });
+      expect(selectedLabels(container)).toEqual(['Bravo', 'Delta', 'Echo']);
+      await pressKey(container, 'Echo', 'ArrowUp');
+      await pressKey(container, 'Delta', 'ArrowUp');
+      expect(document.activeElement).toBe(optionNamed(container, 'Charlie'));
+      await pressKey(container, 'Charlie', 'Home', { shiftKey: true });
+      expect(selectedLabels(container)).toEqual(['Alpha', 'Bravo']);
+    } finally {
+      unmount();
+    }
+  });
+
   it('is absent until an author opts in', async () => {
     const mounted = mount(
       <List

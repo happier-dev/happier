@@ -19,10 +19,11 @@ vi.mock('@/utils/platform/desktopHost', async importOriginal => ({
 }));
 
 // Navigation is the app shell's boundary.
+const routerPush = vi.hoisted(() => vi.fn());
 installApprovalCommonModuleMocks({
   text: async () => vi.importActual<typeof import('@/text')>('@/text'),
   router: async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module,
 });
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
@@ -31,6 +32,7 @@ const { t } = await import('@/text');
 
 beforeEach(async () => {
   await harness.reset();
+  routerPush.mockClear();
 });
 afterEach(async () => {
   const { discardMachineAdd } = await import('./useMachineAddFlow');
@@ -55,6 +57,7 @@ async function renderSheet(
     create?: boolean;
     runner?: import('@/components/systemTasks/types').SystemTaskRunner;
     wide?: boolean;
+    narrowSsh?: boolean;
     existingServerId?: string;
     requestedHome?: string;
   }> = {},
@@ -77,6 +80,7 @@ async function renderSheet(
   }
   const { MachineAddFlowSheet } = await import('./MachineAddFlowSheet');
   const { MachineAddFlowPage } = await import('./MachineAddFlowPage');
+  const { MachineAddFormWithFlow } = await import('./MachineAddForm');
   const { useMachineAddFlow } = await import('./useMachineAddFlow');
   const { MachineAddSheetContent } = await import('./MachineAddSheetContent');
   const chromes: Card[] = [];
@@ -92,9 +96,15 @@ async function renderSheet(
     ) : <ConnectionSheet setChrome={props.setChrome} />;
   }
   function ConnectionSheet({ setChrome }: React.ComponentProps<typeof Sheet>) {
-    const flow = useMachineAddFlow({ startedFrom: 'picker', runner: options.runner });
+    const flow = useMachineAddFlow({
+      startedFrom: options.wide || options.narrowSsh ? 'machines' : 'picker',
+      initialPath: options.narrowSsh ? 'ssh' : undefined,
+      runner: options.runner,
+    });
+    if (options.narrowSsh) return <MachineAddFormWithFlow flow={flow} layout="page" testID="machine-add-form"
+      openedWay="ssh" onClose={vi.fn()} onStartSession={vi.fn()} />;
     if (options.wide) return <MachineAddFlowPage testID="machine-add-sheet" purpose="machine"
-      canCreate={false} flow={flow} onUseMachine={vi.fn()} />;
+      canCreate={false} flow={flow} onUseMachine={options.onUseMachine ?? vi.fn()} />;
     return (
       <MachineAddFlowSheet
         testID="machine-add-sheet"
@@ -254,6 +264,104 @@ describe('Connect a machine, as a flow sheet', () => {
     });
     await screen.unmount();
   });
+  it('lets a person correct an invalid SSH port before starting setup', async () => {
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const manual = createManualSystemTaskRunner('native');
+    host.desktop = true;
+    const runner = manual.runner;
+    const portInput = 'machine-add-form.pane.ssh-sshPortInput';
+    const starts = () => manual.bridge.start.mock.calls.filter(([spec]) => spec.kind === 'remote.ssh.bootstrapMachine.v1');
+    const first = await renderSheet({ runner, narrowSsh: true });
+    const { serverId } = first;
+    let screen = first.screen;
+    try {
+      await harness.setActionPolicy(serverId, 'machines.add.ssh.start', 'ui', 'allowed');
+      await act(async () => screen.changeTextByTestId('machine-add-form.pane.ssh-sshHostInput', 'build-box'));
+      await act(async () => screen.changeTextByTestId(portInput, '0'));
+      await screen.unmount();
+      // The wide view resumes the same draft, including the port edited on the narrow page.
+      ({ screen } = await renderSheet({ runner, wide: true, existingServerId: serverId }));
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      expect(screen.findByTestId('machine-add-sheet.ssh-sshHostInput')).not.toBeNull();
+      expect(screen.findByTestId('machine-add-sheet.connect')).toBeNull();
+      expect(starts()).toHaveLength(0);
+
+      await screen.unmount();
+      ({ screen } = await renderSheet({ runner, narrowSsh: true, existingServerId: serverId }));
+      await act(async () => screen.changeTextByTestId(portInput, '2222'));
+      await screen.unmount();
+      ({ screen } = await renderSheet({ runner, wide: true, existingServerId: serverId }));
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      await waitForHomeGovernance(() => expect(starts()).toHaveLength(1));
+      expect(starts()[0]?.[0].params).toMatchObject({ ssh: { port: 2222 } });
+    } finally {
+      host.desktop = false;
+      await screen.unmount();
+    }
+  });
+
+  it('shows a reusable host save failure once beside a successful SSH arrival', async () => {
+    const { REMOTE_HOST_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/remoteHosts/remoteHostRecordV1');
+    const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
+    const { readMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const manual = createManualSystemTaskRunner('native');
+    host.desktop = true;
+    const { screen, serverId } = await renderSheet({ runner: manual.runner });
+    try {
+      await harness.setActionPolicy(serverId, 'machines.add.ssh.start', 'ui', 'allowed');
+      harness.answer(serverId, REMOTE_HOST_ROWS_ROUTE_V1, { status: 503, body: {} });
+      const scope = { serverId, accountId: 'owner' };
+      await act(async () => publishMachineInventoryForTest(scope, []));
+      await screen.pressByTestIdAsync('machine-add-sheet.choice:ssh');
+      await act(async () => screen.changeTextByTestId('machine-add-sheet.ssh-sshHostInput', 'build-box'));
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      await waitForHomeGovernance(() => expect(readMachineAddFlowDraft().sshTask?.taskId).toBeTruthy());
+      const taskId = readMachineAddFlowDraft().sshTask!.taskId!;
+      expect(harness.requestsFor(REMOTE_HOST_ROWS_ROUTE_V1).length).toBeGreaterThan(0);
+      await act(async () => manual.emitResult(taskId, { protocolVersion: 1, taskId, ok: true, data: { machineId: 'ssh-joined' } }));
+      await act(async () => publishMachineInventoryForTest(scope, [
+        createAnsweredMachineFixture({ id: 'ssh-joined', active: true, activeAt: Date.now() }),
+      ]));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.arrived')).not.toBeNull());
+      const arrived = screen.findByTestId('machine-add-sheet.arrived')!;
+      const message = t('errors.operationFailed');
+      expect(screen.getTextContent(arrived).split(message)).toHaveLength(2);
+      expect(screen.findByTestId('machine-add-sheet.primary')).not.toBeNull();
+    } finally {
+      host.desktop = false;
+      await screen.unmount();
+    }
+  });
+
+  it('opens the joined machine from the wide Settings flow without invoking the Session launcher', async () => {
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { machinePageHref } = await import('@/components/machines/page/machinePageHref');
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const onUseMachine = vi.fn();
+    const { screen, serverId } = await renderSheet({ wide: true, onUseMachine });
+    try {
+      const scope = { serverId, accountId: 'owner' };
+      await act(async () => publishMachineInventoryForTest(scope, []));
+      await screen.pressByTestIdAsync('machine-add-sheet.choice:anotherComputer');
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      await act(async () => publishMachineInventoryForTest(scope, [
+        createAnsweredMachineFixture({ id: 'joined', active: true, activeAt: Date.now() }),
+      ]));
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.arrived')).not.toBeNull());
+      await screen.pressByTestIdAsync('machine-add-sheet.primary');
+      expect.soft(routerPush).toHaveBeenCalledWith(
+        machinePageHref({ door: 'settings', target: { machineId: 'joined', serverId: resolveServerProfileScopeIdForIdentifier(serverId) },
+          tab: { id: 'services' } }),
+      );
+      expect(onUseMachine).not.toHaveBeenCalled();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it.each([false, true])('edits and reconnects a stopped SSH setup (wide = %s)', async (wide) => {
     const { createManualSystemTaskRunner } = await import('@/dev/testkit/harness/manualSystemTaskRunner');
     const { readMachineAddFlowDraft, updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
@@ -397,6 +505,44 @@ describe('Connect a machine, as a flow sheet', () => {
     expect(screen.findAllByTestId('machine-add-sheet.homeUnavailable')).toHaveLength(0);
     // There is no command to go back to, so the link step doesn't offer one.
     expect(screen.findAllByTestId('machine-add-sheet.useCommand')).toHaveLength(0);
+    await screen.unmount();
+  });
+
+  it.each(['production', 'specimen'] as const)('handles Add another with an existing enrollment draft in %s', async surface => {
+    const { readMachineAddFlowDraft, updateMachineAddFlowDraft } = await import('./machineAddFlowStore');
+    const { Modal } = await import('@/modal');
+    const serverId = await harness.addHome({
+      name: 'Draft Home', serverUrl: 'https://draft.example', serverIdentityId: 'srv_draft', accountId: 'owner',
+    });
+    await act(async () => updateMachineAddFlowDraft(draft => ({
+      ...draft, serverId, path: 'anotherComputer', sshDraft: { ...draft.sshDraft, host: 'draft-box' },
+    })));
+    const existing = readMachineAddFlowDraft();
+    let screen: Awaited<ReturnType<typeof renderScreen>>;
+    if (surface === 'specimen') {
+      const { default: MachineAddSheetSpecimen } = await import('@/components/dev/machineAddSheet/MachineAddSheetSpecimen');
+      const show = vi.spyOn(Modal, 'show').mockReturnValue('machine-add-specimen');
+      const launcher = await renderScreen(<MachineAddSheetSpecimen />);
+      const { component: Content, props } = show.mock.calls[0]![0];
+      screen = await renderScreen(
+        <ModalChromeHost>
+          {setChrome => <Content {...props} setChrome={setChrome} onClose={vi.fn()} />}
+        </ModalChromeHost>,
+      );
+      await launcher.unmount();
+    } else {
+      ({ screen } = await renderSheet({ existingServerId: serverId, arrived: {
+        machineId: 'new-machine', name: 'new-machine', facts: 'Linux', next: 'picker',
+      } }));
+    }
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-add-sheet.addAnother')).toBeTruthy());
+    expect(readMachineAddFlowDraft().sshDraft.host).toBe('draft-box');
+    await screen.pressByTestIdAsync('machine-add-sheet.addAnother');
+    if (surface === 'specimen') {
+      expect(readMachineAddFlowDraft()).toEqual(existing);
+    } else {
+      expect(readMachineAddFlowDraft().sshDraft.host).toBe('');
+    }
     await screen.unmount();
   });
 

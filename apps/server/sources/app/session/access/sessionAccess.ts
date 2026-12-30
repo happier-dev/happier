@@ -17,6 +17,7 @@ import type { SessionCollectiveAccessSnapshot } from "./sessionAccessWhere";
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { mayInjectSessionContextInTx } from './sessionContextInjection';
 import {
+    backgroundDeliveryAuthentication,
     qualifySessionTeamAuthenticationsInTx,
     resolveQualifiedSessionTeamIdsByAccountInTx,
     type SessionAccessAuthentication,
@@ -844,7 +845,10 @@ function createOwnerEffectiveSessionAccess(accountId: string, row: SessionAccess
 }
 
 /** Single-operation callers consume the same batch-of-one capability decision. */
-export async function resolveSessionAccessForOperation(reader: Tx, input: SessionAccessOperationInput): Promise<SessionAccessOperationDecision> {
+export async function resolveSessionAccessForOperation(
+    reader: Tx,
+    input: SessionAccessOperationInput,
+): Promise<SessionAccessOperationDecision> {
     const auth = input.authentication;
     if (
         input.row !== undefined
@@ -865,6 +869,51 @@ export async function resolveSessionAccessForOperation(reader: Tx, input: Sessio
     }
     const { capability, accessMode, ...actor } = input;
     return (await resolveSessionAccessCapabilityDecisions(reader, actor, [{ capability, accessMode }]))[0]!;
+}
+
+type SessionRecipientReadAccess = "allowed" | "conditional" | "denied";
+type SessionRecipientQuestionAccess = Readonly<{
+    transcriptAccess: SessionRecipientReadAccess;
+    canReadSessionAfterTeamSignIn?: true;
+    canAnswerQuestion?: boolean;
+}>;
+
+function classifyRecipientCapability(decision: SessionAccessOperationDecision): SessionRecipientReadAccess {
+    if (decision.status === "allowed") return "allowed";
+    if (decision.status === "authentication_required" || decision.status === "authentication_unavailable") return "conditional";
+    return "denied";
+}
+
+/** Manager inspection shares access facts for the listed recipients without borrowing the viewer's credential. */
+export async function readSessionRecipientTranscriptAccessInTx(tx: Tx, input: Readonly<{
+    sessionId: string;
+    accountIds: readonly string[];
+}>): Promise<ReadonlyMap<string, SessionRecipientQuestionAccess>> {
+    const verdicts = new Map<string, SessionRecipientQuestionAccess>();
+    const authentication = backgroundDeliveryAuthentication();
+    const accountIds = [...new Set(input.accountIds)];
+    for (let offset = 0; offset < accountIds.length; offset += SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE) {
+        const batch = accountIds.slice(offset, offset + SESSION_DELIVERY_ACCESS_ACCOUNT_BATCH_SIZE);
+        const row = await readSessionDeliveryAccessRowInTx(tx, input.sessionId, batch);
+        if (!row || !isSessionTranscriptShareable(row)) return verdicts;
+        // Team qualification is shared because no recipient's credential evidence was presented.
+        const teamQualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
+            accountId: batch[0]!, teams: sessionGrantTeams(row), authentication,
+        });
+        for (const accountId of batch) {
+            const [read, answer] = await resolveSessionAccessCapabilityDecisionsFromRow(
+                tx, { accountId, sessionId: input.sessionId, authentication },
+                [{ capability: "readTranscript" }, { capability: "submitAgentInput" }], row, teamQualifications,
+            );
+            const answerAccess = classifyRecipientCapability(answer!);
+            verdicts.set(accountId, {
+                transcriptAccess: classifyRecipientCapability(read!),
+                ...(read?.status === "authentication_required" ? { canReadSessionAfterTeamSignIn: true } : {}),
+                canAnswerQuestion: answerAccess === "conditional" ? undefined : answerAccess === "allowed",
+            });
+        }
+    }
+    return verdicts;
 }
 
 /** One row/facts pass, with independent capability and released-reader projections. */

@@ -1,3 +1,4 @@
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -12,7 +13,8 @@ import {
 } from './workflowV1.js';
 import type { WorkflowCondition, WorkflowAuthoredProducerRef, WorkflowValueReference } from './workflowReferenceV1.js';
 import type { WorkflowActionLeafV1 } from './workflowLeafV1.js';
-import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowResultFields } from './workflowResultFieldsV1.js';
+import { readWorkflowMetricSeriesValueTypeV1 } from './workflowMetricSeriesV1.js';
+import { buildWorkflowResultFieldsContract, findInvalidWorkflowResultFieldName, isWorkflowResultFieldNameValid, projectWorkflowBlockResultFields, projectWorkflowResultFields, workflowBlockResultValuePath, WORKFLOW_IMAGE_RESULT_COUNT_FIELD, type WorkflowResultField } from './workflowResultFieldsV1.js';
 import type {
   WorkflowBlock,
   WorkflowDefinitionV1,
@@ -29,6 +31,9 @@ export { walkWorkflowBlocks } from './workflowV1.js';
 
 export type WorkflowDefinitionDraftV1 = Readonly<{
   name: string;
+  purpose?: WorkflowDefinitionV1['purpose'];
+  pullRequests?: WorkflowDefinitionV1['pullRequests'];
+  automaticLocatorRepair?: WorkflowDefinitionV1['automaticLocatorRepair'];
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowDefinitionV1['defaults'];
   blocks: readonly WorkflowBlock[];
@@ -83,6 +88,7 @@ export function findWorkflowBlock(draft: WorkflowDraftLists, blockId: string): W
 
 type WorkflowDraftBlockIndex = Readonly<{
   blocksById: ReadonlyMap<string, WorkflowBlock>;
+  branchesById: ReadonlyMap<string, WorkflowParallelBranch>;
   placeByBlockId: ReadonlyMap<string, WorkflowBlockSlot>;
   parentBlockIdByBlockId: ReadonlyMap<string, string>;
   hasPositionalBranches: boolean;
@@ -96,6 +102,7 @@ export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowD
   if (cached) return cached;
 
   const blocksById = new Map<string, WorkflowBlock>();
+  const branchesById = new Map<string, WorkflowParallelBranch>();
   const placeByBlockId = new Map<string, WorkflowBlockSlot>();
   const parentBlockIdByBlockId = new Map<string, string>();
   let hasPositionalBranches = false;
@@ -109,6 +116,7 @@ export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowD
     switch (block.kind) {
       case 'parallel':
         for (const branch of block.branches) {
+          if (!branchesById.has(branch.id)) branchesById.set(branch.id, branch);
           visitList(branch.blocks, { kind: 'parallelBranch', parallelId: block.id, branchId: branch.id }, block.id);
         }
         break;
@@ -142,7 +150,7 @@ export function getWorkflowDraftBlockIndex(draft: WorkflowDraftLists): WorkflowD
   if (draft.onRunFailure) visitList(draft.onRunFailure, { kind: 'onRunFailure' });
   if (draft.alwaysAtEnd) visitList(draft.alwaysAtEnd, { kind: 'alwaysAtEnd' });
 
-  const index = { blocksById, placeByBlockId, parentBlockIdByBlockId, hasPositionalBranches };
+  const index = { blocksById, branchesById, placeByBlockId, parentBlockIdByBlockId, hasPositionalBranches };
   draftBlockIndexes.set(draft, index);
   return index;
 }
@@ -513,6 +521,15 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     ...(selection.conversation?.kind === 'input' ? { conversation: {
       ...selection.conversation, name: rewrite.inputName(selection.conversation.name),
     } } : {}),
+    ...(selection.workspace?.kind === 'new_worktree' ? { workspace: {
+      ...selection.workspace,
+      ...(selection.workspace.source.kind === 'step' ? { source: {
+        ...selection.workspace.source, producer: producer(selection.workspace.source.producer),
+      } } : {}),
+      ...(selection.workspace.baseRevision ? { baseRevision: {
+        ...selection.workspace.baseRevision, producer: producer(selection.workspace.baseRevision.producer),
+      } } : {}),
+    } } : {}),
     ...(selection.workspace?.kind === 'from_step' ? { workspace: {
       ...selection.workspace, producer: producer(selection.workspace.producer),
     } } : {}),
@@ -549,7 +566,12 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
         : 'maxIterations' in repetition ? repetition.maxIterations : undefined;
       const rewritten = repetition.kind === 'count' ? { ...repetition, count: reference(repetition.count) }
         : repetition.kind === 'items' ? { ...repetition, items: reference(repetition.items) }
-        : repetition.kind === 'until' ? { ...repetition, maxIterations: maxIterations!, stopWhen: condition(repetition.stopWhen) }
+        : repetition.kind === 'until' ? {
+          ...repetition, maxIterations: maxIterations!, stopWhen: condition(repetition.stopWhen),
+          ...(typeof repetition.maxElapsedMs === 'object' ? {
+            maxElapsedMs: { ...repetition.maxElapsedMs, name: rewrite.inputName(repetition.maxElapsedMs.name) },
+          } : {}),
+        }
         : { ...repetition, maxIterations: maxIterations!, evaluator: leaf(repetition.evaluator) };
       return { ...block, ...guarded, body: block.body.map(rewrite.child), repetition: rewritten } as WorkflowBlock;
     }
@@ -613,7 +635,8 @@ export function copyWorkflowBlocks(
 }
 
 /** A place that reads a named result field: a block, or the workflow's final output. */
-export type WorkflowResultFieldConsumer = Readonly<{ blockId: string }> | Readonly<{ finalOutput: true }>;
+export type WorkflowResultFieldConsumer = Readonly<{ blockId: string }> | Readonly<{ finalOutput: true }>
+  | Readonly<{ observationFingerprint: true }>;
 
 type WorkflowResultPathReference = Extract<WorkflowValueReference, { kind: 'result' | 'loop_trailing_count' }>;
 
@@ -623,64 +646,119 @@ function createWorkflowResultPathWalker(blocks: Iterable<WorkflowBlock>) {
     producers.set(block.id, block);
     if (block.kind === 'parallel') for (const branch of block.branches) producers.set(branch.id, branch);
   }
-  const child = (blocks: readonly WorkflowBlock[], id: string | number | undefined) => {
-    for (const block of blocks) {
-      if (block.id === id) return block;
-      if (block.kind === 'parallel') {
-        const branch = block.branches.find((branch) => branch.id === id);
-        if (branch !== undefined) return branch;
-      }
-    }
-    return undefined;
-  };
   return (ref: WorkflowResultPathReference, visitChild?: (id: string, index: number) => void) => {
-    let producer = producers.get(ref.producer.blockId);
-    let pathIndex = 0;
-    const selectChild = (blocks: readonly WorkflowBlock[]) => {
-      const index = pathIndex++;
-      const selected = child(blocks, ref.path[index]);
-      if (selected !== undefined) visitChild?.(selected.id, index);
-      return selected;
-    };
-    while (producer !== undefined && pathIndex < ref.path.length) {
-      if (!('kind' in producer)) {
-        producer = selectChild(producer.blocks);
-        continue;
+    const target = resolveWorkflowResultPathTarget(producers.get(ref.producer.blockId), ref.path, visitChild);
+    if (!target || target.pathIndex === ref.path.length) return null;
+    const { block, pathIndex: valueStart } = target;
+    let pathIndex = valueStart;
+    const valuePath = workflowBlockResultValuePath(block);
+    for (const segment of valuePath) {
+      const actual = ref.path[pathIndex];
+      if (actual === WORKFLOW_IMAGE_RESULT_COUNT_FIELD && pathIndex === ref.path.length - 1) return null;
+      if (actual !== segment) {
+        return { producerBlockId: block.id, field: String(actual), pathIndex, outsideAnswer: true as const };
       }
-      switch (producer.kind) {
-        case 'loop': {
-          const iteration = ref.path[pathIndex++];
-          if (typeof iteration !== 'number' && iteration !== 'last') return null;
-          if (producer.repetition.kind === 'items' && ref.path[pathIndex++] !== 'results') return null;
-          producer = selectChild(producer.body);
-          break;
-        }
-        case 'parallel': {
-          const index = ref.path[pathIndex++];
-          if ((typeof index !== 'number' && index !== 'last') || ref.path[pathIndex++] !== 'results') return null;
-          producer = index === 'last' ? producer.branches.at(-1) : producer.branches[index];
-          break;
-        }
-        case 'if':
-          producer = selectChild([...producer.then, ...producer.otherwise]);
-          break;
-        case 'group':
-          producer = selectChild(workflowGroupInvocationBlocksV1(producer));
-          break;
-        default: {
-          const field = ref.path[pathIndex];
-          return typeof field === 'string' ? { producerBlockId: producer.id, field, pathIndex } : null;
-        }
-      }
+      pathIndex++;
     }
-    return null;
+    const field = ref.path[pathIndex];
+    return typeof field === 'string' ? { producerBlockId: block.id, field, pathIndex } : null;
   };
+}
+
+export function findWorkflowResultPathProducer(
+  blocks: readonly WorkflowBlock[],
+  id: string | number | undefined,
+): WorkflowBlock | WorkflowParallelBranch | undefined {
+  for (const block of blocks) {
+    if (block.id === id) return block;
+    if (block.kind === 'parallel') {
+      const branch = block.branches.find(branch => branch.id === id);
+      if (branch !== undefined) return branch;
+    }
+  }
+  return undefined;
+}
+
+/** Locate the authored output that owns the remaining path segments. */
+export function resolveWorkflowResultPathTarget(
+  producer: WorkflowBlock | WorkflowParallelBranch | undefined,
+  path: readonly (string | number)[],
+  visitChild?: (id: string, index: number) => void,
+): { block: WorkflowBlock; pathIndex: number } | null {
+  let pathIndex = 0;
+  const selectChild = (blocks: readonly WorkflowBlock[]) => {
+    const index = pathIndex++;
+    const selected = findWorkflowResultPathProducer(blocks, path[index]);
+    if (selected !== undefined) visitChild?.(selected.id, index);
+    return selected;
+  };
+  while (producer !== undefined && pathIndex < path.length) {
+    if (!('kind' in producer)) {
+      producer = selectChild(producer.blocks);
+      continue;
+    }
+    switch (producer.kind) {
+      case 'loop': {
+        const iteration = path[pathIndex++];
+        if (typeof iteration !== 'number' && iteration !== 'last') return null;
+        if (producer.repetition.kind === 'items' && path[pathIndex++] !== 'results') return null;
+        producer = selectChild(producer.body);
+        break;
+      }
+      case 'parallel': {
+        const index = path[pathIndex++];
+        if ((typeof index !== 'number' && index !== 'last') || path[pathIndex++] !== 'results') return null;
+        producer = index === 'last' ? producer.branches.at(-1) : producer.branches[index];
+        break;
+      }
+      case 'if':
+        producer = selectChild([...producer.then, ...producer.otherwise]);
+        break;
+      case 'group':
+        producer = selectChild(workflowGroupInvocationBlocksV1(producer));
+        break;
+      default:
+        return { block: producer, pathIndex };
+    }
+  }
+  return producer !== undefined && 'kind' in producer ? { block: producer, pathIndex } : null;
+}
+
+export function resolveWorkflowDraftResultPathTarget(
+  draft: WorkflowDraftLists,
+  producerId: string,
+  path: readonly (string | number)[],
+): ReturnType<typeof resolveWorkflowResultPathTarget> {
+  const { blocksById, branchesById } = getWorkflowDraftBlockIndex(draft);
+  return resolveWorkflowResultPathTarget(blocksById.get(producerId) ?? branchesById.get(producerId), path);
+}
+
+/** Type an authored comparison operand that reads a result or counts a run of matching results. */
+export function readWorkflowAuthoredComparisonField(
+  reference: WorkflowResultPathReference,
+  target?: NonNullable<ReturnType<typeof resolveWorkflowResultPathTarget>>,
+  projection = target === undefined ? null : projectWorkflowBlockResultFields(target.block),
+): Pick<WorkflowResultField, 'type' | 'choices'> | undefined {
+  if (reference.kind === 'loop_trailing_count') return { type: 'number' };
+  if (target === undefined) return undefined;
+  const { block, pathIndex } = target;
+  const path = reference.path.slice(pathIndex);
+  if (path.length === 1 && path[0] === WORKFLOW_IMAGE_RESULT_COUNT_FIELD && workflowBlockResultValuePath(block).length > 0) {
+    return { type: 'number' };
+  }
+  if (block.kind === 'action') {
+    const type = readWorkflowMetricSeriesValueTypeV1(block.actionId, path);
+    if (type !== undefined) return { type };
+  }
+  return projection?.kind === 'fields'
+    ? projection.fields.find(field => sameStrictJsonValue(field.path, path))
+    : undefined;
 }
 
 /** Resolve an authored result path through container outputs to its leaf field. */
 export function createWorkflowResultFieldLocator(
   blocks: readonly WorkflowBlock[],
-): (reference: WorkflowValueReference) => Readonly<{ producerBlockId: string; field: string; pathIndex: number }> | null {
+): (reference: WorkflowValueReference) => Readonly<{ producerBlockId: string; field: string; pathIndex: number; outsideAnswer?: true }> | null {
   const walkResultPath = createWorkflowResultPathWalker(walkWorkflowBlocks(blocks));
   return (ref) => ref.kind === 'result' || ref.kind === 'loop_trailing_count' ? walkResultPath(ref) : null;
 }
@@ -688,11 +766,11 @@ export function createWorkflowResultFieldLocator(
 function readsResultField(locate: ReturnType<typeof createWorkflowResultFieldLocator>, producerBlockId: string, field: string) {
   return (ref: WorkflowValueReference): number | null => {
     const location = locate(ref);
-    return location?.producerBlockId === producerBlockId && location.field === field ? location.pathIndex : null;
+    return location?.producerBlockId === producerBlockId && !location.outsideAnswer && location.field === field ? location.pathIndex : null;
   };
 }
 
-/** Every block (in document order) and the final output that read `field` of `producerBlockId`'s result. */
+/** Every block and workflow output that reads a field of the producer result. */
 export function listWorkflowResultFieldConsumers(
   draft: WorkflowDefinitionDraftV1,
   producerBlockId: string,
@@ -707,6 +785,9 @@ export function listWorkflowResultFieldConsumers(
     if (found) consumers.push({ blockId: block.id });
   }
   if (draft.finalOutput !== undefined && reads(draft.finalOutput) !== null) consumers.push({ finalOutput: true });
+  if (draft.observationFingerprint !== undefined && reads(draft.observationFingerprint) !== null) {
+    consumers.push({ observationFingerprint: true });
+  }
   return consumers;
 }
 
@@ -855,14 +936,16 @@ type WorkflowBlockRemovalResult<TDraft> = Readonly<{
   removal: WorkflowBlockRemoval | null;
 }>;
 
-export function removeWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+type WorkflowRemovableBlocks = WorkflowDraftLists & Pick<WorkflowDefinitionDraftV1, 'finalOutput' | 'observationFingerprint'>;
+
+export function removeWorkflowBlock<TDraft extends WorkflowRemovableBlocks>(
   draft: TDraft,
   blockId: string,
 ): WorkflowBlockRemovalResult<TDraft> {
   return hasPositionalWorkflowBranches(draft) ? { draft, removed: null, removal: null } : removePreparedWorkflowBlock(draft, blockId);
 }
 
-function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
+function removePreparedWorkflowBlock<TDraft extends WorkflowRemovableBlocks>(
   draft: TDraft,
   blockId: string,
 ): WorkflowBlockRemovalResult<TDraft> {
@@ -887,7 +970,7 @@ function removePreparedWorkflowBlock<TDraft extends WorkflowDefinitionDraftV1>(
     next = rest as TDraft;
   }
   const observation = next.observationFingerprint;
-  if (observation !== undefined && 'producer' in observation && observation.producer.blockId === blockId) {
+  if (observation !== undefined && 'producer' in observation && observation.producer?.blockId === blockId) {
     const { observationFingerprint: _dropped, ...rest } = next;
     next = rest as TDraft;
   }
@@ -1331,7 +1414,25 @@ export function setWorkflowInputs<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft,
   inputs: readonly WorkflowInputDefinition[],
 ): TDraft {
-  return draft.inputs === inputs ? draft : { ...draft, inputs };
+  if (draft.inputs === inputs) return draft;
+  const previous = draft.inputs;
+  if (previous.length !== inputs.length) return { ...draft, inputs };
+  const changed = previous.flatMap((field, index) => field.name === inputs[index]?.name ? [] : [index]);
+  if (changed.length !== 1) return { ...draft, inputs };
+  const index = changed[0]!;
+  const from = previous[index]!.name;
+  const to = inputs[index]!.name;
+  if (previous.some((field, i) => i !== index && (field.name === from || field.name === to))) {
+    return { ...draft, inputs };
+  }
+  const inputName = (name: string) => name === from ? to : name;
+  const child = (block: WorkflowBlock): WorkflowBlock => rewriteWorkflowBlockReferences(block, {
+    reference: reference => reference.kind === 'input' ? { ...reference, name: inputName(reference.name) } : reference,
+    producer: keep, inputName, child,
+  });
+  return { ...draft, inputs, blocks: draft.blocks.map(child),
+    ...(draft.onRunFailure ? { onRunFailure: draft.onRunFailure.map(child) } : {}),
+    ...(draft.alwaysAtEnd ? { alwaysAtEnd: draft.alwaysAtEnd.map(child) } : {}) };
 }
 
 /** Assign only missing ids, then delegate every structural decision to the canonical schema. */

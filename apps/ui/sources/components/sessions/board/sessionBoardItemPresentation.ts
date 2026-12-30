@@ -1,8 +1,10 @@
-import { readSessionSurfaceNoteTextV1, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
+import { readSessionSurfaceNoteTextV1, readSessionVisualCapabilitiesV1, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
+import { declaresSessionWork } from '@happier-dev/protocol/plugins/ui';
 import { readBuiltinWidgetDescriptorV1 } from '@happier-dev/protocol/widgets';
 
 import type { SessionBoardItemState } from '@/sync/domains/session/board';
 import type { SessionBoardMountMode } from '@/sync/domains/session/board';
+import type { CallerHostedHtmlRuntimeState, CallerHostedHtmlWaitingReason } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
 import type { SurfaceStateKind } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
@@ -12,7 +14,10 @@ export function resolveSessionBoardItemMark(state: SessionBoardItemState): IconN
     if (state.kind !== 'ready') return 'squares-four';
     switch (state.item.source.kind) {
         case 'walkthrough': return 'path';
-        case 'declarative': return (state.item.source.document as { root?: { kind?: unknown } }).root?.kind === 'chart' ? 'chart-bar' : 'note';
+        case 'declarative': {
+            const root = (state.item.source.document as { root?: { kind?: unknown } }).root?.kind;
+            return root === 'chart' ? 'chart-bar' : root === 'countedGroups' ? 'squares-four' : 'note';
+        }
         case 'hostedHtml': return 'squares-four';
         case 'widget': return 'puzzle-piece';
     }
@@ -29,11 +34,13 @@ export function resolveSessionBoardItemMark(state: SessionBoardItemState): IconN
 
 export type SessionBoardSourceAvailability =
     | Readonly<{ kind: 'available' }>
+    | Readonly<{ kind: 'waiting'; reason: CallerHostedHtmlWaitingReason }>
     | Readonly<{ kind: 'unavailable'; reason: SessionBoardSourceUnavailableReason }>;
 
 export type SessionBoardSourceUnavailableReason =
     /** PEP's hosted-HTML renderer is not present in this build. */
     | 'hosted_html_renderer_unavailable'
+    | 'session_access_ended'
     /** PEP's installed `widget` contribution/lifecycle is not present in this build. */
     | 'session_widget_contribution_unavailable'
     /** The referenced plugin is not installed, is disabled, or was retired on this device. */
@@ -59,16 +66,27 @@ const NO_HTML_RENDERER: SessionBoardSourceAvailability = Object.freeze({
     kind: 'unavailable' as const,
     reason: 'hosted_html_renderer_unavailable' as const,
 });
-/** Renderer presence only. WidgetSurface admits bodies and references against their exact bound target. */
+export type SessionBoardHostedHtmlUnavailableReason = Extract<
+    CallerHostedHtmlRuntimeState, { kind: 'waiting' | 'unavailable' }
+>['reason'];
+
+/** Renderer availability only. WidgetSurface admits bodies and references against their exact bound target. */
 export function createSessionBoardSourceAvailabilityResolver(
-    options?: Readonly<{ hostedHtmlRendererAvailable?: boolean }>,
+    options?: Readonly<{
+        hostedHtmlRendererAvailable?: boolean;
+        hostedHtmlUnavailableReason?: SessionBoardHostedHtmlUnavailableReason | null;
+    }>,
 ): SessionBoardSourceAvailabilityResolver {
+    const reason = options?.hostedHtmlUnavailableReason;
+    const hostedHtml: SessionBoardSourceAvailability = options?.hostedHtmlRendererAvailable === true ? AVAILABLE
+        : reason === 'session_access_ended' ? { kind: 'unavailable', reason }
+            : reason === 'home_unreachable' || reason === 'account_mode_pending' ? { kind: 'waiting', reason }
+                : NO_HTML_RENDERER;
     return (source) => {
         if (source.kind === 'declarative' || source.kind === 'walkthrough') return AVAILABLE;
-        if (source.kind === 'hostedHtml') return options?.hostedHtmlRendererAvailable === true ? AVAILABLE : NO_HTML_RENDERER;
+        if (source.kind === 'hostedHtml') return hostedHtml;
         if (source.kind === 'widget' && source.instance.definition.kind === 'inline') {
-            return source.instance.definition.definition.body.kind === 'html' && options?.hostedHtmlRendererAvailable !== true
-                ? NO_HTML_RENDERER : AVAILABLE;
+            return source.instance.definition.definition.body.kind === 'html' ? hostedHtml : AVAILABLE;
         }
         if (source.kind === 'widget' && source.instance.definition.kind === 'installed') return AVAILABLE;
         if (source.kind === 'widget' && readBuiltinWidgetDescriptorV1(source.instance.definition)) return AVAILABLE;
@@ -108,6 +126,7 @@ export type SessionBoardItemStateCard = Readonly<{
     reason: string;
     /** Machine code for diagnostics only; never visible copy. */
     diagnosticCode: string | null;
+    waitingReason?: CallerHostedHtmlWaitingReason;
     /**
      * Independent recovery paths in visual priority order. An unavailable
      * installed widget needs both its personal plugin-management route and,
@@ -198,16 +217,28 @@ export function resolveSessionBoardItemPresentation(input: Readonly<{
         input.state.item.source,
         { presentation: input.embeddedPresentation ?? 'content' },
     );
+    if (availability.kind === 'waiting') {
+        return stateCard({
+            kind: 'loading',
+            title: t('sessionBoard.item.loading.title'),
+            reason: availability.reason === 'home_unreachable'
+                ? t('sidebarFooter.availableWhenHomeAnswers') : t('sessionBoard.item.loading.reason'),
+            diagnosticCode: availability.reason,
+            waitingReason: availability.reason,
+            actionKinds: [],
+        });
+    }
     if (availability.kind === 'unavailable') {
-        const pluginScoped = availability.reason !== 'hosted_html_renderer_unavailable';
+        const accessEnded = availability.reason === 'session_access_ended'
+            && declaresSessionWork(readSessionVisualCapabilitiesV1(input.state.item)?.resources);
+        const pluginScoped = availability.reason !== 'hosted_html_renderer_unavailable'
+            && availability.reason !== 'session_access_ended';
         return stateCard({
             kind: 'unavailable',
-            title: pluginScoped
-                ? t('sessionBoard.item.pluginUnavailable.title')
-                : t('sessionBoard.item.rendererUnavailable.title'),
-            reason: pluginScoped
-                ? t('sessionBoard.item.pluginUnavailable.reason')
-                : t('sessionBoard.item.rendererUnavailable.reason'),
+            title: accessEnded ? t('sessionBoard.item.workAccessEnded')
+                : pluginScoped ? t('sessionBoard.item.pluginUnavailable.title') : t('sessionBoard.item.rendererUnavailable.title'),
+            reason: accessEnded ? '' : pluginScoped
+                ? t('sessionBoard.item.pluginUnavailable.reason') : t('sessionBoard.item.rendererUnavailable.reason'),
             diagnosticCode: availability.reason,
             // Plugin lifecycle recovery and shared Board deletion are different
             // intents. Never make one mutually exclusive with the other: a

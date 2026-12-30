@@ -44,6 +44,91 @@ describe("Account Security native password lifecycle", () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it.each([
+        { providerId: "company", displayName: "Company sign-in", otherProviderId: "github" },
+        { providerId: "github", displayName: "GitHub", otherProviderId: "company" },
+    ])("previews a lost $displayName only when turning encryption off leaves no way in", async ({ providerId, displayName, otherProviderId }) => {
+        const env = {
+            AUTH_SIGNUP_PROVIDERS: providerId,
+            GITHUB_CLIENT_ID: "test-github-client",
+            GITHUB_CLIENT_SECRET: "test-github-secret",
+            GITHUB_REDIRECT_URL: "https://home.example.test/v1/oauth/github/callback",
+            AUTH_PROVIDERS_CONFIG_JSON: JSON.stringify([{
+                id: "company", type: "oidc", displayName: "Company sign-in",
+                issuer: "https://issuer.example.test", clientId: "test-client", clientSecret: "test-secret",
+                redirectUrl: "https://home.example.test/v1/oauth/company/callback",
+            }]),
+            HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "0",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_ENABLED: "true",
+            HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: otherProviderId,
+        };
+        harness.resetEnv(env);
+        const signing = tweetnacl.sign.keyPair();
+        const account = await db.account.create({ data: {
+            encryptionMode: "e2ee", publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            AccountIdentity: { create: { provider: providerId, providerUserId: "preview-linked-user", profile: {} } },
+        } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: providerId }],
+        });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        const read = async (preview = true, authorization: string | null = token, automation = false) => await app.inject({
+            method: "GET", url: "/v1/account/security", headers: {
+                ...(authorization ? { authorization: `Bearer ${authorization}` } : {}),
+                ...(preview ? { "x-happier-request-purpose": "account-security:encryption-off-preview" } : {}),
+                ...(automation ? { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" } : {}),
+            },
+        });
+        try {
+            expect((await read(true, null)).statusCode).toBe(401);
+            const legacy = await read(false);
+            expect(legacy.statusCode).toBe(200);
+            expect(legacy.json()).not.toHaveProperty("encryptionOffSignInWarning");
+            const atRisk = await read();
+            expect(atRisk.statusCode).toBe(200);
+            expect(atRisk.json()).toMatchObject({ encryptionOffSignInWarning: displayName });
+            const automation = await read(true, token, true);
+            expect(automation.statusCode).toBe(200);
+            expect(automation.json()).not.toHaveProperty("encryptionOffSignInWarning");
+
+            harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTH_OAUTH__KEYLESS_PROVIDERS: providerId });
+            const providerStillWorks = await read();
+            expect(providerStillWorks.statusCode).toBe(200);
+            expect(providerStillWorks.json()).not.toHaveProperty("encryptionOffSignInWarning");
+
+            harness.resetEnv({ ...env, HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" });
+            const withKey = await read();
+            expect(withKey.statusCode).toBe(200);
+            expect(withKey.json()).not.toHaveProperty("encryptionOffSignInWarning");
+            harness.resetEnv(env);
+
+            const field = (length: number) => encodePasswordCredentialFieldV1(new Uint8Array(length));
+            await db.account.update({ where: { id: account.id }, data: {
+                AccountIdentity: { create: { provider: "email", providerUserId: `preview-${providerId}@example.test`, profile: {} } },
+                AccountPasswordCredential: { create: { credential: {
+                    v: 1, kind: "e2ee_password_envelope",
+                    authVerifier: { v: 1, hash: await hashPasswordMaterial(new Uint8Array(32)) },
+                    envelope: {
+                        v: 1, accountSigningPublicKey: encodePasswordCredentialFieldV1(signing.publicKey),
+                        kdf: { algorithm: "argon2id13", salt: field(16), opsLimit: 3, memLimitBytes: 67108864, outputBytes: 32 },
+                        cipher: { algorithm: "aes256gcm", nonce: field(12), ciphertext: field(48) },
+                    },
+                } } },
+            } });
+            const withPassword = await read();
+            expect(withPassword.statusCode).toBe(200);
+            expect(withPassword.json()).toMatchObject({ password: { status: "enrolled" } });
+            expect(withPassword.json()).not.toHaveProperty("encryptionOffSignInWarning");
+        } finally {
+            await app.close();
+            harness.resetEnv();
+        }
+    });
+
     it("keeps the password while the Account's certificate link does not fit the identity field", async () => {
         const password = "keep this password beside an old certificate link";
         const account = await db.account.create({ data: {
@@ -126,6 +211,53 @@ describe("Account Security native password lifecycle", () => {
                 await expect(db.accountPasswordCredential.findUnique({ where: { accountId: account.id } }))
                     .resolves.toMatchObject({ revision: 1 });
             });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("removes the password when the Team accepts only an unreadable connection", async () => {
+        const passphrase = "password beside a retained Device key";
+        const password = passwordSignInFixture(passphrase);
+        const signing = tweetnacl.sign.keyPair();
+        const account = await db.account.create({ data: {
+            encryptionMode: "plain",
+            publicKey: Buffer.from(signing.publicKey).toString("hex"),
+            AccountIdentity: { create: { provider: "email", providerUserId: "unreadable-team-connection@example.test" } },
+            AccountPasswordCredential: { create: { credential: {
+                v: 1, kind: "password_verifier", kdf: password.kdf,
+                authVerifier: { v: 1, hash: await hashPasswordMaterial(passwordSignInFixtureBytes(passphrase)) },
+            } } },
+        } });
+        const team = await db.team.create({ data: { name: "Team with an unreadable provider" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+        const provider = await db.identityProviderInstance.create({ data: {
+            ownerTeamId: team.id, kind: "oidc", displayName: "Team OIDC", enabled: true, config: {},
+        } });
+        const connection = await db.teamIdentityConnection.create({ data: {
+            teamId: team.id, providerInstanceId: provider.id, enabled: true,
+            externalReference: { v: 1, kind: "oidc" },
+            settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+        } });
+        await db.team.update({ where: { id: team.id }, data: { authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "team_connection", connectionId: connection.id }],
+        } } });
+        const token = await auth.createToken(account.id, undefined, {
+            signIn: { replaces: { tokenEpoch: 0 } }, kind: "account", authority: "present_user",
+            authenticationEvidence: [{ kind: "home_method", methodId: "key_challenge" }],
+        });
+        const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+        enableSchemaValidation(app);
+        enableAuthentication(app);
+        registerAccountSecurityRoutes(app);
+        try {
+            const removed = await app.inject({
+                method: "POST", url: "/v1/account/password/remove", headers: { authorization: `Bearer ${token}` },
+                payload: { v: 1, kind: "plain", expectedCredentialRevision: 1, currentAuthKey: password.authKey },
+            });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect(removed.json()).toEqual({ v: 1, status: "removed" });
+            await expect(db.accountPasswordCredential.count({ where: { accountId: account.id } })).resolves.toBe(0);
         } finally {
             await app.close();
         }
@@ -612,6 +744,18 @@ describe("Account Security native password lifecycle", () => {
                 // this Account can still recover through its retained key.
                 data: { authenticationPolicy: { v: 1, enabledMethodIds: ["email_password", "key_challenge"] } },
             });
+            const requiredByTeam = await remove(1);
+            expect(requiredByTeam.statusCode, requiredByTeam.body).toBe(409);
+            expect(requiredByTeam.json()).toEqual({ error: "last_login_method" });
+            expect(await db.keyChallengeV2.findUniqueOrThrow({ where: { id: challenge.challengeId } })).toMatchObject({ consumedAt: null });
+
+            await db.team.update({
+                where: { id: team.id },
+                data: { authenticationPolicy: {
+                    v: 1, mode: "restricted",
+                    accepted: [...staleEvidence, { kind: "home_method", methodId: "key_challenge" }],
+                } },
+            });
             const removed = await remove(1);
             expect(removed.statusCode, removed.body).toBe(200);
             expect(await db.accountPasswordCredential.count({ where: { accountId: account.id } })).toBe(0);
@@ -624,7 +768,7 @@ describe("Account Security native password lifecycle", () => {
             expect(entryAfterRemoval.json()).toMatchObject({
                 state: "admission_required",
                 actions: expect.arrayContaining([
-                    expect.objectContaining({ methodId: "email_password", origin: "home" }),
+                    expect.objectContaining({ methodId: "key_challenge", origin: "home" }),
                 ]),
             });
             expect(await db.teamMembership.findUniqueOrThrow({

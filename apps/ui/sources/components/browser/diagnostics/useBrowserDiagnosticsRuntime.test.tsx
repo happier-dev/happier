@@ -35,9 +35,12 @@ import { uiBrowserAutomationDispatchMethod } from '@happier-dev/protocol/browser
 // actual drawer's open/closed acquisition wiring. Admission, snapshot and collector logic stay real.
 const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: createDefaultRuntimeActionExecutor() }));
 const noDaemonSnapshot = { view: null, enabled: false, onEvents: () => {} };
+const pageScope = { serverId: 'home_1', accountId: 'page_owner' };
+const pageOwner = { serverId: pageScope.serverId, runtimeAccountId: pageScope.accountId };
+const pageLifetime = { scope: pageScope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 function useBrowserDiagnosticsRuntime(input: UseBrowserDiagnosticsRuntimeInput) {
     const runtime = useRuntime({ ...input, actionExecute: input.actionExecute ?? executor.execute,
-        actionContext: { surface: 'ui', authority: 'present_user', bypassApprovals: true, ...input.actionContext } });
+        actionContext: { surface: 'ui', authority: 'present_user', bypassApprovals: true, ...pageOwner, ...input.actionContext } });
     useBrowserDiagnosticsDaemonSnapshot(runtime?.daemonSnapshot ?? noDaemonSnapshot);
     const current = React.useRef(input.view);
     current.current = input.view;
@@ -46,7 +49,7 @@ function useBrowserDiagnosticsRuntime(input: UseBrowserDiagnosticsRuntimeInput) 
         if (!view) return;
         return registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId,
             control: { readState: () => ({ ...createBrowserControlState(), viewsById: current.current ? { [current.current.viewId]: current.current } : {} }),
-                applyDispatchResult: () => {} },
+                applyDispatchResult: () => {}, accountLifetime: pageLifetime },
             ...(runtime?.runtimeAdapter ? { diagnostics: runtime.runtimeAdapter } : {}),
         });
     }, [input.view?.browserSessionId, runtime?.runtimeAdapter]);
@@ -130,7 +133,7 @@ it.each(['console', 'signal'] as const)('cancels an incoming eval Action from it
             browserSessionId: view.browserSessionId, viewId: view.viewId, navigationGeneration: 0,
             tier: 'injectedPage', expression: 'new Promise(() => {})', objectGroupId: 'incoming_group',
             diagnosticsInteractionEnabled: true },
-        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, signal: controller.signal });
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, ...pageOwner, signal: controller.signal });
     });
     await flushHookEffects({ cycles: 2, turns: 2 });
     expect(hook.getCurrent()?.bridge?.evalRequest).toMatchObject({ evalRequestId: 'incoming_eval' });
@@ -157,7 +160,7 @@ it.each(['webIframe', 'desktopWebView'] as const)('settles a %s element-at-point
     let refusalCode: string | null = null;
     await act(async () => {
         result = executor.execute('browser.diagnostics.elementPicker.start', request,
-            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true });
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true, ...pageOwner });
         void result.then(value => { if (!value.ok) refusalCode = value.errorCode; });
     });
     await flushHookEffects({ cycles: 2, turns: 2 });
@@ -403,7 +406,7 @@ describe('useBrowserDiagnosticsRuntime', () => {
         { initialProps: { currentView: view } });
         const other = await renderHook(() => useBrowserDiagnosticsRuntime({ view: otherView, enabled: true, ...collector }));
         expect(mounted.getCurrent()?.interaction?.state).toBe('disabled');
-        const boundView = { browserSessionId: view.browserSessionId, viewId: view.viewId, sessionId: 'invoking_session' };
+        const boundView = { browserSessionId: view.browserSessionId, viewId: view.viewId, sessionId: 'invoking_session', accountScope: pageScope };
         const answeringViews = new Map([
             [uiBrowserAutomationDispatchMethod(view), boundView],
             [uiBrowserAutomationDispatchMethod(otherView), { ...boundView, viewId: otherView.viewId }],

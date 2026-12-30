@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, renderScreen as renderBaseScreen } from '@/dev/testkit';
 import { storage } from '@/sync/domains/state/storageStore';
+import { applyAcknowledgedAcpCatalog } from '@/sync/store/settings/acpCatalogSnapshot';
+import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { AppSessionTranscriptSourceProvider } from '../source/appSessionTranscriptSource';
 import { t } from '@/text';
 import { formatProviderReasoningEffortLevelLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
@@ -156,15 +158,46 @@ describe('Agent transition divider', () => {
         expect(run.filter((token) => token.startsWith('mark:'))).toEqual(['mark:claude', 'mark:codex']);
     });
 
-    it('still names an Agent the catalog no longer knows and gives it the canonical neutral identity mark', async () => {
+    it('uses the neutral Agent label and mark when the name is unknown', async () => {
         const screen = await renderScreen(
             <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={dividerEvent({ v: 1, fromAgentId: 'claude', toAgentId: 'retired-agent', sourceCutoffSeqInclusive: 12 })} />,
         );
 
         const run = titleRun(screen.findByTestId('transcript-agent-transition-divider-title'));
         expect(run.filter((token) => !token.startsWith('mark:')).join(' '))
-            .toBe(sentence(CLAUDE, 'retired-agent'));
+            .toBe(sentence(CLAUDE, t('newSession.wizardSection.agent')));
         expect(run.filter((token) => token.startsWith('mark:'))).toEqual(['mark:claude', 'mark:retired-agent']);
+    });
+
+    it.each([
+        ['machine-owner', 'Nora'],
+        ['machine-guest', 'Nora (guest)'],
+    ])('names the custom Agent from the viewing Account (%s)', async (accountId, name) => {
+        const previous = storage.getState().settingsScope;
+        const serverId = 'server-1';
+        for (const [id, title] of [['machine-owner', 'Nora'], ['machine-guest', 'Nora (guest)']] as const) {
+            applyAcknowledgedAcpCatalog({ serverId, accountId: id }, {
+                v: 1,
+                definitions: [AcpBackendDefinitionV1Schema.parse({
+                    id: 'nora-bot', name: 'nora-bot', title, launch: { kind: 'command', command: 'nora', args: [] },
+                    createdAt: 1, updatedAt: 1,
+                })],
+            }, 1, true);
+        }
+        storage.setState({ settingsScope: { serverId, accountId } });
+        try {
+            const screen = await renderScreen(
+                <TranscriptEventRow localId={DIVIDER_LOCAL_ID} event={dividerEvent({
+                    v: 1, fromAgentId: 'claude', toAgentId: 'acp:nora-bot', sourceCutoffSeqInclusive: 12,
+                })} />,
+            );
+            const title = sentence(CLAUDE, name);
+            expect(titleRun(screen.findByTestId('transcript-agent-transition-divider-title'))
+                .filter(token => !token.startsWith('mark:')).join(' ')).toBe(title);
+            expect(screen.findByTestId('transcript-agent-transition-divider-chip')?.props.accessibilityLabel).toBe(title);
+        } finally {
+            storage.setState({ settingsScope: previous });
+        }
     });
 
     /**

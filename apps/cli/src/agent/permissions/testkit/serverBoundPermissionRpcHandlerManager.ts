@@ -1,4 +1,4 @@
-import type { RpcHandler } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 
 /**
  * Test-only RPC boundary for permission-response behavior. Production account
@@ -8,7 +8,9 @@ import type { RpcHandler } from '@/api/rpc/types';
  */
 type RegisteredRpcHandler = (payload: unknown, context?: unknown) => unknown | Promise<unknown>;
 
-export function serverStampedPermissionContext(sessionId: string) {
+export function serverStampedPermissionContext(sessionId: string): Pick<RpcHandlerContext, 'signal'> & {
+    authorization: Extract<NonNullable<RpcHandlerContext['authorization']>, { kind: 'session.permission.respond' }>;
+} {
     return {
         signal: new AbortController().signal,
         authorization: {

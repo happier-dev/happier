@@ -5,8 +5,7 @@ import type { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProf
 import { t } from '@/text';
 
 import type { CrewSummary } from './crewEditorActions';
-import { crewRoleProblem, crewRoleProblemText } from './CrewRosterRow';
-import { findCrewRowPreset } from './crewRowPresentation';
+import { crewRoleProblem, crewRoleProblemText, findCrewRowPreset } from './crewRowPresentation';
 
 /**
  * Why a listed Crew can't start, from its lead's mark: the same two checks its own page makes on the lead's row. Null

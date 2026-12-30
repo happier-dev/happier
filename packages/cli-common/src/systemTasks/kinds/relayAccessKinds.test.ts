@@ -18,11 +18,11 @@ const accountRefs = [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connect
 describe('relay access shared system task kinds', () => {
   it.each(['status', 'configure'] as const)('returns a credential-free terminal %s snapshot without changing persisted LAN input', async operation => {
     const config = selection('lan', { url: 'https://user:password@relay.example.test:8443/relay?token=relay-query-secret#relay-fragment-secret' });
-    let persisted = config;
+    let persisted: RelayAccessConfig | null = config;
     const deps = { getProvider: getRelayAccessProvider, createExecutionContext: () => ({ env: {}, upstreamUrl: null }) };
     const kind = operation === 'status'
-      ? createRelayAccessStatusTaskKind({ ...deps, readConfig: async () => ({ selection: persisted }) })
-      : createRelayAccessConfigureTaskKind({ ...deps, readConfig: async () => ({ selection: persisted }), writeConfig: async ({ config: next }) => { persisted = next; } });
+      ? createRelayAccessStatusTaskKind({ ...deps, readConfig: async () => persisted && { selection: persisted } })
+      : createRelayAccessConfigureTaskKind({ ...deps, readConfig: async () => persisted && { selection: persisted }, writeConfig: async ({ config: next }) => { persisted = next; } });
     const taskKind = `relay.access.${operation}.v1`;
     const runner = createSystemTasksRunner({ kinds: { [taskKind]: kind } });
     await runner.start({ taskId: 'lan', kind: taskKind,
@@ -51,6 +51,22 @@ describe('relay access shared system task kinds', () => {
     }
     expect(() => parseRelayAccessConfigureParams({ target, providerId: 'lan',
       config: selection('lan', { url: 'https://relay.test' }) })).toThrow();
+  });
+
+  it.each(['relay.example.test:3000', 'ftp://relay.example.test:3000'])('refuses LAN address %s before replacing the saved choice', async url => {
+    const saved = selection('lan', { url: 'http://127.0.0.1:3000' });
+    let persisted: RelayAccessConfig | null = saved;
+    const kind = createRelayAccessConfigureTaskKind({
+      readConfig: async () => persisted && { selection: persisted },
+      writeConfig: async ({ config }) => { persisted = config; },
+      getProvider: getRelayAccessProvider,
+      createExecutionContext: () => ({ env: {}, upstreamUrl: null }),
+    });
+    const config = { ...saved, config: { url } };
+
+    await expect(kind.run({ params: { target, config }, emit: () => {}, prompt: noPrompt }))
+      .rejects.toMatchObject({ code: 'invalid_params' });
+    expect(persisted).toEqual(saved);
   });
 
   it('reports desired Cloudflare references as unverified rather than inventing reachable service evidence', async () => {

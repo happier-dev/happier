@@ -16,6 +16,7 @@ import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { PluginAvailabilityActionHttpPathsV1, type PluginAccountAvailabilityIntentReadResponseV1 } from '@happier-dev/protocol/plugins/availability';
 import { PluginUiHostApiRequestEnvelopeV1Schema } from '@happier-dev/protocol/plugins/ui';
+import type { ActionsService, PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { createPluginTestkit, createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
@@ -485,8 +486,10 @@ it.each([
 });
 
 function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_health_setup', native = false,
-    contribution = { eventId: 'health-check-failed', actionId: 'health/setup' }, authoredManifest: unknown = PLUGIN_MANIFEST,
-    machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeCheckNowAction = false) {
+    contribution = { eventId: 'health-check-failed', actionId: 'health-check-failed/setup' }, authoredManifest: unknown = PLUGIN_MANIFEST,
+    machineId = 'eadc2422-b42b-478d-97b1-af9b530d5f08', includeCheckNowAction = false,
+    publication: Readonly<{ generation: number; occurrenceId: string; gitMaterializationId?: string }>
+        = { generation: 1, occurrenceId: 'machine-services-current' }) {
     // Source publication admits authored bytes before they can become eligible Events.
     const admitted = ingestPluginManifestV2(authoredManifest);
     expect(admitted.ok, admitted.ok ? undefined : JSON.stringify(admitted.diagnostics)).toBe(true);
@@ -494,9 +497,13 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
     const { id: pluginId, version } = admitted.manifest;
     // The daemon projects a package's name as resolved text, whatever form the manifest wrote it in.
     const displayName = resolvePluginLocalizedStringV2Text(admitted.manifest.displayName);
-    const sourceCustody = { kind: 'development', registeredRootId: 'machine-services-source' } as const;
-    const origin = { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody } };
-    const occurrenceId = 'machine-services-current';
+    const materializationRef = { machineId, pluginId, materializationId: publication.gitMaterializationId ?? 'machine-services-observer' };
+    const sourceCustody = publication.gitMaterializationId
+        ? { kind: 'managed', immutableGenerationId: 'git-generation', installSource: 'git' } as const
+        : { kind: 'development', registeredRootId: 'machine-services-source' } as const;
+    const origin = sourceCustody.kind === 'managed' ? { serverIdentityId, materializationRef }
+        : { serverIdentityId, sourceRef: { machineId, pluginId, sourceCustody } };
+    const { occurrenceId, generation } = publication;
     const action = admitted.manifest.contributes.actions?.find(row => row.id === contribution.actionId);
     const declaration = admitted.manifest.contributes.events?.find(row => row.id === contribution.eventId);
     if (!action || declaration?.kind !== 'event' || !declaration.automation) throw new Error('Missing health setup declaration');
@@ -511,9 +518,9 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
         setupAction: { id: `${pluginId}/${action.id}`, identity: { pluginId, localId: action.id },
             occurrenceId, title: resolvePluginLocalizedStringV2Text(action.title), description: null,
             inputSchema: action.inputSchema, inputHints: inputHints ?? null },
-        observationBinding: { executionOrigin: origin, materializationRef: { machineId, pluginId, materializationId: 'machine-services-observer' } },
+        observationBinding: { executionOrigin: origin, materializationRef },
         ...(native && setupRenderer ? { setupSurface: {
-            contribution: { pluginId, localId: declaration.id }, occurrenceId, projectionGeneration: 1,
+            contribution: { pluginId, localId: declaration.id }, occurrenceId, projectionGeneration: generation,
             rendererChain: [{ pluginId, localId: setupRenderer }],
             selectedRenderer: { identity: { pluginId, localId: setupRenderer },
                 renderer: { kind: 'reactNative', contributionId: setupRenderer },
@@ -527,7 +534,7 @@ function healthSetupFixture(serverId = 'health-setup', serverIdentityId = 'srv_h
         : undefined;
     if (includeCheckNowAction && !checkNowAction) throw new Error('Missing the Machine Services Check now Action');
     const projectedActions = checkNowAction ? [action, checkNowAction] : [action];
-    const projection = PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+    const projection = PluginProjectionV2Schema.parse({ v: 2, generation,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName,
             version, enabled: true, source: { kind: 'path', locator: `/sources/${pluginId}` },
             occurrenceId, sourceCustody, executionOrigin: origin } },
@@ -556,13 +563,17 @@ it.each([
     ['machine-offline', undefined],
 ] as const)('configures %s on the selected watcher Home (target %s)', async (eventId, machineId) => {
     const actionId = `${eventId}/setup`;
-    const { inputs, event, fresh, source } = healthSetupFixture('watcher-home', undefined, false, { eventId, actionId });
+    const watcherProfileId = 'watcher-home';
+    const watcherHomeIdentityId = 'srv_watcher_home';
+    const { inputs, event, fresh } = healthSetupFixture(watcherProfileId, watcherHomeIdentityId, false, { eventId, actionId });
     rpc.respond = request => request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ
         ? { ok: true, inputSchema: event.setupAction.inputSchema } : undefined;
     const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin });
-    const execute = async (_actionId: string, input: unknown) => {
-        expect(machineId).toBeDefined();
-        expect(input).toEqual({ serverId: source.serverId, machineId });
+    const unexpectedActionCall = (): never => { throw new Error('Unexpected host Action call in Machine presence setup'); };
+    const execute = async (id: string, input: unknown): Promise<PluginActionResultById['machines.presence.read']> => {
+        if (id !== 'machines.presence.read') return unexpectedActionCall();
+        if (machineId === undefined) throw new Error('Expected the watched Machine for confirmed setup');
+        expect(input).toEqual({ serverId: watcherHomeIdentityId, machineId });
         return { kind: 'present', machineId, transitions: { v: 1, revision: 7,
             offline: { revision: 7, occurredAt: 1000 }, online: null }, occurrences: [] };
     };
@@ -570,18 +581,28 @@ it.each([
     const presented = new Promise<SetupForm>(resolve => { presentForm = resolve; });
     const setup = configurePluginEventAutomationSetup({ eligibleEvent: event, observationTransport: 'checkpointedPull',
         filter: null, maximumObservationAgeMs: null, resolveExecutionOrigin: () => fresh,
-        accountLifetime: { scope: { serverId: source.serverId, accountId: 'presence-account' }, isCurrent: () => true,
+        accountLifetime: { scope: { serverId: watcherProfileId, accountId: 'presence-account' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) },
         loadCurrentProjection: async () => inputs, present: ({ form }) => presentForm(form),
-        dispatch: async ({ input }) => ({ ok: true, result: await kit.invokeAction(actionId, input, {
-            surface: 'ui', services: { actions: { execute } },
-        }) }),
+        dispatch: async ({ input, contributedAction }) => {
+            expect(contributedAction).toEqual({ serverId: watcherProfileId, machineId: fresh.machineTarget.target.machineId });
+            if (input === undefined) throw new Error('Expected the setup Action input');
+            return { ok: true, result: await kit.invokeAction(actionId, input, {
+                surface: 'ui', services: { actions: {
+                    // This host boundary handles one Action from the SDK's overloaded execute method.
+                    execute: execute as ActionsService['execute'],
+                    observe: unexpectedActionCall, executeAdmittedTargetedOperation: unexpectedActionCall,
+                    observeAdmittedTargetedOperation: unexpectedActionCall, executeWithExecutionOrigin: unexpectedActionCall,
+                    executeAdmittedTargetedOperationWithExecutionOrigin: unexpectedActionCall,
+                } },
+            }) };
+        },
     });
     const form = await Promise.race([presented, setup.then(() => null)]);
     try {
         expect(form).not.toBeNull();
         if (!form) return;
-        expect(form.getInput()).toEqual({ v: 1, serverId: source.serverId });
+        expect(form.getInput()).toEqual({ v: 1, serverId: watcherProfileId });
         expect(form.getFields()).toEqual(expect.arrayContaining([
             expect.objectContaining({ path: 'serverId', required: true }),
             expect.objectContaining({ path: 'machineId', widget: 'select', inputType: { hostType: 'machine', field: 'machineId' } }),
@@ -589,7 +610,7 @@ it.each([
         if (machineId !== undefined) form.replaceInput({ ...form.getInput(), machineId });
         expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } });
         expect(await setup).toMatchObject({ kind: 'configured', trigger: { sourceConfig: {
-            v: 1, serverId: source.serverId, ...(machineId ? { machineId } : {}), afterRevision: machineId ? 7 : 0,
+            v: 1, serverId: watcherHomeIdentityId, ...(machineId ? { machineId } : {}), afterRevision: machineId ? 7 : 0,
         } } });
     } finally { form?.cancel(); await setup; await kit.dispose(); }
 });
@@ -689,9 +710,7 @@ it.each([
         subject: { kind: 'environment', environmentId: 'environment-production' } },
     { label: 'Machine-service Investigate when health fails', starter: 'healthFailed', triggerSubject: { kind: 'service', machineId: 'service-machine', serviceId: 'service-production' },
         subject: { kind: 'machineService', machineId: 'service-machine', serviceId: 'service-production' } },
-    // Add a check opens the New trigger editor straight at the service's bound Health form (O-MACH 11-07).
-    { label: 'Machine-service Add a check', starter: 'addCheck', triggerSubject: { kind: 'service', machineId: 'service-machine', serviceId: 'service-production' },
-        subject: { kind: 'machineService', machineId: 'service-machine', serviceId: 'service-production' } },
+    // Machine-service Add check opens the native surface via useMachineServiceActions, covered by its Health setup test.
 ] as const)('$label through the rendered Event editor', async ({ starter, triggerSubject, subject }) => {
     const { SubjectTriggersSection } = await import('@/components/workflows/triggers/SubjectTriggersSection');
     const { Item } = await import('@/components/ui/lists/Item');
@@ -898,14 +917,9 @@ it.each([
         await Promise.race([surfaceReady, setup.then(outcome => { throw new Error(`Health form did not open: ${JSON.stringify(outcome)}`); })]);
         expect(await mounted!.getByRole('textbox', { label: 'Endpoint' })).toBeDefined();
         expect(initialSetupSeed).toMatchObject({ eventRef: event.event.identity, setupInput: { v: 1, subject } });
-        if (triggerSubject.kind === 'environment') {
-            // The Environment controller owns this guided watcher placement, not its runtime Machine.
-            expect(editor.props.authoringMachineId).toBe(machineId);
-            expect(initialSetupSeed).toHaveProperty('monitoringMachineId', machineId);
-        } else {
-            expect(editor.props.authoringMachineId).toBe(triggerSubject.machineId);
-            expect(initialSetupSeed).not.toHaveProperty('monitoringMachineId');
-        }
+        // The Environment controller owns this guided watcher placement, not its runtime Machine.
+        expect(editor.props.authoringMachineId).toBe(machineId);
+        expect(initialSetupSeed).toHaveProperty('monitoringMachineId', machineId);
         const field = document.querySelector('input[aria-label="Endpoint"]');
         if (!(field instanceof HTMLInputElement)) throw new Error('Expected native Health Endpoint field');
         const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -1459,7 +1473,8 @@ it.each([
     { peers: ['observer-one'], shared: false, allowed: ['service-machine', 'observer-one'], expected: 'observer-one' },
     { peers: ['observer-one', 'observer-two'], shared: false, allowed: ['service-machine', 'observer-one', 'observer-two'], expected: null },
     { peers: ['observer-one'], shared: true, allowed: ['observer-one'], expected: 'observer-one' },
-])('offers owned watchers and chooses an unambiguous default for a watched-service check ($peers, shared service Machine: $shared)', async ({ peers, shared, allowed, expected }) => {
+    { peers: ['observer-one'], shared: true, allowed: [], expected: null, pinned: true },
+])('offers owned watchers and chooses an unambiguous default for a watched-service check ($peers, shared: $shared, pinned: $pinned)', async ({ peers, shared, allowed, expected, pinned }) => {
     const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
     const { storage } = await import('@/sync/domains/state/storage');
     const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
@@ -1472,13 +1487,22 @@ it.each([
     const { resolveFreshMachineAdministrationExecutionTarget } = await import('@/sync/domains/machines/administration/executionTarget');
     const serverIdentityId = 'srv_watched_check_default';
     const accountId = 'watched-check-default';
-    const http = createHomeHubArtifactHttpBoundary(accountId);
+    const subject = { kind: 'service' as const, machineId: 'service-machine', serviceId: 'watched-service' };
+    const { createMachineFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } =
+        await import('@/dev/testkit/fixtures/machineFixtures');
+    const { sync } = await import('@/sync/sync');
+    const rows = [subject.machineId, ...peers].map(id => {
+        const machine = createMachineFixture({ id, activeAt: Date.now() });
+        return shared && id === subject.machineId
+            ? createPlainSharedMachineRowFixture({ id, machine, role: 'manage', custodianAccountId: 'service-owner' })
+            : createPlainMachineRowFixture({ id, machine, accountId });
+    });
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, { machines: rows });
     const connection = await restoreAccount({ serverUrl: 'https://watched-check-default.test', serverIdentityId, accountId,
         request: (input, init) => ['/v1/features', '/v1/features/authenticated'].includes(new URL(String(input)).pathname)
             ? Promise.resolve(Response.json(createRootLayoutFeaturesResponse())) : http.request(input, init) });
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the watched-check Account');
-    const subject = { kind: 'service' as const, machineId: 'service-machine', serviceId: 'watched-service' };
     const machines = [subject.machineId, ...peers].map(machineId => healthSetupFixture(connection.serverId, serverIdentityId, true,
         { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, machineId));
     const subjectMachine = machines[0]!;
@@ -1498,13 +1522,16 @@ it.each([
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
-        const activeAt = Date.now();
-        await publishMachineInventoryForTest(lifetime.scope, machines.map(row => ({ ...row.fresh.machineTarget.machine, activeAt,
-            ...(shared && row.machineId === subject.machineId ? { isShared: true } : {}) })));
+        await sync.refreshMachines();
+        expect(storage.getState().machines[subject.machineId]).toMatchObject({
+            isShared: shared, access: { role: 'manage', custodian: { accountId: shared ? 'service-owner' : accountId } },
+        });
         for (const { machineId } of machines) {
             expect(resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId, machineId }), machineId).not.toBeNull();
         }
-        const seed = subjectStarterEventSeed('addCheck', { subject });
+        const seed = subjectStarterEventSeed('addCheck', {
+            subject, ...(pinned ? { controllerMachineId: subject.machineId } : {}),
+        });
         if (!seed) throw new Error('Expected the watched-check setup seed');
         screen = await renderScreen(<PluginEventAutomationEditor automationId="new" clientId="watched-check" value={null} seed={null}
             serverId={connection.serverId} authoringMachineId={null} initialSetupSeed={seed} onComplete={vi.fn()} onCancel={vi.fn()} />);
@@ -1514,8 +1541,14 @@ it.each([
                 getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(candidate)).machineId).sort())
                 .toEqual([...allowed].sort());
             expect(model.selectedWatcherOrigin ? getPluginMachineExecutionOriginRef(model.selectedWatcherOrigin).machineId : null).toBe(expected);
+            if (pinned) {
+                expect(model.eventCatalogStatus).toBe('ready');
+                expect(model.sourceFailure).toMatchObject({
+                    code: 'event_observer_unavailable', reason: 'observer_binding_unavailable', retryable: false,
+                });
+            }
         });
-        if (expected === null) expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
+        if (expected === null && !pinned) expect(screen.findByTestId('automation-event-watcher-picker')).not.toBeNull();
     } finally {
         await screen?.unmount();
         disposeProjection();
@@ -1681,7 +1714,7 @@ it.each(['configured', 'refused', 'webhooks-off'] as const)('settles native Add 
 
 // The alternate Machine can finish its first origin read after the native form opens.
 // R17-D3 (refusedInDraft): the open form keeps its draft until the write settles, and a refused write comes back to it.
-it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machineServiceSavedReadRefused', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite'] as const)('Add check follows the saved source and watcher through setup (%s)', async (outcome) => {
+it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machineServiceSavedReadRefused', 'invalidDefinition', 'replyLostAndCompensated', 'replyLostAfterSave', 'cancelled', 'switched', 'refreshedBeforeWatcher', 'telemetryWatcherEstablishing', 'projectionRefused', 'rendererBlocked', 'schemaRefused', 'retiredWhileOpening', 'secondCheck', 'refusedInDraft', 'watcherOwnershipChanged', 'watcherRefreshedDuringWrite', 'catalogRepublishedDuringWrite'] as const)('Add check follows the saved source and watcher through setup (%s)', async (outcome) => {
     const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
     const { AddCheckSetup } = await import('@/components/projects/deployments/AddCheckSetup');
     const { Modal, ModalProvider } = await import('@/modal');
@@ -1726,6 +1759,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
     let savedWithoutReceipt = false;
     let refusedByHome = 0;
     let refreshWatcherProjection = () => {};
+    const refuseRepublishedWrite = createDeferred<void>();
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://native-add-check.test',
         serverIdentityId, accountId, installationId, machineId: collectorMachineId, peerMachineIds, request: async (input, init) => {
             const url = new URL(String(input));
@@ -1752,6 +1786,11 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
                 refreshWatcherProjection();
                 return Response.json({ error: 'event_watcher_not_current' }, { status: 400 });
             }
+            if (outcome === 'catalogRepublishedDuringWrite' && refusedByHome === 0 && path === '/v3/automations' && init?.method === 'POST') {
+                refusedByHome++;
+                await refuseRepublishedWrite.promise;
+                return Response.json({ error: 'event_watcher_not_owned' }, { status: 400 });
+            }
             const response = await workflows.handle(new URL(String(input)), init);
             if (machineService && path === '/v3/automations/query' && init?.method === 'POST' && response?.ok) {
                 const query: unknown = JSON.parse(String(init.body));
@@ -1777,9 +1816,21 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         PLUGIN_MANIFEST, collectorMachineId, outcome === 'secondCheck',
     );
     refreshWatcherProjection = () => publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: connection.serverId }, 'refresh');
+    const healthContribution = { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' };
+    const peerManifest = outcome === 'switched' ? {
+        ...PLUGIN_MANIFEST,
+        contributes: {
+            ...PLUGIN_MANIFEST.contributes,
+            events: PLUGIN_MANIFEST.contributes.events?.map(declaration => (
+                declaration.id === healthContribution.eventId && declaration.kind === 'event'
+                    ? { ...declaration, payloadSchema: { type: 'object', properties: { observationDetails: { type: 'string' } } } }
+                    : declaration
+            )),
+        },
+    } : PLUGIN_MANIFEST;
+    let localCatalog = { projection, event, inputs };
     const peer = withPeer
-        ? healthSetupFixture(connection.serverId, serverIdentityId, true,
-            { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' }, PLUGIN_MANIFEST, peerMachineId)
+        ? healthSetupFixture(connection.serverId, serverIdentityId, true, healthContribution, peerManifest, peerMachineId)
         : null;
     const secondPeer = multipleWatchers
         ? healthSetupFixture(connection.serverId, serverIdentityId, true,
@@ -1819,7 +1870,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
             { machineId, inputs }, ...(machineService && peer ? [peer] : []), ...(secondPeer ? [secondPeer] : []),
         ]);
     const projectionListeners = new Set<() => void>();
-    const disposeProjection = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
+    const disposeProjection = publishCommittedAppShellPluginUiProjection(() => localCatalog.inputs.pluginUiProjection,
         id => id === pluginId ? sourceFacts : null, listener => {
             projectionListeners.add(listener);
             return () => { projectionListeners.delete(listener); };
@@ -1841,7 +1892,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
         if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
             if (refuseProjection) return { protocolVersion: 1 };
             const selected = peer && peer.machineId === request.machineId ? peer
-                : secondPeer && secondPeer.machineId === request.machineId ? secondPeer : { projection, event };
+                : secondPeer && secondPeer.machineId === request.machineId ? secondPeer : localCatalog;
             if (request.machineId) describeMachines.add(request.machineId);
             const surface = selected.event.setupSurface;
             const currentEvent = blockRenderer && surface
@@ -2183,6 +2234,40 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
             expect(add.state?.disabled ?? false).toBe(false);
             expect(previews).toEqual([machineId]);
             await act(async () => { await alternate.press(add); });
+        } else if (outcome === 'catalogRepublishedDuringWrite') {
+            const { t } = await import('@/text');
+            const occurrenceId = 'machine-services-republished';
+            const saveThroughOpenSheet = settleThroughSheet(0);
+            let firstSave: Promise<void> | undefined;
+            await act(async () => {
+                firstSave = expect(saveThroughOpenSheet({ kind: 'completed', input: setupInput })).rejects.toMatchObject({
+                    code: 'event_watcher_not_owned',
+                    message: t('projects.deployments.monitoring.addCheckCollectorOwnership'),
+                });
+            });
+            await waitForHomeGovernance(() => expect(refusedByHome).toBe(1));
+            await act(async () => {
+                localCatalog = healthSetupFixture(connection.serverId, serverIdentityId, true,
+                    healthContribution, PLUGIN_MANIFEST, machineId, false, { generation: 2, occurrenceId });
+                sourceFacts = readSourceFacts([{ machineId, inputs: localCatalog.inputs }]);
+                projectionListeners.forEach(listener => listener());
+                publishMachineContributionRegistryProjectionInvalidation(scope, 'refresh');
+            });
+            await waitForHomeGovernance(() => expect(projectionEntry()).toMatchObject({
+                kind: 'ready', inputs: { automationEligibleEvents: [{ event: { occurrenceId }, setupAction: { occurrenceId } }] },
+            }));
+            await act(async () => {
+                refuseRepublishedWrite.resolve();
+                await firstSave;
+            });
+            expect(workflows.rows.size).toBe(0);
+            expect(onClose).not.toHaveBeenCalled();
+            expect(modal).toHaveBeenCalledTimes(1);
+            await act(async () => { await saveThroughOpenSheet({ kind: 'completed', input: setupInput }); });
+            await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledTimes(1));
+            expect(modal).toHaveBeenCalledTimes(1);
+            expect(workflows.rows.size).toBe(1);
+            return;
         } else if (watcherOwnershipChanged || watcherRefreshedDuringWrite) {
             const { t } = await import('@/text');
             expect(refusedByHome).toBe(0);
@@ -2423,6 +2508,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
     } finally {
         alternateProjection.resolve();
         schemaResponse.resolve();
+        refuseRepublishedWrite.resolve();
         await nativeForm?.dispose();
         await screen?.unmount();
         modal.mockRestore();
@@ -2437,6 +2523,7 @@ it.each(['submitted', 'machineService', 'machineServiceMultipleWatchers', 'machi
 // an Event says why with a way forward instead of an empty picker.
 it.each([
     { catalog: 'events' },
+    { catalog: 'gitEvent' },
     { catalog: 'empty' },
     { catalog: 'noMachine' },
     { catalog: 'savedCheckFrom' },
@@ -2446,11 +2533,24 @@ it.each([
     const { t } = await import('@/text');
     const accountId = `event-runs-on-${catalog}`;
     const serverIdentityId = `srv_event_runs_on_${catalog}`;
-    const http = createHomeHubArtifactHttpBoundary(accountId);
+    const gitInstallation = catalog === 'gitEvent';
+    const gitMaterialization = {
+        serverIdentityId, machineId: 'eadc2422-b42b-478d-97b1-af9b530d5f09',
+        pluginId: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version, materializationId: 'git-installation',
+        sourceClass: 'gitRepository', portableRelease: false, enabled: true, trustState: 'trusted', uiArtifacts: [], observedAt: 1,
+    } as const;
+    const http = createHomeHubArtifactHttpBoundary(accountId, undefined, gitInstallation ? {
+        pluginMaterializations: { availabilityCursor: 1, snapshots: [{
+            serverIdentityId, machineId: gitMaterialization.machineId, materializations: [gitMaterialization],
+        }] },
+    } : undefined);
+    const features = createRootLayoutFeaturesResponse(gitInstallation ? {
+        features: { plugins: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId } },
+    } : undefined);
     const connection = await restoreServerAccountForTest({ serverUrl: `https://event-runs-on-${catalog}.test`,
         serverIdentityId, accountId, request: async (input, init) => {
             const path = new URL(String(input)).pathname;
-            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+            if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             return http.request(input, init);
         } });
     const { storage } = await import('@/sync/domains/state/storage');
@@ -2463,14 +2563,18 @@ it.each([
     const { event, fresh, projection, inputs, machineId, pluginId } = catalog === 'savedCheckFrom'
         ? healthSetupFixture(connection.serverId, serverIdentityId, true,
             { eventId: HEALTH_CHECK_EVENT_REFS_V1.status.localId, actionId: 'health/setup' })
-        : healthSetupFixture(connection.serverId, serverIdentityId);
+        : gitInstallation ? healthSetupFixture(connection.serverId, serverIdentityId, false, undefined, undefined,
+            gitMaterialization.machineId, false, { generation: 1, occurrenceId: 'git-current', gitMaterializationId: gitMaterialization.materializationId })
+            : healthSetupFixture(connection.serverId, serverIdentityId);
     const sourceFacts = readPluginUiExecutionOriginCandidates({ pluginId, projection: inputs.pluginUiProjection,
         members: [{ machineId, serverId: connection.serverId, serverIdentityId,
-            projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }] });
+            projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true,
+            ...(gitInstallation ? { materializationsByPluginId: { [pluginId]: gitMaterialization } } : {}) }] });
     const disposeProjection = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
         id => id === pluginId ? sourceFacts : null);
     rpc.respond = request => request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
-        ? { protocolVersion: 1, projection, automationEligibleEvents: catalog === 'events' || catalog === 'savedCheckFrom' ? [event] : [] } : undefined;
+        ? { protocolVersion: 1, projection,
+            automationEligibleEvents: gitInstallation || catalog === 'events' || catalog === 'savedCheckFrom' ? [event] : [] } : undefined;
     let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
     try {
         await waitForHomeGovernance(() => expect(storage.getState().isDataReady).toBe(true));
@@ -2507,7 +2611,8 @@ it.each([
         }
         screen = await renderScreen(<TriggerPluginEventRows testID="runs-on-trigger" when={{ kind: 'pluginEvent', value: null }}
             onChange={() => {}} machineId={catalog === 'noMachine' ? null : machineId} serverId={connection.serverId} editing />);
-        const model = () => screen!.findByType(InlinePluginEventEditor).props.model;
+        const model = (): React.ComponentProps<typeof InlinePluginEventEditor>['model'] =>
+            screen!.findByType(InlinePluginEventEditor).props.model;
         if (catalog === 'noMachine') {
             // No Machine means no catalog to read: the editor names the missing choice rather than an unreachable picker.
             expect(model().eventCatalogStatus).toBe('idle');
@@ -2522,11 +2627,13 @@ it.each([
             expect(screen.findAllHostsByTestId('automation-event-add-from-store')).not.toHaveLength(0);
             return;
         }
-        await act(async () => { model().selectEvent(event); });
+        const listedEvent = model().eligibleEvents.find(row => row.event.id === event.event.id);
+        expect(listedEvent).toBeDefined();
+        await act(async () => { model().selectEvent(listedEvent!); });
         // The person never opened the watcher picker: the Runs on Machine's installation is already chosen.
         await waitForHomeGovernance(() => expect(model().selectedWatcherOrigin, JSON.stringify({
             watcherCandidates: model().watcherCandidates, watcherFailures: model().watcherFailures,
-        })).toMatchObject({ sourceRef: { machineId } }));
+        })).toEqual(fresh.origin));
     } finally {
         await screen?.unmount();
         disposeProjection();

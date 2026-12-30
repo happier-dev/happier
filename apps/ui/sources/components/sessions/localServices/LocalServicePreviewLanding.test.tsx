@@ -31,23 +31,29 @@ vi.mock('expo-router', async () => {
   return mock.module;
 });
 
+const openUrl = vi.hoisted(() => vi.fn<(url: string) => Promise<void>>());
+vi.mock('react-native', async () => {
+  const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
+  const native = await createReactNativeNativeMock({ platformOS: 'ios' });
+  return { ...native, Linking: { ...native.Linking, openURL: openUrl } };
+});
+
+const admissionUrl = 'https://preview.example.test/admission';
 // The Home's admission endpoint is the network boundary; the landing's own mapping of its refusal stays real.
 const fetchBoundary = vi.hoisted(() => ({ reasonCode: 'expired' as string, signInTeamId: undefined as string | undefined }));
 vi.mock('@/sync/http/client', () => ({
-  serverFetch: vi.fn(
-    async () =>
-      new Response(
-        JSON.stringify({
-          error:
-            fetchBoundary.reasonCode === 'public_preview_disabled'
-              ? 'public_preview_denied'
-              : 'public_preview_admission_denied',
-          reasonCode: fetchBoundary.reasonCode,
-          signInTeamId: fetchBoundary.signInTeamId,
-        }),
-        { status: 403, headers: { 'content-type': 'application/json' } },
-      ),
-  ),
+  serverFetch: vi.fn(async () => {
+    if (fetchBoundary.reasonCode === 'admitted') {
+      return Response.json({ protocolVersion: 1, admissionUrl, expiresAt: 1 });
+    }
+    return Response.json({
+      error: fetchBoundary.reasonCode === 'public_preview_disabled'
+        ? 'public_preview_denied'
+        : 'public_preview_admission_denied',
+      reasonCode: fetchBoundary.reasonCode,
+      signInTeamId: fetchBoundary.signInTeamId,
+    }, { status: 403 });
+  }),
 }));
 
 const credentials = {
@@ -74,6 +80,24 @@ async function renderLanding(reasonCode: string) {
 }
 
 describe('LocalServicePreviewLanding', () => {
+  it('settles after opening the native preview', async () => {
+    openUrl.mockResolvedValueOnce(undefined);
+    const screen = await renderLanding('admitted');
+    expect(openUrl).toHaveBeenLastCalledWith(admissionUrl);
+    routerMock.value?.spies.replace.mockClear();
+    await screen.pressByTestIdAsync('local-service-preview-landing-opened-open-happier');
+    expect(routerMock.value?.spies.replace).toHaveBeenCalledWith('/');
+  });
+
+  it('offers Retry when the native browser cannot open the admitted preview', async () => {
+    const refusal = Promise.reject(new Error('Browser unavailable'));
+    void refusal.catch(() => {});
+    openUrl.mockReturnValueOnce(refusal);
+    const screen = await renderLanding('admitted');
+    expect(openUrl).toHaveBeenLastCalledWith(admissionUrl);
+    expect(screen.getTextContent()).toContain('common.retry');
+  });
+
   it.each([
     ['expired', 'ended'],
     ['not_in_audience', 'no-access'],

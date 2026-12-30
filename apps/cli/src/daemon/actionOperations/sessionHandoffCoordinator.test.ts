@@ -110,6 +110,49 @@ function createDeps(overrides: Record<string, unknown> = {}) {
 }
 
 describe('tracked session handoff coordinator', () => {
+  it.each(['completed', 'offline', 'lost Start reply'])('coordinates the recap with the workspace (%s)', async outcome => {
+    const operationId = 'recap-operation';
+    const action = { kind: 'copy_once' as const, contentPolicy: allFilesContentPolicy };
+    const refusal = { ok: false as const, errorCode: 'target_unavailable', error: 'The other computer is offline' };
+    const steps: string[] = [];
+    const { deps } = createDeps({
+      workspaceSyncAdapter: {
+        prepare: async () => {
+          steps.push('prepare');
+          if (outcome === 'offline') throw refusal;
+          return { kind: 'copy_once', operationId, action };
+        },
+        finalize: async () => { steps.push('finalize'); return { kind: 'copy_once', operationId }; },
+        commit: async () => { steps.push('release'); return { kind: 'copy_once', operationId }; },
+        abort: async () => { steps.push('abort'); },
+      },
+    });
+    const recap = {
+      leave: async () => { steps.push('leave'); return null; },
+      start: async () => {
+        steps.push('start');
+        if (outcome === 'lost Start reply') throw new Error('The App disconnected before acknowledging Start');
+        return { ok: true as const, result: { sessionId: 'session-1' } };
+      },
+    };
+    const result = await coordinateTrackedSessionHandoff({
+      input: { operationId, sessionId: 'session-1', targetMachineId: 'target-machine', workspaceAction: action,
+        workspaceSyncSourceRootPath: '/owner/repo', workspaceSyncTargetRootPath: '/guest/repo' },
+      signal: new AbortController().signal, ...deps, recap,
+    });
+    if (outcome === 'offline') {
+      expect(result).toMatchObject(refusal);
+      expect(steps).toEqual(['prepare']);
+    } else if (outcome === 'lost Start reply') {
+      expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown',
+        details: { workspace: { kind: 'copied', operationId } } });
+      expect(steps).toEqual(['prepare', 'leave', 'finalize', 'start', 'release']);
+    } else {
+      expect(result).toMatchObject({ ok: true, result: { handoffId: operationId, workspace: { kind: 'copied', operationId } } });
+      expect(steps).toEqual(['prepare', 'leave', 'finalize', 'start', 'release']);
+    }
+  });
+
   it.each([
     ['machine_unavailable', 'machine_unavailable'],
     ['custodian_only', 'RPC_FORBIDDEN'],
@@ -929,7 +972,7 @@ describe('tracked session handoff coordinator', () => {
         if (command.t === 'list') return { sessions: native ? [native] : [], nextCursor: null };
         if (command.t === 'get') return native;
         if (command.t === 'create') {
-          const endpoint = (url: string) => ({ protocol: 'external', host: new URL(url).hostname, path: '',
+          const endpoint = (url: string): MutagenSessionSummaryV1['alpha'] => ({ protocol: 'external', host: new URL(url).hostname, path: '',
             state: { connected: true, scanned: true, scanProblemCount: 0, transitionProblemCount: 0 } });
           native = { identifier: 'copy-native', name: command.session.name, labels: command.session.labels,
             alpha: endpoint(command.session.alpha), beta: endpoint(command.session.beta), mode: command.session.mode,
@@ -965,7 +1008,7 @@ describe('tracked session handoff coordinator', () => {
         const boot = await workspaceSyncTargetBootstrap({ rootPath: target.rootPath, relationshipId: operationId,
           endpointRole: 'beta', targetWorkspaceRefId: target.id, policyDigest: allFilesContentPolicy.policyDigest,
           materializationDirectory: join(directory, 'materialization'), rootOwnershipManager: roots,
-          createIfMissing: true, targetBootstrap: 'use_existing' });
+          contentSelection: allFilesContentPolicy.selection, createIfMissing: true, targetBootstrap: 'use_existing' });
         return { targetWorkspace: target, ownershipHandles: boot.ownershipHandles, release: async () => {
           try {
             if (!targetReachable) throw new Error('Other computer unreachable');

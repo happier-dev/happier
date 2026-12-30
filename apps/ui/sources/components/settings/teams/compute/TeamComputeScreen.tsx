@@ -3,14 +3,13 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { TeamComputeReadV1 } from '@happier-dev/protocol/home/governance';
 
-import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
 import { ComputeMachines } from '@/components/settings/compute/ComputeMachines';
-import { alertComputeFailure, computeRefusal } from '@/components/settings/compute/computeOwner';
+import { alertComputeFailure } from '@/components/settings/compute/computeOwner';
 import { ComputeProviderPage } from '@/components/settings/compute/ComputeProviderDetail';
 import { ComputeProviders } from '@/components/settings/compute/ComputeProviders';
+import { ComputeSpending } from '@/components/settings/compute/ComputeSpending';
 import { ComputeStateNotices } from '@/components/settings/compute/ComputeStateNotices';
 import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
-import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { Item } from '@/components/ui/lists/Item';
@@ -22,6 +21,7 @@ import { t } from '@/text';
 import { managesTeamCompute } from '../teamOverviewDestinations';
 import { TeamSection } from '../TeamSection';
 import type { TeamSectionContext } from '../teamSectionContext';
+import { TeamComputeMemberHours } from './TeamComputeMemberHours';
 import { useTeamComputeOwner, type TeamComputeOwner } from './useTeamComputeOwner';
 
 /** The marks of the first few providers a Team can connect stand for all of them. */
@@ -76,7 +76,7 @@ function isEmpty(read: TeamComputeReadV1): boolean {
 
 function ComputeBody({ context }: Readonly<{ context: TeamSectionContext }>) {
   const owner = useTeamComputeOwner(context);
-  return <ComputeStateNotices owner={owner}>{(read) => isEmpty(read) ? <EmptyCompute owner={owner} read={read} /> : <ComputeSections owner={owner} read={read} />}</ComputeStateNotices>;
+  return <ComputeStateNotices owner={owner}>{(read) => isEmpty(read) ? <EmptyCompute owner={owner} read={read} /> : <ComputeSections context={context} owner={owner} read={read} />}</ComputeStateNotices>;
 }
 
 type SectionsProps = Readonly<{ owner: TeamComputeOwner; read: TeamComputeReadV1 }>;
@@ -105,7 +105,8 @@ function EmptyCompute({ owner, read }: SectionsProps) {
   );
 }
 
-function ComputeSections({ owner, read }: SectionsProps) {
+function ComputeSections({ context, owner, read }: SectionsProps & Readonly<{ context: TeamSectionContext }>) {
+  const { setPayerSpendLimits } = owner;
   return (
     <>
       {read.providers.length > 0 ? <ComputeProviders owner={owner} read={read} /> : null}
@@ -114,17 +115,11 @@ function ComputeSections({ owner, read }: SectionsProps) {
           {read.invalidProviders.map(({ id }) => <UnreadableProvider key={id} owner={owner} id={id} />)}
         </ItemGroup>
       ) : null}
-      <ItemGroup title={t('teams.compute.eachMember')} description={t('teams.compute.eachMemberBody')}>
-        <ComputeLimitRow
-          testID="team-compute-member-hours"
-          kind="hours"
-          title={t('homeGovernance.compute.hoursPerMonth')}
-          hint={t('teams.compute.memberHoursBody', { size: cloudComputerSizeText('standard') })}
-          value={read.memberLimit.standardHoursPerMemberPerMonth ?? undefined}
-          disabled={!owner.canChange}
-          onCommit={async (hours) => computeRefusal(await owner.setMemberLimit(hours))}
-        />
-      </ItemGroup>
+      {read.payerSpendLimits && setPayerSpendLimits ? (
+        <ComputeSpending owner={owner} read={read} limits={read.payerSpendLimits}
+          onDaily={(dailySpendUsd) => setPayerSpendLimits({ dailySpendUsd })} onMonthly={(monthlySpendUsd) => setPayerSpendLimits({ monthlySpendUsd })} />
+      ) : null}
+      <TeamComputeMemberHours context={context} owner={owner} read={read} />
       <ComputeMachines owner={owner} read={read} title={{ title: t('teams.compute.machines'), description: t('teams.compute.machinesBody') }} />
     </>
   );

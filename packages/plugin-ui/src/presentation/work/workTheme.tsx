@@ -57,7 +57,7 @@ export type HappierWorkTheme = Readonly<{
 }>;
 
 function snapshotState(color: string, surface: string, textForeground: string | undefined): HappierWorkStateColors {
-  return { foreground: color, textForeground, border: color, background: softenHappierWorkColor(color, 0.1) ?? surface };
+  return { foreground: color, textForeground, border: color, background: softenHappierWorkColor(color, 0.1, surface) ?? surface };
 }
 
 /**
@@ -140,6 +140,13 @@ export type HappierWorkTextRole =
   | 'rowLine'
   | 'rowState'
   | 'rowTime'
+  | 'timelineWords'
+  | 'timelineName'
+  | 'timelineTime'
+  | 'pageTimelineWords'
+  | 'pageTimelineName'
+  | 'pageTimelineTime'
+  | 'timelineDetail'
   | 'pageRowTitle'
   | 'pageRowLine'
   | 'pageRowState'
@@ -152,9 +159,14 @@ export type HappierWorkTextRole =
   | 'mapLabelCompact'
   | 'mapHeading'
   | 'mapHeadingCompact'
+  | 'mapGroupHeading'
   | 'mapDetail'
   | 'mapDetailCompact'
-  | 'mapLane';
+  | 'mapLane'
+  | 'mapOrdinal'
+  | 'mapSpineLane'
+  | 'mapSpineAlternative'
+  | 'mapSpineCaption';
 
 export type HappierWorkTextStep = HappierPageTextStep & Readonly<{ tabular?: boolean }>;
 
@@ -171,6 +183,14 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   rowLine: { weight: 'regular', fontSize: 12, lineHeight: 16 },
   rowState: { weight: 'regular', fontSize: 12, lineHeight: 18 },
   rowTime: { weight: 'regular', fontSize: 11.5, lineHeight: 18, tabular: true },
+  // The Timeline (agents-at-work lab, story 12 `.tlr`): names a step over the sentence around them.
+  timelineWords: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 20 },
+  timelineName: { weight: 'medium', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 20 },
+  timelineTime: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.meta.fontSize, lineHeight: 20, tabular: true },
+  timelineDetail: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 18 },
+  pageTimelineWords: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.label.fontSize, lineHeight: 20 },
+  pageTimelineName: { weight: 'medium', fontSize: HAPPIER_TYPE_SCALE.label.fontSize, lineHeight: 20 },
+  pageTimelineTime: { weight: 'regular', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: 20, tabular: true },
   // A Work row on a page of its own (the Inbox; lab `inbox-I1` `.uwr-ib-row`): the page row's steps, so
   // its rows read at the same scale as the page header and section titles around them.
   // Existing steps only (no new sizes): the page row's title and description, and the card's tabular meta.
@@ -188,10 +208,19 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   mapLabelCompact: { weight: 'medium', fontSize: 12, lineHeight: 16 },
   mapHeading: { weight: 'semiBold', fontSize: 13, lineHeight: 18 },
   mapHeadingCompact: { weight: 'semiBold', fontSize: 12, lineHeight: 16 },
+  // A phase on a graph names what it holds, so it reads as a heading over the cards inside it (lab `13-2-job-flow`).
+  mapGroupHeading: HAPPIER_TYPE_SCALE.heading,
   // A node's quiet fact after its name ("· 2 lanes"), on the name's line (lab `.wm-forkhd .tx`).
   mapDetail: { weight: 'regular', fontSize: 13, lineHeight: 18 },
   mapDetailCompact: { weight: 'regular', fontSize: 12, lineHeight: 16 },
   mapLane: { weight: 'regular', fontSize: 12, lineHeight: 16 },
+  // A step's number before its name.
+  mapOrdinal: { ...HAPPIER_TYPE_SCALE.body, weight: 'medium', tabular: true },
+  // The editable Canvas's words beside its lines (lab `.wc-lbl`, `.wc-after`): a side-by-side lane's name, a
+  // condition's alternative and "Side by side", and what runs after the run.
+  mapSpineLane: { ...HAPPIER_TYPE_SCALE.micro, weight: 'semiBold' },
+  mapSpineAlternative: { ...HAPPIER_TYPE_SCALE.micro, weight: 'medium' },
+  mapSpineCaption: { ...HAPPIER_TYPE_SCALE.micro, weight: 'semiBold', lineHeight: 18 },
 });
 
 export type HappierWorkTextProps = Readonly<{

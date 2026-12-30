@@ -446,7 +446,7 @@ async function renderRemovalOwner(
     const { clearDaemonMergedProjectionCacheForTests } = await import('@/agents/backendCatalog/loadDaemonMergedProjectionInputs');
     clearDaemonMergedProjectionCacheForTests();
     const { usePluginSettingsScreenState } = await import('./usePluginSettingsScreenState');
-    const hook = await renderHook(({ focused }: { focused: boolean }) => usePluginSettingsScreenState({ focused,
+    const hook = await renderHook(({ focused }: { focused: boolean }) => usePluginSettingsScreenState({ enabled: focused,
         ...(options.browse ? { initialView: 'discover', management: options.management ?? true } : {}) }),
         { initialProps: { focused: options.focused ?? true } });
     if (options.focused !== false && !options.noTarget && options.management !== false) await vi.waitFor(() => expect(hook.getCurrent().daemonOperationsAvailable).toBe(true));
@@ -583,25 +583,30 @@ describe('Plugin install/update originating approval state', () => {
         })] }]);
     });
 
-    it('installs the chosen npm package when two Browse cards declare the same plugin', async () => {
+    it('keeps install feedback on the chosen npm package when two Browse cards declare the same plugin', async () => {
         const pluginId = 'example.compute';
         const sourceId = COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1;
         const first = createRegistryNpmPackageFixture({ packageName: '@test/first', pluginId, title: 'First package', version: '1.0.0' });
         const second = createRegistryNpmPackageFixture({ packageName: '@test/second', pluginId, title: 'Second package', version: '2.0.0' });
+        let releaseResponse!: () => void;
+        const response = new Promise<void>(resolve => { releaseResponse = resolve; });
         const { hook, actionRequests } = await renderRemovalOwner('disable', [], {
             catalog: true, browse: true, management: false, communityPackages: [first, second],
+            beforeActionResponse: async () => { await response; }, actionError: 'plugin_change_invalid_response',
         });
         const { DiscoverListingsSection } = await import('../PluginMarketplaceSections');
         const open = vi.fn();
         await act(async () => hook.getCurrent().setSelectedDiscoverSourceId(sourceId));
         await waitForHomeGovernance(() => expect(hook.getCurrent().discoverEntries.filter(entry => entry.sourceId === sourceId)).toHaveLength(2));
         const entries = hook.getCurrent().discoverEntries.filter(entry => entry.sourceId === sourceId);
-        const screen = await renderSettingsView(React.createElement(DiscoverListingsSection, {
+        const renderBrowse = () => React.createElement(DiscoverListingsSection, {
             entries, presentation: 'list', loading: false, loadingMore: false, canLoadMore: false,
-            installedPluginById: new Map(), canRunActions: true, isPluginActionInFlight: () => false,
+            installedPluginById: new Map(), canRunActions: true, isPluginActionInFlight: hook.getCurrent().isPluginActionInFlight,
+            settlement: hook.getCurrent().routineOperationSettlement,
             installFromBrowse: hook.getCurrent().installFromBrowse, onLoadMore: () => {},
             onNavigateToPlugin: () => {}, onOpenListing: open,
-        }));
+        });
+        const screen = await renderSettingsView(renderBrowse());
         const { measureMountedCollections } = await import('@/dev/testkit');
         await measureMountedCollections(screen);
         expect(screen.getTextContent()).toContain('First package');
@@ -611,16 +616,30 @@ describe('Plugin install/update originating approval state', () => {
         expect(openedRow).toBeDefined();
         await act(async () => openedRow!.props.onPress());
         expect(open).toHaveBeenCalledWith(expect.objectContaining({ itemId: second.name, version: second.version }));
-        const plus = screen.findAll(node => typeof node.props.onPress === 'function'
-            && typeof node.props.accessibilityLabel === 'string'
-            && node.props.accessibilityLabel.includes('Second package')
-            && String(node.props.testID).startsWith('settings.plugins.marketplace.action.install.'))[0];
-        expect(plus).toBeDefined();
-        await act(async () => { plus?.props.onPress(); });
-        await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
-        expect(actionRequests[0]?.envelope.input).toMatchObject({
-            source: { sourceId, pluginId, version: second.version, packageName: second.name },
-        });
+        const install = (title: string) => screen.findAll(node => node.props.accessibilityState !== undefined
+            && typeof node.props.onPress === 'function'
+            && String(node.props.accessibilityLabel).includes(title)
+            && String(node.props.testID).startsWith('settings.plugins.marketplace.action.install.'))[0]!;
+        try {
+            await act(async () => { install('Second package').props.onPress(); });
+            await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
+            expect(actionRequests[0]?.envelope.input).toMatchObject({
+                source: { sourceId, pluginId, version: second.version, packageName: second.name },
+            });
+            await act(async () => { screen.update(renderBrowse()); });
+            expect(install('Second package').props.accessibilityState.busy).toBe(true);
+            expect(install('First package').props.accessibilityState.busy).toBe(false);
+        } finally {
+            await act(async () => { releaseResponse(); });
+            await vi.waitFor(() => expect(hook.getCurrent().routineOperationSettlement).toMatchObject({
+                outcome: 'failed', listing: { sourceId, pluginId, itemId: second.name, version: second.version },
+            }));
+        }
+        await act(async () => { screen.update(renderBrowse()); });
+        expect(install('Second package').props.accessibilityState.busy).toBe(false);
+        const { t } = await import('@/text');
+        const reason = t('settingsPlugins.surfaces.cardInstallFailed');
+        expect(screen.getTextContent().split(reason)).toHaveLength(2);
     });
 
     it('installs on the Machine named by the listing page without changing the saved preference', async () => {
@@ -657,13 +676,14 @@ describe('Plugin install/update originating approval state', () => {
         const sourceId = catalog.source.id;
         await act(async () => { hook.getCurrent().openDiscoverListing({ sourceId, pluginId, itemId: pluginId, version: '1.2.3' }); });
         await vi.waitFor(() => expect(hook.getCurrent().discoverEntries.some(entry => entry.sourceId === sourceId)).toBe(true));
+        const entry = hook.getCurrent().discoverEntries.find(entry => entry.sourceId === sourceId)!;
         try {
             await act(async () => { hook.getCurrent().installFromBrowse({ pluginId, sourceId }); });
             await vi.waitFor(() => expect(actionRequests).toHaveLength(1));
-            const isPending: (pluginId: string, sourceId?: string) => boolean = hook.getCurrent().isPluginActionInFlight;
+            const isPending = hook.getCurrent().isPluginActionInFlight;
             expect(isPending(pluginId)).toBe(true);
-            expect(isPending(pluginId, sourceId)).toBe(true);
-            expect(isPending(pluginId, 'alternate-source')).toBe(false);
+            expect(isPending(entry)).toBe(true);
+            expect(isPending({ ...entry, sourceId: 'alternate-source' })).toBe(false);
         } finally {
             await act(async () => { releaseResponse(); });
             await vi.waitFor(() => expect(hook.getCurrent().isPluginActionInFlight(pluginId)).toBe(false));
@@ -1011,7 +1031,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
     });
 
     it('hands an Agent plugin payload to the same exact listing continuation without installing from the Agent picker', async () => {
-        const { actionRequests, catalog } = await renderRemovalOwner('disable', [], { catalog: true });
+        const { actionRequests, catalog, scope, machine } = await renderRemovalOwner('disable', [], { catalog: true });
         const { AgentAddModal } = await import('../../agents/add/agentAddModalConfig');
         const screen = await renderSettingsView(React.createElement(AgentAddModal, { onClose: () => {}, onAddedStay: () => {},
             params: { sourceId: catalog.source.id, onOpenDefinition: () => {}, onOpenAgent: () => {} } }),
@@ -1024,6 +1044,7 @@ describe('My plugins presented demand and shared Add continuation', () => {
         await act(async () => { screen.pressByTestId('agents.add:primary'); });
         await waitForHomeGovernance(() => expect(boundary.push).toHaveBeenCalledWith(expect.objectContaining({ params: {
             sourceId: catalog.source.id, pluginId: 'example.compute', itemId: 'example.compute', version: '1.2.3',
+            machine: JSON.stringify({ serverId: scope.serverId, machineId: machine.id }),
         } })));
         expect(actionRequests).toEqual([]);
     });
@@ -1516,7 +1537,7 @@ it('keeps the Git source in Settings through a refused install and closes after 
         await vi.waitFor(() => expect(installAttempts).toBe(1));
         expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
         await act(async () => { rejectInstall(); });
-        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledWith('common.error', 'Machine is offline'));
+        await vi.waitFor(() => expect(boundary.alert).toHaveBeenCalledWith('common.error', 'errors.daemonUnavailableBody'));
         expect(screen.findByTestId('plugins.add.git.url')?.props.value).toBe(locator);
         await screen.pressByTestIdAsync('plugins.add.git.review');
         await vi.waitFor(() => expect(screen.findByTestId('plugins.add.git.url')).toBeNull());

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { buildActivityNotificationContent } from '../../../../cli/src/notifications/activity/buildActivityNotificationContent';
 
 import { isUnsafeNotificationServerUrl, parseNotificationTap } from './notificationRouting';
 import { buildGuardStopWarningPushDataV1, machineVitalsNotificationIdV1, MachineVitalsNotificationV1Schema, MachineVitalsPushRoutingDataV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -42,6 +43,18 @@ async function clearProfiles(): Promise<void> {
 describe('activity remote alert taps', () => {
     beforeEach(clearProfiles);
     afterEach(clearProfiles);
+
+    it('opens the notified View for the saved Home and Account on a phone tap', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://view-home.example.test', name: 'Views' });
+        const active = await serverProfiles.upsertServerProfile({ serverUrl: 'https://active-home.example.test', name: 'Active' });
+        await serverProfiles.setServerProfileIdentityForUrl(home.serverUrl, 'srv_views');
+        await serverProfiles.setActiveServerId(active.id, { scope: 'device' });
+        const data = { topic: 'notify_me', homeServerIdentityId: 'srv_views', serverUrl: home.serverUrl, accountId: 'view-owner',
+            dataView: { artifactId: 'saved-chart', revision: 3 } };
+        expect(parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
+            .toMatchObject({ kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'view-owner',
+                route: `/plugins/happier.analytics-views/saved-view-detail/saved-chart?serverId=${encodeURIComponent(home.id)}` });
+    });
 
     it('retains an external plugin button binding without creating a permission response', async () => {
         const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://plugin.example.test', name: 'Plugin Home' });
@@ -199,6 +212,42 @@ describe('activity remote alert taps', () => {
         expect(parsed?.dedupeKey).toBe(`notif-1:${DEFAULT_ACTION_IDENTIFIER}`);
     });
 
+    it('opens a Home question at its occurrence while an older alert opens the Session', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
+        await serverProfiles.setServerProfileIdentityForUrl(home.serverUrl, 'srv_acme');
+        const event = { type: 'user_action_request', requestId: 'question', turnId: 'turn' };
+        const parse = (data: unknown) => parseNotificationTap({
+            response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        });
+        const data = remoteAlert({ v: 2, event: { ...event, requestCreatedAt: 123 } });
+        expect(parse(data)).toMatchObject({ accountId: 'account-1', command: {
+            kind: 'openSession', sessionId: 'session-1', serverId: home.id,
+            questionTarget: { sessionId: 'session-1', requestId: 'question', turnId: 'turn', requestCreatedAt: 123 },
+        } });
+        const legacy = parse({ ...data, event })?.command;
+        expect(legacy).toMatchObject({ kind: 'openSession', sessionId: 'session-1', serverId: home.id });
+        expect(legacy).not.toHaveProperty('questionTarget');
+        expect(parse({ ...data, serverId: 'unknown' })?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
+    });
+
+    it.each([
+        ['user_action_request', 'AskUserQuestion', { questions: [{ question: 'Continue?' }] }],
+        ['permission_request', 'Bash', { command: 'npm publish' }],
+    ] as const)('opens the exact machine %s from its clear routing data when preview text is unavailable', async (topic, toolName, toolInput) => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
+        const delivered = buildActivityNotificationContent({
+            topic, sessionId: 'session-1', requestId: 'question', turnId: 'turn', toolName, toolInput,
+            liveActivityRequest: { sinceMs: 123, turnStartedAtMs: 100 },
+        }, { readyIncludeMessageText: false }).data;
+        const { clear } = splitPushDataForEncryptionV1({ ...delivered, serverUrl: home.serverUrl, accountId: 'account-1' });
+        expect(parseNotificationTap({
+            response: tapResponse(clear), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        })).toMatchObject({ accountId: 'account-1', command: {
+            kind: 'openSession', sessionId: 'session-1', serverUrl: home.serverUrl,
+            questionTarget: { sessionId: 'session-1', requestId: 'question', turnId: 'turn', requestCreatedAt: 123 },
+        } });
+    });
+
     it('opens a current Discussion alert at the exact Discussion on its own Home', async () => {
         const acme = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
         await serverProfiles.setServerProfileIdentityForUrl(acme.serverUrl, 'srv_acme');
@@ -249,7 +298,7 @@ describe('activity remote alert taps', () => {
         const data = { type: 'machine_alert', v: 1, serverId: 'srv_acme', accountId: 'account-1', machineId: 'machine/a', phase: 'offline', previewBehavior: 'status_only' };
         expect(parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
             .toMatchObject({ kind: 'openMachine', machineId: 'machine/a', serverId: acme.id, serverUrl: acme.serverUrl,
-                route: `/machines/machine%2Fa?serverId=${encodeURIComponent(acme.id)}` });
+                route: `/machines/machine%2Fa?serverId=${encodeURIComponent(acme.id)}&tab=overview` });
         expect(parseNotificationTap({ response: tapResponse({ ...data, serverId: 'unknown' }), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
             .toEqual({ kind: 'ignore', reason: 'unknown_server' });
     });
@@ -301,6 +350,34 @@ describe('notification server URL safety', () => {
         expect(isUnsafeNotificationServerUrl('http://127.0.0.2:3005')).toBe(true);
         expect(isUnsafeNotificationServerUrl('http://relay.localhost:3005')).toBe(true);
         expect(isUnsafeNotificationServerUrl('https://machine.tailnet.ts.net')).toBe(false);
+    });
+});
+
+describe('Workflow review notification taps', () => {
+    beforeEach(clearProfiles);
+    afterEach(clearProfiles);
+
+    it('reopens the delivered attempt on its saved Home and Account from another active Home', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://work.example.test', name: 'Work' });
+        const other = await serverProfiles.upsertServerProfile({ serverUrl: 'https://other.example.test', name: 'Other' });
+        const homeServerIdentityId = 'srv_workflow_home';
+        await serverProfiles.setServerProfileIdentityForUrl(home.serverUrl, homeServerIdentityId, home.id);
+        await serverProfiles.setActiveServerId(other.id);
+        const accountId = 'person-on-work';
+        const base = { topic: 'workflow_run_update', updateKind: 'review_required', runId: 'december' } as const;
+        const review = { invocationId: 'december-review-retry', attempt: '1' };
+        const delivered = buildActivityNotificationContent({ ...base, review }, { readyIncludeMessageText: false }).data;
+        const { clear } = splitPushDataForEncryptionV1({ ...delivered, homeServerIdentityId, accountId });
+        const parse = (data: object) => parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER });
+
+        expect(parse(clear)).toMatchObject({ accountId, command: {
+            kind: 'openWorkflowRun', runId: base.runId, serverId: home.id, serverUrl: home.serverUrl,
+            route: `/workflows/runs/december?invocationId=december-review-retry&invocationAttempt=1&serverId=${encodeURIComponent(home.id)}`,
+        } });
+        expect(parse({ ...base, serverUrl: home.serverUrl, accountId })?.command).toMatchObject({
+            kind: 'openWorkflowRun', route: '/workflows/runs/december?review=overview',
+        });
+        expect(parse({ ...clear, homeServerIdentityId: 'srv_missing' })?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
     });
 });
 

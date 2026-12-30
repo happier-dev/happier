@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { buildMachinesRailSeen, forgetRecoveredMachinesRailReasons, resolveMachinesRailSignal } from './useMachinesRailSignal';
+import { buildMachinesRailSeen, resolveMachinesRailSignal } from './useMachinesRailSignal';
 
 const calm = { accountScope: null, needsYou: [], look: [], failingServices: [], reportingMachineKeys: [], lastAutomaticAction: null, headline: null } as const;
 const look = (serverId: string, machineId: string, reasonKey: string) => ({
@@ -26,22 +26,12 @@ describe('the Machines rail badge (R4)', () => {
         expect(resolveMachinesRailSignal({ fleet: worse, seen }).signal).toEqual({ kind: 'dot', tone: 'attention' });
     });
 
-    it('forgets a reason that recovered, so a recurrence badges again', () => {
-        const before = { ...calm, look: [look('a', 'm3', 'disk:/data')] };
-        const seen = buildMachinesRailSeen(before, 10);
-        const afterRecovery = forgetRecoveredMachinesRailReasons({ ...calm, reportingMachineKeys: ['["a","m3"]'] }, seen);
-        expect(afterRecovery.look).toEqual({});
-        expect(afterRecovery.guardSeenAt).toBe(10);
-        expect(resolveMachinesRailSignal({ fleet: before, seen: afterRecovery }).signal).toEqual({ kind: 'dot', tone: 'attention' });
-    });
-
-    it('keeps unknown observations and other machines, and never acknowledges a newly appearing reason', () => {
-        const seen = { look: { '["a","m3"]': ['disk:data'], '["b","m3"]': ['memory'] }, guardSeenAt: 10 };
-        expect(forgetRecoveredMachinesRailReasons(calm, seen)).toBe(seen);
-        const fleet = { ...calm, reportingMachineKeys: ['["a","m3"]'], look: [look('a', 'm3', 'memory')] };
-        const recovered = forgetRecoveredMachinesRailReasons(fleet, seen);
-        expect(recovered).toEqual({ look: { '["b","m3"]': ['memory'] }, guardSeenAt: 10 });
-        expect(resolveMachinesRailSignal({ fleet, seen: recovered }).signal).toEqual({ kind: 'dot', tone: 'attention' });
+    it('dots a new episode of a previously seen reason without observing its recovery', () => {
+        const oldReason = look('a', 'm3', 'disk:/data');
+        const seen = buildMachinesRailSeen({ ...calm, look: [oldReason] }, 10);
+        const recurrence = { ...oldReason, reason: { ...oldReason.reason, since: 20 } };
+        expect(resolveMachinesRailSignal({ fleet: { ...calm, look: [recurrence] }, seen }).signal)
+            .toEqual({ kind: 'dot', tone: 'attention' });
     });
 
     it('shows a muted dot when the guard acted since the popover was last opened, and nothing when calm', () => {

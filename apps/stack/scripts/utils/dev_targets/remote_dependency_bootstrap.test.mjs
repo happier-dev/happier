@@ -1,4 +1,4 @@
-// @happier-test-preparation source-condition
+// needs built packages
 import assert from 'node:assert/strict';
 import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { execFileSync } from 'node:child_process';
@@ -15,8 +15,7 @@ import { writeFakeBin } from '../../testkit/core/fake_bin_harness.mjs';
 import { buildWorkerFixtureEnv, installWorkspaceBuildProcessFixture } from '../../testkit/core/build_lock_fixture.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { inspectDependencyRefresh, resolveDependencyRefreshLockPath, withDependencyConsumption, withDependencyRefresh, withDependencyRefreshLock } from '../proc/dependency_refresh.mjs';
-import { ensureWorkspacePackagesBuiltForComponent, inspectWorkspaceQaStalePackages, WORKSPACE_BUILD_MODE_ENV } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
-import { resolveTypeScriptCliInvocation } from '../../../../../scripts/workspaces/resolveTypeScriptCliInvocation.mjs';
+import { ensureWorkspacePackagesBuiltForComponent, WORKSPACE_BUILD_MODE_ENV } from '../../../../../scripts/workspaces/ensureWorkspacePackagesBuilt.mjs';
 import { execPnpm } from '../../../../../scripts/workspaces/execPnpmCommand.mjs';
 import {
   REACT_NATIVE_ENRICHED_MARKDOWN_STREAMING_PATCH_REQUIRED_FILES,
@@ -840,7 +839,7 @@ async function copyColdPreparationSourceGraph(repoDir) {
   return sourceRepoDir;
 }
 
-test('runtime worker bootstrap retains coherent last-green output in explicit QA mode while release stays strict', async (t) => {
+test('runtime worker bootstrap publishes new JavaScript despite a declaration error while release stays strict', async (t) => {
   const repoDir = await mkdtemp(join(tmpdir(), 'happier-runtime-bootstrap-qa-'));
   t.after(async () => rm(repoDir, { recursive: true, force: true }));
   const native = await installWorkspaceBuildProcessFixture(t, repoDir);
@@ -863,42 +862,28 @@ test('runtime worker bootstrap retains coherent last-green output in explicit QA
   await writeFile(join(packageDir, 'tsconfig.json'), JSON.stringify({ compilerOptions: {
     target: 'ES2022', module: 'ESNext', moduleResolution: 'Bundler', rootDir: 'src', declaration: true, strict: true, types: [],
   }, include: ['src/**/*.ts'] }));
-  // Bound the external compiler fixture to ordinary hosted-CI invocation.
-  // Bootstrap/output admission stays real; native memory admission has its own fixture.
-  const compiler = resolveTypeScriptCliInvocation({ env: { CI: '1' } });
-  await writeFile(join(packageDir, 'compile.mjs'), `import { spawnSync } from 'node:child_process';
-const result = spawnSync(${JSON.stringify(compiler.command)}, [...${JSON.stringify(compiler.argsPrefix)}, '-p', 'tsconfig.json', '--outDir', process.env.HAPPIER_WORKSPACE_DIST_OUTPUT_DIR], { stdio: 'inherit', env: process.env });
-if (result.error) throw result.error;
-process.exitCode = result.status ?? 1;
+  const builder = new URL('../../../../../scripts/workspaces/buildTypeScriptPackageDist.mjs', import.meta.url);
+  await writeFile(join(packageDir, 'compile.mjs'), `import { buildTypeScriptPackageDist } from ${JSON.stringify(builder.href)};
+await buildTypeScriptPackageDist({ args: ['-p', 'tsconfig.json'] });
 `);
   await ensureWorkspacePackagesBuiltForComponent(join(repoDir, 'apps/stack'), { quiet: true, env: { ...native.env, [WORKSPACE_BUILD_MODE_ENV]: 'strict' } });
-  const recordPath = join(packageDir, 'dist/.happier-build-inputs.json');
-  const greenRecord = JSON.parse(await readFile(recordPath, 'utf8'));
   for (const domain of ['workspaces', 'process']) {
     await mkdir(join(repoDir, 'packages/cli-common/dist', domain), { recursive: true });
     await writeFile(join(repoDir, 'packages/cli-common/dist', domain, 'index.js'), 'export {};\n');
   }
   await mkdir(join(repoDir, 'node_modules'), { recursive: true });
-  await writeFile(source, 'export const value: string = 1;\n');
+  await writeFile(source, 'export const value = class { private fresh = 1; };\n');
   // Installed dependency admission is separate from package compilation. The
   // real bootstrap, Stack package-manager adapter and compiler all run below it.
   const env = { ...native.env, HAPPIER_STACK_SKIP_REFRESH_DEPS: '1' };
   delete env[WORKSPACE_BUILD_MODE_ENV];
   const bootstrap = (extraEnv = {}) => bootstrapRemoteDependencies({ repoDir, componentRelativeDir: 'apps/stack', defaultBuildMode: 'qa-runtime', env: { ...env, ...extraEnv } });
   await bootstrap();
-  const stale = await inspectWorkspaceQaStalePackages(repoDir, ['@fixture/emitted']);
-  assert.equal(stale.length, 1);
-  assert.equal(stale[0].lastGreenBuildRecord.fingerprint, greenRecord.fingerprint);
-  assert.match(stale[0].diagnosticSummary, /TS2322/);
-  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /green/);
-  await ensureWorkspacePackagesBuiltForComponent(join(repoDir, 'apps/stack'), { env: { ...env, [WORKSPACE_BUILD_MODE_ENV]: 'qa-runtime' }, quiet: false });
-  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /green/,
-    'the default package-manager adapter applies the same verbose QA contract');
+  assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /fresh = 1/);
   await assert.rejects(bootstrap({ [WORKSPACE_BUILD_MODE_ENV]: 'strict' }));
   await assert.rejects(bootstrap({ npm_lifecycle_event: 'prepack' }));
   await writeFile(source, 'export const value: string = "fixed";\n');
   await bootstrap();
-  assert.deepEqual(await inspectWorkspaceQaStalePackages(repoDir, ['@fixture/emitted']), []);
   assert.match(await readFile(join(packageDir, 'dist/index.js'), 'utf8'), /fixed/);
 });
 

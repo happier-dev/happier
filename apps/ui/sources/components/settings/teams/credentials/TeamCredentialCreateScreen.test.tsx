@@ -4,6 +4,13 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema} from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
+import { TeamCredentialResourceCreateInputV1Schema } from '@happier-dev/protocol/teams';
+import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelSchemaV1';
+import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
+import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { addSealingAccountHomeForTests, makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
@@ -339,6 +346,32 @@ describe('TeamCredentialCreateScreen', () => {
             source: { ...source, providerPurpose: { purpose: 'model-inference' } },
             deliveryPolicy: { preferredAllowedModes: ['brokered'] },
             allMembersAllowedRoutes: ['brokered'],
+        });
+    });
+
+    it('submits a hosted Broker share with no personal computer selected', async () => {
+        const serverId = await addHome();
+        answerViewer(serverId, true);
+        const source = {
+            v: 1, kind: 'connected_account', credentialIncarnation: 'hosted-account-incarnation',
+            target: { kind: 'account', account: { service: { pluginId: 'test.hosted', localId: 'directory' },
+                accountId: 'opaque-account' } },
+        } as const;
+        const candidate = teamCredentialSourceCandidateFixture({
+            source, memberCount: null, label: 'Hosted account', directExportSupport: 'unsupported', secretLocation: 'broker',
+        });
+        harness.answer(serverId, SOURCES_PATH, {
+            body: { candidates: [candidate], supportedKinds: ['connected_account'], brokerPresentation: emptyBrokerPresentation() },
+        });
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
+        await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
+        await screen.pressByTestIdAsync('team-credential-audience-mode:everyone:brokered');
+        await vi.waitFor(() => expect(screen.findByTestId('team-credential-create-submit')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        expect(harness.requestsFor(CREATE_PATH)[0]!.input).toMatchObject({
+            source, brokerPlacement: null, allMembersAllowedRoutes: ['brokered'],
         });
     });
 
@@ -908,8 +941,11 @@ describe('TeamCredentialCreateScreen', () => {
         const picker = await renderScreen(React.createElement(modal.component, { ...modal.props, onClose: () => {} }));
         const option = 'team-credential-audience-pick-group:group-locked';
         await waitForTestId(picker, option);
-        await picker.pressByTestIdAsync(option);
         const title = 'artifacts.browser.locked.plainTitle';
+        // The picker says it already, in the words the chosen row uses.
+        await vi.waitFor(() => expect(picker.getTextContent()).toContain(title));
+        expect(picker.getTextContent()).not.toContain('shareSheet.group');
+        await picker.pressByTestIdAsync(option);
         await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-create-audience-group:group-locked')[0]?.props.title)
             .toBe(title));
         const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
@@ -1148,6 +1184,144 @@ describe('TeamCredentialCreateScreen', () => {
         expect(screen.findByTestId('team-credential-create-name')?.props.value).toBe('Half-typed');
         await screen.pressByTestIdAsync('team-credential-create-submit');
         await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+    });
+
+    it.each([
+        { title: 'finds the existing Team offer after the first reply is lost', firstReply: 'lost' },
+        { title: 'seals the Team offer for the new member after a definite refusal', firstReply: 'refused' },
+        { title: 'keeps one sealed Team offer when Broker preparation needs a retry', firstReply: 'broker' },
+    ] as const)('$title', async ({ firstReply }) => {
+        const accountId = 'account-ada';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+            secret: encodeBase64(new Uint8Array(32).fill(52), 'base64url') };
+        const encryption = await createEncryptionFromAuthCredentials(credentials);
+        if (!encryption) throw new Error('Expected the Home encryption fixture to open');
+        const homeId = 'srv_team_offer_retry';
+        const { serverId, currentness } = await addSealingAccountHomeForTests(harness, {
+            name: 'Team offer Home', serverUrl: 'https://team-offer.example',
+            accountId, serverIdentityId: homeId, credentials, currentAccount: true,
+            teamsEnabled: true, credentialResourcesEnabled: true,
+        });
+        const broker = firstReply === 'broker';
+        if (broker) {
+            const appConfig = await import('@/sync/runtime/appConfig');
+            vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ happierCloudBrokerPin: {
+                v: 1, brokerId: 'retry-broker', homeId, homeOrigin: 'https://team-offer.example',
+                callbackUrl: 'https://broker.test/v1/broker/oauth/callback', appCallbackUrl: 'https://app.test/oauth/broker/callback',
+                wrappingKey: { keyId: 'retry-key', publicKey: 'unused-before-enrollment' }, proofLifetimeMs: 55_000,
+            } });
+        }
+        const kv = createAccountKvHttpFixture();
+        for (const path of ['/v1/kv/bulk', '/v1/kv']) {
+            harness.answer(serverId, path, { select: async (_input, request) => {
+                const response = await kv.handleFetch(request.url, request.init);
+                if (!response) throw new Error('Expected the Account record route');
+                return { status: response.status, body: await response.json() };
+            } });
+        }
+        await harness.selectHomes([serverId]);
+        harness.answer(serverId, TEAM_GET_PATH, { body: teamSummaryFixture({ capabilities: teamCapabilitiesFixture({}) }) });
+        answerViewer(serverId, true);
+        const hostedSource = { v: 1, kind: 'connected_account', credentialIncarnation: 'hosted-account',
+            target: { kind: 'account', account: { service: { pluginId: 'test.hosted', localId: 'directory' }, accountId: 'retry' } },
+        } as const;
+        harness.answer(serverId, SOURCES_PATH, { body: {
+            candidates: [teamCredentialSourceCandidateFixture(broker
+                ? { source: hostedSource, memberCount: null, directExportSupport: 'unsupported', secretLocation: 'broker' }
+                : { directExportSupport: 'supported' })],
+            supportedKinds: [broker ? 'connected_account' : 'connected_pool'], brokerPresentation: emptyBrokerPresentation(),
+        } });
+        harness.answer(serverId, '/v1/account/profile', { body: teamCredentialPoolProfileFixture({ id: accountId }) });
+        const author = {
+            account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(encryption.contentDataKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(encryption.contentDataKey) },
+            envelopeStatus: 'missing', recipientEd25519Pk: currentness.recipientEd25519Pk,
+            signedXWingRecipient: currentness.signedXWingRecipient,
+        } as const;
+        const newMemberId = 'account-grace';
+        const newMemberSecret = new Uint8Array(32).fill(61);
+        const newMemberEncryption = await createEncryptionFromAuthCredentials({
+            token: createAccountTokenForTests(newMemberId),
+            secret: encodeBase64(newMemberSecret, 'base64url'),
+        });
+        if (!newMemberEncryption) throw new Error('Expected the new member encryption fixture to open');
+        const { projection: newMemberProjection } = await makeSignedAccountResourceRecipient({
+            homeId, accountId: newMemberId, recoverySecret: newMemberSecret,
+        });
+        const newMember = {
+            account: { ...author.account, accountId: newMemberId },
+            readiness: { status: 'available', contentPublicKey: encodeBase64(newMemberEncryption.contentDataKey),
+                contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(newMemberEncryption.contentDataKey) },
+            envelopeStatus: 'missing',
+            ...newMemberProjection,
+        } as const;
+        let memberJoined = false;
+        harness.answer(serverId, '/v1/account/private-labels/recipient-census', { select: () => ({ body:
+            PrivateLabelRecipientCensusResponseV1Schema.parse({
+                contentEncryptionMode: 'e2ee',
+                recipients: memberJoined ? [author, newMember] : [author],
+            }),
+        }) });
+        const materialProtocol = await import('@happier-dev/protocol/teams/credentials/directMaterialV1');
+        let brokerPreparations = 0;
+        let firstSubmission: ReturnType<typeof TeamCredentialResourceCreateInputV1Schema.parse> | null = null;
+        harness.answer(serverId, CREATE_PATH, { select: input => {
+            const submitted = TeamCredentialResourceCreateInputV1Schema.parse(input);
+            if (submitted.teamId !== 'team-1') throw new Error('Expected the Team offer');
+            if (!firstSubmission) {
+                firstSubmission = submitted;
+                if (firstReply === 'lost') return { dispatchThenFail: true };
+                if (broker) {
+                    const { teamCredentialDirectMaterialPathV1 } = materialProtocol;
+                    harness.answer(serverId, teamCredentialDirectMaterialPathV1({ teamId: 'team-1', resourceId: submitted.resourceId }), {
+                        select: () => ++brokerPreparations === 1
+                            ? { status: 503, body: { error: 'broker_unavailable' } }
+                            : { body: { resourceRevision: 1, sourceVersion: 'csr_123456789ABCDEFGHJKMNPQRST',
+                                sourceMemberKey: 'retry-member', recipients: [], nextCursor: null } },
+                    });
+                } else memberJoined = true;
+            }
+            if (memberJoined && !submitted.displayName.recipients.some(recipient => recipient.accountId === newMemberId)) {
+                return { status: 400, body: { error: 'invalid_resource_input' } };
+            }
+            if (submitted.resourceId !== firstSubmission.resourceId
+                || (firstReply !== 'refused' && JSON.stringify(submitted.displayName) !== JSON.stringify(firstSubmission.displayName))) {
+                return { status: 409, body: { error: 'resource_changed' } };
+            }
+            return { body: teamCredentialResourceFixture({
+                id: submitted.resourceId, teamId: submitted.teamId, revision: 1, source: submitted.source,
+                displayName: projectPrivateLabelForRecipientV1({ stored: submitted.displayName, recipientAccountId: accountId }),
+                deliveryPolicy: submitted.deliveryPolicy, brokerPlacement: submitted.brokerPlacement,
+            }) };
+        } });
+
+        const screen = await renderCreate(serverId);
+        await chooseFirstSource(screen);
+        if (!broker) await screen.pressByTestIdAsync('team-credential-create-ceiling:direct_allowed');
+        await screen.pressByTestIdAsync('team-credential-create-audience-everyone');
+        await screen.pressByTestIdAsync(`team-credential-audience-mode:everyone:${broker ? 'brokered' : 'direct'}`);
+        const submit = 'team-credential-create-submit';
+        await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync(submit);
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(1));
+        if (broker) await vi.waitFor(() => expect(brokerPreparations).toBe(1));
+        await vi.waitFor(() => expect(screen.findByTestId(submit)?.props.disabled).toBe(false));
+        expect(routerReplace).not.toHaveBeenCalled();
+
+        await screen.pressByTestIdAsync(submit);
+        await vi.waitFor(() => expect(harness.requestsFor(CREATE_PATH)).toHaveLength(2));
+        const [first, retry] = harness.requestsFor(CREATE_PATH).map(request =>
+            TeamCredentialResourceCreateInputV1Schema.parse(request.input));
+        expect(first!.displayName.recipients.map(recipient => recipient.accountId)).not.toContain(newMemberId);
+        expect(retry!.resourceId).toBe(first!.resourceId);
+        if (firstReply === 'refused') {
+            expect(retry!.displayName.recipients.map(recipient => recipient.accountId)).toContain(newMemberId);
+        } else {
+            expect(JSON.stringify(retry!.displayName)).toBe(JSON.stringify(first!.displayName));
+        }
+        await vi.waitFor(() => expect(routerReplace).toHaveBeenCalledWith(expect.stringContaining(first!.resourceId)));
+        if (broker) expect(brokerPreparations).toBe(2);
     });
 
     it('does not ask for sources a viewer the Home refuses to let offer', async () => {

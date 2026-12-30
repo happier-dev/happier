@@ -529,6 +529,21 @@ describe('HubAttentionSection', () => {
 });
 
 // The drawn list alone: no Home, Account or Machine fixture.
+it('puts a computer and sign-in ahead of the question and counts the other items separately', async () => {
+    const { HubHomeAttentionView } = await import('./HubAttentionSection');
+    const { createHomeAttentionFixture } = await import('@/components/dev/home/homeAttentionFixtures');
+    const { machine, attention } = createHomeAttentionFixture('computerAndQuestion', Date.now());
+    const { attention: withOthers } = createHomeAttentionFixture('question', Date.now());
+    const screen = await renderScreen(<HubHomeAttentionView
+        attention={{ ...attention, otherCount: withOthers.otherCount }} machine={machine}
+        setup={{ blocking: [{ key: 'sign-in', title: 'Sign in', mark: null, actionLabel: 'Sign in', onAction: vi.fn() }], waiting: [] }}
+        review={vi.fn()} openMachine={vi.fn()} />);
+    const ids = ['settings-overview-attention.machines', 'settings-overview-attention.sign-in', 'hub.question', 'settings-overview-attention.inbox'];
+    const rows = screen.tree.root.findAll(node => ids.includes(node.props.testID));
+    expect([...new Set(rows.map(node => node.props.testID))]).toEqual(ids);
+    expect(screen.findByProps({ testID: 'settings-overview-attention.inbox' }).props.title).toBe('inbox.work.question.more(count=3)');
+});
+
 describe('HubAttentionList folded', () => {
     it('folded, keeps one need as its own row and folds several into one counted row that opens them', async () => {
         const item = (key: string, title: string) => ({ key, mark: null, title, actionLabel: 'Fix', onAction: vi.fn() });

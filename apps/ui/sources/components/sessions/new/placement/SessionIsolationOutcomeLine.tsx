@@ -105,7 +105,8 @@ function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof 
       return <OutcomeRow testID={testID} glyph="cloud" link={null} text={outcome.text} />;
     case 'newMachine':
       return sandboxRow(props.projectFiles, (both) => t(both || props.projectFiles && !bringsFiles ? 'machineDetailPage.projectFiles.withNew'
-        : 'machineDetailPage.projectFiles.intoNew', { name: preset?.name ?? outcome.name }), null);
+        // Made in a Workflow's review, a preset carries the Workflow's name, not a kind of machine.
+        : 'machineDetailPage.projectFiles.intoNew', { name: preset?.workflowRunEndEffect ? undefined : preset?.name ?? outcome.name }), null);
     case 'offline':
       return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
     case 'refused':

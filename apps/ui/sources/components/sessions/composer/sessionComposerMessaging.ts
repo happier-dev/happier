@@ -206,9 +206,16 @@ export async function captureSessionComposerMessageAttachments(input: Readonly<{
     }
 }
 
+/** Talk's destination determines how expression media can accompany a message. */
+export function sessionComposerMessageAttachmentDelivery(intent: SessionComposerMessageIntent | null): 'send' | 'draft' | null {
+    if (intent?.kind === 'post_update') return null;
+    return intent?.kind === 'ask_new_session' ? 'draft' : 'send';
+}
+
 /** Only a selected leading Session mention addresses a message; quoted/context mentions stay references. */
 export function readSessionComposerMessageIntent(
-    snapshot: ComposerSubmissionSnapshot,
+    snapshot: Readonly<{ text: string;
+        references: readonly Pick<ComposerSubmissionSnapshot['references'][number], 'kind' | 'ref' | 'token' | 'start' | 'end'>[] }>,
     explicit?: SessionComposerMessageIntent,
 ): SessionComposerMessageIntent | null {
     if (explicit) return explicit;

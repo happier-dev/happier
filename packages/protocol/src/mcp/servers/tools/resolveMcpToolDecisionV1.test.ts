@@ -14,7 +14,7 @@ describe('MCP tool policy decision', () => {
     { policy: { default: 'allow_all', overrides: {} }, approvals: ['allow', 'allow', 'deny', 'deny', 'allow'] },
     { policy: { default: 'allow_read_only', overrides: {} }, readOnlyHint: true, approvals: ['allow', 'allow', 'allow', 'allow', 'allow'] },
     { policy: { default: 'allow_read_only', overrides: {} }, approvals: ['ask', 'ask', 'deny', 'deny', 'allow'] },
-    { policy: { default: 'allow_read_only', overrides: { tool: 'ask' } }, readOnlyHint: true, approvals: ['ask', 'ask', 'allow', 'allow', 'allow'] },
+    { policy: { default: 'allow_read_only', overrides: { tool: 'ask' } }, readOnlyHint: true, approvals: ['ask', 'ask', 'ask', 'ask', 'allow'] },
     { policy: { default: 'allow_read_only', overrides: { tool: 'allow' } }, readOnlyHint: true, approvals: ['allow', 'allow', 'allow', 'allow', 'allow'] },
     { policy: { default: 'ask', overrides: {} }, readOnlyHint: true, approvals: ['ask', 'ask', 'deny', 'deny', 'allow'] },
     { policy: undefined, readOnlyHint: true, approvals: ['ask', 'ask', 'deny', 'deny', 'allow'] },

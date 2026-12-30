@@ -264,7 +264,7 @@ describe('provider account usage store', () => {
         const module = await loadStoreModule();
         expect(module).not.toBeNull();
         const store = module!.createProviderAccountUsageStore();
-        const stableSnapshot = createSnapshot();
+        const stableSnapshot = createSnapshot({ accountLabel: 'same@example.com' });
         const firstProvisionalKey = createKey('provisional:native');
         const secondProvisionalKey = createKey('provisional:connected');
 

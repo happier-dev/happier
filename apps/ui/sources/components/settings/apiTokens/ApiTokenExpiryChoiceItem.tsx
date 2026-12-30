@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { t, type TranslationKey } from '@/text';
 
@@ -12,6 +13,28 @@ const EXPIRY_PRESET_LABEL_KEYS = {
     '1y': 'settingsApiTokens.create.expiryOptions.1y',
     none: 'settingsApiTokens.create.expiryOptions.none',
 } satisfies Record<ApiTokenExpiryPreset, TranslationKey>;
+
+/** `ApiTokenExpiryChoiceItem`'s choice as a flow's field, beside the token's name. */
+export const ApiTokenExpiryField = React.memo(function ApiTokenExpiryField(props: Readonly<{
+    value: ApiTokenExpiryPreset;
+    onChange: (next: ApiTokenExpiryPreset) => void;
+    disabled?: boolean;
+}>) {
+    return (
+        <ValueFieldSelect
+            testID="settings-api-tokens-expiry"
+            label={t('settingsApiTokens.create.expiry')}
+            fill
+            selectedId={props.value}
+            items={EXPIRY_PRESETS.map((preset) => ({ id: preset, title: t(EXPIRY_PRESET_LABEL_KEYS[preset]) }))}
+            disabled={props.disabled}
+            onSelect={(id) => {
+                const next = EXPIRY_PRESETS.find((preset) => preset === id);
+                if (next) props.onChange(next);
+            }}
+        />
+    );
+});
 
 /**
  * When a new token expires: the person's choice, "No expiry" included. The one control for every

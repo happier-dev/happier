@@ -167,7 +167,7 @@ export async function withRuntimeBuildPublication({
   const statePath = join(authority.producerStackBaseDir, 'stack.runtime.json');
   const recordStatus = (phase, error = null, artifacts = {}) => recordStackRuntimeUpdate(statePath, {
     runtimePublication: { components: Object.fromEntries(components.map(component => [
-      component, { phase, error, ...(artifacts[component] ? { stalePackages: artifacts[component].manifest?.stalePackages ?? [] } : {}) },
+      component, { phase, error },
     ])) },
   });
   await recordStatus('publishing');

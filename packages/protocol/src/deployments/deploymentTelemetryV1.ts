@@ -4,6 +4,13 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 
+/** Authored service coordinates stay inside the Account-mode Machine content envelope. */
+export const DeploymentAppMachineBindingV1Schema = lazyZodSchema(() => z.strictObject({
+  serviceName: z.string().check(z.minLength(1)),
+  port: z.number().check(z.int(), z.minimum(1), z.maximum(65535)),
+}));
+export type DeploymentAppMachineBindingV1 = z.infer<typeof DeploymentAppMachineBindingV1Schema>;
+
 /** Deliberate enrichment choices. Older bindings omit these and remain off. */
 export const DeploymentTelemetryCapabilitiesV1Schema = lazyZodSchema(() => z.strictObject({
     metrics: z.optional(z.boolean()), appLlmCost: z.optional(z.boolean()), exceptions: z.optional(z.boolean()), events: z.optional(z.boolean()),

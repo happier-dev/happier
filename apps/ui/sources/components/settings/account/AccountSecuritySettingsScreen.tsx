@@ -34,6 +34,7 @@ import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHead
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { ACCOUNT_SECURITY_SETTINGS } from './accountSecuritySettings';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { parseToken } from '@/utils/auth/parseToken';
@@ -45,7 +46,7 @@ import type { AccountRecoveryRotationError } from './prepareAccountRecoveryKeyRo
 import { Icon } from '@/components/ui/icons/Icon';
 
 const rotationErrorMessages = {
-    action_outcome_unknown: 'session.startFailure.cause.action_outcome_unknown',
+    action_outcome_unknown: 'settingsAccount.rotateRecoveryKeyOutcomeUnknown',
     invalid_backup: 'settingsAccount.rotateRecoveryKeyBackupInvalid',
     stale_binding: 'settingsAccount.rotateRecoveryKeyBackupStale',
     credential_revision_conflict: 'settingsAccount.rotateRecoveryKeyCredentialsChanged',
@@ -187,6 +188,14 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
         if (!securityAccountId) return;
         setConnectRequest((previous) => ({ accountId: securityAccountId, serverId: targetServerId, count: (previous?.count ?? 0) + 1 }));
     }, [securityAccountId, targetServerId]);
+    const completePasswordEnrollment = useEventCallback((completedToken: string) => {
+        if (completedToken !== verificationToken) return;
+        setConnectRequest(null);
+        router.setParams({
+            verificationToken: undefined,
+            ...(connectIntent ? { intent: undefined } : {}),
+        });
+    });
 
     // The Demo holds no Account credentials: sign-in methods and recovery need the real Home.
     if (isDemoRuntimeInstalled()) {
@@ -256,6 +265,7 @@ export const AccountSecuritySettingsScreen = React.memo(function AccountSecurity
                     client={securityClient}
                     accountId={securityAccountId}
                     verificationToken={verificationToken}
+                    onEnrollmentCompleted={completePasswordEnrollment}
                     connectIntent={connectIntent && (!checkoutId || resolvedReceipt !== null)}
                     prefilledEmail={resolvedReceipt?.email ?? undefined}
                     connectRequest={connectRequest?.accountId === securityAccountId && connectRequest.serverId === targetServerId

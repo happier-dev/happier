@@ -29,6 +29,20 @@ describe('second opinion disclosure boundary', () => {
     ]) expect(DiscussionSecondOpinionPreviewInputV1Schema.safeParse(value).success).toBe(false);
   });
 
+  it('rejects a substitute quote on a Doc passage', () => {
+    const source = { kind: 'doc_passage', passage: {
+      ref: { kind: 'doc', serverId: 'home', artifactId: 'document' },
+      revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 15 }, quote: 'Original clause',
+    } };
+    const input = { intent: 'preview', title: 'Review the clause', question: '', source, reviewers: [],
+      retry: { creationLocalId: 'create', quoteLocalId: 'quote', questionLocalId: 'question' } };
+    expect(DiscussionSecondOpinionStartInputV1Schema.safeParse(input).success).toBe(true);
+    const parsed = DiscussionSecondOpinionStartInputV1Schema.safeParse({ ...input, selectedQuote: 'Substitute clause' });
+    expect(parsed.success ? [] : projectActionInputIssues(parsed.error)).toEqual([
+      expect.objectContaining({ path: ['selectedQuote'] }),
+    ]);
+  });
+
   it('tells an Agent what its ask is missing', () => {
     const input = { intent: 'preview', title: 'Refund time', question: 'Is this right?',
       retry: { creationLocalId: 'create', quoteLocalId: 'quote', questionLocalId: 'question' },

@@ -82,6 +82,7 @@ type TestkitRelationOwnerInput = Readonly<{
     collections: Pick<CorpusCollectionsV1, 'sourceInstances' | 'sessionLinks'>;
     contributions?: readonly unknown[];
     signal?: AbortSignal;
+    executeAction?: (id: string, input: unknown) => Promise<unknown>;
 }>;
 export function createTestkitSourceSessionRelations(input: TestkitRelationOwnerInput): ReturnType<typeof createTriageSourceSessionRelations>;
 export function createTestkitSourceSessionRelations(collections: TestkitRelationOwnerInput['collections'], snapshot?: unknown): ReturnType<typeof createTriageSourceSessionRelations>;
@@ -96,7 +97,8 @@ export function createTestkitSourceSessionRelations(
             readCurrent: async () => snapshot ?? { contributions: options.contributions ?? testkitReadOnlySourceSnapshot().contributions },
             dispose() {},
         }) },
-        actions: { executeAdmittedTargetedOperation: async () => { throw new Error('No source relation role was scripted'); } },
+        actions: { execute: options.executeAction,
+            executeAdmittedTargetedOperation: async () => { throw new Error('No source relation role was scripted'); } },
     } } as unknown as Parameters<typeof createTriageSourceSessionRelations>[0];
     return createTriageSourceSessionRelations(context, options.collections);
 }

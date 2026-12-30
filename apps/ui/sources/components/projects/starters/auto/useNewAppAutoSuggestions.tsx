@@ -28,7 +28,8 @@ import { useDeploymentSuggestionRunner } from '@/components/settings/deployments
 import { acknowledgeActionOperationSettlementPresented } from '@/sync/domains/actionOperations/acknowledgeActionOperationPresented';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getActiveServerId, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { useStorage } from '@/sync/domains/state/storageStore';
 import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
@@ -101,9 +102,20 @@ export function useNewAppAutoSuggestions(
     scope: ServerAccountScope;
     description: string;
     followUp: SuggestionFollowUp | undefined;
-    snapshot: Readonly<{ catalog: DeploySuggestionCatalogV1; connections: string }> | undefined;
+    snapshot: Readonly<{ catalog: DeploySuggestionCatalogV1; connections: string; connectionChange: number }> | undefined;
   }> | null>(null);
-  const connections = useStorage((state) => connectionsKey(state.profile.connectedAccountsV4), connectionKeys);
+  const connections = useStorage((state) => params.serverId && areServerProfileIdentifiersEquivalent(getActiveServerId(), params.serverId)
+    ? connectionsKey(state.profile.connectedAccountsV4) : '', connectionKeys);
+  const connectionChange = React.useRef(0);
+  const observesConnections = phase.kind !== 'describe';
+  React.useEffect(() => {
+    if (!params.serverId || !observesConnections) return;
+    return subscribeHomeAccountChange(event => {
+      if (event.connectedAccountProfileAffects && !areServerProfileIdentifiersEquivalent(getActiveServerId(), event.serverId)) {
+        connectionChange.current++;
+      }
+    }, { serverIds: [params.serverId] });
+  }, [params.serverId, observesConnections]);
   const runStop = React.useRef<LlmTaskRunStop | null>(null);
   const lastRecommendations = React.useRef<Extract<DeploySuggestionOutcome, { kind: 'recommendations' }> | null>(null);
 
@@ -164,9 +176,10 @@ export function useNewAppAutoSuggestions(
       ? round.current : null;
     const followUp = request === 'retry' ? previous?.followUp : request && {
       answers: request.answers ? { ...previous?.followUp?.answers, ...request.answers } : previous?.followUp?.answers,
-      note: request.note,
+      note: request.note ?? previous?.followUp?.note,
     };
     const snapshot = followUp ? previous?.snapshot : undefined;
+    const startingConnectionChange = connectionChange.current;
     if (!followUp) { round.current = null; lastRecommendations.current = null; }
     abort.current?.abort();
     const controller = new AbortController();
@@ -188,7 +201,8 @@ export function useNewAppAutoSuggestions(
         description,
         ...(projectContext ? { projectContext } : {}),
         // A connect since the snapshot changes catalog facts: the follow-up reads the catalog once more.
-        ...(snapshot?.connections === connections ? { catalog: snapshot.catalog } : {}),
+        ...(snapshot?.connections === connections && snapshot.connectionChange === startingConnectionChange
+          ? { catalog: snapshot.catalog } : {}),
         ...(followUp?.answers ? { answers: followUp.answers } : {}),
         ...(followUp?.note === undefined ? {} : { note: followUp.note }),
         choice: retryChoice ?? runnerChoice,
@@ -228,7 +242,7 @@ export function useNewAppAutoSuggestions(
       }
       round.current = {
         scope, description, followUp,
-        snapshot: 'catalog' in outcome ? { catalog: outcome.catalog, connections } : snapshot,
+        snapshot: 'catalog' in outcome ? { catalog: outcome.catalog, connections, connectionChange: startingConnectionChange } : snapshot,
       };
       if (outcome.kind === 'recommendations') { lastRecommendations.current = outcome; setChosenCardId(cardId(0)); }
       const settledRunId = (outcome.kind === 'failed' && outcome.stage === 'run' ? outcome.runId : undefined) ?? runId;

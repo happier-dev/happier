@@ -8,7 +8,7 @@ import { renderPublicTextHtml } from '../../../../../../ui/sources/components/ar
 const root = document.getElementById("public-share-viewer");
 if (root) {
     let storage: Storage | null = null;
-    try { storage = globalThis.localStorage; } catch { /* Blocked storage: each visit is a new guest. */ }
+    try { storage = globalThis.localStorage ?? null; } catch { /* Blocked storage: use a page-local guest secret. */ }
     const randomBytes = (length: number) => globalThis.crypto.getRandomValues(new Uint8Array(length));
     // Only the trusted shell's origin owner can admit native inline PDF. Missing
     // or malformed delivery metadata keeps active files download-only.
@@ -20,9 +20,18 @@ if (root) {
         review: {
             fetch: globalThis.fetch.bind(globalThis), origin: location.origin, storage, randomBytes,
             homeCommunitySourceId: root.getAttribute('data-home-community-source') ?? undefined,
+            buildCatalogServiceUrl: root.getAttribute('data-build-catalog-service') ?? undefined,
         },
     };
-    const guestSecret = (lookupId: string) => readPublicShareGuestSecret(storage, lookupId, randomBytes);
+    // A guest without working storage keeps its secret across retries of this link.
+    let fallbackGuest: { lookupId: string; secret: string } | undefined;
+    const guestSecret = (lookupId: string): string => {
+        if (fallbackGuest?.lookupId === lookupId) return fallbackGuest.secret;
+        fallbackGuest = undefined;
+        return readPublicShareGuestSecret(storage, lookupId, randomBytes, secret => {
+            fallbackGuest = { lookupId, secret };
+        });
+    };
     let consent = false;
     let text = "";
     let messages: readonly PublicSessionOpenedMessage[] = [];

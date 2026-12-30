@@ -41,12 +41,13 @@ import { resetVoiceQaStoreForTests, useVoiceQaStore } from './voiceQaStore';
 const { sync } = await import('@/sync/syncEngine');
 const { storage } = await import('@/sync/domains/state/storage');
 const { createVoiceQaController } = await import('./voiceQaController');
+const { createDefaultVoiceQaControllerDeps } = await import('./voiceQaRuntimeDeps');
 const restoreModuleLoader = await warmLocalVoiceEngineHarnessGraph();
 const { resolveSessionLiveConsumption } = await import('@/sync/runtime/sessionLiveConsumption');
 afterAll(() => restoreModuleLoader());
 const fixtureStorage = await getStorage();
 const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
-const { getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+const { acknowledgeVoiceSessionRuntimeReady, getVoiceSessionLifecycleController, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
 const { voiceSessionManager } = await import('@/voice/session/voiceSession');
 const { getVoiceConversationRuntimeSnapshot } = await import('@/voice/runtime/machine/voiceConversationRuntimeStore');
 const { readDaemonSpeechStreamQaRouteRequirement } = await import('@/voice/runtime/daemonInference/daemonSpeechStreamQaRouteRequirement');
@@ -110,6 +111,30 @@ describe('voiceQaController', () => {
     } as any);
   });
   registerLocalVoiceEngineHarnessHooks();
+
+  it('retries a refused realtime Home before sending context to the earlier conversation', async () => {
+    const first = qaAddress('reused-session');
+    const next = { ...first, serverId: 'other-qa-home' };
+    const settings = storage.getState().settings;
+    const startRealtime = vi.fn(async (address: SessionAddress | null) => {
+      if (address?.serverId === next.serverId) throw new Error('home_refused');
+    });
+    const sendContextualUpdate = vi.fn();
+    const controller = createVoiceQaController({
+      ...createDefaultVoiceQaControllerDeps(),
+      getSettings: () => ({ ...settings, voice: { ...settings.voice, providerId: 'happier.voice.elevenlabs/realtime-elevenlabs' } }),
+      startRealtime,
+      isRealtimeStarted: () => true,
+      getRealtimeSession: () => ({ sendTextMessage: vi.fn(), sendContextualUpdate }),
+    });
+
+    await controller.start({ sessionAddress: first });
+    for (const update of ['first', 'retry']) {
+      await expect(controller.sendContextUpdate({ sessionAddress: next, update })).rejects.toThrow('home_refused');
+    }
+    expect(sendContextualUpdate).not.toHaveBeenCalled();
+    expect(startRealtime.mock.calls.map(([address]) => address)).toEqual([first, next, next]);
+  });
   beforeEach(async () => { await loadLocalVoiceEngineWithCompatState(); });
 
   it.each(['start', 'send prompt', 'send context', 'stop'] as const)(
@@ -218,7 +243,6 @@ describe('voiceQaController', () => {
     if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
       throw new Error('Expected the canonical pending local id');
     }
-    expect(starts[0]?.userTranscript).toEqual({ mode: 'suppress', localId: body.localId });
     expect(starts[1]?.userTranscript).toEqual({ mode: 'suppress' });
     const followUp = starts[1]?.displayMessage ?? starts[1]?.message;
     if (!followUp) throw new Error('Expected actual tool-result custody');
@@ -240,6 +264,7 @@ describe('voiceQaController', () => {
       && entry.text.includes('answerUserActionRequest') && entry.text.includes('no_permission_request'))).toBe(true);
     await controller.stop();
     expect(localVoiceAgentRpc.readRetainedRun()).toBeNull();
+    expect(starts[0]?.userTranscript).toEqual({ mode: 'suppress', localId: body.localId, personInput: true });
   });
 
   const exerciseDaemonQaFailure = async (typedRefusal: boolean) => {
@@ -764,65 +789,56 @@ describe('voiceQaController', () => {
 
 
 
-  it('tracks the rebound target session after a global local QA turn changes the binding', async () => {
-    let currentBinding = {
-      adapterId: 'local_conversation',
-      controlSessionId: '__voice_agent__',
-      conversationSessionId: 'voice-home-hidden',
-      conversationSessionAddress: qaAddress('voice-home-hidden'),
-      transcriptMode: 'native_session' as const,
-      targetSessionAddress: null as SessionAddress | null,
-      updatedAt: 1,
-    };
-    const ensureLocalBinding = vi.fn(async () => currentBinding);
-    const sendLocalTurn = vi.fn(async () => {
-      currentBinding = {
-        ...currentBinding,
-        conversationSessionId: 'voice-hidden-s1',
-        conversationSessionAddress: qaAddress('voice-hidden-s1'),
-        targetSessionAddress: qaAddress('s1'),
-        updatedAt: 2,
-      };
-      return { assistantText: 'Teleported.', actions: [] };
-    });
-    selectLocalVoiceAgentFixture();
-    const controller = createVoiceQaController({
-      getSettings: () => storage.getState().settings,
-      getVoiceTargetState: () => ({ primaryActionSessionAddress: null, lastFocusedSessionAddress: null }),
-      ensureLocalBinding,
-      getLocalBinding: () => currentBinding,
-      ensureLocalRunningAndMaybeWelcome: vi.fn(async () => null),
-      ensureSessionVisibleForMessageRoute: vi.fn(async () => {}),
-      refreshSessionMessages: vi.fn(async () => {}),
-      pendingPort: createAcceptedPendingPort(),
-      sendLocalTurn,
-      stopLocal: vi.fn(async () => {}),
-      appendLocalContextUpdate: vi.fn(),
-      startRealtime: vi.fn(async () => {}),
-      isRealtimeStarted: () => false,
-      stopRealtime: vi.fn(async () => {}),
-      getRealtimeSession: () => null,
-      getRealtimeBinding: () => null,
-      sendRealtimeTextTurn: vi.fn(async () => {}),
-      waitForInterruptedLocalAssistantTurn: vi.fn(async () => null),
-      qaStore: useVoiceQaStore,
+  it('tracks a working target selected during a global local QA turn and keeps its native carrier', async () => {
+    const controller = prepareLocalQaSession();
+    const firstTarget = qaAddress('s1');
+    const nextTarget = qaAddress('s2');
+    storage.getState().applySessions([createSessionFixture({ id: nextTarget.sessionId, serverId: nextTarget.serverId })]);
+    useVoiceTargetStore.getState().setPrimaryActionSessionAddress(firstTarget);
+    await controller.start();
+
+    const dispatch = sessionRpcWithServerScope.getMockImplementation();
+    if (!dispatch) throw new Error('Expected the genuine daemon transport responder');
+    const streamStarted = createDeferred<ReturnType<typeof ExecutionRunTurnStreamStartV2RequestSchema.parse>>();
+    const releaseStream = createDeferred<void>();
+    sessionRpcWithServerScope.mockImplementation(async request => {
+      if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_START_V2) {
+        streamStarted.resolve(ExecutionRunTurnStreamStartV2RequestSchema.parse(request.payload));
+        await releaseStream.promise;
+      }
+      return await dispatch(request);
     });
 
-    await controller.sendPrompt({ prompt: 'Teleport into the active coding session.' });
+    try {
+      expect(useVoiceQaStore.getState()).toMatchObject({
+        targetSessionAddress: firstTarget, runtimeSessionId: 'voice-hidden-s1',
+      });
+      const prompt = 'Keep working while I switch sessions.';
+      const sending = controller.sendPrompt({ prompt });
+      const input = await Promise.race([
+        streamStarted.promise,
+        sending.then(() => { throw new Error('QA turn settled before starting its daemon stream'); }),
+      ]);
 
-    expect(useVoiceQaStore.getState().targetSessionAddress).toEqual(qaAddress('s1'));
-    expect(useVoiceQaStore.getState().runtimeSessionId).toBe('voice-hidden-s1');
-    expect(sendLocalTurn).toHaveBeenCalledWith(
-      'voice-home-hidden',
-      'Teleport into the active coding session.',
-      expect.objectContaining({
-        userTranscript: { mode: 'suppress', localId: expect.any(String) },
-        onUserTranscriptAccepted: expect.any(Function),
-      }),
-    );
+      const { setPrimaryActionSessionId } = await import('@/voice/tools/actionImpl/sessionTargets');
+      expect(await setPrimaryActionSessionId(nextTarget)).toMatchObject({ ok: true, address: nextTarget });
+      releaseStream.resolve();
+      await sending;
+
+      expect(useVoiceQaStore.getState()).toMatchObject({
+        targetSessionAddress: nextTarget, runtimeSessionId: 'voice-hidden-s1',
+      });
+      const pending = readLocalVoiceHttpRequests().filter(request => request.method === 'POST'
+        && request.path === '/v2/sessions/voice-hidden-s1/pending');
+      expect(input.userTranscript).toEqual({ mode: 'suppress', localId: expect.any(String), personInput: true });
+      expect(pending).toEqual([expect.objectContaining({
+        body: expect.objectContaining({ localId: input.userTranscript?.localId }),
+      })]);
+    } finally {
+      releaseStream.resolve();
+      await controller.stop();
+    }
   });
-
-
 
   it('recovers an actual hidden Home reply after a public higher-priority context update interrupts QA', async () => {
     const controller = prepareLocalQaSession();
@@ -1088,8 +1104,8 @@ describe('voiceQaController', () => {
           attachVoiceAgentActionEffectId({
             t: 'sendSessionMessage',
             args: {
-              sessionId: 's1',
               message: 'Ask me which color I prefer using a structured question with Red and Blue options.',
+              sessionTitle: null,
             },
           }, 'qa-send-message-effect'),
         ],
@@ -1212,6 +1228,7 @@ describe('voiceQaController', () => {
       lifecycle = createVoiceSessionLifecycleController();
       lifecycle.setConfiguredProviderId('local_conversation');
       setVoiceSessionLifecycleController(lifecycle);
+      acknowledgeVoiceSessionRuntimeReady(true);
       vi.stubEnv('EXPO_PUBLIC_DEBUG', '1');
     });
     afterEach(async () => {
@@ -1240,6 +1257,25 @@ describe('voiceQaController', () => {
       await controller.stop();
       expect(voiceSessionManager.getSnapshot().status).toBe('disconnected');
       expect(readDaemonSpeechStreamQaRouteRequirement('s1')).toBeNull();
+    });
+
+    it('releases the route on a production stop and starts a fresh media attempt', async () => {
+      const { setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
+      const unsubscribe = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle.getSnapshot()));
+      const controller = createVoiceQaController();
+      const params = { sessionAddress: qaAddress('s1'), mode: 'media' as const, transportRouteRequirement: 'server_relay' as const };
+      try {
+        await controller.start(params);
+        await voiceSessionManager.stop('s1');
+        expect(readDaemonSpeechStreamQaRouteRequirement('s1')).toBeNull();
+        expect(useVoiceQaStore.getState().status).toBe('idle');
+        await controller.start(params);
+        expect(voiceSessionManager.getSnapshot().status).toBe('connected');
+        expect(nativeMicRequestPermissionsAsync).toHaveBeenCalledTimes(2);
+      } finally {
+        await controller.stop();
+        unsubscribe();
+      }
     });
 
     it('coalesces repeated media Start attempts without toggling the production lifecycle or leaking a forced route', async () => {

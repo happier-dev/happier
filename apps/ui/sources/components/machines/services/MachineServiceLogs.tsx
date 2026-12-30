@@ -416,7 +416,7 @@ function NativeLogScroller(
     previousOffset.current = contentOffset.y;
     if (contentOffset.y + layoutMeasurement.height >= contentSize.height - tolerance) {
       setAtLatest?.(true);
-    } else if (previous !== null && contentOffset.y < previous) {
+    } else if (previous === null || contentOffset.y < previous) {
       // A late scroll report at the same offset after rows grow does not release the tail.
       followingRef.current = false;
       setAtLatest?.(false);

@@ -7,6 +7,7 @@ import {
     RICH_MARKDOWN_HTML_ROUND_TRIP_MAX_BYTES,
     RICH_MARKDOWN_MAX_BYTES,
 } from '../core/eligibility/markdownRichEligibility';
+import type { Editor } from '@tiptap/core';
 import type { MarkdownEditorSurfaceRef } from '../MarkdownEditor';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -169,6 +170,31 @@ describe('real rich Markdown editor', () => {
         expect(errors).toEqual([]);
         expect(document.querySelector('.ProseMirror')?.textContent).toBe(value);
         expect(ref.current?.getValue()).toBe(value);
+    });
+
+    it('keeps the active link anchor attached when its enclosing pane scrolls', async () => {
+        const ref = React.createRef<MarkdownEditorSurfaceRef>();
+        const anchorChanged = vi.fn();
+        await renderEditor(<div data-scroll-pane><TiptapEditorSurface ref={ref} resetKey="link"
+            value="[Field notes](https://example.test/guide)" onChange={() => {}} /></div>);
+        const pane = document.querySelector<HTMLElement>('[data-scroll-pane]')!;
+        const prose = pane.querySelector<HTMLElement & { editor?: Editor }>('.ProseMirror');
+        const editor = prose?.editor;
+        expect(editor).toBeDefined();
+        const coordinates = vi.spyOn(editor!.view, 'coordsAtPos').mockReturnValue({ left: 20, right: 20, top: 100, bottom: 120 });
+        const stop = ref.current!.subscribeLinkBubble!(anchorChanged);
+        try {
+            await React.act(async () => { editor!.commands.setTextSelection(3); });
+            expect(anchorChanged).toHaveBeenLastCalledWith(expect.objectContaining({ caretRect: { left: 20, top: 100, height: 20 } }));
+            coordinates.mockReturnValue({ left: 20, right: 20, top: 60, bottom: 80 });
+            const other = document.body.appendChild(document.createElement('div'));
+            other.dispatchEvent(new Event('scroll'));
+            expect(anchorChanged).toHaveBeenLastCalledWith(expect.objectContaining({ caretRect: { left: 20, top: 100, height: 20 } }));
+            pane.dispatchEvent(new Event('scroll'));
+            expect(anchorChanged).toHaveBeenLastCalledWith(expect.objectContaining({ caretRect: { left: 20, top: 60, height: 20 } }));
+        } finally {
+            stop();
+        }
     });
 
     it('finds rich text across formatting and blocks without editing the document', async () => {

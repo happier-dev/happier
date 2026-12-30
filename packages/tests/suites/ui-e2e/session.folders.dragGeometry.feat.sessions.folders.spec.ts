@@ -2,24 +2,20 @@ import { test, expect } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
+import { upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { repoRootDir } from '../../src/testkit/paths';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
-import { gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
-import { seedDismissedPendingSetupIntent } from '../../src/testkit/uiE2e/pendingSetupIntent';
-import { setUiFeatureToggle } from '../../src/testkit/uiE2e/setUiFeatureToggle';
-import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
-import { createTestAuthMtls } from '../../src/testkit/auth';
-import { registerMachineIdentity } from '../../src/testkit/machineIdentity';
-import { startForwardedHeaderProxy } from '../../src/testkit/uiE2e/forwardedHeaderProxy';
+import { normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
+import { registerPlainMachine } from '../../src/testkit/machineIdentity';
+import { createPlainAccountToken, openAppWithPlainAccount, PLAIN_ACCOUNT_SERVER_ENV } from '../../src/testkit/uiE2e/plainAccountBrowser';
+import { secretBearingBrowserCapturePolicy } from '../../src/testkit/uiE2e/secretBearingBrowserCapture';
 import {
   createPlainSession,
   dragSessionWithGeometryProbe,
   dragSessionWithLongTaskProbe,
-  expectFolderAssignment,
   expectOrderMapContainsBefore,
-  folderOrderKey,
   resolveCanonicalServerIdForUi,
   sessionOrderKey,
   setSessionFolderDragSettings,
@@ -34,13 +30,15 @@ import {
  * owns committed drop outcomes. Owner-level component tests cover frozen-list
  * projection. This spec retains only contracts that require a live browser:
  *
- *  - the single viewport-level drop overlay renders its blue line/outline at
- *    the pointer's target row after the real list has scrolled;
+ *  - the single viewport-level drop overlay renders its blue line at the
+ *    pointer's target row after the real list has scrolled during the drag;
  *  - a coarse, intentionally forgiving long-task probe catches a catastrophic
  *    main-thread regression without flaking on slow CI.
  */
 
 import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+
+test.use(secretBearingBrowserCapturePolicy);
 
 let rowServerId: string;
 const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessionId);
@@ -48,11 +46,6 @@ const rowTestId = (sessionId: string) => sessionListRowTestId(rowServerId, sessi
 const run = createRunDirs({ runLabel: 'ui-e2e-session-folders-drag-geometry' });
 
 const SEEDED_MACHINE_ID = 'seeded-session-drag-geometry-machine';
-const IDENTITY_HEADERS = {
-  email: `session-drag-geometry-${run.runId}@example.com`,
-  issuer: 'happier-ui-e2e-session-drag-geometry',
-  fingerprint: `session-drag-geometry-${run.runId}`,
-} as const;
 
 const FOLDER_TOP_ID = 'geo_top';
 const FOLDER_BOTTOM_ID = 'geo_bottom';
@@ -107,17 +100,13 @@ function centreY(rect: CapturedRect): number {
 }
 
 test.describe('ui e2e: session list drag geometry', () => {
-  test.describe.configure({ mode: 'serial' });
-
   const suiteDir = run.testDir('session-drag-geometry-suite');
   const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
   let uiBaseUrl: string | null = null;
-  let proxyStop: (() => Promise<void>) | null = null;
   let token: string | null = null;
-  let uiServerUrl: string | null = null;
 
   test.beforeAll(async () => {
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs({
@@ -130,63 +119,25 @@ test.describe('ui e2e: session list drag geometry', () => {
     server = await startServerLight({
       testDir: suiteDir,
       dbProvider: 'sqlite',
-      extraEnv: {
-        HAPPIER_BUILD_FEATURES_DENY: 'sharing.contentKeys',
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '0',
-        HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED: '1',
-
-        HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
-        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
-
-        HAPPIER_FEATURE_AUTH_MTLS__ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__MODE: 'forwarded',
-        HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: '1',
-        HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE: 'san_email',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_EMAIL_DOMAINS: 'example.com',
-        HAPPIER_FEATURE_AUTH_MTLS__ALLOWED_ISSUERS: IDENTITY_HEADERS.issuer,
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_EMAIL_HEADER: 'x-happier-client-cert-email',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_ISSUER_HEADER: 'x-happier-client-cert-issuer',
-        HAPPIER_FEATURE_AUTH_MTLS__FORWARDED_FINGERPRINT_HEADER: 'x-happier-client-cert-sha256',
-
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_ENABLED: '1',
-        HAPPIER_FEATURE_AUTH_UI__AUTO_REDIRECT_PROVIDER_ID: 'mtls',
-      },
+      extraEnv: { ...PLAIN_ACCOUNT_SERVER_ENV, HAPPIER_FEATURE_SESSIONS_FOLDERS__ENABLED: '1' },
     });
 
-    const proxy = await startForwardedHeaderProxy({
-      targetBaseUrl: server.baseUrl,
-      identityHeaders: {
-        'x-happier-client-cert-email': IDENTITY_HEADERS.email,
-        'x-happier-client-cert-issuer': IDENTITY_HEADERS.issuer,
-        'x-happier-client-cert-sha256': IDENTITY_HEADERS.fingerprint,
-      },
-    });
-    proxyStop = proxy.stop;
-    uiServerUrl = proxy.baseUrl;
-
-    const auth = await createTestAuthMtls(server.baseUrl, {
-      email: IDENTITY_HEADERS.email,
-      issuer: IDENTITY_HEADERS.issuer,
-      fingerprint: IDENTITY_HEADERS.fingerprint,
-    });
-    token = auth.token;
-    await registerMachineIdentity({
+    token = await createPlainAccountToken(server.baseUrl);
+    await upsertPlainAccountSettingsV2({
       baseUrl: server.baseUrl,
       token,
-      machineId: SEEDED_MACHINE_ID,
-      metadata: 'session-drag-geometry-machine',
+      settings: { experiments: true, featureToggles: { 'sessions.folders': true } },
     });
+    await registerPlainMachine({ baseUrl: server.baseUrl, token, machineId: SEEDED_MACHINE_ID });
 
-    rowServerId = await resolveCanonicalServerIdForUi(proxy.baseUrl);
+    rowServerId = await resolveCanonicalServerIdForUi(server.baseUrl);
 
     ui = await startUiWeb({
       testDir: suiteDir,
       env: {
         ...process.env,
         EXPO_PUBLIC_DEBUG: '1',
-        EXPO_PUBLIC_HAPPY_SERVER_URL: proxy.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
         EXPO_PUBLIC_HAPPY_STORAGE_SCOPE: STORAGE_SCOPE,
         HAPPIER_E2E_UI_WEB_MODE: 'export',
       },
@@ -198,16 +149,15 @@ test.describe('ui e2e: session list drag geometry', () => {
   test.afterAll(async () => {
     test.setTimeout(120_000);
     await ui?.stop().catch(() => {});
-    await proxyStop?.().catch(() => {});
     await server?.stop().catch(() => {});
   });
 
   test('drop indicator tracks the pointer after the virtualized list scrolls', async ({ page }) => {
     test.setTimeout(900_000);
-    if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
+    if (!server || !uiBaseUrl || !token) throw new Error('missing server/ui fixtures');
 
     const rootPath = repoRootDir();
-    const serverId = await resolveCanonicalServerIdForUi(uiServerUrl);
+    const serverId = rowServerId;
     const workspace = {
       t: 'workspaceScope' as const,
       serverId,
@@ -215,17 +165,20 @@ test.describe('ui e2e: session list drag geometry', () => {
       rootPath,
     };
 
-    // The geometry regression requires a real scrollable, virtualized list.
+    // The geometry regression requires a real scrollable, virtualized list. The newest Session stands
+    // first, so the dragged one starts at the top and the first one created stands at the far end.
+    const fillerSessionIds: string[] = [];
     for (let index = 0; index < FILLER_SESSION_COUNT; index += 1) {
-      await createPlainSession({
+      fillerSessionIds.push(await createPlainSession({
         baseUrl: server.baseUrl,
         token,
         title: `geo filler ${String(index).padStart(2, '0')} ${run.runId}`,
         rootPath,
         machineId: SEEDED_MACHINE_ID,
         tagPrefix: 'session-drag-geometry',
-      });
+      }));
     }
+    const farSessionId = fillerSessionIds[0]!;
     const dragSessionId = await createPlainSession({
       baseUrl: server.baseUrl,
       token,
@@ -236,16 +189,7 @@ test.describe('ui e2e: session list drag geometry', () => {
     });
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-    await waitForInitialAppUi({ page, timeoutMs: 180_000 });
-
-    await setUiFeatureToggle({
-      page,
-      baseUrl: uiBaseUrl,
-      featureId: 'sessions.folders',
-      enabled: true,
-    });
+    await openAppWithPlainAccount(page, { uiBaseUrl, serverBaseUrl: server.baseUrl, serverId: rowServerId, storageScope: STORAGE_SCOPE, token });
 
     await setSessionFolderDragSettings({
       page,
@@ -258,60 +202,51 @@ test.describe('ui e2e: session list drag geometry', () => {
 
     await expect(page.getByTestId(rowTestId(dragSessionId))).toHaveCount(1, { timeout: 120_000 });
     await expect(page.getByTestId(`session-folder-header-${FOLDER_BOTTOM_ID}`)).toHaveCount(1, { timeout: 120_000 });
-    await expect(page.getByTestId('session-list-drop-overlay')).toHaveCount(1, { timeout: 60_000 });
 
     // Scroll the list during a held drag. Before the content-coordinate fix,
     // stale window bounds put the indicator several rows off the pointer.
-    const scrolledProbe = await dragSessionWithGeometryProbe(page, { serverId: rowServerId,
+    const probe = await dragSessionWithGeometryProbe(page, { serverId: rowServerId,
       sessionId: dragSessionId,
-      targetTestId: `session-folder-header-${FOLDER_BOTTOM_ID}`,
+      targetTestId: rowTestId(farSessionId),
       targetEdge: 'top',
-      preScroll: 'target-into-view',
+      scrollDuringDrag: 'to-bottom',
     });
-    expect(scrolledProbe.ok).toBe(true);
-    expect(scrolledProbe.scrollTopBefore).not.toBeNull();
-    expect(scrolledProbe.scrollTopAfter).not.toBeNull();
     expect(
-      scrolledProbe.scrollTopAfter ?? 0,
+      probe.scrollTopAtDrop,
       'the geometry assertion must exercise a real list scroll',
-    ).toBeGreaterThan(scrolledProbe.scrollTopBefore ?? 0);
-
-    const scrolledIndicator = scrolledProbe.overlayLine ?? scrolledProbe.overlayOutline;
-    expect(
-      scrolledIndicator,
-      'a drop indicator must be visible while dragging after a scroll',
-    ).not.toBeNull();
-    if (scrolledIndicator && scrolledProbe.pointer && scrolledProbe.targetRect) {
-      const indicatorY = centreY(scrolledIndicator);
-      expect(
-        Math.abs(indicatorY - scrolledProbe.pointer.y),
-        'drop indicator must stay near the pointer after scrolling (wrong-blue-line regression)',
-      ).toBeLessThan(96);
-      expect(indicatorY).toBeGreaterThan(scrolledProbe.targetRect.top - 96);
-      expect(indicatorY).toBeLessThan(scrolledProbe.targetRect.bottom + 96);
+    ).toBeGreaterThan(probe.scrollTopBefore);
+    if (!probe.overlayLine || !probe.targetRect) {
+      throw new Error(`no drop line at the far row while dragging after a scroll: ${JSON.stringify(probe)}`);
     }
+    // The line belongs at the top edge of the row under the pointer; one row (30 px) off is already the wrong place.
+    expect(
+      Math.abs(centreY(probe.overlayLine) - probe.targetRect.top),
+      'drop line must stand at the target row after scrolling (wrong-blue-line regression)',
+    ).toBeLessThan(12);
 
-    await expectFolderAssignment({
-      baseUrl: server.baseUrl,
-      token,
-      sessionId: dragSessionId,
-      folderId: null,
-    });
     await expectOrderMapContainsBefore({
       baseUrl: server.baseUrl,
       token,
       serverId,
       firstKey: sessionOrderKey(serverId, dragSessionId),
-      secondKey: folderOrderKey(FOLDER_BOTTOM_ID),
+      secondKey: sessionOrderKey(serverId, farSessionId),
+    });
+    // The newest Session already stood before the far row: only its neighbour proves that it moved there.
+    await expectOrderMapContainsBefore({
+      baseUrl: server.baseUrl,
+      token,
+      serverId,
+      firstKey: sessionOrderKey(serverId, fillerSessionIds[1]!),
+      secondKey: sessionOrderKey(serverId, dragSessionId),
     });
   });
 
   test('perf probe: a session drag does not catastrophically block the main thread', async ({ page }) => {
     test.setTimeout(900_000);
-    if (!server || !uiBaseUrl || !token || !uiServerUrl) throw new Error('missing server/ui fixtures');
+    if (!server || !uiBaseUrl || !token) throw new Error('missing server/ui fixtures');
 
     const rootPath = repoRootDir();
-    const serverId = await resolveCanonicalServerIdForUi(uiServerUrl);
+    const serverId = rowServerId;
     const workspace = {
       t: 'workspaceScope' as const,
       serverId,
@@ -329,10 +264,7 @@ test.describe('ui e2e: session list drag geometry', () => {
     });
 
     await page.setViewportSize({ width: 1440, height: 900 });
-    await seedDismissedPendingSetupIntent(page, STORAGE_SCOPE);
-    await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/?happier_hmr=0`, 300_000);
-    await waitForInitialAppUi({ page, timeoutMs: 180_000 });
-    await setUiFeatureToggle({ page, baseUrl: uiBaseUrl, featureId: 'sessions.folders', enabled: true });
+    await openAppWithPlainAccount(page, { uiBaseUrl, serverBaseUrl: server.baseUrl, serverId: rowServerId, storageScope: STORAGE_SCOPE, token });
     await setSessionFolderDragSettings({
       page,
       baseUrl: uiBaseUrl,
@@ -343,20 +275,20 @@ test.describe('ui e2e: session list drag geometry', () => {
     });
 
     await expect(page.getByTestId(rowTestId(perfSessionId))).toHaveCount(1, { timeout: 120_000 });
+    // The list keeps its rows still during a drag, so the target must be there before it starts.
+    await expect(page.getByTestId(`session-folder-header-${FOLDER_TOP_ID}`)).toHaveCount(1, { timeout: 120_000 });
 
-    const { drag, longTasks } = await dragSessionWithLongTaskProbe(page, { serverId: rowServerId,
+    const { longTasks } = await dragSessionWithLongTaskProbe(page, { serverId: rowServerId,
       sessionId: perfSessionId,
       targetTestId: `session-folder-header-${FOLDER_TOP_ID}`,
-      targetEdge: 'top',
+      targetEdge: 'middle',
     });
-    expect(drag.ok).toBe(true);
 
     // Intentionally forgiving thresholds. The pre-fix drag measured ~1742 ms
     // of main-thread blocking across 14 long tasks (plan section 1.2); the
     // post-fix drag should be a small fraction of that. These bounds only
     // catch a *catastrophic* regression and stay generous so the probe never
     // flakes on slow/shared CI runners. Precise FPS work is for manual QA.
-    // eslint-disable-next-line no-console
     expect(
       longTasks.totalMs,
       'total main-thread blocking during a drag must not regress to the pre-fix ~1742ms baseline',

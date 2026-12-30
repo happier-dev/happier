@@ -70,18 +70,40 @@ describe('renderDoctorRepairReport invocation context', () => {
       latestVersion: '0.12.4',
     }] : [];
 
-    const output = renderDoctorRepairReport(makeReport({ findings }), {
-      invocationContext: { activeServerId: 'staging-relay', happierHomeDir: '/home/me/.happier-isolated' },
+    const output = renderDoctorRepairReport(makeReport({
+      findings,
+      hasAnyServerProfile: true,
+      authProfiles: [{
+        serverId: 'staging-relay', serverName: 'Staging', serverUrl: 'https://staging.example.test',
+        credentialState: 'missing', machineRegistered: false, isActive: true,
+      }],
+    }), {
+      invocationContext: { happierHomeDir: '/home/me/.happier-isolated' },
     }).join('\n');
 
     expect(output).toContain('staging-relay');
     expect(output).toContain('~/.happier-isolated');
   });
 
+  it('shows the installation folder without presenting the runtime fallback as a saved Relay profile', () => {
+    const report = makeReport({
+      authProfiles: [{
+        serverId: 'cloud', serverName: 'cloud', serverUrl: 'https://api.happier.dev',
+        credentialState: 'missing', machineRegistered: false, isActive: true, isRuntimeOnly: true,
+      }],
+    });
+    const output = renderDoctorRepairReport(report, {
+      invocationContext: { happierHomeDir: '/home/me/.happier-alpha' },
+    }).join('\n');
+
+    expect(output).toContain('Happier Home:');
+    expect(output).not.toContain('Relay profile:');
+  });
+
   it('compacts the Windows home without abbreviating a sibling directory', () => {
     vi.stubEnv('HOME', 'C:\\Users\\me');
     vi.stubEnv('USERPROFILE', 'C:\\Users\\me');
-    const invocationContext = { activeServerId: 'cloud', happierHomeDir: 'C:/Users/me\\.happier-isolated' };
+    const invocationContext = { happierHomeDir: 'C:/Users/me\\.happier-isolated' };
     const sibling = 'C:\\Users\\me-other\\.happier-isolated';
 
     expect(compactHomePath(invocationContext.happierHomeDir)).toBe('~/.happier-isolated');
@@ -102,6 +124,15 @@ describe('renderDoctorRepairReport — clean state', () => {
     expect(out).toContain('matches this CLI');
     // 'Currently running' is gone — its content lives inside Background services.
     expect(out).not.toContain('Currently running');
+  });
+
+  it('does not call the installation good when the Home did not confirm the sign-in', () => {
+    const profile = { serverId: 'home', serverName: 'Attic', serverUrl: 'http://10.0.0.5:3005', machineRegistered: true, isActive: true };
+    const report = (credentialState: 'valid' | 'unknown') => renderDoctorRepairReport(makeReport({
+      hasAnyServerProfile: true, authProfiles: [{ ...profile, credentialState }] })).join('\n');
+    expect(report('valid')).toContain('Your Happier installation looks good');
+    expect(report('unknown')).not.toContain('Your Happier installation looks good');
+    expect(report('unknown')).toContain('http://10.0.0.5:3005');
   });
 
   it('omits the local-relay line when no relay is installed', () => {

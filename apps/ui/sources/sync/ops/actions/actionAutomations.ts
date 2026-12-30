@@ -1,5 +1,5 @@
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, bindWorkflowActionAutomationChecksV1, createActionAutomationHttpPortV1,
-  readActionAutomationIndexUpdateV1, type MatchingActionAutomationPortV1, type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
+  readActionAutomationIndexUpdateV1, readOwnActionTriggerReferencesV1, type MatchingActionAutomationPortV1, type WorkflowActionAutomationChecksV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import { ActionAutomationIndexV1Schema, type OpenedActionTriggerV1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAutomationJsonOrThrow } from '@/sync/api/automations/apiAutomationHttp';
@@ -122,8 +122,7 @@ export async function readOwnSessionStartRulesInContext(account: LazyActionAccou
   const response = await account.request(AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { method: 'GET', ...(signal ? { signal } : {}) },
     { includeAuth: true, retry: 'none' });
   const index = ActionAutomationIndexV1Schema.parse(await readAutomationJsonOrThrow(response));
-  const own = index.rows.flatMap(row => 'phase' in row && row.ownerAccountId === account.accountId
-    && row.actionIds.includes(SESSION_SPAWN_NEW_ACTION_ID_V1) ? [row] : []);
+  const own = readOwnActionTriggerReferencesV1(account.accountId, SESSION_SPAWN_NEW_ACTION_ID_V1, index.rows);
   return own.length === 0 ? [] : await createUiWorkflowAction({ account }).openOwnActionTriggers(own);
 }
 

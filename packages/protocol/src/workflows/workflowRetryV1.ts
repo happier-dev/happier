@@ -22,4 +22,4 @@ export function workflowRetryNeedsConsentV1(retry: WorkflowRetryV1 | undefined, 
 
 /** Action admission metadata is consumed before storing the executable Workflow contract. */
 export type WorkflowActionAdmissionContractV1 = NonNullable<WorkflowMaterializedLeafV1['actionContract']>
-  & Readonly<{ retrySafe?: boolean }>;
+  & Readonly<{ retrySafe?: boolean; connectionInputPaths?: readonly string[] }>;

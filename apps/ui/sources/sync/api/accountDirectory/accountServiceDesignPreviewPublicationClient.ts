@@ -10,6 +10,7 @@ import {
 import {
     CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1,
     CloudDesignPreviewPublicationCreateV1Schema,
+    CloudDesignPreviewPublicationsV1Schema,
     CloudDesignPreviewPublicationUpdateV1Schema,
     CloudDesignPreviewPublicationV1Schema,
     PublicShareReviewCommentResultV1Schema,
@@ -42,13 +43,14 @@ function sharePath({ artifactId, shareId }: PublicationTarget): string {
     return `${publicationPath(artifactId)}/${encodeURIComponent(shareId)}`;
 }
 
-function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, commentId }: PublicationTarget & Readonly<{
-    beforeSeq?: number; limit?: number; messageSeq?: number; commentId?: string;
+function reviewPath({ artifactId, shareId, beforeSeq, limit, messageSeq, localId, commentId }: PublicationTarget & Readonly<{
+    beforeSeq?: number; limit?: number; messageSeq?: number; localId?: string; commentId?: string;
 }>): string {
     const query = new URLSearchParams({ shareId });
     if (beforeSeq !== undefined) query.set('beforeSeq', String(beforeSeq));
     if (limit !== undefined) query.set('limit', String(limit));
     if (messageSeq !== undefined) query.set('messageSeq', String(messageSeq));
+    if (localId !== undefined) query.set('localId', localId);
     const comment = commentId === undefined ? '' : `/${encodeURIComponent(commentId)}`;
     return `${publicationPath(artifactId)}/review-comments${comment}?${query}`;
 }
@@ -109,6 +111,15 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
         return parsed.data;
     }
 
+    async function readPublication<T>(artifactId: string, query: URLSearchParams, schema: z.ZodMiniType<T>, signal?: AbortSignal) {
+        try {
+            return await request(publicationPath(artifactId) + (query.size ? `?${query}` : ''), 'GET', schema, undefined, signal);
+        } catch (error) {
+            if (typeof error === 'object' && error && Reflect.get(error, 'status') === 404) return null;
+            throw error;
+        }
+    }
+
     async function readAccount(signal?: AbortSignal) {
         if (!await custody.read()) throw cloudFailure('cloud_link_sign_in_required');
         return await request(ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, 'GET', AccountDirectoryMeResponseV1Schema, undefined, signal);
@@ -143,23 +154,16 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
             return request(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, 'POST', CloudDesignPreviewPublicationV1Schema,
                 CloudDesignPreviewPublicationCreateV1Schema.parse(input), signal);
         },
-        async read(artifactId: string, signal?: AbortSignal,
-            options?: Readonly<{ includeBody: true } | { previewBodyVersion: number } | { additionalArtifactIds: readonly string[] }>) {
+        read(artifactId: string, signal?: AbortSignal, options?: Readonly<{ includeBody: true } | { previewBodyVersion: number }>) {
             const query = new URLSearchParams();
-            if (options && 'additionalArtifactIds' in options) {
-                for (const id of options.additionalArtifactIds) query.append('additionalArtifactId', ArtifactCreateIdV1Schema.parse(id));
-            } else if (options && 'previewBodyVersion' in options) {
-                query.set('previewBodyVersion', String(options.previewBodyVersion));
-            } else if (options) {
-                query.set('includeBody', 'true');
-            }
-            try {
-                return await request(publicationPath(artifactId) + (query.size ? `?${query}` : ''),
-                    'GET', CloudDesignPreviewPublicationV1Schema, undefined, signal);
-            } catch (error) {
-                if (typeof error === 'object' && error && Reflect.get(error, 'status') === 404) return null;
-                throw error;
-            }
+            if (options && 'previewBodyVersion' in options) query.set('previewBodyVersion', String(options.previewBodyVersion));
+            else if (options) query.set('includeBody', 'true');
+            return readPublication(artifactId, query, CloudDesignPreviewPublicationV1Schema, signal);
+        },
+        async readBatch(artifactId: string, additionalArtifactIds: readonly string[], signal?: AbortSignal) {
+            const query = new URLSearchParams();
+            for (const id of additionalArtifactIds) query.append('additionalArtifactId', ArtifactCreateIdV1Schema.parse(id));
+            return (await readPublication(artifactId, query, CloudDesignPreviewPublicationsV1Schema, signal))?.publications ?? [];
         },
         update(target: PublicationTarget, input: CloudDesignPreviewPublicationUpdateV1, signal?: AbortSignal) {
             return request(sharePath(target), 'PATCH', CloudDesignPreviewPublicationV1Schema,
@@ -168,7 +172,7 @@ export function createAccountServiceDesignPreviewPublicationClient(target: Accou
         revoke(target: PublicationTarget, signal?: AbortSignal) {
             return request(sharePath(target), 'DELETE', PublicShareReviewMutationResultV1Schema, undefined, signal);
         },
-        readReview(input: PublicationTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number }>, signal?: AbortSignal) {
+        readReview(input: PublicationTarget & Readonly<{ beforeSeq?: number; limit?: number; messageSeq?: number; localId?: string }>, signal?: AbortSignal) {
             return request(reviewPath(input), 'GET', PublicShareReviewOwnerCommentsV1Schema, undefined, signal);
         },
         reply(input: PublicationTarget & Readonly<{ comment: z.infer<typeof reviewReplySchema>['comment'] }>, signal?: AbortSignal) {

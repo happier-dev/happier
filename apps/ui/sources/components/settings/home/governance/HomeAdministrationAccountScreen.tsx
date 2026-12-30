@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HomeGovernanceErrorV1Schema, type HomeAccountDetailV1, type HomeRoleV1 } from '@happier-dev/protocol/home/governance';
+import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, readArtifactKeyHandoffItemsV1, type TeamArtifactCustodyLossV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 
@@ -25,6 +26,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Typography } from '@/constants/Typography';
 import { useHomeAccountDetail } from '@/hooks/home/useHomeAccountDetail';
 import { Modal } from '@/modal';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { joinList } from '@/utils/text/joinList';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import {
     resolveHomeAccountAdministrationActions,
@@ -36,6 +39,7 @@ import {
     deleteHomeAccount,
     disableHomeAccount,
     enableHomeAccount,
+    getHomeAccount,
     moderateHomePublicProfile,
     reclaimHomePublicProfileHandle,
     setHomeAccountRole,
@@ -51,7 +55,7 @@ import { HomeBillingPersonSection } from './billing/HomeBillingPersonSection';
 import { HomeConsoleBackScope, useHomeConsoleFeatures } from './HomeConsoleNavigation';
 import { isHomeConsoleDestinationAvailable } from './homeConsoleDestinations';
 import type { HomeAdministrationContext } from './homeAdministrationContext';
-import { homeAdministrationPeoplePath, homeAdministrationPersonActivityPath } from './homeAdministrationRoutes';
+import { homeAdministrationPeoplePath, homeAdministrationTargetActivityPath } from './homeAdministrationRoutes';
 import {
     homeAccountStatusLabel,
     homeActionUnavailableReasonLabel,
@@ -281,15 +285,58 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
         const outcome = await runForCapturedAccount(
             { kind: 'delete' },
             async (scope, target) => {
+                let reviewedTeamArtifactIds: readonly string[] | undefined;
                 let managedResourceDispositions: readonly ManagedResourceDispositionV1[] | undefined;
                 while (target.isCurrent()) {
                     const result = await deleteHomeAccount({ scope, accountId: detail.accountId,
+                        ...(reviewedTeamArtifactIds ? { reviewedTeamArtifactIds } : {}),
                         ...(managedResourceDispositions ? { managedResourceDispositions } : {}),
                         ...(context.requestApproval ? { onApprovalPending: context.requestApproval } : {}),
                     });
                     if (result.kind !== 'failed') return result;
                     const review = HomeGovernanceErrorV1Schema.safeParse(result.failure.details);
-                    if (!review.success || review.data.error !== 'account_erasure_managed_resources_review_required') return result;
+                    if (!review.success) return result;
+                    if (review.data.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1) {
+                        const items = readArtifactKeyHandoffItemsV1(review.data.error, review.data);
+                        if (!items.length) return result;
+                        const current = await confirmForCapturedAccount({ captureDestructiveTarget: () => target }, async () => {
+                            const teamNames = new Map(detail.teams.map(team => [team.teamId, team.name]));
+                            const byTeam = new Map<string, TeamArtifactCustodyLossV1[]>();
+                            for (const item of items) {
+                                const teamItems = byTeam.get(item.teamId) ?? [];
+                                teamItems.push(item);
+                                byTeam.set(item.teamId, teamItems);
+                            }
+                            if ([...byTeam.keys()].some(teamId => !teamNames.has(teamId))) {
+                                const refreshed = await getHomeAccount({ scope, accountId: detail.accountId });
+                                if (refreshed.kind === 'succeeded') {
+                                    for (const team of refreshed.value.teams) teamNames.set(team.teamId, team.name);
+                                }
+                            }
+                            const headers = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope)
+                                .then(account => account.readArtifactHeaders(items.map(({ artifactId }) => artifactId), { fresh: true }))
+                                .catch(() => []);
+                            const titles = new Map(headers.flatMap(result => {
+                                const artifact = result.status === 'fulfilled' ? result.value : null;
+                                return artifact?.isDecrypted && artifact.title ? [[artifact.id, artifact.title] as const] : [];
+                            }));
+                            const lines = [...byTeam].map(([teamId, teamItems]) => {
+                                const readable = teamItems.flatMap(({ artifactId }) => titles.get(artifactId) ?? []);
+                                return t('homeGovernance.erasureTeamItemsRemoval', {
+                                    team: teamNames.get(teamId) ?? teamId, count: teamItems.length,
+                                    names: readable.length ? joinList(readable) : '',
+                                });
+                            });
+                            if (!target.isCurrent()) return false;
+                            return Modal.confirm(t('homeGovernance.deleteAccount'), [
+                                ...lines, t('homeGovernance.erasureSuspendedTeamMembers'),
+                            ].join('\n\n'), { confirmText: t('homeGovernance.erasureDeleteAnyway'), destructive: true });
+                        });
+                        if (!current) return null;
+                        reviewedTeamArtifactIds = items.map(({ artifactId }) => artifactId);
+                        continue;
+                    }
+                    if (review.data.error !== 'account_erasure_managed_resources_review_required') return result;
                     const resources = review.data.resources;
                     let reviewed: readonly ManagedResourceDispositionV1[] | null = null;
                     const current = await confirmForCapturedAccount({ captureDestructiveTarget: () => target }, async () => {
@@ -304,7 +351,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
         );
         // Only a finished deletion removes the person this page is about.
         if (outcome?.kind === 'succeeded') router.back();
-    }, [runForCapturedAccount, context.requestApproval, detail.accountId, router]);
+    }, [runForCapturedAccount, context.requestApproval, detail.accountId, detail.teams, router]);
 
     // A Retired Account whose deletion did not finish is retried with the same
     // authorized operation, so the destructive verb stays honest.
@@ -583,7 +630,7 @@ const PersonDetail = React.memo(function PersonDetail(props: Readonly<{
                         testID="home-account-activity-all"
                         icon="clock-counter-clockwise"
                         title={t('homeGovernance.person.showAllActivity')}
-                        onPress={() => router.push(homeAdministrationPersonActivityPath(context.scope.serverId, detail.accountId) as never)}
+                        onPress={() => router.push(homeAdministrationTargetActivityPath(context.scope.serverId, detail.accountId) as never)}
                     />
                 ) : undefined}
             >

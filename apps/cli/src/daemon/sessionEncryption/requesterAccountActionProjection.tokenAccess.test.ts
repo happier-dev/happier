@@ -22,7 +22,12 @@ import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
 import { readProjectLastOpenedMemoryMap } from '@/workspaces/projectLastOpenedMemory';
 import { USAGE_COACH_APPLY_ACTION_ID } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { admitOwnAccountAction, hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
+import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
+import { createProjectSetupTrustClient } from '@/workspaces/projectSetup/projectSetupTrust';
+import { seedTestServerProfile } from '@/testkit/serverProfiles';
+import { admitOwnAccountAction, hasAdmittedRequesterApiTokenContentCustody, prepareApiTokenDeploymentAccountProjection, readRequesterActionCredentialRefusal, readRequesterDeploymentArtifactStore, readRequesterTokenAccountKvCredentials } from './requesterAccountActionProjection';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 afterEach(() => {
@@ -119,7 +124,82 @@ describe('token content custody keeps Home’s typed encryption-access refusal',
   );
 });
 
+it.each([
+  ['workflow.run.wait', { runId: '4c4a99bb-98a8-4295-9158-11dce09e76eb', conditions: ['terminal'] }],
+  ['workflow.run.invocations.list', { runId: '4c4a99bb-98a8-4295-9158-11dce09e76eb', includeContent: true }],
+] as const)('permits the proven limited token to use %s on its own computer', async (actionId, input) => {
+  const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } };
+  const { authorization, release } = createTokenRoot({ actionId, grant });
+  const refusal = { ok: false as const, error: 'client_required', errorCode: 'client_required' };
+  const credentials = { token: 'fixture', encryption: null, encryptionUnavailable: refusal };
+  const fallback = () => readRequesterActionCredentialRefusal(credentials, actionId, input, authorization);
+  try {
+    expect(fallback()).toEqual(refusal);
+    // The sealed-call admission boundary already verified this Action and this computer.
+    const admitted = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, {
+      metadataOnly: true,
+      limitedToken: { request: { input: JSON.parse(JSON.stringify(input)) }, invocationKey: new Uint8Array(32),
+        recipientTokenId: tokenId, recipientPublicKey: contentPublicKey },
+    });
+    try {
+      expect(admitted).not.toBeNull();
+      expect(fallback()).toBeUndefined();
+      expect(readRequesterActionCredentialRefusal(credentials, 'workflow.run.get', { runId: input.runId }, authorization)).toEqual(refusal);
+    } finally { admitted?.dispose(); }
+  } finally { release(); }
+});
+
 describe('v2 PAT content custody', () => {
+  it('opens remembered repository Workflow trust under the encrypted API token requester', async () => {
+    const contentRoot = new Uint8Array(32).fill(51);
+    const accountXWingPublicKey = encodeBase64(await deriveAccountXWingDraft11PublicKey(contentRoot), 'base64url');
+    const serverId = 'srv_home';
+    const baseUrl = 'https://token.test';
+    await seedTestServerProfile({ id: serverId, homeId: serverId, serverUrl: baseUrl });
+    const material = { type: 'contentRoot' as const, contentRoot };
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 });
+    const currentness = await createAccountSealCurrentnessFixture({
+      token: `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+      encryption: { type: 'dataKey', machineKey: contentPrivateKey,
+        publicKey: tweetnacl.box.keyPair.fromSecretKey(contentPrivateKey).publicKey, contentRoot },
+    }, serverId);
+    const encryptionAccess = await wrapApiTokenEncryptionAccessV2({
+      context: { serverIdentityId: serverId, accountId, tokenId, contentPublicKey, accountXWingPublicKey },
+      wrappingSecret, contentPrivateKey, contentRoot, randomBytes: tweetnacl.randomBytes,
+    });
+    const { authorization, release } = createTokenRoot({
+      actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+      source: { resolveAccountId: () => accountId, contentRoot, requestCiphertext: sealExternalActionTransportCiphertext({
+        material, framing: writePolicy, payload: {}, randomBytes: tweetnacl.randomBytes,
+      }) },
+    });
+    const project = { serverId, projectId: 'ledger' };
+    const value = { project, digestsByPath: { '.happier/workflows/ci.yaml': 'a'.repeat(64) } };
+    const content = { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
+      kind: PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, material, writePolicy,
+      payload: value, randomBytes: tweetnacl.randomBytes,
+    }) };
+    vi.spyOn(axios, 'request').mockImplementation(async ({ url }) => {
+      if (url === `${baseUrl}/v1/auth/api-tokens/encryption-access`) {
+        return { status: 200, data: { v: 1, accountId, tokenId, encryptionAccess } };
+      }
+      expect(url).toBe(`${baseUrl}${ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1}`);
+      return { status: 200, data: { ...currentness, accountScopedWriteV2At: 1 } };
+    });
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      expect(url).toBe(`${baseUrl}${PROJECT_TRUST_ROUTE_V1}/read`);
+      expect(body).toEqual({ project, purpose: 'workflows' });
+      expect(config?.headers?.['x-test-root']).toBe('signed');
+      return { status: 200, data: { status: 'present', revision: 3, content } };
+    });
+    const custody = await prepareApiTokenDeploymentAccountProjection(authorization);
+    try {
+      expect(custody).not.toBeNull();
+      const trust = createProjectSetupTrustClient({ serverHttpBaseUrl: baseUrl, authorization });
+      await expect(trust.readWorkflowTrust(project)).resolves.toEqual({ ...value, expectedRevision: 3 });
+    } finally { custody?.dispose(); release(); }
+  });
+
   it.each([
     { localAccountId: accountId, limited: false, accepted: true },
     { localAccountId: 'other-account', limited: false, accepted: false },

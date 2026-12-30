@@ -290,9 +290,11 @@ control ownership when mounting it:
 The transform applies to the local picture; it never resizes the remote
 viewport. The source relay owns input delivery. Mouse and pen hover emits only
 while input is accepted, coalescing to the latest position per animation frame.
-Trackpad movement uses relative pointer motion, taps address that pointer,
-two-finger translation scrolls and pinch zooms the local picture. Browser
-long-press drag uses live pointer phases; Computer drivers with atomic drag
+Trackpad movement uses relative pointer motion, a single-finger tap clicks at
+the pointer, and two-finger translation scrolls. In either mode, a two-finger
+tap clicks at the midpoint on sources that support secondary clicks. Pinch
+zooms the local picture. Browser long-press drag uses live pointer phases.
+Computer drivers with atomic drag
 send it on release and show the path locally. Keep simulator input direct and
 omit `localZoom` so pinch continues to reach the device.
 
@@ -2023,6 +2025,11 @@ Read `results` from the decoded JSON Resource content. Each slice carries the
 shown query and source state alongside the data. Use those fields to label
 partial or unavailable data and preserve missing measurements in your chart.
 
+A one-time `readResource` for `usage.query` waits for the current accounting
+when the query requests it and the source can supply it. It can return while
+the comparison is still pending. A live subscription also receives the
+provisional updates as each source answers.
+
 In 0.3 development source, the `connectedServices.quota.get` Resource accepts
 personal sources. `readResource` and `watchResource` return
 `plugin_quota_personal_scope_required` for a Team credential input on native
@@ -2175,7 +2182,9 @@ value in `accessibilityLabel`. A quiet word that leads the title on its line (a
 request's method before its route, "GET /invoices/:id") goes in `titleLead`;
 both the list and the table draw it in the title's face and secondary ink. When a title is a record's name that should stay on one
 line (a file name such as `checkout-bug-repro.mov`), set `titleTruncates: true`
-instead: the list keeps it in the body face and ends it in an ellipsis. A row's
+instead: the list keeps it in the body face and ends it in an ellipsis. While the
+rows are a last-known answer (their computer stopped answering), set
+`titleQuiet: true` so the names go quiet with their figures. A row's
 `⋯` (from `useRowActions`) waits for the pointer, focus or a long press; for a
 short list of records people act on where they stand (a few files), pass
 `rowActionsAtRest` on the Collection so every row shows its `⋯` at rest. Pass the narrowings in force as `search.tokens`
@@ -2714,6 +2723,12 @@ leading the detail's story (`useDetailPageLead`) and the primary in a
 `DetailsPaneFooter`. Wider, `pushed` and `headerHosted` are `false`, so the
 detail draws its own header and actions.
 
+When the open item stands inside others (a Task in its job), pass them to
+`useDetailPlace(place)`, outermost first, each with `key`, `label` and
+`onPress`. It returns `true` where the phone's bar says them after this detail's
+Back, so the detail draws no path of its own; anywhere else it returns `false`
+and the detail draws the path. Keep `place` stable between renders.
+
 A row can open in place: pass `expanded` and `expandedContent` to `List.Item`
 and toggle `expanded` from its `onPress`. Put a few calm facts in it
 (`Metadata`), then the row's own actions at the bottom as buttons, one of them
@@ -3158,6 +3173,10 @@ nothing moves when they arrive.
 title. `detailEnd` is the part that tells same-named groups apart (a machine's short
 id, "Offline"): it stays whole while a narrow label shortens `detail` first. While a
 group has no rows, `empty` says what it will hold, on the rows' text edge.
+
+`NavigationList.Row` takes `detail` for a short value at the row's end, such as a
+count. Put words such as a status or version in `description` (0.3 development):
+they stand under the title, so the name keeps the row's width.
 
 In 0.3 development source, data-sized navigation columns use `NavigationList`'s
 `items`, `keyForItem` and `renderItem` props. The shared list virtualizer mounts

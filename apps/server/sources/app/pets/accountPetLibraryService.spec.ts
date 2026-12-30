@@ -7,6 +7,8 @@ import { Readable } from "node:stream";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { readRetentionPolicyFromEnv } from "@/app/retention/config/readRetentionPolicyFromEnv";
+import { runRetentionSweep } from "@/app/retention/runtime/runRetentionSweep";
 import { db } from "@/storage/db";
 import { initFilesLocalFromEnv, initFilesS3FromEnv, loadFiles } from "@/storage/blob/files";
 import { ACCOUNT_PET_DISK_PRIVATE_FILE_PREFIX } from "@/storage/privateFiles/privateFileKeys";
@@ -683,10 +685,13 @@ describe("account pet library services", () => {
         });
     });
 
-    it("keeps the pet tombstoned when private file cleanup fails", async () => {
+    it("commits one pet deletion and reclaims its bytes on a later scheduled sweep", async () => {
         await createAccount("account-1");
         const rootDir = await mkdtemp(join(tmpdir(), "happier-account-pets-"));
         tempDirs.push(rootDir);
+        const env = harness.resetEnv({ HAPPIER_FILES_BACKEND: "local", HAPPIER_SERVER_LIGHT_PRIVATE_FILES_DIR: rootDir });
+        initFilesLocalFromEnv(env);
+        await loadFiles();
         const privateFiles = createLocalPrivateFilesBackend({ rootDir });
         await privateFiles.init();
         const services = createAccountPetLibraryServices({
@@ -718,11 +723,16 @@ describe("account pet library services", () => {
             petId: created.pet.accountPetId,
         });
 
-        expect(firstDelete).toEqual({
-            ok: false,
-            errorCode: "internal_error",
-            error: "internal_error",
+        const tombstone = await db.accountPetPackage.findUniqueOrThrow({ where: { id: created.pet.accountPetId } });
+        expect(tombstone.deletedAt).not.toBeNull();
+        expect.soft(firstDelete).toEqual({
+            ok: true,
+            accountPetId: created.pet.accountPetId,
+            deletedAt: tombstone.deletedAt?.getTime(),
         });
+        const changeWhere = { accountId: "account-1", kind: "pet", entityId: created.pet.accountPetId };
+        const deletionChanges = await db.accountChange.findMany({ where: changeWhere });
+        expect(deletionChanges).toEqual([expect.objectContaining({ hint: expect.objectContaining({ action: "delete" }) })]);
         await expect(services.listAccountPetsForAccount({
             accountId: "account-1",
             accountEncryptionMode: "plain",
@@ -733,7 +743,6 @@ describe("account pet library services", () => {
             petId: created.pet.accountPetId,
             assetId: created.pet.spritesheetAssetRef.assetId,
         })).resolves.toBeNull();
-        expect((await db.accountPetPackage.findUniqueOrThrow({ where: { id: created.pet.accountPetId } })).deletedAt).not.toBeNull();
         await expect(privateFiles.readPrivateFile(assetRow.objectKey)).resolves.toEqual(WEBP_BYTES);
         privateFiles.deletePrivateFile = removeBytes;
 
@@ -747,10 +756,11 @@ describe("account pet library services", () => {
             errorCode: "not_found",
             error: "not_found",
         });
-        await expect(services.listAccountPetsForAccount({
-            accountId: "account-1",
-            accountEncryptionMode: "plain",
-        })).resolves.toEqual({ ok: true, pets: [] });
+        await expect(db.accountPetAsset.findUnique({ where: { id: assetRow.id } })).resolves.not.toBeNull();
+        await runRetentionSweep({ env, policy: readRetentionPolicyFromEnv(env), scheduled: true });
+        await expect(privateFiles.readPrivateFile(assetRow.objectKey)).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(db.accountPetAsset.findUnique({ where: { id: assetRow.id } })).resolves.toBeNull();
+        await expect(db.accountChange.findMany({ where: changeWhere })).resolves.toEqual(deletionChanges);
     });
 
     it("preserves private bytes and live metadata when the database rejects the tombstone", async () => {

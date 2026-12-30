@@ -24,10 +24,19 @@ type Census = Readonly<{
 
 export type SnapshotMasking = Readonly<{
     hasSensitiveFields: boolean;
+    hasSensitiveScreenshotContent: boolean;
     values: readonly string[];
     sensitiveBackendNodeIds: ReadonlySet<number>;
     editableBackendNodeIds: ReadonlyMap<number, boolean>;
 }>;
+
+export async function captureSnapshotMasking(
+    dispatch: (method: string, params: Record<string, unknown>) => Promise<unknown>,
+): Promise<SnapshotMasking> {
+    return readSnapshotMasking(await dispatch('DOMSnapshot.captureSnapshot', {
+        computedStyles: ['-webkit-text-security'],
+    }));
+}
 
 function failCensus(): never {
     throw new Error('Incomplete browser privacy census');
@@ -108,6 +117,7 @@ export function readSnapshotMasking(value: unknown): SnapshotMasking {
     const sensitiveBackendNodeIds = new Set<number>();
     const editableBackendNodeIds = new Map<number, boolean>();
     let hasSensitiveFields = false;
+    let hasSensitiveScreenshotContent = false;
     const strings = census.strings;
     const stringAt = (index: number): string => {
         if (index === -1) return '';
@@ -115,7 +125,10 @@ export function readSnapshotMasking(value: unknown): SnapshotMasking {
         if (text === undefined) failCensus();
         return text;
     };
-    const add = (text: string) => addBrowserSensitiveTextForms(values, text);
+    const add = (text: string) => {
+        if (text.length > 0) hasSensitiveScreenshotContent = true;
+        addBrowserSensitiveTextForms(values, text);
+    };
 
     for (const { nodes, layout } of census.documents) {
         const count = nodes.nodeName.length;
@@ -175,6 +188,7 @@ export function readSnapshotMasking(value: unknown): SnapshotMasking {
 
             if (isBrowserSensitiveField({ tag, type: typeAttr, autocomplete: autocompleteAttr, name: nameAttr, id: idAttr,
                 label: labelAttr, editable: textbox || contentEditable[i] === 1, marked })) {
+                if (tag !== 'input' || typeLower !== 'password' || marked) hasSensitiveScreenshotContent = true;
                 if (sensitive[i] === 0) {
                     sensitive[i] = 1;
                     documentSensitiveCount += 1;
@@ -193,7 +207,10 @@ export function readSnapshotMasking(value: unknown): SnapshotMasking {
             if (style.length !== 1) failCensus();
             const security = stringAt(style[0]!);
             if (isBrowserSensitiveTextStyle(security)) {
+                // Chromium also applies text security to native password inputs. Their
+                // current input value is read below, alongside other sensitive content.
                 if (sensitive[nodeIndex] === 0) {
+                    hasSensitiveScreenshotContent = true;
                     sensitive[nodeIndex] = 1;
                     documentSensitiveCount += 1;
                 }
@@ -257,7 +274,8 @@ export function readSnapshotMasking(value: unknown): SnapshotMasking {
             }
         }
     }
-    return { hasSensitiveFields, values: [...values].sort(), sensitiveBackendNodeIds, editableBackendNodeIds };
+    return { hasSensitiveFields, hasSensitiveScreenshotContent, values: [...values].sort(),
+        sensitiveBackendNodeIds, editableBackendNodeIds };
 }
 
 export function snapshotTextMasker(masking: SnapshotMasking): (text: string) => string {

@@ -2,7 +2,8 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { buildWorkBoardArtifactHeaderV1} from '@happier-dev/protocol/boards/workBoardArtifactV1';
-import { createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { buildWorkBoardItemKeyV1, createWorkBoardV1, type WorkBoardV1 } from '@happier-dev/protocol/boards/workBoardV1';
+import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -15,12 +16,15 @@ import { BoardsColumn } from './BoardsColumn';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { BoardScreen } from './BoardScreen';
 import { BoardsIndex } from './BoardsIndex';
+import { createFilteredBoardRoute } from './boardsRoutes';
+import { projectBoardMembership } from './model/boardMembership';
+import { useDispatchWorkBoardIntent } from './model/useWorkBoards';
 import { AppShellColumnContext } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { PinnedBoardNeedsYouCount } from './PinnedBoardNeedsYouCount';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { act } from 'react-test-renderer';
-import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactStoreBoundary, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
@@ -41,10 +45,10 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
-const route = vi.hoisted(() => ({ pathname: '/boards/alpha' }));
+const route = vi.hoisted((): { pathname: string; params: Record<string, string> } => ({ pathname: '/boards/alpha', params: {} }));
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-    return createExpoRouterMock({ pathname: () => route.pathname }).module;
+    return createExpoRouterMock({ pathname: () => route.pathname, params: () => route.params }).module;
 });
 // The applied connection is a network/environment boundary. Keep Account lifetime and readers real,
 // as in workflowLibraryReads.test.tsx, while declaring this HTTP fixture's Home connected.
@@ -69,6 +73,9 @@ let bodyGate: Promise<void> | null = null;
 let indexGate: Promise<void> | null = null;
 let failIndex = false;
 let noBoards = false;
+/** Set by a case that saves: the Home then keeps its own rows and answers, or refuses, each Board write. */
+let boardWrites: 'refused' | 'kept' | null = null;
+let boardRows: ArtifactStoreBoundary;
 let previousStorageState = getStorage().getState();
 
 const deviceState = vi.hoisted(() => ({ type: 'tablet' as 'phone' | 'tablet' }));
@@ -98,12 +105,23 @@ describe('BoardsColumn collection search', () => {
         indexGate = null;
         failIndex = false;
         noBoards = false;
+        boardWrites = null;
         route.pathname = '/boards/alpha';
+        route.params = {};
         const artifactBoundary = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        boardRows = artifactBoundary;
         home = await serveActionHomes({
             homes: [{ key: 'boards', serverUrl: 'https://boards-column.test', accountId: 'owner' }],
             route: async request => {
                 if (request.path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (boardWrites) {
+                    if (boardWrites === 'refused' && request.method === 'POST' && request.path.startsWith('/v1/artifacts/')) {
+                        return Response.json({ error: 'unavailable' }, { status: 503 });
+                    }
+                    return (await artifactBoundary.handle(`${request.path}${request.url.search}`, {
+                        method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+                    })) ?? undefined;
+                }
                 const rows = (noBoards ? [] : artifacts).map(artifact => liveBoard && artifact.id === liveBoard.id ? {
                     ...artifact, header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(liveBoard)),
                     body: encodePlainArtifactStoredContent({ body: JSON.stringify(liveBoard) }),
@@ -278,8 +296,9 @@ describe('BoardsColumn collection search', () => {
             return CurrentUiContextSnapshotV1Schema.parse(read.result).commands;
         };
         const inventory = await commands();
-        const retainedTitles = ['Alpha release', 'Beta work', `${t('widgetDefinition.aboutTitle')}: ${definition.name}`,
-            `${t('widgetFrame.groupAddTo')}: ${definition.name}`, `${t('common.rename')}: ${definition.name}`];
+        const retainedTitles = ['Alpha release', 'Beta work', t('boards.digest.menu'),
+            `${t('widgetDefinition.aboutTitle')}: ${definition.name}`, `${t('widgetFrame.groupAddTo')}: ${definition.name}`,
+            `${t('common.rename')}: ${definition.name}`];
         expect(inventory.map(command => command.title).sort()).toEqual([...retainedTitles, t('boards.widgets.dismiss')].sort());
         const dismiss = inventory.find(command => command.title === t('boards.widgets.dismiss'))!;
         await act(async () => { expect(await executor.execute('ui.current_context.command.invoke',
@@ -289,6 +308,88 @@ describe('BoardsColumn collection search', () => {
         expect((await commands()).map(command => command.title).sort()).toEqual(retainedTitles.sort());
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: dismiss.id }, { surface: 'agent' }))
             .toMatchObject({ ok: false });
+        await screen.unmount();
+    });
+
+    it('leads a refused card move back to its own Board, where Try again saves that place', async () => {
+        vi.useRealTimers();
+        await home!.restoreActiveConnection();
+        const ref = { kind: 'session' as const, qualifiedId: { serverId: home!.homes.boards!.id, id: 'moved-session' } };
+        const key = buildWorkBoardItemKeyV1(ref);
+        const alpha: WorkBoardV1 = { ...boards[0]!, source: { picked: [ref] } };
+        for (const [index, board] of [alpha, boards[1]!].entries()) boardRows.replaceStoredRow({ ...artifacts[index]!,
+            header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }) });
+        const savedPlace = () => (JSON.parse(boardRows.readPlainBody('alpha')!) as WorkBoardV1).positionsByItemRef[key];
+        boardWrites = 'refused';
+
+        const isHomeMounted = () => true;
+        const context = { board: alpha, isHomeMounted, membership: projectBoardMembership(alpha, { isHomeMounted, sections: {}, filtered: null }) };
+        let move: ReturnType<typeof useDispatchWorkBoardIntent> | undefined;
+        /** The Canvas carry's own save, without a pointer to drag with. */
+        function CanvasMove() { move = useDispatchWorkBoardIntent(context); return null; }
+        const page = (boardId: string) => {
+            route.pathname = `/boards/${boardId}`;
+            return <InjectedAuthProvider credentials={credentials}><BoardsColumn />
+                <AppPaneProvider key={boardId}><BoardScreen boardId={boardId} />{boardId === 'alpha' ? <CanvasMove /> : null}</AppPaneProvider>
+            </InjectedAuthProvider>;
+        };
+        const screen = await renderScreen(page('alpha'));
+        const failureLine = (testID: string) => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === testID);
+        await vi.waitFor(() => expect(screen.findByTestId('board-header')).not.toBeNull());
+        await act(async () => { await move!({ kind: 'set_positions', boardId: 'alpha', positionsByItemRef: { [key]: { x: 48, y: 24 } } }); });
+        await vi.waitFor(() => expect(failureLine('board-save-failed')).toBeDefined());
+
+        await screen.update(page('beta'));
+        await vi.waitFor(() => expect(failureLine('boards-column:save-failed')).toBeDefined());
+        boardWrites = 'kept';
+        vi.mocked(router.push).mockClear();
+        // Only the Board knows which cards it holds, so the list opens it instead of saving from here.
+        await act(async () => { await failureLine('boards-column:save-failed')!.props.action!.onPress(); });
+        expect(router.push).toHaveBeenCalledWith('/boards/alpha');
+        expect(savedPlace()).toBeUndefined();
+
+        await screen.update(page('alpha'));
+        await vi.waitFor(() => expect(failureLine('board-save-failed')?.props.action?.label).toBe(t('boards.saveFailed.retry')));
+        await act(async () => { await failureLine('board-save-failed')!.props.action!.onPress(); });
+        await vi.waitFor(() => expect(savedPlace()).toEqual({ x: 48, y: 24 }));
+        await vi.waitFor(() => expect(failureLine('board-save-failed')).toBeUndefined());
+        await screen.unmount();
+    });
+
+    it('selects no saved Board beside a filtered view, and says that its save failed', async () => {
+        vi.useRealTimers();
+        await home!.restoreActiveConnection();
+        for (const [index, board] of boards.entries()) boardRows.replaceStoredRow({ ...artifacts[index]!,
+            header: encodePlainArtifactStoredContent(buildWorkBoardArtifactHeaderV1(board)),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(board) }) });
+        boardWrites = 'refused';
+        const { Item } = await import('@/components/ui/lists/Item');
+        let save: ReturnType<typeof useDispatchWorkBoardIntent> | undefined;
+        function Save() { save = useDispatchWorkBoardIntent(); return null; }
+        // The router boundary here does not announce a new address, so each address mounts its own page.
+        const page = (address: string) => <InjectedAuthProvider credentials={credentials}>
+            <AppShellColumnContext.Provider value={{ present: true, columnVisible: true }}>
+                <React.Fragment key={address}><BoardsColumn /><AppPaneProvider><BoardsIndex /></AppPaneProvider></React.Fragment><Save />
+            </AppShellColumnContext.Provider>
+        </InjectedAuthProvider>;
+        const failure = () => screen.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'boards-column:save-failed');
+        const selected = () => screen.findAllByType(Item)
+            .filter(row => row.props.testID?.startsWith('boards-column:board:') && row.props.selected === true)
+            .map(row => row.props.testID);
+        route.pathname = '/boards';
+        const screen = await renderScreen(page('saved'));
+        await vi.waitFor(() => expect(selected()).toHaveLength(1));
+        const shown = selected()[0]!.slice('boards-column:board:'.length);
+        await act(async () => { await save!({ kind: 'update', boardId: shown, patch: { name: 'Refused name' } }); });
+        // The Board on the page says its own failed save.
+        expect(failure()).toBeUndefined();
+
+        const filter = createFilteredBoardRoute(normalizeSessionListFilterV1({ scope: 'all_accessible', underSessionId: 'coordinator' }));
+        route.params = { filter: new URL(filter, 'https://app.test').searchParams.get('filter')! };
+        await screen.update(page('filtered'));
+        await vi.waitFor(() => expect(failure()).toBeDefined());
+        expect(selected()).toEqual([]);
         await screen.unmount();
     });
 
@@ -362,6 +463,72 @@ describe('BoardsColumn collection search', () => {
         screen.changeTextByTestId('boards-column:search', '');
         await flushHookEffects();
         expect(screen.findHostByTestId('boards-column:board:beta')).not.toBeNull();
+    });
+
+    it('restores a filtered phone Boards list after opening its only result and going Back', async ({ onTestFinished }) => {
+        vi.useRealTimers();
+        const { installBrowserRuntimeForTests } = await import('@/dev/testkit/harness/browserRuntimeHarness');
+        const browser = await installBrowserRuntimeForTests({ url: 'https://boards-column.test/boards' });
+        onTestFinished(() => {
+            browser.restore();
+            deviceState.type = 'tablet';
+        });
+        const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+        const servedHome = home!.homes.boards!;
+        await setActiveServer({ serverId: servedHome.profileId });
+        // The browser boundary has its own credential storage, separate from the renderer's setup.
+        expect(await TokenStorage.setCredentialsForServerUrl(servedHome.serverUrl, { serverId: servedHome.id }, credentials!)).toBe(true);
+        await home!.restoreActiveConnection();
+        const { Dimensions } = await import('react-native');
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        deviceState.type = 'phone';
+        route.pathname = '/boards';
+        const { WorkspaceProvider } = await import('@/components/appShell/workspace/WorkspaceProvider');
+        const { WorkspaceShell } = await import('@/components/appShell/workspace/WorkspaceShell');
+        const { registerWorkspaceRouteContext } = await import('@/components/appShell/workspace/workspaceRouteContext');
+        const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
+        const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { MainAppTabStateProvider } = await import('@/components/navigation/mobile/chrome/MainAppTabStateProvider');
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false,
+        } });
+        registerWorkspaceRouteContext(key => {
+            if (key === './(app)/boards/index.tsx') return import('@/app/(app)/boards/index');
+            if (key === './(app)/boards/[boardId].tsx') return import('@/app/(app)/boards/[boardId]');
+            throw new Error(`Unexpected Boards route: ${key}`);
+        });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}>
+            <InboxSummaryProvider><MainAppTabStateProvider><AppPaneProvider>
+                <WorkspaceProvider enabled={false} phone catalog={catalog}>{() =>
+                    <WorkspaceShell catalog={catalog} />
+                }</WorkspaceProvider>
+            </AppPaneProvider></MainAppTabStateProvider></InboxSummaryProvider>
+        </InjectedAuthProvider>);
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId('split-canvas-content-slot-group:1')).not.toBeNull());
+            const layout = { nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 844 } } };
+            await act(async () => {
+                screen.findByTestId('split-canvas-host')!.props.onLayout(layout);
+                screen.findByTestId('split-canvas-content-slot-group:1')!.props.onLayout(layout);
+            });
+            await vi.waitFor(() => expect(screen.findHostByTestId('boards-column:board:beta')).not.toBeNull());
+            await screen.pressByTestIdAsync('boards-column:search:toggle');
+            screen.changeTextByTestId('boards-column:search', 'Alpha');
+            await flushHookEffects();
+            expect(screen.findHostByTestId('boards-column:board:beta')).toBeNull();
+
+            await screen.pressByTestIdAsync('boards-column:board:alpha');
+            await vi.waitFor(() => expect(browser.window.location.pathname).toBe('/boards/alpha'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('board-empty')).not.toBeNull());
+            await act(async () => { screen.findByType(DefaultBackButton).props.onPress(); });
+            await vi.waitFor(() => expect(browser.window.location.pathname).toBe('/boards'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('boards-column:search')?.props.value).toBe('Alpha'));
+            expect(screen.findHostByTestId('boards-column:board:alpha')).not.toBeNull();
+            expect(screen.findHostByTestId('boards-column:board:beta')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('selects no row on the phone main screen while the column beside a page selects the board it shows', async () => {

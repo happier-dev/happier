@@ -132,6 +132,9 @@ describe('Community Index publisher client', () => {
     expect(storeListingGalleryImageUrl(destination, pack.slug, key)).toBe(
       `https://gateway.example.test/managed/home/v1/community-index/listings/${pack.slug}/assets/${key}`,
     );
+    // An Index followed by its catalog address serves the pictures from the same place.
+    expect(storeListingGalleryImageUrl({ kind: 'public', catalogUrl: 'https://index.example.test/v1/community-index/catalog.json' },
+      pack.slug, key)).toBe(`https://index.example.test/v1/community-index/listings/${pack.slug}/assets/${key}`);
   });
 
   it('keeps an invalid public listing address in the typed report outcome', async () => {

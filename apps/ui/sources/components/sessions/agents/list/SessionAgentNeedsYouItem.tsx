@@ -57,7 +57,6 @@ export const SessionAgentNeedsYouItem = React.memo((props: Readonly<{
     onToggle: (subagentId: string) => void;
     onOpen: (subagent: SessionSubagent) => void;
     onOpenFull: (() => void) | null;
-    onOpenAdvanced: (() => void) | null;
 }>) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -101,7 +100,6 @@ export const SessionAgentNeedsYouItem = React.memo((props: Readonly<{
                         expanded={props.expanded}
                         onPress={toggle}
                         onOpenFull={props.onOpenFull}
-                        onOpenAdvanced={props.onOpenAdvanced}
                     />
                 )}
             >

@@ -2,7 +2,10 @@ import { isSessionRuntimeRunning, readSessionRuntimePresentationFreshnessExpirat
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { readSessionPersonalAttentionExpirationsForViewer } from '../readState/sessionViewerAttention';
-import type { SessionListBackgroundWorkAttentionMode } from './sessionListBackgroundWorkAttention';
+import {
+    resolveSessionListBackgroundWorkAttention,
+    type SessionListBackgroundWorkAttentionMode,
+} from './sessionListBackgroundWorkAttention';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { describeWorkStatusBucket } from '@/components/work/status/workStatusBuckets';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -26,7 +29,7 @@ import {
     type SessionListWorkingPlacementMode,
     type SessionListWorkingPlacementReason,
 } from './sessionListAttentionPlacementTypes';
-import { normalizeSessionViewerCompatibility } from '../readState/sessionViewer';
+import { isUnreadContentAttentionReason, normalizeSessionViewerCompatibility } from '../readState/sessionViewer';
 
 export const ATTENTION_PLACEMENT_GROUP_KEY_V1 = 'attention-promotion-v1';
 export const WORKING_PLACEMENT_GROUP_KEY_V1 = 'working-placement-v1';
@@ -137,7 +140,6 @@ const rowWorkStatusByRow = new WeakMap<SessionListRenderableSession, CachedRowWo
 function resolveRowWorkStatusValidUntilMs(
     row: SessionListRenderableSession,
     nowMs: number,
-    facts: SessionListRowWorkStatus['facts'],
 ): number | null {
     // Transient resume / usage-limit-recovery / pending-request rows stay exact-clock cached.
     if (
@@ -160,7 +162,6 @@ function resolveRowWorkStatusValidUntilMs(
     for (const expiresAtMs of readSessionPersonalAttentionExpirationsForViewer(row, nowMs)) {
         clamp(expiresAtMs);
     }
-    clamp(facts.usageLimitWaitingUntilMs);
     const resetAtMs = row.lastRuntimeIssue?.usageLimit?.resetAtMs;
     if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs) && resetAtMs > nowMs) {
         clamp(resetAtMs);
@@ -184,7 +185,7 @@ export function readSessionListRowWorkStatus(row: SessionListRenderableSession, 
     }
     const facts = readSessionWorkStatusFacts(row, nowMs);
     const value = { facts, status: resolveWorkStatusTone({ kind: 'session', facts }) };
-    const validUntilMs = resolveRowWorkStatusValidUntilMs(row, nowMs, facts);
+    const validUntilMs = resolveRowWorkStatusValidUntilMs(row, nowMs);
     rowWorkStatusByRow.set(row, { validFromMs: nowMs, validUntilMs, observation, value });
     return value;
 }
@@ -196,7 +197,7 @@ function projectSessionListPlacement(params: Readonly<{
     nowMs: number;
     backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
 }>): SessionListPlacementProjection {
-    const { status } = readSessionListRowWorkStatus(params.session, params.nowMs);
+    const { facts, status } = readSessionListRowWorkStatus(params.session, params.nowMs);
     const liveWorking = status.bucket === 'working';
     const standingSource = params.standingPolicy
         ? resolveSessionAttentionStandingSource(params.standingPolicy, params.sessionKey, params.nowMs)
@@ -210,8 +211,16 @@ function projectSessionListPlacement(params: Readonly<{
         standingSource,
         dueReminder,
     );
+    const backgroundAttention = attentionReason === null && status.state === 'background_active' && params.backgroundWorkAttentionMode === 'showUnread'
+        ? resolveSessionListBackgroundWorkAttention({
+            backgroundActive: true,
+            hasUnreadMessages: facts.viewer?.attention.reasons.some(reason => isUnreadContentAttentionReason(reason) || reason === 'ready_after_read') === true,
+            mode: params.backgroundWorkAttentionMode,
+        })
+        : null;
     return {
-        attentionReason: attentionReason === 'standing' && dueReminder ? 'reminder' : attentionReason,
+        attentionReason: attentionReason === 'standing' && dueReminder ? 'reminder'
+            : attentionReason ?? (backgroundAttention?.placement === 'unread' ? 'unread' : null),
         standingSource,
         liveWorking,
     };
@@ -226,6 +235,7 @@ export function readSessionListRowPlacementFacts(params: Readonly<{
     sessionKey: string;
     standingPolicy?: SessionAttentionStandingPolicy;
     nowMs: number;
+    backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
 }>): readonly unknown[] {
     const projection = projectSessionListPlacement(params);
     return [projection.attentionReason, projection.standingSource, projection.liveWorking,
@@ -279,7 +289,6 @@ function createWorkingCandidate(params: Readonly<{
     projection: SessionListPlacementProjection;
     retainedKeys: ReadonlySet<string>;
     nowMs: number;
-    backgroundWorkAttentionMode?: SessionListBackgroundWorkAttentionMode;
 }>): PlacementCandidate<'working'> | null {
     if (params.item.archivedAt != null || params.row.archivedAt != null) return null;
     if (params.projection.attentionReason) return null;
@@ -436,7 +445,6 @@ export function buildSessionListGlobalPlacements(params: Readonly<{
             projection,
             retainedKeys: retainedWorkingKeys,
             nowMs: params.nowMs,
-            backgroundWorkAttentionMode: params.backgroundWorkAttentionMode,
         });
         if (!workingCandidate) return;
         workingCandidates.push(workingCandidate);
@@ -477,7 +485,7 @@ export function buildSessionListGlobalPlacements(params: Readonly<{
             reportsDefaultCollapsed: undefined,
             reportsCollapsed: undefined,
             folderDepth: undefined,
-            keepVisibleWhenInactive: true,
+            ...(params.holdMembership ? { keepVisibleWhenInactive: true } : {}),
         };
         (band === 'needsYou' ? presentedAttention : presentedWorking).push(item);
     }

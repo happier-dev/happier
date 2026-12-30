@@ -3,6 +3,8 @@ import { t } from '@/text';
 
 export const AgentInputChipPickerCloseContext = createContext<(() => void) | undefined>(undefined);
 
+export type AgentInputChipPickerSelectionHandler = ((id: string) => void) | ((id: string) => boolean);
+
 export type AgentInputChipPickerDetailSelectOption = Readonly<{
     id: string;
     label: string;
@@ -53,6 +55,8 @@ export type AgentInputChipPickerOption = Readonly<{
      * hold it as a skeleton at its own size, after the placed rows, outside keyboard focus.
      */
     placementPending?: true;
+    /** Machine whose inventory is driving the mounted Agent selector's row order. */
+    machineAgentScope?: string;
     sectionId?: string;
     sectionLabel?: string;
     detailTitle?: string;
@@ -99,7 +103,7 @@ export type AgentInputChipPickerOption = Readonly<{
      */
     statusAction?: Readonly<{ accessibilityLabel: string; testID?: string; onPress: () => void }>;
     railAction?: AgentInputChipPickerOptionRailAction;
-    onApply?: () => void;
+    onApply?: (() => void) | (() => boolean);
     disabled?: boolean;
 }>;
 
@@ -107,13 +111,15 @@ export type AgentInputChipPickerPanelProps = Readonly<{
     title: string;
     options: ReadonlyArray<AgentInputChipPickerOption>;
     selectedOptionId?: string | null;
-    onSelect: (id: string) => void;
+    onSelect: AgentInputChipPickerSelectionHandler;
     onRequestClose: () => void;
     applyLabel?: string;
     showCloseButton?: boolean;
     railWidth?: number;
     railMaxWidth?: number | `${number}%`;
     detailPaneHeaderAccessory?: React.ReactNode;
+    /** One line across the foot of the whole picker, below both columns. */
+    footer?: React.ReactNode;
     maxHeight?: number | null;
     /** The width its host gives the picker (a popover's room). It decides rail or strip; absent, the window does. */
     hostWidth?: number;

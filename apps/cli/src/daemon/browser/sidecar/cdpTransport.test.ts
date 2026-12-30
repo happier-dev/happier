@@ -130,7 +130,7 @@ function createWebsiteViewFixture(interrupt?: (method: string, pageNumber: numbe
                 return { success: nativePages.delete(targetId) };
             }
             case 'Page.getFrameTree':
-                return { frameTree: { frame: { id: 'main-frame', url: 'https://website.example.test/' } } };
+                return { frameTree: { frame: { id: 'main-frame', loaderId: 'website-loader', url: 'https://website.example.test/' } } };
             case 'Runtime.evaluate':
                 return { result: { value: 'complete' } };
             default:
@@ -179,16 +179,11 @@ describe('Browser sidecar Website view native page cleanup', () => {
                 expect(await adapter.dispatchCommand(open)).toMatchObject({ status: 'dispatched' });
                 expect(await adapter.dispatchCommand({ ...open, commandId: 'website-cancelled' }, { signal: controller.signal }))
                     .toMatchObject({ status: 'failed', completion: 'unknown', error: { code: 'adapter_unavailable' } });
-                if (method === 'Target.setDiscoverTargets') {
-                    expect(adapter.resolvePageHandle(view)).toBeNull();
-                    expect(nativePages.size).toBe(0);
-                } else {
-                    expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
-                    expect([...nativePages]).toEqual(['page-1']);
-                    expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
-                        .toMatchObject({ status: 'dispatched' });
-                    expect(nativePages.size).toBe(0);
-                }
+                expect(adapter.resolvePageHandle(view)).toMatchObject({ targetId: 'page-1' });
+                expect([...nativePages]).toEqual(['page-1']);
+                expect(await adapter.dispatchCommand({ ...view, kind: 'closeView', commandId: 'website-close' }))
+                    .toMatchObject({ status: 'dispatched' });
+                expect(nativePages.size).toBe(0);
             } finally {
                 dispose();
             }
@@ -360,7 +355,7 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
         const fake = createFakeJsonClient(command => {
             if (command.method === 'Target.createTarget') return { targetId: 'target_1' };
             if (command.method === 'Target.attachToTarget') return { sessionId: 'session_1' };
-            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame_1', url: 'https://example.test' } } };
+            if (command.method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'frame_1', loaderId: 'loader_1', url: 'https://example.test' } } };
             if (command.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test', title: 'Fixture' }] };
             if (command.method === 'Page.navigate') return undefined;
             if (command.method === 'Browser.getVersion') return { product: 'healthy' };
@@ -386,7 +381,8 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
             await expect(transport.dispatchBrowserCommand({ method: 'Browser.getVersion' })).resolves.toEqual({ product: 'healthy' });
             fake.emit(responseFor(heldNavigation!, {}));
             await cancelled;
-            expect(cancelledResult).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', interruptionCompletion: 'uncertain' });
+            // Chromium confirmed the stop and answered the navigation, so nothing is still under way.
+            expect(cancelledResult).toMatchObject({ status: 'canceled', errorCode: 'user_canceled', interruptionCompletion: 'stopped' });
             let navigationResult: unknown;
             const navigation = Promise.resolve(adapter.dispatchCommand({ kind: 'navigate', commandId: 'navigate', browserSessionId: 'browser_session_1', viewId: 'view_1', url: 'https://example.test/next' }, { deadlineMs: Date.now() + 20 }))
                 .then((result) => { navigationResult = result; });
@@ -435,6 +431,35 @@ describe('browser sidecar CDP JSON-RPC transport', () => {
             await expect(transport.dispatchBrowserCommand({ method: 'Input.insertText' }))
                 .rejects.toMatchObject({ code: 'cdp_transport_closed', dispatchStatus: 'not_dispatched' });
             expect(fake.sent).toHaveLength(1);
+        } finally { transport.dispose(); }
+    });
+
+    it.each([
+        { method: 'Target.detachedFromTarget', params: { sessionId: 'old-session' } },
+        { method: 'Target.targetDestroyed', params: { targetId: 'old-page' } },
+    ])('settles outstanding page commands on $method without waiting for a reply', async event => {
+        const fake = createFakeJsonClient();
+        const transport = createBrowserSidecarCdpTransport({ client: fake.client });
+        try {
+            const oldPage = transport.dispatchPageCommand({ targetId: 'old-page', sessionId: 'old-session', method: 'Page.stopScreencast' });
+            const outcome = oldPage.then(() => 'replied', (error: unknown) => error);
+            const newPage = transport.dispatchPageCommand({ targetId: 'new-page', sessionId: 'new-session', method: 'Page.startScreencast' });
+            const browser = transport.dispatchBrowserCommand({ method: 'Browser.getVersion' });
+            void newPage.catch(() => undefined);
+            void browser.catch(() => undefined);
+            fake.emit(event);
+            fake.emit(responseFor(fake.sent[1], { started: true }));
+            fake.emit(responseFor(fake.sent[2], { product: 'healthy' }));
+            await expect(newPage).resolves.toEqual({ started: true });
+            await expect(browser).resolves.toEqual({ product: 'healthy' });
+            // A healthy command completing after the lifecycle event is enough time for
+            // settlement. Fall through deterministically if the old command is still pending.
+            await expect(Promise.race([outcome, Promise.resolve('still waiting')]))
+                .resolves.toMatchObject({ code: 'cdp_page_detached', dispatchStatus: 'unknown' });
+            fake.emit(responseFor(fake.sent[0], {}));
+            const afterLateReply = transport.dispatchBrowserCommand({ method: 'Browser.getVersion' });
+            fake.emit(responseFor(fake.sent[3], { product: 'still healthy' }));
+            await expect(afterLateReply).resolves.toEqual({ product: 'still healthy' });
         } finally { transport.dispose(); }
     });
 

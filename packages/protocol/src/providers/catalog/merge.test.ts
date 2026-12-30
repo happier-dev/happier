@@ -123,9 +123,14 @@ describe('provider catalog merge', () => {
     const probeState = applyProviderCatalogRefreshV1({ snapshot: null, staleProbeModels: [] }, {
       status: 'success', observedAt: 1, models,
     });
-    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [{ id: 'vision', addedAt: 1 }], probeState });
+    const { rows } = mergeProviderCatalogV1({ staticModels: [], manualModels: [
+      { id: 'vision', addedAt: 1 },
+      { id: 'text-only', imageInput: 'supported', addedAt: 1 },
+      { id: 'declared', imageInput: 'supported', addedAt: 1 },
+      { id: 'unknown', imageInput: 'unknown', addedAt: 1 },
+    ], probeState });
     expect(Object.fromEntries(rows.map(({ descriptor }) => [descriptor.id, descriptor.capabilities?.imageInput]))).toEqual({
-      vision: 'supported', 'text-only': 'unsupported', malformed: undefined, unknown: undefined,
+      vision: 'supported', 'text-only': 'unsupported', malformed: undefined, unknown: 'unknown', declared: 'supported',
     });
   });
 

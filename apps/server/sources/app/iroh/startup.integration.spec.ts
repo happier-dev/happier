@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import Fastify from 'fastify';
@@ -12,7 +13,11 @@ import { registerKeyChallengeAuthRoute } from '@/app/api/routes/auth/registerKey
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { registerHomeReachabilityRoutes } from '@/app/api/routes/home/homeReachabilityRoutes';
 import { auth } from '@/app/auth/auth';
-import { createHomeConnectionDescriptorContinuityStoreForServer } from '@/app/features/homeConnectionDescriptorContinuity';
+import {
+    createHomeConnectionDescriptorContinuityStoreForServer,
+    HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY,
+    HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY,
+} from '@/app/features/homeConnectionDescriptorContinuity';
 import { readCommittedHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from '@/app/features/homeConnectionDescriptorPublication';
 import { readHomeConfigEnv } from '@/app/home/settings/homeSettings';
 import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
@@ -25,6 +30,8 @@ import { readMtlsRequestEvidence } from '@/app/auth/providers/mtls/mtlsIdentity'
 import { createApiRateLimitKeyGenerator } from '@/app/api/utils/apiRateLimitPolicy';
 import { installHomeIrohIngress } from '@/app/api/irohIngress';
 import { registerMtlsAuthRoutes } from '@/app/auth/providers/mtls/registerMtlsAuthRoutes';
+import { createHomeCredentialDestinationDigestV1, encodeBase64 } from '@happier-dev/protocol';
+import { createHomeEnrollmentTokenRecipient, getHomeEnrollmentTokenRecipientProfile } from '@happier-dev/protocol/crypto/homeEnrollmentTokenRecipient';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { admitCertificateGatewayRequest } from '@/app/net/requestIngress';
 import { resolveHomeIrohEndpointKeyPath } from '@happier-dev/cli-common/firstPartyRuntime/server';
@@ -90,6 +97,8 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
 
     it.each(['https://ingress.example.test', 'http://happier-agent-qa-unified-work-dev.localhost:3019'])(
         'keeps two redis-streams API replicas HTTPS-only at %s with an honest reachability reason and stable continuity', async (publicServerUrl) => {
+        // Each ingress represents a different Home with no previous publication.
+        await db.simpleCache.deleteMany({ where: { key: HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY } });
         process.env.HAPPIER_PUBLIC_SERVER_URL = publicServerUrl;
         process.env.HAPPIER_SOCKET_ADAPTER = 'redis-streams';
         const owner = await db.account.create({ data: { publicKey: 'iroh-multi-replica-owner', encryptionMode: 'plain', homeRole: 'owner' } });
@@ -152,6 +161,311 @@ describe('Home Iroh startup through real publication, HTTP and persistence', () 
                 await resetHomeIrohEndpointStateForTests();
                 resetHomeConnectionDescriptorRevisionOwnerForTests();
             }
+        }
+    });
+
+    it.each(['holder', 'follower'] as const)(
+        'keeps one shared descriptor when the %s starts first and the holder restarts', async (first) => {
+        const where = { key: HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY };
+        const copyWhere = { key: HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY };
+        await db.simpleCache.deleteMany({ where: copyWhere });
+        await db.simpleCache.deleteMany({ where });
+        const owner = await db.account.create({ data: { publicKey: 'holder-follower-owner', encryptionMode: 'plain', homeRole: 'owner' } });
+        const token = await auth.createToken(owner.id, undefined, { signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user', authenticationEvidence: [{ kind: 'home_method', methodId: 'key_challenge' }] });
+        const publicUrl = 'https://ingress.example.test';
+        const movedUrl = 'https://new-ingress.example.test';
+
+        // Isolated server module graphs, including each process's endpoint and publication owner.
+        // Each Prisma client connects to the same disposable SQLite simpleCache table.
+        const startReplica = async (
+            role: 'holder' | 'follower',
+            retire = false,
+            ingressUrl = retire && first === 'follower' ? undefined : retire ? movedUrl : publicUrl,
+            replicaName: string = role,
+        ) => {
+            const env = {
+                HAPPIER_SOCKET_ADAPTER: 'redis-streams',
+                HAPPIER_HOME_IROH_HOLDER: role === 'holder' ? '1' : undefined,
+                HAPPIER_HOME_IROH_MODE: retire || (role === 'follower' && first === 'holder') ? 'disabled' : 'enabled',
+                HAPPIER_SERVER_LIGHT_DATA_DIR: join(harness.baseDir, `shared-${first}-${replicaName}`),
+            };
+            harness.resetEnv({ ...env, HAPPIER_PUBLIC_SERVER_URL: ingressUrl });
+            vi.resetModules();
+            const storage = await import('@/storage/prisma');
+            await storage.initDbSqlite();
+            const { auth: replicaAuth } = await import('@/app/auth/auth');
+            await replicaAuth.init();
+            const { initEncrypt } = await import('@/modules/encrypt');
+            await initEncrypt();
+            await (await import('@/app/serverIdentity/serverIdentity')).initializeServerIdentityCache(process.env);
+            const { createHomeConnectionDescriptorContinuityStoreForServer: selectStore } = await import('@/app/features/homeConnectionDescriptorContinuity');
+            // Exercise the full-Home database store and consumers with the fixture's real SQLite client.
+            const homeEnv = () => ({ ...process.env, HAPPIER_DB_PROVIDER: 'postgres' });
+            const continuityStore = selectStore(homeEnv())!;
+            const { resolveTeamJoinLinkTarget } = await import('@/app/teams/invitations/joinScreenHome');
+            const { readHostedHomeConnectionDescriptor } = await import('@/app/workers/hostedServerGuest');
+            const { redeemHomeLoginAssertion } = await import('@/app/accountDirectory/accountDirectoryService');
+            const { createHomeApprovalGate } = await import('@/app/api/routes/auth/homeApprovalGate');
+            const startup = await import('./startup');
+            const endpoint = await import('./homeIrohEndpoint');
+            const { readPreparedHomeCredentialDestination } = await import('@/app/features/homeConnectionDescriptorPublication');
+            const { readHomeConfigEnvInTx } = await import('@/app/home/settings/homeSettings');
+            const { inTx } = await import('@/storage/inTx');
+            const app = Fastify({ logger: false }).withTypeProvider<ZodTypeProvider>();
+            enableSchemaValidation(app);
+            const { installHomeIrohIngress: installReplicaIngress } = await import('@/app/api/irohIngress');
+            const ingress = installReplicaIngress(app);
+            const { enableAuthentication: enableReplicaAuth } = await import('@/app/api/utils/enableAuthentication');
+            enableReplicaAuth(app as AppFastify);
+            const { featuresRoutes: registerReplicaFeatures } = await import('@/app/api/routes/features/featuresRoutes');
+            registerReplicaFeatures(app as AppFastify, { homeConnectionDescriptorContinuityStore: continuityStore });
+            const close = async () => {
+                await endpoint.resetHomeIrohEndpointStateForTests();
+                await app.close();
+                await storage.shutdownDbClient();
+            };
+            try {
+                const compose = startup.prepareHomeIrohStartup(process.env);
+                await app.listen({ host: '127.0.0.1', port: 0 });
+                const ingressPort = await ingress.listen();
+                await compose({ listener: resolveBoundServerListener(app), ingressPort, continuityStore });
+            } catch (error) {
+                await close();
+                throw error;
+            }
+
+            return {
+                continuityStore,
+                close,
+                enableIroh: () => {
+                    harness.resetEnv({ ...env, HAPPIER_HOME_IROH_MODE: 'enabled', HAPPIER_PUBLIC_SERVER_URL: ingressUrl });
+                    return startup.startComposedHomeIrohEndpoint(homeEnv());
+                },
+                readDestination: (prepared: NonNullable<ReturnType<typeof FeaturesResponseSchema.parse>['homeConnectionDescriptor']>) =>
+                    inTx(async (tx) => readPreparedHomeCredentialDestination({
+                        env: await readHomeConfigEnvInTx(tx, homeEnv()), prepared, continuityStore, tx,
+                    })),
+                readJoin: () => resolveTeamJoinLinkTarget(homeEnv(), continuityStore),
+                readHosted: () => readHostedHomeConnectionDescriptor(homeEnv()),
+                redeem: (assertion: unknown) => {
+                    const configured = { ...homeEnv(), HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED: '0' };
+                    return redeemHomeLoginAssertion({
+                        assertion, env: configured, homeApprovalGate: createHomeApprovalGate(configured),
+                        issueHomeToken: (tx, accountId) => replicaAuth.createTokenInTx(tx, accountId, undefined, {
+                            signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                        }),
+                    });
+                },
+                read: async (url = ingressUrl, identityEnv: NodeJS.ProcessEnv = {}) => {
+                    harness.resetEnv({ ...env, HAPPIER_PUBLIC_SERVER_URL: url, ...identityEnv });
+                    const publicResult = await app.inject({ url: '/v1/features' });
+                    expect(publicResult.statusCode).toBe(200);
+                    const authenticated = await app.inject({ url: '/v1/features/authenticated', headers: { authorization: `Bearer ${token}` } });
+                    expect(authenticated.statusCode).toBe(200);
+                    return {
+                        public: FeaturesResponseSchema.parse(publicResult.json()).homeConnectionDescriptor,
+                        authenticated: FeaturesResponseSchema.parse(authenticated.json()).homeConnectionDescriptor,
+                    };
+                },
+            };
+        };
+
+        const live = new Set<Awaited<ReturnType<typeof startReplica>>>();
+        const open = async (...params: Parameters<typeof startReplica>) => {
+            const replica = await startReplica(...params);
+            live.add(replica);
+            return replica;
+        };
+        let earlyFollower: Awaited<ReturnType<typeof startReplica>> | null = null;
+        try {
+            if (first === 'follower') {
+                const oldUrl = 'https://old-ingress.example.test';
+                const firstReplica = await open('follower', false, oldUrl);
+                const secondReplica = await open('follower', false, oldUrl, 'second-follower');
+                const initial = await firstReplica.read();
+                expect(initial.public?.endpoints).toEqual([{ kind: 'https', url: oldUrl }]);
+                expect(initial.authenticated).toEqual(initial.public);
+                expect(await secondReplica.read()).toEqual(initial);
+                await secondReplica.close();
+                live.delete(secondReplica);
+
+                earlyFollower = await open('follower', false, publicUrl, 'second-follower');
+                const afterRestart = await earlyFollower.read();
+                expect(afterRestart.public?.endpoints, 'HTTPS-only Home publishes its changed address at restart').toEqual([
+                    { kind: 'https', url: publicUrl },
+                ]);
+                expect(afterRestart.authenticated).toEqual(afterRestart.public);
+                expect(afterRestart.public?.revision).toBeGreaterThan(initial.public?.revision ?? 0);
+                const newContinuity = await earlyFollower.continuityStore.read();
+                for (let attempt = 0; attempt < 2; attempt += 1) {
+                    expect.soft(await firstReplica.read(), 'superseded follower stays silent at its old address').toEqual({
+                        public: undefined, authenticated: undefined,
+                    });
+                    expect.soft(await earlyFollower.read(), 'new address stays published').toEqual(afterRestart);
+                }
+                expect.soft(await earlyFollower.continuityStore.read(), 'followers stop advancing the revision').toEqual(newContinuity);
+                await firstReplica.close();
+                live.delete(firstReplica);
+            }
+            const holder = await open('holder');
+            const published = await holder.read();
+            expect(published.public?.endpoints).toEqual([
+                { kind: 'https', url: publicUrl },
+                { kind: 'iroh', endpointId: ENDPOINT_ID, relayUrls: ['https://relay.example.test'] },
+            ]);
+            expect(published.authenticated?.endpoints[1]).toMatchObject({ kind: 'iroh', directAddresses: ['192.0.2.10:41000'] });
+            const holderDescriptor = published.authenticated;
+            if (!holderDescriptor) throw new Error('Holder descriptor is required for the signed login fixture');
+            const holderJoin = await holder.readJoin();
+            expect(holderJoin).toMatchObject({ serverId: holderDescriptor.homeServerIdentityId, homeTarget: expect.any(String) });
+            const signer = await import('@/app/accountDirectory/accountDirectorySigner');
+            const signing = signer.accountDirectorySigningKeyMetadata(process.env);
+            const serverId = holderDescriptor.homeServerIdentityId;
+            await db.accountDirectoryLink.create({ data: {
+                accountId: owner.id, issuerServerIdentityId: serverId, issuerSubjectId: owner.id,
+                issuerSigningKeyId: signing.keyId,
+                issuerSigningPublicKey: new Uint8Array(signer.resolveAccountDirectorySigningKeyPair(process.env).publicKey),
+            } });
+            const recipient = await createHomeEnrollmentTokenRecipient(getHomeEnrollmentTokenRecipientProfile(), randomBytes);
+            const mintAssertion = () => signer.mintHomeLoginAssertion({
+                issuerSubjectId: owner.id, audienceHomeServerIdentityId: serverId, env: process.env,
+                clientBoxPublicKeyBase64: encodeBase64(recipient.publicKey, 'base64'),
+                credentialDestinationDigestBase64Url: createHomeCredentialDestinationDigestV1(holderDescriptor),
+            });
+            const committed = await holder.continuityStore.read();
+            expect(committed?.irohEndpointId).toBe(ENDPOINT_ID);
+            const follower = earlyFollower ?? await open('follower');
+            expect.soft(await follower.continuityStore.read(), 'follower startup changed the holder record').toEqual(committed);
+            const followerFeatures = await follower.read();
+            expect.soft(followerFeatures.public, 'GET /v1/features on follower').toEqual(published.public);
+            expect.soft(followerFeatures.authenticated, 'GET /v1/features/authenticated on follower').toEqual(published.authenticated);
+            expect.soft(await follower.readJoin(), 'joinScreenHome on follower').toEqual(holderJoin);
+            const hosted = await follower.readHosted().catch((error: unknown) =>
+                ({ error: error instanceof Error ? error.name : error }));
+            expect.soft(hosted, 'hostedServerGuest on follower').toEqual(published.authenticated);
+            const redeemed = await follower.redeem(await mintAssertion()).catch((error: unknown) =>
+                ({ error: error && typeof error === 'object' && 'code' in error ? error.code : error }));
+            expect.soft(redeemed, 'accountDirectoryService redemption on follower').toMatchObject({
+                homeServerIdentityId: serverId, sealedHomeTokenBase64Url: expect.any(String),
+            });
+            if (first === 'holder') {
+                expect.soft(await follower.read(movedUrl), 'follower omits the copy after its configured public address changes').toEqual({
+                    public: undefined, authenticated: undefined,
+                });
+                await expect.soft(follower.readDestination(holderDescriptor), 'transaction refuses a prepared record after ingress changes')
+                    .rejects.toThrow('Home connection descriptor publication is unavailable');
+                await expect.soft(follower.redeem(await mintAssertion()), 'old-address assertion cannot issue a token')
+                    .rejects.toMatchObject({ code: 'home_redemption_unavailable' });
+            }
+            expect.soft(await follower.continuityStore.read(), 'follower features changed the holder record').toEqual(committed);
+            expect.soft(await holder.read(), 'holder answers after follower features').toEqual(published);
+            await holder.close();
+            live.delete(holder);
+
+            expect.soft(await follower.read(), 'follower reads while holder is stopped').toEqual(published);
+
+            const restartedHolder = await open('holder');
+            expect.soft(await restartedHolder.read(), 'holder restart changed the descriptor').toEqual(published);
+            expect.soft(await restartedHolder.continuityStore.read(), 'holder restart changed the record').toEqual(committed);
+            if (first === 'holder') {
+                await db.$executeRaw`
+                    CREATE TRIGGER reject_home_descriptor_copy BEFORE UPDATE ON "SimpleCache"
+                    WHEN OLD."key" = 'home.connection-descriptor.published.v1'
+                    BEGIN SELECT RAISE(ABORT, 'descriptor write failed'); END
+                `;
+                try {
+                    const refused = await restartedHolder.read(movedUrl);
+                    expect.soft(refused.authenticated, 'failed copy write omits the candidate').toBeUndefined();
+                    expect.soft(await restartedHolder.continuityStore.read(), 'failed copy write rolls back continuity').toEqual(committed);
+                    expect.soft(await follower.read(), 'failed copy write preserves the previous publication').toEqual(published);
+                } finally {
+                    await db.$executeRaw`DROP TRIGGER reject_home_descriptor_copy`;
+                }
+            }
+            await restartedHolder.read(movedUrl); // The authenticated request publishes the moved ingress.
+            let moved = await restartedHolder.read(movedUrl);
+            expect(moved.authenticated?.endpoints[0]).toEqual({ kind: 'https', url: movedUrl });
+            expect(moved.authenticated?.revision).toBeGreaterThan(published.authenticated?.revision ?? 0);
+            let movedRecord = await restartedHolder.continuityStore.read();
+            expect.soft(await follower.read(movedUrl), 'follower answers after the holder moves ingress').toEqual(moved);
+            expect.soft(await follower.read(movedUrl, {
+                HAPPIER_CANONICAL_SERVER_URL: 'https://other-home.example.test',
+            }), 'follower rejects another canonical address').toEqual({ public: undefined, authenticated: undefined });
+            if (first === 'holder') {
+                const copy = await db.simpleCache.findUnique({ where: copyWhere });
+                expect.soft(copy?.value.length ?? 0, 'descriptor exceeds the continuity payload budget').toBeGreaterThan(191);
+                if (copy) {
+                    expect.soft(JSON.parse(copy.value), 'the stored copy has the authenticated shape').toEqual(moved.authenticated);
+                    const omitted = { public: undefined, authenticated: undefined };
+                    for (const value of [
+                        '{',
+                        JSON.stringify(published.authenticated),
+                        JSON.stringify({ ...moved.authenticated, endpoints: holderDescriptor.endpoints }),
+                    ]) {
+                        await db.simpleCache.update({ where: copyWhere, data: { value } });
+                        expect.soft(await follower.read(movedUrl), 'unreadable, old or content-mismatched copy').toEqual(omitted);
+                    }
+                    await db.simpleCache.delete({ where: copyWhere });
+                    const recovered = (await follower.read(movedUrl)).authenticated;
+                    expect.soft(recovered?.endpoints, 'older continuity with no descriptor copy recovers HTTPS').toEqual([
+                        { kind: 'https', url: movedUrl },
+                    ]);
+                    expect.soft(recovered?.revision, 'HTTPS fallback advances legacy continuity').toBeGreaterThan(moved.authenticated?.revision ?? 0);
+                    expect.soft((await follower.continuityStore.read())?.irohEndpointId, 'fallback preserves the pin').toBe(ENDPOINT_ID);
+                    const restored = await restartedHolder.read(movedUrl);
+                    expect.soft(restored.authenticated?.endpoints, 'holder wins after fallback').toEqual(moved.authenticated?.endpoints);
+                    expect.soft(restored.authenticated?.revision, 'holder advances the HTTPS fallback revision').toBeGreaterThan(recovered?.revision ?? 0);
+                    moved = await restartedHolder.read(movedUrl);
+                    movedRecord = await restartedHolder.continuityStore.read();
+                    expect.soft(await follower.read(movedUrl), 'holder saves its copy again').toEqual(moved);
+                }
+            }
+            expect.soft(await follower.continuityStore.read(), 'follower changed the moved holder record').toEqual(movedRecord);
+            await restartedHolder.close();
+            live.delete(restartedHolder);
+
+            const retiringHolder = await open('holder', true);
+            const retired = await retiringHolder.read();
+            if (first === 'holder') {
+                expect(retired.authenticated?.endpoints).toEqual([{ kind: 'https', url: movedUrl }]);
+                expect(retired.authenticated?.revision).toBeGreaterThan(moved.authenticated?.revision ?? 0);
+                expect.soft((await follower.continuityStore.read())?.irohEndpointId, 'retirement with HTTPS clears the pinned endpoint').toBeUndefined();
+                const staleCopy = await db.simpleCache.findUnique({ where: copyWhere });
+                expect.soft(JSON.parse(staleCopy?.value ?? 'null'), 'the older Iroh copy still exists').toEqual(moved.authenticated);
+                expect.soft(await follower.read(movedUrl), 'follower ignores the stale Iroh copy after retirement').toEqual(retired);
+                const finalUrl = 'https://retired-ingress.example.test';
+                const restartedFollower = await open('follower', false, finalUrl);
+                const republished = await restartedFollower.read();
+                expect(republished.public?.endpoints).toEqual([{ kind: 'https', url: finalUrl }]);
+                expect(republished.authenticated).toEqual(republished.public);
+                expect(republished.public?.revision).toBeGreaterThan(retired.public?.revision ?? 0);
+                expect.soft(await follower.read(finalUrl), 'another follower answers the post-retirement address').toEqual(republished);
+                expect((await retiringHolder.enableIroh()).status).toBe('active');
+                const reenabled = await retiringHolder.read();
+                expect.soft(reenabled.authenticated?.endpoints, 'same holder republishes Iroh after a follower advances continuity').toEqual(moved.authenticated?.endpoints);
+                expect.soft(reenabled.authenticated?.revision ?? 0, 'reenabled holder revision advances from the follower').toBeGreaterThan(republished.authenticated?.revision ?? 0);
+                const current = await retiringHolder.read();
+                expect.soft(await follower.read(movedUrl), 'follower serves the returning holder after having published HTTPS').toEqual(current);
+                expect.soft(await restartedFollower.read(), 'follower with old ingress cannot overwrite or serve the returning holder').toEqual({
+                    public: undefined, authenticated: undefined,
+                });
+                expect.soft(await retiringHolder.read(), 'returning holder still answers').toEqual(current);
+            } else {
+                expect(retired).toEqual({ public: undefined, authenticated: undefined });
+                expect.soft(await db.simpleCache.findUnique({ where: copyWhere }), 'retirement without HTTPS withdraws the saved descriptor').toBeNull();
+                expect.soft(await follower.continuityStore.read(), 'retirement without a replacement keeps continuity').toEqual(movedRecord);
+                expect.soft(await follower.read(undefined, { HAPPIER_PUBLIC_SERVER_URL: undefined }), 'follower without HTTPS observes explicit retirement without a replacement').toEqual(retired);
+                const recovered = (await follower.read(publicUrl)).authenticated;
+                expect.soft(recovered?.endpoints, 'missing Iroh copy permits HTTPS recovery by a superseded follower').toEqual([
+                    { kind: 'https', url: publicUrl },
+                ]);
+                expect.soft(recovered?.revision ?? 0, 'recovery advances the withdrawn Iroh revision').toBeGreaterThan(moved.authenticated?.revision ?? 0);
+                expect.soft((await follower.continuityStore.read())?.irohEndpointId, 'HTTPS-only recovery retains the prior pin').toBe(ENDPOINT_ID);
+            }
+        } finally {
+            for (const replica of live) await replica.close();
+            await db.simpleCache.deleteMany({ where });
+            await db.simpleCache.deleteMany({ where: copyWhere });
         }
     });
 

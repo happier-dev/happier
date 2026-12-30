@@ -226,6 +226,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
   return {
     kind: 'pty',
     nativePreambleTransport: 'pty',
+    ...(heldAgent ? { observesHeldReplacementExit: true as const } : {}),
     interruptSendsEscape: true,
     async createOrAttachHost(opts) {
       const existing = sessions.get(opts.sessionName);
@@ -281,6 +282,7 @@ export function createPtyTerminalHostAdapter(params?: Readonly<{
         agent: {
           ...(heldAgent ? { startHeld: request => startHeldAgent({ ...request,
             gracefulRootExitGraceMs: opts.gracefulRootExitGraceMs }) } : {}),
+          ...(opts.onReplacementExit ? { onReplacementExit: opts.onReplacementExit } : {}),
           ...(opts.requiredFiles ? { requiredFiles: opts.requiredFiles } : {}),
           ...(stdinPreamble ? { stdinPreamble } : {}),
           // Bytes: the screen model decodes UTF-8 itself, across chunk boundaries.

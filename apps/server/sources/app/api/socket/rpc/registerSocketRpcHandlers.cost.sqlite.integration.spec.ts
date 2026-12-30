@@ -3,7 +3,7 @@ import type { Socket } from 'socket.io';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { socketRpcCodec } from '@happier-dev/sync-client';
-import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMachineAdmissionUnavailableError, RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpcErrors';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, MACHINE_PLAIN_DATA_KEY_MARKER,
     buildAccountStoredContentCompatibilitySocketAuthV1, decodeBase64, encodePlainMachineStoredContent } from '@happier-dev/protocol';
@@ -129,13 +129,14 @@ describe('Socket RPC request admission cost', () => {
         };
         const ownerSocket = caller(owner.id);
         const guestSocket = caller(guest.id);
-        const call = async (socket: typeof ownerSocket, path: string) => {
+        const call = async (socket: typeof ownerSocket, path: string, operation?: string) => {
+            const callMethod = operation ? `${machine.id}:${operation}` : method;
             const callback = vi.fn();
             let requests = 0;
             const stopObserving = observeSqliteRequests({ before: () => { requests++; } });
             discover.mockClear();
             try {
-                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method, params: {} }, callback);
+                await triggerSocketHandler(socket, SOCKET_RPC_EVENTS.CALL, { method: callMethod, params: {} }, callback);
                 expect(callback).toHaveBeenCalledTimes(1);
                 const guest = socket === guestSocket;
                 expect(requests, path).toBe(guest ? 2 : 1);
@@ -151,13 +152,16 @@ describe('Socket RPC request admission cost', () => {
             effectAttempted: false,
             failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403 },
         };
-        const compare = async (response: unknown, reason: string) => {
-            const diagnostic = { reason, requiredFact: 'machine_online', remedy: 'reconnect_machine' };
-            expect.soft(response).toMatchObject({ ok: false, machineAvailabilityDiagnostic: diagnostic });
-            await expect.soft(socketRpcCodec.decodeResult({ mode: 'plain' }, response, 'availability')).rejects
-                .toMatchObject({ details: diagnostic });
+        const compare = async (response: unknown, reason: string, admittedDirectly: boolean) => {
+            const diagnostic = { reason, requiredFact: reason === 'machine_operation_capability_unconfirmed'
+                ? 'machine_operation_capability' : 'machine_online', remedy: 'reconnect_machine' };
+            expect.soft(response).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+                effectAttempted: false, machineAvailabilityDiagnostic: diagnostic });
+            const error = await socketRpcCodec.decodeResult({ mode: 'plain' }, response, 'availability').catch((error: unknown) => error);
+            expect.soft(error).toMatchObject({ rpcErrorCode: 'target_unavailable', details: diagnostic });
+            expect.soft(isRpcMachineAdmissionUnavailableError(error)).toBe(admittedDirectly);
         };
-        await compare(await call(ownerSocket, 'unmanaged/direct'), 'machine_offline');
+        await compare(await call(ownerSocket, 'unmanaged/direct'), 'machine_offline', true);
         const managed = await db.managedMachine.create({ data: {
             homeId: 'home', custodianAccountId: owner.id, enrolledMachineId: machine.id,
             admittedActionRequestId: randomUUID(), admittedInput: {}, launch: {}, retention: { kind: 'until-delete' },
@@ -170,13 +174,17 @@ describe('Socket RPC request admission cost', () => {
             for (const active of [false, true]) {
                 await db.machine.update({ where: { id: machine.id }, data: { active } });
                 const path = active ? 'forward' : 'direct';
-                await compare(await call(ownerSocket, `${power}/${path}`), power === 'running' ? 'machine_offline' : `machine_${power}`);
+                await compare(await call(ownerSocket, `${power}/${path}`), power === 'running' ? 'machine_offline' : `machine_${power}`, !active);
                 if (power === 'stopped') {
                     expect(await call(guestSocket, `unshared/${path}`)).toStrictEqual(forbidden);
                     const grant = await db.machineGrant.create({ data: {
                         principalKind: 'account', machineId: machine.id, accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id,
                     } });
-                    await compare(await call(guestSocket, `use/${path}`), 'machine_stopped');
+                    await compare(await call(guestSocket, `use/${path}`), 'machine_stopped', !active);
+                    if (active) {
+                        await compare(await call(guestSocket, 'unconfirmed/direct', RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH),
+                            'machine_operation_capability_unconfirmed', true);
+                    }
                     await db.machineGrant.delete({ where: { id: grant.id } });
                     expect(await call(guestSocket, `withdrawn/${path}`)).toStrictEqual(forbidden);
                 }

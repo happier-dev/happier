@@ -1,4 +1,5 @@
-import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/spawnSession';
+import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
+import { readAgentStartupFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { projectPluginFailureMessage } from '@happier-dev/protocol/plugins/failureProjection';
@@ -41,7 +42,11 @@ import {
 import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/resolveConcreteBackendTargetRefs';
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
-import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { stat } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
+import { absolutePathFromWorkingDirectory } from '@happier-dev/cli-common/path';
+import { readAgentCliOverrideForRuntime, resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+import { refuseSpawnLaunchProfile, type AdmittedPresetEnvironment } from './resolveSpawnLaunchProfileDefaults';
 import { hasAgentConnectedAccount, leavesOwnSignInOut, picksAgentSignIn, prepareAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
@@ -72,7 +77,7 @@ import { isPrimaryAgentContributionDefinition } from '@/plugins/projection/regis
 import { resolveAgentCliRuntimeSpecForLookupId } from '@/packagedRuntime/managedTools/requireAgentCliCommand';
 import { resolveMemberRunnableAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
-import { resolveAgentNativeHomeLaunchEnvironment } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
+import { omitNativeSignInStandIns, resolveAgentNativeHomeLaunchEnvironment, resolveOrdinaryNativeHome } from '@/agent/runtime/resolveAgentNativeHomeLaunchEnvironment';
 
 export type AdmittedProviderToolPrerequisites = (basis: Readonly<{
   agentId: string | null;
@@ -129,12 +134,13 @@ export function expandSpawnProfileEnvironment(
   processEnv: NodeJS.ProcessEnv,
   allowNativeAccountCredentials = true,
   literalNames?: ReadonlySet<string>,
+  onUnresolvedReferences?: (key: string, names: readonly string[]) => void,
 ): Record<string, string> {
   const sessionProfileEnv: Record<string, string> = profileId === undefined ? {} : { HAPPIER_SESSION_PROFILE_ID: profileId };
   return expandEnvironmentVariables(
     { ...profileEnv, ...sessionProfileEnv },
     allowNativeAccountCredentials ? processEnv : {},
-    { literalNames },
+    { literalNames, onUnresolvedReferences },
   );
 }
 
@@ -150,6 +156,11 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   processEnv: NodeJS.ProcessEnv;
   happyHomeDir?: string;
   profileEnvironmentVariables?: Readonly<Record<string, string>>;
+  admittedPresetEnvironment?: AdmittedPresetEnvironment;
+  /** Raw launch values when processEnv already includes the expanded Preset environment. */
+  presetLaunchValues?: Readonly<Record<string, string>>;
+  /** Baseline for a caller that has already expanded and merged the Preset environment. */
+  hostProcessEnv?: NodeJS.ProcessEnv;
   savedSecretEnvironmentNames?: readonly string[];
   allowNativeAccountCredentials?: boolean;
   pluginRuntimeRegistry?: ResolvedExecutablePluginRuntimeRegistry;
@@ -191,6 +202,7 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
     }) : await resolveAgentCliLaunchSpecForSession(input.agentId, {
       ...resolutionOptions, options: input.options, savedSecretOperationContext: input.savedSecretOperationContext,
       suppliedDefinition: input.suppliedDefinition, signal: input.signal,
+      hostProcessEnv: input.hostProcessEnv ?? (input.profileEnvironmentVariables ? input.processEnv : undefined),
     });
   } catch (error) {
     if (!isPluginError(error)) throw error;
@@ -209,11 +221,30 @@ export async function validateSpawnAgentCliLaunch(input: Readonly<{
   }
   try {
     // Installing the Agent can't repair a program the person chose, so this is not a missing Agent.
-    const chosen = input.memberAgentCliLaunch ? null : readMissingChosenAgentProgramMessage(
-      resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions), resolutionOptions.processEnv);
+    const runtimeSpec = resolveAgentCliRuntimeSpecForLookupId(input.agentId, resolutionOptions);
+    const chosen = input.memberAgentCliLaunch ? null : readMissingChosenAgentProgramMessage(runtimeSpec, resolutionOptions.processEnv);
     if (chosen) {
       const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure('agent_program_unavailable', chosen);
       return { ok: false, errorCode, errorMessage, errorDetail };
+    }
+    const preset = input.admittedPresetEnvironment;
+    if (preset && !input.memberAgentCliLaunch) {
+      const key = resolveAgentCliOverrideEnvKey(runtimeSpec.id);
+      const value = (input.presetLaunchValues ?? input.profileEnvironmentVariables)?.[key];
+      const program = readAgentCliOverrideForRuntime(runtimeSpec, resolutionOptions.processEnv);
+      if (value !== undefined && preset.extraEnvironmentVariables.some(entry => entry.name === key && entry.value === value)
+        && program && (isAbsolute(program) || program.includes('/') || (process.platform === 'win32' && program.includes('\\')))) {
+        const path = absolutePathFromWorkingDirectory(program, input.options.directory);
+        const missing = await stat(path).then(() => false, (error: unknown) =>
+          error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'));
+        if (missing) {
+          const { errorCode, errorMessage, errorDetail } = refuseSpawnLaunchProfile(
+            { profileId: preset.presetId, reason: 'profile_program_path_missing' },
+            `The program path in Preset ${preset.presetName} doesn't exist`,
+          );
+          return { ok: false, errorCode, errorMessage, errorDetail };
+        }
+      }
     }
     return { ok: false, errorMessage: buildMissingAgentCliCommandErrorMessage(input.agentId, resolutionOptions) };
   } catch {
@@ -317,6 +348,7 @@ export async function resolveSpawnChildEnvironment(params: {
   /** Registry-resolved routing id for a canonical `agentTarget`. */
   resolvedAgentId?: string | null;
   profileEnvironmentVariables: Record<string, string>;
+  admittedPresetEnvironment?: AdmittedPresetEnvironment;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
   /** Literal environment names supplied by a Session grant. */
@@ -338,13 +370,14 @@ export async function resolveSpawnChildEnvironment(params: {
     qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   } | null;
   providerEnvironmentOverlay?: SessionEnvOverlayV1;
-  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot?: string) => Promise<LateProviderBindingMaterialization>;
+  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot: string | undefined) => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
   nativeAccountSettings?: Readonly<Record<string, unknown>>;
+  separateNativeHome?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
   try {
     return await resolveSpawnChildEnvironmentImpl(params);
@@ -374,6 +407,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   acceptedTeamCredentialBinding?: import('@happier-dev/protocol/teams/credentials/sessionBindingIntentV1').SessionTeamCredentialBindingIntentV1 | null;
   resolvedAgentId?: string | null;
   profileEnvironmentVariables: Record<string, string>;
+  admittedPresetEnvironment?: AdmittedPresetEnvironment;
   /** The names above whose value a Saved Secret filled. */
   savedSecretEnvironmentNames?: readonly string[];
   /** Literal environment names supplied by a Session grant. */
@@ -395,13 +429,14 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     qualifiedPurposeBindingSnapshot?: AgentSpawnQualifiedPurposeBindingSnapshot | null;
   } | null;
   providerEnvironmentOverlay?: SessionEnvOverlayV1;
-  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot?: string) => Promise<LateProviderBindingMaterialization>;
+  materializeProviderBindingAfterHooks?: (isolatedNativeHomeSourceRoot: string | undefined) => Promise<LateProviderBindingMaterialization>;
   providerBindingContext?: ProviderBindingPrerequisiteContext;
   providerBindingPrerequisitesOnly?: boolean;
   providerToolPrerequisitesAdmitted?: AdmittedProviderToolPrerequisites;
   runtimePrerequisitesAlreadyResolved?: boolean;
   allowNativeAccountCredentials?: boolean;
   nativeAccountSettings?: Readonly<Record<string, unknown>>;
+  separateNativeHome?: boolean;
 }): Promise<ResolveSpawnChildEnvironmentResult> {
   const startedAt = performance.now();
   let phaseStartedAt = startedAt;
@@ -492,6 +527,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   async function readPluginSpawnDecision(): Promise<Readonly<{
     allowed: boolean;
     errorMessage: string | null;
+    reasonCode?: string;
     agentPluginAllowed?: boolean;
   }>> {
     if (!params.happyHomeDir) {
@@ -553,14 +589,13 @@ async function resolveSpawnChildEnvironmentImpl(params: {
         };
       }
       if (outcome.status === 'fulfilled' && outcome.result && typeof outcome.result === 'object' && !Array.isArray(outcome.result)) {
-        const reason = (outcome.result as Record<string, unknown>).errorMessage
-          ?? (outcome.result as Record<string, unknown>).message
-          ?? (outcome.result as Record<string, unknown>).reason;
-        if (typeof reason === 'string' && reason.trim().length > 0) {
-          return {
-            allowed: false,
-            errorMessage: reason.trim(),
-          };
+        const decision = outcome.result as Record<string, unknown>;
+        if (decision.decision !== 'deny') continue;
+        const reason = decision.errorMessage ?? decision.message ?? decision.reason;
+        const errorMessage = typeof reason === 'string' ? reason.trim() : '';
+        const reasonCode = readAgentStartupFailureCode(decision.reasonCode);
+        if (errorMessage || reasonCode) {
+          return { allowed: false, errorMessage: errorMessage || null, reasonCode: reasonCode ?? undefined };
         }
       }
     }
@@ -657,9 +692,10 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     ...params.savedSecretEnvironmentNames ?? [],
     ...params.grantedLiteralEnvironmentNames ?? [],
   ]);
+  const unresolvedProfileReferences = new Map<string, readonly string[]>();
   const expandedProfileEnv = expandSpawnProfileEnvironment(
     profileEnv, params.options.profileId, params.processEnv, params.allowNativeAccountCredentials,
-    literalEnvironmentNames,
+    literalEnvironmentNames, (key, references) => unresolvedProfileReferences.set(key, references),
   );
   // Connected Account materialization is producer-authored credential output,
   // not a profile template. Preserve its bytes exactly even when a secret
@@ -679,6 +715,8 @@ async function resolveSpawnChildEnvironmentImpl(params: {
 
   function validateAgentCliLaunch(agentId: string, processEnv: NodeJS.ProcessEnv) {
     return validateSpawnAgentCliLaunch({ agentId, processEnv, options: params.options,
+      ...(Object.keys(expandedProfileEnv).length ? { hostProcessEnv: params.processEnv } : {}),
+      admittedPresetEnvironment: params.admittedPresetEnvironment, presetLaunchValues: profileEnv,
       memberAgentCliLaunch: params.memberAgentCliLaunch, signal: params.signal,
       pluginRuntimeRegistry: params.pluginRuntimeRegistry,
       savedSecretOperationContext: params.savedSecretOperationContext });
@@ -767,11 +805,15 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   if (shouldResolvePluginPrerequisites) {
     const pluginSpawnDecision = await readPluginSpawnDecision();
     if (!pluginSpawnDecision.allowed) {
+      const { errorCode, errorMessage, errorDetail } = projectSpawnValidationFailure(
+        pluginSpawnDecision.reasonCode ?? 'plugin_spawn_prerequisite_denied',
+        pluginSpawnDecision.errorMessage ?? 'Plugin spawn prerequisite hook denied daemon spawn.',
+      );
       return {
         ok: false,
-        errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
-        errorMessage: pluginSpawnDecision.errorMessage ?? 'Plugin spawn prerequisite hook denied daemon spawn.',
-        errorDetail: projectSpawnValidationFailure('plugin_spawn_prerequisite_denied').errorDetail,
+        errorCode,
+        errorMessage,
+        errorDetail,
         cleanupOnFailure,
         cleanupOnExit,
         ...(materializationDiagnostics ? { materializationDiagnostics } : {}),
@@ -865,10 +907,11 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     };
   }
   let requesterNativeHome: Readonly<{ agentId: string; homeKey: string; root: string }> | undefined;
+  const nativeHome = params.materializeProviderBindingAfterHooks || params.allowNativeAccountCredentials === false
+    ? (await (await readCatalogEntry())?.getConnectedServiceStateSharingDescriptor?.())?.nativeHome
+    : undefined;
   if (params.allowNativeAccountCredentials === false && resolvedAgentId) {
-    const entry = await readCatalogEntry();
-    const descriptor = await entry?.getConnectedServiceStateSharingDescriptor?.();
-    const homeKey = descriptor?.nativeHome?.environmentKey;
+    const homeKey = nativeHome?.environmentKey;
     const root = params.connectedServiceAuth?.targetMaterializedRoot;
     if (!homeKey || !root || sanitizedAuthEnv[homeKey] !== root) return requesterNativeHomeUnavailable(resolvedAgentId);
     requesterNativeHome = { agentId: resolvedAgentId, homeKey, root };
@@ -920,7 +963,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   const requesterNativeHomeRoot = providerNativeHome && providerNativeHome.environmentKey === requesterNativeHome?.homeKey
     ? providerNativeHome.root
     : requesterNativeHome?.root;
-  const launch = prepareAgentLaunchEnvironment({
+  const preparedLaunch = prepareAgentLaunchEnvironment({
     processEnv: params.processEnv, environment: { ...extraEnvForChild, ...providerEnv },
     pickedSignIn: requesterNativeHome || signInPicked || parsedProviderOverlay.length > 0 ? {
       agents: [selectedAgent], values: { ...nativeHomeEnvironment, ...expandedProfileEnv, ...sanitizedAuthEnv, ...providerEnv },
@@ -934,7 +977,16 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       windowsRequesterProfile: requesterNativeHome?.homeKey === 'HOME' ? requesterNativeHomeRoot : undefined,
     } : { kind: 'own' },
   });
-  extraEnvForChild = launch.values;
+  const material = lateProviderMaterialization?.providerBindingLaunchHandoff?.materialization;
+  const standInEnvKeys = material?.kind === 'spawnEnv' ? material.nativeSignInStandInEnvKeys : undefined;
+  const ordinaryNativeHome = standInEnvKeys && params.allowNativeAccountCredentials !== false
+    && !params.memberAgentCliLaunch && !params.connectedServiceAuth?.targetMaterializedRoot && !params.separateNativeHome
+    ? resolveOrdinaryNativeHome(nativeHome, params.processEnv)
+    : undefined;
+  const launch = omitNativeSignInStandIns(preparedLaunch, {
+    nativeHome, ordinaryNativeHome, standInEnvKeys, baseEnvironment: params.processEnv,
+  });
+  extraEnvForChild = { ...launch.values };
   // Compare after all overlays and unsets. Only a Provider home composed from
   // the admitted requester home may replace it.
   if (requesterNativeHome && extraEnvForChild[requesterNativeHome.homeKey] !== requesterNativeHomeRoot) {
@@ -948,7 +1000,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
       && !literalEnvironmentNames.has(name)
     ));
   const missingVarDetails = findUnexpandedAuthEnvironmentReferences(
-    extraEnvForChild,
+    unresolvedProfileReferences,
     survivingProfileCredentialEnvironmentVariables,
   );
   if (missingVarDetails.length > 0) {
@@ -1132,7 +1184,7 @@ async function resolveSpawnChildEnvironmentImpl(params: {
     expandedEnvironmentVariables: extraEnv,
     extraEnvForChild,
     unsetEnvKeys: launch.unset,
-    providerEnvKeys: Object.freeze(providerEnvKeys.concat(launch.providerUnsets)),
+    providerEnvKeys: Object.freeze(providerEnvKeys.concat(preparedLaunch.providerUnsets)),
     ...(lateProviderMaterialization
       ? { providerBindingLaunchHandoff: lateProviderMaterialization.providerBindingLaunchHandoff }
       : {}),

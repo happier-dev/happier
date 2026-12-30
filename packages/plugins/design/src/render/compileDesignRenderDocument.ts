@@ -6,6 +6,7 @@ import {
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from '../artifacts/designPackageV1.js';
 import type { DesignStylesV1 } from '../artifacts/designMarkup.js';
 import type { DesignFrameV1 } from '../artifacts/designWorkV1.js';
+import { DESIGN_FRAME_ATTRIBUTE } from './designFrameSizing.js';
 import { DESIGN_FRAME_ISOLATION_CSS, DESIGN_LAYER_ATTRIBUTE, designFrameQueryCss, designFrameRootStyles } from './renderDesignFrame.js';
 
 type DesignRenderDocumentInput = Readonly<{
@@ -26,7 +27,7 @@ function compileDesignFrameHost(input: DesignRenderDocumentInput): string {
     const style = serializeDesignInlineStyles(designFrameRootStyles({ width, height, tokens: input.tokens, frame: input.frame }));
     return `<div data-sc-finite-host style="width:${width}px;height:${height}px"><template shadowrootmode="open">`
         + `<style>${DESIGN_FRAME_ISOLATION_CSS}</style><style>${authorCss}</style>`
-        + `<div data-sc-frame${serializeDesignAttributes({ style })}>${layerHtml}</div></template></div>`;
+        + `<div ${DESIGN_FRAME_ATTRIBUTE}${serializeDesignAttributes({ style })}>${layerHtml}</div></template></div>`;
 }
 
 function renderDocument(body: string, css: string, input: DesignRenderDocumentInput) {

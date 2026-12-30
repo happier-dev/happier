@@ -421,6 +421,7 @@ export function registerPluginWebhookIngressRoute(
                         preparePluginWebhookSignatureVerifierV1({
                             opaqueRouteId: (request.params as { opaqueRouteId: string }).opaqueRouteId,
                             method: request.method,
+                            env,
                             headers,
                             signal: reservation.deadlineController.signal,
                         }),

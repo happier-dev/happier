@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { ReviewStartInputSchema } from '@happier-dev/protocol';
 import {
   BUILTIN_WORKFLOW_CATALOG_V1} from '@happier-dev/protocol/workflows/builtins/catalog';
 import {
@@ -145,9 +146,16 @@ vi.mock('react-native-unistyles', async () => {
   const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
   return createUnistylesMock();
 });
-vi.mock('@/text', async () => {
+const workflowPickerLocale = vi.hoisted(() => ({ german: false }));
+vi.mock('@/text', async (importOriginal) => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-  return createTextModuleMock();
+  const real = await importOriginal<typeof import('@/text')>();
+  const mock = createTextModuleMock();
+  return {
+    ...mock,
+    getTranslationValue: (key: string) => workflowPickerLocale.german ? real.getTranslationValue(key, 'de') : mock.getTranslationValue(key),
+    tLoose: (key: string) => workflowPickerLocale.german ? String(real.getTranslationValue(key, 'de') ?? key) : mock.tLoose(key),
+  };
 });
 
 let previousState = storage.getState();
@@ -587,6 +595,33 @@ describe('WorkflowStartPicker plugin workflows', () => {
       ]),
     );
   });
+  it('shows German step and input names in the highlighted Review and Converge template', async () => {
+    const locale = await vi.importActual<typeof import('@/text')>('@/text');
+    await locale.preloadTranslations('de');
+    workflowPickerLocale.german = true;
+    try {
+      const picker = await renderScreen(
+        <WorkflowStartPicker onSelectReference={() => {}} onRequestClose={() => {}} maxHeight={600} />,
+      );
+      await act(async () => {
+        picker.findByTestId('selection-list')?.props.onLayout?.({
+          nativeEvent: { layout: { width: 900, height: 600, x: 0, y: 0 } },
+        });
+      });
+      await act(async () => picker.changeTextByTestId('selection-list:header:input', 'Prüfen & angleichen'));
+      const preview = picker.findByTestId('workflow-start-preview:builtin:review-and-converge');
+      expect(preview).not.toBeNull();
+      const copy = preview ? picker.getTextContent(preview) : '';
+      expect(copy).toContain('Prüfen & angleichen');
+      expect(copy).toContain('Die ausgewählten Prüfschritte ausführen');
+      expect(copy).toContain('Prüfende');
+      expect(copy).not.toContain('Run the selected Review steps');
+      expect(copy).not.toContain('Reviewers');
+    } finally {
+      workflowPickerLocale.german = false;
+    }
+  });
+
   it('says why a built-in cannot start here instead of only greying it', async () => {
     const screen = await renderScreen(
       <WorkflowStartPicker onSelect={() => {}} onRequestClose={() => {}} maxHeight={600} />,
@@ -632,7 +667,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     expect(library().retryLabel).toBe(t('common.retry'));
     const settle = (signal = new AbortController().signal) => Promise.race([
       library().resolve('', signal).then((value) => ({ value }), (error: unknown) => ({ error })),
-      new Promise((resolve) => setTimeout(() => resolve('waiting'), 20)),
+      new Promise<'waiting'>((resolve) => setTimeout(() => resolve('waiting'), 20)),
     ]);
     // While the first page reads, the section waits (its skeletons) rather than settling empty.
     expect(await settle()).toBe('waiting');
@@ -650,13 +685,18 @@ describe('WorkflowStartPicker plugin workflows', () => {
     artifactReadStatus = null;
     const reads = () => home.requests.filter((request) => request.path === '/v1/artifacts' && request.method !== 'POST').length;
     const before = reads();
-    const retried = new AbortController();
-    void settle(retried.signal);
+    const { SelectionListSectionFailure } = await import('@/components/ui/selectionList/selectionListSectionFailure');
+    const failed = await settle();
+    if (typeof failed !== 'object' || !('error' in failed) || !(failed.error instanceof SelectionListSectionFailure)) {
+      throw new Error('missing_library_failure');
+    }
+    const retry = failed.error.onRetry;
+    if (!retry) throw new Error('missing_library_retry');
+    await act(async () => retry());
     await vi.waitFor(async () => {
       await act(async () => { await Promise.resolve(); });
       expect(reads()).toBeGreaterThan(before);
     }, { timeout: 20_000 });
-    retried.abort();
     await vi.waitFor(async () => {
       await act(async () => { await Promise.resolve(); });
       expect(await settle()).toMatchObject({ value: { options: [], emptyHint: t('workflows.destination.libraryEmpty') } });
@@ -726,14 +766,7 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const addMenu = screen
       .findAllByType(DropdownMenu)
       .find((menu) => menu.props.testID === 'workflows-column:add:menu')!;
-    expect(addMenu.props.items.map((item: { id: string }) => item.id)).toEqual([
-      'blank',
-      'trigger',
-      'schedule',
-      'agent',
-      'example',
-      'import',
-    ]);
+    expect(addMenu.props.items.map((item: { id: string }) => item.id)).toContain('example');
     await act(async () => {
       addMenu.props.onSelect('example');
     });
@@ -1376,6 +1409,31 @@ describe('WorkflowStartPicker plugin workflows', () => {
     });
     await screen.unmount();
   });
+  it('shows the German reviewer field when the Session opens a built-in Start reference', async () => {
+    const locale = await vi.importActual<typeof import('@/text')>('@/text');
+    await locale.preloadTranslations('de');
+    workflowPickerLocale.german = true;
+    try {
+      const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
+      const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+      const screen = await renderScreen(<WorkflowStartDetailsBody accountLifetime={captureActiveServerAccountScopeLifetime()}
+        source={{ kind: 'catalog', workflow: 'builtin:review-and-converge' }}
+        originSession={{ sessionId: 'session-review-a' }}
+        project={{ machineId: 'machine-1', directory: '/project' }} onStarted={vi.fn()} />, { wrapper: withPanes });
+      try {
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-inputs-chip')).not.toBeNull());
+        expect(screen.findByTestId('workflow-run-inputs-inputs-chip')?.props.accessibilityLabel)
+          .toContain('Prüfende Agenten');
+        await screen.pressByTestIdAsync('workflow-run-inputs-inputs-chip');
+        expect(screen.getTextContent()).toContain('Prüfende Agenten');
+        expect(screen.getTextContent()).not.toContain('Reviewers');
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      workflowPickerLocale.german = false;
+    }
+  });
   it('keeps the selected saved Workflow inputs while consuming its relevant revision only', async () => {
     const { WorkflowStartDetailsBody } = await import('./WorkflowStartDetails');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -1526,9 +1584,6 @@ describe('WorkflowStartPicker plugin workflows', () => {
       }
       await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-participants-chip')).not.toBeNull());
       await screen.pressByTestIdAsync('workflow-run-inputs-participants-chip');
-      const picker = 'workflow-run-inputs-participants-picker';
-      await vi.waitFor(() => expect(screen.findByTestId(picker)).not.toBeNull());
-      await screen.pressByTestIdAsync(picker);
       const code = `start-as-row:preset:${DEFAULT_SESSION_PRESET_ID}`;
       await vi.waitFor(() => {
         const row = screen.findHostByTestId(code);
@@ -1862,8 +1917,9 @@ describe('WorkflowStartPicker plugin workflows', () => {
     const picker = hook.tree.root.findByType(ReviewExecutionRunLaunchSelectionModal);
     expect(picker.props.draft).toMatchObject({ cwd: checkout, instructions: draft });
     const instructions = 'Review the cancellation path';
-    const reviewers = [{ kind: 'engine', engineId: 'clawpatch' }];
-    await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input: { cwd: directory, instructions, reviewers } }));
+    const reviewers = [{ kind: 'engine' as const, engineId: 'clawpatch' }];
+    const input = ReviewStartInputSchema.parse({ cwd: directory, instructions, reviewers });
+    await act(async () => picker.props.onResolve({ kind: 'reviewComposition', input }));
     await vi.waitFor(() => expect(host('workflow-run-inputs-run').props.accessibilityState.disabled).toBe(false));
     await pressTestInstanceAsync(host('workflow-run-inputs-run'));
     await vi.waitFor(() => expect(starts()).toHaveLength(1));

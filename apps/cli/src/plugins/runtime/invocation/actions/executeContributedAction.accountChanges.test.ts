@@ -8,6 +8,7 @@ import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { createExternalActionRuntime } from '@/daemon/externalActions/externalActionRuntime.testkit';
 import { PLUGIN_MANIFEST as channels } from '../../../../../../../packages/plugins/channels/src/manifest.js';
 import { PLUGIN_MANIFEST as database } from '../../../../../../../packages/plugins/database-workbench/src/manifest.js';
+import { PLUGIN_MANIFEST as design } from '../../../../../../../packages/plugins/design/src/manifest.js';
 import { PLUGIN_MANIFEST as neon } from '../../../../../../../packages/plugins/deployment-neon/src/manifest.js';
 import { PLUGIN_MANIFEST as supabase } from '../../../../../../../packages/plugins/deployment-supabase/src/manifest.js';
 import { PLUGIN_MANIFEST as machineServices } from '../../../../../../../packages/plugins/machine-services/src/manifest.js';
@@ -205,6 +206,33 @@ describe('which of our own plugin Actions say so', () => {
   it('sending a Saved Secret to an address, and saving a database connection', () => {
     expect(changes(machineServices, 'http/request', { headers: [{ name: 'Authorization', secret: { ref: 'secret', resourceRevision: 1 } }] })).toBe(true);
     for (const manifest of [neon, supabase]) expect(changes(manifest, 'connections-save')).toBe(true);
+  });
+
+  it.each(['work/create', 'import/figma', 'store/adopt', 'panel/start', 'system/attach', 'system/blocks/put', 'work/insert-block'])(
+    'Design %s saves in the Account, so a guest is refused before any question', async id => {
+      expect(changes(design, id)).toBe(true);
+      const declared = declarationOf(design, id).changesAccount;
+      expect(await run(declared, turnOf('guest'))).toMatchObject({ effects: 0, result: { errorCode: 'permission_denied',
+        error: expect.stringContaining('Ask the Session owner to send this request.') } });
+      expect(await run(declared, turnOf('owner'))).toMatchObject({ effects: 1, result: { ok: true } });
+    });
+
+  it('changes a Design on the Home as the Account, and one in a repository as files', () => {
+    const files = { ref: { kind: 'repo', workspaceId: 'w', machineId: 'm', path: 'home.html' } };
+    for (const id of ['work/update', 'layers/edit', 'frame/put', 'pages/update', 'tokens/set', 'turn/restore', 'work/duplicate', 'assets/add', 'assets/import', 'fonts/add']) {
+      expect([{ ref: { kind: 'artifact', serverId: 'home', artifactId: 'a' } }, files].map(input => changes(design, id, input)), id).toEqual([true, false]);
+    }
+    expect(changes(design, 'work/copy-to-account', files)).toBe(true);
+    expect(changes(design, 'work/copy-to-repo', { ref: { kind: 'artifact', serverId: 'home', artifactId: 'a' } })).toBe(false);
+  });
+
+  it('starts a Design discussion as the Account, while a reply or the hand-over stays open to the Session', () => {
+    const parentMessageRef = { discussionId: 'd', messageId: 'm' };
+    for (const id of ['comments/reply', 'comments/ask-agent', 'proposals/create']) {
+      expect([{}, { parentMessageRef }].map(input => changes(design, id, input)), id).toEqual([true, false]);
+    }
+    expect([{}, { proposal: { localId: 'l' } }, { proposal: { localId: 'l', parentMessageRef } }].map(input => changes(design, 'mix/apply', input))).toEqual([true, true, false]);
+    expect(changes(design, 'mix/handoff', { sessionId: 'shared' })).toBe(false);
   });
 
   it('leaves database work itself, and previews, to everyone in the Session', () => {

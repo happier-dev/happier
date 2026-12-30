@@ -96,6 +96,8 @@ export const HAPPIER_COLLECTION_ROW_METRICS = Object.freeze({
   trailingGap: 8,
   /** The status slot yields before the title does, so two rows never collapse to the same clipped title. */
   trailingMaxShare: 0.4,
+  /** The slot's share when a count stands beside the status: both keep their width and the title gives way. */
+  trailingWithCountMaxShare: 0.8,
   /** A status glyph stays legible when its word yields to the title. */
   trailingMinPx: 16,
   /** The status slot's glyph column (lab `clstatus`). */
@@ -255,6 +257,8 @@ export type HappierCollectionRowContentProps = Readonly<{
    * the row grows to hold them instead of keeping its one-line height and overlapping its neighbours.
    */
   wraps?: boolean;
+  /** A count stands beside the status in the trailing slot, so the slot may take more of the row. */
+  trailingHoldsCount?: boolean;
   trailingProps?: Pick<HappierTextHostProps,
     | 'accessible' | 'accessibilityLabel' | 'accessibilityHint'
     | 'accessibilityElementsHidden' | 'accessibilityLiveRegion'
@@ -320,6 +324,7 @@ const trailingBase: ViewStyle = {
   // The row's height, so the engaged actions centre on the row wherever the resting content sits.
   alignSelf: 'stretch',
 };
+const trailingWithCount: ViewStyle = { ...trailingBase, maxWidth: `${M.trailingWithCountMaxShare * 100}%` };
 /** Beneath the text: its own line on the title's edge, as wide as it needs. */
 const trailingBeneathBase: ViewStyle = {
   flexDirection: 'row',
@@ -536,6 +541,7 @@ export function HappierCollectionRowContent(
   const containerStyle = engaged && !beneath && Platform.OS === 'web'
     ? engagedPressTargetStyle(engaged.actionCount, keepRestingControl) : pressTarget;
   const restingTestID = props.trailingProps?.testID ? `${props.trailingProps.testID}:rest` : undefined;
+  const trailingStyle = props.trailingHoldsCount === true ? trailingWithCount : trailingBase;
   const trailingContent = (
     <>
       <View
@@ -589,7 +595,7 @@ export function HappierCollectionRowContent(
         {/* The press target spans every line; the status slot stays on the title line. */}
         <View style={linedBody}>
           {linedMain}
-          <View {...props.trailingProps} style={[trailingBase, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
+          <View {...props.trailingProps} style={[trailingStyle, linedTrailing, { height: titleLinePx, marginTop: topPad }]}>
             {trailingContent}
           </View>
           {lines.length > 0 ? <View
@@ -623,7 +629,7 @@ export function HappierCollectionRowContent(
   return (
     <View style={rowStyle} onLayout={props.onLayout}>
       {beneath ? <View style={beneathLine}>{props.leading}{main}</View> : <>{props.leading}{main}</>}
-      <View {...props.trailingProps} style={beneath ? [trailingBeneathBase, { marginLeft: titleEdge }] : trailingBase}>
+      <View {...props.trailingProps} style={beneath ? [trailingBeneathBase, { marginLeft: titleEdge }] : trailingStyle}>
         {trailingContent}
       </View>
       {props.separator ? (

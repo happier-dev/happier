@@ -8,7 +8,6 @@ import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 import { AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import type { TerminalConnectPresentation } from '@/auth/terminal/terminalConnectContinuation';
 import type { IModal } from '@/modal';
 import { buildTerminalConnectLinks } from '@happier-dev/cli-common/links';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -78,7 +77,10 @@ const { renderScreen, standardCleanup } = await import('@/dev/testkit');
 await initializeRealAppRuntimeForTests();
 const { AuthProvider } = await import('@/auth/context/AuthContext');
 const { useConnectTerminal } = await import('./useConnectTerminal');
-const { clearTerminalConnectPresentation, takeTerminalConnectRouteHandoff, terminalConnectResumeHref } = await import('@/auth/terminal/terminalConnectContinuation');
+const {
+    clearTerminalConnectPresentation, readTerminalConnectQuestion, readTerminalConnectQuestionPresentation,
+    resolveTerminalConnectAccount, terminalConnectResumeHref,
+} = await import('@/auth/terminal/terminalConnectContinuation');
 const { useScannedAuthUrlProcessor } = await import('@/hooks/auth/useScannedAuthUrlProcessor');
 const profiles = await import('@/sync/domains/server/serverProfiles');
 const runtime = await import('@/sync/domains/server/serverRuntime');
@@ -154,11 +156,10 @@ async function renderEntry(home: Home) {
     }
     let direct: ReturnType<typeof useConnectTerminal> | undefined;
     let scanner: ReturnType<typeof useScannedAuthUrlProcessor> | undefined;
-    let scannerPresentation: TerminalConnectPresentation | undefined;
     function Probe() {
         direct = useConnectTerminal();
         scanner = useScannedAuthUrlProcessor({
-            allowedUrlKind: 'terminal', onPresentation: value => { scannerPresentation = value; },
+            allowedUrlKind: 'terminal', onPresentation: () => {},
         });
         return null;
     }
@@ -171,11 +172,12 @@ async function renderEntry(home: Home) {
         if (origin === 'scanner') {
             await act(async () => { await scanner!.processAuthUrl(url); });
             expect(navigation.destination).toBeNull();
-            return scannerPresentation;
+        } else {
+            await act(async () => { await direct!.connectWithUrl(url); });
+            expect(navigation.destination).toBe(terminalConnectResumeHref());
         }
-        await act(async () => { await direct!.connectWithUrl(url); });
-        expect(navigation.destination).toBe(terminalConnectResumeHref());
-        return takeTerminalConnectRouteHandoff()?.presentation;
+        const question = readTerminalConnectQuestion(resolveTerminalConnectAccount(home.credentials));
+        return question && readTerminalConnectQuestionPresentation(question);
     };
 }
 function pairing(byte = 5) {
@@ -292,7 +294,7 @@ describe('terminal presentation admission through the shared entry points', () =
 
     it.each([
         ['https', '&server=https%3A%2F%2Fhome.example.test'],
-        ['http', '&server=http%3A%2F%2Flan.example.test'],
+        ['http', '&server=http%3A%2F%2Fhome.tailnet.ts.net'],
         ['no-server', ''],
     ])('refuses immutable preview.2 %s links before network or authority changes', async (_name, server) => {
         const open = await renderEntry(await addHome());

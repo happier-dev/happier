@@ -10,6 +10,7 @@ import { createSessionItemRowViewModel } from './sessionItemRowViewModelTestFixt
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { buildSessionListIndexNodeId } from '@/sync/domains/sessionList/sessionListIndex';
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
@@ -37,6 +38,40 @@ const { SessionItem } = await import('./SessionItem');
 afterEach(async () => { await standardCleanup(); push.mockReset(); });
 
 describe('SessionItem workflow body', () => {
+    it('shows folded reports beside the Run state and toggles them independently of navigation', async () => {
+        const previous = storage.getState();
+        const runId = 'run-with-reports';
+        const scope = { serverId: 'server-a', accountId: 'account-a' };
+        const key = buildSessionListIndexNodeId({ type: 'workflow_run', runId, serverId: scope.serverId });
+        const onSetReportsCollapsed = vi.fn();
+        try {
+            storage.setState({ profileScope: scope });
+            storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(
+                createWorkflowRunSummaryFixture({ id: runId, state: 'running' }),
+                { kind: 'available', value: { title: 'Build candidates' } },
+            )], scope);
+            const row = (reportsDisclosure: 'collapsed' | 'expanded') => (
+                <SessionItem kind="workflow_run" runId={runId} serverId={scope.serverId} reportsDisclosure={reportsDisclosure}
+                    reportsCount={11} reportsNeedYou={1} onSetReportsCollapsed={onSetReportsCollapsed} />
+            );
+            const screen = await renderScreen(row('collapsed'));
+            const disclosure = `session-row-reports-disclosure:${key}`;
+            const control = screen.findByTestId(disclosure);
+            expect(control).not.toBeNull();
+            expect(control?.props.accessibilityLabel).toContain('sessionWork.list.showReports');
+            const label = () => screen.findByTestId(`workflow-run-row:${runId}`)?.props.accessibilityLabel;
+            expect(label()).toContain('workflows.runState.running');
+            expect(label()).toContain('sessionWork.list.reportsNeedYou');
+            await screen.pressByTestId(disclosure);
+            expect(onSetReportsCollapsed).toHaveBeenCalledWith(key, false);
+            expect(push).not.toHaveBeenCalled();
+
+            await screen.update(row('expanded'));
+            expect(screen.findByTestId(disclosure)?.props.accessibilityLabel).toContain('sessionWork.list.hideReports');
+            expect(label()).not.toContain('sessionWork.list.reportsNeedYou');
+        } finally { act(() => storage.setState(previous)); }
+    });
+
     it('keeps the saved step title while exact Run occurrence evidence is unavailable', async () => {
         const previous = storage.getState();
         try {
@@ -124,6 +159,43 @@ describe('SessionItem workflow body', () => {
             // Outside the nested Run preview, this remains the person's Session identity.
             expect(label()).toContain('1 · Review item · alpha');
             expect(label()).not.toContain('workflows.invocationState.waiting_for_review');
+        } finally { act(() => storage.setState(previous)); }
+    });
+    it('names a Review tester by its step alone, without the numbers and lanes of the workflow behind it', async () => {
+        const previous = storage.getState();
+        const sessionId = 'tester-session';
+        const runId = 'run-review';
+        const definition = createWorkflowDefinitionFixture({ blocks: [
+            { kind: 'action', id: 'prepare', name: 'Prepare the Review round', actionId: 'review.prepare_round', input: {} },
+            { kind: 'parallel', id: 'step-1', name: 'Try the app', failurePolicy: 'collect_outcomes', branches: [{ id: 'branch-tester', blocks: [
+                { kind: 'step', id: 'tester', name: 'Try the app', document: { text: 'Try it', references: [], attachments: [] },
+                    input: [{ kind: 'literal', value: { kind: 'review_session.v1', reviewerId: 'tester' } }], result: { kind: 'text' } }] }] }] });
+        const run = createWorkflowRunSummaryFixture({ id: runId, state: 'running' });
+        const detail = WorkflowRunGetResultV1Schema.parse({ run, definition, authoredDefinition: definition,
+            callerAccess: { canEdit: true }, checkpoint: null, acceptedContext: {
+                startedBy: 'user', source: { kind: 'inline' }, inputs: {}, machineId: 'machine-1',
+                executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+                workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+                origin: { kind: 'direct' },
+            } });
+        const index = createWorkflowInvocationIndexFixture({ id: 'tester-invocation', runId, sequence: '1', lifecycle: 'running' });
+        const progress: WorkflowProgressEnvelopeV1 = { kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: '0',
+            logicalInvocationRecordId: index.id, invocationPath: { blockId: 'tester', scope: [{ kind: 'branch', blockId: 'step-1', branchId: 'branch-tester' }] },
+            execution: { kind: 'session', sessionId, localInputId: 'input' } };
+        try {
+            storage.setState({ profileScope: { serverId: 'server-a', accountId: 'account-a' } });
+            storage.getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run, null), detail }]);
+            storage.getState().upsertWorkflowRunInvocation({ runId, parentRevision: 1,
+                invocation: { ...index, opened: { index, progress, parentRevision: 1 } } });
+            const session = createSessionFixture({ id: sessionId, origin: { kind: 'run_step', runId },
+                metadata: { name: 'Saved title', path: '/repo', host: 'test', machineId: 'machine-1' } });
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <SessionItem serverId="server-a" session={session} reportsDepth={1}
+                    rowViewModel={createSessionItemRowViewModel({ session, serverId: 'server-a', overrides: { identityDisplay: 'none' } })} />
+            </InjectedAuthProvider>);
+            const label = screen.findByTestId(`session-list-item-${sessionId}`)?.props.accessibilityLabel;
+            expect(label).toContain('Try the app');
+            expect(label).not.toMatch(/2 · Try the app|Try the app · /);
         } finally { act(() => storage.setState(previous)); }
     });
     it('does not retain another Run when a hidden recycled cell changes identity', async () => {

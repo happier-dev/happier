@@ -7,7 +7,11 @@ import { TEAM_ACTION_SPECS } from '@happier-dev/protocol/actions/specs/teams';
 import { MACHINE_PROVISIONERS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { TEAM_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
-import { TeamCredentialResourceReadInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import {
+    TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1,
+    TeamCredentialResourceDiscoverInputV1Schema,
+    TeamCredentialResourceReadInputV1Schema,
+} from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamsListInputV1Schema } from '@happier-dev/protocol/teams/projections';
 
 /** Only metadata reads used by the controller form. Each route projects the signed actor's rows. */
@@ -23,10 +27,20 @@ export function isManagedProvisionerCatalogHttpPurpose(
     }
     if (effectActionId !== TEAM_LIST_ACTION_ID_V1 && effectActionId !== TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1) return false;
     const transport = TEAM_ACTION_SPECS.find((spec) => spec.id === effectActionId)?.serverTransport;
-    if (proof.method.toUpperCase() !== 'POST' || proof.path !== transport?.path) return false;
+    const isDiscovery = effectActionId === TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1
+        && proof.path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1;
+    if (proof.method.toUpperCase() !== 'POST' || (!isDiscovery && proof.path !== transport?.path)) return false;
     if (effectActionId === TEAM_LIST_ACTION_ID_V1) {
         const request = TeamsListInputV1Schema.safeParse(proof.body);
         return request.success && request.data.scope === 'member' && request.data.archived === 'active';
+    }
+    if (isDiscovery) {
+        const request = TeamCredentialResourceDiscoverInputV1Schema.safeParse(proof.body);
+        return request.success
+            && request.data.resourceIds === undefined && request.data.executionMachineId === undefined
+            && request.data.sessionId === undefined && request.data.plannedSession === undefined
+            && request.data.application === undefined && request.data.applications === undefined
+            && request.data.brokerModel === undefined;
     }
     const request = TeamCredentialResourceReadInputV1Schema.safeParse(proof.body);
     return request.success && request.data.resourceId === undefined && request.data.executionMachineId === undefined

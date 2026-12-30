@@ -137,8 +137,6 @@ export function readShippedCliFacts(id: string): ShippedCliFacts | null {
 
 export type ShippedManifestFacts = {
     cliSubcommand: string | null;
-    /** null where the agent declares no `localControl` at all. */
-    localControl: { supported: boolean; topology: string | null; attachStrategy: string | null } | null;
     /** Empty where `connectedServices` is null. */
     connectedServiceIds: string[];
     toolsDelivery: string | null;
@@ -161,15 +159,6 @@ export function readShippedManifestFacts(id: string): ShippedManifestFacts | nul
     const block = agentBlock(source, id, 4);
     if (!block) throw new Error(`no AGENTS_CORE entry for '${id}'`);
 
-    const localControlRaw = fieldIn(block, 8, 'localControl');
-    const localControl = localControlRaw && localControlRaw.startsWith('{')
-        ? {
-              supported: /supported:\s*true/.test(localControlRaw),
-              topology: localControlRaw.match(/topology:\s*'([^']+)'/)?.[1] ?? null,
-              attachStrategy: localControlRaw.match(/attachStrategy:\s*'([^']+)'/)?.[1] ?? null,
-          }
-        : null;
-
     // `supportedServiceIds` sits inside `connectedServices`, which is `null` for
     // the eight agents that consume no stored credential.
     const servicesStart = block.indexOf('\n        connectedServices: {');
@@ -189,7 +178,6 @@ export function readShippedManifestFacts(id: string): ShippedManifestFacts | nul
 
     return {
         cliSubcommand: fieldIn(block, 8, 'cliSubcommand')?.match(/'([^']+)'/)?.[1] ?? null,
-        localControl,
         connectedServiceIds,
         toolsDelivery: fieldIn(block, 8, 'tools')?.match(/delivery:\s*'([^']+)'/)?.[1] ?? null,
         terminalPromptInjection: /terminalPromptInjectionSupported:\s*true/.test(runtimeInput),

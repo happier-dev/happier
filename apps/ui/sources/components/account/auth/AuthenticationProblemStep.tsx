@@ -27,7 +27,9 @@ function describeCertificateFailure(outcome: CertificateAuthenticationFailure): 
         case 'request_failed':
             return outcome.message ? { title: t('welcome.signInWithCertificate'), body: outcome.message } : notFinished();
         case 'no_https_address':
-            return { title: t('welcome.signInWithCertificate'), body: t('welcome.certificateDestinationMissingBody') };
+            return { title: t('welcome.signInWithCertificate'), body: outcome.gatewayUrl
+                ? t('homesJourneys.certificate.gatewayElsewhere', { address: outcome.gatewayUrl })
+                : t('welcome.certificateDestinationMissingBody') };
         case 'destination_unavailable':
             return notFinished();
     }

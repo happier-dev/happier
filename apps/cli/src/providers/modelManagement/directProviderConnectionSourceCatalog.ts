@@ -3,9 +3,11 @@ import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protoco
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { createProviderEndpointSetFingerprintV2 } from '@happier-dev/protocol/providers/securityFingerprintsV1';
 import { DaemonProviderModelProjectionResponseV1Schema, type DaemonProviderModelProjectionRequestV1, type DaemonProviderModelProjectionResponseV1 } from '@happier-dev/protocol/rpc/providers';
 import { computeTeamCredentialSourceMemberKeyV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import type { TeamCredentialDirectMaterialPayloadV1 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 import type { TeamCredentialDirectMaterialOpener } from '@happier-dev/protocol/teams/credentials/directMaterialOpenerV1';
 import { TeamCredentialSessionPolicyRefusalV1Schema } from '@happier-dev/protocol/teams/credentials/resourceReadinessV1';
 
@@ -21,6 +23,18 @@ import { resolveProviderSourceFacts } from '@/providers/registry/sourceFacts';
 import { CUSTOM_TEAM_PROVIDER_LABEL, projectCustomDirectProviderApplication, projectProviderSourceCatalogApplication } from './providerConnectionSourceCatalog';
 
 type CatalogReader = Pick<ReturnType<typeof createProviderProbeHttpClient>, 'getCatalog'>;
+
+export function readSealedDirectProviderSourceFacts(
+  material: Extract<TeamCredentialDirectMaterialPayloadV1['material'], { kind: 'provider_api_key' }>,
+  registry: ProviderContributionRegistryView,
+) {
+  const { provider, custom, endpoints } = material.runtimeBinding;
+  if (custom) return { name: CUSTOM_TEAM_PROVIDER_LABEL,
+    facts: resolveProviderSourceFacts({ source: { kind: 'custom', template: custom.template }, deployment: { kind: 'external' }, endpoints }) };
+  const definition = provider?.definitionRevision === 1
+    ? getProviderContribution(registry, buildQualifiedPluginContributionKey(provider.identity))?.definition : undefined;
+  return definition ? { name: definition.name, facts: definition } : null;
+}
 
 /** Reads the sealed recipient material for this projection only. */
 export async function projectDirectProviderConnectionSourceCatalog(input: Readonly<{
@@ -44,7 +58,11 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
       signal: input.lifetime.signal,
     }), input.lifetime);
     if (!opened.ok) {
-      const refusal = TeamCredentialSessionPolicyRefusalV1Schema.safeParse('operationError' in opened ? opened.operationError.error : undefined);
+      const operationError = 'operationError' in opened ? opened.operationError.error : undefined;
+      if (operationError === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired) {
+        return { status: 'error', error: createProviderErrorV1(operationError) };
+      }
+      const refusal = TeamCredentialSessionPolicyRefusalV1Schema.safeParse(operationError);
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed'),
         ...(refusal.success ? { teamCredentialReadiness: { kind: 'policy_denied', reason: refusal.data } } : {}) };
     }
@@ -56,13 +74,9 @@ export async function projectDirectProviderConnectionSourceCatalog(input: Readon
       return { status: 'error', error: createProviderErrorV1('provider_authorization_changed') };
     }
     const { provider, custom, endpoints } = material.runtimeBinding;
-    const definition = provider?.definitionRevision === 1
-      ? getProviderContribution(input.registry, buildQualifiedPluginContributionKey(provider.identity))?.definition : undefined;
-    const name = custom ? CUSTOM_TEAM_PROVIDER_LABEL : definition?.name;
-    const facts = custom
-      ? resolveProviderSourceFacts({ source: { kind: 'custom', template: custom.template }, deployment: { kind: 'external' }, endpoints })
-      : definition;
-    if (!name || !facts) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable') };
+    const sourceFacts = readSealedDirectProviderSourceFacts(material, input.registry);
+    if (!sourceFacts) return { status: 'error', error: createProviderErrorV1('provider_contribution_unavailable') };
+    const { name, facts } = sourceFacts;
     const applications = endpoints.flatMap(({ credentialTransport, ...endpoint }) => {
       const template = facts.endpointTemplates.find(template => template.id === endpoint.endpointTemplateId);
       if (!template) return [];

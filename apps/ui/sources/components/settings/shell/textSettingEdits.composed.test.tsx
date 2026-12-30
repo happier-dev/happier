@@ -97,6 +97,38 @@ describe('Account text-edit gestures through canonical Actions', () => {
         expect(input().props.value).toBe(kind === 'resume' ? 'remote' : '/remote');
     });
 
+    it('edits tmux options on a Machine that inherits its Account host', async () => {
+        const machine = createMachineFixture();
+        await account.restore({ waivedActions: ['settings.set'], machines: [machine], settings: {
+            sessionTerminalHost: 'tmux', sessionUseTmux: true, sessionTmuxSessionName: 'account-work',
+            sessionTmuxIsolated: true, sessionTmuxTmpDir: '/tmp/account-work',
+        } });
+        const section = () => <MachineTerminalSettingsSection serverId={account.serverId} machineId={machine.id} tmuxAvailable />;
+        const screen = await renderScreen(section());
+        const field = (view: typeof screen, label: string) => view.findAllByType(FieldTextInput)
+            .find(node => node.props.accessibilityLabel === label);
+        const sessionName = () => field(screen, 'profiles.tmuxSession');
+        expect(sessionName()?.props.value).toBe('account-work');
+        expect(field(screen, 'profiles.tmuxTempDir')?.props.value).toBe('/tmp/account-work');
+        await act(async () => { sessionName()!.props.onChangeText('machine-work'); });
+        await act(async () => { sessionName()!.props.onSubmitEditing(); });
+        await vi.waitFor(() => {
+            const settings = storage.getState().settings;
+            expect(settings.sessionTmuxOptionsByMachineId[machine.id]).toEqual({ sessionName: 'machine-work' });
+            expect(settings.sessionTerminalHostByMachineId[machine.id]).toBeUndefined();
+            expect(settings.sessionTmuxByMachineId[machine.id]).toBeUndefined();
+        });
+
+        const reopened = await renderScreen(section());
+        expect(field(reopened, 'profiles.tmuxSession')?.props.value).toBe('machine-work');
+        await act(async () => {
+            const state = storage.getState();
+            state.applySettingsForScope(state.settingsScope!, { ...state.settings, sessionTerminalHost: 'herdr' },
+                state.settingsVersion! + 1);
+        });
+        expect(field(reopened, 'profiles.tmuxSession')).toBeUndefined();
+    });
+
     it('keeps an edit made after submission when the earlier Settings Action is acknowledged', async () => {
         await account.restore({ waivedActions: ['settings.set'], features: recoveryFeatures, settings: { usageLimitRecoverySettingsV1: recovery } });
         const response = controlSettingsResponse();

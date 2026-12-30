@@ -583,8 +583,10 @@ describe('direct transfer import session manager', () => {
 
       expect(open).toEqual({
         success: false,
+        errorCode: 'access_denied',
         error: expect.stringContaining('Access denied'),
       });
+      await expectPathMissing(join(deniedRoot, 'payload.txt'));
     } finally {
       await rm(allowedRoot, { recursive: true, force: true }).catch(() => undefined);
       await rm(deniedRoot, { recursive: true, force: true }).catch(() => undefined);

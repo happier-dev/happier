@@ -63,6 +63,8 @@ export type ReviewStartSubjectProps = Readonly<{
   changes?: Partial<Record<ReviewStartChangeArea, ReviewStartSubjectChanges>> | null;
   /** The base the chosen area is compared with, when the action asks for one. */
   children?: React.ReactNode;
+  /** Nobody reads the changes, testers only try them: the field asks what to try. */
+  onlyTried?: boolean;
   disabled?: boolean;
 }>;
 
@@ -80,6 +82,7 @@ function formatChanges(changes: ReviewStartSubjectChanges | undefined): string |
  */
 export function ReviewStartSubject(props: ReviewStartSubjectProps) {
   const { onChange, changes } = props;
+  const label = props.onlyTried ? t('reviewWalkthrough.start.tryIt.whatToTry') : t('agentStart.chips.scope');
   const offersBranch = props.branch != null;
   const offersCommit = props.commit === true;
   const branchHead = props.branch?.head ?? null;
@@ -129,7 +132,7 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
   }, [items, onChange]);
   useCurrentUiContextLocalCommands(props.disabled || captured ? [] : [{
     key: 'review.start.comparison.subject',
-    title: t('agentStart.chips.scope'),
+    title: label,
     description: 'review.start.comparison.subject — Choose an offered comparison with {value: string}.',
     invoke: input => isJsonObject(input) && typeof input.value === 'string' && select(input.value),
   }]);
@@ -137,10 +140,10 @@ export function ReviewStartSubject(props: ReviewStartSubjectProps) {
     <View testID="review-start-subject" style={styles.root}>
       <FlowSelectField
         testID="review-start-subject-field"
-        label={t('agentStart.chips.scope')}
+        label={label}
         items={items}
         selectedId={props.value}
-        value={chosen?.title ?? t('agentStart.chips.scope')}
+        value={chosen?.title ?? label}
         prompt={chosen === undefined}
         leading={chosen?.icon}
         fact={captured ? captured.detail ?? null : props.value === 'branch' ? branchHead

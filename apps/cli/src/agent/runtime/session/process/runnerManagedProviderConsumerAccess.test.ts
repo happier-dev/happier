@@ -3,9 +3,10 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from 'nod
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { z } from 'zod';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ProviderRuntimeBindingBasisV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 
-import { createRunnerManagedProviderConsumerAccess, createRunnerManagedProviderRunSourceOpener } from './runnerManagedProviderConsumerAccess';
+import { createRunnerManagedProviderConsumerAccess, createRunnerManagedProviderHttpBindingRequest, createRunnerManagedProviderRunSourceOpener } from './runnerManagedProviderConsumerAccess';
 import { startProviderBrokerApplicationServer } from '@/providers/broker/providerBrokerApplicationServer';
 import { startManagedProviderConsumerApplication } from '@/providers/broker/managedProviderConsumerApplication';
 import { createStableRunnerPluginExecService } from '@/plugins/runtime/invocation/services/exec';
@@ -20,7 +21,8 @@ describe('runner shared Provider consumer access', () => {
             phase: 'plugin_services.managed_provider.runner_consumer_access.credential_transport',
             start: () => createRunnerManagedProviderConsumerAccess({
                 signal: new AbortController().signal,
-                credentialTransport: null,
+                credentialTransport: { id: 'key', protocols: ['anthropic'], uses: ['runtime'],
+                    destination: { kind: 'queryParam', name: 'key', format: 'raw' } },
                 readAccess: vi.fn(async () => ({ endpointUrl: 'http://127.0.0.1:1/v1', headers: {} })),
                 materialize: vi.fn(async () => null),
             }),
@@ -31,7 +33,7 @@ describe('runner shared Provider consumer access', () => {
             start: () => startManagedProviderConsumerApplication({
                 signal: new AbortController().signal,
                 endpointUrl: 'http://127.0.0.1:1/v1',
-                credentialTransport: null,
+                credentialTransport: { destination: { kind: 'queryParam', name: 'key', format: 'raw' } },
                 request: vi.fn(async () => ({ ok: false as const, reasonCode: 'broker_unavailable' as const })),
             }),
         },
@@ -98,7 +100,7 @@ describe('runner shared Provider consumer access', () => {
             if (!opened) throw new Error('Expected admitted Run source');
             cleanup = opened.cleanup;
             const consumer = await startManagedProviderConsumerApplication({ signal, endpointUrl: binding.endpointUrl,
-                credentialTransport: basis.runtimeCredentialTransport,
+                credentialTransport: transport,
                 request: async request => await opened.revalidate(request.signal)
                     ? { ok: true, response: await opened.access.request(request) }
                     : { ok: false, reasonCode: 'resource_forbidden' } });
@@ -133,13 +135,19 @@ describe('runner shared Provider consumer access', () => {
         } finally { await cleanup?.(); await replacement?.close(); await daemon.close(); }
     });
 
-    it('preserves a real daemon refusal through the runner application hop', async () => {
+    it('preserves a real daemon refusal through the runner application hop and in turn evidence', async () => {
+        const failureCause = projectActionFailureCauseV1(
+            Object.assign(new Error('private-daemon-address'), { code: 'ECONNREFUSED' }), 'providers.runtime_start');
+        const refusal = { ok: false, reasonCode: 'broker_unavailable', failureCause } as const;
         const daemon = await startProviderBrokerApplicationServer({
-            handler: async () => ({ ok: false, reasonCode: 'broker_unavailable' }),
-            localConsumer: { authorize: () => true, request: async () => ({ ok: false, reasonCode: 'broker_unavailable' }) },
+            handler: async () => refusal,
+            localConsumer: { authorize: () => true, request: async () => refusal },
         });
+        const evidence = createSessionBrokerApplicationEvidence({ sessionId: 'session-1', pid: process.pid,
+            readActiveTurnId: () => 'turn-1', isCurrent: () => true });
         const consumer = await createRunnerManagedProviderConsumerAccess({
             signal: new AbortController().signal,
+            beginRequest: evidence.beginManagedGatewayRequest,
             credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
             readAccess: async () => ({ endpointUrl: `${daemon.localConsumerEndpointUrl}/v1`, headers: {} }),
             materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
@@ -155,7 +163,12 @@ describe('runner shared Provider consumer access', () => {
             });
             expect(response.status).toBe(503);
             expect(response.headers.get('x-happier-provider-broker-error-code')).toBe('broker_unavailable');
-            expect(await response.json()).toMatchObject({ error: { code: 'broker_unavailable' } });
+            const body: unknown = await response.json();
+            expect.soft(body).toMatchObject({ error: { code: 'broker_unavailable', failureCause } });
+            expect(JSON.stringify(body)).not.toContain('private-daemon-address');
+            expect(await evidence.readFailureEvidence('turn-1')).toMatchObject({
+                managedGatewayFailure: { code: 'broker_unavailable', actionCause: failureCause },
+            });
         } finally { await consumer.cleanup(); await daemon.close(); }
     });
 
@@ -260,11 +273,11 @@ describe('runner shared Provider consumer access', () => {
         } finally { await consumer.cleanup(); gateway.close(); }
     });
 
-    it('cancels one consumer stream without closing another consumer of the same gateway', async () => {
+    it.each(['header', 'keyless'] as const)('isolates %s consumer access and cancellation on a shared gateway', async (transport) => {
         const streams: ServerResponse[] = [];
-        const requests: IncomingHttpHeaders[] = [];
+        const requests: Array<{ headers: IncomingHttpHeaders; url: string | undefined }> = [];
         const upstream = createServer((request, response) => {
-            requests.push(request.headers);
+            requests.push({ headers: request.headers, url: request.url });
             response.writeHead(200, { 'content-type': 'text/plain' });
             streams.push(response);
             response.write('started');
@@ -275,10 +288,14 @@ describe('runner shared Provider consumer access', () => {
         const lifetime = new AbortController();
         const createConsumer = () => createRunnerManagedProviderConsumerAccess({
             signal: lifetime.signal,
-            credentialTransport: { id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } },
-            // This is the authenticated private RPC response boundary. The HTTP
-            // application, credential substitution and socket lifetime are real.
-            readAccess: async () => ({ endpointUrl: `http://127.0.0.1:${address.port}/v1`, headers: { authorization: 'Bearer daemon-consumer' } }),
+            credentialTransport: transport === 'keyless' ? null : {
+                id: 'bearer', protocols: ['anthropic'], uses: ['runtime'], destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' },
+            },
+            // Supply the private daemon RPC response. The consumer relay and stream lifetime are real.
+            readAccess: async () => {
+                const headers: Record<string, string> = transport === 'keyless' ? {} : { authorization: 'Bearer daemon-consumer' };
+                return { endpointUrl: `http://127.0.0.1:${address.port}/v1`, headers };
+            },
             materialize: async ({ endpointUrl, credentialPlaceholder }) => ({ v: 1, kind: 'spawnEnv', env: [
                 { name: 'URL', value: endpointUrl, source: 'provider' },
                 { name: 'TOKEN', value: credentialPlaceholder, source: 'provider' },
@@ -286,21 +303,29 @@ describe('runner shared Provider consumer access', () => {
         });
         const consumers = await Promise.all([createConsumer(), createConsumer()]);
         const firstRequest = new AbortController();
-        const open = async (index: number, signal?: typeof firstRequest.signal) => {
-            const consumer = consumers[index]!;
+        const environments = consumers.map(consumer => {
             const publicEnvironment = Object.fromEntries(consumer.materialization.env.flatMap((entry) => entry.value === null ? [] : [[entry.name, entry.value]]));
-            const environment = consumer.transformLaunchEnvironment(publicEnvironment);
-            const response = await fetch(`${environment.URL}/messages`, { headers: { authorization: `Bearer ${environment.TOKEN}`,
+            return consumer.transformLaunchEnvironment(publicEnvironment);
+        });
+        const open = async (index: number, signal?: typeof firstRequest.signal) => {
+            const environment = environments[index]!;
+            const response = await fetch(`${environment.URL}/messages`, { headers: {
+                ...(environment.TOKEN ? { authorization: `Bearer ${environment.TOKEN}` } : {}),
                 'x-api-key': 'caller-other-credential', 'x-happier-machine-local-capability': 'caller-transport-capability' }, ...(signal ? { signal } : {}) });
             const reader = response.body!.getReader();
             expect(new TextDecoder().decode((await reader.read()).value)).toBe('started');
             return reader;
         };
         try {
+            const urls = environments.map(environment => new URL(environment.URL!));
+            expect(urls.map(url => [url.hostname, url.pathname])).toEqual([['127.0.0.1', '/v1'], ['127.0.0.1', '/v1']]);
+            expect(urls[0]!.port).not.toBe(urls[1]!.port);
+            if (transport === 'keyless') expect(environments.every(environment => environment.TOKEN === undefined)).toBe(true);
             const first = await open(0, firstRequest.signal);
             const second = await open(1);
-            for (const headers of requests) {
-                expect(headers.authorization).toBe('Bearer daemon-consumer');
+            for (const { headers, url } of requests) {
+                expect(url).toBe('/v1/messages');
+                expect(headers.authorization).toBe(transport === 'keyless' ? undefined : 'Bearer daemon-consumer');
                 expect(headers['x-api-key']).toBeUndefined();
                 expect(headers['x-happier-machine-local-capability']).toBeUndefined();
             }
@@ -319,6 +344,35 @@ describe('runner shared Provider consumer access', () => {
             await Promise.all(consumers.map((consumer) => consumer.cleanup()));
             for (const response of streams) response.destroy();
             await new Promise<void>((resolve, reject) => upstream.close((error) => error ? reject(error) : resolve()));
+        }
+    });
+
+    it.each<{ headers: Record<string, string>; text: string }>([
+        { headers: { authorization: 'Bearer daemon-consumer' }, text: 'Managed Provider request ended before the child responded' },
+        { headers: {}, text: 'Managed Provider request lost its connection to the child' },
+    ])('preserves the typed loss of an interrupted managed response ($text)', async ({ headers, text }) => {
+        let reply: ServerResponse | undefined;
+        const upstream = createServer((_request, response) => {
+            reply = response;
+            response.write('started');
+        });
+        await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+        const address = upstream.address();
+        if (!address || typeof address === 'string') throw new Error('Expected loopback gateway');
+        const request = createRunnerManagedProviderHttpBindingRequest(
+            async () => ({ endpointUrl: `http://127.0.0.1:${address.port}/v1`, headers }),
+            headers.authorization ? async () => true : undefined,
+        );
+        try {
+            const result = await request({ method: 'POST', pathAndQuery: '/v1/messages' });
+            if (!result.ok || !result.response.body) throw new Error('Expected a managed response stream');
+            const reader = result.response.body.getReader();
+            expect(new TextDecoder().decode((await reader.read()).value)).toBe('started');
+            reply?.destroy();
+            await expect(reader.read()).rejects.toMatchObject({ code: 'plugin_managed_server_connection_lost', message: text });
+        } finally {
+            reply?.destroy();
+            await new Promise<void>(resolve => upstream.close(() => resolve()));
         }
     });
 

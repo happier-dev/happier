@@ -1,4 +1,4 @@
-import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests, selectsField } from "@/testkit/observeSqliteRequests";
 import Fastify, { type InjectOptions } from "fastify";
 import { createApiServer } from "../../apiServer";
 import type { Fastify as HomeApi } from "../../types";
@@ -10,11 +10,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Server as SocketServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 
 import { auth } from "@/app/auth/auth";
-import { createFileHomeConnectionDescriptorContinuityStore, type HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
-import { resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
+import { createFileHomeConnectionDescriptorContinuityStore, createSimpleCacheHomeConnectionDescriptorContinuityStore, HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY, type HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeConnectionDescriptor, resetHomeConnectionDescriptorRevisionOwnerForTests } from "@/app/features/homeConnectionDescriptorPublication";
 import { featuresRoutes } from "../features/featuresRoutes";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
@@ -22,6 +23,8 @@ import { registerSignInPolicyEviction } from "@/app/auth/signInPolicyEviction";
 import { encryptString } from "@/modules/encrypt";
 import { createPerSendAuthEmailDelivery } from "@/app/auth/email/resolveAuthEmailDelivery";
 import { createIdentityProviderInstanceInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
+import { SERVER_CONFIG_REGISTRY } from "@/config/serverConfigRegistry";
+import { registerMtlsAuthRoutes } from "@/app/auth/providers/mtls/registerMtlsAuthRoutes";
 import { readMtlsRequestEvidence } from "@/app/auth/providers/mtls/mtlsIdentity";
 import { admitCertificateGatewayRequest } from "@/app/net/requestIngress";
 import { refreshAuthDiagnosticsLogsFlag, resetDiagnosticsFlagsForTests } from "@/app/home/settings/authDiagnosticsFlag";
@@ -34,6 +37,7 @@ import { bugReportDiagnosticsRoutes } from '../diagnostics/bugReportDiagnosticsR
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { resolveApiTrustProxy } from "../../utils/apiProxyTrust";
@@ -45,13 +49,13 @@ import { registerHomeRetentionRoutes } from './homeRetentionRoutes';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
 import { resolveRateLimitEnvKeysForId } from '../../utils/apiRateLimitDefaults';
-import { applyStartupHomeEnvToProcess, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
-import { startSocket } from '../../socket';
+import { applyStartupHomeEnvToProcess, buildStartupHomeEnv, clearRuntimeHomeBaseEnv, freezeRuntimeHomeBaseEnv, loadStartupHomeEnv } from '@/app/home/settings/startupHomeEnv';
+import { registerHolderHomeDescriptorRefresh, startSocket } from '../../socket';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { readPlansConfig } from '@/app/plans/plansConfig';
 import { registerHomePlanEditorRoutes } from '@/app/plans/registerHomePlanEditorRoutes';
 import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
-import { HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
+import { HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1, HomeAuditListResultV1Schema, HomePlansEditorPreviewV1Schema, HomePlansEditorReadV1Schema, HomeMtlsMappingReviewV1Schema, HomeSettingsInvalidErrorV1Schema, HomeSettingsProjectionV1Schema } from '@happier-dev/protocol/home/governance';
 import { SESSION_ORGANIZATION_MAX_PINNED_SESSIONS } from '@happier-dev/protocol/sessions/organization/constants';
 import { PASSWORD_ENVELOPE_WRITER_PROFILE_V1 } from '@happier-dev/protocol';
 
@@ -115,7 +119,7 @@ async function post(app: ReturnType<typeof createTestApp>, url: string, token: s
     return await app.inject({ method: "POST", url, headers: { authorization: `Bearer ${token}` }, payload });
 }
 
-function readForwardedIdentity(email: string) {
+function readForwardedIdentity(email: string, upn = "operator@directory.example.test") {
     const gatewayAddress = "192.0.2.10";
     const env = {
         HAPPIER_SERVER_TRUST_PROXY: gatewayAddress,
@@ -130,7 +134,7 @@ function readForwardedIdentity(email: string) {
     admitCertificateGatewayRequest(request, trustGateway);
     const evidence = readMtlsRequestEvidence({ request, env, headers: {
         "x-happier-client-cert-email": email,
-        "x-happier-client-cert-upn": "operator@directory.example.test",
+        "x-happier-client-cert-upn": upn,
     } });
     if (evidence.status !== "recognized") throw new Error(`Expected certificate evidence, got ${evidence.status}`);
     return evidence.identity;
@@ -154,6 +158,7 @@ afterEach(async () => {
     await db.homeSettings.deleteMany({});
     resetDiagnosticsFlagsForTests();
     await db.managedMachine.deleteMany({});
+    await db.artifact.deleteMany({});
     await db.account.deleteMany({});
 });
 
@@ -318,6 +323,75 @@ describe("Home settings routes", () => {
         }
     });
 
+    it("publishes an address saved on a Redis Streams follower with the holder's Iroh endpoint", async () => {
+        const addressA = "https://old.example.test";
+        const addressB = "https://next.example.test";
+        const identity = "srv_testFollowerPublicAddress";
+        const canonical = "https://identity.example.test";
+        const endpoint = { endpointId: "a".repeat(64), relayUrls: ["https://relay.example.test"] };
+        vi.stubEnv("HAPPIER_SERVER_IDENTITY_ID", identity);
+        vi.stubEnv("HAPPIER_CANONICAL_SERVER_URL", canonical);
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "");
+        vi.stubEnv("HAPPIER_SOCKET_ADAPTER", "redis-streams");
+        vi.stubEnv("HAPPIER_HOME_IROH_HOLDER", "");
+        const store = createSimpleCacheHomeConnectionDescriptorContinuityStore();
+        const owner = await createAccount("owner");
+        await db.homeSettings.create({ data: { id: "home", revision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressA } } });
+        resetHomeConnectionDescriptorRevisionOwnerForTests();
+        const holderEnv = {
+            HAPPIER_SERVER_IDENTITY_ID: identity, HAPPIER_CANONICAL_SERVER_URL: canonical,
+            HAPPIER_PUBLIC_SERVER_URL: addressA, HAPPIER_SOCKET_ADAPTER: "redis-streams", HAPPIER_HOME_IROH_HOLDER: "1",
+        };
+        const resolveIrohEndpointState = () => ({ status: "active", failureReason: null, snapshot: { endpoint } }) as const;
+        const holderSocket = new SocketServer();
+        const followerSocket = new SocketServer();
+        const holderRefresh = registerHolderHomeDescriptorRefresh({
+            io: holderSocket,
+            env: holderEnv,
+            continuityStore: store,
+            resolveEnv: async () => ({ ...await readHomeConfigEnv(), HAPPIER_HOME_IROH_HOLDER: "1" }),
+            resolveIrohEndpointState,
+        });
+        const deliveries: Promise<unknown>[] = [];
+        // Replace the cross-node Redis transport only. Each receiver and publication stays real.
+        eventRouter.setIo(followerSocket, { broadcastServerSideEvent(event, payload) {
+            for (const receive of holderSocket.listeners(event)) deliveries.push(Promise.resolve(receive(payload)));
+        } });
+        try {
+            expect(holderRefresh).not.toBeNull();
+            const first = await readHomeConnectionDescriptor({
+                env: holderEnv, continuityStore: store, visibility: "authenticated", resolveIrohEndpointState,
+            });
+            expect(first).toMatchObject({ endpoints: [{ kind: "https", url: addressA }, { kind: "iroh", ...endpoint }] });
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            const follower = createTestApp("ordinary", store);
+            const probe = async () => {
+                const response = await follower.inject({ method: "GET", url: "/v1/features" });
+                expect(response.statusCode).toBe(200);
+                return response.json().homeConnectionDescriptor;
+            };
+            expect(await probe()).toEqual(first);
+
+            const saved = await post(follower, homeDomainActionPathForMethod("home.settings.set", "POST"), owner.token,
+                { expectedRevision: 1, values: { HAPPIER_PUBLIC_SERVER_URL: addressB } });
+            expect(saved.statusCode).toBe(200);
+            await Promise.all(deliveries);
+            const updated = await probe();
+            expect(updated).toMatchObject({
+                canonicalServerUrl: canonical,
+                endpoints: [{ kind: "https", url: addressB }, { kind: "iroh", ...endpoint }],
+            });
+            expect(updated.revision).toBeGreaterThan(first!.revision);
+        } finally {
+            eventRouter.clearIo();
+            holderRefresh?.close();
+            resetHomeConnectionDescriptorRevisionOwnerForTests();
+            await db.simpleCache.deleteMany({ where: { key: { in: [
+                HOME_CONNECTION_DESCRIPTOR_CONTINUITY_CACHE_KEY, HOME_CONNECTION_DESCRIPTOR_PUBLISHED_CACHE_KEY,
+            ] } } });
+        }
+    });
+
     it('applies socket producer tracing to a connected client and reloads the saved setting at startup', async () => {
         const key = 'HAPPIER_WEB_LATENCY_TRACE';
         const owner = await createAccount('owner');
@@ -448,6 +522,153 @@ describe("Home settings routes", () => {
             vi.unstubAllEnvs();
         }
     });
+
+    it.each(["san_email", "san_upn"] as const)("keeps newcomer admission after resetting recorded %s and reopening", async (initialSource) => {
+        for (const [key, value] of Object.entries({
+            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__ENABLED: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION: "1",
+            HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS: "1",
+            HAPPIER_SERVER_TRUST_PROXY: "192.0.2.10",
+            AUTH_SIGNUP_PROVIDERS: "mtls",
+        })) vi.stubEnv(key, value);
+        const source = FEATURE_ENV_KEYS.authMtlsIdentitySource;
+        vi.stubEnv(source, undefined);
+        const deployment = { ...process.env };
+        const owner = await createAccount("owner");
+        const app = createTestApp("certificate_gateway");
+        const write = (payload: Record<string, unknown>) => post(app, "/v1/home/settings/set", owner.token, payload);
+        expect((await write({ expectedRevision: 0, values: { [source]: initialSource } })).statusCode).toBe(200);
+        const member = await createAccount("member");
+        const email = "returning@example.test";
+        const upn = "returning@directory.example.test";
+        const evidence = readForwardedIdentity(email, upn);
+        await db.accountIdentity.create({ data: {
+            accountId: member.accountId, provider: "mtls", profile: evidence.profile,
+            providerUserId: initialSource === "san_upn" ? upn : email,
+        } });
+
+        const reset = { expectedRevision: 1, values: { [source]: null } };
+        if (initialSource === "san_upn") {
+            const response = await write(reset);
+            expect(response.statusCode, response.body).toBe(409);
+            const review = HomeMtlsMappingReviewV1Schema.parse(response.json());
+            expect(review.impact.items).toMatchObject([{ accountId: member.accountId, status: "automatic" }]);
+            expect(review.confirmation).not.toBeNull();
+            expect((await write({ ...reset, mtlsMappingConfirmation: review.confirmation })).statusCode).toBe(200);
+        } else {
+            vi.stubEnv(source, "san_email");
+            const lockedReset = await write(reset);
+            expect(lockedReset.statusCode, lockedReset.body).toBe(400);
+            expect(lockedReset.json()).toMatchObject({ key: source, reason: "not_home_editable" });
+            vi.stubEnv(source, undefined);
+            const unchanged = await write(reset);
+            expect(unchanged.statusCode, unchanged.body).toBe(200);
+        }
+
+        await app.close();
+        const startup = buildStartupHomeEnv({
+            env: deployment, stored: await readStoredHomeSettingsForStartup(), registry: SERVER_CONFIG_REGISTRY, now: new Date(),
+        });
+        freezeRuntimeHomeBaseEnv(startup.env);
+        const restarted = createTestApp("certificate_gateway");
+        registerMtlsAuthRoutes(restarted);
+        const enter = (subjectEmail: string, subjectUpn: string, provisionPlain?: true) => restarted.inject({
+            method: "POST", url: "/v1/auth/mtls", remoteAddress: "192.0.2.10",
+            headers: { "x-happier-client-cert-email": subjectEmail, "x-happier-client-cert-upn": subjectUpn },
+            payload: { provisionPlain },
+        });
+        try {
+            expect((await enter(email, upn)).statusCode).toBe(200);
+            const newcomer = await enter("newcomer@example.test", "newcomer@directory.example.test");
+            expect(newcomer.json()).toEqual({ error: "keyed-authentication-required" });
+            const provisioned = await enter("newcomer@example.test", "newcomer@directory.example.test", true);
+            expect(provisioned.statusCode, provisioned.body).toBe(200);
+            expect(await db.accountIdentity.findUnique({
+                where: { provider_providerUserId: { provider: "mtls", providerUserId: email } },
+                select: { accountId: true },
+            })).toEqual({ accountId: member.accountId });
+        } finally {
+            clearRuntimeHomeBaseEnv();
+        }
+    });
+
+    it.each([2, 20, HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1 + 1, 1001])("reviews %i linked people in one request and reapplies the review on Save", async (people) => {
+        vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
+        const owner = await createAccount("owner");
+        const app = createTestApp();
+        const key = "HAPPIER_FEATURE_AUTH_MTLS__IDENTITY_SOURCE";
+        const write = (payload: Record<string, unknown>) => post(app, "/v1/home/settings/set", owner.token, payload);
+        expect((await write({ expectedRevision: 0, values: { [key]: "san_email" } })).statusCode).toBe(200);
+        const accounts = Array.from({ length: people }, (_, index) => ({
+            id: `review-person-${index}`, encryptionMode: "plain", publicKey: `review-key-${index}`, name: `Person ${index}`,
+        }));
+        for (const data of portableQueryChunks({ values: accounts, bindingsPerValue: 4 })) {
+            await db.account.createMany({ data: [...data] });
+        }
+        const links = accounts.map(({ id }, index) => ({
+            accountId: id, provider: "mtls",
+            ...readForwardedIdentity(`person-${index}@example.test`, `person-${index}@directory.example.test`),
+        }));
+        for (const data of portableQueryChunks({ values: links, bindingsPerValue: 12 })) {
+            await db.accountIdentity.createMany({ data: [...data] });
+        }
+
+        const measure = async (payload: Record<string, unknown>) => {
+            sqliteStatements.length = 0;
+            let identityRows = 0;
+            let accountRows = 0;
+            let labelRows = 0;
+            const stop = observeSqliteRequests({ after: (request, result) => {
+                if (request.action !== "findMany" || !Array.isArray(result)) return;
+                if (request.model === "AccountIdentity") identityRows += result.length;
+                if (request.model === "Account") {
+                    accountRows += result.length;
+                    if (selectsField(request, "name")) labelRows += result.length;
+                }
+            } });
+            try {
+                const response = await write(payload);
+                return { response, cost: { statements: sqliteStatements.length, identityRows, accountRows, labelRows } };
+            } finally { stop(); }
+        };
+
+        const draft = { expectedRevision: 1, values: { [key]: "san_upn" } };
+        const first = await measure(draft);
+        expect(first.response.statusCode).toBe(409);
+        const review = HomeMtlsMappingReviewV1Schema.parse(first.response.json());
+        const firstPageCount = HOME_ACCOUNT_PAGE_LIMIT_DEFAULT_V1;
+        const second = people > firstPageCount
+            ? await measure({ ...draft, mtlsMappingCursor: review.impact.items[firstPageCount - 1]!.accountId })
+            : null;
+        const sameValue = await measure({ expectedRevision: 1, values: { [key]: "san_email" } });
+        const save = await measure({ ...draft, mtlsMappingConfirmation: review.confirmation });
+        process.stderr.write(`Certificate review cost ${JSON.stringify({
+            people, first: first.cost, second: second?.cost, sameValue: sameValue.cost, save: save.cost,
+        })}\n`);
+
+        expect(first.cost.labelRows).toBe(review.impact.items.length);
+        if (second) {
+            expect(second.response.statusCode).toBe(409);
+            const nextReview = HomeMtlsMappingReviewV1Schema.parse(second.response.json());
+            expect(nextReview.impact.items).toEqual(review.impact.items.slice(firstPageCount, firstPageCount * 2));
+            expect(nextReview.confirmation).toBe(review.confirmation);
+            expect(second.cost.labelRows).toBe(nextReview.impact.items.length);
+        }
+        expect(sameValue.response.statusCode).toBe(200);
+        expect(sameValue.cost.identityRows).toBe(0);
+        expect(sameValue.cost.labelRows).toBe(0);
+        expect(review.impact.items).toHaveLength(people);
+        expect(review.impact.items.find(({ accountId }) => accountId === "review-person-0")).toEqual({
+            accountId: "review-person-0", displayName: "Person 0", status: "automatic", reason: null,
+        });
+        expect(review.impact.nextCursor).toBeNull();
+        expect(review.impact.counts).toEqual({ automatic: people, needsAttention: 0, blocked: 0 });
+        expect(save.response.statusCode).toBe(200);
+        expect(await db.accountIdentity.count({ where: { provider: "mtls", providerUserId: { endsWith: "@directory.example.test" } } })).toBe(people);
+    }, 60_000);
 
     it("reviews and rebinds a certificate identity rule change with existing certificate links", async () => {
         vi.stubEnv("HAPPIER_PUBLIC_SERVER_URL", "https://home.example.test");
@@ -831,6 +1052,32 @@ mOvMdRJP81r2IOKlyrTv1776KSzPjLQ=
             expect(result.json()).toMatchObject({
                 status: "recognized", identity: { displayName: "Doe, Jane" },
             });
+        } finally {
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it("reports an unmatched certificate as ineligible until the inherited mapping is reviewed", async () => {
+        vi.stubEnv("HAPPIER_SERVER_TRUST_PROXY", "127.0.0.1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__TRUST_FORWARDED_HEADERS", "1");
+        vi.stubEnv("HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION", "1");
+        vi.stubEnv("HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY", "plaintext_only");
+        vi.stubEnv("HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED", "1");
+        try {
+            const owner = await createAccount("owner");
+            await db.accountIdentity.create({ data: {
+                accountId: owner.accountId, provider: "mtls", providerUserId: "bob@example.test",
+                profile: { email: "bob@example.test" },
+            } });
+            const result = await createTestApp("certificate_gateway").inject({
+                method: "POST",
+                url: "/v1/home/mtls/test",
+                headers: { authorization: `Bearer ${owner.token}`, "x-happier-client-cert-email": "alice@example.test" },
+                payload: {},
+                remoteAddress: "127.0.0.1",
+            });
+            expect(result.statusCode).toBe(200);
+            expect(result.json()).toEqual({ status: "unavailable", reason: "not_eligible" });
         } finally {
             vi.unstubAllEnvs();
         }

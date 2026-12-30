@@ -35,7 +35,7 @@ export const SessionInputRefusalDispositionV1Schema = lazyZodSchema(() => z.stri
 export type SessionInputRefusalDispositionV1 = z.infer<typeof SessionInputRefusalDispositionV1Schema>;
 
 export const SessionInputResultGetInputV1Schema = lazyZodSchema(() => z.strictObject({ sessionId: SessionTargetV1Schema, localId: PendingLocalIdSchema,
-    projection: z.optional(z.literal('reply')) }));
+    projection: z.optional(z.literal('reply')), timeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))) }));
 export const SessionInputResultGetResultV1Schema = lazyZodSchema(() => z.union([
     z.strictObject({ ok: z.literal(true), sessionId: asProtocolZod(SessionIdSchema), localId: PendingLocalIdSchema,
         acceptedTurnId: z.optional(TurnIdSchema), turnStartWitnessId: z.optional(TurnIdSchema),

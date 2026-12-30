@@ -88,6 +88,7 @@ vi.mock('@/configuration', async (importOriginal) => {
     activeServerId: 'home', activeServerDir: join(tmpdir(), 'happier-machine-rpc-test'),
     happyHomeDir: join(tmpdir(), 'happier-machine-rpc-test'),
     serversDir: configuration.serversDir, settingsFile: configuration.settingsFile,
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   } };
 });

@@ -1,16 +1,17 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
-import { upsertSessionOrganizationTag as upsertSessionOrganizationTagApi } from '@/sync/api/session/sessionOrganizationApi';
+import { fetchSessionOrganizationSnapshot, upsertSessionOrganizationTag as upsertSessionOrganizationTagApi } from '@/sync/api/session/sessionOrganizationApi';
 import { buildSessionOrganizationServerKey } from '@/sync/domains/session/organization';
 import type { UiSessionOrganizationTag } from '@/sync/domains/session/organization';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { sessionOrganizationStoreFor } from './sessionOrganizationAccountStore';
 import type { CreateOrUpdateSessionOrganizationTagRequest } from '@happier-dev/protocol/sessions/organization/mutations';
 import { createSessionOrganizationOpaqueId } from './sessionOrganizationIdAllocation';
-import { CreateOrUpdateSessionOrganizationTagResponseSchema } from '@happier-dev/protocol/sessions/organization/mutations';
+import { CreateOrUpdateSessionOrganizationTagResponseSchema, prepareSessionOrganizationTagCreateV1 } from '@happier-dev/protocol/sessions/organization/mutations';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { parseToken } from '@/utils/auth/parseToken';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
+    captureSessionOrganizationDisplayWriter,
     openSessionOrganizationTagDisplay,
     prepareSessionOrganizationDisplayEnvelopeForWrite,
 } from './sessionOrganizationDisplayEnvelope';
@@ -31,12 +32,41 @@ function readCurrentTagIds(serverId: string): Set<string> {
     return ids;
 }
 
-export async function upsertSessionTag(params: Readonly<{
+type SessionTagWriteScope = Readonly<{
     credentials: AuthCredentials;
     serverId: string;
     serverUrl?: string;
     requestAtEndpoint?: (path: string, init?: RequestInit) => Promise<Response>;
     assertCurrent?: () => void;
+}>;
+
+export async function createSessionTag(params: SessionTagWriteScope, input: unknown): Promise<UiSessionOrganizationTag> {
+    const { mode, prepare } = await captureSessionOrganizationDisplayWriter({ ...params, request: params.requestAtEndpoint });
+    const result = await prepareSessionOrganizationTagCreateV1({ input, mode,
+        allocateTagId: () => createSessionOrganizationOpaqueId({ prefix: 'tag', usedIds: readCurrentTagIds(params.serverId) }),
+        readTags: async () => {
+            params.assertCurrent?.();
+            let observed = false;
+            const { snapshot } = await fetchSessionOrganizationSnapshot({ ...params,
+                request: { includeFolders: false, includeLabels: false }, onSnapshotReceived: () => { observed = true; },
+            });
+            if (!observed) throw Object.assign(new Error('section_membership_unavailable'), { code: 'section_membership_unavailable' });
+            return snapshot.tags;
+        },
+    });
+    params.assertCurrent?.();
+    if (result.kind === 'existing') {
+        return openSessionOrganizationTagDisplay({ ...params, request: params.requestAtEndpoint, tag: result.tag });
+    }
+    const request = result.request;
+    return commitSessionTagWrite(params, {
+        ...request,
+        tagId: request.tagId ?? createSessionOrganizationOpaqueId({ prefix: 'tag', usedIds: readCurrentTagIds(params.serverId) }),
+        display: prepare(request.display),
+    });
+}
+
+export async function upsertSessionTag(params: SessionTagWriteScope & Readonly<{
     request: CreateOrUpdateSessionOrganizationTagRequest;
 }>): Promise<UiSessionOrganizationTag> {
     params.assertCurrent?.();
@@ -54,6 +84,10 @@ export async function upsertSessionTag(params: Readonly<{
             request: params.requestAtEndpoint,
         }),
     };
+    return commitSessionTagWrite(params, request);
+}
+
+async function commitSessionTagWrite(params: SessionTagWriteScope, request: ConcreteSessionOrganizationTagRequest): Promise<UiSessionOrganizationTag> {
     params.assertCurrent?.();
     const response = await upsertSessionOrganizationTagApi({
         credentials: params.credentials,
@@ -79,18 +113,11 @@ export async function createSessionOrganizationTagWithLabel(params: Readonly<{
     serverId: string;
     serverUrl?: string;
     label: string;
-    usedIds?: ReadonlySet<string>;
     executeAction?: SessionTagActionExecute;
 }>): Promise<UiSessionOrganizationTag> {
     const label = params.label.trim();
     if (!label) throw new Error('Session organization tag label is required');
-    const tagId = createSessionOrganizationOpaqueId({
-        prefix: 'tag',
-        usedIds: params.usedIds ?? readCurrentTagIds(params.serverId),
-    });
-    const request = {
-        tagId, tagKey: tagId, sortKey: null, display: { t: 'plain', v: { label } },
-    };
+    const request = { name: label };
     const result = params.executeAction ? await params.executeAction('session.tags.create', request)
         : await executeTagAction('session.tags.create', request, { surface: 'ui', authority: 'present_user',
             actionCaller: { kind: 'host' }, serverId: params.serverId, expectedAccountId: parseToken(params.credentials.token) });

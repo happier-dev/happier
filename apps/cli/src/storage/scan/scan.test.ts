@@ -949,6 +949,51 @@ describe('resident streamed disk index', () => {
         expect(nodes.find(node => node.kind === 'reserved')?.size.allocatedBytes).toBe(4096);
         expect(index.lookupPath(`hidden-space:${volume}`)).toBeNull(); await runner.dispose();
     });
+    it.each(['child', 'mount'] as const)('retains volume estimates after refreshing the %s as a folder', async scope => {
+        const volumeId = `estimate-refresh-${scope}`;
+        const volume = join(scratch, volumeId);
+        const child = join(volume, 'child');
+        await mkdir(child, { recursive: true });
+        await writeFile(join(child, 'data'), Buffer.alloc(8192));
+        const index = createStorageScanIndex({ activeServerDir: join(scratch, `${volumeId}-state`) });
+        let usedBytes = 1_000_000;
+        let reservedBytes = 4096;
+        const runner = createStorageScanRunner({ index,
+            readVolumes: () => [{ id: volumeId, mountPath: volume, usedBytes, reservedBytes }],
+            readEnabled: () => true,
+            fullDiskAccess: () => ({ state: 'not_applicable', binary: { name: 'fixture', path: process.execPath } }) });
+        const readVolume = () => runner.get({ view: { tab: 'folders', nodeId: volume, depth: 1 } });
+        const estimates = (nodes: Awaited<ReturnType<typeof readVolume>>['nodes']) => nodes
+            .filter(node => node.kind === 'hidden-space' || node.kind === 'reserved')
+            .map(node => ({ kind: node.kind, allocatedBytes: node.size.allocatedBytes }));
+        try {
+            await runner.initialize();
+            const first = await runner.start({ target: { volumeId } });
+            await runner.wait(first.scanId);
+            const before = await readVolume();
+            expect(before.state?.status).toBe('complete');
+            const original = estimates(before.nodes);
+            expect(original).toEqual([
+                { kind: 'hidden-space', allocatedBytes: expect.any(Number) },
+                { kind: 'reserved', allocatedBytes: 4096 },
+            ]);
+
+            usedBytes = 0;
+            reservedBytes = 0;
+            const refresh = await runner.start({ target: { folderPath: scope === 'child' ? child : volume } });
+            await runner.wait(refresh.scanId);
+            const after = await readVolume();
+            expect(after.state).toMatchObject({ scanId: refresh.scanId, status: 'complete' });
+            expect(after.state?.progress.usedBytes).toBeUndefined();
+            expect(estimates(after.nodes)).toEqual(original);
+
+            const next = await runner.start({ target: { volumeId } });
+            await runner.wait(next.scanId);
+            const rescanned = await readVolume();
+            expect(rescanned.state).toMatchObject({ scanId: next.scanId, status: 'complete' });
+            expect(estimates(rescanned.nodes)).toEqual([]);
+        } finally { await runner.dispose(); }
+    });
     it('reconciles native physical components across separately resumed frontiers', async () => {
         const volume = join(scratch, 'frontier'); const left = join(volume, 'left'); const right = join(volume, 'right');
         await mkdir(left, { recursive: true }); await mkdir(right); await writeFile(join(left, 'shared'), Buffer.alloc(8192)); await link(join(left, 'shared'), join(right, 'shared'));

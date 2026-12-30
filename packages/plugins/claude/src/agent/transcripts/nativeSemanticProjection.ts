@@ -22,8 +22,9 @@ import {
   isClaudeInternalTranscriptMessage,
   isClaudeLocalCommandCaveatTranscriptMessage,
   readClaudeVisibleCompactSummaryText,
-  readClaudeVisibleLocalCommandOutputText,
-  readClaudeVisibleSlashCommandText,
+  readClaudeVisibleLocalCommand,
+  readClaudeLocalCommandStderr,
+  stripClaudeAnsiControlSequences,
 } from './visibility.js';
 
 const STOP_HOOK_FEEDBACK_PREFIX = 'Stop hook feedback:\n';
@@ -68,6 +69,7 @@ export type ClaudeNativeTranscriptLifecycleMeaning =
   | Readonly<{ kind: 'shell_input'; text: string }>
   | Readonly<{ kind: 'shell_output' }>
   | Readonly<{ kind: 'local_command_caveat' }>
+  | Readonly<{ kind: 'local_command_stderr'; text: string }>
   | Readonly<{ kind: 'none' }>
   | Readonly<{ kind: 'text'; text: string }>
   | Readonly<{ kind: 'stop_hook_feedback' }>
@@ -476,6 +478,16 @@ export function classifyClaudeNativeTranscriptRow(
 
   const row = normalizeClaudeToolUseNamesInRawJsonLines(parsed);
   const systemContent = row.content;
+  if (row.type === 'system' && row.subtype === 'local_command' && typeof systemContent === 'string') {
+    const stderr = readClaudeLocalCommandStderr(stripClaudeAnsiControlSequences(systemContent));
+    if (stderr !== null) {
+      return {
+        ...createBaseClassification({ rawObject, rawType, row, visibility: 'hidden',
+          messageRole: 'event', content: { kind: 'none' } }),
+        lifecycle: { kind: 'local_command_stderr', text: stderr.trim() },
+      };
+    }
+  }
   // Claude Code 2.1.316 emits these native informational notices after applying
   // compaction. Only this characterized envelope gives idle meaning to its text.
   if (row.type === 'system' && row.subtype === 'informational' && row.level === 'notice'
@@ -504,27 +516,15 @@ export function classifyClaudeNativeTranscriptRow(
     });
   }
 
-  const slashCommand = readClaudeVisibleSlashCommandText(row);
-  if (slashCommand) {
+  const localCommand = readClaudeVisibleLocalCommand(row);
+  if (localCommand) {
     return createBaseClassification({
       rawObject,
       rawType,
       row,
       visibility: 'sanitized',
-      messageRole: 'user',
-      content: { kind: 'slash_command', text: slashCommand },
-    });
-  }
-
-  const localCommandOutput = readClaudeVisibleLocalCommandOutputText(row);
-  if (localCommandOutput) {
-    return createBaseClassification({
-      rawObject,
-      rawType,
-      row,
-      visibility: 'sanitized',
-      messageRole: 'agent',
-      content: { kind: 'local_command_output', text: localCommandOutput },
+      messageRole: localCommand.kind === 'slash_command' ? 'user' : 'agent',
+      content: localCommand,
     });
   }
 

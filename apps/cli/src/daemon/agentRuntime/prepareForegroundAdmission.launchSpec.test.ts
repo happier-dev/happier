@@ -45,6 +45,7 @@ describe('foreground Agent CLI launch admission', () => {
         command: profileClaudePath,
         args: [],
         providerExitOwnership: 'direct',
+        selectedByLaunchEnvironment: true,
       });
     } finally {
       if (previousClaudePath === undefined) delete process.env.HAPPIER_CLAUDE_PATH;

@@ -19,6 +19,7 @@ import { createProviderOperationLifetime } from '@/providers/operationLifetime';
 import { prepareProviderConnectionCreationV1 } from '@happier-dev/protocol/providers/connections/creationV1';
 import { resolveProviderSecretBindingIdV1 } from '@happier-dev/protocol/providers/settings/operationsV1';
 import { errorForProviderResolution, type ProviderConnectionServiceContext } from './context';
+import { readProviderConnectionDiscoveryProjection } from './describe';
 import { bindProviderConnectionSecret, setProviderConnectionGrant } from './grants';
 import {
   readSettings,
@@ -35,7 +36,7 @@ function emptyManagedPurposeBindings(): QualifiedConnectedAccountPurposeBindings
 }
 
 export function createProviderLocalOperations(context: ProviderConnectionServiceContext) {
-  const { deps, featureError, assertMachine, describe } = context;
+  const { deps, featureError, assertMachine } = context;
 
   async function enableDetected(input: ProviderDetectedEnableInput): Promise<ProviderConnectionServiceResult<ProviderConnectionView>> {
     if (!deps.featureGate.isEnabled('providers') || !deps.featureGate.isEnabled('providers.localDiscovery')) {
@@ -47,12 +48,12 @@ export function createProviderLocalOperations(context: ProviderConnectionService
     const lifetime = createProviderOperationLifetime({});
     const snapshot = await deps.loadSnapshot(undefined, undefined, lifetime.signal);
 
-    const described = await describe({
+    const projection = await readProviderConnectionDiscoveryProjection(deps, {
       machineId: input.machineId,
       lifetime,
     }, snapshot);
-    if (described.status === 'error') return described;
-    const candidate = described.discoveryCandidates.find((entry) => entry.candidateId === input.candidateId);
+    if (projection.status === 'error') return projection;
+    const candidate = projection.discoveryCandidates.find((entry) => entry.candidateId === input.candidateId);
     if (!candidate
       || (candidate.connection.status === 'requires_named_connection' && input.displayName === null)
       || (candidate.connection.status !== 'requires_named_connection' && input.displayName !== null)) {
@@ -214,13 +215,13 @@ export function createProviderLocalOperations(context: ProviderConnectionService
         'enable',
       ).catch(() => undefined);
     }
-    const finalDescription = await describe({
+    const finalProjection = await readProviderConnectionDiscoveryProjection(deps, {
       machineId: input.machineId,
       connectionId: preview.connection.id,
       lifetime,
     }, { ...snapshot, providerSettings: committedSettings });
-    if (finalDescription.status === 'error') return finalDescription;
-    const view = finalDescription.connections[0];
+    if (finalProjection.status === 'error') return finalProjection;
+    const view = finalProjection.connections[0];
     return view
       ? { status: 'success', ...view }
       : { status: 'error', error: createProviderErrorV1('provider_connection_not_found', {

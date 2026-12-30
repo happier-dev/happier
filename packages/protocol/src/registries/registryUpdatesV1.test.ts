@@ -685,17 +685,24 @@ describe.each([false, true])('two kinds published under one id (reversed=%s)', r
     expect(await host.execute('registries.updates.check', { kind: 'theme' })).toMatchObject({ results: [
       { kind: 'theme', key: 'theme', upstream: { state: 'current', latest: { version: '2' } } }] });
   });
-  it('returns completed theme observations with the original computer refusal', async () => {
+  it.each([false, true])('returns completed observations with the original computer refusal (native partial=%s)', async nativePartial => {
+    const native = { kind: 'plugin', key: 'plugin', machineId: 'working', upstream: { state: 'current' } };
+    const refusal = { machineId: 'refusing', kind: 'browserExtension', errorCode: 'machine_unavailable' };
+    const details = nativePartial ? { machineFailures: [refusal], partialUpdateCheck: { checkedAt: 1, results: [native] } } : undefined;
     const host = createRegistryHostV1({ host: 'web', http, readSources: async () => [catalogSource],
       updates: async () => { throw createActionExecuteFailureError({
-        ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check',
+        ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check', details,
       }); },
       readThemeUpdateItems: async () => [{ key: 'theme', provenance: provenance('1') }] });
     await expect(host.execute('registries.updates.check', {})).rejects.toMatchObject({
       errorCode: 'machine_unavailable',
-      details: { partialUpdateCheck: { results: [
-        { kind: 'theme', key: 'theme', upstream: { state: 'update_available', latest: { version: '2' } } },
-      ] } },
+      details: { ...(details ? { machineFailures: [refusal] } : {}), partialUpdateCheck: {
+        ...(nativePartial ? { checkedAt: 1 } : {}),
+        results: [
+          ...(nativePartial ? [native] : []),
+          { kind: 'theme', key: 'theme', upstream: { state: 'update_available', latest: { version: '2' } } },
+        ],
+      } },
     });
   });
   it('compares a Skill and an Agent of one check each with its own kind', async () => {

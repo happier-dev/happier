@@ -27,7 +27,7 @@ import { AccountStatus } from "@/storage/enums.generated";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { isTeamCredentialResourceOutsider, mayUseTeamCredentialExternalApiKey, resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
+import { admitAccountCredentialResourceCustodianInTx, isTeamCredentialResourceOutsider, mayUseTeamCredentialExternalApiKey, resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
 import {
     recordTeamCredentialExternalApiKeyActivitiesInTx,
     recordTeamCredentialExternalApiKeyActivityInTx,
@@ -56,7 +56,7 @@ type ExternalApiKeyRow = Readonly<{
     expiresAt: Date | null;
     authenticationEvidence: unknown;
     membership: Readonly<{ accountId: string }>;
-    resource: Readonly<{ team: Readonly<{ id: string; authenticationPolicy: unknown }> }>;
+    resource: Readonly<{ team: Readonly<{ id: string; authenticationPolicy: unknown }> | null }>;
 }>;
 
 const SUMMARY_SELECT = {
@@ -185,16 +185,18 @@ async function project(
     env = process.env,
     readCapture?: TeamAuthenticationReadCapture,
 ): Promise<TeamCredentialExternalApiKeySummaryV1 | null> {
+    const { team } = row.resource;
+    if (!team) return null;
     const qualification = readCapture
         ? (await qualifyTeamAuthenticationsInTx(tx, {
             env,
-            teams: [row.resource.team],
+            teams: [team],
             accountId: row.membership.accountId,
             verifiedCredentialEvidence: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence,
             operationContext: { kind: "account_automation" },
-        }, readCapture)).get(row.resource.team.id) ?? { status: "unavailable" as const }
+        }, readCapture)).get(team.id) ?? { status: "unavailable" as const }
         : await qualifyTeamAuthenticationInTx(tx, {
-            env, team: row.resource.team, accountId: row.membership.accountId,
+            env, team, accountId: row.membership.accountId,
             verifiedCredentialEvidence: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence,
             operationContext: { kind: "account_automation" },
         });
@@ -258,7 +260,7 @@ async function resolveManagedResourceInTx(tx: Tx, input: Readonly<{
     resourceId: string;
     actorAccountId: string;
     authentication: TeamOperationAuthenticationContext;
-    preloadedResource?: ManagedTeamCredentialResource | null;
+    preloadedResource?: (Omit<ManagedTeamCredentialResource, 'teamId'> & Readonly<{ teamId: string | null }>) | null;
 }>): Promise<ManagedExternalApiKeyResource> {
     const resource = input.preloadedResource !== undefined
         ? input.preloadedResource
@@ -267,7 +269,9 @@ async function resolveManagedResourceInTx(tx: Tx, input: Readonly<{
             select: MANAGED_TEAM_CREDENTIAL_RESOURCE_SELECT,
         });
     if (!resource) return { status: "missing" };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
+    const { teamId } = resource;
+    if (teamId === null) return { status: resource.custodianAccountId === input.actorAccountId ? "forbidden" : "missing" };
+    const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: input.actorAccountId });
     if (!actor || !resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials) {
         return { status: isTeamCredentialResourceOutsider({
             actor, custodianAccountId: resource.custodianAccountId, actorAccountId: input.actorAccountId,
@@ -275,7 +279,7 @@ async function resolveManagedResourceInTx(tx: Tx, input: Readonly<{
     }
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication);
     if (!qualification.ok) return { status: "unqualified", error: qualification.error };
-    return { status: "authorized", resource };
+    return { status: "authorized", resource: { ...resource, teamId } };
 }
 
 function validExpiry(expiresAt: string | null, now: Date): Date | null | undefined {
@@ -296,7 +300,7 @@ export async function createTeamCredentialExternalApiKeyInTx(
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
         where: { id: parsed.data.resourceId }, select: { custodianAccountId: true, teamId: true },
     });
-    if (resourceIdentity) {
+    if (resourceIdentity?.teamId != null) {
         await acquireTeamMembershipAccountAdmissionInTx(tx, {
             teamId: resourceIdentity.teamId, accountIds: [actorAccountId, resourceIdentity.custodianAccountId],
             membershipIds: [parsed.data.teamMembershipId],
@@ -386,6 +390,12 @@ export async function listTeamCredentialExternalApiKeysInTx(
     if (!input.resourceId.trim()) return { ok: false, error: "invalid_resource_input" };
     const resource = await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { id: true, teamId: true, custodianAccountId: true } });
     if (!resource) return { ok: false, error: "resource_not_found" };
+    if (resource.teamId === null) {
+        return await admitAccountCredentialResourceCustodianInTx(tx, {
+            custodianAccountId: resource.custodianAccountId,
+            actorAccountId: input.actorAccountId,
+        }) ? { ok: true, keys: [] } : { ok: false, error: "resource_not_found" };
+    }
     const actor = await resolveTeamActorContextInTx(tx, { teamId: resource.teamId, actorAccountId: input.actorAccountId });
     const managerQualification = actor !== null && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials
         ? await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication) : null;
@@ -408,7 +418,7 @@ export async function listTeamCredentialExternalApiKeysInTx(
     if (manager && rows.some(row => row.membership.accountId === input.actorAccountId)) {
         entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
     }
-    const readCaptureByAccountId = rows.length > 1 && rows[0]!.resource.team.authenticationPolicy !== null
+    const readCaptureByAccountId = rows.length > 1 && rows[0]!.resource.team?.authenticationPolicy != null
         ? await captureExternalApiKeyListAuthReadsInTx(tx, {
             teamId: resource.teamId,
             accountIds: rows.map(row => row.membership.accountId),
@@ -445,13 +455,14 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
         where: { id: parsed.data.resourceId }, select: { custodianAccountId: true, teamId: true },
     });
-    if (resourceIdentity) {
+    if (resourceIdentity?.teamId != null) {
         await acquireTeamMutationAccountAdmissionInTx(tx, { teamId: resourceIdentity.teamId, accountIds: [actorAccountId, resourceIdentity.custodianAccountId], discussions: 'unchanged' });
     }
     const row = await tx.teamCredentialExternalApiKey.findFirst({
         where: { id: parsed.data.keyId, resourceId: parsed.data.resourceId }, select: SUMMARY_SELECT,
     });
-    if (!row || row.membership.accountId !== actorAccountId || (row.expiresAt !== null && row.expiresAt <= new Date())) {
+    const team = row?.resource.team;
+    if (!row || !team || row.membership.accountId !== actorAccountId || (row.expiresAt !== null && row.expiresAt <= new Date())) {
         return { ok: false, error: "resource_forbidden" };
     }
     if (row.resource.custodianAccountId !== resourceIdentity?.custodianAccountId) {
@@ -460,7 +471,7 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.resourceId, accountId: actorAccountId });
     if (!mayUseTeamCredentialExternalApiKey(entitlement)) return { ok: false, error: !entitlement.ok && entitlement.reason === 'team_seat_required'
         ? entitlement.reason : "resource_forbidden" };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: row.resource.team.id, actorAccountId });
+    const actor = await resolveTeamActorContextInTx(tx, { teamId: team.id, actorAccountId });
     if (!actor) return { ok: false, error: "resource_forbidden" };
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, authentication);
     if (!qualification.ok) return { ok: false, error: qualification.error };
@@ -478,7 +489,7 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
         data: { authenticationEvidence: authenticationEvidence ?? getActivePrismaRuntime().DbNull },
         select: { id: true },
     });
-    await publishTeamChangedInTx(tx, { teamId: row.resource.team.id, additionalAccountIds: [actorAccountId], discussions: 'unchanged' });
+    await publishTeamChangedInTx(tx, { teamId: team.id, additionalAccountIds: [actorAccountId], discussions: 'unchanged' });
     return { ok: true, key };
 }
 
@@ -622,7 +633,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
         where: { id: keyId },
         select: { teamMembershipId: true, resource: { select: { custodianAccountId: true, teamId: true } } },
     });
-    if (!identity) return { ok: false, reason: "operation_not_current" };
+    if (identity?.resource.teamId == null) return { ok: false, reason: "operation_not_current" };
     await acquireTeamMembershipAccountAdmissionInTx(tx, {
         teamId: identity.resource.teamId,
         accountIds: [identity.resource.custodianAccountId], membershipIds: [identity.teamMembershipId],
@@ -653,7 +664,8 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
         throw new TransactionReplayRequiredError("transaction-account-audience-changed");
     }
     const now = new Date(nowInput.getTime());
-    if (!row || (suppliedSecret !== null && !digestMatches(row.secretDigest, suppliedSecret))
+    const teamId = row?.resource.teamId;
+    if (!row || teamId == null || (suppliedSecret !== null && !digestMatches(row.secretDigest, suppliedSecret))
         || (row.expiresAt !== null && row.expiresAt <= now)
         || row.membership.status !== "active"
         || row.membership.account.status !== AccountStatus.active) {
@@ -666,7 +678,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
     const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.resourceId, accountId: row.membership.accountId });
     if (!mayUseTeamCredentialExternalApiKey(entitlement)) return { ok: false, reason: !entitlement.ok && entitlement.reason === 'team_seat_required'
         ? entitlement.reason : "resource_forbidden" };
-    const actor = await resolveTeamActorContextInTx(tx, { teamId: row.resource.teamId, actorAccountId: row.membership.accountId });
+    const actor = await resolveTeamActorContextInTx(tx, { teamId, actorAccountId: row.membership.accountId });
     if (!actor) return { ok: false, reason: "resource_forbidden" };
     const qualification = await qualifyTeamCredentialOperationInTx(tx, actor, {
         authenticationAuthority: "account_automation",
@@ -677,7 +689,7 @@ export async function resolveCurrentTeamCredentialExternalApiKeyAuthorityInTx(
         ok: true,
         keyId: row.id,
         resourceId: row.resourceId,
-        teamId: row.resource.teamId,
+        teamId,
         assignedAccountId: row.membership.accountId,
         assignedTeamMembershipId: row.teamMembershipId,
         custodianAccountId: row.resource.custodianAccountId,

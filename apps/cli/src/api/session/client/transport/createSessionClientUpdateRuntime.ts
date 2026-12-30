@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger';
 import type { AgentState, Metadata, Update } from '../../../types';
+import type { LatestTurnStatusSnapshot } from '../../sessionTurnStatusSnapshot';
 import { handleSessionNewMessageUpdate } from '../../sessionNewMessageUpdate';
 import { handleSessionStateUpdate, type MetadataEnvelopeTupleInvalidation } from '../../sessionStateUpdateHandling';
 import { readPendingExecutionRunIds, type KnownPendingQueueState, type PendingQueueState } from '../../pendingQueueState';
@@ -57,6 +58,7 @@ export function createSessionClientUpdateRuntime(
         onRuntimeActivityProjectionFromServer?: (projection: PendingQueueRuntimeActivityProjection) => void;
         onArchivedAtFromServer?: (archivedAt: number | null) => void;
         onProjectKeyFromServer?: (projectKey: string | null) => void;
+        onTurnStatusFromServer?: (status: LatestTurnStatusSnapshot, observedAt?: number | null, turnId?: string | null) => void;
     }> & SessionStoredContentCryptoContext,
 ): SessionClientUpdateRuntime {
     const receivedMessageIds = new Set<string>();
@@ -165,8 +167,11 @@ export function createSessionClientUpdateRuntime(
                     return;
                 }
 
-                if (body.t === 'update-session' && body.id === deps.sessionId && body.projectKey !== undefined) {
-                    deps.onProjectKeyFromServer?.(body.projectKey);
+                if (body.t === 'update-session' && body.id === deps.sessionId) {
+                    if (body.projectKey !== undefined) deps.onProjectKeyFromServer?.(body.projectKey);
+                    if (body.latestTurnStatus !== undefined) {
+                        deps.onTurnStatusFromServer?.(body.latestTurnStatus, body.latestTurnStatusObservedAt, body.latestTurnId);
+                    }
                 }
 
                 let shouldEmitMetadataUpdated = false;

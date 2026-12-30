@@ -100,6 +100,37 @@ describe('useSessionStates', () => {
     }
   });
 
+  it('keeps the newest Channels reply when invalidations arrive during the initial read', async () => {
+    const base = createHostApiStub();
+    let notify: Parameters<PluginUiHostApi['watchSession']>[1] | undefined;
+    let finishInitial: ((state: SessionStateV1) => void) | undefined;
+    let snapshot = WORKING;
+    const hostApi = createHostApiStub(undefined, {
+      version: () => ({ ...base.version(), methods: ['readSession', 'watchSession'] }),
+      readSession: vi.fn<PluginUiHostApi['readSession']>(async () => snapshot)
+        .mockImplementationOnce(() => new Promise(resolve => { finishInitial = resolve; })),
+      watchSession: async (_id, listener) => {
+        notify = listener;
+        return { dispose() {} };
+      },
+    });
+    let current: SessionStateReadV1<ReturnType<typeof select>> | undefined;
+    function Probe() { current = useSessionState('first', { select }); return null; }
+    let tree!: renderer.ReactTestRenderer;
+    try {
+      await act(async () => { tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe /></PluginHostApiProvider>); });
+      expect(finishInitial).toBeDefined();
+      for (const [createdAt, text] of [[1, 'First reply'], [2, 'Newest reply']] as const) {
+        snapshot = { ...WORKING, latestActivity: { kind: 'ready', text, createdAt } };
+        await act(async () => { notify!({ version: 1, subscriptionId: 'watch', kind: 'invalidated', digest: text }); });
+      }
+      await act(async () => { finishInitial!(WORKING); });
+      expect(current?.state?.latestActivity).toEqual({ kind: 'ready', text: 'Newest reply', createdAt: 2 });
+    } finally {
+      act(() => tree?.unmount());
+    }
+  });
+
   it('withdraws inactive watches, retains the snapshot, ignores late reads and callbacks, and rereads on reactivation', async () => {
     const watchers = new Map<string, Parameters<PluginUiHostApi['watchSession']>[1]>();
     const base = createHostApiStub();

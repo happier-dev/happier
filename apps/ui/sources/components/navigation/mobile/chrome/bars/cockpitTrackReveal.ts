@@ -12,9 +12,14 @@ export function resolveCockpitTrackRevealX(input: Readonly<{ x: number; width: n
     const start = input.x - input.fade;
     const end = input.x + input.width + input.fade;
     const last = input.content === undefined ? Number.POSITIVE_INFINITY : Math.max(0, input.content - input.viewport);
-    if (start < input.offset) return Math.min(last, Math.max(0, Math.floor(start / input.width) * input.width));
-    if (end > input.offset + input.viewport) return Math.min(last, Math.max(0, Math.ceil((end - input.viewport) / input.width) * input.width));
-    return null;
+    let snapped: number;
+    if (start < input.offset) snapped = Math.floor(start / input.width) * input.width;
+    else if (end > input.offset + input.viewport) snapped = Math.ceil((end - input.viewport) / input.width) * input.width;
+    else return null;
+    if (input.width <= input.viewport) {
+        snapped = Math.min(input.x, Math.max(input.x + input.width - input.viewport, snapped));
+    }
+    return Math.min(last, Math.max(0, snapped));
 }
 
 /**

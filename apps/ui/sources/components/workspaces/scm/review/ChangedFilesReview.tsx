@@ -77,7 +77,7 @@ import { ChangedFilesReviewMoreMenu, useChangedFilesReviewDisplayMenu } from './
 import type { ScmComparisonMenuSection } from '@/components/sessions/files/comparison/ScmComparisonPhoneHeader';
 import { useLentHeaderMenuSection } from '@/components/sessions/files/comparison/ScmComparisonMoreMenu';
 import { ScmFileViewedFact, ScmFileViewedMark, ScmFilesViewedCount } from '@/components/sessions/files/comparison/ScmFileViewedMark';
-import { ScmComparisonHeaderEdge } from '@/components/sessions/files/comparison/ScmComparisonHeader';
+import { ScmComparisonHeaderEdge, ScmComparisonNotShownFact } from '@/components/sessions/files/comparison/ScmComparisonHeader';
 import { useScmFileViewed } from '@/components/sessions/files/comparison/useScmFileViewed';
 import type { ScmFileViewedProgress, ScmFileViewedSource } from '@/sync/domains/scm/fileViewed';
 import { useFindSurfaceRuntime } from '@/keyboard/KeyboardShortcutProvider';
@@ -91,7 +91,7 @@ import { DetailsTabHeader, type DetailsTabHeaderMetaFact } from '@/components/ap
 import { DiffPresentationStyleToggleButton } from '@/components/ui/code/diff/DiffPresentationStyleToggleButton';
 import { SelectionListFilterChip } from '@/components/ui/selectionList';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
-import { resolveScmDiffAreaLabels, resolveScmDiffAreaVocabulary } from '@/scm/diff/diffAreaLabels';
+import { resolveScmDiffAreaLabels, resolveScmDiffAreaNotShownLabel } from '@/scm/diff/diffAreaLabels';
 import { useChangedFilesReviewFind, type ReviewFindTarget } from './useChangedFilesReviewFind';
 import { resolveReviewDiffDemandPaths } from './resolveReviewPrefetchWindow';
 import { useIntraLineWordDiffConfig } from '@/components/ui/code/diff/useIntraLineWordDiffConfig';
@@ -150,6 +150,7 @@ function ReviewFileViewedFact(props: Omit<React.ComponentProps<typeof ScmFileVie
 function ReviewListDiff(props: Readonly<{
     file: ReviewListFile;
     render: ReturnType<typeof useChangedFilesReviewDiffBlockRenderer>;
+    presentationStyleOverride: ChangedFilesReviewDiffBlockProps['presentationStyleOverride'];
     onFilePress: ((file: ScmFileStatus) => void) | undefined;
 }>) {
     const { file, render, onFilePress } = props;
@@ -159,6 +160,7 @@ function ReviewListDiff(props: Readonly<{
     return <>{render(file.filePath ?? file.key, {
         isBinaryContent: file.reviewFile.isBinary === true,
         estimatedChangedLines: added + removed,
+        presentationStyleOverride: props.presentationStyleOverride,
         onOpenFile: onFilePress ? openFile : undefined,
         imageCompare: file.imageCompare,
         snapshotSignature: file.snapshotSignature,
@@ -174,7 +176,9 @@ export type ChangedFilesReviewCoverage = Readonly<{
 }>;
 
 /** Facts only Review's controller knows, offered to the caller's header. */
-export type ChangedFilesReviewHeaderFacts = Readonly<{ viewed: React.ReactNode | null; viewedFilter?: React.ReactNode; changedSinceViewedCount: number }>;
+export type ChangedFilesReviewHeaderFacts = Readonly<{ viewed: React.ReactNode | null; viewedFilter?: React.ReactNode; changedSinceViewedCount: number;
+    /** What the shown diff area leaves out, and the press that shows it. */
+    notShown?: React.ReactNode }>;
 
 type ChangedFilesReviewProps = {
     /** Captured endpoints: diffs remain evidence-backed; admitted review controls are supplied separately. */
@@ -362,10 +366,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
     const plugin = React.useMemo(() => scmUiBackendRegistry.getPluginForSnapshot(snapshot), [snapshot]);
     const diffConfig = React.useMemo(() => plugin.diffModeConfig(snapshot), [plugin, snapshot]);
-    const commitStrategySetting = useSetting('scmCommitStrategy');
-    const diffAreaLabels = React.useMemo(() => resolveScmDiffAreaLabels(resolveScmDiffAreaVocabulary(
-        commitStrategySetting === 'git_staging' ? 'git_staging' : 'atomic',
-    )), [commitStrategySetting]);
+    const offersIncludedArea = diffConfig.availableModes.includes('included');
+    const diffAreaLabels = React.useMemo(() => resolveScmDiffAreaLabels(offersIncludedArea), [offersIncludedArea]);
     const scmDefaultDiffModeByBackend = useSetting('scmDefaultDiffModeByBackend');
     const wrapLinesInDiffs = useSetting('wrapLinesInDiffs');
     const showLineNumbers = useSetting('showLineNumbers');
@@ -418,6 +420,15 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
             setDiffAreaRaw((prev) => (prev === 'pending' ? prev : 'pending'));
         }
     }, [diffConfig.availableModes, hasIncludedDelta, hasPendingDelta]);
+
+    // Review opens on one area on purpose (Keep moves a change out of it), so it says what that area leaves out.
+    const notShownArea = props.evidenceOnly || changedFilesViewMode !== 'repository' || diffArea === 'both' ? null
+        : diffArea === 'pending' ? 'included' : 'pending';
+    const notShownCount = Number((notShownArea === 'included' ? snapshot?.totals?.includedFiles : snapshot?.totals?.pendingFiles) ?? 0);
+    const canShowBothAreas = diffConfig.availableModes.includes('both');
+    const notShownLine = React.useMemo(() => notShownArea && notShownCount > 0 ? <ScmComparisonNotShownFact
+        sentence={resolveScmDiffAreaNotShownLabel(notShownArea, notShownCount)} count={notShownCount}
+        action={canShowBothAreas ? { label: t('detailsSurface.file.showAllAreas'), onPress: () => setDiffArea('both') } : null} /> : null, [notShownArea, notShownCount, canShowBothAreas, setDiffArea]);
 
     const entryDeltaByPath = React.useMemo(() => indexScmEntriesByPath(snapshot?.entries ?? []), [snapshot?.entries]);
 
@@ -747,7 +758,9 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         } satisfies ChangedFilesReviewRow));
     }, [reviewFileEntries]);
 
+    const diffDemandActive = props.activeReviewFile?.presented !== false;
     const prefetch = useChangedFilesReviewPrefetch({
+        active: diffDemandActive,
         sessionId,
         snapshotSignature,
         diffArea,
@@ -1025,6 +1038,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     }), [findOpen, allKeys, expandedKeys, prefetch.requestedPaths]);
 
     const { diffStateSource, retryDiff } = useChangedFilesReviewDiffLoading({
+        active: diffDemandActive,
         sessionId,
         reviewScopeKey,
         isRepo: Boolean(snapshot?.repo.isRepo),
@@ -1285,6 +1299,9 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
     const indexFloating = comparisonChrome?.indexPlacement === 'stream' && showIndex;
     const phoneHeaderSpaceStyle = phoneFileControl ? phoneControlSpace : null;
     const renderComparisonHeader = comparisonChrome?.renderHeader ?? null;
+    // The line belongs beside the count it qualifies; a header with no files to count draws none, so the list says it.
+    const notShownInHeader = renderComparisonHeader !== null && coverage.fileCount > 0;
+    const listNotShownLine = notShownInHeader ? null : notShownLine;
     // The source's Viewed facts (GitHub): one count in the header, one mark per file header row.
     const setFileViewed = controller.setFileViewed;
     const viewedTotal = props.fileViewedTotal ?? coverage.fileCount;
@@ -1305,8 +1322,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         () => (renderComparisonHeader ? renderComparisonHeader(coverage, { viewed: fileViewed
             ? <ReviewFileViewedFact source={fileViewed} total={viewedTotal} />
             : localViewedProgress === undefined ? null : <ScmFilesViewedCount progress={localViewedProgress} />,
-            viewedFilter, changedSinceViewedCount }) : null),
-        [coverage, renderComparisonHeader, fileViewed, viewedTotal, localViewedProgress, viewedFilter, changedSinceViewedCount],
+            viewedFilter, changedSinceViewedCount, notShown: notShownInHeader ? notShownLine : null }) : null),
+        [coverage, renderComparisonHeader, fileViewed, viewedTotal, localViewedProgress, viewedFilter, changedSinceViewedCount, notShownInHeader, notShownLine],
     );
     // The stream's index rows are the list's own leading rows (one scroll; only rows on screen mount).
     // While any of them is on screen the index is still in view; the jump menu takes over past it.
@@ -1344,6 +1361,8 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
                         {...(comparisonChrome ? { placement: 'comparisonStream' as const, rootPath: comparisonChrome.rootPath ?? snapshot?.repo.rootPath ?? null } : null)}
                     />
                 ) : null}
+                {listNotShownLine ? <ScmComparisonHeaderEdge stacked={comparisonChrome?.indexPlacement === 'phone'}>
+                    <View style={{ paddingVertical: theme.space.s8 }}>{listNotShownLine}</View></ScmComparisonHeaderEdge> : null}
                 {headerHiddenViewedLine ? <ScmComparisonHeaderEdge stacked={phoneFileControl || comparisonChrome?.indexPlacement === 'phone'}>
                     {headerHiddenViewedLine}</ScmComparisonHeaderEdge> : null}
                 {reviewFiles.length === 0 && !hasMoreFiles && !(changedFilesViewMode === 'turn_checkpoint' && turnCheckpointMetadata?.contentConfidence === 'unavailable') && (
@@ -1383,6 +1402,7 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
         props.emptyState,
         props.evidenceOnly,
         headerHiddenViewedLine,
+        listNotShownLine,
         setDiffArea,
         theme.colors.border.default,
         theme.colors.surface.inset,
@@ -1625,9 +1645,10 @@ function ChangedFilesReviewInner(props: ChangedFilesReviewProps) {
 
     const renderFileNotes = props.comparisonChrome?.renderFileNotes ?? null;
     const notesPlacement = props.comparisonChrome?.indexPlacement === 'rail' ? 'column' as const : 'inline' as const;
-    const renderInlineUnifiedDiff = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderInlineUnifiedDiff']>>(({ file }) => {
+    const renderInlineUnifiedDiff = React.useCallback<NonNullable<DiffFilesListViewProps<ReviewListFile>['renderInlineUnifiedDiff']>>(({ file, presentationStyleOverride }) => {
         const path = typeof file.filePath === 'string' ? file.filePath : String(file.key ?? '');
-        const block = <ReviewListDiff file={file} render={renderDiffBlock} onFilePress={props.evidenceOnly ? undefined : onFilePress} />;
+        const block = <ReviewListDiff file={file} render={renderDiffBlock} presentationStyleOverride={presentationStyleOverride}
+            onFilePress={props.evidenceOnly ? undefined : onFilePress} />;
         const notes = renderFileNotes ? renderFileNotes(path, notesPlacement) : null;
         if (!notes) return block;
         if (notesPlacement === 'inline') return <View>{notes}{block}</View>;

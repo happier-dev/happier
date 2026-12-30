@@ -1,3 +1,5 @@
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
@@ -5,6 +7,7 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import { MachineTargetNotCurrentReasonV1Schema } from '@happier-dev/protocol/machines/machineTargetNotCurrentReasonV1';
 import { readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES, type SpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import {
+    ACP_MCP_STARTUP_TIMEOUT,
     CLOUD_MESSAGE_REFUSED,
     CONNECTED_SERVICE_BINDING_UNSUPPORTED,
     AGENT_STARTUP_FAILURE_PREVIEWS,
@@ -16,11 +19,15 @@ import {
     readRequesterSessionRuntimeRefusalCode,
     readSessionRuntimeIssueNativeAuthAgentId,
     readSessionPreparationFailureCode,
+    readSessionStartupConfigurationRefusalPreview,
     isAgentIsolationLaunchMaterialFailureCode,
+    isComposerAttachmentResolutionIssue,
+    readComposerAttachmentPluginRepairCode,
     type SessionRuntimeIssueV1,
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { isCloudRuntimeDescriptor, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import {
     ProviderBrokerAdmissionFailureCodeV1Schema,
     type ProviderBrokerAdmissionFailureCodeV1,
@@ -28,28 +35,31 @@ import {
 import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 
 import { readVisitorFailureCode, VISITOR_FAILURE_COPY } from './visitorRuntimeIssue';
+import { getTerminalInputFailureLabelKey } from '../pending/sessionInputFailureLabel';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
-import { t, type TranslationKey } from '@/text';
+import { t } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { nowServerMs } from '@/sync/runtime/time';
-import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1 } from '@happier-dev/protocol/providers/errors';
-import type { PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
-import { presentProviderError } from '@/providers/connection/errorPresentation';
+import { createProviderErrorV1, ProviderErrorCodeV1Schema, type ProviderErrorCodeV1, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { isPendingActivationTeamModelFailureReasonV1, type PendingActivationFailureDetailsV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
+import { isProviderRuntimeCapacityFailureV1, readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { presentProviderError, PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY } from '@/providers/connection/errorPresentation';
 import { describeAgentReadinessCause } from '@/components/sessions/model/sessionReadinessPresentation';
 import { readSessionModelTransitionFailureStatus, type SessionModelTransitionFailureStatusV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
-import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { EXECUTION_RUN_OWN_AGENT_UNAVAILABLE, EXECUTION_RUN_TOOL_REFUSED, ExecutionRunErrorSchema, type ExecutionRunError, type ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { readHappierActionToolPayload } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { SessionTeamCredentialBindingMutationRejectionV1Schema, type SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
-import { readTeamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
-import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
+import { readTeamCredentialRefusalCodeV1, SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { presentProviderConnectionSnapshotSourceLabel } from '@/providers/connection/presentation';
 import type { ProviderConnectionReviewRecovery } from '@/providers/connection/recovery';
 
 /** Closed spawn refusals retain the same availability vocabulary as the Machine inventory. */
@@ -61,7 +71,7 @@ export function readSessionAgentAvailabilityFailure(code: unknown): 'needsSignIn
 
 function resolveSessionConnectedServiceAuthSwitchErrorMessageKey(
     errorCode: string | undefined,
-): TranslationKey {
+): TranslationKeyNoParams {
     switch (errorCode) {
         case 'provider_state_sharing_required':
             return 'connectedServices.authSwitch.errors.providerStateSharingRequired';
@@ -104,6 +114,11 @@ function resolveSessionConnectedServiceAuthSwitchErrorMessageKey(
 }
 
 export function presentSessionAuthSwitchFailure(errorCode: string | undefined): string {
+    if (errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
+        return t('session.startFailure.cause.connected_account_own_machine_required');
+    }
+    // Says what to do next in full, so no code stands behind it.
+    if (errorCode === SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED) return t('connectedServices.authSwitch.errors.newSessionRequired');
     const messageKey = resolveSessionConnectedServiceAuthSwitchErrorMessageKey(errorCode);
     const message = messageKey === 'connectedServices.authSwitch.switchFailed'
         ? `${t(messageKey)}\n\n${t('connectedServices.diagnostics.body.default')}`
@@ -182,9 +197,11 @@ function resolveSessionStartupFailureCause(
     if (code === 'workflow_startup_owner_absent') return t('workflows.problem.interruptedSessionStartup');
     if (code === 'workflow_startup_discovery_unavailable') return t('workflows.problem.interruptedSessionDiscoveryUnavailable');
     if (code === 'context_source_unavailable') return t('session.startFailure.cause.context_source_unavailable');
+    // A Skill, file or other mention that is gone; the message can't be delivered as written.
+    if (code === 'mention_reference_unresolved' || code === 'composer_reference_unavailable') return t('session.startFailure.cause.mention_reference_unresolved');
     if (code === 'connected_service_profile_missing') return t('connectedServices.authSwitch.errors.profileMissing');
     // The account a member picked for a start on another person's Machine (the export owner's refusals).
-    if (code === 'connected_account_not_lendable' || code === 'access_only_expired' || code === 'access_only_expiry_unavailable') {
+    if (code === 'connected_account_own_machine_required' || code === 'connected_account_not_lendable' || code === 'access_only_expired' || code === 'access_only_expiry_unavailable') {
         return t(`session.startFailure.cause.${code}`);
     }
     if (code === 'github_account_access_required') return t('projects.open.githubAccountNeeded');
@@ -195,7 +212,7 @@ function resolveSessionStartupFailureCause(
         && failureCause?.failureReason === 'model_selection_required') return t('session.startFailure.modelSelectionRequired');
     const agentAvailability = readSessionAgentAvailabilityFailure(code);
     if (agentAvailability) return describeAgentReadinessCause({
-        title: t('newSession.wizardSection.agent'), state: agentAvailability,
+        title: issue?.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined, state: agentAvailability,
     });
     // Its program is missing or unusable and Happier could not set it up; it never ran.
     if (code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY) return t('machineAgents.agentNotReady');
@@ -211,14 +228,17 @@ function resolveSessionStartupFailureCause(
         return t('teams.credentials.limits.reached');
     }
     const reconnect = teamCredentialReconnectPresentation(code);
-    if (reconnect) return reconnect.message;
+    // Only a shared account has somebody else to ask; every other one is the person's own.
+    if (reconnect) return issue?.source === 'team_credential' || issue?.teamCredential
+        || failureCause?.actionCause?.phase?.startsWith('providers.team_credential.')
+        ? reconnect.message : t('connectedServices.diagnostics.body.connected_service_credential_reconnect_required');
     const shareRefusal = teamCredentialShareRefusalForMember(
         issue?.teamCredential?.reasonCode ?? code, undefined, failureCause?.actionCause);
     if (shareRefusal) return shareRefusal;
-    if (issue?.teamCredential?.reasonCode === 'access_removed') {
-        return presentSessionTeamCredentialBindingRejection(issue.teamCredential.reasonCode);
-    }
-    if (needsProviderCredit(code, failureCause)) return t('session.runtimeFailure.providerCreditRequired');
+    const teamReason = SessionTeamCredentialBindingRejectionV1Schema.safeParse(issue?.teamCredential?.reasonCode);
+    if (teamReason.success) return presentSessionTeamCredentialBindingRejection(teamReason.data);
+    const providerCreditRequired = presentSessionProviderCreditRequired(code, failureCause);
+    if (providerCreditRequired) return providerCreditRequired;
     if (code === 'update_required') return resourceStateLabel('update_required');
     if (code === 'ACP_CATALOG_UNAVAILABLE') return t('settings.acpCatalogUnavailable');
     if (code === 'machine_target_not_current') return t('session.startFailure.cause.admission_unavailable');
@@ -249,7 +269,9 @@ function resolveSessionStartupFailureCause(
     if (code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING) return t('errors.workspaceFolderMissing');
     if (code === SPAWN_SESSION_ERROR_CODES.BACKEND_DISABLED) return t('session.startFailure.cause.backend_disabled');
     if (code === 'broker_unavailable') {
-        if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing') {
+        // Either the Home has no address for the Agent's computer yet, or that computer lacks the direct connection.
+        if (failureCause?.actionCause?.errorCode === 'initiator_endpoint_missing'
+            || failureCause?.actionCause?.errorCode === 'native_runtime_absent') {
             return t('teams.credentials.errors.brokerInitiatorUnavailable');
         }
         // The Home just reached the broker, so it isn't away; the two computers found no way to each other.
@@ -273,13 +295,15 @@ function resolveSessionStartupFailureCause(
     }
     const teamRefusal = readTeamCredentialRefusalCodeV1(code);
     if (teamRefusal) return presentSessionTeamCredentialBindingRejection(teamRefusal);
-    if (code === 'team_credential_provider_binding_unavailable') return t('session.startFailure.cause.teamCredential');
+    // Also a reason that has no sentence, or that this reader isn't told.
+    // Nothing refused here: the start had no usable model, for example because the shared one is no longer the Session's.
+    if (code === 'team_credential_provider_binding_unavailable') return t('session.startFailure.cause.teamModelUnavailable');
+    if (code === 'team_credential') return t('session.startFailure.cause.teamCredential');
     const provider = ProviderErrorCodeV1Schema.safeParse(code);
     if (provider.success) {
         // The cause first (its title), then what to do: a one-line reader shows the cause.
-        const presented = presentProviderError(createProviderErrorV1(provider.data,
+        return presentProviderFailureCopy(createProviderErrorV1(provider.data,
             failureCause?.actionCause ? { failureCause: failureCause.actionCause } : {}));
-        return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
     }
     const startup = readAgentStartupFailureCode(code);
     if (startup === 'role_policy_unenforceable') return t('errors.rolePolicyUnenforceable');
@@ -289,6 +313,8 @@ function resolveSessionStartupFailureCause(
     if (requester) return t(`session.startFailure.cause.${requester}`);
     const managedRefusal = typeof code === 'string' ? describeManagedAcquisitionRefusal(code) : null;
     if (managedRefusal) return managedRefusal;
+    // The bare code is shared across producers and does not identify a Team credential refusal.
+    if (code === 'invalid_request') return t('pluginRuntime.invalidParameters');
     const preparation = readSessionPreparationFailureCode(code);
     // Native vendor codes retain their producer's typed cause without implying Agent sign-in.
     if (!preparation) return failureCause?.failureReason === 'authentication_required'
@@ -317,10 +343,13 @@ function resolveSessionStartupFailureCause(
 export function presentSessionTeamCredentialBindingRejection(reason: SessionTeamCredentialBindingRejectionV1): string {
     switch (reason) {
         case 'connected_service_credential_reconnect_required':
+            return teamCredentialReconnectPresentation(reason)?.message ?? t('session.startFailure.cause.teamCredential');
         case 'broker_unavailable':
         case 'resource_corrupt':
         case 'update_required':
             return resolveSessionStartupFailureCause(reason) ?? t('session.startFailure.cause.teamCredential');
+        case 'model_not_allowed':
+            return t('session.pendingMessages.admissionRejected.modelNotGranted');
         default:
             return t(`session.startFailure.teamCredentialBinding.${reason}`);
     }
@@ -333,16 +362,27 @@ export function hasSessionUsageLimitResetElapsed(resetAtMs: number | null, nowMs
         && nowMs >= resetAtMs;
 }
 
+function readManagedStartupExit(cause: SessionRuntimeIssueV1['failureCause']) {
+    return cause?.phase === 'client_start' && cause.actionCause?.errorCode === 'plugin_managed_server_process_exited'
+        ? cause : undefined;
+}
+
+export function presentManagedStartupOutput(cause: SessionRuntimeIssueV1['failureCause']): string | undefined {
+    const output = readManagedStartupExit(cause)?.providerErrorMessage;
+    return output ? redactBugReportSensitiveText(output).trim() || undefined : undefined;
+}
+
 export function presentSessionStartupFailureCause(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
     failureCause = issue?.failureCause,
     executionRunMessage?: string,
+    startupAgentId?: string,
 ): string | null {
     return presentSessionStartupFailureCauseFromRedactedText(code, issue,
         failureCause?.providerErrorMessage ? { ...failureCause,
             providerErrorMessage: redactBugReportSensitiveText(failureCause.providerErrorMessage) } : failureCause,
-        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage));
+        executionRunMessage === undefined ? undefined : redactBugReportSensitiveText(executionRunMessage), startupAgentId);
 }
 
 /** Spawn presentation redacts its two text carriers once before selecting a refusal branch. */
@@ -360,6 +400,24 @@ function presentMachineTargetNotCurrentReason(reason: string | undefined): strin
     }
 }
 
+function presentMcpStartupFailure(
+    failureCause: SessionRuntimeIssueV1['failureCause'],
+    agentId?: string,
+): string | null {
+    const cause = failureCause?.actionCause;
+    if (cause?.phase === 'codex.required_mcp_server_startup') {
+        const server = 'nativeErrorReason' in cause ? cause.nativeErrorReason ?? null : null;
+        return t('session.startFailure.codexRequiredMcpUnavailable', { server });
+    }
+    if (failureCause?.providerErrorCode !== ACP_MCP_STARTUP_TIMEOUT) return null;
+    const names = failureCause.providerErrorMessage?.trim();
+    if (!names) return null;
+    return t('session.startFailure.mcpStartupTimeout', {
+        agent: agentId ? resolveAgentCatalogTitle(agentId) : t('newSession.wizardSection.agent'),
+        names,
+    });
+}
+
 export function presentSessionStartupFailureCauseFromRedactedText(
     code: unknown,
     issue?: SessionRuntimeIssueV1,
@@ -370,6 +428,10 @@ export function presentSessionStartupFailureCauseFromRedactedText(
     if (code === 'project_account_rows_unavailable') return t('workflows.readState.storageBody');
     const setupFailure = presentSetupProcessFailure(failureCause?.finiteCommandFailure);
     if (setupFailure) return setupFailure;
+    const mcpStartupFailure = presentMcpStartupFailure(failureCause, startupAgentId ?? issue?.agentId);
+    if (mcpStartupFailure) return mcpStartupFailure;
+    const configurationRefusal = readSessionStartupConfigurationRefusalPreview(code, failureCause);
+    if (configurationRefusal) return configurationRefusal;
     // A refused start carries the typed cause and the launcher already knows the selected Agent.
     const nativeStartupAuth = !issue && code === 'provider_endpoint_auth_required'
         && failureCause?.failureReason === 'authentication_required';
@@ -399,6 +461,8 @@ export function presentSessionStartupFailureCauseFromRedactedText(
         const phaseSentence = message ?? (failureCause ? t(`session.startFailure.phase.${failureCause.phase}`) : null);
         const raw = failureCause?.providerErrorMessage ?? (message ? undefined : executionRunMessage);
         const reason = raw?.trim() ?? '';
+        if (reason && failureCause?.code === 'agent_startup_transport_failed'
+            && failureCause.actionCause?.errorCode === 'plugin_exec_system_tool_unavailable') return reason;
         const generic = !reason || reason === code || reason === failureCause?.code
             || reason === 'Session launch failed' || reason === 'Failed to spawn session'
             || reason === 'Agent native Session construction failed'
@@ -406,10 +470,28 @@ export function presentSessionStartupFailureCauseFromRedactedText(
             || Object.values(AGENT_STARTUP_FAILURE_PREVIEWS).some(preview => preview === reason);
         return generic ? phaseSentence : phaseSentence ? `${phaseSentence}: ${reason}` : reason;
     }
+    const startupExit = readManagedStartupExit(failureCause);
+    if (startupExit) {
+        const agentId = startupAgentId ?? issue?.agentId;
+        return t('localServices.actions.failure.namedStartFailed', {
+            service: agentId ? resolveAgentCatalogTitle(agentId) : t('newSession.wizardSection.agent'),
+            exitCode: typeof startupExit.providerErrorCode === 'number' ? startupExit.providerErrorCode : undefined,
+        });
+    }
     // The refusal is the issue itself, or the cause under the code of the message it refused.
     if ((code === 'agent_startup_rpc_rejected' || failureCause?.code === 'agent_startup_rpc_rejected')
         && (failureCause?.phase === 'thread_open' || (!issue && failureCause?.phase === 'client_start'))) {
         return failureCause.providerErrorMessage?.trim() || message;
+    }
+    if ((code === 'agent_startup_transport_failed' || failureCause?.code === 'agent_startup_transport_failed')
+        && (failureCause?.phase === 'client_start' || failureCause?.phase === 'thread_open')) {
+        return failureCause.providerErrorMessage?.trim() || message;
+    }
+    if (failureCause?.phase === 'client_start'
+        && failureCause.actionCause?.phase === 'capabilities.preflight.models'
+        && failureCause.actionCause.errorCode === 'plugin_exec_system_tool_unavailable') {
+        const reason = failureCause.providerErrorMessage?.trim();
+        if (reason) return reason;
     }
     const preparationCause = issue?.source === 'dependency_failure' ? issue.failureCause?.preparationCause : undefined;
     const preparationMessage = message ?? issue?.sanitizedPreview;
@@ -449,6 +531,13 @@ export function readLegacyExecutionRunFailureMessage(code: string, error: unknow
 
 export function readExecutionRunIssueReason(presented: ReturnType<typeof presentSessionRuntimeIssue>, issue: SessionRuntimeIssueV1): string | null {
     if (readSessionRuntimeIssueNativeAuthAgentId(issue)) return null;
+    const teamRefusal = readExecutionRunTeamCredentialRejection(issue.code, issue.failureCause?.providerErrorCode);
+    if (teamRefusal) return presentRunTeamCredentialRejection(teamRefusal.reason);
+    const actionCause = issue.failureCause?.actionCause;
+    if (issue.source === 'dependency_failure' && issue.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
+        && actionCause && !('kind' in actionCause) && actionCause.nativeErrorReason === 'profile_program_path_missing') {
+        return issue.failureCause?.providerErrorMessage?.trim() || null;
+    }
     if (!presented.transcriptSummary && issue.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
         && issue.failureCause.providerErrorMessage) {
         return redactBugReportSensitiveText(issue.failureCause.providerErrorMessage).trim() || null;
@@ -458,6 +547,13 @@ export function readExecutionRunIssueReason(presented: ReturnType<typeof present
 }
 
 type ExecutionRunFailureInput = Readonly<Pick<ExecutionRunError, 'code' | 'message' | 'runtimeIssueV1' | 'details' | 'refusedTool' | 'finiteCommandFailure'>>;
+
+function presentUnavailableToolApproval(error: ExecutionRunFailureInput): string | null {
+    const tool = error.refusedTool;
+    return tool && tool.reasonCode === 'execution_run_interaction_unavailable'
+        ? t('runs.runDetails.toolApprovalUnavailableNamed', { tool: tool.name })
+        : null;
+}
 
 /** What the Agent wrote when its answer could not be read as a result; the Run's producer has redacted it. */
 export function readUnreadableRunAnswer(error: Readonly<Pick<ExecutionRunError, 'code' | 'message'>> | undefined): string | null {
@@ -500,6 +596,7 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     reset: string | null;
     recovery: string | null;
     modelDetails?: ReturnType<typeof presentSessionRuntimeIssue>['technicalLines'];
+    providerKeyError?: ProviderErrorV1;
 }> | null {
     if (!error) return null;
     const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
@@ -507,6 +604,8 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     const setupFailure = presentSetupProcessFailure(error.finiteCommandFailure);
     if (setupFailure) return { message: setupFailure, reset: null, recovery: null };
     if (error.refusedTool) {
+        const unavailableApproval = presentUnavailableToolApproval(error);
+        if (unavailableApproval) return { message: unavailableApproval, reset: null, recovery: null };
         const { name, readOnly, reasonCode } = error.refusedTool;
         const summary = t('runs.runDetails.toolRefusedNamed', { tool: name, readOnly });
         const message = reasonCode ? formatSessionFailureLine([summary], reasonCode) ?? summary : summary;
@@ -517,18 +616,25 @@ export function presentExecutionRunFailure(error: ExecutionRunFailureInput | nul
     if (error.runtimeIssueV1) {
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
         const message = readExecutionRunIssueReason(issue, error.runtimeIssueV1)
-            ?? (issue.unexplained ? issue.summary : issue.message)
-            ?? presentExecutionRunTurnFailure(error.runtimeIssueV1.failureCause);
+            ?? (issue.providerKeyError || issue.unexplained ? issue.summary : issue.message ?? issue.summary);
         if (message) return {
             message, reset: issue.reset, recovery: issue.recovery,
+            ...(issue.providerKeyError ? { providerKeyError: issue.providerKeyError } : {}),
             ...(issue.recoveryAction === 'choose_model' ? { modelDetails: issue.technicalLines } : {}),
         };
+    }
+    const keyRefusal = presentProviderKeyRefusal(error.code);
+    if (keyRefusal) return { message: keyRefusal.message, providerKeyError: keyRefusal.error, reset: null, recovery: null };
+    if (error.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
+        const reason = error.message?.trim();
+        if (reason && reason !== error.code) return { message: reason, reset: null, recovery: null };
     }
     const unreadableAnswer = readUnreadableRunAnswer(error);
     if (unreadableAnswer) return { message: unreadableAnswer, reset: null, recovery: null };
     return {
         message: presentSessionStartupFailureRecovery([error.code])?.message ?? presentSessionStartupFailureCause(error.code)
-            ?? (error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')
+            ?? (error.code === 'claude_sdk_stream_error' ? t('errors.agentStoppedWithError')
+                : error.code === 'execution_run_failed' ? t('runs.runDetails.failedWithoutCause')
                 : t('errors.errorWithCode', { message: t('runs.runDetails.failedWithoutCause'), code: error.code })),
         reset: null,
         recovery: null,
@@ -544,7 +650,7 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null;
 export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInput | null | undefined, agent?: string | null): ExecutionRunFailureSummary | null {
     if (!error) return null;
-    if (error.runtimeIssueV1 && !error.finiteCommandFailure) {
+    if (error.runtimeIssueV1 && !error.finiteCommandFailure && !error.refusedTool) {
         const teamCredentialFailure = presentExecutionRunTeamCredentialFailure(error);
         if (teamCredentialFailure) return { summary: teamCredentialFailure, reset: null };
         const issue = presentSessionRuntimeIssue(error.runtimeIssueV1, { sessionRestart: 'unavailable' });
@@ -552,6 +658,50 @@ export function presentExecutionRunFailureSummary(error: ExecutionRunFailureInpu
     }
     const presented = presentExecutionRunFailure(error, agent);
     return presented ? { summary: presented.message.split('\n')[0]!, reset: presented.reset } : null;
+}
+
+type ExecutionRunTurnState = Pick<ExecutionRunPublicState, 'inputTurns'> & Readonly<{ status?: string | null }>;
+
+export function readExecutionRunIdleInputTurn(run: ExecutionRunTurnState) {
+    return run.status === 'running' && !run.inputTurns?.current ? run.inputTurns?.last : undefined;
+}
+
+function isExecutionRunOutputLimit(code: string | undefined): code is string {
+    return code === AGENT_TURN_OUTPUT_LIMIT || code?.endsWith('_output_limit') === true;
+}
+
+type ExecutionRunOutcome = ExecutionRunTurnState & Pick<ExecutionRunPublicState, 'error'>;
+
+export function readExecutionRunCompletionError(run: ExecutionRunOutcome, turn = readExecutionRunIdleInputTurn(run)) {
+    if (turn?.state === 'completed') return turn.error;
+    return run.status === 'succeeded' ? run.error : undefined;
+}
+
+export function readExecutionRunLimitedAnswer(run: ExecutionRunOutcome) {
+    const turn = readExecutionRunIdleInputTurn(run);
+    const error = run.status === 'failed' ? run.error : readExecutionRunCompletionError(run, turn);
+    const code = error?.code;
+    if (!isExecutionRunOutputLimit(code)) return undefined;
+    const result = run.status === 'failed' && run.inputTurns?.last?.error?.code === code
+        ? run.inputTurns.last.result
+        : turn?.result;
+    const text = result?.kind === 'text' ? result.value.trim() : '';
+    return text ? { code, text } : { code };
+}
+
+/** A succeeded Run can carry the Agent's notice or a transcript publishing issue beside its answer. */
+export function presentExecutionRunCompletionNotice(error: ExecutionRunFailureInput | null | undefined): string | null {
+    if (!error || error.code === 'execution_run_transcript_custody_unavailable') return null;
+    const unavailableApproval = presentUnavailableToolApproval(error);
+    if (unavailableApproval) return unavailableApproval;
+    if (isExecutionRunOutputLimit(error.code)) {
+        return t('session.runtimeFailure.outputLimit');
+    }
+    if (error.runtimeIssueV1?.source === 'usage_limit') {
+        const { summary, reset } = presentSessionRuntimeIssue(error.runtimeIssueV1);
+        if (summary) return [summary, reset].filter(Boolean).join(' · ');
+    }
+    return error.message?.trim().split('\n')[0] || null;
 }
 
 /** Read the typed failure recorded by a settled SubAgentRun marker. */
@@ -616,6 +766,44 @@ export function presentSessionContinuationFailure(
     return presentUnreachableConversation(issue?.code);
 }
 
+/** The start named one of the Session's own settings as what it can't run with. */
+const START_REFUSED_FOR_SETTINGS: ReadonlySet<string> = new Set([
+    SPAWN_SESSION_ERROR_CODES.INVALID_ENVIRONMENT_VARIABLES, SPAWN_SESSION_ERROR_CODES.AUTH_ENV_UNEXPANDED,
+    SPAWN_SESSION_ERROR_CODES.PERMISSION_EXCEEDS_CEILING, SPAWN_SESSION_ERROR_CODES.POLICY_DENIED_FIELD,
+]);
+
+/**
+ * What `runtime_config_blocked` says when no cause has words of its own. An Agent that refuses a message for its
+ * settings always sends its issue along; without one, or with a start's own issue, the Session never started.
+ */
+export function resolveRuntimeConfigBlockedLabelKey(
+    details: PendingActivationFailureDetailsV1 | null | undefined,
+    runtimeIssue?: SessionRuntimeIssueV1,
+): 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked' | 'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted' {
+    const settingsRefused = runtimeIssue
+        ? runtimeIssue.failureCause?.phase !== 'client_start'
+        : START_REFUSED_FOR_SETTINGS.has(details?.spawnErrorCode ?? '');
+    return settingsRefused ? 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'
+        : 'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted';
+}
+
+type SessionRuntimeIssueSession = Parameters<typeof readSessionOwnerMetadataView>[0];
+
+function presentCloudModelUnavailable(code: string | null | undefined, session?: SessionRuntimeIssueSession | null): string | null {
+    let agentId: string;
+    if (code === 'cursor_cloud_model_unavailable') {
+        agentId = 'cursor';
+    } else if (code === 'model_unavailable' && session) {
+        // An unqualified model refusal needs the actual Cloud Session's Agent name.
+        const descriptor = readRuntimeDescriptorV1FromMetadata(readSessionOwnerMetadataView(session));
+        if (!descriptor || !isCloudRuntimeDescriptor(descriptor)) return null;
+        agentId = descriptor.agentId;
+    } else {
+        return null;
+    }
+    return t('session.runtimeFailure.cloudModelUnavailable', { agent: resolveAgentCatalogTitle(agentId) });
+}
+
 /**
  * The single message and next action for input blocked because its Session could not start.
  * The composer's status line renders it; the blocked row and the quota meter add nothing.
@@ -624,8 +812,11 @@ export function presentSessionContinuationFailure(
 export function presentSessionActivationFailure(
     details: PendingActivationFailureDetailsV1 | null | undefined,
     runtimeIssue?: SessionRuntimeIssueV1,
+    session?: SessionRuntimeIssueSession | null,
 ): SessionActivationFailurePresentation {
     const reason = runtimeIssue?.code ?? details?.runtimeReason;
+    const cloudModelUnavailable = presentCloudModelUnavailable(reason, session);
+    if (cloudModelUnavailable) return { message: cloudModelUnavailable, recovery: 'choose_model' };
     const startupRecovery = presentSessionStartupFailureRecovery([reason]);
     if (startupRecovery?.recovery === 'choose_account') return { message: startupRecovery.message, recovery: startupRecovery.recovery };
     const unreachableConversation = presentUnreachableConversation(reason);
@@ -635,6 +826,8 @@ export function presentSessionActivationFailure(
         detail: t('connectedServices.diagnostics.body.no_eligible_group_member'),
         recovery: 'choose_account',
     };
+    const teamReconnect = teamCredentialReconnectPresentation(runtimeIssue?.teamCredential?.reasonCode ?? readTeamCredentialRefusalCodeV1(reason));
+    if (teamReconnect) return { message: teamReconnect.message, recovery: null };
     if (reason === 'connected_service_credential_reconnect_required' || reason === 'connected_service_credential_refresh_unavailable') return {
         message: t(`connectedServices.diagnostics.title.${reason}`),
         detail: t(`connectedServices.diagnostics.body.${reason}`),
@@ -654,11 +847,12 @@ export function presentSessionActivationFailure(
         return { message: t(`session.modelTransitionFailure.cause.${modelTransition}`),
             recovery: MODEL_TRANSITIONS_SETTLED_BY_RESTART.has(modelTransition) ? 'restart' : null };
     }
-    const fallback = t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked');
+    const fallback = t(resolveRuntimeConfigBlockedLabelKey(details, runtimeIssue));
     return {
         message: presentSessionStartupFailureCause(reason ?? details?.spawnErrorCode, runtimeIssue)
             ?? (runtimeIssue ? t('errors.errorWithCode', { message: fallback, code: runtimeIssue.code }) : fallback),
-        recovery: (reason ? PROVIDER_REFUSAL_RECOVERIES[reason] : undefined) ?? null,
+        recovery: isPendingActivationTeamModelFailureReasonV1(reason) ? 'choose_model'
+            : (reason ? PROVIDER_REFUSAL_RECOVERIES[reason] : undefined) ?? null,
     };
 }
 
@@ -678,6 +872,12 @@ export function formatSessionFailureLine(parts: readonly (string | null | undefi
     if (segments.length === 0) return null;
     const line = segments.join(' · ');
     return SENTENCE_END.test(line) ? line : `${line}${t('errors.sentenceEnd')}`;
+}
+
+/** What stopped a turn that Work history says failed. */
+export function readSessionTurnHaltCause(issue: Pick<Partial<SessionRuntimeIssueV1>, 'code' | 'source'>): 'computer' | 'limit' | 'failed' {
+    if (issue.code === SESSION_HOST_LOST_TURN_ISSUE_CODE) return 'computer';
+    return isUsageLimitedRuntimeIssue(issue) ? 'limit' : 'failed';
 }
 
 /** Whether a runtime issue is a usage limit: the one rule the failure line and a failed task's route choice share. */
@@ -719,6 +919,9 @@ export function presentModelChangeRefusedByAgent(
     modelId?: string,
 ): string | null {
     const code = failureCause?.code;
+    if (status === 'apply_failed' && code === 'session_team_credential_binding_rejected') {
+        return resolveSessionStartupFailureCause(code, undefined, failureCause);
+    }
     if (status === 'apply_failed' && (code === 'provider_model_not_found' || failureCause?.failureReason === 'model_selection_invalid')) {
         return modelId ? t('session.startFailure.namedModelUnavailable', { modelId }) : t('session.startFailure.modelUnavailable');
     }
@@ -734,59 +937,101 @@ const PROVIDER_ENDPOINT_TRANSCRIPT_COPY: Readonly<Partial<Record<ProviderErrorCo
     provider_endpoint_unreachable: 'session.providerEndpointFailure.unreachable',
     provider_endpoint_unavailable: 'session.providerEndpointFailure.unavailable',
     provider_endpoint_auth_required: 'session.providerEndpointFailure.authRequired',
-    provider_endpoint_unauthorized: 'session.providerEndpointFailure.unauthorized',
-} satisfies Record<Extract<ProviderErrorCodeV1, `provider_endpoint_${string}`>, TranslationKeyNoParams>;
+};
 
-/** Every Agent's provider says it this way; only Claude also has its own code. */
-function needsProviderCredit(code: unknown, cause: SessionRuntimeIssueV1['failureCause']): boolean {
-    return code !== CLOUD_MESSAGE_REFUSED && (code === 'claude_billing_error' || cause?.httpStatus === 402);
+function presentProviderFailureCopy(error: ProviderErrorV1): string {
+    const presented = presentProviderError(error);
+    return `${t(presented.titleKey)}\n${t(presented.descriptionKey)}`;
+}
+
+function presentProviderKeyRefusal(code: string | undefined) {
+    if (code !== 'provider_endpoint_unauthorized') return null;
+    const error = createProviderErrorV1(code);
+    return { error, message: presentProviderFailureCopy(error) };
+}
+
+export function presentSessionProviderCreditRequired(
+    code: unknown,
+    cause?: Readonly<{ httpStatus?: number | null; failureReason?: string }>,
+): string | null {
+    if (code === CLOUD_MESSAGE_REFUSED || cause?.failureReason === 'plan') return null;
+    return code === 'claude_billing_error' || code === 'billing_error' || cause?.httpStatus === 402
+        ? t(PROVIDER_CREDIT_REQUIRED_DESCRIPTION_KEY) : null;
 }
 
 export function isSessionProviderCapacityFailure(issue: SessionRuntimeIssueV1): boolean {
-    return issue.usageLimit?.limitCategory === 'capacity' || issue.failureCause?.failureReason === 'capacity';
+    return isProviderRuntimeCapacityFailureV1(issue);
 }
 
 export function isSessionProviderCreditExhausted(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
     return issue?.source === 'usage_limit' && issue.failureCause?.providerErrorCode === 'billing_error';
 }
 
-/** What the provider refused, from the same facts as the CLI's closed line (`presentSessionRuntimeIssueSourcePreview`). */
-function presentProviderRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
-    if (isSessionProviderCreditExhausted(issue)) return t('session.runtimeFailure.providerCreditExhausted');
+function presentAttachmentRefusalRecovery(
+    issue: SessionRuntimeIssueV1 | null | undefined,
+    nativeTranscriptFailureText?: string,
+): string | null {
     const cause = issue?.failureCause;
-    if (cause?.httpStatus === 429 && cause.failureReason === 'rate_limit'
-        && (issue?.source === 'usage_limit' || issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error')) {
-        return t('session.providerEndpointFailure.rateLimited');
+    if (issue?.status !== 'failed' || issue.source !== 'agent_session_error'
+        || issue.inputRejected || cause?.phase !== 'turn') return null;
+    const message = cause.providerErrorMessage?.trim() ?? '';
+    // Some programs only preserve the native reason in the private transcript's failure line.
+    const pictureUnsupported = /(?:^|:\s*)This model does not support image inputs\.?$/i;
+    if (pictureUnsupported.test(message) || pictureUnsupported.test(nativeTranscriptFailureText?.trim() ?? '')) {
+        return t('session.rollback.rewind.unsupportedImageRecovery');
     }
-    if (issue?.source !== 'agent_session_error' && issue?.source !== 'agent_status_error') return null;
-    if (issue.code === CLOUD_MESSAGE_REFUSED) {
+    const refusedMedia = /^Invalid (?:image|audio) in your last message\./i.test(message)
+        || (cause.httpStatus === 400 && /^messages\.\d+\.content\.\d+\.(?:image|audio)\./i.test(message));
+    return refusedMedia ? t('session.rollback.rewind.refusedAttachmentRecovery') : null;
+}
+
+/** Localized words for the Protocol owner's closed turn refusals. */
+export function presentProviderRuntimeRefusal(issue: SessionRuntimeIssueV1 | null | undefined): string | null {
+    if (isSessionProviderCreditExhausted(issue)) return t('session.runtimeFailure.providerCreditExhausted');
+    if (issue?.code === 'cloud_credential_missing') return t('session.startFailure.cause.credential_unavailable');
+    const cause = issue?.failureCause;
+    if ((issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error') && issue.code === CLOUD_MESSAGE_REFUSED) {
         const message = t('session.startFailure.cause.cloud_message_refused');
         return cause?.httpStatus === undefined ? message : `${message} (${t('runs.runDetails.httpStatus', { status: cause.httpStatus })})`;
     }
-    if (isSessionProviderCapacityFailure(issue)) return t('session.usageLimitRecovery.overloadTitle');
-    if (needsProviderCredit(issue.code, cause)) return t('session.runtimeFailure.providerCreditRequired');
-    if (cause?.failureReason === 'plan') return t('session.runtimeFailure.providerPlanEnded');
-    if (cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
-    return cause?.httpStatus === 403 ? t('session.runtimeFailure.providerRefused') : null;
+    if ((issue?.source === 'agent_session_error' || issue?.source === 'agent_status_error')
+        && cause?.phase === 'turn' && cause.providerErrorCode === 'CyberPolicy') return t('session.runtimeFailure.contentFlagged');
+    const refusal = issue && !readSessionRuntimeIssueNativeAuthAgentId(issue) ? readProviderRuntimeRefusalV1(issue) : undefined;
+    if (!refusal) return null;
+    switch (refusal.kind) {
+        case 'capacity': return t('session.usageLimitRecovery.overloadTitle');
+        case 'plan': return t('session.runtimeFailure.providerPlanEnded');
+        case 'billing': return t('session.runtimeFailure.providerCreditRequired');
+        case 'rateLimited': return t('session.providerEndpointFailure.rateLimited');
+        case 'forbidden': return t('session.runtimeFailure.providerRefused');
+        case 'credentialRejected': return t('session.providerEndpointFailure.unauthorized');
+        case 'unavailable': return t('session.providerEndpointFailure.unavailable');
+        // The provider's own reason says more than its status.
+        case 'httpStatus': return cause?.httpStatus === undefined || cause.providerErrorMessage ? null
+            : t('session.runtimeFailure.providerRefusedStatus', { status: cause.httpStatus });
+    }
 }
 
 /** Present the typed cause, reported reset and recovery supported by the carried Connected Account context. */
 /** The failure of the last turn beside work that goes on: "Last turn failed: Claude isn’t signed in". */
 export function describeSessionLastTurnFailure(issue: SessionRuntimeIssueV1 | null | undefined): string {
     const presented = presentSessionRuntimeIssue(issue);
-    if ((readVisitorFailureCode(issue?.code) || issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE) && presented.summary) return presented.summary;
+    if ((readVisitorFailureCode(issue?.code) || issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
+        || issue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE) && presented.summary) return presented.summary;
     const reason = presentSessionAgentAuthRequired(issue)?.title
         ?? (presented.unexplained ? presented.transcriptSummary : presented.summary);
     return reason ? t('status.lastTurnFailedBecause', { reason }) : t('status.lastTurnFailed');
 }
 
 export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null | undefined, context?: Readonly<{
+    session?: SessionRuntimeIssueSession | null;
     /** The surface's own failure text that wraps this issue (a worker's result), when it has one. */
     failureText?: string | null;
     /** The runtime-applied owner binding, never a pending selection or catalog guess. */
     appliedProviderBinding?: Pick<SessionProviderBindingMetadataV1, 'connectionId' | 'displaySnapshot'> | null;
     /** The surface has no Session the person can restart: a reviewer, a Workflow step or a Run. */
     sessionRestart?: 'unavailable';
+    nativeTranscriptFailureText?: string;
     nowMs?: number;
 }>): Readonly<{
     message: string | null;
@@ -797,6 +1042,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     summary: string | null;
     /** When present, replaces the stored diagnostic preview in Session history. */
     transcriptSummary: string | null;
+    retryAttachment?: true;
+    /** A localized history line whose native reason belongs in Technical details. */
+    transcriptNativeReasonInDetails?: true;
+    /** A next step for a failed Session turn that keeps the original diagnosis visible. */
+    transcriptRecovery: string | null;
     /** A named-model diagnostic left inline by the original provider refusal. */
     transcriptModelDetail: string | null;
     /** True when no known cause explains the failure, so `summary` is only the plain fallback line. */
@@ -809,23 +1059,34 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     recovery: string | null;
     recoveryAction: 'choose_model' | null;
     providerFailure?: Readonly<{ sourceLabel: string; recovery: ProviderConnectionReviewRecovery }>;
+    providerKeyError?: ProviderErrorV1;
 }> {
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
+    const attachmentCause = issue && isComposerAttachmentResolutionIssue(issue) ? issue : null;
+    const pluginCause = attachmentCause?.failureCause?.preparationCause;
+    const pluginRepairCode = attachmentCause?.attachmentPluginRepairCode ?? readComposerAttachmentPluginRepairCode(pluginCause?.code);
+    const attachmentFailure = attachmentCause
+        ? t(pluginRepairCode
+            || attachmentCause.failureCause?.code === 'composer_attachment_resolution_unavailable'
+            || attachmentCause.failureCause?.code === 'composer_attachment_resolution_result_invalid'
+            ? 'session.runtimeFailure.composerAttachmentPluginUnavailable'
+            : 'session.runtimeFailure.composerAttachmentUnreadable')
+        : null;
     const modelTransition = readSessionModelTransitionFailureStatus(issue?.code);
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
+    const keyRefusal = modelTransition ? null : presentProviderKeyRefusal(providerCode.success ? providerCode.data : carriedCauseCode);
     const cursorBillingCause = issue?.code === 'cursor_payment_method_required'
         ? t('session.runtimeFailure.cursorPaymentMethodRequired') : null;
     const lostProviderConnection = readProviderConnectionLostPreview(issue?.code)
         ? t('session.runtimeFailure.cursorProviderConnectionReset') : null;
-    const credentialRefused = issue?.source === 'auth_error' && issue.failureCause?.phase === 'authentication'
-        && issue.failureCause.failureReason === 'authentication_required' && issue.failureCause.httpStatus === 401
-        && !readSessionRuntimeIssueNativeAuthAgentId(issue);
+    const providerRefusal = presentProviderRuntimeRefusal(issue);
+    const credentialRecovery = issue?.source === 'auth_error' ? providerRefusal : null;
     const transcriptCopy = directTranscriptCopy
-        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined)
-        ?? (credentialRefused ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY.provider_endpoint_unauthorized : undefined);
-    const credentialRecovery = credentialRefused && transcriptCopy ? t(transcriptCopy) : null;
+        ?? (carriedProviderCode?.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[carriedProviderCode.data] : undefined);
+    const turnProviderUnavailable = (issue?.failureCause?.phase === 'turn' || issue?.failureCause?.phase === 'turn_start')
+        && transcriptCopy === 'session.providerEndpointFailure.unavailable' ? t(transcriptCopy) : null;
     const nestedProviderCode = ProviderErrorCodeV1Schema.safeParse(`provider_${issue?.failureCause?.providerErrorCode}`);
     const providerRecovery = providerCode.success ? createProviderErrorV1(providerCode.data).action
         : nestedProviderCode.success ? createProviderErrorV1(nestedProviderCode.data).action : null;
@@ -833,12 +1094,16 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? issue.failureCause?.failureReason : null;
     const rejectedTurnModel = issue?.failureCause?.phase === 'turn'
         && issue.failureCause.failureReason === 'model_selection_invalid';
-    const turnModelUnavailable = rejectedTurnModel ? t('session.startFailure.modelUnavailable') : null;
-    const recoveryAction = rejectedTurnModel || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
+    const turnModelUnavailable = presentCloudModelUnavailable(issue?.code, context?.session) ?? (rejectedTurnModel
+        ? t(issue.failureCause.providerErrorCode === 'provider.no-route'
+            ? 'session.runtimeFailure.openCodeRouteUnavailable' : 'session.startFailure.modelUnavailable')
+        : null);
+    const recoveryAction = turnModelUnavailable !== null || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
         || (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'choose_model')
         || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
         || issue?.teamCredential?.reasonCode === 'access_removed'
+        || (issue?.source === 'auth_error' && issue.teamCredential !== undefined)
         || modelReconciliationReason === 'model_selection_required'
         || modelReconciliationReason === 'model_selection_invalid'
         ? 'choose_model' as const : null;
@@ -859,57 +1124,80 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const spendLimitReason = issue?.source === 'usage_limit' && issue.failureCause?.providerErrorMessage
         && readCodexSpendLimitCode(issue.failureCause.providerErrorCode) !== undefined
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
-    const localized = outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    const unknownTurnOutcome = issue?.code === 'outcome_unknown' && issue.source === 'agent_session_error'
+        ? t('session.transcriptTurnEnd.outcomeUnknown', {
+            agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
+        }) : null;
+    const agentName = issue?.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined;
+    const missingTerminalAgent = issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? formatSessionFailureLine([
+        describeAgentReadinessCause({ title: agentName, state: 'notInstalled' }),
+        agentName ? t('settingsAgents.detailPage.installTitle', { agent: agentName }) : null,
+    ]) : null;
+    const mcpStartupFailure = presentMcpStartupFailure(issue?.failureCause, issue?.agentId);
+    const managedStartupExit = readManagedStartupExit(issue?.failureCause);
+    const localized = attachmentFailure ?? mcpStartupFailure ?? keyRefusal?.message ?? missingTerminalAgent ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? spendLimitReason ?? turnModelUnavailable ?? (visitorFailure ? t(VISITOR_FAILURE_COPY[visitorFailure]) : null) ?? cursorBillingCause ?? lostProviderConnection ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudDisconnected', {
+            agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
+        })
+        : issue?.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cloudAnswerSaveFailed', {
             agent: issue.agentId ? resolveAgentCatalogTitle(issue.agentId) : undefined,
         })
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? credentialRecovery
-            ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? presentProviderRefusal(issue));
+            ?? turnProviderUnavailable ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined) ?? providerRefusal);
     // The way on names what the Session lost; why the switch was refused stands before it.
     const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
     const refusedBecause = teamAccountNotRestored && !withoutRestart
-        ? transcriptCopy ? t(transcriptCopy) : presentProviderRefusal(issue)
+        ? transcriptCopy ? t(transcriptCopy) : providerRefusal
             ?? (carriedProviderCode?.success ? t(presentProviderError(createProviderErrorV1(carriedProviderCode.data)).titleKey) : null)
         : null;
+    const inputFailureKey = issue?.inputRejected ? getTerminalInputFailureLabelKey(issue.code) : null;
     const inputRefusal = issue?.code === INPUT_STOPPED_BEFORE_READ ? t('session.runtimeFailure.inputStopped')
+        : inputFailureKey ? t(inputFailureKey)
+        : missingTerminalAgent ? missingTerminalAgent
         : issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
         ? t('session.runtimeFailure.inputRejected') : null;
     const message = transitionTitle ? formatSessionFailureLine([transitionTitle, refusedBecause, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? inputRefusal ?? issue?.sanitizedPreview ?? null;
-    const requestId = issue?.failureCause?.requestId;
+    const requestId = issue?.failureCause?.requestId ?? pluginCause?.requestId;
     const httpStatus = issue?.failureCause?.httpStatus;
     const carrierFailure = issue?.failureCause?.carrierFailure;
     // A usage limit is said as the limit itself; the provider's advice stays in Details.
     const usageLimited = isUsageLimitedRuntimeIssue(issue);
     const summary = issue ? (recoveryAction === 'choose_model' && issue.source !== 'team_credential'
-        && issue.code !== 'agent_startup_model_reconciliation_failed' ? t('session.startFailure.modelUnavailable') : null)
+        && issue.code !== 'agent_startup_model_reconciliation_failed'
+        ? turnModelUnavailable ?? t('session.startFailure.modelUnavailable') : null)
         ?? transitionTitle ?? localized ?? inputRefusal ?? (usageLimited ? t('session.usageLimitRecovery.banner.title') : null)
         ?? t('errors.agentStoppedWithError') : null;
     const rawText = context?.failureText
-        ?? (rejectedTurnModel ? issue?.failureCause?.providerErrorMessage : undefined)
+        ?? (rejectedTurnModel || mcpStartupFailure || managedStartupExit ? issue?.failureCause?.providerErrorMessage : undefined)
         ?? issue?.sanitizedPreview;
     const raw = rawText == null ? null : redactBugReportSensitiveText(rawText);
     const binding = context?.appliedProviderBinding;
     const providerFailure = binding && issue && (PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection'
         || issue.failureCause?.failureReason === 'authentication_required' && !presentSessionAgentAuthRequired(issue))
         ? {
-            sourceLabel: presentProviderConnectionIdentity({ providerName: binding.displaySnapshot.providerName,
-                displayName: binding.displaySnapshot.connectionName, role: binding.displaySnapshot.connectionRole,
-                displayNameMode: binding.displaySnapshot.connectionDisplayNameMode }).sourceLabel,
+            sourceLabel: presentProviderConnectionSnapshotSourceLabel(binding.displaySnapshot),
             recovery: { action: 'review_connection', connectionId: binding.connectionId } satisfies ProviderConnectionReviewRecovery,
         } : null;
     return {
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
+        ...(keyRefusal ? { providerKeyError: keyRefusal.error } : {}),
         summary,
-        transcriptSummary: teamAccountNotRestored ? null : outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        ...(mcpStartupFailure || managedStartupExit ? { transcriptNativeReasonInDetails: true } : {}),
+        ...(attachmentFailure ? { retryAttachment: true as const } : {}),
+        transcriptSummary: teamAccountNotRestored ? null : attachmentFailure ?? mcpStartupFailure ?? (managedStartupExit ? localized : null) ?? keyRefusal?.message ?? unknownTurnOutcome ?? outputLimit ?? setupFailure ?? turnModelUnavailable ?? cursorBillingCause ?? lostProviderConnection ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? providerRefusal
+            // The stored line carries the bare code; these say which switch or access to look at.
+            ?? (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'review_connection' ? localized : null)),
+        transcriptRecovery: context?.sessionRestart === 'unavailable'
+            ? null : presentAttachmentRefusalRecovery(issue, context?.nativeTranscriptFailureText),
         transcriptModelDetail: !rejectedTurnModel && issue?.code === 'provider_model_not_found'
             ? issue.failureCause?.providerErrorMessage ?? null : null,
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,
-            issue.failureCause?.phase, httpStatus,
+            issue.failureCause?.phase, pluginCause?.code, httpStatus,
             carrierFailure ? `${carrierFailure.closingSide}: ${carrierFailure.closingStage}` : null,
             requestId ? t('session.startFailure.requestId', { id: requestId }) : null].filter(value => value != null).join('\n') : null,
         technicalLines: issue ? [
@@ -917,6 +1205,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
             { key: 'code', label: t('common.error'), value: issue.code },
             issue.failureCause?.phase ? { key: 'phase', label: t('approvals.failureTechnicalLabels.phase'), value: issue.failureCause.phase } : null,
             issue.failureCause?.code && issue.failureCause.code !== issue.code ? { key: 'cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: issue.failureCause.code } : null,
+            pluginCause ? { key: 'attachment-cause-code', label: t('approvals.failureTechnicalLabels.causeCode'), value: pluginCause.code } : null,
             issue.failureCause?.providerErrorCode ? { key: 'provider-code', label: t('approvals.failureTechnicalLabels.providerCode'),
                 value: String(issue.failureCause.providerErrorCode) } : null,
             httpStatus === undefined ? null : { key: 'http-status', label: t('approvals.failureTechnicalLabels.httpStatus'), value: String(httpStatus) },

@@ -183,7 +183,7 @@ describe('machineRpcWithServerScope signal (direct peer route)', () => {
     it.each([true, false])('uses one Home request and only keeps a receipt in debug mode (%s)', async (debug) => {
         vi.stubEnv('EXPO_PUBLIC_DEBUG', debug ? '1' : '0');
         vi.stubGlobal('__DEV__', false);
-        publishLocalDaemonStatus(getSystemTasksRunner(), null);
+        publishLocalDaemonStatus(getSystemTasksRunner(), { serviceInstalled: true, daemonRunning: true, needsAuth: true, machineId: null });
         boundary.setRpcResponder(async () => ({ from: 'Home' }));
         await expect(machineRpcWithServerScope({ machineId: 'machine_1', method: RPC_METHODS.DAEMON_MEMORY_STATUS,
             payload: {} })).resolves.toEqual({ from: 'Home' });

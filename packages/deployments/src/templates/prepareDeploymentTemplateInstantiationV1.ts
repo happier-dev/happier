@@ -206,6 +206,7 @@ export function prepareDeploymentTemplateInstantiationV1(input: DeploymentTempla
     const choices = { ...input, ...(companions ? { companions } : {}), ...(volumeBindings ? { volumeBindings } : {}) };
     const installedOrdinal = upgrading ? installed?.ordinal ?? 1 : undefined;
     const named = prepareDeploymentTemplateAdditionV1(prepareVolumeBindings(prepareCompanions(choices)), installedOrdinal);
+    if (!named) return refuse('template_resource_conflict');
     input = named.input;
     const { template } = input;
     const source = structuredClone(input.source);

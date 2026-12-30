@@ -50,7 +50,7 @@ describe('createCliActionDeps Automation conversation bindings', () => {
     createAutomationConversationActionExecutor.mockReturnValue(executeAutomationConversationAction);
   });
 
-  it('threads exact materialization and occurrence currentness to the Conversation executor', () => {
+  it('binds Conversation admission to the selected Home and caller currentness', async () => {
     const credentials = {
       token: 'token',
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(1) },
@@ -64,15 +64,19 @@ describe('createCliActionDeps Automation conversation bindings', () => {
       sessionId: 'plugin-global',
       mode: 'plain',
       ctx: null,
+      serverIdentityId: 'srv_conversation_home',
       revalidatePluginActionCallerMaterialization,
       revalidatePluginActionCallerOccurrence,
     });
 
     expect(createAutomationConversationActionExecutor).toHaveBeenCalledWith({
       credentials,
+      resolveHomeId: expect.any(Function),
       revalidateCallerMaterialization: revalidatePluginActionCallerMaterialization,
       revalidateCallerOccurrence: revalidatePluginActionCallerOccurrence,
     });
+    const [bound] = createAutomationConversationActionExecutor.mock.calls[0]!;
+    await expect(bound.resolveHomeId()).resolves.toBe('srv_conversation_home');
   });
 
   it('routes the canonical Conversation admission Action through the authenticated CLI executor', async () => {

@@ -113,12 +113,15 @@ describe('PlanUpgradeSheet', () => {
         expect(screen.getTextContent()).toContain('Couldn’t open the checkout page.');
     });
 
-    it('closes and says so when the plan was set to end meanwhile', async () => {
+    it.each([
+        ['plan_ending', 'planSurface.planEnding'],
+        ['plan_changed', 'planInterval.planChanged'],
+    ] as const)('closes the confirmation after %s', async (outcome, message) => {
         const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
-        const { screen, onClose } = await open('plus', vi.fn(async (): Promise<CheckoutOpenResult> => 'plan_ending'));
+        const { screen, onClose } = await open('plus', vi.fn(async (): Promise<CheckoutOpenResult> => outcome));
         await screen.pressByTestIdAsync('plan-upgrade-confirm');
         expect(onClose).toHaveBeenCalledTimes(1);
-        expect(alert).toHaveBeenCalledWith(t('planSurface.planEnding'));
+        expect(alert).toHaveBeenCalledWith(t(message));
         alert.mockRestore();
         await screen.unmount();
     });
@@ -360,6 +363,15 @@ describe('PlanUpgradeSheet billing period', () => {
         expect(screen.findAllByTestId('plan-upgrade-interval:year')).toHaveLength(0);
         await screen.pressByTestIdAsync('plan-upgrade-confirm');
         expect(onConfirm).toHaveBeenCalledWith('month');
+        await screen.unmount();
+    });
+
+    it('says until when a dearer plan is charged today, and what every month costs after that', async () => {
+        const { screen } = await openWith('plus', 'pro', {
+            periodEnds: 'Jan 2, 2027', loadSwitchEstimate: async () => ({ amountMinor: 840, currency: 'usd' }),
+        });
+        expect(screen.getTextContent()).toContain('$8.40');
+        expect(screen.getTextContent()).toContain('Prorated to Jan 2, 2027, then $19 every month.');
         await screen.unmount();
     });
 

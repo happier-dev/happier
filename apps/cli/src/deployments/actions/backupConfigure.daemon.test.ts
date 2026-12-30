@@ -154,7 +154,7 @@ it.each([
     expect(nativeAcquisitions).toBe(0);
 });
 
-it.each(['single', 'missing', 'multiple'] as const)('uses admitted %s runtime placement for Another Machine before sender effects', async placement => {
+it.each(['single', 'missing', 'multiple', 'missing-endpoint', 'same-machine'] as const)('checks the Another Machine destination before sender effects (%s)', async placement => {
     const detail = createDeploymentEnvironmentDetailV1();
     const runtime = detail.targetLinks[0]!.targetLink;
     runtime.machines = placement === 'multiple' ? ['source', 'source-other'] : ['source'];
@@ -212,14 +212,22 @@ it.each(['single', 'missing', 'multiple'] as const)('uses admitted %s runtime pl
             configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'sftp' }, occurrenceId: 'reviewed',
             config: {}, credentialBindings: [], ownership: { environmentId: detail.environment.id, prefix: 'owned' },
             sources: [{ kind: 'volume', sourceId: 'database-data', service: 'database', volume: 'data', consistency: 'stopDuringCopy' }],
-            retention: { kind: 'keepEverything' } }, destinationSetup: { kind: 'anotherMachine', machineId: 'receiver',
-                expectedInstallationId: 'installed-receiver', receiverInputs: { endpoint: { host: '100.100.1.2', port: 2222 } } } });
+            retention: { kind: 'keepEverything' } }, destinationSetup: { kind: 'anotherMachine',
+                machineId: placement === 'same-machine' ? 'source' : 'receiver',
+                expectedInstallationId: placement === 'same-machine' ? 'installed-source' : 'installed-receiver',
+                receiverInputs: placement === 'missing-endpoint' ? {} : { endpoint: { host: '100.100.1.2', port: 2222 } } } });
     // The genuine child port is intentionally unadmitted; cold placement/network
     // facts must settle before any child invocation or secret generation.
     const context = { hostReviewedChild: createHostReviewedChildPortV1({ actionId: 'deployments.backups.configure', input, context: {} }) };
     const result = await deps.deploymentAction('deployments.backups.configure', input, context);
     expect(machineReads.sort(), JSON.stringify(result)).toEqual(placement === 'single' ? ['receiver', 'source'] : []);
-    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'setupIncomplete', errorCode: placement === 'single' ? 'no_shared_private_network' : 'source_unavailable' });
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'setupIncomplete', errorCode: {
+        single: 'no_shared_private_network',
+        missing: 'source_unavailable',
+        multiple: 'source_unavailable',
+        'missing-endpoint': 'backup_receiver_endpoint_required',
+        'same-machine': 'backup_receiver_same_machine',
+    }[placement] });
     expect(environmentReads).toBe(1);
     expect(writes).toEqual([]);
 });

@@ -43,7 +43,7 @@ const answer = message => {
   }
   if (message.method === 'textDocument/hover') reply(message.id, {contents:{kind:'markdown',value:document?.text || ''},range});
   if (message.method === 'textDocument/definition') reply(message.id, [{uri: options.outsideDefinition ? pathToFileURL('../outside.ts').href : uri,range}]);
-  if (message.method === 'textDocument/references') reply(message.id, options.referenceCount ? Array.from({length:options.referenceCount},(_,line)=>({uri,range:{start:{line,character:0},end:{line,character:1}}})) : [{uri,range}]);
+  if (message.method === 'textDocument/references') reply(message.id, options.referenceLocations ?? (options.referenceCount ? Array.from({length:options.referenceCount},(_,line)=>({uri,range:{start:{line,character:0},end:{line,character:1}}})) : [{uri,range}]));
   if (message.method === 'textDocument/documentSymbol') reply(message.id, [{name:'fixture',kind:12,range,selectionRange:range}]);
   if (message.method === 'textDocument/rename') {
     const edit={range:{start:{line:0,character:0},end:{line:0,character:3}},newText:message.params.newName};

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { View } from 'react-native';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import { createLoadingMarkScene, glyphFrame, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
@@ -79,6 +79,10 @@ async function frames(ms: number) {
 }
 
 describe('Home loading moment', () => {
+  beforeAll(async () => {
+    await import('../glyph/glyphPainter.native');
+  });
+
   beforeEach(() => {
     pixels.body = null;
     vi.useFakeTimers({
@@ -129,6 +133,8 @@ describe('Home loading moment', () => {
       <Home waiting target={null} drawn={false} seen={seen} />,
     );
     await frames(1000);
+    // Complete the native surface's asynchronous preparation before advancing its handover.
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(screen.findByTestId('loading-planet.assembly')).not.toBeNull();
     expect(seen.at(-1)?.hold.held).toBe(true);
 

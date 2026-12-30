@@ -1,0 +1,114 @@
+import { accountSettingsParse } from '../account/settings/accountSettings.js';
+import { projectStoredAccountLeveledSettingsV1 } from './leveledSettingsV1.js';
+import { loadManagedSessionDefaultsContextV1 } from '../projects/loadManagedSessionDefaultsContextV1.js';
+import { describe, expect, it } from 'vitest';
+import { ManagedDefaultsV1Schema, resolveLeveledSettingV1, resolveSessionBirthQuietReportV1 } from './managedDefaults.js';
+import { ManagedSessionDefaultsV1Schema } from './managedSessionDefaultsV1.js';
+
+const id = 'coordinationHelperQuietReport' as const;
+const quiet = (afterMinutes: number | null) => ({ settings: { [id]: { afterMinutes } } });
+
+describe('a work setting on several levels', () => {
+  it('resolves automatic fix rounds for the job and keeps an unreadable choice distinct from no choice', () => {
+    const id = 'automaticFixRounds' as const;
+    const project = (maxRounds: number | null) => ({ settings: { [id]: { maxRounds } } });
+    const parsedDefaults = accountSettingsParse({});
+    expect(parsedDefaults.automaticFixRounds).toEqual({ maxRounds: 3 });
+    expect(resolveLeveledSettingV1({ id })).toMatchObject({
+      status: 'available', source: 'default', value: { maxRounds: 3 },
+    });
+
+    const memberDefaults = { settings: projectStoredAccountLeveledSettingsV1({ [id]: { maxRounds: 8 } }) };
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(5) })).toMatchObject({
+      status: 'available', source: 'project', value: { maxRounds: 5 },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(null) })).toMatchObject({
+      status: 'available', source: 'project', value: { maxRounds: null },
+    });
+    expect(resolveLeveledSettingV1({ id, memberDefaults, projectDefaults: project(0) })).toMatchObject({
+      status: 'repair_required', source: 'project', value: undefined,
+    });
+  });
+
+  it('takes the nearest choice and falls back place by place as each one is cleared', () => {
+    const all = {
+      id, personalProjectDefaults: quiet(1), projectDefaults: quiet(2), memberDefaults: quiet(3),
+      teamDefaults: { team: quiet(5), groups: { release: quiet(4) } }, groupIds: ['release'], homeDefaults: quiet(6),
+      policyDefaults: { values: quiet(7), locked: false, organization: 'Acme' },
+    };
+    const nearer = [{ source: 'preset' as const, settings: quiet(20).settings }];
+    const read = (input: Parameters<typeof resolveLeveledSettingV1<typeof id>>[0]) => {
+      const { value, source } = resolveLeveledSettingV1(input);
+      return [value?.afterMinutes, source];
+    };
+    expect(read({ ...all, nearer })).toEqual([20, 'preset']);
+    expect(read({ ...all, nearer: [{ source: 'preset', settings: undefined }] })).toEqual([1, 'personal-project']);
+    expect(read({ ...all, inheritBelowProjectScope: 'personal-project' })).toEqual([2, 'project']);
+    expect(read({ ...all, inheritBelowProjectScope: 'project' })).toEqual([3, 'member']);
+    const others = { ...all, personalProjectDefaults: null, projectDefaults: null, memberDefaults: null };
+    expect(read(others)).toEqual([4, 'group']);
+    expect(read({ ...others, groupIds: [] })).toEqual([5, 'team']);
+    expect(read({ ...others, teamDefaults: null })).toEqual([6, 'home']);
+    expect(read({ ...others, teamDefaults: null, homeDefaults: null })).toEqual([7, 'policy']);
+    expect(read({ id })).toEqual([10, 'default']);
+  });
+
+  it('lets a company requirement win over the request and keeps Never as a choice', () => {
+    const nearer = [{ source: 'request' as const, settings: quiet(3).settings }];
+    expect(resolveLeveledSettingV1({ id, nearer, policyDefaults: { values: quiet(15), locked: true, organization: 'Acme' } }))
+      .toMatchObject({ value: { afterMinutes: 15 }, source: 'policy', lock: { organization: 'Acme' } });
+    expect(resolveLeveledSettingV1({ id, projectDefaults: quiet(null), memberDefaults: quiet(3) }))
+      .toMatchObject({ value: { afterMinutes: null }, source: 'project' });
+  });
+
+  it('keeps a refused Project read unknown only when that level could supply the choice', async () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'permission_denied', error: 'Project read refused' };
+    const { context } = await loadManagedSessionDefaultsContextV1({
+      sourceRef: { serverId: 'home', sourceId: 'source' }, memberDefaults: quiet(6),
+    }, { readSource: async () => failure });
+    expect(resolveLeveledSettingV1({ ...context, id })).toMatchObject({
+      status: 'unavailable', source: 'project', failure,
+    });
+    expect(resolveLeveledSettingV1({ ...context, id, nearer: [{ source: 'preset', settings: quiet(4).settings }] }))
+      .toMatchObject({ status: 'available', source: 'preset', value: { afterMinutes: 4 } });
+    expect(resolveLeveledSettingV1({ ...context, id, policyDefaults: { values: quiet(2), locked: true, organization: 'Acme' } }))
+      .toMatchObject({ status: 'available', source: 'policy', value: { afterMinutes: 2 } });
+  });
+
+  it('does not claim a Team fallback when the selected Group cannot be read', () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'setting_value_unavailable', error: 'Group settings unavailable' };
+    const context = { id, readFailures: { group: failure }, groupIds: ['hidden'],
+      teamDefaults: { team: quiet(9), groups: {} } };
+    expect(resolveLeveledSettingV1(context)).toMatchObject({ status: 'unavailable', source: 'group', failure });
+    expect(resolveLeveledSettingV1({ ...context, memberDefaults: quiet(3) }))
+      .toMatchObject({ status: 'available', source: 'member', value: { afterMinutes: 3 } });
+  });
+
+  it('uses the readable Group at helper Session birth and falls back when none can be read', () => {
+    const newer = { settings: { [id]: { afterHours: 1 } } };
+    const context = {
+      teamDefaults: { team: {}, groups: { newer, readable: quiet(4) } },
+      groupIds: ['newer', 'readable'], homeDefaults: newer,
+    };
+    expect(resolveSessionBirthQuietReportV1(context))
+      .toMatchObject({ status: 'available', source: 'group', value: { afterMinutes: 4 }, groupConflict: false });
+    expect(resolveSessionBirthQuietReportV1({ ...context, groupIds: ['newer'] }))
+      .toMatchObject({ status: 'available', source: 'default', value: { afterMinutes: 10 } });
+  });
+
+  it('skips Groups that disagree and says so', () => {
+    const teamDefaults = { team: quiet(9), groups: { a: quiet(1), b: quiet(2) } };
+    expect(resolveLeveledSettingV1({ id, teamDefaults, groupIds: ['a', 'b'] }))
+      .toMatchObject({ value: { afterMinutes: 9 }, source: 'team', groupConflict: true });
+  });
+
+  it('keeps what a newer release stored and names the place it cannot read instead of using a farther value', () => {
+    const newer = { settings: { [id]: { afterHours: 1 }, someLaterSetting: { deep: [1] } } };
+    expect(ManagedSessionDefaultsV1Schema.parse(newer)).toEqual(newer);
+    expect(ManagedDefaultsV1Schema.parse({ team: newer, groups: {} })).toEqual({ team: newer, groups: {} });
+    expect(resolveLeveledSettingV1({ id, projectDefaults: newer, memberDefaults: quiet(3) }))
+      .toMatchObject({ status: 'repair_required', value: undefined, source: 'project' });
+    expect(resolveLeveledSettingV1({ id, projectDefaults: newer, policyDefaults: { values: quiet(8), locked: true, organization: 'Acme' } }))
+      .toMatchObject({ status: 'available', value: { afterMinutes: 8 }, source: 'policy' });
+  });
+});

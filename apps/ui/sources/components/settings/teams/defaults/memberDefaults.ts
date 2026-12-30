@@ -41,11 +41,12 @@ export function readMemberDefaults(
 
 /**
  * What a defaults layer sets, for a row that summarizes it before opening the editor: whether it
- * names a Machine, and how many Agents carry any default (each Agent once, whatever it sets).
+ * names a Machine, how many Agents carry any default, whether it sets an approval profile or explicit None, and
+ * whether it says anything about how agents work.
  */
 export function memberDefaultsSummary(
   defaults: ManagedSessionDefaultsV1,
-): Readonly<{ machine: boolean; agents: number }> {
+): Readonly<{ machine: boolean; agents: number; approvalProfile: 'unset' | 'none' | 'set'; work: boolean }> {
   const agents = new Set<string>([
     ...Object.keys(defaults.permissionModeByAgentTargetKey ?? {}),
     ...Object.keys(defaults.modelByAgentTargetKey ?? {}),
@@ -53,7 +54,10 @@ export function memberDefaultsSummary(
       .filter(([, services]) => services.length > 0)
       .map(([key]) => key),
   ]);
-  return { machine: defaults.placement !== undefined, agents: agents.size };
+  const approvalProfile = defaults.approvalProfileId === undefined ? 'unset'
+    : defaults.approvalProfileId === null ? 'none' : 'set';
+  return { machine: defaults.placement !== undefined, agents: agents.size, approvalProfile,
+    work: Object.keys(defaults.settings ?? {}).length > 0 };
 }
 
 function withAgentEntry<

@@ -132,19 +132,32 @@ describe('an ordinary Claude Session forked at its latest point', () => {
       expect(argvs.flat()).not.toContain('--fork-session');
       const resumed = argvs.filter(argv => argv.includes('--resume')).map(argv => argv[argv.indexOf('--resume') + 1]);
       const projectsDir = join(claude.configDir, 'projects');
-      const conversations = new Map<string, string>();
+      type UserRow = { type: 'user'; message?: { content?: unknown }; forkedFrom?: { sessionId: string } };
+      const conversations = new Map<string, UserRow[]>();
       for (const project of await readdir(projectsDir)) {
         for (const file of await readdir(join(projectsDir, project))) {
-          if (file.endsWith('.jsonl')) conversations.set(file.slice(0, -'.jsonl'.length), await readFile(join(projectsDir, project, file), 'utf8'));
+          if (!file.endsWith('.jsonl')) continue;
+          const transcript = await readFile(join(projectsDir, project, file), 'utf8');
+          const userRows = transcript.split('\n').filter(Boolean)
+            .map(line => JSON.parse(line) as UserRow | { type: string })
+            .filter((row): row is UserRow => row.type === 'user');
+          conversations.set(file.slice(0, -'.jsonl'.length), userRows);
         }
       }
-      const holdingParent = [...conversations].filter(([, text]) => text.includes(prompt)).map(([id]) => id);
-      expect(holdingParent, 'parent conversation plus the child copy').toHaveLength(2);
-      const childConversation = holdingParent.find(id => conversations.get(id)!.includes(childPrompt));
-      expect(childConversation, 'child prompt went to its own copy').toBeDefined();
-      expect(resumed).toContain(childConversation);
-      const parentConversation = holdingParent.find(id => id !== childConversation)!;
-      expect(conversations.get(parentConversation)).not.toContain(childPrompt);
+      const hasPrompt = (row: UserRow, text: string) => JSON.stringify(row.message?.content)?.includes(text) === true;
+      // Background title runs can quote the same prompt. The SDK records the source Session on copied rows.
+      const childCopies = [...conversations].flatMap(([id, rows]) => {
+        const source = rows.find(row => row.forkedFrom && hasPrompt(row, prompt))?.forkedFrom;
+        return source ? [{ id, rows, parentId: source.sessionId }] : [];
+      });
+      expect(childCopies, 'native copy of the parent conversation').toHaveLength(1);
+      const childCopy = childCopies[0]!;
+      expect(childCopy.id).not.toBe(childCopy.parentId);
+      expect(resumed).toContain(childCopy.id);
+      expect(childCopy.rows.some(row => !row.forkedFrom && hasPrompt(row, childPrompt)), 'child prompt went to its own copy').toBe(true);
+      const parentRows = conversations.get(childCopy.parentId) ?? [];
+      expect(parentRows.some(row => hasPrompt(row, prompt)), 'the original conversation retained the parent prompt').toBe(true);
+      expect(parentRows.some(row => hasPrompt(row, childPrompt)), 'the original conversation did not receive the child prompt').toBe(false);
     } catch (error) {
       await printDiagnostics();
       throw error;

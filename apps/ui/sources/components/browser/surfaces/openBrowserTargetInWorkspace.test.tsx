@@ -174,7 +174,8 @@ describe('openBrowserTargetInWorkspace', () => {
                 context: { ...fixture.context, surface: 'ui', authority: 'present_user',
                     serverId: scenario === 'wrong-home' ? 'other-home' : fixture.context.serverId,
                     ...(scenario !== 'person' ? { approvedActionReplay: { origin: {
-                        surface: 'agent', accountId: scenario === 'other-account' ? 'other-account' : fixture.context.runtimeAccountId,
+                        surface: 'agent', authority: 'account_automation',
+                        accountId: scenario === 'other-account' ? 'other-account' : fixture.context.runtimeAccountId,
                         caller: scenario === 'host-default' ? { kind: 'host' } : { kind: 'session', sessionId: 'session-a', starterDepth: 0, turnDepth: 0 },
                         sessionId: 'session-a',
                     } } } : {}),

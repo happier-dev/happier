@@ -32,6 +32,16 @@
       "types": "./dist/testing/v1.d.ts",
       "default": "./dist/testing/v1.js"
     },
+    "./configuration/composeSourceVariables": {
+      "happier-source": "./src/configuration/composeSourceVariables.ts",
+      "types": "./dist/configuration/composeSourceVariables.d.ts",
+      "default": "./dist/configuration/composeSourceVariables.js"
+    },
+    "./projection/deploymentHealthAggregate": {
+      "happier-source": "./src/projection/deploymentHealthAggregate.ts",
+      "types": "./dist/projection/deploymentHealthAggregate.d.ts",
+      "default": "./dist/projection/deploymentHealthAggregate.js"
+    },
     "./platform": {
       "happier-source": "./src/platform/index.ts",
       "types": "./dist/platform/index.d.ts",

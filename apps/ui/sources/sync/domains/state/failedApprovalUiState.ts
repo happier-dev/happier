@@ -1,6 +1,6 @@
 import { z } from 'zod/mini';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { createPersistentUiState, UiStatePersistenceError } from './persistentUiState';
+import { createPersistentUiState } from './persistentUiState';
 
 export const failedApprovalDismissalsState = createPersistentUiState('failed-approval-dismissals-v1',
     value => z.catch(z.record(z.string(), z.number()), {}).parse(value));
@@ -10,9 +10,10 @@ export function failedApprovalDismissalScopeKey(scope: ServerAccountScope): stri
     return JSON.stringify([scope.serverId, scope.accountId]);
 }
 
-/** Refused reads abort the mutation; callers present the typed persistence failure. */
+/** Refused reads abort the merge. A refused write still dismisses the card on this page. */
 export function dismissFailedApproval(scopeKey: string, artifactId: string): void {
-    const previous = failedApprovalDismissalsState.readStrict(scopeKey) ?? EMPTY_FAILED_APPROVAL_DISMISSALS;
+    failedApprovalDismissalsState.readStrict(scopeKey);
+    const previous = failedApprovalDismissalsState.read(scopeKey) ?? EMPTY_FAILED_APPROVAL_DISMISSALS;
     if (Object.hasOwn(previous, artifactId)) return;
     failedApprovalDismissalsState.set(scopeKey, { ...previous, [artifactId]: Date.now() });
 }
@@ -42,11 +43,6 @@ export function retireFailedApprovalDismissals(scope: ServerAccountScope | null 
         delete remaining[artifactId];
     }
     if (remaining === previous) return;
-    try {
-        if (Object.keys(remaining).length > 0) failedApprovalDismissalsState.set(key, remaining);
-        else failedApprovalDismissalsState.remove(key);
-    } catch (error) {
-        if (!(error instanceof UiStatePersistenceError)) throw error;
-        console.warn('[approvals] Dismissal retirement could not be persisted.');
-    }
+    if (Object.keys(remaining).length > 0) failedApprovalDismissalsState.set(key, remaining);
+    else failedApprovalDismissalsState.remove(key);
 }

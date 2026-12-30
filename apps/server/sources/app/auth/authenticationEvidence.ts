@@ -1,6 +1,7 @@
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenAuthenticationEvidenceSnapshotV1Schema, StoredAuthTokenAuthenticationEvidenceSnapshotV1Schema, authTokenAuthenticationEvidenceIdentityV1, type AuthTokenAuthenticationEvidenceSnapshotV1, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
 
 import {
+    isEnabledTeamProofAction,
     readAccountLoginViabilityFactsAfterProviderRemovalInTx,
     resolveAvailableAccountAuthenticationMethodIdsForDecisions,
 } from "@/app/auth/methods/effectiveAccountLoginMethods";
@@ -190,8 +191,7 @@ export async function resolveCurrentAuthenticationEvidenceInTx(
             continue;
         }
         const decision = effectiveHomeById.get(normalized(item.providerId));
-        if (decision?.actions.some((action) =>
-            (action.id === "login" || action.id === "connect") && action.enabled)) current.push(item);
+        if (decision?.actions.some(isEnabledTeamProofAction)) current.push(item);
     }
     return current;
 }

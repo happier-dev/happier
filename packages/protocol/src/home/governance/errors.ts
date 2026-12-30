@@ -3,6 +3,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { ManagedResourceDependencyV1Schema } from '../../machines/managed/managedDependencyV1.js';
 import { ARTIFACT_KEY_HANDOFF_REQUIRED_V1, ArtifactKeyHandoffItemsV1Schema } from '../../artifacts/artifactOwnerV1.js';
 
+/** What an Agent, a token or the command line reads for `home_policy_widening_unconfirmed`. */
+export const HOME_POLICY_WIDENING_UNCONFIRMED_MESSAGE = 'This lets anyone create an account, so a person has to confirm it. Nothing was changed. Confirm it in this Home\'s settings under Policies, "Who can create an account", or send confirmWidening: true, which asks a person first.';
+
 /**
  * Typed Home-governance denials and conflicts.
  *
@@ -58,6 +61,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'home_billing_provider_managed',
   /** The person's Polar subscription is not the one the request names; nothing was canceled. Read the person again. */
   'home_billing_plan_changed',
+  'plan_change_unconfirmed',
   'home_billing_operation_unsupported',
   'home_billing_invalid_plan',
   'home_billing_invalid_meter',
@@ -71,6 +75,7 @@ export const HomeGovernanceErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'plans_overrides_deployment_locked',
   /** The deployment sets the compute providers itself, so the Home cannot change them. */
   'home_compute_deployment_locked',
+  'home_compute_provider_options_invalid',
   'home_compute_provider_not_found',
   /** The provider did not accept the key. */
   'home_compute_key_refused',
@@ -191,12 +196,14 @@ const HOME_GOVERNANCE_ERROR_HTTP_STATUS = {
   home_plans_unavailable: 404,
   home_billing_provider_unavailable: 503,
   home_compute_key_refused: 400,
+  home_compute_provider_options_invalid: 400,
   home_compute_provider_not_found: 404,
   home_compute_provider_unavailable: 503,
   account_erasure_not_started: 503,
   home_account_inactive: 409,
   home_billing_provider_managed: 409,
   home_billing_plan_changed: 409,
+  plan_change_unconfirmed: 409,
   home_billing_operation_unsupported: 409,
   home_billing_batch_conflict: 409,
   home_billing_credit_conflict: 409,

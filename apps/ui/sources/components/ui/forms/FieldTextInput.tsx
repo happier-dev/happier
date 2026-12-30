@@ -13,7 +13,7 @@ import {
 import { Platform, View, type StyleProp, type TextInputProps as RNTextInputProps, type TextStyle, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { FIELD_BOX_METRICS, resolveFieldBoxColors, resolveFieldBoxStagedColors } from '@/components/ui/forms/fieldBox';
+import { FIELD_BOX_METRICS, resolveFieldBoxColors, resolveFieldBoxOnCardColors, resolveFieldBoxStagedColors } from '@/components/ui/forms/fieldBox';
 import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -83,6 +83,8 @@ export type FieldTextInputProps = Readonly<{
     minLines?: number;
     /** A multiline field grows with its text so the whole value stays visible (a decision, a title); `document` always does. */
     growWithText?: boolean;
+    /** The value is what gets sent, not one more thing to fill in: it reads in the heading's weight. */
+    strong?: boolean;
     /** `false` shows a value that can be read, selected and copied but not changed (an export). */
     editable?: boolean;
     /**
@@ -131,9 +133,11 @@ export type FieldTextInputProps = Readonly<{
     /**
      * `document`: long prose edited in place (a role's instructions) as a soft filled card at reading
      * size that grows with its text. `inline`: a short value typed inside a sentence (a time), as a pill like the
-     * sentence's choices. Default `field`: the bordered box of a row's control.
+     * sentence's choices. `headline`: the one value a window asks for, inside its large sentence. Default `field`: the bordered box of a row's control.
      */
-    presentation?: 'field' | 'document' | 'inline';
+    presentation?: 'field' | 'document' | 'inline' | 'headline';
+    /** A `document` field that stands on a card instead of the page: its fill sets it apart from the card. */
+    onCard?: boolean;
 }>;
 
 /**
@@ -219,7 +223,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             ...(scopeHeightPx === null ? {} : { heightPx: scopeHeightPx }),
         });
         const hitArea = useHappierHitArea({ restingStyle: () => inputMetrics });
-        const restingColors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
+        const baseColors = resolveFieldBoxColors(theme, invalid ? 'invalid' : 'idle', presentation);
+        const restingColors = props.onCard ? resolveFieldBoxOnCardColors(theme, baseColors) : baseColors;
         const colors = props.staged && !invalid ? resolveFieldBoxStagedColors(theme, restingColors) : restingColors;
         // A document grows with its text instead of scrolling inside a fixed box.
         const grows = (presentation === 'document' || props.growWithText === true) && multiline === true;
@@ -232,7 +237,8 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
             const height = event.nativeEvent.contentSize?.height;
             if (typeof height === 'number' && Number.isFinite(height) && height > 0) setMeasured({ height: Math.ceil(height), minLines });
         }, [minLines]);
-        const contentHeight = measured !== null && measured.minLines === minLines ? measured.height : null;
+        const sizedByBrowser = grows && browserSizesFieldsToText();
+        const contentHeight = !sizedByBrowser && measured !== null && measured.minLines === minLines ? measured.height : null;
         return (
             <HappierFieldTextBox
                 themeSurface={{ surface: 'input', part: 'root', state: surfaceState }}
@@ -293,10 +299,14 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                     multiline={multiline}
                     editable={filledSecretDocument ? false : editable}
                     {...(Platform.OS === 'web' ? {} : { hitSlop: hitArea.hitSlop, onLayout: hitArea.onLayout })}
+                    // A browser's text area is two rows high until told otherwise, and that would count as its text's height.
+                    {...(grows && Platform.OS === 'web' ? { rows: minLines ?? HAPPIER_FIELD_TEXT_METRICS.defaultMultilineLines } : {})}
                     {...(grows ? { onContentSizeChange: handleContentSizeChange, scrollEnabled: false } : {})}
                     style={[
                         styles.input,
                         presentation === 'inline' ? styles.inputInline : null,
+                        props.strong && props.value ? styles.inputStrong : null,
+                        presentation === 'headline' ? styles.inputHeadline : null,
                         // The input's text box inside the field box is the shared owner's.
                         inputMetrics,
                         // The mono face is for what is typed (a path, a command); an empty field's placeholder is
@@ -305,6 +315,7 @@ export const FieldTextInput = React.memo(React.forwardRef<React.ElementRef<typeo
                         props.monospace && !props.secretDocument && (props.value || props.placeholderIsValue) ? styles.inputMono : null,
                         // A one-line field too narrow for its placeholder ends it with an ellipsis, never a clipped word.
                         Platform.OS === 'web' && !multiline ? WEB_ONE_LINE_OVERFLOW : null,
+                        sizedByBrowser ? WEB_SIZED_TO_TEXT : null,
                         grows && contentHeight !== null ? { height: Math.max(contentHeight, 0) } : null,
                         props.textAlign ? { textAlign: props.textAlign, fontVariant: ['tabular-nums'] } : null,
                         // A right-aligned value keeps a word space before its trailing unit.
@@ -334,6 +345,13 @@ export function FieldErrorText(props: Readonly<{ testID?: string; nativeID?: str
 /** RN-web passes `textOverflow` to the DOM input; React Native's TextStyle has no such field. */
 const WEB_ONE_LINE_OVERFLOW: Pick<TextStyle, 'color'> & Readonly<{ textOverflow: 'ellipsis' }> = { textOverflow: 'ellipsis' };
 
+/** The browser keeps the box at its text's height, also when the width changes; React Native's TextStyle has no such field. */
+const WEB_SIZED_TO_TEXT: Pick<TextStyle, 'color'> & Readonly<{ fieldSizing: 'content' }> = { fieldSizing: 'content' };
+
+function browserSizesFieldsToText(): boolean {
+    return Platform.OS === 'web' && typeof CSS !== 'undefined' && CSS.supports?.('field-sizing', 'content') === true;
+}
+
 const stylesheet = StyleSheet.create((theme) => ({
     inlineActions: { flexDirection: 'row', alignItems: 'center' },
     dropPlaceholder: { position: 'absolute', top: 0, bottom: 0, left: 0, right: 0, alignItems: 'center', justifyContent: 'center', gap: theme.space.s4 },
@@ -342,6 +360,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     inputInline: {
         ...Typography.variant('reading', 'medium'),
+    },
+    inputStrong: {
+        ...Typography.default('semiBold'),
+    },
+    inputHeadline: {
+        ...Typography.variant('display'),
     },
     inputMono: {
         ...Typography.mono(),

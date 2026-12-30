@@ -82,6 +82,7 @@ export function mapTerminalByteStreamReadResponse(response: ProtocolTerminalStre
                 byteOffset: frame.byteOffset,
                 exitCode: frame.exitCode,
                 signal: frame.signal,
+                ...(frame.detached ? { detached: true as const } : {}),
             });
         }
     }

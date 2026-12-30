@@ -1,3 +1,4 @@
+import { yieldToEventLoop } from '../crypto/yieldToEventLoop.js';
 import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOutcome } from './artifactSharedFolderV1.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { UNREAD_ITEM_ENTRY_V1, type ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
@@ -6,7 +7,7 @@ import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../dep
 import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
 import { resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from './artifactKindV1.js';
 import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
-import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { AccountRecipientKeyUnavailableError, createResourceRecipientVerificationPassV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1, type VerifyResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type {
   ArtifactAccessRecipientCensusResponseV1,
   ArtifactAccessGrantMutationResponseV1,
@@ -59,13 +60,12 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Readonly<{
   actor: OwnAccountSealActorV1 | null;
   admits: ItemRecipientAdmissionV1;
   homeId?: string;
+  verifyRecipient?: VerifyResourceRecipientV1;
   contentPurpose: ArtifactDataKeyPurposeV1;
 }>): Promise<ArtifactRecipientKeyEnvelopeInputV1[]> {
   const prepared: ArtifactRecipientKeyEnvelopeInputV1[] = [];
   for (const row of params.recipients) {
-    if (row.contentKey.status === 'unavailable' && !row.signedXWingRecipient) continue;
-    // A row that owes no envelope emits nothing. Missing or inconsistent proofs are detected when it next owes one.
-    if (!params.replaceExisting && !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
+    if (params.replaceExisting ? !row.signedXWingRecipient : !isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey })) continue;
     if (!params.admits(row.recipientAccountId)) continue;
     let actor = params.actor;
     if (actor?.accountId === row.recipientAccountId) {
@@ -73,11 +73,12 @@ export async function sealArtifactRecipientKeyEnvelopesV1(params: Readonly<{
       if (!ownKey) continue;
       actor = { accountId: actor.accountId, readXWingPublicKey: async () => ownKey };
     }
-    if (!params.homeId || !row.signedXWingRecipient || !row.recipientEd25519Pk) {
+    if (!params.homeId || !row.recipientEd25519Pk) {
       throw new AccountRecipientKeyUnavailableError('encryption_setup_required');
     }
     if (!actor) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
-    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId, actor });
+    if (prepared.length > 0) await yieldToEventLoop();
+    const recipient = await resolveResourceSealRecipientV1({ ...row, homeId: params.homeId, accountId: row.recipientAccountId, actor }, params.verifyRecipient);
     if (!recipient || recipient.bindingFingerprint !== row.contentPublicKeyFingerprint) {
       throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
     }
@@ -249,6 +250,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
   openedProvenanceDataEncryptionKey?: string | null;
   randomBytes: (length: number) => Uint8Array;
   homeId?: string;
+  verifyRecipient?: VerifyResourceRecipientV1;
   readCensus: () => Promise<ArtifactAccessRecipientCensusResponseV1>;
   commit: (input: ArtifactRecipientKeyEnvelopeCommitInputV1) => Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1>;
   signal?: AbortSignal;
@@ -270,7 +272,7 @@ export async function runArtifactRecipientKeyPreparationV1(params: Readonly<{
       if (!recipients.some(row => isResourceRecipientEnvelopeOwedV1(row, { provenance: !!params.provenanceDataKey }))) return [];
       const { admits, contentPurpose, privateDetails } = await params.readAdmission(census);
       return sealArtifactRecipientKeyEnvelopesV1({ ...input, recipients, actor, admits, contentPurpose,
-        provenanceDataKey: privateDetails ? params.provenanceDataKey : null, randomBytes: params.randomBytes, homeId: params.homeId });
+        provenanceDataKey: privateDetails ? params.provenanceDataKey : null, randomBytes: params.randomBytes, homeId: params.homeId, verifyRecipient: params.verifyRecipient });
     },
     commit: (input, census) => params.commit({ artifactId: params.artifactId, ...input,
       ...(census.provenanceDataEncryptionKey ? { expectedProvenanceDataEncryptionKey: census.provenanceDataEncryptionKey } : {}) }),
@@ -295,13 +297,13 @@ export async function prepareOwedArtifactRecipientKeysV1(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   await prepareOwedResourceRecipientKeysV1({ readOwedPage: params.readOwedPage, signal: params.signal,
-    prepare: async census => {
+    prepare: async (census, verifyRecipient) => {
       const keys = await params.openKeys(census);
       if (!keys) return;
       await runArtifactRecipientKeyPreparationV1({ artifactId: census.artifactId, dataKey: keys.dataKey,
         openedDataEncryptionKey: census.callerDataEncryptionKey, provenanceDataKey: keys.provenanceDataKey,
         openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? null, actor: params.actor, readAdmission: params.readAdmission,
-        randomBytes: params.randomBytes, homeId: params.homeId, readCensus: async () => census, commit: params.commit, signal: params.signal });
+        randomBytes: params.randomBytes, homeId: params.homeId, verifyRecipient, readCensus: async () => census, commit: params.commit, signal: params.signal });
     } });
 }
 
@@ -329,6 +331,7 @@ export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<
     byArtifact.set(artifactId, recipients);
   }
   const entries = [...byArtifact.entries()];
+  const verifyRecipient = createResourceRecipientVerificationPassV1();
   let preparedPairs = 0;
   let skippedPlain = 0;
   const failedArtifactIds: string[] = [];
@@ -361,7 +364,7 @@ export async function prepareChangedSharedFolderArtifactKeysV1(params: Readonly<
           recipientAccountIds: [...recipientAccountIds],
           openedDataEncryptionKey: census.callerDataEncryptionKey ?? census.dataEncryptionKey,
           openedProvenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey,
-          readCensus: () => Promise.resolve(census), commit: params.commit, signal: params.signal,
+          verifyRecipient, readCensus: () => Promise.resolve(census), commit: params.commit, signal: params.signal,
         });
         preparedPairs += result.appliedRecipientAccountIds.length;
         // Trying again gives nothing to somebody the owner didn't choose. Only the owner's own share does.

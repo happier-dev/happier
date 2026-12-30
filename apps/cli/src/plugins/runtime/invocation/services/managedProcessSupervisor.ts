@@ -1,3 +1,4 @@
+import { stripVTControlCharacters } from 'node:util';
 import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { randomUUID } from 'node:crypto';
@@ -39,6 +40,7 @@ import {
 import {
     installManagedProcessCustodyForHost,
     installPreauthorizedPluginExecSpawnForHost,
+    readAgentNativeHolderLaunchForHost,
     spawnAuthorizedHostExecLaunchForHost,
     type HostAuthorizedPluginExecLaunch,
     type ResolvedPluginExecutable,
@@ -60,7 +62,7 @@ import {
     type PackagedRuntimeBinaryExecutableRef,
 } from '@/providers/lifecycle/resolveManagedProviderRuntimeLaunch';
 import { normalizeLocalServiceScan } from '@/daemon/local/services/inventory/scanner';
-import { selectManagedOwnedTreeEndpoint, type ManagedEndpointConfidence } from './managedOwnedTreeEndpoint';
+import { readManagedOwnedTreeEndpointCandidates, selectManagedOwnedTreeEndpoint, type ManagedEndpointConfidence } from './managedOwnedTreeEndpoint';
 import {
     reserveLoopbackPort,
     type LoopbackHost,
@@ -82,10 +84,11 @@ import { isWorkspacePathWithin } from '@/daemon/local/services/inventory/provena
 import type { LocalServiceEstablishmentFailureV1 } from '@happier-dev/protocol/local/services/launcher/v1';
 import { throwNativeServiceControlFailure, type ManagedServiceNativeControlResult } from './managedServiceNativeControl';
 import type { MachineServiceNativeRuntimeFactsV1 } from '@happier-dev/protocol';
-import type { AdmittedServiceExecContextV1, ServiceCommandV1 } from '@/daemon/local/services/launch/serviceCommand';
+import type { AdmittedServiceExecContextV1, ServiceCommandEffectOptions, ServiceCommandV1 } from '@/daemon/local/services/launch/serviceCommand';
 import type { MachineNativeEffectContext, MachineNativeEffectKey } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ProviderRedactionLease } from '@/providers/spawn/redaction';
 import { captureProcessBirthWitness, type ProcessBirthWitness } from '@/daemon/processIdentity';
+import { runWithSessionHolderScope } from '@/subprocess/supervision/sessionHolder';
 import { captureManagedServiceProcessRecoveryRecord, restoreManagedServiceProcess,
     type ManagedServiceProcessRecoveryRecord } from './managedProcessRecovery';
 import type { TerminalPtySessionManager, TerminalPtyProjectCustody } from '@/terminal/pty/sessions';
@@ -189,12 +192,16 @@ export type ProjectNativeAccountingResult =
     | Readonly<{ kind: 'sample'; samples: ReadonlyArray<Extract<MachineServiceAccountingV1, { kind: 'sample' }>['samples'][number]> }>
     | Readonly<{ kind: 'unavailable'; reason: 'unavailable' }>;
 
+export type ProjectLoopbackAddress = Readonly<{ host: '127.0.0.1' | '::1'; port: number }>;
+
 export type ProjectBuiltinNativeLifecycle = Readonly<{
     /** `refresh` asks the engine again where a live observation would otherwise answer from its last event. */
     inspect(options?: Readonly<{ signal?: AbortSignal; refresh?: true }>): Promise<ManagedServiceNativeObservationV1>;
     admitServiceCommand?(command: ServiceCommandV1, options: Readonly<{ context: MachineNativeEffectContext;
         keys: readonly MachineNativeEffectKey[]; signal?: AbortSignal; environmentOverrides?: Readonly<Record<string, string>>;
-        sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>): Promise<AdmittedServiceExecContextV1>;
+        sensitiveValues?: readonly string[]; assertCurrent(): Promise<void> }>
+        & Pick<ServiceCommandEffectOptions, 'allowIncompleteSecretMasking'>): Promise<AdmittedServiceExecContextV1>;
+    readPublishedLoopbackAddress?(targetPort: number, signal: AbortSignal): Promise<ProjectLoopbackAddress | null>;
     /** Read-only native launch codec; the host retains its lease until shell-session settlement. */
     shell?(options?: Readonly<{ signal?: AbortSignal }>): Promise<HostAuthorizedPluginExecLaunch>;
     start?(options?: Readonly<{ signal?: AbortSignal }>): Promise<ManagedServiceNativeObservationV1>;
@@ -315,6 +322,14 @@ export type ManagedServiceProcessSnapshot = Readonly<{
     diagnosticsTruncated: boolean;
 }>;
 
+/** Native observations report readiness directly; the process supervisor owns command health. */
+export function readManagedServiceSnapshotReadiness(
+    snapshot: ManagedServiceProcessSnapshot,
+): NonNullable<ManagedServiceProcessSnapshot['readiness']> {
+    return snapshot.readiness ?? (snapshot.state === 'healthy' ? 'ready'
+        : snapshot.state === 'unhealthy' ? 'not_ready' : 'not_reported');
+}
+
 export type ManagedServiceDiagnosticRetention = Readonly<{
     diagnostics: readonly PluginDiagnosticData[];
     diagnosticsTruncated: boolean;
@@ -333,6 +348,8 @@ export interface ManagedServiceProcessHandle {
     readonly daemonBoundEnvironment?: true;
     readNativeLogs?(options?: ManagedServiceNativeLogReadOptionsForHost): Promise<ManagedServiceNativeLogResultV1>;
     watchNativeLogs?(options: ManagedServiceNativeLogWatchOptionsForHost): Promise<Readonly<{ dispose(): Promise<void> }>>;
+    /** List this occurrence's command listeners or resolve a native container port. */
+    readOwnedLoopbackListeners?(signal: AbortSignal, targetPort?: number): Promise<readonly ProjectLoopbackAddress[]>;
     /** Host-private live admission read; absent boundary doubles cannot admit previews. */
     inspectCurrentOccurrence?(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceProcessSnapshot>;
     observe?(
@@ -1332,12 +1349,20 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 }
                 if (observesRequestOutages && snapshot.state === 'unhealthy') return;
                 const observed = result.termination.observed;
+                // A Project dev server can publish an observed endpoint without a health probe.
+                const established = scope.kind === 'project' && snapshot.state !== 'starting'
+                    && (snapshot.baseUrl !== null || snapshot.lastHealthyAtMs !== null);
+                if (established && observed.kind === 'exit' && observed.exitCode === 0) {
+                    void cleanup().catch(() => setUnhealthy('plugin_managed_server_termination_incomplete'));
+                    return;
+                }
                 const message = processFailureMessage(result);
                 setUnhealthy('plugin_managed_server_process_exited', {
                     ...(observed.kind === 'failed' ? observed.diagnostic
                         : { details: { spawnFailure: classifySpawnFailure(undefined),
                             ...(scope.kind === 'project' && snapshot.state !== 'starting'
-                                ? { establishmentFailure: { cause: 'process_exited', ...processExitEvidence(observed) } }
+                                ? { establishmentFailure: { cause: 'process_exited',
+                                    ...(established ? { afterReady: true } : {}), ...processExitEvidence(observed) } }
                                 : {}) } }),
                     ...(message ? { message } : {}),
                 });
@@ -1371,11 +1396,15 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 : observed.kind === 'signal' ? `The command was ended by ${observed.signal} and printed nothing.` : undefined;
         }
         let programLeftInBackground = false;
-        function retainProjectEstablishmentFailure(): void {
+        function retainProjectEstablishmentFailure(error: unknown): void {
             if (scope.kind !== 'project' || !process || entry.lifecycle.signal.aborted || !isGenerationUsable()) return;
             const message = processTerminal?.kind === 'result' ? processFailureMessage(processTerminal.result) : undefined;
+            const details = isPluginError(error) ? error.details : undefined;
+            const failure = details && typeof details === 'object' && 'establishmentFailure' in details
+                ? details.establishmentFailure : undefined;
             setUnhealthy(spec.mode.kind === 'native' ? 'native_service_start_failed' : 'plugin_managed_server_process_failed', {
                 ...(message ? { message } : {}),
+                ...(failure ? { details: { establishmentFailure: failure } } : {}),
             });
             // Nothing the program printed says this, so the service's own record names the cause.
             if (programLeftInBackground) setUnhealthy('program_left_in_background' satisfies LocalServiceEstablishmentFailureV1['cause']);
@@ -1390,17 +1419,20 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 throw new PluginError({ code: 'plugin_managed_server_process_exited',
                     message: observed.diagnostic.message, details: observed.diagnostic.details });
             }
+            const failure = await establishmentFailure(processTerminal.result,
+                spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined);
+            if (failure.lastStderrLine) logger.warnLocalFile('[managed-service] Process exited before readiness', {
+                ...serviceIdentity, ...failure,
+            });
             throw new PluginError({ code: 'plugin_managed_server_process_exited',
                 message: `Managed server process exited (${processExitCode(processTerminal.result)})`,
                 // A launcher exit supplies no target exec errno (notably systemd-run).
-                details: { spawnFailure: classifySpawnFailure(undefined),
-                    establishmentFailure: await establishmentFailure(processTerminal.result,
-                        spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined) } });
+                details: { spawnFailure: classifySpawnFailure(undefined), establishmentFailure: failure } });
         };
         async function establishmentFailure(result: PluginProcessResult | undefined, declaredPort?: number): Promise<LocalServiceEstablishmentFailureV1> {
             const observed = result?.termination.observed;
-            const stderr = result ? Buffer.from(spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal
-                ? result.stdout : result.stderr).toString('utf8') : '';
+            const stderr = result ? stripVTControlCharacters(Buffer.from(spec.mode.kind === 'managedSpawn' && spec.interactiveTerminal
+                ? result.stdout : result.stderr).toString('utf8')) : '';
             // Retained stderr can end in a runtime footer, stack or error metadata.
             // Keep the latest error summary, otherwise the latest substantive line.
             let lastMeaningfulLine: string | undefined;
@@ -1767,8 +1799,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
             }, signal, probeTimeoutMs);
         }
 
-        async function scanOwnedTreeEndpoint(managedPid: number, signal: AbortSignal,
-            minimumConfidence: ManagedEndpointConfidence, listenerOwnerPids?: readonly number[]) {
+        async function readLoopbackInventory(signal: AbortSignal, listenerOwnerPids?: readonly number[]) {
             const { scanPlatformLocalServices } = await import('@/daemon/local/services/inventory/platform/scan');
             assertNotAborted(signal);
             const scan = await waitWithAbort(scanPlatformLocalServices(listenerOwnerPids ? { listenerOwnerPids } : {}), signal);
@@ -1779,17 +1810,22 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 machineId: 'managed-service-endpoint-detection', now: now(), previous: null,
                 listeners: scan.listeners, processes: scan.processes, workspaces: scan.workspaces,
             });
-            const selected = selectManagedOwnedTreeEndpoint({
+            return {
                 // An owned wildcard listener also answers on this Machine's loopback.
-                // Keep process-tree ownership/ambiguity checks; never admit a foreign interface.
                 entries: inventorySnapshot.entries.filter(candidate => candidate.state === 'listening'
                     && (candidate.address.kind === 'loopback' || candidate.address.kind === 'wildcard')),
-                managedPid, minimumConfidence,
+                complete: scan.diagnostics.length === 0 && (scan.socketOwnerReadFailures?.length ?? 0) === 0,
+            };
+        }
+
+        async function scanOwnedTreeEndpoint(managedPid: number, signal: AbortSignal,
+            minimumConfidence: ManagedEndpointConfidence, listenerOwnerPids?: readonly number[]) {
+            const { entries, complete } = await readLoopbackInventory(signal, listenerOwnerPids);
+            const selected = selectManagedOwnedTreeEndpoint({
+                entries, managedPid, minimumConfidence,
                 declaredPort: spec.mode.kind === 'managedSpawn' ? spec.mode.port : undefined,
             });
-            const entry = selected ? inventorySnapshot.entries.find(({ id }) => id === selected.id) : undefined;
-            return { selected, family: entry?.address.family, ownerPid: selected?.provenance?.process?.pid ?? null,
-                complete: scan.diagnostics.length === 0 && (scan.socketOwnerReadFailures?.length ?? 0) === 0 };
+            return { selected, family: selected?.address?.family, ownerPid: selected?.provenance?.process?.pid ?? null, complete };
         }
 
         async function observeOwnedTreeEndpoint(managedPid: number, signal: AbortSignal): Promise<boolean> {
@@ -2577,19 +2613,23 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                         } : undefined,
                         processOwner,
                         scope.executionKind,
-                        // Finite daemon invocations (including preflight) have no successor.
-                        // Session and independently retained services have their own lifetime.
-                        custodyOwner === 'daemon' && !scope.sessionId && !scope.independentInvocation
-                            && !scope.executionKind ? true : undefined,
+                        // Nothing takes over the service of a Session, a Run or a preflight, so it ends with
+                        // the process that launched it. A Session host or runner outlives a daemon restart in
+                        // its own unit, and its services with it. Provider services have their own lifetime.
+                        !scope.independentInvocation && !scope.executionKind ? true : undefined,
                     );
                 try {
                     // Runner qualifiers belong to the original proxy Exec;
                     // its prepared authorizer consumes them, not physical Exec.
-                    return await scope.exec.spawn(
-                        authorizedLaunchRequest,
-                        { signal: entry.lifecycle.signal,
-                            ...(!scope.authorizePreparedLaunch && scope.nativeLaunch
-                                ? { nativeLaunch: scope.nativeLaunch } : {}) },
+                    // The process still belongs to the Agent tree the qualifier names.
+                    return await runWithSessionHolderScope(
+                        readAgentNativeHolderLaunchForHost(scope.nativeLaunch).holderScope,
+                        () => scope.exec.spawn(
+                            authorizedLaunchRequest,
+                            { signal: entry.lifecycle.signal,
+                                ...(!scope.authorizePreparedLaunch && scope.nativeLaunch
+                                    ? { nativeLaunch: scope.nativeLaunch } : {}) },
+                        ),
                     );
                 } finally {
                     preauthorization?.dispose();
@@ -2808,6 +2848,19 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
                 catch { healthListeners.delete(listener); retainObserverFailure(); }
                 return Object.freeze({ dispose() { healthListeners.delete(listener); } });
             },
+            async readOwnedLoopbackListeners(signal: AbortSignal, targetPort?: number): Promise<readonly ProjectLoopbackAddress[]> {
+                const observationSignal = AbortSignal.any([signal, entry.lifecycle.signal]);
+                if (spec.mode.kind === 'native') {
+                    if (targetPort === undefined) return [];
+                    const address = await spec.mode.builtinLifecycle?.readPublishedLoopbackAddress?.(targetPort, observationSignal);
+                    return address ? [address] : [];
+                }
+                const managedPid = snapshot.pid;
+                if (!managedPid) return [];
+                const { entries } = await readLoopbackInventory(observationSignal);
+                return readManagedOwnedTreeEndpointCandidates({ entries, managedPid, minimumConfidence: 'medium' })
+                    .map(({ address, port }) => ({ host: address?.family === 'ipv6' ? '::1' : '127.0.0.1', port }));
+            },
             async inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>) {
                 if (spec.mode.kind === 'native' && (!isStopped() || spec.mode.observationOnly)) await inspectNative(entry.lifecycle.signal, false,
                     options?.refresh ? await spec.mode.builtinLifecycle?.inspect({ signal: entry.lifecycle.signal, refresh: true }) : undefined);
@@ -3015,7 +3068,7 @@ export function createManagedServiceProcessSupervisorHost(params: Readonly<{
         try {
             return await establishHandle();
         } catch (error) {
-            retainProjectEstablishmentFailure();
+            retainProjectEstablishmentFailure(error);
             try {
                 await cleanup();
                 cleanupCustody?.release();

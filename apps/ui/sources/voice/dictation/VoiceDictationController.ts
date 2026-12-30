@@ -46,10 +46,12 @@ const TRANSCRIPTION_CANCELLED = Symbol('voice_dictation_transcription_cancelled'
 
 export type VoiceDictationFailureReason =
     | 'capture_failed'
+    | 'speech_recognition_unavailable'
     | 'mic_ended'
     | 'mic_permission_revoked'
     | 'provider_unavailable'
     | 'model_incompatible'
+    | 'stt_language_unavailable'
     | 'runtime_unavailable'
     | HostedVoiceStopCause
     | HostedVoiceStartFailure
@@ -108,6 +110,7 @@ function resolveDictationTranscriptionFailureReason(
             return 'transcription_model_not_installed';
         case 'stt_transfer_failed':
             return 'transcription_transfer_failed';
+        case 'stt_language_unavailable':
         case SERVER_UNREACHABLE_ERROR_CODE:
             return reason;
         default:
@@ -707,7 +710,7 @@ export function createVoiceDictationController(deps: Readonly<{
             if (!attempt || attempt.sessionId !== sessionId.trim() || !attempt.failed || snapshot.failure?.canRetry !== true) {
                 return { kind: 'cancelled' };
             }
-            if (snapshot.failure.reason === 'transcription_model_not_installed') {
+            if (snapshot.failure.reason === 'transcription_model_not_installed' || snapshot.failure.reason === 'stt_language_unavailable') {
                 attempt.settings = refreshVoiceDictationRetryPack(attempt.settings, deps.getSettings());
             }
             attempt.failed = false;
@@ -733,9 +736,10 @@ export function createVoiceDictationController(deps: Readonly<{
             let reason: VoiceDictationFailureReason = 'capture_failed';
             if (isHostedVoiceStopCause(error.reason) || isHostedVoiceStartFailure(error.reason)
                 || error.reason === SERVER_UNREACHABLE_ERROR_CODE || error.reason === 'model_incompatible'
-                || error.reason === 'runtime_unavailable') {
+                || error.reason === 'runtime_unavailable' || error.reason === 'stt_language_unavailable') {
                 reason = error.reason;
-            } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked') {
+            } else if (error.kind === 'mic_ended' || error.kind === 'mic_permission_revoked'
+                || error.kind === 'speech_recognition_unavailable') {
                 reason = error.kind;
             } else if (error.kind === 'provider_error') {
                 reason = 'provider_unavailable';

@@ -47,6 +47,7 @@ export type SessionSurfaceEntityBinding = Readonly<{
     getBoardTarget?: () => NonNullable<Parameters<typeof resolveSessionSurfaceIndicatorEdge>[0]['boardTarget']>;
     getWidgetAreaTarget?: () => NonNullable<Parameters<typeof resolveSessionSurfaceIndicatorEdge>[0]['widgetAreaTarget']>;
     pointerDestination?: (bounds: WindowBounds, pointer: Readonly<{ x: number; y: number }>) => import('@happier-dev/protocol/plugins/ui').PluginUiJsonValueV1;
+    keyboardViewTargetId?: string;
     keyboardDestination?: (intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null, destinations: readonly EntityDropDestination[]) => EntityDropDestination | null;
 }>;
 
@@ -171,7 +172,7 @@ export function useSessionSurfaceEntityDrag(binding: SessionSurfaceEntityBinding
     const onLayout = React.useCallback((_event?: LayoutChangeEvent) => refresh(), [refresh]);
     const keyboardDestination = React.useCallback((intent: 'previous' | 'next' | 'in' | 'out', selected: EntityDropDestination | null) => {
         return resolveSessionSurfaceKeyboardRoute({ intent, selected, destinations: runtime.getDestinations(sourceId), sourceTargetId: targetId,
-            resolveLocal: latest.current?.keyboardDestination });
+            viewTargetId: latest.current?.keyboardViewTargetId, resolveLocal: latest.current?.keyboardDestination });
     }, [runtime, sourceId, targetId]);
     const getCompanionTarget = React.useCallback(() => latest.current?.getCompanionTarget?.(), []);
     const getBoardTarget = React.useCallback(() => latest.current?.getBoardTarget?.(), []);
@@ -229,7 +230,7 @@ export function resolveSurfaceChooserSections(destinations: readonly EntityDropD
     // Admission belongs to each destination. An unanswered area cannot hide
     // already admitted places; option ids still index the original destination list.
     const options = destinations.flatMap((destination, index) => isPending(destination) ? [] : [{
-        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+        id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group, detail: destination.place,
         refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
     }]);
     const sections = options.length || !admissionPending ? resolveHappierDropChooserSections({ options,

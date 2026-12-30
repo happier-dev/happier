@@ -51,6 +51,7 @@ export const MachineAgentsSection = React.memo(function MachineAgentsSection(pro
     const refresh = inventory.refresh;
     return (
         <MachineAgentsSectionView
+            key={JSON.stringify([props.serverId, props.machineId])}
             testID="machine-agents"
             agents={agents}
             status={inventory.status}

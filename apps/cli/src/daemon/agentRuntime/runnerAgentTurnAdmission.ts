@@ -84,6 +84,7 @@ async function openTurnGitIdentity(input: Readonly<{ sealed?: string; accountId?
 export async function authorizeRunnerAgentTurnAdmission(input: Readonly<{
   retainedAgent: unknown;
   brokeredTeamEndpoint?: RunnerSessionBrokeredTeamEndpoint;
+  resolveDirectCredentialAdmission?: () => Promise<AgentRuntimeDaemonServiceResponseV1 | null>;
   witness: Extract<AgentRuntimeDaemonServiceRequestV1['operation'], { kind: 'turn.admission.authorize' }>['witness'];
   sealedGitIdentityV1?: string;
   /** Said by the Session's own process: nobody sent a message for this turn now. */
@@ -94,6 +95,10 @@ export async function authorizeRunnerAgentTurnAdmission(input: Readonly<{
 }>): Promise<AgentRuntimeDaemonServiceResponseV1> {
   const decision = await authorizeRunnerAgentNewTurn({ retainedAgent: input.retainedAgent,
     ...(input.brokeredTeamEndpoint ? { brokeredTeamEndpoint: input.brokeredTeamEndpoint } : {}) });
+  if (decision.status === 'admitted') {
+    const refusal = await input.resolveDirectCredentialAdmission?.();
+    if (refusal) return refusal;
+  }
   if (decision.status === 'admitted' && input.session && !input.keepsGitName) {
     const isolation = input.session.agentIsolation;
     const requester = input.witness.actionRequestAttributionV1?.requester?.accountId;

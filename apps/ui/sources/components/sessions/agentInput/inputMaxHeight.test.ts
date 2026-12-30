@@ -271,6 +271,24 @@ describe('inputMaxHeight', () => {
         })).toBe(20);
     });
 
+    it('keeps one line of the field while a tall request tray still holds the height it had before the keyboard', () => {
+        // Android takes the focus from a field without height: the first tap opened a keyboard that wrote nowhere.
+        // 393 dp of tray and 60 dp of footer were measured before the keyboard left the composer 400 dp.
+        expect(computeAgentInputKeyboardOpenVariableSectionMaxHeight({
+            panelMaxHeight: 400,
+            footerHeight: 453,
+            minimumHeight: 56,
+        })).toBe(56);
+        expect(computeMeasuredPanelInputMaxHeight({
+            panelMaxHeight: 400,
+            panelHeight: 520,
+            inputContainerHeight: 56,
+            inputContainerChromeHeight: 8,
+            minimumInputHeight: 42,
+            fallbackMaxHeight: 200,
+        })).toBe(42);
+    });
+
     it('does not clamp the variable section above the remaining panel height', () => {
         expect(computeAgentInputKeyboardOpenVariableSectionMaxHeight({
             panelMaxHeight: 80,

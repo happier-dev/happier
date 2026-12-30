@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { projectSessionSelectionRows } from './projectSessionSelectionRows';
 import { SessionSelectionList } from './SessionSelectionList';
@@ -25,6 +27,24 @@ afterEach(() => {
 });
 
 describe('shared Session selection list', () => {
+    it('asks for the titles of the rows on screen only', async () => {
+        await loadSyncSingletonForTests();
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockResolvedValue(undefined);
+        const sessions = Array.from({ length: SELECTION_LIST_VIRTUALIZATION_THRESHOLD + 5 }, (_, index) => createSessionFixture({
+            id: `closed-${index}`, serverId: 'home-a', encryptionMode: 'e2ee', encryptedContentAvailability: undefined, metadata: null }));
+        storage.setState({ sessionListRowsByServerId: { 'home-a': Object.fromEntries(sessions.map(session =>
+            [session.id, buildSessionListRenderableFromSession(session)])) } });
+        const rows = projectSessionSelectionRows(sessions.map(session => ({ ...session, serverId: 'home-a' })));
+        await renderScreen(<SessionSelectionList sections={[{ id: 'all', rows }]} title="Sessions" testID="chooser" liveRowDetails
+            searchPlaceholder="Search" emptyStateLabel="Empty" maxHeight={400} onSelectSession={vi.fn()} onRequestClose={vi.fn()} />);
+        const asked = hydrate.mock.calls.flatMap(([addresses]) => addresses.map(({ sessionId }) => sessionId));
+        hydrate.mockRestore();
+        expect(asked.length).toBeGreaterThan(0);
+        expect(new Set(asked).size).toBe(asked.length);
+        expect(asked.length).toBeLessThan(rows.length);
+        expect(asked).not.toContain(rows.at(-1)!.address.sessionId);
+    });
+
     it('holds a popover at its measured content height while the result list settles', async () => {
         const rows = projectSessionSelectionRows([{ ...createSessionFixture({
             id: 'one', metadata: { host: 'machine', path: '/project', name: 'One' },

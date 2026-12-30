@@ -407,7 +407,8 @@ describe('SessionTarget at the Actions front door', () => {
   });
 
   it.each([
-    ['session.goal.set', { objective: 'Finish the task' }, false],
+    ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: true }, false],
+    ['session.goal.set', { objective: 'Finish the task' }, true],
     ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }, true],
     ['session.goal.set', { status: 'paused' }, true],
     ['session.goal.set', { status: 'active' }, true],
@@ -445,9 +446,10 @@ describe('SessionTarget at the Actions front door', () => {
   it.each([
     ['session.goal.set', { status: 'paused' }, true],
     ['session.goal.set', { tokenBudget: 100 }, true],
+    ['session.goal.set', { objective: 'Finish the task' }, true],
     ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: false }, true],
     ['session.goal.clear', {}, true],
-    ['session.goal.set', { objective: 'Finish the task' }, false],
+    ['session.goal.set', { objective: 'Finish the task', resumeInactiveWithInitialGoal: true }, false],
   ] as const)('asks for the applied model of an agent only when its goal change starts work: %s %j', async (actionId, mutation, admitted) => {
     const h = harness();
     h.setWorkers(['child']);
@@ -464,7 +466,8 @@ describe('SessionTarget at the Actions front door', () => {
     const result = await executor.execute(actionId, { sessionId: 'child', ...mutation }, { ...context, surface: 'agent',
       authority: 'account_automation', callerPermissionMode: 'default', actionCaller: caller, runtimeAccountId: 'goal-requester',
       bypassApprovals: true, sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 });
-    expect(result, JSON.stringify(result)).toMatchObject({ ok: admitted });
+    expect(result, JSON.stringify(result))
+      .toMatchObject(admitted ? { ok: true } : { ok: false, errorCode: 'team_credential_unavailable' });
     expect(changed).toBe(admitted ? 1 : 0);
   });
 
@@ -1202,6 +1205,28 @@ describe('SessionTarget at the Actions front door', () => {
     if (prepared.kind !== 'ready') throw new Error('not ready');
     await prepared.invocation.run();
     expect(h.effects.map(effect => effect.sessionId)).toEqual(['a', 'b']);
+  });
+
+  it('excludes the asking Session from matching preview and dispatch by its qualified address', async () => {
+    const h = harness();
+    const executor = createActionExecutor({ ...h.deps,
+      sessionFollowPreview: async () => ({ coverage: 'complete', matchCount: 3,
+        matches: [
+          { serverId: 'home', source: { kind: 'session', sessionId: 'parent' } },
+          { serverId: 'home', source: { kind: 'session', sessionId: 'a' } },
+          { serverId: 'other-home', source: { kind: 'session', sessionId: 'parent' } },
+        ], unavailable: [], overlaps: [] }),
+    } as unknown as ActionExecutorDeps);
+    const target = { selector: 'matching', of: 'parent', filter: normalizeSessionListFilterV1({
+      homeServerIds: ['home', 'other-home'], show: ['sessions'],
+    }) };
+    const addresses = [{ serverId: 'home', sessionId: 'a' }, { serverId: 'other-home', sessionId: 'parent' }];
+    await expect(executor.execute('session.targets.resolve', { actionId: 'session.message.send', target }, context))
+      .resolves.toEqual({ ok: true, result: { coverage: 'complete', addresses, error: null } });
+    await expect(executor.execute('session.message.send', { sessionId: target, message: 'hello' }, context))
+      .resolves.toMatchObject({ ok: true, result: { kind: 'fanout',
+        results: addresses.map(address => ({ target: address, result: { ok: true } })) } });
+    expect(h.effects.map(({ serverId, sessionId }) => ({ serverId, sessionId }))).toEqual(addresses);
   });
 
   it('freezes complete matching results in the existing approval origin and retains qualified identities', async () => {

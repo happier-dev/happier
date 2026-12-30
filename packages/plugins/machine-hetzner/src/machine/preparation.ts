@@ -18,6 +18,7 @@ type Artifact = ProtocolSchemaOutput<typeof HetznerPreparedArtifactSchema>;
 type BuildInput = ProtocolSchemaOutput<typeof HetznerPreparationInputSchema>;
 type InspectResult = ReturnType<typeof PREPARATION_SCHEMAS.inspectResult.parse>;
 type BuildResult = ReturnType<typeof PREPARATION_SCHEMAS.buildResult.parse>;
+const activeBuilds = new Set<string>();
 type DestroyResult = ReturnType<typeof PREPARATION_SCHEMAS.destroyResult.parse>;
 const reference = <T>(value: T) => ({ contributionRef: { pluginId: 'happier.machine.hetzner', localId: 'hetzner' }, schemaVersion: 1, value });
 const nativeId = mini.number().check(mini.int(), mini.positive());
@@ -121,12 +122,15 @@ export function createHetznerPreparationClient(options: HetznerNativeClientOptio
   async function build(input: { operationId: string; input: BuildInput }, waitForObservation: () => Promise<void>): Promise<BuildResult> {
     const definition = HetznerPreparationInputSchema.parse(input.input);
     let operation: Operation = { operationId: HetznerCorrelationSchema.parse(input.operationId), launch: definition.launch.choices, primaryIpIds: [] };
+    const buildKey = operation.operationId;
+    if (activeBuilds.has(buildKey)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+    activeBuilds.add(buildKey);
     try {
       const userData = cloudInit(definition);
       // REST v1's external cloud-init boundary is 32KiB, including serialized
       // files/scripts: hcloud-python servers/client.py create(user_data).
       if (new TextEncoder().encode(userData).byteLength > 32 * 1024) return { kind: 'refused', code: 'native_preparation_userdata_too_large' };
-      const existing = await inspect({ nativeOperation: operation });
+      const existing = await inspectOperation(operation);
       if (existing.kind === 'failed') return { ...existing, kind: 'unknown' };
       if (existing.kind !== 'absent') return existing;
       const launch = operation.launch;
@@ -172,11 +176,16 @@ export function createHetznerPreparationClient(options: HetznerNativeClientOptio
       if (result.kind !== 'ready') return { kind: 'unknown', code: 'native_snapshot_failed', nativeOperationRef: reference(operation) };
       while (!await retireServer(operation, waitForObservation)) await waitForObservation();
       return result;
-    } catch (error) { return failure(error, operation); }
+    } catch (error) { return failure(error, operation); } finally { activeBuilds.delete(buildKey); }
   }
   async function inspect(input: { nativeOperation: Operation } | { operationId: string; launch: HetznerLaunchV1 }): Promise<InspectResult> {
-    let operation: Operation = 'nativeOperation' in input ? HetznerPreparationOperationSchema.parse(input.nativeOperation)
+    const operation: Operation = 'nativeOperation' in input ? HetznerPreparationOperationSchema.parse(input.nativeOperation)
       : { operationId: HetznerCorrelationSchema.parse(input.operationId), launch: input.launch, primaryIpIds: [] };
+    if (activeBuilds.has(operation.operationId)) return { kind: 'pending', nativeOperationRef: reference(operation) };
+    return await inspectOperation(operation);
+  }
+  async function inspectOperation(initial: Operation): Promise<InspectResult> {
+    let operation = initial;
     try {
       const found = await discover(operation);
       operation = found.operation;
@@ -193,19 +202,20 @@ export function createHetznerPreparationClient(options: HetznerNativeClientOptio
         return result;
       }
       if (!found.server) return { kind: 'absent' };
-      // A recovered shutdown without a snapshot means the interrupted build
-      // must be replaced. A read never blindly reissues a billable POST.
-      return found.server.status === 'off' ? { kind: 'failed', code: 'native_preparation_interrupted', nativeOperationRef: reference(operation) }
-        : { kind: 'pending', nativeOperationRef: reference(operation) };
+      // Only the build invocation can request a snapshot after the source shuts down.
+      return { kind: 'failed', code: 'native_preparation_interrupted', nativeOperationRef: reference(operation) };
     } catch (error) { return failure(error, operation); }
   }
   async function destroy(input: { artifact?: Artifact; nativeOperation?: Operation }, waitForObservation: () => Promise<void>): Promise<DestroyResult> {
-    let operation = input.artifact ? HetznerPreparedArtifactSchema.parse(input.artifact) : HetznerPreparationOperationSchema.parse(input.nativeOperation);
+    const { imageId, ...initial } = input.artifact
+      ? HetznerPreparedArtifactSchema.parse(input.artifact)
+      : { ...HetznerPreparationOperationSchema.parse(input.nativeOperation), imageId: undefined };
+    let operation = initial;
     try {
       const found = await discover(operation);
-      operation = { ...operation, ...found.operation };
-      if (input.artifact && found.image && input.artifact.imageId !== found.image.id) throw new HetznerNativeError('native_identity_mismatch');
-      const nativeImage = input.artifact ? await image(input.artifact.imageId, operation) : found.image;
+      operation = found.operation;
+      if (imageId !== undefined && found.image && imageId !== found.image.id) throw new HetznerNativeError('native_identity_mismatch');
+      const nativeImage = imageId === undefined ? found.image : await image(imageId, operation);
       if (nativeImage) {
         await request('/images/' + nativeImage.id, 'DELETE', undefined, true);
         if (await image(nativeImage.id, operation) !== null) return { kind: 'pending', nativeOperationRef: reference(operation) };

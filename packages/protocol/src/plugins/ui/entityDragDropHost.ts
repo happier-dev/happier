@@ -21,6 +21,7 @@ export const PluginUiUpdateEntityDragDropRequestV1Schema = z.discriminatedUnion(
   z.strictObject({ kind: z.literal('unmount'), mountId: Id }),
   z.strictObject({ kind: z.literal('begin'), mountId: Id, pointer: Pointer, viewport: Viewport, input: z.optional(z.enum(['pointer', 'keyboard'])) }),
   z.strictObject({ kind: z.literal('destinations'), mountId: Id }),
+  z.strictObject({ kind: z.literal('mentionInComposer'), mountId: Id }),
   z.strictObject({ kind: z.literal('choose'), mountId: Id, targetId: Id, destination: z.optional(PluginUiJsonValueV1Schema) }),
   z.strictObject({ kind: z.literal('commit'), mountId: Id }),
   z.strictObject({ kind: z.literal('perform'), mountId: Id, targetId: Id, destination: z.optional(PluginUiJsonValueV1Schema) }),

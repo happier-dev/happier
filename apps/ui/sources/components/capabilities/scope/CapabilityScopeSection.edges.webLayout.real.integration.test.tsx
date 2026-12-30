@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { View } from 'react-native';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 
+import { HappierPageSectionDefaultSurfaceContext } from '@happier-dev/plugin-ui/presentation';
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installWebLayoutBridge, measureWebLayout } from '@/dev/testkit/render/measureWebLayout';
@@ -40,6 +41,7 @@ const { createSeededSkillsHome } = await import('@/dev/testkit/harness/skillsSur
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+const { Item } = await import('@/components/ui/lists/Item');
 const { ScopeSheet } = await import('./CapabilityScopeSection');
 const { MachineCapabilitiesSection } = await import('@/components/machines/page/MachineCapabilitiesSection');
 const { ProjectCapabilitiesSection } = await import('@/components/projects/context/ProjectCapabilitiesSection');
@@ -66,7 +68,10 @@ const HOSTS = {
     prefix: 'machine-page-capabilities.skills',
     section: 'machine-page-capabilities.skills.section',
     title: () => t('capabilities.scopeSection.skills'),
-    render: () => <MachineCapabilitiesSection machineId="studio" machineName="Studio" presentation="stacked" lists={['skill']} />,
+    render: () => <>
+      <ItemGroup title="Agents"><Item title="Claude" icon={<View style={{ width: 20, height: 20 }} />} /></ItemGroup>
+      <MachineCapabilitiesSection machineId="studio" machineName="Studio" presentation="stacked" lists={['skill']} />
+    </>,
   },
   project: {
     prefix: 'project-capabilities.skills',
@@ -86,7 +91,10 @@ async function openSection(kind: keyof typeof HOSTS, width: number) {
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => root!.render(
-    <View style={{ width, height: 900 }}><ItemList pageColumn="wide">{render(home.home.id)}</ItemList></View>,
+    // The App's default section style: rows lie flat on the page.
+    <HappierPageSectionDefaultSurfaceContext.Provider value="flat">
+      <View style={{ width, height: 900 }}><ItemList pageColumn="wide">{render(home.home.id)}</ItemList></View>
+    </HappierPageSectionDefaultSurfaceContext.Provider>,
   ));
   const title = readTitle();
   /** The page as a browser lays it out, with the section title's text edge and the same gutter at the column's other end. */
@@ -130,6 +138,16 @@ it.each([['machine', 390], ['machine', 1112], ['project', 390]] as const)('stand
     expect.soft(Math.abs(layout.rect(`${row}:mark`).left - left), `${row} mark`).toBeLessThanOrEqual(1);
     expect.soft(Math.abs(layout.rect(`${row}.switch`).right - right), `${row} switch end`).toBeLessThanOrEqual(1);
   }
+});
+
+// Lab machine-surfaces b4: Skills and MCP servers are sections like Agents above them, so their names share one column.
+it.each([390, 1112])('stands a Machine’s Skills names in the column of the ordinary section beside them (%i px)', async (width) => {
+  const { prefix, container, measure } = await openSection('machine', width);
+  await vi.waitFor(() => expect(container.querySelector(`[data-testid^="${prefix}.row."][data-testid$=".switch"]`)).not.toBeNull());
+  const row = container.querySelector(`[data-testid^="${prefix}.row."][data-testid$=".switch"]`)!.getAttribute('data-testid')!.slice(0, -'.switch'.length);
+  const name = container.querySelector(`[data-testid="${row}"] [dir]`)!.textContent!;
+  const { textLeft } = await measure([name, 'Claude']);
+  expect(textLeft(name)).toBeCloseTo(textLeft('Claude'), 0);
 });
 
 it.each([

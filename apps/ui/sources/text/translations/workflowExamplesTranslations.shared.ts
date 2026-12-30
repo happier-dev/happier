@@ -12,7 +12,8 @@ export type Copy = Readonly<{
     investigateFailingPrCheck: ExampleCopy; reviewOpenedPullRequest: ExampleCopy;
     weeklyDependencyCheck: ExampleCopy; investigateNewSentryIssue: ExampleCopy;
     dailySelfRepair: ExampleCopy; repoHygieneSweep: ExampleCopy;
-    workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy;
+    workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy; workThroughAJob: ExampleCopy; taskResultPost: ExampleCopy;
+    incidentTask: ExampleCopy; incidentTaskOwner: ExampleCopy; jobTask: ExampleCopy; watchCiUntil: ExampleCopy; pullRequestBase: ExampleCopy; independentReviewer: ExampleCopy;
     checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
@@ -40,12 +41,20 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         dailySelfRepair: { title: 'Daily self-repair', description: 'Review failed runs and file follow-up tasks. Add a daily schedule to run it automatically.' },
         repoHygieneSweep: { title: 'Repo hygiene sweep', description: 'Run a whole-repository Hunt with the reviewers and checks you choose.' },
         workALabelledQueue: { title: 'Work a labelled queue', description: 'Claim Tasks labelled agent-ok, review the fix, and open a pull request.' },
+        taskResultPost: { title: 'Post the result on the issue or pull request', description: 'After the Task is ready for review, post a short summary and pull request link to its linked GitHub issue or pull request.' },
+        incidentTask: { title: 'Task', description: 'The ID of the incident Task.' },
+        incidentTaskOwner: { title: 'Task owner', description: 'The Account ID of the Task’s owner. It’s filled in when you start from a Task.' },
+        watchCiUntil: { title: 'Stop watching CI at', description: 'A time in Unix milliseconds.' },
+        pullRequestBase: { title: 'Base branch', description: 'The branch the pull request goes into.' },
+        independentReviewer: { title: 'Reviewer', description: 'Reviews the work before the pull request opens.' },
         fixAnIncident: { title: 'Fix an incident', description: 'Choose an incident Task, get an independent review of the investigation, and open a pull request with the fix.' },
+        workThroughAJob: { title: "Work through a job", description: "Work through the available Tasks in a job or phase one at a time, leave results for review, and report what remains." },
+        jobTask: { title: "Job or phase", description: "The Task ID of the job or phase." },
         checkFirstCiFailure: { title: 'Check-first CI failure', description: 'Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.' },
         checkFirstSentryRegression: { title: 'Check-first Sentry regression', description: 'Filter Sentry regressions with a quiet code check and wake an agent only when triage is needed.' },
         checkFirstDeploymentHealth: { title: 'Check-first deployment health', description: 'Check deployment health quietly on a schedule and wake an agent only when findings appear.' },
-        checkFirstDependencyAdvisory: { title: 'Check-first dependency advisory', description: 'Check for new dependency advisories quietly first and wake an agent only when actionable ones appear.' },
-        checkFirstFlakyTestEvidence: { title: 'Check-first flaky test evidence', description: 'Check for repeated flaky test failures quietly first and wake an agent only when evidence accumulates.' },
+        checkFirstDependencyAdvisory: { title: 'Check-first dependency advisory', description: 'Review a supplied list of dependency advisories. Start an agent when the list contains findings.' },
+        checkFirstFlakyTestEvidence: { title: 'Check-first flaky test evidence', description: 'Review a supplied list of flaky test evidence. Start an agent when the list contains findings.' },
         notifyWhenSessionBlocked: { title: 'Notify me when a session is blocked', description: 'Get a notification whenever a session is blocked and needs your attention to unblock it.' },
         triageSessionQuestions: { title: 'Triage session questions', description: 'Check the triggering question, answer within your approval profile, and leave uncertain questions for you.' },
         summarizeArrivedFile: { title: 'Summarize an arrived file', description: 'Classify a settled file in a watched folder with a tool-free decision step, then summarize and notify when it needs attention.' },

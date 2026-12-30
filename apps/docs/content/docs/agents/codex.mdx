@@ -109,15 +109,29 @@ Plain local folders are unsupported. To use a published Codex environment,
 enter its saved ID.
 
 Send text in Happier to start the Cloud thread or follow up in the same thread.
-Use Codex for approvals, requested input and remote cancellation. If the Happier
-controller disconnects, check Codex for the current turn state before sending
-the prompt again. Happier keeps the transcript it received before disconnecting.
+Use Codex for approvals and requested input. On a macOS or Linux Machine, choose
+**Stop** to ask Codex to interrupt the active turn. If Happier shows that the
+turn's outcome is unknown, open Codex to check whether it is still running and
+stop it there if needed. On a Windows Machine, stop the turn in Codex.
+
+If the Happier controller disconnects, check Codex for the current turn state
+before sending the prompt again. Happier keeps the transcript it received before
+disconnecting.
 
 The Session header opens Codex Cloud and shows the thread ID after Codex
 allocates it. Copy the CLI continuation command to open that exact thread in
 Codex on a Machine signed in to the same ChatGPT account.
 
 See [Start a new session](/sessions/start-a-session) for the placement workflow.
+
+## Codex App Server configuration overrides
+
+On the 0.3 development line, `happier codex -c key=value "First message"`
+passes a Codex configuration override when Happier launches App Server for the
+Session. Repeat `-c` or `--config` to supply multiple overrides in order.
+They apply only to that Session's own local App Server. Happier refuses
+overrides for existing daemon App Server connections and Codex Cloud.
+Happier also refuses other Codex startup options that it cannot pass to App Server.
 
 ## Start in Happier, continue in the terminal
 

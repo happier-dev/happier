@@ -8,15 +8,19 @@ import type { ResolvedSessionTransport } from '../actions/cliActionDeps/types';
 import type { CliActionDepsParams } from '../actions/cliActionDeps/types';
 import { writeSessionApprovalReviewerOverrideV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import type { projectCurrentSessionPresentationActionResult } from '@/session/presentation/currentSessionPresentationService';
+import { readSessionWorkCapacityV1 } from '@happier-dev/protocol/sessions/work/workCapacityV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { admitSessionContextIntentV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { admitDeclaredSessionVoicePreferenceV1, readBuiltInSessionVoiceDeclarationV1 } from '@happier-dev/protocol/sessions/instructions/sessionVoicePreferenceV1';
 import { VoiceProviderContributionSchema } from '@happier-dev/protocol/plugins/contributions/voice';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { withCliPromptLibraryArtifactReader } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
+import { keepReportFiles } from '@/session/services/keepReportFiles';
+import type { createCliArtifactsActionDeps } from '../actions/cliActionDeps/artifacts';
+import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { projectSessionManagerSourceKeyPreparationV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import { projectSessionManagerSourceKeyPreparationV1, readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import type { updateSessionStateFieldForTarget } from '@/session/services/updateSessionStateFieldForTarget';
 import type { resolveCurrentSessionUiBinding } from '@/session/presentation/currentSessionUiBindings';
@@ -59,8 +63,9 @@ type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionUpdatePost' | 'sessionM
 
 export function createCliMetadataActionDeps(
   params: CliActionDepsParams,
-  { callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
-
+  { artifactAction, callSessionActionRpc, executionRunActionFailure, isSameActionHomeId, normalizeStringValue, prepareSourceKeyAfterCommit, projectHomeId, readAccountSettings, readServerFeaturesSnapshot, recordArtifactReturn, resolveServerRequestHeaders, resolveTransportForSession, withProjectHome }: Readonly<{
+    artifactAction: NonNullable<ActionExecutorDeps['artifactAction']>;
+    recordArtifactReturn: ReturnType<typeof createCliArtifactsActionDeps>['recordArtifactReturn'];
     callSessionActionRpc: (transport: ResolvedSessionTransport, method: string, input: unknown, context: ActionExecutorContext) => Promise<unknown>;
     executionRunActionFailure: (code: string, message?: string, details?: unknown) => Readonly<{ ok: false; errorCode: string; error: string; details?: unknown }>;
     isSameActionHomeId: (serverId: string) => boolean;
@@ -125,10 +130,24 @@ export function createCliMetadataActionDeps(
       context.signal?.throwIfAborted();
       // Transcript local IDs normalize punctuation. Hash the opaque Action
       // identity so distinct request IDs cannot collapse during normalization.
-      const eventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
-      const committed = await params.postSessionUpdate(input, eventId);
+      const requestEventId = context.actionRequestId ? createHash('sha256').update(context.actionRequestId).digest('hex') : undefined;
+      const leadSessionId = readSessionManagerSessionIdV1(current);
+      const { reportsOccurrence, ...reportContent } = input;
+      const { report, eventId, filesNotKept } = await keepReportFiles({ report: reportContent, eventId: requestEventId,
+        by: { kind: 'session', id: params.sessionId }, ...(context.signal ? { signal: context.signal } : {}),
+        forSessionId: leadSessionId,
+        projectKey: normalizeStringValue(params.getCurrentSessionProjectKey?.() ?? current.projectKey),
+        publish: (file, returnPublication, signal) => artifactAction({ actionId: ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, input: file,
+          returnPublication, context, signal }),
+        recordReturn: input => recordArtifactReturn(input, context) });
+      const committed = await params.postSessionUpdate({ ...report,
+        ...(leadSessionId && reportsOccurrence ? { directionReport: { leadSessionId, occurrence: reportsOccurrence } } : {}),
+      }, eventId);
       if (!committed.persisted || !committed.localId) return { ok: false, errorCode: 'session_update_not_committed', error: 'session_update_not_committed' };
-      return { sessionId: params.sessionId, localId: committed.localId, persisted: true };
+      // App clients parse the older strict receipt over Session RPC.
+      const workerReply = context.surface === 'agent' || context.surface === 'mcp' || context.surface === 'voice';
+      return { sessionId: params.sessionId, localId: committed.localId, persisted: true,
+        ...(workerReply && filesNotKept ? { filesNotKept } : {}) };
     },
 
     sessionManagerSet: async ({ context, sessionId, managerSessionId, expectedManagerSessionId, serverId, signal }) => {
@@ -259,12 +278,16 @@ export function createCliMetadataActionDeps(
           return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', details: { featureDecision }, effectAttempted: false };
         }
       }
+      let contextIntent: Awaited<ReturnType<typeof admitSessionContextIntentV1>> | undefined;
       if (fieldId === 'intent.context') {
         const readerServerId = credentials.requesterSessionCredentialScope?.serverId ?? projectHomeId;
         if (!isSameActionHomeId(readerServerId)) return executionRunActionFailure('server_target_mismatch');
         const { withCliPromptLibraryArtifactReader } = await import("@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks");
-        await withCliPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, ref => reader.readArtifactHeader(
-          ref.serverId && isSameActionHomeId(ref.serverId) ? { ...ref, serverId: readerServerId } : ref)), {
+        contextIntent = await withCliPromptLibraryArtifactReader(reader => admitSessionContextIntentV1(value, async ref => {
+          const local = !ref.serverId || isSameActionHomeId(ref.serverId);
+          const artifact = await reader.readArtifactHeader(local ? { ...ref, serverId: readerServerId } : ref);
+          return local || !artifact ? artifact : { header: artifact.header };
+        }), {
           credentials, serverId: readerServerId, signal: context.signal,
         });
         context.signal?.throwIfAborted();
@@ -298,7 +321,7 @@ export function createCliMetadataActionDeps(
         credentials,
         idOrPrefix: sessionId,
         fieldId,
-        value,
+        value: contextIntent ?? value,
         metadataReason: `cli-${actionId}`,
         // The registered updater checks the caller's read once, then guards
         // its field across retries while preserving unrelated tuple changes.
@@ -323,14 +346,21 @@ export function createCliMetadataActionDeps(
         return { ok: false, errorCode: res.code, error: res.error ?? res.code, ...(res.candidates ? { candidates: res.candidates } : {}),
           ...('effectAttempted' in res && res.effectAttempted === false ? { effectAttempted: false } : {}) };
       }
+      if (fieldId === 'intent.workCapacityLimit' && write.offerWorkflowWorkCapacity) {
+        const requested = readSessionWorkCapacityV1(res.metadata)?.requestedWorkflowShares;
+        if (requested) await write.offerWorkflowWorkCapacity(requested);
+      }
+      const version = res.version;
       return { ok: true, sessionId: res.sessionId, ...(fieldId === 'display.title' ? { title: value }
         : fieldId === 'display.statusReason' ? { reason: value }
         : fieldId === 'display.statusProgress' ? { progress: value === 'clear' ? null : value }
-        : fieldId === 'display.bot' ? { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) } : fieldId === 'display.botFace' ? { face: value }
+        : fieldId === 'display.bot' ? (value && 'settings' in value ? { updated: true }
+          : { bot: value, ...(write.botPausedAt !== undefined ? { pausedAt: write.botPausedAt } : {}) }) : fieldId === 'display.botFace' ? { face: value }
         : fieldId === 'intent.memoryEnabled' ? { enabled: value }
+        : fieldId === 'intent.workCapacityLimit' ? { limit: value }
         : fieldId === 'intent.approvalProfileId' ? { approvalProfileId: value }
         : fieldId === 'intent.voicePreference' ? { preference: value }
-        : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version: res.version };
+        : fieldId === 'intent.context' ? { work: res.metadata.work } : { toolCalls: value }), version };
     },
 
     currentSessionPresentationApply: async ({ input, context, signal }) => {

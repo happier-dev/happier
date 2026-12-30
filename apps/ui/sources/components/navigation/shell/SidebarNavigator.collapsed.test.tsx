@@ -27,11 +27,18 @@ installDisconnectedServerSocketBoundary();
 
 const hoistedState = vi.hoisted(() => ({
     mockPlatformOS: 'web' as 'web' | 'ios',
+    mockIsPad: false,
+    impactAsync: vi.fn(async (_style: string) => {}),
     mockWindowDimensions: { width: 1000, height: 800 },
     mockPathname: '/' as string,
     mockSegments: ['(app)'] as string[],
     routerReplaceMock: vi.fn(),
     dimensionListeners: new Set<() => void>(),
+}));
+
+vi.mock('expo-haptics', () => ({
+    impactAsync: hoistedState.impactAsync,
+    ImpactFeedbackStyle: { Light: 'light' },
 }));
 
 installNavigationShellCommonModuleMocks({
@@ -62,6 +69,7 @@ installNavigationShellCommonModuleMocks({
             () => hoistedState.mockWindowDimensions,
         ),
         Platform: {
+            get isPad() { return hoistedState.mockIsPad; },
             get OS() {
                 return hoistedState.mockPlatformOS;
             },
@@ -195,6 +203,32 @@ function installResizePointerBoundary() {
 }
 
 describe('SidebarNavigator (collapsed sidebar)', () => {
+  it('gives light feedback once when an iPad resize arms collapse, and respects haptics off', async () => {
+    hoistedState.mockPlatformOS = 'ios';
+    hoistedState.mockIsPad = true;
+    hoistedState.impactAsync.mockClear();
+    const { SidebarNavigator } = await import('./SidebarNavigator');
+    try {
+      storage.getState().applyLocalSettings({ hapticsEnabled: true }, { source: 'ui' });
+      const screen = await renderScreen(<SidebarNavigator />);
+      const handle = getResizableSidebarPane(screen.tree).findByProps({ accessibilityRole: 'adjustable' });
+      const move = (dx: number) => act(async () => { handle.props.onPanResponderMove({}, { dx, dy: 0 }); });
+      await act(async () => { handle.props.onPanResponderGrant(); });
+      await move(-80);
+      expect(hoistedState.impactAsync).not.toHaveBeenCalled();
+      await move(-240);
+      await move(-250);
+      expect(hoistedState.impactAsync.mock.calls).toEqual([['light']]);
+      await move(-80);
+      await act(async () => { storage.getState().applyLocalSettings({ hapticsEnabled: false }, { source: 'ui' }); });
+      await move(-240);
+      expect(hoistedState.impactAsync.mock.calls).toEqual([['light']]);
+      await act(async () => { handle.props.onPanResponderTerminate(); });
+    } finally {
+      hoistedState.mockIsPad = false;
+    }
+  });
+
   it('does not save a fold width when the crease appears during an active resize', async () => {
     hoistedState.mockPlatformOS = 'ios';
     const { SidebarNavigator } = await import('./SidebarNavigator');
@@ -589,7 +623,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     tree = (await renderActionSidebar(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
-    await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
+    await act(async () => { handle.props.onPointerDown({ clientX: 320 }); });
     await act(async () => { pointer('pointermove', Math.floor(SIDEBAR_DOCK_MIN_WIDTH_PX / 2) - 1); });
     expect(mockLocalSettingsStore.sidebarCollapsed).toBe(false);
     await act(async () => { pointer('pointerup', 0); });
@@ -750,7 +784,7 @@ describe('SidebarNavigator (collapsed sidebar)', () => {
     tree = (await renderScreen(<SidebarNavigator />)).tree;
 
     const handle = getResizableSidebarPane(tree).findByProps({ accessibilityRole: 'adjustable' });
-    await act(async () => { handle.props.onPressIn({ clientX: 320 }); });
+    await act(async () => { handle.props.onPointerDown({ clientX: 320 }); });
     await act(async () => { pointer('pointermove', 0); });
     await act(async () => { pointer('pointermove', SIDEBAR_DOCK_MIN_WIDTH_PX - 1); });
     await act(async () => { pointer('pointerup', SIDEBAR_DOCK_MIN_WIDTH_PX - 1); });

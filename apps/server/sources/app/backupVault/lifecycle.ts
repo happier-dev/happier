@@ -14,7 +14,7 @@ import { warn } from '@/utils/logging/log';
 import { backupVaultPrefix, openBackupVaultB2, readBackupVaultB2Config } from './b2';
 import { deliverDueBackupVaultLapseNotices, readBackupVaultDeletionDeadlineInTx } from './lapseNotices';
 import { lapsePurchaseKey, parseBackupVaultLapsePurchase, type BackupVaultLapsePurchase } from './lapsePurchase';
-import { BACKUP_VAULT_GRACE_MS, backupVaultLapseKey as lapseKey, backupVaultLapseKeyPrefix } from './lapseWindow';
+import { backupVaultReadAccessDeadline, backupVaultLapseKey as lapseKey, backupVaultLapseKeyPrefix } from './lapseWindow';
 
 const markerPrefix = 'backup-vault.b2-attached.v1:';
 const markerKey = (accountId: string) => `${markerPrefix}${accountId}`;
@@ -135,7 +135,7 @@ export async function isBackupVaultInReadGraceInTx(tx: Tx, accountId: string, no
     const lapse = await tx.simpleCache.findUnique({ where: { key: lapseKey(accountId) }, select: { value: true } });
     if (!lapse) return false;
     const lapsedAt = new Date(lapse.value).getTime();
-    return Number.isFinite(lapsedAt) && now.getTime() < lapsedAt + BACKUP_VAULT_GRACE_MS;
+    return Number.isFinite(lapsedAt) && now.getTime() < backupVaultReadAccessDeadline(lapsedAt);
 }
 
 export async function readExpiredBackupVaultLapseInTx(tx: Tx, accountId: string, now: Date): Promise<string | null> {
@@ -146,7 +146,7 @@ export async function readExpiredBackupVaultLapseInTx(tx: Tx, accountId: string,
 function expiredBackupVaultLapse(value: string | undefined, now: Date): string | null {
     if (value === undefined) return null;
     const lapsedAt = new Date(value).getTime();
-    return Number.isFinite(lapsedAt) && now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS ? value : null;
+    return Number.isFinite(lapsedAt) && now.getTime() >= backupVaultReadAccessDeadline(lapsedAt) ? value : null;
 }
 
 export async function reconcileVerifiedBackupVaultInTx(tx: Tx, input: Readonly<{
@@ -357,7 +357,7 @@ export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new
         const accountId = lapse.key.slice(backupVaultLapseKeyPrefix.length);
         const lapsedAt = new Date(lapse.value).getTime();
         if (!Number.isFinite(lapsedAt)) continue;
-        if (now.getTime() >= lapsedAt + BACKUP_VAULT_GRACE_MS) expired.add(accountId);
+        if (now.getTime() >= backupVaultReadAccessDeadline(lapsedAt)) expired.add(accountId);
         dueNotices.push({ accountId, lapsedAt: lapse.value });
     }
     try {
@@ -367,7 +367,11 @@ export async function eraseExpiredBackupVaults(env: NodeJS.ProcessEnv, now = new
     }
     let erased = 0;
     for (const accountId of expired) {
-        if (await eraseExpiredBackupVaultForAccount(accountId, env, now, polar) === true) erased++;
+        try {
+            if (await eraseExpiredBackupVaultForAccount(accountId, env, now, polar) === true) erased++;
+        } catch {
+            warn({ module: 'backup-vault', reason: 'cleanup_claim_failed' }, 'Expired Vault cleanup pending');
+        }
     }
     return erased;
 }

@@ -348,13 +348,37 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
         expect(screen.findByTestId('settings-embed-sessions-switch')?.props.disabled).toBe(true);
     }, 180_000);
-    it('keeps permission modes available on encrypted Embeds without offering model changes', async () => {
-        const harness = await createApiTokenSettingsControllerHarness({ mode: 'e2ee' });
+    it.each(['plain', 'e2ee'] as const)('offers model and permission controls for a new %s Embed', async (mode) => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode });
         const screen = await renderCreate(harness);
-        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('ready'));
-        expect(screen.findByTestId('settings-embed-change-model-switch')).toBeNull();
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe(mode === 'plain' ? 'plain' : 'ready'));
+        expect(screen.findByTestId('settings-embed-change-model-switch')).toBeTruthy();
         expect(screen.findByTestId('settings-embed-permission-modes')).toBeTruthy();
     });
+
+    it('uses the remembered Session agent when enabling new Embed chats', async () => {
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain' });
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { rememberLastUsedBackendSelection } = await import('@/sync/domains/state/newSessionTargetUiState');
+        const { parseBackendTargetKeyV2 } = await import('@happier-dev/protocol/backends/targets/backendTargetRefV2');
+        storage.getState().applyMachines([createMachineFixture({ id: 'own-computer', activeAt: Date.now() })],
+            true, { sourceServerId: harness.scope.serverId });
+        const screen = await renderCreate(harness);
+        await until(() => expect(harness.controller.getState().encryptionAvailability).toBe('plain'));
+        const creationSwitch = () => screen.findByTestId('settings-embed-sessions-switch')!;
+        const agentPicker = () => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === 'settings-embed-agent-trigger')!;
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        const otherAgent = agentPicker().props.items.find((item: { id: string }) => item.id !== agentPicker().props.selectedId);
+        expect(otherAgent).toBeDefined();
+        await act(async () => {
+            creationSwitch().props.onValueChange(false);
+            rememberLastUsedBackendSelection(harness.scope, { lastUsedBackendTarget: parseBackendTargetKeyV2(otherAgent!.id) });
+        });
+        await act(async () => { creationSwitch().props.onValueChange(true); });
+        expect(agentPicker().props.selectedId).toBe(otherAgent!.id);
+    }, 180_000);
 
     it.each(['e2ee', 'plain'] as const)('offers a shared computer for new Embed chats according to the Account mode (%s)', async (mode) => {
         const harness = await createApiTokenSettingsControllerHarness({ mode });
@@ -621,6 +645,36 @@ describe('Settings → Embeds detail (create, real token controller)', () => {
         if (lists) expect(backend).toContain('happier.embed.listSessions(');
         else expect(backend).not.toContain('listSessions(');
         if (mode !== 'plain') expect(backend).toContain('Keep the ids of the Sessions it starts.');
+    }, 180_000);
+
+    it('reveals a replacement key from the saved Embed in one press', async () => {
+        const tokenId = '11111111-1111-4111-8111-111111111111';
+        const { DEFAULT_EMBED_DRAFT, buildEmbedGrant } = await import('./embedDraft');
+        const row = await embedRow(tokenId, 'Leads dashboard');
+        const expiresAt = new Date(Date.now() + 8 * DAY_MS).toISOString();
+        const embedConfig = { ...DEFAULT_EMBED_DRAFT.config, organization: { folderId: 'leads', tagIds: ['internal'] } };
+        const grant = buildEmbedGrant({ ...DEFAULT_EMBED_DRAFT, config: embedConfig, access: {
+            ...DEFAULT_EMBED_DRAFT.access, sites: ['https://dashboard.example.test'], targets: { sessions: ['leads-chat'], machines: [] },
+        } });
+        const harness = await createApiTokenSettingsControllerHarness({ mode: 'plain', rows: [{
+            ...row, keyMissing: true, expiresAt, embedConfig, grant,
+        }] });
+        const { InjectedAuthProvider, getCurrentAuth } = await import('@/auth/context/AuthContext');
+        const { ApiTokenSettingsScope } = await import('../apiTokens/collection/ApiTokenSettingsScope');
+        const { EmbedEditScreen } = await import('./EmbedDetailScreen');
+        runtime.routeParams = { tokenId };
+        const screen = await renderScreen(
+            <InjectedAuthProvider credentials={getCurrentAuth()!.credentials!}>
+                <ApiTokenSettingsScope controller={harness.controller}><EmbedEditScreen /></ApiTokenSettingsScope>
+            </InjectedAuthProvider>,
+        );
+        await until(() => expect(screen.findByTestId('settings-embed-create-replacement')).toBeTruthy());
+        await screen.pressByTestIdAsync('settings-embed-create-replacement');
+        await until(() => expect(harness.controller.getState().reveal?.apiToken.label).toBe('Leads dashboard'));
+        expect(createRequests(harness.requests).map(({ body }) => body)).toEqual([
+            expect.objectContaining({ expiresAt, embedConfig, grant }),
+        ]);
+        expect(harness.controller.getState().reveal?.apiToken.tokenId).not.toBe(tokenId);
     }, 180_000);
 
     it('saves Change model off from a fresh Plain Account Embed edit', async () => {

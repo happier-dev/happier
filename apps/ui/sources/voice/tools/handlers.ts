@@ -1,13 +1,13 @@
-import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
-import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
-import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
+import { VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/inputs/inputTypes';
-import type { ExecutionRunOptionDetailV1 } from '@happier-dev/protocol/inputs/executionRunOptionDetailsV1';
+import type { PublicActionResultById } from '@happier-dev/protocol/actions/actionSpecs';
 import { MemorySearchResultV1Schema } from '@happier-dev/protocol/memory/memorySearch';
 import { VoiceHeldItemV1Schema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
@@ -17,14 +17,13 @@ import { readSessionMemoryEnabledV1 } from '@happier-dev/protocol/sessions/conte
 import type { VoiceAgentHandle } from '@/voice/agent/types';
 import { executeCurrentUiContextAction, projectCurrentUiContextActionOutcome, readCurrentUiContextActionReader } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { actionInputIssueFailure, actionInputValidationFailure } from '@happier-dev/protocol/actions/executor/actionInputValidation';
-import { projectSessionReferenceFailure } from '@happier-dev/protocol/actions/executor/sessionScope';
+import { projectSessionReferenceFailure, voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import type { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
   PluginUiJsonValueV1Schema,
-  type CurrentUiContextReadResultV1,
   type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -35,6 +34,8 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { readCurrentProjectAccountRows, readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
 import { admitProjectWorkspaceCensusForSubject } from '@/sync/domains/workspaces/projectWorkspaceCensusAdmission';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
+import { pendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { readStoredSessionMessagesForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { readStoredSessionMessages } from "@happier-dev/session-core/messages";
 import {
   listPendingSessionRequests,
@@ -50,7 +51,11 @@ import {
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { randomUUID } from '@/platform/randomUUID';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { readUsableHomeServerIds } from '@/sync/domains/scope/usableHomeServerIds';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { getSessionListQueryHomeAvailability } from '@/sync/domains/session/listing/sessionListQueryRuntime';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { resolveAskUserQuestionDecisionAnswers } from '@/voice/requests/resolveAskUserQuestionDecisionAnswers';
 import { areSessionAddressesEqual, normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -59,13 +64,14 @@ import { isVoiceConversationSystemSessionMetadata } from '@happier-dev/protocol/
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { resolveVoiceActionSessionReferenceFromAdmittedCorpus } from './actionImpl/resolveVoiceActionSessionReference';
-import { describeVoiceCurrentUi, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
+import { normalizeVoiceSessionLookupTitle } from './actionImpl/sessionReference';
+import type { VoiceCurrentUiContext, VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, announceVoiceReplyAwaited, executeSpokenAction, includeBrowserReview, isVoiceApprovalLookup, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { voiceHooks } from '@/voice/context/voiceHooks';
-import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { createVoiceSpokenDecisionLedger, isVoiceActionApprovalPending, isVoiceShareUseApprovalId, readLocalVoiceSpokenDecisionLedger, recordVoiceSpokenDecisionRequestsFromResult, resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { placeMemoryHits } from './actionImpl/placeMemoryHits';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
 import { readVoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
@@ -77,10 +83,12 @@ import type { AttachImage } from './realtimeToolBarrier';
 import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import { isVoiceBrowserReviewId } from '@/voice/visual/voiceBrowserWork';
 import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
-import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
+import { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId } from '@/voice/session/voiceSessionStore';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getVoiceContextFormatterPrefs, selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
-import { formatUserActionRequest } from '@/voice/context/contextFormatters';
+import { ANSWER_USER_ACTION_IN_APP, formatUserActionRequest } from '@/voice/context/contextFormatters';
+import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
+import { t } from '@/text';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
@@ -108,6 +116,10 @@ export type VoiceToolInvocationContext = Readonly<{
   personTurnSeq?: number;
   /** This result can be delivered, but the prepared answer cannot start further effects. */
   stopFurtherEffects?: () => void;
+  /** No model tool result carries this decision, so the waiting request reports its settlement. */
+  reportApprovalSettlement?: true;
+  endInReply?: boolean;
+  onSessionReplyAwaited?: (target: SessionAddress) => void;
   attachImage?: AttachImage;
   /** The caller shows and settles an approval itself, so it does not wait with the call. */
   approvalStaysWithCaller?: true;
@@ -182,8 +194,17 @@ function toPendingVoiceRequest(request: SessionPendingRequest): PendingVoiceRequ
   };
 }
 
-function getPendingRequestsForSession(sessionId: string, session: unknown): PendingVoiceRequest[] {
-  const messages = readStoredSessionMessages(storage.getState() as any, sessionId);
+function readPendingVoiceSession(sessionId: string, address?: SessionAddress | null): Session | null {
+  const state = storage.getState();
+  const local = state.sessions[sessionId];
+  if (!address) return local ?? null;
+  if (local && areServerProfileIdentifiersEquivalent(local.serverId ?? getActiveServerSnapshot().serverId, address.serverId)) return local;
+  return resolveVoiceContextSessionFromState(address, state);
+}
+
+function getPendingRequestsForSession(sessionId: string, session: unknown, address?: SessionAddress | null): PendingVoiceRequest[] {
+  const state = storage.getState();
+  const messages = address ? readStoredSessionMessagesForAddress(state, address) : readStoredSessionMessages(state, sessionId);
   const candidateSession = asSession(session);
   if (!candidateSession) {
     return [];
@@ -288,6 +309,8 @@ export function createVoiceToolHandlers(
     readVoiceAgentHandle?: () => VoiceAgentHandle | undefined;
     /** Undefined uses Local's host-owned tool-result playback. */
     playHostText?: VoiceHostTextPlayback;
+    /** Carry the approval owner's exact scope into the caller's continuation. */
+    onPendingApproval?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
     /** Present a setup refusal through the connected attempt's existing recovery owner. */
     onSetupRequired?: (error: VoiceMachineError) => void;
     /** Conversation-scoped host ledger binding spoken approval/permission decisions to a follow-up person turn. */
@@ -318,8 +341,9 @@ export function createVoiceToolHandlers(
     session: unknown,
     kind: AgentRequestKind,
     explicitRequestId: unknown,
+    address?: SessionAddress | null,
   ): { ok: true; requestId: string } | { ok: false; errorCode: string; payload?: Record<string, unknown> } => {
-    const requests = getPendingRequestsForSession(sessionId, session).filter((request) => request.requestKind === kind);
+    const requests = getPendingRequestsForSession(sessionId, session, address).filter((request) => request.requestKind === kind);
     const explicit = normalizeId(explicitRequestId);
     if (explicit) {
       const exists = requests.some((request) => request.requestId === explicit);
@@ -346,10 +370,12 @@ export function createVoiceToolHandlers(
     session: unknown,
     kind: AgentRequestKind,
     requestId: string,
+    address?: SessionAddress | null,
   ) => {
     const candidateSession = asSession(session);
     if (!candidateSession) return null;
-    const messages = readStoredSessionMessages(storage.getState() as any, sessionId);
+    const state = storage.getState();
+    const messages = address ? readStoredSessionMessagesForAddress(state, address) : readStoredSessionMessages(state, sessionId);
     return listPendingSessionRequests(candidateSession, messages)
       .find((request) => request.kind === kind && request.id === requestId) ?? null;
   };
@@ -358,14 +384,14 @@ export function createVoiceToolHandlers(
     resolvedSessionId: string,
     kind: AgentRequestKind,
     explicitRequestId: unknown,
-    opts?: Readonly<{ explicitSessionIdProvided?: boolean }>,
+    opts?: Readonly<{ explicitSessionIdProvided?: boolean; address?: SessionAddress | null }>,
   ): Promise<
     | { ok: true; sessionId: string; requestId: string }
     | { ok: false; errorCode: string; payload?: Record<string, unknown> }
   > => {
-    const sessions = (storage.getState() as any)?.sessions ?? {};
-    const resolvedSession = sessions?.[resolvedSessionId] ?? null;
-    const selected = selectPendingRequestId(resolvedSessionId, resolvedSession, kind, explicitRequestId);
+    const address = opts?.address;
+    const readSession = () => readPendingVoiceSession(resolvedSessionId, address);
+    const selected = selectPendingRequestId(resolvedSessionId, readSession(), kind, explicitRequestId, address);
     if (selected.ok) {
       return { ok: true, sessionId: resolvedSessionId, requestId: selected.requestId };
     }
@@ -376,18 +402,16 @@ export function createVoiceToolHandlers(
       const refreshSessionMessages = (sync as any).refreshSessionMessages;
       await Promise.all([
         typeof ensureVisible === 'function'
-          ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true })).catch(() => {})
+          ? Promise.resolve(ensureVisible(resolvedSessionId, { forceRefresh: true, ...(address ? { serverId: address.serverId } : {}) })).catch(() => {})
           : undefined,
         typeof refreshSessionMessages === 'function'
           // The person waits for this answer; an unreadable transcript keeps retrying behind it.
-          ? Promise.resolve(refreshSessionMessages(resolvedSessionId, { settleOnFirstAttempt: true })).catch(() => {
+          ? Promise.resolve(refreshSessionMessages(resolvedSessionId, { settleOnFirstAttempt: true, ...(address ? { serverId: address.serverId } : {}) })).catch(() => {
               notFound = { ok: false, errorCode: 'session_unavailable' };
             })
           : undefined,
       ]);
-      const refreshedSessions = (storage.getState() as any)?.sessions ?? {};
-      const refreshedResolvedSession = refreshedSessions?.[resolvedSessionId] ?? null;
-      const refreshedSelected = selectPendingRequestId(resolvedSessionId, refreshedResolvedSession, kind, explicitRequestId);
+      const refreshedSelected = selectPendingRequestId(resolvedSessionId, readSession(), kind, explicitRequestId, address);
       if (refreshedSelected.ok) {
         return { ok: true, sessionId: resolvedSessionId, requestId: refreshedSelected.requestId };
       }
@@ -412,6 +436,23 @@ export function createVoiceToolHandlers(
     };
   };
 
+  const readSendRecipientTitle = (target: SessionAddress) => resolveVoiceSessionLabel(target,
+    getVoiceContextFormatterPrefs({ settings: storage.getState().settings }), { fallbackLabel: '' });
+  const readSendWaitingBehindBlockedMessage = (target: SessionAddress, input: Record<string, unknown> | null) => {
+    const requestedAction = asPlainObject(input?.requestedAction)?.kind;
+    if (input?.recipient !== undefined
+      || (requestedAction !== undefined && requestedAction !== 'enqueue' && requestedAction !== 'steer_if_active')) {
+      return false;
+    }
+    const state = storage.getState();
+    const projectedCount = resolveVoiceContextSessionFromState(target, state)?.pendingBlockedCount;
+    if (projectedCount !== undefined) return projectedCount > 0;
+    // A compact row can omit this fact while the active Home's loaded Session has it.
+    const session = state.sessions[target.sessionId];
+    return areServerProfileIdentifiersEquivalent(session?.serverId ?? getActiveServerSnapshot().serverId, target.serverId)
+      && (session?.pendingBlockedCount ?? 0) > 0;
+  };
+  const playHostText = deps.playHostText;
   const actionExecuteOptions = {
     admittedVoiceBinding: {
       sessionAddress: deps.resolveCurrentSessionAddress ?? deps.currentSessionAddress ?? null,
@@ -419,9 +460,9 @@ export function createVoiceToolHandlers(
         readInvocation: () => deps.readVoiceAgentHandle?.()?.actionInvocation,
       } : {}),
     },
+    onPendingApproval: deps.onPendingApproval,
     ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
       announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
-    onSessionReplyAwaited: signal => announceVoiceReplyAwaited(deps.playHostText, signal),
     trackSessionMessageSend: voiceHooks.trackSessionMessageSend,
     admitSessionMessageTarget: ({ serverId, sessionId }) => {
       return areSessionAddressesEqual(
@@ -442,7 +483,7 @@ export function createVoiceToolHandlers(
     ),
     uiCurrentContextAction: async request => {
       const port = readInvocationUiContext();
-      return executeCurrentUiContextAction(request, { execute: actionExecute, context: request.context }, port ?? null);
+      return executeCurrentUiContextAction(request, { execute: actionExecute, context: request.context }, port ?? null, 'voice');
     },
     // Runtime/privacy only: the executor owns effective profiled Actions settings.
     isActionEnabled: actionId => (deps.readVoiceAgentHandle || hasRequiredVoiceCurrentUiPort(actionId, deps.currentUiContext))
@@ -477,16 +518,36 @@ export function createVoiceToolHandlers(
     canonicalResult = false,
     invocationExecute = actionExecute,
   ): Promise<string> => {
+    if (actionId === VOICE_QUESTION_REVIEW_ACTION_ID_V1) {
+      if (!canonicalResult && !isVoiceActionAvailableInState(storage.getState(), actionId)) return jsonError('action_unavailable');
+      const { reviewVoiceQuestions } = await import('./reviewVoiceQuestions');
+      const result = await reviewVoiceQuestions({
+        parameters, context: ctx, ledger: resolveDecisionLedger(), scope: readToolAccountScope(ctx),
+        execute: invocationExecute, actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined,
+      });
+      return serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
+    }
+    let voiceCallAttemptId: string | null = null;
+    if (actionId === VOICE_END_ACTION_ID_V1 || actionId === VOICE_WATCH_STOP_ACTION_ID_V1) {
+      if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
+      if (actionId === VOICE_END_ACTION_ID_V1 && ctx?.turnOrigin !== 'person') return jsonError('voice_tool_requires_user_input');
+      voiceCallAttemptId = getVoiceSessionAttemptId();
+      if (!voiceCallAttemptId) return jsonError('stale_voice_attempt');
+    }
     let input = asPlainObject(parameters ?? {});
     if (isBrowserVoiceActionIdV1(actionId)) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
       const held = await readTurnVisualTools(ctx);
       const execute = held?.feature.bindMountedBrowserTools(held.browser, invocationExecute, { onPageChanged: ctx?.stopFurtherEffects });
       const requestId = resolveVoiceActionRequestId(ctx);
-      const result = execute ? await execute(actionId, parameters,
+      let result = execute ? await execute(actionId, parameters,
         requestId ?? (classifyVoiceEffect(getActionSpec(actionId).sideEffectClass) === 'read_only'
           ? randomUUID() : ''), ctx?.signal, ctx?.stopSignal)
         : { ok: false as const, errorCode: 'target_unavailable', error: 'target_unavailable' };
+      if (!result.ok && result.errorCode === 'share_use_required' && held?.browser && ctx?.turnOrigin === 'person' && requestId) {
+        result = await held.feature.offerShareUse(held.browser, { actionId, input: parameters, ledger: resolveDecisionLedger(),
+          signal: ctx.signal, stopSignal: ctx.stopSignal }) ?? result;
+      }
       if (result.ok && result.voiceApprovalGuidance === 'spoken_decision' && !isVoiceBrowserReviewId(asPlainObject(result.result)?.artifactId)) {
         recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, result);
       }
@@ -562,6 +623,16 @@ export function createVoiceToolHandlers(
         return format({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
       }
       const result = await runComputer(actionId, recording ? { recordingId: recording.recordingId } : input ?? {});
+      if (!result.ok && result.errorCode === 'share_use_required' && held.computer && ctx?.turnOrigin === 'person' && resolveVoiceActionRequestId(ctx)) {
+        const asked = await held.feature.offerShareUse(held.computer, { actionId, input, ledger: resolveDecisionLedger(),
+          signal: ctx.signal, stopSignal: ctx.stopSignal });
+        if (asked) {
+          if (asked.ok && asked.voiceApprovalGuidance === 'spoken_decision') {
+            recordVoiceSpokenDecisionRequestsFromResult(resolveDecisionLedger(), actionId, asked);
+          }
+          return format(asked);
+        }
+      }
       if (stopsRecording && share && result.ok) feature.followComputerRecording(share, result.result);
       const settlement = result.ok && actionId === COMPUTER_INPUT_ACTION_ID ? ComputerActionResultV1Schema.safeParse(result.result) : null;
       const refusedInput = actionId !== COMPUTER_INPUT_ACTION_ID ? null
@@ -592,18 +663,42 @@ export function createVoiceToolHandlers(
         if (image && source && !ctx.signal?.aborted && source.isCurrent?.() !== false) {
           ctx.attachImage(image, source.signal, source.isCurrent);
           return format(sentInput ? { ...result, result: { ...value, observation: receipt,
-            check: 'The input was sent; what it did is only in the attached picture. Look there before you answer, and say what the picture shows now. If it does not show the expected change, say so.',
+            check: 'Report whether the input was dispatched or a property was verified. If a picture is available, describe what it shows. Say what you could not confirm. A click alone does not confirm that the application saved.',
           } } : result);
         }
       } catch (error) {
         fireAndForget(Promise.reject(error), { tag: 'VoiceConversation.computerObservation', logError: false });
       }
       return format({ ...result, result: { ...value, imageStatus: ctx?.attachImage ? 'unavailable' : 'unsupported',
-        ...(sentInput ? { check: 'The input was sent, but no picture shows what it did. Say that you could not see the result.' } : {}) } });
+        ...(sentInput ? { check: 'Report whether the input was dispatched or a property was verified. Say what you could not confirm. A click alone does not confirm that the application saved.' } : {}) } });
     }
     const currentAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress()
       : deps.currentSessionAddress ?? null;
-    const humanReturn = actionId === 'session.message.send' && input?.reply === 'return';
+    const sends = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1;
+    const sendTurn = sends && ctx?.personTurnSeq !== undefined
+      ? { ledger: resolveDecisionLedger(), seq: ctx.personTurnSeq } : undefined;
+    const refuseRecipient = (refusal: ActionExecuteFailure, sessionTitle?: string) => {
+      if (sendTurn) {
+        sendTurn.ledger.recordSendRecipientAskedTurn({ personTurnSeq: sendTurn.seq, sessionTitle });
+      }
+      return serializeVoiceActionExecuteResult(actionId, refusal, { canonicalResult });
+    };
+    const askedTurn = sendTurn?.ledger.readSendRecipientAskedTurn();
+    if (sendTurn && askedTurn?.personTurnSeq === sendTurn.seq) {
+      return serializeVoiceActionExecuteResult(actionId, {
+        ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
+        details: { nextStep: 'This message was not sent. Follow the earlier refusal’s next step and wait for the person’s answer before sending. Earlier messages in this turn keep their own results.' },
+      }, { canonicalResult });
+    }
+    const hasTitle = input?.sessionTitle !== undefined && input.sessionTitle !== null;
+    if (sends || (actionId === SESSION_OPEN_ACTION_ID_V1 && input?.sessionTitle !== undefined)) {
+      const spec = getActionSpec(actionId);
+      const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
+      if (!parsed.success) {
+        return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
+      }
+    }
+    const humanReturn = sends && input?.reply === 'return';
     const boundAddress = humanReturn ? currentAddress : null;
     if (humanReturn) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
@@ -614,40 +709,84 @@ export function createVoiceToolHandlers(
           code: 'custom', path: ['returnToSessionId'],
         }));
       }
-      if (!boundAddress) return jsonError('session_not_selected', 'session_not_selected');
+      if (!boundAddress) return jsonError('session_not_selected', 'session_not_selected', {
+        details: { explanation: t('voiceSurface.returnWithoutSession') },
+      });
       if (ctx?.serverId && !areServerProfileIdentifiersEquivalent(ctx.serverId, boundAddress.serverId)) {
         return jsonError('server_target_mismatch', 'server_target_mismatch');
       }
     }
-    const opensOrSends = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === SESSION_OPEN_ACTION_ID_V1;
-    if (opensOrSends && input?.sessionTitle !== undefined) {
+    const opensOrSends = sends || actionId === SESSION_OPEN_ACTION_ID_V1;
+    let resolvedAddress: SessionAddress | null = null;
+    const recipientId = input?.sessionId;
+    const hasSelector = recipientId !== undefined && typeof recipientId !== 'string';
+    const invalidRecipient = hasTitle ? hasSelector : input?.serverId !== undefined || recipientId !== undefined;
+    if (sends && invalidRecipient) {
+      return refuseRecipient({
+        ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters',
+        details: { nextStep: voiceSendAskWhichSession },
+      });
+    }
+    if (opensOrSends && hasTitle && input) {
+      const sessionTitle = normalizeId(input.sessionTitle);
+      const normalizedTitle = normalizeVoiceSessionLookupTitle(sessionTitle);
+      const requestedServerId = normalizeId(input.serverId);
+      const sessionId = typeof input.sessionId === 'string' ? input.sessionId : undefined;
+      // A choice can narrow a lookup after Voice asked about this same name.
+      const answersAskedName = normalizedTitle !== null && askedTurn?.sessionTitle === normalizedTitle;
+      const ignoreAddress = sendTurn !== undefined && !answersAskedName && sessionId !== undefined;
+      const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
+        sessionTitle,
+        sessionId: ignoreAddress ? undefined : sessionId,
+        serverId: ignoreAddress ? undefined : requestedServerId || undefined,
+        signal: ctx?.signal,
+      });
+      if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
+      if (resolution.kind !== 'unique') {
+        const refusal = projectSessionReferenceFailure(resolution, { voiceSend: sends });
+        return sends
+          ? refuseRecipient(refusal, resolution.kind === 'ambiguous' || resolution.kind === 'incomplete'
+            ? normalizedTitle ?? undefined : undefined)
+          : serializeVoiceActionExecuteResult(actionId, refusal, { canonicalResult });
+      }
+      if (sends && sessionId && (sessionId !== resolution.address.sessionId
+        || (requestedServerId && !areServerProfileIdentifiersEquivalent(requestedServerId, resolution.address.serverId)))) {
+        return refuseRecipient(projectSessionReferenceFailure({ kind: 'mismatch' }, { voiceSend: true }));
+      }
+      if (boundAddress && !areServerProfileIdentifiersEquivalent(boundAddress.serverId, resolution.address.serverId)) {
+        return refuseRecipient({
+          ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch',
+          details: { nextStep: 'This message was not sent. A later answer cannot come back from another Home. Offer to send without an answer or wait here for the answer.' },
+        }, normalizedTitle ?? undefined);
+      }
+      if (sendTurn && sendTurn.ledger.readSendRecipientAskedTurn() === askedTurn) {
+        sendTurn.ledger.recordSendRecipientAskedTurn(undefined);
+      }
+      const { sessionTitle: _title, ...operands } = input;
+      if (sends) delete operands.serverId;
+      input = { ...operands, sessionId: resolution.address.sessionId };
+      parameters = input;
+      resolvedAddress = resolution.address;
+    } else if (sends && input) {
+      const { sessionTitle: _openSession, ...operands } = input;
+      input = operands;
+      parameters = input;
+    }
+    const listsSessions = actionId === SESSION_LIST_ACTION_ID_V1;
+    const boundHomeId = listsSessions
+      ? ctx?.serverId ?? currentAddress?.serverId ?? deps.currentServerId ?? getActiveServerSnapshot().serverId
+      : undefined;
+    let requestedHomeId: string | undefined;
+    if ((listsSessions || actionId === SESSION_ACTIVITY_GET_ACTION_ID_V1) && input?.serverId !== undefined) {
       const spec = getActionSpec(actionId);
       const parsed = (spec.surfaceBindings?.voice?.inputSchema ?? spec.inputSchema).safeParse(input);
       if (!parsed.success) {
         return serializeVoiceActionExecuteResult(actionId, actionInputValidationFailure(parsed.error), { canonicalResult });
       }
-      const sessionTitle = normalizeId(input.sessionTitle);
-      const requestedServerId = normalizeId(asPlainObject(parsed.data)?.serverId);
-      const scopedServerId = boundAddress?.serverId ?? ctx?.serverId;
-      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && requestedServerId && scopedServerId
-        && !areServerProfileIdentifiersEquivalent(requestedServerId, scopedServerId)) {
-        return jsonError('server_target_mismatch', 'server_target_mismatch');
-      }
-      const resolution = await resolveVoiceActionSessionReferenceFromAdmittedCorpus({
-        sessionTitle,
-        sessionId: typeof input.sessionId === 'string' ? input.sessionId : undefined,
-        serverId: scopedServerId ?? requestedServerId,
-        signal: ctx?.signal,
-      });
-      if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
-      if (resolution.kind !== 'unique') {
-        return serializeVoiceActionExecuteResult(actionId, projectSessionReferenceFailure(resolution), { canonicalResult });
-      }
-      const { sessionTitle: _title, ...operands } = input;
-      if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) delete operands.serverId;
-      input = { ...operands, sessionId: resolution.address.sessionId };
+      const { serverId: requestedHome, ...operands } = input;
+      requestedHomeId = normalizeId(requestedHome) || undefined;
+      input = operands;
       parameters = input;
-      ctx = { ...ctx, serverId: resolution.address.serverId };
     }
     const hasNaturalSessionReference = Boolean(
       normalizeId(input?.sessionId) || normalizeId(input?.sessionTitle),
@@ -667,11 +806,14 @@ export function createVoiceToolHandlers(
     const waitingRequests = actionRequestId && (!ctx?.approvalStaysWithCaller || decidesApproval)
       ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
     const approvalScope = decidesApproval ? waitingRequests?.read().find(card => card.artifactId === input?.artifactId)?.scope : undefined;
-    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? defaultTarget?.serverId
+    const explicitOpenHome = actionId === SESSION_OPEN_ACTION_ID_V1
+      ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null;
+    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? resolvedAddress?.serverId ?? explicitOpenHome ?? requestedHomeId
+      ?? boundHomeId ?? defaultTarget?.serverId
       ?? ctx?.serverId ?? (normalizeId(input?.sessionTitle) ? null : capturedTargetServerId) ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
-    ) ?? (actionId === 'session.list' ? getActiveServerSnapshot().serverId : null)
-      ?? (opensOrSends ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null)
+    )
+      ?? (sends ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null)
       ?? ((opensOrSends || isGit) && typeof input?.sessionId === 'string'
         ? resolvePreferredServerIdForSessionId(input.sessionId.trim()) ?? null : null);
     let actionInput = boundAddress ? { ...input, returnToSessionId: boundAddress.sessionId }
@@ -730,44 +872,69 @@ export function createVoiceToolHandlers(
       actionInput = request;
     }
     const defaultSessionId = gitSessionId ?? currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
+    const actionSessionAddress = opensOrSends
+      ? resolvedAddress ?? normalizeSessionAddress(serverId, normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId)
+      : null;
     // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
     const isRunAction = (ACTION_ID_FAMILIES_V1.execution_run_control as readonly ActionId[]).includes(actionId) && !normalizeId(input?.sessionId);
     const allRuns = actionId === 'execution.run.list' && isRunAction;
     const allRunsInput = { actionId: 'execution.run.list', fieldPath: 'sessionId', optionsSourceId: EXECUTION_RUN_ID_INPUT_OPTIONS_SOURCE_ID };
-    const readAllRuns = (result: ActionExecuteResult) => result.ok
-      ? (result.result as { executionRunDetails?: readonly ExecutionRunOptionDetailV1[] }).executionRunDetails : undefined;
+    const readRunChoices = (result: ActionExecuteResult) => result.ok
+      ? result.result as PublicActionResultById['action.options.resolve'] : undefined;
     // That list also knows where a Run named by its id alone is, which no words of the person say.
     const namedRunId = isRunAction ? normalizeId(input?.runId) : null;
-    const namedRun = namedRunId ? readAllRuns(await actionExecute('action.options.resolve', allRunsInput, { surface: 'voice', defaultSessionId: null,
-      ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.find(run => run.runId === namedRunId) : undefined;
+    const namedRun = namedRunId ? readRunChoices(await actionExecute('action.options.resolve', allRunsInput, { surface: 'voice', defaultSessionId: null,
+      ...(serverId ? { serverId } : {}), ...(ctx?.signal ? { signal: ctx.signal } : {}) }))?.executionRunDetails?.find(run => run.runId === namedRunId) : undefined;
     if (namedRun) actionInput = { ...asPlainObject(actionInput), sessionId: namedRun.sessionId ?? null };
     const handle = deps.readVoiceAgentHandle?.();
+    const presentHomes = boundHomeId !== undefined && (!handle?.actionInvocation || handle.actionInvocation.caller.kind === 'host');
+    // Start the App’s credential projection while the Home reads its page.
+    if (presentHomes) readUsableHomeServerIds();
+
     const runScope = handle?.accountLifetime.scope;
     const runOnAnotherHome = serverId && runScope && !areServerProfileIdentifiersEquivalent(serverId, runScope.serverId)
-      && opensOrSends && handle?.actionInvocation?.caller.kind === 'host';
+      && (opensOrSends || requestedHomeId !== undefined) && handle?.actionInvocation?.caller.kind === 'host';
     const expectedAccountId = approvalScope?.accountId ?? (runOnAnotherHome ? undefined : runScope?.accountId);
-    const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
+    const announceReplyAwaited = playHostText && sends && input?.reply === 'wait'
+      ? (target: SessionAddress, signal?: AbortSignal) => announceVoiceReplyAwaited(playHostText,
+        readSendWaitingBehindBlockedMessage(target, input)
+          ? { waitingBehindBlockedMessage: true }
+          : { title: readSendRecipientTitle(target) }, signal)
+      : undefined;
+    const onSessionReplyAwaited = ctx?.onSessionReplyAwaited || announceReplyAwaited
+      ? (target: SessionAddress, signal?: AbortSignal) => {
+        ctx?.onSessionReplyAwaited?.(target);
+        announceReplyAwaited?.(target, signal);
+      }
+      : undefined;
+    const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
+      ...actionExecuteOptions, onSessionReplyAwaited,
+    }) : invocationExecute;
+    const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
         surface: 'voice',
-        voiceActionTransport: 'mounted_client',
+        // A send's Voice operands have already been validated and bound to the native Action input.
+        ...(sends ? {} : { voiceActionTransport: 'mounted_client' as const }),
         ...(actionId === 'session.spawn_new' ? { onSessionCreationPrepared: (selection: Parameters<typeof readVoiceSpawnAlternative>[0]) => {
           spawnAgentTarget = selection.agentTarget;
           spawnSelection = selection;
         } } : {}),
         ...(expectedAccountId ? { expectedAccountId } : {}),
+        ...(voiceCallAttemptId ? { voiceCallAttemptId } : {}),
         defaultSessionId: allRuns ? null : defaultSessionId,
         ...(namedRun?.machineId ? { executionRunTargetMachineId: namedRun.machineId } : {}),
         ...(serverId ? { serverId } : {}),
         ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
-        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) });
+        ...(heldItem ? { reviewOnCard: true } : {}), ...(waitingRequests || ctx?.approvalStaysWithCaller ? {} : { unasked: true }) }, ctx);
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
       if (!heldItem?.success && waitingRequests && decidesApproval
         && (!ctx?.approvalStaysWithCaller || waitingRequests.readAsked(input?.artifactId))) {
         let title: string | null = null;
-        if (input?.decision === 'reject' || input?.decision === 'cancel') {
+        const isShareUse = isVoiceShareUseApprovalId(input?.artifactId);
+        if (!isShareUse && (input?.decision === 'reject' || input?.decision === 'cancel')) {
           // A no counts at once, so Voice names what it left and a misheard one is noticed. A decided request no longer holds what it was about.
           const [{ readShortApprovalQuestion }, { resolveDefaultActionInvocationServerId }] = await Promise.all([
             import('@/voice/context/spokenApprovalQuestion'), import('@/sync/ops/actions/defaultActionExecutor'),
@@ -777,15 +944,17 @@ export function createVoiceToolHandlers(
           if (decidedOn) title = await readShortApprovalQuestion(String(input.artifactId), decidedOn, readVoicePrivacySettings(storage.getState().settings));
         }
         const answer = invoke();
-        waitingRequests.decided(input?.artifactId, answer);
+        if (!ctx?.reportApprovalSettlement) waitingRequests.decided(input?.artifactId, answer);
         res = await answer;
+        if (isShareUse && res.ok && !isVoiceActionApprovalPending(res.result)) ctx?.stopFurtherEffects?.();
         if (title && res.ok) res = { ...res, result: { ...asPlainObject(res.result), title } };
       } else if (!heldItem?.success && waitingRequests && actionRequestId && !ctx?.approvalStaysWithCaller) {
         const gitTargetSessionId = isGit ? normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId : null;
         const gitTarget = gitTargetSessionId
           ? normalizeSessionAddress(serverId ?? actionExecuteOptions.resolveServerIdForSessionId(gitTargetSessionId), gitTargetSessionId)
           : null;
-        res = await waitingRequests.follow({ actionId, input: actionInput, target: gitTarget, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+        res = await waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress ?? gitTarget,
+          signal: ctx?.signal, stopSignal: ctx?.stopSignal,
           cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
@@ -805,12 +974,18 @@ export function createVoiceToolHandlers(
         const share = visual.computer;
         const message = asPlainObject(actionInput) ?? {};
         const sessionId = normalizeId(message.sessionId);
-        res = await visual.feature.waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          subject: share.signal, cardKey: JSON.stringify([actionId, sessionId, heldItem.data]),
-          run: async ({ signal, ask, isWanted, onSending }) => {
+        res = await visual.feature.waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress,
+          signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+          subject: share.signal, cardKey: JSON.stringify([actionId, actionSessionAddress, heldItem.data]),
+          onSessionReplyAwaited: ctx?.onSessionReplyAwaited,
+          run: async ({ signal, ask, isWanted, onSending, onSessionReplyAwaited }) => {
             const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
             const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted, onSending });
-            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions, ...held.options,
+            return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions,
+              onSessionReplyAwaited: (target, signal) => {
+                onSessionReplyAwaited(target);
+                announceReplyAwaited?.(target, signal);
+              }, ...held.options,
               onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
           } });
       }
@@ -821,14 +996,32 @@ export function createVoiceToolHandlers(
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
       throw error;
     }
-    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && res.ok && ctx?.stopFurtherEffects) {
-      const delivery = SessionMessageSendActionResultV1Schema.safeParse(res.result);
+    let executedPayload: Record<string, unknown> | undefined;
+    if (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && res.ok) {
+      const delivery = SessionMessageSendActionResultV1Schema.safeParse(res.result).data;
       const arrived = ({ status }: SessionMessageSendResultV1) => status === 'accepted' || status === 'alreadyAccepted'
         || status === 'held' || status === 'replied';
-      if (delivery.success && !('kind' in delivery.data
-        ? delivery.data.results.every(({ result }) => result.ok && arrived(result.result))
-        : arrived(delivery.data))) {
-        ctx.stopFurtherEffects();
+      if (delivery && 'kind' in delivery) {
+        if (!delivery.results.every(({ result }) => result.ok && arrived(result.result))) ctx?.stopFurtherEffects?.();
+      } else if (delivery) {
+        if (input?.sessionId === undefined && arrived(delivery) && sendTurn
+          && sendTurn.ledger.readSendRecipientAskedTurn() === askedTurn) {
+          sendTurn.ledger.recordSendRecipientAskedTurn(undefined);
+        }
+        if (!arrived(delivery)) ctx?.stopFurtherEffects?.();
+        else if (delivery.status !== 'held') {
+          const receipt = delivery.status === 'replied' ? delivery.inputMessageRef?.session : undefined;
+          const target = receipt ?? actionSessionAddress;
+          if (target) {
+            const title = readSendRecipientTitle(target);
+            const waitingBehindBlockedMessage = delivery.status === 'accepted' && input?.reply !== 'wait'
+              && readSendWaitingBehindBlockedMessage(target, input);
+            if (title || waitingBehindBlockedMessage) {
+              executedPayload = { ...delivery, ...(title ? { title } : {}),
+                ...(waitingBehindBlockedMessage ? { waitingBehindBlockedMessage } : {}) };
+            }
+          }
+        }
       }
     }
     res = await includeBrowserReview(actionId, actionInput, res);
@@ -847,10 +1040,11 @@ export function createVoiceToolHandlers(
     )) {
       return jsonError('tool_cancelled', 'tool_cancelled');
     }
-    const listed = allRuns ? readAllRuns(res)?.filter(run => input?.status === undefined || run.status === input.status) : undefined;
+    const choices = allRuns ? readRunChoices(res) : undefined;
+    const listed = choices?.executionRunDetails?.filter(run => input?.status === undefined || run.status === input.status);
     if (listed && res.ok) {
-      res = { ...res, result: { total: listed.length, runs: listed.slice(0, typeof input?.limit === 'number' ? input.limit : undefined)
-        .map(({ machineId: _machineId, ...run }) => run) } };
+      res = { ...res, result: { ...(choices?.executionRunListIncomplete ? { incomplete: true } : { total: listed.length }),
+        runs: listed.slice(0, typeof input?.limit === 'number' ? input.limit : undefined).map(({ machineId: _machineId, ...run }) => run) } };
     }
     const found = memoryQuery && res.ok ? MemorySearchResultV1Schema.safeParse(res.result) : null;
     const foundScope = found?.success ? readToolAccountScope(ctx) : null;
@@ -883,28 +1077,27 @@ export function createVoiceToolHandlers(
         }).then(requireActionSuccess), { tag: 'VoiceTools.openCreatedSession' });
       }
     }
-    const awareness = !canonicalResult && res.ok && actionId === 'session.list' ? parseSessionAwarenessListResultV1(res.result) : null;
-    // Where Voice looks for "this", it also hears which Session is open. It is only named, never acted on.
-    const screen = (res.ok ? actionId === 'session.list' : res.errorCode === 'session_not_selected')
-      && isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID) ? readInvocationUiContext(ctx) : undefined;
-    const openSession = screen && describeVoiceCurrentUi(screen, screen.readCurrentUiContext())?.session;
-    if (openSession) res = res.ok ? { ...res, result: { ...asPlainObject(res.result), openSession } }
-      : { ...res, details: { ...asPlainObject(res.details), openSession } };
+    if (presentHomes && (res.ok || res.errorCode === 'home_unavailable')) {
+      const homes = (readUsableHomeServerIds() ?? [boundHomeId]).map(id => ({
+        serverId: id,
+        serverName: resolveHomeListDisplayLabel(getServerProfileById(id), id, boundHomeId),
+        availability: getSessionListQueryHomeAvailability(id),
+      }));
+      const pageHome = { serverId, boundHomeId, homes };
+      res = res.ok ? { ...res, result: { ...asPlainObject(res.result), ...pageHome } }
+        : { ...res, details: { ...asPlainObject(res.details), ...pageHome } };
+    }
+    // The hint describes the caller's screen, even when the list targets another Home.
+    if (actionId !== CURRENT_UI_CONTEXT_READ_ACTION_ID && (res.ok ? listsSessions : res.errorCode === 'session_not_selected')) {
+      const screen = await readAdmittedCurrentUiContext(false, { ...ctx, approvalStaysWithCaller: true });
+      const openSession = screen.ok ? screen.result?.session : undefined;
+      if (openSession) res = res.ok ? { ...res, result: { ...asPlainObject(res.result), openSession } }
+        : { ...res, details: { ...asPlainObject(res.details), openSession } };
+    }
     const spawnFailure = actionId === 'session.spawn_new' ? readSessionSpawnNewFailure(res) : null;
     const alternativeAgent = spawnFailure?.code === 'spawn_failed' && spawnSelection
       ? await readVoiceSpawnAlternative(spawnSelection, actionExecute, ctx?.signal) : undefined;
-    const resultOptions = { canonicalResult, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
-    if (canonicalResult) return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
-    if (awareness) {
-      return jsonOk({
-        ...awareness,
-        ...(openSession ? { openSession } : {}),
-        sessions: awareness.sessions.map((session) => ({
-          ...session,
-          address: normalizeSessionAddress(serverId, session.sessionId),
-        })),
-      });
-    }
+    const resultOptions = { canonicalResult, executedPayload, agentTarget: spawnAgentTarget, alternativeAgent, spawnFailure, spawnObservedSession };
     return serializeVoiceActionExecuteResult(actionId, res, resultOptions);
   };
 
@@ -937,24 +1130,34 @@ export function createVoiceToolHandlers(
     const ledger = resolveDecisionLedger();
     const notAnswered = 'Nothing was answered. Do not say that you answered the question.';
     const gone = `${notAnswered} That question is no longer waiting for an answer. Tell the person in your own words that the question is gone.`;
+    const boundAddress = deps.resolveCurrentSessionAddress ? await deps.resolveCurrentSessionAddress() : deps.currentSessionAddress;
+    const targetServerId = (boundAddress?.sessionId === resolved.sessionId ? boundAddress.serverId : undefined)
+      ?? context?.serverId ?? deps.currentServerId ?? resolvePreferredServerIdForSessionId(resolved.sessionId);
+    const address = normalizeSessionAddress(targetServerId, resolved.sessionId);
+    const accountId = readToolAccountScope({ ...context, serverId: targetServerId })?.accountId;
+    const readSession = () => readPendingVoiceSession(resolved.sessionId, address);
+    const questionKey = (sessionId: string, request: SessionPendingRequest) =>
+      resolveVoiceSpokenDecisionRequestKey(actionId, {
+        sessionId, requestId: request.id, ...pendingRequestOccurrenceFacts(request),
+      }, targetServerId);
     const readQuestion = (sessionId: string, request: SessionPendingRequest | null) => {
       if (!request || context?.turnOrigin !== 'person') return null;
-      const key = resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, { sessionId, requestId: request.id });
+      const key = questionKey(sessionId, request);
       if (key) ledger.recordRequestObserved(key);
-      const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionId });
+      const prefs = getVoiceContextFormatterPrefs({ settings: storage.getState().settings, sessionId, sessionAddress: address });
       if (!prefs.voiceSharePermissionRequests) return null;
       return { nextStep: formatUserActionRequest(sessionId, request.id, request.tool, request.arguments, prefs) };
     };
     const selected = await resolvePendingRequestSession(resolved.sessionId, 'user_action', data.requestId, {
-      explicitSessionIdProvided,
+      explicitSessionIdProvided, address,
     });
     if (!selected.ok) {
       const sessionId = resolved.sessionId;
       if (selected.errorCode === 'permission_request_not_found' && context?.turnOrigin === 'person' && data.disposition !== 'pass_up') {
-        const session = storage.getState().sessions[sessionId];
-        const replacement = selectPendingRequestId(sessionId, session, 'user_action', undefined);
+        const session = readSession();
+        const replacement = selectPendingRequestId(sessionId, session, 'user_action', undefined, address);
         if (replacement.ok) {
-          const question = readQuestion(sessionId, resolvePendingRequestRecord(sessionId, session, 'user_action', replacement.requestId));
+          const question = readQuestion(sessionId, resolvePendingRequestRecord(sessionId, session, 'user_action', replacement.requestId, address));
           if (question) return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, details: { nextStep: `${gone} ${question.nextStep}` } });
         }
       }
@@ -967,8 +1170,24 @@ export function createVoiceToolHandlers(
       return jsonError('present_user_required', 'present_user_required', { sessionId, requestId,
         details: { nextStep: `${notAnswered} Wait for the person to give their answer.` } });
     }
-    const session = storage.getState().sessions[sessionId] ?? null;
-    const requestRecord = resolvePendingRequestRecord(sessionId, session, 'user_action', requestId);
+    const requestRecord = resolvePendingRequestRecord(sessionId, readSession(), 'user_action', requestId, address);
+    const disposition = data.disposition === 'pass_up' ? data.disposition : undefined;
+    const questions = requestRecord ? buildAgentRequestSemanticSummary({
+      kind: 'user_action', toolName: requestRecord.tool, toolInput: requestRecord.arguments,
+    }).questions : [];
+    if (!disposition && hasSecretAgentRequestQuestion(questions)) {
+      return jsonError('action_interactive_review_required', 'action_interactive_review_required', { sessionId, requestId,
+        details: { nextStep: ANSWER_USER_ACTION_IN_APP } });
+    }
+    const requestKey = requestRecord ? questionKey(sessionId, requestRecord) : null;
+    if (requestKey && ledger.hasObservedRequest(requestKey)) {
+      const { isVoiceQuestionInReview } = await import('./reviewVoiceQuestions');
+      if (isVoiceQuestionInReview(ledger, requestKey)) {
+        return jsonError('spoken_decision_required', 'spoken_decision_required', {
+          details: { nextStep: 'Continue the Inbox review with reviewMyQuestions.' },
+        });
+      }
+    }
     const answers = Array.isArray(data.answers)
       ? data.answers
           .map((entry) => asPlainObject(entry))
@@ -988,13 +1207,9 @@ export function createVoiceToolHandlers(
           .filter((entry) => entry.values.length > 0 || entry.freeText !== undefined || entry.note !== undefined)
       : [];
     const decision = typeof data.decision === 'string' ? data.decision : null;
-    const disposition = data.disposition === 'pass_up' ? data.disposition : undefined;
     const reason = typeof data.reason === 'string' ? data.reason.trim() : '';
     const hasUpdatedPermissions = Object.prototype.hasOwnProperty.call(data, 'updatedPermissions');
     if (answers.length === 1 && !answers[0]!.question) {
-      const questions = requestRecord ? buildAgentRequestSemanticSummary({
-        kind: 'user_action', toolName: requestRecord.tool, toolInput: requestRecord.arguments,
-      }).questions : [];
       const soleQuestion = questions.length === 1 ? questions[0]?.question : undefined;
       if (!soleQuestion) return jsonError('invalid_parameters', 'invalid_parameters', { sessionId, requestId,
         details: { nextStep: `${notAnswered} Specify which question the person answered.` } });
@@ -1017,21 +1232,20 @@ export function createVoiceToolHandlers(
     }
 
     // Read the choices when a yes is ambiguous or the question has been replaced.
-    if ((derivedAnswers === null && directDecision === 'allow') || (context?.turnOrigin === 'person' && !disposition && answers.length > 0
-      && ledger.heardOnlyAnother(`user_action:${sessionId}:${requestId}`, `user_action:${sessionId}:`))) {
+    if ((derivedAnswers === null && directDecision === 'allow') || (context?.turnOrigin === 'person' && !disposition && requestKey
+      && ledger.heardOnlyAnother(requestKey, 'user_action:'))) {
       const question = readQuestion(sessionId, requestRecord);
       return jsonError('spoken_decision_required', 'spoken_decision_required', { sessionId, requestId,
         details: { nextStep: question ? `${notAnswered} ${question.nextStep}` : notAnswered } });
     }
 
-    const targetServerId = resolvePreferredServerIdForSessionId(sessionId);
     const res = await executeSpokenAction(
       actionExecute,
       'session.user_action.answer',
       {
         sessionId,
         requestId,
-        ...(disposition ? { disposition } : {}),
+        ...(disposition ? { disposition } : pendingRequestOccurrenceFacts(requestRecord)),
         ...(answersPayload ? { answers: answersPayload } : {}),
         ...(decisionPayload ? { decision: decisionPayload } : {}),
         ...(reason ? { reason } : {}),
@@ -1039,8 +1253,7 @@ export function createVoiceToolHandlers(
       },
       {
         surface: 'voice',
-        ...(deps.readVoiceAgentHandle?.()?.accountLifetime.scope.accountId
-          ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
+        ...(accountId ? { expectedAccountId: accountId } : {}),
         serverId: targetServerId,
         defaultSessionId: sessionId,
         ...(resolveVoiceActionRequestId(context)
@@ -1079,27 +1292,35 @@ export function createVoiceToolHandlers(
     return readCurrentUiContextActionReader(actionContext, { execute: actionExecute, context: actionContext }) ?? undefined;
   };
 
+  const readAdmittedCurrentUiContext = async (
+    includeRevealTargets: boolean,
+    context?: VoiceToolInvocationContext,
+  ): Promise<{ ok: true; result: VoiceCurrentUiContext | null } | { ok: false; response: string }> => {
+    const unavailable = () => ({ ok: false as const, response: jsonError('current_ui_context_unavailable') });
+    const cancelled = () => ({ ok: false as const, response: jsonError('tool_cancelled') });
+    if (context?.signal?.aborted) return cancelled();
+    const currentUiContext = readInvocationUiContext(context);
+    if (!currentUiContext || !isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)) {
+      return unavailable();
+    }
+    // The local App owns both this tool and the current renderer that can reveal the target.
+    const response = await execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, { includeRevealTargets }, context, true);
+    const admitted = JSON.parse(response) as ActionExecuteResult;
+    if (!admitted.ok) return { ok: false, response };
+    if (!admitted.result) return unavailable();
+    if (context?.signal?.aborted) return cancelled();
+    // The provider owns the descriptor. Its private semantic command payload stays there.
+    return { ok: true, result: admitted.result as VoiceCurrentUiContext };
+  };
+
   const readCurrentUiContext = async (
     parameters: unknown,
     context?: VoiceToolInvocationContext,
   ): Promise<string> => {
     const parsed = CurrentUiContextReadInputSchema.safeParse(parameters ?? {});
     if (!parsed.success) return jsonError('invalid_parameters', 'invalid_parameters');
-    if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    const currentUiContext = readInvocationUiContext(context);
-    if (!currentUiContext || !isVoiceActionAvailableInState(storage.getState(), CURRENT_UI_CONTEXT_READ_ACTION_ID)) {
-      return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
-    }
-    // The local App owns both this tool and the current renderer that can reveal the target.
-    const input = { includeRevealTargets: parsed.data.includeRevealTargets ?? true };
-    const admitted = JSON.parse(await execute(CURRENT_UI_CONTEXT_READ_ACTION_ID, input, context, true)) as ActionExecuteResult;
-    if (admitted.ok !== true) return JSON.stringify(admitted);
-    const snapshot = admitted.result;
-    if (!snapshot) return jsonError('current_ui_context_unavailable', 'current_ui_context_unavailable');
-    if (context?.signal?.aborted) return jsonError('tool_cancelled', 'tool_cancelled');
-    // The provider owns this descriptor-only DTO. In particular, do not
-    // resolve or serialize its private semantic command payload here.
-    return JSON.stringify(describeVoiceCurrentUi(currentUiContext, snapshot as CurrentUiContextReadResultV1));
+    const admitted = await readAdmittedCurrentUiContext(parsed.data.includeRevealTargets ?? true, context);
+    return admitted.ok ? JSON.stringify(admitted.result) : admitted.response;
   };
 
   const invokeCurrentUiCommand = async (

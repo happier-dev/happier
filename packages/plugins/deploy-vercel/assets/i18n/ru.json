@@ -40,7 +40,7 @@
   "plugins.deployVercel.text.linkThisVercelProjectQuestion": "Связать этот проект Vercel?",
   "plugins.deployVercel.text.readTheSelectedVercelRuntimeLogs": "Читать журналы работы выбранного Vercel",
   "plugins.deployVercel.text.uploadTheReviewedVercelSource": "Загрузить проверенные исходники Vercel",
-  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "Загрузить этот проверенный коммит в Vercel?",
+  "plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion": "Загрузить проверенный исходный код в Vercel?",
   "plugins.deployVercel.text.readVercelVariableMetadata": "Читать метаданные переменных Vercel",
   "plugins.deployVercel.text.synchronizeTheReviewedVercelVariables": "Синхронизировать проверенные переменные Vercel",
   "plugins.deployVercel.text.saveTheseVariablesToVercelQuestion": "Сохранить эти переменные в Vercel?",

@@ -377,12 +377,17 @@ describe("PDH2-BILLING-INDEX: Billing reconciliation PostgreSQL (PGlite) EXPLAIN
         }
 
         // 2. Account billing reconciliation sweep (including discovered Polar products)
-        const discoverPaidAccounts = async (): Promise<Map<string, DiscoveredPolarAccountProduct[]>> =>
-            new Map([
+        const discoverPaidAccounts = async () => ({
+            planProducts: [
+                { productId: "prod_plus_m", planId: "plus", interval: "month" as const },
+                { productId: "prod_pro_m", planId: "pro", interval: "month" as const },
+            ],
+            accounts: new Map<string, DiscoveredPolarAccountProduct[]>([
                 [paidCurrent.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
                 [paidSwitched.id, [{ productId: "prod_pro_m", planId: "pro", interval: "month", subscriptionId: "sub-pro", renews: true, voiceBillingBlocked: false }]],
                 [newCheckout.id, [{ productId: "prod_plus_m", planId: "plus", interval: "month", subscriptionId: "sub-plus", renews: true, voiceBillingBlocked: false }]],
-            ]);
+            ]),
+        });
 
         captured.length = 0;
         captureActive = true;

@@ -24,7 +24,7 @@ function redactDelegateProse<D extends Readonly<{ id: string }>>(output: Readonl
   };
 }
 
-function buildDelegateGuidanceBlock(): string {
+function buildDelegateGuidanceBlock(hasSession: boolean): string {
   return [
     'Return a delegation result with clear deliverables.',
     '',
@@ -39,6 +39,7 @@ function buildDelegateGuidanceBlock(): string {
     '  "deliverables": [{ "id": "string", "title": "string", "details": "string (optional)" }]',
     '}',
     'When available, add evidence references in an optional `evidence` array: check_outcome (name, outcome passed/failed/skipped), pull_request (url), screenshot (artifactId), or preview_url (url). Add optional `deviations` and `nextStep` strings. Do not include evidence bodies.',
+    ...(hasSession ? ['List returned files as workspace_file evidence with a relative path, an optional title and checks (name, outcome) for what you really tested on it.'] : []),
   ].join('\n');
 }
 
@@ -51,6 +52,7 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
   startedAtMs: number;
   finishedAtMs: number;
   rawText: string;
+  sessionId: string | null;
   structuredOutputRecovery?: ExecutionRunStructuredOutputRecovery;
 }>): ExecutionRunProfileBoundedCompleteResult {
   const clampString = (value: string, maxLength: number): string => {
@@ -97,17 +99,30 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
       : null;
   const report = parsedModel.success ? parsedModel.data : null;
   const prose = model ? redactDelegateProse(model) : null;
+  const evidence = redactTranscriptSecrets(report?.evidence);
+  const unkeptFiles: { id: string; title: string; details: string }[] = [];
+  const deliverables = Array.isArray(evidence) ? evidence.flatMap((item: unknown, index) => {
+    if (!item || typeof item !== 'object' || !('kind' in item) || item.kind !== 'workspace_file') return [item];
+    // The host binds a path to this Run's Session. A detached Run has none, so its file stays a line of the answer.
+    const { sessionId: _suppliedSession, notKept: _suppliedFailure, ...file } = item as Record<string, unknown>;
+    if (params.sessionId) return [{ ...file, sessionId: params.sessionId }];
+    if (typeof file.path === 'string' && file.path) {
+      unkeptFiles.push({ id: `file-${index + 1}`, title: file.path.slice(0, 400), details: 'Not kept; it is still on that computer' });
+    }
+    return [];
+  }) : evidence;
   // Validate annotations first so the nested summary can use the remaining report budget.
   const workerReport = prose && report && (report.evidence !== undefined || report.deviations !== undefined || report.nextStep !== undefined)
     ? SessionUpdatePostInputV1Schema.safeParse({
         summary: '',
-        deliverables: redactTranscriptSecrets(report.evidence),
+        deliverables,
         deviations: redactTranscriptSecrets(report.deviations),
         nextStep: redactTranscriptSecrets(report.nextStep),
       }) : null;
   const parsed = prose && DelegateOutputV1Schema.safeParse({
     runRef,
     ...prose,
+    ...(unkeptFiles.length ? { deliverables: [...prose.deliverables, ...unkeptFiles].slice(0, 200) } : {}),
     ...(workerReport?.success ? { workerReport: {
       ...workerReport.data,
       summary: prose.summary.slice(0, workerDeliverableResultMaxLengthV1(workerReport.data.deliverables, workerReport.data)),
@@ -164,16 +179,17 @@ function normalizeDelegateBoundedCompletion(params: Readonly<{
   };
 }
 
-const buildDelegatePrompt = (instructions: string) => `${instructions}\n\n${buildDelegateGuidanceBlock()}`;
+const buildDelegatePrompt = (instructions: string, sessionId: string | null) =>
+  `${instructions}\n\n${buildDelegateGuidanceBlock(sessionId !== null)}`;
 
 export const DelegateProfile: ExecutionRunIntentProfile = {
   intent: 'delegate',
   transcriptMaterialization: 'full',
   permitsBoundedFollowUp: ({ resultContract }) => resultContract === undefined,
-  buildPrompt: (params) => buildDelegatePrompt(params.instructions),
-  buildFollowUpPrompt: buildDelegatePrompt,
+  buildPrompt: ({ instructions, sessionId }) => buildDelegatePrompt(instructions, sessionId),
+  buildFollowUpPrompt: (message, { sessionId }) => buildDelegatePrompt(message, sessionId),
   computeSidechainStreamText: ({ fullText }) => stripTrailingJsonObjectFromText(fullText),
-  buildInvalidOutputRepairPrompt: ({ rawText }) => buildMissingResultPrompt(buildDelegateGuidanceBlock(), rawText),
+  buildInvalidOutputRepairPrompt: ({ start, rawText }) => buildMissingResultPrompt(buildDelegateGuidanceBlock(start.sessionId !== null), rawText),
   onBoundedComplete: ({ start, rawText, finishedAtMs, structuredOutputRecovery }) =>
     normalizeDelegateBoundedCompletion({
       runId: start.runId,
@@ -184,6 +200,7 @@ export const DelegateProfile: ExecutionRunIntentProfile = {
       startedAtMs: start.startedAtMs,
       finishedAtMs,
       rawText,
+      sessionId: start.sessionId,
       structuredOutputRecovery,
     }),
 };

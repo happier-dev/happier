@@ -5,6 +5,8 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -64,14 +66,15 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     const admitAction = (role: 'use' | 'manage' | undefined, receivingMachineAdmission: ReturnType<typeof stamp>,
         method: string = EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, actionBoundary: MachineRpcAdmissionBoundary = boundary,
         operationRead?: Readonly<{ admittedMachineTeamIds: string[] }>, startedByApiTokenId?: string,
-        operationActionId: string = ACTION_OPERATION_GET_ACTION_ID_V1,
+        actionIdOverride?: string,
         managedAcquire?: Readonly<{ actionId: string; delegation?: true }>) => {
         const { homeId, machineId, installationId, accountId: custodianAccountId } = identity;
         const target = { kind: 'machine' as const, machineId };
         const principal = startedByApiTokenId
             ? { accountId: 'guest', authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, authority: 'account_automation' as const }
             : { accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 1 }, authority: 'present_user' as const };
-        const actionId = managedAcquire?.actionId ?? (startedByApiTokenId ? SESSION_SPAWN_NEW_ACTION_ID_V1 : operationRead ? operationActionId : MACHINE_CAPABILITIES_DETECT_ACTION_ID);
+        const actionId = managedAcquire?.actionId ?? actionIdOverride ?? (startedByApiTokenId
+            ? SESSION_SPAWN_NEW_ACTION_ID_V1 : operationRead ? ACTION_OPERATION_GET_ACTION_ID_V1 : MACHINE_CAPABILITIES_DETECT_ACTION_ID);
         const envelope = operationRead
             ? { v: 2 as const, requestId: 'machine-share-test-action', target, requesterOperationRead: true as const,
                 payload: { t: 'encrypted' as const, c: 'sealed-operation-address' } }
@@ -174,4 +177,23 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
         .toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
     // Only the Home still names the guest.
     expect(await startByKey()).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+
+    expect(await change('use')).toBe('applied');
+    applyPushedMetadata();
+    const create = () => admitAction('manage', stamp('guest', 'manage', ['engineering']),
+        undefined, undefined, undefined, undefined, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1);
+    // Home already sees direct Manage, but the daemon still sees the Team's Use share.
+    expect(await create()).toMatchObject({
+        ok: false, errorCode: MACHINE_OWNER_SHARE_REQUIRED,
+        error: 'The owner has to share this computer again.',
+        failureCause: { errorCode: MACHINE_OWNER_SHARE_REQUIRED },
+    });
+    const direct = { kind: 'account', accountId: 'guest' } as const;
+    expect(await updateMachineOwnerShareStatementV1({ port, identity, contentRoot, randomBytes, readHistory,
+        change: { principal: direct, role: 'manage' }, readRemaining: async () => ({ manage: [direct], use: [team] }) }))
+        .toBe('applied');
+    // A saved owner statement affects ingress when the running daemon receives it.
+    expect(await create()).toMatchObject({ ok: false, errorCode: MACHINE_OWNER_SHARE_REQUIRED });
+    applyPushedMetadata();
+    expect(await create()).toMatchObject({ ok: true });
 });

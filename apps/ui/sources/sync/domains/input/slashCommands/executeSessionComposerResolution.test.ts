@@ -189,7 +189,7 @@ describe('executeSessionComposerResolution', () => {
     expect(clearSemanticDraftValues).toHaveBeenCalledTimes(1);
   });
 
-  it('opens the Run form without admission or prefilling when /h.review has no instructions', async () => {
+  it('opens the Run form and preserves the existing draft when /h.review has no instructions', async () => {
     const executeSessionComposerResolution = await loadSubject();
     const actionExecutor = { execute: vi.fn(async () => ({ ok: true as const, result: { ok: true } })) };
     const modalAlert = vi.fn();
@@ -218,8 +218,8 @@ describe('executeSessionComposerResolution', () => {
     expect(actionExecutor.execute).not.toHaveBeenCalled();
     expect(modalAlert).not.toHaveBeenCalled();
     expect(setMessage).toHaveBeenCalledWith('');
-    expect(clearDraft).toHaveBeenCalled();
-    expect(clearTransientInputState).toHaveBeenCalledTimes(1);
+    expect(clearDraft).not.toHaveBeenCalled();
+    expect(clearTransientInputState).not.toHaveBeenCalled();
     expect(createSessionActionDraft.mock.calls[0]?.slice(0, 2)).toEqual([
       { serverId: 'home-a', accountId: 'account-a' },
       { serverId: 'home-a', sessionId: 's1' },

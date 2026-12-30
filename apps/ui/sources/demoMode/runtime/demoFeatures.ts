@@ -21,7 +21,10 @@ export function createDemoFeaturesResponse() {
     for (const id of storyFeatures) enable(id);
 
     // Schema defaults share disabled leaf objects. Give each serialized feature its own leaf before setting bits.
-    const snapshot: FeaturesResponse = JSON.parse(JSON.stringify(FeaturesResponseSchema.parse({ features: {}, capabilities: {} })));
+    // Workflows has no default: a Home that doesn't name it leaves it unknown, and only a named bit can be set.
+    const snapshot: FeaturesResponse = JSON.parse(JSON.stringify(FeaturesResponseSchema.parse({
+        features: { workflows: { enabled: false } }, capabilities: {},
+    })));
     for (const id of FEATURE_IDS) {
         tryWriteServerEnabledBitInPlace(snapshot, id, enabled.has(getCanonicalFeatureId(id)));
     }

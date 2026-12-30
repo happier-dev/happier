@@ -15,7 +15,7 @@ import { describeManagedWakeLabel } from '@/components/sessions/pending/ManagedW
 import { useManagedWakeRecovery } from '@/components/sessions/pending/useManagedWakeRecovery';
 import { useSessionPendingActivationPresentation } from '@/components/sessions/pending/useSessionPendingActivationPresentation';
 import { presentSessionContinuationFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
-import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeListDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
 import { readManagedWakeAuthorization } from '@/sync/domains/pending/managedWakeProjection';
@@ -97,7 +97,7 @@ function ActiveHomeManagedWakeRow(props: Readonly<{
         controllerName: controllerName ?? t('common.machine'),
         machineName: observation.machine?.launch?.name ?? (observation.machine
             ? getMachineSentenceName({ id: observation.machine.enrolledMachineId ?? observation.machine.id }) : t('common.machine')),
-        homeName: resolveHomeDisplayLabel(getServerProfileById(serverId), serverId),
+        homeName: resolveHomeListDisplayLabel(getServerProfileById(serverId), serverId),
         agentName: formatAgentLikeIdForDisplay(agentId),
     }) : null);
     // Both routes consume the retained-input owners: confirmed direct delivery or the wake banner's recovery.

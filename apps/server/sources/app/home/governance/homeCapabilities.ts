@@ -55,7 +55,7 @@ export function resolveHomeGovernanceAuthority(
 ): HomeGovernanceAuthority {
     if (!account || !isActiveHomeAccountStatus(account.status)) return DENIED_GOVERNANCE_AUTHORITY;
     if (account.homeRole === "member") return DENIED_GOVERNANCE_AUTHORITY;
-    const isOwner = account.homeRole === "owner";
+    const isOwner = account.homeRole === ACTIVE_HOME_OWNER_WHERE.homeRole;
     return Object.freeze({
         viewAdministration: true,
         manageAccounts: true,
@@ -149,6 +149,11 @@ export async function authorizeHomeAccountErasureActorInTx(
 }
 
 export const ACTIVE_HOME_OWNER_WHERE = { homeRole: "owner", status: "active" } as const;
+
+export async function readHomeSettingsManagerIdsInTx(tx: Tx): Promise<string[]> {
+    const owners = await tx.account.findMany({ where: ACTIVE_HOME_OWNER_WHERE, select: { id: true } });
+    return owners.map(({ id }) => id);
+}
 
 /**
  * The canonical last-owner predicate: `homeRole = owner AND status = active`.

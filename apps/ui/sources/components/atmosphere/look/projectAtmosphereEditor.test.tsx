@@ -18,6 +18,8 @@ import { storage } from '@/sync/domains/state/storage';
 import { readProjectAtmosphere } from '@/sync/store/domains/projectAccountRows';
 import { Modal } from '@/modal';
 import { createDeferred } from '@/dev/testkit';
+import { nativePickImages } from '@/utils/files/nativePickImages';
+import { pictureStore } from '../pictureStore';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -28,10 +30,12 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 vi.mock('@/components/atmosphere/pictureStore', async () => import('../pictureStore.web'));
+vi.mock('@/utils/files/nativePickImages', () => ({ nativePickImages: vi.fn(async () => []) }));
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { useProjectAtmosphereEditor } = await import('./useProjectAtmosphereEditor');
 const { AtmosphereShowOnPanel } = await import('./AtmosphereShowOnControl');
+const { PicturePicker } = await import('./PicturePicker');
 const originalState = storage.getState();
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); storage.setState(originalState, true); });
 
@@ -195,6 +199,43 @@ describe('Project atmosphere Settings Action ingress', () => {
             expect(readProjectAtmosphere(storage.getState(), project)).toEqual(original);
             expect(Modal.alert).toHaveBeenCalled();
         } finally { standardCleanup(); await account.dispose(); }
+    });
+
+    it('presents the Project picture write refusal and retains the prior selection', async () => {
+        const fixture = await createProjectHarness();
+        const { account, project } = fixture;
+        const previous = fixture.read().atmosphere;
+        const before = await pictureStore.list('user', account.scope);
+        vi.mocked(Modal.alert).mockClear();
+        vi.mocked(nativePickImages).mockResolvedValueOnce([{ kind: 'web', file: new File(['pixels'], 'photo.png', { type: 'image/png' }) }]);
+        vi.stubGlobal('createImageBitmap', async () => ({ width: 16, height: 8, close() {} }));
+        vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0,
+            getContext: () => ({ drawImage() {} }),
+            toBlob: (done: (blob: Blob) => void) => done(new Blob(['prepared-project'], { type: 'image/webp' })),
+        }) });
+        function Picker() {
+            const editor = useProjectAtmosphereEditor(project);
+            return <PicturePicker pictures={[]} selected={editor.value.picture.ref} onSelect={() => {}} pictureActions={editor.pictureActions} />;
+        }
+        try {
+            account.replaceSettings(settingsParse({ ...account.persistedSettings,
+                actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'settings.invoke': ['ui'] } },
+            }));
+            const screen = await renderScreen(<Picker />);
+            fixture.conflictNext();
+            await screen.pressByTestIdAsync('atmosphere-picture:add-your-picture');
+            await vi.waitFor(() => expect(fixture.conflicts()).toBe(1));
+            expect(fixture.read().atmosphere).toEqual(previous);
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith('common.error', 'widgetAdd.refusals.areaUnavailable'));
+            await screen.unmount();
+        } finally {
+            vi.unstubAllGlobals();
+            for (const { localId } of await pictureStore.list('user', account.scope)) {
+                if (!before.some(record => record.localId === localId)) await pictureStore.remove(localId, account.scope);
+            }
+            standardCleanup();
+            await account.dispose();
+        }
     });
 
     it('admits the real Show background on control under Off, Ask reject/approve and Allowed', async () => {

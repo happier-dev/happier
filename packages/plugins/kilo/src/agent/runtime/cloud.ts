@@ -1,6 +1,7 @@
 import { isPluginError, isRecord, PluginError, redactBugReportSensitiveText, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
   buildAgentProviderAuthDiagnostic,
+  buildAgentResumeStateMissingDiagnostic,
   createCloudTurnRuntime,
   describeCloudInputCustodyUnknown,
   publishAgentSessionInputCustody,
@@ -59,9 +60,13 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
     signal.throwIfAborted();
     let keyEnvironment: Readonly<Record<string, string>> = {};
     if (selection.credentialSource === 'connectedAccount') {
+      const binding = selection.binding.target.kind === 'group'
+        ? await connectedAccounts.getBinding(KILO_CLOUD_PURPOSE, { signal })
+        : selection.binding;
+      if (!binding) throw new PluginError({ code: 'plugin_connected_account_binding_unavailable', effectAttempted: false });
       const credential = await connectedAccounts.materialize(KILO_CLOUD_PURPOSE, {
         kind: 'httpHeaders', origin: KILO_CLOUD_ORIGIN, headerNames: ['authorization'],
-      }, { signal, expectedAccount: selection.binding.account });
+      }, { signal, expectedAccount: binding.account });
       const token = credential.kind === 'httpHeaders' ? /^Bearer ([^\s]+)$/iu.exec(credential.headers.authorization ?? '')?.[1] : undefined;
       if (!token) throw new PluginError({ code: 'credential_unavailable', effectAttempted: false });
       // The pinned CLI derives a Gateway override from a URL-prefixed token.
@@ -195,7 +200,9 @@ export async function openKiloCloudSession(request: AgentSessionOpenRequest, con
           const response = await transport.send(taskId, input.input.text);
           if (response.receipt) accept(response.receipt);
           else if (response.diagnostic && isKiloCloudPreSubmitRefusal(response.diagnostic)) {
-            return turn.reject(input, refusal(response.diagnostic));
+            return turn.reject(input, response.diagnostic.code === 'agent_not_found'
+              ? buildAgentResumeStateMissingDiagnostic({ providerErrorCode: response.diagnostic.code })
+              : refusal(response.diagnostic));
           } else return unknown(response.diagnostic && { ...response.diagnostic, severity: 'error' });
         } else if (fresh) {
           let stream: ReturnType<typeof createKiloCloudTextObserver> | undefined;

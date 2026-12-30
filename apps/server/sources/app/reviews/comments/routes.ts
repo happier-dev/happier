@@ -7,7 +7,7 @@ import type { ReviewCommentPrincipalHeaderV1 } from '@happier-dev/protocol/revie
 import type { z } from "zod/mini";
 import { createReviewCommentPrincipalSigningInputV1, isWorkflowSessionScopeTargetV1, readWorkflowActionInvocationV1, REVIEW_COMMENT_PRINCIPAL_HEADER_V1, ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentGetRequestV1Schema, ReviewCommentListRequestV1Schema, ReviewCommentPrincipalHeaderV1Schema, stringifyReviewCommentPrincipalCanonicalJsonV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentAttachEvidenceRequestV1Schema, ReviewCommentCreateRequestV1Schema, ReviewCommentEditRequestV1Schema, ReviewCommentRedactRequestV1Schema, ReviewCommentReplyRequestV1Schema, ReviewCommentSetDispositionRequestV1Schema, ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
+import { REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
 import { ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentCommitMutationRequestV1Schema, type ReviewCommentPrepareMutationRequestV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { ReviewCommentMutationBatchRequestV1Schema, ReviewCommentPrepareMutationBatchResponseV1Schema, ReviewCommentCommitMutationBatchResponseV1Schema } from '@happier-dev/protocol/reviews/comments/transport';
 import { readReviewCommentPreparationReceipt } from "./mutations";
@@ -209,16 +209,16 @@ async function verifyReviewCommentPrincipalHeader(params: Readonly<{
     // A reviewer's answer comes from the computer its finding names, which can belong to another Account.
     const answersAsReviewer = answersInReview && actor.kind === "executionRun";
     const findingsInstallation = params.findingsInstallation;
-    if (findingsInstallation && (actor.kind !== "executionRun" || currentIntent?.kind !== "review_findings_materialization"
+    if (findingsInstallation && (actor.kind !== "executionRun" && actor.kind !== "agent" || currentIntent?.kind !== "review_findings_materialization"
         || proof.machineId !== findingsInstallation.machineId || proof.installationId !== findingsInstallation.installationId)) {
         throw new ReviewCommentOperationError("review_comment_permission_denied", "Review finding requires its original Run and host");
     }
     let machine = await params.reads.machine(params.accountId, proof.machineId,
-        usesAssignedInstallation || answersAsReviewer || findingsInstallation !== undefined);
+        usesAssignedInstallation || answersAsReviewer || (findingsInstallation !== undefined && actor.kind === "executionRun"));
     if (!machine && actor.kind === "agent") {
         const usesSessionInstallation = currentIntent?.kind === "review_findings_materialization"
             || ((await params.reviewAccess)?.ownerAccountId ?? params.accountId) === params.accountId;
-        // A Session on a shared Machine signs with its committed installation.
+        // A Session on a shared Machine signs with its committed installation, also for a Run attached to it.
         const placement = usesSessionInstallation ? await params.reads.sessionPlacement(actor.sessionId) : undefined;
         if (placement?.accountId === params.accountId && placement.machineId === proof.machineId
             && placement.installationId === proof.installationId) {
@@ -442,7 +442,12 @@ async function resolveRequestReviewAccess(request: Parameters<ReviewCommentRoute
         : [params.commentId ?? fields.commentId ?? fields.parentCommentId].filter((id): id is string => typeof id === "string");
     const memberships = [...(await reads.commentReviewIds(commentIds)).values()];
     const reviewId = explicit ?? memberships.find((id): id is string => id !== null);
-    if (!reviewId) return undefined;
+    if (!reviewId) {
+        if (request.path === REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1 && request.externalActionExecutionAuthorized) {
+            throw new ReviewCommentOperationError("review_comment_not_found", "Review not found");
+        }
+        return undefined;
+    }
     if (memberships.some(id => id !== reviewId)) {
         // Unscoped lists retain their Account read so triage can fetch the remaining IDs individually.
         if (isList) return undefined;
@@ -839,14 +844,14 @@ export function registerReviewCommentRoutes(app: Fastify, options: ReviewComment
         }
     });
 
-    app.post("/v1/reviews/comments/publication/claim", {
+    app.post(REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1, {
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
             const principal = await resolvePrincipal(withPrincipalRouteBinding(
                 request,
                 "POST",
-                "/v1/reviews/comments/publication/claim",
+                REVIEW_COMMENT_PUBLICATION_CLAIM_PATH_V1,
             ));
             return await operations.claimPublicationDispatch({
                 ...principal,

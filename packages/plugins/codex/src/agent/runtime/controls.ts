@@ -116,6 +116,7 @@ export function createCodexGoalControl(
       message: 'Live Goals require the target Session runtime control' });
     return await withControlClient(context, run, onInitialize);
   },
+  setNativeGoal = setCodexGoal,
 ): AgentSessionGoalControl {
   return {
     async get(context) {
@@ -143,11 +144,11 @@ export function createCodexGoalControl(
       try {
         const response = await withClient(context, async (client) => {
           stage = 'thread/goal/set';
-          return await setCodexGoal(client, threadId, mutation, context.signal);
+          return await setNativeGoal(client, threadId, mutation, context.signal);
         }, () => { stage = 'initialize'; });
         phase = 'host_publication_rejected';
         stage = 'host_publication';
-        return await goalProjection.publish(readCodexGoalPayload(response), context.goalSource);
+        return await goalProjection.publish(readCodexGoalPayload(response), context.goalSource, 'set');
       } catch (error) {
         return goalFailureResult(context, 'codex_goal_write_failed', error, stage, phase);
       }

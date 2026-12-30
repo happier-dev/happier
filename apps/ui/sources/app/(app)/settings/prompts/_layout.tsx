@@ -4,11 +4,13 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useArtifactInventoryRead } from '@/components/artifacts/useArtifactInventoryRead';
+import { PromptInventoryRetryContext } from '@/components/settings/prompts/collection/PromptInventoryRetryContext';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { createSettingsLayoutRoute } from '@/components/settings/navigation/createSettingsLayoutRoute';
-import { useArtifactsLoaded } from '@/sync/domains/state/storage';
-import { PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
+import { useArtifactsLoaded, useStorage } from '@/sync/domains/state/storage';
+import { isArtifactInventoryLoaded, PROMPT_LIBRARY_ARTIFACT_KINDS } from '@/sync/domains/artifacts/artifactInventory';
 import { t } from '@/text';
 
 const styles = StyleSheet.create({
@@ -25,11 +27,24 @@ const styles = StyleSheet.create({
  */
 const PromptsLayoutRoute = React.memo(function PromptsLayoutRoute() {
     const artifactsLoaded = useArtifactsLoaded(PROMPT_LIBRARY_ARTIFACT_KINDS);
+    const complete = useStorage(state => isArtifactInventoryLoaded(state, PROMPT_LIBRARY_ARTIFACT_KINDS));
     // The inventory is read while it is unknown; a failed read says so with Retry instead of spinning on.
     const inventory = useArtifactInventoryRead(!artifactsLoaded, PROMPT_LIBRARY_ARTIFACT_KINDS);
     return (
         <>
-            {artifactsLoaded ? <Slot /> : inventory.failed ? (
+            {artifactsLoaded ? (
+                <PromptInventoryRetryContext.Provider value={inventory.retry}>
+                    {complete && inventory.failed ? (
+                        <SurfaceFreshnessLine
+                            testID="prompts.artifacts.refreshFailed"
+                            tone="warning"
+                            reason={t('artifacts.browser.loadFailedTitle')}
+                            action={{ label: t('common.retry'), onPress: inventory.retry }}
+                        />
+                    ) : null}
+                    <Slot />
+                </PromptInventoryRetryContext.Provider>
+            ) : inventory.failed ? (
                 <SurfaceStateCard
                     testID="prompts.artifacts.failed"
                     kind="error"

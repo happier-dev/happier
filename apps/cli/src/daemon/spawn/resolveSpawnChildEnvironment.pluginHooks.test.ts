@@ -2,7 +2,14 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+import { SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+
+import { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
+import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
+import type { ModalShowConfig } from '../../../../ui/sources/modal/types';
+import { t } from '../../../../ui/sources/text';
 
 import type { SpawnSessionOptions } from '@/rpc/handlers/registerSessionHandlers';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
@@ -11,6 +18,25 @@ import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixtu
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { resolveSpawnChildEnvironment } from './resolveSpawnChildEnvironment';
+
+// Load the real App presenter in the engine worker without its native platform SDKs.
+vi.mock('expo-updates', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/expoUpdates')
+).createExpoUpdatesMock());
+vi.mock('react-native-unistyles', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/unistyles')
+).createUnistylesMock());
+vi.mock('@shopify/react-native-skia', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNativeSkia')
+).createReactNativeSkiaMock());
+vi.mock('react-native-typography', async () => (
+  await import('../../../../ui/sources/dev/testkit/mocks/reactNativeTypography')
+).createReactNativeTypographyMock());
+
+installVitestRnShim();
+const { presentMachineAgentStartRefusal } = await import('../../../../ui/sources/components/machines/agents/presentMachineAgentStartRefusal');
+const { Modal } = await import('../../../../ui/sources/modal/ModalManager');
+const { resolveResumeFailurePresentation } = await import('../../../../ui/sources/sync/domains/session/resume/resolveResumeFailurePresentation');
 
 async function writeAuthenticatedCodexCliFixture(dir: string): Promise<string> {
   // Substitute the native executable boundary, not auth interpretation. Only
@@ -248,7 +274,7 @@ async function readOptionalMarkerRecords(markerPath: string): Promise<ReadonlyAr
 }
 
 describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
-  it('lets a Gemini Provider binding reach credential materialization without native auth', async () => {
+  it('offers setup for missing Gemini credentials without blocking a Provider binding', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-bundled-gemini-spawn-hook-home-'));
     let appliedRuntime: AppliedPluginRuntime | null = null;
     try {
@@ -267,17 +293,12 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         } satisfies SpawnSessionOptions,
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { HAPPIER_GEMINI_PATH: geminiPath },
+        processEnv: { NODE_ENV: 'test', HAPPIER_GEMINI_PATH: geminiPath } satisfies NodeJS.ProcessEnv,
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},
         connectedServiceAuth: null,
       };
-      const native = await resolveSpawnChildEnvironment(spawn);
-      expect(native).toMatchObject({
-        ok: false,
-        errorMessage: expect.stringContaining('GEMINI_API_KEY'),
-      });
       const bound = {
         ...spawn,
         providerBindingContext: {
@@ -294,6 +315,68 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         runtimePrerequisitesAlreadyResolved: true,
         providerEnvironmentOverlay: [{ name: 'GEMINI_API_KEY', value: 'dummy-invalid-key', source: 'provider' }],
       })).toMatchObject({ ok: true, extraEnvForChild: { GEMINI_API_KEY: 'dummy-invalid-key' } });
+
+      const native = await resolveSpawnChildEnvironment(spawn);
+      if (native.ok) throw new Error('Gemini started without credentials');
+      const refused = SessionSpawnNewResultV1Schema.parse(projectSessionSpawnFailure(native));
+      if (refused.type !== 'error' || refused.code !== 'spawn_failed') throw new Error('Expected a launch refusal');
+
+      const windows: ModalShowConfig[] = [];
+      const unregister = Modal.registerProvider({
+        showModal: window => { windows.push(window); return 'gemini-refusal'; },
+        hideModal: () => {},
+        hideAllModals: () => {},
+        updateCustomModalProps: () => {},
+      });
+      try {
+        const opened: unknown[] = [];
+        const setup = { agentId: 'gemini', agentTitle: 'Gemini', machineName: 'Build box',
+          setupTarget: { machineId: 'machine-1', serverId: 'server-1' }, openSetup: (href: unknown) => opened.push(href) };
+        presentMachineAgentStartRefusal({ ...setup, code: 'agent_cli_missing' });
+        const missingCli = windows.pop();
+        if (missingCli?.type !== 'alert') throw new Error('Missing CLI setup control did not appear');
+        missingCli.buttons?.find(button => button.text === t('machineAgents.setUp'))?.onPress?.();
+
+        expect.soft(refused.launchError).toMatchObject({
+          code: 'gemini_acp_credentials_unavailable',
+          message: expect.stringContaining('GEMINI_API_KEY'),
+        });
+        expect(presentMachineAgentStartRefusal({ ...setup, code: refused.launchError?.code })).toBe(true);
+        expect(windows).toHaveLength(1);
+        const [missingKey] = windows;
+        if (missingKey?.type !== 'alert') throw new Error('Missing key setup did not appear');
+        expect(missingKey.title).toMatch(/Gemini.*API key/);
+        expect(missingKey.title).not.toContain('GEMINI_API_KEY');
+        missingKey.buttons?.find(button => button.text === t('machineAgents.setUp'))?.onPress?.();
+        expect(opened).toHaveLength(2);
+        expect(opened[1]).toEqual(opened[0]);
+
+        const resume = resolveResumeFailurePresentation(native, 'Could not resume');
+        expect(resume).toMatchObject({ kind: 'agent_setup', errorCode: refused.launchError?.code });
+        if (resume.kind !== 'agent_setup') throw new Error('Resume lost the Gemini setup action');
+        windows.length = 0;
+        expect(presentMachineAgentStartRefusal({ ...setup, code: resume.errorCode })).toBe(true);
+        const [resumeDialog] = windows;
+        if (resumeDialog?.type !== 'alert') throw new Error('Resume setup did not appear');
+        resumeDialog.buttons?.find(button => button.text === t('machineAgents.setUp'))?.onPress?.();
+        expect(opened).toEqual([opened[0], opened[0], opened[0]]);
+
+        const incompleteVertex = await resolveSpawnChildEnvironment({
+          ...spawn, profileEnvironmentVariables: { GOOGLE_GENAI_USE_VERTEXAI: '1' },
+        });
+        expect(incompleteVertex).toMatchObject({
+          ok: false, errorDetail: { code: 'gemini_acp_vertex_configuration_incomplete' },
+          errorMessage: expect.stringContaining('GOOGLE_CLOUD_PROJECT'),
+        });
+        if (incompleteVertex.ok) throw new Error('Gemini started with incomplete Vertex settings');
+        const vertexRefusal = projectSessionSpawnFailure(incompleteVertex);
+        expect(presentMachineAgentStartRefusal({
+          ...setup, code: 'launchError' in vertexRefusal ? vertexRefusal.launchError?.code : null,
+        })).toBe(false);
+        expect(windows).toHaveLength(1);
+      } finally {
+        unregister();
+      }
     } finally {
       await releaseAppliedPluginRuntime(appliedRuntime);
       await rm(happyHomeDir, { recursive: true, force: true });
@@ -321,7 +404,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
+        processEnv: { NODE_ENV: 'test', HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},
@@ -383,7 +466,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         options,
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
+        processEnv: { NODE_ENV: 'test', HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},
@@ -518,7 +601,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
+        processEnv: { NODE_ENV: 'test', HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},
@@ -579,7 +662,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
+        processEnv: { NODE_ENV: 'test', HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},
@@ -590,6 +673,11 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         ok: false,
         errorCode: 'SPAWN_VALIDATION_FAILED',
         errorMessage: 'fixture spawn denied',
+        errorDetail: {
+          kind: 'launch_error',
+          code: 'plugin_spawn_prerequisite_denied',
+          message: 'fixture spawn denied',
+        },
       });
 
       const records = await readMarkerRecords(markerPath);
@@ -638,7 +726,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
+        processEnv: { NODE_ENV: 'test', HAPPIER_CODEX_PATH: await writeAuthenticatedCodexCliFixture(happyHomeDir) },
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},
@@ -710,7 +798,7 @@ describe('resolveSpawnChildEnvironment (plugin hooks)', () => {
         },
         profileEnvironmentVariables: {},
         daemonSpawnHooks: null,
-        processEnv: { PATH: happyHomeDir },
+        processEnv: { NODE_ENV: 'test', PATH: happyHomeDir },
         logDebug: () => {},
         logInfo: () => {},
         logWarn: () => {},

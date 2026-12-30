@@ -1,11 +1,12 @@
 import * as React from 'react';
 import { useNewSessionEntryRouter as useRouter } from '@/components/sessions/new/navigation/newSessionEntry';
 
+import { buildNewSessionSeedRoute } from '@/components/sessions/new/newSessionSeedNavigation';
 import { buildNewSessionLaunchRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { openSessionAuthoringSeed } from '@/sync/ops/actions/openSessionAuthoringSeed';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 
@@ -45,9 +46,13 @@ export function buildAgentAuthoringSessionSeed(input: Readonly<{
 }
 
 /** Opens the ordinary New Session composer seeded with an agent-authoring prompt. */
-export function useOpenAgentAuthoringSession(target: Readonly<{ serverId: string; machineId: string }> | null) {
+export function useOpenAgentAuthoringSession(
+    target: Readonly<{ serverId: string; machineId: string }> | null,
+    homeBinding?: ServerAccountScopeLifetime | null,
+) {
     const router = useRouter();
-    const scope = useActiveServerAccountScope();
+    const activeScope = useActiveServerAccountScope();
+    const scope = homeBinding === undefined ? activeScope : homeBinding?.scope;
     const currentRef = React.useRef({ scope, target });
     currentRef.current = { scope, target };
     const mountedRef = React.useRef(true);
@@ -57,17 +62,23 @@ export function useOpenAgentAuthoringSession(target: Readonly<{ serverId: string
     }, []);
     return React.useCallback((intent: AgentAuthoringIntent) => {
         if (!scope) return;
-        const lifetime = captureActiveServerAccountScopeLifetime();
+        const lifetime = homeBinding ?? captureActiveServerAccountScopeLifetime();
         if (!lifetime || !areServerAccountScopesEqual(lifetime.scope, scope)) return;
         return runGuardedNavigation(async () => {
             await openSessionAuthoringSeed({
                 seed: buildAgentAuthoringSessionSeed({ intent, target }),
                 scope,
+                accountLifetime: lifetime,
                 isCurrent: () => mountedRef.current && lifetime.isCurrent()
                     && areServerAccountScopesEqual(currentRef.current.scope, scope)
                     && currentRef.current.target?.serverId === target?.serverId
                     && currentRef.current.target?.machineId === target?.machineId,
-                navigateToNewSession: ({ draftId, machineId, directory, spawnServerId, worktree }) => {
+                navigateToNewSession: route => {
+                    if (homeBinding) {
+                        router.push(buildNewSessionSeedRoute({ ...route, spawnServerId: route.spawnServerId ?? scope.serverId }, scope));
+                        return;
+                    }
+                    const { draftId, machineId, directory, spawnServerId, worktree } = route;
                     router.push({
                         pathname: '/new',
                         params: buildNewSessionLaunchRouteParams({ draftId, machineId, directory, targetServerId: spawnServerId, worktree }),
@@ -75,5 +86,5 @@ export function useOpenAgentAuthoringSession(target: Readonly<{ serverId: string
                 },
             });
         });
-    }, [router, scope, target]);
+    }, [homeBinding, router, scope, target]);
 }

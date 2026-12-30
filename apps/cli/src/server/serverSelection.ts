@@ -183,11 +183,13 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
     webappUrl: string;
     activeServerId: string;
     localServerUrl?: string | null;
+    keptApplicationUrl?: string;
   }>) => {
     applySelectionEnv({
       homeTarget: params.homeTarget,
       serverUrl: normalizeUrlOrThrow(params.serverUrl, '--server-url'),
       localServerUrl: params.localServerUrl ? normalizeUrlOrThrow(params.localServerUrl, '--local-server-url') : null,
+      keptApplicationUrl: params.keptApplicationUrl,
       webappUrl: normalizeUrlOrThrow(params.webappUrl, '--webapp-url'),
       activeServerId: params.activeServerId,
     });
@@ -201,6 +203,7 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
       webappUrl: profile.webappUrl,
       activeServerId: profile.id,
       localServerUrl: profile.localServerUrl ?? null,
+      keptApplicationUrl: profile.keptApplicationUrl,
       application: { kind: 'ephemeralEnv' },
     };
     applyEphemeralSelectionEnv(selection);
@@ -222,6 +225,7 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
       homeTarget: await resolveCliHomeTarget({ kind: 'https_url', url: normalizedServerUrl }),
       serverUrl: normalizedServerUrl,
       webappUrl: normalizedWebappUrl,
+      ...(!webappUrl ? { webappUrlIsDefault: true } : {}),
       activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl, normalizedLocalServerUrl),
       localServerUrl: normalizedLocalServerUrl,
       application: { kind: 'ephemeralEnv' },
@@ -247,9 +251,12 @@ export type ResolvedServerSelection = Readonly<{
   homeTarget: ResolvedHomeTarget;
   /** Canonical relay URL — what `configuration.serverUrl` becomes once applied. */
   serverUrl: string;
+  keptApplicationUrl?: string;
   /** Loopback/LAN API URL when it differs from the canonical URL. */
   localServerUrl: string | null;
   webappUrl: string;
+  /** An App address derived for a manually entered Home URL. */
+  webappUrlIsDefault?: true;
   /** Server id this selection resolves to (derived from the URL for a URL selection). */
   activeServerId: string;
   /** How applying this selection takes effect. */
@@ -272,10 +279,16 @@ function applySelectionEnv(selection: Readonly<{
   localServerUrl: string | null;
   webappUrl: string;
   activeServerId: string;
+  keptApplicationUrl?: string;
 }>): void {
-  const serverUrl = selection.homeTarget.canonicalAuthUrl;
+  const serverUrl = selection.keptApplicationUrl ?? selection.homeTarget.canonicalAuthUrl;
   assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', serverUrl);
-  const local = resolveServerProfileApiUrl(selection, selection.homeTarget);
+  const local = resolveServerProfileApiUrl({
+    ...selection,
+    ...(selection.keptApplicationUrl && selection.homeTarget.descriptor ? {
+      homeConnectionDescriptor: selection.homeTarget.descriptor, homeConnectionDescriptorAuthority: 'exact',
+    } : {}),
+  }, selection.homeTarget);
   if (local !== serverUrl) {
     process.env.HAPPIER_PUBLIC_SERVER_URL = serverUrl;
     process.env.HAPPIER_LOCAL_SERVER_URL = local;
@@ -350,6 +363,7 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
         homeTarget,
         serverUrl: profile.serverUrl,
         localServerUrl: local ? local : null,
+        keptApplicationUrl: profile.keptApplicationUrl,
         webappUrl: profile.webappUrl,
         activeServerId: profile.id,
         application: shouldPersistProfileSelection
@@ -371,6 +385,7 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
         serverUrl: normalizedServerUrl,
         localServerUrl: normalizedLocalServerUrl,
         webappUrl: normalizedWebappUrl ?? deriveDefaultWebappUrl(normalizedServerUrl),
+        ...(!normalizedWebappUrl ? { webappUrlIsDefault: true } : {}),
         activeServerId: resolveInvocationUrlServerId(configuration.settingsFile, normalizedServerUrl, normalizedLocalServerUrl),
         application: shouldPersistServerUrlSelection
           ? { kind: 'upsertServerProfile', name: deriveProfileNameFromServerUrl(normalizedServerUrl) }
@@ -390,28 +405,36 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
  * - Applies the resolved runtime origin to this process for every selection
  * - Always reloads configuration
  */
-export async function applyResolvedServerSelection(selection: ResolvedServerSelection): Promise<void> {
+export async function applyResolvedServerSelection(
+  selection: ResolvedServerSelection,
+  options?: Readonly<{ preserveExistingWebappUrl?: true }>,
+): Promise<void> {
   const application = selection.application;
   let activeServerId = selection.activeServerId;
+  let webappUrl = selection.webappUrl;
   switch (application.kind) {
     case 'ephemeralEnv':
       break;
     case 'useServerProfile':
       activeServerId = (await useServerProfile(application.selector)).id;
       break;
-    case 'upsertServerProfile':
-      activeServerId = (await selectServerProfileByUrl({
+    case 'upsertServerProfile': {
+      const profile = await selectServerProfileByUrl({
         name: application.name,
         serverUrl: selection.serverUrl,
         ...(selection.localServerUrl && selection.localServerUrl !== selection.serverUrl
           ? { localServerUrl: selection.localServerUrl }
           : {}),
         webappUrl: selection.webappUrl,
+        ...(options?.preserveExistingWebappUrl ? { preserveExistingWebappUrl: true } : {}),
         use: true,
-      })).id;
+      });
+      activeServerId = profile.id;
+      if (options?.preserveExistingWebappUrl) webappUrl = profile.webappUrl;
       break;
+    }
   }
-  applySelectionEnv({ ...selection, activeServerId });
+  applySelectionEnv({ ...selection, webappUrl, activeServerId });
   reloadConfiguration();
 }
 
@@ -426,41 +449,41 @@ export async function applyResolvedServerSelection(selection: ResolvedServerSele
  */
 export async function applyResolvedServerSelectionNonFocusing(
   selection: ResolvedServerSelection,
+  advertisedWebappUrl?: string,
 ): Promise<Readonly<{ profileId: string | null }>> {
   let profileId: string | null = null;
+  let webappUrl = selection.webappUrl;
   const application = selection.application;
 
   if (application.kind === 'useServerProfile') {
     profileId = (await getServerProfile(application.selector)).id;
   } else if (application.kind === 'upsertServerProfile') {
-    profileId = (await selectServerProfileByUrl({
+    const profile = await selectServerProfileByUrl({
       name: application.name,
       serverUrl: selection.serverUrl,
       ...(selection.localServerUrl && selection.localServerUrl !== selection.serverUrl
         ? { localServerUrl: selection.localServerUrl }
         : {}),
-      webappUrl: selection.webappUrl,
+      webappUrl: advertisedWebappUrl ?? selection.webappUrl,
+      ...(advertisedWebappUrl ? { preserveExistingWebappUrl: true } : {}),
       use: false,
-    })).id;
+    });
+    profileId = profile.id;
+    if (advertisedWebappUrl) webappUrl = profile.webappUrl;
   }
 
-  applySelectionEnv({
-    homeTarget: selection.homeTarget,
-    serverUrl: selection.serverUrl,
-    localServerUrl: selection.localServerUrl,
-    webappUrl: selection.webappUrl,
-    activeServerId: profileId ?? selection.activeServerId,
-  });
+  applySelectionEnv({ ...selection, webappUrl, activeServerId: profileId ?? selection.activeServerId });
   reloadConfiguration();
   return { profileId };
 }
 
 export async function prepareServerSelectionFromArgs(
   argsRaw: string[],
+  advertisedWebappUrl?: string,
 ): Promise<Readonly<{ rest: string[]; profileId: string | null }>> {
   const { rest, selection } = await resolveServerSelectionFromArgs(argsRaw);
   if (!selection) return { rest, profileId: null };
-  const applied = await applyResolvedServerSelectionNonFocusing(selection);
+  const applied = await applyResolvedServerSelectionNonFocusing(selection, advertisedWebappUrl);
   return { rest, profileId: applied.profileId };
 }
 
@@ -486,6 +509,7 @@ export async function runWithServerProfileSelection<T>(
     homeTarget: await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id }),
     serverUrl: profile.serverUrl,
     localServerUrl: profile.localServerUrl ?? null,
+    keptApplicationUrl: profile.keptApplicationUrl,
     webappUrl: profile.webappUrl,
     activeServerId: profile.id,
   }, run);

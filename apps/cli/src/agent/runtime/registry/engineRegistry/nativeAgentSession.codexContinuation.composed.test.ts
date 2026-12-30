@@ -36,14 +36,6 @@ import {
     createSessionHostServiceOwners,
 } from './nativeAgentSession.composed.testkit';
 
-// OS user-home discovery is a genuine boundary. Keep startup locks off the
-// developer's live native-client lock while retaining the real lock owner.
-const osBoundary = vi.hoisted(() => ({ home: '' }));
-vi.mock('node:os', async importOriginal => {
-    const actual = await importOriginal<typeof import('node:os')>();
-    return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: osBoundary.home || actual.userInfo().homedir }) };
-});
-
 describe('native Codex continuation startup settlement', () => {
     it.each(['ready', 'outcome_unknown', 'missing_window'] as const)(
         'preserves the live native reset outcome %s from the Session launch home', async (outcome) => {
@@ -73,13 +65,12 @@ describe('native Codex continuation startup settlement', () => {
             }
             return { status: 200, finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(payload)) };
         };
-        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        onTestFinished(() => lifetime.abort());
         const admitted = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
         onTestFinished(() => admitted.dispose());
         const catalogEntry = await admitted.registry.acquireAgentCatalogEntry?.(agentId);
         if (!catalogEntry) throw new Error('Current Codex catalog unavailable');
         await withCodexNativeAttachFixture(async fixture => {
-            osBoundary.home = fixture.directory;
             await writeFile(join(fixture.directory, 'auth.json'), JSON.stringify({
                 auth_mode: 'chatgpt', tokens: { access_token: 'fixture-live-token', account_id: 'fixture-live-account' },
             }));
@@ -147,9 +138,8 @@ describe('native Codex continuation startup settlement', () => {
         const agentId = 'codex';
         const sessionId = 'codex-scoped-start';
         const attestSessionOpen = vi.fn(async () => {});
-        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        onTestFinished(() => lifetime.abort());
         await withCodexNativeAttachFixture(async fixture => {
-            osBoundary.home = fixture.directory;
             const contributions = createExternalContributionFixtures(agentId);
             const manifest = ingestPluginManifestV2(PLUGIN_MANIFEST);
             if (!manifest.ok) throw new Error('Invalid Codex manifest');
@@ -211,9 +201,8 @@ describe('native Codex continuation startup settlement', () => {
         const sessionId = 'codex-protected-start';
         const rawOwnerWrite = vi.fn();
         const attestSessionOpen = vi.fn(async () => {});
-        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        onTestFinished(() => lifetime.abort());
         await withCodexNativeAttachFixture(async fixture => {
-            osBoundary.home = fixture.directory;
             const keyPair = tweetnacl.box.keyPair();
             const sessionEncryption = { type: 'dataKey' as const, publicKey: keyPair.publicKey, machineKey: keyPair.secretKey };
             const ownerCredentials = {
@@ -337,9 +326,8 @@ describe('native Codex continuation startup settlement', () => {
 
     it('revises a retained daemon thread through native developer history with prefix-free input', async () => {
         const lifetime = new AbortController();
-        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        onTestFinished(() => lifetime.abort());
         await withCodexNativeAttachFixture(async fixture => {
-            osBoundary.home = fixture.directory;
             const contributions = createExternalContributionFixtures('acme-codex-startup-fixture');
             const admitted = ingestPluginManifestV2(PLUGIN_MANIFEST);
             if (!admitted.ok) throw new Error('Invalid Codex manifest');
@@ -451,13 +439,12 @@ describe('native Codex continuation startup settlement', () => {
         const diagnostics: { code: string; details: unknown }[] = [];
         const attestSessionOpen = vi.fn(async (_attestation: unknown) => {});
         const lifetime = new AbortController();
-        onTestFinished(() => { lifetime.abort(); osBoundary.home = ''; });
+        onTestFinished(() => lifetime.abort());
         onTestFailed(() => {
             lifetime.abort();
             console.error('Native startup boundary evidence', { stage, methods, codes: diagnostics.map(item => item.code) });
         });
         await withCodexNativeAttachFixture(async fixture => {
-            osBoundary.home = fixture.directory;
             stage = 'runtime_plan';
             if (mode === 'rejected') fixture.failRead();
             const agentId = 'acme-codex-startup-fixture';

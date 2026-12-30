@@ -93,14 +93,17 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "artifact.revisions.restore",
   "artifact.revisions.trim",
   "artifact.update",
+  "automation.run.move",
   "automation.run.reply_handoff.retry",
   "automation.run.result.redeliver",
+  "automation.run.undo_skip",
   "billing.alwaysOn.addOns.set",
   "billing.manage.open",
   "billing.restore",
   "boards.apply",
   "browser.automation.answerDialog",
   "browser.automation.cancelActive",
+  "browser.automation.check",
   "browser.automation.click",
   "browser.automation.clipboardWrite",
   "browser.automation.drag",
@@ -153,6 +156,9 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "browser.extensions.update",
   "browser.goBack",
   "browser.goForward",
+  "browser.har.record.save",
+  "browser.har.record.start",
+  "browser.har.record.stop",
   "browser.navigate",
   "browser.profile.create",
   "browser.profile.delete",
@@ -165,6 +171,8 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "browser.recording.start",
   "browser.recording.stop",
   "browser.reload",
+  "browser.requestRules.read",
+  "browser.requestRules.set",
   "browser.sandbox.install",
   "browser.stop",
   "browser.target.set",
@@ -244,6 +252,14 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "daemon.filesystem.upload",
   "daemon.filesystem.writeFile",
   "dataViews.hosted.remove",
+  "deployment.version.ask",
+  "deployment.version.keep",
+  "deployment.version.pause",
+  "deployment.version.save",
+  "deployment.version.setAudience",
+  "deployment.version.start",
+  "deployment.version.stop",
+  "deployment.version.turnOff",
   "deployments.backups.configure",
   "deployments.backups.prune",
   "deployments.backups.restore",
@@ -270,6 +286,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "deployments.promote",
   "deployments.restart",
   "deployments.rollback",
+  "deployments.services.copies",
   "deployments.targets.link",
   "deployments.targets.unlink",
   "deployments.teardown",
@@ -485,6 +502,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.local.service.start",
   "machines.local.service.stop",
   "machines.local.service.update",
+  "machines.localHistory.cleanup.set",
   "machines.localHistory.keep",
   "machines.localHistory.letGo",
   "machines.localHistory.retention.set",
@@ -521,6 +539,9 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.reachability.configure",
   "machines.reboot",
   "machines.remove",
+  "machines.repair.disable",
+  "machines.repair.reboot",
+  "machines.repair.restart",
   "machines.replacement.clear",
   "machines.replacement.set",
   "machines.resources.policy.set",
@@ -989,6 +1010,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "session.user_action.answer",
   "session.view.toolCalls.set",
   "session.voice.preference.set",
+  "session.work_capacity.set",
   "session.workspace.return.apply",
   "sessions.external.backgroundFollow.set",
   "sessions.external.candidate.delete",
@@ -1152,6 +1174,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "ui.voice_global.new_conversation",
   "ui.voice_global.open_conversation",
   "ui.voice_global.position.set",
+  "ui.voice_global.questions.review",
   "ui.voice_global.recover",
   "ui.voice_global.reset",
   "ui.voice_global.say.start",
@@ -1165,6 +1188,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "ui.voice_global.transcript.set_visible",
   "ui.voice_global.turn_control",
   "ui.voice_global.watch.start",
+  "ui.voice_global.watch.stop",
   "updates.batch.start",
   "updates.batch.stop",
   "updates.check",
@@ -1228,9 +1252,12 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "workflow.library.view.set",
   "workflow.run.cancel",
   "workflow.run.delete",
+  "workflow.run.edit",
   "workflow.run.invocations.complete_review",
   "workflow.run.invocations.publish_draft",
   "workflow.run.invocations.retry",
+  "workflow.run.locator_repair.accept",
+  "workflow.run.locator_repair.search",
   "workflow.run.pause",
   "workflow.run.read_state.set",
   "workflow.run.resume",
@@ -1521,12 +1548,14 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly automation: Readonly<{
     readonly run: Readonly<{
+      readonly move: (input: PublicActionInputById["automation.run.move"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.move">>;
       readonly replyHandoff: Readonly<{
         readonly retry: (input: PublicActionInputById["automation.run.reply_handoff.retry"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.reply_handoff.retry">>;
       }> ;
       readonly result: Readonly<{
         readonly redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.result.redeliver">>;
       }> ;
+      readonly undoSkip: (input: PublicActionInputById["automation.run.undo_skip"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.undo_skip">>;
     }> ;
     readonly schedule: Readonly<{
       readonly preferredSlot: (input: PublicActionInputById["automation.schedule.preferred_slot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.schedule.preferred_slot">>;
@@ -1551,6 +1580,7 @@ export type GeneratedActions = Readonly<{
     readonly automation: Readonly<{
       readonly answerDialog: (input: PublicActionInputById["browser.automation.answerDialog"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.answerDialog">>;
       readonly cancelActive: (input: PublicActionInputById["browser.automation.cancelActive"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.cancelActive">>;
+      readonly check: (input: PublicActionInputById["browser.automation.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.check">>;
       readonly click: (input: PublicActionInputById["browser.automation.click"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.click">>;
       readonly clipboardRead: (input: PublicActionInputById["browser.automation.clipboardRead"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.clipboardRead">>;
       readonly clipboardWrite: (input: PublicActionInputById["browser.automation.clipboardWrite"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.automation.clipboardWrite">>;
@@ -1635,6 +1665,13 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly goBack: (input: PublicActionInputById["browser.goBack"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.goBack">>;
     readonly goForward: (input: PublicActionInputById["browser.goForward"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.goForward">>;
+    readonly har: Readonly<{
+      readonly record: Readonly<{
+        readonly save: (input: PublicActionInputById["browser.har.record.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.har.record.save">>;
+        readonly start: (input: PublicActionInputById["browser.har.record.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.har.record.start">>;
+        readonly stop: (input: PublicActionInputById["browser.har.record.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.har.record.stop">>;
+      }> ;
+    }> ;
     readonly navigate: (input: PublicActionInputById["browser.navigate"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.navigate">>;
     readonly profile: Readonly<{
       readonly create: (input: PublicActionInputById["browser.profile.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.profile.create">>;
@@ -1656,6 +1693,10 @@ export type GeneratedActions = Readonly<{
       readonly stop: (input: PublicActionInputById["browser.recording.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.recording.stop">>;
     }> ;
     readonly reload: (input: PublicActionInputById["browser.reload"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.reload">>;
+    readonly requestRules: Readonly<{
+      readonly read: (input: PublicActionInputById["browser.requestRules.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.requestRules.read">>;
+      readonly set: (input: PublicActionInputById["browser.requestRules.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.requestRules.set">>;
+    }> ;
     readonly sandbox: Readonly<{
       readonly install: (input: PublicActionInputById["browser.sandbox.install"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"browser.sandbox.install">>;
     }> ;
@@ -1928,6 +1969,19 @@ export type GeneratedActions = Readonly<{
       }> ;
     }> ;
   }> ;
+  readonly deployment: Readonly<{
+    readonly version: Readonly<{
+      readonly ask: (input: PublicActionInputById["deployment.version.ask"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.ask">>;
+      readonly keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.keep">>;
+      readonly list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.list">>;
+      readonly pause: (input: PublicActionInputById["deployment.version.pause"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.pause">>;
+      readonly save: (input: PublicActionInputById["deployment.version.save"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.save">>;
+      readonly setAudience: (input: PublicActionInputById["deployment.version.setAudience"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.setAudience">>;
+      readonly start: (input: PublicActionInputById["deployment.version.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.start">>;
+      readonly stop: (input: PublicActionInputById["deployment.version.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.stop">>;
+      readonly turnOff: (input: PublicActionInputById["deployment.version.turnOff"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployment.version.turnOff">>;
+    }> ;
+  }> ;
   readonly deployments: Readonly<{
     readonly backups: Readonly<{
       readonly configure: (input: PublicActionInputById["deployments.backups.configure"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.backups.configure">>;
@@ -2014,6 +2068,9 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly restart: (input: PublicActionInputById["deployments.restart"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.restart">>;
     readonly rollback: (input: PublicActionInputById["deployments.rollback"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.rollback">>;
+    readonly services: Readonly<{
+      readonly copies: (input: PublicActionInputById["deployments.services.copies"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.services.copies">>;
+    }> ;
     readonly suggestions: Readonly<{
       readonly catalog: (input: PublicActionInputById["deployments.suggestions.catalog"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.suggestions.catalog">>;
       readonly check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"deployments.suggestions.check">>;
@@ -2663,6 +2720,10 @@ export type GeneratedActions = Readonly<{
       }> ;
     }> ;
     readonly localHistory: Readonly<{
+      readonly cleanup: Readonly<{
+        readonly preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.cleanup.preview">>;
+        readonly set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.cleanup.set">>;
+      }> ;
       readonly due: Readonly<{
         readonly list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.due.list">>;
       }> ;
@@ -2768,6 +2829,12 @@ export type GeneratedActions = Readonly<{
     }> ;
     readonly reboot: (input: PublicActionInputById["machines.reboot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.reboot">>;
     readonly remove: (input: PublicActionInputById["machines.remove"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.remove">>;
+    readonly repair: Readonly<{
+      readonly disable: (input: PublicActionInputById["machines.repair.disable"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.disable">>;
+      readonly get: (input: PublicActionInputById["machines.repair.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.get">>;
+      readonly reboot: (input: PublicActionInputById["machines.repair.reboot"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.reboot">>;
+      readonly restart: (input: PublicActionInputById["machines.repair.restart"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.repair.restart">>;
+    }> ;
     readonly replacement: Readonly<{
       readonly clear: (input: PublicActionInputById["machines.replacement.clear"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.replacement.clear">>;
       readonly set: (input: PublicActionInputById["machines.replacement.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.replacement.set">>;
@@ -4099,6 +4166,9 @@ export type GeneratedActions = Readonly<{
     readonly work: Readonly<{
       readonly get: (input: PublicActionInputById["session.work.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.work.get">>;
     }> ;
+    readonly workCapacity: Readonly<{
+      readonly set: (input: PublicActionInputById["session.work_capacity.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.work_capacity.set">>;
+    }> ;
     readonly workspace: Readonly<{
       readonly return: Readonly<{
         readonly apply: (input: PublicActionInputById["session.workspace.return.apply"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"session.workspace.return.apply">>;
@@ -4495,6 +4565,14 @@ export type GeneratedActions = Readonly<{
       readonly skip: (input: PublicActionInputById["template.updates.skip"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"template.updates.skip">>;
     }> ;
   }> ;
+  readonly testInbox: Readonly<{
+    readonly address: Readonly<{
+      readonly create: (input: PublicActionInputById["testInbox.address.create"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"testInbox.address.create">>;
+    }> ;
+    readonly code: Readonly<{
+      readonly read: (input: PublicActionInputById["testInbox.code.read"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"testInbox.code.read">>;
+    }> ;
+  }> ;
   readonly tools: Readonly<{
     readonly call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.call">>;
     readonly describe: (input: PublicActionInputById["tools.describe"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"tools.describe">>;
@@ -4585,6 +4663,9 @@ export type GeneratedActions = Readonly<{
       readonly position: Readonly<{
         readonly set: (input: PublicActionInputById["ui.voice_global.position.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.position.set">>;
       }> ;
+      readonly questions: Readonly<{
+        readonly review: (input: PublicActionInputById["ui.voice_global.questions.review"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.questions.review">>;
+      }> ;
       readonly recover: (input: PublicActionInputById["ui.voice_global.recover"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.recover">>;
       readonly reset: (input: PublicActionInputById["ui.voice_global.reset"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.reset">>;
       readonly say: Readonly<{
@@ -4610,7 +4691,9 @@ export type GeneratedActions = Readonly<{
       }> ;
       readonly turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.turn_control">>;
       readonly watch: Readonly<{
+        readonly get: (input: PublicActionInputById["ui.voice_global.watch.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.get">>;
         readonly start: (input: PublicActionInputById["ui.voice_global.watch.start"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.start">>;
+        readonly stop: (input: PublicActionInputById["ui.voice_global.watch.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"ui.voice_global.watch.stop">>;
       }> ;
     }> ;
   }> ;
@@ -4791,6 +4874,7 @@ export type GeneratedActions = Readonly<{
     readonly run: Readonly<{
       readonly cancel: (input: PublicActionInputById["workflow.run.cancel"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.cancel">>;
       readonly delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.delete">>;
+      readonly edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.edit">>;
       readonly get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.get">>;
       readonly invocations: Readonly<{
         readonly completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.complete_review">>;
@@ -4800,6 +4884,10 @@ export type GeneratedActions = Readonly<{
         readonly retry: (input: PublicActionInputById["workflow.run.invocations.retry"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.invocations.retry">>;
       }> ;
       readonly list: (input: PublicActionInputById["workflow.run.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.list">>;
+      readonly locatorRepair: Readonly<{
+        readonly accept: (input: PublicActionInputById["workflow.run.locator_repair.accept"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.locator_repair.accept">>;
+        readonly search: (input: PublicActionInputById["workflow.run.locator_repair.search"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.locator_repair.search">>;
+      }> ;
       readonly pause: (input: PublicActionInputById["workflow.run.pause"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.pause">>;
       readonly readState: Readonly<{
         readonly set: (input: PublicActionInputById["workflow.run.read_state.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"workflow.run.read_state.set">>;
@@ -5172,12 +5260,14 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     get automation() {
       return (namespaces["automation"] ??= {
         run: {
+          move: (input: PublicActionInputById["automation.run.move"], options?: ActionExecutionOptions) => execute("automation.run.move", input, options),
           replyHandoff: {
             retry: (input: PublicActionInputById["automation.run.reply_handoff.retry"], options?: ActionExecutionOptions) => execute("automation.run.reply_handoff.retry", input, options),
           },
           result: {
             redeliver: (input: PublicActionInputById["automation.run.result.redeliver"], options?: ActionExecutionOptions) => execute("automation.run.result.redeliver", input, options),
           },
+          undoSkip: (input: PublicActionInputById["automation.run.undo_skip"], options?: ActionExecutionOptions) => execute("automation.run.undo_skip", input, options),
         },
         schedule: {
           preferredSlot: (input: PublicActionInputById["automation.schedule.preferred_slot"], options?: ActionExecutionOptions) => execute("automation.schedule.preferred_slot", input, options),
@@ -5208,6 +5298,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         automation: {
           answerDialog: (input: PublicActionInputById["browser.automation.answerDialog"], options?: ActionExecutionOptions) => execute("browser.automation.answerDialog", input, options),
           cancelActive: (input: PublicActionInputById["browser.automation.cancelActive"], options?: ActionExecutionOptions) => execute("browser.automation.cancelActive", input, options),
+          check: (input: PublicActionInputById["browser.automation.check"], options?: ActionExecutionOptions) => execute("browser.automation.check", input, options),
           click: (input: PublicActionInputById["browser.automation.click"], options?: ActionExecutionOptions) => execute("browser.automation.click", input, options),
           clipboardRead: (input: PublicActionInputById["browser.automation.clipboardRead"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardRead", input, options),
           clipboardWrite: (input: PublicActionInputById["browser.automation.clipboardWrite"], options?: ActionExecutionOptions) => execute("browser.automation.clipboardWrite", input, options),
@@ -5292,6 +5383,13 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         goBack: (input: PublicActionInputById["browser.goBack"], options?: ActionExecutionOptions) => execute("browser.goBack", input, options),
         goForward: (input: PublicActionInputById["browser.goForward"], options?: ActionExecutionOptions) => execute("browser.goForward", input, options),
+        har: {
+          record: {
+            save: (input: PublicActionInputById["browser.har.record.save"], options?: ActionExecutionOptions) => execute("browser.har.record.save", input, options),
+            start: (input: PublicActionInputById["browser.har.record.start"], options?: ActionExecutionOptions) => execute("browser.har.record.start", input, options),
+            stop: (input: PublicActionInputById["browser.har.record.stop"], options?: ActionExecutionOptions) => execute("browser.har.record.stop", input, options),
+          },
+        },
         navigate: (input: PublicActionInputById["browser.navigate"], options?: ActionExecutionOptions) => execute("browser.navigate", input, options),
         profile: {
           create: (input: PublicActionInputById["browser.profile.create"], options?: ActionExecutionOptions) => execute("browser.profile.create", input, options),
@@ -5313,6 +5411,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           stop: (input: PublicActionInputById["browser.recording.stop"], options?: ActionExecutionOptions) => execute("browser.recording.stop", input, options),
         },
         reload: (input: PublicActionInputById["browser.reload"], options?: ActionExecutionOptions) => execute("browser.reload", input, options),
+        requestRules: {
+          read: (input: PublicActionInputById["browser.requestRules.read"], options?: ActionExecutionOptions) => execute("browser.requestRules.read", input, options),
+          set: (input: PublicActionInputById["browser.requestRules.set"], options?: ActionExecutionOptions) => execute("browser.requestRules.set", input, options),
+        },
         sandbox: {
           install: (input: PublicActionInputById["browser.sandbox.install"], options?: ActionExecutionOptions) => execute("browser.sandbox.install", input, options),
         },
@@ -5610,6 +5712,21 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
       }) as GeneratedActions["dataViews"];
     },
+    get deployment() {
+      return (namespaces["deployment"] ??= {
+        version: {
+          ask: (input: PublicActionInputById["deployment.version.ask"], options?: ActionExecutionOptions) => execute("deployment.version.ask", input, options),
+          keep: (input: PublicActionInputById["deployment.version.keep"], options?: ActionExecutionOptions) => execute("deployment.version.keep", input, options),
+          list: (input: PublicActionInputById["deployment.version.list"], options?: ActionExecutionOptions) => execute("deployment.version.list", input, options),
+          pause: (input: PublicActionInputById["deployment.version.pause"], options?: ActionExecutionOptions) => execute("deployment.version.pause", input, options),
+          save: (input: PublicActionInputById["deployment.version.save"], options?: ActionExecutionOptions) => execute("deployment.version.save", input, options),
+          setAudience: (input: PublicActionInputById["deployment.version.setAudience"], options?: ActionExecutionOptions) => execute("deployment.version.setAudience", input, options),
+          start: (input: PublicActionInputById["deployment.version.start"], options?: ActionExecutionOptions) => execute("deployment.version.start", input, options),
+          stop: (input: PublicActionInputById["deployment.version.stop"], options?: ActionExecutionOptions) => execute("deployment.version.stop", input, options),
+          turnOff: (input: PublicActionInputById["deployment.version.turnOff"], options?: ActionExecutionOptions) => execute("deployment.version.turnOff", input, options),
+        },
+      }) as GeneratedActions["deployment"];
+    },
     get deployments() {
       return (namespaces["deployments"] ??= {
         backups: {
@@ -5697,6 +5814,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         restart: (input: PublicActionInputById["deployments.restart"], options?: ActionExecutionOptions) => execute("deployments.restart", input, options),
         rollback: (input: PublicActionInputById["deployments.rollback"], options?: ActionExecutionOptions) => execute("deployments.rollback", input, options),
+        services: {
+          copies: (input: PublicActionInputById["deployments.services.copies"], options?: ActionExecutionOptions) => execute("deployments.services.copies", input, options),
+        },
         suggestions: {
           catalog: (input: PublicActionInputById["deployments.suggestions.catalog"], options?: ActionExecutionOptions) => execute("deployments.suggestions.catalog", input, options),
           check: (input: PublicActionInputById["deployments.suggestions.check"], options?: ActionExecutionOptions) => execute("deployments.suggestions.check", input, options),
@@ -6384,6 +6504,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
         },
         localHistory: {
+          cleanup: {
+            preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.preview", input, options),
+            set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.set", input, options),
+          },
           due: {
             list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.due.list", input, options),
           },
@@ -6489,6 +6613,12 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
         reboot: (input: PublicActionInputById["machines.reboot"], options?: ActionExecutionOptions) => execute("machines.reboot", input, options),
         remove: (input: PublicActionInputById["machines.remove"], options?: ActionExecutionOptions) => execute("machines.remove", input, options),
+        repair: {
+          disable: (input: PublicActionInputById["machines.repair.disable"], options?: ActionExecutionOptions) => execute("machines.repair.disable", input, options),
+          get: (input: PublicActionInputById["machines.repair.get"], options?: ActionExecutionOptions) => execute("machines.repair.get", input, options),
+          reboot: (input: PublicActionInputById["machines.repair.reboot"], options?: ActionExecutionOptions) => execute("machines.repair.reboot", input, options),
+          restart: (input: PublicActionInputById["machines.repair.restart"], options?: ActionExecutionOptions) => execute("machines.repair.restart", input, options),
+        },
         replacement: {
           clear: (input: PublicActionInputById["machines.replacement.clear"], options?: ActionExecutionOptions) => execute("machines.replacement.clear", input, options),
           set: (input: PublicActionInputById["machines.replacement.set"], options?: ActionExecutionOptions) => execute("machines.replacement.set", input, options),
@@ -7884,6 +8014,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         work: {
           get: (input: PublicActionInputById["session.work.get"], options?: ActionExecutionOptions) => execute("session.work.get", input, options),
         },
+        workCapacity: {
+          set: (input: PublicActionInputById["session.work_capacity.set"], options?: ActionExecutionOptions) => execute("session.work_capacity.set", input, options),
+        },
         workspace: {
           return: {
             apply: (input: PublicActionInputById["session.workspace.return.apply"], options?: ActionExecutionOptions) => execute("session.workspace.return.apply", input, options),
@@ -8303,6 +8436,16 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         },
       }) as GeneratedActions["template"];
     },
+    get testInbox() {
+      return (namespaces["testInbox"] ??= {
+        address: {
+          create: (input: PublicActionInputById["testInbox.address.create"], options?: ActionExecutionOptions) => execute("testInbox.address.create", input, options),
+        },
+        code: {
+          read: (input: PublicActionInputById["testInbox.code.read"], options?: ActionExecutionOptions) => execute("testInbox.code.read", input, options),
+        },
+      }) as GeneratedActions["testInbox"];
+    },
     get tools() {
       return (namespaces["tools"] ??= {
         call: (input: PublicActionInputById["tools.call"], options?: ActionExecutionOptions) => execute("tools.call", input, options),
@@ -8398,6 +8541,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           position: {
             set: (input: PublicActionInputById["ui.voice_global.position.set"], options?: ActionExecutionOptions) => execute("ui.voice_global.position.set", input, options),
           },
+          questions: {
+            review: (input: PublicActionInputById["ui.voice_global.questions.review"], options?: ActionExecutionOptions) => execute("ui.voice_global.questions.review", input, options),
+          },
           recover: (input: PublicActionInputById["ui.voice_global.recover"], options?: ActionExecutionOptions) => execute("ui.voice_global.recover", input, options),
           reset: (input: PublicActionInputById["ui.voice_global.reset"], options?: ActionExecutionOptions) => execute("ui.voice_global.reset", input, options),
           say: {
@@ -8423,7 +8569,9 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           },
           turnControl: (input: PublicActionInputById["ui.voice_global.turn_control"], options?: ActionExecutionOptions) => execute("ui.voice_global.turn_control", input, options),
           watch: {
+            get: (input: PublicActionInputById["ui.voice_global.watch.get"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.get", input, options),
             start: (input: PublicActionInputById["ui.voice_global.watch.start"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.start", input, options),
+            stop: (input: PublicActionInputById["ui.voice_global.watch.stop"], options?: ActionExecutionOptions) => execute("ui.voice_global.watch.stop", input, options),
           },
         },
       }) as GeneratedActions["ui"];
@@ -8616,6 +8764,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
         run: {
           cancel: (input: PublicActionInputById["workflow.run.cancel"], options?: ActionExecutionOptions) => execute("workflow.run.cancel", input, options),
           delete: (input: PublicActionInputById["workflow.run.delete"], options?: ActionExecutionOptions) => execute("workflow.run.delete", input, options),
+          edit: (input: PublicActionInputById["workflow.run.edit"], options?: ActionExecutionOptions) => execute("workflow.run.edit", input, options),
           get: (input: PublicActionInputById["workflow.run.get"], options?: ActionExecutionOptions) => execute("workflow.run.get", input, options),
           invocations: {
             completeReview: (input: PublicActionInputById["workflow.run.invocations.complete_review"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.complete_review", input, options),
@@ -8625,6 +8774,10 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
             retry: (input: PublicActionInputById["workflow.run.invocations.retry"], options?: ActionExecutionOptions) => execute("workflow.run.invocations.retry", input, options),
           },
           list: (input: PublicActionInputById["workflow.run.list"], options?: ActionExecutionOptions) => execute("workflow.run.list", input, options),
+          locatorRepair: {
+            accept: (input: PublicActionInputById["workflow.run.locator_repair.accept"], options?: ActionExecutionOptions) => execute("workflow.run.locator_repair.accept", input, options),
+            search: (input: PublicActionInputById["workflow.run.locator_repair.search"], options?: ActionExecutionOptions) => execute("workflow.run.locator_repair.search", input, options),
+          },
           pause: (input: PublicActionInputById["workflow.run.pause"], options?: ActionExecutionOptions) => execute("workflow.run.pause", input, options),
           readState: {
             set: (input: PublicActionInputById["workflow.run.read_state.set"], options?: ActionExecutionOptions) => execute("workflow.run.read_state.set", input, options),

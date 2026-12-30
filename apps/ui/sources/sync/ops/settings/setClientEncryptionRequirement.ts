@@ -1,8 +1,7 @@
 import type { ClientEncryptionRequirement } from '@happier-dev/protocol/encryption/clientEncryptionRequirement';
 import { getStorage } from '@/sync/domains/state/storageStore';
-import { loadAccountSettings, saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { resolveAccountSettings, saveResolvedAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
-import { settingsParse } from '@/sync/domains/settings/settings';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 /** The answering client owns its scoped minimum; the Account CAS owns the synced preference. */
@@ -21,9 +20,7 @@ export async function setClientEncryptionRequirement(
         if (areAccountSettingsScopesEqual(scope, state.settingsScope)) {
             state.applySettingsLocal({ clientEncryptionRequirementLocalV1: requirement });
         } else {
-            const persisted = loadAccountSettings(scope);
-            saveAccountSettings(scope, settingsParse({ ...settingsParse(persisted.settings),
-                clientEncryptionRequirementLocalV1: requirement }), persisted.version ?? 0);
+            saveResolvedAccountSettings(scope, resolveAccountSettings(scope, { local: { clientEncryptionRequirementLocalV1: requirement } }), false);
         }
     };
     // A failed upload may strengthen the local minimum, but can never weaken it.

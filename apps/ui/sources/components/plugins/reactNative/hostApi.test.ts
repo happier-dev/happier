@@ -33,7 +33,7 @@ import { resolveThemeProfile } from '@/theme/profiles/resolveThemeProfile';
 import { resolveThemeStyleScales } from '@/theme/themeStyleScales';
 import type { Theme } from '@/theme';
 import type { SurfaceFinishGradient } from '@/theme/raisedEdge';
-import { PluginUiHostApiSurfaceContextV1Schema } from '@happier-dev/protocol/plugins/ui/client';
+import { PLUGIN_UI_INSTALLED_HOST_METHODS_V1, PluginUiHostApiSurfaceContextV1Schema } from '@happier-dev/protocol/plugins/ui/client';
 import {
     createPluginSurfaceHostApi,
     type PluginSurfaceHostApiHandlers,
@@ -1155,6 +1155,24 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         });
     }
 
+    it('exposes saving only on the writable mount', async () => {
+        const viewer = createAdapterOverHost({});
+        const save = vi.fn(async () => ({ status: 'saved', revision: 'new' } as const));
+        const editor = createAdapterOverHost({ saveOpenableContent: save });
+        try {
+            expect(viewer.api.saveOpenableContent).toBeUndefined();
+            const copy = {
+                ref: { kind: 'workspaceFile', handle: 'opened' }, expectedRevision: 'old', base64: '',
+                as: 'copy', copyNameSuffix: ', with changes',
+            } as const;
+            await expect(editor.api.saveOpenableContent?.(copy)).resolves.toEqual({ status: 'saved', revision: 'new' });
+            expect(save).toHaveBeenCalledWith(expect.objectContaining({ payload: copy }), undefined);
+        } finally {
+            viewer.dispose();
+            editor.dispose();
+        }
+    });
+
     it('tells the owner to stop an admitted Action control and settles once with the result the owner reports', async () => {
         const stop = new AbortController();
         const settled = vi.fn();
@@ -2087,7 +2105,8 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
 
     it('derives the advertised set from the canonical vocabulary, not a local list', () => {
         // Closure, not membership: a mount installing every canonical method
-        // advertises exactly the sole `PLUGIN_UI_HOST_METHODS_V1` tuple.
+        // advertises exactly Protocol's installed-surface projection of the tuple:
+        // proposing an answer belongs to the framed question page alone.
         // Adding a member to the canonical owner therefore flows through without
         // editing this adapter, and a stale local copy diverges immediately.
         const handlers = Object.fromEntries(
@@ -2097,7 +2116,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         ) as PluginSurfaceHostApiHandlers;
 
         expect(createAdapterOverHost(handlers).api.version().methods)
-            .toEqual([...PLUGIN_UI_HOST_METHODS_V1]);
+            .toEqual([...PLUGIN_UI_INSTALLED_HOST_METHODS_V1]);
         // `watchResource` is part of the initial semantic tuple, so a mount
         // that installed the handler advertises it without a second projection.
         expect(createAdapterOverHost(handlers).api.version().methods)

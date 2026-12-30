@@ -2,11 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
-import {
-  ReviewStepV1Schema,
-  type ReviewReviewerSelectionV1,
-  type ReviewStepV1,
-} from '@happier-dev/protocol/reviews/reviewStart';
+import type { ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -29,6 +25,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { ReviewLabel } from '../ReviewLabel';
+import { createReviewTryItStep, isReviewTryItStep, type ReviewDraftStep, type ReviewTryItStep } from './reviewTryItDraft';
 
 /** How the host shows one chosen reviewer: its list row's own mark and name, and a typed readiness warning. */
 export type ReviewStartReviewerPresentation = Readonly<{
@@ -41,15 +38,17 @@ export type ReviewStartReviewerPresentation = Readonly<{
 
 export type ReviewStartStepsProps = Readonly<{
   /** The draft steps in `review.start`'s own step shape; Focus may still be empty while authoring. */
-  steps: readonly ReviewStepV1[];
-  onStepsChange: (next: readonly ReviewStepV1[]) => void;
+  steps: readonly ReviewDraftStep[];
+  onStepsChange: (next: readonly ReviewDraftStep[]) => void;
   presentReviewer: (
     reviewer: ReviewReviewerSelectionV1,
     reviewerIndex: number,
     stepIndex: number,
   ) => ReviewStartReviewerPresentation;
   /** The host's shared Who list (ContextualStartComposerBody) bound to this step's reviewers. */
-  renderWho: (stepIndex: number, step: ReviewStepV1) => React.ReactNode;
+  renderWho: (stepIndex: number, step: ReviewDraftStep) => React.ReactNode;
+  /** What the testers of a Try it step share. A host that starts Try it passes it, and "Add a step" then offers one. */
+  renderTryIt?: (stepIndex: number, step: ReviewTryItStep) => React.ReactNode;
   /** The expansion owner reports whether any Who picker currently consumes discovery. */
   onWhoDemandChange?: (demanded: boolean) => void;
   /** The subject is a Session, so the step's reviewers may read its transcript as ordinary input. */
@@ -63,7 +62,8 @@ export type ReviewStartStepsProps = Readonly<{
 const FOLDED_MARKS = 3;
 const NO_STEP_INDEXES: ReadonlySet<number> = new Set();
 
-function stepTitle(step: ReviewStepV1): string {
+function stepTitle(step: ReviewDraftStep): string {
+  if (isReviewTryItStep(step)) return t('reviewWalkthrough.start.tryIt.title');
   return t(
     step.kind === 'verify'
       ? 'reviewWalkthrough.start.kindVerify'
@@ -128,7 +128,7 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
     [],
   );
   const updateStep = React.useCallback(
-    (index: number, change: (step: ReviewStepV1) => ReviewStepV1) => {
+    (index: number, change: (step: ReviewDraftStep) => ReviewDraftStep) => {
       onStepsChange(
         latest.current.map((step, at) => (at === index ? change(step) : step)),
       );
@@ -152,20 +152,38 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
     },
     [onStepsChange],
   );
-  const addStep = React.useCallback(() => {
-    const index = latest.current.length;
-    onStepsChange([
-      ...latest.current,
-      { kind: 'verify', reviewers: [], instructions: '' },
-    ]);
-    setOpen((current) => new Set([...current, index]));
-    setAdded((current) => new Set([...current, index]));
+  const runsOnlyTryIt = steps.length === 1 && isReviewTryItStep(steps[0]!);
+  const offersTryIt = props.renderTryIt !== undefined && !steps.some(isReviewTryItStep);
+  const addStep = React.useCallback((kind: ReviewDraftStep['kind']) => {
+    const step: ReviewDraftStep = kind === 'try' ? createReviewTryItStep() : { kind, reviewers: [], instructions: '' };
+    // Reviewers read the changes before anyone tries them, so a review joins a lone Try it in front.
+    const first = latest.current.length === 1 && isReviewTryItStep(latest.current[0]!);
+    const index = first ? 0 : latest.current.length;
+    onStepsChange(first ? [step, ...latest.current] : [...latest.current, step]);
+    const at = (current: ReadonlySet<number>) => new Set([...current].map(value => first ? value + 1 : value).concat(index));
+    setOpen(at);
+    setAdded(at(NO_STEP_INDEXES));
   }, [onStepsChange]);
+  const [addOpen, setAddOpen] = React.useState(false);
+  const addAnchor = React.useRef<View | null>(null);
+  const addItems = React.useMemo<readonly DropdownMenuItem[]>(() => [
+    ...(offersTryIt ? [{ id: 'try', testID: 'review-start-add-step:try', title: t('reviewWalkthrough.start.tryIt.title'),
+      subtitle: t('reviewWalkthrough.start.tryIt.addLine') }] : []),
+    ...(runsOnlyTryIt ? [] : [{ id: 'verify', testID: 'review-start-add-step:verify', title: t('reviewWalkthrough.start.kindVerify'),
+      subtitle: t('reviewWalkthrough.start.checksFindingsOf', { n: steps.length }) }]),
+    { id: 'review', testID: 'review-start-add-step:review', title: t('reviewWalkthrough.start.kindReview'),
+      ...(runsOnlyTryIt ? {} : { subtitle: t('reviewWalkthrough.start.reviewsSameChanges') }) },
+  ], [offersTryIt, runsOnlyTryIt, steps.length]);
   const commands = useCurrentUiContextLocalCommands(props.disabled ? [] : [{
     key: 'review.start.steps.add',
     title: t('reviewWalkthrough.start.addStep'),
-    description: 'review.start.steps.add — Add a step that checks the previous findings.',
-    invoke: addStep,
+    description: 'review.start.steps.add — Add a step that checks the previous findings, or name another with {kind: "review" | "verify" | "try"}.',
+    invoke: input => {
+      const kind = isJsonObject(input) && typeof input.kind === 'string' ? input.kind : runsOnlyTryIt ? 'review' : 'verify';
+      if (!addItems.some(item => item.id === kind)) return false;
+      addStep(kind as ReviewDraftStep['kind']);
+      return true;
+    },
   }], { unbound: 'local' });
 
   // The sheet has one left edge (lab `start-sheet`): step and option rows stand on it instead of their own inset.
@@ -180,6 +198,9 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
           expanded={open.has(index)}
           isNew={added.has(index)}
           compact={compact}
+          alone={steps.length === 1}
+          // Reviewers can go when testers stay: what is left is Run QA.
+          removable={index > 0 || (steps[1] !== undefined && isReviewTryItStep(steps[1]))}
           asksFocus={!props.focusInComposer || steps.length > 1 || step.instructions !== ''}
           focusExpanded={openFocus.has(index)}
           onToggleFocus={toggleFocus}
@@ -188,20 +209,29 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
           onRemove={removeStep}
           presentReviewer={props.presentReviewer}
           renderWho={props.renderWho}
+          renderTryIt={props.renderTryIt}
           transcriptAvailable={props.transcriptAvailable}
           disabled={props.disabled === true}
         />
       ))}
+      <View ref={addAnchor} collapsable={false}>
       <Item
         testID="review-start-add-step"
         title={t('reviewWalkthrough.start.addStep')}
-        subtitle={t('reviewWalkthrough.start.addStepLine', { n: steps.length })}
+        subtitle={runsOnlyTryIt ? t('reviewWalkthrough.start.kindReview')
+          : offersTryIt ? t('reviewWalkthrough.start.tryIt.addOrReview')
+          : t('reviewWalkthrough.start.addStepLine', { n: steps.length })}
         // Its words stand on the step titles' edge; the plus takes the steps' chevron column.
         rightElement={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
-        onPress={() => { void commands.invoke('review.start.steps.add'); }}
+        onPress={() => { if (offersTryIt) setAddOpen(value => !value); else void commands.invoke('review.start.steps.add'); }}
+        accessibilityExpanded={offersTryIt ? addOpen : undefined}
         disabled={props.disabled}
         showChevron={false}
       />
+      </View>
+      <DropdownMenu testID="review-start-add-step:list" open={addOpen && offersTryIt} onOpenChange={setAddOpen} items={addItems}
+        onSelect={kind => { void commands.invoke('review.start.steps.add', { kind }); }}
+        popoverAnchorRef={addAnchor} placement="bottom" matchTriggerWidth={false} />
     </View>
     </HappierBodyEdgeContext.Provider>
   );
@@ -210,7 +240,9 @@ export function ReviewStartSteps(props: ReviewStartStepsProps) {
 const ReviewStartStep = React.memo(function ReviewStartStep(
   props: Readonly<{
     index: number;
-    step: ReviewStepV1;
+    step: ReviewDraftStep;
+    alone: boolean;
+    removable: boolean;
     expanded: boolean;
     isNew: boolean;
     compact: boolean;
@@ -220,11 +252,12 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
     onToggle: (index: number, expanded: boolean) => void;
     onUpdate: (
       index: number,
-      change: (step: ReviewStepV1) => ReviewStepV1,
+      change: (step: ReviewDraftStep) => ReviewDraftStep,
     ) => void;
     onRemove: (index: number) => void;
     presentReviewer: ReviewStartStepsProps['presentReviewer'];
     renderWho: ReviewStartStepsProps['renderWho'];
+    renderTryIt: ReviewStartStepsProps['renderTryIt'];
     transcriptAvailable: boolean;
     disabled: boolean;
   }>,
@@ -233,6 +266,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
   const { index, step, onToggle, onUpdate, onRemove } = props;
   const testID = `review-start-step:${index}`;
   const verifies = index > 0 && step.kind === 'verify';
+  const tries = isReviewTryItStep(step);
   const reviewers = React.useMemo(
     () =>
       step.reviewers.map((reviewer, reviewerIndex) => ({
@@ -243,16 +277,23 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
   );
   const warning =
     reviewers.find((reviewer) => reviewer.warning)?.warning ?? null;
-  const transcriptReaders = props.transcriptAvailable ? step.reviewers.flatMap((reviewer, reviewerIndex) => {
+  const transcriptReaders = props.transcriptAvailable && !tries ? step.reviewers.flatMap((reviewer, reviewerIndex) => {
     const presentation = reviewers[reviewerIndex];
     if (reviewer.kind === 'person' || !presentation?.canReadTranscript) return [];
     return [{ reviewerIndex, name: presentation.name, enabled: reviewer.includeSessionTranscript === true }];
   }) : [];
+  const canShareFindings = verifies && step.reviewers.filter(reviewer => reviewer.kind !== 'person').length > 1;
+  const sharesFindings = !tries && step.shareFindings === true;
+  const setSharesFindings = (share: boolean) => onUpdate(index, current => {
+    if (isReviewTryItStep(current)) return current;
+    const { shareFindings: _previous, ...rest } = current;
+    return share ? { ...rest, shareFindings: true } : rest;
+  });
   const [menuOpen, setMenuOpen] = React.useState(false);
   const menuAnchor = React.useRef<View | null>(null);
   const menuItems = React.useMemo<readonly DropdownMenuItem[]>(
     () => [
-      {
+      ...(index === 0 || tries ? [] : [{
         id: 'verify',
         testID: `${testID}:menu:verify`,
         title: t('reviewWalkthrough.start.checksFindingsOf', { n: index }),
@@ -263,7 +304,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
         testID: `${testID}:menu:review`,
         title: t('reviewWalkthrough.start.reviewsSameChanges'),
         checked: step.kind === 'review',
-      },
+      }]),
       {
         id: 'remove',
         testID: `${testID}:menu:remove`,
@@ -271,14 +312,14 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
         destructive: true,
       },
     ],
-    [index, step.kind, testID],
+    [index, step.kind, testID, tries],
   );
   const onMenu = React.useCallback(
     (id: string) => {
       setMenuOpen(false);
       if (id === 'remove') onRemove(index);
       else if (id === 'verify' || id === 'review')
-        onUpdate(index, (current) => ({ ...current, kind: id }));
+        onUpdate(index, (current) => isReviewTryItStep(current) ? current : { ...current, kind: id });
     },
     [index, onRemove, onUpdate],
   );
@@ -307,17 +348,17 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
         updateFocus(input.value);
       },
     },
-    ...(index > 0 ? [{
+    ...(index > 0 && !tries ? [{
       key: `${commandPrefix}.kind`,
       title: t('reviewWalkthrough.start.stepOptions', { n: index + 1 }),
       description: `${commandPrefix}.kind — Choose this step's kind with {value: "review" | "verify"}.`,
       invoke: (input: PluginUiJsonValueV1 | undefined) => {
         if (!isJsonObject(input)) return false;
-        const kind = ReviewStepV1Schema.shape.kind.safeParse(input.value);
-        if (!kind.success) return false;
-        onMenu(kind.data);
+        if (input.value !== 'review' && input.value !== 'verify') return false;
+        onMenu(input.value);
       },
-    }, {
+    }] : []),
+    ...(props.removable ? [{
       key: `${commandPrefix}.remove`,
       title: t('reviewWalkthrough.start.removeStep'),
       description: `${commandPrefix}.remove — Remove this step.`,
@@ -351,12 +392,13 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       </Text>
     </View>
   ) : null;
+  const focusLabel = t(tries ? 'reviewWalkthrough.start.tryIt.whatToCheck' : 'reviewWalkthrough.start.focus');
   const summary = (
     <View style={styles.summary}>
       <Text style={[styles.line, styles.names]} numberOfLines={1}>
         {reviewers.length > 0
           ? reviewers.map((reviewer) => reviewer.name).join(', ')
-          : t('reviewWalkthrough.start.noReviewers')}
+          : t(tries ? 'reviewWalkthrough.start.tryIt.noTesters' : 'reviewWalkthrough.start.noReviewers')}
       </Text>
       {warning ? (
         <View style={styles.warning}>
@@ -389,7 +431,7 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       </View>
     ) : null;
   const menu =
-    index > 0 && props.expanded ? (
+    props.removable && props.expanded ? (
       <View ref={menuAnchor} collapsable={false}>
         <IconButton
           testID={`${testID}:menu`}
@@ -415,6 +457,40 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
         />
       </View>
     ) : null;
+
+  const focus = props.asksFocus ? <View style={styles.field}>
+        {props.compact && !tries ? (
+          <RoundButton
+            testID={`${testID}:focus-toggle`}
+            title={focusLabel}
+            size="small"
+            display="secondary"
+            style={styles.focusToggle}
+            expanded={props.focusExpanded}
+            trailing={<DisclosureCaret expanded={props.focusExpanded} density="compact" />}
+            onPress={() => props.onToggleFocus(index)}
+          />
+        ) : <ReviewLabel>{focusLabel}</ReviewLabel>}
+        {(!props.compact || tries || props.focusExpanded) && <FieldTextInput
+          testID={`${testID}:focus`}
+          value={step.instructions}
+          onChangeText={updateFocus}
+          placeholder={t(
+            tries
+              ? 'reviewWalkthrough.start.tryIt.whatToCheckPlaceholder'
+              : verifies
+                ? 'reviewWalkthrough.start.focusVerifyPlaceholder'
+                : 'reviewWalkthrough.start.focusPlaceholder',
+          )}
+          accessibilityLabel={focusLabel}
+          editable={!props.disabled}
+        />}
+      </View> : null;
+  const who = <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index, step)}</HappierBodyEdgeContext.Provider>;
+  // Run QA (lab `start:runqa`): one step needs no step head, and what to check leads.
+  if (tries && props.alone) return <View testID={testID} style={styles.body}>
+    {focus}{props.renderTryIt?.(index, step)}{who}
+  </View>;
 
   return (
     <ExpandableItem
@@ -454,33 +530,23 @@ const ReviewStartStep = React.memo(function ReviewStartStep(
       bodyStyle={styles.body}
     >
       {/* The Who list's menu rows hang their own inset onto the sheet's edge; they are not body-edge rows. */}
-      <HappierBodyEdgeContext.Provider value={false}>{props.renderWho(index, step)}</HappierBodyEdgeContext.Provider>
-      {props.asksFocus ? <View style={styles.field}>
-        {props.compact ? (
-          <RoundButton
-            testID={`${testID}:focus-toggle`}
-            title={t('reviewWalkthrough.start.focus')}
-            size="small"
-            display="secondary"
-            style={styles.focusToggle}
-            expanded={props.focusExpanded}
-            trailing={<DisclosureCaret expanded={props.focusExpanded} density="compact" />}
-            onPress={() => props.onToggleFocus(index)}
-          />
-        ) : <ReviewLabel>{t('reviewWalkthrough.start.focus')}</ReviewLabel>}
-        {(!props.compact || props.focusExpanded) && <FieldTextInput
-          testID={`${testID}:focus`}
-          value={step.instructions}
-          onChangeText={updateFocus}
-          placeholder={t(
-            verifies
-              ? 'reviewWalkthrough.start.focusVerifyPlaceholder'
-              : 'reviewWalkthrough.start.focusPlaceholder',
-          )}
-          accessibilityLabel={t('reviewWalkthrough.start.focus')}
-          editable={!props.disabled}
-        />}
-      </View> : null}
+      {tries ? props.renderTryIt?.(index, step) : null}
+      {who}
+      {focus}
+      {canShareFindings ? (
+        <Item
+          testID={`${testID}:share-findings`}
+          title={t('reviewWalkthrough.start.shareFindings')}
+          subtitle={sharesFindings ? undefined : t('reviewWalkthrough.start.eachChecksEverything')}
+          accessibilityLabel={t('reviewWalkthrough.start.shareFindings')}
+          accessibilityRole="switch"
+          accessibilityChecked={sharesFindings}
+          disabled={props.disabled}
+          onPress={() => setSharesFindings(!sharesFindings)}
+          showChevron={false}
+          rightElement={<Switch value={sharesFindings} disabled={props.disabled} onValueChange={setSharesFindings} />}
+        />
+      ) : null}
       {transcriptReaders.map(({ reviewerIndex, name, enabled }) => {
         const setIncluded = (value: boolean) => {
           void commands.invoke(`${commandPrefix}.reviewer.${reviewerIndex}.transcript`, { value });

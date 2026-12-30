@@ -1,7 +1,9 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
+import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
+import { normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { SessionAttachmentHandleV1 } from '@happier-dev/protocol/transfers/sessions/sessionAttachmentHandleV1';
-import { ActionExecuteFailureSchema, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, projectUnexpectedActionFailureV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { supportsMachineOperationProtocolCapabilityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { supportsSessionMessageInputJsonSchema } from '@happier-dev/protocol/actions/actionInputJsonSchemaValidation';
 import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
@@ -12,6 +14,8 @@ import { isApprovalResultRouteAwayV1 } from '@happier-dev/protocol/approvals/app
 import { isHostApprovalResultInputV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { readConflictingSessionMessageArrival } from '@/sync/api/session/sessionMessageInvocationApi';
+import { readSessionMessageReply } from '@/sync/api/session/sessionMessageReplyApi';
+import { readSessionTranscriptForAction } from '@/sync/api/session/sessionTranscriptActions';
 import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -24,13 +28,15 @@ import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } f
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { storage } from '@/sync/domains/state/storage';
 import { observeComposerSubmissionCleanup } from '@/sync/domains/transfers/ops/observeComposerSubmissionCleanup';
-import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
+import { renewLentConnectedAccountsInContext, renewReportedLentConnectedAccountInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
 import { resolveSessionMessageMachineId, type readMachineControlTargetForSessionAuthority } from '@/sync/ops/sessionMachineTarget';
 import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { projectServerScopedSessionSendMessageResult, sendSessionMessageWithServerScope, STALE_SESSION_ATTACHMENTS } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
+import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal, type LazyActionAccountContext } from './actionAccountContext';
 import { executeAccountHomeCloudAction, isActionMachineMissingAtHome, readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
@@ -46,6 +52,7 @@ import { observeSessionAtHome } from './openSessionAtHome';
 export type SessionMessageDelivery = (
   args: Parameters<NonNullable<ActionExecutorDeps['sessionSendMessage']>>[0],
   homeResume?: HomeResumeIntent,
+  onAdmittedStartRefusal?: (refusal: ActionExecuteFailure) => void,
 ) => ReturnType<NonNullable<ActionExecutorDeps['sessionSendMessage']>>;
 
 export function projectSessionMessageTarget({ session, target }: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>) {
@@ -54,7 +61,7 @@ export function projectSessionMessageTarget({ session, target }: Awaited<ReturnT
   const processFingerprint = metadata?.hostProcessInstanceFingerprint;
   const machineId = resolveSessionMessageMachineId(session, target);
   return { sessionId: session.id, machineId, replacementContinuation: session.replacementContinuation, runtimePlacement: session.runtimePlacement, encryptionMode: session.encryptionMode, archived: session.archivedAt != null,
-    stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION],
+    stopped: session.active === false, start: session[SESSION_OWNER_METADATA_PROJECTION], metadata,
     stopHold: metadata ? readSessionExplicitStopV1FromMetadata(metadata) : null,
     isRecipient: isSessionAccessRecipient(session.access, session.accessLevel),
     hostOccurrence: [metadata?.hostPid ?? null, typeof processStartTime === 'number' ? processStartTime : null,
@@ -77,7 +84,7 @@ export type SessionMessageTargetContext = ActionExecutorContext & {
 export async function deliverSessionMessageToAccountPending(
   args: Parameters<SessionMessageDelivery>[0],
   resumeWhenAvailable?: boolean,
-  targetMachineId?: string,
+  pendingOptions?: Readonly<{ retainForRetry?: true; reviewApplyRetrySelection?: string }>,
 ) {
   const { sessionId, message, serverId, recipient, requestedAction, displayText, messageMeta, permissionModeOverride, localId, signal } = args;
   const hostAdmissionOrigin = args.inputAdmission
@@ -87,7 +94,7 @@ export async function deliverSessionMessageToAccountPending(
   return projectServerScopedSessionSendMessageResult(await sendSessionMessageWithServerScope({
     sessionId, message, messageLocalId: localId, serverId, recipient, requestedAction, displayText,
     metaOverrides: args.modelSelection ? withSessionMessageModelSelectionV1(metaOverrides, args.modelSelection) : metaOverrides,
-    hostAdmissionOrigin, signal, resumeWhenAvailable, targetMachineId,
+    hostAdmissionOrigin, signal, resumeWhenAvailable, ...pendingOptions, requireOwnBoundKey: args.requireOwnBoundResultKey,
   }));
 }
 
@@ -96,6 +103,7 @@ export type SessionMessageComposerSubmission = Readonly<{
     isCurrent: () => boolean;
     /** What is attached, in the host's own words, when the approval is the only place the person sees it. */
     reviewLabel?: string;
+    homePictureSubmission?: import('@/sync/api/homeSessionInputPictures').HomeSessionPictureSubmission;
     legacyAttachments?: Readonly<{
       drafts: readonly import('@/components/sessions/attachments/attachmentDraftModel').AttachmentDraft[];
       config: import('@/sync/domains/transfers/ops/uploadSessionAttachment').AttachmentsUploadConfig;
@@ -119,15 +127,15 @@ export function createSessionMessageDelivery(params: Readonly<{
   assertExpectedAccount: (account: Pick<LazyActionAccountContext, 'accountId'>, context?: ActionExecutorContext) => void;
   /** Starts a stopped Session and waits until it answers; what it returns says why it didn't. */
   startStoppedSession: (account: LazyActionAccountContext, stopped: Awaited<ReturnType<typeof readMachineControlTargetForSessionAuthority>>,
-    context: ActionExecutorContext) => Promise<ActionExecuteFailure | null>;
-  /** The message goes out now, and this call then lasts until the Session answers it. */
-  onReplyAwaited?: (signal?: AbortSignal) => void;
+    context: ActionExecutorContext, heldLocalId?: string) => Promise<ActionExecuteFailure | null>;
+  /** The transport issues the message to this Session and the call waits for its result. */
+  onReplyAwaited?: (target: SessionAddress, signal?: AbortSignal) => void;
 }>): SessionMessageDelivery {
   const accountContext = params.account;
   const composerSubmission = params.composerSubmission;
   const readAccountSessionControlTarget = params.readTarget;
   const assertExpectedActionAccount = params.assertExpectedAccount;
-  return async (args, homeResume) => {
+  return async (args, homeResume, onAdmittedStartRefusal) => {
     const { sessionId, serverId, localId, signal } = args;
     const requiresReplyCustody = args.reply === 'wait' || args.reply === 'return';
     if (composerSubmission && (!composerSubmission.isCurrent() || signal?.aborted)) {
@@ -192,18 +200,26 @@ export function createSessionMessageDelivery(params: Readonly<{
         }
         if (opened) opened = { ...opened, session: { ...opened.session, archivedAt: null } };
       }
-      if (target.runtimePlacement?.kind === 'home') {
+      const pictureSubmission = composerSubmission?.homePictureSubmission;
+      if (pictureSubmission && (participantRecipient || target.runtimePlacement?.kind !== 'home')) {
+        return buildUnavailableSessionInputTargetFailureV1();
+      }
+      if (target.runtimePlacement?.kind === 'home' && !args.requireOwnBoundResultKey) {
         if (args.sessionInputSource || composerSubmission?.legacyAttachments) {
           return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.message.send' };
         }
+        const input = pictureSubmission?.retainedSendInput ?? { ...authoredInput, sessionId };
+        await pictureSubmission?.onSendPrepared?.(input);
         const execution = await executeAccountHomeCloudAction({
-          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...authoredInput, sessionId },
-          sessionEncryptionMode: target.encryptionMode, requestId: actionContext.actionRequestId ?? randomUUID(),
+          account, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1, input: { ...input, sessionId },
+          sessionEncryptionMode: target.encryptionMode, ownerMetadata: target.start?.ownerMetadata, sessionMetadata: target.metadata, personAuthoredInApp,
+          requestId: actionContext.actionRequestId ?? randomUUID(),
           context: { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal,
         });
         return execution.ok ? execution.result : execution;
       }
       let resumedOnReplacement = false;
+      let startReplacement: ((heldLocalId?: string) => Promise<ActionExecuteFailure | null>) | undefined;
       const continuation = target.replacementContinuation;
       if (opened && continuation && personAuthoredInApp
         && homeResume !== 'queue_only' && args.requestedAction?.kind !== 'reset_start') {
@@ -213,34 +229,43 @@ export function createSessionMessageDelivery(params: Readonly<{
         const basePath = opened.target?.basePath ?? readSessionOwnerMetadataView(opened.session)?.path;
         if (!basePath) return buildUnavailableSessionInputTargetFailureV1();
         if (!opened.session.active) {
-          const refused = await params.startStoppedSession(account, { session: opened.session,
-            target: { machineId: continuation.machineId, basePath, confidence: 'metadata_direct' } },
-          { ...actionContext, signal });
-          if (refused) return refused;
-          const readResumingAt = () => {
-            const session = storage.getState().sessions[sessionId];
-            const scope = account.accountLifetime.scope;
-            return typeof session?.serverId === 'string'
-              && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
-              && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? session.resumingAt ?? null : null;
-          };
-          const wasResuming = readResumingAt() !== null;
-          const unavailable = buildUnavailableSessionInputTargetFailureV1();
-          const active = await observeSessionAtHome<true | ActionExecuteFailure>({ account, sessionId, machineId: continuation.machineId, signal },
-            async (machine, observationSignal) => {
-              const resumingEnded = wasResuming && readResumingAt() === null;
-              const current = await readAccountSessionControlTarget(account, sessionId, observationSignal).catch(error => {
-                if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
-                throw error;
+          const stopped = { session: opened.session,
+            target: { machineId: continuation.machineId, basePath, confidence: 'metadata_direct' as const } };
+          startReplacement = async heldLocalId => {
+            const refused = await params.startStoppedSession(account, stopped, { ...actionContext, signal }, heldLocalId);
+            if (refused) return {
+              ...refused,
+              details: {
+                ...(typeof refused.details === 'object' && refused.details !== null ? refused.details : {}),
+                replacementContinuation: continuation,
+              },
+            };
+            if (heldLocalId) return null;
+            const readResumingAt = () => {
+              const session = storage.getState().sessions[sessionId];
+              const scope = account.accountLifetime.scope;
+              return typeof session?.serverId === 'string'
+                && areServerAccountScopesEqual(getActiveServerAccountScope(), scope)
+                && areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId) ? session.resumingAt ?? null : null;
+            };
+            const wasResuming = readResumingAt() !== null;
+            const unavailable = buildUnavailableSessionInputTargetFailureV1();
+            const active = await observeSessionAtHome<true | ActionExecuteFailure>({ account, sessionId, machineId: continuation.machineId, signal },
+              async (machine, observationSignal) => {
+                const resumingEnded = wasResuming && readResumingAt() === null;
+                const current = await readAccountSessionControlTarget(account, sessionId, observationSignal).catch(error => {
+                  if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
+                  throw error;
+                });
+                if (!current || current.session.archivedAt != null) return unavailable;
+                if (current.session.active && !current.session.replacementContinuation) return true;
+                if (!current.session.active && resumingEnded) {
+                  return { ...unavailable, details: { retryable: true } };
+                }
+                return machine === 'away' || machine === 'removed' ? unavailable : null;
               });
-              if (!current || current.session.archivedAt != null) return unavailable;
-              if (current.session.active && !current.session.replacementContinuation) return true;
-              if (!current.session.active && resumingEnded) {
-                return { ...unavailable, details: { retryable: true } };
-              }
-              return machine === 'away' || machine === 'removed' ? unavailable : null;
-            });
-          if (active !== true) return active;
+            return active === true ? null : active;
+          };
         }
         target = { ...target, machineId: continuation.machineId, stopped: false };
         resumedOnReplacement = true;
@@ -256,8 +281,8 @@ export function createSessionMessageDelivery(params: Readonly<{
       const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
       // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
       // One that would join the running turn when it can is as ordinary: without that turn it waits too.
-      const mayWaitForMachine = (args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active')
-        && machine?.managedMachineRef === null;
+      const ordinarySend = args.requestedAction?.kind === 'enqueue' || args.requestedAction?.kind === 'steer_if_active';
+      const mayWaitForMachine = ordinarySend && machine?.managedMachineRef === null;
       const pendingWhileOffline = !resumedOnReplacement && mayWaitForMachine && reachability === 'unreachable';
       // That Machine runs the Session without the person's sign-in, and the Action below would carry it there.
       const startsWithoutSignIn = isMachineStartedByWaitingInput(machine);
@@ -294,11 +319,20 @@ export function createSessionMessageDelivery(params: Readonly<{
       const approvalResultAdmission = isApprovalResult ? buildTrustedHostSessionInputAdmissionV1('mcp') : undefined;
       const requester = args.context.actionRequestAttributionV1?.requester;
       const approvalResultMayWait = isApprovalResult && args.requestedAction?.kind === 'enqueue'
-        && machine !== null
+        && !isRecipient
         && (!args.context.actionRequestAttributionV1
           || requester != null && requester.accountId === account.accountId && requester.serverId === account.serverIdentityId);
       const allowsForgeEvidence = isApprovalResult ? !(pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine)
         : isRecipient && !pendingForHiddenMachine;
+      const humanOrigin = (isRecipient || pendingWithoutSignIn) && args.reply === 'return' && args.returnToSessionId
+        && (args.callerSurface ?? actionContext.surface) === 'ui' && actionContext.authority === 'present_user' && !args.inputAdmission
+        ? { sessionId: args.returnToSessionId } : undefined;
+      const hostInputAdmission = humanOrigin && buildTrustedHostSessionInputAdmissionV1('ui');
+      const homeAdmission = approvalResultAdmission ?? (hostInputAdmission ? {
+        ...hostInputAdmission,
+        request: { ...hostInputAdmission.request, replyIntent: { mode: 'return' as const, humanOrigin } },
+      } : args.inputAdmission ?? (args.callerSurface === 'agent' && actionContext.surface === 'ui'
+        ? buildTrustedHostSessionInputAdmissionV1(args.callerSurface) : undefined));
       const canWaitAtHome = account.credentialAuthorityKind === 'account'
         && (!args.actionCaller || args.actionCaller.kind === 'host')
         && (isApprovalResult ? approvalResultMayWait
@@ -313,24 +347,52 @@ export function createSessionMessageDelivery(params: Readonly<{
           ...(isRecipient && args.reply !== 'return' ? { reply: undefined, wait: undefined } : {}),
           ...((takesFiles || hasUploadedComposerFiles) && args.authoredInput.structuredInput
             ? { structuredInput: { ...args.authoredInput.structuredInput, sessionAttachments: undefined } } : {}),
-          request: (approvalResultAdmission ?? args.inputAdmission)?.request });
-      const waitAtHome = async (resumeWhenAvailable?: true, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>) => {
-        // Home's exact Session read supplies the shared computer even when the guest has no owner metadata.
-        const targetsGuestRun = isRecipient && args.recipient?.kind === 'execution_run';
-        if (targetsGuestRun && isSessionMachineNotSharedV1({ role: 'recipient', machineId })) return refuseSessionMachineNotSharedV1();
+          request: homeAdmission?.request });
+      const renewal = !isApprovalResult && !args.sessionInputSource && !participantRecipient && 'message' in authoredInput
+        && args.requestedAction?.kind !== 'reset_start'
+        ? renewReportedLentConnectedAccountInContext(account, target,
+          { ...actionContext, actionCaller: args.actionCaller ?? actionContext.actionCaller }, signal)
+        : undefined;
+      if (renewal) await renewal;
+      const isMountedReviewApply = actionContext.retainReviewSessionMessageForRetry === true
+        && actionContext.surface === 'ui' && actionContext.authority === 'present_user' && (args.actionCaller ?? actionContext.actionCaller)?.kind === 'host';
+      const waitAtHome = async (resumeWhenAvailable?: boolean, withFiles?: Pick<typeof args, 'message' | 'messageMeta'>,
+        retainForRetry?: true) => {
         if (resumeWhenAvailable && target.stopped && !isRecipient && !isApprovalResult) {
-          await renewLentConnectedAccountsInContext(account, target, signal);
+          const refusal = await renewLentConnectedAccountsInContext(account, target, signal);
+          if (refusal) return refusal;
         }
         const waiting = await withActionAccountRequestSignal(account, signal, pendingSignal =>
           deliverSessionMessageToAccountPending({ ...args, ...withFiles, serverId: account.serverId, signal: pendingSignal,
-            ...(approvalResultAdmission ? { inputAdmission: approvalResultAdmission } : {}) },
-          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined), targetsGuestRun ? machineId ?? undefined : undefined));
+            inputAdmission: homeAdmission },
+          resumeWhenAvailable ?? (homeResume === 'queue_only' ? false : undefined), { retainForRetry,
+            reviewApplyRetrySelection: isMountedReviewApply ? actionContext.reviewApplyRetrySelection : undefined }));
         if (resumeWhenAvailable && authoredByPerson && 'status' in waiting && waiting.status === 'accepted') {
           endSessionStopHold({ accountLifetime: account.accountOnlyLifetime, sessionId, seen: target.stopHold });
         }
         if (authoredByPerson && pendingWithoutSignIn) tellSessionElsewhere(account.accountOnlyLifetime, sessionId);
         return waiting;
       };
+      if (startReplacement) {
+        if ((ordinarySend || args.requestedAction?.kind === 'send_now') && canWaitAtHome && !isRecipient
+          && !requiresTargetInputSchema && !isApprovalResult) {
+          // A replacement may discover that the Agent's old conversation is gone. Resume the
+          // waiting original, so the Home can still release it into Continue with history.
+          const waiting = await waitAtHome(false);
+          if (!('status' in waiting) || waiting.status !== 'accepted' && waiting.status !== 'alreadyAccepted') return waiting;
+          const refused = await startReplacement(waiting.localId);
+          if (!refused) return waiting;
+          onAdmittedStartRefusal?.(refused);
+          const errorDetail = normalizeSpawnSessionErrorDetail(
+            refused.details && typeof refused.details === 'object' && 'errorDetail' in refused.details
+              ? refused.details.errorDetail : undefined,
+          ) ?? normalizeSpawnSessionErrorDetail({ kind: 'launch_error', code: refused.errorCode, message: refused.error });
+          return { status: 'failed', localId: waiting.localId, code: 'resume_failed', admissionResult: waiting,
+            ...(errorDetail ? { errorDetail } : {}) };
+        }
+        const refused = await startReplacement();
+        if (refused) return refused;
+      }
       // The Session takes the person's files; the message then names each by the handle it got for it.
       const uploadFiles = async (executionMachineId: string, structuredInput: AuthoredStructuredInput) => {
         const files = composerSubmission?.legacyAttachments;
@@ -360,7 +422,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         });
       };
       // The running Session takes the files first, so the waiting message no longer depends on their upload.
-      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: true, taken?: Awaited<ReturnType<typeof uploadFiles>>) => {
+      const waitWithFiles = async (executionMachineId: string, resumeWhenAvailable?: boolean, taken?: Awaited<ReturnType<typeof uploadFiles>>) => {
         const structuredInput = args.authoredInput && 'message' in args.authoredInput ? args.authoredInput.structuredInput : undefined;
         const files = taken ?? await uploadFiles(executionMachineId, structuredInput);
         if (files && !('message' in files)) return files;
@@ -380,9 +442,17 @@ export function createSessionMessageDelivery(params: Readonly<{
         return arrival === 'arrived' ? { status: 'alreadyAccepted' as const, localId }
           : arrival === 'absent' ? { status: 'outcomeUnknown' as const, localId, code: queued.errorCode } : queued;
       };
-      if (isApprovalResult && canWaitAtHome && (pendingWhileOffline || pendingWithoutSignIn)) return await queueApprovalResult();
+      if (isApprovalResult && args.requireOwnBoundResultKey) return await queueApprovalResult();
+      if (isApprovalResult && canWaitAtHome && (machine === null || pendingWhileOffline || pendingWithoutSignIn)) {
+        return await queueApprovalResult();
+      }
       const queueIfAway = (errorCode: string | null | undefined) => isApprovalResult && canWaitAtHome
         && isApprovalResultRouteAwayV1(errorCode) ? queueApprovalResult() : null;
+      if (renewal && canWaitAtHome) {
+        // The renewed grant can end the running process. Home can keep the input across that transition.
+        const resume = homeResume !== 'queue_only';
+        return takesFiles && machineId ? await waitWithFiles(machineId, resume) : await waitAtHome(resume);
+      }
       if (!isApprovalResult && canWaitAtHome
         && (isRecipient || pendingForManagedStart || pendingWhileOffline || pendingForHiddenMachine || pendingWithoutSignIn || onlyQueued)) {
         // Home owns exact placement and activation for a managed computer that starts or
@@ -400,9 +470,13 @@ export function createSessionMessageDelivery(params: Readonly<{
           ? { status: 'held' as const, localId: waiting.localId, code: 'session_input_target_unavailable' as const } : waiting;
       }
       // The Home knew before the app that this Machine is away. It handed the message to nobody, so it waits there.
-      const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => !isApprovalResult && canWaitAtHome && mayWaitForMachine
-        && refusal.errorCode === 'target_unavailable'
-        && MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data?.reason === 'machine_offline';
+      const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details' | 'failureCause' | 'effectAttempted'>) => {
+        if (isApprovalResult || !canWaitAtHome || !ordinarySend || refusal.errorCode !== 'target_unavailable'
+          || refusal.effectAttempted === true) return false;
+        const cause = refusal.failureCause;
+        return cause?.phase === 'machines.managed.wake' && 'nativeErrorReason' in cause && cause.nativeErrorReason === MANAGED_LIFECYCLE_PENDING
+          || MachineAvailabilityDiagnosticV1Schema.safeParse(refusal.details).data?.reason === 'machine_offline';
+      };
       if (!isApprovalResult && isSessionMachineNotSharedV1({ role: isRecipient ? 'recipient' : 'owner', machineId })) return refuseSessionMachineNotSharedV1();
       const unavailableMachine = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' } as const;
       if (!machineId || hiddenByHome) return unavailableMachine;
@@ -424,6 +498,16 @@ export function createSessionMessageDelivery(params: Readonly<{
         serverId: account.serverId, runtimeAccountId: account.accountId,
         externalActionTarget: { kind: 'machine', machineId } };
       const execute = createUiAccountAction({ account });
+      const nameUnavailableAskMachine = (failure: ActionExecuteFailure): ActionExecuteFailure => {
+        if (args.reply !== 'return' || actionContext.surface !== 'ui' || failure.errorCode !== 'target_unavailable') return failure;
+        const details = failure.details;
+        const diagnostic = MachineAvailabilityDiagnosticV1Schema.safeParse(
+          typeof details === 'object' && details !== null && 'diagnostic' in details ? details.diagnostic : details,
+        ).data;
+        if (!diagnostic) return failure;
+        const namedMachine = machine ?? resolveServerScopedMachine(storage.getState(), account.serverId, machineId);
+        return { ...failure, details: { diagnostic, machineDisplayName: getMachineDisplayName(namedMachine) } };
+      };
       let advertisedInputSchema: object | undefined;
       if (requiresReplyCustody) {
         // Overlap independent machine capability HTTP read and target input-schema RPC while keeping capability refusal precedence first.
@@ -444,6 +528,10 @@ export function createSessionMessageDelivery(params: Readonly<{
         if (schemaOutcome.status === 'rejected') {
           throwIfAborted(signal);
           account.assertCurrent();
+          const refusal = normalizeActionExecutorThrownError(schemaOutcome.reason, 'session.message.input_schema');
+          if (args.reply === 'return' && actionContext.surface === 'ui' && refusal.errorCode === 'target_unavailable') {
+            return nameUnavailableAskMachine({ ok: false, ...refusal });
+          }
           return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
             failureCause: projectActionFailureCauseV1(schemaOutcome.reason, 'session.message.input_schema') };
         }
@@ -459,14 +547,21 @@ export function createSessionMessageDelivery(params: Readonly<{
         } catch (error) {
           throwIfAborted(signal);
           account.assertCurrent();
-          const refusal = normalizeActionExecutorThrownError(error);
+          const refusal = normalizeActionExecutorThrownError(error, 'session.message.input_schema');
           const queued = isApprovalResult ? await queueIfAway(refusal.errorCode) : null;
           if (queued) return queued;
           const waiting = waitAfterSignInRefusal(refusal);
           if (waiting) return await waiting;
           if (waitsAfterRefusal(refusal)) return await waitWithFiles(machineId, asksForStart ? true : undefined);
-          const failureCause = projectActionFailureCauseV1(error, 'session.message.input_schema');
-          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable', failureCause };
+          if (personAuthoredInApp && !isApprovalResult) {
+            // Only the schema read ran. A lost read receipt leaves Send unadmitted.
+            if (isActionOutcomeUnknownErrorCodeV1(refusal.errorCode)) {
+              return { ...refusal, ...projectUnexpectedActionFailureV1(false), effectAttempted: false };
+            }
+            return { ok: false, ...refusal, effectAttempted: false };
+          }
+          return { ok: false, errorCode: 'session_input_target_unavailable', error: 'session_input_target_unavailable',
+            failureCause: refusal.failureCause };
         }
         account.assertCurrent();
         throwIfAborted(signal);
@@ -513,10 +608,18 @@ export function createSessionMessageDelivery(params: Readonly<{
         await observeComposerSubmissionCleanup(preparedAttachments?.releaseOnRejection);
         return { ok: false, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
       }
-      if (args.reply === 'wait') params.onReplyAwaited?.(signal);
+      const onReplyAwaited = args.reply === 'wait' ? params.onReplyAwaited : undefined;
+      const executionContext = onReplyAwaited ? {
+        ...context,
+        onTransportIssued: () => {
+          context.onTransportIssued?.();
+          // Let physical dispatch proceed before starting playback. Acceptance is still pending.
+          queueMicrotask(() => onReplyAwaited({ serverId: account.serverId, sessionId }, signal));
+        },
+      } : context;
       let result: Awaited<ReturnType<typeof execute>>;
       try {
-        result = await execute({ actionId: 'session.message.send', input, context, ...(signal ? { signal } : {}) });
+        result = await execute({ actionId: 'session.message.send', input, context: executionContext, ...(signal ? { signal } : {}) });
       } catch (error) {
         const queued = isApprovalResult ? await queueIfAway(normalizeActionExecutorThrownError(error).errorCode) : null;
         if (queued) return queued;
@@ -527,6 +630,36 @@ export function createSessionMessageDelivery(params: Readonly<{
         return canWaitAtHome && args.requestedAction?.kind === 'enqueue' ? await waitAtHome() : unavailableMachine;
       }
       const failure = ActionExecuteFailureSchema.safeParse(result);
+      const receiptLost = failure.success && failure.data.effectAttempted !== false
+        && isActionOutcomeUnknownErrorCodeV1(failure.data.errorCode);
+      if (receiptLost && localId && canWaitAtHome && isMountedReviewApply
+        && !requiresReplyCustody && !isRecipient && !composerSubmission && 'message' in input) {
+        const arrival = await readConflictingSessionMessageArrival({ scope: account.accountLifetime.scope, sessionId, localId,
+          message: input.message, isCurrent: account.accountLifetime.isCurrent }).catch(() => undefined);
+        account.assertCurrent();
+        throwIfAborted(signal);
+        if (arrival === 'arrived') return { status: 'alreadyAccepted' as const, localId };
+        if (arrival !== 'different') return await waitAtHome(undefined, undefined, true);
+      }
+      if (args.reply === 'wait' && localId && receiptLost) {
+        // The original input can still be settling when the Action receipt is lost.
+        const scope = account.accountLifetime.scope;
+        const reply = await readSessionMessageReply({ scope, sessionId, localId, signal, waitForSettlement: true });
+        account.assertCurrent();
+        throwIfAborted(signal);
+        const outcome = reply.status === 'available' && reply.progress.mode === 'wait' ? reply.progress.outcome : undefined;
+        if (outcome?.kind === 'answer' && 'result' in outcome && outcome.result.sessionId === sessionId) {
+          const { messageId } = outcome.result;
+          const transcript = await readSessionTranscriptForAction({ context, sessionId, messageId, roles: ['assistant'], signal,
+            ...(reply.status === 'available' && reply.sidechainId ? { scope: 'sidechain', sidechainId: reply.sidechainId } : {}) }, scope);
+          account.assertCurrent();
+          throwIfAborted(signal);
+          const text = transcript.ok ? transcript.items[0]?.text : undefined;
+          if (text) return { status: 'replied', localId, outcome: { kind: 'answer', text, messageRef: {
+            kind: 'session', session: { serverId: account.serverId, sessionId }, messageId,
+          } } };
+        }
+      }
       const queued = failure.success ? await queueIfAway(failure.data.errorCode) : null;
       if (queued) return queued;
       if (failure.success && waitsAfterRefusal(failure.data)) return await waitWithFiles(machineId, asksForStart ? true : undefined, files);
@@ -544,7 +677,7 @@ export function createSessionMessageDelivery(params: Readonly<{
         || receipt.data.status === 'alreadyAccepted' || receipt.data.status === 'replied')) {
         await observeComposerSubmissionCleanup(preparedAttachments.releaseOnRejection);
       }
-      return result;
+      return failure.success ? nameUnavailableAskMachine(failure.data) : result;
     } finally {
       ownedAccount?.dispose();
     }

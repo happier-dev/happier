@@ -95,6 +95,8 @@ export type IrohNodeNativeAddon = Readonly<{
 
 export type IrohNodeCreateEndpointRequest = Readonly<{
   keyPath?: string;
+  /** Best-effort UDP port for a new native endpoint. */
+  preferredUdpPort?: number;
   relayPolicy?: IrohRelayPolicy;
   relayUrls?: readonly string[];
   capProfile?: IrohNodeCapProfile;

@@ -78,7 +78,10 @@ const SETTINGS_PARAMS: MachinePageTabParams = Object.freeze({ id: 'settings' });
 function parseServicesParams(raw: Readonly<Record<string, string | undefined>>): MachinePageTabParams {
     const service = raw.service?.trim();
     if (raw.page === 'roles') return { id: 'services', page: 'roles' };
-    return raw.page === 'service' && service ? { id: 'services', page: 'service', service } : SERVICES_PARAMS;
+    const environmentId = raw.environmentId?.trim();
+    return raw.page === 'service' && service
+        ? { id: 'services', page: 'service', service, ...(environmentId ? { environmentId } : {}) }
+        : SERVICES_PARAMS;
 }
 
 /** Security's own params: the tab, or the Network, Sharing or Isolation page it pushes; anything else reads as the tab. */
@@ -102,7 +105,7 @@ export function parseStorageParams(raw: Readonly<Record<string, string | undefin
     const categoryId = HappierStorageCategoryIdV1Schema.safeParse(raw.categoryId);
     if (raw.page === 'category' && categoryId.success) return { id: 'storage', page: 'category', categoryId: categoryId.data };
     const page = STORAGE_PAGES.find(page => page === raw.page);
-    if (page) return { id: 'storage', page };
+    if (page) return { id: 'storage', page, ...(page === 'agentSessions' && raw.source ? { source: raw.source } : {}) };
     if (raw.view === 'disk') {
         return { id: 'storage', view: 'disk', ...(raw.nodeId ? { nodeId: raw.nodeId } : {}),
             ...(raw.files === 'large' || raw.files === 'old' ? { files: raw.files } : {}), ...(raw.volumeId ? { volumeId: raw.volumeId } : {}) };

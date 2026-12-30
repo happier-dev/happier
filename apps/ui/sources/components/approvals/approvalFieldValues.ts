@@ -1,4 +1,5 @@
 import {
+    describeActionResultFields as describeProtocolActionResultFields,
     describeApprovalActionFields as describeProtocolApprovalActionFields,
     describeApprovalRequestFields as describeProtocolApprovalRequestFields,
     formatWorkflowTriggerApprovalSummary,
@@ -10,10 +11,16 @@ import {
     type ApprovalRequestApproveAdmission,
     type ApprovalActionFieldsPresentation,
 } from '@happier-dev/protocol/actions';
-import { TARGET_ACTION_ANSWERING_APP_FIELD_PATH } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import {
+    TARGET_ACTION_ANSWERING_APP_FIELD_PATH,
+    TARGET_ACTION_MESSAGE_FIELD_PATH,
+    TARGET_ACTION_MESSAGE_SESSION_FIELD_PATH,
+} from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { findActionSpec, type ApprovalPresentationContext } from '@happier-dev/protocol/actions/actionSpecs';
 import { isActionPolicyActionId } from '@happier-dev/protocol/actions/actionPolicyActionIds';
-import { WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
+import {
+    WORKFLOW_TRIGGER_ADD_ACTION_ID, WORKFLOW_TRIGGER_REMOVE_ACTION_ID, WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID, WORKFLOW_TRIGGER_UPDATE_ACTION_ID,
+} from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
@@ -42,10 +49,10 @@ import { formatTriggerSummary } from '@/components/workflows/triggers/formatTrig
 import { deploymentBackupCredentialLabel } from '@/components/projects/deployments/deploymentPresentation';
 import { getTranslationValue, t, tLoose } from '@/text';
 import { resolveActionTitleKey } from '@/text/translations/actionTitleKeys';
-import { resolveApprovalPhrase } from '@/text/actionTitles';
+import { resolveActionTitle, resolveApprovalPhrase } from '@/text/actionTitles';
 import { formatHappierDataBytes, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { readVoiceSettingsDeclaration } from '@/voice/settings/voiceContributedSettingsDeclarations';
-import { describePermissionChoice, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
+import { describePermissionChoice, getPermissionModeOptionsForAgentType, type PermissionChoiceDescription } from '@/sync/domains/permissions/permissionModeOptions';
 import { localizeBuiltinInputFieldTitle, readBuiltinInputFieldTitle } from '@/text/builtinInputPrompts';
 import { localServiceShareDurationLabel } from '@/sync/domains/local/services/publicPreview/presentation';
 
@@ -61,7 +68,7 @@ export function isPermissionFieldPath(path: string): boolean {
 }
 
 /** Review choices read exactly as the controls that author them, across every Action. */
-export function formatFieldChoice(key: string, value: unknown, actionId?: string): PermissionChoiceDescription | null {
+export function formatFieldChoice(key: string, value: unknown, actionId?: string, agentId?: string): PermissionChoiceDescription | null {
     if (key === 'size' && WidgetInstanceActionIdV1Schema.safeParse(actionId).success) {
         const size = WidgetSizeV1Schema.safeParse(value);
         return size.success ? { label: t(`widgetAdd.sizes.${size.data}`) } : null;
@@ -69,6 +76,10 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
     if (key === 'actionApproval' && (actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID || actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID)
         && (value === 'automatic' || value === 'ask')) {
         return { label: t(`settingsApiTokens.grant.deployApproval.${value}`) };
+    }
+    if (key === 'requestedActionId') {
+        const action = typeof value === 'string' ? findActionSpec(value) : null;
+        return action ? { label: resolveActionTitle(action.id, action) } : null;
     }
     if (key === 'manualModelPolicy') {
         if (value === 'allowed') return { label: t('settingsActions.modes.allowed') };
@@ -95,7 +106,10 @@ export function formatFieldChoice(key: string, value: unknown, actionId?: string
         if (label !== null) return { label };
     }
     if (typeof value === 'boolean') return { label: t(value ? 'common.yes' : 'common.no') };
-    if (isPermissionModeFieldPath(key)) return describePermissionChoice(value);
+    if (isPermissionModeFieldPath(key)) {
+        const option = agentId ? getPermissionModeOptionsForAgentType(agentId, 'settings').find(({ value: mode }) => mode === value) : undefined;
+        return option ?? describePermissionChoice(value);
+    }
     if (key === 'transcriptStorage' || key === 'sessionStorageMode' || key === 'targetSessionStorageMode') {
         if (value === 'persisted') return { label: t('sessionsList.storagePersistedTab') };
         if (value === 'direct') return { label: t('sessionsList.storageDirectTab') };
@@ -172,6 +186,14 @@ export function readPluginEventTriggerApprovalEnvironmentId(input: WorkflowTrigg
 
 export function readTriggerUpdateApprovalAutomationId(input: WorkflowTriggerApprovalInput): string | null {
     return readWorkflowTriggerApproval(input)?.updated?.automationId ?? null;
+}
+
+/** The saved triggers that a request starts now or removes: it holds only their id, so the card adds what they run. */
+export function readSavedTriggerApproval(input: WorkflowTriggerApprovalInput): Readonly<{ automationId: string; runs: boolean }> | null {
+    const runs = input.actionId === WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID;
+    if (!runs && input.actionId !== WORKFLOW_TRIGGER_REMOVE_ACTION_ID) return null;
+    const automationId = readRecord(input.actionArgs)?.automationId;
+    return typeof automationId === 'string' ? { automationId, runs } : null;
 }
 
 /** The review of a trigger whose Workflow will run without asking again, or null when each step still asks. */
@@ -327,17 +349,27 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
 }
 
-/** A contributed Action's App row: the host's own word, and a device that gave no name is said to be unknown. */
-function localizeAnsweringApp(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
-    return presentation.rows.some(row => row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH) ? { ...presentation,
-        rows: presentation.rows.map(row => row.kind === 'value' && row.path === TARGET_ACTION_ANSWERING_APP_FIELD_PATH
-            ? { ...row, title: t('settingsKeyboard.groupApp'), value: row.value || t('common.unknown') } : row) } : presentation;
+function localizeTargetActionFields(presentation: ApprovalActionFieldsPresentation): ApprovalActionFieldsPresentation {
+    const rows = presentation.rows.map(row => {
+        if (row.kind !== 'value') return row;
+        switch (row.path) {
+            case TARGET_ACTION_ANSWERING_APP_FIELD_PATH:
+                return { ...row, title: t('settingsKeyboard.groupApp'), value: row.value || t('common.unknown') };
+            case TARGET_ACTION_MESSAGE_SESSION_FIELD_PATH:
+                return { ...row, title: t('settings.session') };
+            case TARGET_ACTION_MESSAGE_FIELD_PATH:
+                return { ...row, title: t('common.message') };
+            default:
+                return row;
+        }
+    });
+    return rows.some((row, index) => row !== presentation.rows[index]) ? { ...presentation, rows } : presentation;
 }
 
 /** All UI readings use the program's quantity formatter; Protocol still owns the fields. */
 export function describeApprovalActionFields(input: Parameters<typeof describeProtocolApprovalActionFields>[0]) {
     const presentation = describeProtocolApprovalActionFields({ ...input, context: { ...input.context,
-        formatFieldChoice: (key, value) => formatFieldChoice(key, value, input.actionId),
+        formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, input.actionId, agentId),
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         readSettingDeclaration: readVoiceSettingsDeclaration,
         formatDataBytes: formatHappierDataBytes, workflowTriggerLabels: workflowTriggerLabels() } });
@@ -350,7 +382,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const actionId = 'actionId' in input ? input.actionId : undefined;
     const presentation = describeProtocolApprovalRequestFields(input, {
-        formatFieldChoice: (key, value) => formatFieldChoice(key, value, actionId),
+        formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, actionId, agentId),
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration,
@@ -358,7 +390,7 @@ export function describeApprovalRequestFields(input: Parameters<typeof describeP
     });
     const localized = typeof actionId === 'string'
         ? localizeHostApprovalFieldTitles(actionId, presentation)
-        : localizeAnsweringApp(presentation);
+        : localizeTargetActionFields(presentation);
     return presentTriggerUpdateAutomationName(localized, automationName);
 }
 
@@ -370,17 +402,22 @@ export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest 
 export function resolveApprovalRequestApproveAdmission(request: ApprovalRequest | TargetActionApprovalRequestV1,
     targetActionFieldPresentation?: ApprovalPresentationContext['targetActionFieldPresentation']) {
     const admission = resolveProtocolApprovalRequestApproveAdmission(request, {
-        formatFieldChoice: (key, value) => formatFieldChoice(key, value, 'actionId' in request ? request.actionId : undefined),
+        formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, 'actionId' in request ? request.actionId : undefined, agentId),
         phrase: resolveApprovalPhrase, localizeFieldChoice: readBuiltinInputFieldTitle,
         resolvePluginConfirmationText, targetActionFieldPresentation,
         readSettingDeclaration: readVoiceSettingsDeclaration, workflowTriggerLabels: workflowTriggerLabels() });
-    if (!('actionId' in request)) return { ...admission, presentation: localizeAnsweringApp(admission.presentation) };
+    if (!('actionId' in request)) return { ...admission, presentation: localizeTargetActionFields(admission.presentation) };
     const presentation = localizeHostApprovalFieldTitles(request.actionId, admission.presentation);
     return presentation === admission.presentation ? admission : { ...admission, presentation };
 }
 
+export function describeActionResultFields(input: Parameters<typeof describeProtocolActionResultFields>[0]) {
+    return describeProtocolActionResultFields({ ...input, context: {
+        formatFieldChoice: (key, value, agentId) => formatFieldChoice(key, value, input.actionId, agentId),
+    } });
+}
+
 export {
-    describeActionResultFields,
     formatApprovalFieldValues,
     getApprovalFieldValues,
     projectApprovalStructuredAnswers,

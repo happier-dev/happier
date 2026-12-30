@@ -257,6 +257,7 @@ describe('delegated managed preset origination', () => {
                 expect(result).toEqual({ kind: 'refused', code: 'managed_response_invalid' });
             } else {
                 expect(result).toEqual({ kind: 'bound',
+                    ...(!usesPool ? { requestAtTeamPreset: true } : {}),
                     controllerAccess: preset.opened.controllerAccess,
                     input: usesPool ? { ...input, controller } : input });
             }
@@ -265,8 +266,10 @@ describe('delegated managed preset origination', () => {
         },
     );
 
-    it.each(['team-controller', 'local-refusal'] as const)(
+    it.each(['team-controller', 'pressed-workflow', 'captured-workflow-preset', 'local-refusal'] as const)(
         'routes exact E2EE preset acquisition from the public Action (%s)', async placement => {
+            const captured = placement === 'captured-workflow-preset';
+            const pressed = captured || placement === 'pressed-workflow';
             const homeId = 'srv_e2ee_preset';
             const serverUrl = 'https://e2ee-preset-acquire.example.test';
             const accountId = 'team-member';
@@ -291,7 +294,7 @@ describe('delegated managed preset origination', () => {
             const preset = ManagedMachinePresetV1Schema.parse({ id: presetId, homeId, revision: 4,
                 owner: { kind: 'team', teamId: 'team' }, contentEncryptionMode: 'e2ee', ...sealed,
                 retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
-                ...(placement === 'team-controller' ? { controller, teamAcquireDelegated: true } : {}) });
+                ...(placement !== 'local-refusal' ? { controller, teamAcquireDelegated: true } : {}) });
             const projection = projectManagedMachinePresetForRecipientV1({ ...sealed, recipientAccountId: accountId });
             const override = await withManagedPresetFixtureDataKey({ serverId: homeId, accountId, encryption, projection },
                 dataKey => createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'e2ee', dataKey,
@@ -299,7 +302,8 @@ describe('delegated managed preset origination', () => {
             if (!override) throw new Error('Expected a sealed acquisition override');
             const input = ManagedAcquireInputV1Schema.parse({
                 selection: { kind: 'preset', homeId, id: presetId, revision: preset.revision }, presetContentOverride: override });
-            const boundInput = ManagedAcquireInputV1Schema.parse({ ...input, controller });
+            const boundInput = ManagedAcquireInputV1Schema.parse({ ...input, controller,
+                ...(pressed ? { reuse: true } : {}) });
             const binding = { serverIdentityId: homeId, accountId, actionId, requestId,
                 target: { kind: 'machine' as const, machineId: controller.machineId },
                 authentication: { kind: 'account' as const, tokenEpoch: 0 } };
@@ -312,13 +316,17 @@ describe('delegated managed preset origination', () => {
             let deliveryError: unknown;
             const envelopes: unknown[] = [];
             const routingReads: unknown[] = [];
+            let presetReads = 0;
             setRuntimeFetch(async (url, init) => {
                 const path = new URL(String(url)).pathname;
                 if (isServerFetchConnectivityProbeRequest(url)) return Response.json({});
                 const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'e2ee', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
-                if (path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset });
+                if (path === '/v1/machines/presets/get') {
+                    presetReads += 1;
+                    return Response.json({ kind: 'found', preset });
+                }
                 if (path === MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1) {
                     routingReads.push(body);
                     return Response.json({ kind: 'resolved', controller, controllerAccess: {
@@ -359,7 +367,10 @@ describe('delegated managed preset origination', () => {
 
             const managedAcquireSentRequest = {};
             const press = () => executeManagedMachineNativeAction({ account, actionId, input,
-                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId, managedAcquireSentRequest } });
+                context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId, managedAcquireSentRequest,
+                    ...(pressed ? { workflowComputerStart: true } : {}),
+                    ...(captured ? { managedPresetOrigin: { id: presetId, homeId, revision: preset.revision, controller,
+                        retention: preset.retention, wakeOnAcceptedMessage: preset.wakeOnAcceptedMessage, teamAcquireDelegated: true } } : {}) } });
             const result = await press();
             if (placement === 'local-refusal') {
                 expect(result).toMatchObject({ ok: false, errorCode: 'guest_cli_identity_unavailable',
@@ -372,6 +383,7 @@ describe('delegated managed preset origination', () => {
             expect(result).toEqual({ ok: true, result: approval });
             expect(routingReads).toEqual([{ homeId, id: presetId, revision: preset.revision, controller }]);
             expect(deliveredInput).toEqual({ input: boundInput });
+            expect(presetReads).toBe(captured ? 0 : 1);
 
             // Asked again, the controller gets the same sealed request with the one key that opens it and its answer.
             const again = await press();

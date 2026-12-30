@@ -1,8 +1,8 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema } from '../../prompts/library/promptStacksV1.js';
-import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema } from '../../prompts/library/promptArtifactRefsV1.js';
+import { applyPromptStackIntentV1, PromptStackEntryV1Schema, PromptStackEntryAuthoringV1Schema, PromptStackSetEnabledIntentV1Schema, type PromptStackEntryV1 } from '../../prompts/library/promptStacksV1.js';
+import { PromptDocArtifactRefV1Schema, PromptArtifactRefV1Schema, type PromptArtifactRefV1 } from '../../prompts/library/promptArtifactRefsV1.js';
 import { readSessionBotV1 } from '../identity/sessionBotV1.js';
 import { assertPromptStackArtifactHeaderV1, PromptStackPreparationError } from '../../prompts/library/promptStackArtifactHeaderV1.js';
 import type { PromptStackSystemAppendInputV1 } from '../../prompts/library/resolvePromptStackSystemAppendBlocksV1.js';
@@ -17,27 +17,37 @@ export const SessionPromptStackV1Schema = lazyZodSchema(() => z.array(SessionPro
   z.refine((entries) => entries.filter(entry => entry.plan === true).length <= 1, { message: 'Multiple Plan entries' }),
 ));
 export const SessionPromptStackV1StoredSchema = createStoredReadSchema(SessionPromptStackV1Schema);
+/** Ingress can replay drafts that still carry the retired library-item mark. */
+export const SessionPromptStackV1IngressSchema = lazyZodSchema(() => z.pipe(z.transform((raw: unknown) =>
+  Array.isArray(raw) ? raw.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !Object.hasOwn(entry, 'own')) return entry;
+    const { own: _retired, ...rest } = entry;
+    return rest;
+  }) : raw), SessionPromptStackV1Schema));
 export type SessionPromptStackV1 = Readonly<z.infer<typeof SessionPromptStackV1Schema>>;
 export const SessionDisabledInheritedEntryIdsV1Schema = lazyZodSchema(() => z.array(z.string().check(z.minLength(1))).check(z.refine((ids) => new Set(ids).size === ids.length, { message: 'Duplicate inherited entry id' })));
 const NewEntrySchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(PromptStackEntryAuthoringV1Schema, {
   ref: (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(PromptArtifactRefV1Schema),
 })));
-export const SessionContextIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('set'), entry: NewEntrySchema }),
-  z.strictObject({ kind: z.literal('attach'), entry: NewEntrySchema }),
+const sessionContextIntentSchema = <Entry extends z.ZodMiniType>(entry: Entry) => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('set'), entry }),
+  z.strictObject({ kind: z.literal('attach'), entry }),
   z.strictObject({ kind: z.literal('detach'), entryId: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('reorder'), entryId: z.string().check(z.minLength(1)), siblingId: z.string().check(z.minLength(1)), position: z.enum(['before', 'after']) }),
   z.strictObject({ kind: z.literal('set_budget'), entryId: z.string().check(z.minLength(1)), maxChars: z.nullable(z.number().check(z.int(), z.positive())) }),
   z.strictObject({ kind: z.literal('set_plan'), entryId: z.nullable(z.string().check(z.minLength(1))) }),
   PromptStackSetEnabledIntentV1Schema,
   z.strictObject({ kind: z.literal('inherited_enable'), entryId: z.string().check(z.minLength(1)), enabled: z.boolean() }),
-]));
+]);
+export const SessionContextIntentV1Schema = lazyZodSchema(() => sessionContextIntentSchema(NewEntrySchema));
 export type SessionContextIntentV1 = z.infer<typeof SessionContextIntentV1Schema>;
+export const AdmittedSessionContextIntentV1Schema = SessionContextIntentV1Schema;
+export type AdmittedSessionContextIntentV1 = z.infer<typeof AdmittedSessionContextIntentV1Schema>;
 
 /** The semantic writer admits new references against the same header authority as preparation. */
 export async function admitSessionContextIntentV1(input: unknown,
   readArtifactHeader: NonNullable<PromptStackSystemAppendInputV1['readArtifactHeader']>,
-): Promise<SessionContextIntentV1> {
+): Promise<AdmittedSessionContextIntentV1> {
   const intent = SessionContextIntentV1Schema.parse(input);
   if (intent.kind === 'attach' || intent.kind === 'set') {
     const artifact = await readArtifactHeader(intent.entry.ref);
@@ -82,8 +92,52 @@ export function readSessionMemoryEnabledV1(metadata: unknown): boolean {
   return readSessionBotV1(Reflect.get(metadata, 'bot') ?? (work && typeof work === 'object' ? Reflect.get(work, 'bot') : undefined)) !== null;
 }
 
-export function writeSessionContextIntentV1ToMetadata<T extends Record<string, unknown>>(metadata: T, input: SessionContextIntentV1): T {
-  const intent = SessionContextIntentV1Schema.parse(input);
+export type SessionBirthMemoryV1 = Readonly<{ memoryEnabled: boolean; promptStack: PromptStackEntryV1[] }>;
+
+/** Capture only the lead's memory choice and Memory Doc attachments at birth. */
+export async function prepareSessionBirthMemoryV1(input: Readonly<{
+  metadata: Readonly<Record<string, unknown>> | null;
+  readHeaders(refs: readonly PromptArtifactRefV1[]): Promise<readonly Readonly<{
+    ref: PromptArtifactRefV1;
+    artifact: Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null;
+  }>[]>;
+  signal?: AbortSignal;
+}>): Promise<SessionBirthMemoryV1> {
+  input.signal?.throwIfAborted();
+  const memoryEnabled = readSessionMemoryEnabledV1(input.metadata);
+  const work = migrateRetainedSessionWorkContextV1(input.metadata?.work);
+  const entries = (Array.isArray(work.promptStack) && work.promptStack.length > 0
+    ? SessionPromptStackV1StoredSchema.parse(work.promptStack)
+    : []).filter(entry => entry.ref.kind === 'doc' && entry.id !== 'session.instructions');
+  if (entries.length === 0) return { memoryEnabled, promptStack: [] };
+  const headers = await input.readHeaders(entries.map(entry => entry.ref));
+  const promptStack: PromptStackEntryV1[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const { ref, artifact } = headers[index] ?? { ref: entry.ref, artifact: null };
+    if (!artifact) throw new PromptStackPreparationError('unavailable', ref);
+    assertPromptStackArtifactHeaderV1(ref, artifact.header, { layer: 'session', entryId: entry.id, memoryEnabled });
+    if (artifact.header?.kind === 'memory_doc.v1') promptStack.push({ ...entry, ref });
+  }
+  input.signal?.throwIfAborted();
+  return { memoryEnabled, promptStack };
+}
+
+export function mergeSessionBirthMemoryV1(inherited: SessionBirthMemoryV1, child: Readonly<{
+  memoryEnabled?: boolean;
+  promptStack?: readonly PromptStackEntryV1[];
+}>): { memoryEnabled: boolean; promptStack?: PromptStackEntryV1[] } {
+  const { promptStack } = child;
+  return {
+    memoryEnabled: child.memoryEnabled ?? inherited.memoryEnabled,
+    ...(inherited.promptStack.length > 0 || promptStack !== undefined ? {
+      promptStack: [...inherited.promptStack.filter(entry => !promptStack?.some(own => own.id === entry.id)),
+        ...(promptStack ?? [])],
+    } : {}),
+  };
+}
+
+export function writeSessionContextIntentV1ToMetadata<T extends Record<string, unknown>>(metadata: T, input: AdmittedSessionContextIntentV1): T {
+  const intent = AdmittedSessionContextIntentV1Schema.parse(input);
   const rawWork = metadata.work;
   const work = migrateRetainedSessionWorkContextV1(rawWork);
   const rawStack = 'promptStack' in work ? work.promptStack : [];

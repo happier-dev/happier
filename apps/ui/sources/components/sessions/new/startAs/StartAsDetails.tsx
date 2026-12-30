@@ -3,15 +3,17 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierMetadata } from '@happier-dev/plugin-ui/presentation';
 
+import { Link } from '@/components/appShell/workspace/destinationRoute';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import type { StartAsFact, StartAsRow } from './startAsPickerTypes';
+import type { StartAsFact, StartAsListRow } from './startAsPickerTypes';
 
-/** A titled group of facts in a details body ("Sets", "From your composer"): one owner draws facts, `HappierMetadata`. */
+/** The facts of a start ("Sets", "From your composer"), in columns: one owner draws facts, `HappierMetadata`. */
 export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>; testID?: string }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
@@ -19,6 +21,12 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
     const entries = React.useMemo(() => props.facts.map((fact) => ({
         label: fact.label,
         value: fact.value,
+        description: fact.source,
+        valueContent: fact.full ? (
+            <Tooltip label={fact.full} accessibilityLabel={`${fact.value}, ${fact.full}`}>
+                <Text style={styles.factValueText}>{fact.value}</Text>
+            </Tooltip>
+        ) : undefined,
         labelContent: fact.glyph ? (
             <View style={styles.factLabel}>
                 <View style={styles.factGlyph}>{fact.glyph}</View>
@@ -27,7 +35,32 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
         ) : undefined,
         testID: props.testID ? `${props.testID}:${fact.id}` : undefined,
     })), [props.facts, props.testID, styles]);
-    return <CorePluginUiPresentationScope inherit><HappierMetadata theme={pluginTheme} entries={entries} testID={props.testID} /></CorePluginUiPresentationScope>;
+    return <CorePluginUiPresentationScope inherit><HappierMetadata presentation="columns" theme={pluginTheme} entries={entries} testID={props.testID} /></CorePluginUiPresentationScope>;
+}
+
+/** The whole start already says what a chosen Preset sets, and what a hand choice replaced in it. */
+const isWholeStart = (row: StartAsListRow, startFacts: ReadonlyArray<StartAsFact> | undefined) =>
+    startFacts !== undefined && row.kind === 'preset';
+
+/** What a start with this row applies: everything with its source once it is chosen, before that what the composer adds. */
+export function StartAsRowFacts(props: Readonly<{
+    row: StartAsListRow;
+    composerFacts: ReadonlyArray<StartAsFact>;
+    startFacts?: ReadonlyArray<StartAsFact>;
+    testID: string;
+}>) {
+    const { row, startFacts } = props;
+    const sets = row.details.setsFactIds ?? [];
+    const facts = (startFacts ?? props.composerFacts).filter((fact) => isWholeStart(row, startFacts) || !sets.includes(fact.id));
+    if (facts.length === 0) return null;
+    // A Preset of your own starts with its setup; a Crew, a Role and the plain default add to what the composer says.
+    const own = isWholeStart(row, startFacts) && sets.length > 0;
+    return (
+        <View style={stylesheet.facts}>
+            <Text style={stylesheet.sectionTitle}>{t(own ? 'newSession.startAs.startsWith' : 'newSession.startAs.fromComposer')}</Text>
+            <StartAsFacts facts={facts} testID={props.testID} />
+        </View>
+    );
 }
 
 /**
@@ -35,35 +68,37 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
  * One body for the details pane beside the list and the phone's details step.
  */
 export function StartAsDetailsBody(props: Readonly<{
-    row: StartAsRow;
+    row: StartAsListRow;
     composerFacts: ReadonlyArray<StartAsFact>;
+    /** The chosen row only: everything this start applies, each value with its source. */
+    startFacts?: ReadonlyArray<StartAsFact>;
+    /** The step's own band already names the row. */
+    titled?: boolean;
 }>) {
     const styles = stylesheet;
-    const { row } = props;
-    const sets = new Set(row.details.setsFactIds ?? []);
-    const composerFacts = props.composerFacts.filter((fact) => !sets.has(fact.id));
+    const { row, startFacts, titled = true } = props;
+    const sections = isWholeStart(row, startFacts) ? row.details.sections.filter((section) => section.id !== 'sets') : row.details.sections;
     return (
         <ScrollView testID={`start-as-details:${row.kind}:${row.id}`} contentContainerStyle={styles.body}>
-            <View style={styles.head}>
-                <View style={styles.titleLine}>
+            {titled || row.unavailable || row.details.description ? <View style={styles.head}>
+                {titled ? <View style={styles.titleLine}>
                     <View style={styles.mark}>{row.mark}</View>
                     <Text accessibilityRole="header" style={styles.title} numberOfLines={2}>{row.title}</Text>
-                </View>
+                </View> : null}
                 {row.unavailable ? <Text style={styles.unavailable}>{row.unavailable.reason}</Text> : null}
+                {row.unavailable?.settingsLink ? <Link href={row.unavailable.settingsLink.href} style={styles.settingsLink} testID="start-as-project-crew-settings">
+                    {row.unavailable.settingsLink.label}
+                </Link> : null}
                 {row.details.description ? <Text style={styles.description}>{row.details.description}</Text> : null}
-            </View>
-            {row.details.sections.map((section) => (
+            </View> : null}
+            {sections.map((section) => (
                 <View key={section.id} style={styles.section}>
-                    <Text style={styles.sectionTitle}>{section.title}</Text>
+                    {section.title ? <Text style={styles.sectionTitle}>{section.title}</Text> : null}
                     {section.content}
                 </View>
             ))}
-            {composerFacts.length > 0 ? (
-                <View style={styles.section}>
-                    <Text style={styles.sectionTitle}>{t('newSession.startAs.fromComposer')}</Text>
-                    <StartAsFacts facts={composerFacts} testID="start-as-details.composer" />
-                </View>
-            ) : null}
+            <StartAsRowFacts row={row} composerFacts={props.composerFacts} startFacts={startFacts}
+                testID={startFacts ? 'start-as-details.start' : 'start-as-details.composer'} />
         </ScrollView>
     );
 }
@@ -100,8 +135,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
     },
+    settingsLink: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.link,
+        textDecorationLine: 'underline',
+    },
     section: {
         gap: theme.space.s4,
+    },
+    facts: {
+        gap: theme.space.s8,
     },
     sectionTitle: {
         ...Typography.variant('meta', 'medium'),
@@ -115,6 +158,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     factGlyph: {
         alignItems: 'center',
         justifyContent: 'center',
+    },
+    factValueText: {
+        ...Typography.variant('body', 'medium'),
+        color: theme.colors.text.primary,
     },
     factLabelText: {
         ...Typography.variant('body'),

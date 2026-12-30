@@ -20,9 +20,10 @@ import { TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1, TriageReobserveEntryInputV1S
 import type { TriageDataActionContext } from '../../actions/dataContext.js';
 import { PLUGIN_MANIFEST } from '../../manifest.js';
 import { getInternalTask, type TaskList } from '../../internalTasks/source.js';
-import { projectSessionWorkTasksV1 } from '../../sessions/work/sessionWorkTasksSection.js';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { fixture as taskFixture, scope as inheritedTaskScope } from '../../internalTasks/taskGraph.test-support.js';
 import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
-import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
+import { normalizeTriageSourceSessionLinksCoverageV1, REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol/v1';
 import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../../reviews/source.js';
 import { testkitLocator, testkitSnapshot, testkitViewer } from '../../corpus/testkit/observations.test-support.js';
 import { TRIAGE_LIST_DEFAULT_LENS_V1, MAX_TRIAGE_LIST_WINDOW_ROWS_V1 } from '../../projection/listWindow.js';
@@ -665,7 +666,108 @@ it('pushes one external Task transition into both mounted projections with one r
 });
 
 
-it('updates Session Work on exact Task link, unlink, claim and removal pushes', async () => {
+it('reconciles inherited Task readiness and relations on single remote pushes', async () => {
+  const scope = createSharedScope();
+  const task = (id: string, fields: Partial<Parameters<typeof createTodoItemV1>[0]> = {}) =>
+    createTodoItemV1({ id, title: id, ...fields }, 1);
+  const records = [
+    task('job', { group: true }), task('phase', { group: true, parentId: 'job' }),
+    task('leaf', { parentId: 'phase' }), task('destination', { group: true }),
+    task('blocker'), task('dependent', { blockedBy: ['blocker'] }), task('unrelated'),
+  ];
+  const tasks = await taskFixture(undefined, new Map(records.map(value => [`todo.${value.id}`, { value, version: 1 }])));
+  const { collections } = createTestkitCorpusCollections();
+  let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
+  const data: Pick<PluginUiDataClient, 'watchAccountData'> = { async watchAccountData(selection, next) {
+    if (selection.kind === 'internalTasks') listener = next;
+    return { dispose() {} };
+  } };
+  const reads: string[] = [];
+  const host: TriageListWindowHostV1 = { async executeAction(action, input) {
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: inheritedTaskScope,
+      services: {
+        storage: { account: { collection: () => collections.sourceInstances } },
+        targetedContributions: { observeForSelf: () => ({ dispose() {}, readCurrent: async () => ({
+          contributions: [{
+            contributor: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, contributionId: INTERNAL_TASK_SOURCE_V1.localId },
+            descriptor: PLUGIN_MANIFEST.contributes.targetedPluginContributions
+              .find(candidate => candidate.id === INTERNAL_TASK_SOURCE_V1.localId)?.descriptor,
+            operations: { get: { role: 'get' }, scan: { role: 'scan' } },
+          }],
+        }) }) },
+        actions: {
+          executeAdmittedTargetedOperation: async (_operation: unknown, getInput: Parameters<typeof getInternalTask>[0]) =>
+            getInternalTask(getInput, context),
+          execute: async (id: string, address: { parent?: unknown }) => {
+            if (id === 'tasks.internal.read') reads.push('exact');
+            if (id === 'tasks.internal.list') reads.push(address.parent === undefined ? 'whole' : 'children');
+            return tasks.execute(id, address);
+          },
+        },
+      },
+    } as unknown as TriageDataActionContext;
+    return action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1
+      ? createTriageReobserveEntryActionHandler()(TriageReobserveEntryInputV1Schema.parse(input), context)
+      : createTriageListEntriesActionHandler({ taskOnly: true })(TriageListEntriesInputV1Schema.parse(input), context);
+  } };
+  const lease = acquireTriageListWindow(host, scope, undefined, data);
+  setTriageListWindowLens({ ...TRIAGE_LIST_DEFAULT_LENS_V1, tasks: { completedSinceMs: 0 } }, host, scope);
+  const row = (id: string) => readTriageListWindowSnapshot(host, scope).window?.rows.find(value => value.entryRef.entryId === id);
+  const snapshot = (id: string) => row(id)?.content?.outcome.snapshot;
+  const change = async (id: string, action: string, input: object, check: () => void, expectedReads: string[]) => {
+    expect(await tasks.execute(action, { taskId: id, ...input })).toMatchObject({ status: 'applied' });
+    reads.length = 0;
+    listener?.({ kind: 'internalTasks', accountId: inheritedTaskScope.accountId,
+      tasks: [{ ownerAccountId: inheritedTaskScope.accountId, taskId: id }] });
+    await vi.waitFor(() => {
+      try { check(); } catch (error) {
+        throw new Error(`Observed reads: ${reads.join(', ')}`, { cause: error });
+      }
+    });
+    expect(reads).toEqual(expectedReads);
+  };
+  try {
+    await refreshTriageListWindow('view', host, scope);
+    expect(reads).toEqual(['whole']);
+    expect(snapshot('dependent')?.taskReadiness).toMatchObject({ ready: false });
+    expect(snapshot('leaf')?.relations?.parent?.entryId).toBe('phase');
+    const unaffected = row('unrelated');
+    const edit = 'tasks.internal.edit';
+    await change('job', edit, { fields: { hold: { reason: 'Pause remote work' } } }, () => {
+      for (const id of ['job', 'phase', 'leaf']) expect(snapshot(id)?.taskReadiness).toMatchObject({ ready: false, reason: 'on_hold', taskId: 'job' });
+    }, ['whole']);
+    await change('job', edit, { fields: { hold: null } }, () => {
+      for (const id of ['job', 'phase']) expect(snapshot(id)?.taskReadiness).toEqual({ ready: false, reason: 'task_group' });
+      expect(snapshot('leaf')?.taskReadiness).toEqual({ ready: true });
+    }, ['whole']);
+    await change('blocker', 'tasks.internal.transition', { state: 'completed' }, () => {
+      expect(snapshot('dependent')?.taskReadiness).toMatchObject({ ready: true });
+    }, ['whole']);
+    await change('leaf', edit, { fields: { parentId: 'destination' } }, () => {
+      expect(snapshot('leaf')?.relations?.parent?.entryId).toBe('destination');
+      expect(snapshot('phase')?.relations?.children?.total).toBe(0);
+      expect(snapshot('destination')?.relations?.children?.entries.map(child => child.entryId)).toEqual(['leaf']);
+    }, ['exact', 'children', 'whole']);
+    // The remote device deleted the now-empty phase at the persistence boundary.
+    tasks.rows.delete('todo.phase');
+    reads.length = 0;
+    listener?.({ kind: 'internalTasks', accountId: inheritedTaskScope.accountId,
+      tasks: [{ ownerAccountId: inheritedTaskScope.accountId, taskId: 'phase' }] });
+    await vi.waitFor(() => {
+      expect(row('phase')).toBeUndefined();
+      expect(snapshot('job')?.relations?.children?.total).toBe(0);
+    });
+    expect(reads).toEqual(['exact', 'children', 'whole']);
+    expect(row('unrelated')).toBe(unaffected);
+    await change('unrelated', edit, { fields: { title: 'Renamed' } }, () => {
+      expect(snapshot('unrelated')?.title).toBe('Renamed');
+    }, ['exact', 'children']);
+  } finally { lease.release(); await tasks.kit.dispose(); }
+});
+
+it('updates the Tasks of a Session on exact Task link, unlink, claim and removal pushes', async () => {
   const scope = createSharedScope();
   const taskScope = { accountId: 'account-a', serverId: 'home-a' };
   const selectedSession = { ...taskScope, sessionId: 'session-a' };
@@ -719,11 +821,10 @@ it('updates Session Work on exact Task link, unlink, claim and removal pushes', 
   } };
   const lease = acquireTriageListWindow(host, scope, undefined, data);
   const snapshot = () => readTriageListWindowSnapshot(host, scope);
-  const workIds = () => projectSessionWorkTasksV1({
-    sessionId: selectedSession.sessionId,
-    rows: snapshot().window?.rows ?? [],
-    taskProjection: snapshot().taskProjection,
-  }).map(row => row.entryRef.entryId).sort();
+  const workIds = () => (snapshot().taskProjection?.entries ?? []).filter(({ claim, result }) =>
+    claim?.attemptBinding.sessionId === selectedSession.sessionId
+      || (result.kind !== 'failed' && result.links.some(entry => entry.sessionId === selectedSession.sessionId)))
+    .map(entry => entry.entryRef.entryId).sort();
   const push = (value: typeof current) => {
     current = value;
     listener?.({ kind: 'internalTasks', accountId: taskScope.accountId,
@@ -736,6 +837,9 @@ it('updates Session Work on exact Task link, unlink, claim and removal pushes', 
     await vi.waitFor(() => expect(workIds()).toEqual([task.id, unrelated.id]));
     push({ ...task, version: 3, updatedAt: 12 });
     await vi.waitFor(() => expect(workIds()).toEqual([unrelated.id]));
+    // The row's activity clears only on a reading that covers the Task: "no links", not "links unread".
+    const reread = snapshot().taskProjection?.entries.find(entry => entry.entryRef.entryId === task.id);
+    expect(reread && normalizeTriageSourceSessionLinksCoverageV1(reread.result)).toMatchObject({ kind: 'complete', links: [] });
     const attemptBinding = { sessionId: selectedSession.sessionId, runId: 'run-a' };
     push({ ...task, version: 4, updatedAt: 13, attemptBinding, claimedAt: 13 });
     await vi.waitFor(() => expect(workIds()).toEqual([task.id, unrelated.id]));

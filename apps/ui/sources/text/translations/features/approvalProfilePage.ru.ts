@@ -1,4 +1,5 @@
 import { createApprovalProfilePageTranslations } from '../approvalProfilePageTranslations.shared';
+import { fillCount } from '../fillTranslation';
 export const approvalProfilePage = createApprovalProfilePageTranslations({
     sectionDescription: "Профиль определяет, что могут делать сессии, которые его используют.",
     offDescription: "Выполняться могут только действия из этого списка. Всё остальное выключено.",
@@ -16,7 +17,7 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     emptyExceptionsBody: "{name} работает как настройки аккаунта, пока вы не добавите действия.",
     defaultTitle: "По умолчанию для других действий",
     defaultOff: "Выключены (только то, что я добавлю)",
-    defaultOffDescription: "Всё, чего нет в списке, выключено, включая добавленные позже действия.",
+    defaultOffDescription: fillCount('ru', { other: "Всё, чего нет в списке ({count}), выключено, включая добавленные позже действия." }),
     defaultInherit: "Наследовать настройки моего аккаунта",
     defaultInheritDescription: "Всё, чего нет в списке, работает по настройкам аккаунта.",
     remove: "Убрать из этого профиля",
@@ -34,6 +35,8 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     conflictTitle: "Этот профиль изменён в другом месте",
     conflictBody: "Ваши изменения нельзя сохранить поверх. Отмените их, чтобы увидеть текущий профиль, и внесите снова.",
     widenTitle: "Разрешить больше?",
+    widenTitleCount: fillCount('ru', { one: "Разрешить ещё {count} действие?", few: "Разрешить ещё {count} действия?", many: "Разрешить ещё {count} действий?", other: "Разрешить ещё {count} действия?" }),
+    widenConnectionsNamed: "Этот профиль используют: {names}. Для них по-прежнему действуют настройки аккаунта и ограничения каждого ключа.",
     widenBody: "{names}: сможет больше везде, где используется {profile}, даже там, где настройки аккаунта сначала спрашивают.",
     widenNamesMore: "{names} и ещё {count}",
     widenDefault: "Действия не из списка будут следовать настройкам аккаунта, а не оставаться выключенными.",
@@ -54,6 +57,9 @@ export const approvalProfilePage = createApprovalProfilePageTranslations({
     copyFrom: "Копировать из",
     affects: "затронуто подключений: {count}",
     stopsEmbeds: "Ключи встраивания, созданные из {names}, перестанут работать после сохранения ({count}). Затем создайте новые в разделе «Встраивания». Сами подключения останутся.",
+    stopsEmbedsTitle: fillCount('ru', { one: "После сохранения перестанет работать {count} ключ встраивания, созданный из {names}.", few: "После сохранения перестанут работать {count} ключа встраивания, созданные из {names}.", other: "После сохранения перестанут работать {count} ключей встраивания, созданных из {names}." }),
+    stopsEmbedsAfter: "Затем создайте новые в разделе «Встраивания».",
+    staysConnected: fillCount('ru', { other: "Подключения останутся: {names}." }),
     stopsEmbedsUnknown: "Не удалось прочитать подключения. Ключи встраивания подключений с этим профилем перестанут работать после сохранения; затем создайте новые в разделе «Встраивания».",
     widenConnections: "Для подключений по-прежнему действуют настройки аккаунта и ограничения каждого ключа.",
     saveAsTitle: "Сохранить как профиль",

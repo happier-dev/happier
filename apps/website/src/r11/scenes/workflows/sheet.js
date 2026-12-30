@@ -1,0 +1,46 @@
+// Fitted sheets. From one edge of the screen to the other everybody is tangled up in one, and then somebody folds a perfect square. "Nobody
+// move. How?" The four steps are kept, and next month everybody can do it, each with a sheet of their own.
+import { reserveHTML } from '../../engines/reserve.js';
+import { STILL, TAU, bitmap, clamp, ease, hash, isDark, lerp, run, set } from '../scene.js';
+
+const TEAM = ['grok', 'opencode', 'codex', 'claude', 'antigravity', 'cursor', 'codex', 'claude', 'opencode'], COAT = { claude: '#d9633a', codex: '#3b3937', antigravity: '#3f66dd', opencode: '#7d776d', cursor: '#7b6a9c', grok: '#4f7f73' };
+const CLOTH = [['#f7f1e4', '#e2574c', 'dots'], ['#bfe0d6', '#2f7f6f', 'lines'], ['#f6c7cf', '#ffffff', 'checks'], ['#ffffff', '#3f66dd', 'lines'], ['#2f4a86', '#f6c445', 'dots'], ['#ffd9a3', '#d9633a', 'checks'], ['#dfe7f5', '#6d86bd', 'dots'], ['#cfe4b0', '#4d8a3c', 'lines'], ['#eed7f0', '#8e4f9b', 'checks']];
+const STEPS = ['Corners into corners', 'Fold in the wavy side', 'In three', 'And once more'];
+const SAYS = { mess: '<b>Everybody has a fitted sheet.</b> And one of them has just worked out.', how: '<b>Before you forget: keep how.</b> The steps, the setup and who did what.', all: '<b>Next month, everybody can.</b> Each with a sheet of their own.' }, KEY = { mess: 'Keep how', how: 'Keep how', all: 'Forget it again' };
+/** The four steps, drawn as the instructions on a packet. */
+const ART = ['<path d="M8 12h44v36H8z"/><path d="M8 22c6 0 10-4 10-10M42 12c0 6 4 10 10 10"/><path class="a" d="M46 40C36 44 24 40 18 28m0 0l-1 9m1-9l8 4"/>', '<path d="M8 12h44v26c-4 6-7-2-11 3s-7-3-11 2-7-3-11 2-7-3-11 1z"/><path class="a" d="M30 54V32m0 0l-6 7m6-7l6 7"/>', '<path d="M8 14h44v32H8z"/><path d="M23 14v32M37 14v32" stroke-dasharray="3 5"/><path class="a" d="M50 52c-6 5-12 4-16-1m0 0l1 7m-1-7l7 1"/>', '<path d="M18 16h24v28H18z"/><path d="M18 30h24" stroke-dasharray="3 5"/><path class="a" d="M50 44c4-8 3-16-3-20m0 0l1 7m-1-7l7-1"/>'];
+export const html = `<div class="fsh" data-s="all"><div class="fsh__v"><canvas aria-hidden="true"></canvas><ol>${STEPS.map((s, i) => `<li style="--i:${i}"><svg viewBox="0 0 60 60" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round">${ART[i]}</svg><b>${i + 1}</b><span>${s}</span></li>`).join('')}</ol><p class="fsh__b" aria-hidden="true">Nobody move. <b>How?</b></p></div>
+  <div class="fsh__f"><button type="button" class="go">${KEY.mess}</button><p class="ed-reserve"><span role="status">${SAYS.all}</span>${reserveHTML(Object.values(SAYS))}</p></div></div>`;
+
+export function mount(host) {
+  const el = host.querySelector('.fsh'), canvas = el.querySelector('canvas'), key = el.querySelector('button'), says = el.querySelector('.ed-reserve > span'), bubble = el.querySelector('.fsh__b'); let W, H, k, C, marks = {}, s = STILL ? 'all' : 'mess', since = STILL ? 20 : 0, held = false, team = [], star = 0;
+  const go = (n) => { s = n; since = STILL ? 20 : 0; el.dataset.s = n; set(key, KEY[n]); says.innerHTML = SAYS[n]; };
+  const oval = (c, x, y, rx, ry, f, a = 0) => { c.fillStyle = f; c.beginPath(); c.ellipse(x, y, rx, ry, a, 0, TAU); c.fill(); }, box = (c, x, y, w, h, f, r = 0) => { c.fillStyle = f; c.beginPath(); c.roundRect(x, y, w, h, r); c.fill(); }, line = (c, w, col, ...p) => { c.strokeStyle = col; c.lineWidth = w; c.lineCap = c.lineJoin = 'round'; c.beginPath(); p.forEach(([x, y]) => c.lineTo(x, y)); c.stroke(); };
+  /** The sheet around (0, 0): at q = 0 a knot as large as the one inside it, at q = 1 a small square. */
+  function sheet(c, i, q, t, [base, ink, kind]) {
+    const N = 44, w = lerp(64, 40, q), h = lerp(62, 15, q), pts = []; for (let j = 0; j < N; j++) { const a = (j / N) * TAU, ca = Math.cos(a), sa = Math.sin(a), sq = 1 / Math.max(Math.abs(ca), Math.abs(sa)), rough = 1 - q, wob = 1 + rough * (Math.sin(a * 3 + i * 2 + t * 3.1) * 0.13 + Math.sin(a * 7 + i + t * 4.6) * 0.07 + (hash(i * 50 + (j % 11), 8) - 0.5) * 0.2); const r = lerp(1.06, sq, clamp(q * 1.1)) * wob; pts.push([ca * w * r, sa * h * r]); }
+    const trace = () => { c.beginPath(); pts.forEach(([x, y], j) => { const [nx, ny] = pts[(j + 1) % N]; if (!j) c.moveTo((x + nx) / 2, (y + ny) / 2); else c.quadraticCurveTo(x, y, (x + nx) / 2, (y + ny) / 2); }); c.closePath(); };
+    trace(); c.fillStyle = base; c.fill(); c.save(); c.clip(); c.rotate((1 - q) * (hash(i, 3) - 0.5) * 1.2); c.fillStyle = c.strokeStyle = ink; const g = lerp(17, 11, q); c.globalAlpha = 0.85; for (let x = -90; x < 90; x += g) { if (kind === 'lines') c.fillRect(x + Math.sin(x + i) * (1 - q) * 4, -90, g * 0.3, 180); else for (let y = -90; y < 90; y += g) { if (kind === 'dots') oval(c, x + ((y / g) % 2 ? g / 2 : 0), y, g * 0.17, g * 0.17, ink); else if ((Math.round(x / g) + Math.round(y / g)) % 2 === 0) c.fillRect(x, y, g, g); } } c.globalAlpha = 1; c.restore();
+    c.save(); trace(); c.clip(); c.lineCap = 'round'; if (q < 0.9) { c.globalAlpha = 0.24 * (1 - q); for (let j = 0; j < 6; j++) { const a = hash(i, j + 20) * TAU, d = hash(i, j + 30) * 40; line(c, 5, '#3a2a30', [Math.cos(a) * d - 26, Math.sin(a) * d - 8], [Math.cos(a) * d + Math.sin(t * 3 + j) * 4, Math.sin(a) * d + 6], [Math.cos(a) * d + 26, Math.sin(a) * d - 6]); } } else for (const j of [-5, 5]) line(c, 2.2, 'rgba(50, 35, 40, .34)', [-44, j], [44, j]); c.restore(); c.globalAlpha = 1;
+  }
+  function one(c, a, q, t) {
+    const { x, y, i, e } = a, mess = 1 - q, busy = STILL ? 0 : mess, sway = Math.sin(t * 5.2 + i * 1.9) * 5 * busy, hop = Math.abs(Math.sin(t * 6.4 + i)) * 7 * busy; c.save(); c.translate(x + sway * k, y - hop * k); c.scale(k, k); c.rotate(sway * 0.012);
+    for (const m of [-1, 1]) line(c, 12, '#33323a', [m * 10, -34], [m * (11 + busy * Math.sin(t * 7 + i + m) * 6), -4 + (m > 0 ? hop * 0.5 : 0)]); box(c, -24, -80, 48, 52, COAT[e], 15);
+    if (a.under && q < 0.5) { c.save(); c.translate(0, -84); c.scale(1, 1.06); sheet(c, i, 0, t, a.cloth); oval(c, -12 + sway, -6, 3, 3.4, 'rgba(30,20,30,.28)'); c.restore(); for (const m of [-1, 1]) line(c, 11, COAT[e], [m * 50, -80], [m * (66 + Math.sin(t * 8 + m + i) * 6), -98 + Math.sin(t * 7 + i * m) * 8]); c.restore(); return; }
+    if (q > 0.6 && marks[e]) { c.globalAlpha = clamp((q - 0.6) * 4); c.drawImage(marks[e], -10, -75, 20, 20); c.globalAlpha = 1; } c.save(); c.translate(0, lerp(-60, -36, q)); sheet(c, i, q, t, a.cloth); c.restore();
+    const hx = mess * (hash(i, 40) - 0.5) * 44, tilt = mess * (hash(i, 41) - 0.5) * 0.7; c.save(); c.translate(hx, -98 - mess * 13 * hash(i, 42)); c.rotate(tilt); box(c, -24, -20, 48, 39, '#33323a', 15); box(c, -17, -13, 34, 25, '#17171c', 10); const glad = q > 0.95; if (glad && a.joy) { c.strokeStyle = '#bdf0ff'; c.lineWidth = 2.8; c.lineCap = 'round'; for (const m of [-7, 7]) { c.beginPath(); c.arc(m, 0, 3.6, Math.PI * 1.1, Math.PI * 1.9); c.stroke(); } } else for (const m of [-7, 7]) oval(c, m + sway * 0.3, -1, 3, mess > 0.5 ? 4 : 3.4, '#bdf0ff'); c.restore();
+    for (const m of [-1, 1]) if (q > 0.5) line(c, 11, COAT[e], [m * 23, -70], [m * 47, -52], [m * 37, -33]); else line(c, 11, COAT[e], [m * 40, -70], [m * (62 + Math.sin(t * 8 + i + m) * 5), -74 + Math.cos(t * 7 + i * m) * 12]); c.restore();
+  }
+  const scene = { el, canvas, still: 0, threshold: 0.3,
+    async layout(w, h, phone, dpr) { W = w; H = h; k = phone ? 0.86 : clamp(W / 1080, 1.1, 1.5); const n = phone ? 3 : Math.min(9, Math.max(5, Math.floor(W / (150 * k)) | 1)), mid = (n - 1) / 2; star = mid; for (const e of Object.keys(COAT)) marks[e] = await bitmap(e, 40 * dpr, '#ffffff');
+      team = Array.from({ length: n }, (_, i) => { const z = i - mid + 4; return { i, e: TEAM[z], cloth: CLOTH[z], x: ((i + 0.5) / n) * W, y: H - (16 + (i % 2) * 13) * k, under: i !== mid && (i - mid) % 2 !== 0 && Math.abs(i - mid) < 4 ? i < mid : false, joy: true }; });
+      C = isDark() ? { wall: '#1f4d58', band: '#245864', floor: '#6b4630', line: '#7d543a' } : { wall: '#9ed6d1', band: '#b1e0da', floor: '#c98d57', line: '#b67b47' }; },
+    frame(c, t, dt) {
+      if (!STILL) { since += dt; if (s === 'mess' && !held && since > 3.2) go('how'); else if (s === 'how' && since > 2) go('all'); else if (s === 'all' && !held && since > 6) go('mess'); }
+      c.fillStyle = C.wall; c.fillRect(0, 0, W, H); c.fillStyle = C.band; for (let x = 0; x < W; x += 88 * k) c.fillRect(x, 0, 44 * k, H * 0.82); c.fillStyle = C.floor; c.fillRect(0, H * 0.82, W, H); for (let i = 0; i < 3; i++) { c.fillStyle = C.line; c.fillRect(0, H * 0.82 + (12 + i * 26) * k, W, 2); }
+      team.forEach((a) => { const far = Math.abs(a.i - star), q = a.i === star ? (s === 'mess' ? ease((since - 0.5) / 0.55) : 1) : s === 'all' ? ease((since - far * 0.13) / 0.7) : 0; oval(c, a.x, a.y + 3 * k, 44 * k, 7 * k, 'rgba(40, 20, 10, .2)'); one(c, a, q, s === 'how' ? 1.3 : t); });
+      const a = team[star], w = bubble.offsetWidth / 2 + 8; bubble.style.opacity = s === 'mess' && since > 1.2 ? 1 : 0; bubble.style.transform = `translate(${clamp(a.x + 96 * k, w, W - w).toFixed(1)}px, ${(a.y - 138 * k).toFixed(1)}px) translate(-50%, -100%)`;
+    } };
+  key.onclick = () => { held = true; go(s === 'all' ? 'mess' : STILL ? 'all' : 'how'); scene.redraw(); };
+  go(s); return run(scene);
+}

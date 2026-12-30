@@ -21,9 +21,10 @@ import { logger } from '@/ui/logger';
 import { mergeProjectLaunchLayers } from '@/workspaces/projectSetup/projectLaunchEnvironment';
 import { captureLaunchProfileSecretBindings, LaunchSecretReferenceOverlayError } from '../agentRuntime/resolveForegroundProfileSavedSecretEnvironment';
 
-type AdmittedPresetEnvironment = SpawnProfileEnvironment & Readonly<{
+export type AdmittedPresetEnvironment = SpawnProfileEnvironment & Readonly<{
+  presetId: string;
   presetName: string;
-  extraEnvironmentVariables: readonly { name: string }[];
+  extraEnvironmentVariables: readonly { name: string; value: string }[];
   literalSecretValues: readonly string[];
 }>;
 
@@ -33,7 +34,8 @@ export type ResolveSpawnLaunchProfileDefaultsResult =
     options: SpawnSessionOptions;
     environment?: Readonly<Record<string, string>>;
     admittedPreset?: AdmittedPresetSecretBindingsV1;
-    admittedEnvironment?: AdmittedPresetEnvironment;
+    /** Null records that the retained Session has no current Preset literals. */
+    admittedEnvironment?: AdmittedPresetEnvironment | null;
     retainedRole?: ResolvedRoleV1;
   }>
   | Readonly<{ ok: false; result: SpawnSessionResult }>;
@@ -42,7 +44,12 @@ export type ResolveSpawnLaunchProfileDefaultsResult =
 export function refuseSpawnLaunchProfile(
   profileRefusal: NonNullable<SessionSpawnLaunchErrorV1['profileRefusal']>,
   message: string,
-): SpawnSessionResult {
+): {
+  type: 'error';
+  errorCode: typeof SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST;
+  errorMessage: string;
+  errorDetail: SessionSpawnLaunchErrorV1;
+} {
   logger.infoFile('[DAEMON RUN] Profile launch refused', { ...profileRefusal, message });
   return {
     type: 'error',
@@ -64,7 +71,7 @@ function projectValues(profile: AccountSettingsProfilesSnapshot['visibleProfiles
     ok: true, options, ...(admittedPreset ? { admittedPreset } : {}),
     environment: mergeProjectLaunchLayers(undefined, values, options.environmentVariables),
     admittedEnvironment: {
-      ...declaration, presetName: profile.name, extraEnvironmentVariables,
+      ...declaration, presetId: profile.id, presetName: profile.name, extraEnvironmentVariables,
       literalSecretValues: extraEnvironmentVariables.filter(entry => entry.isSecret && entry.value.length > 0)
         .map(entry => entry.value),
     },
@@ -102,8 +109,12 @@ export function projectAdmittedSpawnProfileValues(
   if (admittedScopedProfile?.id === profileId) return projectValues(admittedScopedProfile, options, undefined);
   const profile = readBuiltInSessionPreset(profileId)
     ?? profilesSnapshot?.visibleProfiles.find(candidate => candidate.id === profileId);
-  if (!profile) return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
-    `Preset '${profileId}' is unavailable for launch values`) };
+  if (!profile) {
+    // A retained Session supplies its own launch choices and Saved Secret references.
+    if (options.existingSessionId && admittedPreset) return { ok: true, options, admittedPreset, admittedEnvironment: null };
+    return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_resume_unavailable' },
+      `Preset '${profileId}' is unavailable for launch values`) };
+  }
   // The start's revision belongs to the Preset it names itself.
   if (!admittedPreset?.presetId && !isSpawnProfileRevisionCurrent(profile, options.profileRevision)) {
     return { ok: false, result: refuseSpawnLaunchProfile({ profileId, reason: 'profile_changed' },

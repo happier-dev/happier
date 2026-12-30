@@ -7,7 +7,7 @@ import { executeManagedMachineDeleteIntent, prepareManagedMachineDeleteIntent, s
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { executeManagedMachinePowerIntent } from './power.js';
 
-it.each([false, true])('preserves unknown Delete diagnostics without overriding confirmed absence (report rejected=%s)', async rejected => {
+it.each(['absent', 'pending', 'rejected'] as const)('settles unknown Delete diagnostics after an %s report', async reportOutcome => {
     const machine = ManagedMachineFullV1Schema.parse({
         id: 'retained', homeId: 'home', custodianAccountId: 'owner',
         launch: { provider: { pluginId: 'acme.compute', localId: 'vm' }, schemaVersion: 1, name: 'guest', choices: {} },
@@ -19,26 +19,29 @@ it.each([false, true])('preserves unknown Delete diagnostics without overriding 
         stderr: 'Native command failed for [redacted]' } as const;
     const reportError = new ManagedMachineControllerError('invalid-params', 400);
     const warnings: unknown[] = [];
-    const settled = { ...machine, allocation: 'confirmed-absent' as const };
+    const settled = reportOutcome === 'pending' ? machine : { ...machine, allocation: 'confirmed-absent' as const };
+    const observation: JsonValue = reportOutcome === 'pending'
+        ? { observedAt: 2, availability: 'present', power: 'stopped' }
+        : { observedAt: 2, availability: 'absent' };
     const work = settleManagedMachineDeleteIntent({ machine,
         // The contributed native Action and Home report are external boundaries.
         invoke: async (role): Promise<JsonValue> => role === 'destroy'
             ? { kind: 'unknown', code: 'native_command_failed', nativeCause }
-            : { observedAt: 2, availability: 'absent' },
+            : observation,
         report: async deletion => {
             expect(deletion).toMatchObject({ result: { kind: 'unknown', code: 'native_command_failed', nativeCause },
-                observation: { availability: 'absent' } });
-            if (rejected) throw reportError;
+                observation });
+            if (reportOutcome === 'rejected') throw reportError;
             return settled;
         },
         onNativeFailureReportError: error => { warnings.push(error); },
     });
-    if (rejected) {
+    if (reportOutcome !== 'absent') {
         const error = await work.catch((failure: unknown) => failure);
         expect(error).toBeInstanceOf(ManagedMachineControllerError);
         expect(error).not.toBeInstanceOf(ManagedMachineNativeRefusal);
         expect(error).toMatchObject({ code: 'native_command_failed', details: { kind: 'managedNative', nativeCause } });
-        expect(warnings).toEqual([reportError]);
+        expect(warnings).toEqual(reportOutcome === 'rejected' ? [reportError] : []);
     } else {
         await expect(work).resolves.toBe(settled);
         expect(warnings).toEqual([]);

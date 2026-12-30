@@ -198,7 +198,7 @@ export default {
         { t: 'From the terminal', d: 'The address a dev server prints opens straight into the Browser.', icon: 'terminal', lights: ['server', 'browser'] },
       ] },
       { title: 'Browser extensions', items: [
-        { t: 'Find them in the Store', d: 'Featured picks and collections, a Chrome Web Store search, or paste a link or ID.', icon: 'apps', lights: ['browser'] },
+        { t: 'Find them in the Store', d: 'Browse featured picks, collections, and categories. Search the Chrome Web Store or paste a link or ID.', icon: 'apps', lights: ['browser'] },
         { t: 'Your own extension', d: 'Load an unpacked folder from the machine and check its options in place.', icon: 'folder', lights: ['browser'] },
         { t: 'Know what it can reach', d: 'Review permissions and website access before an install, and when an update asks for more.', icon: 'lock', lights: ['you', 'browser'] },
         { t: 'Lives with the profile', d: 'Choose the machine and saved profile that own it, and open its popup inside the Browser.', icon: 'browser', lights: ['browser'] },

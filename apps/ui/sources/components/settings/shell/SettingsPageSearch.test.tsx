@@ -148,6 +148,26 @@ describe('SettingsPageSearch', () => {
         });
     }
 
+    it('opens the configured report issue destination from page search', async () => {
+        const { Linking } = await import('react-native');
+        const url = 'support-test://report';
+        vi.stubEnv('EXPO_PUBLIC_HAPPIER_REPORT_ISSUE_URL', url);
+        const supports = vi.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+        const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        try {
+            const screen = await renderSearch();
+            await openSearchField(screen);
+            await typeQuery(screen, 'report issue');
+            await screen.pressByTestIdAsync('settings-page-search.result.reportIssue');
+            await vi.waitFor(() => expect(open).toHaveBeenCalledWith(url));
+            expect(routerNavigateSpy).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+            supports.mockRestore();
+            open.mockRestore();
+        }
+    });
+
     it('keeps the phone main tab controls above Settings while searching', async () => {
         const screen = await renderSearch();
         await openSearchField(screen);

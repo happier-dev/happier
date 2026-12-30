@@ -13,6 +13,7 @@ import {
 import {
     getServerProfileById,
     resolveServerProfileScopeId,
+    areServerProfileIdentifiersEquivalent,
 } from '@/sync/domains/server/serverProfiles';
 import {
     buildSessionOrganizationReorderRequestFromGroupOrder,
@@ -28,6 +29,9 @@ import { setSessionAppearance } from './setSessionAppearance';
 import { areSessionAppearanceColorsEqual, parseSessionAppearanceColor, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { readSessionOrganizationDisplayRecord } from '@/sync/domains/session/organization/displayRecord';
+import { projectWorkspaceColorAliases } from '@/sync/domains/session/organization/projectWorkspaceColors';
+import { readProjectAccountWorkspaceRefs } from '@/sync/domains/workspaces/projectAccountRows';
+import { readProjectGroupIdentityKey } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { setSessionTagLabels, type SessionTagLabelMode } from './setSessionTagLabels';
 import { upsertSessionLabel } from './upsertSessionLabel';
 import type { SessionTagActionExecute } from './upsertSessionTag';
@@ -315,6 +319,25 @@ export async function writeSessionOrganizationAppearance(params: Readonly<{
 
 const pendingWorkspaceDisplayWrites = new Map<string, Promise<void>>();
 
+async function clearProjectCheckoutColors(scope: SessionOrganizationMutationScope, projectKey: string): Promise<void> {
+    const state = getStorage().getState();
+    const censusServerId = state.profileScope?.serverId;
+    if (!areServerProfileIdentifiersEquivalent(censusServerId, scope.serverId)) return;
+    const workspaceRefs = readProjectAccountWorkspaceRefs(state);
+    if (!workspaceRefs) return;
+    const aliases = projectWorkspaceColorAliases({ workspaceRefs, censusServerId, machines: state.machineDisplayById });
+    const writes: Promise<void>[] = [];
+    for (const [legacyKey, resolvedKey] of aliases) {
+        if (resolvedKey !== projectKey) continue;
+        const key = buildSessionOrganizationLabelKey({ serverId: scope.serverId, labelKind: 'workspace', scopeKey: legacyKey });
+        const row = state.sessionOrganizationLabelsByLabelKey[key];
+        if (pendingWorkspaceDisplayWrites.has(key) || (row && row.archivedAt == null && row.displayState.status === 'available')) {
+            writes.push(writeSessionOrganizationWorkspaceDisplay({ scope, workspaceKey: legacyKey, patch: { color: null } }));
+        }
+    }
+    await Promise.all(writes);
+}
+
 /** Serializes name/colour intents at their shared display row, preserving all other fields. */
 export async function writeSessionOrganizationWorkspaceDisplay(params: Readonly<{
     scope: SessionOrganizationMutationScope;
@@ -333,6 +356,11 @@ export async function writeSessionOrganizationWorkspaceDisplay(params: Readonly<
         if (current && current.displayState.status !== 'available') throw new HappyError('workspace_display_unavailable', false);
         const record = current ? readSessionOrganizationDisplayRecord(current.displayState, current.display) : {};
         if (!record) throw new HappyError('workspace_display_unavailable', false);
+        if (params.patch.color === null && readProjectGroupIdentityKey(scopeKey)) {
+            // Keep the explicit colour in place until the checkout colours underneath it are cleared.
+            await clearProjectCheckoutColors(params.scope, scopeKey);
+            params.scope.assertCurrent?.();
+        }
         const currentLabel = normalizeId(record.label);
         const currentColor = parseSessionAppearanceColor(record.color);
         const label = params.patch.label === undefined ? currentLabel : normalizeId(params.patch.label);

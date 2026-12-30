@@ -3,6 +3,8 @@ import * as React from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+
 import { RetainedPanelSurface } from './RetainedPanelSurface';
 
 const pause = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
@@ -49,8 +51,8 @@ it('goes quiet after several suspended surfaces are hidden moments apart', async
 
 // React holds a finished retry for a moment before committing it, so the second body can arrive before or during that commit.
 it.each(['before', 'during'] as const)('shows both waiting bodies when one arrives %s the commit of the other one\'s retry', async (timing) => {
-    const first = Promise.withResolvers<string>();
-    const second = Promise.withResolvers<string>();
+    const first = createDeferred<string>();
+    const second = createDeferred<string>();
     let firstShownWhenSecondArrived: boolean | null = null;
     function Body({ value, onShown }: Readonly<{ value: Promise<string>; onShown?: () => void }>) {
         const text = React.use(value);

@@ -2,7 +2,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { PrincipalRefV1Schema } from '../teams/principal.js';
 import { StoredJsonContentEnvelopeSchema, type StoredJsonContentEnvelope } from '../storage/storedJsonContentEnvelope.js';
-import { ReviewRoundBindingV1Schema } from './reviewArtifactV1.js';
+import { ReviewRoundBindingV1Schema } from './reviewRoundAddressV1.js';
 import type { ReviewCommentLockedReasonV1 } from './comments/content.js';
 
 export const ReviewVerdictKindV1Schema = lazyZodSchema(() => z.enum(['approve', 'request_changes', 'comment']));

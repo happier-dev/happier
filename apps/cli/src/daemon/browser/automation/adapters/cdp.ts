@@ -20,7 +20,7 @@ export type BrowserAutomationCdpPageQueryInput = BrowserAutomationViewRef & Brow
 }>;
 
 export type BrowserAutomationCdpPageQueryResult =
-  | Readonly<{ ok: true; data?: Readonly<Record<string, unknown>>; interactionResult?: BrowserInteractionResultV1 }>
+  | Readonly<{ ok: true; data?: Readonly<Record<string, unknown>>; interactionResult?: BrowserInteractionResultV1; protectedOperand?: true }>
   | Readonly<{ ok: false; errorCode?: BrowserAutomationErrorCodeV1 }>;
 
 export type BrowserAutomationCdpInputInput = BrowserAutomationViewRef & BrowserAutomationAdapterExecutionContext & Readonly<{
@@ -29,9 +29,10 @@ export type BrowserAutomationCdpInputInput = BrowserAutomationViewRef & BrowserA
   payload: Readonly<Record<string, unknown>>;
 }>;
 
-export type BrowserAutomationCdpInputResult =
+export type BrowserAutomationCdpInputResult = Readonly<{ protectedOperand?: true }> & (
   | Readonly<{ ok: true; data?: Readonly<Record<string, unknown>>; interactionResult?: BrowserInteractionResultV1 }>
-  | Readonly<{ ok: false; errorCode?: BrowserAutomationErrorCodeV1; interruptionCompletion?: 'stopped' | 'uncertain'; interactionResult?: BrowserInteractionResultV1; data?: Readonly<Record<string, unknown>> }>;
+  | Readonly<{ ok: false; errorCode?: BrowserAutomationErrorCodeV1; interruptionCompletion?: 'stopped' | 'uncertain'; interactionResult?: BrowserInteractionResultV1; data?: Readonly<Record<string, unknown>> }>
+);
 
 /**
  * The CDP boundary the automation adapter drives. Navigation maps onto the existing
@@ -71,6 +72,7 @@ const READ_ONLY_QUERY_ACTIONS = new Set<BrowserAutomationActionKindV1>([
   'queryElements',
   'getDiagnosticsSummary',
   'waitFor',
+  'check',
   'clipboardRead',
   'download',
   'getInteractionState',
@@ -209,6 +211,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
         fidelity: 'cdp',
         trustedInput,
         ...(query.data ? { resultSummary: query.data } : {}),
+        ...(query.protectedOperand ? { protectedOperand: true } : {}),
         ...(query.interactionResult ? { interactionResult: query.interactionResult } : {}),
       };
     }
@@ -234,6 +237,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
             ...(inputResult.interruptionCompletion ? { interruptionCompletion: inputResult.interruptionCompletion } : {}),
             ...(inputResult.interactionResult ? { interactionResult: inputResult.interactionResult } : {}),
             ...(inputResult.data ? { resultSummary: inputResult.data } : {}),
+            ...(inputResult.protectedOperand ? { protectedOperand: true } : {}),
           };
         }
         return {
@@ -241,6 +245,7 @@ export function createBrowserAutomationCdpAdapter(input: Readonly<{
           fidelity: 'cdp',
           trustedInput,
           ...(inputResult.data ? { resultSummary: inputResult.data } : {}),
+          ...(inputResult.protectedOperand ? { protectedOperand: true } : {}),
           ...(inputResult.interactionResult ? { interactionResult: inputResult.interactionResult } : {}),
         };
       }

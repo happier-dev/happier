@@ -35,6 +35,7 @@ type SharedContentPopoverLike = Readonly<{
     renderContent: AgentInputContentPopoverConfig['renderContent'];
     header?: AgentInputContentPopoverConfig['header'];
     phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
+    phoneSheetHeightFraction?: AgentInputContentPopoverConfig['phoneSheetHeightFraction'];
     onRequestClose?: AgentInputContentPopoverConfig['onRequestClose'];
     boundaryRef?: AgentInputContentPopoverConfig['boundaryRef'];
     maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'];
@@ -56,6 +57,7 @@ type AgentInputContentPopoverEntry = Readonly<{
     content: AgentInputContentPopoverConfig['renderContent'];
     header?: AgentInputContentPopoverConfig['header'];
     phonePresentation?: AgentInputContentPopoverConfig['phonePresentation'];
+    phoneSheetHeightFraction?: AgentInputContentPopoverConfig['phoneSheetHeightFraction'];
     onRequestClose: () => void;
     maxHeightCap?: AgentInputContentPopoverConfig['maxHeightCap'] | null;
     /** See `AgentInputContentPopover`'s `fit`. */
@@ -96,7 +98,7 @@ function renderContentPopover(entry: AgentInputContentPopoverEntry, place: Place
             boundaryRef={entry.boundaryRef}
             content={entry.content}
             header={entry.header}
-            {...(entry.phonePresentation && !entry.submenu ? { phonePresentation: entry.phonePresentation } : {})}
+            {...(entry.phonePresentation && !entry.submenu ? { phonePresentation: entry.phonePresentation, phoneSheetHeightFraction: entry.phoneSheetHeightFraction } : {})}
             onRequestClose={entry.onRequestClose}
             maxHeightCap={entry.maxHeightCap}
             {...(entry.fit ? { fit: entry.fit } : {})}
@@ -124,10 +126,15 @@ function resolveSharedContentPopoverOptions(
     | 'initialVisibility'
     | 'header'
     | 'phonePresentation'
+    | 'phoneSheetHeightFraction'
 > {
     return {
         // A phone sheet is named by its header; a composer picker otherwise leads with its own first control.
-        ...(popover.phonePresentation === 'sheet' ? { phonePresentation: 'sheet' as const, header: popover.header } : {}),
+        ...(popover.phonePresentation === 'sheet' ? {
+            phonePresentation: 'sheet' as const,
+            phoneSheetHeightFraction: popover.phoneSheetHeightFraction,
+            header: popover.header,
+        } : {}),
         boundaryRef: popover.boundaryRef as React.RefObject<View | null> | null | undefined,
         maxHeightCap: popover.maxHeightCap,
         maxWidthCap: popover.maxWidthCap,
@@ -186,6 +193,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
     onAgentPickerSelect?: (selectedId: string) => void;
     onAgentPickerRequestClose: () => void;
     agentPickerApplyLabel?: string;
+    agentPickerFooter?: (closePicker: () => void) => React.ReactNode;
     agentPickerDetailPaneHeaderAccessory?: React.ReactNode;
 
     showSessionModePicker: boolean;
@@ -440,6 +448,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                     onRequestClose={props.onAgentPickerRequestClose}
                     applyLabel={props.agentPickerApplyLabel}
                     detailPaneHeaderAccessory={props.agentPickerDetailPaneHeaderAccessory}
+                    footer={props.agentPickerFooter?.(props.onAgentPickerRequestClose)}
                     detailContentOwnsScroll
                     // A picker without a detail pane never has a rail, so it stays narrower; one with a detail pane
                     // takes the composer's cap, and the panel stacks itself when its host gives it less room.
@@ -580,16 +589,7 @@ export const AgentInputOverlayLayer = React.memo(function AgentInputOverlayLayer
                         applyLabel={popover.applyLabel}
                         railWidth={popover.railWidth}
                         railMaxWidth={popover.railMaxWidth}
-                        onSelect={(selectedId) => {
-                            // A chip that reports its selection was refused —
-                            // a Composer transaction conflict or a non-editable
-                            // draft — keeps its overflow open instead of
-                            // dismissing as if the choice had applied.
-                            const applied = props.activeExtraCollapsedPopoverChip
-                                ?.collapsedOptionsPopover?.onSelect(selectedId);
-                            if (applied === false) return;
-                            props.onActiveExtraCollapsedPopoverChipClose();
-                        }}
+                        onSelect={selectedId => popover.onSelect(selectedId)}
                         onRequestClose={props.onActiveExtraCollapsedPopoverChipClose}
                         maxHeightCap={popover.maxHeightCap ?? 420}
                         maxWidthCap={popover.maxWidthCap ?? 360}

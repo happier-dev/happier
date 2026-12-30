@@ -340,11 +340,12 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
                         reverseTargetProfileId={params.restoreTargetProfileId}
                         onNavigationLockChange={params.onRestoreNavigationLockChange}
                         onOpenLostAccess={params.onOpenLostAccess}
-                        renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible, pairingCertificateRepairProfileId) => <WelcomeDecisionPanel
+                        renderAdditionalSignInWays={(onLeave, leading, onOpenTerminalLink, approvalVisible, pairingCertificateRepairProfileId, pairingPlainHttpProfileId) => <WelcomeDecisionPanel
                             showGreeting={false}
                             restoreWays
                             restoreApprovalVisible={approvalVisible}
                             pairingCertificateRepairProfileId={pairingCertificateRepairProfileId}
+                            pairingPlainHttpProfileId={pairingPlainHttpProfileId}
                             waysLeading={leading}
                             onLeaveRestore={onLeave}
                             onOpenTerminalLink={onOpenTerminalLink}

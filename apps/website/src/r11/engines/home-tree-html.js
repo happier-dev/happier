@@ -7,7 +7,7 @@ import { OWN_COMPUTERS, PROVIDERS as MACHINES } from './machine-providers.js';
 import { INTEGRATION_GROUPS } from './integrations';
 import { MARKS } from './marks-r11.js';
 import { PROVIDERS as MODELS, SUBSCRIPTIONS } from './model-providers.js';
-import { treeMark } from './tree-mark.js';
+import { MORE_MARKS_URL, TREE_MARKS_URL, treeMark } from './tree-mark.js';
 import { CHANNELS, CODE_HOSTS, DATABASES, DEPLOY_TARGETS, ERROR_SOURCES, MONITORING, TRACKERS } from './works-with.js';
 
 const only = (list, ...ids) => list.filter((x) => ids.includes(x.id));
@@ -26,8 +26,14 @@ export const WORKS_WITH = [
 ].map((w) => ({ ...w, name: INTEGRATION_GROUPS.find((g) => g.id === w.id).name, href: `/integrations#${w.id}` }));
 
 /** The sprite tree-mark.js points into, written by scripts/generate-tree-marks.mjs. */
-export function treeMarksSVG() {
-  const ids = [...new Set(WORKS_WITH.flatMap((w) => w.items.map((x) => x.mark)))].filter((id) => !MARKS[id].src).sort();
+const treeIds = [...new Set(WORKS_WITH.flatMap((w) => w.items.map((x) => x.mark)))].filter((id) => !MARKS[id].src).sort();
+export const treeMarksSVG = () => sheet(treeIds);
+/** The logos of /integrations that Home doesn't show, as a second sheet, so Home stays as light as it is. */
+const moreIds = [...new Set(INTEGRATION_GROUPS.flatMap((g) => g.items.map((x) => x.mark)))].filter((id) => id && !MARKS[id].src && !treeIds.includes(id)).sort();
+export const moreMarksSVG = () => sheet(moreIds);
+/** Where the logo of an integration is, or undefined when it has none that can be drawn from a sheet. */
+export const markURL = (id) => (treeIds.includes(id) ? `${TREE_MARKS_URL}#${id}` : moreIds.includes(id) ? `${MORE_MARKS_URL}#${id}` : undefined);
+function sheet(ids) {
   return `<svg xmlns="http://www.w3.org/2000/svg">\n${ids.map((id) => `<symbol id="${id}" viewBox="${MARKS[id].viewBox}">${MARKS[id].markup}</symbol>`).join('\n')}\n</svg>\n`;
 }
 

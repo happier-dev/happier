@@ -43,6 +43,7 @@ function resolveReviewDiffPathsToEnsure(input: Readonly<{
 }
 
 export function useChangedFilesReviewDiffLoading(input: {
+    active?: boolean;
     sessionId: string;
     reviewScopeKey?: string;
     isRepo: boolean;
@@ -65,6 +66,7 @@ export function useChangedFilesReviewDiffLoading(input: {
     fallbackError: string;
 }) {
     const {
+        active,
         sessionId,
         reviewScopeKey = sessionId,
         isRepo,
@@ -88,10 +90,8 @@ export function useChangedFilesReviewDiffLoading(input: {
         if (!Array.isArray(requestedPaths)) return null;
         const out: string[] = [];
         for (const p of requestedPaths) {
-            if (typeof p !== 'string') continue;
-            const trimmed = p.trim();
-            if (trimmed.length === 0) continue;
-            out.push(trimmed);
+            if (typeof p !== 'string' || p.length === 0) continue;
+            out.push(p);
         }
         return out;
     }, [requestedPaths]);
@@ -248,6 +248,7 @@ export function useChangedFilesReviewDiffLoading(input: {
 
         const loadDiff = async (path: string) => {
             const { input, fileStatusByPath, minRefetchMsResolved } = latestRef.current;
+            if (input.active === false) return;
             const { providerDiffByPath, fetchUnifiedDiffForPath, normalizeError, fallbackError } = input;
             const existing = diffStateSource.getDiffState(path);
             const providerDiff = providerDiffByPath?.get(path);
@@ -393,6 +394,7 @@ export function useChangedFilesReviewDiffLoading(input: {
         serverId, machineId, rootPath, diffStateSource, setLoadedDiff]);
 
     React.useEffect(() => scheduleRef.current?.(), [
+        active,
         diffArea,
         diffCache,
         setLoadedDiff,

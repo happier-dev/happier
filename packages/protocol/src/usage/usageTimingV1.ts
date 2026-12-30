@@ -23,6 +23,18 @@ export const UsageSessionTimingV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type UsageSessionTimingV1 = z.infer<typeof UsageSessionTimingV1Schema>;
 
+// Unreadable message coverage is unknown. An omitted delivery delta contributes nothing.
+export const UsageWriteTimingBoundsV1Schema = lazyZodSchema(() =>
+    z.optional(z.catch(z.nullable(UsageTimingBoundsV1Schema), null)));
+
+// An unreadable tuple is absent. The document CAS invalidates changed coverage and retains untouched coverage.
+export const UsageSessionWriteTimingV1Schema = lazyZodSchema(() =>
+    z.catch(z.optional(z.strictObject({
+        v: z.literal(1),
+        metadata: z.catch(z.nullable(UsageTimingBoundsV1Schema), null),
+        agentState: z.catch(z.nullable(UsageTimingBoundsV1Schema), null),
+    })), undefined));
+
 /** Add an authored component delta without turning unknown retained coverage into known coverage. */
 export function mergeUsageTimingBoundsV1(left: UsageTimingBoundsV1 | null,
     right: UsageTimingBoundsV1 | null): UsageTimingBoundsV1 | null {

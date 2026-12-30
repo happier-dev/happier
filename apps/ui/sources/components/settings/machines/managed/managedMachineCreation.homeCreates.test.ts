@@ -31,7 +31,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import type { ManagedMachineCreationProgress } from './managedMachineCreation';
 
 installApprovalCommonModuleMocks();
-const { runManagedMachineCreation } = await import('./managedMachineCreation');
+const { runManagedMachineCreation, resumeManagedMachineCreation } = await import('./managedMachineCreation');
 
 const homeId = 'srv_home_creates';
 const serverUrl = 'https://home-creates.test';
@@ -45,7 +45,7 @@ const presetContent = { content: { t: 'plain' as const, v: { v: 1 as const, name
 const requestId = '5f1a53b0-45c5-4d14-a4c0-3a39f1a6e111';
 const token = createAccountTokenForTests('person', { currentAccount: true });
 
-async function encryptedPairing() {
+async function encryptedPairing(funded = false) {
     const secret = nacl.randomBytes(32);
     const credentials = { token, secret: encodeBase64(secret, 'base64url') };
     const encryption = await createEncryptionFromAuthCredentials(credentials);
@@ -53,8 +53,9 @@ async function encryptedPairing() {
     const { projection } = await makeSignedAccountResourceRecipient({ homeId, accountId: 'person', recoverySecret: secret,
         incumbentSigningSeed: secret, pqSigningSeed: deriveAccountSigningSeedV2(secret) });
     const currentness = { ...ordinaryCurrentness, ...projection };
-    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'person', encryption, preset: {
-        presetId: preset.id, content: presetContent.content.v, randomBytes: nacl.randomBytes,
+    const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'person', encryption, ...(funded ? { provesAccount: true } : {}), preset: {
+        presetId: preset.id, content: funded ? { v: 1, name: 'Box', funding: { kind: 'home', size: 'small' } } : presetContent.content.v,
+        randomBytes: nacl.randomBytes,
         recipientCensus: [createManagedPresetRecipientCensusFixture({
             accountId: 'person', contentPublicKey: encryption.contentDataKey, currentness,
         })],
@@ -99,7 +100,7 @@ async function openHome(pairing?: Awaited<ReturnType<typeof encryptedPairing>>) 
     await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, pairing?.credentials ?? { token });
     const machine: ManagedOpaquePresetMachineV1 = pairing ? { ...row, preset: { ...row.preset, contentEncryptionMode: 'e2ee' } } : row;
     const home = { machine, presses: [] as { input: unknown; originalActionEnvelope?: { input: unknown } }[],
-        pairingAnswers: [] as unknown[], requestedPairing: false,
+        pairingAnswers: [] as unknown[], requestedPairing: false, pairingFailure: false,
         session: null as string | null, reads: 0, deletes: [] as unknown[], keepsAfterDelete: false, serverId,
         async change(next: Partial<ManagedOpaquePresetMachineV1>) {
             home.machine = { ...home.machine, ...next };
@@ -122,7 +123,11 @@ async function openHome(pairing?: Awaited<ReturnType<typeof encryptedPairing>>) 
             if (pathname === '/v1/auth/request/status') return Response.json({
                 status: 'pending', supportsV2: true, installationBindingCandidate: pairing.installationBindingCandidate,
             });
-            if (pathname === '/v1/auth/response') { home.pairingAnswers.push(body); return Response.json({ success: true }); }
+            if (pathname === '/v1/auth/response') {
+                home.pairingAnswers.push(body);
+                return home.pairingFailure ? Response.json({ error: 'controller_pairing_required' }, { status: 409 })
+                    : Response.json({ success: true });
+            }
         }
         const accountRead = createPlainAccountReadHttpResponse(pathname, init);
         if (accountRead) return accountRead;
@@ -192,6 +197,44 @@ describe('a computer the person\'s Home makes', () => {
         } finally {
             cancel.abort();
             await result;
+        }
+    });
+
+    it('keeps the funded Workflow computer after a pairing refusal and answers again on the same request', async () => {
+        const pairing = await encryptedPairing(true);
+        const home = await openHome(pairing);
+        await home.change({ allocation: 'may-exist' });
+        home.pairingFailure = true;
+        const scope = { serverId: home.serverId, accountId: 'person' };
+        const selection = { kind: 'preset' as const, homeId, id: preset.id, revision: preset.revision };
+        const acquisition = { requestId, selection, managedId: row.id };
+        const draft = createManagedMachineSelectionDraft({ deferredAuthorPreset: true, selection,
+            presetContentOverride: { content: pairing.presetContent.content },
+            presetOrigin: { ...managedMachinePresetOrigin(preset), homeFunding: { kind: 'home', size: 'small' } },
+        });
+        const progress: ManagedMachineCreationProgress[] = [];
+        const abort = new AbortController();
+        const press = { workflowComputerStart: true as const, acquisition, scope, signal: abort.signal, isCurrent: () => true,
+            onAcquisitionChange: () => {}, onProgress: (value: ManagedMachineCreationProgress) => progress.push(value),
+            onApprovalPending: () => { throw new Error('Unexpected approval'); },
+        };
+        await expect(runManagedMachineCreation({ ...press, draft })).resolves.toMatchObject({ kind: 'failed', code: 'controller_pairing_required' });
+        expect(progress.at(-1)).toMatchObject({ kind: 'failed', code: 'controller_pairing_required', managedId: row.id });
+
+        home.pairingFailure = false;
+        const repeated = resumeManagedMachineCreation(press);
+        try {
+            await vi.waitFor(() => expect(home.pairingAnswers).toHaveLength(2));
+            expect(home.pairingAnswers).toMatchObject(Array.from({ length: 2 }, () => ({
+                accessClass: 'restricted', foregroundManagedPairing: { managedId: row.id, requestId },
+            })));
+            await home.change({ allocation: 'bound', enrolledMachineId: pairing.foregroundPairing.machineId, homeCreation: {} });
+            await expect(repeated).resolves.toMatchObject({ kind: 'enrolled', machine: { id: row.id, enrolledMachineId: pairing.foregroundPairing.machineId } });
+            expect(home.presses).toEqual([]);
+            expect(home.deletes).toEqual([]);
+        } finally {
+            abort.abort();
+            await repeated;
         }
     });
 

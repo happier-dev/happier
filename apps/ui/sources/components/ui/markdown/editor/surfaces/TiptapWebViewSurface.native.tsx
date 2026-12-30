@@ -23,8 +23,9 @@ import type {
 import { resolveMarkdownEditorTheme, resolveMarkdownRichProseLayout } from '../markdownEditorTheme';
 import { buildTiptapWebViewHtml } from '../bridge/tiptapWebViewHtml';
 import { resolveNativeOpenableMarkdownHref } from '../core/tiptap/markdownLinkOpening';
-import type { CodeEditorCommand, CodeEditorFindHandle, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
-import { readCodeMirrorFindStatus } from '@/components/ui/code/editor/bridge/codeEditorFindBridge';
+import type { CodeEditorCommand, CodeEditorFindSnapshot, CodeEditorHistory } from '@/components/ui/code/editor/codeEditorTypes';
+import type { MarkdownEditorFindHandle, MarkdownFindMatch } from '../markdownEditorTypes';
+import { readCodeMirrorFindStatus, type CodeEditorFindSet } from '@/components/ui/code/editor/bridge/codeEditorFindBridge';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { readEditorDocumentReplacementResult, type EditorDocumentReplacement, type EditorDocumentReplacementResult } from '@/components/ui/code/editor/editorDocumentReplacement';
 
@@ -320,11 +321,12 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : DEFAULT_MAX_CHUNK_BYTES;
 
         const canvas = props.presentation === 'canvas';
-        const proseLayout = resolveMarkdownRichProseLayout(canvas ? 'canvas' : 'framed');
+        const proseLayout = resolveMarkdownRichProseLayout(props.presentation);
         const webViewTheme = React.useMemo(
-            () => resolveMarkdownEditorTheme(theme, canvas ? 'canvas' : 'framed'),
+            () => resolveMarkdownEditorTheme(theme, props.presentation),
             [
-                canvas,
+                props.presentation,
+                theme.colors.edge.fill,
                 theme.colors.surface.base,
                 theme.dark,
                 theme.colors.surface.inset,
@@ -355,7 +357,7 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
         onAcceptSeedRef.current = props.onAcceptSeed;
         const onReadyRef = React.useRef(props.onReady);
         onReadyRef.current = props.onReady;
-        const findOpenRef = React.useRef(false);
+        const findRequestRef = React.useRef<(CodeEditorFindSet & { match?: MarkdownFindMatch }) | null>(null);
         const findSnapshotRef = React.useRef<CodeEditorFindSnapshot>({ query: '', options: { matchCase: false, regex: false }, status: { kind: 'idle' } });
         const [findListeners] = React.useState(() => new Set<() => void>());
         const findListenersRef = React.useRef(findListeners);
@@ -451,30 +453,38 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
             [messenger],
         );
 
-        const find = React.useMemo<CodeEditorFindHandle>(() => {
+        const find = React.useMemo<MarkdownEditorFindHandle>(() => {
             const publish = (next: CodeEditorFindSnapshot) => {
                 findSnapshotRef.current = next;
                 for (const listener of findListenersRef.current) listener();
             };
-            const set: CodeEditorFindHandle['set'] = (query, options) => {
-                findOpenRef.current = true;
+            const seedMatch: MarkdownEditorFindHandle['seedMatch'] = (query, options, match) => {
+                const request = { query, options, ...(match ? { match } : {}) };
+                findRequestRef.current = request;
                 publish({ query, options, status: query ? { kind: 'searching', total: 0 } : { kind: 'idle' } });
-                if (readyRef.current) postEnvelope({ v: 1, type: 'find.set', payload: { query, options } });
+                if (readyRef.current) postEnvelope({ v: 1, type: 'find.set', payload: request });
             };
             return {
                 presentation: 'shared',
-                open: () => { const { query, options } = findSnapshotRef.current; set(query, options); },
-                seed: set, set,
+                open: () => {
+                    if (!findRequestRef.current) {
+                        const { query, options } = findSnapshotRef.current;
+                        seedMatch(query, options);
+                    }
+                },
+                seed: (query, options) => seedMatch(query, options),
+                seedMatch,
+                set: (query, options) => seedMatch(query, options),
                 step: direction => { if (readyRef.current) postEnvelope({ v: 1, type: 'find.step', payload: { direction } }); },
                 close: () => {
-                    findOpenRef.current = false;
+                    findRequestRef.current = null;
                     publish({ ...findSnapshotRef.current, status: { kind: 'idle' } });
                     if (readyRef.current) postEnvelope({ v: 1, type: 'find.close', payload: {} });
                 },
                 getSnapshot: () => findSnapshotRef.current,
                 subscribe: listener => { findListenersRef.current.add(listener); return () => { findListenersRef.current.delete(listener); }; },
                 containsFocus: () => false,
-                isOpen: () => findOpenRef.current,
+                isOpen: () => findRequestRef.current !== null,
                 isInputFocused: () => false,
             };
         }, [postEnvelope]);
@@ -852,15 +862,14 @@ export const TiptapWebViewSurface = React.forwardRef<MarkdownEditorSurfaceRef, M
                         retryingRef.current = false;
                         for (const subscriber of menuTriggerSubscribersRef.current) subscriber(null);
                         sendInit();
-                        onReadyRef.current?.();
-                        if (findOpenRef.current) {
-                            const { query, options } = findSnapshotRef.current;
-                            postEnvelope({ v: 1, type: 'find.set', payload: { query, options } });
+                        if (findRequestRef.current) {
+                            postEnvelope({ v: 1, type: 'find.set', payload: findRequestRef.current });
                         }
+                        onReadyRef.current?.();
                         return;
                     }
                     case 'find.status': {
-                        if (!findOpenRef.current) return;
+                        if (!findRequestRef.current) return;
                         const status = readCodeMirrorFindStatus(envelope.payload, findSnapshotRef.current);
                         if (status) {
                             findSnapshotRef.current = { ...findSnapshotRef.current, status };

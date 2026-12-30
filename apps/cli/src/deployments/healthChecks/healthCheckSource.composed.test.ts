@@ -17,7 +17,7 @@ import { AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activ
 import { readCertificateHealthCheckV1, readHttpHealthCheckV1, type AdmittedHttpHealthCheckV1 } from './finiteHttpHealthCheck';
 import { HealthCheckResultV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { plugin } from '../../../../../packages/plugins/machine-services/src/manifest';
-import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, readHealthResultProjectionsForSources, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
+import { healthResultCheckpointKey, healthResultProjectionPageSchema, healthResultProjectionSchema, healthResultProjectionAt, readHealthResultProjectionsForSources, readSavedEnvironmentHealthResults, retainHealthResult } from '../../../../../packages/plugins/machine-services/src/healthResultProjection';
 import { createHealthCheckSourceAdapter, runHealthCheckObserver } from '../../../../../packages/plugins/machine-services/src/healthObserver';
 import { healthTransitionCursorStoredSchema } from '../../../../../packages/plugins/machine-services/src/healthSavedTransitions';
 import { runCheckpointedPluginEventObserverV1, type BackgroundServiceContext,
@@ -1302,6 +1302,27 @@ describe('saved health source registration and finite cycles', () => {
         expect(actual.recentResults?.at(-1)?.observedAt).toBe(f.now());
         expect(f.read).toHaveBeenCalledTimes(2);
     });
+    it('reads the last completed Environment check without writing the same retained observation', async () => {
+        const environmentId = 'bakery-production';
+        const healthSource = { ...source, subject: { kind: 'environment' as const, environmentId } };
+        const enrolled = { ...definition, sourceConfig: healthSource, sourceInstanceId: createHealthCheckSourceInstanceIdV1(healthSource.subject) };
+        const f = fixture(healthSource, ['health-status'], enrolled.triggerRevision, enrolled);
+        f.read.mockImplementation(async () => [{ checkId: 'http', result: result('up', 1000) }]);
+        await f.cycle();
+        const writes = f.writes.length;
+        f.clock(2000);
+        await f.cycle();
+        expect(f.errors).toEqual([]);
+        expect(f.read).toHaveBeenCalledTimes(2);
+        expect(f.writes).toHaveLength(writes);
+        const request = { environmentId, definitions: [{ ...enrolled, enabled: true, checks: healthSource.checks }] };
+        const signal = f.context.signal;
+        expect((await readSavedEnvironmentHealthResults(f.kv, request, signal)).items[0]?.retained?.result.observedAt).toBe(1000);
+        expect((await readSavedEnvironmentHealthResults(f.kv, { ...request,
+            readLastCheckedAt: f.adapter.readLastCheckedAt,
+        }, signal)).items[0]?.retained?.result.observedAt).toBe(2000);
+    });
+
     it('re-adopts a legacy result without inventing missing history or rewriting its checkpoint', async () => {
         const f = fixture();
         await f.cycle();

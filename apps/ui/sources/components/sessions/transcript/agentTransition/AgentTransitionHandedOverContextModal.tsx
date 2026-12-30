@@ -241,7 +241,9 @@ export function AgentTransitionHandedOverContextModal(
                     >
                         <Icon name="arrow-down" size={14} color={theme.colors.text.link} />
                         <Text style={[styles.actionText, { color: theme.colors.text.link }]}>
-                            {t('session.agentContinuation.handedOver.jumpAction')}
+                            {state.kind === 'answered' && state.preview.type === 'empty'
+                                ? t('session.agentContinuation.handedOver.jumpBoundaryAction')
+                                : t('session.agentContinuation.handedOver.jumpAction')}
                         </Text>
                     </HappierPressable>
                 ) : null}

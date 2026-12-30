@@ -48,9 +48,9 @@ export function getTmuxUtilities(
   return created;
 }
 
-export async function isTmuxAvailable(): Promise<boolean> {
+export async function isTmuxAvailable(tmuxCommandEnv?: Record<string, string>): Promise<boolean> {
   try {
-    const result = await new TmuxUtilities().executeTmuxCommand(['list-sessions']);
+    const result = await new TmuxUtilities(undefined, tmuxCommandEnv).executeTmuxCommand(['list-sessions']);
     return result !== null && result.timedOut !== true;
   } catch {
     return false;

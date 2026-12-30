@@ -35,6 +35,12 @@ export function isStaleTeamEndpointAdmissionRefusal(error: unknown): boolean {
     return isTurnAdmissionRefusal(error, TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT);
 }
 
+export function isDirectCredentialWithdrawalAdmissionRefusal(error: unknown): boolean {
+    const cause = readSessionRuntimeFailureCause(error);
+    return cause?.code === 'session_team_credential_binding_rejected' && cause.providerErrorCode === 'access_removed'
+        && cause.actionCause?.phase === 'providers.team_credential.direct';
+}
+
 export function isConnectedServicePoolAdmissionPending(error: unknown): boolean {
     return isTurnAdmissionRefusal(error, TURN_ADMISSION_CONNECTED_SERVICE_POOL_PENDING);
 }

@@ -161,6 +161,7 @@ export type TriageSourceSettingsSurfaceIdentityV1 = Readonly<{
 
 export type TriageSourceSettingsDraftEditorPropsV1 = Readonly<{
   draft: TriageSourceInstanceDraftV1;
+  control: Exclude<TriageSourceSettingsRowControlV1['id'], 'remove'>;
   busy: boolean;
   onSubmit: (draft: TriageSourceInstanceDraftV1) => Promise<void>;
   onCancel: () => void;
@@ -170,7 +171,7 @@ type ConfigurationOutcomes = Readonly<Record<string, TriageSourceSettingsConfigu
 type RowLifecycles = Readonly<Record<string, TriageSourceSettingsRowLifecycleV1>>;
 type DraftEdit = Readonly<{
   row: TriageSourceSettingsRowV1;
-  control: Exclude<TriageSourceSettingsRowControlV1['id'], 'remove'>;
+  control: TriageSourceSettingsDraftEditorPropsV1['control'];
 }>;
 
 function isSettledConfigurationSuccess(outcome: TriageSourceSettingsConfigurationV1): boolean {
@@ -595,6 +596,7 @@ export function createTriageSourceSettingsSurface(
                         draft={draftEdit.row.configuredConfiguration === null
                           ? draftEdit.row.draft
                           : { ...draftEdit.row.draft, configuration: draftEdit.row.configuredConfiguration }}
+                        control={draftEdit.control}
                         busy={submitting === draftEdit.row.key}
                         onSubmit={async (draft) => {
                           await submitDraft(draftEdit, draft);

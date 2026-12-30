@@ -21,6 +21,7 @@ import {
     Text,
     defineUiSurface,
     projectPluginActionRejectionV1,
+    useListMultiSelectionController,
     usePluginHostApi,
     usePluginHostReadiness,
     usePluginTheme,
@@ -43,6 +44,7 @@ import { readTriageEntryGlyphV1 } from '../../ui/window/entryDisplay.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { useTriageUnlinkLinkedEntry } from './useUnlinkLinkedEntry.js';
+import { SessionLinkSelectionActions, type SelectableSessionLinkV1 } from './sessionLinkSelectionActions.js';
 import { useTriageSessionLinkedEntries } from './useSessionLinkedEntries.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { presentTriageMountedUiActionFailure } from '../../ui/mountedActions.js';
@@ -436,12 +438,13 @@ function readFailureDetails(text: Translate, code: string, requestId?: string): 
     return requestId === undefined ? `${codeLabel}: ${code}` : `${codeLabel}: ${code}\n${requestLabel}: ${requestId}`;
 }
 
-function SessionLinkFailureLine({ title, code, requestId, presentation, connectionRecovery }: Readonly<{
+function SessionLinkFailureLine({ title, code, requestId, presentation, connectionRecovery, retry }: Readonly<{
     title: string;
     code: string;
     requestId: string | undefined;
     presentation: ReturnType<typeof presentTriageSourceConnectionFailure>;
     connectionRecovery: ReturnType<typeof readTriageSourceFailureRecoveryV1>;
+    retry?: Readonly<{ label: string; onPress: () => void }>;
 }>): React.ReactElement {
     const host = usePluginHostApi();
     const text = usePluginTranslation();
@@ -457,7 +460,7 @@ function SessionLinkFailureLine({ title, code, requestId, presentation, connecti
                 ? text('plugins.triage.sourceFailure.signInAgain', 'Sign in again')
                 : text('plugins.triage.sourceFailure.connectedAccounts', 'Connected Accounts'),
             onPress: () => host.openConnectedAccounts().catch(reportFailure),
-        } : undefined;
+        } : retry;
     return <SurfaceState kind="unavailable" size="line" title={title} description={presentation?.description}
         details={readFailureDetails(text, code, requestId)} action={action} />;
 }
@@ -492,8 +495,8 @@ function UnavailableLinkSources(props: Readonly<{
         source, presentation: presentTriageSourceConnectionFailure(source.diagnostic?.code, text),
     }));
     const refreshIndex = sourceLines.findIndex(({ source, presentation }) => source.recovery === null && presentation === undefined);
-    const canRefresh = refreshIndex !== -1 || (sources.length === 0
-        && (related.length === 0 || related.some(line => line.connectionRecovery === null && line.presentation === undefined)));
+    const relatedRefreshIndex = related.findIndex(line => line.connectionRecovery === null && line.presentation === undefined);
+    const canRefresh = refreshIndex !== -1 || relatedRefreshIndex !== -1 || (sources.length === 0 && related.length === 0);
     return (
         <Stack gap="xsmall">
             {props.empty && canRefresh ? <ErrorState kind="unavailable" layout="line"
@@ -515,14 +518,16 @@ function UnavailableLinkSources(props: Readonly<{
                     title={reason} code={diagnostic.code} requestId={diagnostic.requestId}
                     presentation={presentation} connectionRecovery={source.recovery} />;
             })}
-            {related.map(({ failure, presentation, connectionRecovery }) => {
+            {related.map(({ failure, presentation, connectionRecovery }, index) => {
                 const reason = presentation?.title ?? sourceRecoveryReason(text, connectionRecovery);
                 return <SessionLinkFailureLine key={failure.sessionId}
                     title={reason === undefined
                         ? text('plugins.triage.sessionLinks.nativeReadFailed', 'Pull request links could not be read')
                         : `${text('plugins.triage.sessionLinks.nativeReadSource', 'Pull request links')}: ${reason}`}
                     code={failure.code} requestId={failure.requestId}
-                    presentation={presentation} connectionRecovery={connectionRecovery} />;
+                    presentation={presentation} connectionRecovery={connectionRecovery}
+                    retry={!props.empty && refreshIndex === -1 && index === relatedRefreshIndex
+                        ? { label: refreshLabel, onPress: props.onRefresh } : undefined} />;
             })}
         </Stack>
     );
@@ -735,6 +740,13 @@ function TriageSessionLinkedEntriesPanel(
     }, [loadMore, loadingMore]);
     const rows = view.kind === 'linked' ? view.rows : NO_ROWS;
     const sections = React.useMemo(() => buildSections(rows, text, targetedContributions), [rows, text, targetedContributions]);
+    const selection = useListMultiSelectionController({ scopeKey: props.sessionId, rows: 'collection' });
+    // Only a row that resolved to a link carries the reference its removal is addressed by.
+    const links = React.useMemo(() => rows.flatMap((row): readonly SelectableSessionLinkV1[] => row.presentation.kind !== 'linked' ? [] : [{
+        key: row.key,
+        title: rowTitle(row, text),
+        target: { sessionId: props.sessionId, entryRef: row.presentation.entryRef, sourceInstanceId: row.presentation.sourceInstanceId },
+    }]), [props.sessionId, rows, text]);
     const needsYou = rows.filter((row) => entryOf(row)?.review?.decision === 'changesRequested').length;
     const headerActions = React.useMemo(
         () => <LinkEntryControl sessionId={props.sessionId} onLinked={onRefresh} />,
@@ -821,13 +833,16 @@ function TriageSessionLinkedEntriesPanel(
                 sections={sections}
                 keyForItem={(row) => row.key}
                 renderItem={renderRow}
+                // An open row holds its own controls, so the rows are grid rows, not options.
+                accessibilityPattern="grid"
+                selection={{ multiple: { store: selection, isItemSelectable: (row) => row.presentation.kind === 'linked' } }}
                 header={view.notice === null ? null : (
                     // Links are durable Account state, so they stay readable whenever the Account server is
                     // reachable — with or without a daemon. What can go missing is the entry's current provider
                     // facts: one freshness line over the retained rows, never a banner.
                     <UnavailableLinkSources notice={view.notice} onRefresh={onRefresh} />
                 )}
-                footer={view.more ? (
+                footer={<>{view.more ? (
                     <Row gap="small" align="center" style={{ paddingHorizontal: spacing.large, paddingVertical: spacing.small }}>
                         <Text
                             variant="micro"
@@ -849,7 +864,7 @@ function TriageSessionLinkedEntriesPanel(
                             onPress={onLoadMore}
                         />
                     </Row>
-                ) : null}
+                ) : null}<SessionLinkSelectionActions links={links} onRefresh={onRefresh} /></>}
             />
         </Screen>
     );

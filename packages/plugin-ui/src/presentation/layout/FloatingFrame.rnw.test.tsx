@@ -305,6 +305,19 @@ describe('FloatingFrame', () => {
     },
   );
 
+  it('leaves source control arrows to the control and still moves the focused frame', () => {
+    const { view, byId, onRectChange } = mount({ pointer: undefined }, 'tab');
+    try {
+      act(() => { byId('take-control').focus(); });
+      key(byId('take-control'), 'ArrowLeft');
+      expect(onRectChange).not.toHaveBeenCalled();
+      act(() => { byId('frame').focus(); });
+      key(byId('frame'), 'ArrowLeft');
+      expect(onRectChange).toHaveBeenCalledOnce();
+      expect(onRectChange.mock.calls[0]?.[0]).toEqual({ ...START, x: AVAILABLE.x });
+    } finally { view.unmount(); }
+  });
+
   it('snaps to corners with arrow keys and resizes from the grip without a pointer', () => {
     const { view, byId, onRectChange } = mount({ pointer: undefined });
     key(byId('frame'), 'ArrowLeft');

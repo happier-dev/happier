@@ -19,6 +19,11 @@ import { useNewSessionOrganizationPlacement } from '@/components/sessions/new/or
 import {
     buildSessionFolderSelectionOptions,
 } from '@/components/sessions/organization/sessionFolderSelectionOptions';
+import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { useMachineOwnIsolationStatus } from '@/hooks/machine/useMachineOwnIsolationStatus';
+import { hasUnresolvedRequesterDirectories, resolveDefaultDirectoryForMachine } from '@/utils/sessions/machineDefaultDirectory';
+import { useStableRecentPathsForMachine } from '@/utils/sessions/useStableRecentPathsForMachine';
+import { useNewSessionPlacementSessions } from './hooks/screenModel/useNewSessionPlacementSessions';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
     buildNewSessionAuthoringDraftFromResolvedInputs,
@@ -27,6 +32,7 @@ import {
     type SessionServerStartSpawnDraftEdits,
 } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
+import { resolveSessionModelSelectionForAgentTarget } from '@/components/sessions/authoring/sessionModelSelectionValue';
 
 import type {
     SessionServerStartDraftSeed,
@@ -89,9 +95,21 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         scope: selectActiveServerAccountScopeForServer(accountScope, selectedTarget.serverId),
     }).status === 'ready';
     const [directoryChoice, setDirectoryChoice] = React.useState<SessionDirectoryIntentV1>();
-    const homeDirectory = machine?.metadata?.homeDir?.trim();
+    const ownIsolation = useMachineOwnIsolationStatus({
+        machineId: selectedTarget.machineId, machine, serverId: selectedTarget.serverId,
+        enabled: directoryChoice === undefined && seededDirectoryIntent === undefined
+            && hasUnresolvedRequesterDirectories({ machine }),
+    });
+    const recentPaths = useStableRecentPathsForMachine({
+        machineId: selectedTarget.machineId,
+        recentMachinePaths: useAuthoringMemoryField('recentMachinePaths'),
+        sessions: useNewSessionPlacementSessions(),
+    });
+    const initialDirectory = resolveDefaultDirectoryForMachine({
+        machineId: selectedTarget.machineId, machines: machine ? [machine] : [], recentPaths, ownStatus: ownIsolation.status,
+    });
     const directoryIntent = directoryChoice ?? seededDirectoryIntent
-        ?? (homeDirectory ? { kind: 'path' as const, path: homeDirectory } : undefined);
+        ?? (initialDirectory ? { kind: 'path' as const, path: initialDirectory } : undefined);
     const directory = directoryIntent?.kind === 'path' ? directoryIntent.path.trim() : '';
     // A row reads as selected only while the working directory is that checkout; the chosen Machine and Home outlive it.
     const directoryCandidateIndex = findSessionServerStartCandidateForDirectory({
@@ -109,7 +127,7 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
         requireWorkspaceWriteDenial: props.requireWorkspaceWriteDenial,
     });
     const agentTargets = catalogFacts.agentTargets ?? [];
-    const [selection, setSelection] = React.useState<RecipeSelection>(() => (
+    const [selectionFields, setSelection] = React.useState<RecipeSelection>(() => (
         existingDraft
             ? selectionFromDraft(existingDraft)
             : { permissionMode: props.seed.permissionMode ?? 'default', ...(props.seed.profileId ? { profileId: props.seed.profileId } : {}) }
@@ -117,25 +135,44 @@ export function useSessionServerStartDraftRecipe(props: Readonly<{
     const [edited, setEdited] = React.useState<ReadonlySet<keyof RecipeSelection>>(() => new Set());
     // A new recipe starts on the seeded Agent, else the one default-Agent owner's
     // answer for this Machine, once this Machine lists its Agents.
-    const seededAgentTarget = props.seed.agentTarget;
+    const previousAgentChoice = props.seed.previousAgentChoice;
+    // Provider connection ids belong to the requesting Home.
+    const offeredPreviousChoice = !existingDraft && previousAgentChoice
+        && areServerProfileIdentifiersEquivalent(selectedTarget.serverId, previousAgentChoice.serverId)
+        ? previousAgentChoice : undefined;
+    const seededAgentTarget = props.seed.agentTarget ?? offeredPreviousChoice?.agentTarget;
     const namedAgentTarget = agentTargets.find((option) => seededAgentTarget
         ? backendTargetKeysMatch(option.id, seededAgentTarget) : option.agentId === props.seed.agentId)?.target;
-    // The default is an Agent that can run on this Machine, so a recipe that names none asks which ones can.
+    // The recipe starts on this Machine, so it asks which Agents can run there: a new one starts on one that can,
+    // and a named one that is signed out there says so beside its account.
     const { status: agentReadiness } = useMachineAgents({ serverId: selectedTarget.serverId, machineId: selectedTarget.machineId,
-        load: !existingDraft && !namedAgentTarget
-            && (catalogFacts.agentCatalog.phase === 'ready' || !(seededAgentTarget || props.seed.agentId)) });
+        load: catalogFacts.agentCatalog.phase === 'ready' || !(existingDraft || seededAgentTarget || props.seed.agentId) });
     const initialAgentTarget = namedAgentTarget
         ?? catalogFacts.contextualDefaultAgentTarget
         ?? (props.requireWorkspaceWriteDenial ? agentTargets[0]?.target : null);
     React.useEffect(() => {
         // The Machine's readiness can answer after its catalog; until the person edits, the recipe follows that answer.
-        if (!initialAgentTarget || (selection.agentTarget && (existingDraft || edited.size > 0))) return;
+        if (!initialAgentTarget || (selectionFields.agentTarget && (existingDraft || edited.size > 0))) return;
         setSelection((current) => ({ ...current, agentTarget: initialAgentTarget }));
-    }, [edited, existingDraft, initialAgentTarget, selection.agentTarget !== undefined]);
+    }, [edited, existingDraft, initialAgentTarget, selectionFields.agentTarget !== undefined]);
+    const offeredModel = offeredPreviousChoice?.modelSelection;
+    const selection = React.useMemo(() => {
+        if (!offeredModel || !selectionFields.agentTarget || edited.has('agentTarget') || edited.has('modelSelection')) {
+            return selectionFields;
+        }
+        const modelSelection = resolveSessionModelSelectionForAgentTarget(offeredModel, selectionFields.agentTarget);
+        return modelSelection ? { ...selectionFields, modelSelection } : selectionFields;
+    }, [edited, offeredModel, selectionFields]);
+    // An unset account is the one this very start gets: the draft carries its Team, access and Project, or none of them.
+    const primaryTeamId = existingDraft?.primaryTeamId ?? null;
+    const access = existingDraft?.initialAccess;
+    const projectContext = existingDraft?.projectContext;
+    const connectedServices = React.useMemo(() => ({ ...catalogFacts.connectedServices,
+        sessionDefaults: { primaryTeamId, access, projectContext } }), [access, catalogFacts.connectedServices, primaryTeamId, projectContext]);
     const defaultAgentPending = !existingDraft && !selection.agentTarget && !initialAgentTarget && machineReady
         && (agentReadiness === 'idle' || agentReadiness === 'loading');
-    const facts = React.useMemo(() => defaultAgentPending ? { ...catalogFacts, defaultAgentPending } : catalogFacts,
-        [catalogFacts, defaultAgentPending]);
+    const facts = React.useMemo(() => ({ ...catalogFacts, connectedServices, ...(defaultAgentPending ? { defaultAgentPending } : {}) }),
+        [catalogFacts, connectedServices, defaultAgentPending]);
     const changeFields = React.useCallback((fields: Partial<RecipeSelection>) => {
         setError(false);
         setSelection((current) => ({ ...current, ...fields }));

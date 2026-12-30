@@ -9,14 +9,14 @@ import { readWorkflowValuePathV1 } from '@happier-dev/protocol/workflows/workflo
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectWorkflowLoopItemDisplayLabelV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { normalizeAuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { BackendTargetKeyV2Schema } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { isBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type {
     WorkflowInvocationPathV1,
     WorkflowProgressEnvelopeV1,
     WorkflowRunInvocationIndexV1,
 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { classifyWorkflowInvocationCoverage, type WorkflowInvocationCoverageKind } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { classifyWorkflowInvocationCoverage, type WorkflowInvocationCoverageKind, type WorkflowRecordedStatus } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { t } from '@/text';
 import {
     indexWorkflowFlowRunStates,
@@ -467,6 +467,14 @@ export function resolveWorkflowInvocationBlockContext(params: Readonly<{
     return { block, definition, sourceRef: childRef ?? params.sourceRef ?? null };
 }
 
+/** The Wait a row's frozen block carries, for a row whose progress is not opened yet. */
+export function readWorkflowAuthoredWait(definition: WorkflowDefinitionV1 | null, frozenChildren: FrozenChildren | undefined,
+    entry: WorkflowInvocationStructureEntry | undefined): WorkflowProgressEnvelopeV1['wait'] {
+    if (definition === null || !entry?.nodeId || entry.isFrame) return undefined;
+    const block = getWorkflowBlockIndex(definition, frozenChildren).blocks.get(entry.nodeId);
+    return block?.kind === 'wait' ? projectWorkflowWaitMetadataV1(block) : undefined;
+}
+
 /**
  * Presentation only, never an opened-progress fact. A frozen, unambiguous
  * fieldless Wait can keep its Continue card in place while the exact read is
@@ -505,8 +513,8 @@ function ownsProgressFrame(progress: WorkflowProgressEnvelopeV1): boolean {
     return progress.frame?.ownerBlockId === progress.invocationPath.blockId;
 }
 
-function selectedProgressBranch(progress: WorkflowProgressEnvelopeV1, block: WorkflowBlock | undefined): 'then' | 'otherwise' | undefined {
-    return block?.kind === 'if' && progress.container?.kind === 'if' ? progress.container.selected : undefined;
+function selectedProgressBranch(progress: WorkflowProgressEnvelopeV1, blockKind: WorkflowBlock['kind'] | undefined): 'then' | 'otherwise' | undefined {
+    return blockKind === 'if' && progress.container?.kind === 'if' ? progress.container.selected : undefined;
 }
 
 function childContextFromProgress(
@@ -532,7 +540,7 @@ function childContextFromProgress(
         if (block.kind === 'loop') return { kind: 'loopBody', block, scope: path.scope };
         return null;
     }
-    const selectedBranch = selectedProgressBranch(progress, block);
+    const selectedBranch = selectedProgressBranch(progress, block.kind);
     if (block.kind === 'if' && selectedBranch !== undefined) {
         const selected = selectedBranch === 'then' ? block.then : block.otherwise;
         return { kind: 'list', blocks: selected, scope: path.scope };
@@ -610,6 +618,8 @@ export function* walkWorkflowInvocationAncestry(
     }
 }
 
+export type WorkflowInvocationOpenedEvidence = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
+
 export type WorkflowInvocationStructureInputs = Readonly<{
     definition: WorkflowDefinitionV1 | null;
     frozenChildren?: FrozenChildren;
@@ -619,7 +629,7 @@ export type WorkflowInvocationStructureInputs = Readonly<{
     /** Exact rows already opened through the authorized Action; authoritative when present. */
     progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     /** Exact opened tokens qualify additional private labels; stale retained content cannot disclose them. */
-    invocationEvidenceById?: ReadonlyMap<string, Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>>;
+    invocationEvidenceById?: ReadonlyMap<string, WorkflowInvocationOpenedEvidence>;
     /** Home-qualified Session titles from the canonical display-name projection; no private reads. */
     sessionDisplayLabelsById?: Pick<ReadonlyMap<string, string>, 'get'>;
     resolveAgentLabel?: (targetKey: string) => string | null;
@@ -631,37 +641,71 @@ export type WorkflowInvocationStructureInputs = Readonly<{
 type WorkflowInvocationStructureObservation = Pick<WorkflowInvocationStructureInputs,
     'invocations' | 'progressByInvocationId' | 'invocationEvidenceById' | 'sessionDisplayLabelsById'>;
 
-type InvocationEvidence = Readonly<{ index: WorkflowRunInvocationIndexV1; progress: WorkflowProgressEnvelopeV1 }>;
 type ItemFrameLabel = Readonly<{ scopeKey: string; label: string }>;
 
-function currentInvocationProgress(invocation: WorkflowRunInvocationIndexV1, opened: InvocationEvidence | undefined) {
+export function readCurrentWorkflowInvocationProgress(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined) {
     return opened && opened.index.id === invocation.id && opened.index.runId === invocation.runId
         && opened.index.attempt === invocation.attempt && opened.index.contentRevision === invocation.contentRevision
         && opened.progress.attempt === invocation.attempt ? opened.progress : undefined;
 }
 
 /** Physical item-frame evidence is the sole private ancestor input of an opened path. */
-function qualifiedItemFrameLabel(invocation: WorkflowRunInvocationIndexV1, opened: InvocationEvidence | undefined): ItemFrameLabel | undefined {
-    return itemFrameLabelFromProgress(currentInvocationProgress(invocation, opened));
+function qualifiedItemFrameLabel(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined): ItemFrameLabel | undefined {
+    return itemFrameLabelFromProgress(readCurrentWorkflowInvocationProgress(invocation, opened));
 }
 
 function itemFrameLabelFromProgress(progress: WorkflowProgressEnvelopeV1 | undefined): ItemFrameLabel | undefined {
-    const frame = progress?.frame;
-    if (!progress || progress.blockKind !== 'loop' || frame?.ownerBlockId !== progress.invocationPath.blockId
-        || frame.source.kind !== 'item' || frame.source.displayLabel === undefined) return undefined;
+    if (!progress) return undefined;
+    const frame = itemFrameFromProgress(progress);
+    if (!frame || frame.label === null) return undefined;
+    return { scopeKey: JSON.stringify(progress.invocationPath.scope), label: frame.label };
+}
+
+function itemFrameFromProgress(progress: WorkflowProgressEnvelopeV1) {
+    const frame = progress.frame;
+    if (progress.blockKind !== 'loop' || frame?.ownerBlockId !== progress.invocationPath.blockId || frame.source.kind !== 'item') return undefined;
     const scope = progress.invocationPath.scope;
     const coordinate = scope[scope.length - 1];
     if (coordinate?.kind !== 'iteration' || coordinate.blockId !== frame.ownerBlockId
         || String(coordinate.index) !== frame.source.index) return undefined;
-    return { scopeKey: JSON.stringify(scope), label: frame.source.displayLabel };
+    return { index: coordinate.index, label: frame.source.displayLabel ?? null };
+}
+
+export type WorkflowItemWorkerRef = Readonly<{ kind: 'session'; sessionId: string } | { kind: 'detached_run'; runId: string }>;
+
+/** The Items view reads only current, authorized page facts and never sees the source value or execution input. */
+export function projectWorkflowItemInvocationEvidence(
+    invocation: WorkflowRunInvocationIndexV1,
+    opened: WorkflowInvocationOpenedEvidence | undefined,
+    canInspectExecution: boolean,
+) {
+    const progress = readCurrentWorkflowInvocationProgress(invocation, opened);
+    if (!progress || progress.blockKind === 'root') return undefined;
+    const { invocationPath, blockKind, container } = progress;
+    const execution = canInspectExecution ? progress.execution : undefined;
+    let workerRef: WorkflowItemWorkerRef | undefined;
+    if (execution?.kind === 'session' || execution?.kind === 'session_ready') {
+        workerRef = { kind: 'session', sessionId: execution.sessionId };
+    } else if (execution?.kind === 'detached_run') {
+        workerRef = { kind: 'detached_run', runId: execution.runId };
+    }
+    return {
+        invocationPath,
+        nodeId: scopedBlockId(invocationPath.blockId, invocationPath.scope),
+        blockKind,
+        isFrame: progress.frame !== undefined,
+        itemFrame: itemFrameFromProgress(progress),
+        itemCount: container?.kind === 'loop' && container.mode === 'items' ? Number(container.itemCount) : undefined,
+        workerRef,
+    };
 }
 
 type AncestorStructureField = 'blockId' | 'scopeKey' | 'ownsFrame' | 'selectedBranch';
-type StructureInvocation = WorkflowRunInvocationIndexV1 & Readonly<{ opened?: InvocationEvidence }>;
+type StructureInvocation = WorkflowRunInvocationIndexV1 & Readonly<{ opened?: WorkflowInvocationOpenedEvidence }>;
 
 type WorkflowInvocationStructureProjector = ((observation: WorkflowInvocationStructureObservation) => ReadonlyMap<string, WorkflowInvocationStructureEntry>) & Readonly<{
     /** null: unopened structural ancestry; otherwise only these physical item-label scopes. */
-    ancestorLabelScopes: (opened: InvocationEvidence | undefined) => readonly string[] | null;
+    ancestorLabelScopes: (opened: WorkflowInvocationOpenedEvidence | undefined) => readonly string[] | null;
     itemFrameLabel: typeof qualifiedItemFrameLabel;
     /** Only the private inputs childContextFromProgress consumes; root progress never maps children. */
     ancestorStructureInput: (invocation: StructureInvocation | undefined, field: AncestorStructureField) => string | boolean | undefined;
@@ -693,7 +737,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
     const itemLabelsById = new Map<string, Readonly<{ scopeKey: string; label: string }>>();
     for (const invocation of params.invocations) {
         const opened = params.invocationEvidenceById?.get(invocation.id);
-        const progress = currentInvocationProgress(invocation, opened);
+        const progress = readCurrentWorkflowInvocationProgress(invocation, opened);
         if (progress === undefined) continue;
         currentProgressById.set(invocation.id, progress);
         const label = itemFrameLabelFromProgress(progress);
@@ -783,9 +827,8 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
             for (let i = 0; i < occurrence.length; i += 1) {
                 const coordinate = occurrence[i]!;
                 if (coordinate.kind !== 'item' || coordinate.displayLabel === undefined) continue;
-                const target = BackendTargetKeyV2Schema.safeParse(coordinate.displayLabel);
-                if (!target.success) continue;
-                const displayLabel = resolveAgentLabel(target.data);
+                if (!isBackendTargetKeyV2(coordinate.displayLabel)) continue;
+                const displayLabel = resolveAgentLabel(coordinate.displayLabel);
                 if (displayLabel === null) continue;
                 mutated ??= [...occurrence];
                 mutated[i] = { ...coordinate, displayLabel };
@@ -885,10 +928,10 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
                 case 'scopeKey': return JSON.stringify(progress.invocationPath.scope);
                 case 'ownsFrame': return ownsProgressFrame(progress);
                 case 'selectedBranch': return selectedProgressBranch(progress,
-                    blocksById.get(scopedBlockId(progress.invocationPath.blockId, progress.invocationPath.scope)));
+                    blocksById.get(scopedBlockId(progress.invocationPath.blockId, progress.invocationPath.scope))?.kind);
             }
         },
-        ancestorLabelScopes(opened: InvocationEvidence | undefined): readonly string[] | null {
+        ancestorLabelScopes(opened: WorkflowInvocationOpenedEvidence | undefined): readonly string[] | null {
             if (opened === undefined) return null;
             const { invocationPath, frame } = opened.progress;
             return describeOccurrence(invocationPath.scope, loopsById, frame).flatMap((coordinate, position) =>
@@ -975,7 +1018,8 @@ function projectWorkflowFlowRepetitions(
 export function projectWorkflowFlowRunStates(params: Readonly<{
     invocations: readonly WorkflowRunInvocationIndexV1[];
     structure: ReadonlyMap<string, WorkflowInvocationStructureEntry>;
-    reviewerStatuses?: ReadonlyMap<string, import('./workflowRunReviewResult').WorkflowReviewerStatus>;
+    /** By invocation: what the outcome's owner recorded instead of the bare lifecycle. */
+    recordedStatuses?: ReadonlyMap<string, WorkflowRecordedStatus>;
     progressByInvocationId?: ReadonlyMap<string, WorkflowProgressEnvelopeV1>;
     projection?: WorkflowFlowProjection;
     /** Names a row's occurrence ("Item 3"); omitted where only the state is drawn. */
@@ -1000,6 +1044,7 @@ export function projectWorkflowFlowRunStates(params: Readonly<{
         const repetitions = projectWorkflowFlowRepetitions(entry.occurrence);
         const opened = params.progressByInvocationId?.get(invocation.id);
         const progress = opened?.attempt === invocation.attempt ? opened : undefined;
+        const selectedBranch = progress?.blockKind === 'if' ? selectedProgressBranch(progress, progress.blockKind) : undefined;
         const repetition = params.projection?.nodesById.get(nodeId)?.repetition;
         const maxConcurrent = repetition?.kind === 'items'
             ? repetition.itemExecution === 'sequential' ? 1 : repetition.maxConcurrent : undefined;
@@ -1007,10 +1052,11 @@ export function projectWorkflowFlowRunStates(params: Readonly<{
             nodeId,
             invocationId: invocation.id,
             lifecycle: invocation.lifecycle,
-            ...(entry.blockId == null || !params.reviewerStatuses?.has(entry.blockId) ? {} : { statusPresentation: params.reviewerStatuses.get(entry.blockId) }),
+            ...(params.recordedStatuses?.has(invocation.id) !== true ? {} : { statusPresentation: params.recordedStatuses.get(invocation.id) }),
             attempt: invocation.attempt,
             ...(occurrenceLabel === undefined ? {} : { occurrenceLabel }),
             ...(repetitions.length === 0 ? {} : { repetitions }),
+            ...(selectedBranch === undefined ? {} : { selectedBranch }),
             ...(progress?.timing ? { timing: progress.timing } : {}),
             ...(progress?.loopProgress && repetition?.kind === 'items'
                 ? { loopProgress: { ...progress.loopProgress, ...(maxConcurrent === undefined ? {} : { maxConcurrent }) } } : {}),

@@ -654,7 +654,7 @@ export function createProviderBrokerRequestHandler(input: Readonly<{
             )
         )) return { ok: false, reasonCode: 'resource_changed' };
         const share = freshShare ?? await input.shareAdmission.admit({ teamId: authority.payload.teamId,
-            resourceId: authority.payload.resourceId, source: policySnapshot.source, route: 'brokered' });
+            resourceId: authority.payload.resourceId, source: policySnapshot.source, route: 'brokered', recipientAccountId: authority.payload.initiator.accountId });
         if (resolvingEndpoint && streamLifetime) {
             const requestedModel = readProviderBrokerModelIdHeader(request.headers);
             const modelId = requestedModel ? policySnapshot.modelCatalog.resolveModel(requestedModel)?.id : undefined;

@@ -32,8 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { t } from '@/text';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
-import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 
 import type {
@@ -45,6 +44,7 @@ import {
   StoreKindFrame,
   type DirectoryGroup,
   type DirectoryRow,
+  directoryKeyOf,
 } from './StoreKindPage';
 import { StoreSoftwareKind, type StoreKindList } from './StoreKindScreen';
 import {
@@ -68,6 +68,7 @@ import {
   SoftwareMachineMark,
   SoftwareMachineSelect,
   foldOfflineSoftwareTargets,
+  selectSoftwarePlanningMachine,
   type SoftwareMachineTarget,
   SoftwareTargetsDraftProvider,
   softwareMachineFacts,
@@ -144,7 +145,7 @@ export function StoreSoftwarePage(
             list={list}
             query={input.query}
             open={openItem}
-            selectedKey={selected?.type === 'software' ? actionInputOptionValueKey(selected.value) : null}
+            selectedKey={selected?.type === 'software' ? directoryKeyOf(selected) : null}
             onClear={() => directory.setQuery('')}
           />
           {/* The Account's presets hold software for any Machine. */}
@@ -266,9 +267,8 @@ export function SoftwareListing(
     openedFor?: StoreSoftwareTarget;
   }>,
 ): React.ReactNode {
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const demand = React.useMemo(() => ({ presented: focused && visible }), [focused, visible]);
+  const presented = useIsPresented();
+  const demand = React.useMemo(() => ({ presented }), [presented]);
   const targetsDraft = useSoftwareTargetsDraft(props.openedFor);
   const declarationTarget = React.useMemo(() => ({ scope: props.target.scope, machine: null }), [props.target.scope]);
   const toolchainOffering = toolchainOfferings.find(option => isSameActionInputOptionValue(option.value, props.item.value));
@@ -363,7 +363,7 @@ function SoftwareListingBody(
         : props.machines.targets.find(({ machine }) => machine.machineId === machineId)?.target;
       const planningMachine = singleTarget || machineId !== undefined
         ? selected?.machine ?? null
-        : props.machines.targets.find(({ machine }) => machine.online === true && chosen.has(machine.machineId))?.target.machine ?? null;
+        : selectSoftwarePlanningMachine(props.machines, chosen);
       return state.prepare({
         inputs: toolchain ? config : packageInputs,
         targets: singleTarget && selected ? [selected] : selectedTargets,

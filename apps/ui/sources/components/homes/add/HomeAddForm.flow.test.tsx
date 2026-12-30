@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createServerAccountConnectionProbeHttpResponse, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { renderScreen } from '@/dev/testkit';
 import { ModalChromeHost } from '@/dev/testkit/harness/modalChromeHost';
@@ -12,6 +14,7 @@ import type { CustomModalChromeConfig } from '@/modal/types';
 
 const { network } = vi.hoisted(() => ({ network: { fetch: vi.fn() } }));
 installTokenStorageWebPlatformMocks();
+installDisconnectedServerSocketBoundary();
 vi.mock(
   'expo-router',
   async () =>
@@ -75,24 +78,39 @@ describe('Add a Home as a flow sheet', () => {
     ).resetServerProfilesRuntimeForTests();
   });
 
-  it('returns to the opening page when the addressed Home already has its completed sign-in', async () => {
+  it.each([true, false])('closes once after reconnecting a signed-in Home (return to opener: %s)', async (returnToOpener) => {
     const url = 'https://addressed-return.example.test';
     vi.stubGlobal('location', { protocol: 'https:' });
     vi.stubGlobal('fetch', network.fetch);
     answerAsHome(url);
-    const { upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    const answer = network.fetch.getMockImplementation()!;
+    network.fetch.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input));
+      if (pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+      if (pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+      if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+      return createServerAccountConnectionProbeHttpResponse(pathname) ?? answer(input, init);
+    });
+    const { upsertServerProfile, setServerProfileIdentityForUrl, setActiveServerId, resolveServerProfileScopeId } =
+      await import('@/sync/domains/server/serverProfiles');
+    const { readUsableHomeServerIds } = await import('@/sync/domains/scope/usableHomeServerIds');
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const { createAccountTokenForTests } = await import('@/dev/testkit/fixtures/accountToken');
     const profile = await upsertServerProfile({ serverUrl: url, source: 'manual' });
-    const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(url, { serverId: profile.id }, {
+    const verified = await setServerProfileIdentityForUrl(url, 'srv_sheet_home', profile.id);
+    expect(verified).not.toBeNull();
+    await setActiveServerId(verified!.id, { scope: 'device' });
+    const serverId = resolveServerProfileScopeId(verified!);
+    const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(url, { serverId }, {
       token: createAccountTokenForTests('addressed-account'),
     });
     expect(credentials).toBeTruthy();
+    await vi.waitFor(() => expect(readUsableHomeServerIds()).toContain(serverId));
     const onClose = vi.fn();
     const { HomeAddForm } = await import('./HomeAddForm');
     const screen = await renderScreen(<AuthProvider initialCredentials={null}>
       <ModalChromeHost>{setChrome => <HomeAddForm layout="flow" testID="add-home-sheet" setChrome={setChrome}
-        initialAddress={url} returnToOpener onClose={onClose} />}</ModalChromeHost>
+        initialAddress={url} returnToOpener={returnToOpener} onClose={onClose} />}</ModalChromeHost>
     </AuthProvider>);
     try {
       await screen.pressByTestIdAsync('add-home-sheet.primary');
@@ -209,7 +227,7 @@ describe('Add a Home as a flow sheet', () => {
   });
 
   it('keeps the SSH form while it steps on to the plan and back, in the desktop app', async () => {
-    // The desktop shell is the system boundary; no SSH config and no saved host answer from it.
+    // The desktop shell is the system boundary; neither the SSH config nor a saved host can be read from it.
     vi.stubGlobal('isTauri', true);
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string) => {
       if (command.endsWith('_read')) return null;
@@ -228,6 +246,9 @@ describe('Add a Home as a flow sheet', () => {
     const field = (name: string) => screen.findAllByTestId(`${ssh}-ssh-${name}`).find((node) => typeof node.props.onChangeText === 'function');
     const continueOn = () => screen.pressByTestIdAsync('add-home-sheet.primary');
     await screen.pressByTestIdAsync('add-home-sheet.choice:server_home.ssh');
+    // The host lookup fails here, so the form opens through New host.
+    await vi.waitFor(() => expect(screen.findByTestId(`${ssh}-new-host`)).toBeTruthy());
+    await screen.pressByTestIdAsync(`${ssh}-new-host`);
     await vi.waitFor(() => expect(field('sshHostInput')).toBeTruthy());
     await act(async () => { field('sshUsernameInput')!.props.onChangeText('dev'); });
     await act(async () => { field('sshHostInput')!.props.onChangeText('example.test'); });
@@ -249,8 +270,8 @@ describe('Add a Home as a flow sheet', () => {
     await screen.unmount();
   });
 
-  it('goes on to sign in to the Home it made over SSH, saved as that server described it', async () => {
-    const host = createPersonalHomeOverSshHost();
+  it('keeps the SSH Home and opens sign-in when the server refuses App approval', async () => {
+    const host = createPersonalHomeOverSshHost({ appSignInFailure: 'present_user_required' });
     vi.stubGlobal('isTauri', true);
     vi.stubGlobal('__TAURI_INTERNALS__', host.internals);
     const chromes: Card[] = [];
@@ -271,7 +292,7 @@ describe('Add a Home as a flow sheet', () => {
     await screen.pressByTestIdAsync('add-home-sheet.primary');
 
     await vi.waitFor(() => expect(screen.findByTestId('already-use-happier.pane.home-sign-in')).not.toBeNull());
-    expect(host.setups()).toEqual([expect.objectContaining({ params: expect.not.objectContaining({ pairDevice: true }) })]);
+    expect(host.setups()).toEqual([expect.objectContaining({ params: expect.objectContaining({ signInInvokingApp: true }) })]);
     expect(chromes.at(-1)).toMatchObject({ screenKey: 'sign_in', title: 'How will you sign in to devbox?' });
     expect(chromes.at(-1)?.back).toBeUndefined();
     const { listServerProfiles } = await import('@/sync/domains/server/serverProfiles');
@@ -282,7 +303,7 @@ describe('Add a Home as a flow sheet', () => {
   });
 
   async function renderResult(profile: Readonly<{ id: string; name: string; serverUrl: string }> & Readonly<Record<string, unknown>>,
-    overrides: Partial<Pick<ReturnType<typeof import('./useAddHomeFlow').useAddHomeFlow>, 'openConnectedHome'>> = {}) {
+    overrides: Partial<Pick<ReturnType<typeof import('./useAddHomeFlow').useAddHomeFlow>, 'openConnectedHome'>> = {}, savedHostNotice: string | null = null) {
     const { HomeAddFlowSheet, useAddHomeSheetSlots } = await import('./HomeAddFlowSheet');
     const { useAddHomeFlow } = await import('./useAddHomeFlow');
     const saved = { ...profile, createdAt: 0, updatedAt: 0, lastUsedAt: 0 };
@@ -292,7 +313,7 @@ describe('Add a Home as a flow sheet', () => {
       const slots = useAddHomeSheetSlots();
       return (
         <HomeAddFlowSheet testID="add-home-sheet" flow={{ ...flow, ...overrides, completion: { kind: 'connected', profile: saved } }}
-          slots={slots} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
+          slots={{ ...slots, savedHostNotice }} places={[]} presentPath={() => ({ glyph: null, title: '', subtitle: '' })}
           pane={null} notice={null} setChrome={props.setChrome} onClose={vi.fn()} />
       );
     }
@@ -312,6 +333,18 @@ describe('Add a Home as a flow sheet', () => {
     expect(screen.findAllByTestId('add-home.address:copy').length).toBeGreaterThan(0);
     const showAll = screen.findAllByTestId('add-home.show-all-homes').find((node) => typeof node.props.title === 'string');
     expect(showAll?.props).toMatchObject({ title: 'Show all Homes', display: 'secondary' });
+    await screen.unmount();
+  });
+
+  it('says on the result what an SSH set-up could not do to its saved host, and nothing otherwise', async () => {
+    const profile = { id: 'ssh-home', name: 'vps-ams', serverUrl: 'https://vps-ams.example.test:53443' };
+    const plain = await renderResult(profile);
+    expect(plain.screen.findHostByTestId('add-home.saved-host-notice')).toBeNull();
+    await plain.screen.unmount();
+    const { screen, chrome } = await renderResult(profile, {}, 'Prod box was not updated');
+    expect(chrome).toMatchObject({ screenKey: 'result', title: 'vps-ams is ready' });
+    expect(screen.findHostByTestId('add-home.saved-host-notice')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Prod box was not updated');
     await screen.unmount();
   });
 

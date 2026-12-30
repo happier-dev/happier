@@ -444,7 +444,7 @@ describe('UI sync store domains: pending O(1) lookup and markChangedStorageKeys 
                 {
                     name: 'setPendingReadState',
                     target: 's-0',
-                    run: () => store.getState().setPendingReadState('s-0', 'loading'),
+                    run: () => store.getState().setPendingReadState('s-0', scope, 'loading'),
                 },
                 {
                     name: 'applyPendingLoaded',

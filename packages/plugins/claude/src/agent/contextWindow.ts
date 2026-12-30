@@ -19,11 +19,7 @@
 import {
     ANTHROPIC_1M_CONTEXT_WINDOW_TOKENS,
     isAnthropic1mAlwaysOnModelId,
-    isAnthropic1mContextOptInModelId,
-    isAnthropic1mContextSupportedModelId,
 } from '../provider/catalog.js';
-
-export const CLAUDE_1M_SUFFIX = '[1m]';
 
 /** True when the id carries an explicit trailing `[1m]` variant suffix. */
 export function isClaude1mModelId(modelIdRaw: unknown): boolean {
@@ -31,30 +27,9 @@ export function isClaude1mModelId(modelIdRaw: unknown): boolean {
     return /\[1m\]$/iu.test(modelIdRaw.trim());
 }
 
-/** Strip a trailing `[1m]` suffix (lookup/display); leaves other ids untouched. */
-export function stripClaude1mSuffix(modelIdRaw: string): string {
-    return modelIdRaw.trim().replace(/\[1m\]$/iu, '');
-}
-
-/** Append the `[1m]` suffix to a bare model id (idempotent). */
-export function toClaude1mModelId(modelIdRaw: string): string {
-    const trimmed = modelIdRaw.trim();
-    return isClaude1mModelId(trimmed) ? trimmed : `${trimmed}${CLAUDE_1M_SUFFIX}`;
-}
-
-/** True when the underlying model supports a 1M context window (`[1m]`-tolerant). */
-export function isClaude1mContextSupportedModelId(modelIdRaw: unknown): boolean {
-    return isAnthropic1mContextSupportedModelId(modelIdRaw);
-}
-
 /** True when the model ALWAYS runs 1M on the API, so an opt-in toggle is meaningless. */
 export function isClaude1mAlwaysOnModelId(modelIdRaw: unknown): boolean {
     return isAnthropic1mAlwaysOnModelId(modelIdRaw);
-}
-
-/** True when 1M is genuinely opt-in for the model (supported but not always-on). */
-export function isClaude1mContextOptInModelId(modelIdRaw: unknown): boolean {
-    return isAnthropic1mContextOptInModelId(modelIdRaw);
 }
 
 export const CLAUDE_DEFAULT_CONTEXT_WINDOW_TOKENS = 200_000;

@@ -13,7 +13,7 @@ const identifierPattern = new RegExp(`^(?:${CODE_IDENTIFIER_PATTERN})$`, 'u');
 const identifierContinuation = /[$_\u200c\u200d\p{ID_Continue}]/u;
 export function isCodeIdentifier(value: string): boolean { return identifierPattern.test(value); }
 export const CodeIntelligenceFallbackInputSchema = lazyZodSchema(() => z.strictObject({
-  rootPath: z.string().check(z.trim(), z.minLength(1)), path: relativePath,
+  rootPath: z.string().check(z.minLength(1), z.refine(value => value.trim().length > 0)), path: relativePath,
   kind: z.enum(['definition', 'references']), line: z.number().check(z.int(), z.positive()),
   symbol: z.string().check(z.refine(isCodeIdentifier)),
   languageId: z.optional(z.string().check(z.minLength(1))),

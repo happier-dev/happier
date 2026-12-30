@@ -114,6 +114,57 @@ describe('the open glance and its container', () => {
     }
   });
 
+  it.each(['island', 'orb'] as const)('keeps End on the %s when Voice becomes unavailable', async (container) => {
+    getStorage().setState(state => ({
+      settings: { ...state.settings, voice: voiceSettingsParse({ providerId: 'local_conversation' }) },
+      localSettings: { ...state.localSettings, voicePresenceContainer: container },
+    }));
+    screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+    expect(screen.findByTestId('voice-presence-app-shell-root')).not.toBeNull();
+    await act(async () => {
+      primeServerFeaturesSnapshot({ snapshot: {
+        status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { voice: { enabled: false } }, capabilities: {} }),
+      } });
+    });
+    expect(screen.findByTestId('voice-presence-app-shell-root')).not.toBeNull();
+    await act(async () => { expect(setVoiceGlanceOpen(true)).toBe(true); });
+    await act(async () => {
+      setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+    });
+    expect(screen.findByTestId('voice-presence-app-shell-root')).toBeNull();
+  });
+
+  it('opens the Orb Glance at rest and does not carry a closed one into the next call', async () => {
+    resetVoiceSessionStoreForTests();
+    getStorage().setState(state => ({
+      settings: {
+        ...state.settings, experiments: true,
+        featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true },
+        voice: voiceSettingsParse({ providerId: 'local_conversation' }),
+      },
+      localSettings: { ...state.localSettings, voicePresenceContainer: 'orb' },
+    }));
+    const platform = native.Platform.OS;
+    native.Platform.OS = 'web';
+    try {
+      screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+      await act(async () => {
+        screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
+      });
+      await act(async () => { expect(setVoiceGlanceOpen(true)).toBe(true); });
+      await vi.waitFor(() => expect(screen!.findByTestId('voice-glance-popover')).not.toBeNull());
+      await act(async () => { expect(setVoiceGlanceOpen(false)).toBe(true); });
+      expect(screen.findByTestId('voice-glance-popover')).toBeNull();
+      await act(async () => {
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-shell', status: 'connected', mode: 'listening', canStop: true });
+      });
+      expect(screen.findByTestId('voice-glance-popover')).toBeNull();
+    } finally {
+      native.Platform.OS = platform;
+    }
+  });
+
   it('mounts zero geometry, pet and keyboard readers while the Island is idle, then mounts current placement on connection', async () => {
     getStorage().setState(state => ({
       settings: { ...state.settings, experiments: true, featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true }, voice: voiceSettingsParse({ providerId: 'local_conversation' }) },

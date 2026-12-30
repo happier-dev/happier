@@ -24,7 +24,7 @@ describe('resolveRunningCliRuntimeIdentity', () => {
   });
 
   it('names the packaged tree and its build date so a stale bundle is visible', () => {
-    const root = createRoot();
+    const root = join(createRoot(), 'dist', 'checkout');
     const outputDir = join(root, 'package-dist');
     mkdirSync(outputDir, { recursive: true });
     const entrypoint = join(outputDir, 'index.mjs');
@@ -40,12 +40,11 @@ describe('resolveRunningCliRuntimeIdentity', () => {
       entrypoint,
       tree: 'package-dist',
       builtAt: '2026-07-30T03:46:27.372Z',
-      manifestVerified: true,
     });
   });
 
-  it('reports an unverifiable bundle rather than implying it is current', () => {
-    const root = createRoot();
+  it('reports no build date for a bundle that has none recorded', () => {
+    const root = join(createRoot(), 'dist', 'checkout');
     const outputDir = join(root, 'dist');
     mkdirSync(outputDir, { recursive: true });
     writeFileSync(join(outputDir, 'index.mjs'), 'export const x = 1;\n', 'utf8');
@@ -56,12 +55,11 @@ describe('resolveRunningCliRuntimeIdentity', () => {
       entrypoint: join(outputDir, 'index.mjs'),
       tree: 'dist',
       builtAt: null,
-      manifestVerified: false,
     });
   });
 
   it('reports a source checkout as source rather than as a packaged bundle', () => {
-    const root = createRoot();
+    const root = join(createRoot(), 'dist', 'checkout');
     mkdirSync(join(root, 'src', 'packagedRuntime'), { recursive: true });
 
     expect(
@@ -72,7 +70,6 @@ describe('resolveRunningCliRuntimeIdentity', () => {
       entrypoint: join(root, 'src', 'index.ts'),
       tree: 'source',
       builtAt: null,
-      manifestVerified: false,
     });
   });
 

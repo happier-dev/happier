@@ -7,6 +7,7 @@ import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@ha
 import { setWorkflowStepText } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
+import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
 import { callWorkflowAction } from './callWorkflowAction';
 import { buildWorkflowDefinitionCandidate } from './workflowAuthoring';
 import { workflowDefinitionPromptTitle } from './workflowBlockLabel';
@@ -88,7 +89,7 @@ export function buildWorkflowPlanReviewSeed(params: Readonly<{
     if (workspaceTarget === null || executionTarget === null) throw new Error('workflow_run_has_no_machine_placement');
     return {
         name: workflowDefinitionPromptTitle(definition) ?? '',
-        project: workspaceTarget.project,
+        project: projectAcceptedWorkflowRunTarget(workspaceTarget.project),
         definition,
         executionTarget,
         inputs: {},

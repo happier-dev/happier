@@ -10,6 +10,8 @@ import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
 import { useWidgetFrameTitle } from '@/components/widgets/frame/widgetFrameTitle';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
+import { useViewCheckBell } from '@/components/workflows/checks/useViewCheckBell';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidgetFrameStyle';
 import { buildWidgetDefinitionActions, buildWidgetFrameStyleActions, buildWidgetInstanceActions, buildWidgetMoveActions, buildWidgetSizeActions, orderWidgetMenu, WIDGET_MENU_MAX_HEIGHT_PX } from '@/components/widgets/frame/widgetFrameMenu';
 import { renderWidgetSizeMenuSection, stepWidgetSizeControl, type WidgetSizeControl } from '@/components/widgets/frame/WidgetSizeControl';
@@ -106,10 +108,10 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
     const inputs = useWidgetInputsEditor({
         instance, candidate, scope, admittedViewer, context: surfaceContext, audience: props.audience ?? 'personal', othersCanWrite, setInputs, testID: props.testID,
     });
-    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef, editInputs: inputs.editInputs,
+    const definition = useWidgetDefinitionFlows({ instance, size, scope, admittedViewer, othersCanWrite, anchorRef: inputs.anchorRef,
+        editInputs: readOnly ? undefined : inputs.editInputs,
         snapshotSlot: props.snapshotSlot, testID: props.testID });
-    const title = resolveWidgetInstanceTitle(instance, candidate);
-    const { title: frameTitle, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
+    const { title: frameTitle, name: title, onDefinitionRead } = useWidgetFrameTitle(instance, candidate);
     const rename = useWidgetFrameRename({
         title,
         // An empty name gives the copy back its widget's name.
@@ -139,6 +141,8 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         } : undefined),
         [candidate, choices.defaultSize, choices.sizes, edit, readOnly, size],
     );
+    const bell = useViewCheckBell(instance, title, scope !== null);
+    const menuBell = useHoverCapablePrimaryPointer() ? undefined : bell;
     const capturable = useWidgetSnapshotCaptureAvailable(definition.snapshotSlot);
     const { onDownloadPdf, pdfNote } = props;
     const actions = React.useMemo((): ItemAction[] => {
@@ -146,9 +150,9 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
         const about = [...(onDownloadPdf && capturable ? [{ id: 'downloadPdf', title: t('boards.digest.downloadPdf'), icon: 'download' as const,
             ...(pdfNote ? { subtitle: pdfNote } : {}),
             onPress: () => { void onDownloadPdf(placement.ref.instanceId); } }] : []), ...buildWidgetDefinitionActions({ onAbout: definition.about })];
-        if (readOnly) return orderWidgetMenu({ instance: buildWidgetInstanceActions({ onMention }), definition: about });
+        if (readOnly) return orderWidgetMenu({ instance: buildWidgetInstanceActions({ bell: menuBell, onMention }), definition: about });
         return orderWidgetMenu({
-            instance: buildWidgetInstanceActions({ editInputs: inputs.editInputs, onRename: rename.begin, onMention }),
+            instance: buildWidgetInstanceActions({ bell: menuBell, editInputs: inputs.editInputs, onRename: rename.begin, onMention }),
             // The same declaration-filtered variants; the Canvas and grid retain their layout owners.
             size: buildWidgetSizeActions(sizeControl),
             frame: buildWidgetFrameStyleActions({
@@ -165,7 +169,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
             remove: [{ id: 'remove', title: t('boards.widgets.remove'), icon: 'trash', destructive: true,
                 onPress: () => { void edit({ kind: 'widget_remove' }); } }],
         });
-    }, [boardId, capturable, definition.about, edit, inputs.editInputs, instance.id, mention, onDownloadPdf, pdfNote, placement.frameStyle, placement.ref.instanceId, scope, sizeControl, props.count, props.index, readOnly, rename.begin, surfaceDefault, title]);
+    }, [boardId, capturable, definition.about, edit, inputs.editInputs, instance.id, mention, menuBell, onDownloadPdf, pdfNote, placement.frameStyle, placement.ref.instanceId, scope, sizeControl, props.count, props.index, readOnly, rename.begin, surfaceDefault, title]);
 
     // Leaving the Board keeps each card's place: the body's last height stays while it holds no reads.
     const [bodyHeight, setBodyHeight] = React.useState(0);
@@ -213,6 +217,7 @@ export const BoardWidgetCard = React.memo(function BoardWidgetCard(props: BoardW
                 title={rename.field ?? frameTitle}
                 source={bindingLabel ?? readWidgetSourcePluginName(appRuntime.pluginUiProjection, candidate)}
                 livePicture={widgetCandidateHoldsHtml(candidate)}
+                {...(bell ? { bell } : {})}
                 menu={(
                     <View ref={inputs.anchorRef} collapsable={false}>
                         <ItemRowActions

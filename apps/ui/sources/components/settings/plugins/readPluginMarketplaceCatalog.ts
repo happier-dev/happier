@@ -34,8 +34,7 @@ export type PluginMarketplaceNonInstallableListing = Readonly<{
     reason: 'sourceStale' | 'artifactUnavailable' | 'notApproved' | 'unsupportedSourceKind';
 }>;
 export type PluginMarketplaceDiscoverPage = Readonly<{
-    /** Retained view-model paging demand; actual cursors remain source-owned Registry pages. */
-    nextCursor: string | null; entries: readonly PluginMarketplaceCatalogEntry[];
+    entries: readonly PluginMarketplaceCatalogEntry[];
     sources: readonly PluginMarketplaceDiscoverSourceStatus[];
     diagnostics: readonly PluginMarketplaceDiscoverDiagnostic[];
     nonInstallable: readonly PluginMarketplaceNonInstallableListing[];
@@ -144,6 +143,5 @@ export function projectRegistryMarketplacePage(input: RegistryMarketplaceProject
     });
     const stableEntries = previous && entries.length === previous.page.entries.length
         && entries.every((entry, index) => entry === previous.page.entries[index]) ? previous.page.entries : entries;
-    return { entries: stableEntries, sources, diagnostics: sources.flatMap(source => source.diagnostics), nonInstallable,
-        nextCursor: input.pages.some(page => page.nextCursor !== null) ? 'more' : null };
+    return { entries: stableEntries, sources, diagnostics: sources.flatMap(source => source.diagnostics), nonInstallable };
 }

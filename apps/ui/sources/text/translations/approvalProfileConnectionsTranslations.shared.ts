@@ -1,4 +1,4 @@
-import { fillTranslation } from './fillTranslation';
+import { fillTranslation, type CountedTranslation } from './fillTranslation';
 
 /** The keys and assistants a profile decides for, and a key its profile stopped (lab mcp-connect-1212 r4 `p-failed`, `m-outofdate`, `m-missing`). */
 export type ApprovalProfileConnectionsCopy = Readonly<{
@@ -28,9 +28,13 @@ export type ApprovalProfileConnectionsCopy = Readonly<{
     allUpdated: string;
     usedByNone: string;
     nothing: string;
+    doesNothing: string;
     sharedProfileTitle: string;
     sharedProfileBody: string;
-    sessions: string;
+    sessions: CountedTranslation;
+    connections: CountedTranslation;
+    usedByFact: string;
+    yours: string;
     failure: Readonly<{
         offline: string;
         profileChanged: string;
@@ -45,7 +49,7 @@ export function createApprovalProfileConnectionsTranslations(copy: ApprovalProfi
     return {
         approvalProfileConnections: {
             ...copy,
-            sessions: fillTranslation<{ count: number }>(copy.sessions),
+            usedByFact: fillTranslation<{ users: string }>(copy.usedByFact),
             sharedProfileBody: fillTranslation<{ names: string }>(copy.sharedProfileBody),
             partialTitle: fillTranslation<{ updated: number; total: number }>(copy.partialTitle),
             partialBody: fillTranslation<{ names: string }>(copy.partialBody),

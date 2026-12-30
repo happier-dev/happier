@@ -177,6 +177,7 @@ describe('snapshotMasking crash resistance, cost contract, and privacy semantics
         const shortOverlap = 'bcde-TAIL';
         const overlapMask = snapshotTextMasker({
             hasSensitiveFields: true,
+            hasSensitiveScreenshotContent: true,
             values: [longOverlap, shortOverlap, ...Array.from({ length: 1_500 }, (_, i) => `pad-secret-token-${i}`)],
             sensitiveBackendNodeIds: new Set(),
             editableBackendNodeIds: new Map(),

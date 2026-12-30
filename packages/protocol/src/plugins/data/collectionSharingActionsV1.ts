@@ -79,7 +79,11 @@ export function createPluginCollectionSharingActionExecuteV1(options: Readonly<{
       case ids.get: { const { collectionRef: _, ...input } = request.input; return client.get(input); }
       case ids.put: { const { collectionRef: _, ...input } = request.input; return client.put(input); }
       case ids.listGrants: return client.listGrants(request.input.rowId);
-      case ids.setGrant: { const { collectionRef: _, rowId, ...input } = request.input; return client.setGrant(rowId, input); }
+      case ids.setGrant: {
+        const { collectionRef: _, rowId, ...input } = request.input;
+        const { changed } = await client.setGrant(rowId, input);
+        return { changed };
+      }
       case ids.revokeGrant: { const { collectionRef: _, rowId, ...input } = request.input; return client.revokeGrant(rowId, input); }
     }
   };

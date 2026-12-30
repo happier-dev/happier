@@ -37,6 +37,8 @@ export type AgentInputSelectionPopoverProps = Readonly<{
     phonePresentation?: 'panel' | 'sheet';
     /** `none`: an undimmed phone sheet about the screen, which stays readable above it (`Popover`'s `sheetBackdrop`). */
     sheetBackdrop?: 'scrim' | 'none';
+    /** See `Popover`'s `sheetHeightFraction`. */
+    sheetHeightFraction?: number;
     /** A pushed view's name: the title beside its Back (default) or `none` when the content draws its own. */
     sheetHeader?: 'band' | 'none';
     sheetSubtitle?: string;
@@ -119,6 +121,7 @@ function OpenAgentInputSelectionPopover(props: AgentInputSelectionPopoverProps) 
             // picker pushes inside the menu, where there is no room beside it.
             phonePresentation={props.phonePresentation ?? 'panel'}
             sheetBackdrop={props.sheetBackdrop}
+            sheetHeightFraction={props.sheetHeightFraction}
             sheetHeader={props.sheetHeader}
             sheetSubtitle={props.sheetSubtitle}
             onSheetHeightChange={props.onSheetHeightChange}

@@ -48,8 +48,7 @@ async function forwardTeamControllerArmingKey(input: InstallationCapabilityForwa
     if (!isAccountArmingRequest(input, { accountId: scope.accountId, machineId })) return refused;
 
     const { readTeamControllerArmingInstallationInTx } = await import('@/app/automations/automationArmingGrant');
-    const readInstallation = () => inReadSnapshot(tx => readTeamControllerArmingInstallationInTx(tx, scope));
-    const installation = await readInstallation();
+    const installation = await inReadSnapshot(tx => readTeamControllerArmingInstallationInTx(tx, scope));
     if (!installation) return refused;
     const matches = (target: Readonly<{ data?: Record<string, unknown> }>) => target.data?.clientType === 'machine-scoped'
         && target.data.machineId === machineId && target.data.userId === custodianAccountId
@@ -64,12 +63,8 @@ async function forwardTeamControllerArmingKey(input: InstallationCapabilityForwa
         ...(input.cancellation ? { cancellation: input.cancellation } : {}),
         targetGuard: {
             filterTargets: async targets => targets.filter(matches),
-            async runOperation({ target, operation }) {
-                if (!matches(target)) return { status: 'refused', response: refused };
-                const current = await readInstallation();
-                return current && createCanonicalJsonSigningInput(current) === createCanonicalJsonSigningInput(installation)
-                    ? { status: 'current', value: await operation() } : { status: 'refused', response: refused };
-            },
+            runOperation: async ({ target, operation }) => matches(target)
+                ? { status: 'current', value: await operation() } : { status: 'refused', response: refused },
         },
     });
     if (!forwarded.ok) return forwarded;

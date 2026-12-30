@@ -22,7 +22,7 @@ import {
     resolveStoryDeckPosterImageSources,
     type StoryDeckImageSource,
 } from './StoryDeckMediaSources';
-import { resolveStoryDeckPresentation, type StoryDeckCardLayout } from './storyDeckPresentation';
+import { resolveStoryDeckCardTitleKey, resolveStoryDeckPresentation, type StoryDeckCardLayout } from './storyDeckPresentation';
 
 export type StoryDeckSlideAnimation = 'pager' | 'softBlur';
 
@@ -69,10 +69,6 @@ const stylesheet = StyleSheet.create({
 
 const DRAG_SLIDE_MIN_DISTANCE = 48;
 const DRAG_SLIDE_DOMINANCE_RATIO = 1.2;
-
-function getCardTitleKey(card: StoryDeckCard): string {
-    return card.titleKey;
-}
 
 export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
     useUnistyles();
@@ -218,7 +214,7 @@ export function StoryDeckSurface(props: StoryDeckSurfaceProps) {
             <StoryDeckA11yAnnouncements
                 currentIndex={currentIndex}
                 totalCount={totalCount}
-                currentTitleKey={currentCard ? getCardTitleKey(currentCard) : ''}
+                currentTitleKey={currentCard ? resolveStoryDeckCardTitleKey(currentCard, presentation.cardLayout) : ''}
             />
             <StoryDeckKeyboardShortcuts
                 onAdvance={handlePrimary}

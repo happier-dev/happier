@@ -42,6 +42,11 @@ test('bundled cli-common supports the temporary-directory lifecycle', async () =
       srcDir: fileURLToPath(new URL('..', import.meta.url)),
       destDir,
     });
+    bundleWorkspacePackage({
+      packageName: '@happier-dev/release-runtime',
+      srcDir: fileURLToPath(new URL('../../release-runtime/', import.meta.url)),
+      destDir: join(destDir, 'node_modules', '@happier-dev', 'release-runtime'),
+    });
     const { createHappierTempDir, readHappierTempDirOwner, removeHappierTempDir } = await import(
       pathToFileURL(join(destDir, 'dist', 'tempDirs', 'index.js')).href
     );

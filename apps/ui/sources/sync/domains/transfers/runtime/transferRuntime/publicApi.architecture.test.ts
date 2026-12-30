@@ -25,6 +25,8 @@ async function listFilesRecursively(directory: string): Promise<string[]> {
 describe('transferRuntime (public API)', () => {
     it('freezes the transferRuntime index runtime exports', async () => {
         expect(Object.keys(transferRuntime).sort()).toEqual([
+            'DIRECT_IMPORT_FINALIZE_OUTCOME_INDETERMINATE_ERROR_CODE',
+            'DIRECT_IMPORT_REMOTE_COMMITTED_RESULT_UNUSABLE_ERROR_CODE',
             'MACHINE_CARRIER_TRANSPORT_FAILED_ERROR_CODE',
             'MACHINE_CARRIER_UNAVAILABLE_ERROR_CODE',
             'callAdmittedFilesystemTransferActionRpc',

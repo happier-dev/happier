@@ -50,11 +50,12 @@ import { COORDINATION_SETTINGS } from '@/components/settings/coordination/coordi
 import { HANDOFF_SETTINGS } from '@/components/settings/session/handoffSettings';
 import { TOOL_RENDERING_SETTINGS } from '@/components/settings/session/toolRenderingSettings';
 import { SOURCE_CONTROL_SETTINGS } from '@/components/settings/sourceControl/sourceControlSettings';
+import { REVIEWS_SETTINGS } from '@/components/settings/reviews/reviewsSettings';
 import { HOMES_ADD_SETTINGS, SERVERS_SETTINGS } from '@/components/settings/server/serverSettings';
 import { SYSTEM_STATUS_SETTINGS } from '@/components/settings/systemStatus/systemStatusSettings';
 import { NOTIFICATIONS_SETTINGS } from '@/components/settings/notifications/notificationsSettings';
 import { NOTIFICATIONS_PUSH_SETTINGS } from '@/components/settings/notifications/notificationsPushSettings';
-import { DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
+import { DEVELOPER_DEBUG_SETTINGS, DIAGNOSIS_SETTINGS } from '@/components/settings/diagnosis/diagnosisSettings';
 import { ATTACHMENTS_SETTINGS } from '@/components/settings/attachments/attachmentsSettings';
 import { DEPLOYMENTS_SETTINGS } from '@/components/settings/deployments/deploymentsSettings';
 import { OVERVIEW_SETTINGS } from '@/components/settings/overview/overviewSettings';
@@ -185,12 +186,14 @@ export const SETTINGS_PAGE_DECLARATIONS: readonly SettingsPageDeclaration[] = [
     HANDOFF_SETTINGS,
     TOOL_RENDERING_SETTINGS,
     SOURCE_CONTROL_SETTINGS,
+    REVIEWS_SETTINGS,
     SERVERS_SETTINGS,
     HOMES_ADD_SETTINGS,
     SYSTEM_STATUS_SETTINGS,
     NOTIFICATIONS_SETTINGS,
     NOTIFICATIONS_PUSH_SETTINGS,
     DIAGNOSIS_SETTINGS,
+    DEVELOPER_DEBUG_SETTINGS,
     ATTACHMENTS_SETTINGS,
     CONNECTED_SERVICES_SETTINGS,
     MULTI_PROVIDER_POOL_SETTINGS,

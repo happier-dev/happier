@@ -32,6 +32,7 @@ import {
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { isAuthoritativeScopedSnapshotRefusalKind } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { serverAccountScopedTeamResourceKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialCatalogAddress } from '@/sync/domains/teams/teamCredentialCatalogAddress';
 import type { TeamCredentialUnencryptedMember } from '@/sync/domains/teams/teamCredentialShareContract';
 import {
     loadMoreTeamCredentialResources,
@@ -161,7 +162,7 @@ export type TeamCredentialResourceCatalogProjection = Readonly<{
 /** The independent least-privilege recipient catalog used by inventory and exact read-only detail. */
 export function useTeamCredentialResourceCatalog(params: Readonly<{
     scope: ServerAccountScope | null;
-    address: TeamAddress | null;
+    address: TeamCredentialCatalogAddress | null;
     enabled: boolean;
     /** Requires only this row and its recipient envelope. */
     resourceId?: string;
@@ -170,7 +171,7 @@ export function useTeamCredentialResourceCatalog(params: Readonly<{
     const serverId = scope?.serverId ?? '';
     const accountId = scope?.accountId ?? '';
     const addressServerId = address?.serverId ?? '';
-    const teamId = address?.teamId ?? '';
+    const teamId = address?.teamId ?? null;
     const active = params.enabled && scope !== null && address !== null && resourceId !== '';
     React.useEffect(() => {
         if (!active) return;
@@ -341,7 +342,7 @@ const NO_BROKER_PRESENTATION: TeamCredentialSourceCandidateListOutputV1['brokerP
 /** Source choices retain the Home answer for display while the picker revalidates it. */
 export function useTeamCredentialSourceCandidates(params: Readonly<{
     scope: ServerAccountScope | null;
-    address: TeamAddress | null;
+    address: Readonly<{ serverId: string; teamId: string | null }> | null;
     enabled: boolean;
     providerSourceOffers?: readonly TeamCredentialProviderSourceOfferV1[];
 }>): TeamCredentialSourceCandidatesProjection {
@@ -358,7 +359,9 @@ export function useTeamCredentialSourceCandidates(params: Readonly<{
     const active = params.enabled && scope !== null && address !== null && scope.serverId === address.serverId;
     const { binding, resolution } = useServerCredentialAccountScopeBinding(active ? scope.serverId : null);
     const currentBinding = binding?.isCurrent() && areServerAccountScopesEqual(binding.scope, scope) ? binding : null;
-    const key = active ? serverAccountScopedTeamResourceKey(scope, address, 'credential-source-candidates') : '';
+    const key = !active ? '' : address.teamId === null
+        ? serverAccountScopedResourceKey(scope, 'credential-source-candidates')
+        : serverAccountScopedTeamResourceKey(scope, { serverId: address.serverId, teamId: address.teamId }, 'credential-source-candidates');
     const mounted = active && state?.key === key && state.lifetime.isCurrent() ? state : null;
     const retained = active && (currentBinding || resolution.kind === 'resolving')
         ? teamCredentialSourceCandidateObservations.get(key) : undefined;

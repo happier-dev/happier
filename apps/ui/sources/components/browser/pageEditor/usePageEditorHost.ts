@@ -1,0 +1,406 @@
+import { useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from 'react';
+
+import { openDeploymentOnlyUsPage } from '@/components/projects/deployments/versions/openDeploymentOnlyUsPage';
+import { readDeploymentEventWeek } from '@/components/projects/deployments/versions/projectDeploymentEvents';
+import { useDeploymentEvents, type DeploymentEventView } from '@/components/projects/deployments/versions/useDeploymentEvents';
+import { useDeploymentPages } from '@/components/projects/deployments/versions/useDeploymentPages';
+import { useDeploymentAccountController } from '@/components/projects/deployments/useDeploymentProject';
+import { useDeploymentCollection } from '@/components/projects/deployments/useDeploymentReads';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { randomUUID } from '@/platform/randomUUID';
+import type { BrowserControlViewState } from '@/sync/domains/browser/control';
+import type { PageEditor, PageEditorEventRule, PageEditorOperationResult, PageEditorPick, PageEditorPoint, PageEditorPress, PageEditorPublishedVersion, PageEditorResult, PageEditorView } from '@/sync/domains/browser/pageEdits/types';
+import { readPageEditorAvailability, reopenConnectedPageInManagedBrowser } from '@/sync/domains/browser/pageEdits/availability';
+import { isSamePart } from '@/sync/domains/browser/pageEdits/draft';
+import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
+import { createPageEditorPreview } from '@/sync/domains/browser/pageEdits/preview';
+import { emptyPageEditorRequestRules } from '@/sync/domains/browser/pageEdits/previewDelivery';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
+import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
+import { useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+import { subscribePageEditorRequest, takePageEditorRequest, useOpenPageEditor, type OpenedPageEditorRequest, type OpenPageEditorRequest } from './openPageEditor';
+import type { PageEditorNewSessionAuthoring } from './PageEditorNewSessionAuthoring';
+import { usePageEditor, type PageEditorBinding } from './usePageEditor';
+import { readPageEditorDraftState, type PageEditorRecordBinding } from './usePageEditorRecord';
+import { usePageEditorRecordSource } from './usePageEditorRecordSource';
+import { usePageEditorSay, type PageEditorNewSession, type PageEditorSayAgent, type PageEditorSayBrowserContext, type PageEditorSayFiles } from './usePageEditorSay';
+
+type PageEditorHostView = PageEditorView['browser'] & Pick<BrowserControlViewState, 'browserSessionId' | 'viewId' | 'navigationGeneration'>;
+/** `look`: nothing is changed, the page only stands as different people get it. */
+export type PageEditorMode = 'change' | 'count' | 'look';
+export type PageEditorPending = Readonly<{
+    mode: PageEditorMode;
+    kind: 'opening' | 'noEnvironment' | 'connectedChrome' | 'unsupportedTarget' | 'unavailable';
+    openManaged(): Promise<PageEditorOperationResult>;
+    close(): void;
+}>;
+export type PageEditorHostInput = Readonly<{
+    lifetime: ServerAccountScopeLifetime | null;
+    view: PageEditorHostView | null;
+    diagnostics?: Readonly<{
+        picker?: PageEditorBinding['picker'];
+        preview?: Omit<Parameters<typeof createPageEditorPreview>[0], 'view'>;
+        readBrowserContext?: () => PageEditorSayBrowserContext | null;
+    }>;
+    deviceShown?: PageEditor['deviceShown'];
+    record?: (lifetime: ServerAccountScopeLifetime, request: OpenPageEditorRequest & { key: string }) => PageEditorRecordBinding | undefined;
+    publishedRules?: Readonly<{
+        environmentId: string;
+        address: string;
+        rules: readonly PageEditorEventRule[];
+    }>;
+}>;
+
+export type PageEditorHost = Readonly<{
+    start(mode: PageEditorMode): void;
+    onPagePress?: PageEditorPress<Promise<PageEditorPick | PageEditorResult>>;
+    pending: PageEditorPending | null;
+    active: Readonly<{
+        mode: PageEditorMode;
+        editor: PageEditor;
+        request: OpenPageEditorRequest;
+        close(): void;
+        counted(part: NonNullable<PageEditor['selectedPart']>): { name: string; perWeek: number } | null;
+        openPublishedOnlyUs(): Promise<boolean>;
+        publishEvent(name: string): Promise<PageEditorOperationResult>;
+        sessionAuthoring: ComponentProps<typeof PageEditorNewSessionAuthoring> | null;
+        agent: PageEditorSayAgent | null;
+        stop: (() => Promise<void>) | null;
+        files: PageEditorSayFiles | null;
+        opened: PageEditorOperationResult | null;
+    }> | null;
+}>;
+
+type ActiveView = Pick<PageEditorHostView, 'browserSessionId' | 'viewId'> & Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    origin: string;
+    mode: PageEditorMode;
+}>;
+
+type OpenIntent = Readonly<{
+    lifetime: ServerAccountScopeLifetime | null;
+    browserSessionId: string | undefined;
+    viewId: string | undefined;
+    origin: string | null;
+    mode: PageEditorMode;
+}>;
+
+type OpenDraft = ActiveView & Readonly<{
+    request: OpenPageEditorRequest & { key: string };
+    deliveryControl?: OpenedPageEditorRequest['deliveryControl'];
+    source: ReturnType<typeof createPageEditorVersions>;
+    /** What the draft was opened with. */
+    asked: OpenPageEditorRequest;
+    reopen: boolean;
+}>;
+
+const noAddress = { projectSourceId: null, environmentId: null };
+const inactiveDemand = { mounted: false, visible: false, focused: false };
+const activeDemand = { mounted: true, visible: true, focused: true };
+const allEnvironments = { allPages: true };
+const noCountVersions: readonly PageEditorPublishedVersion[] = [];
+const unavailable = { kind: 'unavailable' } as const;
+
+function webOrigin(address: string | null): string | null {
+    if (!address) return null;
+    try {
+        const url = new URL(address);
+        return url.protocol === 'https:' || url.protocol === 'http:' ? url.origin : null;
+    } catch {
+        return null;
+    }
+}
+
+function openDraft(active: ActiveView, { deliveryControl, ...request }: OpenedPageEditorRequest): OpenDraft {
+    const savedKey = request.event?.key ?? request.key;
+    const source = createPageEditorVersions();
+    source.addVersion();
+    return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source, deliveryControl };
+}
+
+/** Leaving the page ends its view, not the change: the draft waits here until its editor is closed or the Account goes. */
+const waitingDrafts = new Map<OpenDraft['source'], OpenDraft>();
+
+function keepWaiting(draft: OpenDraft): void {
+    const { source, lifetime } = draft;
+    if (!waitingDrafts.has(source)) readServerAccountScopeOwnerLifetime(lifetime).onRetire(() => waitingDrafts.delete(source));
+    waitingDrafts.set(source, draft);
+}
+
+/** What the person changed on this page and the Home doesn't have. A change it doesn't have at all has no key to ask for. */
+function readWaitingDraft(lifetime: ServerAccountScopeLifetime, { projectSourceId, environmentId, address, key, from }: OpenPageEditorRequest): OpenDraft | undefined {
+    return [...waitingDrafts.values()].findLast(({ request, source, asked, lifetime: { scope } }) => {
+        if (!areServerAccountScopesEqual(scope, lifetime.scope) || request.projectSourceId !== projectSourceId
+            || request.environmentId !== environmentId || request.address !== address) return false;
+        const { saved, changed } = readPageEditorDraftState(source);
+        return changed && (key ? request.key === key : !saved && !asked.key && asked.from?.key === from?.key && asked.from?.versionId === from?.versionId);
+    });
+}
+
+export function readCountedPagePart(
+    part: NonNullable<PageEditor['selectedPart']>,
+    rules: readonly PageEditorEventRule[],
+    events: readonly Pick<DeploymentEventView, 'name' | 'days'>[],
+) {
+    const rule = rules.find(rule => 'targets' in rule && rule.targets.some(target => isSamePart(target, part.target)));
+    if (!rule) return null;
+    const event = events.find(event => event.name === rule.name);
+    return { name: rule.name, perWeek: event ? readDeploymentEventWeek(event) : 0 };
+}
+
+/** Carries the current keyboard admission through a stable Browser press callback. */
+export function usePageEditorPress<T>(handle: (point: PageEditorPoint) => T, writing: boolean, onPointer?: (inside: boolean) => void): PageEditorPress<T> {
+    const press = useEventCallback(handle);
+    const isWriting = useEventCallback(() => writing);
+    const pointer = useEventCallback((inside: boolean) => onPointer?.(inside));
+    return useMemo(() => Object.defineProperties((point: PageEditorPoint) => press(point), { writing: { get: isWriting }, pointer: { value: pointer } }), [press, isWriting, pointer]);
+}
+
+export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
+    const { lifetime, view, diagnostics, deviceShown, record: suppliedRecord, publishedRules: suppliedRules } = input;
+    const browserSessionId = view?.browserSessionId;
+    const viewId = view?.viewId;
+    const currentUrl = view?.currentUrl ?? null;
+    const address = view?.pendingUrl ?? currentUrl ?? (view?.target.kind === 'externalUrl' ? view.target.url : null);
+    const origin = webOrigin(address);
+    const [opening, setOpening] = useState<OpenIntent | null>(null);
+    const [failedOpen, setFailedOpen] = useState<OpenIntent | null>(null);
+    const [draft, setDraft] = useState<OpenDraft | null>(null);
+    const openInWorkspace = useOpenPageEditor(lifetime);
+    // A view that has just opened has no address yet; that is not another page.
+    const isSameView = (owner: OpenIntent) => owner.lifetime === lifetime
+        && owner.browserSessionId === browserSessionId && owner.viewId === viewId && (address === null || owner.origin === origin);
+    const pending = opening && isSameView(opening) ? opening : null;
+    const active = draft && lifetime?.isCurrent() && isSameView(draft) ? draft : null;
+
+    const leave = useEventCallback(() => {
+        setOpening(null);
+        setDraft(null);
+    });
+    const close = useEventCallback(() => {
+        if (draft) waitingDrafts.delete(draft.source);
+        leave();
+    });
+    const start = useEventCallback((mode: PageEditorMode) => {
+        setDraft(null);
+        setOpening({ lifetime, browserSessionId, viewId, origin, mode });
+    });
+
+    useLayoutEffect(() => {
+        if (draft && !active) setDraft(null);
+        if (opening && !pending) setOpening(null);
+    }, [active, draft, opening, pending]);
+    useEffect(() => {
+        const retirement = lifetime?.onRetire(leave);
+        return () => retirement?.dispose();
+    }, [lifetime, leave]);
+    useEffect(() => { if (active?.mode === 'change') keepWaiting(active); }, [active]);
+
+    useLayoutEffect(() => {
+        if (!lifetime || !browserSessionId || !viewId) return;
+        const identity = { browserSessionId, viewId };
+        const receive = () => {
+            const request = takePageEditorRequest(lifetime, identity);
+            const origin = request && webOrigin(request.address);
+            if (!request || !origin) return;
+            setOpening(null);
+            const owner = { ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' } as const;
+            const waiting = owner.mode === 'change' ? readWaitingDraft(lifetime, request) : undefined;
+            const next = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined }, reopen: false,
+                deliveryControl: request.deliveryControl } : openDraft(owner, request);
+            // The same page still open here only comes forward, with what it shows.
+            setDraft(current => current && waiting?.source === current.source && current.lifetime === lifetime && current.browserSessionId === browserSessionId && current.viewId === viewId ? current : next);
+        };
+        const release = subscribePageEditorRequest(lifetime, identity, receive);
+        receive();
+        return release;
+    }, [lifetime, browserSessionId, viewId]);
+
+    const availability = readPageEditorAvailability(view, null);
+    const canDiscover = Boolean(pending && origin && lifetime?.isCurrent() && availability.kind !== 'unsupportedTarget');
+    const discoveryDemand = canDiscover ? activeDemand : inactiveDemand;
+    const controller = useDeploymentAccountController(lifetime, canDiscover, discoveryDemand);
+    const { snapshot: environments } = useDeploymentCollection(controller, discoveryDemand, allEnvironments);
+    const matches = canDiscover && environments.status === 'ready' && environments.value?.coverage !== 'partial'
+        ? environments.value?.items.filter(({ liveAddress }) => webOrigin(liveAddress ?? null) === origin) : undefined;
+    const environment = matches?.length === 1 ? matches[0]?.environment : undefined;
+    const connected = availability.kind === 'connectedChrome';
+    useEffect(() => {
+        if (!pending || !environment || connected || !lifetime || !origin || !browserSessionId || !viewId
+            || !currentUrl || webOrigin(currentUrl) !== origin) return;
+        const owner = { lifetime, browserSessionId, viewId, origin, mode: pending.mode };
+        const request = { address: currentUrl, projectSourceId: environment.projectSourceId, environmentId: environment.id };
+        if (owner.mode === 'count') {
+            setDraft(openDraft(owner, { ...request, event: {} }));
+            setOpening(null);
+            return;
+        }
+        let current = true;
+        void openInWorkspace(request).then(result => {
+            if (!current) return;
+            if (result.kind === 'ok') setOpening(intent => intent === pending ? null : intent);
+            else setFailedOpen(pending);
+        }, () => { if (current) setFailedOpen(pending); });
+        return () => { current = false; };
+    }, [browserSessionId, connected, currentUrl, environment, lifetime, openInWorkspace, origin, pending, viewId]);
+
+    const openManaged = useEventCallback(async () => {
+        if (!pending || !environment) return unavailable;
+        const result = await reopenConnectedPageInManagedBrowser(view, target => target.kind === 'externalUrl'
+            ? openInWorkspace({ address: target.url, projectSourceId: environment.projectSourceId, environmentId: environment.id,
+                ...(pending.mode === 'count' ? { event: {} } : {}) })
+            : unavailable);
+        if (result?.kind === 'ok') setOpening(current => current === pending ? null : current);
+        return result ?? unavailable;
+    });
+    let pendingKind: PageEditorPending['kind'] = 'opening';
+    if (!lifetime?.isCurrent() || (pending && failedOpen === pending)) pendingKind = 'unavailable';
+    else if (!origin || availability.kind === 'unsupportedTarget') pendingKind = 'unsupportedTarget';
+    else if (environment && connected) pendingKind = 'connectedChrome';
+    else if (environments.status === 'unavailable' || (environments.status === 'ready' && (!matches || matches.length > 1))) pendingKind = 'unavailable';
+    else if (matches?.length === 0) pendingKind = 'noEnvironment';
+
+    const request = active?.request;
+    const addresses = request ?? noAddress;
+    const deploymentPages = useDeploymentPages(lifetime, addresses);
+    const countRequested = active?.mode === 'count';
+    const looking = active?.mode === 'look';
+    const events = useDeploymentEvents(lifetime, countRequested ? addresses : noAddress, countRequested ? activeDemand : inactiveDemand);
+
+    const generation = view?.navigationGeneration;
+    const previewInput = diagnostics?.preview;
+    useEffect(() => {
+        if (!active?.deliveryControl) return;
+        const { setLiveRequestRules, reload } = active.deliveryControl;
+        return () => {
+            void setLiveRequestRules?.(emptyPageEditorRequestRules(active.origin)).then(result => {
+                if (result && typeof result === 'object' && 'changed' in result && result.changed === true) return reload?.();
+            }).catch(() => undefined);
+        };
+    }, [active]);
+    const [previewState, setPreview] = useState<{
+        draft: OpenDraft;
+        document: string;
+        input: typeof previewInput;
+        binding: ReturnType<typeof createPageEditorPreview>;
+    } | null>(null);
+    const document = JSON.stringify([browserSessionId, viewId, generation, currentUrl]);
+    const preview = previewState && previewState.draft === active && previewState.document === document && previewState.input === previewInput
+        ? previewState.binding : undefined;
+    useEffect(() => {
+        if (!active || !previewInput || !currentUrl || webOrigin(currentUrl) !== active.origin || generation === undefined) return;
+        const binding = createPageEditorPreview({ ...previewInput,
+            ...(active.deliveryControl ? { delivery: { ...active.deliveryControl, environmentId: active.request.environmentId,
+                pageAddress: active.request.address } } : {}), view: { browserSessionId: active.browserSessionId,
+            viewId: active.viewId, currentUrl, navigationGeneration: generation } });
+        setPreview({ draft: active, document, input: previewInput, binding });
+        return () => binding.dispose();
+    }, [active, currentUrl, document, generation, previewInput]);
+    const readBrowser = useEventCallback(() => {
+        const browser = active ? diagnostics?.readBrowserContext?.() : null;
+        return browser && browser.view.viewId === viewId && browser.view.navigationGeneration === generation ? browser : null;
+    });
+    const [newSession, setNewSession] = useState<PageEditorNewSession | null>(null);
+    const say = usePageEditorSay({ lifetime, draftIdentity: active?.source ?? null, readBrowser, newSession });
+    const projectSourceId = request?.projectSourceId;
+    const recordSource = usePageEditorRecordSource(lifetime, projectSourceId, request?.environmentId);
+    const prepareRecord = suppliedRecord ?? recordSource?.record;
+    const readCountPage = recordSource?.readCountPage;
+    const [countPage, setCountPage] = useState<{
+        draft: OpenDraft;
+        page: NonNullable<Awaited<ReturnType<NonNullable<typeof readCountPage>>>>;
+    } | null>(null);
+    useEffect(() => {
+        if (!active || !countRequested || !currentUrl || !readCountPage) return;
+        const controller = new AbortController();
+        void readCountPage(currentUrl, controller.signal).then(page => {
+            if (page && !controller.signal.aborted) setCountPage({ draft: active, page });
+        }, () => {
+            if (!controller.signal.aborted) setCountPage(null);
+        });
+        return () => controller.abort();
+    }, [active, countRequested, currentUrl, readCountPage]);
+    const currentCountPage = countPage?.draft === active && countPage.page.address === currentUrl ? countPage.page : undefined;
+    const publishedRules = suppliedRules ?? currentCountPage;
+    const serverId = lifetime?.scope.serverId;
+    const checkout = useWorkspaceRefsSelector(refs => projectSourceId && serverId
+        ? selectMostRecentSourceCheckout(refs, projectSourceId, serverId) : null);
+    const sessionAuthoring = useMemo(() => active && !looking && checkout ? {
+        checkout: workspaceScopeFromProject(checkout, checkout.rootPath),
+        workspaceRef: checkout, lifetime: active.lifetime, draftIdentity: active.source, onChange: setNewSession,
+    } : null, [active, checkout, looking]);
+    const record = useMemo(() => active && prepareRecord ? prepareRecord(active.lifetime, active.request) : undefined, [active, prepareRecord]);
+    const openTarget: PageEditorView['openTarget'] = useEventCallback(async target => request && target.kind === 'externalUrl'
+        ? openInWorkspace({ ...request, address: target.url }) : unavailable);
+    const editor = usePageEditor(active && view ? {
+        browser: view, environmentId: active.request.environmentId,
+        navigationKey: document, accountId: active.lifetime.scope.accountId,
+        captureToday: active.deliveryControl?.capturePagePicture,
+        draftSource: active.source, preview, previewDevice: deviceShown,
+        countVersions: countRequested ? currentCountPage?.versions ?? noCountVersions : undefined,
+        picker: looking ? undefined : previewInput ? preview?.picker : diagnostics?.picker, session: say.session ?? undefined, deploymentPages, record, openTarget,
+    } : null);
+
+    const from = active?.request.from;
+    const seed = useMemo(() => active && prepareRecord && from && !active.reopen
+        ? prepareRecord(active.lifetime, { ...active.request, key: from.key }) : undefined, [active, from, prepareRecord]);
+    const [opened, setOpened] = useState<{ draft: OpenDraft; result: PageEditorOperationResult } | null>(null);
+    const canReopen = editor.availability.kind === 'ready';
+    const reopen = editor.reopen;
+    useEffect(() => {
+        if (!active || !canReopen || (active.reopen ? !record : !seed)) return;
+        let current = true;
+        const result = async (): Promise<PageEditorOperationResult> => {
+            if (active.reopen) {
+                const reopened = await reopen();
+                if (current && reopened.kind === 'ok' && active.mode === 'look') active.source.selectVersion('today');
+                return reopened;
+            }
+            if (!seed || !from) return unavailable;
+            const source = await seed.owner.reopen();
+            if (source.kind !== 'ok') return source;
+            const version = source.value?.draft.versions.find(version => version.id === from.versionId);
+            if (!current || !version) return unavailable;
+            const id = active.source.getSnapshot().versions[0]?.id;
+            if (!id) return unavailable;
+            active.source.replaceVersions([{ id, entries: version.entries }]);
+            return { kind: 'ok' };
+        };
+        void result().then(result => { if (current) setOpened({ draft: active, result }); }, () => {
+            if (current) setOpened({ draft: active, result: unavailable });
+        });
+        return () => { current = false; };
+    }, [active, canReopen, from, record, reopen, seed]);
+
+    const counted = useEventCallback((part: NonNullable<PageEditor['selectedPart']>) =>
+        countRequested && events.status === 'ready' && publishedRules?.environmentId === request?.environmentId
+            && publishedRules?.address === currentUrl && publishedRules
+            ? readCountedPagePart(part, publishedRules.rules, events.items) : null);
+    const publishEvent = useEventCallback((name: string) => countRequested
+        ? editor.publish({ audience: 'everybody', compareWithToday: false, name, share: null }) : Promise.resolve(unavailable));
+
+    const openPublishedOnlyUs = useEventCallback(() => active
+        ? openDeploymentOnlyUsPage(active.lifetime, { environmentId: active.request.environmentId, url: active.request.address })
+        : Promise.resolve(false));
+
+    const initialResult = opened && opened.draft === active ? opened.result : null;
+    const finishingOpen = initialResult === null && (active?.reopen ? record : seed) && canReopen;
+    const presented = active !== null && !finishingOpen;
+    const press = usePageEditorPress(async (point): Promise<PageEditorPick | PageEditorResult> => {
+        if (active?.mode === 'change' && editor.selectedPart?.words) {
+            const result = await editor.writeOnPage(point);
+            if (result.kind !== 'differentPart') return result;
+        }
+        return editor.pick(point);
+    }, editor.writing, inside => (preview?.picker ?? diagnostics?.picker)?.pointer?.(inside));
+    return {
+        start,
+        pending: pending ? { mode: pending.mode, kind: pendingKind, openManaged, close }
+            : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
+        onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,
+        active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, openPublishedOnlyUs,
+            sessionAuthoring, agent: say.agent, stop: say.stop, files: say.files, opened: initialResult } : null,
+    };
+}

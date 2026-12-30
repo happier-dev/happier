@@ -290,6 +290,17 @@ describe('WorkspaceSourceControlBranchMenu worktrees', () => {
         expect(onSelectRootPath).toHaveBeenCalledWith('/repo/.worktrees/feature-auth');
     });
 
+    it('keeps worktree management but omits Open when the Project cannot select another folder', async () => {
+        const { WorkspaceSourceControlBranchMenu } = await import('./WorkspaceSourceControlBranchMenu');
+        const screen = await renderScreen(<WorkspaceSourceControlBranchMenu
+            machineId="machine-1" rootPath="/repo" currentBranch="main" snapshot={buildSnapshot() as any}
+            onRefreshSnapshot={vi.fn(async () => {})} />);
+        await openWorktreesTab(screen);
+        const ids = flattenResultItems(screen.tree.findByType('SelectableMenuResults' as never)).map(item => item.id);
+        expect(ids).toContain('worktree:remove:/repo/.worktrees/feature-auth');
+        expect(ids.some(id => id.startsWith('worktree:open:'))).toBe(false);
+    });
+
     it('passes the workspace server scope when pruning and removing worktrees', async () => {
         const { WorkspaceSourceControlBranchMenu } = await import('./WorkspaceSourceControlBranchMenu');
 

@@ -15,6 +15,14 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import {
+  openPersonSessionStartV1,
+  prepareSessionStartActionInvocationV1,
+} from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { createProfileOperations } from '@happier-dev/protocol/profiles/profileOperations';
+import { createProfileActionExecuteV1 } from '@happier-dev/protocol/profiles/profileActionsV1';
+import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordSchemaV1';
+import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import {
   projectExternalActionRequesterInvocationV1,
   sealExternalActionRequesterAccountContextV1,
 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -71,7 +79,7 @@ type Scenario = Readonly<{
   tamper?: 'digest' | 'profile' | 'key';
   /** No Session defaults travel with the request; the receiver resolves them without the guest's Settings. */
   emptyDefaults?: true;
-  /** The guest's CLI authors the request from the guest's own saved Settings. */
+  /** The guest's CLI authors the request from the guest's own Preset and Settings. */
   cliDefaults?: true;
   /** The request arrives while this daemon is handing over to a fresh one, which then takes over or never comes up. */
   replacement?: 'takes over' | 'fails';
@@ -87,7 +95,7 @@ const scenarios: readonly Scenario[] = [
     settingsVersion: 1, emptyDefaults: true,
   },
   {
-    name: "applies the defaults the guest's CLI captured, including the approval profile for this Machine",
+    name: "starts from the guest's saved Preset version and applies their defaults for this Machine",
     settingsVersion: 1, cliDefaults: true,
   },
   {
@@ -255,11 +263,34 @@ it.each(scenarios)(
         snapshot: { settings: guestSettings, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], source: 'network',
           scopeKey: resolveAccountSettingsScopeKeyForToken(bobToken) },
       });
-      const guestCli = cliDefaults ? await createPrepareSessionSpawnInput({ token: bobToken, mode: 'plain', sessionId: '', ctx: null,
-        serverId: homeId, serverHttpBaseUrl: endpoint, savedSecretOperationContext: guestOperation,
-        credentials: guestLogin }, { serverId: homeId, serverHttpBaseUrl: endpoint },
-      { spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); } })(authored, {
-        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } }) : null;
+      const guestPresetId = 'bob-review-preset';
+      const guestPresetRevision = 7;
+      const guestCli = cliDefaults ? await (async () => {
+        const preset = ProfileRecordV1Schema.parse({
+          v: 1, id: guestPresetId, enabled: true, promptStack: [], secretBindings: {}, skillSeeds: [],
+          definition: { kind: 'inline', profile: {
+            v: SESSION_PRESET_BODY_VERSION, id: guestPresetId, name: 'Bob review', createdAt: 1, updatedAt: 2,
+          } },
+        });
+        const profileActionExecute = createProfileActionExecuteV1({ operations: createProfileOperations({
+          readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+            controlRevision: 'absent', records: [{ record: preset, revision: guestPresetRevision }],
+            diagnostics: [], referenceGuardRevision: 1 }),
+          writeRecord: async () => { throw new Error('Start must not edit the Preset'); },
+          deleteRecord: async () => { throw new Error('Start must not delete the Preset'); },
+        }) });
+        const input = { ...authored, profileId: guestPresetId };
+        const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+        const deps = { profileActionExecute };
+        const opened = await openPersonSessionStartV1(input, deps, context);
+        if (!opened.ok) throw new Error(`The guest's Preset did not open: ${opened.errorCode}`);
+        const prepare = createPrepareSessionSpawnInput({
+          token: bobToken, mode: 'plain', sessionId: '', ctx: null, serverId: homeId, serverHttpBaseUrl: endpoint,
+          savedSecretOperationContext: guestOperation, credentials: guestLogin,
+        }, { serverId: homeId, serverHttpBaseUrl: endpoint },
+        { spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); } });
+        return prepareSessionStartActionInvocationV1(prepare, input, opened.context, deps, opened.documents);
+      })() : null;
       const input = guestCli?.input ?? authored;
       const authentication = ExternalActionSignedAuthenticationV1Schema.parse({ kind: 'account', tokenEpoch: 0 });
       const transportMaterial = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
@@ -283,8 +314,7 @@ it.each(scenarios)(
       });
       const invocation = projectExternalActionRequesterInvocationV1({
         actionId: 'session.spawn_new', account: { accountId: 'bob', serverId: homeId }, target, authentication,
-        context: emptyDefaults || guestCli ? { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user',
-          ...(guestCli ? { sessionCreationDefaults: guestCli.defaults } : {}) } : {
+        context: guestCli?.context ?? (emptyDefaults ? { surface: 'cli', actionCaller: { kind: 'host' }, authority: 'present_user' } : {
           surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user',
           // The app captures the Account's Session defaults on its own device and carries them.
           sessionCreationDefaults: {
@@ -292,7 +322,7 @@ it.each(scenarios)(
             defaultPermissionMode: input.permissionMode,
             authoredChoices: { executionTarget: input.executionTarget, agentTarget: input.agentTarget },
           },
-        },
+        }),
         requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, ...(settingsVersion === undefined ? {} : { settingsVersion }) },
       });
       if (!invocation || 'ok' in invocation) throw new Error(`Requester policy was not admitted: ${JSON.stringify(invocation)}`);
@@ -347,7 +377,11 @@ it.each(scenarios)(
         }
         expect(settingsReads).toEqual([]);
         if (cliDefaults) {
-          expect(launches[0]?.options).toMatchObject({ approvalProfileId: 'guest-strict', permissionMode: 'read-only' });
+          expect(launches[0]?.options).toMatchObject({
+            approvalProfileId: 'guest-strict',
+            permissionMode: 'read-only',
+            startProvenance: { profileId: guestPresetId, profileRevision: { record: guestPresetRevision } },
+          });
         }
         if (!emptyDefaults) return;
         const requester = await ingress.prepareRequesterAccountContext({ authorization: boxed });

@@ -1,3 +1,5 @@
+import { planFactAllowance } from '@happier-dev/protocol/plans/planFactIds';
+
 import { PLANS_COPY } from '../../../data/plansCopy';
 import { localePath, type Locale } from '../../../i18n/locales';
 import { substitute } from '../../../i18n/rich';
@@ -25,6 +27,8 @@ import {
     type CloudPlanColumn,
 } from '../../data/cloudPlans';
 import { ALPHA_MODE, ZERO_TWO } from '../../engines/alpha-shim.js';
+import { html as beachHTML } from '../../scenes/plans/beach.js';
+import { html as keepHTML } from '../../scenes/plans/keep.js';
 import { FINANCES_PUBLISHED } from '../../engines/publicFinances.js';
 
 const WEB_PLAN_URL = 'https://cloud.happier.dev/settings/plan';
@@ -61,7 +65,7 @@ export function renderPlans(
     const monitorPack = CATALOG.addOns.extraServerMonitors;
     const teamSeatCopy = team ? copy.teamSeats : '';
     const voicePlans = CLOUD_PLAN_COLUMNS.filter(c => c.voiceIncluded).map(c => c.id === 'team' ? copy.paidTeam : c.id === 'pro' ? PRO_PLAN_NAME : c.name);
-    const teamAnalytics = CATALOG.analytics.team;
+    const teamAnalytics = team ? analytics.team : null;
 
     /* ── The plan ladder uses the app's order and rows. ── */
     const BLURB: Record<CloudPlanColumn['id'], string> = {
@@ -147,9 +151,11 @@ export function renderPlans(
     const plusPrice = planTeaserPrice('plus', locale);
     const proPrice = planTeaserPrice('pro', locale);
     const onPro = proPrice ? substitute(copy.aMonthOn, { plan: PRO_PLAN_NAME }) : PRO_PLAN_NAME;
+    const proAnalytics = pro && planFactAllowance(analytics.pro.eventsPerMonth) > 0;
+    const pooledEvents = planFactAllowance(teamAnalytics?.eventsPerMonthPooled);
     const analyticsValues = {
-        events: number.format(CATALOG.analytics.pro.eventsPerMonth),
-        retention: retention(CATALOG.analytics.pro.retentionDays),
+        events: number.format(analytics.pro.eventsPerMonth),
+        retention: retention(analytics.pro.retentionDays),
         plan: PRO_PLAN_NAME,
     };
     const RUNS = [
@@ -163,11 +169,18 @@ export function renderPlans(
             cloud: esc(substitute(copy.webhooksChatEmailAndSchedules, { servers: proServers })),
             self: esc(copy.runYourOwnAlwaysOn),
         }] : []),
-        ...(pro ? [{
-            name: esc(copy.hostedProductAnalytics), href: '/features/insights', price: proPrice, per: esc(onPro),
-            cloud: esc(teamAnalytics && teamAnalytics.eventsPerMonthPooled > 0
-                ? substitute(copy.teamAnalytics, { ...analyticsValues, pooled: number.format(teamAnalytics.eventsPerMonthPooled) })
-                : substitute(copy.proAnalytics, analyticsValues)),
+        ...(proAnalytics || (teamAnalytics && pooledEvents > 0) ? [{
+            name: esc(copy.hostedProductAnalytics), href: '/features/insights',
+            price: proAnalytics ? proPrice : null,
+            per: esc(proAnalytics ? onPro : copy.paidTeam),
+            cloud: esc(proAnalytics
+                ? (pooledEvents > 0
+                    ? substitute(copy.teamAnalytics, { ...analyticsValues, pooled: number.format(pooledEvents) })
+                    : substitute(copy.proAnalytics, analyticsValues))
+                : [
+                    substitute(copy.analyticsPooledEvents, { count: number.format(pooledEvents) }),
+                    substitute(copy.retentionDetail, { retention: retention(teamAnalytics!.retentionDays) }),
+                ].join(' · ')),
             self: esc(copy.runProductAnalyticsOnYour),
         }] : []),
         ...(voicePlans.length ? [{
@@ -226,7 +239,7 @@ export function renderPlans(
 
     /* ── Questions ── */
     const FAQ: ReadonlyArray<readonly [string, string]> = [
-        [esc(copy.whatIsFreeAndWhat), esc(substitute(CATALOG.hostedVoiceAvailable ? copy.happierDoesNotSellPermission : copy.happierDoesNotSellPermissionWithoutVoice, { teamSeats: teamSeatCopy }))],
+        [esc(copy.whatIsFreeAndWhat), esc(substitute(copy.happierDoesNotSellPermission, { teamSeats: teamSeatCopy }))],
         [esc(copy.whatHappensWhenIReach), `${esc(copy.meteredFeaturesStopAtYour)} ${esc(copy.concurrentLimit)}${PUBLISHED_ADD_ONS.voicePack || PUBLISHED_ADD_ONS.extraManagedServer || PUBLISHED_ADD_ONS.extraServerMonitors || CATALOG.addOns.backupVault.length > 0 ? ' ' + esc(copy.availableAddOnsAreSeparate.trim()) : ''}`],
         [esc(copy.whatDoesTheSupporterPack), esc(copy.theSupporterPackIsA)],
         [esc(substitute(copy.whatHappensWhenASession, { retention: retention(free.sessionRetentionDays) })), esc(copy.theAppShowsEligibleSessions)],
@@ -251,13 +264,16 @@ export function renderPlans(
     }).join('');
 
     const facts = planFacts(analytics, copy, locale);
+    // The two live scenes speak English only; every other language keeps the page as it was.
+    const scene = (name: string, html: string) => (locale === 'en' ? `<div data-plans-scene="${name}">${html}</div>` : '');
     const ladder = `${labels(facts)}${CLOUD_PLAN_COLUMNS.map((c) => column(c, facts)).join('')}`;
     return `
   <div class="wrap plainhero plainhero--center" data-sky="dawn" data-quiet>
     <h1>${esc(copy.allTheSoftwareFree)} <span class="soft">${esc(copy.payOnlyForWhatWe)}</span></h1>
-    <p class="lede">${esc(substitute(CATALOG.hostedVoiceAvailable ? copy.setYourOwnLimitsOn : copy.setYourOwnLimitsOnWithoutVoice, { teamSeats: teamSeatCopy }))}</p>
+    <p class="lede">${esc(substitute(copy.setYourOwnLimitsOn, { teamSeats: teamSeatCopy }))}</p>
     <p class="lede plainhero__note"><span>${esc(copy.mitLicensedWithNoLock)}</span> <span>${esc(copy.builtInSwitzerlandHappierCloud)}</span></p>
   </div>
+  ${scene('beach', beachHTML)}
 
   <section class="wrap plans" data-sky="calm" aria-label="${esc(copy.plans)}">
     <div class="plansheet sheet" data-plansheet>
@@ -284,7 +300,7 @@ export function renderPlans(
       <ul class="cloudfoot">
         <li>${GAUGE}<span>${esc(copy.meteredFeaturesStopAtYour)}</span></li>
         <li data-plans-capacity-note>${GAUGE}<span>${esc(copy.duringTheBetaAPaid)}</span></li>
-        <li>${LOCK}<span>${esc(CATALOG.hostedVoiceAvailable ? copy.endToEndEncryptedBy : copy.endToEndEncryptedByWithoutVoice)}</span></li>
+        <li>${LOCK}<span>${esc(copy.endToEndEncryptedBy)}</span></li>
       </ul>
     </div>
 
@@ -308,6 +324,7 @@ export function renderPlans(
         </ul>
       </div>
     </div>
+    ${scene('keep', keepHTML)}
   </div></section>
 
   <section class="s" id="runs-for-you" data-sky="dawn" aria-labelledby="runs-h"><div class="page">

@@ -1,5 +1,6 @@
 import { REQUESTER_ADMITTED_FACTS_UNAVAILABLE } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { readNativeRuntimeActivity } from '../activity/createHostRuntimeActivityProjection';
 
 import type { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { readAuthenticationStatus } from '@/api/client/httpStatusError';
@@ -51,6 +52,7 @@ export class PendingQueueMaterializationAuthError extends Error {
 export type SessionProviderInputConsumerOptions<Mode, Message> = Readonly<{
   messageQueue: MessageQueue2<Mode, Message>;
   session: SessionProviderInputConsumerSession;
+  readInputLocalIds?: (message: Message) => readonly string[];
   beforeCollectQueuedBatch?: (() => void | Promise<void>) | null;
   readQueuedFollowWakeLocalIds?: () => readonly string[];
   beforePendingMaterialize?: (() => boolean | Promise<boolean>) | null;
@@ -72,28 +74,31 @@ export function createSessionProviderPendingDrainAdapter(
   defaults?: Readonly<{
     pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
     afterDrain?: () => Promise<void>;
+    runPass?: (drain: () => Promise<DrainPendingResult>) => Promise<DrainPendingResult>;
     waitForInputChange?: (abortSignal: AbortSignal) => Promise<boolean>;
   }>,
 ): Pick<SessionProviderInputConsumer<never, never>, 'drainPending' | 'pumpPendingWhileActive'> {
   // One pass at a time: an overlapping look would claim a message that is just being let go.
   let lastPass: Promise<unknown> = Promise.resolve();
   const drainPending = async (options?: DrainPendingOptions): Promise<DrainPendingResult> => {
-    const pass = lastPass.then(async () => await drainOnce(options));
+    const pass = lastPass.then(async () => {
+      // The admission hold waits for the claim. Its Run already tracks custody
+      // through handover, and publication at Home can finish independently.
+      const result = await (defaults?.runPass?.(() => drainOnce(options)) ?? drainOnce(options));
+      await defaults?.afterDrain?.();
+      return result;
+    });
     lastPass = pass.catch(() => undefined);
     return await pass;
   };
-  const drainOnce = async (options?: DrainPendingOptions): Promise<DrainPendingResult> => {
-    const result = await drainPendingMessages(
-      withDefaultDrainOptions(
-        session,
-        defaults?.pendingQueueDeliveryTiming,
-        undefined,
-        options,
-      ),
-    );
-    await defaults?.afterDrain?.();
-    return result;
-  };
+  const drainOnce = (options?: DrainPendingOptions): Promise<DrainPendingResult> => drainPendingMessages(
+    withDefaultDrainOptions(
+      session,
+      defaults?.pendingQueueDeliveryTiming,
+      undefined,
+      options,
+    ),
+  );
   return {
     drainPending,
     pumpPendingWhileActive: async (options) => await pumpPendingWhileActive({
@@ -109,6 +114,7 @@ type WaitForNextInputOptions<Mode, Message> = SessionProviderInputConsumerOption
   abortSignal: AbortSignal;
   waitUntilInputCanBeTaken: (abortSignal: AbortSignal) => Promise<boolean>;
   canTakeInput: () => boolean;
+  beforeWaitingForInput?: () => Promise<void>;
   waitForAdmissionChange: (abortSignal: AbortSignal) => Promise<boolean>;
   takeReservedBatch: () => MessageBatch<Mode, Message> | null;
   takeDeferredContextOnlyBatch: () => MessageBatch<Mode, Message> | null;
@@ -121,6 +127,7 @@ type WaitForNextInputOptions<Mode, Message> = SessionProviderInputConsumerOption
   isAdmitted: () => boolean;
   readPassSequence: () => number;
   runPendingMaterializationExclusive: <Value>(operation: () => Promise<Value>) => Promise<Value>;
+  runAdmittedMaterialization: NonNullable<MaterializeNextPendingOptions['runAdmittedMaterialization']>;
 };
 
 function buildMaterializeOptions(
@@ -166,10 +173,11 @@ function readSettledIdleRevision(settlement: RuntimeActivitySnapshotTail['settle
 
 async function materializeWithRuntimeActivityTail(
   session: SessionProviderInputConsumerSession,
-  options: ReturnType<typeof buildMaterializeOptions>,
+  options: MaterializeNextPendingOptions,
   abortSignal: AbortSignal,
 ): Promise<MaterializeNextPendingResult> {
-  const first = await session.materializeNextPendingMessageSafely?.(options)
+  const materializeOptions = { ...options, admissionSignal: abortSignal };
+  const first = await session.materializeNextPendingMessageSafely?.(materializeOptions)
     ?? { type: 'retryable_transport' as const };
   if (
     options.deliveryTiming !== 'after_runtime_idle'
@@ -183,7 +191,7 @@ async function materializeWithRuntimeActivityTail(
     const committedRevision = readExactIdleRuntimeActivityRevision(tail);
     if (committedRevision !== undefined) {
       return await session.materializeNextPendingMessageSafely?.({
-        ...options,
+        ...materializeOptions,
         expectedRuntimeActivityRevision: committedRevision,
       }) ?? { type: 'retryable_transport' as const };
     }
@@ -191,6 +199,15 @@ async function materializeWithRuntimeActivityTail(
     if (!await session.waitForRuntimeActivitySnapshotTailChange(tail.sequence, abortSignal)) return first;
   }
   return first;
+}
+
+export function holdProviderInputForRecovery<Mode, Message>(
+  consumer: SessionProviderInputConsumer<Mode, Message>,
+  scope: Readonly<{ serviceId: string; groupId: string; epochId: string }>,
+): () => void {
+  // The admission write is synchronous even when existing dispatches still have to settle.
+  void consumer.enforceProviderInputAdmission({ kind: 'action_required', reason: 'generation_pending', ...scope });
+  return () => { void consumer.clearProviderInputAdmission(scope); };
 }
 
 export function createSessionProviderInputConsumer<Mode, Message>(
@@ -211,7 +228,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let settledAt: number | undefined;
   let observedUnsettled = false;
   let priorLiveWorkSignature: string | null = null;
+  let foregroundBoundary: { notify: () => void; holdNextTurn: boolean } | undefined;
   const notifyLiveWorkChanged = (): void => {
+    foregroundBoundary?.notify();
     if (liveWorkListeners.size === 0) {
       // Retire an unobserved custody edge without querying Activity on the input path.
       settledAt = undefined;
@@ -255,17 +274,37 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   /** The Agent never got the held message, and rows behind it wait at the Home: the next host takes them all. */
   const canHandOverInput = (): boolean => preparationRetryLocalIds !== null && !hasOtherInputCustody()
     && opts.session.holdsOnlyUndispatchedProviderInput?.(preparationRetryLocalIds) === true;
+  const isTakingForegroundInput = (): boolean => {
+    if (activeProviderInputDispatches > 0) return true;
+    if (readAdmission() === null && preparationRetryLocalIds === null) {
+      return releasedInputBatch !== null || hasLocalInputCustody();
+    }
+    // A parked input cannot reach this Agent. Retiring the runner returns its
+    // undispatched claims to Pending, but a batch that reached the Agent must settle here.
+    if (!releasedInputBatch) return false;
+    const localIds = preparationRetryLocalIds ?? opts.readInputLocalIds?.(releasedInputBatch.message) ?? [];
+    return opts.session.holdsOnlyUndispatchedProviderInput?.(localIds) !== true;
+  };
   const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
     // Held (blocked) rows wait for their person, and so does everything behind them.
     hasAcceptedInputCustody() || (pending?.known && pending.pendingBlockedCount === 0 && pending.pendingCount > 0)
       ? 'active' : pending?.known ? 'settled' : 'unknown';
-  const readLiveWorkFacts = (input: SessionInputLiveWork['input'], tail: RuntimeActivitySnapshotTail | undefined): SessionInputLiveWork => {
+  const readLiveWorkFacts = (
+    rawInput: SessionInputLiveWork['input'],
+    tail: RuntimeActivitySnapshotTail | undefined,
+    forHandover = false,
+  ): SessionInputLiveWork => {
+    const transferInput = forHandover && canHandOverInput();
+    const input = transferInput ? 'settled' : rawInput;
     // Repeating a settled idle to the Home is no work and no doubt about it.
     const session = tail && readSettledIdleRevision(tail.settlement) !== undefined
       ? 'settled' : tail?.custody?.value.state === 'active'
         || tail?.settlement?.committedProjection.state === 'active' ? 'active' : 'unknown';
-    const nativeState = opts.session.readNativeRuntimeActivitySnapshot?.().state;
-    const nativeRuntimeActivity = nativeState === 'idle' ? 'settled' : nativeState ?? 'unknown';
+    const nativeSnapshot = opts.session.readNativeRuntimeActivitySnapshot?.();
+    const nativeRuntimeActivity = readNativeRuntimeActivity(nativeSnapshot);
+    const nativeWake = nativeSnapshot?.scheduledWake;
+    // A native wake can still be due after the timing window used by live activity has elapsed.
+    const needsHandover = forHandover && (transferInput || (nativeWake && nativeWake.outcome === undefined));
     const metadata = opts.session.getMetadataSnapshot?.();
     const record = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
       ? metadata as Record<string, unknown> : null;
@@ -303,7 +342,8 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       settledAt = undefined;
       observedUnsettled = true;
     }
-    return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount, ...(settledAt !== undefined ? { settledAt } : {}) };
+    return { session, input, nativeRuntimeActivity, agents, attention, agentsActiveCount,
+      ...(settledAt !== undefined ? { settledAt } : {}), ...(needsHandover ? { needsHandover: true } : {}) };
   };
   const readLiveWorkNotificationSignature = (tail: RuntimeActivitySnapshotTail | undefined, observedActivity?: SessionInputLiveWork): string => {
     // `settledAt` is re-stamped with the clock by any read that could not prove a settled fact
@@ -324,7 +364,6 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     });
     pendingMaterializationTurn = previousTurn.catch(() => undefined).then(() => currentTurn);
 
-    activePendingMaterializationTurns += 1;
     const pending = opts.session.getPendingQueueState?.();
     const holdsInputCustody = pending?.known !== true || pending.pendingCount > 0;
     if (holdsInputCustody) {
@@ -335,16 +374,9 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       await previousTurn.catch(() => undefined);
       return await operation();
     } finally {
-      activePendingMaterializationTurns -= 1;
       if (holdsInputCustody) {
         activePendingMaterializationCustodies -= 1;
         notifyLiveWorkChanged();
-      }
-      if (activePendingMaterializationTurns === 0) {
-        for (const notify of [...activePendingMaterializationDrainWaiters]) {
-          activePendingMaterializationDrainWaiters.delete(notify);
-          notify();
-        }
       }
       releaseTurn();
     }
@@ -413,6 +445,26 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       await new Promise<void>((resolve) => {
         activePendingMaterializationDrainWaiters.add(resolve);
       });
+    }
+  };
+
+  const runAdmittedMaterialization = async (
+    canTakeInput: () => boolean,
+    claim: Parameters<NonNullable<MaterializeNextPendingOptions['runAdmittedMaterialization']>>[0],
+  ): Promise<MaterializeNextPendingResult> => {
+    // The generation may have closed while this pass waited for receiving admission.
+    // Check eligibility and take custody synchronously before beginning the claim.
+    if (!canTakeInput()) return { type: 'no_pending' };
+    activePendingMaterializationTurns += 1;
+    try {
+      // Keep this scope for the whole admitted claim, even if the boundary lands during transport setup.
+      return await claim(foregroundBoundary?.holdNextTurn ? 'foreground_turn' : undefined);
+    } finally {
+      activePendingMaterializationTurns -= 1;
+      if (activePendingMaterializationTurns === 0) {
+        for (const notify of activePendingMaterializationDrainWaiters) notify();
+        activePendingMaterializationDrainWaiters.clear();
+      }
     }
   };
 
@@ -520,6 +572,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           ...drainOpts,
           shouldContinue: async () => !readAdmission() && (await (callerShouldContinue?.() ?? true)),
         },
+        claim => runAdmittedMaterialization(() => !readAdmission(), claim),
       ));
       return readAdmission()
         ? { materialized: result.materialized, stoppedReason: 'action_required' }
@@ -539,7 +592,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         // An old empty observation cannot prove current Pending settlement.
       }
       const tail = opts.session.readRuntimeActivitySnapshotTail?.();
-      const activity = readLiveWorkFacts(readOpts?.forHandover && canHandOverInput() ? 'settled' : readLiveWorkInput(pending), tail);
+      const activity = readLiveWorkFacts(readLiveWorkInput(pending), tail, readOpts?.forHandover);
       if (contextOnlyPreparation !== null && liveWorkListeners.size > 0) {
         // An observer can read an unannounced preparation as busy. Remember that
         // observation so even an empty result publishes the settlement it needs.
@@ -595,6 +648,29 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         }
       };
     },
+    observeForegroundInputBoundary(signal, onBoundary) {
+      if (!isTakingForegroundInput()) return null;
+      let batch = releasedInputBatch;
+      return new Promise<boolean>(resolve => {
+        const finish = (settled: boolean) => {
+          if (foregroundBoundary?.notify === onChange) foregroundBoundary = undefined;
+          signal.removeEventListener('abort', onAbort);
+          if (settled) onBoundary?.();
+          resolve(settled);
+        };
+        const onChange = () => {
+          if ((batch && batch !== releasedInputBatch) || !isTakingForegroundInput()) {
+            finish(true);
+          } else {
+            batch ??= releasedInputBatch;
+          }
+        };
+        const onAbort = () => finish(false);
+        foregroundBoundary = { notify: onChange, holdNextTurn: onBoundary !== undefined };
+        signal.addEventListener('abort', onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
+    },
     releaseInputBatch() {
       if (releasedInputBatch === null) return;
       releasedInputBatch = null;
@@ -618,14 +694,16 @@ export function createSessionProviderInputConsumer<Mode, Message>(
       }
       return await finalizeOpts.commit() ? 'committed' : 'withdrawn';
     },
-    async enforceProviderInputAdmission(disposition) {
+    async enforceProviderInputAdmission(disposition, enforcement) {
       admissions.set(admissionKey(disposition), disposition);
       markPassDirty();
       notifyAdmissionChanged();
-      await Promise.all([
-        waitForActiveProviderInputDispatches(),
-        waitForActivePendingMaterializationTurns(),
-      ]);
+      if (enforcement?.waitForCurrentWork !== false) {
+        await Promise.all([
+          waitForActiveProviderInputDispatches(),
+          waitForActivePendingMaterializationTurns(),
+        ]);
+      }
       return { status: 'enforced', disposition };
     },
     async clearProviderInputAdmission(scope) {
@@ -692,7 +770,10 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           ...waitOpts,
           abortSignal: waitOpts.abortSignal,
           canTakeInput,
-          waitUntilInputCanBeTaken: signal => waitUntil(canTakeInput, signal),
+          waitUntilInputCanBeTaken: signal => {
+            if (!waitOpts.beforeWaitingForInput || canTakeInput()) return waitUntil(canTakeInput, signal);
+            return waitOpts.beforeWaitingForInput().then(() => waitUntil(canTakeInput, signal));
+          },
           waitForAdmissionChange,
           takeReservedBatch: () => {
             const batch = reservedBatch;
@@ -750,6 +831,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
           isAdmitted: () => readAdmission() === null,
           readPassSequence: () => passSequence,
           runPendingMaterializationExclusive,
+          runAdmittedMaterialization: claim => runAdmittedMaterialization(canTakeInput, claim),
         });
         if (batch) {
           releasedInputBatch = batch;
@@ -974,6 +1056,7 @@ async function waitForNextInput<Mode, Message>(
         continue;
       }
 
+      if (opts.beforeWaitingForInput) await opts.beforeWaitingForInput();
       let winner: WakeWinner | Readonly<{ kind: 'retry' }>;
       if (materializationRetryAfterMs === null) {
         winner = await armedWake;
@@ -1125,6 +1208,7 @@ async function materializePendingMessage<Mode, Message>(
     try {
       result = await materializeWithRuntimeActivityTail(opts.session, {
         ...buildMaterializeOptions(reconcileWhenEmpty, deliveryTiming), retainedFollowWakeLocalIds,
+        runAdmittedMaterialization: opts.runAdmittedMaterialization,
       }, opts.abortSignal);
     } catch (error) {
       if (error instanceof PendingQueueMaterializationAuthError) throw error;
@@ -1154,14 +1238,17 @@ function withDefaultDrainOptions(
   defaultPendingQueueDeliveryTiming: SessionPendingQueueDeliveryTiming | undefined,
   resolvePendingQueueDeliveryTiming: (() => SessionPendingQueueDeliveryTiming) | undefined,
   drainOpts: DrainPendingOptions | undefined,
+  runAdmittedMaterialization?: MaterializeNextPendingOptions['runAdmittedMaterialization'],
 ): DrainPendingOptions & {
   session: SessionProviderInputConsumerSession;
   pendingQueueDeliveryTiming: SessionPendingQueueDeliveryTiming;
+  runAdmittedMaterialization?: MaterializeNextPendingOptions['runAdmittedMaterialization'];
   resolvePendingQueueDeliveryTiming?: () => SessionPendingQueueDeliveryTiming;
 } {
   return {
     ...(drainOpts ?? {}),
     session,
+    runAdmittedMaterialization,
     pendingQueueDeliveryTiming: defaultPendingQueueDeliveryTiming ?? 'after_foreground_ready',
     ...(resolvePendingQueueDeliveryTiming ? { resolvePendingQueueDeliveryTiming } : {}),
   };
@@ -1171,6 +1258,7 @@ async function drainPendingMessages(
   opts: DrainPendingOptions & {
     session: SessionProviderInputConsumerSession;
     pendingQueueDeliveryTiming: SessionPendingQueueDeliveryTiming;
+    runAdmittedMaterialization?: MaterializeNextPendingOptions['runAdmittedMaterialization'];
     resolvePendingQueueDeliveryTiming?: () => SessionPendingQueueDeliveryTiming;
   },
 ): Promise<DrainPendingResult> {
@@ -1238,6 +1326,7 @@ async function materializeNextPendingForDrain(
   session: SessionProviderInputConsumerSession,
   opts: DrainPendingOptions & {
     pendingQueueDeliveryTiming: SessionPendingQueueDeliveryTiming;
+    runAdmittedMaterialization?: MaterializeNextPendingOptions['runAdmittedMaterialization'];
     resolvePendingQueueDeliveryTiming?: () => SessionPendingQueueDeliveryTiming;
   },
 ): Promise<DrainPendingResult> {
@@ -1246,10 +1335,12 @@ async function materializeNextPendingForDrain(
       const deliveryTiming = opts.resolvePendingQueueDeliveryTiming?.() ?? opts.pendingQueueDeliveryTiming;
       const result = await materializeWithRuntimeActivityTail(
           session,
-          buildMaterializeOptions(
-            reconcileWhenEmpty,
-            deliveryTiming,
-          ),
+          {
+            ...buildMaterializeOptions(reconcileWhenEmpty, deliveryTiming),
+            runAdmittedMaterialization: opts.runAdmittedMaterialization,
+            ...(opts.togetherWithLocalId && opts.abortSignal
+              ? { togetherTurn: { localId: opts.togetherWithLocalId, signal: opts.abortSignal } } : {}),
+          },
           opts.abortSignal ?? new AbortController().signal,
         );
       logInputConsumerMaterializationDecision({

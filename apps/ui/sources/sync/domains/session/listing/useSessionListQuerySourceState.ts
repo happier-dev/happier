@@ -18,6 +18,7 @@ import {
 } from '@/sync/domains/state/storage';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { subscribeConcurrentSessionListQueryAvailability } from '@/sync/runtime/orchestration/concurrentSessionCache';
 import { buildSessionListIndexWithServerScope } from '@/sync/store/sessionListIndex/buildSessionListIndexWithServerScope';
 import type { buildMachineDisplaysByIdFromMachineList } from '@/sync/store/sessionListIndex/buildMachineDisplaysByIdFromMachineList';
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -656,9 +657,27 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         };
     }, [accountScopesByServerId, disposeController, homes, managedOrdinaryHomes, parkOrDisposeController]);
 
+    // A readable filtered corpus can outlive that Home's focused connection and ordinary list selection.
+    const liveQueryHomeIds = React.useMemo(
+        () => readableHomes.filter(home => !managedOrdinaryHomes.has(home.serverId)
+            && accountScopesByServerId.has(home.serverId)).map(home => home.serverId),
+        [accountScopesByServerId, managedOrdinaryHomes, readableHomes],
+    );
     React.useEffect(() => (
-        subscribeSessionListQueryHomeInvalidation(() => controllersRef.current)
-    ), []);
+        subscribeSessionListQueryHomeInvalidation(() => controllersRef.current, input.enabled ? liveQueryHomeIds : undefined)
+    ), [input.enabled, liveQueryHomeIds]);
+
+    const subscribeQueryAvailability = React.useCallback((listener: () => void) => {
+        if (!input.enabled || liveQueryHomeIds.length === 0) return () => {};
+        return subscribeConcurrentSessionListQueryAvailability(serverId => {
+            if (liveQueryHomeIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) listener();
+        });
+    }, [input.enabled, liveQueryHomeIds]);
+    // Query-only Homes have no ordinary Machine or Session snapshot status to drive this effect.
+    const readQueryAvailability = React.useCallback(() => input.enabled
+        ? liveQueryHomeIds.map(getSessionListQueryHomeAvailability).join(',')
+        : '', [input.enabled, liveQueryHomeIds]);
+    const queryAvailability = React.useSyncExternalStore(subscribeQueryAvailability, readQueryAvailability, readQueryAvailability);
 
     React.useEffect(() => {
         for (const home of homes) {
@@ -668,7 +687,9 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
         }
     }, [accountScopesByServerId, homes, ordinaryObservationsByServerId]);
 
-    React.useEffect(() => {
+    // A frozen tab reconnects layout effects without rerunning unchanged passive effects.
+    // Reapply selection when the controller is reattached so a covered Home can become ready again.
+    React.useLayoutEffect(() => {
         for (const home of homes) {
             const controller = controllersRef.current.get(home.serverId);
             if (!controller) continue;
@@ -694,7 +715,7 @@ function useSessionListQueryHomeStatesLayer(input: SessionListQueryInput): Sessi
             controllerInputsRef.current.set(home.serverId, { home, input: update });
             void controller.update(update);
         }
-    }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedSocketOnline, supportByServerId]);
+    }, [accountScopesByServerId, followingSupportByServerId, homes, input.enabled, machineStatusesByServerId, appliedSocketOnline, queryAvailability, supportByServerId]);
 
     React.useLayoutEffect(() => () => {
         for (const [serverId, controller] of [...controllersRef.current]) {

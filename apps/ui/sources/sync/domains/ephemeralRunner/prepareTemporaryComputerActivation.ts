@@ -27,6 +27,7 @@ import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import sodium from '@/encryption/libsodium.lib';
 import type { RunnerActivationClient } from '@/sync/api/ephemeralRunner/runnerActivationClient';
 import { Encryption } from '@/sync/encryption/encryption';
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { withRunnerCurrentAccountRecipient } from './runnerCurrentAccountRecipient';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { RunnerActivationKeyCustody } from './runnerActivationKeyCustody';
@@ -325,6 +326,7 @@ export async function prepareTemporaryComputerActivation(input: Readonly<{
     // published binding instead; that arm checks it against the content key this
     // device holds before returning it, and the equality below is then its own
     // trivial witness.
+    await waitForAccountPqSelfEnrollment(input.scope, { signal: input.signal });
     const homeRecipient = RunnerEndpointFactsRecipientV1Schema.parse(await input.client.readCreatorRecipient(input.signal));
     const recipient = await deriveCreatorEndpointFactsRecipient({ ...input, homeRecipient });
     if (createCanonicalJsonSigningInput(homeRecipient) !== createCanonicalJsonSigningInput(recipient)) {

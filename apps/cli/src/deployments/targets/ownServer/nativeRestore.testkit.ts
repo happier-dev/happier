@@ -80,6 +80,13 @@ const event = value => fs.appendFileSync(eventsPath, JSON.stringify(value)+'\n')
 process.on('uncaughtExceptionMonitor', error => event({kind:'boundaryFailure',
     errorClass:error?.name, fixtureCode:/^(?:unexpected|missing)_[a-z_]+$/.test(error?.message) ? error.message : undefined}));
 const command = args.indexOf('exec');
+function printVolumeFile(row, target) {
+    const mount = row?.Mounts.find(mount => mount.Type === 'volume' && target.startsWith(mount.Destination + '/'));
+    if (!mount) throw new Error('missing_marker_mount');
+    const file = path.join(__dirname, 'volume-' + mount.Name, path.posix.relative(mount.Destination, target));
+    if (fs.existsSync(file)) process.stdout.write(fs.readFileSync(file));
+    else process.exitCode = 1;
+}
 const native = JSON.parse(fs.readFileSync(path.join(__dirname, 'docker-state.json'),'utf8'));
 // The incident guest's Compose supports up --wait, but not start --wait.
 if (args.includes('compose') && args.includes('start') && args.includes('--wait')) {
@@ -369,6 +376,8 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
         event({kind:'readOnlyQuery'});
         process.stdout.write('restored_rows\n' + (restored ? '1' : '0') + '\n');
     });
+} else if (args[0] === 'exec' && args[2]?.startsWith('HAPPIER_COMMAND_ID=') && args[4] === 'cat') {
+    printVolumeFile(native.containers.find(row => row.Id === args[3] && row.State.Status === 'running'), args[5]);
 } else if (command >= 0 && args[command+1] === '-T') {
     let serviceIndex = command + 2;
     while (args[serviceIndex] === '--env') serviceIndex += 2;
@@ -389,12 +398,7 @@ if (['start','stop'].includes(args[0]) && !args.includes('--attach')) {
     event({kind:'postgres',argv});
     if (argv[0] === 'cat') {
         const service = args[serviceIndex];
-        const row = native.containers.find(row => row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running');
-        const mount = row?.Mounts.find(mount => mount.Type === 'volume' && argv[1].startsWith(mount.Destination + '/'));
-        if (!mount) throw new Error('missing_marker_mount');
-        const file = path.join(__dirname, 'volume-' + mount.Name, path.posix.relative(mount.Destination, argv[1]));
-        if (fs.existsSync(file)) process.stdout.write(fs.readFileSync(file));
-        else process.exitCode = 1;
+        printVolumeFile(native.containers.find(row => row.Config.Labels['com.docker.compose.service'] === service && row.State.Status === 'running'), argv[1]);
     } else if (argv.includes('--version')) {
         if (state.mode === 'missingTool' && argv[0] === 'pg_amcheck') process.exitCode = 127;
     } else if (argv[0] === 'pg_amcheck') {

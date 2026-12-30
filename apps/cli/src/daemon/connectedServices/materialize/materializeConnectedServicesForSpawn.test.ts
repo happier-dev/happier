@@ -2293,6 +2293,7 @@ describe('materializeConnectedServicesForSpawn', () => {
         // spawn auth gate, home, catalog, purpose owner and Run registry.
         resolveAuthForSpawn: input => resolveConnectedServiceAuthForSpawn({
           ...input, activeServerDir: params.activeServerDir, baseDir: params.baseDir,
+          activateQualifiedPurposeBindings: snapshot => input.activateQualifiedPurposeBindings(snapshot),
           accountSettings: params.accountSettings, processEnv: params.processEnv,
           allowNativeAccountState: false, connectedAccountsOwner: purposeOwner, credentials, api,
           qualifiedConnectedAccountApi: {

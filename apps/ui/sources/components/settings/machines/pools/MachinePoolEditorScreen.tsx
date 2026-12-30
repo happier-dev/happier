@@ -4,13 +4,15 @@ import { Pressable, View } from 'react-native';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import type { CloudComputerOfferV1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isMachinePoolPresetMemberV1, type MachinePoolAudienceV1, type MachinePoolMemberEligibilityV1, type MachinePoolMemberInputV1, type MachinePoolMemberStateV1, type MachinePoolMemberV1, type MachinePoolPresetMemberInputV1, type MachinePoolRoutingV1, type MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
-import { TextInput } from '@/components/ui/text/Text';
+import { Text, TextInput } from '@/components/ui/text/Text';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PageHeaderMenu } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -24,9 +26,9 @@ import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { SELECTION_LIST_MODAL_MAX_HEIGHT, SELECTION_LIST_MODAL_CARD_SCROLL, SelectionList, resolveSelectionListModalHeightBehavior, type SelectionListStep } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
 import { t } from '@/text';
-import { useMachineListForServer, useStorage } from '@/sync/domains/state/storage';
+import { useMachineListForServer, useMachinePoolLoadLimitsSupported, useStorage } from '@/sync/domains/state/storage';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeDisplayBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineReachabilityRevision } from '@/sync/domains/machines/reachability/useMachineReachabilityRevision';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
@@ -34,6 +36,7 @@ import { createMachinePool, deleteMachinePool, getMachinePoolMemberEligibility, 
 import { useMachinePoolProjections, type MachinePoolProjection } from '@/sync/engine/machines/useMachinePoolProjections';
 import { MachinePoolActionError } from '@/sync/api/machines/machinePoolActions';
 import { randomUUID } from '@/platform/randomUUID';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
@@ -61,17 +64,59 @@ import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { MachinePoolPresetMemberSheet } from './MachinePoolPresetMemberSheet';
 import { canKeepPoolPresetReady, describeKeepReadyCost, missingKeepReadyStarts, startKeepReadyComputers } from './machinePoolKeepReady';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { describeManagedCreationFailureCode } from '../managed/managedCreationPresentation';
+import { formatCloudComputerHoursReset, readCloudComputerAsleepHours, type CloudComputerFunding } from '../managed/cloudComputerPresentation';
+import { useCloudComputerOffer } from '../managed/useCloudComputerOffer';
+import { useManagedMachineInventory } from '../managed/useManagedMachineInventory';
+import { useManagedMachineStartOffer } from '../managed/useManagedMachineStartOffer';
 
-type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number }>;
+type Draft = Readonly<{ name: string; description: string; audience: MachinePoolAudienceV1; routing: MachinePoolRoutingV1; members: readonly MachinePoolMemberInputV1[]; tierCount: number;
+    /** The limits as typed; empty means no limit. */
+    maximumCpuBusyPercent: string; minimumFreeMemoryPercent: string }>;
+type LoadLimit = 'maximumCpuBusyPercent' | 'minimumFreeMemoryPercent';
+const LOAD_LIMITS: readonly LoadLimit[] = ['maximumCpuBusyPercent', 'minimumFreeMemoryPercent'];
+/** `null` is no limit; `undefined` is not a whole percentage from 1 to 100. */
+const readLoadLimit = (typed: string): number | null | undefined => {
+    const text = typed.trim();
+    if (!text) return null;
+    const value = /^\d+$/.test(text) ? Number(text) : 0;
+    return value >= 1 && value <= 100 ? value : undefined;
+};
 const draftFromView = (view: MachinePoolViewV1 | null): Draft => {
     const tierState = createMachinePoolEditorTierState(view?.pool.members.map(machinePoolMemberInput) ?? []);
-    return { name: view?.pool.name ?? '', description: view?.pool.description ?? '', audience: view?.pool.audience ?? { kind: 'private' }, routing: view?.pool.routing ?? 'least_busy', ...tierState };
+    return { name: view?.pool.name ?? '', description: view?.pool.description ?? '', audience: view?.pool.audience ?? { kind: 'private' }, routing: view?.pool.routing ?? 'least_busy', ...tierState,
+        maximumCpuBusyPercent: String(view?.pool.maximumCpuBusyPercent ?? ''), minimumFreeMemoryPercent: String(view?.pool.minimumFreeMemoryPercent ?? '') };
 };
 const single = (value: string | string[] | undefined) => Array.isArray(value) ? value[0] ?? '' : value ?? '';
 const NO_MACHINES: readonly Machine[] = [];
 const MORE_TEAMS = '__more_teams__';
 const tierLabel = (tier: number) => tier === 0 ? t('machinePools.primary') : t('machinePools.fallback', { number: tier });
+
+type KeepReadyShortfall = Readonly<{
+    refusal?: string;
+    funding?: CloudComputerFunding;
+    existing?: ManagedMachineV1;
+}>;
+
+function MachinePoolPresetItem({ shortfall, binding, generalOffer, subtitle, accessibilityLabel, ...item }: React.ComponentProps<typeof Item> & Readonly<{
+    shortfall?: KeepReadyShortfall;
+    binding: ServerCredentialAccountScopeBinding | null;
+    generalOffer: CloudComputerOfferV1 | null;
+}>) {
+    const { refusal, existing, funding } = shortfall ?? {};
+    const { blockedWake } = useManagedMachineStartOffer(binding, refusal ? null : existing ?? null, funding ?? null);
+    const hoursUsedUp = existing
+        ? blockedWake?.kind === 'hoursUsedUp'
+        : readCloudComputerAsleepHours(funding ?? null, generalOffer) === 'usedUp';
+    const reason = refusal ?? (blockedWake?.kind === 'acquisition_disabled'
+        ? describeManagedAcquisitionRefusal(blockedWake.kind)
+        : hoursUsedUp ? t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) }) : null);
+    return <Item {...item}
+        subtitle={reason ? [subtitle, reason].join(' · ') : subtitle}
+        accessibilityLabel={reason ? [accessibilityLabel, reason].join('. ') : accessibilityLabel}
+    />;
+}
 
 function MachinePoolSelectionListModalContent(props: Readonly<{
     testID: string;
@@ -204,12 +249,14 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     }, [isNew, publishMachinePoolDraftTitle]);
     const [saving, setSaving] = React.useState(false);
     const dirty = !sameStrictJsonValue(draft, baseline);
+    const loadLimitsSupported = useMachinePoolLoadLimitsSupported(props.serverId);
+    const loadLimitsInvalid = loadLimitsSupported && LOAD_LIMITS.some(limit => readLoadLimit(draft[limit]) === undefined);
     const leave = React.useCallback(() => safeRouterBack({ router, navigation, fallbackHref: '/settings/machines' }), [router, navigation]);
     const captureDecisionCurrentness = React.useCallback(() => () => lifetimeCurrentRef.current, []);
     const { requestLeave, allowSavedNavigation } = useUnsavedDraftNavigationGuard({
         navigation,
         focused: isFocused,
-        isDirty: dirty && !saving,
+        isDirty: dirty,
         onLeave: leave,
         captureDecisionCurrentness,
         tag: 'MachinePoolEditorScreen.beforeRemove',
@@ -326,12 +373,16 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             .map((member) => {
                 const id = machinePoolMemberId(member);
                 const saved = savedById.get(id);
+                const started = startedBy(saved);
+                const readyCount = started.filter(machine => machine.state === 'connected').length;
+                const keepReadyTarget = isMachinePoolPresetMemberV1(member) && member.enabled ? member.keepReadyMachines ?? 0 : 0;
                 return {
                     member, id,
                     label: isMachinePoolPresetMemberV1(member)
                         ? presets.get(id)?.name ?? t('machinePools.presetMember') : labels.get(id) ?? id,
                     savedState: saved && !isMachinePoolPresetMemberV1(saved) ? saved.state : undefined,
-                    started: startedBy(saved).map((machine) => ({ ...machine, label: labels.get(machine.machineId) ?? machine.machineId })),
+                    started: started.map((machine) => ({ ...machine, label: labels.get(machine.machineId) ?? machine.machineId })),
+                    readyCount, keepReadyTarget,
                 };
             })
             // The machines you own are used before machines started from a preset, so they are listed first.
@@ -340,6 +391,27 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                 || a.label.localeCompare(b.label)
                 || a.id.localeCompare(b.id));
     }, [draft.members, existing, machines, presets]);
+    const shortKeepReadyRows = React.useMemo(() => orderedMembers.filter(({ id, readyCount, keepReadyTarget }) =>
+        readyCount < keepReadyTarget && !invalidMemberIds.has(id)), [invalidMemberIds, orderedMembers]);
+    const readManagedShortfalls = shortKeepReadyRows.some(({ started }) => started.some(machine => machine.state === 'offline'));
+    const { machinesByEnrolledMachineIdByServerId } = useManagedMachineInventory(readManagedShortfalls ? presetServerIds : []);
+    const managedByEnrolledId = machinesByEnrolledMachineIdByServerId[props.serverId];
+    const shortfalls = new Map(shortKeepReadyRows.map(({ id, started }) => {
+        const stopped = started.flatMap(machine => {
+            const managed = machine.state === 'offline' ? managedByEnrolledId?.[machine.machineId] : undefined;
+            return managed ? [managed] : [];
+        });
+        const refusal = stopped.map(machine => {
+            const code = machine.startRefusal ?? machine.homeCreation?.errorCode;
+            return code ? describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code }) : undefined;
+        }).find(Boolean);
+        const funding = presets.get(id)?.funding;
+        const existing = stopped.find(machine => machine.allocation === 'bound');
+        return [id, { refusal, funding: funding?.kind === 'home' ? funding : undefined, existing }] as const;
+    }));
+    const { offer: generalOffer } = useCloudComputerOffer(binding, {
+        enabled: [...shortfalls.values()].some(({ refusal, funding, existing }) => !refusal && funding && !existing),
+    });
     React.useEffect(() => {
         const firstInvalid = orderedMembers.find(({ id }) => invalidMemberIds.has(id));
         if (!firstInvalid) return;
@@ -578,7 +650,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     };
     openPresetSheetRef.current = openPresetSheet;
     const save = React.useCallback(async () => {
-        if (formDisabled) return;
+        if (formDisabled || loadLimitsInvalid) return;
         if (!draft.name.trim()) {
             setError(t('machinePools.nameRequired'));
             restoreFocusToBestTarget(nameInputRef);
@@ -586,17 +658,23 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
         }
         const members = normalizeMachinePoolEditorMembers(draft.members);
         const starts = missingKeepReadyStarts(members, existing?.pool.members ?? [], presets, machines);
+        // Only a limit the person changed is sent; the Home keeps the others.
+        const loadLimits: Partial<Record<LoadLimit, number | null>> = {};
+        for (const limit of LOAD_LIMITS) {
+            if (loadLimitsSupported && draft[limit] !== baseline[limit]) loadLimits[limit] = readLoadLimit(draft[limit]);
+        }
         // A save replaces any earlier proposal, including a delete whose approval was rejected.
         // Its post-delete focus target must not survive into this pool's own approval return.
         pendingDeleteFocusTargetRef.current = null;
         setSaving(true); setError(null); setApprovalId(null); setInvalidMemberIds(new Set()); setConflict(undefined);
         try {
-            if (isNew) await createMachinePool(props.serverId, { name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members }, createOperation.current);
-            else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, members });
+            if (isNew) await createMachinePool(props.serverId, { name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, ...loadLimits, members }, createOperation.current);
+            else await updateMachinePool(props.serverId, { poolId: props.poolId!, expectedRevision: loadedRevisionRef.current ?? existing?.pool.revision ?? 0, name: draft.name, description: draft.description || null, audience: draft.audience, routing: draft.routing, ...loadLimits, members });
             if (starts.length > 0 && binding?.isCurrent()) {
                 // The Pool is saved: the page doesn't wait, and only a refused start speaks up. Each computer shows its own progress.
                 void startKeepReadyComputers(props.poolId ?? createOperation.current.poolId, starts, binding).catch(() => 'action_failed').then(code => {
-                    if (code) Modal.alert(t('machinePools.keepReadyStartFailed'), describeManagedCreationFailureCode({ code }));
+                    if (code) Modal.alert(t('machinePools.keepReadyStartFailed'),
+                        describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code }));
                 });
             }
             if (!lifetimeCurrentRef.current) return;
@@ -615,7 +693,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             } else if (cause instanceof MachinePoolActionError && cause.detail?.code === 'pool_not_found') setError(cause.detail);
             else setError(t('machinePools.saveFailed'));
         } finally { if (lifetimeCurrentRef.current) setSaving(false); }
-    }, [allowSavedNavigation, binding, draft, existing, formDisabled, isNew, leave, machines, presets, props.poolId, props.serverId]);
+    }, [allowSavedNavigation, baseline, binding, draft, existing, formDisabled, isNew, leave, loadLimitsInvalid, loadLimitsSupported, machines, presets, props.poolId, props.serverId]);
     const remove = React.useCallback(async () => {
         if (!existing || formDisabled) return;
         pendingDeleteFocusTargetRef.current = null;
@@ -660,7 +738,7 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
     const homeName = homeProfile ? resolveHomeDisplayLabel(homeProfile, props.serverId) : null;
     const pageTitle = draft.name.trim() || (isNew ? t('machinePools.newPoolTitle') : existing?.pool.name ?? t('machinePools.title'));
     // Create waits for a name; Save waits for a change. Both wait for the form to be writable.
-    const primaryDisabled = formDisabled || !draft.name.trim() || (!isNew && !dirty);
+    const primaryDisabled = formDisabled || loadLimitsInvalid || !draft.name.trim() || (!isNew && !dirty);
     const primaryAction: PageHeaderPrimaryAction = {
         testID: 'settings.machinePools.editor.save',
         title: isNew ? t('machinePools.create') : t('machinePools.save'),
@@ -856,16 +934,24 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
             >
                 {orderedMembers
                     .filter(({ member }) => member.priorityTier === tier)
-                    .map(({ member, id, label, savedState, started }) => {
+                    .map(({ member, id, label, savedState, started, readyCount, keepReadyTarget }) => {
                         const ineligible = invalidMemberIds.has(id);
                         if (isMachinePoolPresetMemberV1(member)) {
                             const preset = presets.get(id);
+                            const ready = keepReadyTarget > 0
+                                ? t('machinePools.keepReady') + ' ' + formatWithCachedNumberFormatter(readyCount)
+                                    + '/' + formatWithCachedNumberFormatter(keepReadyTarget)
+                                : null;
                             const summary = [
                                 t('machinePools.presetMemberSummary', { started: started.length, maximum: member.maximumMachines, sessions: member.sessionsPerMachine }),
+                                ready,
                                 member.enabled ? null : t('machinePools.pausedState'),
                             ].filter(Boolean).join(' · ');
                             return <React.Fragment key={id}>
-                                <Item
+                                <MachinePoolPresetItem
+                                    shortfall={shortfalls.get(id)}
+                                    binding={binding}
+                                    generalOffer={generalOffer}
                                     testID={`settings.machinePools.editor.member.${id}`}
                                     pressableRef={getMemberRowRef(id)}
                                     title={label}
@@ -954,7 +1040,32 @@ function MachinePoolEditorContent(props: MachinePoolEditorContentProps) {
                     onPress={() => openMemberPicker(tier)}
                     disabled={formDisabled}
                 />}
-            </ItemGroup>)}</> : null}
+            </ItemGroup>)}
+            {loadLimitsSupported ? <ItemGroup title={t('machinePools.avoidBusy')} description={t('machinePools.avoidBusyHelp')}>
+                {LOAD_LIMITS.map((limit) => {
+                    const title = limit === 'maximumCpuBusyPercent' ? t('machinePools.cpuUseAbove') : t('machinePools.freeMemoryBelow');
+                    return <Item
+                        key={limit}
+                        title={title}
+                        showChevron={false}
+                        accessoryLayout="adaptive"
+                        rightElement={<FieldTextInput
+                            testID={`settings.machinePools.editor.${limit}`}
+                            accessibilityLabel={`${title} (%)`}
+                            value={draft[limit]}
+                            onChangeText={(value) => setDraft((current) => ({ ...current, [limit]: value }))}
+                            placeholder={t('planSurface.noLimit')}
+                            error={readLoadLimit(draft[limit]) === undefined ? t('machinePools.busyLimitInvalid') : null}
+                            keyboardType="number-pad"
+                            inputMode="numeric"
+                            textAlign="right"
+                            selectTextOnFocus
+                            editable={!formDisabled}
+                            trailing={draft[limit] ? <Text variant="body" style={styles.unit}>%</Text> : undefined}
+                        />}
+                    />;
+                })}
+            </ItemGroup> : null}</> : null}
             </>}
         </ItemList>
     </>;
@@ -1053,6 +1164,7 @@ export function MachinePoolEditorRoute(props: Readonly<{ params: { serverId?: st
 }
 
 const styles = StyleSheet.create((theme) => ({
+    unit: { color: theme.colors.text.secondary },
     tierActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s4 },
     presenceDot: { width: 6, height: 6, borderRadius: 3 },
     presenceOnline: { backgroundColor: theme.colors.status.connected },

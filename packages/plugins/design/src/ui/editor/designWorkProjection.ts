@@ -102,7 +102,14 @@ export function designViewportSize({ frameOnly: _, ...size }: DesignWorkV1['view
 /** Add a size for one new frame: frames that follow the Work's sizes keep theirs. The first size is the Work's own. */
 export function designWithFrameViewport(viewports: DesignWorkV1['viewports'],
   viewport: DesignWorkV1['viewports'][number]): DesignWorkV1['viewports'] {
-  return [...viewports, { ...designViewportSize(viewport), ...(viewports.length ? { frameOnly: true as const } : {}) }];
+  return designWithFrameViewports(viewports, [viewport]);
+}
+
+export function designWithFrameViewports(viewports: DesignWorkV1['viewports'],
+  additions: readonly DesignWorkV1['viewports'][number][]): DesignWorkV1['viewports'] {
+  return [...viewports, ...additions.map((viewport, index) => ({
+    ...designViewportSize(viewport), ...(viewports.length + index ? { frameOnly: true as const } : {}),
+  }))];
 }
 
 /** Materialize viewer widths for each consumer of the same opened Work. */
@@ -485,6 +492,18 @@ export function designOtherStyles(
     .map(([property, value]) => ({ property, value }));
 }
 
+/** How many layers bind the token, a frame's own surface among them, and on how many frames. */
+export function designTokenUse(work: DesignWorkV1, token: string, stylesOf: (frameId: string) => DesignStylesOf = () => inlineStyles): Readonly<{ layers: number; frames: number }> {
+  const binds = (values: Readonly<Record<string, string>>) => Object.values(values).some((value) =>
+    [...value.matchAll(TOKEN_REFERENCE)].some((match) => match[1] === token));
+  const perFrame = Object.entries(work.frames).map(([frameId, frame]) => {
+    const layerStyles = stylesOf(frameId);
+    return Number(binds(frame.styles)) + Object.entries(frame.layerTree.nodes).filter(([layerId, layer]) =>
+      layer.kind === 'element' && (binds(layerStyles(layerId, layer)) || binds(layer.attributes))).length;
+  });
+  return { layers: perFrame.reduce((sum, uses) => sum + uses, 0), frames: perFrame.filter((uses) => uses > 0).length };
+}
+
 /** `--sc-primary` → `--primary`: tokens read in the shadcn names people and agents use. */
 export function designTokenLabel(token: string): string {
   return token.replace(/^--sc-/u, '--');
@@ -504,16 +523,23 @@ export function designTokenBinding(value: string, tokens: Readonly<Record<string
 const RGB_COLOR = /^rgba?\(\s*(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})(?:\s*[,/]\s*([\d.]+)(%?))?\s*\)$/iu;
 const hex2 = (value: number) => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0').toUpperCase();
 
+export function designRgbColor(value: string): { hex: string; opacity: number } | undefined {
+  const rgb = RGB_COLOR.exec(value.trim());
+  if (!rgb) return undefined;
+  const [, r, g, b, alpha, percent] = rgb;
+  return {
+    hex: `#${hex2(Number(r))}${hex2(Number(g))}${hex2(Number(b))}`,
+    opacity: alpha === undefined ? 100 : Math.round(percent ? Number(alpha) : Number(alpha) * 100),
+  };
+}
+
 /** How a colour value reads in the Inspector: `#RRGGBB`, with ` · NN%` when it is see-through; other notations as written. */
 export function designColorLabel(value: string): string {
   const trimmed = value.trim();
   if (/^#[0-9a-f]{3,8}$/iu.test(trimmed)) return trimmed.toUpperCase();
-  const rgb = RGB_COLOR.exec(trimmed);
+  const rgb = designRgbColor(trimmed);
   if (!rgb) return trimmed;
-  const [, r, g, b, alpha, percent] = rgb;
-  const hex = `#${hex2(Number(r))}${hex2(Number(g))}${hex2(Number(b))}`;
-  if (alpha === undefined) return hex;
-  const opacity = Math.round(percent ? Number(alpha) : Number(alpha) * 100);
+  const { hex, opacity } = rgb;
   return opacity >= 100 ? hex : `${hex} · ${opacity}%`;
 }
 

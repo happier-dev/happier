@@ -21,7 +21,8 @@ import { promptUnsavedChangesAlert } from '@/utils/ui/promptUnsavedChangesAlert'
 import { useUnsavedChangesBeforeRemoveGuard } from '@/utils/navigation/useUnsavedChangesBeforeRemoveGuard';
 
 import { MCP_COLLECTION_ROUTE, mcpServerRoute } from './collection/mcpServerCollectionModel';
-import { mcpCatalogFailureMessage, useMcpServersSettings } from './useMcpServersSettings';
+import { mcpCatalogFailureMessage, useMcpServersSettings, useOtherMcpHomeId } from './useMcpServersSettings';
+import { McpServerOtherHomePage } from './detail/McpServerOtherHomePage';
 import { McpServerCatalogOperationError, requireUpdatedMcpServerCatalogMutation } from '@/sync/api/account/apiMcpServerCatalog';
 import { areAccountSettingsScopesEqual, type AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -70,8 +71,10 @@ type NavigationLike = Readonly<{
 }>;
 
 export const McpServerEditorScreen = React.memo(function McpServerEditorScreen() {
-    const { serverId: serverIdParam } = useLocalSearchParams<{ serverId?: string }>();
+    const { serverId: serverIdParam, homeId } = useLocalSearchParams<{ serverId?: string; homeId?: string }>();
+    const otherHomeId = useOtherMcpHomeId(homeId);
     const serverId = typeof serverIdParam === 'string' && serverIdParam.trim() ? serverIdParam.trim() : null;
+    if (serverId && otherHomeId) return <McpServerOtherHomePage serverId={serverId} homeId={otherHomeId} />;
     return serverId ? <McpServerSavedEditorScreen serverId={serverId} /> : <McpServerDraftScreen />;
 });
 
@@ -247,7 +250,8 @@ const McpServerSavedEditorScreen = React.memo(function McpServerSavedEditorScree
                 }
             }
             if (!areAccountSettingsScopesEqual(base.scope, liveScopeRef.current)) return false;
-            setConfigurationConflict(null);
+            // A save can answer only the comparison it started with.
+            setConfigurationConflict(current => current === configurationConflict ? null : current);
             const acknowledged = draftBaseRef.current?.server ?? submittedDraft;
             if (!sameServerFields(liveDraftRef.current.server, acknowledged)) return false;
             dirtyFields.current = { server: false };

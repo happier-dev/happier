@@ -137,6 +137,44 @@ it.each([false, true])('confirms the binary upload with staging removal failure 
     } finally { stderr.mockRestore(); }
 });
 
+it.each([
+    { stderr: 'guest@outside-ssh: Permission denied (password).', code: 'ssh_password_authentication_failed' },
+    { stderr: 'Host key verification failed.', code: 'ssh_host_key_unverified' },
+    { stderr: 'scp: dest open "/private/remote": Permission denied', code: 'provider_unavailable' },
+])('settles a fresh SCP failure as $code without sending native stderr', async ({ stderr, code }) => {
+    const handlers = new Map<string, ActionHandler>();
+    await PLUGIN.activate({ actions: { register(id: string, handler: ActionHandler) {
+        handlers.set(id, handler);
+        return { dispose() {} };
+    } } } as unknown as PluginApi);
+    const context = { signal: new AbortController().signal, services: {
+        machineProvisioners: { async materializeBootstrapCredential() {
+            const bytes = Buffer.from(JSON.stringify({ v: 1, target: 'guest@outside-ssh', authMode: 'password',
+                knownHostsPath: '/qa/known_hosts', credential: 'fixture password' }));
+            return { kind: 'bytes', bytes, async dispose() { bytes.fill(0); } };
+        } },
+        exec: { systemTools: { resolve: async ({ toolId }: { toolId: string }) => ({ executable: { kind: 'systemTool', toolId } }) },
+            async run(request: PluginExecSpawnRequest) {
+                const scp = (request.executable as { toolId: string }).toolId === 'scp';
+                return { termination: { observed: { kind: 'exit', exitCode: scp ? 1 : 0 }, requestedBy: { kind: 'none' } },
+                    stdout: Buffer.alloc(0), stderr: Buffer.from(scp ? `${stderr}\nscp: private server detail` : ''),
+                    stdoutTruncated: false, stderrTruncated: false };
+            },
+        },
+    } } as unknown as PluginInvocationContext;
+    const resource = { remoteHostId: 'outside-ssh' };
+    expect(await handlers.get('inspect')!({ resource }, context)).toMatchObject({ availability: 'present' });
+    const upload = handlers.get('put-file')!({ resource, guestPath: '/guest/upload', bytesBase64: 'AA==' }, context);
+    if (code === 'provider_unavailable') await expect(upload).resolves.toEqual({ kind: 'unknown', code });
+    else {
+        const error: unknown = await upload.catch((failure: unknown) => failure);
+        expect(error).toMatchObject({ name: 'PluginError', code });
+        if (!(error instanceof Error)) throw new Error('Expected the projected sign-in failure');
+        expect(error.message).not.toContain(stderr);
+        expect(JSON.stringify(error)).not.toContain('private server detail');
+    }
+});
+
 it.each(['process', 'identity', 'lease'] as const)('preserves SSH sign-in refusal after %s cleanup fails', async failure => {
     const bytes = Buffer.from(JSON.stringify({ v: 1, target: 'guest@outside-ssh', port: 22,
         authMode: 'keyfile', knownHostsPath: '/qa/known_hosts', credential: 'fixture key' }));

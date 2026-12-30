@@ -46,6 +46,11 @@ function openedAlert() {
 }
 
 describe('the composer failure presenter', () => {
+    it('gives the reason of a refused Ask to one Session', () => {
+        alertComposerActionResultFailure({ ok: true, result: { status: 'rejected', localId: 'ask', code: 'session_input_target_unavailable' } });
+        expect(openedAlert().message).toBe(t('session.pendingMessages.admissionRejected.targetUnavailable'));
+    });
+
     it('lets the person retry a replacement Send that ended before dispatch', () => {
         const retry = vi.fn();
         const result = { type: 'send_failed', errorCode: 'session_input_target_unavailable', details: { retryable: true } };
@@ -60,7 +65,7 @@ describe('the composer failure presenter', () => {
     });
 
     it.each([
-        ['agent_cli_missing', () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') })],
+        ['agent_cli_missing', () => t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined })],
         ['provider_not_enabled_on_machine', () => t('settingsProviders.errors.notEnabledOnMachineTitle')],
         ['AGENT_RESUME_PROVIDER_STATE_MISSING', () => t('workflows.problem.conversationUnavailable')],
     ] as const)('shows the typed startup reason on a refused Send (%s)', (errorCode, reason) => {
@@ -76,7 +81,7 @@ describe('the composer failure presenter', () => {
     it('names the missing executable when replacement startup refuses Send directly', () => {
         alertComposerActionResultFailure({ type: 'send_failed', errorCode: 'agent_cli_missing' });
         expect(openedAlert()).toMatchObject({
-            message: t('session.collaboration.readiness.cause.agentNotInstalled', { agent: t('newSession.wizardSection.agent') }),
+            message: t('session.collaboration.readiness.cause.agentNotInstalled', { agent: undefined }),
             disclosed: { code: 'agent_cli_missing' },
         });
     });
@@ -248,6 +253,20 @@ describe('the composer failure presenter', () => {
             alertComposerActionResultFailure(refusal, { sessionMachineMissing });
             expect(openedAlert().message).not.toContain(t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') }));
         }
+    });
+
+    it('explains withdrawal for a typed Machine refusal only when the computer is missing', () => {
+        const refused = { type: 'send_failed', errorCode: 'access_denied',
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'access_denied', httpStatus: 403 } };
+        alertComposerActionResultFailure(refused, { sessionMachineMissing: true });
+        expect(openedAlert()).toMatchObject({
+            message: expect.stringContaining(t('session.accessWithdrawnBody', { machine: t('machine.thisMachineInSentence') })),
+            disclosed: { code: 'access_denied', causeCode: 'access_denied', causePhase: 'rpc.admission.machine' },
+        });
+
+        vi.mocked(Modal.alert).mockClear();
+        alertComposerActionResultFailure(refused, { sessionMachineMissing: false });
+        expect(openedAlert().message).toBe(t('errors.permissionDenied'));
     });
 
     it('keeps the generic message for an unrecognized Send refusal', () => {

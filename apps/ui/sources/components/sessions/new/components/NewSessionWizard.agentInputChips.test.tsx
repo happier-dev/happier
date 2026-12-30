@@ -287,14 +287,28 @@ describe('NewSessionWizard real AgentInput composition', () => {
         expect(refresh).toHaveBeenCalledOnce();
     });
 
-    it('renders the canonical environment preview from the inline profile list', async () => {
-        const { ProfilesList } = await import('@/components/profiles/ProfilesList');
-        const { EnvironmentVariablesPreviewPanel } = await import('./EnvironmentVariablesPreviewPanel');
+    it('offers Presets, Crews and Roles in its Start as section, listed or as one row', async () => {
         const props = buildProps();
+        props.profiles.onPressProfile = vi.fn();
+        props.profiles.roleSelection = { value: null, onChange: vi.fn() };
+        props.profiles.crewSelection = { value: null, onChange: vi.fn(), keepRunningAsBot: false, onKeepRunningAsBotChange: vi.fn(),
+            selectedCrew: null, selectedCrewMark: null, selectedCrewFailed: false, retrySelectedCrew: vi.fn(), project: null };
         const { screen } = await renderWizard(props);
-        const list: React.ComponentProps<typeof ProfilesList> = screen.findByType<typeof ProfilesList>(ProfilesList).props;
-        await act(async () => { list.onViewEnvironmentVariables?.(profile); });
-        expect(props.profiles.openProfileEnvVarsPreview).not.toHaveBeenCalled();
-        expect(screen.findByType(EnvironmentVariablesPreviewPanel).props.profileName).toBe('Work');
+        // The list is part of the page: it names each kind and leaves the keyboard where it was.
+        for (const title of ['newSession.startAs.presetsTitle', 'newSession.startAs.crewsTitle', 'newSession.startAs.rolesTitle']) {
+            expect(screen.getTextContent()).toContain(title);
+        }
+        await screen.pressByTestIdAsync(`start-as-row:preset:${profile.id}`);
+        expect(props.profiles.onPressProfile).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: profile.id }));
+        await screen.unmount();
+
+        const compact = buildProps();
+        compact.sectionPresentation = { profiles: 'dropdown' };
+        compact.profiles.startAsLabel = 'Reviewer';
+        const { NewSessionWizardPopoverItem } = await import('./NewSessionWizardAdaptiveSelection');
+        const { screen: row } = await renderWizard(compact);
+        // One row names what the Session starts as, a Role or a Crew as well as a Preset.
+        expect(row.findAllByType(NewSessionWizardPopoverItem)
+            .find((item) => item.props.testID === 'new-session-profile-dropdown-trigger')?.props.title).toBe('Reviewer');
     });
 });

@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import { useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+import { matchFindText, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
+
+import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 
 import type { CodeEditorDocumentChange, EditorDocumentHistory, TextEditorHandle } from '@/components/ui/code/editor/codeEditorTypes';
 import { usePublishCodeEditorHandle } from '@/components/ui/code/editor/usePublishCodeEditorHandle';
@@ -25,7 +27,7 @@ import type {
     MarkdownSelectionState,
 } from '@/components/ui/markdown/editor/markdownEditorTypes';
 import { isMutatingMarkdownEditorCommand } from '@/components/ui/markdown/editor/markdownEditorTypes';
-import { resolveMarkdownRichProseLayout } from '@/components/ui/markdown/editor/markdownEditorTheme';
+import { resolveMarkdownRichProseLayout, type MarkdownEditorPresentation } from '@/components/ui/markdown/editor/markdownEditorTheme';
 import { useMarkdownSlashMenu } from '@/components/ui/markdown/editor/slash/useMarkdownSlashMenu';
 import { MarkdownEditorToolbar } from '@/components/ui/markdown/editorChrome/MarkdownEditorToolbar';
 import { MarkdownSelectionBubble } from '@/components/ui/markdown/editorChrome/MarkdownSelectionBubble';
@@ -72,10 +74,13 @@ import { t } from '@/text';
  * (the app's standard theme hook) rather than taking a `theme` prop — keeping
  * the public surface free of an untyped `theme: any` escape hatch.
  */
-const FRAMED_PANEL_STYLE = panelStyle('framed');
-const CANVAS_PANEL_STYLE = panelStyle('canvas');
+const PANEL_STYLES = {
+    framed: panelStyle('framed'),
+    field: panelStyle('field'),
+    canvas: panelStyle('canvas'),
+} satisfies Record<MarkdownEditorPresentation, ReturnType<typeof panelStyle>>;
 
-function panelStyle(presentation: 'framed' | 'canvas') {
+function panelStyle(presentation: MarkdownEditorPresentation) {
     const { panel } = resolveMarkdownRichProseLayout(presentation);
     return { flex: 1, paddingHorizontal: panel.horizontal, paddingVertical: panel.vertical } as const;
 }
@@ -109,7 +114,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
      */
     onControllerChange?: (controller: MarkdownEditorController | null) => void;
     /** `canvas`: the document is the page — no frame and no inset of its own. Default framed. */
-    presentation?: 'framed' | 'canvas';
+    presentation?: MarkdownEditorPresentation;
     /**
      * Formatting rides a bubble over the selected text instead of a toolbar (a document editor, polish lab
      * §4). Shown where the surface reports its selection (web); never while read-only.
@@ -200,7 +205,38 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
                 } : effect;
             },
             focus: () => instance.focus?.(),
-            find: instance.find,
+            find: instance.find && {
+                ...instance.find,
+                seed: (query, options, target) => {
+                    const find = instance.find!;
+                    const frontmatter = frontmatterRef.current;
+                    const firstBodyLine = frontmatter ? frontmatter.split('\n').length : 1;
+                    if (!target || target.line < firstBodyLine) {
+                        find.seed(query, options);
+                        return;
+                    }
+
+                    const markdown = instance.getValue();
+                    let lineStart = 0;
+                    for (let line = firstBodyLine; line < target.line; line += 1) {
+                        const newline = markdown.indexOf('\n', lineStart);
+                        lineStart = newline === -1 ? markdown.length : newline + 1;
+                    }
+                    const sourceStart = lineStart + (target.column ?? 1) - 1;
+                    const display = projectMarkdownFindText(markdown);
+                    const result = matchFindText(display.text, query, options);
+                    if ('ranges' in result) {
+                        const current = result.ranges.findIndex(([from, to]) => (
+                            (display.sourceEnds[Math.max(from, to - 1)] ?? -1) > sourceStart
+                        )) + 1;
+                        if (current > 0) {
+                            find.seedMatch(query, options, { current, total: result.ranges.length });
+                            return;
+                        }
+                    }
+                    find.seed(query, options);
+                },
+            },
             runCommand: command => {
                 if (typeof command === 'object' && 'replaceDocument' in command) {
                     const next = extractFrontMatter(command.replaceDocument);
@@ -289,7 +325,7 @@ function RichMarkdownEditorPanelImpl(props: Readonly<{
     const panelRef = React.useRef<View>(null);
 
     return (
-        <View ref={panelRef} style={props.presentation === 'canvas' ? CANVAS_PANEL_STYLE : FRAMED_PANEL_STYLE}>
+        <View ref={panelRef} style={PANEL_STYLES[props.presentation ?? 'framed']}>
             {frontmatter !== null ? (
                 <View
                     testID="file-details-rich-editor-frontmatter"

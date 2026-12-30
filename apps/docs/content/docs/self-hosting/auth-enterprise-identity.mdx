@@ -131,15 +131,29 @@ They are encrypted with your `HANDY_MASTER_SECRET`. Two things follow:
 
 ## WorkOS
 
-WorkOS connects a company's identity system to Happier. Home-level company sign-in has
-focused server coverage in 0.3 development source; on a Home shared by several companies, each customer
-keeps its connection scoped to its Team. The Home holds the WorkOS platform credentials;
-each Home or Team connection holds only references to exact WorkOS objects.
+WorkOS connects a company's identity system to Happier. On a Home shared by several
+companies, each customer keeps its connection scoped to its Team. Each Home or Team
+connection references the exact WorkOS objects it uses.
+
+> **0.3 development.** WorkOS setup, connection administration, directory reads,
+> and browser sign-in through a Private Broker are in development.
 
 In **Home administration → Sign-in providers → Sign-in platforms**, open **WorkOS**
-to save its client ID and API key. These values apply after a server restart. A value
-explicitly supplied by the deployment remains locked. You can also supply both values
-through the server environment:
+to enter its client ID and API key. In the Broker-backed setup, this form seals the
+operator API key for the Private Broker in the Home's signed credential entry. The
+Home saves the public client ID, readiness and exact references to the bound WorkOS
+organization, connection and directory as each is configured. Moving from standalone
+WorkOS setup requires fresh enrollment through this form. Broker-backed setup creates
+a new WorkOS organization under a signed link.
+
+The standing grant for directory reads belongs to the Home or Team, so it survives
+closure of the administrator's Account. A change at WorkOS or a request for an Admin
+Portal link requires a current administrator of that scope to confirm the action with
+a signing key authorized in the credential entry.
+
+On a standalone Home, the Home holds the WorkOS credentials and applies them after a
+server restart. A value explicitly supplied by the deployment remains locked. You can
+also supply both values through the server environment:
 
 ```bash
 WORKOS_API_KEY=sk_...
@@ -159,8 +173,9 @@ restart prompt rather than a partially applied sign-in.
 > not available in a released Happier version.
 
 A Home owner adds a company connection in **Sign-in providers → Identity providers**.
-Finish setup in the Admin Portal, select the exact connection, run **Test sign-in** and
-turn it on. These steps share the Team setup flow described below. The test creates no
+Finish setup in the Admin Portal and select the exact connection. On a standalone
+Home, run **Test sign-in** and turn it on. These steps share the Team setup flow
+described below. The test creates no
 Account or linked identity and grants no role or membership. Members see the company's
 name, rather than WorkOS branding, on the sign-in surface.
 
@@ -202,9 +217,14 @@ connections**:
 
 ### Create the connection
 
-A Team administrator adds a WorkOS connection. Happier creates one WorkOS organization for
-that Team, keyed by an external ID derived from your Home identity and the Team ID, so
-re-running setup finds the existing organization instead of creating a second one.
+A Team administrator adds a WorkOS connection. On a standalone Home, Happier uses an
+external ID derived from the Home identity and Team ID to create or find the Team's
+organization.
+
+In Broker-backed setup, the Team administrator's first signed action creates a new,
+empty organization for that Team. If an organization already exists without the Team's
+signed link, setup stops before making changes or creating a portal link. Retrying the
+same signed setup action can finish creating the organization it started.
 
 ### Finish setup in the WorkOS Admin Portal
 
@@ -213,26 +233,34 @@ hands it over once and never stores it. WorkOS documents these links as short-li
 non-revocable, which is exactly why keeping one around would be a liability. If a link
 expires, generate another.
 
-When you open the portal from Team or Home settings, the setup button opens it
-directly by default. An Agent request or a saved **Ask** preference still
-requires approval.
+When you open the portal from Team or Home settings in Broker-backed setup, the Broker
+seals the link for the App that signed the request. That App opens the sealed response
+with the key for that action and launches the portal.
 
-The same operation is exposed as the generated
-`teams.identity.workos.adminPortalLink.create` Action. A browser-capable caller may open the
-returned link; a headless caller receives the same typed, short-lived result. The link is not
-proof that setup completed, and it must not be copied into transcripts, approval summaries, or
-logs.
+On a standalone Home, the setup button opens the portal directly by default. An Agent
+request or a saved **Ask** preference still requires approval. The same operation is
+exposed as the generated `teams.identity.workos.adminPortalLink.create` Action. A
+browser-capable caller may open the returned link. A headless caller receives the typed,
+short-lived result.
+
+Opening the link does not complete setup. Keep it out of transcripts, approval
+summaries and logs.
 
 ### Bind the SSO connection
 
 Back in Happier, reconcile. If WorkOS has no active connection yet, the row stays **Setting
-up**. If it has one, Happier binds it. If it has several, Happier asks which one rather than
-guessing.
+up**. On a standalone Home, Happier binds a single active connection automatically and
+asks you to choose when several are available.
+
+On a Broker-backed Home, choose **Use connection** for the exact company connection.
+That action signs the link the Private Broker uses for sign-in. Configure the Broker's
+OAuth callback as the redirect URI in WorkOS and set the Home's public URL to HTTPS.
+Complete sign-in or **Test sign-in** in the browser in which you started it.
 
 </Steps>
 
-From then on, sign-in authorizes against that exact connection, and the returned profile must
-match **both** the bound organization and the bound connection before it counts as identity.
+Sign-in authorizes against the exact connection. The returned profile must match **both**
+the bound organization and connection before it counts as identity.
 An email address or domain that looks right is not enough and never falls back to matching by
 name.
 
@@ -246,6 +274,12 @@ What sync does: it keeps a projection of your IdP's people, groups and group mem
 reconciles the Team membership and group placements **that this source manages** from it.
 What it does not do: touch a membership someone added natively, touch another source's
 contributions, or delete anybody's Account.
+
+For Broker-backed WorkOS sync, the Home reads through the Broker using the standing
+grant and the exact signed organization and directory binding. A source on the Home's
+sign-in organization requires a Home link signed by the operator who connected WorkOS.
+If WorkOS throttles reads or the Broker is unavailable, the source reports that outcome
+and preserves any provider retry hint.
 
 Group placement is additive. One person's membership of a Team group is the union of an
 optional native placement and any number of external contributions. Removing one contribution
@@ -359,12 +393,14 @@ device-local alias or transport endpoint. This is intentional security behavior,
 
 ## Limits worth knowing before you plan a rollout
 
-- **Managed GitHub Apps do not widen repository access.** When a clone uses the App, Happier
-  asks GitHub whether the person's own linked GitHub account can read that repository; the
-  App's access never stands in for theirs. Public repositories are open to everyone who may
-  use the App. Whoever manages the App sees the names of all repositories it covers. Everyone
-  else sees the public ones, and finds a private one by typing its full name. Without a linked
-  GitHub account that can read it, the person connects one that can.
+- **Repository access through managed GitHub Apps.** Public repositories are open to everyone
+  who may use the App. App managers see the names of all repositories the App covers. Everyone
+  else sees the public ones and finds a private one by typing its full name. GitHub must confirm
+  access to private code through your linked GitHub account or through the linked account of the
+  person who selected that repository on a Project you can access. The Project stops granting
+  this access when you leave it, the repository is replaced or removed, or the person who selected
+  it unlinks GitHub or loses access to the repository. That person leaving the Project doesn't end it.
+  With neither, connect a GitHub account that can read the repository.
 - **External PAT-driven autonomous Action propagation still needs loaded integration.** The
   generated identity test and Admin Portal Actions, exact-invocation authorization and trusted
   daemon Machine proof exist in development source. Focused tests do not replace the open
@@ -377,7 +413,7 @@ device-local alias or transport endpoint. This is intentional security behavior,
 
 | What you see | What it means |
 | --- | --- |
-| Every WorkOS action reports the platform unavailable | `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` are missing, half set, or rejected |
+| Every WorkOS action reports the platform unavailable on a standalone Home | `WORKOS_API_KEY` and `WORKOS_CLIENT_ID` are missing, half set, or rejected |
 | A sign-in ends with "configuration changed, start again" | The provider was removed, disabled, or edited in a security-relevant way after that attempt began. Cosmetic edits do not do this. |
 | A provider reports its secret is unreadable | `HANDY_MASTER_SECRET` changed, or the record was restored without it. Re-enter the credential. |
 | A member signs in but gets no Team access | Identity is not membership. Check the directory source, the group mapping, and the limits above. |

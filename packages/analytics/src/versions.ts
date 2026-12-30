@@ -1,0 +1,314 @@
+type Consent = 'allowed' | 'refused' | 'unknown';
+type Pin = Readonly<{
+    testId: string;
+    visitorId: string;
+    versionId: string;
+    allocationRevision: number;
+    untilMs: number | null;
+    round?: number;
+}>;
+type Assignment = Pin & Readonly<{ round: number }>;
+type Value =
+    | Readonly<{ kind: 'branch'; name: string }>
+    | Readonly<{ kind: 'text'; text: string }>
+    | Readonly<{ kind: 'number'; number: number }>
+    | Readonly<{ kind: 'page'; address: string }>;
+export type DeploymentVersionAnswer = Readonly<{
+    visitorId?: string;
+    versions: readonly Readonly<{
+        key: string; revision: number; versionId: string; value: Value; assignment?: Assignment; retainedPin?: Pin;
+    }>[];
+}>;
+type Visit = Readonly<{
+    path: string;
+    consent: Consent;
+    /** Reuse the same object for consent updates during hydration. Omit it or use a new object for navigation. */
+    view?: object;
+    pins?: readonly Pin[];
+    visitorId?: string;
+    signal?: AbortSignal;
+}>;
+
+export type DeploymentVersionAudience = Readonly<{
+    personId?: string;
+    groups?: readonly Readonly<{ id: string; name: string }>[];
+}>;
+
+type Transport = Readonly<{ endpoint: string; fetch?: typeof globalThis.fetch }>;
+type AnswerRequest = Readonly<{ path: string; consent: Consent; visitorId?: string; pins: readonly Pin[]; teamProof?: string }>;
+
+async function requestAnswer(options: Transport, visit: Visit, body: AnswerRequest,
+    trusted?: { authorization: string; audience: DeploymentVersionAudience }): Promise<DeploymentVersionAnswer | undefined> {
+    try {
+        const response = await (options.fetch ?? globalThis.fetch)(options.endpoint, {
+            method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error', signal: visit.signal,
+            headers: trusted
+                ? { 'content-type': 'application/json', authorization: trusted.authorization }
+                : { 'content-type': 'text/plain' },
+            body: JSON.stringify(trusted ? { ...body, audience: trusted.audience } : body),
+        });
+        if (!response.ok || response.redirected || visit.signal?.aborted) return undefined;
+        return readAnswer(await response.json());
+    } catch {
+        return undefined;
+    }
+}
+
+/** Use per page request from the app server. Pass only the returned answer to the browser. */
+export function createServerDeploymentVersions(options: Transport & Readonly<{ authorization: string }>) {
+    return {
+        load(visit: Visit, audience: DeploymentVersionAudience) {
+            if (visit.signal?.aborted) return Promise.resolve(undefined);
+            const allow = visit.consent === 'allowed';
+            return requestAnswer(options, visit, {
+                path: visit.path, consent: visit.consent,
+                ...(allow && visit.visitorId ? { visitorId: visit.visitorId } : {}),
+                pins: allow ? visit.pins ?? [] : [],
+            }, { authorization: options.authorization, audience });
+        },
+    };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function hasOnlyFields(value: unknown, fields: readonly string[]): value is Record<string, unknown> {
+    return isRecord(value) && Object.keys(value).every(key => fields.includes(key));
+}
+
+function isIdentifier(value: unknown): value is string {
+    return typeof value === 'string' && value.length > 0;
+}
+
+function isPositiveInteger(value: unknown): value is number {
+    return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+
+function isValue(value: unknown): value is Value {
+    if (!isRecord(value)) return false;
+    switch (value.kind) {
+        case 'branch':
+            return hasOnlyFields(value, ['kind', 'name']) && isIdentifier(value.name);
+        case 'text':
+            return hasOnlyFields(value, ['kind', 'text']) && typeof value.text === 'string';
+        case 'number':
+            return hasOnlyFields(value, ['kind', 'number']) && typeof value.number === 'number' && Number.isFinite(value.number);
+        case 'page': {
+            if (!hasOnlyFields(value, ['kind', 'address']) || typeof value.address !== 'string') return false;
+            try {
+                const { protocol } = new URL(value.address);
+                return protocol === 'https:' || protocol === 'http:';
+            } catch {
+                return false;
+            }
+        }
+        default:
+            return false;
+    }
+}
+
+function isPin(value: unknown): value is Pin {
+    return hasOnlyFields(value, ['testId', 'visitorId', 'versionId', 'round', 'allocationRevision', 'untilMs'])
+        && isIdentifier(value.testId) && isIdentifier(value.visitorId) && isIdentifier(value.versionId)
+        && (value.round === undefined || isPositiveInteger(value.round)) && isPositiveInteger(value.allocationRevision)
+        && (value.untilMs === null || value.untilMs === 0 || isPositiveInteger(value.untilMs));
+}
+
+type Version = DeploymentVersionAnswer['versions'][number];
+
+function isVersion(value: unknown): value is Version {
+    return hasOnlyFields(value, ['key', 'revision', 'versionId', 'value', 'assignment', 'retainedPin'])
+        && isIdentifier(value.key) && isPositiveInteger(value.revision) && isIdentifier(value.versionId) && isValue(value.value)
+        && (value.assignment === undefined || (value.retainedPin === undefined && isPin(value.assignment) && value.assignment.round !== undefined))
+        && (value.retainedPin === undefined || isPin(value.retainedPin));
+}
+
+/** The standalone browser client accepts the Home's public V1 answer at its network and hydration boundaries. */
+function readAnswer(value: unknown): DeploymentVersionAnswer | undefined {
+    if (!hasOnlyFields(value, ['visitorId', 'versions']) || !Array.isArray(value.versions)
+        || !value.versions.every(isVersion) || (value.visitorId !== undefined && !isIdentifier(value.visitorId))) return undefined;
+    return { ...(value.visitorId !== undefined ? { visitorId: value.visitorId } : {}), versions: value.versions };
+}
+
+function pinIsLive(pin: Pin, nowMs: number): boolean {
+    return pin.untilMs === null || pin.untilMs > nowMs;
+}
+
+function withoutExpiredVersions(answer: DeploymentVersionAnswer | undefined, nowMs: number): DeploymentVersionAnswer | undefined {
+    if (!answer) return undefined;
+    const versions = answer.versions.filter(version => {
+        const pin = version.assignment ?? version.retainedPin;
+        return !pin || pinIsLive(pin, nowMs);
+    });
+    return versions.length === answer.versions.length ? answer : { ...answer, versions };
+}
+
+function answerPins(answer: DeploymentVersionAnswer): Pin[] {
+    return answer.versions.flatMap(({ assignment, retainedPin }) => {
+        const pin = assignment ?? retainedPin;
+        return pin ? [pin] : [];
+    });
+}
+
+function readValue(value: Value | undefined): string | number | undefined {
+    switch (value?.kind) {
+        case 'branch': return value.name;
+        case 'text': return value.text;
+        case 'number': return value.number;
+        case 'page': return value.address;
+        default: return undefined;
+    }
+}
+
+// Keep the fragment name in sync with DEPLOYMENT_VERSION_ONLY_US_FRAGMENT_V1.
+const onlyUsFragment = 'happier-only-us';
+
+function createBrowserTeamProof(options: Transport) {
+    const miss = { needsAnswer: false, resolve: async () => undefined };
+    if (typeof window === 'undefined') return miss;
+    let endpoint: URL;
+    try {
+        endpoint = new URL(options.endpoint, window.location.href);
+    } catch {
+        return miss;
+    }
+    if (!/^https?:$/.test(endpoint.protocol) || !endpoint.pathname.endsWith('/versions/answer')) return miss;
+    const storageKey = `happier-only-us:${endpoint.origin}${endpoint.pathname}`;
+    const address = new URL(window.location.href);
+    const fragment = new URLSearchParams(address.hash.slice(1));
+    const code = fragment.get(onlyUsFragment);
+    let stored: string | undefined;
+    try {
+        if (code !== null) window.localStorage.removeItem(storageKey);
+        else stored = window.localStorage.getItem(storageKey) ?? undefined;
+    } catch {
+        // A private browser may disable persistence.
+    }
+    if (code !== null) {
+        address.hash = fragment.get('anchor') ?? '';
+        window.history.replaceState(window.history.state, '', address.href);
+    }
+    async function exchange() {
+        try {
+            const url = new URL(endpoint);
+            url.pathname = endpoint.pathname.replace(/\/answer$/, '/only-us/exchange');
+            url.search = '';
+            url.hash = '';
+            const response = await (options.fetch ?? globalThis.fetch)(url.href, {
+                method: 'POST', credentials: 'omit', cache: 'no-store', redirect: 'error',
+                headers: { 'content-type': 'text/plain' }, body: JSON.stringify({ code }),
+            });
+            if (!response.ok) return undefined;
+            const claim: unknown = await response.json();
+            if (typeof claim !== 'object' || claim === null || !('proof' in claim) || typeof claim.proof !== 'string') return undefined;
+            try { window.localStorage.setItem(storageKey, claim.proof); } catch { /* use the proof for this page */ }
+            return claim.proof;
+        } catch {
+            return undefined;
+        }
+    }
+    let pending: Promise<string | undefined> | undefined;
+    return {
+        needsAnswer: code !== null || stored !== undefined,
+        resolve: () => code === null ? Promise.resolve(stored) : pending ??= exchange(),
+    };
+}
+
+export function createDeploymentVersions(options: Readonly<{
+    endpoint: string;
+    fetch?: typeof globalThis.fetch;
+    initialAnswer?: DeploymentVersionAnswer;
+}>) {
+    const storageKey = `happier-versions:${options.endpoint}`;
+    const team = createBrowserTeamProof(options);
+    let answer = team.needsAnswer ? undefined : readAnswer(options.initialAnswer);
+    let hydrated = answer !== undefined;
+    let hydrationView: object | undefined;
+    let currentVisit: Visit | undefined;
+    function readStored(): { visitorId?: string; pins?: Pin[] } {
+        try {
+            const saved = globalThis.localStorage?.getItem(storageKey);
+            return saved ? JSON.parse(saved) ?? {} : {};
+        } catch {
+            return {};
+        }
+    }
+    function remember(allow: boolean) {
+        try {
+            if (allow && answer?.visitorId) {
+                const nowMs = Date.now();
+                globalThis.localStorage?.setItem(storageKey, JSON.stringify({
+                    visitorId: answer.visitorId, pins: answerPins(answer).filter(pin => pinIsLive(pin, nowMs)),
+                }));
+            } else if (!allow) globalThis.localStorage?.removeItem(storageKey);
+        } catch {
+            // Access to local storage is optional, including in browsers.
+        }
+    }
+    function removeExpiredStoredPins(nowMs: number) {
+        const stored = readStored();
+        if (!isIdentifier(stored.visitorId) || !Array.isArray(stored.pins)) return;
+        const pins = stored.pins.filter(pin => isPin(pin) && pinIsLive(pin, nowMs));
+        if (pins.length === stored.pins.length) return;
+        try {
+            globalThis.localStorage?.setItem(storageKey, JSON.stringify({ visitorId: stored.visitorId, pins }));
+        } catch {
+            // Access to local storage is optional, including in browsers.
+        }
+    }
+    return {
+        clearVisitor() {
+            answer = undefined;
+            hydrated = false;
+            currentVisit = undefined;
+            remember(false);
+        },
+        async load(visit: Visit): Promise<DeploymentVersionAnswer | undefined> {
+            currentVisit = visit;
+            if (visit.signal?.aborted) return undefined;
+            const teamProof = team.needsAnswer ? await team.resolve() : undefined;
+            if (currentVisit !== visit || visit.signal?.aborted) return undefined;
+            const allow = visit.consent === 'allowed' && !teamProof;
+            const ordinaryAnswer = !answer?.visitorId && !answer?.versions.some(version => version.assignment || version.retainedPin);
+            const sameHydrationView = visit.view !== undefined && visit.view === hydrationView;
+            if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
+                if (hydrated) hydrationView = visit.view;
+                hydrated = false;
+                answer = withoutExpiredVersions(answer, Date.now());
+                remember(allow);
+                return answer;
+            }
+            hydrated = false;
+            hydrationView = undefined;
+            const previous = answer;
+            answer = undefined;
+            if (!allow) remember(allow);
+            if (visit.signal?.aborted) return undefined;
+            const stored = allow ? readStored() : {};
+            const previousPins = previous && answerPins(previous);
+            const result = await requestAnswer(options, visit, {
+                path: visit.path, consent: teamProof ? 'refused' : visit.consent,
+                ...(teamProof ? { teamProof } : {}),
+                visitorId: allow ? visit.visitorId ?? previous?.visitorId ?? stored.visitorId : undefined,
+                pins: allow ? visit.pins ?? previousPins ?? stored.pins ?? [] : [],
+            });
+            if (currentVisit !== visit || visit.signal?.aborted || !result) return undefined;
+            answer = withoutExpiredVersions(result, Date.now());
+            remember(allow);
+            return answer;
+        },
+        variant<T>(key: string, original?: T): string | number | T | undefined {
+            if (currentVisit?.signal?.aborted) return original;
+            const version = answer?.versions.find(version => version.key === key);
+            const pin = version?.assignment ?? version?.retainedPin;
+            const nowMs = Date.now();
+            if (pin && !pinIsLive(pin, nowMs)) {
+                answer = withoutExpiredVersions(answer, nowMs);
+                removeExpiredStoredPins(nowMs);
+                return original;
+            }
+            return readValue(version?.value) ?? original;
+        },
+    };
+}

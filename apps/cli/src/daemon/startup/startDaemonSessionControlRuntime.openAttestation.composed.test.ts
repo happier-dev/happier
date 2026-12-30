@@ -62,12 +62,7 @@ import type { AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happ
 import { createFxConfigOptionsFixture } from '@/agent/acp/testkit/fxConfigOptionsFixture';
 import { readSessionMetadataTupleWriterSnapshot, updateSessionMetadataEnvelopeTupleWithRetry, updateSessionMetadataWithRetry } from '@/session/metadata/updateSessionMetadataWithRetry';
 
-const boundary = vi.hoisted(() => ({ control: null as unknown, nativeUserHome: '' }));
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  // The actual native startup lock belongs inside the temporary Codex home.
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: boundary.nativeUserHome || actual.userInfo().homedir }) };
-});
+const boundary = vi.hoisted(() => ({ control: null as unknown }));
 // Substitute only the OS listener; retain the actual startup and private dispatcher.
 vi.mock('@/daemon/controlServer', async original => {
   const actual = await original<typeof import('@/daemon/controlServer')>();
@@ -439,7 +434,8 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   // Its Agent added a Skill, so this process replaces the one that ran without it.
   const chosenSkills = { v: 1 as const, forceIncludeSkillIds: ['created-skill'], forceExcludeSkillIds: [] };
   const fields = sealMetadata(writeSessionCapabilitySelectionToMetadataV1(createTestMetadata({ flavor: 'codex', codexSessionId: 'native-open',
-    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5 }),
+    lifecycleState: 'stopped', lifecycleStateSince: 5, permissionMode: 'read-only', permissionModeUpdatedAt: 5,
+    sessionModeOverrideV1: { v: 1, modeId: 'plan', updatedAt: 7 } }),
   { skills: chosenSkills }, { sessionActive: true }));
   row = createSessionRecordFixture({ id: sessionId, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
     metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata,
@@ -551,7 +547,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   expect(await fixture.dispatch({ ...opening, requestId: 'own-choices', ownerRuntimeFacts: { actionChoices: sendOff(3) } }))
     .toMatchObject({ ok: true, result: { status: 'recorded' } });
   expect(readRequesterActionChoices(accountId)).toMatchObject(sendOff(3));
-  // Their Role changed while the Session ran. After it ends, the one it was started with doesn't come back; its limits stay.
+  // The guest's latest Role choice and the existing start limits survive the end of the Session.
   const limits = { allowedTools: null, unlistedTools: null, nativeSandbox: null, workspaceWrites: 'deny' as const, approvalProfileId: null, approvalProfileTeamOrGroupDerived: null };
   tracked.scopedSessionRequester = { ...tracked.scopedSessionRequester, limits,
     role: { roleId: 'own-guide', overrides: {}, sessionRoles: {}, notes: 'earlier-role-notes' },
@@ -564,12 +560,25 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   await writeSessionMarker({ ...kept, scopedSessionRequester: tracked.scopedSessionRequester });
   expect(await fixture.dispatch({ ...opening, requestId: 'own-role', ownerRuntimeFacts: { sessionRoles: { edit: {
     actionId: 'session.role.set', input: { sessionId, roleId: 'builder' } } } } })).toMatchObject({ ok: true, result: { status: 'recorded' } });
-  expect(tracked.scopedSessionRequester).toMatchObject({ limits });
-  expect(tracked.scopedSessionRequester).not.toHaveProperty('role');
   await removeSessionMarker(tracked.trackingKey);
   const stopped = await readKeptScopedSession(sessionId);
-  expect(stopped?.scopedSessionRequester.limits).toEqual(limits);
-  expect(JSON.stringify(stopped)).not.toContain('earlier-role-notes');
+  expect(stopped?.scopedSessionRequester).toMatchObject({ limits, role: { roleId: 'builder', notes: 'earlier-role-notes' } });
+  const { readKeptStartRole } = await import('../sessions/scopedSessionRole');
+  for (const edit of [
+    { actionId: 'session.notes.set', input: { sessionId, notes: 'changed notes' } },
+    { actionId: 'session.roles.override.clear', input: { sessionId, roleId: 'builder' } },
+  ] as const) {
+    const requester = stopped!.scopedSessionRequester;
+    tracked.scopedSessionRequester = { ...requester, role: { ...requester.role!,
+      overrides: { builder: { roleId: 'builder', workspaceWrites: 'deny' } } } };
+    await writeSessionMarker({ ...kept, scopedSessionRequester: tracked.scopedSessionRequester });
+    expect(await fixture.dispatch({ ...opening, requestId: edit.actionId, ownerRuntimeFacts: { sessionRoles: { edit } } }))
+      .toMatchObject({ ok: true, result: { status: 'recorded' } });
+    await removeSessionMarker(tracked.trackingKey);
+    const nextStart = await readKeptScopedSession(sessionId);
+    expect(readKeptStartRole(nextStart!.scopedSessionRequester)).toMatchObject({ roleId: 'builder', notes: '' });
+    expect(readKeptStartRole(nextStart!.scopedSessionRequester)?.overrides).toEqual({});
+  }
   tracked.scopedSessionRequester = undefined;
   tracked.requesterWorkAttributionV1 = attribution;
   row = { ...row, share: null, ownerMetadata: ownerLeaf };
@@ -600,7 +609,7 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
   if (typeof row.metadata !== 'string') throw new Error('Expected encrypted shared metadata');
   expect(openShared(row.metadata)).toEqual({
     v: 1,
-    agentPresentation: { agentId: 'codex' },
+    agentPresentation: { agentId: 'codex', modelId: 'applied-model', permissionMode: 'safe-yolo' },
     modelChoiceByOwner: true,
   });
   expect(row.agentState).toBe(fields.agentState);
@@ -612,6 +621,18 @@ it.each([['guest', 'first'], ['owner', 'first'], ['owner', 'replaced']] as const
       permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1_700_000_000_001,
       sessionModelsV1: { currentModelId: 'applied-model', activeSelectionV1,
         availableModels: expect.arrayContaining([expect.objectContaining({ id: 'applied-model', name: 'Applied model' })]) },
+    } },
+  });
+  // An approval for the consumed Plan may arrive after the person changes Permissions.
+  const completedMode = { modeId: 'plan', updatedAt: 7 };
+  const completion = { ...opening, requestId: 'owner-plan-completed', ownerRuntimeFacts: {
+    permissionModeIntent: { completedMode, updatedAt: 1_700_000_000_002 },
+  } };
+  expect(await fixture.dispatch(completion)).toMatchObject({ ok: true, result: { status: 'recorded' } });
+  expect(tryOpenSessionOwnerMetadata({ credentials, accountEncryptionMode: 'e2ee', rawSession: row })).toMatchObject({
+    ownerMetadata: { runtime: {
+      permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1_700_000_000_001,
+      sessionModeOverrideV1: { v: 1, modeId: null, updatedAt: 1_700_000_000_002 },
     } },
   });
   // A native-runtime boundary emits a command catalog to the real host producer with a Session key only.
@@ -1011,7 +1032,6 @@ it('records the real Codex rollout through a hosted owner Start and Send', async
   const owner = await createProtectedExternalReplayFixture({});
   const { sessionId } = owner.fixture;
   await withCodexNativeAttachFixture(async appServer => {
-    boundary.nativeUserHome = appServer.directory;
     const lifetime = new AbortController();
     try {
       const admitted = ingestPluginManifestV2(CODEX_MANIFEST);
@@ -1091,7 +1111,6 @@ it('records the real Codex rollout through a hosted owner Start and Send', async
       }
     } finally {
       lifetime.abort();
-      boundary.nativeUserHome = '';
     }
   });
 });

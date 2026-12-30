@@ -318,9 +318,60 @@ describe('mounted plugin surface resource snapshot read (§3.6)', () => {
         } satisfies MachinePluginUiResourceReadResult));
 
         await expect(adapter.api.readResource('missing')).rejects.toMatchObject({
-            code: 'unavailable',
+            code: 'plugin_resource_not_found',
             diagnostics: [{ code: 'plugin_resource_not_found', severity: 'error' }],
         });
+    });
+
+    it('keeps the database refusal and last value through a selected Resource refresh, reopen, and retry', async () => {
+        const resource = { pluginId: surfaceContext.pluginId, localId: 'view-detail' };
+        const input = { artifactId: 'saved-view' };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext, resource: {
+            machineId: 'machine-1', expectedCallerOccurrenceId: 'occurrence-7',
+            context: { kind: 'surface', mountInstanceKey: 'saved-view-mount', launchInput: null },
+        } });
+        const adapter = createCanonicalPluginReactNativeHostApiAdapter({ surface: canonicalSurface,
+            requestSurface: surfaceContext, handleRequest: host.handleRequest, installedMethods: host.installedMethods });
+        const open = () => createPluginUiResourceStore({ client: {
+            readResource: (reference, options) => adapter.api.readResource(reference, { ...options, input }),
+        } });
+        const answer = (value: number, digest = DIGEST) => ({
+            ok: true, resource, kind: 'config', contentType: 'application/json', digest,
+            bytesBase64: Buffer.from(JSON.stringify(value)).toString('base64'),
+        });
+        const outage = { ok: false, code: 'database_target_unavailable', reason: 'unavailable' };
+        const warm = open();
+        const cold = open();
+        try {
+            const entry = warm.getEntry(resource);
+            rpc.request.mockResolvedValue(answer(7391));
+            const before = await entry.refresh();
+            expect(before).toMatchObject({ freshness: 'fresh', value: { digest: DIGEST } });
+            expect(rpc.request).toHaveBeenLastCalledWith(expect.objectContaining({
+                payload: expect.objectContaining({ resource, context: expect.objectContaining({ launchInput: input }) }),
+            }));
+
+            rpc.request.mockResolvedValue(outage);
+            const during = await entry.refresh({ fresh: true });
+            expect.soft(during).toMatchObject({ freshness: 'stale', error: { code: outage.code } });
+            expect(during.value).toBe(before.value);
+            const coldEntry = cold.getEntry(resource);
+            const coldFailure = await coldEntry.refresh();
+            expect.soft(coldFailure.error?.code).toBe(outage.code);
+            expect(coldFailure.value).toBeUndefined();
+
+            const recoveredDigest = `sha256:${'b'.repeat(64)}` as const;
+            rpc.request.mockResolvedValue(answer(9243, recoveredDigest));
+            for (const opened of [entry, coldEntry]) {
+                const recovered = await opened.refresh({ fresh: true });
+                expect(recovered).toMatchObject({ freshness: 'fresh', value: { digest: recoveredDigest } });
+                expect(recovered.error).toBeUndefined();
+            }
+        } finally {
+            warm.dispose();
+            cold.dispose();
+            adapter.dispose();
+        }
     });
 
     it('preserves a real timeout producer through contextual and mounted Resource read/watch errors', async () => {

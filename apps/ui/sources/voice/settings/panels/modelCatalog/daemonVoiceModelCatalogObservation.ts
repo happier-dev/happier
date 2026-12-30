@@ -1,3 +1,5 @@
+import * as React from 'react';
+
 import { isActionApprovalDeclinedErrorCode, readActionFailureCauseV1, type ActionExecuteFailure, type ActionExecuteResult, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -13,7 +15,7 @@ import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
-import { getMachineContributionRegistryProjectionRevision } from '@/sync/ops/machineContributionRegistryProjectionRevision';
+import { getMachineContributionRegistryProjectionRevision, subscribeMachineContributionRegistryProjectionInvalidation } from '@/sync/ops/machineContributionRegistryProjectionRevision';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import type { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
 import { createDaemonVoiceInferenceClientError, readDaemonVoiceInferenceClientErrorCode, type DaemonVoiceInferenceClientErrorCode } from '@/voice/runtime/daemonInference/daemonVoiceInferenceErrors';
@@ -394,4 +396,25 @@ export function captureDaemonVoiceModelCatalogObservation(
             }
         },
     };
+}
+
+/** Observe the existing Account/Machine inventory without requesting it. */
+export function useDaemonVoiceModelCatalogObservation(
+    account: ActiveServerAccountScopeLifetime | null,
+    machineId: string | null,
+    serverId: string | null,
+    isolated = false,
+) {
+    const subscribeRevision = React.useCallback((listener: () => void) => machineId
+        ? subscribeMachineContributionRegistryProjectionInvalidation({ machineId, serverId }, listener)
+        : () => {}, [machineId, serverId]);
+    const readRevision = React.useCallback(() => machineId
+        ? getMachineContributionRegistryProjectionRevision({ machineId, serverId }) : 0, [machineId, serverId]);
+    const revision = React.useSyncExternalStore(subscribeRevision, readRevision, readRevision);
+    const observation = React.useMemo(() => account && machineId && !isolated
+        ? getDaemonVoiceModelCatalogObservation(account, machineId, revision)
+        : createDaemonVoiceModelCatalogObservation({ account, machineId, revision }),
+    [account, machineId, revision, isolated]);
+    const observed = React.useSyncExternalStore(observation.subscribe, observation.getSnapshot, observation.getSnapshot);
+    return { observation, observed };
 }

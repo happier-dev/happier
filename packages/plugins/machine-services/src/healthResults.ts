@@ -46,7 +46,11 @@ export const environmentHealthActions = {
             const request = EnvironmentSavedHealthReadInputV1ProtocolSchema.parse(input);
             const read = context.services.healthChecks.readEnvironmentSavedResults;
             if (!read) throw new PluginError({ code: 'target_unavailable', retryable: true });
-            return savedEnvironmentHealthResultsSchema.parse(await read(request, { signal: context.signal }));
+            const machine = context.chosenMachine;
+            const observer = machine ? await import('./healthObserver.js') : undefined;
+            return savedEnvironmentHealthResultsSchema.parse(await read(request, { signal: context.signal,
+                ...(machine && observer ? { readLastCheckedAt: (check, authorAccountId) =>
+                    observer.readEnvironmentHealthLastCheckedAt(machine.machineId, authorAccountId, check) } : {}) }));
         },
     },
 };

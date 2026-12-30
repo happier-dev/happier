@@ -641,10 +641,10 @@ describe('sessionAuthoringDraftAdapters', () => {
         if (authored.kind !== 'available') throw new Error(authored.reason);
         const message = buildNewSessionInitialAutomation({ kind: 'turnEnds' }, 'Review the changes again');
         if (!message) throw new Error('Expected the follow-up to be authored');
-        const followUp = { ...message, project: { directory: '~',
+        const followUp: typeof message = { ...message, project: { directory: '~',
             sessionPlacement: { kind: 'pool', homeId: 'server-1', poolId: 'pool-1' },
-        } } as const;
-        const draft = { ...authored.draft, executionTarget: null, sessionPlacement: null,
+        } };
+        const draft = { ...authored.draft, executionTarget: null, sessionPlacement: undefined,
             organizationPlacement: { folderId: 'section-release', tagIds: ['tag-1'] },
             initialTriggers: withFollowUp ? [followUp] : [] };
         const saved = buildPersistedNewSessionDraftFromAuthoringDraft({

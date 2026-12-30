@@ -5,7 +5,7 @@ import { planPendingNavigationRoute } from './navigateToPendingRequest';
 
 const address = { serverId: 'home-b', sessionId: 'same' };
 const request = { id: 'question', tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: {}, createdAt: 10 };
-const target = { address, requestId: request.id, requestKind: request.kind, createdAt: request.createdAt };
+const target = { address, requestId: request.id, requestKind: request.kind, requestClass: 'other' as const, createdAt: request.createdAt };
 const session = createSessionFixture({ id: 'same', serverId: 'home-b', active: true, agentState: {
     requests: { question: { ...request } },
 } });

@@ -1,7 +1,7 @@
 import { admitSourceFacts } from '@happier-dev/triage-protocol/v1';
-import { PluginError } from '@happier-dev/plugin-sdk';
-import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
-import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
+import { isRecord, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/plugin-sdk/errors';
+import { readTaskBlockerAddressV1 } from '@happier-dev/plugin-sdk/events';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import type { Disposable, PluginWorkItemV1, PluginWorkItemsFindLinkedRequestV1, PluginWorkItemsFindLinkedResultV1, PluginWorkItemTransitionInputV1, PluginWorkItemsWatchRequestV1, PluginWorkItemsResolveRequestV1, PluginWorkItemsResolveResultV1, PluginWorkItemsRuntime } from '@happier-dev/plugin-sdk';
 import { buildTriageEntryRouteSegmentV1, readTriageEntryRouteSegmentV1,
@@ -20,9 +20,12 @@ import { createTriageSourceSessionRelations } from '../sessions/sourceSessionRel
 import { observeTriageSourceSessionLinks } from '../sessions/sessionLinksObservation.js';
 import { buildTriageRouteSubPathV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../ui/navigation/location.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1, isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
-import { getInternalTasks, readPassInternalTaskList } from '../internalTasks/source.js';
+import { getInternalTasks, INTERNAL_TASK_STATES_V1, projectInternalTaskSessionWorkRefs, readPassInternalTaskList } from '../internalTasks/source.js';
+import { readInternalTaskDetailDataV1 } from '../internalTasks/detailData.js';
 
 type WorkItemContext = Pick<TriageDataActionContext, 'services' | 'signal' | 'invokedAtMs'>;
+const isJsonRecord = (value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> => isRecord(value);
+
 // The Board creates a fresh context for each surface load, and passes that same
 // context to discovery and resolution. Reuse the canonical pass-scoped reader.
 function taskListForSurface(context: WorkItemContext) {
@@ -52,18 +55,22 @@ export const TRIAGE_WORK_ITEMS_RUNTIME: PluginWorkItemsRuntime = {
 
 export async function findLinkedTriageWorkItems(request: PluginWorkItemsFindLinkedRequestV1, context: WorkItemContext): Promise<PluginWorkItemsFindLinkedResultV1> {
     context.signal.throwIfAborted();
-    const sessionIds = [...new Set(request.sessionIds)];
-    if (sessionIds.length === 0) return { itemIds: [], complete: true };
+    const sessionIds = new Set(request.sessionIds);
+    if (sessionIds.size === 0) return { itemIds: [], complete: true };
     const relations = createTriageSourceSessionRelations(context, bindCorpusCollections(requireTriageAccountStorage(context)), undefined, () => taskListForSurface(context));
-    const [{ sources }, read] = await Promise.all([
-        relations.readSources(), relations.readSessions(sessionIds),
+    const [{ sources }, read, tasks] = await Promise.all([
+        relations.readSources(), relations.readSessions([...sessionIds]), taskListForSurface(context),
     ]);
     context.signal.throwIfAborted();
     // The relation owner supplies both proven links and coverage, including partial reads.
-    const itemIds = [...new Set(read.links.flatMap(link => {
+    const linked = read.links.flatMap(link => {
         const kind = sources.get(renderSourceQualifiedId(link.entryRef.source))?.descriptor.kinds.find(kind => kind.id === link.entryRef.kindId);
-        return kind?.task === true ? [buildTriageEntryRouteSegmentV1(link.entryRef)] : [];
-    }))];
+        return kind?.task === true ? [link.entryRef] : [];
+    });
+    const workLinks = request.includeNativeTaskFacts ? linked : undefined;
+    const nativeSessionWork = tasks === null ? [] : projectInternalTaskSessionWorkRefs(tasks, sessionIds, workLinks);
+    const refs = workLinks === undefined ? [...linked, ...nativeSessionWork] : [...nativeSessionWork, ...linked];
+    const itemIds = [...new Set(refs.map(buildTriageEntryRouteSegmentV1))];
     return { itemIds, complete: read.kind === 'complete' };
 }
 
@@ -101,7 +108,7 @@ export async function transitionTriageWorkItem(request: PluginWorkItemTransition
             const { reason, message, retryable, details, requestId } = result;
             throw new PluginError({ code: reason, message, retryable, effectAttempted: false,
                 details: requestId === undefined ? details : {
-                    ...(isJsonObject(details) ? details : details === undefined ? {} : { details }),
+                    ...(isJsonRecord(details) ? details : details === undefined ? {} : { details }),
                     requestId,
                 },
             });
@@ -154,13 +161,15 @@ async function readWorkItems(
     // observations and links. Other sources retain their targeted operations.
     const internalTasks = new Set(internal.map(demand => demand.task));
     const external = tasks.filter(task => !internalTasks.has(task));
-    const [nativeResults, externalLinks] = await Promise.all([
+    const taskList = internal.length === 0 ? Promise.resolve(null) : taskListForSurface(context);
+    const [nativeResults, externalLinks, inventory] = await Promise.all([
         internal.length === 0
             ? Promise.resolve([])
-            : taskListForSurface(context).then(taskList => getInternalTasks(internal.map(demand => demand.input), context, taskList)),
+            : taskList.then(list => getInternalTasks(internal.map(demand => demand.input), context, list, request.includeNativeTaskFacts)),
         !includeLinkedSessions || external.length === 0
             ? Promise.resolve([])
             : relations.readEntries(external.map(task => ({ entryRef: task.entryRef }))),
+        taskList,
     ]);
     const native = new Map(nativeResults.map((result, index) => [internal[index]!.task, result]));
     const linked = new Map(external.map((task, index) => [task, externalLinks[index]?.result]));
@@ -192,7 +201,44 @@ async function readWorkItems(
         const current = { label: snapshot.state.nativeLabel ?? null, state: snapshot.state };
         const offered = transitions?.filter(transition => !isCurrentTriageTaskTransitionV1(transition, current))
             .map(({ id, label, category }) => ({ id, label, category }));
+        const nativeRead = native.get(task);
+        const observation = request.includeNativeTaskFacts ? nativeRead?.observation : undefined;
+        const nativeDetail = observation?.kind === 'present' ? readInternalTaskDetailDataV1(observation.detailData) : null;
+        const claim = nativeRead?.claim;
+        const hasEarlierWork = nativeRead?.hasEarlierWork;
+        const savedJobLeadSessionId = nativeRead?.savedJobLeadSessionId;
+        const state = INTERNAL_TASK_STATES_V1.find(candidate => candidate === nativeDetail?.state);
+        const address = (nativeDetail !== null || claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined) && inventory !== null
+            ? readTaskBlockerAddressV1(task.entryRef, inventory.scope.accountId) : null;
+        const savedLeadSessionId = request.includeNativeTaskFacts ? nativeRead?.savedLeadSessionId : undefined;
+        const expectedVersion = observation?.kind === 'present' ? observation.snapshot.version : undefined;
         const item: PluginWorkItemV1 = {
+            ...(address !== null && inventory !== null ? { task: {
+                address,
+                ...(nativeDetail === null ? {} : {
+                    blockedBy: snapshot.relations?.blockedBy?.flatMap(ref => {
+                        const blocker = readTaskBlockerAddressV1(ref, inventory.scope.accountId);
+                        return blocker === null ? [] : [blocker];
+                    }) ?? [],
+                    ...(state === undefined ? {} : { state }),
+                    ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
+                    ...(expectedVersion === undefined ? {} : { version: expectedVersion }),
+                    ...(nativeDetail.acceptance?.asked ? { returnToAccept: nativeDetail.acceptance.returnVersion } : {}),
+                    ...(nativeDetail.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: nativeDetail.assignedAgent.sessionId }),
+                }),
+                ...(claim !== undefined ? { claim }
+                    : nativeDetail?.earlierResult !== undefined ? { returnedBy: nativeDetail.earlierResult.by } : {}),
+                ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+                ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
+                ...(savedLeadSessionId === undefined || expectedVersion === undefined ? {} : {
+                    savedTaskHandover: { leadSessionId: savedLeadSessionId, expectedVersion },
+                }),
+                ...nativeRead?.ownTaskFacts,
+                ...(nativeRead?.parent === undefined ? {} : { parent: {
+                    itemId: buildTriageEntryRouteSegmentV1(nativeRead.parent.ref), title: nativeRead.parent.title,
+                } }),
+                ...(nativeRead?.group ? { group: nativeRead.group } : {}),
+            } } : {}),
             title: snapshot.title, category: triageTaskStatusCategoryV1(snapshot.state),
             ...(snapshot.state.nativeLabel === undefined ? {} : { categoryLabel: snapshot.state.nativeLabel }),
             ...(snapshot.relations?.parent === undefined ? {} : { parentItemId: buildTriageEntryRouteSegmentV1(snapshot.relations.parent) }),

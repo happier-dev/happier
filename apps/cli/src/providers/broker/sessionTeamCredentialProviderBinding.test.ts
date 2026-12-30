@@ -1,4 +1,17 @@
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { activate as activateClaude, PLUGIN_MANIFEST as CLAUDE_MANIFEST } from '@happier-dev/plugins-claude';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectSessionObservedControlsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { applyNativeAgentConfigurationUpdate } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
+import { projectAgentSessionConfigurationFromMetadataSnapshot } from '@/agent/runtime/sessionConfigOptionOverrideSync';
+import { createSessionRuntimeModelsPublisher } from '@/agent/runtime/controls/sessionRuntimeModelsPublisher';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
+import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createClaudeAgentRuntime } from '../../../../../packages/plugins/claude/src/agent/runtime/nativeRuntime';
+import {
+  createDetachedClaudeExec, createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture,
+} from '../../../../../packages/plugins/claude/src/agent/runtime/engine.testkit';
 import { activate as activateQwen, PLUGIN_MANIFEST as QWEN_MANIFEST } from '@happier-dev/plugins-qwen';
 import { createBrokerProviderRegistry } from './providerBroker.testkit';
 import { projectNativeAgentProviderBindingConfiguration } from '@happier-dev/agent-session-host/nativeSessionConfiguration';
@@ -12,6 +25,7 @@ import { createProviderBrokerEndpointDiscovery } from './providerBrokerEndpointD
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
+import { resolveExecutionRunChildSelection } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { createDetachedRunTeamCredentialProviderBindingPreparer } from '@/daemon/providers/sessionTeamCredentialProviderBindingComposition';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -84,14 +98,14 @@ const materializeNullBrokerAuthoritySpawnEnv: ProviderAdapter['materialize'] = (
 
 function lease(adapter: ProviderAdapter, protocol = 'openai-responses', credentialHeader?: string,
   connectedAccountLaunch?: typeof KIMI_CONNECTED_ACCOUNT_LAUNCH, reasoningEffortValues?: readonly string[],
-  qwenAgent?: NonNullable<typeof QWEN_MANIFEST.contributes.agents>[number]): PluginRuntimeRegistryLease {
-  const agentId = qwenAgent?.id ?? 'codex';
-  const pluginId = qwenAgent ? QWEN_MANIFEST.id : 'happier.agent.codex';
+  agent?: Readonly<{ pluginId: string; definition: NonNullable<typeof QWEN_MANIFEST.contributes.agents>[number] }>): PluginRuntimeRegistryLease {
+  const agentId = agent?.definition.id ?? 'codex';
+  const pluginId = agent?.pluginId ?? 'happier.agent.codex';
   const registry = {
     contributes: {
       agentDefinitionsById: new Map([[agentId, { definition: {
         id: agentId, kindVersion: 1,
-        providerRequirements: qwenAgent?.providerRequirements ?? {
+        providerRequirements: agent?.definition.providerRequirements ?? {
           acceptsProtocols: [protocol], required: { streaming: true, toolRoundTrips: true },
           ...(reasoningEffortValues?.length ? { supportsReasoningEffort: true, reasoningEffortValues } : {}),
           credentialSupport: { supportsNoAuth: false, apiKeyTransports: [{
@@ -238,7 +252,7 @@ describe('Session Team credential Provider binding', () => {
         sourceFacts: { ...row.sourceFacts, endpoint: { ...row.sourceFacts.endpoint, id: application.endpointTemplateId, protocol },
           compatibilityOverrides: row.sourceFacts.compatibilityOverrides!.map(override => ({ ...override, agentTargetKey, protocol })) },
         brokerMachineId: payload.target.machineId },
-      lease: lease(adapter, protocol, undefined, undefined, nativeEfforts, qwenAgent),
+      lease: lease(adapter, protocol, undefined, undefined, nativeEfforts, qwenAgent ? { pluginId: QWEN_MANIFEST.id, definition: qwenAgent } : undefined),
       materializationBaseDir: '/tmp/happier-team-effort-test', signal,
       openBroker: async () => ({ ok: true, authority: selectedAuthority, target: {
         custodianAccountId: payload.target.custodianAccountId, brokerMachineId: payload.target.machineId,
@@ -286,6 +300,205 @@ describe('Session Team credential Provider binding', () => {
       }
       expect(forwarded).toHaveLength(3);
     } finally { await opened.cleanup(); }
+  });
+
+  it('sends and reports the selected effort for a shared Muse model on Claude across turns and resume', async () => {
+    vi.unstubAllGlobals();
+    const protocol = 'anthropic';
+    const modelId = 'muse-spark-1.2';
+    const definition = CLAUDE_MANIFEST.contributes.agents?.[0];
+    if (!definition) throw new Error('Missing Claude Agent declaration');
+    const pluginId = CLAUDE_MANIFEST.id;
+    const agentTargetKey = `agent:${pluginId}/${definition.id}`;
+    const activation = await createPluginTestkit({ manifest: CLAUDE_MANIFEST, module: { activate: activateClaude } });
+    onTestFinished(() => activation.dispose());
+    const adapter = activation.registration('agents', definition.id)?.providerBinding;
+    if (!adapter) throw new Error('Missing Claude Provider adapter');
+    const selection = { ...row.selection, agentTargetKey, modelId };
+    const application = { ...row.application, agentTargetKey, endpointTemplateId: 'messages', protocol };
+    const descriptor = { ...row.descriptor, id: modelId, name: 'Muse Spark 1.2',
+      capabilities: { ...row.descriptor.capabilities, reasoningControls: 'supported' as const },
+      modelOptions: [{
+        id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: 'Reasoning effort', type: 'select' as const,
+        currentValue: 'xhigh', options: ['low', 'medium', 'high', 'xhigh'].map(value => ({ value, name: value })),
+      }],
+    };
+    const sourceFacts = ProviderModelBindingSourceV1Schema.parse({
+      endpoint: { ...row.sourceFacts.endpoint, id: 'messages', protocol },
+      credential: { kind: 'apiKey', required: true, slotId: 'apiKey', transports: [{
+        id: 'api-key', protocols: [protocol], uses: ['runtime'],
+        destination: { kind: 'httpHeader', name: 'x-api-key', format: 'raw' },
+      }] },
+      compatibilityOverrides: row.sourceFacts.compatibilityOverrides?.map(override => ({ ...override, agentTargetKey, protocol })),
+    });
+    const payload = { ...authority.payload, application };
+    const signingKey = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
+    const selectedAuthority = { payload, signature: { ...authority.signature,
+      valueBase64Url: Buffer.from(tweetnacl.sign.detached(
+        Buffer.from(createProviderBrokerRouteGrantSigningInputV1(payload)), signingKey.secretKey)).toString('base64url'),
+    } };
+    const policySnapshot = {
+      resourceRevision: 3, sourceRevision: row.sourceRevision, application,
+      source: TeamCredentialSourceBindingV1Schema.parse({ v: 1, kind: 'provider_connection',
+        connectionId: 'pc_muse', connectionSecurityFingerprint: 'connection-security:v1:muse', credentialSlotId: 'apiKey' }),
+      policy: { allowedProtocolKinds: ['anthropic_messages' as const], allowedModelIds: [modelId], reasoningEffort: null },
+      modelCatalog: { models: [descriptor], resolveModel: (id: string) => id === modelId ? descriptor : null },
+    };
+    const forwarded: unknown[] = [];
+    const access = {
+      endpointUrl: () => 'http://127.0.0.1:1234',
+      request: async (request: { body?: Uint8Array }) => {
+        forwarded.push(JSON.parse(new TextDecoder().decode(request.body)));
+        return { ok: true, status: 200, statusText: 'OK', headers: {}, body: null };
+      },
+    };
+    const handler = createProviderBrokerRequestHandler({
+      shareAdmission: plainShareAdmission(), createRequestId: () => 'request-1',
+      authorizeModelCatalog: async () => ({ ok: true, requestPolicySnapshot: policySnapshot }),
+      resolveRequestPolicy: async () => policySnapshot,
+      admit: async () => ({ ok: true, access, sourceMemberKey: 'member' }),
+    });
+    const requester = { authenticatedRemoteEndpointId: payload.initiator.endpointId,
+      authority: selectedAuthority, expected: payload,
+      streamLifetime: { acquireSource: async () => ({ access, sourceMemberKey: 'member' }),
+        retire: async () => {}, close: async () => {} } };
+    const capability = 'c'.repeat(64);
+    const broker = await startProviderBrokerApplicationServer({ handler, localConsumer: {
+      agentProtocol: protocol,
+      authorize: headers => headers[MACHINE_HTTP_LOCAL_CAPABILITY_HEADER] === capability
+        || headers.authorization === `Bearer ${capability}` || headers['x-api-key'] === capability,
+      request: request => handler({ context: requester, request }),
+    } });
+    onTestFinished(() => broker.close());
+    const sessionId = payload.consumer.sessionId;
+    const providerSessionId = 'claude-shared-muse-checkpoint';
+    const cwd = '/tmp/happier-team-effort-test';
+    const stored = createMutableApiSessionClientFixture({ sessionId, metadata: createTestMetadata({
+      flavor: 'claude',
+      sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 1, currentModelId: modelId, availableModels: [descriptor] },
+      sessionConfigOptionOverridesV1: { v: 1, updatedAt: 2, overrides: { reasoning_effort: { value: 'low', updatedAt: 2 } } },
+    }) });
+    onTestFinished(() => stored.close());
+    const open = async (kind: 'create' | 'resume') => {
+      const signal = new AbortController().signal;
+      const admitted = await openSessionTeamCredentialProviderBinding({
+        consumer: payload.consumer, machineId: payload.initiator.machineId, agentId: definition.id, agentTargetKey, modelId,
+        binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: row.selection.resourceId,
+          teamId: row.selection.teamId, expectedResourceRevision: row.selection.expectedResourceRevision, deliveryMode: 'brokered' },
+        lease: lease(adapter, protocol, undefined, undefined, undefined, { pluginId, definition }),
+        materializationBaseDir: cwd, signal,
+        readCatalog: async () => [{ ...row, selection, descriptor, application, sourceFacts }],
+        openBroker: async () => ({ ok: true, authority: selectedAuthority, target: {
+          custodianAccountId: payload.target.custodianAccountId, brokerMachineId: payload.target.machineId,
+          endpointId: payload.target.endpointId, endpointRevision: 1, endpoint: { endpointId: payload.target.endpointId },
+        } }),
+        openTunnel: async () => ({ localPort: Number(new URL(broker.localConsumerEndpointUrl!).port), localCapability: capability,
+          observedPath: 'direct', retire: async () => {}, close: async () => {} }),
+      });
+      if (!admitted) throw new Error('Missing the admitted shared model');
+      onTestFinished(() => admitted.cleanup());
+      const configuration = projectNativeAgentProviderBindingConfiguration(projectAgentSessionConfigurationFromMetadataSnapshot({
+        metadata: stored.getMetadataSnapshot(), modelSelection: { source: 'team_resource', ...selection },
+        providerModelOptions: admitted.providerBinding.model.modelOptions,
+        mode: { value: null, updatedAtMs: 0 }, model: { value: modelId, updatedAtMs: 1 },
+        permissionIntent: { value: 'default', updatedAtMs: 0 },
+      }), admitted.providerBinding);
+      const values = Object.fromEntries(admitted.environmentOverlay.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]]));
+      const unset = admitted.environmentOverlay.filter(entry => entry.value === null).map(entry => entry.name);
+      const sdk = createSdkExecFixture();
+      const host = createTerminalHostFixture();
+      const boundary = createPluginContextFixture(host.service, createEventsFixture().service);
+      const publications = createNativeAgentSessionPublications({
+        agentId: definition.id, session: null, signal, isCurrent: () => true, supportsInFlightSteer: false,
+      });
+      // The process stand-in reads the actual launch arguments and environment.
+      let processFailure: unknown;
+      const exec = createDetachedClaudeExec(sdk, async value => {
+        if (!value || typeof value !== 'object' || Reflect.get(value, 'type') !== 'user') return;
+        try {
+          const { args = [], env } = launch.mock.lastCall![0].launch;
+          const readArg = (name: string) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+          const model = readArg('--model');
+          const effort = readArg('--effort');
+          const endpoint = new URL(env?.ANTHROPIC_BASE_URL ?? '');
+          expect(endpoint.origin).toBe(broker.localConsumerEndpointUrl);
+          const headers = new Headers({ 'content-type': 'application/json' });
+          if (env?.ANTHROPIC_AUTH_TOKEN) headers.set('authorization', `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`);
+          if (env?.ANTHROPIC_API_KEY) headers.set('x-api-key', env.ANTHROPIC_API_KEY);
+          const response = await fetch(new URL('v1/messages', endpoint), {
+            method: 'POST', headers,
+            body: JSON.stringify({ model, max_tokens: 32, ...(effort ? { output_config: { effort } } : {}) }),
+          });
+          expect(response.status).toBe(200);
+          const index = forwarded.length;
+          await sdk.emit({ type: 'system', subtype: 'init', session_id: providerSessionId, model });
+          await sdk.emit({ type: 'assistant', uuid: `assistant-${index}`, session_id: providerSessionId,
+            message: { id: `message-${index}`, role: 'assistant', model, content: [{ type: 'text', text: 'Ready' }] } });
+          await sdk.emit({ type: 'result', uuid: `result-${index}`, subtype: 'success', is_error: false,
+            session_id: providerSessionId, result: 'Ready' });
+        } catch (error) {
+          processFailure = error;
+          throw error;
+        }
+      });
+      const launch = vi.spyOn(exec.clients, 'spawn');
+      const runtime = createClaudeAgentRuntime({ plugin: { id: pluginId, version: '0.0.0' }, agent: { id: definition.id }, signal });
+      const native = await runtime.sessions.open({
+        ...(kind === 'resume' ? { kind, providerSessionId } : { kind }), sessionId, cwd,
+        configuration, providerBinding: admitted.providerBinding, launchEnvironment: { values, unset },
+      }, {
+        signal, services: { exec, logger: boundary.logger, settings: boundary.settings, storage: boundary.storage },
+        session: { id: sessionId, services: { ...publications.services, features: boundary.features,
+          terminalHost: host.service, sessionHooks: boundary.agentRuntime.sessionHooks, transcripts: boundary.agentRuntime.transcripts,
+          accountUsage: boundary.agentRuntime.accountUsage, workflowActivity: boundary.sessions.current.workflowActivity } },
+        workState: { publisher: () => ({ publish: async () => undefined }) },
+      } as unknown as AgentSessionRuntimeContext);
+      const publisher = createSessionRuntimeModelsPublisher({ agentId: definition.id, session: stored, source: publications.modelsSource });
+      const completed: string[] = [];
+      native.watch(event => { if (event.kind === 'turn-complete') completed.push(event.turnId); });
+      const turn = async (turnId: string) => {
+        await expect(native.send({ inputIds: [turnId], input: { text: turnId },
+          delivery: { kind: 'newTurn', turnId } })).resolves.toMatchObject({ status: 'admitted' });
+        await vi.waitFor(() => {
+          if (processFailure) throw processFailure;
+          expect(completed).toContain(turnId);
+        });
+        await publisher.flush();
+        return projectSessionObservedControlsV1(stored.getMetadataSnapshot())?.model;
+      };
+      return { native, launch, turn, configuration, binding: admitted.providerBinding, async stop() {
+        publisher.dispose();
+        await native.dispose('session_closed');
+        publications.dispose();
+        await admitted.cleanup();
+      } };
+    };
+    const first = await open('create');
+    let observed;
+    let changed;
+    try {
+      observed = await first.turn('first-turn');
+      const update = applyNativeAgentConfigurationUpdate(first.configuration, {
+        configOption: { id: PROVIDER_REASONING_EFFORT_OPTION_ID, value: 'medium' },
+      }, undefined, first.binding);
+      await expect(first.native.updateConfiguration!(update.request)).resolves.toMatchObject({ status: 'deferred' });
+      await stored.updateMetadata(metadata => ({ ...metadata, sessionConfigOptionOverridesV1: {
+        v: 1, updatedAt: update.snapshot.options.reasoning_effort!.updatedAtMs,
+        overrides: { reasoning_effort: { value: 'medium', updatedAt: update.snapshot.options.reasoning_effort!.updatedAtMs } },
+      } }));
+      changed = await first.turn('changed-turn');
+    } finally { await first.stop(); }
+    const resumed = await open('resume');
+    try {
+      const resumedObservation = await resumed.turn('resumed-turn');
+      expect(resumed.launch.mock.lastCall?.[0].launch.args).toEqual(expect.arrayContaining(['--resume', providerSessionId]));
+      expect(forwarded).toEqual(['low', 'medium', 'medium'].map(effort => ({
+        model: modelId, max_tokens: 32, output_config: { effort },
+      })));
+      expect([observed, changed, resumedObservation]).toEqual(['low', 'medium', 'medium'].map(reasoningEffort => ({
+        id: modelId, reasoningEffort,
+      })));
+    } finally { await resumed.stop(); }
   });
 
   it.each([
@@ -613,26 +826,35 @@ describe('Session Team credential Provider binding', () => {
         brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64), endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } } }),
       openTunnel: async () => ({ localPort: failingPort, localCapability: 'c'.repeat(64), observedPath: 'relay',
         retire: async () => undefined, close: async () => undefined }),
-    })).rejects.toThrow();
+    })).rejects.toMatchObject({ code: 'model_not_allowed' });
     expect(exposeAborted).toBe(true);
   });
 
-  it('marks a refusal of this computer\u2019s own Agent endpoint, so nobody blames the computer that shares the model', async () => {
-    const server = createServer((_req, res) => {
-      res.writeHead(204, { [PROVIDER_BROKER_ENDPOINT_PATH_HEADER]: '/v1' });
-      res.end();
-    });
+  it.each(['local refusal', 'caller cancellation'] as const)('preserves %s during Agent endpoint setup', async scenario => {
+    vi.unstubAllGlobals();
+    const cancellation = new AbortController();
+    const cancellationReason = new Error('Caller cancelled');
+    const endpointStarted = Promise.withResolvers<void>();
+    const server = createServer(() => { endpointStarted.resolve(); });
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    onTestFinished(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
+    onTestFinished(async () => {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    });
     const { port } = server.address() as { port: number };
     const refused = await openExactSessionTeamCredentialProviderBinding({
       sessionId: 'session-1', machineId: 'worker-1', agentId: 'codex',
       selection: { ...row.selection, descriptor: row.descriptor, application: row.application,
         sourceRevision: row.sourceRevision, sourceFacts: row.sourceFacts, brokerMachineId: 'broker-1' },
       lease: lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv }),
-      materializationBaseDir: '/tmp/happier-team-target', signal: new AbortController().signal,
-      exposeEndpoint: async () => {
-        // The own owner's cause carries a step of its own.
+      materializationBaseDir: '/tmp/happier-team-target', signal: cancellation.signal,
+      exposeEndpoint: async ({ signal }) => {
+        await endpointStarted.promise;
+        if (scenario === 'caller cancellation') {
+          cancellation.abort(cancellationReason);
+          signal.throwIfAborted();
+        }
+        // The local endpoint owner reports a lower-level step.
         throw Object.assign(new Error('no route into the container'), { failureCause: {
           phase: 'providers.runtime_start', errorClass: 'Error', errorCode: 'ECONNREFUSED', httpStatus: null } });
       },
@@ -641,9 +863,13 @@ describe('Session Team credential Provider binding', () => {
       openTunnel: async () => ({ localPort: port, localCapability: 'c'.repeat(64), observedPath: 'relay',
         retire: async () => undefined, close: async () => undefined }),
     }).then(() => null, (error: unknown) => error);
-    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused });
-    expect(issue).toMatchObject({ code: 'provider_endpoint_unavailable', failureCause: { actionCause: {
-      phase: 'providers.team_credential.consumer_endpoint', errorCode: 'ECONNREFUSED' } } });
+    if (scenario === 'caller cancellation') {
+      expect(refused).toBe(cancellationReason);
+    } else {
+      const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: refused });
+      expect(issue).toMatchObject({ code: 'provider_endpoint_unavailable', failureCause: { actionCause: {
+        phase: 'providers.team_credential.consumer_endpoint', errorCode: 'ECONNREFUSED' } } });
+    }
   });
 
   it.each(['brokered', 'direct', 'vendor-native'] as const)('admits an experimental Team pairing without anyone confirming (%s)', async deliveryMode => {
@@ -1372,6 +1598,65 @@ describe('Session Team credential Provider binding', () => {
     await retained[0]();
     await launch.cleanupOnExit();
     expect(order).toEqual([...firstAttempt, 'retire-attempt', 'transport-close']);
+  });
+
+  it.each(['allowed', 'forbidden'] as const)('checks whether a model-only override on the parent Team connection is %s at Run launch', async availability => {
+    const backendTarget = { kind: 'builtInAgent', agentId: 'codex' } as const;
+    const leaseForAgent = lease({ v: 1, adapterVersion: 1, prepare: prepareSpawnEnv, materialize: materializeBrokerAuthoritySpawnEnv });
+    const signal = new AbortController().signal;
+    const machineId = authority.payload.initiator.machineId;
+    const otherModel = 'gpt-5.1';
+    const otherRow = { ...row, selection: { ...row.selection, modelId: otherModel }, descriptor: { ...row.descriptor, id: otherModel } };
+    const catalog = availability === 'allowed' ? [row, otherRow] : [row];
+    const openBroker = vi.fn<ExactOpenBroker>(async request => ({
+      ok: true, authority: { ...authority, payload: { ...authority.payload, consumer: request.consumer } },
+      target: { custodianAccountId: 'account-2', brokerMachineId: 'broker-1', endpointId: 'b'.repeat(64),
+        endpointRevision: 1, endpoint: { endpointId: 'b'.repeat(64) } },
+    }));
+    const open = (
+      selection: TeamCredentialProviderModelCatalogEntryV1['selection'],
+      consumer: NonNullable<Parameters<typeof openSessionTeamCredentialProviderBinding>[0]['consumer']>,
+    ) => openSessionTeamCredentialProviderBinding({
+      consumer, machineId, agentId: backendTarget.agentId,
+      agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+      binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId,
+        expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
+      lease: leaseForAgent, materializationBaseDir: '/tmp/happier-team-broker-test', signal,
+      readCatalog: async () => catalog, openBroker,
+      openTunnel: async () => ({ localPort: 43123, localCapability: 'c'.repeat(64), observedPath: 'direct',
+        retire: async () => undefined, close: async () => undefined }),
+    });
+    const parent = await open(row.selection, authority.payload.consumer);
+    if (!parent) throw new Error('Expected the parent Session Team Provider binding');
+    onTestFinished(() => parent.cleanup());
+    openBroker.mockClear();
+
+    const child = resolveExecutionRunChildSelection({
+      backendTarget, lifecycle: 'attached', modelId: otherModel,
+      parent: { status: 'applied', backendTarget, connectedServices: null,
+        modelId: parent.providerBinding.model.id, teamCredentialModel: row.selection },
+    });
+    const launch = prepareExecutionRunRuntimeProviderLaunch({
+      scope: 'session_owned', backendTarget, agentId: backendTarget.agentId, runId: 'run-1', machineId,
+      happyHomeDir: '/tmp/happier-team-broker-test', teamCredentialModel: child.teamCredentialModel,
+      prepareTeamCredentialProviderBinding: async ({ selection, runId }) => selection
+        ? await open(selection, { kind: 'execution_run', executionRunId: runId }) : null,
+    });
+
+    if (availability === 'forbidden') {
+      await expect(launch).rejects.toMatchObject({ code: 'team_credential_provider_selection_not_current' });
+      expect(openBroker).not.toHaveBeenCalled();
+      return;
+    }
+    const prepared = await launch;
+    onTestFinished(() => prepared.cleanupOnExit?.());
+    expect(prepared.providerBinding).toMatchObject({
+      source: { kind: 'team_resource', resourceId: row.selection.resourceId, resourceRevision: row.selection.expectedResourceRevision },
+      model: { id: otherModel },
+    });
+    expect(openBroker).toHaveBeenCalledWith(expect.objectContaining({
+      resourceId: row.selection.resourceId, modelId: otherModel, consumer: { kind: 'execution_run', executionRunId: 'run-1' },
+    }), signal);
   });
 
   it('refuses a withdrawn catalog selection at the next open before acquiring the carrier or materializing the Agent', async () => {

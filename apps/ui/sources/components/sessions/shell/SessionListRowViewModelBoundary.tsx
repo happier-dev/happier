@@ -41,7 +41,7 @@ import type {
     RegisterSessionListTreeRowBounds,
     UnregisterSessionListTreeRowBounds,
 } from './SessionListHeaderFrame';
-import { deleteSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { deleteExistingSessionDraft } from '@/components/sessions/drafts/deleteExistingSessionDraft';
 import { useSessionListRowExistingDraft } from './useSessionListRowExistingDraft';
 import type { SessionItemProps } from './SessionItem';
 import { useEffectiveSessionAppearanceColor } from '@/hooks/session/useSessionAppearance';
@@ -157,9 +157,7 @@ export const SessionListRowViewModelBoundary = React.memo(function SessionListRo
     const sessionId = props.item.sessionId;
     const hasDraft = draft !== null;
     const onDeleteDraft = React.useMemo(() => (draftScope && hasDraft
-        ? async (): Promise<void> => {
-            await deleteSessionDraft({ scope: draftScope, address: { kind: 'session', sessionId } });
-        }
+        ? () => deleteExistingSessionDraft({ scope: draftScope, sessionId })
         : undefined), [draftScope, hasDraft, sessionId]);
     const audiencePresentationsBySessionKey = React.useMemo(
         () => (rowKey && props.audience !== undefined ? new Map([[rowKey, props.audience]]) : undefined),

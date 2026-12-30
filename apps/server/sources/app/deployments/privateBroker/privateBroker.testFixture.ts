@@ -23,8 +23,8 @@ Pool.prototype.connect = function (this: Pool, ...args: unknown[]) {
     return connect.apply(this, args);
 } as typeof Pool.prototype.connect;
 
-export async function createBrokerTestDatabase() {
-    const database = new PGlite();
+export async function createBrokerTestDatabase(loadDataDir?: Blob) {
+    const database = new PGlite({ loadDataDir });
     const listener = new FramedPgliteSocketServer({ db: database, host: '127.0.0.1', port: 0 });
     try {
         await database.waitReady;

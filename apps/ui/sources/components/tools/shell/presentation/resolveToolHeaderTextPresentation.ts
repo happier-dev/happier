@@ -9,9 +9,25 @@ import { t } from '@/text';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveAskUserQuestionAnsweredByLabel } from '@/components/tools/renderers/workflow/askUserQuestionCardState';
 import { resolveToolDisplayTitle } from '@happier-dev/session-core/tools';
+import { readHappierActionToolName } from '@happier-dev/protocol/actions/happierActionToolResult';
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
 import { resolveToolWorkKind } from './toolWorkKind';
 import { resolveToolAutoReviewStatusText } from './resolveToolAutoReviewStatusText';
+import { normalizeAskUserQuestionInput, resolveRecordedAskUserQuestionSubtitle } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
+
+export function resolveAskUserQuestionHeaderSubtitle(
+    tool: ToolCall,
+    subtitle: string | null,
+    detail: ToolViewDetailLevel,
+    bodyVisible: boolean,
+): string | null {
+    if (bodyVisible) return null;
+    if (tool.state === 'running') {
+        return normalizeAskUserQuestionInput(tool.input)?.questions.map(question => question.question).join(' · ') || null;
+    }
+    return detail === 'title' ? resolveRecordedAskUserQuestionSubtitle(tool) : subtitle;
+}
 
 let cachedKnownToolKeys: string[] | null = null;
 function readKnownToolKeys(): string[] {
@@ -111,12 +127,13 @@ export function resolveToolHeaderTextPresentation(params: {
     const answeredBy = actor?.success ? actor.data : null;
     const answeredByLabel = resolveAskUserQuestionAnsweredByLabel({ ...params, answeredBy });
 
-    if (tool.name.startsWith('mcp__')) {
+    const toolName = tool.name === 'other' ? readHappierActionToolName(tool.name, tool.input) : tool.name;
+    if (toolName.startsWith('mcp__')) {
         return {
-            normalizedToolName: tool.name,
+            normalizedToolName: toolName,
             usedInferenceFallback: false,
-            title: formatMCPTitle(tool.name, tool.permission?.mcpTool, tool.input),
-            subtitle: formatMCPToolSubtitle(tool.name, tool.input),
+            title: formatMCPTitle(toolName, tool.permission?.mcpTool, tool.input),
+            subtitle: formatMCPToolSubtitle(toolName, tool.input),
             statusText: resolveToolAutoReviewStatusText(tool.input),
             answeredBy,
             answeredByLabel,
@@ -136,7 +153,8 @@ export function resolveToolHeaderTextPresentation(params: {
             statusText = extracted;
         }
     }
-    statusText ??= resolveToolAutoReviewStatusText(tool.input);
+    if (normalizedToolName === 'AskUserQuestion') statusText = null;
+    else statusText ??= resolveToolAutoReviewStatusText(tool.input);
 
     const knownTitle = knownTool?.title
         ? typeof knownTool.title === 'function' ? knownTool.title({ tool, metadata }) : knownTool.title

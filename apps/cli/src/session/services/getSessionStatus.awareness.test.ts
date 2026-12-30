@@ -27,7 +27,7 @@ import { SessionStatusActionResultV1Schema } from '@happier-dev/protocol/session
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { buildSessionTurnsProjectionV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { AutomationRunCauseSchema, createActionExecutor } from '@happier-dev/protocol';
+import { ApprovalProfileV1Schema, AutomationRunCauseSchema, createActionExecutor } from '@happier-dev/protocol';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { deriveActivitySummaryFromAgentState } from '@/api/session/deriveActivitySummaryFromAgentState';
@@ -36,6 +36,9 @@ import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionCon
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { settleLazyImports } from '@/testkit/async/settleLazyImports';
+import { normalizeInteractionTransientQuestionsV1, toStructuredQuestionPermissionInput } from '@happier-dev/protocol/plugins/interactions/transientV1';
+import { SESSION_NEEDS_YOU_REQUEST_SOURCE } from '@/agent/permissions/requestKind';
+import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permissionMapping';
 
 const { mockIo } = vi.hoisted(() => ({ mockIo: vi.fn() }));
 vi.mock('axios', async (importOriginal) => {
@@ -81,6 +84,58 @@ describe('getSessionStatus awareness acquisition', () => {
         agentState: { version: patch.mode === 'owner' ? patch.agentState.expectedVersion : patch.source.agentState.version + 1 },
       } };
     });
+  });
+
+  it('resolves only the current native offer when two approvals share a tool call', async () => {
+    const turnId = 'active-turn';
+    const offer = (requirementId: string, createdAt: number) => ({
+      tool: 'Bash', arguments: {}, createdAt, turnId, kind: 'permission' as const,
+      nativeChoices: createAcpNativePermissionChoices(requirementId, [
+        { optionId: requirementId, name: 'Run once', kind: 'allow_once' },
+      ]),
+    });
+    const first = offer('first-offer', 150);
+    const replacement = offer('replacement-offer', 160);
+    const settled = { completedRequests: { tool: { ...first, completedAt: 151, status: 'approved' as const } } };
+    const state = { ...settled, requests: { tool: replacement } };
+    const occurrences = [
+      ...deriveActivitySummaryFromAgentState({ requests: { tool: first } }).newUserActionRequiredOccurrences,
+      ...deriveActivitySummaryFromAgentState(state, settled).newUserActionRequiredOccurrences,
+    ];
+    expect(occurrences.map(occurrence => occurrence.occurredAt)).toEqual([150, 160]);
+    expect(deriveActivitySummaryFromAgentState(state, state).newUserActionRequiredOccurrences).toEqual([]);
+    const fields = buildSessionMetadataEnvelopeFields({
+      writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }),
+      credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
+      metadata: { path: '/workspace', host: 'host' },
+      agentState: state,
+    });
+    vi.mocked(axios.get).mockImplementation(async url => {
+      if (String(url).endsWith('/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+      if (String(url).endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, share: null, active: true, encryptionMode: 'plain', metadataLayoutVersion: 1,
+        metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, agentState: fields.agentState,
+        latestTurnId: turnId, latestTurnStatus: 'in_progress',
+      }) } };
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    const results = [];
+    for (const occurrence of occurrences) {
+      const evidence = { event: 'userActionRequired', sourceSessionId: sessionId, sourceTurnId: turnId,
+        requestId: occurrence.requestId, requestKind: occurrence.requestKind } as const;
+      const triggerId = 'approval-trigger';
+      results.push(await getSessionStatus({ credentials, idOrPrefix: sessionId, live: false,
+        workflowAutomationCause: AutomationRunCauseSchema.parse({
+          kind: 'trigger', triggerId, triggerRevision: 1, triggerKind: 'sessionLifecycle', occurredAt: occurrence.occurredAt,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { ...evidence, v: 1,
+            kind: 'sessionLifecycle', occurredAt: occurrence.occurredAt } }),
+          evidence: { ...evidence, policy: { kind: 'everyMatch' } },
+        }),
+      }));
+    }
+    expect(results[0]).toMatchObject({ ok: true, pendingRequests: [{ requestId: 'tool' }] });
+    expect(results[0]).not.toHaveProperty('triggeringPendingRequest');
+    expect(results[1]).toMatchObject({ ok: true, triggeringPendingRequest: { requestId: 'tool' } });
   });
 
   it('backfills a missing display after an authorized full owner status read without refetching the captured tuple', async () => {
@@ -630,12 +685,24 @@ describe('getSessionStatus awareness acquisition', () => {
     });
   });
 
-  it.each(['plain', 'e2ee'] as const)('skips the superseded occurrence before classifying a republished question (%s)', async mode => {
+  it.each([
+    { mode: 'plain', recordedKind: true },
+    { mode: 'e2ee', recordedKind: true },
+    { mode: 'plain', recordedKind: false },
+  ] as const)('skips the superseded occurrence before classifying a republished question ($mode, recorded kind: $recordedKind)', async ({ mode, recordedKind }) => {
     const selectedCredentials = mode === 'plain' ? credentials : e2eeCredentials;
     const requestId = 'republished-question';
     const turnId = 'turn-in-progress';
+    const questionArguments = toStructuredQuestionPermissionInput(normalizeInteractionTransientQuestionsV1({
+      kind: 'questions', questions: [{ id: 'continue', type: 'text', prompt: 'Continue?' }],
+    }));
     const first = { requests: { [requestId]: {
-      kind: 'user_action' as const, tool: 'AskUserQuestion', turnId, createdAt: 100, arguments: { question: 'Continue?' },
+      kind: 'user_action' as const, tool: 'AskUserQuestion', turnId, createdAt: 100, arguments: questionArguments,
+      source: SESSION_NEEDS_YOU_REQUEST_SOURCE,
+      questionV1: { type: 'decision', mode: 'continue', assumption: 'Use the current wording', lasting: false } as const,
+      ...(recordedKind ? { questionKind: 'wording' as const } : {}),
+      currentHandler: { kind: 'person' as const },
+      responseTarget: { kind: 'session_question_answer' as const, sessionId, sourceTurnId: turnId },
     } } };
     const replacement = { requests: { [requestId]: { ...first.requests[requestId], createdAt: 200 } } };
     const fields = buildSessionMetadataEnvelopeFields({
@@ -679,8 +746,13 @@ describe('getSessionStatus awareness acquisition', () => {
     const occurrences = [...deriveActivitySummaryFromAgentState(first).newUserActionRequiredOccurrences,
       ...deriveActivitySummaryFromAgentState(replacement, first).newUserActionRequiredOccurrences];
     expect(occurrences.map(occurrence => occurrence.occurredAt)).toEqual([100, 200]);
+    const profile = ApprovalProfileV1Schema.parse({ id: 'lead-safe', name: 'Lead safe', actions: {
+      'session.user_action.answer': { sessionAttention: {
+        allowedAttentionKinds: ['decision'], allowDanger: false, allowedQuestionKinds: ['wording'], allowedProjectIds: ['shop'],
+      } },
+    } });
     const results = [];
-    for (const occurrence of occurrences) {
+    for (const occurrence of recordedKind ? occurrences : occurrences.slice(1)) {
       const triggerId = 'question-triage';
       const evidence = { event: 'userActionRequired', sourceSessionId: sessionId, sourceTurnId: occurrence.sourceTurnId,
         requestId: occurrence.requestId, requestKind: occurrence.requestKind, attentionKind: 'decision' } as const;
@@ -703,7 +775,9 @@ describe('getSessionStatus awareness acquisition', () => {
         action: {
           executor, observeRun: async () => { throw new Error('Unexpected Run'); },
           buildContext: async execution => ({ ...buildWorkflowActionContext(execution),
-            runtimeAccountId: 'requester', expectedAccountId: 'requester' }),
+            runtimeAccountId: 'requester', expectedAccountId: 'requester', sessionAttentionProjectId: 'shop',
+            approvalProfileId: profile.id,
+            approvalProfile: { profile, resolution: { status: 'available', requestedId: profile.id } } }),
         },
       });
       reads.length = 0;
@@ -717,10 +791,26 @@ describe('getSessionStatus awareness acquisition', () => {
         turnReads: reads.filter(path => path === `/v1/sessions/${sessionId}/turns`).length });
     }
 
+    if (!recordedKind) {
+      expect(results).toMatchObject([
+        { outcome: { state: 'skipped', reason: 'no_work' }, classifierTurns: 0, statusReads: 1, turnReads: 0 },
+      ]);
+      return;
+    }
     expect(results).toMatchObject([
       { outcome: { state: 'skipped', reason: 'stale' }, classifierTurns: 0, statusReads: 1, turnReads: 0 },
       { outcome: { state: 'skipped', reason: 'abstain' }, classifierTurns: 1, statusReads: 1, turnReads: 0 },
     ]);
+
+    const readNotice = (requestCreatedAt: number) => executor.execute('session.status.get', {
+      sessionId, pendingRequest: { requestId, turnId, requestCreatedAt },
+    }, { surface: 'cli' });
+    const earlierNotice = await readNotice(100);
+    expect(earlierNotice).toMatchObject({ ok: true, result: { pendingRequests: [{ requestId }] } });
+    expect(earlierNotice).not.toHaveProperty('result.triggeringPendingRequest');
+    expect(await readNotice(200)).toMatchObject({ ok: true, result: {
+      triggeringPendingRequest: { requestId, turnId, arguments: questionArguments },
+    } });
   });
 
   it.each(['plain', 'e2ee'] as const)('does not reopen a hostless historical-Turn question after unarchive (%s)', async mode => {

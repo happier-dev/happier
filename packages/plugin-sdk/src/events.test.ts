@@ -95,6 +95,46 @@ describe('EventsService contract', () => {
         expect(JSON.stringify(reports)).not.toContain('never-publish');
     });
 
+    it.each(['checkpointedPull', 'socket', 'durablePush'] as const)(
+        'projects a missing computer according to the %s delivery contract',
+        async transport => {
+            const source = sourceDefinition('trigger-1');
+            const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+            const observationTransport = transport === 'durablePush' ? {
+                kind: transport, webhookEndpointId,
+                endpointMaterializationRef: source.observationTransport.watcherMaterializationRef, observationStartsAt: 0,
+            }
+                : { ...source.observationTransport, kind: transport };
+            const reports: unknown[] = [];
+            const context = {
+                signal: new AbortController().signal,
+                services: { actions: { async execute(actionId: string, input: unknown) {
+                    if (actionId === 'automation.event.sources.list') return {
+                        kind: 'page', revision: '1', definitions: [{ ...source, observationTransport }], nextCursor: null,
+                    };
+                    if (actionId === 'automation.event.admit') return {
+                        results: [{ kind: 'blocked', reason: 'noEnabledAssignment', checkpointSafe: false }],
+                    };
+                    if (actionId === 'automation.event.source.status.report') { reports.push(input); return {}; }
+                    throw new Error(`Unexpected Action ${actionId}`);
+                } } },
+            } as unknown as PluginInvocationContext;
+            const observation = {
+                eventRef: source.eventRef, sourceInstanceId: source.sourceInstanceId, sourceContractVersion: 1,
+                occurrenceId: 'occurrence-1', occurredAt: 1, observationReceivedAt: 1,
+                observedDelta: 1 as const, payload: {},
+            };
+            const disposition = transport === 'durablePush'
+                ? await publicEvents.admitDurablePushPluginEventObservationV1(observation, context, webhookEndpointId)
+                : transport === 'socket' ? await publicEvents.admitSessionSocketPluginEventObservationV1(observation, context)
+                    : await publicEvents.admitCheckpointedPluginEventObservationV1(observation, context);
+            expect(disposition.kind).toBe(transport === 'durablePush' ? 'checkpointSafe' : 'unsettled');
+            expect(reports).toContainEqual(expect.objectContaining(transport === 'durablePush'
+                ? { kind: 'source', state: 'observing', code: 'none', lastDispositionAt: 1, admittedDelta: 0, skippedDelta: 1 }
+                : { kind: 'source', state: 'attention', code: 'admissionUnavailable', lastDispositionAt: null, admittedDelta: 0, skippedDelta: 0 }));
+        },
+    );
+
     it('names the refusal when the current definitions cannot be read', async () => {
         const context = {
             signal: new AbortController().signal,

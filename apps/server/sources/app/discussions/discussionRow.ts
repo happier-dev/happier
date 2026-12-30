@@ -4,6 +4,7 @@ export const DISCUSSION_SELECT = {
     encryptionMode: true,
     dataEncryptionKey: true,
     anchorV1: true,
+    settingsV1: true,
     roundOutcomeV1: true,
     openCommentCount: true,
     anchorSessionId: true,
@@ -23,6 +24,7 @@ export type DiscussionRow = Readonly<{
     encryptionMode: string;
     dataEncryptionKey: Uint8Array;
     anchorV1: unknown;
+    settingsV1: unknown;
     roundOutcomeV1: unknown;
     openCommentCount: number;
     anchorSessionId: string | null;

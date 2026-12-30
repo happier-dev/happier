@@ -65,7 +65,7 @@ describe('/server legacy entry', () => {
         route.module.router.setParams({ groupEditor: '1', groupServerIds: '[]' });
         await renderServerRoute();
         expect(route.spies.replace).toHaveBeenCalledWith({
-            pathname: '/settings/server/groups/new',
+            pathname: '/settings/server/groups/draft/new',
             params: { groupServerIds: '[]' },
         });
     });

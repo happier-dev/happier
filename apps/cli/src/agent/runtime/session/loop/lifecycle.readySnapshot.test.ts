@@ -63,6 +63,7 @@ describe('host ready after a provider successor starts', () => {
   it.each([
     { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false },
     { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false },
+    { hostAnswer: null, eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, withdrawReply: true },
     { hostAnswer: 'HOST_ANSWER', eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false },
     { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: true, omitReceipt: false, combinedCard: false, rejectDiff: false },
     { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: true, combinedCard: false, rejectDiff: false },
@@ -82,8 +83,9 @@ describe('host ready after a provider successor starts', () => {
     { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true },
     { hostAnswer: null, eagerStartup: true, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, takenOver: true, guest: true },
     { hostAnswer: 'HOST_ANSWER', eagerStartup: false, retirePreview: false, omitReceipt: false, combinedCard: false, rejectDiff: false, keptOutsideHome: true },
-  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure/$failureDetails, Finished hold=$finishedHold, takeover=$takenOver, kept outside the Home=$keptOutsideHome)', async (scenario) => {
+  ])('preserves host results across preview retirement=$retirePreview, receipt omission=$omitReceipt, withdrawn reply=$withdrawReply and eager startup=$eagerStartup/$hostAnswer (combined card=$combinedCard, reject Diff=$rejectDiff, failure=$failure/$failureDetails, Finished hold=$finishedHold, takeover=$takenOver, kept outside the Home=$keptOutsideHome)', async (scenario) => {
     const { hostAnswer, eagerStartup, retirePreview, omitReceipt, combinedCard, rejectDiff } = scenario;
+    const withdrawReply = 'withdrawReply' in scenario && scenario.withdrawReply;
     const failure = 'failure' in scenario && scenario.failure;
     // The computer's own account details of a failure can arrive after the next turn has begun to answer.
     const failureDetails = 'failureDetails' in scenario && scenario.failureDetails;
@@ -203,6 +205,12 @@ describe('host ready after a provider successor starts', () => {
           emit({ kind: 'runtime-activity-snapshot', ...(finishedHold === 'jobs' ? { state: 'active', activeCount: 1 }
             : { state: 'idle', activeCount: 0, scheduledWake }) });
         }
+        if (withdrawReply && providerDispatchCount === 1) {
+          const turnId = request.delivery.turnId;
+          emit({ kind: 'transcript-message-committed', turnId, messageId: 'stopped-half',
+            role: 'assistant', text: 'WITHDRAWN_HALF' });
+          emit({ kind: 'transcript-message-retracted', turnId, messageIds: ['stopped-half'] });
+        }
         if (answer) emit({ kind: 'message-delta', turnId: request.delivery.turnId, channel: 'assistant', text: answer });
         emit(failure ? { kind: 'turn-failed', turnId: request.delivery.turnId,
           diagnostic: { code: 'empty_failure', severity: 'error', message: 'Failed before any assistant output' } }
@@ -287,6 +295,12 @@ describe('host ready after a provider successor starts', () => {
           const seq = ++observedSeq;
           failureMarkerSeqs.set(body.id, seq);
           return { persisted: true as const, delivered: true as const, committedSequence: seq };
+        }
+        if (withdrawReply && body.type === 'message' && !body.message) {
+          const row = transcriptRows.find(row => row.localId === options.localId);
+          if (!row) throw new Error('Expected the withdrawal to use the original assistant row');
+          row.content = { t: 'plain', v: buildAcpAgentMessageEnvelope({ provider: providerId, body, meta: options.meta }) };
+          return { persisted: true as const, delivered: true as const, committedSequence: row.seq };
         }
         if (extracted) {
           const seq = ++observedSeq;
@@ -578,7 +592,7 @@ describe('host ready after a provider successor starts', () => {
       expect(observed.ok).toBe(true);
       if (!observed.ok) throw new Error('Missing original input observation');
       const classified = classifyWorkflowSessionInputResult(observed.result);
-      if (omitReceipt) expect(classified).toMatchObject({ kind: 'failed', code: 'session_input_failed' });
+      if (omitReceipt) expect(classified).toMatchObject({ kind: 'failed', code: 'runtime_transcript_required_admission_failed' });
       else if (hostAnswer) {
         expect(classified).toMatchObject({ kind: 'completed', result: hostAnswer });
         if (classified.kind !== 'completed') throw new Error('Missing committed reply');
@@ -586,6 +600,7 @@ describe('host ready after a provider successor starts', () => {
         expect(stored?.index.lifecycle).toBe('completed');
         expect(stored?.progress.result).toBe(hostAnswer);
       } else expect(classified).toMatchObject({ kind: 'needs_attention', code: 'session_input_result_unavailable' });
+      if (withdrawReply) expect(JSON.stringify(sentNotifications)).not.toContain('WITHDRAWN_HALF');
       expect.soft(readyPreviews).toEqual(omitReceipt ? [null] : retirePreview ? [null, null] : [hostAnswer, secondHostAnswer]);
       await vi.waitFor(() => expect(sentNotifications).toHaveLength(omitReceipt ? 1 : 2));
       expect(readyEvents).toEqual(hostTurnIds.slice(omitReceipt ? 1 : 0).map(completedTurnId => ({

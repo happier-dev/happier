@@ -5,9 +5,9 @@ import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows
 import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
-import { compareWorkflowAuthoredOccurrenceOrderV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
-  resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
-  type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
+  projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
+  type WorkflowAuthoredOccurrenceV1, type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { readWorkflowEngineChoiceV1, resolveWorkflowEngineSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowCoordinatorInvocation, WorkflowCoordinatorStore } from './coordinator';
 import type { WorkflowJsonValue } from './input';
@@ -16,6 +16,28 @@ import { materializeWorkflowContainerResult } from './workflowContainerResult';
 type Address = WorkflowInvocationPathV1;
 type Inputs = Readonly<Record<string, WorkflowJsonValue>>;
 const rootPath: Address = { blockId: '$root', scope: [] };
+
+export function workflowCallOwnsBrowser(caller: WorkflowDefinitionV1['purpose'], child: WorkflowDefinitionV1['purpose']) {
+  return child === 'test' || caller === 'suite';
+}
+
+export function workflowCalledTestAncestors(
+  path: Address, definition: WorkflowDefinitionV1, children: Readonly<Record<string, WorkflowDefinitionV1>>,
+) {
+  const tests: Address[] = [];
+  let purpose = definition.purpose;
+  const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, children);
+  path.scope.forEach((marker, index) => {
+    if (marker.kind !== 'workflow') return;
+    const callPath = { blockId: marker.blockId, scope: path.scope.slice(0, index) };
+    const call = locate(callPath)?.block;
+    if (call?.kind !== 'workflow') return;
+    const childPurpose = children[call.workflowRef]?.purpose;
+    if (workflowCallOwnsBrowser(purpose, childPurpose)) tests.push(callPath);
+    purpose = childPurpose ?? (purpose ? 'test' : undefined);
+  });
+  return tests;
+}
 
 export class WorkflowExecutionSeedError extends Error {
   constructor(readonly code: 'workflow_seed_cut_invalid' | 'workflow_seed_input_changed' | 'workflow_seed_custody_unavailable') {
@@ -136,15 +158,15 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     }
   }
   const positionOf = (
-    path: Address, order: readonly number[], cutOrder: readonly number[],
+    path: Address, occurrence: WorkflowAuthoredOccurrenceV1, cutOccurrence: WorkflowAuthoredOccurrenceV1,
     locate: ReturnType<typeof createWorkflowAuthoredOccurrenceLocatorV1>,
   ) => seed.kind === 'replay'
-    ? compareWorkflowReplayOccurrenceV1({ path, order, cut: seed.fromOccurrencePath, cutOrder, locate,
+    ? compareWorkflowReplayOccurrenceV1({ path, occurrence, cut: seed.fromOccurrencePath, cutOccurrence, locate,
       wasFrameCompleted: frame => completedFrames.has(keyOf(frame)) })
-    : compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
+    : compareWorkflowAuthoredOccurrencesV1(occurrence, cutOccurrence);
   const classify = (path: Address): WorkflowAuthoredOccurrencePositionV1 => {
     const occurrence = targetOccurrences(path);
-    return occurrence ? positionOf(path, occurrence.order, target.order, targetOccurrences) : invalidCut();
+    return occurrence ? positionOf(path, occurrence, target, targetOccurrences) : invalidCut();
   };
   const shouldExecute = (path: Address) => {
     const position = classify(path);
@@ -163,8 +185,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
   const sourceFacts = new Map(seed.source?.facts.map(fact => [fact.index.id, fact]));
   const readSourceInvocation = async (id: string): Promise<WorkflowInvocationBindingRowV1 | undefined> => {
     const fact = sourceFacts.get(id);
-    return fact ? { index: fact.index, progress: { ...fact.progress, kind: 'happier.workflow-progress.v1',
-      logicalInvocationRecordId: id } } : undefined;
+    return fact && seed.source ? projectWorkflowSeedInvocationBindingV1(fact, seed.source.seededFromRunId) : undefined;
   };
   const rowsByKey = new Map<string, WorkflowCoordinatorInvocation>();
   const rowsByPath = new Map<string, WorkflowCoordinatorInvocation>();
@@ -185,7 +206,7 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     const at = sourceFacts.get(source.sourceAttemptId);
     if (source.seededFromRunId === runId || !at || at.index.runId !== source.seededFromRunId
       || at.index.attempt !== at.progress.attempt || !sameAuthoredValue(at.progress.invocationPath, seed.fromOccurrencePath)
-      || !sourceCut || compareWorkflowAuthoredOccurrenceOrderV1(sourceCut.order, target.order) !== 'selected') return invalidCut();
+      || !sourceCut || compareWorkflowAuthoredOccurrencesV1(sourceCut, target) !== 'selected') return invalidCut();
     let ancestor = at;
     const seen = new Set([at.index.id]);
     while (ancestor.index.parentRecordId !== null) {
@@ -199,8 +220,8 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const { index, progress } = fact;
       if (index.lifecycle === 'superseded' || progress.invocationPath.blockId === rootPath.blockId) continue;
       const old = sourceOccurrences(progress.invocationPath);
-      if (!old || index.runId !== source.seededFromRunId || index.attempt !== progress.attempt) return invalidCut();
-      const position = positionOf(progress.invocationPath, old.order, sourceCut.order, sourceOccurrences);
+      if (!old || index.attempt !== progress.attempt) return invalidCut();
+      const position = positionOf(progress.invocationPath, old, sourceCut, sourceOccurrences);
       if (position !== 'before' && position !== 'enclosing') continue;
       const next = targetOccurrences(progress.invocationPath);
       const overridden = mocks.has(keyOf(progress.invocationPath));
@@ -209,10 +230,17 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const retainedBranchId = position === 'before' && progress.frame?.source.kind === 'branch'
         ? progress.frame.source.branchId : undefined;
       const compareStructure = position === 'enclosing' || retainedBranchId !== undefined;
-      if (!next || compareWorkflowAuthoredOccurrenceOrderV1(next.order, old.order) !== 'selected'
+      if (!next || compareWorkflowAuthoredOccurrencesV1(next, old) !== 'selected'
         || !overridden && (!sameAuthoredValue(old.definition.defaults, next.definition.defaults)
         || !sameAuthoredValue(compareStructure ? enclosingSpec(old.block, retainedBranchId) : old.block,
           compareStructure ? enclosingSpec(next.block, retainedBranchId) : next.block))) return invalidCut();
+      if (!overridden && position === 'before' && old.block.kind === 'workflow') {
+        // A reused call keeps its answer only while the Workflow it called does the same work and returns the same part.
+        const { workflowRef } = old.block;
+        const [called, current] = [source.frozenChildren[workflowRef], params.frozenChildren[workflowRef]].map(child =>
+          child && { blocks: child.blocks, alwaysAtEnd: child.alwaysAtEnd, finalOutput: child.finalOutput });
+        if (!sameAuthoredValue(called, current)) return invalidCut();
+      }
       if (!overridden && position === 'before' && usesStepSelection(old.block)) {
         const choice = readWorkflowEngineChoiceV1(old.definition.defaults, old.block.execution);
         const binding = choice && !('roleId' in choice) ? choice.kind : undefined;
@@ -251,11 +279,13 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
       const parentPathKey = keyOf(old.parent);
       structure.set(keyOf(progress.invocationPath), fact);
       if (position === 'enclosing') continue;
-      const { invocationPath: path, blockKind, result, frame, container, reason } = progress;
+      const { invocationPath: path, blockKind, result, reading, frame, container, reason, wait } = progress;
       const row = {
         key: keyOf(path, Number(index.attempt)), recordId: index.id, runId: index.runId, blockId: path.blockId,
         path, attempt: Number(index.attempt), memberOrdinal: index.memberOrdinal, lifecycle: index.lifecycle,
-        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, frame, container, reason: reason?.code,
+        acceptedAtMs: Date.parse(index.createdAt), blockKind, result, reading, frame, container, wait, reason: reason?.code,
+        ...(reason?.message === undefined ? {} : { reasonMessage: reason.message }),
+        ...(progress.judgedGoalRevision === undefined ? {} : { judgedGoalRevision: progress.judgedGoalRevision }),
         ...(container && index.lifecycle === 'completed'
           ? { containerResult: { kind: 'container' as const, containerRecordId: index.id } } : {}),
       } satisfies WorkflowCoordinatorInvocation;
@@ -271,7 +301,8 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     if (previous) {
       const record = seededRows.get(previous.recordId)!;
       mockRows.add(previous.recordId);
-      add({ ...record.index, lifecycle: 'completed' }, { ...previous, lifecycle: 'completed', result: mock.output },
+      const { reading: _reading, ...prior } = previous;
+      add({ ...record.index, lifecycle: 'completed' }, { ...prior, lifecycle: 'completed', result: mock.output },
         keyOf(occurrence.parent));
     } else {
       const key = keyOf(mock.occurrencePath);
@@ -343,6 +374,11 @@ export async function prepareWorkflowExecutionSeed(params: Readonly<{
     isSeeded: (recordId: string) => seededRows.has(recordId),
     isMock: (recordId: string) => mockRows.has(recordId),
     readSeeded: (path: Address) => rowsByPath.get(keyOf(path)),
+    seededInvocations: () => rowsByPath.values(),
+    readMock: (path: Address) => {
+      const key = keyOf(path);
+      return mocks.has(key) ? rowsByPath.get(key) : undefined;
+    },
     readEnclosing: (path: Address) => structure.get(keyOf(path))?.progress.container,
     readSelected: () => readDestination(seed.fromOccurrencePath),
   };

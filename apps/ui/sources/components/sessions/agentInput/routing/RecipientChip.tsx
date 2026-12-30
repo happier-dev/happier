@@ -67,11 +67,18 @@ export function RecipientChip(props: RecipientChipProps) {
 export function resolveRecipientMultiSelectLabel(model: Pick<RecipientMultiSelectModel<unknown>, 'targets' | 'selectedIds' | 'summaryLabel'>): string {
     if (model.summaryLabel) return model.summaryLabel;
     const selected = new Set(model.selectedIds);
-    const labels = model.targets.filter((target) => selected.has(target.id)).map((target) => target.label);
+    return resolveRecipientNamesLabel(model.targets.filter((target) => selected.has(target.id)).map((target) => target.label));
+}
+
+/** "To: <names>" for a resolved choice; none is everyone. */
+export function resolveRecipientNamesLabel(labels: readonly string[]): string {
     if (labels.length === 0) return t('session.participants.cardTo', { label: t('session.participants.everyone') });
-    const label = labels.length <= 2 ? labels.join(', ')
+    return t('session.participants.cardTo', { label: joinRecipientNames(labels) });
+}
+
+export function joinRecipientNames(labels: readonly string[]): string {
+    return labels.length <= 2 ? labels.join(', ')
         : t('session.collaboration.discussion.controls.recipientsMore', { first: labels[0]!, count: labels.length - 1 });
-    return t('session.participants.cardTo', { label });
 }
 
 const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRecipientChipProps) {
@@ -80,8 +87,9 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
     const { theme } = useUnistyles();
     const { multi } = props;
     const label = resolveRecipientMultiSelectLabel(multi);
-    const accessibilityLabel = multi.summaryDetail ? `${label} · ${multi.summaryDetail}` : label;
-    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.selectedIds) }), [multi.selectedIds]);
+    const facts = [multi.summaryAudience, multi.summaryDetail].filter(fact => fact !== undefined && fact !== '');
+    const accessibilityLabel = [label, ...facts].join(' · ');
+    const selection = React.useMemo(() => ({ kind: 'multiple' as const, selectedIds: new Set(multi.checkedIds ?? multi.selectedIds) }), [multi.checkedIds, multi.selectedIds]);
     const rootStep = React.useMemo(() => buildRecipientMultiSelectRootStep(multi), [multi]);
     return (
         <>
@@ -100,10 +108,10 @@ const MultiRecipientChip = React.memo(function MultiRecipientChip(props: MultiRe
                         <Icon name="navigation-arrow" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={props.ctx.iconColor} style={AGENT_INPUT_CHIP_ICON_STYLE} />
                         {/* The header line names who the message goes to: the count reads in primary ink, the detail quiet. */}
                         {props.ctx.showLabel ? (
-                            <Text numberOfLines={1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
+                            <Text numberOfLines={multi.summaryWraps ? undefined : 1} style={[props.ctx.textStyle, stylesheet.label, { color: theme.colors.text.primary }]}>
                                 {label}
-                                {multi.summaryDetail ? (
-                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${multi.summaryDetail}`}</Text>
+                                {facts.length > 0 ? (
+                                    <Text style={{ color: theme.colors.text.tertiary }}>{` · ${facts.join(' · ')}`}</Text>
                                 ) : null}
                             </Text>
                         ) : null}

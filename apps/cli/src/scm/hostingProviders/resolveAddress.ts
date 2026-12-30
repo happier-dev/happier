@@ -3,7 +3,7 @@ import {
     projectScmHostingRepositoryAddressV1,
     type ScmHostingRepositoryResolveAddressResponseV1,
 } from '@happier-dev/protocol/scm/repositoryClone';
-import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm';
+import { parseScmRemoteUrl } from '@happier-dev/plugin-sdk/scm/remote-identity';
 import {
     readScmHostingRepositoryIdentity,
     sameScmHostingRepositoryIdentity,

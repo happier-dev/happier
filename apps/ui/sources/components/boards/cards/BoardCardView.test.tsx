@@ -118,15 +118,17 @@ describe('Board body facts', () => {
             task: () => ({ title: 'Fix checkout', category: 'started', categoryLabel: 'In progress',
                 parentItemId: 'payments', parentTitle: 'Payments', linkedSessions: [{ serverId: 'home-b', sessionId: 'worker' }] }),
         })[0]!;
-        const onAction = vi.fn((selected: BoardCard, action: BoardCardAction) =>
+        const resolveTarget = vi.fn((selected: BoardCard, action: BoardCardAction) =>
             resolveBoardCardOpenTarget(selected, { inboxAvailable: true, action }));
-        const screen = await renderScreen(<BoardCardView card={card} onAction={onAction} />);
+        const screen = await renderScreen(<BoardCardView card={card} onAction={(selected, action) => {
+            resolveTarget(selected, action);
+        }} />);
         expect(screen.getTextContent()).toContain('In progress');
         expect(screen.getTextContent()).toContain('Payments');
         const open = screen.findHostByTestId('board-card:task:session:home-b:worker');
         expect(open).not.toBeNull();
         await act(async () => open!.props.onPress());
-        expect(onAction).toHaveReturnedWith({ kind: 'item', ref: { kind: 'session',
+        expect(resolveTarget).toHaveReturnedWith({ kind: 'item', ref: { kind: 'session',
             qualifiedId: { serverId: 'home-b', id: 'worker' } } });
     });
     it('offers native Review for a held Run and Run now for a readable workflow without answering inline', async () => {
@@ -152,7 +154,7 @@ describe('Board body facts', () => {
         const runNow = screen.findHostByTestId('board-card:definition:run');
         expect(runNow).not.toBeNull();
         await act(async () => { runNow!.props.onPress(); });
-        expect(onAction).toHaveBeenLastCalledWith(workflow, 'run');
+        expect(onAction).toHaveBeenLastCalledWith(workflow, 'run', undefined);
         await screen.update(<BoardCardView card={{ ...workflow, availability: 'content_unavailable' }} onAction={onAction} />);
         expect(screen.findHostByTestId('board-card:definition:run')).toBeNull();
     });
@@ -177,7 +179,7 @@ describe('Board body facts', () => {
         const run = screen.findHostByTestId('board-card:definition:run');
         expect(run).not.toBeNull();
         await act(async () => run!.props.onPress());
-        expect(onAction).toHaveBeenCalledWith(workflow, 'run');
+        expect(onAction).toHaveBeenCalledWith(workflow, 'run', undefined);
     });
 
     it('keeps the unavailable Workflow explanation visible in Canvas without offering Run', async () => {

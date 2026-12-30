@@ -37,7 +37,7 @@ describe('Shared approval profiles', () => {
       { daemonEnv: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
     fixture = deployment.fixture;
     const { actor: owner, machine, deployInput, docker } = deployment;
-    const session = await fixture.assertKnownGoodSessionControl(owner, machine);
+    const session = await fixture.assertKnownGoodSessionControl(owner, machine, { permissionMode: 'default' });
     ui = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
       addressAnchorUrl: fixture.server.baseUrl, accountSecret: owner.auth.accountSigningSeed });
     await waitFor(() => ui!.isAccountReady() && ui!.isMachineActive(machine.target.machineId), { timeoutMs: 60_000 });

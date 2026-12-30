@@ -1,19 +1,20 @@
 import { z } from "zod/mini";
-import { PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
+import { AccountPlanRenewalTargetV1Schema, PlanIntervalV1Schema } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { isSandboxPlanSource } from "@/app/plans/accountPlanState";
 import { readKnownAlwaysOnAddOnAccountIds, readKnownBackupVaultAccountIds } from "@/app/plans/accountPlanAddOns";
 import { admittedAlwaysOnChangePhases } from "@/app/plans/alwaysOnAddOnChange";
+import { readAccountIdsWithUnexpiredVoicePackPurchases } from "@/app/plans/creditLedgerFacade";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks, portableQueryMaxChunkSize } from "@/storage/portableQueryChunks";
 
 import { isProductionStorePlan, isStoreRenewalUnresolved, type readPolarPlanSubscriptionState } from "./billingFacts";
-import type { MappedPolarAccountPlanProduct } from "./polarProductFacts";
+import type { MappedPolarAccountPlanProduct, PolarAccountPlanRenewalFacts } from "./polarProductFacts";
 import type { DerivedPlanFacts } from "./reconcileBilling";
 import { writeSubscriberTermsInTx, type SubscriberTerm } from "./subscriberIntake";
 import { forgetSubscriberInTx, type PaidSubscriptionFacts } from "./subscriberPeriods";
-import { isYearlyPlusRenewalNoticeDue, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
+import { isYearlyPlusRenewalNoticeDue, readYearlyPlusRenewalReceipts, yearlyPlusRenewalReceiptKey } from "./yearlyPlusRenewal";
 
 export const providerPlanCandidatesKeyPrefix = "billing.provider-plan-candidates.v1:";
 const keyFor = (accountId: string) => `${providerPlanCandidatesKeyPrefix}${accountId}`;
@@ -27,6 +28,7 @@ const CandidateSchema = z.object({
     voiceBillingBlocked: z.boolean(),
     interval: z.optional(PlanIntervalV1Schema),
     nextInterval: z.optional(PlanIntervalV1Schema),
+    nextPlan: z.optional(AccountPlanRenewalTargetV1Schema),
     subscriptionId: z.optional(z.string()),
 });
 
@@ -131,7 +133,12 @@ export async function readNextLocalPlanGrantBoundary(now: Date): Promise<number 
 }
 
 export type DiscoveredPolarAccountProduct = (MappedPolarAccountPlanProduct | Readonly<{ productId: string; planId: null }>)
-    & ReturnType<typeof readPolarPlanSubscriptionState>;
+    & ReturnType<typeof readPolarPlanSubscriptionState> & PolarAccountPlanRenewalFacts;
+
+type PolarAccountDiscovery = Readonly<{
+    accounts: Map<string, DiscoveredPolarAccountProduct[]>;
+    planProducts: readonly MappedPolarAccountPlanProduct[];
+}>;
 
 const DUE_ACCOUNT_BILLING_SELECT = {
     id: true,
@@ -157,7 +164,7 @@ async function selectDueAccountBillingIds(
     accounts: readonly DueAccountBillingRow[],
     nowMs: number,
     canVerifyPolar: boolean,
-    discovered: Map<string, DiscoveredPolarAccountProduct[]>,
+    discovered: PolarAccountDiscovery | null,
 ): Promise<string[]> {
     if (accounts.length === 0) return [];
     const rows = await db.simpleCache.findMany({
@@ -165,13 +172,21 @@ async function selectDueAccountBillingIds(
         select: { key: true, value: true },
     });
     const byKey = new Map(rows.map(row => [row.key, row.value]));
-    const upcomingRenewals = new Map<string, number>();
+    const upcomingRenewals = new Map<string, Array<{ subscriptionId: string; endsAtMs: number }>>();
     const now = new Date(nowMs);
     const accountIds = new Set(accounts.filter(({ id, planSource, planEndsAt, planRenews, customerReferralRewards }) => {
         const snapshot = parseProviderPlanSnapshot(byKey.get(keyFor(id)));
-        const products = discovered.get(id);
+        const products = discovered?.accounts.get(id);
+        discovered?.accounts.delete(id);
+        // Missing from a complete listing is a reason to read the Account's subscriptions.
+        // Only the Account readback can end a subscription in the local billing state.
+        if (discovered && snapshot?.verified && snapshot.candidates.some(candidate =>
+            candidate.source === "polar" && candidate.subscriptionId
+            && (candidate.endsAtMs === null || candidate.endsAtMs > nowMs)
+            && discovered.planProducts.some(product => product.planId === candidate.planId
+                && product.interval === (candidate.interval ?? "month"))
+            && !products?.some(product => product.subscriptionId === candidate.subscriptionId))) return true;
         if (products) {
-            discovered.delete(id);
             const currentPolarPlan = planSource === "polar" && (planEndsAt === null || planEndsAt.getTime() > nowMs);
             const storeOrTeamPlan = planSource === "team" || isProductionStorePlan({ source: planSource ?? "" })
                 || isSandboxPlanSource(planSource);
@@ -179,17 +194,20 @@ async function selectDueAccountBillingIds(
             const matches = (currentPolarPlan || storeOrTeamPlan) && products.every(product => product.planId !== null
                 && snapshot?.candidates.some(candidate => candidate.source === "polar"
                     && candidate.planId === product.planId && (candidate.interval ?? "month") === product.interval
-                    && (storeOrTeamPlan || (candidate.subscriptionId === product.subscriptionId
+                    && candidate.nextInterval === product.nextInterval
+                    && candidate.nextPlan?.planId === product.nextPlan?.planId && candidate.nextPlan?.interval === product.nextPlan?.interval
+                    && (planSource === "team" || (candidate.subscriptionId === product.subscriptionId
                         && candidate.renews === product.renews
                         && candidate.voiceBillingBlocked === product.voiceBillingBlocked))));
             if (!matches) return true;
         }
         if (canVerifyPolar && snapshot?.verified) {
-            const yearly = snapshot.candidates.find(candidate => candidate.source === "polar" && candidate.interval === "year"
-                && candidate.renews && candidate.nextInterval !== "month");
-            if (yearly?.endsAtMs != null && isYearlyPlusRenewalNoticeDue(yearly.endsAtMs, nowMs)) {
-                upcomingRenewals.set(id, yearly.endsAtMs);
-            }
+            // A Keep may have cleared a pending switch at Polar without updating this snapshot.
+            // Notice delivery uses the verified subscription to decide whether it still renews yearly.
+            const yearly = snapshot.candidates.flatMap(candidate => candidate.source === "polar" && candidate.interval === "year"
+                && candidate.renews && candidate.endsAtMs !== null
+                ? [{ subscriptionId: candidate.subscriptionId ?? "", endsAtMs: candidate.endsAtMs }] : []);
+            if (yearly.some(({ endsAtMs }) => isYearlyPlusRenewalNoticeDue(endsAtMs, nowMs))) upcomingRenewals.set(id, yearly);
         }
         if (planRenews && (planSource === "polar" || planSource === "play") && customerReferralRewards.length) return true;
         if (!snapshot?.verified || !snapshot.subscriberOccupancyVerified) return true;
@@ -206,8 +224,10 @@ async function selectDueAccountBillingIds(
             select: { key: true, value: true },
         });
         const sentPeriods = new Map(receipts.map(({ key, value }) => [key, value]));
-        for (const [id, endsAtMs] of upcomingRenewals) {
-            if (sentPeriods.get(yearlyPlusRenewalReceiptKey(id)) !== String(endsAtMs)) accountIds.add(id);
+        for (const [id, yearly] of upcomingRenewals) {
+            const sent = readYearlyPlusRenewalReceipts(sentPeriods.get(yearlyPlusRenewalReceiptKey(id)), yearly);
+            if (yearly.some(({ subscriptionId, endsAtMs }) => isYearlyPlusRenewalNoticeDue(endsAtMs, nowMs)
+                && sent.get(subscriptionId) !== endsAtMs)) accountIds.add(id);
         }
     }
     return [...accountIds];
@@ -217,7 +237,7 @@ async function readPaidAccountBillingPage(
     after: PaidAccountBillingCursor | undefined,
     nowMs: number,
     canVerifyPolar: boolean,
-    discovered: Map<string, DiscoveredPolarAccountProduct[]>,
+    discovered: PolarAccountDiscovery | null,
 ) {
     // Ordered by (plan, id) so both SQLite and PostgreSQL seek Account_plan_planEndsAt_idx
     // instead of scanning all free (plan IS NULL) Accounts.
@@ -268,13 +288,13 @@ async function* readPendingAlwaysOnAddOnAccountIds(): AsyncGenerator<string> {
 /** Select each Account for one provider reconciliation even when several billing facts are due. */
 export async function* readDueAccountBillingIds(
     now: Date, canVerifyPolar: boolean,
-    discoverPaidAccounts?: () => Promise<Map<string, DiscoveredPolarAccountProduct[]>>,
+    discoverPaidAccounts?: () => Promise<PolarAccountDiscovery | null>,
 ): AsyncGenerator<string> {
     const visitedAccountIds = new Set<string>();
     if (canVerifyPolar) {
-        // The Vault readback has no period end. Check it first so a Vault discovered
-        // during base-plan recovery does not trigger a second provider read.
+        // Recheck both verified and attached, lapsed Vaults ahead of product discovery.
         for await (const id of readKnownBackupVaultAccountIds(db, BILLING_RECONCILE_PAGE_SIZE)) {
+            if (visitedAccountIds.has(id)) continue;
             visitedAccountIds.add(id);
             yield id;
         }
@@ -288,10 +308,15 @@ export async function* readDueAccountBillingIds(
             visitedAccountIds.add(id);
             yield id;
         }
+        for await (const id of readAccountIdsWithUnexpiredVoicePackPurchases(now, BILLING_RECONCILE_PAGE_SIZE)) {
+            if (visitedAccountIds.has(id)) continue;
+            visitedAccountIds.add(id);
+            yield id;
+        }
     }
 
-    const discovered = await discoverPaidAccounts?.() ?? new Map<string, DiscoveredPolarAccountProduct[]>();
-    for (const id of visitedAccountIds) discovered.delete(id);
+    const discovered = await discoverPaidAccounts?.() ?? null;
+    for (const id of visitedAccountIds) discovered?.accounts.delete(id);
     // Arm 1: Accounts with a non-null plan via Account_plan_planEndsAt_idx.
     let afterPaid: PaidAccountBillingCursor | undefined;
     const nowMs = now.getTime();
@@ -330,7 +355,7 @@ export async function* readDueAccountBillingIds(
     } while (afterGrantAccountId);
 
     // Discovery can find a first checkout before the Home has a plan to page.
-    const candidates = [...discovered.keys()].filter((id) => !visitedAccountIds.has(id));
+    const candidates = [...(discovered?.accounts.keys() ?? [])].filter((id) => !visitedAccountIds.has(id));
     for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
         const accounts = await db.account.findMany({ where: { id: { in: [...ids] } }, select: { id: true } });
         for (const { id } of accounts) {
@@ -359,6 +384,7 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
         voiceBillingBlocked: candidate.voiceBillingBlocked,
         interval: candidate.interval,
         nextInterval: candidate.nextInterval,
+        nextPlan: candidate.nextPlan,
         subscriptionId: candidate.subscriptionId,
     })) });
     if (subscriber) await writeSubscriberTermsInTx(tx, "account", accountId, subscriber.terms, subscriber.paid, subscriber.now);
@@ -366,6 +392,15 @@ export async function writeProviderPlanCandidatesInTx(tx: Tx, accountId: string,
     if (previous?.value === value) return false;
     await tx.simpleCache.upsert({ where: { key }, create: { key, value }, update: { value } });
     return candidatesIn(previous?.value) !== candidatesIn(value);
+}
+
+/** Keep the paid floor while withholding verification until a provider read succeeds. */
+export async function markProviderPlanCandidatesUnverifiedInTx(tx: Tx, accountId: string): Promise<void> {
+    const key = keyFor(accountId);
+    const row = await tx.simpleCache.findUnique({ where: { key }, select: { value: true } });
+    const snapshot = parseProviderPlanSnapshot(row?.value);
+    if (!snapshot?.verified) return;
+    await tx.simpleCache.update({ where: { key }, data: { value: JSON.stringify({ ...snapshot, verified: false }) } });
 }
 
 type ProviderQueueFactsProjection = Readonly<{
@@ -380,13 +415,15 @@ export function projectProviderQueueFacts(value: string | undefined): ProviderQu
     const hasCandidate = !!snapshot?.candidates.length;
     if (!queue) return { state: "recovery_needed", polar: null, revenueCat: null, hasCandidate, duplicateSubscriptions: false };
     const polarCount = queue.polar?.livePlanSubscriptionCount ?? 0;
-    const storeCount = queue.revenueCat?.livePlanSubscriptionCount;
-    // The RevenueCat snapshot can prove a production store plan is live without
-    // enumerating every billed subscription. That one plan still counts against Polar.
-    const storeVerifiedAt = queue.revenueCat ? Date.parse(queue.revenueCat.lastVerifiedAt) : null;
-    const hasStorePlan = storeVerifiedAt !== null && snapshot?.candidates.some(candidate =>
-        isProductionStorePlan(candidate) && (candidate.endsAtMs === null || candidate.endsAtMs > storeVerifiedAt));
-    const duplicateSubscriptions = polarCount + (storeCount ?? Number(Boolean(hasStorePlan))) > 1;
+    // Snapshots written before Store counts could demonstrate one live Store plan alongside Polar.
+    const storeHealth = queue.revenueCat;
+    let storeCount = storeHealth?.livePlanSubscriptionCount ?? 0;
+    if (storeHealth && storeHealth.livePlanSubscriptionCount === null) {
+        const verifiedAt = Date.parse(storeHealth.lastVerifiedAt);
+        storeCount = Number(snapshot?.candidates.some(candidate => isProductionStorePlan(candidate)
+            && (candidate.endsAtMs === null || candidate.endsAtMs > verifiedAt)));
+    }
+    const duplicateSubscriptions = polarCount + storeCount > 1;
     return { state: "verified", polar: queue.polar, revenueCat: queue.revenueCat, hasCandidate, duplicateSubscriptions };
 }
 

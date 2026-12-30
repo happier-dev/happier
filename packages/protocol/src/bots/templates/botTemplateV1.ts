@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
@@ -84,15 +85,23 @@ const identity = lazyZodSchema(() => z.strictObject({ name: text(), description:
 const uniqueKeys = (items: readonly { key: string }[]) => new Set(items.map(item => item.key)).size === items.length;
 const BotTemplateStartsAsV1Schema = lazyZodSchema(() => z.strictObject({
   preset: LaunchProfileV2Schema, role: RoleArtifactV1Schema, skills: z.array(BotTemplateSkillV1Schema),
-}));
+  settings: z.optional(LeveledSettingChoicesV1Schema),
+}).check(z.overwrite(startsAs => {
+  if (!startsAs.settings || Object.keys(startsAs.settings).length) return startsAs;
+  const { settings: _empty, ...selection } = startsAs;
+  return selection;
+})));
 
 export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof BotTemplateStartsAsV1Schema>) {
   // The template carries its Role separately from the Preset.
   const { startsAs, ...definition } = selection.preset;
   const { preset, removed: presetOmissions } = projectPortablePresetV1(startsAs?.kind === 'role' ? definition : selection.preset);
   const { role, removed: roleOmissions } = projectPortableRoleV1(selection.role);
-  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
+  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills,
+    ...(selection.settings ? { settings: selection.settings } : {}) }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
 }
+
+const workedExample = lazyZodSchema(() => z.strictObject({ request: text(), reply: text() }));
 
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), startsAs: BotTemplateStartsAsV1Schema,
@@ -100,7 +109,8 @@ export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   needs: z.safeExtend(SetupNeedsV1Schema, { channels: z.optional(z.array(BotTemplateChannelNeedV1Schema)) }),
   pausedWorkflows: z.optional(z.array(pausedWorkflowStarter).check(z.refine(
     workflows => workflows.filter(workflow => workflow.kind === 'memoryUpkeep').length <= 1, 'Memory upkeep may be suggested once'))),
-  workedExample: z.optional(z.strictObject({ request: text(), reply: text() })),
+  workedExample: z.optional(workedExample),
+  moreExamples: z.optional(z.strictObject({ label: z.optional(text()), items: z.array(workedExample) })),
   firstTask: z.optional(z.string()),
 }).check(z.refine(value => [value.memoryRules, value.startsAs.skills, value.needs.channels ?? [], value.pausedWorkflows ?? []].every(uniqueKeys), 'Template item keys must be unique within their section')));
 export type BotTemplateContentV1 = z.infer<typeof BotTemplateContentV1Schema>;
@@ -138,6 +148,11 @@ export const BotTemplateReleaseV1Schema = lazyZodSchema(() => z.strictObject({ v
   releasedAtMs: z.number().check(z.int(), z.nonnegative()), changelog: z.string(), content: BotTemplateContentV1Schema,
   omittedSetup: z.optional(z.array(PortableStartOmissionV1Schema)) }));
 export type BotTemplateReleaseV1 = z.infer<typeof BotTemplateReleaseV1Schema>;
+
+/** Conversations are listed on their own. */
+export function listBotTemplateNeedNamesV1(needs: BotTemplateReleaseV1['content']['needs']): string[] {
+  return [...needs.software, ...needs.connectedAccounts, ...needs.mcpServers].map(need => need.name);
+}
 export const BotTemplateReleaseV1AuthoringSchema = lazyZodSchema(() => z.safeExtend(BotTemplateReleaseV1Schema, {
   content: BotTemplateContentV1AuthoringSchema,
 }).check(z.superRefine((release, context) => {

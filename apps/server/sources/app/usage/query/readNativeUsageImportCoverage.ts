@@ -2,7 +2,7 @@ import { expandAgentRoutingIdAliases, normalizeBundledAgentRoutingId } from '@ha
 import type { UsageSourceInventoryScope } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageNativeImportCoverageResult } from '@happier-dev/protocol/usage/usageNativeImportCoverage';
 import { db } from '@/storage/db';
-import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
+import { sqliteDateTimeMilliseconds, sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
 
 /** Project retained native observations in one Account-scoped aggregate. */
@@ -33,7 +33,7 @@ export async function readNativeUsageImportCoverage(
         if (dialect === 'postgres') return sql.sql`(EXTRACT(EPOCH FROM ${value}) * 1000)::bigint`;
         if (dialect === 'mysql') return sql.sql`(TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', ${value}) DIV 1000)`;
         return sql.sql`CASE WHEN typeof(${value}) = 'text'
-            THEN CAST(round(unixepoch(${value}, 'subsec') * 1000) AS INTEGER) ELSE ${value} END`;
+            THEN ${sqliteDateTimeMilliseconds(value)} ELSE ${value} END`;
     };
     const sumRecords = sumInteger('records');
     const observedAtMs = dateMs(observedAt);

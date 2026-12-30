@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createAcpBackend } from '../createAcpBackend';
-import { createAcpTestTransportHandler } from '../testkit/subprocessHarness';
+import { createAcpTestTransportHandler, withAcpTestTargetWorkspace } from '../testkit/subprocessHarness';
 import { writeProviderTurnAgent } from '../testkit/providerTurnAgent';
 import { withTempDir } from '@/testkit/fs/tempDir';
+import { currentWorkspaceSource, runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import type { AgentMessage } from '@/agent/core';
 import { createDeferred } from '@/testkit/async/deferred';
 import { isPidAlive } from '@/testkit/process/spawn';
@@ -136,7 +137,7 @@ it('leaves an open provider continuation to its source when a steer prompt answe
   });
 }, 20_000);
 
-it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held at %s before a successor can lend authority', async boundary => {
+it.each(['hashFile', 'mkdir'] as const)('withdraws an old filesystem write held at %s before a successor can lend authority', async boundary => {
   await withTempDir('provider-fs-lifetime-', async directory => {
     const { promises: fs } = await import('node:fs');
     const { join } = await import('node:path');
@@ -150,15 +151,9 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
     const gate = new Promise<void>(resolve => { release = resolve; });
     let held = false;
     // The workspace source is the disk boundary every ACP file write goes through.
-    const { runWithWorkspaceSource } = await import('@/workspaces/source/workspaceSource');
-    const { localWorkspaceSource } = await import('@/workspaces/source/localWorkspaceSource');
     const hold = async (operation: typeof boundary, target: string): Promise<void> => {
-      if (held || operation !== boundary || target !== (boundary === 'realpath' ? path : directory)) return;
+      if (held || operation !== boundary || target !== (boundary === 'hashFile' ? path : directory)) return;
       held = true; entered(); await gate;
-    };
-    const disk = { ...localWorkspaceSource,
-      realpath: async (target: string) => { await hold('realpath', target); return await localWorkspaceSource.realpath(target); },
-      mkdir: async (...args: Parameters<typeof localWorkspaceSource.mkdir>) => { await hold('mkdir', args[0]); await localWorkspaceSource.mkdir(...args); },
     };
     const permissions = vi.fn(async () => ({ decision: 'approved' as const }));
     const backend = createAcpBackend({ agentName: 'fixture', cwd: directory, command: process.execPath,
@@ -168,7 +163,22 @@ it.each(['realpath', 'mkdir'] as const)('withdraws an old filesystem write held 
         releaseToolCalls() {}, dispose() {} },
     });
     try {
-      await runWithWorkspaceSource(disk, () => backend.startSession());
+      await withAcpTestTargetWorkspace(directory, () => {
+        const source = currentWorkspaceSource();
+        const hashFile = source.hashFile;
+        if (!hashFile) throw new Error('Target workspace fixture must implement hashFile');
+        return runWithWorkspaceSource({
+          ...source,
+          hashFile: async target => {
+            await hold('hashFile', target);
+            return await hashFile(target);
+          },
+          mkdir: async (...args) => {
+            await hold('mkdir', args[0]);
+            await source.mkdir(...args);
+          },
+        }, () => backend.startSession());
+      });
       await backend.sendPrompt('owned', 'parent');
       await backend.waitForResponseComplete();
       expect(host!.beginContinuation({ id: 'task', turnId: '1' })).not.toBeNull();
@@ -203,15 +213,21 @@ it('preserves composed source settings and closes the source before accepting a 
       await backend.requestExtension('test/hold-close', {});
       const cancel = backend.cancel('owned');
       await expect.poll(() => old.signal.aborted).toBe(true);
-      await expect(backend.sendPrompt('owned', 'during cancellation')).rejects.toThrow();
+      await expect.poll(async () => (await backend.requestExtension<{ closes: number }>('test/status', {})).closes).toBe(1);
+      const successor = backend.sendPrompt('owned', 'during cancellation');
+      void successor.catch(() => undefined);
       const joined = backend.cancel('owned');
-      await backend.requestExtension('test/release-close', {});
-      await Promise.all([cancel, joined]);
+      try {
+        expect(await backend.requestExtension('test/status', {})).toMatchObject({ prompts: 0 });
+      } finally {
+        await backend.requestExtension('test/release-close', {});
+        await Promise.all([cancel, joined]);
+      }
       expect(host!.env).toMatchObject({ SOURCE_EXPLICIT: 'first' });
       expect(host!.env).not.toBe(old.env);
       expect(await backend.requestExtension('test/status', {})).toMatchObject({ closes: 1, loads: 1 });
       expect(old.beginContinuation({ id: 'stale', turnId: '1' })).toBeNull();
-      await backend.sendPrompt('owned', 'after');
+      await expect(successor).resolves.toMatchObject({ kind: 'submitted_to_transport' });
       await backend.waitForResponseComplete();
     } finally { await backend.dispose(); vi.unstubAllEnvs(); }
   });
@@ -239,7 +255,7 @@ it('does not admit an old filesystem request when its journal catch-up spans sou
         releaseToolCalls() {}, dispose() {} },
     });
     try {
-      await backend.startSession();
+      await withAcpTestTargetWorkspace(directory, () => backend.startSession());
       expect(host!.beginContinuation({ id: 'task', turnId: '1' })).not.toBeNull();
       hold = true;
       const writing = backend.requestExtension('test/write', { path });
@@ -288,12 +304,14 @@ it('closes native work before waiting for a held provider observer', async () =>
     const gate = createDeferred();
     setDispose(() => gate.promise);
     const cancellation = backend.cancel('owned');
+    const successor = backend.sendPrompt('owned', 'successor');
+    void successor.catch(() => undefined);
     try {
       await expect.poll(async () => (await backend.requestExtension<{ closes: number }>('test/status', {})).closes).toBe(1);
       expect(oldHost.beginContinuation({ id: 'stale', turnId: '1' })).toBeNull();
-      await expect(backend.sendPrompt('owned', 'too soon')).rejects.toThrow();
+      expect(await backend.requestExtension('test/status', {})).toMatchObject({ prompts: 0 });
     } finally { gate.resolve(); await cancellation; }
-    await backend.sendPrompt('owned', 'successor');
+    await expect(successor).resolves.toMatchObject({ kind: 'submitted_to_transport' });
     await backend.waitForResponseComplete();
   });
 });

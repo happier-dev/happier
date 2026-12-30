@@ -1,5 +1,5 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { InstallCommand } from '../components/InstallCommand';
+import { R11GetHappier } from '../r11/components/R11GetHappier';
 import { NAMED_AGENTS } from '../r11/agentRoster';
 import { CODEX_COMPARISON_ROWS, CODEX_SCOPE_LIMIT, CODEX_SECTION } from '../data/codexRemote';
 import { PAGE_PROSE } from '../data/pageProse';
@@ -9,6 +9,8 @@ import { AgentSwitchIsland } from '../r11/components/AgentSwitchIsland';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
 import { Ticks, VsComparisonTable } from '../r11/components/VsComparison';
 import { R11Layout } from '../r11/components/R11Layout';
+import * as landline from '../r11/scenes/vs/landline.js';
+import * as jacket from '../r11/scenes/vs/jacket.js';
 
 const ARGUMENT_META: Record<string, { icon: string; href: string }> = {
     oneApp: { icon: 'sessions', href: '/features/agents' },
@@ -34,7 +36,7 @@ const FAQ_ITEMS = [
     },
     {
         q: 'Can I start a Session in Codex Cloud from Happier?',
-        a: 'In Happier 0.3 development, you can start a Codex Cloud Session from a GitHub.com checkout or a saved Codex environment. OpenAI runs the work. Your paired Machine uses your eligible Codex sign-in to send messages and relay live output.',
+        a: 'Happier 0.2 starts Codex sessions on your own machines. In Happier 0.3, you can also start a Codex Cloud session from a GitHub.com checkout or a saved Codex environment. OpenAI runs the work and your paired machine relays messages and live output using your eligible Codex sign-in.',
     },
     {
         q: 'How is my Codex session protected in transit and at rest?',
@@ -50,64 +52,52 @@ export function R11CodexRemotePage() {
             <link rel="stylesheet" href="/r11/styles/editorial.css" />
             {/* The agent-switch demo in the one-client section uses the Agents page's .sw styles. */}
             <link rel="stylesheet" href="/r11/styles/features/agents.css" />
-            <div className="ed" id="main" data-r11-agents="">
-                <header className="ed-hero ed-hero--split">
+            <link rel="stylesheet" href="/r11/styles/shared/scenes.css" />
+            <link rel="stylesheet" href="/r11/styles/shared/vs.css" />
+            <div className="ed ed--scenes ed--vs" id="main" data-r11-agents="">
+                <header className="ed-hero ed-hero--center">
                     <div className="wrap">
-                        <div className="ed-hero__words" data-quiet="">
+                        <div className="ed-hero__words ed-hero__words--center" data-quiet="">
                             <p className="ed-crumb">
                                 <canvas data-mark="codex" data-size={24} aria-hidden="true" />
                                 <a href="/agents/codex">Codex</a>
                                 <span aria-hidden="true">/</span>
                                 <b>{PAGE_PROSE.codexRemotePage.p9}</b>
                             </p>
-                            <div className="ed-hero__split">
-                                <h1 style={{ maxWidth: '18ch' }}>{PAGE_PROSE.codexRemotePage.p10}</h1>
-                                <div>
-                                    <p className="ed-hero__lede">{PAGE_PROSE.codexRemotePage.p11}</p>
-                                    <div className="ed-acts">
-                                        <div className="cmd cmd--primary">
-                                            <b>$</b>
-                                            <span>{cmd}</span>
-                                            <button type="button" data-copy={cmd} aria-label={`Copy ${cmd}`}>
-                                                <span className="label">Copy</span>
-                                            </button>
-                                        </div>
-                                        <a href="/agents/codex" className="btn btn--ghost">
-                                            Codex guide →
-                                        </a>
-                                    </div>
+                            <h1>{PAGE_PROSE.codexRemotePage.p10}</h1>
+                            <p className="ed-hero__lede">{PAGE_PROSE.codexRemotePage.p11}</p>
+                            <div className="ed-acts">
+                                <div className="cmd cmd--primary">
+                                    <b>$</b>
+                                    <span>{cmd}</span>
+                                    <button type="button" data-copy={cmd} aria-label={`Copy ${cmd}`}>
+                                        <span className="label">Copy</span>
+                                    </button>
                                 </div>
+                                <a href="/agents/codex" className="btn btn--ghost">
+                                    Codex guide →
+                                </a>
                             </div>
                         </div>
+                    </div>
+                    <div className="ed-hero__scene" data-scene="vs-landline" dangerouslySetInnerHTML={{ __html: landline.html }} />
+                </header>
 
-                        <div
-                            data-section="codex-concession"
-                            data-quiet=""
-                            style={{
-                                marginTop: 'clamp(40px, 5vw, 64px)',
-                                padding: 'clamp(24px, 3vw, 40px)',
-                                background: 'var(--sheet)',
-                                border: '1px solid var(--sheet-edge)',
-                                borderRadius: 'var(--r-4)',
-                                display: 'grid',
-                                gap: 16,
-                            }}
-                        >
-                            <p className="ed-eyebrow">THE SHORT VERSION</p>
-                            <p style={{ maxWidth: '72ch', fontSize: 17, lineHeight: 1.65, color: 'var(--fg)' }}>
-                                {CODEX_SECTION.concession}
-                            </p>
-                            <p style={{ maxWidth: '72ch', fontSize: 16.5, lineHeight: 1.65, color: 'var(--fg-2)' }}>
-                                {CODEX_SECTION.turn}
-                            </p>
+                <section className="ed-sec" data-section="codex-concession" aria-labelledby="codex-short-h">
+                    <div className="wrap">
+                        <div className="ed-head" data-quiet="">
+                            <h2 id="codex-short-h">The short version</h2>
+                        </div>
+                        <div className="vs-short">
+                            <p>{CODEX_SECTION.concession}</p>
+                            <p>{CODEX_SECTION.turn}</p>
                         </div>
                     </div>
-                </header>
+                </section>
 
                 <section className="ed-sec ed-sec--benefits" aria-label="Where Happier adds to Codex">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">BEYOND A SINGLE-VENDOR REMOTE</p>
                             <h2>Direct machine control across every agent you run.</h2>
                         </div>
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as CSSProperties} data-quiet="">
@@ -154,7 +144,6 @@ export function R11CodexRemotePage() {
                 <section className="ed-sec" data-section="codex-table" aria-labelledby="codex-table-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">SETUP REFERENCE</p>
                             <h2 id="codex-table-h">{rich(PAGE_PROSE.codexRemotePage.p14)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.codexRemotePage.p3)}</p>
                         </div>
@@ -169,7 +158,6 @@ export function R11CodexRemotePage() {
                 <section className="ed-sec" data-section="codex-strengths" aria-labelledby="codex-strengths-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">ON THE RECORD</p>
                             <h2 id="codex-strengths-h">{rich(PAGE_PROSE.codexRemotePage.p12)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.codexRemotePage.p0)}</p>
                         </div>
@@ -215,7 +203,6 @@ export function R11CodexRemotePage() {
                 <section className="ed-sec" data-section="codex-conditions" aria-labelledby="codex-conditions-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">DOCUMENTED CONDITIONS</p>
                             <h2 id="codex-conditions-h">{rich(PAGE_PROSE.codexRemotePage.p13)}</h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.codexRemotePage.p1)}</p>
                         </div>
@@ -283,7 +270,6 @@ export function R11CodexRemotePage() {
                                 maxWidth: '72ch',
                             }}
                         >
-                            <p className="ed-eyebrow">PRODUCT SCOPE</p>
                             <h3
                                 style={{
                                     fontSize: 'clamp(24px, 2.4vw, 32px)',
@@ -304,12 +290,14 @@ export function R11CodexRemotePage() {
                 <section className="ed-sec ed-sec--gets" data-section="codex-difference" aria-labelledby="codex-diff-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">ONE CLIENT FOR EVERY AGENT</p>
                             <h2 id="codex-diff-h">
                                 {rich(PAGE_PROSE.codexRemotePage.p19, undefined, { length: NAMED_AGENTS.length })}
                             </h2>
                             <p className="ed-lede">{rich(PAGE_PROSE.codexRemotePage.p4)}</p>
                         </div>
+                    </div>
+                    <div className="ed-edge" data-scene="vs-jacket" dangerouslySetInnerHTML={{ __html: jacket.html }} />
+                    <div className="wrap">
                         {/* One thread carried from Claude Code to Codex and back: the case this section makes, shown instead of told. */}
                         <div style={{ marginBottom: 40 }}>
                             <Island name="agent-switch" component={AgentSwitchIsland} />
@@ -373,7 +361,6 @@ export function R11CodexRemotePage() {
                 <section className="ed-sec ed-sec--faq" id="faq" aria-labelledby="codex-faq-h">
                     <div className="wrap ed-faq">
                         <div className="ed-faq__head" data-quiet="">
-                            <p className="ed-eyebrow">FAQ</p>
                             <h2 id="codex-faq-h">Questions about Codex in Happier</h2>
                         </div>
                         <div className="ed-faq__list">
@@ -408,15 +395,14 @@ export function R11CodexRemotePage() {
                 <section className="ed-sec" data-section="codex-cta" style={{ paddingBottom: 88 }} aria-labelledby="codex-cta-h">
                     <div className="wrap">
                         <div style={{ textAlign: 'center', marginBottom: 44, display: 'grid', justifyItems: 'center', gap: 16 }}>
-                            <p className="ed-eyebrow">{PAGE_PROSE.codexRemotePage.p20.toUpperCase()}</p>
-                            <h2 id="codex-cta-h" style={{ fontSize: 'var(--fs-stop)', maxWidth: '24ch' }}>
+                            <h2 id="codex-cta-h" style={{ fontSize: 'var(--t1)', maxWidth: '24ch' }}>
                                 Run Codex from anywhere.
                             </h2>
                             <p style={{ maxWidth: '56ch', fontSize: 16, lineHeight: 1.6, color: 'var(--fg-2)' }}>
                                 {rich(PAGE_PROSE.codexRemotePage.p7)}
                             </p>
                             <div data-cta-location="call-to-action" style={{ marginTop: 6, maxWidth: '100%', minWidth: 0 }}>
-                                <Island name="install-command" component={InstallCommand} />
+                                <R11GetHappier waitlist="vs-codex-remote" />
                             </div>
                             <p style={{ maxWidth: '58ch', fontSize: 15, lineHeight: 1.6, color: 'var(--fg-2)' }}>
                                 {rich(PAGE_PROSE.codexRemotePage.p8, {

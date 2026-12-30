@@ -231,8 +231,9 @@ it.each(['terminal', 'yes', 'decline', 'exhausted', 'remote'] as const)('settles
     const remoteCoordinator = createBlockingApprovalCoordinator();
     const approvalNotice = vi.spyOn(console, 'error').mockImplementation(() => {});
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { configuration } = await import('@/configuration');
     const client = runWithServerHttpBaseUrl(origin, () => createConnectedAccountDaemonClient({ credentials: boundary.credentials!,
-        serverId: fixture.serverId, serverHttpBaseUrl: origin,
+        serverId: configuration.activeServerId, serverHttpBaseUrl: origin,
         signal: controller.signal, onApprovalRequested: (_artifactId, _signal, decide) => decide('approve') }));
     let pending: Promise<void> | undefined;
     try {

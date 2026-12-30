@@ -91,12 +91,12 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
                     const theme = await library.read(ref, needsRuntime ? Boolean(runtime) : include.includes('document'));
                     if (!theme) return { ok: false as const, errorCode: 'theme_not_found', error: 'theme_not_found' };
                     if (needsRuntime && !runtime) return clientActionUnavailable(request.actionId);
-                    const { entry, document } = theme;
+                    const { entry, document, revision } = theme;
                     if (include.includes('coverage') && document) await (await loadPrepareThemeCssModule()).prepareThemeProfileCssAsync(document.profile);
                     const surfaceMap = includeSurfaceMap ? runtime?.surfaceMap?.(document!, entry.mode) : undefined;
                     if (includeSurfaceMap && !surfaceMap?.length) return clientActionUnavailable(request.actionId);
                     return { entry,
-                        ...(include.includes('document') ? { document } : {}),
+                        ...(include.includes('document') ? { document, ...(revision ? { revision } : {}) } : {}),
                         ...(include.includes('coverage') && document ? { coverage: runtime!.detailedCoverage(document) } : {}),
                         ...(include.includes('surfaceMap') ? { surfaceMap } : {}),
                         ...(include.includes('guide') ? { guide: themeGuide(surfaceMap!) } : {}),
@@ -217,7 +217,7 @@ export function createThemeActionExecute(host: ThemeActionHost): NonNullable<Act
 function themeGuide(surfaceMap: readonly ThemeSurfacePaintDescriptor[]): string {
     return [
         'Try a theme on this device in the requested mode before keeping it. Ask how it looks. Revert restores the saved appearance and selection. A null document tries the mode\'s base theme.',
-        'Keep and Apply fill the requested mode slot. Adaptive stays Adaptive; an explicit Light or Dark appearance switches to the requested mode. One Undo restores the mode and selection together. Keeping an existing library theme reuses its reference. To change a saved theme, save the document with its ref, then apply it: Keep refuses changed content under an existing id.',
+        'Keep and Apply fill the requested mode slot. Adaptive stays Adaptive; an explicit Light or Dark appearance switches to the requested mode. One Undo restores the mode and selection together. Keeping an existing library theme reuses its reference. To change a saved theme, read its document, then save it with its ref and the returned revision as expectedRevision, and apply it: Keep refuses changed content under an existing id.',
         'Prefer editable colour tokens to CSS. CSS supports the published surface hooks; coverage reports which rules also work on native devices.',
         JSON.stringify({ tokens: THEME_PROFILE_TOKEN_DEFINITIONS, surfaceMap }),
     ].join('\n');

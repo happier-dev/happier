@@ -89,6 +89,28 @@ describe('reduceHappierListMultiSelection', () => {
     expect(store.getSnapshot().count).toBe(0);
   });
 
+  it('extends from the surviving copy of the range anchor when the shortcut is hidden', () => {
+    const visibleOrderedKeys = ['shortcut:b', 'base:a', 'base:x', 'base:b', 'base:c'];
+    const entityKeysByOccurrenceKey = new Map([
+      ['shortcut:b', 'b'], ['base:a', 'a'], ['base:x', 'x'], ['base:b', 'b'], ['base:c', 'c'],
+    ]);
+    const store = createHappierListMultiSelectionStore({ scopeKey: 'sessions', visibleOrderedKeys, entityKeysByOccurrenceKey });
+    store.replaceWith('base:a');
+    store.toggle('shortcut:b');
+    const beforeCollapse = store.getSnapshot().selectedKeys;
+    const visibleKeysAfterCollapse = visibleOrderedKeys.slice(1);
+    store.updateScope({
+      scopeKey: 'sessions',
+      visibleOrderedKeys: visibleKeysAfterCollapse,
+      entityKeysByOccurrenceKey: new Map(visibleKeysAfterCollapse.map((key) => [key, entityKeysByOccurrenceKey.get(key)!])),
+    });
+    expect(store.getSnapshot().selectedKeys).toBe(beforeCollapse);
+    const focusAfterCollapse = store.getSnapshot().focusedKey;
+    store.selectRange('base:c');
+    expect([...store.getSnapshot().selectedKeys]).toEqual(['b', 'c']);
+    expect(focusAfterCollapse).toBe('base:b');
+  });
+
   it('preserves opaque selection keys exactly, including whitespace and empty strings', () => {
     let state = createInitialHappierListMultiSelectionState({
       scopeKey: 'scope-a',

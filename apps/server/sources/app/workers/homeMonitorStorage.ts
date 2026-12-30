@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { storageSql } from '@/storage/storageSql';
 import { z } from 'zod/mini';
 import { HomeMonitorStoredAutomationDefinitionV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
@@ -11,11 +12,25 @@ const storedMonitorSchema = z.object({
 });
 export type StoredHomeMonitor = z.infer<typeof storedMonitorSchema>;
 
+export const managedRepairMonitorSubject = 'managedRepair';
+
+/** The enrollment owns this scheduler backing row, outside Account Automation content. */
+export const outsideManagedRepairHomeMonitorWhere = {
+    NOT: { triggers: { some: { subjectKind: managedRepairMonitorSubject } } },
+} as const satisfies Prisma.AutomationWhereInput;
+
 export const configuredHomeMonitorWhere = {
     kind: 'pluginEvent', enabled: true, deletedAt: null,
     eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,
     watcherMachineId: null,
 } as const satisfies Readonly<Record<string, string | boolean | null>>;
+
+type ConfiguredHomeMonitorField = keyof typeof configuredHomeMonitorWhere;
+const configuredHomeMonitorFields = Object.keys(configuredHomeMonitorWhere) as ConfiguredHomeMonitorField[];
+
+export function isConfiguredHomeMonitor(row: Readonly<Partial<Record<ConfiguredHomeMonitorField, unknown>>>): boolean {
+    return configuredHomeMonitorFields.every(field => row[field] === configuredHomeMonitorWhere[field]);
+}
 
 /** SQL projection of the same flat storage criteria for grouped Home Monitor reads. */
 export function configuredHomeMonitorSqlPredicate() {

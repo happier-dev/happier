@@ -2,12 +2,10 @@ import { AccountSettingsSavedSecretMutationError } from '@happier-dev/protocol/a
 import { SettingsDeclarationValueV1Schema } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
 
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
-import { Modal } from '@/modal';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { refreshSavedSecretCatalog } from '@/sync/engine/settings/savedSecretCatalogEngine';
 import { resolveSavedSecretReference } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { sync } from '@/sync/sync';
-import { t } from '@/text';
 import {
     bindAccountVoiceCredentialSavedSecret,
     createAccountVoiceCredentialBindingMutation,
@@ -98,9 +96,6 @@ export async function invokeVoiceSavedSecretSettingsOperation(
         });
         return { status: 'completed', value: SettingsDeclarationValueV1Schema.parse(result) };
     }
-    const confirmed = await Modal.confirm(t('settingsVoice.local.voiceCredential.deleteTitle'), t('settingsVoice.local.voiceCredential.deleteAccountBody'),
-        { destructive: true, confirmText: t('common.remove') });
-    if (!confirmed) return { status: 'cancelled' };
     const result = await sync.mutateAccountSettingsOnce({ expectedSettingsScope: scope, expectedSettingsVersion: input.expectedSettingsVersion,
         rebaseOnConflict: true,
         mutate: raw => {

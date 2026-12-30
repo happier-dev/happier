@@ -1,4 +1,4 @@
-import { listAppRegistrySources } from '@/registries/appRegistrySources';
+import { appRegistryPackageContent, listAppRegistrySources } from '@/registries/appRegistrySources';
 import { readHomeCommunitySource } from '@/registries/homeCommunitySource';
 import * as React from 'react';
 import { Platform } from 'react-native';
@@ -15,12 +15,15 @@ import { checkRegistryAppUpdatesV1, createAppCatalogIndexReadsV1, createRegistry
     RegistryFetchResponseV1Schema, REGISTRY_ACTION_INPUT_SCHEMAS_V1, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1, REGISTRY_FORMAT_ADAPTERS_V1,
     isUserGitHubRegistrySourceV1, registrySourceSupportsKindV1, resolveRegistryFetchPlanV1,
     type RegistrySourceDescriptorV1, type RegistryFetchRequestV1, type RegistryActionIdV1,
-    type RegistryFormatAdapterV1, type RegistryHostDepsV1, type RegistryListPageV1,
+    type RegistryFormatAdapterV1, type RegistryHostDepsV1, type RegistryListPageV1, type RegistryUpdateCheckResultV1,
 } from '@happier-dev/protocol/registries';
 import { readPromptLibraryCatalogRecordV1, updatePromptLibraryRegistrySourcesV1,
     type PromptLibraryStackActionPortV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { z } from 'zod/mini';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { REGISTRY_ITEMS_LIST_ACTION_ID_V1, REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
@@ -41,6 +44,8 @@ import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/
 import { resolveFreshMachineAdministrationExecutionTarget } from '@/sync/domains/machines/administration/executionTarget';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { areCredentialsEqual } from '@/auth/storage/tokenStorage';
+import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
+import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { BotTemplatePreviewResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getPromptLibraryCatalogValue, subscribePromptLibraryCatalogSnapshots } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
@@ -105,6 +110,13 @@ function* registryCarriersForSource(scope: ServerAccountScope, source?: Registry
     }
 }
 
+export const RegistryUpdateMachineFailureSchema = z.object({
+    machineId: z.string(),
+    kind: z.enum(['browserExtension', 'plugin']),
+    errorCode: z.string(),
+});
+export type RegistryUpdateMachineFailure = Readonly<z.infer<typeof RegistryUpdateMachineFailureSchema>>;
+
 /** No polling: a held needs_machine result observes only the carrier owner's recovery inputs. `plainRead`: the held read is an item list or read. */
 export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sourceIds: readonly string[]) => Promise<void>,
     scope: ServerAccountScope | null, sourceIds?: readonly string[], enabled = true, target?: ActionExecutorContext['externalActionTarget'], plainRead?: boolean): void {
@@ -159,7 +171,8 @@ export function useRegistryCarrierRecovery(needsMachine: boolean, refresh: (sour
 type RegistryActionInput = ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
 type RegistryActionOutput = ReturnType<(typeof REGISTRY_ACTION_OUTPUT_SCHEMAS_V1)[RegistryActionIdV1]['parse']>;
 type SourceCatalogProjection = Awaited<ReturnType<PromptLibraryStackActionPortV1['readCatalog']>>;
-type RegistrySessionMemo = { values: Map<string, { revision: string; value: RegistryActionOutput }>;
+type AppUpdateDemand = Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
+type RegistrySessionMemo = { values: Map<string, { revision: string; value: RegistryActionOutput; appDemand?: AppUpdateDemand }>;
     pendingSourceCatalog: ScopedResolutionSingleFlight<SourceCatalogProjection>;
     pendingReads: ScopedResolutionSingleFlight<RegistryActionOutput>;
     refreshReads: Set<string>; rateLimitedUntil: Map<string, number>;
@@ -188,6 +201,35 @@ function registryReadKey(actionId: RegistryActionIdV1, input: RegistryActionInpu
     return machineId === undefined ? key : `${key}:${JSON.stringify(machineId)}`;
 }
 
+/** Sample existing, revision-qualified App checks. Opening a fleet view never runs the registry host. */
+export function readMemoizedRegistryAppUpdates(binding: ServerCredentialAccountScopeBinding | null,
+    environments: AppUpdateDemand['environments']) {
+    const checkedAppEnvironmentIds = new Set<string>();
+    const resultsByEnvironment = new Map<string, Readonly<{
+        checkedAt: number;
+        result?: RegistryUpdateCheckResultV1['results'][number];
+    }>>();
+    const memo = binding?.isCurrent() && binding.credentialKey
+        ? sessionMemos.get(JSON.stringify([binding.scope.serverId, binding.scope.accountId])) : undefined;
+    if (memo && binding?.credentialKey === resolveAuthCredentialsScopeKey(memo.credentials)) {
+        const revisions = new Map(environments.map(item => [item.environmentId, item.expectedRevision]));
+        for (const { value, appDemand } of memo.values.values()) {
+            if (!appDemand || !('results' in value) || !('checkedAt' in value)) continue;
+            const results = new Map(value.results.filter(item => item.kind === 'app').map(item => [item.key, item]));
+            for (const { environmentId, expectedRevision } of appDemand.environments) {
+                if (revisions.get(environmentId) !== expectedRevision) continue;
+                if ((resultsByEnvironment.get(environmentId)?.checkedAt ?? -1) > value.checkedAt) continue;
+                resultsByEnvironment.set(environmentId, { checkedAt: value.checkedAt, result: results.get(environmentId) });
+            }
+        }
+    }
+    const results = [...resultsByEnvironment].flatMap(([id, entry]) => {
+        checkedAppEnvironmentIds.add(id);
+        return entry.result ? [entry.result] : [];
+    });
+    return { checkedAppEnvironmentIds, results };
+}
+
 /** Explicit read refresh is an owner-local memo operation, not an unapproved wire field. */
 function invalidateUiRegistryReadMemoV1(scope: Readonly<{ serverId: string; accountId: string }>, actionId: 'registries.items.read' | 'registries.updates.check' | 'registries.sources.list', input: unknown, explicitRefresh = true) {
     const memo = sessionMemos.get(JSON.stringify([scope.serverId, scope.accountId]));
@@ -210,7 +252,9 @@ export function invalidateUiRegistrySourcesMemoV1(scope: Readonly<{ serverId: st
     invalidateUiRegistryReadMemoV1(scope, 'registries.sources.list', input);
 }
 
-function waitForRegistrySearch(signal: AbortSignal | undefined): Promise<void> {
+export type RegistryListReadGroup = Readonly<{ signal: AbortSignal; debounce?: () => Promise<void> }>;
+
+export function waitForRegistrySearch(signal: AbortSignal | undefined): Promise<void> {
     signal?.throwIfAborted();
     return new Promise((resolve, reject) => {
         const cancel = scheduleSearchQuery(() => {
@@ -237,7 +281,7 @@ const readLatestInApp: NonNullable<Parameters<typeof checkRegistryAppUpdatesV1>[
 /** Compose the protocol registry owner with the captured Account's existing row CAS and Machine transport. */
 async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: PromptLibraryStackActionPortV1,
     context: ActionExecutorContext, options?: Readonly<{ explicitRefresh?: boolean; retrySourceIds?: readonly string[];
-        skillMachineFallback?: RegistryHostDepsV1['skillMachineFallback']; debounceRegistryQuery?: true;
+        skillMachineFallback?: RegistryHostDepsV1['skillMachineFallback']; registryListRead?: RegistryListReadGroup;
         onReadSources?: Parameters<NonNullable<ActionExecutorDeps['registryActionExecute']>>[0]['onReadSources'] }>) {
     const { runtimeFetch } = await import('@/utils/system/runtimeFetch');
     const memo = memoFor(account);
@@ -252,10 +296,11 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
     };
     const readSourcesWith = async (readSignal: AbortSignal | undefined, fresh = false): Promise<readonly RegistrySourceDescriptorV1[]> => {
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
+        const group = fresh ? options?.registryListRead : undefined;
         const projection = await memo.pendingSourceCatalog.run(
             'registry-sources',
             flightSignal => port.readCatalog(flightSignal, 'registry-sources'),
-            { scope: memo, signal: readSignal, fresh },
+            { scope: group ? [memo, group.signal] : memo, signal: readSignal, fresh: fresh && !group },
         );
         assertAccountStillCurrent(); readSignal?.throwIfAborted();
         const read = readPromptLibraryCatalogRecordV1({ ...projection, key: 'registry-sources' });
@@ -300,7 +345,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const admitSource: NonNullable<RegistryHostDepsV1['admitSource']> = async source => ({
             http: isUserGitHubRegistrySourceV1(source) && 'url' in source
                 ? createUiRegistryHttpV1(runtimeFetch, readSignal, Date.now, memo.rateLimitedUntil, jsonScope, source.url, openToken) : http,
-            signal: readSignal, withAppCatalog: memo.appCatalogIndexes,
+            signal: readSignal, withAppCatalog: memo.appCatalogIndexes, packageContent: appRegistryPackageContent(source),
         });
         const innerHost = createRegistryHostV1({ host: Platform.OS === 'web' ? 'web' : 'native', signal: readSignal,
             sha256Bytes: bytes => digest('SHA-256', bytes),
@@ -334,7 +379,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const checkOnMachine = async (target: string, selection: typeof filter) => {
                     const result = await executeOnMachine(target, 'registries.updates.check', selection ?? {});
                     assertAccountStillCurrent(); readSignal?.throwIfAborted();
-                    if (!result.ok) throw Object.assign(new Error(result.error), result, { code: result.errorCode });
+                    if (!result.ok) throw createActionExecuteFailureError(result);
                     const checked = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.updates.check'].parse(result.result);
                     return { ...checked, results: checked.results.map(item => item.kind === 'browserExtension' || item.kind === 'plugin'
                         ? { ...item, machineId: target } : item) };
@@ -381,13 +426,31 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 // Native plugins and browser profiles are local to each Machine.
                 const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';
                 const includePlugins = filter?.kind === undefined || filter.kind === 'plugin';
-                const checks = await Promise.allSettled([...carriers].flatMap(target => [
-                    ...(includeExtensions ? [checkOnMachine(target, { ...filter, kind: 'browserExtension' })] : []),
-                    ...(includePlugins ? [checkOnMachine(target, { ...filter, kind: 'plugin' })] : []),
-                ]));
-                const successful = [first, ...checks.flatMap(check => check.status === 'fulfilled' ? [check.value] : [])];
-                return { checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), successful[0].checkedAt),
-                    results: successful.flatMap(check => check.results) };
+                const checks = await Promise.all([...carriers].flatMap(machineId => [
+                    ...(includeExtensions ? [{ machineId, kind: 'browserExtension' as const }] : []),
+                    ...(includePlugins ? [{ machineId, kind: 'plugin' as const }] : []),
+                ]).map(async target => {
+                    try {
+                        return { checked: await checkOnMachine(target.machineId, { ...filter, kind: target.kind }) };
+                    } catch (error) {
+                        const failure = normalizeActionExecutorThrownError(error);
+                        const diagnostic: RegistryUpdateMachineFailure = { ...target, errorCode: failure.errorCode };
+                        return { failure, diagnostic };
+                    }
+                }));
+                assertAccountStillCurrent(); readSignal?.throwIfAborted();
+                const successful = [first, ...checks.flatMap(check => check.checked ? [check.checked] : [])];
+                const completed = {
+                    checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), first.checkedAt),
+                    results: successful.flatMap(check => check.results),
+                };
+                const failure = checks.find(check => check.failure)?.failure;
+                if (!failure) return completed;
+                throw createActionExecuteFailureError({ ...failure, ok: false, details: {
+                    ...readRecord(failure.details),
+                    machineFailures: checks.flatMap(check => check.diagnostic ? [check.diagnostic] : []),
+                    partialUpdateCheck: completed,
+                } });
             },
             createSourceOnDaemon: async input => {
                 assertAccountStillCurrent(); readSignal?.throwIfAborted();
@@ -412,6 +475,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     const actionId = request.op === 'list' ? 'registries.items.list' : 'registries.items.read';
                     const input = request.op === 'list' ? { kind: request.kind, sourceIds: [request.sourceId],
                         ...(request.query === undefined ? {} : { query: request.query }), ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
+                        ...(request.categoryId === undefined ? {} : { categoryId: request.categoryId }),
                         ...(request.contributionFamily === undefined ? {} : { contributionFamily: request.contributionFamily }) }
                         : { kind: request.kind, sourceId: request.sourceId, itemId: request.itemId,
                             ...(request.version === undefined ? {} : { version: request.version }),
@@ -498,8 +562,8 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                 const reusable = cached?.pages.every(page => page.status.state === 'ok' || page.status.state === 'unreachable' || page.status.state === 'rate_limited'
                     && (page.status.retryAt === undefined || page.status.retryAt > Date.now()));
                 if (cached && !args.refresh && reusable && !isCommunityRegistrySource(source)) return project(cached);
-                if (options?.debounceRegistryQuery && source.format === 'open-vsx' && query?.trim() && !input.cursor && !args.refresh) {
-                    await waitForRegistrySearch(context.signal);
+                if (options?.registryListRead?.debounce && source.format === 'open-vsx' && query?.trim() && !input.cursor && !args.refresh) {
+                    await options.registryListRead.debounce();
                 }
                 const runList = async (readSignal: AbortSignal | undefined): Promise<{ pages: RegistryListPageV1[] }> => {
                     const listHost = buildRegistryHost(readSignal, allSources).host;
@@ -551,7 +615,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
         const runAction = async (readSignal: AbortSignal | undefined): Promise<RegistryActionOutput> => {
             let result: RegistryActionOutput;
             if (appCheck && !machineId) {
-                const appDemand = admitted as Extract<ReturnType<(typeof REGISTRY_ACTION_INPUT_SCHEMAS_V1)['registries.updates.check']['parse']>, { kind: 'app' }>;
+                const appDemand = admitted as AppUpdateDemand;
                 const [{ requestHomeDomain }, { DeploymentEnvironmentGetResultV1Schema }, { readDeploymentEnvironmentArtifactV1 }] = await Promise.all([
                     import('@/sync/api/home/homeServerActionTransport'),
                     import('@happier-dev/protocol/deployments/deploymentActionsV1'),
@@ -600,7 +664,7 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
             }
             if (cacheable
                 && (!appCheck || 'results' in result && result.results.every(item => item.upstream.state !== 'unchecked'))) {
-                memo.values.set(key, { revision, value: result });
+                memo.values.set(key, { revision, value: result, ...(appCheck ? { appDemand: admitted as AppUpdateDemand } : {}) });
             }
             return result;
         };
@@ -629,7 +693,7 @@ export async function createUiRegistryHostV1(account: LazyActionAccountContext, 
 }
 
 export function createUiRegistryActionExecuteV1(account: LazyActionAccountContext,
-    port: PromptLibraryStackActionPortV1, debounceRegistryQuery?: true): NonNullable<ActionExecutorDeps['registryActionExecute']> {
+    port: PromptLibraryStackActionPortV1, registryListRead?: RegistryListReadGroup): NonNullable<ActionExecutorDeps['registryActionExecute']> {
     return async ({ actionId, input, context, onReadSources }) => {
         const list = actionId === REGISTRY_ITEMS_LIST_ACTION_ID_V1
             ? REGISTRY_ACTION_INPUT_SCHEMAS_V1[REGISTRY_ITEMS_LIST_ACTION_ID_V1].parse(input) : undefined;
@@ -642,7 +706,7 @@ export function createUiRegistryActionExecuteV1(account: LazyActionAccountContex
         const retrySourceIds = listRefresh ? list.sourceIds : itemRefresh && item ? [item.sourceId] : undefined;
         return (await composeUiRegistryHostV1(account, port, context, {
             explicitRefresh: itemRefresh || actionId === 'registries.updates.check' || listRefresh,
-            retrySourceIds, debounceRegistryQuery, onReadSources,
+            retrySourceIds, registryListRead, onReadSources,
         })).executeAdmitted(actionId, admitted);
     };
 }

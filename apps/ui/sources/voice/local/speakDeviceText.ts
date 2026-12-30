@@ -13,7 +13,7 @@ import { acquireVoicePlaybackAudioMode } from '@/voice/runtime/voiceAudioMode';
 export async function speakDeviceText(
     text: string,
     onStart?: () => void,
-    opts?: Readonly<{ signal?: AbortSignal | null; isCurrent?: () => boolean; onPlaybackCancelled?: () => void }>,
+    opts?: Readonly<{ language?: string | null; signal?: AbortSignal | null; isCurrent?: () => boolean; onPlaybackCancelled?: () => void }>,
 ): Promise<void> {
     if (opts?.signal?.aborted || opts?.isCurrent?.() === false) {
         // Pre-interrupt: a barge-in already advanced the playback epoch before
@@ -59,6 +59,7 @@ export async function speakDeviceText(
 
             try {
                 ExpoSpeech.speak(text, {
+                    ...(opts?.language ? { language: opts.language } : {}),
                     onStart: notifyStarted,
                     onDone: () => {
                         opts?.signal?.removeEventListener('abort', onAbort);

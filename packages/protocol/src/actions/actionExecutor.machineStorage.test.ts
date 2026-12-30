@@ -27,12 +27,22 @@ describe('machine storage Action front door', () => {
       expect(resolveMachineRpcRoutePolicy(spec.bindings!.rpcMethod!))
         .toMatchObject({ sharedMachineAccess: 'manage', actionSpecId: id });
     }
+    const cleanup = LOCAL_HISTORY_ACTION.setCleanup;
     const retention = LOCAL_HISTORY_ACTION.setRetention;
     const letGo = LOCAL_HISTORY_ACTION.letGo;
-    const direct = [LOCAL_HISTORY_ACTION.status, LOCAL_HISTORY_ACTION.due, LOCAL_HISTORY_ACTION.list, LOCAL_HISTORY_ACTION.keep];
+    const direct = [LOCAL_HISTORY_ACTION.status, LOCAL_HISTORY_ACTION.due, LOCAL_HISTORY_ACTION.list,
+      LOCAL_HISTORY_ACTION.preview, LOCAL_HISTORY_ACTION.keep];
     for (const id of direct) {
       expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent' })).toBe(false);
     }
+    expect(getActionSpec(cleanup).surfaces.voice).toBe(false);
+    const asks = (id: typeof cleanup, input: object) =>
+      isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent' }, undefined, undefined,
+        { machineId: 'machine', agentId: 'codex', ...input });
+    expect(asks(cleanup, { olderThanDays: 90, expectedCurrentDays: null })).toBe(true);
+    expect(asks(cleanup, { olderThanDays: 30, expectedCurrentDays: 90 })).toBe(true);
+    expect(asks(cleanup, { olderThanDays: 90, expectedCurrentDays: 30 })).toBe(false);
+    expect(asks(cleanup, { olderThanDays: null })).toBe(false);
     const asksRetention = (days: number, expectedCurrentDays: number) =>
       isApprovalRequiredByActionsSettings(retention, settings, { surface: 'agent' }, undefined, undefined,
         { machineId: 'machine', source: { agentId: 'claude', sourceKey: 'source' }, days, expectedCurrentDays });
@@ -40,24 +50,10 @@ describe('machine storage Action front door', () => {
     expect(asksRetention(90, 30)).toBe(false);
     expect(isApprovalRequiredByActionsSettings(retention, settings, { surface: 'agent' }, undefined, undefined,
       { machineId: 'machine', source: { agentId: 'claude', sourceKey: 'source' }, days: 'never' })).toBe(false);
-    expect(isApprovalRequiredByActionsSettings(letGo, settings, { surface: 'agent' }, undefined, undefined,
-      { machineId: 'machine' })).toBe(true);
+    expect(asks(letGo, {})).toBe(true);
     const shortening = { machineId: 'machine', source: { agentId: 'claude', sourceKey: 'source' }, days: 30, expectedCurrentDays: 90 };
     expect(isApprovalRequiredByActionsSettings(retention, settings, { surface: 'cli' }, undefined, undefined, shortening)).toBe(true);
     expect(isApprovalRequiredByActionsSettings(retention, settings, { surface: 'voice' }, undefined, undefined, shortening)).toBe(true);
-  });
-  it('does not offer the unbuilt Agent session cleanup, and answers an older caller as for any unknown Action', async () => {
-    const executor = createActionExecutor({ machineStorageAction: async () => {
-      throw new Error('an unknown Action reached the Machine');
-    } } as ActionExecutorDeps);
-    for (const id of ['machines.localHistory.cleanup.preview', 'machines.localHistory.cleanup.set']) {
-      expect(ActionIdSchema.safeParse(id).success).toBe(false);
-      for (const surface of ['agent', 'cli', 'api'] as const) {
-        expect(await executor.execute('action.spec.get', { id }, { surface, serverId: 'home' })).toMatchObject({
-          ok: false, errorCode: 'invalid_parameters', details: { issues: [{ code: 'unknown_action', path: ['id'] }] },
-        });
-      }
-    }
   });
   it('exposes exact-target path capacity through the Storage Action front door', async () => {
     const id = ActionIdSchema.parse('machines.storage.path.capacity.get');
@@ -91,6 +87,28 @@ describe('machine storage Action front door', () => {
     } } as ActionExecutorDeps);
     expect(await executor.execute(LOCAL_HISTORY_ACTION.setRetention, input, { surface: 'agent', serverId: 'home' }))
       .toEqual({ ok: true, result: outcome });
+  });
+
+  it('dispatches the cleanup batch named in the native confirmation', async () => {
+    const input = { machineId: 'machine', serverId: 'home', agentId: 'pi', olderThanDays: 30, expectedCurrentDays: null };
+    const executor = createActionExecutor({
+      presentUserActionConfirmation: async ({ input: confirmed, preview }) => {
+        expect(confirmed).toEqual({ ...input, reviewedBatch: 'batch-from-storage' });
+        expect(preview).toMatchObject({ summary: expect.stringContaining('2 local Agent sessions') });
+        return true;
+      },
+      machineStorageAction: async request => {
+        if (request.actionId === LOCAL_HISTORY_ACTION.preview) {
+          return { count: 2, bytes: 8192, reviewedBatch: 'batch-from-storage' };
+        }
+        expect(request.actionId).toBe(LOCAL_HISTORY_ACTION.setCleanup);
+        expect(request.input).toEqual({ ...input, reviewedBatch: 'batch-from-storage' });
+        return { olderThanDays: 30, applied: null };
+      },
+    });
+    await expect(executor.execute(LOCAL_HISTORY_ACTION.setCleanup, input, {
+      surface: 'ui', authority: 'present_user', serverId: 'home',
+    })).resolves.toEqual({ ok: true, result: { olderThanDays: 30, applied: null } });
   });
 
   it('admits Manage scan and protection Actions with strict inputs and only ordinary agent-asks removal', () => {
@@ -215,7 +233,7 @@ describe('machine storage Action front door', () => {
     expect(trashCalls).toBe(0);
     expect(read(artifactId)).toMatchObject({ status: 'failed',
       execution: { ok: false, errorCode: 'action_interception_rejected', effectAttempted: false },
-      automaticChecks: { phase: 'refused', humanDecision: { kind: 'approve', narrowedInput: null },
+      automaticChecks: { phase: 'refused', humanDecision: { kind: 'approve', narrowedInput },
         results: [{ runId: 'review-run', outcome: 'failed' }] },
     });
     expect(decided).toMatchObject({ ok: true });

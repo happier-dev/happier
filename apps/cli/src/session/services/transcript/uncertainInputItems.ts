@@ -1,3 +1,5 @@
+import { buildShellCommand } from '@happier-dev/agents/process/shellCommand';
+
 import type { PendingQueueV2DeliveryStatusEntry } from '@/api/session/pendingQueueV2Transport';
 
 import type { SemanticTranscriptItem } from './semanticTranscriptItem';
@@ -7,7 +9,21 @@ export function describeUncertainInputChoices(params: Readonly<{
   localId: string;
   canSendAsNew?: true;
 }>): string {
-  const command = (name: string) => `happier session pending ${name} --session-id ${params.sessionId} --local-id ${params.localId}`;
+  const identifierArgs = (flag: string, value: string) => {
+    if (/[\u0000\r\n]/u.test(value)) return [flag + '-json', JSON.stringify(value)];
+    if (value.startsWith('--')) return [flag + '=' + value];
+    return [flag, value];
+  };
+  const identifiers = [
+    ...identifierArgs('--session-id', params.sessionId),
+    ...identifierArgs('--local-id', params.localId),
+  ];
+  const command = (name: string) => {
+    const args = ['happier', 'session', 'pending', name, ...identifiers];
+    return args.every(arg => /^[A-Za-z0-9._:-]+$/u.test(arg))
+      ? args.join(' ')
+      : buildShellCommand(args, process.platform === 'win32' ? 'powershell' : 'posix');
+  };
   return [
     'A message may already have reached the agent. Later messages wait until you choose:',
     ...(params.canSendAsNew ? [`  Send as new: ${command('send-as-new')}`] : []),

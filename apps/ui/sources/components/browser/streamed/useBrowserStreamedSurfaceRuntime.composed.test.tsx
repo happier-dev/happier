@@ -551,6 +551,38 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             await act(async () => { await vi.waitFor(() => expect(lists()).toBeGreaterThan(before)); });
         } finally { await hook.unmount(); }
     });
+    it('keeps Reopen in an open Session Browser tab after Try again retires its page', async () => {
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+        const live = daemonView();
+        const command = { kind: 'openView', commandId: 'original-open', browserSessionId: view.browserSessionId,
+            viewId: view.viewId, platform: 'web', target: view.target, focus: true };
+        const retired = { ...live, sourceId: 'restarted:view_1', closedAfterRestart: command, events: [
+            { kind: 'viewClosed', eventId: 'restarted:view_1', browserSessionId: view.browserSessionId,
+                viewId: view.viewId, occurredAt: 2, reasonCode: 'daemon_restarted' },
+        ] };
+        const watch = createDeferred<unknown>();
+        boundary.views = [live];
+        boundary.watchViews = async () => watch.promise;
+        const screen = await renderScreen(<BrowserSurfaceHost
+            browserSessionId={view.browserSessionId} platform="web"
+            initialBrowserState={applyBrowserControlEvent(createBrowserControlState(), live.events[0])}
+            pluginBrowserActionContext={{ sessionId: 'coding-session', machineId: 'machine_1', serverId }}
+            policy={{ browserEnabled: true, viewTargetsEnabled: true }} />);
+        try {
+            await flushHookEffects();
+            // The old Machine transport ends its watch. Its replacement serves the retained page to the existing tab.
+            await act(async () => watch.resolve({ error: 'Machine disconnected', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }));
+            boundary.views = [retired];
+            const retry = screen.findByType(SurfaceStateCard).props.action;
+            expect(retry).toBeDefined();
+            await act(async () => retry.onPress());
+            await flushHookEffects();
+            expect(screen.findByType(BrowserLaunchpad).props.agentBrowser).toMatchObject({
+                reasonCode: 'daemon_restarted', onRetry: expect.any(Function),
+            });
+        } finally { await screen.unmount(); }
+    });
+
     it('rehydrates the daemon view after a launchpad host resets its empty seed', async () => {
         boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } })];
@@ -970,6 +1002,34 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await flushHookEffects({ cycles: 4, turns: 4 });
         expect(hook.getCurrent()?.unavailableReason).toBeUndefined();
         await hook.unmount();
+    });
+
+    it('retries discovery after the person resumes the Session from an empty Browser', async () => {
+        const refusal = { ok: false, errorCode: 'session_not_running', error: 'Session is not running' } as const;
+        boundary.discoveryRefusal = refusal;
+        boundary.watchViews = async () => refusal;
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const { BrowserLaunchpad, resolveAgentBrowserPrerequisite } = await import('../launchpad/BrowserLaunchpad');
+        function EmptyBrowser() {
+            const runtime = useBrowserStreamedSurfaceRuntime({
+                view: null, browserSessionId: 'browser_session_1', machineId: 'machine_1', serverId,
+            });
+            return <BrowserLaunchpad rows={[]} platform="web" refreshStatus="idle"
+                agentBrowser={resolveAgentBrowserPrerequisite(runtime, null, undefined)} />;
+        }
+        const screen = await renderScreen(<EmptyBrowser />);
+        try {
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(screen.getTextContent()).toMatch(/Resume (?:the Session|it)/i);
+            const { t } = await import('@/text');
+            const retry = screen.findByType(SurfaceStateCard).props.action;
+            expect(retry).toMatchObject({ label: t('common.retry') });
+            boundary.discoveryRefusal = null;
+            boundary.watchViews = null;
+            await act(async () => { retry.onPress(); });
+            await flushHookEffects({ cycles: 4, turns: 4 });
+            expect(screen.getTextContent()).not.toMatch(/Resume (?:the Session|it)/i);
+        } finally { await screen.unmount(); }
     });
 
     it('reports the managed-browser prerequisite before any view exists, so an empty Session Browser can explain it', async () => {
@@ -1568,6 +1628,17 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         expect(state.viewsById[view.viewId].automationController).toMatchObject({ controller: 'human', controlEpoch: 3 });
         expect(hook.getCurrent()?.input).toMatchObject(hints);
         expect(hook.getCurrent()?.playerState).toBe(before);
+        const hoveredLink = 'https://example.test/next';
+        const deliverHover = async (viewerHints: Record<string, unknown>, targetStreamId = streamId) => {
+            await act(async () => { for (const listener of boundary.listeners) listener(metadata([], targetStreamId, viewerHints)); });
+        };
+        await deliverHover({ hoveredLink }, 'foreign-stream');
+        expect(hook.getCurrent()?.input?.hoveredLink ?? null).toBeNull();
+        await deliverHover({ hoveredLink });
+        expect(hook.getCurrent()?.input?.hoveredLink).toBe(hoveredLink);
+        await deliverHover({ hoveredLink: null });
+        expect(hook.getCurrent()?.input?.hoveredLink).toBeNull();
+        await deliverHover({ hoveredLink });
         const navigationState = (navigationGeneration: number, title: string) => ({
             kind: 'navigationStateChanged', eventId: title, occurredAt: 1, browserSessionId: view.browserSessionId,
             viewId: view.viewId, navigationGeneration, title, loadingState: 'idle', canGoBack: true, canGoForward: false,
@@ -1577,7 +1648,9 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         };
         await deliverMetadata(navigationState(0, 'Updated title'));
         expect(hook.getCurrent()?.input?.editableTarget).toEqual(hints.editableTarget);
+        expect(hook.getCurrent()?.input?.hoveredLink).toBe(hoveredLink);
         await deliverMetadata(navigationState(1, 'Another page'));
+        expect(hook.getCurrent()?.input?.hoveredLink).toBeNull();
         expect(hook.getCurrent()?.input?.editableTarget).toBeNull();
         const freshTarget = { editable: true, inputMode: 'numeric', multiline: false, secret: false };
         await deliverMetadata(navigationState(2, 'Page with a focused field'), { editableTarget: freshTarget });
@@ -1591,9 +1664,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([], streamId,
             { ...hints, viewport: { ...hints.viewport, emulation: { kind: 'fitViewer' } } })); });
         expect(hook.getCurrent()?.input?.viewport?.emulation).toEqual({ kind: 'fitViewer' });
+        await deliverHover({ hoveredLink });
+        expect(hook.getCurrent()?.input?.hoveredLink).toBe(hoveredLink);
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([controller], streamId,
             { viewerInput: { controlling: false, controlEpoch: 4 }, viewport: hints.viewport })); });
         expect(hook.getCurrent()?.input?.editableTarget).toBeNull();
+        expect(hook.getCurrent()?.input?.hoveredLink).toBeNull();
         await act(async () => { for (const listener of boundary.listeners) listener(metadata([{ kind: 'viewClosed', eventId: 'close', occurredAt: 2,
             browserSessionId: view.browserSessionId, viewId: view.viewId }])); });
         expect(state.viewsById[view.viewId]).toBeUndefined();
@@ -2094,7 +2170,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             const capture = () => screen!.findHostByTestId('input-contract-input-capture')!;
             const click = async () => act(async () => {
                 capture().props.onFocus();
-                capture().props.onResponderGrant({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
+                capture().props.onResponderStart({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 1 } });
                 capture().props.onResponderRelease({ nativeEvent: { locationX: 400, locationY: 200, timestamp: 2 } });
             });
             if (kind === 'download') {
@@ -2371,6 +2447,12 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
                     pageCommands.push(command.method);
                     if (command.method === 'Page.navigate') navigatedUrls.push(command.params?.url);
                     if (command.method === 'Page.navigateToHistoryEntry') historyEntries.push(command.params?.entryId);
+                    if (['Page.navigate', 'Page.reload', 'Page.navigateToHistoryEntry'].includes(command.method)) {
+                        cdpListener?.({ method: 'Page.frameNavigated', sessionId: 'page', params: { frame: {
+                            id: 'frame', loaderId: `document-${pageCommands.length}`, url: command.params?.url ?? history[1]!.url,
+                        } } });
+                        cdpListener?.({ method: 'Page.frameStoppedLoading', sessionId: 'page', params: { frameId: 'frame' } });
+                    }
                     if (command.method === 'Page.getFrameTree') return { frameTree: { frame: {
                         id: 'frame', loaderId: 'initial', url: history[1]!.url,
                     } } };
@@ -2386,12 +2468,14 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             supportedCodecs: ['image.mjpeg'], inputMode: 'shared', sidebands: [], health: { status: 'available' } } };
         boundary.views = [discovered];
         const { DaemonBrowserDiagnosticsSnapshotResponseV1Schema } = await import('@happier-dev/protocol/browser/diagnostics/v1');
-        boundary.diagnosticsSnapshot = DaemonBrowserDiagnosticsSnapshotResponseV1Schema.parse({ protocolVersion: 1,
+        // An entry belongs to the page it was written on.
+        const daemonConsole = (navigationGeneration: number) => DaemonBrowserDiagnosticsSnapshotResponseV1Schema.parse({ protocolVersion: 1,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle', diagnostics: [], events: [{
                 v: 1, eventId: 'daemon-console', browserSessionId: view.browserSessionId, viewId: view.viewId,
-                navigationGeneration: 0, capturedAtMs: 1, family: 'console', kind: 'console.entry', fidelity: 'cdp',
+                navigationGeneration, capturedAtMs: 1, family: 'console', kind: 'console.entry', fidelity: 'cdp',
                 trusted: true, redaction: { level: 'metadataOnly' }, data: { level: 'info', text: 'Daemon console entry' },
             }] } });
+        boundary.diagnosticsSnapshot = daemonConsole(0);
         const { BrowserDaemonViewV1Schema } = await import('@happier-dev/protocol/browser/control/v1');
         const { resolveBrowserDaemonStreamTarget } = await import('@/sync/domains/browser/store');
         const { resolveBrowserViewTargetOpen } = await import('../surfaces/openBrowserTargetInWorkspace');
@@ -2510,6 +2594,7 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             expect(row).toMatchObject({ adapterKind: 'chromiumSidecar', target: { kind: 'streamedBrowser' },
                 adapterCapabilities: { supportedTargetKinds: ['externalUrl'],
                     diagnosticsFidelityByFamily: { console: 'cdp', network: 'cdp' }, supportsPopups: true } });
+            boundary.diagnosticsSnapshot = daemonConsole(row.navigationGeneration);
             const { BrowserDiagnosticsDrawer } = await import('../diagnostics/BrowserDiagnosticsDrawer');
             await act(async () => { screen.findByType(BrowserDiagnosticsDrawer).props.handleRef.current.open(); });
             await flushHookEffects();
@@ -2607,6 +2692,37 @@ describe('useBrowserStreamedSurfaceRuntime', () => {
             boundary.views = [daemonView(undefined, chromeView)];
             await hook.rerender({ view: { ...chromeView, loadingState: 'failed', lastError: 'tab_closed',
                 adapterRefreshStatus: 'error', adapterRefreshError: 'tab_closed' }, refreshKey: 'ended' });
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            expect(hook.getCurrent()?.input).toBeNull();
+            expect(hook.getCurrent()?.playerState?.lastFrameUrl).toBe(picture);
+        } finally { await hook.unmount(); }
+    });
+
+    it('keeps a group preview picture while hidden and when discovery fails on return', async () => {
+        const chromeView: BrowserControlViewState = { ...view, adapterKind: 'userBrowserExtension' };
+        boundary.views = [daemonView({ v: 1, sourceId: 'browser-view-key-1', sourceKind: 'browser',
+            supportedCodecs: ['image.mjpeg'], inputMode: 'none', sidebands: [], health: { status: 'available' } }, chromeView)];
+        const { useBrowserStreamedSurfaceRuntime } = await import('./useBrowserStreamedSurfaceRuntime');
+        const hook = await renderHook((enabled: boolean) => useBrowserStreamedSurfaceRuntime({
+            view: chromeView, machineId: 'machine_1', serverId, enabled, interactionEnabled: false, retainPictureWithoutStream: true,
+        }), { initialProps: true });
+        try {
+            await flushHookEffects({ cycles: 6, turns: 6 });
+            await waitForStreamAdmission();
+            const start = boundary.requests.find((value): value is { method: string; payload: unknown } =>
+                (value as { method: string }).method === RPC_METHODS.DAEMON_LIVE_STREAM_RELAY_START);
+            const { streamId } = DaemonMachineLiveStreamRelayStartRequestV1Schema.parse(start?.payload).startRequest;
+            const envelope: MachineLiveStreamRelayEnvelopeV1 = { v: 1, sourceMachineId: 'machine_1', targetMachineId: 'machine_1',
+                message: { kind: 'frame', frame: { v: 1, streamId, sequence: 1, timestampMs: 1,
+                    codecId: 'image.mjpeg', payloadKind: 'image_keyframe', payloadEncoding: 'binary_base64',
+                    payloadBase64: 'AQID', payloadSizeBytes: 3 } } };
+            await act(async () => { for (const listener of boundary.listeners) listener(envelope); });
+            const picture = hook.getCurrent()?.playerState?.lastFrameUrl;
+            expect(picture).toBeTruthy();
+            await hook.rerender(false);
+            expect(hook.getCurrent()?.playerState?.lastFrameUrl).toBe(picture);
+            boundary.discoveryError = 'machine_unavailable';
+            await hook.rerender(true);
             await flushHookEffects({ cycles: 6, turns: 6 });
             expect(hook.getCurrent()?.input).toBeNull();
             expect(hook.getCurrent()?.playerState?.lastFrameUrl).toBe(picture);

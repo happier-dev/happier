@@ -121,3 +121,13 @@ it('preserves partial delivery evidence when a later chunk is refused in an exis
     expect(await boundary.send('😀'.repeat(4_096))).toMatchObject({ status: 'outcomeUnknown' });
     expect(boundary.actionResults).toEqual([{ kind: 'partial', providerMessageIds: ['message-0'], failedChunk: 1 }]);
 });
+
+it('retains the archived destination recovery and does not retry the delivery', async () => {
+    const boundary = notificationBoundary(4_096, () => ({
+        kind: 'endpointArchived', recovery: 'ownerMustUnarchiveOrRebind',
+    }));
+
+    expect(await boundary.send('Build finished')).toMatchObject({
+        status: 'failed', code: 'ownerMustUnarchiveOrRebind', retryable: false,
+    });
+});

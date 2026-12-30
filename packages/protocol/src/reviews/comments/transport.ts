@@ -7,6 +7,7 @@ import { deriveReviewCommentMutationCommitmentV1, type AccountScopedContentCrypt
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import { REVIEW_COMMENT_LIST_PAGE_LIMIT_MAX_V1, ReviewCommentActionInputSchemasV1, stringifyReviewCommentPrincipalCanonicalJsonV1, type ReviewCommentActionIdV1, type ReviewCommentCreateResponseV1, } from './actions.js';
 import { buildReviewCommentMutationEventEnvelopeV1, openReviewCommentSensitiveEnvelopeV1, openReviewCommentSensitiveMigrationSourceV1, reviewCommentMutationInputWithoutEventEnvelopeV1, sealReviewCommentSensitiveEnvelopeV1, StoredReviewCommentV1Schema, type ReviewCommentMutationActionIdV1, type ReviewCommentResourceCryptoV1, } from './content.js';
+import type { ReviewFindingCheckedVersionV1 } from './v1.js';
 import { applyReviewCommentPreparedSensitiveMutationV1, projectReviewCommentStructuralMutationV1, ReviewCommentPrepareMutationRequestV1Schema, ReviewCommentPrepareMutationResponseV1Schema, ReviewCommentCommitMutationRequestV1Schema, ReviewCommentCommitMutationResponseV1Schema, ReviewCommentStoredSourceV1Schema, type ReviewCommentStoredSourceV1, } from './mutation.js';
 import { canonicalReviewCommentListFilters, createReviewCommentListPredicate } from './queries.js';
 import type { ReviewCommentActorRefV1, ReviewCommentCreateRequestV1, ReviewCommentV1 } from './v1.js';
@@ -113,6 +114,7 @@ export async function executeReviewCommentTransportV1(params: Readonly<{
     randomBytes: (length: number) => Uint8Array;
 }> & (Readonly<{
     actionId: Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>;
+    checkedFinding?: ReviewFindingCheckedVersionV1;
     context: ReviewCommentTransportContextV1;
     actor: ReviewCommentActorRefV1;
 }> | Readonly<{
@@ -241,6 +243,7 @@ async function readCommentHoldingRequestedState(params: MutationParams & Readonl
 
 type MutationParams = Readonly<{
     actionId: ReviewCommentMutationActionIdV1;
+    checkedFinding?: ReviewFindingCheckedVersionV1;
     input: Record<string, unknown>;
     context: ReviewCommentTransportContextV1;
     actor: ReviewCommentActorRefV1;
@@ -300,7 +303,7 @@ async function sealPreparedMutation(params: MutationParams, state: ReturnType<ty
             parent = previous;
         if (!record.event)
             return undefined; // Unchanged records keep their existing bound ciphertext.
-        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous });
+        const sensitive = applyReviewCommentPreparedSensitiveMutationV1({ mutation, input: logicalInput, prepared: record, previous, checkedFinding: params.checkedFinding });
         const resource = params.context.resource;
         const plainSensitive = resource ? sealReviewCommentSensitiveEnvelopeV1({ structural: record.structural, sensitive, mode: 'plain' }) : null;
         const plainEvent = resource ? buildReviewCommentMutationEventEnvelopeV1({ accountId: params.context.accountId,

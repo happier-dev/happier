@@ -165,7 +165,7 @@ export function useConversationSearch(input: Readonly<{
         } catch (error) { if (!controller.signal.aborted) setState(previous => ({ ...previous, loading: false, error })); }
     }, [key]);
     return { ...(state.key === key && publishedLifetime.current === input.accountLifetime && input.accountLifetime?.isCurrent() ? state : { result: null, loading: false, error: null, cancelled: false }),
-        loadMore, reload: () => { stopped.current = null; explicitRetry.current = true; reload(); }, cancel: () => {
+        intentKey, loadMore, reload: () => { stopped.current = null; explicitRetry.current = true; reload(); }, cancel: () => {
             if (input.accountLifetime) stopped.current = { intentKey, lifetime: input.accountLifetime };
             request.current?.abort();
             setState(previous => ({ ...previous, loading: false, cancelled: true }));

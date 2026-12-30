@@ -1,4 +1,4 @@
-import { appendFile, mkdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
@@ -31,7 +31,11 @@ const exited = (observed: { kind: 'exit'; exitCode: number } | { kind: 'signal';
 }) as Parameters<Native['finish']>[0];
 
 /** Pi's RPC mode: one JSON record per line over its own process. */
-export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>, rawStdout = false) => withTempDir('happier-engine-pi-', async cwd => {
+export const withPiEngine = (
+  run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>,
+  rawStdout = false,
+  startup?: Readonly<{ records: readonly JsonValue[]; emitted(): void }>,
+) => withTempDir('happier-engine-pi-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const queued: string[] = [];
@@ -87,11 +91,17 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     const fixture = hostBoundaries();
     let native: LiveProcess = fixture;
     const args = spec.launch.args ?? [];
+    const toolsConfigIndex = args.indexOf('--happier-tools-config');
+    const config = toolsConfigIndex < 0 ? null
+      : JSON.parse(await readFile(args[toolsConfigIndex + 1]!, 'utf8')) as { nativeTools: string[] | null };
+    const readOnlyWorkspace = config?.nativeTools?.join(',') === 'read,grep,find,ls';
     const resumed = args.includes('--session') ? args[args.indexOf('--session') + 1]! : null;
     const sessionId = resumed ?? `pi-native-${++conversations}`;
     let model = CATALOG[0]!;
     let effort = 'medium';
-    let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'));
+    let catalogSent = !args.some(arg => arg.endsWith('model-discovery.mjs'))
+      || startup?.records.some(record => typeof record === 'object' && record !== null && 'type' in record
+        && record.type === 'happier-pi-model-catalog');
     const write = async (record: JsonValue) => {
       const command = record as Command;
       const reply = (data: Readonly<Record<string, JsonValue>> = {}) =>
@@ -120,7 +130,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         return native.emit({ type: 'response', id: command.id!, command: command.type, success: false, error });
       }
       if (command.type === 'prompt') {
-        const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed };
+        const prompt = { text: command.message!, model: `${model.provider}/${model.id}`, effort, conversation: sessionId, resumed, readOnlyWorkspace };
         if (answerLost) { answerLost = false; prompts.push(prompt); native.finish(exited({ kind: 'signal', signal: 'SIGKILL' })); return; }
         live = native;
         conversationProcess = native;
@@ -137,6 +147,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
         prompts.push(prompt);
         return;
       }
+      if (command.type === 'clear_queue') return reply({ steering: queued.splice(0), followUp: [] });
       if (command.type === 'abort') {
         stops += 1;
         if (recordedStop) {
@@ -162,6 +173,13 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     }
     if (refusal !== null) native.finish(exited({ kind: 'exit', exitCode: 1 }, refusal));
     const client = peer?.handle ?? await fixture.spawn(spec);
+    if (startup) {
+      // The next I/O turn may deliver records as soon as the host acquires the handle.
+      setImmediate(async () => {
+        for (const record of startup.records) await native.emit(record);
+        startup.emitted();
+      });
+    }
     running += 1;
     void client.wait().then(() => {
       running -= 1;

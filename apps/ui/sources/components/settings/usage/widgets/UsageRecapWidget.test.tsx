@@ -37,11 +37,11 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { storage } from '@/sync/domains/state/storageStore';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-const accounting: UsageAnalyticsQueryResponse = { v: 1, totals: { eventCount: 1,
+const accounting = { v: 1, totals: { eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
   cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }, breakdowns: { agent: [{ key: 'claude', eventCount: 1,
   tokens: { input: 10, output: 2, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 12 },
-  cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }] } };
+  cost: { reportedUsd: 3, estimatedUsd: 0, currency: 'USD' } }] } } satisfies UsageAnalyticsQueryResponse;
 const shownQuery = normalizeUsageQuery({ period: { startMs: 100, endMs: 900 }, agents: ['claude'],
   machines: ['pinned-machine'], projects: ['opaque-project'], sources: ['native'], session: ['s1'],
   workspaceIds: ['workspace'], modelIds: ['model'], backendModes: ['remote'], timeZoneOffsetMinutes: 120,
@@ -62,7 +62,7 @@ afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetim
   portal?.restore(); restoreFrames?.(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function mount(denied = false, queryResponse?: () => Response | Promise<Response>, hasAccounting = true, requestedQuery = shownQuery,
-  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting = accounting, storySlice?: UsageQueryResultSlice,
+  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting: UsageAnalyticsQueryResponse = accounting, storySlice?: UsageQueryResultSlice,
   lendCaption?: (caption: string | null) => void) {
   // Load the real lazy Action entry before a short assertion wait; no internal owner is mocked.
   await import('@/sync/ops/actions/defaultActionExecutor');
@@ -97,7 +97,7 @@ it('draws the period by Agent inside the report, after its fact row', async () =
   const screen = await mount();
   expect(screen.findByTestId('recap.facts')).toBeTruthy();
   expect(screen.findByTestId('recap.period')).toBeTruthy();
-  expect(screen.getTextContent()).toContain(t('usage.widgets.usage_flow'));
+  expect(screen.getTextContent().toLowerCase()).toContain(t('usage.board.page.byAgent').toLowerCase());
 });
 
 // Lab urecap-M: the period's legend says each Agent's share, the same one the headline leads with.
@@ -188,6 +188,41 @@ it('plays measured agent mix, linked Work, and recorded night activity from the 
     expect(Boolean(screen.findByTestId('usage-recap-story-slide-coach'))).toBe(false);
   });
   expect(home!.requests.filter(request => request.path === '/v2/usage/query')).toEqual([]);
+});
+
+it.each([true, false])('keeps legacy tokens in Recap totals without naming or counting them as an Agent (attributed usage: %s)', async (hasAttributed) => {
+  const agent = { ...accounting.breakdowns.agent[0]!, key: 'codex' };
+  const legacy = { ...agent, key: 'legacy', tokens: { ...agent.tokens, input: 100, total: 102 } };
+  const tokens = hasAttributed ? 114 : 102;
+  const value: UsageAnalyticsQueryResponse = { ...accounting,
+    totals: { ...accounting.totals, eventCount: hasAttributed ? 2 : 1,
+      tokens: { ...legacy.tokens, input: hasAttributed ? 110 : 100, output: hasAttributed ? 4 : 2, total: tokens } },
+    breakdowns: { agent: hasAttributed ? [legacy, agent] : [legacy] },
+  };
+  const query = normalizeUsageQuery({ ...shownQuery, agents: [], metric: 'tokens' });
+  const slice = resolveUsagePageAggregation({ queries: [query], accounting: [{ query, value, status: 'available' }] },
+    bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await mount(false, undefined, true, query, 'available', value, slice);
+  const headline = screen.findByTestId('recap.headline')?.children.join('');
+  expect(headline).toContain(String(tokens));
+  expect(headline).not.toContain(t('usage.board.page.agentNotReported'));
+  await screen.pressByTestIdAsync('recap.play');
+  const facts = () => String(screen.findByTestId('usage-recap-story-facts')?.props.accessibilityLabel);
+  expect(facts()).toContain(String(tokens));
+  expect(facts()).not.toContain(t('usage.board.page.agentNotReported'));
+  for (const id of ['streak', 'model', 'rhythm']) {
+    await screen.pressByTestIdAsync('usage-recap-story-forward');
+    expect(screen.findByTestId(`usage-recap-story-slide-${id}`)).toBeTruthy();
+  }
+  await screen.pressByTestIdAsync('usage-recap-story-forward');
+  if (hasAttributed) {
+    expect(screen.findByTestId('usage-recap-story-slide-agentMix')).toBeTruthy();
+    expect(facts()).toContain(t('usage.board.recap.story.agents', { count: 1 }));
+    expect(facts()).toContain('Codex');
+    expect(facts()).not.toContain(t('usage.board.page.agentNotReported'));
+  } else {
+    expect(screen.findByTestId('usage-recap-story-slide-agentMix')).toBeFalsy();
+  }
 });
 
 it('plays a compact aggregate Recap from the shown slice without a Usage read', async () => {
@@ -461,9 +496,7 @@ describe('private Galaxy', () => {
     expect(chart).toBeTruthy();
     await act(async () => chart!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 240 } } }));
     expect(screen.findByTestId('galaxy.runLengthChart-spiral')).toBeTruthy();
-    // How to read the drawing, with its open-turn notice first, is said when the values open (82E).
-    expect(screen.getTextContent()).not.toContain('Each star is a closed turn.');
-    await screen.pressByTestIdAsync('galaxy.runLengthChart-values-toggle');
+    // How to read the drawing stands under it, with its open-turn notice first.
     const text = screen.getTextContent();
     expect(text.match(/1 still running, not counted\./g)).toHaveLength(1);
     expect(text.indexOf('1 still running, not counted.')).toBeLessThan(text.indexOf('Each star is a closed turn.'));

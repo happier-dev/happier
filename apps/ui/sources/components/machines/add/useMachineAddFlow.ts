@@ -192,6 +192,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
         draft: ReturnType<typeof readMachineAddFlowDraft>['sshDraft'];
         setDraft: (draft: MachineAddSshDraft) => void;
         ready: boolean;
+        draftReady: boolean;
         hostError: string | null;
         suggestions: { id: string; title: string; subtitle: string; apply: () => void }[];
         supportedAuthModes: ReturnType<typeof getMachineAddSshSupportedAuthModes>;
@@ -208,7 +209,13 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     } | null;
     approval: ReturnType<typeof useMountedActionExecution>['approval'];
     watch: { status: 'arrived' | 'idle' | 'watching'; startedAtMs: number | null; notSeeing: boolean };
-    arrived: { machineId: string; name: string; facts: string; next: MachineAddArrivalNext } | null;
+    arrived: {
+        machineId: string;
+        name: string;
+        facts: string;
+        next: MachineAddArrivalNext;
+        remoteHostSaveFailure?: MachineAddTaskHandle['remoteHostSaveFailure'];
+    } | null;
     draftRow: MachineAddDraftRow | null;
     /**
      * The Home may ask a joining computer for a certificate: this device keeps one for it, or the Home offers
@@ -344,9 +351,11 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
             if (!result.ok && result.errorCode !== 'cancelled') recordError(result);
         }).catch(recordError);
     }, [isActiveHome, chosen, profile, runner, serverId, sshActions.execute, sshActions.ready, sshActions.approval.approvalPending, update]);
+    const sshDraftReady = isSshCredentialsDraftReady(draft.sshDraft);
+    const sshReady = sshDraftReady && sshActions.ready;
     const startSsh = React.useCallback(() => {
-        if (chosen?.id !== 'ssh' || chosen.runs !== 'task' || !profile || !isActiveHome || !isSshCredentialsDraftReady(draft.sshDraft)
-            || !sshActions.ready || hasRunningTask() || sshActions.approval.approvalPending) return;
+        if (chosen?.id !== 'ssh' || chosen.runs !== 'task' || !profile || !isActiveHome || !sshReady
+            || hasRunningTask() || sshActions.approval.approvalPending) return;
         const submitted = draft.sshDraft;
         const expectedHostRevision = submitted.savedHostExpectedRevision ?? null;
         if (submitted.savedHostId && expectedHostRevision === null) { recordSshError(new Error('remote_host_catalog_unavailable')); return; }
@@ -360,7 +369,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
             if (!result.ok && result.errorCode !== 'cancelled' && readMachineAddFlowDraft().sshTask === originHandle
                 && readMachineAddFlowDraft().sshDraft === submitted) recordSshError(result);
         }).catch(recordSshError);
-    }, [isActiveHome, chosen, draft.sshDraft, profile, recordSshError, serverId, sshActions.execute, sshActions.ready, sshActions.approval.approvalPending]);
+    }, [isActiveHome, chosen, draft.sshDraft, profile, recordSshError, serverId, sshActions.execute, sshReady, sshActions.approval.approvalPending]);
 
     const thisComputer: MachineAddThisComputer = !isActiveHome ? { kind: 'needsAuth' }
         : preflight.checking ? { kind: 'checking' }
@@ -400,6 +409,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     ) as Record<MachineAddCommandOs, string | null> : null, [chosen, commandTargets, homeTarget, draft.sshDraft, profile, noAvailableCommand]);
     const arrived = progress.machine ? { machineId: progress.machine.id, name: arrivedName ?? getMachineDisplayName(progress.machine, []),
         facts: [formatOSPlatform(progress.machine.metadata?.platform), progress.machine.metadata?.arch].filter(Boolean).join(' · '),
+        remoteHostSaveFailure: draft.path === 'ssh' ? draft.sshTask?.remoteHostSaveFailure : undefined,
         next: options.startedFrom === 'picker' ? 'picker' as const : options.startedFrom === 'machines' ? 'machine' as const : 'session' as const,
     } : null;
     const respondSsh = React.useCallback((answer: z.infer<typeof MachineAddSshAnswerSchema>) => {
@@ -432,7 +442,7 @@ export function useMachineAddFlow(options: Readonly<{ serverId?: string; initial
     return {
         serverId, homeName: resolveHomeDisplayName(profile) ?? t('settingsAccount.thisHome'), paths, path: draft.path,
         choosePath, os: draft.os, detectedOs, setOs: (os: MachineAddCommandOs) => update((current) => ({ ...current, os })), commands, remoteHomeUnavailable, commandUnavailableMessage, commandUnavailableDetails, commandUnavailableNeedsHomeAddress, commandUnavailableLinkJoins,
-        ssh: { draft: draft.sshDraft, setDraft, ready: isSshCredentialsDraftReady(draft.sshDraft) && sshActions.ready,
+        ssh: { draft: draft.sshDraft, setDraft, ready: sshReady, draftReady: sshDraftReady,
             hostError: taskError && ['connection-failed', 'network-captive-portal'].includes(taskError.code) ? t('machineAdd.cannotReachHost') : null,
             suggestions, supportedAuthModes: getMachineAddSshSupportedAuthModes(runner),
             privateKeyMaterial: draft.sshDraft.privateKeyMaterial ?? '', setPrivateKeyMaterial: (value: string) => update((current) => ({ ...current, sshDraft: { ...current.sshDraft, privateKeyMaterial: value, savedHostId: null } })),

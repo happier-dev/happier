@@ -100,7 +100,8 @@ function useStableContentPopoverConfig(
 
 /** The screen and its variant builder add these after this hook. Every other panel prop must be carried below. */
 type PropsAddedAfterThisHook = 'creationReviewSummary' | 'requesterIsolation'
-    | 'sessionIsolation' | 'managedMachineDraft' | 'managedRun' | 'intro' | 'inputPlaceholder' | 'renderComposerHeader';
+    | 'sessionIsolation' | 'managedMachineDraft' | 'managedRun' | 'intro' | 'inputPlaceholder' | 'renderComposerHeader' | 'composerCardNotice'
+    | 'firstMessageRequiresSession';
 
 export function useNewSessionSimplePanelProps(
     params: NewSessionSimplePanelProps,
@@ -183,6 +184,7 @@ export function useNewSessionSimplePanelProps(
         composerPickerRequest: params.composerPickerRequest,
         composerBottomContent: params.composerBottomContent,
         statusTrailingActions: params.statusTrailingActions,
+        trailingActionMenuActions: params.trailingActionMenuActions,
         machineName: params.machineName,
         machinePopover,
         onChooseWorkflowMachine: params.onChooseWorkflowMachine,
@@ -293,6 +295,7 @@ export function useNewSessionSimplePanelProps(
         params.showResumePicker,
         params.statusBadges,
         params.statusTrailingActions,
+        params.trailingActionMenuActions,
         params.submitAccessibilityLabel,
         params.targetServerId,
         params.attachmentFlowId,

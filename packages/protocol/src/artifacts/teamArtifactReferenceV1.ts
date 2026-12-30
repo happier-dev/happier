@@ -1,6 +1,7 @@
 import { getBuiltInApprovalProfileV1 } from '../actions/approvalProfiles.js';
 import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { getBuiltInBackendProfile } from '../profiles/builtInBackendProfiles.js';
+import { sameStrictJsonValue } from '../json/sameStrictJsonValue.js';
 import type { LaunchProfileV2 } from '../profiles/v2/schema.js';
 import { readBuiltInSessionPreset } from '../profiles/visibilityV1.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
@@ -139,6 +140,30 @@ function collect(run: (add: Add) => void): TeamArtifactReferenceV1[] {
 
 export const collectWorkflowTeamReferencesV1 = (definition: WorkflowDefinitionV1, teamId: string) =>
   collect(add => addWorkflowDefinition(add, [], definition, teamId));
+/** Review only choices introduced by this save, even when an existing choice moves to another field. */
+export function collectAddedWorkflowTeamReferencesV1(
+  saved: WorkflowDefinitionV1, next: WorkflowDefinitionV1, teamId: string, serverId?: string,
+): TeamArtifactReferenceV1[] {
+  const identity = (definition: WorkflowDefinitionV1, { document, path, what, title }: TeamArtifactReferenceV1) => {
+    if (document) return { key: JSON.stringify([document.kind, document.id, document.serverId ?? serverId]), value: null };
+    // Personal selections without an Artifact id are compared by their selected value.
+    const value = path.reduce<unknown>((current, segment) =>
+      current !== null && typeof current === 'object' && Object.hasOwn(current, segment)
+        ? (current as Readonly<Record<string | number, unknown>>)[segment] : undefined, definition);
+    return { key: JSON.stringify([what, title]), value };
+  };
+  const existing = new Map<string, unknown[]>();
+  for (const reference of collectWorkflowTeamReferencesV1(saved, teamId)) {
+    const { key, value } = identity(saved, reference);
+    const values = existing.get(key);
+    if (values) values.push(value);
+    else existing.set(key, [value]);
+  }
+  return collectWorkflowTeamReferencesV1(next, teamId).filter(reference => {
+    const { key, value } = identity(next, reference);
+    return !existing.get(key)?.some(previous => sameStrictJsonValue(previous, value, { omitUndefinedObjectMembers: true }));
+  });
+}
 export const collectRoleTeamReferencesV1 = (role: RoleArtifactV1, teamId: string) => collect(add => {
   addEngine(add, ['engine'], role.engine);
   addInstructions(add, ['instructions'], role.instructions);
@@ -167,7 +192,7 @@ export const collectCrewTeamReferencesV1 = (crew: CrewArtifactV1, teamId: string
 });
 
 type TeamReferenceRow = Pick<ArtifactActionResultV1<'artifact.list'>['items'][number],
-  'artifactId' | 'header' | 'availability' | 'sharedWithTeamScope'>;
+  'artifactId' | 'availability' | 'sharedWithTeamScope'> & Readonly<{ header: Readonly<Record<string, unknown>> }>;
 
 export type TeamReferenceChoice = Readonly<{ id: string; title: string }>;
 export type UnreadableTeamReferenceV1 = TeamArtifactReferenceV1 & Readonly<{ replacements: readonly TeamReferenceChoice[] }>;
@@ -190,20 +215,23 @@ export function readTeamArtifactReferenceChoiceV1(row: TeamReferenceRow): Return
   return row.availability || (row.sharedWithTeamScope !== 'team' && row.sharedWithTeamScope !== 'team_and_group') ? null : readChoice(row);
 }
 
-/** Review one create or copy for its maker, using only the Home's existing Artifact list. */
+/** Review one Team draft using the Home’s existing Artifact list. */
 export async function reviewTeamArtifactReferencesV1(input: Readonly<{
   teamId: string;
   serverId?: string;
   references: readonly TeamArtifactReferenceV1[];
   list: ListTeamDocumentsV1;
 }>): Promise<UnreadableTeamReferenceV1[]> {
-  const { teamId, references, list } = input;
+  const { teamId, serverId, references, list } = input;
+  const documentKey = ({ kind, id, serverId: referencedHome }: NonNullable<TeamArtifactReferenceV1['document']>) =>
+    JSON.stringify([kind, id, referencedHome ?? serverId]);
+  const pending = new Set(references.flatMap(({ document }) => document ? [documentKey(document)] : []));
   // Stops at the page that answers: `visit` returns true once nothing is missing.
   const visitRows = async (kinds: string[], sharedWithTeamId: string | undefined, visit: (row: TeamReferenceRow) => boolean) => {
     let cursor: string | undefined;
     if (kinds.length > 0) do {
       const page = await list({ kinds, limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ...(sharedWithTeamId ? { sharedWithTeamId } : {}), ...(cursor ? { cursor } : {}) });
-      if (page.items.map(visit).includes(true)) return;
+      if (page.items.some(visit)) return;
       cursor = page.nextCursor;
     } while (cursor);
   };
@@ -215,12 +243,13 @@ export async function reviewTeamArtifactReferencesV1(input: Readonly<{
     let byKind = choices.get(kind);
     if (!byKind) choices.set(kind, byKind = new Map());
     byKind.set(id, choice);
-    return false;
+    pending.delete(documentKey(choice));
+    return pending.size === 0;
   });
   const unreadable = references.flatMap((reference): UnreadableTeamReferenceV1[] => {
     const { document } = reference;
     const available = document ? choices.get(document.kind) : undefined;
-    if (document && (document.serverId === undefined || document.serverId === input.serverId) && available?.has(document.id)) return [];
+    if (document && !pending.has(documentKey(document))) return [];
     const replacements = [...available?.values() ?? []].flatMap(({ id, title, canStart }) =>
       document?.forStart && !canStart ? [] : [{ id, title }]);
     return [{ ...reference, replacements }];

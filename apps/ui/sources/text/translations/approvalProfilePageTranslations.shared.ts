@@ -1,4 +1,4 @@
-import { fillTranslation } from './fillTranslation';
+import { fillTranslation, type CountedTranslation } from './fillTranslation';
 
 /**
  * One approval profile's page (Settings → Actions → a profile): its own rules, what every other Action does, its unsaved
@@ -21,7 +21,7 @@ export type ApprovalProfilePageCopy = Readonly<{
     emptyExceptionsBody: string;
     defaultTitle: string;
     defaultOff: string;
-    defaultOffDescription: string;
+    defaultOffDescription: CountedTranslation;
     defaultInherit: string;
     defaultInheritDescription: string;
     remove: string;
@@ -39,6 +39,8 @@ export type ApprovalProfilePageCopy = Readonly<{
     conflictTitle: string;
     conflictBody: string;
     widenTitle: string;
+    widenTitleCount: CountedTranslation;
+    widenConnectionsNamed: string;
     widenBody: string;
     widenNamesMore: string;
     widenDefault: string;
@@ -61,6 +63,9 @@ export type ApprovalProfilePageCopy = Readonly<{
     copyFrom: string;
     affects: string;
     stopsEmbeds: string;
+    stopsEmbedsTitle: CountedTranslation<{ names: string }>;
+    stopsEmbedsAfter: string;
+    staysConnected: CountedTranslation<{ names: string }>;
     stopsEmbedsUnknown: string;
     widenConnections: string;
     saveAsTitle: string;
@@ -81,6 +86,7 @@ export function createApprovalProfilePageTranslations(copy: ApprovalProfilePageC
             emptyExceptionsBody: fillTranslation<{ name: string }>(copy.emptyExceptionsBody),
             onlyListed: fillTranslation<{ count: number }>(copy.onlyListed),
             addTitle: fillTranslation<{ name: string }>(copy.addTitle),
+            widenConnectionsNamed: fillTranslation<{ names: string }>(copy.widenConnectionsNamed),
             added: fillTranslation<{ count: number }>(copy.added),
             changed: fillTranslation<{ count: number }>(copy.changed),
             reset: fillTranslation<{ count: number }>(copy.reset),

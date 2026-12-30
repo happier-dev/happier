@@ -1,3 +1,4 @@
+import { cleanupReplacedWorkflowRunFiles, prepareWorkflowRunFileConversions } from '@/app/workflows/workflowRunFileEncryptionConversion';
 import { AccountRecipientKeyUnavailableError, projectVerifiedOtherResourceRecipientV1,
     type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import type { AccountPqEnrollmentV1 } from "@happier-dev/protocol/crypto/accountPqEnrollment";
@@ -195,8 +196,11 @@ type VerifiedMigrationKeyProof = Readonly<{
 /** Names the failed place without its message, which may quote stored content. */
 function logMigrationFailure(request: Readonly<{ method: string; routeOptions?: Readonly<{ url?: string }> }>, error: unknown): void {
     const frames = error instanceof Error ? (error.stack ?? "").split("\n").filter(line => /^\s+at /.test(line)).slice(0, 6) : [];
+    const issues = error instanceof z.core.$ZodError
+        ? error.issues.map(({ path, code }) => ({ path, code }))
+        : undefined;
     log({ module: "account-encryption", level: "error", route: `${request.method} ${request.routeOptions?.url ?? ""}`,
-        errorName: error instanceof Error ? error.name : typeof error, frames }, "Account encryption change failed");
+        errorName: error instanceof Error ? error.name : typeof error, frames, issues }, "Account encryption change failed");
 }
 
 /** Log fixed check names without including content, keys or IDs. */
@@ -370,6 +374,7 @@ class AccountEncryptionMigrationDomainRejectedError extends Error {
             | "invalid_content"
             | "migration_too_large"
             | "home_computers_present"
+            | "broker_operation_unavailable"
             | "unsupported_machine_kind",
         readonly presetWithComputerToDelete?: string,
     ) {
@@ -524,22 +529,38 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
     }))));
     app.get("/v1/account/encryption/migrate/automations/inventory", {
         preHandler: app.authenticate,
-        schema: { response: {
-            200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
-            400: AccountEncryptionMigrateBadRequestResponseSchema,
-            413: AccountEncryptionMigrateTooLargeResponseSchema,
-            500: AccountEncryptionMigrateInternalResponseSchema,
-        } },
+        schema: {
+            querystring: z.object({
+                toMode: z.optional(z.enum(["plain", "e2ee"])),
+                beforeRunId: z.optional(z.string().check(z.minLength(1))),
+                runFilms: z.optional(z.literal("1")),
+            }),
+            response: {
+                200: AccountEncryptionMigrateAutomationsInventoryResponseSchema,
+                400: AccountEncryptionMigrateBadRequestResponseSchema,
+                413: AccountEncryptionMigrateTooLargeResponseSchema,
+                500: AccountEncryptionMigrateInternalResponseSchema,
+            },
+        },
     }, async (request, reply) => {
+        const { toMode, beforeRunId, runFilms } = request.query;
+        if (toMode === undefined && beforeRunId !== undefined) {
+            return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
+        }
         try {
             const inventory = await inTx((tx) => readAutomationAccountEncryptionMigrationInventoryInTx({
                 tx, accountId: request.userId,
+                ...(runFilms === "1" ? { includeRunFilms: true } : {}),
+                ...(toMode === undefined ? {} : { transition: { toMode, beforeRunId } }),
             }), { isolationLevel: "Serializable" /* Migration inventory captures definition, source and Run envelopes as one Account-mode snapshot. */ });
             return reply.send(admitResponse(AccountEncryptionMigrateAutomationsInventoryResponseSchema, inventory));
         } catch (error) {
             if (error instanceof InactiveAccountError) throw error;
             if (error instanceof AutomationAccountEncryptionMigrationApprovalPendingError) {
                 return reply.code(400).send({ error: "invalid-params", reason: "workflow_admission_approval_pending" });
+            }
+            if (toMode !== undefined && error instanceof AutomationAccountEncryptionMigrationConflictError) {
+                return reply.code(400).send({ error: "invalid-params", reason: "migration_inventory_changed" });
             }
             if (isTransactionDeadlineExceededError(error)) {
                 logMigrationRefusal(request, "database-transaction-deadline");
@@ -725,6 +746,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
         }
 
         try {
+            const preparedRunFiles = await prepareWorkflowRunFileConversions(userId, automations);
             const preparedArtifactBlobs = await prepareArtifactAccountEncryptionConversionBlobs({ accountId: userId, directive: artifacts });
             const preparedDiscussionAttachments = await prepareDiscussionAttachmentAccountEncryptionConversions({ accountId: userId, directive: discussions });
             const result = await inTx(async (tx) => {
@@ -854,8 +876,6 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             .safeParse(finalAccountChange?.hint);
                     if (
                         !finalAccountChange
-                        || finalAccountChange.cursor
-                            !== account.version
                         || !replayHint.success
                         || replayHint.data.sourceAccountVersion
                             !== replayRequest.expectedAccountVersion
@@ -898,6 +918,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                             accountId: userId,
                             toMode,
                             directive: replayRequest.automations,
+                            preparedRunFiles,
                         });
                     const machinesPostState =
                         await matchMachineAccountEncryptionMigrationPostStateInTx({
@@ -1099,9 +1120,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 }
 
                 if (
-                    migrationRequest.expectedAccountVersion
-                        !== account.version
-                    || migrationRequest.expectedSigningKeyFingerprint
+                    migrationRequest.expectedSigningKeyFingerprint
                         !== account.signingKeyFingerprint
                     || migrationRequest.expectedContentKeyFingerprint
                         !== account.contentKeyFingerprint
@@ -1638,8 +1657,8 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     );
                 }
 
-                // Saved Secrets the Account owns with no grants (including the
-                // records holding converted Connected Account keys) reseal in
+                // The Account's Saved Secrets (including records holding
+                // converted Connected Account keys) reseal in
                 // this transaction, atomically with the credential reseal above.
                 const savedSecretResourcesMigration = await migrateSavedSecretResourcesForAccountModeInTx(tx, {
                     accountId: userId, fromMode: currentMode, toMode,
@@ -1688,6 +1707,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                         targetAccountRecipient: targetRecipient,
                         directive:
                             migrationRequest.automations,
+                        preparedRunFiles,
                     });
                 if (automationMigration.status !== "applied") {
                     throw new AccountEncryptionMigrationAutomationRejectedError(
@@ -1750,6 +1770,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                     await finalizeAccountEncryptionTransitionCoordinatorInTx({
                         tx,
                         accountId: userId,
+                        fence,
                         fromMode: currentMode,
                         toMode,
                         retainedPlainItemCommentIds: discussionMigration.retainedPlainItemCommentIds,
@@ -1830,7 +1851,12 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
 
             if (result.type === "deadline-exceeded") {
                 logMigrationRefusal(request, "database-transaction-deadline");
-                return reply.code(413).send({ error: "migration_too_large" });
+                return reply.code(413).send({
+                    error: "migration_too_large",
+                    ...(automations.action === "migrate" && automations.retainedFinishedRuns !== undefined
+                        ? { reason: "transaction_deadline" as const }
+                        : {}),
+                });
             }
             if (result.type === "internal-error") return reply.code(500).send({ error: "internal" });
             if (result.type === "invalid-params") {
@@ -1852,6 +1878,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 );
             }
             // Activation has committed. A failed physical delete retains exact retry custody, not a failed mode change.
+            await cleanupReplacedWorkflowRunFiles(userId).catch(error => request.log.error({ err: error }, 'Run file conversion cleanup retained for retry'));
             await cleanupRejectedArtifactBlobUploads(userId).catch(error => request.log.error({ err: error }, 'Artifact conversion cleanup retained for retry'));
             await cleanupRejectedDiscussionAttachmentUploads(userId).catch(error => request.log.error({ err: error }, 'Discussion conversion cleanup retained for retry'));
             return reply.send(admitResponse(AccountEncryptionMigrateSuccessResponseSchema, {
@@ -1968,7 +1995,7 @@ export function registerAccountEncryptionMigrateRoutes(app: Fastify): void {
                 if (error.status === "migration_too_large") {
                     return reply.code(400).send({ error: "migration_too_large" });
                 }
-                if (error.status === "home_computers_present") {
+                if (error.status === "home_computers_present" || error.status === "broker_operation_unavailable") {
                     return reply.code(400).send({ error: "invalid-params", reason: error.status });
                 }
                 if (error.status === "invalid_content" || error.status === "unsupported_machine_kind") {

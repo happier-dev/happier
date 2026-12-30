@@ -10,7 +10,7 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { deleteNativeUsageHistory, recordUsageEvent, recordTeamCredentialExternalTerminalUsageEventInTx } from '@/app/usage/usageWriteService';
 import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventRetentionRule';
 import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetentionPolicyFromEnv';
-import { queryUsageAnalytics } from '@/app/usage/usageQueryService';
+import { querySettledUsage } from '@/app/usage/counted/usageCount.testkit';
 import { evaluateTeamCredentialUsageAdmissionLimitsInTx, projectTeamCredentialUsageLimitsInTx } from './teamCredentialUsageLimits';
 import { parseUsageLimitRows } from './teamCredentialUsageLimitEvaluation';
 import { refreshTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
@@ -248,7 +248,7 @@ export function defineTeamCredentialUsageCounterContract(options: Readonly<{ con
                 teamCredentialActorAccountId: true, brokerMachineId: true, credentialDeliveryMode: true },
         })).toEqual([{ totalTokens: 100, requestCount: 0, teamCredentialResourceId: null,
             teamCredentialActorAccountId: null, brokerMachineId: null, credentialDeliveryMode: null }]);
-        const personalUsage = await queryUsageAnalytics(f.member.id, UsageAnalyticsQueryRequestSchema.parse({ dateRange: {
+        const personalUsage = await querySettledUsage(f.member.id, UsageAnalyticsQueryRequestSchema.parse({ dateRange: {
             startMs: f.limit.createdAt.getTime(), endMs: f.now.getTime() + 1,
         } }));
         expect(personalUsage).toMatchObject({ totals: { tokens: { total: 30 } },

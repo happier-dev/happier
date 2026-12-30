@@ -1,3 +1,4 @@
+import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { useState } from 'react';
 
 import { publishWorkflowTriggerPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
@@ -18,7 +19,7 @@ export function useWorkflowTriggerWriteReceipt(
         if (error) throw error;
     };
 
-    const add = async (request: Parameters<typeof addWorkflowTrigger>[0]) => {
+    const add = async (request: Parameters<typeof addWorkflowTrigger>[0] & { trigger: AutomationTriggerDefinitionInput }) => {
         const options = accountLifetime === undefined ? {} : { accountLifetime };
         const previous = refused;
         if (!previous?.triggerId) {
@@ -26,7 +27,8 @@ export function useWorkflowTriggerWriteReceipt(
             return;
         }
         // Enrollment can be refused after the trigger commits. Retry that exact saved row.
-        const { enabled: _enabled, ...trigger } = request.trigger;
+        const requested: AutomationTriggerDefinitionInput = request.trigger;
+        const { enabled: _enabled, ...trigger } = requested;
         const execution = request.observationOnly === undefined
             ? { target: request.target, project: request.project, inputs: request.inputs, executionTarget: request.executionTarget }
             : {};

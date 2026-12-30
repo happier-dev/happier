@@ -84,6 +84,7 @@ const browserHostApi: PluginUiHostApi = {
   readResource: async () => unsupportedBrowserHostMethod(),
   statOpenableContent: async () => unsupportedBrowserHostMethod(),
   readOpenableContent: async () => unsupportedBrowserHostMethod(),
+  watchOpenableContent: async () => unsupportedBrowserHostMethod(),
   watchResource: async () => unsupportedBrowserHostMethod(),
   activeComposer: async () => unsupportedBrowserHostMethod(),
   readComposer: async () => unsupportedBrowserHostMethod(),

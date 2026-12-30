@@ -26,6 +26,7 @@ import type { HostAgentNativeLaunchAuthority } from '@/plugins/runtime/invocatio
 import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { launchBorrowedTerminalProcess, type TerminalSpawnProcess, type BorrowedTerminalProcessIdentity } from '@/terminal/host/borrowedTerminalProcess';
 import { finalizeSessionChildEnvironment } from '@/session/runtime/control/finalizeSessionChildEnvironment';
+import { mergeProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { runAgentTerminalPresentation } from '@/terminal/pty/agentTerminals';
 import type { TerminalHostHandle, TerminalHostPreference } from '@happier-dev/agents';
 import type { PreparedTerminalHostOwner } from '@/plugins/runtime/context/terminalHost';
@@ -52,6 +53,7 @@ export type HostProviderCliAttachRequest = Parameters<AttachSurface['attach']>[0
     onAttached(): Promise<void>;
     /** Captured original Session incarnation, not a caller-selected identity. */
     nativeLaunchAuthority?: HostAgentNativeLaunchAuthority;
+    readSessionLaunchEnvironment?(keys: readonly string[]): Readonly<Record<string, string>>;
     /** Original Session placement, not authored native-presentation metadata. */
     workingDirectory?: string;
     /** Strict controller observation owns custody; ordinary AttachSurface never publishes it. */
@@ -93,8 +95,8 @@ export type HostProviderCliAttachPreparation =
         invocation: ReturnType<typeof resolveWindowsCommandInvocation>;
         childEnv: NodeJS.ProcessEnv;
         managedServiceAccess: ProviderCliAttachManagedServiceAccess | undefined;
-        /** The sign-in issued for the Session's own server, never one from this process. Only named variables reach a program of another user. */
-        credentialEnvironmentKeys: readonly string[];
+        /** Declared Session settings and exact managed-service destinations allowed across launch placement. */
+        launchEnvironmentKeys: readonly string[];
     }> }>;
 
 export function isHostProviderCliAttachSurface(surface: unknown): surface is HostProviderCliAttachSurface {
@@ -277,6 +279,7 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
         host: ProviderCliAttachHostFacts,
     ) => AgentProviderCliAttachReachabilityV1 | null;
     cliVersionArgs?: readonly string[];
+    nonSecretLaunchEnvironmentKeys?: readonly string[];
     resolveCliVersion?: (input: Readonly<{
         launch: ProviderCliAttachLaunch;
         args: readonly string[];
@@ -491,8 +494,11 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                     message: 'Provider attach managed-service access is unavailable.',
                 };
             }
+            const sessionEnvironment = params.nonSecretLaunchEnvironmentKeys
+                ? request.readSessionLaunchEnvironment?.(params.nonSecretLaunchEnvironmentKeys) ?? {}
+                : {};
             const childEnv = finalizeSessionChildEnvironment({
-                environment: env,
+                environment: mergeProcessEnv({ baseEnv: env, explicitEnv: sessionEnvironment }),
                 stackProcessKind: null,
             });
             const credentialEnvironmentKey =
@@ -530,8 +536,12 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 return { ok: false, code: 'attach_failed', message: 'Provider attach managed-service access is unavailable.' };
             }
             return { ok: true, value: { invocation, childEnv, managedServiceAccess,
-                credentialEnvironmentKeys: managedServiceAccess
-                    ? credentialEnvironmentDestinations.filter(key => childEnv[key] !== undefined) : [] } };
+                launchEnvironmentKeys: [
+                    ...Object.keys(sessionEnvironment).filter(key => Object.hasOwn(childEnv, key)),
+                    ...(managedServiceAccess
+                        ? credentialEnvironmentDestinations.filter(key => childEnv[key] !== undefined) : []),
+                ],
+            } };
     };
     const attach = async (request: Parameters<AttachSurface['attach']>[0] | HostProviderCliAttachRequest): Promise<Awaited<ReturnType<AttachSurface['attach']>>> => {
             const { metadata, sessionId, signal } = request;
@@ -550,12 +560,12 @@ export function createProviderCliAttachSurface<TTarget extends object>(params: R
                 throw error;
             }
             if (!prepared.ok) return prepared;
-            const { invocation, childEnv, managedServiceAccess, credentialEnvironmentKeys } = prepared.value;
+            const { invocation, childEnv, managedServiceAccess, launchEnvironmentKeys } = prepared.value;
             const cwd = workingDirectory ?? hostPresentation?.workingDirectory ?? process.cwd();
             if (streamPresentation) childEnv.TERM ??= 'xterm-256color';
             const nativeLaunch = nativeLaunchAuthority
                 ? await nativeLaunchAuthority.authorize({ command: invocation.command, args: [...invocation.args],
-                    cwd, launchEnvironmentKeys: credentialEnvironmentKeys, env: Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }, signal)
+                    cwd, launchEnvironmentKeys, env: Object.fromEntries(Object.entries(childEnv).filter((entry): entry is [string, string] => typeof entry[1] === 'string')) }, signal)
                 : undefined;
             if (streamPresentation) {
                 if (!nativeLaunch || !onAttached) throw new Error('Provider presentation requires the Session launch owner');

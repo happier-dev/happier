@@ -50,7 +50,7 @@ describe('InboxPopoverContent (lab inbox-I2)', () => {
         seedAdmittedArtifactRows([notice], storage);
         const { InboxPopoverContent } = await import('./InboxPopover');
         const screen = await renderScreen(<InboxPopoverContent
-            close={() => navigation.order.push('close')} onOpenInbox={() => navigation.order.push('open')} />);
+            close={() => navigation.order.push('close')} onOpenInbox={href => navigation.order.push(href ?? '/inbox')} />);
 
         expect(screen.getTextContent()).toContain('tabs.inbox');
         expect(screen.findByTestId('inbox.popover.mark_all_read')).toBeNull();
@@ -58,11 +58,11 @@ describe('InboxPopoverContent (lab inbox-I2)', () => {
         expect(screen.findByTestId('inbox.popover.count')?.props.children).toBe('1');
 
         await screen.pressByTestIdAsync('inbox.popover.open');
-        expect(navigation.order).toEqual(['close', 'open']);
+        expect(navigation.order).toEqual(['close', '/inbox']);
         // A notice is an Update: the popover offers one line to the Inbox rather than its row.
         expect(screen.findByTestId(`inbox.usage-notice.${notice.id}`)).toBeNull();
         await screen.pressByTestIdAsync('inbox.popover.updates');
-        expect(navigation.order).toEqual(['close', 'open', 'close', 'open']);
+        expect(navigation.order).toEqual(['close', '/inbox', 'close', '/inbox?view=updates']);
     });
 
     it('shows the same real Account-notice count as the rail summary that opened it', async () => {

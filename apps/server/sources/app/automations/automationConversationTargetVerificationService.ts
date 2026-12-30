@@ -6,10 +6,12 @@ import { AutomationPullRequestTriggerSchema } from '@happier-dev/protocol/automa
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
+import { resolveMachineAdmissionInTx } from "@/app/machines/machineAccess";
 import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 
 import type { AutomationTargetType } from "./automationTypes";
+import { matchesAutomationKeptStartPlacement, readAutomationKeptConversationRecipient, readAutomationKeptStartGrant } from "./automationKeptStart";
 import {
     assertCurrentAutomationEventCallerMaterializationTx,
     AutomationEventCurrentnessError,
@@ -247,6 +249,11 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
                 scopeSessionId: true,
                 targetType: true,
                 cloudJobKind: true,
+                ...(!input.scopedTrigger ? {
+                    armedWorkflowGrant: true,
+                    account: { select: { encryptionMode: true } },
+                    assignments: { where: { enabled: true }, take: 2, select: { machineId: true } },
+                } : {}),
             },
         });
         if (!automation) {
@@ -271,6 +278,20 @@ export async function verifyAutomationConversationTargetV1(params: Readonly<{
                 kind: "notVerified",
                 reason: eligibility === "targetUnavailable" ? "notFound" : eligibility,
             });
+        }
+        if (!input.scopedTrigger && automation.targetType === null && automation.account.encryptionMode === 'e2ee') {
+            const recipient = readAutomationKeptConversationRecipient(automation.armedWorkflowGrant);
+            const kept = recipient ? null : readAutomationKeptStartGrant(automation.armedWorkflowGrant);
+            const fixedAssignment = automation.assignments.length === 1 ? automation.assignments[0] : undefined;
+            const machine = fixedAssignment && (!kept || recipient) ? await resolveMachineAdmissionInTx(tx, {
+                actorAccountId: params.accountId, machineId: fixedAssignment.machineId,
+                purpose: 'workflow', requesterStart: { kind: 'kept_workflow' },
+            }) : null;
+            const restricted = machine?.kind === 'admitted' && machine.effectiveAccessClass === 'restricted';
+            if ((recipient || kept?.keptMaterial.mode === 'e2ee' || restricted)
+                && (!recipient || !restricted || machine.availability !== 'available' || !matchesAutomationKeptStartPlacement(recipient, machine))) {
+                return AutomationConversationTargetVerifyResultV1Schema.parse({ kind: 'notVerified', reason: 'encryptedKeptStartUnsupported' });
+            }
         }
         return AutomationConversationTargetVerifyResultV1Schema.parse({
             kind: "verified",

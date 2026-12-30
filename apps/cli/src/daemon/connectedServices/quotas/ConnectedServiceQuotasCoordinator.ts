@@ -1244,18 +1244,18 @@ export class ConnectedServiceQuotasCoordinator {
     explicitRefresh?: boolean;
     groupContexts?: ReadonlyArray<ConnectedServiceQuotaGroupContext> | null;
     groupTargets?: ReadonlyArray<ActiveGroupQuotaSwitchTarget> | null;
-  }>): Promise<void> {
+  }>): Promise<readonly string[]> {
     const runtime = this.qualifiedConnectedAccountRuntime;
     if (
       runtime?.resolvePeerClass() !== 'advertised_v4'
       || !runtime.readGroup
       || !runtime.updateGroupRuntimeState
-    ) return;
+    ) return [];
 
     const profileId = input.profileId.trim();
     const service = resolveQualifiedConnectedAccountServiceForIngressServiceId(input.serviceId);
     const quotaEvidence = input.quotaEvidence;
-    if (!profileId || !service || !quotaEvidence) return;
+    if (!profileId || !service || !quotaEvidence) return [];
 
     const contexts: ConnectedServiceQuotaGroupContext[] = [
       ...(input.groupContexts ?? []),
@@ -1278,6 +1278,7 @@ export class ConnectedServiceQuotasCoordinator {
       }
     }
     const visited = new Set<string>();
+    const poolsWithClearedBlockers = new Set<string>();
 
     for (const context of contexts) {
       const groupId = context.groupId.trim();
@@ -1288,7 +1289,7 @@ export class ConnectedServiceQuotasCoordinator {
       visited.add(visitKey);
 
       let clearedFields: string[] = [];
-      await updateConnectedServiceAuthGroupRuntimeStateWithRetry<
+      const updated = await updateConnectedServiceAuthGroupRuntimeStateWithRetry<
         QualifiedConnectedAccountServiceRef,
         QualifiedConnectedAccountGroupV4,
         Readonly<{
@@ -1364,7 +1365,9 @@ export class ConnectedServiceQuotasCoordinator {
         logger.warn('[DAEMON RUN] Connected-service quota positive-evidence reconciliation failed', { serviceId: input.serviceId, groupId });
         return null;
       });
+      if (updated && clearedFields.length > 0) poolsWithClearedBlockers.add(groupId);
     }
+    return [...poolsWithClearedBlockers];
   }
 
   private async admitAccountStorage(signal?: AbortSignal): Promise<QuotaAccountStorage> {
@@ -1597,9 +1600,10 @@ export class ConnectedServiceQuotasCoordinator {
             operation: { kind: 'recoveryCredits.consume', request: {
               ...request,
               ...(!input.consumeRequest ? { providerLimitIds: input.automaticResetContext?.providerLimitIds ?? [] } : {}),
-            }, onLateResult: (status: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1['status']) => {
+            }, onLateResult: (status: ConnectedServiceQuotaRecoveryCreditConsumeReceiptV1['status'], clearedProviderLimitIds) => {
               if (status === 'unknown_after_timeout') return;
-              lateResult = this.settledRecoveryCreditConsumeResult({ ...request, status });
+              lateResult = this.settledRecoveryCreditConsumeResult({ ...request, status,
+                ...(clearedProviderLimitIds ? { clearedProviderLimitIds } : {}) });
               const stored = this.recoveryCreditConsumeResultsByKey.get(ledgerKey)?.result;
               if (stored?.receipt?.status === 'unknown_after_timeout') {
                 this.recoveryCreditConsumeResultsByKey.set(ledgerKey, { result: lateResult });
@@ -1618,7 +1622,8 @@ export class ConnectedServiceQuotasCoordinator {
           }).finally(() => { attempt.providerRequestEnded = true; });
           controller.signal.throwIfAborted();
           if (!consumed.result) return unavailable('unavailable');
-          receipt = { ...request, status: consumed.result.status };
+          const { status, clearedProviderLimitIds } = consumed.result;
+          receipt = { ...request, status, ...(clearedProviderLimitIds ? { clearedProviderLimitIds } : {}) };
           pendingReceipt = receipt;
           if (receipt.status === 'consumed' && input.automaticResetContext && this.onAutomaticQuotaResetConsumed) {
             const notification = { ...input.automaticResetContext, serviceId: input.serviceId, profileId, receipt };
@@ -3543,7 +3548,7 @@ export class ConnectedServiceQuotasCoordinator {
       try {
         const result = await runtime.enrichCredentialContext({ account: profile.ref, expectedCredentialRevision: profile.credentialRevision, signal });
         signal?.throwIfAborted();
-        if (result.status !== 'unavailable' && runtime.listAccounts) {
+        if ((result.status === 'enriched' || result.status === 'unchanged') && runtime.listAccounts) {
           const profiles = await runtime.listAccounts({ service: profile.ref.service, signal });
           signal?.throwIfAborted();
           current = profiles.find((candidate) => candidate.ref.accountId === profile.ref.accountId
@@ -3922,22 +3927,29 @@ export class ConnectedServiceQuotasCoordinator {
     }
     const previous = store.resolveRecordId(input.snapshot.recordId);
     const mutation = store.recordSnapshot(input.snapshot, { sources });
-    const accepted = mutation.snapshotAdvanced && input.emitLiveLifecycle ? store.resolveRecordId(mutation.recordId) : null;
+    const advanced = mutation.snapshotAdvanced ? store.resolveRecordId(mutation.recordId) : null;
+    const accepted = input.emitLiveLifecycle ? advanced : null;
     // A live read on this exact connection can clear its own quota blocker without a
     // provider account ID. It cannot provide quota evidence for another connection.
     const localConnection = identityMatches && !input.sourceProviderAccountId
       && input.snapshot.accountSubject.kind === 'provisionalLocalSubject'
       && input.snapshot.recordKey.accountSubjectId === qualifiedAccountQuotaKey(input.profile.ref);
-    if ((input.emitLiveLifecycle || input.reconcileMemberBlockers) && mutation.snapshotAdvanced && (canPersistSourceLinks || localConnection) && accountId) {
-      await this.clearPersistedMemberRuntimeBlockersWithQuotaEvidence({
+    const clearedPools = (input.emitLiveLifecycle || input.reconcileMemberBlockers)
+      && advanced && (canPersistSourceLinks || localConnection) && accountId
+      ? await this.clearPersistedMemberRuntimeBlockersWithQuotaEvidence({
         serviceId, profileId: accountId,
         quotaEvidence: projectProviderAccountUsageSnapshotToAuthGroupRuntimeState(input.snapshot)?.quotaSnapshot ?? null,
         now: this.now(), authenticatedProbe: true, explicitRefresh: input.explicitRefresh,
         groupContexts: input.groupContexts, signal: input.signal,
-      });
-      input.signal?.throwIfAborted();
+      })
+      : [];
+    input.signal?.throwIfAborted();
+    // A new refusal can block a pool after the prior reading already showed headroom.
+    // Publish the committed clear even when there is no meter transition to publish.
+    if (advanced && (accepted || clearedPools.length > 0)) {
+      store.publishAdvancedSnapshot?.(accepted ? previous : advanced, advanced,
+        clearedPools.map(groupId => ({ serviceId, groupId })));
     }
-    if (accepted) store.publishAdvancedSnapshot?.(previous, accepted);
     const notify = this.onAccountUsageSnapshotAccepted;
     if (accepted && notify) {
       const { storage, signal } = input;

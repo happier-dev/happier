@@ -224,6 +224,13 @@ export async function updateMachineInstallationIdentityInTx(
         }
     }
     if (changesKey) {
+        const withdrawn = await tx.machineRepairCredential.deleteMany({ where: { machineId: machine.id } });
+        if (withdrawn.count > 0) {
+            const { retireManagedRepairHomeMonitorsInTx } = await import('@/app/workers/homeMonitorPlacement');
+            const { eraseManagedRepairReturnsInTx } = await import('./machineAutomaticRestart');
+            await retireManagedRepairHomeMonitorsInTx(tx, machine.accountId, [machine.id]);
+            await eraseManagedRepairReturnsInTx(tx, machine.accountId, [machine.id]);
+        }
         const sessionBindings = machine.installationId
             ? await readMachineAccessKeySessionBindingsInTx(tx, { accountId: machine.accountId, machineId: machine.id })
             : [];

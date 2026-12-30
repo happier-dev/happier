@@ -2,9 +2,10 @@
 import { head, mark } from '../../scenes/markup.js';
 import { STILL, TAU, clamp, colour, dotIcon, ease, hash, ink, lerp, run, set } from '../../scenes/scene.js';
 
-const T = { deploy: 1.4, up: 4.2, seen: 6, fix: 8.6, auto: 15 }, SPEED = 74; // px a second
+const T = { deploy: 0.7, up: 2.4, seen: 3.8, fix: 6.2, auto: 13 }, SPEED = 74; // px a second
 const ALSO = [['rocket', 'Deployments'], ['server', 'Servers'], ['database', 'Databases'], ['pulse', 'Monitoring'], ['chart', 'Insights'], ['search', 'Growth']];
 const SAY = {
+  watch: ['Watching', 'Version 42 is going live.', 'I’m keeping an eye on it.'],
   looking: ['Looking into it', 'Checkout got slow after version 42.', 'Comparing the deploy, the logs and the database…'],
   you: ['Needs you', 'Checkout got slow after version 42.', 'A new query reads the whole orders table. I added the missing index, and all tests pass.'],
   ok: ['Fixed', 'Checkout is fast again.', 'Back to normal in under a minute. I’ll keep watching.'],
@@ -25,7 +26,7 @@ export function mount(el) {
   };
   const bad = (s) => clamp((slow(s) - 0.24) / 0.2) > 0.5;
   const scene = {
-    el, canvas, still: 11,
+    el, canvas, still: 9,
     layout(w, h, phone) { W = w; H = h; small = phone; X = small ? W * 0.8 : Math.min(W * 0.6, W / 2 + 150); floor = H - (small ? 60 : 70); icons.forEach((c) => dotIcon(c, 24)); },
     frame(c, t) {
       if (!STILL) { if (!fixed && t > T.auto) fixed = t; if (fixed && t > fixed + 6) { fixed = 0; scene.restart(); return; } }
@@ -44,9 +45,8 @@ export function mount(el) {
         c.fillStyle = fill; c.beginPath(); c.arc(at, y(s), 5, 0, TAU); c.fill(); c.font = '500 14px Inter, sans-serif'; c.textAlign = 'center'; c.fillStyle = ink(0.7); c.fillText(label, clamp(at, 60, W - 60), floor + 26); c.globalAlpha = 1;
       };
       flag(T.deploy, 'Version 42 deployed', ink(0.9)); if (fixed && !STILL) flag(fixed + 0.3, 'Fix deployed', green);
-      const seen = ease((t - T.seen) / 0.5), key = good ? 'ok' : t > T.fix ? 'you' : 'looking', ready = key === 'you' && !fixed;
-      card.style.opacity = seen; card.style.transform = `translateY(${((1 - seen) * 14).toFixed(1)}px)`; card.inert = seen < 0.5;
-      [state, title, text].forEach((n, i) => set(n, SAY[key][i])); state.dataset.s = key; button.style.opacity = ready ? 1 : 0; button.inert = !ready;
+      const key = good ? 'ok' : t > T.fix ? 'you' : t > T.seen ? 'looking' : 'watch', ready = key === 'you' && !fixed;
+      [state, title, text].forEach((n, i) => set(n, SAY[key][i])); state.dataset.s = key; button.hidden = !ready;
     },
   };
   return run(scene);

@@ -2,6 +2,10 @@ import { isPluginError, PluginError, type Disposable, type PluginCancellationOpt
     type PluginProjectNativeFailureV1 } from '@happier-dev/plugin-sdk';
 import type { ManagedServiceNativeInstanceV1, ManagedServiceNativeLogReadV1, ManagedServiceNativeLogWatchV1,
     ManagedServiceNativeLogResultV1, ManagedServiceNativeObservationV1 } from '@happier-dev/plugin-sdk/managed-services';
+import { listenerResourceId, readDockerPortBindings } from '@happier-dev/deployment-protocol/v1/machineServiceAdapters';
+import { Duplex } from 'node:stream';
+import { streamDockerLogs, type DockerLogTransport } from '@happier-dev/plugin-sdk/managed-services/native';
+import { shouldCorrelateListeners } from './listener.js';
 
 export const docker = { kind: 'systemTool', id: 'docker' } as const;
 export const composeProjectLabel = 'com.docker.compose.project';
@@ -12,7 +16,9 @@ export type DockerContainer = Readonly<{
     name?: string;
     labels: Readonly<Record<string, unknown>>;
     state: string;
+    tty: boolean;
     health?: string;
+    socketIds?: readonly string[];
 }>;
 
 export const unknownDockerObservation: ManagedServiceNativeObservationV1 =
@@ -32,6 +38,15 @@ export function observeDockerContainers(rows: readonly Pick<DockerContainer, 'st
 
 function record(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+async function localDockerEngine(context: PluginInvocationContext, options?: PluginCancellationOptions): Promise<boolean> {
+    const result = await command(['context', 'inspect', '--format', '{{json .Endpoints.docker.Host}}'], context, options);
+    if (!result.complete) return false;
+    try {
+        const endpoint: unknown = JSON.parse(result.stdout);
+        return typeof endpoint === 'string' && (endpoint.startsWith('unix:///') || endpoint.startsWith('npipe:////./pipe/'));
+    } catch { return false; }
 }
 
 export function dockerFailure(error: unknown, options?: PluginCancellationOptions,
@@ -62,11 +77,18 @@ export async function engine(context: PluginInvocationContext, options?: PluginC
 }
 
 export async function inspectDockerContainers(ids: readonly string[], context: PluginInvocationContext,
-    options?: PluginCancellationOptions): Promise<readonly DockerContainer[] | null> {
+    options?: PluginCancellationOptions, discovery = false): Promise<readonly DockerContainer[] | null> {
     const selectedIds = new Set(ids);
     if (ids.some(id => !dockerContainerId.test(id)) || selectedIds.size !== ids.length) return null;
     if (!ids.length) return [];
-    const inspected = await command(['inspect', '--type', 'container', ...ids], context, options);
+    const [inspected, local] = await Promise.all([
+        command(['inspect', '--type', 'container', ...ids], context, options),
+        discovery && shouldCorrelateListeners(context) ? localDockerEngine(context, options).catch(error => {
+            dockerFailure(error, options);
+            options?.signal?.throwIfAborted();
+            return false;
+        }) : false,
+    ]);
     if (!inspected.complete) return null;
     try {
         const value: unknown = JSON.parse(inspected.stdout);
@@ -77,7 +99,14 @@ export async function inspectDockerContainers(ids: readonly string[], context: P
                 || !record(item.Config) || item.Config.Labels !== null && !record(item.Config.Labels)
                 || !record(item.State) || typeof item.State.Status !== 'string'
                 || item.State.Health !== undefined && (!record(item.State.Health) || typeof item.State.Health.Status !== 'string')) return null;
-            rows.push({ id: item.Id, labels: item.Config.Labels ?? {}, state: item.State.Status,
+            const bindings = local && item.State.Status === 'running' && record(item.NetworkSettings)
+                ? readDockerPortBindings(item.NetworkSettings.Ports) : null;
+            const socketIds = bindings?.flatMap(binding => {
+                if (binding.protocol !== 'tcp' || !binding.host_ip || !binding.published || !/^\d+$/u.test(binding.published)) return [];
+                return [listenerResourceId({ protocol: 'tcp', address: binding.host_ip, port: Number(binding.published) })];
+            });
+            rows.push({ id: item.Id, labels: item.Config.Labels ?? {}, state: item.State.Status, tty: item.Config.Tty === true,
+                ...(socketIds?.length ? { socketIds } : {}),
                 ...(typeof item.Name === 'string' ? { name: item.Name.replace(/^\//u, '') } : {}),
                 ...(record(item.State.Health) && typeof item.State.Health.Status === 'string' ? { health: item.State.Health.Status } : {}) });
         }
@@ -85,8 +114,10 @@ export async function inspectDockerContainers(ids: readonly string[], context: P
     } catch { return null; }
 }
 
+type DockerLogContainer = Pick<DockerContainer, 'id' | 'tty'>;
+
 export function createDockerLogs(current: (instance: ManagedServiceNativeInstanceV1, context: PluginInvocationContext,
-    options: PluginCancellationOptions) => Promise<readonly { id: string }[] | null>) {
+    options: PluginCancellationOptions) => Promise<readonly DockerLogContainer[] | null>) {
     function logs(instance: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogReadV1,
         context?: PluginInvocationContext): Promise<ManagedServiceNativeLogResultV1>;
     function logs(instance: ManagedServiceNativeInstanceV1, request: ManagedServiceNativeLogWatchV1,
@@ -105,8 +136,7 @@ export function createDockerLogs(current: (instance: ManagedServiceNativeInstanc
             const sourceRevision = JSON.stringify(rows.map(row => row.id).sort());
             if (request.cursor && request.cursor.sourceRevision !== sourceRevision) return unavailable({ kind: 'source-changed', sourceRevision });
             if (request.kind === 'watch') return followLogs(rows, sourceRevision, request, context);
-            const fetched = await Promise.all(rows.map(row => readDockerLogTail(row.id, request, context)));
-            if (fetched.some(result => !result.successful)) return { kind: 'unavailable', reason: 'unavailable' };
+            const fetched = await Promise.all(rows.map(row => readDockerLogTail(row, request, context)));
             const text = fetched.map(result => result.text).join('\n');
             const tail = logSuffix(Buffer.from(text), request.maxBytes);
             return { kind: 'page', page: { sourceRevision, text: tail.toString('utf8'),
@@ -127,49 +157,58 @@ function logSuffix(bytes: Buffer, maxBytes: number): Buffer {
     return bytes.subarray(start);
 }
 
-async function readDockerLogTail(id: string, request: ManagedServiceNativeLogReadV1, context: PluginInvocationContext) {
-    const child = await context.services.exec.spawn({ executable: docker,
-        args: ['logs', '--tail', String(request.maxBytes), id], maxStdoutBytes: 0, maxStderrBytes: 0 }, { signal: request.signal });
-    const streams = { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
-    let truncated = false;
-    const output = child.onOutput(({ stream, data }) => {
-        const previous = streams[stream];
-        const overflow = previous.length + data.length - request.maxBytes;
-        truncated ||= overflow > 0;
-        streams[stream] = Buffer.concat([previous.subarray(Math.max(0, overflow)), data.subarray(Math.max(0, overflow - previous.length))]);
-    });
-    try {
-        const result = await child.wait();
-        request.signal?.throwIfAborted();
-        const successful = result.termination.requestedBy.kind === 'none'
-            && result.termination.observed.kind === 'exit' && result.termination.observed.exitCode === 0;
-        const text = Object.values(streams).map(bytes => {
-            const start = bytes.findIndex(byte => (byte & 0xc0) !== 0x80);
-            return start < 0 ? '' : bytes.toString('utf8', start);
-        }).join('');
-        return { successful, text, truncated };
-    } finally { await output.dispose(); await child.dispose(); }
+function openDockerLogs(context: PluginInvocationContext): DockerLogTransport {
+    return async signal => {
+        const child = await context.services.exec.spawn({ executable: docker, args: ['system', 'dial-stdio'],
+            maxStdoutBytes: 0, maxStderrBytes: 0 }, { signal });
+        const stream = new Duplex({
+            read() {},
+            write(chunk: Buffer, _encoding, done) { void child.write(chunk).then(() => done(), done); },
+        });
+        const output = child.onOutput(({ stream: channel, data }) => {
+            if (channel === 'stdout' && !stream.destroyed) stream.push(data);
+        });
+        void child.wait().then(() => stream.push(null), error => stream.destroy(error));
+        return { stream, async close() {
+            stream.destroy();
+            try { await output.dispose(); }
+            finally { await child.dispose(); }
+        } };
+    };
 }
 
-function followLogs(rows: readonly { id: string }[], sourceRevision: string, request: ManagedServiceNativeLogWatchV1,
+async function readDockerLogTail(row: DockerLogContainer, request: ManagedServiceNativeLogReadV1, context: PluginInvocationContext) {
+    const decoders = { stdout: new TextDecoder('utf-8', { ignoreBOM: true }), stderr: new TextDecoder('utf-8', { ignoreBOM: true }) };
+    let tail = Buffer.alloc(0);
+    let truncated = false;
+    const append = (text: string) => {
+        if (!text) return;
+        const data = Buffer.from(text);
+        truncated ||= tail.length + data.length > request.maxBytes;
+        tail = Buffer.concat([logSuffix(tail, Math.max(0, request.maxBytes - data.length)), logSuffix(data, request.maxBytes)]);
+    };
+    await streamDockerLogs({ ...row, tail: request.maxBytes, signal: request.signal }, openDockerLogs(context),
+        (stream, data) => append(decoders[stream].decode(data, { stream: true })));
+    append(decoders.stdout.decode());
+    append(decoders.stderr.decode());
+    return { text: tail.toString('utf8'), truncated };
+}
+
+function followLogs(rows: readonly DockerLogContainer[], sourceRevision: string, request: ManagedServiceNativeLogWatchV1,
     context: PluginInvocationContext): Disposable {
     const lifetime = new AbortController();
     const signal = request.signal ? AbortSignal.any([request.signal, lifetime.signal]) : lifetime.signal;
     let sequence = 0;
     const settled = Promise.allSettled(rows.map(async row => {
         try {
-            const child = await context.services.exec.spawn({ executable: docker,
-                args: ['logs', '--follow', '--tail', '0', row.id], maxStdoutBytes: 0, maxStderrBytes: 0 }, { signal });
             const decoders = { stdout: new TextDecoder(), stderr: new TextDecoder() };
-            const output = child.onOutput(({ stream, data }) => {
+            await streamDockerLogs({ ...row, tail: 0, follow: true, signal }, openDockerLogs(context), (stream, data) => {
                 for (let offset = 0; offset < data.length && !signal.aborted; offset += request.maxBytes) {
                     const text = decoders[stream].decode(data.subarray(offset, offset + request.maxBytes), { stream: true });
                     if (text) request.emit({ kind: 'page', page: { sourceRevision, text, nextCursor: null, truncated: false,
                         rowId: String(++sequence) } });
                 }
             });
-            try { await child.wait(); }
-            finally { await output.dispose(); await child.dispose(); }
         } catch (error) {
             dockerFailure(error, { signal });
         }

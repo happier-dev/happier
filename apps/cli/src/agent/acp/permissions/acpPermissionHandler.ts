@@ -34,6 +34,8 @@ export type AcpPermissionCallContext = Readonly<{
   sidechainId?: string;
   /** This offer answers a native plan review and cannot establish a lasting tool grant. */
   nativePlanReview?: true;
+  /** Live native confinement of this helper, supplied by the provider adapter. */
+  nativeSubagentInheritsPlan?: true;
   /** Cancellation of this exact native ACP request, independent of its turn. */
   signal?: AbortSignal;
   /** Host-only managed MCP policy input. */

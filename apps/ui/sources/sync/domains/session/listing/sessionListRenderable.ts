@@ -3,8 +3,10 @@ import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { reconcileSessionViewerRequestCounts } from '../readState/sessionViewer';
 import { classifySessionTupleApplyCurrentness, reconcileSessionRequestProjection, reconcileSessionTupleProjection, sessionTupleProjectionFields } from '../sessionTupleApplyCurrentness';
 import { reconcileSessionLifecycleProjection, sessionLifecycleProjectionFields } from '../sessionLifecycleProjection';
+import { isSessionProcessLost } from '../control/sessionStopHold';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { readSessionAnswersWorkerQuestionsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
@@ -88,7 +90,7 @@ import {
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '../readSessionOwnerMetadataView';
 import { decideSessionImageInputAvailability, type SessionImageInputAvailability } from '../media/sessionImageInputAvailability';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
-import { selectOldestPendingRequest } from '@happier-dev/session-core/pending';
+import { selectFirstSessionPendingRequest } from '@/activity/presentation/rankPendingOccurrences';
 import { resolvePendingRequestAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import { createCollectionSessionRequestIdentity, areCollectionSessionRequestIdentitiesEqual,
     type CollectionSessionRequestIdentity } from '@/components/ui/lists/collection/collectionRequestRef';
@@ -232,7 +234,9 @@ export interface SessionListRenderableSession {
     lastViewedSessionSeq?: number | null;
     unreadSince?: number | null;
     viewer?: SessionViewerProjectionV1;
+    runtimePlacement?: Session['runtimePlacement'];
     latestTurnId?: string | null;
+    latestTurnAuthorityInput?: Session['latestTurnAuthorityInput'];
     latestTurnStatus?: PrimaryTurnStatusV1 | null;
     latestTurnStatusObservedAt?: number | null;
     lifecycleStateReason?: HomeSessionLifecycleReason;
@@ -408,10 +412,12 @@ export function areResponsibleAccountSummariesEqual(
     if (previous == null || next == null) return previous === next;
     return previous.kind === next.kind
         && previous.accountId === next.accountId
+        && previous.name === next.name
         && previous.firstName === next.firstName
         && previous.lastName === next.lastName
         && previous.username === next.username
-        && previous.avatarUrl === next.avatarUrl;
+        && previous.avatarUrl === next.avatarUrl
+        && previous.supporter === next.supporter;
 }
 
 type SessionUnreadMetadata = Readonly<{
@@ -753,7 +759,10 @@ export function buildSessionListRenderableFromSession(
         pendingUserActionRequestCount: previous.hasPendingUserActionRequests ? 1 : 0,
         pendingRequestObservedAt: previous.pendingRequestObservedAt ?? null,
     } : session;
-    const pending = derivePendingRequestFlagsFromSession(pendingSession, messages, statesCache);
+    const derivedPending = derivePendingRequestFlagsFromSession(pendingSession, messages, statesCache);
+    // A list row can come without its requests; after its process was lost, the Home's count still knows of an open question.
+    const pending = session.agentState === null && isSessionProcessLost(session)
+        && (pendingSession.pendingUserActionRequestCount ?? 0) > 0 ? { ...derivedPending, hasPendingUserActionRequests: true } : derivedPending;
     const pendingRequestObservedAt = deriveLatestPendingRequestObservedAtFromSession(pendingSession, messages, statesCache);
     const { currentRequestRef, asksTopic } = (() => {
         // An opened display omits both request ledgers. Even a retained, current Agent-state
@@ -769,9 +778,9 @@ export function buildSessionListRenderableFromSession(
         // Reuse this derivation's held Agent/shared-action facts and transcript aggregate. Never
         // consult storage or hydrate a Session just to acquire a row's request identity.
         const requests = reason ? listPendingSessionRequests(session, messages ?? [], statesCache) : [];
-        const request = selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === reason));
+        const request = selectFirstSessionPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === reason));
         const question = reason === 'user_action_required' ? request : pending.hasPendingUserActionRequests
-            ? selectOldestPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === 'user_action_required'))
+            ? selectFirstSessionPendingRequest(requests.filter(value => resolvePendingRequestAttentionReasonV1(value) === 'user_action_required'))
             : null;
         const topic = question ? buildAgentRequestSemanticSummary({
             kind: question.kind, toolName: question.tool, toolInput: question.arguments, questionV1: question.questionV1,
@@ -931,7 +940,9 @@ export function buildSessionListRenderableFromSession(
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: normalizeLastViewedSessionSeq(session.lastViewedSessionSeq),
         viewer: session.viewer,
+        runtimePlacement: session.runtimePlacement,
         latestTurnId: readSessionLatestTurnId(session),
+        latestTurnAuthorityInput: session.latestTurnAuthorityInput,
         latestTurnStatus,
         latestTurnStatusObservedAt,
         lifecycleStateReason: session.lifecycleStateReason,
@@ -1141,6 +1152,8 @@ export function preserveSessionListRenderableStaleFields(
         previous = undefined;
     }
     const incoming = next;
+    const viewer = reconcileSessionViewerRequestCounts(previous?.viewer, next.viewer);
+    if (viewer !== next.viewer) next = { ...next, viewer };
     next = preserveSessionListRenderableTitle(previous,
         preserveSessionListRenderablePendingFlags(previous, reconcileSessionLifecycleProjection(previous, next)));
     // A projection pass re-derives every renderable, so an unchanged session still arrives as a

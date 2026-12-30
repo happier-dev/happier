@@ -4,11 +4,16 @@ import type { PluginUiActionFailurePresentationV1 } from '@happier-dev/protocol/
 import { HappierBanner } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
-import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES, readCurrentAppShellPluginUiExecutionOriginCandidates, subscribeCommittedAppShellPluginUiExecutionOriginCandidates } from '@/components/appShell/plugins/committedPluginUiProjection';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { useAccountInventoryDemand } from '@/sync/domains/state/storage';
+import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { readPluginUiExecutionOriginCandidates } from '@/sync/domains/plugins/ui/projectionUnion';
 import {
-    useActivePluginAccountAvailabilityReader,
-    useActivePluginAccountAvailabilityReleaseClassifier,
+    classifyUnavailablePluginRelease,
+    usePluginAccountAvailabilityReader,
+    usePluginAccountUiProjectionInputs,
 } from '@/sync/domains/plugins/availability/projection';
 import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
@@ -38,8 +43,10 @@ const AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS = [...MOUNTED_PLUGIN_UI_SECTIONS,
 type AutomationHistoryGapRecoveryActionProps = Readonly<{
     automation: AutomationDefinition;
     triggerId: string;
+    accountLifetime: ServerAccountScopeLifetime;
+    addressed: boolean;
     isCurrentRoute: () => boolean;
-    rereadAutomationStatus: () => Promise<void>;
+    rereadAutomationStatus: (signal: AbortSignal) => Promise<void>;
 }>;
 
 export function AutomationHistoryGapRecoveryAction(props: AutomationHistoryGapRecoveryActionProps) {
@@ -52,41 +59,63 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
     status: AutomationEventSourceStatusV1;
 }>) {
     const { theme } = useUnistyles();
-    const accountLifetime = captureActiveServerAccountScopeLifetime();
-    const { status } = props;
+    const { accountLifetime, addressed, status } = props;
     const watcherPluginId = status.eventRef.pluginId;
-    const availabilityReader = useActivePluginAccountAvailabilityReader(watcherPluginId, { exact: true });
-    const classifyRelease = useActivePluginAccountAvailabilityReleaseClassifier();
-    const automationRef = React.useRef(props.automation);
-    automationRef.current = props.automation;
-    const readWatcherFacts = React.useCallback(() => readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId), [watcherPluginId]);
-    const subscribeWatcherFacts = React.useCallback((listener: () => void) =>
-        subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener), [watcherPluginId]);
-    React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
-    const resolveExecutionOrigin = React.useCallback(() => {
-        const facts = readWatcherFacts();
-        return resolveAutomationHistoryGapRecoveryExecutionOrigin({
-            automation: automationRef.current,
-            triggerId: props.triggerId,
-            reader: availabilityReader,
-            classifyRelease,
-            sourceCandidates: facts.sourceCandidates,
-            machineRejections: facts.machineRejections,
-        });
-    }, [availabilityReader, classifyRelease, props.triggerId, readWatcherFacts]);
-    const origin = resolveExecutionOrigin();
+    const { machineId } = status.reporterMaterializationRef;
+    const { serverId } = accountLifetime.scope;
+    const pluginIds = React.useMemo(() => [watcherPluginId], [watcherPluginId]);
+    usePluginAccountUiProjectionInputs(accountLifetime.scope, { enabled: addressed, pluginIds });
+    const availabilityReader = usePluginAccountAvailabilityReader(accountLifetime.scope, watcherPluginId, { exact: true });
+    const classifyRelease = availabilityReader?.classifyRelease ?? classifyUnavailablePluginRelease;
+    useAccountInventoryDemand(['machines'], addressed, accountLifetime);
+    // Addressed Machine presence can arrive after the projection and Availability.
+    useMachinePresenceSummary(serverId, addressed ? machineId : null, accountLifetime);
+
     const projectionSections = React.useMemo(
         () => slicePluginSections(AUTOMATION_HISTORY_GAP_RECOVERY_SECTIONS, watcherPluginId),
         [watcherPluginId],
     );
     const projection = useDaemonMergedProjectionInputs({
-        machineId: status.reporterMaterializationRef.machineId,
-        serverId: accountLifetime?.scope.serverId ?? null,
-        enabled: accountLifetime !== null,
+        machineId, serverId, accountLifetime,
         staleMs: 0,
-        // The reporting watcher supplies native origins too; load its cold facts before execution admission.
         sections: projectionSections,
     });
+    const addressedFacts = React.useMemo(() => {
+        if (!addressed || projection.phase !== 'ready' || !projection.inputs) {
+            return EMPTY_PLUGIN_UI_EXECUTION_ORIGIN_CANDIDATES;
+        }
+        const model = projection.inputs.pluginUiProjection;
+        return readPluginUiExecutionOriginCandidates({
+            pluginId: watcherPluginId, projection: model,
+            members: [{
+                machineId, serverId, serverIdentityId: getServerProfileById(serverId)?.serverIdentityId ?? undefined,
+                projection: model, phase: 'current', interactionEnabled: true,
+            }],
+        });
+    }, [addressed, machineId, projection.inputs, projection.phase, serverId, watcherPluginId]);
+    const candidateFactsRef = React.useRef(addressedFacts);
+    candidateFactsRef.current = addressedFacts;
+    const readWatcherFacts = React.useCallback(() => addressed ? candidateFactsRef.current
+        : readCurrentAppShellPluginUiExecutionOriginCandidates(watcherPluginId,
+            { scope: accountLifetime.scope, declarationsOnly: true }), [accountLifetime, addressed, watcherPluginId]);
+    const subscribeWatcherFacts = React.useCallback((listener: () => void) => addressed ? () => {}
+        : subscribeCommittedAppShellPluginUiExecutionOriginCandidates(watcherPluginId, listener), [addressed, watcherPluginId]);
+    React.useSyncExternalStore(subscribeWatcherFacts, readWatcherFacts, readWatcherFacts);
+    const automationRef = React.useRef(props.automation);
+    automationRef.current = props.automation;
+    const resolveExecutionOrigin = React.useCallback(() => {
+        const facts = readWatcherFacts();
+        return resolveAutomationHistoryGapRecoveryExecutionOrigin({
+            automation: automationRef.current,
+            triggerId: props.triggerId,
+            accountLifetime,
+            reader: availabilityReader,
+            classifyRelease,
+            sourceCandidates: facts.sourceCandidates,
+            machineRejections: facts.machineRejections,
+        });
+    }, [accountLifetime, availabilityReader, classifyRelease, props.triggerId, readWatcherFacts]);
+    const origin = resolveExecutionOrigin();
     const eligibleEvent = React.useMemo(() => (
         projection.phase === 'ready'
             ? readAutomationHistoryGapRecoveryEligibleEvent({
@@ -106,10 +135,9 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
     const canRecover = origin !== null
         && projection.phase === 'ready'
         && eligibleEvent !== null
-        && accountLifetime !== null
         && accountLifetime.isCurrent();
     const recover = React.useCallback(() => {
-        if (!eligibleEvent || !accountLifetime || !canRecover || operationRef.current) return;
+        if (!eligibleEvent || !canRecover || operationRef.current) return;
         const operation = new AbortController();
         operationRef.current = operation;
         setRecovering(true);
@@ -125,6 +153,8 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
                     loadCurrentProjection: async (target) => await loadDaemonMergedProjectionInputs({
                         machineId: target.machineId,
                         serverId: target.serverId,
+                        accountLifetime,
+                        signal: operation.signal,
                         staleMs: 0,
                         sections: PLUGIN_EVENT_AUTOMATION_SECTIONS,
                     }),
@@ -151,7 +181,7 @@ function AutomationHistoryGapRecoveryNotice(props: AutomationHistoryGapRecoveryA
                 if (operationRef.current === operation) operationRef.current = null;
                 if (!operation.signal.aborted && accountLifetime.isCurrent() && props.isCurrentRoute()) {
                     try {
-                        await props.rereadAutomationStatus();
+                        await props.rereadAutomationStatus(operation.signal);
                     } catch {
                         // The status/store owner remains authoritative; retain the existing attention state on a failed reread.
                     }

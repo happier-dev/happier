@@ -231,6 +231,9 @@ it.each(['acknowledged', 'oversized'] as const)('settles the reviewed first Git 
       if (request.method === 'POST' && url.pathname === '/v11/projects') return json(200, { id: 'prj_created',
         accountId: 'team_exact', name: 'cor4b-git-1115', link: liveCreatedProjectGitLink });
       if (request.method === 'PATCH') return json(200, { id: 'prj_created' });
+      if (request.method === 'GET' && url.pathname === '/v9/projects/prj_created') return json(200, {
+        id: 'prj_created', accountId: 'team_exact', autoAssignCustomDomains: true,
+      });
       if (request.method === 'POST' && url.pathname === '/v13/deployments') {
         if (reply === 'oversized') throw new PluginError({ code: 'plugin_fetch_response_too_large', message: 'private response contents' });
         return url.searchParams.get('skipAutoDetectionConfirmation') === '1'

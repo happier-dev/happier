@@ -64,6 +64,7 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
     /** Availability and its owning explanation come from the shared Inbox model. */
     readUnavailableReason?: string;
     showDivider?: boolean;
+    rowMenu?: React.ReactNode;
     onOpen: () => void;
     /** The Session page `onOpen` navigates to, offered to the workspace (open in tab/split, drag). */
     href?: string;
@@ -130,7 +131,8 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
                     testID={`${testIdPrefix}.identity`}
                 />
             ) : undefined}
-            trailingAccessory={isWeb ? (
+            trailingAccessory={isWeb || props.rowMenu ? <>
+                {isWeb ? (
                 <IconButton
                     testID={`${testIdPrefix}.mark_read`}
                     accessibilityLabel={t('sessionInfo.markSessionRead')}
@@ -146,7 +148,9 @@ export const InboxReadySessionRow = React.memo(function InboxReadySessionRow(pro
                         <Icon name="check-circle" size={20} color={theme.colors.text.secondary} />
                     )}
                 />
-            ) : undefined}
+                ) : null}
+                {props.rowMenu}
+            </> : undefined}
         />
     );
 

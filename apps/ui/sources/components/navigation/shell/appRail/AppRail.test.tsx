@@ -17,14 +17,14 @@ import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { getStorage } from '@/sync/domains/state/storage';
 import { INBOX_ARTIFACT_KINDS } from '@/sync/domains/artifacts/inboxArtifacts';
 import { t } from '@/text';
-import { resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { resolveCompactAppDestinations, useActivateAppDestination } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import type { PluginPage } from '@/components/plugins/pages/pluginPages';
 import { AppRail, AppRailSurface } from './AppRail';
-import { navigationPlacementPatch } from '@/sync/domains/settings/navigationPlacement';
+import { navigationPlacementPatch, StoredNavigationSurfacePlacementsV1Schema } from '@/sync/domains/settings/navigationPlacement';
 import { AppShellPeekProvider } from './AppShellPeek';
 import { AppRailAccount } from './AppRailAccount';
 import { AppRailSlot } from './AppRailSlot';
-import { AppSidebarNavigationFoot, createAppSidebarNavigationModelStore } from './AppSidebarNavigation';
+import { AppSidebarNavigationFoot, AppSidebarNavigationTop, createAppSidebarNavigationModelStore } from './AppSidebarNavigation';
 import { APP_RAIL_ITEM_SLOT_PX } from './appRailMetrics';
 import { buildAppRailEntries, buildAppRailPlacementItems } from './appRailModel';
 
@@ -47,12 +47,14 @@ afterEach(() => {
     getStorage().setState(initialStorageState, true);
 });
 
-function entries() {
+function entries(unavailable: readonly string[] = []) {
     const pages = ['channels', 'inspector', 'triage'].map((id): PluginPage => ({
         target: { kind: 'app' },
         visible: true,
         id: `plugin:acme.${id}:${id}`, pluginId: `acme.${id}`, descriptorId: id, localId: id,
-        label: id, icon: 'note', order: 10, disabledReason: null, requestedPlacement: { kind: 'rail' },
+        label: id, icon: 'note', order: 10,
+        disabledReason: unavailable.includes(id) ? 'feature_disabled' : null,
+        requestedPlacement: { kind: 'rail' },
         placement: {} as PluginPage['placement'], routePath: `/plugins/acme.${id}/${id}`,
     }));
     return buildAppRailEntries(resolveCompactAppDestinations({
@@ -127,6 +129,58 @@ describe('AppRail measured room', () => {
         expect(typeof descriptionId).toBe('string');
         expect(screen.findAll(node => typeof node.type === 'string' && node.props.nativeID === descriptionId
             && node.props.children === t('settingsActions.reasons.notAvailableInThisApp'))).not.toHaveLength(0);
+    });
+
+    it('opens unavailable plugin pages from both the rail and its More menu', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        const all = entries(['channels', 'inspector']);
+        const pinned = pinAll(all);
+        const preferences = {
+            ...pinned,
+            placements: { ...pinned.placements, 'plugin:acme.inspector:inspector': 'overflow' as const },
+        };
+        function Rail() {
+            const open = useActivateAppDestination();
+            return <AppRailSurface entries={all} activeId={null} onOpen={open}
+                preferences={preferences} renderFooter={item => <View testID={item.id} />} />;
+        }
+        const router = useRouter();
+        vi.mocked(router.navigate).mockClear();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <Rail />
+        </InboxSummaryProvider></InjectedAuthProvider>);
+        await screen.pressByTestIdAsync('app-rail:plugin:acme.channels:channels');
+        expect.soft(router.navigate).toHaveBeenLastCalledWith('/plugins/acme.channels/channels');
+
+        await screen.pressByTestIdAsync('app-rail-more.trigger');
+        await flushHookEffects({ cycles: 1, advanceTimersMs: 0 });
+        await screen.pressByTestIdAsync('app-rail-more:plugin:acme.inspector:inspector');
+        expect(router.navigate).toHaveBeenLastCalledWith('/plugins/acme.inspector/inspector');
+    });
+
+    it('opens an unavailable plugin page from the sidebar navigation row', async () => {
+        const all = entries(['channels']);
+        function Sidebar() {
+            const open = useActivateAppDestination();
+            const [store] = React.useState(() => {
+                const model = createAppSidebarNavigationModelStore();
+                model.set({
+                    entries: all, items: buildAppRailPlacementItems(all, false), preferences: pinAll(all),
+                    activeId: null, open, customize: () => {}, waitingForPlacement: false,
+                    scope: null, arrived: new Set(),
+                    arrivalTitles: { deployments: '', monitoring: '', 'app-rail-machines': '' },
+                });
+                return model;
+            });
+            return <AppSidebarNavigationTop store={store} />;
+        }
+        const router = useRouter();
+        vi.mocked(router.navigate).mockClear();
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><InboxSummaryProvider>
+            <Sidebar />
+        </InboxSummaryProvider></InjectedAuthProvider>);
+        await screen.pressByTestIdAsync('app-sidebar-nav:plugin:acme.channels:channels');
+        expect(router.navigate).toHaveBeenLastCalledWith('/plugins/acme.channels/channels');
     });
 
     it('keeps the unavailable destination explanation visible when it is placed in More', async () => {
@@ -341,11 +395,11 @@ describe('AppRail measured room', () => {
         await feature.unmount();
         const renderRail = (placement: 'pinned' | 'overflow') => {
             getStorage().getState().applyLocalSettings({
-                navigationSurfacePlacementsV1: navigationPlacementPatch('appRail', {
+                navigationSurfacePlacementsV1: StoredNavigationSurfacePlacementsV1Schema.parse(navigationPlacementPatch('appRail', {
                     orderedIds: [],
                     placements: { 'app-rail-usage': 'hidden', 'app-rail-machines': 'hidden',
                         'app-rail-account': 'hidden', [id]: placement },
-                }),
+                })),
             }, { source: 'ui' });
             return renderScreen(
                 <InjectedAuthProvider credentials={null}><InboxSummaryProvider>

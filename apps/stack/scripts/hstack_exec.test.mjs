@@ -60,7 +60,8 @@ case "$*" in *MemAvailable*|*memory.max*) echo 64 ;; *) exec ${awk} "$@" ;; esac
   mkdirSync(join(base, 'worker-bin'));
   writeFileSync(join(base, 'worker-bin/hostname'), '#!/bin/sh\necho worker\n', { mode: 0o755 });
   // The outer worker owns its scratch. This checkout launches independent test runs.
-  const { CI, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
+  // NODE_OPTIONS: the test runner's own source loader doesn't know the packages of this small repository.
+  const { CI, NODE_OPTIONS, HSTACK_RUNNING, HAPPIER_DEV_TARGET_EXECUTION, HAPPIER_STACK_TEST_ISOLATED_ROOT, ...env } = process.env;
   env.PATH = `${join(base, 'bin')}:${env.PATH}`;
   const args = [join(repo, 'apps/stack/bin/hstack-exec')];
   return {
@@ -115,6 +116,17 @@ test('with --repo a command keeps its folder inside that checkout, and starts at
   execFileSync('git', ['init', '-q', other]);
   assert.deepEqual([folder(join(repo, 'packages/b')), folder(join(repo, 'packages/b'), '--cwd=packages/a'), folder(base), folder(other)],
     [join(repo, 'packages/b'), join(repo, 'packages/a'), repo, repo]);
+});
+
+// It fails only here with the `cat` of uutils, not with that of GNU.
+test('both outputs in one file lose nothing', { skip }, t => {
+  const { base, repo, env, launcher: path } = checkout(t);
+  const both = join(base, 'both');
+  const { status } = spawnSync('bash', ['-c', `"${path}" --target=w -- sh -c 'seq 1000000 1300000 & seq 2000000 2100000 >&2; wait' >"${both}" 2>&1`], { cwd: repo, env, timeout: 120_000 });
+  assert.equal(status, 0);
+  // A line of one can stand within a line of the other, so what counts is the bytes.
+  const digits = readFileSync(both, 'utf8').replace(/^\[hstack-exec\].*\n/gmu, '').length;
+  assert.equal(digits, (300001 + 100001) * 8);
 });
 
 // ssh makes its error output non-blocking. Shared with ours, as in `2>&1`, a slow reader would end the run's output.
@@ -248,6 +260,48 @@ test('a worker gets the files as they are now and keeps nothing of the run', { s
   assert.match(readFileSync(kept(readFileSync(join(repo, 'packages/a/package.json'), 'utf8')), 'utf8'), /1\.0\.0/);
 });
 
+test('a place keeps the sources for its next run, and nothing that the last one wrote', { skip }, async t => {
+  const { base, run, write, repo, worker } = checkout(t);
+  // The next run waits for this place while it is still being cleared.
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }] }));
+  write('packages/a/src/replaced.js', 'committed'); write('packages/a/src/deleted.js', 'committed');
+  write('packages/a/src/moved/one.js', 'committed'); write('packages/a/src/later', 'a file'); write('a name.txt', 'committed');
+  write('probe.test.mjs', `import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    const read = path => existsSync(path) ? statSync(path).isDirectory() ? readdirSync(path).join() : readFileSync(path, 'utf8') : 'none';
+    console.log(JSON.stringify({ folder: statSync('packages/a/src').ino, texts: ['packages/a/src/replaced.js', 'packages/a/src/deleted.js', 'packages/a/src/moved',
+      'packages/a/src/later', 'a name.txt', 'left', 'packages/a/node_modules', 'packages/b/node_modules/left'].map(read), files: execFileSync('git', ['ls-files'], { encoding: 'utf8' }) }));
+    for (const path of ['packages/a/src/replaced.js', 'packages/a/src/deleted.js']) rmSync(path);
+    writeFileSync('packages/a/src/replaced.js', 'by the run');
+    mkdirSync('left/deep', { recursive: true }); writeFileSync('left/deep/file', ''); chmodSync('left', 0o755);
+    mkdirSync('packages/a/node_modules', { recursive: true }); writeFileSync('packages/b/node_modules/left', '');
+    if (process.argv[2]) chmodSync('packages/a/src', 0o555);`);
+  const probe = (...more) => { const result = run('--target=w', '--', 'node', 'probe.test.mjs', ...more); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  const same = ['committed', 'committed', 'one.js', 'a file', 'committed', 'none', 'none', 'none'];
+  const first = probe();
+  assert.deepEqual(first.texts, same);
+  const left = join(worker, '.happier-stack/run/runs/small-1');
+  assert.equal(existsSync(join(left, 'packages/a/src/index.js')), true, 'the sources stay');
+  // It is cleared after the caller has the result.
+  while (existsSync(join(left, 'left')) || existsSync(join(left, 'node_modules'))) await sleep(50, null, { signal: t.signal });
+  const second = probe();
+  assert.deepEqual(second, first, 'the same folder with the same files');
+  // The first run made the installation, which must not bring that run's list of files to later ones.
+  for (const text of ['edited', 'committed', 'edited']) { write('a name.txt', text); assert.equal(probe().texts[4], text); }
+  rmSync(join(repo, 'packages/a/src/moved'), { recursive: true }); rmSync(join(repo, 'packages/a/src/later'));
+  write('packages/a/src/later/two.js', 'now a folder'); write('a name.txt', 'edited');
+  const third = probe('close');
+  assert.deepEqual(third.texts, ['committed', 'committed', 'none', 'two.js', 'edited', 'none', 'none', 'none']);
+  assert.equal(third.folder, first.folder);
+  assert.match(third.files, /^a name\.txt$/mu);
+  // The run closed a folder: all of them are made anew.
+  assert.deepEqual(probe().texts, third.texts);
+  // Another kind of run writes into its sources, so it gets copies in a folder of its own.
+  const copies = run('--target=w', '--', 'sh', '-c', 'pwd; echo changed >packages/a/src/index.js');
+  assert.match(copies.stdout, /small-1\.own$|large-1\.own$/mu);
+  assert.equal(readFileSync(join(left, 'packages/a/src/index.js'), 'utf8'), 'module.exports = "committed";\n');
+});
+
 test('the bytes that arrive on a worker are those of the last edit', { skip }, t => {
   const { run, write, repo } = checkout(t);
   const at = (path, time) => execFileSync('touch', ['-h', '-d', `@${time}`, join(repo, path)]);
@@ -274,13 +328,13 @@ test('the bytes that arrive on a worker are those of the last edit', { skip }, t
 test('a run stops when the folder of an earlier one cannot be removed', { skip: skip || (process.getuid() === 0 && 'root may remove everything') }, t => {
   const { run, worker } = checkout(t);
   const runs = join(worker, '.happier-stack/run/runs');
-  mkdirSync(join(runs, 'large-1/old'), { recursive: true });
+  mkdirSync(join(runs, 'large-1.own/old'), { recursive: true });
   chmodSync(runs, 0o555);
   const result = run('--target=w', '--', 'echo', 'started');
   chmodSync(runs, 0o755);
   assert.equal(result.status, 75, result.stderr);
   assert.equal(result.stdout, '');
-  assert.match(result.stderr, /could not remove \S+\/runs\/large-1 on /);
+  assert.match(result.stderr, /could not remove \S+\/runs\/large-1\.own on /);
 });
 
 test('a lost connection is not reported as the result of the command', { skip }, t => {
@@ -326,6 +380,7 @@ test('a lane cannot start a whole type check of the CLI, the App or the Server; 
   const refused = result => result.status === 64 && /ONE-LOOP\.md/.test(result.stderr);
   for (const app of ['cli', 'ui', 'server']) assert.ok(refused(run('--worker', '--', 'pnpm', '--dir', `apps/${app}`, 'run', 'typecheck')), app);
   assert.ok(refused(run('--cwd=apps/cli', '--script=typecheck:local')));
+  assert.ok(refused(run('--worker', '--', 'sh', '-c', 'cd apps/ui; pnpm run typecheck:local')));
   assert.ok(refused(run('--', 'node', 'scripts/workspaces/runTypeScriptCli.mjs', '-p', 'apps/server/tsconfig.json')));
   // One package's own types, a test file of an app, a worker chosen by name, and the check after landing (CI) still start.
   assert.ok(!refused(run('--', 'echo', 'pnpm', '--dir', 'packages/protocol', 'run', 'typecheck')));
@@ -351,35 +406,17 @@ test('a run that names more than three test files goes to a worker, and stays he
   // On a busy host even one named test file goes to a worker.
   execFileSync('git', ['config', 'happier.directTestMaxLoad', '999999'], { cwd: repo });
   assert.equal(where('--', 'echo', files[0]), 'here');
+  // --worker names no computer, so the same rule holds for it.
+  assert.equal(where('--worker', '--', 'echo', files[0]), 'here');
+  assert.equal(where('--target=w', '--', 'echo', files[0]), 'worker');
+  assert.equal(where('--worker', '--', 'echo', ...files), 'worker');
+  assert.equal(where('--worker', '--', 'echo', 'no-test-file'), 'worker');
+  assert.equal(where('--worker', '--', 'echo', 'a.browser.test.ts'), 'worker');
   execFileSync('git', ['config', 'happier.directTestMaxLoad', '0'], { cwd: repo });
   assert.equal(where('--', 'echo', files[0]), 'worker');
+  assert.equal(where('--worker', '--', 'echo', files[0]), 'worker');
   assert.equal(where('--', 'echo', 'no-test-file'), 'here');
   assert.equal(where('--local', '--', 'echo', files[0]), 'here');
-});
-
-test('a checkout without packages of its own runs with those of the main one, and with its own sources', t => {
-  const fixture = checkout(t);
-  const { run, repo } = fixture;
-  const path = lane(fixture);
-  const show = (...options) => {
-    const result = run(`--repo=${path}`, '--cwd=packages/b', ...options, '--', 'node', '-p',
-      '[require("@happier-dev/a"), require("plain-name"), (() => { try { return require("later"); } catch { return "missing"; } })()].join()');
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  mkdirSync(join(repo, 'packages/a/node_modules'), { recursive: true });
-  assert.equal(show(), 'edited in the lane,linked,missing');
-  assert.deepEqual(readdirSync(join(path, 'packages/a/node_modules')), [], 'nothing is linked from an empty folder');
-  assert.equal(execFileSync('git', ['status', '--short'], { cwd: path, encoding: 'utf8' }), ' M packages/a/src/index.js\n');
-  // An installation in the main checkout.
-  mkdirSync(join(repo, 'node_modules/later'));
-  writeFileSync(join(repo, 'node_modules/later/index.js'), 'module.exports = "installed";\n');
-  execFileSync('touch', ['-d', '+2 seconds', join(repo, 'node_modules/.modules.yaml')]);
-  assert.equal(show(), 'edited in the lane,linked,installed');
-  // The lane adds a package to its files.
-  execFileSync('git', ['sparse-checkout', 'add', 'packages/c'], { cwd: path });
-  writeFileSync(join(path, 'packages/c/src/index.js'), 'module.exports = "c of the lane";\n');
-  assert.equal(show(), 'edited in the lane,c of the lane,installed');
 });
 
 test('a worker gets the files that a partial checkout leaves out, from its commit', { skip }, t => {
@@ -493,27 +530,28 @@ test('a run that names its test files does not wait for a large one', { skip }, 
   assert.match(plain.stdout, /\/runs\/small-1\//, plain.stderr);
   execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
   const types = run('--target=w', '--base=HEAD', '--', 'sh', '-c', 'pwd; : typecheck');
-  assert.match(types.stdout, /\/runs\/large-1\n/, types.stderr);
+  assert.match(types.stdout, /\/runs\/large-1(?:\.own)?\n/, types.stderr);
   // The types of one package take 2 GB, those of an app many times that.
   for (const [folder, size] of [['packages/b', 'small'], ['apps/cli', 'large']]) {
     const own = run('--target=w', '--base=HEAD', '--', 'sh', '-c', `pwd; : --dir ${folder} typecheck`);
-    assert.match(own.stdout, new RegExp(`/runs/${size}-1\n`), own.stderr);
+    assert.match(own.stdout, new RegExp(`/runs/${size}-1(?:\\.own)?\n`), own.stderr);
   }
   // The checks of the documentation take less than 3 GB; an open checkout is no reason for a large place.
-  for (const command of ['pnpm --dir apps/docs run types:check', 'pnpm --dir apps/docs run check:content', 'pnpm run tsc -p packages/b/tsconfig.json --noEmit']) {
+  for (const command of ['pnpm --dir apps/docs run types:check', 'pnpm --dir apps/docs run check:content', 'pnpm run tsc -p packages/b/tsconfig.json --noEmit',
+    'node scripts/workspaces/runTypeScriptCli.mjs --noEmit -p packages/b/tsconfig.json']) {
     const docs = run('--target=w', '--', 'sh', '-c', `pwd; : ${command}`);
-    assert.match(docs.stdout, /\/runs\/small-\d\n/, docs.stderr);
+    assert.match(docs.stdout, /\/runs\/small-\d(?:\.own)?\n/, docs.stderr);
   }
   const all = run('--target=w', '--', 'sh', '-c', 'pwd; : pnpm run tsc -p packages/tests/tsconfig.json');
-  assert.match(all.stdout, /\/runs\/large-\d\n/, all.stderr);
+  assert.match(all.stdout, /\/runs\/large-\d(?:\.own)?\n/, all.stderr);
   // A journey starts a Server, a daemon and an Agent.
   const journey = run('--target=w', '--base=HEAD', '--', 'node', '-p', 'process.cwd()', 'suites/a.slow.e2e.test.ts');
-  assert.match(journey.stdout, /\/runs\/large-1\n/, journey.stderr);
+  assert.match(journey.stdout, /\/runs\/large-1(?:\.own)?\n/, journey.stderr);
   const marker = 300_000 + process.pid;
   const large = start('--target=w', '--', 'sh', '-c', `echo started; sleep ${marker}`);
   await new Promise(resolve => large.stdout.once('data', resolve));
   const small = run('--target=w', '--', 'node', 'a.test.js');
-  assert.match(small.stdout, /\/runs\/small-1\n/, small.stderr);
+  assert.match(small.stdout, /\/runs\/small-1(?:\.own)?\n/, small.stderr);
   large.kill('SIGKILL');
   await gone(marker);
 });
@@ -624,30 +662,29 @@ test('a worker uses the pnpm set up for it, and one without pnpm says so before 
   }
 });
 
-test('of several workers that fit, the one with the most room for runs is taken, in memory and on the disk', { skip }, t => {
+test('of several workers that fit, the one with the most free memory is taken', { skip }, t => {
   const { base, run } = checkout(t);
   const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
-  const fake = (name, freeDiskGb, dockerStatus, type) => {
+  const fake = (name, freeGb, dockerStatus, type) => {
     const bin = join(base, name);
     mkdirSync(bin);
     symlinkSync(pnpm, join(bin, 'pnpm'));
-    writeFileSync(join(bin, 'df'), `#!/bin/sh\necho head; echo disk 0 0 ${freeDiskGb * 1e6} 0% /\n`, { mode: 0o755 });
+    writeFileSync(join(bin, 'awk'), `#!/bin/sh\ncase "$*" in *MemAvailable*|*memory.max*) echo ${freeGb} ;; *) exec ${awk} "$@" ;; esac\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'docker'), `#!/bin/sh\nexit ${dockerStatus}\n`, { mode: 0o755 });
     writeFileSync(join(bin, 'uname'), `#!/bin/sh\n[ "$1" != -m ] || { echo ${type}; exit; }\nexec /usr/bin/uname "$@"\n`, { mode: 0o755 });
     return { name, ssh: name, remotePath: [bin, join(base, 'worker-bin'), join(base, 'bin'), dirname(process.execPath)] };
   };
   const launch = (names, command = [], options = []) => {
     writeFileSync(join(base, 'workers.json'), JSON.stringify({ commandExecution: { targets: names },
-      targets: [fake(names[0], 500, 1, 'aarch64'), fake(names[1], 30, 0, 'x86_64')] }));
+      targets: [fake(names[0], 64, 1, 'aarch64'), fake(names[1], 30, 0, 'x86_64')] }));
     return run('--worker', ...options, '--', 'true', ...command);
   };
   const order = (...args) => launch(...args).stderr.match(/running on (\w+)/)?.[1];
-  // Both have the same memory. The names must not decide. The place of a run that just ended can be taken a moment longer,
-  // so the smaller disk has room for that too.
+  // The names must not decide.
   assert.equal(order(['a', 'b']), 'a');
   assert.equal(order(['d', 'c']), 'd');
-  // A journey starts its database in Docker, which the first of the two does not have.
-  assert.equal(order(['e', 'f'], ['suites/a.slow.e2e.test.ts']), 'f');
+  // A journey waits in the same line as any other large run. The few that need Docker say so, as below.
+  assert.equal(order(['e', 'f'], ['suites/a.slow.e2e.test.ts']), 'e');
   // What is compiled for one type of computer is no use when the other type made it.
   assert.equal(order(['g', 'h'], [], ['--arch=x64']), 'h');
   assert.equal(order(['i', 'j'], [], ['--arch=arm64']), 'i');
@@ -667,14 +704,85 @@ test('of several workers that fit, the one with the most room for runs is taken,
   assert.equal(order(['u', 'v'], [], ['--required-tools=docker', '--target=v']), 'v');
 });
 
-test('a large run starts on a worker with 20 GB of free memory, 4 more than it may use', { skip }, t => {
+test('a large run starts on a worker with as little free memory as a small one needs', { skip }, t => {
   const { base, run } = checkout(t);
   writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 20 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo >>${base}/reads; [ "$(wc -l <${base}/reads)" -gt 1 ] && echo 64 || echo 12 ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
   const { stdout, stderr } = run('--worker', '--', 'echo', 'ran');
   assert.equal(stdout, 'ran\n', stderr);
   assert.doesNotMatch(stderr, /waiting/);
+});
+
+test('a worker keeps 10 GB free beyond what a run needs, and takes none while its load is far above its cores', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher } = checkout(t);
+  const has = (free, cores) => {
+    writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+    writeFileSync(join(base, 'worker-bin/nproc'), `#!/bin/sh\necho ${cores}\n`, { mode: 0o755 });
+  };
+  has(17, 1000);
+  const child = spawn(launcher, ['--worker', '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
+  t.after(() => child.kill());
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
+  const says = async text => { while (!said.includes(text)) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); } };
+  await says('w: 7 GB of memory free beyond the 10 that stay free, needs 8');
+  has(18, 0);
+  await says('takes runs below 0');
+  has(18, 1000);
+  assert.deepEqual(await once(child, 'close'), [0, null], said);
+});
+
+for (const size of ['small', 'large']) test(`a ${size} run and one that starts at the same moment do not count the same free memory twice`, { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, launcher, worker } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
+  const places = join(worker, '.happier-stack/run/places');
+  mkdirSync(places, { recursive: true });
+  // Another run takes its place after this one has read the free memory: 9 GB are enough for one of them. The disk is what a
+  // run looks at next.
+  const df = execFileSync('sh', ['-c', 'command -v df'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh
+[ ! -e ${base}/read ] || [ -e ${base}/other ] || { touch ${base}/other ${places}/small-3.start; flock -F ${places}/small-3 sleep 20 >/dev/null 2>&1 & sleep 0.3; }
+exec ${df} "$@"
+`, { mode: 0o755 });
+  const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo ${gb}; touch ${base}/read ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+`, { mode: 0o755 });
+  free(9);
+  const child = spawn(launcher, ['--target=w', ...(size === 'large' ? ['--large'] : []), '--', 'echo', 'ran', 'a.test.mjs'], { cwd: repo, env });
+  t.after(() => child.kill());
+  let said = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
+  while (!said.includes('too little memory')) { assert.doesNotMatch(said, /^ran/mu); await sleep(50, null, { signal: t.signal }); }
+  free(12);
+  assert.deepEqual(await once(child, 'close'), [0, null], said);
+});
+
+test('a run that waits keeps no copy of the list of all files', { skip, timeout: 60_000 }, async t => {
+  const { base, repo, env, start } = checkout(t);
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all'], { cwd: repo });
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
+  const marker = 700_000 + process.pid;
+  const first = start('--target=w', '--large', '--', 'sh', '-c', `echo started; sleep ${marker}`);
+  t.after(() => first.kill('SIGKILL'));
+  await once(first.stdout, 'data');
+  mkdirSync(join(base, 'tmp'));
+  const second = spawn(join(repo, 'apps/stack/bin/hstack-exec'), ['--target=w', '--large', '--base=HEAD', '--', 'node', '-p', "require('./packages/a')"],
+    { cwd: repo, env: { ...env, TMPDIR: join(base, 'tmp') } });
+  t.after(() => second.kill('SIGKILL'));
+  let stderr = '', stdout = '';
+  second.stdout.on('data', data => { stdout += data; });
+  second.stderr.on('data', data => { stderr += data; });
+  const ended = once(second, 'close');
+  while (!stderr.includes('are taken')) await sleep(50, null, { signal: t.signal });
+  const [folder] = readdirSync(join(base, 'tmp'));
+  assert.equal(existsSync(join(base, 'tmp', folder, 'git-index')), false);
+  first.kill('SIGKILL');
+  await gone(marker);
+  assert.deepEqual(await ended, [0, null], stderr);
+  assert.equal(stdout, 'committed\n');
 });
 
 test('a run waits while the slice of all runs is full, also when the host has memory left', { skip, timeout: 60_000 }, async t => {
@@ -688,12 +796,12 @@ test('a run waits while the slice of all runs is full, also when the host has me
   };
   // The host has 64 GB of free memory.
   for (const bin of ['bin', 'worker-bin']) writeFileSync(join(base, bin, 'awk'), `#!/bin/bash
-case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happier-jobs.slice/${base}/slice}" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo|*MemTotal*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happier-jobs.slice/${base}/slice}" ;; esac
 `, { mode: 0o755 });
   for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
     execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
   }
-  for (const [where, ...said] of [['--worker', 'no worker fits this run now, it needs 24 GB of memory and 20 GB of disk', 'w: 4 GB left for jobs, needs 24'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
+  for (const [where, ...said] of [['--worker', 'no worker has room for this run now', 'w: 4 GB left for jobs, needs 8'], ['--local', 'waiting for 13 GB', '(4 GB left for jobs']]) {
     slice(48 * 2 ** 30, 47);
     const waiting = spawn(command, [where, '--large', '--', 'echo', 'ran'], { cwd: repo, env });
     t.after(() => waiting.kill());
@@ -704,14 +812,6 @@ case "$*" in *MemAvailable*/proc/meminfo) echo 64 ;; *) exec ${awk} "\${@/#*happ
     while (!said.every(text => stderr.includes(text))) {
       assert.equal(stdout, '', `${where} started: ${stderr}`);
       await sleep(50, null, { signal: t.signal });
-    }
-    if (where === '--worker') {
-      // One that waits behind it does not ask itself, and says the same.
-      const behind = spawn(command, [where, '--large', '--', 'true'], { cwd: repo, env });
-      t.after(() => behind.kill());
-      let text = '';
-      behind.stderr.on('data', data => { text += data; });
-      while (!/no worker fits this run now.*came earlier/.test(text)) await sleep(50, null, { signal: t.signal });
     }
     slice(...(where === '--worker' ? [48 * 2 ** 30, 20] : ['max', 47]));
     assert.deepEqual(await ended, [0, null], stderr);
@@ -728,7 +828,7 @@ test('a worker takes as many small runs at once as its list entry says', { skip 
   const second = start('--target=w', '--', 'sh', '-c', 'pwd', 'a.test.js');
   const output = new Promise(resolve => { let text = ''; second.stdout.on('data', chunk => { text += chunk; }); second.once('close', () => resolve(text)); });
   // A large run has a place of its own. It takes longer than the second one needs to find a free place.
-  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\n/);
+  assert.match(run('--target=w', '--', 'pwd').stdout, /\/runs\/large-1\.own\n/);
   first.kill('SIGKILL');
   assert.match(await output, /\/runs\/small-1\n/);
   await gone(marker);
@@ -752,97 +852,27 @@ test('a named test that needs more memory than a small run gets a large place wi
   // What runs without systemd has no limit.
   const limit = (...options) => run('--worker', ...options, '--', 'sh', '-c',
     'systemctl --user show-environment >/dev/null 2>&1 || { echo none; exit; }; cat "/sys/fs/cgroup$(sed -n s/^0:://p /proc/self/cgroup)/memory.max"').stdout.trim();
-  for (const [gigabytes, ...options] of [[16], [20, '--large']]) assert.match(limit(...options), new RegExp(`^(${gigabytes * 2 ** 30}|none)$`));
+  for (const options of [[], ['--large']]) assert.match(limit(...options), new RegExp(`^(${20 * 2 ** 30}|none)$`));
 });
 
-test('a run with --queue-first gets the next place, also before one that asks more often', { skip, timeout: 60_000 }, async t => {
-  const { start, worker } = checkout(t);
-  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
-  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/large-1'), 'sleep', '50'], { stdio: 'ignore' });
-  t.after(() => holder.kill());
-  const order = [];
-  const runs = [['--worker', '--queue-first', '--', 'echo', 'first'], ['--target=w', '--', 'echo', 'other']].map(options => {
-    const child = start(...options);
-    t.after(() => child.kill());
-    child.stdout.on('data', data => order.push(String(data).trim()));
-    return new Promise(resolve => child.once('close', resolve));
-  });
-  await sleep(4000);
-  holder.kill();
-  assert.deepEqual(await Promise.all(runs), [0, 0]);
-  assert.deepEqual(order, ['first', 'other']);
-});
-
-test('runs with --queue-first and the others take the next place in turns', { skip, timeout: 90_000 }, async t => {
-  const { start, worker } = checkout(t);
-  const places = join(worker, '.happier-stack/run/places');
-  mkdirSync(places, { recursive: true });
-  const holder = spawn('flock', ['-F', join(places, 'large-1'), 'sleep', '80'], { stdio: 'ignore' });
-  t.after(() => holder.kill());
-  const order = [];
-  const wait = (word, ...options) => {
-    const child = start(...options, '--', 'sh', '-c', `echo ${word}; sleep 1`);
-    t.after(() => child.kill());
-    child.stdout.on('data', data => order.push(String(data).trim()));
-    return new Promise(resolve => child.once('close', resolve));
-  };
-  const runs = [wait('other', '--worker'), ...[1, 2, 3].map(n => wait(`first ${n}`, '--worker', '--queue-first'))];
-  await sleep(4000);
-  holder.kill();
-  assert.deepEqual(await Promise.all(runs), [0, 0, 0, 0]);
-  assert.deepEqual(order.map(word => word.split(' ')[0]), ['first', 'other', 'first', 'first']);
-});
-
-test('a run with --queue-first that waits keeps one free place, not all of them', { skip, timeout: 60_000 }, async t => {
+test('a worker with memory for it takes one more large run, however many it has', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
-  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 2 }] }));
-  const places = join(worker, '.happier-stack/run/places');
-  mkdirSync(places, { recursive: true });
-  // A run with --queue-first asks this worker all the time, and takes one place only.
-  const asks = setInterval(() => writeFileSync(join(places, 'large.waits-1'), ''), 2000);
-  writeFileSync(join(places, 'large.waits-1'), '');
-  t.after(() => clearInterval(asks));
-  const child = start('--worker', '--', 'echo', 'other');
-  t.after(() => child.kill());
-  const ended = new Promise(resolve => child.once('close', resolve));
-  const late = sleep(20_000).then(() => 'still waiting');
-  assert.equal(await Promise.race([ended, late]), 0);
-});
-
-test('a run with --queue-first gets the memory for the next one, also where more places are free', { skip, timeout: 60_000 }, async t => {
-  const { base, repo, env, launcher, worker } = checkout(t);
-  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3 }] }));
-  const memory = (free, total) => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo ${free} ;; *MemTotal*/proc/meminfo) echo ${total} ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w' }] }));
+  writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
+case "$*" in *MemAvailable*/proc/meminfo) echo 60 ;; *MemTotal*/proc/meminfo) echo 250 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  const places = join(worker, '.happier-stack/run/places'), mark = join(places, 'large.waits-1');
-  const wait = (...options) => {
-    const child = spawn(launcher, ['--worker', ...options], { cwd: repo, env });
-    t.after(() => child.kill());
-    let said = '';
-    for (const stream of [child.stdout, child.stderr]) stream.on('data', data => { said += data; });
-    return { child, says: async text => { while (!said.includes(text)) await sleep(50, null, { signal: t.signal }); }, ended: new Promise(resolve => child.once('close', resolve)) };
-  };
-  // It says that it waits although there is no memory for it yet, but not where it would hardly ever get any.
-  for (const [total, says] of [[30, false], [64, true]]) {
-    memory(10, total);
-    const first = wait('--queue-first', '--', 'echo', 'first');
-    await first.says('10 GB of memory free, needs 20');
-    assert.equal(existsSync(mark), says, `${total} GB`);
-    first.child.kill();
-    await first.ended;
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  for (let place = 1; place <= 8; place += 1) {
+    const holder = spawn('flock', ['-F', join(worker, `.happier-stack/run/places/large-${place}`), 'sleep', '50'], { stdio: 'ignore' });
+    t.after(() => holder.kill());
   }
-  // Three places are free, but only one more run fits.
-  const asks = setInterval(() => writeFileSync(mark, ''), 1000);
-  t.after(() => clearInterval(asks));
-  memory(25, 64);
-  const other = wait('--', 'echo', 'other');
-  await other.says('a run with --queue-first is next');
-  writeFileSync(join(places, 'large.last'), '1');
-  assert.equal(await other.ended, 0);
+  await sleep(1000);
+  const child = start('--target=w', '--large', '--', 'echo', 'started');
+  t.after(() => child.kill());
+  assert.equal(await Promise.race([new Promise(resolve => child.once('close', resolve)), sleep(20_000, 'still waiting')]), 0);
 });
 
-test('small runs go in the order they came, also those with --queue-first; those with --queue-last go after all others', { skip, timeout: 60_000 }, async t => {
+test('runs go in the order they came; --queue-first counts as an hour earlier and --queue-last as an hour later', { skip, timeout: 60_000 }, async t => {
   const { base, start, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 1 }] }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
@@ -850,7 +880,7 @@ test('small runs go in the order they came, also those with --queue-first; those
   t.after(() => holder.kill());
   const order = [];
   const small = (word, ...options) => {
-    const child = start('--worker', ...options, '--', 'echo', word, 'x.test.mjs');
+    const child = start('--worker', ...options, '--', 'echo', word, '1.test.mjs', '2.test.mjs', '3.test.mjs', '4.test.mjs');
     t.after(() => child.kill());
     child.stdout.on('data', data => order.push(String(data).split(' ')[0]));
     return new Promise(resolve => child.once('close', resolve));
@@ -863,7 +893,7 @@ test('small runs go in the order they came, also those with --queue-first; those
   await sleep(3000);
   holder.kill();
   assert.deepEqual(await Promise.all(runs), [0, 0, 0]);
-  assert.deepEqual(order, ['earlier', 'later', 'last']);
+  assert.deepEqual(order, ['later', 'earlier', 'last']);
 });
 
 test('launchers that wait for the same worker share its answers, and one of them takes a free place', { skip, timeout: 90_000 }, async t => {
@@ -901,8 +931,7 @@ test('launchers that wait for the same worker share its answers, and one of them
   await until(() => lines('ran').length);
   assert.deepEqual(lines('ran'), ['urgent']);
   const words = Object.values(said).join('');
-  assert.match(words, /every worker is full/);
-  assert.doesNotMatch(words, /no worker fits/, 'a taken place is worth waiting for');
+  assert.match(words, /no worker has room/);
   // The others go on waiting, again with one question for all of them.
   const before = lines('asked').length;
   // Only the one at the front reads the list of workers and asks; the others start next to nothing.
@@ -926,8 +955,8 @@ test('runs that wait take all places that get free, not one after the other', { 
   t.after(() => { for (const child of children) child.kill(); });
   const holders = [...children];
   // An answer that another launcher takes away while this one reads them.
-  mkdirSync(join(repo, '.git/direct-tests/answers'), { recursive: true });
-  symlinkSync('taken', join(repo, '.git/direct-tests/answers/w.small.-.0.1'));
+  mkdirSync(join(repo, '.git/direct-tests/answers-13'), { recursive: true });
+  symlinkSync('taken', join(repo, '.git/direct-tests/answers-13/w.small.-.1'));
   const runs = await Promise.all(['a', 'b', 'c', 'd'].map(async name => {
     // Each keeps its place, so that all four are needed.
     const child = spawn(command, ['--worker', '--', 'sh', '-c', `echo ${name} >>${base}/ran; while [ $(wc -l <${base}/ran) -lt 4 ]; do sleep 0.1; done`, 'x.test.mjs'], { cwd: repo, env });
@@ -963,7 +992,7 @@ test('of the runs that wait for a worker, the one that has waited longest goes f
   await killed.ended;
   holder.kill();
   // The newcomer asks the worker itself and hears of the free place while the other one still sleeps.
-  const answers = join(repo, '.git/direct-tests/answers');
+  const answers = join(repo, '.git/direct-tests/answers-13');
   for (const file of readdirSync(answers, { withFileTypes: true })) if (file.isFile()) rmSync(join(answers, file.name));
   const late = wait('late');
   assert.deepEqual((await Promise.all([long.ended, late.ended])).map(([status]) => status), [0, 0]);
@@ -1005,11 +1034,38 @@ exec ${realSleep} "$@"
   assert.deepEqual(await behind.ended, [0, null]);
 });
 
+// On 28 December 2026 two hundred waiting runs all looked again each time one left, and started 2,000 processes a second.
+test('when the first of many waiting runs leaves, those further behind sleep on', { skip, timeout: 90_000 }, async t => {
+  const { base, repo, env, worker, launcher: command } = checkout(t);
+  mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
+  const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/large-1'), 'sleep', '80'], { stdio: 'ignore' });
+  t.after(() => holder.kill());
+  const flock = execFileSync('bash', ['-c', 'command -v flock'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'bin/flock'), `#!/bin/bash
+[ "$1 $2" != "-s -w60" ] || echo "$MARK" >>${join(base, 'waits')}
+exec ${flock} "$@"
+`, { mode: 0o755 });
+  const waits = () => (existsSync(join(base, 'waits')) ? readFileSync(join(base, 'waits'), 'utf8') : '').split('\n').filter(Boolean);
+  const runs = [];
+  for (let i = 0; i < 6; i++) {
+    const child = spawn(command, ['--worker', '--', 'echo', 'done'], { cwd: repo, env: { ...env, MARK: String(i) }, detached: true, stdio: 'ignore' });
+    t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
+    runs.push(child);
+    // The next one comes when this one has its place in the line.
+    while (i ? !waits().includes(String(i)) : !existsSync(join(base, 'asked'))) await sleep(50, null, { signal: t.signal });
+  }
+  const before = waits().length;
+  process.kill(-runs[0].pid, 'SIGKILL');
+  await sleep(5000);
+  assert.ok(waits().length - before <= 1, `looked again: ${waits().slice(before)}`);
+});
+
 test('a run goes on although one that already has its place keeps its lock', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, launcher: command } = checkout(t);
-  const marks = join(repo, '.git/direct-tests/answers/turn.large.-.0');
+  const marks = join(repo, '.git/direct-tests/answers-13/turn.large.-');
   mkdirSync(marks, { recursive: true });
-  const mark = join(marks, '1000000000000000000.1');
+  // The mark carries the number of the run it belongs to.
+  const mark = join(marks, `1000000000000000000.${process.pid}`);
   const holder = spawn('flock', ['-F', mark, 'sleep', '50'], { stdio: 'ignore' });
   t.after(() => holder.kill());
   // A minute of waiting is two seconds here.
@@ -1027,12 +1083,22 @@ exec ${flock} "$@"
   assert.deepEqual(await Promise.race([ended, sleep(25_000)]), [0, null], said);
 });
 
+test('a run does not wait for a killed one whose number another program has now', { skip }, t => {
+  const { repo, env, launcher: command } = checkout(t);
+  const marks = join(repo, '.git/direct-tests/answers-13/turn.large.-');
+  mkdirSync(marks, { recursive: true });
+  writeFileSync(join(marks, `1000000000000000000.${process.pid}`), '');
+  const behind = spawnSync(command, ['--worker', '--', 'echo', 'behind'], { cwd: repo, env, encoding: 'utf8', timeout: 25_000 });
+  assert.equal(behind.stdout.trim(), 'behind', behind.stderr);
+  assert.deepEqual(readdirSync(marks), []);
+});
+
 test('a run whose place another one took meanwhile asks again and starts', { skip }, t => {
   const { base, repo, env, launcher: command } = checkout(t);
   // The launcher sorts the answers before it takes a place. Here another one asks the worker again at that moment.
   const sort = execFileSync('bash', ['-c', 'command -v sort'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'bin/sort'), `#!/bin/bash
-[ -e ${base}/late ] || { touch ${base}/late; for one in ${repo}/.git/direct-tests/answers/w.large.*; do
+[ -e ${base}/late ] || { touch ${base}/late; for one in ${repo}/.git/direct-tests/answers-13/w.large.*; do
   case $one in *.lock) ;; *) sed -i "1s/.*/$(($(date +%s) + 1))/" "$one" ;; esac; done; }
 exec ${sort} "$@"
 `, { mode: 0o755 });
@@ -1041,104 +1107,108 @@ exec ${sort} "$@"
   assert.ok(existsSync(join(base, 'late')));
 });
 
-test('the types of one package go before the small runs that came earlier', { skip, timeout: 60_000 }, async t => {
+test('up to three named test files go before the small runs that came earlier, the types of one package after them', { skip, timeout: 60_000 }, async t => {
   const { base, repo, env, worker, launcher: command } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }], commandExecution: { targets: ['w'] } }));
   mkdirSync(join(worker, '.happier-stack/run/places'), { recursive: true });
   const holder = spawn('flock', ['-F', join(worker, '.happier-stack/run/places/small-1'), 'sleep', '50'], { stdio: 'ignore' });
   t.after(() => holder.kill());
   const order = [];
-  const wait = text => {
-    const child = spawn(command, ['--worker', '--', 'sh', '-c', `echo done; : ${text}`], { cwd: repo, env, detached: true });
+  const wait = (text, ...options) => {
+    const child = spawn(command, ['--worker', ...options, '--', 'sh', '-c', `echo done; : ${text}`], { cwd: repo, env, detached: true });
     t.after(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} });
     child.stdout.on('data', () => order.push(text));
     return { ended: once(child, 'close'), full: new Promise(resolve => child.stderr.on('data', data => { if (/are taken|came earlier/.test(data)) resolve(); })) };
   };
+  const many = wait('1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs');
+  await many.full;
+  const repeat = wait('y.test.mjs', '--queue-last');
+  await repeat.full;
   const tests = wait('x.test.mjs');
   await tests.full;
   const types = wait('--dir packages/b typecheck');
   await types.full;
+  const landed = wait('scripts/landed/check.mjs --types packages/a packages/b', '--queue-first');
+  await landed.full;
   holder.kill();
-  await Promise.all([tests.ended, types.ended]);
-  assert.deepEqual(order, ['--dir packages/b typecheck', 'x.test.mjs']);
+  await Promise.all([many.ended, repeat.ended, tests.ended, types.ended, landed.ended]);
+  assert.deepEqual(order, ['x.test.mjs', 'scripts/landed/check.mjs --types packages/a packages/b',
+    '1.test.mjs 2.test.mjs 3.test.mjs 4.test.mjs', '--dir packages/b typecheck', 'y.test.mjs']);
 });
 
-test('a worker keeps disk free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
-  const { base, start, run, worker } = checkout(t);
-  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
-  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 23000000 0% /\n', { mode: 0o755 });
-  const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
-  let said = '';
-  first.stdout.on('data', data => { said += data; });
-  t.after(() => first.kill());
-  while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
-  const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 19 GB of disk left \(23 free, less what runs that just started will write\), needs 20/);
-  assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
-  // Runs that name their tests write less, so less is kept for them.
-  const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
-  small.stdout.on('data', data => { said += data; });
-  t.after(() => small.kill());
-  while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
-  assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
-  // After four minutes most of them have written what they write.
-  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 21000000 0% /\n', { mode: 0o755 });
-  execFileSync('touch', ['-d', '4 minutes ago', join(worker, '.happier-stack/run/places/small-1.start')]);
-  assert.doesNotMatch(run('--worker', '--', 'echo', 'fourth').stderr, /waiting/);
-  // A small run needs less free disk than a large one.
-  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 14000000 0% /\n', { mode: 0o755 });
-  assert.doesNotMatch(run('--worker', '--', 'echo', 'a.test.mjs').stderr, /waiting/);
-});
-
-test('what Vitest translated stays on a worker for the next run in the same place, and a run has few threads', { skip }, async t => {
-  const { base, run, worker, write } = checkout(t);
-  const command = ['sh', '-c', 'cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD ${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
-  const lines = ({ stdout, stderr }) => { assert.ok(stdout, stderr); return stdout.trim().split('\n'); };
-  const [first, second] = [run('--worker', '--', ...command), run('--worker', '--', ...command)].map(lines);
+test('all runs on a worker share what Vitest translated, and a run has few threads', { skip }, async t => {
+  const { repo, run, worker, write } = checkout(t);
+  const locked = readFileSync(join(repo, 'pnpm-lock.yaml'), 'utf8');
+  const lock = (own, foreign) => write('pnpm-lock.yaml', `${locked.replace('importers:', `$&\n  # ${own}`)}# ${foreign}\n`);
+  lock('.', 1); write('patches/vitest@5.patch', '+process.env.VITEST_FS_MODULE_CACHE_FOLDERS');
+  const command = ['sh', '-c', 'run=$PWD; cd "$VITEST_FS_MODULE_CACHE_PATH" && ls && echo made >module && echo "$PWD" && echo "$VITEST_FS_MODULE_CACHE_FOLDERS" "[\\"$run\\",\\"$(readlink "$run/node_modules/.installed")\\"]" "${VITEST_FS_MODULE_CACHE-on} $RAYON_NUM_THREADS $TOKIO_WORKER_THREADS $MIMALLOC_ALLOW_THP"'];
+  const cache = () => {
+    const { stdout, stderr } = run('--worker', '--', ...command); assert.ok(stdout, stderr);
+    const lines = stdout.trim().split('\n'), [folders, real, ...rest] = lines.pop().split(' ');
+    assert.equal(folders, real); assert.deepEqual(rest, ['on', '8', '4', '0']);
+    return { path: lines.pop(), kept: lines };
+  };
   // The folder in place of _metadata.json stops Vitest from emptying the cache when a test runs a Vitest of its own.
-  assert.deepEqual(first.slice(0, -1), ['_metadata.json']);
-  assert.deepEqual(second.slice(0, -1), ['_metadata.json', 'module']);
-  assert.equal(first.at(-1), second.at(-1));
-  assert.match(first.at(-1), /cache\/large-1\/\S* on 8 4 0$/);
+  const { path, kept } = cache();
+  assert.deepEqual(kept, ['_metadata.json']);
+  assert.deepEqual(cache(), { path, kept: ['_metadata.json', 'module'] });
   // It goes when there is more than a worker keeps.
-  const cached = join(first.at(-1).split(' ')[0], 'module');
+  const cached = join(path, 'module');
   truncateSync(cached, 13e9);
   rmSync(join(worker, '.happier-stack/run/trimmed-cache'), { force: true });
   assert.equal(run('--worker', '--', 'echo', 'ran').stdout, 'ran\n');
   for (let i = 0; existsSync(cached) && i < 50; i++) await sleep(100);
   assert.equal(existsSync(cached), false);
-  // What is kept names installed packages by their path, so another installation starts with nothing: with the paths of two
-  // of them a run loads Vitest twice.
-  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
-  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json', 'module']);
-  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] }));
-  assert.deepEqual(lines(run('--worker', '--', ...command)).slice(0, -1), ['_metadata.json']);
+  cache();
+  // Another installation shares it, one with other versions of foreign packages does not: they may translate differently.
+  write('packages/a/package.json', JSON.stringify({ name: '@happier-dev/a', version: '1.0.0', main: 'src/index.js', keywords: ['other'] })); lock('packages/a', 1);
+  assert.deepEqual(cache(), { path, kept: ['_metadata.json', 'module'] });
+  // In an installation from before `nested` foreign packages lie elsewhere, and a translation names its files.
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  for (const one of readdirSync(mirrors, { recursive: true })) if (/^[^/]+\/installed-[\d-]+$/u.test(one)) rmSync(join(mirrors, one, 'nested'), { recursive: true, force: true });
+  const plain = cache().path;
+  for (const one of readdirSync(mirrors, { recursive: true })) if (/^[^/]+\/installed-[\d-]+$/u.test(one)) mkdirSync(join(mirrors, one, 'nested'));
+  assert.notEqual(cache().path, plain);
+  lock('packages/a', 2);
+  assert.deepEqual(cache().kept, ['_metadata.json']);
+  // A checkout from before our patch would keep the folders of this run in it.
+  write('patches/vitest@5.patch', 'other');
+  assert.equal(run('--worker', '--', 'sh', '-c', 'echo "$VITEST_FS_MODULE_CACHE"').stdout, 'false\n');
+});
+
+test('programs that a run starts from source find on a worker what an earlier run in the same place translated', { skip }, t => {
+  const { run } = checkout(t);
+  const command = ['sh', '-c', 'cd "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR" && ls && echo made >module && echo "$PWD $HAPPIER_SOURCE_RUNTIME_ONE_SHOT"'];
+  const [first, second] = [1, 2].map(() => { const { stdout, stderr } = run('--worker', '--', ...command); assert.ok(stdout, stderr); return stdout; });
+  assert.match(first, /^\S*\/cache\/large-1\/sources 1\n$/);
+  assert.equal(second, `module\n${first}`);
 });
 
 test('a worker keeps memory free for the runs that have just started there', { skip, timeout: 60_000 }, async t => {
   const { base, start, run, worker } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 3, smallPlaces: 3 }] }));
   const free = gb => writeFileSync(join(base, 'worker-bin/awk'), `#!/bin/sh
-case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
+case "$*" in *MemAvailable*/proc/meminfo) echo ${gb} ;; *MemTotal*/proc/meminfo) echo 64 ;; *memory.max*) ;; *) exec ${awk} "$@" ;; esac
 `, { mode: 0o755 });
-  free(25);
+  free(10);
   const first = start('--worker', '--', 'sh', '-c', 'echo runs; sleep 6; echo ended');
   let said = '';
   first.stdout.on('data', data => { said += data; });
   t.after(() => first.kill());
   while (!said.includes('runs')) await sleep(50, null, { signal: t.signal });
   const second = run('--worker', '--', 'echo', 'second');
-  assert.match(second.stderr, /w: 19 GB of memory free, less what runs that just started will use, needs 20/);
+  assert.match(second.stderr, /w: 7 GB of memory free, less what runs that just started will use, needs 8/);
   assert.equal(second.stdout, 'second\n', 'the first run has ended, so nothing is kept for it');
-  // Small runs grow to less, and after three minutes they use what they will use.
+  // Small runs grow to less, and after one minute they use what they will use.
   const small = start('--worker', '--', 'sh', '-c', 'echo small; sleep 30', 'a.test.mjs');
   small.stdout.on('data', data => { said += data; });
   t.after(() => small.kill());
   while (!said.includes('small')) await sleep(50, null, { signal: t.signal });
   free(16);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'b.test.mjs').stderr, /waiting/);
-  free(21);
-  execFileSync('touch', ['-d', '4 minutes ago', join(worker, '.happier-stack/run/places/small-1.start')]);
+  free(9);
+  // The place of the run that has just ended can still be held for a moment.
+  execFileSync('touch', ['-d', '70 seconds ago', ...[1, 2].map(place => join(worker, `.happier-stack/run/places/small-${place}.start`))]);
   assert.doesNotMatch(run('--worker', '--', 'echo', 'third').stderr, /waiting/);
 });
 
@@ -1160,7 +1230,7 @@ test('a run that waits says of each worker why it cannot take it', { skip, timeo
   t.after(() => waiting.kill());
   let said = '';
   await new Promise(resolve => waiting.stderr.on('data', chunk => { said += chunk; if (/taken: .*\n/.test(said)) resolve(); }));
-  assert.match(said, /full: 19 GB of disk left \(19 free, .*\), needs 20\n/);
+  assert.match(said, /full: 19 GB of disk free, needs 20\n/);
   assert.match(said, /gone: no answer\n/);
   assert.match(said, /taken: all 1 places for large runs are taken\n/);
   // When a reason changes, it says so again; other numbers alone are no news.
@@ -1209,7 +1279,7 @@ test('the module cache keeps what was read last, also when that was not the firs
   assert.deepEqual(readdirSync(direct), []);
 });
 
-test('a file deleted while files are copied is gone on the worker too, and a test named in the command is missed', { skip }, t => {
+test('a file deleted while files are copied is gone on the worker too', { skip }, t => {
   const { run, write, base, repo } = checkout(t);
   const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
   writeFileSync(join(base, 'bin/git'), `#!/bin/sh
@@ -1229,19 +1299,14 @@ exec ${real} "$@"\n`, { mode: 0o755 });
   const unrelated = second(files[2], ...all);
   assert.equal(unrelated.stdout, 'new text\nnew text\n', unrelated.stderr);
   assert.equal(unrelated.status, 0);
-  // Vitest passes when one of two named files is missing.
-  const named = second(files[1], '--target=w', '--', 'sh', '-c', 'cd packages/a; echo ran', 'vitest', 'run', 'kept.test.js', 'named.test.js');
-  assert.notEqual(named.status, 0, named.stdout);
-  assert.match(named.stderr, /packages\/a\/named\.test\.js .*deleted/);
-  assert.doesNotMatch(named.stdout, /ran/);
   // The same for a file Git knows; a run of a commit still has it.
   const git = (...args) => execFileSync('git', args, { cwd: repo });
-  for (const file of files) write(file, 'new text\n');
+  for (const file of files) write(file, 'committed\n');
   git('add', '.'); git('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qm', 'all');
   const tracked = second(files[1], ...all);
   assert.equal(tracked.stdout, 'new text\nnew text\n', tracked.stderr);
   const commit = run('--base=HEAD', ...all);
-  assert.equal(commit.stdout, 'new text\nnew text\nnew text\n', commit.stderr);
+  assert.equal(commit.stdout, 'committed\ncommitted\ncommitted\n', commit.stderr);
 });
 
 test('a folder whose files are gone here is gone in the next run too, whichever copy it is in', { skip }, t => {
@@ -1265,7 +1330,7 @@ test('a worker installs again only for what an installation reads, and keeps the
     assert.equal(result.status, 0, result.stderr);
     return [/installing dependencies/.test(result.stderr), JSON.parse(result.stdout)];
   };
-  const versions = ['one', 'two', 'three', 'four'];
+  const versions = ['one', 'two', 'three', 'five', 'six', 'seven', 'eight', 'four'];
   for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], true); }
   for (const keywords of versions) { manifest({ keywords: [keywords] }); assert.equal(installs()[0], false, keywords); }
   manifest({ keywords: ['four'], scripts: { check: 'true' }, exports: { './*': './src/*' } });
@@ -1274,6 +1339,37 @@ test('a worker installs again only for what an installation reads, and keeps the
   assert.deepEqual([seen.scripts, seen.exports], [{ check: 'true' }, { './*': './src/*' }]);
   manifest({ keywords: ['four'], scripts: { postinstall: 'true' } });
   assert.equal(installs()[0], true);
+});
+
+test('a run that brings a generated file along does not take it from those that share its installation', { skip }, t => {
+  const { run, write, base, repo } = checkout(t), made = 'packages/a/src/made.generated.js';
+  write('.gitignore', 'node_modules\n*.generated.js\n');
+  write('package.json', JSON.stringify({ name: 'root', private: true, scripts: { postinstall: `echo installed >${made}` } }));
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-qam', 'all'], { cwd: repo });
+  writeFileSync(join(base, 'made.patch'), `diff --git a/${made} b/${made}\nnew file mode 100644\n--- /dev/null\n+++ b/${made}\n@@ -0,0 +1 @@\n+sent\n`);
+  const read = (...options) => run('--target=w', ...options, '--', 'cat', made).stdout;
+  assert.equal(read(`--patch=${join(base, 'made.patch')}`), 'sent\n');
+  assert.equal(read(), 'installed\n');
+});
+
+test('a place keeps what the installation made until a run changes it or another installation makes it differently', { skip }, t => {
+  const { base, run, write } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', smallPlaces: 1 }] }));
+  write('.gitignore', 'node_modules\nmade/\n');
+  write('probe.test.mjs', `import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+    console.log(JSON.stringify(readdirSync('made').map(name => [name, readFileSync('made/' + name, 'utf8'), statSync('made/' + name).ino])));
+    if (process.argv[2]) writeFileSync('made/client.js', process.argv[2]);`);
+  const installs = (text, file) => write('package.json', JSON.stringify({ name: 'root', private: true, scripts: { postinstall: `mkdir -p made; printf ${text} >made/${file}` } }));
+  const probe = (...more) => { const result = run('--target=w', '--', 'node', 'probe.test.mjs', ...more); assert.equal(result.status, 0, result.stderr); return JSON.parse(result.stdout); };
+  installs('one', 'client.js');
+  const first = probe();
+  assert.deepEqual(first.map(([name, text]) => [name, text]), [['client.js', 'one']]);
+  assert.deepEqual(probe('two'), first, 'the same file is still there');
+  assert.equal(probe()[0][1], 'one', 'a write reaches no later run');
+  installs('six', 'client.js');
+  assert.equal(probe()[0][1], 'six');
+  installs('six', 'other.js');
+  assert.deepEqual(probe().map(([name, text]) => [name, text]), [['other.js', 'six']]);
 });
 
 test('an installation that fails or is broken off leaves no folder on the worker', { skip }, t => {
@@ -1374,7 +1470,32 @@ test('runs with an installed copy do not wait for the installation of another ru
   assert.deepEqual(places, [], 'the lists of the files are gone');
 });
 
-test('runs send each content once, side by side, and unused contents go when the disk is short', { skip, timeout: 90_000 }, async t => {
+test('runs that waited for the same installation run side by side once it is there', { skip, timeout: 60_000 }, async t => {
+  const { run, base, worker, repo, env, launcher } = checkout(t);
+  writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 2 }] }));
+  assert.equal(run('--target=w', '--', 'cat', 'gone.txt').stdout, 'here');
+  const mirrors = join(worker, '.happier-stack/run/mirrors');
+  const mirror = join(mirrors, readdirSync(mirrors)[0]);
+  const mark = join(mirror, readdirSync(mirror).find(name => name.endsWith('.ok')));
+  // A run that still reads the installation, whose mark is gone.
+  const lock = openSync(mark.replace(/ok$/u, 'lock'), 'r');
+  execFileSync('flock', ['-s', '3'], { stdio: ['ignore', 'inherit', 'inherit', lock] });
+  rmSync(mark);
+  const runs = ['one', 'two'].map((name, i) => {
+    const child = spawn(launcher, ['--target=w', '--', 'sh', '-c',
+      `touch ${base}/${name}; for i in $(seq 100); do [ ! -e ${base}/${['two', 'one'][i]} ] || exit 0; sleep 0.1; done; exit 9`], { cwd: repo, env, stdio: ['ignore', 'ignore', 'pipe'] });
+    let said = '';
+    child.stderr.on('data', chunk => { said += chunk; });
+    return { waits: () => said.includes('another run is installing'), ended: new Promise(resolve => child.once('close', resolve)) };
+  });
+  for (let i = 0; i < 300 && !runs.every(one => one.waits()); i++) await sleep(100);
+  assert.ok(runs.every(one => one.waits()));
+  writeFileSync(mark, '');
+  closeSync(lock);
+  assert.deepEqual(await Promise.all(runs.map(one => one.ended)), [0, 0]);
+});
+
+test('runs send each content once, side by side', { skip, timeout: 90_000 }, async t => {
   const { base, run, write, worker } = checkout(t);
   const files = join(worker, '.happier-stack/run/files');
   const count = () => readdirSync(files, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile()).length;
@@ -1397,6 +1518,52 @@ test('runs send each content once, side by side, and unused contents go when the
   assert.equal(show(), 'other');
 });
 
+test('a worker whose disk gets short removes the contents that no run used for hours', { skip }, async t => {
+  const { base, repo, run, write, worker } = checkout(t);
+  write('gone.txt', 'used once');
+  const id = execFileSync('git', ['hash-object', join(repo, 'gone.txt')], { encoding: 'utf8' }).trim();
+  const kept = join(worker, '.happier-stack/run/files', id.slice(0, 2), id);
+  assert.equal(run('--target=w', '--', 'true').status, 0);
+  assert.ok(existsSync(kept));
+  write('gone.txt', 'something else');
+  // Where the disk of these tests is short itself, the first run has already looked.
+  rmSync(join(worker, '.happier-stack/run/trimmed-files'), { force: true });
+  // The time of the last use can't be set, so the look for it is turned around: what was used within an hour goes.
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 50000000 0% /\n', { mode: 0o755 });
+  writeFileSync(join(base, 'worker-bin/find'), '#!/bin/sh\nPATH="${PATH#*:}"\ncase "$*" in "files -type f -links 1 -cmin +60 -delete") exec find files -type f -links 1 -cmin -60 -delete ;; esac\nexec find "$@"\n', { mode: 0o755 });
+  const { status, stderr } = run('--target=w', '--', 'true'); assert.equal(status, 0, stderr);
+  for (let tries = 0; tries < 50 && existsSync(kept); tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(!existsSync(kept));
+});
+
+test('a worker with little disk left keeps only the newest of what runs translated', { skip }, async t => {
+  const { base, run, worker } = checkout(t);
+  const state = join(worker, '.happier-stack/run'), kept = join(state, 'cache/kept');
+  assert.equal(run('--target=w', '--', 'true').status, 0);
+  mkdirSync(join(state, 'cache'), { recursive: true });
+  writeFileSync(kept, ''); truncateSync(kept, 5e9);
+  for (const [free, stays] of [[50, true], [30, false]]) {
+    writeFileSync(join(base, 'worker-bin/df'), `#!/bin/sh\necho head; echo disk 0 0 ${free}000000 0% /\n`, { mode: 0o755 });
+    rmSync(join(state, 'trimmed-cache'), { force: true });
+    const { status, stderr } = run('--target=w', '--', 'sh', '-c', 'sleep 1'); assert.equal(status, 0, stderr);
+    for (let tries = 0; tries < 50 && existsSync(kept) && !stays; tries += 1) await new Promise(resolve => setTimeout(resolve, 100));
+    assert.equal(existsSync(kept), stays);
+  }
+});
+
+test('a worker with too little disk for a run still removes what runs kept', { skip, timeout: 60_000 }, async t => {
+  const { base, run, start, worker } = checkout(t);
+  const kept = join(worker, '.happier-stack/run/cache/kept');
+  assert.equal(run('--target=w', '--', 'true').status, 0);
+  mkdirSync(dirname(kept), { recursive: true });
+  writeFileSync(kept, ''); truncateSync(kept, 5e9);
+  rmSync(join(worker, '.happier-stack/run/trimmed-cache'), { force: true });
+  writeFileSync(join(base, 'worker-bin/df'), '#!/bin/sh\necho head; echo disk 0 0 19000000 0% /\n', { mode: 0o755 });
+  const waiting = start('--worker', '--', 'true');
+  t.after(() => waiting.kill());
+  while (existsSync(kept)) await sleep(50, null, { signal: t.signal });
+});
+
 test('runs that come together to a worker without the files receive each content once', { skip, timeout: 90_000 }, async t => {
   const { base, start, write } = checkout(t);
   writeFileSync(join(base, 'workers.json'), JSON.stringify({ targets: [{ name: 'w', ssh: 'w', places: 1, smallPlaces: 3 }] }));
@@ -1416,11 +1583,11 @@ test('runs that come together to a worker without the files receive each content
 test('runs do not wait while another one copies all its files', { skip, timeout: 90_000 }, async t => {
   const { base, repo, run, start } = checkout(t);
   assert.equal(run('--target=w', '--', 'echo', 'installed').stdout, 'installed\n');
-  const tar = execFileSync('sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
-  writeFileSync(join(base, 'worker-bin/tar'),
-    `#!/bin/sh\ncase "$*" in *runs/large-1*) touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done ;; esac\nexec ${tar} "$@"\n`, { mode: 0o755 });
+  const cp = execFileSync('sh', ['-c', 'command -v cp'], { encoding: 'utf8' }).trim();
+  writeFileSync(join(base, 'worker-bin/cp'),
+    `#!/bin/sh\ncase "$*" in *runs/large-1*) touch ${base}/held; while [ -e ${base}/hold ]; do sleep 0.1; done ;; esac\nexec ${cp} "$@"\n`, { mode: 0o755 });
   writeFileSync(join(base, 'hold'), '');
-  const waiting = () => readdirSync(join(repo, '.git/direct-tests/answers/turn.large.-.0')).length;
+  const waiting = () => readdirSync(join(repo, '.git/direct-tests/answers-13/turn.large.-')).length;
   const copying = start('--worker', '--', 'sh', '-c', 'echo copied');
   t.after(() => copying.kill());
   const ended = new Promise(resolve => copying.stdout.on('data', chunk => resolve(String(chunk))));

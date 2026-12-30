@@ -1,5 +1,5 @@
 import type { ImageMarkV1, ImagePointV1, ImageRectV1 } from '@happier-dev/protocol';
-import { ANNOTATOR_GEOMETRY, getMarkGeometry, MARK_STROKE, MARK_TEXT_SIZE, type MeasureMarkText } from './markGeometry';
+import { ANNOTATOR_GEOMETRY, type BoxHandle, getMarkGeometry, MARK_STROKE, MARK_TEXT_SIZE, type MeasureMarkText } from './markGeometry';
 import type { AnnotatorTool } from './types';
 
 export type MarkHandle = 'from' | 'to' | 'nw' | 'n' | 'ne' | 'e' | 'se' | 's' | 'sw' | 'w';
@@ -80,6 +80,22 @@ export function resizeRect(rect: ImageRectV1, handle: MarkHandle, point: ImagePo
   return { x: Math.min(x, right), y: Math.min(y, bottom), width: Math.abs(right - x), height: Math.abs(bottom - y) };
 }
 
+export function boxHandlePoint(rect: ImageRectV1, handle: BoxHandle): ImagePointV1 {
+  return {
+    x: rect.x + (handle.includes('w') ? 0 : handle.includes('e') ? rect.width : rect.width / 2),
+    y: rect.y + (handle.includes('n') ? 0 : handle.includes('s') ? rect.height : rect.height / 2),
+  };
+}
+
+function handleTarget(at: ImagePointV1, from: ImagePointV1, point: ImagePointV1): ImagePointV1 {
+  return { x: at.x + (point.x - from.x), y: at.y + (point.y - from.y) };
+}
+
+export function resizeCropFromHandleTravel(rect: ImageRectV1, handle: BoxHandle, from: ImagePointV1, point: ImagePointV1): ImageRectV1 {
+  if (point.x === from.x && point.y === from.y) return rect;
+  return resizeRect(rect, handle, handleTarget(boxHandlePoint(rect, handle), from, point));
+}
+
 export function resizeMark(mark: ImageMarkV1, handle: MarkHandle, point: ImagePointV1, scale = 1, measureText?: MeasureMarkText): ImageMarkV1 {
   if (mark.kind === 'element') return mark;
   if (mark.kind === 'arrow') return handle === 'from' || handle === 'to' ? { ...mark, [handle]: point } : mark;
@@ -107,7 +123,7 @@ export function dragHandle(mark: ImageMarkV1, handle: MarkHandle, from: ImagePoi
   const { scale = 1, measureText } = options;
   const at = selectionHandles(mark, scale, measureText).find((entry) => entry.kind === handle)?.at;
   if (!at || (point.x === from.x && point.y === from.y)) return mark;
-  let target = { x: at.x + point.x - from.x, y: at.y + point.y - from.y };
+  let target = handleTarget(at, from, point);
   if (options.shift && mark.kind === 'arrow') target = constrainPoint('arrow', handle === 'from' ? mark.to : mark.from, target);
   else if (options.shift && (mark.kind === 'rectangle' || mark.kind === 'ellipse' || mark.kind === 'blur') && handle.length === 2) {
     const { x, y, width, height } = mark.rect;

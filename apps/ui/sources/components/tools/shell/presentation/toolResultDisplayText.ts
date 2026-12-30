@@ -1,6 +1,7 @@
 import { maybeParseJson } from '@happier-dev/protocol/activity/parseJson';
-import { resolveToolEnvelopeMeta } from '@happier-dev/protocol/tools/v2/meta';
+import { resolveToolEnvelopeMeta, UNANSWERED_TOOL_RESULT_ERROR } from '@happier-dev/protocol/tools/v2/meta';
 import { extractStdStreams } from '@happier-dev/session-core/tools';
+import { t } from '@/text';
 import { parseToolUseError } from '@/utils/errors/toolErrorParser';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -26,8 +27,8 @@ export function resolveToolResultPreview(result: unknown): string | null {
         ?? readAcpToolResultText(record);
 }
 
-function readContentText(value: unknown, shape: 'tool' | 'acp' = 'tool'): string | null {
-    if (!Array.isArray(value)) return shape === 'tool' ? readText(value) : null;
+function readContentParts(value: unknown, shape: 'tool' | 'acp'): string[] | null {
+    if (!Array.isArray(value)) return shape === 'tool' && typeof value === 'string' ? [value] : null;
     const lines: string[] = [];
     for (const block of value) {
         let record = asRecord(block);
@@ -40,13 +41,17 @@ function readContentText(value: unknown, shape: 'tool' | 'acp' = 'tool'): string
             || Object.keys(record).some(key => key !== 'type' && key !== 'text')) return null;
         lines.push(record.text);
     }
-    return readText(lines.join('\n'));
+    return lines;
+}
+
+function readContentText(value: unknown, shape: 'tool' | 'acp' = 'tool'): string | null {
+    return readContentParts(value, shape)?.join('\n').trim() ?? null;
 }
 
 export function readAcpToolResultText(result: unknown): string | null {
     // External replay delivers native blocks, import may put those blocks in value,
     // and live tool events put them in output beside ACP metadata.
-    if (Array.isArray(result)) return readContentText(result, 'acp');
+    if (Array.isArray(result)) return readContentText(result, 'acp') || null;
     const record = asRecord(result);
     if (!record) return null;
     const slot = asRecord(record._acp) && record.output !== undefined ? 'output'
@@ -55,14 +60,23 @@ export function readAcpToolResultText(result: unknown): string | null {
         && key !== '_acp' && key !== '_happier' && key !== '_happy' && key !== '_mcp')) return null;
     const output = record[slot];
     if (slot === 'output' && typeof output === 'string' && output.trim()) return output;
-    return readContentText(output, 'acp');
+    return readContentText(output, 'acp') || null;
 }
 
 function withoutErrorPrefix(text: string): string {
     return text.replace(/^error:\s*/i, '').trim();
 }
 
-function onlyRepeatsReason(record: Record<string, unknown>, reason: string): boolean {
+function readNativeMcpResultParts(value: unknown): string[] | null {
+    const record = asRecord(value);
+    if (!record || Object.entries(record).some(([key, field]) =>
+        key !== 'content' && key !== '_meta' && !(key === 'isError' && field === true))) return null;
+    return record.content === undefined ? [] : readContentParts(record.content, 'tool');
+}
+
+function onlyRepeatsReason(
+    record: Record<string, unknown>, reason: string, nativeMcpText: string | null, contentPreview: string | null,
+): boolean {
     // Metadata and textual mirrors can be omitted from the reason. Keep independent result fields
     // and non-text content available in the expanded body.
     return Object.entries(record).every(([key, value]) => {
@@ -71,18 +85,23 @@ function onlyRepeatsReason(record: Record<string, unknown>, reason: string): boo
             case '_happy':
             case '_acp':
             case '_mcp':
+            case '_meta':
                 return true;
-            case 'content':
+            case 'isError':
+                return value === true;
+            case 'content': {
+                const text = readContentText(value);
+                return text !== null && (withoutErrorPrefix(text) === reason || contentPreview === text);
+            }
             case 'output':
             case 'tool_use_result': {
-                const text = readContentText(value);
+                const text = key === 'tool_use_result' && nativeMcpText !== null ? nativeMcpText : readContentText(value);
                 return text !== null && withoutErrorPrefix(text) === reason;
             }
             case 'error':
             case 'errorMessage':
             case 'message': {
-                const text = readText(value);
-                return text !== null && withoutErrorPrefix(text) === reason;
+                return typeof value === 'string' && withoutErrorPrefix(value.trim()) === reason;
             }
             case 'file': {
                 const file = asRecord(value);
@@ -100,19 +119,37 @@ export function readToolFailure(result: unknown, parsed = parseToolUseError(resu
     const acpReason = acpText === null ? null : withoutErrorPrefix(acpText);
     if (acpReason) return { text: acpReason, reasonOnly: true, typedReason };
     const record = asRecord(result);
+    if (record?.errorCode === 'opencode_background_shell_restarted') {
+        return { text: t('toolView.backgroundCommandRestarted'), reasonOnly: true, typedReason };
+    }
+    if (record?.error === UNANSWERED_TOOL_RESULT_ERROR) {
+        return { text: t('toolView.turnEndedWithoutResult'), reasonOnly: true, typedReason };
+    }
     if (!record) {
-        const text = readText(result);
-        return { text: typedReason ?? (text && withoutErrorPrefix(text)), reasonOnly: false, typedReason };
+        const text = typedReason ?? (typeof result === 'string' ? withoutErrorPrefix(result.trim()) : null);
+        const reasonOnly = typeof result === 'string' && !parsed.isToolUseError && typeof maybeParseJson(text) !== 'object';
+        return { text: text || null, reasonOnly, typedReason };
     }
 
     const nativeText = readText(record.tool_use_result);
     const nativeError = nativeText && /^error:/i.test(nativeText) ? withoutErrorPrefix(nativeText) : null;
+    const nativeMcpParts = readNativeMcpResultParts(record.tool_use_result);
+    const nativeMcpText = nativeMcpParts?.join('\n').trim() ?? null;
+    const nativeMcpReason = withoutErrorPrefix(nativeMcpText ?? '');
     const content = readContentText(record.content);
+    const contentReason = withoutErrorPrefix(content ?? '');
+    // Claude can put a preview or the concatenated MCP blocks in the outer content.
+    const contentMirrorsMcp = nativeMcpParts !== null && (
+        !contentReason || nativeMcpReason.startsWith(contentReason + '\n')
+        || contentReason === withoutErrorPrefix(nativeMcpParts.join('').trim())
+    );
+    const displayContent = contentMirrorsMcp ? nativeMcpReason : content;
     const text = typedReason ?? nativeError ?? readText(record.error) ?? readText(asRecord(record.error)?.message)
-        ?? readText(record.message) ?? content ?? readContentText(record.output);
-    const reason = text && withoutErrorPrefix(text);
-    if (reason && typeof maybeParseJson(reason) !== 'object' && onlyRepeatsReason(record, reason)) {
-        return { text: reason, reasonOnly: true, typedReason };
+        ?? readText(record.message) ?? (displayContent || nativeMcpReason || readContentText(record.output) || null);
+    const reason = text ? withoutErrorPrefix(text) : '';
+    if ((!reason || typeof maybeParseJson(reason) !== 'object')
+        && onlyRepeatsReason(record, reason, nativeMcpText, contentMirrorsMcp && nativeMcpReason === reason ? content : null)) {
+        return { text: reason || null, reasonOnly: true, typedReason };
     }
     return { text, reasonOnly: false, typedReason };
 }
@@ -125,9 +162,10 @@ export function formatRawResult(result: unknown): string {
     return typeof result === 'string' ? result : JSON.stringify(result, null, 2);
 }
 
-export function resolveToolErrorDetailsDisplay(result: unknown): Readonly<{ text: string; reasonOnly: boolean }> {
-    const failure = readToolFailure(result);
-    return failure.reasonOnly && failure.text
-        ? { text: failure.text, reasonOnly: true }
+export function resolveToolErrorDetailsDisplay(
+    result: unknown, failure = readToolFailure(result),
+): Readonly<{ text: string; reasonOnly: boolean }> {
+    return failure.reasonOnly
+        ? { text: failure.text ?? t('common.error'), reasonOnly: true }
         : { text: formatRawResult(result), reasonOnly: false };
 }

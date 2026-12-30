@@ -71,7 +71,7 @@ export async function admitTeamCredentialResourceTestRequestInTx(
             sourceBindingJson: true,
         },
     });
-    if (!resource || resource.teamId !== binding.teamId) return failure('resource_unavailable');
+    if (!resource || resource.teamId === null || resource.teamId !== binding.teamId) return failure('resource_unavailable');
     if (resource.revision !== binding.expectedResourceRevision) return failure('resource_changed');
     if (!resource.enabled || resource.custodianAccountId !== input.authenticatedBrokerAccountId) {
         return failure('resource_forbidden');

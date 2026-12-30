@@ -33,6 +33,7 @@ export type SocialAccountFacts = Readonly<{
   handle: string;
   displayName: string;
   profileUrl?: string;
+  secretLocation?: 'broker';
   /** The Connected Account owner's health: a refresh token was refused or a sign-in expired (AI-7). */
   reconnectRequired: boolean;
   /** What the Connected Account owner says about the connection ("your X app "Lumen for Happier""). */
@@ -221,11 +222,15 @@ export function socialCalendarDays(
   );
 }
 
-function dayGroupFromDays(days: number): SocialQueueGroupKey {
+/** Monday first, as the calendar's weeks run. */
+const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
+
+/** `daysLeft`: the days of this week after today, so the queue's weeks are the calendar's. */
+function dayGroupFromDays(days: number, daysLeft: number): SocialQueueGroupKey {
   if (days <= 0) return 'today';
   if (days === 1) return 'tomorrow';
-  if (days < 7) return 'thisWeek';
-  if (days < 14) return 'nextWeek';
+  if (days <= daysLeft) return 'thisWeek';
+  if (days <= daysLeft + 7) return 'nextWeek';
   return 'later';
 }
 
@@ -427,6 +432,8 @@ export function projectSocialQueue(
   );
   const qualifiedAccounts = new Map(input.accounts.map(account => [accountKey(account.id, account.network, account.service?.pluginId), account]));
   const nowDay = startOfDay(input.now, input.timeZone);
+  const today = zonedDate(input.now, input.timeZone);
+  const daysLeft = 6 - mondayIndex(Date.UTC(today.year, today.month - 1, today.day));
   const queued: SocialQueuedPost[] = [];
   for (const post of input.posts) {
     const account = post.service
@@ -449,7 +456,7 @@ export function projectSocialQueue(
       group:
         attention !== null
           ? 'needsYou'
-          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY)),
+          : dayGroupFromDays(Math.round((startOfDay(post.scheduledAt, input.timeZone) - nowDay) / DAY), daysLeft),
     });
   }
   return queued.sort(
@@ -510,7 +517,7 @@ export function countUnansweredReplies(
 
 // ---- the one filter pattern: conditions the page holds, said as tokens while on ----
 
-export type SocialFilterFieldId = 'account' | 'state' | 'replies';
+export type SocialFilterFieldId = 'account' | 'state';
 export type SocialCondition = Readonly<{
   fieldId: SocialFilterFieldId;
   operator: 'is' | 'is_not';
@@ -591,21 +598,13 @@ export function socialQueueMatches(
   );
 }
 
-/** `replies`: `unanswered` (a reply waits for you) or `answered` (every reply has yours). */
 export function socialPublishedMatches(
   post: SocialPublishedPost,
   query: string,
   conditions: readonly SocialCondition[],
 ): boolean {
-  const waiting = post.replies.some((reply) => reply.answered === false);
-  const answered = post.replies.length > 0 && post.replies.every((reply) => reply.answered === true);
-  return (
-    matchesText(query, post.account, post.parts) &&
-    holds(conditions, 'account', (id) => id === post.account.id) &&
-    holds(conditions, 'replies', (state) =>
-      state === 'unanswered' ? waiting : answered,
-    )
-  );
+  return matchesText(query, post.account, post.parts) &&
+    holds(conditions, 'account', (id) => id === post.account.id);
 }
 
 export function socialReplyMatches(
@@ -620,15 +619,7 @@ export function socialReplyMatches(
     [reply.text, reply.author.name, reply.author.handle].some((value) =>
       value.toLocaleLowerCase().includes(needle),
     );
-  return (
-    text &&
-    holds(conditions, 'account', (id) => id === post.account.id) &&
-    holds(
-      conditions,
-      'replies',
-      (state) => reply.answered === (state === 'answered'),
-    )
-  );
+  return text && holds(conditions, 'account', (id) => id === post.account.id);
 }
 
 // ---- words the cards read: exact times in the person's zone ----
@@ -711,7 +702,6 @@ function dateKeyOfUtcDay(utcDay: number): string {
 export function socialCalendarRange(view: SocialCalendarView, anchor: number, timeZone: string, now = anchor): SocialCalendarRange {
   const { year, month, day } = zonedDate(anchor, timeZone);
   const today = socialCalendarDate(now, timeZone);
-  const mondayIndex = (utcDay: number) => (new Date(utcDay).getUTCDay() + 6) % 7;
   let first: number;
   let last: number;
   if (view === 'month') {
@@ -740,13 +730,17 @@ export function socialCalendarRange(view: SocialCalendarView, anchor: number, ti
   return { view, anchor, days };
 }
 
-/** The anchor one month or one week before (`-1`) or after (`1`) the given one, at the same wall-clock day. */
+/** The same weekday in the requested week, or the first day of the requested month. */
 export function shiftSocialCalendarAnchor(view: SocialCalendarView, anchor: number, step: number, timeZone: string): number {
   const { year, month, day } = zonedDate(anchor, timeZone);
-  const offset = anchor - Date.UTC(year, month - 1, day);
-  if (view === 'week') return anchor + step * 7 * DAY;
-  // Clamp to the 1st so a 31st never skips a short month.
-  return Date.UTC(year, month - 1 + step, 1) + offset;
+  const targetDay = view === 'week'
+    ? Date.UTC(year, month - 1, day + step * 7)
+    : Date.UTC(year, month - 1 + step, 1);
+  const noonUtc = targetDay + DAY / 2;
+  const observed = zonedDate(noonUtc, timeZone);
+  const observedDay = Date.UTC(observed.year, observed.month - 1, observed.day);
+  // Move half a day toward the target when UTC noon lands outside its local date.
+  return noonUtc + (targetDay - observedDay) / 2;
 }
 
 function calendarStatus(post: SocialQueuedPost): SocialCalendarStatus {

@@ -105,10 +105,21 @@ export function projectBaselineTitle(ref: WorkspaceRefV1): string | null {
     return ref.label ?? resolveWorkspacePathBasenameV1(ref.rootPath);
 }
 
+/** One Project's name as the Project lists show it. */
+export function readProjectTitle(
+    rows: Readonly<{ workspaceRefs: readonly WorkspaceRefV1[]; organizations: readonly ProjectOrganizationRow[] }> | null,
+    project: QualifiedProjectKeyV1,
+): string | null {
+    return rows ? buildProjectGroupDisplayIndex(rows.workspaceRefs, rows.organizations).get(projectGroupIdentityKey(project))?.title ?? null : null;
+}
+
 /** Reachability, list order and activity never elect the baseline or name its Project. */
 export function buildProjectGroupDisplayIndex(
     workspaceRefs: readonly WorkspaceRefV1[],
-    organizations: readonly ProjectOrganizationRow[] = [],
+    organizations: readonly Readonly<{
+        key: ProjectOrganizationRow['key'];
+        value: Pick<ProjectOrganizationRow['value'], 'label'>;
+    }>[] = [],
     machineNames?: Readonly<Record<string, string>>,
     resolveKey: (project: QualifiedProjectKeyV1) => string = createProjectGroupIdentityKeyResolver(),
 ): ReadonlyMap<string, ProjectGroupDisplay> {

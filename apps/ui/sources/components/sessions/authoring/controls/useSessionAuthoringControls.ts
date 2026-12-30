@@ -1,10 +1,11 @@
 import * as React from 'react';
-import type { AgentSessionModeDescriptor } from '@happier-dev/agents';
+import { areSameAgentRoutingIdentity, getAgentSessionModeDescriptor, type AgentSessionModeDescriptor } from '@happier-dev/agents';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import type { ComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import {
@@ -334,12 +335,20 @@ export function useSessionAuthoringControls(
 
     const sessionModePickerOptions = React.useMemo<ReadonlyArray<AgentInputChipPickerOption>>(() => {
         if (!sessionModeChipControl) return [];
-        return getSessionModePickerOptions(sessionModeChipControl.options, agentId, modePermissionMode).map((option) => ({
+        const options = getSessionModePickerOptions(sessionModeChipControl.options, agentId, modePermissionMode);
+        const planModeId = getAgentSessionModeDescriptor(agentId)?.planModeId;
+        const defaultOption = input.sessionId && input.sessionActive && areSameAgentRoutingIdentity(agentId, 'codex')
+            && planModeId && sessionModePickerControl?.currentModeId === planModeId
+            ? options.find((option) => option.id === 'default')
+            : undefined;
+        return options.map((option) => ({
             id: option.id,
             label: option.name,
-            subtitle: option.description,
+            subtitle: defaultOption && option.id === planModeId
+                ? t('agentInput.mode.codexPlanActive', { name: defaultOption.name })
+                : option.description,
         }));
-    }, [agentId, modePermissionMode, sessionModeChipControl]);
+    }, [agentId, input.sessionActive, input.sessionId, modePermissionMode, sessionModeChipControl, sessionModePickerControl]);
 
     const showModeDiscovery = canChangeSessionMode && input.canDiscoverSessionModes === true;
     const shouldRenderSessionModeChip = React.useMemo(() => {
@@ -437,11 +446,11 @@ export function useSessionAuthoringControls(
             .find(candidate => candidate.option.id === PROVIDER_REASONING_EFFORT_OPTION_ID);
         if (control?.requestedValue === undefined || control.disabled === true) return null;
         const selectedRef = readSessionModelSelectionV2FromMetadata(composerOptionsInput)?.ref;
-        // Connected Account prompts use the Session's option intent, which the picker shows
-        // as the effective value. The Agent's catalog may still report its own default there.
-        const usesConnectedAccount = selectedRef?.source === 'connected_account'
-            && selectedRef.modelId === effectiveModelPolicy.selectedModelId;
-        const shownValue = input.sessionActive === true && !usesConnectedAccount
+        // The picker shows the Session's intent for source-backed models. The Agent's
+        // catalog can still carry a default in the model's current option value.
+        const hasSourceBoundSelection = selectedRef?.modelId === effectiveModelPolicy.selectedModelId
+            && isSessionModelRefSourceBound(selectedRef);
+        const shownValue = input.sessionActive === true && !hasSourceBoundSelection
             ? control.option.currentValue
             : control.effectiveValue;
         const choices = control.option.groups?.flatMap(group => group.options) ?? control.option.options ?? [];

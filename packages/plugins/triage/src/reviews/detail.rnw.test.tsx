@@ -5,6 +5,7 @@ import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1 } from '@happier-dev/triage-protocol/v1';
+import { REVIEW_DESCRIPTOR_V1 } from './contribution.js';
 import { renderSurface } from './detail.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -13,16 +14,16 @@ const digest = `sha256:${'1'.repeat(64)}`;
 
 const RAW_USER_ID = 'e47cce90-1361-41c5-8176-11345c8ae910';
 
-type ReviewFixture = Readonly<{ requestedVerdict?: boolean; findingsFail?: boolean; walkthrough?: Promise<void> }>;
+type ReviewFixture = Readonly<{ requestedVerdict?: boolean; findingsFail?: boolean; walkthrough?: Promise<void>; panel?: string }>;
 
 async function mountReview(needsDecision: number, sink: Readonly<{ opened: unknown[]; reads: unknown[] }>, options: ReviewFixture = {}) {
   const input = createTriageSourceV1Fixture().detailInput;
-  const launchInput = { ...input, observation: { ...input.observation,
+  const launchInput = { ...input, ...(options.panel === undefined ? {} : { panel: options.panel }), observation: { ...input.observation,
     entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1('review/one') } } };
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
   await act(async () => {
     fixture = await createPluginUiTestkit({
-      identity: { instanceId: 'review', mountNonce: `review-detail-${needsDecision}-${options.requestedVerdict === true}-${options.findingsFail === true}` },
+      identity: { instanceId: 'review', mountNonce: `review-detail-${needsDecision}-${options.requestedVerdict === true}-${options.findingsFail === true}-${options.panel ?? 'whole'}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface: renderSurface,
       surfaceContext: createSurfaceContextFixture(), launchInput,
       adapter: createPluginUiRnwSemanticSurfaceAdapter(),
@@ -126,4 +127,20 @@ it('says once that the Review didn\'t open when its findings fail to load, with 
     await act(async () => { await fixture.press(retry); });
     expect(sink.reads.length).toBeGreaterThan(before);
   } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
+it('offers the current round’s changes beside the summary, each read only by its own tab', async () => {
+  expect(REVIEW_DESCRIPTOR_V1.kinds[0]?.detailTabs?.map(tab => tab.id)).toEqual(['overview', 'changes']);
+  const sink = { opened: [] as unknown[], reads: [] as unknown[] };
+  const overview = await mountReview(0, sink, { panel: 'overview' });
+  try {
+    await expect(overview.findByRole('button', { name: 'Open review' })).resolves.toBeDefined();
+  } finally { await act(async () => { await overview.dispose(); }); }
+  sink.reads.length = 0;
+  const changes = await mountReview(0, sink, { panel: 'changes' });
+  try {
+    // The testkit host has no Review changes owner, so the shared part says its one line in the panel.
+    await expect(changes.getByText('Review unavailable')).resolves.toBeDefined();
+    expect(sink.reads).toEqual([]);
+  } finally { await act(async () => { await changes.dispose(); }); }
 });

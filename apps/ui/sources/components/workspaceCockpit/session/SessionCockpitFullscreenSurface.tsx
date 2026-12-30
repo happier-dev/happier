@@ -69,14 +69,20 @@ export const SessionCockpitFullscreenSurface = React.memo((props: Readonly<{
 function SessionCockpitSurfaceHeader(props: Readonly<{ slotKey: string; title: string; testID: string }>) {
     const published = usePublishedPaneHeaderContent(props.slotKey);
     if (published?.immersive) return null;
+    // A sub-view of the tab (What it used): the header names it and leads back to the tab, as the desktop's band does.
+    const subpage = published?.subpage ?? null;
+    const title = subpage?.title ?? props.title;
     return (
         <PaneHeaderScrollKey scrollKey={props.slotKey}>
         <PaneHeader
             size="large"
             testID={props.testID}
-            title={props.title}
+            onBack={subpage?.onBack}
+            backLabel={subpage ? props.title : undefined}
+            backGlyphOnly
+            title={title}
             line={published?.line ?? null}
-            actions={<PaneHeaderActions published={published} title={props.title} testID={props.testID} />}
+            actions={<PaneHeaderActions published={published} title={title} testID={props.testID} />}
         />
         </PaneHeaderScrollKey>
     );

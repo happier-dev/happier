@@ -7,7 +7,7 @@ import {
     resolveSessionWorkStateStatusBadgePresentation,
 } from './sessionWorkStatePresentation';
 
-const translate = (key: string, params?: Record<string, unknown>) => `${key}:${params?.title ?? ''}`;
+const translate = (key: string, ...params: readonly unknown[]) => `${key}:${(params[0] as { title?: string } | undefined)?.title ?? ''}`;
 
 function workDisplayPrimary(item: SessionWorkStateItemV1) {
     return projectSessionWorkDisplayV1({ items: [item] })?.primaryItem ?? null;

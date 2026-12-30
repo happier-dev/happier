@@ -61,7 +61,8 @@ export function ingestCanonicalPluginManifest(
     return { ok: true, manifest: normalizeParsedPluginManifestV2(input as CanonicalPluginManifest) };
   }
   const load = options.purpose === 'admission' || options.purpose === 'installedRead';
-  const ingestion = ingestPluginManifestV2(input, { mode: load ? 'load' : 'author' });
+  const mode = load ? 'load' : options.purpose === 'authoring' ? 'author' : undefined;
+  const ingestion = ingestPluginManifestV2(input, { mode });
   if (!ingestion.ok) return ingestion;
   let manifest = ingestion.manifest;
   const diagnostics: CanonicalPluginManifestIngestionDiagnostic[] = [...(ingestion.diagnostics ?? [])];

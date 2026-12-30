@@ -1,5 +1,6 @@
+import { isBackupVaultDestinationRefV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, type DeploymentBackupManifest, type DeploymentBackupManifestV1, type DeploymentBackupSnapshotV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBackupManifestV1Schema, DeploymentBackupSnapshotV1Schema, type DeploymentBackupConfigurationV1, type DeploymentBackupManifest, type DeploymentBackupManifestV1, type DeploymentBackupSnapshotV1 } from '@happier-dev/deployments/contracts/v1';
 
 export type ResticSnapshotV1 = DeploymentBackupSnapshotV1;
 export type BackupManifestV1 = DeploymentBackupManifestV1;
@@ -22,6 +23,11 @@ export function readResticSourceIdsV1(tags: readonly string[]): string[] {
 }
 
 export const RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1 = 12;
+
+export function isResticVaultCredentialFailureV1(exitCode: number, destinationRef: DeploymentBackupConfigurationV1['destinationRef'] | undefined): boolean {
+    return exitCode === RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1
+        && destinationRef !== undefined && isBackupVaultDestinationRefV1(destinationRef);
+}
 
 export function resticEvidenceFailureV1(code: 'backup_failed' | 'backup_repository_missing' | 'outcome_unknown'): never {
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code });

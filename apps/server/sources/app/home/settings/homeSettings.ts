@@ -1,3 +1,6 @@
+import type { WorkosBrokerPlatformBindingV1 } from '@happier-dev/protocol/teams';
+import { HOME_WORKOS_BROKER_SETTING, readWorkosBrokerHomeConfiguration } from '@/app/integrations/workos/workosPlatform';
+import { readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import * as privacyKit from "privacy-kit";
 import { IrohError } from "@happier-dev/iroh-native/node";
 import { classifyHomeHttpHostname } from "@happier-dev/protocol/auth/homeApplicationOriginV1";
@@ -21,6 +24,7 @@ import { resolveGitHubAuthRestrictionsFromEnv } from "@/app/auth/providers/githu
 import { isMtlsMappingSetting, planMtlsMappingChangeInTx } from "@/app/auth/providers/mtls/mtlsMappingImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import { FEATURE_ENV_KEYS } from "@/app/features/catalog/featureEnvSchema";
+import { FEATURE_READER_DEFAULTS } from "@/app/features/catalog/featureReaderDefaults";
 import {
     COLLECTION_DEPLOYMENT_LIMIT_KEYS,
     CollectionDeploymentLimitsError,
@@ -120,7 +124,8 @@ export function buildHomeConfigEnvFromRecord(
     policyValues: PersistedPolicyValues = {},
 ): ServerConfigEnv {
     const opened: Record<string, string> = {};
-    for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry)))) {
+    const broker = readPrivateDeploymentBrokerOrigin(base);
+    for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry).filter(key => !broker || key !== SERVER_CONFIG.WORKOS_API_KEY.key)))) {
         if (typeof secret === "string") opened[key] = secret;
     }
     return composeLiveHomeConfigEnv({
@@ -336,6 +341,7 @@ async function projectRecordInTx(
     const policyValues = await readHomeAuthenticationPolicyValues(tx);
     const startup = readStartupHomeEnv();
     const runtimeEnv = buildHomeConfigEnvFromRecord(process.env, record, registry, policyValues);
+    const workosBroker = readWorkosBrokerHomeConfiguration(runtimeEnv);
     const entries: HomeSettingEntryV1[] = projectHomeSettings({
         registry,
         env: withCloudAdministrationRetentionPolicy(readHomeDeploymentEnv()),
@@ -344,7 +350,15 @@ async function projectRecordInTx(
         persistedSecretKeys: Object.keys(record.sealedSecrets),
         persistedRestartSecrets: openHomeSettingSecrets(record, Object.keys(record.sealedSecrets).filter((key) => registry[key]?.apply === "restart")),
         startup,
-    }).map((row) => ({ ...row }));
+    }).map((row) => {
+        if (workosBroker && row.key === SERVER_CONFIG.WORKOS_API_KEY.key) {
+            return { ...row, secretSet: workosBroker.binding !== null, fixed: false, applied: undefined };
+        }
+        if (workosBroker?.binding && row.key === SERVER_CONFIG.WORKOS_CLIENT_ID.key) {
+            return { ...row, value: workosBroker.binding.clientId, fixed: false, applied: undefined };
+        }
+        return { ...row };
+    });
     // The same overlay a request would read, answered by the canonical feature decision engine.
     const featureDecisions = resolveFeatureDecisionsFromEnv(runtimeEnv);
     // What the owner registers on the GitHub OAuth app: the address its callback route answers at.
@@ -356,6 +370,7 @@ async function projectRecordInTx(
         startedAt: startup?.snapshot.appliedAt ?? null,
         entries: entries.filter(entry => !isPlansConfigSettingKey(entry.key) && !COMPUTE_ROUTED_SETTING_KEYS.has(entry.key)),
         featureDecisions,
+        ...(workosBroker ? { workosBroker } : {}),
         ...(publicServerUrl ? { githubOAuthCallbackUrl: oauthCallbackUrl(publicServerUrl, "github") } : {}),
         ...(usesSampleSecret ? { configurationWarning: SERVER_SAMPLE_MASTER_SECRET_CODE } : {}),
     };
@@ -398,7 +413,8 @@ function isGovernanceRoutedEntry(entry: ServerConfigEntry): boolean {
 export const REACHABILITY_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set(["HAPPIER_HOME_IROH_MODE"]);
 export const PLANS_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([FEATURE_ENV_KEYS.plansOverrides]);
 export const COMPUTE_ROUTED_SETTING_KEYS: ReadonlySet<string> = new Set([SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDERS.key,
-    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key, SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD.key]);
+    SERVER_CONFIG.HAPPIER_COMPUTE_PROVIDER_KEYS.key, SERVER_CONFIG.HAPPIER_COMPUTE_ACCESS.key, SERVER_CONFIG.HAPPIER_COMPUTE_DAILY_SPEND_USD.key,
+    SERVER_CONFIG.HAPPIER_COMPUTE_MONTHLY_SPEND_USD.key]);
 
 /** The overlay still consumes saved catalogs from older Homes. Deployment owns new catalogs. */
 function isPlansConfigSettingKey(key: string): boolean {
@@ -495,6 +511,47 @@ async function writeHomeSettingsRevisionInTx(
     return updated.count === 1;
 }
 
+/** Project the public receipt of a Broker connect or withdrawal into Home settings. */
+export async function publishWorkosBrokerPlatformBindingInTx(
+    tx: Tx, actorAccountId: string, change:
+        | { binding: WorkosBrokerPlatformBindingV1 }
+        | { withdrawn: Pick<WorkosBrokerPlatformBindingV1, 'homeId' | 'brokerId' | 'entryDigest'> },
+): Promise<'applied' | 'forbidden' | 'revision_conflict'> {
+    await lockHomeSettingsRowInTx(tx);
+    const current = await readHomeSettingsInTx(tx);
+    const mode = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
+    const previous = mode?.binding;
+    if ('withdrawn' in change) {
+        const { homeId, brokerId, entryDigest } = change.withdrawn;
+        if (!previous || previous.homeId !== homeId || previous.brokerId !== brokerId || previous.entryDigest !== entryDigest) return 'applied';
+    }
+    if (!mode) return 'forbidden';
+    await acquireHomeGovernanceAdmissionInTx(tx, { accountIds: [actorAccountId], intent: 'serializing' });
+    const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
+        actorAccountId, request: { operation: 'manage_home_settings' },
+    });
+    if (authorization.status === 'rejected') return 'forbidden';
+    const values = { ...current.values };
+    if ('binding' in change) {
+        const { binding } = change;
+        if (previous?.entryDigest === binding.entryDigest && previous.permissionDigest === binding.permissionDigest) return 'applied';
+        if (previous && previous.entryDigest !== binding.entryDigest) return 'revision_conflict';
+        values[HOME_WORKOS_BROKER_SETTING] = binding;
+    } else {
+        delete values[HOME_WORKOS_BROKER_SETTING];
+    }
+    if (!await writeHomeSettingsRevisionInTx(tx, current.revision, { values })) return 'revision_conflict';
+    await recordHomeAdministrationEventsBatchInTx(tx, [{
+        actor: { kind: 'account', accountId: actorAccountId },
+        target: { kind: 'setting', id: SERVER_CONFIG.WORKOS_API_KEY.key },
+        detail: { action: 'home.settings.set', summary: {
+            key: SERVER_CONFIG.WORKOS_API_KEY.key, secret: true, from: previous ? 'set' : 'unset', to: 'binding' in change ? 'set' : 'unset',
+        } },
+    }]);
+    await publishHomeGovernanceChangedInTx(tx, { facet: 'settings' });
+    return 'applied';
+}
+
 function saveFirstHomeSignInAddress(
     values: Record<string, unknown>, candidate: unknown, deploymentEnv: ServerConfigEnv,
 ): string | undefined {
@@ -541,6 +598,28 @@ export async function recordFirstMtlsMappingInTx(
     await publishHomeGovernanceChangedInTx(tx, { facet: "settings" });
 }
 
+function prepareHomeSettingValues(
+    registry: ServerConfigRegistry,
+    current: HomeSettingsRecord["values"],
+    requested: Readonly<Record<string, ServerConfigValue | null>>,
+): { values: Record<string, unknown>; changes: SettingChange[] } {
+    const values = { ...current };
+    const changes: SettingChange[] = [];
+    for (const [key, requestedValue] of Object.entries(requested)) {
+        const previous = hasOwn(current, key) ? (current[key] as ServerConfigValue) : null;
+        // An unset source with linked identities denotes an inherited mapping. Reset a recorded
+        // source to the explicit default, leaving deployment-locked writes to the existing check.
+        const next = requestedValue === null && key === HOME_CERTIFICATE_SETTING_KEYS.identitySource
+            && typeof previous === "string" && !readServerConfigRaw(readRuntimeHomeBaseEnv() ?? process.env, registry[key]!)
+            ? FEATURE_READER_DEFAULTS.authMtlsIdentitySource.default
+            : requestedValue;
+        if (next === null) delete values[key];
+        else values[key] = next;
+        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push({ secret: false, key, from: previous, to: next });
+    }
+    return { values, changes };
+}
+
 /**
  * Applies one partial write under compare-and-set on `revision` (owners only, `manageHomeSettings`).
  * Every key is validated against the registry before anything is written; the first failing key is
@@ -560,16 +639,27 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         /** Settings revision from which a domain owner derived the proposed write. */
         basisRevision?: number;
         /** Resolve additional admission after locking the settings row and before locking Accounts. */
-        resolveAdmission?: () => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
+        resolveAdmission?: (
+            readCurrent: () => Promise<HomeSettingsRecord>,
+            valueChanges: readonly SettingChange[],
+        ) => Promise<Readonly<{ accountIds: readonly string[]; intent: AccountAdmissionIntent }> | undefined>;
     }>,
 ): Promise<HomeSettingsSetResult | Refusal> {
     const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
-    // One admission before any domain work. The settings row comes first, keeping the Home-wide
+    // The settings row comes first, keeping the Home-wide
     // HomeSettings → Account order of the Session manager fence. The actor and the administrator
     // audience this write publishes to are then locked together and authority is decided once:
     // a withdrawal committed earlier is refused here; one arriving later waits for this commit.
     await lockHomeSettingsRowInTx(tx);
-    const admission = input.resolveAdmission ? await input.resolveAdmission() : undefined;
+    let currentRecord: Promise<HomeSettingsRecord> | undefined;
+    const readCurrent = () => currentRecord ??= readHomeSettingsInTx(tx);
+    // Use the same normalized values for cohort admission and the write. A validation refusal
+    // still reaches the caller only after the settings owner authorizes them.
+    const directValidation = input.resolveAdmission && typeof input.write !== "function" && !input.write.discardPendingRestart
+        ? validateHomeSettingsWrite(registry, input.write) : undefined;
+    const directValues = directValidation?.ok
+        ? prepareHomeSettingValues(registry, (await readCurrent()).values, directValidation.values) : undefined;
+    const admission = await input.resolveAdmission?.(readCurrent, directValues?.changes ?? []);
     await acquireHomeGovernanceAdmissionInTx(tx, {
         accountIds: [...new Set([input.actorAccountId, ...(admission?.accountIds ?? [])])].sort(),
         intent: admission?.intent === "exclusive" ? "exclusive" : "serializing",
@@ -591,10 +681,10 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         if (Object.keys(write.values).length > 0 || Object.keys(write.secrets ?? {}).length > 0) {
             return { status: "invalid_input" };
         }
-        requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readHomeSettingsInTx(tx), registry));
+        requested = discardPendingRestartWrite(registry, await projectRecordInTx(tx, await readCurrent(), registry));
     }
 
-    const validation = validateHomeSettingsWrite(registry, { values: requested.values, secrets: requested.secrets });
+    const validation = directValidation ?? validateHomeSettingsWrite(registry, requested);
     if (!validation.ok) return { status: "invalid", key: validation.key, reason: validation.reason };
     for (const key of [...Object.keys(validation.values), ...Object.keys(validation.secrets)]) {
         if (isGovernanceRoutedEntry(registry[key]!) || key === FEATURE_ENV_KEYS.plansConfig) {
@@ -605,18 +695,19 @@ export async function setHomeSettingsInTx<Refusal extends Readonly<{ status: "pr
         }
     }
 
-    const current = await readHomeSettingsInTx(tx);
+    const current = await readCurrent();
     if (write.expectedRevision !== current.revision) return { status: "revision_conflict" };
-
-    const values: Record<string, unknown> = { ...current.values };
-    const sealed: Record<string, string> = { ...current.sealedSecrets };
-    const changes: SettingChange[] = [];
-    for (const [key, next] of Object.entries(validation.values)) {
-        const previous = hasOwn(values, key) ? (values[key] as ServerConfigValue) : null;
-        if (next === null) delete values[key];
-        else values[key] = next;
-        if (JSON.stringify(previous) !== JSON.stringify(next)) changes.push({ secret: false, key, from: previous, to: next });
+    const workosBroker = readWorkosBrokerHomeConfiguration(buildHomeConfigEnvFromRecord(process.env, current));
+    const workosKey = validation.secrets[SERVER_CONFIG.WORKOS_API_KEY.key];
+    if (workosBroker && (typeof workosKey === 'string' || (workosKey === null && workosBroker.binding))) {
+        return { status: 'invalid', key: SERVER_CONFIG.WORKOS_API_KEY.key, reason: 'not_home_editable' };
     }
+    if (workosBroker?.binding && hasOwn(validation.values, SERVER_CONFIG.WORKOS_CLIENT_ID.key)) {
+        return { status: 'invalid', key: SERVER_CONFIG.WORKOS_CLIENT_ID.key, reason: 'not_home_editable' };
+    }
+
+    const { values, changes } = directValues ?? prepareHomeSettingValues(registry, current.values, validation.values);
+    const sealed: Record<string, string> = { ...current.sealedSecrets };
     for (const [key, next] of Object.entries(validation.secrets)) {
         const wasSet = hasOwn(sealed, key);
         if (next === null) {
@@ -822,14 +913,15 @@ export async function setHomeSettings(
     const startup = input.write.discardPendingRestart ? readStartupHomeEnv() : null;
     const mayDiscardMapping = startup !== null;
     const attempt = () => inTx(async tx => {
-        let changesMapping = writesMapping;
-        const resolveAdmission = async () => {
+        let changesMapping = false;
+        const resolveAdmission = async (readCurrent: () => Promise<HomeSettingsRecord>, valueChanges: readonly SettingChange[]) => {
+            changesMapping = valueChanges.some(({ key }) => isMtlsMappingSetting(key));
             if (startup) {
                 // Derive the affected restart setting through the same projection used by discard.
                 const registry = input.registry ?? SERVER_CONFIG_REGISTRY;
                 const mappingRegistry = Object.fromEntries(Object.entries(registry)
                     .filter(([key, entry]) => isMtlsMappingSetting(key) && entry.apply === "restart"));
-                const current = await readHomeSettingsInTx(tx);
+                const current = await readCurrent();
                 const pending = discardPendingRestartWrite(mappingRegistry, await projectRecordInTx(tx, current, mappingRegistry));
                 changesMapping ||= Object.keys(pending.values).length > 0;
             }
@@ -868,6 +960,9 @@ export async function setHomeSettings(
             visibility: "authenticated",
         }).catch((error: unknown) => {
             log({ module: "iroh", level: "warn" }, "Home connection descriptor publication after saving the public address failed", error);
+        });
+        await eventRouter.announceHomePublicAddressChange().catch((error: unknown) => {
+            log({ module: "iroh", level: "warn", error }, "Home public address cluster wake failed");
         });
     }
     return outcome;

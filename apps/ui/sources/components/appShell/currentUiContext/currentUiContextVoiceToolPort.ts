@@ -2,6 +2,7 @@ import * as React from 'react';
 import type { Disposable } from '@happier-dev/plugin-sdk';
 import type { BaseModalConfig } from '@/modal/types';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import { readHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 
 import { buildQualifiedPluginContributionKey, type PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -60,7 +61,7 @@ import { unavailable } from './currentUiContextVoiceToolBinding';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
+import { bindContributedActionOpenSurface, resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
     acquireCurrentContributedAction,
     type CurrentContributedAction as CurrentUiContextVoiceResolvedAction } from './contributedActionInvocation';
 export { bindCurrentUiContextVoiceToolPortToAdmission } from './currentUiContextVoiceToolBinding';
@@ -202,7 +203,7 @@ function readAccountDeclaredAction(selected: PluginAccountExecutionAdmission, lo
 /**
  * Reads schemas for the exact listed occurrence: admitted Account declaration
  * or the existing projecting-Machine reader. The listing never carries them.
- * It fills as plugins open, so an Action it doesn't have yet reads from the Account's own declaration.
+ * A retained Machine projection can remain visible after it can no longer describe the Action.
  */
 async function readCurrentContributedActionSchemas(
     readProjection: () => PluginUiProjectionModel | null,
@@ -215,15 +216,14 @@ async function readCurrentContributedActionSchemas(
     const identity = parseQualifiedPluginActionId(id);
     if (!identity) return null;
     const action = createPluginUiProjectedActionResolver(readProjection()?.actionsById)(identity);
-    if (!action) {
+    const resolved = action ? resolveListedAction(readProjection, action, surface) : null;
+    if (!resolved) {
         const lifetime = admission?.read()?.accountLifetime;
         if (!lifetime?.isCurrent()) return null;
         const selected = await readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecution(identity.pluginId);
         return signal?.aborted || !lifetime.isCurrent() ? null
             : readDeclaredActionSchemas(readAccountDeclaredAction(selected, identity.localId, surface));
     }
-    const resolved = resolveListedAction(readProjection, action, surface);
-    if (!resolved) return null;
     if (resolved.kind === 'account') {
         const lifetime = resolved.accountRegistration.registration.accountLifetime;
         const selected = !resolved.action.accountActionDeclaration && lifetime
@@ -257,16 +257,19 @@ function listCurrentContributedActionDefinitions(
     if (!projection) return [];
     const readSnapshot = () => projection;
     const identity = selection ? parseQualifiedPluginActionId(selection.id) : null;
-    const selected = identity ? createPluginUiProjectedActionResolver(projection.actionsById)(identity) : null;
-    if (identity && !selected) {
+    if (identity) {
+        const selected = createPluginUiProjectedActionResolver(projection.actionsById)(identity);
+        if (selected && resolveListedAction(readSnapshot, selected, surface)) {
+            return [projectedActionToDefinition(selected, projection)];
+        }
         const lifetime = admission?.read()?.accountLifetime;
         const execution = lifetime?.isCurrent() ? readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(identity.pluginId) : null;
         const declaration = execution ? readAccountDeclaredAction(execution, identity.localId, surface) : undefined;
         return execution?.kind === 'available' && declaration ? [projectedActionToDefinition({ ...declaration,
             pluginId: identity.pluginId, occurrenceId: execution.custodyId, available: true }, projection)] : [];
     }
-    const actions = selection ? selected ? [selected] : [] : Object.values(projection.actionsById);
-    return actions
+    if (selection) return [];
+    return Object.values(projection.actionsById)
         .filter((action) => resolveListedAction(readSnapshot, action, surface) !== null)
         .map((action) => projectedActionToDefinition(action, projection))
         .sort((left, right) => left.id.localeCompare(right.id));
@@ -308,22 +311,8 @@ export function createCurrentUiContextVoiceToolPort(
             ?? (() => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })),
     } : providedInput;
     const bindActionNavigation = (isCurrent: () => boolean, sourceAccount?: ServerAccountScope): PluginSurfaceOpenHandler =>
-        async surfaceRequest => {
-            const retired = { ok: false, code: 'stale_surface', reason: 'current_ui_action_retired' } as const;
-            if (!isCurrent()) return retired;
-            const navigation = input.readNavigationBinding();
-            if (!navigation) {
-                return { ok: false, code: 'unavailable', reason: 'current_ui_navigation_unavailable' };
-            }
-            if (!isCurrent()) return retired;
-            try {
-                return await navigation.openSurface(surfaceRequest, sourceAccount);
-            } catch {
-                return isCurrent()
-                    ? { ok: false, code: 'internal_error', reason: 'current_ui_navigation_failed' }
-                    : retired;
-            }
-        };
+        bindContributedActionOpenSurface(isCurrent,
+            () => input.hostAction?.openSurface ?? input.readNavigationBinding()?.openSurface, sourceAccount);
     const invokeProjectedAction = async (
         request: CurrentUiContextVoiceActionInvocationInput,
         isCallerCurrent: () => boolean,
@@ -445,7 +434,7 @@ export function createCurrentUiContextVoiceToolPort(
                 clientAction: retainedInvocation?.clientAction ?? {
                     ...(sessionId ? { sessionId } : {}),
                     ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
-                    openSurface: bindActionNavigation(isCurrent),
+                    openSurface: bindActionNavigation(isCurrent, input.hostAction?.openSurface ? scope ?? undefined : undefined),
                     ...(includeCurrentUiContext
                         ? {
                             currentUiContext: () => isCurrent()
@@ -595,12 +584,16 @@ export function createCurrentUiContextVoiceToolPort(
                     }
                     admittedInput = { ...authoredInput, ...request.input };
                 }
+                // Admission resolves the exposed command. Its exact mounted
+                // lifetime still governs the review while it covers the page.
+                const isStillMounted = () => readHostActivelyViewed() && !resolved.retirementSignal.aborted
+                    && !mergedSignal.signal.aborted;
                 const outcome = await invokeProjectedAction({
                     action,
                     ...(request.spokenActionRequest ? { spokenActionRequest: request.spokenActionRequest } : {}),
                     ...(admittedInput === undefined ? {} : { input: admittedInput }),
                     signal: mergedSignal.signal,
-                }, isCurrent, true, undefined, releaseRetirement);
+                }, isStillMounted, true, undefined, releaseRetirement);
                 const deliver = resolved.onActionResult;
                 if (deliver && outcome.ok && admittedInput !== undefined && outcome.result !== undefined) {
                     const caller = (request.context ?? input.hostAction?.context)?.actionCaller;

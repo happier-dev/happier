@@ -71,6 +71,11 @@ export type DetailsTabHeaderProps = Readonly<{
      * does; `text` (default) is words, joined to the facts by the line's " · ".
      */
     metaLeadingKind?: 'text' | 'mark';
+    /**
+     * `metaLeading` in plain words, when it shortens to the room it gets (a folder path): its whole width counts when
+     * the actions choose their row, so they never leave it a few letters.
+     */
+    metaLeadingText?: string;
     metaTrailing?: React.ReactNode;
     /** A short paragraph under the header (a commit body, what Restore will do). */
     body?: React.ReactNode;
@@ -158,9 +163,8 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const onNavigationPlane = useContainingGlassSurfaceGroup() === 'sidebar';
     // An entity page's navigation band on a phone stays a band; elsewhere a phone takes the large title.
     const largeTitle = phone && !props.navigation;
-    // Entity headers keep their actions beside the title and compact them when room runs short. Their
-    // full width is measured only in the full form, so taking the compact form never flips the decision back.
-    const [entityFit, setEntityFit] = React.useState({ root: 0, actions: 0 });
+    // The full width decides fit. A change after the compact layout settles asks for a fresh full measurement.
+    const [entityFit, setEntityFit] = React.useState({ root: 0, actions: 0, compactActions: null as number | null });
     const actionsCompact = props.actionsFit === 'compact' && entityFit.root > 0 && entityFit.actions > 0
         && entityFit.root - metrics.paddingStartPx - metrics.paddingEndPx - entityFit.actions < entityFit.actions;
     const [band, setBand] = React.useState({ root: 0, actions: 0, controls: 0, trailing: 0, lineEnd: 0, trailingMenu: false });
@@ -213,9 +217,10 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     // Words before the facts are joined to them by the line's own " · " (a mark is followed directly).
     const leadingWords = props.metaLeading !== undefined && props.metaLeading !== null && props.metaLeadingKind !== 'mark';
     const measureFactsRoom = !phone && props.actionsFit !== 'compact' && Boolean(props.controls) && segments.length > 0;
-    const measureLineEnd = measureFactsRoom && Boolean(props.metaTrailing);
+    const measureLineEnd = Boolean(props.metaTrailing) && (measureFactsRoom
+        || (!phone && props.actionsFit !== 'compact' && props.metaLeadingText !== undefined));
     // The natural probe includes the leading join. Measure live leading and trailing facts in their existing slots.
-    const leadingNeed = props.metaLeading ? leadingWidth + (leadingWords ? 0 : theme.space.s4) : 0;
+    const leadingNeed = props.metaLeading && props.metaLeadingText === undefined ? leadingWidth + (leadingWords ? 0 : theme.space.s4) : 0;
     const lineEndNeed = measureLineEnd ? band.lineEnd + theme.space.s4 : 0;
     const lineNeed = factsNeed > 0 ? factsNeed + leadingNeed + lineEndNeed : 0;
     // The measured copy carries no ids or presses of its own (the visible line owns them).
@@ -378,9 +383,17 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     const entityActions = props.actionsFit === 'compact' && (props.actions || buttons || menu || paneControls) ? (
         <View style={styles.bandActions}>
             {props.actions ? (
-                <View testID={`${testID}.actions`} style={styles.measured} onLayout={actionsCompact ? undefined : (event) => {
+                <View testID={`${testID}.actions`} style={styles.measured} onLayout={(event) => {
                     const width = Math.round(event.nativeEvent.layout.width);
-                    setEntityFit((current) => current.actions === width ? current : { ...current, actions: width });
+                    setEntityFit((current) => {
+                        if (!actionsCompact) {
+                            return current.actions === width && current.compactActions === null ? current
+                                : { ...current, actions: width, compactActions: null };
+                        }
+                        if (current.compactActions === width) return current;
+                        if (current.compactActions === null) return { ...current, compactActions: width };
+                        return { ...current, actions: 0, compactActions: null };
+                    });
                 }}>
                     <DetailsTabHeaderActionsCompactContext.Provider value={actionsCompact}>{props.actions}</DetailsTabHeaderActionsCompactContext.Provider>
                 </View>
@@ -409,11 +422,14 @@ export const DetailsTabHeader = React.memo(function DetailsTabHeader(props: Deta
     ) : null;
 
     // The line at its natural width, out of flow and unseen (the beside-title fit protects it).
-    const lineMeasure = !phone && segments.length > 0 ? (
+    const lineMeasure = !phone && (segments.length > 0 || props.metaLeadingText !== undefined) ? (
         <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" pointerEvents="none" style={styles.lineMeasure}
             onLayout={(event) => { const width = Math.ceil(event.nativeEvent.layout.width); setLineNeed((current) => current === width ? current : width); }}
             testID={`${testID}.lineMeasure`}>
-            <PaneHeaderLineView line={{ segments: measureSegments, ...(leadingWords ? { leading: <View />, leadingSeparated: true } : {}) }} testID={`${testID}.lineMeasureLine`} />
+            <PaneHeaderLineView line={{ segments: measureSegments, ...(leadingWords ? {
+                leading: props.metaLeadingText === undefined ? <View /> : <Text style={metrics.meta}>{props.metaLeadingText}</Text>,
+                leadingSeparated: true,
+            } : {}) }} testID={`${testID}.lineMeasureLine`} />
         </View>
     ) : null;
 

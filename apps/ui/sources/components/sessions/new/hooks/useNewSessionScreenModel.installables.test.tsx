@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
     buildBackendTargetKey} from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import {
@@ -40,7 +40,9 @@ import { createExistingSessionDirectoryPreflightResult, createPlainSessionCurren
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createAuthoringMemoryHttpBoundary } from '@/dev/testkit/mocks/authoringMemoryHttp';
 import { createPromptLibraryCatalogBoundary } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
+import { MultiProviderPoolV1Schema, type MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
+import { PROFILE_RECORD_READ_ROUTE_V1, PROFILE_ROWS_ROUTE_V1, ProfileRowReadWithTransferV1Schema, ProfileRowsListResponseV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
 import { sessionModelSelectionKey } from '@/components/sessions/modelPicker/sessionModelSelectionKey';
 import { resetDynamicModelProbeCacheForTests } from '@/sync/domains/models/dynamicModelProbeCache';
@@ -136,6 +138,8 @@ const profileCompatibilityState = vi.hoisted(() => ({
 const testSettingsDefaults = vi.hoisted(() => ({
     recentMachinePaths: [] as Array<{ machineId: string; path: string }>,
     lastUsedAgent: 'codex',
+    multiProviderPoolsV1: [] as MultiProviderPoolV1[],
+    defaultMultiProviderPoolIdV1: null as string | null,
     lastUsedBackendTarget: null as unknown,
     lastUsedPermissionMode: 'default',
     newSessionDefaultPersistenceModeV1: 'persisted' as 'persisted' | 'direct',
@@ -254,9 +258,15 @@ async function renderNewSessionScreenModel(options: Readonly<{
             lastUsedAgent: settings.lastUsedAgent, lastUsedBackendTarget: settings.lastUsedBackendTarget,
         });
         storageStore.getState().applySettingsLocal(settings);
-        const machines = machineState.value.map(machine => createMachineFixture({
-            storageMode: 'plain', ...machine, activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
-        }));
+        const machines = machineState.value.map(machine => {
+            const published = machineActions?.machine.id === machine.id ? machineActions.machine : null;
+            return createMachineFixture({
+                storageMode: 'plain', ...machine,
+                ...(published ? { access: published.access, installationId: published.installationId,
+                    installationPublicKey: published.installationPublicKey, dataEncryptionKey: published.dataEncryptionKey } : {}),
+                activeAt: Date.now(), metadata: { ...createMachineFixture().metadata!, ...machine.metadata },
+            });
+        });
         publishMachineActivityForTest(machines);
         storageStore.getState().applyMachines(machines, true, { sourceServerId: homeState.targetServerId });
         storageStore.setState({ sessionListRowsByServerId: storageState.sessionListRowsByServerId });
@@ -370,7 +380,8 @@ installNewSessionScreenModelCommonModuleMocks({
     },
     text: async () => {
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-        return createTextModuleMock({ translate: (key) => key });
+        return createTextModuleMock({ translate: (key, params) => key === 'errors.errorWithCode'
+            ? `${params?.message} (${params?.code})` : key });
     },
     modal: async () => {
         const { createModalModuleMock } = await import('@/dev/testkit/mocks/modal');
@@ -468,7 +479,7 @@ vi.mock('@/components/sessions/new/hooks/useNewSessionCapabilitiesPrefetch', () 
 }));
 
 vi.mock('@/components/sessions/new/hooks/useNewSessionDraftAutoPersist', () => ({
-    useNewSessionDraftAutoPersist: () => {},
+    useNewSessionDraftAutoPersist: () => ({ armDebouncedPersist: () => {}, flushPendingDraft: () => {} }),
 }));
 
 
@@ -520,7 +531,6 @@ vi.mock('@/sync/domains/profiles/profileCompatibility', async (importOriginal) =
     const actual = await importOriginal<any>();
     return {
         ...actual,
-        getProfileEnvironmentVariables: () => [],
         isProfileCompatibleWithAgent: (profile: any, agentId: string) =>
             profileCompatibilityState.isProfileCompatibleWithAgent(profile, agentId),
         isProfileCompatibleWithBackendTarget: (profile: any, target: any) =>
@@ -528,7 +538,8 @@ vi.mock('@/sync/domains/profiles/profileCompatibility', async (importOriginal) =
     };
 });
 
-vi.mock('@/sync/domains/profiles/profileUtils', () => ({
+vi.mock('@/sync/domains/profiles/profileUtils', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/profiles/profileUtils')>(),
     getBuiltInProfile: () => null,
     DEFAULT_PROFILES: [],
     getProfilePrimaryCli: () => null,
@@ -613,15 +624,24 @@ async function restoreCreationAccount() {
     const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
     await act(async () => { await restoreConnectionToActiveServer(credentials); });
     creationConnectionActive = true;
+    return credentials;
 }
 const { storage: storageStore } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
-const { applyAcpCatalogSnapshot } = await import('@/sync/store/settings/acpCatalogSnapshot');
+const { applyAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } = await import('@/sync/store/settings/acpCatalogSnapshot');
 const { applyProfileCatalogSnapshot } = await import('@/sync/store/settings/profileCatalogSnapshot');
 const { setActiveServerId } = await import('@/sync/domains/server/serverProfiles');
 const { writeNewSessionDraftToRepository, readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
 const { activateStorageAccountScope } = await import('@/dev/testkit/mocks/storage');
 const { useNewSessionScreenModel } = await import('./useNewSessionScreenModel');
+const sessionCreationCarrierModules = await Promise.all([
+    import('@/auth/context/AuthContext'),
+    import('@/sync/ops/actions/actionAccountContext'),
+    import('@/dev/testkit/harness/sessionCreationActionHttpBoundary'),
+    import('../../../../../../cli/src/session/creation/prepareSessionSpawnInput'),
+    import('../../../../../../cli/src/persistence'),
+    import('@/sync/ops/actions/agentInventoryActionDeps'),
+]);
 // The composer asks the running Sync for its rosters, as in the App.
 await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 afterEach(async () => {
@@ -649,6 +669,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         // Clearing physical storage alone leaves these module-owned observations warm.
         resetDynamicModelProbeCacheForTests();
         resetDynamicConfigOptionsProbeCacheForTests();
+        resetAcpCatalogSnapshotsForTests();
         network.resetRequests();
         const targetHome = await network.addHome('https://installables-target.example.test', 'account-1');
         homeState.targetServerId = targetHome.id;
@@ -712,6 +733,23 @@ describe('useNewSessionScreenModel (installables)', () => {
                 const params = payload.params;
                 const key = readBackendTargetKeyV2(params && typeof params === 'object' && 'backendTarget' in params ? params.backendTarget : null);
                 if (key === null) throw new Error('Invalid probe backend target');
+                if (payload.method === 'probeModels' && key === buildBuiltInBackendTargetKey('opencode')
+                    && persistedDraft.selectedProfileId === 'opencode-preset'
+                    && !(params && typeof params === 'object' && 'profileId' in params
+                        && params.profileId === persistedDraft.selectedProfileId)) {
+                    return { ok: true, result: {
+                        source: 'unavailable', availableModels: [], supportsFreeform: true, refreshError: true,
+                        failureCause: {
+                            phase: 'client_start', failureReason: 'unknown',
+                            providerErrorCode: 'plugin_exec_system_tool_unavailable',
+                            providerErrorMessage: 'No runnable executable for opencode-cli-v2 was found on this machine.',
+                            actionCause: {
+                                phase: 'capabilities.preflight.models', errorClass: 'Error',
+                                errorCode: 'plugin_exec_system_tool_unavailable', httpStatus: null,
+                            },
+                        },
+                    } };
+                }
                 if (payload.method === 'probeModels') return { ok: true, result: { source: 'dynamic',
                     availableModels: (preflightModelOptionsByTargetKeyState.value[key] ?? []).map(model => ({
                         id: model.value, name: model.label, ...(model.description ? { description: model.description } : {}),
@@ -738,6 +776,9 @@ describe('useNewSessionScreenModel (installables)', () => {
             const serverId = new URL(String(input)).origin === new URL(homeState.targetServerUrl).origin
                 ? homeState.targetServerId : creationHome.id;
             const accountId = serverId === homeState.targetServerId ? homeState.targetAccountId : creationHome.accountId;
+            if (path === '/v2/account/settings' && settingsState.defaultMultiProviderPoolIdV1) {
+                return Response.json({ content: { t: 'plain', v: settingsParse(settingsState) }, version: 1 });
+            }
             if (path === '/v1/account/profile') return Response.json({ id: accountId });
             const machineAccess = /^\/v1\/machines\/([^/]+)\/access$/.exec(path);
             if (machineAccess) return Response.json(MachineAccessGrantsListResponseV1Schema.parse({
@@ -762,6 +803,16 @@ describe('useNewSessionScreenModel (installables)', () => {
                     v: 1, definitions: settingsState.acpCatalogSettingsV1.backends,
                 }) },
             });
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                const listed = createProfileCatalogHttpResponse(PROFILE_ROWS_ROUTE_V1, settingsState);
+                const catalog = ProfileRowsListResponseV1Schema.parse(await listed?.json());
+                if (catalog.status !== 'listed') throw new Error('Expected a listed Profile fixture catalog');
+                const { id } = JSON.parse(String(init?.body)) as { id: string };
+                const row = catalog.rows.find(candidate => candidate.id === id);
+                return row ? Response.json(ProfileRowReadWithTransferV1Schema.parse({
+                    row: { status: 'present', content: row.content, revision: row.revision }, transferControl: catalog.transferControl,
+                })) : Response.json({ error: 'not_found' }, { status: 404 });
+            }
             const profileResponse = createProfileCatalogHttpResponse(path, settingsState);
             if (profileResponse) return profileResponse;
             if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
@@ -814,6 +865,7 @@ describe('useNewSessionScreenModel (installables)', () => {
         persistedDraft.modelMode = 'default';
         persistedDraft.acpSessionModeId = 'plan';
         persistedDraft.backendNewSessionOptionStateByTargetKey = {};
+        delete persistedDraft.agentTarget;
         delete (persistedDraft as any).backendTarget;
         delete (persistedDraft as any).resumeSessionId;
         delete (persistedDraft as any).transcriptStorage;
@@ -872,7 +924,7 @@ describe('useNewSessionScreenModel (installables)', () => {
             const nativeCalls = () => network.requests.filter(({ method, payload }) => method === 'capabilities.invoke'
                 && typeof payload === 'object' && payload !== null && 'method' in payload && payload.method === 'probeCatalogs');
             expect(nativeCalls()).toEqual([]);
-            expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual(['file', 'session', 'composerReference', 'skill', 'slashCommand', 'expression']);
+            expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual(['file', 'session', 'discussion', 'composerReference', 'skill', 'slashCommand', 'wayOfWorking', 'expression']);
             await act(async () => {
                 const suggestions = await model?.simpleProps?.emptyAutocompleteSuggestions('/go');
                 expect(suggestions?.some((suggestion: { text?: string }) => suggestion.text === '/goal')).toBe(true);
@@ -1015,15 +1067,43 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.agentType).toBe('opencode');
     });
 
-    it('renders backend picker options with engine detail previews sourced from preflight models', async () => {
+    it.each([
+        { profileId: null, ordinaryOpenCodeInstalled: true },
+        { profileId: 'opencode-preset', ordinaryOpenCodeInstalled: true },
+        { profileId: 'opencode-preset', ordinaryOpenCodeInstalled: false },
+    ])('renders backend picker preflight models with Preset $profileId and ordinary install $ordinaryOpenCodeInstalled', async ({
+        profileId,
+        ordinaryOpenCodeInstalled,
+    }) => {
+        if (profileId) {
+            persistedDraft.selectedProfileId = profileId;
+            settingsState.profiles = [{
+                id: profileId,
+                name: 'OpenCode development',
+                environmentVariables: [{ name: 'HAPPIER_OPENCODE_PATH', value: '/opt/opencode-work' }],
+                defaultPermissionModeByAgent: {},
+                defaultPermissionModeByTargetKey: {},
+                defaultPersistenceModeByAgent: {},
+                defaultPersistenceModeByTargetKey: {},
+                compatibility: { opencode: true },
+                compatibilityByTargetKey: {},
+                envVarRequirements: [],
+                defaultEnabled: true,
+                isBuiltIn: false,
+                createdAt: 0,
+                updatedAt: 0,
+                version: '1.0.0',
+            }];
+        }
         expect(homeState.targetServerId).not.toBe(homeState.activeServerId);
         settingsState.codexBackendMode = 'mcp';
-        settingsState.lastUsedAgent = 'claude';
-        persistedDraft.agentType = 'claude';
+        const agentType = ordinaryOpenCodeInstalled ? 'claude' : 'opencode';
+        settingsState.lastUsedAgent = agentType;
+        persistedDraft.agentType = agentType;
         enabledAgentIdsState.value = ['claude', 'opencode'];
         cliAvailabilityState.value = {
             timestamp: 1,
-            available: { claude: true, codex: false, opencode: true },
+            available: { claude: true, codex: false, opencode: ordinaryOpenCodeInstalled },
         };
         preflightModelOptionsByTargetKeyState.value = {
             [buildBuiltInBackendTargetKey('claude')]: [
@@ -1071,6 +1151,15 @@ describe('useNewSessionScreenModel (installables)', () => {
             .map((node) => node.props.children);
         expect(previewTexts).toContain('OpenCode Fast');
         expect(previewTexts).toContain('Lower latency coding model.');
+
+        if (!ordinaryOpenCodeInstalled) {
+            model = hook.getCurrent();
+            expect(model?.simpleProps?.selectedProfileId).toBe(profileId);
+            expect(model?.simpleProps?.agentType).toBe('opencode');
+            expect(model?.simpleProps?.canCreate).toBe(true);
+            expect(opencodeOption?.section?.id).toBeUndefined();
+            expect(opencodeOption?.statusAction).toBeUndefined();
+        }
     });
 
     it('threads ACP session mode options into the session-mode control when the backend exposes them', async () => {
@@ -1466,6 +1555,133 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.permissionMode).toBe('read-only');
     });
 
+    it.each([
+        { name: 'remembered configured ACP', definitionId: 'custom-preset', legacyGoose: false, matchingPool: false, retainedPreset: false },
+        { name: 'remembered legacy Goose', definitionId: 'registry-f6f3c5c8f04a-goose', legacyGoose: true, matchingPool: false, retainedPreset: false },
+        { name: 'added Goose in a retained Preset', definitionId: 'registry-f6f3c5c8f04a-goose', legacyGoose: true, matchingPool: false, retainedPreset: true },
+        { name: 'added Goose with a mapped Pool model and a different fallback', definitionId: 'registry-f6f3c5c8f04a-goose',
+            legacyGoose: true, matchingPool: false, retainedPreset: true, mappedOnly: true },
+        { name: 'remembered configured ACP with a compatible pool', definitionId: 'custom-preset', legacyGoose: false, matchingPool: true, retainedPreset: false },
+        { name: 'remembered configured ACP with a pool whose admission is unavailable', definitionId: 'custom-preset',
+            legacyGoose: false, matchingPool: true, retainedPreset: false, admissionUnavailable: true },
+    ])('handles Start for $name with the Account default Pool configured', async ({ definitionId, legacyGoose, matchingPool, retainedPreset, mappedOnly, admissionUnavailable }) => {
+        const agentTarget = { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId } as const;
+        const fallbackTarget = { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.claude } as const;
+        settingsState.lastUsedBackendTarget = retainedPreset ? { kind: 'backend', backendId: 'claude' }
+            : legacyGoose ? readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'goose' })
+            : { kind: 'backend', backendId: definitionId, configuredBackendId: definitionId };
+        if (retainedPreset) {
+            const { isProfileCompatibleWithBackendTarget } = await import('@happier-dev/protocol/profiles/profileCompatibility');
+            profileCompatibilityState.isProfileCompatibleWithBackendTarget = isProfileCompatibleWithBackendTarget;
+            settingsState.profiles = [{
+                id: 'goose-preset', name: 'Goose Preset', environmentVariables: [], defaultPermissionModeByAgent: {},
+                defaultPermissionModeByTargetKey: {}, defaultPersistenceModeByTargetKey: {}, defaultPersistenceModeByAgent: {},
+                compatibility: {}, compatibilityByTargetKey: { 'agent:codex': false, 'agent:claude': false, 'agent:goose': true },
+                defaultBackendTargetKey: 'agent:goose', envVarRequirements: [], isBuiltIn: false, defaultEnabled: true,
+                createdAt: 0, updatedAt: 0, version: '1.0.0',
+            }];
+            persistedDraft.selectedProfileId = 'goose-preset';
+        }
+        settingsState.acpCatalogSettingsV1 = { v: 2, backends: [{
+            id: definitionId, name: legacyGoose ? 'goose' : definitionId, title: legacyGoose ? 'Goose' : 'Custom ACP',
+            launch: { kind: 'command', command: legacyGoose ? 'goose' : 'custom-acp', args: ['acp'] },
+            env: {}, capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown',
+                supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
+            createdAt: 1, updatedAt: 1,
+        }] };
+        settingsState.defaultMultiProviderPoolIdV1 = 'work';
+        settingsState.multiProviderPoolsV1 = [MultiProviderPoolV1Schema.parse({
+            id: 'work', label: 'Work', models: mappedOnly ? [[null, { agentTarget, modelId: 'acp-model' }]] : [],
+            legs: [{
+                group: { service: { pluginId: 'test.provider', localId: 'first' }, groupId: 'one' },
+                fallback: { agentTarget: fallbackTarget, modelId: 'claude-sonnet' },
+            }, {
+                group: { service: { pluginId: 'test.provider', localId: 'second' }, groupId: 'two' },
+                fallback: matchingPool ? { agentTarget, modelId: 'acp-model' } : { agentTarget: fallbackTarget, modelId: 'claude-sonnet' },
+            }],
+        })];
+        const usesPublishedHome = (matchingPool && !admissionUnavailable) || retainedPreset;
+        const serverIdentityId = 'srv_installables_default_pool';
+        if (usesPublishedHome) {
+            const home = await network.addHome('https://installables-default-pool.example.test', homeState.targetAccountId, { serverIdentityId });
+            homeState.targetServerId = serverIdentityId;
+            homeState.targetServerUrl = home.serverUrl;
+            settingsState.serverSelectionActiveTargetId = serverIdentityId;
+        }
+        routeParamsState.value = { machineId: 'machine-1' };
+        persistedDraft.agentTarget = null;
+        persistedDraft.acpSessionModeId = null;
+        await setActiveServerId(homeState.targetServerId);
+        await activateAuthoringScope({ serverId: homeState.targetServerId, accountId: homeState.targetAccountId });
+        const credentials = await restoreCreationAccount();
+        const localStarts: Array<ReturnType<typeof SessionSpawnNewInputV2Schema.parse>> = [];
+        const [
+            { InjectedAuthProvider }, { captureLazyActionAccountContext }, { createSessionCreationActionHttpBoundary },
+            { createPrepareSessionSpawnInput }, { decodeStoredCredentials }, { listSpawnConnectedServicesForActions },
+        ] = sessionCreationCarrierModules;
+        let carrier: Awaited<ReturnType<typeof createSessionCreationActionHttpBoundary>> | null = null;
+        if (usesPublishedHome) {
+            const auth = await renderScreen(<InjectedAuthProvider credentials={credentials}>{null}</InjectedAuthProvider>);
+            onTestFinished(() => auth.unmount());
+            const account = await captureLazyActionAccountContext(homeState.targetServerId);
+            onTestFinished(account.dispose);
+            const daemonCredentials = decodeStoredCredentials(account.credentials);
+            if (!daemonCredentials) throw new Error('Expected credentials for the synthetic daemon');
+            carrier = await createSessionCreationActionHttpBoundary({
+                account, machineId: 'machine-1', tokenEpoch: 0,
+                prepareSessionSpawnNewInput: createPrepareSessionSpawnInput({
+                    token: account.credentials.token, sessionId: '', credentials: daemonCredentials,
+                    admittedAccountEncryptionMode: 'plain', mode: 'plain', ctx: null,
+                    explicitMachineId: 'machine-1',
+                }, { serverId: serverIdentityId, serverHttpBaseUrl: account.endpointUrl }, {
+                    spawnConnectedServicesList: (input, context) => listSpawnConnectedServicesForActions({ ...input, signal: context?.signal }),
+                }),
+                sessionSpawnNew: async ({ admittedInput }) => {
+                    if (!admittedInput) throw new Error('Expected admitted input in the native start effect');
+                    localStarts.push(admittedInput);
+                    createdSessions.set(`${serverIdentityId}|session-created`, createPlainSessionCurrentProjectionRecordFixture({
+                        id: 'session-created', metadata: { path: '/repo', host: 'fixture-host', machineId: 'machine-1' },
+                    }));
+                    return SessionSpawnNewResultV1Schema.parse({ type: 'success', disposition: 'created', sessionId: 'session-created',
+                        executionTarget: admittedInput.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                        initialInput: { status: 'notRequested' } });
+                },
+            });
+            machineActions = carrier;
+        }
+        const hook = await renderNewSessionScreenModel();
+        await waitForHomeGovernance(() => {
+            const props = hook.getCurrent().simpleProps;
+            expect(props.agentPickerSelectedOptionId).toBe(buildConfiguredAcpBackendTargetKey(definitionId));
+            expect(props.selectedMachineId).toBe('machine-1');
+            const chip = props.agentInputExtraActionChips.find((candidate: { key: string }) => candidate.key === 'new-session-multi-provider-pool');
+            expect(chip?.collapsedOptionsPopover?.rootStep.sections[0].options[0]).toMatchObject({ id: 'account-default', subtitle: 'Work' });
+            expect(props.canCreate, JSON.stringify(props.connectionStatus)).toBe(true);
+        });
+        const onAfterCreatedSettled = vi.fn();
+        await invokeHookAction(() => hook.getCurrent().simpleProps.handleCreateSession({ onAfterCreatedSettled }));
+        await waitForHomeGovernance(() => {
+            const diagnostic = JSON.stringify({ status: hook.getCurrent().simpleProps.connectionStatus,
+                alerts: modalAlertMock.mock.calls.map(call => call.slice(0, 2)), settlements: onAfterCreatedSettled.mock.calls });
+            if (admissionUnavailable) {
+                const status = hook.getCurrent().simpleProps.connectionStatus;
+                expect(status?.text, diagnostic).toContain('multi_provider_pool_launch_admission_unavailable');
+                expect(status?.action?.label).toBe('multiProviderPools.startWithoutPool');
+                expect(spawnRequests()).toHaveLength(0);
+            } else if (carrier) {
+                expect(carrier.requests.map(({ input }) => input), diagnostic).toEqual([expect.objectContaining({
+                    agentTarget, multiProviderPoolId: matchingPool ? 'work' : null,
+                })]);
+                expect(spawnRequests()).toHaveLength(0);
+                if (retainedPreset) expect(localStarts, diagnostic).toEqual([expect.objectContaining({ agentTarget })]);
+            } else {
+                expect(spawnRequests(), diagnostic).toHaveLength(1);
+                expect(spawnRequests()[0]?.payload).toMatchObject({ agentTarget });
+            }
+        });
+        if (!matchingPool) expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'accepted', sessionId: 'session-created' });
+    });
+
     it('keeps Custom ACP selected when a valid configured ACP backend is chosen even if the custom ACP CLI is unavailable', async () => {
         settingsState.lastUsedAgent = 'claude';
         settingsState.lastUsedBackendTarget = {
@@ -1565,6 +1781,114 @@ describe('useNewSessionScreenModel (installables)', () => {
         expect(model?.simpleProps?.agentPickerSelectedOptionId).toBe(buildConfiguredAcpBackendTargetKey('custom-preset'));
         expect(model?.simpleProps?.canCreate).toBe(false);
     });
+
+    it('blocks Starting a retained Goose Preset until the Account definition exists', async () => {
+        const { isProfileCompatibleWithBackendTarget } = await import('@happier-dev/protocol/profiles/profileCompatibility');
+        profileCompatibilityState.isProfileCompatibleWithBackendTarget = isProfileCompatibleWithBackendTarget;
+        settingsState.lastUsedAgent = 'claude';
+        settingsState.lastUsedBackendTarget = { kind: 'backend', backendId: 'claude' };
+        settingsState.profiles = [{
+            id: 'goose-preset',
+            name: 'Goose Preset',
+            environmentVariables: [],
+            defaultPermissionModeByAgent: {},
+            defaultPermissionModeByTargetKey: {},
+            defaultPersistenceModeByTargetKey: {},
+            defaultPersistenceModeByAgent: {},
+            compatibility: {},
+            compatibilityByTargetKey: { 'agent:codex': false, 'agent:claude': false, 'agent:goose': true },
+            defaultBackendTargetKey: 'agent:goose',
+            envVarRequirements: [],
+            isBuiltIn: false,
+            defaultEnabled: true,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        }];
+        persistedDraft.agentTarget = null;
+        persistedDraft.selectedProfileId = 'goose-preset';
+        enabledAgentIdsState.value = ['claude'];
+        await restoreCreationAccount();
+
+        const hook = await renderNewSessionScreenModel();
+        const onAfterCreatedSettled = vi.fn();
+        await invokeHookAction(() => hook.getCurrent().simpleProps.handleCreateSession({ onAfterCreatedSettled }));
+
+        expect(spawnRequests().length).toBe(0);
+        expect(onAfterCreatedSettled).toHaveBeenCalledWith({ status: 'rejected' });
+        expect(hook.getCurrent().simpleProps.canCreate).toBe(false);
+        expect(hook.getCurrent().simpleProps.selectedProfileId).toBe('goose-preset');
+        const definitionId = 'registry-f6f3c5c8f04a-goose';
+        const targetKey = buildConfiguredAcpBackendTargetKey(definitionId);
+        expect(hook.getCurrent().simpleProps.agentPickerSelectedOptionId).toBe(targetKey);
+
+        const notice = await renderScreen(<>{hook.getCurrent().simpleProps.composerTopContent}</>);
+        expect(notice.findByTestId('missing-registry-agent-add')).not.toBeNull();
+
+        const goose = {
+            id: definitionId,
+            name: 'goose',
+            title: 'Goose',
+            launch: { kind: 'command', command: 'goose', args: ['acp'] },
+            env: {},
+            capabilities: {
+                supportsLoadSession: true,
+                supportsModes: 'unknown',
+                supportsModels: 'unknown',
+                supportsConfigOptions: 'unknown',
+                promptImageSupport: 'unknown',
+            },
+            createdAt: 1,
+            updatedAt: 1,
+        } satisfies AcpCatalogSettingsV1['backends'][number];
+        settingsState.acpCatalogSettingsV1 = { v: 2, backends: [goose] };
+        await invokeHookAction(() => applyAcpCatalogSnapshot(
+            { serverId: homeState.targetServerId, accountId: homeState.targetAccountId },
+            { status: 'ready', revision: 2, record: { v: 1, definitions: [goose] } },
+            true,
+        ));
+        expect(hook.getCurrent().simpleProps.agentPickerSelectedOptionId).toBe(targetKey);
+        expect(hook.getCurrent().simpleProps.agentLabel).toBe('Goose');
+        expect(notice.findByTestId('missing-registry-agent-add')).toBeNull();
+        await notice.unmount();
+    });
+
+    it('clears a Preset that only supports a deliberately deleted configured Agent', async () => {
+        const { isProfileCompatibleWithBackendTarget } = await import('@happier-dev/protocol/profiles/profileCompatibility');
+        profileCompatibilityState.isProfileCompatibleWithBackendTarget = isProfileCompatibleWithBackendTarget;
+        const removedAgentKey = buildConfiguredAcpBackendTargetKey('deleted-local-agent');
+        settingsState.lastUsedAgent = 'claude';
+        settingsState.lastUsedBackendTarget = { kind: 'backend', backendId: 'claude' };
+        settingsState.profiles = [{
+            id: 'deleted-agent-preset',
+            name: 'Deleted Agent Preset',
+            environmentVariables: [],
+            defaultPermissionModeByAgent: {},
+            defaultPermissionModeByTargetKey: {},
+            defaultPersistenceModeByTargetKey: {},
+            defaultPersistenceModeByAgent: {},
+            compatibility: {},
+            compatibilityByTargetKey: { 'agent:claude': false, 'agent:codex': false, [removedAgentKey]: true },
+            defaultBackendTargetKey: removedAgentKey,
+            envVarRequirements: [],
+            isBuiltIn: false,
+            defaultEnabled: true,
+            createdAt: 0,
+            updatedAt: 0,
+            version: '1.0.0',
+        }];
+        settingsState.acpCatalogSettingsV1 = { v: 2, backends: [] };
+        enabledAgentIdsState.value = ['claude'];
+        persistedDraft.agentTarget = null;
+        persistedDraft.selectedProfileId = 'deleted-agent-preset';
+        await restoreCreationAccount();
+
+        const hook = await renderNewSessionScreenModel();
+
+        expect(hook.getCurrent().simpleProps.selectedProfileId).toBeNull();
+        expect(hook.getCurrent().simpleProps.agentPickerSelectedOptionId).toBe(buildBuiltInBackendTargetKey('claude'));
+    });
+
 
     it('keeps the authored Agent and says why when the selected profile only fits another one', async () => {
         settingsState.lastUsedAgent = 'claude';
@@ -1993,16 +2317,18 @@ describe('useNewSessionScreenModel (installables)', () => {
         })));
     });
 
-    it('enables workspace, session, plugin-reference and slash autocomplete before a session exists', async () => {
+    it('enables workspace, session, discussion, plugin-reference and slash autocomplete before a session exists', async () => {
         const hook = await renderNewSessionScreenModel();
         const model = hook.getCurrent();
 
         expect(model?.simpleProps?.emptyAutocompleteKinds).toEqual([
             'file',
             'session',
+            'discussion',
             'composerReference',
             'skill',
             'slashCommand',
+            'wayOfWorking',
             'expression',
         ]);
 

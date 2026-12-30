@@ -46,13 +46,23 @@ The canonical audience may be a stable `*.localhost` or HTTPS URL and need not e
 the bound API address or port. The native acceptor targets only an unadvertised
 `127.0.0.1` listener owned by `app/api/irohIngress.ts`, which dispatches the original
 HTTP and upgrade events to the same API. Its port never enters a Home descriptor.
+The Home prefers the bound API TCP port number for direct IPv4 UDP and uses the same
+port for IPv6 when available. If the IPv4 bind fails, it logs the fallback to automatically
+assigned UDP ports and tries the usual port again on the next start.
 An ingress-less loopback Home must explicitly close anonymous signup before composition.
 Personal Home bootstrap already closes and verifies signup after creating its first local
 Account; Iroh must not expose the preceding signup window. An existing non-loopback API or
 declared non-loopback ingress retains its own signup policy. Carrier failures leave ordinary
 HTTP/HTTPS running. After the optional carrier settles, startup commits the Home
-descriptor through the existing publisher. If Iroh is unavailable, the configured
-web ingress alone is sufficient for the first anonymous discovery request.
+descriptor through the existing publisher. Any Redis Streams process can publish
+a new HTTPS address when continuity is empty or HTTPS-only. A follower whose
+unchanged publication was superseded stays silent. The holder publishes from
+current continuity. On full Homes with a shared database, followers serve the
+holder's saved Iroh publication when continuity, Home identity, canonical address,
+and the configured HTTPS endpoint match. Public features apply the usual
+direct-address redaction. Followers keep serving the last valid record while the
+holder is stopped. A stale or unreadable copy is omitted. With no saved copy, a
+follower can recover its configured HTTPS address and retains the Iroh identity pin.
 
 On its hosting desktop, a completed managed Personal Home can use its canonical
 loopback listener even when its shareable Iroh descriptor has no reachable address.
@@ -112,7 +122,8 @@ authentication fetches that exact projection before persisting the profile, and 
 same authenticated snapshot for refresh. The existing profile owner reconciles newer observations
 and rejects an identity mismatch or equal-revision conflict instead of creating a second descriptor
 authority. Links the Home writes (invitation, sign-in, password) carry the public shape too; they keep direct
-hints only when neither a relay nor a non-loopback HTTPS address reaches the Home. The server
+hints only when neither a relay nor a non-loopback HTTPS address reaches the Home, and then without
+those of container and virtual machine networks, which no other device reaches. The server
 persists one outer `{ revision, contentKey }` continuity fact so an
 Iroh-to-HTTPS-only transition cannot regress across restart. If retiring Iroh
 from Home settings leaves its key cleanup pending, the eligible holder retries
@@ -1071,8 +1082,8 @@ Both gates are enforced when the relay authorization is minted
 
 The Home's relay port decision is `isPeerTcpTunnelRelayPortAllowed`. The daemon applies
 its own destination policy on both direct and relayed routes. TCP tunnels use local preview
-registrations or service-export bindings. Voice uses the port bound by the daemon's own
-control server and dispatches to the speech application in process.
+registrations or service-export bindings. Voice dispatches to the speech application
+in process without dialing the destination port.
 The preview registration
 and access routes obtain the exact managed occurrence and endpoint through
 `readLocalServicePreviewAdmission` (`app/local/services/preview/admission.ts`), which asks
@@ -1198,7 +1209,11 @@ Partitioned, so native WebKit can retain the cookie. Configured HTTPS terminatio
 the secure defaults. This context selects delivery attributes only; the token, admission,
 registration binding and access checks are unchanged. API token exchanges retain the
 secure defaults.
-Those default attributes also apply to embedded loopback HTTP previews: Chromium's
+The shared response rewriter gives service cookies `SameSite=None; Secure; Partitioned`
+when the browser sends `Sec-Fetch-Storage-Access`, which it does only inside a page of another
+site. On HTTPS it also preserves the application’s explicit `SameSite=None; Secure; Partitioned`
+opt-in. Other service cookies use `SameSite=Lax` when the header is absent.
+Those default admission attributes also apply to embedded loopback HTTP previews: Chromium's
 [cookie access policy](https://chromium.googlesource.com/chromium/src/+/refs/heads/main/net/cookies/cookie_util.cc)
 treats localhost names as trustworthy, including subdomains, and its
 [partitioned-cookie change](https://chromium.googlesource.com/chromium/src/+/0f684d1f369ddfaa15266b233cf13e138cddc0c0%5E%21/)
@@ -1521,7 +1536,7 @@ The configuration table reflects the 0.3 development signer default as of 2026-1
 
 In 0.3 development, binary speech relay instead consumes the canonical voice relay feature
 and application caps plus socket-bound grant signing. It does not require a non-empty TCP
-port allowlist. The daemon requires its own bound control port.
+port allowlist. Voice is dispatched inside the daemon.
 Its payload privacy follows Account mode through a daemon-issued stream key; see
 [Encryption: daemon speech stream payloads](encryption-wire.md#daemon-speech-stream-payloads-03-development).
 

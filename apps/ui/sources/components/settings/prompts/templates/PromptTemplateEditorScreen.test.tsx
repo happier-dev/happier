@@ -1,9 +1,9 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, invokeTestInstanceHandler, renderScreen, standardCleanup } from '@/dev/testkit';
 import { clearActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
-import { runtimeFetch } from '@/utils/system/runtimeFetch';
+import { pushRuntimeFetchOverlay, runtimeFetch } from '@/utils/system/runtimeFetch';
 import { createPlainPromptLibraryCatalogHomeFixture } from '@/dev/testkit/harness/promptLibraryCatalogBoundary';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -183,13 +183,13 @@ describe('PromptTemplateEditorScreen', () => {
         expect(screen.findByTestId('promptTemplate.save')).toBeTruthy();
     });
 
-    it('explains under the command field why a reserved slash command cannot be saved', async () => {
+    it.each(['/clear', '/goal', '/happier-diagnose'])('explains why reserved command %s cannot be saved', async token => {
         const { PromptTemplateEditorScreen } = await import('./PromptTemplateEditorScreen');
         const screen = await renderScreen(React.createElement(PromptTemplateEditorScreen, { invocationId: null }));
 
         await act(async () => {
             screen.changeTextByTestId('promptTemplate.title', 'Clear');
-            screen.changeTextByTestId('promptTemplate.token', '/clear');
+            screen.changeTextByTestId('promptTemplate.token', token);
         });
         await chooseTarget(screen, 'doc-1');
         await act(async () => {
@@ -229,6 +229,67 @@ describe('PromptTemplateEditorScreen', () => {
         await vi.waitFor(() => expect(promptTemplatesRouterReplaceSpy).toHaveBeenCalledWith(`/settings/prompts/templates/${saved.id}`));
     });
 
+    it.each([null, 'saved'])('suspends draft controls during a pending Save (%s)', async invocationId => {
+        if (invocationId) {
+            const scope = storage.getState().settingsScope;
+            if (!scope) throw new Error('Missing template Account');
+            const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
+            await writePromptLibraryRecord(scope, { record: { key: 'invocations', value: { v: 1, entries: [{
+                id: invocationId, token: '/daily', title: 'Daily', target: { kind: 'doc', artifactId: 'doc-1' },
+                behavior: 'insert', allowArgs: false, availableIn: 'global',
+            }] } }, expectedRevision: 4 });
+        }
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        const release = createDeferred<void>();
+        const received = vi.fn();
+        const restore = pushRuntimeFetchOverlay(next => async (input, init) => {
+            if (init?.method === 'POST' && String(input).endsWith(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/invocations`)
+                && received.mock.calls.length === 0) {
+                received();
+                await release.promise;
+                return Response.json({ status: 'conflict', revision: catalog.read().revision });
+            }
+            return next(input, init);
+        });
+        onTestFinished(() => { release.resolve(); restore(); });
+        const { PromptTemplateEditorScreen } = await import('./PromptTemplateEditorScreen');
+        const screen = await renderScreen(<PromptTemplateEditorScreen invocationId={invocationId} />);
+        await act(async () => {
+            screen.changeTextByTestId('promptTemplate.title', 'Weekly');
+            if (!invocationId) screen.changeTextByTestId('promptTemplate.token', 'daily');
+        });
+        if (!invocationId) await chooseTarget(screen, 'doc-1');
+        await act(async () => targetMenu(screen).props.onOpenChange(true));
+        expect(screen.findByTestId('dropdown-option-doc-2')).toBeTruthy();
+        const previouslyOpenSelection = targetMenu(screen).props.onSelect;
+        await screen.pressByTestIdAsync('promptTemplate.save');
+        await vi.waitFor(() => expect(received).toHaveBeenCalledOnce());
+
+        for (const id of ['title', 'token']) expect.soft(screen.findByTestId(`promptTemplate.${id}`)?.props.editable).toBe(false);
+        expect.soft(targetMenu(screen).props.open).toBe(false);
+        expect.soft(targetMenu(screen).props.itemTrigger.itemProps?.disabled).toBe(true);
+        expect.soft(screen.findByTestId('promptTemplate.behavior:insert_on_send')?.props.accessibilityState?.disabled).toBe(true);
+        expect.soft(screen.root.findByType('Switch' as never).props.disabled).toBe(true);
+        // Dropdown selection can arrive after it closes, using the earlier render's callback.
+        await act(async () => previouslyOpenSelection('doc-2'));
+        expect(targetMenu(screen).props.selectedId).toBe('doc-1');
+
+        await act(async () => release.resolve());
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+        expect(screen.findByTestId('promptTemplate.title')?.props.value).toBe('Weekly');
+        expect(screen.findByTestId('promptTemplate.title')?.props.editable).not.toBe(false);
+        await chooseTarget(screen, 'doc-2');
+        await screen.pressByTestIdAsync('promptTemplate.save');
+        await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({
+            entries: [{ title: 'Weekly', target: { artifactId: 'doc-2' } }],
+        }));
+        if (invocationId) expect(promptTemplatesRouterReplaceSpy).not.toHaveBeenCalled();
+        else await vi.waitFor(() => expect(promptTemplatesRouterReplaceSpy).toHaveBeenCalledWith(
+            expect.stringMatching(/^\/settings\/prompts\/templates\/.+/),
+        ));
+    });
+
     it('honors Action Off for a complete new template before writing the catalog', async () => {
         const { Modal } = await import('@/modal');
         vi.mocked(Modal.alert).mockClear();
@@ -255,7 +316,7 @@ describe('PromptTemplateEditorScreen', () => {
         if (!scope) throw new Error('Missing admitted template Account');
         const { writePromptLibraryRecord } = await import('@/sync/api/account/apiPromptLibraryCatalog');
         await writePromptLibraryRecord(scope, { record: { key: 'invocations', value: { v: 1, entries: [{
-            id: 'saved', token: '/daily', title: 'Daily', target: { kind: 'doc', artifactId: 'doc-1', serverId: scope.serverId },
+            id: 'saved', token: state === 'current' ? '/goal' : '/daily', title: 'Daily', target: { kind: 'doc', artifactId: 'doc-1', serverId: scope.serverId },
             behavior: 'insert', allowArgs: false, availableIn: 'session_only',
         }] } }, expectedRevision: 4 });
         catalog.mutations.length = 0;
@@ -314,7 +375,7 @@ describe('PromptTemplateEditorScreen', () => {
             expect(Modal.alert).not.toHaveBeenCalled();
             return;
         }
-        await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', title: 'Weekly',
+        await vi.waitFor(() => expect(catalog.read().record.value).toMatchObject({ entries: [{ id: 'saved', token: '/goal', title: 'Weekly',
             availableIn: 'session_only', target: { serverId: scope.serverId } }] }));
         expect(catalog.mutations).toEqual([{ key: 'invocations', expectedRevision: 5 }]);
         await deleteTemplate();

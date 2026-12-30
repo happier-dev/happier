@@ -1,10 +1,8 @@
 import { RollingNumber } from './RollingNumber';
 import { formatStatCount, readCount, statsUrl, usePublicStat } from './publicStats';
 import { rich } from '../i18n/rich';
+import { DOWNLOAD_TOTAL } from '../data/downloads';
 import { useSiteData } from '../i18n/siteData';
-
-/** Measured 2026-08-04; only shown until the published stats load. */
-const FALLBACK_DOWNLOAD_TOTAL = 10000;
 
 type DownloadStatsPayload = {
     totalDownloads: number;
@@ -24,7 +22,7 @@ type DownloadStatsProps = {
 
 export function DownloadStats({
     className = '',
-    fallbackTotal = FALLBACK_DOWNLOAD_TOTAL,
+    fallbackTotal = DOWNLOAD_TOTAL,
     url = import.meta.env.VITE_DOWNLOAD_STATS_URL ?? statsUrl('downloads.json'),
 }: DownloadStatsProps) {
     const { pageProse: { PAGE_PROSE } } = useSiteData();

@@ -1,5 +1,5 @@
 import type { SkillListItemV1 } from './skillLibraryItemV1.js';
-import { resolveSkillReachV1 } from './firstPartySkillsV1.js';
+import { resolveSkillReachV1 } from './firstPartySkillReachV1.js';
 export type SkillAccountStatusV1 = 'off' | 'update' | 'modified' | 'pinned' | 'unused';
 const notRecentlyUsedMs = 30 * 86_400_000;
 export function deriveSkillAccountStatusesV1(item: SkillListItemV1,

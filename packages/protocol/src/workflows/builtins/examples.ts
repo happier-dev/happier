@@ -1,3 +1,4 @@
+import { projectSessionQuestionAnswerResultFields } from '../../actions/specs/session/interaction.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { SessionInitialTriggerV1Schema, type SessionInitialTriggerV1 } from '../triggers/workflowTriggerActionsV1.js';
 import type { z } from '../../zodRuntimePolicy.js';
@@ -15,7 +16,7 @@ import { createBackupVerifyWorkflowV1, createDailyHealthDigestWorkflowV1, create
 import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '../../projects/readinessV1.js';
 import { createPullRequestReviewWorkflowV1, REVIEW_PULL_REQUEST_WORKFLOW_V1 } from './pullRequestReview.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './repositoryReview.js';
-import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1 } from './taskWorkExamples.js';
+import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1, WORK_THROUGH_A_JOB_EXAMPLE_V1 } from './taskWorkExamples.js';
 
 export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes',
@@ -24,7 +25,7 @@ export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'check-for-drift', 'run-a-job-on-a-schedule',
   'backup-verify', 'nightly-backups', 'restore-drill', 'daily-health-digest', 'restart-when-needed', 'deployment-move', 'deployment-data-move',
   'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
-  'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
+  'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident', 'work-through-a-job',
   'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
   'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
   'notify-when-session-blocked', 'triage-session-questions', 'summarize-arrived-file',
@@ -160,16 +161,16 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
       id: 'status',
       name: 'Read pending session requests',
       actionId: 'session.status.get',
-      input: { sessionId: input('sourceSessionId'), live: literal(false) },
+      input: { sessionId: input('sourceSessionId'), live: literal(false), evaluateTriggeringQuestion: literal(true) },
     },
     {
       kind: 'if',
       id: 'gate',
-      name: 'If there is no triggering question',
-      when: { kind: 'not', condition: { kind: 'exists', value: result('status', ['triggeringPendingRequest']) } },
+      name: 'If the triggering question needs a person',
+      when: { kind: 'compare', operator: 'eq', left: result('status', ['triggeringQuestionDecision', 'allowed']), right: literal(false) },
       then: [{
         kind: 'finish', id: 'finish-no-work', name: 'Nothing to triage', outcome: 'no_work',
-        summary: literal('This workflow needs a triggering question'),
+        summary: result('status', ['triggeringQuestionDecision', 'reason'], { kind: 'outer', levels: 1 }),
       }],
       otherwise: [],
     },
@@ -188,29 +189,13 @@ const triageSessionQuestions: WorkflowDefinitionV1 = {
           type: 'object',
           required: ['decision', 'reason'],
           additionalProperties: false,
-          // An affirmative result must supply a nonempty answer list.
-          not: {
-            type: 'object',
-            additionalProperties: false,
-            properties: { decision: { const: 'answer' }, reason: {}, answers: { type: 'array', maxItems: 0 } },
-          },
+          anyOf: [
+            { type: 'object', properties: { decision: { const: 'abstain' } }, required: ['decision'] },
+            { type: 'object', properties: { answers: { type: 'array', minItems: 1 } }, required: ['answers'] },
+          ],
           properties: {
             decision: { type: 'string', enum: ['answer', 'abstain'] },
-            reason: { type: 'string' },
-            answers: {
-              type: 'array',
-              items: {
-                type: 'object',
-                required: ['question'],
-                additionalProperties: false,
-                properties: {
-                  question: { type: 'string' },
-                  values: { type: 'array', items: { type: 'string' } },
-                  freeText: { type: 'string' },
-                  note: { type: 'string' },
-                },
-              },
-            },
+            ...projectSessionQuestionAnswerResultFields(),
           },
         },
       },
@@ -414,7 +399,6 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
           schema: {
             type: 'object',
             required: ['outcome', 'fingerprint', 'summary'],
-            additionalProperties: true,
             properties: {
               outcome: { type: 'string', enum: ['no_work', 'continue'] },
               fingerprint: { type: 'string' },
@@ -462,26 +446,28 @@ function createCheckFirstStarterWorkflowV1(params: Readonly<{
 const checkFirstCiFailure = createCheckFirstStarterWorkflowV1({
   checkName: 'Check CI status',
   checkInput: [
-    ['repository', 'nameWithOwner'], ['checks', 'pullRequestNumber'], ['checks', 'headSha'],
-    ['checks', 'currentHeadSha'], ['checks', 'selection'], ['checks', 'state'], ['checks', 'complete'],
+    ['repository', 'nameWithOwner'], ['checks'],
   ].map(path => ({ kind: 'trigger_event', event: checksCompleted.eventRef, path })),
   checkCode: `
-const [repository, pullRequestNumber, headSha, currentHeadSha, selection, state, complete] = Array.isArray(input) ? input : [];
+const [repository, checks] = Array.isArray(input) ? input : [];
+const { pullRequestNumber, headSha, currentHeadSha, selection, state, complete, failedChecks } = checks ?? {};
 if (!repository || !pullRequestNumber || !headSha || headSha !== currentHeadSha || !selection || !complete
     || !['passed', 'failed', 'neutral'].includes(state)) {
   throw Object.assign(new Error('Completed CI checks for the current pull request head are required'), {
     code: 'source_unavailable',
   });
 }
-const fingerprint = JSON.stringify([repository, pullRequestNumber, headSha, selection, state]);
-if (state !== 'failed') return { outcome: 'no_work', fingerprint, summary: 'No failing CI checks' };
-return { outcome: 'continue', fingerprint, summary: 'Failing CI checks',
-  checkTarget: JSON.stringify({ repository, pullRequestNumber, headSha, selection }) };
+const fingerprintFields = [repository, pullRequestNumber, headSha, selection, state];
+if (state !== 'failed') return { outcome: 'no_work', fingerprint: JSON.stringify(fingerprintFields), summary: 'No failing CI checks' };
+if (failedChecks !== undefined) fingerprintFields.push(failedChecks.map(check => check.key));
+return { outcome: 'continue', fingerprint: JSON.stringify(fingerprintFields), summary: 'Failing CI checks',
+  checkTarget: JSON.stringify({ repository, pullRequestNumber, headSha, selection,
+    failedCheckNames: failedChecks?.map(check => check.name) }) };
 `,
   dataField: 'checkTarget',
   agentId: 'investigate-ci',
   agentName: 'Investigate failing CI checks',
-  agentPrompt: 'Read-only first: find the failed CI jobs and logs for the supplied repository, pull request and head commit. Explain the root cause with file/line evidence and propose at most one focused repair round in a draft pull request. Never merge automatically.',
+  agentPrompt: 'Read-only first: investigate the supplied failed check names and their logs for this repository, pull request and head commit. If no names were supplied, identify the failed checks for that head. Explain the root cause with file/line evidence and propose at most one focused repair round in a draft pull request. Never merge automatically.',
 });
 
 const checkFirstSentryRegression = createCheckFirstStarterWorkflowV1({
@@ -511,16 +497,19 @@ const deploymentBackupSchedules = readSelectedBackupSchedulesBlock();
 const deploymentHealthCheck = createCheckFirstStarterWorkflowV1({
   inputs: [projectReadinessScopeInput, backupAutomationIdsInput],
   checkName: 'Check deployment health',
-  checkInput: [result(deploymentReadiness.id), result(deploymentBackupSchedules.id)],
+  checkInput: [result(deploymentReadiness.id), result(deploymentBackupSchedules.id), input(backupAutomationIdsInput.name)],
   checkCode: `
-const [report, schedules] = Array.isArray(input) ? input : [];
+const [report, schedules, backupAutomationIds] = Array.isArray(input) ? input : [];
 if (!Array.isArray(report?.facts)) throw Object.assign(new Error('Project readiness facts are required'), { code: 'source_unavailable' });
 if (!Array.isArray(schedules)) throw Object.assign(new Error('Backup schedule results are required'), { code: 'source_unavailable' });
 const health = report.facts.filter(fact => fact.kind === 'health' || fact.kind === 'backups');
 const missed = [];
 let schedulesUnavailable = false;
 for (const row of schedules) {
-  const set = row.results?.[${JSON.stringify(deploymentBackupSchedules.body[0]!.id)}]?.sets?.[0];
+  // Loop results are keyed by the authored IDs, which can change when inserting the recipe.
+  const automationId = backupAutomationIds[row.index];
+  const set = Object.values(row.results ?? {}).flatMap(result => result?.sets ?? [])
+    .find(set => set.automationId === automationId);
   if (set?.health !== 'available' || !Array.isArray(set.missedSchedules)) {
     schedulesUnavailable = true;
     continue;
@@ -583,11 +572,11 @@ const source = trigger?.flakes ?? trigger?.testRuns ?? input ?? null;
 if (source === null || source === undefined || (!Array.isArray(source) && !Array.isArray(source.flakes))) throw Object.assign(new Error("Flaky test runs payload is required"), { code: "source_unavailable" });
 const flakes = Array.isArray(source) ? source : source.flakes;
 if (flakes.length === 0) return { outcome: "no_work", fingerprint: "tests-stable", summary: "No repeated flaky tests", flakes: "" };
-const names = flakes.map((f) => {
-  const identity = f?.name ?? f?.testId ?? f;
+const ids = flakes.map((f) => {
+  const identity = f?.testId ?? f?.name ?? f;
   return JSON.stringify(identity !== null && typeof identity === "object" ? identity : String(identity));
 }).sort();
-return { outcome: "continue", fingerprint: \`flakes:[\${names.join(",")}]\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
+return { outcome: "continue", fingerprint: \`flakes:[\${ids.join(",")}]\`, summary: \`\${flakes.length} flaky test(s) detected\`, flakes: JSON.stringify(flakes) };
 `,
   dataField: 'flakes',
   agentId: 'collect-flake-evidence',
@@ -701,11 +690,12 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('repo-hygiene-sweep', 'repoHygieneSweep', REPOSITORY_REVIEW_WORKFLOW_V1),
   example('work-a-labelled-queue', 'workALabelledQueue', WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1),
   example('fix-an-incident', 'fixAnIncident', FIX_AN_INCIDENT_EXAMPLE_V1),
+  example('work-through-a-job', 'workThroughAJob', WORK_THROUGH_A_JOB_EXAMPLE_V1),
   example('check-first-ci-failure', 'checkFirstCiFailure', checkFirstCiFailure, checksCompleted),
   example('check-first-sentry-regression', 'checkFirstSentryRegression', checkFirstSentryRegression, sentryIssueTransition),
   example('check-first-deployment-health', 'checkFirstDeploymentHealth', checkFirstDeploymentHealth, offUntilConfigured('*/10 * * * *')),
-  example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory, offUntilConfigured('0 9 * * 1')),
-  example('check-first-flaky-test-evidence', 'checkFirstFlakyTestEvidence', checkFirstFlakyTestEvidence, offUntilConfigured('0 */6 * * *')),
+  example('check-first-dependency-advisory', 'checkFirstDependencyAdvisory', checkFirstDependencyAdvisory),
+  example('check-first-flaky-test-evidence', 'checkFirstFlakyTestEvidence', checkFirstFlakyTestEvidence),
   example('notify-when-session-blocked', 'notifyWhenSessionBlocked', notifyWhenSessionBlocked, {
     kind: 'sessionLifecycle',
     enabled: true,

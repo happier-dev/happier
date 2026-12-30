@@ -1,3 +1,4 @@
+import { selectOwnOrTeamConnectedAccountFormOption } from '@happier-dev/cli-common/connectedAccounts';
 import { recordFailureCause } from '@/diagnostics/recordFailureCause';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -15,7 +16,8 @@ import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/host
 import { DEPLOYMENT_RECEIPT_CHANGED_EVENT_REF_V1, isDeploymentReceiptChangedEventV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import type { WorkflowBlock } from '@happier-dev/protocol/workflows';
+import type { WorkflowBlock, WorkflowCondition } from '@happier-dev/protocol/workflows';
+import { DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { z } from 'zod/mini';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
@@ -65,11 +67,19 @@ export function preparePreviewWatchEndForHost(listed: unknown, close: readonly W
     const set = readPreviewTriggerSet(WorkflowTriggerListResultV1Schema.parse(listed).sets);
     const trigger = set?.triggers.find(item => item.kind === 'pluginEvent');
     if (!set || !trigger?.enabled) return undefined;
+    const closed: WorkflowCondition[] = close.flatMap((block): WorkflowCondition[] => {
+        if (block.kind !== 'action' || block.actionId !== DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1) return [];
+        const deleted: WorkflowCondition = { kind: 'exists',
+            value: { kind: 'result', producer: { blockId: block.id, scope: { kind: 'current' } }, path: [] } };
+        const teardowns = block.input.teardownDeploymentIds;
+        if (teardowns?.kind !== 'list') return [deleted];
+        // Teardown can remove a receiptless preview directly. Its removal field, when present, is literal true.
+        return [{ kind: 'any', conditions: [deleted, ...teardowns.items.flatMap((item): WorkflowCondition[] =>
+            item.kind === 'result' ? [{ kind: 'exists', value: { ...item, path: ['environmentRemoved'] } }] : [])] }];
+    });
     // The expected revision keeps the watch when somebody turns previews on again meanwhile.
     return { kind: 'action', id: 'preview-watch-end', actionId: 'workflow.trigger.update',
-        // A preview that could not be deleted still needs the watch.
-        onlyWhen: { kind: 'all', conditions: close.flatMap(block => block.kind === 'action' && block.actionId === 'deployments.environments.delete'
-            ? [{ kind: 'exists' as const, value: { kind: 'result' as const, producer: { blockId: block.id, scope: { kind: 'current' as const } }, path: [] } }] : []) },
+        onlyWhen: { kind: 'all', conditions: closed },
         input: { automationId: { kind: 'literal', value: set.automationId }, triggerId: { kind: 'literal', value: trigger.id },
             expectedRevision: { kind: 'literal', value: set.revision }, patch: { kind: 'literal', value: { enabled: false } } } };
 }
@@ -121,8 +131,11 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                 return binding?.account;
             },
             async list(): Promise<WatcherOptions['options']> {
-                const options = await host.listActionFormConnectedAccountOptions?.({ ...authorization, signal });
-                return (options ?? []).flatMap(option => 'nativeServicePath' in option ? [] : [option]);
+                const options = await host.listActionFormConnectedAccountOptions?.({
+                    purpose: authorization.purpose, serviceRefs: authorization.serviceRefs, signal,
+                    selectOption: selectOwnOrTeamConnectedAccountFormOption,
+                });
+                return [...(options ?? [])];
             },
         };
     }

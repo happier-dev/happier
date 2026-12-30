@@ -4,6 +4,11 @@ import type {
 } from '../sessions/changes/types.js';
 import type { ReviewMetadataV1 } from './reviewArtifactV1.js';
 
+/** File extensions used by browser UI components, page markup, and stylesheets. */
+export function isReviewUiFileV1(path: string): boolean {
+  return /\.(?:tsx|jsx|vue|svelte|astro|html?|css|scss|sass|less)$/i.test(path);
+}
+
 type CoveringReview = Pick<
   ReviewMetadataV1,
   'state' | 'sourceSessionId' | 'sourceSessionSeq'

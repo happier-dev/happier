@@ -163,16 +163,19 @@ function resolveHandoffEntryViewport(snapshot: TranscriptExitEntrySnapshot) {
 type TranscriptEntryViewportForRender = Readonly<{
     jumpToSeq: number | null;
     sessionId: string;
+    prefersWaitingPlanTail: boolean;
     viewport: ReturnType<typeof resolveEntryViewportSnapshot>;
 }>;
 
 export function useTranscriptEntryViewportForRender({
     handoffViewport,
     jumpToSeq,
+    waitingPlanAtEntryTail = false,
     sessionId,
 }: Readonly<{
     handoffViewport: TranscriptExitEntrySnapshot | null;
     jumpToSeq: number | null;
+    waitingPlanAtEntryTail?: boolean;
     sessionId: string;
 }>): TranscriptEntryViewportForRender {
     // The renderer can publish provisional at-end observations before the entry layout
@@ -183,10 +186,14 @@ export function useTranscriptEntryViewportForRender({
         entry = {
             jumpToSeq,
             sessionId,
+            prefersWaitingPlanTail: false,
             viewport: jumpToSeq === null && handoffViewport
                 ? resolveHandoffEntryViewport(handoffViewport)
                 : resolveEntryViewportSnapshot(readSessionViewportForEntry(sessionId)),
         };
+    }
+    if (waitingPlanAtEntryTail && jumpToSeq === null && !entry.prefersWaitingPlanTail) {
+        entry = { ...entry, prefersWaitingPlanTail: true, viewport: resolveEntryViewportSnapshot(null) };
     }
     useCommittedTranscriptRef(committedEntryRef, entry);
     return entry;
@@ -297,7 +304,7 @@ export function useTranscriptSessionEntryLifecycle(
     ]);
 
     React.useLayoutEffect(() => {
-        const claimedHandoffViewport = entryJumpToSeq === null
+        const claimedHandoffViewport = entryJumpToSeq === null && !entryViewportForRender.prefersWaitingPlanTail
             ? deps.sameSessionHandoffClaimedViewportRef.current
             : null;
         const resolvedEntryViewport = claimedHandoffViewport
@@ -377,6 +384,7 @@ export function useTranscriptSessionEntryLifecycle(
         deps.commitBottomFollowModeState,
         deps.isLoaded,
         entryJumpToSeq,
+        entryViewportForRender.prefersWaitingPlanTail,
         resolvedEntryViewportForRender,
         deps.lifecycleHost,
         deps.sessionId,

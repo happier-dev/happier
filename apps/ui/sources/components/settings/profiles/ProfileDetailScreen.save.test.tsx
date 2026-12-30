@@ -15,6 +15,8 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import {
     createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
+import { ACP_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { prepareLegacyProfileRecordsV1 } from '@happier-dev/protocol/profiles/read';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -29,7 +31,9 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/pr
 import type { AlertButton } from '@/modal/types';
 import { HeaderHeightContext } from 'expo-router/build/react-navigation/elements/index';
 import type { ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { t } from '@/text';
+import { portableSetupOmissionLabel } from '@/components/profiles/portableSetupOmissionLabel';
 import { SessionInitialTriggerV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { formatTriggerSetSummary } from '@/components/workflows/triggers/formatTriggerSummary';
 import { Modal } from '@/modal';
@@ -88,11 +92,15 @@ const { createEmptyCustomProfile } = await import('@/sync/domains/profiles/profi
 
 async function setupAcknowledgedSave(options: Readonly<{
     artifacts?: Pick<ArtifactStoreBoundary, 'handle'>;
+    emptyAgentCatalog?: boolean;
     initialRecord?: ProfileRecordV1 | ((homeId: string) => ProfileRecordV1);
     holdInitialCatalog?: boolean;
-    useProfiles?: boolean;
+    wrapChatCodeBlocks?: boolean;
     teams?: boolean;
+    publishTurnedOff?: boolean;
     machines?: readonly ReturnType<typeof createPlainMachineRowFixture>[];
+    /** Answers a Session's full read. */
+    readSession?: (id: string) => Promise<Response>;
 }> = {}) {
         await loadSyncSingletonForTests();
         const initial = storage.getState();
@@ -129,8 +137,10 @@ async function setupAcknowledgedSave(options: Readonly<{
                     ? { ok: false, error: 'Machine catalog is not served by this fixture', errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND }
                     : {});
             } } : {}),
-            request: async (url, init) => {
+            request: createSessionReadBatchFetchBoundary(async (url, init) => {
             const path = new URL(String(url)).pathname;
+            const readSessionId = /^\/v2\/sessions\/([^/]+)$/.exec(path)?.[1];
+            if (readSessionId && options.readSession) return options.readSession(readSessionId);
             if (path === '/v1/machines') return Response.json(options.machines ?? []);
             if (options.machines) {
                 const findMachine = (id: string) => options.machines?.find(machine => machine.id === id) ?? null;
@@ -148,11 +158,15 @@ async function setupAcknowledgedSave(options: Readonly<{
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain',
                 v: {
-                    ...(options.useProfiles === undefined ? {} : { useProfiles: options.useProfiles }),
-                    ...(options.teams ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-                        approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] },
+                    ...(options.wrapChatCodeBlocks === undefined ? {} : { wrapChatCodeBlocks: options.wrapChatCodeBlocks }),
+                    ...(options.teams || options.publishTurnedOff ? { actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                        ...(options.teams ? { approvalWaivedSurfaces: { 'launch_profiles.create': ['ui'] } } : {}),
+                        ...(options.publishTurnedOff ? { actions: { 'launch_profiles.publish': { enabled: false } } } : {}),
                     }) } : {}),
                 } } });
+            if (path === ACP_CATALOG_ROWS_ROUTE_V1 && options.emptyAgentCatalog) {
+                return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } } });
+            }
             const artifactResponse = options.artifacts?.handle(`${path}${new URL(String(url)).search}`, init);
             if (artifactResponse) return artifactResponse;
             // An exact-kind read (shared launch Profiles) answers the filtered envelope.
@@ -201,7 +215,7 @@ async function setupAcknowledgedSave(options: Readonly<{
                 return response;
             }
             return new Response(null, { status: 404 });
-        } });
+        }) });
         onTestFinished(async () => {
             catalogRelease.resolve();
             displayRefreshRelease.resolve();
@@ -332,19 +346,26 @@ describe('Profile editor acknowledged save', () => {
         expect(save.writtenRecord()).toBeNull();
     });
 
-    it('chooses a replacement Machine for a removed Preset pin and saves it', async () => {
+    it.each([
+        { selected: 'old-machine', keepsDirectory: true },
+        { selected: 'new-machine', keepsDirectory: false },
+    ])('saves the Preset pin after choosing $selected', async ({ selected, keepsDirectory }) => {
         const profile = { ...createEmptyCustomProfile(), name: 'Release prep' };
         const save = await setupAcknowledgedSave({ initialRecord: () => ({
             v: 1, id: profile.id, definition: { kind: 'inline', profile: {
                 ...profile, placement: { fixed: { serverId: 'srv_profile_save_inventory_test', machineId: 'old-machine' }, directory: '/work/release' },
             } },
             enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
-        }) });
+        }), machines: keepsDirectory ? [
+            createPlainMachineRowFixture({ id: 'old-machine', accountId: 'alice' }),
+        ] : [] });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: profile.id }} />);
         vi.mocked(Modal.show).mockClear();
         const start = () => screen.findHostByTestId('settings.profiles.detail.start');
-        await vi.waitFor(() => expect(start()?.props.accessibilityHint ?? start()?.props['aria-description'])
-            .toBe(t('machine.removedMachine')));
+        if (!keepsDirectory) {
+            await vi.waitFor(() => expect(start()?.props.accessibilityHint ?? start()?.props['aria-description'])
+                .toBe(t('machine.removedMachine')));
+        }
         await screen.pressByTestIdAsync('profile-slim-placement');
         await vi.waitFor(() => expect(screen.findHostByTestId('profile-slim-placement:choose-machine')).not.toBeNull());
         await screen.pressByTestIdAsync('profile-slim-placement:choose-machine');
@@ -360,13 +381,20 @@ describe('Profile editor acknowledged save', () => {
         expect(save.writtenRecord()).toBeNull();
 
         // The picker answers with the Machine's name beside its identity.
-        const target = { serverId: save.scope.serverId, machineId: 'new-machine' };
-        await act(async () => { opened.props!.onSelect({ ...target, machineDisplayName: 'New Mac' }); });
+        const target = { serverId: save.scope.serverId, machineId: selected };
+        await act(async () => { opened.props!.onSelect({ ...target, machineDisplayName: 'Selected Mac' }); });
+        expect(screen.findByTestId('profile-slim-placement-directory')?.props.value ?? '').toBe(
+            keepsDirectory ? '/work/release' : '',
+        );
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release preparation'); });
         await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
         await vi.waitFor(() => expect(save.writtenRecord()).not.toBeNull());
         expect(alerts).not.toHaveBeenCalled();
         const written = save.writtenRecord()?.definition;
-        expect(written?.kind === 'inline' ? written.profile : null).toMatchObject({ placement: { fixed: target } });
+        const placement = written?.kind === 'inline' ? written.profile.placement : null;
+        expect(placement).toEqual(keepsDirectory
+            ? { fixed: { serverId: 'srv_profile_save_inventory_test', machineId: selected }, directory: '/work/release' }
+            : { fixed: target });
     });
 
     it('disables Start when the Preset pin is absent from the settled Home inventory', async () => {
@@ -400,6 +428,19 @@ describe('Profile editor acknowledged save', () => {
 
         expect(screen.findByTestId('settings.profiles.detail.lastUsed')).not.toBeNull();
         expect(save.writtenRecord()).toBeNull();
+    });
+
+    it('offers Add Registry Agent on a Preset transferred from 0.2 with Goose', async () => {
+        const profile = { id: 'release-with-goose', name: 'Release with Goose', defaultBackendTargetKey: 'agent:goose',
+            createdAt: 1, updatedAt: 2 };
+        const transfer = prepareLegacyProfileRecordsV1({ profiles: [profile] });
+        if (transfer.status !== 'complete') throw new Error('Expected the predecessor Preset to transfer');
+        await setupAcknowledgedSave({ initialRecord: transfer.records[0], emptyAgentCatalog: true });
+
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: profile.id }} />);
+
+        expect(screen.findHostByTestId('settings.profiles.detail.start')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('missing-registry-agent-add')).not.toBeNull());
     });
 
     it('opens the ordinary composer with the saved Preset without editing the record', async () => {
@@ -445,11 +486,15 @@ describe('Profile editor acknowledged save', () => {
         expect(name()?.props.value).toBe(profile.name);
         expect(name()?.props.editable).not.toBe(false);
 
-        act(() => { screen.changeTextByTestId('profile-slim-name', 'Unsaved release setup'); });
+        act(() => {
+            screen.changeTextByTestId('profile-slim-name', 'Unsaved release setup');
+            screen.changeTextByTestId('profile-slim-description', 'Unsaved release description');
+        });
         changeConnectivity('offline');
         expect(screen.findHostByTestId('settings.profiles.detail.save')).toBeNull();
         changeConnectivity('online');
         expect(name()?.props.value).toBe('Unsaved release setup');
+        expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Unsaved release description');
         expect(save.writtenId()).toBeNull();
     });
 
@@ -482,6 +527,31 @@ describe('Profile editor acknowledged save', () => {
         expect(save.writtenRecord()).toBeNull();
     });
 
+    it('retries a failed first Account catalog read from the rail beside a built-in Preset', async () => {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { profileRoute } = await import('./profileCollectionRoutes');
+        const { router } = await import('expo-router');
+        const save = await setupAcknowledgedSave({ holdInitialCatalog: true });
+        const profileId = 'builtin:work';
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="builtin-work" ref={{ kind: 'settings', params: { pageId: `profiles/${profileId}` } }}
+                pathname={profileRoute(profileId)} navigation={router} focused visible>
+                <ProfileCollectionRail />
+                <ProfileDetailScreen target={{ kind: 'profile', profileId }} />
+            </DestinationInstanceHost>,
+        );
+        await vi.waitFor(() => expect(save.catalogRequests()).toBe(1));
+        await act(async () => { save.failCatalog(); });
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.rail.readFailed')).not.toBeNull());
+        expect(screen.findByTestId('settings.profiles.detail.header')).not.toBeNull();
+        expect(screen.findByTestId('settings.profiles.rail.readFailed.retry')).not.toBeNull();
+
+        save.recoverCatalog();
+        await screen.pressByTestIdAsync('settings.profiles.rail.readFailed.retry');
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.rail.readFailed')).toBeNull());
+        expect(screen.findByTestId('settings.profiles.detail.header')).not.toBeNull();
+    });
+
     it.each(['saved detail', 'wide collection rail'] as const)('loads the cold Account catalog for %s', async surface => {
         const profile = { ...createEmptyCustomProfile(), name: 'Research' };
         const save = await setupAcknowledgedSave({ holdInitialCatalog: true, initialRecord: {
@@ -496,6 +566,156 @@ describe('Profile editor acknowledged save', () => {
         const visibleId = surface === 'saved detail' ? 'settings.profiles.detail.header' : `settings.profiles.row.${profile.id}`;
         await vi.waitFor(() => expect(screen.findByTestId(visibleId)).not.toBeNull());
         expect(save.catalogRequests()).toBe(1);
+    });
+
+    it('opens the finished Session start as an unsaved Preset and saves its setup', async () => {
+        const save = await setupAcknowledgedSave();
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+        const { ProviderConnectionIdSchema } = await import('@happier-dev/protocol/providers/ids');
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const targetKey = 'agent:happier.agent.claude/claude';
+        const directory = '/work/releases';
+        const modelSelection = { v: 2, updatedAt: 12, ref: {
+            source: 'account_provider_connection', agentTargetKey: targetKey,
+            providerConnectionId: ProviderConnectionIdSchema.parse('release-provider'), modelId: 'release-model',
+        } } as const;
+        const configuration = {
+            model: { value: 'release-model', updatedAtMs: 12 }, mode: { value: null, updatedAtMs: 12 },
+            permissionIntent: { value: null, updatedAtMs: 12 }, options: { effort: { value: 'high', updatedAtMs: 12 } },
+        };
+        const approvalProfileId = 'release-review';
+        const correspondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'fixture', creationKey: 'finished-release-session' },
+            recipe: { agentTarget, execution: { machineId: 'original-home-machine', directory: { kind: 'path', path: directory } },
+                organization: { folderId: null, tagIds: [] }, requestedPermissionMode: 'read-only',
+                modelSelection, configuration, approvalProfileId,
+                checkout: { kind: 'git_worktree', finalDirectory: directory, baseRef: 'main', branchMode: 'new' } },
+        });
+        const metadata = buildCommittedLaunchMetadata({
+            options: { sessionCreationCorrespondence: correspondence }, directory,
+        });
+        const session = createSessionFixture({
+            id: 'finished-release-session', serverId: save.scope.serverId, active: false,
+            metadata: { ...metadata, host: 'dev', homeDir: '/home/alice', path: '/work/moved',
+                summary: { text: 'Private Session conversation', updatedAt: 1 } },
+        });
+        await act(async () => storage.getState().applySessions([session]));
+        const { projectSessionStartPresetEditorSetup } = await import('@/components/profiles/edit/projectPresetEditorSetup');
+        expect(projectSessionStartPresetEditorSetup(session, save.scope.serverId)).toMatchObject({
+            status: 'ready', removed: ['placement', 'model'],
+        });
+        const { newProfileFromSessionRoute } = await import('./profileCollectionRoutes');
+        const route = new URL(newProfileFromSessionRoute(session.id, save.scope), 'https://app.example.test');
+        routeParams.newProfile = Object.fromEntries(route.searchParams);
+        onTestFinished(() => { routeParams.newProfile = undefined; });
+
+        const screen = await renderScreen(<NewProfileRoute />);
+        await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
+        const setup = {
+            preferredAgentTargetKey: targetKey, approvalProfileId, checkout: 'create_worktree',
+            configuration: { ...configuration, model: { value: null, updatedAtMs: 12 } },
+            defaultPermissionModeByTargetKey: { [targetKey]: 'read-only' },
+        };
+        const draftProfile = screen.findByType(LaunchProfileEditForm).props.profile;
+        expect(draftProfile).not.toHaveProperty('placement');
+        expect(draftProfile).not.toHaveProperty('preferredModelSelection');
+        expect(draftProfile).toMatchObject(setup);
+        expect(screen.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull();
+        for (const removed of ['placement', 'model'] as const) expect(screen.getTextContent()).toContain(portableSetupOmissionLabel(removed));
+        // The page names the Session it was made from and leads back to it.
+        const link = screen.find(node => node.props.testID === 'settings.profiles.detail.fromSession'
+            && node.findAll(child => typeof child.props.onPress === 'function').length > 0);
+        await act(async () => { link!.findAll(child => typeof child.props.onPress === 'function')[0]!.props.onPress(); });
+        expect(navigation.push.mock.lastCall?.[0]).toContain(`/session/${session.id}`);
+        expect(save.writtenRecord()).toBeNull();
+
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release work'); });
+        await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
+        await vi.waitFor(() => expect(save.writtenRecord()?.definition).toMatchObject({
+            kind: 'inline', profile: { ...setup, name: 'Release work' },
+        }));
+        const serialized = JSON.stringify(save.writtenRecord());
+        for (const privateValue of [directory, 'original-home-machine', 'release-provider', 'release-model', 'Private Session conversation']) {
+            expect(serialized).not.toContain(privateValue);
+        }
+        await act(async () => { save.acknowledge(); });
+        const savedId = save.writtenId();
+        await vi.waitFor(() => expect(save.catalog()?.data?.some(row => row.record.id === savedId)).toBe(true));
+        const { readAiLaunchProfileRecords } = await import('@happier-dev/protocol/profiles/read');
+        const { projectSessionSpawnStartV1 } = await import('@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1');
+        const preset = readAiLaunchProfileRecords(save.catalog()?.data?.filter(row => row.record.id === savedId)
+            .map(row => row.record) ?? []).entries.flatMap(entry => entry.kind === 'opaque' ? [] : [entry.profile])[0];
+        expect(preset?.id).toBe(savedId);
+        const newDirectory = { kind: 'path', path: '/work/reviewer' } as const;
+        const newPlacement = { kind: 'machine', target: { serverId: save.scope.serverId, machineId: 'reviewer-machine' } } as const;
+        const restarted = projectSessionSpawnStartV1({ directory: newDirectory, sessionPlacement: newPlacement }, {
+            documents: { preset }, managed: {},
+            routingFor: candidate => candidate === targetKey ? { target: agentTarget, key: targetKey } : undefined,
+        });
+        expect(restarted).toMatchObject({ ok: true, fields: {
+            agentTarget, configuration: setup.configuration, approvalProfileId, permissionMode: 'read-only',
+            checkout: 'create_worktree', directory: newDirectory, sessionPlacement: newPlacement,
+        } });
+        expect(restarted.ok && restarted.input.modelSelection).toBeUndefined();
+        expect(restarted.ok && restarted.input.checkoutCreationDraft).toMatchObject({ kind: 'git_worktree', automatic: true });
+    });
+
+    it.each(['recorded', 'unrecorded', 'gone'] as const)('waits after a reload for the whole Session before it says anything about its start (%s)', async start => {
+        const { createPlainSessionByIdResponseFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { NewProfileRoute } = await import('@/app/(app)/settings/profiles/new');
+        const directory = '/work/releases';
+        const metadata = { host: 'dev', homeDir: '/home/alice', path: directory, ...(start === 'recorded' ? buildCommittedLaunchMetadata({ options: {
+            sessionCreationCorrespondence: buildSessionCreationCorrespondence({
+                identity: { callerCreationNamespace: 'fixture', creationKey: 'reloaded-session' },
+                recipe: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                    execution: { machineId: 'original-home-machine', directory: { kind: 'path', path: directory } },
+                    organization: { folderId: null, tagIds: [] } },
+            }) }, directory }) : {}) };
+        const answer = createDeferred<Response>();
+        const save = await setupAcknowledgedSave({ readSession: () => answer.promise });
+        routeParams.newProfile = { fromSession: 'reloaded-session', draftServerId: save.scope.serverId, draftAccountId: save.scope.accountId };
+        onTestFinished(() => { routeParams.newProfile = undefined; });
+        const screen = await renderScreen(<NewProfileRoute />);
+        expect(screen.findByTestId('settings.profiles.detail.loading')).not.toBeNull();
+        await act(async () => { answer.resolve(start === 'gone' ? Response.json({ error: 'Session not found' }, { status: 404 })
+            : Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'reloaded-session', active: false, metadata })))); });
+        await vi.waitFor(() => expect(screen.findByTestId('settings.profiles.detail.loading')).toBeNull());
+        const said = screen.getTextContent();
+        if (start === 'recorded') expect(screen.findByTestId('settings.profiles.draft.staysBehind')).not.toBeNull();
+        else expect(screen.findByTestId('settings.profiles.detail.unavailable')).not.toBeNull();
+        expect(said.includes(t('crews.useAgainPresetUnavailable'))).toBe(start === 'unrecorded');
+    });
+
+    it('retains managed placement when drafting a Preset without retaining its resolved computer', async () => {
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionCreationCorrespondence } = await import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1');
+        const { buildCommittedLaunchMetadata } = await import('../../../../../cli/src/agent/runtime/createSessionMetadata');
+        const { projectSessionStartPresetEditorSetup } = await import('@/components/profiles/edit/projectPresetEditorSetup');
+        const serverId = 'profile-save.example.test';
+        const directory = '/managed/original';
+        const correspondence = buildSessionCreationCorrespondence({
+            identity: { callerCreationNamespace: 'fixture', creationKey: 'finished-managed-session' },
+            recipe: {
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+                execution: { machineId: 'original-pool-machine', directory: { kind: 'managed' } },
+                organization: { folderId: null, tagIds: [] },
+            },
+        });
+        const metadata = buildCommittedLaunchMetadata({
+            options: { sessionCreationCorrespondence: correspondence }, directory,
+        });
+        const session = createSessionFixture({
+            id: 'finished-managed-session', serverId, active: false,
+            metadata: { ...metadata, host: 'dev', homeDir: '/home/alice', path: directory },
+        });
+        const projected = projectSessionStartPresetEditorSetup(session, serverId);
+        expect(projected).toMatchObject({ status: 'ready', removed: ['placement'] });
+        expect(projected.status === 'ready' && projected.setup.placement).toEqual({ kind: 'managed' });
     });
 
     it('saves the composer setup through the collection and selects it without changing the message', async () => {
@@ -575,8 +795,10 @@ describe('Profile editor acknowledged save', () => {
         let savedRecord: ProfileRecordV1 | undefined;
         const homes = await serveAccountHomes({
             homes: [
-                { key: 'origin', serverUrl: 'https://preset-origin.test', accountId: 'draft-author' },
-                { key: 'focused', serverUrl: 'https://preset-focused.test', accountId: 'focused-user' },
+                { key: 'origin', serverUrl: 'https://preset-origin.test', accountId: 'draft-author',
+                    settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'session_agent', responseOptions: 'disabled' } } },
+                { key: 'focused', serverUrl: 'https://preset-focused.test', accountId: 'focused-user',
+                    settings: { codingPromptBehaviorV1: { sessionTitleUpdates: 'disabled', responseOptions: 'agent' } } },
             ],
             route: async ({ home, accountId, method, path, body, url }) => {
                 if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse());
@@ -617,6 +839,16 @@ describe('Profile editor acknowledged save', () => {
         navigation.replace.mockClear();
         const scope = { serverId: homes.homes.origin!.id, accountId: 'draft-author' };
         const focusedScope = { serverId: homes.homes.focused!.id, accountId: 'focused-user' };
+        const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
+        const { switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        const { loadAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
+        await setActiveServer({ serverId: homes.homes.origin!.profileId });
+        await switchConnectionToActiveServer();
+        await vi.waitFor(() => expect(loadAccountSettings(scope).settings).toMatchObject({
+            codingPromptBehaviorV1: { sessionTitleUpdates: 'session_agent', responseOptions: 'disabled' },
+        }));
+        await setActiveServer({ serverId: homes.homes.focused!.profileId });
+        await switchConnectionToActiveServer();
         await vi.waitFor(() => expect(getActiveServerAccountScope()).toEqual(focusedScope));
         await prepareSessionDraftPersistenceStorage();
         const draftId = '40153ff5-8ac3-4ad9-8488-923ff06cf8a8';
@@ -631,6 +863,16 @@ describe('Profile editor acknowledged save', () => {
         const screen = await renderScreen(<NewProfileRoute />);
         await vi.waitFor(() => expect(screen.findByTestId('profile-slim-name')).not.toBeNull());
         expect(screen.findByType(LaunchProfileEditForm).props.scope).toEqual(scope);
+        const promptDefault = (testID: string) => screen.findAllByType(DropdownMenu)
+            .find(node => node.props.itemTrigger?.itemProps?.testID === testID)?.props.itemTrigger?.subtitle;
+        await vi.waitFor(() => {
+            expect(promptDefault('profile-prompt-title-updates-trigger')).toBe(t('profiles.defaultPermissions.accountDefaultSubtitle', {
+                label: t('settingsBackgroundTasks.titleGeneratorAgent'),
+            }));
+            expect(promptDefault('profile-prompt-response-options-trigger')).toBe(t('profiles.defaultPermissions.accountDefaultSubtitle', {
+                label: t('common.disabled'),
+            }));
+        });
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Origin Preset'); });
         const menu = () => screen.findAll(node => node.type === DropdownMenu
             && node.props.itemTrigger?.itemProps?.testID === 'profile-slim-starts-as').at(0);
@@ -1060,6 +1302,9 @@ describe('Profile editor acknowledged save', () => {
         expect(rail.getTextContent()).toContain(personal.name);
         expect(rail.getTextContent()).toContain(shared.name);
         expect(rail.getTextContent()).toContain(t('crews.fromTeam', { name: team.name }));
+        const captions = rail.findAll(node => node.props.title === shared.name);
+        expect(captions.length).toBeGreaterThan(0);
+        expect(captions.every(node => typeof node.props.subtitle !== 'string' || !node.props.subtitle.includes(team.name))).toBe(true);
         const before = reads;
         await rail.pressByTestIdAsync('settings.profiles.ownerFilter');
         await rail.pressByTestIdAsync(`settings.profiles.ownerFilter:team:${team.id}`);
@@ -1250,9 +1495,13 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.getTextContent()).not.toContain(t('artifacts.browser.locked.plainTitle'));
     });
 
-    it('offers only whole-Team Roles and Crews in Starts as when creating a Team Preset', async () => {
+    it('saves a Team Preset with a whole-Team Role from the first review page', async () => {
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
+        const owners: unknown[] = [];
+        const artifacts = teamPresetArtifactBoundary(team, owners);
+        const reviewCursors: Array<string | null> = [];
+        let saving = false;
         const artifact = (id: string, header: Readonly<Record<string, unknown>>) => createPlainArtifactHttpFixture({
             id, header: { title: id, ...header }, rawHeader: header, title: id, isDecrypted: true,
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
@@ -1261,12 +1510,26 @@ describe('Profile editor acknowledged save', () => {
         const groupRole = artifact('group-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Group reviewer' });
         const crew = artifact('team-crew', { kind: CREW_ARTIFACT_KIND_V1, title: 'Release Crew', v: 1, marks: [], startable: true });
         const personalRole = artifact('personal-role', { kind: ROLE_ARTIFACT_KIND_V1, name: 'Personal reviewer' });
-        await setupAcknowledgedSave({ teams: true, artifacts: { handle: path => {
+        await setupAcknowledgedSave({ teams: true, artifacts: { handle: (path, init) => {
             const url = new URL(path, 'https://profile-save.example.test');
-            if (url.pathname === '/v1/teams/list') return Promise.resolve(Response.json({ items: [team], nextCursor: null }));
-            if (url.pathname !== '/v1/artifacts') return null;
+            if (url.pathname !== '/v1/artifacts' || (init?.method ?? 'GET') !== 'GET') return artifacts.handle(path, init);
             if (url.searchParams.get('sharedWithTeamId') !== team.id) {
                 return Promise.resolve(createArtifactListHttpResponse(url, [personalRole]));
+            }
+            if (saving && url.searchParams.get('kinds') === JSON.stringify([ROLE_ARTIFACT_KIND_V1])) {
+                const cursor = url.searchParams.get('cursor');
+                reviewCursors.push(cursor);
+                if (cursor) return Promise.resolve(new Response(null, { status: 503 }));
+                const limit = Number(url.searchParams.get('limit'));
+                const unrelatedRoles = Array.from({ length: limit - 1 }, (_, index) => ({
+                    ...artifact(`other-role-${index}`, { kind: ROLE_ARTIFACT_KIND_V1, name: `Unrelated role ${index}` }),
+                    sharedWithTeamScope: 'team',
+                }));
+                // The HTTP adapter derives a continuation from a full page.
+                return Promise.resolve(Response.json({
+                    items: [{ ...role, sharedWithTeamScope: 'team' }, ...unrelatedRoles],
+                    hasUnclassified: false, coverage: { status: 'complete', unclassifiedCount: 0 },
+                }));
             }
             return Promise.resolve(Response.json({ items: [
                 { ...role, sharedWithTeamScope: 'team' }, { ...groupRole, sharedWithTeamScope: 'group' },
@@ -1283,9 +1546,25 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.getTextContent()).toContain('Release Crew');
         expect(screen.getTextContent()).not.toContain('Personal reviewer');
         expect(screen.getTextContent()).not.toContain('Group reviewer');
+
+        const menu = screen.findAll(node => node.type === DropdownMenu
+            && node.props.itemTrigger?.itemProps?.testID === 'profile-slim-starts-as').at(0);
+        await act(async () => menu?.props.onSelect(`role:${role.id}`));
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Release setup'); });
+        const { PageHeader } = await import('@/components/ui/layout/PageHeader');
+        saving = true;
+        await act(async () => { await screen.findByType(PageHeader).props.primaryAction?.onPress(); });
+
+        expect(reviewCursors).toEqual([null]);
+        expect(owners).toEqual([{ kind: 'team', teamId: team.id }]);
+        const saved = artifacts.list().map(row => JSON.parse(artifacts.readPlainBody(row.id) ?? 'null'));
+        expect(saved).toContainEqual(expect.objectContaining({
+            kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1,
+            profile: expect.objectContaining({ startsAs: { kind: 'role', roleId: role.id } }),
+        }));
     });
 
-    it.each(['clean', 'dirty'] as const)('copies the saved source from a %s Preset editor without updating its row', async state => {
+    it.each(['clean', 'dirty', 'rail', 'page'] as const)('copies the saved Preset from %s without updating its source', async state => {
         const source = { ...createEmptyCustomProfile(), name: 'Release prep', description: 'Release checklist' };
         const team = teamSummaryFixture({ id: 'release-team', name: 'Release Team',
             capabilities: teamCapabilitiesFixture({ manageSettings: true }) });
@@ -1294,21 +1573,34 @@ describe('Profile editor acknowledged save', () => {
         const save = await setupAcknowledgedSave({ teams: true, initialRecord: { v: 1, id: source.id,
             definition: { kind: 'inline', profile: source }, enabled: true, promptStack: [], skillSeeds: [], secretBindings: {} },
             artifacts });
-        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
-        const menu = await vi.waitFor(() => {
-            const node = screen.findAll((candidate) => candidate.props.testID === 'settings.profiles.detail.menu'
-                && Array.isArray(candidate.props.actions)).at(0);
-            expect(node).toBeDefined();
-            return node!;
-        });
-        if (state === 'dirty') {
-            await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Local release notes'); });
-            expect(navigation.dirty).toBe(true);
-        }
+        const fromRail = state === 'rail';
+        const fromPage = state === 'page';
+        const screen = await renderScreen(fromRail ? <ProfileCollectionRail /> : fromPage ? <ProfileSettingsIndex />
+            : <ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
         vi.mocked(Modal.show).mockClear();
-        await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
-        const sheet = vi.mocked(Modal.show).mock.lastCall?.[0];
-        expect(sheet?.chrome?.testID).toBe('artifact-copy-destination');
+        if (fromRail || fromPage) {
+            const menuId = fromRail ? `settings.profiles.row.${source.id}.menu` : `profiles-list-row:${source.id}.menu`;
+            await vi.waitFor(() => expect(screen.findByTestId(menuId)).toBeTruthy());
+            await screen.pressByTestIdAsync(menuId);
+            await screen.pressByTestIdAsync(`${menuId}.copyTo`);
+        } else {
+            const menu = await vi.waitFor(() => {
+                const node = screen.findAll((candidate) => candidate.props.testID === 'settings.profiles.detail.menu'
+                    && Array.isArray(candidate.props.actions)).at(0);
+                expect(node).toBeDefined();
+                return node!;
+            });
+            if (state === 'dirty') {
+                await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Local release notes'); });
+                expect(navigation.dirty).toBe(true);
+            }
+            await act(async () => { await menu.props.actions.find((action: { id: string }) => action.id === 'copyTo')?.onSelect(); });
+        }
+        const sheet = await vi.waitFor(() => {
+            const opened = vi.mocked(Modal.show).mock.lastCall?.[0];
+            expect(opened?.chrome?.testID).toBe('artifact-copy-destination');
+            return opened;
+        });
         if (!sheet?.component) throw new Error('Copy to must open the destination sheet');
         const destination = await renderScreen(React.createElement(sheet.component, { ...sheet.props, onClose: () => {} }));
         const option = `artifact-copy-destination:${team.id}`;
@@ -1334,10 +1626,55 @@ describe('Profile editor acknowledged save', () => {
             expect(navigation.replace).not.toHaveBeenCalled();
             expect(navigation.dirty).toBe(true);
             expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('Local release notes');
+        } else if (fromRail || fromPage) {
+            expect(navigation.push.mock.lastCall?.[0]).toBe(`/settings/profiles/${copied.id}`);
         } else {
             expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${copied.id}`, undefined);
         }
         expect(save.writtenId()).toBeNull();
+    });
+
+    it.each(['Preset detail', 'Crew linked offer'] as const)('explains why Publish preset is turned off in %s', async presentation => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
+        const { scope } = await setupAcknowledgedSave({ publishTurnedOff: true, initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } });
+        const message = t('actionConfirmations.turnedOffUnnamedMessage');
+        if (presentation === 'Preset detail') {
+            const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
+            const menu = await vi.waitFor(() => {
+                const node = screen.findAll(candidate => candidate.props.testID === 'settings.profiles.detail.menu'
+                    && Array.isArray(candidate.props.actions)).at(0);
+                expect(node).toBeDefined();
+                return node!;
+            });
+            const share = menu.props.actions.find((action: { id: string }) => action.id === 'share');
+            expect(share).toBeDefined();
+            await act(async () => { await share.onSelect(); });
+            expect(alerts).toHaveBeenCalledWith(t('roles.profiles.shareFailedTitle'), message);
+            return;
+        }
+
+        const { useLinkedDocumentShareOffer } = await import('@/components/sharing/documents/useLinkedDocumentShareOffer');
+        const linked = {
+            status: 'ready',
+            rows: [{ ref: source.id, kind: LAUNCH_PROFILE_ARTIFACT_KIND_V1, presetId: source.id, title: source.name }],
+            audience: [{ kind: 'account', accountId: 'bob' }],
+            nextCursor: null,
+            dismiss: () => {}, retry: () => {}, loadMore: () => {},
+        } satisfies NonNullable<Parameters<typeof useLinkedDocumentShareOffer>[0]['linked']>;
+        let observed: ReturnType<typeof useLinkedDocumentShareOffer>['offer'];
+        function LinkedOffer() {
+            const { offer, run } = useLinkedDocumentShareOffer({ scope, kind: CREW_ARTIFACT_KIND_V1, linked, grants: [] });
+            observed = offer;
+            return run;
+        }
+        await renderScreen(<LinkedOffer />);
+        await act(async () => { observed?.choices[0]?.share?.(); });
+        await vi.waitFor(() => expect(observed?.choices[0]?.issue).toMatchObject({
+            code: 'action_disabled', message, actionFailure: { errorCode: 'action_disabled' },
+        }));
     });
 
     // A disabled Save says why, from the same decision that disables it.
@@ -1375,6 +1712,32 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { save.acknowledge(); });
         await vi.waitFor(() => expect(navigation.replace).toHaveBeenCalledWith(`/settings/profiles/${save.writtenId()}`, undefined));
         expect(alerts).not.toHaveBeenCalled();
+    });
+
+    it('names the Crews that use a Preset on its detail page before deletion', async () => {
+        const source = { ...createEmptyCustomProfile(), name: 'Release prep' };
+        const target = { kind: 'profile', profileId: source.id } as const;
+        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'alice', encryptionMode: 'plain' });
+        const save = await setupAcknowledgedSave({ artifacts, initialRecord: {
+            v: 1, id: source.id, definition: { kind: 'inline', profile: source },
+            enabled: true, promptStack: [], skillSeeds: [], secretBindings: {},
+        } });
+        const execute = createFrontDoorActionExecute();
+        const caller = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: save.scope.serverId, expectedAccountId: save.scope.accountId } as const;
+        for (const [name, usesPreset] of [['Release Crew', true], ['Research Crew', false]] as const) {
+            const result = await execute(CREW_CREATE_ACTION_ID_V1, { crew: { name, members: [
+                { rowId: 'review', as: 'session', label: 'Reviewer', job: '',
+                    ...(usesPreset ? { setup: { kind: 'preset', presetId: source.id, presetName: source.name } } : {}) },
+            ] } }, caller);
+            if (!result.ok) throw new Error(`Crew create was refused: ${result.errorCode}`);
+        }
+        const screen = await renderScreen(<ProfileDetailScreen target={target} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(
+            t('roles.settings.usedByCrews', { count: 1, names: 'Release Crew' }),
+        ));
+        expect(screen.getTextContent()).not.toContain('Research Crew');
+        await screen.unmount();
     });
 
     it('saves and reopens a Crew selected from the Preset Starts as catalog', async () => {
@@ -1469,6 +1832,7 @@ describe('Profile editor acknowledged save', () => {
         save.removeElsewhere(source.id);
         await act(async () => { await refreshProfileCatalog(save.scope); });
         expect(screen.findByTestId('settings.profiles.detail.notFound')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('profilesPage.notFoundDescription'));
         if (state === 'dirty') {
             expect(screen.findByTestId('profile-slim-description')?.props.value).toBe('My draft');
             expect(save.writtenId()).toBeNull();
@@ -1599,6 +1963,15 @@ describe('Profile editor acknowledged save', () => {
         expect(screen.tree.findByTestId('settings.profiles.detail.notFound') === null).toBe(true);
         await act(async () => { save.loadCatalog(); await refresh; });
         await vi.waitFor(() => expect(screen.tree.findByTestId('profile-slim-name')?.props.value).toBe('Research (Copy)'));
+    });
+
+    it('uses the shared access copy for a Preset link this Account has never been able to open', async () => {
+        const save = await setupAcknowledgedSave({ holdInitialCatalog: true });
+        const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: 'private-preset' }} />);
+        await act(async () => { save.loadCatalog(); });
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.goneTitle')));
+        expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.goneBody'));
+        expect(screen.getTextContent()).not.toContain(t('profilesPage.notFoundDescription'));
     });
 
     it('reports a genuinely missing clone after hydration and never offers an empty copy', async () => {

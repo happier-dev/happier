@@ -1169,6 +1169,45 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
     });
   });
 
+  it('opens the admitted editor key when sending to a shared Session after recovery-key replacement', async () => {
+    await withTempDir('rotated-shared-send-', async dir => {
+      const sessionId = '98bda4ef-7021-44b1-81d4-c5e042fd26c4';
+      const stored: string[] = [];
+      const f = await pairedTerminal(dir, undefined, app => {
+        app.post(`/v2/sessions/${sessionId}/pending`, async request => {
+          stored.push((request.body as { ciphertext: string }).ciphertext);
+          return { didWrite: true, terminal: false, suppressed: false };
+        });
+      });
+      const { sendSessionMessage } = await import('./sendSessionMessage');
+      const { buildTrustedHostSessionInputAdmissionV1 } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+      const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features');
+      const { decryptSessionPayload } = await import('@/session/transport/encryption/sessionEncryptionContext');
+      const send = async (accessLevel: 'edit' | 'view') => {
+        f.home.state.sessions.set(sessionId, createCurrentSessionProjectionRecordFixture({
+          ...createSessionNotificationContextFixture(sessionId), ...f.sharedRow(sessionId, f.machineStarted),
+          active: true, encryptionMode: 'e2ee', share: { accessLevel, canApprovePermissions: false },
+          effectiveAccess: { v: 1, level: accessLevel, sources: [],
+            capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel, canApprovePermissions: false }] }) },
+        }));
+        return sendSessionMessage({
+          credentials: f.credentials, idOrPrefix: sessionId, message: 'A new message',
+          localId: 'rotated-shared-input', explicitMessageSend: true, executionAuthority: 'present_user',
+          wait: false, timeoutMs: 1000, inputAdmission: buildTrustedHostSessionInputAdmissionV1('cli'),
+          serverFeaturesSnapshot: { status: 'ready', features: FeaturesResponseSchema.parse({ features: {},
+            capabilities: { serverIdentity: { serverIdentityId: homeId } } }) },
+        });
+      };
+      expect(await send('view')).toMatchObject({ ok: false });
+      expect(stored).toEqual([]);
+      expect(await send('edit')).toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+      expect(stored).toHaveLength(1);
+      expect(decryptSessionPayload({ ctx: { encryptionKey: f.machineStarted.dataKey!, encryptionVariant: 'dataKey' },
+        ciphertextBase64: stored[0]! })).toMatchObject({ content: { type: 'text', text: 'A new message' } });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
+    });
+  });
+
   it('opens an earlier Automation of an encrypted Session for review, once the Account stopped encrypting', async () => {
     await withTempDir('rotated-session-automation-', async dir => {
       // The 0.2 writer sealed this template to a recovery key of 32 times 7.

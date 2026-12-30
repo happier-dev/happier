@@ -21,7 +21,7 @@ import {
 
 it.each([
   { whose: "the person's own Session", row: { share: null }, pairedTerminal: true, waits: true },
-  { whose: "somebody else's shared Session", row: { share: { accessLevel: 'edit' } }, pairedTerminal: true, waits: false },
+  { whose: "a colleague's Session shared with Edit", row: { share: { accessLevel: 'edit' } }, pairedTerminal: false, waits: true },
   { whose: 'a Session whose access the Home did not name', row: { metadataLayoutVersion: 1 }, pairedTerminal: true, waits: false },
   { whose: "the person's own Session from another sign-in", row: { share: null }, pairedTerminal: false, waits: false },
 ])('takes a message to a Run into the Account queue for $whose: $waits', ({ row, pairedTerminal, waits }) => {

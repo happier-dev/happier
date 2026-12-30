@@ -2,7 +2,6 @@ import { afterAll, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { startExplicitSessionStopRedisServer } from '../../../../../server/sources/testkit/explicitSessionStopRedisServer.testkit';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
-import { SessionStopResultSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import { SessionMetadataTuplePatchV1Schema,
   SessionMetadataTuplePatchSuccessV1Schema, SessionMetadataVersionConflictV1Schema, SessionOwnerMetadataEnvelopeV1Schema, projectSessionOwnerCompatibilityViewV1} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -49,7 +48,7 @@ const readBatchRequest = createSessionReadBatchFetchBoundary(homes.request);
 installHomeGovernanceBoundaries({ ...homes, request: readBatchRequest });
 await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storage');
-const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+const { executeSelectedWorkStop } = await import('@/components/sessions/work/selectedWorkStop');
 const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
 const { resetScopedMachineTransportCacheForTests } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcPool');
 const originalState = storage.getState();
@@ -112,11 +111,12 @@ it('stops through the public Action and real Redis while an unrelated peer is si
         await vi.waitFor(() => expect(storage.getState().isDataReady).toBe(true));
         await sync.refreshMachines();
         installSession(fixture.sessionId, { path: '/repo', machineId: fixture.machineId, flavor: 'codex' });
-        const result = await createDefaultActionExecutor().execute('session.stop', { sessionId: fixture.sessionId },
-            { surface: 'ui', authority: 'present_user', serverId });
-        expect(result).toMatchObject({ ok: true });
-        if (!result.ok) throw new Error('Expected public Session stop confirmation');
-        expect(SessionStopResultSchema.parse(result.result)).toMatchObject({ sessionId: fixture.sessionId, stopped: true });
+        const target = { key: fixture.sessionId, kind: 'session' as const, sessionId: fixture.sessionId,
+            serverId, expectedAccountId: 'alice' };
+        const progression: string[] = [];
+        const result = await executeSelectedWorkStop({ targets: [target], onOutcome: outcome => progression.push(outcome.status) });
+        expect(progression).toEqual(['pending', 'done']);
+        expect(result.outcomes).toEqual([{ target, status: 'done' }]);
         expect(fixture.stop).toHaveBeenCalledOnce();
         expect(await fixture.readSessionActive()).toBe(false);
         expect(fixture.heldCount).toBeGreaterThan(0);

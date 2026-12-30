@@ -59,7 +59,12 @@ export function mapRemoteSshTaskToChecklistExecution(params: Readonly<{
     const currentStepId = typeof snapshot.currentStepId === 'string' && snapshot.currentStepId.trim().length > 0
         ? snapshot.currentStepId.trim()
         : null;
-    const currentItemId = currentStepId ? stepToItem.get(currentStepId) ?? null : null;
+    // A step without a row of its own (copying the command line) is part of the row that was reached last.
+    const currentItemId = currentStepId
+        ? stepToItem.get(currentStepId) ?? snapshot.events
+            .map((event) => stepToItem.get(resolveSystemTaskEventStepId(event as { stepId?: unknown }) ?? ''))
+            .filter((itemId) => itemId !== undefined).at(-1) ?? null
+        : null;
     const currentIndex = currentItemId
         ? engagedItems.findIndex((item) => item.id === currentItemId)
         : -1;
@@ -73,7 +78,9 @@ export function mapRemoteSshTaskToChecklistExecution(params: Readonly<{
         if (snapshot.result?.ok) {
             status = 'done';
         } else if (snapshot.result && !snapshot.result.ok) {
-            if (item.id === currentItemId) {
+            if (item.id === currentItemId && snapshot.status === 'canceled') {
+                status = 'idle';
+            } else if (item.id === currentItemId) {
                 status = 'error';
                 error = {
                     title: params.errorTitle,

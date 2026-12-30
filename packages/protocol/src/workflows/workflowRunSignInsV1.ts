@@ -1,23 +1,29 @@
+import type { ActiveConnectedAccountPoolMemberV4 } from '../connect/qualifiedConnectedAccountsV4.js';
+import { StartSkillV1Schema, type StartSkillV1 } from '../deployments/machineSessionSecretGrantContentV1.js';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { RequesterRunTeamCredentialSelectionV1Schema } from '../actions/externalActionApi.js';
 import { TeamCredentialDirectMaterialPayloadV1Schema } from '../teams/credentials/directMaterialV1.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
-import { ConnectedServiceBindingsV2IngressSchema, ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
+import { ConnectedServiceBindingsV2Schema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
 import { QualifiedConnectedAccountGroupRefSchema } from '../connect/qualifiedConnectedAccountProjectionsV4.js';
-import { readBackgroundRunAgentTargetV1, startsRunOnAgentDefaultAccountV1 } from '../execution/runs/runPrimitives.js';
+import { readBackgroundRunAgentTargetV1, readRunConnectedServiceSelectionV1, startsRunOnAgentDefaultAccountV1 } from '../execution/runs/runPrimitives.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { openMachineSecretGrantBoxV1, sealMachineSecretGrantBoxV1 } from '../deployments/machineSecretGrantV1.js';
-import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantV1.js';
+import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/machineSessionSecretGrantContentV1.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE } from '../connect/pluginConnectedAccountAuthenticationV2.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
+import { parseAgentPermissionIntentV1Alias } from '../runtime/permissionIntentV1.js';
+import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
+import { RestrictedRunStartContentV1Schema, RestrictedStartLaunchProfileV1Schema, type RestrictedStartLaunchProfileV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
 import { RunOwnAgentV1Schema, type RunOwnAgentV1 } from '../sessions/creation/restrictedStartAgentV1.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import type { WorkflowProgressEnvelopeV1 } from './workflowProgressV1.js';
 import { RunStartContentOmissionsV1Schema } from '../sessions/messages/sessionCapabilityNoticeV1.js';
 import { SecretReferenceOverlayV1Schema } from '../profiles/secretReferenceOverlayV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -29,13 +35,13 @@ import { readSessionModelRefProviderConnectionId, readSessionModelSelectionProvi
 
 /** Why a connected account could not be lent, as its export owner says it. */
 const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
-  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed']));
+  'connected_service_credential_reconnect_required', 'hosted_worker_use_not_allowed', 'broker_operation_unavailable', CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED]));
 
 /** One key of a named Provider connection, or why the Run goes without it. `label` is the key's own name. */
 export const RunProviderKeyV1Schema = lazyZodSchema(() => z.strictObject({
   ref: z.string().check(z.minLength(1)),
   content: z.union([z.strictObject({ value: z.string().check(z.minLength(1)) }),
-    z.strictObject({ refusal: z.enum(['hosted_worker_use_not_allowed', 'provider_secret_unavailable']), label: z.optional(z.string()) })]),
+    z.strictObject({ refusal: z.enum(['hosted_worker_use_not_allowed', 'provider_secret_unavailable', 'broker_operation_unavailable']), label: z.optional(z.string()) })]),
 }));
 export type RunProviderKeyV1 = z.infer<typeof RunProviderKeyV1Schema>;
 
@@ -134,8 +140,12 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
     ]),
   })),
   teamConnectedAccount: z.optional(RunTeamConnectedAccountV1Schema),
+  /** Defaults read by the requester for this scoped detached start. */
+  managedDefaults: z.optional(ManagedSessionDefaultsContextV1Schema),
   /** The person's own Agents this Run names, for a start they make themselves. A saved start holds none. */
   ownAgents: z.optional(z.array(RunOwnAgentV1Schema)),
+  /** A detached Review keeps the requesting App's opaque runner choice for the next press. */
+  reviewChoicesReceipt: z.optional(z.base64()),
   /** Workflow starts retain an installation-sealed box. Detached starts use the in-memory envelope. */
   startEnvironments: z.optional(z.union([z.string().check(z.base64()), RunStartEnvironmentsV1Schema])),
   /** The Provider connections the steps' models name, and no other. Each names its keys by reference only. */
@@ -145,13 +155,46 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
   }))),
   /** Their keys, lent like the accounts. */
   providerKeys: z.optional(z.array(RunProviderKeyV1Schema)),
+  /** Selected start content, visible only inside the admitted installation's envelope. */
+  startContent: z.optional(z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('direct'), content: RestrictedRunStartContentV1Schema }),
+    z.strictObject({ kind: z.literal('keep_saved') }),
+    z.strictObject({ kind: z.literal('workflow'), skillFiles: z.optional(z.array(StartSkillV1Schema)), steps: z.array(z.strictObject({
+      leafPath: z.array(z.string().check(z.minLength(1))).check(z.minLength(1)),
+      content: RestrictedRunStartContentV1Schema,
+      skillFileIndices: z.optional(z.array(z.number().check(z.int(), z.nonnegative()))),
+    })) }),
+  ])),
   /** Only the kinds of requester content that could not come along. */
   startContentOmissions: z.optional(RunStartContentOmissionsV1Schema),
 }));
 export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1Schema>>;
+export function withWorkflowRunPermissionDefaultsV1(signIns: WorkflowRunSignInsV1 | undefined,
+  agentTargetKeys: ReadonlySet<string>, settings: Readonly<Record<string, string>> | undefined): WorkflowRunSignInsV1 | undefined {
+  if (!settings) return signIns;
+  const modes = [...agentTargetKeys].flatMap(key => {
+    const saved = settings[key];
+    const permission = saved === undefined ? null : parseAgentPermissionIntentV1Alias(saved);
+    return permission ? [[key, permission] as const] : [];
+  });
+  if (!modes.length) return signIns;
+  return { defaultsByAgentTargetKey: {}, accounts: [], ...signIns, managedDefaults: {
+    ...signIns?.managedDefaults, memberDefaults: {
+      ...signIns?.managedDefaults?.memberDefaults, permissionModeByAgentTargetKey: Object.fromEntries(modes),
+    },
+  } };
+}
+
+export const WorkflowRunProviderSignInsV1Schema = lazyZodSchema(() => z.strictObject({
+  providers: WorkflowRunSignInsV1Schema.shape.providers,
+  providerKeys: WorkflowRunSignInsV1Schema.shape.providerKeys,
+}));
+export type WorkflowRunProviderSignInsV1 = z.infer<typeof WorkflowRunProviderSignInsV1Schema>;
 
 export type WorkflowSignInNeeds = Readonly<{
   agentTargets: ReadonlyMap<string, AgentExecutionTargetV1>;
+  /** A target absent from this map requests its whole default selection. */
+  defaultServiceIdsByAgentTargetKey?: ReadonlyMap<string, ReadonlySet<string>>;
   connectedServices: readonly ConnectedServiceBindingsV2[];
   providerConnectionIds: ReadonlySet<ProviderConnectionId>;
   roleIds: ReadonlySet<string>;
@@ -159,17 +202,22 @@ export type WorkflowSignInNeeds = Readonly<{
 
 /** A background Run brings the sign-ins it names. A named Provider replaces an unasked Agent default. */
 export function readBackgroundRunSignInNeedsV1(input: unknown): WorkflowSignInNeeds {
-  const { connectedServices, sessionId, modelSelection } = readRecord(input);
-  const model = sessionId ? null : PersonalSessionModelRefSchema.safeParse(modelSelection);
-  const provider = model?.success ? readSessionModelRefProviderConnectionId(model.data) : null;
+  const { sessionId, modelSelection } = readRecord(input);
+  const choice = readRunConnectedServiceSelectionV1(input);
+  const model = PersonalSessionModelRefSchema.safeParse(modelSelection);
+  const provider = model.success ? readSessionModelRefProviderConnectionId(model.data) : null;
   const providerConnectionIds = new Set(provider ? [provider] : []);
-  if (connectedServices !== undefined) {
-    const chosen = ConnectedServiceBindingsV2IngressSchema.safeParse(connectedServices);
-    return { agentTargets: new Map(), connectedServices: chosen.success ? [chosen.data] : [], providerConnectionIds, roleIds: new Set() };
-  }
-  const agent = provider || (sessionId && !startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input))
-    ? null : readBackgroundRunAgentTargetV1(input);
-  return { connectedServices: [], providerConnectionIds, roleIds: new Set(), agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map() };
+  const defaultServiceIds = choice.ok ? choice.defaultServiceIds : [];
+  const wantsAllDefaults = choice.ok && choice.bindings === undefined && !provider
+    && (!sessionId || startsRunOnAgentDefaultAccountV1(EXECUTION_RUN_START_ACTION_ID_V1, input));
+  const agent = defaultServiceIds.length > 0 || wantsAllDefaults ? readBackgroundRunAgentTargetV1(input) : null;
+  return {
+    connectedServices: choice.ok && choice.bindings ? [choice.bindings] : [],
+    providerConnectionIds, roleIds: new Set(),
+    agentTargets: agent ? new Map([[agent.key, agent.target]]) : new Map(),
+    ...(agent && defaultServiceIds.length > 0
+      ? { defaultServiceIdsByAgentTargetKey: new Map([[agent.key, new Set(defaultServiceIds)]]) } : {}),
+  };
 }
 
 /** The own Agent to send along with this background Run. */
@@ -189,22 +237,41 @@ export function withRunOwnAgentsV1(signIns: WorkflowRunSignInsV1 | undefined, ow
 
 /** Why this Run can't start with its accounts, or null. Nothing runs without an account it was given. */
 export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: WorkflowRunSignInsV1 | undefined): z.infer<typeof refusalSchema> | null {
-  for (const choice of [...readBackgroundRunSignInNeedsV1(input).connectedServices, ...Object.values(signIns?.defaultsByAgentTargetKey ?? {})]) {
+  const { connectedServices, agentTargets, defaultServiceIdsByAgentTargetKey } = readBackgroundRunSignInNeedsV1(input);
+  const defaults = [...agentTargets.keys()].flatMap(key => {
+    const choice = selectRunDefaultServicesV1(signIns?.defaultsByAgentTargetKey[key], defaultServiceIdsByAgentTargetKey?.get(key));
+    return choice ? [choice] : [];
+  });
+  for (const choice of [...connectedServices, ...defaults]) {
     const lent = selectWorkflowStepSignInGrantsV1(signIns, choice);
     if (!lent.ok) return lent.code;
   }
   return null;
 }
 
-/** The accounts a Run starts with: those it names or, where it names none, the person's default for its Agent. For a Pool, the account it used at the start. */
-export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: string; connectedServices?: ConnectedServiceBindingsV2 | null }>,
-  signIns: WorkflowRunSignInsV1 | undefined): ConnectedServiceBindingsV2 | null | undefined {
-  const chosen = run.connectedServices === undefined ? signIns?.defaultsByAgentTargetKey[run.agentTargetKey] : run.connectedServices;
-  return chosen && signIns ? replaceWorkflowRunPoolsV1(chosen, signIns.pools) : chosen;
+/** Limit this request to the services it asked to default before opening their accounts. */
+function selectRunDefaultServicesV1(bindings: ConnectedServiceBindingsV2 | undefined,
+  serviceIds: ReadonlySet<string> | undefined): ConnectedServiceBindingsV2 | undefined {
+  if (!bindings || !serviceIds) return bindings;
+  const selected = Object.entries(bindings.bindingsByServiceId).filter(([id]) => serviceIds.has(id));
+  return selected.length > 0 ? { v: 2, bindingsByServiceId: Object.fromEntries(selected) } : undefined;
+}
+
+/** Start with the requested accounts, resolving their pools from the requester's lent material. */
+export function readBackgroundRunAccountsV1(run: Readonly<{ agentTargetKey: string; connectedServices?: ConnectedServiceBindingsV2 | null;
+  connectedServicesDefaultServiceIds?: readonly string[] }>, signIns: WorkflowRunSignInsV1 | undefined): ConnectedServiceBindingsV2 | null | undefined {
+  if (!signIns || run.connectedServices === null) return run.connectedServices;
+  const named = run.connectedServicesDefaultServiceIds?.length ? new Set(run.connectedServicesDefaultServiceIds) : undefined;
+  const defaults = (named || run.connectedServices === undefined)
+    ? selectRunDefaultServicesV1(signIns.defaultsByAgentTargetKey[run.agentTargetKey], named) : undefined;
+  const chosen = defaults && run.connectedServices ? { v: 2 as const,
+    bindingsByServiceId: { ...defaults.bindingsByServiceId, ...run.connectedServices.bindingsByServiceId } } : run.connectedServices ?? defaults;
+  return chosen && replaceWorkflowRunPoolsV1(chosen, signIns.pools);
 }
 
 /** Which account a step was stopped for, by its own name. */
 export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
+  if (code === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) return CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED_MESSAGE;
   return label ? `Connected account: ${label}` : code;
 }
 
@@ -222,7 +289,7 @@ type WorkflowRunPoolAccounts = NonNullable<WorkflowRunSignInsV1['pools']>;
 
 /** The account each Pool in these choices uses now, read once. A Pool without one isn't listed; the step that picks it stops. */
 export async function readWorkflowRunPoolAccountsV1(choices: Iterable<ConnectedServiceBindingsV2>,
-  readPoolAccount: (pool: Omit<WorkflowRunPoolAccounts[number], 'accountId'>) => Promise<string | null>): Promise<WorkflowRunPoolAccounts> {
+  readPoolMember: (pool: Omit<WorkflowRunPoolAccounts[number], 'accountId'>) => Promise<ActiveConnectedAccountPoolMemberV4 | null>): Promise<WorkflowRunPoolAccounts> {
   const named = new Map([...choices].flatMap(({ bindingsByServiceId }) => Object.entries(bindingsByServiceId).flatMap(([serviceId, binding]) => {
     const service = parseQualifiedPluginContributionKey(serviceId);
     return service && binding.source === 'connected' && binding.selection === 'group' ? [[`${serviceId} ${binding.groupId}`,
@@ -230,8 +297,8 @@ export async function readWorkflowRunPoolAccountsV1(choices: Iterable<ConnectedS
   })));
   const pools: WorkflowRunPoolAccounts = [];
   for (const pool of named.values()) {
-    const accountId = await readPoolAccount(pool);
-    if (accountId) pools.push({ ...pool, accountId });
+    const member = await readPoolMember(pool);
+    if (member?.kind === 'personal') pools.push({ ...pool, accountId: member.accountId });
   }
   return pools;
 }
@@ -322,4 +389,38 @@ export function selectWorkflowStepProviderV1(signIns: Pick<WorkflowRunSignInsV1,
     keys[name] = key.value;
   }
   return { ok: true, provider, keys };
+}
+
+type WorkflowStartContent = Extract<NonNullable<WorkflowRunSignInsV1['startContent']>, { kind: 'workflow' }>;
+
+/** Keep a copy of each Skill's files for the Workflow and put only its selected indices on each leaf. */
+export function packWorkflowStartContentV1(steps: readonly Pick<WorkflowStartContent['steps'][number], 'leafPath' | 'content'>[]): WorkflowStartContent {
+  const skillFiles: StartSkillV1[] = [];
+  const indicesBySkill = new Map<string, number>();
+  const packed = steps.map(({ leafPath, content: { startSkills, ...content } }) => {
+    const skillFileIndices = startSkills?.map(skill => {
+      const selected = content.skills?.find(item => item.skillId === skill.skillId);
+      const key = JSON.stringify([skill.skillId, skill.sourceFolderName, selected?.digest ?? skill.files]);
+      const existing = indicesBySkill.get(key);
+      if (existing !== undefined) return existing;
+      const index = skillFiles.push(skill) - 1;
+      indicesBySkill.set(key, index);
+      return index;
+    });
+    return { leafPath, content, ...(skillFileIndices?.length ? { skillFileIndices } : {}) };
+  });
+  return { kind: 'workflow', steps: packed, ...(skillFiles.length ? { skillFiles } : {}) };
+}
+
+/** Uses the admitted invocation, including the chain of nested Workflow calls. */
+export function readWorkflowStepStartContentV1(signIns: WorkflowRunSignInsV1 | undefined,
+  invocationPath: WorkflowProgressEnvelopeV1['invocationPath'] | undefined) {
+  if (signIns?.startContent?.kind !== 'workflow' || !invocationPath) return undefined;
+  const path = [...invocationPath.scope.flatMap(frame => frame.kind === 'workflow' ? [frame.blockId] : []), invocationPath.blockId];
+  const { steps, skillFiles } = signIns.startContent;
+  const step = steps.find(({ leafPath }) =>
+    leafPath.length === path.length && leafPath.every((id, index) => id === path[index]));
+  if (!step?.skillFileIndices || !skillFiles) return step?.content;
+  const startSkills = step.skillFileIndices.flatMap(index => skillFiles[index] ? [skillFiles[index]] : []);
+  return { ...step.content, ...(startSkills.length ? { startSkills } : {}) };
 }

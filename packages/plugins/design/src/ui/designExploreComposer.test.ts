@@ -72,6 +72,15 @@ it('keeps one badge as more parts are added, retains the edited mode and preserv
     expect(DesignExploreAttachmentValueSchema.parse(attachment.value)).toEqual({
         intent: 'explore', previous, mode: 'styles', parts: [part('Header'), part('Plans')],
     });
+    const separateRecovery = {
+        ...draft, parts: [part('Overview')],
+        previous: { runId: '4aeea515-a536-45c1-b205-2f30ccaa0123', round: 1,
+            recoveryRunId: '1c2a16fd-73a8-4597-8001-74056daa1122' },
+    };
+    const beforeRecovery = snapshot;
+    await expect(composer.write(separateRecovery, { restore: true, note: 'Another request' }))
+        .rejects.toMatchObject({ code: 'conflict' });
+    expect(snapshot).toEqual(beforeRecovery);
     await composer.write({ ...draft, mode: 'styles' }, { restore: true, note: 'Original request' });
     expect(snapshot.text).toBe('Keep my newer draft');
     expect(DesignExploreAttachmentValueSchema.parse(snapshot.attachments[0]!.value).parts).toEqual([part('Header')]);

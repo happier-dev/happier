@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { x25519 } from '@noble/curves/ed25519';
+import { resolveAccountContentSecretKey } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { encodeBase64 } from '@/encryption/base64';
+import { getRandomBytes } from '@/platform/cryptoRandom';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui';
 import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/compatibilityProjectionV1';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
@@ -8,6 +13,7 @@ import {
 import {
     measurePluginCollectionCandidatePreparationStageRequestEncodedBytesV1,
     normalizePluginAccountCollectionContractV1,
+    sealPluginCollectionPrivatePayloadV1,
     normalizePluginAccountCollectionContractsV1,
     PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1,
     PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1,
@@ -21,7 +27,13 @@ import {
 import type { PluginAccountCollectionMigrationRuntimeProjection } from '@happier-dev/plugin-sdk';
 
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit';
+
+const secret = new Uint8Array(32).fill(7);
+const encryptedAccount = {
+    credentials: { token: 'account-token', secret: Buffer.from(secret).toString('base64url') },
+    currentness: createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+};
 
 const pluginId = 'example.tasks';
 
@@ -130,6 +142,7 @@ type PreparationHarnessOptions = Readonly<{
     expectedSourceRevision?: number;
     stageResponse?: (init?: RequestInit) => Promise<Response> | Response;
     collectionLimits?: PluginDataCollectionsCapabilities;
+    encryptedAccount?: typeof encryptedAccount;
 }>;
 
 function collectionFeatures(limits: PluginDataCollectionsCapabilities) {
@@ -180,7 +193,7 @@ async function loadPreparationHarness(options: PreparationHarnessOptions = {}) {
         : null);
     const request = vi.fn(async (path: string, init?: RequestInit): Promise<Response> => {
         if (path === '/v1/account/encryption/currentness') {
-            return jsonResponse(createPlainAccountEncryptionCurrentnessFixture());
+            return jsonResponse(options.encryptedAccount?.currentness ?? createPlainAccountEncryptionCurrentnessFixture());
         }
         if (path === '/v1/plugins/data/candidate-preparation/source-page') {
             return options.sourcePage
@@ -213,7 +226,8 @@ async function loadPreparationHarness(options: PreparationHarnessOptions = {}) {
     vi.doMock('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope', () => ({
         captureServerRequestAuthorityForServerAccountScope: async () => ({
             scope: account.lifetime.scope,
-            context: { token: 'account-token', targetServerUrl: 'https://server.example' },
+            context: { token: 'account-token', targetServerUrl: 'https://server.example',
+                credentials: options.encryptedAccount?.credentials },
             request,
         }),
     }));
@@ -442,6 +456,28 @@ describe('active Plugin Collection candidate preparation', () => {
         expect(requestBodies(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1)
             .map(body => PluginCollectionCandidatePreparationSourcePageRequestV1Schema.parse(body).binding.source.collectionId))
             .toEqual(['tasks']);
+    });
+
+    it('refuses to stage a source row whose key lacks Account authorship', async () => {
+        const resourceDataKey = getRandomBytes(32);
+        const encryptedDataKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({
+            suite: 'legacy', purpose: 'collection', dataKey: resourceDataKey, randomBytes: getRandomBytes,
+            recipientPublicKey: x25519.getPublicKey(resolveAccountContentSecretKey({ type: 'legacy', secret })),
+        }), 'base64');
+        const c = sealPluginCollectionPrivatePayloadV1({
+            payload: {}, resourceDataKey, randomBytes: getRandomBytes,
+            sealedFor: { pluginId, collectionId: sourceContract.collectionId, rowId: sourceRow.rowId, ownerAccountId: 'account-a' },
+        });
+        const harness = await loadPreparationHarness({
+            encryptedAccount,
+            sourcePage: async () => jsonResponse({ rows: [{
+                ...sourceRow, content: { t: 'encrypted', k: 'collection', c }, encryptedDataKey,
+            }] }),
+        });
+        await expect(harness.operation.prepare()).resolves.toEqual({
+            kind: 'rejected', code: 'collection_candidate_preparation_source_invalid',
+        });
+        expect(harness.migrate).not.toHaveBeenCalled();
     });
 
     it('stages revision-dependent migration output from the validated physical source row', async () => {

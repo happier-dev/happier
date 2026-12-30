@@ -14,6 +14,12 @@ import { fillRecording } from './recordings/fill';
 import { createUnreadEventReport } from './recordings/unreadEvents';
 import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types';
 
+// The native fixture owns TMPDIR. Keep its OS-user startup lock there.
+vi.mock('node:os', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
+});
+
 const MODEL = 'gpt-6.2-sol';
 const DEFAULT_EFFORT = 'medium';
 const CONNECTED_ACCOUNT_ID = 'fixture-codex-account';
@@ -27,10 +33,18 @@ const connectedAccountEnvironment = {
 const readText = (input: unknown) => (Array.isArray(input) ? input : [])
   .flatMap((item: { type?: string; text?: string }) => item.type === 'text' ? [item.text ?? ''] : []).join('');
 
+type CodexToolRequest = Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string };
+
 type CodexEngine = SimulatedEngine & {
   vendor: {
+    holdInterruptResponse(release: Promise<void>): void;
+    holdNextTurnStarted(release: Promise<void>): void;
+    holdInterruptTerminal(): void;
+    finishInterruptedTurn(): void;
+    deferNextSteerEcho(response?: Promise<void>): Promise<void>;
+    holdSteerBeforeHandling(release: Promise<void>): Promise<void>;
     askForTool(
-      request: Parameters<SimulatedEngine['vendor']['askForTool']>[0] & { turnId?: string },
+      request: CodexToolRequest,
       runAllowedTool?: Parameters<SimulatedEngine['vendor']['askForTool']>[1],
     ): ReturnType<SimulatedEngine['vendor']['askForTool']>;
     permissionRequests(method: string): readonly Record<string, unknown>[];
@@ -38,6 +52,7 @@ type CodexEngine = SimulatedEngine & {
     requestUserInput(questions: unknown[]): Promise<unknown>;
     endConnection(): void;
     finishWithoutTerminal(): void;
+    openChildModelRequest(threadId: string, turnId: string, interruptible: boolean): { aborted(): boolean; receivedInterrupt(): boolean; settle(): void };
     emitStdout(line: string): void;
     failTurn(message: string): void;
   };
@@ -46,7 +61,10 @@ type CodexEngine = SimulatedEngine & {
 /** Codex's app server, its default route, over its own JSON-RPC socket. */
 export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<void>, observeThreadStart?: (params: Record<string, unknown>) => void,
   stdioMaxFrameBytes?: number, connectedAccount = false,
-  approvals?: Readonly<{ nativeVersion?: string; configRequirements?: { allowedApprovalsReviewers: readonly string[] } }>) => {
+  fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
+    'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
+    | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
+    | 'reportResumedCollaborationMode'>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;
@@ -59,7 +77,13 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   const unreadEvents = createUnreadEventReport('Codex');
   let recordedStop: (() => void) | undefined;
   let completedBeforeInterrupt = false;
+  let interruptResponse: Promise<void> | undefined;
+  let nextTurnStarted: Promise<void> | undefined;
+  let holdInterruptTerminal = false;
+  let heldSteer: { release: Promise<void>; received(): void } | undefined;
+  let deferredSteer: { response?: Promise<void>; sent(): void } | undefined;
   const recordedThreads = new Set<string>();
+  const childModelRequests = new Map<string, { turnId: string; abort: AbortController; interruptible: boolean }>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const codex = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
@@ -76,7 +100,8 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       if (request.providerBinding) throw new Error('Expected native sign-in without a Provider binding');
       if ('runId' in request && 'executionRun' in host) {
         return codex.sessions.open({ ...request, launchEnvironment: {
-          values: { ...request.launchEnvironment?.values, ...launchEnvironment.values },
+          // Preserve the Run's account selection from the daemon. The fixture supplies the native home.
+          values: { ...launchEnvironment.values, ...request.launchEnvironment?.values, CODEX_HOME: directory },
           unset: request.launchEnvironment?.unset?.filter(key => !Object.hasOwn(launchEnvironment.values, key)) ?? [],
         } }, { ...host, executionRun: { ...host.executionRun, services: { ...host.executionRun.services, nativeHome, auth } } });
       }
@@ -144,12 +169,38 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
           return requests.flatMap(({ method, params }): VendorPrompt[] => {
             if (method === 'thread/resume') resumed = String(params.threadId);
             return method !== 'turn/start' ? [] : [{ text: readText(params.input), model: params.model as string ?? null,
-              effort: params.effort as string ?? (connectedAccount ? null : DEFAULT_EFFORT), conversation: String(params.threadId), resumed }];
+              effort: params.effort as string ?? (connectedAccount ? null : DEFAULT_EFFORT), conversation: String(params.threadId), resumed,
+              mode: (params.collaborationMode as { mode?: string } | undefined)?.mode,
+              readOnlyWorkspace: params.permissions === ':read-only'
+                || (params.sandboxPolicy as { type?: string } | undefined)?.type === 'readOnly' }];
           });
         },
         get steers() { return sent('turn/steer').map(params => readText(params.input)); },
         get stops() { return sent('turn/interrupt').length; }, get running() { return running; },
+        holdInterruptResponse(release) { interruptResponse = release; },
+        holdNextTurnStarted(release) { nextTurnStarted = release; },
+        holdInterruptTerminal() { holdInterruptTerminal = true; },
+        finishInterruptedTurn() { endTurn({ status: 'interrupted' }); },
+        holdSteerBeforeHandling(release) {
+          const received = Promise.withResolvers<void>();
+          heldSteer = { release, received: received.resolve };
+          return received.promise;
+        },
+        deferNextSteerEcho(response) {
+          const sent = Promise.withResolvers<void>();
+          deferredSteer = { ...(response ? { response } : {}), sent: sent.resolve };
+          return sent.promise;
+        },
         finishWithoutTerminal() { completedBeforeInterrupt = true; },
+        openChildModelRequest(threadId, turnId, interruptible) {
+          const abort = new AbortController();
+          childModelRequests.set(threadId, { turnId, abort, interruptible });
+          return {
+            aborted: () => abort.signal.aborted,
+            settle: () => emitNotification('turn/completed', { threadId, turn: { id: turnId, status: 'interrupted' } }),
+            receivedInterrupt: () => sent('turn/interrupt').some(params => params.threadId === threadId && params.turnId === turnId),
+          };
+        },
         async say(text, use) {
           const { threadId, turnId } = readNative();
           const item = { id: `message-${++calls}`, type: 'agentMessage', text };
@@ -180,7 +231,7 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
         async finishTurn() { endTurn({ status: 'completed' }); },
         failTurn(message) { endTurn({ status: 'failed', error: { message } }); },
-        async askForTool({ name, input, turnId: requestTurnId }, runAllowedTool) {
+        async askForTool({ name, input, turnId: requestTurnId }: CodexToolRequest, runAllowedTool) {
           const { threadId, turnId } = readNative();
           const approvalTurnId = requestTurnId ?? turnId;
           const itemId = `${name === 'Patch' ? 'change' : 'command'}-${calls + 1}`;
@@ -255,18 +306,25 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
         },
       } });
   }, {
-    ...approvals,
     ...(stdioMaxFrameBytes === undefined ? {} : { stdioMaxFrameBytes }),
     ...(connectedAccount ? { processEnv: connectedAccountEnvironment,
       accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }) } : {}),
     threadStartModel: MODEL, threadResumeModel: MODEL,
     modelListResponse: { data: [{ id: MODEL, model: MODEL, displayName: 'GPT-6.2 Sol', isDefault: true, defaultReasoningEffort: DEFAULT_EFFORT,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort, description: '' })) }], nextCursor: null },
-    get threadStartFailure() { return refusal === null ? undefined : { code: -32000, message: refusal }; },
+    // Codex 0.180.0 with a loopback model provider and no signed-in Account.
+    collaborationModeListResponse: { data: [
+      { name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'medium' },
+      { name: 'Default', mode: 'default', model: null, reasoning_effort: null },
+    ] },
+    ...fixtureOptions,
+    get collaborationModeListFailure() { return fixtureOptions?.collaborationModeListFailure; },
+    get threadStartFailure() { return fixtureOptions?.threadStartFailure ?? (refusal === null ? undefined : { code: -32000, message: refusal }); },
     get disconnectBeforeTurnStartResponse() { const lost = answerLost; answerLost = false; return lost; },
     async beforeTurnStartResponse() {
       if (readTurnStarts().length === activityBeforeRefusalAt) publishBeforeRefusal();
     },
+    beforeTurnInterruptResponse: () => interruptResponse ?? Promise.resolve(),
     get turnStartFailure() {
       // The pre-ack frame and RPC error pair from runtime.temporaryRecoverable.test.ts.
       if (readTurnStarts().length === activityBeforeRefusalAt) {
@@ -274,21 +332,57 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
       }
       return undefined;
     },
+    async beforeTurnSteerRequest() {
+      const held = heldSteer;
+      heldSteer = undefined;
+      if (!held) return;
+      held.received();
+      await held.release;
+    },
     // The app server confirms a steer with the message it added to the turn.
-    beforeTurnSteerResponse: ({ socket, params }) => { socket.send(JSON.stringify({ method: 'item/completed', params: {
-      threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
-        clientId: params.clientUserMessageId, content: params.input } } })); },
-    onTurnStart: ({ socket, params, turnId }) => { native = { socket, threadId: String(params.threadId), turnId }; },
+    async beforeTurnSteerResponse({ socket, params }) {
+      if (deferredSteer) { await deferredSteer.response; return; }
+      socket.send(JSON.stringify({ method: 'item/completed', params: {
+        threadId: params.threadId, turnId: params.expectedTurnId, item: { id: `steer-${++calls}`, type: 'userMessage',
+          clientId: params.clientUserMessageId, content: params.input },
+      } }));
+    },
+    onTurnSteerResponse() {
+      deferredSteer?.sent();
+      deferredSteer = undefined;
+    },
+    turnStartsOnNotification: true,
+    async onTurnStart({ socket, params, turnId, emitNotification }) {
+      const threadId = String(params.threadId);
+      native = { socket, threadId, turnId };
+      const held = nextTurnStarted;
+      nextTurnStarted = undefined;
+      if (held) await held;
+      if (socket.readyState === socket.OPEN) {
+        emitNotification('turn/started', { threadId, turn: { id: turnId, status: 'inProgress' } });
+      }
+    },
     turnCompletedBeforeInterrupt: () => {
       const completed = completedBeforeInterrupt;
       completedBeforeInterrupt = false;
       return completed;
     },
-    onTurnInterrupt: () => {
+    onChildTurnInterrupt: ({ threadId, turnId }) => {
+      const child = typeof threadId === 'string' ? childModelRequests.get(threadId) : undefined;
+      if (!child) return undefined;
+      if (child.turnId !== turnId || !child.interruptible) {
+        return { error: { code: -32600, message: 'no active turn to interrupt' } };
+      }
+      child.abort.abort();
+      return {};
+    },
+    onTurnInterrupt: ({ threadId }) => {
+      if (typeof threadId === 'string' && childModelRequests.has(threadId)) return true;
+      if (threadId !== native?.threadId) return false;
       const replay = recordedStop;
       recordedStop = undefined;
       replay?.();
-      return replay !== undefined;
+      return holdInterruptTerminal || replay !== undefined;
     },
   });
 }) satisfies (run: Parameters<WithSimulatedEngine>[0], observeThreadStart?: (params: Record<string, unknown>) => void) => Promise<void>;

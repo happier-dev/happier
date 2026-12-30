@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 
@@ -75,5 +76,20 @@ describe('SQLite qualified Connected Accounts migration', () => {
     it('effectively converts more rows than fit in a single portable SQLite bind batch', async () => {
         const result = await convertConnectedAccounts(500);
         expect(result).toEqual({ reads: 4, writes: 15 });
+    });
+
+    it('leaves out the one statement an older system SQLite cannot read, and nothing else', async () => {
+        const name = '20261220000200_v03_consolidated_contract';
+        const authored = await readFile(
+            new URL(`../../../prisma/sqlite/migrations/${name}/migration.sql`, import.meta.url), 'utf8');
+        const executor = {} as Parameters<typeof prepareSqliteMigration>[2];
+        const orderedAggregate = 'ORDER BY CAST(key AS INTEGER)) AS value';
+        expect(authored.split(orderedAggregate)).toHaveLength(2);
+
+        const prepared = await prepareSqliteMigration(name, authored, executor);
+        const [before, after] = authored.split(/WITH parts AS \([\s\S]*?WHERE "id" IN \(SELECT "id" FROM converted\);/);
+        expect(prepared === `${before}${after}`).toBe(true);
+        expect(prepared).not.toContain(orderedAggregate);
+        await expect(prepareSqliteMigration('20270101000000_other', authored, executor)).resolves.toBe(authored);
     });
 });

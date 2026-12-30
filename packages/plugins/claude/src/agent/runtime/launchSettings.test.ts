@@ -19,6 +19,14 @@ describe('resolveClaudeNativeLaunchSettings', () => {
     expect(settings.sandbox).toEqual({ enabled: false, excludedCommands: ['trusted-tool'] });
     expect(settings.permissions.defaultMode).toBe('default');
   });
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)('brings command questions in plan mode to Happier for %s launches', interactionKind => {
+    // The mode can change while Claude runs, so every start with a chosen mode carries the setting.
+    for (const permissionMode of ['default', 'plan', 'auto', 'bypassPermissions']) {
+      const args = resolveClaudeLaunchSettingsOverlayArgs({ args: ['--settings', JSON.stringify({ useAutoModeDuringPlan: true })],
+        interactionKind, permissionMode, launchSettings: {} });
+      expect(JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}').useAutoModeDuringPlan).toBe(false);
+    }
+  });
   it('reads explicit settings files relative to the actual child working directory', async () => {
     const root = await mkdtemp(join(tmpdir(), 'claude-relative-settings-'));
     try {
@@ -127,7 +135,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       await writeFile(join(gitdir, 'gitdir'), `${join(checkout, '.git')}\n`);
 
       const input = {
-        args: [], cwd, interactionKind: 'noninteractive_sdk', permissionMode: 'default', launchSettings: {},
+        args: [], cwd, interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {},
         launchEnv: { CLAUDE_CONFIG_DIR: active, HAPPIER_CLAUDE_NATIVE_CONFIG_DIR: native },
       } as const;
       const settings = (args: readonly string[]) => args.includes('--settings')
@@ -503,7 +511,7 @@ describe('resolveClaudeNativeLaunchSettings', () => {
       interactionKind: 'noninteractive_sdk',
       permissionMode: 'bypassPermissions',
       launchSettings: {},
-    })).toEqual(['--model', 'sonnet']);
+    }).slice(3)).toEqual([JSON.stringify({ useAutoModeDuringPlan: false })]);
   });
 
   it('merges the interactive acknowledgement into the single existing launch overlay', () => {

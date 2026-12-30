@@ -13,6 +13,8 @@ import {
     splitMigrationStatements,
 } from "../sources/migrations/missingMigrationReconciliation";
 
+import { resolveNodeSqliteOpenPath } from "../sources/storage/resolveNodeSqliteOpenPath";
+
 type PrismaMigration = Readonly<{
     name: string;
     sql: string;
@@ -195,7 +197,7 @@ async function createNodeSqliteExecutor(params: Readonly<{
     busyTimeoutMs: number;
 }>): Promise<CloseableSqliteMigrationExecutor> {
     const { DatabaseSync } = await ensureSqliteModule();
-    const db = new DatabaseSync(params.databasePath);
+    const db = new DatabaseSync(resolveNodeSqliteOpenPath(params.databasePath));
     db.exec(`PRAGMA busy_timeout=${params.busyTimeoutMs};`);
 
     return Object.freeze({

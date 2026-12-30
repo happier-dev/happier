@@ -118,13 +118,13 @@ describe('MessageView runtime failure rows', () => {
         ['provider_endpoint_unreachable', null, 'session.providerEndpointFailure.unreachable', null],
         ['provider_endpoint_unavailable', null, 'session.providerEndpointFailure.unavailable', null],
         ['provider_endpoint_auth_required', null, 'session.providerEndpointFailure.authRequired', null],
-        ['provider_endpoint_unauthorized', null, 'session.providerEndpointFailure.unauthorized', null],
-        ['nested provider_endpoint_unauthorized', null, 'session.providerEndpointFailure.unauthorized', 'provider_endpoint_unauthorized'],
+        ['provider_endpoint_unauthorized', null, 'settingsProviders.errors.unauthorizedTitle', null],
+        ['nested provider_endpoint_unauthorized', null, 'settingsProviders.errors.unauthorizedTitle', 'provider_endpoint_unauthorized'],
     ] as const)('recovers the committed input for %s only on an explicit action', async (scenario, providerErrorCode, endpointCopy, endpointCause) => {
         const code = endpointCause ? 'agent_session_error' : scenario;
         const endpointCode = endpointCause ?? code;
         const { MessageView } = await import('./MessageView');
-        const { registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
+        const { notifySessionComposerPresentationTargetChanged, registerSessionComposerPresentationTarget } = await import('../presentation/sessionComposerPresentationTargets');
         const { SESSION_MODEL_PICKER_CHIP_KEY } = await import('../presentation/useSessionModelPickerEntry');
         const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
         const credentialRefused = providerErrorCode === 'API_KEY_INVALID';
@@ -158,11 +158,13 @@ describe('MessageView runtime failure rows', () => {
             useSessionTurns: () => [accepted],
         };
         let draft = '';
+        let presented = true;
         const submitted: string[] = [];
         const openActionChip = vi.fn(() => true);
         const unregister = registerSessionComposerPresentationTarget({ serverId: 'home-a', sessionId: 's1' }, {
             readSnapshot: () => ({ revision: 0, ref: { kind: 'session', sessionId: 's1' }, text: draft, references: [], attachments: [], layout: 'wrap', capabilities: { text: true, references: true, attachments: true, submit: true }, state: { focused: false, editable: true, submittable: true, submitting: false, running: false } }),
             readRevision: () => 0, replace: text => { draft = text; return 1; },
+            isPresented: () => presented,
             // The mounted input is the UI boundary; its real submission owner is unchanged.
             submitDraft: async options => { submitted.push(options?.inputTextOverride ?? draft); if (!options?.preserveDraft) draft = ''; return { ok: true, result: {} }; },
             openActionChip, hasActionChip: key => key === SESSION_MODEL_PICKER_CHIP_KEY,
@@ -217,6 +219,16 @@ describe('MessageView runtime failure rows', () => {
                 expect(openActionChip).toHaveBeenCalledWith(SESSION_MODEL_PICKER_CHIP_KEY, undefined);
             }
             draft = 'Also mention the CLI flag rename.';
+            await act(async () => {
+                presented = false;
+                notifySessionComposerPresentationTargetChanged('s1');
+            });
+            expect(screen.findByTestId('transcript-turn-failure-retry')).toBeNull();
+            expect(screen.findByTestId('transcript-turn-failure-edit')).toBeNull();
+            await act(async () => {
+                presented = true;
+                notifySessionComposerPresentationTargetChanged('s1');
+            });
             await screen.pressByTestIdAsync('transcript-turn-failure-retry');
             expect(draft).toBe('Also mention the CLI flag rename.');
             submitted.length = 0;
@@ -341,7 +353,7 @@ describe('MessageView runtime failure rows', () => {
         const { MarkdownView } = await import('@/components/markdown/MarkdownView');
         expect(screen.findAllByType(MarkdownView)).toHaveLength(0);
         expect(screen.getTextContent()).toContain('teams.credentials.sessionDeniedTitle');
-        expect(screen.getTextContent()).toContain('Teams.credentials.forbidden');
+        expect(screen.getTextContent()).toContain('Session.startFailure.teamCredentialBinding.access_removed');
         expect(screen.getTextContent()).not.toContain('codex turn failed:');
     });
 
@@ -493,6 +505,51 @@ describe('MessageView runtime failure rows', () => {
         expect(screen.getTextContent()).toContain(reason);
     });
 
+    it('opens the refused connection for the Session owner and keeps it off historical notices and participant views', async () => {
+        const { MessageView } = await import('./MessageView');
+        const { createSessionAccessFixture, createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { storage } = await import('@/sync/domains/state/storage');
+        const issue = { v: 1, scope: 'primary_session', status: 'failed', code: 'provider_endpoint_unauthorized',
+            source: 'auth_error', occurredAt: 2_000, failureCause: {
+                phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401,
+            } } as const;
+        const messages = projectPersistedRows([{ id: 'key-failure', data: { type: 'message', message: 'Provider failed' },
+            meta: { source: 'runtime', runtimeIssueV1: issue } }]);
+        const failed = { turnId: 'refused', status: 'failed', startedAt: 1_000, updatedAt: 2_000,
+            lastRuntimeIssue: issue } satisfies SessionTurnV1;
+        const completed = { turnId: 'recovered', status: 'completed', startedAt: 3_000, updatedAt: 4_000 } satisfies SessionTurnV1;
+        const owner = createSessionFixture({ id: 'key-session', serverId: 'home-a', access: createSessionAccessFixture() });
+        const session = { ...owner, metadata: { ...owner.metadata!, providerBindingV1: {
+            v: 1 as const, connectionId: 'pc_work', contributionKey: null, connectionRevision: 1,
+            protocol: 'openai-chat' as const, materialization: 'spawnEnv' as const,
+            compatibilityFingerprint: 'compatibility', bindingSecurityFingerprint: 'binding',
+            displaySnapshot: { providerName: 'Gateway', connectionName: 'Work', connectionRole: 'default' as const,
+                connectionDisplayNameMode: 'automatic' as const },
+        } } };
+        storage.getState().applySessions([session]);
+        const navigate = vi.fn();
+        const source = { ...createTestSessionTranscriptSource({ sessionId: session.id, serverId: session.serverId, messages, navigate }),
+            kind: 'app' as const, useSessionTurns: () => [failed] };
+        const row = <MessageView message={messages[0]!} metadata={null} sessionId={session.id} serverId={session.serverId} />;
+        const screen = await renderScreen(row, source);
+        expect(screen.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
+        await screen.pressByTestIdAsync('provider-key-recovery');
+        expect(navigate).toHaveBeenCalledWith('/(app)/settings/providers/pc_work?serverId=home-a');
+        const reopened = await renderScreen(row, { ...source, useSessionTurns: () => [failed, completed] });
+        expect(reopened.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
+        expect(reopened.findByTestId('provider-key-recovery')).toBeNull();
+        await reopened.unmount();
+        await screen.update(<VisibleSessionStartFailureContext.Provider value={issue}>
+            {row}
+        </VisibleSessionStartFailureContext.Provider>);
+        expect(screen.findByTestId('transcript-event-runtime-issue')).toBeNull();
+        await act(() => storage.getState().applySessions([{ ...session, updatedAt: session.updatedAt + 1,
+            access: createSessionAccessFixture('edit') }]));
+        await screen.update(row);
+        expect(screen.getTextContent()).toContain('settingsProviders.errors.unauthorizedTitle');
+        expect(screen.findByTestId('provider-key-recovery')).toBeNull();
+    });
+
     it('shows a public startup failure even when a private Session with the same failure is cached', async () => {
         const { MessageView } = await import('./MessageView');
         const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
@@ -515,6 +572,23 @@ describe('MessageView runtime failure rows', () => {
             {row}
         </VisibleSessionStartFailureContext.Provider>);
         expect(screen.findByTestId('transcript-event-runtime-issue')).not.toBeNull();
+    });
+
+    it('explains a missing native conversation in history and keeps the launch output in Technical details', async () => {
+        const { MessageView } = await import('./MessageView');
+        const diagnostic = 'OpenCode server request failed: 404 Not Found.';
+        const output = `OpenCode couldn't start: ${diagnostic}`;
+        const [message] = projectPersistedRows([{ id: 'missing-conversation', data: { type: 'message', message: output },
+            meta: { source: 'runtime', runtimeIssueHasNativeReason: true, runtimeIssueV1: {
+                v: 1, scope: 'primary_session', status: 'failed', code: 'codex_continuation_unreachable',
+                source: 'agent_session_error', occurredAt: 1_000, sanitizedPreview: diagnostic,
+                failureCause: { phase: 'client_start', failureReason: 'unknown' },
+            } } }]);
+        const screen = await renderScreen(<MessageView message={message!} metadata={null} sessionId="s1" />);
+        expect(screen.getTextContent()).toContain('session.resumeConversationUnavailable');
+        expect(screen.getTextContent()).not.toContain(diagnostic);
+        await screen.pressByTestIdAsync('transcript-event-runtime-issue-details-toggle');
+        expect(screen.getTextContent()).toContain(diagnostic);
     });
 
     it('renders an input rejection the same way', async () => {

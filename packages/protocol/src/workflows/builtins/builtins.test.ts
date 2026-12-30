@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import * as catalog from './catalog.js';
+import * as keepGoing from './keepGoing.js';
+import { WorkflowGoalConditionV1Schema } from '../workflowGoalConditionsV1.js';
+import { ACTION_INVOKE_ACTION_ID_V1, MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../../actions/actionIds.js';
+import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '../../actions/projectActionFamily.js';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '../../actions/projectActionIdsV1.js';
 import { WORKFLOW_STARTER_EXAMPLES_V1, materializeWorkflowStarterExample, workflowStarterRequiresSession } from './examples.js';
 import { validateWorkflowDefinition } from '../workflowValidationV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../workflowDefinitionRefV1.js';
-import { WorkflowDefinitionBaseSchema, type WorkflowBlock } from '../workflowV1.js';
+import { WorkflowActionLeafV1Schema, WorkflowDefinitionBaseSchema, type WorkflowBlock } from '../workflowV1.js';
 import { AutomationTriggerDefinitionInputSchema } from '../../automations/automationTriggerDefinition.js';
 import { evaluateAutomationEventFilterV1 } from '../../automations/automationEventV1.js';
 import { WorkflowStarterExampleV1Schema, WorkflowStartersListResultV1Schema, WorkflowStartersResolveResultV1Schema } from './starterActionsV1.js';
@@ -35,6 +40,110 @@ function listBlocks(blocks: readonly WorkflowBlock[]): WorkflowBlock[] {
     return [block];
   });
 }
+
+describe('Keep going measurement sources', () => {
+  const condition = {
+    kind: 'measure', id: 'performance: p95', name: 'Checkout latency',
+    measure: 'p95', unit: 's', subject: 'checkout', comparator: 'lt', target: '2', precision: 2,
+    mustStay: false, proof: 'self',
+  } as const;
+  const report = { kind: 'reading' } as const;
+  const range = { from: 100, to: 200 };
+  const action = { pluginId: 'example.measurements', localId: 'latency' };
+  const inputs = { deployment: 'production' };
+  const reading = {
+    kind: 'reading', range,
+    binding: { action, inputs, measure: condition.measure, unit: condition.unit, subject: condition.subject,
+      granularity: 'hour', rangeInput: 'period' },
+  } as const;
+  const command = { kind: 'command', input: { command: 'bench checkout', successExitCodes: [0, 3] }, report } as const;
+  const script = {
+    kind: 'project_script', report,
+    input: { workspace: { serverId: 'home', workspaceId: 'work', machineId: 'device', rootPath: '/project' },
+      selection: { kind: 'named', name: 'checkout-bench' } },
+  } as const;
+  const cases = [
+    { source: reading, expected: { actionId: ACTION_INVOKE_ACTION_ID_V1, report, input: {
+      action: { kind: 'literal', value: action },
+      input: { kind: 'literal', value: { ...inputs, period: range } },
+      requiredReadOnly: { kind: 'literal', value: true },
+    } } },
+    { source: command, expected: { actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1, report, input: {
+      command: { kind: 'literal', value: 'bench checkout' },
+      successExitCodes: { kind: 'literal', value: [0, 3] },
+    } } },
+    { source: script, expected: { actionId: PROJECT_SCRIPT_RUN_ACTION_ID_V1, report, input: {
+      workspace: { kind: 'literal', value: script.input.workspace },
+      selection: { kind: 'literal', value: script.input.selection },
+    } } },
+  ] as const;
+
+  it.each([0, 1, 3])('places %i ordinary source Actions in each check round', (count) => {
+    const authored = [condition, ...cases.slice(0, count).map(({ source }, index) => ({
+      ...condition, id: `measure ${index}`, source,
+    }))];
+    const conditions = authored.map(value => WorkflowGoalConditionV1Schema.parse(value));
+    const definition = catalog.resolveBuiltinWorkflowDefinitionV1('keep-going')!.definition;
+    const goal = { id: 'goal', revision: 'goal-revision', conditions };
+    const bound = keepGoing.bindKeepGoingGoalSourcesV1(definition, goal);
+    expect(validateWorkflowDefinition(bound).issues).toEqual([]);
+    if (count === 0) {
+      expect(bound).toBe(definition);
+      return;
+    }
+    const round = bound.blocks[0];
+    if (round?.kind !== 'loop') throw new Error('missing_keep_going_round');
+    expect(round.body.map(block => block.id)).toEqual(['continue', 'goal-sources', 'check', 'goal-met']);
+    const sourceBranch = round.body[1];
+    if (sourceBranch?.kind !== 'if') throw new Error('missing_goal_sources');
+    expect(sourceBranch).toMatchObject({
+      when: { kind: 'compare', operator: 'eq', left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+        right: { kind: 'literal', value: goal.revision } },
+      otherwise: [],
+    });
+    const sources = keepGoing.readKeepGoingGoalSourcesV1(conditions);
+    expect(sources.map(({ conditionId, blockId }) => [conditionId, blockId])).toEqual(
+      cases.slice(0, count).map((_, index) => [`measure ${index}`, `goal-source-${index + 2}`]),
+    );
+    expect(sourceBranch.then.map(block => block.id)).toEqual(sources.map(source => source.blockId));
+    for (const [index, { expected }] of cases.slice(0, count).entries()) {
+      expect(sourceBranch.then[index]).toMatchObject({ kind: 'action', onFailure: { then: 'continue' }, ...expected });
+    }
+    const checker = round.body[2];
+    if (checker?.kind !== 'step') throw new Error('missing_goal_check');
+    const snapshot = {
+      goalId: goal.id, revision: goal.revision, conditions: authored.map(item => ({ ...condition, id: item.id })),
+      sources: sources.map(({ conditionId, blockId, source }) => ({ conditionId, blockId,
+        ...(source.kind === 'reading' ? { reading: { action, range, measure: condition.measure, subject: condition.subject, unit: condition.unit } } : {}),
+      })),
+    };
+    expect(checker.input[1]).toEqual({ kind: 'literal', value: snapshot });
+    expect(keepGoing.KeepGoingGoalSourceSnapshotV1Schema.parse(snapshot)).toEqual(snapshot);
+    expect(keepGoing.KeepGoingGoalSourceSnapshotV1Schema.safeParse({ ...snapshot, conditions: authored }).success).toBe(false);
+  });
+
+  it('reserves catalog reading custody for Actions constrained to read-only invocation', () => {
+    const { expected } = cases[0];
+    const leaf = { id: 'measurement', kind: 'action', ...expected };
+    expect(WorkflowActionLeafV1Schema.safeParse(leaf).success).toBe(true);
+    const { requiredReadOnly: _requiredReadOnly, ...input } = expected.input;
+    expect(WorkflowActionLeafV1Schema.safeParse({ ...leaf, input }).success).toBe(false);
+    expect(WorkflowActionLeafV1Schema.safeParse({ ...leaf, input, report: undefined }).success).toBe(true);
+  });
+
+  it('only accepts declared reports and named Project Scripts for measures', () => {
+    expect(WorkflowGoalConditionV1Schema.safeParse({ ...condition, source: command }).success).toBe(true);
+    const nativeScript = { ...script.input, selection: { kind: 'native',
+      source: { kind: 'native', tool: 'package_script', file: 'package.json', target: 'bench' } } };
+    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1[PROJECT_SCRIPT_RUN_ACTION_ID_V1].safeParse(nativeScript).success).toBe(true);
+    expect(WorkflowGoalConditionV1Schema.safeParse({ ...condition, source: { ...script, input: nativeScript } }).success).toBe(false);
+    for (const source of [
+      { ...command, report: undefined },
+      { ...reading, binding: { ...reading.binding, inputs: { period: range } } },
+      { kind: 'review', round: 'earlier-round' },
+    ]) expect(WorkflowGoalConditionV1Schema.safeParse({ ...condition, source }).success).toBe(false);
+  });
+});
 
 describe('built-in workflow catalog', () => {
   it('offers a schedulable Hunt through one repository-scoped review admission', () => {
@@ -72,9 +181,15 @@ describe('built-in workflow catalog', () => {
     expect(definition).toBeDefined();
     if (!definition) throw new Error('missing_parallel_implementations');
     expect(validateWorkflowDefinition(definition).issues).toEqual([]);
-    expect(definition.inputs.filter(input => input.inputType && 'hostType' in input.inputType
-      && input.inputType.hostType === 'agentParticipant'))
-      .toHaveLength(3);
+    const models = definition.inputs.filter(input => input.inputType && 'hostType' in input.inputType
+      && input.inputType.hostType === 'agentParticipant');
+    expect(models).toHaveLength(3);
+    for (const model of models) {
+      expect(model.presentation?.description).toEqual({
+        key: 'workflows.builtins.parallelImplementations.inputs.modelHelp',
+        fallback: 'Choose a model. It works in its own worktree.',
+      });
+    }
     const implementations = definition.blocks[0];
     expect(implementations?.kind).toBe('parallel');
     if (implementations?.kind !== 'parallel') throw new Error('missing_parallel_branches');
@@ -116,6 +231,7 @@ describe('built-in workflow catalog', () => {
   it('makes built-ins discoverable without a saved Artifact or UI loader', () => {
     expect(catalog.getBuiltinWorkflowCatalogV1().map((entry) => entry.id)).toEqual([
       'builtin:keep-going',
+      'builtin:improve-through-experiments',
       'builtin:review-and-converge', 'builtin:plan-with-a-panel', 'builtin:open-a-pull-request',
       'builtin:fresh-opinions', 'builtin:parallel-implementations', 'builtin:answer-and-review', 'builtin:debate', 'builtin:repository-review', 'builtin:review-pull-request',
     ]);
@@ -160,7 +276,7 @@ describe('built-in workflow catalog', () => {
       'check-for-drift', 'run-a-job-on-a-schedule',
       'backup-verify', 'nightly-backups', 'deployment-move', 'deployment-data-move', 'restore-drill', 'daily-health-digest', 'restart-when-needed',
       'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
-      'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
+      'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident', 'work-through-a-job',
       'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
       'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
       'notify-when-session-blocked', 'triage-session-questions', 'summarize-arrived-file',
@@ -179,6 +295,17 @@ describe('built-in workflow catalog', () => {
         expect(catalog.resolveBuiltinWorkflowDefinitionV1(example.key)?.definition).toEqual(example.definition);
       }
     }
+  });
+
+  it.each([
+    ['check-first-dependency-advisory', 'advisories'],
+    ['check-first-flaky-test-evidence', 'flakes'],
+  ] as const)('offers %s as a supplied snapshot without a trigger', (key, inputName) => {
+    const starter = catalog.getWorkflowStarterExamplesV1().find(example => example.key === key);
+    if (!starter) throw new Error(`Missing starter ${key}`);
+    expect(starter.triggerSeed).toBeUndefined();
+    expect(starter.eventSeed).toBeUndefined();
+    expect(starter.definition.inputs).toEqual([{ name: inputName, valueType: 'json', required: true }]);
   });
 
   it('ships Plan D.3 session-attention starters filtered by attentionKind with check-first fail-closed triage', () => {
@@ -341,6 +468,21 @@ describe('built-in workflow catalog', () => {
     });
   });
 
+  it.each(['work-a-labelled-queue', 'fix-an-incident', 'work-through-a-job'] as const)('names every input a person fills in for %s', key => {
+    const starter = catalog.getWorkflowStarterExamplesV1().find(example => example.key === key)!;
+    // `taskEntry` is structured: the start from a Task fills it and no form asks for it.
+    const asked = starter.definition.inputs.filter(field => field.name !== 'taskEntry');
+    expect(asked.filter(field => field.presentation?.title === undefined).map(field => field.name)).toEqual([]);
+  });
+
+  it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)('offers opt-in Task result posting in %s', key => {
+    const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
+    if (!example) throw new Error('missing_task_workflow');
+    expect(example.definition.inputs.find(input => input.name === 'postResult')).toMatchObject({
+      valueType: 'boolean', required: false, default: false,
+    });
+  });
+
   it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)(
     'binds %s to one acquired Session and clears the exact Task claim on the no-PR path', (key) => {
       const example = catalog.getWorkflowStarterExamplesV1().find(entry => entry.key === key);
@@ -388,17 +530,19 @@ describe('built-in workflow catalog', () => {
       const schema = zodSchemaToJsonSchemaObject(InternalTaskTransitionInputSchema, { target: 'draft-7', reused: 'ref' });
       const url = 'https://github.com/example/repository/pull/42';
       const issueId = 'sentry-issue-55';
+      const sentryIssueRef = { source: { pluginId: 'happier.sentry', localId: 'sentry-issues' }, kindId: 'error-issue',
+        collisionScope: 'sentry-organization', entryId: issueId };
       const incident = key === 'fix-an-incident';
       const pr = resultReference('work', ['open-pr', 'pullRequest', 'url'], { kind: 'outer', levels: 2 });
       const deployTo = { environmentId: 'production', projectSourceId: 'service-source' };
       expect(finish.input.claim.input).toEqual(incident ? [pr,
-        resultReference('read-task-origin', ['originError', 'entryRef', 'entryId']),
+        resultReference('read-task-origin', ['originError', 'entryRef']),
         { kind: 'input', name: 'environment', path: ['environmentId'] },
         resultReference('read-environment', ['environment', 'projectSourceId'], { kind: 'outer', levels: 2 })] : [pr]);
       const rendered = renderWorkflowActionTextV1(finish.input.claim.document, readWorkflowActionFieldTextEncodingV1(schema, 'claim'),
-        index => [url, issueId, deployTo.environmentId, deployTo.projectSourceId][index]);
+        index => [url, sentryIssueRef, deployTo.environmentId, deployTo.projectSourceId][index]);
       expect(rendered).toEqual({ ok: true, value: { kind: 'result', finish: {
-        kind: 'leave_in_review', prRef: { url }, ...(incident ? { sentryIssueId: issueId, deployTo } : {}),
+        kind: incident ? 'leave_in_review' : 'mark_completed_on_merge', prRef: { url }, ...(incident ? { sentryIssueRef, deployTo } : {}),
       } } });
       if (incident) {
         const withoutIssue = leaves.find(block => block.id === 'finish-task-without-issue');

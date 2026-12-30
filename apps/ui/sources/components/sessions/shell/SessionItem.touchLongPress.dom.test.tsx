@@ -8,7 +8,7 @@ import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers'
 
 vi.mock('react-native-reanimated', async () => (await import('@/dev/testkit/mocks/reanimated')).createReanimatedWebHostsMock());
 
-const navigate = vi.hoisted(() => vi.fn());
+const { navigate, push } = vi.hoisted(() => ({ navigate: vi.fn(), push: vi.fn() }));
 const readFallbackDetailStyle = vi.hoisted(() => vi.fn());
 const media = vi.hoisted(() => {
     let coarse = true;
@@ -71,7 +71,7 @@ installSessionShellCommonModuleMocks({
     },
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        return createExpoRouterMock({ router: { navigate } }).module;
+        return createExpoRouterMock({ router: { navigate, push } }).module;
     },
 });
 // These runtime-bearing fixtures must load after the platform factory is configured;
@@ -126,6 +126,7 @@ describe('SessionItem real web touch responder', () => {
         document.body.appendChild(container);
         root = createRoot(container);
         navigate.mockClear();
+        push.mockClear();
     });
     afterEach(async () => {
         await act(async () => root.unmount());
@@ -273,6 +274,75 @@ describe('SessionItem real web touch responder', () => {
         await act(async () => { document.body.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })); });
         expect(actions()).toBeNull();
         rings.mockRestore();
+    });
+
+    it.each([
+        { width: 1280, menu: 'context' },
+        { width: 1280, menu: 'more' },
+        { width: 390, menu: 'context' },
+    ] as const)('opens Follow after the $menu menu closes at $width px', async ({ width, menu }) => {
+        serverId = await home.addHome({
+            name: 'Following Home', serverUrl: 'https://following-row.test', accountId: 'u1', followingEnabled: true,
+        });
+        media.setCoarse(menu === 'context');
+        const viewportWidth = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(width);
+        const viewportHeight = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(768);
+        const geometry = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+            new DOMRect(80, 60, 200, 36),
+        );
+        window.dispatchEvent(new Event('resize'));
+        const followOption = () => document.querySelector<HTMLElement>('[data-testid="dropdown-option-ui_session_follow"]');
+        const editor = () => document.querySelector('[data-testid="account-session-follow-popover"]');
+        const click = (element: HTMLElement) => element.dispatchEvent(
+            new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+        );
+
+        try {
+            const row = await renderRow();
+            if (menu === 'context') {
+                await longPressAndCheckRelease(row);
+                vi.useRealTimers();
+            } else {
+                await act(async () => row.dispatchEvent(new MouseEvent('pointerover', { bubbles: true })));
+                const more = container.querySelector<HTMLElement>('[data-testid="session-item-more-menu"]');
+                if (!more) throw new Error('Expected the row menu button');
+                await act(async () => click(more));
+            }
+            await vi.waitFor(() => expect(followOption()).not.toBeNull());
+            const option = followOption()!;
+
+            // Hold the real Dropdown's frame and timeout until the closed menu has committed.
+            vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'] });
+            await act(async () => click(option));
+            expect(followOption()).toBeNull();
+            expect(editor()).toBeNull();
+            expect(push).not.toHaveBeenCalled();
+            await act(async () => { vi.advanceTimersToNextFrame(); });
+            vi.useRealTimers();
+
+            if (width === 390) {
+                expect(push).toHaveBeenCalledExactlyOnceWith(`/session/touch_row/follow?serverId=${encodeURIComponent(serverId)}`);
+                expect(editor()).toBeNull();
+            } else {
+                await vi.waitFor(() => expect(editor()).not.toBeNull());
+                expect(push).not.toHaveBeenCalled();
+                await act(async () => {
+                    document.activeElement?.dispatchEvent(
+                        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+                    );
+                });
+                await vi.waitFor(() => {
+                    expect(editor()).toBeNull();
+                    expect(document.activeElement).toBe(row);
+                });
+            }
+        } finally {
+            vi.useRealTimers();
+            geometry.mockRestore();
+            viewportWidth.mockRestore();
+            viewportHeight.mockRestore();
+            await act(async () => window.dispatchEvent(new Event('resize')));
+        }
     });
 
     it.each([false, true])('opens one tag field from the row action (touch primary pointer: %s)', async (coarse) => {

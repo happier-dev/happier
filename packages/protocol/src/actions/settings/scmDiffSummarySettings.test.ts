@@ -116,8 +116,8 @@ describe('portable SCM Summary setting admission', () => {
         const key = 'scm.diffSummary.investigateSurroundingFiles';
         expect(resolveScmDiffSummarySettings({ storedSettings: {}, catalogProfiles: [] }).investigateSurroundingFiles).toBe(false);
         const settings = { [RUNNER]: null, 'scm.diffSummary.prefetch': false, [key]: false };
-        const binding = readPortableCatalogAccountSettingBindingV1({ anchor: 'sourceControl.investigateSurroundingFiles', pageId: 'sourceControl',
-            sectionId: 'sourceControl.walkthroughs', titleKey: 'walkthroughSettings.investigateSurroundingFiles', title: 'Investigate surrounding files',
+        const binding = readPortableCatalogAccountSettingBindingV1({ anchor: 'sourceControl.investigateSurroundingFiles', pageId: 'reviews',
+            sectionId: 'reviews.walkthroughs', titleKey: 'walkthroughSettings.investigateSurroundingFiles', title: 'Investigate surrounding files',
             storage: { scope: 'account', kind: 'owner', access: 'read_write', owner: 'scmDiffSummarySettingBinding', options: [key] },
             targetKinds: [], sensitive: false });
         expect(binding).not.toBeNull();

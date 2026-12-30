@@ -841,6 +841,39 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
         })).toBe('git');
     });
 
+    it('shows Source Control in the phone cockpit only after its managed folder becomes a repository', async () => {
+        const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+        const { createSessionFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { ScmWorkingSnapshotSchema, createScmCapabilities } = await import('@happier-dev/protocol/scm');
+        const serverId = 'server-session';
+        const path = '/managed/cockpit-source-control';
+        const session = createSessionFixture({ id: 's1', serverId, metadata: {
+            path, host: 'host', machineId: 'local-machine', sessionDirectoryV1: { v: 1, kind: 'managed' },
+        } });
+        storage.getState().applySessions([session]);
+        const publishRepository = (isRepo: boolean) => storage.getState().updateSessionProjectScmSnapshot(session.id,
+            ScmWorkingSnapshotSchema.parse({
+                projectKey: path, fetchedAt: 1, repo: isRepo
+                    ? { isRepo: true, rootPath: path, backendId: 'git', mode: '.git' }
+                    : { isRepo: false, rootPath: null, backendId: null, mode: null },
+                capabilities: createScmCapabilities({ readStatus: isRepo }),
+                branch: { head: isRepo ? 'main' : null, upstream: null, ahead: 0, behind: 0, detached: false },
+                hasConflicts: false, entries: [], totals: { includedFiles: 0, pendingFiles: 0, untrackedFiles: 0,
+                    includedAdded: 0, includedRemoved: 0, pendingAdded: 0, pendingRemoved: 0 },
+            }), serverId);
+        publishRepository(false);
+        const screen = await renderScreen(<SessionCockpitTabNavigator
+            initialSurface="chat" routeServerId={serverId} scopeId="session:s1" sessionId="s1" />);
+        try {
+            const tabs = () => screen.tree.findAllByType('BottomTabScreen' as never).map(node => node.props.name);
+            expect(tabs()).not.toContain('git');
+            await act(async () => publishRepository(true));
+            expect(tabs()).toContain('git');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('registers Navigation, Browser and Services as ordinary mobile cockpit screens', async () => {
         const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
 
@@ -1071,6 +1104,30 @@ describe('SessionCockpitTabNavigator keyboard behavior', () => {
                 pointerEvents: 'auto',
             }));
             expect(screen.findAllByType('SessionCockpitSurfaceScreen').filter((node) => node.props.surface === 'chat')).toHaveLength(1);
+        } finally {
+            Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+        }
+    });
+
+    it('names the Files tab panel when cockpit navigation opens it on web', async () => {
+        const { Platform } = await import('react-native');
+        const { t } = await import('@/text');
+        const originalPlatform = Platform.OS;
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+
+        try {
+            const { SessionCockpitTabNavigator } = await import('./SessionCockpitTabNavigator');
+            const screen = await renderScreen(
+                <SessionCockpitTabNavigator initialSurface="chat" scopeId="session:s1" sessionId="s1" terminalTabAvailable={false} />,
+            );
+
+            await act(async () => { navigatorState.registeredChrome?.switchSurface('browse'); });
+            expect(navigatorState.activeRouteName).toBe('browse');
+            expect(screen.findHostByTestId('session-cockpit-scene:browse')?.props).toMatchObject({
+                role: 'tabpanel',
+                accessibilityLabel: t('common.files'),
+                'aria-hidden': undefined,
+            });
         } finally {
             Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
         }

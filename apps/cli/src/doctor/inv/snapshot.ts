@@ -1,9 +1,9 @@
 import { configuration } from '@/configuration';
+import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { DoctorRepairReport } from '@/diagnostics/doctorRepair/types';
 
-import { DoctorSnapshotSchema, sanitizeDoctorSnapshotUrls } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import type { DoctorSnapshot as ProtocolDoctorSnapshot } from '@happier-dev/protocol';
+import { DoctorSnapshotSchema, sanitizeDoctorSnapshotUrls, type DoctorSnapshot as ProtocolDoctorSnapshot } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
 import { normalizePublicReleaseRingLabel, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
 import type { DoctorRuntimeInventory } from './runtime';
@@ -12,16 +12,10 @@ export type DoctorSnapshot = ProtocolDoctorSnapshot;
 type HappierInstallations = NonNullable<NonNullable<DoctorSnapshot['installations']>['happier']>;
 type HappierServices = NonNullable<NonNullable<DoctorSnapshot['services']>['happier']>;
 type HappierWarnings = NonNullable<DoctorSnapshot['warnings']>;
-/** The doctor wire format has no alpha channel, so an alpha install reports none. */
-type PublicReleaseChannelLabel = Exclude<PublicReleaseRingLabel, 'alpha'>;
+type ProjectReleaseChannel = (raw: string | null | undefined) => PublicReleaseRingLabel | null;
 
 function uniqueSorted(values: string[]): string[] {
   return Array.from(new Set(values.filter(Boolean))).sort();
-}
-
-function normalizePublicReleaseChannel(raw: string | null | undefined): PublicReleaseChannelLabel | null {
-  const label = normalizePublicReleaseRingLabel(raw);
-  return label && label !== 'alpha' ? label : null;
 }
 
 function buildRepairSummaryFromReport(report: DoctorRepairReport): NonNullable<DoctorSnapshot['repairSummary']> {
@@ -56,11 +50,11 @@ function buildFallbackRepairSummary(warnings: ReadonlyArray<HappierWarnings[numb
   };
 }
 
-function buildAutomaticStartupSummaryFromReport(report: DoctorRepairReport): NonNullable<DoctorSnapshot['automaticStartup']> {
+function buildAutomaticStartupSummaryFromReport(report: DoctorRepairReport, projectChannel: ProjectReleaseChannel): NonNullable<DoctorSnapshot['automaticStartup']> {
   const entries = report.automaticStartup.map((entry) => ({
     id: entry.name,
     label: entry.name,
-    releaseChannel: normalizePublicReleaseChannel(entry.releaseChannel),
+    releaseChannel: projectChannel(entry.releaseChannel),
     targetMode: entry.targetMode,
     scope: entry.mode ?? 'user',
     installed: true,
@@ -75,13 +69,13 @@ function buildAutomaticStartupSummaryFromReport(report: DoctorRepairReport): Non
   };
 }
 
-function buildFallbackAutomaticStartupSummary(services: HappierServices): NonNullable<DoctorSnapshot['automaticStartup']> {
+function buildFallbackAutomaticStartupSummary(services: HappierServices, projectChannel: ProjectReleaseChannel): NonNullable<DoctorSnapshot['automaticStartup']> {
   const entries = services.services
     .filter((service) => service.serviceType === 'daemon')
     .map((service) => ({
       id: service.id,
       label: service.label,
-      releaseChannel: normalizePublicReleaseChannel(service.ring),
+      releaseChannel: projectChannel(service.ring),
       targetMode: service.targetMode,
       scope: service.scope,
       installed: service.installed,
@@ -96,10 +90,10 @@ function buildFallbackAutomaticStartupSummary(services: HappierServices): NonNul
   };
 }
 
-function buildLocalRelayInventoryFromReport(report: DoctorRepairReport): NonNullable<DoctorSnapshot['localRelays']> {
+function buildLocalRelayInventoryFromReport(report: DoctorRepairReport, projectChannel: ProjectReleaseChannel): NonNullable<DoctorSnapshot['localRelays']> {
   return {
     relays: report.localRelays.flatMap((relay) => {
-      const releaseChannel = normalizePublicReleaseChannel(relay.releaseChannel);
+      const releaseChannel = projectChannel(relay.releaseChannel);
       if (!releaseChannel) return [];
       return [{
         id: `${releaseChannel}:${relay.mode}`,
@@ -108,7 +102,7 @@ function buildLocalRelayInventoryFromReport(report: DoctorRepairReport): NonNull
         version: relay.version ?? null,
         installed: true,
         running: relay.serviceActive,
-        healthy: relay.healthy === true,
+        healthy: relay.healthy,
         serviceEnabled: relay.serviceEnabled,
         port: relay.port,
         installRoot: relay.installRoot,
@@ -118,8 +112,10 @@ function buildLocalRelayInventoryFromReport(report: DoctorRepairReport): NonNull
 }
 
 function buildActiveStackSummary(params: Readonly<{
+  projectChannel: ProjectReleaseChannel;
   activeServerId: string;
   serverUrl: string;
+  localServerUrl: string | null;
   publicServerUrl: string;
   daemonStatus: DoctorSnapshot['daemonStatus'] | undefined;
   installations: HappierInstallations;
@@ -127,22 +123,21 @@ function buildActiveStackSummary(params: Readonly<{
 }>): NonNullable<DoctorSnapshot['activeStack']> {
   const daemonServer = params.daemonStatus?.server;
   const resolvedServerUrl = daemonServer?.serverUrl ?? params.serverUrl;
+  const localServerUrl = daemonServer ? daemonServer.localServerUrl : params.localServerUrl;
   const resolvedPublicServerUrl = daemonServer?.publicServerUrl ?? params.publicServerUrl;
   const resolvedActiveServerId = daemonServer?.activeServerId ?? params.activeServerId;
   return {
     activeServerId: resolvedActiveServerId,
-    releaseChannel: normalizePublicReleaseChannel(params.report?.currentCli.releaseChannel ?? params.installations.activeInvocation?.ring),
+    releaseChannel: params.projectChannel(params.report?.currentCli.releaseChannel ?? params.installations.activeInvocation?.ring),
     relayUrl: resolvedServerUrl,
     publicRelayUrl: resolvedPublicServerUrl,
-    localRelayUrl: resolvedServerUrl.startsWith('http://127.0.0.1')
-      || resolvedServerUrl.startsWith('http://localhost')
-      ? resolvedServerUrl
-      : null,
+    localRelayUrl: localServerUrl ?? (isLoopbackServerHost(resolvedServerUrl) ? resolvedServerUrl : null),
     source: params.report ? 'doctor-repair-report' : daemonServer ? 'daemon-status' : 'configuration',
   };
 }
 
 function buildServiceHealth(params: Readonly<{
+  projectChannel: ProjectReleaseChannel;
   daemonStatus: DoctorSnapshot['daemonStatus'] | undefined;
   report: DoctorRepairReport | null;
 }>): NonNullable<DoctorSnapshot['serviceHealth']> {
@@ -156,7 +151,7 @@ function buildServiceHealth(params: Readonly<{
         running: activeEntry.running === true,
         healthy: activeEntry.running === true,
         serviceLabel: activeEntry.name,
-        releaseChannel: normalizePublicReleaseChannel(activeEntry.releaseChannel),
+        releaseChannel: params.projectChannel(activeEntry.releaseChannel),
         relayUrl: activeEntry.relayUrl ?? null,
       },
     };
@@ -175,7 +170,7 @@ function buildServiceHealth(params: Readonly<{
       running: service.running,
       healthy: service.installed && service.running && auth?.needsAuth !== true,
       serviceLabel: daemon?.serviceLabel ?? null,
-      releaseChannel: normalizePublicReleaseChannel(daemon?.startedWithPublicReleaseChannel),
+      releaseChannel: params.projectChannel(daemon?.startedWithPublicReleaseChannel),
       relayUrl: server?.publicServerUrl ?? server?.serverUrl ?? null,
     },
   };
@@ -184,15 +179,21 @@ function buildServiceHealth(params: Readonly<{
 export function buildDoctorSnapshotFromInventory(params: Readonly<{
   inventory: DoctorRuntimeInventory;
   doctorRepairReport?: DoctorRepairReport | null;
+  audience?: 'terminal';
 }>): DoctorSnapshot {
   const doctorRepairReport = params.doctorRepairReport ?? null;
+  const projectChannel: ProjectReleaseChannel = (raw) => {
+    const label = normalizePublicReleaseRingLabel(raw);
+    // v0.2 readers reject the whole JSON snapshot for unknown channel labels.
+    return label && (params.audience === 'terminal' || label !== 'alpha') ? label : null;
+  };
   const { credentials, installations, localRelays, services, settings, warnings } = params.inventory;
   const recordedStatus = params.inventory.daemonStatus;
   const daemonStatus: DoctorSnapshot['daemonStatus'] = recordedStatus && {
     ...recordedStatus,
     daemon: {
       ...recordedStatus.daemon,
-      startedWithPublicReleaseChannel: normalizePublicReleaseChannel(recordedStatus.daemon.startedWithPublicReleaseChannel),
+      startedWithPublicReleaseChannel: projectChannel(recordedStatus.daemon.startedWithPublicReleaseChannel),
     },
   };
 
@@ -239,23 +240,37 @@ export function buildDoctorSnapshotFromInventory(params: Readonly<{
       knownAccountIds: uniqueSorted(knownAccountIds),
     },
     installations: {
-      happier: installations,
+      happier: {
+        ...installations,
+        activeInvocation: installations.activeInvocation && {
+          ...installations.activeInvocation,
+          ring: projectChannel(installations.activeInvocation.ring),
+        },
+        installations: installations.installations.map((entry) => ({ ...entry, ring: projectChannel(entry.ring) })),
+      },
     },
     services: {
-      happier: services,
+      happier: { services: services.services.map((entry) => ({ ...entry, ring: projectChannel(entry.ring) })) },
     },
     repairSummary: doctorRepairReport ? buildRepairSummaryFromReport(doctorRepairReport) : buildFallbackRepairSummary(warnings),
-    localRelays: doctorRepairReport ? buildLocalRelayInventoryFromReport(doctorRepairReport) : localRelays,
-    automaticStartup: doctorRepairReport ? buildAutomaticStartupSummaryFromReport(doctorRepairReport) : buildFallbackAutomaticStartupSummary(services),
+    localRelays: doctorRepairReport ? buildLocalRelayInventoryFromReport(doctorRepairReport, projectChannel) : {
+      relays: localRelays.relays.flatMap((relay) => {
+        const releaseChannel = projectChannel(relay.releaseChannel);
+        return releaseChannel ? [{ ...relay, releaseChannel }] : [];
+      }),
+    },
+    automaticStartup: doctorRepairReport ? buildAutomaticStartupSummaryFromReport(doctorRepairReport, projectChannel) : buildFallbackAutomaticStartupSummary(services, projectChannel),
     activeStack: buildActiveStackSummary({
+      projectChannel,
       activeServerId: configuration.activeServerId,
       serverUrl: configuration.serverUrl,
+      localServerUrl: configuration.apiServerUrl !== configuration.serverUrl ? configuration.apiServerUrl : null,
       publicServerUrl: configuration.publicServerUrl,
       daemonStatus,
       installations,
       report: doctorRepairReport,
     }),
-    serviceHealth: buildServiceHealth({ daemonStatus, report: doctorRepairReport }),
+    serviceHealth: buildServiceHealth({ projectChannel, daemonStatus, report: doctorRepairReport }),
     warnings: [...warnings],
     ...(daemonStatus ? { daemonStatus } : {}),
     ...(params.inventory.resourceVitals ? { resourceVitals: params.inventory.resourceVitals } : {}),

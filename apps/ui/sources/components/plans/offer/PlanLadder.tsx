@@ -97,6 +97,9 @@ export const PlanLadder = React.memo(function PlanLadder(
   const currentIndex = props.columns.findIndex((column) => column.current);
   const current = currentIndex >= 0 ? props.columns[currentIndex]! : null;
   const upgrade = nextPlanUp(props.columns);
+  // One filled button in the ladder: a plan that ended offers itself again, otherwise the next plan up leads.
+  const resubscribing = props.columns.some((column) => column.id === props.resubscribe?.planId && !column.full);
+  const seat = props.team?.seat ?? null;
   const interval = props.interval ?? 'month';
   const yearlyOffered = props.columns.some((column) => column.yearlyPrice);
   const currentTint = deriveChoiceSelectionInk(theme.colors.surface.selected);
@@ -113,7 +116,7 @@ export const PlanLadder = React.memo(function PlanLadder(
       return (
         <RoundButton
           testID={`plan-ladder-resubscribe-${column.id}`}
-          size="normal"
+          size="small"
           display="default"
           style={styles.actionFull}
           title={t('planSurface.resubscribe')}
@@ -138,7 +141,7 @@ export const PlanLadder = React.memo(function PlanLadder(
         return (
           <RoundButton
             testID="plan-ladder-switch-interval"
-            size="normal"
+            size="small"
             display="secondary"
             style={styles.actionFull}
             title={shown === billed ? t('planInterval.keepYearly')
@@ -188,10 +191,10 @@ export const PlanLadder = React.memo(function PlanLadder(
     return (
       <RoundButton
         testID={`plan-ladder-cta-${column.id}`}
-        size="normal"
-        display={column === upgrade ? 'default' : 'secondary'}
+        size="small"
+        display={column === upgrade && !resubscribing ? 'default' : 'secondary'}
         style={styles.actionFull}
-        title={t('planSurface.upgradeToPlan', { plan: planShortName(column.name) })}
+        title={t(column === upgrade ? 'planSurface.upgradeToPlan' : 'planSurface.choosePlan', { plan: planShortName(column.name) })}
         loading={props.busyPlanId === column.id}
         disabled={props.busyPlanId !== null && props.busyPlanId !== column.id}
         onPress={() => props.onChoosePlan(column.id, shown)}
@@ -277,23 +280,26 @@ export const PlanLadder = React.memo(function PlanLadder(
                 theme={pluginTheme}
                 title={t('planSurface.teamTitle')}
                 entries={[
+                  // A seat's own limits under the keys every plan prints, so the eye runs across to the Team as well.
+                  ...(seat ? facts.map((fact) => ({
+                    label: fact.key,
+                    // A seat brings its own hours, beside those of the member's own plan.
+                    value: fact.id === 'cloudComputers' && seat.limits.cloudComputerHoursPerMonth
+                      ? t('cloudComputers.factPerMember', { hours: formatWithCachedNumberFormatter(seat.limits.cloudComputerHoursPerMonth) })
+                      : fact.value(seat.limits),
+                    ...(planFactLeftToYou(fact, seat.limits) ? { tone: 'muted' as const } : {}),
+                    testID: `plan-ladder-fact-team-${fact.id}`,
+                  })) : []),
+                  ...(seat?.limits.hostedAnalyticsEventsPerMonth ? [{
+                    label: t('planSurface.factAnalytics'),
+                    value: formatCompactMonthlyAllowance(seat.limits.hostedAnalyticsEventsPerMonth),
+                  }] : []),
                   {
                     label: t('planSurface.teamFreeTier'),
                     value: t('planSurface.teamFreeTierValue', {
                       count: props.team.freeSeats,
                     }),
                   },
-                  ...(props.team.seat ? [
-                    // A seat brings its own hours, beside those of the member's own plan.
-                    ...(props.team.seat.limits.cloudComputerHoursPerMonth ? [{
-                      label: t('cloudComputers.factKey'),
-                      value: t('cloudComputers.factPerMember', { hours: formatWithCachedNumberFormatter(props.team.seat.limits.cloudComputerHoursPerMonth) }),
-                    }] : []),
-                    ...(props.team.seat.limits.hostedAnalyticsEventsPerMonth ? [{
-                      label: t('planSurface.factAnalytics'),
-                      value: formatCompactMonthlyAllowance(props.team.seat.limits.hostedAnalyticsEventsPerMonth),
-                    }] : []),
-                  ] : []),
                 ]}
               />
             ) : null}
@@ -301,7 +307,7 @@ export const PlanLadder = React.memo(function PlanLadder(
               {props.onSetUpTeam ? (
                 <RoundButton
                   testID="plan-ladder-team"
-                  size="normal"
+                  size="small"
                   display="secondary"
                   style={styles.actionFull}
                   title={t('planSurface.setUpTeam')}
@@ -433,14 +439,17 @@ function CompareTable(
     showSupporter: boolean;
   }>,
 ) {
-  const compared = props.teamSeat ? [...props.personalColumns, props.teamSeat] : props.personalColumns;
+  const personal = props.personalColumns.map((column) => ({ ...column, id: `personal:${column.id}` }));
+  const compared = props.teamSeat
+    ? [...personal, { ...props.teamSeat, id: `team:${props.teamSeat.id}` }]
+    : personal;
   const rows = planCompareRows(compared);
   const columns = compared.map((column) => ({
     id: column.id,
     name: planShortName(column.name),
   }));
   const limits = new Map(compared.map((column) => [column.id, column.limits]));
-  const paid = new Set(props.personalColumns.filter((column) => column.price || column.yearlyPrice).map((column) => column.id));
+  const paid = new Set(personal.filter((column) => column.price || column.yearlyPrice).map((column) => column.id));
   return (
     <View style={styles.table} testID="plan-ladder-compare">
       <PlanLimitMatrixHead columns={columns} labels={props.labels} />

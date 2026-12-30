@@ -65,6 +65,20 @@ describe('Design canvas fit', () => {
       .toEqual({ x: 0, y: 130 - (660 - 400 + 24), zoom: 1 });
   });
 
+  it('reveals a selection that fits on both axes with less room than the preferred margins', () => {
+    const visible = { left: 20, top: 100, right: 720, bottom: 800 };
+    const camera = { x: 30, y: 40, zoom: 1 };
+    const selection = { x: 70, y: 75, width: 675, height: 700 };
+    const revealed = designClearCamera(camera, selection, visible)!;
+    const x = selection.x + revealed.x - camera.x;
+    const y = selection.y + revealed.y - camera.y;
+    expect(x).toBeGreaterThanOrEqual(visible.left);
+    expect(x + selection.width).toBeLessThanOrEqual(visible.right);
+    expect(y).toBe(visible.top);
+    expect(y + selection.height).toBe(visible.bottom);
+    expect(designClearCamera(revealed, { ...selection, x, y }, visible)).toBeNull();
+  });
+
   it('keeps a comment pin on its frame when its layer runs past the frame’s visible edge', () => {
     const frameBox = { x: 80, y: 100, width: 240, height: 380 };
     expect(designPinPoint({ x: 100, y: 200, width: 100, height: 40 }, frameBox)).toEqual({ x: 200, y: 200 });

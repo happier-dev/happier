@@ -1,7 +1,9 @@
 import { phrase } from './approvalPhrase.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { BROWSER_RECORDING_ACTION_IDS_V1 } from '../recordingActionIds.js';
-import { BROWSER_BRIDGE_ACTION_IDS } from '../actionIdsBrowser.js';
+import { BROWSER_BRIDGE_ACTION_IDS, BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '../actionIdsBrowser.js';
+import { BrowserRequestRulesReadInputV1Schema, BrowserRequestRulesReadOutputV1Schema,
+  BrowserRequestRulesSetInputV1Schema, BrowserRequestRulesSetOutputV1Schema } from '../../browser/requestRules/v1.js';
 import { createRecordingActionSpecFamily } from './recording.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { BROWSER_EXTENSION_ACTION_INPUT_SCHEMAS, BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS } from '../browserExtensionActions.js';
@@ -15,7 +17,7 @@ import type { RuntimeActionIdV1 } from '../actionIds.js';
 import type { ActionInputFieldHint } from '../actionInputHints.js';
 import { SecretFillSettlementV1Schema } from '../../computer/v1.js';
 import {
-  BrowserAutomationActionRequestV1Schema,
+  createBrowserAutomationActionInputSchema,
   BrowserAutomationSecretFillRequestV1Schema,
   BrowserAutomationActionResultV1Schema as BrowserAutomationEngineActionResultV1Schema,
   BrowserAutomationCancelActiveInputV1Schema,
@@ -23,7 +25,6 @@ import {
   BrowserAutomationInterruptedResultV1Schema,
   BrowserAutomationTimelineV1Schema,
 } from '../../browser/automation/v1.js';
-import type { BrowserAutomationActionKindV1 } from '../../browser/automation/v1.js';
 import {
   BrowserCloseViewCommandV1Schema,
   BrowserCommandDispatchResultV1Schema,
@@ -135,15 +136,6 @@ const BrowserProfileSelectResultSchema = lazyZodSchema(() => z.union([
   BrowserCommandDispatchResultV1Schema, BrowserProfileUnavailableSchema,
 ]));
 
-function createBrowserAutomationActionInputSchema<
-  const TActionKind extends BrowserAutomationActionKindV1,
->(actionKind: TActionKind) {
-  return lazyZodSchema(() => z.intersection(
-    BrowserAutomationActionRequestV1Schema,
-    z.looseObject({ actionKind: z.literal(actionKind) }),
-  ));
-}
-
 const RuntimeBrowserViewInputSchema = lazyZodSchema(() => z.looseObject({
     browserSessionId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     viewId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
@@ -153,6 +145,23 @@ const RuntimeBrowserViewEffectInputSchema = lazyZodSchema(() => z.strictObject({
   commandId: BrowserOpenViewCommandV1Schema.shape.commandId,
   ...RuntimeBrowserViewInputSchema.shape,
 }));
+
+const BrowserHarStartInputSchema = lazyZodSchema(() => z.strictObject({
+  browserSessionId: RuntimeBrowserViewInputSchema.shape.browserSessionId,
+  origins: z.array(z.string().check(z.refine(value => {
+    try {
+      const url = new URL(value);
+      return (url.protocol === 'https:' || url.protocol === 'http:') && url.origin === value;
+    } catch { return false; }
+  }, 'Expected an exact HTTP or HTTPS origin'))).check(z.minLength(1)),
+}));
+const BrowserHarStopInputSchema = lazyZodSchema(() => z.strictObject({
+  browserSessionId: z.optional(RuntimeBrowserViewInputSchema.shape.browserSessionId),
+}));
+const BrowserHarSaveInputSchema = z.strictObject({ recordingFile: z.string().check(z.refine(isPortableRelativePath)) });
+const BrowserHarStartOutputSchema = z.strictObject({ ok: z.literal(true) });
+const BrowserHarStopOutputSchema = z.strictObject({ entries: z.array(z.json()), partial: z.boolean() });
+const BrowserHarSaveOutputSchema = z.strictObject({ recordingFile: z.string(), hash: z.string() });
 
 const RuntimeBrowserContextActionInputSchema = lazyZodSchema(() => (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.unknown() }) as z.ZodMiniObject<T['shape'], z.core.$loose>)(z.extend(RuntimeBrowserViewInputSchema, {
   navigationGeneration: z.optional(z.number().check(z.int(), z.nonnegative())),
@@ -264,6 +273,8 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.control.takeControl': 'Yield browser control to the human',
   'browser.control.handBack': 'Return browser control to the Session',
   'browser.workspace.open': 'Open a page in the Browser',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: 'Prepare Browser request answers',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: 'Read Browser request rule results',
   'browser.view.open': 'Open a page in the Browser',
   'browser.view.list': 'List browser views',
   'browser.view.openExternal': 'Open browser page in the system browser',
@@ -279,6 +290,9 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.stop': 'Stop browser load',
   'browser.diagnostics.snapshot': 'Get browser diagnostics snapshot',
   'browser.diagnostics.clear': 'Clear browser diagnostics',
+  'browser.har.record.start': 'Start recording browser answers',
+  'browser.har.record.stop': 'Review recorded browser answers',
+  'browser.har.record.save': 'Save reviewed browser answers',
   'browser.diagnostics.pause': 'Pause browser diagnostics',
   'browser.diagnostics.resume': 'Resume browser diagnostics',
   'browser.diagnostics.eval': 'Evaluate browser diagnostics expression',
@@ -303,6 +317,7 @@ export const BROWSER_RUNTIME_ACTION_TITLES: Readonly<Partial<Record<RuntimeActio
   'browser.automation.semanticSnapshot': 'Capture browser semantic snapshot',
   'browser.automation.queryElements': 'Query browser elements',
   'browser.automation.waitFor': 'Wait for browser condition',
+  'browser.automation.check': 'Check the page',
   'browser.automation.timeline.get': 'Get browser automation timeline',
   'browser.automation.cancelActive': 'Cancel active browser automation',
   'browser.automation.navigate': 'Automate browser navigation',
@@ -335,8 +350,9 @@ const BROWSER_POINTED_TARGET_GUIDANCE = 'When the person says "this" or "that", 
 export const BROWSER_RUNTIME_ACTION_AGENT_GUIDANCE: Readonly<Partial<Record<RuntimeActionIdV1, string>>> = Object.freeze({
   'browser.view.open': 'Set browserSessionId to this Session’s own ID and make up a new viewId for each page. Follow the person’s browser choice. Otherwise, when the task needs an existing sign-in, choose Your Chrome tab group with engineOverride="userBrowser". For other tasks choose Managed browser with engineOverride="managed". Say which browser you chose in the Session transcript. If the selected browser is unavailable, report the reason.',
   'browser.context.attachToComposer': 'source="activePage" captures and attaches the exact mounted page, qualified by browserSessionId, viewId and navigationGeneration.',
-  'browser.automation.semanticSnapshot': 'Read the page before acting on it. Each entry in elements has a role, the name a person reads, and a selector. Address it in payload.locator by role and name, as in role=textbox[name="To"], or by its selector when it has no name of its own. Read again after the page changes.',
+  'browser.automation.semanticSnapshot': 'Read the page before acting on it. Use the context in elements to distinguish fields or buttons with the same name. Prefer the returned selector in payload.locator. A returned role locator can include a row or section label and resolves that identity again when used. A read-only position cannot target an action. If hidden copies make a reference ambiguous, write the role and name yourself when only one match is visible. Two visible matches are refused. Read again after a refusal or when the page changes. Ask which control the person means if its identity is unclear.',
   'browser.automation.setValue': 'Fill one field per call: payload is {locator, value}. For a list to choose from, use browser.automation.select.',
+  'browser.automation.select': 'Choose one option per call: payload is {locator, value}, where value is the option’s value.',
   'browser.automation.click': `To send a form, fill its fields first, then put the send button and one filled field in payload.reviewedClick. For any other button or link, use browser.automation.tap. ${BROWSER_POINTED_TARGET_GUIDANCE}`,
   'browser.automation.tap': BROWSER_POINTED_TARGET_GUIDANCE,
 });
@@ -361,6 +377,8 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.control.takeControl': 'Interrupt browser automation and yield control to the human through the existing controller owner.',
   'browser.control.handBack': 'Return browser control to the Session after accepted input settles. The agent must observe again before its next mutation.',
   'browser.workspace.open': 'Open a page in the Browser. While your Session is open in the App, use your own Session ID as scopeId. For a localhost page, use an externalUrl target with the complete address in target.url.',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: 'Set or clear request rules before opening this managed Browser.',
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: 'Read service counts and unanswered addresses for this Browser.',
   'browser.view.open': 'Open a browser view inside an existing browser session.',
   'browser.view.list': 'List the live browser views in the selected browser session, including page-created tabs.',
   'browser.view.openExternal': 'Open the exact mounted page in the answering client\'s system browser without replacing its view.',
@@ -387,6 +405,7 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.automation.semanticSnapshot': 'Capture a semantic accessibility snapshot of the browser view.',
   'browser.automation.queryElements': 'Query elements in the browser view by selector or role.',
   'browser.automation.waitFor': 'Wait for a browser condition before continuing automation.',
+  'browser.automation.check': 'Check one page expectation and return whether it was met.',
   'browser.automation.timeline.get': 'Read the recorded browser automation action timeline.',
   'browser.automation.cancelActive': 'Cancel the active browser automation operation.',
   'browser.automation.navigate': 'Automate navigation of the browser view to a URL.',
@@ -413,6 +432,9 @@ export const BROWSER_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record<Runtim
   'browser.recording.attachToComposer': 'Return the attachment ID for a browser recording already saved in the Session.',
   'browser.diagnostics.snapshot': 'Read what the browser view has logged so far: console messages, errors and network requests.',
   'browser.diagnostics.clear': 'Empty the collected console and network log of a browser view.',
+  'browser.har.record.start': 'Capture requests to the selected origins in an open Browser.',
+  'browser.har.record.stop': 'Stop recording and review the masked requests and answers.',
+  'browser.har.record.save': 'Write the reviewed HAR to a new file in the current Workspace.',
   'browser.diagnostics.pause': 'Stop collecting console and network activity for a browser view for now.',
   'browser.diagnostics.resume': 'Start collecting console and network activity for a browser view again.',
   'browser.diagnostics.eval': 'Run a piece of JavaScript in the page and read the result.',
@@ -455,6 +477,8 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
     target: BrowserViewTargetV1Schema,
     engineOverride: BrowserOpenViewCommandV1Schema.shape.engineOverride,
   })),
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: BrowserRequestRulesSetInputV1Schema,
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: BrowserRequestRulesReadInputV1Schema,
   'browser.view.open': BrowserOpenViewCommandV1Schema,
   'browser.view.list': DaemonBrowserViewListRequestV1Schema,
   'browser.view.openExternal': RuntimeBrowserViewEffectInputSchema,
@@ -470,6 +494,9 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.stop': BrowserStopCommandV1Schema,
   'browser.diagnostics.snapshot': RuntimeBrowserViewInputSchema,
   'browser.diagnostics.clear': RuntimeBrowserViewInputSchema,
+  'browser.har.record.start': BrowserHarStartInputSchema,
+  'browser.har.record.stop': BrowserHarStopInputSchema,
+  'browser.har.record.save': BrowserHarSaveInputSchema,
   'browser.diagnostics.pause': RuntimeBrowserViewInputSchema,
   'browser.diagnostics.resume': RuntimeBrowserViewInputSchema,
   'browser.diagnostics.eval': lazyZodSchema(() => z.strictObject({ ...BrowserDiagnosticsEvalRequestV1Schema.shape, browserSessionId: RuntimeBrowserViewInputSchema.shape.browserSessionId })),
@@ -480,6 +507,7 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.context.capturePage': RuntimeBrowserContextActionInputSchema,
   'browser.context.captureScreenshot': lazyZodSchema(() => z.looseObject({ ...RuntimeBrowserContextActionInputSchema.shape,
     includeDesignStyles: z.optional(z.boolean()),
+    wholePage: z.optional(z.boolean()),
   })),
   'browser.context.captureSelectedElement': lazyZodSchema(() => z.looseObject({ ...RuntimeBrowserContextActionInputSchema.shape,
     pickerResult: z.optional(BrowserDiagnosticsElementPickerResultV1Schema),
@@ -498,6 +526,7 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.automation.semanticSnapshot': createBrowserAutomationActionInputSchema('semanticSnapshot'),
   'browser.automation.queryElements': createBrowserAutomationActionInputSchema('queryElements'),
   'browser.automation.waitFor': createBrowserAutomationActionInputSchema('waitFor'),
+  'browser.automation.check': createBrowserAutomationActionInputSchema('check'),
   'browser.automation.timeline.get': createBrowserAutomationActionInputSchema('getActionTimeline'),
   'browser.automation.cancelActive': BrowserAutomationCancelActiveInputV1Schema,
   'browser.automation.navigate': createBrowserAutomationActionInputSchema('navigate'),
@@ -523,6 +552,20 @@ export const BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS = Object.freeze({
   'browser.automation.drag': createBrowserAutomationActionInputSchema('drag'),
 } as const satisfies Readonly<Record<BrowserRuntimeActionId, z.ZodMiniType>>);
 
+const workflowBrowserDefaultFields = [
+  'browserSessionId', 'viewId', 'commandId', 'automationRequestId', 'requesterRef',
+] as const;
+
+/** Only Workflow invocations supply these omitted Browser operands; the Action keeps its native input contract. */
+export function readWorkflowBrowserDefaultFieldsV1(actionId: string, authored: object) {
+  if (!Object.hasOwn(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS, actionId)) return [];
+  const schema = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as keyof typeof BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS];
+  const shape = 'shape' in schema ? schema.shape : undefined;
+  if (!shape || !Object.hasOwn(shape, 'browserSessionId')) return [];
+  return workflowBrowserDefaultFields.filter(field => Object.hasOwn(shape, field) && !Object.hasOwn(authored, field));
+}
+
+
 // Keep declaration emission tied to the named schemas rather than expanding
 // every nested Browser context/diagnostic schema into this lookup's declaration.
 const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTION_OUTPUT_SCHEMAS & typeof BROWSER_BRIDGE_ACTION_OUTPUT_SCHEMAS & {
@@ -536,6 +579,8 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.control.handBack': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserAutomationInterruptedResultV1Schema]>;
   'browser.workspace.open': typeof BrowserWorkspaceOpenResultV1Schema;
   'browser.view.open': z.ZodMiniUnion<readonly [typeof BrowserCommandDispatchResultV1Schema, typeof BrowserOpenViewInProgressV1Schema]>;
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: typeof BrowserRequestRulesSetOutputV1Schema;
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: typeof BrowserRequestRulesReadOutputV1Schema;
   'browser.view.list': typeof DaemonBrowserViewListResponseV1Schema;
   'browser.view.openExternal': typeof BrowserCommandDispatchResultV1Schema;
   'browser.view.openDevtools': typeof BrowserCommandDispatchResultV1Schema;
@@ -550,6 +595,9 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.stop': typeof BrowserCommandDispatchResultV1Schema;
   'browser.diagnostics.snapshot': typeof BrowserDiagnosticsSnapshotV1Schema;
   'browser.diagnostics.clear': typeof BrowserDiagnosticsClearResultV1Schema;
+  'browser.har.record.start': typeof BrowserHarStartOutputSchema;
+  'browser.har.record.stop': typeof BrowserHarStopOutputSchema;
+  'browser.har.record.save': typeof BrowserHarSaveOutputSchema;
   'browser.diagnostics.pause': typeof BrowserDiagnosticsPauseResultV1Schema;
   'browser.diagnostics.resume': typeof BrowserDiagnosticsResumeResultV1Schema;
   'browser.diagnostics.eval': typeof BrowserDiagnosticsEvalResultV1Schema;
@@ -582,6 +630,8 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.control.handBack': z.union([BrowserCommandDispatchResultV1Schema, BrowserAutomationInterruptedResultV1Schema]),
   'browser.workspace.open': BrowserWorkspaceOpenResultV1Schema,
   'browser.view.open': z.union([BrowserCommandDispatchResultV1Schema, BrowserOpenViewInProgressV1Schema]),
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.set]: BrowserRequestRulesSetOutputV1Schema,
+  [BROWSER_REQUEST_RULES_ACTION_IDS_V1.read]: BrowserRequestRulesReadOutputV1Schema,
   'browser.view.list': DaemonBrowserViewListResponseV1Schema,
   'browser.view.openExternal': BrowserCommandDispatchResultV1Schema,
   'browser.view.openDevtools': BrowserCommandDispatchResultV1Schema,
@@ -596,6 +646,9 @@ const browserRuntimeOutputGeneralSchemas: Readonly<typeof BROWSER_EXTENSION_ACTI
   'browser.stop': BrowserCommandDispatchResultV1Schema,
   'browser.diagnostics.snapshot': BrowserDiagnosticsSnapshotV1Schema,
   'browser.diagnostics.clear': BrowserDiagnosticsClearResultV1Schema,
+  'browser.har.record.start': BrowserHarStartOutputSchema,
+  'browser.har.record.stop': BrowserHarStopOutputSchema,
+  'browser.har.record.save': BrowserHarSaveOutputSchema,
   'browser.diagnostics.pause': BrowserDiagnosticsPauseResultV1Schema,
   'browser.diagnostics.resume': BrowserDiagnosticsResumeResultV1Schema,
   'browser.diagnostics.eval': BrowserDiagnosticsEvalResultV1Schema,
@@ -623,6 +676,7 @@ const browserRuntimeOutputAutomationSchemas = {
   'browser.automation.semanticSnapshot': BrowserAutomationActionResultV1Schema,
   'browser.automation.queryElements': BrowserAutomationActionResultV1Schema,
   'browser.automation.waitFor': BrowserAutomationActionResultV1Schema,
+  'browser.automation.check': BrowserAutomationActionResultV1Schema,
   'browser.automation.timeline.get': BrowserAutomationTimelineV1Schema,
   'browser.automation.cancelActive': BrowserAutomationCancelActiveResultV1Schema,
   'browser.automation.navigate': BrowserAutomationActionResultV1Schema,
@@ -712,11 +766,16 @@ const BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS = {
   'browser.control.handBack': BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS,
 } as const satisfies Readonly<Partial<Record<BrowserRuntimeActionId, readonly string[]>>>;
 
+/** What the Browser that ran it reports about itself, beside what the Action found out. */
+const BROWSER_TECHNICAL_RESULT_PATHS = ['status', 'adapterKind', 'fidelity', 'trustedInput', 'durationMs', 'events', 'commandId',
+  'navigationGenerationBefore', 'navigationGenerationAfter', 'controlEpochBefore', 'controlEpochAfter', 'diagnostics'] as const;
+
 export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
   originalExecution: NonNullable<RuntimeActionSpecFamily['originalExecution']>;
   confirmationFacts: NonNullable<RuntimeActionSpecFamily['confirmationFacts']>;
   approvalPolicies: NonNullable<RuntimeActionSpecFamily['approvalPolicies']>;
   approvalTechnicalInputPaths: typeof BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS;
+  technicalResultPaths: NonNullable<RuntimeActionSpecFamily['technicalResultPaths']>;
   approvalSummaries: NonNullable<RuntimeActionSpecFamily['approvalSummaries']>;
   agentMachineReach: NonNullable<RuntimeActionSpecFamily['agentMachineReach']>;
   titles: typeof BROWSER_RUNTIME_ACTION_TITLES;
@@ -730,12 +789,14 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.extensions.list': 'none',
     'browser.view.list': 'none',
     'browser.diagnostics.snapshot': 'screen_capture',
+    'browser.har.record.stop': 'screen_capture',
     'browser.diagnostics.getProperties': 'screen_capture',
     'browser.automation.status': 'none',
     'browser.automation.snapshot': 'screen_capture',
     'browser.automation.semanticSnapshot': 'screen_capture',
     'browser.automation.queryElements': 'screen_capture',
     'browser.automation.waitFor': 'none',
+    'browser.automation.check': 'none',
     'browser.automation.timeline.get': 'none',
     'browser.automation.clipboardRead': 'clipboard',
     'browser.automation.download': 'download',
@@ -748,6 +809,8 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     ...browserRecording.confirmationFacts,
   },
   approvalPolicies: {
+    'browser.har.record.stop': { agentDefault: 'egress' },
+    'browser.har.record.save': { agentDefault: 'authority' },
     'browser.profile.create': { agentDefault: 'authority', uiConfirmation: 'direct' },
     'browser.profile.select': { agentDefault: 'authority', uiConfirmation: 'direct' },
     'browser.profile.delete': { agentDefault: 'authority', uiConfirmation: 'direct' },
@@ -791,6 +854,7 @@ export const BROWSER_RUNTIME_ACTION_SPEC_FAMILY: Readonly<{
     'browser.context.attachToAgentTurn': { agentDefault: 'egress' },
   },
   approvalTechnicalInputPaths: BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS,
+  technicalResultPaths: Object.fromEntries(Object.keys(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS).map(id => [id, BROWSER_TECHNICAL_RESULT_PATHS])),
   // Only the Actions an address decides; every other Browser Action keeps its title as its summary.
   approvalSummaries: {
     'browser.workspace.open': summarizeBrowserOpen,

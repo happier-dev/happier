@@ -108,6 +108,9 @@ In unreleased 0.3 development, paste the HTTPS address of an online GitHub
 repository in **New app**, then choose a hosted platform in **Where it
 runs**. Connect the deployment provider, choose the target and branch, and
 review the deployment. Happier saves the new Project Source when you confirm.
+If the catalog has an app with the repository's name, it comes first under
+**From the catalog**. You can also find this suggestion by entering the
+repository as `owner/name`.
 The deployment provider must have access to the repository. If your private
 repository uses a Happier Broker connection, choose its saved Project Source
 before starting the deployment.
@@ -134,6 +137,11 @@ when you manage a Preview Domain. Vercel makes the first deployment Production,
 so review and approve that deploy separately before deploying from the Preview
 link. [Vercel environments](https://vercel.com/docs/deployments/environments)
 
+When automatic production domain assignment is off in Vercel, a new build can
+finish while the production address still serves the previous version. If there
+is no promotion in progress for that build, Happier ends the deploy with an
+explanation. Promote the build in Vercel or turn automatic assignment on there.
+
 For Sandbox creation, also select a project on the Connected Account. A
 team-only Sandbox check returns `vercel_project_required` with an account link
 to [choose a project](/plugins/services/auth-connected-services#choose-a-project-for-vercel-sandboxes).
@@ -141,23 +149,49 @@ Development QA exercised the existing-project picker and a signed-in static
 deploy. The project-scoped consent and create-project refusal still need a
 real-team release check.
 
+## Upload a folder without Git
+
+In unreleased 0.3 development, choose **Folder** when you deploy an app, then
+choose **Vercel** or **Cloudflare Pages**. Pick a folder on the connected Machine
+that will upload it and review the file count, size, and exclusions before
+deploying. Happier skips ignored files, Git metadata, environment files, and
+symlinks. **Deploy again** reviews a new copy of the folder.
+
+Folder uploads go to Production. Branches, push triggers, pull request previews,
+and commit links require a repository. You can still roll back to an earlier
+deployment when the platform offers rollback.
+
+## Create a Cloudflare Pages project from a repository
+
+In unreleased 0.3 development, choose **Cloudflare Pages** and **Git integration**
+to create a project from a GitHub or GitLab repository. Cloudflare shows repository
+access after the project exists. Use **Give access** in Setup if you need to
+authorize Cloudflare, or continue to **Create**. If Cloudflare reports missing
+GitHub access, no project is created. Follow **Give access** and try **Create** again.
+
 ## Upload a site to Cloudflare Pages
 
-In unreleased 0.3 development, Setup requires verified repository access to
-review a new Pages project with Git integration. If Setup cannot verify
-access, choose **Upload** or link an existing Pages project.
-
-Choose **Cloudflare Pages** and **Upload**. When creating a Pages project in
-Setup, check **Output folder** before continuing. Happier can suggest a folder
+For **Upload**, check **Output folder** before continuing. Happier can suggest a folder
 when it finds a single folder containing an `index.html`. If Setup needs a
-folder, enter the path relative to the repository, such as `site`.
+folder, enter the path relative to the source root, such as `site`.
 
 If your app has a build step, enter it in **Build command**, such as
 `npm run build`. Happier suggests it when the `package.json` at the root of the
 repository has a `build` script. Each deploy installs the packages and runs the
 command before it publishes the output folder. Clear the field to publish the
-folder as it is in the repository. A deploy fails if the output folder is
+folder as it is in the source. A deploy fails if the output folder is
 missing or empty; the site that is already serving stays.
+
+If the command fails or the output folder is wrong, choose **Edit Pages build
+settings** on the failed deployment. In **Settings → Servers & build**, open
+**Edit Pages build settings**, correct the values, and review the change.
+Happier saves the settings in Cloudflare. Choose **Deploy again** to use the
+updated settings.
+
+In unreleased 0.3 development, use **Cancel deploy** from the Environment or
+the deployment log while the build is running. Happier stops the build before
+it can publish. If Cloudflare has already published the deployment, Happier
+checks its status and records the result.
 
 When the site is serving, open **Deploy log** on the wizard’s card to read
 the captured build output and stay in the wizard.
@@ -311,13 +345,48 @@ If you already have a definition, open **Apps** in the Store and choose
 **New project**. A new Project is created when you confirm Environment creation.
 Supply the Compose document, or the image name and its container
 port, then name the Environment and choose its Machine. Review creation before
-confirming it, and use **Deploy** to review and run the deployment.
+confirming it, then choose **Deploy**. If the inspection finds something you need to review,
+the app shows it before running the deployment.
 
 For a repository-backed Project, open its **Deployments** tab and choose
 **Add environment**. Select the Machine, branch or ref, and Compose file path
 (`compose.yaml` is the initial path). Save and confirm creation, then review
 **Deploy**. The Project must first be saved as a Source; follow the page's prompt
 if it is not.
+
+For a repository Compose deployment, `scale` or `deploy.replicas` sets the
+number of copies of a service on each computer. If the Environment has a saved
+copy count for that service, Deploy uses that count and leaves the repository
+file untouched. Review identifies counts set by the Environment.
+
+With **Manage** access to a My server Environment, open the service or its row
+in the Environment and change **Copies**. Select **Apply** to review and save
+the count for each computer. Happier adjusts the serving Compose project using
+the images from the active release. The service shows how many copies are
+running on each computer. If a reachable computer reports a restriction on
+multiple copies, Happier explains why and keeps the previous setting. An
+offline computer can apply the saved count the next time it deploys. If applying
+an accepted count fails, try **Apply** again or let the next Deploy use it.
+
+Choose **Automatic** to save a minimum, maximum and CPU target for an eligible
+service. **Apply** brings the serving service on each available computer within
+those bounds. **Deploy** keeps the computer's running count if it is within the
+bounds, or uses the nearest bound. A new computer starts at the minimum.
+Each computer compares the average CPU usage of its running copies with the
+target, measured against each copy’s CPU limit or one core if no limit is set.
+It can start copies as soon as demand rises and stops copies after five
+consecutive minutes of lower demand. Happier uses the same five-minute
+scale-down window as the [Kubernetes Horizontal Pod Autoscaler default](https://kubernetes.io/docs/concepts/workloads/autoscaling/horizontal-pod-autoscale/#default-behavior).
+If a new copy fails its health check,
+the existing copies stay serving and Happier waits five minutes before trying
+again. The Copies control shows the last change for each computer. Choose
+**Fixed** to use an exact count again.
+
+Change copies of a Dokploy or Coolify service in that platform.
+
+A database service or a service with a writable volume, host networking, a
+fixed host port, or a fixed container name uses one copy. The Copies control
+shows the reason.
 
 In 0.3 development, a repository without a Compose file can use **Railpack**
 by setting **Build with** to **Automatic**. In **Prepare**, review the detected facts and set
@@ -373,8 +442,18 @@ template offers **Approve each commit**, you can admit fork previews one
 reviewed head commit at a time. Fork previews start without the parent
 Environment's data or secret bindings. For eligible non-fork previews, choose
 the data option your template offers, such as an empty database.
-The managed database in the template must match its linked parent. Neon
-resets the new branch's selected role password before saving its connection.
+In unreleased 0.3, choose a linked Neon or Supabase project for database
+branches in previews running on your own server or on a linked Vercel project.
+Under **Branch owner**, choose
+**Happier creates a branch** to let Happier create and remove one branch per
+pull request. Choose **Use the provider's branch** to connect to the branch
+the provider's integration already made. Happier leaves that branch and its
+password in the provider's control. If the branch is missing, push another
+commit or retry when the branch is ready.
+
+The managed database in the template must match its linked parent. When
+Happier creates a Neon branch, Neon resets the selected role password on
+that new branch before saving its connection.
 If an interrupted Create leaves an unused Neon branch without a saved
 connection, delete the branch in Neon and create it again with **Save** enabled.
 Supabase waits for the preview branch to report that it is healthy before
@@ -382,6 +461,20 @@ saving its connection. If either connection cannot be saved, the preview
 does not deploy.
 See [Saved Secret bindings](/plugins/services/secrets) for how integrations
 carry references into a later approved operation.
+In unreleased 0.3, Vercel preview templates need an Environment controller
+and a linked Vercel project with a Git connection to the repository. Happier
+sets the branch-scoped variables after saving the connection, then deploys
+the exact pull request commit to Preview in that project. Vercel can also
+build the same commit automatically, before the connection is ready. Later
+automatic builds use the saved branch variables. Vercel's fork approval rules
+apply to those builds, and build logs can contain variable values. You can
+turn off automatic pull request builds in Vercel.
+
+Vercel previews use the project's Preview URL and support database branches
+for pull requests from the same repository. Local data templates and custom
+preview Domains are available on your own server. Cloudflare Pages uses a
+shared set of Preview variables. Happier previews require per-branch
+variables on hosted platforms.
 
 In **PRs & Issues**, open the pull request to see its preview, serving commit,
 and deployment receipt. GitHub can show a successful deployment status even
@@ -392,8 +485,9 @@ In unreleased 0.3, **Preview outcome not confirmed** means Happier has no result
 to publish to GitHub for that commit. An earlier live preview can still be open.
 An unavailable controller pauses new work until its Machine is reachable or you
 choose another controller. Closing a pull request starts cleanup for the
-preview's owned resources. If cleanup fails, open the child Environment to
-inspect the recorded result and retry the remaining cleanup.
+preview's owned resources, including a database branch created before an app
+deployment failed. If cleanup fails, open the child Environment to inspect
+the recorded result and retry the remaining cleanup.
 
 For a linked Vercel or Cloudflare Pages project, **PRs & Issues** can also show
 the provider’s preview link when it matches the pull request’s current commit.
@@ -408,7 +502,13 @@ On your own server, after changing a value in 1Password, HashiCorp Vault, or
 Infisical, choose **Save** from the linked variable’s row menu in **Variables**
 to read the new value, then choose **Deploy**.
 
-In 0.3 development, select services in **What runs** and choose **Restart** to
+In 0.3 development, **What runs** opens as a map when an address, volume,
+database or other Environment is linked: each address points at the service it
+reaches, each volume at the service that keeps data in it. Press anything on it
+to open its page, and use **Map** and **List** to change the view; a phone opens
+the list first. Only links the Environment declares are drawn.
+
+In 0.3 development, choose **List** in **What runs**, select services and choose **Restart** to
 confirm the selected count. Each service shows its own result, so a refusal
 does not hide a restart accepted for another service. In **Variables**, select
 rows and choose **Remove** to confirm their removal from the draft, then choose
@@ -421,8 +521,35 @@ before Happier stores changes or contacts the provider. The draft and its
 **Keep theirs** and **Use ours** choices stay in the editor. Replace or remove
 the named secret binding and choose **Save** again. If the secret was rotated,
 choose its current revision. Each Save syncs the applicable variables, so a secret
-you cannot open can also block changes to other rows. Cloudflare Workers skips
-build variables because its runtime variable API does not send them.
+you cannot open can also block changes to other rows.
+
+You can save variables before the Environment has a place to build or run. When
+you link Vercel, Railway or Cloudflare, Happier sends the saved variables to the
+platform in the same step. If some are left, for example because the platform
+already has its own value, **Variables** opens. It names the variables that
+aren't on the platform yet and offers **Send variables**. Where both sides have a
+value, choose **Use ours** or **Keep theirs** and save.
+
+In 0.3 development, an Environment on Vercel, Railway or Cloudflare can send its
+variables without a Machine. Which way it uses depends on your Account and Home:
+
+- On an Account without end-to-end encryption, a Home that keeps the platform key
+  sends them itself.
+- On Happier Cloud, the Happier app on your phone or tablet encrypts them for
+  Happier's key service, which sends them to Vercel. A browser or the desktop app
+  can't do this.
+
+Otherwise **Variables** stays readable and offers **Choose a machine**. After you
+choose one, **Variables** offers **Unlink…**. Unlink the platform and link it
+again, so the Machine can use the platform key. Until then Happier can't deploy
+the Environment. The app keeps running on the platform.
+
+Cloudflare Workers doesn't accept build variables from Happier. Set those in the
+Worker's Builds settings in Cloudflare.
+
+When you link your own server and no build machine is chosen yet, the same sheet
+asks where it **Builds on**. It starts with the server you link. Your saved build
+variables are prepared for that machine.
 
 <Callout title="A partial installation can keep a working deployment">
 A Store installation can create the Environment and deploy the app while its
@@ -447,6 +574,10 @@ the containers it started for this Environment. External networks and volumes
 stay, as do networks still used by other containers. Review the volumes
 before confirming. Happier keeps each volume unless you select it for deletion.
 For a Fleet, choose volumes for each Machine.
+If someone withdraws your Team's access to a Machine, you can still stop and
+remove the app there if you can tear down the Environment and have Manage
+access to the Machine. Removing the Environment requires access to every
+Machine in the Fleet.
 If your deployment predates this removal review, deploy it again to enable
 **Stop and remove**.
 
@@ -469,12 +600,22 @@ When the failed rollout has no backup, Happier skips automatic rollback under
 this policy. If the receipt offers **Roll back to…**, choose it to return to the
 retained version and keep the current data.
 
-In unreleased 0.3, choose **Roll back** on a retained deployment. On your
-own server, a code-only rollback starts when you press the button and keeps
-current data. An approval policy can still ask you to confirm. If you select
-a pre-migration backup, Happier asks once before replacing the current data. If the running version has
+In unreleased 0.3, choose **Roll back** on a retained deployment. Check the
+version you’re returning to, the version it replaces, and where it will run,
+then confirm. On your own server, a code-only rollback keeps the current data.
+The older version runs with your current variables and secrets. If a wrong value
+caused the problem, correct it in the Environment's **Variables**, then deploy
+or roll back again.
+If you select a pre-migration backup, the review says that the backup will
+replace the current data. If the running version has
 services the chosen one doesn't, **What stops** names them; their saved data
 stays. A deploy that drops a service says the same.
+
+If you moved backups away from Backup Vault after a failed migration, you can
+still choose **Restore backup and roll back code** from the failed deployment's
+receipt or its Inbox entry while you have access to that Vault copy. If the
+current database contains data, Happier saves a safety backup to the current
+backup destination before restoring.
 
 For a stored Compose deployment with a captured registry image, the receipt's
 **Images** section shows the resolved digest and the original tag when recorded.
@@ -482,7 +623,9 @@ Choose **Deploy this release again** there to use that release's captured images
 Choose **Redeploy** on the Environment to use the current definition and resolve
 its image tags again. On your own Machine, an unchanged Redeploy or Deploy
 again with a clean inspection starts directly. Changed inputs show a review,
-and an explicit Ask policy still prompts.
+and an explicit Ask policy still prompts. If a release was cleaned up and its
+saved Compose definition has changed, **Deploy** on its receipt opens a
+deployment of the current definition.
 
 ### Check for pending database migrations
 
@@ -545,9 +688,15 @@ will reach it.
   protect the service with its own password. If you turn the firewall on later, the
   shares you already made stay open to their own network.
 
-Review and save the share, then deploy the source Environment. On the database
-page, use **Connect to an app** to choose the destination Environment and save
-the reference variable. By default, the destination starts with its database
+Review and save the share, then deploy the source Environment. A service using
+host networking cannot use **Happier network**. Move the service onto a Compose
+network before saving its share. If you deploy or roll back to an older version
+without the shared TCP port, the app can start and the share is unavailable
+until a version publishes it on loopback again.
+
+On the database page, use **Connect to an app** to choose the destination Environment and save
+the reference variable. You can choose an Environment you manage in another
+Project on the same Home. By default, the destination starts with its database
 login in `DATABASE_URL`. A separate `DIRECT_URL` includes the login too. An
 automatic reference prefers an available shared network when the export offers
 one, then uses Iroh when the export offers it. The deployment receipt records the
@@ -837,8 +986,10 @@ if your storage requires one.
 
 Other destination options can include a folder on the deployment Machine,
 an SFTP server or **Another Machine**. The setup form shows the fields and
-credentials for the selected destination. A backup on the deployment Machine's
-own disk shares that disk's failure risk.
+credentials for the selected destination. For **Another Machine**, enter the
+destination's SSH port and its address on the private network both Machines
+share. A backup on the deployment Machine's own disk shares that disk's
+failure risk.
 
 In 0.3 development builds, an Environment manager can choose **Change…** beside
 the destination to back up to another place. Backups made so far stay in the old
@@ -864,6 +1015,10 @@ completed result. Open **Verify backup**, select the new snapshot, and use
 **Manifest read-back** to read back its manifest and payload. This checks the
 backup before a restore. Check the recent backup history before relying on it.
 
+While a backup you started runs, choose **Stop** beside **Backing up** to end it.
+The list then shows it as cancelled, and the last good backup stays as it was.
+A running check or cleanup can be stopped in **Activity**.
+
 To schedule backups, choose **Turn on** under **Nightly backups**. They run at
 2:00 AM without asking; choose **Change** on that row for another time, or
 **Turn off** to stop them. A schedule that is off keeps its time. If the row
@@ -874,10 +1029,12 @@ returned snapshot, then applies the selected retention policy.
 
 In 0.3 development builds, a service that isn't running, or that keeps
 restarting, doesn't stop the backup of the others. This also happens to a database you added later, when you roll back to
-a version from before it. The backup keeps everything it can read, and the
-backup settings and your Inbox name the service that is missing. Get that
-service running again, or leave it out in the backup settings. A restore still
-stops when it can't first save the data it is about to replace.
+a version from before it, or to a volume that the serving version no longer
+mounts on the configured service. The backup settings and your Inbox name the
+service whose data was omitted. If you renamed or moved the volume, update the
+backup settings to select its new location. For a stopped service, start it
+again or leave it out in the backup settings. A restore still stops when it
+can't first save the data it is about to replace.
 
 To rehearse a restore, open **Restore drill** in the Environment's backup
 settings or in the menu beside **Backups** on the database's page. It opens a
@@ -900,6 +1057,12 @@ place. If the restore or the query fails, the drill ends as failed and says why.
 Either way it stops the isolated Environment's services after the run and keeps
 the Environment for the next drill.
 
+In 0.3 development builds, **Run a job on a schedule** opens the service
+command editor with **Ask me each time** selected. Choose **Automatic** to approve the saved command, mode,
+service, and place where it runs. Changing just the time keeps that choice.
+Changing the command, mode, service, or place returns it to **Ask me each time**.
+A stricter Action approval setting still applies.
+
 When you manage an Environment, its **Nightly backups** and scheduled service jobs
 appear there for people who can view it. Opening the Workflow itself still
 requires access to the Workflow. A Workflow with personal triggers keeps its
@@ -912,7 +1075,7 @@ this is not a claim of live AWS S3 certification. Test your chosen destination
 and perform a restore rehearsal before relying on it for important data.
 </Callout>
 
-In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. The first backup needs no preparation. After it, the Environment's backup settings remind you to export your recovery phrase until you say you saved it; without the phrase nobody can open the backups if that Machine is lost. If your Account isn't end-to-end encrypted, the App shows the phrase only on the backup Machine itself. `happier auth vault-recovery export`, in a trusted local terminal outside an agent Session, shows it there too. Both show the phrase only after it opened your Vault, which uses Docker on that Machine. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; the command uses Docker to check one existing Vault folder before storing the phrase, and restore checks the folder for the selected Environment. Cancelling Vault starts a 30-day read-only period before deletion. The Home checks usage when admitting a new backup. Restore and prune remain available above the tier limit with the appropriate entitlement. B2 does not enforce a byte cap on writes made with an issued key.
+In unreleased 0.3 development, **Happier Backup Vault** is a separate B2 destination with a verified 100 GB or 500 GB Account entitlement. It issues a short-lived Account-prefix key when the Machine opens the destination; the Machine seals the restic password locally, including for plaintext Accounts. The first backup needs no preparation. After it, the Environment's backup settings remind you to export your recovery phrase until you say you saved it; without the phrase nobody can open the backups if that Machine is lost. If your Account isn't end-to-end encrypted, the App shows the phrase only on the backup Machine itself. `happier auth vault-recovery export`, in a trusted local terminal outside an agent Session, shows it there too. Both show the phrase only after it opened your Vault, which uses Docker on that Machine. On a replacement Machine, sign in to the same Account and run `happier auth vault-recovery import` in a trusted local terminal before backing up or restoring; the command uses Docker to check one existing Vault folder before storing the phrase, and restore checks the folder for the selected Environment. When Backup Vault entitlement ends, read access continues for 30 days. Deletion can occur after read access ends. The Home checks usage when admitting a new backup. Restore and prune remain available above the tier limit with the appropriate entitlement. B2 does not enforce a byte cap on writes made with an issued key.
 
 ## 5. Restore the database
 
@@ -932,15 +1095,28 @@ one you intend to use.
    data as a safety backup, then replaces it. The app is offline until that is done,
    so a large database means a longer pause. If a service doesn't stop, Happier names it. If that
    happens or saving fails, the app starts again and its data stays as it was. The safety backup goes where the Environment's backups go
-   now, even when the selected backup is in an older place. Without a backup
-   destination, Happier doesn't replace the data.
+   now, even when the selected backup is in an older place. Replacing data
+   requires a writable backup destination. If Backup Vault is full or read-only,
+   choose another writable destination in the Environment's backup settings,
+   then select the original restore point again.
 5. Wait for the safety, stop, restore, start, and health steps to settle. Confirm
    the restored data in the app or database, rather than relying only on its health status.
 
+Open the Environment's **History** tab to find a completed restore alongside its
+other changes, even if you closed the restore sheet while the work was running.
+History reads restore results from the Computers in your Machine inventory.
+Deployment records remain available for Team Environments on someone else's
+Computer. If your Computer is offline, reopen History after it reconnects to
+see its restores. Completed restores also appear in **Activity**.
+
 To undo a restore, open **Restore a backup** again and select the safety backup.
 It is listed under the time Happier saved it, until your backup's keep rules remove it.
-Except for MongoDB, the database or volume a restore replaced also stays on the server.
-The restore result shows its name under the technical details.
+If another service of the app doesn't run steadily afterwards, the restore still stands. The result names
+that service, so you can read its log. If a PostgreSQL database or a volume's own service fails on the restored
+data, Happier goes back to the data from before. The restored data stays too, and the result names it.
+
+For PostgreSQL and volumes, the data a restore replaced also stays on the server.
+The restore result shows its name.
 The next restore of the same data removes it once the app's health checks pass, and says so before you
 choose **Replace data**. That includes the volume you started with, if Happier manages it. The copy stays
 when a service of the app has no health check, and when you go back to the backup Happier saved before a restore.
@@ -969,10 +1145,16 @@ The original database and its storage stay in place.
 
 In 0.3 development builds, if you choose to create an empty Railway database
 in a copy, Railway can accept creation before the service is available. Once the
-copy is saved, select **Choose a database service**. The picker shows the
+copy is saved, select **Connect it to the copy**. The picker shows the
 workflow ID and the Railway project and environment from the creation request.
 Select **Refresh services** if the database is still starting. Choose the
 service, then select **Link this database** to attach it to the copy.
+
+If a provider creates a database and the copy stops before connecting it,
+select **Connect it to the copy** to finish the connection. When the provider
+supplies a dashboard link, you can open it to inspect or remove the database.
+You can also find a database later under **Add a database** and **Link an
+existing one**, using the same provider account.
 
 ### Restore PostgreSQL when duplicating an Environment
 

@@ -18,6 +18,8 @@ type AgentInputCatalogControlDescriptor = AgentInputControlDescriptor & Readonly
  * rest (sharing, shortcuts, ...). Rail 2 starts with machine, folder and Git checkout,
  * then lists the session's space, section and tags, followed by the automation and resume controls.
  */
+export const WORKFLOW_CONTROL_ICON = 'tree-structure';
+
 export const AGENT_INPUT_CONTROL_REGISTRY = [
     { id: 'attachments', line: 'primary', titleKey: 'settings.attachments', icon: 'paperclip', defaultPlacement: 'overflow', menu: { group: 'add' } },
     { id: 'files', line: 'primary', titleKey: 'agentInput.actionMenu.files', icon: 'files', defaultPlacement: 'overflow', allowedPlacements: ['overflow', 'hidden'] },
@@ -31,7 +33,7 @@ export const AGENT_INPUT_CONTROL_REGISTRY = [
     // Stop leads "the rest", so a running turn's stop never hides behind the rail's scroll.
     { id: 'stop', line: 'primary' },
     { id: 'goal', line: 'primary', titleKey: 'session.workState.goal.title', icon: 'target', defaultPlacement: 'overflow' },
-    { id: 'workflow', line: 'primary', titleKey: 'workflows.start.workflow', icon: 'tree-structure', defaultPlacement: 'overflow', menu: { group: 'start' } },
+    { id: 'workflow', line: 'primary', titleKey: 'workflows.start.workflow', icon: WORKFLOW_CONTROL_ICON, defaultPlacement: 'overflow', menu: { group: 'start' } },
     { id: 'workflowInputs', line: 'primary', titleKey: 'workflows.start.inputs', icon: 'sliders-horizontal', defaultPlacement: 'overflow' },
     { id: 'workflowRoles', line: 'primary', titleKey: 'workflows.start.rolesTitle', icon: 'users', defaultPlacement: 'overflow' },
     { id: 'workflowTargets', line: 'primary', titleKey: 'navigationPlacement.workflowStepTargets', icon: 'crosshair', defaultPlacement: 'overflow' },
@@ -68,9 +70,9 @@ type AgentInputFieldAccessoryDefinition = Readonly<{
 }>;
 
 export const AGENT_INPUT_FIELD_ACCESSORY_REGISTRY: readonly AgentInputFieldAccessoryDefinition[] = [
+    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'hidden'] },
     { id: 'promptLibrary', titleKey: 'actionFamilies.prompt_library', icon: 'book-open', defaultPlacement: 'pinned' },
     { id: 'dictate', titleKey: 'voicePresence.dictate', icon: 'microphone', defaultPlacement: 'pinned' },
-    { id: 'expression', titleKey: 'agentInput.expressions.open', icon: 'smiley', defaultPlacement: 'pinned', allowedPlacements: ['pinned', 'hidden'] },
 ];
 
 export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldAccessoryId>(
@@ -90,6 +92,12 @@ export function getAgentInputFieldAccessoryPlacement<Id extends AgentInputFieldA
  * else keeps its default for the new session.
  */
 export const AGENT_INPUT_COMPACT_CONTROL_IDS = ['engine'] as const satisfies readonly AgentInputHostControlId[];
+const PAGE_OWNED_PHONE_CONTROL_IDS = [...AGENT_INPUT_COMPACT_CONTROL_IDS, 'permission', 'machine'] as const;
+const PAGE_OWNED_DESKTOP_CONTROL_IDS = [...PAGE_OWNED_PHONE_CONTROL_IDS, 'path'] as const;
+
+export function getPageOwnedAgentInputPinnedControls(phone: boolean): readonly AgentInputHostControlId[] {
+    return phone ? PAGE_OWNED_PHONE_CONTROL_IDS : PAGE_OWNED_DESKTOP_CONTROL_IDS;
+}
 
 const NEW_SESSION_CONTROL_REGISTRY: readonly AgentInputCatalogControlDescriptor[] = [
     {

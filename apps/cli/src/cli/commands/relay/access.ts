@@ -3,11 +3,13 @@ import { resolveCliFeatureDecision } from '@/features/featureDecisionService';
 
 import type { SshAuth } from '@/capabilities/systemTasks/ssh/sshTransport';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { getReleaseRingCatalogEntry } from '@happier-dev/release-runtime/releaseRings';
 import type { LocalRelayAccessConfig, RelayAccessConfig, RelayAccessExecutionContext, RelayAccessProviderId } from "@happier-dev/cli-common/relayAccess";
 import type * as systemTasks from '@happier-dev/cli-common/systemTasks';
 import type { FeatureId, SystemTaskJsonObject } from '@happier-dev/protocol';
 import type { getActiveServerProfile } from '@/server/serverProfiles';
 import type { ServerSelectionMutationMode } from '../backgroundServiceFollowUp';
+import { readCliProcessReleaseRing, readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 let relayAccessRuntimePromise: Promise<Readonly<{
     jsonEnvelope: typeof import('@/cli/output/jsonEnvelope');
@@ -239,7 +241,7 @@ function normalizeRelayAccessSshAuthValue(value: string | null, identityFile: st
 }
 
 async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string> {
-    const envPassword = String(process.env.HAPPIER_SSH_PASSWORD ?? '').trim();
+    const envPassword = process.env.HAPPIER_SSH_PASSWORD ?? '';
     if (envPassword) {
         return envPassword;
     }
@@ -250,7 +252,7 @@ async function resolveRelayAccessSshPassword(sshTarget: string): Promise<string>
     if (!isInteractiveTerminal()) {
         throw new Error('Password SSH auth requires an interactive terminal or HAPPIER_SSH_PASSWORD.');
     }
-    return (await promptSecret(`SSH password for ${sshTarget}: `)).trim();
+    return promptSecret(`SSH password for ${sshTarget}: `);
 }
 
 async function resolveRelayAccessSshTarget(args: string[]): Promise<Readonly<{ target: systemTasks.RelayAccessTaskTarget; rest: string[] }>> {
@@ -336,6 +338,7 @@ async function resolveRelayAccessSshAuth(ssh: systemTasks.SystemTaskSshConnectio
 }
 
 type RelayAccessSshRunner = Readonly<{
+    configDirectory: string;
     runRemoteText: (remoteCommand: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
 }>;
 
@@ -344,9 +347,10 @@ async function createRelayAccessSshRunner(params: Readonly<{
     auth: SshAuth;
     assumeYes: boolean;
 }>): Promise<RelayAccessSshRunner> {
-    const [{ systemTasks: systemTasksMod }, sshRuntime] = await Promise.all([
+    const [{ systemTasks: systemTasksMod }, sshRuntime, { quoteRemotePathWithHomeExpansion }] = await Promise.all([
         loadRelayAccessRuntime(),
         loadRelayAccessSshRuntime(),
+        import('@happier-dev/cli-common/ssh/shellQuote'),
     ]);
     const interactive = sshRuntime.promptInput.isInteractiveTerminal();
     const ssh = params.ssh;
@@ -428,7 +432,9 @@ async function createRelayAccessSshRunner(params: Readonly<{
         };
     })();
 
+    const homeDir = getReleaseRingCatalogEntry(readCliProcessReleaseRing()).defaultHomeDirName ?? '.happier';
     return {
+        configDirectory: quoteRemotePathWithHomeExpansion(`$HOME/${homeDir}/relay/access`),
         runRemoteText: async (remoteCommand: string) => {
             await ensureHostTrusted();
             return await sshRuntime.ssh.runOpenSshRemoteCommand({
@@ -466,7 +472,7 @@ async function readRelayAccessConfig(params: Readonly<{ target: systemTasks.Rela
         const result = await runSshCapture(
             params.runner,
             // A file that is there but cannot be read has to fail, not to look absent.
-            'if test -e ~/.happier/relay/access/local.json; then cat ~/.happier/relay/access/local.json; fi',
+            `file=${params.runner.configDirectory}/local.json; if test -e "$file"; then cat "$file"; fi`,
         );
         if (result.status !== 0) {
             throw new Error(result.stderr.trim() || 'SSH command failed');
@@ -485,7 +491,7 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
         if (!params.config) {
             const result = await runSshCapture(
                 params.runner,
-                'rm -f ~/.happier/relay/access/local.json',
+                `rm -f ${params.runner.configDirectory}/local.json`,
             );
             if (result.status !== 0) {
                 throw new Error(result.stderr.trim() || 'SSH command failed');
@@ -496,15 +502,16 @@ async function writeRelayAccessConfig(params: Readonly<{ target: systemTasks.Rel
         const payload = `${JSON.stringify({ ...params.config, ...(params.route ? { route: params.route } : {}) }, null, 2)}\n`;
         const remoteCommand = [
             'set -e',
-            'mkdir -p ~/.happier/relay/access',
-            'chmod 700 ~/.happier/relay/access || true',
-            'draft="$(mktemp ~/.happier/relay/access/.local-XXXXXXXX)"',
+            `dir=${params.runner.configDirectory}`,
+            'mkdir -p "$dir"',
+            'chmod 700 "$dir" || true',
+            'draft="$(mktemp "$dir/.local-XXXXXXXX")"',
             "trap 'rm -f -- \"$draft\" || :' EXIT",
             'chmod 600 "$draft"',
             "cat > \"$draft\" <<'HAPPIER_RELAY_ACCESS_EOF'",
             payload.trimEnd(),
             'HAPPIER_RELAY_ACCESS_EOF',
-            'mv -f -- "$draft" ~/.happier/relay/access/local.json',
+            'mv -f -- "$draft" "$dir/local.json"',
         ].join('\n');
         const result = await runSshCapture(
             params.runner,
@@ -725,7 +732,7 @@ async function cmdConfigure(args: string[]): Promise<void> {
     } else if (shareUrl) {
         console.log(`  ${shareUrl}`);
     } else {
-        console.log(output.warn("Share URL not available yet. Complete the required setup and retry `happier relay access status`."));
+        console.log(output.warn(`Share URL not available yet. Complete the required setup and retry \`${readCliToolName()} relay access status\`.`));
     }
 
 }

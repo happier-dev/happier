@@ -1,6 +1,8 @@
+import { applyManagedCreationScopeEndInTx } from './managedCreationBirth';
 import { resolveManagedMachineRoles, type ManagedMachineRoles } from './managedRole';
-import { doesHomeDeleteManagedMachine, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
-import { type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { doesHomeDeleteManagedMachine, hasStoredOpaquePresetEnvelope, isStoredOpaquePresetMachine, managedMachineProjectionSelect, NEVER_REPORTED_MACHINE, projectManagedMachineFull, projectManagedMachineOpaque, readAdmittedOpaquePresetLaunch } from './managedMachineProjection';
+import type { output } from 'zod/mini';
+import { type ManagedGetOutputV1Schema, type ManagedGetBatchInputV1, type ManagedGetBatchOutputV1, type ManagedMachineActionInputV1, type ManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isManagedOpaquePresetResourceDependencyV1, isManagedOpaquePresetResourceDispositionV1, ManagedResourceDependencyV1Schema, type ManagedResourceDependencyV1, type ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { SharedSavedSecretRefV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { isManagedOpaquePresetMachineV1, redactManagedMachineCredentialReferences, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -17,11 +19,11 @@ import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encry
 import { isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { listMachineCandidatesInTx, resolveEffectiveMachineAccessForMachinesInTx } from "@/app/machines/machineAccess";
 import {
-    ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
+    MANAGED_CONTROLLER_ACCESS_SELECT, ManagedMachineError, readManagedMachineInTx, projectManagedMachine,
     invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine, type ManagedPairingBinding,
     inManagedMachinePublicationTx, lockManagedCreationResourceInTx,
     projectManagedControllerAccess,
-    readHeldRunStart, readManagedAdmissionState,
+    readHeldRunStart, readManagedAdmissionState, readManagedBrokerRental,
     readManagedEnrollmentAccountId,
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
     resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
@@ -263,7 +265,7 @@ function canReadManagedMachine({ roles, creator }: ManagedMachineActorFacts): bo
 }
 
 export async function getManagedMachine(params: Readonly<{ actorAccountId: string; input: ManagedMachineActionInputV1<"machines.managed.get">;
-    enrolledMachineId?: string; includeForegroundPairing?: boolean }>) {
+    enrolledMachineId?: string; includeForegroundPairing?: boolean; includeBrokerRental?: boolean }>) {
     const { input, actorAccountId } = params;
     return await inReadSnapshot(async tx => {
         await requireHome(tx, input.homeId);
@@ -288,22 +290,27 @@ export async function getManagedMachine(params: Readonly<{ actorAccountId: strin
                 throw new ManagedMachineError('managed_not_found');
             }
             const read = await projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
-            return { ...withHostedForegroundPairing(read, row, actorAccountId, params.includeForegroundPairing),
+            return { ...withEnrollmentRecovery(read, row),
                 ...(retainedWorkflowRoot ? { retainedWorkflowRoot } : {}) };
         }
         const row = await readManagedMachineInTx(tx, input);
         const read = await readExactManagedMachineForActorInTx(tx, row, actorAccountId, params.enrolledMachineId);
-        return withHostedForegroundPairing(read, row, actorAccountId, params.includeForegroundPairing);
+        return withEnrollmentRecovery(read, row);
     });
-}
 
-function withHostedForegroundPairing(read: ManagedMachineReadV1, row: StoredManagedMachine, accountId: string, include?: boolean) {
-    const foregroundPairing = include && 'machine' in read ? projectHostedForegroundPairing(row, accountId) : undefined;
-    return foregroundPairing ? { ...read, foregroundPairing } : read;
+    function withEnrollmentRecovery(read: ManagedMachineReadV1, row: StoredManagedMachine): output<typeof ManagedGetOutputV1Schema> {
+        if (!('machine' in read)) return read;
+        const foregroundPairing = params.includeForegroundPairing ? projectHostedForegroundPairing(row, actorAccountId) : undefined;
+        if (foregroundPairing) return { ...read, foregroundPairing };
+        if (!params.includeBrokerRental || readManagedEnrollmentAccountId(row) !== actorAccountId) return read;
+        const admitted = readManagedAdmissionState(row.admittedInput);
+        const job = readManagedBrokerRental(admitted);
+        return job && admitted.brokerRentalAnswer ? { ...read, brokerRental: { job, answer: admitted.brokerRentalAnswer } } : read;
+    }
 }
 
 async function projectManagedMachineReadWithActorFactsInTx(tx: Tx, row: StoredManagedMachine, facts: ManagedMachineActorFacts, actorAccountId: string) {
-    return projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts), actorAccountId);
+    return projectManagedMachineReadForActor(row, await projectManagedMachineWithActorFactsInTx(tx, row, facts, actorAccountId), actorAccountId);
 }
 
 async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMachine | undefined, actorAccountId: string, enrolledMachineId?: string) {
@@ -315,22 +322,44 @@ async function readExactManagedMachineForActorInTx(tx: Tx, row: StoredManagedMac
     return projectManagedMachineReadWithActorFactsInTx(tx, row, facts, actorAccountId);
 }
 
-const MANAGED_CONTROLLER_ACCESS_SELECT = {
-    kind: true, accountId: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true,
-    installationXWingPublicKey: true, installationXWingKeySignature: true,
-} as const;
 type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
+
+function isRetainedBrokerRentalStart(row: StoredManagedMachine, admitted: ReturnType<typeof readManagedAdmissionState>): boolean {
+    return row.controllerMachineId === null && row.creationState === 'active' && row.archivedAt === null
+        && row.desired === 'start' && Boolean(readManagedBrokerRental(admitted));
+}
+
+async function readNeverReportedBrokerRentalMachinesInTx(tx: Tx, rows: readonly StoredManagedMachine[], actorAccountId: string): Promise<Set<string>> {
+    const enrolledIds = rows.flatMap(row =>
+        row.enrolledMachineId && isManagedMachineCreator(row, actorAccountId)
+            && isRetainedBrokerRentalStart(row, readManagedAdmissionState(row.admittedInput)) ? [row.enrolledMachineId] : [],
+    );
+    const neverReported = new Set<string>();
+    for (const ids of portableQueryChunks({ values: enrolledIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const machines = await tx.machine.findMany({
+            where: { id: { in: [...ids] }, ...NEVER_REPORTED_MACHINE }, select: { id: true },
+        });
+        for (const machine of machines) neverReported.add(machine.id);
+    }
+    return neverReported;
+}
 
 /** A computer the Home makes names the request, and the Run, it is made for, to the person who made that request and nobody else.
  * The list leaves it out of a computer made without a preset: no Run makes one. */
-function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManagedMachine, machine: Machine, creator: boolean): Machine {
-    if (!creator || row.controllerMachineId !== null) return machine;
-    const runStart = readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart);
+function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManagedMachine, machine: Machine, creator: boolean,
+    neverReported: ReadonlySet<string>): Machine {
+    if (!creator) return machine;
+    if (row.controllerMachineId !== null) return { ...machine, creationRequestId: row.admittedActionRequestId };
+    const admitted = readManagedAdmissionState(row.admittedInput);
+    const brokerRentalPending = isRetainedBrokerRentalStart(row, admitted)
+        && (row.enrolledMachineId === null || neverReported.has(row.enrolledMachineId));
+    const runStart = readHeldRunStart(admitted.homeCreation?.agentStart);
     const source = runStart?.workflowRun.source;
     const title = runStart?.workflowRun.metadata?.title;
     const workflow = source?.kind === 'saved' ? source.definitionId : source?.kind === 'catalog' || source?.kind === 'repo' ? source.workflow
         : source?.kind === 'inline' ? source.sourceArtifactId : undefined;
-    return { ...machine, creationRequestId: row.admittedActionRequestId, ...(runStart && machine.homeCreation ? { homeCreation: { ...machine.homeCreation,
+    return { ...machine, creationRequestId: row.admittedActionRequestId, ...(brokerRentalPending ? { brokerRentalPending: true as const } : {}),
+        ...(runStart && machine.homeCreation ? { homeCreation: { ...machine.homeCreation,
         run: { runId: runStart.workflowRun.runId, ...(title ? { title } : {}), ...(workflow ? { workflow } : {}) } } } : {}) };
 }
 
@@ -340,13 +369,13 @@ function mayReachManagedController(row: StoredManagedMachine, { roles, creator }
 }
 
 function projectManagedMachineWithController(row: StoredManagedMachine, facts: ManagedMachineActorFacts,
-    controller: ManagedControllerAccessRow, admittedRole?: 'manage'): ManagedMachineV1 {
+    controller: ManagedControllerAccessRow, neverReported: ReadonlySet<string>, admittedRole?: 'manage'): ManagedMachineV1 {
     const machine = projectManagedMachine(row);
     const { roles, creator } = facts;
     const role = roles.guestActivityRole;
     const viewerMachine = (admittedRole ?? roles.resourceRole) === 'manage'
         ? machine : redactManagedMachineCredentialReferences(machine);
-    const projected = withCreationRequest(row, role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine, creator);
+    const projected = withCreationRequest(row, role ? { ...viewerMachine, guestActivityRole: role } : viewerMachine, creator, neverReported);
     if (!mayReachManagedController(row, facts) || !row.controllerMachineId || !row.controllerInstallationId) return projected;
     const controllerAccess = projectManagedControllerAccess(controller, { installationId: row.controllerInstallationId });
     return { ...projected, ...(controllerAccess ? { controllerAccess } : {}) };
@@ -389,28 +418,30 @@ export async function getManagedMachineBatch({ actorAccountId, input }: Readonly
             } });
             for (const controller of controllers) controllersById.set(controller.id, controller);
         }
+        const neverReported = await readNeverReportedBrokerRentalMachinesInTx(tx, loadedRows, actorAccountId);
         return { items: managedIds.map(managedId => {
             const row = rowsById.get(managedId);
             if (!row) return { managedId, code: 'managed_not_found' as const };
             const facts = factsById.get(row.id)!;
             if (!canReadManagedMachine(facts)) return { managedId, code: 'permission_denied' as const };
             const controller = row.controllerMachineId ? controllersById.get(row.controllerMachineId) ?? null : null;
-            return { managedId, read: projectManagedMachineReadForActor(row, projectManagedMachineWithController(row, facts, controller), actorAccountId) };
+            return { managedId, read: projectManagedMachineReadForActor(row, projectManagedMachineWithController(row, facts, controller, neverReported), actorAccountId) };
         }) };
     });
 }
 /** Private native custody and public creator results share one actor-aware projection. */
 export async function projectManagedMachineForActorInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
-    return projectManagedMachineWithActorFactsInTx(tx, row, await readManagedMachineActorFactsInTx(tx, row, actorAccountId), admittedRole);
+    return projectManagedMachineWithActorFactsInTx(tx, row, await readManagedMachineActorFactsInTx(tx, row, actorAccountId), actorAccountId, admittedRole);
 }
 
 async function projectManagedMachineWithActorFactsInTx(tx: Tx, row: StoredManagedMachine,
-    facts: ManagedMachineActorFacts, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
+    facts: ManagedMachineActorFacts, actorAccountId: string, admittedRole?: 'manage'): Promise<ManagedMachineV1> {
     const needsController = mayReachManagedController(row, facts) && row.controllerMachineId && row.controllerInstallationId;
     const controller = needsController
         ? await tx.machine.findUnique({ where: { id: row.controllerMachineId! }, select: MANAGED_CONTROLLER_ACCESS_SELECT })
         : null;
-    return projectManagedMachineWithController(row, facts, controller, admittedRole);
+    const neverReported = await readNeverReportedBrokerRentalMachinesInTx(tx, [row], actorAccountId);
+    return projectManagedMachineWithController(row, facts, controller, neverReported, admittedRole);
 }
 /**
  * Account reads of an opaque preset never disclose the audience.  The stored
@@ -476,6 +507,7 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
             row.enrolledMachineId ? access.get(row.enrolledMachineId)?.get(params.actorAccountId) ?? null : null);
         const accessible = rows.filter(row => isManagedMachineCreator(row, params.actorAccountId)
             || role(row));
+        const neverReported = await readNeverReportedBrokerRentalMachinesInTx(tx, accessible, params.actorAccountId);
         return { machines: accessible.map(row => {
             // The owning Account can consume current snapshots written at managed admission.
             // Shared rows use the checked stored reader.
@@ -484,14 +516,14 @@ export async function listManagedMachines(params: Readonly<{ actorAccountId: str
                 if (row.presetRevision !== null && isStoredOpaquePresetMachine(row)) {
                     const launch = readAdmittedOpaquePresetLaunch(row.launch);
                     return {
-                        machine: withCreationRequest(row, projectManagedMachineOpaque(row, launch), isManagedMachineCreator(row, params.actorAccountId)),
+                        machine: withCreationRequest(row, projectManagedMachineOpaque(row, launch), isManagedMachineCreator(row, params.actorAccountId), neverReported),
                         presetContent: projectAdmittedManagedMachinePresetForRecipientV1({ ...launch, recipientAccountId: params.actorAccountId }),
                     };
                 }
             }
             const machine = projectManagedMachine(row);
             const projected = role(row) === 'manage' ? machine : redactManagedMachineCredentialReferences(machine);
-            return projectManagedMachineReadForActor(row, projected, params.actorAccountId);
+            return projectManagedMachineReadForActor(row, withCreationRequest(row, projected, isManagedMachineCreator(row, params.actorAccountId), neverReported), params.actorAccountId);
         }) };
     });
 }
@@ -507,7 +539,7 @@ export async function cancelManagedCreation(params: Readonly<{ actorAccountId: s
     });
 }
 
-async function cancelManagedCreationInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, expectedIntentRevision: number,
+export async function cancelManagedCreationInTx(tx: Tx, row: StoredManagedMachine, actorAccountId: string, expectedIntentRevision: number,
     options: Readonly<{ onlyIfUnsubmitted?: boolean; admittedCreationRecovery?: true }>,
     stoppedAdmission?: ReturnType<typeof readManagedAdmissionState>): Promise<ManagedMachineV1> {
     // A refused dispatch can retire only work which never crossed submit.
@@ -567,6 +599,14 @@ export async function cancelManagedWaitingRun(actorAccountId: string, input: Rea
                 return { machine: await cancelManagedCreationInTx(tx, row, actorAccountId, row.intentRevision, {}, stoppedAdmission) };
             }
             const current = await tx.managedMachine.update({ where: { id: row.id }, data: { admittedInput: stoppedAdmission } });
+            if (admitted.workflowRunId === input.runId) {
+                await applyManagedCreationScopeEndInTx(tx, {
+                    managedId: row.id, accountId: actorAccountId, endedAt: Date.now(),
+                    source: { kind: 'run', source: { kind: 'workflow_run', runId: input.runId } }, cancelled: true,
+                });
+                const ended = await readManagedMachineInTx(tx, input);
+                return { machine: await projectManagedMachineForActorInTx(tx, ended, actorAccountId) };
+            }
             await invalidateManagedMachineInTx(tx, current);
             return { machine: await projectManagedMachineForActorInTx(tx, current, actorAccountId) };
         }

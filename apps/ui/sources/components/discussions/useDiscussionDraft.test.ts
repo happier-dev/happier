@@ -21,7 +21,7 @@ import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncrypti
 import { DiscussionDraftDocumentV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { DiscussionDraftSubmission } from '@/sync/ops/discussions/discussionRepository';
 
-import { seedDiscussionDraft, useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscussionDraft';
+import { appendDiscussionAccountMention, readCurrentDiscussionComposer, seedDiscussionDraft, useDiscussionDraft, useDiscussionDraftComposerValue } from './useDiscussionDraft';
 import { buildDiscussionContent, projectDiscussionEntryParts } from './discussionComposerDocument';
 
 function mention(kind: string, ref: string, label: string, start: number) {
@@ -48,6 +48,15 @@ afterEach(() => {
 });
 
 describe('useDiscussionDraft', () => {
+    it('appends one Activity mention while retaining an unsent draft and its references', () => {
+        configureSessionDraftRepository({ syncEnabled: false });
+        seedDiscussionDraft({ scope, address: existingAddress, text: 'My draft', mentions: [] });
+        appendDiscussionAccountMention(scope, existingAddress, 'account-alex', 'Alex');
+        appendDiscussionAccountMention(scope, existingAddress, 'account-alex', 'Alex');
+        expect(readCurrentDiscussionComposer(scope, existingAddress)).toMatchObject({
+            text: 'My draft ' + alex, mentions: [mention('happier.account', 'account:account-alex', 'Alex', 9)],
+        });
+    });
     it.each([
         existingAddress,
         { kind: 'newDiscussion', draftId: '00000000-0000-5000-8000-000000000003' } as const,
@@ -737,6 +746,64 @@ describe('useDiscussionDraft', () => {
         const kept = await renderHook(() => useDiscussionDraft({ scope, address: newAddress }));
         expect(kept.getCurrent().text).toBe('My own unsent words');
         await kept.unmount();
+    });
+
+    const reportAttachment = {
+        v: 1 as const, instanceId: 'report-task', attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1, key: 'report-task',
+        value: { v: 1, entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-report', scope.accountId) },
+            sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78' } },
+        presentation: { label: 'Finished task', typeLabel: 'Triage' },
+    };
+
+    it('keeps unsent words and both mention offsets when the same Task report is opened twice', async () => {
+        const firstMention = mention('happier.account', 'account:ana', 'Ana', 0);
+        const artifact = mention('happier.artifact', 'artifact:edition', 'Result', 9);
+        const firstText = firstMention.tokenText + ' My unsent words';
+        const reportText = 'Finished ' + artifact.tokenText;
+        writeDiscussionSessionDraft({ scope, address: existingAddress, patch: { text: firstText, mentions: [firstMention] } });
+        const report = { scope, address: existingAddress, text: reportText, mentions: [artifact],
+            attachments: [reportAttachment], appendTaskReport: true as const };
+        expect(seedDiscussionDraft(report)).toBe(true);
+        expect(seedDiscussionDraft(report)).toBe(false);
+
+        const draft = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        expect(draft.getCurrent()).toMatchObject({
+            text: firstText + '\n\n' + reportText,
+            mentions: [firstMention, { ...artifact, start: artifact.start + firstText.length + 2, end: artifact.end + firstText.length + 2 }],
+            attachments: [reportAttachment],
+        });
+        await draft.unmount();
+    });
+
+    it('reopens a lost report reply at its original Discussion and retries its original post after relinking', async () => {
+        const report = { scope, address: existingAddress, text: 'Original result', mentions: [],
+            attachments: [reportAttachment], appendTaskReport: true as const };
+        expect(seedDiscussionDraft(report)).toBe(true);
+        const original = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        const content = buildDiscussionContent(report.text, [], undefined, undefined, projectDiscussionEntryParts([reportAttachment], scope.accountId) ?? []);
+        let submission: DiscussionDraftSubmission;
+        act(() => {
+            submission = original.getCurrent().captureSubmittedCurrentness(
+                { kind: 'post', discussionId: existingAddress.discussionId, localId: 'report-local' },
+                { content },
+            );
+        });
+        // The network reply is lost. No successful submission is observed before the composer unmounts.
+        await original.unmount();
+
+        const newLink = { kind: 'discussion', discussionId: 'relinked' } as const;
+        const relinked = await renderHook(() => useDiscussionDraft({ scope, address: newLink }));
+        expect(relinked.getCurrent()).toMatchObject({ text: '', pendingMutationAttempt: null });
+        await relinked.unmount();
+
+        const reopened = await renderHook(() => useDiscussionDraft({ scope, address: existingAddress }));
+        expect(reopened.getCurrent().pendingMutationAttempt).toMatchObject({
+            kind: 'post', discussionId: existingAddress.discussionId, localId: 'report-local',
+        });
+        expect(reopened.getCurrent().submitted?.content).toEqual(content);
+        await act(async () => { await reopened.getCurrent().clearAfterObservedSuccess(submission!); });
+        expect(reopened.getCurrent().pendingMutationAttempt).toBeNull();
+        await reopened.unmount();
     });
 
     it('does not re-run DiscussionDraftDocumentV2Schema.safeParse or re-render composer:false subscribers on plain-text keystrokes (R2-UI-2)', async () => {

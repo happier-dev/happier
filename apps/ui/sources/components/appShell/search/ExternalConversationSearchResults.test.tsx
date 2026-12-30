@@ -718,11 +718,15 @@ describe('activated external conversation results', () => {
             candidates: [{ ...hit, remoteSessionId: 'fresh' }], contentCoverage: 'complete' });
         const screen = await renderScreen(<ExternalConversationSearchResults {...props()} />);
         await flushHookEffects({ cycles: 4, turns: 2 });
+        await act(async () => { screen.findByTestId('external-conversation-results')!.props.onLayout({ nativeEvent: { layout: { width: 800 } } }); });
+        await flushHookEffects();
+        expect(boundary.page.mock.lastCall?.[0].remoteSessionId).toBe('hit');
         await screen.pressByTestIdAsync(`external-conversation-more:${sourceKey()}`);
         await flushHookEffects();
         expect(screen.findHostByTestId('external-session-candidate-match:hit') === null).toBe(true);
         expect(screen.findHostByTestId('external-session-candidate-match:fresh') !== null).toBe(true);
         expect(boundary.list.mock.calls.at(-1)?.[0].cursor).toBeUndefined();
+        expect(boundary.page.mock.lastCall?.[0].remoteSessionId).toBe('fresh');
     });
 
     it('says when Search more finds nothing new, and stays quiet when it adds a conversation', async () => {

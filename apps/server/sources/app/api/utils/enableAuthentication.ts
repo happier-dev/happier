@@ -26,6 +26,7 @@ import {
     isLegacyHomeCredentialDeniedForRoute,
     isRestrictedAuthTokenDeniedForRoute,
     admitRestrictedMachineActionRoute,
+    resolvePressedFullMachineRunAdmission,
     resolveRestrictedMachineRunAdmission,
     readRestrictedMachineSessionRoute,
     readRestrictedMachineSessionSignedRequest,
@@ -477,6 +478,7 @@ export function enableAuthentication(app: Fastify) {
                 return sendAuthenticationForbidden(reply, { error: "credential_origin_denied" });
             }
             request.externalActionExecutionAuthorized = true;
+            request.externalActionKeylessSessionStatusAdmitted = verified.keylessSessionStatusAdmitted;
             // A step on another person's computer reaches no more than the sign-in that computer holds for the Run.
             if (!otherComputerSignIn && proof.workflowRunId !== undefined && verified.binding.accountId !== verified.binding.custodianAccountId) {
                 request.authOtherComputer = { v: 1, machineId: verified.binding.machineId };
@@ -489,6 +491,7 @@ export function enableAuthentication(app: Fastify) {
             request.externalActionOwnedPrivateCredentialPromotionAdmitted = verified.ownedPrivateCredentialPromotionAdmitted;
             if (proof.sessionRouteTarget || verified.sessionSnapshotBatchAdmitted) request.externalActionSessionAccessAdmitted = true;
             request.externalActionExecutionAuthorizationBinding = verified.binding;
+            request.externalActionManagedPersonStartDigest = verified.managedPersonStartDigest;
             request.externalActionManagedGuestActivity = verified.managedGuestActivity;
             request.externalActionBoundMachineSignInId = verified.boundMachineSignInId;
             request.externalActionDeploymentChildMachineRead = verified.deploymentChildMachineRead;
@@ -639,6 +642,20 @@ export function enableAuthentication(app: Fastify) {
         }
         if (tokenKind === "restricted_machine") {
             request.restrictedMachineRunAdmission = await resolveRestrictedMachineRunAdmission(request);
+        } else if (tokenKind === "account" || tokenKind === "terminal") {
+            request.restrictedMachineRunAdmission = await resolvePressedFullMachineRunAdmission(request);
+        }
+        const filmRequester = request.restrictedMachineRunAdmission?.filmRequesterAccountId;
+        if (filmRequester) request.userId = filmRequester;
+        const pressedRun = request.restrictedMachineRunAdmission?.pressedRun;
+        if (pressedRun) {
+            request.userId = pressedRun.binding.accountId;
+            if (pressedRun.kind === 'kept_start') {
+                request.authAuthority = 'account_automation';
+                request.authTokenEpoch = pressedRun.binding.tokenEpoch;
+                request.authTokenLegacy = false;
+                request.authTokenAuthenticationEvidence = undefined;
+            }
         }
         if (isRestrictedAuthTokenDeniedForRoute(request)) {
             const error = request.routeOptions?.config?.allowAccountDirectoryToken === true

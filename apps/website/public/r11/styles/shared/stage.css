@@ -1,0 +1,24 @@
+/* A drawn stage as wide as the screen (src/r11/scenes/store/parts.js `stage`): one drawing, 2600 wide, in the middle of the page and standing on its
+   lower edge. It gets smaller on a tablet and a phone, where --cam moves it sideways. Used by /features/store and /features/your-home. */
+.ed--scenes .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--scenes .sg { --k: 1; position: relative; height: calc(var(--h) * var(--k)); overflow: hidden; }
+.ed--scenes .sg__w { position: absolute; left: 50%; bottom: 0; width: 0; height: var(--h); transform-origin: 0 100%; transform: scale(var(--k)) translateX(calc(var(--cam, 0) * 1px)); }
+.ed--scenes .sg__w > svg { position: absolute; left: -1300px; top: 0; width: 2600px; height: 100%; overflow: visible; }
+.ed--scenes .sg svg svg { overflow: visible; }
+.ed--scenes .sg text { font-family: Inter, sans-serif; }
+.ed--scenes .sg__w > :is(p, button) { position: absolute; margin: 0; }
+/* What somebody says */
+.ed--scenes .sg-q { z-index: 6; width: max-content; padding: 8px 16px 10px !important; border-radius: 17px; font-size: 18px; font-weight: 500; line-height: 1.25; color: #22191b; background: #fff; box-shadow: 0 8px 22px -8px rgba(40, 20, 0, .45); opacity: 0; transform: translate(-50%, 8px) scale(.94); transition: opacity .16s, transform .25s var(--ease-out); pointer-events: none; }
+.ed--scenes .sg-q::after { content: ""; position: absolute; left: calc(50% - 8px); top: calc(100% - 1px); border: 8px solid; border-color: #fff transparent transparent #fff; }
+.ed--scenes .sg-q[data-on] { opacity: 1; transform: translate(-50%, 0); }
+/* One row of things to press, and one line that says what happened */
+.ed--scenes .sg-k { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 26px auto 0; padding: 5px; border-radius: 16px; background: var(--fill); }
+.ed--scenes .sg-k button { min-height: 44px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--fg-2); transition: color .2s, background .2s; }
+.ed--scenes .sg-k button:hover { color: var(--fg); }
+.ed--scenes .sg-k button[aria-pressed="true"] { background: var(--fill-2); color: var(--fg); }
+.ed--scenes .sg-say { justify-items: center; margin: 22px auto 0 !important; padding: 0 var(--gutter) !important; max-width: none; text-align: center; font-size: 17px; line-height: 1.5; text-wrap: balance; color: var(--fg-2); }
+.ed--scenes .sg-say b { font-weight: 500; color: var(--fg); }
+.ed--scenes .ed-sec--custom button:focus-visible { outline: 3px solid var(--azure); outline-offset: 3px; }
+@media (max-width: 1500px) { .ed--scenes .sg { --k: .86; } }
+@media (max-width: 819px) { .ed--scenes .sg { --k: .7; } .ed--scenes .sg-k button { padding: 0 13px; font-size: 14.5px; } .ed--scenes .sg-say { margin-top: 18px !important; font-size: 16px; } .ed--scenes .sg-q { font-size: 20px; } }
+@media (prefers-reduced-motion: reduce) { .ed--scenes .sg-q { transition: none; } }

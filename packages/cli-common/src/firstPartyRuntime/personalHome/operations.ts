@@ -14,6 +14,7 @@ import { preparePersonalHomeDataErase, PersonalHomeEraseError, resolvePersonalHo
 import type { PersonalHomeRuntimeLayout } from './layout.js';
 import type { PersonalHomeRestorableConfigurationV1 } from './configuration.js';
 import type { PersonalHomeAuthenticatedReadiness } from './readiness.js';
+import { readPersonalHomeUpdateRecoveryRecord } from './updateRecovery.js';
 import { withPersonalHomeOperationAdmission } from './operationAdmission.js';
 import { fingerprintMasterSecret, type PersonalHomeBackupManifestV1 } from './manifest.js';
 import type { ManagedRelayPurpose } from './personalHomeRuntimeSpec.js';
@@ -29,6 +30,7 @@ import {
   inspectPersonalHomeRestoreRecovery,
   finalizePersonalHomeRestoreWithLease,
   hasInitializedPersonalHome,
+  hasPersonalHomeRestoreDestinationData,
   personalHomeRestoreJournalExists,
   reconcilePersonalHomeRestoreWithLease,
   recoverPersonalHomeRestoreWithLease,
@@ -316,9 +318,6 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
   }
   const healthCheck = deps.lifecycle.healthCheck;
   const readDataCounts = deps.readDataCountsFromDatabase;
-  const destinationHasHome = (layout: PersonalHomeRuntimeLayout) => hasInitializedPersonalHome(layout,
-    readDataCounts && ((databasePath) => readDataCounts(layout, databasePath)),
-  );
   const readHappierVersion = async (): Promise<string> => deps.readHappierVersion ? deps.readHappierVersion() : deps.happierVersion ?? 'unknown';
   const checkCancelled = (context: PersonalHomeOperationContext): void => {
     if (context.signal?.aborted) throw new PersonalHomeOperationsError('operation_cancelled', 'Personal Home operation was cancelled before mutation.');
@@ -532,7 +531,7 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
       inspectPersonalHomeRestoreRecovery(layout).catch((): PersonalHomeRestoreRecoveryFacts => ({ status: 'ambiguous', affectedTargets: [] })),
       inspectPersonalHomeRelocationSourceRecovery(layout.dataDir),
       estimateOwnedBytes(ownedErasePaths, () => checkCancelled(context)),
-      destinationHasHome(layout),
+      hasPersonalHomeRestoreDestinationData(layout, readDataCounts && ((databasePath) => readDataCounts(layout, databasePath))),
     ]);
     const currentPurpose = await deps.readPurpose();
     assertPersonalHomePurpose(currentPurpose);
@@ -588,7 +587,8 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
       input.progress?.('verifying_archive');
       const inspection = await inspectPersonalHomeArchive(input.archivePath);
       const manifest = inspection.manifest;
-      const identity = await destinationHasHome(layout) ? await readIdentityOrNull(layout) : null;
+      const initialized = await hasInitializedPersonalHome(layout, readDataCounts && ((databasePath) => readDataCounts(layout, databasePath)));
+      const identity = initialized ? await readIdentityOrNull(layout) : null;
       return {
       manifest,
       archiveBytes: inspection.archiveBytes,
@@ -603,22 +603,13 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
     input.progress?.('validating_archive');
     return withStableLayoutLease('restore', input, async (layout) => {
       if (!deps.isSchemaSupported || !deps.migrateStagedDatabase || !deps.readIdentityFromDatabase || !deps.readDataCountsFromDatabase || !deps.inspectConfigurationStorage || !deps.attestActivatedHome || !deps.finalizeConfiguration) throw new PersonalHomeOperationsError('restore_unavailable', 'Personal Home restore schema, migration, identity, data-count, authenticated readiness, configuration storage, and finalization owners are unavailable.');
-      const destinationHasData = await destinationHasHome(layout);
-      const identity = destinationHasData ? await readIdentityOrNull(layout) : null;
-      if (destinationHasData && !identity) {
-        throw new PersonalHomeOperationsError('identity_unavailable', 'Existing Personal Home data cannot be restored because its stored identity is unavailable.');
-      }
-      const expectedHomeServerIdentityId = identity?.homeServerIdentityId
-        ?? (destinationHasData ? undefined : input.expectedHomeServerIdentityId);
       const restored = await restorePersonalHomeBackupWithLease({
       layout,
       operationLeaseHeld: true,
       archivePath: input.archivePath,
-      ...(expectedHomeServerIdentityId
-        ? { expectedHomeServerIdentityId }
-        : {}),
+      expectedHomeServerIdentityId: input.expectedHomeServerIdentityId,
       isSchemaSupported: (schemaVersion: string) => deps.isSchemaSupported!(layout, schemaVersion),
-      confirmOverwrite: !destinationHasData || input.confirmOverwrite === true,
+      confirmOverwrite: input.confirmOverwrite,
       stopHome: async () => { input.progress?.('stopping_home'); await deps.lifecycle.stop(); },
       startHome: async () => { input.progress?.('starting_home'); await deps.lifecycle.start(); },
       ...(healthCheck ? { healthCheck: async () => { input.progress?.('health_check'); return healthCheck(); } } : {}),
@@ -629,27 +620,33 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
       verifyStagedIdentity: async (databasePath, manifest) => (await deps.readIdentityFromDatabase!(layout, databasePath)).homeServerIdentityId === manifest.homeServerIdentityId,
       prepareConfiguration: (configuration) => deps.prepareConfiguration(layout, configuration),
       inspectConfigurationStorage: (configuration) => deps.inspectConfigurationStorage!(layout, configuration),
-      ...(destinationHasData ? {
-        requireRecoveryArchiveBeforeMutation: true,
-        createRecoveryArchiveBeforeMutation: async () => {
-          input.progress?.('creating_recovery_archive');
-          const timestamp = new Date().toISOString().replace(/[:.]/gu, '-');
-          const prepared = await createBackupWithHeldLease({
-            layout,
-            identity: identity!,
-            outputPath: join(layout.backupsDir, `personal-home-pre-restore-${timestamp}.tar`),
-            context: input,
-            keepStoppedAfterSuccess: true,
-          });
-          try {
-            checkCancelled(input);
-          } catch (error) {
-            if (prepared.wasRunning) await restorePreviouslyRunningHomeOrRethrow('Restore', error);
-            throw error;
-          }
-          return { archive: prepared.backup, wasRunning: prepared.wasRunning };
-        },
-      } : {}),
+      prepareOccupiedDestination: async () => {
+        const identity = await readIdentityOrNull(layout);
+        if (!identity) {
+          throw new PersonalHomeOperationsError('identity_unavailable', 'Existing Personal Home data cannot be restored because its stored identity is unavailable.');
+        }
+        return {
+          homeServerIdentityId: identity.homeServerIdentityId,
+          createRecoveryArchive: async () => {
+            input.progress?.('creating_recovery_archive');
+            const timestamp = new Date().toISOString().replace(/[:.]/gu, '-');
+            const prepared = await createBackupWithHeldLease({
+              layout,
+              identity,
+              outputPath: join(layout.backupsDir, `personal-home-pre-restore-${timestamp}.tar`),
+              context: input,
+              keepStoppedAfterSuccess: true,
+            });
+            try {
+              checkCancelled(input);
+            } catch (error) {
+              if (prepared.wasRunning) await restorePreviouslyRunningHomeOrRethrow('Restore', error);
+              throw error;
+            }
+            return { archive: prepared.backup, wasRunning: prepared.wasRunning };
+          },
+        };
+      },
       requireDataCountVerification: true,
       readDataCountsFromDatabase: (databasePath: string) => deps.readDataCountsFromDatabase!(layout, databasePath),
       verifyIdentity: async (manifest: PersonalHomeBackupManifestV1) =>
@@ -697,7 +694,10 @@ export function createPersonalHomeOperations(deps: PersonalHomeOperationsDeps): 
   const reconcileRestore = async (input: PersonalHomeOperationContext = {}): Promise<PersonalHomeRestoreFinalizationResult> => {
     // Every status read passes here. Without a restore there is nothing to take the lease for, and
     // two reads at once, or a read beside another operation, must not fail each other.
-    if (!(await personalHomeRestoreJournalExists(await deps.resolveLayout()))) return { outcome: 'none', removedPaths: [] };
+    const currentLayout = await deps.resolveLayout();
+    if (!(await personalHomeRestoreJournalExists(currentLayout))) return { outcome: 'none', removedPaths: [] };
+    // An unfinished update owns the restore that puts its previous version back.
+    if (await readPersonalHomeUpdateRecoveryRecord(currentLayout)) return { outcome: 'none', removedPaths: [] };
     return await withStableLayoutLease('inspect', input, async (layout) => await reconcileRestoreWithLease(layout), false);
   };
 

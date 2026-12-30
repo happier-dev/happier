@@ -6,9 +6,11 @@ import type { UiActionExecutorContext } from '@/sync/ops/actions/defaultActionEx
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { randomUUID } from '@/platform/randomUUID';
 import { useComposerTextSelector, useComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
-import { bulkChangeTargetKey, executeBulkSessionChanges, isBulkSessionRetryable, orderBulkSessionChangeRows, projectBulkSessionInitialRows, summarizeBulkSessionChanges, type BulkSessionChangeRow } from './executeBulkSessionChanges';
+import { bulkChangeTargetKey, executeBulkSessionChanges, isBulkSessionRetryable, orderBulkSessionChangeRows, projectBulkSessionInitialRows,
+    readBulkWorkChangeApplicability, summarizeBulkSessionChanges, type BulkSessionChangeRow, type BulkWorkSelection } from './executeBulkSessionChanges';
 
 type Submission = Readonly<{ selection: ExistingSessionChangeSet; text: string; targets: readonly ExistingSessionPlanningTarget[];
+    expectedAccountId?: string;
     skippedTargets: ExistingSessionChangePlan['skippedTargets']; messageLocalId?: string }>;
 
 function planSubmission(snapshot: Submission): ExistingSessionChangePlan {
@@ -19,6 +21,7 @@ const hasMessageText = (text: string) => text.length > 0;
 /** Pending chips are local intent. Only Send and explicit Retry cross the Action boundary. */
 export function useBulkSessionComposer(input: Readonly<{
     targets: readonly ExistingSessionPlanningTarget[];
+    workSelection?: BulkWorkSelection;
     skippedTargets?: ExistingSessionChangePlan['skippedTargets'];
     initialText?: string;
     executeConfirmed?: Parameters<typeof executeBulkSessionChanges>[0]['executeConfirmed'];
@@ -44,14 +47,20 @@ export function useBulkSessionComposer(input: Readonly<{
     const submitted = useRef<Submission | null>(null);
     const frontDoor = useMemo(() => createFrontDoorActionExecute(), []);
     const getPlan = useCallback(() => planSubmission({ selection, targets: input.targets, text: textStore.getPrompt(),
-        skippedTargets: input.skippedTargets ?? [] }), [selection, input.targets, textStore, input.skippedTargets]);
+        skippedTargets: input.skippedTargets ?? [] }),
+    [selection, input.targets, textStore, input.skippedTargets]);
     // Consequences depend on empty/nonempty text. The exact text is read only by Send.
     const consequencePlan = useMemo(getPlan, [getPlan, hasMessage]);
     const consequences = useMemo(() => summarizeBulkSessionChanges(consequencePlan), [consequencePlan]);
+    const applicability = useMemo(() => input.workSelection
+        ? readBulkWorkChangeApplicability(consequencePlan, input.workSelection) : undefined, [consequencePlan, input.workSelection]);
     const run = useCallback(async (snapshot: Submission, planned: ExistingSessionChangePlan) => {
         running.current = true;
         setSubmitting(true);
-        const initialRows = projectBulkSessionInitialRows(planned, snapshot.targets.map(target => target.address));
+        const allAddresses = snapshot.targets.map(target => target.address);
+        const initialRows = projectBulkSessionInitialRows(planned, [...new Map(allAddresses.map(address => [
+            bulkChangeTargetKey(address), address,
+        ])).values()]);
         const keys = new Set(initialRows.map(row => bulkChangeTargetKey(row.target)));
         setRows(previous => orderBulkSessionChangeRows([
             ...previous.filter(row => !keys.has(bulkChangeTargetKey(row.target))),
@@ -72,16 +81,17 @@ export function useBulkSessionComposer(input: Readonly<{
         if (running.current) return Promise.resolve();
         const text = textStore.getPrompt();
         const snapshot: Submission = { selection, text, targets: input.targets, skippedTargets: input.skippedTargets ?? [],
+            expectedAccountId: input.context?.expectedAccountId,
             // The Home deduplicates local IDs within each Session, including after an ambiguous send.
             ...(hasMessageText(text) ? { messageLocalId: randomUUID() } : {}) };
         const plan = planSubmission(snapshot);
         if (plan.unsupportedFields.length || !plan.stages.length) return Promise.resolve();
         submitted.current = snapshot;
         return run(snapshot, plan);
-    }, [run, selection, textStore, input.targets, input.skippedTargets]);
+    }, [run, selection, textStore, input.targets, input.skippedTargets, input.context?.expectedAccountId]);
     const retryFailed = useCallback((onlyTarget?: BulkSessionChangeRow['target']) => {
         const snapshot = submitted.current;
-        if (!snapshot || running.current) return Promise.resolve();
+        if (!snapshot || running.current || snapshot.expectedAccountId !== input.context?.expectedAccountId) return Promise.resolve();
         const failed = new Set(rows.filter(row => isBulkSessionRetryable(row)
             && (!onlyTarget || bulkChangeTargetKey(row.target) === bulkChangeTargetKey(onlyTarget))).map(row => bulkChangeTargetKey(row.target)));
         const submittedKeys = new Set(snapshot.targets.map(target => bulkChangeTargetKey(target.address)));
@@ -92,8 +102,8 @@ export function useBulkSessionComposer(input: Readonly<{
         if (!targets.length) return Promise.resolve();
         const retry = { ...snapshot, targets };
         return run(retry, planSubmission(retry));
-    }, [rows, run, input.targets]);
-    return { textStore, setText: textStore.setPrompt, selection, setSelection, setCapabilityItem, rows, submitting, getPlan, consequences, agentSwitchingEnabled,
+    }, [rows, run, input.targets, input.context?.expectedAccountId]);
+    return { textStore, setText: textStore.setPrompt, selection, setSelection, setCapabilityItem, rows, submitting, getPlan, consequences, applicability, agentSwitchingEnabled,
         canSend: !submitting && consequencePlan.stages.length > 0 && consequencePlan.unsupportedFields.length === 0,
         failedTargets: rows.filter(isBulkSessionRetryable).map(row => row.target), send, retryFailed };
 }

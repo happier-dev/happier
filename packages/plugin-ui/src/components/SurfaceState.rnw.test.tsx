@@ -169,6 +169,22 @@ describe('SurfaceState: the shared full state composition', () => {
     mount.unmount();
   });
 
+  it.each(['E_TEST', 'E_TEST\nRequest reference'])('keeps diagnostics outside the failure announcement (%s)', async (details) => {
+    const view = mountSurface(<SurfaceState testID="test-result" size="line" kind="error"
+      title="Connection test failed" details={details} accessibilitySemantics="alert" />);
+    try {
+      const alert = view.container.querySelector('[role="alert"]');
+      const toggle = view.container.querySelector<HTMLElement>('[data-testid="test-result-details-toggle"]');
+      expect(toggle).not.toBeNull();
+      await act(async () => toggle!.click());
+      const diagnostic = view.container.querySelector('[data-testid="test-result-details-code"]');
+      expect(diagnostic?.textContent).toBe(details);
+      expect(alert?.textContent).toBe('Connection test failed');
+      expect(alert?.contains(toggle)).toBe(false);
+      expect(alert?.contains(diagnostic)).toBe(false);
+    } finally { view.unmount(); }
+  });
+
   it('gives ErrorState a Retry affordance with a host-localized default label', async () => {
     let retried = 0;
     const mount = mountSurface(

@@ -17,6 +17,10 @@ import { t } from '@/text';
 
 type ActionDefault = NonNullable<NewSessionDraft['actionDefault']>;
 
+export function canSaveNewSessionActionDefaults(actionDefault: ActionDefault | null | undefined): actionDefault is ActionDefault {
+    return actionDefault?.pluginId === TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1.pluginId;
+}
+
 /** This leaf subscribes to action metadata in the scoped composer draft. */
 export function NewSessionActionDefaults(props: Readonly<{
     scope: ServerAccountScope;
@@ -26,6 +30,7 @@ export function NewSessionActionDefaults(props: Readonly<{
     /** What this start does; the draft itself holds only what the person chose here. */
     checkoutCreationDraft: NewSessionDraft['checkoutCreationDraft'];
     onProfileSaved: (profileId: string) => void;
+    disclosure?: Readonly<{ open: boolean; setOpen: React.Dispatch<React.SetStateAction<boolean>> }>;
 }>) {
     const { scope, draftId, execute, getCurrentDraft, checkoutCreationDraft, onProfileSaved } = props;
     const address = React.useMemo(() => ({ kind: 'newSession' as const, draftId }), [draftId]);
@@ -34,7 +39,8 @@ export function NewSessionActionDefaults(props: Readonly<{
     const actionDefault = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const [feedback, setFeedback] = React.useState<string | null>(null);
     // Saving an action's defaults is occasional, so the composer shows one quiet disclosure until the person asks.
-    const [open, setOpen] = React.useState(false);
+    const [localOpen, setLocalOpen] = React.useState(false);
+    const { open, setOpen } = props.disclosure ?? { open: localOpen, setOpen: setLocalOpen };
     const update = React.useCallback((patch: Partial<Pick<ActionDefault, 'label' | 'launchMode'>>) => {
         const localState = getSessionDraftSnapshot(scope, address)?.localSupplement.newSessionLocalState;
         if (!localState?.actionDefault) return;
@@ -80,15 +86,16 @@ export function NewSessionActionDefaults(props: Readonly<{
         } catch (error) {
             setFeedback(resolveActionExecutionErrorMessage(error, notAppliedMessage, { notAppliedMessage }));
         }
-    }, [checkoutCreationDraft, execute, getCurrentDraft, getSnapshot, onProfileSaved]);
+    }, [checkoutCreationDraft, execute, getCurrentDraft, getSnapshot, onProfileSaved, setOpen]);
     // The save capability belongs to the Triage protocol; other seed producers remain ordinary drafts.
-    if (actionDefault?.pluginId !== TRIAGE_SAVE_ACTION_DEFAULTS_ACTION_REF_V1.pluginId) return null;
+    if (!canSaveNewSessionActionDefaults(actionDefault)) return null;
+    if (props.disclosure && !open && !feedback) return null;
     return <ComposerAuxiliaryFrame>
         <View style={styles.content}>
-            <View style={styles.disclosure}>
-                <TextLinkButton testID="new-session-action-default-open" label={t('newSession.actionDefault.open')}
+            {!props.disclosure || open ? <View style={styles.disclosure}>
+                <TextLinkButton testID="new-session-action-default-open" label={props.disclosure ? t('common.close') : t('newSession.actionDefault.open')}
                     tone="quiet" size="meta" expanded={open} onPress={() => { setOpen(value => !value); setFeedback(null); }} />
-            </View>
+            </View> : null}
             {open ? <>
                 <Text variant="meta">{t('newSession.actionDefault.name')}</Text>
                 <FieldTextInput testID="new-session-action-default-name" value={actionDefault.label}

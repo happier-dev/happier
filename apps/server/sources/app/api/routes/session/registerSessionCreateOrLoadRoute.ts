@@ -230,7 +230,10 @@ export function registerSessionCreateOrLoadRoute(app: Fastify) {
                             : rejection.code === "session_access_team_policy_required" || rejection.code === "recipient_changed"
                                 ? 409
                                 : 400;
-                    return reply.code(status).send({ error: rejection.code });
+                    return reply.code(status).send({
+                        error: rejection.code,
+                        ...(rejection.ineligibleSubjects ? { ineligibleSubjects: rejection.ineligibleSubjects } : {}),
+                    });
                 }
                 case "team-credential-binding-invalid":
                     return reply.code(

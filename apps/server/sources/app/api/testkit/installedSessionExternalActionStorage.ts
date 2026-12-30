@@ -42,7 +42,7 @@ export function createInstalledSessionExternalActionStorage() {
         deploymentRead: {
             enabled: false, sourceReadable: true,
             candidate: { id: 'candidate', headerVersion: 1, bodyVersion: 1, kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 },
-            source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, defaultRef: null, subdir: null,
+            source: { id: 'source', revision: 1, deletedAt: null as Date | null, name: 'App', repository: null, repositorySetByAccountId: null, defaultRef: null, subdir: null,
                 audience: [], owner: ProjectSourceOwnerV1Schema.parse({ kind: 'account', accountId: 'account' }), createdByAccountId: 'account', attachments: [],
                 createdAt: new Date(1), updatedAt: new Date(1) },
             environment: { id: 'staging', projectSourceId: 'source', revision: 1, runtimeTargetLinkId: 'runtime',
@@ -168,7 +168,9 @@ export function createInstalledSessionExternalActionStorage() {
             }
             throw new Error('Unexpected fixture SQL');
         },
-        account: { findUnique: readAccount, findUniqueOrThrow: async (args: { where: { id: string } }) => {
+        account: { findMany: async ({ where }: { where: { id: { in: string[] } } }) =>
+            (await Promise.all(where.id.in.map(id => readAccount({ where: { id } })))).filter(row => row !== null),
+            findUnique: readAccount, findUniqueOrThrow: async (args: { where: { id: string } }) => {
             const row = await readAccount(args);
             if (!row) throw new Error('Unknown fixture Account');
             return row;

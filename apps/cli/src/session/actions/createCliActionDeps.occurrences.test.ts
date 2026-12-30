@@ -59,7 +59,7 @@ describe('CLI occurrence Action composition', () => {
                 await mcpServer.connect(serverTransport);
                 await client.connect(clientTransport);
             }
-            const invoke = async (actionId: typeof AUTOMATION_OCCURRENCE_ACTION_IDS[number], input: { runId: string; expectedRevision?: number }) => {
+            const invoke = async (actionId: typeof AUTOMATION_OCCURRENCE_ACTION_IDS[number], input: { runId: string; expectedRevision?: number; machineId?: string }) => {
                 if (surface === 'cli') return executor.execute(actionId, input, context);
                 if (surface === 'agent') return bridge.executeActionByToolName('action_execute', { actionId, input }, '');
                 const response = CallToolResultSchema.parse(await client.callTool({ name: 'action_execute', arguments: { actionId, input } }));
@@ -68,7 +68,8 @@ describe('CLI occurrence Action composition', () => {
                 return response.isError ? { ok: false, ...JSON.parse(text.text) } : { ok: true, result: JSON.parse(text.text) };
             };
             for (const actionId of AUTOMATION_OCCURRENCE_ACTION_IDS) {
-                const input = { runId: 'run-1', ...(actionId.endsWith('redeliver') ? { expectedRevision: 7 } : {}) };
+                const input = { runId: 'run-1', ...(actionId !== 'automation.run.reply_handoff.retry' ? { expectedRevision: 7 } : {}),
+                    ...(actionId === 'automation.run.move' ? { machineId: 'target-machine' } : {}) };
                 policy = normalizeActionsSettingsV1({ ...policy, actions: { [actionId]: { disabledSurfaces: [surface] } } });
                 const before = writes.length;
                 expect(await invoke(actionId, input)).toMatchObject({ ok: false, errorCode: 'action_disabled' });
@@ -79,7 +80,11 @@ describe('CLI occurrence Action composition', () => {
                 expect(writes).toHaveLength(before + 1);
             }
             expect(writes).toEqual([{ operation: 'retry-reply-handoff', body: undefined },
-                { operation: 'deliver-result-again', body: { expectedRevision: 7 } }]);
+                { operation: 'deliver-result-again', body: { expectedRevision: 7 } },
+                { operation: 'move', body: { expectedRevision: 7, machineId: 'target-machine' } },
+                { operation: 'undo-skip', body: { expectedRevision: 7 } }]);
+            policy = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({ v: 1, actions: {} }),
+                actionId: 'automation.run.result.redeliver', surface, approvalRequired: false });
             if (surface === 'cli') {
                 const writesBeforePat = writes.length;
                 await expect(executor.execute('automation.run.result.redeliver', { runId: 'run-1', expectedRevision: 7 }, {
@@ -92,7 +97,7 @@ describe('CLI occurrence Action composition', () => {
             current = false;
             await expect(invoke('automation.run.result.redeliver', { runId: 'run-1', expectedRevision: 7 }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
-            expect(writes).toHaveLength(2);
+            expect(writes).toHaveLength(AUTOMATION_OCCURRENCE_ACTION_IDS.length);
         } finally { await client.close(); await mcpServer.close(); await home.close(); }
     });
 

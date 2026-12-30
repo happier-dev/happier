@@ -64,7 +64,7 @@ describe('ProviderCompatibilitySection', () => {
             requiresEndpointOverride: true, effectiveSource: 'template',
         });
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={() => {}}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={async () => true}
             localizeText={(value) => String(value)}
         />);
         expect(screen.findAllByType(FieldValueItem).map(field => field.props.value)).toEqual(['', '']);
@@ -78,7 +78,7 @@ describe('ProviderCompatibilitySection', () => {
         const onSetOverride = vi.fn(async () => true);
         for (const keySaved of [true, false]) {
             const screen = await renderScreen(<ProviderEndpointOverridesSection
-                endpoints={[endpoint]} machineSelected keySaved={keySaved} onSetOverride={onSetOverride} onSetHeaders={() => {}}
+                endpoints={[endpoint]} machineSelected keySaved={keySaved} onSetOverride={onSetOverride} onSetHeaders={async () => true}
                 localizeText={(value) => String(value)}
             />);
             for (const scope of ['account', 'machine'] as const) {
@@ -213,7 +213,7 @@ describe('ProviderCompatibilitySection', () => {
             { endpointOverridesByMachineId: { 'machine-1': [{ endpointTemplateId: 'messages', baseUrl: url }] } },
         );
         const screen = await renderScreen(<ProviderEndpointOverridesSection
-            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={() => {}}
+            endpoints={[endpoint]} machineSelected onSetOverride={async () => true} onSetHeaders={async () => true}
             localizeText={(value) => String(value)}
         />);
         const field = (id: string) => screen.findAllByType(FieldValueItem).find((row) => row.props.fieldTestID === id);
@@ -233,7 +233,7 @@ describe('ProviderCompatibilitySection', () => {
         const resetSubtitle = async (template: Parameters<typeof projectEndpoint>[0]) => {
             const screen = await renderScreen(<ProviderEndpointOverridesSection
                 endpoints={[projectEndpoint(template, override)]} machineSelected={false} onSetOverride={async () => true}
-                onSetHeaders={() => {}} localizeText={(value) => String(value)}
+                onSetHeaders={async () => true} localizeText={(value) => String(value)}
             />);
             return screen.findAllByType(Item).find((row) => row.props.title === 'settingsProviders.detail.resetEndpoint')?.props.subtitle;
         };

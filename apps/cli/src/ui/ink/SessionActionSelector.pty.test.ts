@@ -1,6 +1,7 @@
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node-pty';
 import { expect, it, vi } from 'vitest';
+import stringWidth from 'string-width';
 
 import { createTerminalScreen, loadTerminalScreenModel } from '@/terminal/pty/terminalScreen';
 
@@ -16,8 +17,8 @@ it('keeps the marked Session visible through paging and resize, then selects it'
         actionVerb: 'resume',
         rows: Array.from({ length: 18 }, (_, index) => ({
           sessionId: 'session-' + (index + 1),
-          title: 'Session ' + (index + 1),
-          path: '/repo',
+          title: index === 1 ? '東京のセッションです' : 'Session ' + (index + 1),
+          path: index === 1 ? '/a/👩‍💻/🧑‍🍳/' + '長'.repeat(18) + '/repo' : '/repo',
           agentId: 'codex',
           updatedAt: Date.now(),
           annotation: 'Retained on this computer with the working directory available',
@@ -28,6 +29,8 @@ it('keeps the marked Session visible through paging and resize, then selects it'
     `,
   ], {
     cwd: fileURLToPath(new URL('../../../', import.meta.url)),
+    // Ink buffers frames in CI mode, but this test drives a live terminal.
+    env: { ...process.env, CI: 'false', CONTINUOUS_INTEGRATION: 'false' },
     name: 'xterm-256color',
     cols: 80,
     rows: 24,
@@ -46,6 +49,10 @@ it('keeps the marked Session visible through paging and resize, then selects it'
   try {
     const first = await waitFor(/Use ↑\/↓ to select/);
     expect.soft(first).toMatch(/› Session 1\s/);
+    const unicodeRow = first.split('\n').find(line => line.includes('東京の'));
+    const firstRow = first.split('\n').find(line => line.includes('› Session 1'));
+    expect(unicodeRow).toContain('🧑‍🍳');
+    expect(stringWidth(unicodeRow?.split('codex')[0] ?? '')).toBe(stringWidth(firstRow?.split('codex')[0] ?? ''));
 
     // Up from the first row wraps to the last row, which requires a different page.
     child.write('\x1b[A');

@@ -10,9 +10,22 @@ import { findCompiledActionCliCommandAsync } from '../../../cli/actions/compiled
 import { stripTransportTokens } from '../../../cli/actions/executeCommand';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import {
+  buildBrowserCaptureComposerAttachment,
+  readBrowserCaptureComposerAttachment,
+} from '@happier-dev/protocol/browser/context/composerAttachment';
+import { captureBrowserContext } from './captureBrowserContext';
+import { redactExtensionBridgeCapturePayload } from './extensionBridgeBrokerAdapter';
+import { createExtensionCdpControlTransport } from './extensionCdpControlTransport';
 import { createMockChrome } from './extension.testkit';
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
+afterEach(() => {
+  const page = globalThis as typeof globalThis & { __happierCancelElementPick?: () => void };
+  page.__happierCancelElementPick?.();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  document.body.replaceChildren();
+});
 
 describe('BR1 offline popup setup recovery', () => {
   it.each([
@@ -52,6 +65,102 @@ describe('BR1 offline popup setup recovery', () => {
       });
     } finally { rmSync(homeDir, { recursive: true, force: true }); }
   });
+});
+
+async function mountPreferencePopup(mock: ReturnType<typeof createMockChrome>) {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let closePopup = () => {};
+  vi.stubGlobal('chrome', { ...mock.chrome, runtime: { ...mock.chrome.runtime,
+    sendMessage: mock.sendPopupMessage,
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(listener);
+    } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  await vi.waitFor(() => expect(document.getElementById('statusText')?.textContent).toBe('Connected'));
+  return () => closePopup();
+}
+
+it('lets the person retry saving Disconnect after the native connection has closed', async () => {
+  const mock = createMockChrome();
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  const closePopup = await mountPreferencePopup(mock);
+  const save = Promise.withResolvers<void>();
+  mock.chrome.storage.local.set.mockReturnValueOnce(save.promise);
+  try {
+    const menu = document.getElementById('moreMenuBtn')!;
+    const disconnect = document.getElementById('disconnectBtn') as HTMLButtonElement;
+    const feedback = document.getElementById('feedbackText')!;
+    menu.click();
+    expect(disconnect.closest('[hidden]')).toBeNull();
+    disconnect.click();
+    await vi.waitFor(() => expect(controller.isConnected()).toBe(false));
+    expect(mock.nativePort.disconnect).toHaveBeenCalledOnce();
+    expect(mock.alarms.size).toBe(0);
+    save.reject(new Error('Could not write browser storage.'));
+    await vi.waitFor(() => expect(feedback.textContent).toBe('Could not save that.'));
+    expect(feedback.closest('[hidden]')).toBeNull();
+
+    menu.click();
+    expect(disconnect.closest('[hidden]')).toBeNull();
+    expect(disconnect.disabled).toBe(false);
+    disconnect.click();
+    await vi.waitFor(() => expect(feedback.hidden).toBe(true));
+    expect(disconnect.hidden).toBe(true);
+    closePopup();
+    mock.stopWorker();
+    await createExtensionController(mock.chrome).init();
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledOnce();
+  } finally { save.resolve(); closePopup(); controller.disconnect(); }
+});
+
+it.each([false, true])('uses the saved destination on the next popup only when the write succeeds (write rejected: %s)', async (writeRejected) => {
+  const mock = createMockChrome();
+  const tab = { id: 76, url: 'https://example.test', title: 'Page', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  let closePopup = await mountPreferencePopup(mock);
+  const submissions = () => mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'capture_submit');
+  try {
+    if (writeRejected) {
+      const rejected = Promise.reject(new Error('Could not write browser storage.'));
+      // Observe the injected browser rejection so the regression can fail on the missing popup feedback.
+      void rejected.catch(() => {});
+      mock.chrome.storage.local.set.mockReturnValueOnce(rejected);
+    }
+    const sideChat = () => document.getElementById('destSideChatBtn')!;
+    const send = () => document.getElementById('captureTabBtn')!.click();
+    const feedback = () => document.getElementById('feedbackText')!;
+    sideChat().click();
+    if (writeRejected) {
+      await vi.waitFor(() => expect(feedback().textContent).toBe('Could not save that.'));
+      expect(feedback().closest('[hidden]')).toBeNull();
+    }
+    expect(sideChat().getAttribute('aria-checked')).toBe('true');
+    send();
+    await vi.waitFor(() => expect(feedback().textContent).toBe('Sent to Happier.'));
+    expect(submissions()).toEqual([expect.objectContaining({ destination: 'side_chat', newSideChat: true })]);
+
+    closePopup();
+    closePopup = await mountPreferencePopup(mock);
+    expect(sideChat().getAttribute('aria-checked')).toBe(String(!writeRejected));
+    send();
+    await vi.waitFor(() => expect(feedback().textContent).toBe('Sent to Happier.'));
+    expect(submissions()).toHaveLength(2);
+    expect(submissions()[1]).toMatchObject(writeRejected
+      ? { destination: 'active_session' }
+      : { destination: 'side_chat', newSideChat: true });
+  } finally { closePopup(); controller.disconnect(); }
 });
 
 it('keeps a named capture destination until the person chooses a different Session', async () => {
@@ -107,14 +216,318 @@ it('keeps a named capture destination until the person chooses a different Sessi
   }));
 });
 
+it('keeps the selected Browser Session when groups share a capture Session', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const alpha = { browserSessionId: 'group-alpha', sessionId: 'session-shared', title: 'Alpha', tabCount: 1, color: 'blue' };
+  const beta = { browserSessionId: 'group-beta', sessionId: 'session-shared', title: 'Beta', tabCount: 3, color: 'green' };
+  const status = { connected: true, supportsCdpAutomation: true, groups: [alpha, beta] };
+  const submit = vi.fn(async (_message: unknown) => ({ ok: true }));
+  let onStatus: (message: unknown) => void = () => {};
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: (message: { kind: string }) => message.kind === 'popup_status' ? Promise.resolve(status) : submit(message),
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const select = document.getElementById('destinationTargetSelect') as HTMLSelectElement;
+  const label = document.getElementById('destinationTargetLabel')!;
+  await vi.waitFor(() => expect([...select.options].map(option => option.value)).toContain(beta.browserSessionId));
+  select.value = beta.browserSessionId;
+  select.dispatchEvent(new Event('change'));
+  for (const groups of [[alpha, beta], [beta, alpha]]) {
+    onStatus({ kind: 'popup_status_changed', status: { ...status, groups } });
+    expect(select.value).toBe(beta.browserSessionId);
+    expect(label.textContent).toBe(beta.title);
+  }
+  document.getElementById('captureTabBtn')!.click();
+  await vi.waitFor(() => expect(submit).toHaveBeenCalledWith({
+    kind: 'popup_capture', mode: 'tab', destination: 'active_session', sessionId: beta.sessionId,
+  }));
+  select.value = alpha.browserSessionId;
+  select.dispatchEvent(new Event('change'));
+  expect(label.textContent).toBe(alpha.title);
+});
+
+it('waits for a Send tab result before allowing another capture', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const status = { connected: true };
+  const pending: ((result: { ok: boolean; error?: string }) => void)[] = [];
+  const submit = vi.fn((_message: unknown) => new Promise(resolve => pending.push(resolve)));
+  let onStatus: (message: unknown) => void = () => {};
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: (message: { kind: string }) => message.kind === 'popup_status' ? Promise.resolve(status) : submit(message),
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const capture = document.getElementById('captureTabBtn') as HTMLButtonElement;
+  await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(true));
+  document.getElementById('destSideChatBtn')!.click();
+  capture.click();
+  capture.click();
+  onStatus({ kind: 'popup_status_changed', status: { ...status, machineLabel: 'Laptop' } });
+  capture.click();
+  expect(submit).toHaveBeenCalledExactlyOnceWith({
+    kind: 'popup_capture', mode: 'tab', destination: 'side_chat', newSideChat: true,
+  });
+  expect(capture.disabled).toBe(true);
+  pending[0]!({ ok: false, error: 'Could not deliver to this Session.' });
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Could not deliver to this Session.'));
+  capture.click();
+  expect(submit).toHaveBeenCalledTimes(2);
+  pending[1]!({ ok: true });
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Sent to Happier.'));
+  capture.click();
+  expect(submit).toHaveBeenCalledTimes(3);
+  pending[2]!({ ok: true });
+  await vi.waitFor(() => expect(capture.disabled).toBe(false));
+});
+
+it.each(['opening', 'capture'])('recovers in the same popup when active-tab lookup fails during %s', async (phase) => {
+  const mock = createMockChrome();
+  const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  mock.chrome.tabs.query.mockResolvedValue([tab]);
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+  if (phase === 'opening') mock.chrome.tabs.query.mockRejectedValueOnce(new Error('Tab lookup failed'));
+
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let closePopup = () => {};
+  const statusPush = vi.fn();
+  const sendMessage = vi.fn(mock.sendPopupMessage);
+  vi.stubGlobal('chrome', { ...mock.chrome, runtime: { ...mock.chrome.runtime,
+    sendMessage,
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(message => { statusPush(message); listener(message); });
+    } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  try {
+    const sendTab = document.getElementById('captureTabBtn') as HTMLButtonElement;
+    const pickElement = document.getElementById('pickElementBtn') as HTMLButtonElement;
+    await vi.waitFor(() => expect(statusPush).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'popup_status_changed', status: expect.objectContaining({ consoleErrorCount: 0 }) }),
+    ));
+    await vi.waitFor(() => expect(sendTab.disabled).toBe(false));
+    if (phase === 'capture') {
+      mock.chrome.tabs.query.mockRejectedValueOnce(new Error('Tab lookup failed'));
+      sendTab.click();
+      await vi.waitFor(() => expect(sendTab.disabled).toBe(false));
+      expect(pickElement.disabled).toBe(false);
+      const captureCall = sendMessage.mock.calls.findIndex(([message]) =>
+        (message as { kind?: string }).kind === 'popup_capture');
+      await expect(sendMessage.mock.results[captureCall]!.value).resolves.toMatchObject({ ok: false, errorCode: 'no_active_tab' });
+      expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+    }
+    sendTab.click();
+    await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Sent to Happier.'));
+    expect(mock.postedNativeMessages.filter(message => (message as { kind?: string }).kind === 'capture_submit')).toHaveLength(1);
+    expect(sendTab.disabled).toBe(false);
+    expect(pickElement.disabled).toBe(false);
+  } finally { closePopup(); controller.disconnect(); }
+});
+
+it('withdraws a borrowed tab through the popup while its first group is being created', async () => {
+  const mock = createMockChrome();
+  const tab = { id: 77, url: 'https://example.test/own', title: 'My tab', groupId: -1, windowId: 1 };
+  mock.tabs.set(tab.id, tab);
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  await controller.init();
+  await mock.sendPopupMessage({ kind: 'popup_connect' });
+  mock.emitNativeMessage({ kind: 'bridge_ready' });
+
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let closePopup = () => {};
+  const sendMessage = vi.fn(mock.sendPopupMessage);
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage,
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(listener);
+    } } }),
+  } });
+  const grouped = Promise.withResolvers<void>();
+  const finishGrouping = Promise.withResolvers<void>();
+  try {
+    await import('../../../../../browser-extension/popup.js');
+    document.dispatchEvent(new Event('DOMContentLoaded'));
+    const detachAll = document.getElementById('detachAllBtn') as HTMLButtonElement;
+    await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(true));
+    expect(detachAll.hidden).toBe(true);
+
+    const group = mock.chrome.tabs.group.getMockImplementation()!;
+    mock.chrome.tabs.group.mockImplementationOnce(async input => {
+      const groupId = await group(input);
+      grouped.resolve();
+      await finishGrouping.promise;
+      return groupId;
+    });
+    mock.emitNativeMessage({ kind: 'attach_tab', requestId: 'first-attach', tabId: tab.id, browserSessionId: 'group-one' });
+    await grouped.promise;
+    document.getElementById('moreMenuBtn')!.click();
+    await vi.waitFor(() => expect(detachAll.closest('[hidden]')).toBeNull());
+    detachAll.click();
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledWith({ kind: 'popup_detach_all' }));
+    finishGrouping.resolve();
+
+    await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
+      kind: 'bridge_reply', requestId: 'first-attach', ok: false, errorCode: 'user_revoked',
+    })));
+    expect(controller.getAttachedTabs().size).toBe(0);
+    expect(mock.tabs.get(tab.id)).toMatchObject({ title: 'My tab', groupId: -1 });
+  } finally { finishGrouping.resolve(); closePopup(); controller.disconnect(); }
+});
+
+it('updates the connection reason on failure and recovery in an open Firefox popup', async () => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  let status: { connected: boolean; supportsCdpAutomation?: boolean; errorCode?: string } | undefined;
+  let onStatus: (message: unknown) => void = () => {};
+  const send = vi.fn(async ({ kind }: { kind: string }) => {
+    if (kind === 'popup_status' && status === undefined) throw new Error('Worker unreachable');
+    if (kind === 'popup_connect') {
+      status = { connected: false, supportsCdpAutomation: false, errorCode: 'daemon_unavailable' };
+      return { ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' };
+    }
+    if (kind === 'popup_capture') return { ok: true };
+    return status;
+  });
+  vi.stubGlobal('chrome', { runtime: {
+    id: 'browser-bridge@happier.dev', sendMessage: send,
+    connect: () => ({ onMessage: { addListener: (listener: typeof onStatus) => { onStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const connect = document.getElementById('connectBtn') as HTMLButtonElement;
+  const text = () => document.body.textContent;
+  await vi.waitFor(() => expect(document.getElementById('connectSection')?.hidden).toBe(false));
+  expect(document.getElementById('agentPointerBtn')?.hidden).toBe(true);
+  connect.click();
+  await vi.waitFor(() => expect(text()).toContain('Happier daemon is unavailable.'));
+  status = { connected: true, supportsCdpAutomation: false };
+  onStatus({ kind: 'popup_status_changed', status });
+  expect(text()).toContain('Firefox · Capture only');
+  expect(text()).not.toContain('Happier daemon is unavailable.');
+  document.getElementById('captureTabBtn')!.click();
+  await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Sent to Happier.'));
+  status = { connected: false, supportsCdpAutomation: false, errorCode: 'daemon_unavailable' };
+  onStatus({ kind: 'popup_status_changed', status });
+  expect(text()).toContain('Happier daemon is unavailable.');
+  expect(connect.disabled).toBe(false);
+  connect.click();
+  expect(document.getElementById('feedbackText')?.hidden).toBe(true);
+  await vi.waitFor(() => expect(text()).toContain('Happier daemon is unavailable.'));
+  expect(document.getElementById('copySetupBtn')?.closest('[hidden]')).toBeNull();
+});
+
+it.each(['before', 'after', 'never'] as const)('u65: shows the failed Send and a working capture control (connection lost and back %s the reply)', async (order) => {
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const online = { connected: true, supportsCdpAutomation: false };
+  const failed = Promise.withResolvers<{ ok: boolean; errorCode: string; error: string }>();
+  const submit = vi.fn().mockReturnValueOnce(failed.promise)
+    .mockResolvedValueOnce({ ok: false, errorCode: 'runtime_action_disabled',
+      error: 'runtime_action_disabled:browser:browser_context_route_unavailable' })
+    .mockResolvedValueOnce({ ok: true });
+  let publishStatus: (message: unknown) => void = () => {};
+  vi.stubGlobal('chrome', { runtime: {
+    sendMessage: ({ kind }: { kind: string }) => kind === 'popup_status' ? Promise.resolve(online) : submit(),
+    connect: () => ({ onMessage: { addListener: (listener: typeof publishStatus) => { publishStatus = listener; } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  const button = document.getElementById('captureTabBtn') as HTMLButtonElement;
+  const feedback = document.getElementById('feedbackText')!;
+  const update = (connected: boolean) => publishStatus({ kind: 'popup_status_changed', status: { ...online, connected } });
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Firefox · Capture only'));
+  expect(button.disabled).toBe(false);
+  button.click();
+  expect(submit).toHaveBeenCalledOnce();
+  if (order !== 'never') update(false);
+  if (order === 'before') update(true);
+  failed.resolve({ ok: false, errorCode: 'daemon_unavailable', error: 'Happier daemon is unavailable.' });
+  if (order === 'after') {
+    await vi.waitFor(() => expect(feedback.hidden).toBe(false));
+    await vi.waitFor(() => expect(feedback.textContent).toBe('Happier daemon is unavailable.'));
+    update(true);
+  }
+  await vi.waitFor(() => expect(button.disabled).toBe(false));
+  await vi.waitFor(() => expect(feedback.textContent).toBe('Could not send to Happier.'));
+  update(true);
+  expect(feedback.hidden).toBe(false);
+  expect(submit).toHaveBeenCalledOnce();
+  button.click();
+  await vi.waitFor(() => expect(feedback.textContent).toBe('Could not capture active tab.'));
+  update(true);
+  expect(feedback.hidden).toBe(false);
+  button.click();
+  await vi.waitFor(() => expect(feedback.textContent).toBe('Sent to Happier.'));
+});
+
+it.each(['local', 'session'] as const)('u65: lets a person Connect after a failed %s startup read', async storage => {
+  const mock = createMockChrome();
+  mock.tabs.set(77, { id: 77, url: 'https://example.test', title: 'Page', groupId: -1, windowId: 1 });
+  const rejected = Promise.withResolvers<never>();
+  mock.chrome.storage[storage].get.mockReturnValueOnce(rejected.promise);
+  const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+  const controller = createExtensionController(mock.chrome);
+  const starting = controller.init().catch(() => undefined);
+
+  const extensionDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../../browser-extension');
+  document.documentElement.innerHTML = readFileSync(join(extensionDir, 'popup.html'), 'utf8');
+  const send = vi.fn(mock.sendPopupMessage);
+  let closePopup = () => {};
+  vi.stubGlobal('chrome', { ...mock.chrome, runtime: { ...mock.chrome.runtime,
+    sendMessage: send,
+    connect: () => ({ onMessage: { addListener: (listener: (message: unknown) => void) => {
+      closePopup = mock.openPopup(listener);
+    } } }),
+  } });
+  await import('../../../../../browser-extension/popup.js');
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  try {
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith({ kind: 'popup_status' }));
+    rejected.reject(new Error('Browser storage read failed'));
+    await starting;
+    let settled = false;
+    void send.mock.results.find((_, index) =>
+      (send.mock.calls[index]?.[0] as { kind?: string })?.kind === 'popup_status')?.value.then(() => { settled = true; });
+    await vi.waitFor(() => expect(settled).toBe(true));
+    expect(document.getElementById('connectSection')?.hidden).toBe(false);
+    expect(mock.chrome.runtime.connectNative).not.toHaveBeenCalled();
+    document.getElementById('connectBtn')!.click();
+    await vi.waitFor(() => expect(mock.chrome.runtime.connectNative).toHaveBeenCalledOnce());
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    await vi.waitFor(() => expect(document.getElementById('captureTabBtn')?.hasAttribute('disabled')).toBe(false));
+    document.getElementById('captureTabBtn')!.click();
+    await vi.waitFor(() => expect(document.getElementById('feedbackText')?.textContent).toBe('Sent to Happier.'));
+  } finally { closePopup(); controller.disconnect(); }
+});
+
 describe('toolbar element capture handoff', () => {
   it.each([
-    { injection: 'normal', browser: 'chromium', ack: { ok: true } },
-    { injection: 'normal', browser: 'firefox', ack: { ok: true } },
+    { injection: 'normal', browser: 'chromium', ack: { ok: true }, repeat: true, activation: 'Enter' },
+    ...[
+      { length: 8000, character: 'a', truncated: false, id: 'release_button-1', selectorPath: 'read-only=button#release_button-1' },
+      { length: 8001, character: 'a', truncated: true, id: 'release:button', selectorPath: 'read-only=button' },
+      { length: 9017, character: 'a', truncated: true },
+      { length: 6000, character: '界', truncated: true },
+      { length: 8000, character: 'a', truncated: false, legacy: true },
+    ].map(dom => ({ injection: 'normal', browser: 'chromium', ack: { ok: true }, dom })),
+    { injection: 'normal', browser: 'firefox', ack: { ok: true }, activation: 'Space' },
     { injection: 'normal', ack: { ok: false, errorCode: 'capture_target_unavailable', error: 'Choose a running Session.' } },
     { injection: 'missing', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
     { injection: 'rejected', ack: { ok: false, errorCode: 'capture_page_unavailable', error: 'Happier cannot capture this page.' } },
-  ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok', async ({ ack, injection, browser }) => {
+  ])('closes before picking and presents the actual outcome: $injection / $browser / $ack.ok / $dom / $activation', async ({ ack, injection, browser, dom, repeat, activation }) => {
     const mock = createMockChrome();
     const tab = { id: 25, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 };
     mock.tabs.set(tab.id, tab);
@@ -135,6 +548,20 @@ describe('toolbar element capture handoff', () => {
     const pageWindow = pageFrame.contentWindow! as Window & typeof globalThis;
     const pageDocument = pageWindow.document;
     pageDocument.body.innerHTML = '<button>Save changes</button>';
+    const pageButton = pageDocument.querySelector('button')!;
+    const clickHoveredPageButton = () => {
+      pageButton.dispatchEvent(new pageWindow.MouseEvent('mousemove', { bubbles: true }));
+      pageButton.click();
+    };
+    const activatePageButton = (key: 'Enter' | ' ') => {
+      const down = pageButton.dispatchEvent(new pageWindow.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      // jsdom leaves the button's native activation click to the test.
+      if (down && key === 'Enter') pageButton.click();
+      const up = pageButton.dispatchEvent(new pageWindow.KeyboardEvent('keyup', { key, bubbles: true, cancelable: true }));
+      if (down && up && key === ' ') pageButton.click();
+    };
+    if (dom?.id) pageButton.id = dom.id;
+    if (dom) pageButton.setAttribute('data-content', dom.character.repeat(dom.length - pageButton.outerHTML.length - ' data-content=""'.length));
     const shadows: ShadowRoot[] = [];
     const attachShadow = pageWindow.Element.prototype.attachShadow;
     vi.spyOn(pageWindow.Element.prototype, 'attachShadow').mockImplementation(function (this: Element, init) {
@@ -160,6 +587,8 @@ describe('toolbar element capture handoff', () => {
       const { func, args } = call[0] as { func: (...args: unknown[]) => unknown; args: unknown[] };
       try {
         const result = await vm.runInContext(`(${func.toString()})(...${JSON.stringify(args)})`, page);
+        // An older extension omits the upstream truncation fact.
+        if (dom?.legacy) delete result.outerHtmlTruncated;
         // Chrome may lose the serialized result or reject after the picker has run in the page.
         if (injection === 'rejected') throw new Error('Chrome lost the script result.');
         return injection === 'missing' ? [] : [{ result }];
@@ -192,7 +621,17 @@ describe('toolbar element capture handoff', () => {
       expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
       location.href = 'https://example.test/after-route-change';
       pageDocument.title = 'Changed page';
-      pageDocument.querySelector('button')!.click();
+      if (activation) {
+        const key = activation === 'Enter' ? 'Enter' : ' ';
+        pageButton.focus();
+        activatePageButton(key);
+        const outline = shadows.at(-1)?.querySelector<HTMLElement>('.box');
+        expect(outline?.style.left).toBe(`${pageButton.getBoundingClientRect().left}px`);
+        expect(mock.postedNativeMessages).not.toContainEqual(expect.objectContaining({ kind: 'capture_submit' }));
+        activatePageButton(key);
+      } else {
+        clickHoveredPageButton();
+      }
       if (injection === 'normal') {
         await vi.waitFor(() => expect(mock.postedNativeMessages).toContainEqual(expect.objectContaining({
           kind: 'capture_submit', destination: 'active_session', url: location.href, title: 'Changed page',
@@ -214,10 +653,66 @@ describe('toolbar element capture handoff', () => {
       }
       const result = shadows.find(shadow => shadow.querySelector('[role="status"], [role="alert"]'))!;
       expect(result.querySelector('[role]')?.getAttribute('role')).toBe(ack.ok ? 'status' : 'alert');
-      (result.querySelector('button') as HTMLButtonElement).click();
-      expect(result.host.isConnected).toBe(false);
-      expect(mock.chrome.scripting.executeScript).toHaveBeenCalledOnce();
-    } finally { closePopup(); controller.disconnect(); }
+      if (dom) {
+        expect(pageButton.outerHTML).toHaveLength(dom.length);
+        const bridge = createExtensionCdpControlTransport();
+        try {
+          bridge.subscribeCaptures(capture => {
+            const context = captureBrowserContext(redactExtensionBridgeCapturePayload(capture));
+            const portable = buildBrowserCaptureComposerAttachment(context, 'capture-test', 'Browser capture');
+            expect(readBrowserCaptureComposerAttachment(portable)?.contexts)
+              .toContainEqual(expect.objectContaining({ kind: 'browserSelectedElement', selectorPath: dom.selectorPath ?? 'read-only=button' }));
+            const snapshot = readBrowserCaptureComposerAttachment(portable)?.contexts
+              .find(item => item.kind === 'browserDomSnapshotSummary');
+            expect(snapshot).toMatchObject({ truncated: dom.truncated });
+            if (snapshot?.kind !== 'browserDomSnapshotSummary') throw new Error('Missing DOM snapshot');
+            if (dom.character === '界') expect(snapshot.summary.length).toBeLessThan(dom.length);
+            else expect(snapshot.summary).toBe(pageButton.outerHTML.slice(0, 8000));
+          });
+          const submission = mock.postedNativeMessages.find(message => (message as { kind?: string }).kind === 'capture_submit');
+          await expect(bridge.handleCaptureSubmit(submission)).resolves.toEqual({ captured: true });
+        } finally { bridge.dispose(); }
+      }
+      const dismiss = result.querySelector('button') as HTMLButtonElement;
+      if (repeat) {
+        const nextPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
+        await vi.waitFor(() => expect(shadows).toHaveLength(2));
+        dismiss.dispatchEvent(new pageWindow.MouseEvent('click', { bubbles: true, composed: true, cancelable: true }));
+        expect(result.host.isConnected).toBe(false);
+        expect(pageDocument.querySelectorAll('[data-happier-element-picker]')).toHaveLength(1);
+        const submissions = () => mock.postedNativeMessages.filter(message =>
+          (message as { kind?: string }).kind === 'capture_submit') as { requestId: string; payload: unknown }[];
+        expect(submissions()).toHaveLength(1);
+        clickHoveredPageButton();
+        await vi.waitFor(() => expect(submissions()).toHaveLength(2));
+        expect(submissions()[1]?.payload).toMatchObject({ tagName: 'button', text: 'Save changes' });
+        const lastPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
+        await vi.waitFor(() => expect(shadows).toHaveLength(3));
+        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[1]!.requestId, ...ack });
+        await expect(nextPick).resolves.toMatchObject(ack);
+        const cancel = shadows[2]!.querySelector('button')!;
+        expect(cancel).not.toBeNull();
+        expect(cancel.closest('[hidden]')).toBeNull();
+        cancel.dispatchEvent(new pageWindow.MouseEvent('click', { bubbles: true, composed: true, cancelable: true }));
+        await expect(lastPick).resolves.toMatchObject({ cancelled: true });
+        expect(submissions()).toHaveLength(2);
+        expect(cancel.isConnected).toBe(false);
+        const followingPick = mock.sendPopupMessage({ kind: 'popup_capture', mode: 'element' });
+        await vi.waitFor(() => expect(shadows).toHaveLength(4));
+        clickHoveredPageButton();
+        await vi.waitFor(() => expect(submissions()).toHaveLength(3));
+        mock.emitNativeMessage({ kind: 'capture_ack', requestId: submissions()[2]!.requestId, ...ack });
+        await expect(followingPick).resolves.toMatchObject(ack);
+      } else {
+        dismiss.click();
+        expect(result.host.isConnected).toBe(false);
+        expect(mock.chrome.scripting.executeScript).toHaveBeenCalledOnce();
+      }
+    } finally {
+      vm.runInContext('globalThis.__happierCancelElementPick?.()', page);
+      closePopup();
+      controller.disconnect();
+    }
   });
 
   it.each(['click', 'Escape'] as const)('lets a second Pick element take over from the first, then ends on %s', async (end) => {
@@ -230,11 +725,34 @@ describe('toolbar element capture handoff', () => {
     const first = runActiveTabCapture('element', 'for-session-a');
     const second = runActiveTabCapture('element', 'for-session-b');
     expect(document.querySelectorAll('[data-happier-element-picker]')).toHaveLength(1);
-    if (end === 'click') document.querySelector('button')!.click();
-    else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    const button = document.querySelector('button')!;
+    if (end === 'click') button.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    button.click();
+    if (end === 'Escape') button.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
     await expect(first).resolves.toEqual({ kind: 'element', cancelled: true });
     await expect(second).resolves.toMatchObject(end === 'click' ? { kind: 'element', text: 'Save changes' } : { cancelled: true });
     // Only a sent element still waits for its outcome.
     expect(listeners.size).toBe(end === 'click' ? 1 : 0);
+  });
+
+  it('sends only the element that is outlined when the page changes under the pointer', async () => {
+    const { runActiveTabCapture } = await import('../../../../../browser-extension/capture.js');
+    document.documentElement.innerHTML = '<body><p id="old">Build failed</p><p id="new">Inserted above</p></body>';
+    const old = document.getElementById('old')!;
+    const inserted = document.getElementById('new')!;
+    let sent = false;
+    const pick = Promise.resolve(runActiveTabCapture('element')).then(result => { sent = true; return result; });
+    old.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    inserted.click();
+    await new Promise(resolve => setTimeout(resolve));
+    expect(sent).toBe(false);
+    inserted.click();
+    await expect(pick).resolves.toMatchObject({ kind: 'element', text: 'Inserted above' });
+
+    const still = Promise.resolve(runActiveTabCapture('element'));
+    old.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+    inserted.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    inserted.click();
+    await expect(still).resolves.toMatchObject({ kind: 'element', text: 'Inserted above' });
   });
 });

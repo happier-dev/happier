@@ -9,6 +9,7 @@ import { Modal } from '@/modal';
 import { buildSessionContextFacts } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionExecutionFailure, presentActionExecutionResult } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
 import { t } from '@/text';
@@ -110,6 +111,12 @@ export function useInboxSessionReadMarking(
       const statuses = new Map<string, ReadStatus>(requested.map(({ key }) => [key, 'skipped']));
       if (pending.length === 0) return statuses;
       const requestedKeys = new Set(pending.map((target) => target.key));
+      const failureCodes = new Map<string, string>();
+      const failedTitles = () => pending.filter(target => statuses.get(target.key) === 'failed').map((target) => {
+        const title = target.title ?? target.sessionId;
+        const reason = resolveActionExecutionErrorMessage({ code: failureCodes.get(target.key) }, '', { closedCodesOnly: true });
+        return reason ? `${title}: ${reason}` : title;
+      });
       applyPendingReadKeys(
         new Set([...pendingReadKeysRef.current, ...requestedKeys]),
       );
@@ -117,9 +124,10 @@ export function useInboxSessionReadMarking(
         const outcome = await executeReadAction(
           'inbox.mark_all_read',
           {
-            targets: pending.map(({ serverId, sessionId }) => ({
+            targets: pending.map(({ serverId, sessionId, shownPosition }) => ({
               serverId,
               sessionId,
+              ...(shownPosition ? { shownPosition } : {}),
             })),
           },
           {
@@ -135,12 +143,13 @@ export function useInboxSessionReadMarking(
         const result = AppShellActionOutputSchemas['inbox.mark_all_read'].parse(
           outcome.result,
         );
-        for (const { serverId, sessionId, status } of result.results) {
-          statuses.set(sessionAddressKey({ serverId, sessionId }), status);
+        for (const { serverId, sessionId, status, reasonCode } of result.results) {
+          const key = sessionAddressKey({ serverId, sessionId });
+          statuses.set(key, status);
+          if (reasonCode) failureCodes.set(key, reasonCode);
         }
-        const failed = result.results.filter(
-          ({ status }) => status === 'failed',
-        ).length;
+        const failures = failedTitles();
+        const failed = failures.length;
         if (skippedReasons.length > 0) {
           Modal.alert(
             t('sessionsList.selectionResult', {
@@ -152,17 +161,17 @@ export function useInboxSessionReadMarking(
               skipped: skippedReasons.length,
               cancelled: 0,
             }),
-            [...new Set(skippedReasons)].join('\n'),
+            [...new Set(skippedReasons), ...failures].join('\n'),
           );
         } else if (failed > 0) {
           Modal.alert(
             t('common.error'),
-            t('sessionInfo.failedToMarkSessionRead'),
+            [t('sessionInfo.failedToMarkSessionRead'), ...failures].join('\n'),
           );
         }
       } catch (error) {
         for (const key of requestedKeys) statuses.set(key, 'failed');
-        const fallbackMessage = t('sessionInfo.failedToMarkSessionRead');
+        const fallbackMessage = [t('sessionInfo.failedToMarkSessionRead'), ...failedTitles()].join('\n');
         const failure = readTypedAppFailure(error);
         if (failure) alertActionExecutionFailure(failure, { fallbackMessage, closedCodesOnly: true });
         else Modal.alert(t('common.error'), fallbackMessage);

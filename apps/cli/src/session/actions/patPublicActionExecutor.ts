@@ -1,6 +1,9 @@
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionHttpError';
 import {
   ACTION_INVOKE_ACTION_ID_V1,
+  isActionSpecReadActionIdV1,
+  isSessionListActionId,
+  isWorkflowRunContentReadActionIdV1,
   isWorkflowRunSummaryActionIdV1,
   isWorkspaceSyncRelationshipWriteActionId,
   PROJECT_SERVICE_RELOCATE_ACTION_ID_V1,
@@ -30,7 +33,7 @@ import {
   LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS,
   readLocalServiceControlActionRequest,
 } from '@happier-dev/protocol/actions/specs/localServices';
-import { parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
+import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, parseAccountApiTokenCredentialV1 } from '@happier-dev/protocol/auth/accountApiTokenCredentialV1';
 import { DeploymentPrepareInputV1Schema } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isSessionBoardActionIdV1 } from '@happier-dev/protocol/sessions/board/actionIds';
@@ -753,6 +756,13 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     return { kind: 'ready', input: params.input };
   }
   const requestedMachineId = params.machineId ?? (operand?.kind === 'ready' ? operand.machineId : undefined);
+  if (requestedMachineId === undefined && !params.context?.externalActionTarget
+    && isWorkflowRunContentReadActionIdV1(publicActionId.data)
+    && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey) {
+    // The SDK resolves an unnamed relay from the signed token statement.
+    const configured = params.allowConfiguredMachineTarget ? await resolveConfiguredMachineTarget() : null;
+    return { kind: 'ready', input: params.input, ...(configured ? { target: configured } : {}) };
+  }
   const target = await resolvePatMachineTarget({
     credentials: params.credentials,
     ...(requestedMachineId !== undefined ? { requestedMachineId } : {}),
@@ -760,7 +770,21 @@ export async function resolvePatActionTransportPlan(params: Readonly<{
     serverApiUrl: params.serverApiUrl,
     allowConfiguredMachineTarget: params.allowConfiguredMachineTarget,
   });
-  if (!target.ok) return { kind: 'settled', result: actionResolutionFailure(target) };
+  if (!target.ok) {
+    const noMachine = requestedMachineId === undefined && target.code === 'machine_offline'
+      && Array.isArray(target.details?.machineIds) && target.details.machineIds.length === 0;
+    // The clear catalog is available on Home when there is no Machine to select.
+    if (noMachine && !params.context?.externalActionTarget && isActionSpecReadActionIdV1(publicActionId.data)) {
+      return { kind: 'ready', input: params.input };
+    }
+    // A token for chosen Sessions is shown no computer, running or not. On an encrypted Account it can't open the list.
+    if (noMachine && isSessionListActionId(publicActionId.data)
+      && parseAccountApiTokenCredentialV1(resolveCliApiTokenForSdk(params.credentials.token))?.permissionPublicKey
+      && await usesSessionOnlyPatTargets({ ...params, ...(signal ? { signal } : {}) })) {
+      return { kind: 'settled', result: { ok: false, errorCode: 'e2ee_machine_required', error: API_TOKEN_ENCRYPTED_CONTENT_REFUSAL } };
+    }
+    return { kind: 'settled', result: actionResolutionFailure(target) };
+  }
   if (projectTarget && projectTarget.machineId !== target.machineId) {
     return { kind: 'settled', result: actionFailure('target_unavailable') };
   }
@@ -824,7 +848,10 @@ export async function executePatPublicActionPlan(params: Readonly<{
       return {
         ...actionFailure(error.code),
         // The SDK pairs these codes with the sentence a person should read.
-        ...(error.code === 're_link_required' || error.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED ? { error: error.message } : {}),
+        ...(error.code === 're_link_required' || error.code === ACCOUNT_MODE_DOWNGRADE_UNVERIFIED
+          || isWorkflowRunContentReadActionIdV1(publicActionId)
+            && (error.code === 'target_required' || error.code === 'target_unavailable')
+          ? { error: error.message } : {}),
         ...(error.requestId === undefined ? {} : { requestId: error.requestId }),
         ...(error.details === undefined ? {} : { details: error.details }),
         ...(error.failureCause === undefined ? {} : { failureCause: error.failureCause }),

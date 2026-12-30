@@ -458,6 +458,106 @@ describe('registerSessionHandlers session controls', () => {
     expect(clearGoal).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses automated completion of a live Goal without the current evidence and revision', async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { completeSessionGoalByPersonV1, writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { handlers, registrar } = createRegistrar();
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout',
+      words: 'Checkout works.', mustStay: false, proof: 'self' };
+    const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship checkout',
+      updatedAt: 1, revision: 'goal-1', conditions: [condition] };
+    const setGoal = vi.fn(async () => {});
+    const clearGoal = vi.fn(async (_options?: unknown): Promise<unknown> => undefined);
+    let metadata: Record<string, unknown> = {
+      sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] },
+    };
+    registerSessionControlHandlers(registrar, {
+      getSessionMetadata: () => metadata as Metadata,
+      sessionRuntimeControls: { setGoal, clearGoal },
+      goalConditionWriter: {
+        canWriteOwnerMetadata: () => true,
+        canWriteGoalConditions: () => true,
+        updateGoalConditions: async request => {
+          const saved = 'completeByPerson' in request
+              ? completeSessionGoalByPersonV1(metadata, request.expectedRevision, 2)
+              : writeSessionGoalConditionFieldsV1(metadata, request, 2);
+          if (!saved.ok) return saved;
+          metadata = saved.metadata;
+          return { workState: saved.workState };
+        },
+      },
+    });
+    const automate = { signal: new AbortController().signal, callerAuthority: 'account_automation' as const };
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, automate))
+      .resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!({
+      status: 'complete', expectedRevision: 'goal-1',
+    }, automate)).resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    // A JSON claim is never a present-person credential.
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({
+      status: 'complete', completeByPerson: true,
+    }, automate)).resolves.toMatchObject({ ok: false, errorCode: 'goal_conditions_open' });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, {
+      ...automate, callerAuthority: 'present_user',
+    })).resolves.toMatchObject({ workState: { items: [{ status: 'complete', completedAt: 2, conditions: [condition] }] } });
+    expect(metadata.sessionWorkStateV1).toMatchObject({ items: [expect.not.objectContaining({ conditionAnswers: expect.anything() })] });
+    expect(setGoal).not.toHaveBeenCalled();
+    // The refused automations never reach the Agent. The person's Finish does: with its own Goal still
+    // open, Codex would keep working on what the person has finished.
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+
+    // The saved Finish stands when the Agent can't be told, and the failure is reported beside it.
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [goal] } };
+    clearGoal.mockResolvedValueOnce({ ok: false, error: 'gone', errorCode: 'codex_goal_thread_unavailable' });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET)!({ status: 'complete' }, {
+      ...automate, callerAuthority: 'present_user',
+    })).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] }, agentGoalFailure: 'codex_goal_thread_unavailable' });
+
+    // The yes that reaches the Goal is told to the Agent the same way. A yes that leaves it open isn't.
+    clearGoal.mockClear();
+    const person = { ...automate, callerAuthority: 'present_user' as const, actingAccountId: 'person' };
+    const looked = { ...condition, id: 'looked', proof: 'person' };
+    const say = () => handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS)!({
+      conditionAnswer: { conditionId: looked.id, revision: 'goal-1', answer: 'yes' } }, person);
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [condition, looked] }] } };
+    await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'active' }] } });
+    expect(clearGoal).not.toHaveBeenCalled();
+    metadata = { sessionWorkStateV1: { v: 1, backendId: 'codex', updatedAt: 1, items: [{ ...goal, conditions: [looked] }] } };
+    await expect(say()).resolves.toMatchObject({ workState: { items: [{ status: 'complete' }] } });
+    expect(clearGoal.mock.calls).toEqual([[{ keepsFinishedGoal: true }]]);
+  });
+
+  it('acknowledges guarded completion of a Goal already settled by native evidence', async () => {
+    const { registerSessionControlHandlers } = await import('./sessionControls');
+    const { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const { handlers, registrar } = createRegistrar();
+    const condition = { kind: 'qualitative', id: 'check', name: 'Checkout',
+      words: 'Checkout works.', mustStay: false, proof: 'self' } as const;
+    const goal = { id: 'goal:thread-1', kind: 'goal', origin: 'vendor', status: 'complete', title: 'Ship checkout',
+      updatedAt: 1, conditions: [condition] } as const;
+    const claimed = mergeSessionWorkStateMetadataV1({ metadata: {},
+      nextOwned: { v: 1, backendId: 'claude', updatedAt: 1, items: [{ ...goal, conditions: [condition] }] },
+    });
+    const revision = claimed.sessionWorkStateV1.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal revision unavailable');
+    const answer = withCheckedCondition({ conditionId: condition.id, revision, verdict: 'met',
+      invocation: { runId: 'run', invocationRecordId: 'check', invocationAttempt: '0' },
+    }, condition);
+    const reached = writeSessionGoalCheckAnswersV1(claimed, { goalId: goal.id, revision, answers: [answer] }, 2);
+    if (!reached.ok) throw new Error('Goal evidence publication failed');
+    const setGoal = vi.fn(async () => ({ ok: false, errorCode: 'session_goal_control_unsupported', error: 'unsupported' }));
+    registerSessionControlHandlers(registrar, {
+      getSessionMetadata: () => reached.metadata as Metadata,
+      sessionRuntimeControls: { setGoal },
+    });
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT)!({
+      status: 'complete', expectedRevision: revision,
+    }, { signal: new AbortController().signal, callerAuthority: 'account_automation' })).resolves.toMatchObject({
+      workState: { items: [{ revision, providerStatus: 'complete', status: 'complete' }] },
+    });
+    expect(setGoal).not.toHaveBeenCalled();
+  });
+
   it('routes catalog and inline review RPCs to runtime controls', async () => {
     const registerSessionHandlers = await loadRegisterSessionHandlers();
     const { handlers, registrar } = createRegistrar();
@@ -480,7 +580,7 @@ describe('registerSessionHandlers session controls', () => {
     await expect(handlers.get(SESSION_RPC_METHODS.SESSION_VENDOR_PLUGIN_CATALOG_LIST)?.({ cwd: ' /override ' })).resolves.toEqual({
       vendorPlugins: [{ vendorPluginRef: 'plugin://gmail@openai-curated', name: 'gmail' }],
     });
-    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST)?.({ cwd: ' /override ' })).resolves.toEqual({
+    await expect(handlers.get(SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST)?.({ cwd: '/override ' })).resolves.toEqual({
       skills: [{ name: 'reviewer', origin: 'codex_native' }],
     });
 
@@ -497,7 +597,7 @@ describe('registerSessionHandlers session controls', () => {
     });
 
     expect(listVendorPlugins).toHaveBeenCalledWith({ cwd: '/override' });
-    expect(listSkills).toHaveBeenCalledWith({ cwd: '/override' });
+    expect(listSkills).toHaveBeenCalledWith({ cwd: '/override ' });
     expect(startInlineReview).toHaveBeenCalledWith(reviewRequest);
   });
 
@@ -828,6 +928,7 @@ describe('registerSessionHandlers session controls', () => {
     const checkUsageLimitRecoveryNow = vi.fn(async () => ({ ok: true, status: 'waiting' }));
 
     registerSessionHandlers(registrar, process.cwd(), {
+      sessionId: 'sess_1',
       isUsageLimitRecoveryEnabled: async () => true,
       sessionRuntimeControls: {
         enableUsageLimitWaitResume,
@@ -913,6 +1014,7 @@ describe('registerSessionHandlers session controls', () => {
     const checkUsageLimitRecoveryNow = vi.fn(async () => ({ ok: true }));
 
     registerSessionHandlers(registrar, process.cwd(), {
+      sessionId: 'sess_1',
       isUsageLimitRecoveryEnabled: async () => false,
       sessionRuntimeControls: {
         enableUsageLimitWaitResume,
@@ -1021,6 +1123,7 @@ describe('registerSessionHandlers session controls', () => {
     const enqueueRegisteredSessionStateFieldMutationAndWaitForDelivery = vi.fn();
 
     registerSessionHandlers(registrar, process.cwd(), {
+      sessionId: 'sess_1',
       isUsageLimitRecoveryEnabled: async () => true,
       getSessionMetadata: () => ({
         path: process.cwd(),

@@ -126,6 +126,18 @@ describe('Personalize mounted visit', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
 
+    it('discards an abandoned Tools edit before returning to Tools and Review', async () => {
+        const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'tools', onExit: vi.fn() }));
+        const applied = readPersonalizeChoices(storage.getState().settings, storage.getState().localSettings);
+        await act(async () => { hook.getCurrent().update({ toolChrome: 'cards' }); });
+        await act(async () => { hook.getCurrent().back(); });
+        expect(hook.getCurrent().page).toBe('conversation');
+        await act(async () => { hook.getCurrent().skip(); });
+        expect(hook.getCurrent()).toMatchObject({ page: 'tools', draft: { toolChrome: applied.toolChrome } });
+        await act(async () => { hook.getCurrent().open('summary'); });
+        expect(hook.getCurrent()).toMatchObject({ page: 'summary', draft: applied });
+    });
+
     it('preserves independent approval and preview preferences through Review and reopening', async () => {
         const { readLocalNotificationPreference, resolveLocalNotificationPreferenceDelta } =
             await import('@/components/settings/notifications/localNotificationPreferences');
@@ -319,6 +331,40 @@ describe('Personalize mounted visit', () => {
         expect(hook.getCurrent().page).toBe('style');
         expect(storage.getState().localSettings.themePreference).toBe('dark');
         expect(readSavedProgress().savedSteps).toEqual(['look']);
+    });
+
+    describe('when this device cannot remember the progress', () => {
+        beforeEach(() => {
+            const deviceStorage = getPersistenceStorage();
+            const write = deviceStorage.set.bind(deviceStorage);
+            vi.spyOn(deviceStorage, 'set').mockImplementation((key, value) => {
+                if (key === 'ui-state:personalize-progress-v1:progress') throw new Error('device storage refused');
+                write(key, value);
+            });
+        });
+
+        it('advances after a saved choice', async () => {
+            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            await act(async () => { hook.getCurrent().update({ theme: 'dark' }); });
+            await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+            expect(hook.getCurrent()).toMatchObject({ page: 'style', status: 'idle' });
+            expect(storage.getState().localSettings.themePreference).toBe('dark');
+        });
+
+        it('advances on Skip and on Next of the style page', async () => {
+            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'look', onExit: vi.fn() }));
+            await act(async () => { hook.getCurrent().skip(); });
+            expect(hook.getCurrent().page).toBe('style');
+            await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+            expect(hook.getCurrent().page).toBe('conversation');
+        });
+
+        it('finishes', async () => {
+            const onExit = vi.fn();
+            const hook = await renderHook(() => usePersonalizeFlow({ initialPage: 'summary', onExit }));
+            await act(async () => { expect(await hook.getCurrent().next()).toBe(true); });
+            expect(onExit).toHaveBeenCalledOnce();
+        });
     });
 
     it('rejects a theme mutation delayed until after its launching Account retires', async () => {

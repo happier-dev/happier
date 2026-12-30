@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 
 import { readSessionAgentCloudPresentation } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
@@ -21,6 +21,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { AnswerResults } from './AnswerResultsRow';
 import { TranscriptQuietLine, TranscriptQuietLineName } from './TranscriptQuietLine';
 
 /**
@@ -76,17 +77,27 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
     return (
       <View style={[styles.column, columnStyle]}>
         {marker.issue.code === SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE
-          ? <CloudDisconnectNotice issue={marker.issue} />
+          || marker.issue.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE
+          ? <CloudAnswerNotice issue={marker.issue} />
           : <CutOffAnswerNotice issue={marker.issue} />}
+      </View>
+    );
+  }
+  if (marker.type === 'results') {
+    return (
+      <View style={[styles.column, columnStyle]}>
+        <View style={styles.results}><AnswerResults results={marker.results} newest={marker.newest} /></View>
       </View>
     );
   }
   const duration = formatTranscriptNavigationDuration(marker.durationMs);
   if (duration === null) return null;
   const text =
-    marker.outcome === 'worked'
+    marker.outcome === 'worked' || marker.outcome === 'limited'
       ? t('session.transcriptTurnEnd.workedFor', { duration })
-      : t('session.transcriptTurnEnd.stoppedAfter', { duration });
+      : marker.outcome === 'failed'
+        ? t('session.transcriptTurnEnd.failedAfter', { duration })
+        : t('session.transcriptTurnEnd.stoppedAfter', { duration });
   return (
     <View style={[styles.column, columnStyle]}>
       <Text
@@ -113,7 +124,7 @@ function CutOffAnswerNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }
   );
 }
 
-function CloudDisconnectNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }>) {
+function CloudAnswerNotice({ issue }: Readonly<{ issue: SessionRuntimeIssueV1 }>) {
   const source = useSessionTranscriptSource();
   const accountLifetime = useSessionViewerSourceAccountLifetime();
   const metadata = source.useMetadata();
@@ -141,6 +152,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space.s16,
   },
   quietLine: {
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s16,
+  },
+  // The sheet keeps its own space above.
+  results: {
     paddingHorizontal: theme.space.s16,
     paddingBottom: theme.space.s16,
   },

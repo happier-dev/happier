@@ -4,6 +4,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { OverviewSpecimen } from './OverviewSpecimen';
 import { SessionCompanionItemFrame } from '@/components/sessions/companion/SessionCompanionItemFrame';
 import { SessionAgentPlanCard, type SessionAgentPlanActivity } from '@/components/sessions/companion/plan/SessionAgentPlanCard';
 import { projectSessionAgentPlan } from '@/components/sessions/companion/plan/sessionAgentPlan';
@@ -235,6 +236,7 @@ export function CompanionSpecimen(props: Readonly<{ only: string | null; phone: 
         CX: <Column summary={model({ needsYou: null, status: { state: 'thinking', statusText: 'Working', quiet: false }, sinceMs: Date.now() - 12_000 })} activity="working" phone={props.phone} />,
         CP: <PickerFrame />,
         CS: <StatesFrame />,
+        OV: <OverviewSpecimen summary={model({ needsYou: null })} phone={props.phone} />,
     };
     const ids = props.only ? [props.only] : Object.keys(frames);
     return (

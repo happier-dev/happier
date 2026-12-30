@@ -3,6 +3,7 @@
 // Every claim is checked against the shipped app (apps/ui): notification categories and their iOS unlock requirement, the phone and tablet
 // shells, terminal dock locations and the Home pairing lifecycle (a short-lived code, renewed, cancelled, or the other way round).
 import { deviceAr, deviceHTML } from '../engines/phone.js';
+import * as desk from '../scenes/mobile/desk.js';
 import * as glance from '../scenes/mobile/glance.js';
 import * as lake from '../scenes/mobile/lake.js';
 import * as lock from '../scenes/mobile/lock.js';
@@ -11,9 +12,12 @@ import * as pair from '../scenes/mobile/pair.js';
 import * as pocket from '../scenes/mobile/pocket.js';
 import * as reach from '../scenes/mobile/reach.js';
 import * as tablet from '../scenes/mobile/tablet.js';
+import * as thumb from '../scenes/mobile/thumb.js';
 import * as train from '../scenes/mobile/train.js';
 import * as walk from '../scenes/mobile/walk.js';
 import * as widgets from '../scenes/mobile/widgets.js';
+import { facts } from '../scenes/markup.js';
+import { said } from '../shared/said.js';
 
 const PHONE = { ar: 1179 / 2556 };
 const go = (href, label) => `<a class="ed-quiet" href="${href}">${label} <span aria-hidden="true">→</span></a>`;
@@ -23,7 +27,7 @@ const voicePhone = deviceHTML(PHONE, `<div class="mb-voice">${themed('media/voic
 export default {
   // The look around live scenes, and its styles.
   look: 'scenes',
-  styles: ['scenes'],
+  styles: ['scenes', 'said'],
 
   hero: {
     layout: 'center',
@@ -47,7 +51,7 @@ export default {
       type: 'custom',
       id: 'mobile-glance',
       title: 'Your lock screen says<br>only what you let it.',
-      lede: 'Know what needs you before you open the app. On iPhone, the question waiting on you stays on the Lock Screen, in the Dynamic Island and in the Sessions widget on your Home Screen. You choose how much each one shows.',
+      lede: 'The question waiting on you stays on the Lock Screen, in the Dynamic Island and in the Sessions widget. You choose how much each one shows, whoever is looking.',
       html: glance.html,
       mount: glance.mount,
       bleed: true,
@@ -56,8 +60,8 @@ export default {
       type: 'custom',
       id: 'mobile-widgets',
       title: 'Put the work you follow<br>on your Home Screen.',
-      lede: 'Seven kinds of widget, in every size. Touch and hold one and choose Edit Widget to pick what it shows, from a list that starts with what needs you now.',
-      html: `${widgets.html}<ul class="wg__f"><li><b>Graphs from your plugins.</b> A Metric widget draws a number and its trend from a connected plugin, such as one of your saved PostHog Insights.</li><li><b>Buttons behind unlock.</b> From the medium size up, a widget can offer Allow once, Approve, Retry, Mark seen or Later today. iOS asks you to unlock first.</li><li><b>Private when locked.</b> Amounts of money stay hidden on a locked phone and in StandBy unless you turn on Show amounts when locked. Every widget says when its data is out of date.</li></ul>`,
+      lede: 'Seven kinds of widget, in every size. Touch and hold one and choose Edit Widget: the list starts with what needs you&nbsp;now.',
+      html: widgets.html,
       mount: widgets.mount,
       bleed: true,
     },
@@ -65,9 +69,23 @@ export default {
       type: 'custom',
       id: 'mobile-everywhere',
       title: 'Everything from your desk.<br>Under one thumb.',
-      lede: 'Not a remote: the phone app is the same Happier. The same sessions, the same Workflows, Browser, Computer, deployments and teammates, laid out for one hand.',
+      lede: 'Not a remote: the phone app is the same Happier. The same sessions, Workflows, Browser, Computer, deployments and teammates, folded into one hand.',
       html: reach.html,
       mount: reach.mount,
+      bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'mobile-thumb',
+      title: 'Your thumb is enough.',
+      lede: 'Go from session to session without letting go of the phone, or of anybody else. Try it: the bar really moves.',
+      html: `${thumb.html}${facts([
+        ['The tabs from your desk', 'What you have open on your computer is open on your phone, too. Turn on Sync open tabs across devices, or keep each to itself.'],
+        ['You see it before you go', 'Each session says what it is doing, who waits for you and where you left a draft, before you let go.'],
+        ['Your list, or your last ones', 'Choose what a swipe and a drag go through: the order of your list, or what you opened last.'],
+        ['Every gesture has a switch', 'Hold the bar to keep the choice open and tap instead, and turn off what your thumb does by accident. <a href="/features/little-things">More little things</a>'],
+      ])}`,
+      mount: thumb.mount,
       bleed: true,
     },
     {
@@ -83,7 +101,7 @@ export default {
       id: 'mobile-away',
       title: 'Read the diff<br>from the train.',
       lede: 'Every change your agents make is there to read. Tap a line, say what’s wrong with it, and send all your notes at once.',
-      html: train.html,
+      html: `${train.html}${said('train', { cls: 'said--by' })}`,
       mount: train.mount,
       bleed: true,
     },
@@ -139,10 +157,22 @@ export default {
       type: 'custom',
       id: 'mobile-quiet',
       title: 'Sleep through the night.<br>Wake up to the full picture.',
-      lede: 'Set the hours you do not want to be buzzed. Notifications stay silent, while your Live Activity, widgets and badge keep counting, so nothing is lost by morning.',
+      lede: 'Set the hours you do not want to be buzzed. Notifications go under the glass, and nothing is lost by&nbsp;morning.',
       html: lake.html,
       mount: lake.mount,
       bleed: true,
+    },
+    {
+      type: 'custom',
+      id: 'mobile-desk',
+      title: 'At your desk?<br>Your phone keeps quiet.',
+      lede: 'Your computer has just told you. As long as Happier is in front of you there, the phone doesn’t have to say it again.',
+      html: `${desk.html}${facts([
+        ['Any of your computers', 'It is enough that Happier is the window in front on one of them. When it isn’t on any, new alerts come to your phone again.'],
+        ['One switch', 'Mute phone while a computer is focused, under Settings → Notifications. Leave it off if you like to hear it twice.'],
+        ['Fewer alerts to begin with', 'Say in a sentence what is worth an alert at all. <a href="/features/tell-me-when">Tell me when</a>'],
+      ])}`,
+      mount: desk.mount,
     },
     {
       type: 'custom',
@@ -182,10 +212,12 @@ export default {
         { icon: 'sessions', href: '#mobile-everywhere', title: 'Every session, live', text: 'The same live session on your computer and on your phone. Start, steer, stop and resume it from either.' },
         { icon: 'workflow', href: '#mobile-everywhere', title: 'Workflows, Browser and Computer', text: 'Follow a run, open the live preview, or take control of a desktop.' },
         { icon: 'rocket', href: '#mobile-everywhere', title: 'Deployments that ask first', text: 'See every environment, and approve production from wherever you are.' },
+        { icon: 'pointer', href: '#mobile-thumb', title: 'Sessions under your thumb', text: 'Swipe, drag or flick the bar, or pull the title down for every open tab, also those from your computer.' },
         { icon: 'devices', href: '#mobile-tablet', title: 'A wide layout for tablets', text: 'Sessions, chat, details, diffs and a docked terminal, side by side.' },
         { icon: 'review', href: '#mobile-review', title: 'Reviews with line comments', text: 'Read each hunk, leave drafts on lines, and send them to the agent together.' },
         { icon: 'voice', href: '#mobile-voice', title: 'Voice and dictation', text: 'Talk to any session, or speak a message and send it as text.' },
         { icon: 'moon', href: '#mobile-quiet', title: 'Quiet hours and sounds', text: 'Several windows a week in your own time zone, and one tone for what is urgent.' },
+        { icon: 'machines', href: '#mobile-desk', title: 'Quiet while you’re at your desk', text: 'No second alert on your phone while Happier is in front of you on a computer.' },
         { icon: 'link', href: '#mobile-add', title: 'One scan to add a device', text: 'A code that works once, with nothing to type. Restore with a scan or your recovery key.' },
       ],
     },
@@ -196,6 +228,9 @@ export default {
       items: [
         { icon: 'terminal', href: '/features/terminal#phone-terminal', title: 'A terminal for thumbs', text: 'Esc, Tab and Ctrl in a real key row, arrows that float under your thumb, and splits you swipe between.' },
         { icon: 'code', href: '/features/files', title: 'An editor for thumbs', text: 'Edit the real files on your machine, with a row of keys for indents, symbols and Save.' },
+        { icon: 'file', href: '/features/office-files', title: 'One price in the offer', text: 'Open an Excel, Word or PowerPoint file, put a finger on the place and say what should be there.' },
+        { icon: 'bell', href: '/features/little-things#sounds', title: 'You know it’s yours', text: 'A sound for each kind of alert, or one you add yourself.' },
+        { icon: 'clock', href: '/use-cases/ten-minutes', title: 'Ten minutes between two things', text: 'See who waits, answer them together, put the phone away.' },
         { icon: 'inbox', title: 'Swipe it away for later', text: 'Swipe a session to settle or snooze it. New activity or a question brings it back.' },
         { icon: 'sliders', title: 'Your own bottom bar', text: 'Choose what sits on the bar and what waits in More. Hold a tab to move it.' },
         { icon: 'pointer', title: 'You can feel it move', text: 'A light tap when you pick something up, and a soft tick when it finds a new place. Turn it off if you’d rather not.' },
@@ -238,6 +273,32 @@ export default {
           pic: { phone: 'control-room.phone', alt: 'A live Claude Code session on a phone with two tool calls and the composer' },
         },
         {
+          title: 'Quiet hours, surface by surface',
+          claim: 'Only the sound stops. Everything you can look at stays up to date',
+          body: 'During quiet hours a notification is not sent to your phone; it waits in your Inbox, and the surfaces you glance at go on without a sound. By day your phone uses two tones: Urgent for permission requests and questions, Soft for everything else, such as finished turns, started sessions and tasks. You can set several windows a week in your own time zone, and a window may cross midnight.',
+          specs: [
+            ['Phone', 'By day the Urgent or Soft tone; at night not sent, waits in your Inbox'],
+            ['Live Activity', 'Updates by day, updates silently at night'],
+            ['Widgets', 'Update by day, update silently at night'],
+            ['App badge', 'Counts, and keeps counting'],
+            ['Desktop notch', 'Shows, and keeps showing'],
+            ['Webhooks', 'Delivered at any hour'],
+          ],
+          code: {
+            title: 'An example week, Amsterdam time',
+            html: `<span class="c-sun">Weeknights</span>   Mon to Fri   23:00 to 07:30
+<span class="c-sun">Weekends</span>     Sat and Sun  00:30 to 09:30
+
+<span class="c-dim">02:14  A Codex session asks to run a migration</span>
+       phone     not sent, waits in your Inbox
+       badge     3
+       widget    updated, no sound
+<span class="c-dim">07:30  The window ends</span>
+       phone     ready to ring again`,
+          },
+          cap: 'What one question does at two in the morning.',
+        },
+        {
           title: 'Add your phone',
           claim: 'One short-lived code, nothing to type',
           body: 'On your computer, open Settings → Add your phone and choose a Home. Scan its code with Happier on your phone, or paste its pairing link. The code works once, expires after a few minutes, and you can cancel it. Setting up a new phone? It can show its own code instead: scan it from a device you already use and approve it there. Once connected, customize your Home widgets and start a Session from your preferred composer.',
@@ -278,6 +339,14 @@ export default {
         [
           'Will Happier wake me up at night?',
           'Not during your quiet hours. Notifications stay silent while your Live Activity, widgets and badge keep updating, and anything that needs you waits in your Inbox. You can set several windows per week in your own time zone, and they can cross midnight.',
+        ],
+        [
+          'How do I switch between sessions on my phone?',
+          'Swipe the bar at the bottom of a session sideways for the next or previous one, or drag it up and slide to one of your open tabs and recent sessions. A quick flick opens the one before. Pull the session’s title down for all tabs, or hold the bar and let go to pick with a tap. Each gesture has its own switch under Settings → Session.',
+        ],
+        [
+          'Why does my phone buzz when I am at my computer anyway?',
+          'It doesn’t have to. Turn on Mute phone while a computer is focused under Settings → Notifications, and alerts stay off your phone while a Happier window is in front on any of your computers. New ones come back as soon as none is.',
         ],
         [
           'Is the phone app a remote control or the full app?',

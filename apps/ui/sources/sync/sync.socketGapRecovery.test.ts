@@ -25,7 +25,7 @@ vi.mock('@/voice/context/voiceHooks', () => ({
         reportContextualUpdate: vi.fn(),
     },
 }));
-vi.mock('@/track', () => ({ initializeTracking: vi.fn(), tracking: null }));
+vi.mock('@/track', () => ({ initializeTracking: vi.fn(), trackLogout: vi.fn(), tracking: null }));
 
 const requestMock = vi.hoisted(() => vi.fn());
 vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {

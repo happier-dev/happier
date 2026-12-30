@@ -7,7 +7,7 @@ import { formatSharePrincipalDisplayLine } from '@/components/sharing/sharePrinc
 import { buildDirectorySelectionSection } from '@happier-dev/plugin-ui/components';
 import { Item } from '@/components/ui/lists/Item';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { SELECTION_LIST_MODAL_MAX_HEIGHT, SelectionList, resolveSelectionListModalHeightBehavior, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
+import { SELECTION_LIST_MODAL_MAX_HEIGHT, SelectionList, createDefaultDynamicSectionCache, resolveSelectionListModalHeightBehavior, type SelectionListOption, type SelectionListSectionDescriptor, type SelectionListStep } from '@/components/ui/selectionList';
 import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
@@ -64,6 +64,8 @@ function PickerContent(props: Readonly<{
     onClose: () => void;
 }>) {
     const [query, setQuery] = React.useState('');
+    // Cached options close this picker and update its caller's draft.
+    const [dynamicSectionCache] = React.useState(createDefaultDynamicSectionCache);
     const allowedDirectoryKinds = React.useMemo<readonly SessionAccessDirectoryKind[]>(() => (
         props.allowedKinds.map((kind) => kind === 'member' ? 'account' : 'group')
     ), [props.allowedKinds]);
@@ -107,6 +109,7 @@ function PickerContent(props: Readonly<{
     return <SelectionList
         testID="team-credential-audience-picker"
         rootStep={rootStep}
+        dynamicSectionCache={dynamicSectionCache}
         inputValue={query}
         onChangeInputValue={setQuery}
         listAccessibilityLabel={props.label ?? t('teams.credentials.audience.add')}
@@ -137,6 +140,8 @@ export const TeamCredentialAudiencePicker = React.memo(function TeamCredentialAu
     excludedMemberIds: readonly string[];
     allowedKinds?: readonly TeamCredentialAudiencePrincipalKind[];
     label?: string;
+    /** For a list whose rows carry marks. */
+    icon?: React.ReactNode;
     disabled: boolean;
     onChoose: (principal: TeamCredentialAudiencePrincipal) => void;
     testID: string;
@@ -165,6 +170,6 @@ export const TeamCredentialAudiencePicker = React.memo(function TeamCredentialAu
     }, [close, locale, props]);
     React.useEffect(() => close, [close]);
     const label = props.label ?? t('teams.credentials.audience.add');
-    return <Item testID={props.testID} title={label}
+    return <Item testID={props.testID} title={label} icon={props.icon}
         accessibilityLabel={label} disabled={props.disabled} onPress={open} />;
 });

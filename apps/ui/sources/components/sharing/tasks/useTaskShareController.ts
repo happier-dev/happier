@@ -5,8 +5,8 @@ import {
   InternalTaskMutationOutputSchema,
   InternalTaskPrepareOutputSchema,
   InternalTaskReadOutputSchema,
-  type TaskAccessGrantRowV1,
 } from '@happier-dev/protocol/actions/internalTaskActions';
+import type { TaskAccessGrantRowV1 } from '@happier-dev/protocol/todos/taskResourceV1';
 import type {
   ResourceCallerAccessV1,
 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -117,7 +117,7 @@ export function presentTaskShareFailure(code: string): ShareUiError {
   }
 }
 
-function failureCode(
+export function failureCode(
   result: unknown,
   parsed?: Readonly<{ status: string; reason?: string }> | null,
 ): string {

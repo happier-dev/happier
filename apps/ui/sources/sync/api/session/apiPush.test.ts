@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -48,6 +49,29 @@ describe('apiPush', () => {
         expect(tokens).toEqual([
             { id: 't1', token: 'ExponentPushToken[current]', createdAt: 1, updatedAt: 2, clientServerUrl: null },
         ]);
+    });
+
+    it('cancels a departing projection reader while another reader shares the request', async () => {
+        const { fetchPushTokenRegistrationProjection } = await import('./apiPush');
+        const response = createDeferred<Response>();
+        const request = vi.fn((_path: string, _init?: RequestInit) => response.promise);
+        const first = new AbortController();
+        const second = new AbortController();
+        const departing = fetchPushTokenRegistrationProjection(credentials, request, { signal: first.signal });
+        const staying = fetchPushTokenRegistrationProjection(credentials, request, { signal: second.signal });
+        try {
+            expect(request.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+            const cancelled = expect(departing).rejects.toMatchObject({ name: 'AbortError' });
+            first.abort();
+            await cancelled;
+            expect(request.mock.calls[0]?.[1]?.signal?.aborted).toBe(false);
+            expect(request).toHaveBeenCalledTimes(1);
+            response.resolve(jsonResponse({ tokens: [] }));
+            await expect(staying).resolves.toEqual({ tokens: [], remoteAlerts: null });
+        } finally {
+            response.resolve(jsonResponse({ tokens: [] }));
+            await Promise.allSettled([departing, staying]);
+        }
     });
 
     it('does not negotiate remote alerts from the predecessor tokens-only Home response', async () => {

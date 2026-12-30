@@ -2,7 +2,28 @@ import { describe, expect, it } from 'vitest';
 import { homedir } from 'node:os';
 import { join, resolve as resolvePath } from 'node:path';
 
-import { resolveHappyHomeDirFromEnvironment } from './resolveHappyHomeDir.js';
+import { resolveHappyHomeDirFromEnvironment, setHappyHomeReleaseRing } from './resolveHappyHomeDir.js';
+
+it.each([
+  ['stable', '.happier'],
+  ['preview', '.happier'],
+  ['publicdev', '.happier'],
+  ['alpha', '.happier-alpha'],
+] as const)('uses the %s program folder with the supplied HOME and preserves explicit targets and overrides', (ring, folder) => {
+  const previous = setHappyHomeReleaseRing(ring);
+  const memberHome = join(homedir(), 'fixture-member');
+  const env = { HOME: memberHome, USERPROFILE: memberHome };
+  try {
+    expect(resolveHappyHomeDirFromEnvironment(env)).toBe(join(memberHome, folder));
+    expect(resolveHappyHomeDirFromEnvironment(env, 'stable')).toBe(join(memberHome, '.happier'));
+    expect(resolveHappyHomeDirFromEnvironment(env, 'alpha')).toBe(join(memberHome, '.happier-alpha'));
+    const override = join(memberHome, 'custom');
+    expect(resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_HOME_DIR: override })).toBe(override);
+    expect(resolveHappyHomeDirFromEnvironment({ ...env, HAPPIER_STACK_CLI_HOME_DIR: override })).toBe(override);
+  } finally {
+    setHappyHomeReleaseRing(previous);
+  }
+});
 
 function resolveOriginalPlatformDescriptor(): PropertyDescriptor {
   const descriptor = Object.getOwnPropertyDescriptor(process, 'platform');

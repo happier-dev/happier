@@ -83,27 +83,34 @@ it.each([{ versions: [] }, { versions: [{ id: 'existing-version' }] }])('only re
   } finally { await kit.dispose(); }
 });
 
-it('retains the selected Pages upload folder in the prepared project', async () => {
+it('stores the selected Pages upload build settings at Cloudflare', async () => {
+  const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
-    http: createPluginHttpFixture({ async request() {
+    http: createPluginHttpFixture({ async request(request) {
+      requests.push(request);
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
         result: { id: 'native-id', name: 'reviewed-app', production_branch: 'trunk' } })) };
     } }),
   } });
   try {
     await expect(kit.invokeAction('pages-create', { ...input('pages-create'),
-      outputDirectory: 'site' }))
+      outputDirectory: 'site', buildCommand: ' npm run export ' }))
       .resolves.toMatchObject({ providerEnvironment: { selection: { kind: 'production' } },
-        preparedNative: { pages: { projectMode: 'directUpload', productionBranch: 'trunk', buildOutputDirectory: 'site' } } });
+        preparedNative: { pages: { projectMode: 'directUpload', productionBranch: 'trunk' } } });
+    expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toMatchObject({
+      build_config: { destination_dir: 'site', build_command: 'npm run export' },
+    });
   } finally { await kit.dispose(); }
 });
 
 it.each([
   { entered: ' npm run build ', saved: 'npm run build' },
-  { entered: '  ', saved: undefined },
-])('keeps the build command chosen for a new Pages upload ($entered)', async ({ entered, saved }) => {
+  { entered: '  ', saved: '' },
+])('writes the build command chosen for a new Pages upload without copying it into the link ($entered)', async ({ entered, saved }) => {
+  const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
-    http: createPluginHttpFixture({ async request() {
+    http: createPluginHttpFixture({ async request(request) {
+      requests.push(request);
       return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
         result: { id: 'native-id', name: 'reviewed-app', production_branch: 'trunk' } })) };
     } }),
@@ -111,7 +118,10 @@ it.each([
   try {
     const result = await kit.invokeAction('pages-create', { ...input('pages-create'),
       outputDirectory: 'dist', buildCommand: entered }) as { preparedNative: { pages: { buildCommand?: string } } };
-    expect(result.preparedNative.pages.buildCommand).toBe(saved);
+    expect(result.preparedNative.pages).not.toHaveProperty('buildCommand');
+    expect(result.preparedNative.pages).not.toHaveProperty('buildOutputDirectory');
+    expect(JSON.parse(new TextDecoder().decode(requests[0].body)).build_config)
+      .toEqual({ destination_dir: 'dist', build_command: saved });
   } finally { await kit.dispose(); }
 });
 

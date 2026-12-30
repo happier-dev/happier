@@ -75,6 +75,7 @@ it.each([
   ['approval_execution_outcome_unknown', undefined, 'uncertain'],
   ['plugin_action_outcome_unknown', undefined, 'uncertain'],
   ['source_disconnected', true, 'uncertain'],
+  ['server_unreachable', true, 'uncertain'],
 ] as const)('presents %s with effectAttempted=%s as %s for a create', async (code, effectAttempted, kind) => {
   const result = TriageTaskWriteResultV1Schema.parse(triageTaskWriteInvocationFailureV1(new PluginError({
     code, details: { requestId: 'create-request' },
@@ -94,6 +95,30 @@ it.each([
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
   expect(document.body.textContent).toContain(code);
   expect(document.body.textContent).toContain('create-request');
+});
+
+it.each(['create', 'edit'] as const)('shows only the host Home-offline reason for %s', async operation => {
+  const result = TriageTaskWriteResultV1Schema.parse(triageTaskWriteInvocationFailureV1(new PluginError({
+    code: 'server_unreachable', details: { requestId: 'offline-task-write' },
+  })));
+  const reason = 'Can’t reach this Home';
+  let fixture!: PluginUiTestkit;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-offline', mountNonce: operation },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TaskWriteNotice result={result} context={{ operation }} />),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { presentActionFailure: async ({ failure }) => ({
+        reason: failure.errorCode === 'server_unreachable' ? reason : 'Unexpected failure', nextStep: null, technicalDetails: [],
+      }) },
+    });
+  });
+  mounted.push(fixture);
+  expect(document.body.textContent).toContain(reason);
+  expect(document.body.textContent).not.toContain('This change is not available');
+  expect(document.body.textContent).not.toContain('The source could not save this change');
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Details' })); });
+  expect(document.body.textContent).toContain('offline-task-write');
 });
 
 it('keeps the authored message and technical references on a host without failure presentation', async () => {

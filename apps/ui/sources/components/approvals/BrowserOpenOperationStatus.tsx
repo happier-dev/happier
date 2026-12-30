@@ -27,13 +27,17 @@ import { describeApprovalAgent } from './approvalRequesterLabels';
 
 /** The shared content of the approval status row and the transcript card. */
 export function describeBrowserOpenOperation(state: BrowserOpenOperationState): Readonly<{
-    text: string; active: boolean; technicalDetails?: readonly TechnicalDetailsLine[];
+    text: string; active: boolean; title?: string; technicalDetails?: readonly TechnicalDetailsLine[];
 }> {
     switch (state.kind) {
         case 'preparing': return { text: t('browserPresence.stream.preparingTitle'), active: true };
         case 'connecting': return { text: t('browserPresence.stream.openingPage'), active: true };
         case 'opened': return { text: t('browserPresence.stream.pageOpened'), active: false };
         case 'sandboxUnavailable': return { text: resolveReasonCopy({ reasonCode: 'sandbox_unavailable', kind: 'browserLaunchpad' }).body, active: false };
+        case 'rootUnsupported': {
+            const reason = resolveReasonCopy({ reasonCode: 'browser_root_unsupported', kind: 'browserLaunchpad' });
+            return { text: reason.body, active: false, title: reason.title };
+        }
         case 'installFailed':
         case 'failed': {
             const reasonCode = state.kind === 'installFailed' ? 'browser_runtime_provisioning_failed' : state.code;
@@ -143,13 +147,13 @@ export function BrowserOpenOperationStatusRow(props: Readonly<{
 }>): React.ReactElement | null {
     const { state, scope } = useBrowserOpenOperationOfRequest(props.request, props.serverId);
     if (!state) return null;
-    const { text, active, technicalDetails } = describeBrowserOpenOperation(state);
+    const { text, active, title, technicalDetails } = describeBrowserOpenOperation(state);
     return (
         <>
             <Item
                 testID={props.testID}
                 // The receipt above reads Executed (the open was accepted); this row is where the open stands.
-                title={t('browserSurface.title')}
+                title={title ?? t('browserSurface.title')}
                 subtitle={text}
                 subtitleLines={0}
                 mode="info"
@@ -229,13 +233,13 @@ export function BrowserOpenApprovalProgress(props: Readonly<{
 }>): React.ReactElement | null {
     const { state, scope } = useBrowserOpenOperationOfRequest(props.request, props.serverId);
     if (!state || state.kind === 'opened') return null;
-    const { text, technicalDetails } = describeBrowserOpenOperation(state);
+    const { text, title, technicalDetails } = describeBrowserOpenOperation(state);
     return (
         <ApprovalPromptChrome
             testID="approval-prompt-browser-open"
             chrome={props.chrome}
             icon="browsers"
-            title={props.title}
+            title={title ?? props.title}
             subtitle={text}
             titleNumberOfLines={1}
             subtitleNumberOfLines={3}

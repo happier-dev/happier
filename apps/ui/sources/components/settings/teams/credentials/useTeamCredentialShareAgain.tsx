@@ -14,11 +14,14 @@ import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterA
 import type { TeamCredentialShareInput, TeamCredentialShareState, TeamCredentialUnencryptedMember } from '@/sync/domains/teams/teamCredentialShareContract';
 import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { updateTeamCredentialResource } from '@/sync/ops/teams/teamCredentialOperations';
+import { getTeamMember } from '@/sync/ops/teams/teamMemberOperations';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
+import { teamMemberRefusalLabel } from '../members/teamMemberPresentation';
 import type { TeamSectionContext } from '../teamSectionContext';
 import { credentialApprovalFailureMessage, credentialFailureMessage } from './teamCredentialPresentation';
+import { submitTeamCredentialBrokerShare } from './teamCredentialOfferSubmit';
 import { teamCredentialReadableCopyRecipients } from './teamCredentialReadableCopies';
 import { teamCredentialPoolIsReviewable, TeamCredentialPoolAccountsSection, teamCredentialReadableCopiesText, TeamCredentialReadableCopiesSection } from './TeamCredentialShareReview';
 
@@ -145,29 +148,63 @@ export function useTeamCredentialShareAgain(input: Readonly<{
         if (!needed || !source) return { kind: 'failed', code: null, message: t('teams.errors.generic') };
         const failed = (code: string | null, message: string | null): ShareAgainResult =>
             ({ kind: 'failed', code, message: message ?? t('teams.errors.generic') });
+        const hostedCandidate = source.kind === 'connected_account' && needed.custodianAccountId === scope.accountId
+            && needed.brokerPlacement === null && needed.deliveryPolicy.preferredAllowedModes.includes('brokered') ? source : null;
+        // The revision fence binds the audience shown at the press.
+        const audience = hostedCandidate && needed.capabilities.manageAudience ? {
+            allMembersAllowedRoutes: needed.allMembersAllowedRoutes,
+            groupGrants: needed.groupGrants,
+            memberGrants: needed.memberGrants,
+        } : undefined;
         try {
+            const selectedAccountIds: string[] = [];
+            // Only a named broker audience needs membership-to-Account resolution.
+            if (audience && !audience.allMembersAllowedRoutes?.includes('brokered')
+                && !audience.groupGrants.some(grant => grant.allowedRoutes.includes('brokered'))) {
+                const members = await Promise.all(audience.memberGrants
+                    .filter(grant => grant.allowedRoutes.includes('brokered'))
+                    .map(grant => getTeamMember({ scope, address, membershipId: grant.teamMembershipId })));
+                for (const member of members) {
+                    if (member.kind === 'failed') return failed(member.failure.code, teamMemberRefusalLabel(member.failure));
+                    selectedAccountIds.push(member.value.accountId);
+                }
+            }
+            const finishShare = async (): Promise<ShareAgainResult> => {
+                const failure = hostedCandidate ? await submitTeamCredentialBrokerShare({
+                    scope, source: hostedCandidate, teamId: address.teamId, resourceId: needed.id,
+                    selectedAccountIds, existingOffer: true,
+                }) : null;
+                if (failure) return failed(failure.code, credentialFailureMessage(failure));
+                if (mounted.current) onShared();
+                return { kind: 'shared' };
+            };
             const outcome = await updateTeamCredentialResource({
                 scope,
                 address,
                 resourceId: needed.id,
                 expectedRevision: needed.revision,
                 confirmedByPresentUser: true,
-                replacement: { custodian: {
-                    source,
-                    deliveryPolicy: { preferredAllowedModes: [...needed.deliveryPolicy.preferredAllowedModes] },
-                    brokerPlacement: needed.brokerPlacement,
-                } },
+                replacement: {
+                    custodian: {
+                        source,
+                        deliveryPolicy: { preferredAllowedModes: [...needed.deliveryPolicy.preferredAllowedModes] },
+                        brokerPlacement: needed.brokerPlacement,
+                    },
+                    ...audience,
+                },
                 // Always the Team the person has open and read about; another one is answered as changed.
                 share: { ...shareInput, teamId: address.teamId },
                 handlers: {
-                    onApprovalSucceeded: () => { if (mounted.current) onShared(); },
+                    onApprovalSucceeded: async () => {
+                        const result = await finishShare();
+                        if (mounted.current && result.kind === 'failed') setNotice(result.message);
+                    },
                     onApprovalFailed: code => { if (mounted.current) setNotice(credentialApprovalFailureMessage(code)); },
                 },
             });
             if (outcome.kind === 'failed' && outcome.failure.code === 'resource_changed') onChanged();
             if (outcome.kind === 'failed') return failed(outcome.failure.code, credentialFailureMessage(outcome.failure));
-            if (mounted.current) onShared();
-            return { kind: 'shared' };
+            return await finishShare();
         } catch (cause) {
             if (isTeamActionApprovalPendingError(cause)) {
                 context.requestApproval(cause.registration);

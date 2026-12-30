@@ -1,6 +1,6 @@
 import type { classifyUsageHomeHttpFailure } from '@happier-dev/protocol/usage/usageHomeHttpFailure';
 import { HappyError } from '@/utils/errors/errors';
-import { readUsageAuthorityRefusalCode, USAGE_COACH_PREFERENCES_READ_SOURCE, USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { isUsageWorkReadFailureCode, readUsageAuthorityRefusalCode, USAGE_COACH_PREFERENCES_READ_SOURCE, USAGE_PERSONAL_QUOTA_REAUTH_ERROR_CODE, type UsageQuerySourceState } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 
 type CoverageStatus = Pick<UsageQuerySourceState, 'source' | 'status' | 'errorCode' | 'unreadSessions'>;
 
@@ -14,7 +14,7 @@ function hasRetryableUnreadWork(state: CoverageStatus): boolean {
 }
 
 export function isUsageCoverageFailure(source: CoverageStatus): boolean {
-    return source.status === 'error' || source.source === 'work' && (source.errorCode === 'work_evidence_failed'
+    return source.status === 'error' || source.source === 'work' && (isUsageWorkReadFailureCode(source.errorCode)
         || source.status === 'stale' && hasRetryableUnreadWork(source))
         || source.status === 'stale' && source.errorCode !== undefined && usagePageReadFamily(source.source) === 'quota'
         || source.source === USAGE_COACH_PREFERENCES_READ_SOURCE && source.status === 'pending' && source.errorCode !== undefined;

@@ -78,7 +78,7 @@ async function readUiMemoryAccountContext(account: LazyActionAccountContext,
     });
     const record = read.record;
     return { entries: record.value.entries, safety: 'safe',
-      attachMemory: async ref => {
+      attachMemory: async (ref) => {
         account.assertCurrent(); context.signal?.throwIfAborted();
         if (record.value.entries.some(entry => entry.id === 'account.memory')) return false;
         const result = await writePromptLibraryRecordAndPublishInContext(account, { record: { ...record,

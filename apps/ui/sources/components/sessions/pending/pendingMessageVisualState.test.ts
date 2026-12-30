@@ -55,6 +55,21 @@ describe('getPendingMessageVisualState', () => {
         }).labelKey).toBe('session.pendingMessages.deliveryBlockedReasons.deliveryOutcomeUncertain');
     });
 
+    it('shows that the connected credential is unavailable on an exact blocked message', () => {
+        const { deliveryBlockedPresentation } = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                occurredAt: 123, code: 'cloud_credential_missing',
+            },
+        }));
+        expect(deliveryBlockedPresentation).toMatchObject({
+            labelKey: 'session.pendingMessages.discarded.failedTitle',
+            message: t('session.startFailure.cause.credential_unavailable'),
+        });
+    });
+
     it('says that a message stopped before the Agent read it was not sent, and keeps its send choices', async () => {
         const refused = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'provider_rejected_before_acceptance' });
         const stopped = { ...refused, pendingDeliveryRuntimeIssue: {
@@ -429,6 +444,28 @@ describe('getPendingMessageVisualState', () => {
         expect(message).toContain(onTheRun.reset);
     });
 
+    it.each(['team', 'personal'] as const)('shows a withdrawn %s Direct grant on the input that was not sent', scope => {
+        const { deliveryBlockedPresentation } = getPendingMessageVisualState(pendingMessage({
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'team_access_removed',
+            pendingDeliveryDisposition: 'rejected_before_effect',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'team_credential', code: 'session_team_credential_binding_rejected',
+                failureCause: {
+                    phase: 'turn_start', failureReason: 'permission_denied', providerErrorCode: 'access_removed',
+                    actionCause: { phase: 'providers.team_credential.direct', errorClass: 'Error',
+                        errorCode: 'access_removed', httpStatus: null, nativeErrorReason: scope },
+                },
+            },
+        }));
+        expect(deliveryBlockedPresentation).toMatchObject({
+            statusLabelKey: 'session.askRecord.notSent',
+            message: scope === 'team' ? t('session.startFailure.teamCredentialBinding.access_removed')
+                : `${t('session.accessWithdrawn')}${t('errors.sentenceEnd')} ${t('reviewWalkthrough.detail.chooseAnotherModel')}${t('errors.sentenceEnd')}`,
+        });
+    });
+
     it('shows the provider authentication refusal on the exact blocked input', () => {
         const state = getPendingMessageVisualState(pendingMessage({
             pendingDeliveryStatus: 'blocked',
@@ -453,6 +490,25 @@ describe('getPendingMessageVisualState', () => {
         }), { session: { active: true, activeAt: 2 } });
         expect(state.deliveryBlockedPresentation?.message)
             .toBe(t('session.startFailure.cause.native_agent_privileged_effect_authority_unavailable'));
+    });
+
+    it.each([
+        ['native_terminal_host_unavailable', /terminal host/i],
+        ['execution_run_connected_service_generation_refresh_required', /connected account/i],
+    ] as const)('shows why a kept Run could not take the message (%s)', (code, cause) => {
+        const message = pendingMessage({
+            recipient: { kind: 'execution_run', runId: 'run-1' },
+            pendingDeliveryStatus: 'blocked',
+            pendingDeliveryBlockedReason: 'provider_unavailable_before_acceptance',
+            pendingDeliveryRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', occurredAt: 1,
+                source: 'agent_session_error', code,
+            },
+        });
+        const state = getPendingMessageVisualState(message, { session: { active: true, activeAt: 2 } });
+        expect(state).toMatchObject({ kind: 'blocked', showSpinner: false });
+        expect(state.deliveryBlockedPresentation?.message).toMatch(cause);
+        expect(state.deliveryMutationPolicy).toBeUndefined();
     });
 
     it('shows the sign-in refusal on the message whose native launch needed it', () => {
@@ -498,7 +554,7 @@ describe('getPendingMessageVisualState', () => {
         }))).toMatchObject({
             kind: 'blocked',
             deliveryBlockedPresentation: {
-                labelKey: 'session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked',
+                labelKey: 'session.pendingMessages.deliveryBlockedReasons.sessionNotStarted',
                 isUnknown: false,
             },
         });
@@ -515,6 +571,26 @@ describe('getPendingMessageVisualState', () => {
         });
     });
 
+    it('offers the model picker on the message whose reopen was refused by the shared model', () => {
+        const code = 'team_credential_provider_binding_unavailable';
+        const message = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked' });
+        const fromActivation = getPendingMessageVisualState(message, { session: {
+            active: false, activeAt: 1,
+            pendingActivationAuthorization: { status: 'failed', failureCode: 'runtime_start_failed',
+                requestId: message.localId ?? message.id, requestedAt: 2 },
+            pendingActivationFailureDetails: { reason: 'spawn-rejected', runtimeReason: code },
+        } });
+        const fromReturnedInput = getPendingMessageVisualState({ ...message, pendingDeliveryRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error', code, occurredAt: 2,
+        } });
+        for (const visual of [fromActivation, fromReturnedInput]) {
+            expect(visual.deliveryBlockedPresentation).toMatchObject({
+                message: t('session.startFailure.cause.teamModelUnavailable'), chooseModel: true,
+            });
+            expect(pendingMessageStatesBlockedReason(visual)).toBe(true);
+        }
+    });
+
     it('gives an untyped runtime-config block one Session-level message without inventing account recovery', () => {
         const blocked = pendingMessage({ pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'runtime_config_blocked' });
         // The row defers: its reason belongs to the Session's account, said once with its next action.
@@ -522,7 +598,7 @@ describe('getPendingMessageVisualState', () => {
         expect(pendingMessageStatesBlockedReason(getPendingMessageVisualState(blocked))).toBe(false);
         const failure = resolveSessionDeliveryFailure([pendingMessage({ id: 'q', localId: 'q' }), blocked], null, false);
         expect(failure?.recovery).toBeNull();
-        expect(failure?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.runtimeConfigBlocked'));
+        expect(failure?.message).toBe(t('session.pendingMessages.deliveryBlockedReasons.sessionNotStarted'));
         // Removed machine access has no account to choose; other blockers stay on their row.
         expect(resolveSessionDeliveryFailure([blocked], null, true)).toBeNull();
         expect(resolveSessionDeliveryFailure([{ ...blocked, pendingDeliveryBlockedReason: 'payload_too_large' }], null, false)).toBeNull();

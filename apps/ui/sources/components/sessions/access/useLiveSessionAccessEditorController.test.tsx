@@ -635,7 +635,7 @@ describe('Team grant refusals', () => {
     it.each([
         ['session_access_session_not_found', 404, /session.*no longer available/i],
         ['session_access_subject_not_found', 404, /person, group, or team.*no longer available/i],
-        ['session_access_subject_ineligible', 400, /can no longer receive access/i],
+        ['session_access_subject_ineligible', 400, /can’t receive access/i],
         ['session_access_permission_delegation_forbidden', 403, /session owner.*permission requests/i],
         ['session_access_permission_delegation_requires_edit', 400, /can steer.*permission requests/i],
         ['session_access_external_sharing_disabled', 403, /sharing outside the Team.*not allowed/i],
@@ -665,7 +665,7 @@ describe('Share grant inspection refusals', () => {
         { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired', signInTeamId: 'actual-granting-team' },
         { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired' },
         { code: 'session_access_authentication_unavailable', status: 503, label: 'session.access.authenticationUnavailable' },
-        { code: 'session_access_forbidden', status: 403, label: 'errors.permissionDenied' },
+        { code: 'session_access_forbidden', status: 403, label: 'session.access.ownerOrAdminOnly' },
         { code: 'not_found', status: 404, label: 'session.collaboration.accessUnavailableReason' },
         { code: 'unexpected', status: 500, label: 'errors.operationFailed', retryable: true },
     ] as const)('present $code using the authoritative grant instead of the Session context', async scenario => {
@@ -734,7 +734,7 @@ describe('Share removal refusals', () => {
     it.each([
         { code: 'session_access_authentication_required', status: 403, label: 'session.access.authenticationRequired' },
         { code: 'session_access_authentication_unavailable', status: 503, label: 'session.access.authenticationUnavailable' },
-        { code: 'session_access_forbidden', status: 403, label: 'errors.permissionDenied' },
+        { code: 'session_access_forbidden', status: 403, label: 'session.access.ownerOrAdminOnly' },
         { code: 'session_access_subject_not_found', status: 404, label: 'session.access.subjectNotFound' },
         { code: 'session_access_session_not_found', status: 404, label: 'session.access.sessionNotAvailable' },
         { code: 'session_access_team_policy_required', status: 409, label: 'session.access.teamPolicyRequired' },
@@ -1136,7 +1136,7 @@ describe('useLiveSessionAccessEditorController encrypted-access preparation', ()
     it.each([
         { status: 403, code: 'session_access_authentication_required', message: 'session.access.authenticationRequired' },
         { status: 503, code: 'session_access_authentication_unavailable', message: 'session.access.authenticationUnavailable' },
-        { status: 403, code: 'session_access_forbidden', message: 'errors.permissionDenied' },
+        { status: 403, code: 'session_access_forbidden', message: 'session.access.ownerOrAdminOnly' },
         { status: 404, code: 'not_found', presentedCode: 'session_access_sharing_unavailable', message: 'session.collaboration.accessUnavailableReason' },
         { status: 500, code: 'Internal Server Error', presentedCode: 'session_access_request_failed', message: 'errors.operationFailed', retry: true },
     ] as const)('keeps the $status $code candidate inspection result and its recovery under the context', async (scenario) => {

@@ -143,6 +143,30 @@ describe('fetchTranscriptSemanticPage', () => {
     expect(next).toMatchObject({ items: [{ id: 'm10' }], hasMore: false });
   });
 
+  it.each(['a', '界', '🙂'])('charges only complete UTF-8 characters in the raw page budget for %s', async character => {
+    const stem = { role: 'agent', content: { type: 'acp', data: { type: 'tool-call', name: 'shell', input: { command: '' } } } };
+    const prefix = JSON.stringify(stem).split('""')[0] + '"';
+    const completeCharacters = character.repeat(Math.floor(5 / Buffer.byteLength(character)));
+    const preview = prefix + completeCharacters;
+    const value = { ...stem, content: { ...stem.content, data: { ...stem.content.data, input: { command: character.repeat(12) } } } };
+    const fetchPage = vi.fn<FetchTranscriptRawPage>().mockResolvedValue({
+      messages: [2, 1].map(seq => ({ id: `m${seq}`, seq, createdAt: seq, content: { t: 'plain', v: value } })),
+      hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+    });
+    const options = { token: 'token', sessionId: 'session-1', contentContext, limit: 2, rawPageLimit: 2, maxRawRowsToScan: 2,
+      direction: 'before', scope: 'all', mode: 'events', includeRaw: true, fetchPage } as const;
+    const page = await fetchTranscriptSemanticPage({ ...options,
+      maxPayloadChars: Buffer.byteLength(prefix) + 5,
+      maxTotalPayloadBytes: 2 * Buffer.byteLength(preview),
+    });
+    expect(page.items.map(({ raw, rawTruncated }) => ({ raw, rawTruncated }))).toEqual([
+      { raw: preview, rawTruncated: true }, { raw: preview, rawTruncated: true },
+    ]);
+
+    const complete = await fetchTranscriptSemanticPage({ ...options, maxPayloadChars: null });
+    expect(complete.items.map(item => item.raw)).toEqual([value, value]);
+  });
+
   it('logs safe scan budget telemetry without transcript content', async () => {
     const fetchPage = vi.fn<FetchTranscriptRawPage>()
       .mockResolvedValueOnce({

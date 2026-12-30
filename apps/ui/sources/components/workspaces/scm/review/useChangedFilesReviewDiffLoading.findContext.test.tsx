@@ -7,6 +7,9 @@ import type { ScmFileStatus } from '@/scm/scmStatusFiles';
 import { useChangedFilesReviewDiffLoading } from './useChangedFilesReviewDiffLoading';
 import { useCapturedFileByPath } from '@/components/sessions/files/comparison/useCapturedFileByPath';
 import { createChangedFilesReviewFind } from './useChangedFilesReviewFind';
+import { useChangedFilesReviewPrefetch } from './useChangedFilesReviewPrefetch';
+import { buildChangedFilesReviewRows } from './buildChangedFilesReviewRows';
+import { resolveReviewDiffDemandPaths } from './resolveReviewPrefetchWindow';
 import { fetchWorkspaceUnifiedDiffForPath } from '@/scm/diff/fetchWorkspaceUnifiedDiffForPath';
 import { ScmComparisonFileSchema } from '@happier-dev/protocol/scm';
 import type { FindStatus } from '@happier-dev/plugin-ui/presentation';
@@ -36,6 +39,57 @@ const capturedFiles = [capturedFile];
 const capturedDiffs = new Map([['coast.ts', diff]]);
 
 describe('review Find context loading', () => {
+    it.each([' coast.ts', 'coast.ts '])('loads and finds the literal path %j beside its sibling', async literalPath => {
+        const sibling = 'coast.ts';
+        const paths = [literalPath, sibling];
+        const reviewFiles = paths.map(fullPath => ({ ...files[0]!, fullPath, fileName: fullPath }));
+        const rows = buildChangedFilesReviewRows({ sections: [{ key: 'pending', title: 'Changes', files: reviewFiles }] });
+        const literalPatch = diff.replace('+changed 2', '+literal 2');
+        scm.diff.mockImplementation(async (_machine, request: { path: string }) =>
+            ({ success: true, diff: request.path === literalPath ? literalPatch : diff }));
+        scm.read.mockImplementation(async (_machine, request: { path: string }) => {
+            const bytes = Buffer.from(request.path === literalPath ? baseText : baseText.replace('hidden cedar', 'hidden maple'));
+            return { success: true, contentBase64: bytes.toString('base64'), sizeBytes: bytes.length,
+                sha256: createHash('sha256').update(bytes).digest('hex') };
+        });
+        const reveal = vi.fn();
+        const hook = await renderHook(({ expanded, findOpen }: { expanded: boolean; findOpen: boolean }) => {
+            const expandedKeys = new Set(expanded ? paths : [literalPath]);
+            const prefetch = useChangedFilesReviewPrefetch({
+                sessionId: '', snapshotSignature: null, diffArea: 'pending', rows, reviewFiles,
+                isCollapsed: path => !expandedKeys.has(path), normalizeError: String, fallbackError: 'unavailable',
+            });
+            const requestedPaths = resolveReviewDiffDemandPaths({
+                findOpen, allKeys: paths, expandedKeys, requestedPaths: prefetch.requestedPaths,
+            });
+            const loading = useChangedFilesReviewDiffLoading({
+                sessionId: '', isRepo: true, reviewFiles, diffArea: 'pending', requestedPaths,
+                selectedPath: '', tooLarge: false, normalizeError: String, fallbackError: 'unavailable',
+                fetchUnifiedDiffForPath: fetchDiff, workspaceScope, findContext: findOpen,
+            });
+            const [find] = React.useState(createChangedFilesReviewFind);
+            React.useEffect(() => find.connect({ paths, diffStateSource: loading.diffStateSource, reveal }), [find, loading.diffStateSource]);
+            return { ...loading, find, onViewableItemsChanged: prefetch.onViewableItemsChanged };
+        }, { initialProps: { expanded: false, findOpen: false } });
+        const read = (path: string) => hook.getCurrent().diffStateSource.getDiffState(path);
+
+        expect(read(literalPath)).toMatchObject({ status: 'loaded', diff: literalPatch });
+        expect(read(sibling).status).toBe('idle');
+        await hook.rerender({ expanded: true, findOpen: false });
+        await act(() => hook.getCurrent().onViewableItemsChanged({ viewableItems: [{ index: 1 }, { index: 2 }] }));
+        expect(read(literalPath).diff).toBe(literalPatch);
+        expect(read(sibling)).toMatchObject({ status: 'loaded', diff });
+
+        await hook.rerender({ expanded: true, findOpen: true });
+        await act(() => { hook.getCurrent().find.open(); hook.getCurrent().find.setQuery('hidden cedar'); });
+        await vi.waitFor(() => {
+            expect(read(literalPath).context?.status).toBe('loaded');
+            expect(read(sibling).context?.status).toBe('loaded');
+            expect(hook.getCurrent().find.status).toMatchObject({ kind: 'results', total: 1, coverage: 'complete' });
+        });
+        expect(reveal.mock.lastCall?.[0]).toMatchObject({ filePath: literalPath });
+    });
+
     it.each([false, true])('preserves a loaded Find corpus while revalidating a snapshot (changed patch=%s)', async (changedPatch) => {
         scm.diff.mockResolvedValue({ success: true, diff });
         const bytes = Buffer.from(baseText);

@@ -1,9 +1,12 @@
+import { DeploymentServiceCopiesInputV1Schema } from './deploymentServiceCopiesV1.js';
+import { DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 } from './deploymentActionIdsV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { ExternalActionExecutionAuthorizationBindingV1, ReviewedActionChildHttpProofV1 } from '../actions/externalActionApi.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/actionInputApprovalDigestV1.js';
 import { readDeploymentReviewedChildV1, readDeploymentRolloutRecoveryChildV1,
     readDeploymentRolloutRecoveryInputDigestV1 } from '../actions/specs/deploymentPreparationScope.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 import { RPC_METHODS } from '../rpc/methods.js';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { DeploymentIdentifierV1Schema as id, DeploymentRevisionV1Schema as revision } from './deploymentIdentifiersV1.js';
@@ -85,6 +88,7 @@ export const DeploymentDomainChildRoutingV1Schema = lazyZodSchema(() => z.strict
     && (value.actionOperationId === undefined || value.actionOperationId === value.capture.placement.actionOperationId))));
 export const DeploymentDomainChildRpcV1Schema = lazyZodSchema(() => z.safeExtend(DeploymentDomainChildRoutingV1Schema, {
     topology: z.optional(DeploymentDomainTopologyV1Schema),
+    environmentOwner: z.optional(ArtifactOwnerV1Schema),
     /** Private admitted Account result; removal includes it only after the
      * Domain parent's existing last-consumer decision. */
     cloudflareConnector: z.optional(z.strictObject({ tunnelId: id,
@@ -172,7 +176,15 @@ const root = lazyZodSchema(() => z.discriminatedUnion('actionId', [
 ]));
 
 /** Private finite child work. Content, authority and acceptance remain with their canonical owners. */
+export const DeploymentServiceCopiesChildRpcV1Schema = lazyZodSchema(() => z.strictObject({
+    ...placement, kind: z.literal('serviceCopies'), actionId: z.literal(DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1),
+    input: DeploymentServiceCopiesInputV1Schema, targetLinkId: id, deploymentId: id, actionOperationId: id,
+    checkOnly: z.optional(z.literal(true)),
+}));
+export type DeploymentServiceCopiesChildRpcV1 = z.infer<typeof DeploymentServiceCopiesChildRpcV1Schema>;
+
 export const DeploymentChildRpcV1Schema = lazyZodSchema(() => z.union([
+    DeploymentServiceCopiesChildRpcV1Schema,
     DeploymentBackupSourcePrepareChildV1Schema,
     DeploymentSnapshotChildRpcV1Schema,
     DeploymentDataRoleChildRpcV1Schema,
@@ -223,6 +235,12 @@ export function doesDeploymentChildInputMatchRootV1(input: Readonly<{
     rootReviewedChildPlan?: ExternalActionExecutionAuthorizationBindingV1['deploymentReviewedChildPlan'];
 }>): boolean {
     const child = input.child;
+    if (child.kind === 'serviceCopies') {
+        return input.rootBinding
+            ? input.rootBinding.serverIdentityId === child.input.serverId
+                && sameStrictJsonValue(input.rootBinding.deploymentNativeAdmission, projectDeploymentNativeAdmissionV1(child.actionId, child.input))
+            : input.rootActionId === child.actionId && sameStrictJsonValue(input.rootInput, child.input);
+    }
     if (child.kind === 'prepare' && child.actionId === 'deployments.environments.update') {
         return matchesDeploymentBackupSourcePrepareRootV1(input.rootBinding, child);
     }

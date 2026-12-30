@@ -436,6 +436,7 @@ type HarnessOptions = Readonly<{
   grouped?: boolean;
   grouping?: HappierCollectionGrouping<Entry>;
   boardLayout?: CollectionProps<Entry>['boardLayout'];
+  flow?: CollectionProps<Entry>['flow'];
   loading?: boolean;
   loadingRows?: number;
   empty?: React.ReactNode;
@@ -518,6 +519,7 @@ function Harness(props: HarnessProps): ReactElement {
       accessibilityLabel="PRs & Issues"
       presentation={props.presentation ?? 'table'}
       boardLayout={props.boardLayout}
+      flow={props.flow}
       detail={props.detail ?? 'auto'}
       {...(props.detailOpenIntent === undefined ? {} : { detailOpenIntent: props.detailOpenIntent })}
       useRowItem={props.useRowItem}
@@ -2545,6 +2547,7 @@ describe('Collection table', () => {
     ['table', 1440, true],
     ['list', 390, true],
     ['list', 390, false],
+    ['board', 1440, true],
   ] as const)("shows a %s row's actions at rest when the Collection asks for them (width %s, precise pointer %s)", (presentation, width, precise) => {
     const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
     const viewportWidth = Object.getOwnPropertyDescriptor(document.documentElement, 'clientWidth');
@@ -2726,6 +2729,51 @@ describe('Collection table', () => {
     const wide = parts();
     expect(lowestCommonAncestor(wide.badge, wide.trigger).contains(wide.title)).toBe(false);
     view.unmount();
+  });
+
+  it('keeps a block of controls under the title at every width, with the ⋯ on the title line', () => {
+    const view = mount({
+      presentation: 'list',
+      detail: 'none',
+      useRowActions: (entry) => ({
+        accessoryBelow: true,
+        accessory: <Button testID={`block:${entry.id}`} title="Apply" onPress={() => undefined} />,
+        secondaryActions: [{ id: 'pin', label: 'Pin' }],
+        onSecondaryAction: () => undefined,
+      }),
+    });
+    try {
+      for (const width of [390, 1440]) {
+        view.measure(width);
+        const block = view.query('block:a')!;
+        // What holds both the name and the ⋯ is the row's own line; the block is under it, not between or beside them.
+        let line = view.query('row:a')!;
+        while (line.querySelector('[aria-label="More actions"]') === null) line = line.parentElement!;
+        expect(line.textContent).toContain('Retry idempotent payment intents');
+        expect(line.contains(block)).toBe(false);
+      }
+    } finally { view.unmount(); }
+  });
+
+  it('keeps a wrapping accessory and what follows it on the row beside an open detail', () => {
+    const view = mount({
+      openKey: 'a',
+      useRowActions: (entry) => ({
+        accessoryWraps: true,
+        accessory: <Button testID={`badge:${entry.id}`} title="Needs you" onPress={() => undefined} />,
+      }),
+    });
+    try {
+      view.measure(1000);
+      const row = view.query('row:b')!;
+      // The control's own line lies under the title, so nothing that holds the title and the row's end wraps.
+      const wrapping: HTMLElement[] = [];
+      for (let node = view.query('badge:b')!.parentElement; node && node !== view.container; node = node.parentElement) {
+        if (getComputedStyle(node).flexWrap === 'wrap' && node.contains(row)) wrapping.push(node);
+        if (node.querySelector('[data-testid="row:a"]')) break;
+      }
+      expect(wrapping).toEqual([]);
+    } finally { view.unmount(); }
   });
 
   it("keeps figures aligned in rows with and without overflow, without reserving a placeholder", () => {
@@ -5706,6 +5754,23 @@ describe('the table sheet', () => {
       view.unmount();
     }
   });
+
+  // The totals draw their own rule over themselves: the last row's foot under it read as a doubled line.
+  it.each(['flat', 'sheet'] as const)("parts the last row from the totals with the totals' rule alone (%s)", (sectionSurface) => {
+    const view = mount({ presentation: 'table', scroll: 'page', detail: 'none', grouped: false, sectionSurface,
+      summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }] });
+    try {
+      view.measure(1440);
+      const footOf = (key: string) => [...view.query(`row:${key}`)!.closest('[role="row"]')!.querySelectorAll<HTMLElement>('*')]
+        .some((node) => node.style.position === 'absolute' && node.style.bottom === '0px' && node.children.length === 0
+          && Number.parseFloat(node.style.height || '9') <= 1);
+      expect(footOf('a')).toBe(true);
+      expect(footOf('c')).toBe(false);
+      expect(view.query('total')!.style.borderTopWidth).toBe('1px');
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 describe('the title suffix', () => {
@@ -6549,6 +6614,47 @@ function within(container: HTMLElement | null, testID: string): boolean {
   return container?.querySelector(`[data-testid="${testID}"]`) != null;
 }
 
+describe('flow', () => {
+  it('folds a phase in place while preserving Collection focus and task details', async () => {
+    const nodeForItem = (entry: Entry) => entry.id === 'a'
+      ? { group: true }
+      : { parentNodeId: 'a', column: entry.id === 'b' ? 0 : 1 };
+    const onToggleGroup = vi.fn();
+    const flow = { nodeForItem, edges: [{ from: 'b', to: 'c' }], onToggleGroup };
+    const view = mount({ presentation: 'flow', grouped: false, flow });
+    try {
+      view.measure(1440);
+      const card = (index: number) => view.container.querySelector<HTMLElement>(
+        `[role="button"][aria-label="${entries[index]!.title}"]`,
+      );
+      const phase = card(0);
+      expect(phase?.getAttribute('aria-expanded')).toBe('false');
+      expect(card(1)).toBeNull();
+      await act(async () => { phase!.focus(); phase!.click(); });
+      expect(onToggleGroup).toHaveBeenCalledWith('a');
+      await view.update({ flow: { ...flow, openGroupIds: new Set(['a']) } });
+      expect(phase!.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(phase);
+      await act(async () => {
+        phase!.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true, cancelable: true }));
+      });
+      const task = card(1);
+      expect(task).not.toBeNull();
+      expect(document.activeElement).toBe(task);
+      await act(async () => { task!.click(); });
+      expect(view.openChanges).toEqual(['b']);
+      await view.setOpen('b');
+      expect(view.query('detail:b')).not.toBeNull();
+      await view.setOpen(null);
+      expect(document.activeElement).toBe(card(1));
+
+      await view.update({ items: [entries[0]!, entries[2]!] });
+      expect(card(1)).toBeNull();
+      expect(card(2)).not.toBeNull();
+    } finally { view.unmount(); }
+  });
+});
+
 describe('board', () => {
   it('lets wrapItem stand an item in place of its card, so its own controls stay live (a Board widget)', () => {
     const view = mount({ presentation: 'board', anatomy: {
@@ -6645,6 +6751,24 @@ describe('board', () => {
       expect(mounts).toBe(1);
       act(() => { target.click(); });
       expect(view.openChanges).toEqual(['a']);
+    } finally { view.unmount(); }
+  });
+
+  it('gives an empty group of a dense Board only the room of its name, so all of them fit', async () => {
+    const axis = [...['needs', 'rest'].map(key => ({ key, title: key })), ...['Can start', 'Working', 'Waiting', 'Done'].map(title => ({ key: title, title }))];
+    const view = mount({
+      presentation: 'board', boardLayout: 'columns', detail: 'none', anatomy: { ...anatomy, card: { dense: true, emptyNarrow: true } },
+      grouping: { axis, groupOf: entry => entry.group, retainEmpty: true },
+    });
+    const width = (key: string) => Number.parseFloat(view.query(`collection:column:${key}`)!.style.width);
+    try {
+      await act(async () => { view.measure(1030); });
+      expect(width('needs')).toBe(width('rest'));
+      expect(width('Working')).toBeLessThan(width('needs') / 1.5);
+      expect(axis.reduce((sum, { key }) => sum + width(key), 0)).toBeLessThanOrEqual(1030);
+      // Beside an open list the Board scrolls sideways; its cards keep the width they are read at.
+      await act(async () => { view.measure(640); });
+      expect(width('needs')).toBe(180);
     } finally { view.unmount(); }
   });
 
@@ -8428,6 +8552,27 @@ describe('grid', () => {
     phone.unmount();
   });
 
+  it('gives a card that is its picture an edge around the picture only, with the name and one line under it', () => {
+    const view = mount({
+      presentation: 'grid', grouped: false,
+      anatomy: { ...anatomy, preview: (entry) => <Text>{`Preview of ${entry.id}`}</Text>,
+        card: { picture: true, description: (entry) => <Text>{`About ${entry.id}`}</Text>, facts: () => <Text>Not shown</Text> } },
+    });
+    try {
+      view.measure(1440);
+      const card = view.query('row:a:card')!;
+      expect(card.textContent).toContain('Preview of a');
+      expect(card.textContent).toContain('About a');
+      expect(card.textContent).not.toContain('Not shown');
+      const band = Number.parseFloat(view.query('row:a:preview')!.style.height);
+      const edges = [...card.querySelectorAll<HTMLElement>('*')].filter(element => Number.parseFloat(getComputedStyle(element).borderBottomWidth) > 0);
+      // The edge goes round the picture alone, so the words under it stand on the page.
+      expect(edges.map(element => Number.parseFloat(element.style.height))).toContain(band + 2);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('reserves the action corner beside a long preview card title even without a header accessory', () => {
     const title = 'Acme checkout redesign with a long title that needs to truncate beside its actions';
     const view = mount({
@@ -9977,6 +10122,66 @@ describe('the Collection toolbar', () => {
       expect(view.container.querySelector('input')).toBe(input);
       expect(document.activeElement).toBe(input);
       expect(view.query('search:toggle')).toBeNull();
+    } finally { view.unmount(); }
+  });
+
+  it('moves section refresh and freshness between footer and View menu while keeping order available', () => {
+    const age = 'Updated 4 minutes ago';
+    const calls: string[] = [];
+    const view = mount({
+      search,
+      renderPopover: openPopover,
+      header: slots => <CollectionToolbar slots={slots} sectionSwitch={<Text>Tasks</Text>}
+        testID="section-tools" statusPlacement="footer"
+        freshness={{ tone: 'muted', label: age }}
+        refresh={{ label: 'Refresh', onPress: () => calls.push('refresh') }}
+        views={{ label: 'View', value: 'list', options: [{ value: 'list', label: 'List' }], onChange: () => {} }}
+        refine={{
+          label: 'Filters',
+          foldedChoices: {
+            groups: [{ id: 'order', accessibilityLabel: 'Order', items: [
+              { id: 'order:oldest', label: 'Oldest', kind: 'radio', radioGroupId: 'order' },
+            ] }],
+            radioGroups: [{ id: 'order', accessibilityLabel: 'Order', selectedId: null }],
+            onSelect: () => calls.push('oldest'),
+          },
+        }} />,
+    });
+    try {
+      for (const width of [1440, 390, 1440]) {
+        view.measure(width);
+        expect.soft(view.container.querySelectorAll('[aria-label="Refresh"]')).toHaveLength(width === 390 ? 0 : 1);
+        act(() => button(view.query('section-tools')!, 'View')!.click());
+        const refreshItem = [...view.container.querySelectorAll('[role="menuitem"]')]
+          .filter((item) => item.textContent?.startsWith('Refresh'));
+        expect.soft(refreshItem).toHaveLength(width === 390 ? 1 : 0);
+        expect.soft(view.container.textContent?.split(age)).toHaveLength(2);
+        const order = view.container.querySelector<HTMLElement>('[role="menuitemradio"][aria-label="Oldest"]');
+        expect(order).not.toBeNull();
+        act(() => order!.click());
+      }
+      expect(calls).toEqual(['oldest', 'oldest', 'oldest']);
+    } finally { view.unmount(); }
+  });
+
+  it('names the folded menu after its choices when it holds nothing else', () => {
+    const view = mount({
+      search,
+      renderPopover: openPopover,
+      header: slots => <CollectionToolbar slots={slots} testID="toolbar" refine={{
+        label: 'Filters',
+        foldedChoices: {
+          groups: [{ id: 'order', accessibilityLabel: 'Order', items: [
+            { id: 'order:oldest', label: 'Oldest', kind: 'radio', radioGroupId: 'order' },
+          ] }],
+          radioGroups: [{ id: 'order', accessibilityLabel: 'Order', selectedId: null }],
+          onSelect: () => undefined,
+        },
+      }} />,
+    });
+    try {
+      view.measure(390);
+      expect(button(view.container, 'Order')).not.toBeNull();
     } finally { view.unmount(); }
   });
 

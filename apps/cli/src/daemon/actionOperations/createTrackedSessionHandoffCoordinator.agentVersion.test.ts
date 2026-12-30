@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import axios from 'axios';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { buildOpenCodeRuntimeIdentityDescriptorV1 } from '@happier-dev/plugins-opencode/agent/identity/runtimeDescriptor';
 
 // Load the real dynamic Machine API graph during collection, not the test deadline.
 import '@/api/api';
@@ -33,13 +34,14 @@ describe('a move to a computer whose Agent version cannot open the conversation'
   it.each([
     { source: '1.19.6', target: 'opencode v2.6.7', names: /OpenCode 1\b.*OpenCode 2\b/u },
     { source: 'opencode v2.6.7', target: '1.19.6', names: /OpenCode 2\b.*OpenCode 1\b/u },
+    { source: 'opencode v2.6.7', target: 'opencode v2.6.7', names: null, explicitAuto: true },
     { source: '1.14.41', target: '1.19.6', names: null },
     { source: '1.19.6', target: null, names: null },
     { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'conversation' },
     { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'copy_once' },
     { source: '1.19.6', target: '1.19.6', names: null, missingCarrier: 'filled_copy_once' },
     { source: '1.19.6', target: '1.19.6', names: null, targetDisabled: true },
-  ])('from $source to $target is decided before the source starts ($missingCarrier, disabled=$targetDisabled)', async ({ source, target, names, missingCarrier, targetDisabled }) => {
+  ])('from $source to $target is decided before the source starts ($missingCarrier, disabled=$targetDisabled)', async ({ source, target, names, missingCarrier, targetDisabled, explicitAuto }) => {
     await withTempDir('handoff-agent-version-', async root => {
       const executable = join(root, 'opencode');
       const install = async (version: string) => {
@@ -50,11 +52,13 @@ describe('a move to a computer whose Agent version cannot open the conversation'
       vi.spyOn(axios, 'get').mockImplementation(async url => {
         const path = new URL(String(url)).pathname;
         if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+        const providerSessionId = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
         if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId,
           encryptionMode: 'plain', dataEncryptionKey: null, share: null,
-          metadata: JSON.stringify({ machineId: 'source', path: root, runtimeDescriptorV1: { v: 1, agentId: 'opencode',
-            agent: { backendMode: 'server', providerSessionId: 'ses_0199b7a4c3f0AbCdEfGhIjKlMn' } },
-            opencodeSessionId: 'ses_0199b7a4c3f0AbCdEfGhIjKlMn' }) }) } };
+          metadata: JSON.stringify({ machineId: 'source', path: root, runtimeDescriptorV1: buildOpenCodeRuntimeIdentityDescriptorV1({
+            backendMode: 'server', providerSessionId,
+            ...(explicitAuto ? { cliGeneration: 'auto', cliGenerationChoice: { value: 'auto', updatedAtMs: 1 } } : {}),
+          }), opencodeSessionId: providerSessionId }) }) } };
         throw new Error(`Unexpected Home read ${path}`);
       });
       vi.spyOn(axios, 'request').mockImplementation(async config => await axios.get(config.url!, config));
@@ -69,6 +73,8 @@ describe('a move to a computer whose Agent version cannot open the conversation'
         async ({ method, request }) => {
           if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) return { ok: false, errorCode: 'workspace_capture_started' };
           expect(method).toBe(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET);
+          expect(request).toMatchObject({ agentBundle: { agentId: 'opencode',
+            format: explicitAuto ? 'v2:auto' : source.startsWith('opencode v2') ? 'v2' : 'v1' } });
           // The same process stands in for the other computer, which has its own OpenCode.
           if (target === null) await unlink(executable);
           else await install(target);

@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, createSessionViewerFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 import { buildSessionListAttentionPlacement } from '@/sync/domains/session/listing/sessionListAttentionPlacement';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -10,6 +11,7 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { useActivityOverviewSummary, useHomeCompletedBots } from './useActivityOverview';
 import { usePendingNavigationOverview } from './usePendingNavigationOverview';
 import { createRenderCommitCounter, useRenderCommitCounter } from '@/dev/testkit/performance/counts';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverProfiles';
 import { createActivityAttentionSourceSelector } from './useActivityAttentionSource';
 
@@ -163,6 +165,85 @@ describe('shared Activity summary and pending navigation at a thousand Sessions'
         } finally {
             Error.stackTraceLimit = previousStackLimit;
         }
+    });
+
+    it('updates Next when the held request Machine answers without a Session write', async () => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const machine = createAnsweredMachineFixture({ id: 'request-machine', active: false, activeAt: NOW_MS - 1000 });
+        const base = createSessionFixture({ id: 'held-request', serverId, active: false });
+        const held = createSessionFixture({
+            ...base,
+            metadata: { ...base.metadata!, machineId: machine.id },
+            pendingPermissionRequestCount: 1,
+            pendingRequestObservedAt: NOW_MS - 1000,
+            viewer: createSessionViewerFixture({
+                relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' },
+            }),
+        });
+        await act(async () => {
+            storage.setState({ profileScope: { serverId, accountId: 'owner' } });
+            const state = storage.getState();
+            state.applyMachines([machine], false, { sourceServerId: serverId });
+            state.applyServerScopedSessionListRows(serverId, [buildSessionListRenderableFromSession(held)], {
+                source: 'ordinary', mode: 'replace',
+            });
+            state.applySessions([held]);
+            state.applyReady();
+        });
+        let nextCount: number | undefined;
+        function Next() {
+            nextCount = usePendingNavigationOverview(null, true).count;
+            return null;
+        }
+        await renderScreen(<Next />);
+        expect(nextCount).toBe(1);
+
+        const retained = storage.getState().machineRecordsByServerId[serverId]![machine.id]!;
+        await act(async () => publishMachineActivity(retained, { active: true, activeAt: NOW_MS }, []));
+        expect(nextCount).toBe(0);
+    });
+
+    it('classifies zero of 200 ordinary active Sessions for one Machine write', async () => {
+        const serverId = getActiveServerSnapshot().serverId;
+        const sessions = Object.fromEntries(Array.from({ length: 200 }, (_, index) => {
+            const id = `active-${index}`;
+            return [id, { ...idleSession(id), serverId }];
+        }));
+        const classified = new Set<string>();
+        const rows = new Proxy(Object.fromEntries(Object.values(sessions).map(session => [
+            session.id, buildSessionListRenderableFromSession(session),
+        ])), { get(target, key, receiver) {
+            if (typeof key === 'string' && key.startsWith('active-')
+                && /(?:buildActivityOverviewFromSource|buildPendingNavigationFromSource)\.tsx?:/.test(new Error().stack ?? '')) {
+                classified.add(key);
+            }
+            return Reflect.get(target, key, receiver);
+        } });
+        const machine = createAnsweredMachineFixture({ id: 'computer', active: true, activeAt: NOW_MS, daemonStateVersion: 1 });
+        storage.getState().applyMachines([machine], false, { sourceServerId: serverId });
+        storage.setState({
+            ...storage.getState(), isDataReady: true, sessions,
+            sessionListRowsByServerId: { [serverId]: rows },
+            ordinarySessionListMembershipByServerId: { [serverId]: Object.keys(sessions) },
+            concurrentSessionListCacheByServerId: {},
+        }, true);
+        const commits = createRenderCommitCounter();
+        function Readers() {
+            useRenderCommitCounter(commits);
+            useActivityOverviewSummary();
+            usePendingNavigationOverview(null, true);
+            return null;
+        }
+        await renderScreen(<Readers />);
+        expect(classified.size).toBe(200);
+        classified.clear();
+        commits.reset();
+        await act(async () => storage.getState().applyMachines([{
+            ...machine, daemonStateVersion: 2, daemonState: { ...machine.daemonState, status: 'running', pid: 42 },
+        }], false, { sourceServerId: serverId }));
+        expect(storage.getState().machineRecordsByServerId[serverId]?.[machine.id]?.daemonStateVersion).toBe(2);
+        expect({ classified: classified.size, ...commits.read() }).toEqual({ classified: 0, renders: 0, commits: 0 });
     });
 
     it('publishes no unchanged Home observations across twenty Session publications', () => {

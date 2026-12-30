@@ -53,6 +53,14 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
         publish: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void;
         retain: (release: () => void) => void;
     }>;
+    openableContentSubscription?: Readonly<{
+        publish: () => void;
+        retain: (release: () => void) => void;
+    }>;
+    headPressSubscription?: Readonly<{
+        publish: (press: import('@happier-dev/protocol/plugins/ui').PluginUiHostedFileHeadPressV1) => void;
+        retain: (release: () => void) => void;
+    }>;
     presenceSubscription?: Readonly<{
         publish: (snapshot: import('@happier-dev/protocol/plugins/ui').PluginUiPresenceSnapshotV1) => void;
         retain: (release: () => void) => void;
@@ -72,6 +80,8 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
     activeHostedWebUi?: true;
     /** Host-private activity stamp from a mounted renderer, never author JSON. */
     activeMountedUi?: true;
+    onHeld?: import('@happier-dev/plugin-sdk/ui').PluginUiActionExecutionOptions['onHeld'];
+    mountedDepartureSignal?: AbortSignal;
     /** Host-private one-use proof minted by the exact physical frame. */
     consumeHostTransientActivation?: () => boolean;
     /**
@@ -364,9 +374,10 @@ export function resolveInstalledPluginSurfaceHostMethods(
 export function bindMountedPluginUiActivity(
     handleRequest: PluginSurfaceHostApiV1['handleRequest'],
     isActive: () => boolean,
+    readDepartureSignal?: () => AbortSignal | undefined,
 ): PluginSurfaceHostApiV1['handleRequest'] {
     return (request, options) => handleRequest(request, (request.method === 'executeAction' || request.method === 'admitAction') && isActive()
-        ? { ...options, activeMountedUi: true }
+        ? { ...options, activeMountedUi: true, ...(options?.onHeld ? { mountedDepartureSignal: readDepartureSignal?.() } : {}) }
         : options);
 }
 

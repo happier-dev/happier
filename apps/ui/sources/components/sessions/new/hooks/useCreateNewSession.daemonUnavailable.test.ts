@@ -12,6 +12,7 @@ import { SessionSpawnNewInputV2Schema, type SessionSpawnNewActionAuthoringInputV
 import { type AccountEncryptionCurrentnessResponse} from '@happier-dev/protocol/account/encryptionMode';
 import { projectSessionSpawnNewActionResultV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createPartialFolderAttachmentUpload } from '@/dev/testkit/harness/partialFolderAttachmentUpload';
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
@@ -516,7 +517,6 @@ function createRetryParams(settings: Settings, overrides: Partial<CreateSessionP
     setIsResumeSupportChecking: vi.fn(),
     selectedProfileId: null,
     profileMap: new Map(),
-    recentMachinePaths: [],
     agentType: 'codex',
     permissionMode: 'default',
     modelMode: 'default',
@@ -2040,10 +2040,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     expect(authored, JSON.stringify(modalAlertSpy.mock.calls)).toMatchObject({ multiProviderPoolId: 'work' });
     expect(authored).not.toHaveProperty('agentTarget');
     expect(authored).not.toHaveProperty('connectedServices');
-    expect(modalAlertSpy.mock.calls.at(-1)?.[1]).toContain('multi_provider_pool_unavailable');
-    const buttons = modalAlertSpy.mock.calls.at(-1)?.[2] as ReadonlyArray<{ text: string; onPress?: () => void }> | undefined;
-    await act(async () => { buttons?.find(button => button.text === 'multiProviderPools.startWithoutPool')?.onPress?.(); });
+    const refusal = hook.getCurrent().startFailureLine;
+    expect(refusal?.text).toContain('multi_provider_pool_unavailable');
+    expect(refusal?.action?.label).toBe('multiProviderPools.startWithoutPool');
+    await act(async () => { refusal?.action?.onPress(); });
     expect(clear).toHaveBeenCalledOnce();
+    expect(hook.getCurrent().startFailureLine).toBeNull();
     await hook.unmount();
   });
 
@@ -2345,22 +2347,25 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     const draftId = 'reload-retry-draft';
     writeNewSessionDraft({ scope: draftScope, draftId, patch: { text: 'Reload retry' }, materializationIntent: 'userEdit' });
     sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'pending', retryWithSameCreationKey: true, outcome: 'unknown' });
-    const paramsFor = (launchUserAttemptId: string | null) => createRetryParams(storageState.settings, {
+    const paramsFor = (launchUserAttemptId: string | null, prompt: string) => createRetryParams(storageState.settings, {
       draftId,
-      promptStore: createNewSessionPromptStore('Reload retry'),
+      promptStore: createNewSessionPromptStore(prompt),
       launchUserAttemptId,
     });
 
-    const firstHook = await renderHook(() => useCreateNewSession(paramsFor(null)));
+    const firstHook = await renderHook(() => useCreateNewSession(paramsFor(null, 'Reload retry')));
     await act(async () => { await firstHook.getCurrent().handleCreateSession(); });
     await flushHookEffects({ cycles: 8, turns: 4 });
     await firstHook.unmount();
 
     vi.setSystemTime(new Date('2026-02-05T00:10:00.000Z'));
-    const persistedAttemptId = getSessionDraftSnapshot(draftScope, { kind: 'newSession', draftId })
-      ?.localSupplement.launchUserAttemptId ?? null;
+    const persisted = getSessionDraftSnapshot(draftScope, { kind: 'newSession', draftId });
+    const persistedAttemptId = persisted?.localSupplement.launchUserAttemptId ?? null;
     expect(persistedAttemptId).toBeTruthy();
-    const reloadedHook = await renderHook(() => useCreateNewSession(paramsFor(persistedAttemptId)));
+    const persistedText = readDraftComposerText(persisted);
+    expect(persistedText).toBe('Reload retry');
+    if (persistedText === undefined) throw new Error('Missing reloaded draft text');
+    const reloadedHook = await renderHook(() => useCreateNewSession(paramsFor(persistedAttemptId, persistedText)));
     await act(async () => { await reloadedHook.getCurrent().handleCreateSession(); });
     await flushHookEffects({ cycles: 8, turns: 4 });
     await reloadedHook.unmount();
@@ -2535,7 +2540,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2600,7 +2604,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           setIsResumeSupportChecking: vi.fn(),
           selectedProfileId: null,
           profileMap: new Map(),
-          recentMachinePaths: [],
           agentType: 'codex' as any,
           permissionMode: 'default' as PermissionMode,
           modelMode: 'default' as ModelMode,
@@ -2661,7 +2664,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           setIsResumeSupportChecking: vi.fn(),
           selectedProfileId: null,
           profileMap: new Map(),
-          recentMachinePaths: [],
           agentType: 'codex' as any,
           permissionMode: 'default' as PermissionMode,
           modelMode: 'default' as ModelMode,
@@ -2729,7 +2731,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2785,7 +2786,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2853,7 +2853,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -3141,7 +3140,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -3906,7 +3904,7 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('keeps a pending Action unresolved without duplicating creation', async () => {
+  it.each([false, true])('keeps a pending Action on the same creation key when Retry loses the Home: %s', async droppedRetry => {
     const {
       useCreateNewSession,
       modalAlertSpy,
@@ -3921,7 +3919,13 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         outcome: 'unknown',
     });
 
-    const settings = { experiments: false } as unknown as Settings;
+    if (droppedRetry) {
+      sessionSpawnNewActionBoundarySpy.mockRejectedValueOnce(createRpcCallError({
+        error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+      }));
+    }
+
+    const promptStore = createNewSessionPromptStore('Fix this.');
     const machineEnvPresence: UseMachineEnvPresenceResult = {
       isPreviewEnvSupported: false,
       isLoading: false,
@@ -3942,11 +3946,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
-        promptStore: createNewSessionPromptStore('Start here'),
+        promptStore,
         resumeSessionId: '',
         agentNewSessionOptions: null,
         machineEnvPresence,
@@ -3977,12 +3980,30 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await act(async () => { failure.retry(); });
     await vi.waitFor(() => expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(2));
     expect((sessionSpawnNewActionBoundarySpy.mock.calls[1]?.[0] as any)?.creationKey).toBe(creationKey);
+    if (droppedRetry) {
+      await vi.waitFor(() => expect(hook.getCurrent().startFailureLine?.text).toBe('newSession.launchStillPendingBody'));
+      expect(modalAlertSpy).not.toHaveBeenCalled();
+      expect(promptStore.getPrompt()).toBe('Fix this.');
+      sessionSpawnNewActionBoundarySpy.mockResolvedValueOnce(spawnSuccess('session-created'));
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+      expect(sessionSpawnNewActionBoundarySpy.mock.calls.map(([input]) => input.creationKey)).toEqual([
+        creationKey, creationKey, creationKey,
+      ]);
+    }
     expect(hook.getCurrent().startFailureLine).toBeNull();
 
     await hook.unmount();
   });
 
+  const childExitMessage = 'Child process exited before session webhook (pid=3801247, code=1, signal=null)';
   it.each([
+    { name: 'a child that exits before the startup webhook', rejection: () => Object.assign(new Error('spawn adapter rejected'), {
+      ok: false, errorCode: 'spawn_failed', error: 'spawn adapter rejected', details: {
+        type: 'error', code: 'spawn_failed', retryable: false,
+        launchError: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message: childExitMessage,
+          childExit: { code: 1, signal: null } },
+      } satisfies SessionSpawnNewResultV1 }),
+      body: 'newSession.failedToStart', code: 'spawn_failed', diagnostic: childExitMessage },
     // A browser fetch that never reached its Home rejects with this exact TypeError.
     { name: 'a launch that fails to reach its Home', rejection: () => new TypeError('Failed to fetch'),
       body: 'errors.networkError', code: 'action_failed' },
@@ -4011,7 +4032,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4045,6 +4065,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     failure.openDetails();
     expect(modalAlertSpy).toHaveBeenCalledWith('approvals.technicalDetails', expect.stringContaining(launch.code));
     expect(String(modalAlertSpy.mock.calls[0]?.[1])).not.toContain('Failed to fetch');
+    if (launch.diagnostic) {
+      expect(body).toBe(launch.body);
+      expect(String(modalAlertSpy.mock.calls[0]?.[1])).toContain(launch.diagnostic);
+    }
 
     await hook.unmount();
   });
@@ -4211,7 +4235,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4292,7 +4315,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4371,7 +4393,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4447,7 +4468,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           setIsResumeSupportChecking: vi.fn(),
           selectedProfileId: null,
           profileMap: new Map(),
-          recentMachinePaths: [],
           agentType: 'codex' as any,
           permissionMode: 'default' as PermissionMode,
           modelMode: 'default' as ModelMode,
@@ -4535,7 +4555,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4620,7 +4639,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4696,7 +4714,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           setIsResumeSupportChecking: vi.fn(),
           selectedProfileId: null,
           profileMap: new Map(),
-          recentMachinePaths: [],
           agentType: 'codex' as any,
           permissionMode: 'default' as PermissionMode,
           modelMode: 'default' as ModelMode,
@@ -4773,7 +4790,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
           setIsResumeSupportChecking: vi.fn(),
           selectedProfileId: null,
           profileMap: new Map(),
-          recentMachinePaths: [],
           agentType: 'codex' as any,
           permissionMode: 'default' as PermissionMode,
           modelMode: 'default' as ModelMode,
@@ -4881,7 +4897,6 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -4931,7 +4946,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
-  it('shows the generic follow-up error when retry fails for a non-daemon reason', async () => {
+  it.each([
+    { name: 'the Home disconnects', offline: true },
+    { name: 'an attachment is invalid', offline: false },
+  ])('presents the outcome when post-create Retry fails because $name', async ({ offline }) => {
     const { useCreateNewSession, modalAlertSpy, sessionSpawnNewActionBoundarySpy } = await setupHarness();
     const { screen } = await renderPostCreateRetryDialog();
 
@@ -4942,9 +4960,12 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     });
     const afterCreated = vi.fn()
       .mockRejectedValueOnce(retryableFollowUpError)
-      .mockRejectedValueOnce(new Error('Attachment validation failed'));
+      .mockRejectedValueOnce(offline ? createRpcCallError({
+        error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+      }) : new Error('Attachment validation failed'))
+      .mockResolvedValueOnce(undefined);
 
-    const settings = { experiments: false } as unknown as Settings;
+    const promptStore = createNewSessionPromptStore('Fix this.');
     const machineEnvPresence: UseMachineEnvPresenceResult = {
       isPreviewEnvSupported: false,
       isLoading: false,
@@ -4964,11 +4985,10 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
-        promptStore: createNewSessionPromptStore(''),
+        promptStore,
         resumeSessionId: '',
         agentNewSessionOptions: null,
         machineEnvPresence,
@@ -4996,11 +5016,22 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
 
     expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
     expect(afterCreated).toHaveBeenCalledTimes(2);
-    await vi.waitFor(() => expect(modalAlertSpy.mock.calls).toContainEqual([
-      'common.error',
-      'Attachment validation failed',
-      undefined,
-    ]));
+    if (offline) {
+      expect(modalAlertSpy).not.toHaveBeenCalled();
+      expect(readStartFailure(hook.getCurrent()).text).toBe('inbox.actionOperations.followUpNeedsAttention');
+      expect(promptStore.getPrompt()).toBe('Fix this.');
+      await act(async () => { await hook.getCurrent().handleCreateSession({ afterCreated }); });
+      expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
+      expect(afterCreated).toHaveBeenCalledTimes(3);
+      expect(afterCreated.mock.calls.map(([context]) => [context.sessionId, context.launchAttempt.attemptId]))
+        .toEqual(Array(3).fill(['session-created', afterCreated.mock.calls[0]?.[0].launchAttempt.attemptId]));
+    } else {
+      await vi.waitFor(() => expect(modalAlertSpy.mock.calls).toContainEqual([
+        'common.error',
+        'Attachment validation failed',
+        undefined,
+      ]));
+    }
 
     await hook.unmount();
   });

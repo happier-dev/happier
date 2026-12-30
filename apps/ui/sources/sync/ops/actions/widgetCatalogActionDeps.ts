@@ -200,10 +200,9 @@ export function createWidgetCatalogActionDepsV1(account: LazyActionAccountContex
         }, readSavedCheckPresence: async (_context, signal) => {
             const { readWidgetCatalogueSavedCheckPresence } = await import('@/components/widgets/widgetCatalogueOffers');
             return readWidgetCatalogueSavedCheckPresence(account.accountLifetime, signal);
-        }, list: async (surface, context, signal, boundSession) => {
-            const port = readWidgetSurfaceActionPortV1(catalogDeps, surface);
-            if (!port) return unavailable('unsupported_widget_surface');
-            const read = await port.read(surface, context, signal);
+        }, list: async (surface, context, signal, boundSession, admittedSurfaceRead) => {
+            const read = admittedSurfaceRead ?? await readWidgetSurfaceActionPortV1(catalogDeps, surface)?.read(surface, context, signal);
+            if (!read) return unavailable('unsupported_widget_surface');
             if ('ok' in read) return read;
             const candidates = await readWidgetActionCandidatesV1(surface, account, signal, boundSession, catalogDeps, {});
             if ('ok' in candidates) return candidates;

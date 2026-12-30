@@ -1,13 +1,14 @@
 import { resolveInstalledPluginText } from '@/sync/domains/plugins/ui/installedPluginText';
 import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginPageCatalogState } from '@/components/appShell/plugins/usePluginPageCatalogState';
 import { createPluginPageLocationOwner } from '@/components/plugins/pages/pluginPageLocation';
+import { ownChromeHeaderRight } from '@/components/navigation/ownChromeHeaderItems';
 import { PluginSettingsPageHost } from '@/components/plugins/surfaces';
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
@@ -50,6 +51,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     subPath?: string | null;
 }>): React.ReactElement {
     const isFocused = useIsFocused();
+    const presented = useIsPresented();
     const router = useRouter();
     const { machine } = useLocalSearchParams<{ machine?: string }>();
     const routeMachine = usePluginsRouteMachine();
@@ -84,7 +86,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
             : null
     ), [appShell.pluginUiProjection, localize, locale, props.pageId, props.pluginId]);
     const catalogState = usePluginPageCatalogState(props.pluginId ?? '',
-        isFocused && destination === null && props.pluginId !== null && props.pageId !== null && props.subPath !== null);
+        presented && destination === null && props.pluginId !== null && props.pageId !== null && props.subPath !== null);
     const catalogPending = catalogState === 'pending';
     const needsMachineExecution = destination !== null && isPluginSurfaceMachineBound({
         pluginId: destination.page.pluginId, surface: destination.page, projection: appShell.pluginUiProjection,
@@ -111,13 +113,13 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     // Machine chip do not fit one bar.
     const headerOptions = React.useMemo(() => ({ title: identityTitle ?? undefined,
         headerTitle: leavesLargeTitle ? '' : identityTitle ?? t('pluginSurfaces.appPage.title'),
-        headerRight: () => executionChip }), [identityTitle, executionChip, leavesLargeTitle]);
+        ...ownChromeHeaderRight(() => executionChip) }), [identityTitle, executionChip, leavesLargeTitle]);
     const renderPage = (body: React.ReactNode) => <PluginMachineExecutionOriginPickerProvider
-        key={props.pluginId} picker={pagePicker} visible={isFocused}>
+        key={props.pluginId} picker={pagePicker} visible={presented}>
         <PageNavigationContextActionsProvider actions={executionChip}>
             {props.pluginId && props.pageId && props.subPath !== null ? <PluginSurfaceProjectionDemand
                 pluginId={props.pluginId} sections={mountedPluginUiSections(props.pluginId)} accountScope={appShell.accountLifetime?.scope ?? null}
-                enabled={isFocused && (needsMachineExecution || !destination && catalogPending)} /> : null}
+                enabled={presented && (needsMachineExecution || !destination && catalogPending)} /> : null}
             <Stack.Screen options={headerOptions} />{body}
         </PageNavigationContextActionsProvider>
     </PluginMachineExecutionOriginPickerProvider>;
@@ -277,6 +279,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
               */}
             <PluginSurfaceFocusEligibilityProvider
                 active={isFocused}
+                presentationActive={presented}
                 currentUiContextActive={isFocused}
             >
                 <PluginPageBackStepProvider owner={locationOwner}>

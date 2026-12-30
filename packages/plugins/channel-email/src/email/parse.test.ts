@@ -96,6 +96,7 @@ describe('parseEmail content at the raw MIME boundary', () => {
     ['text/plain', 'New answer\nOn Monday Alice wrote:\n> ---------- Forwarded message ---------\n> Earlier lead', ''],
     ['text/html', '<p>New answer</p><div class="gmail_quote">On Monday Alice wrote:<blockquote>---------- Forwarded message ---------<p>Earlier lead</p></blockquote></div>', ''],
     ['text/html', '<p>New answer</p><div id="divRplyFwdMsg">From: Alice<br>Sent: Monday</div><div>---------- Forwarded message ---------<p>Earlier lead</p></div>', ''],
+    ['text/html', '<p>New answer</p><div id="divRplyFwdMsg">From: Alice<br>Sent: Monday</div>---------- Forwarded message ---------<br>Earlier lead', ''],
   ])('projects only the new %s answer when the earlier message was a forward (%s)', async (mediaType, body, threadHeader) => {
     const raw = message(body, `${threadHeader}Content-Type: ${mediaType}; charset=utf-8`, 'Re: Fwd: Lead');
     for (const quotedHistory of ['always', 'never'] as const) {

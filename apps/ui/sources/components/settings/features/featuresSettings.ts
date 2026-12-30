@@ -29,7 +29,6 @@ export const FEATURES_SETTINGS = defineSettingsPage({
             titleKey: 'settingsFeatures.generalTitle',
             settings: {
                 machinePickerSearch: {},
-                pathPickerSearch: {},
             },
         },
         optionalFeatures: {

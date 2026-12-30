@@ -21,7 +21,7 @@ import {
     registerAdmittedManagedEnrollmentNameReader, registerCurrentManagedMachineInventoryReader,
 } from './managedMachineInventorySnapshotReader';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
-import { readManagedNameForEnrollment } from '@/utils/sessions/machineDisplayNames';
+import { readManagedLaunchName, readManagedNameForEnrollment } from '@/utils/sessions/machineDisplayNames';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { isActionApprovalRequiredForAccount } from '@/sync/domains/settings/actionsSettings';
@@ -515,10 +515,12 @@ function getInventoryReader(serverId: string, accountId: string, homeId: string,
 
 /** Borrow the same active inventory as the host hook; the last current consumer releases its read and observation. */
 export function retainManagedMachineInventory(lifetime: ServerAccountScopeLifetime, listener: (entry: ManagedMachineInventoryEntry) => void,
-    selection?: Readonly<{ managedId?: string; enrolledMachineId?: string }>) {
+    selection?: Readonly<{ managedId?: string; enrolledMachineId?: string; expectedHomeId?: string }>) {
     const serverId = resolveServerProfileScopeIdForIdentifier(lifetime.scope.serverId) || lifetime.scope.serverId;
     const homeId = getServerProfileById(serverId)?.serverIdentityId;
-    if (!homeId || !lifetime.isCurrent()) throw Object.assign(new Error('Managed inventory Account is unavailable'), { code: 'plugin_resource_unavailable' });
+    if (!homeId || (selection?.expectedHomeId !== undefined && selection.expectedHomeId !== homeId) || !lifetime.isCurrent()) {
+        throw Object.assign(new Error('Managed inventory Account is unavailable'), { code: 'plugin_resource_unavailable' });
+    }
     const reader = getInventoryReader(serverId, lifetime.scope.accountId, homeId, selection?.managedId, false, execute,
         undefined, selection?.enrolledMachineId);
     const getSnapshot = () => reader.select(false);
@@ -836,17 +838,15 @@ registerCurrentManagedMachineInventoryReader((scope, homeId) => readCurrentManag
 registerAdmittedManagedEnrollmentNameReader(enrollment => {
     if (isEmbedWindowContext()) return undefined;
     const { scope, homeId, managedId, enrolledMachineId } = enrollment;
-    const lifetime = captureActiveServerAccountScopeLifetime();
-    if (!lifetime?.isCurrent() || lifetime.scope.accountId !== scope.accountId
-        || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, scope.serverId)) return undefined;
     const serverId = resolveServerProfileScopeIdForIdentifier(scope.serverId) || scope.serverId;
     if (getServerProfileById(serverId)?.serverIdentityId !== homeId) return undefined;
     // Borrow authorized List and Get receipts; labels never create demand.
     const exact = readCurrentManagedMachineInventoryMachines(scope, homeId, execute, enrolledMachineId, managedId);
-    const enrollmentRows = readCurrentManagedMachineInventoryMachines(scope, homeId, execute, enrolledMachineId);
+    const enrollmentRows = enrolledMachineId ? readCurrentManagedMachineInventoryMachines(scope, homeId, execute, enrolledMachineId) : undefined;
     const fleet = readCurrentManagedMachineInventoryMachines(scope, homeId, execute);
     const managed = indexInventoryRows(exact ?? EMPTY_ROWS).get(managedId)
         ?? indexInventoryRows(enrollmentRows ?? EMPTY_ROWS).get(managedId)
         ?? indexInventoryRows(fleet ?? EMPTY_ROWS).get(managedId);
-    return readManagedNameForEnrollment(enrollment, enrolledMachineId, managed);
+    if (enrolledMachineId) return readManagedNameForEnrollment(enrollment, enrolledMachineId, managed);
+    return managed?.homeId === homeId && managed.archivedAt === undefined ? readManagedLaunchName(managed) : undefined;
 });

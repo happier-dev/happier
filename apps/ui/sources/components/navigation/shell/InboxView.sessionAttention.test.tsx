@@ -203,6 +203,8 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
     router: { push: pushSpy, replace: replaceSpy },
 }).module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock({ translate: key => key }));
+vi.mock('@/components/ui/popover/Popover', async original =>
+    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
 vi.mock('expo-image', () => ({ Image: 'Image' }));
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 vi.mock('@/track/tracking', () => ({ tracking: null }));
@@ -244,13 +246,22 @@ describe('InboxView session attention', () => {
 
         expect(tree!.findAllByTestId('inbox.session_attention.session-1')).toHaveLength(1);
         expect(tree!.findAllByType(PermissionPromptCard)).toHaveLength(1);
-        expect(tree!.findAllByType(UserActionPromptCard)).toHaveLength(1);
+        expect(screen.findByTestId('inbox.question.ask_1.choice:0')).not.toBeNull();
 
         const text = screen.getTextContent();
         expect(text).toContain('Repo session');
         expect(text).toContain('Rebound workstation');
         expect(text).toContain('repo');
         expect(text).not.toContain('status.permissionRequired');
+    });
+
+    it('groups approvals before one Oldest section through the Inbox content', async () => {
+        const { InboxStatesSpecimen } = await import('@/components/dev/inbox/InboxStatesSpecimen');
+        const specimen = await renderAttentionScreen(<InboxStatesSpecimen scene="questionsOldest" />);
+        const sections = specimen.tree.root.findAll(node => typeof node.type === 'string'
+            && ['inbox.type.approval', 'inbox.type.oldest'].includes(node.props.testID));
+        expect(sections.map(section => section.props.testID)).toEqual(['inbox.type.approval', 'inbox.type.oldest']);
+        expect(specimen.getTextContent()).toContain('inbox.work.showFirst.oldestSection');
     });
 
     it('hides retained attention titles, paths and requests when content readiness is unknown', async () => {
@@ -338,7 +349,7 @@ describe('InboxView session attention', () => {
             expect(next).toHaveBeenCalledTimes(1);
             expect(next).toHaveBeenLastCalledWith({
                 excluding: null,
-                excludingAnsweredRequests: { address: paneSession, requestIds: new Set(['pane-request']) },
+                excludingAnsweredRequests: { address: paneSession, occurrences: [{ ...paneSession, requestId: 'pane-request' }] },
                 afterAnswer: true,
                 openItem: expect.any(Function),
             });

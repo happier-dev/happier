@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { Platform } from 'react-native';
 import { describe, expect, it, vi } from 'vitest';
+import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
 import { act, flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ExecutionRunRow } from './ExecutionRunRow';
@@ -41,6 +42,38 @@ async function renderRow(onPress?: () => void) {
 }
 
 describe('ExecutionRunRow', () => {
+    it.each(['completed', 'failed'] as const)('shows who could approve the last %s kept turn', async state => {
+        const error = {
+            code: 'execution_run_tool_refused',
+            refusedTool: { name: 'Bash', readOnly: false, reasonCode: 'execution_run_interaction_unavailable' },
+        };
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, inputTurns: {
+            occurrenceId: 'occurrence-1', last: { turnId: 'turn-1', inputIds: ['input-1'], state, error },
+        } }} />);
+        expect(screen.getTextContent()).toContain('runs.runDetails.toolApprovalUnavailableNamed');
+        standardCleanup();
+    });
+
+    it('says why an Agent stopped while keeping the Run marked Succeeded', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'succeeded', error: {
+            code: 'codex_output_limit',
+        } }} />);
+        expect(screen.getTextContent()).toContain('session.runtimeFailure.outputLimit');
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.status.succeeded');
+        standardCleanup();
+    });
+
+    it.each([
+        { code: 'coderabbit_rate_limit' },
+        { code: 'execution_run_transcript_custody_unavailable', message: 'Stable execution-run transcript fact was not admitted to durable custody' },
+    ])('keeps a succeeded Run readable when $code has no person-facing notice', async error => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'succeeded', error }} />);
+
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.status.succeeded');
+        expect(screen.getTextContent()).not.toContain(error.message ?? error.code);
+        standardCleanup();
+    });
+
     it('says what a Run waits for, and offers the answer only to the person who holds the question', async () => {
         const waiting = { ...run, waitingFor: 'project_setup_answer' } as const;
         const view = <><ExecutionRunRow run={waiting} serverId="home" /><ExecutionRunSetupAnswerNotice runId="run_1" serverId="home" /></>;
@@ -79,6 +112,15 @@ describe('ExecutionRunRow', () => {
     it('shows a computer Run waiting for approval after a turn has started', async () => {
         const screen = await renderScreen(<ExecutionRunRow run={{ ...run, turnInFlight: true, attentionKinds: ['permission'] }} />);
         expect(screen.getTextContent()).toContain('sessionAgentActivity.attention.permission');
+        standardCleanup();
+    });
+
+    it('shows a Run paused until its usage limit resets', async () => {
+        const usageLimitRecovery = ExecutionRunPublicStateSchema.shape.usageLimitRecovery.parse({
+            status: 'waiting', reason: 'usage_limit', resetAtMs: 2000, nextCheckAtMs: 2000,
+        });
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, turnInFlight: true, usageLimitRecovery }} />);
+        expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.waitingTitle');
         standardCleanup();
     });
 
@@ -132,6 +174,17 @@ describe('ExecutionRunRow', () => {
         }} />);
         expect(screen.getTextContent()).toContain('Haiku 4.5');
         expect(screen.getTextContent()).not.toContain('claude-haiku-4-5');
+        standardCleanup();
+    });
+
+    it('announces a failed Run cause on the open button', async () => {
+        const screen = await renderScreen(<ExecutionRunRow run={{ ...run, status: 'failed',
+            error: { code: 'provider_authorization_changed' } }} onPress={() => {}} />);
+        const row = screen.tree.root.findAll(node => typeof node.type === 'string'
+            && (node.props.role ?? node.props.accessibilityRole) === 'button'
+            && node.props.accessibilityHint === 'runs.openRun')[0]!;
+        expect(row.props.accessibilityLabel).toContain('Reviewer A');
+        expect(row.props.accessibilityLabel).toContain('settingsProviders.errors.accessChangedTitle');
         standardCleanup();
     });
 

@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, readFile, realpath } from 'node:fs/promises';
+import { access, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { resolveWindowsCommandOnPath } from '../process/index.js';
@@ -49,24 +49,40 @@ async function readInstalledCorepackEntrypoint(tool: string, processEnv: NodeJS.
     } catch { return null; }
 }
 
-/** Installed metadata only. Never boots a runtime, downloads a manager or invokes a PATH shim. */
+async function isDirectExecutable(entrypoint: string, windows: boolean): Promise<boolean> {
+    if (windows && !/\.exe$/i.test(entrypoint)) return false;
+    try {
+        await access(entrypoint, windows ? constants.F_OK : constants.X_OK);
+        return (await stat(entrypoint)).isFile();
+    } catch { return false; }
+}
+
+/** Resolves from installed files only, without invoking a version probe or the Corepack downloader. */
 export async function resolveInstalledJavaScriptTool(tool: string, processEnv: NodeJS.ProcessEnv = process.env, requestedVersion?: string): Promise<InstalledJavaScriptTool | null> {
+    const windows = process.platform === 'win32';
     if (tool === 'bun') {
         const runtime = resolveBunRuntimeCommandWithDeps(null, processEnv, {}, { resolveExplicitJavaScriptRuntimeCommand });
-        if (!runtime || !isAbsolute(runtime)) return null;
+        if (!runtime || !isAbsolute(runtime) || !await isDirectExecutable(runtime, windows)) return null;
         const version = runtime === process.execPath ? process.versions.bun : undefined;
         return { executablePath: runtime, args: [], ...(version ? { version } : {}) };
     }
     if (tool !== 'node' && !Object.hasOwn(packages, tool)) return null;
     const runtime = resolveDirectJavaScriptRuntimeCommand({ isBunRuntime: false, processEnv });
-    if (!runtime || !isAbsolute(runtime) || !/^node(?:\.exe)?$/i.test(basename(runtime))) return null;
-    const runtimeVersion = runtime === process.execPath ? process.versions.node : undefined;
-    if (tool === 'node') return { executablePath: runtime, args: [], ...(runtimeVersion ? { version: runtimeVersion } : {}) };
-    const candidates: { path: string; version?: string }[] = [];
-    if (process.platform === 'win32') {
-        const command = await resolveWindowsCommandOnPath(tool, processEnv);
-        if (command) {
-            candidates.push({ path: command });
+    const node = runtime && isAbsolute(runtime) && /^node(?:\.exe)?$/i.test(basename(runtime)) ? runtime : null;
+    const runtimeVersion = node === process.execPath ? process.versions.node : undefined;
+    if (tool === 'node') return node ? { executablePath: node, args: [], ...(runtimeVersion ? { version: runtimeVersion } : {}) } : null;
+    const candidates: { path: string; version?: string; fromPath?: true }[] = [];
+    const pin = requestedVersion?.replace(/\+sha(?:1|224|256|384|512)\.[0-9a-f]+$/i, '');
+    const hostPath = processEnv.PATH ?? (windows
+        ? Object.entries(processEnv).find(([key]) => key.toLowerCase() === 'path')?.[1]
+        : undefined) ?? '';
+    const pathDirectories = hostPath.split(delimiter).filter(Boolean);
+    if (windows) {
+        for (const directory of pathDirectories) {
+            const searchEnvironment = { ...processEnv, PATH: directory };
+            const command = resolveWindowsCommandOnPath(tool, searchEnvironment);
+            if (!command) continue;
+            candidates.push({ path: command, fromPath: true });
             // npm's Windows shims are siblings of the installed node_modules.
             for (const name of [...packages[tool], 'corepack']) {
                 const packageRoot = join(dirname(command), 'node_modules', name);
@@ -75,25 +91,43 @@ export async function resolveInstalledJavaScriptTool(tool: string, processEnv: N
                     if (record(pkg) && record(pkg.bin) && typeof pkg.bin[tool] === 'string') candidates.push({ path: resolve(packageRoot, pkg.bin[tool]) });
                 } catch { /* An absent package is not installation authority. */ }
             }
+            const executable = resolveWindowsCommandOnPath(tool, searchEnvironment, path => /\.exe$/i.test(path));
+            if (executable && executable !== command) candidates.push({ path: executable, fromPath: true });
         }
     } else {
-        for (const directory of (processEnv.PATH ?? '').split(delimiter).filter(Boolean)) {
+        for (const directory of pathDirectories) {
             const candidate = join(directory, tool);
-            try { await access(candidate, constants.X_OK); candidates.push({ path: candidate }); break; }
-            catch { /* Keep the host PATH selection order. */ }
+            try {
+                await access(candidate, constants.X_OK);
+                candidates.push({ path: candidate, fromPath: true });
+            } catch { /* Keep the host PATH selection order. */ }
         }
     }
-    for (const candidate of candidates) {
+    let fallback: InstalledJavaScriptTool | null = null;
+    let versionless: InstalledJavaScriptTool | null = null;
+    const resolveJavaScript = (entrypoint: string, version: string): InstalledJavaScriptTool | null => node ? {
+        executablePath: node, args: [entrypoint], version,
+        environmentOverlay: { PATH: [dirname(node), hostPath].filter(Boolean).join(delimiter) },
+    } : null;
+    let checkedCorepack = false;
+    for (const [index, candidate] of candidates.entries()) {
         const entrypoint = await realpath(candidate.path).catch(() => null);
-        if (!entrypoint || !/\.(?:c?js|mjs)$/i.test(entrypoint)) continue;
-        if (candidate.version) return { executablePath: runtime, args: [entrypoint], version: candidate.version,
-            environmentOverlay: { PATH: [dirname(runtime), processEnv.PATH ?? ''].filter(Boolean).join(delimiter) } };
+        if (!entrypoint) continue;
+        const javaScript = /\.(?:c?js|mjs)$/i.test(entrypoint);
+        if (candidate.version) {
+            const installed = resolveJavaScript(entrypoint, candidate.version);
+            if (installed && (!pin || candidate.version === pin)) return installed;
+            fallback ??= installed;
+            continue;
+        }
+        let corepack = false;
         for (let directory = dirname(entrypoint);;) {
             let pkg: unknown;
             try { pkg = JSON.parse(await readFile(join(directory, 'package.json'), 'utf8')); }
             catch { pkg = undefined; }
             if (pkg !== undefined) {
-                if (!record(pkg) || typeof pkg.name !== 'string' || (!packages[tool].includes(pkg.name) && pkg.name !== 'corepack')
+                corepack = record(pkg) && pkg.name === 'corepack';
+                if (!record(pkg) || typeof pkg.name !== 'string' || (!packages[tool].includes(pkg.name) && !corepack)
                     || typeof pkg.version !== 'string' || !/^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(pkg.version)) break;
                 const bin = typeof pkg.bin === 'string' ? pkg.bin : record(pkg.bin) ? pkg.bin[tool] : undefined;
                 if (typeof bin !== 'string') break;
@@ -101,18 +135,30 @@ export async function resolveInstalledJavaScriptTool(tool: string, processEnv: N
                 const within = relative(directory, declared);
                 if (isAbsolute(within) || within === '..' || within.startsWith(`..${process.platform === 'win32' ? '\\' : '/'}`)
                     || await realpath(declared).catch(() => null) !== entrypoint) break;
-                if (pkg.name === 'corepack') {
-                    const installed = await readInstalledCorepackEntrypoint(tool, processEnv, requestedVersion);
-                    if (installed) candidates.push(installed);
+                if (corepack) {
+                    if (!checkedCorepack) {
+                        checkedCorepack = true;
+                        const exact = pin ? await readInstalledCorepackEntrypoint(tool, processEnv, requestedVersion) : null;
+                        const selected = await readInstalledCorepackEntrypoint(tool, processEnv);
+                        const receipts = [exact, selected?.path === exact?.path ? null : selected]
+                            .filter(receipt => receipt !== null);
+                        candidates.splice(index + 1, 0, ...receipts);
+                    }
                     break;
                 }
-                return { executablePath: runtime, args: [entrypoint], version: pkg.version,
-                    environmentOverlay: { PATH: [dirname(runtime), processEnv.PATH ?? ''].filter(Boolean).join(delimiter) } };
+                const installed = javaScript ? resolveJavaScript(entrypoint, pkg.version)
+                    : await isDirectExecutable(entrypoint, windows) ? { executablePath: entrypoint, args: [], version: pkg.version } : null;
+                if (installed && (!pin || pkg.version === pin)) return installed;
+                fallback ??= installed;
+                break;
             }
             const parent = dirname(directory);
             if (parent === directory) break;
             directory = parent;
         }
+        if (!versionless && candidate.fromPath && !javaScript && !corepack && await isDirectExecutable(entrypoint, windows)) {
+            versionless = { executablePath: entrypoint, args: [] };
+        }
     }
-    return null;
+    return fallback ?? versionless;
 }

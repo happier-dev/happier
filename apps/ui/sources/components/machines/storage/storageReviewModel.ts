@@ -11,6 +11,7 @@ import { resolveMachineDiskAttentionKindV1, type MachineVitalsAttentionInputV1 }
 
 import { storagePathContains } from './storagePileModel';
 import { selectStorageHeadlineVolume, type StorageSummary, type StorageVolume } from './storageViewModel';
+import type { MachineStoragePileRef } from '@/sync/domains/machines/storage/machineStorageStore';
 import { storageVerdictStartsTicked } from '@/sync/domains/machines/storage/storageVerdictSelection';
 
 /**
@@ -29,6 +30,7 @@ export type StorageReviewRow = Readonly<{
   reason: StorageReasonV1;
   /** What a confirmation names for a Keep item ("3 files with changes"). */
   loses: readonly StorageReasonV1[];
+  holdingSessionIds: readonly string[];
   /** What the item takes on its disk (the page's "in the pile"); `freesBytes` is what comes back. */
   allocatedBytes: number;
   freesBytes: number;
@@ -76,13 +78,11 @@ export type StorageReviewApply = Readonly<{
   holders: readonly string[];
 }>;
 
-function holdingSessions(rows: readonly StorageReviewRow[]): string[] {
+function readHoldingSessionIds(reasons: readonly StorageReasonV1[]): string[] {
   const ids = new Set<string>();
-  for (const row of rows) {
-    for (const reason of [row.reason, ...row.loses]) {
-      const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
-      if (typeof sessionId === 'string' && sessionId.length > 0) ids.add(sessionId);
-    }
+  for (const reason of reasons) {
+    const sessionId = reason.code === 'in_use' ? reason.detail?.sessionId : undefined;
+    if (typeof sessionId === 'string' && sessionId.length > 0) ids.add(sessionId);
   }
   return [...ids];
 }
@@ -123,6 +123,7 @@ export function buildStorageReview(
         verdict: check.verdict,
         reason: check.reason,
         loses: check.loses ?? [],
+        holdingSessionIds: readHoldingSessionIds([check.reason, ...(check.loses ?? [])]),
         allocatedBytes: check.size.allocatedBytes,
         freesBytes: check.size.freesBytes,
         volumeId,
@@ -155,12 +156,14 @@ export function buildStorageReview(
 export function selectStorageReviewTicks(
   review: StorageReview,
   previous?: Readonly<{ review: StorageReview; selected: ReadonlySet<string> }>,
+  refs: readonly MachineStoragePileRef[] = [],
 ): ReadonlySet<string> {
   const before = new Map(previous?.review.going.map((row) => [row.itemId, row.verdict]));
+  const picked = new Set(refs.filter(ref => ref.explicitlyPicked).map(ref => ref.itemId));
   return new Set(review.going.filter((row) =>
     previous && before.get(row.itemId) === row.verdict
       ? previous.selected.has(row.itemId)
-      : storageVerdictStartsTicked(row.verdict),
+      : storageVerdictStartsTicked(row.verdict, picked.has(row.itemId)),
   ).map((row) => row.itemId));
 }
 
@@ -196,7 +199,7 @@ export function selectStorageReviewApply(
     count: items.length,
     ...sumOf(acting),
     onVolume: (volumeId) => sumOf(acting.filter((row) => row.volumeId === volumeId)),
-    holders: holdingSessions(acting),
+    holders: [...new Set(acting.flatMap((row) => row.holdingSessionIds))],
   };
 }
 

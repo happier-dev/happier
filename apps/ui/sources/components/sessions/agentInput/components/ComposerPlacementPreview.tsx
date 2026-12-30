@@ -81,7 +81,6 @@ export const ComposerPlacementPreview = React.memo(
     });
     const primaryChips = resolveLine(lines.primary);
     const secondaryChips = resolveLine(lines.secondary);
-    const chips = [...primaryChips, ...secondaryChips];
     const accessories = resolveLine(lines.accessories);
     const chipStyle = React.useCallback(
       () => AGENT_INPUT_ACTION_CHIP_STYLE,
@@ -97,11 +96,12 @@ export const ComposerPlacementPreview = React.memo(
       // Several placements can share a control id (Actions, location chips): a placement's own value wins.
       const value = props.values?.[descriptor.id] ?? props.values?.[descriptor.controlId];
       const iconOnly = ICON_ONLY_CONTROLS.has(descriptor.controlId);
+      const reorderable = canReorder && descriptor.line !== 'header';
       const chip = (
         <View
           key={descriptor.id}
           testID={`composer-placement-preview.chip:${descriptor.id}`}
-          style={[AGENT_INPUT_ACTION_CHIP_STYLE, iconOnly ? AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE : null, canReorder ? GRAB_CURSOR_STYLE : null]}
+          style={[AGENT_INPUT_ACTION_CHIP_STYLE, iconOnly ? AGENT_INPUT_ACTION_CHIP_ICON_ONLY_STYLE : null, reorderable ? GRAB_CURSOR_STYLE : null]}
         >
           {value?.mark ?? (descriptor.icon ? (
             <Icon
@@ -115,9 +115,22 @@ export const ComposerPlacementPreview = React.memo(
         </View>
       );
       // The whole chip is the drag body and the drop place, as a space in the strip is.
-      return canReorder ? <EntityFlatReorderRow key={descriptor.id} id={descriptor.id}>{() => chip}</EntityFlatReorderRow> : chip;
+      return reorderable ? <EntityFlatReorderRow key={descriptor.id} id={descriptor.id}>{() => chip}</EntityFlatReorderRow> : chip;
     };
     const chipLine = (name: 'primary' | 'secondary', descriptors: readonly AgentInputPlacementDescriptor[]) => {
+      if (phone) {
+        return (
+          <AgentInputScrollableChipRow
+            indicatorColor={tint}
+            containerStyle={PHONE_ROW_STYLE}
+            contentStyle={phoneRowContentStyle}
+            fadeLeftStyle={FADE_LEFT_STYLE}
+            fadeRightStyle={FADE_RIGHT_STYLE}
+          >
+            {descriptors.map(renderChip)}
+          </AgentInputScrollableChipRow>
+        );
+      }
       const row = (
         <View testID={`composer-placement-preview.line:${name}`}
           style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s2 }}>
@@ -125,11 +138,15 @@ export const ComposerPlacementPreview = React.memo(
         </View>
       );
       const binding = canReorder ? props.reorderFor?.(descriptors.map((descriptor) => descriptor.id)) : undefined;
-      return binding ? (
-        <EntityFlatReorderList binding={binding} axis="horizontal" testID={`composer-placement-preview.reorder:${name}`} alwaysOrganizing>
-          {row}
-        </EntityFlatReorderList>
-      ) : row;
+      return (
+        <View style={{ flex: 1, minWidth: 0 }}>
+          {binding ? (
+            <EntityFlatReorderList binding={binding} axis="horizontal" testID={`composer-placement-preview.reorder:${name}`} alwaysOrganizing>
+              {row}
+            </EntityFlatReorderList>
+          ) : row}
+        </View>
+      );
     };
     const menuTrigger = (
       <View pointerEvents="none">
@@ -143,6 +160,7 @@ export const ComposerPlacementPreview = React.memo(
         })}
       </View>
     );
+    const headerChips = resolveLine(lines.header);
     const sendDisc = (
       <View pointerEvents="none">
         <AgentInputSubmitButton
@@ -165,6 +183,11 @@ export const ComposerPlacementPreview = React.memo(
         pointerEvents={phone || canReorder ? 'box-none' : 'none'}
         style={[resolveAgentInputPanelStyle(theme), { gap: theme.space.s4 }]}
       >
+        {headerChips.length > 0 ? (
+          <View pointerEvents="none" style={{ flexDirection: 'row', gap: theme.space.s2 }}>
+            {headerChips.map(renderChip)}
+          </View>
+        ) : null}
         <View testID="composer-placement-preview.field" pointerEvents="none"
           style={{ flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, minHeight: 36, paddingHorizontal: theme.space.s6, paddingTop: theme.space.s4 }}>
           <Text variant="reading" numberOfLines={1} style={{ flex: 1, minWidth: 0, color: tint }}>{props.placeholder ?? t('session.inputPlaceholder')}</Text>
@@ -176,36 +199,19 @@ export const ComposerPlacementPreview = React.memo(
             ) : null,
           )}
         </View>
-        {phone ? (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 }}>
+        <View style={{ gap: theme.space.s2 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: phone ? theme.space.s8 : theme.space.s2 }}>
             {menuTrigger}
-            {/* One line that scrolls sideways, through the live row's own scroller and edge fades (ACCEPT-OPUS). */}
-            <AgentInputScrollableChipRow
-              indicatorColor={tint}
-              containerStyle={PHONE_ROW_STYLE}
-              contentStyle={phoneRowContentStyle}
-              fadeLeftStyle={FADE_LEFT_STYLE}
-              fadeRightStyle={FADE_RIGHT_STYLE}
-            >
-              {chips.map(renderChip)}
-            </AgentInputScrollableChipRow>
-            {sendDisc}
+            {chipLine('primary', primaryChips)}
+            {secondaryChips.length > 0 ? null : sendDisc}
           </View>
-        ) : (
-          <View style={{ gap: theme.space.s2 }}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 }}>
-              {menuTrigger}
-              <View style={{ flex: 1, minWidth: 0 }}>{chipLine('primary', primaryChips)}</View>
-              {secondaryChips.length > 0 ? null : sendDisc}
+          {secondaryChips.length > 0 ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: phone ? theme.space.s8 : theme.space.s2 }}>
+              {chipLine('secondary', secondaryChips)}
+              {sendDisc}
             </View>
-            {secondaryChips.length > 0 ? (
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 }}>
-                <View style={{ flex: 1, minWidth: 0 }}>{chipLine('secondary', secondaryChips)}</View>
-                {sendDisc}
-              </View>
-            ) : null}
-          </View>
-        )}
+          ) : null}
+        </View>
       </View>
     );
   },

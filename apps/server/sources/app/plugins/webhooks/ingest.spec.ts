@@ -155,10 +155,12 @@ describe("plugin webhook durable ingress owner", () => {
             chat: { id: 77, type: 'private' },
         } });
         const headers = { 'x-telegram-bot-api-secret-token': 'secret', 'content-type': 'application/json' };
-        const ingest = (body: string, token = 'secret') => ingestPluginWebhookV1({
+        const ingest = (body: string, token = 'secret', env: NodeJS.ProcessEnv = {}) => ingestPluginWebhookV1({
             opaqueRouteId: 'opaque-1', rawBody: new TextEncoder().encode(body),
-            headers: { ...headers, 'x-telegram-bot-api-secret-token': token }, dependencies: deps,
+            headers: { ...headers, 'x-telegram-bot-api-secret-token': token }, dependencies: deps, env,
         });
+        await expect(ingest(update, 'secret', { HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: 'https://private-broker.test' }))
+            .resolves.toEqual({ kind: 'rejected', statusCode: 503, code: 'unavailable' });
         await expect(ingest(update, 'wrong')).resolves.toMatchObject({ statusCode: 401 });
         for (const body of ['{', '{}', '{"update_id":"1001"}', '{"update_id":9007199254740993}']) {
             await expect(ingest(body)).resolves.toMatchObject({ statusCode: 401 });

@@ -153,7 +153,7 @@ export function useSessionRoleSelection(sessionId: string, roleId: string | null
  * Hands-off for the selected Role. The Switch edits the Role override when the Session permits it.
  */
 export function SessionHandsOffRow(props: Readonly<{ sessionId: string; serverId?: string | null; roleId: string }>) {
-    const { sessionRoles, selection, handsOff, sessionRestrictsWrites } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId);
+    const { selection, handsOff, sessionRestrictsWrites } = useSessionRoleSelection(props.sessionId, props.roleId, props.serverId);
     if (!selection) return null;
     return (
         <Item
@@ -167,10 +167,7 @@ export function SessionHandsOffRow(props: Readonly<{ sessionId: string; serverId
                     value={handsOff}
                     disabled={sessionRestrictsWrites}
                     onValueChange={(on) => {
-                        const existing = sessionRoles?.overrides[props.roleId];
-                        const { instructionsOverride: _instructions, ...fields } = existing ?? { roleId: props.roleId };
                         void roleActions.setSessionOverride(props.sessionId, {
-                            ...fields,
                             roleId: props.roleId,
                             workspaceWrites: on ? 'deny' : 'allow',
                         }, { serverId: props.serverId }).then(settleSessionRoleWrite);

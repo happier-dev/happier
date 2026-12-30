@@ -251,7 +251,7 @@ function ArtifactEditProposalCard(props: ArtifactEditProposalProps): React.React
   const [busy, setBusy] = React.useState<Busy>(null);
   // A later version still takes the edit where its words stand exactly once; Accept applies it there.
   const standsInAdmitted = React.useMemo(() => admitted !== null && typeof admitted.body === 'string'
-    && locateDocPassageV1({ target: proposal.target, source: admitted.body, revision: admitted.revision }).state !== 'detached',
+    && locateDocPassageV1({ target: proposal.target, source: admitted.body, revision: admitted.revision, allowRevised: false }).state !== 'detached',
   [admitted, proposal.target]);
   const basisCurrency: Currency = admitted ? revisionCurrency(currentRevision, base) : 'unknown';
   const currency: Currency = refusal === 'movedOn' ? 'movedOn'

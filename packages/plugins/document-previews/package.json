@@ -16,15 +16,37 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./office-action-contract": {
+      "happier-source": "./src/office/officeActionContract.ts",
+      "types": "./dist/office/officeActionContract.d.ts",
+      "default": "./dist/office/officeActionContract.js"
+    },
+    "./action-ids": {
+      "happier-source": "./src/office/officeActionIds.ts",
+      "types": "./dist/office/officeActionIds.d.ts",
+      "default": "./dist/office/officeActionIds.js"
+    },
+    "./first-page": {
+      "happier-source": "./src/formats/firstPage.ts",
+      "types": "./dist/formats/firstPage.d.ts",
+      "default": "./dist/formats/firstPage.js"
+    },
     "./happier-plugin-ui/docx": "./src/ui/docx.ts",
     "./happier-plugin-ui/xlsx": "./src/ui/xlsx.ts",
+    "./happier-plugin-ui/office-selection": "./src/ui/office/OfficeSelectionCutout.tsx",
     "./happier-plugin-ui/pptx": "./src/ui/pptx.ts",
     "./happier-plugin-ui/zip": "./src/ui/zip.ts",
-    "./happier-plugin-ui/epub": "./src/ui/epub.ts"
+    "./happier-plugin-ui/epub": "./src/ui/epub.ts",
+    "./happier-plugin-ui/hosted-web/office-xlsx/index.html": "./src/ui/hosted-web/office-xlsx/index.html",
+    "./happier-plugin-ui/hosted-web/office-docx/index.html": "./src/ui/hosted-web/office-docx/index.html"
   },
-  "files": ["src", "dist", ".happier-plugin", "package.json"],
+  "happierPluginUi": {
+    "browserOnlyArtifacts": ["office-xlsx", "office-docx"]
+  },
+  "files": ["src", "dist", ".happier-plugin", ".happier-plugin-build", "package.json"],
   "scripts": {
-    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json",
+    "build": "node ../../../scripts/workspaces/buildTypeScriptPackageDist.mjs -p tsconfig.json --happier-staged-output-script build:ui",
+    "build:ui": "happier-plugin-build-ui",
     "build:finite": "pnpm --silent run build",
     "project:finite": "node --experimental-strip-types ../../../apps/cli/scripts/build-owned/checkBundledPluginWorkspace.mjs",
     "test": "../../../apps/stack/bin/hstack-exec --script=test:local",
@@ -34,15 +56,25 @@
     "typecheck:local": "node ../../../scripts/workspaces/runTypeScriptCli.mjs --noEmit -p tsconfig.json"
   },
   "dependencies": {
+    "@betteroffice/docx": "0.8.0",
+    "@betteroffice/docx-react": "0.8.0",
+    "@betteroffice/fonts": "0.6.1",
+    "@betteroffice/pptx": "0.8.0",
+    "@betteroffice/pptx-react": "0.8.0",
+    "@betteroffice/xlsx": "0.8.0",
+    "@betteroffice/xlsx-react": "0.8.0",
     "@happier-dev/plugin-sdk": "0.0.0",
     "@happier-dev/plugin-ui": "0.0.0",
+    "docxodus": "17.3.0",
     "fflate": "^0.4.9",
     "saxes": "^6.0.0"
   },
   "devDependencies": {
     "@happier-dev/protocol": "0.0.0",
+    "@types/node": "^22.0.0",
     "@types/react": "~19.3.0",
     "react": "19.3.0",
+    "react-dom": "19.3.0",
     "react-native": "0.88.2",
     "typescript": "^5.9.2",
     "vitest": "^5.1.2"

@@ -20,7 +20,7 @@ import type { ScmDiffSummaryResult } from '@happier-dev/protocol/scm/diffSummary
 import { ScmDiffSummaryResultClearInputSchema, ScmDiffSummaryResultListInputSchema, ScmDiffSummaryResultReadInputSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import { executeScmDiffSummaryClear } from '@happier-dev/protocol/scm';
 import { buildReviewUnits } from '@happier-dev/protocol/scm/comparisonOccurrences';
-import type { ScmReviewedMarksSource, ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm/reviewedMarks';
+import { readScmLiveReviewedMarksSource, type ScmReviewedMarksSource, type ScmReviewedUnmarkInput } from '@happier-dev/protocol/scm/reviewedMarks';
 import type { ScmActionExecute, ActionExecutorContext, ScmComparison, ScmReviewedMarkInput, ScmReviewedMarkResponse, ScmActionId, ScmHostingRepositoryDescribePublishTargetsRequest, ScmHostingRepositoryDescribePublishTargetsResponse, ScmHostingRepositoryPublishRequest, ScmHostingRepositoryPublishResponse, ScmPullRequestCheckoutRequest, ScmPullRequestCheckoutResponse, ScmPullRequestGetRequest, ScmPullRequestGetResponse, ScmPullRequestListRequest, ScmPullRequestListResponse, ScmPullRequestOpenComposeRequest, ScmPullRequestOpenComposeResponse, ScmPullRequestOpenOrReuseRequest, ScmPullRequestOpenOrReuseResponse, ScmPullRequestPrepareWorktreeRequest, ScmPullRequestPrepareWorktreeResponse, ScmPullRequestRunStackedRequest, ScmPullRequestRunStackedResponse, ScmReviewWorkspaceMaterializePreparedRequest, ScmReviewWorkspaceMaterializePreparedResponse, ScmRepositoryCloneInput, ScmRepositoryCloneOutput, ScmRepositoryInitRequest, ScmRepositoryInitResponse, ScmRepositoryRemoveIndexLockRequest, ScmRepositoryRemoveIndexLockResponse } from '@happier-dev/protocol';
 import { admitScmRemotePolicy } from '@happier-dev/protocol/scm/remotePolicy';
 import { parseScmPatchPaths } from '@happier-dev/protocol/scm';
@@ -337,17 +337,16 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                                 if (!status.success || !status.snapshot?.repo.rootPath || status.snapshot.repo.rootPath !== authorized.cwd) return reviewUnavailable;
                                 if ('reset' in request) return params.executeReviewedMarks!({ repositoryRootPath: status.snapshot.repo.rootPath,
                                     source: request.source, changeKeys: [] }, request, false);
-                                const groups = await Promise.all(status.snapshot.entries.map(async entry => {
-                                    const areas = status.snapshot!.capabilities.supportedDiffAreas;
-                                    return (await Promise.all(areas.map(async area => {
-                                        const diff = await selection.backend.diffFile({ context, request: { cwd: authorized.cwd, path: entry.path, previousPath: entry.previousPath ?? undefined, area } });
+                                const source = await readScmLiveReviewedMarksSource({
+                                    repositoryRootPath: status.snapshot.repo.rootPath, source: request.source, snapshot: status.snapshot,
+                                    readDiff: async (entry, area) => {
+                                        const diff = await selection.backend.diffFile({ context, request: {
+                                            cwd: authorized.cwd, path: entry.path, previousPath: entry.previousPath ?? undefined, area,
+                                        } });
                                         if (!diff.success) throw new Error('Live change evidence is unavailable');
-                                        const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';
-                                        return buildReviewUnits(entry.path, layer, diff.diff ?? '').map(unit => unit.key);
-                                    }))).flat();
-                                }));
-                                const source: ScmReviewedMarksSource = { repositoryRootPath: status.snapshot.repo.rootPath,
-                                    source: request.source, changeKeys: groups.flat() };
+                                        return diff.diff ?? '';
+                                    },
+                                });
                                 if ('changeKeys' in request && request.changeKeys.some(key => !source.changeKeys.includes(key))) return { success: false, errorCode: 'reviewed_marks_invalid_selection', error: 'Content keys no longer belong to the live diff.' };
                                 return params.executeReviewedMarks!(source, request, params.actionId === 'scm.diffSummary.reviewed.mark');
                             },
@@ -397,7 +396,8 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
             const admitSource = (source: ScmComparison['source']) => admitReviewScope(params, { cwd: authorized.cwd,
                 ...(request.sessionId ? { sessionId: request.sessionId } : {}),
                 ...(typeof source.sessionId === 'string' ? { sourceSessionId: source.sessionId } : {}) });
-            if (!request.comparisonId && (!request.source || !await admitSource(request.source))) return unavailable;
+            const opensEndpoints = request.projection?.kind === 'index' && request.projection.openEndpoints === true;
+            if ((!request.comparisonId || opensEndpoints) && (!request.source || !await admitSource(request.source))) return unavailable;
             const admittedSourceRead = scmRpcOperationContextStorage.getStore()?.context.localActionContext?.scmPullRequestComparisonRead;
             const readPullRequestComparisonPage = admittedSourceRead && !request.comparisonId && request.source?.kind === 'pullRequest'
                 && sameStrictJsonValue(admittedSourceRead.sourceAction, request.source.locator.sourceAction)
@@ -411,7 +411,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
                 if (request.comparisonId && request.projection) {
                     const page = await readCapturedScmComparisonPage({ ...request, comparisonId: request.comparisonId,
                         cwd: authorized.cwd, projection: request.projection });
-                    if (page.success && !await admitSource(page.comparison.source)) return unavailable;
+                    if (page.success && !opensEndpoints && !await admitSource(page.comparison.source)) return unavailable;
                     return page;
                 }
                 const captured = request.comparisonId

@@ -11,9 +11,9 @@
 // Rust targets; pass `--musl` on musl hosts (the artifact name stays
 // platform-arch because one host has exactly one libc).
 import { spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, mkdirSync, readdirSync, renameSync, rmSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareRustToolchain, readPinnedRustChannel, resolveRustCargoBinDir } from "./ensure-rust-toolchain.mjs";
 import { readFileSync } from "node:fs";
@@ -30,6 +30,45 @@ function publishNativeArtifact(source, artifact, executable = false) {
   } finally {
     rmSync(pending, { force: true });
   }
+}
+
+const readIfPresent = path => {
+  try { return readFileSync(path); }
+  catch (error) { if (error?.code === "ENOENT") return null; throw error; }
+};
+// Beside the artifact: the inputs it was built from, and its bytes. The dot keeps it out of the published files.
+const recordPath = artifact => join(dirname(artifact), `.built.${basename(artifact)}.json`);
+
+function isBuiltFrom(artifact, inputIdentity) {
+  const record = readIfPresent(recordPath(artifact));
+  if (!record) return false;
+  let built;
+  try { built = JSON.parse(record.toString("utf8")); } catch { return false; }
+  const bytes = built?.inputIdentity === inputIdentity && readIfPresent(artifact);
+  return Boolean(bytes) && createHash("sha256").update(bytes).digest("hex") === built.sha256;
+}
+
+/**
+ * Compiles an artifact unless the package, or the checkout this one was captured from, holds one built from the same
+ * inputs. Compiling the addon takes over a minute and a gigabyte, and a test did that again for each Home it started.
+ */
+async function buildArtifact({ packageDir, artifactDir, name, env, readInputIdentity, executable = false, compile }) {
+  const inputIdentity = readInputIdentity();
+  const artifact = join(artifactDir, name);
+  const own = join(packageDir, "native");
+  const source = env.HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR;
+  for (const native of source ? [own, join(source, "packages", "iroh-native", "native")] : [own]) {
+    const built = join(native, name);
+    if (!isBuiltFrom(built, inputIdentity)) continue;
+    if (resolve(built) !== resolve(artifact)) publishNativeArtifact(built, artifact, executable);
+    return artifact;
+  }
+  publishNativeArtifact(await compile(), artifact, executable);
+  // Sources that changed meanwhile leave no record: nobody knows which of them went in.
+  if (resolve(artifactDir) === resolve(own) && readInputIdentity() === inputIdentity) {
+    writeFileSync(recordPath(artifact), JSON.stringify({ inputIdentity, sha256: createHash("sha256").update(readFileSync(artifact)).digest("hex") }));
+  }
+  return artifact;
 }
 
 const crateLibName = "happier_iroh_node";
@@ -149,30 +188,32 @@ export async function buildNodeAddon({
         env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER || "aarch64-linux-gnu-gcc",
     };
   }
-  const crateDir = join(packageDir, "rust", "happier-iroh-node");
-  const cargoArgs = ["build", "--locked", "--manifest-path", join(crateDir, "Cargo.toml"), "--target", target];
-  if (profile === "release") {
-    cargoArgs.push("--release");
-  }
-  if (testRelayFixture) {
-    cargoArgs.push("--features", "test-relay-fixture");
-  }
-  if (offline) {
-    cargoArgs.push("--offline");
-  }
-
-  const pathName = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
-  await runCommand("cargo", cargoArgs, {
-    cwd: packageDir,
-    env: { ...buildEnv, CARGO_TARGET_DIR: cargoTargetDir,
-      [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
-  });
-
-  const dylib = join(cargoTargetDir, target, profile, DYLIB_NAMES[platform]);
   // Relay-fixture bytes are development-only and must never share the package's
   // publishable `native/` directory with the ordinary lifecycle addon.
-  const artifact = join(artifactDir, resolveArtifactName(platform, arch, { testRelayFixture }));
-  publishNativeArtifact(dylib, artifact);
+  const artifact = await buildArtifact({ packageDir, artifactDir, env, name: resolveArtifactName(platform, arch, { testRelayFixture }),
+    readInputIdentity: () => readInputIdentity({ packageDir, configuration: { target, profile, testRelayFixture, rustFlags: env.RUSTFLAGS ?? "" },
+      files: ["rust-toolchain.toml", "scripts/build-node-addon.mjs"], folder: "rust" }), compile: async () => {
+    const crateDir = join(packageDir, "rust", "happier-iroh-node");
+    const cargoArgs = ["build", "--locked", "--manifest-path", join(crateDir, "Cargo.toml"), "--target", target];
+    if (profile === "release") {
+      cargoArgs.push("--release");
+    }
+    if (testRelayFixture) {
+      cargoArgs.push("--features", "test-relay-fixture");
+    }
+    if (offline) {
+      cargoArgs.push("--offline");
+    }
+
+    const pathName = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
+    await runCommand("cargo", cargoArgs, {
+      cwd: packageDir,
+      env: { ...buildEnv, CARGO_TARGET_DIR: cargoTargetDir,
+        [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
+    });
+
+    return join(cargoTargetDir, target, profile, DYLIB_NAMES[platform]);
+  } });
   if (!testRelayFixture && !addonOnly) {
     await buildSessionHolder({ packageDir, env: buildEnv, cargoTargetDir, artifactDir, platform, arch, profile, musl, offline, runCommand });
     await buildSessionTargetHolders({ packageDir, env, cargoTargetDir, artifactDir, profile, offline, runCommand, prepareTargetToolchain });
@@ -197,10 +238,9 @@ export async function buildSessionTargetHolders({
   runCommand = runCargo,
   prepareTargetToolchain = prepareSessionTargetToolchain,
 } = {}) {
-  // Preparation may download the two musl standard libraries; an offline build uses what is installed.
-  if (!offline) await prepareTargetToolchain({ packageDir, env });
   const pathName = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
   const artifacts = [];
+  let prepared = offline;
   for (const arch of arches) {
     const target = SESSION_TARGET_HOLDER_RUST_TARGETS[arch];
     if (!target) throw new Error(`No Session target holder for ${arch}`);
@@ -208,14 +248,18 @@ export async function buildSessionTargetHolders({
       "--bin", "happier-session-holder", "--target", target];
     if (profile === "release") cargoArgs.push("--release");
     if (offline) cargoArgs.push("--offline");
-    await runCommand("cargo", cargoArgs, {
-      cwd: packageDir,
-      env: { ...env, CARGO_TARGET_DIR: cargoTargetDir, RUSTFLAGS: SESSION_TARGET_HOLDER_RUST_FLAGS,
-        [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
-    });
-    const artifact = join(artifactDir, resolveSessionTargetHolderArtifactName(arch));
-    publishNativeArtifact(join(cargoTargetDir, target, profile, "happier-session-holder"), artifact, true);
-    artifacts.push(artifact);
+    artifacts.push(await buildArtifact({ packageDir, artifactDir, env, name: resolveSessionTargetHolderArtifactName(arch), executable: true,
+      readInputIdentity: () => readSessionTargetHolderInputIdentity({ packageDir, arch, profile }), compile: async () => {
+        // Preparation may download the two musl standard libraries; an offline build uses what is installed.
+        if (!prepared) await prepareTargetToolchain({ packageDir, env });
+        prepared = true;
+        await runCommand("cargo", cargoArgs, {
+          cwd: packageDir,
+          env: { ...env, CARGO_TARGET_DIR: cargoTargetDir, RUSTFLAGS: SESSION_TARGET_HOLDER_RUST_FLAGS,
+            [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
+        });
+        return join(cargoTargetDir, target, profile, "happier-session-holder");
+      } }));
   }
   return artifacts;
 }
@@ -246,14 +290,14 @@ export function readSessionTargetHolderInputIdentity({ packageDir = defaultPacka
 }
 
 function readHolderInputIdentity({ packageDir, target, profile, rustFlags }) {
-  const hash = createHash("sha256").update(JSON.stringify({ target, profile, rustFlags }));
-  const add = relativePath => {
-    let bytes = null;
-    try { bytes = readFileSync(join(packageDir, relativePath)); }
-    catch (error) { if (error?.code !== "ENOENT") throw error; }
-    hash.update(relativePath).update("\0").update(bytes ?? "<absent>").update("\0");
-  };
-  for (const file of ["rust-toolchain.toml", "rust/Cargo.toml", "rust/Cargo.lock", "rust/happier-session-holder/Cargo.toml"]) add(file);
+  return readInputIdentity({ packageDir, configuration: { target, profile, rustFlags }, folder: "rust/happier-session-holder/src",
+    files: ["rust-toolchain.toml", "rust/Cargo.toml", "rust/Cargo.lock", "rust/happier-session-holder/Cargo.toml"] });
+}
+
+function readInputIdentity({ packageDir, configuration, files, folder }) {
+  const hash = createHash("sha256").update(JSON.stringify(configuration));
+  const add = relativePath => hash.update(relativePath).update("\0").update(readIfPresent(join(packageDir, relativePath)) ?? "<absent>").update("\0");
+  for (const file of files) add(file);
   const visit = relativeDir => {
     let entries;
     try { entries = readdirSync(join(packageDir, relativeDir), { withFileTypes: true }); }
@@ -261,11 +305,12 @@ function readHolderInputIdentity({ packageDir, target, profile, rustFlags }) {
     entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const entry of entries) {
       const relativePath = `${relativeDir}/${entry.name}`;
+      if (relativePath === "rust/target") continue; // What Cargo made.
       if (entry.isDirectory()) visit(relativePath);
       else add(relativePath);
     }
   };
-  visit("rust/happier-session-holder/src");
+  visit(folder);
   return hash.digest("hex");
 }
 
@@ -288,16 +333,16 @@ export async function buildSessionHolder({
   if (offline) cargoArgs.push("--offline");
   const pathName = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
   const rustFlags = resolveSessionHolderRustFlags(target);
-  await runCommand("cargo", cargoArgs, {
-    cwd: packageDir,
-    env: { ...env, CARGO_TARGET_DIR: cargoTargetDir,
-      ...(rustFlags ? { RUSTFLAGS: [env.RUSTFLAGS, rustFlags].filter(Boolean).join(" ") } : {}),
-      [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
-  });
-  const built = join(cargoTargetDir, target, profile, `happier-session-holder${platform === "win32" ? ".exe" : ""}`);
-  const artifact = join(artifactDir, resolveSessionHolderArtifactName(platform, arch));
-  publishNativeArtifact(built, artifact, platform !== "win32");
-  return artifact;
+  return await buildArtifact({ packageDir, artifactDir, env, name: resolveSessionHolderArtifactName(platform, arch), executable: platform !== "win32",
+    readInputIdentity: () => readSessionHolderInputIdentity({ packageDir, env, platform, arch, profile, musl }), compile: async () => {
+      await runCommand("cargo", cargoArgs, {
+        cwd: packageDir,
+        env: { ...env, CARGO_TARGET_DIR: cargoTargetDir,
+          ...(rustFlags ? { RUSTFLAGS: [env.RUSTFLAGS, rustFlags].filter(Boolean).join(" ") } : {}),
+          [pathName]: [env[pathName], resolveRustCargoBinDir(env)].filter(Boolean).join(delimiter) },
+      });
+      return join(cargoTargetDir, target, profile, `happier-session-holder${platform === "win32" ? ".exe" : ""}`);
+    } });
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

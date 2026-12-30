@@ -219,6 +219,8 @@ describe("a sign-in made for another person's computer", () => {
                 ["/v1/machines/maintenance/set", "POST", { machineId: machine.id, window: null,
                     grants: { reboot: "automatic", osUpdates: "ask", happierUpdates: "off" } }, 200],
                 ["/v1/machines/always-on/enrollment/set", "POST", { machineId: machine.id, enabled: true, termsAcceptance }, 200],
+                [`/v1/machines/${machine.id}/installation-data-key`, "PUT", { installationDataEncryptionKey: "unusable" }, 400],
+                [`/v1/machines/${machine.id}/content-key/transition`, "POST", {}, 400],
                 [`/v1/account/directory-links/${issuerServerIdentityId}`, "DELETE", { v: 1 }, 200],
                 ["/v1/account/legal/terms-acceptance", "POST", { context: "cloud_machine", termsAcceptance }, 200],
                 ["/v1/account/encryption/released-content", "POST", { artifacts: [], todos: [] }, 200],

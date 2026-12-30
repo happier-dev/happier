@@ -4,7 +4,7 @@ import type { AccountPlanResponseV1, PlanPriceV1, SupporterOfferV1 } from "@happ
 import { normalizePlanBillingSource, SERVER_MONITOR_ADD_ON_PACK_SIZE, withoutHostedVoiceAllowance } from "@happier-dev/protocol/plans/accountPlanV1";
 
 import { readArtifactStorageUsageInTx } from "@/app/artifacts/artifactStorageService";
-import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readDeploymentCredentialCustody, readPrivateDeploymentBrokerOrigin } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { countAccountManagedServersInTx, countAccountServerMonitorsInTx, readAccountManagedServerEnrollmentsInTx, readAccountPlanEntitlementInTx, readAlwaysOnCapacityInTx, resolveHostedAccountLimits, withAlwaysOnLimits } from "./accountPlanEntitlement";
 import { readSubscriberOffersInTx } from "@/app/billing/subscriberIntake";
 import { isLiveProductionStorePlan, isPolarAccountPlanInterval } from "@/app/billing/billingFacts";
@@ -85,6 +85,13 @@ export async function readAccountPlanQuotaInTx(tx: Tx, input: PlanQuotaInput, lo
         entitlement: resolveHostedAccountLimits(table, entitlement, table.config?.alwaysOn ? capacity : null),
         ...(capacity && { extraAlwaysOnServers: capacity.managedServers.addOnUnits }),
     });
+}
+
+export function readHomePlanOffers() {
+    return {
+        deploymentCredentialCustody: readDeploymentCredentialCustody(),
+        privateBrokerConfigured: readPrivateDeploymentBrokerOrigin() !== undefined,
+    };
 }
 
 /**
@@ -170,12 +177,14 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         } else {
             return [];
         }
-        const { planId: id, renews, subscriptionId } = candidate;
+        const { planId: id, renews, subscriptionId, interval } = candidate;
         const endsAt = candidate.endsAt?.getTime() ?? null;
         return [{
             id, name: table.ok ? table.plans.get(id)?.name ?? id : id, source, endsAt, renews,
             overdue: candidate.voiceBillingBlocked || (renews && endsAt !== null && endsAt < now.getTime()),
             ...(source === "polar" && subscriptionId && { subscriptionId }),
+            ...(source === "polar" && interval && { interval }),
+            ...(source === "polar" && planCandidates.verified && renews && candidate.nextPlan && { nextPlan: candidate.nextPlan }),
         }];
     });
     const polarPlan = planCandidates?.verified ? effectivePolarContract : undefined;
@@ -211,6 +220,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 renews,
                 ...(polarPlan?.interval && { interval: polarPlan.interval }),
                 ...(renews && polarPlan?.nextInterval && { nextInterval: polarPlan.nextInterval }),
+                ...(renews && polarPlan?.nextPlan && { nextPlan: polarPlan.nextPlan }),
                 graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
                 // A failed renewal already carries the next period's end while the provider may try again.
                 overdue: renews && endsAt !== null
@@ -239,11 +249,11 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
         contributor: contributor ? toContributorPass(contributor) : null,
         walletAvailable: { apple: wallet.apple !== null, google: wallet.google !== null },
         ...(paidVault && { backupVaultSubscription: {
-            storageBytes: paidVault.storageBytes, renews: paidVault.renews, endsAt: paidVault.endsAt,
+            subscriptionId: paidVault.subscriptionId, storageBytes: paidVault.storageBytes, renews: paidVault.renews, endsAt: paidVault.endsAt,
         } }),
         ...(backupVaultReplacement && { backupVaultReplacement }),
         offers: {
-            deploymentCredentialCustody: readDeploymentCredentialCustody(),
+            ...readHomePlanOffers(),
             voicePacks,
             baseLimits: params.bits.plans && table.ok ? table.base : null,
             graceDays: table.ok ? table.graceDays : 0,

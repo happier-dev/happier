@@ -83,7 +83,7 @@ export function buildInboxSessionReasonLine(
       reason = presentSessionRuntimeIssue(issue, { sessionRestart: readSessionRestart(candidate.session) }).summary;
     }
     if (!reason && candidate.reasons.hasBlockedPendingDelivery) reason = t(candidate.awareness.othersMessageWaiting
-      ? 'inbox.messageWaitingResume' : 'session.pendingMessages.deliveryBlockedReasons.unknown');
+      ? 'inbox.messageWaitingResume' : 'inbox.messageMaybeNotArrived');
     const { state } = candidate.workStatus;
     if (!options.underReadyHeading || (state !== 'finished_unseen' && state !== 'unread')) reason ??= readInboxSessionNeed(candidate);
   }

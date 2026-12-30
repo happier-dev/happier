@@ -20,7 +20,6 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { ProjectSourceV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { logger } from '@/ui/logger';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProjectReadinessActionForHost } from './projectReadiness';
 import { DeploymentDomainHeaderV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainV1';
@@ -45,8 +44,12 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
   } = {}) {
   let recordedTime = 1_800_000_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => recordedTime++);
+  const accountId = 'account';
+  const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const detail = createDeploymentEnvironmentDetailV1();
-  Object.assign(detail.environment, { id: 'production', projectSourceId: 'project', controllerMachineId: 'controller', revision: 2 });
+  Object.assign(detail.environment, { id: 'production', projectSourceId: 'project', controllerMachineId: 'controller', revision: 2,
+    owner: { kind: 'account', accountId }, createdByAccountId: accountId });
   detail.targetLinks = [];
   detail.content.template = { templateRef: { sourceId: 'catalog', itemId: 'postgres', version: '1',
       ref: { kind: 'version', version: '1' } },
@@ -55,7 +58,7 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
   let metadataReads = 0;
   let projectSourceReads = 0;
   let healthSourceReads = 0;
-  const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'account' }, audience: [], createdByAccountId: 'account' });
+  const projectSource = ProjectSourceV1Schema.parse({ id: 'project', revision: 1, name: 'App', owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId });
   const additionalEnvironments = new Map<string, typeof detail>();
   const receipts = new Map<string, DeploymentReceiptDetailV1>();
   const domains: Array<ReturnType<typeof DeploymentDomainHeaderV1Schema.parse>> = [];
@@ -90,18 +93,18 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     if (new URL(String(url)).pathname === '/v3/automations') { healthSourceReads++; return { status: 200,
       data: { automations: [], nextCursor: null } }; }
     const link = detail.targetLinks.find(item => url.endsWith(`/${item.targetLink.contentArtifactId}`));
-    if (link) return { status: 200, data: { id: link.targetLink.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+    if (link) return { status: 200, data: { id: link.targetLink.contentArtifactId, ownerAccountId: accountId, access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(link.content) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
     const receipt = [...receipts.values()].find(item => url.endsWith(`/${item.deployment.contentArtifactId}`));
-    if (receipt) return { status: 200, data: { id: receipt.deployment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+    if (receipt) return { status: 200, data: { id: receipt.deployment.contentArtifactId, ownerAccountId: accountId, access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Deployment receipt' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(receipt.content) }),
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } };
-    return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: 'owner', access: 'owner',
+    return { status: 200, data: { id: detail.environment.contentArtifactId, ownerAccountId: accountId, access: 'owner',
       publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
       header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'App' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) }),
@@ -113,8 +116,8 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     throw new Error('Unexpected Account mutation');
   });
   const identity = createFilesystemEffectAdmission();
-  const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'account' });
-  const deps = createDaemonDeploymentActionDeps({ credentials: { token: 'fixture', encryption: null },
+  const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => accountId });
+  const deps = createDaemonDeploymentActionDeps({ credentials: { token, encryption: null },
     serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: 'controller',
     async resolveRequesterIdentity(context) {
       const requester = await identity.resolveActionRequester!(context);
@@ -128,8 +131,6 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     nativeReads.push(request.actionId);
     throw new Error('Unexpected native transport');
   } });
-  const token = `header.${Buffer.from(JSON.stringify({ sub: 'account', tokenEpoch: 1,
-    provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentialedExecutor = createCliActionExecutorFromCredentials({ credentials: { token, encryption: null },
     serverId: 'home', serverApiUrl: 'https://home.test', serverIdentityId: 'srv_home', machineId: 'controller',
     projectReadinessRead: deps.projectReadinessRead,
@@ -190,7 +191,6 @@ describe('Project readiness through the public Action', () => {
   });
   it('keeps admitted backup and secret facts when the health source transport fails', async () => {
     const f = readinessFixture();
-    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     f.detail.content.backup = { notNeeded: true };
     f.detail.secretScope = { status: 'ready', reason: 'secret_scope_current', requiredGrantCount: 0, missingGrantCount: 0 };
     // The HTTP boundary fails; the saved-source reader and composite stay real.
@@ -199,15 +199,12 @@ describe('Project readiness through the public Action', () => {
       projectId: 'project', environments: [{ environmentId: 'production', expectedRevision: 2 }] },
     { surface: 'ui', serverId: 'home', runtimeAccountId: 'account' });
     expect(result).toMatchObject({ ok: true, result: { status: 'unavailable', facts: expect.arrayContaining([
-      expect.objectContaining({ kind: 'health', status: 'unavailable' }),
-      expect.objectContaining({ kind: 'alerts', status: 'unavailable' }),
+      expect.objectContaining({ kind: 'health', status: 'unavailable', reason: 'server_unreachable' }),
+      expect.objectContaining({ kind: 'alerts', status: 'unavailable', reason: 'server_unreachable' }),
       expect.objectContaining({ kind: 'backups', status: 'ready', reason: 'notNeeded' }),
       expect.objectContaining({ kind: 'secrets', status: 'ready', reason: 'secret_scope_current' }),
     ]) } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE-TRANSPORT');
-    expect(diagnostic.mock.calls.map(([message]) => JSON.parse(message))).toContainEqual(expect.objectContaining({
-      event: 'workflow_action_failure', originalCode: 'ECONNRESET',
-    }));
     expect(f.nativeReads).toEqual([]);
   });
   it('uses the selected collector’s current presence and exact retained trigger revision', async () => {

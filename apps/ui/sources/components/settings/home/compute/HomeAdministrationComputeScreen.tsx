@@ -2,11 +2,10 @@ import * as React from 'react';
 import type { HomeComputeReadV1, HomeSettingsProjectionV1 } from '@happier-dev/protocol/home/governance';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
 
-import { ComputeLimitRow } from '@/components/settings/compute/ComputeLimitRow';
 import { ComputeMachines } from '@/components/settings/compute/ComputeMachines';
-import { computeRefusal } from '@/components/settings/compute/computeOwner';
 import { computeTotals } from '@/components/settings/compute/computePresentation';
 import { ComputeProviders } from '@/components/settings/compute/ComputeProviders';
+import { ComputeSpending } from '@/components/settings/compute/ComputeSpending';
 import { ComputeStateNotices } from '@/components/settings/compute/ComputeStateNotices';
 import { HomeAdministrationSection } from '@/components/settings/home/governance/HomeAdministrationSection';
 import { HomeSignInAddressSetup } from '@/components/settings/home/governance/HomeSignInAddressSetup';
@@ -58,28 +57,10 @@ function ComputeBody({ context }: Readonly<{ context: HomeAdministrationContext 
 
 function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
   const { context, owner, read } = props;
-  const [tab, setTab] = React.useState<Tab>('providers');
-  if (read.providers.length === 0) {
-    return (
-      <ItemGroup>
-        <SurfaceStateCard
-          testID="home-compute-empty"
-          kind="empty"
-          size="details"
-          iconName="desktop"
-          title={t('homeGovernance.compute.emptyTitle')}
-          reason={t('homeGovernance.compute.emptyBody', { providers: read.choices.map(({ name }) => name).join(', ') })}
-          note={t('homeGovernance.compute.emptyNote')}
-          action={read.isDeploymentLocked ? undefined : {
-            testID: 'home-compute-empty-add',
-            label: t('homeGovernance.compute.addProvider'),
-            disabled: !owner.canChange,
-            onPress: () => owner.showKeySheet({ kind: 'connect' }),
-          }}
-        />
-      </ItemGroup>
-    );
-  }
+  const [selectedTab, setTab] = React.useState<Tab>('providers');
+  // Computers can outlive the provider that made them, so Running stays reachable; nobody can start one without a provider.
+  const hasProviders = read.providers.length > 0;
+  const tab = !hasProviders && selectedTab === 'access' ? 'providers' : selectedTab;
   const { running } = computeTotals(read);
   return (
     <>
@@ -91,7 +72,7 @@ function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner
           tabs={[
             { id: 'providers', label: t('homeGovernance.compute.providers') },
             { id: 'running', label: t('homeGovernance.compute.running'), ...(running > 0 ? { count: String(running) } : {}) },
-            { id: 'access', label: t('homeGovernance.compute.access') },
+            ...(hasProviders ? [{ id: 'access' as const, label: t('homeGovernance.compute.access') }] : []),
           ]}
           activeTabId={tab}
           onSelectTab={setTab}
@@ -99,8 +80,31 @@ function ComputeTabs(props: Readonly<{ context: HomeAdministrationContext; owner
       </ItemGroup>
       {tab === 'running' ? <ComputeMachines owner={owner} read={read} />
         : tab === 'access' ? <HomeComputeAccessTab context={context} owner={owner} read={read} />
-          : <ProvidersTab context={context} owner={owner} read={read} />}
+          : hasProviders ? <ProvidersTab context={context} owner={owner} read={read} />
+            : <ComputeSetup owner={owner} read={read} />}
     </>
+  );
+}
+
+function ComputeSetup({ owner, read }: Readonly<{ owner: HomeComputeOwner; read: HomeComputeReadV1 }>) {
+  return (
+    <ItemGroup>
+      <SurfaceStateCard
+        testID="home-compute-empty"
+        kind="empty"
+        size="details"
+        iconName="desktop"
+        title={t('homeGovernance.compute.emptyTitle')}
+        reason={t('homeGovernance.compute.emptyBody', { providers: read.choices.map(({ name }) => name).join(', ') })}
+        note={t('homeGovernance.compute.emptyNote')}
+        action={read.isDeploymentLocked ? undefined : {
+          testID: 'home-compute-empty-add',
+          label: t('homeGovernance.compute.addProvider'),
+          disabled: !owner.canChange,
+          onPress: () => owner.showKeySheet({ kind: 'connect' }),
+        }}
+      />
+    </ItemGroup>
   );
 }
 
@@ -115,17 +119,8 @@ function ProvidersTab(props: Readonly<{ context: HomeAdministrationContext; owne
   return (
     <>
       <ComputeProviders owner={owner} read={read} startOrderRecovery={signInAddressMissing ? <HomeSignInAddressSetup scope={context.scope} /> : undefined} />
-      <ItemGroup>
-        <ComputeLimitRow
-          testID="home-compute-daily-spend"
-          kind="usd"
-          title={t('homeGovernance.compute.dailySpendLimit')}
-          hint={t('homeGovernance.compute.dailySpendLimitBody')}
-          value={read.dailySpendUsd}
-          disabled={!owner.canChange}
-          onCommit={async (dailySpendUsd) => computeRefusal(await owner.setDailySpend(dailySpendUsd))}
-        />
-      </ItemGroup>
+      <ComputeSpending owner={owner} read={read} limits={read.payerSpendLimits ?? { dailySpendUsd: read.dailySpendUsd }}
+        onDaily={owner.setDailySpend} {...(owner.setMonthlySpend ? { onMonthly: owner.setMonthlySpend } : {})} />
     </>
   );
 }

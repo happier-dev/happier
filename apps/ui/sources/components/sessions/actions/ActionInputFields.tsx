@@ -22,6 +22,7 @@ import {
     planHappierSelectOptions,
     readHappierActionInputPath,
     resolveHappierActionFieldPresentation,
+    resolveHappierChoiceControl,
     type HappierActionFieldPresentation,
     type HappierSelectOption,
 } from '@happier-dev/plugin-ui/presentation';
@@ -223,6 +224,8 @@ export function ActionInputFields(props: Readonly<{
                     : waitsOnHost === undefined && waitsOn ? (typeof waitsOn.title === 'string' ? waitsOn.title : waitsOn.path) : undefined;
                 const waitingReading = typeof waitsOnHost === 'object' ? waitsOnHost.reading
                     : waitsOnLabel === undefined ? undefined : t('workflows.start.choicesNeedField', { field: waitsOnLabel });
+                const unsetLabel = value === undefined && waitingReading === undefined ? field.unsetLabel : undefined;
+                const readsDefaultBesideControl = widget === 'multiselect' || widget === 'boolean' || widget === 'date_range' || widget === 'database_values';
                 const selectedValues = widget === 'multiselect' && Array.isArray(selection)
                     ? selection : (selection === undefined ? [] : [selection]);
                 const choiceAction = widget === 'select' && !field.allowCustomValue
@@ -238,6 +241,20 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
+                // A reader without edit access may only lack the right to list it.
+                const unavailableReading = inputTypePluginId && props.editable && waitingReading === undefined && !field.allowCustomValue
+                    && optionState?.status === 'ready' && optionState.unlisted !== true && optionState.nextCursor === undefined
+                    && selectedValues.some(selected => selected !== null && selected !== ''
+                        && !options.some(option => isSameActionInputOptionValue(selected, option.value)))
+                    ? t('agentInput.agent.noLongerAvailable') : undefined;
+                // An unanswered choice reads its default in the control: the choice that is the default is marked, any
+                // other default is the closed list's words. Only a few-way choice without it says it above the control.
+                const defaultChoice = widget === 'select' && unsetLabel !== undefined
+                    ? options.find(option => option.label === unsetLabel) : undefined;
+                const shownSelection = defaultChoice === undefined ? selection : defaultChoice.value;
+                const segmented = (unsetLabel !== undefined || unavailableReading !== undefined)
+                    && resolveHappierChoiceControl(resolveHappierActionFieldPresentation(field, value, selection), options) === 'segmented';
+                const defaultAboveControl = unsetLabel !== undefined && (readsDefaultBesideControl || (defaultChoice === undefined && segmented));
                 const onChange = (next: unknown) => {
                     if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
                     else props.onPatch(patchHappierActionInputPath(props.input, path, next));
@@ -251,13 +268,18 @@ export function ActionInputFields(props: Readonly<{
                     return <MarkedActionChoice key={path} label={label} frame={props.frame} required={field.required} theme={presentationTheme} value={selection}
                         status={props.resolveOptionStatus ? option => props.resolveOptionStatus!(field, option) : undefined}
                         footer={props.resolveChoiceFooter?.(field)}
-                        mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : undefined)}
+                        mark={mark} placeholder={waitingReading ?? (markedChoiceLoading ? t('common.loading') : unavailableReading ?? unsetLabel)}
                         // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
                         options={choiceAction ? [...options, { label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: choiceAction.icon ?? 'add' }] : options}
                         disabled={waitingReading !== undefined || markedChoiceLoading || !props.editable || field.disabled || props.busy === true}
                         testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
                 }
                 const hostEmptyAction = choices && !optionState?.emptyAction ? props.resolveOptionsEmptyAction?.(field) : undefined;
+                const hasEmptyAction = !props.busy && (optionState?.emptyAction !== undefined || hostEmptyAction !== undefined);
+                const unavailableAboveControl = unavailableReading !== undefined
+                    && (widget === 'multiselect' || (segmented && choiceAction === undefined) || (options.length === 0 && hasEmptyAction));
+                const leadingReading = unavailableAboveControl ? unavailableReading : defaultAboveControl ? unsetLabel : undefined;
+                const valueReading = waitingReading ?? (unavailableAboveControl ? undefined : unavailableReading);
                 const toggleLabel = widget === 'boolean'
                     ? props.getChipAccessibilityLabel?.({
                         field,
@@ -269,16 +291,22 @@ export function ActionInputFields(props: Readonly<{
                     <HappierInputField<ActionInputOptionValue>
                         key={path}
                         // A waiting field of any kind is the same closed box that says what comes first.
-                        field={{ ...field, title: label, ...(waitingReading !== undefined && !choices ? { widget: 'select' as const } : {}) }}
+                        field={{
+                            ...field,
+                            title: label,
+                            ...(waitingReading !== undefined && !choices ? { widget: 'select' as const } : {}),
+                            ...(unsetLabel !== undefined && !readsDefaultBesideControl ? { placeholder: unsetLabel } : {}),
+                        }}
+                        leading={leadingReading === undefined ? undefined : <Text variant="meta">{leadingReading}</Text>}
                         value={value}
-                        selection={selection}
+                        selection={shownSelection}
                         // A field that waits on another has nothing to read yet: it says what to choose first, with no list
                         // and no "Loading" under it (nothing is loading until that choice is made).
                         {...(waitingReading === undefined ? { options } : {})}
                         // It makes a choice rather than being one, so it is the step after the choices, never one of them.
                         {...(choiceAction && waitingReading === undefined ? { choiceFooterAction: { label: choiceAction.label, onPress: choiceAction.run } } : {})}
                         {...(optionState === undefined || waitingReading !== undefined ? {} : { optionsStatus: optionState.status })}
-                        {...(waitingReading === undefined ? {} : { valueLabel: waitingReading })}
+                        valueLabel={valueReading}
                         optionsNotice={optionState?.status === 'failed' && waitingReading === undefined
                             ? <ActionInputOptionsNotice state={optionState} retry={props.resolveFieldOptions.retry} /> : null}
                         optionsEmptyAction={optionState?.emptyAction && inputTypePluginId && !props.busy
@@ -356,7 +384,8 @@ export function MarkedActionChoice(props: Readonly<{
         const entry = choices.find(option => option.key === id);
         if (entry && !entry.disabled) props.onChange(entry.nextValue());
     };
-    const accessibilityLabel = selected ? `${props.label}: ${selected.title}` : props.label;
+    const reading = selected?.title ?? props.placeholder;
+    const accessibilityLabel = reading === undefined ? props.label : `${props.label}: ${reading}`;
     if (props.frame === 'field') {
         return <HappierField label={props.label} required={props.required} theme={props.theme}>
             <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}

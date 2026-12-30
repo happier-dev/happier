@@ -12,6 +12,8 @@ import { automationRunCauseSelect } from "@/app/automations/automationPersistenc
 import { isAutomationCauseRow, retainedV2OriginKindForRun } from "@/app/automations/automationRunCauseCodec";
 import { resolveAutomationPendingInputSessionIdsBatchTx, type AutomationPendingInputSessionTargetRequest } from "@/app/automations/automationRunSessionTarget";
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from "@/app/encryption/accountEncryptionMode";
+import { scheduledManagedCreationRunWhere } from '@/app/machines/managed/managedCreationBirth';
+import { resolveCurrentMachinesRecipientAccountIdsInTx } from '@/app/machines/machineAccess';
 import { readManagedWakePublicationAccountIdsInTx } from "@/app/machines/managed/managedWake";
 import { resolveArtifactAudiencesInTx } from '@/app/artifacts/artifactAccessService';
 import type { AutomationDefinitionCreateRequest } from '@happier-dev/protocol/automations/automationApiV3';
@@ -242,7 +244,7 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
     if (scope.runWhere) runFilters.push(...(Array.isArray(scope.runWhere) ? scope.runWhere : [scope.runWhere]));
     const runSelect = { ...preloadedWorkflowPublicationRunSelect,
         ...(shouldIncludeLegacyPendingInputSessions ? { account: { select: { encryptionMode: true } } } : {}),
-        ...(mayIncludeManagedWakes ? { assignments: { select: { machineId: true } } } : {}) } satisfies Prisma.AutomationRunSelect;
+        ...(mayIncludeManagedWakes ? { assignments: { select: { machineId: true } }, managedCreationId: true } : {}) } satisfies Prisma.AutomationRunSelect;
     const readRunsChunk = (where: Prisma.AutomationRunWhereInput) => tx.automationRun.findMany({
         where, select: runSelect,
     });
@@ -432,6 +434,24 @@ export async function getWorkflowPublicationAudienceInTx(tx: Tx, scope: Workflow
         for (const accountId of recipients) accountIds.add(accountId);
     }
     if (shouldIncludeManagedWakes) {
+        // Waiting scheduled creations have no guest assignment. Their controller
+        // still hears about cancellation through the managed publication owner.
+        const waitingRunIds = runs.flatMap(run => run.state === 'queued' && 'managedCreationId' in run
+            && run.managedCreationId ? [run.id] : []);
+        const waitingControllers = new Set<string>();
+        for (const ids of portableQueryChunks({ values: waitingRunIds, bindingsPerValue: 2, fixedBindings: 6 })) {
+            const creations = await tx.managedMachine.findMany({
+                where: { admittedActionRequestId: { in: [...ids] }, controllerMachineId: { not: null },
+                    creationState: 'active', archivedAt: null, enrolledMachineId: null,
+                    birthRuns: { some: { ...scheduledManagedCreationRunWhere, id: { in: [...ids] } } } },
+                select: { controllerMachineId: true },
+            });
+            for (const { controllerMachineId } of creations) if (controllerMachineId) waitingControllers.add(controllerMachineId);
+        }
+        if (waitingControllers.size > 0) {
+            const audiences = await resolveCurrentMachinesRecipientAccountIdsInTx(tx, [...waitingControllers]);
+            for (const recipients of audiences.values()) for (const accountId of recipients) accountIds.add(accountId);
+        }
         const machineTargets = [
             ...automationAudience.machineTargets,
             ...runs.flatMap(run => {

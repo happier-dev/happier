@@ -9,7 +9,7 @@ import { ProviderModelBindingSourceV1Schema } from '../../providers/compatibilit
 import { ProviderBindingCompatibilityV1Schema } from '../../providers/compatibility/v1.js';
 import { ProviderCompatibilityFingerprintV1Schema } from '../../providers/fingerprints.js';
 import { ProviderMergedCatalogRowV1Schema } from '../../providers/catalog/merge.js';
-import { SessionTeamCredentialNativeDeliveryV1Schema } from './deliveryV1.js';
+import { SessionTeamCredentialNativeDeliveryV1Schema, type TeamCredentialRouteV1 } from './deliveryV1.js';
 import { ProviderErrorCodeV1Schema } from '../../providers/errors.js';
 
 import { TeamCredentialProviderModelSelectionV1Schema } from './providerModelSelectionV1.js';
@@ -100,3 +100,29 @@ export const TeamCredentialProviderModelCatalogEntryV1Schema = lazyZodSchema(() 
 })));
 
 export type TeamCredentialProviderModelCatalogEntryV1 = z.infer<typeof TeamCredentialProviderModelCatalogEntryV1Schema>;
+
+/** A route has an automatic model only when its available rows offer one distinct model ID. */
+export function readSoleAvailableTeamCredentialProviderModelIdV1(
+  rows: readonly TeamCredentialProviderModelCatalogEntryV1[],
+  deliveryMode: TeamCredentialRouteV1,
+): string | undefined {
+  return readAvailableDefaultModelId(rows, deliveryMode);
+}
+
+export function readDefaultBrokeredPoolModelIdV1(
+  rows: readonly TeamCredentialProviderModelCatalogEntryV1[],
+  preferredModelId?: string,
+): string | undefined {
+  return readAvailableDefaultModelId(rows, 'brokered', preferredModelId);
+}
+
+function readAvailableDefaultModelId(
+  rows: readonly TeamCredentialProviderModelCatalogEntryV1[],
+  deliveryMode: TeamCredentialRouteV1,
+  preferredModelId?: string,
+): string | undefined {
+  const modelIds = new Set(rows.filter(row => row.availability === 'available' && row.selection.deliveryMode === deliveryMode)
+    .map(row => row.selection.modelId));
+  if (preferredModelId && modelIds.has(preferredModelId)) return preferredModelId;
+  return modelIds.size === 1 ? modelIds.values().next().value : undefined;
+}

@@ -51,7 +51,8 @@ export async function rotateAccountRecoveryKeyOnClient(
         if (!isCurrent()) return cancelled;
         const scopeKey = accountSecurityProjectionScopeKey(active.serverId, account.accountId);
         const projection = getLastKnownAccountSecurityProjection(scopeKey)
-            ?? await readAccountSecurityProjection(scopeKey, readSignal => fetchAccountSecurity(request, readSignal));
+            ?? await readAccountSecurityProjection(scopeKey, readSignal =>
+                fetchAccountSecurity(request, readSignal, { includeEncryptionOffPreview: true }));
         if (!isCurrent()) return cancelled;
         const email = projection.password.status === 'enrolled' ? projection.nativeEmail : null;
         const localKey = isLegacyAuthCredentials(account.credentials) ? account.credentials : null;

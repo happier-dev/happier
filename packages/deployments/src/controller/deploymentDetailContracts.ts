@@ -1,3 +1,4 @@
+import { HostedDeploymentBrokerEntryV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { DeploymentRuntimeReinstallV1Schema } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { ActionActorV1Schema } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
@@ -30,6 +31,8 @@ export const DeploymentEnvironmentCollectionV1Schema = z.strictObject({
         intendedPlatform: DeploymentEnvironmentContentStoredReadV1Schema.shape.intendedPlatform,
         /** Saved configuration, independent of backup runs; omitted by older readers or unreadable content. */
         backupConfigured: z.optional(z.boolean()),
+        /** Saved Metrics setting; omitted when the private Environment content is unavailable. */
+        metricsEnabled: z.optional(z.boolean()),
         /** Move destination: dedicated PostgreSQL on a native data target, or a live managed data link; omission is unknown. */
         databaseMoveCandidate: z.optional(z.boolean()),
         /** Move destination's live managed data link, so its row can name the provider and the Move owner refuse it. */
@@ -87,6 +90,7 @@ export const DeploymentEnvironmentDetailV1Schema = z.strictObject({
     /** The same dedicated native destination decision as the collection; backup admission settles separately. */
     databaseMoveCandidate: z.optional(z.boolean()),
     savedSecretRevisions: z.optional(DeploymentBindingSavedSecretRevisionsV1Schema),
+    hostedBrokerEntry: z.optional(HostedDeploymentBrokerEntryV1Schema),
     secretScope: z.optional(DeploymentEnvironmentSecretScopeV1Schema),
     controller: z.optional(DeploymentControllerAvailabilityV1Schema),
     content: z.nullable(DeploymentEnvironmentContentStoredReadV1Schema),
@@ -194,7 +198,11 @@ export function readProviderDeploymentCancellationIdV1(content: DeploymentReceip
 export function projectDeploymentReceiptCancellableV1(receipt: Pick<DeploymentReceiptDetailV1, 'deployment' | 'content'>,
     admittedCancellable: boolean | undefined): boolean | undefined {
     if (!admittedCancellable || receipt.deployment.operation !== 'deploy') return admittedCancellable;
-    if (receipt.content.platform !== undefined) return readProviderDeploymentCancellationIdV1(receipt.content) !== undefined;
+    if (receipt.content.platform !== undefined) {
+        return readProviderDeploymentCancellationIdV1(receipt.content) !== undefined
+            || receipt.content.sourceMethod === 'upload' && Boolean(receipt.content.platform.stageLogs?.length)
+                && receipt.content.steps.some(step => step.id === 'build' && step.state === 'running');
+    }
     return !hasNativeDeploymentCommitStartedV1(receipt.content);
 }
 

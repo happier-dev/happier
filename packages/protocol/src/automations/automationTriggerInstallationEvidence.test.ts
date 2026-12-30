@@ -13,7 +13,9 @@ import { signMachineInstallationBindingV1 } from '../machines/identity/machineIn
 import { resolveVerifiedResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { matchesArmedWorkflowRunKeyV1 } from '../workflows/workflowStepSessionV1.js';
 import {
+  openAutomationKeptConversationRecipientV1,
   openAutomationRunTriggerEvidenceForInstallationV1,
+  sealAutomationKeptConversationRecipientV1,
   sealAutomationOccurrenceTriggerEvidenceEnvelopeV1,
   sealAutomationRunTriggerEvidenceEnvelopeV1,
 } from './automationEventTriggerEvidence.js';
@@ -232,4 +234,26 @@ it('carries exact Account-signed trigger evidence and the approved selection', a
   expect(AutomationRunTriggerEvidenceEnvelopeV1ReadSchema.parse(previousEnvelope)).toEqual(previousEnvelope);
   await expect(openAutomationRunTriggerEvidenceForInstallationV1({ ...openEvidence,
     envelope: previousEnvelope })).resolves.toBeNull();
+});
+
+
+it('authenticates the kept conversation recipient under the Account root and exact placement', async () => {
+  const contentRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(17));
+  const replacementRoot = deriveAccountContentRootV2(new Uint8Array(32).fill(19));
+  const installation = await createXWingDraft11Recipient(new Uint8Array(32).fill(24));
+  const scope = {
+    homeId: 'srv_arm-test', accountId: 'requester', automationId: 'auto_00000000000000000000000000',
+    machineId: 'lent-machine', installationId: 'saved-installation', armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae',
+  };
+  const placement = { ...scope, installationXWingPublicKey: encodeBase64(installation.publicKey, 'base64url') };
+  const conversationRecipient = sealAutomationKeptConversationRecipientV1({ placement, contentRoot, randomBytes });
+  const context = { ...scope, conversationRecipient };
+  expect(openAutomationKeptConversationRecipientV1(context, contentRoot)).toEqual(placement);
+  expect(openAutomationKeptConversationRecipientV1(context, replacementRoot)).toBeNull();
+  for (const [field, replacement] of [
+    ['homeId', 'srv_other'], ['accountId', 'another-account'], ['automationId', 'auto_00000000000000000000000001'],
+    ['machineId', 'other-machine'], ['installationId', 'reinstalled'], ['armingGrantId', '16a37f14-7c66-4b1f-b2de-164f78bb15ae'],
+  ]) {
+    expect(openAutomationKeptConversationRecipientV1({ ...context, [field]: replacement }, contentRoot)).toBeNull();
+  }
 });

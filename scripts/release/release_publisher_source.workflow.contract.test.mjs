@@ -77,6 +77,12 @@ for (const [product, file, job, legacy] of [
     result = run(f.outside, f.outside);
     assert.equal(result.status, 0, `an admitted hotfix SHA publishes: ${result.stderr}`);
     assert.notEqual(run(f.outside, f.candidate).status, 0, 'a hotfix cannot publish a SHA other than the admitted one');
+    // The alpha may come from a candidate branch: its commit is on that branch, not on v0.3.
+    f.git('--git-dir', f.remote, 'update-ref', 'refs/heads/v0.3', f.old);
+    f.git('--git-dir', f.remote, 'update-ref', 'refs/heads/candidate/alpha-1', f.outside);
+    result = run(f.outside, 'candidate/alpha-1', 'alpha');
+    assert.equal(result.status, 0, `an admitted candidate branch publishes: ${result.stderr}`);
+    assert.notEqual(run(f.outside, 'v0.3', 'alpha').status, 0, 'a candidate commit is not on v0.3');
     f.git('update-ref', 'HEAD', f.candidate);
     assert.equal(run(f.candidate, 'dev', product === 'npm' ? 'preview' : 'preview').status, 0, 'preview G3 uses dev');
     assert.equal(run(f.candidate, 'dev').status, 0, 'direct dev-to-production retains its admitted source');

@@ -1,4 +1,4 @@
-import { DatabaseConnectionRefV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
+import { DatabaseConnectionRefV1Schema, DatabaseContinuationV1Schema, DatabaseStatementAdmissionPricingV1ProtocolSchema, DatabaseStatementCostV1ProtocolSchema,
     DatabaseStatementV1Schema, DatabaseValueV1Schema, TELEMETRY_ANALYTICS_SCHEMAS_V1, TELEMETRY_ANALYTICS_VISIT_MEASURES_V1 } from '@happier-dev/plugin-sdk/database';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -45,6 +45,7 @@ export function resolveAnalyticsViewHostedSourceV1(source: DataViewRefV1) {
 export const AnalyticsViewSeriesMappingV1Schema = defineProtocolObject({
     periodColumn: id,
     measureColumn: id,
+    countColumn: id.optional(),
     granularity: defineProtocolUnion([
         defineProtocolLiteral('hour'), defineProtocolLiteral('day'), defineProtocolLiteral('week'),
     ]),
@@ -182,9 +183,9 @@ export function resolveAnalyticsViewAlertSeriesV1(view: AnalyticsViewDefinitionV
 export function resolveHostedDatabaseViewDeliveryProjectionV1(
     view: Extract<SavedAnalyticsViewV1, { source: { kind: 'database-query' } }>,
     intent: 'alert' | 'digest' | undefined,
-) {
+): Readonly<{ reportTable?: true; series?: AnalyticsViewSeriesMappingV1 }> {
     const { presentation } = view;
-    if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true as const };
+    if (intent === 'digest' && presentation.kind === 'table') return { reportTable: true };
     return intent !== undefined && presentation.series ? { series: presentation.series } : {};
 }
 
@@ -292,8 +293,15 @@ const analyticsViewReadOptions = {
     includeTrust: defineProtocolLiteral(true).optional(),
     pricing: DatabaseStatementAdmissionPricingV1ProtocolSchema.optional(),
 };
+export { artifactRevision as AnalyticsViewRevisionV1Schema };
+
+export const AnalyticsViewTablePageV1Schema = defineProtocolObject({
+    revision: artifactRevision,
+    cursor: DatabaseContinuationV1Schema,
+}, closed);
+
 export const AnalyticsViewReadInputV1Schema = defineProtocolUnion([
-    defineProtocolObject({ ...analyticsViewInputFields, ...analyticsViewReadOptions }, closed),
+    defineProtocolObject({ ...analyticsViewInputFields, ...analyticsViewReadOptions, page: AnalyticsViewTablePageV1Schema.optional() }, closed),
     defineProtocolObject({ definition: AnalyticsViewDefinitionInputV1Schema, ...analyticsViewReadOptions }, closed),
 ]);
 

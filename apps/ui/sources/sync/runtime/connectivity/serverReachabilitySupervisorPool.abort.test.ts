@@ -51,6 +51,29 @@ describe('serverReachabilitySupervisorPool (abort semantics)', () => {
         await expect(waitPromise).rejects.toMatchObject({ name: 'AbortError' });
     });
 
+    it('stops retrying an offline Home when its last pending request closes', async () => {
+        const fetchHome = vi.fn(async () => { throw new TypeError('Network request failed'); });
+        setRuntimeFetch(fetchHome);
+        const params = { serverUrl: 'https://example.test', token: null };
+        const chooser = new AbortController();
+        const other = new AbortController();
+        const first = waitForServerReachable({ ...params, signal: chooser.signal }).catch(error => error);
+        const second = waitForServerReachable({ ...params, signal: other.signal }).catch(error => error);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(peekServerReachabilityState(params.serverUrl, params.token)?.phase).toBe('offline');
+
+        chooser.abort();
+        await expect(first).resolves.toMatchObject({ name: 'AbortError' });
+        expect(peekServerReachabilityState(params.serverUrl, params.token)?.phase).toBe('offline');
+
+        other.abort();
+        await expect(second).resolves.toMatchObject({ name: 'AbortError' });
+        expect(peekServerReachabilityState(params.serverUrl, params.token)).toBeNull();
+        fetchHome.mockClear();
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(fetchHome).not.toHaveBeenCalled();
+    });
+
     it('does not turn caller cancellation into a Home outage', async () => {
         setRuntimeFetch(async () => new Response(null, { status: 200 }));
         await startServerReachabilitySupervisor({ serverUrl: 'https://example.test', token: null });

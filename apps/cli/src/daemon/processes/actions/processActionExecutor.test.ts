@@ -47,7 +47,7 @@ const custodian = { accountId: 'custodian', isCustodian: true };
 const machineTarget = { serverId: 'server', machineId: 'machine', installationId: 'install' };
 
 function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | 'prepareKill' | 'terminateDetected' | 'closeTerminal' | 'onRootEnded'>> = {},
-    native?: Readonly<{ beforeVerification(): Promise<void>; onCensusRead?(): void }>) {
+    native?: Readonly<{ beforeVerification?(): Promise<void>; onCensusRead?(): void; afterSignal?(pid: number): void }>) {
     let now = 100_000;
     let available = true;
     let visible = false;
@@ -90,8 +90,16 @@ function fixture(ports: Partial<Pick<ProcessActionExecutorInput, 'stopOwner' | '
         resolveProcessOwnerRequester(value, currentRoots, { target: machineTarget, custodianAccountId: custodian.accountId });
     const executor = createProcessActionExecutor({ ownership, leftBehind: tracker, platform: 'darwin', selfPid: process.pid,
         allProcessesVisible: () => visible, requesterForOwner,
-        systemBoundary: { platform: 'darwin', censusDependencies, kill(pid) { signals.push(pid); if (!native) rows.delete(pid); },
-            async wait() { if (native) { await native.beforeVerification(); for (const pid of signals) rows.delete(pid); } } }, ...ports,
+        systemBoundary: { platform: 'darwin', censusDependencies, kill(pid) {
+            signals.push(pid);
+            native?.afterSignal?.(pid);
+            if (!native?.beforeVerification) rows.delete(pid);
+        }, async wait() {
+            if (native?.beforeVerification) {
+                await native.beforeVerification();
+                for (const pid of signals) rows.delete(pid);
+            }
+        } }, ...ports,
     });
     const target = (pid: number) => ({ ref: processRef(pid, rows.get(pid)!.start), expect: { level: 'proven' as const, owner } });
     return { executor, rows, roots, ownership, tracker, signals, target, row, owner, partial, censusRows, censusArgs,
@@ -294,10 +302,12 @@ describe('process Actions through the canonical ownership and tree owners', () =
     });
 
     it('cleans only echoed confirmed refs and skips a member restarted after the first signal', async () => {
-        const f = fixture({}, { beforeVerification: async () => {
+        const f = fixture({}, { afterSignal: pid => {
+            if (pid !== 20) return;
             f.rows.set(21, { ...f.rows.get(21)!, start: { startTimeMs: 999, native: 'darwin-proc:21:0:999' } });
         } });
         f.rows.set(22, f.row(22, 20, `v1.${scope}.session.guest-session`));
+        f.rows.set(23, f.row(23, 20, `v1.${scope}.session.guest-session`));
         f.roots[1] = { ...f.roots[1]!, live: false };
         f.rows.delete(30);
         const first = await f.ownership.readOwners({ freshness: 'fresh' });
@@ -307,11 +317,11 @@ describe('process Actions through the canonical ownership and tree owners', () =
         const second = await f.ownership.readOwners({ freshness: 'fresh' });
         if (second.status !== 'ok') throw new Error('fixture unavailable');
         f.tracker.observe({ status: 'ok', capturedAtMs: second.snapshot.capturedAtMs, rows: second.rows });
-        const [selected, restarted] = [20, 21].map(pid => f.tracker.confirmed().find(item => item.pid === pid)!);
-        const result = await f.executor.cleanUp({ machineId: 'machine', refs: [selected!.ref, restarted!.ref] }, custodian);
-        expect(result).toEqual({ ended: [{ ref: selected!.ref, freedBytes: 2000 }],
+        const [selected, restarted, sibling] = [20, 21, 23].map(pid => f.tracker.confirmed().find(item => item.pid === pid)!);
+        const result = await f.executor.cleanUp({ machineId: 'machine', refs: [selected!.ref, restarted!.ref, sibling!.ref] }, custodian);
+        expect(result).toEqual({ ended: [{ ref: selected!.ref, freedBytes: 2000 }, { ref: sibling!.ref, freedBytes: 2300 }],
             skipped: [{ ref: restarted!.ref, reason: 'identity_changed' }] });
-        expect(f.signals).toEqual([20]);
+        expect(f.signals).toEqual([20, 23]);
         expect(f.rows.has(21)).toBe(true);
         expect(f.rows.has(22)).toBe(true);
     });
@@ -320,7 +330,7 @@ describe('process Actions through the canonical ownership and tree owners', () =
         { kind: 'kill', targetCount: 1, fullCensuses: 5 },
         { kind: 'kill', targetCount: 10, fullCensuses: 50 },
         { kind: 'cleanup', targetCount: 1, fullCensuses: 5 },
-        { kind: 'cleanup', targetCount: 10, fullCensuses: 41 },
+        { kind: 'cleanup', targetCount: 10, fullCensuses: 5 },
     ] as const)('uses $fullCensuses full censuses and no port scans for $kind of $targetCount non-listeners',
         async ({ kind, targetCount, fullCensuses }) => {
             let portScans = 0;

@@ -1,6 +1,6 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { EMBED_SESSION_BINDING_REQUIRED_ERROR, AccountApiTokensCreateActionOutputV1Schema, AccountApiTokensListActionOutputV1Schema, formatAccountApiTokenCredentialV1, AccountApiTokensRevokeActionOutputV1Schema, AccountApiTokensRevokeAllActionOutputV1Schema, AccountApiTokensUpdateActionOutputV1Schema, parseAccountApiTokenBearerV1, type AccountApiTokenSummaryV1, type AccountApiTokensUpdateActionInputV1 } from '@happier-dev/protocol/auth/accountApiTokens';
-import { ApiTokenGrantV1Schema, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ApiTokenGrantV1Schema, isApiTokenDeploymentVersionAnswerGrantV1, isApiTokenGrantRestrictedV1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { EmbedConfigV1 } from '@happier-dev/protocol/embed';
 import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
@@ -58,6 +58,7 @@ export type ApiTokenSettingsErrorCode =
     | 'api_token_required'
     | 'credential_authentication_evidence_limit'
     | 'credential_authentication_evidence_unavailable'
+    | 'team_authentication_required'
     | 'outcome_unknown'
     | 'grant_incomplete'
     | 'approval_profile_changed'
@@ -172,7 +173,7 @@ export type ApiTokenSettingsController = Readonly<{
     refreshEncryptionAvailability(): Promise<void>;
     setCreateDraft(draft: ApiTokenSettingsState['createDraft']): void;
     resetCreateDraft(): void;
-    createToken(): Promise<void>;
+    createToken(input?: Readonly<{ draft: ApiTokenSettingsState['createDraft']; expiresAt: string | null }>): Promise<void>;
     /** Adopts a human approval's show-once result for its captured Home, without another mint. */
     adoptCreatedToken(input: Readonly<{
         result: unknown;
@@ -262,6 +263,7 @@ function normalizeActionErrorCode(errorCode: unknown): ApiTokenSettingsErrorCode
         case 'api_token_required':
         case 'credential_authentication_evidence_limit':
         case 'credential_authentication_evidence_unavailable':
+        case 'team_authentication_required':
         case 'outcome_unknown':
         case 'grant_incomplete':
         case 'approval_profile_changed':
@@ -749,11 +751,12 @@ export function createApiTokenSettingsController(
             publish({ ...state, createDraft: { ...draft }, createError: null });
         },
         resetCreateDraft() {
-            publish({ ...state, createDraft: DEFAULT_DRAFT, createError: null });
+            publish({ ...state, createDraft: DEFAULT_DRAFT, createError: null,
+                operationError: state.operationError === 'team_authentication_required' ? null : state.operationError });
         },
-        async createToken() {
+        async createToken(input) {
             if (retired || activeRequest || creation || state.recoveryTokenId) return;
-            const draft = state.createDraft;
+            const draft = input?.draft ?? state.createDraft;
             const label = draft.label.trim();
             if (!label) { publish({ ...state, createError: 'label_required' }); return; }
             // A limited token sends exactly the grant chosen, and only one the protocol accepts.
@@ -769,7 +772,7 @@ export function createApiTokenSettingsController(
             // Account's list without adopting a server-returned row.
             const limited = grant !== null && isApiTokenGrantRestrictedV1(grant) && draft.embedConfig === undefined ? grant : null;
             const stated = grant && draft.embedConfig ? withApiTokenApprovalSettingsV1(grant) : limited;
-            const expiresAt = resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
+            const expiresAt = input ? input.expiresAt : resolveApiTokenExpiryInstant(draft.expiryPreset, dependencies.now());
             let finish!: () => void;
             const settled = new Promise<void>(resolve => { finish = resolve; });
             const attempt = {
@@ -779,14 +782,16 @@ export function createApiTokenSettingsController(
                 dismissed: false,
                 tokenId: randomUUID(),
                 // Full access carries the Account's key when chosen. An Embed or limited token gets a key of its own.
-                encrypted: limited ? state.encryptionAvailability === 'ready' : draft.encryptionAccess === true,
+                encrypted: (grant === null || !isApiTokenDeploymentVersionAnswerGrantV1(grant))
+                    && (limited ? state.encryptionAvailability === 'ready' : draft.encryptionAccess === true),
             };
             creation = attempt;
             // A mutation is admitted: the optional availability read no longer
             // has a consumer and must not publish over the attempt.
             availabilityRequest?.abort();
             availabilityRequest = null;
-            publish({ ...state, createPending: true, createError: null });
+            publish({ ...state, createPending: true, createError: null,
+                operationError: state.operationError === 'team_authentication_required' ? null : state.operationError });
             let prepared: (Awaited<ReturnType<typeof prepareApiTokenEncryptionAccess>>
                 & Readonly<{ account: Pick<EncryptionContext, 'serverIdentityId' | 'accountId'> }>) | null = null;
             try {
@@ -833,6 +838,7 @@ export function createApiTokenSettingsController(
                 if (!result.value) {
                     publish({ ...state, createPending: false,
                         createError: result.error,
+                        operationError: result.error === 'team_authentication_required' ? result.error : state.operationError,
                         recoveryTokenId: result.error === 'outcome_unknown' ? attempt.tokenId : null });
                     return;
                 }

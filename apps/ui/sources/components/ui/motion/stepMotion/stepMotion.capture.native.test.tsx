@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { act } from 'react';
-import { Animated, Dimensions, View, type GestureResponderEvent } from 'react-native';
+import { Animated, Dimensions, Pressable, View, type GestureResponderEvent } from 'react-native';
 import type { SkImage } from '@shopify/react-native-skia';
 import { expect, it, vi } from 'vitest';
 
@@ -261,13 +261,13 @@ it('paints a returning step through the one opacity its view already holds', asy
 });
 
 /** Mounts the real stage over plain layers: Fabric's measurable view is the boundary, as above. */
-async function renderNativeStage() {
+async function renderNativeStage(control?: React.ReactNode) {
     const current = { stage: null as ReturnType<typeof useStepMotionStage> };
     function StageProbe() {
         current.stage = useStepMotionStage();
         return null;
     }
-    const screen = await renderScreen(<StepMotionStage><StageProbe /></StepMotionStage>);
+    const screen = await renderScreen(<StepMotionStage><StageProbe />{control}</StepMotionStage>);
     const { stage } = current;
     if (!stage) throw new Error('The root must mount its motion stage');
     const view = { getBoundingClientRect: () => ({ x: 0, y: 0, width: 390, height: 800 }) } as unknown as View;
@@ -378,14 +378,15 @@ it.each([
 });
 
 it.each([
-    { place: 'covered', pageY: 40, claimed: true },
+    { place: 'covered at the glyph front', pageY: 550, claimed: true },
     { place: 'revealed', pageY: 790, claimed: false },
-])('a touch on the $place part of an arriving Home finishes the arrival (claimed: $claimed)', async ({ pageY, claimed }) => {
+])('a touch on the $place part of an arriving Home respects the cover', async ({ pageY, claimed }) => {
     setReducedMotionPreferenceOverride(false);
     const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
     capture.makeImageFromView.mockReset().mockResolvedValue({ dispose() {} });
     try {
-        const { screen, stage, layer, touch } = await renderNativeStage();
+        const open = vi.fn();
+        const { screen, stage, layer, touch } = await renderNativeStage(<Pressable testID="open-session" onPress={open} />);
         const settled = vi.fn();
         const focus = vi.fn<StepMotionLayerHandle['focus']>(() => true);
         const signIn = layer('workflow');
@@ -399,14 +400,14 @@ it.each([
             runStepMove({ kind: 'home', layer: 'workflow', onSettled: settled, commit: () => { stage.attach(home); stage.commit(home); } });
         });
         await act(async () => stage.laidOut(home));
-        // Half-way up: the lower part of Home stands, the upper part is still under its cover.
+        // Half-way up, the drawn front still covers the cell at y=550.
         clock.mockReturnValue(1000 + stepMotionTiming.homeS * 500);
         const app = screen.findAll(node => typeof node.props.onTouchStart === 'function')[0];
         const press = touch(pageY, 'open-session');
         const claim = app?.props.onStartShouldSetResponderCapture?.(press) ?? false;
-        expect(claim).toBe(claimed);
-        expect(settled).toHaveBeenCalledTimes(claimed ? 1 : 0);
         await act(async () => app?.props.onTouchStart(press));
+        if (!claim) await screen.pressByTestIdAsync('open-session');
+        expect(open).toHaveBeenCalledTimes(claimed ? 0 : 1);
         expect(settled).toHaveBeenCalledExactlyOnceWith('skipped');
         // Home keeps its own default focus.
         expect(focus).not.toHaveBeenCalled();

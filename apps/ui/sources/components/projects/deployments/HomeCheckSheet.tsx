@@ -111,8 +111,12 @@ function useNoPhoneRegistered(enabled: boolean, lifetime: ServerAccountScopeLife
     if (!enabled) return;
     const controller = new AbortController();
     void runWithServerRequestAuthorityForServerAccountScope({ scope: lifetime.scope, activeRequest: serverFetch }, authority =>
-      fetchPushTokenRegistrationProjection({ token: authority.context.token }, (path, init) => authority.request(path, {
-        ...init, signal: controller.signal })))
+      fetchPushTokenRegistrationProjection({ token: authority.context.token }, authority.request, {
+        accountId: authority.scope.accountId,
+        readTransport: authority.readTransport,
+        signal: controller.signal,
+        fresh: !authority.readTransport,
+      }))
       .then(({ tokens }) => tokens.length === 0, () => false)
       .then(value => { if (!controller.signal.aborted && lifetime.isCurrent()) setNone(value); });
     return () => controller.abort();

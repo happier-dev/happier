@@ -3,6 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { HAPPIER_COMMUNITY_SOURCE_ID, communityIndexListingUrlV1, communityIndexVersionUrlV1 } from '@happier-dev/protocol/registries';
 import { HTML } from './html/store';
 
+vi.mock('../engines/alpha-shim.js', async (importOriginal) => ({
+    ...await importOriginal<typeof import('../engines/alpha-shim.js')>(),
+    ALPHA_MODE: false,
+}));
+
 afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
@@ -12,7 +17,7 @@ afterEach(() => {
 it('shows adoption counts on Community cards and exact details, and ranks the whole kind by Uses', async () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
-    vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
     vi.stubGlobal('requestIdleCallback', () => 1);
     vi.stubGlobal('cancelIdleCallback', () => {});
     vi.stubGlobal('scrollTo', () => {});
@@ -26,12 +31,13 @@ it('shows adoption counts on Community cards and exact details, and ranks the wh
     const catalogUrl = import.meta.env.HAPPIER_COMMUNITY_CATALOG_URL;
     const listed = (itemId: string, title: string, name: string, uses: number, likes: number) => ({
         summary: { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, kind: 'role', itemId, title, version: '2',
-            publisher: { name }, adoption: { uses, likes, followers: 0 } },
+            publisher: { name, accountId: 'publisher' }, adoption: { uses, likes, followers: 0 } },
     });
     const first = listed('quick-review', 'Quick Review', 'Ana', 1, 0);
     const second = listed('long-review', 'Long Review', 'Yuki', 5, 2);
     const detailUrl = new URL(communityIndexListingUrlV1(catalogUrl, second.summary.itemId));
     detailUrl.searchParams.set('creatorProfile', '1');
+    detailUrl.searchParams.set('workflowPreview', '1');
     const exactRoleText = 'Check long-running jobs before merging.';
     const versionUrl = communityIndexVersionUrlV1(catalogUrl, second.summary.itemId, second.summary.version);
     vi.stubGlobal('fetch', async (url: string) => {
@@ -88,4 +94,26 @@ it('shows adoption counts on Community cards and exact details, and ranks the wh
     disclosure!.querySelector('summary')!.click();
     expect(disclosure?.open).toBe(true);
     expect(disclosure?.querySelector('pre')?.textContent).toContain(exactRoleText);
+
+    const assertHandoff = async (surface: string, label: string, heading: string) => {
+        const button = Array.from(document.querySelectorAll<HTMLButtonElement>(surface + ' button'))
+            .find(candidate => candidate.textContent?.trim() === label);
+        expect(button).toBeDefined();
+        button!.click();
+        await vi.waitFor(() => expect(document.querySelector('[data-add-card] h2')?.textContent).toBe(heading));
+        const link = document.querySelector<HTMLAnchorElement>('[data-add-card] .add__primary');
+        expect(JSON.parse(new URL(link!.href).searchParams.get('selection')!)).toMatchObject({
+            kind: 'role',
+            itemId: 'long-review',
+            sourceId: HAPPIER_COMMUNITY_SOURCE_ID,
+        });
+        document.querySelector<HTMLButtonElement>('[data-add-card] [data-add-close]')!.click();
+    };
+    await assertHandoff('[data-sheet]', 'Like', 'Like Long Review in Happier');
+    const pageLink = document.querySelector<HTMLAnchorElement>('[data-sheet] [data-open-page]')!;
+    const previousUrl = location.href;
+    history.pushState(null, '', pageLink.hash);
+    window.dispatchEvent(new HashChangeEvent('hashchange', { oldURL: previousUrl, newURL: location.href }));
+    await vi.waitFor(() => expect(document.querySelector('[data-page] .lp__sub')?.textContent).toContain('Yuki'));
+    await assertHandoff('[data-page]', 'Follow creator', 'Follow the creator in Happier');
 });

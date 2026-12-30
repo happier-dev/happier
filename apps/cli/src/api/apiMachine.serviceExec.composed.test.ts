@@ -22,7 +22,7 @@ import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResol
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
-import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2, ActionOperationCancelV1ResponseSchema,
+import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2,
     ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1, MachineOperationProtocolCapabilitiesV1Schema,
@@ -460,23 +460,45 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             expect(await finiteInvocations()).toHaveLength(0);
             actionSettings = setScopedActionApprovalPreference({ actionId: 'machines.services.exec', scope: handle.actionScope,
                 surface: 'cli', mode: 'waived', settings: actionSettings });
-            if (scenario !== 'finite') {
-                const controller = new AbortController();
-                await docker.setCommandOutcome(scenario === 'cancel'
-                    ? { hold: true, environmentKey: 'TOKEN', stdout: ' undisclosed command bytes' }
-                    : { loseExitAcknowledgement: true });
-                const pending = invoke({ ...command, argv: ['one-native-command'] }, controller.signal);
-                if (scenario === 'cancel') {
-                    await waitFor(async () => {
+            if (scenario === 'cancel') {
+                await docker.setCommandOutcome({ stopWithoutShell: true, environmentKey: 'TOKEN', stdout: ' final output', exitCode: 7 });
+                await docker.holdCommandReplies(true);
+                const pending = invoke({ ...command, argv: ['one-native-command'] });
+                try {
+                    const operation = await waitFor(async () => {
                         expect(await finiteInvocations()).toHaveLength(1);
-                        expect(snapshots.find(snapshot => snapshot.actionId === method)).toBeDefined();
+                        const snapshot = snapshots.find(snapshot => snapshot.actionId === method);
+                        expect(snapshot).toBeDefined();
+                        return snapshot!;
                     });
-                    const operation = snapshots.find(snapshot => snapshot.actionId === method)!;
-                    const cancelled = await installed.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V1.cancel,
-                        { operationId: operation.operationId }, { rpcContext: context, localActionContext: context.localActionContext });
-                    expect(ActionOperationCancelV1ResponseSchema.parse(cancelled)).toEqual({ kind: 'requested' });
+                    await expect(installed.invokeLocalMachineAction(ACTION_OPERATION_RPC_METHODS_V1.cancel,
+                        { operationId: operation.operationId }, { rpcContext: context, localActionContext: context.localActionContext }))
+                        .rejects.toMatchObject({ rpcErrorCode: 'service_command_no_shell' });
+                    const observed = ActionOperationGetV1ResponseSchema.parse(await installed.invokeLocalMachineAction(
+                        ACTION_OPERATION_RPC_METHODS_V2.get, { operationId: operation.operationId },
+                        { rpcContext: context, localActionContext: context.localActionContext }));
+                    expect(observed).toMatchObject({ kind: 'found', operation: { state: 'running', cancellation: 'supported' } });
+                    if (observed.kind === 'found') expect(observed.operation).not.toHaveProperty('settledAt');
+                    const [execution, stop] = await finiteInvocations();
+                    const [container] = activated.nativeIdsForService('worker');
+                    expect(execution.args.slice(execution.args.indexOf('exec'))).toEqual([
+                        'exec', '--env', 'HAPPIER_COMMAND_ID=' + operation.operationId, container, 'one-native-command',
+                    ]);
+                    expect(stop.args.slice(stop.args.indexOf('exec'))).toEqual([
+                        'exec', container, '/bin/sh', '-c', expect.any(String), 'happier-stop', operation.operationId,
+                    ]);
+                    expect(await finiteInvocations()).toHaveLength(2);
+                } finally {
+                    await docker.holdCommandReplies(false);
+                    await pending.catch(() => undefined);
                 }
-                expect(await pending).toEqual({ kind: 'outcome_unknown' });
+                expect(await pending).toEqual({ exitCode: 7, stdout: '[REDACTED] final output', stderr: '',
+                    stdoutTruncated: false, stderrTruncated: false });
+                return;
+            }
+            if (scenario === 'lost_native_ack') {
+                await docker.setCommandOutcome({ loseExitAcknowledgement: true });
+                expect(await invoke({ ...command, argv: ['one-native-command'] })).toEqual({ kind: 'outcome_unknown' });
                 expect(await finiteInvocations()).toHaveLength(1);
                 // Legacy push preserves open state; the current V2 reader
                 // consumes the complete observation from the same owner.
@@ -489,7 +511,6 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
                 expect(observed).toMatchObject({ kind: 'found', operation: { state: 'running',
                     observation: { kind: 'outcome_uncertain' } } });
                 if (observed.kind === 'found') expect(observed.operation).not.toHaveProperty('settledAt');
-                expect(JSON.stringify(snapshots)).not.toContain('undisclosed command bytes');
                 return;
             }
             await docker.setCommandOutcome({ environmentKey: 'TOKEN', stdout: ' ordinary output', stderr: '', exitCode: 7 });
@@ -502,7 +523,12 @@ async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel
             const executed = (await docker.readInvocations()).filter(row => row.args.includes('exec'));
             expect(executed).toHaveLength(1);
             expect(executed[0].dockerHostMatchesExpected).toBe(true);
-            expect(executed[0].args.slice(executed[0].args.indexOf('exec'))).toEqual(['exec', '-T', 'worker', ...command.argv]);
+            const [container] = activated.nativeIdsForService('worker');
+            const operation = snapshots.find(snapshot => snapshot.actionId === method);
+            if (!operation) throw new Error('Expected the published command operation');
+            expect(executed[0].args.slice(executed[0].args.indexOf('exec'))).toEqual([
+                'exec', '--env', 'HAPPIER_COMMAND_ID=' + operation.operationId, container, ...command.argv,
+            ]);
             expect(executed[0].environmentKeys).not.toContain('TOKEN');
             expect(environmentHttp).toHaveBeenCalled();
             deploy = false;
@@ -560,7 +586,7 @@ it('executes the current service with Machine Use and fences Environment access,
     await exerciseCurrentService('finite', 'use');
 });
 
-it('keeps a cancelled current service command uncertain without replay or native termination claims', async () => {
+it('reports a failed native stop and preserves the current service command until it finishes', async () => {
     await exerciseCurrentService('cancel');
 });
 

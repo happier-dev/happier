@@ -24,9 +24,11 @@ const PAGE_ASIDE_COLUMN_WIDTH_PX = PAGE_ASIDE_SHEET_WIDTH_PX + 2 * HAPPIER_PAGE_
  * ends the page: under the sections on desktop, after the aside in one column.
  * `compactAside` says where the aside goes in one column; `"none"` leaves it out, for an aside that
  * only mirrors what the sections can show themselves: pass `children` as a function to learn which
- * layout is in effect.
+ * layout is in effect. `onSideBySideChange` tells the page around the columns the same, for a bar pinned
+ * outside its scroll.
  */
-export const PageAsideColumns = React.memo(function PageAsideColumns(props: Omit<PageAsideColumnsProps, 'fallback'>) {
+export const PageAsideColumns = React.memo(function PageAsideColumns(props: Omit<PageAsideColumnsProps, 'fallback'>
+    & Readonly<{ onSideBySideChange?: (sideBySide: boolean) => void }>) {
     const columnWidth = useLayoutMaxWidthStyle();
     // On a page each column's sheets carry their own inset, which is the gutter between them. A contained
     // surface (a card modal's body) drops that inset, so the columns keep the same gutter here instead.
@@ -42,8 +44,10 @@ export const PageAsideColumns = React.memo(function PageAsideColumns(props: Omit
     const oneColumnAside = props.compactAside === 'none' ? null : props.aside;
     const measureColumns = !props.compact && Boolean(props.aside);
     const sideBySide = measureColumns && wide;
+    const { onSideBySideChange } = props;
+    React.useLayoutEffect(() => { onSideBySideChange?.(sideBySide); }, [onSideBySideChange, sideBySide]);
     const children = typeof props.children === 'function' ? props.children({ sideBySide }) : props.children;
-    const asideFirst = !measureColumns && props.compactAside === 'first';
+    const asideFirst = !sideBySide && props.compactAside === 'first';
     const aside = sideBySide || oneColumnAside ? (
         <View key="aside" style={sideBySide ? styles.aside : undefined}>{props.aside}</View>
     ) : null;

@@ -833,10 +833,12 @@ describe('plugin-ui Button renders real React Native pressable semantics', () =>
         <Button variant="plain" title="Select" onPress={() => {}} />
       </HappierTextActionEdgeContext.Provider>,
     );
-    const ended = getComputedStyle(findButton(mount.container));
+    // A computed style is live and empty once its button is gone: read it while the button stands.
+    const read = ({ paddingLeft, paddingRight, left }: CSSStyleDeclaration) => ({ paddingLeft, paddingRight, left });
+    const ended = read(getComputedStyle(findButton(mount.container)));
     mount.unmount();
     const free = mountSurface(<Button variant="plain" title="Select" onPress={() => {}} />);
-    const resting = getComputedStyle(findButton(free.container));
+    const resting = read(getComputedStyle(findButton(free.container)));
     free.unmount();
     // Its label meets the trailing edge: the trailing inset moves to the leading side, so the box (the hit area)
     // keeps its width and never moves past the edge, where it would scroll the row sideways.

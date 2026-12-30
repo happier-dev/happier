@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
-import { SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol';
+import { readSessionWorkStateV1FromMetadata, SessionWorkStateGetResponseV1Schema } from '@happier-dev/protocol';
+
+import { tryDecryptSessionOwnerMetadataView } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
 
 import {
   readFakeCodexAppServerRequestLog,
@@ -11,19 +13,30 @@ import {
   type FakeCodexAppServerRequest,
   type StartedCodexAppServerRemoteHarness,
 } from '../../src/testkit/codexAppServerRemoteHarness';
-import { decryptLegacyBase64Normalized } from '../../src/testkit/decryptLegacyBase64Normalized';
 import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
 import { enqueuePendingQueueV2, listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchMessagesSince, fetchSessionV2 } from '../../src/testkit/sessions';
 import { callLegacyEncryptedSessionRpc } from '../../src/testkit/sessionRpc';
 import { createUserScopedSocketCollector, type SocketCollector } from '../../src/testkit/socketClient';
-import { waitFor } from '../../src/testkit/timing';
+import { waitFor, waitForApi } from '../../src/testkit/timing';
 import { repoRootDir } from '../../src/testkit/paths';
-import { pnpmCommand } from '../../src/testkit/process/commands';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+async function readPublishedWorkState(harness: StartedCodexAppServerRemoteHarness) {
+  const { serverBaseUrl, auth, sessionId, secret } = harness;
+  const rawSession = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
+  const metadata = tryDecryptSessionOwnerMetadataView({
+    rawSession,
+    credentials: { token: auth.token, encryption: { type: 'legacy', secret } },
+    accountEncryptionMode: 'e2ee',
+  });
+  if (!metadata) throw new Error('Could not read the Goal Session owner metadata');
+  return readSessionWorkStateV1FromMetadata(metadata);
+}
 
 async function connectUserSocket(params: Readonly<{
   baseUrl: string;
@@ -71,19 +84,19 @@ async function enqueuePromptAndWaitForTranscript(params: Readonly<{
   });
   expect(enqueue.status).toBe(200);
 
-  await waitFor(async () => {
+  await waitForApi(async () => {
     const pending = await listPendingQueueV2({
       baseUrl: params.baseUrl,
       token: params.token,
       sessionId: params.sessionId,
       timeoutMs: 20_000,
     });
-    return pending.status === 200
-      && Array.isArray(pending.data?.pending)
+    if (pending.status !== 200) throw new Error(`Pending list returned HTTP ${pending.status}`);
+    return Array.isArray(pending.data?.pending)
       && pending.data.pending.every((row) => row.localId !== localId);
   }, { timeoutMs: 45_000, context: 'Codex app-server drains seed prompt before goal RPC' });
 
-  await waitFor(async () => {
+  await waitForApi(async () => {
     const transcriptRows = await fetchMessagesSince({
       baseUrl: params.baseUrl,
       token: params.token,
@@ -113,13 +126,27 @@ async function runCliSessionAction(params: Readonly<{
   input: Record<string, unknown>;
   label: string;
 }>): Promise<void> {
+  const env = {
+    ...process.env,
+    CI: '1',
+    HAPPIER_VARIANT: 'dev',
+    HAPPIER_HOME_DIR: params.harness.cliHome,
+    HAPPIER_SERVER_URL: params.harness.serverBaseUrl,
+    HAPPIER_WEBAPP_URL: params.harness.serverBaseUrl,
+    HAPPIER_CODEX_PATH: params.harness.fakeAppServerPath,
+    HAPPIER_CODEX_APP_SERVER_BIN: params.harness.fakeAppServerPath,
+    HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '5000',
+  };
+  const launch = await resolveCliTestLaunchSpec({ testDir: params.testDir, env }, {
+    snapshotDir: `${params.testDir}/cli-launch`,
+    skipDistIntegrityCheck: true,
+    skipSourceFreshnessCheck: true,
+  });
+  if (launch.cleanup) onTestFinished(launch.cleanup);
   await runLoggedCommand({
-    command: pnpmCommand(),
+    command: launch.command,
     args: [
-      '-s',
-      'workspace',
-      '@happier-dev/cli',
-      'dev',
+      ...launch.args,
       'session',
       'actions',
       'execute',
@@ -129,18 +156,8 @@ async function runCliSessionAction(params: Readonly<{
       JSON.stringify({ sessionId: params.harness.sessionId, ...params.input }),
       '--json',
     ],
-    cwd: repoRootDir(),
-    env: {
-      ...process.env,
-      CI: '1',
-      HAPPIER_VARIANT: 'dev',
-      HAPPIER_HOME_DIR: params.harness.cliHome,
-      HAPPIER_SERVER_URL: params.harness.serverBaseUrl,
-      HAPPIER_WEBAPP_URL: params.harness.serverBaseUrl,
-      HAPPIER_CODEX_PATH: params.harness.fakeAppServerPath,
-      HAPPIER_CODEX_APP_SERVER_BIN: params.harness.fakeAppServerPath,
-      HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '5000',
-    },
+    cwd: launch.cwd ?? repoRootDir(),
+    env: { ...env, ...launch.env },
     stdoutPath: `${params.testDir}/${params.label}.stdout.log`,
     stderrPath: `${params.testDir}/${params.label}.stderr.log`,
     timeoutMs: 120_000,
@@ -162,7 +179,8 @@ describe('core e2e: Codex app-server goal session controls', () => {
       runId: run.runId,
       testName: 'codex-app-server-goal-roundtrip',
     });
-    const { auth, requestLogPath, secret, serverBaseUrl, sessionId } = harness;
+    const goalSession = harness;
+    const { auth, requestLogPath, secret, serverBaseUrl, sessionId } = goalSession;
     const baselineSeq = harness.readySession.seq ?? 0;
     const objective = `ship session goal e2e ${randomUUID()}`;
 
@@ -177,6 +195,7 @@ describe('core e2e: Codex app-server goal session controls', () => {
     });
 
     const socket = await connectUserSocket({ baseUrl: serverBaseUrl, token: auth.token });
+    let goalId: string | null | undefined;
     try {
       const setGoal = await callLegacyEncryptedSessionRpc({
         ui: socket,
@@ -188,12 +207,14 @@ describe('core e2e: Codex app-server goal session controls', () => {
         timeoutMs: 45_000,
       });
 
+      goalId = setGoal.workState?.primaryItemId;
+      expect(goalId).toBeTypeOf('string');
       expect(setGoal.workState).toMatchObject({
         backendId: 'codex',
-        primaryItemId: 'goal:thread-started',
         items: [
           expect.objectContaining({
-            id: 'goal:thread-started',
+            id: goalId,
+            vendorRef: 'thread-started',
             kind: 'goal',
             status: 'active',
             title: objective,
@@ -211,14 +232,12 @@ describe('core e2e: Codex app-server goal session controls', () => {
         timeoutMs: 45_000,
       });
       expect(getGoal.workState?.items).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'goal:thread-started', title: objective }),
+        expect.objectContaining({ id: goalId, title: objective }),
       ]));
 
-      await waitFor(async () => {
-        const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-        const metadata = decryptLegacyBase64Normalized(snap.metadata, secret) as Record<string, unknown> | null;
-        const workState = metadata?.sessionWorkStateV1 as { items?: Array<{ id?: unknown; title?: unknown }> } | undefined;
-        return workState?.items?.some((item) => item.id === 'goal:thread-started' && item.title === objective) === true;
+      await waitForApi(async () => {
+        const workState = await readPublishedWorkState(goalSession);
+        return workState?.items?.some((item) => item.id === goalId && item.title === objective) === true;
       }, { timeoutMs: 45_000, context: 'Codex goal metadata persisted after session.goal.set RPC' });
 
       const clearGoal = await callLegacyEncryptedSessionRpc({
@@ -231,17 +250,15 @@ describe('core e2e: Codex app-server goal session controls', () => {
         timeoutMs: 45_000,
       });
       expect(clearGoal.workState?.items ?? []).not.toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: 'goal:thread-started' }),
+        expect.objectContaining({ id: goalId }),
       ]));
     } finally {
       socket.close();
     }
 
-    await waitFor(async () => {
-      const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const metadata = decryptLegacyBase64Normalized(snap.metadata, secret) as Record<string, unknown> | null;
-      const workState = metadata?.sessionWorkStateV1 as { items?: Array<{ id?: unknown }> } | undefined;
-      return !(workState?.items ?? []).some((item) => item.id === 'goal:thread-started');
+    await waitForApi(async () => {
+      const workState = await readPublishedWorkState(goalSession);
+      return !(workState?.items ?? []).some((item) => item.id === goalId);
     }, { timeoutMs: 45_000, context: 'Codex goal metadata cleared after session.goal.clear RPC' });
 
     const requests = await readFakeCodexAppServerRequestLog(requestLogPath);
@@ -269,7 +286,8 @@ describe('core e2e: Codex app-server goal session controls', () => {
       testName: 'codex-app-server-inactive-goal-controls',
       goalSetBehavior: 'nativePartial',
     });
-    const { auth, requestLogPath, secret, serverBaseUrl, sessionId } = harness;
+    const goalSession = harness;
+    const { auth, requestLogPath, secret, serverBaseUrl, sessionId } = goalSession;
     const baselineSeq = harness.readySession.seq ?? 0;
     const objective = `inactive control goal ${randomUUID()}`;
 
@@ -284,25 +302,23 @@ describe('core e2e: Codex app-server goal session controls', () => {
     });
 
     const socket = await connectUserSocket({ baseUrl: serverBaseUrl, token: auth.token });
-    try {
-      await callLegacyEncryptedSessionRpc({
-        ui: socket,
-        sessionId,
-        method: SESSION_RPC_METHODS.SESSION_GOAL_SET,
-        req: { objective, tokenBudget: 7000 },
-        secret,
-        schema: SessionWorkStateGetResponseV1Schema,
-        timeoutMs: 45_000,
-      });
-    } finally {
-      socket.close();
-    }
+    const setGoal = await callLegacyEncryptedSessionRpc({
+      ui: socket,
+      sessionId,
+      method: SESSION_RPC_METHODS.SESSION_GOAL_SET,
+      req: { objective, tokenBudget: 7000 },
+      secret,
+      schema: SessionWorkStateGetResponseV1Schema,
+      timeoutMs: 45_000,
+    }).finally(() => socket.close());
+    const goalId = setGoal.workState?.primaryItemId;
+    expect(goalId).toBeTypeOf('string');
 
     const beforeInactiveControls = await readFakeCodexAppServerRequestLog(requestLogPath);
     const turnStartsBeforeInactiveControls = countLoggedRequests(beforeInactiveControls, 'turn/start');
     const resumesBeforeInactiveControls = countLoggedRequests(beforeInactiveControls, 'thread/resume');
 
-    await harness.stopRuntime();
+    await harness.stopSession();
 
     await runCliSessionAction({
       harness,
@@ -312,11 +328,9 @@ describe('core e2e: Codex app-server goal session controls', () => {
       label: 'pause-inactive-goal',
     });
 
-    await waitFor(async () => {
-      const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const metadata = decryptLegacyBase64Normalized(snap.metadata, secret) as Record<string, unknown> | null;
-      const workState = metadata?.sessionWorkStateV1 as { items?: Array<{ id?: unknown; status?: unknown }> } | undefined;
-      return workState?.items?.some((item) => item.id === 'goal:thread-started' && item.status === 'paused') === true;
+    await waitForApi(async () => {
+      const workState = await readPublishedWorkState(goalSession);
+      return workState?.items?.some((item) => item.id === goalId && item.status === 'paused') === true;
     }, { timeoutMs: 45_000, context: 'inactive session.goal.set status-only persists paused Codex goal metadata' });
 
     await runCliSessionAction({
@@ -327,11 +341,9 @@ describe('core e2e: Codex app-server goal session controls', () => {
       label: 'clear-inactive-goal',
     });
 
-    await waitFor(async () => {
-      const snap = await fetchSessionV2(serverBaseUrl, auth.token, sessionId);
-      const metadata = decryptLegacyBase64Normalized(snap.metadata, secret) as Record<string, unknown> | null;
-      const workState = metadata?.sessionWorkStateV1 as { items?: Array<{ id?: unknown }> } | undefined;
-      return !(workState?.items ?? []).some((item) => item.id === 'goal:thread-started');
+    await waitForApi(async () => {
+      const workState = await readPublishedWorkState(goalSession);
+      return !(workState?.items ?? []).some((item) => item.id === goalId);
     }, { timeoutMs: 45_000, context: 'inactive session.goal.clear removes persisted Codex goal metadata' });
 
     const requests = await readFakeCodexAppServerRequestLog(requestLogPath);

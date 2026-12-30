@@ -14,7 +14,7 @@ export function projectConnectedAccountPoolSpawnRefusal(
             kind: 'launch_error',
             code: error.failureCause?.code ?? error.code,
             ...(error.failureCause ? { failureCause: error.failureCause } : {}),
-            message: error.failureCause ? 'The selected pool has reached its usage limits.'
+            message: error.failureCause?.code === 'usage_limit' ? 'The selected pool has reached its usage limits.'
                 : 'No connected account in the selected pool is available.',
             connectedAccountPool: { serviceId: error.serviceId, excluded: [...error.excluded] },
         },

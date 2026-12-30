@@ -1,19 +1,26 @@
-import type { ActionExecutorContext, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, ActionExecutorDeps, WorkflowAcceptedAuthorizationV1, WorkflowAcceptedOriginV1, WorkflowAcceptedSnapshotV1, WorkflowActionLeafV1, WorkflowProjectTargetV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/targetActionApprovalInputProjection';
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
-import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowInvocationLifecycleV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
+import { readRetainedVerifiedExternalActionRequester } from '../agentIsolation/verifiedExternalActionRequester';
 import type { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
 import {
   getActiveAccountSettingsSnapshot,
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { isWorkflowStepOfOwner, type WorkflowActionAdmission } from './workflowActionAdmission';
+import { isWorkflowStepOfOwner, type createWorkflowActionAdmissionReader, type WorkflowActionAdmission } from './workflowActionAdmission';
+import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutomaticDeploymentOwner';
 import type { createWorkflowRunMachineTransport } from './workflowMachineTransport';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
@@ -41,6 +48,14 @@ type ReadWorkflowRunFinishedSteps = () => Promise<readonly (Parameters<typeof re
 /** The Sessions this Run works in: a step of it finished there. A row taken over from an earlier Run keeps that Run's id. */
 async function readRunWorkSessionIds(runId: string, readFinishedSteps: ReadWorkflowRunFinishedSteps): Promise<readonly string[]> {
   return [...new Set((await readFinishedSteps()).flatMap(step => step.runId === runId ? readStepWorkSessionId(step) ?? [] : []))];
+}
+
+export function readWorkflowActionApprovalProfileId(execution: Readonly<{
+  approvalProfileId?: string | null;
+  origin?: WorkflowAcceptedOriginV1;
+}>): string | null | undefined {
+  return execution.approvalProfileId !== undefined
+    ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
 }
 
 /** Host-private context from an accepted Workflow execution, never Action input. */
@@ -72,10 +87,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   }
   const starter = execution.origin?.authenticatedStarterV1;
   const starterSurface = execution.origin?.actionPolicy?.surface;
-  const originSessionId = execution.origin?.originSessionId;
   const automationId = execution.automationId ?? (execution.source?.kind === 'automation' ? execution.source.automationId : undefined);
-  const approvalProfileId = execution.approvalProfileId !== undefined
-    ? execution.approvalProfileId : execution.origin?.actionPolicy?.approvalProfileId;
+  const approvalProfileId = readWorkflowActionApprovalProfileId(execution);
   const approvalProfileSource = execution.workflowApprovalProfileSource
     ?? (execution.approvalProfileId === undefined ? execution.origin?.actionPolicy?.approvalProfileSource : undefined);
   const approvalProfileTeamOrGroupDerived = execution.approvalProfileId === undefined
@@ -95,6 +108,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const teamOrGroupProfile = origin?.actionPolicy?.approvalProfileTeamOrGroupDerived === true;
   const selectedProfile = execution.approvalProfileId;
   const requester = origin?.actionRequestAttributionV1;
+  const starterIsRequester = starter && requester?.origin === null && requester.requestRef === starter.requestRef
+    && requester.requester?.accountId === starter.requester.accountId && requester.requester.serverId === starter.requester.serverId;
   // A start without a known person keeps the question.
   const requesterAccountId = requester ? requester.requester?.accountId : ownerAccountId;
   const restrictedAccountChoice = accountProfile === null && !teamOrGroupProfile
@@ -107,9 +122,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
   const approvalProfileChange = !personStarted && execution.approvalProfileId !== undefined
     && !((approvalProfileSource === 'step' || approvalProfileSource === 'workflow') && savedByOwner('person'))
     && !restrictedAccountChoice && !shownAtStart && (selectedProfile !== accountProfile || teamOrGroupProfile);
-  const attribution = execution.origin?.actionRequestAttributionV1 ?? (starter && originSessionId
-    ? { ...starter, persona: { serverId: starter.requester.serverId, sessionId: originSessionId }, origin: null }
-    : undefined);
+  const attribution = readWorkflowOriginRequester(execution.origin);
   const causeSourceProjectId = execution.automationCause?.kind === 'trigger'
     && execution.automationCause.triggerKind === 'sessionLifecycle'
     && execution.automationCause.evidence.event === 'userActionRequired'
@@ -143,11 +156,12 @@ export function buildWorkflowActionContext(execution: Readonly<{
       ...(execution.source && 'definitionId' in execution.source && execution.source.definitionId
         ? { workflowId: execution.source.definitionId } : {}),
       authorization: execution.authorization,
+      ...(execution.sourceKey === '$root' && origin?.reviewImproveSource ? { reviewImproveSource: origin.reviewImproveSource } : {}),
       ...(stepSavedByOwner ? { stepSavedByOwner: true as const } : {}),
       // A person's press or command can start the Run through a plugin's Action; only then does a plugin's start name a starter.
       ...(startApprovedBy || personStarted && starterSurface === 'plugin' ? { startApprovedByOwner: true as const } : {}),
       ...(execution.origin?.invokedByOwner ? { invokedByOwner: true as const } : {}),
-      ...(starter && !execution.origin?.actionRequestAttributionV1 ? {
+      ...(starter && (!requester || starterIsRequester) ? {
         authenticatedStarterV1: starter,
         ...(personStarted && (starterSurface === 'cli' || starterSurface === 'ui')
           ? { authenticatedStarterPolicySurface: starterSurface } : {}),
@@ -161,7 +175,7 @@ export function buildWorkflowActionContext(execution: Readonly<{
       ...(execution.workDepth === undefined ? {} : { workDepth: execution.workDepth }),
     } } : {}),
     ...(attribution ? {
-      actionRequestAttributionV1: materializeActionRequestAttributionV1(attribution),
+      actionRequestAttributionV1: attribution,
     } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(execution.workspace ? { executionRunTargetMachineId: execution.workspace.machineId } : {}),
@@ -176,7 +190,7 @@ export type WorkflowActionPolicyContextFields = Pick<
   ActionExecutorContext,
   'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
   | 'workflowApprovalProfileSource'
-  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause'
+  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'automaticDeploymentOwner' | 'automaticDeploymentSourceOwner'
   | 'sessionAttentionProjectId' | 'agentStartContext' | 'reviewVerification' | 'machineDriveReach' | 'machineDriveReachCallerMachineId'
 >;
 
@@ -199,6 +213,35 @@ function readAcceptedReviewVerification(leaf: WorkflowActionLeafV1, input: unkno
   return { reviewId: round.data.reviewId, verify: true };
 }
 
+function matchesWorkflowDispatchInput(dispatch: Readonly<{
+  admission: WorkflowActionAdmission;
+  context: ActionExecutorContext;
+  actionId: string;
+  input: unknown;
+}>, storedInput: unknown): boolean {
+  const { actionId, input, context, admission } = dispatch;
+  if (actionId !== DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return sameStrictJsonValue(storedInput, input);
+  const binding = readRetainedVerifiedExternalActionRequester(context.externalActionExecutionAuthorization)?.authorization.binding;
+  const nativeAdmission = binding?.deploymentNativeAdmission;
+  if (!binding || binding.actionId !== actionId || binding.requestId !== context.actionRequestId
+    || binding.workflowActionOrigin?.runId !== admission.run.id || binding.accountId !== admission.run.ownerAccountId
+    || binding.custodianAccountId !== binding.accountId || !nativeAdmission
+    || !('kind' in nativeAdmission) || nativeAdmission.kind !== 'restore') {
+    return sameStrictJsonValue(storedInput, input);
+  }
+
+  // The signed restore binds the full input, including dataCheck. The Run only retains its redacted projection.
+  try {
+    if (!sameStrictJsonValue(nativeAdmission, projectDeploymentNativeAdmissionV1(actionId, input))) return false;
+  } catch {
+    return false;
+  }
+  if (sameStrictJsonValue(storedInput, input)) return true;
+  const privatePaths = readActionSecretInputPaths(getActionSpec(actionId), input, { includeInactive: true });
+  const projected = projectTargetActionApprovalInput(input, privatePaths);
+  return projected !== null && sameStrictJsonValue(storedInput, projected.input);
+}
+
 /** Restore caller, selected policy, and resolved step ancestry from the accepted invocation the coordinator used. */
 export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   admission: WorkflowActionAdmission;
@@ -211,7 +254,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   const execution = invocation?.progress.execution;
   if (!invocation || execution?.kind !== 'action' || execution.actionRequestId !== context.actionRequestId
     || (input.phase !== 'approval_replay' && (execution.actionId !== input.actionId
-      || !sameStrictJsonValue(execution.input, input.input)))) return null;
+      || !matchesWorkflowDispatchInput(input, execution.input)))) return null;
   const accepted = admission.accepted;
   const ancestorPromises = new Map<string, Promise<WorkflowInvocationBindingRowV1 | undefined>>();
   const ancestorRowsById = new Map<string, WorkflowInvocationBindingRowV1 | undefined>();
@@ -235,6 +278,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     && leaf.sourceKey === structure.sourceKey && leaf.blockId === blockId && leaf.actionId === execution.actionId);
   if (!frozen) return null;
   const selected = resolveWorkflowAcceptedStepSelectionV1(frozen, structure.frame.item?.value, structure.inputs);
+  const automaticDeploymentOwners = readAutomaticDeploymentOwnersForWorkflowAction(frozen, execution.actionId, execution.input);
   const executionContext = { runId: admission.run.id, source: accepted.source, sourceKey: structure.sourceKey,
     frozenChildrenSavedBy: accepted.frozenChildrenSavedBy, invocationRecordId: invocation.index.id,
     workDepth: accepted.workDepth, authorization: accepted.authorization,
@@ -257,6 +301,7 @@ export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
     policy: {
       actionCaller: policy.actionCaller,
       ...(reviewVerification ? { reviewVerification } : {}),
+      ...automaticDeploymentOwners,
       actionRequestAttributionV1: policy.actionRequestAttributionV1,
       approvalProfileId: policy.approvalProfileId,
       workflowApprovalProfileSource: policy.workflowApprovalProfileSource,
@@ -305,6 +350,7 @@ export function createWorkflowActionContextResolver(
   workDepth: number;
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
+  automationId?: string;
   automationCause?: AutomationRunCause;
   sessionStartup?: true;
   approvalProfileId?: string | null;
@@ -410,5 +456,24 @@ export function createWorkflowActionContextResolver(
           ...(execution.role ? { [execution.role.roleId]: execution.role } : {}) },
         callerPermissionCeiling: execution.authorization.admittedPermissionCeiling,
         workDepthLimit: current.workDepthLimit, allowLists: current.allowLists } };
+  };
+}
+
+/** Read the original step's Run-start context for a durable approval replay. */
+export function createWorkflowActionReplayStartContextReader(
+  readAdmission: ReturnType<typeof createWorkflowActionAdmissionReader> | null,
+  resolveContext: ReturnType<typeof createWorkflowActionContextResolver> | null,
+): NonNullable<ActionExecutorDeps['resolveAgentStartContext']> {
+  return async context => {
+    if (!context.approvedActionReplay || context.actionCaller?.kind !== 'workflowRun'
+      || !readAdmission || !resolveContext) return null;
+    const admission = await readAdmission({ runId: context.actionCaller.runId, context, phase: 'approval_replay' });
+    if (!admission) return null;
+    const policy = await readWorkflowActionPolicyContext({ admission, context, phase: 'approval_replay', resolveContext });
+    return policy?.agentStartContext ? { ...policy.agentStartContext, acceptedStep: {
+      ...(policy.actionCaller ? { actionCaller: policy.actionCaller } : {}),
+      ...(policy.approvalProfileTeamOrGroupDerived ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...(policy.reviewVerification ? { reviewVerification: policy.reviewVerification } : {}),
+    } } : null;
   };
 }

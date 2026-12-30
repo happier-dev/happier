@@ -1,7 +1,7 @@
 import { formatWithCachedDateTimeFormatter, LOCAL_DATE_TIME_FIELDS } from '@/utils/datetime/cachedIntlFormatters';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
-import { ActionFailureCauseV1Schema, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionExecuteFailure, isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { PluginDiagnosticDataV1Schema, PluginDiagnosticRemediationV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { resolvePluginDiagnosticRemediationMessage } from '@/components/settings/plugins/diagnostics/pluginDiagnosticRemediation';
@@ -70,6 +70,7 @@ export function readConnectedServiceSettingsErrorCode(error: unknown): string | 
     if (typeof errorLike.code === 'string' && errorLike.code.trim().length > 0) {
         return errorLike.code;
     }
+    if (isActionExecuteFailure(error)) return error.errorCode;
     const rpcCode = readRpcErrorCode(error);
     if (rpcCode) return rpcCode;
     if (typeof errorLike.message === 'string' && (/^connect[_a-z0-9]+$/i.test(errorLike.message)
@@ -87,6 +88,14 @@ export function resolveConnectedServiceSettingsErrorRecovery(error: unknown): 'e
 /** What an unavailable service reported about itself. */
 export function readConnectedServiceSettingsErrorDiagnostic(error: unknown) {
     return PluginDiagnosticDataV1Schema.safeParse(asErrorLike(error).diagnostic).data;
+}
+
+/** The typed cause behind a refusal whose code several situations share. */
+function readDiagnosticCauseCode(error: unknown): string | null {
+    const details = readConnectedServiceSettingsErrorDiagnostic(error)?.details;
+    if (!details || typeof details !== 'object' || !('failureCause' in details)) return null;
+    const cause = ActionFailureCauseV1Schema.safeParse(details.failureCause);
+    return cause.success ? cause.data.errorCode : null;
 }
 
 /** The account a repeated Connect found already there, named by the credential settlement owner. */
@@ -125,7 +134,18 @@ function readAuthenticationCauseMessage(errorLike: ErrorLike): string | null {
     const actionDiagnostic = PluginDiagnosticDataV1Schema.safeParse(details && typeof details === 'object' && 'diagnostic' in details ? details.diagnostic : undefined);
     if (!actionDiagnostic.success && errorLike.status !== 'rejected' && errorLike.status !== 'unavailable') return null;
     const diagnostic = actionDiagnostic.success ? actionDiagnostic.data : errorLike.diagnostic;
-    if (diagnostic === null || typeof diagnostic !== 'object' || !('message' in diagnostic) || typeof diagnostic.message !== 'string') return null;
+    if (diagnostic === null || typeof diagnostic !== 'object') return null;
+    if ('code' in diagnostic) {
+        if (diagnostic.code === 'neon_no_organization') return t('connectedServices.errors.neonNoOrganization');
+        if (diagnostic.code === 'neon_organization_selection_required') {
+            const organizations = 'details' in diagnostic && diagnostic.details && typeof diagnostic.details === 'object'
+                && 'organizations' in diagnostic.details ? diagnostic.details.organizations : undefined;
+            if (typeof organizations === 'string' && organizations.trim()) {
+                return t('connectedServices.errors.neonOrganizationSelectionRequired', { organizations });
+            }
+        }
+    }
+    if (!('message' in diagnostic) || typeof diagnostic.message !== 'string') return null;
     const message = diagnostic.message.trim();
     if (!message || 'code' in diagnostic && message === diagnostic.code) return null;
     // The host's own failures use the connected_account_ namespace; their message is an internal
@@ -157,10 +177,22 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             ? t('connectedServices.errors.quotaRefreshFailed')
             : t('connectedServices.errors.generic');
     // The typed cause names what actually failed, so it wins over any generic copy for the code.
+    switch (readConnectedServiceSettingsErrorDetailsCode(error)) {
+        case 'office_editor_https_required':
+            return t('homeGovernance.reach.httpsRequired');
+        case 'office_editor_discovery_proof_missing':
+            return `${t('files.pane.page.connectedEditorNoKey')} ${t('files.pane.page.connectedEditorNoKeyFix')}`;
+    }
     const cause = readAuthenticationCauseMessage(errorLike);
     if (cause) return cause;
 
     switch (code) {
+        case 'client_update_required':
+            return t('errors.accountKeyProofRequired');
+        case 'broker_signer_unavailable':
+            return readDiagnosticCauseCode(error) === 'account_encryption_required'
+                ? t('connectedServices.errors.signInNeedsEncryption')
+                : t('connectedServices.errors.signInDeviceUnavailable');
         case 'share_record_unavailable':
             return t('teams.credentials.share.notSaved');
         case 'connected_account_machine_required':
@@ -283,6 +315,7 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_configuration_consequence_stale':
         case 'connected_account_configuration_settings_conflict':
         case 'connected_account_credential_changed':
+        case 'connect_credential_mutation_superseded':
         case 'connected_account_settlement_conflict':
         case 'connected_account_device_transaction_conflict':
         case 'connected_account_attempt_transaction_conflict':
@@ -337,6 +370,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
         case 'connected_account_provider_result_invalid':
         case 'connected_account_identity_unavailable':
             return t('connectedServices.errors.accountAuthenticationRejected');
+        case 'provider_endpoint_unreachable':
+            return t('session.providerEndpointFailure.unreachable');
         case 'account_availability_not_loaded':
         case 'connected_account_authentication_unavailable':
             return t('connectedServices.errors.accountAuthenticationUnavailable');
@@ -445,8 +480,6 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             return t('connectedServices.errors.credentialReferencedByGroup');
         case 'connected_account_already_connected':
             return t('connectedServices.errors.accountAlreadyConnected');
-        case 'connect_credential_mutation_superseded':
-            return t('connectedServices.errors.generic');
         case 'connect_group_profile_runtime_cooldown':
             return t('connectedServices.errors.runtimeCooldown', { time: formatResetAt(error) });
         case 'connect_group_generation_conflict':
@@ -461,6 +494,8 @@ export function resolveConnectedServiceSettingsErrorMessage(error: unknown, cont
             return t('connectedServices.errors.generationRequired');
         case 'connect_group_not_found':
             return t('connectedServices.errors.groupNotFound');
+        case 'connect_group_member_account_required':
+            return t('connectedServices.errors.groupMemberAccountRequired');
         case 'connect_group_member_not_found':
             return t('connectedServices.errors.groupMemberNotFound');
         case 'connect_group_member_profile_not_found':

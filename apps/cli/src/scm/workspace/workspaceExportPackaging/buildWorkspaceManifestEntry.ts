@@ -45,7 +45,7 @@ export function buildWorkspaceManifestEntry(params: Readonly<{
   }
 
   if (params.stats.isSymbolicLink()) {
-    if (!params.symlinkTarget || params.symlinkTarget.trim().length === 0) {
+    if (!params.symlinkTarget) {
       throw new Error('Workspace manifest symlink entries require a target');
     }
     return {

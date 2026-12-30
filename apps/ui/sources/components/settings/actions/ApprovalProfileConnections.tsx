@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import type { ApiTokenSettingsToken } from '@/components/settings/apiTokens/apiTokenSettingsController';
-import { ApiTokenSettingsScope, useApiTokenSettingsScopeController } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
+import { ApiTokenSettingsScope, useApiTokenSettingsScopeController, useOptionalApiTokenSettingsState } from '@/components/settings/apiTokens/collection/ApiTokenSettingsScope';
 import { apiTokenRowHref } from '@/components/settings/apiTokens/collection/apiTokensCollection';
 import { describeApiTokenProfileState, describeApplyFailure, useApiTokenProfileState } from '@/components/settings/apiTokens/profile/approvalProfileConnectionPresentation';
 import { useApiTokenSettingsControllerState } from '@/components/settings/apiTokens/useApiTokenSettingsControllerState';
@@ -11,6 +11,7 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
+import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -19,8 +20,8 @@ import type { Session } from '@/sync/domains/state/storageTypes';
 import { listApprovalProfileConnections, readApiTokenProfileState, retryApprovalProfileConnections, useApprovalProfileApplyProgress } from '@/sync/engine/settings/approvalProfileConnections';
 import { useSessionRowFacts } from '@/sync/store/hooks';
 import { t } from '@/text';
-import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
+import { formatRelativeTime, readRelativeTimeShortRefreshAtMs } from '@/utils/time/formatShortRelativeTime';
 
 const TEST_ID = 'settings-actions:approval-profile-connections';
 
@@ -122,16 +123,22 @@ export const ApprovalProfileConnectionsNotice = React.memo(function ApprovalProf
     return news && progress ? <UpdatedBanner count={progress.updatedCount} onDismiss={dismiss} /> : null;
 });
 
+/** Who a profile decides for: the enclosing collection's keys on it, and my Sessions loaded on this device that chose it. */
+export function useApprovalProfileUsers(profileId: string | null) {
+    const state = useOptionalApiTokenSettingsState();
+    const tokens = state?.tokens;
+    const connections = React.useMemo(() => tokens && profileId ? listApprovalProfileConnections(tokens, profileId) : [], [profileId, tokens]);
+    const project = React.useCallback((session: Session) => profileId !== null && readSessionOwnerMetadataView(session)?.approvalProfileId === profileId
+        ? [session.id, getSessionName(session)] as const : null, [profileId]);
+    return { connections, sessions: useSessionRowFacts(project) };
+}
+
 /** Used by: each key and assistant the profile decides for, opening its own page, where a stopped one is put right. */
 export const ApprovalProfileUsedBy = React.memo(function ApprovalProfileUsedBy(props: Readonly<{ profileId: string }>) {
     const controller = useApiTokenSettingsScopeController();
     const state = useApiTokenSettingsControllerState(controller);
-    const connections = React.useMemo(() => listApprovalProfileConnections(state.tokens, props.profileId), [props.profileId, state.tokens]);
-    const { profileId } = props;
+    const { connections, sessions: chosen } = useApprovalProfileUsers(props.profileId);
     const serverId = useActiveServerAccountScope()?.serverId;
-    const project = React.useCallback((session: Session) => readSessionOwnerMetadataView(session)?.approvalProfileId === profileId
-        ? [session.id, getSessionName(session)] as const : null, [profileId]);
-    const chosen = useSessionRowFacts(project);
     const isVisible = useSessionRecordingVisibility(chosen.length > 0);
     // A Session hidden while the screen is shared is counted, never named.
     const sessionNames = chosen.map(([sessionId, name]) => isVisible({ sessionId, serverId }) ? name : t('settings.session'));
@@ -159,15 +166,18 @@ const ApprovalProfileConnectionRow = React.memo(function ApprovalProfileConnecti
     const router = useRouter();
     const { token } = props;
     const { state } = useApiTokenProfileState(token);
+    const usedAtMs = token.lastUsedAt ? Date.parse(token.lastUsedAt) : null;
+    const nowMs = useSessionListRuntimeDeadlineNowMs(
+        React.useCallback((atMs: number) => usedAtMs === null ? null : readRelativeTimeShortRefreshAtMs(usedAtMs, atMs), [usedAtMs]),
+        usedAtMs !== null,
+    );
     return (
         <Item
             testID={`settings-actions:approval-profile-used-by:${token.tokenId}`}
             title={token.label}
             subtitle={[
                 t(token.grant.oauth ? 'approvalProfileConnections.assistant' : 'approvalProfileConnections.apiToken'),
-                token.lastUsedAt ? t('settingsApiTokens.detail.lastUsed', {
-                    date: formatWithCachedDateTimeFormatter(new Date(token.lastUsedAt), undefined, { day: 'numeric', month: 'short' }),
-                }) : t('settingsApiTokens.neverUsed'),
+                usedAtMs !== null ? t('settingsApiTokens.detail.lastUsed', { date: formatRelativeTime(usedAtMs, nowMs) }) : t('settingsApiTokens.neverUsed'),
             ].join(' · ')}
             icon={<Icon name={token.grant.oauth ? 'browsers' : 'key'} />}
             detail={describeApiTokenProfileState(state) ?? undefined}

@@ -107,6 +107,7 @@ const source = { id: 'source/a', revision: 2, name: 'App', repository: {
   audience: [], createdByAccountId: 'project-owner' };
 
 beforeAll(async () => {
+  vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
   vi.stubEnv('HANDY_MASTER_SECRET', 'project-account-test-secret');
   vi.stubEnv('AUTH_REQUIRED_LOGIN_PROVIDERS', '');
   vi.stubEnv('AUTH_LOGIN_ELIGIBILITY_CACHE_TTL_MS', '0');
@@ -312,6 +313,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
   ] as const)('retains the admitted %s deployment root through real review-child signing with %s content mode', async (kind, contentMode) => withHome(async currentness => {
     const environment = createDeploymentEnvironmentDetailV1();
     environment.environment.serverId = homeId;
+    environment.environment.owner = source.owner;
     environment.environment.controllerMachineId = target.machineId;
     environment.environment.buildMachineId = 'deployment-member';
     storage.state.deploymentEnvironment = { id: environment.environment.id,

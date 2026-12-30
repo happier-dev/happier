@@ -1,11 +1,13 @@
 import { DeploymentTemplateMappingCorrection } from '@/components/projects/deployments/DeploymentTemplateMappingCorrection';
 import { formatContentDigestPrefix } from '@/utils/formatContentDigestPrefix';
 import { describeTemplateDiagnostic } from './describeTemplateDiagnostic';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified } from './catalog/storeCommunityFacts';
 import { useRegistrySourceDescriptor } from '@/registries/useRegistrySourceRevision';
-import { appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './catalog/storeAppListingFacts';
+import { appListingByline, appListingCatalogFacts, appListingHeadlineFacts, appListingImage, appListingProse, curatedListingSentence } from './catalog/storeAppListingFacts';
 import { useRegistryCuration } from '@/registries/useRegistrySuggestions';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
 import * as React from 'react';
 import { useStoreChosenMachine } from '@/components/settings/plugins/model/useStoreMachineScope';
 import { View } from 'react-native';
@@ -18,7 +20,12 @@ import {
 } from '@/components/capabilities/add/CapabilityAddModal';
 import { CapabilityListingSections } from '@/components/capabilities/add/CapabilityListingSections';
 import { CapabilityDetailHeader } from '@/components/capabilities/detail/CapabilityDetailHeader';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
+import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { buildStoreListingRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { storeListingShareUrl } from './storeListingShareUrl';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
@@ -37,7 +44,7 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 
 import { catalogText, showStoreAppPreparation } from './StoreAppPreparation';
-import { useStoreListingPaneTitle } from './storeListingPaneTitle';
+import { useStoreListingName, useStoreListingPaneTitle } from './storeListingPaneTitle';
 import type { SavedMachinePresetReference } from '@/sync/domains/machines/presets/machinePresetEditDraft';
 import { StoreAddToPresetButton, StorePresetEditorHandoff, StorePresetSavedAction, type StorePresetChoice } from './presets/StoreAddToPreset';
 import { storeAppPresetItem, type StorePresetDoorItem } from './presets/storePresetDoor';
@@ -94,12 +101,8 @@ function StoreAppListingRead(
     children: (state: StoreAppListingControllerState) => React.ReactNode;
   }>,
 ): React.ReactNode {
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const demand = React.useMemo(
-    () => ({ presented: focused && visible }),
-    [focused, visible],
-  );
+  const presented = useIsPresented();
+  const demand = React.useMemo(() => ({ presented }), [presented]);
   const listing = useStoreAppListing({
     selection: props.selection,
     lifetime: props.lifetime,
@@ -112,13 +115,6 @@ export type StoreAppListingPresented = Extract<
   StoreAppListingState,
   { kind: 'ready' | 'needs_review' }
 >;
-
-function formatMemory(bytes: number): string {
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024
-    ? `${Math.round((mb / 1024) * 10) / 10} GB`
-    : `${Math.round(mb)} MB`;
-}
 
 /**
  * One App listing (lab store `h:detail`): who it is and its one action, the headline facts, what it runs and
@@ -151,8 +147,10 @@ export function StoreAppListing(
   const savedPreset = presetHandoff && 'id' in presetHandoff ? presetHandoff : null;
   const choice = presetHandoff && 'preset' in presetHandoff ? presetHandoff : null;
   const returnFromPreset = React.useCallback((saved?: SavedMachinePresetReference) => setPresetHandoff(saved ?? null), []);
-  // The App's header carries its kind in the kicker, so the pane or phone bar around it stays bare (S10 fix 7).
-  useStoreListingPaneTitle(choice ? null : '');
+  // The App's header carries its kind in the kicker, so the pane around it stays bare (S10 fix 7); a phone page's bar
+  // names the App (lab store `h:detail`).
+  useStoreListingPaneTitle(choice || props.pushed ? null : '');
+  useStoreListingName(choice ? null : name);
   // The listing that asked owns its install sheet: once it stops being presented (a route change, Back, a
   // closed pane) the sheet is withdrawn with it, never left open over another page.
   const focused = useIsFocused();
@@ -233,9 +231,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
     (): StoreMarkFacts => ({ kind: 'app', title: summary.title, brand: admitRegistrySummaryMark(summary).brandMark ?? null }),
     [summary],
   );
-  const focused = useIsFocused();
-  const visible = useLayoutPresentationActive();
-  const presented = focused && visible;
+  const presented = useIsPresented();
   // The strip keeps only what no row below says again (S10 fix 9): volumes and the first-run admin are rows.
   const facts = React.useMemo((): FactStripFact[] => !app ? [] : appListingHeadlineFacts({
     services: app.compose.services.length,
@@ -246,7 +242,7 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
       case 'runs': return { key: fact.key, label: t('capabilities.store.appPage.runsLabel'),
         value: t('capabilities.store.appPage.services', { count: fact.services }) };
       case 'needs': return { key: fact.key, label: t('capabilities.store.appPage.needsLabel'),
-        value: t('capabilities.store.appPage.memory', { size: formatMemory(fact.memoryBytes) }) };
+        value: t('capabilities.store.appPage.memory', { size: formatAppDataBytes(fact.memoryBytes, { kind: 'memory' }) }) };
       case 'licence': return { key: fact.key, label: t('capabilities.store.appPage.licenceLabel'), value: fact.license };
     }
   }), [app, state.license]);
@@ -269,7 +265,12 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
   // The version the install runs: the App's release, else the image tag its primary service follows.
   const appRelease = release === '0.0.0' ? null : release || null;
   const imageTag = state.kind === 'ready' ? state.imageTag : null;
-  const versionTitle = appRelease ?? (imageTag ? t('capabilities.store.appPage.imageTagVersion', { tag: imageTag }) : exactPin);
+  const runs = appRelease ?? (imageTag ? t('capabilities.store.appPage.imageTagVersion', { tag: imageTag }) : null);
+  const versionTitle = runs ?? exactPin;
+  const website = summary.links?.website ?? app?.documentationUrl;
+  const byline = React.useMemo(() => appListingByline({ summary, curation: curation.curation, repository: catalogFacts.repository,
+    website, sourceTitle: catalogFacts.sourceTitle, version: runs }), [summary, curation.curation, catalogFacts.repository, website, catalogFacts.sourceTitle, runs]);
+  const menuItems = useStoreAppListingMenu(summary, props.scope);
   const current = catalogFacts.sourceTitle
     ? t('capabilities.detail.listing.currentIn', { source: catalogFacts.sourceTitle }) : t('capabilities.detail.listing.current');
   const versionNote = summary.updatedAt
@@ -277,7 +278,8 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
   const prose = appListingProse({ curated, summary: summary.description, about: catalogText(app?.description) });
   // What it is above the name: the kind and, when the catalog files it, its category (S10 fix 7).
   const kicker = [storeKindWord('app'), category].filter(Boolean).join(' · ');
-  const website = summary.links?.website ?? app?.documentationUrl;
+  // A verified creator is named with the check beside the name; otherwise the name is one of the header's facts.
+  const verified = isStorePublisherVerified(summary.publisher);
   const glyph = (icon: IconName) => (
     <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
   );
@@ -292,16 +294,18 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
               mark={<StoreItemMark facts={markFacts} size={30} />}
               kicker={kicker}
               title={name}
-              details={<StoreVerifiedBadge publisher={summary.publisher} testID="store.app.verified" />}
+              details={verified ? storePublisherLine(summary.publisher, summary.publisher?.name ?? '', 'store.app.verified') : null}
               {...(prose.purpose ? { purpose: prose.purpose } : {})}
               facts={{
-                // Who publishes it, where it comes from and its release, on one line; the kind leads the kicker.
+                // Who makes it, who vouches for it and the version it runs, on one line; the kind leads the kicker.
                 extra: [
-                  summary.publisher?.name,
-                  catalogFacts.sourceTitle,
-                  appRelease,
+                  verified ? null : byline.maker,
+                  byline.pickedByHappier ? t('capabilities.store.appPage.pickedByHappier') : byline.sourceTitle,
+                  byline.version,
                 ].filter((fact): fact is string => Boolean(fact)),
               }}
+              menuItems={menuItems}
+              menuInPhoneBar
             />
             <CapabilityAddDetailAction />
             {facts.length > 0 ? (
@@ -427,6 +431,22 @@ export function StoreAppListingBody(props: Readonly<{ state: StoreAppListingPres
       />
     </View>
     );
+}
+
+/** The listing's rare operations behind its ⋯. */
+function useStoreAppListingMenu(summary: Readonly<{ sourceId: string; itemId: string }>, scope: ServerAccountScope | undefined): readonly PageHeaderMenuAction[] {
+  const copy = useClipboardWrite(scope);
+  const { sourceId, itemId } = summary;
+  return React.useMemo(() => [{
+    id: 'copyLink',
+    title: t('shareSheet.copyLink'),
+    testID: 'store.app.listing.copyLink',
+    onSelect: async () => {
+      const copied = await copy(storeListingShareUrl(buildStoreListingRoute({ type: 'registryItem', kind: 'app', sourceId, itemId })));
+      publishPresentationNotice({ key: 'store.app.listing.copyLink', severity: copied ? 'info' : 'error',
+        message: t(copied ? 'shareSheet.linkCopied' : 'shareSheet.copyLinkFailed') });
+    },
+  }], [copy, itemId, sourceId]);
 }
 
 /** The App's name as its listing says it: the template's own title, else the catalog's. */

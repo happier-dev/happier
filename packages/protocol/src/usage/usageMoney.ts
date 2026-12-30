@@ -5,6 +5,13 @@ import { z } from '../zodRuntimePolicy.js';
 export type ExactUsageMoney = Readonly<{ units: bigint; scale: number }>;
 const exactZero: ExactUsageMoney = Object.freeze({ units: 0n, scale: 0 });
 
+export const USAGE_LIMIT_DECIMAL_PLACES_V1 = 8;
+export const usageLimitDecimalV1 = new RegExp(
+  `^(?:0|[1-9]\\d*)(?:\\.\\d{1,${USAGE_LIMIT_DECIMAL_PLACES_V1}})?$`, 'u',
+);
+export const UsageLimitAmountV1Schema = lazyZodSchema(() => z.string().check(z.regex(usageLimitDecimalV1),
+  z.refine(value => Number(value) > 0, 'maximum must be positive')));
+
 function normalize(units: bigint, scale: number): ExactUsageMoney {
   if (units === 0n) return exactZero;
   while (scale > 0 && units % 10n === 0n) { units /= 10n; scale--; }
@@ -16,7 +23,11 @@ export function usageMoneyFromNumber(value: number): ExactUsageMoney {
   if (value === 0) return exactZero;
   // Only safe integers have the same BigInt value and canonical decimal text.
   if (Number.isSafeInteger(value)) return { units: BigInt(value), scale: 0 };
-  const text = value.toString();
+  return usageMoneyFromDecimalText(value.toString());
+}
+
+/** Read an already validated decimal without parsing it through Number. */
+export function usageMoneyFromDecimalText(text: string): ExactUsageMoney {
   const exponentAt = text.indexOf('e');
   const coefficient = exponentAt === -1 ? text : text.slice(0, exponentAt);
   const decimalAt = coefficient.indexOf('.');
@@ -24,7 +35,6 @@ export function usageMoneyFromNumber(value: number): ExactUsageMoney {
   const units = BigInt(decimalAt === -1 ? coefficient : coefficient.slice(0, decimalAt) + coefficient.slice(decimalAt + 1));
   const exponent = exponentAt === -1 ? 0 : Number(text.slice(exponentAt + 1));
   const scale = fractionLength - exponent;
-  // Canonical Number text already omits trailing fractional zeroes.
   return scale < 0 ? { units: units * 10n ** BigInt(-scale), scale: 0 } : { units, scale };
 }
 

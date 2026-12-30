@@ -44,6 +44,19 @@ describe('readSessionWorkStateFromMetadata', () => {
         ]);
     });
 
+    it('keeps the conditions of a Goal and whether its agent has taken it', () => {
+        const goal = {
+            id: 'goal:1', kind: 'goal', origin: 'happier', status: 'pending', title: 'Every checkout test passes', updatedAt: 10, revision: 'r1',
+            conditions: [{ id: 'offer', name: 'Offer', kind: 'qualitative', words: 'The same everywhere', mustStay: false, proof: 'self' }],
+            goalApplication: { status: 'pending' }, providerStatus: 'complete',
+        };
+        const snapshot = readSessionWorkStateFromMetadata({
+            sessionWorkStateV1: { v: 1, backendId: 'claude', updatedAt: 10, items: [goal] },
+        });
+
+        expect(snapshot?.items).toEqual([goal]);
+    });
+
     it('falls back defensively when primaryItemId is stale', () => {
         const snapshot = readSessionWorkStateFromMetadata({
             sessionWorkStateV1: {

@@ -1,17 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { TriageActionV1 } from '../settings/actions.js';
 import {
     readTriageEntrySessionStartTargetV1,
     type TriageEntrySessionStartChoicesHostV1,
 } from './entryStartChoices.js';
 
-const ACTION = {
-    actionId: 'start', label: 'Start', enabled: true, appliesTo: ['other'],
-    profileId: null, workspaceMode: 'reference_only',
-    target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
-} satisfies TriageActionV1;
-
-function fixture(options: { preferred?: string; machineAvailable?: boolean } = {}) {
+function fixture(options: { preferred?: string } = {}) {
     const executeAction = vi.fn(async (action: string) => {
         if (action === 'sessions.spawn.profiles.list') return { items: [{ id: 'profile', name: 'Work',
             placement: { fixed: { serverId: 'home-b', machineId: 'machine-b' } },
@@ -26,31 +19,24 @@ function fixture(options: { preferred?: string; machineAvailable?: boolean } = {
         ] };
         throw new Error(`Unexpected host Action ${action}`);
     });
-    const readMachineDisplayName = vi.fn(async () => options.machineAvailable === false
-        ? { status: 'unavailable' } : { status: 'ready', displayName: 'Work laptop' });
+    const readMachineDisplayName = vi.fn(async () => ({ status: 'ready', displayName: 'Work laptop' }));
     // Genuine host transport boundary; the deterministic Triage owners run unchanged.
     const host = { executeAction, readMachineDisplayName } as unknown as TriageEntrySessionStartChoicesHostV1;
     return { host, executeAction, readMachineDisplayName };
 }
 
-describe('the Start split consumes the existing Agent and placement owners', () => {
-    it('shows the actual default Agent and names only the Machine the placement owner resolved', async () => {
-        const { host, executeAction, readMachineDisplayName } = fixture();
-        const defaults = await readTriageEntrySessionStartTargetV1(host, { action: ACTION });
-        expect(defaults).toMatchObject({ status: 'ready', agent: { label: 'Claude Code' }, machine: null });
+describe('the Start split Agent label', () => {
+    it('shows the default Agent when no profile is selected', async () => {
+        const { host } = fixture();
+        expect(await readTriageEntrySessionStartTargetV1(host, null))
+            .toMatchObject({ status: 'ready', agent: { label: 'Claude Code' } });
+    });
+
+    it('shows the named profile Agent without reading placement', async () => {
+        const { host, executeAction, readMachineDisplayName } = fixture({ preferred: 'backend:codex' });
+        expect(await readTriageEntrySessionStartTargetV1(host, 'profile'))
+            .toMatchObject({ status: 'ready', agent: { label: 'Codex' } });
+        expect(executeAction.mock.calls.filter(([id]) => id === 'projects.list')).toHaveLength(0);
         expect(readMachineDisplayName).not.toHaveBeenCalled();
-
-        const pinned = await readTriageEntrySessionStartTargetV1(host, { action: { ...ACTION, profileId: 'profile' } });
-        expect(pinned).toMatchObject({ status: 'ready', agent: { label: 'Claude Code' },
-            machine: { label: 'Work laptop', executionTarget: { serverId: 'home-b', machineId: 'machine-b' } } });
-        expect(readMachineDisplayName).toHaveBeenCalledWith({ serverId: 'home-b', machineId: 'machine-b' }, undefined);
-        expect(executeAction.mock.calls.filter(([id]) => id === 'session.list')).toHaveLength(0);
     });
-
-    it('keeps profile preference and unavailable Machine labels honest', async () => {
-        const { host } = fixture({ preferred: 'backend:codex', machineAvailable: false });
-        expect(await readTriageEntrySessionStartTargetV1(host, { action: { ...ACTION, profileId: 'profile' } }))
-            .toMatchObject({ status: 'ready', agent: { label: 'Codex' }, machine: null });
-    });
-
 });

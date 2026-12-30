@@ -8,7 +8,6 @@ import computerUse from './data/computer-use.js';
 import databases from './data/databases.js';
 import files from './data/files.js';
 import search from './data/search.js';
-import servers from './data/servers.js';
 import telemetry from './data/telemetry.js';
 import terminal from './data/terminal.js';
 import { cropAt } from './engines/diagram/crop.js';
@@ -21,7 +20,6 @@ const PAGES = {
   databases,
   files,
   search,
-  servers,
   telemetry,
   terminal,
 };

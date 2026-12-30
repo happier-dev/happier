@@ -7,8 +7,8 @@ import { readDiscussionMessagePartsV1 } from '@happier-dev/plugin-sdk/protocol';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_RECORD_KIND } from './collections.js';
 import { asChannelStateRow, isChannelStateJsonRecord, readConversationBindingParentEligibility, readConversationBindingUpdateRow,
   type ChannelStateRow } from './accountLocalBindingPolicy.js';
-import { createConversationSessionProjectionFrontierRowId, type ConversationSessionProjectionResult } from './sessionProjection.js';
-import { isConversationDeliveryAutomaticTerminal } from './deliveryCustody.js';
+import { createConversationSessionProjectionFrontierRowId, isProjectionDeliveryTerminal,
+  type ConversationSessionProjectionResult } from './sessionProjection.js';
 import type { ConversationOutwardDeliveryResult, ConversationOutwardSourceV1 } from './outwardDelivery.js';
 import { readConversationDiscussionInputBindingId } from './discussionInputIdentity.js';
 import { readConversationDiscussionReplyInput } from './discussionReplyDestination.js';
@@ -154,8 +154,7 @@ export async function projectConversationDiscussionPage(input: Readonly<{
         if (content.length > 0) {
           const delivered = await input.deliver({ binding, frontierRowRevision: frontierRow.revision, source: { kind: 'discussionProjection',
             discussionId: binding.target.discussionId, semanticItemId: message.id }, content, replyContext });
-          if (!(delivered.kind === 'retired' || ((delivered.kind === 'settled' || delivered.kind === 'suppressed')
-            && isConversationDeliveryAutomaticTerminal(delivered.custody)))) {
+          if (!isProjectionDeliveryTerminal(delivered)) {
             return { kind: 'blocked', reason: 'deliveryPending', semanticItemId: message.id };
           }
           deliveredItemCount++;

@@ -17,6 +17,7 @@ import {
 import { resolveSqliteDatabaseFilePath } from "@happier-dev/cli-common/firstPartyRuntime/server";
 
 import { AsyncLock } from "../utils/runtime/lock";
+import { resolveNodeSqliteOpenPath } from "./resolveNodeSqliteOpenPath";
 
 /**
  * The server's SQLite driver adapter for Prisma's query compiler, over the runtime's own
@@ -112,7 +113,7 @@ async function openSqliteBinding(path: string): Promise<SqliteBindingDatabase> {
     }
     const sqlite = await import("node:sqlite");
     const DatabaseSync = sqlite.DatabaseSync as unknown as new (path: string, options: { readBigInts: boolean }) => NodeSqliteDatabase;
-    const db = new DatabaseSync(path, { readBigInts: true });
+    const db = new DatabaseSync(resolveNodeSqliteOpenPath(path), { readBigInts: true });
     db.function(SQLITE_UNICODE_LOWER_FUNCTION, { deterministic: true }, unicodeLower);
     return {
         exec: (sql) => db.exec(sql),

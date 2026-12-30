@@ -75,10 +75,13 @@ export function createCloudTranscriptObservation(input: Readonly<{
     type Reading = SessionCloudTranscriptObservationResultV1 & { retry?: true };
     const unavailable: Reading = { status: 'unavailable', code: 'target_unavailable' };
 
-    const read = (demand?: AbortSignal) => lock.inLock(async (): Promise<Reading> => {
+    const read = (demand?: AbortSignal, automatic = false) => lock.inLock(async (): Promise<Reading> => {
         const signal = demand ? AbortSignal.any([demand, input.lifetime]) : input.lifetime;
         if (signal.aborted) return unavailable;
-        if (pace.heldUntilMs > Date.now()) return { status: 'unavailable', code: pace.heldCode, retry: true };
+        const heldForSignIn = pace.heldCode === 'credential_unavailable' || pace.heldCode === 'provider_endpoint_auth_required';
+        if (pace.heldUntilMs > Date.now() && (automatic || !heldForSignIn)) {
+            return { status: 'unavailable', code: pace.heldCode, retry: true };
+        }
         try {
             if (retainedTurn === undefined && input.readTurns) {
                 const turns = await input.readTurns(signal);
@@ -91,9 +94,13 @@ export function createCloudTranscriptObservation(input: Readonly<{
             const result = await input.readCloudTranscript({ after: cursor, signal, ...(retainedTurn ? { retainedTurn } : {}) });
             if (signal.aborted) return unavailable;
             if (result.status !== 'replay') {
-                if (result.retryAfterMs !== undefined) {
-                    pace.heldUntilMs = Math.max(pace.heldUntilMs, Date.now() + (result.retryAfterMs ?? longerGap()));
-                    pace.heldCode = result.diagnostic.code;
+                // A zero advisory keeps the follower's own gap without pausing all readers of the account.
+                if (result.retryAfterMs !== undefined && result.retryAfterMs !== 0) {
+                    const until = Date.now() + (result.retryAfterMs ?? longerGap());
+                    if (until >= pace.heldUntilMs) {
+                        pace.heldUntilMs = until;
+                        pace.heldCode = result.diagnostic.code;
+                    }
                 }
                 return { status: result.status, code: result.diagnostic.code,
                     ...(result.retryAfterMs === undefined ? {} : { retry: true as const }) };
@@ -150,7 +157,7 @@ export function createCloudTranscriptObservation(input: Readonly<{
                 }
                 if (signal.aborted) return;
                 const known = committed.size;
-                const result = await read(signal).catch(error => {
+                const result = await read(signal, true).catch(error => {
                     reportFailure(error);
                     return unavailable;
                 });

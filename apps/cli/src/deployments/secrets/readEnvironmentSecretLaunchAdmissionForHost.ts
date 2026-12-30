@@ -58,9 +58,7 @@ type BindingPreparationAdmissionRequest = Omit<HostSecretAdmissionRequest, 'targ
 export async function readEnvironmentSecretLaunchAdmissionForHost(input: OwnServerSecretLaunchAdmissionRequest): Promise<OwnServerSecretLaunchAdmission> {
     const admitted = await readEnvironmentSecretAdmissionForHost(input);
     if (admitted.bindingPreparation) { admitted.release(); return refuse('invalid_action_output'); }
-    const requiredGrantAnchor = input.context.authority === 'account_automation' && input.materialization.kind !== 'copySourceRead'
-        && !input.environment?.plainContent ? input.environment?.content?.secretAnchor : undefined;
-    return requiredGrantAnchor ? { ...admitted, requiredGrantAnchor } : admitted;
+    return admitted;
 }
 
 /** Query opens only its private service or exact managed-link binding; Home supplies installed custody. */
@@ -170,8 +168,9 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
             ? child.actionId : undefined;
         // A child signs only its own effect; an app template or a new Environment keeps its root Action beside it.
         const reviewEffect = preparedChild?.actionId ?? requester?.binding.actionId;
+        const deploymentEffect = preparedChild?.kind === 'serviceCopies' ? preparedChild.actionId : effectActionId;
         const requesterEffect = 'materialization' in body && (body.materialization.kind === 'review' || body.materialization.kind === 'deployment')
-            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? effectActionId : undefined)
+            ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? deploymentEffect : undefined)
             : projection ? effectActionId : undefined;
         const data = 'kind' in body ? body : { ...body, proof: signMachineInstallationProof({ payload: { version: 1, machineId: input.machineId,
             installationId: identity.installationId, accountId: (requesterEffect ? requester?.binding.accountId : undefined) ?? accountId,
@@ -279,12 +278,16 @@ async function readEnvironmentSecretAdmissionForHost(input: HostSecretAdmissionR
     };
     const admitted = await read();
     // Saving seals again what it can't keep; every other use needs secrets saved for this Environment.
+    const environment = 'environment' in input ? input.environment : null;
     if ('environment' in input) {
         if (!input.environment) return { ...admitted, grants: [], assertCurrent: custody.assertCurrent, release: custody.release };
         try { requireSecretsSavedForEnvironment({ environment: input.environment, targetLinkId: input.targetLinkId, grants: admitted.grants }); }
         catch (error) { custody.release(); throw error; }
     }
-    return { ...admitted, assertCurrent: custody.assertCurrent, release: custody.release };
+    const requiredGrantAnchor = input.materialization.kind !== 'bindings'
+        && !environment?.plainContent ? environment?.content?.secretAnchor : undefined;
+    return { ...admitted, ...(requiredGrantAnchor ? { requiredGrantAnchor } : {}),
+        assertCurrent: custody.assertCurrent, release: custody.release };
 }
 
 export type MachineConnectorSecretGrantHostRequest = Omit<InstalledSecretHostInput, 'machineId' | 'installationId'> & Readonly<{

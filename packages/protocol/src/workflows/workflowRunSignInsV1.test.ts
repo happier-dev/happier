@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ExecutionRunStartInputSchema } from '../actions/specs/executionRuns.js';
 import { buildBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2Schema } from '../connect/connectedServiceBindings.js';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
@@ -39,17 +40,60 @@ it('requests a personal Provider alongside the named account and Pool, preservin
   expect(readBackgroundRunSignInRefusalV1(input, signIns)).toBe('connected_service_credential_reconnect_required');
 });
 
+it('requests the requester’s named Agent default alongside an explicitly chosen account', () => {
+  const backendTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.pi', localId: 'pi' } };
+  const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
+  const start = ExecutionRunStartInputSchema.parse({
+    sessionId: null, cwd: '/repo', backendTarget, intent: 'delegate', instructions: 'Investigate.',
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    connectedServices: ['openai-codex:profile:explicit-pin', 'claude-subscription'],
+  });
+  const claudeSubscription = 'happier.agent.claude/claude-subscription';
+  expect(start.connectedServicesDefaultServiceIds).toEqual([claudeSubscription]);
+  expect(readBackgroundRunSignInNeedsV1(start)).toMatchObject({
+    agentTargets: new Map([[agentTargetKey, backendTarget]]), connectedServices: [start.connectedServices],
+    defaultServiceIdsByAgentTargetKey: new Map([[agentTargetKey, new Set([claudeSubscription])]]),
+  });
+  expect(readBackgroundRunSignInNeedsV1({ ...start, connectedServicesDefaultServiceIds: undefined }).agentTargets.size).toBe(0);
+});
+
+it('launches with the requester’s named defaults and preserves explicit account choices', () => {
+  const backendTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.pi', localId: 'pi' } };
+  const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
+  const start = ExecutionRunStartInputSchema.parse({
+    sessionId: null, cwd: '/repo', backendTarget, intent: 'delegate', instructions: 'Investigate.',
+    permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    connectedServices: ['openai-codex:profile:explicit-pin', 'claude-subscription'],
+  });
+  const codex = 'happier.agent.codex/openai-codex';
+  const claudeSubscription = 'happier.agent.claude/claude-subscription';
+  const requesterDefault = { ...work.connected, profileId: 'requester-claude' };
+  const lent = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: { [agentTargetKey]: {
+    v: 2, bindingsByServiceId: {
+      [codex]: { ...work.connected, profileId: 'requester-codex' },
+      [claudeSubscription]: requesterDefault,
+      'happier.agent.claude/anthropic': { ...work.connected, profileId: 'unasked-claude' },
+    },
+  } }, accounts: [] });
+  expect(readBackgroundRunAccountsV1({ ...start, agentTargetKey }, lent)).toEqual({
+    v: 2, bindingsByServiceId: {
+      [codex]: { ...work.connected, profileId: 'explicit-pin' },
+      [claudeSubscription]: requesterDefault,
+    },
+  });
+});
+
 it('preserves account lending for Runs inside Sessions and Runs on Team Providers', () => {
   const backendTarget = agent('claude');
   const agentTargetKey = buildBackendTargetKeyV2(backendTarget);
   const model = { agentTargetKey, modelId: 'model-a' };
   const base = { backendTarget, connectedServices: bindings(work.connected) };
-  for (const input of [
-    { ...base, sessionId: 'session', modelSelection: { ...model, providerConnectionId: 'pc_personal' } },
-    { ...base, teamCredentialModel: { ...model, kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'provider', expectedResourceRevision: 1, deliveryMode: 'brokered' } },
+  for (const { input, providerConnectionIds } of [
+    { input: { ...base, sessionId: 'session', modelSelection: { ...model, providerConnectionId: 'pc_personal' } }, providerConnectionIds: ['pc_personal'] },
+    { input: { ...base, teamCredentialModel: { ...model, kind: 'team_credential_provider_model', teamId: 'team', resourceId: 'provider', expectedResourceRevision: 1, deliveryMode: 'brokered' } }, providerConnectionIds: [] },
   ]) {
     expect(readBackgroundRunSignInNeedsV1(input)).toMatchObject({
-      agentTargets: new Map(), connectedServices: [base.connectedServices], providerConnectionIds: new Set(),
+      agentTargets: new Map(), connectedServices: [base.connectedServices], providerConnectionIds: new Set(providerConnectionIds),
     });
     expect(readBackgroundRunSignInRefusalV1(input, undefined)).toBe('connected_account_not_lendable');
   }
@@ -272,7 +316,7 @@ it('lends for a Pool the account it uses when the Run starts, once, and keeps to
   const service = { pluginId: 'happier.agent.claude', localId: 'anthropic' };
   const choices = [work.pool, work.pool, { ...work.pool, groupId: 'empty' }, work.connected].map(binding => ConnectedServiceBindingsV2Schema.parse(bindings(binding)));
   const [pool, , empty] = choices;
-  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? 'spare' : null);
+  const readPoolAccount = vi.fn(async ({ groupId }: { groupId: string }) => groupId === 'pool' ? { kind: 'personal' as const, accountId: 'spare' } : null);
   const pools = await readWorkflowRunPoolAccountsV1(choices, readPoolAccount);
   expect(readPoolAccount.mock.calls).toEqual([[{ service, groupId: 'pool' }], [{ service, groupId: 'empty' }]]);
   expect(pools).toEqual([{ service, groupId: 'pool', accountId: 'spare' }]);
@@ -316,5 +360,5 @@ it('looks for content left behind by a Review step too', () => {
   expect(readWorkflowStartContentProbesV1({ savedSources: [], cwd: '/project', agentTargets: [agentTarget], request: { source: { kind: 'inline', definition: {
     version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'action', id: 'review', actionId: 'review.start', input: {
       reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'codex' }] } } }],
-  } } } })).toEqual([{ agentTarget, cwd: '/project' }]);
+  } } } })).toEqual([{ cwd: '/project', leafPath: ['review'] }, { agentTarget, cwd: '/project' }]);
 });

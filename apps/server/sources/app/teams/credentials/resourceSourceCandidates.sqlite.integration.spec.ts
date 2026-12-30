@@ -3,7 +3,10 @@ import {
     CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
     ConnectedServiceAuthGroupPolicyV1Schema,
 } from "@happier-dev/protocol";
+import { PROVIDER_BROKER_OPEN_HTTP_PATH_V1 } from "@happier-dev/protocol/providers/brokerRouteGrantV1";
 
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -13,6 +16,8 @@ import {
     createLegacyGroupMemberFixtureIdentity,
 } from "@/app/api/routes/connect/testkit/qualifiedConnectedAccountFixtureIdentity";
 
+import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
+import { registerTeamCredentialResourceRoutes } from "./registerTeamCredentialResourceRoutes";
 import { listTeamCredentialSourceCandidatesInTx } from "./resourceSourceCandidates";
 
 const SERVICE_ID = "openai-codex" as const;
@@ -89,9 +94,93 @@ async function createPool(params: Readonly<{
 describe("Team credential source candidates", () => {
     let harness: LightSqliteHarness;
     beforeAll(async () => {
-        harness = await createLightSqliteHarness({ tempDirPrefix: "team-credential-sources-" });
+        harness = await createLightSqliteHarness({
+            tempDirPrefix: "team-credential-sources-",
+            env: {
+                HAPPIER_FEATURE_TEAMS__ENABLED: "1",
+                HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED: "1",
+            },
+        });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    async function createPersonalShare() {
+        const [custodian, recipient, unrelated] = await Promise.all(
+            Array.from({ length: 3 }, () => db.account.create({ data: { encryptionMode: "plain" } })),
+        );
+        const pool = await createPool({
+            accountId: custodian.id,
+            groupId: "personal-pool",
+            displayName: "Personal pool",
+            memberProfileIds: [{ profileId: "member", enabled: true, directExportSupported: true }],
+        });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: null,
+            custodianAccountId: custodian.id,
+            displayName: "Shared source",
+            quotaVisible: false,
+            disclosureCeiling: "brokered_only",
+            sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({
+                v: 1,
+                kind: "connected_pool",
+                target: { kind: "group", service: { pluginId: pool.servicePluginId, localId: pool.serviceLocalId }, groupId: pool.groupId },
+                poolIncarnation: pool.id,
+            }),
+            accountGrants: { create: { accountId: recipient.id, deliveryMode: "brokered" } },
+        } });
+        return { custodian, recipient, unrelated, resource };
+    }
+
+    it("lists a personal share's own sources without exposing them to the recipient or another Account", async () => {
+        const { custodian, recipient, unrelated, resource } = await createPersonalShare();
+        await withAuthenticatedTestApp(registerTeamCredentialResourceRoutes, async app => {
+            const responses = await Promise.all([custodian, recipient, unrelated].map(account => app.inject({
+                method: "POST",
+                url: homeDomainActionPathForMethod("teams.credentials.sources.list", "POST"),
+                headers: { "x-test-user-id": account.id },
+                payload: { teamId: null },
+            })));
+            expect(responses.map(response => response.statusCode)).toEqual([200, 200, 200]);
+            const [offered, received, outside] = responses.map(response => response.json());
+            expect(offered.candidates).toContainEqual(expect.objectContaining({ label: "Personal pool", offeredByResourceId: resource.id }));
+            expect(offered.unencryptedMembers).toEqual([]);
+            expect(received.candidates).toEqual([]);
+            expect(outside.candidates).toEqual([]);
+        });
+    });
+
+    it("keeps a personal share's quota visibility behind its recipient grant", async () => {
+        const { custodian, recipient, unrelated, resource } = await createPersonalShare();
+        await withAuthenticatedTestApp(registerTeamCredentialProviderBrokerRoutes, async app => {
+            const responses = await Promise.all([custodian, recipient, unrelated].map(account => app.inject({
+                method: "POST",
+                url: PROVIDER_BROKER_OPEN_HTTP_PATH_V1,
+                headers: { "x-test-user-id": account.id },
+                payload: { v: 4, resourceId: resource.id, consumer: { kind: "quota_read" } },
+            })));
+            expect(responses.map(response => response.statusCode)).toEqual([200, 200, 200]);
+            expect(responses.map(response => response.json())).toEqual([
+                { ok: false, reasonCode: "access_removed" },
+                { ok: false, reasonCode: "quota_hidden" },
+                { ok: false, reasonCode: "access_removed" },
+            ]);
+        });
+    });
+
+    it("refuses a Team resource Test for a personal share without disclosing the share", async () => {
+        const { custodian, recipient, unrelated, resource } = await createPersonalShare();
+        await withAuthenticatedTestApp(registerTeamCredentialResourceRoutes, async app => {
+            const responses = await Promise.all([custodian, recipient, unrelated].map(account => app.inject({
+                method: "POST",
+                url: homeDomainActionPathForMethod("teams.credentials.test", "POST"),
+                headers: { "x-test-user-id": account.id },
+                payload: { teamId: null, resourceId: resource.id },
+            })));
+            expect(responses.map(response => response.statusCode)).toEqual([404, 404, 404]);
+            expect(responses.map(response => response.json().error)).toEqual(Array(3).fill("not_found_or_not_visible"));
+        });
+    });
 
     it("pins each offerable Pool to its persisted lifetime and names the resource already using it", async () => {
         const owner = await db.account.create({ data: { encryptionMode: "plain", name: "Ada" } });

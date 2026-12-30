@@ -1,6 +1,7 @@
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import * as React from 'react';
 
+import { useFocusEffect } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
@@ -31,14 +32,23 @@ export function useBugReportDiagnosticsPreview(input: {
 } {
   const { disabled, includeDiagnostics, selectedKinds, collectDiagnosticsArtifacts } = input;
   const [previewing, setPreviewing] = React.useState(false);
+  const focusLifetime = React.useRef<AbortSignal | null>(null);
+  useFocusEffect(React.useCallback(() => {
+    const focus = new AbortController();
+    focusLifetime.current = focus.signal;
+    setPreviewing(false);
+    return () => focus.abort();
+  }, []));
   const previewDisabled = disabled || previewing || !includeDiagnostics || selectedKinds.length === 0;
 
   const handlePreview = React.useCallback(async () => {
-    if (previewDisabled) return;
+    const focus = focusLifetime.current;
+    if (previewDisabled || !focus || focus.aborted) return;
 
     setPreviewing(true);
     try {
       const collected = await collectDiagnosticsArtifacts();
+      if (focus.aborted) return;
       const artifacts: BugReportDiagnosticsPreviewArtifact[] = collected.artifacts.map((artifact) => ({
         filename: artifact.filename,
         sourceKind: artifact.sourceKind,
@@ -75,13 +85,13 @@ export function useBugReportDiagnosticsPreview(input: {
         closeOnBackdrop: true,
       });
     } catch (error) {
-      if (isBugReportDiagnosticsSuperseded(error)) return;
+      if (focus.aborted || isBugReportDiagnosticsSuperseded(error)) return;
       await Modal.alert(
         t('bugReports.composer.alerts.previewUnavailableTitle'),
         bugReportErrorMessage(error, t('bugReports.composer.alerts.previewUnavailableBody')),
       );
     } finally {
-      setPreviewing(false);
+      if (!focus.aborted) setPreviewing(false);
     }
   }, [collectDiagnosticsArtifacts, previewDisabled]);
 

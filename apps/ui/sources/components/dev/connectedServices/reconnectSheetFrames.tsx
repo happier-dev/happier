@@ -53,12 +53,12 @@ const SELECTION: MachineAdministrationTargetSelectionV1 = {
     selectedTargetServerMatchesActiveAccount: false, canExecute: false,
     selectTarget: noop, clearTarget: noop, resolveExecutionTarget: () => null,
 };
-const REGISTRY: ConnectedServiceRegistrySnapshot = {
+export const VERCEL_FIXTURE_REGISTRY: ConnectedServiceRegistrySnapshot = {
     scopeKey: 'fixture', status: 'ready', errorReason: null,
     entries: [registryEntry(VERCEL, null, SERVICE, [{ id: 'oauth', kind: 'oauthAuthorizationCode' }, { id: 'token', kind: 'manual' }])],
 };
 const CATALOG_ENTRY: ConnectedServiceSetupCatalogEntry = {
-    serviceKey: `${VERCEL.pluginId}/${VERCEL.localId}`, service: VERCEL, entry: REGISTRY.entries[0]!, legacyServiceId: null,
+    serviceKey: `${VERCEL.pluginId}/${VERCEL.localId}`, service: VERCEL, entry: VERCEL_FIXTURE_REGISTRY.entries[0]!, legacyServiceId: null,
     label: SERVICE, usedBy: [], usedByAgentIds: [], connectedCount: 1, section: 'tools', canAdd: true,
 };
 // Vercel's declared modes (machine-vercel manifest): browser sign-in first, the access token its fallback. Only the facts
@@ -76,7 +76,12 @@ const GUIDE = {
         'Copy the token and paste it here, then connect the account.'],
 };
 
-function ReconnectFlow(props: Readonly<{ initial: 'oauth' | 'token'; onClose: () => void }>) {
+export function VercelFixtureSetupFlow(props: Readonly<{
+    initial: 'oauth' | 'token';
+    onClose: () => void;
+    onComplete?: () => void;
+}>) {
+    const complete = props.onComplete ?? noop;
     const [active, setActive] = React.useState<string>(props.initial);
     const labels = resolveConnectedAccountSetupMethodSwitchLabels(MODES, SERVICE);
     const oauth = MODES[0]!;
@@ -96,11 +101,11 @@ function ReconnectFlow(props: Readonly<{ initial: 'oauth' | 'token'; onClose: ()
                 <>
                     <ConnectedServiceBrowserHandoff description={resolveConnectedAccountSetupMethodDescription(oauth, SERVICE)?.text ?? ''} />
                     <ConnectedServiceSetupFlowActions onCancel={props.onClose}
-                        primary={{ testID: 'connected-account-oauth:start', label: 'Sign in with Vercel', opensOutside: true, onPress: noop }} />
+                        primary={{ testID: 'connected-account-oauth:start', label: 'Sign in with Vercel', opensOutside: true, onPress: complete }} />
                 </>
             ) : (
                 <ConnectedAccountManualForm embedded key="manual:token" title="Access token" fields={TOKEN_FIELDS as never}
-                    guided={GUIDE} submitting={false} onCancel={props.onClose} onSubmit={noop} />
+                    guided={GUIDE} submitting={false} onCancel={props.onClose} onSubmit={complete} />
             )}
         />
     );
@@ -135,9 +140,9 @@ function ReconnectSheet(props: CustomModalInjectedProps & Readonly<{ initial: 'o
         <ConnectedServiceSetupFooterSlot.Provider value={setFooter}>
             <View style={{ paddingHorizontal: theme.space.s24, paddingBottom: theme.space.s8 }}>
             <ConnectedServiceSetupPanel chrome="sheet" target={{ kind: 'reconnect', serviceKey: CATALOG_ENTRY.serviceKey, accountId: 'lab-qa' }}
-                catalog={[CATALOG_ENTRY]} registry={REGISTRY} targetSelection={SELECTION} targetLocked
+                catalog={[CATALOG_ENTRY]} registry={VERCEL_FIXTURE_REGISTRY} targetSelection={SELECTION} targetLocked
                 onTargetChange={noop} onClose={onClose}
-                renderServiceFlow={() => <ReconnectFlow initial={props.initial} onClose={onClose} />} />
+                renderServiceFlow={() => <VercelFixtureSetupFlow initial={props.initial} onClose={onClose} />} />
             </View>
         </ConnectedServiceSetupFooterSlot.Provider>
     );

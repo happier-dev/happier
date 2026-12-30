@@ -3,7 +3,7 @@ import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 
-import { HappierPageHeader } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_PAGE_METRICS, HappierPageHeader } from '@happier-dev/plugin-ui/presentation';
 
 import { usePaneHeaderSlotBinding, usePaneHeaderSlotContent, type PaneHeaderLine } from '@/components/appShell/panes/paneHeaderSlot';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/components/sessions/model/useMachinePresenceSummary';
@@ -16,13 +16,14 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { ConstrainedScreenContent } from '@/components/ui/layout/ConstrainedScreenContent';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { ListPresentationProvider, PageColumnProvider, useListPresentation } from '@/components/ui/lists/listPresentation';
+import { ListPresentationProvider, PageColumnProvider, useListPresentation, usePageSectionRhythm } from '@/components/ui/lists/listPresentation';
 import { renderPageHeaderText } from '@/components/ui/layout/PageHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { CollectionListGroupLabel } from '@/components/ui/lists/collection/CollectionList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { useStickySectionHeads } from '@/components/ui/lists/stickySectionHeads';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceFreshnessLine, type SurfaceFreshnessAction } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -38,6 +39,7 @@ import {
     buildLocalServiceRows,
     groupLocalServiceRowsBySection,
     type DescribeServiceDeclaration,
+    selectLocalServiceRunningCount,
     selectRunningOpenTargetOnPort,
     type ServiceRow,
     type ServiceRowSection,
@@ -67,7 +69,6 @@ import { SessionRunningProgramRow } from './SessionRunningProgramsPill';
 import { backgroundProgramStopTarget, projectBackgroundProgramOccurrences, readBackgroundProgramRestartTarget, toBackgroundProgramItem } from './sessionBackgroundProgramPresentation';
 import type { LocalServiceCapabilityDisabledReasons } from './useLocalServicePublicPreviewFeature';
 import {
-    formatServiceRowDisplayAddress,
     ServiceRowView,
     type ServiceRowCopyUrlHandler,
     type ServiceRowForgetHandler,
@@ -75,9 +76,10 @@ import {
     type ServiceRowOpenHandler,
     type ServiceRowStartHandler,
 } from './ServiceRowView';
-import type { LocalServiceOpenApp } from './LocalServiceCaptureView';
 
 const NO_PROGRAM_ACTIONS = {};
+/** Above a pinned section title; the rest of the section gap scrolls away. */
+const PINNED_HEAD_PADDING_TOP_PX = 8;
 
 /** Each occurrence reads its actual Machine through the existing qualified owners. */
 const TargetServiceRow = React.memo(function TargetServiceRow(props: React.ComponentProps<typeof ServiceRowView> & Readonly<{
@@ -224,6 +226,9 @@ const stylesheet = StyleSheet.create((theme) => ({
         paddingHorizontal: theme.space.s8,
         paddingTop: theme.space.s4,
     },
+    pinnedHead: {
+        paddingTop: PINNED_HEAD_PADDING_TOP_PX,
+    },
     /** A pending effect review discloses above what it decides (lab s-scripts Approval motion). */
     effectReview: {
         marginHorizontal: theme.space.s16,
@@ -259,7 +264,7 @@ function sectionTitle(section: ServiceRowSection, machineName: string | null): s
         case 'running':
             return t('localServices.pane.sectionRunning');
         case 'failed':
-            return t('localServices.pane.sectionFailed');
+            return t('localServices.rowStatus.failed');
         case 'ready':
             return t('localServices.pane.sectionReady');
         case 'elsewhere':
@@ -440,10 +445,10 @@ type DetectedLocalServicesPaneProps = Readonly<{
     /** The host's Servers · Endpoints · Traces · Logs bar, when this checkout's capture can be read. */
     viewTabs?: React.ReactNode;
     /**
-     * A capture view's body in place of the Servers list; the page header and the bar stay. It receives this
-     * checkout's running app to open, from the same row model the Servers list draws.
+     * A capture view's body in place of the Servers list, with the same rows the list draws.
+     * The page header and scope bar stay.
      */
-    viewBody?: ((openApp: LocalServiceOpenApp | null, serviceRows: readonly ServiceRow[]) => React.ReactNode) | null;
+    viewBody?: ((serviceRows: readonly ServiceRow[]) => React.ReactNode) | null;
     publicPreviewState?: LocalServicePublicPreviewState | null;
     /** The preview-access snapshot, when the host already holds it (a specimen); rows read the shared store otherwise. */
     previewState?: LocalServicePreviewState;
@@ -565,10 +570,19 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const unlistedPrograms = occurrences.unmatched;
     const sessionAddresses = React.useMemo(() => {
         const serverId = props.serverId;
-        if (!serverId) return [];
-        return unlistedPrograms.map(program => ({ sessionId: program.sessionId, serverId }));
-    }, [props.serverId, unlistedPrograms]);
+        if (!serverId || scope !== 'machine' || !backgroundPrograms) return [];
+        const sessionIds = new Set(backgroundPrograms.map(program => program.sessionId));
+        return [...sessionIds].map(sessionId => ({ sessionId, serverId }));
+    }, [backgroundPrograms, props.serverId, scope]);
     const sessionTitles = useSessionDisplayNameProjections(sessionAddresses, readableSessionDisplayTitle);
+    const sessionTitlesById = React.useMemo(
+        () => new Map(sessionAddresses.map(({ sessionId }, index) => [sessionId, sessionTitles[index]])),
+        [sessionAddresses, sessionTitles],
+    );
+    const programSessionTitleForRow = React.useCallback((row: ServiceRow) => {
+        const matched = occurrences.byRowId.get(row.id);
+        return matched ? sessionTitlesById.get(matched.program.sessionId) : undefined;
+    }, [occurrences.byRowId, sessionTitlesById]);
     const { onRestartBackgroundProgram, onTerminateDetectedService } = props;
     const programActionsForRow = React.useCallback((row: ServiceRow): React.ComponentProps<typeof ServiceRowView>['backgroundProgramActions'] => {
         const matched = occurrences.byRowId.get(row.id);
@@ -587,25 +601,14 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     }, [occurrences.byRowId, onRestartBackgroundProgram, onTerminateDetectedService]);
     const hasPrograms = unlistedPrograms.length > 0;
     const hasKnownRows = hasLauncherTargets || hasPrograms;
-    // The running server people open to make traffic: the first open action the Servers list offers.
-    const onOpenServiceInBrowser = props.onOpenServiceInBrowser;
-    const openApp = React.useMemo((): LocalServiceOpenApp | null => {
-        if (!onOpenServiceInBrowser) return null;
-        const row = rows.find((candidate) => candidate.status === 'running' && candidate.primaryAction?.kind === 'open');
-        if (row?.primaryAction?.kind !== 'open') return null;
-        const target = row.primaryAction.openTarget;
-        return { name: row.title, address: formatServiceRowDisplayAddress(row) ?? row.title,
-            open: async () => onOpenServiceInBrowser(target) };
-    }, [onOpenServiceInBrowser, rows]);
     const findRunningOpenTarget = React.useCallback(
         (port: number, failedTarget: LocalServiceLaunchTarget) => selectRunningOpenTargetOnPort(rows, port, failedTarget),
         [rows],
     );
-    // The header counts what the groups below list as live (Running, and Elsewhere on a machine view), so the
-    // line never says "nothing running" over a Running group, nor "1 running" over a row that is still starting.
-    const runningCount = React.useMemo(() => sections
-        .filter((entry) => entry.section === 'running' || entry.section === 'elsewhere')
-        .reduce((count, entry) => count + entry.rows.length, unlistedPrograms.length), [sections, unlistedPrograms.length]);
+    const runningCount = React.useMemo(
+        () => selectLocalServiceRunningCount(rows) + unlistedPrograms.length,
+        [rows, unlistedPrograms.length],
+    );
     const machineName = props.machine?.name ?? null;
     // Only a machine we know about and cannot reach is offline; an unknown one (a shared Session)
     // keeps today's behaviour rather than claiming an outage.
@@ -728,6 +731,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             onStopManagedService={props.onStopManagedService}
             onRestartManagedService={props.onRestartManagedService}
             backgroundProgramActions={programActionsForRow(row)}
+            sessionTitle={programSessionTitleForRow(row)}
             onCopyServiceUrl={props.onCopyServiceUrl}
             onShowServiceTerminal={props.onShowServiceTerminal}
             onShowServiceLogs={props.onShowServiceLogs}
@@ -757,6 +761,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         openRowDetail,
         preferredLanguage,
         programActionsForRow,
+        programSessionTitleForRow,
         props.sourceMachineId,
         props.serverId,
         props.machine,
@@ -820,6 +825,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             onStopManagedService={props.onStopManagedService}
             onRestartManagedService={props.onRestartManagedService}
             backgroundProgramActions={programActionsForRow(detailRow)}
+            sessionTitle={programSessionTitleForRow(detailRow)}
             onCopyServiceUrl={props.onCopyServiceUrl}
             onShowServiceTerminal={props.onShowServiceTerminal}
             onShowServiceLogs={props.onShowServiceLogs}
@@ -843,7 +849,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
         props.onForgetDetectedService, props.onStopManagedService, props.onRestartManagedService,
         props.onCopyServiceUrl, props.onShowServiceTerminal, props.onShowServiceLogs, props.sourceMachineId, props.serverId, props.machine,
         props.publicPreviewEnabled, props.publicPreviewStatusClient, props.renderServicePlacement,
-        props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons, programActionsForRow]);
+        props.publicPreviewState, props.previewState, props.publicPreviewActions, props.publicPreviewCapabilityDisabledReasons, programActionsForRow, programSessionTitleForRow]);
 
     const page = props.presentation === 'page';
     const canShare = props.publicPreviewEnabled === true && props.publicPreviewActions !== undefined;
@@ -896,6 +902,8 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     // A side pane lists in grouped rows, while a contributed section (Databases) always heads itself as a page section:
     // the pane's own sections take the page presentation too, so every section on the surface has the same head.
     const pagePresentation = useListPresentation() === 'page';
+    const stickyHeads = useStickySectionHeads();
+    const sectionGapPx = usePageSectionRhythm() === 'column' ? HAPPIER_PAGE_METRICS.sectionHeadingGapAbovePx : HAPPIER_PAGE_METRICS.sectionGapPx;
     const withPageSections = (content: React.ReactNode) => pagePresentation
         ? content : <ListPresentationProvider value="page">{content}</ListPresentationProvider>;
     if (props.viewBody) {
@@ -905,7 +913,7 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
                     {pageHeader}
                     {scopeBar}
                     {props.effectReview ? <View style={styles.effectReview}>{props.effectReview}</View> : null}
-                    {props.viewBody(openApp, rows)}
+                    {props.viewBody(rows)}
                 </ConstrainedScreenContent>
             </ScrollView>
         );
@@ -949,6 +957,101 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
     const visibleDetailRow = inventoryState ? null : detailRow;
     const listActive = visibleDetailRow === null;
     const effectReview = props.effectReview ? <View style={styles.effectReview}>{props.effectReview}</View> : null;
+    // Section labels stay in view while their rows scroll (`useStickySectionHeads`), so the page is flat blocks. The
+    // footer keeps its key: its forms stay mounted while the blocks above it change.
+    const list = stickyHeads.layout([
+        { key: 'lead', content: <>
+            {pageHeader}
+            {inventoryState ? <>
+                {offered ? scopeBar : null}
+                {inventoryState}
+            </> : <>
+                {offline && !reachability.announced ? (
+                    <View style={styles.offlineLine}>
+                        <SurfaceFreshnessLine
+                            testID={`${testID}-offline-line`}
+                            tone="warning"
+                            reason={reachability.runtime.label}
+                            action={reachability.runtime.nextAction === 'retry'
+                                ? { label: t('common.retry'), onPress: retryMachineReachability } : undefined}
+                        />
+                    </View>
+                ) : null}
+                {/* The scope control stays put when switching: a scan diagnostic belongs to the selected scope, so it sits under it. */}
+                {scopeBar}
+                {scope === 'workspace' ? props.scopeNote : null}
+                <DiagnosticsBanner diagnostics={viewModel.diagnostics} homeDir={props.machine?.homeDir} testID={`${testID}-error`} checkAgain={checkAgain} />
+                {detailRow ? null : effectReview}
+                {hasRows ? null : emptyCard}
+            </>}
+        </> },
+        ...(inventoryState ? [] : sections.flatMap((entry, index) => {
+            if (entry.section === 'happier') return [{ key: 'section:happier', content: withPageSections(
+                <View testID={`${testID}-section-happier`}>
+                    <ItemGroup selectableItemCountOverride={1}>
+                        <ExpandableItem
+                            expanded={happierOpen}
+                            onExpandedChange={setHappierOpen}
+                            header={({ headerProps }) => (
+                                <Item
+                                    {...headerProps}
+                                    testID={`${testID}-happier-item`}
+                                    title={t('localServices.pane.happierServices', { count: entry.rows.length })}
+                                />
+                            )}
+                        >
+                            {renderedRowsBySection[index]}
+                        </ExpandableItem>
+                    </ItemGroup>
+                </View>,
+            ) }];
+            // The page's own sections head themselves as a contributed section beside them does (the Databases section,
+            // lab dbFind-devservers): one shared section head, one surface.
+            const title = sectionTitle(entry.section, machineName);
+            return [
+                { key: `section:${entry.section}:head`, head: true, gapAbovePx: sectionGapPx - PINNED_HEAD_PADDING_TOP_PX,
+                    content: withPageSections(<ItemGroup title={title} headerStyle={styles.pinnedHead} />) },
+                { key: `section:${entry.section}`, content: withPageSections(
+                    <View testID={`${testID}-section-${entry.section}`}>
+                        <ItemGroup header="none" accessibilityLabel={title} selectableItemCountOverride={entry.rows.length}>
+                            {renderedRowsBySection[index]}
+                        </ItemGroup>
+                    </View>,
+                ) },
+            ];
+        })),
+        ...(inventoryState || !hasPrograms ? [] : [
+            { key: 'programs:head', head: true, content: (
+                <CollectionListGroupLabel
+                    title={t('localServices.runningPrograms.title')}
+                    count={unlistedPrograms.length}
+                    first={sections.length === 0}
+                />
+            ) },
+            { key: 'programs', content: (
+                <View testID={`${testID}-programs`}>
+                    <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
+                        {unlistedPrograms.map((program, index) => {
+                            const restartTarget = readBackgroundProgramRestartTarget(program);
+                            return (
+                                <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
+                                    program={toBackgroundProgramItem(program)}
+                                    sessionTitle={sessionTitlesById.get(program.sessionId)}
+                                    onRestart={restartTarget && props.onRestartBackgroundProgram
+                                        ? () => props.onRestartBackgroundProgram?.(restartTarget) : undefined}
+                                    onStop={onTerminateDetectedService ? () => onTerminateDetectedService(backgroundProgramStopTarget(program)) : undefined} />
+                            );
+                        })}
+                    </ItemGroup>
+                </View>
+            ) },
+        ]),
+        props.footer ? { key: 'footer', content: (
+            <RetainedPanelSurface isActive={!offlineState} mode="content">
+                {props.footer}
+            </RetainedPanelSurface>
+        ) } : null,
+    ]);
     return (
         <View style={styles.root}>
             <PluginSurfaceFocusEligibilityProvider active={listActive} currentUiContextActive={listActive}>
@@ -960,92 +1063,11 @@ function DetectedLocalServicesPaneBody(props: DetectedLocalServicesPaneProps): R
             >
                 <ScrollView
                     testID={inventoryState ? undefined : testID}
-                    style={styles.root}
+                    style={[styles.root, stickyHeads.scrollStyle]}
+                    stickyHeaderIndices={list.stickyHeaderIndices}
                     contentContainerStyle={inventoryState ? styles.stateScrollContent : styles.scrollContent}
                 >
-                    <ConstrainedScreenContent>
-                        {pageHeader}
-                        {inventoryState ? <>
-                            {offered ? scopeBar : null}
-                            {inventoryState}
-                        </> : <>
-                            {offline && !reachability.announced ? (
-                                <View style={styles.offlineLine}>
-                                    <SurfaceFreshnessLine
-                                        testID={`${testID}-offline-line`}
-                                        tone="warning"
-                                        reason={reachability.runtime.label}
-                                        action={reachability.runtime.nextAction === 'retry'
-                                            ? { label: t('common.retry'), onPress: retryMachineReachability } : undefined}
-                                    />
-                                </View>
-                            ) : null}
-                            {/* The scope control stays put when switching: a scan diagnostic belongs to the selected scope, so it sits under it. */}
-                            {scopeBar}
-                            {scope === 'workspace' ? props.scopeNote : null}
-                            <DiagnosticsBanner diagnostics={viewModel.diagnostics} homeDir={props.machine?.homeDir} testID={`${testID}-error`} checkAgain={checkAgain} />
-                            {detailRow ? null : effectReview}
-                            {hasRows
-                                ? withPageSections(sections.map((entry, index) => (
-                                    <View key={entry.section} testID={`${testID}-section-${entry.section}`}>
-                                        {entry.section === 'happier' ? (
-                                            <ItemGroup selectableItemCountOverride={1}>
-                                                <ExpandableItem
-                                                    expanded={happierOpen}
-                                                    onExpandedChange={setHappierOpen}
-                                                    header={({ headerProps }) => (
-                                                        <Item
-                                                            {...headerProps}
-                                                            testID={`${testID}-happier-item`}
-                                                            title={t('localServices.pane.happierServices', { count: entry.rows.length })}
-                                                        />
-                                                    )}
-                                                >
-                                                    {renderedRowsBySection[index]}
-                                                </ExpandableItem>
-                                            </ItemGroup>
-                                        ) : (
-                                            // The page's own sections head themselves as a contributed section beside them does
-                                            // (the Databases section, lab dbFind-devservers): one shared section head, one surface.
-                                            <ItemGroup
-                                                title={sectionTitle(entry.section, machineName)}
-                                                selectableItemCountOverride={entry.rows.length}
-                                            >
-                                                {renderedRowsBySection[index]}
-                                            </ItemGroup>
-                                        )}
-                                    </View>
-                                )))
-                                : emptyCard}
-                            {hasPrograms ? (
-                                <View testID={`${testID}-programs`}>
-                                    <CollectionListGroupLabel
-                                        title={t('localServices.runningPrograms.title')}
-                                        count={unlistedPrograms.length}
-                                        first={sections.length === 0}
-                                    />
-                                    <ItemGroup header="none" surface="none" selectableItemCountOverride={0}>
-                                        {unlistedPrograms.map((program, index) => {
-                                            const restartTarget = readBackgroundProgramRestartTarget(program);
-                                            return (
-                                                <SessionRunningProgramRow key={program.id} disconnected={offline} index={index}
-                                                    program={toBackgroundProgramItem(program)}
-                                                    sessionTitle={sessionTitles[index]}
-                                                    onRestart={restartTarget && props.onRestartBackgroundProgram
-                                                        ? () => props.onRestartBackgroundProgram?.(restartTarget) : undefined}
-                                                    onStop={onTerminateDetectedService ? () => onTerminateDetectedService(backgroundProgramStopTarget(program)) : undefined} />
-                                            );
-                                        })}
-                                    </ItemGroup>
-                                </View>
-                            ) : null}
-                        </>}
-                        {props.footer && (
-                            <RetainedPanelSurface isActive={!offlineState} mode="content">
-                                {props.footer}
-                            </RetainedPanelSurface>
-                        )}
-                    </ConstrainedScreenContent>
+                    {list.children}
                 </ScrollView>
             </View>
             </PluginSurfaceFocusEligibilityProvider>

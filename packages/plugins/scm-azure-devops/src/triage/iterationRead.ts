@@ -7,6 +7,27 @@ export type AzureIterationRow = Readonly<{
   raw: Readonly<Record<string, unknown>>;
 }>;
 
+/** Find the native iteration for a recorded target and source commit pair. */
+export function selectAzureComparisonIteration(
+  rows: readonly AzureIterationRow[],
+  revision: Readonly<{ baseOid: string; headOid: string }>,
+  allowHeadOnly = false,
+): AzureIterationRow | undefined {
+  const headOid = revision.headOid.toLowerCase();
+  const baseOid = revision.baseOid.toLowerCase();
+  let latestHead: AzureIterationRow | undefined;
+  let latestPair: AzureIterationRow | undefined;
+  for (const candidate of rows) {
+    if (readCommitId(candidate.raw.sourceRefCommit)?.toLowerCase() !== headOid) continue;
+    if (!latestHead || candidate.id > latestHead.id) latestHead = candidate;
+    if (readCommitId(candidate.raw.targetRefCommit)?.toLowerCase() === baseOid
+      && (!latestPair || candidate.id > latestPair.id)) {
+      latestPair = candidate;
+    }
+  }
+  return latestPair ?? (allowHeadOnly ? latestHead : undefined);
+}
+
 type AzureIterationObservation = Readonly<{
   rows: readonly AzureIterationRow[];
   current: Readonly<{

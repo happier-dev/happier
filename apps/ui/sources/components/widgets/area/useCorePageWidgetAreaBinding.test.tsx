@@ -816,7 +816,7 @@ it('keeps admitted widget frames still when the Usage cost basis settles and sho
         current = { binding, layout };
         return <>
             <header>{header}</header>
-            <UsagePageCaptionHost period={null} metric="cost" basisSaid costBasisKind={costBasisKind}>
+            <UsagePageCaptionHost metric="cost" basisSaid costBasisKind={costBasisKind}>
                 <BasisChip />
                 <WidgetArea port={binding.port} context={input.context} layout={layout} geometry="grid"
                     title="Overview" surfaceName="Overview" dashboard={dashboard} testID="core.area" />
@@ -1287,7 +1287,7 @@ it('keeps the Usage tabs and the live preset projection in agreement after edit,
     await hook.unmount();
 });
 
-it('resets an edited Usage preset through its captured binding and Undo restores the exact Artifact', async () => {
+it('restores a reset Usage preset through its Undo notice after selecting a different preset', async () => {
     const names = Object.fromEntries(USAGE_WIDGET_PRESET_IDS.map(id => [id, id])) as Record<typeof USAGE_WIDGET_PRESET_IDS[number], string>;
     const providedContext = readUsageWidgetPageContext(readUsageWidgetPageScope(normalizeUsageQuery({ period: { startMs: 1000 } })));
     let binding: ReturnType<typeof useUsageWidgetAreaBinding> | undefined;
@@ -1299,7 +1299,8 @@ it('resets an edited Usage preset through its captured binding and Undo restores
     }
     const screen = await renderScreen(<Composition />);
     const port = binding?.port;
-    if (!port) throw new Error('missing_usage_binding');
+    if (!port?.surface) throw new Error('missing_usage_binding');
+    const overviewArtifactId = buildWidgetSurfaceArtifactIdV1(port.surface);
     const edited = await port.execute({ actionId: 'widgets.item.rename', instanceId: 'overview:group:0:widget:0', displayName: 'Personal daily' });
     if (!edited.ok) throw new Error(`setup_edit_failed: ${edited.errorCode}: ${edited.error}`);
     expect(edited).toMatchObject({ ok: true });
@@ -1312,11 +1313,20 @@ it('resets an edited Usage preset through its captured binding and Undo restores
     if (!reset.ok) throw new Error(reset.errorCode);
     const resetItems = WidgetInstanceActionOutputSchemasV1['widgets.item.list'].parse(reset.result).items;
     expect(resetItems).toEqual(binding!.presets[0]!.items);
-    await act(async () => { readPresentationNotice()!.undo!.run(); });
+    const undo = readPresentationNotice()!.undo!;
+    await act(async () => { expect(await binding!.selectLayout('costs')).toMatchObject({ ok: true }); });
+    const costs = binding?.port;
+    if (!costs?.surface) throw new Error('missing_costs_binding');
+    expect(costs.surface.owner).toMatchObject({ layoutId: 'costs' });
+    const costsBeforeUndo = await costs.execute({ actionId: 'widgets.item.list' });
+    await act(async () => { undo.run(); });
     await vi.waitFor(async () => {
-        const restored = await port.execute({ actionId: 'widgets.item.list' });
-        expect(restored).toMatchObject({ ok: true, result: { items: editedItems } });
+        const persisted = artifacts.readPlainBody(overviewArtifactId);
+        expect(persisted && JSON.parse(persisted)).toMatchObject({ items: editedItems });
     });
+    expect(await costs.execute({ actionId: 'widgets.item.list' })).toEqual(costsBeforeUndo);
+    await act(async () => { expect(await binding!.selectLayout('overview')).toMatchObject({ ok: true }); });
+    expect(await binding!.port!.execute({ actionId: 'widgets.item.list' })).toMatchObject({ ok: true, result: { items: editedItems } });
     await screen.unmount();
 });
 

@@ -83,14 +83,18 @@ export type BrowserAutomationEngineBridgeConfig = Readonly<{
  * it back on unmount, so a retired frame can never be posted into and the
  * engine never learns what a host message means.
  */
+export type BrowserFrameHostMessageSend = (message: unknown) => void | boolean | Promise<boolean>;
+
 export type BrowserFrameHostMessageAttachment = Readonly<{
-    attachHostMessages: (send: (message: unknown) => void) => () => void;
+    attachHostMessages: (send: BrowserFrameHostMessageSend) => () => void;
 }>;
 
 /** Host-owned evidence attached to one physical frame message receipt. */
 export type BrowserFrameMessageReceipt = Readonly<{
     /** The engine bound this message to the admitted Document's port. */
     viaDocumentPort?: true;
+    /** Reply only over the exact port from which this request arrived. */
+    replyOnDocumentPort?(message: unknown, transfer: Transferable[]): void;
     /** Spend this exact receipt's transient activation at most once. */
     consumeTransientActivation(): boolean;
 }>;
@@ -197,6 +201,8 @@ export type NativeWebViewEngineConfig = Readonly<{
     originWhitelist: readonly string[];
     javaScriptEnabled?: boolean;
     mixedContentMode?: 'never' | 'compatibility' | 'always';
+    /** The page has something to show, before all of it has loaded. */
+    onFirstPicture?: () => void;
     onLoadStart?: () => void;
     onLoad?: () => void;
     onLoadEnd?: () => void;

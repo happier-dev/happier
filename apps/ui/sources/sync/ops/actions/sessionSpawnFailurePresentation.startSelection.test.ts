@@ -62,6 +62,17 @@ it('names the refused Crew row Preset when a Session start is refused', () => {
   expect(message).toContain(t('crews.chooseSetup'));
 });
 
+it.each([
+  { errorCode: 'target_unavailable', details: { code: 'target_unavailable', reason: 'profile_unavailable', name: 'Release Preset' }, name: 'Release Preset' },
+  { errorCode: 'role_target_unavailable', details: { roleId: 'role', name: 'Release Role' }, name: 'Release Role' },
+  { errorCode: 'role_target_unavailable', details: { roleId: 'role', crewId: 'crew', crewName: 'Release Crew' }, name: 'Release Crew' },
+  { errorCode: 'crew_not_found', details: { crewName: 'Release Crew' }, name: 'Release Crew' },
+] as const)('shows $name in the existing start refusal', ({ errorCode, details, name }) => {
+  for (const placement of ['inline', 'details'] as const) {
+    expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, error: errorCode, errorCode, details }, placement)).toContain(name);
+  }
+});
+
 it('keeps the general sentence for a target refusal without a named choice', () => {
   expect(resolveSessionSpawnNewActionFailureMessage({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }, 'details'))
     .toBe(t('newSession.failedToStart'));

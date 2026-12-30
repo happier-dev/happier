@@ -48,6 +48,14 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
+export function readAcpSessionUpdateCandidates(notification: SessionNotification): readonly unknown[] {
+  const raw = asRecord(notification);
+  const update = raw?.update;
+  if (Array.isArray(update)) return update;
+  if (update !== undefined) return [update];
+  return Array.isArray(raw?.updates) ? raw.updates : [];
+}
+
 export function isPromptTurnSessionUpdate(value: unknown): boolean {
   const update = asRecord(value);
   if (!update) return false;
@@ -104,13 +112,7 @@ export async function handleAcpSessionNotification(params: Readonly<{
   sessionConfigOptionsState: ReadonlyArray<SessionConfigOption> | null;
   setSessionConfigOptionsState: (state: ReadonlyArray<SessionConfigOption>) => void;
 }>): Promise<void> {
-  const raw = asRecord(params.notification) ?? {};
-  const updateField = raw.update;
-  const updateCandidates: unknown[] = Array.isArray(updateField)
-    ? updateField
-    : updateField !== undefined
-      ? [updateField]
-      : Array.isArray(raw.updates) ? raw.updates : [];
+  const updateCandidates = readAcpSessionUpdateCandidates(params.notification);
   let sessionModeState = params.sessionModeState;
   let sessionModelState = params.sessionModelState;
   let sessionConfigOptionsState = params.sessionConfigOptionsState;

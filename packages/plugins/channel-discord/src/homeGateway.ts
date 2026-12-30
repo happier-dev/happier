@@ -1,3 +1,6 @@
+import { sleepWithSignal } from '@happier-dev/plugin-sdk/async';
+import { PluginWebhookDiscordInstallationScopeV1Schema, type PluginWebhookDiscordInstallationScopeV1 } from '@happier-dev/plugin-sdk/webhooks';
+import { calculateDiscordReconnectDelayMs, DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS } from './discordGateway.js';
 import type { ConversationNormalizedIngressV1 } from '@happier-dev/channels-protocol/v1';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
@@ -8,6 +11,7 @@ import type { DiscordHomeInstallationScope } from './homeInstallationOAuth.js';
 
 export { calculateDiscordReconnectDelayMs, DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS } from './discordGateway.js';
 export { createDiscordBotApi, createDiscordTokenTransport, readDiscordGuildJoinedAtMs, type DiscordTransport } from './discordApi.js';
+export { DISCORD_CHANNEL_ACTION_IDS } from './discordPluginConstants.js';
 export { readDiscordNativeAttachments } from './discordMessage.js';
 export { createDiscordHomeAuthorizeUrl, verifyDiscordHomeInstallation } from './homeInstallationOAuth.js';
 
@@ -66,4 +70,45 @@ export async function runDiscordHomeGateway(input: Readonly<{
       }
     },
   }).result;
+}
+
+export { answerInstalledDiscordRequestV1 } from './homeReply.js';
+
+type GatewayInput = Parameters<typeof runDiscordHomeGateway>[0];
+type GatewayOutcome = Awaited<ReturnType<typeof runDiscordHomeGateway>>;
+
+export async function runDiscordGatewayConnection({
+    configuration,
+    signal,
+    http,
+    reportUnavailable,
+    admit,
+}: Readonly<{
+    configuration: Pick<GatewayInput, 'applicationId' | 'token'>;
+    signal: AbortSignal;
+    http: GatewayInput['http'];
+    reportUnavailable(outcome: Exclude<GatewayOutcome, { kind: 'stopped' }>): void;
+    admit: GatewayInput['admit'];
+}>): Promise<Extract<GatewayOutcome, { kind: 'terminal' | 'messageContentIntentRecoveryRequired' | 'notReady' }> | void> {
+    let reconnectAttempt = 0;
+    while (!signal.aborted) {
+        const outcome = await runDiscordHomeGateway({
+            ...configuration, http, signal, admit,
+        });
+        if (signal.aborted || outcome.kind === 'stopped') return;
+        reportUnavailable(outcome);
+        if (outcome.kind === 'terminal' || outcome.kind === 'messageContentIntentRecoveryRequired'
+            || (outcome.kind === 'notReady' && outcome.failure.reason !== 'network' && outcome.failure.reason !== 'rateLimited')) return outcome;
+
+        const reconnectDelay = calculateDiscordReconnectDelayMs(reconnectAttempt++, DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS);
+        const providerDelay = outcome.kind === 'blocked' ? outcome.retryAtMs - Date.now()
+            : outcome.kind === 'notReady' ? outcome.failure.retryAfterMs ?? 0 : 0;
+        await sleepWithSignal(Math.max(reconnectDelay, providerDelay), signal);
+    }
+}
+
+export function readDiscordGatewayParentScope(scope: PluginWebhookDiscordInstallationScopeV1, parentChannelId?: string) {
+    if (scope.kind !== 'guildChannel' || parentChannelId === undefined) return;
+    const parent = PluginWebhookDiscordInstallationScopeV1Schema.safeParse({ ...scope, channelId: parentChannelId });
+    return parent.success ? parent.data : undefined;
 }

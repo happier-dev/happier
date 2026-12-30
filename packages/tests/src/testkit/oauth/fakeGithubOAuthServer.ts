@@ -3,11 +3,17 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 
 export type StopFn = () => Promise<void>;
 
+/** What the person or GitHub does next: approve, press Cancel, or GitHub's own service fails after the approval. */
+export type FakeGitHubAnswer = 'approve' | 'cancel' | 'unavailable';
+
 export async function startFakeGitHubOAuthServer(): Promise<{
   baseUrl: string;
   stop: StopFn;
   getCounts: () => Readonly<Record<string, number>>;
+  answer: (next: FakeGitHubAnswer, user?: Readonly<{ id: number; login: string }>) => void;
 }> {
+  let current: FakeGitHubAnswer = 'approve';
+  let person = { id: 123, login: 'octocat' };
   const counts: Record<string, number> = {};
   const inc = (key: string) => {
     counts[key] = (counts[key] ?? 0) + 1;
@@ -27,7 +33,8 @@ export async function startFakeGitHubOAuthServer(): Promise<{
         return;
       }
       const redirect = new URL(redirectUri);
-      redirect.searchParams.set('code', 'fake_code_1');
+      if (current === 'cancel') redirect.searchParams.set('error', 'access_denied');
+      else redirect.searchParams.set('code', 'fake_code_1');
       redirect.searchParams.set('state', state);
       res.statusCode = 302;
       res.setHeader('location', redirect.toString());
@@ -45,12 +52,16 @@ export async function startFakeGitHubOAuthServer(): Promise<{
 
     if (pathname === '/user') {
       inc('user');
+      if (current === 'unavailable') {
+        res.statusCode = 503;
+        res.end('unavailable');
+        return;
+      }
       res.statusCode = 200;
       res.setHeader('content-type', 'application/json');
       res.end(
         JSON.stringify({
-          id: 123,
-          login: 'octocat',
+          ...person,
           avatar_url: 'https://avatars.example.test/octo.png',
           name: 'Octo Cat',
         }),
@@ -75,6 +86,10 @@ export async function startFakeGitHubOAuthServer(): Promise<{
       await once(srv, 'close');
     },
     getCounts: () => ({ ...counts }),
+    answer: (next, user) => {
+      current = next;
+      if (user) person = { ...user };
+    },
   };
 }
 

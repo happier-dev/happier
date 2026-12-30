@@ -374,6 +374,43 @@ describe('SessionTalkPicker (composer To: Send · Ask · Post update)', () => {
     expect(reads).toBe(2);
   });
 
+  it('can choose a Discussion from a later active page', async () => {
+    seedRelations();
+    const discussion = {
+      id: 'release-thread', ownerAccountId: 'alice', encryptionMode: 'plain', access: 'owner',
+      keyReadiness: true, dataEncryptionKey: null, anchor: { kind: 'session', sessionId: 'api' },
+      creationLocalId: null, titleContent: { t: 'plain', v: { v: 1, title: 'Release discussion' } },
+      latestMessage: { id: 'release-root', localId: null, seq: 1, authorAccountId: 'alice',
+        accountActor: null, producerV1: null, createdAt: 1 },
+      messageSeq: 1, lastReadSeq: 1, unreadCount: 0, unreadMentionCount: 0,
+      recentAuthorAccountIds: ['alice'], archivedAt: null,
+      capabilities: { postMessages: true, rename: true, archive: true, restore: false,
+        askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+    };
+    const later = { ...discussion, id: 'later-thread', titleContent: { t: 'plain', v: { v: 1, title: 'Later discussion' } } };
+    homes.answer(serverId, 'GET /v1/discussions/later-thread', { body: { discussion: later } });
+    homes.answer(serverId, 'GET /v1/discussions/later-thread/participants', { body: {
+      discussionId: 'later-thread', ownerAccountId: 'alice', access: 'owner', grants: [],
+      participants: [{ participant: { kind: 'session', sessionId: 'ui' }, answerPolicy: 'when_addressed', createdAt: 1 }],
+    } });
+    homes.answer(serverId, 'GET /v1/discussions', { select: (_input, request) => {
+      const query = new URL(request.url).searchParams;
+      if (query.get('anchorSessionId') !== 'api') return { body: { discussions: [], nextCursor: null } };
+      return { body: query.get('cursor') === 'page-2'
+        ? { discussions: [later], nextCursor: null }
+        : { discussions: [discussion], nextCursor: 'page-2' } };
+    } });
+    const { screen, writes } = await renderPicker();
+    await screen.pressByTestIdAsync('session-talk-target:discussion');
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-talk-discussion:release-thread')).not.toBeNull());
+    expect(screen.findHostByTestId('session-talk-discussion:later-thread')).toBeNull();
+    await screen.pressByTestIdAsync('session-talk-discussion-more');
+    await vi.waitFor(() => expect(screen.findHostByTestId('session-talk-discussion:later-thread')).not.toBeNull());
+    expect(screen.findHostByTestId('session-talk-discussion-more')).toBeNull();
+    await screen.pressByTestIdAsync('session-talk-discussion:later-thread');
+    await vi.waitFor(() => expect(writes.at(-1)).toMatchObject({ target: { selector: 'discussion', discussionId: 'later-thread' } }));
+  });
+
   it('chooses Matching sessions with the shared filter editor in the same picker and writes the selector, not the rows', async () => {
     seedRelations();
     const requestedFilter = normalizeSessionListFilterV1({ show: ['sessions'], homeServerIds: [serverId] });

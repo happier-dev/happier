@@ -1,9 +1,68 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { PluginServices } from '@happier-dev/plugin-sdk';
+import type { AgentSessionModelsSource } from '@happier-dev/plugin-sdk/agents/runtime';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
 
 describeEngine('Pi', withPiEngine);
+
+it('keeps the first Pi extension notice and model discovery while the version probe is pending', () => {
+  const version = Promise.withResolvers<void>();
+  let startupOutputEmitted = false;
+  const message = 'Budget almost used during startup';
+  const modelId = 'claude-startup-model';
+  return withPiEngine(async engine => {
+    const exec = engine.services.exec as Pick<PluginServices['exec'], 'clients' | 'run'>;
+    const sessions = engine.runtime.sessions!;
+    let models: AgentSessionModelsSource | undefined;
+    const opening = openSession({
+      ...engine,
+      services: { ...engine.services, exec: {
+        ...exec,
+        async run(...args: Parameters<typeof exec.run>) {
+          if (args[0].args?.includes('--version')) await version.promise;
+          return exec.run(...args);
+        },
+      } },
+      runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
+        const session = context.session;
+        return sessions.open(request, { ...context, session: { ...session, services: {
+          ...session.services,
+          models: { bind(source) {
+            models = source;
+            return session.services.models.bind(source);
+          } },
+        } } });
+      } } },
+    }, 'First message');
+    try {
+      await vi.waitFor(() => expect(startupOutputEmitted).toBe(true));
+      expect(engine.vendor.prompts).toHaveLength(0);
+      version.resolve();
+      const conversation = await opening;
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say('Local model answered.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+      await vi.waitFor(() => {
+        expect(conversation.shown()).toContain(message);
+        // Discovery is an unverified native observation, before the host's catalog admission.
+        expect(models?.read().models)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ id: `anthropic/${modelId}` })]));
+      });
+    } finally {
+      version.resolve();
+      await (await opening).dispose();
+    }
+  }, false, {
+    records: [
+      { type: 'extension_ui_request', id: 'startup-notice', method: 'notify', message, notifyType: 'warning' },
+      { type: 'happier-pi-model-catalog', models: [{ provider: 'anthropic', id: modelId, name: 'Startup model', reasoning: true }] },
+    ],
+    emitted: () => { startupOutputEmitted = true; },
+  });
+});
 
 describe.each([['Session', openSession], ['background Run', startRun]] as const)('Pi extension UI in a %s', (_surface, start) => {
   // Pi 1.8.0 RPC frames from a local extension, with a loopback scripted model.
@@ -25,6 +84,26 @@ describe.each([['Session', openSession], ['background Run', startRun]] as const)
         expect(displayed.split(message)).toHaveLength(2);
       });
       expect(conversation.asked).toBe(0);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('returns the exact native select value for the chosen option', () => withPiEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+      const id = 'select-workspace';
+      const selectedValue = 'Workspace' + ' '.repeat(505);
+      await engine.vendor.replay!([
+        { type: 'extension_ui_request', id, method: 'select', title: 'Choose a workspace', options: ['Workspace', selectedValue] },
+      ]);
+      await vi.waitFor(() => expect(conversation.openAsks).toBe(1));
+      await conversation.answerQuestions!({ answers: { [id]: ['choice-1'] } });
+      await vi.waitFor(() => expect(engine.vendor.extensionUiResponses).toEqual([
+        { type: 'extension_ui_response', id, value: selectedValue },
+      ]));
+      await engine.vendor.say('Local model answered.');
+      await engine.vendor.finishTurn();
+      expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
     } finally { await conversation.dispose(); }
   }));
 
@@ -79,6 +158,28 @@ it('reports unconfirmed delivery once when Pi exits before replying to a kept Ru
   } finally { await conversation.dispose(); }
 }));
 
+it('answers the next message after Stop clears unread steering from a kept Run', () => withPiEngine(async engine => {
+  const conversation = await startRun(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 15_000 });
+    await engine.vendor.say('The first answer has started.');
+    await conversation.sendWhileBusy('Unread addition', 'add to turn');
+    expect(engine.vendor.steers).toHaveLength(1);
+
+    await conversation.stop();
+    expect(await conversation.outcome()).toMatchObject({ status: 'cancelled' });
+    expect(conversation.readRun()).toMatchObject({ status: 'running' });
+
+    await conversation.send('Next message');
+    await vi.waitFor(() => expect(engine.vendor.prompts[1]?.text).toContain('Next message'));
+    expect(engine.vendor.prompts[1]?.text).not.toContain('Unread addition');
+    await engine.vendor.say('The next answer.');
+    await engine.vendor.finishTurn();
+    expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
+    expect(conversation.shown()).toContain('The next answer.');
+  } finally { await conversation.dispose(); }
+}));
+
 it('reopens the same detached Pi conversation on ordinary input after an idle exit', () => withPiEngine(async engine => {
   const conversation = await startRun(engine, 'First message');
   try {
@@ -111,7 +212,7 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('tell
       engine.vendor.refuseNextMessage!(refusal);
       const conversation = await start(engine, 'First message');
       try {
-        await vi.waitFor(() => expect(conversation.shown()).toMatch(/Sign in to Pi or choose a Pi account\./), { timeout: 5_000 });
+        await vi.waitFor(() => expect(conversation.shown()).toMatch(/Sign in to Pi or choose an account for Pi\./), { timeout: 5_000 });
         expect(conversation.shown()).not.toContain('/opt/pi');
       } finally { await conversation.dispose(); }
     });

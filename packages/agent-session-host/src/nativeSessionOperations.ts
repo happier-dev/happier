@@ -45,9 +45,9 @@ import { createAgentSessionTurnInvariant } from './agentSessionTurnInvariant.js'
 import { AsyncLock } from './asyncLock.js';
 import { createCloudTranscriptObservation } from './cloudTranscriptObservation.js';
 import type { NativeAgentSessionPublications } from './nativeAgentSessionPublications.js';
-import { createNativeAgentRuntimeEndedError, NATIVE_AGENT_RUNTIME_ENDED_CODE, projectPublicNativeAgentRuntimeEvent } from './nativeRuntimeDiagnostic.js';
+import { createNativeAgentRuntimeEndedError, NATIVE_AGENT_RUNTIME_ENDED_CODE, projectBoundProviderKeyRefusal, projectPublicNativeAgentRuntimeEvent } from './nativeRuntimeDiagnostic.js';
 import type { AgentSessionCapabilities, NativeAgentSessionCancellation, NativeAgentSessionCompaction, NativeAgentSessionConfiguration } from './nativeSessionCapabilities.js';
-import { applyNativeAgentConfigurationUpdate, diagnosticMessage, toHostConfigurationOutcome } from './nativeSessionConfiguration.js';
+import { applyNativeAgentConfigurationUpdate, diagnosticMessage, toHostConfigurationOutcome, type DiscardedProviderReasoningEffort } from './nativeSessionConfiguration.js';
 import {
     copyCausalPermissionAuthorityForNativeRuntime,
     createNativeAgentTurnAdmissionWitness,
@@ -66,8 +66,8 @@ import type { NativeSessionGoalOptions, NativeSessionOperations, PluginRuntimePr
 import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js';
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { INPUT_STOPPED_BEFORE_READ, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
+import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentWriter, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
 
@@ -112,6 +112,8 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     goalTurnAuthority?: Readonly<{
         readSetter: () => string | undefined;
         beginWrite: (setter?: NativeSessionGoalOptions['setter']) => () => void;
+        beginEdit?: (goalEdit: NonNullable<NativeSessionGoalOptions['goalEdit']>) => () => void;
+        beginFinishedClear?: () => () => void;
     }>;
     prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
     catalog?: AgentSessionCatalogControl;
@@ -150,6 +152,8 @@ export type NativeAgentSessionInteractionLifecycle = Readonly<{
     readRollbackTurnEndSeq?(turnIds: readonly string[], signal: AbortSignal): Promise<number | null>;
     publishControlsMetadata?(projection: SessionControlMetadataProjection): Promise<void>;
     publishAvailableCommands?(commands: SlashCommandDetail[]): void;
+    readProviderReasoningEffortIntent?(): AgentSessionConfigurationSnapshot['options'][string] | undefined;
+    publishDiscardedReasoningEffort?(intent: DiscardedProviderReasoningEffort): Promise<void>;
     /** Records the ranges a rollback removed, through the daemon when this runner can't write owner metadata. */
     publishRollbackRanges?(ranges: readonly SessionRollbackRangeV1[]): Promise<void | 'kept' | 'not_kept'>;
     onRollbackBoundary?(input: RuntimeRollbackBoundaryObservation): void | Promise<void>;
@@ -171,7 +175,7 @@ type NativeAgentSessionDirectHostControls = Readonly<{
         objective: string | undefined,
         options?: NativeSessionGoalOptions,
     ) => Promise<unknown>;
-    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) => Promise<unknown>;
+    clearGoal?: (options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) => Promise<unknown>;
     listVendorPlugins?: () => Promise<unknown>;
     listSkills?: () => Promise<unknown>;
     checkUsageLimitRecoveryNow?: (request: Readonly<{
@@ -283,8 +287,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     disposeRuntimeScope?: () => void | Promise<void>;
     expectedProviderSessionId?: string;
     onProviderStopAccepted?: (turnId: string) => Promise<void>;
+    cloudTranscriptOwnerAccountId?: string;
     usagePublisher?: NativeRuntimeUsagePort;
     initialConfiguration?: AgentSessionConfigurationSnapshot;
+    initialProviderBinding?: AgentSessionOpenRequest['providerBinding'];
     abortSessionScope?: () => void;
     directFacets?: NativeAgentSessionDirectFacets;
     keepPartialTurnResult?: () => boolean;
@@ -306,8 +312,9 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         witness: NativeAgentNewTurnAdmissionWitness,
         options: NativeAgentNewTurnAdmissionOptions,
     ) => Promise<Readonly<{ status: 'admitted' }>>;
-    bindActiveTurnAdmissionWitnessReader?: (
-        reader: () => NativeAgentNewTurnAdmissionWitness | null,
+    bindActiveTurnReaders?: (
+        readAdmissionWitness: () => NativeAgentNewTurnAdmissionWitness | null,
+        readObservedActiveTurnId: () => string | null,
     ) => void;
     toolExecutionLifecycle?: NativeAgentToolExecutionLifecycleObserver;
     runtimeIncarnationId?: string;
@@ -315,7 +322,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const {
         host, session, expectedSessionId, disposeRuntimeScope, expectedProviderSessionId, usagePublisher,
         initialConfiguration, abortSessionScope, directFacets, keepPartialTurnResult, conversation, publications, initialRollbackTurns = [],
-        interactionLifecycle, sanitizeDisposeError, authorizeNewTurn, bindActiveTurnAdmissionWitnessReader,
+        interactionLifecycle, sanitizeDisposeError, authorizeNewTurn, bindActiveTurnReaders,
         toolExecutionLifecycle, runtimeIncarnationId = randomUUID(),
     } = params;
     const controls = directFacets ? {
@@ -426,7 +433,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     let nativeTurnOrdinal = 0;
     let runtimeEndedIssue: SessionRuntimeIssueV1 | null = null;
     let configuration = initialConfiguration;
-    let providerBinding = directFacets?.providerBinding;
+    let providerBinding = directFacets?.providerBinding ?? params.initialProviderBinding;
     const projectModelSnapshot = (snapshot: AgentSessionModelsSnapshot): AgentSessionModelsSnapshot => {
         const projected = directFacets?.projectModelId
             ? { ...snapshot, currentModelId: directFacets.projectModelId(snapshot.currentModelId) }
@@ -438,9 +445,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return projected;
         }
 
-        // A broker-issued default also identifies the reasoning effort policy.
+        // A Team-issued default or Direct admission also identifies the reasoning effort policy.
         // Unrestricted shares project only the admitted context window.
-        const limited = providerBinding.source.reasoningEffortDefault !== undefined;
+        const limited = providerBinding.source.reasoningEffortDefault !== undefined
+            || providerBinding.source.reasoningEffortAtAdmission !== undefined;
         const contextWindowTokens = model.contextWindowTokens;
         if (!limited && contextWindowTokens === undefined) return projected;
         const models = projected.models?.slice() ?? [];
@@ -521,16 +529,18 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         if (!record) return null;
         const { admitted, source } = record;
         if (!source) return admitted;
-        const { discussionAddressing: _discussionAddressing, ...turn } = admitted;
+        const { discussionAddressing: _discussionAddressing, requestLocalId: _requestLocalId, ...turn } = admitted;
         return Object.freeze({
             ...turn,
             sourceInputId: source.inputId,
+            ...(source.requestLocalId ? { requestLocalId: source.requestLocalId } : {}),
             ...(source.discussionAddressing ? { discussionAddressing: source.discussionAddressing } : {}),
             ...(source.actionRequestAttributionV1 ? { actionRequestAttributionV1: source.actionRequestAttributionV1 } : {}),
             ...(source.causalPermissionAuthority ? { causalPermissionAuthority: source.causalPermissionAuthority } : {}),
+            ...(source.callerPermissionMode !== undefined ? { callerPermissionMode: source.callerPermissionMode } : {}),
         });
     };
-    bindActiveTurnAdmissionWitnessReader?.(readActiveTurnAdmissionWitness);
+    bindActiveTurnReaders?.(readActiveTurnAdmissionWitness, () => invariant.read().activeTurnId);
     const prepareInputCorrelation = (inputId: string): void => {
         // Definitive refusal ends this provider attempt. The durable Pending
         // owner may retry the same user input; uncertain custody stays fenced.
@@ -570,6 +580,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         /** null clears the Goal. */
         readonly mutation: AgentSessionGoalMutation | null;
         readonly setter?: NativeSessionGoalOptions['setter'];
+        readonly checkCurrentGoal?: NativeSessionGoalOptions['checkCurrentGoal'];
         ended?: 'replaced' | 'turn-stopped';
     };
     // Goals accepted during a turn, applied when it ends.
@@ -966,7 +977,11 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             return;
         }
         if (observation.status === 'ignored') return;
-        const event = observation.event;
+        let event = observation.event;
+        if (event.kind === 'turn-failed' || event.kind === 'input-rejected') {
+            const diagnostic = projectBoundProviderKeyRefusal(event.diagnostic, providerBinding);
+            if (diagnostic !== event.diagnostic) event = { ...event, diagnostic };
+        }
         const terminalAdmissionWitness = isNativeAgentTurnTerminal(event)
             ? [continuationTurnAuthority, activeTurnAuthority].find(record => record?.admitted.turnId === event.turnId)?.admitted ?? null
             : null;
@@ -1035,9 +1050,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }), ...(continuation ? { admittedAuthorityInputId: continuation.authorityInputId } : {}) };
                 admitLater(continuationTurnAuthority?.admitted);
             } else if (turnWithoutCause && isUnclaimedTurn(event.turnId)) {
-                void turnWithoutCause(event.turnId).then(own => {
-                    if (own && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, own);
-                });
+                const own = turnWithoutCause(event.turnId, event);
+                if (own instanceof Promise) {
+                    void own.then(resolved => {
+                        if (resolved && isUnclaimedTurn(event.turnId)) claimOwnTurn(event.turnId, resolved);
+                    });
+                } else if (own) {
+                    claimOwnTurn(event.turnId, own);
+                }
             }
         }
         if (event.kind === 'turn-progress' && event.typedInTerminal && typedInTerminal && isUnclaimedTurn(event.turnId)) {
@@ -1328,11 +1348,27 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         );
         return pendingTurnIds.size === 1 ? [...pendingTurnIds][0]! : null;
     };
+    const waitForTurnStart = async (turnId: string, completion: NativeTurnCompletion): Promise<void> => {
+        await new Promise<void>(resolve => {
+            const waiter = { resolve: () => finish(), reject: () => finish(), cancelDeadline: null };
+            const listener = (event: AgentSessionRuntimeEvent) => {
+                if (event.kind === 'turn-start' && event.turnId === turnId) finish();
+            };
+            const finish = () => {
+                listeners.delete(listener);
+                completion.waiters.delete(waiter);
+                resolve();
+            };
+            listeners.add(listener);
+            completion.waiters.add(waiter);
+        });
+    };
     const requestTurnCancellation = async (
         turnId: string,
         reason: NativeTurnCancelReason,
         started: boolean,
-    ): Promise<void> => {
+        waitForStart = false,
+    ): Promise<void | 'runtime_reports_outcome'> => {
         if (controls.cancellation.declared === false) return;
         const result = await controls.cancellation.cancel({
             turnId: invariant.toRuntimeTurnId(turnId),
@@ -1340,14 +1376,22 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         });
         if (result.status === 'requested') {
             if (result.providerStopAccepted === true) await params.onProviderStopAccepted?.(turnId);
+            if (result.outcomeReportedByRuntime === true) return 'runtime_reports_outcome';
             return;
         }
         if (result.status === 'notRunning') {
             if (disposeStarted || invariant.read().runtimeEnded) return;
             if (!started) {
                 if (invariant.read().activeTurnId === turnId) {
-                    await requestTurnCancellation(turnId, reason, true);
+                    return requestTurnCancellation(turnId, reason, true);
                 } else if (turnCompletion && !turnCompletion.settled && readPendingNewTurnId() === turnId) {
+                    if (waitForStart) {
+                        await waitForTurnStart(turnId, turnCompletion);
+                        if (invariant.read().activeTurnId === turnId) return requestTurnCancellation(turnId, reason, true);
+                        // The input may already be with the vendor, so this Stop can't count as done.
+                        if (disposeStarted || invariant.read().runtimeEnded) throw createNativeAgentRuntimeEndedError(runtimeEndedIssue);
+                        return;
+                    }
                     turnCompletion.cancelRequested = { turnId, reason };
                 }
                 return;
@@ -1398,6 +1442,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     ): Promise<AgentSessionGoalMutationResult> => {
         let goal = requested;
         const waitForTurn = (): void => {
+            if (goal.checkCurrentGoal) return;
             if (waitingGoals.has(goal)) return;
             // The Agent takes one Goal when the turn ends. A status or budget alone changes the Goal
             // that waits, not the older one still shown.
@@ -1440,10 +1485,12 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 if (!directFacets) throw new Error('Native Agent direct-facet context is unavailable');
                 const context = createControlContext('active');
                 try {
-                    await directFacets.prepareNativeGoalOwner?.(context.signal);
+                    if (!goal.checkCurrentGoal) await directFacets.prepareNativeGoalOwner?.(context.signal);
                 } catch (error) {
                     return { status: 'rejected', diagnostic: { code: readActionErrorCodeV1(error) ?? 'action_failed', severity: 'error' }, retryable: false };
                 }
+                const refusal = goal.checkCurrentGoal?.();
+                if (refusal) return { status: 'rejected', diagnostic: { code: refusal, severity: 'error' }, retryable: false };
                 const apply = () => effect(goal, Object.freeze({
                     ...context,
                     goalSource: directFacets.context.workState.publisher(directFacets.capabilities.goals!.source),
@@ -1723,11 +1770,25 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                                 diagnostic: { code: 'native_goal_mutation_required' },
                             });
                         }
-                        const result = await runGoalMutation({ mutation, setter: options?.setter }, options?.onWaitsForTurn, async (goal, context) => {
+                        const result = await runGoalMutation({ mutation, setter: options?.setter,
+                            checkCurrentGoal: options?.checkCurrentGoal }, options?.onWaitsForTurn, async (goal, context) => {
                             const confirmSetter = directFacets.goalTurnAuthority?.beginWrite(goal.setter);
-                            const result = await liveGoals.set(goal.mutation ?? mutation, context, { signal: context.signal });
-                            if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();
-                            return result;
+                            const endEdit = options?.goalEdit && directFacets.goalTurnAuthority?.beginEdit?.(options.goalEdit);
+                            try {
+                                const result = await liveGoals.set(goal.mutation ?? mutation, context, { signal: context.signal });
+                                const committed = options?.goalEdit?.readCommitted();
+                                if (committed?.ok === false || (options?.goalEdit && !committed
+                                    && (result.status === 'applied' || result.status === 'unchanged'
+                                        || result.status === 'pending' || result.status === 'scheduledForResume'))) {
+                                    // The original RPC may already have returned its turn-end acceptance.
+                                    return { status: 'rejected', diagnostic: { code: committed?.errorCode
+                                        ?? 'session_goal_completion_unconfirmed', severity: 'error' }, retryable: false };
+                                }
+                                if (result.status === 'applied' || result.status === 'unchanged') confirmSetter?.();
+                                return result;
+                            } finally {
+                                endEdit?.();
+                            }
                         });
                         return result.status === 'applied'
                             || result.status === 'unchanged'
@@ -1736,7 +1797,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             ? result
                             : directControlFailureResult(result);
                     },
-                    async clearGoal(options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn'>) {
+                    async clearGoal(options?: Pick<NativeSessionGoalOptions, 'onWaitsForTurn' | 'keepsFinishedGoal'>) {
                         if (activeControlUnavailable()) {
                             return directControlFailureResult({
                                 status: 'unavailable',
@@ -1746,7 +1807,19 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         }
                         const result = await runGoalMutation({ mutation: null }, options?.onWaitsForTurn, async (_goal, context) => {
                             directFacets.goalTurnAuthority?.beginWrite();
-                            return liveGoals.clear(context, { signal: context.signal });
+                            // An Agent that can finish its Goal says so itself; another one can only forget it.
+                            const settable = directFacets.capabilities.goals?.active?.set;
+                            if (options?.keepsFinishedGoal && settable?.fields.includes('status')
+                                && (settable.writableStatuses?.includes('complete') ?? true)) {
+                                return liveGoals.set({ status: 'complete' }, context, { signal: context.signal });
+                            }
+                            const endFinishedClear = options?.keepsFinishedGoal
+                                ? directFacets.goalTurnAuthority?.beginFinishedClear?.() : undefined;
+                            try {
+                                return await liveGoals.clear(context, { signal: context.signal });
+                            } finally {
+                                endFinishedClear?.();
+                            }
                         });
                         return result.status === 'applied'
                             || result.status === 'unchanged'
@@ -1904,7 +1977,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
     const cloudTranscript = directFacets?.createCloudTranscriptProjection && session.readCloudTranscript
         ? createCloudTranscriptObservation({
             ...directFacets.createCloudTranscriptProjection(),
-            accountKey: JSON.stringify([directFacets.context.agent.id, directFacets.connectedAccounts.map(selection => selection.account)]),
+            accountKey: JSON.stringify([
+                params.cloudTranscriptOwnerAccountId, directFacets.context.agent.id,
+                directFacets.connectedAccounts.map(selection => selection.account),
+            ]),
             lifetime: controls.signal,
             readCloudTranscript: session.readCloudTranscript.bind(session),
             readActiveTurnId: () => invariant.read().activeTurnId,
@@ -1928,8 +2004,8 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             : cloudTranscript ? cloudTranscript.observe : async () => ({ status: 'unsupported', code: 'unsupported_operation' });
     async function cancelTurn(
         reason: NativeTurnCancelReason, expectedTurnId?: string, onRequest?: () => boolean,
-        options?: Parameters<NativeSessionOperations['cancelTurnById']>[2],
-    ): ReturnType<NativeSessionOperations['cancelTurnById']> {
+        options?: Parameters<NativeSessionOperations['cancelTurnById']>[2] & Parameters<NativeSessionOperations['cancelTurn']>[1],
+    ): Promise<Awaited<ReturnType<NativeSessionOperations['cancelTurnById']>> | 'runtime_reports_outcome'> {
         if (disposeStarted || invariant.read().runtimeEnded) return false;
         ensureSubscription();
         const withdrawUnreadInput = (input: NativeInputCorrelation) => {
@@ -1982,8 +2058,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             settleUnstartedTurn();
             return 'requested';
         }
-        await requestTurnCancellation(turnId, reason, startedTurnId === turnId);
-        return 'requested';
+        return await requestTurnCancellation(turnId, reason, startedTurnId === turnId, options?.waitForStart) ?? 'requested';
     }
 
     const operations: NativeSessionOperations = Object.freeze({
@@ -2272,9 +2347,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         const signal = admissionAbortController.signal;
                         host.logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity, phase: 'turn_authorization_requested' });
                         try {
+                            const verifiedPresentPendingInput = meta?.[nativePendingVerifiedPresentWriter];
                             const result = await authorizeNewTurn(
                                 admissionWitness,
-                                Object.freeze({ signal }),
+                                Object.freeze({ signal, ...(verifiedPresentPendingInput ? { verifiedPresentPendingInput } : {}) }),
                             );
                             signal.throwIfAborted();
                             host.logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity,
@@ -2420,7 +2496,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             : undefined,
                     );
                     meta?.onBeforeProviderSend?.();
-                    result = await session.send(meta?.[nativePendingVerifiedPresentOwner] === true
+                    result = await session.send(meta?.[nativePendingVerifiedPresentWriter] === 'owner'
                         ? { ...request, verifiedPresentOwner: true }
                         : request);
                     host.logger.infoFile('[NativeAgentSession] Turn phase', {
@@ -2540,7 +2616,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 );
                 result = await session.send({
                     ...request,
-                    ...(meta?.[nativePendingVerifiedPresentOwner] === true ? { verifiedPresentOwner: true } : {}),
+                    ...(meta?.[nativePendingVerifiedPresentWriter] === 'owner' ? { verifiedPresentOwner: true } : {}),
                     ...(meta?.steerTiming ? { steerTiming: meta.steerTiming } : {}),
                 });
             } catch (error) {
@@ -2559,6 +2635,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 }
                 throw error;
             }
+            // The exact outcome already reached Pending. Returning here also leaves the
+            // original steer with Pending's manual recovery instead of requeueing its text.
+            if (result.status === 'unavailable' && result.diagnostic.code === INPUT_STOPPED_DELIVERY_UNCERTAIN
+                && uncertainInputIds.has(correlation.inputId)) return;
             if (result.status !== 'admitted') {
                 if (result.status === 'rejected' && result.diagnostic.code === STEER_REQUIRES_OWN_TURN) {
                     inputCorrelations.delete(correlation.inputId);
@@ -2690,6 +2770,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     reason: NATIVE_AGENT_RUNTIME_ENDED_CODE,
                 }, NATIVE_AGENT_RUNTIME_ENDED_CODE);
             }
+            const { sessionSelection } = update;
+            if (sessionSelection && configuration && isDeepStrictEqual(sessionSelection, {
+                mode: configuration.mode, model: configuration.model, options: configuration.options,
+            })) return reportOutcome({ status: 'applied', timing: 'current_window' });
             if (!directFacets?.configuration.declared || !configuration) {
                 const { permissionMode, configOption, ...otherUpdates } = update;
                 const permissionIntent = parsePermissionIntentAlias(permissionMode);
@@ -2720,9 +2804,14 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             }
             const { providerBinding: requestedBinding, ...controls } = update;
             // A model change repeats the Provider an Agent was just reopened with. Most Agents take it only when they open.
-            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration,
-                isDeepStrictEqual(requestedBinding, providerBinding) ? controls : update, directFacets.getWorkspaceWrites, providerBinding);
-            if (isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
+            const changedBinding = requestedBinding !== undefined && !isDeepStrictEqual(requestedBinding, providerBinding);
+            const effortIntent = changedBinding ? interactionLifecycle?.readProviderReasoningEffortIntent?.() : undefined;
+            const currentConfiguration = effortIntent ? { ...configuration, options: {
+                ...configuration.options, [PROVIDER_REASONING_EFFORT_OPTION_ID]: effortIntent,
+            } } : configuration;
+            const nextConfiguration = applyNativeAgentConfigurationUpdate(currentConfiguration,
+                changedBinding ? update : controls, directFacets.getWorkspaceWrites, providerBinding);
+            if (!sessionSelection && isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
                 return reportOutcome({ status: 'failed', reason: 'native_agent_session_mode_unavailable' }, 'native_agent_session_mode_unavailable');
             }
             if (nextConfiguration.snapshot.workspaceWrites === 'deny' && !supportsAgentWorkspaceWriteDenial(directFacets.capabilities)) {
@@ -2734,13 +2823,21 @@ export function createNativeAgentSessionOperations(params: Readonly<{
             if (result.status === 'applied' || result.status === 'deferred') {
                 configuration = nextConfiguration.snapshot;
                 providerBinding = update.providerBinding ?? providerBinding;
+                if (nextConfiguration.discardedReasoningEffort) {
+                    await interactionLifecycle?.publishDiscardedReasoningEffort?.(nextConfiguration.discardedReasoningEffort);
+                }
             }
             return reportOutcome(toHostConfigurationOutcome(result), 'diagnostic' in result ? result.diagnostic.code : undefined, result.status);
         },
         ...(controls.cancellation.declared === false && controls.cancellation.explicitCancellationUnsupported
             ? { explicitTurnCancellationSupported: false } : {}),
-        async cancelTurn(reason = 'user') { await cancelTurn(reason); },
-        cancelTurnById: (turnId, onRequest, options) => cancelTurn('user', turnId, onRequest, options),
+        async cancelTurn(reason = 'user', options) {
+            if (await cancelTurn(reason, undefined, undefined, options) === 'runtime_reports_outcome') return 'runtime_reports_outcome';
+        },
+        async cancelTurnById(turnId, onRequest, options) {
+            const result = await cancelTurn('user', turnId, onRequest, options);
+            return result === 'runtime_reports_outcome' ? 'requested' : result;
+        },
         readSessionCompactionCapability: () => compaction?.capability ?? null,
         ...(compact ? { compact } : {}),
         ...(compaction?.capability?.manual === true && compact

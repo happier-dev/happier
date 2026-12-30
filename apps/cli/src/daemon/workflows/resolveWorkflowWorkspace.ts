@@ -10,7 +10,7 @@ import type {
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WorkflowCommittedRevisionV1Schema, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -21,6 +21,7 @@ import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/cr
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { matchesAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
+import { resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
 import { readManagedWorkspaceFailureCode } from '@/workspaces/source/managedWorkspaceFailure';
 import {
@@ -44,6 +45,7 @@ import {
   type WorkflowWorkspaceResolver,
 } from './coordinator';
 import { walkWorkflowBlocks } from './workflowDefinitionTraversal';
+import { WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 
 export type WorkflowWorkspaceDescriptor = WorkflowWorkspaceDescriptorV1;
 export type WorkflowWorkspaceCreationIntent = WorkflowWorkspaceCreationIntentV1;
@@ -59,11 +61,12 @@ export type WorkflowWorkspaceRestoreResult = Readonly<{ ok: true }> | Readonly<{
 
 type Dependencies = Readonly<{
   resolveProducerWorkspace?: (producer: WorkflowAuthoredProducerRef) => Promise<WorkflowWorkspaceSource | null>;
+  resolveBaseRevision?: NonNullable<Parameters<WorkflowWorkspaceResolver>[0]['resolveBaseRevision']>;
   inspectLocation?: (input: Readonly<{ candidatePath: string }>) => Promise<Readonly<{
     inspection: Readonly<{ rootPath: string }>;
   }> | null>;
   inspectCommittedRevision?: (directory: string) => Promise<string | null>;
-  realizeWorktree?: (intent: WorkflowWorkspaceCreationIntent) => Promise<Readonly<{ directory: string; checkoutRootPath: string; branchName: string }> | null>;
+  realizeWorktree?: (intent: WorkflowWorkspaceCreationIntent & { preferredDisplayName?: string }) => Promise<Readonly<{ directory: string; checkoutRootPath: string; branchName: string }> | null>;
   persistCreationIntent?: (intent: WorkflowWorkspaceCreationIntent) => Promise<void>;
   persistWorkspace?: (workspace: WorkflowWorkspaceDescriptor) => Promise<void>;
   verifyRecordedWorkspace?: (
@@ -288,10 +291,12 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   restoreManagedWorkspaceSource?: RestoreManagedWorkflowWorkspaceSource;
   signal?: AbortSignal;
   resolveWorkspaceRef?: (workspaceRefId: string) => WorkspaceRefV1 | null | Promise<WorkspaceRefV1 | null>;
+  readRepositoryWorkspaceRefs?: () => Promise<readonly WorkspaceRefV1[]>;
   resolveRequesterFolder?: ResolveWorkflowRequesterFolder;
   copyScheduledProjectFiles?: CopyScheduledProjectFiles;
+  prepareWorkflowStartRepository?: () => Promise<string>;
   /** Files from the preset which supplied this Run's computer, when the claim can open them. */
-  presetClaim?: Readonly<{ readProjectFiles?: () => Promise<SessionProjectFilesV1 | undefined> }>;
+  presetClaim?: Readonly<{ projectFiles?: SessionProjectFilesV1 }>;
   /** This computer made the directory because the start named no folder. */
   withoutFolder?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -303,16 +308,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
 }>): Promise<WorkflowProjectWorkspaceAdmission> {
   let projectTarget = input.projectTarget;
   const requested = projectTarget.sessionPlacement;
-  let inheritedProjectFiles: SessionProjectFilesV1 | undefined;
-  if (requested?.kind === 'preset' && requested.projectFiles === undefined) {
-    try {
-      inheritedProjectFiles = await input.presetClaim?.readProjectFiles?.();
-    } catch {
-      input.signal?.throwIfAborted();
-      // Older claims can open their authored directory without access to the preset's private defaults.
-    }
-  }
-  const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(requested, inheritedProjectFiles);
+  const { projectFiles, projectFilesSource } = readSessionPlacementProjectFilesV1(requested, input.presetClaim?.projectFiles);
   // A preset start that named no folder has nothing to copy, whatever the preset's own default is.
   const withoutProject = requested?.kind === 'preset' && input.presetClaim !== undefined && !projectFilesSource
     && requested.projectFiles?.kind !== 'copy_once';
@@ -349,9 +345,12 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   } else if (withoutProject) {
     projectTarget = { ...projectTarget, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 };
   }
+  const openedRepository = await input.prepareWorkflowStartRepository?.();
+  if (openedRepository !== undefined) projectTarget = { ...projectTarget, directory: openedRepository };
   // The accepted checkout supplies any children. The Sandbox opener takes the start's choice as it was made.
   // With no folder chosen, a clone that would take the folder's repository has none to take.
-  const childProjectFiles = !opensSandbox && (projectFiles?.kind === 'copy_once' || projectFiles === undefined && projectFilesSource
+  const childProjectFiles = !opensSandbox && (openedRepository !== undefined || projectFiles?.kind === 'copy_once'
+    || projectFiles === undefined && projectFilesSource
     || withoutProject && projectFiles?.kind === 'git_clone' && !projectFiles.source)
     ? { kind: 'none' as const } : projectFiles;
   const normalizedTarget = normalizeWorkflowProjectTarget({
@@ -363,8 +362,21 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
   if (!normalizedTarget) return directoryUnavailable;
   const requestedPlacement = normalizedTarget.sessionPlacement;
   const requestedManaged = requestedPlacement?.kind === 'in_place' ? requestedPlacement.workspace : undefined;
-  const refId = requestedManaged?.workspaceId ?? normalizedTarget.workspaceRefId;
-  const workspaceRef = refId ? await input.resolveWorkspaceRef?.(refId) ?? null : null;
+  const explicitRefId = requestedManaged?.workspaceId ?? normalizedTarget.workspaceRefId;
+  const inspectLocation = input.inspectLocation ?? inspectWorkflowWorkspaceLocation;
+  const repositoryLocation = !explicitRefId && input.readRepositoryWorkspaceRefs && input.currentServerId
+    ? await Promise.all([
+      inspectLocation({ candidatePath: normalizedTarget.directory, signal: input.signal }),
+      input.readRepositoryWorkspaceRefs(),
+    ]) : undefined;
+  const workspaceRef = explicitRefId ? await input.resolveWorkspaceRef?.(explicitRefId) ?? null
+    : repositoryLocation ? resolveWorkspaceRefForMachineRoot(repositoryLocation[1], {
+      serverId: input.currentServerId,
+      machineId: normalizedTarget.machineId,
+      rootPath: repositoryLocation[0]?.inspection.rootPath ?? normalizedTarget.directory,
+    }) : null;
+  if (!explicitRefId && input.readRepositoryWorkspaceRefs && !workspaceRef) return directoryUnavailable;
+  const refId = explicitRefId ?? workspaceRef?.id;
   // A Project-launched Run can name the checkout by its signed Account row id.
   const selectedAddress = requestedPlacement === undefined && workspaceRef ? workspaceAddressFromRefV2(workspaceRef) : undefined;
   const managed = requestedManaged ?? (selectedAddress?.kind === 'managed' ? selectedAddress : undefined);
@@ -409,7 +421,7 @@ export async function admitWorkflowProjectWorkspace(input: Readonly<{
     } else if (!await pathIsDirectory(target.directory)) {
       return directoryUnavailable;
     }
-    const inspected = await (input.inspectLocation ?? inspectWorkflowWorkspaceLocation)({
+    const inspected = repositoryLocation ? repositoryLocation[0] : await inspectLocation({
       candidatePath: target.directory, signal: input.signal,
     });
     if (workspaceRef && (inspected
@@ -477,7 +489,7 @@ export async function prepareWorkflowAcceptedWorkspaceTarget(input: Parameters<t
   return admitted.ok ? await admitted.prepare(input.definition) : admitted;
 }
 
-async function realizeWorktree(intent: WorkflowWorkspaceCreationIntent): Promise<Readonly<{
+async function realizeWorktree(intent: WorkflowWorkspaceCreationIntent & { preferredDisplayName?: string }): Promise<Readonly<{
   directory: string;
   checkoutRootPath: string;
   branchName: string;
@@ -628,7 +640,25 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   const intent = input.recorded?.creationIntent ?? (() => null)();
   let creationIntent = intent;
   if (!creationIntent) {
-    const baseRef = expectedHeadSha ?? selection.baseRef ?? (selection.source.kind === 'original'
+    let computedRevision: string | undefined;
+    if (selection.baseRevision && expectedHeadSha === undefined) {
+      if (!input.deps.resolveBaseRevision) return { ok: false, code: 'committed_revision_unavailable' };
+      let value: WorkflowJsonValue | undefined;
+      try {
+        value = await input.deps.resolveBaseRevision(selection.baseRevision);
+      } catch (error) {
+        const missing = error instanceof WorkflowInputResolutionError
+          && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run');
+        if (!missing) throw error;
+        if (!selection.baseRevision.optional) return { ok: false, code: 'committed_revision_unavailable' };
+      }
+      if (value !== undefined) {
+        const revision = WorkflowCommittedRevisionV1Schema.safeParse(value);
+        if (!revision.success) return { ok: false, code: 'committed_revision_unavailable' };
+        computedRevision = revision.data;
+      }
+    }
+    const baseRef = expectedHeadSha ?? computedRevision ?? selection.baseRef ?? (selection.source.kind === 'original'
       ? input.originalCommittedRevision ?? null
       : await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(sourceWorkspace.checkoutRootPath));
     if (!baseRef) return { ok: false, code: 'committed_revision_unavailable' };
@@ -640,9 +670,15 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   }
   let realized;
   try {
-    realized = await (input.deps.realizeWorktree ?? realizeWorktree)(creationIntent);
+    // A recorded descriptor above reopens the exact workspace. An intent
+    // without that receipt can reconstruct the Run's unique fallback.
+    realized = await (input.deps.realizeWorktree ?? realizeWorktree)({
+      ...creationIntent,
+      ...(!intent && selection.displayName !== undefined ? { preferredDisplayName: selection.displayName } : {}),
+    });
   } catch (error) {
-    if (expectedHeadSha && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
+    if ((expectedHeadSha || selection.baseRevision)
+      && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
       return { ok: false, code: 'committed_revision_unavailable' };
     }
     throw error;
@@ -815,6 +851,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
           frameProjectWorkspace: { ...current.container.frameProjectWorkspace, ...progress } } });
     };
     const dependencies = (owner: WorkflowCoordinatorInvocation, selectedProject = false): Dependencies => ({
+      resolveBaseRevision: params.resolveBaseRevision,
       ...(input.scm?.inspectCommittedRevision ? { inspectCommittedRevision: input.scm.inspectCommittedRevision } : {}),
       ...(input.scm?.realizeWorktree ? { realizeWorktree: input.scm.realizeWorktree } : {}),
       resolveProducerWorkspace: async (producer) => {

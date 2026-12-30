@@ -40,7 +40,7 @@ describe('core e2e: cli profiles list', () => {
 
     const settings = {
       schemaVersion: 6,
-      useProfiles: true,
+      wrapChatCodeBlocks: true,
       profiles: [
         {
           id: 'work',

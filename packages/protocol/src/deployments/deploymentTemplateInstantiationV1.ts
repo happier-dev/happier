@@ -66,8 +66,10 @@ export function readDeploymentTemplateDeployIntentV1(input: unknown): z.infer<ty
 }
 
 /** Omission keeps generated credentials private to their creator; explicit grants are reviewed. */
-export const DeploymentTemplateGeneratedSecretAudienceV1Schema = lazyZodSchema(() => z.pick(SharedSavedSecretCreateInputV1Schema,
-  { accountGrants: true, teamGrants: true, groupGrants: true }));
+export const DeploymentTemplateGeneratedSecretAudienceV1Schema = lazyZodSchema(() => {
+  const { accountGrants, teamGrants, groupGrants } = SharedSavedSecretCreateInputV1Schema.shape;
+  return z.strictObject({ accountGrants, teamGrants, groupGrants });
+});
 
 /** A repository definition is changed only through its reviewed source pull request. */
 export const DeploymentTemplateInstantiateInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -297,6 +299,8 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
 }), {
   /** Preview derives its name; the normalized omission must survive review parsing. */
   name: z._default(z.union([DeploymentTextV1Schema, z.literal('')]), ''),
+  /** The owner shown to the requester when selecting an existing Project. */
+  expectedOwner: z.optional(ArtifactOwnerV1Schema),
   /** Authored PR intent; the controller reads the selected template and protects child content. */
   preview: z.optional(z.extend(DeploymentPreviewReferenceV1Schema, {
     provenance: DeploymentPreviewProvenanceV1Schema, headSha: ScmCommitOidSchema,
@@ -319,6 +323,8 @@ export const DeploymentEnvironmentCreateIntentInputV1Schema = lazyZodSchema(() =
   firstTargetLink: z.optional(z.strictObject({ machines: DeploymentOwnServerTargetMachinesV1Schema })),
   healthObserverMachineId: z.optional(id),
 }).check(z.refine(input => hasOneDeploymentProjectV1(input.projectSourceId, input.newProject), actionInputRefinementMessage('Select an existing or reviewed new Project.')),
+  z.refine(input => input.expectedOwner === undefined || input.projectSourceId !== undefined,
+    actionInputRefinementMessage('An expected owner applies to an existing Project.')),
   z.refine(input => input.purpose === 'preview' || input.previewCompanionOfEnvironmentId !== undefined
     ? (input.purpose !== 'preview' || input.previewCompanionOfEnvironmentId === undefined)
     && input.preview !== undefined && input.projectSourceId !== undefined

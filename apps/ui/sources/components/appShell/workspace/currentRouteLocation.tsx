@@ -71,16 +71,13 @@ export function readCurrentRouteAddress(): Readonly<{ pathname: string; search: 
 /** Expo's global params shape: the route's path params and query, repeated query keys as arrays. */
 export function readCurrentRouteLocation(href: string, pathParams: Readonly<Record<string, string>>): CurrentRouteLocation {
     const url = new URL(href, 'https://route.invalid');
-    // Expo publishes decoded segments; keep a malformed escape as written rather than failing the read.
-    const pathname = url.pathname.split('/').map((segment) => {
-        try { return decodeURIComponent(segment); } catch { return segment; }
-    }).join('/');
-    const params: Record<string, string | string[]> = { ...pathParams };
+    const params: Record<string, string | string[]> = {};
     for (const key of new Set(url.searchParams.keys())) {
         const values = url.searchParams.getAll(key);
         params[key] = values.length > 1 ? values : values[0]!;
     }
-    return { pathname, params };
+    // The path stays encoded: the route matcher decodes each segment, so an escaped slash never becomes structure.
+    return { pathname: url.pathname, params: Object.assign(params, pathParams) };
 }
 
 /** The current route's pathname: the workspace's URL when it leads Expo's mirror, else Expo's. */

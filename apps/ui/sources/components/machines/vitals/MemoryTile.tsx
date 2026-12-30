@@ -41,6 +41,7 @@ import {
   VitalsTileSecondary,
   VitalsValue,
   useVitalsHeld,
+  useVitalsTileRoom,
 } from './VitalsSheet';
 import {
   formatVitalsPercent,
@@ -88,6 +89,7 @@ export const MemoryTile = React.memo(function MemoryTile(
 ) {
   const language = usePreferredLanguage();
   const { theme } = useUnistyles();
+  const { half } = useVitalsTileRoom();
   const memory = props.sample.memory.reported ? props.sample.memory : null;
   const reason = selectMemoryReason(props.attention);
   const tone = resolveMemoryTone(props.attention);
@@ -262,7 +264,8 @@ export const MemoryTile = React.memo(function MemoryTile(
             tone={pressured ? tone : 'calm'}
             size="small"
             source={sourceLabel}
-            detail={since}
+            // How long it has lasted needs a full tile's width; the page's lead says it (lab b1 at 390).
+            detail={half ? null : since}
           />
         ) : null
       }
@@ -347,6 +350,7 @@ function MemoryComposition(props: Readonly<{ memory: ReportedMemory }>) {
   const { theme } = useUnistyles();
   const pluginTheme = usePluginUiTheme(theme);
   const parts = props.memory.composition;
+  const { half } = useVitalsTileRoom();
   const segments = React.useMemo(
     () =>
       (parts ?? [])
@@ -373,6 +377,7 @@ function MemoryComposition(props: Readonly<{ memory: ReportedMemory }>) {
       segmentGap={2}
       valueFormatter={(value) => formatMachineBytes(value, 'memory')}
       appearance={{ legend: 'compact', height: 6 }}
+      {...(half ? { variant: 'bar' as const } : {})}
       testID="machine-vitals-memory-composition"
     />
   );
@@ -403,6 +408,7 @@ function SwapMeter(
       used={props.swap.usedBytes}
       capacity={props.swap.totalBytes}
       tone={props.tone}
+      figureOnly={props.tone === 'calm'}
       accessibilityLabel={t(
         props.swap.swapping
           ? 'machineVitals.memory.swapSwappingLabel'

@@ -17,7 +17,6 @@ export const DEVIN_UI_DESCRIPTOR = Object.freeze({
       uiVendorResumeIdLabelKey: 'sessionInfo.devinSessionId',
       uiVendorResumeIdCopiedKey: 'sessionInfo.devinSessionIdCopied',
     },
-    localControl: true,
     toolRendering: { hideUnknownToolsByDefault: true },
     picker: {
       iconName: 'cpu',

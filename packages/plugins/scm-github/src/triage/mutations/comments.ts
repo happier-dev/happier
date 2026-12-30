@@ -1,16 +1,24 @@
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { GithubGetDependenciesV1 } from '../get.js';
+import { readGithubRepositoryIdFromCollisionScope } from '../identity.js';
 import type { GithubRepositoryRouteV1 } from '../locator.js';
+import { toTriageFailure } from '../mapping/protocol.js';
+import { readGithubIssueCommentPublicationRecords } from '../reviews.js';
 import type { GithubTriageEntryLocalRefV1 } from '../types.js';
 
 import type {
+  GithubCheckCommentInputV1,
+  GithubCheckCommentResultV1,
   GithubCommentCreateResultV1,
+  GithubCommentDeleteResultV1,
+  GithubCommentDeleteTargetKindV1,
   GithubCommentEditResultV1,
   GithubCommentEditTargetKindV1,
 } from './contracts.js';
 import { sendGithubGraphqlRequest } from './graphql.js';
 import { decodeGithubNodeEntry, githubNodeEntryMatches } from './nodeEntry.js';
+import { admitGithubPublicationHead, type GithubPublicationTarget } from './publicationHead.js';
 
 /**
  * A person's own conversation writes: posting a new comment and editing an
@@ -40,8 +48,6 @@ const KINDS: Readonly<
     GithubCommentEditTargetKindV1,
     Readonly<{
       typename: string;
-      /** The node field that names the entry: GitHub hangs a conversation comment on its issue. */
-      entryField: 'issue' | 'pullRequest';
       mutation: string;
       payloadField: string;
     }>
@@ -49,7 +55,6 @@ const KINDS: Readonly<
 > = Object.freeze({
   'issue-comment': {
     typename: 'IssueComment',
-    entryField: 'issue',
     mutation: `mutation GithubEditIssueComment($id: ID!, $body: String!) {
   updateIssueComment(input: { id: $id, body: $body }) { issueComment { id body } }
 }`,
@@ -57,7 +62,6 @@ const KINDS: Readonly<
   },
   'review-comment': {
     typename: 'PullRequestReviewComment',
-    entryField: 'pullRequest',
     mutation: `mutation GithubEditReviewComment($id: ID!, $body: String!) {
   updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
     pullRequestReviewComment { id body }
@@ -67,7 +71,6 @@ const KINDS: Readonly<
   },
   review: {
     typename: 'PullRequestReview',
-    entryField: 'pullRequest',
     mutation: `mutation GithubEditReview($id: ID!, $body: String!) {
   updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
     pullRequestReview { id body }
@@ -77,11 +80,11 @@ const KINDS: Readonly<
   },
 });
 
-const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!) {
+const COMMENT_ENTRY_QUERY = `query GithubEditableComment($id: ID!, $includeBody: Boolean! = false) {
   node(id: $id) {
     __typename
-    ... on IssueComment { id issue { number } repository { databaseId name owner { login } } }
-    ... on PullRequestReviewComment { id pullRequest { number } repository { databaseId name owner { login } } }
+    ... on IssueComment { id body @include(if: $includeBody) viewerDidAuthor viewerCanDelete issue { number } pullRequest { number } repository { databaseId name owner { login } } }
+    ... on PullRequestReviewComment { id viewerDidAuthor viewerCanDelete pullRequest { number } repository { databaseId name owner { login } } }
     ... on PullRequestReview { id pullRequest { number } repository { databaseId name owner { login } } }
   }
 }`;
@@ -94,36 +97,59 @@ function failed(failure: TriageSourceFailureV1): Readonly<{ kind: 'failed'; fail
   return Object.freeze({ kind: 'failed' as const, failure });
 }
 
-export async function editGithubComment(
-  input: Readonly<{
-    localRef: GithubTriageEntryLocalRefV1;
-    route: GithubRepositoryRouteV1;
-    target: Readonly<{ kind: GithubCommentEditTargetKindV1; id: string }>;
-    body: string;
-  }>,
-  dependencies: GithubGetDependenciesV1,
-): Promise<GithubCommentEditResultV1> {
+type CommentAddress<Kind extends GithubCommentEditTargetKindV1 = GithubCommentEditTargetKindV1> = Readonly<{
+  localRef: GithubTriageEntryLocalRefV1;
+  route: GithubRepositoryRouteV1;
+  target: Readonly<{ kind: Kind; id: string }>;
+}>;
+
+async function readCommentOnEntry(input: CommentAddress, dependencies: GithubGetDependenciesV1, includeBody?: true) {
   const kind = KINDS[input.target.kind];
   const read = await sendGithubGraphqlRequest(
-    { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id } },
+    { query: COMMENT_ENTRY_QUERY, variables: { id: input.target.id, ...(includeBody && { includeBody }) } },
     dependencies,
   );
-  if (!read.ok) return failed(read.failure);
+  if (!read.ok) return read.failure.code === 'github_not_found'
+    ? { kind: 'absent' as const, failure: read.failure }
+    : failed(read.failure);
   const node = read.data.node;
-  if (!isRecord(node) || node.__typename !== kind.typename)
+  if (node === null) return { kind: 'absent' as const };
+  if (!isRecord(node) || node.__typename !== kind.typename || node.id !== input.target.id)
     return failed(COMMENT_ABSENT_FAILURE);
-  const entry = decodeGithubNodeEntry(node[kind.entryField], node.repository);
+  // A PR discussion comment is an IssueComment too. GitHub exposes its pullRequest
+  // separately from the issue that backs the conversation.
+  const parent = input.localRef.kindId === 'pull-request' ? node.pullRequest
+    : node.pullRequest === null ? node.issue : null;
+  const entry = decodeGithubNodeEntry(parent, node.repository);
   if (
     entry === null ||
-    !githubNodeEntryMatches(entry, input.localRef, input.route)
+    !githubNodeEntryMatches(entry, input.localRef, input.route, { allowRepositoryRename: true })
   ) {
     return failed(COMMENT_NOT_ON_ENTRY_FAILURE);
   }
+  return { kind: 'found' as const, node };
+}
 
+export async function editGithubComment(
+  input: CommentAddress & Readonly<{ body: string }>,
+  dependencies: GithubGetDependenciesV1,
+): Promise<GithubCommentEditResultV1> {
+  const read = await readCommentOnEntry(input, dependencies);
+  if (read.kind === 'failed') return read;
+  if (read.kind === 'absent') return failed(read.failure ?? COMMENT_ABSENT_FAILURE);
+  return updateGithubComment(input.target, input.body, dependencies);
+}
+
+async function updateGithubComment(
+  target: CommentAddress['target'],
+  body: string,
+  dependencies: GithubGetDependenciesV1,
+): Promise<GithubCommentEditResultV1> {
+  const kind = KINDS[target.kind];
   const written = await sendGithubGraphqlRequest(
     {
       query: kind.mutation,
-      variables: { id: input.target.id, body: input.body },
+      variables: { id: target.id, body },
     },
     dependencies,
   );
@@ -136,11 +162,7 @@ export async function editGithubComment(
   const comment = isRecord(payload)
     ? Object.values(payload).find(isRecord)
     : undefined;
-  if (
-    comment === undefined ||
-    typeof comment.id !== 'string' ||
-    typeof comment.body !== 'string'
-  ) {
+  if (comment === undefined || comment.id !== target.id || typeof comment.body !== 'string') {
     return Object.freeze({ kind: 'uncertain' as const });
   }
   return Object.freeze({
@@ -148,6 +170,34 @@ export async function editGithubComment(
     effect: 'changed' as const,
     comment: Object.freeze({ id: comment.id, body: comment.body }),
   });
+}
+
+/** Shared projection of the native viewer's ownership and delete permission. */
+export function canDeleteGithubComment(node: Readonly<Record<string, unknown>>): boolean {
+  return node.viewerDidAuthor === true && node.viewerCanDelete === true;
+}
+
+export async function deleteGithubComment(
+  input: CommentAddress<GithubCommentDeleteTargetKindV1>,
+  dependencies: GithubGetDependenciesV1,
+): Promise<GithubCommentDeleteResultV1> {
+  const read = await readCommentOnEntry(input, dependencies);
+  if (read.kind === 'failed') return read;
+  if (read.kind === 'absent') return { kind: 'applied', effect: 'alreadySatisfied' };
+  if (!canDeleteGithubComment(read.node)) return failed({ class: 'permission', code: 'github_forbidden' });
+
+  const mutation = input.target.kind === 'issue-comment' ? 'deleteIssueComment' : 'deletePullRequestReviewComment';
+  const written = await sendGithubGraphqlRequest({
+    query: `mutation GithubDeleteComment($id: ID!) { ${mutation}(input: { id: $id }) { clientMutationId } }`,
+    variables: { id: input.target.id },
+  }, dependencies);
+  if (!written.ok) {
+    if (written.failure.code === 'github_not_found') return { kind: 'applied', effect: 'alreadySatisfied' };
+    return written.mayHaveChanged
+      ? { kind: 'uncertain', failure: written.failure }
+      : failed(written.failure);
+  }
+  return isRecord(written.data[mutation]) ? { kind: 'applied', effect: 'changed' } : { kind: 'uncertain' };
 }
 
 const SUBJECT_ABSENT_FAILURE: TriageSourceFailureV1 = Object.freeze({
@@ -166,7 +216,7 @@ const COMMENT_SUBJECT_QUERY = `query GithubCommentSubject($owner: String!, $name
 
 const ADD_COMMENT_MUTATION = `mutation GithubAddComment($subjectId: ID!, $body: String!) {
   addComment(input: { subjectId: $subjectId, body: $body }) {
-    commentEdge { node { id body createdAt url author { login } } }
+    commentEdge { node { id body createdAt url author { login } viewerDidAuthor viewerCanDelete } }
   }
 }`;
 
@@ -203,8 +253,13 @@ export async function createGithubComment(
     return failed(SUBJECT_ABSENT_FAILURE);
   }
 
+  return addGithubComment(subject.id, input.body, dependencies);
+}
+
+async function addGithubComment(subjectId: string, body: string,
+  dependencies: GithubGetDependenciesV1): Promise<GithubCommentCreateResultV1> {
   const written = await sendGithubGraphqlRequest(
-    { query: ADD_COMMENT_MUTATION, variables: { subjectId: subject.id, body: input.body } },
+    { query: ADD_COMMENT_MUTATION, variables: { subjectId, body } },
     dependencies,
   );
   if (!written.ok) {
@@ -231,6 +286,64 @@ export async function createGithubComment(
       ...(author === null ? {} : { author }),
       ...(Number.isFinite(createdAtMs) ? { createdAtMs } : {}),
       ...(typeof node.url === 'string' && node.url !== '' ? { url: node.url } : {}),
+      ...(canDeleteGithubComment(node) ? { deletable: true as const } : {}),
     }),
   });
+}
+
+type CheckCommentInput = GithubPublicationTarget & Pick<GithubCheckCommentInputV1, 'body' | 'mark' | 'commentId' | 'mode'>;
+
+async function readCheckComment(input: CheckCommentInput, marker: string, dependencies: GithubGetDependenciesV1) {
+  const read = (id: string) => readCommentOnEntry({ ...input, target: { kind: 'issue-comment', id } }, dependencies, true);
+  if (input.commentId !== undefined) {
+    const known = await read(input.commentId);
+    if (known.kind === 'failed') return known;
+    if (known.kind === 'found') {
+      if (known.node.viewerDidAuthor !== true) return failed({ class: 'permission', code: 'github_forbidden' });
+      if (typeof known.node.body !== 'string' || !known.node.body.endsWith(marker)) {
+        return failed({ class: 'unsupportedContract', code: 'github_comment_publication_mark_mismatch' });
+      }
+      return { kind: 'found' as const, id: input.commentId, body: known.node.body };
+    }
+  }
+
+  // A previous create may have reached GitHub without returning its new id.
+  const listed = await readGithubIssueCommentPublicationRecords({
+    route: input.route, number: input.localRef.entryId,
+    repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
+    find: async (comment) => {
+      if (!comment.body.endsWith(marker)) return undefined;
+      if (comment.nodeId === null) return failed(COMMENT_ABSENT_FAILURE);
+      const candidate = await read(comment.nodeId);
+      if (candidate.kind === 'failed') return candidate;
+      if (candidate.kind !== 'found' || candidate.node.viewerDidAuthor !== true
+        || typeof candidate.node.body !== 'string' || !candidate.node.body.endsWith(marker)) return undefined;
+      return { kind: 'found' as const, id: comment.nodeId, body: candidate.node.body };
+    },
+  }, dependencies);
+  if (listed.failure !== null) return failed(toTriageFailure(listed.failure));
+  return listed.match ?? { kind: 'absent' as const };
+}
+
+export async function publishGithubCheckComment(input: CheckCommentInput,
+  dependencies: GithubGetDependenciesV1): Promise<GithubCheckCommentResultV1> {
+  // Hex keeps arbitrary caller marks inside the HTML comment delimiter.
+  const marker = `<!-- happier-check:${Buffer.from(input.mark, 'utf8').toString('hex')} -->`;
+  const body = `${input.body}\n\n${marker}`;
+  const existing = await readCheckComment(input, marker, dependencies);
+  const head = await admitGithubPublicationHead(input, dependencies);
+  if (head.kind !== 'admitted') return head;
+  if (existing.kind === 'failed') return existing;
+  if (existing.kind === 'found' && existing.body === body) {
+    return { kind: 'applied', effect: 'alreadySatisfied', commentId: existing.id };
+  }
+  if (existing.kind === 'absent' && input.mode === 'update_only') return { kind: 'absent' };
+
+  dependencies.signal.throwIfAborted();
+  const targetId = head.facts.nodeId;
+  const result = existing.kind === 'found'
+    ? await updateGithubComment({ kind: 'issue-comment', id: existing.id }, body, dependencies)
+    : targetId === null ? failed(SUBJECT_ABSENT_FAILURE) : await addGithubComment(targetId, body, dependencies);
+  if (result.kind !== 'applied') return result;
+  return { kind: 'applied', effect: result.effect, commentId: result.comment.id };
 }

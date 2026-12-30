@@ -1,5 +1,11 @@
 import { satisfies as semverSatisfies, valid as semverValid, validRange as semverValidRange } from 'semver';
-import { PLUGIN_UI_HOST_API_VERSIONS_V1 } from './hostApiDefinition.js';
+import {
+  PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1,
+  PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1,
+  PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1,
+  PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1,
+  PLUGIN_UI_HOST_API_VERSIONS_V1,
+} from './hostApiDefinition.js';
 
 export * from './hostApiDefinition.js';
 
@@ -31,10 +37,19 @@ export function isPluginUiHostApiVersionCompatibleV1(range: unknown): boolean {
 }
 
 /**
- * Select the oldest supported generation satisfying the client's declaration.
- * A broad 1.0 range cannot prove that an installed SDK knows later enum members.
+ * Select the oldest matching generation for an ordinary declaration. The
+ * exact file-head declaration opts in to 1.14 and also admits a 1.13 host.
  */
 export function resolvePluginUiHostApiVersionV1(range: unknown): (typeof PLUGIN_UI_HOST_API_VERSIONS_V1)[number] | null {
+  if (range === PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1) return PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_VERSION_V1;
+  if (range === PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1) return PLUGIN_UI_HOST_API_FILE_HEAD_VERSION_V1;
   return PLUGIN_UI_HOST_API_VERSIONS_V1.find(version =>
     isPluginUiHostApiVersionCompatibleWithVersionV1(version, range)) ?? null;
+}
+
+/** Validate a reply to the guest's own negotiation, including its declared fallback. */
+export function isPluginUiHostApiNegotiatedVersionV1(version: unknown, range: unknown): boolean {
+  return range === PLUGIN_UI_HOST_API_FILE_HEAD_RANGE_V1 || range === PLUGIN_UI_HOST_API_PAGE_OWNED_NEW_SESSION_RANGE_V1
+    ? isPluginUiHostApiVersionCompatibleWithVersionV1(version, range)
+    : version !== null && version === resolvePluginUiHostApiVersionV1(range);
 }

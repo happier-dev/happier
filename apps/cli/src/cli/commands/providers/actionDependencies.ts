@@ -29,14 +29,20 @@ export type ProviderCliActionExecute = (
   }>,
 ) => Promise<ActionExecuteResult>;
 
+type ProviderCliActionDependencies = Pick<ProviderCliDependencies, 'connections' | 'probe' | 'models' | 'loadModel' | 'mutateModelSettings'>;
+
 export function routeProviderCliActions(
-  deps: Omit<ProviderCliDependencies, 'connections' | 'probe' | 'models' | 'loadModel' | 'mutateModelSettings'>,
+  deps: Omit<ProviderCliDependencies, keyof ProviderCliActionDependencies>,
   execute: ProviderCliActionExecute,
 ): ProviderCliDependencies {
+  return { ...deps, ...createProviderCliActionMethods(execute) };
+}
+
+export function createProviderCliActionMethods(execute: ProviderCliActionExecute): ProviderCliActionDependencies {
   const run = async (id: ProviderActionIdV1, input: unknown,
     options?: Parameters<ProviderCliActionExecute>[2]) => {
     const result = await execute(id, input, options);
-    if (!result.ok) throw new ProviderCliError(result.errorCode, result.error, result.details);
+    if (!result.ok) throw new ProviderCliError(result.errorCode, result.error, result.details, result.failureCause);
     const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
     if (approval.success) throw new ProviderCliError('approval_required', 'Approval requested', approval.data);
     return result.result;
@@ -54,7 +60,6 @@ export function routeProviderCliActions(
     throw new ProviderCliError('provider_rpc_response_invalid', 'Provider mutation returned no connection');
   };
   return {
-    ...deps,
     connections: {
       describe: async input => PROVIDER_ACTION_OUTPUT_SCHEMAS_V1['providers.connections.describe']
         .parse(await run('providers.connections.describe', input)),

@@ -10,6 +10,15 @@ export function refuseNativeResticHostNetwork(): never {
     throw new PluginError({ code, message, details: { reason } });
 }
 
+export function refuseLocalResticDestinationNotDirectory(): never {
+    throw new PluginError({
+        code: 'invalid_backup_configuration',
+        message: 'Choose a directory for the local backup destination.',
+        details: { reason: 'backup_destination_not_directory' },
+        effectAttempted: false,
+    });
+}
+
 /** Only this owner's closed marker crosses; native messages and endpoint bytes do not. */
 export function readDeploymentNativeResticFailure(errorCode: string, error: unknown): ActionExecuteFailure | null {
     if (errorCode !== code || !isPluginError(error) || error.code !== code) return null;

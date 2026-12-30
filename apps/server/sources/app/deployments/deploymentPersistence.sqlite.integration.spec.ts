@@ -921,6 +921,7 @@ describe('deployment storage real SQLite boundary', () => {
             }
         });
         const before = await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: created.environmentId } });
+        if (!before.contentArtifactId) throw new Error('Expected the seeded Environment artifact');
         const overwritten = await updateArtifact({ actorUserId: owner.id, artifactId: before.contentArtifactId,
             body: { bytes: await seal({ body: JSON.stringify(initial) }), expectedVersion: before.contentBodyVersion } });
         expect(overwritten.ok).toBe(true);

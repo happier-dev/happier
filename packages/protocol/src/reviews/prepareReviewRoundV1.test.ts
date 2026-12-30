@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { prepareReviewHumanRoundV1, prepareReviewRoundV1, preparedReviewTitleV1 } from './prepareReviewRoundV1.js';
 import { createInMemoryReviewRecordPortV1 } from './reviewArtifactV1.testkit.js';
-import { ReviewStartInputSchema } from './reviewStart.js';
+import { reviewReviewerIdsForStartV1, ReviewStartInputSchema, type ReviewStartInput } from './reviewStart.js';
 import type { ScmComparison, ScmComparisonSource } from '../scm/comparison.js';
 
 const oid = (digit: string) => digit.repeat(40);
@@ -43,6 +43,20 @@ it('retains the captured PR head per round, including a person-only reround', as
   expect(records.readMetadata('pr')?.subjectKind).toBe('pull_request');
 });
 
+it.each<[ScmComparisonSource, string | undefined]>([
+  [{ kind: 'branch', head: 'topic', base: 'main' }, oid('2')],
+  [{ kind: 'commit', commit: oid('2') }, oid('2')],
+  [{ kind: 'workingTree', area: 'both' }, undefined],
+])('records the exact committed version without treating a working tree as one (%j)', async (source, reviewedHead) => {
+  const records = createInMemoryReviewRecordPortV1();
+  const comparison: ScmComparison = { id: 'a'.repeat(64), source, repository: { rootPath: '/repo' },
+    endpoints: { before: oid('1'), after: oid('2') }, inventory: { state: 'complete', files: [changedFile], reasons: [] } };
+  await prepareReviewRoundV1({ reviewInput: start({}), comparison,
+    reviewStart: { reviewId: 'round', subjectKind: 'comparison', sourceKind: 'direct', reviewerIds: [] } },
+  { reviewRecords: records, startedAt: 1, captureComparison: async () => comparison });
+  expect((await records.read('round'))?.rounds[0]?.reviewedHead).toBe(reviewedHead);
+});
+
 it.each(['Agents', 'a person'])('starts no later round by %s when all changes are gone', async by => {
   const records = createInMemoryReviewRecordPortV1();
   const source = { kind: 'workingTree', area: 'pending' } as const;
@@ -69,6 +83,28 @@ it.each(['Agents', 'a person'])('starts no later round by %s when all changes ar
   expect((await records.read('gone'))?.rounds.length).toBe(by === 'Agents' ? 2 : 3);
 });
 
+it('continues the latest Review round of the selected Workflow Run', async () => {
+  const reviewRecords = createInMemoryReviewRecordPortV1();
+  const reviewInput = start({ scope: 'repository' });
+  const reviewerIds = reviewReviewerIdsForStartV1(reviewInput);
+  const review = { reviewId: 'improved', sourceKind: 'workflow', subjectKind: 'repository',
+    title: 'Review', reviewerIds, startedAt: 1 } as const;
+  const { reviewRound } = await reviewRecords.start({ ...review, workflowRunId: 'prior-improve' });
+  await reviewRecords.start({ ...review, workflowRunId: 'prior-improve',
+    newRound: true, partialTranscriptReviewerIds: reviewerIds });
+  await reviewRecords.start({ ...review, workflowRunId: 'unrelated', newRound: true });
+
+  const next = await prepareReviewRoundV1({
+    reviewInput, reviewRound, previousRoundContext: { runId: 'prior-improve' },
+  }, {
+    reviewRecords, workflowRunId: 'another-improve', startedAt: 2,
+    captureComparison: async () => { throw new Error('No comparison here'); },
+  });
+  const reopened = await reviewRecords.read(review.reviewId);
+  expect(next.reviewRound).toEqual({ reviewId: review.reviewId, roundOrdinal: 4 });
+  expect(reopened?.rounds.at(-1)).toMatchObject({ partialTranscriptReviewerIds: reviewerIds });
+});
+
 it('says how to continue a Review that Agents took part in', async () => {
   const records = createInMemoryReviewRecordPortV1();
   await prepareReviewRoundV1({ reviewInput: start({}),
@@ -77,6 +113,25 @@ it('says how to continue a Review that Agents took part in', async () => {
   await expect(prepareReviewHumanRoundV1((await records.read('agents'))!, { reviewRecords: records, startedAt: 2,
     captureComparison: async () => { throw new Error('No comparison here'); } }))
     .rejects.toMatchObject({ rpcErrorCode: 'invalid_parameters', message: expect.stringContaining('runId') });
+});
+
+it('names the testers of each round that has some', async () => {
+  const records = createInMemoryReviewRecordPortV1();
+  const agent = (sessionId: string) => ({ kind: 'session', session: { serverId: 'home', sessionId } });
+  const review = { kind: 'review', instructions: 'Review.', reviewers: [agent('reads')] };
+  const tried = start({ scope: 'repository', steps: [review, { kind: 'try', instructions: 'Rename a filter.', reviewers: [agent('tries')],
+    tryIt: { app: { url: 'http://localhost:5173' }, targets: [{ targetId: 'desktop', kind: 'browser' }] } }] });
+  const deps = { reviewRecords: records, startedAt: 1, captureComparison: async () => { throw new Error('No comparison here'); } };
+  const open = (reviewId: string, reviewInput: ReviewStartInput) => prepareReviewRoundV1({ reviewInput,
+    reviewStart: { reviewId, subjectKind: 'repository', sourceKind: 'direct', reviewerIds: reviewReviewerIdsForStartV1(reviewInput) } }, deps);
+  const { reviewRound } = await open('tried', tried);
+  await prepareReviewRoundV1({ reviewInput: tried, reviewRound, previousRoundContext: {} }, deps);
+  await prepareReviewRoundV1({ reviewInput: tried, reviewRound, previousRoundContext: { reviewerIds: ['step-1-reviewer-1'] } }, deps);
+  const rounds = (await records.read('tried'))!.rounds;
+  expect(rounds.map(round => round.tryItReviewerIds)).toEqual([['step-2-reviewer-1'], ['step-2-reviewer-1'], undefined]);
+
+  await open('read', start({ scope: 'repository', steps: [review] }));
+  expect((await records.read('read'))!.rounds[0]).not.toHaveProperty('tryItReviewerIds');
 });
 
 describe('preparedReviewTitleV1', () => {

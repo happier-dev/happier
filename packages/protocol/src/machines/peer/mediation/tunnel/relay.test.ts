@@ -9,9 +9,9 @@ async function loadTunnelRelayModule(): Promise<TunnelRelayModule | null> {
 }
 
 describe('peer TCP tunnel relay protocol', () => {
-  it('admits the initial resource-test revision while rejecting invalid revisions and expanded authority', () => {
+  it.each(['team', null])('admits the initial resource-test revision for %s while rejecting invalid revisions and expanded authority', (teamId) => {
     const binding = {
-      v: 1, kind: 'resource_test', teamId: 'team', resourceId: 'resource',
+      v: 1, kind: 'resource_test', teamId, resourceId: 'resource',
       requestId: 'request', actorAccountId: 'actor', expectedResourceRevision: 0,
       application: { agentTargetKey: 'agent:happier.agent.codex/codex',
         implementationIdentity: { pluginId: 'happier.provider.openai', localId: 'openai' },

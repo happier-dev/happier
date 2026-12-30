@@ -111,7 +111,7 @@ describe('member Computer private child', () => {
       // A subsequent request traverses the same ordered pipe after cancellation.
       await driver.checkPermissions();
       releaseInput();
-      expect(await effect).toMatchObject({ status: 'interrupted', completion: 'known' });
+      expect(await effect).toMatchObject({ status: 'interrupted', completion: 'known', inputResult: null });
       expect(native.tools.some(tool => tool.name === 'type_text')).toBe(false);
       const viewerPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
       const capture = captureResult();
@@ -135,12 +135,40 @@ describe('member Computer private child', () => {
         try { expect(images.map(readComputerPngNativeGeometry)).toEqual([nativeGeometry]); }
         finally { await viewer.session.stop(); }
 
+        const oldEntered = Promise.withResolvers<void>();
+        const releaseOld = Promise.withResolvers<void>();
+        let captures = 0;
+        native.call.mockImplementation(async ({ name, arguments: args }) => {
+          if (name !== 'get_window_state') return { structuredContent: { effect: 'unverifiable' } };
+          const capture = captureResult();
+          if (args.display_only !== true && captures++ === 0) {
+            oldEntered.resolve();
+            await releaseOld.promise;
+            return { ...capture, structuredContent: { ...capture.structuredContent, capture_id: 'before-hand-back' } };
+          }
+          return { ...capture, structuredContent: { ...capture.structuredContent, capture_id: 'after-hand-back' } };
+        });
+        try {
+          const late = viewerSource.observe().catch((error: unknown) => error);
+          await oldEntered.promise;
+          await viewerSource.interrupt();
+          expect(viewerSource.handBack()).toBe(true);
+          const fresh = await viewerSource.observe();
+          releaseOld.resolve();
+          expect.soft(await late).toMatchObject({ code: 'stale_capture' });
+          expect(await driver.input({ ...target, windowId: target.windowId + 1 }, fresh.captureId, { kind: 'press', key: 'Tab' }))
+            .toMatchObject({ status: 'failed', code: 'stale_capture' });
+          expect(await viewerSource.input(fresh.captureId, { kind: 'press', key: 'Tab' }, 'agent'))
+            .toMatchObject({ status: 'dispatched' });
+          expect(native.tools.filter(tool => tool.name === 'press_key')).toMatchObject([{ arguments: { key: 'Tab' } }]);
+        } finally { releaseOld.resolve(); }
+
         native.call.mockResolvedValue(backgroundTextRefusalResult());
         expect(await driver.input(target, null, { kind: 'type', text: 'a' }))
           .toEqual({ status: 'interrupted', completion: 'unknown', code: 'background_unavailable' });
         expect(await driver.input(target, null, { kind: 'press', key: 'Return' }))
           .toEqual({ status: 'failed', code: 'driver_unavailable' });
-        expect(native.tools.some(tool => tool.name === 'press_key')).toBe(false);
+        expect(native.tools.filter(tool => tool.name === 'press_key')).toHaveLength(1);
       } finally { await viewerSource.close(); }
     } finally { releaseInput(); await channel.dispose(); }
     expect(native.instances.every(instance => instance.close.mock.calls.length > 0)).toBe(true);

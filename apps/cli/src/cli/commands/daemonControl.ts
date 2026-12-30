@@ -9,10 +9,11 @@ import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { createStepPrinter, errorFrame, kv, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
 import { argvBeforeOptionTerminator, hasFlagValue, readFlagValueUnlessFlagToken } from './shared/argvFlags';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const forcedDaemonStopMessage = 'Daemon did not respond and was force-stopped';
 const missingIrohMessage = 'This Home is reached only over Iroh, and this computer’s Iroh component isn’t installed. The daemon downloads it when it starts: check your internet connection, then start it again.';
-const signInUnusableMessage = 'This computer has no valid sign-in for this Home. Run `happier auth login --force` to sign in, then start the daemon again.';
+const signInUnusableMessage = () => `This computer has no valid sign-in for this Home. Run \`${readCliToolName()} auth login --force\` to sign in, then start the daemon again.`;
 const pendingMachineControlMessage = 'This computer isn’t connected for Sessions yet. Its Home hasn’t confirmed Session controls are ready.';
 
 function formatDaemonStopIncomplete(error: DaemonStopIncompleteError) {
@@ -98,7 +99,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const sessions = await listDaemonSessions();
 
     if (sessions.length === 0) {
-      console.log(neutral('This daemon has no tracked active sessions. Use `happier session list --active` to list active sessions on the relay.'));
+      console.log(neutral(`This daemon has no tracked active sessions. Use \`${readCliToolName()} session list --active\` to list active sessions on the relay.`));
     } else {
       console.log(sectionTitle('Active sessions'));
       await writeJsonStdout(sessions, { pretty: true });
@@ -245,7 +246,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs },
       daemonWaitMod,
       { inspectDaemonRunningStateAndCleanupStaleState },
-      { formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
+      { daemonWaitingForHomeMessage, formatPublishedDaemonHomeRoute, readDaemonStartBlockedByHome },
     ] = await Promise.all([
       import('@/daemon/runtime/spawnDetachedDaemonStartSync'),
       import('@/daemon/startupWaitDefaults'),
@@ -258,6 +259,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     steps.start('Starting daemon');
     let started = false;
     let latestInspection: DaemonRunningInspection | undefined;
+    let reportedHomeWait: string | undefined;
     let startProcessExited = () => false;
     try {
       const child = await spawnDetachedDaemonStartSync(spawnOptions);
@@ -271,14 +273,23 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           latestInspection = await inspectDaemonRunningStateAndCleanupStaleState();
           return latestInspection.status === 'running' && latestInspection.machineControlReady === true;
         },
-        shouldAbort: () => {
+        shouldAbort: async () => {
           if (startProcessExited()) return true;
           if (!latestInspection) return false;
           if (readDaemonStartBlockedByHome(latestInspection)) return true;
           // This command can report a pending start while the daemon retries Home.
           const route = latestInspection.status === 'starting' && 'state' in latestInspection
             ? latestInspection.state.homeRoute : undefined;
-          return route?.carrier === null && 'readinessRefusal' in route;
+          if (route?.carrier !== null) return false;
+          if ('readinessRefusal' in route) return true;
+          // A closed handshake can recover like an unreachable Home. Show the
+          // published reason now and keep the usual startup checkpoint.
+          if (!jsonRequested && reportedHomeWait === undefined
+            && 'certificateReason' in route && route.certificateReason === 'handshake_closed') {
+            reportedHomeWait = await formatPublishedDaemonHomeRoute(route);
+            steps.info(`  ${reportedHomeWait}`);
+          }
+          return false;
         },
         // Source loading may outlast the checkpoint before ownership is published.
         // Once it is published, a pending Home connection returns at the checkpoint.
@@ -340,9 +351,9 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
             ...(latestDaemonLog?.path ? { latestDaemonLogPath: latestDaemonLog.path } : {}),
           });
         } else {
-          console.log(warn(homeWait ? 'The daemon is running and waits for its Home' : 'Daemon is still starting in the background'));
+          console.log(warn(homeWait ? daemonWaitingForHomeMessage : 'Daemon is still starting in the background'));
           console.log(`  ${kv('Home:', configuration.serverUrl)}`);
-          if (homeWait) console.log(`  ${homeWait}`);
+          if (homeWait && homeWait !== reportedHomeWait) console.log(`  ${homeWait}`);
           if (latestDaemonLog?.path) {
             console.log(`  ${kv('Latest daemon log:', latestDaemonLog.path)}`);
           }
@@ -362,7 +373,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
           .catch(() => false)
         : false;
       const reason = missingIrohReason ?? (signInUnusable ? 'not_authenticated' : undefined);
-      const detail = missingIrohReason ? missingIrohMessage : signInUnusable ? signInUnusableMessage : undefined;
+      const detail = missingIrohReason ? missingIrohMessage : signInUnusable ? signInUnusableMessage() : undefined;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
@@ -650,7 +661,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
     const restartSessionRunners = args.includes('--restart-session-runners');
     const stopSessions = args.includes('--kill-sessions');
     if (restartSessionRunners && stopSessions) {
-      const message = '`happier daemon restart --restart-session-runners` cannot be combined with `--kill-sessions`.';
+      const message = `\`${readCliToolName()} daemon restart --restart-session-runners\` cannot be combined with \`--kill-sessions\`.`;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,
@@ -663,7 +674,7 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       process.exit(1);
     }
     if (args.includes('--all')) {
-      const message = '`happier daemon restart --all` is not supported yet.';
+      const message = `\`${readCliToolName()} daemon restart --all\` is not supported yet.`;
       if (jsonRequested) {
         await printDaemonJson({
           ok: false,

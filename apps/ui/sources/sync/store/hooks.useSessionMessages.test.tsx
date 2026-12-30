@@ -139,6 +139,41 @@ describe('useSessionMessages', () => {
             storage.setState(previous);
         }
     });
+
+    it('shows only the mounted Home Account’s queued rows when Sessions share an id', async () => {
+        const previous = storage.getState();
+        const sessionId = 'same-session-id';
+        const main = { serverId: 'main-home', accountId: 'main-account' };
+        const qa = { serverId: 'qa-home', accountId: 'qa-account' };
+        const row = {
+            id: 'main-input', localId: 'main-input', text: 'main-only', createdAt: 1, updatedAt: 1,
+            rawRecord: {}, source: 'server_pending' as const,
+        };
+        const mainRow = { ...row, pendingOutboxScope: main };
+        const qaRow = { ...row, id: 'qa-input', localId: 'qa-input', text: 'qa-only', pendingOutboxScope: qa };
+        const mainDiscarded = { ...mainRow, id: 'main-discarded', localId: 'main-discarded', discardedAt: 2, discardedReason: 'manual' as const };
+        const qaDiscarded = { ...qaRow, id: 'qa-discarded', localId: 'qa-discarded', discardedAt: 2, discardedReason: 'manual' as const };
+        storage.getState().applyPendingSnapshot(sessionId, {
+            messages: [mainRow, qaRow], discarded: [mainDiscarded, qaDiscarded],
+        });
+        const mounted = await renderHook((scope: typeof qa | null) => useSessionPendingMessages(sessionId, undefined, scope), {
+            initialProps: qa as typeof qa | null,
+        });
+        try {
+            expect(mounted.getCurrent().messages.map(message => message.text)).toEqual(['qa-only']);
+            expect(mounted.getCurrent().discarded.map(message => message.text)).toEqual(['qa-only']);
+            await mounted.rerender(main);
+            expect(mounted.getCurrent().messages.map(message => message.text)).toEqual(['main-only']);
+            expect(mounted.getCurrent().discarded.map(message => message.text)).toEqual(['main-only']);
+            await mounted.rerender(null);
+            expect(mounted.getCurrent().messages).toEqual([]);
+            expect(mounted.getCurrent().discarded).toEqual([]);
+        } finally {
+            await mounted.unmount();
+            storage.setState(previous);
+        }
+    });
+
     it('projects only the requested Pending target and ignores sibling row changes', async () => {
         const previousState = storage.getState();
         const main = { id: 'main', localId: 'main', text: 'main', createdAt: 1, updatedAt: 1, rawRecord: {} };

@@ -138,7 +138,7 @@ export type AutomationRunClaimEligibilityParams = Readonly<{
 }>;
 
 export function buildAutomationRunClaimEligibilityBaseWhere(
-    params: AutomationRunClaimEligibilityParams,
+    params: Omit<AutomationRunClaimEligibilityParams, 'accountId'> & Readonly<{ accountId?: string }>,
     exclusions?: Readonly<{
         activeTriggerIds?: readonly string[];
         cappedRuleIds?: readonly string[];
@@ -149,7 +149,7 @@ export function buildAutomationRunClaimEligibilityBaseWhere(
     const cappedRuleIds = exclusions?.cappedRuleIds ?? [];
     const waitingRunIds = exclusions?.waitingRunIds ?? [];
     return {
-        accountId: params.accountId,
+        ...(params.accountId !== undefined ? { accountId: params.accountId } : {}),
         ...(params.admittedMachineInstallationId !== undefined ? { assignments: { some: {
             machineId: params.machineId,
             OR: [...(params.admittedMachineInstallationId

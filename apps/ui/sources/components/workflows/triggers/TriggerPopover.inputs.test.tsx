@@ -7,6 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { reportCollectionLayout } from '@/dev/testkit/harness/collectionLayoutHarness';
 import { act } from 'react-test-renderer';
+import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
+import { HappierInputField } from '@happier-dev/plugin-ui/presentation';
+import { FieldItem } from '@/components/ui/forms/FieldItem';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -23,6 +26,8 @@ import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessio
 import { getVitestNodeBuiltin } from '@/dev/vitestNodeBuiltins';
 import type { ActionInputForm } from '@/components/plugins/actions/actionInputForm';
 
+const lastMonth = (at: number) => previousCalendarMonth(at, 'UTC')!;
+const monthField = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.root.findByType(HappierInputField);
 const machineRpc = vi.fn<(request: SocketRpcRequestPayload) => unknown>();
 // Home and machine transports enter through static imports; hoist the genuine
 // Socket.IO SDK boundary before those owners, then configure its replies below.
@@ -301,7 +306,11 @@ describe('Run a workflow trigger inputs', () => {
         await screen.unmount();
     });
 
-    it('shows the saved exact-turn policy in the Session attachment editor and preserves it on save', async () => {
+    it.each([
+        { kind: 'needsYou', detail: 'thisTurn', event: 'userActionRequired', keepsTurn: true },
+        { kind: 'turnStarts', detail: 'nextTime', event: 'parentTurnStarted', keepsTurn: false },
+        { kind: 'sessionArchived', detail: 'nextTime', event: 'sessionArchived', keepsTurn: false },
+    ] as const)('shows and saves the frequency after changing This turn to $kind', async ({ kind, detail, event, keepsTurn }) => {
         const { readTriggerWhen } = await import('./sessionTriggerForm');
         const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
         const subject = { kind: 'session', serverId: 'portable-home', sessionId: 'session-one' } as const;
@@ -319,12 +328,22 @@ describe('Run a workflow trigger inputs', () => {
         if (!when) throw new Error('Exact-turn definition did not reopen');
         const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
         const screen = await renderScreen(<TriggerPopover testID="saved-turn" anchorRef={React.createRef()}
-            onRequestClose={vi.fn()} whenKinds={['turnEnds']} sessionId={subject.sessionId} showThen={false}
+            onRequestClose={vi.fn()} whenKinds={['turnEnds', 'turnStarts', 'needsYou', 'sessionArchived']} sessionId={subject.sessionId} showThen={false}
             initial={{ when, enabled: true, then: { kind: 'runWorkflow', ref: 'workflow-one', inputs: {} } }}
             workflowOptions={[]} onSubmit={submit} />);
         expect(screen.getTextContent()).toContain('workflows.triggers.card.howOftenKind.thisTurn');
+        await screen.pressByTestIdAsync(`saved-turn-when:${kind}`);
+        expect(screen.getTextContent()).toContain(`workflows.triggers.card.howOftenKind.${detail}`);
         await screen.pressByTestIdAsync('saved-turn-submit');
-        expect(submit.mock.calls[0]?.[1].trigger).toMatchObject({ kind: 'sessionLifecycle', subject, policy });
+        const saved = submit.mock.calls[0]?.[1].trigger;
+        expect(saved).toMatchObject({
+            kind: 'sessionLifecycle', subject, events: [event], policy: keepsTurn ? policy : { kind: 'firstMatch' },
+        });
+        const updated = WorkflowTriggerSetV1Schema.parse({ ...set, revision: 2,
+            triggers: [{ ...set.triggers[0], ...saved, revision: 2 }] });
+        const reopened = readTriggerWhen(updated.triggers[0]!);
+        expect(reopened).toMatchObject({ kind, subject, ...(keepsTurn ? { sourceTurnId: policy.sourceTurnId } : { nextTimeOnly: true }) });
+        await screen.unmount();
     });
 
     it('saves one local date/time or a relative delay as one absolute occurrence and reopens it unchanged', async () => {
@@ -367,6 +386,81 @@ describe('Run a workflow trigger inputs', () => {
                 then: { kind: 'runWorkflow', ref: null, inputs: {} } }} workflowOptions={[]} onSubmit={submit} />);
         await reopened.pressByTestIdAsync('saved-once-submit');
         expect(submit.mock.calls[3]?.[1].trigger).toEqual(definition);
+    });
+    it('requires an explicit period on a one-time trigger without a Workflow fallback zone', async () => {
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const schedule = { kind: 'once', scheduledAt: Date.UTC(2032, 0, 1, 0, 30) } as const;
+        const definition = WorkflowDefinitionV1Schema.parse({
+            version: 1,
+            defaults: {},
+            inputs: [{ name: 'period', valueType: 'json', required: true,
+                defaultFrom: { kind: 'previous_calendar_month' } }],
+            blocks: [{
+                kind: 'step', id: 'report', document: { text: 'Write the report', references: [], attachments: [] },
+                input: [], result: { kind: 'text' },
+            }],
+        });
+        const screen = await renderScreen(<TriggerPopover testID="once-period" anchorRef={React.createRef()}
+            onRequestClose={vi.fn()} whenKinds={['schedule']} sessionId={null} workflowOptions={[]} onSubmit={submit}
+            initial={{ when: readScheduleWhen(schedule), enabled: true,
+                then: { kind: 'kept', target: { kind: 'inline', definition }, inputs: {} } }} />);
+        expect(screen.findByTestId('once-period-submit')?.props.disabled).toBe(true);
+        const period = lastMonth(Date.now());
+        await act(async () => { monthField(screen).props.onChange(JSON.stringify(period)); });
+        await screen.pressByTestIdAsync('once-period-submit');
+        expect(submit.mock.calls[0]?.[1]).toMatchObject({ trigger: { kind: 'schedule', schedule }, inputs: { period } });
+    });
+    it('names steps it cannot write, says their condition, and saves them as they are', async () => {
+        const { readTriggerThen, readScheduleWhen } = await import('./sessionTriggerForm');
+        const { workflowBlockReferenceLabel } = await import('@/sync/domains/workflows/workflowBlockLabel');
+        const literal = (value: string) => ({ kind: 'literal' as const, value });
+        const target = { kind: 'inline' as const, definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [], blocks: [{
+            kind: 'action', id: 'send', actionId: 'session.message.send', input: { sessionId: literal('s1'), message: literal('Ship it') },
+            onlyWhen: { kind: 'compare', left: literal('a'), operator: 'eq', right: literal('b') },
+        }] }) };
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const openSteps = vi.fn();
+        const screen = await renderScreen(<TriggerPopover testID="kept" anchorRef={React.createRef()} onRequestClose={vi.fn()}
+            whenKinds={['schedule']} sessionId={null} workflowOptions={[]} onSubmit={submit} onSaveAsWorkflow={openSteps}
+            initial={{ when: readScheduleWhen({ kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'UTC' }), enabled: true, then: readTriggerThen(target) }} />);
+        const then = screen.findByTestId('kept-then')?.props.accessibilityLabel;
+        expect(then).toContain(workflowBlockReferenceLabel(target.definition.blocks[0]!));
+        expect(then).toContain('workflows.page.inspector.onlyWhenSentence');
+        expect(then).not.toContain('common.choose');
+        await screen.pressByTestIdAsync('kept-submit');
+        expect(submit.mock.calls[0]?.[1].target).toEqual(target);
+        await screen.pressByTestIdAsync('kept-save-as-workflow');
+        expect(openSteps).toHaveBeenCalledWith(target);
+        await screen.unmount();
+    });
+    it('names the month the next date uses, and lets a person fix one', async () => {
+        const { t } = await import('@/text');
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const next = [Date.UTC(2027, 0, 1, 0, 30), Date.UTC(2027, 2, 1, 8)];
+        home.answer(serverId, 'POST /v3/automations/query', { body: { status: 'ready', nextRunAt: next[1] } });
+        const definition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+            inputs: [{ name: 'period', valueType: 'json', required: true, defaultFrom: { kind: 'previous_calendar_month', timeZone: 'America/Los_Angeles' } }],
+            blocks: [{ kind: 'step', id: 'report', document: { text: 'Write the report', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        const screen = await renderScreen(<TriggerPopover testID="monthly-period" anchorRef={React.createRef()} onRequestClose={vi.fn()}
+            whenKinds={['schedule']} sessionId={null} workflowOptions={[]} onSubmit={submit} savedNextRunAt={next[0]}
+            initial={{ when: readScheduleWhen({ kind: 'cron', scheduleExpr: '30 1 * * 5', everyMs: null, timezone: 'Europe/Amsterdam' }), enabled: true,
+                then: { kind: 'kept', target: { kind: 'inline', definition }, inputs: {} } }} />);
+        await vi.waitFor(() => expect(monthField(screen).props.value).toBe('previous-month'));
+        const said = () => screen.findAllByType(FieldItem).find(item => item.props.label === 'Period')?.props.supportingText;
+        // It is already the new year in the schedule's zone, not yet in the Workflow's own.
+        expect(said()).toBe(t('workflows.inputs.usesMonth', { month: 'December 2026' }));
+        await screen.pressByTestIdAsync('monthly-period-repeat:daily');
+        await vi.waitFor(() => expect(said()).toBe(t('workflows.inputs.usesMonth', { month: 'February 2027' })));
+        await screen.pressByTestIdAsync('monthly-period-submit');
+        expect(submit.mock.calls[0]?.[1].inputs ?? {}).toEqual({});
+        const fixed = lastMonth(Date.now());
+        await act(async () => { monthField(screen).props.onChange(JSON.stringify(fixed)); });
+        expect(said()).toBeUndefined();
+        await screen.pressByTestIdAsync('monthly-period-submit');
+        expect(submit.mock.calls[1]?.[1]).toMatchObject({ inputs: { period: fixed } });
+        await screen.unmount();
     });
     it.each(['found', 'refused'] as const)('names the preset another member’s computer manages when the schedule is refused (%s)', async answer => {
         const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
@@ -533,6 +627,59 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: '15 14 * * 4', timezone: 'Europe/Zurich' },
         });
     });
+    it.each(['account', 'attached'] as const)('makes a weekly schedule monthly in the %s editor, names its next dates and keeps time and weekday on the way back', async surface => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { buildTriggerDefinition, readScheduleWhen } = await import('./sessionTriggerForm');
+        const { AutomationSchedulePreviewRequestSchema } = await import('@happier-dev/protocol/automations/automationSchedule');
+        const dates = [Date.UTC(2027, 0, 29, 22, 45), Date.UTC(2027, 1, 26, 22, 45), Date.UTC(2027, 2, 26, 22, 45)];
+        let olderHome = false;
+        home.answer(serverId, 'POST /v3/automations/query', { select: raw => {
+            const { proposedSchedule } = AutomationSchedulePreviewRequestSchema.parse(raw);
+            if (proposedSchedule.kind === 'cron' && proposedSchedule.scheduleExpr === '45 7 * * 5L') olderHome = true;
+            return { body: { status: 'ready', nextRunAt: dates[0], ...(olderHome ? {} : { nextRunAts: dates }) } };
+        } });
+        const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '45 7 * * 5', everyMs: null, timezone: 'Asia/Tokyo' });
+        const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+        let attached = buildTriggerDefinition({ when: initial, enabled: true, sessionId: null });
+        function AttachedSchedule() {
+            const [when, setWhen] = React.useState<Parameters<typeof buildTriggerDefinition>[0]['when']>(initial);
+            return <WorkflowTriggerBlock testID="monthly" title="Schedule" when={when} enabled incomplete={false}
+                startOptions={[]} onSelectStart={() => {}} onRemove={() => {}} machineId={null} serverId={null}
+                onChangeWhen={(next) => {
+                    setWhen(next);
+                    attached = buildTriggerDefinition({ when: next, enabled: true, sessionId: null });
+                }} />;
+        }
+        const screen = await renderScreen(surface === 'attached' ? <AttachedSchedule />
+            : <TriggerPopover testID="monthly" anchorRef={React.createRef()} onRequestClose={() => {}}
+                whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when: initial, then: { kind: 'runWorkflow', ref: null, inputs: {} } }}
+                workflowOptions={[]} onSubmit={submit} />);
+        const dayMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'monthly-day');
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.nextDates');
+
+        await screen.pressByTestIdAsync('monthly-repeat:monthlyWeekday');
+        expect(dayMenu()?.props.selectedId).toBe('first:5');
+        // The days are the schedule's own: 22:45 UTC is already the next morning in Tokyo.
+        await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/Jan\s30.*Feb\s27.*Mar\s27/u));
+        await act(async () => { dayMenu()!.props.onSelect('last:5'); });
+        // A Home that only knows the first occurrence gives one date.
+        await vi.waitFor(() => {
+            expect(screen.getTextContent()).toMatch(/Jan\s30/u);
+            expect(screen.getTextContent()).not.toMatch(/Feb\s27/u);
+        });
+
+        await screen.pressByTestIdAsync('monthly-repeat:weekly');
+        expect(dayMenu()?.props.selectedId).toBe('5');
+        expect(screen.getTextContent()).not.toContain('workflows.triggers.popover.nextDates');
+        expect(attached).not.toHaveProperty('overlapPolicy');
+        await screen.pressByTestIdAsync('monthly-repeat:monthlyWeekday');
+        if (surface === 'account') await screen.pressByTestIdAsync('monthly-submit');
+        expect(surface === 'attached' ? attached : submit.mock.calls[0]?.[1].trigger).toMatchObject({
+            kind: 'schedule', overlapPolicy: 'queue_all', schedule: { kind: 'cron', scheduleExpr: '45 7 * * 5#1', timezone: 'Asia/Tokyo' },
+        });
+    });
+
     it.each(['account', 'attached'] as const)('hides the irrelevant interval time zone in the %s editor', async surface => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const when = { kind: 'schedule' as const, schedule: null, expression: '', timezone: 'Europe/Paris', everyMs: 3600000 };
@@ -572,6 +719,46 @@ describe('Run a workflow trigger inputs', () => {
             kind: 'schedule', schedule: { kind: 'interval', everyMs: 2_073_600_000, scheduleExpr: null },
         });
     });
+
+    it('offers only Retry for a hosted schedule the Home already saved', async () => {
+        const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+        const { formatTriggerSummary } = await import('./formatTriggerSummary');
+        const { formatOnceScheduleInstant } = await import('./triggerSchedule');
+        const { readScheduleWhen } = await import('./sessionTriggerForm');
+        const edited = { kind: 'interval', everyMs: 3_600_000, scheduleExpr: null, timezone: null } as const;
+        const saved = { ...edited, everyMs: 1_800_000 };
+        const startsAt = Date.now() - 3_600_000;
+        const retry = vi.fn<() => Promise<void | false>>().mockResolvedValueOnce(false).mockResolvedValueOnce(undefined);
+        const create = vi.fn<ExistingTriggerSubmit>().mockResolvedValue(false);
+        const close = vi.fn();
+        const anchorRef = React.createRef<View>();
+        const prefix = 'hosted-create';
+        const editor = (committedSchedule?: React.ComponentProps<typeof TriggerPopover>['committedSchedule']) =>
+            <TriggerPopover testID={prefix} anchorRef={anchorRef} onRequestClose={close} whenKinds={['schedule']}
+                sessionId={null} showThen={false} initial={null} initialWhen={readScheduleWhen(edited)}
+                workflowOptions={[]} onSubmit={create} committedSchedule={committedSchedule} />;
+        const screen = await renderScreen(editor());
+        const period = () => screen.findAllByType(FieldValueItem).find(row => row.props.testID === `${prefix}-period`);
+        expect(period()).toBeDefined();
+        await screen.pressByTestIdAsync(`${prefix}-submit`);
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        expect(period()).toBeDefined();
+
+        await screen.update(editor({ schedule: saved, startsAt, retry }));
+        expect(period()).toBeUndefined();
+        expect(screen.findByTestId(`${prefix}-committed-schedule`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(formatTriggerSummary({ kind: 'schedule', schedule: saved }));
+        expect(screen.getTextContent()).toContain(formatOnceScheduleInstant(startsAt));
+        await screen.pressByTestIdAsync(`${prefix}-submit`);
+        expect(retry).toHaveBeenCalledTimes(1);
+        expect(close).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync(`${prefix}-submit`);
+        expect(retry).toHaveBeenCalledTimes(2);
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(create).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['expression', 'interval'] as const)('edits a retained %s schedule through its mounted control', async kind => {
         const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
         const { readCurrentUiContextActionReader } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
@@ -883,7 +1070,48 @@ describe('Run a workflow trigger inputs', () => {
         });
     });
 
-    it.each(['attached', 'popover'] as const)('shows the cron field error on blur in the %s editor', async surface => {
+    it.each(['after blur', 'without blur', 'with a refused draft'] as const)(
+        'saves and reopens edited cron and zone (%s)', async interaction => {
+            const { readScheduleWhen } = await import('./sessionTriggerForm');
+            const zone = 'Pacific/Auckland';
+            const expression = '*/2 * * * *';
+            const initial = readScheduleWhen({ kind: 'cron', scheduleExpr: '0 9 * * *', everyMs: null, timezone: 'Europe/Amsterdam' });
+            const submit = vi.fn<ExistingTriggerSubmit>(async () => {});
+            const renderEditor = (when: typeof initial, key: string) => <TriggerPopover key={key} testID="cron-zone"
+                anchorRef={React.createRef()} onRequestClose={() => {}} whenKinds={['schedule']} sessionId={null} showThen={false}
+                initial={{ enabled: true, when, then: { kind: 'sendPrompt', prompt: '' } }}
+                workflowOptions={[]} onSubmit={submit} />;
+            const screen = await renderScreen(renderEditor(initial, 'first-open'));
+            const cronField = () => screen.findAll(node => node.props.accessibilityLabel === 'workflows.triggers.popover.expression'
+                && typeof node.props.onChangeText === 'function')[0]!;
+            const zoneMenu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'cron-zone-timezone')!;
+            await screen.pressByTestIdAsync('cron-zone-repeat:custom');
+            const text = interaction === 'with a refused draft' ? '' : expression;
+            await act(async () => cronField().props.onChangeText(text));
+            expect(cronField().props.value).toBe(text);
+            if (interaction === 'after blur') await act(async () => cronField().props.onBlur());
+            await act(async () => { zoneMenu().props.onOpenChange(true); });
+            expect(zoneMenu().props.items).toContainEqual(expect.objectContaining({ id: zone }));
+            await act(async () => { zoneMenu().props.onSelect(zone); });
+
+            if (interaction === 'with a refused draft') {
+                expect(cronField().props.value).toBe('');
+                expect(screen.findByTestId('cron-zone-submit')?.props.disabled).toBe(true);
+                await act(async () => cronField().props.onChangeText(expression));
+                await act(async () => cronField().props.onBlur());
+            }
+
+            await screen.pressByTestIdAsync('cron-zone-submit');
+            const saved = submit.mock.calls[0]?.[1].trigger;
+            expect(saved).toMatchObject({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr: expression, timezone: zone } });
+            if (saved?.kind !== 'schedule') throw new Error('Expected the saved schedule');
+            await screen.update(renderEditor(readScheduleWhen(saved.schedule), 'reopened'));
+            expect(cronField().props.value).toBe(expression);
+            expect(zoneMenu().props.selectedId).toBe(zone);
+        },
+    );
+
+    it.each(['attached', 'popover'] as const)('shows the cron field error and valid next occurrence on blur in the %s editor', async surface => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const { AutomationSchedulePreviewRequestSchema, AutomationSchedulePreviewResultSchema } =
             await import('@happier-dev/protocol/automations/automationSchedule');
@@ -926,6 +1154,7 @@ describe('Run a workflow trigger inputs', () => {
         await waitForHomeGovernance(() => expect(checked).toContain('0 10 * * 1-5'));
         expect(isInvalid('0 10 * * 1-5')).toBe(false);
         expect(screen.getTextContent()).not.toContain(invalid);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('workflows.triggers.popover.nextOccurrence'));
     });
 
     it('stops promising the saved occurrence when the schedule draft changes', async () => {
@@ -1045,6 +1274,13 @@ describe('Run a workflow trigger inputs', () => {
         result = { kind: 'notStarted', reason: 'overlap_coalesced' };
         await screen.pressByTestIdAsync('ci-check-now');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.row.skippedForOpenRun'));
+        result = { kind: 'notStarted', reason: 'capacity' };
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.history.runLimit'));
+        result = { kind: 'notStarted', reason: 'observed' };
+        await screen.pressByTestIdAsync('ci-check-now');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.history.observed'));
+
         // The GitHub account this trigger uses was removed.
         result = null;
         await screen.pressByTestIdAsync('ci-check-now');
@@ -1259,6 +1495,35 @@ describe('Run a workflow trigger inputs', () => {
         await screen.pressByTestIdAsync('when-workflow-trigger:new:c1-how-often:everyTime');
         expect(change.mock.lastCall?.[0].adds[0].trigger.policy).toEqual({ kind: 'everyMatch' });
     });
+    it('names the Project from the Workflow’s Home when another Home is active', async () => {
+        const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
+        const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/projects/projectAccountRowsV1');
+        const otherIdentity = 'srv_other_project_trigger';
+        const otherServerId = await home.addHome({ name: 'Other Project Home', serverUrl: 'https://other-trigger-project.test',
+            serverIdentityId: otherIdentity, accountId: 'account-b', active: false });
+        const checkout = { id: 'same-project', machineId: 'machine', createdAtMs: 1 };
+        const scope = { serverId, accountId: 'account-a' };
+        getStorage().getState().activateProjectAccountRowsScope(scope);
+        getStorage().getState().applyProjectAccountRowsForScope(scope, {
+            scope, status: 'ready', coverage: 'complete',
+            workspaceRefs: [{ ...checkout, serverId, rootPath: '/work/Current checkout' }],
+            relationships: [], organizations: [], revisionsByPhysicalKey: {},
+        });
+        home.answer(otherServerId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+            body: createPlainProjectAccountRowListFixture({
+                workspaceRefs: [{ ...checkout, serverId: otherServerId, rootPath: '/work/Addressed checkout' }],
+            }),
+        });
+        const screen = await renderScreen(<WorkflowTriggerBlock testID="addressed-project" title="Turn completion"
+            when={{ kind: 'turnEnds', subject: { kind: 'project', serverId: otherIdentity, projectKey: checkout.id } }}
+            enabled incomplete={false} startOptions={[]} onSelectStart={vi.fn()} onChangeWhen={vi.fn()} onRemove={vi.fn()}
+            machineId={null} serverId={otherServerId} />);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Addressed checkout'));
+        expect(screen.getTextContent()).not.toContain('Current checkout');
+        expect(getStorage().getState().profileScope?.serverId).toBe(serverId);
+    });
+
     it.each([true, false])('rebinds This turn only with a portable Home and retains an unchanged Session turn (portable identity=%s)', async (hasPortableIdentity) => {
         const { WorkflowTriggerBlock } = await import('./WorkflowTriggerBlock');
         const { buildTriggerDefinition } = await import('./sessionTriggerForm');
@@ -1530,6 +1795,71 @@ describe('Run a workflow trigger inputs', () => {
             expect(submit.mock.calls[0]?.[1]).not.toHaveProperty('observationOnly');
         }
     });
+    it('describes the edited draft after matching a chosen event without starting any work', async () => {
+        const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');
+        const { deriveAutomationOccurrenceKeyV1, buildAutomationPluginEventOccurrenceEvidenceV1 } = await import('@happier-dev/protocol/automations/automationOccurrenceV1');
+        const { AutomationTriggerIdSchema } = await import('@happier-dev/protocol/automations/automationTriggerIdentity');
+        const { AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY, AutomationRunCauseSchema, AutomationV3RunDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { createWorkflowDefinitionFixture, createAutomationRunFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+        const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
+        const { restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const connection = await restoreServerAccountForTest({ serverUrl: getActiveServerSnapshot().serverUrl,
+            accountId: 'account-a', request: home.request,
+            credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) } });
+        onTestFinished(() => connection.dispose());
+        const automationId = 'issue-workflow';
+        const runId = 'retained-issue';
+        const triggerId = AutomationTriggerIdSchema.parse('issue-opened');
+        const eventRef = { pluginId: 'acme.github', localId: 'issue-opened' };
+        const selection = { eventRef, sourceInstanceId: 'repository:42', sourceContractVersion: 3 };
+        const evidence = buildAutomationPluginEventOccurrenceEvidenceV1({ eventRef, occurrenceId: 'issue-7',
+            occurredAt: 100, sourceSelectorId: '11111111-1111-4111-8111-111111111111', payload: { action: 'opened' } });
+        const occurrenceKey = deriveAutomationOccurrenceKeyV1({ triggerId, evidence });
+        const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerRevision: 1,
+            triggerId, occurredAt: 100, occurrenceKey, evidence: { eventRef, sourceSelectorId: evidence.sourceSelectorId } });
+        const route = `/v3/automations/${automationId}/runs/${runId}`;
+        home.answer(serverId, route, { body: AutomationV3RunDetailSchema.parse({
+            ...createAutomationRunFixture({ id: runId, automationId, cause, triggerId, state: 'succeeded' }),
+            triggerEvidenceEnvelope: JSON.stringify({ t: 'plain', v: evidence }), executionInputEnvelope: null,
+            resultEnvelope: null, errorDetailEnvelope: null, legacySummaryCiphertext: null,
+            executionNativeRunId: null, executionNativeCallId: null, executionNativeSidechainId: null, events: [],
+        }) });
+        const trigger = AutomationTriggerDefinitionInputSchema.parse({ kind: 'pluginEvent', enabled: true, ...selection,
+            sourceConfig: { repository: 'acme/widgets' }, displayLabel: 'acme/widgets',
+            filter: { v: 1, all: [{ field: '/action', op: 'eq', value: 'opened' }] }, maximumObservationAgeMs: null,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: 'machine-1', pluginId: 'acme.github', materializationId: 'github-1',
+            } },
+        });
+        const definition = (stepName: string) => createWorkflowDefinitionFixture({ blocks: [{
+            kind: 'if', id: 'has-issue', when: { kind: 'exists', value: { kind: 'literal', value: 'Issue label' } },
+            then: [{ kind: 'wait', id: 'triage', name: stepName, document: { text: 'Review issue', references: [], attachments: [] } }],
+            otherwise: [],
+        }] });
+        const definitionSource = createWorkflowEditorReadable(definition('Old triage'));
+        const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="chosen-event" set={null}
+            draft={{ adds: [{ clientId: 'issue', trigger }], updates: {}, removes: [] }}
+            retainedEvent={{ ...selection, automationId, runId, occurrenceKey }}
+            accountLifetime={captureActiveServerAccountScopeLifetime()}
+            definitionSource={definitionSource} onChangeDraft={vi.fn()} status="ready" onRetry={vi.fn()}
+            whereTarget={null} whereSummary={null} inputs={[]} />);
+        const testId = 'chosen-event-trigger:new:issue-test';
+        expect(home.requestsFor(route)).toHaveLength(0);
+        await act(async () => definitionSource.set(definition('Review security labels')));
+        await screen.pressByTestIdAsync(testId);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('workflows.triggers.activity.matched'));
+        expect(screen.findByTestId(`${testId}-preview`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain('workflows.triggers.activity.previewDecide');
+        expect(screen.getTextContent()).toContain('Issue label');
+        expect(screen.getTextContent()).toContain('workflows.triggers.activity.previewThen');
+        expect(screen.getTextContent()).toContain('review security labels');
+        expect(screen.getTextContent()).not.toContain('old triage');
+        expect(home.requestsFor(`${route}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`)).toHaveLength(1);
+        expect(home.requestsFor('/v3/automations/runs/workflow-storage')).toHaveLength(0);
+    });
+
     it.each(['actionRefused', 'changedDraft', 'changedAccount'] as const)(
         'does not publish a diagnostic for %s', async (change) => {
             const { AutomationTriggerDefinitionInputSchema } = await import('@happier-dev/protocol/automations/automationTriggerDefinition');

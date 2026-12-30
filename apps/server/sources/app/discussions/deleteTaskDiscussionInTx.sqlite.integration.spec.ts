@@ -77,7 +77,8 @@ describe('Deleting a Task with Discussion attachments', () => {
             const diagnostic = vi.spyOn(serverLogging, 'log');
             try {
                 const deleted = await app.inject({ method: 'DELETE', headers,
-                    url: bindTaskResourcePathV1({ ownerAccountId: owner.id, taskId }) });
+                    url: `${bindTaskResourcePathV1({ ownerAccountId: owner.id, taskId })}/delete`,
+                    payload: { expectedVersion: 0, changes: [] } });
                 expect(deleted.statusCode, deleted.body).toBe(200);
                 expect(TaskResourceDeleteResponseV1Schema.parse(deleted.json())).toEqual({ deleted: true });
                 expect(await db.discussionAttachment.count({ where: { messageId: firstMessage.id } })).toBe(0);

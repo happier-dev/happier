@@ -1,0 +1,426 @@
+import { createElement, useLayoutEffect, useRef, useSyncExternalStore, type ComponentProps } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DocxEditorProps, DocxEditorRef, DocxPluginDefinition } from '@betteroffice/docx-react';
+import type { Document } from '@betteroffice/docx/types/document';
+import { PluginError } from '@happier-dev/plugin-sdk/errors';
+
+import type { OfficePlace } from '../address.js';
+import { docxParagraphAt, docxParagraphIndex } from '../docxAddress.js';
+import { docxTyping } from '../typing/docx.js';
+import type { CreateOfficeAdapter, OfficeMark, OfficeParagraphName, OfficeRect, OfficeSelection, OfficeTextLook } from './adapter.js';
+import { wordParagraphName } from './wordNames.js';
+import { wordScreenPage } from './wordScreenPage.js';
+
+type DocxPlace = Extract<OfficePlace, { format: 'docx' }>;
+type DocxMark = OfficeMark & { place: DocxPlace };
+type DocxOverlayProps = ComponentProps<NonNullable<DocxPluginDefinition<readonly KeptSpace[]>['overlay']>>;
+type MountedEditor = { element: HTMLDivElement; root: Root };
+type WordStyleResolver = ReturnType<typeof import('@betteroffice/docx/styles').createStyleResolver>;
+type WordUtils = typeof import('@betteroffice/docx/utils');
+type WordLook = Omit<OfficeTextLook, 'rect' | 'padding'> & {
+    margins?: Readonly<{ left: number; right: number }>;
+    columnWidth: number;
+};
+type WordFormatting = { document: Document; styles: WordStyleResolver; utils: WordUtils };
+/** Room in the letter for a paragraph as it was, in pixels at zoom 1. */
+type KeptSpace = { paragraph: number; sessionId: string; height: number };
+
+const scrollSelector = '.docx-editor__scroll-container';
+const overlaySelector = '[data-plugin-overlays]';
+const defaultPageMarginTwips = 1440;
+const defaultPageWidthTwips = 12240;
+const defaultColumnSpaceTwips = 720;
+const beforeGap = 14;
+/** The width below which the page around it is a phone's as well: there the paper is the whole screen. */
+const phoneWidth = 480;
+/** What the viewer keeps free on each side of a paper it fits to the screen. */
+const viewerSide = 20;
+const paneSide = 35;
+
+/** The library gives its worker a minute to answer, so that minute starts once the page has the worker's files.
+ *  A file that didn't come is asked for again by the worker, which reports it. */
+async function startupFiles(container: HTMLElement) {
+    await Promise.allSettled([...container.ownerDocument.querySelectorAll<HTMLMetaElement>('meta[name="happier-deferred-preload"]')]
+        .map(hint => fetch(hint.content)));
+}
+
+function storyParagraph(paragraph: number) {
+    const { story, paraId } = docxParagraphAt(paragraph);
+    return { story, paraId };
+}
+
+function paragraphAnchor(place: DocxPlace, sessionId: string) {
+    return { kind: 'paragraph', paragraph: { kind: 'session', sessionId, ...storyParagraph(place.paragraph) } } as const;
+}
+
+function paragraphLook(document: Document, styles: WordStyleResolver, utils: WordUtils, paragraph: number): WordLook | undefined {
+    const body = document.package.document;
+    const block = body.content.find(item => item.type === 'paragraph' && item.sourceOrdinal === paragraph)
+        ?? body.content[paragraph];
+    if (block?.type !== 'paragraph') return undefined;
+    const style = styles.resolveParagraphStyle(block.formatting?.styleId);
+    const format = { ...style.paragraphFormatting, ...block.formatting };
+    // The worker's current body and parsed section blocks have different object identities.
+    const section = body.sections?.find(item => item.content.some(
+        entry => entry.type === 'paragraph' && entry.sourceOrdinal === paragraph,
+    ))?.properties ?? body.finalSectionProperties;
+    const first = block.content.find(item => item.type === 'run' && !item.formatting?.hidden
+        && item.content.some(part => part.type === 'text' && part.text));
+    const run = first?.type === 'run' ? first.formatting : undefined;
+    const charStyle = styles.getRunStyleOwnProperties(run?.styleId);
+    const text = { ...style.runFormatting, ...charStyle, ...run };
+    const font = { ...style.runFormatting?.fontFamily, ...charStyle?.fontFamily, ...run?.fontFamily };
+    const cssColor = (value: Parameters<WordUtils['resolveColorToHex']>[0]) => {
+        const hex = utils.resolveColorToHex(value, document.package.theme);
+        return hex && `#${hex}`;
+    };
+    const alignment = format.alignment;
+    const marginLeft = (section?.marginLeft ?? defaultPageMarginTwips) + (section?.gutter ?? 0);
+    const marginRight = section?.marginRight ?? defaultPageMarginTwips;
+    const columns = section?.columnCount ?? 1;
+    const inner = (section?.pageWidth ?? defaultPageWidthTwips) - marginLeft - marginRight;
+    return {
+        columnWidth: utils.twipsToPixels((inner - (columns - 1) * (section?.columnSpace ?? defaultColumnSpaceTwips)) / columns
+            - (format.indentLeft ?? 0) - (format.indentRight ?? 0)),
+        align: alignment === 'both' ? 'justify' : alignment === 'left' || alignment === 'right' || alignment === 'center' ? alignment : undefined,
+        fontFamily: font.ascii ?? font.hAnsi,
+        fontSize: text.fontSize === undefined ? undefined : utils.halfPointsToPixels(text.fontSize),
+        fontWeight: text.bold === undefined ? undefined : text.bold ? 700 : 400,
+        italic: text.italic,
+        color: cssColor(text.color),
+        background: cssColor(format.shading?.fill ?? section?.background?.color),
+        direction: format.bidi === undefined ? undefined : format.bidi ? 'rtl' : 'ltr',
+        lineHeight: format.lineSpacingRule === 'exact' && format.lineSpacing !== undefined ? utils.twipsToPixels(format.lineSpacing) : undefined,
+        ...(columns === 1 && {
+            margins: {
+                left: utils.twipsToPixels(marginLeft + (format.indentLeft ?? 0)),
+                right: utils.twipsToPixels(marginRight + (format.indentRight ?? 0)),
+            },
+        }),
+    };
+}
+
+export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, onMissingFonts, beforeLabel }) => {
+    let active: MountedEditor | undefined;
+    let api: DocxEditorRef | undefined;
+    let readFormatting: (() => Promise<WordFormatting>) | undefined;
+    let edition: AbortController | undefined;
+    let disposed = false;
+    let selection: OfficeSelection | null = null;
+    let screenPage: ReturnType<typeof wordScreenPage> = null;
+    let layers: { sessionId: string | null; place: DocxPlace | null; marks: readonly DocxMark[]; paragraphLook?: WordLook; paragraphName?: OfficeParagraphName; markLooks?: ReadonlyMap<number, WordLook> } = {
+        sessionId: null, place: null, marks: [],
+    };
+    const selectionListeners = new Set<(value: OfficeSelection | null) => void>();
+    const layerListeners = new Set<() => void>();
+    const readLayers = () => layers;
+    function subscribeLayers(listener: () => void) {
+        layerListeners.add(listener);
+        return () => { layerListeners.delete(listener); };
+    }
+    function updateLayers(value: typeof layers) {
+        layers = value;
+        for (const listener of layerListeners) listener();
+    }
+    function publish(next: OfficeSelection | null) {
+        if (JSON.stringify(selection) === JSON.stringify(next)) return;
+        selection = next;
+        for (const listener of selectionListeners) listener(selection);
+    }
+
+    /** The paragraph as it was, under the new one: the layout keeps its height free, so it covers nothing. Each new layout mounts it again. */
+    function Befores({ context, geometry, sessionId, marks, looks }: DocxOverlayProps & {
+        sessionId: string; marks: readonly DocxMark[]; looks: ReadonlyMap<number, WordLook>;
+    }) {
+        const box = useRef<HTMLDivElement>(null);
+        const zoom = geometry.layout.zoom;
+        useLayoutEffect(() => {
+            const spaces: KeptSpace[] = [...box.current?.children ?? []].map(element => ({
+                paragraph: Number((element as HTMLElement).dataset.paragraph), sessionId,
+                height: Math.ceil((element as HTMLElement).offsetHeight / zoom) + beforeGap,
+            }));
+            if (JSON.stringify(spaces) !== JSON.stringify(context.state)) void context.run(current => { current.setState(spaces); });
+        });
+        return createElement('div', { ref: box }, marks.map(mark => {
+            const look = looks.get(mark.place.paragraph);
+            if (!look) return null;
+            const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
+            const last = located.ok ? located.rects.at(-1) : undefined;
+            const page = last && geometry.getPageRect(last.pageIndex);
+            const reserved = context.state.some(space => space.paragraph === mark.place.paragraph && space.sessionId === sessionId);
+            return createElement('div', {
+                key: mark.place.paragraph, className: 'office-docx-before', 'data-testid': 'office-paragraph-before',
+                'data-paragraph': mark.place.paragraph, 'data-current': mark.current, dir: look.direction,
+                style: {
+                    position: 'absolute', pointerEvents: 'none', width: look.columnWidth * zoom, fontSize: (look.fontSize ?? 16) * zoom * .82, fontFamily: look.fontFamily,
+                    left: last ? look.margins && page ? page.x + look.margins.left * zoom
+                        : Math.min(...(located.ok ? located.rects : [last]).map(({ x }) => x)) : 0,
+                    top: last ? last.y + last.height + beforeGap * zoom : 0,
+                    visibility: last && reserved ? undefined : 'hidden', '--w-gap': `${beforeGap * zoom}px`,
+                },
+            }, createElement('small', null, beforeLabel), createElement('p', null, mark.beforeText ?? String(mark.before)));
+        }));
+    }
+
+    function Overlay({ context, geometry, mount }: DocxOverlayProps & { mount: MountedEditor }) {
+        const { sessionId, place, marks, paragraphLook, paragraphName, markLooks } = useSyncExternalStore(subscribeLayers, readLayers);
+        const current = active === mount && context.snapshot.layout?.id === geometry.layout.id;
+        const selected = current && place && sessionId ? geometry.getAnchorGeometry(paragraphAnchor(place, sessionId)) : null;
+        useLayoutEffect(() => {
+            if (active !== mount || !api) return;
+            if (!place) return publish(null);
+            if (!selected?.ok) return;
+            const layer = mount.element.querySelector(overlaySelector)?.getBoundingClientRect();
+            if (!layer) return;
+            const frame = container.getBoundingClientRect();
+            const dx = layer.left - frame.left;
+            const dy = layer.top - frame.top;
+            const rects = selected.rects.map(({ x, y, width, height }) => ({ x: x + dx, y: y + dy, width, height }));
+            const first = selected.rects[0] ?? selected.anchor;
+            const page = geometry.getPageRect(first.pageIndex);
+            const zoom = geometry.layout.zoom;
+            const mirror = geometry.dom.pagesContainer.querySelector<HTMLElement>(
+                `.layout-page-mirror[data-page-index="${first.pageIndex}"] .layout-paragraph[data-para-id="${docxParagraphAt(place.paragraph).paraId}"]`,
+            );
+            const run = mirror?.querySelector<HTMLElement>('.layout-run-text:not(.layout-list-marker)');
+            const { margins, ...format }: Partial<WordLook> = paragraphLook ?? {};
+            const fontSize = run?.style.fontSize ? Number.parseFloat(run.style.fontSize) : format.fontSize;
+            const fontWeight = run?.style.fontWeight;
+            let rect: OfficeRect | undefined;
+            if (page && margins) {
+                const left = margins.left * zoom;
+                const right = margins.right * zoom;
+                const last = selected.rects.filter(fragment => fragment.pageIndex === first.pageIndex).at(-1) ?? first;
+                rect = { x: page.x + left + dx, y: first.y + dy, width: page.width - left - right, height: last.y + last.height - first.y };
+            }
+            const look: OfficeTextLook = {
+                ...format,
+                fontFamily: run?.style.fontFamily || format.fontFamily,
+                color: run?.style.color || format.color,
+                fontSize: fontSize === undefined ? undefined : fontSize * zoom,
+                fontWeight: fontWeight === 'bold' ? 700 : fontWeight && fontWeight !== 'normal' ? Number(fontWeight) : format.fontWeight,
+                italic: run?.style.fontStyle ? run.style.fontStyle === 'italic' : format.italic,
+                direction: run?.dir === 'rtl' || run?.dir === 'ltr' ? run.dir : format.direction,
+                lineHeight: format.lineHeight === undefined ? undefined : format.lineHeight * zoom,
+                rect,
+            };
+            publish({ kind: 'paragraph', place, rects, look, ...(paragraphName && { paragraph: paragraphName }) });
+        });
+        if (!current || !sessionId) return null;
+        const changed = marks.filter(mark => mark.kind === 'change' && (mark.beforeText ?? mark.before));
+        return [changed.length > 0 && !markLooks ? null : createElement(Befores, {
+            key: 'before', context, geometry, sessionId, marks: changed, looks: markLooks ?? new Map(),
+        }), ...marks.flatMap(mark => {
+            const located = geometry.getAnchorGeometry(paragraphAnchor(mark.place, sessionId));
+            if (!located.ok) return [];
+            // One mark for the lines of a page, so the bar beside them has no gaps.
+            const pages = [...new Set(located.rects.map(line => line.pageIndex))].map(pageIndex => {
+                const lines = located.rects.filter(line => line.pageIndex === pageIndex);
+                const x = Math.min(...lines.map(line => line.x)), y = Math.min(...lines.map(line => line.y));
+                return { x, y, width: Math.max(...lines.map(line => line.x + line.width)) - x, height: Math.max(...lines.map(line => line.y + line.height)) - y };
+            });
+            return pages.map(({ x, y, width, height }, index) => createElement('div', {
+                key: `${mark.place.paragraph}:${mark.kind}:${index}`, className: 'office-docx-mark', 'aria-hidden': true,
+                'data-kind': mark.kind, 'data-paragraph': mark.place.paragraph, 'data-current': mark.current,
+                style: { position: 'absolute', pointerEvents: 'none', left: x, top: y, width, height },
+            }));
+        })];
+    }
+
+    function editor() {
+        if (!api) throw new PluginError({ code: 'office_viewer_unavailable' });
+        return api;
+    }
+
+    function unmount(mount: MountedEditor) {
+        mount.element.remove();
+        queueMicrotask(() => mount.root.unmount());
+    }
+
+    function dispose() {
+        if (disposed) return;
+        disposed = true;
+        signal.removeEventListener('abort', dispose);
+        edition?.abort();
+        if (active) unmount(active);
+        active = undefined;
+        api = undefined;
+        selectionListeners.clear();
+        layerListeners.clear();
+    }
+    signal.addEventListener('abort', dispose, { once: true });
+
+    return {
+        ...docxTyping(editor),
+        async open(bytes) {
+            if (disposed || signal.aborted) throw new DOMException('Office viewer closed', 'AbortError');
+            edition?.abort();
+            const staged = new AbortController();
+            edition = staged;
+            const opening = staged.signal;
+            const previousPlace = layers.place;
+            api = undefined;
+            publish(null);
+            const [{ DocxEditor, defineDocxPlugin }, fonts] = await Promise.all([
+                import('@betteroffice/docx-react'), import('@betteroffice/fonts'),
+                import('@betteroffice/docx-react/styles.css'), startupFiles(container),
+            ]);
+            opening.throwIfAborted();
+            const phone = container.clientWidth <= phoneWidth;
+            const page = wordScreenPage(bytes, phone ? { width: container.clientWidth, margin: 24 }
+                : { width: container.clientWidth - 2 * paneSide, margin: 48 });
+            // Drawn for white like a sheet (office.css); a letter with a picture stays light.
+            container.toggleAttribute('data-pictures', new TextDecoder('latin1').decode(bytes).includes('word/media/'));
+            fonts.configureFontCdn({ baseUrl: false, remote: 'off' });
+            // Both the file prop and the vendor's buffer reload replace the visible editor with a loader.
+            const element = container.ownerDocument.createElement('div');
+            Object.assign(element.style, { position: 'absolute', inset: phone ? `0 -${viewerSide}px` : '0' });
+            if (active) {
+                element.style.visibility = 'hidden';
+                element.inert = true;
+            }
+            const mount = { element, root: createRoot(container.appendChild(element)) };
+            let latestRead = 0;
+            // The viewer puts its cursor into the first paragraph by itself; only a person points at one.
+            let pointed = false;
+            for (const type of ['pointerdown', 'keydown']) element.addEventListener(type, () => { pointed = true; }, { capture: true, once: true });
+            let formatting: Promise<WordFormatting> | undefined;
+            const readOwnFormatting = (instance: DocxEditorRef) => formatting ??= Promise.all([
+                instance.readDocument(), import('@betteroffice/docx/styles'), import('@betteroffice/docx/utils'),
+            ]).then(([{ document }, { createStyleResolver }, utils]) => ({
+                document, styles: createStyleResolver(document.package.styles), utils,
+            }));
+            async function select(paraId?: string | null) {
+                const instance = api;
+                if (!instance || opening.aborted) return;
+                const revision = ++latestRead;
+                const id = paraId === undefined ? (await instance.readSelectionInfo())?.paraId : paraId;
+                const paragraph = id ? docxParagraphIndex(id) : null;
+                const result = paragraph === null ? null : await instance.readParagraphs({
+                    story: 'body', view: 'accepted', paraIds: [docxParagraphAt(paragraph).paraId],
+                });
+                if (opening.aborted || revision !== latestRead) return;
+                const resolved = result?.ok ? result.paragraphs[0] : undefined;
+                const place: DocxPlace | null = paragraph !== null && resolved ? { format: 'docx', paragraph, text: resolved.text } : null;
+                const source = place ? await readOwnFormatting(instance).catch(() => undefined) : undefined;
+                if (opening.aborted || revision !== latestRead) return;
+                updateLayers({
+                    ...layers, place,
+                    paragraphLook: place && source ? paragraphLook(source.document, source.styles, source.utils, place.paragraph) : undefined,
+                    paragraphName: place && source ? wordParagraphName(source.document, source.styles, place.paragraph) : undefined,
+                });
+                if (!place) publish(null);
+            }
+            const plugins = [defineDocxPlugin({
+                id: 'happier-office', createState: (): readonly KeptSpace[] => [],
+                reservations: ({ state, snapshot }) => state.length === 0 ? null : {
+                    version: snapshot.version,
+                    items: state.map(({ paragraph, sessionId, height }) => ({
+                        id: `before-${paragraph}`, kind: 'block', side: 'after', height,
+                        anchor: { kind: 'paragraph', paragraph: { kind: 'session', sessionId, ...storyParagraph(paragraph) } },
+                    })),
+                },
+                overlay: props => createElement(Overlay, { ...props, mount }),
+                async onEvent(_context, event) {
+                    if (event.type === 'document-change') formatting = undefined;
+                    if (pointed && (event.type === 'selection-change' || event.type === 'document-change')) await select();
+                },
+            })];
+            try {
+                await new Promise<void>((resolve, reject) => {
+                    function finish(error?: unknown) {
+                        opening.removeEventListener('abort', abort);
+                        if (error === undefined) resolve();
+                        else reject(error);
+                    }
+                    const abort = () => finish(opening.reason);
+                    opening.addEventListener('abort', abort, { once: true });
+                    mount.root.render(createElement<DocxEditorProps>(DocxEditor, {
+                        file: page?.bytes ?? new Uint8Array(bytes), plugins, showToolbar: false, showFileOpen: false, showZoomControl: false,
+                        showOutlineButton: false, downloadOnSave: false, onSaveRequest: () => false,
+                        onReady(instance) {
+                            if (opening.aborted) return;
+                            void (async () => {
+                                const { sessionId } = await instance.getParagraphIdentities();
+                                opening.throwIfAborted();
+                                const old = active;
+                                const priorScroll = old?.element.querySelector(scrollSelector);
+                                const scroll = element.querySelector(scrollSelector);
+                                if (priorScroll && scroll) {
+                                    if (priorScroll.scrollTop > scroll.scrollHeight - scroll.clientHeight) {
+                                        await instance.whenLayoutComplete();
+                                        opening.throwIfAborted();
+                                    }
+                                    scroll.scrollTop = priorScroll.scrollTop;
+                                    scroll.scrollLeft = priorScroll.scrollLeft;
+                                }
+                                active = mount;
+                                screenPage = page;
+                                api = instance;
+                                readFormatting = () => readOwnFormatting(instance);
+                                element.style.removeProperty('visibility');
+                                element.inert = false;
+                                if (old) unmount(old);
+                                updateLayers({ ...layers, sessionId, place: null, paragraphLook: undefined, paragraphName: undefined });
+                                finish();
+                                if (previousPlace) void select(docxParagraphAt(previousPlace.paragraph).paraId).catch(() => {
+                                    if (!opening.aborted) publish(null);
+                                });
+                                if (onMissingFonts) {
+                                    void import('./wordFonts.js').then(({ reportWordFonts }) =>
+                                        reportWordFonts(instance, fonts, opening, onMissingFonts)).catch(() => {
+                                        // Font inventory is supplementary to the opened document.
+                                    });
+                                }
+                            })().catch(finish);
+                        },
+                        onError(error, info) {
+                            if (info?.recoverable || active === mount) return;
+                            // The library names this failure only in its message.
+                            staged.abort(/ did not answer .+ within \d+ms/u.test(error.message)
+                                ? new PluginError({ code: 'office_viewer_slow', message: error.message }) : error);
+                        },
+                    }));
+                });
+            } finally {
+                if (active !== mount) unmount(mount);
+            }
+        },
+        onSelect(listener) {
+            selectionListeners.add(listener);
+            listener(selection);
+            return () => { selectionListeners.delete(listener); };
+        },
+        onParts: () => () => {},
+        async showPart() {},
+        find: { kind: 'document', async open() { await editor().commands.execute('find', null); } },
+        async goTo(place) {
+            if (place.format !== 'docx') throw new PluginError({ code: 'office_place_unavailable' });
+            if (!await editor().scrollToParagraph(docxParagraphAt(place.paragraph).paraId)) {
+                throw new PluginError({ code: 'office_place_unavailable' });
+            }
+        },
+        mark(marks) {
+            const docxMarks = marks.filter((mark): mark is DocxMark => mark.place.format === 'docx');
+            updateLayers({ ...layers, marks: docxMarks, markLooks: undefined });
+            void readFormatting?.().then(({ document, styles, utils }) => {
+                if (layers.marks !== docxMarks) return;
+                updateLayers({ ...layers, markLooks: new Map(docxMarks.flatMap(({ place: { paragraph } }) => {
+                    const look = paragraphLook(document, styles, utils, paragraph);
+                    return look ? [[paragraph, look] as const] : [];
+                })) });
+            }).catch(() => undefined);
+        },
+        async nameParagraph(place) {
+            if (place.format !== 'docx' || !readFormatting) return undefined;
+            const { document, styles } = await readFormatting();
+            return wordParagraphName(document, styles, place.paragraph);
+        },
+        async save() {
+            const bytes = await editor().save();
+            if (!bytes) throw new PluginError({ code: 'office_save_unavailable' });
+            return screenPage?.restore(new Uint8Array(bytes)) ?? new Uint8Array(bytes);
+        },
+        dispose,
+    };
+};

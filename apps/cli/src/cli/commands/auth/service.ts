@@ -1,5 +1,6 @@
+import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
-import { USAGE } from './serviceHelp';
+import { describeAccountServiceKeyRequired, USAGE } from './serviceHelp';
 import { resolveHappyHomeDirFromEnvironment } from '@happier-dev/cli-common/agents';
 
 import { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
@@ -9,6 +10,7 @@ import {
   type CliAccountServiceSetupEntryOutcome,
 } from '@/auth/accountService/cliAccountServiceSetupEntry';
 import { isInteractiveTerminal, promptInput } from '@/terminal/prompts/promptInput';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 export type AuthServiceCommandDeps = Readonly<{
   createSession?: typeof createCliAccountServiceSessionOwner;
@@ -23,7 +25,7 @@ export type AuthServiceCommandDeps = Readonly<{
 function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOutcome, { kind: 'signed_in' }>): string {
   switch (outcome.kind) {
     case 'account_service_unavailable':
-      return 'That address did not answer as a sign-in service. Check the address and try again.';
+      return 'The sign-in service did not answer as expected. Check its address and your connection, then try again.';
     case 'identity_mismatch':
       return 'That sign-in service answered with a different identity than the one saved here. Check the address before signing in again.';
     case 'destination_mismatch':
@@ -31,7 +33,7 @@ function describeUnfinishedSignIn(outcome: Exclude<CliAccountServiceSetupEntryOu
     case RestrictedMachineRecoveryKeySignInError.code:
       return RestrictedMachineRecoveryKeySignInError.message;
     case 'key_required':
-      return 'That account needs its account key to sign in on this computer.';
+      return describeAccountServiceKeyRequired(outcome.service.endpoint);
     case 'signup-disabled':
       return 'This sign-in service does not allow creating an account with that method.';
     case 'account-not-found':
@@ -60,6 +62,20 @@ export async function handleAuthServiceCommand(
   signal?: AbortSignal,
   deps: AuthServiceCommandDeps = {},
 ): Promise<void> {
+  try {
+    await runAuthServiceCommand(args, signal, deps);
+  } catch (error) {
+    if (!(error instanceof HomeClientCertificateUnavailableError)) throw error;
+    console.log(error.message);
+    process.exitCode = 1;
+  }
+}
+
+async function runAuthServiceCommand(
+  args: readonly string[],
+  signal: AbortSignal | undefined,
+  deps: AuthServiceCommandDeps,
+): Promise<void> {
   const createSession = deps.createSession ?? createCliAccountServiceSessionOwner;
   const resolvePresentation = deps.resolvePresentation ?? resolveCliSelectedAccountServicePresentation;
   const runSetupEntry = deps.runSetupEntry ?? runCliAccountServiceSetupEntry;
@@ -70,21 +86,25 @@ export async function handleAuthServiceCommand(
     const session = createSession({ happyHomeDir: resolveHappyHomeDirFromEnvironment(process.env) });
     const selection = await session.readSelection();
     if (!selection) {
-      console.log('No sign-in service is selected. Run `happier auth service use <endpoint>` to choose one.');
+      console.log(`No sign-in service is selected. Run \`${readCliToolName()} auth service use <endpoint>\` to choose one.`);
       return;
     }
     const presentation = await resolvePresentation({ ...(signal ? { signal } : {}) });
-    if (!presentation) {
+    if (presentation?.refusal) {
+      console.log(`Selected sign-in service: ${selection.endpoint}`);
+      throw presentation.refusal;
+    }
+    if (!presentation?.displayName) {
       // The pointer is stored, but the service did not verify as the same
       // Account-Service-capable identity it was selected as.
       console.log(`Selected sign-in service: ${selection.endpoint}`);
-      console.log(`This service did not confirm its identity or sign-in role. Re-run \`happier auth service use ${selection.endpoint}\`.`);
+      console.log(`This service did not confirm its identity or sign-in role. Re-run \`${readCliToolName()} auth service use ${selection.endpoint}\`.`);
       process.exitCode = 1;
       return;
     }
     console.log(`Selected sign-in service: ${presentation.displayName}`);
-    console.log(`  Endpoint: ${presentation.endpoint}`);
-    console.log(`  Server identity: ${presentation.serverIdentityId}`);
+    console.log(`  Endpoint: ${presentation.selection.endpoint}`);
+    console.log(`  Server identity: ${presentation.selection.serverIdentityId}`);
     return;
   }
 
@@ -107,7 +127,7 @@ export async function handleAuthServiceCommand(
       return;
     }
     if (!interactive && outcome.kind === 'cancelled') {
-      console.log(`Signing in needs an interactive terminal. Run \`happier auth service use ${endpoint}\` in a terminal.`);
+      console.log(`Signing in needs an interactive terminal. Run \`${readCliToolName()} auth service use ${endpoint}\` in a terminal.`);
     } else {
       console.log(describeUnfinishedSignIn(outcome));
     }

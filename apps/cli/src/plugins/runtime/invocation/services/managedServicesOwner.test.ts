@@ -2736,6 +2736,40 @@ describe('managed-services SVC09 owner', () => {
             await rm(directory, { recursive: true, force: true });
         }
     });
+    it('keeps keyless consumers on one process until the last release and preserves launch spec conflicts', async () => {
+        const process = createLifecycleProcess(4_501);
+        const replacement = createLifecycleProcess(4_502);
+        const harness = createLifecycleHarness([process, replacement], 'daemon');
+        const spec = { ...lifecycleSpec({ id: 'gateway', port: 4_351, args: ['serve'] }), clientAccess: { kind: 'none' } } as const;
+        const changed = { ...spec, mode: { ...spec.mode, launch: { ...spec.mode.launch, args: ['serve', 'changed'] } } };
+        const bind = (consumerId: string) => harness.owner.bindScope(
+            lifecycleScope({ occurrenceId: 'gateway-occurrence', operationId: consumerId }), harness.exec, {
+                managedProvider: {
+                    realm: 'managedProviderStart', providerLocalId: 'gateway',
+                    isCurrent: () => true, isPhysicalOccurrenceCurrent: () => true,
+                    sharedGateway: { homeId: 'home', accountId: 'account', machineId: 'machine', connectionId: 'connection', consumerId },
+                },
+                requestAuth: null,
+            },
+        );
+        try {
+            const [a, b] = await Promise.all([bind('a').supervise(spec), bind('b').supervise(spec)]);
+            expect(harness.exec.spawn).toHaveBeenCalledOnce();
+            await expect(bind('changed').supervise(changed)).rejects.toMatchObject({ code: 'plugin_managed_service_spec_conflict' });
+            await a.dispose();
+            expect(process.dispose).not.toHaveBeenCalled();
+            expect(b.snapshot().state).toBe('healthy');
+            await b.dispose();
+            expect(process.dispose).toHaveBeenCalledOnce();
+            const next = await bind('changed').supervise(changed);
+            expect(harness.exec.spawn).toHaveBeenCalledTimes(2);
+            expect(next.snapshot().state).toBe('healthy');
+            await next.dispose();
+            expect(replacement.dispose).toHaveBeenCalledOnce();
+        } finally {
+            await harness.owner.dispose();
+        }
+    });
     it('G1 coalesces gateway custody while isolating consumer tokens and last-consumer stop/restart', async () => {
         // File logging is the system boundary; claim/token custody stays real.
         const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation(() => undefined);
@@ -7343,11 +7377,11 @@ describe('managed-services SVC09 owner', () => {
     });
 
     it.each([
-        ['EACCES', 'EACCES'],
-        ['ETIMEDOUT', 'ETIMEDOUT'],
-        ['plugin_managed_server_process_identity_unavailable', 'helper_missing'],
-        ['plugin_managed_server_process_exited', '23'],
-    ])('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason) => {
+        ['EACCES', 'EACCES', 'EACCES'],
+        ['ETIMEDOUT', 'ETIMEDOUT', 'ETIMEDOUT'],
+        ['plugin_managed_server_process_identity_unavailable', 'helper_missing', 'plugin_managed_server_process_identity_unavailable'],
+        ['plugin_managed_server_process_exited', '23', 23],
+    ] as const)('carries managed startup cause %s into the Session diagnostic', async (code, visibleReason, providerErrorCode) => {
         const terminal = deferred<PluginProcessResult>();
         const process = Object.freeze({
             ...createLifecycleProcess(4_242, () => terminal.resolve(MANAGED_SERVICE_CLEAN_EXIT)),
@@ -7389,7 +7423,7 @@ describe('managed-services SVC09 owner', () => {
             const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', startupPhase: 'client_start',
                 error: sanitizeNativeAgentSessionBoundaryError(failure, true) });
             const published = projectRuntimeIssueForServer(issue);
-            expect(published.failureCause).toMatchObject({ providerErrorCode: code, actionCause: { errorCode: code } });
+            expect(published.failureCause).toMatchObject({ providerErrorCode, actionCause: { errorCode: code } });
             expect(readNativeFailureReason(issue, published)?.line).toContain(visibleReason);
             expect(JSON.stringify({ issue, published })).not.toContain('private launch context');
         } finally {

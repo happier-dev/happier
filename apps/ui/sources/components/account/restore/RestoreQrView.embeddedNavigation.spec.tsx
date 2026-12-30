@@ -388,6 +388,14 @@ describe('RestoreQrView known-target requester QR', () => {
         expect(focusedFeatureReads() - before).toBe(1);
     });
 
+    it('reports the other device’s decision and offers a fresh requester code', async () => {
+        const screen = await mount();
+        await vi.waitFor(() => expect(approvalPollSignal).toBeTruthy());
+        await act(async () => poll.resolve(Response.json({ state: 'rejected' })));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('The other device didn’t add this one. You can try again.'));
+        expect(screen.findHostByTestId('restore-requester-create-new-qr')).toBeTruthy();
+    });
+
     it('registers the embedded requester QR without a focused Home features read', async () => {
         resetServerFeaturesClientForTests();
         const before = focusedFeatureReads();
@@ -467,6 +475,35 @@ describe('RestoreQrView known-target requester QR', () => {
         admitted = true;
         await screen.pressByTestIdAsync('restore-requester-retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('restore-requester-qr')).toBeTruthy());
+    });
+
+    it.each([
+        ['its own', true, 1], ['another Home\'s', false, 2],
+    ] as const)('says once per Home, beside the code, that a private http address is not encrypted (the ways are %s)', async (_case, sameHome, times) => {
+        const { WelcomeDecisionPanel } = await import('@/components/onboarding/preAuth/WelcomeDecisionPanel');
+        const address = 'http://192.168.10.12:3005';
+        // An https page may not contact a plain http address at all.
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        await seedHome(HomeConnectionDescriptorV1Schema.parse({
+            ...descriptor, homeServerIdentityId: 'srv_private_home', canonicalServerUrl: address, endpoints: [{ kind: 'https', url: address }],
+        }));
+        setRuntimeFetch((input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            return pairingFetch(url.origin === address ? new URL(url.pathname + url.search, descriptor.canonicalServerUrl) : input, init);
+        });
+        const target = { kind: 'saved_profile', profileRef: sameHome ? profileId : focusedProfileId } as const;
+        const options: AuthEntryOptions = {
+            homeTarget: target, requestedHomeTarget: target, serverUrlForCopy: address, homeAddress: address,
+            authEntryUnavailable: false, serverAvailability: 'ready', showAuthActions: true, authenticationActions: [], retryServerCheck: () => {},
+        };
+        const screen = await mount({
+            renderAdditionalSignInWays: (onLeave, leading, onOpenTerminalLink, approvalVisible, repairProfileId, plainHttpSaidProfileId) =>
+                <WelcomeDecisionPanel showGreeting={false} restoreWays restoreApprovalVisible={approvalVisible} waysLeading={leading}
+                    onLeaveRestore={onLeave} onOpenTerminalLink={onOpenTerminalLink} pairingCertificateRepairProfileId={repairProfileId}
+                    pairingPlainHttpProfileId={plainHttpSaidProfileId} authEntryOptions={options} onOpenRestore={() => {}} onChangeRelay={() => {}} />,
+        });
+        expect(screen.getTextContent().split(t('errors.privateHomeHttpNotice'))).toHaveLength(times + 1);
+        expect(screen.findHostByTestId('restore-home-plain-http')).toBeTruthy();
     });
 
     it('replaces the certificate at the refused gateway and resumes the same Home pairing', async () => {

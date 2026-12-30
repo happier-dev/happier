@@ -1,3 +1,9 @@
+import { PURPOSE_CATALOG_START_CONTROL_PATH, PurposeCatalogStartRequestSchema,
+  PurposeCatalogStartResponseSchema } from '@/settings/connectedAccounts/purposeCatalogStartControl';
+import { readRetainedConnectedAccountStartPurposes } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { createServer } from 'node:http';
+import { once } from 'node:events';
+import type { createDaemonLocalSessionControl } from './sessions/createDaemonLocalSessionControl';
 import { updateSessionMarkerHeldAgents } from './sessionRegistry';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
@@ -20,10 +26,11 @@ import { isRpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { MACHINE_ROLE_CONTROL_ROUTES } from './roles/machineRoleRpcNamespaces';
 import { configuration } from '@/configuration';
 import { ScmDiffSummaryResultPublisherHintSchema, type ScmDiffSummaryResultPublisherHint } from '@happier-dev/protocol/scm/diffSummaryResult';
+import { ProviderBrokerAdmissionFailureCodeV1Schema } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { DoctorSnapshotResourceVitalsSchema, type DoctorSnapshotResourceVitals } from '@happier-dev/protocol/diagnostics/doctorSnapshot';
-import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
+import { createDaemonAdmissionDrain, DaemonAdmissionRefusalCodeSchema, EXECUTION_RUN_ADMISSION_PATH, ExecutionRunDaemonAdmissionResponseSchema, waitForDaemonWorkAdmission, waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from './lifecycle/admissionDrain';
 import { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { logger } from '@/ui/logger';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
@@ -46,7 +53,7 @@ import {
   registerExtensionBridgeControlRoutes,
   type ExtensionCdpControlTransport,
 } from '@/daemon/browser/extensionBridge/extensionCdpControlTransport';
-import { SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
+import { SESSION_STARTUP_RECONCILIATION_FAILED, SessionStartedSuccessReportSchema } from './sessions/sessionStartedReportSchema';
 import { ExternalSessionOperationSocketResponseErrorCodeV1Schema } from '@happier-dev/protocol/sessions/external/operationActionsV1';
 import {
   ExternalSessionPersistedTakeoverPreflightError,
@@ -54,6 +61,7 @@ import {
   TakeoverPreflightRefusalCodeSchema,
 } from '@/session/actions/externalSessions/persistedTakeoverPreflightError';
 import { ExternalSessionTakeoverAdmissionInvariantError } from '@/session/actions/externalSessions/responseErrors';
+import { readCliActionBoundSessionId } from '@/session/actions/cliActionBoundSession';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 import type { SkillUsageRecorder } from '@/prompts/skills/store/skillUsage';
 import { createDaemonControlRequestLifetime } from './controlRequestLifetime';
@@ -65,12 +73,15 @@ import {
   BrowserRuntimeActionControlRequestSchema,
   BrowserRuntimeActionControlResponseSchema,
 } from './browser/actions/controlTransport';
+import { usesBrowserActionSessionTarget } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { LEND_TERMINAL_PATH, LENT_TERMINAL_READY_PATH } from './controlTokenHeader';
 import { getDaemonAgentInstallJobOwner } from '@/capabilities/installJobs/agentInstallJobOwner';
 import { DaemonAgentInstallStartRequestSchema, DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadRequestSchema, DaemonAgentInstallReadResponseSchema, DaemonAgentInstallCancelRequestSchema, DaemonAgentInstallCancelResponseSchema, DaemonAgentInstallListRequestSchema, DaemonAgentInstallListResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
 import { isUnattestedPublicV1RunnerRolloutMutation } from './plannedRunnerRestart/restartSessionRunnerOnCurrentRuntime';
-import { isConnectedServiceAccountRecoveryApplicable } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
+import { readConnectedServiceAccountRecoveryRefusal } from './connectedServices/runtimeAuth/ConnectedServiceRecoveryPolicy';
 import { SESSION_RUNNER_RESTART_ADMISSION_CURRENT_PATH, SessionRunnerRestartAdmissionReadSchema,
-  SessionRunnerRestartAdmissionCurrentSchema } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
+  SessionRunnerRestartAdmissionCurrentSchema, DIRECT_SIGN_IN_REFUSED_RESTART } from './plannedRunnerRestart/sessionRunnerRestartAdmission';
 import { Metadata, type SessionCreationOutcome } from '@/api/types';
 import { CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_HEADER } from '@happier-dev/protocol/connect/connected-account-request-auth';
 import {
@@ -89,6 +100,10 @@ import {
   CONNECTED_SERVICE_RUN_REJECTED_START_PATH,
   CONNECTED_SERVICE_RUN_REFRESH_RUNTIME_AUTH_PATH,
   CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH,
+  CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH,
+  ConnectedServiceRunRestoreWaitRequestSchema,
+  ConnectedServiceRunRestoreWaitResultSchema,
+  type ConnectedServiceRunRestoreWaitHandler,
   CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH,
   ConnectedServiceRunRuntimeTurnCompletedRequestSchema,
   ConnectedServiceRunRuntimeTurnCompletedResultSchema,
@@ -105,6 +120,7 @@ import {
   type ConnectedServiceRunRejectedStartHandler,
   ConnectedServiceRunMaterializeRequestSchema,
   ConnectedServiceRunMaterializeSuccessResponseSchema,
+  ConnectedServiceRunTeamPoolResponseSchema,
   ConnectedServiceRunReleaseRequestSchema,
   ConnectedServiceRunReleaseResultSchema,
   ConnectedServiceRunGenerationCurrentRequestSchema,
@@ -154,7 +170,7 @@ import { RestartSessionRunnerRequestV2Schema, RestartSessionRunnerConfirmedBackg
 import { SessionRunnerStatusGetRequestV1Schema, SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
 import { SessionCreationTerminalSpawnErrorDetailSchema, SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
-import { SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { projectSessionSharedUsageLimitWaitV1, SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SshTunnelEnsureRequestSchema, SshTunnelProbeRequestSchema, SshTunnelReleaseRequestSchema, SshTunnelStopRequestSchema } from '@happier-dev/protocol/ssh/tunnels';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
@@ -212,19 +228,22 @@ import type { ForegroundAgentRuntimeAdmissionOwner, ForegroundDaemonServiceSubje
 import {
   FOREGROUND_AGENT_RUNTIME_ADMISSION_PATH,
   FOREGROUND_AGENT_RUNTIME_CLAIM_PATH,
+  FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH,
   FOREGROUND_AGENT_RUNTIME_RELEASE_PATH,
   FOREGROUND_AGENT_RUNTIME_SESSION_OPTIONS_PATH,
   ForegroundAgentRuntimeAdmissionRequestV1Schema,
   ForegroundAgentRuntimeAdmissionResponseV1Schema,
   ForegroundAgentRuntimeClaimRequestV1Schema,
   ForegroundAgentRuntimeClaimResponseV1Schema,
+  ForegroundPendingBirthRequestV1Schema,
+  ForegroundPendingBirthResultV1Schema,
   ForegroundAgentRuntimeReleaseRequestV1Schema,
   ForegroundAgentRuntimeReleaseResponseV1Schema,
   ForegroundAgentRuntimeSessionOptionsRequestV1Schema,
   ForegroundAgentRuntimeSessionOptionsResponseV1Schema,
 } from './agentRuntime/foregroundAdmissionContract';
 import type { SimulatorPreviewRoutes } from './devices/simulator/previewRoutes.types';
-import { findTrackedSessionByHappySessionId, type RequesterSessionAccountContextCustody } from './sessionEncryption/requesterSessionAccountContextCustody';
+import { findTrackedSessionByHappySessionId, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from './sessionEncryption/requesterSessionAccountContextCustody';
 import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
   type ConnectedServiceRuntimeFailureClassification,
@@ -274,6 +293,8 @@ type AgentRuntimeDaemonServiceAdmission = Readonly<{
   userMessageSeqs: readonly number[];
 }>;
 import type {
+  RuntimeAuthInputContinuation,
+  RuntimeAuthRecoveryIntent,
   RuntimeAuthRecoveryScheduleResult,
   RuntimeAuthRecoverySchedulerLike,
 } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -302,6 +323,8 @@ import {
   type RuntimeAuthFailureSourceAuthorization,
 } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { buildRuntimeAuthRecoveryScheduledResult } from './connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from './connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
+import { checkRuntimeAuthUsageLimitRecovery } from './connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
 import { isRecord } from './connectedServices/quotas/quotaNormalization';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import {
@@ -353,6 +376,9 @@ type DaemonExternalActionApi = Readonly<{
   readAccountCurrentness?: AccountServerPatReader;
   executor: ExternalActionExecutor;
   approvalAcknowledgement?: Parameters<typeof executeExternalAction>[0]['approvalAcknowledgement'];
+  executeLocalSessionControl?: (request: SignedRootActionExecuteRequest, custody: Readonly<{
+    serverIdentityId: string; accountId: string;
+  }>, signal: AbortSignal) => Promise<ActionExecuteResult | null>;
   executeOriginalAccountAction?: (request: SignedRootActionExecuteRequest & Readonly<{
     authority: 'present_user' | 'account_automation'; signal: AbortSignal;
   }>) => Promise<ActionExecuteResult>;
@@ -426,7 +452,7 @@ function readSafeDaemonControlErrorDiagnostic(error: unknown): Readonly<{
   };
 }
 
-function isProviderAccountUsageSnapshotIntakeAccepted(result: unknown): boolean {
+function isProviderAccountUsageSnapshotIntakeAccepted(result: unknown, acceptsLocalObservation: boolean): boolean {
   if (
     !isRecord(result)
     || typeof result.recordId !== 'string'
@@ -440,7 +466,13 @@ function isProviderAccountUsageSnapshotIntakeAccepted(result: unknown): boolean 
     // producer retry budget.
     return result.persisted === false;
   }
-  return result.status !== 'session_not_found' && result.persisted === true;
+  if (result.status === 'session_not_found') return false;
+  if (result.persisted === true) return true;
+  return acceptsLocalObservation
+    && result.persisted === false
+    && isRecord(result.persistence)
+    && result.persistence.status === 'not_persisted'
+    && result.persistence.reason === 'no_current_qualified_source';
 }
 
 function isProviderAccountUsageAdoptionIntakeAccepted(result: unknown): boolean {
@@ -644,6 +676,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
   resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
   deferToScheduler?: boolean;
   usageLimitContinuation?: true;
+  inputLocalId?: string;
 }>): Promise<Readonly<{
   ok: true;
   created: boolean;
@@ -659,6 +692,7 @@ async function beginRuntimeAuthRecoveryIntake(input: Readonly<{
       resumePromptMode: input.resumePromptMode,
       ...(input.deferToScheduler ? { deferToScheduler: true } : {}),
       ...(input.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
+      ...(input.inputLocalId ? { inputLocalId: input.inputLocalId } : {}),
     });
     return { ok: true, created: true, recovery };
   } catch (error) {
@@ -734,11 +768,13 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   classification?: ConnectedServiceRuntimeFailureClassification;
   requestedSwitch?: true;
   usageLimitContinuation?: true;
-  /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
-  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string }>;
+  inputLocalId?: string;
+  /** Correlates request-auth custody or a Team broker refusal to the failed turn. */
+  modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
 }>) => Promise<
   | Readonly<{ ok: true; result: unknown; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
-      recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }> }>
+      recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }>;
+      scopedWait?: Readonly<{ inputLocalId: string; failureOccurredAt?: number }>; }>
   | Readonly<{ ok: false; errorCode: 'connected_service_runtime_auth_invalid_classification'
       | 'connected_service_runtime_auth_handler_unavailable' | 'connected_service_runtime_auth_recovery_intake_failed' }>
 >;
@@ -774,6 +810,8 @@ export function createDaemonControlApp({
   machineId,
   runtimeId = '',
   readDoctorResourceVitals,
+  lendIdleSessionHost,
+  warmAfterLoan,
   prepareStopSession,
   stopSession,
   spawnSession,
@@ -782,6 +820,7 @@ export function createDaemonControlApp({
   purgeBrowserStorageForLogout,
   isShuttingDown,
   admissionDrain: suppliedAdmissionDrain,
+  startupLocalControl,
   onHappySessionWebhook,
   onSessionActivityChanged,
   onMemoryCommittedRows,
@@ -797,6 +836,7 @@ export function createDaemonControlApp({
   readBroughtAgentsForExecutionRun,
   recoverConnectedServicesRejectedStartForExecutionRun,
   recoverConnectedServiceRuntimeFailureForExecutionRun,
+  restoreConnectedServiceWaitForAttachedRun,
   completeConnectedServiceRuntimeTurnForExecutionRun,
   refreshConnectedServiceRuntimeAuthForExecutionRun,
   checkConnectedServicesGenerationForExecutionRun,
@@ -808,6 +848,7 @@ export function createDaemonControlApp({
   completeModelSourceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
+  commitRuntimeAuthUsageLimitWait,
   handleSessionConnectedServiceAuthSwitch,
   handleSessionConnectedServiceRuntimeAuthRefresh,
   handleSessionRunnerRestart,
@@ -849,6 +890,8 @@ export function createDaemonControlApp({
   machineId: string;
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
+  lendIdleSessionHost?: (socketPath: string) => Promise<boolean>;
+  warmAfterLoan?: () => void;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
   stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
@@ -860,6 +903,7 @@ export function createDaemonControlApp({
   // set so switch/restart work is never run into a tearing-down daemon (a deferral, not an attempt).
   isShuttingDown?: () => boolean;
   admissionDrain?: DaemonAdmissionDrain;
+  startupLocalControl?: StartupLocalControl;
   onHappySessionWebhook: (
     sessionId: string,
     metadata: Metadata,
@@ -908,6 +952,7 @@ export function createDaemonControlApp({
   readBroughtAgentsForExecutionRun?: ConnectedServiceRunBroughtAgentsReader;
   recoverConnectedServicesRejectedStartForExecutionRun?: ConnectedServiceRunRejectedStartHandler;
   recoverConnectedServiceRuntimeFailureForExecutionRun?: ConnectedServiceRunRuntimeFailureRecoveryHandler;
+  restoreConnectedServiceWaitForAttachedRun?: ConnectedServiceRunRestoreWaitHandler;
   completeConnectedServiceRuntimeTurnForExecutionRun?: ConnectedServiceRunRuntimeTurnCompletedHandler;
   refreshConnectedServiceRuntimeAuthForExecutionRun?: ConnectedServiceRunRuntimeAuthRefreshHandler;
   checkConnectedServicesGenerationForExecutionRun?: ConnectedServiceRunGenerationCurrentHandler;
@@ -928,8 +973,9 @@ export function createDaemonControlApp({
     requestedSwitch?: true;
     isCurrent?: () => boolean;
   }>) => Promise<unknown>;
-  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
-    ConnectedServiceRuntimeFailureClassification | null;
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string;
+    classification?: ConnectedServiceRuntimeFailureClassification }>) =>
+    ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
@@ -942,6 +988,7 @@ export function createDaemonControlApp({
     explicit?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<SessionUsageLimitRecoveryResumePromptModeV1>;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
+  commitRuntimeAuthUsageLimitWait?: (intent: RuntimeAuthRecoveryIntent) => Promise<void>;
   handleConnectedServiceTurnLifecycle?: (
     input: ConnectedServiceTurnLifecycleRequestBody,
   ) => Promise<ConnectedServiceTurnLifecycleResult>;
@@ -1065,20 +1112,20 @@ export function createDaemonControlApp({
   const runtimeAuthReportClaimTtlMs = 24 * 60 * 60_000;
   const runtimeAuthReportClaimMaxSettledEntries = 256;
   const claimRuntimeAuthReport = async <T>(input: Readonly<{
-    reportId?: string;
+    key?: string;
     execute: () => Promise<T>;
     retainSettled?: (result: T) => boolean;
     onResult?: (result: T) => void;
   }>): Promise<T> => {
-    const reportId = typeof input.reportId === 'string' ? input.reportId.trim() : '';
-    if (!reportId) return await input.execute();
+    const key = input.key;
+    if (!key) return await input.execute();
     const nowMs = Date.now();
     for (const [key, claim] of runtimeAuthReportClaims) {
       if (claim.settled && nowMs - claim.claimedAtMs > runtimeAuthReportClaimTtlMs) {
         runtimeAuthReportClaims.delete(key);
       }
     }
-    const existing = runtimeAuthReportClaims.get(reportId);
+    const existing = runtimeAuthReportClaims.get(key);
     if (existing) {
       const joined = await existing.result as T;
       input.onResult?.(joined);
@@ -1096,16 +1143,16 @@ export function createDaemonControlApp({
       }
     }
     const result = input.execute();
-    runtimeAuthReportClaims.set(reportId, { claimedAtMs: nowMs, result, settled: false });
+    runtimeAuthReportClaims.set(key, { claimedAtMs: nowMs, result, settled: false });
     void result.then((settled) => {
-      if (input.retainSettled?.(settled) === false && runtimeAuthReportClaims.get(reportId)?.result === result) {
-        runtimeAuthReportClaims.delete(reportId);
-      } else if (runtimeAuthReportClaims.get(reportId)?.result === result) {
-        runtimeAuthReportClaims.set(reportId, { claimedAtMs: nowMs, result, settled: true });
+      if (input.retainSettled?.(settled) === false && runtimeAuthReportClaims.get(key)?.result === result) {
+        runtimeAuthReportClaims.delete(key);
+      } else if (runtimeAuthReportClaims.get(key)?.result === result) {
+        runtimeAuthReportClaims.set(key, { claimedAtMs: nowMs, result, settled: true });
       }
     }).catch(() => {
-      if (runtimeAuthReportClaims.get(reportId)?.result === result) {
-        runtimeAuthReportClaims.delete(reportId);
+      if (runtimeAuthReportClaims.get(key)?.result === result) {
+        runtimeAuthReportClaims.delete(key);
       }
     });
     const settled = await result;
@@ -1343,6 +1390,16 @@ export function createDaemonControlApp({
   });
 
   const requireAuth = createDaemonControlAuthGuard(normalizedControlToken);
+  if (startupLocalControl) {
+    app.addHook('onRequest', async (request, reply) => {
+      if (request.method === 'POST' && (request.routeOptions.url === '/ping' || request.routeOptions.url === '/list'
+        || request.routeOptions.url === '/stop'
+        || request.routeOptions.url === '/stop-session' || request.routeOptions.url === SIGNED_ROOT_ACTION_EXECUTE_PATH
+        || request.routeOptions.url === SESSION_AGENT_TERMINAL_PATH || request.routeOptions.url === AGENT_RUNTIME_DAEMON_SERVICES_PATH)) return;
+      await requireAuth(request, reply);
+      if (!reply.sent) return await reply.code(503).send(startupLocalControl.owner.unavailable);
+    });
+  }
   registerBugReportDiagnosticsRoute(app, { controlToken: normalizedControlToken, machineId });
   typed.post(PROCESS_LAUNCH_NOTIFICATION_PATH, {
     onRequest: requireAuth,
@@ -1355,6 +1412,17 @@ export function createDaemonControlApp({
     onRequest: requireAuth,
     schema: { body: z.strictObject({}), response: { 200: z.nullable(DoctorSnapshotResourceVitalsSchema) } },
   }, async () => readDoctorResourceVitals?.() ?? null);
+  typed.post(LEND_TERMINAL_PATH, {
+    onRequest: requireAuth,
+    schema: { body: z.strictObject({ socketPath: z.string() }), response: { 200: z.strictObject({}), 409: z.strictObject({}) } },
+  }, async (request, response) => await response.code(await lendIdleSessionHost?.(request.body.socketPath) ? 200 : 409).send({}));
+  typed.post(LENT_TERMINAL_READY_PATH, {
+    onRequest: requireAuth,
+    schema: { body: z.strictObject({}), response: { 200: z.strictObject({}) } },
+  }, async () => {
+    warmAfterLoan?.();
+    return {};
+  });
   typed.post('/agents/install/start', {
     onRequest: requireAuth,
     schema: { body: DaemonAgentInstallStartRequestSchema, response: { 200: DaemonAgentInstallStartResponseSchema } },
@@ -1409,6 +1477,8 @@ export function createDaemonControlApp({
         for (const { choice } of continuation.choices) if (choice.kind === 'once') choice.value = '';
       }
     });
+  }
+  if (externalActionApi || startupLocalControl) {
     app.post(SIGNED_ROOT_ACTION_EXECUTE_PATH, { preHandler: requireAuth }, async (request, reply) => {
       const parsed = SignedRootActionExecuteRequestSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -1447,6 +1517,26 @@ export function createDaemonControlApp({
           const authority = surface === 'mcp' || request.headers[AUTHORITY_CEILING_HEADER_V1] === 'account_automation'
             ? 'account_automation'
             : resolveInvocationAuthority({ credential: 'terminal', surface });
+          if (!externalActionApi) {
+            if (!startupLocalControl) throw new Error('Missing local control owner');
+            const local = surface === 'cli' && authority === 'present_user' && !parsed.data.target
+              ? await startupLocalControl.owner.execute(parsed.data, startupLocalControl.custody) : null;
+            return settle(local ?? startupLocalControl.owner.unavailable);
+          }
+          let authenticatedLocalRootCustody: Awaited<ReturnType<typeof readLocalOwnerCustody>>;
+          const localControl = surface === 'cli' && authority === 'present_user' && !parsed.data.target
+            ? externalActionApi.executeLocalSessionControl : undefined;
+          const localActions = localControl ? await import('@/session/actions/localSessionControl') : undefined;
+          const tryLocalControl = async () => {
+            authenticatedLocalRootCustody ??= await readLocalOwnerCustody(lifetime.signal);
+            return authenticatedLocalRootCustody
+              ? await localControl?.(parsed.data, authenticatedLocalRootCustody, lifetime.signal) : null;
+          };
+          const exactLocalControl = localActions?.isExactLocalSessionControl(parsed.data.actionId) === true;
+          if (exactLocalControl) {
+            const local = await tryLocalControl();
+            if (local) return settle(local);
+          }
           const controlControllerTarget = await externalActionApi.resolveManagedControlControllerTarget?.(
             parsed.data.actionId, parsed.data.input, lifetime.signal) ?? null;
           const proof = keepsOriginalWorkspaceSyncApprovalOnRequester(parsed.data.actionId) ? null
@@ -1462,7 +1552,7 @@ export function createDaemonControlApp({
               surface, authority, signal: lifetime.signal,
             });
           }
-          const authenticatedLocalRootCustody = await readLocalOwnerCustody(lifetime.signal);
+          authenticatedLocalRootCustody ??= await readLocalOwnerCustody(lifetime.signal);
           const result = await approvalAcknowledgement.execute({ actionId: parsed.data.actionId, surface, signal: lifetime.signal,
             ...(streamsApproval ? { onApprovalRequested: (approval: ActionApprovalRequestCreatedResult) => {
               writeFrame({ ok: true, result: approval });
@@ -1507,6 +1597,10 @@ export function createDaemonControlApp({
               return execution.response.execution;
             },
           });
+          if (!result.ok && !exactLocalControl && localActions?.isLocalSessionControl(parsed.data.actionId)) {
+            const local = await tryLocalControl();
+            if (local) return settle(local);
+          }
           return settle(result);
         });
       } catch (error) {
@@ -1605,18 +1699,36 @@ export function createDaemonControlApp({
       // Whom the Session acts for: its requester, else this daemon's Account. A guest without a sign-in here stays unnamed.
       const starterAccountId = (requester?.bootstrap.attribution ?? attribution ?? tracked?.scopedSessionRequester?.attribution)?.accountId;
       const accountId = starterAccountId ?? (tracked ? externalActionApi?.currentAccountId : undefined);
+      const addressesSessionWorkspace = usesBrowserActionSessionTarget(request.body.actionId);
+      const bootstrap = requester?.bootstrap;
+      const retainedAdmission = bootstrap?.savedSecretOperationContext.machineAdmission;
+      const admittedRequester = addressesSessionWorkspace && tracked && bootstrap && retainedAdmission
+        && bootstrap.getBoundSessionId() === request.body.sessionId
+        && retainedAdmission.actorAccountId === bootstrap.attribution.accountId
+        ? { ...retainedAdmission, machineId: bootstrap.attribution.machineId,
+            installationId: bootstrap.attribution.installationId, role: retainedAdmission.role ?? 'use' as const,
+            encryptionMode: bootstrap.accountEncryptionMode }
+        : undefined;
+      const machineAdmission = guest ?? admittedRequester;
+      // For an attributed Session, the custody owner can admit a null requester only for this daemon's Account.
+      const localOwner = addressesSessionWorkspace && tracked && !requester && !guest
+        && !tracked.scopedSessionRequester ? await readLocalOwnerCustody(lifetime.signal) : undefined;
+      const context: RpcActionExecutorContext = {
+        defaultSessionId: request.body.sessionId, signal: lifetime.signal, authority: 'account_automation',
+        ...(addressesSessionWorkspace ? { sessionWorkspaceRequesterExecution: 'agent' } : {}),
+        ...(accountId && !guest ? { runtimeAccountId: accountId } : {}),
+        ...(bootstrap ? { requesterSessionBootstrap: bootstrap } : {}),
+        ...(localOwner ? { authenticatedLocalRootCustody: localOwner } : {}),
+        // The retained admission belongs to this exact Session's live process.
+        ...(machineAdmission ? { machineAdmission,
+          verifyMachineAdmissionCurrent: async () => getChildren().some(child => child === tracked) } : {}),
+        ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
+        ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}),
+      };
       const result = await (runtimeActionExecute ?? createUnavailableRuntimeActionExecutor())({
         actionId: request.body.actionId,
         input: request.body.input,
-        context: { defaultSessionId: request.body.sessionId, signal: lifetime.signal,
-          authority: 'account_automation',
-          ...(accountId && !guest ? { runtimeAccountId: accountId } : {}),
-          ...(requester ? { requesterSessionBootstrap: requester.bootstrap } : {}),
-          // The admission holds for as long as this exact Session is tracked here.
-          ...(guest ? { machineAdmission: guest,
-            verifyMachineAdmissionCurrent: async () => getChildren().some(child => child === tracked) } : {}),
-          ...(request.body.approvalAdmitted ? { bypassApprovals: true } : {}),
-          ...(request.body.actionRequestAttributionV1 ? { actionRequestAttributionV1: request.body.actionRequestAttributionV1 } : {}) },
+        context,
       });
       const response = BrowserRuntimeActionControlResponseSchema.safeParse({ result });
       return response.success ? response.data : {
@@ -1698,6 +1810,9 @@ export function createDaemonControlApp({
           && await (await import('@/session/actions/createDaemonPluginActionExecutor'))
             .readsDaemonNotificationCatalog(request.actionId, request.input);
         const daemonAccountId = externalActionApi?.currentAccountId;
+        const boundCliSessionId = request.surface === 'cli' && request.defaultSessionId
+          ? readCliActionBoundSessionId(request.defaultSessionId)
+          : null;
         let runtimeAccountId: string | undefined;
         if (notificationOptions && (request.surface === 'mcp' || (request.surface === 'cli' && request.defaultSessionId === 'cli-global'))) {
           // External MCP authenticates the Account even when a Session is its focus.
@@ -1714,7 +1829,7 @@ export function createDaemonControlApp({
           runtimeAccountId = daemonAccountId;
         }
         // A typed command outside a Session is its owner's own; a Session, an Agent or MCP names its requester elsewhere.
-        const authenticatedLocalRootCustody = request.surface === 'cli' && !request.defaultSessionId
+        const authenticatedLocalRootCustody = request.surface === 'cli' && !boundCliSessionId
           ? await readLocalOwnerCustody(signal) : undefined;
         const authority = resolveInvocationAuthority({ credential: 'terminal', surface: request.surface });
 
@@ -1805,6 +1920,14 @@ export function createDaemonControlApp({
         ? { distClosureFingerprint }
         : {}),
     };
+  });
+
+  typed.post(PURPOSE_CATALOG_START_CONTROL_PATH, {
+    onRequest: requireAuth,
+    schema: { body: PurposeCatalogStartRequestSchema, response: { 200: PurposeCatalogStartResponseSchema } },
+  }, async (request, reply) => {
+    const catalog = PurposeCatalogStartResponseSchema.parse(readRetainedConnectedAccountStartPurposes(request.body.identity));
+    return await reply.code(200).send(catalog);
   });
 
   typed.post(CONNECTED_ACCOUNT_REQUEST_AUTH_LOOKUP_PATH, {
@@ -2222,13 +2345,17 @@ export function createDaemonControlApp({
       response: { 200: SessionRunnerRestartAdmissionCurrentSchema, 401: authSchema401 } },
     preHandler: requireAuth,
   }, async request => {
-    const { expectedPid, requestId, retirement } = request.body;
+    const { expectedPid, requestId, retirement, reason } = request.body;
     return { current: getChildren().some(tracked => {
       const attempt = tracked.plannedRestartAdmission;
-      return (tracked.sessionRunnerPid ?? tracked.pid) === expectedPid
-        && attempt?.requestId === requestId && !attempt.signal.aborted
-        && (retirement === undefined || (typeof tracked.plannedRestartReason === 'object'
-          && tracked.plannedRestartReason.kind === retirement));
+      if ((tracked.sessionRunnerPid ?? tracked.pid) !== expectedPid
+        || attempt?.requestId !== requestId || attempt.signal.aborted) return false;
+      if (retirement === undefined && reason === undefined) return true;
+      const planned = tracked.plannedRestartReason;
+      if (planned === DIRECT_SIGN_IN_REFUSED_RESTART) return reason === undefined || reason === 'agent_exit_required';
+      return typeof planned === 'object'
+        && (retirement === undefined || planned.kind === retirement)
+        && (reason === undefined || planned.reason === (reason === 'agent_exit_required' ? 'usage_limit' : reason));
     }) };
   });
 
@@ -2362,7 +2489,7 @@ export function createDaemonControlApp({
           errorCode: z.union([
             z.enum([
               SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT,
-              'session_startup_reconciliation_failed',
+              SESSION_STARTUP_RECONCILIATION_FAILED,
               'session_startup_failure_unavailable',
               'persisted_takeover_admission_failed',
               'persisted_takeover_admission_upgrade_required',
@@ -2479,11 +2606,11 @@ export function createDaemonControlApp({
       logger.debug('[CONTROL SERVER] Session startup reconciliation failed');
       reply.code(503);
       return {
-        status: 'error' as const,
+        status: 'error',
         errorCode: resolveThrownSpawnSessionErrorCode(error) === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
           ? SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
-          : 'session_startup_reconciliation_failed' as const,
-      };
+          : SESSION_STARTUP_RECONCILIATION_FAILED,
+      } as const;
     }
     markSpawnNonceFromTrackedSession(sessionId);
 
@@ -2491,10 +2618,10 @@ export function createDaemonControlApp({
   });
 
   const intakeRuntimeAuthFailureReport: RuntimeAuthFailureReportIntake = async (body) => {
-    return await claimRuntimeAuthReport({
-      reportId: body.reportId,
-      retainSettled: result => result.ok === true,
-      execute: async () => {
+    let finish: ((result: RuntimeAuthInputContinuation) => void) | undefined;
+    let recoveryAttemptId: string | null = null;
+    let scopedQuotaWait = false;
+    const execute: () => ReturnType<RuntimeAuthFailureReportIntake> = async () => {
     if (!handleConnectedServiceRuntimeAuthFailure) {
 
       return {
@@ -2505,12 +2632,40 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
-    const reported = body.modelSourceFailure
-      ? completeModelSourceRuntimeAuthFailure?.({ sessionId, ...body.modelSourceFailure }) ?? null : body.classification;
+    // A replacement daemon reattaches to the admitted input. Only new waits read the guest's choice.
+    const reportedInputId = body.classification?.rejectedInput?.localId ?? body.inputLocalId;
+    if (reportedInputId && body.reportId && !body.requestedSwitch
+      && runtimeAuthRecoveryScheduler?.readInputContinuation
+      && startsOnlyByItsPerson(findTrackedSessionByHappySessionId(getChildren(), sessionId))) {
+      const failureOccurredAt = body.classification?.rejectedInput?.occurredAt
+        ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? body.classification?.runtimeIssueFingerprint);
+      const admitted = runtimeAuthRecoveryScheduler.readAdmittedQuotaReport?.({
+        sessionId, reportId: body.reportId, inputLocalId: reportedInputId, failureOccurredAt,
+      });
+      if (admitted) {
+        const waiting = admitted.status === 'waiting' || admitted.status === 'checking';
+        return {
+          ok: true as const,
+          result: waiting ? buildRuntimeAuthRecoveryScheduledResult({ classification: admitted.classification, recovery: admitted }) : null,
+          recoveryReceipt: { reportId: body.reportId, attemptId: admitted.attemptId },
+          scopedWait: { inputLocalId: reportedInputId, failureOccurredAt },
+        };
+      }
+    }
+    const reported = body.modelSourceFailure && completeModelSourceRuntimeAuthFailure
+      ? await completeModelSourceRuntimeAuthFailure({ sessionId, ...body.modelSourceFailure, classification: body.classification })
+      : body.classification ?? (body.modelSourceFailure ? null : undefined);
+    let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
+    const rejectedInput = classification?.rejectedInput;
+    const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
+    const failureOccurredAt = rejectedInput?.occurredAt
+      ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? classification?.runtimeIssueFingerprint);
+    if (inputLocalId && !body.requestedSwitch) {
+      finish = runtimeAuthRecoveryScheduler?.trackInputFailureReport?.({ sessionId, inputLocalId, failureOccurredAt });
+    }
     if (reported === null) {
       return { ok: true as const, result: { status: 'not_applicable' as const, reason: 'no_connected_service_binding' as const } };
     }
-    let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
     if (!classification) {
 
       return {
@@ -2518,8 +2673,9 @@ export function createDaemonControlApp({
         errorCode: 'connected_service_runtime_auth_invalid_classification' as const,
       };
     }
-    if (!isConnectedServiceAccountRecoveryApplicable(classification)) {
-      return { ok: true as const, result: { status: 'not_classified' as const } };
+    const accountRecoveryRefusal = readConnectedServiceAccountRecoveryRefusal(classification);
+    if (accountRecoveryRefusal) {
+      return { ok: true as const, result: { status: 'not_classified' as const, reason: accountRecoveryRefusal } };
     }
     if (admissionDrain.isPublicationQuiescing()) {
       return {
@@ -2555,10 +2711,14 @@ export function createDaemonControlApp({
       || sourceAuthorization?.status === 'account_left') {
       return { ok: true as const, result: sourceAuthorization };
     }
+    scopedQuotaWait = sourceAuthorization?.status === 'authorized' && sourceAuthorization.scopedQuotaWait === true;
+    if (scopedQuotaWait && (!inputLocalId || !body.reportId || !runtimeAuthRecoveryScheduler?.readInputContinuation)) {
+      return { ok: true as const, result: { status: 'not_classified' as const } };
+    }
     classification = applyAuthorizedRuntimeAuthFailureSourceBinding(classification, sourceAuthorization);
     let resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
     try {
-      resumePromptMode = await (resolveConnectedServiceRuntimeAuthResumePromptMode?.({
+      resumePromptMode = scopedQuotaWait ? 'standard' : await (resolveConnectedServiceRuntimeAuthResumePromptMode?.({
         sessionId,
         classification,
         ...(body.resumePromptMode ? { explicit: body.resumePromptMode } : {}),
@@ -2580,7 +2740,8 @@ export function createDaemonControlApp({
       && 'adoptedTarget' in sourceAuthorization
       && Boolean(sourceAuthorization.adoptedTarget)
       && Boolean(runtimeAuthRecoveryScheduler?.beginClassifiedFailure);
-    if (sourceAuthorization && sourceAuthorization.status !== 'authorized' && !deferToScheduler) {
+    if (sourceAuthorization && sourceAuthorization.status !== 'authorized'
+      && sourceAuthorization.status !== 'current_credential_revision' && !deferToScheduler) {
       const result = await handleConnectedServiceRuntimeAuthFailure({
         sessionId,
         switchesThisTurn,
@@ -2612,6 +2773,7 @@ export function createDaemonControlApp({
       resumePromptMode,
       ...(deferToScheduler ? { deferToScheduler: true } : {}),
       ...(body.usageLimitContinuation ? { usageLimitContinuation: true } : {}),
+      ...(body.inputLocalId ? { inputLocalId: body.inputLocalId } : {}),
     });
     if (!intake.ok) {
       const diagnostic = readSafeDaemonControlErrorDiagnostic(intake.error);
@@ -2640,7 +2802,7 @@ export function createDaemonControlApp({
     if (intake.created) {
       resumePromptMode = readRuntimeAuthRecoveryResumePromptMode(intake.recovery);
     }
-    const recoveryAttemptId = readRuntimeAuthRecoveryAttemptId(intake.recovery);
+    recoveryAttemptId = readRuntimeAuthRecoveryAttemptId(intake.recovery);
     const recoveryReceipt = body.reportId && recoveryAttemptId
       ? {
           reportId: body.reportId,
@@ -2660,7 +2822,7 @@ export function createDaemonControlApp({
       return buildAcceptedResponse(buildRuntimeAuthRecoveryScheduledResult({ classification, recovery: intake.recovery }));
     }
     try {
-      const result = await handleConnectedServiceRuntimeAuthFailure({
+      const result = scopedQuotaWait ? { status: 'not_group_selection' as const } : await handleConnectedServiceRuntimeAuthFailure({
         sessionId,
         switchesThisTurn,
         interruptedOriginId: recoveryAttemptId ?? buildRuntimeAuthRecoveryKey(recoveryKey),
@@ -2703,7 +2865,7 @@ export function createDaemonControlApp({
           });
         }
       }
-      await runtimeAuthRecoveryScheduler?.settleResultByKey?.({
+      const settled = await runtimeAuthRecoveryScheduler?.settleResultByKey?.({
         ...recoveryKey,
         ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
         result,
@@ -2716,6 +2878,12 @@ export function createDaemonControlApp({
           error: readSafeDaemonControlErrorDiagnostic(error),
         });
       });
+      if (scopedQuotaWait && inputLocalId && settled?.status === 'waiting') {
+        return {
+          ...buildAcceptedResponse(buildRuntimeAuthRecoveryScheduledResult({ classification, recovery: settled })),
+          scopedWait: { inputLocalId, failureOccurredAt },
+        };
+      }
       if (isLocallyCompleteWithoutProof(result)) {
         await runtimeAuthRecoveryScheduler?.markAwaitingProviderOutcomeProofByKey?.({
           ...recoveryKey,
@@ -2777,6 +2945,45 @@ export function createDaemonControlApp({
           errorCode: 'unexpected_error' as const,
       });
     }
+    };
+    return await claimRuntimeAuthReport({
+      key: body.reportId?.trim() ? JSON.stringify([
+        body.sessionId, body.reportId, body.classification?.rejectedInput?.localId ?? body.inputLocalId,
+        body.modelSourceFailure?.runtimeIssueFingerprint ?? body.classification?.runtimeIssueFingerprint, body.requestedSwitch,
+      ]) : undefined,
+      retainSettled: result => result.ok === true,
+      execute: async () => {
+        try {
+          let outcome = await execute();
+          if (outcome.ok && recoveryAttemptId && !scopedQuotaWait && commitRuntimeAuthUsageLimitWait) {
+            const waiting = runtimeAuthRecoveryScheduler?.readForSession(body.sessionId).find(intent =>
+              intent.attemptId === recoveryAttemptId && intent.classification.kind === 'usage_limit'
+              && (intent.status === 'waiting' || intent.status === 'checking'));
+            if (waiting) {
+              // The reporter can release its in-process gate once Home holds ordinary Pending input.
+              try {
+                await commitRuntimeAuthUsageLimitWait(waiting);
+              } catch (error) {
+                logger.warn('[CONTROL SERVER] Connected-service quota wait handoff failed', {
+                  sessionId: body.sessionId, error: readSafeDaemonControlErrorDiagnostic(error),
+                });
+                outcome = { ok: false, errorCode: 'connected_service_runtime_auth_recovery_intake_failed' };
+              }
+            }
+          }
+          if (finish) {
+            const result = outcome.ok && outcome.result && typeof outcome.result === 'object'
+              ? outcome.result as { reason?: unknown; errorCode?: unknown; status?: unknown } : null;
+            const reason = result?.reason ?? result?.errorCode;
+            finish(!outcome.ok ? { kind: 'ended', reason: outcome.errorCode }
+              : typeof reason === 'string' && result?.status !== 'not_applicable' ? { kind: 'ended', reason }
+              : { kind: 'none' });
+          }
+          return outcome;
+        } catch (error) {
+          finish?.({ kind: 'ended', reason: 'connected_service_runtime_auth_recovery_intake_failed' });
+          throw error;
+        }
       },
     });
   };
@@ -2791,7 +2998,10 @@ export function createDaemonControlApp({
         resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
         requestedSwitch: z.optional(z.literal(true)),
         usageLimitContinuation: z.optional(z.literal(true)),
-        modelSourceFailure: z.optional(z.object({ runtimeIssueFingerprint: z.string().check(z.minLength(1)) })),
+        inputLocalId: z.optional(z.string().check(z.minLength(1))),
+        modelSourceFailure: z.optional(z.object({
+          runtimeIssueFingerprint: z.string().check(z.minLength(1)), turnId: z.optional(z.string().check(z.minLength(1))),
+        })),
         classification: z.optional(z.looseObject({
           kind: ConnectedServiceRuntimeAuthFailureKindSchema,
           serviceId: z.string().check(z.minLength(1)),
@@ -2831,9 +3041,32 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
   }, async (request, reply) => {
     const result = await intakeRuntimeAuthFailureReport(request.body);
-    if (!result.ok) reply.code(result.errorCode === 'connected_service_runtime_auth_invalid_classification'
-      ? 400 : result.errorCode === 'connected_service_runtime_auth_handler_unavailable' ? 501 : 503);
-    return result;
+    if (!result.ok) {
+      reply.code(result.errorCode === 'connected_service_runtime_auth_invalid_classification'
+        ? 400 : result.errorCode === 'connected_service_runtime_auth_handler_unavailable' ? 501 : 503);
+      return result;
+    }
+    const { scopedWait, ...accepted } = result;
+    if (!scopedWait || !runtimeAuthRecoveryScheduler?.readInputContinuation
+      || !request.headers.accept?.split(',').some(value => value.trim() === 'application/x-ndjson')) return accepted;
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    reply.hijack();
+    reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson' });
+    const intent = runtimeAuthRecoveryScheduler.readForSession(request.body.sessionId)
+      .find(candidate => candidate.attemptId === accepted.recoveryReceipt?.attemptId);
+    const scopedWaitPresentation = intent && (intent.status === 'waiting' || intent.status === 'checking')
+      ? projectSessionSharedUsageLimitWaitV1({ sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(intent) })
+      : null;
+    reply.raw.write(`${JSON.stringify({ ...accepted, scopedWaitPresentation })}\n`);
+    try {
+      const ended = await runtimeAuthRecoveryScheduler.readInputContinuation({
+        sessionId: request.body.sessionId, ...scopedWait, signal: lifetime.signal, waitingKnown: true,
+      });
+      reply.raw.end(`${JSON.stringify({ ok: true, result: ended, recoveryReceipt: accepted.recoveryReceipt, scopedWaitPresentation: null })}\n`);
+    } catch (error) {
+      if (!lifetime.signal.aborted) reply.raw.destroy(error instanceof Error ? error : undefined);
+    } finally { lifetime.dispose(); }
+    return reply;
   });
 
   typed.post('/connected-service-turn-lifecycle', {
@@ -2872,6 +3105,7 @@ export function createDaemonControlApp({
       event: request.body.event,
       ...(request.body.terminalStatus ? { terminalStatus: request.body.terminalStatus } : {}),
       ...(request.body.providerAnswered ? { providerAnswered: true } : {}),
+      ...(request.body.nativeSignInRefused ? { nativeSignInRefused: true } : {}),
       ...(request.body.connectedServiceSelectionsEnvRaw
         ? { connectedServiceSelectionsEnvRaw: request.body.connectedServiceSelectionsEnvRaw }
         : {}),
@@ -2881,6 +3115,37 @@ export function createDaemonControlApp({
       ...(request.body.activeTurnId !== undefined
         ? { activeTurnId: request.body.activeTurnId }
         : {}),
+    });
+    return { ok: true as const, result };
+  });
+
+  typed.post('/connected-service-usage-limit/scoped-wait-control', {
+    schema: {
+      body: z.object({
+        operation: z.enum(['check', 'cancel']),
+        sessionId: z.string().check(z.minLength(1)),
+        attemptId: z.string().check(z.trim(), z.minLength(1)),
+        resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
+      }),
+      response: { 200: z.object({ ok: z.literal(true), result: z.unknown() }), 401: authSchema401 },
+    },
+    preHandler: requireAuth,
+  }, async request => {
+    const { sessionId, attemptId, operation, resumePromptMode } = request.body;
+    const scheduler = runtimeAuthRecoveryScheduler;
+    const inactive = { ok: false, errorCode: 'session_usage_limit_recovery_control_inactive' };
+    const tracked = findTrackedSessionByHappySessionId(getChildren(), sessionId);
+    const intent = scheduler?.readForSession(sessionId).find(candidate => candidate.attemptId === attemptId);
+    if (!scheduler || !startsOnlyByItsPerson(tracked) || !intent?.inputContinuations?.length
+      || intent.classification.kind !== 'usage_limit' || intent.classification.quotaScope !== 'account' || intent.groupId !== null) {
+      return { ok: true as const, result: inactive };
+    }
+    if (operation === 'cancel') {
+      const cancelled = await scheduler.cancelExact({ sessionId, attemptId });
+      return { ok: true as const, result: cancelled.length ? { ok: true, status: 'cancelled' } : inactive };
+    }
+    const result = await checkRuntimeAuthUsageLimitRecovery({
+      scheduler, sessionId, attemptId, resumePromptMode, reportResumeWhenInputAdmitted: true,
     });
     return { ok: true as const, result };
   });
@@ -3013,7 +3278,13 @@ export function createDaemonControlApp({
         ...(request.body.policyDisposition ? { policyDisposition: request.body.policyDisposition } : {}),
         ...(request.body.ordinaryUsageAllowed === undefined ? {} : { ordinaryUsageAllowed: request.body.ordinaryUsageAllowed }),
       });
-      if (!isProviderAccountUsageSnapshotIntakeAccepted(result)) {
+      // A caller without a source claim can settle with a local observation.
+      // A claimed source still needs custody even if no current target resolved.
+      const acceptsLocalObservation = request.body.source === undefined
+        && request.body.deriveCredentialFingerprintFromSource === undefined
+        && request.body.credentialFingerprint === undefined
+        && request.body.sourceProviderAccountId === undefined;
+      if (!isProviderAccountUsageSnapshotIntakeAccepted(result, acceptsLocalObservation)) {
         logger.warn('[CONTROL SERVER] Provider account usage snapshot canonical intake failed', {
           sessionId: request.body.sessionId,
           observation: result,
@@ -3107,7 +3378,7 @@ export function createDaemonControlApp({
     schema: {
       body: ConnectedServiceRunMaterializeRequestSchema,
       response: {
-        200: ConnectedServiceRunMaterializeSuccessResponseSchema,
+        200: z.union([ConnectedServiceRunMaterializeSuccessResponseSchema, ConnectedServiceRunTeamPoolResponseSchema]),
         401: authSchema401,
         403: ConnectedServiceRunMaterializationFailureResponseSchema,
         501: z.object({
@@ -3128,6 +3399,7 @@ export function createDaemonControlApp({
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     try {
       const result = await materializeConnectedServicesForExecutionRun(request.body, lifetime.signal);
+      if (!result.ok && 'teamPoolSelection' in result) return result;
       if (!result.ok) {
         reply.code(403);
         return {
@@ -3200,10 +3472,14 @@ export function createDaemonControlApp({
 
   typed.post(CONNECTED_SERVICE_RUN_RECOVER_RUNTIME_FAILURE_PATH, {
     schema: { body: ConnectedServiceRunRuntimeFailureRecoveryRequestSchema,
-      response: { 200: ConnectedServiceRunRuntimeFailureRecoveryResultSchema, 401: authSchema401 } },
+      response: { 200: ConnectedServiceRunRuntimeFailureRecoveryResultSchema,
+        401: authSchema401, 503: ConnectedServiceRunRuntimeFailureRecoveryResultSchema } },
     preHandler: requireRunMaterializeAuth,
   }, async (request, reply) => {
-    if (admissionDrain.isPublicationQuiescing() || !recoverConnectedServiceRuntimeFailureForExecutionRun) {
+    if (admissionDrain.isPublicationQuiescing()) {
+      return reply.code(503).send({ status: 'failed', reason: 'runtime_recovery_unavailable' });
+    }
+    if (!recoverConnectedServiceRuntimeFailureForExecutionRun) {
       return { status: 'failed' as const, reason: 'runtime_recovery_unavailable' };
     }
     const lifetime = createDaemonControlRequestLifetime(request, reply);
@@ -3227,6 +3503,26 @@ export function createDaemonControlApp({
       return reply;
     }
     finally { lifetime.dispose(); }
+  });
+
+  typed.post(CONNECTED_SERVICE_RUN_RESTORE_WAIT_PATH, {
+    schema: { body: ConnectedServiceRunRestoreWaitRequestSchema,
+      response: { 200: ConnectedServiceRunRestoreWaitResultSchema, 401: authSchema401,
+        503: ConnectedServiceRunRuntimeFailureRecoveryResultSchema } },
+    preHandler: requireRunMaterializeAuth,
+  }, async (request, reply) => {
+    if (admissionDrain.isPublicationQuiescing()) {
+      return reply.code(503).send({ status: 'failed', reason: 'runtime_recovery_unavailable' });
+    }
+    if (!restoreConnectedServiceWaitForAttachedRun) return { status: 'cancelled' as const };
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      const result = await restoreConnectedServiceWaitForAttachedRun(request.body, lifetime.signal);
+      if (result.status === 'cancelled' && !result.reason && admissionDrain.isPublicationQuiescing()) {
+        return reply.code(503).send({ status: 'failed', reason: 'runtime_recovery_unavailable' });
+      }
+      return result;
+    } finally { lifetime.dispose(); }
   });
 
   typed.post(CONNECTED_SERVICE_RUN_RUNTIME_TURN_COMPLETED_PATH, {
@@ -3526,6 +3822,12 @@ export function createDaemonControlApp({
       reply.code(401);
       return { success: false as const, error: 'Unauthorized' };
     }
+    if (startupLocalControl) {
+      // A retained runner can dial the previous daemon's address after the port is reused.
+      // No request has been admitted, so its client can wait for the full authority.
+      reply.code(503);
+      return { ok: false as const, errorCode: 'daemon_shutting_down' as const };
+    }
     const requestLifetime = createDaemonControlRequestLifetime(request, reply);
     try {
     const serviceSessions = getChildren();
@@ -3588,14 +3890,15 @@ export function createDaemonControlApp({
         },
       };
     }
-    const releasesNewWork = request.body.operation.kind === 'turn.admission.authorize'
+    const neededForSessionEnd = request.body.operation.kind === 'mcp.plugin.prepare'
+      || request.body.operation.kind === 'mcp.plugin.materialize'
+      || request.body.operation.kind === 'mcp.plugin.discover'
+      || request.body.operation.kind === 'mcp.secret.acquire';
+    const releasesNewWork = neededForSessionEnd
+      || request.body.operation.kind === 'turn.admission.authorize'
       || request.body.operation.kind === 'native_realtime.input.admit'
       || request.body.operation.kind === 'execution_run.snapshot.acquire_v1'
       || request.body.operation.kind === 'mcp.request_auth.open'
-      || request.body.operation.kind === 'mcp.plugin.prepare'
-      || request.body.operation.kind === 'mcp.plugin.materialize'
-      || request.body.operation.kind === 'mcp.plugin.discover'
-      || request.body.operation.kind === 'mcp.secret.acquire'
       || request.body.operation.kind === 'session.input.admit'
       || request.body.operation.kind === 'managed_server.supervision.authorize';
     // A message whose preparation arrives during a replacement waits like its turn. Nothing of it has started.
@@ -3770,12 +4073,12 @@ export function createDaemonControlApp({
     }
     // New native input uses the same incumbent drain lifetime as ordinary admission.
     while (releasesNewWork ? isDaemonQuiescing() : preparesTurn && admissionDrain.isPublicationQuiescing()) {
-      try {
-        await waitForDaemonAdmission(admissionDrain, requestLifetime.signal);
-      } catch (error) {
-        if (!admissionDrain.isFinalShutdown()) throw error;
+      // Hosted startup joins these requests during End. Parking them behind
+      // the drain that is waiting for End would hold both sides.
+      const errorCode = await waitForDaemonWorkAdmission(admissionDrain, requestLifetime.signal, neededForSessionEnd);
+      if (errorCode) {
         reply.code(503);
-        return daemonAdmissionRefusedResponse();
+        return { ok: false as const, errorCode };
       }
       requestLifetime.signal.throwIfAborted();
       if (!await isCurrent()) {
@@ -3847,6 +4150,9 @@ export function createDaemonControlApp({
         : { ok: true as const, result: { kind: 'native_realtime.input.retired' as const } };
     }
       requestLifetime.signal.throwIfAborted();
+      const dispatchSignal = request.body.operation.kind === 'external_session.follow.open'
+        ? AbortSignal.any([requestLifetime.signal, admissionDrain.shutdownSignal])
+        : requestLifetime.signal;
       result = await agentRuntimeDaemonServices.dispatch(
         request.body,
         trackedAuthority
@@ -3857,7 +4163,7 @@ export function createDaemonControlApp({
             invocationContext: trackedAuthority.invocationContext,
             trackedSession: trackedAuthority.tracked,
             ...(childActionInvocation ? { actionInvocation: childActionInvocation } : {}),
-            signal: requestLifetime.signal,
+            signal: dispatchSignal,
             isCurrent,
           }
           : {
@@ -3865,7 +4171,7 @@ export function createDaemonControlApp({
             runner: foregroundSubject!.runner,
             retainedAgent: foregroundSubject!.retainedAgent,
             invocationContext: foregroundSubject!.invocationContext,
-            signal: requestLifetime.signal,
+            signal: dispatchSignal,
             isCurrent,
           },
       );
@@ -3884,8 +4190,11 @@ export function createDaemonControlApp({
         } };
       }
       if (request.body.operation.kind === 'provider_broker.binding.open') {
-        const refusal = error instanceof SessionTeamCredentialBindingRejectedError && error.reason === 'access_removed'
-          ? new SessionTeamCredentialLaunchUnavailableError(error.reason, 'resource_catalog')
+        const policyRefusal = error instanceof SessionTeamCredentialBindingRejectedError
+          ? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(error.reason)
+          : undefined;
+        const refusal = policyRefusal?.success
+          ? new SessionTeamCredentialLaunchUnavailableError(policyRefusal.data, 'resource_catalog')
           : error;
         if (refusal instanceof SessionTeamCredentialLaunchUnavailableError) {
           return { ok: false as const, error: {
@@ -3916,6 +4225,15 @@ export function createDaemonControlApp({
       throw error;
     }
     requestLifetime.signal.throwIfAborted();
+    // A daemon stop can close a parked open or poll while the Session host
+    // survives. Report shutdown so its existing reconnect preserves the cursor.
+    if (result.ok && result.result.kind === 'external_session.follow.closed'
+      && (request.body.operation.kind === 'external_session.follow.open'
+        || request.body.operation.kind === 'external_session.follow.next')
+      && admissionDrain.isFinalShutdown()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
     if (request.body.operation.kind === 'action.execute'
       ? !await isCurrent()
       : tracked && !await trackedAuthorityRemainsCurrent()) {
@@ -4064,6 +4382,46 @@ export function createDaemonControlApp({
     }
   });
 
+  const readForegroundCapabilityHeaderRefusal = (rawCapability: string | string[] | undefined, capability: string) => {
+    const providedCapability = (Array.isArray(rawCapability) ? rawCapability[0] : rawCapability)?.trim();
+    if (!providedCapability) return 401;
+    return constantTimeEqualUtf8(providedCapability, capability) ? null : 403;
+  };
+
+  typed.post(FOREGROUND_AGENT_RUNTIME_COMMIT_BIRTH_PATH, {
+    serializerCompiler: serializeProjectedResponse,
+    schema: {
+      body: ForegroundPendingBirthRequestV1Schema,
+      response: {
+        200: ForegroundPendingBirthResultV1Schema,
+        401: authSchema401,
+        403: authSchema401,
+        503: daemonAdmissionRefusedRouteResponseSchema,
+      },
+    },
+  }, async (request, reply) => {
+    const refusalStatus = readForegroundCapabilityHeaderRefusal(request.headers['x-happier-daemon-token'], request.body.capability);
+    if (refusalStatus) {
+      reply.code(refusalStatus);
+      return { success: false as const, error: 'Unauthorized' };
+    }
+    if (isDaemonQuiescing()) {
+      reply.code(503);
+      return daemonAdmissionRefusedResponse();
+    }
+    const disconnected = new AbortController();
+    const onClose = () => disconnected.abort();
+    reply.raw.once('close', onClose);
+    try {
+      const result = await foregroundAgentRuntimeAdmission?.commitPendingBirth(request.body, disconnected.signal);
+      if (result) return result;
+      reply.code(403);
+      return { success: false as const, error: 'Unauthorized' };
+    } finally {
+      reply.raw.off('close', onClose);
+    }
+  });
+
   typed.post(FOREGROUND_AGENT_RUNTIME_CLAIM_PATH, {
     serializerCompiler: serializeProjectedResponse,
     schema: {
@@ -4076,25 +4434,9 @@ export function createDaemonControlApp({
       },
     },
   }, async (request, reply) => {
-    const rawCapability =
-      request.headers['x-happier-daemon-token'];
-    const providedCapability =
-      typeof rawCapability === 'string'
-        ? rawCapability.trim()
-        : Array.isArray(rawCapability)
-          ? rawCapability[0]?.trim() ?? ''
-          : '';
-    if (!providedCapability) {
-      reply.code(401);
-      return { success: false as const, error: 'Unauthorized' };
-    }
-    if (
-      !constantTimeEqualUtf8(
-        providedCapability,
-        request.body.capability,
-      )
-    ) {
-      reply.code(403);
+    const refusalStatus = readForegroundCapabilityHeaderRefusal(request.headers['x-happier-daemon-token'], request.body.capability);
+    if (refusalStatus) {
+      reply.code(refusalStatus);
       return { success: false as const, error: 'Unauthorized' };
     }
     if (isDaemonQuiescing()) {
@@ -4815,8 +5157,8 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
   }, async (request, reply) => {
     const stopSessions = request.body?.stopSessions === true;
-    const sessionResults: Array<{ sessionId: string; result: StopSessionResult }> = [];
-    const releaseDrain = admissionDrain.beginTemporaryDrain();
+    const sessionResults = new Map<string, StopSessionResult>();
+    const releaseDrain = admissionDrain.beginTemporaryDrain(stopSessions);
     try {
     logger.debug('[CONTROL SERVER] Stop daemon request received', {
       stopSessions,
@@ -4824,38 +5166,60 @@ export function createDaemonControlApp({
 
     if (stopSessions) {
       let cleanupComplete = true;
-      for (const child of getChildren()) {
-        const sessionId = typeof child.happySessionId === 'string' ? child.happySessionId.trim() : '';
-        const fallbackSessionId = Number.isFinite(child.pid) && child.pid > 1 ? `PID-${Math.trunc(child.pid)}` : '';
-        const id = sessionId || fallbackSessionId;
-        if (!id) {
-          cleanupComplete = false;
-          continue;
+      const seen = new Set<TrackedSession['trackingKey']>();
+      let pending = getChildren();
+      while (pending.length > 0) {
+        const bySession = new Map<string, TrackedSession[]>();
+        for (const child of pending) {
+          seen.add(child.trackingKey);
+          const sessionId = typeof child.happySessionId === 'string' ? child.happySessionId.trim() : '';
+          const fallbackSessionId = Number.isFinite(child.pid) && child.pid > 1 ? `PID-${Math.trunc(child.pid)}` : '';
+          const id = sessionId || fallbackSessionId;
+          if (!id) {
+            cleanupComplete = false;
+            continue;
+          }
+          const siblings = bySession.get(id);
+          if (siblings) siblings.push(child);
+          else bySession.set(id, [child]);
         }
-        if (prepareStopSession) {
+        for (const [id, children] of bySession) {
+          if (prepareStopSession) {
+            for (const child of children) {
+              try {
+                // eslint-disable-next-line no-await-in-loop
+                await prepareStopSession(child);
+              } catch (error) {
+                logger.debug(`[CONTROL SERVER] Failed to prepare session ${id} for stop`, error);
+              }
+            }
+          }
           try {
             // eslint-disable-next-line no-await-in-loop
-            await prepareStopSession(child);
+            const result = await stopSession(id, 'lifecycle_control');
+            const previous = sessionResults.get(id);
+            if (!previous || (previous.status !== 'incomplete' && result.status !== 'not_found')) {
+              sessionResults.set(id, result);
+            }
+            if (result.status !== 'stopped' && result.status !== 'not_found') {
+              cleanupComplete = false;
+              logger.debug(`[CONTROL SERVER] Session ${id} stop incomplete`, result);
+            }
           } catch (error) {
-            logger.debug(`[CONTROL SERVER] Failed to prepare session ${id} for stop`, error);
-          }
-        }
-        try {
-          // eslint-disable-next-line no-await-in-loop
-          const result = await stopSession(id, 'lifecycle_control');
-          sessionResults.push({ sessionId: id, result });
-          if (result.status !== 'stopped' && result.status !== 'not_found') {
             cleanupComplete = false;
-            logger.debug(`[CONTROL SERVER] Session ${id} stop incomplete`, result);
+            if (sessionResults.get(id)?.status !== 'incomplete') {
+              sessionResults.set(id, { status: 'incomplete', reason: 'explicit_stop_failed' });
+            }
+            logger.debug(`[CONTROL SERVER] Failed to stop session ${id}`, error);
           }
-        } catch (error) {
-          cleanupComplete = false;
-          sessionResults.push({ sessionId: id, result: { status: 'incomplete', reason: 'explicit_stop_failed' } });
-          logger.debug(`[CONTROL SERVER] Failed to stop session ${id}`, error);
         }
+        // A host handover or a restart already admitted before the drain can
+        // publish its next launch while Stop settles the captured launch.
+        pending = getChildren().filter(child => !seen.has(child.trackingKey));
       }
       if (!cleanupComplete) {
-        return { status: 'session_cleanup_incomplete', sessionResults };
+        return { status: 'session_cleanup_incomplete',
+          sessionResults: [...sessionResults].map(([sessionId, result]) => ({ sessionId, result })) };
       }
     }
 
@@ -4889,14 +5253,76 @@ export function createDaemonControlApp({
       reply.raw.once('close', shutdownAfterResponse);
     }
 
-    return { status: 'stopping', ...(stopSessions ? { sessionResults } : {}) };
+    return { status: 'stopping', ...(stopSessions ? {
+      sessionResults: [...sessionResults].map(([sessionId, result]) => ({ sessionId, result })),
+    } : {}) };
     } finally { releaseDrain(); }
   });
 
   return app;
 }
 
+type StartupLocalControl = Readonly<{
+  owner: ReturnType<typeof createDaemonLocalSessionControl>;
+  custody: Readonly<{ serverIdentityId: string; accountId: string }>;
+}>;
+
+export async function startDaemonStartupControl(params: StartupLocalControl & Readonly<{
+  machineId: string;
+  controlToken: string;
+  requestShutdown: () => void;
+  runtimeId: string;
+}>) {
+  const { owner, custody, machineId, controlToken, requestShutdown } = params;
+  const early = createDaemonControlApp({
+    machineId, controlToken, requestShutdown, runtimeId: params.runtimeId, startupLocalControl: params,
+    getChildren: () => owner.readSessions(custody.accountId),
+    onHappySessionWebhook: () => {},
+    spawnSession: async () => { throw new Error(owner.unavailable.error); },
+    stopSession: async sessionId => {
+      const tracked = owner.readSessions(custody.accountId).find(session => session.happySessionId === sessionId);
+      return tracked ? await owner.stop(tracked, custody.accountId) : { status: 'not_found' };
+    },
+    handleSessionAgentTerminal: async (request, signal) => {
+      const result = await owner.attach(request, custody.accountId, signal);
+      return result.kind === 'attached' ? result.response : {
+        ok: false, code: owner.unavailable.errorCode, message: owner.unavailable.error,
+      };
+    },
+  });
+  await early.ready();
+  let active = early;
+  const server = createServer((request, response) => active.server.emit('request', request, response));
+  server.listen({ port: resolveDaemonControlListenPort(process.env), host: '127.0.0.1' });
+  await once(server, 'listening').catch(async error => {
+    await early.close();
+    throw error;
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Missing daemon control listener address');
+  let stopping: Promise<unknown> | undefined;
+  const stop = async () => {
+    if (!stopping) {
+      const closed = new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      server.closeAllConnections();
+      stopping = Promise.all(active === early ? [closed, early.close()] : [closed, active.close(), early.close()]);
+    }
+    await stopping;
+  };
+  return {
+    port: address.port, controlToken, stop,
+    async activate(app: FastifyInstance) {
+      await app.ready();
+      active = app;
+      return { port: address.port, stop };
+    },
+  };
+}
+
+export type DaemonStartupControl = Awaited<ReturnType<typeof startDaemonStartupControl>>;
+
 export function startDaemonControlServer({
+  startupControl,
   skillStore,
   skillUsageRecorder,
   trackedSessionsByKey,
@@ -4904,6 +5330,8 @@ export function startDaemonControlServer({
   machineId,
   runtimeId = '',
   readDoctorResourceVitals,
+  lendIdleSessionHost,
+  warmAfterLoan,
   prepareStopSession,
   stopSession,
   spawnSession,
@@ -4938,6 +5366,7 @@ export function startDaemonControlServer({
   completeModelSourceRuntimeAuthFailure,
   resolveConnectedServiceRuntimeAuthResumePromptMode,
   runtimeAuthRecoveryScheduler,
+  commitRuntimeAuthUsageLimitWait,
   handleSessionConnectedServiceAuthSwitch,
   handleSessionConnectedServiceRuntimeAuthRefresh,
   handleSessionRunnerRestart,
@@ -4956,6 +5385,7 @@ export function startDaemonControlServer({
   readBroughtAgentsForExecutionRun,
   recoverConnectedServicesRejectedStartForExecutionRun,
   recoverConnectedServiceRuntimeFailureForExecutionRun,
+  restoreConnectedServiceWaitForAttachedRun,
   completeConnectedServiceRuntimeTurnForExecutionRun,
   refreshConnectedServiceRuntimeAuthForExecutionRun,
   checkConnectedServicesGenerationForExecutionRun,
@@ -4971,6 +5401,7 @@ export function startDaemonControlServer({
   readGuestRuntimeActionAdmission,
   extensionBridge,
 }: {
+  startupControl?: DaemonStartupControl;
   skillStore?: SkillStore;
   skillUsageRecorder?: SkillUsageRecorder;
   extensionBridge?: ExtensionCdpControlTransport;
@@ -4979,6 +5410,8 @@ export function startDaemonControlServer({
   machineId: string;
   runtimeId?: string;
   readDoctorResourceVitals?: () => DoctorSnapshotResourceVitals;
+  lendIdleSessionHost?: (socketPath: string) => Promise<boolean>;
+  warmAfterLoan?: () => void;
   readPluginCatalogProjection?: () => import('@/plugins/daemon/catalogProjection').DaemonPluginCatalogProjection;
   prepareStopSession?: (trackedSession: TrackedSession) => Promise<void> | void;
   stopSession: (sessionId: string, intent: SessionStopIntent, signal?: AbortSignal) => Promise<StopSessionResult>;
@@ -5024,6 +5457,7 @@ export function startDaemonControlServer({
   readBroughtAgentsForExecutionRun?: ConnectedServiceRunBroughtAgentsReader;
   recoverConnectedServicesRejectedStartForExecutionRun?: ConnectedServiceRunRejectedStartHandler;
   recoverConnectedServiceRuntimeFailureForExecutionRun?: ConnectedServiceRunRuntimeFailureRecoveryHandler;
+  restoreConnectedServiceWaitForAttachedRun?: ConnectedServiceRunRestoreWaitHandler;
   completeConnectedServiceRuntimeTurnForExecutionRun?: ConnectedServiceRunRuntimeTurnCompletedHandler;
   refreshConnectedServiceRuntimeAuthForExecutionRun?: ConnectedServiceRunRuntimeAuthRefreshHandler;
   /** Exact run-key current-generation admission check before provider Send/Steer. */
@@ -5059,8 +5493,9 @@ export function startDaemonControlServer({
     requestedSwitch?: true;
     isCurrent?: () => boolean;
   }>) => Promise<unknown>;
-  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string }>) =>
-    ConnectedServiceRuntimeFailureClassification | null;
+  completeModelSourceRuntimeAuthFailure?: (input: Readonly<{ sessionId: string; runtimeIssueFingerprint: string; turnId?: string;
+    classification?: ConnectedServiceRuntimeFailureClassification }>) =>
+    ConnectedServiceRuntimeFailureClassification | null | Promise<ConnectedServiceRuntimeFailureClassification | null>;
   authorizeConnectedServiceRuntimeAuthFailure?: (input: Readonly<{
     sessionId: string;
     classification: ConnectedServiceRuntimeFailureClassification;
@@ -5073,6 +5508,7 @@ export function startDaemonControlServer({
     explicit?: SessionUsageLimitRecoveryResumePromptModeV1;
   }>) => Promise<SessionUsageLimitRecoveryResumePromptModeV1>;
   runtimeAuthRecoveryScheduler?: RuntimeAuthRecoverySchedulerLike | null;
+  commitRuntimeAuthUsageLimitWait?: (intent: RuntimeAuthRecoveryIntent) => Promise<void>;
   handleConnectedServiceTurnLifecycle?: (
     input: ConnectedServiceTurnLifecycleRequestBody,
   ) => Promise<ConnectedServiceTurnLifecycleResult>;
@@ -5117,7 +5553,7 @@ export function startDaemonControlServer({
   withSessionAccountContext?: RequesterSessionAccountContextCustody['withSessionAccountContext'];
   readGuestRuntimeActionAdmission?: (tracked: TrackedSession | undefined, actionId: Parameters<typeof ReadGuestRuntimeActionAdmission>[0]['actionId']) => RpcHandlerContext['machineAdmission'];
 }): Promise<{ port: number; stop: () => Promise<void> }> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const app = createDaemonControlApp({
       skillStore,
       skillUsageRecorder,
@@ -5127,6 +5563,8 @@ export function startDaemonControlServer({
       machineId,
       runtimeId,
       readDoctorResourceVitals,
+      lendIdleSessionHost,
+      warmAfterLoan,
       prepareStopSession,
       stopSession,
       spawnSession,
@@ -5150,6 +5588,7 @@ export function startDaemonControlServer({
       readBroughtAgentsForExecutionRun,
       recoverConnectedServicesRejectedStartForExecutionRun,
       recoverConnectedServiceRuntimeFailureForExecutionRun,
+      restoreConnectedServiceWaitForAttachedRun,
       completeConnectedServiceRuntimeTurnForExecutionRun,
       refreshConnectedServiceRuntimeAuthForExecutionRun,
       checkConnectedServicesGenerationForExecutionRun,
@@ -5171,6 +5610,7 @@ export function startDaemonControlServer({
       completeModelSourceRuntimeAuthFailure,
       resolveConnectedServiceRuntimeAuthResumePromptMode,
       runtimeAuthRecoveryScheduler,
+      commitRuntimeAuthUsageLimitWait,
       handleSessionConnectedServiceAuthSwitch,
       handleSessionConnectedServiceRuntimeAuthRefresh,
       handleSessionRunnerRestart,
@@ -5194,10 +5634,15 @@ export function startDaemonControlServer({
       ...(readGuestRuntimeActionAdmission ? { readGuestRuntimeActionAdmission } : {}),
     });
 
+    if (startupControl) {
+      void startupControl.activate(app).then(resolve, reject);
+      return;
+    }
     app.listen({ port: resolveDaemonControlListenPort(process.env), host: '127.0.0.1' }, (err, address) => {
       if (err) {
         logger.debug('[CONTROL SERVER] Failed to start:', err);
-        throw err;
+        reject(err);
+        return;
       }
 
       const port = parseInt(address.split(':').pop()!);

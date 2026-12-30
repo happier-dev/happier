@@ -219,6 +219,44 @@ describe('applyModelControl', () => {
     expect(port.sentKeys).not.toContain('Escape');
   });
 
+  it('passes a fresh native model-not-found refusal through as a failure', async () => {
+    const model = 'claude-cterm2-unavailable';
+    const nativeRefusal = `\u276f /model ${model}\n  \u23bf \u00a0Model '${model}' not found`;
+    const before = `${nativeRefusal}\n${IDLE}`;
+    const after = `${nativeRefusal}\n${nativeRefusal}\n${IDLE}`;
+    const port = createFakeControlPort({ captures: [before, before, before, after] });
+    const { guard } = await makeGuard();
+
+    await expect(applyModelControl(contextFor(port, guard), model)).resolves.toMatchObject({
+      kind: 'failed',
+      reason: `Model '${model}' not found`,
+      failureCause: { code: 'provider_model_not_found', providerErrorMessage: `Model '${model}' not found` },
+    });
+  });
+
+  it('keeps waiting when only an earlier refusal for the same model remains visible', async () => {
+    const model = 'claude-cterm2-unavailable';
+    const stillVisible = `\u276f /model ${model}\n  \u23bf \u00a0Model '${model}' not found\n${IDLE}`;
+    const port = createFakeControlPort({ captures: [stillVisible, stillVisible, stillVisible] });
+    const { guard } = await makeGuard();
+
+    await expect(applyModelControl(contextFor(port, guard), model)).resolves.toMatchObject({
+      kind: 'scheduled',
+      reason: 'delivered_unverified',
+    });
+  });
+
+  it('does not interpret assistant text quoting the native refusal as a command result', async () => {
+    const model = 'claude-cterm2-unavailable';
+    const assistant = `\u276f /model ${model}\n\u25cf Model '${model}' not found\n${IDLE}`;
+    const port = createFakeControlPort({ captures: [IDLE, IDLE, IDLE, assistant] });
+    const { guard } = await makeGuard();
+
+    await expect(applyModelControl(contextFor(port, guard), model)).resolves.toMatchObject({
+      kind: 'scheduled', reason: 'delivered_unverified',
+    });
+  });
+
   it('polls past slow confirmation rendering until the confirmation appears (L2)', async () => {
     const port = createFakeControlPort({ captures: [IDLE, IDLE, IDLE, IDLE, MODEL_CONFIRMATION] });
     const { guard } = await makeGuard();

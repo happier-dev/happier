@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { makeAuthorizedHomeQrResponseForTests } from '@/auth/flows/homeQrTokenResponse.testkit';
@@ -7,8 +8,10 @@ import { renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { clearTerminalConnectPresentation, takeTerminalConnectRouteHandoff } from '@/auth/terminal/terminalConnectContinuation';
+import { clearTerminalConnectPresentation, readTerminalConnectQuestion, readTerminalConnectQuestionPresentation } from '@/auth/terminal/terminalConnectContinuation';
 import { getPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { buildHomeQrInviteDeepLink } from '@/auth/pairing/pairingUrl';
 import { encodeBase64 } from '@/encryption/base64';
@@ -75,14 +78,15 @@ it.each(['valid', 'expired'] as const)('opens Terminal for a %s pasted link with
         <RestoreScanComputerQrView embedded entryIntent="add_home" initialPairingLink={`happier://terminal?v4=${payload}`} />
     </InjectedAuthProvider>);
     await vi.waitFor(() => expect(navigation.push).toHaveBeenCalledWith('/terminal/connect'));
-    const handoff = takeTerminalConnectRouteHandoff();
+    const question = readTerminalConnectQuestion(null);
+    const presentation = question && readTerminalConnectQuestionPresentation(question);
 
     if (state === 'expired') {
-        expect(handoff?.presentation).toEqual({ kind: 'expired' });
+        expect(presentation).toEqual({ kind: 'expired' });
         expect(getPendingTerminalConnect()).toBeNull();
         expect(authRequests).toEqual([]);
     } else {
-        expect(handoff?.presentation).toMatchObject({
+        expect(presentation).toMatchObject({
             kind: 'ready',
             request: { homeConnectionDescriptor: descriptor, serverIdentityId: descriptor.homeServerIdentityId },
         });
@@ -97,8 +101,18 @@ it.each(['valid', 'expired'] as const)('opens Terminal for a %s pasted link with
     }
 });
 
-it('resumes no-Homes recovery only after exact QR credentials commit, without enrollment or focus', async () => {
+it.each(['ordinary', 'failed desktop notification'])('resumes no-Homes recovery after exact QR credentials commit (%s)', async (mode) => {
     restore = installLocalStorageMock().restore;
+    const vault = createDesktopSecureStorageBoundary();
+    let failNotification = false;
+    const nativeInvoke = vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
+        if (failNotification && command === 'desktop_app_windows_auth_changed') throw new Error('desktop notification unavailable');
+        if (command === 'start_system_task') throw new Error('local computer setup unavailable');
+        return await vault.invoke(command, args);
+    });
+    if (mode === 'failed desktop notification') {
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeInvoke, metadata: { currentWindow: { label: 'main' } } });
+    }
     const fixture = createDirectoryHttpFixture();
     fixture.state.homes = [];
     const descriptorA = { ...fixture.home.connectionDescriptor, homeServerIdentityId: 'srv_home_a',
@@ -108,6 +122,14 @@ it('resumes no-Homes recovery only after exact QR credentials commit, without en
     const activeHomeA = getActiveServerId();
     const credentialsA = { token: 'header.eyJzdWIiOiJhY2NvdW50LWEifQ.signature' };
     await TokenStorage.setCredentialsForServerUrl(homeA.serverUrl, { serverId: 'srv_home_a' }, credentialsA);
+    if (mode === 'failed desktop notification') {
+        const descriptor = fixture.home.connectionDescriptor;
+        await adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: 'current_connection_observation' });
+        await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl,
+            { serverId: descriptor.homeServerIdentityId }, { token: createAccountTokenForTests('incumbent') });
+        nativeInvoke.mockClear();
+        failNotification = true;
+    }
     const secret = new Uint8Array(32).fill(37);
     const issuedAtMs = Date.now();
     const expiresAtMs = issuedAtMs + 60_000;
@@ -149,9 +171,16 @@ it('resumes no-Homes recovery only after exact QR credentials commit, without en
                 result = await resumeAccountServicePostAuth(input, { kind: 'account_connected_no_homes' }, authenticatedHome);
             }} />
     </InjectedAuthProvider>);
-    await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
-        { serverId: fixture.home.homeServerIdentityId })).toEqual({ token: fixture.token }));
-    expect(result).toEqual({ kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId });
+    if (mode === 'failed desktop notification') {
+        await vi.waitFor(() => expect(screen?.findByTestId('enrolled-computer-setup.go-home')).toBeTruthy());
+        await act(async () => screen?.pressByTestId('enrolled-computer-setup.go-home'));
+    }
+    await vi.waitFor(() => expect(result).toEqual({ kind: 'home_enrolled', homeServerIdentityId: fixture.home.homeServerIdentityId }));
+    expect(await TokenStorage.getCredentialsForServerUrl(fixture.home.canonicalServerUrl,
+        { serverId: fixture.home.homeServerIdentityId })).toEqual({ token: fixture.token });
+    if (mode === 'failed desktop notification') {
+        expect(nativeInvoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_auth_changed')).toHaveLength(1);
+    }
     expect(getActiveServerId()).toBe(activeHomeA);
     expect(await TokenStorage.getCredentialsForServerUrl(homeA.serverUrl, { serverId: 'srv_home_a' })).toEqual(credentialsA);
     expect(fixture.state.calls.some(({ path }) => path.startsWith('/v1/account-directory/') || path === '/v1/auth/home-login')).toBe(false);

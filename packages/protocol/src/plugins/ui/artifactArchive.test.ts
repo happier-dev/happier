@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
+import { writeZipEntriesV1 } from '../../archives/zipEntriesV1.js';
+import { encodeBase64 } from '../../crypto/base64.js';
 import {
   computePluginUiArtifactFileSetSha256DigestV1,
   computePluginUiArtifactSha256DigestV1,
@@ -8,7 +10,9 @@ import {
   createPluginUiArtifactArchiveV1,
   decodePluginUiArtifactArchiveBodyV1,
   encodePluginUiArtifactArchiveBodyV1,
+  openPluginUiArtifactArchive,
   openPluginUiArtifactArchiveV1,
+  preparePluginUiArtifactArchive,
 } from './artifactArchive.js';
 
 const pluginId = 'com.acme.hosted';
@@ -42,7 +46,7 @@ function artifactGraph() {
 }
 
 describe('Plugin UI Artifact archive codec', () => {
-  it('round-trips one strict logical file graph and binds it to the expected outer digest', () => {
+  it('round-trips one strict logical file graph and binds it to the expected outer digest', async () => {
     const graph = artifactGraph();
     const archive = createPluginUiArtifactArchiveV1({
       pluginId,
@@ -76,12 +80,55 @@ describe('Plugin UI Artifact archive codec', () => {
       header: retainedHeader, body: retainedBody })).toEqual(opened);
     expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
       header: retainedHeader, body: JSON.stringify(retainedBody) })).toEqual(opened);
+    await expect(openPluginUiArtifactArchive({ pluginId, expectedArtifactDigest: graph.digest,
+      header: retainedHeader, body: JSON.stringify(retainedBody) })).resolves.toEqual(opened);
     expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
       header: retainedHeader, body: '{' })).toBeNull();
     expect(() => encodePluginUiArtifactArchiveBodyV1(retainedBody)).toThrow();
     expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: graph.digest,
       header: retainedHeader, body: { ...retainedBody, files: [...retainedBody.files,
         { relativePath: 'hosted-web/extra.js', bytesBase64: 'ZXh0cmE=' }] } })).toBeNull();
+  });
+
+  it('compresses the exact hosted files and refuses wrong bytes, sizes, and paths', async () => {
+    const graph = artifactGraph();
+    const files = [
+      { relativePath: graph.entry, bytes: entryBytes },
+      { relativePath: graph.files[1]!.relativePath, bytes: new Uint8Array(4096).fill(61) },
+    ];
+    graph.files[1] = {
+      relativePath: files[1]!.relativePath,
+      digest: computePluginUiArtifactSha256DigestV1(files[1]!.bytes),
+      byteSize: files[1]!.bytes.byteLength,
+    };
+    graph.digest = computePluginUiArtifactFileSetSha256DigestV1(files);
+    const prepared = preparePluginUiArtifactArchive({ pluginId, artifactGraph: graph, files });
+    if (!prepared) throw new Error('Expected verified source archive');
+    const body = await prepared.encodeBody({ compression: 'zip' });
+    const originalBody = await prepared.encodeBody();
+    expect(body.length).toBeLessThan(originalBody.length);
+
+    const input = { pluginId, expectedArtifactDigest: graph.digest, header: prepared.header };
+    const opened = await openPluginUiArtifactArchive({ ...input, body });
+    expect(opened?.artifactGraph).toEqual(graph);
+    expect(opened?.files).toEqual(new Map(files.map(file => [file.relativePath, file.bytes])));
+    expect(opened?.encodeBodyV1?.()).toBe(originalBody);
+
+    const asset = files[1]!;
+    const alteredFiles = [
+      { path: asset.relativePath, bytes: new Uint8Array(asset.bytes.byteLength).fill(62) },
+      { path: asset.relativePath, bytes: asset.bytes.subarray(1) },
+      { path: '../index.html', bytes: asset.bytes },
+    ];
+    for (const altered of alteredFiles) {
+      const zip = await writeZipEntriesV1([{ path: graph.entry, bytes: entryBytes }, altered], { compression: 'deflate' });
+      await expect(openPluginUiArtifactArchive({
+        ...input,
+        body: JSON.stringify({ v: 2, zipBase64: encodeBase64(zip, 'base64') }),
+      })).resolves.toBeNull();
+    }
+    await expect(openPluginUiArtifactArchive({ ...input, expectedArtifactDigest: `sha256:${'f'.repeat(64)}`, body }))
+      .resolves.toBeNull();
   });
 
   it('opens the same archive where the system orders paths differently', () => {

@@ -2,7 +2,8 @@
 # Runs a command in this checkout, or on another machine.
 #
 #   hstack-exec [--cwd=DIR] [--env=K=V] -- COMMAND [ARG...]                     here
-#   hstack-exec --worker -- COMMAND [ARG...]                                    on the freest worker
+#   hstack-exec --worker -- COMMAND [ARG...]                                    on the freest worker; one to three named test
+#                                                                               files run here while this computer has room
 #   hstack-exec --target=NAME -- COMMAND [ARG...]                               on that worker
 #   hstack-exec --base=COMMIT --patch=FILE -- COMMAND [ARG...]                  a commit with patches, on a worker
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
@@ -11,10 +12,9 @@
 # --large gives it 16 here and 20 on a worker.
 # --arch=x64 or --arch=arm64 leaves out the workers of another type, for what is compiled there and used elsewhere.
 # --required-tools=docker leaves out the workers without Docker. It knows no other tool.
-# --queue-first gives a large run the next place on a worker; if others wait without it, every second one.
-# --queue-last lets every other run of its size go first.
-# --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout. 0.2,
-# installed with yarn, runs only here.
+# Runs wait in the order they came. --queue-first counts as an hour earlier, --queue-last as an hour later. Up to three
+# named test files take a minute and are what a person waits for: they count as --queue-first.
+# --repo=CHECKOUT runs it in another checkout. 0.2, installed with yarn, runs only here.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
 # Settings (git config): happier.directTests=true makes runs here wait for free memory, each with a memory limit,
 # and sends --script runs, and those that name more than three test files, to a worker unless --local is given; the types
@@ -27,19 +27,14 @@ say() { printf '[hstack-exec] %s\n' "$*" >&2; }
 # A whole type check of the CLI, the App or the Server, by the folder it runs in or the one it names.
 whole_app_types() { # command...
   for app in cli ui server; do
-    case "${PWD#"$root"}/ $* " in
-      /apps/$app/*' '*typecheck*|/apps/$app/*' '*runTypeScriptCli*) return 0 ;;
-    esac
-    case " $* " in
-      *" --dir apps/$app "*typecheck*|*" --dir apps/$app/ "*typecheck*|*" --dir=apps/$app "*typecheck*|*" -C apps/$app "*typecheck*) return 0 ;;
-      *runTypeScriptCli*" apps/$app/"*) return 0 ;;
-    esac
+    case "${PWD#"$root"}/ $* " in */apps/$app/*' '*.test.*|*/apps/$app/*' '*.spec.*) ;;
+      *apps/$app[/\ \;\&]*typecheck*|*apps/$app[/\ \;\&]*runTypeScriptCli*|*runTypeScriptCli*apps/$app/*) return 0 ;; esac
   done
   return 1
 }
 
 parse() {
-  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' first='' last='' arch='' docker=''
+  where=here local='' script='' cwd='' env_names='' config='' base='' patches='' large='' shift_by=0 arch='' docker=''
   case "$0" in */*) root=${0%/*} ;; *) root=$(command -v -- "$0"); root=${root%/*} ;; esac
   root=$(cd "$root/../../.." && pwd -P) || exit 1; own_root=$root
   while [ $# -gt 0 ]; do
@@ -52,8 +47,8 @@ parse() {
         patches="$patches$one
 " base=${base:-HEAD} ;;
       --large) large=1 ;;
-      --queue-first) first=1 ;;
-      --queue-last) last=9 ;;
+      --queue-first) shift_by=-3600 ;;
+      --queue-last) shift_by=3600 ;;
       --arch=x64) arch=x86_64 ;;
       --arch=arm64) arch=aarch64 ;;
       --workers=?*) config=${1#--workers=} ;;
@@ -65,7 +60,6 @@ parse() {
       --local|--local-reason=*) local=1 ;;
       --required-tools=docker) docker=docker ;;
       --required-tools=*) say "$1: only docker can be asked for"; exit 64 ;;
-      --allow-target) ;;
       -*) say "unknown option $1. Use --worker or --target=NAME for another computer, --large for more memory, --base=COMMIT for another commit, and put the command after --"; exit 64 ;;
       *) break ;;
     esac
@@ -91,14 +85,22 @@ parse() {
   if [ -z "${target-}${CI-}${HSTACK_RUNNING-}${HAPPIER_DEV_TARGET_EXECUTION-}" ] && whole_app_types "$@"; then
     say 'the types of apps/cli, apps/ui and apps/server are checked after each landing (.project/tmp/P03-ASSESS-1223/ONE-LOOP.md point 4); read LANDED-types.txt there instead of running them whole'; exit 64
   fi
-  if [ "$where$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
+  # --worker names no computer, so it leaves the choice to the rule for named tests, except for tests that take a browser or services.
+  asks=$where
+  case "$where${target-}$base$large$docker$arch$([ "$shift_by" -le 0 ] || echo last) $*" in *.e2e.*|*.browser.*|*integration*) ;; 'worker '*) asks=here ;; esac
+  if [ "$asks$direct$local" = heretrue ] && [ ! -f "$root/yarn.lock" ]; then
     named=0; for one; do case "$one" in *.test.[cmjt]*|*.spec.[cmjt]*) named=$((named + 1)) ;; esac; done
-    if [ "$named" -gt 3 ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
-    # happier.directTestMaxLoad: at or above this one-minute load, named tests go to a worker too.
+    if [ "$named" -gt 3 ] && [ "$where" = here ]; then say "$named test files run on a worker; up to three run here, more with --local"; where=worker target=''; fi
+    # happier.directTestMaxLoad: at or above this one-minute load, or with less than an eighth of the memory free, named tests go to a worker too.
     busy=$(git -C "$root" config --int happier.directTestMaxLoad 2>/dev/null) || busy=''
     load=$(cut -d. -f1 /proc/loadavg 2>/dev/null) || load=''
-    if [ "$where" = here ] && [ "$named" -gt 0 ] && [ -n "$busy" ] && [ -n "$load" ] && [ "$load" -ge "$busy" ]; then
-      say "load $load is at or above $busy; the named tests run on a worker, here with --local"; where=worker target=''
+    if [ "$named" -gt 0 ] && [ "$named" -le 3 ] && [ -n "$busy" ] && [ -n "$load" ]; then
+      free=$(memory_gb MemAvailable)
+      if [ "$load" -ge "$busy" ] || [ $((free * 8)) -lt "$(memory_gb MemTotal)" ]; then
+        say "load $load, $free GB of memory free: the named tests run on a worker, here with --local"; where=worker target=''
+      elif [ "$where" = worker ]; then
+        say "load $load, $free GB of memory free: the named tests run here, on a worker with --target=NAME"; where=here
+      fi
     fi
   fi
   if [ -n "$base" ] && [ "$where" = here ]; then
@@ -106,7 +108,6 @@ parse() {
     where=worker target=''
   fi
   export HSTACK_RUNNING="${HSTACK_RUNNING:-here}"
-  [ "$where" = worker ] || borrow_modules
   if [ "$where$direct" = here ]; then exec "$@"; fi
   if [ "$where" = here ]; then run_here "$@"; else run_there "$@"; fi
 }
@@ -125,46 +126,6 @@ link_modules() { # installed folder name...
   done
 }
 
-# Lane checkouts have neither node_modules nor all packages. They use those of the main checkout; a package whose
-# folders are in the lane is taken from the lane. Repeated when either side changed.
-borrow_modules() {
-  borrowed=$root/node_modules/.borrowed
-  if [ -e "$root/node_modules" ] && [ ! -e "$borrowed" ]; then return; fi
-  main=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) && main=${main%/.git}
-  [ -d "$main/node_modules" ] && [ "$main" != "$root" ] || return 0
-  mine=$(cd "$root" && for folder in apps/*/*/ packages/*/*/ packages/plugins/*/*/; do
-    package=${folder%/*/}
-    case "$folder" in */node_modules/) ;; *) [ ! -f "$package/package.json" ] || echo "$package" ;; esac
-  done | uniq)
-  if [ "$(cat "$borrowed" 2>/dev/null)" = "$mine" ] && [ "$borrowed" -nt "$main/node_modules/.modules.yaml" ]; then return; fi
-  mkdir -p "$root/node_modules"; echo changing >"$borrowed"
-  link_modules "$main/node_modules" "$root/node_modules" @happier-dev .bin .modules.yaml
-  ln -sfn "$main/node_modules/.pnpm" "$main/node_modules/.prisma" "$root/node_modules/"
-  ln -sfn "$main" "$root/node_modules/.installed"
-  for package in $mine; do
-    [ ! -d "$main/$package/node_modules" ] || link_modules "$main/$package/node_modules" "$root/$package/node_modules" @happier-dev .bin
-  done
-  # The copied links lead to packages of the lane. Those it does not have are in the main checkout.
-  for package in . $mine; do
-    modules=$package/node_modules
-    find "$root/$modules" -maxdepth 2 -type l ! -lname '/*' 2>/dev/null | while IFS= read -r link; do
-      [ ! -f "$link" ] || continue
-      target=$(cd "$link" 2>/dev/null && pwd -P); target=${target#"$root"/}
-      case "
-$mine
-" in *"
-${target:-none}
-"*) ;; *) target=$(readlink -f "$main/$modules/${link#"$root/$modules/"}"); [ ! -e "$target" ] || ln -sfn "$target" "$link" ;; esac
-    done
-  done
-  # The native helpers of the CLI, and the notes that say which sources they were built from.
-  [ ! -d "$root/apps/cli/src" ] || (cd "$main" && find apps/cli/tools/unpacked packages/iroh-native/native \
-    apps/cli/.project/tmp/*-publication.json -type f 2>/dev/null) | while IFS= read -r file; do
-    [ -f "$root/$file" ] && [ ! -L "$root/$file" ] || { mkdir -p "$root/${file%/*}"; ln -sfn "$main/$file" "$root/$file"; }
-  done
-  printf '%s\n' "$mine" >"$borrowed"
-}
-
 # The part above also works in a plain sh, for images without bash.
 case "${BASH-}" in
   */bash) ;;
@@ -173,6 +134,66 @@ esac
 
 # Removes a folder. Tests leave read-only folders behind; files keep their mode, they are links to shared copies.
 discard() { find "$1" -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null; rm -rf "$1"; }
+
+# Leaves of a run's folder only what is, for the given list, the very file kept under its content's name and nobody wrote into:
+# that has the time of kept files. The rest goes, also what the run made. The list then lies in the folder for its end.
+# On 29 December 2026 looking at 82,000 files took about a second, and linking all of them anew 3 to 15.
+# What the installation made stays too while nobody wrote into it.
+tidy() { # folder list
+  node -e '
+    const fs = require("fs"), [run, list] = process.argv.slice(1), text = fs.readFileSync(list, "utf8");
+    const kept = process.env.HOME + "/.happier-stack/run/files/", folders = new Set();
+    const now = new Map(text.split("\n").filter(Boolean).map(line => /^(\d+) (\w+) (.*)$/.exec(line)).map(([, mode, id, name]) => [name, [mode === "100755", id]]));
+    const marks = run + "/.git/made", made = new Set(fs.existsSync(marks) ? fs.readFileSync(marks, "utf8").split("\n") : []), stay = [];
+    for (const name of [...now.keys(), ...[...made].map(line => line.replace(/^\d+ \d+ /, "")).filter(Boolean)]) {
+      for (let at = name.lastIndexOf("/"); at > 0 && !folders.has(name.slice(0, at)); at = name.lastIndexOf("/", at - 1)) folders.add(name.slice(0, at));
+    }
+    const look = folder => {
+      // A test may have closed it. With an error the whole folder goes.
+      if (!(fs.statSync(run + "/" + folder).mode & 0o200)) throw new Error(folder);
+      for (const one of fs.readdirSync(run + "/" + folder, { withFileTypes: true })) {
+        const name = folder + one.name, path = run + "/" + name, is = now.get(name);
+        if (one.isDirectory() && folders.has(name)) { look(name + "/"); continue; }
+        if (one.isFile() && is) {
+          const [runs, id] = is, at = fs.lstatSync(path);
+          const same = fs.lstatSync(kept + id.slice(0, 2) + "/" + id + (runs ? ".run" : ""), { throwIfNoEntry: false });
+          if (same?.ino === at.ino && at.mtimeMs === 1e12 && (at.mode & 0o777) === (runs ? 0o755 : 0o644)) continue;
+        } else if (one.isFile()) {
+          const at = fs.lstatSync(path), line = at.size + " " + Math.floor(at.mtimeMs / 1000) + " " + name;
+          if (made.has(line)) { stay.push(line); continue; }
+        }
+        fs.rmSync(path, { recursive: true, force: true });
+      }
+    };
+    look(""); fs.mkdirSync(run + "/.git"); fs.writeFileSync(run + "/.git/kept", text); fs.writeFileSync(marks, stay.join("\n"));' "$@" 2>/dev/null
+}
+
+# Puts what the installation made beside the sources: as copies, because what is not a package may be written again. A place
+# keeps those that the next installation has with the same size and time. On 30 December 2026 each run wrote 190 MB here.
+made_files() { # installed-files run names
+  node -e '
+    const fs = require("fs"), { dirname } = require("path"), [from, run, names] = process.argv.slice(1), list = run + "/.git/made";
+    const sent = new Set(fs.readFileSync(names, "utf8").split("\n")), now = new Map();
+    const look = folder => {
+      for (const one of fs.readdirSync(from + "/" + folder, { withFileTypes: true })) {
+        const name = folder + one.name;
+        if (one.isDirectory()) { if (one.name !== "node_modules" && name !== "apps/cli/tools") look(name + "/"); }
+        else if (one.isFile() && !sent.has(name)) now.set(name, fs.statSync(from + "/" + name));
+      }
+    };
+    look("");
+    const line = name => now.has(name) && now.get(name).size + " " + Math.floor(now.get(name).mtimeMs / 1000) + " " + name, here = new Set();
+    for (const old of fs.existsSync(list) ? fs.readFileSync(list, "utf8").split("\n").filter(Boolean) : []) {
+      const name = old.replace(/^\d+ \d+ /, "");
+      if (line(name) === old) here.add(name); else fs.rmSync(run + "/" + name, { force: true });
+    }
+    for (const [name, { atime, mtime }] of now) {
+      if (here.has(name)) continue;
+      const to = run + "/" + name;
+      fs.mkdirSync(dirname(to), { recursive: true }); fs.copyFileSync(from + "/" + name, to, fs.constants.COPYFILE_FICLONE); fs.utimesSync(to, atime, mtime);
+    }
+    fs.mkdirSync(dirname(list), { recursive: true }); fs.writeFileSync(list, [...now.keys()].map(line).join("\n"));' "$@"
+}
 
 # Ends the programs of this user that work in a folder. A test can start one in a systemd scope of its own, which
 # stays when the scope of the run is stopped.
@@ -209,7 +230,10 @@ end_run() { # stop-command folders
   eval "$1"
   aside=${run%/*}/gone.$$.$RANDOM
   case "$run" in
-    */.happier-stack/run/runs/*) exec 6>"${run%/runs/*}/places/gone"; lock -s 6; ! mv "$run" "$aside" || { set -- "$1" "$aside${2#"$run"}"; exec 5>&-; } ;;
+    */.happier-stack/run/runs/*)
+      # The next run here takes over the sources.
+      if [ -e "$run/.git/kept" ] && end_programs "$run" && tidy "$run" "$run/.git/kept"; then set -- "$1" "${2#"$run"}"; exec 5>&-
+      else exec 6>"${run%/runs/*}/places/gone"; lock -s 6; ! mv "$run" "$aside" || { set -- "$1" "$aside${2#"$run"}"; exec 5>&-; }; fi ;;
   esac
   printf '%s\n' "$2" | while IFS= read -r folder; do [ -z "$folder" ] || { end_programs "$folder"; discard "$folder"; }; done
 }
@@ -219,7 +243,7 @@ run_scoped() { # memory-limit folders(newline separated) command...
   limit=$1 folders=$2; shift 2
   unit=hstack-run-$$-$(date +%s)
   [ -n "${XDG_RUNTIME_DIR-}" ] || [ ! -d "/run/user/$(id -u)" ] || export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-  [ -n "$large" ] && more='' || more=' With --large it may use more.'
+  [ -n "$large" ] || [ "$limit" = 20G ] && more='' || more=' With --large it may use more.'
   # esbuild and the TypeScript compiler let their memory grow far beyond what they need: a whole CLI build
   # took 19.9 GB without this limit, 13.7 GB with it, in the same time.
   export GOMEMLIMIT="${GOMEMLIMIT:-7GiB}"
@@ -416,50 +440,62 @@ trim_cache() { # mark bytes folders...
     nice find "$@" -type f -exec chmod u+rw {} +) </dev/null >/dev/null 2>&1 &
 }
 
-# What the runs that just started will still take, given what a small and a large one takes. Without this, many runs that
-# start at the same time all see the same free disk and memory and fill it together. Most small runs are done with
-# starting after three minutes; the large ones build for up to ten.
-still_takes() { # small large
-  local start sum=0
-  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -3 -o -name 'large-*.start' -mmin -10 \) 2>/dev/null); do
-    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) sum=$((sum + $1)) ;; *) sum=$((sum + $2)) ;; esac
-  done
-  echo "$sum"
+# Removes what runs kept and none used lately. Started with every run, and whenever a launcher asks this worker for room: one
+# that is full, or that is set to take no runs, would otherwise keep up to 24 GB and never get room again.
+# What a run uses it holds by links of its own, so a kept file can go at any time. Beside the run and every ten minutes:
+# on 28 December 2026 looking took 6 seconds on a full worker, and deleting 16 GB 90. What no run used for an hour is sent
+# again when one needs it: two days later 8 such GB closed the places for large runs.
+trim_kept() {
+  cd "$HOME/.happier-stack/run" 2>/dev/null || return 0
+  # Below 40 GB the cache keeps less: on 30 December 2026 a disk had 10 GB free, and runs need 20 to start.
+  local left most=12e9; left=$(free_disk_mb .); [ "$left" -ge 40000 ] || most=4e9
+  if [ "$left" -lt 60000 ] && [ -z "$(find trimmed-files -mmin -10 2>/dev/null)" ]; then
+    # Those with more links are in the folder of a place, and deleting them would free nothing.
+    touch trimmed-files; rm -f $(find runs/*/.git/kept -mmin +360 2>/dev/null)
+    nice find files -type f -links 1 -cmin +60 -delete </dev/null >/dev/null 2>&1 &
+  fi
+  # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
+  trim_cache trimmed-cache "$most" cache
 }
-
-# Most small runs write 0.3 GB, a few and the large ones more.
-disk_left_mb() { echo $(($(free_disk_mb "$HOME") - $(still_takes 1500 4000))); }
 
 memory_gb() { awk -v name="$1:" '$1 == name { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null; }
 
 # Sets memory to the GB a run can get now, and what to the words for it. All runs share a slice. Where that has a limit
 # of its own, it can be full while the host has memory left, and the system then kills a process of any run in it.
-free_memory() {
-  local slice left starting
+free_memory() { # GB-that-stay-free
+  local slice left starting start
   slice=/sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/happier.slice/happier-jobs.slice
   memory=$(memory_gb MemAvailable) what='of memory free'
+  if [ "${1:-0}" -gt 0 ]; then memory=$((${memory:-0} - $1)) what="$what beyond the $1 that stay free"; fi
   # The limit less what is used, but files and lists that the system gives up when memory gets short count as free.
   left=$(awk '$1 == "max" { exit } NF == 1 { left += seen++ ? -$1 : $1 }
     $1 == "inactive_file" || $1 == "slab_reclaimable" { left += $2 }
     END { if (seen > 1) print int(left / 1073741824) }' "$slice/memory.max" "$slice/memory.current" "$slice/memory.stat" 2>/dev/null)
   if [ -n "$left" ] && [ "$left" -lt "${memory:-0}" ]; then memory=$left what='left for jobs'; fi
-  # On 27 December 2026 small runs reached 3 to 5 GB and large ones 10 to 11 GB while they started. On average they have half.
-  starting=$(still_takes 2 6)
+  # Without this, runs that start at the same time all see the same free memory and fill it together. On 29 December 2026
+  # a small run grew by 2 GB in its first minute and by less than 1 after it, a large one by 3 in any three minutes.
+  starting=0
+  for start in $(find "$HOME/.happier-stack/run/places" \( -name 'small-*.start' -mmin -1 -o -name 'large-*.start' -mmin -3 \) 2>/dev/null); do
+    (lock -n 5) 5>"${start%.start}" || case "$start" in */small-*) starting=$((starting + 2)) ;; *) starting=$((starting + 3)) ;; esac
+  done
   if [ "$starting" -gt 0 ]; then memory=$((${memory:-0} - starting)) what="$what, less what runs that just started will use"; fi
 }
 
-# How many runs a worker takes: one large one per 32 GB, which may use 16 GB (20 with --large), and one small one per
-# 16 GB, which may use 8. Small are runs that name their test files and runs of a patch.
-default_places() { # size
-  places=$(memory_gb MemTotal); [ "$1" = small ] && places=$((${places:-0} / 16)) || places=$((${places:-0} / 32))
+# The most runs of one size a worker takes; before that its free memory and its load decide. A large run may use
+# 20 GB, a small one 8. Small are runs that name their test files and runs of a patch.
+default_places() {
+  places=$(memory_gb MemTotal); places=$((${places:-0} / 16))
   [ "$places" -ge 1 ] || places=1; echo "$places"
 }
 
-# What has to be free, in GB, before a run starts.
-needed_memory() { if [ "$1" = small ]; then echo 12; elif [ -n "$large" ]; then echo 24; else echo 20; fi; }
+# What stays free on a worker for emergencies, in GB. A small computer would then hardly ever take a run.
+emergency_memory() { local total; total=$(memory_gb MemTotal); if [ "${total:-0}" -ge 100 ]; then echo 10; else echo 0; fi; }
 
-# What has to be free on the disk, in GB. The small runs measured on 27 December 2026 wrote 0.3 to 2.6 GB.
-needed_disk() { if [ "$1" = small ]; then echo 12; else echo 20; fi; }
+# What has to be free beyond that, in GB, before a run starts, small or large. A small one cannot use more, and half of 200
+# large ones never had more than 7, the largest kind 13. One number, so that neither kind takes the memory the other waits for.
+needed_memory=8
+# What has to be free on the disk, in GB. Runs write up to 3, and what a worker keeps is trimmed below 60.
+needed_disk=20
 
 # Places of this worker no run holds.
 free_here() { # size places
@@ -470,21 +506,9 @@ free_here() { # size places
   echo "$free"
 }
 
-# Sets how many runs of this size can start here now, by places, memory and disk, and the room for them: the free memory in
-# GB, or four times the disk above what a run needs if that is less, as a run takes about 4 GB of disk where it takes 16 GB of memory.
+# Sets how many runs of this size can start here now, by places and memory.
 count_room() { # size places
-  free=$(free_here "$1" "$2"); room=$((($(disk_left_mb) / 1000 - $(needed_disk "$1")) * 4))
-  [ "$room" -lt "${memory:-$room}" ] || room=${memory:-$room}
-  fit=$((room / $(needed_memory "$1"))); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
-}
-
-# Runs with --queue-first and those without leave a mark at each try. While both kinds wait, and one more run fits, they take
-# turns: when those with it came first every time, the others waited for nine hours.
-gives_way() { # size
-  mark=$HOME/.happier-stack/run/places/$1.waits-
-  touch "$mark${first:-0}"
-  [ "$(cat "$HOME/.happier-stack/run/places/$1.last" 2>/dev/null || echo 0)" = "${first:-0}" ] \
-    && [ -n "$(find "$mark$((1 - ${first:-0}))" -mmin -0.5 2>/dev/null)" ]
+  free=$(free_here "$1" "$2"); fit=$((${memory:-0} / needed_memory)); [ "$fit" -ge 1 ] || fit=1; [ "$fit" -le "$free" ] || fit=$free
 }
 
 # Says what this worker lacks of what a run needs: docker, a type of computer, or both.
@@ -500,30 +524,27 @@ probe_worker() { # caller size needs places
   [ "$(uname)" = Linux ] || { echo 'not Linux, used only by name'; return; }
   [ "$1" != "$(hostname)" ] || { echo 'this computer'; return; }
   command -v pnpm >/dev/null || { echo 'pnpm is missing'; return; }
-  disk=$(( $(disk_left_mb) / 1000 )); [ "$disk" -ge "$(needed_disk "$2")" ] || { echo "$disk GB of disk left ($(($(free_disk_mb "$HOME") / 1000)) free, less what runs that just started will write), needs $(needed_disk "$2")"; return; }
+  trim_kept
+  disk=$(($(free_disk_mb "$HOME") / 1000)); [ "$disk" -ge "$needed_disk" ] || { echo "$disk GB of disk free, needs $needed_disk"; return; }
   why=$(lacks "$3"); [ -z "$why" ] || { echo "$why"; return; }
+  # Only against a collapse: more runs than cores still finish sooner than runs that wait.
+  load=$(cut -d. -f1 /proc/loadavg); [ "$load" -lt $(($(nproc) * 5 / 2)) ] || { echo "load $load, takes runs below $(($(nproc) * 5 / 2))"; return; }
   mkdir -p "$HOME/.happier-stack/run/places" || return
-  free_memory
-  if [ "${memory:-0}" -lt "$(needed_memory "$2")" ]; then
-    # It waits for memory: the others hold back for it, but not on a small computer, where it would hardly ever get so much.
-    [ "$(memory_gb MemTotal)" -lt $((2 * $(needed_memory "$2"))) ] || gives_way "$2"
-    echo "$memory GB $what, needs $(needed_memory "$2")"; return
-  fi
-  count_room "$2" "${4:-$(default_places "$2")}"
-  if gives_way "$2" && [ "$fit" -le 1 ]; then echo "a run with${first:+out} --queue-first is next"; return; fi
-  [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places "$2")} places for $2 runs are taken"; return; }
-  echo "$room $fit"
+  free_memory "$(emergency_memory)"
+  if [ "${memory:-0}" -lt "$needed_memory" ]; then echo "$memory GB $what, needs $needed_memory"; return; fi
+  count_room "$2" "${4:-$(default_places)}"
+  [ "$free" -gt 0 ] || { echo "all ${4:-$(default_places)} places for $2 runs are taken"; return; }
+  echo "${memory:-0} $fit"
 }
 
 # The programs that CLI tests expect to find: the Go process helper, the Rust Session holder and the Iroh addon.
-# With "host" only those for this computer, as most tests need. The check after a landing wants all of them.
-# With "taken" the files of an earlier build are here: what is still current is not compiled again.
+# What an earlier installation built from the same sources is taken, not compiled again.
 build_native() {
   export PATH="$HOME/.cargo/bin:$PATH" CARGO_TARGET_DIR="$PWD/../cargo"
-  node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform "${1:-session-targets}" \
+  node packages/iroh-native/scripts/ensure-rust-toolchain.mjs --platform session-targets \
     && node --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module \
-      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli", undefined, { sessionTargets: process.argv[1] !== "host" })' "${1-}" \
-    && { [ "${2-}" = taken ] || node packages/iroh-native/scripts/build-node-addon.mjs --addon-only; }
+      -e 'await (await import(process.cwd() + "/apps/cli/src/test-setup.ts")).prepareNativeCustody(process.cwd() + "/apps/cli")' \
+    && node packages/iroh-native/scripts/build-node-addon.mjs --addon-only
   set -- $?; rm -rf ../cargo; return "$1"
 }
 
@@ -535,25 +556,22 @@ serve() { # checkout-id folder wait size places needs command...
   base=$HOME/.happier-stack/run; mirror=$base/mirrors/$id
   mkdir -p "$base/places" "$base/runs" "$base/files" "$base/cache" "$mirror" && cd "$base" || exit 1
   # Folders of runs that ended without cleaning up, and the installations of checkouts that nobody used for three days.
-  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
+  for old in runs/*; do place=${old##*/}; [ ! -d "$old" ] || [ -e "$old/.git/kept" ] || (lock -n 5 && discard "$old") 5>"places/${place%%.*}"; done
   touch "$mirror/used"
   find mirrors -mindepth 2 -maxdepth 2 -name used -mtime +3 | while IFS= read -r old; do rm -rf "${old%/used}"; done
-  # What a run uses it holds by links of its own, so a kept file can go at any time.
-  [ "$(free_disk_mb "$base")" -ge 30000 ] || find files -type f -cmin +1440 -delete
-  # On 28 December 2026 the runs of half an hour read 11 GB, and 22 GB lay there after an hour.
-  trim_cache trimmed-cache 12e9 cache
-  if [ "$(free_disk_mb "$base")" -lt 8600 ]; then say 'this worker has less than 8.6 GB of free disk'; exit 75; fi
-  places=${places:-$(default_places "$size")} needed=$(needed_memory "$size")
+  trim_kept
+  places=${places:-$(default_places)}
   said=''
   while :; do
-    free_memory; count_room "$size" "$places"
-    if ! { gives_way "$size" && [ "$fit" -le 1 ]; } && [ "${memory:-$needed}" -ge "$needed" ]; then
+    free_memory "$(emergency_memory)"
+    if [ "${memory:-$needed_memory}" -ge "$needed_memory" ] && [ "$(free_disk_mb "$base")" -ge "${needed_disk}000" ]; then
       for place in $(seq "$places"); do
         place=$size-$place; exec 5>"places/$place"; lock -n 5 || continue
         # Counted at once, so that runs that start together see each other; what is kept for this one doesn't count against it.
         touch "places/$place.start"
-        [ "$wait" = 0 ] && floor=$(needed_disk "$size")000 || floor=8600; [ "$size" = small ] && own=1500 || own=4000
-        [ $(($(disk_left_mb) + own)) -lt "$floor" ] || break 2
+        [ "$size" = small ] && uses=2 || uses=3
+        free_memory "$(emergency_memory)"
+        if [ -z "$(memory_gb MemTotal)" ] || [ $((memory + uses)) -ge "$needed_memory" ]; then break 2; fi
         exec 5>&-; break
       done
     fi
@@ -562,7 +580,6 @@ serve() { # checkout-id folder wait size places needs command...
     # At the end of the input, read returns at once; the exit code differs between versions of bash.
     said=1 before=$SECONDS; read -r -t 3 _; [ $((SECONDS - before)) -ge 2 ] || exit 1
   done
-  echo "${first:-0}" >"places/$size.last"; rm -f "places/$size.waits-${first:-0}"
   # The caller leaves the line now, so that the next one can take another place.
   echo ready
   # A hard link takes no time and no disk, but a write into it reaches every run that shares the file. So only tests and type
@@ -572,12 +589,16 @@ serve() { # checkout-id folder wait size places needs command...
   case " $*" in
     *test*|*typecheck*|*runTypeScriptCli*) writes_sources "$*" || copied='generated|(^|/)package\.json$' ;;
   esac
-  run=$base/runs/$place; discard "$run"
+  run=$base/runs/$place
+  # Copies would take 1.8 GB in each place, so they get a folder of their own that goes with the run.
+  [ "${copied:0:1}" != '^' ] || run=$run.own
+  [ -e "$run/.git/kept" ] || discard "$run"
   # Copying would otherwise go into the folder that is still there.
-  if [ -e "$run" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
-  list=$base/places/$place.list; rm -rf "$list"; mkdir "$run" "$list" || exit 1
+  if [ -e "$run" ] && [ ! -e "$run/.git/kept" ]; then say "could not remove $run on $(hostname); remove it there by hand"; exit 75; fi
+  list=$base/places/$place.list; rm -rf "$list"; mkdir -p "$run" "$list" || exit 1
   # The caller names every file with its content, and sends the contents this worker does not have.
   read -r bytes; head -c "$bytes" | gzip -dc >"$list/files"
+  case "$run" in *.own) ;; *) tidy "$run" "$list/files" || { discard "$run"; mkdir "$run"; tidy "$run" "$list/files"; } || exit 1 ;; esac
   kept_files "$list/files" "$run" "$copied" </dev/null >"$list/missing" || { rm -rf "$list"; exit 1; }
   if [ -s "$list/missing" ]; then
     # One run at a time receives contents: those that come together to a worker without them would each write all.
@@ -589,7 +610,7 @@ serve() { # checkout-id folder wait size places needs command...
   exec 6>&-
   cut -d' ' -f3- "$list/files" | LC_ALL=C sort >"$list/names"
   # Dependencies: one installed copy per state of the files that decide them, shared by all runs with that state.
-  # Of a package.json, the exports and the scripts that no installation runs do not count.
+  # Of a package.json, the exports, the files to publish and the scripts that no installation runs do not count.
   native=$(cd "$run" && {
     declare -f build_native
     grep -E '^(apps/cli/native|packages/iroh-native)/.*\.(rs|go|toml|lock|mod|sum|mjs)$' "$list/names" | tr '\n' '\0' | xargs -0 cksum
@@ -602,15 +623,16 @@ serve() { # checkout-id folder wait size places needs command...
       for (const file of fs.readFileSync(0, "utf8").trim().split("\n")) {
         let text = fs.readFileSync(file, "utf8");
         try {
-          const { exports, scripts = {}, ...rest } = JSON.parse(text);
+          const { exports, files, scripts = {}, ...rest } = JSON.parse(text);
           text = JSON.stringify([rest, Object.entries(scripts).filter(([name]) => /install|prepare|^generate/.test(name))]);
         } catch {}
         console.log(file, text);
       }'
   } | cksum | tr ' ' -)
   installed=$mirror/installed-$state
-  # The five used last stay: checkouts of other versions take turns. Each takes 0.5 GB, the rest are links to pnpm's store.
-  for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +5); do
+  # The ten used last stay: checkouts of other versions take turns, 13 of them in one hour on 28 December 2026. Each takes
+  # 0.8 GB, the rest are links to pnpm's store; a new one took 2 to 5 minutes on a busy worker.
+  for old in $(ls -t "$mirror"/installed-*.ok 2>/dev/null | grep -Fvx "$installed.ok" | tail -n +10); do
     old=${old%.ok}; (lock -n 7 && rm -rf "$old.ok" "$old") 7>"$old.lock"
   done
   # An installation that was broken off has no mark, and nobody holds its lock.
@@ -622,57 +644,83 @@ serve() { # checkout-id folder wait size places needs command...
     lock -n 7 && first=1 || first=''
     if [ -z "$first" ]; then
       say 'another run is installing the same dependencies; waiting'
-      lock -s 7; [ -f "$installed.ok" ] || lock 7
+      # Whoever got the lock alone would keep it through its run, and those behind it would go one after another.
+      until [ -f "$installed.ok" ] || lock -n 7; do sleep 1; done
     fi
     if [ ! -f "$installed.ok" ]; then
       say 'installing dependencies on the worker'
       rm -rf "$installed"; mkdir "$installed"; cp -Rp "$run" "$installed/files"
+      # Not what an earlier installation made, which the place still has.
+      (cd "$installed/files" && sed 's/^[0-9]* [0-9]* //' .git/made 2>/dev/null | tr '\n' '\0' | xargs -0 rm -f --; rm -rf .git)
       # Without the scopes named here every package would be built, from the caller's half-finished edits.
       # The native helpers take minutes to compile. An installation with the same sources for them has them already.
-      earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1) taken=''
+      earlier=$(grep -lxF "$native" "$mirror"/installed-*/native 2>/dev/null | head -n 1)
       (cd "$installed/files" && export HAPPIER_INSTALL_SCOPE=ui,cli && pnpm install --frozen-lockfile \
         && { pnpm --dir apps/server run generate:providers || say 'the database clients could not be generated'
-          [ -z "$earlier" ] || ! (set -o pipefail; cd "${earlier%/native}/files" && tar -cf - apps/cli/tools/unpacked/happier-process-custody* \
-            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -) || taken=taken
-          if build_native host "$taken"; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
+          [ -z "$earlier" ] || (cd "${earlier%/native}/files" && tar -cf - $(ls -d apps/cli/tools/unpacked/{happier-process-custody*,targets} 2>/dev/null) \
+            apps/cli/.project/tmp/*-publication.json packages/iroh-native/native | tar -C "$installed/files" -xf -)
+          if build_native; then echo "$native" >"$installed/native"; else say 'the native helpers could not be built'; fi; }) \
         </dev/null >"$installed/install.log" 2>&1 || { tail -30 "$installed/install.log" >&2; rm -rf "$list"; discard "$installed"; exit 1; }
       grep -F '[hstack-exec]' "$installed/install.log" >&2
       # Only what the installation added stays.
       mv "$installed/files/node_modules" "$installed/"
-      (cd "$installed/files" && tr '\n' '\0' <"$list/names" | xargs -0 rm -f --; find . -type d -empty -delete)
+      # A foreign package inside one of ours goes aside, and a link takes its place: 26,000 of 31,000 files on 29 December 2026.
+      (cd "$installed/files" && find . -name node_modules -prune | while IFS= read -r own; do
+        for one in "$own"/[!@]* "$own"/@*/*; do
+          [ -d "$one" ] && [ ! -L "$one" ] || continue
+          one=${one#./}; mkdir -p "$installed/nested/${one%/*}" && mv "$one" "$installed/nested/$one" && ln -s "$installed/nested/$one" "$one"
+        done
+      done)
+      # A generated file stays also when this run brought it along: without it, the others that share this installation fail.
+      (cd "$installed/files" && git init -q && git check-ignore --no-index --stdin <"$list/names" | LC_ALL=C comm -23 "$list/names" - \
+        | tr '\n' '\0' | xargs -0 rm -f --; rm -rf .git; find . -type d -empty -delete)
+      # Installations mostly make the same files. A time from the content, newer than that of the sources, says so.
+      (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print) | node -e '
+        const fs = require("fs");
+        for (const name of fs.readFileSync(0, "utf8").split("\n").filter(Boolean)) {
+          const file = process.argv[1] + "/" + name, sum = require("crypto").createHash("sha1").update(fs.readFileSync(file)).digest();
+          fs.utimesSync(file, 11e8 + sum.readUInt32BE() % 5e8, 11e8 + sum.readUInt32BE() % 5e8);
+        }' "$installed/files"
       touch "$installed.ok"
     fi
   fi
   touch -c "$installed.ok"
   lock -s 7
-  # What the installation made comes to the sources, as links; what is not a package may be written again, so it is copied.
-  (cd "$installed/files" && find . -name node_modules -prune -o -path ./apps/cli/tools -prune -o -type f -print | sed 's,^\./,,' \
-    | LC_ALL=C sort | LC_ALL=C comm -23 - "$list/names" | tar -cf - -T -) | tar -C "$run" -xf -
+  made_files "$installed/files" "$run" "$list/names" || exit 1
+  # The rest of it comes as links.
   if cp --version >/dev/null 2>&1; then link='cp -al --update=none'; else link='cp -Rpcn'; fi
   # The one of macOS also ends with 1, without a word, when a file is already there.
   words=$($link "$installed/files/." "$run/" 2>&1) || [ -z "$words" ] || { printf '%s\n' "$words" >&2; exit 1; }
   link_modules "$installed/node_modules" "$run/node_modules" @happier-dev .prisma .bin .modules.yaml
   ln -s "$installed" "$run/node_modules/.installed"
-  # Generating the database clients writes into this one.
+  # The database clients are looked for beside this one, so it needs a folder here. Nobody writes into its files.
   if [ -d "$installed/node_modules/@prisma/client" ]; then
     rm "$run/node_modules/@prisma"; mkdir "$run/node_modules/@prisma"
     ln -s "$installed/node_modules/@prisma/"* "$run/node_modules/@prisma/"
-    rm "$run/node_modules/@prisma/client"; cp -Rp "$installed/node_modules/@prisma/client" "$run/node_modules/@prisma/"
+    rm "$run/node_modules/@prisma/client"; $link "$installed/node_modules/@prisma/client" "$run/node_modules/@prisma/"
   fi
   # For commands that ask Git for the list of files.
-  (cd "$run" && git init -q && git add -N .) >/dev/null 2>&1
+  (cd "$run" && git init -q && sed $'s/ /\t/2' "$list/files" | git update-index --index-info) >/dev/null 2>&1
   rm -rf "$list"
   temporary=$(mktemp -d /tmp/hs.XXXXXX); export TMPDIR="$temporary" HSTACK_RUNNING=worker
-  # Translating the sources takes most of the time of a test run. What Vitest keeps names the files by their full path, so
-  # each place has a cache of its own: the runs in it have the same folder. It names installed packages by
-  # their path too, so each installation has its own: with the paths of two of them a run loads Vitest twice.
-  export VITEST_FS_MODULE_CACHE_PATH="$base/cache/$place/${installed##*/}"; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
+  # Translating the sources takes most of the time of a test run, so all runs share what Vitest keeps. Our patch to Vitest
+  # leaves the two folders named here out of it; a checkout from before that patch keeps nothing. Other versions of foreign
+  # packages may translate differently and get a cache of their own, and so do the installations from before `nested`: a
+  # translation names the files it imports, and those lie elsewhere there.
+  if grep -qs VITEST_FS_MODULE_CACHE_FOLDERS "$run"/patches/vitest@*; then
+    export VITEST_FS_MODULE_CACHE_FOLDERS="[\"$run\",\"$installed\"]"
+    VITEST_FS_MODULE_CACHE_PATH=$base/cache/vitest-$([ ! -d "$installed/nested" ] || echo nested-)$(awk '/^[^ ]/ { skip = /^importers:/ } !skip' "$run/pnpm-lock.yaml" | cksum | tr ' ' -)
+    export VITEST_FS_MODULE_CACHE_PATH; mkdir -p "$VITEST_FS_MODULE_CACHE_PATH/_metadata.json"
+  else export VITEST_FS_MODULE_CACHE=false; fi
+  # What a Home, a daemon or a Session keeps that a run starts from source names the files by their full path, so each
+  # place has its own: the runs in it have the same folder. On 28 December 2026 two slow tests with one of each took 65 and
+  # 50 seconds with this, and 221 and 180 without. The loader takes the folder only from a one-shot run.
+  export HAPPIER_SOURCE_RUNTIME_ONE_SHOT=1 HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR="$base/cache/$place/sources"; mkdir -p "$HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR"
   cd "$run/$folder" || exit 1
   exec 3<&0
   ( while read -r _ <&3; do :; done; kill -TERM $$ ) 5>&- 7>&- >/dev/null 2>&1 &
   trap 'exit 143' TERM
-  # 4 GB less than what had to be free.
-  limit=$((needed - 4))G
+  if [ "$size" = small ]; then limit=8G; else limit=20G; fi
   name_tests "$run" "$@"
   run_scoped "$limit" "$run
 $temporary" "${command[@]}" </dev/null
@@ -697,39 +745,44 @@ run_there() {
     while IFS= read -r one; do
       [ -z "$one" ] || git -C "$root" apply --cached "$one" || { say "$one does not apply to $base"; exit 1; }
     done <<<"$patches"
+    # Its 11 MB are made again once there is a place: on 30 December 2026 the runs that waited held 5 GB of them.
+    base=$(git -C "$root" write-tree) && rm "$GIT_INDEX_FILE" || exit 1
   fi
-  size=large needs=- front=''; [ -z "$base" ] || size=small
+  size=large brief=''; [ -z "$base" ] || size=small
   case "$folder $*" in
     # Builds every package before the first test.
     *apps/cli*vitest.integration.config*) size=large ;;
-    # Starts a Server, a daemon and an Agent, often with a database in Docker.
-    *.slow.e2e.test.*) size=large needs=docker ;;
-    *.test.[cmjt]*|*.spec.[cmjt]*) size=small ;;
+    # Starts a Server, a daemon and an Agent.
+    *.slow.e2e.test.*) size=large ;;
+    *.test.[cmjt]*|*.spec.[cmjt]*) size=small; [ "$(grep -oE '\.(test|spec)\.[cmjt]' <<<"$*" | wc -l)" -gt 3 ] || brief=yes ;;
+    # The check after each landing reads the types of all small packages in one run.
+    *landed/check.mjs\ --types*) size=small ;;
     *apps/docs*types:check*|*apps/docs*typecheck*|*apps/docs*check:content*) size=small ;;
     # The types of one package take 2 GB of memory; those of an app and of the test package, which reads the apps, more.
-    *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*tsc\ -p\ packages/tests*) size=large ;;
-    *packages/*typecheck*|*packages/*runTypeScriptCli*|*tsc\ -p\ packages/*) size=small front=0 ;;
+    *apps/*typecheck*|*apps/*runTypeScriptCli*|*packages/tests*typecheck*|*runTypeScriptCli*packages/tests*|*tsc\ -p\ packages/tests*) size=large ;;
+    *packages/*typecheck*|*packages/*runTypeScriptCli*|*runTypeScriptCli*\ packages/*|*tsc\ -p\ packages/*) size=small ;;
     *typecheck*|*runTypeScriptCli*) size=large ;;
   esac
-  [ -z "$large" ] || size=large
-  front=${last:-$front}
-  # With a priority that everybody asks for, those who don't would never get a turn.
-  [ -z "$first" ] || [ "$size" = large ] || { first=''; say '--queue-first has no effect for small runs; name a computer with room: --worker --target=<name>'; }
-  needs=${docker:-$needs}${arch:+,$arch}
-  # A worker chosen by name was not asked before; a file name alone does not make it refuse.
-  insist=-; [ -z "$target" ] || insist=${docker:--}${arch:+,$arch}
+  [ -z "$large" ] || size=large brief=''
+  [ -z "$brief" ] || [ "$shift_by" -gt 0 ] || shift_by=-3600
+  needs=${docker:--}${arch:+,$arch}
+  # A worker chosen by name was not asked before.
+  insist=-; [ -z "$target" ] || insist=$needs
   # All checkouts of one repository share their installations.
   id=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir) || exit 1
-  answers=$id/direct-tests/answers; mkdir -p "$answers" || exit 1; id=${id%/.git}
+  # Launchers that wait share what a worker answered.
+  answers=$id/direct-tests/answers-13; mkdir -p "$answers" || exit 1; id=${id%/.git}
   id=${id##*/}-$(printf %s "$(hostname):$id" | cksum | cut -d' ' -f1)
-  functions=$(declare -f say discard end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache still_takes disk_left_mb memory_gb free_memory default_places needed_memory needed_disk free_here count_room gives_way lacks probe_worker name_tests run_scoped build_native serve)
-  # Runs that wait for the same thing go in the order they came, the types of one package before all other small runs. Each holds a lock on its mark, so one that was killed counts no more.
+  functions=$(declare -p needed_memory needed_disk; declare -f say discard tidy made_files end_programs after_me end_run link_modules lock writes_sources kept_files free_disk_mb trim_cache trim_kept memory_gb free_memory emergency_memory default_places free_here count_room lacks probe_worker name_tests run_scoped build_native serve)
+  # Runs that wait for the same thing go in the order they came. Each holds a lock on its mark, so one that was killed counts no more.
   turn=
   if [ -z "$target" ]; then
-    turn=$answers/turn.$size${large:+.20}.$needs.${first:-0}; mkdir -p "$turn"; turn=$turn/$front$(date +%s%N).$$
+    turn=$answers/turn.$size.$needs; mkdir -p "$turn"; turn=$turn/$(($(date +%s) + shift_by)).$$
     exec 7>"$turn"; lock 7
     kind=${turn%/*}; kind=${kind##*/turn.}
   fi
+  # The sort of some Linux systems starts a thread for each processor, also for two lines.
+  one_thread=; case "$OSTYPE" in linux*) one_thread=--parallel=1 ;; esac
   while :; do
     # Only those at the front ask the workers: with 200 runs waiting, their questions alone filled this computer.
     [ -z "$turn" ] || [ ! -s "$own/workers" ] || ! ahead $(($(grep -c 'true$' "$own/workers") + $(free_places "$answers"/*."${kind-}".*))) || continue
@@ -750,7 +803,7 @@ run_there() {
         ask_worker & asked="$asked $!"
       done <"$own/workers"
       wait $asked
-      free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
+      free=$(cd "$own" && grep -Ex '[0-9]+ [0-9]+' probe.* /dev/null | sort $one_thread -t: -k2,2rn | sed 's/^probe\.\(.*\):.*/\1/')
       # As many free places are left to those who have waited longer.
       ! ahead "$(free_places "$own"/answer.*)" || continue
       while IFS= read -r one; do
@@ -761,7 +814,7 @@ run_there() {
       if [ -z "$name" ]; then
         why=$(reasons)
         # Said again when a reason changes; numbers do all the time.
-        [ "${why//[0-9]/}" = "${said-}" ] || { say "$(why_none "$own"/probe.*)"; echo "$why" >&2; }
+        [ "${why//[0-9]/}" = "${said-}" ] || { say 'no worker has room for this run now; waiting'; echo "$why" >&2; }
         said=${why//[0-9]/}; sleep 10; continue
       fi
     fi
@@ -781,35 +834,28 @@ run_there() {
 
 reasons() { for one in "$own"/probe.*; do echo "  ${one##*/probe.}: $(tail -n 1 "$one" | grep . || echo 'no answer')"; done; }
 
-# A worker says that its places are taken only when it has the memory, the disk and the rest for the run.
-why_none() { # answers
-  if cat "$@" 2>/dev/null | grep -qE ' are taken$| is next$|^[0-9]+ [0-9]+$'; then echo 'every worker is full; waiting'; return; fi
-  echo "no worker fits this run now, it needs $(needed_memory "$size") GB of memory and $(needed_disk "$size") GB of disk$([ "$needs" = - ] || echo ", and ${needs//,/ }"); waiting"
-}
-
-# Waits if at least so many others have waited longer for the same thing, until the first of them takes a place or ends:
-# it lets go of its mark then. Hundreds of runs that looked again every ten seconds kept this computer busy.
+# Waits if at least so many others have waited longer for the same thing, until the one that many places before takes a place
+# or ends: it lets go of its mark then. When all waited for the first, each run that left woke hundreds. Its number is in the
+# mark, so looking at the others starts no process.
 ahead() { # places
-  local one older=0 oldest=
+  local one older=()
   for one in "${turn%/*}"/*; do
-    [ "$older" -lt "${1:-0}" ] && [[ "$one" < "$turn" ]] || break
-    if (lock -n 5) 5<"$one"; then rm -f "$one"; else older=$((older + 1)) oldest=${oldest:-$one}; fi
+    [[ "$one" < "$turn" ]] || break
+    if kill -0 "${one##*.}"; then older+=("$one"); elif [ -e "$one" ]; then rm -f "$one"; fi
   done 2>/dev/null
-  [ "$older" -gt 0 ] && [ "$older" -ge "$1" ] || return 1
-  # The answers that those at the front share.
-  one=$(ls "$answers"/*."$kind".* 2>/dev/null | grep -v '\.lock$') && one=$(why_none $one) || one=every
-  case "$one" in every*) one=waiting ;; esac
-  one="$one; the next place is for a run that came earlier"
-  [ "$one" = "${told-}" ] || say "$one"; told=$one
-  # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute.
-  said=turn; (lock -s -w60 5) 2>/dev/null 5<"$oldest" || sleep 10
+  [ "$1" -gt 0 ] && [ ${#older[@]} -ge "$1" ] || return 1
+  [ -n "${told-}" ] || say 'waiting; the next place is for a run that came earlier'; told=1
+  # A launcher from before it let go of its mark keeps the lock as long as its run: look again after a minute. A mark
+  # that is left without its lock belongs to a killed run, whose number another program may have by now.
+  said=turn; one=${older[${#older[@]} - $1]}
+  if (lock -s -w60 5) 2>/dev/null 5<"$one"; then rm -f "$one"; else sleep 10; fi
 }
 
 # Asks the worker $one whether it can take this run. All launchers here that wait for the same thing share its answer
 # for ten seconds: each question is a login, and many of them kept a full worker busy. First line: when it answered.
 ask_worker() {
   name=$one mine=$own/answer.$one
-  file=$answers/$one.$size${large:+.20}.$needs.${first:-0}.$(printf %s "$host $ssh_config $places $small $path runs" | cksum | cut -d' ' -f1)
+  file=$answers/$one.$size.$needs.$(printf %s "$host $ssh_config $places $small $path runs" | cksum | cut -d' ' -f1)
   echo "$file" >"$own/file.$one"
   exec 5>"$file.lock"; lock 5
   cp "$file" "$mine" 2>/dev/null
@@ -833,14 +879,14 @@ take_place() ( # worker
   file=$(cat "$own/file.$1")
   exec 5>"$file.lock"; lock 5
   [ "$(head -n 1 "$file" 2>/dev/null)" = "$(head -n 1 "$own/answer.$1")" ] || exit 1
-  awk -v takes="$(needed_memory "$size")" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
+  awk -v takes="$needed_memory" 'FNR == 2 { if (--$2 < 1) exit 1; $1 = ($1 > takes ? $1 - takes : 0) } { print }' "$file" >"$own/taken" \
     && cp "$own/taken" "$file.new" && mv "$file.new" "$file" || rm -f "$file"
 )
 
 # What every script on a worker starts with.
 prelude() {
   [ "$path" = - ] || printf 'export PATH=%q\n' "$path:/usr/bin:/bin"
-  printf 'export PATH="$HOME/.local/bin:$PATH" first=%s large=%s\n' "$first" "$large"
+  printf 'export PATH="$HOME/.local/bin:$PATH" large=%s\n' "$large"
   # The pnpm set up for this worker comes first: the one of the system may be a dead link.
   printf 'for bin in "$HOME"/.happier/dev-targets/%q{,/*}/cache/pnpm-toolchain/bin; do [ ! -x "$bin/pnpm" ] || PATH=$bin:$PATH; done\n' "$name"
   printf '%s\n' "$functions"
@@ -850,34 +896,38 @@ prelude() {
 connect() {
   rm -f "$own/in" "$own/out" "$own/err"; mkfifo "$own/in" "$own/out" "$own/err"
   # ssh makes its error output non-blocking. Shared with ours, as in 2>&1, a slow reader would end the output of the run.
-  cat <"$own/err" >&2 7>&- & errors=$!
-  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 2>"$own/err" 7>&- & session=$!
+  # Both outputs in one file get one writer: the copy programs of newer Linux systems move whole pages without locking the
+  # place in the file, so two of them wrote over each other, and up to a third of the lines were lost.
+  exec 6>&2; writer=
+  if [ -f /dev/stdout ] && [ /dev/stdout -ef /dev/stderr ]; then
+    rm -f "$own/both"; mkfifo "$own/both"; cat <"$own/both" 6>&- 7>&- & writer=$!; exec 6>"$own/both"
+  fi
+  cat <"$own/err" >&6 6>&- 7>&- & errors=$!
+  ssh -F "$ssh_config" -o BatchMode=yes -o ControlPath=none -o ServerAliveInterval=15 -o ServerAliveCountMax=20 "$host" bash <"$own/in" >"$own/out" 2>"$own/err" 6>&- 7>&- & session=$!
   exec 3>"$own/in" 4<"$own/out"
   {
     prelude
     for one in $env_names; do printf 'export %s=%q\n' "$one" "${!one}"; done
     printf 'serve'; printf ' %q' "$id" "$folder" "${#target}" "$size" "${places#-}" "$insist" "$@"; echo
   } >&3
-  read -r answer <&4 || { wait "$session"; status=$?; wait "$errors"; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
-  if [ "$answer" = full ]; then exec 3>&- 4<&-; return 1; fi
+  read -r answer <&4 || { wait "$session"; status=$?; exec 6>&-; wait "$errors" $writer; [ "$status" != 255 ] || say "no connection to $name"; return 0; }
+  if [ "$answer" = full ]; then exec 3>&- 4<&- 6>&-; return 1; fi
   # Those behind wait for this mark to be let go.
   [ -z "$turn" ] || { rm -f "$turn"; exec 7>&-; }
   say "running on $name"
   # A file without edits has the name of its content in the index already, and may be missing in a partial checkout. Edited
   # ones get theirs now, with a copy in a store of our own: what is edited after that belongs to the next run.
-  objects=$(git -C "$root" rev-parse --path-format=absolute --git-path objects); mkdir -p "$own/objects"; : >"$own/gone"; : >"$own/plain"
+  objects=$(git -C "$root" rev-parse --path-format=absolute --git-path objects); mkdir -p "$own/objects"
+  [ -z "$base" ] || git -C "$root" read-tree "$base" || { status=1; return 0; }
   for try in 1 2 3 last; do
     [ "$try" != last ] || { cat "$own/problem" >&2; say 'could not read the files of the checkout'; status=1; return 0; }
     (cd "$root" || exit
-    # Deleted since the last try.
-    while IFS= read -r file; do [ -e "$file" ] || echo "$file" >>"$own/gone"; done <"$own/plain"
     export GIT_OBJECT_DIRECTORY="$own/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
-    [ -n "$base" ] || { git -c core.quotePath=false diff-files --name-only; git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort -u >"$own/edited"
+    [ -n "$base" ] || { git -c core.quotePath=false diff-files --name-only; git -c core.quotePath=false ls-files -o --exclude-standard | grep -v '/$'; } | sort $one_thread -u >"$own/edited"
     : >"$own/plain"; : >"$own/files"
     [ -n "$base" ] || while IFS= read -r file; do
       if [ -L "$file" ]; then echo "120000 $(readlink -n "$file" | git hash-object -w --stdin) $file" >>"$own/files"
-      elif [ -f "$file" ]; then echo "$file" >>"$own/plain"
-      else echo "$file" >>"$own/gone"; fi
+      elif [ -f "$file" ]; then echo "$file" >>"$own/plain"; fi
     done <"$own/edited"
     git hash-object -w --no-filters --stdin-paths <"$own/plain" >"$own/ids" || exit
     paste -d ' ' "$own/ids" "$own/plain" | while read -r one file; do [ -x "$file" ] && echo "100755 $one $file" || echo "100644 $one $file"; done >>"$own/files"
@@ -885,23 +935,17 @@ connect() {
       BEGIN { while ((getline name <edited) > 0) skip[name] } $1 != 160000 { name = $0; sub(/^[^ ]* [^ ]* /, "", name); if (!(name in skip)) print }' >>"$own/files"
     ) 2>"$own/problem" && break
   done
-  # Vitest passes when one of several named files is missing.
-  missing=$(printf '%s\n' "$*" | tr -s ' \t"'"'" '\n' | sed -nE 's,^(\.\.?/)+,,; s/:[0-9]+$//; /\.(test|spec)\.[cmjt]/p' | while IFS= read -r word; do
-    awk -v word="/${word#"$root"/}" 'substr("/" $0, length($0) + 2 - length(word)) == word' "$own/gone"; done)
-  if [ -n "$missing" ]; then
-    say "$(echo $missing) was deleted; the command was not started"; status=1; return 0
-  fi
   gzip -1 "$own/files"; { wc -c <"$own/files.gz"; cat "$own/files.gz"; } >&3
   if read -r count <&4; then
     head -n "$count" <&4 >"$own/send"
     (cd "$root" && GIT_OBJECT_DIRECTORY="$own/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" git cat-file --batch) <"$own/send" | gzip -1 >"$own/contents"
     { wc -c <"$own/contents"; cat "$own/contents"; } >&3
   fi
-  rm -rf "$own/objects" "$own/contents"
-  cat <&4 3>&- & output=$!
-  exec 4<&-
+  rm -rf "$own/objects" "$own/contents" "$own/files" "$own/files.gz" "$own/git-index"
+  if [ -n "$writer" ]; then cat <&4 >&6 3>&- 6>&- & else cat <&4 3>&- 6>&- & fi; output=$!
+  exec 4<&- 6>&-
   wait "$session"; status=$?
-  wait "$output" "$errors"
+  wait "$output" "$errors" $writer
   if [ "$status" = 255 ]; then
     say "lost the connection to $name; this is not the result of the command. The run there is stopped, start it again"
     status=75

@@ -1,3 +1,5 @@
+import { isDatabaseActionIdV1 } from '../actions/actionIdsDatabaseV1.js';
+import { DatabaseAccessRefusalV1Schema } from '../databases/databaseAccessSummaryV1.js';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { readInitiatingActionCallerV1 } from '../actions/invocationAuthority.js';
 import { maxCodeUnits } from '../strings/maxCodeUnits.js';
@@ -22,7 +24,8 @@ import { DeviceLabelSchema } from '../auth/deviceLabel.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { ActionArtifactApprovalScopeV1Schema, AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { MessageActionReferenceV1Schema } from '../sessions/messages/messageActionReferenceV1.js';
 import { SessionInputAdmissionResultV1Schema } from '../sessions/messages/sessionInputAdmission.js';
 
 export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
@@ -57,6 +60,8 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   input: AgentRuntimeJsonValueV1Schema, accountId: z.optional(boundedId), resourceId: z.optional(boundedId),
   /** The App this effect runs in: its live connection and the device name it gave Home. Absent when the Action runs in no App. */
   answeringApp: z.optional(z.strictObject({ id: boundedId, deviceLabel: DeviceLabelSchema })),
+  /** The exact committed Message selected for an App Action. */
+  messageActionReference: z.optional(MessageActionReferenceV1Schema),
   /** Absent on older development requests, which remain readable but cannot disclose their input safely. */
   secretInputPaths: z.optional(z.array(InputPathSchema)),
   secretInputLabels: z.optional(z.record(InputPathSchema, z.string())),
@@ -71,6 +76,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   environmentApprovalScope: z.optional(z.nullable(z.extend(AdmittedActionEnvironmentApprovalScopeV1Schema, {
     inheritedEnvironmentId: z.optional(boundedId),
   }))),
+  artifactApprovalScope: z.optional(ActionArtifactApprovalScopeV1Schema),
   replayPlacement: z.optional(TargetActionApprovalReplayPlacementV1Schema),
   executionOriginV1: z.optional(ApprovalExecutionOriginV1Schema),
   /** Immutable host admission. Older target requests retain ordinary approval delegation. */
@@ -105,7 +111,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   if (value.status === 'open' && (value.automaticChecks?.phase === 'passed' || value.automaticChecks?.phase === 'refused')) ctx.addIssue({ code: 'custom', path: ['automaticChecks'], message: 'Open target-action approval cannot be settled' });
   const admitted = isApprovalRequestExecutionApproved(value);
   const machineRefusal = value.status === 'failed' && value.automaticChecks?.phase === 'refused' && value.execution?.effectAttempted === false;
-  if ((value.status === 'approved' || value.status === 'executing' || value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') && !admitted && !machineRefusal) ctx.addIssue({ code: 'custom', message: `${value.status} target-action approval requires approval admission` });
+  if ((value.status === 'approved' || value.status === 'executing' || value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') && !admitted && !machineRefusal && !isSavedDataApprovalRefusal(value)) ctx.addIssue({ code: 'custom', message: `${value.status} target-action approval requires approval admission` });
   if (value.status === 'rejected' && value.decision?.kind !== 'reject') ctx.addIssue({ code: 'custom', message: 'rejected target-action approval requires reject' });
   if (value.status === 'canceled' && value.decision) ctx.addIssue({ code: 'custom', message: 'canceled target-action approval cannot contain a decision' });
   if ((value.status === 'executed' || value.status === 'failed' || value.status === 'outcome_unknown') !== Boolean(value.execution)) ctx.addIssue({ code: 'custom', message: 'target-action approval execution/status mismatch' });
@@ -141,6 +147,16 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   }
 })));
 export type TargetActionApprovalRequestV1 = z.infer<typeof TargetActionApprovalRequestV1Schema>;
+/** A saved database can refuse before anyone approves or attempts the effect. */
+export function isSavedDataApprovalRefusal(request: Pick<TargetActionApprovalRequestV1,
+  'status' | 'qualifiedActionId' | 'askedForSavedData' | 'requesterConfirmation' | 'decision' | 'execution'>): boolean {
+  return request.status === 'failed' && request.askedForSavedData === true && !request.requesterConfirmation
+    && !request.decision && isDatabaseActionIdV1(request.qualifiedActionId)
+    && request.execution?.ok === false && request.execution.effectAttempted === false
+    && request.execution.operationCredentialUses === undefined
+    && DatabaseAccessRefusalV1Schema.safeParse(request.execution.errorCode).success;
+}
+
 export function readSavedDataAskSessionId(request: TargetActionApprovalRequestV1): string | undefined {
   const origin = request.executionOriginV1;
   const caller = readInitiatingActionCallerV1(origin?.caller);

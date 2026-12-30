@@ -70,12 +70,17 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
     assertCurrent(context: ActionExecutorContext): Promise<void>;
     readBackupOperations?(target: Parameters<HostActionOperationRuntime['readDeploymentBackupOperations']>[0]['target'],
         context: ActionExecutorContext): ReturnType<HostActionOperationRuntime['readDeploymentBackupOperations']>;
+    readBackupHistoryOperations?(input: DeploymentBackupInventoryInputV1, context: ActionExecutorContext): Promise<Readonly<{
+        operations: Awaited<ReturnType<HostActionOperationRuntime['readDeploymentBackupOperations']>>;
+        audience: 'reader' | 'operator';
+    }> | undefined>;
     backup: OwnServerDeploymentTargetForHost['backup'];
 }>): NonNullable<ActionExecutorDeps['deploymentBackupAction']> {
     return async <TId extends DeploymentBackupActionIdV1>(actionId: TId, input: DeploymentBackupActionInputV1<TId>,
         context: ActionExecutorContext): Promise<DeploymentBackupActionResultV1<TId> | ActionExecuteFailure> => {
         try {
-            await host.assertCurrent(context);
+            const readHistory = actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? host.readBackupHistoryOperations : undefined;
+            if (!readHistory) await host.assertCurrent(context);
             if (input.serverId !== host.serverId || input.machineId !== host.machineId
                 || readInstallationIdentityIfExistsSync()?.installationId !== input.installationId) return failure('target_mismatch', 'admission');
             if (!isDeploymentBackupReadActionIdV1(actionId) && context.operationAcceptance?.actionId !== actionId) {
@@ -89,12 +94,18 @@ export function createDeploymentBackupActionForHost(host: Readonly<{
                 const result = await host.backup({ actionId: 'deployments.backups.test', input, context });
                 return DeploymentBackupActionResultSchemasV1[actionId].parse(result) as DeploymentBackupActionResultV1<TId>;
             }
-            const operations = await host.readBackupOperations?.(input, context);
+            const historyRead = await readHistory?.(input, context);
+            const operations = readHistory ? historyRead?.operations : await host.readBackupOperations?.(input, context);
             if (!operations) return failure('service_operation_unavailable', 'capture');
             const recorded = projectDeploymentBackupHistory(operations, input.configRevision);
             if (actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1) {
+                const history = historyRead?.audience === 'reader'
+                    ? { audience: 'reader', history: { entries: recorded.backups.history?.entries.map(({ action, completedAt, state }) => ({
+                        action, completedAt, state: state === 'succeeded' ? 'succeeded' : 'failed',
+                    })) ?? [] } }
+                    : { configRevision: input.configRevision, ...recorded.backups, ...recorded.scopedHistory };
                 return DeploymentBackupActionResultSchemasV1[actionId].parse({ kind: 'history',
-                    environmentId: input.environmentId, configRevision: input.configRevision, ...recorded.backups, ...recorded.scopedHistory }) as DeploymentBackupActionResultV1<TId>;
+                    environmentId: input.environmentId, ...history }) as DeploymentBackupActionResultV1<TId>;
             }
             const captures = recorded.restorable.flatMap(({ snapshot, manifests, restoreCaptures }) => manifests
                 .map(manifest => ({ backupOperationId: snapshot.operationId, manifest,

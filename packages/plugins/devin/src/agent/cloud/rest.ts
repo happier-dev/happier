@@ -1,4 +1,4 @@
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { isRecord, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 
@@ -84,7 +84,7 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
 
     async function request(path: string, operation: Readonly<
         { method: 'GET' } | { method: 'POST'; body?: Readonly<Record<string, string | readonly string[]>> }
-    >, signal?: AbortSignal): Promise<unknown> {
+    >, signal?: AbortSignal, stopFailureMessage?: string): Promise<unknown> {
         const response = await http.request({
             url: DEVIN_REST_ORIGIN + path,
             method: operation.method,
@@ -99,10 +99,20 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
                 : {}),
         }, { signal });
         if (response.status < 200 || response.status >= 300) {
+            let reason: string | undefined;
+            if (stopFailureMessage && response.status >= 400 && response.status < 500) {
+                try {
+                    const refusal: unknown = JSON.parse(new TextDecoder().decode(response.body));
+                    if (isRecord(refusal) && typeof refusal.detail === 'string') {
+                        reason = redactBugReportSensitiveText(refusal.detail).trim();
+                    }
+                } catch { /* The vendor may return a response without JSON. */ }
+            }
             throw new PluginError({
                 code: response.status === 401 ? 'credential_unavailable'
                     : response.status === 403 ? 'permission_denied' : 'devin_rest_request_rejected',
-                message: response.status === 401 ? 'Devin declined the selected key.' : 'Devin returned an error for the session request.',
+                message: reason || (response.status === 401 ? 'Devin declined the selected key.'
+                    : stopFailureMessage ?? 'Devin returned an error for the session request.'),
                 details: { status: response.status, retryAfter: response.headers['retry-after'] ?? null },
             });
         }
@@ -143,7 +153,8 @@ export function createDevinRestSessionClient({ orgId, http, headers }: Readonly<
         },
         /** Devin's own way to stop a Session; the next message wakes it again. */
         async sleep(sessionId: string, signal?: AbortSignal) {
-            return readSession(await request(`${retainedPath(sessionId)}/sleep`, { method: 'POST' }, signal), orgId, sessionId);
+            return readSession(await request(`${retainedPath(sessionId)}/sleep`, { method: 'POST' }, signal,
+                'Devin did not confirm the Stop. Open Devin to check this turn.'), orgId, sessionId);
         },
         async read(sessionId: string, signal?: AbortSignal) {
             return readSession(await request(retainedPath(sessionId), { method: 'GET' }, signal), orgId, sessionId);

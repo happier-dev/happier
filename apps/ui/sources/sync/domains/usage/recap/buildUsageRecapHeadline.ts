@@ -1,4 +1,5 @@
 import { getAppFormattingLocale } from '@/utils/datetime/cachedIntlFormatters';
+import { isUnattributedUsageAgentId } from '@happier-dev/protocol/usage/usageFormatting';
 import { formatHappierDataShare } from '@happier-dev/plugin-ui/presentation';
 
 import { t } from '@/text';
@@ -33,7 +34,8 @@ export function buildUsageRecapHeadline(facts: UsageRecapHeadlineFacts): string 
     if (facts.tokens !== null && facts.tokens > 0) {
         clauses.push(t('usage.board.recap.tokensValue', { value: qualifyUsageRecapTotal(formatTokenCount(facts.tokens), facts.tokensQualifier) }));
         // The leading Agent's share says something only when more than one Agent did measured work.
-        const measured = facts.agents.flatMap(agent => agent.tokens !== null && agent.tokens > 0 ? [{ ...agent, tokens: agent.tokens }] : []);
+        const measured = facts.agents.flatMap(agent =>
+            !isUnattributedUsageAgentId(agent.agentId) && agent.tokens !== null && agent.tokens > 0 ? [{ ...agent, tokens: agent.tokens }] : []);
         const lead = measured.reduce<(typeof measured)[number] | null>((best, agent) => best === null || agent.tokens > best.tokens ? agent : best, null);
         if (measured.length > 1 && lead !== null && lead.tokens < facts.tokens) {
             clauses.push(t('usage.board.recap.headlineLeadAgent', {

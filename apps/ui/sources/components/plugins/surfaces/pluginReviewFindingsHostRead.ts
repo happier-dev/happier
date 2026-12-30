@@ -23,16 +23,17 @@ export function createPluginReviewFindingsHostReadStore(input: Readonly<{
     const store = createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
         async readResource(resource) {
             const target = targetFor(resource);
-            // Invalidations consume a settled failure instead of issuing another request.
-            // Explicit recovery below is the canonical owner's refresh operation.
-            if (readReviewRunComments(target).status !== 'failed') {
+            // Once loaded, the owner can project its current rows even while a continuation is pending.
+            // A settled failure also stays visible until explicit recovery.
+            let snapshot = readReviewRunComments(target);
+            if (snapshot.status === 'idle' || snapshot.status === 'loading') {
                 try { await ensureReviewRunComments(target); }
                 catch (error) {
                     throw error instanceof Error ? Object.assign(error, { retryable: false })
                         : Object.assign(new Error('review_run_comments_unavailable'), { retryable: false });
                 }
+                snapshot = readReviewRunComments(target);
             }
-            const snapshot = readReviewRunComments(target);
             const window = { ...snapshot,
                 ...projectReviewFindingRoots(target.reviewId, snapshot.comments) } satisfies HappierReviewFindingWindow;
             const bytes = new TextEncoder().encode(JSON.stringify(window));
@@ -43,7 +44,7 @@ export function createPluginReviewFindingsHostReadStore(input: Readonly<{
             const target = targetFor(resource);
             const unsubscribe = subscribeReviewRunComments(target, () => {
                 const snapshot = readReviewRunComments(target);
-                if ((snapshot.status === 'loaded' && !snapshot.loadingMore) || snapshot.status === 'failed') {
+                if (snapshot.status === 'loaded' || snapshot.status === 'failed') {
                     listener({ kind: 'invalidated' });
                 }
             });

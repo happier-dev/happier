@@ -8,7 +8,6 @@ import { DROID_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { DROID_ASK_MODE_ID, DROID_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { DROID_ACP_COMMAND } from '../preflight.js';
 import { droidProviderModelDisplayName } from '../providerBinding/settings.js';
-import { DROID_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { prepareDroidConnectedAccount, type DroidConnectedAccountLaunch } from './connectedAccount.js';
 import { openFactoryCloudSession, resolveFactoryCloudDescriptor } from './cloud.js';
 import { FACTORY_CLOUD_QUALIFIED_PURPOSE } from '../../connectedAccounts/cloudIdentity.js';
@@ -95,7 +94,7 @@ async function prepareDroid(
   } catch (error) { account.dispose(); throw error; }
 }
 
-export const createDroidAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ surfaces: { terminal: DROID_TERMINAL_CONTRIBUTION }, sessions: {
+export const createDroidAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({ sessions: {
   cloudCredentialPurpose: FACTORY_CLOUD_QUALIFIED_PURPOSE,
   resolveCloudSourceDescriptor: resolveFactoryCloudDescriptor,
   open: createAcpConversationOpener(prepareDroid, { openCloudSession: openFactoryCloudSession }),

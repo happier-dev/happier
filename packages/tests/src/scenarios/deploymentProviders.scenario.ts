@@ -1,3 +1,4 @@
+import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { connectFreshVercelThroughDeploymentUi, connectUiPersonActionClient } from '@happier-tests/ui-action-client';
@@ -16,7 +17,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { DeploymentTargetLinkContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { readFiniteActionOperationAddress, readFiniteActionOutcome } from '../../../../apps/cli/src/cli/actions/finiteOutcome';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import type { TeamSetupFFixture } from '../testkit/teamSetupF';
 import type { DeploymentJourneyProvider, DeploymentProvidersHttp } from '../testkit/deploymentProvidersHttp';
@@ -40,6 +41,13 @@ function deploymentProviderEnv(fixture: TeamSetupFFixture, boundary: DeploymentP
     NODE_OPTIONS: `${fixture.sourceOptions} --import ${new URL('../testkit/deploymentProvidersHttpPreload.mjs', import.meta.url).href}` };
 }
 
+function describeConnectRefusal(attempt: ReturnType<typeof ConnectedAccountAttemptResponseSchema.parse>) {
+  if (!('code' in attempt)) return '';
+  const diagnostic = attempt.status === 'unavailable' ? PluginDiagnosticDataV1Schema.safeParse(attempt.diagnostic) : undefined;
+  const message = diagnostic?.success ? diagnostic.data.message : undefined;
+  return ` (${attempt.code}${message ? `: ${message}` : ''})`;
+}
+
 function deploymentProviderInvoker({ account, machine }: PreparedDeploymentProviderAccount) {
   return async (actionId: ActionId, input: unknown,
     context: Parameters<typeof account.executeWithApproval>[3] = {}) => {
@@ -55,6 +63,20 @@ function deploymentProviderInvoker({ account, machine }: PreparedDeploymentProvi
     if (!result.ok) throw new Error(`${actionId} refused (${result.errorCode})`);
     return result.result;
   };
+}
+
+async function settleProviderDeployment<Input extends { serverId: string; environmentId: string }>(
+  invoke: ReturnType<typeof deploymentProviderInvoker>, machine: PreparedDeploymentProviderAccount['machine'], input: Input,
+  context?: Parameters<ReturnType<typeof deploymentProviderInvoker>>[2]) {
+  const submitted = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', input, context));
+  if (!submitted.ok || !('kind' in submitted)) return submitted;
+  // The pending receipt carries the daemon's enrolled profile ID. The requester routes through the Home identity.
+  const operation = await readFiniteActionOperationAddress({ serverId: machine.cliServerId }, submitted);
+  if (!operation || operation.machineId !== machine.target.machineId) throw new Error('Pending Deploy omitted its controller operation address');
+  const observationInput = { ...operation, serverId: input.serverId, environmentId: input.environmentId, waitForTerminal: true };
+  return DeploymentReceiptResultV1Schema.parse(await readFiniteActionOutcome({
+    actionId: 'action.operations.get', input: observationInput, result: await invoke('action.operations.get', observationInput, context),
+  }));
 }
 
 /** Starts before the credential exists. Both setup and provider verification use
@@ -91,13 +113,14 @@ export async function runFreshDeploymentProviderConnect(fixture: TeamSetupFFixtu
         attemptId: begun.attemptId, expectedConfigurationRevision: configuration.revision,
       }));
     }
-    expect(begun, `${provider} Connect must reach its manual credential continuation${'code' in begun ? ` (${begun.code})` : ''}`)
+    expect(begun, `${provider} Connect must reach its manual credential continuation${describeConnectRefusal(begun)}`)
       .toMatchObject({ status: 'awaitingManual' });
     if (begun.status !== 'awaitingManual') throw new Error(`${provider} Connect did not await credentials (${begun.status})`);
     const connected = ConnectedAccountAttemptResponseSchema.parse(await invoke('connectedServices.authentication.submitManual', {
       attemptId: begun.attemptId, fields: { token },
     }));
-    expect(connected, `${provider} provider verification must settle Connected`).toMatchObject({ status: 'connected' });
+    expect(connected, `${provider} provider verification must settle Connected${describeConnectRefusal(connected)}`)
+      .toMatchObject({ status: 'connected' });
     if (connected.status !== 'connected') throw new Error(`${provider} Connect did not settle (${connected.status})`);
     credentialRef = connected.account;
   }
@@ -139,7 +162,7 @@ async function prepareProviderEnvironment(fixture: TeamSetupFFixture, provider: 
   const prepared = await prepareEnvironment(fixture, provider, boundary);
   const { account, credentialRef, invoke, source, environment, address } = prepared;
   const pluginId = provider === 'vercel' ? 'happier.deploy.vercel' : 'happier.deploy.cloudflare';
-  const localId = provider === 'vercel' ? 'project-create' : 'workers-inspect';
+  const localId = provider === 'vercel' ? 'project-create' : 'workers-create';
   const principal = { kind: 'account' as const, accountId: readAccountIdFromToken(account.credentials.token),
     purpose: { consumer: { pluginId, localId }, purpose: 'deploy.manage' }, target: { kind: 'account' as const, account: credentialRef } };
   const repository = { kind: 'github', deployment: 'https://github.com', repository: 'journey/app' };
@@ -150,12 +173,10 @@ async function prepareProviderEnvironment(fixture: TeamSetupFFixture, provider: 
       repository, productionBranch: 'main' } }
     : { targetId: `${pluginId}/workers`, targetKind: 'cloudflare-workers',
       source: { kind: 'plugin', contribution: { pluginId, localId: 'workers' } },
-      provider: DeploymentTargetLinkContentV1Schema.parse(await invoke('action.invoke', { action: { pluginId, localId }, input: {
-        v: 1, ...address, expectedRevision: environment.revision, credentialRef, credentialPrincipal: principal,
-        providerAccountId: boundary.cloudflare.accountId, providerEnvironment: { kind: 'native',
-          selection: { kind: 'script', scriptName: boundary.cloudflare.name, workerTag: boundary.cloudflare.projectId } },
-        triggerUuid: boundary.cloudflare.triggerUuid, repository, sourceMethod: 'gitIntegration',
-      } }, { presentUserConfirmation: undefined })) };
+      providerCreate: { credentialRef, credentialPrincipal: principal, providerAccountId: boundary.cloudflare.accountId,
+        providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: boundary.cloudflare.name,
+          builds: { namespaceId: boundary.cloudflare.gitNamespaceId, repositoryId: boundary.cloudflare.gitRepositoryId } } },
+        resourceName: boundary.cloudflare.name, sourceMethod: 'gitIntegration', repository, productionBranch: 'main' } };
   const link = DeploymentTargetLinkResultV1Schema.parse(await invoke('deployments.targets.link', { ...address,
     expectedRevision: environment.revision, requestKey: randomUUID(), role: 'runtime', machines: [], ...target }));
   if (!link.ok || !('targetLinkId' in link)) throw new Error(`${provider} target did not link`);
@@ -168,7 +189,7 @@ async function prepareProviderEnvironment(fixture: TeamSetupFFixture, provider: 
 export async function runDeploymentProviderJourney(fixture: TeamSetupFFixture, provider: 'vercel' | 'cloudflare', boundary: DeploymentProvidersHttp) {
   const prepared = await prepareProviderEnvironment(fixture, provider, boundary);
   const { invoke, address, deploy } = prepared;
-  const deployed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.deploy', deploy));
+  const deployed = await settleProviderDeployment(invoke, prepared.machine, deploy);
   expect(deployed).toMatchObject({ ok: true });
   if (!deployed.ok || !('deploymentId' in deployed)) throw new Error(`${provider} deployment admission did not produce a receipt`);
   const observed = DeploymentReceiptResultV1Schema.parse(await invoke('deployments.receipts.observe', { ...address, deploymentId: deployed.deploymentId }));
@@ -177,6 +198,7 @@ export async function runDeploymentProviderJourney(fixture: TeamSetupFFixture, p
   expect(retained).toMatchObject({ ok: true, deployment: { id: deployed.deploymentId, state: 'succeeded' } });
   const verified = await attachProviderDomain(provider, boundary, invoke, address, prepared.targetLinkId);
   const { teardown, proof } = await teardownProviderEnvironment(fixture, provider, boundary, prepared.account, invoke, address, prepared.targetLinkId);
+  if (provider === 'cloudflare') expect(boundary.isCloudflareTriggerAbsent()).toBe(true);
   return { deployed, observed, verified, teardown, proof };
 }
 
@@ -226,7 +248,7 @@ async function teardownProviderEnvironment(fixture: TeamSetupFFixture, provider:
   return { teardown, proof };
 }
 
-/** A distinct requester's real Session settles the Team custodian's provider deployment. */
+/** A distinct requester's real Session reads the Team brokered deployment through settlement. */
 export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixture, boundary: DeploymentProvidersHttp, testDir: string) {
   const custodian = await prepareFreshDeploymentProviderAccount(fixture, 'vercel', boundary);
   const claimed = await fixture.claimHomeOwner(custodian.account);
@@ -264,7 +286,7 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
     .find(row => row.deliveryMode === 'brokered');
   if (!selection) throw new Error('The requester had no brokered Vercel selection');
   const credentialRef = { teamId: team.id, selection };
-  const { address, environment, source } = await createProviderEnvironment(fixture, 'vercel', machine, invoke, team.id);
+  const { address, environment, source } = await createProviderEnvironment(fixture, 'vercel', machine, connected.invoke, team.id);
   const pluginId = 'happier.deploy.vercel';
   const link = DeploymentTargetLinkResultV1Schema.parse(await invoke('deployments.targets.link', { ...address,
     expectedRevision: environment.revision, requestKey: randomUUID(), role: 'runtime', machines: [],
@@ -278,16 +300,31 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'journey/app' }, productionBranch: 'main' },
   }));
   if (!link.ok || !('targetLinkId' in link)) throw new Error('Brokered TargetLink was not created');
+  const requesterApp = await connectUiPersonActionClient({ serverUrl: fixture.actionServerApiUrl,
+    addressAnchorUrl: fixture.server.baseUrl, accountSecret: requester.auth.accountSigningSeed });
+  try {
+    const opened = await requesterApp.readDeploymentEnvironment(address.environmentId);
+    if (!opened.ok) throw new Error(`Requester could not reopen the Team Environment: ${opened.failure.code}`);
+    expect(opened.value).toMatchObject({
+      environment: { owner: { kind: 'team', teamId: team.id }, createdByAccountId: claimed.targetAccountId,
+        controllerMachineId: machine.target.machineId },
+      content: { definition: { kind: 'repository' } },
+    });
+    const reopenedLink = opened.value.targetLinks.find(row => row.targetLink.id === link.targetLinkId);
+    expect(reopenedLink?.content).toMatchObject({
+      credentialPrincipal: { kind: 'team', teamId: team.id, selection },
+    });
+  } finally { await requesterApp.close(); }
   const lifetime = new AbortController();
   const deploy = async (sha: string) => {
     const requestKey = randomUUID();
     boundary.holdNextVercelDeployment();
-    const settlement = invoke('deployments.deploy', {
+    const settlement = settleProviderDeployment(invoke, machine, {
       ...address, targetLinkId: link.targetLinkId, sourceMethod: 'gitIntegration', requestKey,
       sourceIntent: { kind: 'repository', projectSourceId: source.source.id, sourceRevision: source.source.revision, sha },
-    }, { signal: lifetime.signal }).then(value => DeploymentReceiptResultV1Schema.parse(value));
-    // The deploy call waits for settlement. History makes its admitted receipt
-    // available while the vendor still reports BUILDING.
+    }, { signal: lifetime.signal });
+    // History shows the admitted receipt while the operation is still settling
+    // and the provider reports BUILDING.
     let deploymentId: string | undefined;
     await Promise.race([settlement.then(() => {
       throw new Error('Brokered deployment settled before the provider was released');
@@ -304,18 +341,21 @@ export async function runBrokeredVercelDeploymentJourney(fixture: TeamSetupFFixt
 
   try {
     const first = await deploy('1'.repeat(40));
-    const pending = DeploymentReceiptGetResultV1Schema.parse(await invoke('deployments.receipts.get', first.receipt));
-    expect(pending).toMatchObject({ ok: true, deployment: { state: 'running', requestedByAccountId: requesterId,
-      acceptedExecution: { controller: { machineId: machine.target.machineId } } } });
+    const agentSession = { sessionId: session.sessionId, logPath: agent.logPath };
+    const readAsAgent = () => fixture.executeSessionMcpAction(requester, agentSession, 'deployments.receipts.get', first.receipt);
+    expect(await readAsAgent()).toMatchObject({ ok: true, result: { ok: true, deployment: {
+      id: first.receipt.deploymentId, state: 'running', requestedByAccountId: requesterId,
+      acceptedExecution: { controller: { machineId: machine.target.machineId } },
+    } } });
     const outsider = await fixture.createAccount('unrelated Account');
     const denied = await outsider.execute('deployments.receipts.get', first.receipt);
     expect(denied).toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
-    const observeAsAgent = () => fixture.executeSessionMcpAction(requester, { sessionId: session.sessionId, logPath: agent.logPath },
-      'deployments.receipts.observe', first.receipt);
-    expect(await observeAsAgent()).toMatchObject({ ok: true, result: { ok: true, state: 'running', deploymentId: first.receipt.deploymentId } });
+
     boundary.releaseVercelDeployments();
-    expect(await observeAsAgent()).toMatchObject({ ok: true, result: { ok: true, state: 'succeeded', deploymentId: first.receipt.deploymentId } });
     expect(await first.settlement).toMatchObject({ ok: true, state: 'succeeded', deploymentId: first.receipt.deploymentId });
+    expect(await readAsAgent()).toMatchObject({ ok: true, result: { ok: true, deployment: {
+      id: first.receipt.deploymentId, state: 'succeeded', requestedByAccountId: requesterId,
+    } } });
     const logs = DeploymentLogsReadResultV1Schema.parse(await invoke('deployments.logs.read', {
       ...first.receipt, targetLinkId: link.targetLinkId, kind: 'build',
     }));

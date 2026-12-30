@@ -19,6 +19,17 @@ const address = {
 const scope = { serverId: 'home-a', accountId: 'alice' };
 
 describe('strict host System Record transport', () => {
+    it('offers the viewer writer projection for surface record reads', async () => {
+        const requests: (string | null)[] = [];
+        const transport = createSessionSystemRecordTransport({ scope, request: async (path, init) => {
+            requests.push(new Headers(init?.headers).get('accept'));
+            return Response.json(path.includes('/record?') ? { record: null } : { records: [], nextCursor: null, hasNext: false });
+        } });
+        await transport.read(session, { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: 'visual' });
+        await transport.list(session, { namespace: 'surface', kind: 'item.v1' });
+        expect(requests).toEqual(Array(2).fill('application/json;happier-session-system-record-projection=viewer-writer-v1'));
+    });
+
     it('distinguishes superseded and decrypting Session material from actual malformed responses and denial', () => {
         const sessionId = session.sessionId;
         expect(projectSessionSystemRecordHydrationFailure({ kind: 'awaiting_push', sessionId, errorCode: 'stale_response' }))

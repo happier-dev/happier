@@ -3,6 +3,7 @@ import { z } from '../../zodRuntimePolicy.js';
 
 import { computeCanonicalDomainSeparatedHexDigest } from '../../crypto/canonicalDigest.js';
 import type { ReviewCommentEvidenceV1, ReviewCommentFingerprintV1, ReviewCommentV1 } from './v1.js';
+import type { ReviewDocumentSubjectV1 } from '../reviewKindsV1.js';
 import { isSameReviewEngineV1, readReviewRoundRangeV1, readReviewRoundReviewerEngineV1, type ReviewArtifactBodyV1, type ReviewRoundBindingV1,
   type ReviewRoundEngineRosterV1 } from '../reviewArtifactV1.js';
 
@@ -96,15 +97,21 @@ export function normalizeReviewFindingPathV1(path: string | undefined): string {
   return (path ?? '').normalize('NFC').replace(/\\/gu, '/').replace(/^(?:\.\/)+/u, '');
 }
 
-/** One semantic finding across review rounds and engines, independent of line/file changes. */
-export function createReviewFindingIdentityV1(input: Readonly<{
+/** A code finding keeps its identity as lines change. A Document finding belongs to its saved edition. */
+export function createReviewFindingIdentityV1(input: Readonly<{ toolFindingKey: string } | {
   path?: string;
   title: string;
   fingerprint: ReviewCommentFingerprintV1;
+  documentSubject?: ReviewDocumentSubjectV1;
 }>): ReviewFindingIdentityV1 {
+  if ('toolFindingKey' in input) {
+    return computeCanonicalDomainSeparatedHexDigest('happier.reviewToolFindingIdentity.v1', [input.toolFindingKey]);
+  }
+  const { documentSubject } = input;
   return computeCanonicalDomainSeparatedHexDigest('happier.reviewFindingIdentity.v1', [
     normalizeReviewFindingPathV1(input.path),
     input.fingerprint.ruleId ?? normalizeReviewFindingTextV1(input.title),
     input.fingerprint.normalizedMessageHash,
+    ...(documentSubject ? [documentSubject.kind, documentSubject.artifactId, String(documentSubject.bodyVersion)] : []),
   ]);
 }

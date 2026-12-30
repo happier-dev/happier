@@ -11,6 +11,7 @@ import {
     resolveCustomAcpAgentRoute,
 } from '@/agents/catalog/agentSettingsRoutes';
 import { AgentCatalogIdentityIcon } from '@/agents/presentation/AgentCatalogIdentityIcon';
+import { ConfiguredAgentMark } from '@/agents/presentation/ConfiguredAgentMark';
 import { formatAcpBackendCommand, useAcpCatalogBackends } from '@/components/settings/acpCatalog/useAcpCatalogBackends';
 import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -18,6 +19,7 @@ import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
+import { useMachineAgentRowOrder } from '@/components/machines/agents/useMachineAgentRowOrder';
 import { useMachineAgents } from '@/agents/machineAgents/useMachineAgents';
 import { useHeldMachineAgentSummary } from '@/agents/machineAgents/useHeldMachineAgentSummary';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -42,7 +44,7 @@ import { CardGridSheet, type CardGridSheetCell } from '@/components/ui/cardGrid/
 import { CARD_GRID_SHEET } from '@/components/ui/cardGrid/cardGridMetrics';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useAgentAuthoringEntry } from '../authoring/useAgentAuthoringEntry';
-import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { CollectionDraftRow, CollectionList, CollectionListGroupLabel, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionStatusLine, type CollectionRowStatus } from '@/components/ui/lists/collection/CollectionStatusGlyph';
 import { HappierCollectionListMark, useHappierCollectionLayout } from '@happier-dev/plugin-ui/presentation';
 import { useSettingsColumnFilter } from '@/components/settings/shell/useSettingsColumnFilter';
@@ -68,6 +70,7 @@ function resolveRowStatus(row: AgentCollectionRow, label: string | undefined): R
 
 function resolveRowStatusLabel(row: AgentCollectionRow, offline: boolean): string | undefined {
     switch (row.status) {
+        case 'lastSeenNotInstalled': return t('machineAgents.lastSeenNotInstalled');
         case 'notInstalled': return t('machineAgents.notInstalled');
         case 'disabled': return t('settingsAgents.stateDisabled');
         case 'needsSignIn': return t('machineAgents.needsSignIn');
@@ -253,11 +256,11 @@ export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{
  * without asking the machine (a summary elsewhere, e.g. Home's attention).
  */
 export function useAgentCollection(
-    catalog: AgentAdministrationCatalog,
+    catalog: Pick<AgentAdministrationCatalog, 'machineOnline' | 'projectionScope' | 'agentEntries'>,
     query: string,
     options?: Readonly<{ detect?: boolean; selectedAgentId?: string | null }>,
 ) {
-    const { executionTarget, agentEntries } = catalog;
+    const { machineOnline, projectionScope, agentEntries } = catalog;
     const { backends } = useAcpCatalogBackends();
     const backendEnabledByTargetKey = useSetting('backendEnabledByTargetKey');
     // Registry agents are agents: each definition gets its catalog presentation (title, enablement) once.
@@ -266,12 +269,12 @@ export function useAgentCollection(
         .map((definition) => ({ definition, entry: resolveConfiguredAcpAgentCatalogProjection(definition, { enabledAgentIds: [], backendEnabledByTargetKey }) })),
     [backendEnabledByTargetKey, backends]);
     const inventory = useMachineAgents({
-        serverId: executionTarget?.serverId ?? null,
-        machineId: executionTarget?.machine.id ?? null,
-        load: options?.detect !== false,
+        serverId: projectionScope?.serverId ?? null,
+        machineId: projectionScope?.machineId ?? null,
+        load: machineOnline && options?.detect !== false,
     });
     // Only a surface that starts the Machine's read waits on it; a summary that never asks keeps today's grouping.
-    const waitsOnInventory = executionTarget !== null && options?.detect !== false;
+    const waitsOnInventory = projectionScope !== null && options?.detect !== false;
     const selectedAgentId = options?.selectedAgentId ?? null;
     const allCollection = React.useMemo(() => buildAgentCollection({
         entries: agentEntries,
@@ -289,7 +292,7 @@ export function useAgentCollection(
         // The Machine's inventory is not known yet (never read, or its first read is under way): no agent can be placed
         // as on the Machine or available, so a surface holds the space of what will arrive.
         // An Agent still waiting for its place is the same fact for any surface that shows what is available.
-        detecting: executionTarget !== null && (allCollection.waiting.length > 0
+        detecting: machineOnline && (allCollection.waiting.length > 0
             || ((inventory.status === 'loading' || inventory.status === 'idle') && inventory.agents.length === 0)),
         refreshDetection: inventory.refresh,
     } as const;
@@ -403,14 +406,14 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     }, [onDetailRoute, props.variant, router]);
 
     const rail = props.variant === 'rail';
-    const renderRow = (row: AgentCollectionRow) => {
-        const dimmed = row.status === 'notInstalled' || row.status === 'installsOnFirstUse';
+    const renderRow = (row: AgentCollectionRow, group: AgentCollectionGroupKey) => {
+        const dimmed = row.status === 'notInstalled' || row.status === 'lastSeenNotInstalled' || row.status === 'installsOnFirstUse';
         const rowStatusLabel = resolveRowStatusLabel(row, offline);
         // The status (P8): amber only for an actionable, current sign-in; a failure in rose; an update neutral. Its word
         // leads line 2 on every width (S10 X4), so the held context after it never repeats "Needs sign-in".
         // Under "Available to install" the group already says it, so those rows stay one calm line.
         const rowStatus = resolveRowStatus(row, rowStatusLabel);
-        const statusLabel = (rowStatus && row.status === 'needsSignIn') || (row.status === 'notInstalled' && machineLabel)
+        const statusLabel = (rowStatus && row.status === 'needsSignIn') || (row.status === 'notInstalled' && group === 'available')
             || (offline && (row.status === 'ready' || row.status === 'updateAvailable'))
             ? undefined : rowStatusLabel;
         const subtitleOf = (context: string | undefined): React.ReactNode => rowStatus === null ? context : (
@@ -429,8 +432,8 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                         testID={`settings-agents-collection.definition.${definition.id}`}
                         title={row.entry.title}
                         subtitle={subtitleOf(context)}
-                        icon={<HappierCollectionListMark dimmed={dimmed}><HappierBrandMark
-                            brand={brandMarks?.[definition.id] ?? { displayName: row.entry.title }} pixelSize={20} externallyLabelled
+                        icon={<HappierCollectionListMark dimmed={dimmed}><ConfiguredAgentMark
+                            title={row.entry.title} mark={brandMarks?.[definition.id]} pixelSize={20}
                         /></HappierCollectionListMark>}
                         dimmed={dimmed}
                         selected={rail ? selectedDefinition : undefined}
@@ -489,7 +492,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                 ? backend.launch.command
                 : backend.launch.kind === 'archive' ? backend.launch.version : `${backend.launch.package}@${backend.launch.version}`,
             backend.launch.args)}
-            icon={<HappierCollectionListMark><HappierBrandMark brand={brandMarks?.[backend.id] ?? { displayName: backend.title || backend.name }} pixelSize={20} externallyLabelled /></HappierCollectionListMark>}
+            icon={<HappierCollectionListMark><ConfiguredAgentMark title={backend.title || backend.name} mark={brandMarks?.[backend.id]} pixelSize={20} /></HappierCollectionListMark>}
             selected={rail ? customAcpRoute?.kind === 'saved' && customAcpRoute.backendId === backend.id : undefined}
             density="compact"
             showChevron={false}
@@ -524,9 +527,21 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             case 'enabled': return t('settingsAgents.collection.enabledGroup');
             case 'more': return t('settingsAgents.collection.moreAgents');
             case 'waiting': return t('machineAgents.checkingAgents');
+            case 'late': return t('settingsAgents.collection.moreAgents');
         }
     };
-    const groups = resolveAgentCollectionGroups(collection, machineLabel).map((group) => ({ ...group, title: groupTitle(group.key) }));
+    const unfilteredCollectionRows = React.useMemo(() => resolveAgentCollectionGroups(allCollection, machineLabel)
+        .flatMap(group => group.rows.map(row => ({ group: group.key, row }))), [allCollection, machineLabel]);
+    const layoutScope = JSON.stringify([summaryScope?.accountId ?? activeAccountScope?.accountId, summaryServerId, props.catalog.projectionScope?.machineId]);
+    const { primary, trailing } = useMachineAgentRowOrder(layoutScope, unfilteredCollectionRows, item => item.row.key,
+        item => item.group === 'waiting' || item.row.unplaced === true);
+    const visibleKeys = new Set([...collection.onMachine, ...collection.available, ...collection.waiting].map(row => row.key));
+    const groups = resolveAgentCollectionGroups(collection, machineLabel).map(group => ({
+        ...group,
+        rows: primary.filter(item => item.group === group.key && visibleKeys.has(item.row.key)).map(item => item.row),
+        title: groupTitle(group.key),
+    }));
+    const lateRows = trailing.filter(item => visibleKeys.has(item.row.key)).map(item => item.row);
     const firstGroupKey = groups.find((group) => group.rows.length > 0)?.key ?? null;
     const total = collection.total + commandBackends.length + invalidDefinitions.length;
     const searchable = total > SEARCH_THRESHOLD || query.length > 0;
@@ -561,11 +576,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                 <React.Fragment key={group.key}>
                     <CollectionListGroupLabel title={group.title} count={group.key === 'waiting' ? undefined : group.rows.length}
                         first={group.key === firstGroupKey} />
-                    {group.key === 'waiting'
-                        // Rows the Machine's check has not placed yet wait last, unnamed, as the column's one-line rows (its
-                        // pitch and glyph column): most of them land under "Available to install".
-                        ? <CollectionSkeletonRows count={group.rows.length} testID="settings-agents-collection.waiting" />
-                        : group.rows.map(renderRow)}
+                    {group.rows.map(row => renderRow(row, group.key))}
                 </React.Fragment>
             ) : null)}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (
@@ -577,6 +588,9 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             ) : null}
             {visibleCustomBackends.map(renderCustomRow)}
             {visibleInvalidDefinitions.map(renderInvalidRow)}
+            {lateRows.length > 0 ? <CollectionListGroupLabel title={groupTitle('late')} count={lateRows.length}
+                first={firstGroupKey === null && visibleCustomBackends.length + visibleInvalidDefinitions.length === 0} /> : null}
+            {lateRows.map(row => renderRow(row, 'late'))}
         </>
     );
     if (rail) {
@@ -604,7 +618,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
     // so Add's menu never nests in the navigation overflow.
     const gridCellOf = (row: AgentCollectionRow): CardGridSheetCell => {
         const state = resolveAgentGridCellState(row, offline);
-        const dimmed = row.status === 'notInstalled' || row.status === 'installsOnFirstUse';
+        const dimmed = row.status === 'notInstalled' || row.status === 'lastSeenNotInstalled' || row.status === 'installsOnFirstUse';
         const definition = row.definition;
         return definition ? {
             key: row.key,
@@ -612,8 +626,8 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
             title: row.entry.title,
             state,
             dimmed,
-            mark: <HappierBrandMark brand={brandMarks?.[definition.id] ?? { displayName: row.entry.title }}
-                pixelSize={CARD_GRID_SHEET.markPx} externallyLabelled />,
+            mark: <ConfiguredAgentMark title={row.entry.title} mark={brandMarks?.[definition.id]}
+                pixelSize={CARD_GRID_SHEET.markPx} />,
             onPress: () => openCustomAcpEditor(router, definition.id, false),
         } : {
             key: row.key,
@@ -635,10 +649,7 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                     title={machineLabel && group.key === 'available' ? t('capabilities.agentsHome.addMoreTitle') : group.title}
                     description={machineLabel && group.key === 'available'
                         ? t('capabilities.agentsHome.addMoreOnMachine', { machine: machineLabel }) : undefined}>
-                    {group.key === 'waiting'
-                        // Still being checked: held as cells at a cell's size.
-                        ? <CardGridSheet testID="settings-agents-collection.grid.waiting" cells={[]} waiting={group.rows.length} />
-                        : <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />}
+                    <CardGridSheet testID={`settings-agents-collection.grid.${group.key}`} cells={group.rows.map(gridCellOf)} />
                 </ItemGroup>
             ) : null)}
             {visibleCustomBackends.length + visibleInvalidDefinitions.length > 0 ? (
@@ -647,6 +658,11 @@ export const AgentCollectionList = React.memo(function AgentCollectionList(props
                         narrow tile beside a row (COR5-OPS-STORE-1114). */}
                     {visibleCustomBackends.map(renderCustomRow)}
                     {visibleInvalidDefinitions.map(renderInvalidRow)}
+                </ItemGroup>
+            ) : null}
+            {lateRows.length > 0 ? (
+                <ItemGroup title={groupTitle('late')}>
+                    <CardGridSheet testID="settings-agents-collection.grid.late" cells={lateRows.map(gridCellOf)} />
                 </ItemGroup>
             ) : null}
         </>
@@ -701,7 +717,7 @@ const CustomAcpDraftRow = React.memo(function CustomAcpDraftRow() {
             testID="settings-agents-collection.customDraft"
             titles={customAcpDraftTitle}
             placeholder={t('settingsAgents.customAcp.newTitle')}
-            mark={<HappierCollectionListMark><HappierBrandMark brand={{ displayName: title || t('settingsAgents.customAcp.newTitle') }} pixelSize={20} externallyLabelled /></HappierCollectionListMark>}
+            mark={<HappierCollectionListMark><ConfiguredAgentMark title={title || t('settingsAgents.customAcp.newTitle')} pixelSize={20} /></HappierCollectionListMark>}
         />
     );
 });

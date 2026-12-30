@@ -19,6 +19,8 @@ export type StoreAppPageTranslation = Readonly<{
   needsLabel: string;
   memory: (params: Size) => string;
   licenceLabel: string;
+  /** On the line under the name: Happier's own catalog lists this App. */
+  pickedByHappier: string;
   /** Versions' title when the image tag is all the App says about its version. */
   imageTagVersion: (params: Readonly<{ tag: string }>) => string;
   /** The main service's image is pinned to one exact build (a digest). */
@@ -179,6 +181,7 @@ const en: StoreAppPageTranslation = {
   refused: ({ name }) => `Couldn’t prepare ${name}`,
   approvalWaiting: 'Waiting for approval',
   approvalDescription: 'Once it’s approved, review it again here.',
+  pickedByHappier: 'Picked by Happier',
   imageTagVersion: ({ tag }) => `Image tag ${tag}`,
   imagePinned: 'Pinned to one exact build',
   imageFollowsTag: ({ tag }) => `Follows its ${tag} tag`,
@@ -270,6 +273,7 @@ const ca: StoreAppPageTranslation = {
   refused: ({ name }) => `No s’ha pogut preparar ${name}`,
   approvalWaiting: 'Esperant l’aprovació',
   approvalDescription: 'Quan s’aprovi, torna-la a revisar aquí.',
+  pickedByHappier: 'Triat per Happier',
   imageTagVersion: ({ tag }) => `Etiqueta d’imatge ${tag}`,
   imagePinned: 'Fixada a una compilació exacta',
   imageFollowsTag: ({ tag }) => `Segueix l’etiqueta ${tag}`,
@@ -362,6 +366,7 @@ const de: StoreAppPageTranslation = {
   refused: ({ name }) => `${name} konnte nicht vorbereitet werden`,
   approvalWaiting: 'Wartet auf Freigabe',
   approvalDescription: 'Sobald sie freigegeben ist, prüfe sie hier erneut.',
+  pickedByHappier: 'Von Happier ausgewählt',
   imageTagVersion: ({ tag }) => `Image-Tag ${tag}`,
   imagePinned: 'Auf einen exakten Build festgelegt',
   imageFollowsTag: ({ tag }) => `Folgt dem Tag ${tag}`,
@@ -453,6 +458,7 @@ const es: StoreAppPageTranslation = {
   refused: ({ name }) => `No se pudo preparar ${name}`,
   approvalWaiting: 'Esperando aprobación',
   approvalDescription: 'Cuando se apruebe, revísala de nuevo aquí.',
+  pickedByHappier: 'Elegido por Happier',
   imageTagVersion: ({ tag }) => `Etiqueta de imagen ${tag}`,
   imagePinned: 'Fijada a una compilación exacta',
   imageFollowsTag: ({ tag }) => `Sigue la etiqueta ${tag}`,
@@ -544,6 +550,7 @@ const fr: StoreAppPageTranslation = {
   refused: ({ name }) => `Impossible de préparer ${name}`,
   approvalWaiting: 'En attente d’approbation',
   approvalDescription: 'Une fois approuvée, vérifie-la à nouveau ici.',
+  pickedByHappier: 'Choisi par Happier',
   imageTagVersion: ({ tag }) => `Tag d’image ${tag}`,
   imagePinned: 'Épinglée sur un build exact',
   imageFollowsTag: ({ tag }) => `Suit le tag ${tag}`,
@@ -636,6 +643,7 @@ const it: StoreAppPageTranslation = {
   refused: ({ name }) => `Impossibile preparare ${name}`,
   approvalWaiting: 'In attesa di approvazione',
   approvalDescription: 'Quando viene approvata, verificala di nuovo qui.',
+  pickedByHappier: 'Scelto da Happier',
   imageTagVersion: ({ tag }) => `Tag immagine ${tag}`,
   imagePinned: 'Fissata a una build esatta',
   imageFollowsTag: ({ tag }) => `Segue il tag ${tag}`,
@@ -721,6 +729,7 @@ const ja: StoreAppPageTranslation = {
   refused: ({ name }) => `${name} を準備できませんでした`,
   approvalWaiting: '承認待ち',
   approvalDescription: '承認されたら、ここで再度確認してください。',
+  pickedByHappier: 'Happier のおすすめ',
   imageTagVersion: ({ tag }) => `イメージタグ ${tag}`,
   imagePinned: '特定のビルドに固定',
   imageFollowsTag: ({ tag }) => `${tag} タグに追従`,
@@ -812,6 +821,7 @@ const pl: StoreAppPageTranslation = {
   refused: ({ name }) => `Nie udało się przygotować ${name}`,
   approvalWaiting: 'Czeka na zatwierdzenie',
   approvalDescription: 'Po zatwierdzeniu przejrzyj ją tu ponownie.',
+  pickedByHappier: 'Wybrane przez Happier',
   imageTagVersion: ({ tag }) => `Tag obrazu ${tag}`,
   imagePinned: 'Przypięty do jednej konkretnej kompilacji',
   imageFollowsTag: ({ tag }) => `Podąża za tagiem ${tag}`,
@@ -902,6 +912,7 @@ const pt: StoreAppPageTranslation = {
   refused: ({ name }) => `Não foi possível preparar ${name}`,
   approvalWaiting: 'À espera de aprovação',
   approvalDescription: 'Quando for aprovada, revê-a aqui de novo.',
+  pickedByHappier: 'Escolhido pelo Happier',
   imageTagVersion: ({ tag }) => `Tag da imagem ${tag}`,
   imagePinned: 'Fixada numa compilação exata',
   imageFollowsTag: ({ tag }) => `Segue a tag ${tag}`,
@@ -989,6 +1000,7 @@ const ru: StoreAppPageTranslation = {
   refused: ({ name }) => `Не удалось подготовить ${name}`,
   approvalWaiting: 'Ожидает одобрения',
   approvalDescription: 'После одобрения проверьте его здесь ещё раз.',
+  pickedByHappier: 'Выбор Happier',
   imageTagVersion: ({ tag }) => `Тег образа ${tag}`,
   imagePinned: 'Закреплён за одной точной сборкой',
   imageFollowsTag: ({ tag }) => `Следует тегу ${tag}`,
@@ -1071,6 +1083,7 @@ const zhHans: StoreAppPageTranslation = {
   refused: ({ name }) => `无法准备 ${name}`,
   approvalWaiting: '等待批准',
   approvalDescription: '批准后，请在这里再次审核。',
+  pickedByHappier: 'Happier 精选',
   imageTagVersion: ({ tag }) => `镜像标签 ${tag}`,
   imagePinned: '固定到一个确切的构建',
   imageFollowsTag: ({ tag }) => `跟随 ${tag} 标签`,
@@ -1153,6 +1166,7 @@ const zhHant: StoreAppPageTranslation = {
   refused: ({ name }) => `無法準備 ${name}`,
   approvalWaiting: '等待核准',
   approvalDescription: '核准後，請在這裡再次審核。',
+  pickedByHappier: 'Happier 精選',
   imageTagVersion: ({ tag }) => `映像標籤 ${tag}`,
   imagePinned: '固定到一個確切的建置',
   imageFollowsTag: ({ tag }) => `跟隨 ${tag} 標籤`,

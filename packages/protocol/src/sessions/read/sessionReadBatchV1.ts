@@ -1,13 +1,25 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
+import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
-import { SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
-import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1 } from '../turns/sessionTurnV1.js';
+import { SessionMessageV1Schema, SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
+import { SessionRuntimeIssueV1Schema, SessionRuntimeIssueSourceV1Schema, type SessionRuntimeIssueSourceV1 } from '../control/runtimeIssueV1.js';
+import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1, type SessionTurnV1 } from '../turns/sessionTurnV1.js';
+import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnInitiatorV1Schema } from '../turns/sessionTurnMutationV1.js';
+import { SessionTurnLifecycleStatusV1Schema, type SessionTurnLifecycleStatusV1 } from '../turns/sessionTurnLifecycleStatusV1.js';
 
 /** Old Homes ignore the query preference and send ordinary admitted Session detail. */
 export const SESSION_READ_BATCH_OWNER_METADATA_PROJECTION = 'owner-metadata';
+export const SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION = 'decision-history';
+
+const SessionQuestionCorrectionInputV1Schema = lazyZodSchema(() => z.extend(SessionMessageV1Schema, {
+  localId: z.string().check(z.minLength(1)),
+  turnStartWitnessId: z.optional(z.string().check(z.minLength(1))),
+  inputDeliveryIssue: z.optional(SessionRuntimeIssueV1Schema),
+}));
+export type SessionQuestionCorrectionInputV1 = z.infer<typeof SessionQuestionCorrectionInputV1Schema>;
 
 export type SessionReadBatchRequestV1 = {
   sessionIds: string[];
@@ -71,7 +83,8 @@ const SessionReadFailureV1Schema: z.ZodMiniType<SessionReadFailureV1> = lazyZodS
   status: z.union([z.literal(400), z.literal(401), z.literal(403), z.literal(404),
     z.literal(409), z.literal(426), z.literal(429), z.literal(500), z.literal(503)]),
   body: z.union([
-    z.strictObject({ error: z.string(), code: z.optional(z.string()), signInTeamId: z.optional(z.string()) }),
+    // Exact: without its other fields, a route's own 404 would read as an absent Session.
+    exactAnswerPart(z.strictObject({ error: z.string(), code: z.optional(z.string()), signInTeamId: z.optional(z.string()) })),
     AnyClientUpgradeRequiredV1Schema,
     OperationUpdateRequiredV1Schema,
   ]),
@@ -99,6 +112,7 @@ export type SessionReadBatchResultV1 = {
   detail?: SessionReadBatchDetailV1;
   turns?: SessionReadBatchTurnsV1;
   messages?: SessionReadBatchMessagesV1;
+  questionCorrections?: SessionQuestionCorrectionInputV1[];
 };
 export type SessionReadBatchResponseV1 = { results: SessionReadBatchResultV1[] };
 
@@ -109,11 +123,13 @@ export const SessionReadBatchResultV1Schema: z.ZodMiniObject<{
   detail: z.ZodMiniOptional<typeof SessionReadBatchDetailV1Schema>;
   turns: z.ZodMiniOptional<typeof SessionReadBatchTurnsV1Schema>;
   messages: z.ZodMiniOptional<typeof SessionReadBatchMessagesV1Schema>;
+  questionCorrections: z.ZodMiniOptional<z.ZodMiniArray<typeof SessionQuestionCorrectionInputV1Schema>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   detail: z.optional(SessionReadBatchDetailV1Schema),
   turns: z.optional(SessionReadBatchTurnsV1Schema),
   messages: z.optional(SessionReadBatchMessagesV1Schema),
+  questionCorrections: z.optional(z.array(SessionQuestionCorrectionInputV1Schema)),
 })) satisfies z.ZodMiniType<SessionReadBatchResultV1>;
 export const SessionReadBatchResponseV1Schema: z.ZodMiniObject<{
   results: z.ZodMiniArray<typeof SessionReadBatchResultV1Schema>;
@@ -121,3 +137,82 @@ export const SessionReadBatchResponseV1Schema: z.ZodMiniObject<{
   results: z.array(SessionReadBatchResultV1Schema),
 })) satisfies z.ZodMiniType<SessionReadBatchResponseV1>;
 
+export function sessionWorkTimelinePathV1(sessionId: string): string {
+  return `/v2/sessions/${encodeURIComponent(sessionId)}/work-timeline`;
+}
+
+export type SessionWorkTimelineLocatorV1 = { sessionId: string; messageId: string; seq: number };
+
+/** A published turn's failure category and time. Only recognized cause codes are exposed. */
+type SessionWorkTimelineRuntimeIssueV1 = {
+  source: SessionRuntimeIssueSourceV1;
+  code?: 'usage_limit' | typeof SESSION_HOST_LOST_TURN_ISSUE_CODE;
+  occurredAt: number;
+};
+
+export type SessionWorkTimelinePageV1 = {
+  nextCursor: string | null;
+  members: {
+    sessionId: string;
+    starterSessionId: string | null;
+    startedAt: number;
+    endedAt: number | null;
+    turns: {
+      turnId: string;
+      agentId: string | null;
+      initiator: NonNullable<SessionTurnV1['initiator']> | null;
+      status: SessionTurnLifecycleStatusV1;
+      startedAt: number;
+      endedAt: number | null;
+      lastRuntimeIssue?: SessionWorkTimelineRuntimeIssueV1;
+    }[];
+    models: { modelId: string; agentId: string; observedAt: number }[];
+  }[];
+  exchanges: ({ kind: 'withheld'; sessionId: string } | {
+    kind: 'delivered'; senderSessionId: string; recipient: SessionWorkTimelineLocatorV1; observedAt: number; returned: boolean;
+  })[];
+  personInputs: { locator: SessionWorkTimelineLocatorV1; at: number }[];
+};
+
+export const SessionWorkTimelinePageV1Schema: z.ZodMiniType<SessionWorkTimelinePageV1> = lazyZodSchema(() => {
+  const timestamp = z.number().check(z.int(), z.nonnegative());
+  const locator = z.strictObject({
+    sessionId: z.string(),
+    messageId: z.string(),
+    seq: z.number().check(z.int(), z.nonnegative()),
+  });
+  return z.strictObject({
+    nextCursor: z.nullable(z.string()),
+    members: z.array(z.strictObject({
+      sessionId: z.string(),
+      starterSessionId: z.nullable(z.string()),
+      startedAt: timestamp,
+      endedAt: z.nullable(timestamp),
+      turns: z.array(z.strictObject({
+        turnId: z.string(),
+        agentId: z.nullable(z.string()),
+        initiator: z.nullable(SessionTurnInitiatorV1Schema),
+        status: SessionTurnLifecycleStatusV1Schema,
+        startedAt: timestamp,
+        endedAt: z.nullable(timestamp),
+        lastRuntimeIssue: z.optional(z.strictObject({
+          source: SessionRuntimeIssueSourceV1Schema,
+          code: z.optional(z.enum(['usage_limit', SESSION_HOST_LOST_TURN_ISSUE_CODE])),
+          occurredAt: timestamp,
+        })),
+      })),
+      models: z.array(z.strictObject({ modelId: z.string(), agentId: z.string(), observedAt: timestamp })),
+    })),
+    exchanges: z.array(z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('withheld'), sessionId: z.string() }),
+      z.strictObject({
+        kind: z.literal('delivered'),
+        senderSessionId: z.string(),
+        recipient: locator,
+        observedAt: timestamp,
+        returned: z.boolean(),
+      }),
+    ])),
+    personInputs: z.array(z.strictObject({ locator, at: timestamp })),
+  });
+});

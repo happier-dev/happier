@@ -81,11 +81,11 @@ export function createLocalDaemonServiceAction(options: Readonly<{ runner?: Syst
             try { result = await waitForSystemTaskResult(runner, taskId, { signal }); }
             catch (error) { if (signal?.aborted) await runner.cancel(taskId); throw error; }
             throwIfAborted(signal);
-            if (!result.ok || isPathExposure) return settled(result);
             if (actionId === 'machines.local.service.status') {
-                const status = readLocalDaemonStatusData(result);
-                if (status && canPublish()) publishLocalDaemonStatus(runner, status);
-            } else await refreshLocalDaemonStatus(runner, { scope, signal, isCurrent: canPublish });
+                if (canPublish()) publishLocalDaemonStatus(runner, readLocalDaemonStatusData(result));
+            } else if (result.ok && !isPathExposure) {
+                await refreshLocalDaemonStatus(runner, { scope, signal, isCurrent: canPublish });
+            }
             return settled(result);
         } finally {
             cancellation.dispose(); retirement.dispose();

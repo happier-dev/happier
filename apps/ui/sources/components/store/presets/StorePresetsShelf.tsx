@@ -84,9 +84,9 @@ export function StorePresetsShelf(
     [presets.rows, bundled, serverId, scope, query, router],
   );
   if (!serverId) return null;
-  // A search that matched no preset leaves the shelf out rather than saying "no presets" under matching software.
-  if (query && rows.length === 0) return null;
   const awaiting = !state || (state.loading && state.value == null);
+  // Only a settled read can establish that the search matched no preset.
+  if (query && rows.length === 0 && !awaiting && !state?.error) return null;
   const add =
     !awaiting && !state?.error ? (
       <IconButton

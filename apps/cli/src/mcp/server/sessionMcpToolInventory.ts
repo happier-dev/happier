@@ -17,6 +17,7 @@ import { readCliFeatureBuildPolicyInputs } from '@/features/featureBuildPolicy';
 import { readCliLocalFeaturePolicySnapshot } from '@/features/featureLocalPolicy';
 import { resolveCliFeatureDecisionEnvironment } from '@/features/featureDecisionInputs';
 import { configuration } from '@/configuration';
+import { filterPluginToolsForActiveAgentComposition } from '@/mcp/sessionMcpToolContext';
 import { createDaemonPluginToolCatalogReader } from './daemonPluginToolCatalogReader';
 import { projectOccurrenceBoundExecutablePluginToolCatalog } from '@/plugins/runtime/toolCatalog';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -185,7 +186,7 @@ export function createSessionMcpToolInventory(params: Readonly<{
         });
     let cachedLeaseRegistry: PluginRuntimeRegistryLease['registry'] | undefined;
     let cachedLeaseCatalog: readonly ProjectedPluginToolCatalogEntry[] | undefined;
-    const readPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
+    const readRawPluginToolCatalog = async (signal?: AbortSignal): Promise<readonly ProjectedPluginToolCatalogEntry[]> => {
         signal?.throwIfAborted();
         await prepareSessionActionApprovalProfiles(params.actionSettingsProvider, params.client.getMetadataSnapshot?.(), signal);
         if (!(params.happierToolsEnabled ?? isSessionHappierToolsEnabled(params.client.getMetadataSnapshot?.()))) return [];
@@ -199,6 +200,10 @@ export function createSessionMcpToolInventory(params: Readonly<{
         }
         return daemonCatalog.read(signal);
     };
+    const readPluginToolCatalog = async (signal?: AbortSignal) => filterPluginToolsForActiveAgentComposition(
+        await readRawPluginToolCatalog(signal),
+        params.client.getActiveAgentCompositionToolSelection?.(),
+    );
     const sessionActionSettings = createSessionActionSettingsView(params.actionSettingsProvider,
         () => params.client.getMetadataSnapshot?.(), surface, params.client.readCodingPromptBehavior);
     const readInputs = (pluginToolCatalog: readonly ProjectedPluginToolCatalogEntry[]) => {

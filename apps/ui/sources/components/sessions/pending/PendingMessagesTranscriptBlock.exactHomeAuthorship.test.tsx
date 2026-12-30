@@ -309,6 +309,48 @@ describe('pending queue authorship is decided by the exact Home', () => {
     });
 
     it.each([
+        { ended: 'approved', reason: () => t('tools.askUserQuestion.anotherAnswerFirst') },
+        { ended: 'canceled', reason: () => t('workflows.triggers.row.skippedStale') },
+    ] as const)('names the question and the answer that was not sent, and why ($ended)', async ({ ended, reason }) => {
+        const { storage } = await import('@/sync/domains/state/storageStore');
+        const { fetchAndApplyPendingMessagesV2 } = await import('@/sync/engine/pending/pendingQueueV2');
+        const { PendingMessagesTranscriptBlock } = await import('./PendingMessagesTranscriptBlock');
+        const sessionId = `refused-question-answer-${ended}`;
+        const input = { questions: [{ question: 'Which route?', options: [{ label: 'Direct' }, { label: 'Scenic' }] }] };
+        storage.getState().applySessions([createSessionFixture({
+            id: sessionId, serverId: homeA,
+            agentState: { requests: {}, completedRequests: { 'route-request': {
+                tool: 'AskUserQuestion', kind: 'user_action', turnId: 'route-turn', arguments: input, createdAt: 1, completedAt: 2, status: ended,
+            } } },
+        })]);
+        await fetchAndApplyPendingMessagesV2({
+            sessionId,
+            encryption: null,
+            outboxScope: { serverId: homeA, accountId: 'alice' },
+            request: async () => Response.json({
+                pendingVersion: 3,
+                pending: [{
+                    localId: 'late-answer', position: 0, status: 'discarded', createdAt: 1, updatedAt: 2, discardedAt: 2,
+                    discardedReason: 'permission_request_not_found', messageRole: 'user', authorAccountId: 'alice',
+                    requestedAction: { v: 3, kind: 'respond_to_agent' },
+                    content: { t: 'plain', v: { id: 'route-request', turnId: 'route-turn', approved: true, answers: { 'Which route?': ['Direct'] } } },
+                }],
+            }),
+        });
+
+        const queue = storage.getState().sessionPending[sessionId]!;
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId, serverId: homeA, pendingMessages: queue.messages, discardedMessages: queue.discarded,
+        }));
+
+        const text = screen.getTextContent();
+        expect(text).toContain('Which route?');
+        expect(text).toContain('Direct');
+        expect(text).not.toContain('Scenic');
+        expect(text).toContain(reason());
+    });
+
+    it.each([
         { level: 'view', author: 'carol', edit: false, remove: false },
         { level: 'view', author: 'alice', edit: false, remove: false },
         { level: 'edit', author: 'carol', edit: false, remove: true },

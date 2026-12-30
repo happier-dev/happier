@@ -6,12 +6,14 @@ import { ACCOUNT_PLAN_SWITCH_ESTIMATE_PATH, PlansConfigV1Schema } from '@happier
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 
+import { materializePolarCustomerFirstMonthDiscount } from './customerReferralEligibility';
 import { billingRoutes } from './registerBillingRoutes';
 import { schedulePolarReferralCreditsForRenewal } from './customerReferralRewards';
 
 const productId = '11111111-1111-4111-8111-111111111102';
+const teamProductId = '11111111-1111-4111-8111-111111111104';
 const plusProductId = '11111111-1111-4111-8111-111111111103';
 const playProductId = 'max:monthly';
 const dayMs = 86_400_000;
@@ -35,8 +37,8 @@ const env = {
 };
 
 describe('settled customer referral rewards', () => {
-    let harness: LightSqliteHarness;
-    beforeAll(async () => { harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-referral-reward-' }); }, 120_000);
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
+    beforeAll(async () => { harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-referral-reward-' }); }, 120_000);
     beforeEach(() => harness.resetEnv());
     afterAll(async () => harness?.close());
 
@@ -128,24 +130,34 @@ describe('settled customer referral rewards', () => {
     it.each([
         { source: 'app_store', scenario: 'revokes an unused reward on a full refund', dispute: false },
         { source: 'app_store', scenario: 'revokes an unused reward on a lost dispute', dispute: true },
+        { source: 'app_store', scenario: 'keeps an unused reward when a newer win arrives first', dispute: true, correction: 'win-first' },
+        { source: 'app_store', scenario: 'restores an unused reward after a later dispute win', dispute: true, correction: 'loss-first' },
         { source: 'polar', scenario: 'keeps a Polar credit until an invoice is eligible', dispute: false },
         { source: 'polar', scenario: 'removes its unused Polar credit after a lost dispute', dispute: true },
         { source: 'polar', scenario: 'removes its unused Polar credit on refund readback', dispute: false, refundReadback: true },
         { source: 'play', scenario: 'defers Play once when RevenueCat loses the response', dispute: false },
+        { source: 'play', scenario: 'excludes a renewal first disclosed by a lost dispute', dispute: true, lossFirst: true },
+        { source: 'play', scenario: 'excludes a renewal first disclosed by a full refund', dispute: false, lossFirst: true },
+        { source: 'play', scenario: 'excludes a Team renewal first disclosed by a lost dispute', dispute: true, lossFirst: true, team: true },
         { source: null, scenario: 'keeps a credit until the referrer starts a paid subscription', dispute: false },
         { source: null, scenario: 'allows the twelfth reward across calendar years', dispute: false, priorRewards: 11 },
         { source: null, scenario: 'expires the thirteenth reward within the calendar year', dispute: false, priorRewards: 12 },
         { source: null, scenario: 'earns from a reused Polar customer its subscription proves', dispute: false, reusedCustomer: true },
-    ])('$scenario after the second settled month', async ({ source, dispute, refundReadback, priorRewards, reusedCustomer }) => {
+    ])('$scenario after the second settled month', async ({ source, dispute, refundReadback, priorRewards, reusedCustomer, lossFirst, team, correction }) => {
         const paidEndsAt = new Date(Date.now() + 10 * dayMs);
         const [referrer, friend, previous] = await Promise.all([
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain', plan: source ? 'max' : null, planSource: source, planEndsAt: source ? paidEndsAt : null, planRenews: source === 'polar' } }),
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
             db.account.create({ data: { id: randomUUID(), encryptionMode: 'plain' } }),
         ]);
+        const teamId = team ? (await db.team.create({ data: { name: 'Referred Team' } })).id : null;
+        if (teamId) await db.teamMembership.create({ data: { teamId, accountId: friend.id, role: 'owner' } });
+        const billedProduct = teamId ? teamProductId : productId;
+        const metadata = teamId ? { team_id: teamId, billing_account_id: friend.id } : { reference_id: friend.id };
         // Polar reused the earlier Account's customer by email; its external ID still names that Account.
         const friendCustomer = reusedCustomer
-            ? { customer_id: 'reused-customer', customer: { external_id: previous.id } } : { customer: { external_id: friend.id } };
+            ? { customer_id: 'reused-customer', customer: { external_id: previous.id } }
+            : { customer: { external_id: teamId ? `team:${teamId}` : friend.id } };
         const subscriptionId = randomUUID();
         const discountId = randomUUID();
         const creditId = randomUUID();
@@ -201,13 +213,21 @@ describe('settled customer referral rewards', () => {
             }
             const exactOrder = orders.find(({ id }) => url.pathname === `/v1/orders/${id}`);
             if (exactOrder) return Response.json(exactOrder);
-            const items = url.searchParams.get('metadata[reference_id]') === friend.id
+            const friendRead = url.searchParams.get('metadata[reference_id]') === friend.id
+                || (teamId !== null && url.searchParams.get('metadata[team_id]') === teamId);
+            const items = friendRead
                 ? url.pathname === '/v1/orders/' ? orders : subscription ? [subscription] : []
                 : url.pathname === '/v1/orders/' ? referrerOrders : referrerSubscription ? [referrerSubscription] : [];
             return Response.json({ items, pagination: { total_count: items.length, max_page: 1 } });
         };
         const app = createAuthenticatedTestApp();
-        const billingEnv = source === 'play' ? { ...env, REVENUECAT_SECRET_KEY: 'test-secret' } : env;
+        const plans = PlansConfigV1Schema.parse(JSON.parse(env.HAPPIER_PLANS__CONFIG));
+        if (teamId) {
+            plans.teams = { freeSeats: 3, limitsFromPlanId: 'max', polarProductId: teamProductId,
+                seatPrices: [{ interval: 'month', amountMinor: 4_900, currency: 'usd' }] };
+        }
+        const billingEnv = { ...env, HAPPIER_PLANS__CONFIG: JSON.stringify(plans),
+            ...(source === 'play' ? { REVENUECAT_SECRET_KEY: 'test-secret' } : {}) };
         billingRoutes(app, { env: billingEnv, fetchImpl });
         if (source === 'app_store') {
             for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
@@ -220,40 +240,58 @@ describe('settled customer referral rewards', () => {
         const grants = () => db.planGrant.findMany({ where: { accountId: referrer.id } });
         const paidOrder = (billing_reason: string, elapsedDays: number, overrides = {}) => ({
             id: randomUUID(), created_at: new Date(Date.now() - elapsedDays * dayMs).toISOString(),
-            product_id: productId, subscription_id: subscriptionId, billing_reason,
+            product_id: billedProduct, subscription_id: subscriptionId, billing_reason,
             status: 'paid', paid: true, net_amount: 3_900, currency: 'usd',
-            refunded_amount: 0, metadata: { reference_id: friend.id }, ...friendCustomer,
-            product: { metadata: { happier_kind: 'max' } }, ...overrides,
+            refunded_amount: 0, metadata, ...friendCustomer,
+            product: { metadata: { happier_kind: teamId ? 'team' : 'max' } }, ...overrides,
         });
-        const refreshAsFriend = async () => {
-            const result = await post(friend.id, '/v1/billing/refresh');
-            expect(result.statusCode, result.body).toBe(200);
-        };
-        const loseDispute = async (order: ReturnType<typeof paidOrder>) => {
-            const id = randomUUID();
-            const body = JSON.stringify({ type: 'dispute.updated', data: {
-                id, order_id: order.id, status: 'lost', currency: 'usd', amount: order.net_amount,
-                modified_at: new Date().toISOString(),
-            } });
+        const signedWebhook = (type: string, data: object, id = randomUUID()) => {
+            const body = JSON.stringify({ type, data });
             const timestamp = String(Math.floor(Date.now() / 1000));
             const signature = createHmac('sha256', webhookKey).update(`${id}.${timestamp}.${body}`).digest('base64');
-            const request = { method: 'POST', url: '/v1/billing/polar', payload: body, headers: {
+            return { method: 'POST', url: '/v1/billing/polar', payload: body, headers: {
                 'content-type': 'application/json', 'webhook-id': id, 'webhook-timestamp': timestamp,
                 'webhook-signature': `v1,${signature}`,
             } } as const;
+        };
+        const refreshAsFriend = async () => {
+            const result = teamId
+                ? await app.inject(signedWebhook('subscription.updated', { metadata }))
+                : await post(friend.id, '/v1/billing/refresh');
+            expect(result.statusCode, result.body).toBe(200);
+        };
+        const sendLoss = async (order: ReturnType<typeof paidOrder>, type: 'dispute.updated' | 'refund.created') => {
+            const id = randomUUID();
+            const at = new Date().toISOString();
+            const request = signedWebhook(type, {
+                id, order_id: order.id, currency: 'usd', amount: order.net_amount,
+                ...(type === 'dispute.updated' ? { status: 'lost', modified_at: at } : { status: 'succeeded', created_at: at }),
+            }, id);
             const first = await app.inject(request);
             expect(first.statusCode, first.body).toBe(200);
             const replay = await app.inject(request);
             expect(replay.statusCode, replay.body).toBe(200);
+            return id;
         };
+        const loseDispute = (order: ReturnType<typeof paidOrder>) => sendLoss(order, 'dispute.updated');
         try {
             const code = (await post(referrer.id, '/v1/account/referral-link')).json().code;
             expect((await post(friend.id, '/v1/account/referral-code', { referralCode: code })).statusCode).toBe(200);
-            expect((await post(friend.id, '/v1/billing/checkout', { product: 'plan:max:month', returnUrl: 'https://app.happier.dev/settings/plan' })).statusCode).toBe(200);
+            if (teamId) {
+                await materializePolarCustomerFirstMonthDiscount({ createReferralDiscount: async () => discountId }, {
+                    accountId: friend.id, scope: `team:${teamId}`, productId: billedProduct, amountMinor: 1_000,
+                });
+            } else {
+                const checkout = await post(friend.id, '/v1/billing/checkout', {
+                    product: 'plan:max:month', returnUrl: 'https://app.happier.dev/settings/plan',
+                });
+                expect(checkout.statusCode, checkout.body).toBe(200);
+            }
             subscription = {
-                id: subscriptionId, status: 'active', recurring_interval: 'month', product_id: productId, currency: 'usd',
+                id: subscriptionId, status: 'active', recurring_interval: 'month', product_id: billedProduct, currency: 'usd',
                 current_period_end: new Date(Date.now() + 20 * dayMs).toISOString(), cancel_at_period_end: false,
-                metadata: { reference_id: friend.id }, product: { metadata: { happier_kind: 'max' } },
+                metadata, product: { metadata: { happier_kind: teamId ? 'team' : 'max' } },
+                ...(teamId ? { ...friendCustomer, units: 1 } : {}),
                 ...(reusedCustomer ? { customer_id: friendCustomer.customer_id } : {}),
             };
             const initialOrder = paidOrder('subscription_create', 33, { discount_id: discountId });
@@ -276,6 +314,21 @@ describe('settled customer referral rewards', () => {
                 ] });
             }
             orders.push(renewal);
+            let qualifyingRenewal = renewal;
+            if (lossFirst) {
+                const loss = await sendLoss(renewal, dispute ? 'dispute.updated' : 'refund.created');
+                await refreshAsFriend();
+                const movements = await db.billingRevenueEntry.findMany({
+                    where: { provider: 'polar', externalId: loss, relatedEntryId: `polar:order:${renewal.id}` },
+                });
+                expect(movements).toEqual([expect.objectContaining({ grossCents: -renewal.net_amount })]);
+                expect(playDeferrals).toEqual([]);
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({
+                    state: 'pending', renewalOrderId: null, deliveredAt: null,
+                })]);
+                qualifyingRenewal = paidOrder('subscription_cycle', 1);
+                orders.push(qualifyingRenewal);
+            }
             await refreshAsFriend();
             await refreshAsFriend();
             if (priorRewards !== undefined) {
@@ -294,6 +347,41 @@ describe('settled customer referral rewards', () => {
                 });
                 expect(notice.statusCode, notice.body).toBe(200);
                 expect(notice.json()).not.toHaveProperty('referralExtension');
+                if (correction) {
+                    const id = randomUUID();
+                    const amount = renewal.net_amount;
+                    const deliver = async (status: 'won' | 'lost') => {
+                        const modified_at = new Date(Date.now() - (status === 'lost' ? dayMs : 0)).toISOString();
+                        const result = await app.inject(signedWebhook('dispute.updated', {
+                            id, order_id: renewal.id, amount, status, currency: 'usd', modified_at,
+                        }));
+                        expect(result.statusCode, result.body).toBe(200);
+                    };
+                    const steps = correction === 'win-first' ? ['won', 'lost'] as const : ['lost', 'won'] as const;
+                    await deliver(steps[0]);
+                    await expect(rewards()).resolves.toEqual([expect.objectContaining({
+                        state: steps[0] === 'lost' ? 'revoked' : 'qualified', deliveredAt: null,
+                    })]);
+                    await deliver(steps[1]);
+                    const qualified = [expect.objectContaining({ state: 'qualified', renewalOrderId: renewal.id, deliveredAt: null })];
+                    await expect(rewards()).resolves.toEqual(qualified);
+                    for (const status of steps) await deliver(status);
+                    await refreshAsFriend();
+                    await expect(rewards()).resolves.toEqual(qualified);
+                    if (correction === 'loss-first') {
+                        const refund = { id: randomUUID(), order_id: renewal.id, amount, currency: 'usd',
+                            created_at: new Date().toISOString() };
+                        const withdrawn = await app.inject(signedWebhook('refund.created', { ...refund, status: 'succeeded' }));
+                        expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                        const restored = await app.inject(signedWebhook('refund.updated', {
+                            ...refund, status: 'failed', modified_at: new Date().toISOString(),
+                        }));
+                        expect(restored.statusCode, restored.body).toBe(200);
+                        await refreshAsFriend();
+                        await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'revoked', deliveredAt: null })]);
+                    }
+                    return;
+                }
                 if (dispute) {
                     await loseDispute(renewal);
                 } else {
@@ -310,7 +398,9 @@ describe('settled customer referral rewards', () => {
             };
             if (source === 'play') {
                 expect(playDeferrals).toEqual([{ expiry_time_ms: paidEndsAt.getTime() + 11 * dayMs }]);
-                await expect(rewards()).resolves.toEqual([expect.objectContaining({ state: 'qualified', deliveredAt: null })]);
+                await expect(rewards()).resolves.toEqual([expect.objectContaining({
+                    state: 'qualified', renewalOrderId: qualifyingRenewal.id, deliveredAt: null,
+                })]);
                 await refreshReferrer();
                 await refreshReferrer();
                 expect(playDeferrals).toHaveLength(1);

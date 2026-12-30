@@ -54,7 +54,8 @@ import { withTeamCredentialActionRuntime } from './teamCredentialActionRuntime';
 import { logger } from '@/ui/logger';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { createTeamCredentialBrokerActionPurposeExecutor } from './teamCredentialActionClient';
-import { captureConnectedAccountInvocationPurposeBinding } from '@happier-dev/cli-common/connectedAccounts';
+import { projectConnectedAccountActionFormOptions } from '@happier-dev/cli-common/connectedAccounts';
+import { connectedAccountActionFormSelectionV1JsonSchema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import * as installationStore from '@/daemon/identity/store';
 import { readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -281,7 +282,7 @@ describe('two-Account finite broker Action through the real generic registry and
     expect(diagnostic).toHaveBeenCalledWith('[provider-broker-action]', { stage: 'dispose', outcome: 'failed' });
   });
 
-  it('executes once and refuses the same signed grant on a second carrier after withdrawal within its TTL', async () => {
+  it.each([false, true])('executes the discovered share and refuses the same signed grant after withdrawal (personal=%s)', async personalShare => {
     const server = '../../../../server/sources/';
     const { createLightSqliteHarness, createAccountTokenForTests }: typeof import('../../../../server/sources/testkit/lightSqliteHarness') = await import(server + 'testkit/lightSqliteHarness');
     const { createAuthenticatedTestApp }: typeof import('../../../../server/sources/app/api/testkit/sqliteFastify') = await import(server + 'app/api/testkit/sqliteFastify');
@@ -295,6 +296,9 @@ describe('two-Account finite broker Action through the real generic registry and
     const { changesRoutes }: typeof import('../../../../server/sources/app/api/routes/changes/changesRoutes') = await import(server + 'app/api/routes/changes/changesRoutes');
     const { resolvePeerMediationGrantSigningConfig }: typeof import('../../../../server/sources/app/machines/peer/mediation/mintDirectRouteGrantV1') = await import(server + 'app/machines/peer/mediation/mintDirectRouteGrantV1');
     const { startTeamCredentialActionSocketPresence }: typeof import('../../../../server/sources/testkit/teamCredentialActionSocketPresence.testkit') = await import(server + 'testkit/teamCredentialActionSocketPresence.testkit');
+    const { inTx }: typeof import('../../../../server/sources/storage/inTx') = await import(server + 'storage/inTx');
+    const { readTeamCredentialDiscoveryInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceRead') = await import(server + 'app/teams/credentials/resourceRead');
+    const { setTeamCredentialAudienceInTx }: typeof import('../../../../server/sources/app/teams/credentials/resourceAudience') = await import(server + 'app/teams/credentials/resourceAudience');
     // Home identity is process-scoped, including across this file's disposable databases.
     const homeId = 'srv_two_account_declared_action';
     const home = await createLightSqliteHarness({ tempDirPrefix: 'two-account-broker-', initAuth: true, initEncrypt: true, env: {
@@ -319,12 +323,14 @@ describe('two-Account finite broker Action through the real generic registry and
           fields: [{ id: 'token', title: 'API key', schema: { type: 'string' }, secret: true }] }],
       } }], actions: [{ id: 'options', title: 'Read cloud regions', scopes: ['global'], surfaces: ['cli', 'plugin'],
         dangerLevel: 'safe', execution: { target: 'daemon' }, hostAccess: ['cloud-api', 'cloud-http'],
-        inputSchema: { type: 'object', properties: { region: { type: 'string' } },
-          required: ['region'], additionalProperties: false },
+        inputSchema: { type: 'object', properties: { region: { type: 'string' }, credentialRef: connectedAccountActionFormSelectionV1JsonSchema() },
+          required: ['region', 'credentialRef'], additionalProperties: false },
+        inputHints: { fields: [{ path: 'credentialRef', title: 'Cloud account', widget: 'select', connectedAccountOptions: true }] },
+        connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'cloud-api' }],
         resultSchema: { type: 'object', properties: { region: { type: 'string' }, requesterVisible: { type: 'boolean' } },
           required: ['region', 'requesterVisible'], additionalProperties: false },
       }] } });
-    const shared = await createTeamDirectActionMaterialFixture({ manifest, deliveryMode: 'brokered', homeServerIdentityId: homeId });
+    const shared = await createTeamDirectActionMaterialFixture({ manifest, deliveryMode: 'brokered', homeServerIdentityId: homeId, personalShare });
     if (!shared.broker) throw new Error('Missing real custodian Machine');
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     registerExternalActionRoutes(app); registerTeamCredentialResourceRoutes(app);
@@ -483,7 +489,21 @@ export function activate(api) {
     onTestFinished(admission.stop);
     await target.startAttemptAcceptor({ admissionPort: Number(new URL(admission.url).port) });
     const action = { pluginId: manifest.id, localId: 'options' };
-    const input = { region: 'eu' };
+    const listOptions = async (actorAccountId: string) => {
+      const catalog = await inTx(tx => readTeamCredentialDiscoveryInTx(tx, {
+        actorAccountId, authentication: shared.input.authentication,
+        teamIds: personalShare ? [] : [shared.team.id], includeAccountShares: true,
+      }));
+      if (!catalog.ok) throw new Error('Credential discovery failed');
+      return projectConnectedAccountActionFormOptions({ inventory: [], serviceRefs: [shared.sourceAccount.service],
+        selectOption: option => option,
+        teamResources: catalog.page.resources.map(resource => ({ ...resource,
+          displayName: resource.displayName?.content?.t === 'plain' ? resource.displayName.content.v : null,
+        })) });
+    };
+    const options = await listOptions(shared.recipient.id);
+    expect(options).toEqual([expect.objectContaining({ value: expect.objectContaining({ teamId: shared.resource.teamId }) })]);
+    const input = { region: 'eu', credentialRef: options[0]!.value };
     const rootInput = { action, input };
     const requestId = crypto.randomUUID();
     const issued = await app.inject({ method: 'POST', url: '/v1/actions/action.invoke/execution-authorization',
@@ -495,15 +515,7 @@ export function activate(api) {
       serverId: 'two-account-broker', serverIdentityId: homeId, serverHttpBaseUrl: serverUrl,
       installationId, privateKey: keys.secretKey, rootAdmitted: true });
     if (!projected) throw new Error('Real signed requester root projection unavailable');
-    // Generic private selection fixture: real native/SCM producers are covered
-    // by their composed journeys; the canonical registry consumes this seed.
-    const selectedPurposes = captureConnectedAccountInvocationPurposeBinding({ identity: action, operationId: requestId,
-      isCurrent: () => true, purposes: [shared.purpose], purposeBindings: { v: 1, bindings: [],
-        teamResourceSelections: [{ purpose: shared.purpose, teamId: shared.team.id,
-          selection: { source: 'team_resource', resourceId: shared.resource.id, deliveryMode: 'brokered' } }] } });
     const context = { surface: 'cli' as const, authority: 'present_user' as const, runtimeAccountId: shared.recipient.id,
-      invocationServices: { connectedAccountPurposeBindingSelection: { purposes: selectedPurposes.purposes,
-        purposeBindings: selectedPurposes.purposeBindings } },
       externalActionExecutionAuthorization: projected, externalActionTarget: projected.binding.target, actionRequestId: requestId };
     const approvalContext = { ...context, hostReviewedChild: createHostReviewedChildPortV1({ actionId: 'action.invoke', input: rootInput,
       context, reviewAdmitted: true }) };
@@ -532,7 +544,12 @@ export function activate(api) {
     expect(opened?.authority.payload.initiator.accountId).toBe(shared.recipient.id);
     if (!opened) throw new Error('No actual Home-signed broker grant');
     expect(Date.now()).toBeLessThan(opened.authority.payload.expiresAt);
-    await db.teamCredentialResource.update({ where: { id: shared.resource.id }, data: { memberGrants: { deleteMany: {} } } });
+    expect(await inTx(tx => setTeamCredentialAudienceInTx(tx, {
+      actorAccountId: shared.custodian.id, authentication: shared.input.authentication,
+      input: { resourceId: shared.resource.id, expectedRevision: shared.resource.revision, allMembersAllowedRoutes: null,
+        groupGrants: [], memberGrants: [], accountGrants: [] },
+    }))).toMatchObject({ ok: true });
+    expect(await listOptions(shared.recipient.id)).toEqual([]);
     const replay = await openTunnel({ brokerOpen: opened, signal: new AbortController().signal });
     try {
       const response = await fetch(`http://127.0.0.1:${replay.localPort}${PROVIDER_BROKER_ACTION_EXECUTE_PATH_V3}`, {

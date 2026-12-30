@@ -8,6 +8,7 @@ import {
   DiffViewer,
   List,
   LoadingState,
+  Row,
   ScrollArea,
   Stack,
   Text,
@@ -17,6 +18,7 @@ import {
   usePluginTranslation,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
+import { useHostChangedFilesDisplay, type HostChangedFilesDisplay, type HostChangedFilesTreeRow } from '@happier-dev/plugin-ui/hostApi';
 
 import type { TriageChangedFileV1 } from './changeSummary.js';
 import { useTriageDetailPageScroll } from './detailPanel.js';
@@ -116,11 +118,21 @@ export function TriageChangedFilesProgress({
 /**
  * What stands above the files (the progress line, a read's notice) keeps one small step of air above the rows, so
  * where the files' own scroller clips a row is a visible edge under the line, never a row cut against its words.
+ * The host's list | tree switch stands at its end, as over the host's own change lists.
  */
 function FilesHeader({ children }: Readonly<{ children: React.ReactNode }>): React.ReactElement {
   const { spacing } = usePluginTheme();
-  return <Stack style={{ paddingBottom: spacing.small }}>{children}</Stack>;
+  const layoutSwitch = useHostChangedFilesDisplay()?.layoutSwitch;
+  if (layoutSwitch === undefined) return <Stack style={{ paddingBottom: spacing.small }}>{children}</Stack>;
+  return (
+    <Row gap="small" align="center" style={{ paddingBottom: spacing.small }}>
+      <Stack style={FILES_HEADER_FACTS_STYLE}>{children}</Stack>
+      {layoutSwitch}
+    </Row>
+  );
 }
+
+const FILES_HEADER_FACTS_STYLE = Object.freeze({ flex: 1, minWidth: 0 });
 
 /**
  * The Files panel while its first page is read: the quiet line that will stand above the files (Viewed progress, the
@@ -141,6 +153,7 @@ export function TriageChangedFilesLoading({
    */
   progress: boolean | string;
 }>): React.ReactElement {
+  const display = useHostChangedFilesDisplay();
   const rows = (
     <LoadingState
       title={title}
@@ -149,7 +162,7 @@ export function TriageChangedFilesLoading({
       rowShape="compact"
     />
   );
-  if (!progress) return rows;
+  if (!progress && display === null) return rows;
   return (
     <List<never>
       accessibilityLabel={title}
@@ -158,7 +171,8 @@ export function TriageChangedFilesLoading({
       items={NO_FILES}
       keyForItem={readNoFileKey}
       renderItem={renderNoFile}
-      header={<FilesHeader><TriageChangedFilesProgress value={progress === true ? null : progress} /></FilesHeader>}
+      header={<FilesHeader>{progress === false ? null
+        : <TriageChangedFilesProgress value={progress === true ? null : progress} />}</FilesHeader>}
       empty={rows}
     />
   );
@@ -175,6 +189,8 @@ type FileRowProps<TRow extends TriageChangedFileV1> = Readonly<{
   onFocusPath: (path: string | null) => void;
   viewed: TriageChangedFilesViewedV1 | null;
   renderBody: (row: TRow) => React.ReactNode;
+  /** The file's place among its folders; absent in the flat list, whose rows say the whole path. */
+  place?: Readonly<{ name: string; lead: React.ReactNode }>;
 }>;
 
 /**
@@ -189,6 +205,7 @@ function FileRow<TRow extends TriageChangedFileV1>({
   onFocusPath,
   viewed,
   renderBody,
+  place,
 }: FileRowProps<TRow>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -200,6 +217,8 @@ function FileRow<TRow extends TriageChangedFileV1>({
       : formatHappierDiffStat(row.lines.additions, row.lines.deletions, {
           locale,
         });
+  const detail = counts === null ? undefined
+    : [counts.added, counts.removed].filter((value) => value !== null).join(' ');
   const isViewed = file?.state === 'viewed';
   // The checkbox says Viewed; the note says only a refused mark, in one word whatever the source's code was.
   const refused = viewed !== null && file?.errorCode != null ? viewed.labels.notSaved : undefined;
@@ -219,18 +238,13 @@ function FileRow<TRow extends TriageChangedFileV1>({
   const webUrl = row.webUrl;
   return (
     <List.Item
-      title={row.path}
+      title={place?.name ?? row.path}
       titleEllipsizeMode="middle"
+      {...(place === undefined ? {} : { icon: place.lead, accessibilityLabel: [row.path, note, detail].filter(Boolean).join(', ') })}
       density="compact"
       {...(isViewed ? { tone: 'secondary' as const } : {})}
       {...(note === undefined ? {} : { subtitle: note })}
-      {...(counts === null
-        ? {}
-        : {
-            detail: [counts.added, counts.removed]
-              .filter((value) => value !== null)
-              .join(' '),
-          })}
+      {...(detail === undefined ? {} : { detail })}
       {...(viewedBox === undefined ? {} : { accessory: viewedBox, accessoryOutsidePressable: true })}
       secondaryActions={[
         { id: 'copy', label: text('happier.plugin-ui.action.copy', 'Copy') },
@@ -265,10 +279,103 @@ function FileRow<TRow extends TriageChangedFileV1>({
   );
 }
 
+/** A folder's files changed so far, whether or not it is open; `lines` only while every file states its own. */
+type FolderTotals = { files: number; lines: { additions: number; deletions: number } | null };
+
+function totalFolders(rows: readonly TriageChangedFileV1[]): ReadonlyMap<string, FolderTotals> {
+  const totals = new Map<string, FolderTotals>();
+  for (const { path, lines } of rows) {
+    for (let end = path.indexOf('/'); end !== -1; end = path.indexOf('/', end + 1)) {
+      const folder = path.slice(0, end);
+      let total = totals.get(folder);
+      if (total === undefined) totals.set(folder, (total = { files: 0, lines: { additions: 0, deletions: 0 } }));
+      total.files += 1;
+      if (lines === undefined) total.lines = null;
+      else if (total.lines !== null) {
+        total.lines.additions += lines.additions;
+        total.lines.deletions += lines.deletions;
+      }
+    }
+  }
+  return totals;
+}
+
+/** A folder of changed files: a press opens or closes it in place, and its totals stay when it is closed. */
+function FolderRow({ folder, lead, totals, onToggle }: Readonly<{
+  folder: HostChangedFilesTreeRow;
+  lead: React.ReactNode;
+  totals: FolderTotals | undefined;
+  onToggle: (path: string) => void;
+}>): React.ReactElement {
+  const { locale } = useSurfaceContext();
+  const counts = totals?.lines ? formatHappierDiffStat(totals.lines.additions, totals.lines.deletions, { locale }) : null;
+  const detail = counts !== null ? [counts.added, counts.removed].filter((value) => value !== null).join(' ')
+    : totals === undefined ? undefined : new Intl.NumberFormat(locale).format(totals.files);
+  return (
+    <List.Item
+      title={folder.name}
+      titleEllipsizeMode="middle"
+      density="compact"
+      icon={lead}
+      accessibilityLabel={[folder.path, detail].filter(Boolean).join(', ')}
+      accessibilityExpanded={folder.expanded}
+      {...(detail ? { detail } : {})}
+      onPress={() => onToggle(folder.path)}
+      testID={`triage-file-folder:${folder.path}`}
+    />
+  );
+}
+
+/** One drawn row: the source's own file row in either layout, or a folder of the tree. */
+type FolderEntry = Readonly<{ folder: HostChangedFilesTreeRow }>;
+type FilesEntry<TRow extends TriageChangedFileV1> = TRow | FolderEntry;
+
+const changedFileRowKey = (path: string): string => `file:${path}`;
+const isFolder = (entry: TriageChangedFileV1 | FolderEntry): entry is FolderEntry => 'folder' in entry;
+
+const NO_CLOSED_FOLDERS: ReadonlySet<string> = new Set();
+
+/**
+ * The files as the host's change lists draw folders, or null while this person reads them as a list. One tree over
+ * every band: the folders are the grouping. Every folder starts open; a file asked for opens the folders it is in.
+ */
+function useFilesTree<TRow extends TriageChangedFileV1>(
+  display: HostChangedFilesDisplay | null,
+  sections: readonly TriageChangedFilesSectionV1<TRow>[],
+  focusPath: string | null,
+) {
+  const [closed, setClosed] = React.useState(NO_CLOSED_FOLDERS);
+  const [askedPath, setAskedPath] = React.useState(focusPath);
+  if (askedPath !== focusPath) {
+    setAskedPath(focusPath);
+    if (focusPath !== null && [...closed].some((folder) => focusPath.startsWith(`${folder}/`)))
+      setClosed(new Set([...closed].filter((folder) => !focusPath.startsWith(`${folder}/`))));
+  }
+  const toggle = React.useCallback((folder: string) => setClosed((current) => {
+    const next = new Set(current);
+    if (!next.delete(folder)) next.add(folder);
+    return next;
+  }), []);
+  const planTree = display?.layout === 'tree' ? display.planTree : null;
+  const files = React.useMemo(() => {
+    if (planTree === null) return null;
+    const rows = sections.flatMap((section) => section.data);
+    return { planned: rows.map((row) => ({ fullPath: row.path })), byPath: new Map(rows.map((row) => [row.path, row] as const)), totals: totalFolders(rows) };
+  }, [planTree, sections]);
+  const plan = React.useMemo(() => planTree === null || files === null ? null : planTree(files.planned, closed), [planTree, files, closed]);
+  const entries = React.useMemo(() => plan === null ? null : plan.flatMap((node): readonly FilesEntry<TRow>[] => {
+    if (node.kind === 'folder') return [{ folder: node }];
+    const row = files?.byPath.get(node.path);
+    return row === undefined ? [] : [row];
+  }), [plan, files]);
+  const places = React.useMemo(() => new Map((plan ?? []).filter((node) => node.kind === 'file').map((node) => [node.path, node] as const)), [plan]);
+  return { entries, places, totals: files?.totals, toggle };
+}
+
 /**
  * A change request's changed files, the one Files frame every forge source draws: flush compact rows with the path,
  * the source's note, +/− in the right column, the Viewed checkbox when the source has marks, and a ⋯ menu; a file
- * with a diff opens it in place, one at a time.
+ * with a diff opens it in place, one at a time. A person who reads change lists as folders gets these as folders too.
  * The source supplies its facts (bands, notes, counts, Viewed marks) and the body that reads one file's diff.
  */
 export function TriageChangedFilesList<TRow extends TriageChangedFileV1>(
@@ -291,19 +398,21 @@ export function TriageChangedFilesList<TRow extends TriageChangedFileV1>(
 ): React.ReactElement {
   const pageScroll = useTriageDetailPageScroll();
   const { typography, spacing } = usePluginTheme();
+  const display = useHostChangedFilesDisplay();
+  const { entries, places, totals, toggle } = useFilesTree(display, props.sections, props.focusPath);
   // Keep one sectioned shape as later pages add bands, so the existing rows keep their state.
   const sections = React.useMemo(
-    () =>
+    () => entries !== null ? [{ key: 'folders', title: '', data: entries }] :
       props.sections.map((section) => ({
         key: section.key,
         title: props.sections.length < 2 && section.trailing === undefined ? '' : section.title,
         trailing: section.trailing,
-        data: section.data,
+        data: section.data as readonly FilesEntry<TRow>[],
       })),
-    [props.sections],
+    [entries, props.sections],
   );
   const revealRequest = React.useMemo(
-    () => (props.focusPath === null ? undefined : { key: props.focusPath }),
+    () => (props.focusPath === null ? undefined : { key: changedFileRowKey(props.focusPath) }),
     [props.focusPath],
   );
   // Single-line file rows stack flush, as an index does; the open row lifts out of them on its own margin.
@@ -315,22 +424,29 @@ export function TriageChangedFilesList<TRow extends TriageChangedFileV1>(
       accessibilityLabelKey={props.accessibilityLabelKey}
       density="flush"
       sections={sections}
-      keyForItem={(row) => row.path}
+      keyForItem={(entry) => isFolder(entry) ? `folder:${entry.folder.path}` : changedFileRowKey(entry.path)}
       header={<FilesHeader>{props.header}</FilesHeader>}
       endContent={props.endContent}
       // Seed the page window with a single padded line before the List measures its rows.
       pageLayout={{ estimatedRowHeight: typography.reading.lineHeight + 2 * spacing.small }}
       {...(revealRequest === undefined ? {} : { revealRequest })}
-      renderItem={(row) => (
-        <FileRow
-          row={row}
-          expanded={props.focusPath === row.path}
-          active={props.active}
-          onFocusPath={props.onFocusPath}
-          viewed={props.viewed}
-          renderBody={props.renderBody}
-        />
-      )}
+      renderItem={(row) => {
+        if (isFolder(row)) return (
+          <FolderRow folder={row.folder} lead={display?.renderTreeRowLead(row.folder)} totals={totals?.get(row.folder.path)} onToggle={toggle} />
+        );
+        const node = places.get(row.path);
+        return (
+          <FileRow
+            row={row}
+            {...(node === undefined ? {} : { place: { name: node.name, lead: display?.renderTreeRowLead(node) } })}
+            expanded={props.focusPath === row.path}
+            active={props.active}
+            onFocusPath={props.onFocusPath}
+            viewed={props.viewed}
+            renderBody={props.renderBody}
+          />
+        );
+      }}
     />
   );
   return pageScroll ? list : <ScrollArea style={FILES_SCROLL_STYLE}>{list}</ScrollArea>;

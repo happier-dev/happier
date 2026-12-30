@@ -1,6 +1,7 @@
 import type { FileChangeKind } from '@happier-dev/protocol';
 import { parseGitComparisonOutput, type GitFileLineage } from '@happier-dev/cli-common/scm/gitComparisonOutput';
 import { readGitCheckpointDiffOutput } from '../checkpoints/gitCheckpointDiffOutput';
+import { hasGitBinaryPatchMarker } from '../hasGitBinaryPatchMarker';
 
 export type GitComparisonFile = Readonly<{
     path: string;
@@ -53,7 +54,7 @@ export async function readGitComparisonFiles(input: Readonly<{ cwd: string; befo
     const files: GitComparisonFile[] = inventory.files.map((lineage) => {
         const unifiedDiff = patches.get(lineageKey(lineage));
         return { ...lineage,
-            binary: unifiedDiff !== undefined ? /GIT binary patch|Binary files .* differ/i.test(unifiedDiff) : null,
+            binary: unifiedDiff !== undefined ? hasGitBinaryPatchMarker(unifiedDiff) : null,
             ...(unifiedDiff !== undefined ? { unifiedDiff } : { unavailableReason: diff.stderr || 'Git comparison file evidence could not be paired with its inventory entry' }) };
     });
     return { files, reasons: [...(inventory.error ? [inventory.error] : []),

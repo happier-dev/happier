@@ -1,5 +1,5 @@
 import type { WorkflowTriggerListRequestV1, WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { isWorkflowTriggerSourceGoneV1, WorkflowTriggerListRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerUnavailableAccountSourceV1, WorkflowTriggerListRequestV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { readManagedMachineTriggerAction } from '@happier-dev/protocol/actions/executor/workflowTriggerActions';
 
@@ -33,7 +33,7 @@ export function workflowTriggerRequestForQueryKey(queryKey: string): WorkflowTri
 export function matchesWorkflowTriggerQuery(queryKey: string, set: WorkflowTriggerSetV1 | undefined): boolean | undefined {
     // Only the selected query producer admits membership; a local write supplies no such decision.
     if (queryKey.startsWith('selected:') || queryKey.startsWith('health:') || queryKey.startsWith('preview-enrollment:')) return undefined;
-    if (queryKey === 'account_source_unavailable') return set !== undefined && !set.scopeSessionId && isWorkflowTriggerSourceGoneV1(set);
+    if (queryKey === 'account_source_unavailable') return set !== undefined && !set.scopeSessionId && isWorkflowTriggerUnavailableAccountSourceV1(set);
     if (queryKey.startsWith('managed:')) {
         if (!set?.target) return undefined;
         const managed = readManagedMachineTriggerAction(set.target);
@@ -51,4 +51,21 @@ export function matchesWorkflowTriggerQuery(queryKey: string, set: WorkflowTrigg
  */
 export function accountWorkflowTriggerSets<T extends Pick<WorkflowTriggerSetV1, 'scopeSessionId'>>(sets: readonly T[]): readonly T[] {
     return sets.filter(set => !set.scopeSessionId);
+}
+
+/**
+ * A repository Workflow is named by its path alone, so its list also holds the sets of the same path in the
+ * person's other checkouts and computers. A checkout's own set is the one that starts there. The file is read from
+ * the opened target: an encrypted Account's list can't be narrowed by a path its Home never sees. A set whose
+ * computer or file went away names no checkout, so an editor that already shows one keeps it by its id.
+ */
+export function repositoryWorkflowTriggerSet<T extends Pick<WorkflowTriggerSetV1, 'automationId' | 'health' | 'scopeSessionId' | 'project' | 'target'>>(
+    sets: readonly T[], workflow: string, checkout: Readonly<{ machineId?: string; workspaceRefId?: string }> | null,
+    shownId?: string,
+): T | null {
+    if (!checkout?.workspaceRefId) return null;
+    return accountWorkflowTriggerSets(sets).find(({ project, target }) => target?.kind === 'workflow' && target.ref === workflow
+        && project?.machineId === checkout.machineId
+        && project?.workspaceRefId === checkout.workspaceRefId)
+        ?? sets.find(set => set.automationId === shownId && set.health === 'source_unavailable') ?? null;
 }

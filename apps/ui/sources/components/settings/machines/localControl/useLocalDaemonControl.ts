@@ -20,6 +20,7 @@ import {
 import { useThisComputerSetupTask } from '@/components/systemTasks/useThisComputerSetupTask';
 import { matchesThisComputerSetupScope } from '@/components/systemTasks/thisComputerSetup/thisComputerSetupScope';
 import { useAppAccountIdentity } from './useThisComputerConnection';
+import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import { readThisComputerServiceRows, type ThisComputerServiceRow } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -54,6 +55,8 @@ export type LocalCliChoiceFacts = Readonly<{
 }>;
 
 export type LocalDaemonStatusData = Readonly<{
+    serviceTargetMode?: ThisComputerServiceRow['serviceTargetMode'] | null;
+    serviceServerId?: string | null;
     serviceInstalled: boolean;
     daemonRunning: boolean;
     needsAuth: boolean;
@@ -149,6 +152,8 @@ export function readLocalDaemonStatusData(result: SystemTaskResult | null): Loca
     }
 
     return {
+        serviceTargetMode: data.serviceTargetMode === 'pinned' || data.serviceTargetMode === 'default-following' ? data.serviceTargetMode : null,
+        serviceServerId: readNonEmptyString(data.serviceServerId),
         serviceInstalled: data.serviceInstalled === true,
         daemonRunning: data.daemonRunning === true,
         needsAuth: data.needsAuth === true,
@@ -171,16 +176,24 @@ export function readLocalDaemonStatusData(result: SystemTaskResult | null): Loca
     };
 }
 
-/**
- * Reads this computer's status once and shares it with every surface describing this computer —
- * for a change made outside the app's own controls (the tray's native Start / Restart / Stop). A
- * read that fails leaves the last shared status in place.
- */
-export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options: Readonly<{
+type LocalDaemonStatusRefreshOptions = Readonly<{
     scope?: LocalDaemonServiceScope;
     signal?: AbortSignal;
     isCurrent?: () => boolean;
-}> = {}): Promise<void> {
+}>;
+
+/** Publishes a follow-up status read without replacing the outcome of the service operation. */
+export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options: LocalDaemonStatusRefreshOptions = {}): Promise<void> {
+    try {
+        await readAndPublishLocalDaemonStatus(runner, options);
+    } catch (error) {
+        if (!options.signal?.aborted) {
+            console.warn('Failed to refresh this computer:', error instanceof Error ? error.name : typeof error);
+        }
+    }
+}
+
+async function readAndPublishLocalDaemonStatus(runner: SystemTaskRunner, options: LocalDaemonStatusRefreshOptions): Promise<void> {
     if (runner.mode === 'unavailable') return;
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
@@ -212,7 +225,7 @@ export async function refreshLocalDaemonStatus(runner: SystemTaskRunner, options
     const status = readLocalDaemonStatusData(result);
     throwIfAborted(options.signal);
     if (options.isCurrent?.() === false) return;
-    if (status) publishLocalDaemonStatus(runner, status, options.isCurrent ? undefined : read.key);
+    publishLocalDaemonStatus(runner, status, options.isCurrent ? undefined : read.key);
 }
 
 function readErrorMessage(result: SystemTaskResult): string | null {
@@ -299,6 +312,7 @@ export function useLocalDaemonControl(options: Readonly<{
             result = await read.resultPromise;
         } catch (error) {
             if (publish && homeGeneration !== getActiveServerSnapshot().generation) return null;
+            if (publish) publishLocalDaemonStatus(runner, null, read.key);
             const message = readSystemTaskStartErrorMessage(error);
             const unavailable = isSystemTaskBridgeUnavailableError(error);
             setBridgeUnavailable(unavailable);
@@ -311,9 +325,9 @@ export function useLocalDaemonControl(options: Readonly<{
         }
         const nextStatus = readLocalDaemonStatusData(result);
         if (publish && homeGeneration !== getActiveServerSnapshot().generation) return null;
+        if (publish) publishLocalDaemonStatus(runner, nextStatus, read.key);
         if (nextStatus) {
             setLastErrorMessage(null);
-            if (publish) publishLocalDaemonStatus(runner, nextStatus, read.key);
             return nextStatus;
         }
         const message = readErrorMessage(result) ?? t('settings.systemTaskStartFailed');
@@ -411,7 +425,19 @@ export function useLocalDaemonControl(options: Readonly<{
 
     const isBusy = runner.getActiveSetupTask() !== null || shared.setup.rereading
         || activeTask !== null || cliUpdateRunning;
-    const canStart = !isUnavailable && !isBusy && lastStatus?.serviceInstalled === true && lastStatus.daemonRunning !== true && lastStatus.needsAuth !== true;
+    const selectedService = lastStatus?.serviceRows?.find(row => {
+        if (row.serviceTargetMode !== lastStatus.serviceTargetMode) return false;
+        if (row.serviceTargetMode === 'pinned') return Boolean(lastStatus.serviceServerId && row.serviceServerId === lastStatus.serviceServerId);
+        return isDaemonOnActiveRelay({
+            activeRelayUrl: activeServerSnapshot.serverUrl,
+            activeLocalRelayUrl: activeServerSnapshot.activeLocalRelayUrl,
+            daemonRelayUrl: row.relayUrl,
+        }) === true;
+    });
+    const canStart = !isUnavailable && !isBusy && (lastStatus?.serviceRows
+        ? selectedService?.actions.includes('start') === true
+        // Older task runners do not report the service inventory.
+        : lastStatus?.serviceInstalled === true && lastStatus.daemonRunning !== true && lastStatus.needsAuth !== true);
     const canRepair = !isUnavailable && !isBusy && Boolean(activeServerSnapshot.serverUrl);
     const canUpdateCli = !isUnavailable && !isBusy
         && lastStatus?.cliUpdate?.managed === true

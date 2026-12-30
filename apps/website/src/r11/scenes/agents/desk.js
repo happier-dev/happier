@@ -3,7 +3,7 @@
 import { mark } from '../markup.js';
 import { STILL, clamp, ease, set, timeline } from '../scene.js';
 
-const AWAY = 2.4, ASKS = 9.6, OWN = 17, WORK = [['Edited the order page', 0], ['Tests pass, 41 of 41', 4], ['Wrote the release note', 6.2], ['Wants to push to main', 8.8]];
+const AWAY = 0.4, ASKS = 5.4, OWN = 12.5, WORK = [['Edited the order page', 0], ['Tests pass, 41 of 41', 1.8], ['Wrote the release note', 3.2], ['Wants to push to main', 4.8]];
 /** What you can answer, what the phone says then, and what the agent does next. */
 const ANSWERS = [
   ['Allow once', 'The push runs. The next one asks again.', 'Pushed. Watching the checks'],

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 
 const { spawnMock, fixture } = vi.hoisted(() => ({
     spawnMock: vi.fn(),
@@ -34,6 +34,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
 
 describe('migrate.light.resolveBaseline.ts', () => {
     let tmpDir = '';
+    const originalArgv = process.argv;
 
     beforeEach(async () => {
         tmpDir = await mkdtemp(join(tmpdir(), 'happier-server-light-baseline-'));
@@ -44,10 +45,12 @@ describe('migrate.light.resolveBaseline.ts', () => {
         vi.stubEnv('HAPPY_SERVER_LIGHT_DATA_DIR', join(tmpDir, 'data'));
         vi.stubEnv('HAPPIER_SERVER_LIGHT_DATA_DIR', join(tmpDir, 'data'));
         vi.stubEnv('DATABASE_URL', `file:${join(tmpDir, 'existing.sqlite')}`);
+        process.argv = [process.execPath, resolve(__dirname, 'migrate.light.resolveBaseline.ts')];
         spawnMock.mockClear();
     });
 
     afterEach(async () => {
+        process.argv = originalArgv;
         vi.unstubAllEnvs();
         await rm(tmpDir, { recursive: true, force: true });
         vi.resetModules();

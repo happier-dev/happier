@@ -8,7 +8,10 @@ import type { WidgetSizeV1 } from '@happier-dev/protocol/widgets';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { readResourceProposalApproval } from '@/components/approvals/resourceProposal/readResourceProposalApproval';
+import {
+  isStorageResourceProposalActionId,
+  readResourceProposalApproval,
+} from '@/components/approvals/resourceProposal/readResourceProposalApproval';
 import { resolveResourceProposalLabels } from '@/components/approvals/resourceProposal/resourceProposalLabels';
 import type { ResourceProposalRow } from '@/components/approvals/resourceProposal/resourceProposalPresentation';
 import {
@@ -37,7 +40,7 @@ import { Typography } from '@/constants/Typography';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { useMachineStorageSummary } from '@/sync/domains/machines/storage/useMachineStorageSummary';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useStorage } from '@/sync/domains/state/storage';
+import { useInboxArtifactBodyHydration, useStorage } from '@/sync/domains/state/storage';
 import type { StorageState } from '@/sync/store/types';
 import { t } from '@/text';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
@@ -147,6 +150,11 @@ const MACHINE_SUGGESTION_STORAGE_SCOPE = Object.freeze({
   artifactOpenApprovalEntries: true as const,
 });
 
+const MACHINE_SUGGESTION_DEMAND_SCOPE = Object.freeze({
+  isDataReady: true as const,
+  artifactListedOpenApprovals: true as const,
+});
+
 function selectMachineCleanupProposalFromState(
   state: StorageState,
   target: MachineWidgetTarget,
@@ -211,10 +219,29 @@ function MachineSuggestionWidgetBody(
     ? { ...MACHINE_SUGGESTION_STORAGE_SCOPE, artifacts: [decidedId] }
     : MACHINE_SUGGESTION_STORAGE_SCOPE, [decidedId]);
   const proposal = useStorage(selector, scope);
-  if (!proposal)
-    return (
-      <MachineSuggestionFallback target={props.target} testID={props.testID} />
-    );
+  const home = useStorage(state => state.profileScope, { profileScope: true });
+  const listed = useStorage(
+    state => state.isDataReady ? state.artifactListedOpenApprovals : null,
+    MACHINE_SUGGESTION_DEMAND_SCOPE,
+  );
+  const candidates = React.useMemo(() => {
+    const rows: DecryptedArtifact[] = [];
+    // The header can identify the action. Its machine hint describes execution origin;
+    // only the body's storage operand tells us which machine the cleanup targets.
+    for (const { artifact } of Object.values(listed ?? {})) {
+      if (artifact.header?.kind === 'approval_request.v1' && isStorageResourceProposalActionId(artifact.header.actionId)) {
+        rows.push(artifact);
+      }
+    }
+    return rows;
+  }, [listed]);
+  const { pending, failed, retry } = useInboxArtifactBodyHydration(candidates, home?.serverId, home?.accountId);
+
+  if (!proposal) return pending
+    ? <MachineWidgetState kind="loading" rows={2} testID={props.testID} />
+    : failed
+    ? <MachineWidgetState kind="error" title={t('machines.widgets.body.suggestion.loadFailed')} onRetry={retry} testID={props.testID} />
+    : <MachineSuggestionFallback target={props.target} testID={props.testID} />;
   return (
     <MachineProposalSuggestion
       key={proposal.artifact.id}

@@ -31,7 +31,7 @@ import type {
   DiscordIdentifyConcurrency,
   DiscordIdentifyPermit,
 } from './discordGatewayIdentifyConcurrency.js';
-import { parseDiscordMessageDispatch } from './discordMessage.js';
+import { isDirectDiscordIntegrationMention, parseDiscordMessageDispatch } from './discordMessage.js';
 import { mapDiscordMessageToSocketIngress } from './discordObservation.js';
 import type { DiscordKnownChannel } from './discordEndpointResolution.js';
 import { createDiscordAutomationEventCandidate } from './discordAutomationEvent.js';
@@ -363,7 +363,7 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
     let reconnectAttempt = 0;
     let admissionLost = false;
     let providerFailure: ConversationProviderFailureV1 | null = null;
-    let mustDrainIncumbentAdmissions = false;
+    let incumbentAdmissionsDrained: Promise<unknown> | undefined;
 
     const readForAdmission = async <T>(read: () => Promise<T>, admissionSignal: AbortSignal): Promise<T> => {
       while (true) {
@@ -388,22 +388,8 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
       activeSocket?.close({ code: 4_000, reason: 'Channels admission unavailable' });
     };
 
-    const drainIncumbentAdmissionsBeforeProductAdmission = async (): Promise<boolean> => {
-      if (signal.aborted || admissionLost || providerFailure !== null) return false;
-      if (!mustDrainIncumbentAdmissions) return true;
-      mustDrainIncumbentAdmissions = false;
-      const incumbentAdmissions = [...pendingAdmissions];
-      if (incumbentAdmissions.length === 0) return true;
-      const settled = await Promise.allSettled(incumbentAdmissions);
-      if (signal.aborted || admissionLost || providerFailure !== null) return false;
-      if (settled.some((admission) => admission.status === 'rejected')) {
-        closeForAdmissionLoss();
-        return false;
-      }
-      return true;
-    };
-
-    const admitDispatch = async (effect: Extract<DiscordGatewayEffect, { kind: 'dispatch' }>): Promise<void> => {
+    const admitDispatch = (effect: Extract<DiscordGatewayEffect, { kind: 'dispatch' }>): void => {
+      if (signal.aborted || admissionLost || providerFailure !== null) return;
       const event = effect.event;
       if (!isMessageDispatchEvent(event)) return;
       input.logger?.info('[Discord Gateway] Message received', {
@@ -415,8 +401,9 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
       if (!channelId) return;
       const messageGuildId = guildId(effect.payload);
       const guildJoinedAtMs = messageGuildId === null ? undefined : guildMemberships?.get(messageGuildId);
-      if (!await drainIncumbentAdmissionsBeforeProductAdmission()) return;
-      if (signal.aborted || admissionLost || providerFailure !== null) return;
+      // Resumed product work shares the preceding socket's drain. Control frames
+      // keep moving even when an incumbent admission takes time to settle.
+      const drain = incumbentAdmissionsDrained;
       // The dispatch's content visibility belongs to the session that received
       // it. A later reconnect must not retroactively reinterpret queued work.
       const messageContentIntentEnabled = messageContentIntent.gatewayIntentActive;
@@ -426,6 +413,8 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
         signal,
         async run(taskSignal) {
           const admissionSignal = taskSignal ?? signal;
+          if (drain !== undefined) await drain;
+          if (admissionSignal.aborted || admissionLost || providerFailure !== null) return;
           const channel = await readForAdmission(() => input.api.getChannel({ channelId }, { signal: admissionSignal }), admissionSignal);
           // Missing or unreadable message channels refuse only this dispatch.
           if (channel === null || channel.kind === 'permissionParent') return {
@@ -437,6 +426,7 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
             throw new DiscordGatewayLookupFailure(channel);
           }
           const roleMentionGuildId = messageGuildId && hasRoleMention(effect.payload)
+            && !isDirectDiscordIntegrationMention(effect.payload, input.connection.botUserId)
             ? messageGuildId
             : null;
           const member = roleMentionGuildId !== null
@@ -671,7 +661,7 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
                 ) {
                   await input.reportConnectionStatus?.('ready');
                 }
-                await admitDispatch(effect);
+                admitDispatch(effect);
                 break;
               case 'scheduleHeartbeat':
                 clearHeartbeat();
@@ -774,7 +764,9 @@ export function startDiscordGatewayWorker(input: DiscordGatewayWorkerInput): Dis
           releaseUnsentIdentify();
           resume = copyResume(session.snapshot().resume);
           if (resume === undefined) messageContentIntent.gatewayIntentActive = false;
-          if (pendingAdmissions.size > 0) mustDrainIncumbentAdmissions = true;
+          incumbentAdmissionsDrained = pendingAdmissions.size === 0
+            ? undefined
+            : Promise.allSettled([...pendingAdmissions]);
           await disposeSocket(socket);
           if (activeSocket === socket) activeSocket = null;
         }

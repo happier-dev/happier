@@ -83,9 +83,11 @@ export async function executeManagedMachineResize(input: Readonly<{
         }
     }
     if (result.kind === 'refused' || result.kind === 'unsupported') return { result, ...(observation ? { observation } : {}) };
+    const confirmsSize = (candidate: ProviderObservationV1) => candidate.availability === 'present' && candidate.storage !== 'lost'
+        && MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.every(dimension => input.size[dimension] === undefined || candidate.size?.[dimension] === input.size[dimension]);
+    if (observation && confirmsSize(observation)) return { result: { kind: 'confirmed' }, observation };
     observation = await inspect();
-    const confirmed = observation.availability === 'present' && observation.storage !== 'lost'
-        && MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1.every(dimension => input.size[dimension] === undefined || observation!.size?.[dimension] === input.size[dimension]);
+    const confirmed = confirmsSize(observation);
     return { result: confirmed ? { kind: 'confirmed' } : { kind: 'unknown', code: result.kind === 'unknown' ? result.code ?? 'resize_unconfirmed' : 'resize_unconfirmed',
         ...(result.kind === 'unknown' && result.nativeCause ? { nativeCause: result.nativeCause } : {}) }, observation };
 }

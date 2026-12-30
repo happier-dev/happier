@@ -1,6 +1,10 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixtures/pluginProviderDaemonProjection';
+import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { markRpcRequestDisposition } from '@happier-dev/sync-client';
 import { createMcpServerActionExecuteV1 } from '@happier-dev/protocol/mcp/servers/serverActionsV1';
@@ -176,6 +180,44 @@ describe('saved MCP detail recovery wiring', () => {
     await waitForHomeGovernance(() => expect(catalogServer.stdio?.command).toBe('new-command'));
   });
 
+  it('uses the installed external Agent title in saved MCP reach and tool availability', async () => {
+    const scope = getStorage().getState().settingsScope!;
+    const agentId = 'acme.review/host';
+    const title = 'Review Host Agent';
+    const projection = PluginProjectionV2Schema.parse({
+      ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+      agentsById: {
+        [agentId]: {
+          id: agentId, identity: { pluginId: 'acme.review', localId: 'host' }, title,
+          capabilities: { tools: { delivery: 'native_extension', mcpToolControl: { off: 'blocked', approval: 'host' } } },
+        },
+      },
+    });
+    const machine = createHydratedPlainMachineFixture({ id: 'mcp-machine', accountId: scope.accountId, machine: {
+      activeAt: Date.now(),
+      metadata: { ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [agentId] } },
+    } });
+    getStorage().getState().applyMachines([machine], true, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+    publishMachineActivity(machine, machine, []);
+    catalogBindings = [{ id: 'on', serverId: base.id, agentId, target: { t: 'allMachines' }, enabled: true, createdAt: 1, updatedAt: 1 }];
+    boundary.rpc.mockImplementation(async ({ method }) => {
+      if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return { protocolVersion: 1, projection };
+      throw new Error(`Unexpected Machine request: ${method}`);
+    });
+    const { tree } = await page();
+    await waitForHomeGovernance(() => {
+      const detail = tree.findByType(McpServerWhereAndTools).props.detail;
+      expect(detail.reach.status).toBe('ready');
+      expect(detail.tools.list?.perAgent.machineId).toBe(machine.id);
+      expect(detail.names.agentName(agentId)).toBe(title);
+    });
+    const textOf = (node: import('react-test-renderer').ReactTestInstance): string =>
+      node.children.map(child => typeof child === 'string' ? child : textOf(child)).join('');
+    expect(textOf(tree.findByTestId('mcp.server.tools:agents')!)).toContain(title);
+    expect(textOf(tree.findByTestId('mcp.server.where:consequence')!)).toContain(title);
+    expect(textOf(tree.findByTestId('mcp.server.where:sentence')!)).toContain(title);
+  });
+
   it('excludes Agents without MCP delivery from the saved server availability sentence', async () => {
     const scope = getStorage().getState().settingsScope!;
     const machine = createMachineFixture({ id: 'mcp-machine', activeAt: Date.now(),
@@ -222,6 +264,7 @@ describe('saved MCP detail recovery wiring', () => {
       const detail = current.tree.findByType(McpServerWhereAndTools).props.detail;
       expect(detail.reach.status).toBe('ready');
       expect(detail.onMachines).toEqual([]);
+      expect(current.tree.findByTestId('mcp.server.machines:action')).toBeNull();
       expect(current.tree.getTextContent()).not.toContain(t('capabilities.mcp.detail.onNowhere'));
       expect(current.tree.getTextContent()).not.toContain(t('capabilities.where.availableNowhere'));
       const machineScope = current.tree.findByTestId('mcp.server.machines:none');

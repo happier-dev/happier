@@ -1,9 +1,11 @@
 import { z } from '../../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedSecretReferenceV1.js';
+import { PluginIdSchema } from '../../pluginId.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
-import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
+import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
+import { discussionAddressV1ProtocolFields } from '../../../discussions/references.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
   defineProtocolLiteral('pullRequest'), defineProtocolLiteral('issue'),
@@ -16,6 +18,12 @@ export const PluginUiResourceIntentV1Schema = defineProtocolObject({
 }, { policy: 'closed' });
 export type PluginUiResourceIntentV1 = ReturnType<typeof PluginUiResourceIntentV1Schema.parse>;
 
+/** A structural position is interpreted only by the file viewer's plugin. */
+export const PluginUiFilePositionV1Schema = defineProtocolObject({
+  pluginId: PluginIdSchema,
+  position: defineProtocolJsonValue(),
+}, { policy: 'closed' });
+
 /** Exact checkout file intent shared by host navigation and workspace Action admission. */
 export const PluginUiWorkspaceFileResourceIntentV1Schema = defineProtocolObject({
     kind: defineProtocolLiteral('workspace_file'),
@@ -23,6 +31,7 @@ export const PluginUiWorkspaceFileResourceIntentV1Schema = defineProtocolObject(
     machineId: defineProtocolString({ minLength: 1 }),
     path: defineProtocolString({ minLength: 1 }),
     viewer: defineProtocolLiteral('text').optional(),
+    filePosition: PluginUiFilePositionV1Schema.optional(),
   }, { policy: 'closed' });
 
 /** Host navigation extends provider URL intents without widening provider lookup inputs. */
@@ -66,11 +75,20 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
 ]);
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
 /**
- * Live host requests may also open a checkout file, a mounted Session's Board item, or a public sticker's pack callout.
+ * Live host requests may also open a checkout file, a mounted Session's Board item, a public sticker's pack callout,
+ * a Discussion, or the New schedule form with a saved Data View already chosen.
  * Stored Workflow links retain their existing grammar.
  */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
   PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('discussion'), ...discussionAddressV1ProtocolFields,
+    reportDraft: defineProtocolObject({
+      text: defineProtocolString(),
+      taskAttachment: defineProtocolJsonValue(),
+      artifactIds: defineProtocolArray(defineProtocolString({ minLength: 1 })),
+    }, { policy: 'closed' }).optional(),
+  }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('session_board_item'), itemId: defineProtocolString({ minLength: 1 }),
   }, { policy: 'closed' }),
@@ -78,8 +96,20 @@ const hostOpenResourceIntentSchema = defineProtocolUnion([
     kind: defineProtocolLiteral('expression_pack'),
     packId: defineProtocolString({ minLength: 1 }), version: defineProtocolString({ minLength: 1 }),
   }, { policy: 'closed' }),
+  defineProtocolObject({
+    kind: defineProtocolLiteral('artifact'), artifactId: defineProtocolString({ minLength: 1 }),
+    /** `schedule` prepares its result on a schedule; `check` tells the person when its number passes a limit. */
+    presentation: defineProtocolUnion([defineProtocolLiteral('schedule'), defineProtocolLiteral('check')]), name: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
 ]);
 export type PluginUiHostOpenResourceIntentV1 = ReturnType<typeof hostOpenResourceIntentSchema.parse>;
+
+/** An ephemeral caller-frame key. It is never a stored Resource intent. */
+export const PluginUiSessionWorkRowTargetV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('sessionWorkRow'),
+  key: z.string().check(z.minLength(1)),
+}));
+export type PluginUiSessionWorkRowTargetV1 = z.infer<typeof PluginUiSessionWorkRowTargetV1Schema>;
 
 
 /**

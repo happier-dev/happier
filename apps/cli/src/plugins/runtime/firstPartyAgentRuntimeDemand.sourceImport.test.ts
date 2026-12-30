@@ -44,6 +44,15 @@ describe('first-party Agent runtime demand', () => {
         `register(${JSON.stringify(pathToFileURL(observerPath).href)}, { data: { output: ${JSON.stringify(observationsPath)} } });`,
         'const loaded = () => readFileSync(' + JSON.stringify(observationsPath) + ', "utf8").trim().split("\\n").filter(Boolean).map(line => new URL(JSON.parse(line)).href.split("?")[0]);',
         `const implementationUrl = ${JSON.stringify(implementationUrl)};`,
+        ...(agentId === 'claude' ? [
+          `const factoryUrl = ${JSON.stringify(pathToFileURL(join(pluginRoot, 'src', 'agent', 'runtime', 'factory.ts')).href)};`,
+          `const sdkBarrelUrls = ${JSON.stringify(['src/index.ts', 'dist/index.js'].map(entry =>
+            pathToFileURL(join(repoRoot, 'packages', 'plugin-sdk', entry)).href,
+          ))};`,
+          'await import(factoryUrl);',
+          'assert.ok(loaded().includes(factoryUrl), "the Node loader must observe the Claude factory import");',
+          'assert.deepEqual(sdkBarrelUrls.filter(url => loaded().includes(url)), [], "the cold Claude factory import loaded the SDK root");',
+        ] : []),
         `await import(${JSON.stringify(pathToFileURL(join(pluginRoot, 'src', 'manifest.ts')).href)});`,
         'assert.ok(!loaded().includes(implementationUrl), "manifest import eagerly loaded executable runtime before factory invocation: " + implementationUrl);',
         `const { evaluatePluginAuthorStagingSource, resolvePluginAuthorStagingModule } = await import(${JSON.stringify(sourceModuleUrl)});`,

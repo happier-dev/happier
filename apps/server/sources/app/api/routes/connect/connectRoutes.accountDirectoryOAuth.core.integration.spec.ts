@@ -36,6 +36,7 @@ import { fetchCliHomeAuthEntry } from "../../../../../../cli/src/auth/accountSer
 import { authenticateCliAccountService } from "../../../../../../cli/src/auth/accountService/cliAccountServiceAuth";
 
 import { startServerLight } from "../../../../../../../packages/tests/src/testkit/process/serverLight";
+import { resolveServerSourceModeDefaults } from "../../../../../../../packages/tests/src/testkit/process/providerSourcePreparation.mjs";
 import { reserveAvailablePort } from "../../../../../../../packages/tests/src/testkit/network/reserveAvailablePort";
 
 const DIRECTORY_PROOF = "directory-proof-secret";
@@ -1067,6 +1068,7 @@ describe("connectRoutes (Account Directory OAuth purpose)", () => {
             dbProvider: "sqlite",
             port,
             extraEnv: {
+                ...resolveServerSourceModeDefaults(process.env),
                 HAPPIER_CANONICAL_SERVER_URL: homeOrigin,
                 HAPPIER_PUBLIC_SERVER_URL: homeOrigin,
                 HAPPIER_SERVER_IDENTITY_ID: homeIdentityId,

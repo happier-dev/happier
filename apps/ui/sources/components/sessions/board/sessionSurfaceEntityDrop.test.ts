@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { createSessionSurfaceNoteDocumentV1, applySessionBoardLayoutOperationV1, SessionBoardLayoutUpdateInputV1Schema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board';
+import { CurrentSessionPresentationActionInputV1Schema } from '@happier-dev/protocol/sessions';
 import type { EntityDragItemV1 } from '@happier-dev/protocol/plugins/ui';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
+import { addSessionCompanionItem, HIDDEN_SESSION_COMPANION_PREFERENCE_V1, sessionCompanionItemKey } from '../companion/state/sessionCompanionPreference';
 import { projectSessionBoard } from '@/sync/domains/session/board/sessionBoardProjection';
 import { resolveSessionBoardEntityDrop, resolveSessionCompanionEntityDrop, sessionSurfaceEntityDropDestinationKey } from './sessionSurfaceEntityDrop';
 
@@ -160,6 +162,25 @@ describe('qualified Session surface entity drops', () => {
         ]) expect(resolveSessionCompanionEntityDrop({ ...context, item: foreign }).status).toBe('refused');
         expect(layout.tabs[0]?.items.map(p => p.itemId)).toEqual(['one', 'two']);
     });
+    it('keeps a Board note on the chosen side of a Companion card', () => {
+        const preference = { ...HIDDEN_SESSION_COMPANION_PREFERENCE_V1, items: [
+            { kind: 'widget', widgetId: 'two' }, { kind: 'widget', widgetId: 'three' },
+        ] as const };
+        const carry = { item, scope, address, board: board(), items: preference.items, ready: true, preview };
+        const order = (side: 'before' | 'after') => {
+            const admission = resolveSessionCompanionEntityDrop({ ...carry, anchor: { side, itemKey: 'widget:two' } });
+            if (admission.status !== 'allowed') throw new Error('Expected an admitted Companion drop');
+            expect(admission.effect.actionId).toBe('session.presentation.apply');
+            const { intent } = CurrentSessionPresentationActionInputV1Schema.parse(admission.effect.input);
+            if (intent.kind !== 'companion.item.add') throw new Error('Expected a Board reference');
+            return addSessionCompanionItem(preference, intent.item, intent.index).items.map(sessionCompanionItemKey);
+        };
+        expect({ before: order('before'), after: order('after') }).toEqual({
+            before: ['widget:one', 'widget:two', 'widget:three'],
+            after: ['widget:two', 'widget:one', 'widget:three'],
+        });
+    });
+
     it('rebases Companion order at release and does not resurrect a removed source', async () => {
         const runtime = createEntityDragDropRuntime();
         const companionItem: EntityDragItemV1 = { kind: 'companion-item', scope, address, item: { kind: 'builtin', id: 'session_summary' } };

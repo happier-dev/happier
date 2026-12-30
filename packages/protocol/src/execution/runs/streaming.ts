@@ -69,6 +69,8 @@ export const ExecutionRunUserTranscriptDirectiveSchema = lazyZodSchema(() => z.d
     mode: z.literal('suppress'),
     /** Correlates provider input whose transcript was already committed by the caller. */
     localId: z.optional(PendingLocalIdSchema),
+    /** The App admitted this input as the person's own words. Used only for prompt rendering. */
+    personInput: z.optional(z.literal(true)),
   }),
 ]));
 export type ExecutionRunUserTranscriptDirective = z.infer<typeof ExecutionRunUserTranscriptDirectiveSchema>;

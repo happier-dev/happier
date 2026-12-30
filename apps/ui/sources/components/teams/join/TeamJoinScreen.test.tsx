@@ -1,8 +1,9 @@
 import { teamInvitationPreviewFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/refreshCredential';
 import { AuthEntryProjectionV1Schema } from '@happier-dev/protocol/auth/entry';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -54,8 +55,11 @@ import {
     resetServerFeaturesClientForTests,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
+    adoptHomeProfile,
     getActiveServerId,
+    getServerProfileById,
     listServerProfiles,
+    resolveLinkOnlyHomeDescriptor,
     setActiveServerId,
     setServerProfileIdentityForUrl as setIdentity,
     upsertServerProfile,
@@ -1084,6 +1088,24 @@ describe('TeamJoinScreen', () => {
             .filter((path) => path === '/v1/auth/entry' || path.startsWith('/v1/team-invitations'))).toEqual([]);
     });
 
+    it('says that a browser cannot reach a Home that has only a private connection', async () => {
+        Object.defineProperty(globalThis, 'SharedWorker', { configurable: true, value: function SharedWorkerStub() {} });
+        try {
+            const homeTarget = JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor: {
+                v: 1, homeServerIdentityId: 'srv_private_home', canonicalServerUrl: 'http://127.0.0.1:28792', revision: 1,
+                endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] } });
+            const rendered = await renderScreen(<TeamJoinScreen token={TOKEN} {...boundTarget(homeTarget)} />);
+
+            await waitForTestId(rendered, 'team-join-unreachable-home');
+            expect(rendered.getTextContent()).toContain('This browser can’t reach this Home');
+            expect(rendered.getTextContent()).not.toContain('then open the link again');
+            expect(rendered.findByTestId('team-join-add-home')).toBeNull();
+            expect(rendered.findByTestId('team-join-retry-home')).not.toBeNull();
+        } finally {
+            Reflect.deleteProperty(globalThis, 'SharedWorker');
+        }
+    });
+
     it('never presents the invitation to endpoints that answer as a different Home', async () => {
         const other = await addCapableHome('Other', 'https://other-home.example');
         await setServerProfileIdentityForUrl('https://other-home.example', 'srv_other_home');
@@ -1097,6 +1119,8 @@ describe('TeamJoinScreen', () => {
         );
 
         await waitForTestId(rendered, 'team-join-unreachable-home');
+        expect(rendered.getTextContent()).toContain('This invitation is for a different Home');
+        expect(rendered.getTextContent()).toContain('Ask a Team manager for a new invitation.');
         expect(rendered.getTextContent()).toContain('https://fresh-home.example');
         // The Home answered and named itself; only that made it the wrong one.
         expect(runtimeFetchMock.mock.calls.map(([url]) => String(url))).toContain('https://fresh-home.example/v1/features');
@@ -1105,7 +1129,8 @@ describe('TeamJoinScreen', () => {
             expect(String(call[0])).not.toContain('/v1/team-invitations');
         }
         expect(listServerProfiles().some((profile) => profile.serverIdentityId === 'srv_fresh_home')).toBe(false);
-        expect(rendered.findByTestId('team-join-retry-home')).not.toBeNull();
+        expect(rendered.findByTestId('team-join-retry-home')).toBeNull();
+        expect(rendered.findByTestId('team-join-add-home')).toBeNull();
     });
 
     it('presents an administratively disabled Teams feature as unavailable, not update-required', async () => {
@@ -1200,5 +1225,214 @@ describe('TeamJoinScreen', () => {
         await rendered.pressByTestIdAsync('team-join-home-unavailable-action');
         await waitForTestId(rendered, 'team-auth-entry-action:email_password');
         expect(rendered.findByTestId('team-join-home-unavailable')).toBeNull();
+    });
+});
+
+describe('certificate browser return with a held Team invitation', () => {
+    let database: Awaited<ReturnType<typeof import('../../../../../server/sources/testkit/lightSqliteHarness').createLightSqliteHarness>>;
+    let serverTestkit: typeof import('../../../../../server/sources/testkit/lightSqliteHarness');
+
+    beforeAll(async () => {
+        serverTestkit = await vi.importActual<typeof serverTestkit>('../../../../../server/sources/testkit/lightSqliteHarness');
+        database = await serverTestkit.createLightSqliteHarness({
+            tempDirPrefix: 'happier-held-invitation-result-',
+            initAuth: true,
+            initEncrypt: true,
+            env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' },
+        });
+    }, 180_000);
+
+    afterAll(async () => { await database?.close(); });
+
+    it.each([
+        { scenario: 'keeps the joined result through refresh on a saved address' },
+        { scenario: 'keeps the joined result through refresh on an address learned from the invitation', linkOnly: true },
+        { scenario: 'drops the first Account’s join screen when another Account signs in after sign-out', replaceAccount: true },
+    ])('$scenario', async ({ linkOnly = false, replaceAccount = false }) => {
+        const { db } = await vi.importActual<typeof import('../../../../../server/sources/storage/db')>('../../../../../server/sources/storage/db');
+        const { inTx } = await vi.importActual<typeof import('../../../../../server/sources/storage/inTx')>('../../../../../server/sources/storage/inTx');
+        const { getOrCreateServerIdentityId } = await vi.importActual<typeof import('../../../../../server/sources/app/serverIdentity/serverIdentity')>('../../../../../server/sources/app/serverIdentity/serverIdentity');
+        const { createAuthenticatedTestApp } = await vi.importActual<typeof import('../../../../../server/sources/app/api/testkit/sqliteFastify')>('../../../../../server/sources/app/api/testkit/sqliteFastify');
+        const { registerAuthEntryRoute } = await vi.importActual<typeof import('../../../../../server/sources/app/api/routes/auth/registerAuthEntryRoute')>('../../../../../server/sources/app/api/routes/auth/registerAuthEntryRoute');
+        const { registerRefreshCredentialRoute } = await vi.importActual<typeof import('../../../../../server/sources/app/api/routes/auth/registerRefreshCredentialRoute')>('../../../../../server/sources/app/api/routes/auth/registerRefreshCredentialRoute');
+        const { registerTeamInvitationRoutes } = await vi.importActual<typeof import('../../../../../server/sources/app/teams/invitations/registerTeamInvitationRoutes')>('../../../../../server/sources/app/teams/invitations/registerTeamInvitationRoutes');
+        const { claimTeamInvitationPostAuthContinuationInTx } = await vi.importActual<typeof import('../../../../../server/sources/app/teams/invitations/postAuthContinuation')>('../../../../../server/sources/app/teams/invitations/postAuthContinuation');
+        const { digestTeamInvitationToken, mintTeamInvitationToken } = await vi.importActual<typeof import('../../../../../server/sources/app/teams/invitations/token')>('../../../../../server/sources/app/teams/invitations/token');
+        const { default: TeamSignInRoute } = await import('@/app/(app)/teams/[teamId]/sign-in');
+        const serverUrl = 'https://acme-home.example';
+        const appOrigin = 'https://app.example.test';
+        const serverIdentityId = await getOrCreateServerIdentityId();
+        const recipientEmail = 'joiner@example.test';
+        const joiner = await db.account.create({ data: {
+            encryptionMode: 'plain', firstName: 'Ada',
+            AccountEmail: { create: { address: recipientEmail, normalizedEmail: recipientEmail } },
+        } });
+        const team = await db.team.create({ data: { name: 'Acme' } });
+        const expiresAt = new Date(Date.now() + 60_000);
+        const invitationToken = mintTeamInvitationToken();
+        const invitation = await db.teamInvitation.create({ data: {
+            teamId: team.id, recipientEmailNormalized: recipientEmail, role: 'member',
+            historyAccess: 'from_membership', tokenHash: Uint8Array.from(digestTeamInvitationToken(invitationToken)), expiresAt,
+        } });
+        const reference = `oauth_pending_${crypto.randomUUID()}`;
+        const pendingValue = JSON.stringify({ purpose: 'team_admission' });
+        await db.repeatKey.create({ data: { key: reference, value: pendingValue, expiresAt } });
+        const claimed = await inTx((tx) => claimTeamInvitationPostAuthContinuationInTx(tx, {
+            reference, expectedValue: pendingValue, accountId: joiner.id,
+            invitation: { teamId: team.id, invitationId: invitation.id, tokenHash: Buffer.from(invitation.tokenHash).toString('hex') },
+        }));
+        if (!claimed) throw new Error('Expected the browser finalizer to claim the invitation');
+        const token = await serverTestkit.createAccountTokenForTests(joiner.id, {
+            kind: 'account', authority: 'present_user', signIn: 'new',
+        });
+        if (linkOnly) {
+            await adoptHomeProfile({
+                descriptor: {
+                    v: 1, homeServerIdentityId: serverIdentityId, canonicalServerUrl: serverUrl,
+                    revision: 1, endpoints: [{ kind: 'https', url: serverUrl }],
+                },
+                source: 'url',
+                descriptorAuthority: 'advisory',
+            });
+        }
+        const home = await homeBoundary.addHome({
+            name: 'Acme', serverUrl, ...(linkOnly ? {} : { serverIdentityId }),
+            accountId: joiner.id, credentials: { token }, teamsEnabled: true,
+        });
+        expect(Boolean(resolveLinkOnlyHomeDescriptor(getServerProfileById(home)!))).toBe(linkOnly);
+        const other = await addCapableHome('Personal', 'https://personal.example.test');
+        await setActiveServerId(other, { scope: 'device' });
+        await switchConnectionToActiveServer();
+        routePathname.current = `/teams/${team.id}/sign-in`;
+        routeParams.current = { teamId: team.id, target: serverIdentityId, postAuthInvitation: '1' };
+        expect(await TokenStorage.setPendingExternalAuth({
+            provider: 'mtls', serverId: serverIdentityId, serverUrl,
+            teamContinuation: {
+                v: 1, purpose: 'team_admission', admissionReference: reference, teamId: team.id,
+                homeServerIdentityId: serverIdentityId, destination: { kind: 'team_sign_in', teamId: team.id },
+            },
+            postAuthInvitation: claimed.continuation,
+        }, { serverId: serverIdentityId, serverUrl })).toBe(true);
+
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerAuthEntryRoute(app, { isEmailDeliveryReady: () => true });
+        registerTeamInvitationRoutes(app, {
+            resolveJoinLinkTarget: async () => ({ applicationOrigin: appOrigin, homeTarget: serverIdentityId }),
+            resolveJoinScreenHomeIdentity: async () => ({ serverId: serverIdentityId, displayName: 'Acme', storageMode: 'plain', hosting: null }),
+            email: { isDeliveryReady: () => true, delivery: { isReady: async () => true, deliver: async () => ({ status: 'sent' }) } },
+        });
+        registerRefreshCredentialRoute(app);
+        const bootstrapStatuses: number[] = [];
+        const accepts: unknown[] = [];
+        const entries: string[] = [];
+        // Hold the real vault re-read long enough to render the credential's resolving state.
+        const upgradedVaultRead = createDeferred<void>();
+        let upgradedVaultReadStarted = false;
+        const readCredentials = TokenStorage.getCredentialsForServerUrl.bind(TokenStorage);
+        const vault = vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockImplementation(async (url, options) => {
+            if (url === serverUrl && options?.requireConfirmedAbsence && bootstrapStatuses.includes(200)) {
+                upgradedVaultReadStarted = true;
+                await upgradedVaultRead.promise;
+            }
+            return readCredentials(url, options);
+        });
+        try {
+            setRuntimeFetch(homeBoundary.request);
+            for (const route of ['/v1/auth/entry', '/v1/team-invitations/preview', '/v1/team-invitations/accept', ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1]) {
+                homeBoundary.answer(home, route, { select: async (body, request) => {
+                    const result = await app.inject({
+                        method: 'POST', url: route,
+                        headers: Object.fromEntries(new Headers(request.init?.headers)),
+                        ...(request.init?.body ? { payload: JSON.stringify(body) } : {}),
+                    });
+                    const answer = result.json();
+                    if (route === '/v1/team-invitations/accept') accepts.push(answer);
+                    if (route === '/v1/auth/entry') entries.push(answer.reason ?? answer.state);
+                    if (route === ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1) {
+                        bootstrapStatuses.push(result.statusCode);
+                        const record = homeBoundary.findByServerUrl(serverUrl);
+                        if (record && result.statusCode === 200) record.token = answer.token;
+                    }
+                    return { body: answer, status: result.statusCode };
+                } });
+            }
+            const returned = await renderScreen(<TeamSignInRoute />);
+            await waitForTestId(returned, 'team-auth-entry-join');
+            await returned.unmount();
+
+            const reloaded = await renderScreen(<TeamSignInRoute />);
+            await waitForTestId(reloaded, 'team-auth-entry-join');
+            await reloaded.pressByTestIdAsync('team-auth-entry-join');
+
+            await waitForHomeGovernance(() => {
+                expect(accepts, reloaded.getTextContent()).toEqual([{ outcome: 'joined', teamId: team.id }]);
+            });
+            expect(await db.teamInvitation.findUnique({ where: { id: invitation.id }, select: { acceptedByAccountId: true } }))
+                .toEqual({ acceptedByAccountId: joiner.id });
+            expect(await db.teamMembership.count({ where: { teamId: team.id, accountId: joiner.id, status: 'active' } })).toBe(1);
+            // The Account-bound reference stays, so reopening after a lost answer reads the current membership.
+            expect(await db.repeatKey.count({ where: { key: reference } })).toBe(1);
+            await waitForHomeGovernance(async () => {
+                expect(bootstrapStatuses).toEqual([200]);
+                const stored = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId: home });
+                expect(Boolean(stored?.refreshCredential)).toBe(true);
+            });
+            await waitForHomeGovernance(() => expect(upgradedVaultReadStarted).toBe(true));
+            await act(async () => {});
+            await act(async () => upgradedVaultRead.resolve());
+            await waitForHomeGovernance(() => {
+                expect(reloaded.findByTestId('team-auth-entry-admission-complete'),
+                    `Entry results: ${entries.join(', ')}. Screen: ${reloaded.getTextContent()}`).not.toBeNull();
+            });
+            expect(entries).toEqual(['admission_required', 'admission_required']);
+            if (replaceAccount) {
+                await act(async () => { await TokenStorage.removeCredentialsForServerUrl(serverUrl, { serverId: home }); });
+                await waitForHomeGovernance(() => {
+                    // The signed-out Team entry has no held reference or joined confirmation.
+                    expect(entries.length).toBeGreaterThan(2);
+                    expect(reloaded.findByTestId('team-auth-entry-admission-complete')).toBeNull();
+                    expect(reloaded.findByTestId('team-auth-entry-join')).toBeNull();
+                });
+                const successor = await db.account.create({ data: { encryptionMode: 'plain', firstName: 'Grace' } });
+                const successorToken = await serverTestkit.createAccountTokenForTests(successor.id, {
+                    kind: 'account', authority: 'present_user', signIn: 'new',
+                });
+                const successorVaultRead = createDeferred<void>();
+                vault.mockImplementation(async (url, options) => {
+                    if (url === serverUrl && options?.requireConfirmedAbsence) await successorVaultRead.promise;
+                    return readCredentials(url, options);
+                });
+                try {
+                    await act(async () => {
+                        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: home }, { token: successorToken })).toBe(true);
+                    });
+                    await waitForTestId(reloaded, 'team-sign-in-resolving');
+                    expect(reloaded.findByTestId('team-auth-entry-admission-complete')).toBeNull();
+                } finally {
+                    await act(async () => successorVaultRead.resolve());
+                }
+                await waitForHomeGovernance(() => {
+                    expect(entries.at(-1)).toBe('invitation_unavailable');
+                    expect(reloaded.findByTestId('team-auth-entry-unavailable-secondary-action')).not.toBeNull();
+                    expect(reloaded.findByTestId('team-auth-entry-admission-complete')).toBeNull();
+                    expect(reloaded.findByTestId('team-auth-entry-join')).toBeNull();
+                });
+                expect(accepts).toHaveLength(1);
+                await reloaded.unmount();
+                return;
+            }
+            await reloaded.unmount();
+
+            // Reopening the original link is a fresh read: the Home recognises the member.
+            const member = await renderScreen(<TeamJoinScreen token={invitationToken} homeTarget={serverIdentityId} />);
+            await waitForTestId(member, 'team-auth-entry-continue');
+            expect(member.getTextContent()).toContain(t('teams.join.alreadyMemberTitle'));
+            expect(accepts).toHaveLength(1);
+            await member.unmount();
+        } finally {
+            upgradedVaultRead.resolve();
+            vault.mockRestore();
+            await app.close();
+        }
     });
 });

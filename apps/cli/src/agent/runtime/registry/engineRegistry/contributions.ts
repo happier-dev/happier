@@ -117,12 +117,6 @@ export function projectEngineRuntimeContributionFromAgent(
     });
 }
 
-export function listEngineRuntimeContributionIds(
-    contributions: Pick<ResolvedContributionRegistry, 'agentDefinitionsById'>,
-): readonly string[] {
-    return Object.freeze([...contributions.agentDefinitionsById.keys()]);
-}
-
 export function createPluginExecInstallablesRegistry(
     runtimeRegistry: ResolvedContributionRegistry | null | undefined,
 ): InstallablesRegistry | undefined {

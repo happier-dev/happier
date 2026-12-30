@@ -25,7 +25,7 @@ const PANEL_WIDTH_PX = 720;
 const MINUTE_MS = 60_000;
 
 /**
- * `● 142 live now` and its panel (BRIEF §13): the live count is a button; open, a glass panel anchored under it holds
+ * `● 142 live now` and its panel (BRIEF §13), or `Last visit 1h ago` while nobody is there: a button; open, a glass panel anchored under it holds
  * the last 30 one-minute buckets (the live one accent-filled), Active pages and the Incoming stream. Everything in it
  * is the same pushed value the page reads: one tick moves the count, the live bar and the stream together. Esc,
  * pressing again or pressing outside closes it.
@@ -54,9 +54,12 @@ export function ProductLiveNowButton(
   // A responsive layout change can replace the anchored surface.
   React.useEffect(() => () => onOpenChange?.(false), [onOpenChange]);
   const activeVisitors = props.live?.minutes.at(-1)?.visitors;
-  const label = activeVisitors != null
+  const someoneLive = activeVisitors != null && activeVisitors > 0;
+  const label = someoneLive
     ? t('deploymentTelemetry.product.live.count', { count: formatProductCount(activeVisitors, props.locale) })
-    : t('deploymentTelemetry.product.live.title');
+    : props.lastEventAt !== null
+      ? t('deploymentTelemetry.product.live.lastEvent', { age: formatRelativeTimeShort(props.lastEventAt, props.now) })
+      : t('deploymentTelemetry.product.live.title');
   return (
     <View style={styles.line}>
       <View ref={anchor} collapsable={false}>
@@ -68,20 +71,16 @@ export function ProductLiveNowButton(
           onPress={() => changeOpen(!open)}
           style={({ hovered }: Readonly<{ pressed: boolean; hovered?: boolean }>) => [
             styles.pill,
+            props.phone ? styles.pillOnEdge : null,
             open || hovered ? styles.pillOn : null,
           ]}
         >
-          <View style={styles.dot} />
-          <Text variant="meta" emphasis="semiBold" style={styles.count}>
+          {someoneLive ? <View style={styles.dot} testID={`${props.testID}.dot`} /> : null}
+          <Text variant="meta" emphasis={someoneLive ? 'semiBold' : undefined} style={someoneLive ? styles.count : styles.quiet} numberOfLines={1}>
             {label}
           </Text>
         </Pressable>
       </View>
-      {props.lastEventAt !== null ? (
-        <Text variant="meta" style={styles.quiet} numberOfLines={1}>
-          {`· ${t('deploymentTelemetry.product.live.lastEvent', { age: formatRelativeTimeShort(props.lastEventAt, props.now) })}`}
-        </Text>
-      ) : null}
       <Popover
         open={open}
         anchor={{ kind: 'view', ref: anchor }}
@@ -346,6 +345,8 @@ const styles = StyleSheet.create((theme) => ({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: 'transparent',
   },
+  // On a phone the count leads its line, so its dot stands on the page's edge and the pill reaches into the margin.
+  pillOnEdge: { marginLeft: -(theme.space.s8 + StyleSheet.hairlineWidth) },
   pillOn: {
     borderColor: theme.colors.border.default,
     backgroundColor: theme.colors.surface.hover,

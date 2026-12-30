@@ -40,6 +40,19 @@ installSystemToolRendererCommonModuleMocks({
 });
 
 describe('BashView', () => {
+    it('presents the localized restart reason on a failed background command', async () => {
+        const { BashView, projectBashDisplayText } = await import('./BashView');
+        const tool = makeToolCall({
+            name: 'Bash', state: 'error', input: { command: 'sleep 300' },
+            result: { errorCode: 'opencode_background_shell_restarted' },
+        });
+
+        await renderScreen(React.createElement(BashView, makeToolViewProps(tool, { detailLevel: 'summary' })));
+
+        expect(commandViewSpy.mock.calls.at(-1)?.[0].error).toBe('toolView.backgroundCommandRestarted');
+        expect(projectBashDisplayText(tool)).toContainEqual(expect.objectContaining({ id: 'tool-error', text: 'toolView.backgroundCommandRestarted' }));
+    });
+
     it('shows the working directory on a shell permission preview', async () => {
         const { BashView, projectBashDisplayText } = await import('./BashView');
         const cwd = 'C:\\Work Space\\Project';

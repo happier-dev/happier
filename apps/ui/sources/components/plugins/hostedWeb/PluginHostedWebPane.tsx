@@ -1295,6 +1295,7 @@ export function PluginHostedWebPane(props: Readonly<{
             identity: bridgeIdentity,
             allowedMessageKinds: bridgeAllowedMessageKinds,
             onMessage: handleBridgeMessage,
+            canReadArtifactResources: () => hostApiBridgeHandler?.getReadyState().state === 'ready',
             attachHostMessages,
         }
         : null;
@@ -1404,6 +1405,7 @@ export function PluginHostedWebPane(props: Readonly<{
                 {...(frameDocument && bridgeIdentity && canonicalHostOrigin ? {
                     bundle: frameDocument,
                     generatedArtifact: browserArtifactDocument !== undefined,
+                    ...(browserArtifactDocument && browserArtifactHandle ? { runtimeResources: browserArtifactHandle } : {}),
                     networkOrigins: browserArtifactDocument ? designImageOrigins : props.inlineDocumentNetworkOrigins,
                     network: browserArtifactDocument ? (designImageOrigins ? undefined : 'none') : props.inlineDocumentNetwork,
                     bootstrapConfig: { identity: bridgeIdentity, frameOrigin: 'null', hostOrigin: canonicalHostOrigin },

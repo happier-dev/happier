@@ -8,9 +8,10 @@ import {
     type LocalHistorySessionsListInputV1, type LocalHistorySessionsListResultV1,
     type LocalHistorySourceV1, type LocalHistoryStatusInputV1, type LocalHistoryStatusResultV1,
 } from '@happier-dev/protocol/storage/localHistoryV1';
-import type { StorageItemRefV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
+import type { MachineStoragePolicyV1, StorageItemRefV1, StorageItemV1 } from '@happier-dev/protocol/storage/storageV1';
 
 import { configuration } from '@/configuration';
+import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { startFileWatcher } from '@/integrations/watcher/startFileWatcher';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
@@ -20,6 +21,7 @@ import {
     createAgentSessionsInventory, localHistoryEntryKey, localHistorySourceKey, readLeavesSoon, readLocalHistorySource,
     type AgentSessionInventoryItem, type LocalHistorySource,
 } from './inventory';
+import { agentSessionBulkRemove, agentSessionCleanup, readAgentCleanupDays } from './management';
 import { createKeptSessionsStore, keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
 
 const dayMs = 86_400_000;
@@ -32,6 +34,7 @@ type ProjectItems = (rows: readonly AgentSessionInventoryItem[]) => Promise<read
 }> | null)[]>;
 /** A null period is an explicit Never. An absent source has no current fact. */
 type Periods = ReadonlyMap<string, number | null>;
+type CleanupPeriods = MachineStoragePolicyV1['agentSessionCleanup'];
 
 const sameSource = (a: LocalHistorySourceV1, b: LocalHistorySourceV1) =>
     localHistorySourceKey(a) === localHistorySourceKey(b);
@@ -272,13 +275,15 @@ export function createLocalHistoryService(deps: Readonly<{
         });
     }
 
-    async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal): Promise<LocalHistoryStatusResultV1> {
+    async function status(input: Unrouted<LocalHistoryStatusInputV1>, signal?: AbortSignal,
+        cleanupPeriods: CleanupPeriods = {}): Promise<LocalHistoryStatusResultV1> {
         const preview = input.retentionPreview;
         const previewOnly = preview && !input.includeTotals ? preview.source : undefined;
-        const discovered = await discover(previewOnly ? [previewOnly.agentId] : undefined, signal);
+        const discovered = await timeWebLatencyPhase('storage.history.sources', () => discover(previewOnly ? [previewOnly.agentId] : undefined, signal));
         const sources = previewOnly ? discovered.filter(source => sameSource(source.key, previewOnly)) : discovered;
         const [retentionRows, snapshot] = await Promise.all([
-            Promise.all(sources.map(source => readLocalHistorySource(source, () => readRetention(source, signal), signal))),
+            timeWebLatencyPhase('storage.history.retention', () =>
+                Promise.all(sources.map(source => readLocalHistorySource(source, () => readRetention(source, signal), signal)))),
             input.includeTotals ? inventory.readSnapshot(signal, sources) : [],
         ]);
         // How many logs the Agent would remove at its next cleanup after a shorter period, Kept ones whose touch is
@@ -295,28 +300,34 @@ export function createLocalHistoryService(deps: Readonly<{
                 retentionPreviewCount = (await row.source.listMetadata(signal)).filter(candidate => candidate.updatedAtMs <= cutoff).length;
             }
         }
-        const totals = new Map<string, { count: number; sizeBytes: number | null }>();
-        for (const outcome of snapshot) {
-            if ('failure' in outcome) continue;
-            let sizeBytes: number | null = 0;
-            for (const { candidate } of outcome.value) {
-                const bytes = candidate.logFacts?.sizeBytes;
-                if (bytes == null) {
-                    sizeBytes = null;
-                    break;
-                }
-                sizeBytes += bytes;
-            }
-            totals.set(localHistorySourceKey(outcome.source.key), { count: outcome.value.length, sizeBytes });
-        }
+        const totals = new Map<string, { count: number; sizeBytes: number | null; leavingSoonCount?: number }>();
         let leavingSoonCount: number | undefined;
         if (input.includeTotals) {
             const periods = periodsFromRows(retentionRows.flatMap(row => 'value' in row ? [{ source: row.source, retention: row.value }] : []));
             const records = new Map((await kept.read()).map(record => [keptSessionKey(record), record]));
             const soonAt = now() + noticeMs;
-            leavingSoonCount = snapshot.flatMap(outcome => 'value' in outcome ? outcome.value : []).filter(entry =>
-                readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)),
-                    (activity, record) => leavesAt(periods, entry.source.key, activity, record), soonAt).soon).length;
+            leavingSoonCount = 0;
+            for (const outcome of snapshot) {
+                if ('failure' in outcome) continue;
+                const key = localHistorySourceKey(outcome.source.key);
+                const period = periods.get(key);
+                const readLeavesAt = (activity: number, record?: KeptSession) =>
+                    leavesAt(periods, outcome.source.key, activity, record);
+                let sourceLeavingSoonCount = 0;
+                let sizeBytes: number | null = 0;
+                for (const entry of outcome.value) {
+                    const bytes = entry.candidate.logFacts?.sizeBytes;
+                    sizeBytes = bytes == null || sizeBytes === null ? null : sizeBytes + bytes;
+                    if (period != null && readLeavesSoon(entry, records.get(localHistoryEntryKey(entry)), readLeavesAt, soonAt).soon) {
+                        sourceLeavingSoonCount++;
+                    }
+                }
+                totals.set(key, {
+                    count: outcome.value.length, sizeBytes,
+                    ...(period !== undefined && { leavingSoonCount: sourceLeavingSoonCount }),
+                });
+                leavingSoonCount += sourceLeavingSoonCount;
+            }
         }
         return {
             sources: retentionRows.map(outcome => {
@@ -328,8 +339,13 @@ export function createLocalHistoryService(deps: Readonly<{
                     canKeep: Boolean(source.keep),
                     retention: projectRetention(retention),
                     ...('failure' in outcome && { unavailableCode: outcome.failure.code }),
-                    olderThanDays: null, count: total?.count ?? null,
+                    ...(input.includeCleanupCapabilities && {
+                        bulkRemove: agentSessionBulkRemove(source.key.agentId, source.storage),
+                        cleanup: agentSessionCleanup(source),
+                    }),
+                    olderThanDays: readAgentCleanupDays(cleanupPeriods, source.key.agentId), count: total?.count ?? null,
                     sizeBytes: total?.sizeBytes ?? null,
+                    ...(total?.leavingSoonCount !== undefined && { leavingSoonCount: total.leavingSoonCount }),
                 };
             }),
             keptDueAtMs: kept.dueAtMs(),
@@ -340,7 +356,7 @@ export function createLocalHistoryService(deps: Readonly<{
 
     async function list(input: Unrouted<LocalHistorySessionsListInputV1>, signal?: AbortSignal): Promise<LocalHistorySessionsListResultV1> {
         const page = await inventory.list(input, signal);
-        return { ...page, rows: await projectRows(page.rows) };
+        return { ...page, rows: await timeWebLatencyPhase('storage.history.projection', () => projectRows(page.rows)) };
     }
 
     async function keep(input: Unrouted<LocalHistoryItemsInputV1>, signal?: AbortSignal) {
@@ -414,7 +430,36 @@ export function createLocalHistoryService(deps: Readonly<{
         return result;
     }
 
-    return { inventory, status, list, due: async (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
+    async function cleanupSources(agentId: string, signal?: AbortSignal) {
+        const sources = await discover([agentId], signal);
+        const permitted = sources.filter(source => agentSessionCleanup(source).allowed);
+        if (!permitted.length) {
+            const capability = sources[0] ? agentSessionCleanup(sources[0]) : agentSessionBulkRemove(agentId, 'files');
+            throw Object.assign(new Error('Automatic Agent Session cleanup is unavailable'), {
+                code: capability.allowed ? 'local_history_source_unavailable' : capability.reason,
+            });
+        }
+        return permitted;
+    }
+
+    async function prepareCleanup(periods: CleanupPeriods, sources: readonly LocalHistorySource[], signal: AbortSignal = lifetime.signal) {
+        const at = now();
+        const cutoff = (agentId: string) => at - (readAgentCleanupDays(periods, agentId) ?? Infinity) * dayMs;
+        const outcomes = await inventory.walk(sources, signal);
+        const selected = outcomes.flatMap(outcome => {
+            if ('failure' in outcome) throw outcome.failure;
+            return outcome.value.filter(({ candidate, source }) => candidate.updatedAtMs <= cutoff(source.key.agentId));
+        });
+        const rows = (await inventory.enrich(selected, { hydrate: false, annotate: true, signal }))
+            .filter(row => row.updatedAtMs <= cutoff(row.agentId));
+        const annotationsIncomplete = rows.some(row => row.annotation === 'unknown');
+        return { rows, annotationsIncomplete, find: (paths: readonly string[]) => inventory.findWithin(paths, selected, true) };
+    }
+
+    return { inventory, status, list, cleanupSources, prepareCleanup,
+        discoverCleanupSources: async (periods: CleanupPeriods) => (await discover(Object.keys(periods), lifetime.signal))
+            .filter(source => agentSessionCleanup(source).allowed && readAgentCleanupDays(periods, source.key.agentId) !== null),
+        due: async (_input?: unknown, signal?: AbortSignal) => readDue(signal), keep, letGo, setRetention, refreshKeptNotices,
         dispose() {
             lifetime.abort();
             for (const stop of watches.values()) stop();

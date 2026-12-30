@@ -3,9 +3,17 @@ import { z as zodMiniCore0 } from 'zod/mini';
 
 import * as protocol from '../../index.js';
 import { normalizeLegacyContinueWithReplayRpcParamsInput } from './compat/continueWithReplayRpcParamsCompat.js';
-import { backendTargetKeysMatch, buildBackendTargetKeyV2, BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, parseBackendTargetKeyV2, readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from './backendTargetRefV2.js';
+import { backendTargetKeysMatch, BackendTargetKeyV2Schema, buildBackendTargetKeyV2, BackendTargetKeyV2InputSchema, isBackendTargetKeyV2, PersistedBackendTargetRefV2Schema, parseBackendTargetKeyV2, readBackendTargetKeyV2, resolveBackendTargetKeyV2 } from './backendTargetRefV2.js';
 
 describe('BackendTargetRefV2 compatibility', () => {
+  it('reads the released last-used Goose target as an exact configured Agent choice', () => {
+    const target = { kind: 'builtInAgent' as const, agentId: 'goose' };
+    expect(protocol.readBackendTargetRefV2(target)).toEqual({
+      kind: 'backend', backendId: 'registry-f6f3c5c8f04a-goose',
+      configuredBackendId: 'registry-f6f3c5c8f04a-goose', sourceKind: 'configured',
+    });
+    expect(readBackendTargetKeyV2({ kind: 'backend', backendId: 'goose' })).toBe('backend:goose');
+  });
   it('normalizes valid routing targets and keys without throwing strict JSON errors for a nonmatching arm', () => {
     const NativeError = globalThis.Error;
     let strictJsonErrors = 0;
@@ -358,5 +366,34 @@ describe('BackendTargetRefV2 compatibility', () => {
     expect((protocol as any).readBackendTargetRefV2('agent:ohMyPi')).toEqual(runtimeTarget);
     expect(JSON.stringify((protocol as any).writePersistedBackendTargetRefV2(runtimeTarget)))
       .not.toContain('ohMyPi');
+  });
+
+  it('exports isBackendTargetKeyV2 with exact BackendTargetKeyV2Schema parity for agent, backend, and non-target strings', () => {
+    const samples = [
+      'agent:happier.agent.muse/muse',
+      'agent:happier.agent.custom-acp/custom-acp:definition:review-agent',
+      'agent:happier.agent.custom-acp/custom-acp:definition:review%3Awith%2Fslashes',
+      'agent:bad-no-slash',
+      'agent:acme.plugin/provider:definition:a:definition:b',
+      'agent:acme.plugin/provider:definition:%E0%A4%A',
+      'backend:claude',
+      'backend:review:configured:review',
+      'backend:bad:extra:colons',
+      'backend:',
+      'Muse',
+      'Deploy step 1',
+      '',
+    ];
+    for (const sample of samples) {
+      expect(isBackendTargetKeyV2(sample), sample).toBe(BackendTargetKeyV2Schema.safeParse(sample).success);
+    }
+    expect(isBackendTargetKeyV2('agent:happier.agent.muse/muse')).toBe(true);
+    expect(isBackendTargetKeyV2('backend:claude')).toBe(true);
+    expect(isBackendTargetKeyV2('backend:review:configured:review')).toBe(true);
+    expect(isBackendTargetKeyV2('Muse')).toBe(false);
+    // False branch must keep `string` (never narrow to `never` because BackendTargetKeyV2 is unbranded string).
+    const label: string = 'Muse';
+    expect(isBackendTargetKeyV2(label) ? label : label.trim()).toBe('Muse');
+    expect(protocol.isBackendTargetKeyV2).toBe(isBackendTargetKeyV2);
   });
 });

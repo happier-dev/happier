@@ -15,7 +15,7 @@ import { UsageCrewBody, UsagePlanetBody, UsageRecordsStyleBody } from './UsageCh
 import { UsageRhythmWidget } from './UsageRhythmWidget';
 import { UsageOrbitStyleBody } from './UsagePlanetFamilyBodies';
 import { UsagePeriodSummaryWidget } from './UsagePeriodSummaryWidget';
-import type { UsageBodyProps } from './usageBodyKit';
+import { usagePeriodPhrase, type UsageBodyProps } from './usageBodyKit';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -119,8 +119,8 @@ it('names the records card by what it holds, not the Recap view, and says its da
   </WidgetFrameBodyIdentityContext.Provider>);
   expect(identity).toEqual({ title: t('usage.board.charts.inputPersonalRecords') });
   const caption = screen.findByType(WidgetFrame).props.source;
-  // Over every row it claimed that a record turn or merged work are days.
-  expect(caption ?? null).toBeNull();
+  // The caption is the period alone: over every row a day basis claimed that a record turn or merged work are days.
+  expect(caption).toBe(usagePeriodPhrase(props.query));
   const { model } = screen.findByType(UsagePersonalRecords).props;
   expect(model.filter((record: { detail: string }) => record.detail.includes(t('usage.board.charts.activeBasis_usage'))).map((record: { id: string }) => record.id))
     .toEqual(['streak']);
@@ -165,8 +165,7 @@ it.each([[1, 1], [2, 2]] as const)('names the day of a %i-day streak once per di
       evidenceId: 'turn-0', agentId: 'claude', machineId: null, startMs: startMs + 1000, endMs: startMs + 3_601_000 }] } }],
   }, bundledUsageModelPriceCatalog).results[0]!;
   const screen = await renderScreen(<Card body={<UsageRecordsStyleBody {...props} query={recordsQuery} slice={streakSlice} id="usage_recap" />} />);
-  const text = screen.getTextContent();
-  expect(text).toContain(t('usage.board.charts.recordStreak'));
-  expect(text.split(' – ')).toHaveLength(dates);
+  const streak = (screen.findByType(UsagePersonalRecords).props.model as readonly { id: string; detail: string }[]).find(record => record.id === 'streak');
+  expect(streak?.detail.split(' – ')).toHaveLength(dates);
   await screen.unmount();
 });

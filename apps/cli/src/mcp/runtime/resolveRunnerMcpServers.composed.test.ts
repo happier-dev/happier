@@ -11,7 +11,10 @@ import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/cli
 import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { accountSettingsParse, FeaturesResponseSchema, formatSavedSecretCatalogReferenceV1,
   sealSavedSecretResourceStoredContentV1, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
+import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareSessionEventMessageViaPort } from '@/api/session/client/transcript/sendMessages';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -664,7 +667,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       serverDefault: 'allow_all' | 'allow_read_only';
       admittedCeiling: 'default' | 'read-only';
       allowed: boolean;
-    }>) => {
+    }>, exercisePiApprovals = false) => {
       vi.stubEnv('HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT', '1');
       const root = await mkdtemp(join(tmpdir(), 'happier-custom-permission-'));
       const calledPath = join(root, 'called');
@@ -695,7 +698,24 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       };
       const captured = runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => snapshot([selected]));
       setActiveAccountSettingsSnapshot(captured);
-      const permissionSession = createMutableApiSessionClientFixture({ sessionId: owner.sessionId });
+      const transcript: NormalizedMessage[] = [];
+      const record = (agentId: string, data: unknown, localId: string, createdAt: number, meta?: Record<string, unknown>) => {
+        const seq = transcript.length + 1;
+        const row = normalizeRawMessage(`row-${seq}`, localId, createdAt,
+          { role: 'agent', content: { type: 'acp', agentId, data }, ...(meta ? { meta } : {}) }, { seq });
+        if (!row) throw new Error('Expected a valid transcript row');
+        transcript.push(row);
+        return row;
+      };
+      const permissionSession = createMutableApiSessionClientFixture({
+        sessionId: owner.sessionId,
+        ...(exercisePiApprovals ? { overrides: {
+          async enqueueAgentMessageCommitted(agentId, data, options) {
+            record(agentId, data, options?.localId ?? '', options?.createdAt ?? Date.now());
+            return { persisted: true, delivered: true };
+          },
+        } } : {}),
+      });
       const permissionRpc = new ServerBoundPermissionRpcHandlerManager(owner.sessionId);
       // Session persistence and authenticated RPC attribution are process boundaries.
       const permission = new ProviderEnforcedPermissionHandler({ ...permissionSession,
@@ -710,13 +730,74 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       }) : undefined;
       const profile = await runWithServerHttpBaseUrl(owner.getServerBinding().serverUrl, () => resolveRunnerMcpServers({
         session: owner, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
-        machineId: 'machine-1', directory: root, includeHappierMcpServer: false, agentAcceptsUserMcp: false,
+        machineId: 'machine-1', directory: root, includeHappierMcpServer: false, agentAcceptsUserMcp: exercisePiApprovals,
         ...(metadata ? { sessionMetadata: metadata } : {}),
         mcpPermissionHandler: runPermission?.handler ?? permission, localTransport: { agentUid: process.getuid!() },
       }));
       if (!profile.sessionMcpContext) throw new Error('Missing Session MCP context');
       const connection = await connectSessionMcpClient(profile.sessionMcpContext);
       try {
+        if (exercisePiApprovals) {
+          const native = new Client({ name: 'pi-session-fixture', version: '1' });
+          const config = profile.mcpServers.selected!;
+          try {
+            await native.connect(new StdioClientTransport({ command: config.command, args: [...(config.args ?? [])], env: config.env }));
+            expect((await native.listTools()).tools.map(tool => tool.name)).toContain('echo');
+            const live = createReducer();
+            const toolName = 'mcp__selected__echo';
+            // The Pi journal and MCP request use the same vendor ID.
+            for (const decision of ['denied', 'approved'] as const) {
+              const toolCallId = `call_pi_${decision}`;
+              const first = transcript.length;
+              const call = record('pi', { type: 'tool-call', callId: toolCallId, name: toolName, input: {} },
+                `call-${toolCallId}`, Date.now(),
+                { source: 'runtime', runtimeEventKind: 'tool-call', runtimeTurnId: 'turn-1' });
+              const calling = native.callTool({ name: 'echo', arguments: {}, _meta: { 'happier/tool-call-id': toolCallId } });
+              void calling.catch(() => undefined);
+              const [requestId, pendingRequest] = await vi.waitFor(() => {
+                const requests = Object.entries(permissionSession.__getAgentState().requests ?? {});
+                expect(requests).toHaveLength(1);
+                return requests[0]!;
+              });
+              const offer = pendingRequest.nativeChoices!;
+              const choice = offer.choices.find(option => option.decision === decision)!;
+              // AgentState can reach the App before delivery of the native call.
+              reducer(live, [], permissionSession.__getAgentState(), [], { mainHistoryStartLoaded: true });
+              reducer(live, [call], permissionSession.__getAgentState(), [], { mainHistoryStartLoaded: true });
+              const respond = permissionRpc.handlers.get('session.permission.respond')!;
+              await expect(respond({ id: requestId, turnId: pendingRequest.turnId,
+                nativeChoice: { requirementId: offer.requirementId, choiceId: choice.id } })).resolves.toBeUndefined();
+              const output = await calling;
+              expect(permissionSession.__getAgentState().completedRequests?.[requestId]).toMatchObject({
+                decision, toolCallId, turnId: 'turn-1',
+              });
+              if (decision === 'denied') {
+                expect(output).toMatchObject({ isError: true, structuredContent: { errorCode: 'permission_denied' } });
+                await expect(stat(calledPath)).rejects.toMatchObject({ code: 'ENOENT' });
+              } else {
+                expect(output).toMatchObject({ content: [{ type: 'text', text: 'called' }] });
+                expect(await readFile(calledPath, 'utf8')).toBe('called');
+              }
+              record('pi', { type: 'tool-result', callId: toolCallId, output, isError: decision === 'denied' },
+                `result-${toolCallId}`, Date.now(),
+                { source: 'runtime', runtimeEventKind: 'tool-result', runtimeTurnId: 'turn-1' });
+              const rows = transcript.slice(first);
+              expect(rows).toHaveLength(4);
+              reducer(live, rows.slice(1), permissionSession.__getAgentState(), [], { mainHistoryStartLoaded: true });
+              const reopened = createReducer();
+              reducer(reopened, rows, {}, [], { mainHistoryStartLoaded: true });
+              for (const state of [live, reopened]) {
+                expect([...state.messages.values()].filter(row => row.tool?.id === toolCallId
+                  || row.tool?.id === requestId)).toMatchObject([
+                  { tool: { id: toolCallId, result: output, permission: { id: requestId, status: decision } } },
+                ]);
+              }
+            }
+          } finally {
+            await native.close();
+          }
+          return;
+        }
         const native = await connection.client.listTools();
         const nativeNames = native.tools.map(tool => tool.name);
         if (delivery === 'disabled') expect(nativeNames).toEqual([]);
@@ -774,6 +855,7 @@ describe('resolveRunnerMcpServers catalog admission', () => {
           expect(permissionSession.__getAgentState().completedRequests?.[requestId]).toMatchObject({
             decision: 'approved', nativeChoice: { requirementId: offer!.requirementId, choiceId: 'approved' },
           });
+          expect(permissionSession.__getAgentState().completedRequests?.[requestId]).not.toHaveProperty('toolCallId');
           return;
         } else {
           expect((await calling).structuredContent).toMatchObject({ ok: false, errorCode: 'permission_denied' });
@@ -798,6 +880,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
       'keeps custom source permission and Account currentness with %s built-in delivery', exerciseCustomSource);
     it.runIf(process.platform === 'linux')('rejects a stale native requirement before a custom MCP tool effect',
       () => exerciseCustomSource('native'));
+    it.runIf(process.platform === 'linux')('shows one selected MCP tool row for either Pi approval answer',
+      () => exerciseCustomSource('native', undefined, true));
 
     it.runIf(process.platform === 'linux').each([
       { serverDefault: 'allow_all', admittedCeiling: 'default', allowed: true },
@@ -881,7 +965,8 @@ describe('resolveRunnerMcpServers catalog admission', () => {
     const base = { ...server('local'), stdio: { command: 'echo', args: ['base'], cwd: { t: 'path' as const, path: '/base-folder' } } };
     const edited = { ...base, stdio: { ...base.stdio, cwd: { t: 'session' as const } } };
     const difference = diffMcpServerConfigOverride(base, edited);
-    const captured = snapshot([{ ...base, configOverrides: [{ ...difference, target: { t: 'machine', machineId: 'machine-1' } }] }]);
+    if (!difference?.success) throw new Error('Expected a valid session-folder override');
+    const captured = snapshot([{ ...base, configOverrides: [{ ...difference.data, target: { t: 'machine', machineId: 'machine-1' } }] }]);
     if (captured.mcpServerCatalog?.status !== 'ready') throw new Error('Expected ready catalog');
     const written = McpServerCatalogV1Schema.parse(captured.mcpServerCatalog.catalog);
     // The stored reader remains tolerant; current writes above use the strict schema.
@@ -1731,6 +1816,43 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
       }] });
     } finally { await result.happierMcpServer.stop(); }
+  });
+
+  it.each(['rejects', 'stays pending'] as const)('starts with the optional MCP notice journaled when the Home metadata write %s', async metadataWrite => {
+    const captured = { ...snapshot(), settings: accountSettingsParse({ mcpServersStrictMode: false }),
+      mcpServerCatalog: { status: 'unavailable' as const, reason: 'unreachable' as const } };
+    const events: unknown[] = [];
+    const homeWrite = createDeferred();
+    const updateMetadata = vi.fn(async () => {
+      if (metadataWrite === 'rejects') {
+        throw new SavedHttpHomeUnavailableError({ status: 'server_unreachable', errorMessage: 'Home identity probe failed: network' });
+      }
+      await homeWrite.promise;
+    });
+    const preparation = resolveRunnerMcpServers({ session: { ...session(), updateMetadata,
+      enqueueSessionEventCommitted: async event => {
+        events.push(event);
+        return { persisted: true, delivered: false };
+      },
+    }, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
+      machineId: 'machine-1', directory: '/tmp/repo', includeHappierMcpServer: false, env: {},
+    });
+    try {
+      if (metadataWrite === 'stays pending') {
+        let started = false;
+        void preparation.then(() => { started = true; }, () => {});
+        await vi.waitFor(() => expect(started).toBe(true));
+      }
+      const result = await preparation;
+      expect(result.mcpServers).toEqual({});
+      expect(updateMetadata).toHaveBeenCalled();
+      expect(events.map(readSessionCapabilityNoticeV1)).toEqual([{ v: 1, items: [{
+        kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
+      }] }]);
+    } finally {
+      homeWrite.resolve();
+      await preparation.then(result => result.happierMcpServer.stop(), () => undefined);
+    }
   });
 
   it('keeps built-in tools callable with an unobserved optional catalog and no Account preferences', async () => {

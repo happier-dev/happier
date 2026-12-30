@@ -123,7 +123,8 @@ describe("Design collaboration", () => {
                 const response = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifactId}`,
                     headers: { authorization: `Bearer ${token}` },
                     payload: { body: encodePlainArtifactStoredContent({ body: 'Commenter replacement' }), expectedBodyVersion: 1 } });
-                expect(response.statusCode, response.body).toBe(404);
+                expect(response.statusCode, response.body).toBe(403);
+                expect(response.json()).toEqual({ error: 'artifact_view_only' });
             }, { authentication: 'real' });
         }
         // Private-file I/O is the external boundary; all admission and blob preparation stay real.
@@ -134,7 +135,7 @@ describe("Design collaboration", () => {
                 : await decideArtifactEditProposal({ actorAccountId: commenter.id, authentication, kind: 'canvas', decision: 'accept',
                     proposalRef: proposalRef ?? (() => { throw new Error('Expected real Canvas proposal'); })(),
                     expectedRevision: revision, preparation: { canvas, body }, blob });
-            expect(result).toEqual({ ok: false, error: operation === 'update' ? 'not-found' : 'doc_edit_proposal_edit_access_required' });
+            expect(result).toEqual({ ok: false, error: operation === 'update' ? 'artifact_view_only' : 'doc_edit_proposal_edit_access_required' });
             expect(write).not.toHaveBeenCalled();
             expect(await db.artifact.findUniqueOrThrow({ where: { id: artifactId } })).toMatchObject({ bodyVersion: 1, currentBlobId: null });
             expect(await db.artifactBlob.count({ where: { artifactId } })).toBe(0);
@@ -440,8 +441,17 @@ describe("Design collaboration", () => {
                 expect(hasResourceAccessLevelV1(viewed.access, 'edit')).toBe(false);
                 for (const mounted of [true, false]) {
                     const denied = await save(3, mounted);
-                    expect(denied.statusCode, denied.body).toBe(deniedStatus);
+                    expect.soft(denied.statusCode, denied.body).toBe(403);
+                    expect.soft(denied.json()).toEqual({ error: 'artifact_view_only' });
                 }
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const outsiderToken = await auth.createToken(outsider.id, undefined, {
+                    signIn: { none: 'readiness' }, kind: 'account', authority: 'present_user',
+                });
+                const invisible = await app.inject({ method: 'POST', url,
+                    headers: { authorization: `Bearer ${outsiderToken}` },
+                    payload: { body: content, expectedBodyVersion: 3 } });
+                expect(invisible.statusCode, invisible.body).toBe(404);
                 expect(await read()).toMatchObject({ body: content, bodyVersion: 3, ...ownerProjection });
             }, { authentication: 'real' });
         },

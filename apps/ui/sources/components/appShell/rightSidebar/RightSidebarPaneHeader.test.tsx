@@ -159,7 +159,7 @@ describe('RightSidebarPaneHeader', { timeout: 240_000 }, () => {
           menuActions={[
             {
               id: 'companion',
-              title: 'Add to Companion',
+              title: 'Add to Overview',
               icon: 'plus',
               onPress: () => {},
             },

@@ -242,6 +242,76 @@ function vitals(sampledAt = Date.now()) {
     }, series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] } });
 }
 
+it('uses only fresh Pool member vitals held by the App at start', async () => {
+    await withMachineHome(async home => {
+        const { readMachinePoolBusyMachineIds } = await import('./readMachinePoolBusyMachineIds');
+        const machineId = 'shared-machine';
+        const poolId = '00000000-0000-4000-8000-000000000001';
+        const key = { serverId: home.serverId, expectedAccountId: 'owner', machineId, view: 'summary' as const };
+        let report = vitals();
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.MACHINES_VITALS_GET) await call.reply(report);
+        });
+        const reads = () => home.calls.filter(call => call.method === RPC_METHODS.MACHINES_VITALS_GET).length;
+        const setPool = (maximumCpuBusyPercent: number | null, minimumFreeMemoryPercent: number | null, count = 2) => {
+            storage.getState().beginMachinePoolAccountScope(home.serverId, 'owner');
+            storage.getState().patchMachinePool({
+                pool: { id: poolId, name: 'Builders', description: null, revision: 1, createdAt: 1, updatedAt: 1,
+                    maximumCpuBusyPercent, minimumFreeMemoryPercent, members: [
+                        { machineId, enabled: true, priorityTier: 0, state: 'connected' },
+                        ...Array.from({ length: count - 1 }, (_, index) => ({
+                            machineId: `offline-${index}`, enabled: true, priorityTier: 1, state: 'offline' as const,
+                        })),
+                    ] },
+                availability: { state: 'known', connectedCount: 1, enabledCount: count },
+            }, { sourceServerId: home.serverId, sourceAccountId: 'owner' });
+        };
+        const hint = () => readMachinePoolBusyMachineIds(home.serverId, 'owner', poolId);
+
+        setPool(null, null);
+        expect(hint()).toEqual([]);
+        expect(reads()).toBe(0);
+        await machineResourceStore.read(key);
+        expect(reads()).toBe(1);
+
+        setPool(19, null);
+        expect(hint()).toEqual([machineId]);
+        setPool(19, null, 20);
+        expect(hint()).toEqual([machineId]);
+        expect(reads()).toBe(1);
+        setPool(20, 80);
+        expect(hint()).toEqual([]);
+        setPool(null, 81);
+        expect(hint()).toEqual([machineId]);
+        expect(readMachinePoolBusyMachineIds(home.serverId, 'other', poolId)).toEqual([]);
+
+        machineResourceStore.reset();
+        report = vitals(Date.now() - 31_000);
+        await machineResourceStore.read(key);
+        expect(hint()).toEqual([]);
+        expect(reads()).toBe(2);
+
+        machineResourceStore.reset();
+        const pending = createDeferred<void>();
+        home.setAnswer(async call => {
+            if (call.method !== RPC_METHODS.MACHINES_VITALS_GET) return;
+            await pending.promise;
+            call.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND);
+        });
+        expect(hint()).toEqual([]);
+        expect(hint()).toEqual([]);
+        try {
+            await vi.waitFor(() => expect(reads()).toBe(3));
+        } finally {
+            pending.resolve();
+        }
+        await vi.waitFor(() => expect(machineResourceStore.isRefreshing(key)).toBe(false));
+        expect(machineResourceStore.getState(key).status).toBe('not_reported');
+        expect(hint()).toEqual([]);
+        expect(reads()).toBe(3);
+    });
+});
+
 it.each([500, undefined])('keeps Storage scan consumers still while Vitals retains exact capacity with APFS estimate %s', async estimate => {
     await withMachineHome(async home => {
         const key = { serverId: home.serverId, expectedAccountId: 'owner', machineId: 'shared-machine' };
@@ -378,6 +448,130 @@ it('keeps SCM workspace observation parked, delivers changes and native failure 
         try {
             await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: RPC_ERROR_CODES.METHOD_NOT_FOUND })));
         } finally { olderMachine.dispose(); }
+    });
+});
+
+it('notifies open workspace bindings on Machine loss and lets both bindings stat on recovery', async () => {
+    const { createWorkspaceFileOpenableContentBinding } = await import('@/components/plugins/surfaces/pluginSurfaceOpenableContent');
+    await withMachineHome(async home => {
+        const method = RPC_METHODS.SCM_WORKSPACE_WATCH;
+        let online = true;
+        const publish = async (active: boolean) => {
+            online = active;
+            const machine = createMachineFixture({
+                id: 'shared-machine', active, activeAt: Date.now(), presenceProtocolVersion: 1, storageMode: 'plain',
+            });
+            const wire = createPlainMachineRowFixture({ id: machine.id, accountId: 'owner', machine });
+            homes.answer(home.serverId, '/v1/machines/shared-machine', { body: { machine: wire } });
+            await publishMachineInventoryForTest({ serverId: home.serverId, accountId: 'owner' }, [{ ...machine, access: wire.access }]);
+        };
+        home.setAnswer(async call => {
+            if (call.method === RPC_METHODS.STAT_FILE) {
+                if (!online) {
+                    call.refuse('target_unavailable');
+                    return;
+                }
+                await call.reply({ success: true, exists: true, kind: 'file', sizeBytes: 4, modifiedMs: 1, contentHash: 'ab'.repeat(32) });
+            }
+            if (call.method === method && !(call.params as { observationOnly?: boolean; sinceRevision?: number }).observationOnly
+                && (call.params as { sinceRevision?: number }).sinceRevision === undefined) {
+                await call.reply({ status: 'ready', revision: 1 });
+            }
+        });
+        const bind = () => createWorkspaceFileOpenableContentBinding({
+            target: { machineId: 'shared-machine', serverId: home.serverId, rootPath: '/workspace' },
+            filePath: 'prices.xlsx',
+            retainOpenedEdition: true,
+        });
+        const binding = bind();
+        const onChange = vi.fn(() => binding.stat!());
+        const stop = binding.watch!(onChange);
+        let stopFresh: (() => void) | undefined;
+        try {
+            expect(await binding.stat!()).toMatchObject({ status: 'ready' });
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+
+            await publish(false);
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+            expect(await onChange.mock.results[0]!.value).toMatchObject({ status: 'unavailable', errorCode: 'target_unavailable' });
+            await publish(false);
+            expect(onChange).toHaveBeenCalledTimes(1);
+
+            const fresh = bind();
+            expect(await fresh.stat!()).toMatchObject({ status: 'unavailable', errorCode: 'target_unavailable' });
+            const onFreshChange = vi.fn(() => fresh.stat!());
+            stopFresh = fresh.watch!(onFreshChange);
+            await publish(true);
+            await vi.waitFor(() => {
+                expect(onChange).toHaveBeenCalledTimes(2);
+                expect(onFreshChange).toHaveBeenCalledTimes(1);
+            });
+            expect(await onChange.mock.results[1]!.value).toMatchObject({ status: 'ready' });
+            expect(await onFreshChange.mock.results[0]!.value).toMatchObject({ status: 'ready' });
+        } finally { stopFresh?.(); stop(); }
+    });
+});
+
+it('keeps following a workspace after its daemon was replaced and reports the change it may have missed', async () => {
+    const { followMachineScmWorkspaceChanges } = await import('@/sync/ops/scm/machineScmWorkspaceWatch');
+    await withMachineHome(async home => {
+        const method = 'scm.workspace.watch.v1';
+        const onChange = vi.fn();
+        const ready = async (call: MachineCall) => {
+            const params = call.params as { observationOnly?: true; sinceRevision?: number };
+            if (call.method === method && !params.observationOnly && params.sinceRevision === undefined) await call.reply({ status: 'ready', revision: 1 });
+        };
+        let daemonStateVersion = 1;
+        const publishDaemon = (runtimeId: string) => publishMachineInventoryForTest({ serverId: home.serverId, accountId: 'owner' }, [createMachineFixture({
+            id: 'shared-machine', active: true, activeAt: Date.now(), storageMode: 'plain', daemonState: { status: 'running', runtimeId }, daemonStateVersion: ++daemonStateVersion,
+        })]);
+        await publishDaemon('daemon-one');
+        home.setAnswer(ready);
+        const stop = followMachineScmWorkspaceChanges('shared-machine', { serverId: home.serverId, directory: '/workspace', onChange });
+        try {
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            expect(onChange).not.toHaveBeenCalled();
+
+            home.setAnswer(async call => { if (call.method === method) call.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND); });
+            home.calls.find(call => (call.params as { observationOnly?: true }).observationOnly)!.refuse(RPC_ERROR_CODES.METHOD_NOT_FOUND);
+            await vi.waitFor(() => expect(home.cancellations).toHaveLength(1));
+            home.calls.length = 0;
+            home.setAnswer(ready);
+            await publishDaemon('daemon-two');
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(1));
+
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            await home.calls.find(call => (call.params as { sinceRevision?: number }).sinceRevision === 1)!.reply({ status: 'changed', revision: 2 });
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(2));
+
+            // A second reconnect while the watch still stands replaces it: its two open requests end, one watch remains.
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(4));
+            home.calls.length = 0;
+            home.cancellations.length = 0;
+            clearMachineRequestReachabilityForMachine({ serverId: home.serverId, accountId: 'owner' }, 'shared-machine');
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(3));
+            await vi.waitFor(() => expect(home.cancellations).toHaveLength(2));
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(3));
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            await vi.advanceTimersByTimeAsync(60_000);
+            vi.useRealTimers();
+            expect(home.calls.filter(call => call.method === method)).toHaveLength(3);
+            expect(onChange).toHaveBeenCalledTimes(3);
+
+            // A Home restarts, the daemon stays: the reconnect comes before its RPCs, and its next state says it is ready.
+            home.setAnswer(async call => { if (call.method === method) call.refuse(RPC_ERROR_CODES.METHOD_NOT_AVAILABLE); });
+            home.calls.length = 0;
+            clearMachineRequestReachabilityForMachine({ serverId: home.serverId, accountId: 'owner' }, 'shared-machine');
+            await vi.waitFor(() => expect(home.calls.filter(call => call.method === method)).toHaveLength(2));
+            await flushHookEffects();
+            home.setAnswer(ready);
+            await publishDaemon('daemon-two');
+            await vi.waitFor(() => expect(onChange).toHaveBeenCalledTimes(4));
+        } finally { stop(); }
+        home.calls.length = 0;
+        await publishDaemon('daemon-three');
+        await flushHookEffects();
+        expect(home.calls.filter(call => call.method === method)).toHaveLength(0);
     });
 });
 

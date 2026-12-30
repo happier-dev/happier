@@ -18,7 +18,7 @@ import { buildAccountPersonSearchFilter } from "@/app/account/accountTextPrefixF
 import { readTeamArtifactCustodyLossInTx, readTeamArtifactCustodyRefusalInTx, type TeamArtifactKeyHandoffRefusal } from "@/app/artifacts/artifactTeamCustody";
 import type { TeamArtifactCustodyLossV1 } from "@happier-dev/protocol/artifacts/artifactOwnerV1";
 import { getDbProviderFromEnv } from "@/storage/prisma";
-import type { Tx } from "@/storage/inTx";
+import { inTx, type Tx } from "@/storage/inTx";
 import type { Prisma } from "@prisma/client";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { endTeamPlanForMemberInTx } from "@/app/plans/accountPlanEntitlement";
@@ -49,7 +49,8 @@ import { resolveTeamMembershipCapabilitiesV1 } from "../capabilities";
 import { readHomeGovernanceAccountInTx, resolveHomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
 import { acquireTeamMembershipAccountAdmissionInTx, admitTeamMemberInTx, hasPendingTeamSeatRequestInTx, queueTeamSeatRequestInTx, setTeamMembershipStatusInTx, withdrawWaitingTeamSeatRequestInTx, writeTeamMembershipRolesInTx, type TeamMemberSeatPending } from "./membershipService";
 import { assertTeamCanGrowInTx, assertTeamCanReactivateMemberInTx, hasActiveTeamPlan, type TeamGrowthRefusal } from "./teamGrowth";
-import { isSeatedTeamRole } from "./effectiveMembership";
+import { resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
+import { EFFECTIVE_TEAM_MEMBERSHIP_WHERE, isSeatedTeamRole } from "./effectiveMembership";
 import { sessionHistoryAccessOf } from "./sessionHistory";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from "@/app/features/catalog/serverFeatureGate";
@@ -201,6 +202,32 @@ async function qualifyTeamRosterReaderInTx(
             }),
         },
     };
+}
+
+async function resolveTeamRosterReaderInTx(tx: Tx, input: Readonly<{
+    teamId: string; actorAccountId: string; authentication?: TeamOperationAuthenticationContext;
+}>) {
+    const visible = await resolveTeamViewerContextInTx(tx, input);
+    return visible.ok ? qualifyTeamRosterReaderInTx(tx, { context: visible.value, authentication: input.authentication }) : visible;
+}
+
+export async function readCurrentTeamMemberDisplayNamesInTx(tx: Tx, input: Readonly<{
+    teamId: string; actorAccountId: string; authentication?: TeamOperationAuthenticationContext; accountIds: readonly string[];
+}>): Promise<ReadonlyMap<string, string>> {
+    const names = new Map<string, string>();
+    const authorized = await resolveTeamRosterReaderInTx(tx, input);
+    if (!authorized.ok) return names;
+    for (const ids of portableQueryChunks({ values: input.accountIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+        const members = await tx.teamMembership.findMany({
+            where: { ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, teamId: input.teamId, accountId: { in: [...ids] } },
+            select: { accountId: true, account: { select: { name: true, username: true } } },
+        });
+        for (const member of members) {
+            const name = resolveAccountDisplayLabelV1(member.account);
+            if (name) names.set(member.accountId, name);
+        }
+    }
+    return names;
 }
 
 async function readMembershipRowInTx(
@@ -460,12 +487,7 @@ export async function listTeamMembersForActorInTx(
         supporterEnabled?: boolean;
     }>,
 ): Promise<TeamMemberServiceResult<TeamMembersPageV1>> {
-    const visible = await resolveTeamViewerContextInTx(tx, input);
-    if (!visible.ok) return visible;
-    const authorized = await qualifyTeamRosterReaderInTx(tx, {
-        context: visible.value,
-        authentication: input.authentication,
-    });
+    const authorized = await resolveTeamRosterReaderInTx(tx, input);
     if (!authorized.ok) return authorized;
     const context = authorized.value;
 
@@ -543,12 +565,7 @@ export async function getTeamMemberForActorInTx(
     tx: Tx,
     input: Readonly<{ teamId: string; actorAccountId: string; membershipId: string; includeOffboardingImpact?: true; authentication?: TeamOperationAuthenticationContext; supporterEnabled?: boolean }>,
 ): Promise<TeamMemberServiceResult<TeamMembershipV1>> {
-    const visible = await resolveTeamViewerContextInTx(tx, input);
-    if (!visible.ok) return visible;
-    const authorized = await qualifyTeamRosterReaderInTx(tx, {
-        context: visible.value,
-        authentication: input.authentication,
-    });
+    const authorized = await resolveTeamRosterReaderInTx(tx, input);
     if (!authorized.ok) return authorized;
 
     const member = await projectMemberInTx(tx, {
@@ -713,7 +730,7 @@ export async function setTeamMemberRoleForActorInTx(
             return await queueTeamSeatRequestInTx(tx, {
                 teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
                 historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
-                autoApproveSeats: context.team.autoApproveSeats,
+                team: context.team,
                 seatApproved: approvesTeamSeat(context, input),
             });
         }
@@ -734,7 +751,7 @@ export async function setTeamMemberRoleForActorInTx(
             const followed = await queueTeamSeatRequestInTx(tx, {
                 teamId: input.teamId, accountId: target.accountId, requestedRole: input.role,
                 historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
-                autoApproveSeats: context.team.autoApproveSeats,
+                team: context.team,
             });
             if (!followed.ok) return followed;
         }
@@ -806,7 +823,7 @@ async function setTeamMemberStatusForActorInTx(
                     return await queueTeamSeatRequestInTx(tx, {
                         teamId: input.teamId, accountId: target.accountId, requestedRole: target.role,
                         historyAccess: sessionHistoryAccessOf(target.sessionAccessStartsAt),
-                        autoApproveSeats: context.team.autoApproveSeats,
+                        team: context.team,
                         seatApproved: approvesTeamSeat(context, input),
                     });
                 }
@@ -881,9 +898,17 @@ export function reactivateTeamMemberForActorInTx(
  * retried confirmation reads as success rather than a failure; the authorization
  * check still runs first, so the answer discloses nothing.
  */
+type TeamMemberRemovalInput = Readonly<{
+    teamId: string; actorAccountId: string; membershipId?: string; authentication?: TeamOperationAuthenticationContext;
+}>;
+
+export async function removeTeamMemberForActor(input: TeamMemberRemovalInput): Promise<TeamMemberServiceResult<TeamMemberRemoveResultV1>> {
+    return await inTx(tx => removeTeamMemberForActorInTx(tx, input), { isolationLevel: "ReadCommitted" });
+}
+
 export async function removeTeamMemberForActorInTx(
     tx: Tx,
-    input: Readonly<{ teamId: string; actorAccountId: string; membershipId?: string; authentication?: TeamOperationAuthenticationContext }>,
+    input: TeamMemberRemovalInput,
 ): Promise<TeamMemberServiceResult<TeamMemberRemoveResultV1>> {
     const recheckAdmission = await acquireTeamMembershipAccountAdmissionInTx(tx, { teamId: input.teamId, accountIds: [input.actorAccountId], membershipIds: input.membershipId ? [input.membershipId] : [], membershipChange: { kind: "teamMembership", teamId: input.teamId } });
     await acquireTeamMutationLockInTx(tx, input.teamId);

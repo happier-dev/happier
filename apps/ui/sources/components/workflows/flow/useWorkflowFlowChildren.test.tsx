@@ -14,6 +14,9 @@ import { clearDaemonMergedProjectionCacheForTests } from '@/agents/backendCatalo
 import { storage } from '@/sync/domains/state/storageStore';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { useWorkflowFlowChildren } from './useWorkflowFlowChildren';
+import { ScheduledQueryEstimateRows } from '../triggers/ScheduledQueryEstimateRows';
+import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { t } from '@/text';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 
@@ -161,6 +164,18 @@ describe('editor Flow child read lifetime', () => {
             changeKinds: ['machine'], workflowDefinitionsAffect: false, workflowPluginSourcesAffect: true }); });
         await vi.waitFor(() => expect(hook.getCurrent().problem).not.toBeNull());
         expect(hook.getCurrent().children).toBe(children);
+    });
+    it('names the step whose called Workflow cannot be read, also after the step is renamed', async () => {
+        machineRpc.mockResolvedValue(pluginProjection());
+        const calling = (name?: string) => ({ ...parent, blocks: parent.blocks.map(block => ({ ...block, ...(name ? { name } : {}) })) });
+        const rows = (name?: string) => <ScheduledQueryEstimateRows testIDPrefix="suite" machineId="machine-1" definition={calling(name)} />;
+        const screen = await renderScreen(rows('Checkout'));
+        const message = () => screen.getTextContent();
+        await vi.waitFor(() => expect(message()).toContain(t('workflows.problem.calledWorkflowUnreadable', { step: 'Checkout' })));
+        await screen.update(rows('Pay'));
+        expect(message()).toContain(t('workflows.problem.calledWorkflowUnreadable', { step: 'Pay' }));
+        await screen.update(rows());
+        expect(message()).toContain(t('workflows.problem.calledWorkflowUnreadable', { step: null }));
     });
     it('renews a mounted child preview when the same Account lifetime retires', async () => {
         const hook = await renderHook(() => useWorkflowFlowChildren(parent, true));

@@ -6,6 +6,7 @@ import { failureSignal } from '@/agent/executionRuns/controllers/failureSignal';
 import { createExactTurnUsageAccumulator } from '@/usage/exactTurnUsage';
 import { createStreamedTranscriptWriter } from '@/api/session/streamedTranscriptWriter';
 import type { ExecutionRunState } from '../executionRunTypes';
+import { projectExecutionRunPublicState, projectExecutionRunSessionUpdateState } from '../publicState';
 import { createExecutionRunControllerMessageHandler, createExecutionRunTranscriptProjection } from './sessionStateEmission';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
@@ -102,6 +103,30 @@ function createRunningRun(): ExecutionRunState {
 }
 
 describe('createExecutionRunControllerMessageHandler', () => {
+  it('pushes the latest structured review progress and preserves it across heartbeats', () => {
+    const run = createRunningRun();
+    const ctrl = createController();
+    const updates: unknown[] = [];
+    const handler = createExecutionRunControllerMessageHandler({
+      ctrl, runId: run.runId, sidechainId: run.sidechainId, computeSidechainStreamText: () => null,
+      sendAcp: async () => {},
+      parentProvider: 'codex', runs: new Map([[run.runId, run]]),
+      backendSupportsResume: true, writeActivityMarker: async () => {}, getNowMs: () => 123,
+      onPublicStateUpdated: () => updates.push(projectExecutionRunSessionUpdateState(projectExecutionRunPublicState(run, ctrl))),
+    });
+    const first = { kind: 'slice', phase: 'start', index: 2, total: 3 } as const;
+    const second = { ...first, phase: 'done' } as const;
+    handler({ type: 'status', status: 'running', reviewProgress: first });
+    handler({ type: 'status', status: 'running' });
+    handler({ type: 'status', status: 'running', reviewProgress: second });
+    expect(updates).toEqual([
+      expect.objectContaining({ reviewProgress: first }),
+      expect.objectContaining({ reviewProgress: second }),
+    ]);
+    expect(projectExecutionRunPublicState(run, ctrl).reviewProgress).toEqual(second);
+    expect(projectExecutionRunPublicState({ ...run, status: 'succeeded' }, ctrl).reviewProgress).toBeUndefined();
+  });
+
   it('publishes a child answer on its own sidechain in the attached Session transcript', async () => {
     const ctrl = createController();
     const stored: ACPMessageData[] = [];
@@ -510,7 +535,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     ctrl.streamWriter?.discard();
   });
 
-  it('binds native durable facts to the exact sidechain and accepted anchor, then refuses retired custody', async () => {
+  it('preserves an explicit native sidechain after the accepted anchor, then refuses retired custody', async () => {
     let accept!: (value: 'accepted') => void;
     const ctrl = createController();
     ctrl.pendingInputAcceptance = new Promise<'accepted'>((resolve) => { accept = resolve; });
@@ -535,13 +560,13 @@ describe('createExecutionRunControllerMessageHandler', () => {
     await expect(reservation).resolves.toEqual({ persisted: true, delivered: false });
     written.length = 0;
     const publication = projection.enqueueAgentMessageCommitted!('codex', {
-      type: 'message', message: 'Run fact', sidechainId: 'untrusted-sidechain',
+      type: 'message', message: 'Run fact', sidechainId: 'native-helper-sidechain',
     }, options);
     await Promise.resolve();
     expect(written).toEqual([]);
     accept('accepted');
     await expect(publication).resolves.toEqual({ persisted: true, delivered: false });
-    expect(written).toMatchObject([{ sessionId: 'parent-exact', body: { sidechainId: 'sidechain-exact' }, options: { localId: 'native-fact' } }]);
+    expect(written).toMatchObject([{ sessionId: 'parent-exact', body: { sidechainId: 'native-helper-sidechain' }, options: { localId: 'native-fact' } }]);
     current = false;
     await expect(projection.enqueueAgentMessageCommitted!('codex', { type: 'message', message: 'stale' }, options))
       .rejects.toMatchObject({ code: 'execution_run_transcript_custody_unavailable' });

@@ -1,4 +1,5 @@
-import { createEmptyPaneDetailsState } from './detailsWorkspaceReducer';
+import { readTriageDetailsTabAddressV1 } from '@happier-dev/triage-protocol/v1';
+import { applyCloseDetailsTab, createEmptyPaneDetailsState } from './detailsWorkspaceReducer';
 import { PaneSlotPresentationSchema } from '../../model/selectedPaneDestination';
 import {
     isPluginDetailsDestinationResourceCandidate,
@@ -171,7 +172,7 @@ function resolveSerializedDetailsTabs(value: PaneDetailsState): Readonly<{
         const fallback = resolveDetailsTabRehydrationFallbackState(
             getOwnDetailsWorkspaceRecordEntry(value.tabState, tabKey),
         );
-        if (!fallback || hasOwnDetailsWorkspaceRecordEntry(value.tabsByKey, fallback.key)) continue;
+        if (!fallback || (fallback.key !== tabKey && hasOwnDetailsWorkspaceRecordEntry(value.tabsByKey, fallback.key))) continue;
         fallbackByCurrentKey.set(tabKey, fallback);
         fallbackKeyCounts.set(fallback.key, (fallbackKeyCounts.get(fallback.key) ?? 0) + 1);
     }
@@ -183,7 +184,12 @@ function resolveSerializedDetailsTabs(value: PaneDetailsState): Readonly<{
             const fallback = fallbackByCurrentKey.get(tabKey);
             const canRehydrate = fallback && fallbackKeyCounts.get(fallback.key) === 1;
             const persistedTab = canRehydrate
-                ? { ...fallback, ...(tab.presentation ? { presentation: tab.presentation } : {}) }
+                ? {
+                    ...fallback,
+                    isPinned: tab.isPinned,
+                    isPreview: tab.isPreview,
+                    ...(tab.presentation ? { presentation: tab.presentation } : {}),
+                }
                 : normalizePersistedDetailsTabState(tab);
             const persistedKey = canRehydrate ? fallback.key : tabKey;
             persistedKeyByCurrentKey.set(tabKey, persistedKey);
@@ -442,17 +448,23 @@ function normalizeCanonicalDetailsWorkspaceState(value: PersistedDetailsWorkspac
 }
 
 export function migrateLegacyDetailsWorkspaceState(value: unknown): PaneDetailsState {
-    if (!value) return createEmptyPaneDetailsState();
-
+    let state: PaneDetailsState;
     if (isCanonicalDetailsWorkspaceState(value)) {
-        return normalizeCanonicalDetailsWorkspaceState(value);
+        state = normalizeCanonicalDetailsWorkspaceState(value);
+    } else if (isLegacyDetailsState(value)) {
+        state = migrateLegacyDetailsState(value);
+    } else {
+        return createEmptyPaneDetailsState();
     }
 
-    if (isLegacyDetailsState(value)) {
-        return migrateLegacyDetailsState(value);
+    for (const [tabKey, tab] of Object.entries(state.tabsByKey)) {
+        if (!isPluginDetailsDestinationResourceCandidate(tab.resource)) continue;
+        const resource = normalizePluginDetailsDestinationResource(tab.resource);
+        if (resource && readTriageDetailsTabAddressV1(resource.destination, resource.instanceKey)?.kind === 'transient') {
+            state = applyCloseDetailsTab(state, tabKey);
+        }
     }
-
-    return createEmptyPaneDetailsState();
+    return state;
 }
 
 export function serializeDetailsWorkspaceState(value: PaneDetailsState): SerializedDetailsWorkspaceState {

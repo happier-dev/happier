@@ -28,7 +28,7 @@ describe('dynamic config options probe cache', () => {
         writeDynamicConfigOptionsProbeCacheUnavailable('key-1', 2_000);
 
         expect(readDynamicConfigOptionsProbeCache('key-1')).toEqual({
-            kind: 'success',
+            kind: 'error',
             updatedAt: 2_000,
             expiresAt: 62_000,
             value: [],

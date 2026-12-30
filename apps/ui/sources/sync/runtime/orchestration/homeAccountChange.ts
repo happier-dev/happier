@@ -8,6 +8,7 @@ import { readPluginDomainAccountChangeIdentity } from '@happier-dev/protocol/cha
 import { decodeArtifactKindV1, deriveArtifactTeamResourceKindV1, type ArtifactTeamResourceKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { EphemeralUpdate } from '@happier-dev/protocol/updates';
 import type { SessionSystemRecordInvalidationV1 } from '@happier-dev/protocol/sessions/board/changeHint';
+import { TurnTerminalStatusV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { UpdateBody, UpdateContainer } from '@happier-dev/protocol/updates';
 import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
@@ -105,6 +106,7 @@ export type HomeAccountChangeEvent = Readonly<{
             | { kind: 'deleted'; sessionId: string }
         >;
     }>;
+    sessionWorkTimeline?: Readonly<{ accountId: string; sessionId: string }>;
     /** Transport/early wake, or a real snapshot repair whose changed keys are unknown. */
     source?: 'connected' | 'catch-up-pending' | 'socket' | 'snapshot';
     /**
@@ -382,18 +384,23 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     includeCatchUpPending: boolean | 'recovery';
     serverIds: readonly string[];
     machineInventory?: true;
+    sessionListRows?: true;
     usageSourcesMachineIds?: readonly string[];
     reconnect?: HomeAccountReconnectClass;
     artifactKinds?: readonly string[];
     projectAccountRows?: true;
     sessionRecordHistory?: true;
+    sessionWorkTimeline?: true;
 }>>();
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
 /** Connection demand is derived from the existing live subscriptions, never retained separately. */
-export function getHomeAccountChangeDemandedServerIds(inventory?: 'machines'): readonly string[] {
-    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer =>
-        inventory === 'machines' && !observer.machineInventory ? [] : observer.serverIds))];
+export function getHomeAccountChangeDemandedServerIds(topic?: 'machines' | 'sessionListRows'): readonly string[] {
+    return [...new Set([...homeAccountChangeObservers.values()].flatMap(observer => {
+        if (topic === 'machines' && !observer.machineInventory) return [];
+        if (topic === 'sessionListRows' && !observer.sessionListRows) return [];
+        return observer.serverIds;
+    }))];
 }
 
 /** The canonical Home connection owner reconciles when visible observers mount or retire. */
@@ -709,6 +716,8 @@ export function subscribeHomeAccountChange(
         serverIds?: readonly string[];
         /** Retain the Machine roster with this exact Home's connection. */
         machineInventory?: true;
+        /** Keep the Home's exact Session rows current for a mounted list. */
+        sessionListRows?: true;
         /** Select exact source facts and recovery within the subscribed Homes. */
         usageSourcesMachineIds?: readonly string[];
         /** Exact Artifact kind hints selected by this reader; recovery and absent hints stay coarse. */
@@ -717,6 +726,8 @@ export function subscribeHomeAccountChange(
         projectAccountRows?: true;
         /** The mounted reader consumes bodyless Session birth and deletion facts. */
         sessionRecordHistory?: true;
+        /** The mounted reader consumes changes to retained Work Timeline history. */
+        sessionWorkTimeline?: true;
         /** This observer's primary-reconnect class; omitted means its data is covered by the changes catch-up. */
         reconnect?: HomeAccountReconnectClass;
     }>,
@@ -725,12 +736,14 @@ export function subscribeHomeAccountChange(
         includeCatchUpPending: options?.includeCatchUpPending ?? false,
         serverIds: (options?.serverIds ?? []).map(resolveServerProfileScopeIdForIdentifier).filter(Boolean),
         ...(options?.machineInventory ? { machineInventory: true as const } : {}),
+        ...(options?.sessionListRows ? { sessionListRows: true as const } : {}),
         ...(options?.usageSourcesMachineIds !== undefined
             ? { usageSourcesMachineIds: [...new Set(options.usageSourcesMachineIds)] } : {}),
         ...(options?.artifactKinds !== undefined ? { artifactKinds: [...new Set(options.artifactKinds)] } : {}),
         ...(options?.reconnect !== undefined ? { reconnect: options.reconnect } : {}),
         ...(options?.projectAccountRows ? { projectAccountRows: true as const } : {}),
         ...(options?.sessionRecordHistory ? { sessionRecordHistory: true as const } : {}),
+        ...(options?.sessionWorkTimeline ? { sessionWorkTimeline: true as const } : {}),
     };
     homeAccountChangeObservers.set(observer, subscription);
     if (subscription.serverIds.length > 0) {
@@ -758,11 +771,49 @@ export function publishSessionRecordHistorySocketUpdate(serverId: string, accoun
     const change = body.t === 'new-session' && body.recordAssociationKey !== undefined
         ? { kind: 'created' as const, associationKey: body.recordAssociationKey, sessionId: body.id, createdAt: body.createdAt }
         : body.t === 'delete-session' ? { kind: 'deleted' as const, sessionId: body.sid } : null;
-    if (!change) return;
+    if (change) publishSessionRecordHistoryChange(serverId, accountId, change, 'socket');
+
+    const sessionId = readSessionWorkTimelineChangedSession(body);
+    if (!sessionId) return;
+    for (const [observer, { serverIds, sessionWorkTimeline }] of homeAccountChangeObservers) {
+        if (!sessionWorkTimeline || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
+        try {
+            observer({ serverId, source: 'socket', sessionWorkTimeline: { accountId, sessionId } });
+        } catch (error) {
+            log.log(`[home-account-change] Work Timeline observer failed reason=${error instanceof Error ? error.name : typeof error}`);
+        }
+    }
+}
+
+function readSessionWorkTimelineChangedSession(body: UpdateBody): string | null {
+    switch (body.t) {
+        case 'update-session':
+            return body.archivedAt !== undefined || (body.latestTurnStatus != null
+                && TurnTerminalStatusV1Schema.safeParse(body.latestTurnStatus).success) ? body.id : null;
+        case 'new-message':
+            return body.message.messageRole === 'user' && body.message.sidechainId == null ? body.sid : null;
+        case 'session-shared':
+        case 'session-share-updated':
+        case 'session-share-revoked':
+            return body.sessionId;
+        case 'delete-session':
+            return body.sid;
+        default:
+            return null;
+    }
+}
+
+/** Deliver a Session history fact already admitted by the socket or Account changes applier. */
+export function publishSessionRecordHistoryChange(
+    serverId: string,
+    accountId: string,
+    change: NonNullable<HomeAccountChangeEvent['sessionRecordHistory']>['change'],
+    source?: 'socket',
+): void {
     for (const [observer, { serverIds, sessionRecordHistory }] of homeAccountChangeObservers) {
         if (!sessionRecordHistory || !serverIds.some(id => areServerProfileIdentifiersEquivalent(id, serverId))) continue;
         try {
-            observer({ serverId, source: 'socket', sessionRecordHistory: { accountId, change } });
+            observer({ serverId, ...(source ? { source } : {}), sessionRecordHistory: { accountId, change } });
         } catch (error) {
             log.log(`[home-account-change] Record Session history observer failed reason=${error instanceof Error ? error.name : typeof error}`);
         }

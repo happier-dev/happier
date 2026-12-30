@@ -27,7 +27,7 @@ export function migrateShellColumnUiStateFromSettings(settings: unknown): unknow
     const collapsed = record.sidebarCollapsed;
     if (typeof collapsed !== 'boolean' && collapsed !== null) return settings;
     if (typeof collapsed === 'boolean' && visibility.readStrict('navigation', value => VisibilitySchema.parse(value)) === undefined) {
-        visibility.set('navigation', !collapsed);
+        visibility.setStrict('navigation', !collapsed);
     }
     const { sidebarCollapsed: _legacy, ...retained } = record;
     return retained;

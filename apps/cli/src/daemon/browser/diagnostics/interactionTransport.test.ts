@@ -703,6 +703,8 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
   it.each([true, false])('describes the exact Overlay-selected node with React metadata available: %s', async (reactAvailable) => {
     function CheckoutButton() {}
     const node = { nodeType: 1, tagName: 'BUTTON', previousElementSibling: null, parentElement: null,
+      matches: () => true,
+      hasAttribute: () => false,
       getAttribute: (name: string) => name === 'aria-label' ? 'Checkout' : null,
       getBoundingClientRect: () => ({ x: 10, y: 20, width: 80, height: 30 }),
       ...(reactAvailable ? { '__reactFiber$test': { type: CheckoutButton,
@@ -720,7 +722,9 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
         expect(params?.objectId).toBe('selected_node');
         expect(params?.returnByValue).toBe(true);
         // CDP and the selected DOM node are the external boundary; execute the shipped descriptor.
-        return { result: { value: new Function(`return (${String(params?.functionDeclaration)}).call(this);`).call(node) } };
+        const describe = new Function('document', 'window', 'Element', 'HTMLElement',
+          `return (${String(params?.functionDeclaration)}).call(this);`);
+        return { result: { value: describe.call(node, { querySelectorAll: () => [node] }, {}, Object, Object) } };
       }
       return {};
     };
@@ -739,7 +743,7 @@ describe('browser diagnostics interaction transport (DIAG-INTERACTION)', () => {
     }, BROWSER_SESSION_ID));
 
     expect(result).toMatchObject({ status: 'selected', backendNodeRef: '99',
-      selectorPath: 'button:nth-of-type(1)', accessibleName: 'Checkout',
+      selectorPath: 'role=button[name="Checkout"][context=""]', accessibleName: 'Checkout',
       rect: { x: 10, y: 20, width: 80, height: 30 } });
     if (reactAvailable) {
       expect(result).toMatchObject({ componentName: 'CheckoutButton', sourceLocation: { file: 'src/Checkout.tsx', line: 12, column: 4 } });

@@ -157,6 +157,7 @@ const ComposerAttachmentResolveReadyOutcomeV1Schema = lazyZodSchema(() => z.stri
   instanceId: ComposerAttachmentInstanceIdV1Schema,
   status: z.literal('ready'),
   context: z.optional(z.string().check(z.minLength(1))),
+  instruction: z.optional(z.string().check(z.minLength(1))),
   data: z.optional(ComposerAttachmentValueV1Schema),
   forgeEvidence: z.optional(asProtocolZod(SessionInputForgeEvidenceV1Schema)),
 }));

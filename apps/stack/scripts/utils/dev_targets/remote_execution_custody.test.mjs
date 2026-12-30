@@ -1,4 +1,3 @@
-// @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -24,6 +23,12 @@ fi
 exec /bin/ps "$@"
 ` });
   return { ...env, PATH: `${join(root, 'bin')}:${env.PATH}` };
+}
+
+// Where a user's systemd runs, a command gets a scope of its own, which ends with everything in it.
+function withoutScopes(root, env = process.env) {
+  const { binDir } = writeFakeBin({ root: join(root, 'no-scopes'), name: 'systemctl', content: '#!/bin/sh\nexit 1\n' });
+  return { ...env, PATH: `${binDir}:${env.PATH}` };
 }
 
 test('an unsupported custody operation cannot start a run', {
@@ -392,7 +397,7 @@ test('private scratch cleanup retains an older process that receives its binding
 
 test('command exit retains a detached cwd holder without an inherited temporary binding', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-command-cwd-holder-' });
-  const env = await processCensusEnv(root, [process.pid]);
+  const env = withoutScopes(root, processCensusEnv(root, [process.pid]));
   const holderFile = join(root, 'holder.pid');
   writeFakeBin({ root, name: 'ps', content: `#!/bin/sh
 if [ "$*" = '-eo pid=,pgid=,stat=,uid=' ]; then
@@ -584,10 +589,9 @@ test('dispatch cost does not scale with retained temporary roots sharing one pro
 
 test('remote cancellation removes roots created by its payload after the group stops', { skip: process.platform !== 'linux' }, async t => {
   const { root } = await createTempFixture(t, { prefix: 'hstack-temp-cancel-' });
-  const env = { ...process.env };
+  const env = withoutScopes(root);
   delete env.TMPDIR;
-  const cancellationEnv = await processCensusEnv(root, [process.pid]);
-  delete cancellationEnv.TMPDIR;
+  const cancellationEnv = processCensusEnv(root, [process.pid], env);
   const child = spawn('/bin/bash', [custody, 'run', join(root, 'remote-exec/cancel.pid'), 'cancel', process.execPath, '--input-type=module', '-e', `
     import { createTestTempDirectory } from ${JSON.stringify(tempHelper)};
     const fixture = createTestTempDirectory('happier-dev-test-bin-');
@@ -911,7 +915,7 @@ test('remote custody cleans up stubborn descendants after the command leader exi
   const body = `bash -c ${quote(`trap '' TERM; printf '%s\\n' "$$" > ${quote(marker)}; while :; do sleep 1; done`)} & while [ ! -f ${quote(marker)} ]; do sleep 0.01; done; exit 7`;
   let childPid;
   t.after(() => { if (childPid) { try { process.kill(childPid, 'SIGKILL'); } catch {} } });
-  const child = spawnObservedCustody(['run', join(root, 'remote-exec/leader-exit.pid'), 'leader-exit', '/bin/bash', '-c', body], { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawnObservedCustody(['run', join(root, 'remote-exec/leader-exit.pid'), 'leader-exit', '/bin/bash', '-c', body], { env: withoutScopes(root), stdio: ['ignore', 'pipe', 'pipe'] });
   let error = '';
   child.stderr.on('data', chunk => { error += chunk; });
   const closed = once(child, 'close');

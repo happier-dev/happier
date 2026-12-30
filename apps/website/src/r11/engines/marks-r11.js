@@ -148,7 +148,7 @@ export const MARKS = { ...R10_ENGINES, ...R10_WHY, ...ECOSYSTEM, ...AGENTS };
 /** Paint every `<canvas data-mark="…" data-size="…">` under `root` as dots, in the page's dot ink for `theme`.
     `data-ink="text"` marks sit on a label and take its colour: their dots become a mask over `currentColor`, so they follow
     the text colour exactly, including through the theme switch's colour fade.
-    R10's recipe (why.js / feature.js paintMarks): rasterise the mark's own SVG, one dot per lattice cell. */
+    R10's recipe (feature.js paintMarks): rasterise the mark's own SVG, one dot per lattice cell. */
 export function paintMarks(root, theme) {
   return Promise.all([...root.querySelectorAll('canvas[data-mark]')].map(async (c) => {
     const m = MARKS[c.dataset.mark]; if (!m) return;

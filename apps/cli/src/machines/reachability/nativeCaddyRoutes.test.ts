@@ -3,10 +3,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { readCaddyGeneratedAddressOffer } from '@happier-dev/cli-common/relayAccess';
 import tweetnacl from 'tweetnacl';
 import { materializeCaddyDomainRouteV1, type CaddyDomainRouteInput } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
-import { caddyPublicHttpServerId, materializeCaddyInitialConfigV1 } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
+import { caddyPublicHttpServerId, materializeCaddyInitialConfigV1, readCaddyTelemetryCollectorBridges } from '@/deployments/targets/ownServer/caddyRouteMaterialization';
 import { nativeCaddyDomainRouteIdsV1, DeploymentDomainNetworkExposureV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { verifyNativeCaddyRemovalProofV1 } from '@happier-dev/protocol/deployments/deploymentDomainV1';
-import { createNativeCaddyRoutes, type NativeCaddyAdminExchange,
+import { createNativeCaddyRoutes, renewNativeCaddyLocalCopies, type NativeCaddyAdminExchange,
     type NativeCaddyRoutePlacement } from './nativeCaddyRoutes';
 import { createNativeCaddyStartFirstRoutes } from './nativeCaddyStartFirst';
 import type { NativeComposeRoutingGeneration } from '@/daemon/local/services/launch/nativeComposeStartFirst';
@@ -53,7 +53,18 @@ function caddyBoundary() {
         const root = request.path.startsWith('/config/apps/tls') || ownedList === tls.certificates.load_pem || ownedList === tls.automation.policies ? tls
             : request.path.startsWith(`${base}_http`) || ownedList === http.routes ? http : server;
         const etag = JSON.stringify(root);
-        if (request.method === 'GET') { reads.push(request.path); return { status: 200, value: structuredClone(root), etag }; }
+        if (request.method === 'GET') {
+            reads.push(request.path);
+            if (request.path === `${base}/routes`) return { status: 200, value: structuredClone(server.routes), etag };
+            if (ownedId) {
+                const slot = findSlot(root, ownedId);
+                if (!slot) return { status: 404 };
+                const value = Array.isArray(slot.parent) && typeof slot.key === 'number' ? slot.parent[slot.key]
+                    : !Array.isArray(slot.parent) && typeof slot.key === 'string' ? slot.parent[slot.key] : undefined;
+                return { status: 200, value: structuredClone(value), etag };
+            }
+            return { status: 200, value: structuredClone(root), etag };
+        }
         writes.push(`${request.method} ${request.path}`);
         if (unavailableNextWrite) { unavailableNextWrite = false; return { status: 503 }; }
         if (refuseNextWrite || request.etag !== etag) { refuseNextWrite = false; return { status: 412 }; }
@@ -79,7 +90,7 @@ function caddyBoundary() {
     const keys = tweetnacl.sign.keyPair();
     const owner = createNativeCaddyRoutes({ machineId: placement.machineId, installationId: placement.installationId,
         privateKey: keys.secretKey, exchange });
-    return { owner, keys, server, foreign, writes, reads,
+    return { owner, keys, server, foreign, writes, reads, exchange,
         loseNextWrite: () => { loseNextWrite = true; }, refuseNextWrite: () => { refuseNextWrite = true; },
         unavailableNextWrite: () => { unavailableNextWrite = true; } };
 }
@@ -92,6 +103,56 @@ function nativeTarget(domain: CaddyDomainRouteInput['domain']) {
 }
 
 describe('native Caddy Domain placement owner', () => {
+    it('renews only the installed local replica proxy and leaves a provider forward untouched', async () => {
+        const native = caddyBoundary();
+        const original = materializeCaddyDomainRouteV1(route);
+        const provider = materializeCaddyDomainRouteV1({ ...route, domainId: 'other',
+            upstreams: { kind: 'privateOrigins', endpoints: ['app-web-1:3000'] } });
+        native.server.routes.unshift(original.route, provider.route);
+        native.server.errors.routes.push(original.fallbackRoute);
+        const grow = ['app-web-1', 'app-web-2', 'app-web-3'] as const;
+        const renew = (names: readonly string[]) => renewNativeCaddyLocalCopies({ exchange: native.exchange,
+            servers: [placement.nativeServer], knownNames: new Set<string>(grow), servingNames: names });
+        for (const names of [grow, [grow[0]]] as const) {
+            await renew(names);
+            expect(native.server.routes).toEqual([
+                materializeCaddyDomainRouteV1({ ...route, upstreams: { kind: 'replicas', containerNames: names } }).route,
+                provider.route, native.foreign,
+            ]);
+            expect(native.server.errors.routes).toEqual([original.fallbackRoute]);
+        }
+    });
+
+    it.each([80, 4318])('observes and removes an installed collector with upstream port %i', async port => {
+        const native = caddyBoundary();
+        const domain = { hostname: 'collector.example.test', target: { kind: 'telemetry' as const } };
+        const captured = { domainId: placement.domainId, domain, listener: 'privateOrigin' as const };
+        const collector: CaddyDomainRouteInput = { ...captured, privateSourceRanges: [],
+            upstreams: { kind: 'replicas', containerNames: ['collector-a', 'collector-b'], containerPort: port } };
+        expect(await native.owner.activate({ placement, route: collector })).toEqual({ kind: 'active' });
+        expect.soft(await native.owner.observe({ placement, route: captured })).toEqual({ kind: 'active' });
+        expect((await native.owner.remove({ placement, route: captured })).kind).toBe('removed');
+        expect(native.server.routes).toEqual([native.foreign]);
+        const installed = materializeCaddyDomainRouteV1(collector);
+        if (!installed.replicaProxy) throw new Error('Expected the installed collector proxy');
+        native.server.routes.unshift(installed.route);
+        for (const invalidDial of ['collector-a', `collector-a:${port + 1}`]) {
+            installed.replicaProxy.upstreams = [{ dial: invalidDial }, { dial: `collector-b:${port}` }];
+            expect(await native.owner.observe({ placement, route: captured })).toEqual({ kind: 'conflict', reason: 'route_conflict' });
+        }
+    });
+
+    it.each([80, 4318])('discovers the explicit collector bridge port %i in installed Caddy routes', async port => {
+        const native = caddyBoundary();
+        const collector: CaddyDomainRouteInput = { domainId: placement.domainId,
+            domain: { hostname: 'collector.example.test', target: { kind: 'telemetry' } }, listener: 'privateOrigin',
+            privateSourceRanges: [], telemetryBridgeNetworkId: 'private-network',
+            upstreams: { kind: 'privateOrigins', endpoints: [`collector-relay:${port}`, 'missing-port'] } };
+        expect(await native.owner.activate({ placement, route: collector })).toEqual({ kind: 'active' });
+        expect(readCaddyTelemetryCollectorBridges(native.server))
+            .toEqual([{ networkId: 'private-network', host: 'collector-relay', port }]);
+    });
+
     it('retains the typed admin-write refusal without disclosing native response content', async () => {
         const native = caddyBoundary();
         native.unavailableNextWrite();

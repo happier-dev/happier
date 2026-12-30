@@ -52,7 +52,7 @@ async function discoverPendingQueueCapability(params: ServiceabilityParams): Pro
         const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId: params.sessionId });
         if (!rawSession) throw new PendingQueueTransportUnavailableError('transport_unavailable');
         if (!await current()) throw new PendingQueueTransportUnavailableError(cancelled(params) ? 'shutdown' : 'transport_unavailable');
-        if (resolveSessionStoredContentEncryptionMode(rawSession) === 'plain') return { mode: 'plain' as const };
+        if (resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials }) === 'plain') return { mode: 'plain' as const };
         const ctx = await openSessionEncryptionContextFromCredentials(credentials, rawSession);
         if (!await current()) throw new PendingQueueTransportUnavailableError(cancelled(params) ? 'shutdown' : 'transport_unavailable');
         if (!ctx) throw new PendingQueueTransportUnavailableError('encryption_material_unavailable');

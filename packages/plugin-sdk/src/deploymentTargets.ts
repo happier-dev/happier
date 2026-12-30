@@ -1,11 +1,13 @@
 import type { ReadonlyAuthorDeclaration } from './authorDeclaration.js';
 import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from './protocol/protocolFacade.js';
 import type { PluginAccountActionContext } from './actions/contracts.js';
+import type { HttpService } from './http.js';
+import type { SecretsService } from './secrets.js';
 import type { DatabaseEngineConnectionV1, DatabaseEnginesServiceV1 } from './databaseEngines.js';
 import type {
     DatabaseDescriptorV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1,
     DatabaseTargetsListResultV1,
-} from './database/index.js';
+} from './database/projections.js';
 import { isPluginError, PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from './errors.js';
 import { DeploymentTargetCredentialPrincipalV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { PluginJsonSchema } from './identity.js';
@@ -40,7 +42,7 @@ export type {
     DeploymentTargetOwnedVariableV1, DeploymentTargetVariableMetadataV1,
 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { deploymentTargetRoleWithNativeSelectorV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
-export { DeploymentTargetPreviewChoicesV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+export { DeploymentTargetPreviewChoicesV1ProtocolSchema, DeploymentTargetProviderNativePreviewV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { deploymentCreateBuildCommandPath, deploymentCreateOutputDirectoryPath, hasDeploymentTargetPreparationCoordinatesV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentDomainTunnelOwnershipV1ProtocolSchema, DeploymentDomainTunnelDispositionV1ProtocolSchema,
     type DeploymentDomainTunnelOwnershipV1, type DeploymentDomainTunnelDispositionV1 }
@@ -59,6 +61,14 @@ async function loadCompilePluginJsonSchema(): Promise<(schema: object) => Plugin
     }
     return cachedCompilePluginJsonSchema;
 }
+
+/** Services supplied by the host for one admitted deployment role invocation. */
+export type HostedDeploymentRoleIo = Readonly<{
+    http: Pick<HttpService, 'request'>;
+    signal: AbortSignal;
+    now(): number;
+    secrets?: Pick<SecretsService, 'readSavedSecret'>;
+}>;
 
 const hostedRoleValidators = new WeakMap<PluginJsonSchema, PluginJsonSchemaValidator>();
 
@@ -137,6 +147,7 @@ export const DeploymentTargetRoleInputProtocolSchemasV1: Readonly<{
 }> = canonicalRoleInputs;
 export { DeploymentTargetFindPreviewInputV1ProtocolSchema, DeploymentTargetFindPreviewResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetLogsResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
+export { DeploymentRunBranchCreateInputV1ProtocolSchema, DeploymentRunBranchDeleteInputV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetDataRemovalResultV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 export { DeploymentTargetTeardownVolumePreviewV1ProtocolSchema } from '@happier-dev/protocol/deployments/deploymentVolumeRemovalV1';
 export { DeploymentTargetLinkProviderContentV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';

@@ -133,7 +133,7 @@ export function createCliManagedMachineReferences(
           if (!opened) throw new Error('machine_pool_private_label_unavailable');
           return opened;
         },
-        readAssignments: cursor => listAutomationDefinitions({ token: params.credentials!.token, ...(cursor ? { cursor } : {}) }),
+        readAssignments: cursor => listAutomationDefinitions({ token: params.credentials!.token, ...(cursor ? { cursor } : {}), signal }),
         readDeployments: selection => readDeploymentReferencePage(machineReferenceServerUrl, selection, headers, signal),
       });
     });

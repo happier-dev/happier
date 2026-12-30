@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, pressTestInstance } from '@/dev/testkit';
 import { t } from '@/text';
+import { TabGroupSwatch } from '../tabGroups/TabGroupSwatch';
 import { createBrowserRuntimeActionExecutor } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import { selectBrowserTargetAdapter } from '@/sync/domains/browser/adapters/selection';
 
@@ -56,6 +57,30 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       expect(screen.findByTestId('browser-target-capture-only') !== null).toBe(!supportsCdpAutomation);
       expect(screen.findByTestId('browser-target-install-host')).toBeNull();
       expect(onSelectTarget).not.toHaveBeenCalled();
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows the addressed Browser Session when two groups share a Happier Session', async () => {
+    const alpha = { browserSessionId: 'browser-alpha', sessionId: 'same-session', groupId: 31, title: 'Alpha research', tabCount: 1, color: 'blue' };
+    const beta = { browserSessionId: 'browser-beta', sessionId: 'same-session', groupId: 32, title: 'Beta verification', tabCount: 3, color: 'green' };
+    const executeAction = async () => ({ ok: true, result: {
+      status: 'connected', supportsCdpAutomation: true, attachedTabCount: 4, groups: [alpha, beta],
+    } });
+    const panel = (browserSessionId?: string) => <TestHarness enabled machineId="machine-1" sessionId="same-session"
+      initialTarget="userBrowser" executeAction={executeAction} {...{ browserSessionId }} />;
+    const screen = await renderScreen(panel(beta.browserSessionId));
+    try {
+      await act(async () => { await pressTestInstance(screen.findByTestId('browser-target-switcher-trigger')!); });
+      await vi.waitFor(() => expect(screen.getTextContent()).toMatch(/Alpha research|Beta verification/));
+      expect(screen.getTextContent()).toContain(beta.title);
+      expect(screen.getTextContent()).toContain(t('browserPresence.tabGroups.tabCount', { count: beta.tabCount }));
+      expect(screen.findByType(TabGroupSwatch).props.color).toBe(beta.color);
+      await screen.update(panel(alpha.browserSessionId));
+      expect(screen.getTextContent()).toContain(alpha.title);
+      expect(screen.findByType(TabGroupSwatch).props.color).toBe(alpha.color);
+      await screen.update(panel());
+      expect(screen.getTextContent()).not.toContain(alpha.title);
+      expect(screen.getTextContent()).not.toContain(beta.title);
     } finally { await screen.unmount(); }
   });
 
@@ -160,7 +185,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
     expect(screen.getTextContent()).toContain('happier · Checkout · 1 tab · Chrome');
   });
 
-  it('connects the browser on request, then guides the person to Chrome and keeps setting it up again in reach', async () => {
+  it('connects the browser on request, then guides the person to their browser and keeps setting it up again in reach', async () => {
     let installed = false;
     const executeAction = vi.fn(async (actionId: string) => {
       if (actionId === 'browser.bridge.status') {
@@ -218,7 +243,7 @@ describe('useBrowserTargetSwitcherProps (BR-C4 live targetSwitcher producer)', (
       );
     });
     await act(async () => { await pressTestInstance(trigger!); });
-    expect(screen.getTextContent()).toContain(t('browserPresence.chromeEnd.offlineDetailUnnamed'));
+    expect(screen.getTextContent()).toContain(t('browserPresence.tabGroups.reconnect'));
     expect(screen.findByTestId('browser-target-install-host')).not.toBeNull();
     expect(screen.getTextContent()).toContain(t('browserSurface.targetSwitcher.installHostAgain'));
     // Status fetched once on mount + once after install = 2 status calls total

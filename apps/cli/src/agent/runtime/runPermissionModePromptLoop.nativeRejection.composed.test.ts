@@ -1,4 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createScopedConnectedAccountGrantRefusal } from '@/daemon/spawn/readScopedSessionGrants';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { buildAgentResumeStateMissingDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 
@@ -19,7 +20,7 @@ import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/ses
 import { once } from 'node:events';
 import { createNativeAgentRuntimeSessionPlanFixture, createExternalContributionFixtures, createLease,
     createSessionHostServiceOwners } from './registry/engineRegistry/nativeAgentSession.composed.testkit';
-import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
+import { createDirectCredentialWithdrawalError, projectTeamCredentialLaunchFailure, SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { spawnSupervisedPluginProcess } from '@/plugins/runtime/exec/processSupervisor';
@@ -30,6 +31,7 @@ import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { RunnerAgentSessionRuntimeSource } from './registry/engineRegistry/types';
 import { AgentProviderRequirementsV1Schema, type ProviderBoundModelRef } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectAgentSessionProviderBindingV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { createModelIntentMetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { readSessionModelSelectionV2FromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
@@ -40,6 +42,9 @@ import { createSessionProviderInputConsumer } from './session/input/sessionProvi
 import { createSessionProviderInputConsumerSessionAdapter } from './waitForNextPermissionModeMessage';
 import { createSessionPromptPlanResolver } from '@/agent/prompting/coding/sessionPromptPlan';
 import { WITHHELD_SESSION_ACCOUNT } from './lifecycle/withheldSessionAccount';
+import { installEmptyProjectAccountRowsHttpBoundary } from '@/testkit/http/projectAccountRows';
+import { createLifecycleParams } from './session/loop/lifecycle.testkit';
+import { runSessionLoopLifecycle } from './session/loop/lifecycle';
 
 function createReplacementProviderHandoff(
     selection: Readonly<{ agentTargetKey: string; providerConnectionId: string; modelId: string }>,
@@ -518,7 +523,11 @@ describe('native prompt loop non-admission recovery', () => {
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native', rearmAfterFailure: true },
         // The message changes only the permission mode and names the model already in use.
         { selection: 'explicit', failure: 'permission', proofPublication: 'available' },
-    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure, proof $proofPublication, origin $origin, rearm $rearmAfterFailure)', async scenario => await runInHostedSessionScope({ environment: {} }, async () => {
+        // The Home refuses the shared connection while the Agent reopens for the model.
+        { selection: 'explicit', failure: 'share', proofPublication: 'available', share: 'disabled' },
+        { selection: 'explicit', failure: 'share', proofPublication: 'available', share: 'access_removed' },
+        { selection: 'explicit', failure: 'share', proofPublication: 'available', share: 'resource_missing' },
+    ] as const)('releases model admission after a closed replacement so later input can reopen ($selection, $failure $share, proof $proofPublication, origin $origin, rearm $rearmAfterFailure)', async scenario => await runInHostedSessionScope({ environment: {} }, async () => {
         const switchedKey = 'fixture-successor-shared-secret';
         const repeated: string[][] = [];
         const abort = new AbortController();
@@ -559,9 +568,34 @@ describe('native prompt loop non-admission recovery', () => {
         const replacementRequests: AgentSessionOpenRequest[] = [];
         const incumbentRequests: AgentSessionOpenRequest[] = [];
         let opens = 0;
+        let bindings = 0;
         let disposeFailed = false;
         const plan = await createNativeAgentRuntimeSessionPlanFixture({
-            backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
+            backend: contributions.backend, agent: scenario.failure !== 'share' ? contributions.agent : { ...contributions.agent,
+                richDefinition: { ...contributions.agent.richDefinition, definition: {
+                    ...contributions.agent.richDefinition.definition,
+                    providerRequirements: AgentProviderRequirementsV1Schema.parse({
+                        acceptsProtocols: ['openai-responses'], required: {},
+                        credentialSupport: { supportsNoAuth: true, apiKeyTransports: [] },
+                        authIsolation: { suppressConnectedServiceIds: [], ownedEnvKeys: [] },
+                        materialization: 'spawnEnv', applyPolicy: 'next_prompt', supportsFreeformModelIds: true,
+                    }),
+                } },
+            }, lease: createLease(agentId),
+            ...(scenario.failure === 'share' ? {
+                // The daemon asks the Home for the shared connection each time the Agent opens.
+                prepareTeamCredentialProviderBinding: async ({ modelId }: Readonly<{ modelId: string }>) => {
+                    if (++bindings === 2) {
+                        throw scenario.share === 'access_removed' ? createDirectCredentialWithdrawalError('team')
+                            : projectTeamCredentialLaunchFailure(createScopedConnectedAccountGrantRefusal({ withheld: scenario.share }),
+                                'binding', 'team_credential_provider_selection_not_current');
+                    }
+                    return { providerBinding: { source: { kind: 'team_resource' as const, resourceId: 'resource', resourceRevision: 4 },
+                        model: { id: modelId, name: modelId }, materialization: { v: 1 as const, kind: 'spawnEnv' as const },
+                        upstream: { protocol: 'openai-responses' as const, normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' as const } },
+                        environmentOverlay: [], additionalRedactionValues: [], cleanup: () => undefined };
+                },
+            } : {}),
             createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             // An unbound daemon launch has no managed Provider to materialize.
@@ -630,6 +664,11 @@ describe('native prompt loop non-admission recovery', () => {
                 credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
                 directory: '/tmp/model-replacement-recovery', backendTarget: { kind: 'backend', backendId: agentId },
                 ...(rearmAfterFailure ? { startedBy: 'daemon' } : {}),
+                ...(scenario.failure === 'share' ? {
+                    modelSelection: { v: 1, updatedAt: 1, ref: oldSelection },
+                    teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
+                        expectedResourceRevision: 4, deliveryMode: 'direct' }],
+                } : {}),
                 ...(oldHandoff ? {
                     modelSelection: { v: 1, updatedAt: 1, ref: oldSelection },
                     environmentVariables: {
@@ -753,7 +792,7 @@ describe('native prompt loop non-admission recovery', () => {
                             } });
                             expect(replacementCleanupCount).toBe(1);
                         }
-                        expect(opens).toBe(scenario.failure === 'dispose' ? 1 : 2);
+                        expect(opens).toBe(scenario.failure === 'dispose' || scenario.failure === 'share' ? 1 : 2);
                         if (scenario.proofPublication === 'unavailable') {
                             expect(inputConsumer.readProviderInputAdmission()).toMatchObject({ kind: 'action_required', groupId: 'model-transition' });
                             expect(await coordinator.readAppliedTarget()).toEqual({ status: 'unavailable', reason: 'reconciliation_required' });
@@ -781,7 +820,8 @@ describe('native prompt loop non-admission recovery', () => {
                 onPromptFailure: async error => { failures.push(error); },
             });
             expect(completed).toEqual(scenario.proofPublication === 'unavailable' ? ['first'] : ['first', 'later']);
-            expect(opens).toBe(scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose' ? 2 : 3);
+            expect(opens).toBe(scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose'
+                || scenario.failure === 'share' ? 2 : 3);
             if (rearmAfterFailure) {
                 expect(replacementSelections).toEqual([nextSelection]);
                 expect(coordinator.readActiveTarget().selection).toEqual(oldSelection);
@@ -794,6 +834,23 @@ describe('native prompt loop non-admission recovery', () => {
                     kind: 'rejected_before_effect', localId: 'failed', retryable: false,
                     diagnostic: expect.objectContaining({ code: 'agent_tool_list_unsupported' }),
                 }));
+                return;
+            }
+            if (scenario.failure === 'share') {
+                // The same answer the next message gets, when the stopped Agent reopens without a model change.
+                const refusal = {
+                    disabled: { source: 'team_credential', failureCause: { code: 'disabled' } },
+                    access_removed: { source: 'team_credential', failureCause: { providerErrorCode: 'access_removed',
+                        actionCause: { phase: 'providers.team_credential.direct' } } },
+                    resource_missing: { code: 'team_credential_provider_selection_not_current' },
+                }[scenario.share];
+                expect(classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error: failures[0], startupPhase: 'turn_start' }))
+                    .toMatchObject(refusal);
+                expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+                    kind: 'rejected_before_effect', localId: 'failed', retryable: false,
+                }));
+                expect(observeProviderInputSettlement).not.toHaveBeenCalledWith(expect.objectContaining({
+                    reason: 'session_model_transition_apply_failed' }));
                 return;
             }
             expect(failures).toEqual([expect.objectContaining({ name: 'PreTurnPromptFailure', diagnostic: expect.objectContaining({
@@ -921,7 +978,8 @@ describe('native prompt loop non-admission recovery', () => {
         { launched: 'own', picked: 'provider' },
         { launched: 'agent default', picked: 'provider' },
         { launched: 'provider', picked: 'own' },
-    ] as const)('starts on the launched $launched model when $picked was picked while it was starting', async ({ launched }) => {
+        { launched: 'provider', picked: 'connected account' },
+    ] as const)('starts on the launched $launched model when $picked was picked while it was starting', async ({ launched, picked }) => {
         const agentId = 'acme-pick-while-starting';
         const agentTargetKey = `backend:${agentId}`;
         const own: ProviderBoundModelRef = { agentTargetKey, providerConnectionId: null, modelId: 'own' };
@@ -930,7 +988,10 @@ describe('native prompt loop non-admission recovery', () => {
         const contributions = createExternalContributionFixtures(agentId);
         const session = createMutableApiSessionClientFixture({ sessionId: 'pick-while-starting',
             metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0,
-                modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: launched === 'provider' ? own : provider } }) });
+                ...(picked === 'connected account' ? { modelSelectionIntentV2: { v: 2, updatedAt: 2, ref: {
+                    source: 'connected_account', agentTargetKey, modelId: 'account-model', endpointTemplateId: 'responses',
+                    purpose: { consumer: { pluginId: 'example.accounts', localId: 'native' }, purpose: 'inference' },
+                } } } : { modelSelectionIntentV1: { v: 1, updatedAt: 2, selection: launched === 'provider' ? own : provider } }) }) });
         const opened: Array<Readonly<{ connection: string | null; model: string | null | undefined }>> = [];
         const plan = await createNativeAgentRuntimeSessionPlanFixture({
             backend: contributions.backend, agent: contributions.agent, lease: createLease(agentId),
@@ -938,6 +999,9 @@ describe('native prompt loop non-admission recovery', () => {
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             // The daemon prepared nothing for a Provider this process was not launched with.
             prepareManagedProviderBinding: async () => null,
+            // The newer Session choice rules out reauthorizing the previous binding, even though
+            // this startup still holds the exact binding the daemon already admitted for it.
+            prepareProviderBindingReplacement: async () => { throw createProviderErrorV1('provider_binding_changed'); },
             runtime: { sessions: { open: async request => {
                 opened.push({ connection: request.providerBinding?.connectionId ?? null, model: request.configuration.model.value });
                 return { send: async () => ({ status: 'admitted' as const }), watch: () => ({ dispose() {} }), dispose() {} };
@@ -963,6 +1027,59 @@ describe('native prompt loop non-admission recovery', () => {
         // The running switch then applies the pick, as for any later one.
         expect(opened).toEqual([launched === 'provider' ? { connection: 'pc_provider', model: 'provider-model' }
             : { connection: null, model: launched === 'own' ? 'own' : 'default' }]);
+    });
+
+    it.each(['chat-model', 'gateway-model'])('opens the stopped Session on its admitted Connected Account gateway when its own sign-in was picked while starting (%s)', async (pickedModelId) => {
+        const agentId = 'acme-gateway-while-starting';
+        const agentTargetKey = `backend:${agentId}`;
+        const directory = '/tmp/gateway-while-starting';
+        const sessionId = 'gateway-while-starting';
+        const purpose = { consumer: { pluginId: 'example.accounts', localId: 'gateway' }, purpose: 'inference' };
+        const launched = { v: 2, updatedAt: 1, ref: {
+            source: 'connected_account', agentTargetKey, modelId: 'gateway-model', endpointTemplateId: 'responses', purpose,
+        } } as const;
+        const picked = { v: 2, updatedAt: 2, ref: {
+            source: 'native', agentTargetKey, modelId: pickedModelId,
+        } } as const;
+        const metadata = createTestMetadata({ modelSelectionIntentV2: picked });
+        const session = createMutableApiSessionClientFixture({ sessionId, metadata });
+        const materialization = { v: 1, kind: 'spawnEnv' } as const;
+        const binding = { source: { kind: 'connected_account', purpose,
+            account: { service: { pluginId: 'example.accounts', localId: 'gateway-key' }, accountId: 'gateway-profile' } },
+            model: { id: launched.ref.modelId, name: 'Gateway model' },
+            upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8000/v1', credential: 'apiKey' },
+            materialization,
+        } as const;
+        const opened: AgentSessionOpenRequest[] = [];
+        const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            ...createExternalContributionFixtures(agentId), lease: createLease(agentId), createSessionHostServiceOwners,
+            // The daemon carries the admitted Connected Account in managed custody for an ordinary runner.
+            // The initial host receives no materialized Provider handoff or replacement binding.
+            prepareManagedProviderBinding: async () => ({
+                handoff: { v: 1, materialization, providerBinding: binding, selection: launched.ref },
+                environmentOverlay: [], additionalRedactionValues: [],
+                transformAgentChildLaunchEnvironment: environment => environment, cleanup: () => undefined,
+            }),
+            runtime: { sessions: { async open(request) {
+                opened.push(request);
+                return { send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose() {} };
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+                credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+                directory, backendTarget: { kind: 'backend', backendId: agentId }, startedBy: 'daemon',
+                existingSessionId: sessionId, resume: 'native-conversation', modelSelection: launched,
+            }),
+        });
+        const created = await plan.config.createSessionRuntime({ directory, metadata, machineId: 'machine',
+            session, transcriptSession: session, messageBuffer: new MessageBuffer(), mcpServers: {},
+            permissionHandler: new ProviderEnforcedPermissionHandler(session, { logPrefix: '[GatewayWhileStarting]' }),
+            getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
+        try {
+            expect(opened).toMatchObject([{ kind: 'resume', providerBinding: binding,
+                configuration: { model: { value: launched.ref.modelId, updatedAtMs: launched.updatedAt } } }]);
+        } finally {
+            await created.operations.resetOrDisposeRuntime();
+        }
     });
 
     it.each(['rejected', 'unavailable', 'cancelled', 'slow_cleanup'] as const)(
@@ -1159,7 +1276,17 @@ it('hands over the claimed input when final authorization finds a newer connecte
     }
 });
 
-it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restart_bump', 'daemon_restart_model_removed', 'daemon_restart_access_removed'] as const)('reopens the retained Team broker job after two turns, withdrawal and restoration (%s)', async (recoveryPath) => {
+it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restart_bump', 'daemon_restart_model_removed', 'daemon_restart_access_removed', 'direct_withdrawal', 'direct_withdrawal_then_end'] as const)('reopens the retained Team broker job after two turns, withdrawal and restoration (%s)', async (recoveryPath) => {
+    const directWithdrawal = recoveryPath.startsWith('direct_withdrawal');
+    const endWhileWithdrawn = recoveryPath === 'direct_withdrawal_then_end';
+    if (directWithdrawal) onTestFinished(installEmptyProjectAccountRowsHttpBoundary());
+    const transitions: string[] = [];
+    const nativeListeners = new Set<number>();
+
+    const observeProviderInputSettlement = vi.fn(async (settlement: { localId: string }) => {
+        transitions.push(`settled:${settlement.localId}`);
+        return true;
+    });
     const refusalDelivery = recoveryPath === 'runtime_event' ? 'runtime_event' : 'admission';
     const daemonRestart = recoveryPath.startsWith('daemon_restart');
     const reopenRefusal = recoveryPath === 'daemon_restart_model_removed' ? 'model_not_allowed'
@@ -1177,6 +1304,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         { batcher: combinePermissionModeQueuedPrompts });
     const session = createMutableApiSessionClientFixture({ sessionId: 'session-1',
         metadata: createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }), overrides: {
+            ...(directWithdrawal ? { observeProviderInputSettlement } : {}),
             enqueueSessionEventCommitted: async () => ({ persisted: true, delivered: false }),
             enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: false }),
         } });
@@ -1188,6 +1316,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
     const admittedRevisions: number[] = [];
     const sealedNames: Array<readonly [string, string | undefined]> = [];
     const completed: string[] = [];
+    const dispatched: string[] = [];
     const opens: string[] = [];
     const failures: unknown[] = [];
     const plan = await createNativeAgentRuntimeSessionPlanFixture({
@@ -1206,6 +1335,11 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         // Daemon new-turn admission is an RPC boundary; the host path beneath it is real.
         authorizeNewTurn: async witness => {
             sealedNames.push([witness.inputId, witness.sealedGitIdentityV1]);
+            if (!available && directWithdrawal) throw Object.assign(
+                createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
+                    details: { v: 1, source: 'team_credential' },
+                    failureCause: createDirectCredentialWithdrawalError('team').failureCause,
+                });
             if (!available && refusalDelivery === 'admission') throw new SessionTurnPublicationRejectedError({
                 code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
             if (daemonRestartedWithoutReopen) throw Object.assign(createNativeAgentSessionEffectBoundaryError('authority_unavailable_before_effect'), {
@@ -1219,9 +1353,13 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
             if (rejectReopen && reopenRefusal) {
                 throw new SessionTeamCredentialLaunchUnavailableError(reopenRefusal);
             }
-            if (!available) throw new Error('resource_forbidden');
+            if (!available) {
+                if (directWithdrawal) throw createDirectCredentialWithdrawalError('team');
+                throw new Error('resource_forbidden');
+            }
             daemonRestartedWithoutReopen = false;
-            admittedRevisions.push(revision);
+            const admittedRevision = revision;
+            admittedRevisions.push(admittedRevision);
             return { providerBinding: { source: { kind: 'team_resource', resourceId: 'resource', resourceRevision: revision },
                 model: { id: 'model', name: 'Model' }, materialization: { v: 1, kind: 'spawnEnv' },
                 upstream: { protocol: 'openai-responses', normalizedUrl: 'http://127.0.0.1:8741/v1', credential: 'apiKey' } },
@@ -1237,6 +1375,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                 emittedAtMs: ++sequence, sequence, ...event } as AgentSessionRuntimeEvent);
             return {
                 send: async input => {
+                    dispatched.push(...input.inputIds);
                     emit({ kind: 'provider-session-id', providerSessionId: 'provider-conversation' });
                     emit({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                     emit({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
@@ -1253,8 +1392,12 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                     }
                     return { status: 'admitted' as const };
                 },
-                watch(value) { listener = value; return { dispose() { listener = undefined; } }; },
-                dispose: async () => undefined,
+                watch(value) {
+                    nativeListeners.add(admittedRevision);
+                    listener = value;
+                    return { dispose() { listener = undefined; nativeListeners.delete(admittedRevision); } };
+                },
+                dispose: async () => { transitions.push(`retired:${admittedRevision}`); },
             };
         } } },
         sessionInput: buildPluginSessionBindingInput({
@@ -1262,7 +1405,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
             directory: '/tmp/team-recovery', backendTarget: { kind: 'backend', backendId: agentId },
             modelSelection: { v: 1, updatedAt: 1, ref: { agentTargetKey: 'backend:' + agentId, providerConnectionId: null, modelId: 'model' } },
             teamCredentialBindings: [{ v: 1, slot: { kind: 'provider_model' }, resourceId: 'resource', teamId: 'team',
-                expectedResourceRevision: 4, deliveryMode: 'brokered' }],
+                expectedResourceRevision: 4, deliveryMode: directWithdrawal ? 'direct' : 'brokered' }],
         }),
     });
     if (!plan.config.createSessionRuntime) throw new Error('Missing factory');
@@ -1271,7 +1414,7 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
         setThinking: () => undefined, memoryRecallGuidanceEnabled: false } as never);
     queue.push({ text: 'first', localId: 'first', sealedGitIdentityV1: 'sealed-name' }, { permissionMode: 'default' });
     try {
-        await runPermissionModePromptLoop({ providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined, session, messageQueue: queue,
+        const loopOptions: Parameters<typeof runPermissionModePromptLoop>[0] = { providerName: 'Test', agentMessageType: 'codex', explicitPermissionMode: undefined, session, messageQueue: queue,
             permissionHandler, runtime: created.operations,
             createOverrideSynchronizer: () => ({ syncFromMetadata() {}, async flushPendingAfterStart() {} }),
             messageBuffer: new MessageBuffer(), shouldExit: () => abort.signal.aborted, getAbortSignal: () => abort.signal,
@@ -1285,19 +1428,60 @@ it.each(['admission', 'runtime_event', 'clear', 'daemon_restart', 'daemon_restar
                     if (recoveryPath !== 'daemon_restart') revision = 5;
                     rejectReopen = reopenRefusal !== null;
                 } else if (index === 2) { revision = 5; available = false; }
-                if (index === 3 && !daemonRestart) { revision = 6; available = true; }
+                if (!daemonRestart && index === (directWithdrawal ? 4 : 3)) { revision = 6; available = true; }
                 const prompts = recoveryPath === 'clear'
                     ? ['first', 'second', 'withdrawn', '/clear', 'restored']
                     : daemonRestart ? ['first', 'second', 'after-restart']
+                    : endWhileWithdrawn ? ['first', 'second', 'withdrawn']
+                    : directWithdrawal ? ['first', 'second', 'withdrawn', 'still-withdrawn', 'restored']
                     : ['first', 'second', 'withdrawn', 'restored'];
+                if (directWithdrawal && (index === 3 || index === 4)) {
+                    if (index === 3) expect(transitions).not.toContain('retired:4');
+                    expect(dispatched).toEqual(['first', 'second']);
+                }
                 if (index === prompts.length) { abort.abort(); return; }
                 const text = prompts[index]!;
                 queue.push({ text, localId: text === '/clear' ? 'clear' : text }, { permissionMode: 'default' });
             }, currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
             formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined,
             onPromptFailure: async error => { failures.push(error); },
-        });
-        if (daemonRestart) {
+        };
+        if (directWithdrawal) {
+            const lifecycle = createLifecycleParams();
+            await runSessionLoopLifecycle({
+                ...lifecycle, session, runtime: created.operations, hookRuntime: created.operations,
+                permissionHandler, permissionModeState: { ...lifecycle.permissionModeState, messageQueue: queue },
+                deps: {
+                    ...lifecycle.deps, cleanupBackendRunResourcesFn: undefined,
+                    runPermissionModePromptLoopFn: ({ runtime }) => runPermissionModePromptLoop({ ...loopOptions, runtime }),
+                },
+            });
+            expect(lifecycle.happyMcpServerStop).toHaveBeenCalledOnce();
+            expect(nativeListeners.size).toBe(0);
+            expect(transitions.filter(transition => transition.startsWith('retired:')))
+                .toEqual(endWhileWithdrawn ? ['retired:4'] : ['retired:4', 'retired:6']);
+        } else {
+            await runPermissionModePromptLoop(loopOptions);
+        }
+        if (directWithdrawal) {
+            const rejected = endWhileWithdrawn ? ['withdrawn'] : ['withdrawn', 'still-withdrawn'];
+            const answered = endWhileWithdrawn ? ['first', 'second'] : ['first', 'second', 'restored'];
+            expect(completed).toEqual(answered);
+            expect(dispatched).toEqual(answered);
+            expect(opens).toEqual(endWhileWithdrawn ? ['create'] : ['create', 'resume']);
+            expect(bindingAdmissions).toBe(endWhileWithdrawn ? 1 : 3);
+            expect(failures).toHaveLength(rejected.length);
+            for (const localId of rejected) {
+                const refusals = observeProviderInputSettlement.mock.calls.filter(([settlement]) => settlement.localId === localId);
+                expect(refusals).toHaveLength(1);
+                expect(refusals[0]?.[0]).toMatchObject({
+                    kind: 'rejected_before_effect', reason: 'team_access_removed', retryable: false,
+                    diagnostic: { code: 'session_team_credential_binding_rejected', details: { source: 'team_credential',
+                        failureCause: { code: 'session_team_credential_binding_rejected', providerErrorCode: 'access_removed',
+                            actionCause: { nativeErrorReason: 'team' } } } },
+                });
+            }
+        } else if (daemonRestart) {
             expect(bindingAdmissions).toBe(1);
             if (reopenRefusal) {
                 expect(completed).toEqual(['first', 'second']);

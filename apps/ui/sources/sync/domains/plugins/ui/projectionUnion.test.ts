@@ -13,7 +13,11 @@ import {
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
 import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginReleaseFactsV1Schema, PluginMachineMaterializationV1Schema, PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
-import { projectPluginPortableUiDeclarationsV1, projectPluginReactNativeArtifactEntryV1 } from '@happier-dev/protocol/plugins/contributions/ui';
+import {
+    createStablePluginDeclarativeModel, projectPluginPortableUiDeclarationsV1, projectPluginReactNativeArtifactEntryV1,
+    projectPluginUiPresentationEntriesV1, type PluginUiProjectedEntryCandidate,
+} from '@happier-dev/protocol/plugins/contributions/ui';
+import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
@@ -61,6 +65,107 @@ it('retains proven installed declarations on a cold client without fabricating r
     expect(merged?.surfacePlacementsById[String(entry.id)]?.occurrenceId).toBeUndefined();
     expect(merged?.generation).toBeNull();
     expect(mergeInstalledPluginUiProjections([], null)).toBeNull();
+});
+
+it('keeps the mounted Account page interactive with unrelated daemon destinations and collection queries', () => {
+    const pluginId = 'qa.h29-portable-press';
+    const version = '0.1.0';
+    const machineId = 'portable-press-machine';
+    const occurrenceId = 'press-daemon-occurrence';
+    const archiveDigestSha256 = `sha256:${'d'.repeat(64)}` as const;
+    const origin = selectedOrigin(pluginId, machineId);
+    const title = { fallback: 'H29 Portable Press', key: 'scaffold.main.title' };
+    const release = PluginReleaseFactsV1Schema.parse({
+        ref: { pluginId, version }, archiveDigestSha256, collectionContracts: [], uiSlots: [],
+        packageAssetArchive: { archiveDigestSha256, resources: [] },
+        normalizedManifest: { schemaVersion: 2, id: pluginId, version, displayName: title.fallback,
+            runtime: { apiVersion: 1 }, contributes: {
+                actions: [{ id: 'save-note', title: 'Save note', scopes: ['global'], surfaces: ['agent', 'cli', 'mcp', 'ui'],
+                    placementBindings: ['commandPalette'], dangerLevel: 'safe', execution: { target: 'daemon' } }],
+                ui: {
+                    views: [{ id: 'main', title, container: 'appPage', target: { kind: 'app' }, renderer: 'main-renderer' }],
+                    renderers: [{ id: 'main-renderer', kind: 'declarative', root: { kind: 'group', title, children: [
+                        { kind: 'text', text: { fallback: 'Hello from H29 Portable Press', key: 'scaffold.main.greeting' } },
+                        { kind: 'action', action: 'save-note', variant: 'primary', input: { note: 'hello' },
+                            label: { fallback: 'Save note', key: 'scaffold.action.saveNote' } },
+                    ] } }],
+                },
+            } },
+    });
+    const materialization = PluginMachineMaterializationV1Schema.parse({
+        ...origin.materializationRef, serverIdentityId: origin.serverIdentityId, version,
+        sourceClass: 'versionedArchive', portableRelease: true, archiveDigestSha256,
+        enabled: true, trustState: 'trusted', observedAt: 1, uiArtifacts: [],
+    });
+    const intent = PluginAccountAvailabilityIntentReadResponseV1Schema.parse({
+        availabilityCursor: 1, hostingCapability: { enabled: false }, release,
+        intent: { pluginId, desiredVersion: version, enabled: true, revision: 'selected',
+            offlineUiHosting: 'disabled', writableCollections: [] }, packageAssets: [], uiArtifacts: [],
+    });
+    const reader = createPluginAccountAvailabilityReader({
+        scope: { serverId: 'server-1', accountId: 'press-requester' },
+        snapshot: { availabilityCursor: 1, releases: [release], materializations: [materialization],
+            intentReads: [{ pluginId, response: intent }], snapshots: [{ machineId, serverIdentityId: origin.serverIdentityId,
+                materializations: [materialization] }] },
+    });
+    const installed = reader.readInstalledPlugins();
+    if (installed.kind !== 'available') throw new Error('Expected installed portable release');
+    const pageId = `surfacePlacement:${pluginId}:main`;
+    const { views, renderers } = release.normalizedManifest.contributes.ui;
+    const toContribution = <T extends Readonly<{ id: string }>>(definition: T) => ({
+        pluginId, pluginVersion: version, definition,
+        identity: createPluginContributionIdentity({ pluginId, localId: definition.id }),
+    });
+    const renderer = renderers[0]!;
+    if (renderer.kind !== 'declarative') throw new Error('Expected declarative renderer');
+    const action = createPluginContributionIdentity({ pluginId, localId: 'save-note' });
+    const foreign = createPluginContributionIdentity({ pluginId: 'acme.other-page', localId: 'overview' });
+    const uiQueries = [{
+        collection: { pluginId, collectionId: 'samples' }, id: 'list', indexId: 'by-title',
+        parameters: {}, prefix: [], order: 'asc', pageSize: 10, projectedFields: [{ field: 'title', kind: 'string' }],
+    }] satisfies NonNullable<Parameters<typeof createStablePluginDeclarativeModel>[0]['uiQueries']>;
+    const projectMachinePage = (destinations: readonly typeof action[], label = 'Save note', includeCollectionQuery = false) => {
+        const entries: Record<string, PluginUiProjectedEntryCandidate> = {};
+        projectPluginUiPresentationEntriesV1({
+            registry: { uiViewsV2: views.map(toContribution), uiRenderersV2: renderers.map(toContribution) },
+            entriesById: entries,
+            modelsByRendererKey: { [`${pluginId}\0${renderer.id}`]: createStablePluginDeclarativeModel({
+                pluginId, occurrenceId, renderer, settings: [], actions: [action], destinations,
+                actionPresentations: [{ identity: action, title: label }],
+                ...(includeCollectionQuery ? { uiQueries } : {}),
+                availability: { visible: true, enabledActions: { [`${pluginId}/save-note`]: true } },
+            }) },
+        });
+        return machineProjection({ generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, version, displayName: title.fallback, enabled: true,
+                source: { kind: 'archive', locator: 'private-plugin.tgz' }, occurrenceId, executionOrigin: origin } },
+            entriesById: { [pageId]: { ...entries[pageId], occurrenceId, executionOrigin: origin } },
+        });
+    };
+    const ownDestinations = views.map(view => toContribution(view).identity);
+    const account = reader.readAccountUiProjection();
+    const union = (projection: ReturnType<typeof projectMachinePage>) => {
+        const installedOnMachine = mergeInstalledPluginUiProjections(
+            installed.plugins[0]!.installations.map(installation => installation.uiModel), projection,
+            { [pluginId]: materialization });
+        const mounted = unionPluginUiProjections([{
+            machineId, serverId: 'server-1', serverIdentityId: origin.serverIdentityId,
+            phase: 'establishing', interactionEnabled: false,
+            mountedPresentationPluginIds: new Set([pluginId]),
+            materializationsByPluginId: { [pluginId]: materialization },
+            selectableExecutionOrigins: [origin], projection: installedOnMachine,
+        }], selectedOrigins(origin)).pluginUiProjection;
+        return mergeInstalledPluginUiProjections([account!], mounted)?.surfacePlacementsById[pageId];
+    };
+    const expected = [{ executionOrigin: origin, occurrenceId, phase: 'current', interactionEnabled: true }];
+    expect(readPluginUiContributionSupplies(union(projectMachinePage(ownDestinations)))).toMatchObject(expected);
+    const page = union(projectMachinePage([foreign, ...ownDestinations]));
+    expect(page).toMatchObject({ hostAccountOrigin: { sourceCustody: { kind: 'account_release' } } });
+    expect(readPluginUiContributionSupplies(page)).toMatchObject(expected);
+    expect(readPluginUiContributionSupplies(union(projectMachinePage([foreign, ...ownDestinations], 'Save note', true))))
+        .toMatchObject(expected);
+    expect(readPluginUiContributionSupplies(union(projectMachinePage([foreign, ...ownDestinations], 'Different authored action', true))))
+        .not.toMatchObject(expected);
 });
 
 it('preserves the current Machine supplier of a Settings page when its daemon adds Resource capability', () => {

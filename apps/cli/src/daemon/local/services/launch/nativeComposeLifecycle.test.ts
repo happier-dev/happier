@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
 import { execFile, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { promisify } from 'node:util';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,24 +9,17 @@ import { randomUUID } from 'node:crypto';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { MachineServiceAccountingV1Schema } from '@happier-dev/protocol';
 import { MachineServiceNativeRuntimeFactsV1Schema } from '@happier-dev/protocol/local/services/nativeRuntimeFactsV1';
+import { createProjectNativeIo } from '@/workspaces/projectSetup/projectNativeIo';
 import { projectNativeComposeReview } from '@/workspaces/projectSetup/nativeComposeReview';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createDeferred } from '@/testkit/async/deferred';
-import { createNativeComposeLifecycle, removeWitnessedContainers } from './nativeComposeLifecycle';
+import { dockerLogFrame, dockerLogHeaders, fakeDockerLogResponse, fakeDockerLogTransport } from './dockerLogBoundary.testkit';
+import { createNativeComposeLifecycle, removeWitnessedContainers, type NativeComposeObservationIo } from './nativeComposeLifecycle';
 import { createOwnServerDockerBoundary } from '@/deployments/targets/ownServer/ownServerDeployment.testkit';
 import { openDockerEngineEvents } from './dockerEngineObservation';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import { canReadIncompleteSecretMaskingForHost } from '@/plugins/runtime/invocation/services/managedServiceNativeLogs';
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
-import { spawnInlineNodeTestProcess } from '@/testkit/process/spawn';
-import { logger } from '@/ui/logger';
-
-// Mirror the genuine process boundary: streamed output is sanitized before
-// reaching its sink and is independent of the optional process result buffer.
-function dockerLogOutput(request: Parameters<ProjectNativeToolchainIo['run']>[0], text: string) {
-    request.output?.onChunk('stdout', Buffer.from(request.output.redaction.redact(text)));
-    return { exitCode: 0, stdout: request.output ? '' : text };
-}
 
 describe('Compose exact native resource lifetime', () => {
     afterEach(() => vi.useRealTimers());
@@ -71,6 +63,30 @@ describe('Compose exact native resource lifetime', () => {
             const reads = requests.length;
             for (let index = 0; index < 100; index++) capture.lifecycle.runtimeFacts!();
             expect(requests).toHaveLength(reads);
+        } finally { await subscription.dispose(); }
+    });
+
+    it('resolves remapped SMTP and HTTP ports by container port', async () => {
+        const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
+        const row = { ...container('a', 'running'), NetworkSettings: { Ports: {
+            '8025/tcp': [{ HostIp: '127.0.0.1', HostPort: '18025' }],
+            '1025/tcp': [{ HostIp: '127.0.0.1', HostPort: '11025' }],
+            '11026/udp': [{ HostIp: '127.0.0.1', HostPort: '11026' }],
+        }, Networks: {} } };
+        const capture = createNativeComposeLifecycle({ args, engineId: 'published-ports',
+            environment: { composeService: 'worker', containerIds: [row.Id] }, io: {
+                async events() { return { async dispose() {} }; },
+                async run() { return { exitCode: 0, stdout: JSON.stringify([row]) }; },
+            } });
+        capture.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, release() {} });
+        const subscription = await capture.lifecycle.observe!(() => {});
+        const signal = new AbortController().signal;
+        try {
+            expect(await capture.lifecycle.readPublishedLoopbackAddress!(1025, signal))
+                .toEqual({ host: '127.0.0.1', port: 11025 });
+            expect(await capture.lifecycle.readPublishedLoopbackAddress!(8025, signal))
+                .toEqual({ host: '127.0.0.1', port: 18025 });
+            expect(await capture.lifecycle.readPublishedLoopbackAddress!(11026, signal)).toBeNull();
         } finally { await subscription.dispose(); }
     });
 
@@ -582,12 +598,16 @@ describe('Compose exact native resource lifetime', () => {
         vi.useFakeTimers();
         let random: ReturnType<typeof vi.spyOn> | undefined;
         const requests: string[][] = [];
+        const diagnostics: string[] = [];
         const subscriptions: Array<Readonly<{ event(value: unknown): void; disconnected(): void }>> = [];
         let available = true;
         let unhealthy = false;
         let releases = 0;
         const ids = Array.from({ length: 120 }, (_, index) => index.toString(16).padStart(64, '0'));
-        const io = { async run(request: Parameters<ProjectNativeToolchainIo['run']>[0]) {
+        const io = { openDockerStream: fakeDockerLogResponse(id => {
+            diagnostics.push(id);
+            return [['stderr', 'native diagnostic']];
+        }), async run(request: Parameters<ProjectNativeToolchainIo['run']>[0]) {
             requests.push([...request.args]);
             const selected = ids.filter(id => request.args.includes(id));
             return { exitCode: 0, stdout: JSON.stringify(selected.map(id => ({
@@ -639,7 +659,8 @@ describe('Compose exact native resource lifetime', () => {
             expect(requests.filter(request => request.includes('inspect'))).toHaveLength(1);
             expect(handles[0].snapshot().state).toBe('unhealthy');
             expect(captures[0].lifecycle.runtimeFacts!().healthSince).toBe(1793361605123);
-            expect(requests.filter(request => request.includes('logs'))).toHaveLength(1);
+            expect(diagnostics).toEqual([ids[0]]);
+            diagnostics.length = 0;
             expect(handles.slice(1).every(handle => handle.snapshot().state === 'healthy')).toBe(true);
             const failed = handles[0].snapshot();
             const unchanged = handles[1].snapshot();
@@ -647,7 +668,7 @@ describe('Compose exact native resource lifetime', () => {
             subscriptions[0].event({ Type: 'container', Action: 'health_status: unhealthy', Actor: { ID: ids[0] } });
             await vi.advanceTimersByTimeAsync(0);
             expect(requests.filter(request => request.includes('inspect'))).toHaveLength(1);
-            expect(requests.filter(request => request.includes('logs'))).toHaveLength(0);
+            expect(diagnostics).toHaveLength(0);
             expect(handles[0].snapshot()).toBe(failed);
             expect(handles[1].snapshot()).toBe(unchanged);
             unhealthy = false;
@@ -665,7 +686,7 @@ describe('Compose exact native resource lifetime', () => {
                 expect(transitions.filter((value, index) => value !== transitions[index - 1]))
                     .toEqual(['unknown:unhealthy', 'running:healthy']);
                 expect(requests.filter(request => request.includes('inspect'))).toHaveLength(1);
-                expect(requests.filter(request => request.includes('logs'))).toHaveLength(0);
+                expect(diagnostics).toHaveLength(0);
                 expect(vi.getTimerCount()).toBe(0);
             } finally { listener.dispose(); }
             requests.length = 0;
@@ -675,7 +696,7 @@ describe('Compose exact native resource lifetime', () => {
             expect(handles.every(handle => handle.snapshot().nativePhase === 'unknown')).toBe(true);
             expect(captures[0].lifecycle.nativeContainers?.()).toBeNull();
             expect(captures[0].lifecycle.runtimeFacts!().healthSince).toBeUndefined();
-            expect(requests.filter(request => request.includes('logs'))).toHaveLength(0);
+            expect(diagnostics).toHaveLength(0);
             requests.length = 0;
             // [p03redesign.I6] An engine outage reconnects on the shared
             // connection-supervisor backoff (1 s doubling to 60 s), not every 5 s.
@@ -770,25 +791,27 @@ describe('Compose exact native resource lifetime', () => {
         let id = 'a';
         const requests: string[][] = [];
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
-        const control = createNativeComposeLifecycle({ args, environment: { composeService: 'worker', containerIds: ['a'.repeat(64)] }, io: { async run(request) {
+        const control = createNativeComposeLifecycle({ args, environment: { composeService: 'worker', containerIds: ['a'.repeat(64)] }, io: { openDockerStream: fakeDockerLogResponse((id, query) => {
+            requests.push([id, query.get('tail')!]);
+            return [['stdout', 'ééééé']];
+        }), async run(request) {
             requests.push([...request.args]);
-            if (request.args.includes('logs')) return dockerLogOutput(request, 'ééééé');
             return { exitCode: 0, stdout: request.args.includes('ps') ? id.repeat(64)
                 : request.args.includes('inspect') ? JSON.stringify([container(id, 'running')]) : 'ééééé' };
         } } });
         control.bindLaunch({ command: '/docker', args, cwd: '/release', env: {},
             secretRedactionLease: createProviderRedactionLease({ values: [] }), release() {} });
         await control.lifecycle.inspect();
-        expect(requests.filter(request => request.includes('logs'))).toHaveLength(0);
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(0);
         const result = await control.lifecycle.logs?.({ kind: 'read', maxBytes: 5 });
         expect(result).toMatchObject({ kind: 'page', page: { text: 'éé', truncated: true, nextCursor: null } });
         if (!result || !('kind' in result) || result.kind !== 'page') throw new Error('Expected a native log page');
         id = 'b';
         await control.lifecycle.inspect();
-        const reads = requests.filter(request => request.includes('logs')).length;
+        const reads = requests.filter(request => request[0] === 'a'.repeat(64)).length;
         expect(await control.lifecycle.logs?.({ kind: 'read', maxBytes: 5,
             cursor: { sourceRevision: result.page.sourceRevision, token: '' } })).toMatchObject({ kind: 'source-changed' });
-        expect(requests.filter(request => request.includes('logs'))).toHaveLength(reads);
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(reads);
         const events: unknown[] = [];
         const beforeWatch = requests.length;
         const watch = await control.lifecycle.logs?.({ kind: 'watch', maxBytes: 5, emit: result => events.push(result) });
@@ -796,22 +819,33 @@ describe('Compose exact native resource lifetime', () => {
         expect(requests).toHaveLength(beforeWatch);
         if (!watch || !('dispose' in watch)) throw new Error('Expected a native watch disposal');
         await watch.dispose();
+
+        id = '';
+        await control.lifecycle.inspect();
+        await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 5 }))
+            .rejects.toMatchObject({ code: 'service_not_running' });
+        await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 5,
+            cursor: { sourceRevision: result.page.sourceRevision, token: '' } }))
+            .rejects.toMatchObject({ code: 'service_not_running' });
+        await expect(control.lifecycle.logs?.({ kind: 'watch', maxBytes: 5, emit: result => events.push(result) }))
+            .rejects.toMatchObject({ code: 'service_not_running' });
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(reads);
     });
 
     it('stops reading admitted containers once long Docker lines fill the log page', async () => {
         const ids = ['a'.repeat(64), 'b'.repeat(64)];
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
-        const reads: Parameters<ProjectNativeToolchainIo['run']>[0][] = [];
+        const reads: string[][] = [];
         const control = createNativeComposeLifecycle({ args,
-            environment: { composeService: 'worker', containerIds: ids }, io: { async run(request) {
-                reads.push(request);
-                // Docker process output is the boundary. A line has no byte-size
-                // ceiling, so a line count cannot bound this diagnostic page.
-                for (let index = 0; index < 32; index++) {
-                    request.output?.onChunk(index % 2 ? 'stderr' : 'stdout', Buffer.from('useful '.repeat(1024)));
-                }
-                return { exitCode: 0, stdout: '', stderr: '' };
-            } } });
+            environment: { composeService: 'worker', containerIds: ids }, io: {
+                openDockerStream: fakeDockerLogResponse((id, query) => {
+                    reads.push([id, query.get('tail')!]);
+                    // Docker line counts do not bound their byte size.
+                    return Array.from({ length: 32 }, (_, index) =>
+                        [index % 2 ? 'stderr' : 'stdout', 'useful '.repeat(1024)] as const);
+                }),
+                async run() { throw new Error('Unexpected Docker CLI call'); },
+            } });
         const lease = createProviderRedactionLease({ values: [] });
         control.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, secretRedactionLease: lease, release() {} });
         try {
@@ -820,18 +854,16 @@ describe('Compose exact native resource lifetime', () => {
             if (!result || !('kind' in result) || result.kind !== 'page') throw new Error('Expected a native log page');
             expect(result.page.text).toHaveLength(8192);
             expect(result.page.text).toBe(('useful '.repeat(2048)).slice(-8192));
-            expect(reads).toEqual([expect.objectContaining({
-                args: ['logs', '--tail', '8192', ids[0]],
-                maxStdoutBytes: 0, maxStderrBytes: 0, allowTruncatedStdout: true,
-            })]);
+            expect(reads).toEqual([[ids[0], '8192']]);
         } finally { lease.close(); }
     });
 
     it('redacts only delivered secret material in post-detach generation logs', async () => {
         const secretRedactionLease = createProviderRedactionLease({ values: ['s0-secret-sentinel'] });
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml', 'up', '--detach', 'worker'];
-        const control = createNativeComposeLifecycle({ args, io: { async run(request) {
-            if (request.args.includes('logs')) return dockerLogOutput(request, 'after-detach s0-secret-sentinel PORT=3000 COMMIT=abc123');
+        const control = createNativeComposeLifecycle({ args, io: {
+            openDockerStream: fakeDockerLogResponse(() => [['stdout', 'after-detach s0-secret-sentinel PORT=3000 COMMIT=abc123']]),
+            async run(request) {
             return { exitCode: 0, stdout: request.args.includes('ps') ? 'a'.repeat(64)
                 : request.args.includes('inspect') ? JSON.stringify([container('a', 'running')])
                     : 'after-detach s0-secret-sentinel PORT=3000 COMMIT=abc123' };
@@ -852,13 +884,17 @@ describe('Compose exact native resource lifetime', () => {
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
         const requests: string[][] = [];
         let diagnostic = 'retired-secret-sentinel PORT=3000';
-        const io: Pick<ProjectNativeToolchainIo, 'run'> = { async run(request) {
-            requests.push([...request.args]);
-            if (request.args.includes('logs')) return dockerLogOutput(request, diagnostic);
-            return { exitCode: 0, stdout: request.args.includes('ps') ? 'a'.repeat(64)
-                : request.args.includes('inspect') ? JSON.stringify([container('a', 'running')])
-                    : diagnostic };
-        } };
+        const io: NativeComposeObservationIo = {
+            openDockerStream: fakeDockerLogResponse((id, query) => {
+                requests.push([id, query.get('tail')!]);
+                return [['stdout', diagnostic]];
+            }),
+            async run(request) {
+                requests.push([...request.args]);
+                return { exitCode: 0, stdout: request.args.includes('ps') ? 'a'.repeat(64)
+                    : request.args.includes('inspect') ? JSON.stringify([container('a', 'running')]) : '' };
+            },
+        };
         const control = createNativeComposeLifecycle({ args, io,
             environment: { composeService: 'worker', containerIds: ['a'.repeat(64)] } });
         const launch = { command: '/docker', args, cwd: '/release', env: {}, release() {} };
@@ -867,13 +903,13 @@ describe('Compose exact native resource lifetime', () => {
         expect(await control.lifecycle.inspect()).toMatchObject({ phase: 'running' });
         await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192 }))
             .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
-        expect(requests.filter(request => request.includes('logs'))).toHaveLength(0);
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(0);
         // A plugin claiming person authority is not the person's own host read.
         await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192,
             ...(canReadIncompleteSecretMaskingForHost({ surface: 'plugin', authority: 'present_user' })
                 ? { allowIncompleteSecretMasking: true as const } : {}) }))
             .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
-        expect(requests.filter(request => request.includes('logs'))).toHaveLength(0);
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(0);
         const personPage = await control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192,
             ...(canReadIncompleteSecretMaskingForHost({ surface: 'cli', authority: 'present_user' })
                 ? { allowIncompleteSecretMasking: true as const } : {}) });
@@ -890,10 +926,10 @@ describe('Compose exact native resource lifetime', () => {
         if (personWatch && 'dispose' in personWatch) await personWatch.dispose();
         await expect(control.lifecycle.logs?.({ kind: 'watch', maxBytes: 8192, emit }))
             .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
-        const readsAfterPerson = requests.filter(request => request.includes('logs')).length;
+        const readsAfterPerson = requests.filter(request => request[0] === 'a'.repeat(64)).length;
         await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192 }))
             .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
-        expect(requests.filter(request => request.includes('logs'))).toHaveLength(readsAfterPerson);
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(readsAfterPerson);
         expect(await control.lifecycle.inspect()).toMatchObject({ phase: 'running' });
         expect(requests.some(request => request.includes('stop') || request.includes('down'))).toBe(false);
 
@@ -904,10 +940,10 @@ describe('Compose exact native resource lifetime', () => {
         expect(await control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192 }))
             .toMatchObject({ kind: 'page', page: { text: 'plain diagnostic PORT=3000' } });
         secretRedactionLease.close();
-        const reads = requests.filter(request => request.includes('logs')).length;
+        const reads = requests.filter(request => request[0] === 'a'.repeat(64)).length;
         await expect(control.lifecycle.logs?.({ kind: 'read', maxBytes: 8192 }))
             .rejects.toMatchObject({ code: 'secret_redaction_unavailable' });
-        expect(requests.filter(request => request.includes('logs'))).toHaveLength(reads);
+        expect(requests.filter(request => request[0] === 'a'.repeat(64))).toHaveLength(reads);
     });
 
     it('observes and controls only the admitted Environment service without reactivating its project', async () => {
@@ -921,7 +957,9 @@ describe('Compose exact native resource lifetime', () => {
         const db = () => ({ ...container('b', dbState), Config: { Labels: {
             'com.docker.compose.project': 'happier-test', 'com.docker.compose.service': 'db',
         } }, State: { Status: dbState, Health: { Status: dbHealth } }, RestartCount: dbRestarts });
-        const io: Pick<ProjectNativeToolchainIo, 'run'> = { async run(request) {
+        const io: NativeComposeObservationIo = {
+            openDockerStream: fakeDockerLogResponse(id => [['stdout', id.startsWith('b') ? 'db diagnostic' : 'web diagnostic']]),
+            async run(request) {
             const args = [...request.args];
             requests.push(args);
             const rows = args.includes('label=com.docker.compose.service=web') ? [web]
@@ -931,10 +969,9 @@ describe('Compose exact native resource lifetime', () => {
             if (args.includes('compose')) return { exitCode: 1, stdout: '', stderr: 'SECRET is required' };
             if (args.includes('stop')) dbState = 'exited';
             if (args.includes('start') || args.includes('restart')) { dbState = 'running'; dbHealth = 'healthy'; }
-            if (args.includes('logs')) return dockerLogOutput(request, args.includes('b'.repeat(64)) ? 'db diagnostic' : 'web diagnostic');
             return { exitCode: 0, stdout: args.includes('ps') ? rows.map(row => row.Id).join('\n')
                 : args.includes('inspect') ? JSON.stringify([web, db()].filter(row => args.includes(row.Id)))
-                    : args.includes('logs') ? args.includes('b'.repeat(64)) ? 'db diagnostic' : 'web diagnostic' : '' };
+                    : '' };
         } };
         const args = ['compose', '--project-name', 'happier-test', '--file', '/release/compose.yaml'];
         const capture = (composeService: string) => {
@@ -1002,12 +1039,17 @@ describe('Compose exact native resource lifetime', () => {
         let code = 0;
         const requests: string[][] = [];
         // Docker process IO is the system boundary; codec and native decisions remain real.
-        const io: Pick<ProjectNativeToolchainIo, 'run'> = { async run(request) {
-            requests.push([...request.args]);
-            if (request.args.includes('logs')) return dockerLogOutput(request, 'native output');
-            return { exitCode: code, stdout: request.args.includes('ps') ? Array.isArray(rows) ? rows.map(row => row.Id).join('\n') : ''
-                : request.args.includes('inspect') ? JSON.stringify(rows) : 'native output' };
-        } };
+        const io: NativeComposeObservationIo = {
+            openDockerStream: fakeDockerLogResponse((id, query) => {
+                requests.push([id, query.get('tail')!, query.get('follow') ?? '']);
+                return [['stdout', 'native output']];
+            }),
+            async run(request) {
+                requests.push([...request.args]);
+                return { exitCode: code, stdout: request.args.includes('ps') ? Array.isArray(rows) ? rows.map(row => row.Id).join('\n') : ''
+                    : request.args.includes('inspect') ? JSON.stringify(rows) : '' };
+            },
+        };
         const control = createNativeComposeLifecycle({ args: ['compose', '--project-name', 'happier-test', '--file', '/root/compose.yaml', 'up', '--detach', 'worker'], io });
         control.bindLaunch({ command: '/docker', args: ['compose', '--project-name', 'happier-test', '--file', '/root/compose.yaml', 'up', '--detach', 'worker'], cwd: '/root', env: {}, release() {} });
         return { control, requests, setRows(value: unknown) { rows = value; }, fail() { code = 1; }, recover() { code = 0; } };
@@ -1021,7 +1063,7 @@ describe('Compose exact native resource lifetime', () => {
         await h.control.lifecycle.inspect();
         h.requests.length = 0;
         expect(await h.control.lifecycle.logs?.({ kind: 'read', maxBytes: 8_192 })).toMatchObject({ kind: 'page', page: { text: 'native output' } });
-        expect(h.requests).toEqual([['logs', '--tail', '8192', 'a'.repeat(64)]]);
+        expect(h.requests).toEqual([['a'.repeat(64), '8192', '']]);
     });
     it('follows an admitted container with one push stream and settles when Docker exits', async () => {
         const h = fixture();
@@ -1039,51 +1081,46 @@ describe('Compose exact native resource lifetime', () => {
                 expect.objectContaining({ kind: 'page', page: expect.objectContaining({ text: 'native output' }) }),
                 { kind: 'unavailable', reason: 'unavailable' },
             ]);
-            expect(h.requests.filter(args => args[0] === 'logs')).toEqual([['logs', '--follow', '--tail', '0', 'a'.repeat(64)]]);
+            expect(h.requests.filter(args => args[0] === 'a'.repeat(64))).toEqual([['a'.repeat(64), '0', '1']]);
         } finally { await watch.dispose(); }
     });
-    it.each([0, 7])('keeps a second native follower open when the first exits with status %i', async firstExitCode => {
+    it.each([200, 503])('keeps a second native follower open when the first ends with HTTP %i', async firstStatus => {
         const [firstId, secondId] = ['a'.repeat(64), 'b'.repeat(64)] as const;
         const args = ['compose', '--project-name', 'happier-test', 'up', 'worker'];
-        const followers = new Map<string, { child: ReturnType<typeof spawnInlineNodeTestProcess>; exit: Promise<number> }>();
-        const diagnostic = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});
+        const first = createDeferred<import('node:stream').Duplex>();
+        const second = createDeferred<import('node:stream').Duplex>();
         const control = createNativeComposeLifecycle({ args, environment: { composeService: 'worker', containerIds: [firstId, secondId] },
-            io: { async run(request) {
-                const id = request.args.at(-1)!;
-                const exitCode = id === firstId ? firstExitCode : 0;
-                const child = spawnInlineNodeTestProcess(
-                    `process.stdin.pipe(process.stdout); process.exitCode = ${exitCode}`,
-                    { stdio: ['pipe', 'pipe', 'pipe'], signal: request.signal });
-                child.stdout!.on('data', (chunk: Buffer) => request.output?.onChunk('stdout', chunk));
-                const exit = once(child, 'close').then(([code]) => typeof code === 'number' ? code : -1);
-                followers.set(id, { child, exit });
-                return { exitCode: await exit, stdout: '' };
-            } } });
+            io: {
+                openDockerStream: fakeDockerLogTransport((url, stream) => {
+                    if (url.pathname.includes(firstId)) first.resolve(stream);
+                    else second.resolve(stream);
+                }),
+                async run() { throw new Error('Unexpected Docker CLI call'); },
+            } });
         const redaction = createProviderRedactionLease({ values: [] });
         control.bindLaunch({ command: '/docker', args, cwd: '/release', env: {}, secretRedactionLease: redaction, release() {} });
         const terminal = createDeferred();
-        const message = createDeferred<string>();
+        const lines: string[] = [];
         const watch = await control.lifecycle.logs!({ kind: 'watch', maxBytes: 8192, emit(result) {
-            if (result.kind === 'page') message.resolve(result.page.text);
+            if (result.kind === 'page') lines.push(result.page.text);
             else terminal.resolve();
         } });
         if (!('dispose' in watch)) throw new Error('Expected a native follow subscription');
         try {
-            const first = followers.get(firstId)!;
-            const second = followers.get(secondId)!;
-            first.child.stdin!.end();
-            expect(await first.exit).toBe(firstExitCode);
-            const beforeSibling = await Promise.race([terminal.promise.then(() => 'closed'), nextTurn('open')]);
-            expect(beforeSibling).toBe('open');
-            if (firstExitCode) expect(diagnostic).toHaveBeenCalledWith('[Native Compose] Log follower exited', { exitCode: firstExitCode });
-            second.child.stdin!.write('sibling still following\n');
-            await expect(Promise.race([message.promise, terminal.promise.then(() => 'closed')])).resolves.toBe('sibling still following\n');
-            second.child.stdin!.end();
-            expect(await second.exit).toBe(0);
+            const [exiting, sibling] = await Promise.all([first.promise, second.promise]);
+            exiting.push(Buffer.from(firstStatus === 200 ? dockerLogHeaders : 'HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\n\r\n'));
+            exiting.push(null);
+            expect(await Promise.race([terminal.promise.then(() => 'closed'), nextTurn('open')])).toBe('open');
+            sibling.push(Buffer.from(dockerLogHeaders));
+            sibling.push(dockerLogFrame('stdout', 'first\n'));
+            sibling.push(dockerLogFrame('stderr', 'second\n'));
+            sibling.push(dockerLogFrame('stdout', 'third\n'));
+            sibling.push(null);
             await terminal.promise;
+            expect(lines.join('')).toBe('first\nsecond\nthird\n');
         } finally {
             try { await watch.dispose(); }
-            finally { redaction.close(); diagnostic.mockRestore(); }
+            finally { redaction.close(); }
         }
     });
     it('recovers the incumbent identity, treats unavailable inspection as unknown, and never stops a replacement', async () => {
@@ -1176,21 +1213,7 @@ describe('Compose exact native resource lifetime', () => {
         const command = process.env.FX16_DOCKER_PATH!;
         const prefix: unknown = JSON.parse(process.env.FX16_DOCKER_ARGS ?? '[]');
         if (!Array.isArray(prefix) || !prefix.every((arg): arg is string => typeof arg === 'string')) throw new Error('Invalid Docker fixture prefix');
-        const execute = promisify(execFile);
-        // Installed OS process IO is the boundary. Native codec/control remain production code.
-        const io: Pick<ProjectNativeToolchainIo, 'run'> = { async run(request) {
-            try {
-                const result = await execute(request.command, [...request.args], { cwd: request.cwd, env: { ...process.env, ...request.env }, signal: request.signal });
-                return { exitCode: 0, stdout: result.stdout, stderr: result.stderr };
-            } catch (error) {
-                if (request.signal?.aborted) throw error;
-                if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'number'
-                    && 'stdout' in error && typeof error.stdout === 'string' && 'stderr' in error && typeof error.stderr === 'string') {
-                    return { exitCode: error.code, stdout: error.stdout, stderr: error.stderr };
-                }
-                throw error;
-            }
-        } };
+        const { environmentIo: io } = createProjectNativeIo();
         const compose = ['compose', '--project-name', project, '--file', file];
         const args = [...compose, 'up', '--detach', 'worker'];
         const run = (args: readonly string[]) => io.run({ command, args: [...prefix, ...args], cwd: root, env: {} });
@@ -1265,7 +1288,7 @@ describe('witnessed generation removal', () => {
     // Teardown and retirement stop first, retention removes exited rows and
     // candidate cleanup forces. None of them has a person's selection, so
     // image VOLUME data Docker created anonymously stays with named data.
-    it.skipIf(process.platform === 'win32').each(['stopWithNativeGrace', 'exitedOnly', 'force'] as const)(
+    it.skipIf(process.platform === 'win32').each(['stopWithNativeGrace', 'stoppedOnly', 'force'] as const)(
         'keeps the removed containers\' anonymous and named volumes (%s)', async shape => {
         const root = await mkdtemp(join(tmpdir(), 'happier-anonymous-volumes-'));
         try {
@@ -1279,9 +1302,9 @@ describe('witnessed generation removal', () => {
                 if (output.error) throw output.error;
                 return { exitCode: output.status, stdout: output.stdout };
             };
-            if (shape === 'exitedOnly') expect((await run(['container', 'stop', id])).exitCode).toBe(0);
+            if (shape === 'stoppedOnly') expect((await run(['container', 'stop', id])).exitCode).toBe(0);
             expect(await removeWitnessedContainers({ ids: [id], project, run,
-                ...(shape === 'stopWithNativeGrace' ? { stopWithNativeGrace: true } : shape === 'exitedOnly' ? { exitedOnly: true } : {}) })).toBe(true);
+                ...(shape === 'stopWithNativeGrace' ? { stopWithNativeGrace: true } : shape === 'stoppedOnly' ? { stoppedOnly: true } : {}) })).toBe(true);
             expect(await docker.readAnonymousVolumeNames()).toEqual(['a'.repeat(64)]);
             expect(await docker.readVolumeNames()).toEqual([`${project}_data`]);
         } finally { await rm(root, { recursive: true, force: true }); }

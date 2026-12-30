@@ -32,6 +32,15 @@ function request(overrides: Partial<LocalVoiceTtsRequest> = {}): LocalVoiceTtsRe
 describe('device TTS provider controller', () => {
     beforeEach(() => { speech.speak.mockReset(); speech.stop.mockReset(); });
 
+    it('sends the conversation reply language to the device speech SDK', async () => {
+        speech.speak.mockImplementationOnce((_text, options) => options.onDone?.());
+        await createDefaultLocalVoiceTtsProviderControllers().get('device')!.speak(request({
+            settings: { ...settingsDefaults, voice: { ...settingsDefaults.voice, assistantLanguage: 'fr' } },
+        }));
+
+        expect(speech.speak).toHaveBeenCalledWith('hello there', expect.objectContaining({ language: 'fr' }));
+    });
+
     it('stops active device speech once when playback is interrupted and releases the stopper', async () => {
         let interrupt: () => void = () => { throw new Error('Playback stopper was not registered'); };
         const clearStopper = vi.fn();

@@ -32,6 +32,27 @@ describe('serverReachabilitySupervisorPool (invalidate)', () => {
         vi.restoreAllMocks();
     });
 
+    it('revalidates an observed signed-out Home without starting probes for an absent Home', async () => {
+        const params = { serverUrl: 'https://example.test', token: null };
+        const fetchHome = vi.fn(async () => new Response(null, { status: 200 }));
+        setRuntimeFetch(fetchHome);
+
+        await invalidateServerReachabilitySupervisor({ ...params, supersede: true });
+        expect(fetchHome).not.toHaveBeenCalled();
+        expect(peekServerReachabilityState(params.serverUrl, params.token)).toBeNull();
+
+        const unsubscribe = subscribeServerReachabilityState(params.serverUrl, () => {}, params.token);
+        try {
+            await startServerReachabilitySupervisor(params);
+            fetchHome.mockClear();
+            await invalidateServerReachabilitySupervisor({ ...params, supersede: true });
+            expect(fetchHome).toHaveBeenCalledTimes(1);
+            expect(peekServerReachabilityState(params.serverUrl, params.token)?.phase).toBe('online');
+        } finally {
+            unsubscribe();
+        }
+    });
+
     it.each([
         { status: 200, phase: 'online' },
         { status: 401, phase: 'auth_failed' },

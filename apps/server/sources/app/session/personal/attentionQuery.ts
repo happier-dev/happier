@@ -4,6 +4,7 @@ import { discussionSqlName as name, discussionSqlTimestamp } from "@/app/discuss
 import { activePendingMessageSql } from "@/app/session/pending/pendingQueueVisibility";
 import type { Tx } from "@/storage/inTx";
 import { prismaRuntime as sql } from "@/storage/prisma";
+import { nativeRequestAttentionCandidateSql } from "./pendingRequestAttention";
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 
 /**
@@ -98,8 +99,7 @@ export async function readSessionAttentionSignalPageInTx(tx: Tx, input: Readonly
                 SELECT 1 FROM ${name('SessionPendingMessage')} pm
                 WHERE pm.${name('sessionId')} = s.id AND pm.status = 'queued' AND pm.${name('targetExecutionRunId')} IS NULL
                     AND pm.${name('authorAccountId')} <> s.${name('accountId')} AND ${sql.raw(activePendingMessageSql('pm'))}))
-            OR (s.active = true AND (s.${name('pendingPermissionRequestCount')} > 0
-                OR s.${name('pendingUserActionRequestCount')} > 0)))`;
+            OR (${nativeRequestAttentionCandidateSql()}))`;
     // Start each signal at its Account-keyed source instead of probing every
     // Session on the Home for every cursor and follow relation.
     return await tx.$queryRaw<Array<{ id: string }>>(sql.sql`

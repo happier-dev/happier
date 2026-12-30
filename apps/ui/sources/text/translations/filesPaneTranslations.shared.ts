@@ -46,6 +46,7 @@ export type FilesPaneTranslations = Readonly<{
         copyHappierLink: string;
         attachToMessage: string;
         saveAsArtifact: string;
+        share: string;
         openInDefaultApp: string;
         showInFinder: string;
         showInExplorer: string;
@@ -163,6 +164,68 @@ export type FilesPaneTranslations = Readonly<{
         artifactAudienceUnavailable: string;
         /** Saved, then sharing with the Team failed: the Artifact exists and can be opened. */
         artifactShareFailed: (params: Readonly<{ team: string }>) => string;
+        artifactSourceChanged: string;
+        artifactOpenLatest: string;
+        artifactShareTitle: string;
+        artifactShareDescription: string;
+        connectedEditorOpenIn: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorOpenInYours: string;
+        connectedEditorQuestion: string;
+        connectedEditorGoesThere: string;
+        computerOff: (params: { machine: string }) => string;
+        computerOffRead: string;
+        computerOffWaits: string;
+        chooseComputerToChange: string;
+        chooseComputerTitle: string;
+        chooseComputerAnother: (params: { machine: string }) => string;
+        chooseComputerOn: string;
+        computerOffSince: (params: { machine: string; when: string }) => string;
+        chooseComputerUse: string;
+        chooseComputerCopy: string;
+        connectedEditorSend: string;
+        connectedEditorFrame: (params: Readonly<{ name: string; editor: string }>) => string;
+        connectedEditorOpening: (params: Readonly<{ editor: string }>) => string;
+        connectedEditorSaving: string;
+        connectedEditorSavingLeave: string;
+        connectedEditorUnchanged: string;
+        connectedEditorUnreachable: string;
+        connectedEditorUnreachableWhy: string;
+        connectedEditorCannotLoad: string;
+        connectedEditorFormat: string;
+        connectedEditorConnection: string;
+        connectedEditorNoKey: string;
+        connectedEditorNoKeyFix: string;
+        connectedEditorNoAnswer: string;
+        connectedEditorNoAnswerFix: string;
+        connectedEditorSignedOut: string;
+        connectedEditorSignedOutFix: string;
+        connectedEditorTwice: string;
+        connectedEditorTwiceFix: string;
+        connectedEditorNotEditor: string;
+        connectedEditorNotEditorFix: string;
+        connectedEditorOtherAddress: string;
+        connectedEditorOtherAddressFix: string;
+        connectedEditorMacro: string;
+        connectedEditorStopped: string;
+        connectedEditorStoppedSaved: string;
+        connectedEditorStoppedNone: string;
+        connectedEditorStoppedRefused: string;
+        connectedEditorElsewhere: string;
+        connectedEditorElsewhereMore: string;
+        connectedEditorDoesNotOpen: string;
+        connectedEditorGoOn: string;
+        connectedEditorSaved: string;
+        connectedEditorSavedMore: string;
+        connectedEditorSavedJustNow: string;
+        connectedEditorSavedAge: (params: Readonly<{ age: string }>) => string;
+        connectedEditorChanged: string;
+        connectedEditorRefused: string;
+        connectedEditorNotSaved: string;
+        connectedEditorYours: string;
+        connectedEditorNewest: string;
+        connectedEditorFrom: string;
+        connectedEditorSaveCopy: string;
+        connectedEditorUseNewest: string;
         fromMachine: (params: Readonly<{ machine: string }>) => string;
     }>;
     /** P7 language features on the File page: the card, the state note, Problems and References. */
@@ -243,9 +306,11 @@ export type FilesPaneTranslations = Readonly<{
         alsoRunsCommand: string;
         renamed: (params: Readonly<{ files: number }>) => string;
         fixApplied: string;
+        partiallyApplied: string;
         nothingChanged: string;
         undone: (params: Readonly<{ files: number }>) => string;
         resultChanged: string;
+        resultMovedWithoutText: string;
         resultSkipped: string;
         resultFailed: (params: Readonly<{ reason: string }>) => string;
         undoChanged: (params: Readonly<{ files: number }>) => string;
@@ -281,6 +346,7 @@ export const filesPaneTranslationsEnglish = { en: {
             copyHappierLink: "Copy Happier link",
             attachToMessage: "Attach to message",
             saveAsArtifact: "Save as Artifact…",
+            share: "Share…",
             openInDefaultApp: "Open in default app",
             showInFinder: "Show in Finder",
             showInExplorer: "Show in Explorer",
@@ -392,6 +458,68 @@ export const filesPaneTranslationsEnglish = { en: {
             eolMixed: "Mixed",
             artifactAudienceUnavailable: "Teams for this file couldn’t be read, so only you will see it.",
             artifactShareFailed: ({ team }) => "Saved for you, but it couldn’t be shared with " + team + ".",
+            artifactSourceChanged: "This file changed after you opened it, so nothing was shared. Open the newest version, then share it.",
+            artifactOpenLatest: "Open newest version",
+            artifactShareTitle: "Share this file",
+            artifactShareDescription: "As it is now. Later changes stay with you.",
+            connectedEditorOpenIn: ({ editor }) => "Open in " + editor,
+            connectedEditorOpenInYours: "Open in your document editor…",
+            connectedEditorQuestion: "Open it in your document editor?",
+            connectedEditorGoesThere: "This one file goes there, and comes back when you save.",
+            computerOff: ({ machine }) => machine + " is off.",
+            computerOffRead: "You can read, share and download.",
+            computerOffWaits: "The file is on that computer. It opens here by itself when the computer is back.",
+            chooseComputerToChange: "Choose a computer to change it",
+            chooseComputerTitle: "Where should it be changed?",
+            chooseComputerAnother: ({ machine }) => machine + " is off. Another computer can do it.",
+            chooseComputerOn: "On now. It gets this file and gives it back.",
+            computerOffSince: ({ machine, when }) => machine + " is off since " + when,
+            chooseComputerUse: "Use this one",
+            chooseComputerCopy: "A copy goes there. The file in the folder stays as it was.",
+            connectedEditorSend: "Send it and open",
+            connectedEditorFrame: ({ name, editor }) => name + ", open in " + editor,
+            connectedEditorOpening: ({ editor }) => "Opening in " + editor + "…",
+            connectedEditorSaving: "Saving your last changes…",
+            connectedEditorSavingLeave: "You can leave this page. Saving goes on without it.",
+            connectedEditorUnchanged: "Your file is unchanged.",
+            connectedEditorUnreachable: "Your document editor can’t reach this computer.",
+            connectedEditorUnreachableWhy: "Both have to be on the same private network.",
+            connectedEditorCannotLoad: "Your document editor couldn’t open this file.",
+            connectedEditorFormat: "Your document editor can’t open this kind of file.",
+            connectedEditorConnection: "Your document editor can’t be used right now.",
+            connectedEditorNoKey: "Your Collabora server doesn’t sign its requests.",
+            connectedEditorNoKeyFix: "Add a proof key to it, then try again.",
+            connectedEditorNoAnswer: "Your document editor doesn’t answer.",
+            connectedEditorNoAnswerFix: "Check that its server is running.",
+            connectedEditorSignedOut: "Your document editor is no longer connected.",
+            connectedEditorSignedOutFix: "Connect it again in Settings.",
+            connectedEditorTwice: "This document editor is connected twice.",
+            connectedEditorTwiceFix: "Remove one of the two in Settings.",
+            connectedEditorNotEditor: "This address doesn’t lead to a working document editor.",
+            connectedEditorNotEditorFix: "Check its server, or the address in Settings.",
+            connectedEditorOtherAddress: "Your document editor gives out a different address.",
+            connectedEditorOtherAddressFix: "Its server has to use the address you connected.",
+            connectedEditorMacro: "This file has macros, so your document editor can’t open it.",
+            connectedEditorStopped: "Your document editor stopped.",
+            connectedEditorStoppedSaved: "Your last save is here. Anything you typed after it may be missing.",
+            connectedEditorStoppedNone: "Nothing was saved there, so your file is unchanged.",
+            connectedEditorStoppedRefused: "Your last changes couldn’t be saved here.",
+            connectedEditorElsewhere: "Open in your document editor.",
+            connectedEditorElsewhereMore: "What you save there comes back here.",
+            connectedEditorDoesNotOpen: "It doesn’t open",
+            connectedEditorGoOn: "You can go on here or download it.",
+            connectedEditorSaved: "It’s back.",
+            connectedEditorSavedMore: "What you saved there is here now.",
+            connectedEditorSavedJustNow: "Saved in your editor, just now",
+            connectedEditorSavedAge: ({ age }) => "Saved in your editor, " + age,
+            connectedEditorChanged: "This file changed while you were editing.",
+            connectedEditorRefused: "Your version couldn’t be saved here.",
+            connectedEditorNotSaved: "Nothing is lost: here are both.",
+            connectedEditorYours: "Your version",
+            connectedEditorNewest: "Newest version",
+            connectedEditorFrom: "From your document editor",
+            connectedEditorSaveCopy: "Save as a copy",
+            connectedEditorUseNewest: "Use this, drop mine",
             fromMachine: ({ machine }) => "from " + machine,
         },
         intelligence: {
@@ -471,9 +599,11 @@ export const filesPaneTranslationsEnglish = { en: {
             alsoRunsCommand: "Then the language server runs a command, which may change more.",
             renamed: ({ files }) => "Renamed in " + String(files) + " " + (files === 1 ? "file" : "files"),
             fixApplied: "Fix applied",
+            partiallyApplied: "Partly applied",
             nothingChanged: "Nothing was changed",
             undone: ({ files }) => "Undone in " + String(files) + " " + (files === 1 ? "file" : "files"),
             resultChanged: "Changed since the preview, left alone",
+            resultMovedWithoutText: "File moved, but its text wasn’t changed",
             resultSkipped: "Skipped",
             resultFailed: ({ reason }) => reason ? "Couldn’t write: " + reason : "Couldn’t write",
             undoChanged: ({ files }) => String(files) + " " + (files === 1 ? "file has" : "files have") + " changed since, left alone",

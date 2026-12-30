@@ -53,8 +53,9 @@ export const DEFAULT_SESSION_CAPABILITIES = Object.freeze({
 export const SessionCapabilitiesSchema = lazyZodSchema(() => z._default(z.optional(z.object({
     state: z._default(z.optional(SessionStateCapabilitiesV1ReadSchema), {}),
     messages: SessionMessagesCapabilitiesSchema,
-    systemRecords: z.optional(SessionSystemRecordsCapabilitiesSchema),
-    follow: z.optional(SessionFollowCapabilitiesSchema),
+    systemRecords: z.catch(z.optional(SessionSystemRecordsCapabilitiesSchema), undefined),
+    follow: z.catch(z.optional(SessionFollowCapabilitiesSchema), undefined),
+    projectSourceId: z.catch(z.optional(z.literal(true)), undefined),
     runtimeActivity: z.optional(SessionRuntimeActivityCapabilitiesSchema),
     pendingInput: z.optional(SessionPendingInputCapabilitiesSchema),
     publisherAuthority: z.optional(SessionPublisherAuthorityCapabilitiesSchema),

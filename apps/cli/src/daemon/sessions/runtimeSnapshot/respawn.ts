@@ -38,6 +38,7 @@ export async function refreshTrackedSessionsRuntimeSnapshot(
       ...input.incomingOptions,
       ...workspace,
       existingSessionId: input.sessionId,
+      sessionEncryptionMode: trackedSpawnOptions?.sessionEncryptionMode ?? input.incomingOptions.sessionEncryptionMode,
     };
     const runtimeSnapshot = resolveSessionRuntimeSnapshot({
       resolutionMode: 'retained_live_process',
@@ -82,12 +83,14 @@ export async function resolveRespawnSessionOptionsWithRuntimeSnapshot(
   const persistedVendorResumeId = agentId
     ? resolveVendorResumeIdFromSessionMetadata(agentId, metadata)
     : null;
+  const incomingOptions = { ...input.defaultOptions,
+    sessionEncryptionMode: input.spawnOptions.sessionEncryptionMode ?? input.defaultOptions.sessionEncryptionMode };
   const spawnOptions = metadata ? resolveSessionRuntimeSnapshot({
-    incomingOptions: input.defaultOptions,
+    incomingOptions,
     persistedMetadata: metadata,
     persistedVendorResumeId,
     trackedSpawnOptions: input.spawnOptions,
     trackedVendorResumeId: input.vendorResumeId,
-  }).spawnOptions : input.defaultOptions;
+  }).spawnOptions : incomingOptions;
   return observedRespawnVendorResumeId ? { ...spawnOptions, observedRespawnVendorResumeId } : spawnOptions;
 }

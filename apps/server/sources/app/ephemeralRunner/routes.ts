@@ -53,7 +53,7 @@ import { resolveRunnerCredentialSelection } from './credentialSelection';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { createTeamCredentialPoolSourceEligibilityReader } from '@/app/teams/credentials/poolSourceEligibility';
 import { projectTeamCredentialSourceCatalogQuery } from '@/app/teams/credentials/providerModelProjection';
-import { normalizePublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { readHomePublicReleaseChannels } from '@/config/serverConfigRegistry';
 import { log } from '@/utils/logging/log';
 
 // One Runner error vocabulary: the Protocol owner types every failure reply on
@@ -67,10 +67,9 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
     // The Home's existing public release channel is the only Runner publication
     // ring decision. Resolve it once at composition so listing and the exact
     // activation admission cannot silently read different release rings.
-    const runnerReleaseRing = normalizePublicReleaseRingId(env.HAPPIER_PUBLIC_RELEASE_CHANNEL) || 'stable';
     const runnerArtifactSource = {
         githubToken: resolveGitHubReleaseToken(env),
-        channel: runnerReleaseRing,
+        channel: readHomePublicReleaseChannels(env).runner,
         publicationSnapshots: runnerArtifactPublicationSnapshots,
     } as const;
     app.get(EPHEMERAL_RUNNER_ARTIFACTS_PATH_V1, {
@@ -338,7 +337,7 @@ export function registerEphemeralRunnerRoutes(rawApp: Fastify, env: NodeJS.Proce
             }),
             readPoolSourceEligibility: createTeamCredentialPoolSourceEligibilityReader(app.forwardRpcForUser),
             readProviderProjection: async ({ custodianAccountId, brokerMachineId, source, request: selectionRequest }) => {
-                const sourceQuery = projectTeamCredentialSourceCatalogQuery(source);
+                const sourceQuery = projectTeamCredentialSourceCatalogQuery(source, selectionRequest.selection);
                 const result = await app.forwardRpcForUser({
                     userId: custodianAccountId,
                     method: `${brokerMachineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,

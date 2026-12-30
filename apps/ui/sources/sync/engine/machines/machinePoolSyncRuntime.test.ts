@@ -95,8 +95,6 @@ describe('machinePoolSyncRuntime', () => {
                     invalidate: { machinePools: () => invalidateMachinePoolProjection(boundary.serverId) },
                     invalidateMessagesForSession: async () => {},
                     invalidateScmStatusForSession: () => {},
-                    applyTodoSocketUpdates: async () => {},
-                    kvBulkGet: async () => ({ values: [] }),
                 });
             };
             for (let cursor = 1; cursor <= 20; cursor += 1) await applyPage('session', cursor);
@@ -187,8 +185,6 @@ describe('machinePoolSyncRuntime', () => {
             invalidate: { machinePools: () => invalidateMachinePoolProjection(boundary.serverId) },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(boundary.listRequests).toBe(1);
@@ -213,8 +209,6 @@ describe('machinePoolSyncRuntime', () => {
             invalidate: { machinePools: () => invalidateMachinePoolProjection(boundary.serverId, { forceFeatures: true }) },
             invalidateMessagesForSession: async () => {},
             invalidateScmStatusForSession: () => {},
-            applyTodoSocketUpdates: async () => {},
-            kvBulkGet: async () => ({ values: [] }),
         });
 
         expect(await applyPage()).toMatchObject({ status: 'partial', safeAdvanceCursor: null, blockedCursor: '1' });

@@ -1,12 +1,16 @@
 import type { Prisma } from '@prisma/client';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { managedResourceLifecycleFieldsV1 } from '@happier-dev/protocol/machines/managed/managedResourceDependencyV1';
+import { MANAGED_LIFECYCLE_PENDING } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machineAccessV1';
-import { isHomeManagedStartUnderway } from './managedMachineProjection';
+import { isHomeManagedStartUnderway, readManagedRentalWakeOwner } from './managedMachineProjection';
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { isManagedStartV1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { isManagedStartV1, MANAGED_REBUILD_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/agentStartActions';
+import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
@@ -16,7 +20,8 @@ import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { ManagedMachineError, hasBoundManagedLifecycle, hasManagedProviderPowerAction, projectManagedMachine, readManagedController,
-    readManagedEnrollmentAccountId, requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
+    readManagedAdmissionState, readManagedEnrollmentAccountId, requireManagedControllerFromFacts, resolveManagedMachineRole, type StoredManagedMachine } from './managedRows';
+import { withManagedWakeAvailabilityInTx } from './managedWakeAvailability';
 import { requireCapturedMachinePresetAccessInTx } from './machinePresetService';
 
 type WakeActor = Readonly<{ actorAccountId: string; machineId: string }>;
@@ -30,6 +35,7 @@ const WAKE_MACHINE_SELECT = {
     lastActiveAt: true,
     revokedAt: true,
     replacedByMachineId: true,
+    replacedAt: true,
     account: { select: { status: true } },
 } as const;
 type WakeMachine = Prisma.MachineGetPayload<{ select: typeof WAKE_MACHINE_SELECT }>;
@@ -45,8 +51,7 @@ export function hasManagedWakeAuthority(controllerRole: 'manage' | 'use' | null,
     if (origin === 'finite-command' && finiteActionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
         return wakeOnAcceptedMessage;
     }
-    // Whoever may use the computer has it start for every kind of accepted work. Of single commands, only for a message,
-    // a terminal or a Run.
+    // Use can wake for accepted work, including finite commands classified as messages or the requester's own press.
     return controllerRole === 'manage' || wakeOnAcceptedMessage && (origin !== 'finite-command'
         || finiteActionId !== undefined && (isManagedWakeMessageActionId(finiteActionId) || isManagedWakeOwnPressActionId(finiteActionId)));
 }
@@ -84,6 +89,57 @@ export async function mayControlManagedMachineInTx(tx: Tx, row: StoredManagedMac
         && (memberAccountId === row.custodianAccountId || memberAccountId === actorAccountId) && await mayMemberStillStartInTx(tx, row);
 }
 
+const managedCleanupSchema = managedResourceLifecycleFieldsV1().cleanup;
+const SESSION_INPUT_LIFECYCLE_SELECT = {
+    homeId: true, archivedAt: true, allocation: true, desired: true, admittedInput: true, cleanup: true,
+} as const satisfies Prisma.ManagedMachineSelect;
+
+function projectManagedSessionInputLifecycle(row: Prisma.ManagedMachineGetPayload<{ select: typeof SESSION_INPUT_LIFECYCLE_SELECT }>) {
+    if (row.desired === 'delete') {
+        return { kind: 'refused', failureCause: projectManagedSessionInputCause('machines.managed.wake', 'managed_not_found') } as const;
+    }
+    if (row.archivedAt !== null) return undefined;
+    // Admission can outlive a controller that never submits. Only the submitted effect owns the replacement.
+    if (readManagedAdmissionState(row.admittedInput).submittedEffect?.intent === 'rebuild') {
+        return { kind: 'waiting', failureCause: projectManagedSessionInputCause('machines.managed.wake', MANAGED_LIFECYCLE_PENDING) } as const;
+    }
+    if (row.desired === 'rebuild') {
+        const cleanup = managedCleanupSchema.safeParse(row.cleanup);
+        if (cleanup.success && cleanup.data?.disposition === 'unavailable') {
+            return { kind: 'refused', failureCause: projectManagedSessionInputCause(MANAGED_REBUILD_ACTION_ID_V1, cleanup.data.reason) } as const;
+        }
+        if (row.allocation === 'confirmed-absent') {
+            return { kind: 'refused', failureCause: projectManagedSessionInputCause(MANAGED_REBUILD_ACTION_ID_V1, 'native_resource_absent') } as const;
+        }
+    }
+    return undefined;
+}
+
+function projectManagedSessionInputCause(phase: string, reason: string) {
+    return readActionFailureCauseV1({ phase, errorClass: 'Error', errorCode: 'target_unavailable',
+        httpStatus: null, nativeErrorReason: reason });
+}
+
+export function readSubmittedManagedStart(row: Pick<StoredManagedMachine, 'admittedInput'>) {
+    const effect = readManagedAdmissionState(row.admittedInput).submittedEffect;
+    return effect?.intent === 'start' || effect?.intent === 'resume' ? effect : undefined;
+}
+
+/** A guest that answers needs no start, so its controller takes no part in the request. */
+export async function isManagedWakeGuestReachableInTx(tx: Tx, machineId: string): Promise<boolean> {
+    const guest = await tx.machine.findUnique({ where: { id: machineId }, select: { active: true, lastActiveAt: true } });
+    return guest !== null && isMachineReachableV1({ machine: serializeMachinePresence(guest) });
+}
+
+/** Call with the exact guest already admitted for this Session input. */
+export async function readManagedSessionInputLifecycleInTx(tx: Tx, input: Readonly<{ homeId: string; machineId: string }>) {
+    const row = await tx.managedMachine.findUnique({ where: { enrolledMachineId: input.machineId }, select: SESSION_INPUT_LIFECYCLE_SELECT });
+    if (row?.homeId !== input.homeId) return undefined;
+    const lifecycle = projectManagedSessionInputLifecycle(row);
+    if (lifecycle?.kind === 'refused' && await isManagedWakeGuestReachableInTx(tx, input.machineId)) return undefined;
+    return lifecycle;
+}
+
 function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefined, guest: WakeMachine | undefined,
     controller: WakeMachine | undefined, guestRole: MachineAccessRoleV1 | null, controllerRole: MachineAccessRoleV1 | null,
     target: WakeActor) {
@@ -105,13 +161,16 @@ function projectWakeBinding(homeId: string, row: StoredManagedMachine | undefine
         controllerAccountId: controllerBinding ? controller?.accountId : undefined,
         owners: { actorAccountId: target.actorAccountId, custodianAccountId: row.custodianAccountId },
         controllerRole: role, canControlPower: role === 'manage' && hasManagedProviderPowerAction(row),
+        rentalWakeOwnerAccountId: readManagedRentalWakeOwner(row),
         wakeOnAcceptedMessage: row.wakeOnAcceptedMessage, inspectionRequired: runtime.inspectionRequired, wakeState: runtime.wakeState,
+        submittedStart: runtime.wakeState === 'starting' && !homeStarting ? readSubmittedManagedStart(row) : undefined,
         homeStarting, poweringOff: runtime.state === 'stopping',
-        observedPower: projected.observation?.power };
+        observedPower: projected.observation?.power, inputLifecycle: projectManagedSessionInputLifecycle(row) };
 }
 
 /** Point admission and publication use one eligibility projection over exact current facts. */
-export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonly WakeActor[]) {
+export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonly WakeActor[],
+    options: Readonly<{ requireWakeAvailability?: boolean }> = {}) {
     if (targets.length === 0) return [];
     const homeId = await readCurrentServerIdentityId(process.env, tx);
     if (!homeId) return targets.map(() => undefined);
@@ -129,7 +188,7 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     const machines: WakeMachine[] = [];
     if (dialect === 'postgres') machines.push(...await tx.$queryRawUnsafe<WakeMachine[]>(
         `SELECT m."id", m."accountId", m."kind", m."installationId", m."installationPublicKey",
-                m."active", m."lastActiveAt", m."revokedAt", m."replacedByMachineId",
+                m."active", m."lastActiveAt", m."revokedAt", m."replacedByMachineId", m."replacedAt",
                 jsonb_build_object('status', a."status") AS "account"
          FROM "Machine" m
          JOIN "Account" a ON a."id" = m."accountId"
@@ -137,6 +196,10 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     else for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         machines.push(...await tx.machine.findMany({ where: { id: { in: [...ids] } }, select: WAKE_MACHINE_SELECT }));
     }
+    const available = options.requireWakeAvailability
+        ? new Set((await withManagedWakeAvailabilityInTx(tx, rows.map(managedResource => ({ managedResource })), machines))
+            .flatMap(({ managedResource, managedWakeAvailability }) => managedWakeAvailability.kind === 'available' ? [managedResource.id] : []))
+        : undefined;
     const byMachine = new Map(machines.map(machine => [machine.id, machine]));
     const roles = await resolveEffectiveMachineAccessForMachinesInTx(tx, { machineIds,
         accountIds: [...new Set(targets.map(target => target.actorAccountId))] });
@@ -145,6 +208,7 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
     for (const row of rows) if (row.wakeOnAcceptedMessage && !await mayMemberStillStartInTx(tx, row)) ended.set(row.id, readManagedEnrollmentAccountId(row));
     return targets.map(target => {
         const row = byGuest.get(target.machineId);
+        if (available && (!row || !available.has(row.id))) return undefined;
         const binding = projectWakeBinding(homeId, row, byMachine.get(target.machineId),
             row?.controllerMachineId ? byMachine.get(row.controllerMachineId) : undefined,
             roles.get(target.machineId)?.get(target.actorAccountId) ?? null,
@@ -153,6 +217,16 @@ export async function readManagedWakeTargetBindingsInTx(tx: Tx, targets: readonl
         return binding && { ...binding, memberStartEnded: endedFor === target.actorAccountId,
             wakeOnAcceptedMessage: binding.wakeOnAcceptedMessage && endedFor === undefined };
     });
+}
+
+export async function readWakeableProjectPoolMachineIdsInTx(tx: Tx, actorAccountId: string,
+    machineIds: readonly string[]): Promise<ReadonlySet<string>> {
+    const targets = machineIds.map(machineId => ({ machineId, actorAccountId }));
+    const bindings = await readManagedWakeTargetBindingsInTx(tx, targets, { requireWakeAvailability: true });
+    // Both Project commands share finite wake authority. Placement offers opted-in computers.
+    return new Set(bindings.flatMap(binding => binding?.wakeState && binding.wakeOnAcceptedMessage
+        && hasManagedWakeAuthority(binding.controllerRole, binding.wakeOnAcceptedMessage, 'finite-command', PROJECT_SCRIPT_RUN_ACTION_ID_V1)
+        ? [binding.binding.enrolledMachineId] : []));
 }
 
 /** Accepted-origin correlation only; this never admits a power Action or changes desired intent. */

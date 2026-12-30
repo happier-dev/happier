@@ -195,9 +195,10 @@ export type LocalServiceMachineSummaryV1 = z.infer<typeof LocalServiceMachineSum
 
 /** Listing a Happier-owned listener does not infer its runtime or endpoint scheme. */
 export function isLocalServiceInventoryTargetV1(entry: Readonly<{
+  address?: Pick<LocalServiceAddressV1, 'kind'>;
   classification?: unknown;
   provenance?: unknown;
-}>): boolean {
+}>, options?: Readonly<{ inWorkspaceScope: boolean }>): boolean {
   const classification = entry.classification;
   if (classification && typeof classification === 'object') {
     if (('kind' in classification && classification.kind === 'happier')
@@ -207,7 +208,9 @@ export function isLocalServiceInventoryTargetV1(entry: Readonly<{
   const provenance = entry.provenance;
   if (!provenance || typeof provenance !== 'object') return false;
   const workspace = 'workspace' in provenance ? provenance.workspace : undefined;
-  return !!workspace && typeof workspace === 'object' && 'association' in workspace && workspace.association === 'process_tree';
+  return !!workspace && typeof workspace === 'object' && 'association' in workspace
+    && (workspace.association === 'process_tree'
+      || (options?.inWorkspaceScope === true && workspace.association === 'cwd_containment' && entry.address?.kind === 'loopback'));
 }
 
 /** Shared by the daemon publication and admitted client inventory snapshots. */
@@ -215,8 +218,12 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   generatedAt: number;
   refreshState: string;
   entries: readonly (Parameters<typeof localServiceListenerGroupKey>[0] & Parameters<typeof isLocalServiceInventoryTargetV1>[0]
-    & Readonly<{ state: string }>)[];
-  backgroundPrograms?: readonly Readonly<{ id: string; status: string; ports?: readonly unknown[] }>[];
+    & Readonly<{ id: string; state: string }>)[];
+  backgroundPrograms?: readonly Readonly<{
+    id: string;
+    status: string;
+    ports?: readonly Pick<SessionBackgroundProgramPortV1, 'inventoryId'>[];
+  }>[];
   diagnostics: readonly unknown[];
 }>): LocalServiceMachineSummaryV1 {
   const codes = snapshot.diagnostics.flatMap(diagnostic => diagnostic && typeof diagnostic === 'object'
@@ -224,14 +231,20 @@ export function projectLocalServiceMachineSummaryV1(snapshot: Readonly<{
   if (snapshot.refreshState === 'error') return { v: 1, state: codes.includes('local_services_inventory_probe_failed') ? 'unknown' : 'error' };
   if (codes.some(code => code.startsWith('local_services_inventory_'))) return { v: 1, state: 'disabled' };
   if (snapshot.generatedAt === 0) return { v: 1, state: 'unknown' };
-  const listeners = new Set(snapshot.entries.filter(entry => entry.state === 'listening' && isLocalServiceInventoryTargetV1(entry))
-    .map(localServiceListenerGroupKey));
-  const nonListeningBackgroundIds = new Set(
+  const listeners = new Set<string>();
+  const countedListenerIds = new Set<string>();
+  for (const entry of snapshot.entries) {
+    if (entry.state === 'listening' && isLocalServiceInventoryTargetV1(entry)) {
+      listeners.add(localServiceListenerGroupKey(entry));
+      countedListenerIds.add(entry.id);
+    }
+  }
+  const uncountedProgramIds = new Set(
     (snapshot.backgroundPrograms ?? [])
-      .filter(program => program.status === 'running' && (program.ports?.length ?? 0) === 0)
+      .filter(program => program.status === 'running' && !program.ports?.some(port => countedListenerIds.has(port.inventoryId)))
       .map(program => program.id),
   );
-  return { v: 1, state: 'ready', runningCount: listeners.size + nonListeningBackgroundIds.size };
+  return { v: 1, state: 'ready', runningCount: listeners.size + uncountedProgramIds.size };
 }
 
 export const LocalServiceInventoryCountResponseV1Schema = lazyZodSchema(() => z.strictObject({
@@ -310,8 +323,20 @@ export const LocalServiceSessionProgramSummaryV1Schema = lazyZodSchema(() => z.s
   /** Recorded failures in this Session; absent when none remain. */
   exitedCount: z.optional(z.number().check(z.int(), z.nonnegative())),
   ports: z.array(SessionBackgroundProgramPortV1Schema.shape.port),
+  /** Open guest panel rows, with only the facts needed for presentation and exact Stop. */
+  programs: z.optional(z.array(z.strictObject({
+    id: SessionBackgroundProgramV1Schema.shape.id,
+    label: SessionBackgroundProgramV1Schema.shape.label,
+    pid: z.optional(SessionBackgroundProgramV1Schema.shape.pid),
+    ports: z.array(z.pick(SessionBackgroundProgramPortV1Schema, { inventoryId: true, port: true })),
+  }))),
 }));
 export type LocalServiceSessionProgramSummaryV1 = z.infer<typeof LocalServiceSessionProgramSummaryV1Schema>;
+
+/** The finite Session inventory Action always requests the projected rows. */
+export const LocalServiceInventorySessionProgramsResultV1Schema = lazyZodSchema(() => z.strictObject({
+  summary: z.required(LocalServiceSessionProgramSummaryV1Schema, { programs: true }),
+}));
 
 export const DaemonLocalServiceSessionProgramSummaryWatchResponseV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
   z.strictObject({ protocolVersion: z.literal(1), changed: z.literal(true), summary: LocalServiceSessionProgramSummaryV1Schema }),
@@ -326,6 +351,7 @@ export const DaemonLocalServiceInventoryWatchRequestV1Schema = lazyZodSchema(() 
   /** Passive summary only: wait on publication without acquiring native inventory demand. */
   sessionProgramSummary: z.optional(z.strictObject({
     sessionId: SessionBackgroundProgramV1Schema.shape.sessionId,
+    includePrograms: z.optional(z.literal(true)),
     held: z.optional(LocalServiceSessionProgramSummaryV1Schema),
   })),
   /** Current Workspace launchers sharing this observation; cancellation releases their demand. */

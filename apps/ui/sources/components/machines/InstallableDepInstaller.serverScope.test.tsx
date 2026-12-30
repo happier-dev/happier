@@ -114,7 +114,12 @@ describe('InstallableDepInstaller', () => {
         const screen = await renderInstaller({ depStatus, refreshStatus });
 
         expect(screen.findRowByTitle(baseInstallerProps.depTitle)?.props.subtitle).toBe(subtitle);
-        expect(screen.findRowByTitle(installed ? installLabels.reinstall : installLabels.install)?.props.disabled).toBe(false);
+        expect(screen.findRowByTitle(installLabels.reinstall)).toBeFalsy();
+        if (installed) {
+            expect(screen.findRowByTitle(installLabels.install)).toBeFalsy();
+        } else {
+            expect(screen.findRowByTitle(installLabels.install)?.props.disabled).toBe(false);
+        }
         expect(screen.findRowByTitle('deps.ui.lastInstallLog')?.props.subtitle).toBe('/runtime/install.log');
 
         await act(async () => {

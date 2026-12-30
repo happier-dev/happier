@@ -6,6 +6,8 @@ import {
     resolveLastViewedSessionSeq,
     type LastViewedSessionSeqInput,
 } from '@/sync/domains/session/readCursor/resolveLastViewedSessionSeq';
+import { hasUnreadActivityForSessionViewer } from '@/sync/domains/session/readState/sessionViewer';
+import type { SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { resolveSessionListReadableSeq } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { Metadata } from '@happier-dev/session-core/state';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
@@ -27,6 +29,7 @@ type SessionReadStateInput = LastViewedSessionSeqInput & Readonly<{
     latestTurnStatus?: PrimaryTurnStatusV1 | null;
     latestReadyEventSeq?: number | null;
     hasUnreadMessages?: unknown;
+    viewer?: Readonly<Pick<SessionViewerProjectionV1, 'readState'> & Partial<Pick<SessionViewerProjectionV1, 'attention'>>>;
 }>;
 
 function resolveLegacyPendingActivityAt(metadata: unknown): number | undefined {
@@ -96,7 +99,9 @@ export function deriveSessionReadState(session: SessionReadStateInput, compactOw
         if (externalSessionHasUnread === false) return 'read';
     }
 
-    if (session.viewer === undefined && readRenderableHasUnreadMessages(session) === true) {
+    const viewer = session.viewer;
+    if ((viewer?.attention && hasUnreadActivityForSessionViewer({ readState: viewer.readState, attention: viewer.attention }))
+        || (viewer === undefined && readRenderableHasUnreadMessages(session) === true)) {
         return 'unread';
     }
 

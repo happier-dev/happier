@@ -1,6 +1,8 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
+import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { parseSessionModelCatalogV1 } from '../sessions/metadata/sessionModelCatalogV1.js';
 import { SessionOwnerMetadataV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
 import { isApiTokenGrantActionAllowedV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import { SessionModelSetResultV1Schema } from '../sessions/control/modelTransitionV1.js';
@@ -22,6 +24,14 @@ export const ComposerOptionsInputV1Schema = lazyZodSchema(() => (<T extends z.Zo
 })));
 
 export type ComposerOptionsInputV1 = z.infer<typeof ComposerOptionsInputV1Schema>;
+
+export const SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1 = 'sessions.composer.available';
+
+export function isSessionComposerOptionsRequestV1(input: { actionId?: unknown; fieldPath?: unknown; optionsSourceId?: unknown }): boolean {
+    return input.optionsSourceId === SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1
+        && ((input.actionId === SESSION_MODEL_SET_ACTION_ID_V1 && input.fieldPath === 'modelId')
+            || (input.actionId === SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 && input.fieldPath === 'permissionMode'));
+}
 
 /** Some Agents offer their models as an ordinary option. It belongs to the model choice, and so does what was picked in it. */
 function omitModelConfigOptions(options: ComposerOptionsInputV1): ComposerOptionsInputV1 {
@@ -55,7 +65,10 @@ export function projectComposerOptionsInputV1(metadata: unknown, grant?: ApiToke
                     ? 'session.model.set' : null;
             if (control && (!grant || !isApiTokenGrantActionAllowedV1(grant, control))) continue;
         }
-        if (record[key] !== undefined) projected[key] = record[key];
+        const value = key === 'sessionModelsV1' || key === 'acpSessionModelsV1'
+            ? parseSessionModelCatalogV1(record[key]) ?? undefined
+            : record[key];
+        if (value !== undefined) projected[key] = value;
     }
     const options = ComposerOptionsInputV1Schema.parse(projected);
     return grant === undefined || (grant && isApiTokenGrantActionAllowedV1(grant, 'session.model.set')) ? options : omitModelConfigOptions(options);

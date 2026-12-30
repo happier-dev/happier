@@ -18,6 +18,7 @@ import { readSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
 import { changeUsernameInTx } from '@/app/social/usernameUpdate';
 import { buildHomeLoginEligibilityEnv, readHomeConfigSnapshotInTx } from '@/app/home/settings/homeSettings';
 import type { PreparedAccountAvatarBootstrap } from '@/app/account/profile/accountAvatar';
+import { acceptsMtlsIdentityBinding, type MtlsIdentity } from './mtls/mtlsIdentity';
 
 export type IdentityManagementDeniedReason = 'required_by_team' | 'last_login_method' | 'management_unavailable';
 
@@ -452,26 +453,31 @@ async function writeVerifiedMtlsIdentityChangesInTx(
     return changed.map(({ current }) => current.accountId).sort();
 }
 
-export async function readMtlsIdentityForAccountInTx(tx: Tx, accountId: string): Promise<MtlsIdentityChange['current'] | null> {
+export async function readMtlsIdentityForAccountInTx(tx: Tx, accountId: string) {
     return await tx.accountIdentity.findUnique({
         where: { accountId_provider: { accountId, provider: 'mtls' } },
-        select: mtlsIdentitySnapshotSelect,
+        select: { ...mtlsIdentitySnapshotSelect, eligibilityStatus: true },
     });
 }
 
 export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
     accountId: string;
     expectedIdentityId: string | null;
-    identity: MtlsIdentityChange['next'];
-}>): Promise<void> {
+    identity: MtlsIdentity;
+    teamConnectEnv?: NodeJS.ProcessEnv;
+}>): Promise<boolean> {
     await acquireAccountSessionOwnerMetadataFencesInTx(tx, [input.accountId], 'exclusive');
     const current = await readMtlsIdentityForAccountInTx(tx, input.accountId);
     if ((current?.id ?? null) !== input.expectedIdentityId) throw new MtlsIdentitySnapshotStaleError();
+    if (current && input.teamConnectEnv) {
+        if (current.providerUserId !== input.identity.providerUserId) throw new ProviderAlreadyLinkedError();
+        if (!acceptsMtlsIdentityBinding(input.teamConnectEnv, current, input.identity)) return false;
+    }
     if (current?.providerUserId === input.identity.providerUserId) {
         if (!sameMtlsIdentityEvidence(current, input.identity)) {
             await updateMtlsIdentityEvidenceInTx(tx, [{ current, next: input.identity }]);
         }
-        return;
+        return true;
     }
     await linkIdentityInTx(tx, {
         accountId: input.accountId,
@@ -479,6 +485,7 @@ export async function applySignedInMtlsIdentityInTx(tx: Tx, input: Readonly<{
         ...input.identity,
         showOnProfile: false,
     });
+    return true;
 }
 
 export async function unlinkIdentityInTx(tx: Tx, input: { accountId: string; provider: string; clearMatchingUsername?: string | null }): Promise<void> {

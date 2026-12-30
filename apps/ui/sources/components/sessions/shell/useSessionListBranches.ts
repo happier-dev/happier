@@ -84,7 +84,7 @@ export function useSessionListBranches(
                 contextKey,
                 key: buildSessionListCollapseKey(contextKey, nodeId),
                 groupKey: nodeId,
-                defaultCollapsed: item.type === 'session' && item.reportsDefaultCollapsed === true,
+                defaultCollapsed: item.reportsDefaultCollapsed === true,
                 parentKey: parentKey === undefined ? item.reportsParentNodeId : parentKey ?? undefined,
                 sessionId: item.type === 'session' ? item.sessionId : undefined,
                 serverId: item.serverId,

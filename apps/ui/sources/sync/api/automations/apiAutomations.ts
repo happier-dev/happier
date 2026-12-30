@@ -3,12 +3,13 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { AutomationSavedHealthWatchersRequestV1Schema, AutomationSavedHealthWatchersResponseV1Schema,
     AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
     isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
-import { AutomationSchedulePreviewResultSchema } from '@happier-dev/protocol/automations/automationSchedule';
+import { AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2, AutomationSchedulePreviewResultV2Schema } from '@happier-dev/protocol/automations/automationSchedule';
 import { serverFetch } from '@/sync/http/client';
 import { automationOccurrenceRequest, type AutomationOccurrenceActionId, type AutomationOccurrenceInput } from '@happier-dev/protocol/automations/occurrenceActions';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import {
+    AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY,
     AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY,
     AutomationAssignmentUpdateRequestSchema,
     AutomationV3ClearRunHistoryResponseSchema,
@@ -40,6 +41,7 @@ import {
     type AutomationDefinitionCreateRequest,
     type AutomationDefinitionPatchRequest,
     type AutomationDefinitionReconcileRequest,
+    type AutomationTriggerPatchRequest,
     type AutomationV3HostedEscrowSetting,
     type AutomationV3RunDetail,
     type AutomationV3RunListItem,
@@ -85,7 +87,7 @@ export async function listEnvironmentSavedHealthWatchers(
 
 /** Read-only evaluation at the saved schedule's server owner. */
 export async function previewAutomationSchedule(credentials: AuthCredentials, proposedSchedule: unknown, context: AutomationRequestContext, signal?: AbortSignal) {
-    return AutomationSchedulePreviewResultSchema.parse(await readAutomationApiJson('/v3/automations/query', {
+    return AutomationSchedulePreviewResultV2Schema.parse(await readAutomationApiJson(`/v3/automations/query?${AUTOMATION_SCHEDULE_PREVIEW_QUERY_V2}=1`, {
         method: 'POST', headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
         body: JSON.stringify({ proposedSchedule }), signal,
     }, { includeAuth: false }, context, context.request, credentials));
@@ -120,6 +122,21 @@ async function readAutomationMutationReceipt<T>(response: Promise<Response>, par
         if (cause instanceof AutomationApiError && cause.status !== undefined && cause.status < 500) throw cause;
         throw Object.assign(new Error('workflow_outcome_unresolved', { cause }), { code: 'workflow_outcome_unresolved' });
     }
+}
+
+export function updateAutomationSchedulePolicy(
+    credentials: AuthCredentials,
+    automationId: string,
+    input: AutomationTriggerPatchRequest,
+    context: AutomationRequestContext,
+    signal?: AbortSignal,
+): Promise<AutomationDefinitionDetail> {
+    const body = AutomationTriggerPatchRequestSchema.parse(input);
+    return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/triggers`, {
+        method: 'PATCH',
+        headers: getAutomationAuthHeaders(credentials, { includeJsonContentType: true }),
+        body: JSON.stringify(body), signal,
+    }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 
 /** Withdraw exactly the addressed peer attachment through the existing V3 route. */
@@ -404,10 +421,11 @@ export async function runAutomationDefinitionNow(
     context?: AutomationRequestContext,
     options?: Readonly<AutomationRunNowBodyV1 & { idempotencyKey?: string; authorityCeiling?: 'account_automation' }>,
 ): Promise<AutomationV3RunMutationResponse> {
-    const { privateProvisionPress } = options ?? {};
+    const { brokerRental, privateProvisionPress, scheduledSocialDraftRevision, socialBrokerPress } = options ?? {};
     const scheduledSocialPostId = options?.scheduledSocialPostId || undefined;
-    const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined ? undefined
-        : JSON.stringify({ scheduledSocialPostId, privateProvisionPress });
+    const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined
+        && scheduledSocialDraftRevision === undefined && socialBrokerPress === undefined && brokerRental === undefined
+        ? undefined : JSON.stringify({ scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress, socialBrokerPress, brokerRental });
     return readAutomationMutationReceipt(requestAutomation(credentials, context, `/v3/automations/${encodeURIComponent(automationId)}/run-now`, {
         method: 'POST',
         headers: { ...getAutomationAuthHeaders(credentials), ...(options?.idempotencyKey === undefined
@@ -436,7 +454,7 @@ export async function getAutomationRunDetail(
     context?: AutomationRequestContext,
 ): Promise<AutomationV3RunDetail> {
     const raw = await readAutomationApiJson(
-        `/v3/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}`,
+        `/v3/automations/${encodeURIComponent(automationId)}/runs/${encodeURIComponent(runId)}?${AUTOMATION_V3_RUN_DETAIL_MANAGED_RENTAL_WAKE_HOLD_QUERY}=1`,
         { headers: getAutomationAuthHeaders(credentials) },
         { includeAuth: false }, context, context?.request ?? serverFetch, credentials,
     );

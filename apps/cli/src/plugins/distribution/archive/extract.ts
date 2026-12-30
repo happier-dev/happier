@@ -9,6 +9,8 @@ import { createGunzip } from 'node:zlib';
 import { ArchiveExpandedByteLimitError, consumeTarInput } from '@happier-dev/release-runtime/archiveExtraction';
 import type { ReadEntry } from 'tar';
 
+import { logger } from '@/ui/logger';
+
 import { createStreamingIntegrityVerifier } from '../integrity';
 import { createPortablePathRegistry, readPortableArchiveEntryPath } from './path';
 import {
@@ -80,19 +82,21 @@ export async function extractPortableTarGzipArchive(
     throw error('archive_source_invalid', 'Archive source is not the exact downloaded regular file');
   }
 
-  let operationRoot: string | undefined;
+  let operationRoot: string;
   try {
     await mkdir(params.stagingParentPath, { recursive: true });
     operationRoot = await mkdtemp(join(params.stagingParentPath, '.candidate-'));
   } catch (cause) {
-    if (operationRoot) await rm(operationRoot, { recursive: true, force: true });
     throw error('archive_source_invalid', 'Archive staging root could not be created', cause);
   }
+  const cleanFailedExtraction = () => rm(operationRoot, { recursive: true, force: true }).catch((error: unknown) => {
+    logger.warnLocalFile('[PLUGIN ARCHIVE] Could not clean up a failed extraction directory', { error: error instanceof Error ? error.message : String(error) });
+  });
   const extractedRoot = join(operationRoot, 'root');
   try {
     await mkdir(extractedRoot, { recursive: false });
   } catch (cause) {
-    await rm(operationRoot, { recursive: true, force: true });
+    await cleanFailedExtraction();
     throw error('archive_source_invalid', 'Archive extraction root could not be created', cause);
   }
 
@@ -244,7 +248,7 @@ export async function extractPortableTarGzipArchive(
       : params.signal?.aborted
         ? error('archive_aborted', 'Archive extraction was aborted', cause)
         : classifyUnexpectedFailure(cause);
-    await rm(operationRoot, { recursive: true, force: true });
+    await cleanFailedExtraction();
     throw failure;
   } finally {
     params.signal?.removeEventListener('abort', onExternalAbort);

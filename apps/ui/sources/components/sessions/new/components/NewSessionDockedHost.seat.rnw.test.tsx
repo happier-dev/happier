@@ -11,6 +11,11 @@ const WINDOW_HEIGHT = 900;
 const route = vi.hoisted(() => ({ pathname: '/' }));
 const viewport = vi.hoisted(() => ({ width: 1440 }));
 
+function subscribeToViewport(listener: () => void) {
+  window.addEventListener('resize', listener);
+  return () => window.removeEventListener('resize', listener);
+}
+
 // jsdom has no layout engine: the browser boundary answers where each page's column stands.
 vi.hoisted(() => {
   // Like a browser, report a target only when its size differs from the last report.
@@ -39,7 +44,7 @@ vi.hoisted(() => {
 vi.mock('react-native', async () => ({
   ...(await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock()),
   useWindowDimensions: () => ({
-    width: viewport.width,
+    width: React.useSyncExternalStore(subscribeToViewport, () => viewport.width),
     height: WINDOW_HEIGHT,
     scale: 1,
     fontScale: 1,
@@ -54,6 +59,8 @@ vi.mock(
   '@/components/ui/forms/MultiTextInput',
   async () => await import('@/components/ui/forms/MultiTextInput.web'),
 );
+// Match Metro's web resolution for the dock frame in this RNW fixture.
+vi.mock('./NewSessionDockMoveFrame', async () => await import('./NewSessionDockMoveFrame.web'));
 vi.mock('react-native-unistyles', async () =>
   (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock(),
 );
@@ -102,7 +109,7 @@ const { HeaderHeightContext } = await import('@react-navigation/elements');
 const { APP_SHELL_CONTENT_SHEET_TEST_ID } = await import('@/components/navigation/shell/desktopChrome/desktopChromeMetrics');
 const { useSessionViewContentBottomSpacing } = await import('@/components/sessions/shell/view/useSessionViewContentBottomSpacing');
 const { SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } = await import('@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing');
-const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } =
+const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight, useSessionCockpitComposerRects } =
   await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { KeyboardShortcutProvider } =
   await import('@/keyboard/KeyboardShortcutProvider');
@@ -132,6 +139,11 @@ function PageColumn({ page }: Readonly<{ page: Page }>) {
   return <div data-testid={MULTI_PANE_MAIN_COLUMN_TEST_ID} data-left={page.left} data-width={page.width} data-room={room} />;
 }
 
+function OverlayDockRect() {
+  const rect = useSessionCockpitComposerRects().find(value => !value.centred);
+  return <div data-testid="overlay-dock-rect" data-x={rect?.x} data-width={rect?.width} />;
+}
+
 function App() {
   const [page, setPage] = React.useState(HOME);
   navigate = (next) => {
@@ -146,6 +158,7 @@ function App() {
           <KeyboardShortcutProvider handlers={{}}>
             <NewSessionShellHostProvider>
               <SessionCockpitChromeRegistryProvider>
+                <OverlayDockRect />
                 <NewSessionDockedHost>
                   <Open />
                   <div data-testid={APP_SHELL_CONTENT_SHEET_TEST_ID} data-left={HOME.left} data-width={HOME.width} />
@@ -270,6 +283,58 @@ it('leaves a folded dock to New when the window narrows to a phone, whose tab ba
     viewport.width = 1440;
     await React.act(async () => root.unmount());
     host.remove();
+    delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+    shell = null;
+    route.pathname = '/';
+  }
+});
+
+it('reports the painted dock edge to overlays when a moved dock is clamped by a narrower window', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+  const offsetHeight = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+    return this.dataset.testid === 'new-session-docked-host' ? 240 : 0;
+  });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    if (this.dataset.testid === 'new-session-docked-host') return new DOMRect(0, 0, viewport.width, 240);
+    const left = this.isConnected ? Number(this.dataset.left ?? 0) : 0;
+    const width = this.isConnected ? Number(this.dataset.width ?? 0) : 0;
+    return new DOMRect(left, 0, width, width > 0 ? WINDOW_HEIGHT : 0);
+  });
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const dockRect = () => host.querySelector<HTMLElement>('[data-testid="overlay-dock-rect"]')?.dataset;
+  const frame = () => host.querySelector<HTMLElement>('[data-testid="new-session-docked-host"]')?.parentElement;
+  const pointer = (type: string, x: number, y: number) => React.act(async () => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0 });
+    Object.defineProperties(event, { pointerId: { value: 1 }, isPrimary: { value: true } });
+    frame()?.dispatchEvent(event);
+  });
+  try {
+    await React.act(async () => root.render(<App />));
+    await React.act(async () => host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    await vi.waitFor(() => expect(dockRect()?.width).toBeDefined());
+    await pointer('pointerdown', 750, 680);
+    await pointer('pointermove', 2000, 480);
+    await pointer('pointerup', 2000, 480);
+    await vi.waitFor(() => expect(frame()?.style.transform).toContain('translate3d'));
+    expect(Number(dockRect()?.x) + Number(dockRect()?.width)).toBe(1440);
+    viewport.width = 1100;
+    await React.act(async () => { window.dispatchEvent(new Event('resize')); });
+    const dockWidth = Number(dockRect()?.width);
+    const seat = frame()?.parentElement;
+    const layoutLeft = Number.parseFloat(seat?.style.marginLeft ?? '') + (Number.parseFloat(seat?.style.width ?? '') - dockWidth) / 2;
+    const dragLeft = Number.parseFloat(frame()?.style.transform.match(/translate3d\(([^p]+)px/)?.[1] ?? '');
+    const paintedRight = layoutLeft + dragLeft + dockWidth;
+    expect(paintedRight).toBe(1100);
+    expect(Number(dockRect()?.x) + dockWidth).toBe(paintedRight);
+  } finally {
+    viewport.width = 1440;
+    await React.act(async () => root.unmount());
+    host.remove();
+    rect.mockRestore();
+    offsetHeight.mockRestore();
     delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
     shell = null;
     route.pathname = '/';

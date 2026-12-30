@@ -9,7 +9,7 @@ import { createDbMaintenanceClient, onDbClientQuery } from "@/storage/prisma";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
 import type { PolarClient } from "./polarClient";
-import type { RevenueCatClient } from "./revenueCatClient";
+import { createRevenueCatClient, type RevenueCatClient } from "./revenueCatClient";
 import { providerPlanCandidatesKeyPrefix, writeProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { readBillingQueueFactsInTx, readBillingQueueIssueFactsInTx } from "./billingQueueFacts";
@@ -84,7 +84,7 @@ describe("Billing queue facts", () => {
         await reconcileBillingForRef(account.id, { env, revenueCat, now: () => now });
         const [row] = await inTx(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
         expect(row?.provider).toMatchObject({ state: "verified", polar: null, revenueCat: {
-            lastVerifiedAt: now.toISOString(), statuses: null, livePlanSubscriptionCount: null,
+            lastVerifiedAt: now.toISOString(), statuses: null, livePlanSubscriptionCount: 1,
             pastDue: null, cancelling: true, cancelAt: expires,
         } });
         expect(row?.issueReasons).not.toContain("duplicate_subscriptions");
@@ -114,6 +114,69 @@ describe("Billing queue facts", () => {
         await reconcileBillingForRef(account.id, { env, polar, revenueCat, now: () => now });
         const [doubleBilled] = await inReadSnapshot(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
         expect(doubleBilled?.issueReasons).toContain("duplicate_subscriptions");
+    });
+
+    it("queues both stores when one Plus entitlement points to only one owned subscription", async () => {
+        const now = new Date("2026-12-04T20:00:00Z");
+        const appleProduct = "plus.monthly";
+        const playProduct = "plus:monthly";
+        const vaultProduct = "vault.monthly";
+        const env = { HAPPIER_PLANS__CONFIG: JSON.stringify({
+            ...HAPPIER_CLOUD_PLANS_CONFIG_V1,
+            plans: HAPPIER_CLOUD_PLANS_CONFIG_V1.plans.map(plan => plan.id === "plus" ? {
+                ...plan, prices: plan.prices.map(price => ({
+                    ...price, storeProductIds: { appStore: appleProduct, playStore: playProduct },
+                })),
+            } : plan),
+        }) };
+        const account = await db.account.create({ data: { id: randomUUID(), publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        const term = {
+            purchase_date: now.toISOString(), expires_date: "2027-01-04T20:00:00Z",
+            is_sandbox: false, ownership_type: "PURCHASED", refunded_at: null as string | null,
+            grace_period_expires_date: null, unsubscribe_detected_at: null,
+        };
+        const google = { ...term, store: "play_store" };
+        const baseSubscriber = {
+            entitlements: {
+                plus: { product_identifier: appleProduct },
+                backup_vault: { product_identifier: vaultProduct },
+            },
+            subscriptions: {
+                [appleProduct]: { ...term, store: "app_store" }, [vaultProduct]: google, "unknown.monthly": google,
+            },
+            non_subscriptions: {},
+        };
+        let reads = 0;
+        const reconcile = async (subscription?: typeof google) => {
+            const revenueCat = createRevenueCatClient("test-token", async input => {
+                expect(new URL(String(input)).pathname).toBe(`/v1/subscribers/${account.id}`);
+                reads++;
+                return Response.json({ subscriber: { ...baseSubscriber, subscriptions: {
+                    ...baseSubscriber.subscriptions, ...(subscription ? { [playProduct]: subscription } : {}),
+                } } });
+            });
+            await reconcileBillingForRef(account.id, { env, now: () => now, revenueCat });
+            const [row] = await inReadSnapshot(tx => readBillingQueueFactsInTx(tx, { accountIds: [account.id] }));
+            return row;
+        };
+        const duplicate = await reconcile(google);
+        await expect(db.account.findUnique({ where: { id: account.id }, select: { plan: true, planSource: true } }))
+            .resolves.toEqual({ plan: "plus", planSource: "app_store" });
+        expect(duplicate?.issueReasons).toContain("duplicate_subscriptions");
+        expect(duplicate?.provider).toMatchObject({ polar: null, revenueCat: {
+            livePlanSubscriptionCount: 2, statuses: null, pastDue: null,
+        } });
+        const queuePage = await inReadSnapshot(tx => readBillingQueueIssueFactsInTx(tx, { take: 100, selection: "duplicate_subscriptions" }));
+        expect(queuePage.find(row => row.accountId === account.id)?.issueReasons).toContain("duplicate_subscriptions");
+
+        for (const other of [undefined, { ...google, ownership_type: "FAMILY_SHARED" },
+            { ...google, is_sandbox: true }, { ...google, expires_date: "2026-12-04T19:00:00Z" },
+            { ...google, store: "app_store" }, { ...google, refunded_at: now.toISOString() }]) {
+            const row = await reconcile(other);
+            expect(row?.provider.revenueCat?.livePlanSubscriptionCount).toBe(1);
+            expect(row?.issueReasons).not.toContain("duplicate_subscriptions");
+        }
+        expect(reads).toBe(7);
     });
 
     it("pages readBillingQueueIssueFactsInTx with bounded reads and chunks readBillingQueueFactsInTx above 1,000 IDs", async () => {

@@ -7,7 +7,7 @@ import { readGithubPullRequest } from './get.js';
 import { createGithubRepositoryReader } from './repositories.js';
 import { classifyGithubPreviewReadFailure, readGithubPreviewDeployment, readGithubPreviewPublicationStatus, readGithubStillServingPreview } from './mutations/previewStatusAdmission.js';
 import type { GithubTriageInvocationContext } from './invocation.js';
-import { readGithubPullRequestPreviewPublication } from './mutations/previewStatus.js';
+import { canPublishGithubPreviewStatus, readGithubPullRequestPreviewPublication } from './mutations/previewStatus.js';
 import { GithubPullRequestPreviewStatusInputV1Schema } from './mutations/contracts.js';
 
 const unavailable = (code: string, requestId?: string, cause?: unknown): GithubPreviewResultV1 => {
@@ -29,8 +29,7 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
       createGithubRepositoryReader(dependencies), dependencies);
     if (current.observation.kind === 'unresolved') return { kind: 'unavailable', failure: current.observation.failure };
     if (current.observation.kind !== 'present' || current.facts === null) return unavailable('github_entry_not_observed', context.requestId);
-    const headSha = current.facts.headRevision;
-    const pullRequestId = current.facts.pullRequestId;
+    const { state: pullRequestState, headRevision: headSha, pullRequestId } = current.facts;
     if (headSha === null || pullRequestId === null) return unavailable('github_entry_not_observed', context.requestId);
     const environments = request.environmentIds !== undefined
       ? { ok: true as const, items: request.environmentIds.map(id => ({ id })), nativePreviewAvailable: request.nativePreviewAvailable }
@@ -79,7 +78,8 @@ export async function readGithubPreview(input: unknown, context: GithubTriageInv
             const observed = await readGithubPullRequestPreviewPublication({ ...publicationInput.data,
               localRef: admitted.localRef, route: admitted.route, templateTargetLinkId: preview.provenance.runtimeTargetLinkId,
               domainFailed: preview.provenance.domainFailed }, dependencies);
-            publication = observed.kind === 'current' ? observed : { ...observed, input: publicationInput.data };
+            if (observed.kind === 'current') publication = observed;
+            else if (canPublishGithubPreviewStatus(status, pullRequestState)) publication = { ...observed, input: publicationInput.data };
           }
         }
         return { kind: 'preview' as const, operation, state, environmentId, deploymentId: preview.deployment.id,

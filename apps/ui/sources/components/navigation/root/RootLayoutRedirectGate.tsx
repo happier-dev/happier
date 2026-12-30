@@ -41,6 +41,9 @@ import { parseToken } from '@/utils/auth/parseToken';
 import { PASSWORD_RECOVERY_ROUTE, SignedOutRecoveryWorkflow } from '@/components/onboarding/preAuth/SignedOutRecoveryWorkflow';
 import { firstRouteParam } from '@/components/settings/teams/teamRouteParams';
 import { PROJECT_SOURCES_ROUTE, readProjectSourcesRouteParam } from '@/components/projects/sources/projectSourceNavigation';
+import { isArtifactThreadDestination, readArtifactThreadRouteParam } from '@/components/artifacts/artifactViewRoute';
+import { readMachineAddRoutePath } from '@/components/machines/add/machineAddPaths';
+import { MACHINES_ADD_ROUTE } from '@/components/settings/machines/collection/machineCollectionModel';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { holdWorkflowImportLink, WORKFLOW_IMPORT_LINK_PARAM } from '@/components/workflows/preview/workflowImportLink';
 
@@ -70,6 +73,7 @@ function admitProtectedPath(value: unknown): string | null {
 
 /** The one query value a protected destination keeps through sign-in; every other one is dropped. */
 const PROTECTED_DESTINATION_VALUES: Readonly<Record<string, Readonly<{ param: string; admits: (value: unknown) => boolean }>>> = {
+    [MACHINES_ADD_ROUTE]: { param: 'path', admits: value => typeof value === 'string' && readMachineAddRoutePath(value) !== undefined },
     [PROJECT_SOURCES_ROUTE]: { param: 'source', admits: value => readProjectSourcesRouteParam(value) !== null },
     [SETTINGS_ROUTES.plan]: { param: CUSTOMER_REFERRAL_LINK_PARAM, admits: value => CustomerReferralCodeV1Schema.safeParse(value).success },
     '/discussions/new': { param: 'draftId', admits: value => typeof value === 'string' && typeof readDiscussionRouteDraftId(value) === 'string' },
@@ -77,7 +81,12 @@ const PROTECTED_DESTINATION_VALUES: Readonly<Record<string, Readonly<{ param: st
 };
 
 function admitDestinationValue(path: string | null, read: (param: string) => unknown): Readonly<Record<string, string>> | undefined {
-    const kept = path !== null && Object.hasOwn(PROTECTED_DESTINATION_VALUES, path) ? PROTECTED_DESTINATION_VALUES[path]! : undefined;
+    if (path === null) return undefined;
+    if (isArtifactThreadDestination(path)) {
+        const thread = readArtifactThreadRouteParam(read('thread'));
+        return thread === undefined ? undefined : { thread };
+    }
+    const kept = Object.hasOwn(PROTECTED_DESTINATION_VALUES, path) ? PROTECTED_DESTINATION_VALUES[path]! : undefined;
     const value = kept && read(kept.param);
     return kept && typeof value === 'string' && kept.admits(value) ? { [kept.param]: value } : undefined;
 }
@@ -275,7 +284,11 @@ function UnauthenticatedDestinationHome({ serverId, href }: Readonly<{ serverId:
     // Profile knowledge cannot override boot's credential-adoption decision, including first-key custody.
     return (
         <React.Suspense fallback={null}>
-            <LazyKnownHomeGate serverId={serverId} testIDPrefix="root-destination"><Redirect href={href as never} /></LazyKnownHomeGate>
+            <LazyKnownHomeGate serverId={serverId} testIDPrefix="root-destination" secondaryAction={{
+                label: t('common.back'), testID: 'root-destination.back',
+                // This document booted signed out for the named Home; a fresh one opens the Home in use.
+                onPress: () => { if (Platform.OS === 'web') window.location.assign('/'); else router.replace('/'); },
+            }}><Redirect href={href as never} /></LazyKnownHomeGate>
         </React.Suspense>
     );
 }
@@ -423,9 +436,13 @@ export function WebServerOverrideGate({ children, serverUrlOverride }: Readonly<
                         import('@/modal'),
                     ]);
                     if (cancelled) return;
-                    const shouldRetry = await Modal.confirm(
+                    const message = (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed');
+                    // The same address can't work a second time.
+                    const settled = refusal?.kind === 'invalid_address' || refusal?.kind === 'mixed_content';
+                    if (settled) await Modal.alertAsync(t('common.error'), message);
+                    const shouldRetry = !settled && await Modal.confirm(
                         t('common.error'),
-                        (refusal && homeConnectFailureMessage(refusal)) || t('errors.operationFailed'),
+                        message,
                         { cancelText: t('common.cancel'), confirmText: t('common.retry') },
                     );
                     if (cancelled) return;

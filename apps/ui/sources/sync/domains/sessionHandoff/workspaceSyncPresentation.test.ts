@@ -41,6 +41,13 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
     });
 
+    it('shows how to repair a computer whose endpoint proof could not be verified', () => {
+        const code = 'machine_endpoint_proof_required';
+        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: code })).toMatchObject(failure(
+            expect.stringMatching(/update Happier.*add.*again/iu), code,
+        ));
+    });
+
     it('names the refused nested repository in the copy failure', () => {
         const code = 'workspace_file_unsupported';
         const message = 'packages/inner is a separate Git repository inside this folder. Copy it separately.';
@@ -138,7 +145,7 @@ describe('workspaceSyncPresentation', () => {
         expect(resolveWorkspaceSyncErrorTranslationKey('target_bootstrap_required')).toBe('workspaceSync.error.destinationNeedsPreparation');
         expect(resolveWorkspaceSyncErrorTranslationKey('git_selection_unavailable')).toBe('workspaceSync.error.gitPreparationFailed');
         expect(resolveWorkspaceSyncErrorTranslationKey('root_changed')).toBe('workspaceSync.error.rootNoLongerAuthorized');
-        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_unsafe')).toBe('workspaceSync.error.rootNoLongerAuthorized');
+        expect(resolveWorkspaceSyncErrorTranslationKey('workspace_root_unsafe')).toBe('workspaceSync.error.rootUnusable');
         expect(resolveWorkspaceSyncErrorTranslationKey('workspace_sync_update_required')).toBe('workspaceSync.error.updateRequired');
         expect(resolveWorkspaceSyncErrorTranslationKey('workspace_sync_partial_route_blocked')).toBe('sessionHandoff.failure.partialLinked');
         expect(resolveWorkspaceSyncErrorTranslationKey('engine_problems')).toBe('workspaceSync.error.needsAttention');

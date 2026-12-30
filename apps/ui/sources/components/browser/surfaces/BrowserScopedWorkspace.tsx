@@ -4,7 +4,7 @@ import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/pan
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { buildDetailsWorkspaceStateView } from '@/components/appShell/panes/details/workspace/detailsWorkspaceSelectors';
 import { DetailsSplitWorkspace } from '@/components/appShell/panes/details/workspace/DetailsSplitWorkspace';
-import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
+import type { DetailsTab, DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import {
     DetailsSurfaceHost,
     createDetailsSurfacePaneCallbacks,
@@ -49,6 +49,7 @@ const selectBrowserWorkspaceDetailsState = (scope: PaneScopeState | null) => sco
 
 export function BrowserScopedWorkspace(props: Readonly<{
     scopeId: string;
+    destinationTab?: DetailsTab | null;
     scope: DetailsSurfaceScopeV1;
     openScope: OpenBrowserTargetScope;
     platform: BrowserPlatformV1;
@@ -92,6 +93,11 @@ export function BrowserScopedWorkspace(props: Readonly<{
     testID?: string;
 }>): React.ReactElement {
     const pane = useAppPaneScope(props.scopeId, selectBrowserWorkspaceDetailsState);
+    const { destinationTab } = props;
+    const { openDetailsTab } = pane;
+    React.useEffect(() => {
+        if (destinationTab) openDetailsTab(destinationTab, { present: false });
+    }, [destinationTab, openDetailsTab]);
     const retainedSlotVisible = useRetainedPresentationSlotVisible();
     const visible = props.visible !== false && retainedSlotVisible;
     const sourceServerId = props.presentation === 'viewer' && props.scope.kind === 'session'
@@ -187,6 +193,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
     const callbacks = React.useMemo(() => createDetailsSurfacePaneCallbacks({
         openTab: pane.openDetailsTab,
         closeTab: pane.closeDetailsTab,
+        focusTab: pane.setActiveDetailsTab,
         pinTab: pane.pinDetailsTab,
         unpinTab: pane.unpinDetailsTab,
         replaceTab: (tabKey, tab, options) => pane.replaceDetailsTab(tabKey, tab, {
@@ -198,6 +205,7 @@ export function BrowserScopedWorkspace(props: Readonly<{
         pane.openDetailsTab,
         pane.pinDetailsTab,
         pane.replaceDetailsTab,
+        pane.setActiveDetailsTab,
         pane.unpinDetailsTab,
     ]);
 

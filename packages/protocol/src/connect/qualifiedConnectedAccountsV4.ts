@@ -497,6 +497,25 @@ export type QualifiedConnectedAccountGroupV4 = z.infer<
   incarnation: z.infer<typeof QualifiedConnectedAccountGroupIncarnationV4Schema>;
 }>;
 
+type ActiveSharedPoolMemberV4 = Extract<QualifiedConnectedAccountGroupV4['members'][number], { memberKey: string }>;
+
+export function readActiveSharedPoolMemberV4(group: QualifiedConnectedAccountGroupV4): ActiveSharedPoolMemberV4 | undefined {
+  return group.members.find((member): member is ActiveSharedPoolMemberV4 => 'memberKey' in member && member.enabled
+    && member.memberKey === group.activeTeamCredentialMemberKey);
+}
+
+export type ActiveConnectedAccountPoolMemberV4 =
+  | Readonly<{ kind: 'personal'; accountId: string }>
+  | Readonly<{ kind: 'shared'; teamCredential: ActiveSharedPoolMemberV4['teamCredential'] }>;
+
+/** The account the Home selected for this Pool, including a Team's shared account. */
+export function readActiveConnectedAccountPoolMemberV4(group: QualifiedConnectedAccountGroupV4 | null | undefined): ActiveConnectedAccountPoolMemberV4 | null {
+  if (!group) return null;
+  if (group.activeConnectedAccountId) return { kind: 'personal', accountId: group.activeConnectedAccountId };
+  const shared = readActiveSharedPoolMemberV4(group);
+  return shared ? { kind: 'shared', teamCredential: shared.teamCredential } : null;
+}
+
 export type QualifiedConnectedServiceUsageSourceV4 = z.infer<
   typeof QualifiedConnectedServiceUsageSourceV4Schema
 >;

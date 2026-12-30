@@ -25,6 +25,8 @@ import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestrati
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { readPublicLinkApprovalRequest } from '@/components/sharing/publicLinkApprovalRequest';
+import type { PublicLinkApprovalReview } from '@/components/sharing/publicLinkApprovalPreparation';
 import { TeamLinkDelivery } from '@/components/settings/teams/TeamLinkDelivery';
 import { Modal } from '@/modal';
 import { HappyError } from '@/utils/errors/errors';
@@ -129,6 +131,8 @@ export type ApprovalDecisionOptions = Readonly<{
     onExecution?: (execution: ApprovalExecutionV1 | null, delivery?: SessionInputAdmissionResultV1) => void;
     /** The deciding person's reduced operands, admitted by the requested Action. */
     narrowedInput?: unknown;
+    /** The network choice shown inside a public link's approval; without it such a request is not approved. */
+    publicLinkReview?: PublicLinkApprovalReview | null;
     /** A resource proposal's turned-down items, as the person last saw them (plan 60 AGW-8). */
     declinedItems?: readonly Readonly<Record<string, unknown>>[];
     /** The present person's answer for one selected shared check (D15); approving the Action is not consent. */
@@ -239,11 +243,13 @@ export function useApprovalDecisionHandler(
         const revealsInvitation = decision === 'approve'
             && (builtInApproval?.actionId === 'teams.invitations.create' || builtInApproval?.actionId === 'teams.invitations.reissue'
                 || revealsPairingLink);
-        const publicLinkActionId = builtInApproval?.actionId === 'session.public_link.create' || builtInApproval?.actionId === 'artifact.public_link.create'
-            ? builtInApproval.actionId : null;
         // A saved approval already holds the network choice made with it.
-        const publicLink = decision === 'approve' && approval.status === 'open' && publicLinkActionId !== null;
-        const preparation = publicLink ? new AbortController() : null;
+        const publicLink = decision === 'approve' && approval.status === 'open'
+            && (builtInApproval?.actionId === 'session.public_link.create' || builtInApproval?.actionId === 'artifact.public_link.create');
+        const publicLinkRequest = publicLink ? readPublicLinkApprovalRequest(builtInApproval) : null;
+        const publicLinkReview = options?.publicLinkReview;
+        if (publicLinkRequest && !publicLinkReview) return false;
+        const preparation = publicLinkRequest ? new AbortController() : null;
         if (preparation) publicPreparation.current = preparation;
         let narrowedInput = options?.narrowedInput;
         let account: LazyActionAccountContext | null = null;
@@ -255,15 +261,14 @@ export function useApprovalDecisionHandler(
                 if (account.credentialAuthorityKind !== 'account') return false;
                 account.assertCurrent();
             }
-            if (publicLink && account && preparation && builtInApproval) {
-                const { preparePublicLinkApproval } = await import('@/components/sharing/publicLinkApprovalPreparation');
+            if (publicLinkRequest && publicLinkReview && account && preparation) {
+                const { confirmPublicLinkApproval } = await import('@/components/sharing/publicLinkApprovalPreparation');
                 if (preparation.signal.aborted || !mounted.current) return true;
                 const captured = account;
-                const prepared = await preparePublicLinkApproval({ approval: builtInApproval, account: captured, executor, signal: preparation.signal,
+                narrowedInput = await confirmPublicLinkApproval({ request: publicLinkRequest, review: publicLinkReview, account: captured,
+                    scope: { serverId: captured.serverId, accountId: captured.accountId }, signal: preparation.signal,
                     isCurrent: () => mounted.current && !preparation.signal.aborted && captured.accountLifetime.isCurrent() });
                 if (publicPreparation.current === preparation) publicPreparation.current = null;
-                if (prepared.kind === 'handled') return true;
-                narrowedInput = prepared.narrowedInput;
             }
             const decisionInput = {
                 artifactId: artifact.id,
@@ -398,7 +403,7 @@ export function useApprovalDecisionHandler(
             retainedForReveal = true;
             return true;
         } catch (error) {
-            if (publicLink && preparation?.signal.aborted) return true;
+            if (preparation?.signal.aborted) return true;
             if (revealsInvitation && account && !account.accountLifetime.isCurrent()) return false;
             throw error;
         } finally {

@@ -1,3 +1,4 @@
+import { withdrawAccountFilteredVersionClosesInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
 import { withdrawHostedEscrowArmsInTx } from '@/app/automations/automationArmingGrant';
 import { cancelAccountPendingDeploymentsInTx } from '@/app/deployments/deploymentPendingService';
 import {
@@ -277,7 +278,20 @@ export async function applyAccountEncryptionTransitionInTx(
             "Account encryption transition lost its Account currentness fence",
         );
     }
+    if (sourceMode.mode === 'plain' && params.toMode === 'e2ee') {
+        await withdrawAccountFilteredVersionClosesInTx(tx, params.accountId);
+    }
     if (sourceMode.mode !== params.toMode) {
+        // Lookup equality belongs to the source mode; retaining a Plain tag after conversion would expose its identity.
+        await tx.automationRun.updateMany({
+            where: { accountId: params.accountId, repositoryWorkflowLookupKey: { not: null } },
+            data: { repositoryWorkflowLookupKey: null },
+        });
+        // Missed trigger evidence is optional. Only retain evidence in the mode in which it was admitted.
+        await tx.automationTriggerDisposition.updateMany({
+            where: { automation: { accountId: params.accountId }, missedIssueEvidenceEnvelope: { not: null } },
+            data: { missedIssueEvidenceEnvelope: null },
+        });
         await cancelAccountPendingDeploymentsInTx(tx, params.accountId);
         await withdrawHostedEscrowArmsInTx(tx, params.accountId, new Date());
     }
@@ -297,7 +311,7 @@ export async function applyAccountEncryptionTransitionInTx(
         );
     }
     await publishAccountEncryptionCurrentnessAfterTx(tx, params.accountId);
-    if (sourceMode.mode === "plain" && mode.mode === "e2ee") {
+    if (sourceMode.mode !== mode.mode) {
         publishSessionRecipientReadinessAfterTx(tx, params.accountId);
     }
     return {

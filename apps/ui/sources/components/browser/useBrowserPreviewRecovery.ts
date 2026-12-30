@@ -39,7 +39,7 @@ export function useBrowserPreviewRecovery(input: Readonly<{
         credentialKey, onOpenTarget, onClose, canReload, onCommand, onOpenInManagedBrowser } = input;
     const machineId = activeView?.target.kind === 'localServicePreview' ? activeView.target.machineId : null;
     const machineIds = React.useMemo(() => machineId ? [machineId] : [], [machineId]);
-    const machineNames = useMachineDisplayNamesById(machineIds);
+    const machineNames = useMachineDisplayNamesById(machineIds, { serverId: serverId ?? undefined });
     const machineName = machineId ? machineNames[machineId] ?? null : null;
     const endedView = activeView?.loadingState === 'failed' && activeView.lastError === 'preview_ended' ? activeView : null;
     const { reachability } = useMachinePresenceSummary(serverId, endedView ? machineId : null, accountLifetime, sameReachability);

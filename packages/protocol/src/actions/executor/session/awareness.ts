@@ -10,7 +10,9 @@ import { isAgentCaller } from '../callerContext.js';
 import { readActionCallerLedSubtreeSessionIds } from '../sessionLedSubtree.js';
 import { usesRequesterSessionCorpus } from '../sessionListAccess.js';
 import { isUnapprovedWorkForAnotherPersonV1 } from '../../actionRequestAttributionV1.js';
-import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
+import { SessionListActionQueryV1Schema } from '../../specs/session/reads.js';
+import { isCurrentProjectSessionListCursorV1 } from '../../../sessions/listing/cursor.js';
+import { QualifiedProjectKeyV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { hasOwn } from '../../../inputs/inputRecords.js';
 import { SESSION_LIST_AWARENESS_UNSUPPORTED_ERROR_CODE, SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_QUERY_UPDATE_REQUIRED_ERROR_CODE, SessionListViewV1Schema, parseSessionAwarenessListResultV1, parseSessionListQueryActionResultV1 } from '../../../sessions/awareness/action.js';
 import { normalizeId, readNullableString } from '../inputReading.js';
@@ -64,8 +66,13 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
           if (!deps.sessionList) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
           // Core admitted this exact Action schema; recover its erased id/input correlation.
           const listRequest = admittedInput as AdmittedActionInputById['session.list'];
-          if (listRequest.project && ctx.serverId && !inv.sameHome(ctx.serverId, listRequest.project.serverId)) {
+          const namedProject = listRequest.project === 'current' ? undefined : listRequest.project;
+          if (namedProject && ctx.serverId && !inv.sameHome(ctx.serverId, namedProject.serverId)) {
             return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+          }
+          const suppliedCursor = listRequest.cursor ?? listRequest.query?.cursor ?? listRequest.query?.attentionCursor;
+          if (suppliedCursor && isCurrentProjectSessionListCursorV1(suppliedCursor) !== (listRequest.project === 'current')) {
+            return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
           const requestedRoot = listRequest.underSessionId ?? listRequest.query?.underSessionId;
           if (ctx.sessionListAccess === 'current_session' && requestedRoot !== undefined) {
@@ -88,15 +95,16 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
             return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           }
           const query = root
-            ? SessionListQueryV1Schema.parse(listRequest.query
+            ? (listRequest.query
               ? { ...listRequest.query, underSessionId: root }
-              : {
+              : SessionListActionQueryV1Schema.parse(
+                {
                   v: 1, storage: listRequest.archivedOnly ? 'archived' : 'active',
                   includeInactive: true, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] },
                   underSessionId: root,
                   ...(listRequest.limit !== undefined ? { limit: listRequest.limit } : {}),
                   ...(listRequest.cursor ? { cursor: listRequest.cursor } : {}),
-                })
+                }))
             : listRequest.query;
           // Choose the Voice view after admission so the published tool only
           // needs to accept its paging arguments.
@@ -122,10 +130,12 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
           });
           const failure = readActionFailureEnvelope(res);
           if (failure) return failure;
-          if (listRequest.project && (!res || typeof res !== 'object' || !('project' in res)
-            || !res.project || typeof res.project !== 'object' || !('serverId' in res.project) || !('projectKey' in res.project)
-            || res.project.serverId !== listRequest.project.serverId || res.project.projectKey !== listRequest.project.projectKey)) {
-            return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+          if (listRequest.project) {
+            const applied = QualifiedProjectKeyV1Schema.safeParse(res && typeof res === 'object' && 'project' in res ? res.project : undefined);
+            if (!applied.success || namedProject && (applied.data.serverId !== namedProject.serverId
+              || applied.data.projectKey !== namedProject.projectKey)) {
+              return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+            }
           }
           if (
             query !== undefined
@@ -163,6 +173,7 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
             context: ctx,
             sessionId,
             ...(view.success ? { view: view.data } : {}),
+            ...(data.peerWakeVersion === 1 ? { peerWakeVersion: 1 as const } : {}),
             ...(typeof data.windowSeconds === 'number' ? { windowSeconds: data.windowSeconds } : {}),
             ...(typeof ctx.serverId === 'string' ? { serverId: ctx.serverId } : {}),
             ...(ctx.signal ? { signal: ctx.signal } : {}),

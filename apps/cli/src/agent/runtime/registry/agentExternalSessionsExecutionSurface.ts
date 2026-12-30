@@ -282,6 +282,7 @@ export function createAgentExternalSessionsExecutionSurface(
                 const result = unwrap('hydrateCandidates', await contribution.hydrateCandidates({
                     source: toAgentSource(request.source, 'hydrateCandidates'),
                     candidates: request.candidates,
+                    localHistory: request.localHistory,
                     ...invocation(
                         request.maxBytes ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxSerializedBytes,
                         request.signal,

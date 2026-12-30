@@ -59,8 +59,8 @@ export type {
 } from './collectionFilters.js';
 export { getWidgetSizeFootprintV1, WIDGET_SIZE_POLICY_V1 } from './widgetSizes.js';
 export type { WidgetGroupWidthV1, WidgetSurfaceRefV1 } from './widgetSizes.js';
-export { PluginDeclarativeNodeV2Schema, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from './declarativeData.js';
-export type { PluginDeclarativeDataFieldV1 } from './declarativeData.js';
+export { PLUGIN_DECLARATIVE_COUNTED_GROUP_STATES_V1, PluginDeclarativeNodeV2Schema, readPluginDeclarativeDataFieldV1, readPluginDeclarativeDataRowsV1 } from './declarativeData.js';
+export type { PluginDeclarativeCountedGroupStateV1, PluginDeclarativeCountedGroupsNodeV1, PluginDeclarativeDataFieldV1 } from './declarativeData.js';
 export type { PluginCollectionListExtensionInputV1 } from './contributions.js';
 export type {
     PluginUiDownloadFileRequestV1,
@@ -156,8 +156,9 @@ export type { OpenableContentBody } from './hostApi.js';
 export type { OpenableContentReadRequest } from './hostApi.js';
 export type { OpenableContentReadResult } from './hostApi.js';
 export type { OpenableContentRef } from './hostApi.js';
+export type { OpenableContentSaveRequest, OpenableContentSaveResult } from './hostApi.js';
 export type { OpenableContentStatResult } from './hostApi.js';
-export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from './hostApi.js';
+export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema } from './hostApi.js';
 export type { PluginHostedWebAccountDataBridgeChangeV1 } from './hostedWeb.js';
 export type { PluginHostedWebAccountDataBridgeOperationV1 } from './hostedWeb.js';
 export { PluginHostedWebAccountDataBridgeOperationV1Schema } from './hostedWeb.js';
@@ -195,7 +196,7 @@ export type { PluginUiIconTokenV1 } from './publicContract.js';
 export type { InboxItemAttentionTypeV1 } from '../ui.js';
 export type { PluginUiToneV1 } from '../ui.js';
 export type { PluginUiAttachmentToneV1 } from '../ui.js';
-export type { PluginUiHostApi } from './hostApi.js';
+export type { HostedFileHead, HostedFileHeadPress, PluginUiHostApi } from './hostApi.js';
 export type {
     PluginUiActionControlEventV1,
     PluginUiActionControlRequestV1,
@@ -260,7 +261,7 @@ export type { PluginUiMountContextV1 } from './hostApi.js';
 export type { PluginUiActionTransportResult } from './hostApi.js';
 export type { PluginUiActionReference } from './hostApi.js';
 export type { PluginUiActionInputFor } from './hostApi.js';
-export type { PluginUiActionExecutionOptions } from './hostApi.js';
+export type { PluginUiActionExecutionOptions, PluginUiHeldAction } from './hostApi.js';
 export type { PluginUiActionResultFor } from './hostApi.js';
 export type { SelectActionInputRequest } from './hostApi.js';
 export type { SelectActionInputResult } from './hostApi.js';

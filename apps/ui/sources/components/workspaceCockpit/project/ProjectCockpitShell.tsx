@@ -14,11 +14,16 @@ import { ProjectRightPanelServicesView } from '@/components/projects/detail/serv
 import { ServerFolderUnavailableState } from '@/components/projects/ServerFolderUnavailableState';
 import { ProjectScriptsBody, resolveProjectScriptsWorkspace } from '@/components/projects/projectSetup/ProjectScriptsBody';
 import { ProjectContextBody } from '@/components/projects/context/ProjectContextBody';
+import { ProjectExperimentsBody } from '@/components/projects/experiments/ProjectExperimentsBody';
 import { ProjectMemoryBody } from '@/components/projects/memory/ProjectMemoryBody';
 import { ProjectSessionDefaultsBody } from '@/components/projects/sessionDefaults/ProjectSessionDefaultsBody';
 import { ProjectDeploymentsBody } from '@/components/projects/deployments/ProjectDeploymentsBody';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { presentPageEditorOpening } from '@/components/projects/deployments/versions/presentPageEditorOpening';
 import { workspaceScopeFromAddress, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
+import { useAppPaneContext } from '@/components/appShell/panes/AppPaneContext';
+import { readPageEditorOpening, useOpenAddressedPage } from '@/components/browser/pageEditor/openPageEditor';
 import { useOpenBrowserTargetInWorkspace } from '@/components/browser/surfaces/useOpenBrowserTargetInWorkspace';
 import { resolveBrowserSurfacePlatform } from '@/components/browser/surfaces/useBrowserSurfaceHostProps';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -95,6 +100,16 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         },
         localServiceAddressScope: { machineId: checkoutScope.machineId, scope: 'workspace', workspaceRoot: checkoutScope.rootPath },
     });
+    const openPage = useDestinationParamsSelector(readPageEditorOpening);
+    const dispatchPane = useAppPaneContext(value => value.dispatch);
+    const { requestApproval } = useActionApprovalContinuation({ scopeKey: `${props.scopeId}:open-page`,
+        serverId: props.workspaceRef.serverId, onExecuted: () => {} });
+    useOpenAddressedPage({ scopeId: props.scopeId, lifetime: accountLifetime, token: openPage,
+        onSettled: result => {
+            // The person came for the page, not for the Project beside it; closing the page brings the Project back.
+            if (result.kind === 'ok' && !isPhone) dispatchPane({ type: 'setMainHidden', scopeId: props.scopeId, hidden: true });
+            presentPageEditorOpening(result, requestApproval);
+        } });
     useProjectRouteSurfaceSync({
         scopeId: props.scopeId,
         workspaceRef: props.workspaceRef,
@@ -115,14 +130,14 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         onRevealInFilesTreeNavigate: navigateToBrowse,
     });
 
-    if (props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface)) {
-        return <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}><PluginProjectPageBody selection={props.selection} /></PageActionsLendScope>;
-    }
+    const pluginPage = props.selection?.kind === 'plugin' && normalizeProjectPage(props.surface) ? props.selection : null;
+    const showCode = !pluginPage && props.surface === 'code';
+    const showChanges = !pluginPage && isChangesSurface(props.surface);
 
     // Code, once opened, stays built while another page shows (as the Machine page's tabs do): hidden, it
     // withdraws its effects and keeps the props it last presented, so a return draws the same tree.
     return <>
-        <RetainedPanelSurface isActive={props.surface === 'code'} hiddenMode="activity">
+        <RetainedPanelSurface isActive={showCode} hiddenMode="activity">
             <PresentedProjectFilesScreen
                 workspaceRef={props.workspaceRef}
                 activeWorktreeId={props.activeWorktreeId}
@@ -137,11 +152,14 @@ const ProjectCockpitSurface = React.memo((props: ProjectCockpitShellProps) => {
         </RetainedPanelSurface>
         {/* Changes, once opened, stays built too, as the side pane's Git tab does: hidden, its Review keeps its rows
             (and the large-repository model behind them) without reading, so a return draws the same list. */}
-        <RetainedPanelSurface isActive={isChangesSurface(props.surface)}>
+        <RetainedPanelSurface isActive={showChanges}>
             <ProjectChangesScreen scopeId={props.scopeId} workspaceScope={workspaceScope}
                 onSelectRootPath={props.onSelectRootPath} actions={actions} onShowAllChanges={openRepositoryCommit} />
         </RetainedPanelSurface>
-        {props.surface === 'code' || isChangesSurface(props.surface) ? null : <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
+        {pluginPage && <PageActionsLendScope scopeKey={projectPageActionsKey(props.scopeId)}>
+            <PluginProjectPageBody selection={pluginPage} />
+        </PageActionsLendScope>}
+        {!pluginPage && !showCode && !showChanges && <ProjectCockpitPage {...props} workspaceScope={workspaceScope}
             checkoutWorkspace={checkoutWorkspace} navigateToPage={navigateToPage}
             selectDashboard={selectDashboard} actions={actions} />}
     </>;
@@ -280,6 +298,10 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
 
     if (props.surface === 'memory') {
         return <ProjectMemoryBody workspaceRef={props.workspaceRef} testID="project-memory-screen" />;
+    }
+
+    if (props.surface === 'experiments') {
+        return <ProjectExperimentsBody workspaceRef={props.workspaceRef} isFocused={props.isFocused} />;
     }
 
     if (props.surface === 'defaults') {

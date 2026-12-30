@@ -59,12 +59,13 @@ export function TeamCredentialDenialRecovery(props: Readonly<{
     // Only a viewer who can change the model is offered the choice; a read-only viewer reads the refusal alone,
     // never a disabled step they cannot take.
     const offered = picker.offered;
-    if (accessRemoved && presentSessionRuntimeIssue(props.issue).recoveryAction === 'choose_model') {
+    // The same message can go out again on another model, or once the lender has signed in.
+    if ((accessRemoved || props.issue.source === 'auth_error') && presentSessionRuntimeIssue(props.issue).recoveryAction === 'choose_model') {
         return <TurnFailureRecovery issue={props.issue} address={props.address} />;
     }
     return (
         <View style={styles.footer}>
-            <Text variant="meta" selectable style={styles.name}>{credentialName ?? t('teams.credentials.unnamedCredential')}</Text>
+            {credentialName ? <Text variant="meta" selectable style={styles.name}>{credentialName}</Text> : null}
             {sharer ? <Text variant="meta" selectable style={styles.name}>{sharer}</Text> : null}
             {offered ? (
                 <RoundButton

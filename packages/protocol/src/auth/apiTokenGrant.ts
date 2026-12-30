@@ -1,4 +1,5 @@
-import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
+import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from './apiTokenActionIdsV1.js';
+import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
   readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
   isApiTokenGrantCreationMachineCoveredV1, isApiTokenGrantTargetMemberV1, isApiTokenPlacementWithinTargetsV1, type ApiTokenGrantV1, type ApiTokenSessionSpawnAdmissionV1 } from './apiTokenGrantSchemaV1.js';
@@ -9,7 +10,7 @@ import type { ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.
 export { ApiTokenGrantDenialReasonV1Schema, type ApiTokenGrantDenialReasonV1 } from './apiTokenGrantDenialReasonV1.js';
 import type { CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
 export { CallerInputConstraintsV1Schema, type CallerInputConstraintsV1 } from './callerInputConstraintsV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_INVOKE_ACTION_ID_V1, DECISION_ACTION_IDS, MACHINE_LIST_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, WORKSPACE_SYNC_CONFLICT_INSPECT_ACTION_ID_V1, isCommunityIndexPublisherActionIdV1, isSessionListActionId, type ActionIdFamilyV1 } from '../actions/actionIds.js';
 import type { ActionSurfaceKey } from '../actions/actionSettings.js';
 import { INBOX_GET_ACTION_ID_V1 } from '../actions/appShellActionIdsV1.js';
 import { PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1 } from '../actions/specs/projectWorkersActionIdsV1.js';
@@ -86,6 +87,25 @@ export function resolveApiTokenDeploymentGrantV1(grant: ApiTokenGrantV1,
   const { deployApproval: _previous, ...base } = grant;
   return deployment?.deployApproval === 'automatic' ? { ...base, deployApproval: 'automatic' } : base;
 }
+/** Restrict an app server to answering version questions for its one Environment. */
+export function buildApiTokenDeploymentVersionAnswerGrantV1(environmentId: string): ApiTokenGrantV1 {
+  return ApiTokenGrantV1Schema.parse({
+    ...API_TOKEN_FULL_GRANT_V1,
+    actions: { ids: [DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1], families: [] },
+    targets: { environments: [environmentId], sessions: [], machines: [] },
+  });
+}
+
+export function isApiTokenDeploymentVersionAnswerGrantV1(grant: ApiTokenGrantV1): grant is ApiTokenGrantV1 & {
+  targets: { environments: [string] };
+} {
+  const { actions, targets } = grant;
+  return !grant.approve && grant.create === null && grant.oauth === undefined && grant.approvalProfile === undefined
+    && actions !== null && actions.ids.length === 1 && actions.ids[0] === DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1
+    && actions.families.length === 0 && targets !== null && targets.environments?.length === 1
+    && targets.sessions.length === 0 && targets.machines.length === 0;
+}
+
 function projectSavedApiTokenApprovalProfile(
   { id: profileId, profile, revision: profileRevision }: Pick<ReadableApprovalProfileV1, 'id' | 'profile' | 'revision'>,
 ) {
@@ -247,6 +267,14 @@ export function isApiTokenGrantActionAllowedV1(grant: ApiTokenGrantV1, actionId:
   return !isActionWithheldFromApiTokensV1(actionId) && actionGranted(grant, actionId, contributedQualifiedId, undefined, contributedDefinition, surface);
 }
 
+/** A verified grant with no Transcript Action can request only content-free Status on an exact Session. */
+export function readApiTokenKeylessSessionStatusTargetV1(input: Readonly<{
+  actionId: string; target: ExternalActionTargetV1; grant: ApiTokenGrantV1;
+}>) {
+  if (input.actionId === SESSION_STATUS_GET_ACTION_ID_V1 && input.target.kind === 'session'
+    && !isApiTokenGrantActionAllowedV1(input.grant, SESSION_TRANSCRIPT_GET_ACTION_ID_V1)) return input.target;
+}
+
 function placementsEqual(a: SessionOrganizationPlacementV1, b: SessionOrganizationPlacementV1): boolean {
   if (a.folderId !== b.folderId) return false;
   const aTags = new Set(a.tagIds);
@@ -272,7 +300,7 @@ function connectedServiceBindingsEqual(
  * as the token is limited to Environments. An operation read counts when it names one. A token for a computer keeps its reach.
  */
 export function isApiTokenActionDecidedByEnvironmentV1(grant: ApiTokenGrantV1, actionId: string, environmentNamed: boolean): boolean {
-  if (actionId === 'deployments.deploy') return true;
+  if (actionId === 'deployments.deploy' || actionId === DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1) return true;
   const limited = !!grant.targets?.environments?.length;
   if (actionId === 'action.operations.get') return environmentNamed && (limited || grant.targets === null);
   return limited && API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1.some(id => id === actionId);
@@ -302,6 +330,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   contributedActionAdmission?: 'pre_open';
   /** Identifies which canonical owner projected the Session creation operand. */
   sessionSpawnInputKind?: 'public_api' | 'canonical_admission';
+  /** Listing has no operands. Only relax a refusal when a granted operand can satisfy it. */
+  discovery?: true;
   spawnInput?: unknown;
   automationId?: unknown;
   /** Host-only opaque ingress/currentness; decoded execution and the native effect recheck the operand. */
@@ -332,6 +362,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   const environmentNamed = 'environmentId' in input || input.environmentAdmission !== undefined;
   const decidedByEnvironment = isApiTokenActionDecidedByEnvironmentV1(grant, actionId, environmentNamed);
   if (decidedByEnvironment || environmentNamed) {
+    if (input.discovery && !environmentNamed && (grant.targets === null || grant.targets.environments?.length)) {
+      return { ok: false, reason: 'target_required' };
+    }
     const environment = DeploymentIdentifierV1Schema.safeParse(input.environmentId);
     if (!environment.success || environment.data !== input.environmentId
       || input.environmentAdmission !== undefined && !API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === actionId)
@@ -350,7 +383,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   if (actionId === 'workflow.trigger.run_now' && grant.automationIds != null
     && !(input.automationAdmission === 'pre_open' && input.automationId === undefined)
     && (typeof input.automationId !== 'string' || !grant.automationIds.includes(input.automationId))) {
-    return { ok: false, reason: 'automation_not_granted' };
+    return { ok: false, reason: input.discovery && input.automationId === undefined && grant.automationIds.length > 0
+      ? 'target_required' : 'automation_not_granted' };
   }
   const spawnInput = input.spawnInput;
   const creation = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 && spawnInput && typeof spawnInput === 'object' && !Array.isArray(spawnInput)
@@ -364,6 +398,9 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     && !isApiTokenPlacementWithinTargetsV1(grant.targets, creation.sessionPlacement)) return { ok: false, reason: 'target_not_granted' };
   if (actionId === 'session.spawn_new' && grant.create !== null) {
     const binding = grant.create;
+    if (input.discovery && !target && isApiTokenGrantCreationMachineCoveredV1(grant)) {
+      return { ok: false, reason: 'target_required' };
+    }
     if (target?.kind !== 'machine' || target.machineId !== binding.machineId || !isApiTokenGrantCreationMachineCoveredV1(grant)) {
       return { ok: false, reason: 'create_not_granted' };
     }
@@ -404,7 +441,17 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   // The Home's Session listing shows a limited token only the Sessions it was given, so the list names none itself.
   if (target ? target.kind === 'machine' && isApiTokenSessionListOpenOnAnyMachineV1(grant, actionId)
     : isSessionListActionId(actionId) && hasApiTokenListableSessionTargetsV1(grant)) return { ok: true };
-  if (grant.targets !== null && !target) return { ok: false, reason: 'target_required' };
+  if (grant.targets !== null && !target) {
+    if (input.discovery) {
+      // The effect check depends on the target kind, so one granted target of each kind suffices.
+      const sessionId = grant.targets.sessions[0];
+      const machineId = grant.targets.machines[0];
+      const fitsSession = sessionId !== undefined && isApiTokenActionEffectWithinTargetV1(grant, actionId, { kind: 'session', sessionId });
+      const fitsMachine = machineId !== undefined && isApiTokenActionEffectWithinTargetV1(grant, actionId, { kind: 'machine', machineId });
+      if (!fitsSession && !fitsMachine) return { ok: false, reason: 'target_not_granted' };
+    }
+    return { ok: false, reason: 'target_required' };
+  }
   if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(grant, actionId, input.admittedTarget ?? target)) return { ok: false, reason: 'target_not_granted' };
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };
 }
@@ -428,7 +475,8 @@ export function hasApiTokenEncryptedContentConsentV1(grant: ApiTokenGrantV1): bo
  * The Machine that manages or creates another computer is only its controller, and a Machine that sends a request to
  * a Store changes nothing of its own, so neither of them holds that effect.
  * A read that names nothing answers for the whole Account, so it stays inside only where Home narrows it to the
- * grant or it runs on the named Machine.
+ * grant or it runs on the named Machine. Sent to a Session, a read Home answers may have one form for that Session
+ * and one for the whole Account; there, too, the opened input decides.
  */
 export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, actionId: string, target: ExternalActionTargetV1,
   placement?: ActionExecutionPlacement, input?: unknown): boolean {
@@ -448,6 +496,7 @@ export function isApiTokenActionEffectWithinTargetV1(grant: ApiTokenGrantV1, act
     return READS_WITHIN_ANY_TARGET.has(actionId) || inputNamesSubject(spec.inputSchema, spec.invocationServerIdForInput !== undefined)
       // Environments narrow Usage to their own (`projectApiTokenUsageQueryV1`).
       || !!grant.targets?.environments?.length && ACTION_ID_FAMILIES_V1.usage.some(id => id === actionId)
+      || target.kind === 'session' && !!spec.serverTransport && (input === undefined ? inputNamesTarget(spec.inputSchema) : readNamedTargets(input).length > 0)
       || holdsEffect && target.kind === 'machine' && (placement ? placement === 'machine' : !!spec.executionPlacements?.includes('machine'));
   }
   if (spec.sideEffectClass !== 'write' || spec.serverTransport) {

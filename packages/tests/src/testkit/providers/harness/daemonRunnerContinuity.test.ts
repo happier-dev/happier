@@ -46,7 +46,7 @@ function retainedAgentBinding(immutableGenerationId: string) {
     pluginVersion: '1.0.0',
     agentId: 'opencode',
     localAgentId: 'opencode',
-    immutableGenerationId,
+    sourceCustody: { kind: 'managed', installSource: 'archive', immutableGenerationId },
     locator: {
       module: './agent/runtime/factory',
       export: 'createAgentSessionRuntime',
@@ -97,7 +97,7 @@ describe('daemon runner continuity evidence', () => {
         agentId: 'claude',
         qualifiedAgentId: 'happier.agent.claude/agents/claude',
         localAgentId: 'claude',
-        immutableGenerationId: `bundled-${'c'.repeat(64)}`,
+        sourceCustody: { kind: 'bundled_first_party', packagedRuntime: { kind: 'pinned_runner_snapshot', snapshotId: 'snapshot-claude' } },
       },
     };
     expect(parseRunnerDaemonServiceAuthority(

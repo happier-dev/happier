@@ -4,6 +4,7 @@ import { toManagedServiceResponse, type ManagedServiceRequest, type ManagedServi
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { buildProviderThinkingControlBody, isCarriedReasoningEffortUnavailable, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID, RUN_PROVIDER_MODEL_CHOSEN_AT } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import type { ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import { projectProviderSessionFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 
 import { tryParseJsonRecord } from '@/utils/tryParseJsonRecord';
@@ -26,12 +27,13 @@ function backgroundTaskPath(endpointUrl: string, path: string): string {
     return base.endsWith('/v1') ? base + path.slice('/v1'.length) : base + path;
 }
 
-export function bindBackgroundTaskBrokerRequest(endpoint: BackgroundTaskBrokerEndpoint): BackgroundTaskBrokerRequest {
+export function bindBackgroundTaskBrokerRequest(endpoint: BackgroundTaskBrokerEndpoint
+    | Readonly<{ endpointUrl: string; credentialHeader?: never; credentialValue?: never }>): BackgroundTaskBrokerRequest {
     return async (path, init) => {
         const url = new URL(endpoint.endpointUrl);
         url.pathname = backgroundTaskPath(endpoint.endpointUrl, path);
         const headers = new Headers(init.headers);
-        headers.set(endpoint.credentialHeader, endpoint.credentialValue);
+        if (endpoint.credentialHeader !== undefined) headers.set(endpoint.credentialHeader, endpoint.credentialValue);
         return await fetchWithCredentialRedirectRefusal(url.href, { ...init, headers });
     };
 }
@@ -239,6 +241,13 @@ async function requestGeneration(
         // when something else was wrong it fails the same way and that error stands.
         if (withoutPicture && [400, 404, 413, 415, 422].includes(response.status)) {
             return requestGeneration(request, path, { ...init, body: withoutPicture() }, signal);
+        }
+        if (response.status === 402) {
+            const code = 'billing_error';
+            throw Object.assign(new Error(code), {
+                code,
+                failureCause: projectProviderSessionFailureCause(undefined, 'turn', { code, httpStatus: response.status }),
+            });
         }
         const code = response.status === 429 ? 'provider_endpoint_rate_limited'
             : response.status === 401 || response.status === 403 ? 'provider_endpoint_unauthorized'

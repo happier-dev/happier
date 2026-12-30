@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 
 import { once } from 'node:events';
-import { createServer } from 'node:net';
+import { createServer, Socket } from 'node:net';
 import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
-import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { DATABASE_CONNECTION_RESOURCE_ID_V1, DATABASE_TARGETS_CONNECT_ACTION_ID_V1, DATABASE_TARGETS_LIST_ACTION_ID_V1 } from '@happier-dev/database-protocol';
 import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import { computeSha256HexDigest, isPluginError, PluginError, type DatabaseEnginesServiceV1, type PluginEphemeralSharedScope, type PluginReference, type PluginServices } from '@happier-dev/plugin-sdk';
-import { DatabaseDescribeInputV1Schema, DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import { DatabaseDescribeInputV1Schema, DatabaseDescriptorV1Schema, DatabaseOperationInputV1Schema, DatabaseOperationResultV1Schema, type DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
+import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginDynamicResourceInvocationOptionsV1, PluginDynamicResourceRuntime, ResourcesService } from '@happier-dev/plugin-sdk/resources';
@@ -18,6 +19,8 @@ import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { projectHappierUiEnvironment } from '@happier-dev/plugin-ui/environment';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { contributedActionFailureResult } from '../../../../../../apps/cli/src/plugins/runtime/invocation/actions/contributedActionFailure';
+import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from '../../accountCollections.testkit.js';
+import { databaseConnections } from '../../connectionRecords.js';
 import { createMemoryDaemonStorageFixture } from '../../daemonStorage.testkit.js';
 import { computerOwnerEngines } from '../../computerFiles.testkit.js';
 import { plugin } from '../../manifest.js';
@@ -36,17 +39,17 @@ const scope = { kind: 'worktree', accountId: 'person', installationId: chosenMac
 const authorPlugin = { id: plugin.manifest.id, version: plugin.manifest.version };
 const surfaceContext = createSurfaceContextFixture({
   mount: { kind: 'destination', destination: { pluginId: authorPlugin.id, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' },
-  target: { kind: 'app' },
+  target: { kind: 'app' }, accountScope: { serverId: 'server', accountId: 'person' },
 });
 const sql = 'SELECT 73142 AS connect_once_result';
 const address = 'postgresql://fixture:synthetic@db.test/postgres';
 const transportRefusalReason = 'The selected computer could not open a database connection.';
 
-function postgresFixture(extension: { installed: boolean }): DatabaseEnginesServiceV1 {
+function postgresFixture(extension: { installed: boolean }, queryOnly: boolean): DatabaseEnginesServiceV1 {
   const basis = { bindingKey: 'fixture', databaseIdentity: 'postgres', selectionKey: 'statements' };
   return {
     list: () => [{ id: 'fixture', engineId: 'postgresql', scheme: 'postgresql',
-      capabilities: builtinDatabaseCapabilities('postgresql') }],
+      capabilities: queryOnly ? [{ operation: 'statement.run', available: true }] : builtinDatabaseCapabilities('postgresql') }],
     async open(engine, { connectionString, access }) {
       if (connectionString !== address) throw new Error('The database did not receive its address');
       let hadExtension = false;
@@ -114,15 +117,61 @@ function sharedScope(): PluginEphemeralSharedScope {
 }
 
 const refusalCanary = 'private-connect-once-fixture';
+const unreachableDatabaseCopy = {
+  code: 'database_target_unavailable',
+  title: 'The database isn’t answering',
+  reason: 'Check that it’s running and reachable, then try again.',
+};
 const databaseRefusals = {
   'wrong login': { code: 'database_connection_refused', nativeCode: '28P01',
     title: 'Connect this database again',
     reason: 'The database refused the connection, so check the connection’s login and database name before trying again.' },
-  'stopped server': { code: 'database_target_unavailable', nativeCode: 'ECONNREFUSED',
-    title: 'The database isn’t answering', reason: 'Check that it’s running and reachable, then try again.' },
+  'stopped server': { ...unreachableDatabaseCopy, nativeCode: 'ECONNREFUSED' },
+  'unknown host': { ...unreachableDatabaseCopy, nativeCode: 'ENOTFOUND' },
+  'timed out': { ...unreachableDatabaseCopy, nativeCode: 'ETIMEDOUT' },
+  'host unreachable': { ...unreachableDatabaseCopy, nativeCode: 'EHOSTUNREACH' },
+  'network unreachable': { ...unreachableDatabaseCopy, nativeCode: 'ENETUNREACH' },
 } as const;
 
-async function startRefusingPostgres(refusal: keyof typeof databaseRefusals) {
+async function startRefusingDatabase(refusal: keyof typeof databaseRefusals) {
+  if (refusal === 'host unreachable' || refusal === 'network unreachable') {
+    // At the OS socket boundary, report errors that depend on the machine's network routes.
+    const host = `${refusalCanary}.invalid`;
+    const nativeCode = databaseRefusals[refusal].nativeCode;
+    const connect = Socket.prototype.connect;
+    const socket = vi.spyOn(Socket.prototype, 'connect').mockImplementation(function (this: Socket, ...args: unknown[]) {
+      if (args[1] !== host) return Reflect.apply(connect, this, args);
+      process.nextTick(() => this.destroy(Object.assign(new Error(`connect ${nativeCode} ${host}:5432`), {
+        code: nativeCode, syscall: 'connect', address: host, port: 5432,
+      })));
+      return this;
+    });
+    return { address: `postgresql://fixture:${refusalCanary}@${host}/postgres`, dispose: async () => { socket.mockRestore(); } };
+  }
+  if (refusal === 'unknown host') {
+    // The reserved .invalid hostname fails in the actual driver's DNS lookup.
+    return { address: `postgresql://fixture:${refusalCanary}@${refusalCanary}.invalid/postgres` };
+  }
+  if (refusal === 'timed out') {
+    // mysql2 owns the connect deadline. A TCP peer that never sends its greeting exercises its native timeout.
+    const sockets = new Set<import('node:net').Socket>();
+    const server = createServer(socket => {
+      sockets.add(socket);
+      socket.once('close', () => sockets.delete(socket));
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const bound = server.address();
+    if (!bound || typeof bound === 'string') throw new Error('Expected a TCP listener');
+    return {
+      address: `mysql://fixture:${refusalCanary}@127.0.0.1:${bound.port}/fixture?connectTimeout=50`,
+      async dispose() {
+        for (const socket of sockets) socket.destroy();
+        server.close();
+        await once(server, 'close');
+      },
+    };
+  }
   // A real pg.Client reads the PostgreSQL ErrorResponse. Include a private
   // value in the server's text to catch leaks through the Action or logger.
   const body = Buffer.from(`SFATAL\0C28P01\0Mrejected ${refusalCanary}\0\0`);
@@ -150,29 +199,47 @@ async function startRefusingPostgres(refusal: keyof typeof databaseRefusals) {
 }
 
 it.each([
+  { mode: 'query only', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'already enabled', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'enabled from Insights', container: 'rightSidebarTab', initialMachine: 'pending' },
   { mode: 'already enabled', container: 'rightSidebarTab', initialMachine: 'unavailable' },
   { mode: 'enabled externally', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'wrong login', container: 'servicesPanel', initialMachine: 'ready' },
   { mode: 'stopped server', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'unknown host', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'timed out', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'host unreachable', container: 'servicesPanel', initialMachine: 'ready' },
+  { mode: 'network unreachable', container: 'servicesPanel', initialMachine: 'ready' },
 ] as const)(
   'keeps Connect once from $container with Machine initially $initialMachine and statistics $mode', async ({ mode, container, initialMachine }) => {
     const extension = { installed: mode === 'already enabled' };
-    const nativeRefusal = mode === 'wrong login' || mode === 'stopped server' ? mode : null;
-    const databaseEngines = nativeRefusal ? computerOwnerEngines : postgresFixture(extension);
+    const queryOnly = mode === 'query only';
+    const refusal = queryOnly || mode === 'already enabled' || mode === 'enabled from Insights' || mode === 'enabled externally'
+      ? undefined : mode;
+    const databaseEngines = refusal ? computerOwnerEngines : postgresFixture(extension, queryOnly);
     type Producer = Awaited<ReturnType<NonNullable<PluginDynamicResourceRuntime['createProducer']>>>;
     const subscriptions = new Map<string, Producer>();
     const retired: Promise<void>[] = [];
     let disclosed = false;
+    let endpoint: Awaited<ReturnType<typeof startRefusingDatabase>> | undefined;
     const inspectOutput = (...values: unknown[]) => {
       const serialized = JSON.stringify(values);
-      disclosed ||= serialized.includes(address) || serialized.includes(refusalCanary);
+      disclosed ||= serialized.includes(address) || serialized.includes(refusalCanary)
+        || (endpoint !== undefined && serialized.includes(new URL(endpoint.address).host));
     };
     const logger: PluginServices['logger'] = { debug: inspectOutput, info: inspectOutput, warn: inspectOutput,
       error: inspectOutput, diagnostic: inspectOutput };
     const refuseSecret = async (): Promise<never> => { throw new Error('Connect once does not use Saved Secrets'); };
-    const secrets: PluginServices['secrets'] = { readSavedSecret: refuseSecret, saveShared: refuseSecret, status: refuseSecret,
+    const savedSecretRef = 'secret_ref:connection-test';
+    const { collection } = createWorkbenchAccountCollectionFixture({ definition: databaseConnections, pluginId: authorPlugin.id });
+    const account: PluginAccountStorageScope = {
+      get kv(): never { throw new Error('The saved connection belongs in its Collection'); },
+      collection: declared => resolveWorkbenchAccountCollectionFixture(declared, databaseConnections, collection),
+    };
+    let enteredCredential = false;
+    const secrets: PluginServices['secrets'] = {
+      readSavedSecret: async ref => enteredCredential && ref === savedSecretRef ? address : refuseSecret(),
+      saveShared: refuseSecret, status: refuseSecret,
       get: refuseSecret, set: refuseSecret, delete: refuseSecret };
     const resourceServices = createTestResourceInvocationContext().resources;
     const resources: ResourcesService = {
@@ -187,7 +254,7 @@ it.each([
       },
     };
     const daemon = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
-      databaseEngines, resources, logger, storage: createMemoryDaemonStorageFixture().storage, secrets,
+      databaseEngines, resources, logger, storage: { ...createMemoryDaemonStorageFixture().storage, account }, secrets,
     } });
     const adapterScope = sharedScope();
     const adapter = () => createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: adapterScope });
@@ -195,6 +262,7 @@ it.each([
     let actionFailure = '';
     let actionNativeFailure: string | null | undefined;
     const results: DatabaseOperationResultV1[] = [];
+    let savedConnectionId: string | undefined;
     const execute = async (action: PluginReference, input: unknown, signal: AbortSignal) => {
       const operation = DatabaseOperationInputV1Schema.safeParse(input);
       if (operation.success && operation.data.oneTimeConnection) credentialHandoffs++;
@@ -213,6 +281,11 @@ it.each([
       });
       inspectOutput(result);
       if (operation.success) results.push(DatabaseOperationResultV1Schema.parse(result));
+      if ((typeof action === 'string' ? action : action.localId) === databaseActionLocalIdV1(DATABASE_TARGETS_CONNECT_ACTION_ID_V1)) {
+        const { target } = DatabaseDescriptorV1Schema.parse(result);
+        if (target.kind !== 'connection') throw new Error('Expected the new saved connection');
+        savedConnectionId = target.connectionId;
+      }
       return result;
     };
     const controls = createPluginUiActionControlTestHost(async ({ action, input, signal }) => {
@@ -273,6 +346,10 @@ it.each([
           return cloneElement(entry, undefined, <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
             renderActionControl: ({ control, presentation }) => <Button title={presentation.title}
               disabled={!control || presentation.disabled} onPress={() => controls.press(presentation.title)} />,
+            renderSavedSecretChoiceList: ({ onSelect }) => <Button title="Choose my database Saved Secret" onPress={() => {
+              enteredCredential = true;
+              onSelect?.({ ref: savedSecretRef, resourceRevision: 1 });
+            }} />,
             renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null,
             renderPopover: popover => popover.open ? popover.content({ maxHeight: 800, requestClose: popover.onRequestClose }) : null,
           }}>{entry.props.children}</PluginUiHostPresentationScope>);
@@ -321,9 +398,8 @@ it.each([
       return page;
     };
     let page: PluginUiTestkit | undefined;
-    let endpoint: Awaited<ReturnType<typeof startRefusingPostgres>> | undefined;
     try {
-      if (nativeRefusal) endpoint = await startRefusingPostgres(nativeRefusal);
+      if (refusal) endpoint = await startRefusingDatabase(refusal);
       await form.press(await form.findByRole('button', { name: 'Connect a database' }));
       await form.press(await form.getByRole('radio', { name: 'A database server, once, Its address, forgotten when you close it' }));
       const field = document.querySelector<HTMLInputElement>('input[aria-label="Connection string"]')!;
@@ -335,8 +411,8 @@ it.each([
       await vi.waitFor(() => expect(route).toBeDefined());
       page = await mountPage(route!, 'initial');
       const retryButton = { name: 'Try again' };
-      if (nativeRefusal) {
-        const { code, nativeCode, title, reason } = databaseRefusals[nativeRefusal];
+      if (refusal) {
+        const { code, nativeCode, title, reason } = databaseRefusals[refusal];
         await vi.waitFor(() => {
           expect(actionFailure).toBe(code);
           expect(actionNativeFailure).toBe(nativeCode);
@@ -374,6 +450,26 @@ it.each([
       }
       await vi.waitFor(async () => expect(await form.queryByRole('button', { name: 'Connect once' }), actionFailure).toBeUndefined());
       await form.dispose();
+      if (queryOnly) {
+        await page.findByRole('button', { name: 'Run' });
+        expect(await page.queryByRole('button', { name: 'Insights' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Overview' })).toBeUndefined();
+        expect(await page.queryByRole('button', { name: 'Save connection' })).toBeTruthy();
+        await vi.waitFor(() => expect(controls.presentation('Run')?.disabled).toBe(false));
+        await act(async () => controls.press('Run'));
+        await vi.waitFor(() => {
+          const ran = results.some(result => {
+            if (!result.ok || result.operation !== 'statement.run') return false;
+            const cell = result.results[0]?.rows[0]?.cells[0];
+            return cell?.type === 'integer' && cell.value === '73142';
+          });
+          expect(ran, actionFailure).toBe(true);
+        });
+        expect(results.filter(result => result.ok && result.operation !== 'describe' && result.operation !== 'statement.run'))
+          .toEqual([]);
+        expect(disclosed).toBe(false);
+        return;
+      }
       await page.updatePageLocation(`${route}/insights`);
       const hasStatistics = () => results.filter(result => result.ok && result.operation === 'stats.read'
         && result.observation.status === 'available' && result.observation.group === 'statements').length;
@@ -415,6 +511,27 @@ it.each([
         expect(selected, actionFailure).toBe(true);
       });
       expect(await page.queryByRole('button', { name: 'Save query' })).toBeUndefined();
+      if (initialMachine === 'ready' && mode === 'already enabled') {
+        const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
+        const draft = sql + ' -- keep this draft';
+        await act(async () => {
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, draft);
+          editor.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await page.press(await page.getByRole('button', { name: 'Save connection' }));
+        expect(await page.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+        await page.press(await page.getByRole('button', { name: 'Choose my database Saved Secret' }));
+        expect((document.querySelector<HTMLInputElement>('input[aria-label="Connection name"]')?.value ?? '').length).toBeGreaterThan(0);
+        await act(async () => controls.press('Save connection'));
+        await vi.waitFor(() => expect(savedConnectionId, actionFailure).toBeDefined());
+        expect((await collection.get(savedConnectionId!))?.value).toMatchObject({
+          ownerAccountId: 'person', originScope: scope, savedSecretRef, engine: 'postgresql',
+        });
+        expect(await page.queryByRole('button', { name: 'Cancel' })).toBeUndefined();
+        expect(document.querySelector('textarea[aria-label="Code"]')).toBe(editor);
+        expect(editor.value).toBe(draft);
+        expect(await page.getByRole('button', { name: 'Run' })).toBeTruthy();
+      }
       await page.dispose();
       await Promise.all(retired);
       expect(subscriptions.size).toBe(0);
@@ -427,7 +544,7 @@ it.each([
       await form.dispose();
       await Promise.all(retired);
       await daemon.dispose();
-      await endpoint?.dispose();
+      await endpoint?.dispose?.();
     }
   },
 );

@@ -1319,15 +1319,25 @@ normalize_installer_boolean() {
   esac
 }
 
+is_folder_of_another_happier() {
+  local folder="$1"
+  [[ -n "${folder}" ]] || return 1
+  [[ -e "${folder}/cli/current" || -e "${folder}/cli-preview/current" || -e "${folder}/cli-dev/current" ]] \
+    || grep -q '"machineIdByServerId' "${folder}/settings.json" 2>/dev/null
+}
+
 default_daemon_install_choice() {
   if [[ "${NONINTERACTIVE}" == "1" ]]; then
     echo "0"
     return
   fi
-  case "${CHANNEL}" in
-    stable) echo "1" ;;
-    *) echo "0" ;;
-  esac
+  # Beside an installed service only stable suggests changing what starts automatically.
+  # Alpha's service is always its own, so it never replaces another one.
+  if [[ "${1:-0}" == "1" && "${CHANNEL}" != "stable" ]]; then
+    echo "0"
+    return
+  fi
+  echo "1"
 }
 
 prompt_for_daemon_install_choice() {
@@ -1396,12 +1406,12 @@ resolve_with_daemon_choice() {
     return
   fi
 
-  local default_choice
-  default_choice="$(default_daemon_install_choice)"
   local has_existing_services="0"
   if background_service_inventory_is_supported "${services_json}" && ! background_service_inventory_is_empty "${services_json}"; then
     has_existing_services="1"
   fi
+  local default_choice
+  default_choice="$(default_daemon_install_choice "${has_existing_services}")"
 
   if [[ "${NONINTERACTIVE}" == "1" ]]; then
     if [[ "${has_existing_services}" == "1" ]]; then
@@ -2229,6 +2239,14 @@ CHANNEL="$(normalize_channel "${CHANNEL}")"
 DEFAULT_INSTALL_DIR="$HOME/.happier"
 if [[ "${CHANNEL}" == "alpha" ]]; then
   DEFAULT_INSTALL_DIR="$HOME/.happier-alpha"
+  # Stable writes a folder of the person's choice into the shell. The alpha never shares it
+  # (same signs as readHappierHomeDirOverride in cli-common).
+  if is_folder_of_another_happier "${HAPPIER_HOME_DIR:-}"; then
+    if [[ "${ACTION}" == "install" ]]; then
+      echo "Another Happier uses ${HAPPIER_HOME_DIR}. The alpha keeps its own data in ${DEFAULT_INSTALL_DIR}." >&2
+    fi
+    unset HAPPIER_HOME_DIR
+  fi
 fi
 INSTALL_DIR="${HAPPIER_INSTALL_DIR:-${DEFAULT_INSTALL_DIR}}"
 STATE_HOME_DIR="${HAPPIER_HOME_DIR:-${INSTALL_DIR}}"
@@ -2502,6 +2520,24 @@ should_hand_off_to_guided_setup() {
   [[ "${POST_INSTALL_MACHINE_IS_CONFIGURED}" != "1" ]] || return 1
   installer_can_prompt || return 1
   installed_cli_supports_command_surface "${cli_bin}" "setup"
+}
+
+# Guided setup chooses the Home and then installs the background service for it. Until then the service has no Home
+# to serve and the CLI refuses it. A service that is already here keeps its own update path.
+guided_setup_installs_background_service() {
+  local cli_bin="$1"
+  local services_json="$2"
+
+  if background_service_inventory_is_supported "${services_json}" && ! background_service_inventory_is_empty "${services_json}"; then
+    return 1
+  fi
+  read_post_install_machine_configuration_state "${cli_bin}"
+  [[ "${POST_INSTALL_MACHINE_IS_CONFIGURED}" != "1" ]] || return 1
+  if [[ -n "${RUN_ACTION}" ]]; then
+    [[ "${RUN_ACTION}" == "setup" ]]
+    return
+  fi
+  should_hand_off_to_guided_setup "${cli_bin}"
 }
 
 # The one-liner must never end on a version string. Name the commands that take
@@ -2974,7 +3010,8 @@ run_installer_step "Verifying release signature" verify_release_signature
 # loader's own error.
 ensure_linux_libatomic() {
   [[ "${OS}" == "linux" ]] || return 0
-  LC_ALL=C ldd "$1" 2>/dev/null | grep -Fq 'libatomic.so.1 => not found' || return 0
+  # Read whole: with pipefail, a grep that stops at its match can end ldd early and hide the missing library.
+  [[ "$(LC_ALL=C ldd "$1" 2>/dev/null || true)" == *'libatomic.so.1 => not found'* ]] || return 0
   local command=""
   if command -v apt-get >/dev/null 2>&1; then
     command="apt-get update && apt-get install -y libatomic1"
@@ -3165,6 +3202,9 @@ if should_read_background_service_preflight; then
 fi
 
 WITH_DAEMON="$(resolve_with_daemon_choice "${services_json}")"
+if [[ "${WITH_DAEMON}" == "1" ]] && guided_setup_installs_background_service "${DISPLAY_SHIM_PATH}" "${services_json}"; then
+  WITH_DAEMON="0"
+fi
 
 if [[ "${PRODUCT}" == "cli" && "${WITH_DAEMON}" == "1" ]]; then
   if [[ "${CHANNEL}" == "alpha" ]]; then

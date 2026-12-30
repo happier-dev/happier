@@ -35,9 +35,7 @@ import { resolveWorkspaceTargetForSessionFromState } from '@/sync/domains/sessio
 import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { watchMachineScmWorkspaceChanges } from '@/sync/ops/scm/machineScmWorkspaceWatch';
 import type { PresentedAutoRefreshReadSource } from '@/utils/runtime/presentedAutoRefresh';
-import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
-import { captureActiveServerAccountScopeLifetime, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
-import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
+import { captureMachineWatchAccount, subscribeMachineWatchRecovery } from '@/sync/ops/scm/subscribeMachineWatchRecovery';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { retainManagedMachineInventory, type ManagedMachineInventoryEntry } from '@/components/settings/machines/managed/useManagedMachineInventory';
 import type { ScmWorkspaceWatchUnavailable, ScmStatusSnapshotRequest } from '@happier-dev/protocol/scm';
@@ -56,7 +54,6 @@ import {
 } from './refresh/scmEntriesDemand';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
-import { subscribeMachineUpdates } from '@/sync/store/domains/machines';
 import { resolveSessionScmScopeFromState } from '@/sync/store/domains/managedSessionScmScope';
 import { subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
@@ -92,14 +89,20 @@ export class ScmStatusSync {
         const snapshot = this.projectLastSnapshot.get(projectKey) ?? (ownsCachedRoot ? cachedWorkspace : null);
         const workspace = scope ? { ...scope, rootPath: snapshot?.repo.rootPath ?? scope.rootPath } : null;
         const managedWorkspace = workspace?.workspace;
+        const publishObservation = () => {
+            if (!workspace || !scope) return;
+            projectManager.publishScmSnapshotChange(workspace);
+            if (scope.rootPath !== workspace.rootPath) projectManager.publishScmSnapshotChange(scope);
+        };
         const read = async (trigger?: PresentedAutoRefreshReadSource) => {
             const workspaceRecovered = managedWorkspace != null && (trigger === 'reconnected' || trigger === 'watch_ready');
-            const source = workspaceRecovered ? 'workspace_recovery' : trigger ? 'filesystem' : undefined;
+            const source = workspaceRecovered ? 'workspace_recovery'
+                : trigger === 'filesystem' || trigger === 'reconnected' ? 'filesystem' : undefined;
             if (workspaceRecovered || !this.projectAutoRefreshSuspended.has(projectKey)) {
                 if (source) recordProjectInvalidationSource(this.projectLastInvalidationSource, projectKey, source);
                 const sync = 'sessionId' in demand ? this.getSync(demand.sessionId, demand.serverId)
                     : this.getWorkspaceSync(demand.scope);
-                sync.invalidateCoalesced({ rerunIfStarted: source !== undefined });
+                sync.invalidateCoalesced({ rerunIfStarted: trigger !== undefined });
                 await sync.awaitQueue();
             }
             return 'scope' in demand ? storage.getState().getWorkspaceScmSnapshot(demand.scope)
@@ -109,30 +112,12 @@ export class ScmStatusSync {
             onRecoveryWatchPending: (pending: boolean) => projectManager.setWorkspaceScmRecoveryInFlight(workspace, pending),
         } : {}), ...(workspace ? {
             subscribeRecovery: (recover: () => void) => {
-                const active = captureActiveServerAccountScopeLifetime();
-                const account = active && selectActiveServerAccountScopeForServer(active.scope, workspace.serverId)
-                    ? active : readCurrentServerCredentialAccountScopeLifetime(workspace.serverId);
-                const readRunningRuntime = () => {
-                    const row = resolveServerScopedMachine(storage.getState(), workspace.serverId, workspace.machineId);
-                    return row?.daemonState?.status === 'running'
-                        && (!managedWorkspace || row.installationId === managedWorkspace.controller.installationId)
-                        ? row.daemonState.runtimeId : undefined;
-                };
-                let runningRuntime = readRunningRuntime();
-                const stopReconnect = subscribeMachineRpcRecovery({ machineId: workspace.machineId, serverId: workspace.serverId,
-                    expectedAccountId: account?.scope.accountId }, recover);
-                // Presence can reconnect before the replacement controller registers its RPCs.
-                // Its ready daemon-state publication can resume a watch left pending or refused on that edge.
-                const stopReady = subscribeMachineUpdates((serverId, machineIds) => {
-                    if (!machineIds.includes(workspace.machineId) || !areServerProfileIdentifiersEquivalent(workspace.serverId, serverId)
-                        || !account?.isCurrent()) return;
-                    const nextRuntime = readRunningRuntime();
-                    if (!nextRuntime || nextRuntime === runningRuntime) return;
-                    runningRuntime = nextRuntime;
-                    if (!this.autoRefresh.hasReadyWatch(projectKey)) recover();
-                });
+                const account = captureMachineWatchAccount(workspace.serverId);
+                const stopRecovery = subscribeMachineWatchRecovery({ machineId: workspace.machineId, serverId: workspace.serverId, account,
+                    ...(managedWorkspace ? { installationId: managedWorkspace.controller.installationId } : {}),
+                    hasReadyWatch: () => this.autoRefresh.hasReadyWatch(projectKey) }, recover);
                 const stopPower = managedWorkspace ? this.subscribeManagedPowerRecovery(workspace, projectKey, account, recover) : undefined;
-                return () => { stopReconnect(); stopReady(); stopPower?.(); };
+                return () => { stopRecovery(); stopPower?.(); };
             },
         } : {}), ...(workspace && snapshot?.repo.isRepo && snapshot.repo.rootPath ? {
             watch: (callbacks: ScmAutoRefreshWatchCallbacks) => {
@@ -142,6 +127,9 @@ export class ScmStatusSync {
                 });
                 return () => watch.dispose();
             },
+            // Confirming evidence can change without replacing the snapshot other surfaces use.
+            onWatchReadSettled: publishObservation,
+            onWatchStopped: publishObservation,
             onUnavailable: (reason: ScmWorkspaceWatchUnavailable) => {
                 // A lost carrier ends the parked read. Re-admit the presented source once to learn its state.
                 if (managedWorkspace && reason.code === 'holder_disconnected') {
@@ -286,6 +274,16 @@ export class ScmStatusSync {
         request: NonNullable<ScmStatusSnapshotRequest['entriesPage']>;
         answered: boolean;
     }>();
+
+    /** Give passive consumers the forge observation of an already-watched checkout. */
+    readObservedWorkspacePullRequest(scope: WorkspaceScopeBase) {
+        const key = this.workspaceProjectKey(scope);
+        if (!key || !this.autoRefresh.hasConfirmedWatch(key) || projectManager.getWorkspaceScmSnapshotError(scope)) return null;
+        const status = projectManager.getWorkspaceScmSnapshot(scope)?.pullRequestStatus;
+        // A producer can retain a last-known PR after its forge observation goes stale.
+        if (status?.authState !== 'authenticated' || (status.cacheTtlMs ?? 0) <= 0) return null;
+        return status.openPullRequest;
+    }
 
     async loadWorkspaceEntries(scope: WorkspaceScopeBase, limit: number, path?: string): Promise<boolean> {
         const projectKey = this.workspaceProjectKey(scope);
@@ -557,7 +555,8 @@ export class ScmStatusSync {
             if (recovered && scope.workspace) {
                 // Files and same-HEAD Code history resume once the shared recovery read succeeds.
                 await clearSearchCacheForProject([...refs.values()], canonicalScope, 'recovery');
-            } else if (signatureChanged && !recovering) {
+            } else if ((source === 'filesystem' || signatureChanged) && !recovering) {
+                // A filesystem change can alter Files while the SCM summary stays the same.
                 await clearSearchCacheForProject([...refs.values()], canonicalScope);
             }
             if (replaceWatch) this.autoRefresh.reconcile(activeKey, { reattachUnavailable: true });

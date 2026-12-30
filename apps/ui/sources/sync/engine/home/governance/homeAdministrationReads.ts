@@ -84,6 +84,7 @@ export function createHomeAdministrationRead<T>(read: Read<T>, options?: Readonl
         get,
         observe: loader.observe,
         refresh: loader.refresh,
+        invalidate: loader.invalidate,
         adopt(target: Target, data: T) {
             publish(target, { data, failure: null, loading: false, stale: false, readAt: Date.now() });
         },

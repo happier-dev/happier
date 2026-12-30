@@ -35,6 +35,7 @@ const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { AgentStateSchema } = await import('@happier-dev/session-core/state');
 const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
 const { normalizeRawMessage } = await import('@happier-dev/session-core/raw');
+const { sortTranscriptMessagesOldestFirst } = await import('@happier-dev/session-core/messages');
 const { SessionCurrentProjectionRecordV1Schema } = await import('@happier-dev/protocol/sessions/listing/response');
 const { SessionActionConfirmationsV1Schema } = await import('@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1');
 const { projectSessionSharedMetadataV1 } = await import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1');
@@ -44,13 +45,21 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
 const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+const { useSessionScreenIsFocused } = await import('@/components/sessions/shell/useSessionScreenIsFocused');
+const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
+const { Dimensions } = await import('react-native');
 const { ChatList } = await import('@/components/sessions/transcript/ChatList');
+const { TRANSCRIPT_WEB_SCROLL_EVENT_THROTTLE_MS } = await import('@/components/sessions/transcript/_constants');
 const { invokeNextPendingRequest, usePendingNavigationLanding } = await import('@/activity/source/pendingNavigationRuntime');
 const { NextPendingNavigationHost } = await import('./NextPendingNavigationHost');
 const { PendingNavigationPill } = await import('./PendingNavigationPill');
+const { PendingNavigationSettledNotice } = await import('./PendingNavigationSettledNotice');
+const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+const { deletePersistedSessionViewport, upsertPersistedSessionViewport } = await import('@/sync/domains/state/sessionViewportPersistence');
 
 const initialState = storage.getState();
 const originalScrollTo = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollTo');
+const originalScrollBy = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollBy');
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefined;
@@ -72,6 +81,8 @@ afterEach(async () => {
     responses.length = 0;
     if (originalScrollTo) Object.defineProperty(HTMLElement.prototype, 'scrollTo', originalScrollTo);
     else Reflect.deleteProperty(HTMLElement.prototype, 'scrollTo');
+    if (originalScrollBy) Object.defineProperty(HTMLElement.prototype, 'scrollBy', originalScrollBy);
+    else Reflect.deleteProperty(HTMLElement.prototype, 'scrollBy');
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
 });
@@ -315,5 +326,314 @@ describe('Next focus through the mounted RN-web transcript', () => {
         await React.act(async () => { next = invokeNextPendingRequest({ excluding: { serverId, sessionId: 'second' } }); });
         await React.act(async () => expect(await next).toEqual({ status: 'opened' }));
         expect(routes.at(-1)).toBe(`/session/shared?serverId=${encodeURIComponent(serverId)}`);
+    });
+});
+
+describe('waiting plans through the mounted RN-web viewport', () => {
+    const planText = 'Put the waterfront first';
+    const requestId = 'waiting-plan';
+
+    async function openPlanJourney({ savedViewport = false, tallPlan = false, presentation = 'phone' }: {
+        savedViewport?: boolean; tallPlan?: boolean; presentation?: 'header' | 'phone';
+    } = {}) {
+        const resizeObservers = new Map<ResizeObserverCallback, Set<Element>>();
+        vi.stubGlobal('ResizeObserver', class {
+            private readonly elements = new Set<Element>();
+            constructor(private readonly callback: ResizeObserverCallback) {}
+            observe(element: Element) {
+                resizeObservers.set(this.callback, this.elements);
+                this.elements.add(element);
+            }
+            unobserve(element: Element) { this.elements.delete(element); }
+            disconnect() { resizeObservers.delete(this.callback); }
+        });
+        if (presentation === 'header') {
+            vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1200, height: 900, fontScale: 1, scale: 1 });
+        }
+        const isScroller = (node: HTMLElement) => node.style.overflowY === 'auto' || node.style.overflow === 'auto';
+        const planRow = () => [...container!.querySelectorAll<HTMLElement>('[data-testid^="transcript-item-"]')]
+            .find(row => row.textContent?.includes(planText));
+        const viewport = () => {
+            const row = planRow();
+            const ports = [...container!.querySelectorAll<HTMLElement>('div')].filter(isScroller);
+            return ports.find(node => row && node.contains(row)) ?? ports[0];
+        };
+        vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+            const row = this.closest<HTMLElement>('[data-testid^="transcript-item-"]')
+                ?? this.querySelector<HTMLElement>('[data-testid^="transcript-item-"]');
+            const port = viewport();
+            const inPlanRow = row !== null && row === planRow();
+            const planTop = tallPlan ? 850 : 980;
+            const top = !isScroller(this) && row && port ? (inPlanRow ? planTop : 0) - port.scrollTop : 0;
+            const height = isScroller(this) ? 300 : inPlanRow ? (tallPlan ? 350 : 120) : row ? planTop : 0;
+            return new DOMRect(0, top, 800, height);
+        });
+        vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+            return this.getBoundingClientRect().height;
+        });
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(800);
+        vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+        vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800);
+        vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(1200);
+        const scrollOffsets = new WeakMap<Element, number>();
+        const lastScrollEventAt = new WeakMap<Element, number>();
+        vi.spyOn(Element.prototype, 'scrollTop', 'get').mockImplementation(function (this: Element) {
+            return scrollOffsets.get(this) ?? 0;
+        });
+        vi.spyOn(Element.prototype, 'scrollTop', 'set').mockImplementation(function (this: Element, top: number) {
+            const offset = Math.max(0, Math.min(top, 900));
+            if (offset === this.scrollTop) return;
+            scrollOffsets.set(this, offset);
+            queueMicrotask(() => {
+                if (!this.isConnected) return;
+                lastScrollEventAt.set(this, Date.now());
+                this.dispatchEvent(new Event('scroll'));
+            });
+        });
+        Object.defineProperty(HTMLElement.prototype, 'scrollTo', { configurable: true, value: function (this: HTMLElement, options: ScrollToOptions) {
+            this.scrollTop = options.top ?? this.scrollTop;
+        } });
+        Object.defineProperty(HTMLElement.prototype, 'scrollBy', { configurable: true, value: function (this: HTMLElement, options: ScrollToOptions) {
+            this.scrollTop += options.top ?? 0;
+        } });
+
+        const serverUrl = 'https://waiting-plan-transcript.test';
+        const accountId = 'plan-owner';
+        const serverId = await homes.addHome({ name: 'Waiting plan transcript', serverUrl, accountId });
+        await homes.selectHomes([serverId]);
+        connection = await restoreServerAccountForTest({ serverUrl, accountId, request: createSessionReadBatchFetchBoundary(homes.request) });
+        const now = Date.now();
+        const scope = getActiveServerAccountScope();
+        const plan = { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: planText }, createdAt: now - 10 };
+        const sessions = Object.fromEntries(['plan', 'other'].map(id => [id, createSessionFixture({
+            id, serverId, active: true, activeAt: now, updatedAt: now,
+            metadata: { path: '/tmp', host: 'test', flavor: 'claude' },
+            agentState: AgentStateSchema.parse({ requests: id === 'plan' ? { [requestId]: plan }
+                : { other: { tool: 'Bash', kind: 'permission', arguments: { command: 'ls' }, createdAt: now - 100 } } }),
+        })]));
+        const raw = [
+            normalizeRawMessage('earlier-message', null, now - 30, {
+                role: 'user', content: { type: 'text', text: 'Start with the plan.' },
+            }, { seq: 1 }),
+            normalizeRawMessage('plan-call', null, now - 10, {
+                role: 'agent', content: { type: 'output', data: { type: 'assistant', uuid: 'plan-call',
+                    message: { role: 'assistant', content: [{ type: 'tool_use', id: requestId, name: plan.tool, input: plan.arguments }] },
+                } },
+            }, { seq: 2 }),
+        ].filter(message => message !== null);
+        const reducerState = createReducer();
+        const { messages } = reducer(reducerState, raw, sessions.plan!.agentState);
+        const messageIdsOldestFirst = sortTranscriptMessagesOldestFirst(messages).map(message => message.id);
+        const transcript = createSessionMessagesFixture({ isLoaded: true, reducerState, messageIdsOldestFirst,
+            messagesById: Object.fromEntries(messages.map(message => [message.id, message])),
+        });
+        if (savedViewport) upsertPersistedSessionViewport('plan', {
+            isPinned: false, offsetY: 900, lastUpdatedAt: now,
+            anchor: { kind: 'message', messageId: messageIdsOldestFirst[0]!, itemId: messageIdsOldestFirst[0]!,
+                seq: 1, itemOffsetPx: 0, capturedAtMs: now },
+        }, scope);
+
+        function publish() {
+            const available = Object.values(sessions).map(session => {
+                const waiting = Object.keys(session.agentState?.requests ?? {}).length;
+                session.pendingPermissionRequestCount = waiting;
+                session.pendingUserActionRequestCount = 0;
+                session.pendingRequestObservedAt = now;
+                session.viewer = createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                    ...(waiting ? { attention: { needsAttention: true, reasons: ['permission_required'],
+                        primary: 'permission_required', presentation: 'full' } } : {}),
+                });
+                const wire = SessionCurrentProjectionRecordV1Schema.parse({ ...session, metadataLayoutVersion: 0,
+                    metadata: JSON.stringify(session.metadata), agentState: JSON.stringify(session.agentState),
+                    dataEncryptionKey: null, share: null,
+                    effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }], capabilities: session.access!.capabilities },
+                    responsibleAccountId: null, responsibleAccount: null,
+                });
+                homes.answer(serverId, `/v2/sessions/${session.id}`, { body: { session: wire } });
+                return wire;
+            });
+            homes.answer(serverId, '/v2/sessions/active', { body: { sessions: available, hasNext: false, nextCursor: null } });
+            storage.setState({ isDataReady: true, profileScope: { serverId, accountId }, sessions: { ...sessions },
+                settings: { ...initialState.settings, transcriptGroupingMode: 'linear', permissionPromptSurface: 'composer' },
+                sessionListRowsByServerId: { [serverId]: Object.fromEntries(Object.values(sessions)
+                    .map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+                ordinarySessionListMembershipByServerId: { [serverId]: Object.keys(sessions) },
+            });
+        }
+        publish();
+        storage.setState({ sessionMessages: { plan: transcript, other: createSessionMessagesFixture({ isLoaded: true }) } });
+        let currentId = 'plan';
+        let bindingReady = false;
+        let pendingJump = true;
+        let focused = true;
+        const routes: string[] = [];
+        function Destination() {
+            bindingReady = useServerCredentialAccountScopeBindings([serverId]).get(serverId)?.isCurrent() === true;
+            const screenFocused = useSessionScreenIsFocused();
+            useSessionSurfaceActivation({ sessionId: currentId, serverId, surfaceVisible: screenFocused, surfaceFocused: screenFocused, routeAnchor: screenFocused });
+            const address = { serverId, sessionId: currentId };
+            pendingJump = usePendingNavigationLanding(address)?.focusTarget === 'prompt';
+            return <>
+                <PendingNavigationPill address={address} presentation={presentation} />
+                <ChatList session={sessions[currentId]!} sessionSurfaceKey={`plan:${currentId}`} />
+                <PendingNavigationSettledNotice address={address} />
+            </>;
+        }
+        const navigation = { push: (href: unknown) => { routes.push(String(href)); }, replace: () => {}, back: () => {} };
+        const render = async (id: string) => {
+            currentId = id;
+            await React.act(async () => root!.render(<InjectedAuthProvider credentials={connection!.credentials}>
+                <DestinationInstanceHost tabId="app-shell" ref={{ kind: 'newSession', params: {} }} pathname="/new" focused visible navigation={navigation}>
+                    <AppPaneProvider><KeyboardShortcutProvider handlers={{}}><NextPendingNavigationHost />
+                        <DestinationInstanceHost key={currentId} tabId={`waiting-${currentId}`} ref={{ kind: 'session', params: { id: currentId, serverId } }}
+                            pathname={`/session/${currentId}`} focused={focused} visible={focused} navigation={navigation}>
+                            <AppSessionTranscriptSourceProvider sessionId={currentId} serverId={serverId}>
+                                <Destination />
+                            </AppSessionTranscriptSourceProvider>
+                        </DestinationInstanceHost>
+                    </KeyboardShortcutProvider></AppPaneProvider>
+                </DestinationInstanceHost>
+            </InjectedAuthProvider>));
+            await React.act(async () => {
+                for (const [callback, elements] of resizeObservers) {
+                    const entries = [...elements].map(target => ({
+                        target, contentRect: target.getBoundingClientRect(), borderBoxSize: [],
+                        contentBoxSize: [], devicePixelContentBoxSize: [],
+                    }));
+                    if (entries.length > 0) callback(entries, {} as ResizeObserver);
+                }
+            });
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        await render('plan');
+        await waitForHomeGovernance(() => expect(bindingReady).toBe(true));
+        await vi.waitFor(() => expect(planRow()).toBeDefined());
+        const planIsInView = () => {
+            const rect = planRow()?.getBoundingClientRect();
+            return rect !== undefined && rect.bottom > 0 && rect.top < 300;
+        };
+        const scrollTo = async (top: number) => {
+            // A whole user gesture is represented by one event in jsdom.
+            // Send it outside RN Web's throttle window for the previous write.
+            const port = viewport()!;
+            await vi.waitFor(() => expect(Date.now() - (lastScrollEventAt.get(port) ?? 0))
+                .toBeGreaterThanOrEqual(TRANSCRIPT_WEB_SCROLL_EVENT_THROTTLE_MS));
+            await React.act(async () => {
+                port.dispatchEvent(new WheelEvent('wheel', { deltaY: top - port.scrollTop, bubbles: true }));
+                port.scrollTop = top;
+            });
+        };
+        const setWaiting = async (waiting: boolean) => {
+            await React.act(async () => {
+                sessions.plan = { ...sessions.plan!, agentStateVersion: (sessions.plan!.agentStateVersion ?? 0) + 1,
+                    agentState: AgentStateSchema.parse({ requests: waiting ? { [requestId]: plan } : {} }) };
+                publish();
+                storage.getState().setSocketStatus('connected');
+            });
+        };
+        return { routes, render, planIsInView, isLanding: () => pendingJump, scrollTo, setWaiting,
+            async setFocused(next: boolean) {
+                focused = next;
+                await render(currentId);
+            },
+            refreshTranscript: async () => React.act(async () => storage.setState(state => ({
+                sessionMessages: { ...state.sessionMessages, plan: { ...state.sessionMessages.plan!,
+                    messagesVersion: (state.sessionMessages.plan!.messagesVersion ?? 0) + 1 } },
+            }))),
+            clearSavedViewport: () => deletePersistedSessionViewport('plan', scope),
+        };
+    }
+
+    it.each(['header', 'phone', 'shortcut'] as const)('reveals an offscreen waiting plan on %s Next before leaving the Session', async entry => {
+        const journey = await openPlanJourney({ presentation: entry === 'header' ? 'header' : 'phone', tallPlan: true });
+        await vi.waitFor(() => {
+            expect(journey.planIsInView()).toBe(true);
+            expect(journey.isLanding()).toBe(false);
+        });
+        await journey.scrollTo(0);
+        expect(journey.planIsInView()).toBe(false);
+        // Browser movement arrives through the renderer's scroll frame.
+        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).not.toBeNull());
+        const press = async () => {
+            if (entry === 'shortcut') {
+                const chord = new KeyboardEvent('keydown', { key: 'J', code: 'KeyJ', altKey: true, shiftKey: true, bubbles: true, cancelable: true });
+                await React.act(async () => { window.dispatchEvent(chord); });
+            } else {
+                const pill = await vi.waitFor(() => {
+                    const button = container!.querySelector<HTMLElement>(`[data-testid="pending-navigation-${entry}"]`);
+                    expect(button).not.toBeNull();
+                    return button!;
+                });
+                await React.act(async () => pill.click());
+            }
+        };
+        await press();
+        await vi.waitFor(() => {
+            expect(journey.routes).toEqual([]);
+            expect(journey.planIsInView()).toBe(true);
+            expect(journey.isLanding()).toBe(false);
+        });
+        await press();
+        await vi.waitFor(() => expect(journey.routes.at(-1) ?? '').toContain('/session/other?'));
+    });
+
+    it('reveals a waiting plan on Back when the request arrives after cached transcript entry', async () => {
+        const journey = await openPlanJourney();
+        await vi.waitFor(() => expect(journey.planIsInView()).toBe(true));
+        await journey.render('other');
+        await journey.setWaiting(false);
+        await journey.render('plan');
+        await journey.scrollTo(0);
+        expect(journey.planIsInView()).toBe(false);
+        await journey.setWaiting(true);
+        await vi.waitFor(() => expect(journey.planIsInView()).toBe(true));
+    });
+
+    it('returns to the waiting plan in a retained Session', async () => {
+        const journey = await openPlanJourney();
+        await vi.waitFor(() => {
+            expect(journey.planIsInView()).toBe(true);
+            expect(journey.isLanding()).toBe(false);
+        });
+        await journey.scrollTo(0);
+        expect(journey.planIsInView()).toBe(false);
+        await journey.setFocused(false);
+        await journey.setFocused(true);
+        await vi.waitFor(() => expect(journey.planIsInView()).toBe(true));
+    });
+
+    it('opens at the waiting plan from a saved older position and releases first paint', async () => {
+        const journey = await openPlanJourney({ savedViewport: true });
+        try {
+            await vi.waitFor(() => {
+                expect(journey.planIsInView()).toBe(true);
+                expect(container!.querySelector('[data-testid="transcript-first-paint-placeholder"]')).toBeNull();
+            });
+            await journey.refreshTranscript();
+            expect(journey.planIsInView()).toBe(true);
+        } finally {
+            journey.clearSavedViewport();
+        }
+    });
+
+    it('hides the web jump button while the waiting plan intersects the viewport', async () => {
+        const journey = await openPlanJourney({ tallPlan: true });
+        await vi.waitFor(() => expect(journey.isLanding()).toBe(false));
+        await journey.scrollTo(0);
+        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).not.toBeNull());
+        await journey.scrollTo(560);
+        expect(journey.planIsInView()).toBe(true);
+        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).toBeNull());
+        await journey.scrollTo(0);
+        await vi.waitFor(() => expect(container!.querySelector('[data-testid="transcript-jump-to-bottom"]')).not.toBeNull());
+    });
+
+    it('ends an automatic landing quietly when another device answers', async () => {
+        const journey = await openPlanJourney();
+        await vi.waitFor(() => expect(journey.planIsInView()).toBe(true));
+        await journey.setWaiting(false);
+        expect(container!.querySelector('[data-testid="pending-navigation-settled"]')).toBeNull();
     });
 });

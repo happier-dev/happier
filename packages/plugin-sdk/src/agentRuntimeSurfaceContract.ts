@@ -671,7 +671,10 @@ type _SessionControlContextMustNotExposeReflectiveRuntimeExtensions = AssertTrue
 type _SessionHostServicesMustStayNarrowAndProviderNeutral = AssertTrue<
   Equal<
     keyof AgentSessionHostServices,
+    | 'activeServerDir'
     | 'publishWorkStatus'
+    | 'observesTurnUsage'
+    | 'bindTurnUsage'
     | 'sessionHooks'
     | 'nativeLaunch'
     | 'startsRemote'

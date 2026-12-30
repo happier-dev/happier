@@ -5,6 +5,7 @@ import {
   agentEventAttentionImpact,
   agentEventLocalIdAttentionImpact,
   buildAgentEventLocalId,
+  getPublicLinkOmittedAgentEventKinds,
   TranscriptRawAgentEventV1Schema,
   TranscriptRawRecordV1Schema,
   createTranscriptRawRecordV1Schema,
@@ -44,6 +45,12 @@ describe('TranscriptRawRecordV1Schema', () => {
     expect(TranscriptRawRecordV1Schema.safeParse({ ...raw, content: { ...raw.content,
       data: { type: 'worker-update', update: { ...update, canInspect: 'true' } } } }).success).toBe(false);
   });
+  it('derives public-link notice kinds from the transcript event schema', () => {
+    const kinds = getPublicLinkOmittedAgentEventKinds();
+    expect(kinds.size).toBeGreaterThan(0);
+    expect(kinds.has('limit-reached')).toBe(true);
+  });
+
   it('accepts strict host WorkerUpdate and worker-report events without user input', () => {
     expect(TranscriptRawAgentEventV1Schema.safeParse({ type: 'worker-update', update: {
       v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished',

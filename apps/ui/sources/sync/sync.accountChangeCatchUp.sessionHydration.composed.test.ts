@@ -1,7 +1,7 @@
 // Load the Account fixture before modules that depend on its platform boundaries.
 import { type SyncAccountChangeWakeSchedulingHarness, account, changesResponse, domainHttp, jsonResponse, prepareAccountChangeWakeSchedulingHarness, restoreTestAccount, sockets, syncRuntime } from './accountChangeCatchUpTestFixture';
 import { describe, expect, it, vi } from 'vitest';
-import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
@@ -290,6 +290,135 @@ describe('sync AccountChange catch-up projection · Session list hydration', () 
         } finally {
             response.resolve(jsonResponse({ session }));
             await read;
+        }
+    });
+
+    it.each([true, false])('marks a Session unread when its message arrives during an older row read (shown: %s)', async shown => {
+        const id = `message-during-read-${shown}`;
+        const rowAt = (seq: number) => {
+            const session = createSessionFixture({ id, seq, updatedAt: seq + 1, encryptionMode: 'plain',
+                lastViewedSessionSeq: 0, access: createSessionAccessFixture() });
+            return { ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) };
+        };
+        let seq = 0;
+        let held: ReturnType<typeof createDeferred<void>> | null = null;
+        let heldReads = 0;
+        let reads = 0;
+        await restoreTestAccount({ physicalRequest: (url, init) => {
+            if (new URL(url).pathname !== '/v2/sessions/read-batch') return undefined;
+            if (!SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).sessionIds.includes(id)) return undefined;
+            reads += 1;
+            // The Home answers with what it held when the read reached it.
+            const body = { results: [{ sessionId: id, detail: { status: 200, body: { session: rowAt(seq) } } }] };
+            if (!held) return Promise.resolve(jsonResponse(body));
+            heldReads += 1;
+            return held.promise.then(() => jsonResponse(body));
+        } });
+        const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness & {
+            refreshSessionListRowProjection(serverId: string, sessionId: string): Promise<void>;
+            ensureSessionVisibleForMessageRoute(sessionId: string, options: object): Promise<unknown>;
+        };
+        const { storage } = await import('./domains/state/storage');
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const { serverId } = getActiveServerAccountScope()!;
+        const row = () => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+        const readRow = () => shown
+            ? runtime.ensureSessionVisibleForMessageRoute(id, { serverId, forceRefresh: true, hydrateMessages: false })
+            : runtime.refreshSessionListRowProjection(serverId, id);
+        await readRow();
+        expect(row()?.hasUnreadMessages).toBe(false);
+        const release = shown ? retainVisibleSessionListSurfaces([{ serverId, sessionId: id }]) : () => {};
+        const older = createDeferred<void>();
+        held = older;
+        const olderRead = readRow();
+        try {
+            await waitForHomeGovernance(() => expect(heldReads).toBe(1));
+            const message = (messageSeq: number) => runtime.handleUpdate({ id: `message-${messageSeq}`, seq: messageSeq, createdAt: 2, body: {
+                t: 'new-message', delivery: 'hint', sid: id, id, message: { id: `m${messageSeq}`, seq: messageSeq, localId: `l${messageSeq}`,
+                    messageRole: 'agent', attentionImpact: { affectsUnread: true, affectsMeaningfulActivity: true }, createdAt: 2, updatedAt: 2 },
+            } });
+            seq = 2;
+            await message(1);
+            await message(2);
+            held = null;
+            reads = 0;
+            older.resolve();
+            await olderRead;
+            await waitForHomeGovernance(() => expect(row()?.hasUnreadMessages).toBe(true));
+            // One newer read answers both messages.
+            expect(reads).toBe(1);
+        } finally {
+            older.resolve();
+            await Promise.allSettled([olderRead]);
+            release();
+        }
+    });
+
+    it.each(['shown', 'opened before', 'never opened'] as const)('marks a Session unread when its turn completes during the row read (%s)', async state => {
+        const shown = state === 'shown';
+        const id = `turn-during-read-${state.replaceAll(' ', '-')}`;
+        const rowAt = (seq: number) => {
+            const session = createSessionFixture({ id, seq, updatedAt: seq + 1, encryptionMode: 'plain',
+                lastViewedSessionSeq: 0, access: createSessionAccessFixture() });
+            return { ...createPlainSessionByIdResponseFixture(session).session, viewer: createSessionOwnerViewerFixture(session) };
+        };
+        let seq = 0;
+        let held: ReturnType<typeof createDeferred<void>> | null = null;
+        let heldReads = 0;
+        await restoreTestAccount({ physicalRequest: (url, init) => {
+            if (new URL(url).pathname !== '/v2/sessions/read-batch') return undefined;
+            if (!SessionReadBatchRequestV1Schema.parse(JSON.parse(String(init?.body))).sessionIds.includes(id)) return undefined;
+            // The Home answers with what it held when the read reached it.
+            const body = { results: [{ sessionId: id, detail: { status: 200, body: { session: rowAt(seq) } } }] };
+            if (!held) return Promise.resolve(jsonResponse(body));
+            heldReads += 1;
+            return held.promise.then(() => jsonResponse(body));
+        } });
+        const runtime = syncRuntime as unknown as SyncAccountChangeWakeSchedulingHarness & {
+            refreshSessionListRowProjection(serverId: string, sessionId: string): Promise<void>;
+            ensureSessionVisibleForMessageRoute(sessionId: string, options: object): Promise<unknown>;
+        };
+        const { storage } = await import('./domains/state/storage');
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const { retainVisibleSessionListSurfaces } = await import('./domains/session/sessionSurfaceVisibility');
+        const { serverId } = getActiveServerAccountScope()!;
+        const row = () => storage.getState().sessionListRowsByServerId[serverId]?.[id];
+        const readRow = () => shown
+            ? runtime.ensureSessionVisibleForMessageRoute(id, { serverId, forceRefresh: true, hydrateMessages: false })
+            : runtime.refreshSessionListRowProjection(serverId, id);
+        if (state === 'opened before') await runtime.ensureSessionVisibleForMessageRoute(id, { serverId, forceRefresh: true, hydrateMessages: false });
+        else await readRow();
+        expect(row()?.hasUnreadMessages).toBe(false);
+        const release = shown ? retainVisibleSessionListSurfaces([{ serverId, sessionId: id }]) : () => {};
+        const older = createDeferred<void>();
+        held = older;
+        try {
+            const message = (messageSeq: number) => runtime.handleUpdate({ id: `message-${messageSeq}`, seq: messageSeq, createdAt: 2, body: {
+                t: 'new-message', delivery: 'hint', sid: id, id, message: { id: `m${messageSeq}`, seq: messageSeq, localId: `l${messageSeq}`,
+                    messageRole: 'agent', attentionImpact: { affectsUnread: true, affectsMeaningfulActivity: true }, createdAt: 2, updatedAt: 2 },
+            } });
+            // The Home answers the first message's read before the rest of the reply is written.
+            seq = 1;
+            await message(1);
+            await waitForHomeGovernance(() => expect(heldReads).toBe(1));
+            seq = 2;
+            await message(2);
+            for (const [at, latestTurnStatus] of [[3, 'in_progress'], [4, 'completed']] as const) {
+                await runtime.handleUpdate({ id: `turn-${at}`, seq: at, createdAt: at, body: { t: 'update-session', id, sid: id,
+                    latestTurnId: 'turn', latestTurnStatus, latestTurnStatusObservedAt: at, lastRuntimeIssue: null } });
+            }
+            held = null;
+            older.resolve();
+            await waitForHomeGovernance(() => expect(row()?.hasUnreadMessages).toBe(true));
+            // A later live update keeps what the read showed.
+            await runtime.handleUpdate({ id: 'turn-5', seq: 5, createdAt: 5, body: { t: 'update-session', id, sid: id,
+                latestTurnId: 'turn-2', latestTurnStatus: 'completed', latestTurnStatusObservedAt: 5, lastRuntimeIssue: null } });
+            await waitForHomeGovernance(() => expect(row()?.latestTurnId).toBe('turn-2'));
+            expect(row()?.hasUnreadMessages).toBe(true);
+        } finally {
+            older.resolve();
+            release();
         }
     });
 

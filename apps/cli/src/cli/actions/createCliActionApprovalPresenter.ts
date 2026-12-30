@@ -13,6 +13,7 @@ export type CliActionApprovalPresenterOptions = Readonly<{
   envelopeKind: string;
   approve?: boolean;
   appOnly?: boolean;
+  pendingMessage?: string;
   credentialToken?: string;
   getInput?: () => unknown;
   readTargetName?: (reference: ApprovalActionReference) => Promise<string | undefined>;

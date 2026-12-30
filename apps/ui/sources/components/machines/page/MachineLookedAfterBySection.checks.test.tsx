@@ -34,6 +34,8 @@ installProviderSettingsRpcBoundary(rpc);
 const account = createProviderSettingsAccountHarness();
 const { storage } = await import('@/sync/domains/state/storage');
 const { MachineServicesHubTab } = await import('./MachineTabCompositions');
+const { MachinePageStateContext } = await import('./machinePageContext');
+const { useManagedEnrolledMachine } = await import('@/components/settings/machines/managed/useManagedEnrolledMachine');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { createAutomationDefinitionSummary } = await import('@/sync/domains/automations/automationDefinitionProjection');
@@ -94,7 +96,7 @@ const HOME_RATE = { intervalSeconds: 300, timeoutMs: 1000, consecutiveFailuresBe
 const NOTIFY_WORKFLOW = '11111111-1111-4111-8111-111111111111';
 const homeId = (n: number) => `srv_looked_after_checks_${n}`;
 let homes = 0;
-async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean; twoProjects?: boolean; otherHomeActive?: boolean }> = {}) {
+async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean }; offlineAlert?: boolean; twoProjects?: boolean; otherHomeActive?: boolean; shared?: boolean }> = {}) {
   const serverIdentityId = homeId(++homes);
   const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'shop', projectSourceId: 'shop-source' });
   const twin = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId, id: 'blog', projectSourceId: 'blog-source' });
@@ -142,10 +144,18 @@ async function openServices(options: Readonly<{ savedNotify?: { enabled: boolean
   const activeHome = options.otherHomeActive ? await account.addHome({
     name: 'Other Home', serverUrl: 'https://other-machine-checks.example', accountId: 'other-owner',
   }) : serverId;
-  const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider>
+  // The page around this tab, with the Machine and managed record it has read.
+  function Page(props: React.PropsWithChildren) {
+    const managedEnrolled = useManagedEnrolledMachine({ serverId, enrolledMachineId: MACHINE_ID });
+    const target = { machineId: MACHINE_ID, requestedServerId: serverId, serverId, activeServerId: activeHome,
+      machine: { ...machine, isShared: options.shared === true }, machineName: 'hetzner-vps', machineSentenceName: 'hetzner-vps',
+      isServerSwitching: false, isHydratingMachine: false, switchReady: true };
+    return <MachinePageStateContext.Provider value={{ target, managedEnrolled, refreshKey: 0, reload: async () => {} }}>{props.children}</MachinePageStateContext.Provider>;
+  }
+  const screen = await renderScreen(<InboxArtifactSourceBoundary><AppPaneProvider><Page>
     <MachineServicesHubTab serverId={serverId} machineId={MACHINE_ID} machineName="hetzner-vps" online
       params={{ id: 'services' }} setParams={() => {}} />
-  </AppPaneProvider></InboxArtifactSourceBoundary>);
+  </Page></AppPaneProvider></InboxArtifactSourceBoundary>);
   const settle = (check: () => unknown) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
   const label = (testID: string) => screen.findHostByTestId(testID)?.props.accessibilityLabel as string | undefined;
   if (!options.otherHomeActive) {
@@ -182,6 +192,14 @@ it('opens the Machine health starter on its addressed Home with the check left f
     restorePopoverGlobals();
     await screen.unmount();
   }
+});
+
+// Watching runs as the computer's owner, so nobody else is offered a folder or a health check of it to watch.
+it.each([true, false])('offers to watch a folder or a health check only on an own computer (shared: %s)', async (shared) => {
+  const { screen, settle } = await openServices({ shared });
+  await settle(() => expect(screen.findByTestId('subject-triggers-starter:nightly'), screen.getTextContent()).not.toBeNull());
+  expect(['folderWatch', 'healthFailed'].filter(starter => screen.findByTestId(`subject-triggers-starter:${starter}`) !== null))
+    .toEqual(shared ? [] : ['folderWatch', 'healthFailed']);
 });
 
 it('lists the checks of what runs on this Machine and no other, and opens one', async () => {

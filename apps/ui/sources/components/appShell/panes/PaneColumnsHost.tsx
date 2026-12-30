@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AppShellMaterialPlane, useAppShellCanvasCoat } from '@/components/navigation/shell/appShellMaterialPlane';
 
 import { MultiPaneHostWithBottom } from '@/components/ui/panels/MultiPaneHostWithBottom';
-import { resolveDestinationListYields, resolvePaneLayout, type ResolvePaneLayoutInput, type ResolvedPaneLayout, type PaneArrangement } from '@/components/ui/panels/paneBreakpoints';
+import { resolveDestinationListYields, resolvePaneLayout, type ResolvePaneLayoutInput, type PaneArrangement } from '@/components/ui/panels/paneBreakpoints';
 import { resolveBottomPaneLayout } from '@/components/ui/panels/resolveBottomPaneLayout';
 import type { FocusReturnMutableRef } from '@/keyboard/focusReturn';
 import { useLocalSetting } from '@/sync/domains/state/storage';
@@ -61,6 +61,7 @@ export type PaneColumnsHostProps = Readonly<{
     detailsOpen?: boolean;
     /** A destination's selected content survives losing the optional side-panel presentation. */
     destinationOwnsDetails?: boolean;
+    detailsArePage?: boolean;
     /** The open details float over a page that keeps its width, position and presses. */
     detailsOverPage?: boolean;
     /** Details is a companion beside the page's own content (Workflow settings): closing it never leaves that content. */
@@ -71,7 +72,6 @@ export type PaneColumnsHostProps = Readonly<{
     /** The open neighbours take the retained main column's place. */
     mainHidden?: boolean;
     arrangement?: PaneArrangement;
-    resolveMainHidden?: (layout: ResolvedPaneLayout) => boolean;
     onSetMainHidden?: (hidden: boolean) => void;
     onMainDrawerControlsChange?: (controls: Readonly<{ open: () => void; close: () => void }> | null) => void;
     emptyEditorPane?: React.ReactNode;
@@ -137,7 +137,9 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     // enabled unless it has been explicitly disabled to avoid hiding panes on initial load.
     const multiPaneEnabled = useLocalSetting('uiMultiPanePanelsEnabled') !== false;
 
-    const arrangement = props.arrangement === 'editor' && multiPaneEnabled && multiPaneDeviceType !== 'phone' ? 'editor' : 'session';
+    // Phone-width web still uses the tablet overlay rules for auxiliary panes.
+    const besidePage = deviceType !== 'phone';
+    const arrangement = props.arrangement === 'editor' && multiPaneEnabled && besidePage ? 'editor' : 'session';
     const mirrored = arrangement === 'editor';
     // The shell's tail (calm-shell R4-2, R11-1): this page's rail stands there, on the canvas beside the page
     // sheet, and with the `canvas` placement its docked right column too; only for the one page on screen at
@@ -209,7 +211,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const rightOpen = (props.rightOpen ?? rightPane !== null) && !rightInMain;
     const detailsOpen = mirrored || (props.detailsOpen ?? detailsPane !== null);
     const bottomOpen = props.bottomOpen ?? bottomPane !== null;
-    const requestedMainHidden = props.mainHidden === true && (rightOpen || detailsOpen);
+    const requestedMainHidden = besidePage && props.mainHidden === true && (rightOpen || detailsOpen);
     // Resolve the optional rail's layout first; destination-only content takes the whole host.
     const [railReportsVacant, setRailVacant] = React.useState(false);
     // Treat the rail as vacant only when More has another home, so panels and Customize stay reachable.
@@ -294,9 +296,9 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     const baseLayout = resolvePaneLayout(paneLayoutInput);
     mainPresentationRef.current = baseLayout.main;
     const destinationDetailOnly = baseLayout.kind === 'single' && baseLayout.details === 'overlay';
+    const mainCanHide = besidePage && baseLayout.kind !== 'single';
     // A page's list steps aside when its detail and the detail's companion cannot both dock beside it.
-    const mainHidden = ((props.resolveMainHidden?.(baseLayout) ?? requestedMainHidden)
-        || resolveDestinationListYields(baseLayout, paneLayoutInput)) && !destinationDetailOnly;
+    const mainHidden = mainCanHide && (requestedMainHidden || resolveDestinationListYields(baseLayout, paneLayoutInput));
     const { kind, main: mainPresentation, right: rightPresentation, details: detailsPresentation } = applyMainHiddenLayoutOverride({
         arrangement,
         mainHidden,
@@ -593,7 +595,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
     }), [showActionRail, mirrored, railOnCanvas, containerWidthPx, rightPaneHiddenByDetails, vacantMoreHost]);
     const detailsAvailable = resolvePaneLayout({ ...paneLayoutInput, rightOpen: true, detailsOpen: true }).details === 'docked';
     const layoutContext = React.useMemo<AppPaneScopeLayoutState>(() => ({
-        arrangement, mainHidden, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
+        arrangement, mainHidden, mainCanHide, mainDrawerOpen, effectiveDetailsOpen: detailsOpen,
         detailsAvailable,
         containerWidthPx,
         containerHeightPx,
@@ -606,7 +608,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
         layout: resolvedLayout,
         bottomPresentation: effectiveBottomPresentation,
     }), [
-        arrangement, mainHidden, mainDrawerOpen, detailsOpen, detailsAvailable,
+        arrangement, mainHidden, mainCanHide, mainDrawerOpen, detailsOpen, detailsAvailable,
         containerHeightPx,
         containerWidthPx,
         mainRegionHeightPx,
@@ -670,6 +672,7 @@ export const PaneColumnsHost = React.memo(function PaneColumnsHost(props: PaneCo
                 // A drawer beside the docked side column only quiets main (lab FB1), however Details was opened
                 // (the side list, a cold file link); a drawer alone over main shades it.
                 detailsScrim={!mirrored && resolvedLayout.right === 'docked' ? 'soft' : 'standard'}
+                detailsArePage={props.detailsArePage}
                 detailsOverPage={props.detailsOverPage}
                 detailsCompanion={props.detailsCompanion}
                 // A phone's overlay pane takes the whole region, as a details-only destination does (`dockSizing`).

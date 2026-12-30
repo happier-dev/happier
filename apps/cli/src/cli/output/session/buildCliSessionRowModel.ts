@@ -3,9 +3,8 @@ import { resolveAgentExecutionTargetFromSessionMetadata, resolveAgentIdFromSessi
 import { evaluateVendorResumeEligibility, isLinkedVendorResumeIdentityCurrent, resolveVendorResumeIdFromSessionMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import type { VendorResumeEligibility } from '@happier-dev/agents';
 import { isBackendTargetDisabledByAccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
-import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import { readSystemSessionMetadataFromMetadata } from '@happier-dev/protocol/sessions/control/contract';
 import type { AccountSettings, AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
@@ -80,11 +79,6 @@ function asRecord(value: unknown): Record<string, unknown> | null {
   return value as Record<string, unknown>;
 }
 
-function resolveConfiguredAcpBackendId(metadata: Record<string, unknown>): string | null {
-  return readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId
-    ?? readLegacyConfiguredAcpBackendId(metadata.flavor);
-}
-
 function normalizeVendorResumeSupportLevel(value: unknown): 'supported' | 'experimental' | 'unsupported' {
   return value === 'supported' || value === 'experimental' || value === 'unsupported'
     ? value
@@ -115,7 +109,8 @@ function evaluatePluginVendorResumeEligibility(params: Readonly<{
   const contributionRegistry = params.contributionRegistry;
   if (!metadata || !contributionRegistry) return null;
 
-  const configuredBackendId = resolveConfiguredAcpBackendId(metadata);
+  const target = resolveBackendTargetFromSessionMetadata(metadata);
+  const configuredBackendId = target?.sourceKind === 'configured' ? target.backendId : null;
   const providerIdFromConfiguredBackend = configuredBackendId
     ? resolveEngineRuntimeContribution(contributionRegistry, configuredBackendId)?.agentId ?? null
     : null;

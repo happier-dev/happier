@@ -89,7 +89,7 @@ vi.mock('./model/usePluginSettingsScreenState', () => ({
         discoverSourceStatuses: [],
         discoverDiagnostics: [],
         discoverNonInstallable: [],
-        discoverNextCursor: null,
+        discoverHasNextPage: false,
         loadMoreDiscover: () => {},
         runCatalogAction: () => {},
         canRunDiscoverActions: mocks.targetChosen,

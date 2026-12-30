@@ -1,6 +1,7 @@
-import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseTimestampMs } from '@happier-dev/plugin-sdk';
 import { classifyProviderLimitEvidence, CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/plugin-sdk/connected-accounts';
+import { readCodexAppServerErrorPayload } from '../../../../runtime/appServer/turns/errorPayload.js';
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../../../runtime/connectedAccountKeys.js';
 import { readCodexUsageLimitRecoveryEvidence } from '../../quota/rateLimitSnapshot.js';
 
@@ -176,9 +177,12 @@ function containsTemporaryThrottleMessage(text: string): boolean {
 
 /** Codex keeps OpenAI's sentence, but drops the retry header, when a rate limit arrives inside the answer. */
 function readRateLimitSentencePauseMs(text: string): number | null {
-  const match = /\btry\s+again\s+in\s+(\d+(?:\.\d+)?)\s*(ms|s)\b/iu.exec(text);
+  const match = /\btry\s+again\s+in\s+(?:(\d+)m\s*)?(\d+(?:\.\d+)?)\s*(ms|s)\b/iu.exec(text);
   if (!match) return null;
-  return Math.ceil(Number(match[1]) * (match[2]?.toLowerCase() === 'ms' ? 1 : 1000));
+  const minutesMs = Number(match[1] ?? 0) * 60_000;
+  const remainingMs = Number(match[2]) * (match[3]?.toLowerCase() === 'ms' ? 1 : 1000);
+  const pauseMs = Math.ceil(minutesMs + remainingMs);
+  return Number.isFinite(pauseMs) ? pauseMs : null;
 }
 
 function containsStableUsageLimitMessage(text: string): boolean {
@@ -264,6 +268,8 @@ function buildClassification(
     && /^csr_[A-Za-z0-9_-]{22,64}$/u.test(rawCredentialRevision)
     ? rawCredentialRevision
     : null;
+  const hasTimedProfileRetry = params.kind === 'temporary_throttle'
+    && input.profileId !== null && params.retryAfterMs != null;
   return {
     kind: params.kind,
     ...(params.limitCategory ? { limitCategory: params.limitCategory } : {}),
@@ -272,7 +278,7 @@ function buildClassification(
     groupId: input.groupId,
     resetsAtMs: params.resetsAtMs ?? null,
     retryAfterMs: params.retryAfterMs ?? null,
-    connectedServiceRecovery: input.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID && !input.groupId
+    connectedServiceRecovery: input.serviceId === CODEX_OPENAI_API_KEY_SERVICE_ID && !input.groupId && !hasTimedProfileRetry
       ? 'unavailable' : 'available',
     ...(params.quotaScope ? { quotaScope: params.quotaScope } : {}),
     ...(params.providerLimitId ? { providerLimitId: params.providerLimitId } : {}),
@@ -354,6 +360,7 @@ export function classifyCodexConnectedServiceAuthFailure(
 
   // This enum is a short pause of the vendor unless its sentence names a usage limit.
   if (input.providerErrorPath && codexErrorInfo === 'rateLimitExceeded' && !/\busage\s+limit\b/iu.test(text)) {
+    if (/\b(?:requests|tokens)\s+per\s+(?:day|month)\b/iu.test(text)) return null;
     return buildClassification(input, {
       kind: 'temporary_throttle',
       limitCategory: 'rate_limit',
@@ -386,6 +393,22 @@ export function classifyCodexConnectedServiceAuthFailure(
       source: 'structured_provider_error',
       recoveryAction: codexUsageLimitRecoveryAction,
     });
+  }
+
+  if (input.providerErrorPath
+    && /\brate limit reached\b[^\r\n]*?\b(?:requests|tokens)\s+per\s+min(?:ute)?\b/iu.test(text)) {
+    const payload = readCodexAppServerErrorPayload(input.error);
+    const retryAfterMs = readRetryAfterMs(record) ?? readRateLimitSentencePauseMs(text);
+    if (payload?.httpStatus === 429 && retryAfterMs !== null
+      && !isStructuredUsageLimitCode(payload.upstreamErrorCode ?? null)
+      && !isStructuredUsageLimitCode(payload.upstreamErrorType ?? null)) {
+      return buildClassification(input, {
+        kind: 'temporary_throttle',
+        limitCategory: 'rate_limit',
+        retryAfterMs,
+        source: 'structured_provider_error',
+      });
+    }
   }
 
   const retainedModelRefusal = input.providerErrorPath ? readRetainedModelEntitlementEvidence(input.error) : null;
@@ -421,12 +444,9 @@ export function classifyCodexConnectedServiceAuthFailure(
 
   if (
     input.providerErrorPath
-    && (
-      classifyProviderLimitEvidence(codexErrorInfo === 'serverOverloaded'
-        ? { code: 'server_overloaded' }
-        : input.error).category === 'capacity'
-      || /\bapplication\s+network\s+permission\s+was\s+revoked\b/iu.test(text)
-    )
+    && classifyProviderLimitEvidence(codexErrorInfo === 'serverOverloaded'
+      ? { code: 'server_overloaded' }
+      : input.error).category === 'capacity'
   ) {
     return buildClassification(input, {
       kind: 'capacity',

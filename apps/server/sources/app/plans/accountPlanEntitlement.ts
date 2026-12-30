@@ -13,11 +13,12 @@ import { log, warn } from '@/utils/logging/log';
 import { storageSql } from '@/storage/storageSql';
 import { configuredHomeMonitorSqlPredicate } from '@/app/workers/homeMonitorStorage';
 
-import { isSandboxPlanSource, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
+import { isSandboxPlanSource, markAccountChangedForPlanInTx, markAccountsChangedForPlanInTx, SANDBOX_PLAN_SOURCES, writeAccountPlanStatesInTx, type AccountPlanStateWriteEntry } from './accountPlanState';
 
 import {
     resolveAccountAllowances,
     resolveAccountPlan,
+    isSelfHostedLimitTable,
     resolveLimitTable,
     resolveTeamPlanLimits,
     withTeamAnalyticsPoolLimit,
@@ -306,6 +307,7 @@ export function managedServerEnrollmentKey(accountId: string, machineId: string)
 }
 
 export async function clearManagedServerEnrollmentsInTx(tx: Tx, accountId: string): Promise<void> {
+    await tx.machineRepairCredential.deleteMany({ where: { machine: { accountId } } });
     await tx.simpleCache.deleteMany({ where: { key: { startsWith: managedServerEnrollmentPrefix(accountId) } } });
 }
 
@@ -322,6 +324,25 @@ function managedServerEnrollmentRows(accountScope: Prisma.Sql, accountId: Prisma
           AND machine.${id('revokedAt')} IS NULL AND machine.${id('replacedByMachineId')} IS NULL
     `;
     return { scope, enrolled };
+}
+
+export async function* listInactiveManagedServerEnrollmentMachines(store: Pick<Tx, '$queryRaw'>, value: string, pageSize: number) {
+    const { sql, identifier: id } = storageSql();
+    let afterId: string | undefined;
+    while (true) {
+        const { scope } = managedServerEnrollmentRows(sql.sql`enrollment.${id('value')} = ${value}
+            AND machine.${id('active')} = false
+            ${afterId === undefined ? sql.empty : sql.sql`AND machine.${id('id')} > ${afterId}`}`, sql.sql`machine.${id('accountId')}`);
+        const rows: Array<{ id: string; accountId: string; lastActiveAt: Date }> = await store.$queryRaw(sql.sql`
+            SELECT machine.${id('id')}, machine.${id('accountId')}, machine.${id('lastActiveAt')}
+            ${scope}
+            ORDER BY machine.${id('id')}
+            LIMIT ${pageSize}
+        `);
+        yield* rows;
+        if (rows.length < pageSize) return;
+        afterId = rows[rows.length - 1]!.id;
+    }
 }
 
 function accountManagedServerEnrollmentRows(accountId: string) {
@@ -471,7 +492,7 @@ export async function countAccountsServerMonitorsInTx(tx: Tx, accountIds: readon
 }
 
 export function resolveAlwaysOnPlan(table: ResolvedLimitTable, plan: PlanDefinitionV1 | null, graceEndsAt: Date | null = null) {
-    const selfHosted = table.plans.size === 0;
+    const selfHosted = isSelfHostedLimitTable(table);
     const monthlyOffer = readAlwaysOnMonthlyOffer(table.config);
     const active = monthlyOffer !== null && plan?.id === monthlyOffer.plan.id && graceEndsAt === null;
     return { selfHosted, monthlyOffer, status: selfHosted ? 'included' as const : active ? 'active' as const : 'available' as const };
@@ -592,9 +613,19 @@ export async function setManagedServerEnrollmentInTx(
     const keys = machineIds.map(machineId => managedServerEnrollmentPrefix(accountId) + machineId);
     if (!input.enabled) {
         await lockAlwaysOnCapacityInTx(tx, [accountId]);
+        let removed = 0;
         for (const chunk of portableQueryChunks({ values: keys, bindingsPerValue: 1 })) {
-            await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+            const result = await tx.simpleCache.deleteMany({ where: { key: { in: [...chunk] } } });
+            removed += result.count;
         }
+        for (const chunk of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
+            await tx.machineRepairCredential.deleteMany({ where: { machineId: { in: [...chunk] } } });
+        }
+        const { retireManagedRepairHomeMonitorsInTx } = await import('@/app/workers/homeMonitorPlacement');
+        const { eraseManagedRepairReturnsInTx } = await import('@/app/machines/machineAutomaticRestart');
+        await retireManagedRepairHomeMonitorsInTx(tx, accountId, machineIds);
+        await eraseManagedRepairReturnsInTx(tx, accountId, machineIds);
+        if (removed > 0) await markAccountChangedForPlanInTx(tx, accountId);
         return null;
     }
     const table = resolveLimitTable(await readHomeEffectiveEnv({ tx }));
@@ -621,6 +652,7 @@ export async function setManagedServerEnrollmentInTx(
     for (const chunk of portableQueryChunks({ values: missingKeys, bindingsPerValue: 2 })) {
         await tx.simpleCache.createMany({ data: chunk.map(key => ({ key, value: 'alwaysOn' })) });
     }
+    if (missingKeys.length > 0) await markAccountChangedForPlanInTx(tx, accountId);
     return null;
 }
 
@@ -697,6 +729,22 @@ export async function readSeatedComputeTeamsInTx(tx: Tx, accountId: string, now:
             team: plansDecide ? { ...paidTeamWhere(now), planVoiceBillingBlocked: false } : { archivedAt: null } },
         select: { team: { select: { id: true, name: true, planEndsAt: true, managedDefaults: true } } }, orderBy: { teamId: 'asc' },
     });
+}
+
+/** Only a current member gets the seat remedy for a paid Team. */
+export async function isPaidComputeTeamGuestInTx(tx: Tx, accountId: string, teamId: string, now: Date): Promise<boolean> {
+    return (await readPaidComputeTeamGuestTeamsInTx(tx, accountId, now, teamId)).length > 0;
+}
+
+/** The paid Teams that can give this current guest a seat. */
+export async function readPaidComputeTeamGuestTeamsInTx(tx: Tx, accountId: string, now: Date, teamId?: string) {
+    const memberships = await tx.teamMembership.findMany({
+        where: { accountId, ...(teamId === undefined ? {} : { teamId }),
+            ...EFFECTIVE_TEAM_MEMBERSHIP_WHERE, role: 'guest', team: paidTeamWhere(now) },
+        select: { team: { select: { id: true, name: true } } },
+        orderBy: { teamId: 'asc' },
+    });
+    return memberships.map(({ team }) => team);
 }
 
 /**
@@ -1157,8 +1205,7 @@ export class HostedGrowthPlacementPlanError extends Error {
 export async function requireHostedGrowthPlacementPlanInTx(tx: Tx, accountId: string, env: NodeJS.ProcessEnv, now = new Date()): Promise<void> {
     const hosted = await readHostedAccountLimitsInTx(tx, accountId, env, now, { includeVoiceBilling: false });
     if (!hosted.ok) throw new HostedGrowthPlacementPlanError(hosted.error);
-    if (hosted.allowances.growthGscSyncsPerMonth.kind === 'disabled'
-        && hosted.allowances.growthSocialJobsPerMonth.kind === 'disabled') {
+    if (Object.values(GROWTH_LIMIT_KEY_BY_METRIC).every(key => hosted.allowances[key].kind === 'disabled')) {
         throw new HostedGrowthPlacementPlanError('growth_plan_required');
     }
 }

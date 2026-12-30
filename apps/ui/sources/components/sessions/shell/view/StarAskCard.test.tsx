@@ -50,6 +50,18 @@ describe('StarAskCard', () => {
     });
 
     it.each([
+        ['web', 'supporterAsk.openGithub'],
+        ['pending', 'supporterAsk.starring'],
+    ] as const)('announces the visible Star action in the %s state', async (state, label) => {
+        const { StarAskCard } = await import('./StarAskCard');
+        const { t } = await import('@/text');
+        const screen = await renderScreen(
+            <StarAskCard presentation={STAR} state={state} primary={vi.fn()} dismiss={vi.fn()} onThanksFinished={vi.fn()} />,
+        );
+        expect(screen.findHostByTestId('session-supporter-ask-star')?.props.accessibilityLabel).toContain(t(label));
+    });
+
+    it.each([
         ['star', STAR],
         ['supporter prompt', { kind: 'supporter_prompt' }],
     ] as const)('offers Not now beside the ask on the %s card, closing it like the ×', async (_name, presentation) => {

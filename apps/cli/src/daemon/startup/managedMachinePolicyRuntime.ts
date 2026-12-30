@@ -14,8 +14,8 @@ import { readRunningManagedDelete } from '@/machines/managed/runningDeletes';
 import { logger } from '@/ui/logger';
 import type { createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
-    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema,
-    type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
+    ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema, MANAGED_PENDING_ACQUISITIONS_HEADER_V1,
+    type ManagedPendingAcquisitionWakeV1, type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
 
 export type ManagedMachinePolicyCensus = ReturnType<typeof ManagedPolicyCensusOutputV1Schema.parse>;
 
@@ -39,7 +39,8 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
         ...(input.target ? { target: input.target } : {}),
         ...(input.nativeCredentialManagedId ? { includeNativeCredentialBindings: true } : {}) });
     const response = await axios.post<unknown>(`${input.serverUrl}/v1/machines/managed/controller/policies`, body,
-        { headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json' },
+        { headers: { Authorization: `Bearer ${input.token}`, 'Content-Type': 'application/json',
+            ...(!body.target && !body.includeNativeCredentialBindings ? { [MANAGED_PENDING_ACQUISITIONS_HEADER_V1]: '1' } : {}) },
             validateStatus: () => true, ...(input.signal ? { signal: input.signal } : {}) });
     input.signal?.throwIfAborted();
     if (response.status < 200 || response.status >= 300) {
@@ -47,9 +48,23 @@ export async function readManagedMachinePolicyCensus(input: Readonly<{
         throw new ManagedMachineControllerError(refusal.success ? refusal.data.code : 'admission_unavailable', response.status);
     }
     const census = ManagedPolicyCensusOutputV1Schema.parse(response.data);
-    if ([...census.machines, ...census.targets, ...(census.presetAcquisitions ?? [])].some(item => item.homeId !== body.homeId
-        || item.controller && (item.controller.machineId !== body.controller.machineId
-            || item.controller.installationId !== body.controller.installationId))) {
+    const matchesController = (controller: ManagedControllerV1 | undefined) => !controller
+        || isDeepStrictEqual(controller, body.controller);
+    const isWakeOffer = (machine: ManagedMachineV1) => !body.target && !body.includeNativeCredentialBindings
+        && census.targets.some(target => target.origin.kind === 'session-input' && target.managedId === machine.id
+            && target.expectedIntentRevision === machine.intentRevision && target.enrolledMachineId === machine.enrolledMachineId
+            && isDeepStrictEqual(target.controller, machine.controller));
+    const pending = census.pendingAcquisitions ?? [];
+    const selected = body.managedIds ? new Set(body.managedIds) : body.managedId ? new Set([body.managedId]) : undefined;
+    if ([...census.machines, ...census.targets, ...(census.presetAcquisitions ?? []), ...pending].some(item => item.homeId !== body.homeId)
+        || pending.some(item => body.target || body.includeNativeCredentialBindings || !matchesController(item.controller)
+            || (selected && !selected.has(item.managedId)))
+        || census.machines.some(machine => !matchesController(machine.controller) && !isWakeOffer(machine))
+        || census.targets.some(target => !matchesController(target.controller)
+            && !census.machines.some(machine => machine.id === target.managedId && isWakeOffer(machine)
+                && target.origin.kind === 'session-input' && target.expectedIntentRevision === machine.intentRevision
+                && isDeepStrictEqual(target.controller, machine.controller)))
+        || census.presetAcquisitions?.some(item => !matchesController(item.controller))) {
         throw new ManagedMachineControllerError('controller_unavailable');
     }
     return census;
@@ -104,6 +119,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     supportsNativeLifetimeRenewal?: (machine: ManagedMachineV1, signal: AbortSignal) => Promise<boolean>;
     /** Acquires and binds a preset sandbox for admitted work. */
     acquirePresetForRun?: (wake: ManagedPresetAcquisitionWakeV1, signal: AbortSignal) => Promise<void>;
+    acquirePendingCreation?: (wake: ManagedPendingAcquisitionWakeV1, signal: AbortSignal) => Promise<void>;
     onSettled?: () => void;
     onUnavailable?: (error: unknown) => void;
 }>) {
@@ -111,7 +127,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     // These are actual outstanding driver lifetimes, not a copied activity or intent store.
     const active = new Map<string, { signature: PolicySchedulingFacts; cancel: AbortController; task: Promise<void>;
         retentionRequestId?: string }>();
-    const activePresetAcquisitions = new Map<string, { cancel: AbortController; task: Promise<void> }>();
+    const activeAcquisitions = new Map<string, { wake?: ManagedPendingAcquisitionWakeV1; cancel: AbortController; task: Promise<void> }>();
     let stopped = false;
     let changed = false;
     let currentnessRequested = false;
@@ -151,12 +167,26 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             if (enrolledId && managedIdByEnrolledMachineId.get(enrolledId) === id) managedIdByEnrolledMachineId.delete(enrolledId);
             enrollments.delete(id);
         }
-        for (const machine of census.machines) if (machine.enrolledMachineId) {
+        const isForeign = (machine: ManagedMachineV1) => params.executorMachineId !== undefined
+            && !!machine.controller && machine.controller.machineId !== params.executorMachineId;
+        for (const machine of census.machines) if (machine.enrolledMachineId && !isForeign(machine)) {
             enrollments.set(machine.id, machine.enrolledMachineId);
             managedIdByEnrolledMachineId.set(machine.enrolledMachineId, machine.id);
         }
         const current = new Set<string>();
         async function reconcileRow(machine: ManagedMachineV1) {
+            const foreign = isForeign(machine);
+            const prior = active.get(machine.id);
+            if (!foreign && prior?.signature.purpose === 'accepted-input-start' && !prior.cancel.signal.aborted
+                && params.executorMachineId !== undefined && machine.controller?.machineId === params.executorMachineId
+                && prior.signature.controller && prior.signature.controller.machineId !== params.executorMachineId
+                && machine.enrolledMachineId === prior.signature.enrolledMachineId && !machine.archivedAt
+                && isDeepStrictEqual(machine.resource, prior.signature.resource)) {
+                // Publication of this driver's claim can beat the admission response.
+                current.add(machine.id);
+                return;
+            }
+            if (foreign && !firstWakeTargets.has(machine.id)) return;
             const continuationRequestId = retentionContinuations.get(machine.id);
             // An admitted retention driver keeps its own Delete while it is here.
             // After a restart, the managing computer resumes the same request as cleanup.
@@ -174,7 +204,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             let renewalEligible: boolean | undefined;
             // A controller may have missed host/native power changes while down.
             // Inspect once at this connection boundary, never on our own report push.
-            if (refreshObservations && machine.controller && machine.creationState === 'active' && bound
+            if (!foreign && refreshObservations && machine.controller && machine.creationState === 'active' && bound
                 && params.reconcileObservation) {
                 try {
                     machine = await params.reconcileObservation(machine, lifetime.signal, eligible => { renewalEligible = eligible; });
@@ -185,7 +215,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 lifetime.signal.throwIfAborted();
             }
             const scheduleNew = schedulingIds === null || schedulingIds.has(machine.id);
-            if (scheduleNew && machine.creationState === 'active' && bound
+            if (!foreign && scheduleNew && machine.creationState === 'active' && bound
                 && (nativeManagedIds === null || nativeManagedIds.has(machine.id))) {
                 try {
                     await params.reconcileNativeCredentials?.(machine, lifetime.signal);
@@ -225,7 +255,6 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 enrolledMachineId: machine.enrolledMachineId, retention: machine.retention,
                 wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage, purpose: purpose.kind,
                 ...(purpose.kind === 'accepted-input-start' ? { origin: purpose.target.origin } : {}) };
-            const prior = active.get(machine.id);
             const runningDelete = unstartedDelete ? readRunningManagedDelete(machine.homeId, machine.id) : undefined;
             if (runningDelete) {
                 // Usually their own request is still at it. Look again when it has ended.
@@ -326,40 +355,52 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             const entry = active.get(id);
             if (entry && !current.has(id)) abortPolicy(id, entry.cancel, 'policy_target_missing');
         }
-        if (params.acquirePresetForRun) {
-            const wakes = census.presetAcquisitions ?? [];
-            const currentPresetRequestIds = new Set<string>();
-            for (const wake of wakes) {
-                const requestId = wake.runId;
-                currentPresetRequestIds.add(requestId);
-                if (activePresetAcquisitions.has(requestId)) continue;
-                const cancel = new AbortController();
-                const onStop = () => cancel.abort(lifetime.signal.reason);
-                lifetime.signal.addEventListener('abort', onStop, { once: true });
-                if (lifetime.signal.aborted) onStop();
-                const entry = { cancel, task: Promise.resolve() };
-                entry.task = (async () => {
-                    try {
-                        cancel.signal.throwIfAborted();
-                        await params.acquirePresetForRun!(wake, cancel.signal);
-                    } catch (error) {
-                        if (!cancel.signal.aborted) params.onUnavailable?.(error);
-                    } finally {
-                        lifetime.signal.removeEventListener('abort', onStop);
-                        if (activePresetAcquisitions.get(requestId) === entry) {
-                            activePresetAcquisitions.delete(requestId);
-                        }
-                        params.onSettled?.();
-                    }
-                })();
-                activePresetAcquisitions.set(requestId, entry);
-            }
-            if (managedIds === null) {
-                for (const [requestId, entry] of activePresetAcquisitions) {
-                    if (!currentPresetRequestIds.has(requestId) && !entry.cancel.signal.aborted) {
-                        entry.cancel.abort();
-                    }
+        const currentAcquisitions = new Set<string>();
+        const recordAcquisition = (key: string, run: (signal: AbortSignal) => Promise<void>, wake?: ManagedPendingAcquisitionWakeV1) => {
+            currentAcquisitions.add(key);
+            if (activeAcquisitions.has(key) || (wake && schedulingIds !== null && !schedulingIds.has(wake.managedId))) return;
+            const cancel = new AbortController();
+            const onStop = () => cancel.abort(lifetime.signal.reason);
+            lifetime.signal.addEventListener('abort', onStop, { once: true });
+            if (lifetime.signal.aborted) onStop();
+            const entry = { wake, cancel, task: Promise.resolve() };
+            activeAcquisitions.set(key, entry);
+            entry.task = (async () => {
+                try {
+                    cancel.signal.throwIfAborted();
+                    await run(cancel.signal);
+                } catch (error) {
+                    if (!cancel.signal.aborted) params.onUnavailable?.(error);
+                } finally {
+                    lifetime.signal.removeEventListener('abort', onStop);
+                    if (activeAcquisitions.get(key) === entry) activeAcquisitions.delete(key);
+                    params.onSettled?.();
                 }
+            })();
+        };
+        const { acquirePresetForRun, acquirePendingCreation } = params;
+        if (acquirePresetForRun) {
+            for (const wake of census.presetAcquisitions ?? []) {
+                recordAcquisition(`run:${wake.runId}`, signal => acquirePresetForRun(wake, signal));
+            }
+        }
+        if (acquirePendingCreation) {
+            for (const wake of census.pendingAcquisitions ?? []) {
+                recordAcquisition(`creation:${wake.managedId}`, signal => acquirePendingCreation(wake, signal), wake);
+            }
+        }
+        // Registration removes the pending wake while the same incumbent still reports its final observation.
+        for (const machine of census.machines) {
+            const key = `creation:${machine.id}`;
+            const wake = activeAcquisitions.get(key)?.wake;
+            if (wake && machine.enrolledMachineId && machine.creationState === 'active' && machine.desired === 'start'
+                && !machine.archivedAt && machine.intentRevision === wake.expectedIntentRevision
+                && isDeepStrictEqual(machine.controller, wake.controller)) currentAcquisitions.add(key);
+        }
+        for (const [key, entry] of activeAcquisitions) {
+            if ((managedIds === null || (entry.wake && managedIds.has(entry.wake.managedId)))
+                && !currentAcquisitions.has(key) && !entry.cancel.signal.aborted) {
+                entry.cancel.abort();
             }
         }
     };
@@ -373,7 +414,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 // Coalesced publications can recheck more incumbents without
                 // widening which rows the scheduling notification can admit.
                 const managedIds = currentnessRequested && schedulingIds !== null
-                    ? new Set([...schedulingIds, ...active.keys()]) : schedulingIds;
+                    ? new Set([...schedulingIds, ...active.keys(), ...[...activeAcquisitions.values()].flatMap(entry => entry.wake ? [entry.wake.managedId] : [])]) : schedulingIds;
                 currentnessRequested = false;
                 const refreshObservations = observationRefreshRequested;
                 observationRefreshRequested = false;
@@ -382,7 +423,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
                 try {
                     if (params.isAvailable?.() === false) {
                         for (const [id, entry] of active) abortPolicy(id, entry.cancel, 'controller_unavailable');
-                        for (const [, entry] of activePresetAcquisitions) {
+                        for (const entry of activeAcquisitions.values()) {
                             if (!entry.cancel.signal.aborted) entry.cancel.abort();
                         }
                         continue;
@@ -406,7 +447,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         managedIds?: readonly string[];
         nativeManagedIds?: readonly string[];
     }> = {}) => {
-        if (stopped || (managedIds?.length === 0 && (!recheckIncumbents || active.size === 0))) return;
+        if (stopped || (managedIds?.length === 0 && (!recheckIncumbents || (active.size === 0 && activeAcquisitions.size === 0)))) return;
         changed = true;
         currentnessRequested ||= recheckIncumbents;
         if (observationRefreshRequested || !managedIds) schedulingInvalidations = null;
@@ -467,7 +508,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
             await pump;
             await Promise.all([
                 ...[...active.values()].map(entry => entry.task),
-                ...[...activePresetAcquisitions.values()].map(entry => entry.task),
+                ...[...activeAcquisitions.values()].map(entry => entry.task),
             ]);
         },
     };

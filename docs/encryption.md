@@ -17,6 +17,26 @@ For transport and event shapes, see `protocol.md`. For HTTP endpoints, see `api.
 - [Encryption Transport and Wire Formats](encryption-wire.md)
 - [Server At-Rest Sealing](encryption-server.md)
 
+Full computers verify the published Iroh endpoint of an encrypted peer that
+folder sync or a private service identifies as belonging to the same Account.
+A handoff exporter with live encryption keys for the Session's Account requires
+the receiver to prove that it belongs to that Account. The proof binds the
+Account, Machine, and endpoint IDs using the current Account key or an
+installation signing key confirmed by an Account-sealed binding.
+For ordinary file transfers and incoming private service forwards, Happier relies
+on the Home’s authorization for the connection’s identity.
+
+A new folder link takes the peer's custodian from the Home. A retained peer
+custodian takes precedence over the current Machine listing. When a saved folder
+link only holds Machine and folder IDs, or a private service connection only
+holds a Machine ID, Happier uses the Home's Machine listing to identify an
+own-Account peer. Hosted temporary computers with a Home-issued V2 binding lack
+the Account seal required by this check.
+
+If the endpoint proof is missing, update Happier on that computer or sign in
+there again. If it is Restricted, add it again. Add a Restricted computer again
+after Account encryption was turned off or after replacing the recovery key.
+
 ## Authorship of saved executable content
 
 Automatic execution of personal E2EE saved Workflows, Machine Presets and
@@ -29,11 +49,22 @@ once, copy the Workflow using **Copy to → Yours** and use the copy, or create
 the Environment again. The creating device chooses the Environment ID
 before sealing the header. Older clients may omit the ID at creation.
 
-Root-holding writers use SELF for new personal content and new hosted plugin
-UI archives. Turning encryption on also uses SELF for the owner’s existing
+An automatic own-server Deploy requires the Account's authorship proof when it
+activates an encrypted personal Domain or uses its URL in Environment variables.
+The Domain's private header names the Environment it was saved for. Happier
+preserves the proof when it settles the Domain after activation. Removal and
+its verification can finish for older Domains, including when a pull request
+closes and Happier tears down its preview. To publish an older Domain again,
+add it again from Domains. Pressed Deploys, Team Domains and plain Accounts
+use their existing admission paths.
+
+Writers holding the content root can use SELF when saving personal Workflows,
+Prompts, Skills and Memory documents, when publishing Reviews, and when
+publishing new hosted plugin UI archives. Turning encryption on also uses SELF for the owner’s existing
 personal Workflows, Machine Presets and Deployment Environments. A paired
-device without the content root continues to use its existing seal. Plain
-Accounts and starts initiated by a person retain their
+device without the content root must link again before publishing a hosted
+plugin UI archive. Other supported writes from that device use their existing
+seals. Plain Accounts and starts initiated by a person retain their
 existing admission paths, with one exception: an encrypted Account's start on a
 computer its Home provides runs without the person reviewing the content on that
 computer, so the App requires the SELF envelope before the Home is asked for the
@@ -44,9 +75,11 @@ migration and admission. Foreign and Team items retain their shared admission
 path.
 
 A SELF copy proves the author only when it opened with the key purpose of the
-kind in the item's decrypted header (`resolveArtifactDataKeyPurposeV1`): Reviews
-use `review`, plugin archives `plugin-archive`, Account Notices `account-notice`
-and every other Artifact `artifact`. Older Reviews and archives sealed for
+kind in the item's decrypted header (`isArtifactAuthoredByOwnKeyCopyV1`).
+Reviews use `review`, plugin archives use `plugin-archive`, and Account Notices
+use `account-notice`. Prompts, Skills and Memory documents use `library-item`
+bound to the item's ID. The default Artifact purpose is `artifact`.
+Older Reviews and archives sealed for
 `artifact` still open but carry no authorship, so such a Review's key isn't lent
 to another person's computer and such an archive has to be published again.
 
@@ -89,6 +122,11 @@ details; this list is the overview.
   retrieve that history through Usage. Commands, arguments, questions and
   answers follow the Session's encryption mode.
 - **The Home decides when a saved Workflow starts.**
+  The Home also says which trigger started it, just as it supplies the time.
+  For a Session lifecycle trigger that covers a whole Project or computer, the Home supplies the originating Session.
+- **Which of your accounts in a Pool is in use is the Home's answer.**
+- **The danger level of a hosted plugin's Action comes from the Home's
+  list entry.**
 - **Requests to an AI account through the sharer's computer go to the computer the Home names.**
 - **An older genuine record or request can be repeated.** The content is
   authentic, but encryption alone does not prove that it is the newest one.
@@ -114,7 +152,10 @@ details; this list is the overview.
   signs that person in. A dishonest Home could act on the shared computer under
   the name of a person you chose, within the access you gave them.
   On a computer added as Restricted, the Home alone says which of the people you
-  chose starts something there.
+  chose starts something there. For a Restricted Session Shell, the Home
+  signs the Session and its receiving installation together. The app seals the
+  action transport key to that installation. The Session Shell uses neither the
+  requester’s Happier sign-in nor their Account key.
 - **Somebody who was given a computer's key and also controls the Home can work
   there as its owner.** Direct computer commands, such as running a shell command,
   accept that key together with the Home's word about who is asking. Showing the
@@ -131,6 +172,8 @@ details; this list is the overview.
   to that computer. The Home can't read it. Memory stays out when it is off for the
   Session. The documents and the design system of the Project you start in go the same way,
   also a Team's, as far as you may open them.
+  If a Review of a Document runs on somebody else's computer, that computer's owner can read the
+  reviewed Document's text during the Review and after it finishes.
 - **The owner of somebody else's computer can also read the settings and secrets of the Project
   your Session works in there.** Your device sends that one Project's setup, with the values of your
   own secrets it uses, sealed to that computer in the Session's `startProject` grant. A secret
@@ -147,10 +190,26 @@ details; this list is the overview.
   it when nothing proves who saved that Environment, so a dishonest Home could choose what then
   runs on your computer. A Deploy that starts by itself requires that proof for everything the Home
   shows as your own.
-  In 0.3, when the encrypted Environment has a secret anchor, each grant used by that
-  automatic Deploy must also have been sealed for that anchor and exact grant subject.
+  In 0.3, when the encrypted Environment has a secret anchor, each Environment secret
+  grant opened by a Deploy, backup, or Domain job must have been sealed for that anchor
+  and exact grant subject.
   For grants saved by earlier 0.3 development builds, save the Variables again from a
   device that can read their sources.
+- **A Team can keep shared deployment content when its author deletes their Account.** A remaining
+  Team member with read access to the Project Source can keep shared content with an envelope
+  for their current key. Private provenance requires a member who can manage the Source and has
+  a current envelope for that provenance. The Delete account review names Environments that will be
+  removed because their settings or selected runtime settings are unreadable. It also names
+  Environments that will lose other deployment details. You can go back and share access before
+  confirming. What is running stays on its computer or platform. The Team can enable its own
+  automatic Deploy and choose replacements for private connections. If a Team already owns an
+  encrypted item and nobody else can open it, the review names the item and affected Environments.
+  To keep an item, go back and share it with someone in the Team. An active Team member or an
+  authorized guest with a usable current copy of the key can keep the item in the Team.
+  Suspended Team members do not count as able to open these items. The Home retires items only
+  after the request confirms their reviewed Artifact IDs. If another item loses its last opener after
+  review, the Home refuses deletion and returns the current list. The administrator's review shows
+  the Team and item count. It shows item titles only for items the administrator can already open.
 - **When a saved Workflow starts is the Home's word.** An Action or Workflow that starts by itself
   still needs content your Account made.
 - **An AI account used through its owner's computer** is reached on the computer the Home names.
@@ -195,8 +254,9 @@ details; this list is the overview.
   your recovery key.** If the first request already created it and you replaced your
   recovery key before retrying, open the existing Discussion from the list.
 - **The person who shared a Discussion gives its key to later members.** Somebody who joins a
-  Team after a Discussion was shared with it can open the Discussion once the person who shared
-  it has opened it again. After an owner transfer, or when an admin who shared it leaves, later
+  Team after a Discussion was shared with it, or signs in after receiving an invitation, can
+  read it once the person who shared it has Happier open on the same Home. After an owner transfer,
+  or when an admin who shared it leaves, later
   members wait until somebody who can share it shares it once more. At the first share of a
   Discussion whose title doesn't say yet which one it is, such as a review through a link, the
   Home can put another of your Discussions without such a title in its place.
@@ -222,10 +282,33 @@ details; this list is the overview.
 - **Turning encryption on takes over what is stored.** Everything the Home had
   stored for the Account until then is encrypted as the person's own content.
 - **Whether an item is yours, a Team's or another person's is the Home's answer.**
-  Automatic deploys follow that answer each time, and so do a Workflow started by
-  an Action and a Preset used outside a saved trigger. Triggers compare it with the
-  owner that was saved for their Workflow, their Preset, and a preview's template
-  and its preview.
+  A Workflow started by an Action and a Preset used outside a saved trigger follow
+  that answer. Saved triggers compare it with the owner they saved for their
+  Workflow, Preset, preview template and preview. For encrypted Accounts, saved
+  triggers also record the owners of fixed Environments, including a promotion's
+  source and destination. An automatic deployment
+  checks the Environment, its target Links and its Domains against the selected
+  Environment's Account owner. When it opens your own encrypted content, it
+  also checks that your Account saved it. Shared content can belong to the
+  selected Environment's owner. Team content and deployment receipts follow
+  their existing grants. If an Environment has a new owner, open the trigger
+  and save it again.
+- **The Home can open a sign-in you allow for scheduled Social posts or the daily Search Console sync.**
+  Your own "Allow Home to …" stores a server-readable permission for one connected account and one purpose,
+  because the Home does this work while your computers are off. A sign-in stored with end-to-end encryption
+  can't be used this way. In 0.3 the Broker publishes no posts. A Search Console schedule can move to a private
+  Broker instead: the isolated worker then holds the Google sign-in and the Home receives only the result
+  for that Site ([setup](encryption-server.md#move-a-cloud-search-console-schedule-to-the-private-broker)).
+- **Visitor tests and feature flags: the Home reads what it has to hand out.** It decides per visitor which
+  version of a page or app they get, often while your computers are off. So it can read the published values,
+  the rules (named people, group ids and shares), the names your app gives its groups, the test's dates, and
+  who published when. This holds for encrypted Accounts too. A change's title, its description and drafts you
+  haven't published stay in a sealed Artifact. The Home can't read the name of an encrypted Domain, so the
+  person who publishes names the allowed address.
+  To count a test on its end date, the Home also keeps the event and property names of the goal and the limits,
+  and the numbers of the result. A filter value, such as `plan = pro`, is only accepted when the Accounts of the
+  owner and of the person who starts the test are Plain. If one of them turns on encryption, the Home removes
+  that counting plan and cancels the count.
 - **Operational facts stay visible.** The Home sees ids, times, sizes and
   states it needs to route work, including an Agent's own conversation id in
   diagnostics. In 0.2, remote diagnostics enabled by the person could include
@@ -326,7 +409,8 @@ sent. A signing key derived from it signs each call: Home, Account, token, Actio
 input, target, request id and time.
 
 The caller seals the call for the computers in the statement. For a Session it adds
-that Session's key. The computer
+that Session's key unless the call is an exact Session Status read and the verified
+token rules don't allow Transcript. The computer
 (`openOwnLimitedTokenRequest` in `apps/cli/src/daemon/sessionEncryption/ownMachineAccountKeys.ts`)
 then checks, in one place:
 
@@ -337,7 +421,10 @@ then checks, in one place:
   the rules the Home reports. If the two differ, the answer asks the person to open
   the token in Happier and save it again;
 - for a call addressed to a Session, the key that came with it is the one the Account
-  itself made for that Session. A call addressed to the computer can name a Session in
+  itself made for that Session. The exact Status exception carries no key, checks the
+  signed request at Home, and returns server-visible state without the title or other
+  private fields. It doesn't fall back to a full Session read or the computer's sign-in.
+  A call addressed to the computer can name a Session in
   its input without that key; it then reaches no content, only Actions such as Stop
   that the statement allows.
 
@@ -351,10 +438,25 @@ sign-in. A definition the token sends itself is refused. The steps of an accepte
 need no further proof, also for a full-access token: the computer opens only Runs that
 were made with the Account's keys.
 
-The call then runs without the Account's keys. Only creating a new Session, starting
-such a Workflow, proving a message so that it can wake a stopped Session, and a
-background Run without a Session use the computer's own sign-in. The token's model and permission limits apply to that
-Run too. A Session its person stopped stays stopped, and the caller is told so. A start
+`workflow.run.get` and `workflow.run.list` use the same signed path. If no target is
+selected, the SDK and CLI use the sole computer in the signed statement or ask the
+caller to choose one. The computer uses the Account's Workflow Run readers and seals
+the reply. Workflow IDs in the grant apply only to `workflow.trigger.run_now`.
+Action and target limits still apply to reads.
+
+An encrypted detached Review can start on the token holder's own computer when its
+limited grant allows `review.start` and has no target limits. The computer uses its
+Account sign-in to read reviewer availability and seal the Review record. For
+several Agents, the computer also seals and runs the Workflow generated for that
+Review. The token can only start that Workflow through `review.start`. Starting with
+`then: 'fix'` requires `review.apply`, and assigning a person requires `review.reviewers.set`.
+`review.get` can read only a Review created by the same token on that installation.
+The computer opens the requested rounds and findings and seals the reply for the call.
+
+Most calls run without the Account's keys. Creating a new Session, starting such a
+Workflow, reading Workflow Runs, proving a message so that it can wake a stopped
+Session, and a background Run without a Session use the computer's own sign-in. The token's
+model and permission limits apply to that Run too. A Session its person stopped stays stopped, and the caller is told so. A start
 that names a managing Session or a discussion is
 refused, because those bring in documents only the Account's keys open. A creation key
 belongs to the token that used it. Afterwards the computer seals the Session key for the token,
@@ -367,9 +469,7 @@ Not covered:
   revocation, or keeps an older set of rules, can let the token go on until then.
 - A Home can deliver a genuine call again, without a time limit. The computer doesn't
   check the request's time.
-- The Home says which stored key belongs to which Session. A dishonest Home that
-  works together with the token's holder can hand out the key of another of your
-  Sessions.
+- Limited API tokens rely on the Home to associate each stored key with the correct Session.
 - An Agent in a Session the token started works with the owner's own access on that
   computer.
 - The Ed25519 signatures are not post-quantum. The sealed keys follow the rules
@@ -378,9 +478,13 @@ Not covered:
   limited tokens.
 - A token that makes another one, or an Embed, vouches that a Session it names runs on
   this computer. The caller must still hold that Session's key.
-- Reviews, deploys and a list of an Embed's Sessions keep their earlier refusal.
+- Deploys keep their earlier refusal. An Embed's parent key can list the Sessions its
+  folder or tags select, as far as it can read them and holds their Session key; see
+  [Embeds](embed.md).
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
+
+For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch. It can also read a Run's optional public catalog starter key. At direct admission and accepted-snapshot resolution, the Home treats an unrecognized starter key as absent and omits the Run from starter-filtered results. The Workflow definition, display summary, and results use the Run's encrypted content path. The Home can see whether the Run has a film file, its stored size, and its encryption mode. The Machine encrypts the picture, the moments marked in the film, and the reason a film was unavailable or was not kept.
 
 ## Account-mode invariant
 
@@ -422,6 +526,9 @@ implicit restore preserves that pin across credential kinds even when the Home r
 continues to refuse the unverified downgrade. Only an explicit custody write
 bound to `expectedCredentials` can reclassify that pin as historical.
 
+In 0.3 development, turning on Account encryption also clears legacy 0.2
+Automation Run failure text.
+
 Persisted `Account.encryptionMode` is the sole Account-mode authority. Neither
 `Account.publicKey === null` nor a non-null public key determines whether the Account
 is plain or E2EE. Public verification anchors may be retained without granting
@@ -445,7 +552,9 @@ key binding at creation for E2EE. Existing provider links keep their stored mode
 
 If encrypted Directory sign-up stops after the Home confirms creation, the
 App uses the recovery-key backup dialog. When ordinary Home or Directory OAuth
-sign-up loses its reply, the App checks for the Account with the generated key.
+sign-up loses its reply, or the Home answers that the one-time proof was already
+used, the App checks for the Account with the generated key. (A browser can send
+the same request again by itself when the connection closes before the reply.)
 A match resumes sign-up. An explicit Account-not-found answer lets the App discard
 the key. If the Home's answer remains unknown, the App shows the key so the person
 can save it and return to sign in to the same Account. The key stays out of the
@@ -632,12 +741,13 @@ is kept beside it and is never read again from that text.
 A start by the person's own API key goes the same way without a token. The Home checks
 the key, then signs the start under that same sign-in row; the binding names the key in
 `startedByApiTokenId`, which only says who started the Session. The Machine gets neither
-the key nor a sign-in. Because the key's limits end at the Home, the Home refuses there a
-key that limits models or permission modes, a start that needs an approval or a Before
-rule, and a start whose choices only the person's own device can open or seal to that
-Machine: a Preset or Role, a connected account, a Team credential or their own Provider (`apiTokenGuestStart.ts`). The person's own Account must be plain; an
-encrypted one is refused before a Session exists. The owner's may be encrypted: their
-sealed share record then decides, as for a start from the app.
+the key nor a sign-in. The Home checks that the key grants the exact model the
+request names. It refuses limits on permission modes, starts requiring an approval
+or a Before rule, and device-prepared choices such as a Preset or Role
+(`apiTokenGuestStart.ts`). A Team credential requires the existing consent from a
+present person. The requester's Account must be plain. If the Machine owner's
+Account is encrypted, its sealed share record decides access as it does for an
+App start.
 
 No device of the person follows such a start, so the Home writes the Session's access-key
 row for that Machine in the birth itself, with the check a device's own write meets
@@ -654,9 +764,19 @@ their current revision count; anything else is refused before the start. The Hom
 their ids and revisions into the binding it signs (`startSavedSecrets`). When the Machine
 first asks for the Session's grants, the Home seals exactly those to its installation key
 (`publishApiTokenStartSecretsInTx`) and stores them through the same `set` as a device's.
-The Machine can't name a secret itself. If the key was revoked or a secret changed before
-that first request, nothing is sealed. Connected accounts stay out: the Home has neither
-every Agent's statement of what may leave a sign-in nor the code to renew it.
+The Machine can receive only the signed selections. If the key, a selected secret,
+or a selected connection changes before the first grant is issued, the Home
+withholds the grant.
+
+For a personal connected account, the Home uses
+`acquireHostedQualifiedCredential` to resolve the chosen credential and any
+referenced Saved Secrets. It signs that credential's exact revision in
+`startConnectedAccounts` and uses the existing Session grant for the exported
+fields. A credential that needs Agent-side refresh or must stay on the person's
+own Machine is refused. For a saved Provider, the Home checks the existing
+Provider grant for the target Machine. It signs the selected catalog revision
+and model in `startProvider` and sends the selected credentials through the
+Session's Saved Secret grants.
 
 A Review an encrypted person runs on another person's Machine writes into their
 encrypted Discussion there. The start, and each new round, is admitted like any other
@@ -918,6 +1038,15 @@ different comparison. Home can still compare those tags on already sealed
 requests. Fresh replays of those retained Runs can conflict until an Account
 content migration regenerates the tag from the retained evidence.
 
+In unreleased 0.3, a durable assignment webhook with no eligible computer
+can retain the qualified issue address and the original source binding on the
+missed History row. History lists and Team readers receive the reason. The
+owning Account can open the address for a selected row. An encrypted address
+uses the same Account key history as Run evidence, and Triage reads the issue
+through the reader's selected connection before offering Fix. Switching between
+Plain and E2EE clears the retained address and preserves the missed reason.
+The person can still find the issue at its source.
+
 Follow rule sealing (`follow.set`), Follow personal
 receiver traversal/progress, and the requester Session admission Settings floor
 retain fresh authority reads.
@@ -983,6 +1112,19 @@ metadata. A refused write returns the writer's typed cause, such as
 runner never writes this ID itself. A native transcript follow in a protected
 create waits for this acknowledgement and receives its refusal.
 
+In 0.3 development, when a guest's Agent requests a saved Workflow on the
+computer running their Session, the approval waits for the guest's App.
+The stored request binds the exact revision, and the App opens it through
+the guest's access to the saved Workflow. With Full access the confirmation
+describes the guest sign-in used for this Run, as when the guest starts that
+Workflow from the App. With Restricted access the computer receives only
+the material for that Run. The App seals the selected encrypted sources and
+Run birth material to the destination installation. Plain Accounts carry
+the corresponding scope through Home. The guest's Account recovery key
+stays with the guest. The decision result returns to the asking Session
+through its usual input path, encrypted with that Session's key for an
+encrypted Session and stored as plain content for a plain Session.
+
 A finite CLI requester Account admission takes one fresh observation for the
 binding's requester Account. Concurrent admissions each issue their own fresh
 read. The same full response supplies its Settings floor; the retained encryption
@@ -996,11 +1138,38 @@ verified recovery history for that claim and clears it before creating Run state
 or calling an Action. Accepted snapshots and invocation content use the Run key.
 The owner's copy of that key is a SELF envelope, made on the owner's device with
 the Account content root. An encrypted Account's computer claims, continues or
-recovers a Run only with such a copy. A copy sealed to the Account's public key,
+recovers a Run only with such a copy.
+
+Saving a repository Workflow schedule or GitHub pull request trigger requires a
+Full computer. An encrypted Account requires the requester’s own computer and
+keeps the repository file path in the sealed trigger target.
+
+A Project's Workflow trust value keeps previously approved file digests beside the current digest in the same Account-mode envelope. Only a pinned pull-request base can use them. Removing a path from the trust value removes its earlier digests as well. Withdrawing trust for a Project clears whichever approvals exist in one Home transaction: its setup approval, its Workflow trust row including earlier file digests, or both.
+
+A copy sealed to the Account's public key,
 or a Run stored as Plain, stays readable and ends the claim with
 `waiting_for_keys`. The same rule applies where a computer passes on Run content
 by itself: to the Session that started the Run, as an automatic reply, or to
 close a preview. An Account mode change seals the copies of existing Runs the same way.
+In 0.3 development, a scheduled Account Workflow on a fixed Restricted Machine
+uses an Automation-scoped kept start. Encrypted Accounts seal two parts to the
+Machine installation. One contains the saved Workflow, purpose-specific sign-ins
+and Run key seed. The other contains the prompts, skills and MCP choices from
+the last Save. Renewal replaces the first part and can retain the second.
+Plain Accounts use the same structure protected by the Home's at-rest key.
+The first installed claim freezes both parts in the Run assignment, which
+limits later requests to that active Run. The Machine gets no requester Happier
+sign-in. When a schedule belongs to a Team's shared Project, its permission carries that Project's id, so the Home learns
+which Project it is; the work settings the person saved (numbers, fixed choices and the ID of the coordinator's Role) stay encrypted, and the installed worker opens them. For encrypted Accounts, the installed worker derives the Run key from
+the saved seed and Run ID and uses the existing accepted-snapshot recovery path.
+An ordinary Channel message can use that kept start on a fixed
+Restricted Machine, including when that Workflow has a schedule. For an
+encrypted Account, the person's own Channel daemon
+opens the saved installation recipient with the Account content root and seals
+the message for that installation. It verifies the returned Run key against the
+key derived from the current root and the saved placement before sending a reply.
+After replacing the recovery key, save the Workflow again before using that
+trigger. A reply host without the content root reports `waiting_for_keys`.
 In 0.3 development, the App also converts a retained Workflow Run's ordered
 step destination rows with their root invocation. The Home writes both in the
 Account conversion transaction. The digest stays valid because it covers the
@@ -1091,9 +1260,8 @@ domain readers, the stored-content caller declaration, and the Session layout-1
 path. Clients do not preflight stored-content server versions before Account-mode
 reads, authentication, Machine operations, hosted Sessions, Todos or Voice History.
 Account currentness, signed identity, storage policy and encryption material still
-decide whether the operation can proceed. Source presence alone is not proof that
-the complete token-only onboarding flow has passed its persistence, composed and
-platform checks. Components update together; readers retain 0.2-created data.
+decide whether the operation can proceed. Components update together and
+readers retain 0.2-created data.
 
 The server's current advertised stored-content implementation is protocol `4`,
 while protocol `2` remains the minimum compatibility floor for incumbent
@@ -1118,48 +1286,6 @@ the opaque body for Profile fields: released 0.2 writers normalize whole Profile
 through an older closed schema and can erase V2 fields even during an otherwise
 unrelated Settings write. Reads and unrelated operations remain available, and no
 parallel Profile representation or dual writer is maintained.
-
-The settled source boundary is green for genuine token-only OAuth/mTLS, the E2EE-only
-Account cipher, corrupt local-key handling, the single UI Settings normalizer, Memory
-Settings typed errors, Machine/Todo/Artifact fences and current producers, the global
-declaration, Session layout 1 across Protocol/server/CLI/UI/runtime, the
-Provider/MCP/Memory/resume/attach/prompt-Artifact consumers, and the final Connected
-Services handoff, which reports 226 tests green. Current Protocol, Server, CLI, and UI
-TypeScript 7 are green. These results do not by themselves close
-mixed-version, live, database, two-client, daemon, or platform proof.
-Account-transition amendment
-`PLAINTEXT-ACCOUNTS-2026-07-30.7` is source-green at its Protocol, server, CLI, and
-UI first-key owner/Settings/callback/storage boundaries. The UI retains one bounded,
-server-scoped OAuth or mTLS continuation, expires it explicitly, stores the callback
-pending handle before migration, and performs one exact retry from authoritative E2EE
-Settings hydration without starting a new challenge. Credentials persist before
-custody clears. The root-independent pre-provenance rerun is green at 40/40, and
-direct UI TypeScript 7 is green. The final implementation now persists the strict
-literal `migrationSubmissionAttempted?: true` marker with the pending handle before
-the first migration POST; a failed custody write produces zero POSTs. Only a
-definitive first-submission 4xx except 408/429 may clear custody. Ambiguous transport,
-5xx, 408/429, commit-observed/post-persist failures, and every later failure retain
-custody. The root-independent final rerun is green at 45/45, direct UI TypeScript 7 is
-green, and the scoped diff check is green pre-gap evidence. The two source corrections
-have since landed: first-key resume owns one exact POST per resume with hidden API
-backoff disabled only for this path, and marked active-server mismatch retains custody
-before rejection with zero POST/persist/clear while unmarked mismatch keeps prior
-cleanup. Module-local mutation serialization and bounded primary→legacy→global lookup
-close the stale-state race and legacy-reader omission; root-independent evidence is
-67/67 including exact concurrency, direct UI TypeScript 7, and scoped diff green.
-Cross-tab/worker serialization remains a platform residual. Approved amendment
-`PLAINTEXT-ACCOUNTS-2026-07-31.8` closes the logout/account-replacement decision:
-ordinary logout and different-token replacement must fail before credential or app
-state mutation and route to **Finish encryption setup** while marked custody exists.
-Successful same-token recovery keeps the user signed in for recovery-key backup/copy.
-Only a separately confirmed destructive abandonment may exact-clear that marked
-record before credentials are removed or replaced; its warning must state that E2EE
-may already have committed and discarding the pending key may permanently lose
-Account access. Token invalidation is not safe abandonment. Amendment `.9` is the
-current approved contract and extends these `.8` outcomes. The
-[canonical plaintext-accounts plan](../.project/plans/happier-plaintext-accounts-keyless-external-auth-and-account-data-envelopes-2026-02-23.md)
-owns mutable execution status, exact source evidence, and open database/live/platform
-gates. Source evidence described here does not by itself activate the feature.
 
 ### Key ownership
 
@@ -1300,6 +1426,18 @@ mode owners consume it (UI `readAccountEncryptionCurrentness` and
 writers keep consuming those owners and add no check of their own. Custody comes from
 the credential the caller holds; a CLI caller that holds only a bearer reads the
 stored credential for that bearer.
+
+In 0.3 development, this admission also applies before a Home's plaintext-only
+policy can select the mode for a new CLI Session. An encrypted start requires an
+encrypted receipt. A CLI rejoin by a known plain Session ID or an App rejoin by a
+fixed hosted system Session tag can keep its historical plain mode. A plain
+request can still rejoin an encrypted Session. A known encrypted Session stays
+locked when a later read reports it as plain. An opened sealed owner record with
+a key digest also establishes that mode on a new device. On first contact without
+prior mode evidence, a Session reported as plain with no key envelope or openable
+owner record is indistinguishable from a genuine plaintext Session from 0.2, so the
+client accepts it as plain. This also applies to shared Sessions whose owner record
+the recipient cannot open.
 
 In unreleased 0.3, the unrestricted Account Sync socket receives an initial
 `update-account.encryptionCurrentness` snapshot after registering for committed

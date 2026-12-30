@@ -20,7 +20,7 @@ import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountC
 import { AccountEncryptionMaterialUnavailableError, createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { resolveCurrentAccountScopedCryptoMaterialSnapshot } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { materializeSavedSecretResources } from '@/sync/engine/settings/materializeSavedSecretResources';
-import { captureAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
+import { createOperationAccountIdentitySource } from './operationAccountCurrentness';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 import { installedSecretSourceDeclarations, withSavedSecretProviderLabels } from './savedSecretCatalogPresentation';
 
@@ -30,7 +30,7 @@ function catalogProviderDeclarations(scope: ServerAccountScope) {
 
 import type { SavedSecretResourceMaterialSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { SavedSecret } from '@/sync/domains/settings/savedSecretTypes';
-import type { HostedWorkerSecretConsentV1, SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { isBrokerHostedSavedSecretConsentV1, type HostedWorkerSecretConsentV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 export type SavedSecretCatalogReadResult =
     | Readonly<{ ok: true; resources: readonly SavedSecretResourceMaterialV1[] }>
@@ -47,7 +47,7 @@ export async function readSavedSecretCatalogMetadataInContext(
 ): Promise<Readonly<{ ok: true; resources: ReturnType<typeof SharedSavedSecretListOutputV1Schema.parse>['resources'] }>
     | Readonly<{ ok: false; failure: HomeDomainFailure }>> {
     const query = new URLSearchParams();
-    if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', 'true');
+    if (selection?.includeHostedWorkerConsents) query.set('includeHostedWorkerConsents', String(selection.includeHostedWorkerConsents));
     if (selection?.automationScopesResourceId) query.set('automationScopesResourceId', selection.automationScopesResourceId);
     if (selection?.sharedWithTeamId) query.set('sharedWithTeamId', selection.sharedWithTeamId);
     const encoded = query.toString();
@@ -61,12 +61,57 @@ export async function readSavedSecretCatalogMetadataInContext(
         : { ok: false, failure: result.failure };
 }
 
+/** Resolves encrypted labels for presentation in the Account that owns the catalog read. */
+export async function readSavedSecretCatalogLabelsInContext(
+    context: Pick<LazyActionAccountContext, 'serverId' | 'accountId' | 'request' | 'assertCurrent' | 'resolveAccountEncryption'>,
+    signal?: AbortSignal,
+    selection?: Parameters<typeof readSavedSecretCatalogMetadataInContext>[2],
+): ReturnType<typeof readSavedSecretCatalogMetadataInContext> {
+    const read = await readSavedSecretCatalogMetadataInContext(context, signal, selection);
+    if (!read.ok) return read;
+    const projectable = read.resources.filter((entry): entry is SavedSecretCatalogEntryV1 =>
+        'ref' in entry && entry.encryptionMode === 'e2ee');
+    if (projectable.length === 0) return read;
+
+    const readableIds = projectable.flatMap(entry => {
+        if (entry.materialStatus !== 'ready' || !entry.capabilities.use) return [];
+        const ref = parseSavedSecretRefV1(entry.ref);
+        return ref.kind === 'shared_resource' ? [ref.resourceId] : [];
+    });
+    let names = new Map<string, SavedSecretCatalogEntryV1>();
+    if (readableIds.length > 0) {
+        const encryption = (await context.resolveAccountEncryption(signal).catch(() => null))?.encryption;
+        if (encryption) {
+            const material = await readSavedSecretCatalogInContext(context, signal, { resourceIds: readableIds });
+            if (material.ok) {
+                const opened = await materializeSavedSecretResources({
+                    resources: material.resources,
+                    labelsOnly: true,
+                    readOwnerKeys: includeHistory => encryption.readSavedSecretOwnerKeys?.(signal, includeHistory) ?? Promise.resolve([]),
+                    isCurrent: () => { try { context.assertCurrent(); return !signal?.aborted; } catch { return false; } },
+                    decryptDataKeyEnvelope: (encryptedDataKey, dataKeyPurpose) => encryption.decryptEncryptionKey(encryptedDataKey, {
+                        serverId: context.serverId, accountId: context.accountId, dataKeyPurpose, workClass: 'interactive', signal,
+                    }),
+                });
+                names = new Map(opened.entries.map(entry => [entry.ref, entry]));
+            }
+        }
+        signal?.throwIfAborted();
+        context.assertCurrent();
+    }
+    return { ok: true, resources: read.resources.map(entry => {
+        if (!('ref' in entry) || entry.encryptionMode !== 'e2ee') return entry;
+        const opened = names.get(entry.ref);
+        return { ...entry, name: opened?.revision === entry.revision ? opened?.name ?? null : null };
+    }) };
+}
+
 /** One saved secret the Home may use for a consented purpose, pinned to the revision that consent was read at. */
 export type HostedWorkerSecretChoice = Readonly<{ resourceId: string; revision: number; name: string }>;
 
 /**
- * The person's own saved secrets their Home may read for one hosted worker purpose (`always_on`/`api_deploy` for a
- * platform deploy). Consents are owner-only metadata the Home discloses on request; recipients never see them.
+ * The person's own saved secrets consented for one hosted worker purpose. Broker-hosted choices use the
+ * Home's custody-scoped consent projection. Recipients never see the owner's consents.
  */
 export async function readHostedWorkerSecretChoices(
     scope: ServerAccountScope,
@@ -76,7 +121,13 @@ export async function readHostedWorkerSecretChoices(
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const context = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
     try {
-        const read = await readSavedSecretCatalogMetadataInContext(context, signal, { includeHostedWorkerConsents: true });
+        let includeHostedWorkerConsents: SharedSavedSecretListInputV1['includeHostedWorkerConsents'] = true;
+        if (isBrokerHostedSavedSecretConsentV1(consent)) {
+            const { resolveUiDeploymentBrokerCustody } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+            const custody = await resolveUiDeploymentBrokerCustody(context, signal);
+            includeHostedWorkerConsents = custody.kind === 'none' ? true : 'broker';
+        }
+        const read = await readSavedSecretCatalogLabelsInContext(context, signal, { includeHostedWorkerConsents });
         if (!read.ok) return read;
         return { ok: true, choices: read.resources.flatMap(entry => {
             if (entry.relationship !== 'owner' || entry.materialStatus !== 'ready' || entry.revision === null || entry.name === null
@@ -268,9 +319,12 @@ export async function readSavedSecretValuesInContext(
     references: readonly string[],
     computer: SavedSecretComputerV1 | undefined,
     signal?: AbortSignal,
+    expectedRevisions?: ReadonlyMap<string, number>,
 ): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>> {
     return new Map((await Promise.all(references.map(async ref => {
-        const read = await readSavedSecretContentsInContext(context, [ref], signal);
+        const expectedRevision = expectedRevisions?.get(ref);
+        const read = await readSavedSecretContentsInContext(context, [ref], signal,
+            expectedRevision === undefined ? undefined : { expectedRevision });
         const secret = read.ok ? read.contents.get(ref) : undefined;
         return secret?.content.v === 1 ? [[ref, { value: secret.content.value,
             sendable: await maySendSavedSecretToComputerV1(secret.entry, computer) }] as const] : [];
@@ -324,7 +378,7 @@ export async function readSelectedSavedSecretRevisionsInContext(
 }
 
 type SavedSecretContentsAdmission = Readonly<{
-    expectedRevision: number;
+    expectedRevision?: number;
     requireManage?: boolean;
     requireExternalSource?: true;
     predecessor?: 'read';
@@ -371,11 +425,11 @@ async function readSavedSecretContents(
         context.assertCurrent();
         if (admission?.isCurrent?.() === false) throw new Error('saved-secret-read-retired');
     };
-    let transportWithdrawn = false;
-    const currentness = captureAccountEncryptionCurrentness(context.serverId, () => { transportWithdrawn = true; });
+    const currentness = createOperationAccountIdentitySource({ credentials: context.credentials,
+        request: context.request, serverId: context.serverId, signal });
     const assertDisclosureCurrent = () => {
         assertCurrent();
-        if (transportWithdrawn || !currentness.isCurrent()) throw new Error('saved-secret-account-identity-withdrawn');
+        currentness.assertCurrent();
     };
     try {
         assertCurrent();
@@ -388,8 +442,8 @@ async function readSavedSecretContents(
         });
         const result = await readSavedSecretCatalogInContext(context, signal,
             parsedRef?.kind === 'shared_resource' ? { resourceId: parsedRef.resourceId,
-                ...(admission ? { expectedRevision: admission.expectedRevision,
-                    ...(admission.requireManage ? { requireManage: true } : {}) } : {}) }
+                ...(admission?.expectedRevision !== undefined ? { expectedRevision: admission.expectedRevision } : {}),
+                ...(admission?.requireManage ? { requireManage: true } : {}) }
                 : selectedResourceIds.length > 0 ? { resourceIds: selectedResourceIds } : undefined, admission?.predecessor);
         assertCurrent();
         if (!result.ok) return { ok: false, reason: result.failure.kind === 'conflict' ? 'changed' : 'unavailable', failure: result.failure };
@@ -404,18 +458,15 @@ async function readSavedSecretContents(
         if (requireAll && readable.length !== resources.length) return { ok: false, reason: 'unavailable' };
         resources = readable;
         if (!requireAll && resources.length === 0) return { ok: true, contents: new Map() };
-        if (admission && resources.some(resource => resource.entry.revision !== admission.expectedRevision)) return { ok: false, reason: 'changed' };
+        if (admission?.expectedRevision !== undefined && resources.some(resource => resource.entry.revision !== admission.expectedRevision)) return { ok: false, reason: 'changed' };
         if (admission?.requireManage && resources.some(resource => !resource.entry.capabilities.manageAccess)) return { ok: false, reason: 'unavailable' };
         if (admission?.requireExternalSource && resources.some(resource => resource.entry.storage?.kind !== 'external')) {
             return { ok: false, reason: 'unavailable' };
         }
 
-        // A selected resource was authorized by this Home. Borrow one current Account identity
-        // for its finite disclosure and retire it on a same-Home key, mode or transport change.
+        // Keep the Home's authorization and the admitted Account identity across the finite disclosure.
         assertDisclosureCurrent();
-        const accountIdentity = await fetchAccountEncryptionIdentity(context.credentials, {
-            request: context.request, signal, usage: 'identity',
-        });
+        const accountIdentity = await currentness.read();
         assertDisclosureCurrent();
         // Resource protection is independent of Account Settings protection. Only encrypted
         // resources require this Account's verified recipient-envelope material.
@@ -430,21 +481,31 @@ async function readSavedSecretContents(
             resources = resources.filter(resource => resource.encryptionMode !== 'e2ee');
             needsAccountEncryption = false;
         }
-        const encryption = needsAccountEncryption
-            ? resolveRotatedEncryption
-                ? (await resolveRotatedEncryption(signal, accountIdentity)).encryption
-                : await createEncryptionFromAuthCredentials(context.credentials)
-            : null;
+        const canCheckPlain = accountIdentity.mode === 'e2ee' && (resolveRotatedEncryption
+            || resolveCurrentAccountScopedCryptoMaterialSnapshot({ credentials: context.credentials, accountCurrentness: accountIdentity }));
+        const readEncryption = async () => resolveRotatedEncryption
+            ? (await resolveRotatedEncryption(signal, accountIdentity)).encryption
+            : await createEncryptionFromAuthCredentials(context.credentials);
+        const encryption = needsAccountEncryption || canCheckPlain ? await readEncryption().catch(error => {
+            if (!needsAccountEncryption && error instanceof AccountEncryptionMaterialUnavailableError) return null;
+            throw error;
+        }) : null;
+        assertDisclosureCurrent();
+        await currentness.ensureCurrent();
         assertDisclosureCurrent();
 
         const opened = await materializeSavedSecretResources({
             resources,
+            readOwnerKeys: accountIdentity.mode === 'e2ee' && encryption
+                ? includeHistory => encryption.readSavedSecretOwnerKeys?.(signal, includeHistory) ?? Promise.resolve([]) : undefined,
             isCurrent: () => { try { assertDisclosureCurrent(); return true; } catch { return false; } },
             decryptDataKeyEnvelope: async (encryptedDataKey, dataKeyPurpose) => encryption
                 ? encryption.decryptEncryptionKey(encryptedDataKey, { serverId: context.serverId, accountId: context.accountId,
                     dataKeyPurpose, workClass: 'interactive', signal })
                 : null,
         });
+        assertDisclosureCurrent();
+        await currentness.ensureCurrent();
         assertDisclosureCurrent();
         const contents = new Map<string, Readonly<{ content: SavedSecretResourceContentV1; revision: number; entry: SavedSecretCatalogEntryV1 }>>();
         const openedEntries = new Map(opened.entries.map(row => [row.ref, row]));

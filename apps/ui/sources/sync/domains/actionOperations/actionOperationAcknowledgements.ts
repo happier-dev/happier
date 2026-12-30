@@ -93,10 +93,11 @@ export function createActionOperationAcknowledgementPersistence() {
             }
             return entries;
         },
-        prune(scope: ServerAccountScope, retainMachine: (machineId: string) => boolean, retainedOperationKeys?: ReadonlySet<string>): readonly string[] {
+        prune(scope: Readonly<{ serverId: string; accountId: string | null }>, retainMachine: (machineId: string) => boolean, retainedOperationKeys?: ReadonlySet<string>): readonly string[] {
             const removed: string[] = [];
             for (const [key, metadata] of metadataByKey) {
-                if (metadata.scope.serverId !== scope.serverId || metadata.scope.accountId !== scope.accountId
+                if (metadata.scope.serverId !== scope.serverId
+                    || (scope.accountId !== null && metadata.scope.accountId !== scope.accountId)
                     || retainMachine(metadata.machineId) || retainedOperationKeys?.has(key)) continue;
                 metadataByKey.delete(key);
                 if (persistedByKey.has(key)) dirtyScopes.add(metadata.scopeKey);

@@ -1,25 +1,16 @@
 import * as React from 'react';
-import { View, type StyleProp, type ViewStyle } from 'react-native';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { fitWidgetBodyRows, useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { resolveUsageCalendarInstant } from '@happier-dev/protocol/usage/usageCalendar';
-import {
-  HAPPIER_DATA_METRICS,
-  HappierDataMetric,
-  IntervalTimeline,
-} from '@happier-dev/plugin-ui/presentation';
+import { HappierDataMetric, IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
-import { useWidgetSummaryHeightPx, WidgetSummary } from '@/components/widgets/frame/WidgetSummary';
+import { WidgetFrameBodyRowsContext } from '@/components/widgets/frame/widgetFrameBody';
+import { resolveWidgetSummaryPictureWidths } from '@/components/widgets/frame/WidgetSummaryPicture';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { useActiveServerAccountScopeLifetime, useAllMachines } from '@/sync/store/hooks';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useAllMachines } from '@/sync/store/hooks';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
-import { projectScheduledWorkflowRows } from '@/components/workflows/triggers/scheduledWorkflowRows';
 import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
-import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
-import { useHostActivelyViewed } from '@/utils/runtime/useHostActivelyViewed';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -33,7 +24,6 @@ import {
   isUsageReadFailed,
   UsageBodyReading,
   UsageCoverageLine,
-  UsageShowAllRows,
   isUsageReadOutstanding,
   usageAgentTitle,
   useUsagePluginTheme,
@@ -46,10 +36,11 @@ import {
   formatUsageDuration,
   groupUsageTodayLanes,
   presentUsageSchedulePoint,
-  selectUsageLaterToday,
   readUsageWorkSessionId,
   sumUsageWaitingOnYouMs,
 } from './usageHowYouWorkPresentation';
+import { LATER_BESIDE_MIN_WIDTH_PX, UsageLaterCoverage, UsageTodayCard, UsageTodayStateBeside } from './UsageTodayCard';
+import { useUsageLaterToday, type UsageLaterTodayRead } from './useUsageLaterToday';
 import { UsageDayStyleBody } from './UsageChartStyleBodies';
 import { usageChartDateLabels } from './usageChartHost';
 import { projectUsageMachineTimelineDay } from './usageChartModels';
@@ -70,12 +61,7 @@ function hourTicks(clockStartMinutes: number, durationMinutes: number): number[]
 }
 /** Below this body width a timeline row cannot place its clock axis; the exact rows remain. */
 const PLOT_MIN_WIDTH_PX = 320;
-/** Today b: on a wide card Later today is a column beside the day, about a quarter of the body (lab widgets2 todayB). */
-const LATER_COLUMN_SHARE = 0.27;
-/** Below this column width a run's name and time cannot stand in Later today; the card is the day so far. */
-const LATER_COLUMN_MIN_WIDTH_PX = 150;
-
-/** One body per widget: its Style own-input picks the encoding of the same question. */
+/** One widget body: its Style own-input picks the encoding of the same question. */
 
 function selectMachineDisplayNames(machines: readonly Machine[]): Readonly<Record<string, string>> {
   return Object.fromEntries(resolveMachineDisplayNames(machines));
@@ -97,7 +83,8 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   const { theme } = useUnistyles();
   const agentColor = useUsageAgentColor();
   const chartTheme = useUsagePluginTheme();
-  const width = useWidgetPresentation()?.geometry?.width;
+  const presentation = useWidgetPresentation();
+  const width = presentation?.geometry?.width;
   const isSessionVisible = useSessionRecordingVisibility();
   // Lanes consume display names, never daemon runtime/presence: select the names so
   // live resource publications cannot re-render the chart.
@@ -120,9 +107,12 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
     const renderable = sessionId && isSessionVisible({ sessionId, serverId: props.serverId }) ? sessions?.[sessionId] : undefined;
     return renderable ? getSessionName(renderable, props.serverId) : t('usage.board.howYouWork.unnamedRun');
   }, [sessions, isSessionVisible, props.serverId]);
+  const layoutId = useUsagePageLayoutId();
+  // In a card (plan 07 Today b) the day is one bar per Session on one horizon; the Usage page keeps its Machine lanes.
+  const card = React.useContext(WidgetFrameBodyRowsContext) !== null && layoutId === null;
   const groups = React.useMemo(
     () =>
-      day && lanes
+      day && lanes && !card
         ? groupUsageTodayLanes(lanes, day, {
             session: sessionTitle,
             machine: (machineId) =>
@@ -133,94 +123,39 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
             waitColor: theme.colors.state.warning.foreground,
           })
         : [],
-    [day, lanes, sessionTitle, machineNames, theme, agentColor],
+    [card, day, lanes, sessionTitle, machineNames, theme, agentColor],
   );
   const intervals = React.useMemo(
     () => groups.flatMap((group) => group.intervals),
     [groups],
   );
   const timeZoneOffsetMinutes = props.slice.shownQuery?.timeZoneOffsetMinutes ?? props.query.timeZoneOffsetMinutes;
-  const layoutId = useUsagePageLayoutId();
-  // In a card (plan 07 Today b) the day is one bar per Session, named beside it, the latest start on top; the
-  // Usage page keeps its Machine lanes.
-  const rows = React.useContext(WidgetFrameBodyRowsContext);
-  const card = rows !== null && layoutId !== 'overview' && layoutId !== 'coach';
-  const [expanded, setExpanded] = React.useState(false);
-  const bySession = React.useMemo(() => {
-    if (!card) return null;
-    const firstStart = new Map<string, number>();
-    // A lane is named by its Session; two Sessions with one name ("Untitled session") take an ordinal, never one bar.
-    const laneBySession = new Map<string, string>();
-    const named = new Map<string, number>();
-    const laneOf = (track: string) => {
-      const session = readUsageWorkSessionId(track) ?? track;
-      let lane = laneBySession.get(session);
-      if (lane === undefined) {
-        const title = sessionTitle(track);
-        const ordinal = (named.get(title) ?? 0) + 1;
-        named.set(title, ordinal);
-        lane = ordinal === 1 ? title : `${title} ${ordinal}`;
-        laneBySession.set(session, lane);
-      }
-      return lane;
-    };
-    const drawn = intervals.map((interval) => {
-      const lane = laneOf(interval.track ?? interval.id);
-      firstStart.set(lane, Math.min(firstStart.get(lane) ?? Infinity, interval.start ?? Infinity));
-      return { ...interval, lane };
-    });
-    const order = [...firstStart.entries()].sort((a, b) => b[1] - a[1]).map(([lane]) => lane);
-    const rank = new Map(order.map((lane, index) => [lane, index]));
-    return { order, intervals: drawn.sort((a, b) => rank.get(a.lane)! - rank.get(b.lane)!) };
-  }, [card, intervals, sessionTitle]);
-  // A bar is one caption line, not a list row: the card fits bars, the summary above them and the axis and Details
-  // under them in its body rows, measured in those rows.
-  const rowPx = useWidgetBodyRowHeight();
-  const summaryPx = useWidgetSummaryHeightPx(card ? { unit: true, sentence: (day?.maxParallel ?? 0) > 1 } : null);
-  const captionStepPx = chartTheme.typography.caption.lineHeight + HAPPIER_DATA_METRICS.blockGapPx;
-  // In a card, the bars and Later today share the card's rows (review 10.8), measured in caption lines (a run is its name
-  // over its time); the Usage page has the rest.
-  const laterUnits = { head: (BODY_GAP_PX + captionStepPx) / rowPx, run: 2 * captionStepPx / rowPx, fold: captionStepPx / rowPx };
-  // A wide card keeps Later today in a column beside the day, however busy the day is (U7b D-8). A narrow card keeps its
-  // compact fold under the day (plan 07 Today b): the bars leave it its head and fold, and its runs take what the bars leave.
-  const laterBeside = card && width !== undefined && width * LATER_COLUMN_SHARE >= LATER_COLUMN_MIN_WIDTH_PX
-    && width * (1 - LATER_COLUMN_SHARE) >= PLOT_MIN_WIDTH_PX;
-  const laterShown = showsToday && props.query.session === null && layoutId !== 'overview' && layoutId !== 'coach';
+  // A card reads the schedule only where its picture has the width to draw it.
+  const laterShown = showsToday && props.query.session === null && layoutId !== 'overview' && layoutId !== 'coach'
+    && (!card || (resolveWidgetSummaryPictureWidths(presentation, theme.space.s16).picture ?? 0) >= LATER_BESIDE_MIN_WIDTH_PX);
   const later = useUsageLaterToday(props.serverId, timeZoneOffsetMinutes, laterShown);
-  const laterUnder = card && !laterBeside && later.draws ? laterUnits.head + laterUnits.fold : 0;
-  const fit = bySession === null || rows === null ? null
-    : fitWidgetBodyRows({ count: bySession.order.length, allowance: rows - laterUnder,
-      rowHeight: (chartTheme.typography.caption.lineHeight + HAPPIER_DATA_METRICS.laneTrackGapPx) / rowPx,
-      leadingHeight: (summaryPx + 2 * captionStepPx) / rowPx, overflowHeight: captionStepPx / rowPx });
-  const shownIntervals = React.useMemo(() => {
-    if (bySession === null || fit === null || expanded || fit.count >= bySession.order.length) return bySession?.intervals ?? intervals;
-    const shown = new Set(bySession.order.slice(0, fit.count));
-    return bySession.intervals.filter((interval) => shown.has(interval.lane));
-  }, [bySession, fit?.count, expanded, intervals]);
   const { serverId } = props;
+  const { query } = props;
+  const askedSessions = React.useMemo(() => query.session === null ? null : [query.session].flat(), [query.session]);
   const presentationActive = useLayoutPresentationActive();
   const shownSessions = React.useMemo(() => {
     const ids = new Set<string>();
-    for (const interval of shownIntervals) {
+    // A card draws no lanes here: it names the Sessions it draws itself.
+    for (const interval of intervals) {
       if (!interval.track) continue;
       const sessionId = readUsageWorkSessionId(interval.track);
       if (sessionId !== null && isSessionVisible({ sessionId, serverId })) ids.add(sessionId);
     }
     return [...ids].map(sessionId => ({ sessionId, serverId }));
-  }, [shownIntervals, isSessionVisible, serverId]);
+  }, [intervals, isSessionVisible, serverId]);
   useSessionContentDemand(shownSessions, {
     tag: 'usage.parallel.sessionNames', hydrate: 'unsettled', contentDemand: 'list-display', active: presentationActive,
   });
-  // Under the bars Later today has the rows they leave; under a state scene, only its head and fold.
-  const laterToday = laterShown
-    ? <UsageLaterToday later={later} timeZoneOffsetMinutes={timeZoneOffsetMinutes} units={laterUnits}
-      allowance={!card ? null : laterBeside ? rows : laterUnder + (day && groups.length > 0 ? fit?.remaining ?? 0 : 0)}
-      fromNow={card} {...(laterBeside ? { style: styles.splitLater } : {})} testID={`${props.testID}.laterToday`} /> : null;
-  // What the day says, with Later today beside it in a wide card (with nothing scheduled the day has the whole width),
-  // under it in a narrow one, and above it on the Usage page.
-  const withLater = (dayBody: React.ReactNode) => laterBeside
-    ? <View style={styles.split}><View style={styles.splitDay}>{dayBody}</View>{laterToday}</View>
-    : card ? <>{dayBody}{laterToday}</> : <>{laterToday}{dayBody}</>;
+  // On the Usage page Later today stands above the day; a card sets it beside the day where there is room.
+  const laterToday = laterShown && !card ? <UsageLaterToday later={later} testID={`${props.testID}.laterToday`} /> : null;
+  const withLater = (dayBody: React.ReactNode) => card
+    ? <UsageTodayStateBeside later={later} timeZoneOffsetMinutes={timeZoneOffsetMinutes} testID={`${props.testID}.laterToday`}>{dayBody}</UsageTodayStateBeside>
+    : <>{laterToday}{dayBody}</>;
   // The card is titled Today, so its caption says only the peak; the Usage page says it in its metrics.
   useWidgetFrameBodyCaption(!card && day && day.maxParallel > 1
     ? t('usage.board.howYouWork.peakAtOnce', { count: day.maxParallel }) : null);
@@ -252,14 +187,19 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
       />)}
     </View>;
   }
-  if (card && groups.length === 0) return <View style={styles.body}>{withLater(nothingRan)}</View>;
+  const unknownEnds = howYouWork?.intervals?.unknownEndCount ?? 0;
+  // A Session that has not been recorded yet says which Session it is, not what else the card is filtered to.
+  const unfiltered = [query.agents, query.machines, query.projects, query.sources, query.modelIds, query.workspaceIds, query.backendModes]
+    .every(values => values.length === 0) && !query.execution;
+  if (card) return <View style={styles.body} testID={`${props.testID}.parallel`}>
+    <UsageTodayCard day={day} dayLabel={dayLabel} lanes={lanes ?? NO_LANES} workingSessionIds={unfiltered ? askedSessions : sessionIds} countsWorking={unfiltered} serverId={serverId}
+      timeZoneOffsetMinutes={timeZoneOffsetMinutes} sessionTitle={sessionTitle} later={later} unknownEnds={unknownEnds}
+      empty={nothingRan} beside={withLater} testID={props.testID} />
+    <UsageCoverageLine testID={`${props.testID}.coverage`} slice={props.slice} sources={['how_you_work']} onRetry={props.model.refresh} />
+  </View>;
   const dayStartMs = resolveUsageCalendarInstant(day.startMs, timeZoneOffsetMinutes).bucketStartMs;
   const clockStartMinutes = (day.startMs - dayStartMs) / MINUTE_MS;
-  // A card's day starts at the hour of its first run, so a morning's work is not a sliver at the right of an empty night.
-  const firstMinute = card ? Math.min(...shownIntervals.map(interval => interval.start ?? Infinity)) : 0;
-  const domain = { start: Number.isFinite(firstMinute) ? Math.max(0, Math.floor((clockStartMinutes + firstMinute) / 60) * 60 - clockStartMinutes) : 0,
-    end: (day.endMs - day.startMs) / MINUTE_MS };
-  const unknownEnds = howYouWork?.intervals?.unknownEndCount ?? 0;
+  const domain = { start: 0, end: (day.endMs - day.startMs) / MINUTE_MS };
   const timeline = <>
     {groups.length === 0 ? (
       <UsageBodyInsufficient
@@ -273,30 +213,23 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
           theme={chartTheme}
           layout="lanes"
           label={runsLabel}
-          laneLabel={card ? t('usage.board.howYouWork.sessionLabel') : t('usage.board.howYouWork.machineLabel')}
-          intervals={shownIntervals}
+          laneLabel={t('usage.board.howYouWork.machineLabel')}
+          intervals={intervals}
           domain={domain}
-          ticks={hourTicks(clockStartMinutes, domain.end).filter(tick => tick > domain.start)}
-          {...(card ? { laneLabelPlacement: 'beside' as const } : {})}
+          ticks={hourTicks(clockStartMinutes, domain.end)}
           startLabel={t('usage.board.howYouWork.started')}
           endLabel={t('usage.board.howYouWork.ended')}
           unknownLabel={t('usage.board.howYouWork.notRecorded')}
           formatValue={(minutes) => formatUsageClockMinutes(clockStartMinutes + minutes)}
           size={
-            width !== undefined && width * (laterBeside ? 1 - LATER_COLUMN_SHARE : 1) < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'
+            width !== undefined && width < PLOT_MIN_WIDTH_PX ? 'tile' : 'full'
           }
         />
     )}
-    {bySession !== null && fit !== null ? <UsageShowAllRows label={runsLabel}
-      total={bySession.order.length} hidden={bySession.order.length - fit.count} expanded={expanded}
-      onToggle={() => setExpanded(current => !current)} testID={`${props.testID}.overflow`} /> : null}
   </>;
   return (
     <View style={styles.body} testID={`${props.testID}.parallel`}>
-      {card ? <WidgetSummary testID={`${props.testID}.summary`} figure={formatUsageDuration(day.agentTimeMs)}
-        unit={dayLabel ?? t('usage.board.howYouWork.agentWorkToday')}
-        {...(day.maxParallel > 1 ? { sentence: t('usage.board.howYouWork.peakAtOnce', { count: day.maxParallel }) } : {})} />
-      : <View style={styles.metrics}>
+      <View style={styles.metrics}>
         <HappierDataMetric
           theme={chartTheme}
           label={dayLabel ?? t('usage.board.howYouWork.agentTimeToday')}
@@ -331,7 +264,7 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
             meaning: 'neutral',
           }}
         />
-      </View>}
+      </View>
       {withLater(timeline)}
       {unknownEnds > 0 ? (
         <UsageBodyInsufficient
@@ -353,73 +286,32 @@ function UsageParallelWidgetOriginal(props: UsageBodyProps) {
   );
 }
 
-const ACCOUNT_SCHEDULE = { scope: 'account_all' } as const;
 /** The body's gap between its parts. */
 const BODY_GAP_PX = 16;
+const NO_LANES: readonly never[] = [];
 const DAY_CLOCK = { start: 0, end: 24 * 60 };
 
-/** The Account's scheduled runs still ahead today on the Usage clock, read once for the day and its Later today. */
-function useUsageLaterToday(serverId: string, timeZoneOffsetMinutes: number, shown: boolean) {
-  const presented = useLayoutPresentationActive();
-  const viewed = useHostActivelyViewed();
-  const active = useActiveServerAccountScopeLifetime();
-  const enabled = shown && presented && active !== null && areServerProfileIdentifiersEquivalent(active.scope.serverId, serverId);
-  const read = useWorkflowTriggerSets(enabled ? ACCOUNT_SCHEDULE : null);
-  const schedule = React.useMemo(() => projectScheduledWorkflowRows(read.sets), [read.sets]);
-  const deadline = React.useCallback((nowMs: number) => {
-    const next = schedule.find(({ trigger }) => trigger.nextRunAt !== null && trigger.nextRunAt > nowMs)?.trigger.nextRunAt;
-    if (next == null) return null;
-    const nextDaybreak = resolveUsageCalendarInstant(next, timeZoneOffsetMinutes).bucketStartMs;
-    return nextDaybreak > nowMs ? nextDaybreak : next;
-  }, [schedule, timeZoneOffsetMinutes]);
-  const nowMs = useSessionListRuntimeDeadlineNowMs(deadline, enabled && viewed && read.status === 'ready');
-  const points = React.useMemo(() => selectUsageLaterToday(schedule, nowMs, timeZoneOffsetMinutes),
-    [schedule, nowMs, timeZoneOffsetMinutes]);
-  // It draws its coverage until the read settles, then only when a run is still ahead today.
-  return { enabled, read, nowMs, points, draws: enabled && (read.status !== 'ready' || points.length > 0) };
-}
-
-/** `allowance` is the body rows a card leaves Later today, `units` its parts in those rows; the Usage page shows every run. */
-function UsageLaterToday(props: Readonly<{ later: ReturnType<typeof useUsageLaterToday>; timeZoneOffsetMinutes: number;
-  allowance: number | null; units: Readonly<{ head: number; run: number; fold: number }>; fromNow: boolean;
-  /** Its column beside a card's day. Later today draws it, so a day with nothing scheduled leaves no empty column. */
-  style?: StyleProp<ViewStyle>; testID: string }>) {
-  const { enabled, read, nowMs, points } = props.later;
-  const [expanded, setExpanded] = React.useState(false);
-  const fit = props.allowance === null ? points.length : fitWidgetBodyRows({ count: points.length, allowance: props.allowance,
-    rowHeight: props.units.run, leadingHeight: props.units.head, overflowHeight: props.units.fold }).count;
-  const hidden = points.length - fit;
-  const shown = React.useMemo(() => expanded ? points : points.slice(hidden), [expanded, points, hidden]);
-  const workflowRefs = React.useMemo(() => shown.flatMap(({ set }) => set.name === null && set.target?.kind === 'workflow'
-    ? [set.target.ref] : []), [shown]);
+/** The Usage page's Later today: every run still ahead, on the whole day's clock. */
+function UsageLaterToday(props: Readonly<{ later: UsageLaterTodayRead; testID: string }>) {
+  const { enabled, read, points } = props.later;
+  const workflowRefs = React.useMemo(() => points.flatMap(({ set }) => set.name === null && set.target?.kind === 'workflow'
+    ? [set.target.ref] : []), [points]);
   const resolveWorkflowTitle = useWorkflowReferenceTitles(workflowRefs, enabled && read.status === 'ready');
-  const intervals = React.useMemo(() => shown.map(point => presentUsageSchedulePoint(point, resolveWorkflowTitle)), [shown, resolveWorkflowTitle]);
+  const intervals = React.useMemo(() => points.map(point => presentUsageSchedulePoint(point, resolveWorkflowTitle)), [points, resolveWorkflowTitle]);
   const chartTheme = useUsagePluginTheme();
-  // Beside a card's day, Later today keeps its own clock from now to midnight (Today b); the Usage page draws the whole day.
-  const domain = props.fromNow
-    ? { start: Math.floor((nowMs - resolveUsageCalendarInstant(nowMs, props.timeZoneOffsetMinutes).bucketStartMs) / MINUTE_MS), end: DAY_CLOCK.end }
-    : DAY_CLOCK;
   const title = t('usage.board.howYouWork.laterToday');
-  // A card with no room left for the head and its fold leaves Later today to the Usage page.
-  if (!enabled || (props.allowance !== null && props.allowance < props.units.head + props.units.fold)) return null;
-  if (read.status !== 'ready') return <View style={props.style}><SurfaceStateCard testID={`${props.testID}.coverage`} size="line"
-    title={title} kind={read.status === 'loading' ? 'loading' : 'unavailable'}
-    {...(read.status === 'failed' ? { action: { label: t('common.retry'), onPress: read.retry } } : {})} /></View>;
+  if (!enabled) return null;
+  if (read.status !== 'ready') return <UsageLaterCoverage later={props.later} testID={`${props.testID}.coverage`} />;
   if (points.length === 0) return null;
-  return <View testID={props.testID} style={props.style}>
+  return <View testID={props.testID}>
     <UsagePlanSectionHead title={title} />
-    {intervals.length > 0 ? <IntervalTimeline theme={chartTheme} label={title} size="inline" intervals={intervals}
-      domain={domain} formatValue={minutes => formatUsageClockMinutes(Math.floor(minutes))} testID={`${props.testID}.marks`} /> : null}
-    <UsageShowAllRows label={title} total={points.length} hidden={hidden} expanded={expanded}
-      onToggle={() => setExpanded(current => !current)} testID={`${props.testID}.overflow`} />
+    <IntervalTimeline theme={chartTheme} label={title} size="inline" intervals={intervals}
+      domain={DAY_CLOCK} formatValue={minutes => formatUsageClockMinutes(Math.floor(minutes))} testID={`${props.testID}.marks`} />
   </View>;
 }
 
 const styles = StyleSheet.create(() => ({
   body: { gap: BODY_GAP_PX, minWidth: 0 },
-  split: { flexDirection: 'row', gap: BODY_GAP_PX, minWidth: 0 },
-  splitDay: { flex: 1, minWidth: 0, gap: BODY_GAP_PX },
-  splitLater: { flex: LATER_COLUMN_SHARE / (1 - LATER_COLUMN_SHARE), minWidth: 0 },
   metrics: {
     flexDirection: 'row',
     flexWrap: 'wrap',

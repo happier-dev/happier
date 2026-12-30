@@ -201,7 +201,10 @@ async function projectVoiceToolProviderModels(params: Readonly<{
     const declarationContext = providerDeclarationContext(params.machineId, declarations?.pluginProjectionV2);
     const teamCatalog = await loadHomeTeamCredentialModelCatalog({ scope, agentTargetKey: params.agentTargetKey,
       machineId: params.machineId, declarationContext, assertCurrent: context.assertCurrent });
-    if (!providersEnabled && teamCatalog.resources.length === 0) return params.base;
+    const refreshError = params.base.refreshError === true || !teamCatalog.current;
+    if (!providersEnabled && teamCatalog.resources.length === 0) {
+      return refreshError ? { ...params.base, refreshError: true } : params.base;
+    }
     const projection = await describeProviderModels({
       machineId: params.machineId,
       serverId: params.serverId,
@@ -278,7 +281,7 @@ async function projectVoiceToolProviderModels(params: Readonly<{
       items,
       supportsFreeform: params.base.supportsFreeform || supportsProviderFreeform,
       source: params.base.source,
-      ...(params.base.refreshError ? { refreshError: true as const } : {}),
+      ...(refreshError ? { refreshError: true as const } : {}),
       ...(params.base.failureCause ? { failureCause: params.base.failureCause } : {}),
       ...(!hasProviderModels && params.base.unavailable === true ? { unavailable: true as const } : {}),
     };
@@ -308,15 +311,15 @@ function resolveBackendCatalogItemsForVoiceTool(params: Readonly<{
   for (const entry of getResolvedBackendCatalogEntries({
     enabledAgentIds: enabledBuiltInAgentIds,
     acpCatalogSnapshot: params.acpCatalogSnapshot,
-    backendEnabledByTargetKey: params.includeDisabled ? undefined : backendEnabledByTargetKey,
+    backendEnabledByTargetKey,
+    includeDisabled: params.includeDisabled,
     mergedProviderProjectionById: params.daemonMergedProjectionInputs?.mergedProviderProjectionById ?? null,
     mergedBackendProjectionById: params.daemonMergedProjectionInputs?.mergedBackendProjectionById ?? null,
     discoveredBackendIds: params.daemonMergedProjectionInputs?.discoveredBackendIds ?? undefined,
   })) {
     if (params.sessionCreateOnly && entry.agentCatalogEntry.capabilities?.sessions?.open.includes('create') !== true) continue;
     const effectiveTargetKey = entry.backendTargetKey;
-    const enabled = backendEnabledByTargetKey?.[effectiveTargetKey] !== false;
-    if (!params.includeDisabled && !enabled) continue;
+    const { enabled } = entry;
 
     const executionTarget = entry.backendTarget.kind === 'agent'
       ? entry.backendTarget
@@ -429,10 +432,14 @@ export async function listAgentBackendsForVoiceTool(params: Readonly<{ includeDi
       known: Boolean(agent && !agent.stale) }) };
   }) : items;
 
+  const preferredItem = scopedItems.find(item => item.enabled && item.targetKey === defaultTargetKey);
+  const listed = limit ? scopedItems.slice(0, limit) : scopedItems;
+  if (limit && preferredItem && !listed.includes(preferredItem)) listed[listed.length - 1] = preferredItem;
+
   return AgentsBackendsListOutputSchema.parse({
-    items: limit ? scopedItems.slice(0, limit) : scopedItems,
+    items: listed,
     ...(machineId && serverId ? { executionTarget: { serverId, machineId } } : {}),
-    ...(items.some(item => item.enabled && item.targetKey === defaultTargetKey) ? { defaultTargetKey } : {}),
+    ...(preferredItem ? { defaultTargetKey: preferredItem.targetKey } : {}),
   });
 }
 

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
+import { readProductFilterRouteParam, removeProductFilter } from './productAnalytics/productAnalyticsModel';
+import { buildDeploymentTestProductHref, deploymentFlagEnvironmentId, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights } from './deploymentInsightsNavigation';
 
 describe('Insights navigation', () => {
     const environment = { id: 'preview-1', projectSourceId: 'my-project' };
@@ -16,11 +17,48 @@ describe('Insights navigation', () => {
         expect(readDeploymentInsightsPath('environment/my-project/preview-1/product/extra')).toEqual({ kind: 'index' });
     });
 
-    it('takes each lens to the existing native Telemetry surface and reaches LLM-only Environments', () => {
+    it('reopens Product with the exact test, version and browser values and removes a dependent version with its test', () => {
+        const href = buildDeploymentTestProductHref({
+            serverId: 'home', projectSourceId: environment.projectSourceId, environmentId: environment.id,
+        }, 'question/&', 'changed/2', { dimension: 'browser', operator: 'is', value: 'Mobile Safari' });
+        const params = new URL(href, 'https://example.test').searchParams;
+        expect(readDeploymentInsightsPath(params.get('deploymentInsights')!)).toMatchObject({ lens: 'product', environmentId: environment.id });
+        const filters = readProductFilterRouteParam(params.get('productFilters') ?? undefined);
+        expect(filters).toEqual([
+            { dimension: 'test', operator: 'is', value: 'question/&' },
+            { dimension: 'version', operator: 'is', value: 'changed/2' },
+            { dimension: 'browser', operator: 'is', value: 'Mobile Safari' },
+        ]);
+        expect(removeProductFilter(filters, 'test')).toEqual([{ dimension: 'browser', operator: 'is', value: 'Mobile Safari' }]);
+    });
+
+    it('opens a flag from the project-wide list in an Environment that has it', () => {
+        const staging = { environmentId: 'staging', production: false }, production = { environmentId: 'production', production: true };
+        expect(deploymentFlagEnvironmentId('staging', [production, staging])).toBe('staging');
+        expect(deploymentFlagEnvironmentId('preview', [production, staging])).toBe('production');
+        expect(deploymentFlagEnvironmentId('preview', [staging])).toBe('staging');
+        expect(deploymentFlagEnvironmentId('preview', [])).toBe('preview');
+    });
+
+    it('takes each lens to the existing native Telemetry surface and preserves the combined Metrics and LLM destination', () => {
         expect(telemetryTabForInsights('product')).toBe('product');
         expect(telemetryTabForInsights('errors')).toBe('endpoints');
         expect(telemetryTabForInsights('traces')).toBe('traces');
-        expect(telemetryTabForInsights('metrics', { metrics: true, appLlmCost: true })).toBe('metrics');
-        expect(telemetryTabForInsights('metrics', { appLlmCost: true })).toBe('llmCalls');
+        expect(telemetryTabForInsights('metrics')).toBe('metricsOrLlm');
+    });
+
+    it('reopens version and event lenses with their exact key and recognizes the creation pages', () => {
+        for (const lens of ['tests', 'flags', 'events'] as const) {
+            const key = 'offers/été';
+            const location = { kind: 'environment', projectSourceId: 'my-project', environmentId: 'preview-1', lens };
+            const path = deploymentInsightsPath(environment, lens, key);
+            expect(path).toBe(`environment/my-project/preview-1/${lens}/offers%2F%C3%A9t%C3%A9`);
+            expect(readDeploymentInsightsPath(path)).toEqual({ ...location, key });
+            expect(readDeploymentInsightsPath(deploymentInsightsPath(environment, lens))).toEqual(location);
+            expect(telemetryTabForInsights(lens)).toBeUndefined();
+        }
+        expect(readDeploymentInsightsPath('environment/project-1/environment-1/newTest')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newTest' });
+        expect(readDeploymentInsightsPath('environment/project-1/environment-1/newFlag')).toEqual({ kind: 'environment', projectSourceId: 'project-1', environmentId: 'environment-1', lens: 'newFlag' });
+        expect(readDeploymentInsightsPath('environment/my-project/preview-1/flags/%ZZ')).toEqual({ kind: 'index' });
     });
 });

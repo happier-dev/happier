@@ -28,7 +28,9 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { loadDeploymentEnvironmentForReadInTx, loadDeploymentEnvironmentInTx, readDeploymentDatabasePolicyInTx, readDeploymentPreviewTemplateEnvironmentId, readSharedDeploymentRuntimeLinksInTx } from './deploymentEnvironmentService';
 import { readCurrentManagedDataTargetLinksInTx } from './deploymentTargetLinkService';
 import { resolveProjectSourceAccessInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
-import { canDeployDeploymentEnvironment, canEditDeploymentEnvironmentData, projectDeploymentSourceAdmission, projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { canEditDeploymentEnvironmentData, projectDeploymentEnvironmentIssueAccess, projectDeploymentSourceAdmission,
+    projectDeploymentRuntimeInstallationReplacedFailure, projectDeploymentTelemetryNotSetUpFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import type { DeploymentContentReference } from './deploymentStoredContent';
 import type { RetainedDeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
@@ -38,11 +40,11 @@ import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/source
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 
-import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import { deploymentTelemetryCapabilitiesSelect, projectDeploymentTelemetryCapabilities } from './deploymentPublication';
 
 type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
     receiptContent?: DeploymentContentReference;
+    platformLogContents?: readonly DeploymentContentReference[];
     deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
@@ -294,8 +296,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                         telemetryPendingTokenHash: includeAssignment, telemetryPendingTargetLinkId: includeAssignment,
                         contentArtifactId: includeEnvironmentContent, contentHeaderVersion: includeEnvironmentContent,
                         contentBodyVersion: includeEnvironmentContent,
-                        runtimeTargetLinkId: !includeEnvironmentContent && !changesIssueStatus,
                         deployerMode: changesIssueStatus, principals: changesIssueStatus && deploymentEnvironmentPrincipalSelect,
+                        runtimeTargetLinkId: !includeEnvironmentContent && !changesIssueStatus,
                         runtimeTargetLink: isRegressionCompare && { select: { activeDeploymentId: true } } },
                 })) rows.set(row.id, row);
             }
@@ -313,14 +315,15 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 const source = row && sources.get(row.projectSourceId);
                 if (!row) return null;
                 if (changesIssueStatus) {
-                    if (!source?.ok || row.deployerMode === undefined || !canDeployDeploymentEnvironment(
+                    if (!source?.ok || row.deployerMode === undefined || !projectDeploymentEnvironmentIssueAccess(
                         projectDeploymentSourceAdmission(source), { deletedAt: null, deployerMode: row.deployerMode, principals: row.principals },
-                    )) return null;
+                    ).changeIssueStatus) return null;
+                } else if (isRegressionCompare) {
+                    // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
+                    if (!(source?.ok && source.canDeployMember)) return null;
                 } else if (!source?.ok && !(row.runtimeTargetLinkId && sharedRuntimeLinks.has(row.runtimeTargetLinkId))) {
                     return null;
                 }
-                // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
-                if (isRegressionCompare && !(source?.ok && source.canDeployMember)) return null;
                 const { contentArtifactId, contentHeaderVersion, contentBodyVersion } = row;
                 return { environmentId, revision: row.revision, capabilities: projectDeploymentTelemetryCapabilities(row),
                     ...(contentArtifactId && contentHeaderVersion !== undefined && contentBodyVersion !== undefined
@@ -488,9 +491,10 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     if (target?.ok && !loaded.linkGrantOnly && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, effectiveLinkId, authentication)) {
         return null;
     }
-    return target?.ok
-        ? { ...target, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded) }
-        : target;
+    if (!target?.ok) return target;
+    const { platformLogContents, ...authorized } = target;
+    return { ...authorized, artifactIds: stripLinkOnlyEnvironmentArtifactId(target.artifactIds, loaded),
+        ...(platformLogContents && loaded.admission.owner.kind === 'team' ? { platformLogContents } : {}) };
 }
 
 function stripLinkOnlyEnvironmentArtifactId(
@@ -609,8 +613,8 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
             return null;
         }
     }
-    const artifactIds = [environment, link, ...receiptContents].filter(hasDeploymentArtifactContentV1)
-        .map(row => row.contentArtifactId);
+    const contents = [environment, link, ...receiptContents].filter(hasDeploymentArtifactContentV1);
+    const artifactIds = contents.map(row => row.contentArtifactId);
     if (scope.target === 'restore_receipt') {
         const active = link.activeDeploymentId ? await tx.deployment.findFirst({ where: { id: link.activeDeploymentId,
             environmentId: environment.id, targetLinkId: link.id },
@@ -633,7 +637,11 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     return { ok: true, artifactIds, ...(!copy ? { receiptTargetLinkId: receipt.targetLinkId } : {}),
         ...(scope.target === 'historical_receipt' && hasDeploymentReceiptContentV1(receipt)
             ? { receiptContent: { contentArtifactId: receipt.contentArtifactId,
-                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}) };
+                contentHeaderVersion: receipt.contentHeaderVersion, contentBodyVersion: receipt.contentBodyVersion } } : {}),
+        ...(scope.target === 'historical_receipt' && link.sourceKind === 'plugin'
+            ? { platformLogContents: contents.map(({ contentArtifactId, contentHeaderVersion, contentBodyVersion }) => ({
+                contentArtifactId, contentHeaderVersion, contentBodyVersion,
+            })) } : {}) };
 }
 
 /** An admitted Project read selects current content membership without repeating Source authority. */

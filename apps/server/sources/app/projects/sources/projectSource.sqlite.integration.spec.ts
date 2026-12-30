@@ -23,7 +23,13 @@ import { renderPrismaCompatibleSqliteDatabaseUrl } from '@happier-dev/cli-common
 import { applySqliteMigrations } from '../../../../scripts/prismaMigrations';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import {
+    PROJECT_SOURCE_ROW_CHANGE_ENTITY_PREFIX_V1, PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1, PROJECT_SOURCES_READ_BATCH_PATH_V1,
+    ProjectSourcesReadOutputV1Schema, ProjectSourcesReadBatchOutputV1Schema, ProjectSourcesUpdateOutputV1Schema, ProjectSourceV1Schema,
+} from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
+import { ProjectSessionDefaultsV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
+import { z } from 'zod/mini';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_STORED_KIND_V1, ProjectSharedSetupV1Schema } from '@happier-dev/protocol/projects/projectSetupV1';
 import { buildProjectSourceSetupUrlV1 } from '@happier-dev/protocol/projects/sources/projectSourceSetupLinkV1';
 import { createDbMaintenanceClient, db } from '@/storage/db';
@@ -458,9 +464,13 @@ describe('Source catalog real SQLite owner', () => {
             const keepRunning = scenario === 'a plain member and a removed Environment with keep running';
             const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
             const { accountId: memberId } = await createRotatedE2eeAccount();
+            const waiting = scenario === 'encrypted members' ? await db.account.create({
+                data: { encryptionMode: 'e2ee', publicKey: createSignedAccountContentBinding().publicKey, name: 'Waiting Member' },
+            }) : null;
             const plain = await account();
             const team = await db.team.create({ data: { name: 'Deployment Team', memberships: { create: [
                 { accountId: owner.id, role: 'owner' }, { accountId: memberId, role: clean || keepRunning ? 'admin' : 'member' },
+                ...(waiting ? [{ accountId: waiting.id, role: 'member' as const }] : []),
                 { accountId: plain.id, role: 'member', status: scenario === 'encrypted members' ? 'suspended' : 'active' },
             ] } } });
             const project = await source(owner.id);
@@ -598,8 +608,10 @@ describe('Source catalog real SQLite owner', () => {
                         expect(await inTx(tx => listDeploymentDomainsInTx(tx, actorAccountId, {
                             serverId: deploymentHomeId, environmentId: removed.id,
                         }))).toMatchObject({ ok: true, domains: [{ id: domain.id, contentArtifactId: domain.contentArtifactId }] });
+                        const { contentArtifactId } = domain;
+                        if (!contentArtifactId) throw new Error('Expected the seeded Domain artifact');
                         expect(await inTx(tx => readArtifactHeaderForCallerInTx(tx, {
-                            actorAccountId, artifactId: domain.contentArtifactId,
+                            actorAccountId, artifactId: contentArtifactId,
                         }))).toMatchObject({ ok: true });
                     }
                     return { ok: true };
@@ -612,6 +624,18 @@ describe('Source catalog real SQLite owner', () => {
                 const move = () => app.inject({ method: 'PATCH', url: `/v1/projects/sources/${project.id}`,
                     headers: { 'x-test-user-id': owner.id }, payload: { serverId, sourceId: project.id,
                         expectedRevision: project.revision, patch: { owner: { kind: 'team', teamId: team.id } } } });
+                if (waiting) {
+                    const envelope = await db.artifactKeyEnvelope.findFirstOrThrow({ where: {
+                        artifactId: serving.contentArtifactId!, recipientAccountId: memberId,
+                    } });
+                    await db.artifactKeyEnvelope.deleteMany({ where: { artifactId: envelope.artifactId, recipientAccountId: memberId } });
+                    const refused = await move();
+                    expect(refused.statusCode, refused.body).toBe(409);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'source_move_documents_unavailable',
+                        current: { id: project.id, revision: project.revision, owner: { kind: 'account', accountId: owner.id } },
+                        details: { documentRecipientsAwaitingSignIn: [{ accountId: waiting.id, displayName: waiting.name }] } });
+                    await db.artifactKeyEnvelope.create({ data: envelope });
+                }
                 if (scenario !== 'encrypted members') {
                     const grant = await db.artifactGrant.findFirstOrThrow({ where: { artifactId: serving.contentArtifactId! } });
                     await db.artifactGrant.delete({ where: { id: grant.id } });
@@ -639,7 +663,8 @@ describe('Source catalog real SQLite owner', () => {
                 }
                 const moved = await move();
                 expect(moved.statusCode, moved.body).toBe(200);
-                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository } });
+                expect(moved.json()).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: team.id }, repository },
+                    ...(waiting ? { documentRecipientsAwaitingSignIn: [{ accountId: waiting.id, displayName: waiting.name }] } : {}) });
                 if (ordinaryRead) {
                     expect(await ordinaryRead()).toMatchObject({ ok: true });
                     if (clean || keepRunning) expect(await ordinaryRead(memberId)).toMatchObject({ ok: true });
@@ -949,6 +974,109 @@ describe('Source catalog real SQLite owner', () => {
             .toEqual({ ok: false, error: 'source_access_denied' });
         expect(await db.projectSourceSessionDefaults.findUnique({ where: { sourceId: created.source.id } }))
             .toMatchObject({ revision: 1, defaults });
+    });
+    it('keeps a newer choice through a legacy shared Project replacement', async () => {
+        const owner = await account();
+        const created = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
+            name: 'Defaults', owner: { kind: 'account', accountId: owner.id }, audience: [] }));
+        if (!created.ok) throw new Error(created.error);
+        const selected = { serverId, sourceId: created.source.id };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        const save = (expectedRevision: number | 'absent', defaults: { approvalProfileId?: null; settings?: typeof settings }) =>
+            inTx(tx => updateProjectSourceInTx(tx, owner.id, { ...selected,
+                expectedRevision: created.source.revision, patch: { sessionDefaults: { expectedRevision, defaults } } }));
+        expect(await save('absent', { settings, approvalProfileId: null })).toMatchObject({ ok: true });
+        expect(await save(1, {})).toMatchObject({ ok: true });
+        expect(await inTx(tx => readProjectSourceInTx(tx, owner.id, selected))).toMatchObject({
+            ok: true, sessionDefaults: { revision: 2, defaults: { settings } },
+        });
+        expect((await db.projectSourceSessionDefaults.findUniqueOrThrow({ where: { sourceId: selected.sourceId } })).defaults)
+            .toEqual({ settings });
+    });
+    it('keeps a legacy Project reader and save acknowledgment usable when a current client stores choices', async () => {
+        // The pre-settings ProjectSourceV1 decoder at 3e54fdd70e8b has strict success,
+        // revision, and defaults objects. Pin its known defaults keys while reusing their validators.
+        const { placement, approvalProfileId, subagentsCrewId, permissionModeByAgentTargetKey, modelByAgentTargetKey,
+            connectedServicesByAgentTargetKey, defaultAgentTarget, startAsPresetId, preferredLocalCheckout } = ProjectSessionDefaultsV1Schema.shape;
+        const legacyDefaults = z.strictObject({
+            placement, approvalProfileId, subagentsCrewId, permissionModeByAgentTargetKey, modelByAgentTargetKey,
+            connectedServicesByAgentTargetKey, defaultAgentTarget, startAsPresetId, preferredLocalCheckout,
+        });
+        const legacyReadSuccess = z.strictObject({
+            ok: z.literal(true), source: ProjectSourceV1Schema, canManage: z.boolean(),
+            canManageOwner: z.optional(z.boolean()), canManageSessionDefaults: z.optional(z.boolean()),
+            sessionDefaults: z.optional(z.strictObject({ revision: z.number().check(z.int(), z.nonnegative()), defaults: z.nullable(legacyDefaults) })),
+            setupLink: z.optional(z.nullable(z.string())),
+        });
+        const legacySaveSuccess = z.extend(legacyReadSuccess, {
+            documentRecipientsAwaitingSignIn: z.optional(z.array(z.strictObject({ accountId: z.string(), displayName: z.nullable(z.string()) }))),
+        });
+
+        const [owner, editor] = await Promise.all([account(), account()]);
+        const team = await db.team.create({ data: { name: 'Project defaults editors', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: editor.id, role: 'admin' },
+        ] } } });
+        const currentHeaders = { 'x-test-user-id': owner.id, accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 };
+        const legacyHeaders = { 'x-test-user-id': editor.id };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: null } };
+        await withAuthenticatedTestApp(projectSourceRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/projects/sources', headers: currentHeaders, payload: {
+                serverId, requestKey: crypto.randomUUID(), name: 'Project defaults',
+                owner: { kind: 'team', teamId: team.id }, audience: [],
+            } });
+            expect(created.statusCode, created.body).toBe(200);
+            const { id: sourceId, revision } = legacyReadSuccess.parse(created.json()).source;
+            const sourceUrl = `/v1/projects/sources/${sourceId}`;
+            const readUrl = `${sourceUrl}?serverId=${serverId}`;
+            const expectedLeaf = { revision: 1, defaults: { preferredLocalCheckout: 'same_folder', settings } };
+            const stored = await app.inject({ method: 'PATCH', url: sourceUrl, headers: currentHeaders, payload: {
+                serverId, sourceId, expectedRevision: revision, patch: { sessionDefaults: { expectedRevision: 'absent', defaults: expectedLeaf.defaults } },
+            } });
+            expect(stored.statusCode, stored.body).toBe(200);
+            expect(ProjectSourcesUpdateOutputV1Schema.parse(stored.json())).toMatchObject({ ok: true, sessionDefaults: expectedLeaf });
+
+            const oldRead = await app.inject({ method: 'GET', url: readUrl, headers: legacyHeaders });
+            expect(oldRead.statusCode, oldRead.body).toBe(200);
+            const opened = legacyReadSuccess.parse(oldRead.json());
+            expect(opened.sessionDefaults).toEqual({ revision: 1, defaults: { preferredLocalCheckout: 'same_folder' } });
+            expect(opened.canManageSessionDefaults).toBe(true);
+            expect(oldRead.headers.vary?.toString().toLowerCase().split(/,\s*/)).toContain('accept');
+            expect(oldRead.headers.etag).toEqual(expect.any(String));
+
+            const optedInWithOldTag = await app.inject({ method: 'GET', url: readUrl, headers: {
+                ...currentHeaders, 'if-none-match': oldRead.headers.etag,
+            } });
+            expect(optedInWithOldTag.statusCode, optedInWithOldTag.body).toBe(200);
+            expect(ProjectSourcesReadOutputV1Schema.parse(optedInWithOldTag.json())).toMatchObject({ ok: true, sessionDefaults: expectedLeaf });
+            expect(optedInWithOldTag.headers.etag).not.toEqual(oldRead.headers.etag);
+            const conditional = await app.inject({ method: 'GET', url: readUrl, headers: {
+                ...currentHeaders, 'if-none-match': optedInWithOldTag.headers.etag,
+            } });
+            expect(conditional.statusCode).toBe(304);
+            expect(conditional.headers.vary?.toString().toLowerCase().split(/,\s*/)).toContain('accept');
+
+            const saved = await app.inject({ method: 'PATCH', url: sourceUrl, headers: legacyHeaders, payload: {
+                serverId, sourceId, expectedRevision: opened.source.revision,
+                patch: { sessionDefaults: { expectedRevision: opened.sessionDefaults?.revision, defaults: { preferredLocalCheckout: 'own_worktree' } } },
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(legacySaveSuccess.parse(saved.json()).sessionDefaults)
+                .toEqual({ revision: 2, defaults: { preferredLocalCheckout: 'own_worktree' } });
+
+            const requestBatch = (headers: typeof legacyHeaders) => app.inject({
+                method: 'POST', url: PROJECT_SOURCES_READ_BATCH_PATH_V1, headers, payload: { sourceIds: [sourceId, 'absent-source'] },
+            });
+            const oldBatch = await requestBatch(legacyHeaders);
+            expect(oldBatch.statusCode, oldBatch.body).toBe(200);
+            const legacyRow = z.strictObject({ sourceId: z.string(), result: legacyReadSuccess }).parse(oldBatch.json().results[0]);
+            expect(legacyRow.result.sessionDefaults).toEqual({ revision: 2, defaults: { preferredLocalCheckout: 'own_worktree' } });
+            const reopened = await requestBatch(currentHeaders);
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(ProjectSourcesReadBatchOutputV1Schema.parse(reopened.json())).toMatchObject({ results: [
+                { sourceId, result: { ok: true, sessionDefaults: { revision: 2, defaults: { preferredLocalCheckout: 'own_worktree', settings } } } },
+                { sourceId: 'absent-source', result: { ok: false, error: 'source_unavailable' } },
+            ] });
+        });
     });
     it('keeps overlapping direct and Team access independent and pages only authorized matching metadata', async () => {
         const [owner, member, outsider] = await Promise.all([account(), account(), account()]);

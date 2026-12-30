@@ -3,6 +3,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import { readAcpCatalog, type AcpCatalogProjection } from '@/sync/api/account/apiAcpCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { accountCatalogSettingsSourceChanged, accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyAcpCatalogSnapshot, beginAcpCatalogLoad, getAcpCatalogSnapshot, invalidateAcpCatalogsForServer, resolveAcpCatalogScope } from '@/sync/store/settings/acpCatalogSnapshot';
 
 type Target = ScopedLoadTarget & Readonly<{ scope: ServerAccountScope }>;
@@ -35,7 +36,9 @@ const loader = createScopedSnapshotLoader<Target>({
     shouldLoadOnObserve: ({ scope }) => getAcpCatalogSnapshot(scope)?.stale !== false,
     invalidateServer: invalidateAcpCatalogsForServer,
     invalidateTarget: ({ scope }) => beginAcpCatalogLoad(scope),
-    matchesWake: event => event.entityIds === undefined || event.entityIds.includes(ACP_CATALOG_ACCOUNT_ROW_KEY_V1) || accountCatalogSettingsSourceChanged(event),
+    matchesWake: event => event.entityIds === undefined
+        ? homeAccountChangeAffectsPrivateAccountRows(event)
+        : event.entityIds.includes(ACP_CATALOG_ACCOUNT_ROW_KEY_V1) || accountCatalogSettingsSourceChanged(event, ['acpCatalogSettingsV1']),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, ACP_CATALOG_ACCOUNT_ROW_KEY_V1,
         getAcpCatalogSnapshot(scope)?.revision),
     onCredentialMutation: (_event, { scope }) => {

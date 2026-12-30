@@ -1,5 +1,5 @@
 import { AutomationEventSourceStatusV1Schema, explainAutomationEventSourceStatusV1, type AutomationEventSourceStatusV1 } from '@happier-dev/protocol/automations/automationEventSourceStatusV1';
-import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus, type AutomationWebhookDeliveryAttentionV1, type AutomationWebhookTerminationReasonV1 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { AutomationEventSourceCatalogStatusSchema, type AutomationEventSourceCatalogStatus, type AutomationTriggerListItem, type AutomationWebhookDeliveryAttentionV1, type AutomationWebhookTerminationReasonV1 } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { automationEventSourceCatalogScopeKeyV1, type AutomationEventSourceCatalogScopeKeyV1 } from '@happier-dev/protocol/automations/automationActionSpecsV1';
 import { MACHINE_DELETED_SESSION_LIFECYCLE_REASON } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { type PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
@@ -14,10 +14,12 @@ import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/proto
 import { readSep3415SubscriptionExpiryMs, readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, readStoredSep3415TerminationReason, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 
 import { loadAutomationEventContributions } from './automationEventPayloadSchemaProjection';
+import { isEnvironmentDeploymentSuccessWatcher } from './automationDeploymentEnvironment';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 
 export type AutomationEventStatusProjection = Readonly<{
     payloadSchema?: PluginJsonSchemaV2 | null;
+    sourceSetupRequired?: Extract<AutomationTriggerListItem, { kind: 'pluginEvent' }>['sourceSetupRequired'];
     sourceStatus: AutomationEventSourceStatusV1 | null;
     sourceCatalogStatus: AutomationEventSourceCatalogStatus | null;
     webhookRenewalWarning?: NonNullable<Sep3415StoredSubscriptionMetadataV1['warningCode']>;
@@ -205,6 +207,21 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         return (await Promise.all(chunks.map(readChunk))).flat();
     };
 
+    const linkedDeploymentWatchers = eventEntries.flatMap(({ automation, trigger }) =>
+        automation.deploymentEnvironmentId && trigger.watcherMachineId !== null && isEnvironmentDeploymentSuccessWatcher(trigger)
+            ? [{ environmentId: automation.deploymentEnvironmentId, triggerId: trigger.id, machineId: trigger.watcherMachineId }]
+            : []);
+    const readEnvironmentControllers = () => collectBatches(
+        automationPortableQueryChunks({
+            values: [...new Set(linkedDeploymentWatchers.map(({ environmentId }) => environmentId))],
+            bindingsPerValue: 1,
+        }),
+        (chunk) => reader.deploymentEnvironment.findMany({
+            where: { id: { in: [...chunk] }, deletedAt: null },
+            select: { id: true, controllerMachineId: true },
+        }),
+    );
+
     const readSourceStatusRows = () => collectBatches(
         automationPortableQueryChunks({
             values: eventEntries.map(({ trigger }) => trigger.id),
@@ -337,8 +354,10 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
                 ? undefined
                 : readSep3415SubscriptionExpiryMs(subscription.expiresAt);
             // A lapsed grant can still be renewed. Keep the expiry-derived status out of the stored delivery policy.
-            const webhookDeliveryAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy)
-                ?? (expiry !== undefined && expiry <= now ? "terminated" : undefined);
+            const storedAttention = readStoredSep3415DeliveryAttention(endpoint.routingPolicy);
+            const lapsed = expiry !== undefined && expiry <= now;
+            const webhookDeliveryAttention = lapsed && (storedAttention === undefined || storedAttention === "historyGap")
+                ? "terminated" : storedAttention;
             if (webhookRenewalWarning || webhookDeliveryAttention) {
                 webhookHealthByTrigger.set(trigger.id, {
                     webhookRenewalWarning,
@@ -422,22 +441,25 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
     let sourceStatusRows: Awaited<ReturnType<typeof readSourceStatusRows>>;
     let eventContributions: Awaited<ReturnType<typeof readEventContributions>> = null;
     let catalogRows: Awaited<ReturnType<typeof readCatalogRows>>;
+    let environmentControllers: Awaited<ReturnType<typeof readEnvironmentControllers>>;
     if (insideTx) {
         sourceStatusRows = prefetchedSourceStatusRows ?? await readSourceStatusRows();
         catalogRows = await readCatalogRows();
-    } else if (prefetchedSourceStatusRows === undefined) {
-        [sourceStatusRows, eventContributions, catalogRows] = await Promise.all([
-            readSourceStatusRows(),
-            readEventContributions(),
-            readCatalogRows(),
-        ]);
+        environmentControllers = await readEnvironmentControllers();
     } else {
-        sourceStatusRows = prefetchedSourceStatusRows;
-        [eventContributions, catalogRows] = await Promise.all([
+        [sourceStatusRows, eventContributions, catalogRows, environmentControllers] = await Promise.all([
+            prefetchedSourceStatusRows ?? readSourceStatusRows(),
             readEventContributions(),
             readCatalogRows(),
+            readEnvironmentControllers(),
         ]);
     }
+
+    const controllerByEnvironment = new Map(environmentControllers.map(row => [row.id, row.controllerMachineId]));
+    const movedWatcherIds = new Set(linkedDeploymentWatchers.flatMap(({ environmentId, triggerId, machineId }) => {
+        const controller = controllerByEnvironment.get(environmentId);
+        return controller !== undefined && controller !== machineId ? [triggerId] : [];
+    }));
 
     // The retained summary row keeps whichever reporter wrote it last. The
     // status writer only accepts the Automation's current watcher or current
@@ -498,11 +520,13 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         const current = projections.get(trigger.id);
         if (current === undefined) continue;
         const catalogLookupKey = catalogLookupKeysByTriggerId.get(trigger.id);
+        const needsSetup = movedWatcherIds.has(trigger.id);
         projections.set(trigger.id, {
             ...webhookHealthByTrigger.get(trigger.id),
             ...(eventContributions ? { payloadSchema: eventContributions.get(trigger.id)?.payloadSchema ?? null } : {}),
-            sourceStatus: sourceStatusByTriggerId.get(trigger.id) ?? null,
-            sourceCatalogStatus: catalogLookupKey === undefined
+            ...(needsSetup ? { sourceSetupRequired: 'deploymentControllerChanged' } : {}),
+            sourceStatus: needsSetup ? null : sourceStatusByTriggerId.get(trigger.id) ?? null,
+            sourceCatalogStatus: needsSetup || catalogLookupKey === undefined
                 ? null
                 : catalogStatusByLookupKey.get(catalogLookupKey) ?? null,
             durablePushEndpointMaterializationRef:

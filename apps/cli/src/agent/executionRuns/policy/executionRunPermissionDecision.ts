@@ -157,7 +157,21 @@ export function createExecutionRunPermissionHandler(args: Readonly<{
       }
       const facts = readFacts(toolName, context);
       const immediate = readImmediate(toolName, input, context, facts);
-      if (immediate) return await applyNativePermissionImmediateDecision(immediate, context);
+      if (immediate) {
+        const result = await applyNativePermissionImmediateDecision(immediate, context);
+        if (result.storedRefusalReason && (result.decision === 'denied' || result.decision === 'abort')) {
+          await readStore()?.publishSettledWorkspaceWriteRefusal?.({
+            requestId: toolCallId,
+            toolName,
+            decision: result.decision,
+            reason: result.storedRefusalReason,
+            toolCallId: context?.toolCallId,
+            turnId: context?.turnId ?? undefined,
+            sidechainId: context?.sidechainId ?? undefined,
+          });
+        }
+        return result;
+      }
 
       const readSessionAnswer = () => resolveSessionAnswer({ toolName, toolInput: input, context, facts: readFacts(toolName, context), recorded });
       const earlier = readSessionAnswer();

@@ -91,8 +91,11 @@ function expectJsonSafeSshTaskWithoutTrustedHostKey(spec: unknown): void {
 
 const selectedAccountServicePresentation = {
   displayName: 'Work Accounts',
-  endpoint: 'https://accounts.example.test',
-  serverIdentityId: 'srv_accounts',
+  selection: {
+    endpoint: 'https://accounts.example.test',
+    serverIdentityId: 'srv_accounts',
+    canonicalServerUrl: 'https://accounts.example.test',
+  },
 } as const;
 
 function erasePrompt(result: SystemTaskResult): ScriptedTaskResult {
@@ -242,7 +245,7 @@ const relocationInspectionNone = success('inspect', {
   relocationRecovery: { status: 'none' },
 });
 
-function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCommandDeps {
+function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject, beforeResult?: () => void): HomeCommandDeps {
   const descriptor = {
     v: 1 as const,
     homeServerIdentityId: 'srv_home1',
@@ -250,7 +253,7 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCo
     revision: 4,
     endpoints: [{ kind: 'iroh' as const, endpointId: 'a'.repeat(64) }],
   };
-  return createDeps([
+  const { deps, poll } = createDeps([
     homeStatus,
     relocationInspectionNone,
     success('relocation-task', { action: 'personalHome.relocate', personalHome }),
@@ -259,7 +262,23 @@ function createRelocationOutcomeDeps(personalHome: SystemTaskJsonObject): HomeCo
     readRelocationSourceProfile: async () => ({ profileId: 'home-profile', name: 'My Home', descriptor }),
     publishRelocationDescriptor: async ({ descriptor: next }) => next,
     readRelocationDescriptor: async () => descriptor,
-  }).deps;
+  });
+  if (!beforeResult) return deps;
+  const defaultPoll = poll.getMockImplementation()!;
+  const createRunner = deps.createRunner;
+  return { ...deps, createRunner: (...args) => {
+    const runner = createRunner(...args);
+    return { ...runner, poll: async request => {
+      if (request.taskId !== 'task-3') return await defaultPoll();
+      if (request.cursor === 0) return {
+        events: [{ protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 1, type: 'progress', stepId: 'ssh.payload.transfer', message: 'Transferring the remote Happier payload' },
+          { protocolVersion: SYSTEM_TASK_PROTOCOL_VERSION, taskId: request.taskId, tsMs: 2, type: 'progress', stepId: 'personal_home.stopping_source' }],
+        nextCursor: 1, result: null, pendingPrompt: null,
+      };
+      beforeResult();
+      return await defaultPoll();
+    } };
+  } };
 }
 
 const emptyInspection = success('inspect', {
@@ -372,10 +391,7 @@ describe('handleHomeCommand', () => {
       homeServerIdentityId: 'srv_personal_home',
       relink: false,
       signal: undefined,
-      expectedAccountServiceSelection: {
-        endpoint: selectedAccountServicePresentation.endpoint,
-        serverIdentityId: selectedAccountServicePresentation.serverIdentityId,
-      },
+      expectedAccountServiceSelection: selectedAccountServicePresentation.selection,
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -639,10 +655,7 @@ describe('handleHomeCommand', () => {
 
   it('admits the selected artifact before starting local Personal Home bootstrap, then reconciles the adopted Home', async () => {
     const order: string[] = [];
-    const createPersonalHome = vi.fn(async (input: Readonly<{
-      channel: 'stable' | 'preview' | 'dev';
-      mode: 'user' | 'system';
-    }>) => {
+    const createPersonalHome = vi.fn<NonNullable<HomeCommandDeps['createPersonalHome']>>(async input => {
       order.push('create');
       expect(input).toEqual({ channel: 'preview', mode: 'system' });
       return {
@@ -775,10 +788,10 @@ describe('handleHomeCommand', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it.each([
+  it.each<{ pairing: SystemTaskJsonObject; message: string }>([
     { pairing: { kind: 'failed', status: 503 }, message: 'pairing is incomplete' },
     { pairing: { kind: 'features_failed', cause: { status: 'error', reason: 'response_status', httpStatus: 401 } }, message: 'HTTP 401' },
-  ] satisfies Array<{ pairing: SystemTaskJsonObject; message: string }>)('reports optional post-create pairing failure $pairing.kind', async ({ pairing, message }) => {
+  ])('reports optional post-create pairing failure $pairing.kind', async ({ pairing, message }) => {
     const remoteCreated = success('remote-create-pair-failed', {
       action: 'personalHome.create',
       personalHome: {
@@ -841,10 +854,7 @@ describe('handleHomeCommand', () => {
       homeServerIdentityId: descriptor.homeServerIdentityId,
       relink: false,
       signal: undefined,
-      expectedAccountServiceSelection: {
-        endpoint: selectedAccountServicePresentation.endpoint,
-        serverIdentityId: selectedAccountServicePresentation.serverIdentityId,
-      },
+      expectedAccountServiceSelection: selectedAccountServicePresentation.selection,
     });
   });
 
@@ -1457,6 +1467,22 @@ describe('handleHomeCommand', () => {
       expect(output.text()).toContain('Personal Home relocation is pending');
       expect(output.text()).toContain('--recovery-action return_to_source');
       expect(process.exitCode).toBe(1);
+    } finally {
+      output.restore();
+    }
+  });
+
+  it('prints SSH install progress during a text relocation before the result settles', async () => {
+    const output = captureConsoleText();
+    try {
+      await handleHomeCommand(['relocate', '--target', 'dev@example.test', '--yes'], createRelocationOutcomeDeps({
+        operationId: 'relocation-fixed', status: 'committed',
+        destinationMachineId: 'dev@example.test', sourceDescriptorRevision: 4,
+      }, () => {
+        expect(output.text()).toContain('Transferring the remote Happier payload');
+        expect(output.text()).toContain('Stopping the Home on this computer');
+        expect(output.text()).not.toContain('personal_home.');
+      }));
     } finally {
       output.restore();
     }
@@ -2389,7 +2415,9 @@ describe('handleHomeCommand', () => {
     const genericStatus = success('status', { installed: true, purpose: { kind: 'generic' } });
     const { deps, start } = createDeps([genericStatus]);
 
-    await expect(handleHomeCommand(['status'], deps)).rejects.toThrow(/not a Personal Home/i);
+    await expect(handleHomeCommand(['status'], deps)).rejects.toMatchObject({
+      code: 'purpose_not_personal_home', message: expect.stringContaining('self-host-runtime#moving-a-managed-home-to-another-computer'),
+    });
     expect(start).toHaveBeenCalledOnce();
   });
 

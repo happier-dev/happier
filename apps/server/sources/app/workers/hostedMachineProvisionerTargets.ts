@@ -26,7 +26,7 @@ type NetworkPolicy = Readonly<{ allowedOrigins: string[]; allowedHttpsHostSuffix
 type HostedMachineProvisionerTarget = TargetDeclaration & Readonly<{
     pluginId: string;
     localId: string;
-    load: () => Promise<HostedMachineProviderModule>;
+    load: () => Promise<HostedMachineProviderModule & Readonly<{ supportsHostedComputeOwnership?: true }>>;
 }>;
 
 function unavailable(): never { throw new PluginError({ code: 'provider_unavailable' }); }
@@ -45,12 +45,14 @@ function readBundledTargets(): Record<string, HostedMachineProvisionerTarget> {
                 ...declaration, pluginId, localId,
                 async load() {
                     try {
-                        const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime } = await load();
+                        const { PLUGIN, ACCOUNT_ID, connectedAccountRuntime, openHostedComputeInventory } = await load();
+                        const provisioner = PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === localId);
                         if (PLUGIN.manifest.id === pluginId
-                            && PLUGIN.manifest.contributes.machineProvisioners?.some(item => item.id === localId)
+                            && provisioner
                             && typeof ACCOUNT_ID === 'string'
                             && typeof connectedAccountRuntime?.materialize === 'function') {
-                            return { PLUGIN, ACCOUNT_ID, connectedAccountRuntime };
+                            return { PLUGIN, ACCOUNT_ID, connectedAccountRuntime, supportsHostedComputeOwnership: provisioner.homeComputeOwnership,
+                                openHostedComputeInventory };
                         }
                     } catch { unavailable(); }
                     return unavailable();
@@ -73,6 +75,13 @@ export type HostedMachineProvisionerTargetKey = keyof typeof hostedMachineProvis
 export function readHostedMachineProvisionerTargetKey(pluginId: string, localId: string): HostedMachineProvisionerTargetKey | null {
     const key = `${pluginId}/${localId}`;
     return Object.hasOwn(hostedMachineProvisionerTargets, key) ? key : null;
+}
+
+export async function readDeclaredHostedRetentionForProvider(provider: Readonly<{ pluginId: string; localId: string }> | undefined) {
+    const key = provider && readHostedMachineProvisionerTargetKey(provider.pluginId, provider.localId);
+    if (!key) return undefined;
+    const { localId, load } = hostedMachineProvisionerTargets[key]!;
+    return (await load()).PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === localId)?.retention;
 }
 
 export function readHostedMachineProvisionerSizes(pluginId: string, localId: string): TargetDeclaration['sizes'] {

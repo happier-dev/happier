@@ -1,11 +1,13 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
+import { ChangesResponseSchema, CurrentCursorResponseSchema, readSessionRetainedTranscriptRevisionTargetV1, readSessionUpdatedMessageChangeHintV1 } from '@happier-dev/protocol/changes';
 import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1 } from '@happier-dev/protocol/discussions/api';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { MessageReactionMutationResponseV1Schema, type MessageReactionV1, type ReactionTargetKindV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { buildSessionReactionWakeMessageV1, readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { SessionReadBatchResponseV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
+import { changesRoutes } from '@/app/api/routes/changes/changesRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerDiscussionRoutes } from '@/app/api/routes/discussions/registerDiscussionRoutes';
 import { createDiscussion } from '@/app/discussions/mutations';
@@ -212,6 +214,25 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             const wakeRow = rows.find((row: { localId: string }) => row.localId !== ordinaryRow.localId);
             expect(wakeRow.reactionWakeAdmitted).toBe(true);
             expect(wakeRow).not.toHaveProperty('inputAdmissionReceipt');
+            expect(wakeRow.localId).not.toBe(queued[0]?.localId);
+
+            const undo = async (wakeLocalId: string) => {
+                const response = await ownerReact({ operation: 'remove', equalityToken: ownerReaction.equalityToken, wakeLocalId });
+                expect(response.statusCode, response.body).toBe(200);
+                return MessageReactionMutationResponseV1Schema.parse(response.json());
+            };
+            const staleUndo = await undo(queued[0]!.localId);
+            expect(staleUndo.facts).toEqual(expect.arrayContaining([
+                expect.objectContaining({ actorId: owner.id, equalityToken: ownerReaction.equalityToken }),
+            ]));
+            const refreshedPending = await app.inject({ url: pendingUrl, headers: accountHeaders(owner.id) });
+            expect(refreshedPending.statusCode, refreshedPending.body).toBe(200);
+            expect(refreshedPending.json().pending).toEqual(rows);
+
+            expect(await undo(wakeRow.localId)).toEqual({ facts: result.json().facts, wakeStatus: 'removed' });
+            const settledPending = await app.inject({ url: pendingUrl, headers: accountHeaders(owner.id) });
+            expect(settledPending.statusCode, settledPending.body).toBe(200);
+            expect(settledPending.json().pending).toEqual([ordinaryRow]);
         });
     });
 
@@ -266,11 +287,18 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
         };
         const first = await setup();
         const next = await setup();
+        const collaborator = await db.account.create({ data: createSignedAccountContentBinding(), select: { id: true } });
+        await makeShareEligibleForTest(owner.id, [collaborator.id]);
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: next.session.id, createdByAccountId: owner.id,
+            accountId: collaborator.id, accessLevel: 'edit' } });
         const requestFor = (target: typeof first, reaction: MessageReactionV1) =>
             addReaction('session_message', target.message.id, owner.id, reaction, target.key);
         const enqueue = (target: typeof first, reaction: typeof thumbsUp | typeof thumbsDown | typeof celebrate, changedFrom?: string) =>
             seal(target.key, buildSessionReactionWakeMessageV1({ emoji: reaction.emoji, quote: 'Continue?', changedFrom }));
-        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+        await withAuthenticatedTestApp(app => {
+            registerSessionMessageRoutes(app);
+            changesRoutes(app);
+        }, async app => {
             const path = (target: typeof first) => `/v1/sessions/${target.session.id}/messages`;
             const react = (target: typeof first, payload: Record<string, unknown>) => app.inject({
                 method: 'PUT', url: `${path(target)}/${target.message.id}/reactions`, headers: accountHeaders(owner.id), payload,
@@ -293,7 +321,26 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             expect((await react(first, { ...firstAdd, wake: enqueue(first, thumbsUp) })).json()).toStrictEqual(initial.json());
             expect(await stored()).toStrictEqual(firstQueued);
 
+            const trackReader = async (accountId: string) => {
+                const headers = accountHeaders(accountId);
+                const checkpoint = await app.inject({ url: '/v2/cursor', headers });
+                expect(checkpoint.statusCode, checkpoint.body).toBe(200);
+                const { cursor } = CurrentCursorResponseSchema.parse(checkpoint.json());
+                return async () => {
+                    const response = await app.inject({ url: `/v2/changes?after=${cursor}`, headers });
+                    expect(response.statusCode, response.body).toBe(200);
+                    const change = ChangesResponseSchema.parse(response.json()).changes.find(row =>
+                        row.kind === 'session' && row.entityId === next.session.id);
+                    return change && (readSessionUpdatedMessageChangeHintV1(change)
+                        ?? readSessionRetainedTranscriptRevisionTargetV1(change, cursor));
+                };
+            };
+            const sameAccount = await trackReader(owner.id);
+            const otherAccount = await trackReader(collaborator.id);
+            const target = { messageId: next.message.id, seq: next.message.seq };
             expect((await react(next, { ...nextAdd, wake: enqueue(next, thumbsUp) })).statusCode).toBe(200);
+            expect({ sameAccount: await sameAccount(), otherAccount: await otherAccount() })
+                .toEqual({ sameAccount: target, otherAccount: target });
             const additive = requestFor(first, celebrate);
             expect((await react(first, { ...additive, wake: enqueue(first, celebrate) })).json().facts).toHaveLength(2);
             const replacement = requestFor(first, thumbsDown);
@@ -340,6 +387,14 @@ describe('Message reactions through Discussion and Session HTTP owners', () => {
             const original = await claim();
             if (!original?.ok || !original.didMaterialize) throw new Error(`Expected the first reaction claim: ${JSON.stringify(original)}`);
             expect(original.message).toMatchObject({ providerAction: 'send', inputAdmissionReceipt: { actorAccountId: owner.id, eventKind: 'reaction' } });
+            expect({ sameAccount: await sameAccount(), otherAccount: await otherAccount() })
+                .toEqual({ sameAccount: target, otherAccount: target });
+            const reactionRead = await app.inject({ url: `${path(next)}?messageId=${target.messageId}`, headers: accountHeaders(owner.id) });
+            expect(reactionRead.statusCode, reactionRead.body).toBe(200);
+            expect(reactionRead.json().messages).toEqual([expect.objectContaining({
+                id: target.messageId,
+                reactions: [expect.objectContaining({ actorId: owner.id, equalityToken: nextAdd.equalityToken })],
+            })]);
             const claimedContent = original.message.content;
             if (claimedContent.t !== 'encrypted') throw new Error('Expected the Session wake to remain encrypted');
             expect(decrypt(next.key, 'dataKey', decodeBase64(claimedContent.c))).toMatchObject({

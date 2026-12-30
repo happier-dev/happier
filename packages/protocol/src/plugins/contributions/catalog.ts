@@ -164,6 +164,7 @@ export type PluginContributionCatalogEntryV2 = Readonly<{
   projectIntrospection(
     value: Readonly<Record<string, unknown>>,
     lifecycle?: PluginContributionLifecycleProjectionV2,
+    options?: Readonly<{ admittedDeclaration?: true }>,
   ): Readonly<{
     localId: string | null;
     family: string;
@@ -301,6 +302,38 @@ function extractRuleReferences(
       path: [rule.field, ...(rule.many ? [index] : [])],
     }));
   });
+}
+
+const rendererChainReferences = (
+  binding: unknown,
+  path: readonly (string | number)[],
+): PluginContributionReferenceCandidateV2[] => {
+  if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return [];
+  const record = binding as Readonly<Record<string, unknown>>;
+  const fallbackRenderers = Array.isArray(record.fallbackRenderers)
+    ? record.fallbackRenderers
+    : [];
+  return [
+    ...(record.renderer === undefined ? [] : [{
+      targetFamily: 'ui.renderers',
+      reference: record.renderer,
+      path: [...path, 'renderer'],
+    }]),
+    ...fallbackRenderers.map((renderer, index) => ({
+      targetFamily: 'ui.renderers',
+      reference: renderer,
+      path: [...path, 'fallbackRenderers', index],
+    })),
+  ];
+};
+
+/** Targeted Surface bindings are checked at author admission; hosts resolve them when used. */
+export function readTargetedContributionSurfaceRendererReferences(
+  contribution: Readonly<Record<string, unknown>>,
+): PluginContributionReferenceCandidateV2[] {
+  return Object.entries(readRecord(contribution.surfaces)).flatMap(([role, binding]) => (
+    rendererChainReferences(binding, ['surfaces', role])
+  ));
 }
 
 function extractNestedReferences(family: string, value: Readonly<Record<string, unknown>>): PluginContributionReferenceCandidateV2[] {
@@ -458,28 +491,6 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
       return openSurfaceDestinationReferences(record.destination, [...path, 'destination']);
     }
     return [];
-  };
-  const rendererChainReferences = (
-    binding: unknown,
-    path: readonly (string | number)[],
-  ): PluginContributionReferenceCandidateV2[] => {
-    if (!binding || typeof binding !== 'object' || Array.isArray(binding)) return [];
-    const record = binding as Readonly<Record<string, unknown>>;
-    const fallbackRenderers = Array.isArray(record.fallbackRenderers)
-      ? record.fallbackRenderers
-      : [];
-    return [
-      ...(record.renderer === undefined ? [] : [{
-        targetFamily: 'ui.renderers',
-        reference: record.renderer,
-        path: [...path, 'renderer'],
-      }]),
-      ...fallbackRenderers.map((renderer, index) => ({
-        targetFamily: 'ui.renderers',
-        reference: renderer,
-        path: [...path, 'fallbackRenderers', index],
-      })),
-    ];
   };
   const composerAttachmentOperationReferences = (
     operations: unknown,
@@ -688,6 +699,9 @@ function extractNestedReferences(family: string, value: Readonly<Record<string, 
     const executable = transport?.executable && typeof transport.executable === 'object' ? transport.executable as Record<string, unknown> : null;
     return [
       ...accountReferences,
+      ...(runtime?.kind === 'custom' && runtime.managedDependency !== undefined
+        ? [{ targetFamily: 'managedDependencies', reference: runtime.managedDependency, path: ['runtime', 'managedDependency'] }]
+        : []),
       ...(runtime?.kind === 'acp' && transport?.kind === 'stdio' && executable?.id !== undefined
         ? [{ targetFamily: executable.kind === 'managedDependency' ? 'managedDependencies' : 'systemTools', reference: executable.id, path: ['runtime', 'transport', 'executable', 'id'] }]
         : []),
@@ -1232,7 +1246,7 @@ function createCatalogAdapters(input: Readonly<{
   consumer: string;
   platforms: PluginContributionCatalogEntryV2['platforms'];
   requiresRegistration(value: Readonly<Record<string, unknown>>): boolean;
-  projectPlatforms?(value: Readonly<Record<string, unknown>>): PluginContributionCatalogEntryV2['platforms'];
+  projectPlatforms?(value: Readonly<Record<string, unknown>>, admittedDeclaration: boolean): PluginContributionCatalogEntryV2['platforms'];
   readEntries?(contributes: Readonly<Record<string, unknown>>): readonly unknown[];
 }>): Pick<PluginContributionCatalogEntryV2, 'readEntries' | 'projectJsonSchema' | 'conflictKey' | 'merge' | 'projectIntrospection'> {
   const readEntries = input.readEntries ?? createManifestKeyReader(input.manifestKey);
@@ -1254,10 +1268,10 @@ function createCatalogAdapters(input: Readonly<{
         ? Object.freeze({ ok: false as const, code: 'plugin_contribution_conflict' as const })
         : Object.freeze({ ok: true as const, value: incoming });
     },
-    projectIntrospection: (value, lifecycle = { status: 'normalized' }) => Object.freeze({
+    projectIntrospection: (value, lifecycle = { status: 'normalized' }, options) => Object.freeze({
       localId: input.identityKind === 'localId' ? conflictKey(value) : null,
       family: input.manifestKey,
-      consumer: input.consumer, platforms: input.projectPlatforms?.(value) ?? input.platforms,
+      consumer: input.consumer, platforms: input.projectPlatforms?.(value, options?.admittedDeclaration === true) ?? input.platforms,
       registration: input.requiresRegistration(value) ? 'required' as const : 'notRequired' as const,
       status: lifecycle.status,
       ...(lifecycle.status === 'unavailable' && lifecycle.reason
@@ -1274,7 +1288,7 @@ type PluginContributionCatalogEntryDefinitionV2 = Omit<PluginContributionCatalog
     runtimeRegistrationHost?: (value: Readonly<Record<string, unknown>>) => 'daemon' | 'client' | 'account' | null;
     runtimeRegistrationTarget?: (value: Readonly<Record<string, unknown>>) => PluginContributionRegistrationTarget | null;
     runtimeRegistrationFamily?: (value: Readonly<Record<string, unknown>>) => string;
-    projectPlatforms?: (value: Readonly<Record<string, unknown>>) => PluginContributionCatalogEntryV2['platforms'];
+    projectPlatforms?: (value: Readonly<Record<string, unknown>>, admittedDeclaration: boolean) => PluginContributionCatalogEntryV2['platforms'];
     readEntries?: (contributes: Readonly<Record<string, unknown>>) => readonly unknown[];
   }>;
 function defineCatalogEntry(input: PluginContributionCatalogEntryDefinitionV2): PluginContributionCatalogEntryV2 {
@@ -1344,7 +1358,11 @@ export const PLUGIN_CONTRIBUTION_CATALOG_V2: readonly PluginContributionCatalogE
               });
             },
             runtimeRegistrationFamily: () => descriptor.family,
-            projectPlatforms: (value: Readonly<Record<string, unknown>>) => {
+            projectPlatforms: (value: Readonly<Record<string, unknown>>, admittedDeclaration: boolean) => {
+              if (admittedDeclaration) {
+                // All four admitted family declarations carry the canonical platform list.
+                return Object.freeze([...(value.platforms as PluginContributionCatalogEntryV2['platforms'])]);
+              }
               const parsed = descriptor.schema.safeParse(value);
               return parsed.success ? parsed.data.platforms : policy.platforms;
             },

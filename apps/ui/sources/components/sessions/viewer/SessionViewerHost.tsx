@@ -49,10 +49,10 @@ import {
 import { SessionViewerControls, type SessionViewerFrameCommands } from './SessionViewerControls';
 import { SessionViewerPresenceFooter } from './SessionViewerPresenceFooter';
 import type { SessionViewerSource } from './sessionViewerPresentation';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import {
   resolveSessionViewerWatchingLabel,
   useSessionViewerMachine,
-  useSessionViewerMachineId,
 } from './useSessionViewerMachine';
 import {
   DEFAULT_WIDTH_SHARE,
@@ -547,7 +547,7 @@ export function SessionViewerBody(
 ): React.ReactElement | null {
   // Computer use targets the Session's own machine (the same rule the Watch opener applies), named
   // even while it is unreachable so the Computer viewer can say so.
-  const sessionMachineId = useSessionViewerMachineId(props.sessionId, props.serverId);
+  const sessionMachineId = useSessionMachinePresenceId(props.sessionId, props.serverId);
   const machineId = props.machineId ?? sessionMachineId;
   if (props.source === 'computer') {
     if (!machineId) return null;

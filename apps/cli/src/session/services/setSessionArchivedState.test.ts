@@ -5,8 +5,11 @@ import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happie
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errorIdentity';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { setSessionArchivedState } from './setSessionArchivedState';
@@ -62,6 +65,21 @@ describe('setSessionArchivedState', () => {
     expect(sessionReads).toEqual([]);
     expect(post).toHaveBeenCalledWith(expect.stringContaining(`/v2/sessions/${sessionId}/archive`), expect.anything(),
       expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer token-1' }) }));
+    expect(boundary.callMachineRpc).not.toHaveBeenCalled();
+  });
+
+  it.each(['session.archive', 'session.unarchive'] as const)('reports the Home’s access refusal from the CLI Action (%s)', async action => {
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 403, data: { error: 'Forbidden' } });
+    const { executor } = createCliActionExecutorHarness({ token: credentials.token, credentials, sessionId,
+      mode: 'plain', ctx: null, serverId: 'home', serverHttpBaseUrl: 'http://archive.test' });
+    await expect(executor.execute(action, { sessionId }, { surface: 'cli', authority: 'account_automation' }))
+      .resolves.toMatchObject({
+        ok: false,
+        errorCode: 'access_denied',
+        error: 'Permission denied',
+        effectAttempted: false,
+        failureCause: { httpStatus: 403, errorCode: 'access_denied' },
+      });
     expect(boundary.callMachineRpc).not.toHaveBeenCalled();
   });
 
@@ -124,6 +142,72 @@ describe('setSessionArchivedState', () => {
       await settleLazyImports();
       expect(settled).toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed', effectAttempted: false,
         failureCause: { phase: 'stop.owner_rpc', httpStatus: 404 } });
+    } finally {
+      controller.abort();
+      await pending.catch(() => {});
+    }
+  });
+
+  it('settles without waiting for activity when Stop could not establish the owning Machine', async () => {
+    vi.useFakeTimers();
+    active = true;
+    vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/encryption/currentness')
+      ? { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+      : { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+        share: null,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
+          ownerMetadata: { v: 1, workspace: { machineId: 'owner-record-machine' } },
+          randomBytes: length => new Uint8Array(length).fill(11),
+        }),
+      }) } });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { error: 'session_active' } });
+    const controller = new AbortController();
+    let settled: unknown;
+    const pending = setSessionArchivedState({ credentials, sessionId, archived: true,
+      signal: controller.signal }).then(value => { settled = value; return value; });
+    try {
+      await settleLazyImports();
+      expect(settled).toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed', effectAttempted: false });
+      expect(boundary.callMachineRpc).not.toHaveBeenCalled();
+    } finally {
+      controller.abort();
+      await pending.catch(() => {});
+    }
+  });
+
+  it('returns a typed answer when an Agent archives an active Session and loses the Stop reply', async () => {
+    vi.useFakeTimers();
+    active = true;
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { error: 'session-active' } });
+    boundary.callMachineRpc.mockRejectedValue(markRpcRequestDisposition(
+      new RpcError('Disconnected before the Stop reply', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown',
+    ));
+    const controller = new AbortController();
+    const caller = { kind: 'session' as const, sessionId: 'c' + 'b'.repeat(24), starterDepth: 0, turnDepth: 1 };
+    const externalAction = {
+      context: {
+        surface: 'agent' as const, actionCaller: caller,
+        agentStartContext: { caller, baseline: { machineId: 'machine-1', directory: '/repo' },
+          ledSubtreeSessionIds: [sessionId], workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' as const },
+      },
+      effectActionId: 'session.archive',
+      installationId: 'installation',
+      privateKey: new Uint8Array(64),
+    };
+    let settled: unknown;
+    const pending = setSessionArchivedState({ credentials, sessionId, archived: true,
+      externalAction, signal: controller.signal }).then(value => { settled = value; return value; });
+    try {
+      await settleLazyImports();
+      expect(settled).toMatchObject({
+        ok: false,
+        errorCode: 'session_stop_unconfirmed',
+        error: expect.stringMatching(/session.*active.*try.*again/i),
+        failureCause: { phase: 'stop.owner_rpc', errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN },
+      });
     } finally {
       controller.abort();
       await pending.catch(() => {});

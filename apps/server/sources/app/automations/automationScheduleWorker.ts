@@ -1,3 +1,4 @@
+import { expireWorkflowInvocationWait, readWorkflowInvocationWaitSchedule } from '@/app/workflows/workflowRunService';
 import { inTx } from "@/storage/inTx";
 import { db } from "@/storage/db";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
@@ -5,8 +6,8 @@ import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/ac
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import { decodeScheduleTriggerPolicyEnvelopeV1 } from "@/app/workflows/workflowPreflightAndDedupe";
 import type { ForwardManagedPluginWebhookOperation } from "@/app/api/socket/managedPluginWebhookDispatcher";
-import { readNextSep3415ShortGrantRenewalAt } from "@/app/plugins/webhooks/sep3415SubscriptionMetadata";
-import { renewSep3415WebhookSubscriptionOverHttpV1, sweepSep3415WebhookSubscriptionRenewalsV1 } from "@/app/plugins/webhooks/sep3415WebhookIngress";
+import { readNextSep3415GrantDeadlines } from "@/app/plugins/webhooks/sep3415SubscriptionMetadata";
+import { publishLapsedSep3415WebhookGrantsV1, renewSep3415WebhookSubscriptionOverHttpV1, sweepSep3415WebhookSubscriptionRenewalsV1 } from "@/app/plugins/webhooks/sep3415WebhookIngress";
 import { warn } from "@/utils/logging/log";
 import { withWebLatencyProducerTrace } from "@/utils/webLatencyTrace";
 import { armDeadlineTimer } from "@happier-dev/protocol/common/deadlineTimer";
@@ -244,10 +245,38 @@ export async function runAutomationScheduleWorkerPass(params: Readonly<{
     // An occurrence refused during this pass can retain its due row. Arm the
     // next future deadline after finishing the due scan, including any continuation.
     const next = page.continuationCursor === null ? await findNextScheduleTrigger(params.now) : null;
+    let nextDueAt = next?.nextRunAt ?? null;
+    if (!params.shouldStop?.()) {
+        try {
+            const waits = await readWorkflowInvocationWaitSchedule(AUTOMATION_SCHEDULE_SCAN_PAGE_SIZE);
+            for (const wait of waits) {
+                if (params.shouldStop?.()) break;
+                if (wait.waitEndsAt > params.now) {
+                    if (nextDueAt === null || wait.waitEndsAt < nextDueAt) nextDueAt = wait.waitEndsAt;
+                    break;
+                }
+                try {
+                    if (await expireWorkflowInvocationWait(wait, params.now)) {
+                        progressed = true;
+                        nextDueAt = params.now;
+                        break;
+                    }
+                    // Ordinary recovery retries a changed or refused candidate, after its healthy peers.
+                    failed = true;
+                } catch {
+                    failed = true;
+                    warn({ module: "automation-schedule-worker", invocationId: wait.id }, "Workflow wait expiry failed");
+                }
+            }
+        } catch {
+            failed = true;
+            warn({ module: "automation-schedule-worker" }, "Workflow wait schedule could not be read");
+        }
+    }
     return {
         progressed,
         failed,
-        nextDueAt: next?.nextRunAt ?? null,
+        nextDueAt,
         continuationCursor: page.continuationCursor,
     };
 }
@@ -264,6 +293,7 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
     let scanCursor: AutomationScheduleScanCursor | null = null;
     let scanFailed = false;
     let webhookRenewalAt: Date | null = new Date();
+    let webhookLapsesAt: Date | null = null;
     let webhookRenewal: Promise<void> = Promise.resolve();
 
     const renewWebhooks = async (): Promise<void> => {
@@ -282,19 +312,25 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
     };
 
     /** Each armed renewal runs once, beside the schedules: a slow provider never holds them back. */
-    const readNextWebhookRenewal = async (): Promise<number> => {
+    const readNextWebhookDeadline = async (): Promise<number> => {
         try {
-            if (webhookRenewalAt !== null && webhookRenewalAt.getTime() <= Date.now()) {
+            const now = new Date();
+            if (webhookRenewalAt !== null && webhookRenewalAt <= now) {
                 webhookRenewal = webhookRenewal.then(renewWebhooks).catch(() => {
                     warn({ module: "automation-schedule-worker" }, "MCP webhook renewal failed");
                 });
             }
-            webhookRenewalAt = await readNextSep3415ShortGrantRenewalAt(new Date());
+            if (webhookLapsesAt !== null && webhookLapsesAt <= now) {
+                await publishLapsedSep3415WebhookGrantsV1(webhookLapsesAt, now).catch(() => {
+                    warn({ module: "automation-schedule-worker" }, "Could not announce ended MCP webhook subscriptions");
+                });
+            }
+            ({ renewAt: webhookRenewalAt, lapsesAt: webhookLapsesAt } = await readNextSep3415GrantDeadlines(now));
         } catch {
-            webhookRenewalAt = null;
+            webhookRenewalAt = webhookLapsesAt = null;
             warn({ module: "automation-schedule-worker" }, "Could not read the next MCP webhook renewal");
         }
-        return webhookRenewalAt?.getTime() ?? Infinity;
+        return Math.min(webhookRenewalAt?.getTime() ?? Infinity, webhookLapsesAt?.getTime() ?? Infinity);
     };
 
     const schedule = async (lastPass: Awaited<ReturnType<typeof runAutomationScheduleWorkerPass>>): Promise<void> => {
@@ -311,7 +347,7 @@ export function startAutomationScheduleWorker(transport?: Readonly<{
         scanCursor = null;
         const failed = scanFailed;
         scanFailed = false;
-        const webhookDeadline = await readNextWebhookRenewal();
+        const webhookDeadline = await readNextWebhookDeadline();
         if (stopped) return;
         const deadline = Math.min(webhookDeadline, lastPass.nextDueAt?.getTime() ?? Infinity,
             failed ? Date.now() + AUTOMATION_SCHEDULE_DATABASE_RECOVERY_MS : Infinity);

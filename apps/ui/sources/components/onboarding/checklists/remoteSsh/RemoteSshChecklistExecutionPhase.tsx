@@ -7,6 +7,7 @@ import { PlanChecklistCard } from '@/components/systemTasks/planChecklist';
 import type { PlanChecklistExecutionState } from '@/components/systemTasks/planChecklist';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
 import type { SystemTaskRunState } from '@/components/systemTasks/types';
+import { t } from '@/text';
 
 import type { RemoteSshChecklistCopy } from './copy';
 import { remoteSshChecklistStyles } from './styles';
@@ -32,8 +33,10 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
 ) {
     const styles = remoteSshChecklistStyles;
     const result = props.activeTaskSnapshot?.result;
-    const failureMessage = result && !result.ok && props.activeTaskSnapshot?.status !== 'canceled'
-        ? resolveSystemTaskFailureMessage(result.error) ?? result.error.code : null;
+    const resultMessage = props.activeTaskSnapshot?.status === 'canceled'
+        ? t('status.canceled')
+        // The first line says what failed. What the other computer printed after it is in the row's details.
+        : result && !result.ok ? (resolveSystemTaskFailureMessage(result.error) ?? result.error.code).split('\n', 1)[0] : null;
 
     return (
         <View testID={props.testID} style={styles.root}>
@@ -60,7 +63,7 @@ export const RemoteSshChecklistExecutionPhase = React.memo(function RemoteSshChe
 
             {props.promptBlock}
 
-            {failureMessage ? <Text style={styles.subtitle}>{failureMessage}</Text> : null}
+            {resultMessage ? <Text style={styles.subtitle}>{resultMessage}</Text> : null}
         </View>
     );
 });

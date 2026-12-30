@@ -36,7 +36,11 @@ import {
   type TriageEntryDisplayTextV1,
 } from '../window/entryDisplay.js';
 import { readTriageTaskBlockerNameV1, type TriageListGroupIdV1, type TriageListItemV1, type TriageListRowSignalV1, type TriageListTaskFactsV1 } from './sections.js';
-import { TriageTaskRowStatusControl, useTriageTaskStatusLabel } from '../detail/taskFields.js';
+import { TriageTaskRowStatusControl, TriageTaskStatusDropEditor, useTriageTaskStatusLabel } from '../detail/taskFields.js';
+import { useTriageTaskPause } from '../detail/useTaskPause.js';
+import { TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle, useTriageTaskDeletion } from '../detail/useTaskLifecycle.js';
+import { taskWriteMessage } from '../taskWriteMessage.js';
+import { isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import { createTriageTaskColumnsV1, createTriageTaskListFactV1 } from './taskColumns.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
 export { readTriageTaskDueV1, readTriageTaskProgressV1 } from './taskColumns.js';
@@ -44,8 +48,9 @@ export { readTriageTaskDueV1, readTriageTaskProgressV1 } from './taskColumns.js'
 const NO_SHARED_GROUP_REASONS: ReadonlyMap<TriageListGroupIdV1, string> = new Map();
 const NO_TASK_REREAD = async () => undefined;
 import type { TriageAgentStatusV1 } from '../detail/agentState.js';
-import { TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1, TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1 } from './entryDragDropProtocol.js';
+import { readTriageTaskStatusFieldsDropCode, TRIAGE_ENTRY_DRAG_SOURCE_ID_V1, TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1, TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1 } from './entryDragDropProtocol.js';
 import { isPersonalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import { indexTriagePersonalTaskOrderV1 } from '../../internalTasks/listProjection.js';
 import { TriageSourceMark } from './sourceMark.js';
 import { TriageListPreviewBadge } from './previewBadges.js';
 import type { PersonalTaskOrder } from './usePersonalTaskOrder.js';
@@ -93,6 +98,7 @@ function useTriageRowBusy(handlers: TriageRowPinHandlersV1, rowKey: string): boo
 }
 
 const PIN_ACTION_ID = 'set-pinned';
+const TAKE_ACTION_ID = 'take-task';
 
 type TriagePinActionTextV1 = (
   key: string,
@@ -118,8 +124,12 @@ export function readTriagePinActionLabelV1(
 export function triageListRowSecondaryActionsV1(input: Readonly<{
   pinLabel: string;
   pinDisabled: boolean;
+  take?: Readonly<{ label: string; disabled: boolean }>;
 }>): readonly Readonly<{ id: string; label: string; disabled?: boolean }>[] {
-  return [{ id: PIN_ACTION_ID, label: input.pinLabel, disabled: input.pinDisabled }];
+  return [
+    ...(input.take === undefined ? [] : [{ id: TAKE_ACTION_ID, ...input.take }]),
+    { id: PIN_ACTION_ID, label: input.pinLabel, disabled: input.pinDisabled },
+  ];
 }
 
 /**
@@ -281,6 +291,10 @@ export type TriageListRowEnvironmentV1 = Readonly<{
   handlers: TriageRowPinHandlersV1;
   /** Opens the entry exactly as a row press does (the peek's Open). */
   onOpen: (key: string) => void;
+  onTaskApplied?: () => void | Promise<void>;
+  onTaskDeleted?: (key: string) => void | Promise<void>;
+  /** Under Ready: starts a Session for the row's Task and takes the Task for it. */
+  take?: Readonly<{ disabled: boolean; canTake: (item: TriageListItemV1) => boolean; onTake: (key: string) => void }>;
 }>;
 
 export const TriageListRowEnvironmentContext = React.createContext<TriageListRowEnvironmentV1 | null>(null);
@@ -300,7 +314,25 @@ function useTriageListRowEnvironment(): TriageListRowEnvironmentV1 {
  */
 export function useTriageListRowActions(item: TriageListItemV1): CollectionRowActions {
   const { row } = item;
-  const { handlers } = useTriageListRowEnvironment();
+  const { handlers, take, onTaskApplied, onTaskDeleted } = useTriageListRowEnvironment();
+  const host = usePluginHostApi();
+  const viewerAccountId = useSurfaceContext().accountScope?.accountId;
+  const readiness = item.task?.readiness;
+  const paused = readiness?.ready === false && readiness.reason === 'on_hold';
+  const holder = paused ? readiness.taskId : row.entryRef.entryId;
+  const owner = row.materialized && isPersonalTaskReferenceV1(row.entryRef, viewerAccountId);
+  const writable = onTaskApplied !== undefined && readiness !== undefined && isInternalTaskReferenceV1(row.entryRef)
+    && (owner || (item.task?.transitions?.length ?? 0) > 0);
+  const terminal = row.lifecyclePresentation === 'resolved' || row.lifecyclePresentation === 'closed'
+    || (readiness?.ready === false && readiness.reason === 'task_terminal');
+  const pauseAction = !writable ? null
+    : paused ? owner || holder === row.entryRef.entryId ? TASK_ALLOW_ACTION : null : terminal ? null : TASK_PAUSE_ACTION;
+  const taskPause = useTriageTaskPause({
+    entryRef: row.entryRef, taskId: holder, onApplied: onTaskApplied ?? NO_TASK_REREAD,
+  });
+  const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key));
+  const onTake = take?.canTake(item) === true ? take.onTake : undefined;
+  const takeDisabled = take?.disabled === true;
   // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
   // a values argument, so a placeholder would reach the reader verbatim.
   const text = usePluginTranslation();
@@ -308,20 +340,42 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
   const disabled = handlers.unavailableReason !== null;
   const onSecondaryAction = React.useCallback((actionId: string) => {
     if (actionId === PIN_ACTION_ID) handlers.onSetPinned(row);
-  }, [handlers, row]);
+    if (actionId === TAKE_ACTION_ID) onTake?.(row.key);
+    if (actionId === pauseAction || (actionId === TASK_DELETE_ACTION && owner && onTaskDeleted !== undefined)) {
+      const pending = actionId === TASK_DELETE_ACTION ? taskDeletion.remove()
+        : taskPause.apply({ hold: actionId === TASK_ALLOW_ACTION ? null : {} });
+      void pending.then(failure => {
+        if (failure !== null) return host.notify(taskWriteMessage(text, failure), { severity: 'warning' });
+      }).catch(() => undefined);
+    }
+  }, [handlers, host, onTake, onTaskDeleted, owner, pauseAction, row, taskDeletion, taskPause, text]);
   return React.useMemo(() => ({
     busy,
-    secondaryActions: triageListRowSecondaryActionsV1({
+    ...(onTake === undefined ? {} : { accessory: (
+      <Button
+        title={text('plugins.triage.tasks.ready.take', 'Take')}
+        accessibilityLabel={text('plugins.triage.tasks.ready.takeNamed', 'Take {title}', { title: row.title })}
+        variant="secondary"
+        size="small"
+        disabled={takeDisabled}
+        onPress={() => { onTake(row.key); }}
+      />
+    ) }),
+    secondaryActions: [...triageListRowSecondaryActionsV1({
+      ...(onTake === undefined ? {} : { take: { label: text('plugins.triage.tasks.ready.take', 'Take'), disabled: takeDisabled } }),
       pinLabel: row.pinned
         ? text('plugins.triage.surface.row.unpinShort', 'Unpin')
         : text('plugins.triage.surface.row.pinShort', 'Pin'),
       pinDisabled: disabled,
-    }),
+    }), ...(pauseAction === null ? [] : [{ id: pauseAction, label: taskLifecycleLabel(text, pauseAction), disabled: taskPause.busy,
+      ...(pauseAction === TASK_PAUSE_ACTION ? { subtitle: taskPauseSubtitle(text) } : {}) }]),
+      ...(!owner || onTaskDeleted === undefined ? [] : [{ id: TASK_DELETE_ACTION,
+        label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy }])],
     // Kept as an explicit override: plugin-ui's default resolves against the MOUNTED plugin's catalog, which
     // Triage does not declare, so dropping this would degrade to English rather than inherit a translation.
     secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: row.title }),
     onSecondaryAction,
-  }), [busy, disabled, onSecondaryAction, row.pinned, row.title, text]);
+  }), [busy, disabled, onSecondaryAction, onTake, onTaskDeleted, owner, pauseAction, row.key, row.pinned, row.title, takeDisabled, taskDeletion.busy, taskPause.busy, text]);
 }
 
 /** The peek: the source's own summary, what the row already knows, and what a reader does next. */
@@ -463,7 +517,7 @@ export function readTriageRowBylinePlaceV1(
 const TriageRowWhere = React.memo(function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; label: string; environmentId?: string | null; keep?: string | null; trail?: string | null; pinned?: boolean }>): React.ReactElement {
   return (
     <Row gap="xsmall" align="center" style={TRIAGE_CELL_STATE_STYLE_V1}>
-      {props.pinned ? <Icon name="pin" size="small" tone="secondary" /> : null}
+      {props.pinned ? <Icon name="pin" size="small" tone="secondary" testID="triage-row-pin-mark" /> : null}
       <TriageSourceMark source={props.source} />
       <Stack style={TRIAGE_CELL_STATE_WORD_STYLE_V1}>
         {props.environmentId == null ? <Text variant="meta" tone="secondary" value={props.label} numberOfLines={1} />
@@ -506,10 +560,10 @@ const TriageEnvironmentPlace = React.memo(function TriageEnvironmentPlace({ envi
   return <Text variant="meta" tone="secondary" value={name === undefined ? label : `${name} · ${label}`} numberOfLines={1} />;
 });
 
-function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
+function TriageTaskRowWhere({ item, pinned }: Readonly<{ item: TriageListItemV1; pinned: boolean }>) {
   const { label } = useTriageTaskStatusLabel(item.row.entryRef, item.task?.statusLabel ?? null);
   const { place, designation } = readTriageRowBylinePartsV1(item.row);
-  return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} />;
+  return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} pinned={pinned} />;
 }
 
 function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
@@ -524,6 +578,25 @@ function readTriageRowSaysReasonV1(
   const { row } = item;
   if (!row.materialized || row.detail === null || row.detailKind === 'summary') return false;
   return !(row.detailKind === 'suggestion' && sharedGroupReasons.get(item.group) === row.detail);
+}
+
+function TriageStatusDragSource({ children, onApplied, ...props }:
+  Omit<React.ComponentProps<typeof DragSource>, 'sourceId' | 'onDropOutcome'> & { onApplied(): Promise<void> }) {
+  const [transitionId, setTransitionId] = React.useState<string | null>(null);
+  const editor = React.useMemo(() => transitionId === null ? null : {
+    transitionId, consume: () => setTransitionId(null),
+  }, [transitionId]);
+  return <TriageTaskStatusDropEditor.Provider value={editor}>
+    <DragSource {...props} sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1} onDropOutcome={outcome => {
+      if (outcome.status === 'applied') {
+        void onApplied();
+        return;
+      }
+      // The App's own drag says a refusal; only a status that asks for fields goes on, in its editor.
+      const fieldsTransition = outcome.status === 'refused' ? readTriageTaskStatusFieldsDropCode(outcome.reason.code) : null;
+      if (fieldsTransition !== null) setTransitionId(fieldsTransition);
+    }}>{children}</DragSource>
+  </TriageTaskStatusDropEditor.Provider>;
 }
 
 /**
@@ -547,6 +620,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
   taskItems?: readonly TriageListItemV1[];
   /** The Collection's actual Board grouping also owns same-column order anchors. */
   taskGroupOf?: (item: TriageListItemV1) => string | null;
+  widgetTaskPresentation?: 'list' | 'board';
   /** The mounted keyed projection supplies current names without replacing the anatomy. */
   readBlockerName?: (ref: TriageListItemV1['row']['entryRef']) => string | null;
   personalTaskOrder?: PersonalTaskOrder | null;
@@ -562,7 +636,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
   const { locale, targetedContributions } = useSurfaceContext();
   const { organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
   const withSignal = !tasks;
-  const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine', sorted = false } = input;
+  const { sortFields, taskItems, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine', sorted = false } = input;
   // When readSourceDescriptor is already supplied by the shell, never JSON.stringify the
   // multi-hundred-KB targetedContributions payload on every mount. When omitted (fallback),
   // fingerprint only the small triage source descriptors that row anatomy actually reads.
@@ -587,10 +661,10 @@ export function useTriageListAnatomyV1(input: Readonly<{
   const orderByGroup = React.useMemo(() => {
     const grouped = new Map<string | null, string[]>();
     if (!tasks || taskItems === undefined || taskItems.length === 0) return grouped;
-    const unfinished = new Set(personalTaskOrder?.undoneOrder ?? []);
+    const rankOf = indexTriagePersonalTaskOrderV1(personalTaskOrder?.undoneOrder ?? [], personalTaskOrder?.scope.accountId);
     const groupOf = taskGroupOf ?? ((item: TriageListItemV1) => item.group);
     for (const item of taskItems) {
-      if (!isPersonalTaskReferenceV1(item.row.entryRef, personalTaskOrder?.scope.accountId) || !unfinished.has(item.row.entryRef.entryId)) continue;
+      if (rankOf(item.row.entryRef) === undefined) continue;
       const groupId = groupOf(item);
       const group = grouped.get(groupId) ?? [];
       group.push(item.row.entryRef.entryId); grouped.set(groupId, group);
@@ -674,7 +748,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
     const environmentOf = (item: TriageListItemV1) =>
       descriptorOf(item)?.scopeUnit?.subject === 'deploymentEnvironment' ? item.row.scopeUnitId ?? null : null;
     const glyph = (item: TriageListItemV1) => {
-      const category = item.task?.category ?? null;
+      const category = item.task?.displayCategory ?? item.task?.category ?? null;
       if (category !== null) return <TaskStatusGlyph category={category} />;
       const mark = readTriageRowMarkV1(
         item.row,
@@ -699,12 +773,26 @@ export function useTriageListAnatomyV1(input: Readonly<{
     const blockerName = readBlockerName ?? ((blocker: TriageListItemV1['row']['entryRef']) =>
       readTriageTaskBlockerNameV1(taskItemsRef.current?.find(item => item.key === triageEntryRowKey(blocker))));
     const groupOf = taskGroupOf ?? ((item: TriageListItemV1) => item.group);
+    const statusControl = (item: TriageListItemV1) => {
+      const task = item.task ?? null;
+      const { row, locator } = item;
+      if (task === null || task.category === null || !task.transitions?.length
+        || row.stale || row.sourceInstanceId === null || locator == null) return null;
+      return <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
+        address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
+    };
     return {
       wrapItem: (item, children) => {
         const { row, locator } = item;
         if (!row.materialized || row.sourceInstanceId === null || locator == null) return children;
+        if (widgetTaskPresentation === 'list') return children;
         const encodedKey = encodedKeyOf(item);
         const { sessionDropInput, dragReference } = readWrapData(item, row.sourceInstanceId, locator);
+        if (widgetTaskPresentation) {
+          if (row.stale || !item.task?.transitions?.length) return children;
+          return <TriageStatusDragSource reference={dragReference} organizing onApplied={onTaskApplied}
+            testID={`triage-entry-drag:${encodedKey}`}>{children}</TriageStatusDragSource>;
+        }
         const sessionTarget = <DropTarget
           targetId={TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1}
           input={sessionDropInput}
@@ -745,7 +833,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
           </DropTarget>
         );
       },
-      glyph,
+      // A Board card's status control stands in its right corner: a second mark before the title would repeat it.
+      glyph: widgetTaskPresentation === 'board' ? item => statusControl(item) === null ? glyph(item) : null : glyph,
       // A task row says its agent at the end of its line (`listFact`, lab `tasks-list`); a badge there would sit on
       // the status control and collide with the source mark under it.
       glyphBadge: (item) => {
@@ -761,15 +850,10 @@ export function useTriageListAnatomyV1(input: Readonly<{
           : { icon: badge.mark, ...(badge.tone === undefined ? {} : { tone: badge.tone }) };
       },
       // A task's status glyph is its control when its selected connection offers a workflow (lab decision 3).
-      ...(tasks ? { leadingControl: (item: TriageListItemV1) => {
-        const task = item.task ?? null;
-        const { row, locator } = item;
-        // A stale or read-only row keeps its status mark. While selecting, the Collection draws its own mark here.
-        return task === null || task.category === null || (task.transitions?.length ?? 0) === 0
-          || row.stale || row.sourceInstanceId === null || locator == null ? glyph(item)
-          : <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
-            address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
-      } } : {}),
+      ...(tasks ? {
+        leadingControl: (item: TriageListItemV1) => statusControl(item) ?? glyph(item),
+        ...(widgetTaskPresentation ? { card: { headerRight: statusControl } } : {}),
+      } : {}),
       title: (item) => item.row.title,
       // The table says the designation quietly after the title ("Retry … #2481") and Where is the place alone.
       titleSuffix: (item) => item.row.designation,
@@ -779,8 +863,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
       // The list says the place with the designation, and who opened it ("payments-api #2481 · Mara Oduya"); the
       // full source address stays in the peek and the detail.
       byline: (item) => {
-        if (tasks) return <TriageTaskRowWhere item={item} />;
         const { row } = item;
+        if (tasks) return <TriageTaskRowWhere item={item} pinned={pinMarks && row.pinned} />;
         const { place, designation } = readTriageRowBylinePartsV1(row);
         const where = (
           <TriageRowWhere
@@ -878,5 +962,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
+  }, [sortFields, fallbackContributionFingerprint, locale, localeCaches, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, widgetTaskPresentation, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, sorted]);
 }

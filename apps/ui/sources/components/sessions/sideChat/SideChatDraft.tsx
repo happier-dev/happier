@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { SideChatCurrentUiRouteV1 } from '@happier-dev/protocol/actions/clientDispatchV1';
 
 import { readSideChatRendererId, subscribeSideChatRendererId } from '@/components/appShell/currentUiContext/sideChatCurrentUiRoute';
+import { useOptionalCurrentUiContextReader } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { matchWorkspaceDestinationRoute } from '@/components/appShell/workspace/workspaceRoutes';
 import { ReportComposerBandHeightContext } from '@/components/sessions/keyboardAvoidance/ComposerKeyboardContext';
 import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
@@ -13,6 +14,10 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveSessionRecordAssociationKey } from '@/sync/domains/session/listing/recordHistory';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { t } from '@/text';
+
+const noSubject = () => null;
+const noSubjectSubscription = () => () => {};
 
 export function SideChatDraft(props: Readonly<{
     scope: ServerAccountScope;
@@ -24,6 +29,13 @@ export function SideChatDraft(props: Readonly<{
 }>) {
     const { scope, recordPin, onCreated, onComposerAgentChange } = props;
     const rendererId = React.useSyncExternalStore(subscribeSideChatRendererId, readSideChatRendererId, () => null);
+    // An empty composer asks about the item this chat stands beside, the one its context chip names. A seeded
+    // draft keeps the subject it was made from.
+    const contextReader = useOptionalCurrentUiContextReader();
+    const keepsOwnSubject = !recordPin && props.params?.draftId !== undefined;
+    const readSubject = React.useCallback(() => keepsOwnSubject ? null
+        : contextReader?.readCurrentUiContext(recordPin, scope)?.entity?.label ?? null, [contextReader, keepsOwnSubject, recordPin, scope]);
+    const subject = React.useSyncExternalStore(contextReader?.subscribe ?? noSubjectSubscription, readSubject, noSubject);
     const initial = React.useMemo(() => ({
         spawnServerId: scope.serverId, ...props.params, draftServerId: scope.serverId, draftAccountId: scope.accountId,
     }), [props.params, scope]);
@@ -58,7 +70,8 @@ export function SideChatDraft(props: Readonly<{
         <View onLayout={measureComposerBand}>
             <PluginSurfaceFocusEligibilityProvider active={!props.withdrawn} presentationActive={!props.withdrawn} currentUiContextActive={false}>
                 <NewSessionEmbeddedHostProvider host={host}>
-                    <React.Suspense fallback={null}><NewSessionScreenEntry presentation="embedded" /></React.Suspense>
+                    <React.Suspense fallback={null}><NewSessionScreenEntry presentation="embedded"
+                        inputPlaceholder={subject ? t('newSession.seededInputPlaceholder', { subject }) : undefined} /></React.Suspense>
                 </NewSessionEmbeddedHostProvider>
             </PluginSurfaceFocusEligibilityProvider>
         </View>

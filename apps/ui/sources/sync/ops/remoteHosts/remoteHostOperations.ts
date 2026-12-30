@@ -121,14 +121,13 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
     return async (request, context) => {
         const scope = account.accountLifetime.scope;
         const assertCurrent = () => { context.signal?.throwIfAborted(); account.assertCurrent(); };
-        const openEditorRoute = async (route: string) => {
+        const openEditorRoute = (route: string) => {
             const assertEditorCurrent = () => {
                 assertCurrent();
                 if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope)) throw new RemoteHostOperationError('active_home_required');
             };
             assertEditorCurrent();
-            const opened = await runGuardedNavigation(() => { assertEditorCurrent(); return openRoute(route); });
-            if (!opened) throw new RemoteHostOperationError('navigation_cancelled');
+            return runGuardedNavigation(() => { assertEditorCurrent(); return openRoute(route); });
         };
         const mutationResult = (hostId: string, result: Awaited<ReturnType<typeof saveRemoteHostInContext>>) => result.ok
             ? { status: 'updated' as const, hostId, revision: result.revision }
@@ -205,7 +204,9 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
                 return { ok: true, result: mutationResult(request.input.host.id, await saveRemoteHostInContext(account, request.input, context.signal)) };
             }
             if (request.actionId === 'remote_hosts.add') {
-                await openEditorRoute(REMOTE_HOSTS_NEW_ROUTE);
+                if (!await openEditorRoute(REMOTE_HOSTS_NEW_ROUTE)) {
+                    return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+                }
                 return { ok: true, result: { status: 'opened', route: REMOTE_HOSTS_NEW_ROUTE } };
             }
             if (request.actionId === 'remote_hosts.list' || request.actionId === 'remote_hosts.read') {
@@ -245,7 +246,9 @@ export function createUiRemoteHostActionExecuteV1(account: LazyActionAccountCont
             if (request.actionId === 'remote_hosts.edit' || request.actionId === 'remote_hosts.relay.use') {
                 const route = request.actionId === 'remote_hosts.edit'
                     ? remoteHostHref(host.id) : homeAdministrationReachPath(account.serverId);
-                await openEditorRoute(route);
+                if (!await openEditorRoute(route)) {
+                    return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+                }
                 return { ok: true, result: { status: 'opened', route, hostId: host.id } };
             }
             const runner = getDefaultSystemTaskRunner();

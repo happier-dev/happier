@@ -4,6 +4,7 @@ import type { RegistryUpdateCheckState } from '@/registries/useRegistryUpdateChe
 import type { InstalledPluginActionId } from '@/components/settings/plugins/model/usePluginSettingsScreenState';
 import { projectInstalledPluginLifecycleCapabilities } from '@/components/settings/plugins/model/pluginMarketplaceModel';
 import type { InstalledPluginRow } from '../catalog/storeKinds';
+import { readStorePluginUpdateInstallations } from './storeUpdatesModel';
 
 type Subject = Pick<InstalledPluginRow, 'key' | 'detail' | 'installations'> & Readonly<{ native: Pick<InstalledPluginRow['native'], 'pluginId'> }>;
 export type StorePluginUpdateEntry = Readonly<{
@@ -30,17 +31,20 @@ export function useStorePluginUpdates(input: Readonly<{ rows: readonly Subject[]
         }
         const entries = rows.flatMap((row): StorePluginUpdateEntry[] => {
             const pluginId = row.native.pluginId;
-            const reported = observations.get(pluginId);
-            return (reported?.length ? reported : [{ upstream: null }]).map((reported: Readonly<{ machineId?: string; upstream: RegistryUpstreamCheckV1 | null }>) => {
+            const installations = readStorePluginUpdateInstallations(row.installations);
+            const reported = observations.get(pluginId)?.flatMap(observation => {
+                if (observation.machineId === undefined) return [{ ...observation, from: row.detail?.version ?? null }];
+                const placement = installations.find(({ materialization }) => materialization.machineId === observation.machineId);
+                return placement ? [{ ...observation, from: placement.materialization.version }] : [];
+            });
+            return (reported?.length ? reported : [{ machineId: undefined, upstream: null, from: row.detail?.version ?? null }]).map(reported => {
                 const observation = reported.upstream;
                 const machineId = reported.machineId;
                 const state = observation?.state === 'update_available' ? 'available'
                     : observation?.state === 'removed_from_source' ? 'removed' : observation?.state ?? 'unknown';
                 return { key: row.key, pluginId, machineId, state, observation,
                     ...(observation?.state === 'unchecked' ? { reason: observation.reason } : {}),
-                    from: machineId
-                        ? row.installations.find(({ materialization }) => materialization.machineId === machineId)?.materialization.version ?? null
-                        : row.detail?.version ?? null,
+                    from: reported.from,
                     ...(row.detail && projectInstalledPluginLifecycleCapabilities(row.detail).canUpdate
                         ? { review: { action: 'update', pluginId } } : {}) };
             });

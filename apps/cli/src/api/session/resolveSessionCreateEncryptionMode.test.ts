@@ -75,7 +75,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     Object.assign(configuration, { clientEncryptionRequirement: 'require_e2ee' });
     try {
       await expect(resolveSessionCreateEncryptionMode({
-        token: 'token-1',
+        credentials: { token: 'token-1', encryption: null },
         serverBaseUrl: 'https://server.example',
       })).rejects.toMatchObject({ code: 'CLIENT_E2EE_REQUIRED', retryable: false });
     } finally {
@@ -92,7 +92,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 3 });
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toMatchObject({
       status: 'resolved',
@@ -129,7 +129,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 3 });
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toMatchObject({
       status: 'resolved',
@@ -165,7 +165,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     });
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toMatchObject({
       status: 'resolved',
@@ -175,8 +175,56 @@ describe('resolveSessionCreateEncryptionMode', () => {
     expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledOnce();
     expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledWith({
       token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     });
+  });
+
+  it('reads the full currentness after a key-free push announces current enrollment', async () => {
+    const credentials = { token: 'token-1', encryption: null };
+    const acceptedPush = {
+      mode: 'e2ee' as const, version: 3, updatedAt: 9, pqEnrollmentAvailable: true,
+      signingKeyFingerprint: 'signing-fingerprint', contentKeyFingerprint: 'content-fingerprint',
+    };
+    const fullWitness = {
+      ...acceptedPush, accountScopedWriteV2At: 10,
+      signedXWingRecipient: {
+        binding: { v: 1, homeId: 'srv_home', accountId: 'account-1', predecessorInstallations: [],
+          ed25519Pk: Buffer.alloc(32).toString('base64url'), mlDsa65Pk: Buffer.alloc(1952).toString('base64url'),
+          xWingDraft11Pk: Buffer.alloc(1216).toString('base64url') },
+        incumbentSignature: Buffer.alloc(64).toString('base64url'),
+        possessionSignature: Buffer.alloc(3309).toString('base64url'),
+      },
+    };
+    fetchServerFeaturesSnapshot.mockResolvedValue(readySnapshot());
+    fetchAccountEncryptionCurrentness.mockResolvedValue(fullWitness);
+
+    await expect(resolveSessionCreateEncryptionMode({
+      credentials, serverBaseUrl: 'https://server.example', accountEncryptionCurrentness: acceptedPush,
+      acceptedOfflineAccountMode: 'e2ee',
+    })).resolves.toMatchObject({
+      status: 'resolved', desiredSessionEncryptionMode: 'e2ee', accountEncryptionCurrentness: fullWitness,
+    });
+    expect(fetchAccountEncryptionCurrentness).toHaveBeenCalledWith({
+      token: credentials.token, credentials, serverBaseUrl: 'https://server.example',
+    });
+  });
+
+  it('refuses to return a predecessor witness after the Account announced current enrollment', async () => {
+    const acceptedPush = {
+      mode: 'e2ee' as const, version: 3, updatedAt: 9, pqEnrollmentAvailable: true,
+      signingKeyFingerprint: 'signing-fingerprint', contentKeyFingerprint: 'content-fingerprint',
+    };
+    fetchServerFeaturesSnapshot.mockResolvedValue(readySnapshot());
+    fetchAccountEncryptionCurrentness.mockResolvedValue({
+      mode: 'e2ee', version: 3, updatedAt: 9,
+      signingKeyFingerprint: acceptedPush.signingKeyFingerprint, contentKeyFingerprint: acceptedPush.contentKeyFingerprint,
+    });
+
+    await expect(resolveSessionCreateEncryptionMode({
+      credentials: { token: 'token-1', encryption: null }, serverBaseUrl: 'https://server.example',
+      accountEncryptionCurrentness: acceptedPush, acceptedOfflineAccountMode: 'e2ee',
+    })).rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
   });
 
   it('returns a typed currentness-unavailable result instead of throwing when the Account read cannot be served', async () => {
@@ -189,7 +237,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     // The caller owns the transport-failure classification (offline mode, stable
     // auth errors); the preflight must hand it the failure rather than decide.
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).resolves.toEqual({ status: 'currentness_unavailable', error: unavailable });
   });
@@ -199,7 +247,7 @@ describe('resolveSessionCreateEncryptionMode', () => {
     fetchAccountEncryptionCurrentness.mockRejectedValue(new Error('boom'));
 
     await expect(resolveSessionCreateEncryptionMode({
-      token: 'token-1',
+      credentials: { token: 'token-1', encryption: null },
       serverBaseUrl: 'https://server.example',
     })).rejects.toThrow('boom');
   });

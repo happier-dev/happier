@@ -40,6 +40,7 @@ import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePre
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { useMachineListForServer } from '@/sync/store/hooks';
+import { useMachineMissing } from '@/sync/store/machineListing';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -264,7 +265,7 @@ export function DeploymentTelemetrySheet(
   };
   const invokeSetTelemetry = (input: DeploymentUiTelemetryInput) =>
     savedRevision === null ? props.setTelemetry(input) : props.setTelemetry(input, savedRevision);
-  const submit = async (press: () => Promise<SaveResult | null>) => {
+  const submit = async (press: () => Promise<SaveResult | null>, briefCollectorId = collectorId) => {
     if (saving || !canManage) return;
     setSaving(true);
     setRefusal(null);
@@ -275,11 +276,11 @@ export function DeploymentTelemetrySheet(
         props.onClose();
         props.onSaved(result);
         if ('state' in result && result.state === 'wrangler_required') {
-          if (!collectorId) {
+          if (!briefCollectorId) {
             Modal.alert(t('deploymentTelemetry.sheet.wranglerTitle'), t('deploymentTelemetry.sheet.wranglerBody'));
             return;
           }
-          showWranglerBrief(collectorId, result.destinations);
+          showWranglerBrief(briefCollectorId, result.destinations);
         }
         return;
       }
@@ -352,7 +353,8 @@ export function DeploymentTelemetrySheet(
       })),
     });
   });
-  const collectorName = name(collectorId);
+  const collectorMissing = useMachineMissing(lifetime.scope.serverId, collectorId);
+  const collectorName = collectorMissing ? null : name(collectorId);
   const onSave = useEventCallback(save);
   const saveTitle = confirmingDelete
     ? t('deploymentTelemetry.sheet.deleteAndSave')
@@ -425,7 +427,7 @@ export function DeploymentTelemetrySheet(
             serverId={lifetime.scope.serverId}
             machines={collectors}
             machineId={collectorId}
-            machineName={collectorName}
+            machineName={collectorMissing ? t('newSession.machineUnavailableStatus') : collectorName}
             title={t('deploymentTelemetry.sheet.machine')}
             awayMachinesChoosable
             disabled={saving || !canManage || !requests}
@@ -457,7 +459,7 @@ export function DeploymentTelemetrySheet(
               title={t('deploymentTelemetry.sheet.rotate')}
               subtitle={t('deploymentTelemetry.sheet.rotateDescription')}
               disabled={saving}
-              onPress={() => { void submit(() => invokeSetTelemetry({ rotate: true })); }}
+              onPress={() => { void submit(() => invokeSetTelemetry({ rotate: true }), environment.telemetryMachineId ?? null); }}
             />
           ) : null}
           {setUp && canManage && environment.telemetryMachineId && liveDestinations?.length ? (

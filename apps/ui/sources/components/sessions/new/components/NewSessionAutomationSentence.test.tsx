@@ -100,11 +100,52 @@ describe('NewSessionAutomationSentence', () => {
         const { screen, state } = await renderChip({ availability: 'available', prompt: 'Check the inbox' });
         expect(screen.getTextContent()).toContain('composerSentence.runThisPrompt');
         expect(screen.findHostByTestId('new-session-automation-time')).not.toBeNull();
+        // The composer's own button creates it; this one only puts the schedule in the draft.
+        expect(screen.getTextContent()).toContain('composerSentence.addSchedule');
         await screen.pressByTestIdAsync('new-session-automation-add');
         expect(state.scheduled).toHaveLength(1);
         expect(state.scheduled[0]?.definition).toMatchObject({ kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1-5' } });
         expect(state.initial).toEqual([]);
         expect(state.closed).toBe(1);
+    });
+
+    it.each(['add', 'editor', 'add here'] as const)('asks for a fresh Once choice at %s after the shown time passes', async (action) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const shownAt = new Date(2026, 11, 17, 9);
+        vi.setSystemTime(new Date(shownAt.getTime() - 60_000));
+        try {
+            const { screen, state } = await renderChip({
+                availability: action === 'add here' ? 'cloud_unavailable' : 'available',
+                prompt: 'Check the inbox',
+            });
+            if (action === 'add here') {
+                await act(async () => screen.changeTextByTestId('new-session-automation-then', 'Check again'));
+            }
+            await openMenu(screen, 'new-session-automation-when');
+            await screen.pressByTestIdAsync('new-session-automation-when:once');
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(formatOnceScheduleInstant(shownAt.getTime())));
+
+            vi.setSystemTime(new Date(shownAt.getTime() + 1));
+            await screen.pressByTestIdAsync(`new-session-automation-${action === 'editor' ? 'editor' : 'add'}`);
+            expect(state.scheduled).toEqual([]);
+            expect(state.initial).toEqual([]);
+            expect(state.controls?.openEditor).not.toHaveBeenCalled();
+            expect(state.closed).toBe(0);
+            expect(screen.getTextContent()).toContain('sessionsList.reminders.futureTimeRequired');
+            await screen.pressByTestIdAsync(`new-session-automation-${action === 'editor' ? 'editor' : 'add'}`);
+            expect(state.closed).toBe(0);
+            expect(state.controls?.openEditor).not.toHaveBeenCalled();
+
+            await act(async () => screen.changeTextByTestId('new-session-automation-time', '09:15'));
+            await screen.pressByTestIdAsync(`new-session-automation-${action === 'editor' ? 'editor' : 'add'}`);
+            const future = { kind: 'schedule', schedule: { kind: 'once', scheduledAt: new Date(2026, 11, 17, 9, 15).getTime() } };
+            if (action === 'editor') expect(state.controls?.openEditor).toHaveBeenCalledWith([expect.objectContaining({ definition: expect.objectContaining(future) })]);
+            else if (action === 'add here') expect(state.initial[0]?.trigger).toMatchObject(future);
+            else expect(state.scheduled[0]?.definition).toMatchObject(future);
+            expect(state.closed).toBe(1);
+        } finally {
+            vi.useRealTimers();
+        }
     });
 
     it('hands off and adds the selected weekly day and exact minute', async () => {
@@ -174,6 +215,7 @@ describe('NewSessionAutomationSentence', () => {
     it('saves the separate follow-up message for an event in this session and omits the time choice', async () => {
         const { screen, state, disabled } = await renderChip({ availability: 'cloud_unavailable', prompt: 'Compose the first reply' });
         expect(screen.getTextContent()).toContain('composerSentence.followUp');
+        expect(screen.getTextContent()).not.toContain('composerSentence.addSchedule');
         expect(screen.findHostByTestId('new-session-automation-time')).toBeNull();
         expect(disabled('new-session-automation-add')).toBe(true);
         await act(async () => screen.changeTextByTestId('new-session-automation-then', 'Summarize what changed'));

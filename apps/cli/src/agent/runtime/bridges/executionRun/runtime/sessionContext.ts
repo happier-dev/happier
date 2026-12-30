@@ -4,6 +4,7 @@ import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/
 export function withRunScopedSessionContext(
     context: AgentSessionRuntimeContext,
     executionRunId: string,
+    nativeHome = context.session.services.nativeHome,
 ): AgentSessionRuntimeContext {
     const hooks = context.session.services.sessionHooks;
     return Object.freeze({
@@ -13,6 +14,7 @@ export function withRunScopedSessionContext(
             executionRunId,
             services: Object.freeze({
                 ...context.session.services,
+                ...(nativeHome ? { nativeHome } : {}),
                 sessionHooks: Object.freeze({
                     ...hooks,
                     // Child runtimes share Session identity, never its retained hook endpoint or files.

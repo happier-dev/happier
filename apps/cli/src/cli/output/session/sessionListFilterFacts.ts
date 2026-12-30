@@ -104,7 +104,7 @@ export function projectCliSessionListFilterFactsV1(input: CliSessionAwarenessPar
 
 export function projectCliSessionListFilterFactsFromViewsV1(
   input: Pick<CliSessionAwarenessParams, 'row' | 'nowMs' | 'agentState'> & CliSessionListFilterFactsInput,
-  views: ReturnType<typeof readSessionMetadataViews>,
+  views: Pick<ReturnType<typeof readSessionMetadataViews>, 'presentation' | 'ownerMetadata'>,
 ): SessionListFilterFactsV1 {
   const row = input.row;
   const metadata = views.presentation.metadata;

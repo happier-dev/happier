@@ -40,6 +40,7 @@ async function defaultConnectTransport(pipe: BrowserSidecarCdpPipe, scope?: Read
 export function createBrowserSidecarCdpControlAdapterFactory(input: Readonly<{
     browserSessionId: string;
     sidecarId: string;
+    preparedRequests?: import('./preparedRequests').PreparedBrowserRequests;
     pipe: BrowserSidecarCdpPipe;
     signal?: AbortSignal;
     deadlineMs?: number;
@@ -54,6 +55,15 @@ export function createBrowserSidecarCdpControlAdapterFactory(input: Readonly<{
             return unavailable();
         }
 
+        if (input.preparedRequests) {
+            try {
+                if (!connected.transport.installPreparedRequests) throw new Error('Unsupported CDP transport');
+                await connected.transport.installPreparedRequests(input.preparedRequests, { signal: input.signal, deadlineMs: input.deadlineMs });
+            } catch {
+                await Promise.resolve().then(() => connected.dispose?.()).catch(() => {});
+                return { ok: false, errorCode: 'browser_request_rules_unsupported', disabledReason: 'Browser request rules could not be installed.' };
+            }
+        }
         const adapter = createBrowserSidecarCdpControlAdapter({
             browserSessionId: input.browserSessionId,
             sidecarId: input.sidecarId,
@@ -84,9 +94,11 @@ export function createBrowserSidecarCdpControlAdapterFactory(input: Readonly<{
                 ...(subscribeCdpEvents
                     ? { subscribeCdpEvents: (listener) => subscribeCdpEvents(listener) }
                     : {}),
+                subscribeBeforeNavigation: listener => adapter.subscribeBeforeNavigation(listener),
                 subscribeViewLifecycle: (listener) => adapter.subscribeViewLifecycle(listener),
                 getNavigationEvent: (view) => adapter.getNavigationEvent(view),
                 getNavigationState: (view) => adapter.getNavigationState(view),
+                awaitInitialDocument: adapter.awaitInitialDocument,
                 subscribeBrowserEvents: (listener) => adapter.subscribeBrowserEvents(listener),
             },
             dispose: async () => {

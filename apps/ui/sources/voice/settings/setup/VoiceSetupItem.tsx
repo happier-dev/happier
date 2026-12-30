@@ -164,7 +164,8 @@ function usePresentedVoiceSetupBlock(input: VoiceSetupBlockInput, presentation: 
         onRecover: () => recoverVoiceSettingsReadiness(recoveryAction, (action) => {
             const target = resolveVoiceSettingsRecoveryTarget(action, voiceSettings.providerId);
             if (target) router.push(target);
-        }, undefined, () => readiness ? readinessModel.retryReadinessCheck(readiness) : false),
+        }, { selectedAgent: readiness?.selectedAgent, navigate: href => router.push(href as Parameters<typeof router.push>[0]) },
+        () => readiness ? readinessModel.retryReadinessCheck(readiness) : false),
         onAllowMicrophone: allow,
         onOpenSystemSettings: resolveMicrophoneSettingsOpener() === null ? null : () => {
             fireAndForget(executeValue('ui.voice_global.setup.system_settings.open', {}), { tag: 'VoiceSetup.systemSettings' });

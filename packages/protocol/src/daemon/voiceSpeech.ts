@@ -48,6 +48,7 @@ const VoiceSpeechTransferSuccessSchema = lazyZodSchema(() => z.strictObject({ su
 export const DaemonVoiceSpeechCatalogRequestSchema = lazyZodSchema(() => z.strictObject({
   target: asProtocolZod(PluginContributionIdentityV1Schema),
   catalog: z.enum(['models', 'voices']),
+  accountSettingsVersionHint: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
 export type DaemonVoiceSpeechCatalogRequest = z.infer<
   typeof DaemonVoiceSpeechCatalogRequestSchema

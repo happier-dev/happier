@@ -1,13 +1,53 @@
+import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { act } from 'react-test-renderer';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { storage } from '@/sync/domains/state/storageStore';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { useWorkspaceDetailsMachineName } from './useWorkspaceDetailsMachineName';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 
-afterEach(standardCleanup);
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+const { storage } = await import('@/sync/domains/state/storageStore');
+const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+const { useWorkspaceDetailsMachineName } = await import('./useWorkspaceDetailsMachineName');
+
+beforeEach(() => homes.reset());
+afterEach(async () => { standardCleanup(); await homes.reset(); });
+
+it.each(['ordinary', 'managed'] as const)('uses the checkout Home alias for a %s folder', async kind => {
+    const before = storage.getState();
+    const active = await homes.addHome({ name: 'Focused Home', serverUrl: 'https://details-focused.test',
+        accountId: 'active-account', serverIdentityId: 'srv_details_active' });
+    const homeId = 'srv_details_other';
+    const serverId = await homes.addHome({ name: 'Checkout Home', serverUrl: 'https://details-checkout.test',
+        accountId: 'checkout-account', serverIdentityId: homeId, active: false });
+    const machine = createMachineFixture({ metadataVersion: 1, metadata: { host: 'fixture', displayName: 'Active alias',
+        platform: 'linux', happyCliVersion: '1', happyHomeDir: '.happy', homeDir: '/home/fixture' } });
+    const otherMachine = { ...machine, metadata: { ...machine.metadata!, displayName: 'Other Home alias' } };
+    const controller = { machineId: machine.id, installationId: 'installation' };
+    const ref = { id: 'checkout', serverId, rootPath: '/repo', createdAtMs: 1 };
+    const checkout = kind === 'ordinary' ? { ...ref, machineId: machine.id } : {
+        ...ref, v: 2 as const, kind: 'managed' as const, managedId: 'guest', controller,
+    };
+    if (kind === 'managed') {
+        const provider = { pluginId: 'fixture.compute', localId: 'vm' };
+        const guest = ManagedMachineV1Schema.parse({ id: 'guest', homeId, custodianAccountId: 'checkout-account', controller,
+            launch: { provider, schemaVersion: 1, name: 'Studio guest', choices: {} },
+            allocation: 'bound', creationState: 'active', desired: 'stop', desiredWhen: 'now',
+            resource: { contributionRef: provider, schemaVersion: 1, value: {} },
+            intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true });
+        homes.answer(serverId, 'POST /v1/machines/managed/actions/get', { body: guest });
+    }
+    try {
+        storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [active]: [machine], [serverId]: [otherMachine] } });
+        const hook = await renderHook(() => useWorkspaceDetailsMachineName(checkout));
+        try {
+            if (kind === 'managed') await vi.waitFor(() => expect(hook.getCurrent()).toContain('Studio guest'));
+            expect(hook.getCurrent()).toContain('Other Home alias');
+        } finally { await hook.unmount(); }
+    } finally { storage.setState(before); }
+});
 
 it('does not republish Details chrome for runtime arrivals, but follows a real Machine rename', async () => {
     const before = storage.getState();

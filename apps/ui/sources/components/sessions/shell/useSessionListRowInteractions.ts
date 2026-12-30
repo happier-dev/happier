@@ -379,9 +379,12 @@ export function useSessionListRowInteractions(input: UseSessionListRowInteractio
         if (typeof contentHeight === 'number' && Number.isFinite(contentHeight)) {
             autoscrollContentHeight.value = Math.max(0, contentHeight);
         }
+        if (!activeDragSnapshotRef.current) return;
         // Scrolling under a still pointer changes the place beneath it.
-        if (activeDragSnapshotRef.current) entityDragRuntime.refresh();
-    }, [autoscrollContentHeight, autoscrollScrollOffsetY, entityDragRuntime]);
+        entityDragRuntime.refresh();
+        // A row that arrived before this event was measured against the previous offset, one scroll step away.
+        scheduleGeometryRefresh();
+    }, [autoscrollContentHeight, autoscrollScrollOffsetY, entityDragRuntime, scheduleGeometryRefresh]);
 
     const handleTreeContentSizeChange = React.useCallback((_width: number, height: number) => {
         if (!Number.isFinite(height)) return;

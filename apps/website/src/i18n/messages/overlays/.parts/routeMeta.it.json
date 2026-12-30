@@ -116,14 +116,14 @@
     "description": "Arrivi al limite di utilizzo di Claude Code o Codex e la sessione aspetta il reset, poi riprende — da sola, se vuoi. Oppure metti in pool più account.",
     "ogTitle": "Un limite di utilizzo non deve chiudere la sessione.",
     "ogDescription": "La sessione tiene il posto attraverso un limite di utilizzo, aspetta il reset e riprende il lavoro — su un solo account, o sugli account che metti in pool.",
-    "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
+    "ogImageAlt": "Run anywhere: agenti al lavoro su un portatile, un server, una sandbox cloud e un server del team."
   },
   "/features/terminal": {
     "title": "Claude Code e Codex nel terminale, e nell’app",
     "description": "Usa Claude Code, Codex o OpenCode nel terminale e segui la stessa sessione dal telefono. Scopri come collegarti a ciascun agente.",
     "ogTitle": "Tieni i tuoi terminali Claude Code, Codex e OpenCode, o lavora dall’app",
     "ogDescription": "Una sola sessione, due front end: la TUI del fornitore nella tua shell e Happier sul tuo telefono. Stesso id di sessione, stessa trascrizione, stessa coda su entrambi i lati del passaggio.",
-    "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
+    "ogImageAlt": "Hands on: un telefono nella tasca dei jeans chiede se un agente può continuare, con i pulsanti Deny e Allow once."
   },
   "/security": {
     "title": "Crittografia end-to-end in Happier: cosa vede il relay",

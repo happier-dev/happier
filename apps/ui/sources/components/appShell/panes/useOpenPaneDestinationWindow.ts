@@ -29,14 +29,15 @@ export function resolvePaneDestinationWindowAddress(
 }
 
 /** Slot headers consume the same Open menu and Action as workspace and Details tabs. */
-export function usePaneDestinationWindowActions(scopeId: string | null | undefined, slot: SelectedPaneSlot) {
+export function usePaneDestinationWindowActions(scopeId: string | null | undefined, slot: SelectedPaneSlot, routeHref?: string | null) {
     const facts = useWorkspaceRouterFacts();
     const record = useDesktopAppWindowRecord();
     const presentation = facts?.read()?.desktopPresentation;
-    const target = React.useMemo<PaneTabAddress | undefined>(() => scopeId && !facts?.hasPhone
-        ? resolvePaneDestinationWindowAddress(presentation, record, scopeId, selectedPaneDestinationTabKey(slot)) ?? undefined
-        : undefined, [facts?.hasPhone, presentation?.accountId, presentation?.layoutId, presentation?.serverId, record, scopeId, slot]);
-    return useWorkspaceOpenActions(null, undefined, { windowTarget: target });
+    const slotScopeId = routeHref === undefined ? scopeId : null;
+    const target = React.useMemo<PaneTabAddress | undefined>(() => slotScopeId && !facts?.hasPhone
+        ? resolvePaneDestinationWindowAddress(presentation, record, slotScopeId, selectedPaneDestinationTabKey(slot)) ?? undefined
+        : undefined, [facts?.hasPhone, presentation?.accountId, presentation?.layoutId, presentation?.serverId, record, slotScopeId, slot]);
+    return useWorkspaceOpenActions(routeHref ?? null, undefined, routeHref ? { addressedDestination: {} } : { windowTarget: target });
 }
 
 /** Every pane window request enters the shared Action executor with its actual scoped address. */

@@ -1,39 +1,21 @@
-// Round 11 · Computer Use (v2): agents that see and use real desktop apps, with people in control.
-// Story order: the agent drives (see → read controls → click/type/scroll/drag) → you approve, watch and take over
-// → where it runs (Temporary Computer first) → capture & markup → privacy → details.
-// Grounding: apps/docs/content/docs/sessions/session-settings.mdx "Watching a computer",
-// apps/docs/content/docs/sessions/temporary-computer.mdx. Zero WebRTC/VNC claims. Zero personal names.
-// Marketing copy carries no wire or Action identifiers; screenshot alts describe what each image really shows.
-import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
-import { theme } from '../engines/runtime.ts';
-import { paintMarks } from '../engines/marks-r11.js';
+// Computer Use: agents that see and use real computers, browsers and phone simulators, with a person in charge. Live scenes
+// (../scenes/computer-use) open the chapters; real screenshots and details follow. Speaking to it belongs to /features/voice-control, the
+// built-in browser to /features/browser, saved tests to /features/app-testing: this page opens the door and links.
+// Grounding: apps/docs/content/docs/sessions/session-settings.mdx "Watching a computer", sessions/temporary-computer.mdx, data/app-testing.js.
+// No WebRTC or VNC claims, no Action identifiers in the words; screenshot alts describe what each image really shows.
+import * as claw from '../scenes/computer-use/claw.js';
+import * as crossword from '../scenes/computer-use/crossword.js';
+import * as desk from '../scenes/computer-use/desk.js';
+import * as flip from '../scenes/computer-use/flip.js';
+import * as heads from '../scenes/computer-use/heads.js';
+import * as kite from '../scenes/computer-use/kite.js';
+import * as party from '../scenes/computer-use/party.js';
+import * as wall from '../scenes/computer-use/wall.js';
+import { facts } from '../scenes/markup.js';
 import { RUNNER_HTML } from '../shared/happierRunner.js';
 
-const esc = (s) =>
-  String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/"/g, '&quot;');
-const dotIcon = (name, size) =>
-  `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
-const paintIcons = (root) =>
-  root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
-    const size = +c.dataset.size;
-    const markup = DOT_ICONS[c.dataset.dotIcon];
-    if (markup)
-      paintDotIcon(c, markup, {
-        size,
-        theme: theme(),
-        pitch: size < 40 ? 1.8 : 2.4,
-        depth: 0.9,
-        accent: 0.5,
-      });
-  });
-const paintAll = (root) => {
-  paintMarks(root, theme());
-  paintIcons(root);
-};
 const LINK = 'style="color:var(--sun-ink);font-weight:500;"';
+const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
 
 // Verified R11 2x WebP exports in r11/media/computer-use/ + r11/assets/lab/computer-use/
 const FLOATING_PIP = { r11: 'computer-use/floating-pip', size: [2880, 1880] };
@@ -41,20 +23,10 @@ const ANNOTATOR_TOOLS = {
   r11: 'computer-use/annotator-tools',
   size: [2880, 1880],
 };
-const RECORDING_EDITOR = {
-  r11: 'computer-use/recording-editor',
-  size: [2880, 1880],
-};
 const BLUR_WARNING = { r11: 'computer-use/blur-warning', size: [2880, 1880] };
-const COMPUTER_HC = { r11: 'computer-use/computer-hc', size: [2880, 1880] };
-const COMPUTER_ST = {
-  r11: 'computer-use/computer-st',
-  size: [2880, 3376],
-  crop: [0, 0, 2880, 1880],
-};
-const COMPUTER_OG = { r11: 'computer-use/computer-og', size: [2880, 1880] };
-const COMPUTER_UN = { r11: 'computer-use/computer-un', size: [2880, 1880] };
-const WATCHING_390 = { lab: 'computer-use/watching-390', size: [780, 1688] };
+const COMPUTER_HC = { r11: 'computer-use/computer-hc-ok', size: [2880, 1880] };
+const COMPUTER_OG = { r11: 'computer-use/computer-og-ok', size: [2880, 1880] };
+const COMPUTER_UN = { r11: 'computer-use/computer-un-ok', size: [2880, 1880] };
 const CAPTURE_WINDOW = {
   lab: 'computer-use/capture-window',
   size: [2880, 1880],
@@ -62,7 +34,7 @@ const CAPTURE_WINDOW = {
 const FIRST_ASK = { lab: 'computer-use/first-ask', size: [2880, 1880] };
 const CHOOSE_WINDOW = { lab: 'computer-use/choose-window', size: [2880, 1880] };
 
-/* ── 3. Living Diagram: Lend → Look → Act → Watch → Take over (#how-it-works) ─────────────────────────────────────── */
+/* ── The living diagram (#how-it-works): lend, look, act, watch, take over ── */
 const computerUseModel = {
   title: 'From one shared window to a finished task',
   note: 'Pick a step, or switch how the agent asks before clicking.',
@@ -407,230 +379,6 @@ const computerUseModel = {
   ],
 };
 
-/* ── 5. Bespoke Interactive Block: Access & approval switcher (#control-sim) ──────────────────────────────────────── */
-const SIM_ACTIONS = [
-  {
-    id: 'observe',
-    icon: 'search',
-    title: 'Look at the window and read its buttons',
-    eval: () => ({
-      badge: 'Allowed',
-      tone: 'ok',
-      why: 'Takes a fresh screenshot and reads the app’s named controls, only in the window you shared.',
-    }),
-  },
-  {
-    id: 'type',
-    icon: 'file',
-    title: 'Type into “Email”',
-    eval: (access, approval) => {
-      if (access === 'see')
-        return {
-          badge: 'Refused: look only',
-          tone: 'block',
-          why: 'In See only, every keystroke is refused before it reaches your computer.',
-        };
-      if (approval === 'ask')
-        return {
-          badge: 'Asks you first',
-          tone: 'ask',
-          why: 'Pauses with the exact field highlighted on your phone until you tap Allow.',
-        };
-      return {
-        badge: 'Allowed',
-        tone: 'ok',
-        why: 'Types straight into the field in the shared window.',
-      };
-    },
-  },
-  {
-    id: 'click',
-    icon: 'pointer',
-    title: 'Click “Sign in”',
-    eval: (access, approval) => {
-      if (access === 'see')
-        return {
-          badge: 'Refused: look only',
-          tone: 'block',
-          why: 'In See only, clicks are refused before they reach your computer.',
-        };
-      if (approval === 'ask')
-        return {
-          badge: 'Asks you first',
-          tone: 'ask',
-          why: 'Shows a ring around the exact button on your phone and waits for Allow.',
-        };
-      return {
-        badge: 'Allowed',
-        tone: 'ok',
-        why: 'Clicks the button, and if the window moved, looks again instead of clicking blind.',
-      };
-    },
-  },
-  {
-    id: 'clipboard',
-    icon: 'folder',
-    title: 'Paste from the clipboard',
-    eval: (access, approval) => {
-      if (access === 'see')
-        return {
-          badge: 'Refused: look only',
-          tone: 'block',
-          why: 'Clipboard writes need See and use.',
-        };
-      if (approval === 'ask')
-        return {
-          badge: 'Asks you first',
-          tone: 'ask',
-          why: 'Waits for your approval. What’s copied is shown to you live and never kept in logs.',
-        };
-      return {
-        badge: 'Allowed',
-        tone: 'ok',
-        why: 'Copies text to that computer’s clipboard. The contents are never kept in logs.',
-      };
-    },
-  },
-  {
-    id: 'takeover',
-    icon: 'lock',
-    title: 'You press Take control',
-    eval: () => ({
-      badge: 'Agent stops at once',
-      tone: 'ok',
-      why: 'Its pending input is dropped before your clicks apply. After Hand back, it looks again before its next move.',
-    }),
-  },
-];
-
-/* The summary and every row's verdict for one setting; the server HTML draws the first (CSIM_START), so the panel has its
-   height before the script runs. */
-const CSIM_START = { access: 'use', approval: 'ask' };
-const csimSummary = (st) =>
-  st.access === 'see'
-    ? '<strong>See only:</strong> the agent can look and read, but every click, keystroke, and paste is refused.'
-    : st.approval === 'ask'
-      ? '<strong>Ask before each click:</strong> the agent works the app, and every click or keystroke waits for your Allow.'
-      : '<strong>Let it work:</strong> the agent clicks and types on its own in the shared window, until you press Take control or Escape.';
-const controlSimHTML = () => `<div class="csim" data-csim>
-  <div class="csim__ctl" data-quiet>
-    <div class="csim__group">
-      <p class="csim__label" id="csim-access-l"><b>Access</b> · what the agent may do in the shared window</p>
-      <div class="csim__seg" role="radiogroup" aria-labelledby="csim-access-l" data-csim-group="access">
-        <button type="button" role="radio" data-v="see" aria-checked="false" tabindex="-1">See only</button>
-        <button type="button" role="radio" data-v="use" aria-checked="true" tabindex="0">See and use</button>
-      </div>
-    </div>
-    <div class="csim__group" data-csim-approval-wrap>
-      <p class="csim__label" id="csim-approval-l"><b>Approval</b> · when clicks and typing run</p>
-      <div class="csim__seg" role="radiogroup" aria-labelledby="csim-approval-l" data-csim-group="approval">
-        <button type="button" role="radio" data-v="ask" aria-checked="true" tabindex="0">Ask before each click</button>
-        <button type="button" role="radio" data-v="allow" aria-checked="false" tabindex="-1">Let it work</button>
-      </div>
-    </div>
-    <p class="csim__summary" aria-live="polite" data-csim-summary>${csimSummary(CSIM_START)}</p>
-  </div>
-  <div class="csim__out" data-quiet>
-    <div class="csim__head"><p>Five things an agent does on a sign-in screen</p></div>
-    <ul class="csim__list">${SIM_ACTIONS.map((a) => {
-      const res = a.eval(CSIM_START.access, CSIM_START.approval);
-      return `<li class="csim__row" data-csim-row="${a.id}">
-      ${dotIcon(a.icon, 28)}
-      <div class="csim__txt"><b>${esc(a.title)}</b><p data-why>${esc(res.why)}</p></div>
-      <span class="csim__badge" data-badge data-tone="${res.tone}"><i></i><span>${esc(res.badge)}</span></span>
-    </li>`;
-    }).join('')}</ul>
-  </div>
-</div>`;
-
-function mountControlSim(sec) {
-  const root = sec.querySelector('[data-csim]');
-  const state = { ...CSIM_START };
-  const prevBadges = new Map();
-  const q = (s) => root.querySelector(s);
-  const qa = (s) => [...root.querySelectorAll(s)];
-
-  const render = (animate = false) => {
-    qa('[data-csim-group]').forEach((g) => {
-      const key = g.dataset.csimGroup;
-      g.querySelectorAll('button[data-v]').forEach((b) => {
-        const on = b.dataset.v === state[key];
-        b.setAttribute('aria-checked', String(on));
-        b.tabIndex = on ? 0 : -1;
-      });
-    });
-    q('[data-csim-approval-wrap]').toggleAttribute(
-      'data-muted',
-      state.access === 'see',
-    );
-
-    q('[data-csim-summary]').innerHTML = csimSummary(state);
-
-    SIM_ACTIONS.forEach((a) => {
-      const row = q(`[data-csim-row="${a.id}"]`);
-      const res = a.eval(state.access, state.approval);
-      const badgeEl = row.querySelector('[data-badge]');
-      badgeEl.dataset.tone = res.tone;
-      badgeEl.querySelector('span').textContent = res.badge;
-      row.querySelector('[data-why]').textContent = res.why;
-      const changed =
-        prevBadges.has(a.id) && prevBadges.get(a.id) !== res.badge;
-      prevBadges.set(a.id, res.badge);
-      if (animate && changed) {
-        row.classList.remove('is-flip');
-        void row.offsetWidth;
-        row.classList.add('is-flip');
-      }
-    });
-  };
-
-  qa('[data-csim-group]').forEach((g) => {
-    const key = g.dataset.csimGroup;
-    g.addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-v]');
-      if (!b) return;
-      state[key] = b.dataset.v;
-      render(true);
-    });
-    g.addEventListener('keydown', (e) => {
-      const dir = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[
-        e.key
-      ];
-      if (!dir) return;
-      e.preventDefault();
-      const btns = [...g.querySelectorAll('button[data-v]')];
-      const cur = btns.findIndex(
-        (b) => b.getAttribute('aria-checked') === 'true',
-      );
-      const next = btns[(cur + dir + btns.length) % btns.length];
-      state[key] = next.dataset.v;
-      render(true);
-      next.focus();
-    });
-  });
-
-  paintAll(root);
-  render(false);
-}
-
-/* ── Plain-language panels (Temporary Computer + Linux servers tabs, Under the hood) ──────────────────────────────── */
-/* Happier Runner window: RUNNER_HTML from ../shared/happierRunner.js (also used on Machines). */
-
-/* A headless Linux server with on-demand desktops (owner rulings: a managed virtual desktop on demand; a guest with Use
-   access gets their own bot desktop where member provisioning is configured; the owner's display requires Manage). */
-const deskTile = (who, what, state, chip) => `<li class="cu-hl__desk"><span class="cu-hl__scr" aria-hidden="true"><i></i><i></i><i></i></span><b>${who}</b><small>${what}</small><span class="ed-chip ${state === 'live' ? 'ed-chip--live' : 'ed-chip--run'}"><i></i>${chip}</span></li>`;
-const HEADLESS_HTML = `<div class="cu-hl" aria-label="A Linux server with no monitor, giving each person their own desktop">
-  <div class="cu-hl__srv ed-glass">
-    <p class="cu-hl__t"><b>devbox</b><small>Linux server · no monitor</small></p>
-    <ul class="cu-hl__desks">
-      ${deskTile('Maya’s desktop', 'Claude Code testing the installer', 'live', 'Agent working')}
-      ${deskTile('Jules’s desktop', 'Codex filling a settings form', 'live', 'Agent working')}
-      ${deskTile('Sam’s desktop', 'Finishing a sign-in by hand', 'run', 'Sam has control')}
-    </ul>
-    <p class="cu-hl__foot">Each desktop starts when someone needs it. Nothing listens on a public port.</p>
-  </div>
-</div>`;
-
 /* Where computer use works (the page's own matrix, drawn as rows with a state chip instead of a code panel). */
 const MATRIX_HTML = `<div class="cu-mx ed-sheet" aria-label="Where computer use works">
   <p class="cu-mx__k">Agents using your computer</p>
@@ -659,23 +407,16 @@ const SAME_CONTROLS_HTML = `<div class="cu-mx ed-sheet" aria-label="The same con
 </div>`;
 
 export default {
+  look: 'scenes',
+  styles: ['scenes'],
   docs: 'https://docs.happier.dev/features/computer-use',
 
   hero: {
     layout: 'center',
-    title: 'Let your agent use your computer. You stay in control.',
-    lede: 'Your sessions can see the screen, read an app’s buttons and fields, and click, type, scroll, and drag through real macOS, Linux, and Windows apps to finish the job. Watch it live from your desk or phone, approve each click if you like, and take over in one tap.',
-    desk: {
-      real: 'computer.hero',
-      crop: 'win',
-      alt: 'An agent working inside a real desktop app, streamed live in Happier with Take control ready.',
-    },
-    phone: {
-      phone: 'computer.hero-phone',
-      alt: 'Happier on a phone showing the agent at work on a remote desktop, with touch, trackpad, keyboard, and Take control.',
-    },
-    cap: 'The agent drives a real app; you watch live, end-to-end encrypted, with Take control one tap away.',
-    disc: '0.5,0.12,1.15',
+    title: 'Your agent at the mouse.<br>You, wherever you like.',
+    lede: 'Let your agent use your computer. It sees the screen, clicks, types, scrolls and drags through real macOS, Windows and Linux apps until the job is done.',
+    scene: desk.html,
+    mount: desk.mount,
   },
 
   sections: [
@@ -709,12 +450,274 @@ export default {
     },
 
     {
+      type: 'custom',
+      id: 'agent-at-work',
+      title: 'It looks first.<br>Then it clicks.',
+      lede: 'Your agent takes a fresh look at the window before every move and reads its buttons, fields and menus by name. No guessing where “Save” might be.',
+      html: party.html,
+      mount: party.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'agent-drives',
+      label: 'Your agent at the controls, with you watching',
+      items: [
+        {
+          id: 'a-task',
+          title: 'You ask.<br>It does the clicking.',
+          text: 'Ask for a task in a desktop app and tell your session what you need in plain words. It looks at the app, finds the right field or button, and clicks, types, and scrolls until the job is done, every step listed in your chat as it happens.',
+          points: [
+            '<span><strong>Sees what you see.</strong> A fresh look at the shared window before every move.</span>',
+            '<span><strong>Reads controls by name.</strong> Buttons, menus, and fields, not pixel guesses.</span>',
+            '<span><strong>Two native drivers.</strong> Pick screen-first or control-first per machine.</span>',
+          ],
+          link: { href: '/features/voice-control', label: 'Or just say it: voice control →' },
+          pic: {
+            ...COMPUTER_HC,
+            crop: [1010, 180, 1400, 880],
+            alt: 'A session using Safari on a MacBook Pro: shared the window, took a screenshot, clicked Email, typed into Email and Password, now clicking Sign in.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'every-screen',
+      title: 'It tries what it built.<br>On every screen.',
+      lede: 'Your agent opens the app it just changed, clicks through it like a person would, and tells you which screen it breaks on.',
+      html: `${wall.html}${facts([
+        ['Several at once', 'Desktop, tablet, phone and the iPhone simulator side by side, with one agent or several.'],
+        ['On whose computer', 'Your own, a teammate’s shared machine, or a sandbox.'],
+        ['It keeps what went wrong', 'A recording that opens at the moment it broke, with what was expected and every step.'],
+      ])}${more(['/features/app-testing', 'Keep what it did as a test'], ['/features/browser', 'The browser your agent drives'])}`,
+      mount: wall.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'control-sim',
+      title: 'It shows you where.<br>You say when.',
+      lede: 'Turn on Ask before each click and every move pauses on your phone with a ring around the exact button. Allow it, deny it, or take over.',
+      html: `${claw.html}<article id="target-ring" aria-label="Approve before it clicks">${facts([
+        ['The exact target', 'A ring on the real button, not a vague description. You see it before any click or keystroke lands.'],
+        ['Look-only mode', 'You choose what it can touch: share one window or your display, as See only or See and use. See only refuses every click and keystroke.'],
+        ['When clicks and typing run', 'With See and use, choose Ask before each click. Once you trust the flow, let it work on that window: the agent clicks and types on its own in the shared window, until you press Take control or Escape.'],
+        ['Your OS still decides', 'macOS, Windows, and Linux permissions always apply.'],
+      ])}</article>`,
+      mount: claw.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'take-over',
+      title: 'It’s stuck on a word<br>only you know.',
+      lede: 'A password, a 2FA prompt. Press Take control or Escape and the agent stops at once. Fill it in, then Hand back. There is only one pencil.',
+      html: `${crossword.html}${facts([
+        ['Never two hands on the mouse', 'The agent’s pending input is dropped first.'],
+        ['Clear about the last click', 'If it may have landed, Happier tells you.'],
+        ['Fresh eyes after Hand back', 'It looks at the screen again before carrying on. No acting on an outdated screen.'],
+      ])}`,
+      mount: crossword.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'floating-and-phone',
+      label: 'Watch your agent work from anywhere',
+      items: [
+        {
+          id: 'floating-pip',
+          wide: true,
+          title: 'Read the chat.<br>Watch it work.',
+          text: 'A small live window floats over your chat while the agent works the app. Drag it, snap it to a corner, expand it, or dock it beside the transcript, without leaving the conversation.',
+          points: [
+            '<span><strong>Read and watch together.</strong> Replies on one side, the live screen on the other.</span>',
+            '<span><strong>No restarts.</strong> Move between floating, docked, and full view without dropping the stream.</span>',
+            '<span><strong>Escape takes control.</strong> On desktop, one key pauses the agent.</span>',
+          ],
+          pic: {
+            ...FLOATING_PIP,
+            crop: [672, 82, 2102, 1758],
+            mcrop: [1884, 856, 890, 740],
+            alt: 'Live floating window showing the agent’s desktop over the chat and composer.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'phone-control',
+      title: 'Go out.<br>Your screen comes too.',
+      lede: 'The live screen pins to the top of the conversation on your phone. Follow every move from your pocket, and step in when your agent needs you.',
+      html: `${kite.html}${facts([
+        ['Touch or trackpad', 'Tap big buttons, or move precisely for small menus.'],
+        ['Keyboard and shortcuts', 'A full keyboard, arrows, and Cmd, Ctrl, Alt and Shift that stay on. The clipboard works both ways.'],
+        ['Watching stays read-only', 'Viewing never wakes a stopped cloud machine.'],
+      ])}`,
+      mount: kite.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'headless-linux',
+      title: 'A headless server<br>gets a head for everyone.',
+      lede: 'Add a virtual display to any Linux server or VPS and your agents get a real desktop to work in, on demand. On shared servers, each person with Use access gets their own.',
+      html: `${heads.html}${facts([
+        ['No VNC setup', 'One recipe from the Servers catalog.'],
+        ['On demand', 'Each desktop starts when someone needs it. Nothing listens on a public port.'],
+        ['Not a sandbox', 'Without separate OS users, desktops run as the owner.'],
+      ])}`,
+      mount: heads.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'tabs',
+      id: 'everywhere-tabs',
+      title: 'Your computer.<br>Or somebody else’s.',
+      lede: 'On your machines, on headless servers, and on computers that aren’t yours: agents can use any computer you connect or, with permission, one you don’t own. No VNC servers, no open firewall ports.',
+      railLabel: 'Where Computer Use runs',
+      items: [
+        {
+          id: 'happier-runner',
+          label: 'Temporary Computer',
+          icon: 'rocket',
+          title: 'Temporary Computer: help on a computer that isn’t yours',
+          text: `Need an agent on a colleague’s laptop or a customer’s workstation? Send a one-time Happier Runner file. They run it, review the exact request in plain words, and press Allow. The session then appears in your Happier like any other. <a href="/use-cases/it-support" ${LINK}>See IT support →</a>`,
+          points: [
+            '<span><strong>Nothing runs until they say yes.</strong> Agent, prompt, files, and permissions shown first.</span>',
+            '<span><strong>No install, no sign-in.</strong> One verified file for Windows, macOS, or Linux.</span>',
+            '<span><strong>Stop Session, always.</strong> One click ends the session and revokes access.</span>',
+          ],
+          pic: { html: RUNNER_HTML, ar: 0.82, w: 460 },
+          cap: 'Happier Runner on their computer: nothing starts until they press Allow.',
+        },
+        {
+          id: 'direct-desktop',
+          label: 'Your machines',
+          icon: 'machines',
+          title: 'Any of your machines, from anywhere',
+          text: 'Let a session use your Mac, Linux box, or Windows PC, or open a machine’s desktop yourself from Machines, without starting a session. Finish a GUI installer or an OS dialog from your phone.',
+          pic: {
+            ...CHOOSE_WINDOW,
+            crop: [762, 376, 1350, 1128],
+            alt: 'Choosing which window or display to share on a connected machine.',
+          },
+        },
+        {
+          id: 'os-permissions',
+          label: 'Guided OS permissions',
+          icon: 'check',
+          title: 'Guided permissions, on the machine itself',
+          text: 'Your operating system decides what Happier may see and use. If a permission is missing, Happier shows which one and opens the right settings page on that machine.',
+          pic: {
+            ...COMPUTER_OG,
+            crop: [762, 400, 1350, 1080],
+            alt: 'Let Claude use a window: MacBook Pro needs Screen Recording permission first, with Open System Settings.',
+          },
+        },
+        {
+          id: 'safe-stops',
+          label: 'Safe hand-offs',
+          icon: 'lock',
+          title: 'A clean hand‑off, every time',
+          text: 'If Happier can’t confirm the agent has let go of the mouse and keyboard, nobody can use the window until the machine confirms. You always know whose turn it is.',
+          pic: {
+            ...COMPUTER_UN,
+            crop: [1614, 700, 1120, 1140],
+            alt: 'Couldn’t confirm the stop: nobody can use Safari until the MacBook Pro confirms the agent has released the mouse and keys.',
+          },
+        },
+        {
+          id: 'visual-privacy',
+          label: 'Privacy while sharing',
+          icon: 'palette',
+          title: 'Private stays private while you share',
+          text: 'Blur a secret in a screenshot and Happier turns off the attached window text, so it can’t leak another way. Private sessions also hide from your lists while you record or share your screen.',
+          pic: {
+            ...BLUR_WARNING,
+            crop: [1318, 718, 1510, 1046],
+            alt: 'Warning that whole-window text was turned off automatically after a Blur mark was added.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'recording',
+      title: 'Flip to the moment<br>it broke.',
+      lede: 'Record any window or region as a silent clip, trim it, and pin the moments that matter.',
+      html: `${flip.html}${facts([
+        ['For your agent', 'Annotated stills of the key frames you pinned, and a timeline.'],
+        ['For your teammates', 'The full clip.'],
+        ['Silent by design', 'No microphone, no accidental audio.'],
+        ['Blur turns off video', 'Blurred frames never slip out in the raw clip.'],
+      ])}`,
+      mount: flip.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'screen-capture',
+      label: 'Show your agent what you see: capture, markup, and recording',
+      items: [
+        {
+          id: 'capture-global',
+          title: 'Any bug,<br>in one keystroke.',
+          text: 'Press ⇧⌘2 (or Ctrl+Shift+2) anywhere to grab a window or drag a region and show it to your agent. Pick any session on any machine, then Send or add it to a draft.',
+          points: [
+            '<span><strong>Exact error text.</strong> Attach the window’s text so the agent quotes it word for word.</span>',
+            '<span><strong>Several at once.</strong> Open multiple capture windows side by side.</span>',
+            '<span><strong>macOS, Windows, and Linux.</strong> The same shortcut everywhere.</span>',
+          ],
+          pic: {
+            ...CAPTURE_WINDOW,
+            crop: [1318, 718, 1510, 1046],
+            alt: 'Capture window with a marked-up screenshot, a session picker, Add to draft, and Send.',
+          },
+        },
+        {
+          id: 'annotator',
+          flip: true,
+          title: 'Point at the problem.<br>Blur the rest.',
+          text: 'Arrows, shapes, numbered steps, highlighter, text, crop, and blur for what’s private. Blur is burned into the pixels on your device before anything is sent.',
+          points: [
+            '<span><strong>Everywhere in Happier.</strong> Captures, attachments, chat images, files, and Browser.</span>',
+            '<span><strong>Apple Pencil ready.</strong> Smooth drawing on iPhone, iPad, and Android.</span>',
+            '<span><strong>Agents mark up too.</strong> They can circle what they mean on a screenshot.</span>',
+          ],
+          pic: {
+            ...ANNOTATOR_TOOLS,
+            crop: [638, 176, 1602, 1340],
+            alt: 'Markup tools with arrows, numbered steps, highlighter, crop, and privacy blur.',
+          },
+        },
+      ],
+    },
+
+    {
+      type: 'diagram',
+      id: 'how-it-works',
+      title: 'From one window<br>to a finished task.',
+      lede: 'How it works, step by step. Every frame and every click is end-to-end encrypted. No VNC ports, and never two hands on the mouse at once.',
+      model: computerUseModel,
+    },
+
+    {
       type: 'gets',
       id: 'capabilities',
-      eyebrow: 'What Computer Use does',
-      title:
-        'Agents that see, click, and type in real apps, with you in charge.',
-      lede: 'Pick any capability to jump to it.',
+      title: 'Everything in<br>Computer Use.',
+      lede: 'Agents that see, click, and type in real apps, with you in charge. Pick any capability to jump to it.',
       items: [
         {
           icon: 'search',
@@ -768,7 +771,7 @@ export default {
           icon: 'machines',
           title: 'Any machine, even a headless one',
           text: 'Open a connected machine’s desktop yourself from Machines, or give a monitor-less Linux server a desktop on demand.',
-          href: '#everywhere-tabs',
+          href: '#headless-linux',
         },
         {
           icon: 'capture',
@@ -780,272 +783,10 @@ export default {
     },
 
     {
-      type: 'spotlights',
-      id: 'agent-drives',
-      label: 'Your agent at the controls, with you watching',
-      items: [
-        {
-          id: 'agent-at-work',
-          eyebrow: 'Agent at the controls',
-          title:
-            'Ask for a task in a desktop app. Your agent does the clicking.',
-          text: 'Tell your session what you need in plain words. It looks at the app, finds the right field or button, and clicks, types, and scrolls until the job is done, every step listed in your chat as it happens.',
-          points: [
-            '<span><strong>Sees what you see.</strong> A fresh look at the shared window before every move.</span>',
-            '<span><strong>Reads controls by name.</strong> Buttons, menus, and fields, not pixel guesses.</span>',
-            '<span><strong>Two native drivers.</strong> Pick screen-first or control-first per machine.</span>',
-          ],
-          link: { href: '/features/voice-control', label: 'Or just say it: voice control →' },
-          pic: {
-            ...COMPUTER_HC,
-            crop: [960,  160,  1440,  860],
-            alt: 'A session using Safari on a MacBook Pro: shared the window, took a screenshot, clicked Email, typed into Email and Password, now clicking Sign in.',
-          },
-        },
-        {
-          id: 'target-ring',
-          eyebrow: 'Approve before it clicks',
-          title: 'See exactly where it will click, then say yes',
-          text: 'Turn on Ask before each click and every move pauses on your phone with a ring around the exact button. Allow it, deny it, or take over. Once you trust the flow, let it work on that window.',
-          points: [
-            '<span><strong>The exact target.</strong> A ring on the real button, not a vague description.</span>',
-            '<span><strong>Look-only mode.</strong> See only refuses every click and keystroke.</span>',
-            '<span><strong>Your OS still decides.</strong> macOS, Windows, and Linux permissions always apply.</span>',
-          ],
-          pic: {
-            ...FIRST_ASK,
-            crop: [960,  380,  1440,  760],
-            alt: 'Approval card with a ring around the exact Sign in button the agent wants to click, with Allow and Deny.',
-          },
-        },
-        {
-          id: 'take-over',
-          eyebrow: 'Take control',
-          title: 'Stuck on a password or 2FA? Step in for one click',
-          text: 'Press Take control or Escape and the agent stops at once. Type the password, solve the prompt, then Hand back. It looks at the screen again before carrying on.',
-          points: [
-            '<span><strong>Never two hands on the mouse.</strong> The agent’s pending input is dropped first.</span>',
-            '<span><strong>Clear about the last click.</strong> If it may have landed, Happier tells you.</span>',
-            '<span><strong>Fresh eyes after Hand back.</strong> No acting on an outdated screen.</span>',
-          ],
-          pic: {
-            ...COMPUTER_ST,
-            crop: [30,  10,  1270,  1100],
-            alt: 'You have control: the agent is paused until you hand back, including the case where its last click may have landed.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'diagram',
-      id: 'how-it-works',
-      eyebrow: 'How it works',
-      title: 'From one shared window to a finished task',
-      lede: 'Every frame and every click is end-to-end encrypted. No VNC ports, and never two hands on the mouse at once.',
-      model: computerUseModel,
-    },
-
-    {
-      type: 'custom',
-      id: 'control-sim',
-      eyebrow: 'You set the rules',
-      title: 'Try it: what the agent may do on a sign-in screen',
-      lede: 'Switch between See only and See and use, then choose whether each click waits for you.',
-      html: controlSimHTML(),
-      mount: mountControlSim,
-    },
-
-    {
-      type: 'spotlights',
-      id: 'floating-and-phone',
-      label: 'Watch your agent work from anywhere',
-      items: [
-        {
-          id: 'floating-pip',
-          eyebrow: 'Live window over your chat',
-          title: 'Watch it work without leaving the conversation',
-          text: 'A small live window floats over your chat while the agent works the app. Drag it, snap it to a corner, expand it, or dock it beside the transcript.',
-          points: [
-            '<span><strong>Read and watch together.</strong> Replies on one side, the live screen on the other.</span>',
-            '<span><strong>No restarts.</strong> Move between floating, docked, and full view without dropping the stream.</span>',
-            '<span><strong>Escape takes control.</strong> On desktop, one key pauses the agent.</span>',
-          ],
-          pic: {
-            ...FLOATING_PIP,
-            crop: [1100,  700,  1780,  1000],
-            alt: 'Live floating window showing the agent’s desktop over the chat and composer.',
-          },
-        },
-        {
-          id: 'phone-control',
-          flip: true,
-          eyebrow: 'From your phone',
-          title: 'Check in from your pocket, and step in when it needs you',
-          text: 'The live screen pins to the top of the conversation on your phone, so you can follow every move. When you need to help, use direct touch or a trackpad, a full keyboard, and two-way clipboard.',
-          points: [
-            '<span><strong>Touch or trackpad.</strong> Tap big buttons, or move precisely for small menus.</span>',
-            '<span><strong>Keyboard and shortcuts.</strong> Arrows, Cmd, Ctrl, Alt, and Shift that stay on.</span>',
-            '<span><strong>Watching stays read-only.</strong> Viewing never wakes a stopped cloud machine.</span>',
-          ],
-          pic: {
-            ...WATCHING_390,
-            alt: 'Phone with the live desktop pinned above the chat, plus touch, trackpad, keyboard, and Take control.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'tabs',
-      id: 'everywhere-tabs',
-      eyebrow: 'Wherever the work is',
-      title:
-        'On your machines, on headless servers, and on computers that aren’t yours',
-      lede: 'Agents can use any computer you connect or, with permission, one you don’t own. No VNC servers, no open firewall ports.',
-      railLabel: 'Where Computer Use runs',
-      items: [
-        {
-          id: 'happier-runner',
-          label: 'Temporary Computer',
-          icon: 'rocket',
-          title: 'Temporary Computer: help on a computer that isn’t yours',
-          text: `Need an agent on a colleague’s laptop or a customer’s workstation? Send a one-time Happier Runner file. They run it, review the exact request in plain words, and press Allow. The session then appears in your Happier like any other. <a href="/use-cases/it-support" ${LINK}>See IT support →</a>`,
-          points: [
-            '<span><strong>Nothing runs until they say yes.</strong> Agent, prompt, files, and permissions shown first.</span>',
-            '<span><strong>No install, no sign-in.</strong> One verified file for Windows, macOS, or Linux.</span>',
-            '<span><strong>Stop Session, always.</strong> One click ends the session and revokes access.</span>',
-          ],
-          pic: { html: RUNNER_HTML, ar: 0.82, w: 460 },
-          cap: 'Happier Runner on their computer: nothing starts until they press Allow.',
-        },
-        {
-          id: 'direct-desktop',
-          label: 'Your machines',
-          icon: 'machines',
-          title: 'Any of your machines, from anywhere',
-          text: 'Let a session use your Mac, Linux box, or Windows PC, or open a machine’s desktop yourself from Machines, without starting a session. Finish a GUI installer or an OS dialog from your phone.',
-          pic: {
-            ...CHOOSE_WINDOW,
-            crop: [700,  300,  1500,  1260],
-            alt: 'Choosing which window or display to share on a connected machine.',
-          },
-        },
-        {
-          id: 'headless-linux',
-          label: 'Headless Linux servers',
-          icon: 'server',
-          title: 'Give a headless server a desktop',
-          text: 'Add a virtual display to any Linux server or VPS and your agents get a real desktop to work in, on demand. On shared servers, each person with Use access gets their own.',
-          points: [
-            '<span><strong>No VNC setup.</strong> One recipe from the Servers catalog.</span>',
-            '<span><strong>Not a sandbox.</strong> Without separate OS users, desktops run as the owner.</span>',
-          ],
-          pic: { html: HEADLESS_HTML, ar: 1.2, w: 560 },
-          cap: 'One server without a monitor, a desktop for each person.',
-        },
-        {
-          id: 'os-permissions',
-          label: 'Guided OS permissions',
-          icon: 'check',
-          title: 'Guided permissions, on the machine itself',
-          text: 'Your operating system decides what Happier may see and use. If a permission is missing, Happier shows which one and opens the right settings page on that machine.',
-          pic: {
-            ...COMPUTER_OG,
-            crop: [700,  300,  1500,  1260],
-            alt: 'Let Claude use a window: MacBook Pro needs Screen Recording permission first, with Open System Settings.',
-          },
-        },
-        {
-          id: 'safe-stops',
-          label: 'Safe hand-offs',
-          icon: 'lock',
-          title: 'A clean hand-off, every time',
-          text: 'If Happier can’t confirm the agent has let go of the mouse and keyboard, nobody can use the window until the machine confirms. You always know whose turn it is.',
-          pic: {
-            ...COMPUTER_UN,
-            crop: [1520,  700,  1340,  1140],
-            alt: 'Couldn’t confirm the stop: nobody can use Safari until the MacBook Pro confirms the agent has released the mouse and keys.',
-          },
-        },
-        {
-          id: 'visual-privacy',
-          label: 'Privacy while sharing',
-          icon: 'palette',
-          title: 'Private stays private while you share',
-          text: 'Blur a secret in a screenshot and Happier turns off the attached window text, so it can’t leak another way. Private sessions also hide from your lists while you record or share your screen.',
-          pic: {
-            ...BLUR_WARNING,
-            crop: [1300,  700,  1560,  1080],
-            alt: 'Warning that whole-window text was turned off automatically after a Blur mark was added.',
-          },
-        },
-      ],
-    },
-
-    {
-      type: 'spotlights',
-      id: 'screen-capture',
-      label: 'Show your agent what you see: capture, markup, and recording',
-      items: [
-        {
-          id: 'capture-global',
-          eyebrow: 'Screen capture',
-          title: 'Show your agent any bug in one keystroke',
-          text: 'Press ⇧⌘2 (or Ctrl+Shift+2) anywhere to grab a window or drag a region. Pick any session on any machine, then Send or add it to a draft.',
-          points: [
-            '<span><strong>Exact error text.</strong> Attach the window’s text so the agent quotes it word for word.</span>',
-            '<span><strong>Several at once.</strong> Open multiple capture windows side by side.</span>',
-            '<span><strong>macOS, Windows, and Linux.</strong> The same shortcut everywhere.</span>',
-          ],
-          pic: {
-            ...CAPTURE_WINDOW,
-            crop: [1300,  680,  1560,  1100],
-            alt: 'Capture window with a marked-up screenshot, a session picker, Add to draft, and Send.',
-          },
-        },
-        {
-          id: 'annotator',
-          flip: true,
-          eyebrow: 'Markup',
-          title: 'Point at the problem, and blur what’s private',
-          text: 'Arrows, shapes, numbered steps, highlighter, text, crop, and blur. Blur is burned into the pixels on your device before anything is sent.',
-          points: [
-            '<span><strong>Everywhere in Happier.</strong> Captures, attachments, chat images, files, and Browser.</span>',
-            '<span><strong>Apple Pencil ready.</strong> Smooth drawing on iPhone, iPad, and Android.</span>',
-            '<span><strong>Agents mark up too.</strong> They can circle what they mean on a screenshot.</span>',
-          ],
-          pic: {
-            ...ANNOTATOR_TOOLS,
-            crop: [600,  160,  1760,  1360],
-            alt: 'Markup tools with arrows, numbered steps, highlighter, crop, and privacy blur.',
-          },
-        },
-        {
-          id: 'recording',
-          eyebrow: 'Recording',
-          title: 'Record a silent clip and pin the moments that matter',
-          text: 'Record any window or region, trim it, and pin key frames. Your agent gets annotated stills and a timeline; teammates get the full clip.',
-          points: [
-            '<span><strong>Silent by design.</strong> No microphone, no accidental audio.</span>',
-            '<span><strong>Blur turns off video.</strong> Blurred frames never slip out in the raw clip.</span>',
-          ],
-          pic: {
-            ...RECORDING_EDITOR,
-            crop: [580,  140,  1760,  1640],
-            alt: 'Recording editor with trim handles, pinned key frames, and markup on a paused frame.',
-          },
-        },
-      ],
-    },
-
-    {
       type: 'seat',
       id: 'e2ee',
-      eyebrow: 'End-to-end encrypted',
-      title:
-        'Your screen, your clicks, and your clipboard stay between your devices',
-      lede: 'What the agent sees and does on your computer travels encrypted between your machine and your devices.',
+      title: 'Your screen stays<br>between your devices.',
+      lede: 'Your screen, your clicks, and your clipboard are end-to-end encrypted. What the agent sees and does on your computer travels encrypted between your machine and your devices.',
       people: [
         {
           kind: 'person',
@@ -1080,8 +821,8 @@ export default {
     {
       type: 'extras',
       id: 'everything-else',
-      eyebrow: 'More in Computer Use',
-      title: 'Small things that make it feel right',
+      title: 'Small things that<br>make it feel right.',
+      lede: 'More in Computer Use.',
       items: [
         {
           icon: 'pointer',
@@ -1093,6 +834,12 @@ export default {
           title: 'IT support with agents',
           text: 'Fix a teammate’s or customer’s computer with Temporary Computer.',
           href: '/use-cases/it-support',
+        },
+        {
+          icon: 'file',
+          title: 'Not for a price in a spreadsheet',
+          text: 'For one place in an Excel, Word or PowerPoint file you don’t need the mouse. Point at it and say it.',
+          href: '/features/office-files',
         },
         {
           icon: 'lock',
@@ -1134,9 +881,8 @@ export default {
     {
       type: 'ledger',
       id: 'under-the-hood',
-      eyebrow: 'Under the hood',
-      title:
-        'Encrypted live streams, clear OS support, and shared controls',
+      title: 'For the people who<br>read the docs first.',
+      lede: 'Under the hood: encrypted live streams, clear OS support, and shared controls.',
       rows: [
         {
           title: 'Live view & input',
@@ -1176,7 +922,7 @@ export default {
             ['Displays', 'Your main display or any single window'],
           ],
           pic: { html: MATRIX_HTML, ar: 1.15, w: 520 },
-          cap: 'What works today, plainly.',
+          cap: 'Where agents can see and use a computer, plainly.',
         },
         {
           title: 'Built for agents and automations',
@@ -1217,8 +963,7 @@ export default {
     {
       type: 'faq',
       id: 'faq',
-      eyebrow: 'Questions',
-      title: 'Common questions',
+      title: 'Questions about<br>Computer Use',
       items: [
         [
           'What can an agent actually do on my computer?',

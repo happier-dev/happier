@@ -72,16 +72,22 @@ export const ScmPullRequestLocatorV1ProtocolSchema = defineProtocolObject({
 }, { policy: 'closed' });
 export const ScmPullRequestLocatorV1Schema = asProtocolZod(ScmPullRequestLocatorV1ProtocolSchema);
 
+const checkpointEvidenceModes = ['reconciled', 'agent_reported', 'checkpoint', 'committed'] as const;
+const [reconciled, agentReported, checkpoint, committed] = checkpointEvidenceModes;
+export const ScmTurnCheckpointEvidenceModeSchema = lazyZodSchema(() => z.enum(checkpointEvidenceModes));
+const turnCheckpointEvidenceMode = defineProtocolUnion([
+  defineProtocolLiteral(checkpoint), defineProtocolLiteral(agentReported), defineProtocolLiteral(reconciled),
+  defineProtocolLiteral(committed),
+]);
+
 export const ScmComparisonSourceProtocolSchema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('turnCheckpoint'), sessionId: sourceIdentity.optional(), turnId: sourceIdentity.optional(),
-    checkpointReceiptId: sourceIdentity.optional(), evidenceMode: defineProtocolUnion([
-      defineProtocolLiteral('checkpoint'), defineProtocolLiteral('agent_reported'), defineProtocolLiteral('reconciled'),
-    ]).optional(),
+    checkpointReceiptId: sourceIdentity.optional(), evidenceMode: turnCheckpointEvidenceMode.optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('session'), sessionId: sourceIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('workingTree'),
-    area: ScmDiffAreaProtocolSchema.optional() }, { policy: 'closed' }),
+    area: ScmDiffAreaProtocolSchema.optional(), baseOid: revisionOid.optional() }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('branch'), head: sourceIdentity, base: sourceIdentity }, { policy: 'closed' }),
   defineProtocolObject({ kind: defineProtocolLiteral('commit'), commit: sourceIdentity, parent: sourceIdentity.optional() }, { policy: 'closed' }),
   ScmRevisionRangeV1ProtocolSchema,
@@ -106,16 +112,17 @@ export function formatScmPullRequestAddress(locator: Pick<ScmPullRequestLocator,
 
 /** Commit proposals materialize both retained index layers against the captured HEAD. */
 export function scmComparisonSourceSupportsCommitPlan(source: Readonly<{
-  kind: ScmComparisonSource['kind']; area?: ScmDiffArea;
+  kind: ScmComparisonSource['kind']; area?: ScmDiffArea; baseOid?: string;
 }>): boolean {
-  return source.kind === 'workingTree' && (source.area ?? 'both') === 'both';
+  return source.kind === 'workingTree' && (source.area ?? 'both') === 'both' && !source.baseOid;
 }
 
 /** Selector matching shared by saved-result queries and comparison view selection. */
 export function scmComparisonSourceMatches(selector: ScmComparisonSource, source: ScmComparisonSource,
   basis?: Readonly<{ baseOid?: string; headOid?: string }>): boolean {
   switch (selector.kind) {
-    case 'workingTree': return source.kind === 'workingTree' && (selector.area ?? 'both') === (source.area ?? 'both');
+    case 'workingTree': return source.kind === 'workingTree' && (selector.area ?? 'both') === (source.area ?? 'both')
+      && selector.baseOid === source.baseOid;
     case 'session': return source.kind === 'session' && selector.sessionId === source.sessionId;
     case 'turnCheckpoint': return source.kind === 'turnCheckpoint'
       && Boolean(selector.turnId || selector.checkpointReceiptId)
@@ -219,7 +226,7 @@ export function buildScmComparisonIdentity(input: Readonly<{
       ? { kind: source.kind, locator: { providerId: source.locator.providerId,
         repository: source.locator.repository, number: source.locator.number,
         ...(source.locator.sourceAction ? { action: source.locator.sourceAction.action } : {}) } }
-      : source.kind === 'workingTree' && source.area === 'both' ? { kind: source.kind } : source;
+      : source.kind === 'workingTree' && source.area === 'both' && !source.baseOid ? { kind: source.kind } : source;
   const descriptor = [
     input.repositoryRootPath, sourceIdentity,
     input.beforeOid ?? null, input.afterOid ?? null, input.indexOid ?? null,
@@ -240,7 +247,7 @@ export function buildScmComparisonSourceKey(input: Readonly<{
   switch (source.kind) {
     case 'turnCheckpoint': return JSON.stringify([source.kind, source.sessionId ?? input.sessionId ?? null, source.turnId ?? input.turnId ?? null, source.checkpointReceiptId ?? input.checkpointReceiptId ?? null, source.evidenceMode ?? input.turnEvidenceMode ?? 'reconciled']);
     case 'session': return JSON.stringify([source.kind, source.sessionId]);
-    case 'workingTree': return JSON.stringify(source.area && source.area !== 'both'
+    case 'workingTree': return JSON.stringify(source.baseOid ? [source.kind, input.cwd, source.area ?? 'both', source.baseOid] : source.area && source.area !== 'both'
       ? [source.kind, input.cwd, source.area] : [source.kind, input.cwd]);
     case 'branch': return JSON.stringify([source.kind, input.cwd, source.head, source.base]);
     case 'commit': return JSON.stringify([source.kind, input.cwd, source.commit, source.parent ?? null]);

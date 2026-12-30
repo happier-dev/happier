@@ -3,6 +3,9 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { CLOUD_COMPUTER_OFFER_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeComputeV1';
+import { ManagedMachineReadV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { POOL_KEEP_READY_MET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { MachinePoolMemberEligibilityV1, MachinePoolPrivateViewV1, MachinePoolViewV1 } from '@happier-dev/protocol/machines/pools/v1';
 
@@ -18,7 +21,7 @@ import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { getServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
 import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
-import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { SelectionListStep } from '@/components/ui/selectionList';
@@ -38,6 +41,7 @@ import { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands }
 import { usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/ui/currentUiContext';
+import { formatCloudComputerHoursReset } from '../managed/cloudComputerPresentation';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 
 function ApprovalCommandPublication() {
@@ -61,6 +65,7 @@ const boundaries = vi.hoisted(() => ({
     presets: [] as ManagedMachinePresetV1[],
     memberEligibility: null as null | readonly MachinePoolMemberEligibilityV1[],
     memberEligibilityUnavailable: false,
+    loadLimitsSupported: false,
     machineStatus: 'idle' as 'idle' | 'loading' | 'signedOut' | 'error',
     create: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<MachinePoolViewV1>>(),
     update: vi.fn<(serverId: string, input: Record<string, unknown>) => Promise<MachinePoolViewV1>>(),
@@ -305,6 +310,7 @@ async function actionResponse(url: string, init?: RequestInit): Promise<Response
     const action = pathname.split('/').at(-1) ?? '';
     try {
         if (action === 'list') return Response.json({ pools: (boundaries.pools ?? []).map(poolWire),
+            ...(boundaries.loadLimitsSupported ? { loadLimitsSupported: true } : {}),
             ...(Array.isArray(input.memberMachineIds) && !boundaries.memberEligibilityUnavailable ? { memberEligibility: boundaries.memberEligibility
                 ?? input.memberMachineIds.map((machineId) => ({ machineId, eligible: true })) } : {}),
         });
@@ -374,6 +380,7 @@ describe('MachinePoolEditorScreen', () => {
         boundaries.presets = [];
         boundaries.memberEligibility = null;
         boundaries.memberEligibilityUnavailable = false;
+        boundaries.loadLimitsSupported = false;
         boundaries.machineStatus = 'idle';
         boundaries.create.mockReset();
         boundaries.update.mockReset();
@@ -583,6 +590,90 @@ describe('MachinePoolEditorScreen', () => {
         expect(screen.findByTestId('settings.machinePools.editor.save')?.props.disabled).toBe(false);
     });
 
+    describe('busy limits', () => {
+        const CPU = 'settings.machinePools.editor.maximumCpuBusyPercent';
+        const MEMORY = 'settings.machinePools.editor.minimumFreeMemoryPercent';
+        const SAVE = 'settings.machinePools.editor.save';
+        const poolId = twoTierPool(1).pool.id;
+        const openPool = async (pool: MachinePoolViewV1) => {
+            boundaries.pools = [pool];
+            await act(async () => publishBoundaryState());
+            await act(async () => { await invalidateMachinePoolProjection(boundaries.serverId); });
+            const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+            const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} poolId={poolId} />);
+            await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development'));
+            return screen;
+        };
+
+        it('saves the limit that was set, shows it again and clears it', async () => {
+            boundaries.loadLimitsSupported = true;
+            boundaries.update.mockImplementation(async (_serverId, input) => {
+                const { maximumCpuBusyPercent } = input;
+                const saved = twoTierPool(2);
+                return { ...saved, pool: { ...saved.pool, ...(typeof maximumCpuBusyPercent === 'number' ? { maximumCpuBusyPercent } : {}) } };
+            });
+            const first = await openPool(twoTierPool(1));
+            expect(first.findByTestId(CPU)?.props.value).toBe('');
+            await act(async () => first.changeTextByTestId(CPU, '80'));
+            await first.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+            expect(boundaries.update.mock.calls[0]?.[1]).toMatchObject({ maximumCpuBusyPercent: 80 });
+            expect(boundaries.update.mock.calls[0]?.[1]).not.toHaveProperty('minimumFreeMemoryPercent');
+            await first.unmount();
+
+            const saved = twoTierPool(2);
+            const second = await openPool({ ...saved, pool: { ...saved.pool, maximumCpuBusyPercent: 80, minimumFreeMemoryPercent: 10 } });
+            expect(second.findByTestId(CPU)?.props.value).toBe('80');
+            expect(second.findByTestId(MEMORY)?.props.value).toBe('10');
+            await act(async () => second.changeTextByTestId(CPU, ''));
+            await second.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(2));
+            expect(boundaries.update.mock.calls[1]?.[1]).toMatchObject({ maximumCpuBusyPercent: null });
+            expect(boundaries.update.mock.calls[1]?.[1]).not.toHaveProperty('minimumFreeMemoryPercent');
+        });
+
+        it('sends a new pool only the limit that was filled in', async () => {
+            boundaries.loadLimitsSupported = true;
+            boundaries.create.mockResolvedValue(twoTierPool(1));
+            await act(async () => { await invalidateMachinePoolProjection(boundaries.serverId); });
+            const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+            const screen = await renderScreen(<MachinePoolEditorScreen serverId={boundaries.serverId} />);
+            await vi.waitFor(() => expect(screen.findByTestId(MEMORY)).not.toBeNull());
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Build farm'));
+            await act(async () => screen.changeTextByTestId(MEMORY, '15'));
+            await screen.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.create).toHaveBeenCalledOnce());
+            expect(boundaries.create.mock.calls[0]?.[1]).toMatchObject({ minimumFreeMemoryPercent: 15 });
+            expect(boundaries.create.mock.calls[0]?.[1]).not.toHaveProperty('maximumCpuBusyPercent');
+        });
+
+        it('refuses a limit outside 1 to 100 at its field and holds Save until it is right', async () => {
+            boundaries.loadLimitsSupported = true;
+            const screen = await openPool(twoTierPool(1));
+            for (const wrong of ['0', '101', '12.5', 'abc']) {
+                await act(async () => screen.changeTextByTestId(MEMORY, wrong));
+                expect(screen.findByTestId(`${MEMORY}.error`)).not.toBeNull();
+                expect(screen.findByTestId(`${CPU}.error`)).toBeNull();
+                expect(screen.findByTestId(SAVE)?.props.disabled).toBe(true);
+            }
+            await act(async () => screen.changeTextByTestId(MEMORY, '100'));
+            expect(screen.findByTestId(`${MEMORY}.error`)).toBeNull();
+            expect(screen.findByTestId(SAVE)?.props.disabled).toBe(false);
+        });
+
+        it('offers no limits on a Home that cannot save them, and leaves them out', async () => {
+            boundaries.update.mockResolvedValue(twoTierPool(2));
+            const screen = await openPool(twoTierPool(1));
+            expect(screen.findByTestId(CPU)).toBeNull();
+            expect(screen.findByTestId(MEMORY)).toBeNull();
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Development 2'));
+            await screen.pressByTestIdAsync(SAVE);
+            await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
+            expect(boundaries.update.mock.calls[0]?.[1]).not.toHaveProperty('maximumCpuBusyPercent');
+            expect(boundaries.update.mock.calls[0]?.[1]).not.toHaveProperty('minimumFreeMemoryPercent');
+        });
+    });
+
     it('adds machines into the tier whose Add row was used', async () => {
         boundaries.pools = [twoTierPool(1)];
         boundaries.machines = [
@@ -656,7 +747,8 @@ describe('MachinePoolEditorScreen', () => {
             .some(node => node.props.subtitle === t('machinePools.presetNotEligibleDetail'))).toBe(true));
     });
 
-    it('says what machines kept ready cost in the sheet, and Save starts the missing ones for this pool', async () => {
+    it.each(['home_compute_policy_excluded', 'team_compute_policy_excluded'] as const)(
+        'says what machines kept ready cost and reports %s when Save tries to fill the Pool', async code => {
         const homeId = 'srv_pools_editor_keep_ready';
         await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
         boundaries.serverId = homeId;
@@ -665,7 +757,10 @@ describe('MachinePoolEditorScreen', () => {
         const pool = twoTierPool(1);
         const poolId = pool.pool.id;
         boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [...pool.pool.members, { presetId: 'preset-home', priorityTier: 0, enabled: true,
-            maximumMachines: 3, sessionsPerMachine: 1, machines: [{ machineId: 'machine-started', state: 'offline' }] }] } }];
+            maximumMachines: 3, sessionsPerMachine: 1, keepReadyMachines: 2, machines: [
+                { machineId: 'machine-started', state: 'offline' },
+                { machineId: 'machine-connected', state: 'connected' },
+            ] }] } }];
         boundaries.presets = [
             createPlainManagedMachinePresetFixture({ id: 'preset-home', homeId, revision: 4, name: 'Cloud box',
                 owner: { kind: 'account', accountId: 'account-a' }, launch,
@@ -678,6 +773,9 @@ describe('MachinePoolEditorScreen', () => {
         Reflect.set(sync, 'credentials', credentials);
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
         boundaries.update.mockResolvedValue(boundaries.pools[0]!);
+        boundaries.request.mockImplementation((url, init) => url.endsWith('/v1/machines/managed/controller/admit')
+            ? Promise.resolve(Response.json({ code }, { status: 409 }))
+            : actionResponse(url, init));
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<MachinePoolEditorScreen serverId={homeId} poolId={poolId} />);
         await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => String(url).endsWith('/v1/machines/presets/list'))).toBe(true));
@@ -689,6 +787,8 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => picker.onSelect('preset-own'));
         expect(sheet().keepReadyCost).toBeUndefined();
 
+        expect(screen.findAllByTestId('settings.machinePools.editor.member.preset-home')
+            .some(node => node.props.subtitle?.includes(`${t('machinePools.keepReady')} 1/2`))).toBe(true);
         await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
         const cost = t('machinePools.keepReadyBilled', { count: 3, hours: '72' });
         expect(sheet().keepReadyCost?.(3)).toBe(cost);
@@ -702,12 +802,75 @@ describe('MachinePoolEditorScreen', () => {
         expect(boundaries.update.mock.calls[0]?.[1]?.members).toContainEqual(expect.objectContaining({ presetId: 'preset-home', keepReadyMachines: 3 }));
         const acquired = () => boundaries.request.mock.calls.filter(([url]) => String(url).endsWith('/v1/machines/managed/controller/admit'));
         await vi.waitFor(() => expect(acquired().length).toBeGreaterThan(0));
-        expect(JSON.stringify(await readInput(acquired()[0]![1]))).toContain(`"poolId":"${poolId}"`);
+        expect(acquired()).toHaveLength(1);
+        expect(await readInput(acquired()[0]![1])).toMatchObject({ input: { keepReady: true, selection: { poolId } } });
         // This Home refuses it: the page is gone already, so a message says so.
-        await vi.waitFor(() => expect(vi.mocked(Modal.alert).mock.calls.at(-1)?.[0]).toBe(t('machinePools.keepReadyStartFailed')));
+        await vi.waitFor(() => expect(Modal.alert).toHaveBeenLastCalledWith(
+            t('machinePools.keepReadyStartFailed'), t(`session.startFailure.cause.${code}`),
+        ));
     });
 
-    it('starts one computer on direct Save after resuming an empty preset with a retained keep-ready target', async () => {
+    it.each(['creation', 'paused', 'hours'] as const)('shows a short Keep ready row with its existing %s reason', async reason => {
+        const profile = getServerProfileById(boundaries.serverId);
+        const homeId = profile?.serverIdentityId ?? 'srv_pools_editor_keep_ready';
+        await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
+        boundaries.serverId = homeId;
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
+        await getServerFeaturesSnapshot({ serverId: homeId, force: true });
+        const presetId = 'preset-home';
+        const preset = createPlainManagedMachinePresetFixture({ id: presetId, homeId, revision: 1, name: 'Cloud box',
+            owner: { kind: 'account', accountId: 'account-a' }, funding: { kind: 'home', size: 'small' } });
+        boundaries.presets = [preset];
+        const managedId = 'managed-offline';
+        const machineId = 'machine-offline';
+        const pool = poolView(1);
+        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [{
+            presetId, priorityTier: 0, enabled: true, maximumMachines: 3, sessionsPerMachine: 1, keepReadyMachines: 3,
+            machines: [{ machineId: 'machine-ready', state: 'connected' },
+                ...(reason === 'hours' ? [] : [{ machineId, state: 'offline' as const }])],
+        }] } }];
+        const read = ManagedMachineReadV1Schema.parse({
+            machine: { id: managedId, homeId, custodianAccountId: 'account-a', enrolledMachineId: machineId, allocation: 'bound',
+                creationState: 'active', desired: 'stop', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+                wakeOnAcceptedMessage: true, preset: { id: presetId, revision: 1, contentEncryptionMode: 'plain' },
+                ...(reason === 'creation' ? { homeCreation: { errorCode: 'machine_registration_unconfirmed' } } : {}) },
+            presetContent: { content: preset.content, recipientEnvelope: null },
+        });
+        boundaries.request.mockImplementation(async (url, init) => {
+            const { pathname, searchParams } = new URL(url);
+            if (pathname === managedMachineActionEndpointPathV1('machines.managed.list')) return Response.json({ machines: [read] });
+            if (pathname === CLOUD_COMPUTER_OFFER_PATH_V1) {
+                return Response.json({ sizes: ['small'], sources: [{
+                    includedMillicredits: 30_000, availableMillicredits: reason === 'hours' ? 0 : 20_000,
+                }], ...(reason === 'paused' && searchParams.get('existingManagedId') === managedId
+                    && searchParams.get('existingStartRefusal') === '1' ? { existingStartRefusal: 'acquisition_disabled' } : {}) });
+            }
+            return actionResponse(url, init);
+        });
+        await publishBoundaryState();
+        const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
+        Reflect.set(sync, 'credentials', credentials);
+        vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
+
+        const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
+        const screen = await renderScreen(<MachinePoolEditorScreen serverId={homeId} poolId={pool.pool.id} />);
+        const cause = reason === 'creation' ? t('managedMachines.creation.registrationUnconfirmed')
+            : reason === 'paused' ? t('session.startFailure.cause.acquisition_disabled')
+                : t('cloudComputers.noneUntil', { date: formatCloudComputerHoursReset(Date.now()) });
+        const summary = `${t('machinePools.keepReady')} 1/3 · ${cause}`;
+
+        await vi.waitFor(() => {
+            const requests = boundaries.request.mock.calls.map(([url]) => new URL(url).pathname + new URL(url).search);
+            const subtitles = screen.findAllByTestId(`settings.machinePools.editor.member.${presetId}`)
+                .flatMap(node => typeof node.props.subtitle === 'string' ? [node.props.subtitle] : []);
+            expect(subtitles, requests.join(' ')).toEqual(expect.arrayContaining([expect.stringContaining(summary)]));
+        });
+    });
+
+    it.each([
+        { edit: 'resume', expectedStarts: 1 },
+        { edit: 'rename while filling', expectedStarts: 0 },
+    ])('requests $expectedStarts Keep ready starts on Save after $edit', async ({ edit, expectedStarts }) => {
         const homeId = 'srv_pools_editor_keep_ready';
         await setServerProfileIdentityForUrl('https://machine-pools-editor.test', homeId);
         boundaries.serverId = homeId;
@@ -718,30 +881,51 @@ describe('MachinePoolEditorScreen', () => {
             launch: { provider: { pluginId: 'acme.compute', localId: 'acme' }, schemaVersion: 1, name: 'Guest', choices: {} },
             hostedProviderSecretRef: { resourceId: 'provider-key', resourceRevision: 1 },
         })];
-        const paused = { presetId: 'preset-home', priorityTier: 0, enabled: false, maximumMachines: 3,
-            sessionsPerMachine: 1, keepReadyMachines: 1, machines: [] };
+        const resume = edit === 'resume';
+        const member = { presetId: 'preset-home', priorityTier: 0, enabled: !resume, maximumMachines: 3,
+            sessionsPerMachine: 1, keepReadyMachines: 3, machines: resume ? [] : [
+                { machineId: 'ready-one', state: 'connected' as const },
+                { machineId: 'ready-two', state: 'connected' as const },
+            ] };
         const pool = poolView(1);
-        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [paused] } }];
+        boundaries.pools = [{ ...pool, pool: { ...pool.pool, members: [member] } }];
         await publishBoundaryState();
         const credentials = { token: createAccountTokenForTests('account-a', { currentAccount: true }) };
         Reflect.set(sync, 'credentials', credentials);
         vi.mocked(TokenStorage.getCredentialsForServerUrl).mockResolvedValue(credentials);
-        boundaries.update.mockResolvedValue({ ...pool, pool: { ...pool.pool, revision: 2, members: [{ ...paused, enabled: true }] } });
+        boundaries.update.mockResolvedValue({ ...pool, pool: { ...pool.pool, revision: 2, members: [{ ...member, enabled: true }] } });
+        if (resume) {
+            boundaries.request.mockImplementation((url, init) => url.endsWith('/v1/machines/managed/controller/admit')
+                ? Promise.resolve(Response.json({ code: POOL_KEEP_READY_MET }, { status: 409 }))
+                : actionResponse(url, init));
+        }
 
         const { MachinePoolEditorScreen } = await import('./MachinePoolEditorScreen');
         const screen = await renderScreen(<ModalProvider><MachinePoolEditorScreen serverId={homeId} poolId={pool.pool.id} /></ModalProvider>);
         await vi.waitFor(() => expect(boundaries.request.mock.calls.some(([url]) => url.endsWith('/v1/machines/presets/list'))).toBe(true));
-        await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
-        await screen.pressByTestIdAsync('settings.machinePools.editor.presetSheet.resume');
+        if (resume) {
+            await screen.pressByTestIdAsync('settings.machinePools.editor.member.preset-home');
+            await screen.pressByTestIdAsync('settings.machinePools.editor.presetSheet.resume');
+        } else {
+            await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Renamed Pool'));
+        }
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
 
         await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledOnce());
         expect(boundaries.update.mock.calls[0]?.[1].members).toEqual([
-            expect.objectContaining({ presetId: 'preset-home', enabled: true, keepReadyMachines: 1 }),
+            expect.objectContaining({ presetId: 'preset-home', enabled: true, keepReadyMachines: 3 }),
         ]);
         const admissions = () => boundaries.request.mock.calls.filter(([url]) => url.endsWith('/v1/machines/managed/controller/admit'));
-        await vi.waitFor(() => expect(admissions()).toHaveLength(1));
-        expect(JSON.stringify(await readInput(admissions()[0]![1]))).toContain(`"poolId":"${pool.pool.id}"`);
+        if (resume) {
+            await vi.waitFor(() => expect(admissions()).toHaveLength(expectedStarts));
+            expect(await readInput(admissions()[0]![1])).toMatchObject({ input: { keepReady: true, selection: { poolId: pool.pool.id } } });
+            await act(async () => {});
+            expect(Modal.alert).not.toHaveBeenCalled();
+        } else {
+            expect(boundaries.update.mock.calls[0]?.[1].name).toMatchObject({ content: { t: 'plain', v: 'Renamed Pool' } });
+            await act(async () => {});
+            expect(admissions()).toHaveLength(expectedStarts);
+        }
     });
 
     it('pauses a member for new sessions from its row menu', async () => {
@@ -1146,7 +1330,7 @@ describe('MachinePoolEditorScreen', () => {
         expect(screen.findByTestId('settings.machinePools.editor.offline')).not.toBeNull();
     });
 
-    it.each(['unsaved', 'saving'] as const)('opens the selected equal-revision pool while the old draft is %s', async previous => {
+    it.each(['unsaved', 'saving', 'save refused'] as const)('protects the old draft before opening an equal-revision pool (%s)', async previous => {
         const first = poolView(3);
         const second = {
             ...first,
@@ -1156,7 +1340,7 @@ describe('MachinePoolEditorScreen', () => {
         await act(async () => publishBoundaryState());
         const { MachinePoolEditorRoute } = await import('./MachinePoolEditorScreen');
         const pending = createDeferred<MachinePoolViewV1>();
-        if (previous === 'saving') boundaries.update.mockReturnValueOnce(pending.promise);
+        if (previous !== 'unsaved') boundaries.update.mockReturnValueOnce(pending.promise);
         boundaries.update.mockResolvedValue({ ...second, pool: { ...second.pool, revision: 4 } });
         const group = { serverId: boundaries.serverId, serverName: 'Machine Pools Test', status: 'idle' as const, machines: boundaries.machines };
         const renderRoute = () => {
@@ -1171,7 +1355,7 @@ describe('MachinePoolEditorScreen', () => {
         const screen = await renderScreen(renderRoute());
         await vi.waitFor(() => expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('Development'));
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'First pool draft'));
-        if (previous === 'saving') {
+        if (previous !== 'unsaved') {
             await screen.pressByTestIdAsync('settings.machinePools.editor.save');
             await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledWith(
                 boundaries.serverId, expect.objectContaining({
@@ -1183,20 +1367,24 @@ describe('MachinePoolEditorScreen', () => {
         const secondRow = machinePoolSettingsRowTestId(boundaries.serverId, second.pool.id);
         const firstRoute = boundaries.routeStack.at(-1);
         await screen.pressByTestIdAsync(secondRow);
-        if (previous === 'unsaved') {
-            expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
-            const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
-            const keepEditing = buttons?.find(button => button.text === t('common.keepEditing'));
-            expect(keepEditing).toBeDefined();
-            await act(async () => keepEditing?.onPress?.());
-            expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
-            expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('First pool draft');
+        expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
+        const buttons = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2];
+        const keepEditing = buttons?.find(button => button.text === t('common.keepEditing'));
+        expect(keepEditing).toBeDefined();
+        await act(async () => keepEditing?.onPress?.());
+        expect(boundaries.routeStack.at(-1)).toBe(firstRoute);
 
-            await screen.pressByTestIdAsync(secondRow);
-            const discard = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.discard'));
-            expect(discard).toBeDefined();
-            await act(async () => discard?.onPress?.());
+        if (previous === 'save refused') {
+            const { MachinePoolActionError } = await import('@/sync/api/machines/machinePoolActions');
+            await act(async () => pending.reject(new MachinePoolActionError(409, { code: 'pool_changed' }, first)));
+            expect(screen.findByTestId('settings.machinePools.editor.conflict')).not.toBeNull();
         }
+        expect(screen.findByTestId('settings.machinePools.editor.name')?.props.value).toBe('First pool draft');
+
+        await screen.pressByTestIdAsync(secondRow);
+        const discard = vi.mocked(Modal.alert).mock.calls.at(-1)?.[2]?.find(button => button.text === t('common.discard'));
+        expect(discard).toBeDefined();
+        await act(async () => discard?.onPress?.());
         const secondRoute = boundaries.routeStack.at(-1);
         expect(secondRoute).toContain(`/pools/${second.pool.id}?`);
         await screen.update(renderRoute());
@@ -1209,7 +1397,7 @@ describe('MachinePoolEditorScreen', () => {
 
         await act(async () => screen.changeTextByTestId('settings.machinePools.editor.name', 'Production renamed'));
         await screen.pressByTestIdAsync('settings.machinePools.editor.save');
-        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(previous === 'saving' ? 2 : 1));
+        await vi.waitFor(() => expect(boundaries.update).toHaveBeenCalledTimes(previous === 'unsaved' ? 1 : 2));
         expect(boundaries.update).toHaveBeenLastCalledWith(boundaries.serverId, expect.objectContaining({
             poolId: second.pool.id, expectedRevision: 3, members: [],
             name: { content: { t: 'plain', v: 'Production renamed' }, recipients: [] },

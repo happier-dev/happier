@@ -1,4 +1,5 @@
 import { refreshIdentity } from "../accountIdentityLifecycle";
+import { resolveProviderSignInTokenStorage } from "../providerSignInTokenStorage";
 import { decryptString } from "@/modules/encrypt";
 import { db } from "@/storage/db";
 import { log } from "@/utils/logging/log";
@@ -68,7 +69,10 @@ export async function enforceGitHubLoginEligibility(params: {
     try {
         const timeoutMs = resolveGitHubHttpTimeoutMs(params.env);
         if (restrictions.orgMembershipSource === "oauth_user_token") {
-            const tokenBytes = identity.token as any;
+            if (resolveProviderSignInTokenStorage() !== "home") {
+                return { ok: false, statusCode: 403, error: "not-eligible" };
+            }
+            const tokenBytes = identity.token;
             if (!tokenBytes) {
                 memberFlags = restrictions.allowedOrgs.map(() => false);
             } else {

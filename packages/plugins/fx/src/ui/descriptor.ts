@@ -26,7 +26,7 @@ export const FX_UI_DESCRIPTOR = Object.freeze({
     connectedService: { serviceId: null, labelKey: 'agentInput.agent.fx', connectRoute: null },
     flavorAliases: ['fx', 'vercel-fx'], permissions: { promptProtocol: 'codexDecision' },
     resume: { uiVendorResumeIdLabelKey: 'sessionInfo.fxSessionId', uiVendorResumeIdCopiedKey: 'sessionInfo.fxSessionIdCopied' },
-    localControl: true, toolRendering: { hideUnknownToolsByDefault: false },
+    toolRendering: { hideUnknownToolsByDefault: false },
     picker: { iconName: 'lightning', cliGlyph: 'FX', cliGlyphScale: 1, profileCompatibilityGlyphScale: 1, iconScale: 1.15 },
     avatarOverlay: { circleScale: 0.35, iconScaleRatio: 0.22 }, icon: { assetId: 'fx' },
   },

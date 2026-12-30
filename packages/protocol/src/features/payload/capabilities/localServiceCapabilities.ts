@@ -5,6 +5,7 @@ import { LocalServiceActionKindV1Schema } from '../../../local/services/actions/
 import { LocalServiceLaunchTargetSourceV1Schema } from '../../../local/services/launcher/kinds.js';
 import { LocalServicePreviewDiagnosticReasonCodeV1Schema } from '../../../local/services/preview/diagnostics/kinds.js';
 import { LocalServiceHomeExposureModeV1Schema } from '../../../local/services/public/kinds.js';
+import { knownValues } from './knownValues.js';
 
 export const DEFAULT_LOCAL_SERVICE_PREVIEW_MAX_REQUEST_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_LOCAL_SERVICE_PREVIEW_MAX_RESPONSE_BODY_BYTES = 8 * 1024 * 1024;
@@ -28,7 +29,7 @@ export const DEFAULT_LOCAL_SERVICE_ACTION_VERIFICATION_TIMEOUT_MS = 10_000;
 export const LocalServicePreviewDiagnosticsCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedReasonCodes: z._default(z.optional(z.array(LocalServicePreviewDiagnosticReasonCodeV1Schema)), []),
+    supportedReasonCodes: z._default(z.optional(knownValues(LocalServicePreviewDiagnosticReasonCodeV1Schema)), []),
     pmsProjection: z._default(z.optional(z.boolean()), false),
     publicPreviewProjection: z._default(z.optional(z.boolean()), false),
     disabledReasons: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), ['observability_unavailable']),
@@ -95,7 +96,7 @@ export const DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES: LocalServicePreviewCapa
 
 export const LocalServicePublicCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
-    allowedModes: z._default(z.optional(z.array(LocalServiceHomeExposureModeV1Schema)), []),
+    allowedModes: z._default(z.optional(knownValues(LocalServiceHomeExposureModeV1Schema)), []),
     maxTtlMs: z.optional(z.number().check(z.int(), z.positive())),
     maxConcurrentExposures: z.optional(z.number().check(z.int(), z.positive())),
     dnsTlsHostModeAvailable: z._default(z.optional(z.boolean()), false),
@@ -138,7 +139,7 @@ export const DEFAULT_LOCAL_SERVICE_PAGE_TITLE_CAPABILITIES: LocalServicePageTitl
 };
 
 export const LocalServiceInventoryCapabilitiesSchema = lazyZodSchema(() => z.object({
-    supportedPlatforms: z._default(z.optional(z.array(z.enum(['darwin', 'linux', 'windows']))), []),
+    supportedPlatforms: z._default(z.optional(knownValues(z.enum(['darwin', 'linux', 'windows']))), []),
     disabledReasons: z._default(z.optional(z.array(z.string().check(z.trim(), z.minLength(1)))), []),
     refreshIntervalMs: z._default(z.optional((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => normalizePositiveInt(raw, DEFAULT_LOCAL_SERVICE_INVENTORY_REFRESH_INTERVAL_MS)), z.number().check(z.int(), z.positive()))), DEFAULT_LOCAL_SERVICE_INVENTORY_REFRESH_INTERVAL_MS),
     staleAfterMs: z._default(z.optional((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => normalizePositiveInt(raw, DEFAULT_LOCAL_SERVICE_INVENTORY_STALE_AFTER_MS)), z.number().check(z.int(), z.positive()))), DEFAULT_LOCAL_SERVICE_INVENTORY_STALE_AFTER_MS),
@@ -164,7 +165,7 @@ export const DEFAULT_LOCAL_SERVICE_INVENTORY_CAPABILITIES: LocalServiceInventory
 
 export const LocalServiceManagedCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
-    supportedRestartPolicies: z._default(z.optional(z.array(z.enum(['never']))), ['never']),
+    supportedRestartPolicies: z._default(z.optional(knownValues(z.enum(['never']))), ['never']),
     portRange: z._default(z.optional(z
       .object({
         start: z._default(z.optional((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => normalizePositiveInt(raw, DEFAULT_LOCAL_SERVICE_MANAGED_PORT_RANGE_START)), z.number().check(z.int(), z.minimum(1), z.maximum(65_535)))), DEFAULT_LOCAL_SERVICE_MANAGED_PORT_RANGE_START),
@@ -192,7 +193,7 @@ export const DEFAULT_LOCAL_SERVICE_MANAGED_CAPABILITIES: LocalServiceManagedCapa
 };
 
 export const LocalServiceLauncherCapabilitiesSchema = lazyZodSchema(() => z.object({
-    supportedSources: z._default(z.optional(z.array(LocalServiceLaunchTargetSourceV1Schema)), []),
+    supportedSources: z._default(z.optional(knownValues(LocalServiceLaunchTargetSourceV1Schema)), []),
     scriptDiscovery: z._default(z.optional(z.object({
         enabled: z._default(z.optional(z.boolean()), false),
         maxDepth: z._default(z.optional((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => normalizePositiveInt(raw, DEFAULT_LOCAL_SERVICE_LAUNCHER_SCRIPT_DISCOVERY_MAX_DEPTH)), z.number().check(z.int(), z.positive()))), DEFAULT_LOCAL_SERVICE_LAUNCHER_SCRIPT_DISCOVERY_MAX_DEPTH),
@@ -227,9 +228,13 @@ export const DEFAULT_LOCAL_SERVICE_LAUNCHER_CAPABILITIES: LocalServiceLauncherCa
   launchActionsEnabled: false,
 };
 
+const DEFAULT_LOCAL_SERVICE_ACTION_KINDS: z.infer<typeof LocalServiceActionKindV1Schema>[] = ['copy_url', 'open_preview', 'forget'];
+
 export const LocalServiceActionCapabilitiesSchema = lazyZodSchema(() => z.object({
-    supportedKinds: z._default(z.optional(z
-      .array(LocalServiceActionKindV1Schema)), ['copy_url', 'open_preview', 'forget']),
+    supportedKinds: z.catch(
+      z._default(z.optional(z.array(LocalServiceActionKindV1Schema)), DEFAULT_LOCAL_SERVICE_ACTION_KINDS),
+      DEFAULT_LOCAL_SERVICE_ACTION_KINDS,
+    ),
     terminate: z._default(z.optional(z.object({
         enabled: z._default(z.optional(z.boolean()), false),
         gracefulTimeoutMs: z._default(z.optional((<I extends z.core.$ZodType, O extends z.core.$ZodType>(input: I, output: O) => new z.ZodMiniPipe({ type: 'pipe', in: input, out: output }) as z.ZodMiniPipe<I, O>)(z.transform((raw) => normalizePositiveInt(raw, DEFAULT_LOCAL_SERVICE_ACTION_GRACEFUL_TIMEOUT_MS)), z.number().check(z.int(), z.positive()))), DEFAULT_LOCAL_SERVICE_ACTION_GRACEFUL_TIMEOUT_MS),
@@ -245,7 +250,7 @@ export const LocalServiceActionCapabilitiesSchema = lazyZodSchema(() => z.object
 export type LocalServiceActionCapabilities = z.infer<typeof LocalServiceActionCapabilitiesSchema>;
 
 export const DEFAULT_LOCAL_SERVICE_ACTION_CAPABILITIES: LocalServiceActionCapabilities = {
-  supportedKinds: ['copy_url', 'open_preview', 'forget'],
+  supportedKinds: DEFAULT_LOCAL_SERVICE_ACTION_KINDS,
   terminate: {
     enabled: false,
     gracefulTimeoutMs: DEFAULT_LOCAL_SERVICE_ACTION_GRACEFUL_TIMEOUT_MS,
@@ -259,7 +264,10 @@ export const LocalServiceCapabilitiesSchema = lazyZodSchema(() => z.object({
     managed: z._default(z.optional(LocalServiceManagedCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_MANAGED_CAPABILITIES),
     launcher: z._default(z.optional(LocalServiceLauncherCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_LAUNCHER_CAPABILITIES),
     actions: z._default(z.optional(LocalServiceActionCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_ACTION_CAPABILITIES),
-    preview: z._default(z.optional(LocalServicePreviewCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES),
+    preview: z.catch(
+      z._default(z.optional(LocalServicePreviewCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES),
+      DEFAULT_LOCAL_SERVICE_PREVIEW_CAPABILITIES,
+    ),
     publicPreview: z._default(z.optional(LocalServicePublicCapabilitiesSchema), DEFAULT_LOCAL_SERVICE_PUBLIC_CAPABILITIES),
   }));
 export type LocalServiceCapabilities = z.infer<typeof LocalServiceCapabilitiesSchema>;

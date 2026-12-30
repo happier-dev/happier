@@ -78,6 +78,7 @@ export function createSocketRpcContinuation(input: Readonly<{
   const listener = (value: unknown) => {
     const delivery = SocketRpcContinuationDeliveryV1Schema.safeParse(value);
     if (!delivery.success || delivery.data.requestId !== input.requestId || disposed) return;
+    if ('closed' in delivery.data) { dispose(); return; }
     if ('selectedSocketId' in delivery.data) {
       // Only the relay emits selection deliveries; callers submit frame schema instead.
       if (!input.returnTo && selectedSocketId === undefined) selectedSocketId = delivery.data.selectedSocketId;
@@ -106,8 +107,13 @@ export function createSocketRpcContinuation(input: Readonly<{
   const cancel = () => { for (const waiter of pending.values()) waiter.reject(createSocketRpcAbortError()); pending.clear(); };
   input.socket.on(SOCKET_RPC_EVENTS.CONTINUATION, listener);
   input.signal?.addEventListener('abort', cancel, { once: true });
-  return { call, notify, dispose() { disposed = true; cancel(); input.signal?.removeEventListener('abort', cancel);
-    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener); } };
+  function dispose() {
+    disposed = true;
+    cancel();
+    input.signal?.removeEventListener('abort', cancel);
+    input.socket.off!(SOCKET_RPC_EVENTS.CONTINUATION, listener);
+  }
+  return { call, notify, dispose };
 }
 
 /** Local native observation, distinct from identically worded remote error ACKs. */
@@ -244,6 +250,8 @@ async function isReadOnlyMachineRpcMethodLazy(method: string): Promise<boolean> 
   return isReadOnlyMachineRpcMethod(method);
 }
 
+export type NativeAnswerRetentionOptions = true | Readonly<{ observedAgentStateVersion: number }>;
+
 export async function callSocketRpc<R>(params: Readonly<{
   socket: SocketRpcSocket; target: Readonly<{ kind: 'session' | 'machine'; id: string }>;
   method: string; params: unknown; content: SocketRpcContent;
@@ -258,7 +266,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   originalActionEnvelope?: ExternalActionRequestEnvelope;
   workflowProjectFilesCopy?: SocketRpcWorkflowProjectFilesCopyV1;
   signal?: AbortSignal; onIssued?: () => void; requestId?: string;
-  retainNativeAnswer?: true;
+  retainNativeAnswer?: NativeAnswerRetentionOptions;
   origin?: RequestOrigin;
   /** Send cooperative cancellation while retaining this call's result custody. */
   waitForResultOnCancel?: boolean;
@@ -268,6 +276,7 @@ export async function callSocketRpc<R>(params: Readonly<{
   transportResponseEnvelopeVersion?: SocketRpcRequestPayload['transportResponseEnvelopeVersion'];
   createExternalActionExecution?: (request: Readonly<{ method: string; requestId: string; params: unknown }>) => SocketRpcRequestPayload['externalActionExecution'];
   onContinuation?: SocketRpcContinuationHandler;
+  continuationContent?: SocketRpcContent;
 }>): Promise<R> {
   let acknowledged = false;
   let continuation: ReturnType<typeof createSocketRpcContinuation> | undefined;
@@ -325,7 +334,7 @@ export async function callSocketRpc<R>(params: Readonly<{
     if (params.signal?.aborted) throw createSocketRpcAbortError();
     const requestId = params.requestId ?? (params.signal || params.createExternalActionExecution || params.onContinuation ? createSocketRpcRequestId() : undefined);
     if (params.onContinuation && requestId) continuation = createSocketRpcContinuation({ socket: params.socket,
-      requestId, method, content: params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
+      requestId, method, content: params.continuationContent ?? params.content, onRequest: params.onContinuation, ...(params.signal ? { signal: params.signal } : {}) });
     const sessionBrowserCapability = params.target.kind === 'session'
       ? resolveSessionBrowserRpcCapabilityV1(params.method) : null;
     const authorization = sessionActionAuthorization ?? (params.target.kind === 'session'
@@ -348,6 +357,8 @@ export async function callSocketRpc<R>(params: Readonly<{
       method: answeringClient ? `${params.target.id}:${ANSWERING_CLIENT_RPC_PREFIX_V1}${params.method}` : method,
       params: encoded,
       ...(params.retainNativeAnswer ? { pendingAnswerLocalId: callId } : {}),
+      ...(typeof params.retainNativeAnswer === 'object'
+        ? { pendingAnswerObservedAgentStateVersion: params.retainNativeAnswer.observedAgentStateVersion } : {}),
       ...(params.content.mode === 'e2ee' && params.content.responseContentVersion === 1
         && params.target.kind === 'machine' && supportsSocketRpcResponseContentV1(params.method)
         ? { responseContentVersion: 1 as const } : {}),

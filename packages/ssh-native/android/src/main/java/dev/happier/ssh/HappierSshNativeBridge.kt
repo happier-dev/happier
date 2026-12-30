@@ -134,7 +134,7 @@ object HappierSshNativeBridge {
           "SSH authentication prompt timed out."
         )
         if (promptResponse["decision"] == "cancel" || promptResponse["decision"] == "reject") {
-          throw NativeSshException("auth-prompt-cancelled", "SSH authentication prompt was cancelled.")
+          throw NativeSshException("cancellation", "SSH authentication prompt was cancelled.")
         }
         currentRequest = retryRequestWithAuthPromptResponse(currentRequest, promptResponse)
         return@repeat

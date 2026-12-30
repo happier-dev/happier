@@ -24,7 +24,6 @@ import type { TriageSurfaceStateV1 } from '../state/surface.js';
  * with the owner (`actions/maximumEncodedActionValue.test.ts`).
  */
 export function readTriageWindowLensV1(state: TriageSurfaceStateV1, nowMs = Date.now(),
-  releasedClaimVersions?: TriageListLensV1['releasedClaimVersions'],
   configuredSources?: readonly Pick<TriageListWindowSnapshotV1['configuredSources'][number],
     'source' | 'sourceInstanceId' | 'sortFields'>[]): TriageListLensV1 {
   const sort = state.sort !== undefined && (configuredSources === undefined
@@ -35,7 +34,6 @@ export function readTriageWindowLensV1(state: TriageSurfaceStateV1, nowMs = Date
   weekStart.setDate(weekStart.getDate() - (weekStart.getDay() + 6) % 7);
   return Object.freeze({
     ...(state.filters.tasks === undefined ? {} : { tasks: { completedSinceMs: weekStart.getTime() } }),
-    ...(state.filters.ready === undefined || releasedClaimVersions === undefined ? {} : { releasedClaimVersions }),
     order: state.order,
     ...(sort === undefined ? {} : { sort }),
     smartPolicy: state.smartPolicy,

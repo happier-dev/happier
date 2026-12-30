@@ -15,6 +15,7 @@ import {
     type SessionTurnMutationRejectionDiagnostic,
 } from '@happier-dev/agent-session-host/sessionTurnPublication';
 
+import { isTerminalSessionTurnMutationAction } from '../../../sessionTurnStatusSnapshot';
 import type { SessionClientDurableMutationSocket } from './sessionClientDurableMutationTypes';
 import { projectRuntimeIssueForServer } from './projectRuntimeIssueForServer';
 
@@ -223,14 +224,18 @@ async function trySocketSessionTurnMutation(params: Readonly<{
         if (rejection) return { status: 'rejected', diagnostic: rejection };
         if (params.exactMutation) {
             const classified = classifyExactReceipt(params.exactMutation, record?.receipt);
-            return classified.delivered
-                ? { status: 'delivered' }
-                : { status: 'exact_non_delivery', diagnostic: classified.diagnostic };
+            if (!classified.delivered) return { status: 'exact_non_delivery', diagnostic: classified.diagnostic };
+        } else {
+            if (!isSuccessAck(ack)) return { status: 'failed' };
+            const classified = classifyOrdinaryReceipt(params.mutation, record?.receipt);
+            if (classified.status !== 'delivered') return classified;
+            if (!isTerminalSessionTurnMutationAction(params.mutation.action)) return classified;
         }
-        if (isSuccessAck(ack)) {
-            return classifyOrdinaryReceipt(params.mutation, record?.receipt);
+        // The applied flag excludes durable replays from a previous connection.
+        if (record?.applied === true && readMatchingReceipt(params.mutation, record.receipt)?.decision === 'applied') {
+            socket.onAppliedTerminalTurnMutation?.(params.mutation);
         }
-        return { status: 'failed' };
+        return { status: 'delivered' };
     } catch (error) {
         if (isAuthenticationError(error)) throw error;
         return { status: 'failed' };

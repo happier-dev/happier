@@ -18,7 +18,7 @@ function signedPublication(sizeBytes: number, artifactName = vector.artifactName
 }
 
 describe('acquireRunnerArtifact', () => {
-    it('streams the exact server projection into file custody only after signed identity verification', async () => {
+    it.each([false, true])('preserves the streamed artifact refusal when sink cleanup fails: %s', async (cleanupFails) => {
         const artifactBytes = new TextEncoder().encode('runner fixture bytes');
         const written: Uint8Array[] = [];
         const signed = signedPublication(artifactBytes.byteLength);
@@ -35,12 +35,20 @@ describe('acquireRunnerArtifact', () => {
             if (url === artifact.checksumsSignatureUrl) return new Response(signed.signatureFile);
             return new Response(artifactBytes);
         };
-        await expect(acquireRunnerArtifact({ artifact, fetchImpl, minisignPublicKeyFile: signed.publicKeyFile,
-            createSink: async () => ({ writeBytes: async bytes => { written.push(bytes.slice()); }, close: async () => {}, cleanup: async () => {},
-                source: async () => ({ kind: 'memory', bytes: Uint8Array.from(written.flatMap(bytes => [...bytes])) }),
-                custody: { kind: 'native_cache_file', fileUri: 'file:///fixture' } }) }))
-            .rejects.toThrow('artifact_digest_mismatch');
-        expect(written).toHaveLength(1);
+        const cleanup = vi.fn(async () => {
+            if (cleanupFails) throw new Error('test sink removal failed');
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            await expect(acquireRunnerArtifact({ artifact, fetchImpl, minisignPublicKeyFile: signed.publicKeyFile,
+                createSink: async () => ({ writeBytes: async bytes => { written.push(bytes.slice()); }, close: async () => {}, cleanup,
+                    source: async () => ({ kind: 'memory', bytes: Uint8Array.from(written.flatMap(bytes => [...bytes])) }),
+                    custody: { kind: 'native_cache_file', fileUri: 'file:///fixture' } }) }))
+                .rejects.toMatchObject({ message: 'artifact_digest_mismatch' });
+            expect(written).toHaveLength(1);
+            expect(cleanup).toHaveBeenCalledOnce();
+            expect(warn).toHaveBeenCalledTimes(cleanupFails ? 1 : 0);
+        } finally { warn.mockRestore(); }
     });
 
     it('follows a source-signed publication only when this build carries the source public key', async () => {

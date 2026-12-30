@@ -74,6 +74,7 @@ describe('install confirmation lifetime through real mounted Actions and Modal c
         const serverIdentityId = 'srv_install_lifetime';
         const homeId = await home.addHome({ name: 'Install Home', serverUrl: 'https://install-lifetime.test', accountId: 'alice',
             serverIdentityId, currentAccount: true });
+        if (surface === 'row') await home.requireUiApproval(homeId, 'machines.agents.install');
         await network.addHome('https://install-lifetime.test', 'alice', { serverIdentityId });
         const serverId = resolveServerProfileScopeIdForIdentifier(homeId);
         const target = { serverId, machineId: `${agentId}-${surface}`, agentId };

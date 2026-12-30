@@ -52,6 +52,7 @@ import {
     type ReviewOpenableContentResult,
 } from './reviewOpenableContent.js';
 import { PROJECT_COMPANION_ACTIVITY_CURRENT_UI_CONTEXT } from './reviewClientActions.js';
+import { readReviewWidgetView, REVIEW_WIDGET_SUMMARY_LINES } from './reviewWidgetView.js';
 import { SESSION_SKILL_REFERENCE_VIEW_ID, SessionSkillReference } from './sessionSkill.js';
 
 /**
@@ -158,19 +159,6 @@ function readSessionWidgetMount(
         : null;
 }
 
-/**
- * The one bounded input this widget accepts. The host stores it with the Board
- * item and passes it back verbatim at every mount; anything else is ignored
- * rather than guessed at.
- */
-function readReviewWidgetView(launchInput: unknown): 'summary' | 'detail' {
-    if (launchInput && typeof launchInput === 'object' && !Array.isArray(launchInput)) {
-        const view = (launchInput as Readonly<Record<string, unknown>>).view;
-        if (view === 'detail') return 'detail';
-    }
-    return 'summary';
-}
-
 type OpenableContentPanelState = Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'ready'; result: ReviewOpenableContentResult }>
     | Readonly<{ kind: 'error' }>;
@@ -190,6 +178,39 @@ function ReviewFrame({
                 </Stack>
             </ScrollArea>
         </Screen>
+    );
+}
+
+function ReviewSummaryAction({ transcript }: Readonly<{ transcript: string }>) {
+    const [review, setReview] = React.useState<{ summary: string; bullets: readonly string[] }>();
+    return (
+        <>
+            <Action.Execute
+                action="review-summary"
+                input={{ transcript }}
+                title="Summarize review"
+                onSettled={(execution) => {
+                    if (execution.status !== 'success') return;
+                    const result = execution.result;
+                    if (result && typeof result === 'object' && 'summary' in result && typeof result.summary === 'string'
+                        && 'bullets' in result && Array.isArray(result.bullets)
+                        && result.bullets.every((bullet): bullet is string => typeof bullet === 'string')) {
+                        setReview({ summary: result.summary, bullets: result.bullets });
+                    }
+                }}
+            />
+            {review ? (
+                <Stack gap="small">
+                    <Text value={review.summary} selectable />
+                    {review.bullets.map((bullet, index) => (
+                        <Row key={index} gap="small">
+                            <Text value="•" />
+                            <Text value={bullet} selectable />
+                        </Row>
+                    ))}
+                </Stack>
+            ) : null}
+        </>
     );
 }
 
@@ -233,14 +254,41 @@ export function ReviewOverview({ pinnedArea }: Readonly<{ pinnedArea: boolean }>
                             onTranscription: (words) => setDraft((current) => current ? `${current}\n${words}` : words),
                             fallback: <Text value="Type your transcript when Dictation is unavailable." tone="secondary" />,
                         }} />
-                    <Action.Execute
-                        action="review-summary"
-                        input={{ transcript: draft }}
-                        title="Summarize review"
-                    />
+                    <ReviewSummaryAction transcript={draft} />
                 </Stack>
             </Card>
         </ReviewFrame>
+    );
+}
+
+function ReviewStatusWithoutText({
+    resource,
+    action,
+    scene,
+}: Readonly<{
+    resource: ReturnType<typeof useLivePluginResource>['resource'];
+    action: React.ReactNode;
+    scene?: typeof NO_REVIEW_STATUS_SCENE;
+}>) {
+    if (resource.pending !== 'idle') {
+        return <LoadingState title={resource.pending === 'refresh' ? 'Refreshing review status' : 'Loading review status'} />;
+    }
+    if (resource.error || resource.freshness === 'stale') {
+        return (
+            <ErrorState
+                title="Review status is unavailable"
+                description="The current Session status could not be loaded."
+                action={action}
+            />
+        );
+    }
+    return (
+        <EmptyState
+            scene={scene}
+            title="No review status"
+            description="This Session does not have a declared review status yet."
+            action={action}
+        />
     );
 }
 
@@ -269,38 +317,7 @@ function ReviewSessionStatusPanel({
         </Stack>
     ) : refreshAction;
 
-    if (resource.value === undefined) {
-        if (resource.error) {
-            return (
-                <ReviewFrame accessibilityLabel={title}>
-                    <ErrorState
-                        title="Review status is unavailable"
-                        description="The current Session status could not be loaded."
-                        action={recoveryActions}
-                    />
-                </ReviewFrame>
-            );
-        }
-        if (resource.pending !== 'idle') {
-            return (
-                <ReviewFrame accessibilityLabel={title}>
-                    <LoadingState title="Loading review status" />
-                </ReviewFrame>
-            );
-        }
-        return (
-            <ReviewFrame accessibilityLabel={title}>
-                <EmptyState
-                    scene={NO_REVIEW_STATUS_SCENE}
-                    title="No review status"
-                    description="This Session does not have a declared review status yet."
-                    action={recoveryActions}
-                />
-            </ReviewFrame>
-        );
-    }
-
-    if (resource.value.contentType !== 'text/plain') {
+    if (resource.value && resource.value.contentType !== 'text/plain') {
         return (
             <ReviewFrame accessibilityLabel={title}>
                 <ErrorState
@@ -312,16 +329,11 @@ function ReviewSessionStatusPanel({
         );
     }
 
-    const summary = new TextDecoder().decode(resource.value.bytes).trim();
-    if (summary.length === 0) {
+    const summary = resource.value ? new TextDecoder().decode(resource.value.bytes).trim() : '';
+    if (!summary) {
         return (
             <ReviewFrame accessibilityLabel={title}>
-                <EmptyState
-                    scene={NO_REVIEW_STATUS_SCENE}
-                    title="No review status"
-                    description="This Session does not have a declared review status yet."
-                    action={recoveryActions}
-                />
+                <ReviewStatusWithoutText resource={resource} action={recoveryActions} scene={NO_REVIEW_STATUS_SCENE} />
             </ReviewFrame>
         );
     }
@@ -511,38 +523,11 @@ function ReviewStatusWidget({
     }
 
     const refreshAction = <Action.Refresh title="Refresh status" onRefresh={refresh} />;
-    if (resource.value === undefined) {
-        if (resource.error) {
-            return (
-                <ErrorState
-                    title="Review status is unavailable"
-                    description="The current Session status could not be loaded."
-                    action={refreshAction}
-                />
-            );
-        }
-        return resource.pending !== 'idle'
-            ? <LoadingState title="Loading review status" />
-            : (
-                <EmptyState
-                    title="No review status"
-                    description="This Session does not have a declared review status yet."
-                    action={refreshAction}
-                />
-            );
-    }
-
-    const summary = resource.value.contentType === 'text/plain'
+    const summary = resource.value?.contentType === 'text/plain'
         ? new TextDecoder().decode(resource.value.bytes).trim()
         : '';
-    if (summary.length === 0) {
-        return (
-            <EmptyState
-                title="No review status"
-                description="This Session does not have a declared review status yet."
-                action={refreshAction}
-            />
-        );
+    if (!summary) {
+        return <ReviewStatusWithoutText resource={resource} action={refreshAction} />;
     }
 
     const refreshing = resource.pending === 'refresh';
@@ -565,13 +550,9 @@ function ReviewStatusWidget({
                 <Text
                     value={summary}
                     selectable
-                    {...(view === 'summary' ? { numberOfLines: 3 } : {})}
+                    {...(view === 'summary' ? { numberOfLines: REVIEW_WIDGET_SUMMARY_LINES } : {})}
                 />
-                <Action.Execute
-                    action="review-summary"
-                    input={{ transcript: summary }}
-                    title="Summarize review"
-                />
+                <ReviewSummaryAction transcript={summary} />
                 {refreshAction}
             </Stack>
         </Card>

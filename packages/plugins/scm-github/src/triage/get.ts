@@ -18,7 +18,7 @@ import {
   isGithubSuccessStatus,
 } from './errors.js';
 import { buildGithubCollisionScope, buildGithubEntryLocalRef, readGithubRepositoryIdFromCollisionScope } from './identity.js';
-import { buildGithubApiUrl, parseGithubRoutingToken, type GithubRepositoryRouteV1 } from './locator.js';
+import { buildGithubApiUrl, buildGithubRepositoryKey, parseGithubRoutingToken, type GithubRepositoryRouteV1 } from './locator.js';
 import {
   decodeGithubIssueBody,
   decodeGithubPullRequestBody,
@@ -73,6 +73,8 @@ export type GithubGetInputV1 = Readonly<{
   routingToken: unknown;
   /** The detail will offer task edits: also read the repository's people and labels. */
   includeTaskFieldChoices?: true;
+  /** A link's title and state: the entry's own response, without its relations, checks, viewer or detail. */
+  summaryOnly?: true;
 }>;
 
 export type GithubGetDependenciesV1 = Readonly<{
@@ -108,7 +110,7 @@ function readNonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
-export type GithubIssueRedirectDestinationV1 = Readonly<{
+type GithubEntryRedirectDestinationV1 = Readonly<{
   /** The destination repository path, or `null` for the numeric destination form. */
   route: GithubRepositoryRouteV1 | null;
   /** The repository id the numeric destination form asserts, or `null` for a path. */
@@ -121,9 +123,8 @@ const POSITIVE_DECIMAL_PATTERN = /^[1-9][0-9]*$/u;
 
 /**
  * Resolves `Location` against the requested API URL and accepts ONLY a same-origin
- * `https://api.github.com` issue destination with no user information, query, or
- * fragment, whose path parses as one of the TWO issue destination grammars GitHub
- * actually returns:
+ * `https://api.github.com` destination in the requested entry collection with no
+ * user information, query, or fragment. The two issue destination forms are:
  *
  *  - `/repos/{owner}/{repo}/issues/{number}`, which must differ from the requested
  *    route; and
@@ -133,17 +134,18 @@ const POSITIVE_DECIMAL_PATTERN = /^[1-9][0-9]*$/u;
  *    `X-GitHub-Api-Version: 2026-03-10`. Refusing that grammar refuses the only
  *    recovery a renamed repository's entries have.
  *
- * Both numbers are positive decimals. Cross-origin, malformed, non-issue, same-route
+ * Both numbers are positive decimals. Cross-origin, malformed, wrong-collection, same-route
  * and second redirects are refused, and credentials are never forwarded to them.
  * Neither form is an identity: the destination body and a read of that exact
  * destination repository still have to agree before anything is projected.
  */
-export function validateGithubIssueRedirect(input: Readonly<{
+function validateGithubEntryRedirect(input: Readonly<{
+  collection: 'issues' | 'pulls';
   location: string | null;
   requestedUrl: string;
   requestedRoute: GithubRepositoryRouteV1;
   requestedNumber: string;
-}>): GithubIssueRedirectDestinationV1 | null {
+}>): GithubEntryRedirectDestinationV1 | null {
   if (input.location === null) return null;
   let url: URL;
   try {
@@ -157,8 +159,8 @@ export function validateGithubIssueRedirect(input: Readonly<{
   const segments = url.pathname.split('/').filter((segment) => segment.length > 0);
 
   if (segments.length === 4) {
-    const [repositories, repositoryId, issues, number] = segments;
-    if (repositories !== 'repositories' || issues !== 'issues') return null;
+    const [repositories, repositoryId, collection, number] = segments;
+    if (repositories !== 'repositories' || collection !== input.collection) return null;
     if (repositoryId === undefined || number === undefined) return null;
     if (!POSITIVE_DECIMAL_PATTERN.test(repositoryId)) return null;
     if (!POSITIVE_DECIMAL_PATTERN.test(number)) return null;
@@ -171,8 +173,8 @@ export function validateGithubIssueRedirect(input: Readonly<{
   }
 
   if (segments.length !== 5) return null;
-  const [repos, owner, name, issues, number] = segments;
-  if (repos !== 'repos' || issues !== 'issues') return null;
+  const [repos, owner, name, collection, number] = segments;
+  if (repos !== 'repos' || collection !== input.collection) return null;
   if (owner === undefined || name === undefined || number === undefined) return null;
   if (!POSITIVE_DECIMAL_PATTERN.test(number)) return null;
 
@@ -287,7 +289,7 @@ async function observeGithubViewer(
   // GitHub logins compare case-insensitively.
   const isViewer = (name: string | undefined) => name?.toLowerCase() === login.toLowerCase();
   const reviewers = 'requestedReviewers' in overview ? overview.requestedReviewers ?? [] : [];
-  return Object.freeze({ ...observation, viewer: Object.freeze({ involvement: Object.freeze([
+  return Object.freeze({ ...observation, viewer: Object.freeze({ accountName: `@${login}`, involvement: Object.freeze([
     ...(isViewer(overview.author) ? ['author' as const] : []),
     ...(overview.assignees?.some(isViewer) ? ['assignee' as const] : []),
     ...(reviewers.some((reviewer) => reviewer.kind === 'user' && isViewer(reviewer.subject)) ? ['reviewRequested' as const] : []),
@@ -306,6 +308,12 @@ async function readGithubNonAlertTriageGet(
   }
   const repositories = dependencies.repositories
     ?? createGithubRepositoryReader({ client: dependencies.client, now: dependencies.now });
+  if (input.summaryOnly === true && (input.localRef.kindId === 'pull-request' || input.localRef.kindId === 'issue')) {
+    const read = input.localRef.kindId === 'issue'
+      ? await readGithubIssue(input.localRef, route, repositories, dependencies)
+      : preloadedPullRequestRead ?? await readGithubPullRequest(input.localRef, route, repositories, dependencies);
+    return read.observation;
+  }
   // Beside the entry's own read, so knowing the viewer adds no wait of its own.
   const viewerLogin = dependencies.readViewerLogin?.();
 
@@ -360,7 +368,7 @@ async function readGithubNonAlertTriageGet(
       && rawSurface.observation.currentHeadSha !== read.facts.headRevision;
     const surface = headSuperseded ? undefined : rawSurface;
     const facts = buildGithubStateRowFactsV1({
-      reviewDecision: null,
+      reviewDecision: surface?.reviewDecision ?? null,
       checks: surface == null ? 'unavailable' : projectGithubChecksRowState(surface),
     });
     const baseObservation = Object.freeze({ ...read.observation, snapshot: Object.freeze({
@@ -544,11 +552,33 @@ export async function readGithubPullRequest(
   repositories: GithubRepositoryReaderV1,
   dependencies: GithubGetDependenciesV1,
   overrideUrl?: string,
+  options?: Readonly<{ followRepositoryRename: true }>,
 ): Promise<GithubPullRequestReadV1> {
   const url = overrideUrl ?? buildGithubApiUrl(['repos', route!.owner, route!.name, 'pulls', localRef.entryId]);
+  const mismatch = () => observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
+  // Detail reads share the ordinary GET with check revalidation. Review admission
+  // needs the redirect response so it can resolve the old locator before dispatch.
+  const redirectRoute = options?.followRepositoryRename === true ? route : null;
+  let destination: GithubEntryRedirectDestinationV1 | null = null;
   let response: GithubApiResponseV1;
   try {
-    response = await dependencies.client.request({ url });
+    response = redirectRoute === null
+      ? await dependencies.client.request({ url })
+      : await dependencies.client.requestWithoutFollowingRedirects({ url });
+    if (response.status === 301 && redirectRoute !== null) {
+      destination = validateGithubEntryRedirect({
+        collection: 'pulls',
+        location: readTriageResponseHeaderV1(response.headers, 'location'),
+        requestedUrl: url,
+        requestedRoute: redirectRoute,
+        requestedNumber: localRef.entryId,
+      });
+      // A repository rename preserves both parts of the pull request's identity.
+      if (destination === null || destination.number !== localRef.entryId
+        || (destination.repositoryId !== null
+          && destination.repositoryId !== readGithubRepositoryIdFromCollisionScope(localRef.collisionScope))) return mismatch();
+      response = await dependencies.client.request({ url: destination.url });
+    }
   } catch (error) {
     return observed(unresolved(localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
@@ -557,7 +587,7 @@ export async function readGithubPullRequest(
     // Repository metadata can remain readable when the credential cannot
     // read pull requests. The repository lookup can establish that the path
     // was reassigned, but cannot establish that the pull request is absent.
-    const confirmation = route === null
+    const confirmation = route === null || destination !== null
       ? 'unreadable'
       : await confirmRepositoryIdentity(
         repositories,
@@ -587,21 +617,18 @@ export async function readGithubPullRequest(
     return observed(unresolved(localRef, classifyGithubTransportFailure(error), dependencies.client.requestId));
   }
   const view = decodeGithubPullRequestBody(body);
-  if (view === null) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
-  }
-  if (view.number !== localRef.entryId) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
-  }
+  if (view === null || view.number !== localRef.entryId) return mismatch();
+  if (destination?.route != null
+    && buildGithubRepositoryKey(destination.route) !== buildGithubRepositoryKey(view)) return mismatch();
   const number = Number(view.number);
   if (!Number.isSafeInteger(number) || number < 1) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
+    return mismatch();
   }
   const resolved = route === null
     ? (view.repositoryId !== null
       ? Object.freeze({ kind: 'resolved' as const, repositoryId: view.repositoryId })
       : Object.freeze({ kind: 'failed' as const, failure: GITHUB_ROUTE_BODY_MISMATCH_FAILURE }))
-    : await readRepositoryId(repositories, route, view.repositoryId);
+    : await readRepositoryId(repositories, view, view.repositoryId);
   if (resolved.kind === 'failed') return observed(unresolved(localRef, resolved.failure, dependencies.client.requestId));
 
   const observedRef = buildGithubEntryLocalRef({
@@ -610,7 +637,7 @@ export async function readGithubPullRequest(
     nativeItemId: view.number,
   });
   if (observedRef === null || observedRef.collisionScope !== localRef.collisionScope) {
-    return observed(unresolved(localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId));
+    return mismatch();
   }
 
   const record = isRecord(body) ? body : {};
@@ -916,7 +943,8 @@ async function followIssueTransfer(
   const mismatch = (): GithubIssueReadV1 => observedIssue(
     unresolved(input.localRef, GITHUB_ROUTE_BODY_MISMATCH_FAILURE, dependencies.client.requestId),
   );
-  const destination = validateGithubIssueRedirect({
+  const destination = validateGithubEntryRedirect({
+    collection: 'issues',
     location: readTriageResponseHeaderV1(response.headers, 'location'),
     requestedUrl,
     requestedRoute: route,

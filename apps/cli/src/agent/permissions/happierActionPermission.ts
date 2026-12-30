@@ -1,25 +1,31 @@
 import type { SessionModeKind } from '@happier-dev/agents';
 import { applySessionModePermissionCeiling } from '@happier-dev/agents/sessionModes';
 import type { ActionId, ActionExecutorContext, ActionExecuteResult } from '@happier-dev/protocol';
-import { SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { BROWSER_RECORDING_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/recordingActionIds';
+import { SESSION_MODE_SET_ACTION_ID_V1, SESSION_WAKE_SCHEDULE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { readAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { ExecutionRunActionPermissionModeSchema } from '@happier-dev/protocol/actions/executionRunActionPermissionMode';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveEffectivePermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
 import { readActionSessionTargetField } from '@happier-dev/protocol/actions/executor/sessionTargets';
 import { normalizeSessionTargetV1, type ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import type { PermissionMode } from '@/api/types';
-import { matchesAdmittedReviewVerificationSuggestion, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
+import { matchesAdmittedReviewVerificationAction, type ReviewVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { resolveCausalPermissionMode } from './causalPermissionMode';
 import { isActionOpenInToolList } from './toolListActions';
 
-const PLAN_REVERSIBLE_SESSION_ACTION_IDS: ReadonlySet<string> = new Set([
-  'session.mode.set',
-  'session.goal.set',
-  'session.goal.clear',
-]);
+export const PLAN_HOLD_AGENT_GUIDANCE = 'Show your plan and wait for the person to start work.';
+
+export function refuseSessionPlanConfinement() {
+  return { ok: false as const, errorCode: 'session_plan_confinement_unavailable',
+    error: `This host cannot put the current Agent into Plan mode. ${PLAN_HOLD_AGENT_GUIDANCE}` };
+}
 
 /** Changes no file and sets nobody else to work: it adds a report to the caller's own transcript. */
 const OWN_SESSION_REPORT_ACTION_ID = 'session.update.post';
@@ -53,12 +59,13 @@ function targetsCallerSession(
 
 /** Action effects enforce the ceiling; ordinary confirmation stays with the Action executor. */
 export type HappierActionPermissionResult =
-  | Readonly<{ decision: 'approved' }>
+  | Readonly<{ decision: 'approved'; confinedRunInput?: Readonly<Record<string, unknown>> }>
   | Readonly<{ decision: 'denied'; reasonCode: 'permission_exceeds_ceiling'; rationale: string }>;
 
 export function resolveHappierActionPermission(params: Readonly<{
   spec: Pick<ActionDefinitionV1, 'id' | 'sideEffectClass' | 'sessionTarget'>;
   permissionMode: PermissionMode;
+  sessionModeKind?: SessionModeKind | null;
   input: unknown;
   callerSession?: ActionSessionAddressV1;
   /** The host's own fact that a Session's Agent is calling. A Run has `callerSession` too, but it is its lead's. */
@@ -66,28 +73,43 @@ export function resolveHappierActionPermission(params: Readonly<{
   defaultSessionId?: string | null;
   reviewVerification?: ReviewVerificationScopeV1;
 }>): HappierActionPermissionResult {
-  const planModeSelfControl = params.permissionMode === 'plan'
-    && PLAN_REVERSIBLE_SESSION_ACTION_IDS.has(params.spec.id)
-    && params.callerSession
-    && params.spec.sessionTarget
-    && targetsCallerSession(params.input, params.spec.sessionTarget.field, params.callerSession, params.defaultSessionId);
+  const operands = readRecord(params.input);
+  const start = params.sessionModeKind === 'plan' && params.callerIsSession === true
+    ? readAgentStartActionV1(params.spec.id) : undefined;
+  if (start?.kind === 'execution_run' && start.source === 'subagents_plan'
+    && params.callerSession && targetsCallerSession(operands, 'sessionId', params.callerSession, params.defaultSessionId)
+    && operands.target === undefined && (operands.intent === undefined || operands.intent === start.intent)
+    && (operands.workspaceWrites === undefined || operands.workspaceWrites === 'deny')
+    && ExecutionRunActionPermissionModeSchema.safeParse(operands.permissionMode ?? 'read_only').data === 'read_only') {
+    // The Run's existing launch policy must enforce the ceiling even after the lead leaves Plan.
+    return { decision: 'approved', confinedRunInput: { ...operands, permissionMode: 'read_only', workspaceWrites: 'deny' } };
+  }
   // The Action names no target. A Session named beside it by the Agent is compared, never taken as the caller.
   const reportsInOwnSession = params.callerIsSession === true
     && params.spec.id === OWN_SESSION_REPORT_ACTION_ID
     && params.callerSession !== undefined
     && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
-  const admittedVerificationSuggestion = params.permissionMode === 'read-only'
-    && matchesAdmittedReviewVerificationSuggestion(params.reviewVerification, params.spec.id, params.input);
+  const admittedVerificationAction = params.permissionMode === 'read-only'
+    && matchesAdmittedReviewVerificationAction(params.reviewVerification, params.spec.id, params.input);
+  const asksToEnterPlan = params.sessionModeKind !== 'plan' && params.callerIsSession === true
+    && params.spec.id === SESSION_MODE_SET_ACTION_ID_V1 && operands.modeId === 'plan'
+    && params.callerSession !== undefined
+    && targetsCallerSession(params.input, 'sessionId', params.callerSession, params.defaultSessionId);
   return hasHappierActionEffectCeiling(params.permissionMode)
-    && !planModeSelfControl
     && !reportsInOwnSession
-    && !admittedVerificationSuggestion
+    && !admittedVerificationAction
+    && !asksToEnterPlan
     && params.spec.sideEffectClass !== 'none'
     && params.spec.sideEffectClass !== 'read'
     ? {
         decision: 'denied',
         reasonCode: 'permission_exceeds_ceiling',
-        rationale: `permission_exceeds_ceiling: This Action is unavailable in ${params.permissionMode} mode.`,
+        rationale: params.reviewVerification?.tryIt && params.spec.id === BROWSER_RECORDING_ACTION_IDS_V1.stop
+          && operands.expectedView === undefined
+          ? 'permission_exceeds_ceiling: Pass expectedView with the recording view’s browserSessionId and viewId.'
+          : params.sessionModeKind === 'plan' || params.permissionMode === 'plan'
+            ? `permission_exceeds_ceiling: This Action is unavailable in plan mode. ${PLAN_HOLD_AGENT_GUIDANCE}`
+            : `permission_exceeds_ceiling: This Action is unavailable in ${params.permissionMode} mode.`,
       }
     : { decision: 'approved' };
 }
@@ -100,8 +122,9 @@ function resolveHappierActionIngressMode(
   witness: ActionPermissionWitness | null,
   sessionModeKind: SessionModeKind | null | undefined,
 ): PermissionMode {
+  const callerPermissionMode = parseSessionPermissionModeAlias(witness?.callerPermissionMode ?? '');
   const currentPermissionMode = parseSessionPermissionModeAlias(currentMode ?? '')
-    ?? parseSessionPermissionModeAlias(witness?.callerPermissionMode ?? '')
+    ?? callerPermissionMode
     ?? 'default';
   const effective = witness?.causalPermissionAuthority ? resolveCausalPermissionMode({
     currentPermissionMode,
@@ -109,10 +132,14 @@ function resolveHappierActionIngressMode(
       causalPermissionAuthority: witness.causalPermissionAuthority,
       ...(witness.callerPermissionMode ? { callerPermissionMode: witness.callerPermissionMode } : {}),
     },
+  }) : callerPermissionMode ? resolveEffectivePermissionMode({
+    currentMode: callerPermissionMode,
+    admittedPermissionCeiling: parseAgentPermissionIntentV1Alias(currentPermissionMode),
   }) : null;
   const permissionMode = effective?.ok ? effective.effectiveMode : currentPermissionMode;
-  if (sessionModeKind !== 'plan') return applySessionModePermissionCeiling(permissionMode, sessionModeKind);
-  return currentPermissionMode === 'read-only' || permissionMode === 'read-only' ? 'read-only' : 'plan';
+  return applySessionModePermissionCeiling(
+    currentPermissionMode === 'read-only' && sessionModeKind === 'plan' ? 'read-only' : permissionMode, sessionModeKind,
+  );
 }
 
 export function createHappierActionIngressExecutor(params: Readonly<{
@@ -127,6 +154,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
   }>;
   callerSession?: ActionSessionAddressV1;
   callerIsSession?: boolean;
+  readPlanModeId?: () => string | null;
 }>) {
   return {
     async execute(actionId: ActionId, input: unknown, context?: ActionExecutorContext, definition?: ActionDefinitionV1): Promise<ActionExecuteResult> {
@@ -152,7 +180,7 @@ export function createHappierActionIngressExecutor(params: Readonly<{
         }
         if (spec) {
           const decision = resolveHappierActionPermission({
-            spec, permissionMode, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
+            spec, permissionMode, sessionModeKind, input, callerSession: params.callerSession, defaultSessionId: context?.defaultSessionId,
             callerIsSession: params.callerIsSession,
             reviewVerification: sessionModeKind === 'plan' ? undefined
               : reviewVerification ?? witness?.causalPermissionAuthority?.reviewVerification,
@@ -160,6 +188,15 @@ export function createHappierActionIngressExecutor(params: Readonly<{
           if (decision.decision === 'denied') {
             return { ok: false, errorCode: decision.reasonCode, error: decision.rationale };
           }
+          if (decision.confinedRunInput) input = decision.confinedRunInput;
+        }
+      }
+      if (actionId === SESSION_MODE_SET_ACTION_ID_V1 && params.callerIsSession && params.callerSession) {
+        const operands = readRecord(input);
+        if (operands.modeId === 'plan' && targetsCallerSession(input, 'sessionId', params.callerSession, context?.defaultSessionId)) {
+          const planModeId = params.readPlanModeId?.();
+          if (!planModeId) return refuseSessionPlanConfinement();
+          input = { ...operands, modeId: planModeId };
         }
       }
       return await params.executor.execute(actionId, input, actionId === SESSION_WAKE_SCHEDULE_ACTION_ID_V1

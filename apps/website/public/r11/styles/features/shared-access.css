@@ -1,0 +1,78 @@
+/* Shared access only. Each scene's rules carry its prefix: tw tower, gr grill, ck cuckoo clocks, fw firework, bc bumper cars, hs hose, pt party, gl glitter. */
+/* A chapter in one strong colour from edge to edge: --ground is its colour, everything on it takes its own ink. */
+.ed--shared-access { --glow: transparent; }
+.ed--shared-access .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--shared-access :is(#models, #deployments, #limits, #give) { --rule: rgba(255, 255, 255, .22); --say: rgba(255, 255, 255, .86); --loud: #fff; --keys: rgba(0, 0, 0, .2); --key-on: rgba(0, 0, 0, .36); margin-top: clamp(80px, 8vw, 128px); padding-block: clamp(76px, 7.4vw, 116px) clamp(64px, 6vw, 96px); background: var(--ground); }
+.ed--shared-access :is(#models, #deployments, #limits, #give) :is(h2, .sc-facts b, .sc-facts a) { color: var(--loud); }
+.ed--shared-access :is(#models, #deployments, #limits, #give) :is(.ed-lede, .sc-facts) { color: var(--say); }
+.ed--shared-access :is(#models, #deployments, #limits, #give) .sc-facts { border-color: var(--rule); } .ed--shared-access :is(#models, #deployments, #limits, #give) .sc-facts a { text-decoration-color: var(--rule); }
+.ed--shared-access .sa-k { font-weight: 500; }
+
+/* ── The tower ── */
+.ed--shared-access .tw { --sky: #f9d9c3; --sun: #fff1d2; --far: #e2b6a8; --mid: #a9b98f; --fir: #4f7d5c; --fir-2: #3f6b50; --grass: #86b36a; --grass-2: #74a35b; --stone: #d9cfc2; --stone-2: #c9bdae; --stone-3: #b3a595; --roof: #c0584a; --roof-2: #d56a58; --room: #55402f; --ivy: #4e8a52; }
+:root[data-theme="dark"] .ed--shared-access .tw { --sky: #33315e; --sun: #f6c98f; --far: #4c3f6e; --mid: #35476a; --fir: #1f3a4a; --fir-2: #182f3f; --grass: #2c5a4b; --grass-2: #234b41; --stone: #9d95a3; --stone-2: #8b8393; --stone-3: #736b80; --roof: #8e3a41; --roof-2: #a5474a; --room: #ffd98a; --ivy: #2f6b4b; }
+.ed--shared-access .tw .sa-d { transition: filter .6s; } .ed--shared-access .tw[data-s="2"] .sa-d { filter: brightness(.6) saturate(.8); }
+.ed--shared-access .tw-flag { transform-origin: 0 -98px; animation: tw-flag 1.6s ease-in-out infinite alternate; } @keyframes tw-flag { from { transform: skewY(-6deg) scaleX(.9); } to { transform: skewY(7deg); } }
+@media (max-width: 819px) { .ed--shared-access .tw .sa-s { --u: .52px; } }
+@media (prefers-reduced-motion: reduce) { .ed--shared-access .tw-flag { animation: none; } }
+.ed--shared-access .tw-key { transform-origin: 0 -112px; animation: tw-key 1.1s ease-in-out infinite alternate; } @keyframes tw-key { from { transform: rotate(-9deg); } to { transform: rotate(9deg); } }
+
+/* ── The barbecue ── */
+.ed--shared-access #models { --ground: #1f4a3a; } :root[data-theme="dark"] .ed--shared-access #models { --ground: #14332a; }
+.ed--shared-access .gr { --hedge: #2b5f49; --hedge-2: #245340; --lawn: #37734f; --lawn-2: #2f6646; } :root[data-theme="dark"] .ed--shared-access .gr { --hedge: #1c4436; --hedge-2: #173a2e; --lawn: #265640; --lawn-2: #1f4a37; }
+.ed--shared-access .gr-smoke path { fill: none; stroke: #fff; stroke-width: 9; stroke-linecap: round; opacity: 0; }
+
+.ed--shared-access .gr .sa-s { --u: 1.06px; } @media (max-width: 1500px) { .ed--shared-access .gr .sa-s { --u: .98px; } } @media (max-width: 1300px) { .ed--shared-access .gr .sa-s { --u: .94px; } } @media (max-width: 819px) { .ed--shared-access .gr .sa-s { --u: .53px; } }
+.ed--shared-access .gr-p { animation: gr-p 1.3s calc(var(--i) * -.31s) ease-in-out infinite alternate; } @keyframes gr-p { from { transform: translateY(0); } to { transform: translateY(-7px); } }
+.ed--shared-access .gr-b { animation: gr-b 2.2s calc(var(--i) * -.37s) ease-in-out infinite alternate; } @keyframes gr-b { from { opacity: .62; } to { opacity: 1; } }
+
+/* ── The cuckoo clocks ── */
+.ed--shared-access .ck { --wall: #f3ead9; --stripe: #ece1cb; --sprig: #cdbb95; --skirt: #fffaf0; --floor: #c9a57a; --floor-2: #b98f62; } :root[data-theme="dark"] .ed--shared-access .ck { --wall: #2c3a3c; --stripe: #304143; --sprig: #4b6060; --skirt: #4d5b5c; --floor: #5b4433; --floor-2: #4c3829; }
+.ed--shared-access .ck__b { width: calc(170 * var(--u)); height: calc(250 * var(--u)); border-radius: 26px; cursor: pointer; }
+.ed--shared-access .ck .ck-a { font-weight: 600; }
+
+/* ── The firework ── */
+.ed--shared-access #deployments { --ground: #232c63; } :root[data-theme="dark"] .ed--shared-access #deployments { --ground: #12183a; }
+.ed--shared-access .fw { --house: #1b2450; --house-2: #18204a; --hill: #1f3a55; } :root[data-theme="dark"] .ed--shared-access .fw { --house: #0e1430; --house-2: #0c112a; --hill: #142740; }
+.ed--shared-access .fw .sa-s { margin-top: -34px; } .ed--shared-access .fw canvas { z-index: 1; pointer-events: none; } .ed--shared-access #deployments .ed-head { position: relative; z-index: 2; margin-bottom: 0; }
+.ed--shared-access .fw-h { transition: transform .3s; } .ed--shared-access .fw[data-big] .fw-h { animation: fw-h .5s calc(var(--i) * -83ms) ease-in-out infinite alternate; } @keyframes fw-h { to { transform: translateY(-12px); } }
+@media (max-width: 819px) { .ed--shared-access .fw .sa-s { --u: .52px; --cam: -170; margin-top: -20px; } }
+
+/* ── The bumper cars ── */
+.ed--shared-access .bc { --back: #f2d4c0; --post: #e4b79c; --mesh: #c99c86; --rail: #b8374a; --floor: #7f8aa6; --seam: #939db7; } :root[data-theme="dark"] .ed--shared-access .bc { --back: #3a2338; --post: #4b2f49; --mesh: #6d4a66; --rail: #8f2f42; --floor: #39415c; --seam: #48516f; }
+.ed--shared-access .bc-l { fill: #ffe27a; } .ed--shared-access [data-off] .bc-l { fill: #565b69; } .ed--shared-access .bc-b { transition: filter .3s; } .ed--shared-access [data-off] .bc-b { filter: saturate(.35) brightness(.86); }
+.ed--shared-access .bc-i { animation: gr-b .7s calc((var(--i) - 2 * round(down, var(--i) / 2, 1)) * -.7s) steps(2) infinite; }
+
+/* ── The garden hose ── */
+.ed--shared-access #limits { --ground: #1f6f9c; } :root[data-theme="dark"] .ed--shared-access #limits { --ground: #14496b; }
+.ed--shared-access .hs { --wall: #f6e3c5; --tiles: #b65a42; --fence: #f3f6f4; --fence-2: #dfe7e4; --lawn: #6fb35c; --lawn-2: #5fa24e; } :root[data-theme="dark"] .ed--shared-access .hs { --wall: #c9b293; --tiles: #8a4334; --fence: #b9c6cb; --fence-2: #9fafb6; --lawn: #3f8052; --lawn-2: #357247; }
+.ed--shared-access .hs-fl { animation: hs-fl 1.8s calc(var(--i) * -.29s) ease-in-out infinite alternate; } @keyframes hs-fl { from { transform: rotate(-4deg); } to { transform: rotate(5deg); } }
+.ed--shared-access .hs-wet { visibility: hidden; } .ed--shared-access .hs-steam { animation: hs-st 1.3s ease-in-out infinite alternate; } @keyframes hs-st { from { opacity: .2; transform: translateY(4px); } to { opacity: .9; transform: translateY(-4px); } } .ed--shared-access [data-wet] .hs-steam { visibility: hidden; }
+@media (max-width: 819px) { .ed--shared-access .hs .sa-s { --cam: -110; } }
+@media (prefers-reduced-motion: reduce) { .ed--shared-access :is(.hs-fl, .hs-steam, .bc-i, .gr-b, .gr-p, .fw-h, .tw-key) { animation: none !important; } }
+
+/* ── The farewell party ── */
+.ed--shared-access .pt { --wall: #f6e7d6; --floor: #c79a6c; --skirt: #fffaf2; --frame: #e0cdb5; --sky: #ffd2a6; --town: #c98f7e; --wood: #b77a45; --leg: #96602f; } :root[data-theme="dark"] .ed--shared-access .pt { --wall: #33293a; --floor: #57402f; --skirt: #4b3f54; --frame: #55475f; --sky: #5b3b63; --town: #2c2136; --wood: #9a6538; --leg: #7c4f28; }
+.ed--shared-access .pt-n { transition: filter .2s; } .ed--shared-access .pt-n[data-done] { filter: grayscale(1) opacity(.45); }
+.ed--shared-access .pt-f { animation: pt-f 1.5s calc(var(--i) * -.23s) ease-in-out infinite alternate; } @keyframes pt-f { from { transform: rotate(-4deg); } to { transform: rotate(4deg); } }
+.ed--shared-access .pt-bl { animation: pt-bl 2.4s calc(var(--i) * -.51s) ease-in-out infinite alternate; } @keyframes pt-bl { from { transform: translateY(5px); } to { transform: translateY(-7px); } }
+
+/* ── The glitter ── */
+.ed--shared-access #give { --ground: #7a3a6b; } :root[data-theme="dark"] .ed--shared-access #give { --ground: #4b2347; }
+.ed--shared-access .gl { --floor: rgba(0, 0, 0, .17); --line: rgba(255, 255, 255, .2); } .ed--shared-access .gl canvas { z-index: 1; pointer-events: none; }
+@media (max-width: 819px) { .ed--shared-access .gl .sa-s { --u: .53px; --cam: -54; } }
+@media (prefers-reduced-motion: reduce) { .ed--shared-access :is(.pt-f, .pt-bl) { animation: none; } }
+
+/* ── Who may do what, as a table ── */
+.ed--shared-access .sa-t { width: 100%; border-collapse: collapse; text-align: left; font-size: 15.5px; line-height: 1.45; } .ed--shared-access .sa-t :is(th, td) { padding: 20px 28px 20px 0; border-top: 1px solid var(--line); vertical-align: top; }
+.ed--shared-access .sa-t thead th { padding-block: 0 14px; border: 0; font-size: 14px; font-weight: 500; color: var(--fg-2); } .ed--shared-access .sa-t tbody th { width: 21%; font-weight: 500; font-size: 17px; letter-spacing: -.012em; } .ed--shared-access .sa-t td { color: var(--fg-2); } .ed--shared-access .sa-t td:nth-child(3) { color: var(--fg); }
+.ed--shared-access .sa-t th i { display: inline-flex; gap: 7px; vertical-align: -4px; margin-right: 10px; } .ed--shared-access .sa-t th svg { width: 20px; height: 20px; fill: currentColor; }
+@media (max-width: 819px) { .ed--shared-access .sa-t, .ed--shared-access .sa-t :is(tbody, tr, th, td) { display: block; width: auto !important; } .ed--shared-access .sa-t thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } .ed--shared-access .sa-t :is(tbody th, td) { padding: 0 0 8px; border: 0; } .ed--shared-access .sa-t tr { padding: 22px 0 14px; border-top: 1px solid var(--line); } .ed--shared-access .sa-t td::before { content: attr(data-h); display: block; font-size: 13.5px; color: var(--fg-3); } }
+
+/* ── The share sheet of the app ── */
+.ed--shared-access .as { width: min(560px, 100% - 2 * var(--gutter)); margin-inline: auto; border-radius: 20px; box-shadow: var(--rise); } .ed--shared-access .as :is(ul, p) { margin: 0; padding: 0; list-style: none; }
+.ed--shared-access .as-f { display: flex; } .ed--shared-access .as-f .pf { display: block; width: 32px; height: 32px; overflow: hidden; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 2px var(--aui-bg, var(--card)); } .ed--shared-access .as-f .pf + .pf { margin-left: -9px; } .ed--shared-access .as-f svg { display: block; width: 32px; }
+.ed--shared-access .as-l { display: grid; gap: 6px; } .ed--shared-access .as-l button { display: grid; grid-template-columns: 18px minmax(0, 1fr); column-gap: 12px; padding: 12px 14px; border-radius: 12px; text-align: left; box-shadow: inset 0 0 0 1px var(--aui-hair); transition: background .15s; }
+.ed--shared-access .as-l button::before { content: ""; grid-row: span 2; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; box-shadow: inset 0 0 0 1.500px var(--fg-3); } .ed--shared-access .as-l b { font-size: 15px; font-weight: 600; } .ed--shared-access .as-l small { font-size: 13.500px; line-height: 1.4; color: var(--fg-2); }
+.ed--shared-access .as-l [aria-pressed="true"] { background: var(--aui-fill-2); box-shadow: none; } .ed--shared-access .as-l [aria-pressed="true"]::before { box-shadow: inset 0 0 0 5.500px var(--fg); } .ed--shared-access .as-l button:focus-visible { outline: 3px solid var(--azure, #6a93ff); outline-offset: 2px; }
+.ed--shared-access .as .aui-note { font-size: 13.500px; color: var(--fg-2); }

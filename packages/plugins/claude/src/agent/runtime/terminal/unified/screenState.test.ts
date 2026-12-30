@@ -16,6 +16,44 @@ import {
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '__fixtures__');
 
+describe('recorded Claude mode line', () => {
+  const capture = readFileSync(join(fixturesDir, 'healthy-92862-idle.ansi'), 'utf8');
+  const rows = capture.split('\n');
+  const prompt = rows.findIndex(row => row.includes('❯'));
+  const mode = rows.findIndex(row => row.includes('accept edits on'));
+  const assistantLines = ['⏵⏵ bypass permissions on (shift+tab to cycle)', '⏸ plan mode on'];
+
+  it.each([
+    { label: 'complete', lines: [rows[mode]!], expected: 'acceptEdits' },
+    { label: 'cut off', lines: ['  ⏵⏵ accept edits o'], expected: null },
+    { label: 'absent', lines: [], expected: null },
+  ])('reads the $label mode line after assistant output', ({ lines, expected }) => {
+    const screen = parseClaudeScreenState([
+      ...rows.slice(0, prompt - 1), ...assistantLines,
+      ...rows.slice(prompt - 1, mode), ...lines, ...rows.slice(mode + 1),
+    ].join('\n'));
+    expect(isClaudeScreenReadyForInput(screen)).toBe(true);
+    expect(screen.completeModeMarker).toBe(expected);
+  });
+
+  it.each([
+    ['  ⏸ manual mode on', 'Bypass permissions on', 'default'],
+    ['  ⏸ manual mode on', 'Auto mode on', 'default'],
+    ['  ⏸ plan mode on', 'Accept edits on', 'plan'],
+    ['  ? for shortcuts', 'Accept edits on', 'default'],
+    ['  Custom status line', 'Auto mode on', null],
+    ['  Opus 5.6\n  \u23f8 manual mode on', 'Auto mode on', 'default'],
+    ['  Opus 5.6\n  \u23f8 plan mode on', 'Accept edits on', 'plan'],
+  ])('reads only the mode line (%s)', (line, title, expected) => {
+    const screen = parseClaudeScreenState([
+      ...rows.slice(0, mode), line, `  ◯ general-purpose  ${title}`, ...rows.slice(mode + 1),
+    ].join('\n'));
+    expect(isClaudeScreenReadyForInput(screen)).toBe(true);
+    expect.soft(screen.completeModeMarker).toBe(expected);
+    expect(screen.modeMarker).toBe(expected);
+  });
+});
+
 describe('parseClaudeScreenState — scrolled composer draft', () => {
 
   it('preserves the visible rows and footer mode of a scrolled CJK draft', () => {
@@ -23,6 +61,7 @@ describe('parseClaudeScreenState — scrolled composer draft', () => {
     expect(state.composerContent).toBe(scrolledCjkVisibleRows.join('\n'));
     expect(state.userDraftPresent).toBe(true);
     expect(state.modeMarker).toBe('bypassPermissions');
+    expect(state.completeModeMarker).toBe('bypassPermissions');
   });
   const clipped = [
     '❯ An earlier submitted prompt',
@@ -421,6 +460,23 @@ describe('parseClaudeScreenState readiness', () => {
     expect(ready('Bash command…\nDo you want to proceed?\n❯ 1. Yes')).toBe(false);
   });
 
+  it('reads the typed command above the focused slash picker row', () => {
+    const screen = [
+      '────────────────────────────────────────────────────────────────────────────────',
+      '❯ /compact',
+      '────────────────────────────────────────────────────────────────────────────────',
+      '  ❯ /compact                    Free up context by summarizing the',
+      '                                conversation so far',
+      '    /autocompact                Set how full the context gets before',
+      '                                auto-summarizing',
+    ].join('\n');
+
+    const state = parseClaudeScreenState(screen);
+    expect(state.composerContent).toBe('/compact');
+    expect(state.slashPickerOpen).toBe(true);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
   it('stays not-ready while the slash command picker is open', () => {
     const screen = [
       '│ > /mod │',
@@ -531,7 +587,9 @@ describe('parseClaudeScreenState readiness', () => {
     ].join('\n'));
 
     expect(state.composerContent).toBeNull();
-    expect(state.inputBoxInteractive).toBe(true);
+    expect(state.inputBoxInteractive).toBe(false);
+    expect(state.modeMarker).toBeNull();
+    expect(state.completeModeMarker).toBeNull();
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
     expect(isSafeWindowForSlashControl(state)).toBe(false);
     expect(isSafeWindowForModeCycle(state)).toBe(false);
@@ -749,6 +807,108 @@ const CLAUDE_2_1_174_FRESH_PLACEHOLDER = [
   '  ← for agents',
 ].join('\n');
 
+describe('Claude menu ownership', () => {
+  it.each([undefined, { x: 1, y: 8 }])('retains the recorded Claude 2.1.170 switch menu without a focused option (cursor %j)', (cursor) => {
+    const state = parseClaudeScreenState([
+      'Claude Code v2.1.170', '',
+      'Reading cached conversation to re-evaluate context window…', '',
+      'Switch model?', '  1. Yes, switch', '  2. No, go back', '', '>',
+    ].join('\n'), cursor ? { cursor } : undefined);
+    expect(state.switchModelDialogVisible).toBe(true);
+    expect(state.visibleDialogSelection).toEqual({
+      kind: 'indexed',
+      options: [
+        { label: 'Yes, switch', shortcut: '1', focused: false },
+        { label: 'No, go back', shortcut: '2', focused: false },
+      ],
+    });
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it('keeps the legacy switch chooser answerable when its cache status wraps', () => {
+    const state = parseClaudeScreenState([
+      'Claude Code v2.1.170', '',
+      'Reading cached conversation to re-eval',
+      'uate context window…', '',
+      'Switch model?', '  1. Yes, switch', '  2. No, go back', '', '>',
+    ].join('\n'));
+    expect(state.switchModelDialogVisible).toBe(true);
+    expect(state.visibleDialogSelection?.options.map(({ shortcut }) => shortcut)).toEqual(['1', '2']);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it('recognizes the resume chooser when a numbered option wraps', () => {
+    const state = parseClaudeScreenState([
+      'This session is 18h 2m old and 560.4k tokens.',
+      'To reduce startup time, Claude can resume from the saved summary or load the full session.',
+      '',
+      '❯ 1. Resume from summary',
+      '     (recommended)',
+      '  2. Resume full session',
+    ].join('\n'));
+    expect(state.resumeChoiceDialogOptions).toEqual(['resume_from_summary', 'resume_full_session']);
+    expect(state.visibleDialogSelection?.options[0]?.label).toBe('Resume from summary (recommended)');
+  });
+
+  it.each([undefined, { x: 2, y: 7 }, { x: 9, y: 8 }])('ignores a full transcript quote above the active composer (cursor %j)', (cursor) => {
+    const rows = [
+      '● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back',
+      '', '  ? for shortcuts', '────────────────────', '❯ The draft', '  continues', '────────────────────',
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), cursor ? { cursor } : undefined);
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(state.composerContent).toBe('The draft\ncontinues');
+  });
+
+  it.each([
+    {
+      name: 'the cursor on a cropped chooser',
+      current: ['Proceed with the next step?', '❯ 1. Stop before retrying'],
+      cursor: { x: 2, y: 7 },
+    },
+    {
+      name: 'the cursor on a cropped chooser whose first option is out of view',
+      current: ['Proceed with the next step?', '❯ 2. Stop before retrying'],
+      cursor: { x: 2, y: 7 },
+    },
+    {
+      name: 'a focusless permission prompt',
+      current: [
+        'Do you want to proceed?',
+        '  1. Yes',
+        "  2. Yes, and don't ask again",
+        '  3. No, tell Claude what to do differently',
+      ],
+      cursor: undefined,
+    },
+  ])('does not reoffer a quoted switch menu over $name', ({ current, cursor }) => {
+    const rows = [
+      '● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back',
+      '', '────────────────────', ...current,
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), cursor ? { cursor } : undefined);
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.unrecognizedConfirmationDialog).toBeNull();
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+
+  it('uses the active chooser heading when a previous menu is still visible', () => {
+    const rows = [
+      '● Claude showed this menu:', '  This session is 18h old.', '  ❯ 1. Resume from summary', '    2. Resume full session',
+      '', '▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔', 'Reset the cache?', '❯ 1. Yes, reset it', '  2. No, go back',
+    ];
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 2, y: 7 } });
+    expect(state.resumeChoiceDialogVisible).toBe(false);
+    expect(state.unrecognizedConfirmationDialog?.options.map(({ label }) => label)).toEqual([
+      'Yes, reset it', 'No, go back',
+    ]);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
+  });
+});
+
 describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, footer-less chooser)', () => {
   // Live capture (0.2 session cmu5bmmtf01lxtmqa2v77al95): Claude's startup "Use <model> at <to>
   // effort by default?" nudge renders an unindexed ❯ chooser with NO "Enter to confirm · Esc to
@@ -772,6 +932,20 @@ describe('parseClaudeScreenState — effort default nudge (Claude Code 2.1.274, 
     expect(state.inputBoxInteractive).toBe(false);
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
     expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('effort_change_dialog');
+  });
+
+  it('selects the active effort nudge below a numbered transcript quote', () => {
+    const quote = ['● Claude showed this menu:', '  Switch model?', '  ❯ 1. Yes, switch', '    2. No, go back'];
+    const rows = nudge.split('\n');
+    rows.splice(12, 0, ...quote);
+    const state = parseClaudeScreenState(rows.join('\n'), { cursor: { x: 3, y: 21 + quote.length } });
+    expect(state.switchModelDialogVisible).toBe(false);
+    expect(state.effortChangeDialogTarget).toBe('high');
+    expect(state.visibleDialogSelection?.options.map(({ label }) => label)).toEqual([
+      'Keep xhigh', 'Switch Fable 5.1 to high effort',
+    ]);
+    expect(state.userDraftPresent).toBe(false);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
   it('captures a footer-less unindexed chooser with unknown wording as a generic dialog', () => {
@@ -1102,8 +1276,8 @@ describe('parseClaudeScreenState — unrecognized confirmation dialogs (P-B fail
     expect(cursorElsewhere.unrecognizedConfirmationDialogVisible).toBe(true);
 
     const cursorUnavailable = parseClaudeScreenState(screen);
-    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(true);
-    expect(resolveClaudeScreenInFlightSteerVeto(cursorUnavailable)).toBe('unrecognized_confirmation_dialog');
+    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(resolveClaudeScreenInFlightSteerVeto(cursorUnavailable)).toBeNull();
   });
 
   it.each([
@@ -1134,18 +1308,19 @@ describe('parseClaudeScreenState — unrecognized confirmation dialogs (P-B fail
     expect(isSafeWindowForModeCycle(composerOwned)).toBe(!draft);
     expect(resolveClaudeScreenInFlightSteerVeto(composerOwned)).toBe(draft ? 'user_draft' : null);
 
-    for (const state of [
-      parseClaudeScreenState(screen, { cursor: { x: 2, y: 2 } }),
-      parseClaudeScreenState(screen),
-    ]) {
-      expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
-      expect(state.unrecognizedConfirmationDialog?.options).toEqual([
-        { choice: 'option_1', label: 'No, disable external imports' },
-        { choice: 'option_2', label: 'Yes, allow external imports' },
-      ]);
-      expect(isClaudeScreenReadyForInput(state)).toBe(false);
-      expect(resolveClaudeScreenInFlightSteerVeto(state)).toBe('unrecognized_confirmation_dialog');
-    }
+    const chooserOwned = parseClaudeScreenState(screen, { cursor: { x: 2, y: 2 } });
+    expect(chooserOwned.unrecognizedConfirmationDialogVisible).toBe(true);
+    expect(chooserOwned.unrecognizedConfirmationDialog?.options).toEqual([
+      { choice: 'option_1', label: 'No, disable external imports' },
+      { choice: 'option_2', label: 'Yes, allow external imports' },
+    ]);
+    expect(resolveClaudeScreenInFlightSteerVeto(chooserOwned)).toBe('unrecognized_confirmation_dialog');
+
+    const cursorUnavailable = parseClaudeScreenState(screen);
+    expect(cursorUnavailable.unrecognizedConfirmationDialogVisible).toBe(Boolean(draft));
+    expect(cursorUnavailable.visibleDialogSelection).toBeNull();
+    expect(cursorUnavailable.unrecognizedConfirmationDialog).toBeNull();
+    expect(isClaudeScreenReadyForInput(cursorUnavailable)).toBe(!draft);
   });
 
   it('does not let stale incomplete selection-shaped output override a cursor-proven idle DIM suggestion', () => {

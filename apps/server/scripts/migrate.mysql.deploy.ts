@@ -1,4 +1,5 @@
 import { deployServerMigrations } from "../sources/migrations/deployServerMigrations";
+import { readServerMigrationPredecessorMessage } from "../sources/migrations/unsupportedServerMigrationPredecessorError";
 import { pathToFileURL } from "node:url";
 
 import { createDbMaintenanceClient } from "../sources/storage/db";
@@ -41,7 +42,7 @@ const invokedAsMain =
 
 if (invokedAsMain) {
     void runMysqlMigrationDeployMain().catch((error: unknown) => {
-        console.error(error);
+        console.error(readServerMigrationPredecessorMessage(error) ?? error);
         process.exit(1);
     });
 }

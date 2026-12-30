@@ -1,6 +1,4 @@
-import { randomBytes } from 'node:crypto';
-
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealGitHubRepositoryCredential } from '@/app/integrations/github/githubRepositoryCredentialDelivery';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import {
@@ -14,6 +12,7 @@ import { issueGitHubAppCloneCredential } from './githubManagedAppLifecycle';
 import { resolveMachineAdmission } from '@/app/machines/machineAccess';
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
+import { teamOperationAuthenticationFromSessionAccess, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 
 /** A proved controller opens one admitted requester's exact repository clone token. */
@@ -39,14 +38,14 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
         reply.raw.once('close', cancel);
         try {
             let recipientPublicKey: Uint8Array | undefined;
+            let requesterAuthentication: SessionAccessAuthentication | undefined;
             const publisher = await verifyPluginInstallationPublisherHeader({
                 accountId: request.userId, expectedMachineId: controllerMachineId,
                 path, request, required: true, requesterOperation,
                 allowsRequesterAdmittedAction: actionId => isProjectWorkspaceSyncOpenActionV1(actionId)
                     || isSessionSpawnNewActionIdV1(actionId),
-                onVerifiedInstallationPublicKey: key => {
-                    recipientPublicKey = deriveBoxPublicKeyFromEd25519PublicKey(key);
-                },
+                onVerifiedRequesterAuthentication: authentication => { requesterAuthentication = authentication; },
+                onVerifiedInstallationXWingPublicKey: key => { recipientPublicKey = key; },
             });
             const requesterAccountId = publisher?.requesterOperation?.accountId;
             if (!requesterAccountId || !recipientPublicKey) {
@@ -71,17 +70,14 @@ export function registerGitHubAppCloneCredentialRoute(app: Fastify): void {
                 return reply.code(403).send({ ok: false, code: 'target_unavailable' });
             }
             const issued = await issueGitHubAppCloneCredential({ ...selection, requesterAccountId,
-                machineId: targetMachineId, signal: abort.signal });
+                machineId: targetMachineId, signal: abort.signal,
+                authentication: teamOperationAuthenticationFromSessionAccess(requesterAuthentication) });
             if (!issued.ok) {
                 return reply.code(issued.code === 'github_credential_unavailable' ? 503 : 403).send(issued);
             }
-            const plaintext = Buffer.from(JSON.stringify(issued.credential));
-            try {
-                const bundle = sealBoxBundle({ plaintext, recipientPublicKey, randomBytes });
-                return reply.send({ ok: true, sealedCredential: Buffer.from(bundle).toString('base64') });
-            } finally {
-                plaintext.fill(0);
-            }
+            return reply.send(await sealGitHubRepositoryCredential({
+                credential: issued.credential, path, recipientPublicKey,
+            }));
         } catch (error) {
             if (abort.signal.aborted) return reply;
             if (error instanceof PluginInstallationPublisherProofError) {

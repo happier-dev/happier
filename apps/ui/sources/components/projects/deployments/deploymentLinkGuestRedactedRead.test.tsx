@@ -4,8 +4,9 @@ import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
-import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { createDeploymentEnvironmentHeaderV1, createDeploymentReceiptHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { act, standardCleanup } from '@/dev/testkit';
 import { renderAccountScreen as renderScreen } from '@/dev/testkit/render/renderAccountScreen';
@@ -35,7 +36,10 @@ await loadSyncSingletonForTests();
 
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { createDeploymentReadTransport } = await import('./deploymentReadTransport');
+const { Item } = await import('@/components/ui/lists/Item');
 const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
+const { useDeploymentAccountController } = await import('./useDeploymentProject');
+const { publishHomeAccountChangeWake } = await import('@/sync/runtime/orchestration/homeAccountChange');
 
 describe('Q020 Link-only Guest redacted Environment transport & detail view', () => {
     const serverIdentityId = 'srv_redacted_link_guest';
@@ -118,6 +122,15 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             body: { ok: true, environment: nonRedactedEnv, targetLinks: [] },
         });
 
+        const grantedReceipts = [300, 200].map(requestedAtMs => createDeploymentReceiptHeaderV1({
+            id: `granted-receipt-${requestedAtMs}`, environmentId: redactedEnv.id, targetLinkId: dataLink.id,
+            requestedAtMs, startedAtMs: requestedAtMs + 1, settledAtMs: requestedAtMs + 2,
+            contentArtifactId: `withheld-receipt-${requestedAtMs}`,
+        }));
+        homes.answer(serverId, `/v1/deployments/environments/${redactedEnv.id}/deployments`, {
+            body: { ok: true, items: grantedReceipts, nextCursor: null },
+        });
+
         const scope = { serverId, accountId: guestAccountId };
         const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         const transport = createDeploymentReadTransport(lifetime);
@@ -193,6 +206,7 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             await vi.waitFor(() => {
                 expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
             });
+            expect(screen.getTextContent()).toContain('You can see the links shared with you. To see services too, ask the owner to share the project.');
             expect(screen.findByTestId(`project-deployments.environment.data.database.${dataLink.id}`)).toBeTruthy();
             expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();
@@ -200,12 +214,83 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
                 screen.pressByTestId(`project-deployments.environment.data.database.${dataLink.id}`);
             });
             expect(openedDatabases).toEqual([dataLink.id]);
+
+            const requestOffset = homes.requests.length;
+            await screen.pressByTestIdAsync('project-deployments.environment.redacted.history');
+            await vi.waitFor(() => {
+                const rows = screen.findAllByType(Item).filter(node => node.props.testID?.startsWith('project-deployments.receipt.row.'));
+                expect(rows.map(row => row.props.testID)).toEqual(grantedReceipts.map(row => `project-deployments.receipt.row.${row.id}`));
+                expect(rows.every(row => row.props.onPress === undefined && row.props.accessibilityRole !== 'button')).toBe(true);
+            });
+            expect(homes.requests.slice(requestOffset).some(request => request.path === '/v1/artifacts/read')).toBe(false);
         } finally {
             controller.retire();
         }
     });
 
-    it('projects custodian-discovered PostgreSQL on a granted own-server runtime Link when Environment content is redacted', async () => {
+    it('shows the existing refusal on the open Guest page when Home publishes a withdrawn Link grant', async () => {
+        const environment = createDeploymentEnvironmentHeaderV1({
+            id: 'env-revoked-link',
+            serverId: serverIdentityId,
+            contentArtifactId: 'private-environment-artifact',
+            contentRedacted: true,
+        });
+        const link = createDeploymentTargetLinkHeaderV1({
+            id: 'revoked-link',
+            environmentId: environment.id,
+            role: 'data',
+            source: { kind: 'plugin', contribution: { pluginId: 'happier.neon', localId: 'database' } },
+            targetKind: 'managed',
+            machines: [],
+            members: [],
+            contentArtifactId: 'revoked-link-artifact',
+        });
+        let granted = true;
+        const path = `/v1/deployments/environments/${environment.id}`;
+        homes.answer(serverId, path, {
+            select: () => granted
+                ? { body: { ok: true, environment, targetLinks: [link] } }
+                : { status: 403, body: { ok: false, error: 'deployment_access_denied' } },
+        });
+        const context = await captureLazyActionAccountContext(serverId);
+        const demand = { mounted: true, visible: true, focused: true };
+        function GuestPage() {
+            const controller = useDeploymentAccountController(context.accountLifetime, true, demand, environment.id);
+            if (!controller) return null;
+            return <DeploymentEnvironmentDetail controller={controller} environmentId={environment.id} demand={demand}
+                accountId={guestAccountId} serverId={serverId} phone={false} onOpenReceipt={() => {}}
+                deploy={null} review={{ pendingId: null, open() {}, request() {} }} lifetime={context.accountLifetime} />;
+        }
+
+        try {
+            await context.createArtifactDocument({
+                artifactId: link.contentArtifactId!,
+                header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Billing Postgres' },
+                body: JSON.stringify({ data: { engine: 'postgres' } }),
+            });
+            const screen = await renderScreen(<GuestPage />);
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Shared environment'));
+            granted = false;
+            const reads = () => homes.requests.filter(request => request.path.split('?')[0] === path).length;
+            const before = reads();
+            await act(async () => {
+                await publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'],
+                    entityIds: [link.contentArtifactId!], artifactKinds: [DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1] }, 'socket');
+            });
+            expect(reads()).toBe(before);
+            await act(async () => {
+                await publishHomeAccountChangeWake(serverId, { t: 'account-change', changeKinds: ['artifact'],
+                    entityIds: [link.contentArtifactId!], artifactKinds: [DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1] }, 'socket');
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Couldn’t open this environment'));
+            expect(screen.findByTestId('project-deployments.environment.redacted')).toBeNull();
+            expect(reads()).toBe(before + 1);
+        } finally {
+            context.dispose();
+        }
+    });
+
+    it.each(['discovered', 'unavailable'] as const)('presents %s database discovery on a granted own-server runtime Link with redacted content', async discovery => {
         const { DeploymentEnvironmentDetail } = await import('./DeploymentEnvironmentDetail');
         const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
         const runtimeLink = {
@@ -263,7 +348,9 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
                             environment: redactedEnv,
                             title: 'Shared environment',
                             content: null,
-                            databaseTargets: [grantedDescriptor, siblingDescriptor],
+                            ...(discovery === 'discovered' ? { databaseTargets: [grantedDescriptor, siblingDescriptor] } : {
+                                databaseSubjectFailure: { code: 'plugin_activation_failed', retryable: false },
+                            }),
                             ...(query.database === 'database' ? {
                                 selected: { detail, address: { kind: 'selfHosted' as const, data: { service: 'database', engine: 'postgres' as const } } },
                                 workbenchTarget: { ok: true as const, value: grantedDescriptor },
@@ -293,16 +380,25 @@ describe('Q020 Link-only Guest redacted Environment transport & detail view', ()
             );
             await vi.waitFor(() => {
                 expect(screen.findByTestId('project-deployments.environment.redacted')).toBeTruthy();
-                expect(screen.findByTestId('project-deployments.environment.data.database.database')).toBeTruthy();
+                if (discovery === 'discovered') {
+                    expect(screen.findByTestId('project-deployments.environment.data.database.database')).toBeTruthy();
+                } else {
+                    expect(screen.getTextContent()).toContain('Database details aren’t available in this shared environment.');
+                }
             });
             expect(screen.findByTestId('project-deployments.environment.data.empty')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.data.database.secret-db')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.data.add')).toBeNull();
             expect(screen.findByTestId('project-deployments.environment.deploy')).toBeNull();
-            await act(async () => {
-                screen.pressByTestId('project-deployments.environment.data.database.database');
-            });
-            expect(openedDatabases).toEqual(['database']);
+            if (discovery === 'discovered') {
+                await act(async () => {
+                    screen.pressByTestId('project-deployments.environment.data.database.database');
+                });
+                expect(openedDatabases).toEqual(['database']);
+            } else {
+                expect(screen.getTextContent()).not.toContain('plugin_activation_failed');
+                expect(screen.getTextContent()).not.toContain('Couldn’t open this environment');
+            }
         } finally {
             controller.retire();
         }

@@ -16,6 +16,7 @@ import { ReservedShape } from '@/components/ui/lists/ReservedShape';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { useTeamSharedResourcesSummary } from '@/hooks/teams/useTeamSharedResourcesSummary';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { usePreferredLanguage, t } from '@/text';
 
@@ -36,6 +37,15 @@ import { teamCredentialsPath, teamSessionsPath, teamSharedCollectionPath, teamSh
 const LOADING_ROWS = 1;
 
 export type TeamSharedOverviewRow = TeamSharedResourceSummaryRowV1;
+
+export type TeamSharedBeside = Readonly<{
+  openKey: string | null;
+  onOpen: (row: TeamSharedOverviewRow, team: Readonly<{
+    teamName: string;
+    address: TeamAddress;
+    scope: ServerAccountScope;
+  }>) => void;
+}>;
 
 export function teamSharedOverviewRowKey(row: TeamSharedOverviewRow): string {
   return teamSharedResourceSummaryRowKeyV1(row);
@@ -76,21 +86,21 @@ export const TeamSharedResourcesSection = React.memo(
       /** The overview's one summary read (`useTeamSharedResourcesSummary`); the sections after this one wait on it. */
       summary: TeamSharedSummaryState;
       /** Wide layouts: the Team overview shows a kind's list in its details pane instead of pushing its page. */
-      besidePage?: Readonly<{ openKey: string | null; onOpen: (row: TeamSharedOverviewRow, teamName: string) => void }>;
+      besidePage?: TeamSharedBeside;
     }>,
   ) {
     const { context, besidePage, summary } = props;
     const { push } = useRouter();
-    const { address } = context;
+    const { address, team: { name: teamName }, scope: { serverId, accountId } } = context;
     const destinationOf = React.useCallback((row: TeamSharedOverviewRow) => kindDestination(row, address), [address]);
     const open = React.useCallback((destination: KindDestination) => push(destination), [push]);
     const creatableKinds = React.useMemo(() => creatableTeamSharedKinds(context), [context]);
     const openBeside = besidePage?.onOpen;
     const onOpenRow = React.useMemo(() => openBeside ? (row: TeamSharedOverviewRow) => {
       if (!opensTeamSharedKindList(row)) return false;
-      openBeside(row, context.team.name);
+      openBeside(row, { teamName, address, scope: { serverId, accountId } });
       return true;
-    } : undefined, [openBeside, context.team.name]);
+    } : undefined, [openBeside, teamName, address, serverId, accountId]);
     return (
       <TeamSharedResourcesView teamName={context.team.name} serverId={address.serverId} address={address} summary={summary}
         action={creatableKinds.length > 0 ? <TeamSharedNewMenu context={context} kinds={creatableKinds} testID="team-overview-shared-new" /> : undefined}
@@ -232,15 +242,17 @@ const TeamSharedResourceRow = React.memo(function TeamSharedResourceRow(props: R
     );
   }
   const { count } = row;
+  const description = presentation.description ? t(presentation.description) : undefined;
+  const subtitle = collection?.pluginId ?? description;
   return (
     <Item
       testID={`team-overview-shared:${rowKey}`}
       showDivider={showDivider}
       icon={<Icon name={presentation.icon} />}
       title={title}
-      subtitle={collection?.pluginId}
+      subtitle={subtitle ?? t('teams.overview.summary.credentialsShared', { count })}
       accessibilityLabel={t('teams.overview.shared.countA11y', { kind: label, count })}
-      detail={String(count)}
+      detail={subtitle ? String(count) : undefined}
       mode={destination ? 'interactive' : 'info'}
       showChevron={destination !== null}
       selected={props.selected}

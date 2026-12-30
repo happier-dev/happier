@@ -4,9 +4,11 @@
 //   node scripts/landed/generated.mjs --check   write them all, fail and name the files that were out of date
 // Needs an installed checkout. The writers in one group run side by side; a later group reads what earlier ones wrote.
 import { spawn, spawnSync } from 'node:child_process';
-import { availableParallelism } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { availableParallelism, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SDK_BROWSER_SPLIT_SPECIFIERS, apiSurfaceEntrypointBrowserSourceModule } from '../../packages/plugin-sdk/scripts/apiSurface.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 2 ** 30 }).stdout;
@@ -33,8 +35,14 @@ export const generators = [
       writes: ['apps/server/prisma/sqlite/schema.prisma', 'apps/server/prisma/mysql/schema.prisma', 'apps/server/sources/storage/enums.generated.ts'] },
     { run: ['packages/plugins/pi/scripts/generateNativeProviderAuthEnv.mjs'], writes: ['packages/plugins/pi/src/agent/auth/nativeProviderAuthEnv.generated.ts'] },
     { run: ['packages/embed/scripts/generateThemeTokenIds.mjs', '--write'], writes: ['packages/embed/src/themeTokenIds.ts'] },
-    { run: ['packages/analytics/scripts/buildBrowserScript.mjs'], writes: ['packages/plugins/telemetry/src/analytics/browserScript.generated.ts'] },
+    { run: ['packages/visitor-script/scripts/buildBrowserScript.mjs'], writes: ['packages/plugins/telemetry/src/analytics/browserScript.generated.ts'] },
+    { run: ['apps/ui/scripts/generateDesktopStandaloneDocuments.mjs'], writes: ['apps/ui/src-tauri/src/web_app_standalone_documents.generated.rs'] },
     { run: ['apps/ui/tools/pdfjs/buildPdfjsWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/media/pdf/pdfjsWebViewBundle.generated.ts'] },
+    { run: ['apps/ui/tools/tiptap/buildTiptapWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/markdown/editor/bridge/tiptapWebViewBundle.generated.ts'] },
+    { run: ['apps/ui/tools/codemirror/buildCodeMirrorWebViewBundle.mjs'], writes: ['apps/ui/sources/components/ui/code/editor/bridge/codemirrorWebViewBundle.generated.ts'] },
+    { run: ['apps/ui/tools/xterm/buildXtermWebViewBundle.mjs'],
+      writes: ['Assets', 'Helpers'].map(part => `apps/ui/sources/components/terminal/xterm/webview/xtermWebView${part}.generated.ts`) },
+    { run: ['apps/ui/tools/mermaid/buildMermaidWebViewBundle.mjs'], writes: ['apps/ui/sources/components/markdown/mermaidWebViewBundle.generated'] },
     { run: ['apps/server/scripts/generatePublicProfileFontCoverage.mjs'],
       writes: ['apps/server/sources/app/account/profile/render/publicProfileFontCoverage.generated.ts'] },
   ],
@@ -52,7 +60,8 @@ export const generators = [
     { run: ['packages/plugin-sdk/scripts/generateActionTypeMap.mjs', '--write'],
       writes: ['packages/protocol/src/actions/clientRoutedActionIds.generated.ts', 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts', 'packages/plugin-sdk/src/actions/dtos/'] },
     { run: ['packages/plugin-sdk/scripts/apiSurfaceCli.mjs', '--write-source-projections'],
-      writes: ['packages/plugin-sdk/API.md', 'packages/plugin-sdk/src/index.browser.ts'] },
+      writes: ['packages/plugin-sdk/API.md', ...SDK_BROWSER_SPLIT_SPECIFIERS.map(specifier =>
+        'packages/plugin-sdk/' + apiSurfaceEntrypointBrowserSourceModule(specifier))] },
     { run: ['packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs', '--write-source-output'],
       writes: ['packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts'] },
     { run: ['packages/sdk/scripts/generateActions.ts', '--write'], writes: ['packages/sdk/src/actions/generated.ts'] },
@@ -64,6 +73,7 @@ export const generators = [
     { run: ['apps/website/scripts/i18n-dump-route-meta.mjs', '--write-locales'], writes: [website + 'routeMeta.en.json', 'apps/website/src/data/routeMetaI18n.ts'] },
     { run: () => ['apps/website/scripts/i18n-slice-overlays.mjs', '--refresh-content', ...slices()], writes: [website + 'slices/'] },
     { run: ['apps/website/scripts/generate-workflow-starters.mjs'], writes: ['apps/website/src/r11/generated/workflow-starter'] },
+    { run: ['apps/website/scripts/generate-agent-capabilities.mjs'], writes: ['apps/website/src/r11/generated/agent-capabilities.json'] },
   ],
   [
     { run: ['apps/website/scripts/i18n-extract.mjs'], writes: [website + 'en.json', website + 'dnt.json'] },
@@ -78,15 +88,34 @@ export const generators = [
 
 const owned = generators.flat().flatMap(({ writes }) => writes);
 
+/** The script that writes this file. */
+export const writerOf = path => generators.flat().find(({ writes }) => writes.some(start => path.startsWith(start)));
+
 /** Whether only a script writes this file. People also edit the package list and the website's texts by hand. */
 export const madeByScript = path => owned.some(start => path.startsWith(start))
   && !/\/package\.json$|^apps\/website\/src\/(?:i18n|data)\//u.test(path);
 
 const nameOf = ({ name, run }) => name ?? (typeof run === 'function' ? run() : run)[0].split('/').at(-1);
 
+/** The plugins that a failed writer refused, by their folder. It names all of them in one line of JSON. */
+export function refusedPlugins(output) {
+  const said = /"failures":(\[\{.*\])\}\s*$/mu.exec(output)?.[1];
+  try { return JSON.parse(said ?? '[]').map(({ packageName, diagnostic }) => ({ file: `packages/plugins/${packageName.split('/plugins-')[1]}/`, reason: `${packageName}: ${diagnostic.message}` })); } catch { return []; }
+}
+
+/** What a failed writer said. Node prints the line of code that threw before the error itself. */
+export function whyFailed(output, signal, code) {
+  const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
+  return (signal ?? lines.find(line => /^(?:Uncaught )?\w*Error(?: \[\w+\])?: /u.test(line)) ?? lines.find(line => /Error\b|stale|failed|FAILED|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-1000);
+}
+
 /** Runs the writers, or only the first groups. Returns the generated files that changed and the writers that failed. */
 export async function writeGenerated({ log = () => {}, groups = generators.length } = {}) {
   const failed = [];
+  // The writers start more than a hundred programs that read mostly the same source, so its translations are kept for the
+  // round. On 30 December 2026 looking at one plugin took 19 seconds without them and 9 with them.
+  const translations = mkdtempSync(join(tmpdir(), 'landed-translations-'));
+  const kept = { HAPPIER_SOURCE_RUNTIME_ONE_SHOT: '1', HAPPIER_SOURCE_RUNTIME_TRANSFORM_DIR: translations };
   const write = generator => new Promise(done => {
     const started = Date.now();
     const name = nameOf(generator);
@@ -94,23 +123,31 @@ export async function writeGenerated({ log = () => {}, groups = generators.lengt
     const child = spawn(process.execPath, ['--conditions=happier-source',
       '--import', resolve(root, 'packages/cli-common/registerSourceRuntime.mjs'), ...run],
     // Through the environment, because a writer's own child processes need the memory too.
-    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192', ...generator.env } });
+    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=8192', ...kept, ...generator.env } });
     let output = '';
     for (const stream of [child.stderr, child.stdout]) stream.setEncoding('utf8').on('data', text => { output += text; });
     child.on('error', error => { output += error; });
     child.on('close', (code, signal) => {
-      const lines = output.split('\n').map(line => line.trim()).filter(Boolean);
-      if (code !== 0) failed.push({ name, writes: generator.writes, reason: (signal ?? lines.find(line => /Error\b|stale|failed|"failures":\[\{/u.test(line)) ?? lines.at(-1) ?? `exit ${code}`).slice(-400) });
+      if (code !== 0) {
+        const plugins = refusedPlugins(output);
+        failed.push(...(plugins.length ? plugins : [{ reason: whyFailed(output, signal, code) }]).map(one => ({ name, writes: generator.writes, ...one })));
+      }
       log(`${code === 0 ? 'ok    ' : 'FAILED'} ${((Date.now() - started) / 1000).toFixed(1)} s  ${name}`);
       done();
     });
   });
   for (const group of generators.slice(0, groups)) await Promise.all(group.map(write));
+  rmSync(translations, { recursive: true, force: true });
   const changed = git('status', '--porcelain', '--untracked-files=all', '--no-renames', '-z').split('\0').filter(Boolean).map(row => row.slice(3));
   return { failed, changed: changed.filter(path => owned.some(start => path.startsWith(start))) };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Anything else, --help too, must not start writing.
+  if (process.argv.slice(2).some(arg => arg !== '--check')) {
+    console.error('Usage: node scripts/landed/generated.mjs [--check]');
+    process.exit(1);
+  }
   const { failed, changed } = await writeGenerated({ log: line => console.error(line) });
   for (const path of changed) console.log(`changed: ${path}`);
   for (const { name, reason } of failed) console.error(`${name}: ${reason}`);

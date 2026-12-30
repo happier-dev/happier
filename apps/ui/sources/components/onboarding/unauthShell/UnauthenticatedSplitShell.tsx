@@ -46,6 +46,8 @@ export type UnauthenticatedSplitShellProps = Readonly<{
      * Back navigation callback. If undefined, no back chevron is rendered.
      */
     onBack?: () => void;
+    backLocked?: boolean;
+    wizardBrowserBack?: boolean;
 
     /**
      * Controls the workflow pane's mobile padding. Use `fullBleed` only for
@@ -95,9 +97,9 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
     }, []);
     const presentation = props.workflowPresentation ?? 'padded';
     const measureColumn = presentation !== 'fullBleed';
-    // Only the Welcome's column on a computer places the planet. Its first layout comes before the first planet; coming
+    // Only the Welcome's column places the planet. Its first layout comes before the first planet; coming
     // back from a later step, the planet is already on its way when the column reports.
-    const placesPlanet = props.isWelcomeStep && !compact && measureColumn;
+    const placesPlanet = props.isWelcomeStep && measureColumn;
     const minLimb = placesPlanet ? welcomeMinLimb ?? (quietColumn ? undefined : null) : undefined;
     const planetState = props.planet ?? (props.isWelcomeStep ? 'welcome' : 'deep');
     return (
@@ -120,6 +122,8 @@ export const UnauthenticatedSplitShell = React.memo(function UnauthenticatedSpli
                 planetState={planetState}
                 showMobileWordmark={props.showMobileWordmark}
                 onBack={props.onBack}
+                backLocked={props.backLocked}
+                wizardBrowserBack={props.wizardBrowserBack}
                 transitionKey={props.stepId}
                 warmStepMotion={props.warmStepMotion}
                 presentation={presentation}

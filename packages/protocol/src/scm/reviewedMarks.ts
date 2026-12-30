@@ -2,7 +2,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, type ScmComparison } from './comparison.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import { buildScmChangeKeys, buildScmReviewScopeId } from './comparisonOccurrences.js';
+import { buildReviewUnits, buildScmChangeKeys, buildScmReviewScopeId } from './comparisonOccurrences.js';
+import type { ScmDiffArea, ScmWorkingEntry, ScmWorkingSnapshot } from './workingSnapshot.js';
 
 /** Workspace's existing Account JSON namespace owns mode admission and transition inventory. */
 export const SCM_REVIEWED_MARKS_KV_PREFIX = 'workspace:scm-reviewed:scope:';
@@ -155,7 +156,7 @@ export function projectScmViewedFiles(comparison: ScmComparison, record: ScmRevi
 }
 
 export function applyScmReviewedKeysIntent(scopeId: string, value: unknown, keys: readonly string[], reviewed: boolean,
-  comparison?: ScmComparison): ScmReviewedMarksRecord {
+  comparison?: ScmComparison, liveViewedFileKeys?: ReadonlyMap<string, readonly string[]>): ScmReviewedMarksRecord {
   const record = parseScmReviewedMarksRecordForId(scopeId, value);
   if (new Set(keys).size !== keys.length || keys.some(key => typeof key !== 'string' || key.length === 0)) {
     throw new ScmReviewedMarksError('reviewed_marks_invalid_selection', 'Marking requires unique content keys');
@@ -167,8 +168,11 @@ export function applyScmReviewedKeysIntent(scopeId: string, value: unknown, keys
   const viewed = new Map(record.viewedFiles?.map(file => [file.path, file]));
   if (!reviewed) {
     for (const [path, file] of viewed) if (file.changeKeys.some(key => selected.has(key))) viewed.delete(path);
-  } else if (comparison && comparison.source.kind !== 'pullRequest') {
-    for (const [path, changeKeys] of buildScmViewedFileKeys(comparison)) {
+  } else {
+    const viewedFileKeys = comparison
+      ? comparison.source.kind === 'pullRequest' ? undefined : buildScmViewedFileKeys(comparison)
+      : liveViewedFileKeys;
+    for (const [path, changeKeys] of viewedFileKeys ?? []) {
       if (changeKeys.some(key => selected.has(key)) && changeKeys.every(key => reviewedKeys.has(key))) {
         viewed.set(path, { path, changeKeys: [...changeKeys] });
       }
@@ -178,7 +182,49 @@ export function applyScmReviewedKeysIntent(scopeId: string, value: unknown, keys
   return { ...base, reviewedChangeKeys: [...reviewedKeys], ...(viewed.size ? { viewedFiles: [...viewed.values()] } : {}) };
 }
 
-export type ScmReviewedMarksSource = Readonly<{ repositoryRootPath: string; source: ScmComparison['source']; changeKeys: readonly string[] }>;
+export type ScmReviewedMarksSource = Readonly<{
+  repositoryRootPath: string; source: ScmComparison['source']; changeKeys: readonly string[];
+  viewedFileKeys?: ReadonlyMap<string, readonly string[]>;
+}>;
+
+/** The single live comparison that can prove the whole file was reviewed. */
+export function resolveScmLiveReviewedDiffArea(
+  snapshot: Readonly<{ capabilities?: Readonly<{ readDiffFile?: boolean; supportedDiffAreas?: readonly ScmDiffArea[] }> }>,
+  entry: Pick<ScmWorkingEntry, 'hasIncludedDelta' | 'hasPendingDelta'> & Readonly<{ stats: Readonly<{ isBinary: boolean }> }>,
+): ScmDiffArea | undefined {
+  if (entry.stats.isBinary || !snapshot.capabilities?.readDiffFile) return;
+  const areas = snapshot.capabilities.supportedDiffAreas ?? [];
+  const area = entry.hasPendingDelta && entry.hasIncludedDelta ? 'both' : entry.hasIncludedDelta ? 'included' : 'pending';
+  return areas.includes(area) ? area : areas.includes('both') ? 'both' : undefined;
+}
+
+/** Preserve file attribution from the live reads the existing Action already admits. */
+export async function readScmLiveReviewedMarksSource(params: Readonly<{
+  repositoryRootPath: string;
+  source: ScmComparison['source'];
+  snapshot: ScmWorkingSnapshot;
+  readDiff: (entry: ScmWorkingEntry, area: ScmDiffArea) => Promise<string>;
+}>): Promise<ScmReviewedMarksSource> {
+  const { snapshot, readDiff, repositoryRootPath, source } = params;
+  const groups = await Promise.all(snapshot.entries.map(async entry => {
+    const whole = source.kind === 'workingTree' ? resolveScmLiveReviewedDiffArea(snapshot, entry) : undefined;
+    // Changed on one side only, every view of the file shows that side's change: one read has all its keys.
+    const shownAreas = whole && !(entry.hasIncludedDelta && entry.hasPendingDelta) ? [whole] : snapshot.capabilities.supportedDiffAreas;
+    const areas = await Promise.all(shownAreas.map(async area => {
+      // One file that can't be read proves nothing about itself and must not refuse a mark in another.
+      const diff = await readDiff(entry, area).catch(() => null);
+      if (diff === null) return { wholeKeys: [], keys: [] };
+      const layer = area === 'both' ? 'combined' : area === 'included' ? 'staged' : entry.kind === 'untracked' ? 'untracked' : 'unstaged';
+      const keys = buildReviewUnits(entry.path, layer, diff).map(unit => unit.key);
+      // The page shows one side of a file without naming it in the key.
+      const shownKeys = layer === 'combined' ? keys : buildReviewUnits(entry.path, 'combined', diff).map(unit => unit.key);
+      return { wholeKeys: area === whole ? shownKeys : [], keys: layer === 'combined' ? keys : [...keys, ...shownKeys] };
+    }));
+    return { path: entry.path, keys: areas.flatMap(area => area.keys), wholeKeys: areas.flatMap(area => area.wholeKeys) };
+  }));
+  const viewedFileKeys = new Map(groups.filter(file => file.wholeKeys.length).map(file => [file.path, file.wholeKeys]));
+  return { repositoryRootPath, source, changeKeys: groups.flatMap(file => file.keys), viewedFileKeys };
+}
 export type ScmReviewedMarksSelection = Readonly<{ comparison: ScmComparison; source?: never } | { comparison?: never; source: ScmReviewedMarksSource }>;
 
 /** Both UI and agent Actions apply the same intent to the latest per-key CAS winner. */
@@ -213,7 +259,7 @@ export function createScmReviewedMarksRecordPort(params: ScmReviewedMarksSelecti
     if (keys.some(key => !allowedKeys.has(key))) throw new ScmReviewedMarksError('reviewed_marks_invalid_selection', 'Content keys do not belong to the displayed evidence');
     applyScmReviewedKeysIntent(scopeId, null, keys, reviewed);
     return writeScmReviewedMarksIntent({ transport: params.transport, parseSnapshot,
-      apply: record => applyScmReviewedKeysIntent(scopeId, record, keys, reviewed, selected.comparison) });
+      apply: record => applyScmReviewedKeysIntent(scopeId, record, keys, reviewed, selected.comparison, selected.source?.viewedFileKeys) });
   };
   return { read, setReviewed, setReviewedKeys, clear: () => { currentSelection(); return clearScmReviewedMarksRecord({ scopeId, transport: params.transport }); } };
 }

@@ -3,6 +3,7 @@ import { View } from 'react-native';
 
 import { SessionBoardDeclarativeContent } from '@/components/sessions/board/SessionBoardDeclarativeContent';
 import { resolveSessionBoardReplyHeight } from '@/components/sessions/board/sessionBoardItemHeight';
+import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { HostedHtmlSurfaceAdapter } from '@/components/ui/surfaces/hostedHtml/HostedHtmlSurfaceAdapter';
 import { useSessionCallerHostedHtmlRuntime } from '@/components/ui/surfaces/hostedHtml/useSessionCallerHostedHtmlRuntime';
@@ -25,9 +26,9 @@ type PreviewProps = Readonly<{
 export function ApprovalVisualPreview(props: PreviewProps): React.ReactElement | null {
     if (props.preview.kind === 'declarative') {
         return (
-            <SectionContentRow testID={`${props.testID}-row`}>
+            <ItemGroup><SectionContentRow testID={`${props.testID}-row`}>
                 <SessionBoardDeclarativeContent testID={props.testID} document={props.preview.document} actionBinding={null} />
-            </SectionContentRow>
+            </SectionContentRow></ItemGroup>
         );
     }
     return <ApprovalHtmlPreview key={props.artifactId} {...props} preview={props.preview} />;
@@ -48,7 +49,7 @@ function ApprovalHtmlPreview(props: PreviewProps & Readonly<{
         measuresIntrinsicHeight: true,
     })!.height;
     return (
-        <SectionContentRow testID={`${props.testID}-row`}>
+        <ItemGroup><SectionContentRow testID={`${props.testID}-row`}>
             <View testID={props.testID} style={{ height }}>
                 {runtime ? <HostedHtmlSurfaceAdapter
                     title={props.preview.title ?? t('sessionBoard.item.untitled')}
@@ -62,6 +63,6 @@ function ApprovalHtmlPreview(props: PreviewProps & Readonly<{
                     testID={`${props.testID}-hosted-html`}
                 /> : null}
             </View>
-        </SectionContentRow>
+        </SectionContentRow></ItemGroup>
     );
 }

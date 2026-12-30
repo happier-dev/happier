@@ -6,7 +6,8 @@ import {
   computeTeamCredentialSourceMemberKeyV1, createTeamCredentialDirectMaterialStoredV1,
   TeamCredentialDirectMaterialPayloadV1Schema,
 } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
-import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
+import { TeamCredentialResourceDiscoveryPageV1Schema, TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 
 import { prepareExecutionRunRuntimeProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerPreparation';
 import { createPluginReloadController } from '@/plugins/runtime/reload/controller';
@@ -31,24 +32,28 @@ it.each([
   { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false },
   { surface: 'detached Run', requester: 'guest', audience: 'custodian', admitted: false, teamHidden: true },
   { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, noModels: true },
+  { surface: 'detached Run', requester: 'guest', audience: 'guest', admitted: false, modelDenied: true },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true },
   // On another person's Machine only the key their own device opened counts; without it nothing else is asked.
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: true, lentKey: 'held' },
   { surface: 'Session', requester: 'guest', audience: 'guest', admitted: false, lentKey: 'gone' },
-  // Without the guest's sign-in this computer asks on the start their Home signed, once, for the Provider the key is for.
+  // The admitted guest's key and selected model suffice even without their sign-in or a model list.
   { surface: 'Session', requester: 'custodian', audience: 'guest', admitted: true, lentKey: 'held', signedStart: true },
   { surface: 'detached Run', requester: 'guest', audience: 'outsider', admitted: false },
-])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$lentKey)', async ({
-  surface, requester, audience, admitted, teamHidden, noModels, lentKey, signedStart,
+])('opens a $surface as $requester against the $audience-only Team offer ($admitted/$teamHidden/$noModels/$modelDenied/$lentKey)', async ({
+  surface, requester, audience, admitted, teamHidden, noModels, modelDenied, lentKey, signedStart,
 }) => {
   const controller = createPluginReloadController();
-  const fixture = await createManagedRunLaunchFixture({ controller });
+  const fixture = await createManagedRunLaunchFixture({ controller, catalogModels: [{
+    id: 'model-a', name: 'Model A', capabilities: { imageInput: 'unsupported' },
+  }] });
   const home = vi.spyOn(axios, 'request');
   const material = vi.spyOn(axios, 'post');
   const encryption = vi.spyOn(axios, 'get');
   try {
     const { machineId, agentTargetKey, agentId, happyHomeDir } = fixture;
     const application = readSessionTeamCredentialApplications(fixture)
+      .filter(row => 'implementationIdentity' in row)
       .find(row => row.implementationIdentity.pluginId === 'acme.managed-run');
     if (!application) throw new Error('Fixture Agent does not support the offered application');
     const selection = {
@@ -75,22 +80,38 @@ it.each([
     const signedReads: unknown[] = [];
     const daemonHome = 'https://installed-home.example';
     const serverHttpBaseUrl = requester === 'guest' ? 'https://requester-home.example' : daemonHome;
+    const providerUrl = 'https://provider.example/v1';
     const offerOwner = audience === 'guest' ? identities.requester : audience === 'custodian' ? identities.installed : identities.foreign;
     const recipientBearer = `Bearer ${offerOwner.credentials.token}`;
     // The Home HTTP boundary exposes the offer to exactly one bearer.
     home.mockImplementation(async config => {
-      expect(config.url).toBe(`${serverHttpBaseUrl}/v1/teams/credential-resources/entitled/list`);
-      expect(config.data).toMatchObject({ resourceId: selection.resourceId, executionMachineId: machineId });
+      expect(config.url).toBe(`${serverHttpBaseUrl}/v1/teams/credential-resources/entitled/discover`);
+      expect(config.data).toMatchObject({ resourceIds: [selection.resourceId], executionMachineId: machineId });
+      const applications = (config.data as { applications: Parameters<typeof matchesTeamCredentialProviderApplicationV1>[0][] }).applications;
       if (config.headers?.Authorization === recipientBearer) {
-        const data = noModels ? TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{ ...offered.resources[0],
+        if (modelDenied && config.data.brokerModel?.resourceId === selection.resourceId
+          && config.data.brokerModel.modelId === selection.modelId) {
+          return { status: 403, data: { error: 'model_not_allowed' } };
+        }
+        const data = noModels || modelDenied ? TeamCredentialResourceEntitledPageV1Schema.parse({ resources: [{ ...offered.resources[0],
           sourcePresentation: { kind: 'connected_service', service: { pluginId: 'acme.managed-run', localId: 'accounts' } },
           providerModels: [],
         }] }) : offered;
-        return { status: 200, data };
+        const applicationPages = applications.map(query => ({
+          resources: data.resources.map(resource => ({
+            ...resource,
+            sourcePresentation: resource.sourcePresentation ?? { kind: 'provider', provider: null },
+            providerModels: resource.providerModels.filter(row => matchesTeamCredentialProviderApplicationV1(query, row.application)),
+          })),
+          nextCursor: null,
+        }));
+        return { status: 200, data: TeamCredentialResourceDiscoveryPageV1Schema.parse({
+          resources: [], applicationPages, nextCursor: null, failures: [],
+        }) };
       }
       return teamHidden
         ? { status: 404, data: { error: 'not_found_or_not_visible' } }
-        : { status: 200, data: { resources: [], nextCursor: null } };
+        : { status: 200, data: { resources: [], applicationPages: applications.map(() => ({ resources: [], nextCursor: null })), nextCursor: null, failures: [] } };
     });
     const payload = TeamCredentialDirectMaterialPayloadV1Schema.parse({
       v: 1, domain: 'happier.team-credential-direct-material', homeServerIdentityId: 'home',
@@ -98,7 +119,7 @@ it.each([
       recipientAccountId: audience, sourceMember, sourceVersion,
       material: { kind: 'provider_api_key', value: 'fixture-direct-material',
         runtimeBinding: { provider: { identity: application.implementationIdentity, definitionRevision: 1 },
-          endpoints: [{ endpointTemplateId: application.endpointTemplateId, normalizedUrl: serverHttpBaseUrl,
+          endpoints: [{ endpointTemplateId: application.endpointTemplateId, normalizedUrl: providerUrl,
             protocol: application.protocol, publicHeaders: {}, credentialTransport }] } },
     });
     material.mockImplementation(async (url, body, config) => {
@@ -135,15 +156,24 @@ it.each([
     if (surface === 'Session') {
       const opened = openBinding({ ...selection, agentId, sessionId: identities.agentSession.sessionId,
         ...(lentKey ? { lentDirectMaterial: lentKey === 'held' ? payload : null } : {}),
-        ...(signedStart ? { homeDomainAction: async asked => { signedReads.push(asked.input); return offered; } } : {}),
+        ...(signedStart ? { homeDomainAction: async asked => { signedReads.push(asked.input); return { resources: [], nextCursor: null }; } } : {}),
         providerSettingsOperationContext: operation, signal: new AbortController().signal });
       if (lentKey) {
-        if (admitted) await (await opened).cleanup();
-        else await expect(opened).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
-        if (signedStart) {
-          expect(signedReads).toEqual([expect.objectContaining({ teamId: 'team', resourceId: selection.resourceId, application })]);
-          expect(home).not.toHaveBeenCalled();
+        if (admitted) {
+          const binding = await opened;
+          try {
+            expect(binding.providerBinding.model).toMatchObject({ id: selection.modelId, name: 'Model A',
+              capabilities: { imageInput: 'unsupported' } });
+            expect(binding.providerBinding.upstream).toMatchObject({ normalizedUrl: providerUrl });
+            expect(binding.additionalRedactionValues).toContain('fixture-direct-material');
+          } finally {
+            await binding.cleanup();
+          }
+        } else {
+          await expect(opened).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
         }
+        expect(signedReads).toEqual([]);
+        expect(home).not.toHaveBeenCalled();
         expect(material).not.toHaveBeenCalled();
         return;
       }
@@ -162,9 +192,18 @@ it.each([
         { readOperationContext: () => operation ?? null }),
     });
     if (!admitted) {
-      await expect(result.then(async launch => { await launch.cleanupOnExit?.(); })).rejects.toMatchObject(noModels
+      const expectedRefusal = noModels
         ? { code: 'team_credential_provider_selection_not_current' }
-        : { code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+        : modelDenied
+          ? { code: 'session_team_credential_binding_rejected', reason: 'model_not_allowed' }
+          : { code: 'session_team_credential_binding_rejected',
+              failureCause: { failureReason: 'permission_denied', providerErrorCode: 'access_removed' } };
+      await expect(result.then(async launch => { await launch.cleanupOnExit?.(); })).rejects.toMatchObject(expectedRefusal);
+      expect(home).toHaveBeenCalled();
+      for (const [request] of home.mock.calls) {
+        expect(request.headers?.Authorization).toBe(`Bearer ${identities.atHop.credentials.token}`);
+      }
+      if (modelDenied) expect(home).toHaveBeenCalledTimes(1);
       expect(material).not.toHaveBeenCalled();
       expect(encryption).not.toHaveBeenCalled();
       return;

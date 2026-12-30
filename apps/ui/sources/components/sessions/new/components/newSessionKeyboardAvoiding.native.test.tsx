@@ -138,8 +138,8 @@ vi.mock('@/components/sessions/new/components/PathSelectionList', () => ({
     PathSelectionList: () => null,
 }));
 
-vi.mock('@/components/profiles/ProfilesList', () => ({
-    ProfilesList: () => null,
+vi.mock('@/components/sessions/new/startAs/NewSessionStartAsContent', () => ({
+    NewSessionStartAsContent: () => null,
 }));
 
 vi.mock('@/components/ui/lists/Item', () => ({
@@ -279,7 +279,6 @@ function buildWizard() {
                 favoriteMachines: [],
                 selectedPath: '/tmp',
                 recentPaths: [],
-                usePathPickerSearch: false,
                 favoriteDirectories: [],
                 setFavoriteDirectories: () => {},
             }}

@@ -16,7 +16,7 @@ import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
 } from '@happier-dev/protocol/actions/externalActionApi';
 import * as React from 'react';
-import { Dimensions } from 'react-native';
+import { Animated, Dimensions, Platform } from 'react-native';
 import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { act } from 'react-test-renderer';
@@ -27,6 +27,7 @@ import { CurrentUiContextSnapshotV1Schema } from '@happier-dev/protocol/plugins/
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { setReducedMotionPreferenceOverride } from '@/hooks/ui/useReducedMotionPreference';
 import {
   createHomeGovernanceHarness,
   createAccountTokenForTests,
@@ -60,6 +61,16 @@ import { PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE } from '@/dev/testkit/fixture
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { ManagedMachinePresetCreateInputV1Schema, ManagedMachinePresetUpdateInputV1Schema, ManagedMachinePresetV1Schema, type ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import {
+  MachineSetupApplyInputV1Schema,
+  MachineSetupCombinedPlanInputV1Schema,
+  MachineSetupCombinedPlanResultV1Schema,
+  MachineSetupPlanInputV1Schema,
+  MachineSetupPlanResultV1Schema,
+  type MachineSetupApplyInputV1,
+  type MachineSetupPlanInputV1,
+} from '@happier-dev/protocol/machines/managed/actionsV1';
 import { openManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { publishMachineActivityForTest, publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -846,6 +857,35 @@ describe('reachable preset detail', () => {
       expect(onChanged).toHaveBeenCalledTimes(2);
     } finally { await hook.unmount(); await modalHost.unmount(); }
   });
+  it('reveals the typed preparation response and request ID on a failed build click', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+    const { ActionExecuteFailureSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found',
+      preset: createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } }) } });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, machineId: preset.controller.machineId,
+      installationId: preset.controller.installationId, tokenEpoch: 0, requesterInvocation: 'optional',
+      failure: result => ActionExecuteFailureSchema.parse(result),
+      execute: () => ({
+        ok: false, errorCode: 'native_build_failed', error: 'native_build_failed', requestId: 'fixture-build-request',
+        details: { kind: 'managedNative', nativeCause: { localCause: 'native_command_failed', command: 'create',
+          exitCode: 1, stderr: 'cannot write layer: no space left on device' } },
+      }),
+    });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.preparation.prepare')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('machine-preset.preparation.prepare');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machinePresets.prepareFailedCommand')));
+      expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull();
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain('cannot write layer: no space left on device');
+      expect(screen.getTextContent()).toContain('fixture-build-request');
+    } finally { await screen.unmount(); }
+  });
+
   it.each([false, true])('preset preparation shows Interrupted and Retry admits the current revision, while Stop uses the actual live builder (pool=%s)', async pooled => {
     const serverId = await seed(pooled);
     const scopeId = await seedConfiguration(serverId);
@@ -991,6 +1031,73 @@ describe('reachable preset detail', () => {
       expect(screen.getTextContent()).toContain(shown);
     } finally { await screen.unmount(); }
   });
+  it.each(['native_delete_blocked', 'fly_preparation_app_not_empty'])('shows retirement failure %s alongside the usable replacement', async code => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { replaceManagedMachinePresetPreparationV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
+    const artifact = { contributionRef: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, value: { image: 'replacement' } };
+    const ready = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain', content: stored.content, expectedOperationId: null,
+      prepared: { operationId: 'replacement-build', status: 'ready', code, artifact, artifactSizeBytes: 1024,
+        previousImage: { operationId: 'original-build', artifact: { ...artifact, value: { image: 'original' } },
+          cliIdentity: 'original-cli', cliBinaryPath: '/usr/local/bin/happier' },
+        binding: { machineId: 'prepare-host', cliIdentity: 'supplier-identity', credentialConfigurations: [], configuration: {
+          launch: { provider: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, choices: preset.launch.choices } } } } });
+    if (!ready) throw new Error('Expected the replacement preparation report');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: { ...stored, content: ready.content } } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull());
+      expect(screen.findByTestId('machine-preset.preparation.storage')).not.toBeNull();
+      expect(screen.getTextContent()).toContain('The previous image couldn’t be deleted.');
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain(code);
+    } finally { await screen.unmount(); }
+  });
+
+  it('shows a terminal image-build failure while the saved preset still reports building', async () => {
+    const serverId = await seed();
+    const scopeId = await seedConfiguration(serverId);
+    const { replaceManagedMachinePresetPreparationV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } = await import('@happier-dev/protocol/machines/managed/machinePresetActionsV1');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const stored = createPlainManagedMachinePresetFixture({ ...preset, preparation: { enabled: true } });
+    const operationId = 'terminal-build';
+    const prepared = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain', content: stored.content, expectedOperationId: null,
+      prepared: { operationId, status: 'building', binding: { machineId: 'prepare-host', cliIdentity: 'supplier-identity', credentialConfigurations: [],
+        configuration: { launch: { provider: preset.launch.provider, schemaVersion: preset.launch.schemaVersion, choices: preset.launch.choices } } } } });
+    if (!prepared) throw new Error('Expected the preparation binding');
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: { ...stored, content: prepared.content } } });
+    const error = { errorCode: 'native_build_failed', error: 'native_build_failed',
+      details: { kind: 'managedNative', nativeCause: { localCause: 'native_command_failed', command: 'create',
+        exitCode: 1, stderr: 'cannot write layer: no space left on device' } } };
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+    const answer = createDeferred<unknown>();
+    const snapshot = ActionOperationSnapshotV1Schema.parse({ version: 1, operationId, revision: 2,
+      actionId: MACHINE_PRESET_PREPARE_ACTION_ID_V1, state: 'failed', scope: { accountId: 'owner', machineId: 'prepare-host' },
+      title: 'Prepare preset', createdAt: 1, startedAt: 1, settledAt: 2, cancellation: 'supported', error });
+    const rpc = boundary.rpc.getMockImplementation();
+    boundary.rpc.mockImplementation(async request => request.method === ACTION_OPERATION_RPC_METHODS_V2.get
+      ? answer.promise : rpc?.(request));
+    const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: ACTION_OPERATION_RPC_METHODS_V2.get, machineId: 'prepare-host', payload: { operationId, waitForTerminal: true },
+      })));
+      await act(async () => actionOperationStore.mergeSnapshots({ serverId: scopeId, snapshots: [snapshot] }));
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('machinePresets.prepareFailedCommand')));
+      expect(screen.findByTestId('machine-preset.preparation.retry')).not.toBeNull();
+      await screen.pressByTestIdAsync('machine-preset.preparation-details-toggle');
+      expect(screen.getTextContent()).toContain('cannot write layer: no space left on device');
+    } finally {
+      await screen.unmount();
+      answer.resolve({ kind: 'not_found' });
+      actionOperationStore.reset();
+    }
+  });
+
   it('offers the existing in-place Review when preset preparation Stop awaits approval and cancels its actual builder after confirmation', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);
@@ -1161,6 +1268,24 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('explains why a saved Team-funded cloud size cannot be started', async () => {
+    const serverId = await seed();
+    const teamId = 'team-funding';
+    const cloud = createPlainManagedMachinePresetFixture({ id: preset.id, homeId: preset.homeId, revision: 1, name: 'Saved small computer',
+      owner: { kind: 'account', accountId: 'owner' }, funding: { kind: 'home', size: 'small', teamId } });
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: cloud } });
+    harness.answer(serverId, 'GET /v1/machines/managed/cloud-computers', { body: {
+      sizes: [], sources: [],
+      sizePolicyRefusals: [{ size: 'small', teamId, code: 'team_compute_policy_excluded' }],
+    } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={cloud.id} />);
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.description)
+        .toBe(t('session.startFailure.cause.team_compute_policy_excluded')));
+      expect(screen.tree.findByType(MachinePresetDetail).props.model.onCreateOne).toBeUndefined();
+    } finally { await screen.unmount(); }
+  });
+
   it('edits an encrypted cloud computer Setup and preserves funding and saved machine policy', async () => {
     const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
     const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
@@ -1223,6 +1348,156 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each(['encrypted personal', 'Team Use'] as const)('sets up selected Machines from a saved %s preset', async (kind) => {
+    const { bindHomeDomainActionHttpRequestV1 } = await import('@happier-dev/protocol/actions/homeDomainActionFamily');
+    const { projectManagedMachinePresetForRecipientV1 } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+    const homeId = 'srv_saved_setup';
+    const home = { name: 'Saved setup Home', serverUrl: 'https://saved-setup.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true };
+    const id = 'saved-build-setup';
+    const revision = 7;
+    const script = 'echo saved build setup';
+    const content = { v: 1 as const, name: 'Build tools', setup: { scripts: [{ body: script, affects: 'none' as const }] } };
+    let serverId: string;
+    let stored: ManagedMachinePresetV1;
+    if (kind === 'encrypted personal') {
+      const { createEncryptionFromAuthCredentials } = await import('@/auth/encryption/createEncryptionFromAuthCredentials');
+      const { addSealingAccountHomeForTests } = await import('@/dev/testkit/harness/accountResourceRecipient');
+      const credentials = { token: createAccountTokenForTests('owner', { currentAccount: true }),
+        secret: encodeBase64(new Uint8Array(32).fill(44), 'base64url') };
+      const encryption = await createEncryptionFromAuthCredentials(credentials);
+      const account = await addSealingAccountHomeForTests(harness, { ...home, credentials });
+      serverId = account.serverId;
+      const recipient = createManagedPresetRecipientCensusFixture({
+        accountId: 'owner', currentness: account.currentness, contentPublicKey: encryption.contentDataKey,
+      });
+      const sealed = await sealManagedPresetForFixtureAccount({ homeId, accountId: 'owner', encryption,
+        preset: { presetId: id, content, recipientCensus: [recipient], randomBytes: length => new Uint8Array(length).fill(45) } });
+      stored = ManagedMachinePresetV1Schema.parse({ id, homeId, revision, owner: { kind: 'account', accountId: 'owner' },
+        contentEncryptionMode: 'e2ee', ...sealed });
+    } else {
+      serverId = await harness.addHome({ ...home, accountEncryptionMode: 'plain', teamsEnabled: true });
+      stored = createPlainManagedMachinePresetFixture({ id, homeId, revision, name: content.name,
+        owner: { kind: 'team', teamId: 'team-1' }, setup: content.setup });
+      harness.answer(serverId, bindHomeDomainActionHttpRequestV1('teams.get', { v: 1, teamId: 'team-1' }).path, {
+        body: teamSummaryFixture({ name: 'Platform', viewerRole: 'member', capabilities: teamCapabilitiesFixture({ manageSettings: false }) }),
+      });
+    }
+    harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: stored } });
+    harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    harness.answer(serverId, '/v1/kv/bulk', { body: { values: [] } });
+
+    const online = ['setup-first', 'setup-second'];
+    const fallback = 'setup-third';
+    const selected = kind === 'Team Use' ? [...online, fallback] : online;
+    const relay = { machineId: online[0]!, additionalMachines: selected.slice(1).map(machineId => ({ machineId })),
+      tokenEpoch: 0, requesterInvocation: 'optional' as const };
+    const effects: MachineSetupPlanInputV1[] = [];
+    const applies: MachineSetupApplyInputV1[] = [];
+    let offline: string | null = null;
+    const plan = (input: MachineSetupPlanInputV1) => {
+      const sources = input.sources ?? [{ kind: 'direct' as const, setup: {} }];
+      const sourceIndex = sources.findIndex(source => source.kind === 'accountPresetOpaque');
+      if (input.mode === 'effects') effects.push(input);
+      return MachineSetupPlanResultV1Schema.parse({
+        desiredRevision: 3, sources, exclusions: [], support: [], recipePlans: [],
+        ...(sourceIndex < 0 ? {} : {
+          resolvedSources: sources.map(source => source.kind === 'accountPresetOpaque'
+            ? { ...source, presetContent: projectManagedMachinePresetForRecipientV1({ ...stored, recipientAccountId: 'owner' }) }
+            : source),
+          review: { target: { homeId, machineId: input.machineId }, administratorRequired: false, downtime: 'none',
+            steps: [{ planIndex: 0, stepId: 'setup-script', label: 'Saved build script' }],
+            presetUpdateEffects: { toolchain: false, scripts: [{ sourceIndex, scriptIndex: 0 }] } },
+        }),
+      });
+    };
+    await answerExternalActionAccountForHome(harness, serverId, {
+      ...relay, actionId: MACHINE_SETUP_PLAN_ACTION_ID_V1,
+      execute(input) {
+        const combined = MachineSetupCombinedPlanInputV1Schema.safeParse(input);
+        if (!combined.success) return plan(MachineSetupPlanInputV1Schema.parse(input));
+        return MachineSetupCombinedPlanResultV1Schema.parse({
+          targets: combined.data.targets.map(target => target.machineId === offline
+            ? { homeId, machineId: target.machineId, status: 'unavailable', reason: 'offline', errorCode: 'machine_offline' }
+            : { homeId, machineId: target.machineId, plan: plan(target) }),
+          review: { machineId: combined.data.machineId, machines: combined.data.targets.map(target =>
+            ({ machineId: target.machineId, online: target.machineId !== offline })) },
+        });
+      },
+    });
+    await answerExternalActionAccountForHome(harness, serverId, {
+      ...relay, actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+      execute(input) {
+        applies.push(MachineSetupApplyInputV1Schema.parse(input));
+        return { operationId: `setup-op-${applies.length}` };
+      },
+    });
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    const { storage } = await import('@/sync/domains/state/storage');
+    await storage.getState().activateSettingsScope(scope);
+    await publishMachineInventoryForTest(scope, selected.map(machineId => createMachineFixture({ id: machineId, activeAt: Date.now() })));
+    if (kind === 'Team Use') {
+      const currentHome = await harness.addHome({ name: 'Current Home', serverUrl: 'https://current-setup.example.test',
+        serverIdentityId: 'srv_current_setup', accountId: 'viewer', currentAccount: true, accountEncryptionMode: 'plain' });
+      const currentScope = { serverId: resolveServerProfileScopeIdForIdentifier(currentHome), accountId: 'viewer' };
+      await storage.getState().activateSettingsScope(currentScope);
+      await publishMachineInventoryForTest(currentScope, [createMachineFixture({ id: 'other-home-machine', activeAt: Date.now() })]);
+    }
+
+    const screen = await renderSettingsView(<ModalProvider><MachinePresetView serverId={serverId} presetId={id} /></ModalProvider>);
+    const primary = 'machine-preset.detail.receipt:primary';
+    const picker = () => screen.root.findAll(node => node.props.filter?.testID === 'store.software.review.machine')[0]?.props.filter;
+    const openAndSelect = async (ids: readonly string[]) => {
+      await screen.pressByTestIdAsync(primary);
+      // The test renderer has no popover anchor. Select each real picker option through its selection event.
+      await waitForHomeGovernance(() => expect(picker()?.options).toEqual(expect.arrayContaining(
+        ids.map(machineId => expect.objectContaining({ id: machineId })))));
+      expect(picker().options).not.toContainEqual(expect.objectContaining({ id: 'other-home-machine' }));
+      for (const machineId of ids) await act(async () => picker().onChange(machineId));
+    };
+    const expectSavedTargets = (targets: readonly (MachineSetupPlanInputV1 | MachineSetupApplyInputV1['targets'][number])[],
+      ids: readonly string[]) => {
+      const savedSource = { kind: 'accountPresetOpaque', presetId: id, presetRevision: revision,
+        contentEncryptionMode: stored.contentEncryptionMode };
+      expect(targets.map(({ machineId }) => machineId)).toEqual(ids);
+      for (const { sources } of targets) {
+        expect(sources?.find(source => source.kind === 'accountPresetOpaque')).toEqual(savedSource);
+        expect(JSON.stringify(sources)).not.toContain(script);
+      }
+    };
+    try {
+      await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.name).toBe(content.name));
+      if (kind === 'Team Use') expect(screen.findByTestId('machine-preset.edit')).toBeNull();
+      else expect(screen.findByTestId('machine-preset.edit')).not.toBeNull();
+      await openAndSelect(selected);
+      if (kind === 'Team Use') offline = fallback;
+      await screen.pressByTestIdAsync('store.software.review.prepare');
+      await waitForHomeGovernance(() => {
+        for (const machineId of online) expect(screen.findByTestId(`store.software.review.target.${machineId}`)).not.toBeNull();
+      });
+      expectSavedTargets(effects, online);
+      if (kind === 'Team Use') {
+        expect(screen.findByTestId(`store.software.review.unavailable.${homeId}.${fallback}`)).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('machinePresets.setup.review.leftOutOffline', { home: home.name }));
+      }
+      await screen.pressByTestIdAsync('store.software.review.install');
+      await waitForHomeGovernance(() => expect(applies).toHaveLength(1));
+      expectSavedTargets(applies[0]!.targets, online);
+      expect(applies[0]!.targets.map(target => target.preset)).toMatchObject(online.map(() => ({ id, revision })));
+
+      if (kind === 'Team Use') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.review.install')).toBeNull());
+        offline = null;
+        await screen.pressByTestIdAsync(`store.software.review.retry.${fallback}`);
+        await waitForHomeGovernance(() => expect(screen.findByTestId(`store.software.review.target.${fallback}`)).not.toBeNull());
+        expectSavedTargets(effects.slice(online.length), [fallback]);
+        await screen.pressByTestIdAsync('store.software.review.install');
+        await waitForHomeGovernance(() => expect(applies).toHaveLength(2));
+        expectSavedTargets(applies[1]!.targets, [fallback]);
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('holds the preset page itself while its first read runs, then lands the preset in place', async () => {
     const serverId = await seed();
     await seedConfiguration(serverId);
@@ -1235,11 +1510,21 @@ describe('reachable preset detail', () => {
     const read = createDeferred<void>();
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: setupOnly }, respondAfter: read.promise });
     harness.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+    const previousPlatform = Platform.OS;
+    const loop = vi.spyOn(Animated, 'loop');
+    Platform.OS = 'ios';
+    setReducedMotionPreferenceOverride(true);
+    onTestFinished(() => {
+      Platform.OS = previousPlatform;
+      setReducedMotionPreferenceOverride(null);
+      loop.mockRestore();
+    });
     const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={setupOnly.id} />);
     try {
       await waitForHomeGovernance(() => expect(screen.findByTestId('machine-preset.loading')).not.toBeNull());
       // The preset's own header holds its place, not a generic "Machine presets" page that the preset then replaces.
       expect(screen.findByTestId('machine-preset.detail.header-held')).not.toBeNull();
+      expect(loop).not.toHaveBeenCalled();
       expect(screen.findByTestId('machine-preset.read-state')).toBeNull();
       read.resolve();
       await waitForHomeGovernance(() => expect(screen.tree.findByType(MachinePresetDetail).props.model.name)
@@ -2005,7 +2290,9 @@ describe('reachable preset detail', () => {
     ).not.toBeNull();
     expect(screen.findByTestId('machine-preset.edit')).not.toBeNull();
     expect(screen.findByTestId('machine-preset.detail.archive')).not.toBeNull();
-    await act(async () => storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, managedMachineCreationEnabled: true }, 2));
+    await act(async () => {
+        storage.getState().applySettingsForScope(scope, { ...storage.getState().settings, managedMachineCreationEnabled: true }, 2);
+    });
     await waitForHomeGovernance(() =>
       expect(
         screen.findByTestId('machine-preset.detail.createOne'),
@@ -3019,7 +3306,7 @@ describe('reachable preset detail', () => {
     },
   );
 
-  it('preserves an edited launch after rejection and revision conflict, then saves through normal approval', async () => {
+  it('keeps an edited launch through rejection and conflict, then refreshes and saves through normal approval', async () => {
     const serverId = await seed();
     const scopeId = await seedConfiguration(serverId);
     await harness.requireUiApproval(serverId, 'machines.presets.update');
@@ -3066,7 +3353,8 @@ describe('reachable preset detail', () => {
     await waitForHomeGovernance(() => expect(modalHost.findByTestId('actions.confirmation-review.decision-approve')).not.toBeNull());
       expect(harness.artifacts(serverId).list()).toEqual([]);
     harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, revision: 4 }) },
+      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, revision: 4,
+        launch: { ...preset.launch, choices: { cpu: 3 } } }) },
     });
     await act(async () =>
       publishHomeAccountChange(scopeId, [preset.id], {
@@ -3089,13 +3377,11 @@ describe('reachable preset detail', () => {
     );
     expect(screen.findByTestId('managed-config.field:cpu')?.props.value).toBe('4');
     expect(route.replace).not.toHaveBeenCalled();
-    harness.answer(serverId, '/v1/machines/presets/get', {
-      body: { kind: 'found', preset: createPlainManagedMachinePresetFixture({ ...preset, revision: 4 }) },
-    });
-    const readsBeforeReview = harness.requestsFor('/v1/machines/presets/get').length;
-    await act(async () => screen.pressByTestId('managed-config.error-action'));
-    await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(readsBeforeReview + 1));
-    expect(screen.findByTestId('managed-config.field:cpu')?.props.value).toBe('4');
+    const readsBeforeRefresh = harness.requestsFor('/v1/machines/presets/get').length;
+    await screen.pressByTestIdAsync('managed-config.preset-changed-action');
+    await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.field:cpu')?.props.value).toBe('3'));
+    expect(harness.requestsFor('/v1/machines/presets/get')).toHaveLength(readsBeforeRefresh);
+    await editPresetCpu(screen);
     harness.answer(serverId, '/v1/machines/presets/update', {
       body: {
         kind: 'saved',
@@ -3544,7 +3830,7 @@ describe('reachable preset detail', () => {
     const scope = { serverId: scopeId, accountId: 'owner' };
     const testID = 'machine-preset.project-files.git-account';
     const screen = await renderSettingsView(<MachinePresetView serverId={scopeId} presetId={preset.id} />);
-    const menu = (mounted: typeof screen) => mounted.findAllByType<typeof DropdownMenu>(DropdownMenu)
+    const menu = (mounted: typeof screen) => mounted.findAllByType(DropdownMenu)
       .find(node => node.props.testID === `${testID}:menu`);
     try {
       if (kind === 'first') {
@@ -3556,7 +3842,10 @@ describe('reachable preset detail', () => {
       } else {
         await waitForHomeGovernance(() => expect(menu(screen)).toBeDefined());
         await act(async () => menu(screen)!.props.onOpenChange!(true));
-        const choices = () => menu(screen)?.props.items.filter(item => item.category === 'targets') ?? [];
+        const choices = () => {
+          const items: React.ComponentProps<typeof DropdownMenu>['items'] = menu(screen)?.props.items ?? [];
+          return items.filter(item => item.category === 'targets');
+        };
         await waitForHomeGovernance(() => expect(choices()).toEqual([expect.objectContaining({ title: mine.displayName, disabled: false })]));
         await act(async () => menu(screen)!.props.onSelect(choices()[0]!.id));
         if (kind === 'reconnect') await waitForHomeGovernance(() => expect(show.mock.lastCall?.[0]).toMatchObject({

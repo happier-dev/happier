@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, DeploymentTargetLinkInputV1Schema,
     DeploymentTargetLinksListResultV1Schema, DeploymentReceiptListResultV1Schema } from '@happier-dev/protocol';
+import { DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import { db, getDbProviderFromEnv, initDbMysql, initDbPostgres } from '@/storage/db';
@@ -745,6 +746,52 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
         } finally { await app.close(); }
     });
 
+    it('ranks the guest’s granted receipt Links before applying the batch page limit', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const guest = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+            { serverId, requestKey: randomUUID(), name: 'Shared native receipt history', audience: [] }));
+        if (!source.ok) throw new Error(source.error);
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: 'v1:other:deployment-target-link.v1', headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Shared Link' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({})),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const content = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
+            createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', ...content } });
+        const linkIds = [randomUUID(), randomUUID(), randomUUID()] as const;
+        await db.deploymentTargetLink.createMany({ data: linkIds.map((id, index) => ({ id, environmentId: environment.id,
+            role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'configured',
+            createdByAccountId: owner.id, ...content, contentArtifactId: index === 0 ? artifact.id : null,
+            predecessorTargetLinkId: index === 1 ? linkIds[0] : undefined })) });
+        await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id,
+            accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const ids = ['0', '1', '2', '3'].map(prefix => prefix + randomUUID());
+        const requestedAt = new Date('2026-12-28T09:00:00.123Z');
+        const settledAt = new Date('2026-12-28T09:00:01.456Z');
+        await db.deployment.createMany({ data: [
+            { id: ids[0]!, targetLinkId: linkIds[0], requestedAt, settledAt },
+            { id: ids[1]!, targetLinkId: linkIds[1], requestedAt, settledAt },
+            { id: ids[2]!, targetLinkId: linkIds[2], requestedAt, settledAt: new Date(settledAt.getTime() + 1) },
+            { id: ids[3]!, targetLinkId: linkIds[0], requestedAt: new Date(requestedAt.getTime() - 1), settledAt },
+        ].map(row => ({ ...row, environmentId: environment.id, operation: 'deploy', state: 'succeeded',
+            requestKey: randomUUID(), actionOperationId: randomUUID(), requestedByAccountId: owner.id, ...content })) });
+
+        const app = createAuthenticatedTestApp();
+        registerDeploymentRoutes(app);
+        try {
+            const response = await app.inject({ method: 'POST', url: DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1,
+                headers: { 'x-test-user-id': guest.id }, payload: { serverId, environmentIds: [environment.id],
+                    orderBy: 'settledAt', limitPerEnvironment: 1, requestedAtFromMs: requestedAt.getTime() } });
+            expect(response.statusCode, response.body).toBe(200);
+            expect(DeploymentReceiptReadBatchResultV1Schema.parse(response.json())).toMatchObject({
+                ok: true, results: [{ environmentId: environment.id, nextCursor: ids[1],
+                    items: [{ id: ids[1], requestedAtMs: requestedAt.getTime(), settledAtMs: settledAt.getTime() }] }],
+            });
+        } finally { await app.close(); }
+    });
+
     it('opens one demanded prune-history Artifact through the selected target lineage on the native provider', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
@@ -974,11 +1021,12 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('exact Machine 
             const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
                 serverId, requestKey: randomUUID(), name: 'Native link source', owner: scope }));
             if (!source.ok) throw new Error(source.error);
+            const environmentContent = await content('deployment-environment.v1');
             const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
                 createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
-                controllerMachineId: controller.id, ...await content('deployment-environment.v1') } });
+                controllerMachineId: controller.id, ...environmentContent } });
             const reference = await content('deployment-target-link.v1');
-            if (scope.kind === 'team') for (const ref of [environment, reference]) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
+            if (scope.kind === 'team') for (const ref of [environmentContent, reference]) await db.artifactGrant.create({ data: { ...teamResourceGrantFixture({ teamId: team.id, accessLevel: 'admin', createdByAccountId: owner.id }), artifactId: ref.contentArtifactId } });
             const input = DeploymentTargetLinkInputV1Schema.parse({ serverId, environmentId: environment.id, expectedRevision: 1,
                 role: 'data', source: { kind: 'plugin', contribution: { pluginId: 'example.deploy', localId: 'database' } },
                 targetId: 'example.deploy/database', targetKind: 'database', machines: [], machineId: machine.id,

@@ -23,7 +23,8 @@ it('settles as dismissed when the picker list itself asks to close (Close comman
         { projectKey: { id: 'project-a' }, serverId: 'server-a', machineId: 'machine-a', rootPath: '/a', reachable: true, worktrees: [] },
     ]);
     // SelectionList routes its own Close command and Escape through `onRequestClose`.
-    props?.onRequestClose();
+    if (!props?.onRequestClose) throw new Error('Missing placement picker close handler');
+    props.onRequestClose();
     expect(await presentation.result).toBeNull();
     expect(hide).toHaveBeenCalledWith('placement-picker');
 });

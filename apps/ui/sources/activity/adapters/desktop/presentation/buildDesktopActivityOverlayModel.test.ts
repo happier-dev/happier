@@ -592,6 +592,7 @@ describe('buildDesktopActivityOverlayModel', () => {
                         title: 'Primary session',
                         summary: 'Turn finished. Open the session to continue.',
                         openActionIdentifier: 'open-session:session-primary',
+                        completedAtMs: 900,
                         variant: 'turn_complete',
                         autoDismissMs: 15000,
                         sticky: false,
@@ -649,7 +650,7 @@ describe('buildDesktopActivityOverlayModel', () => {
                 kind: 'completion_state',
                 id: activityInstanceKey(
                     { serverId: 'server-1', sessionId: 'session-primary' },
-                    'completion',
+                    'completion:900',
                 ),
                 variant: 'turn_complete',
                 autoDismissMs: 15000,
@@ -750,6 +751,7 @@ describe('buildDesktopActivityOverlayModel', () => {
                         title: 'Home A session',
                         summary: 'Ready',
                         openActionIdentifier: 'open-session:shared-session?serverId=server-a',
+                        completedAtMs: 900,
                         variant: 'turn_complete',
                         autoDismissMs: 15_000,
                         sticky: false,
@@ -760,6 +762,7 @@ describe('buildDesktopActivityOverlayModel', () => {
                         title: 'Home B session',
                         summary: 'Ready',
                         openActionIdentifier: 'open-session:shared-session?serverId=server-b',
+                        completedAtMs: 900,
                         variant: 'turn_complete',
                         autoDismissMs: 15_000,
                         sticky: false,
@@ -775,11 +778,11 @@ describe('buildDesktopActivityOverlayModel', () => {
         expect(completionCards.map((card) => card.id)).toEqual([
             activityInstanceKey(
                 { serverId: 'server-a', sessionId: 'shared-session' },
-                'completion',
+                'completion:900',
             ),
             activityInstanceKey(
                 { serverId: 'server-b', sessionId: 'shared-session' },
-                'completion',
+                'completion:900',
             ),
         ]);
         expect(completionCards.map((card) => card.serverId)).toEqual(['server-a', 'server-b']);
@@ -797,6 +800,7 @@ describe('buildDesktopActivityOverlayModel', () => {
                         title: 'Exact Home session',
                         summary: 'Ready',
                         openActionIdentifier: 'open-session:shared-session?serverId=server-a',
+                        completedAtMs: 900,
                         variant: 'turn_complete',
                         autoDismissMs: 15_000,
                         sticky: false,
@@ -807,6 +811,7 @@ describe('buildDesktopActivityOverlayModel', () => {
                         title: 'Legacy unscoped session',
                         summary: 'Ready',
                         openActionIdentifier: 'open-session:legacy',
+                        completedAtMs: 900,
                         variant: 'turn_complete',
                         autoDismissMs: 15_000,
                         sticky: false,
@@ -818,8 +823,8 @@ describe('buildDesktopActivityOverlayModel', () => {
 
         const completionCards = model.expanded.cards?.filter((card) => card.kind === 'completion_state') ?? [];
         expect(completionCards.map((card) => card.id)).toEqual([
-            activityInstanceKey(exactAddress, 'completion'),
-            activityInstanceKey({ serverId: null, sessionId: legacySessionId }, 'completion'),
+            activityInstanceKey(exactAddress, 'completion:900'),
+            activityInstanceKey({ serverId: null, sessionId: legacySessionId }, 'completion:900'),
         ]);
         expect(new Set(completionCards.map((card) => card.id)).size).toBe(2);
     });

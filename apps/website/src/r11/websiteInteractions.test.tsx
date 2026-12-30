@@ -33,7 +33,7 @@ it('shows simultaneous Team limits without offering account rotation', () => {
     const limits = page.querySelector('#limits')!;
     expect(limits.querySelector('[data-bars-replay]')).toBeNull();
     expect(limits.querySelectorAll('.ed-cmp li')).toHaveLength(3);
-    expect(parse(renderEditorialHtml('agents', agents)).querySelector('#rotation .trk__f')).toBeTruthy();
+    expect(parse(renderEditorialHtml('agents', agents)).querySelector('#rotation .sc-facts')).toBeTruthy();
 });
 
 it.each([['agents', agents], ['workflows', workflows]] as const)('exposes active ledger Copy controls on %s', (slug, data) => {

@@ -1,3 +1,4 @@
+import { isHappierCloudHomeOrigin } from '@happier-dev/cli-common/happierCloud';
 import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -8,6 +9,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
+import { homeSignInMethodTitle } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import { useHomeAuthenticationCertificate } from '@/components/account/auth/useHomeAuthenticationCertificate';
 import { useHomeEntryCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
 import { useExactSavedHomeAuthenticationCatalog } from '@/components/account/auth/useExactSavedHomeAuthenticationCatalog';
@@ -97,7 +99,7 @@ export function HomeSignInPane(props: Readonly<{
     });
     const homeCertificate = useHomeAuthenticationCertificate(target, chosen === null && model.actions.some(({ action }) => (
         action.kind === 'authenticate' && action.request.execution.kind === 'mtls'
-    )));
+    )), catalog);
     const homeCertificateProblem = useHomeEntryCertificateProblem(profile, catalog.certificateFailure, catalog.retry);
     const viewModel = projectWelcomeEntryViewModel(model, {
         options: {
@@ -117,6 +119,7 @@ export function HomeSignInPane(props: Readonly<{
         terminalWaiting: false,
         returningGreeting: NO_RETURNING_GREETING,
         hasHome: true,
+        isHappierCloud: isHappierCloudHomeOrigin(profile.serverUrl),
         serviceName: null,
         homeCertificate,
         homeCertificateProblem,
@@ -261,7 +264,7 @@ export function HomeSignInPane(props: Readonly<{
                 />
             ) : (
                 <WelcomeEntryView model={viewModel} compact={compact} waysLeading={showWays && keyAction ? [{
-                    testID: 'welcome-home-key', iconName: 'key', title: t('welcome.continueWithKey'),
+                    testID: 'welcome-home-key', iconName: 'key', title: homeSignInMethodTitle('key_challenge'),
                     disabled: pendingActionId !== null, onPress: () => setChosen(keyAction),
                 }] : undefined} interaction={{
                     admission,

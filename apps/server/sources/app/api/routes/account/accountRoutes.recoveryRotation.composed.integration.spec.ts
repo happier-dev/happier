@@ -10,6 +10,10 @@ import {
     createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2,
     type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -21,7 +25,7 @@ import { buildDiscussionMutationRequestBodyV1, DISCUSSION_EXACT_MESSAGE_KEY_CONT
 import { DiscussionAttachmentReadResponseV1Schema } from '@happier-dev/protocol/discussions/attachments';
 import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { deriveDiscussionMutationEqualityTagV1, serializeDiscussionMutationEqualityIntentV1 } from '@happier-dev/protocol/discussions/equality';
-import { prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionTaskWrappedKeyV1, prepareTaskDiscussionKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { bindTaskResourcePathV1, type TaskResourceClientOptionsV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
 import { DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
@@ -58,6 +62,10 @@ import {
 } from '@happier-dev/protocol/machines/identity/contentRootUpgradeV1';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, AccountApiTokensListActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { withApiTokenApprovalSettingsV1 } from '@happier-dev/protocol/auth/apiTokenChildStatementV1';
+import { buildEmbedParentGrantV1, EmbedConfigV1Schema } from '@happier-dev/protocol/embed';
+import { signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -95,6 +103,7 @@ import { withAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerTerminalAuthRequestRoutes } from '../auth/registerTerminalAuthRequestRoutes';
 import { resolveTerminalAuthRequestPolicyFromEnv } from '../auth/terminalAuthRequestPolicy';
 import { registerNativeEmailPasswordRoutes } from '../auth/registerNativeEmailPasswordRoutes';
+import { registerAccountApiTokenManagementRoutes } from '../auth/registerAccountApiTokenManagementRoutes';
 import { registerKeyChallengeAuthRoute } from '../auth/registerKeyChallengeAuthRoute';
 import { machinesRoutes } from '../machines/machinesRoutes';
 import { registerExternalActionRoutes } from '../actions/registerExternalActionRoutes';
@@ -559,7 +568,7 @@ describe('Account recovery key rotation', () => {
     it.each([
         'https://rotation.example.test',
         '',
-    ])('preserves admitted Task and Discussion reads after replacing a passwordless Account recovery key at the address "%s"', async (address) => {
+    ])('preserves admitted Task and Discussion reads and edits after replacing a passwordless Account recovery key at the address "%s"', async (address) => {
         harness.resetEnv({ HAPPIER_PUBLIC_SERVER_URL: address, HAPPIER_FEATURE_TEAMS__ENABLED: '1' });
         const fixture = await createRotationAccountFixture(false);
         const { accountId, accountSigningPublicKey, token, enrollment, recoverySecret, contentRoot, legacySecret } = fixture;
@@ -570,6 +579,8 @@ describe('Account recovery key rotation', () => {
             registerKeyChallengeAuthRoute(app);
             taskRoutes(app);
             registerDiscussionRoutes(app);
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
         }, async app => {
             const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
             expect(enrolled.statusCode, enrolled.body).toBe(200);
@@ -579,6 +590,34 @@ describe('Account recovery key rotation', () => {
                 if (result.status !== 'authenticated') throw new Error('Expected authenticated fixture content');
                 return result.value;
             };
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId: homeId, requestKey: randomUUID(), name: 'Private draft recovery', audience: [],
+            }));
+            if (!source.ok) throw new Error('Expected the draft Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: accountId, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const draft = { title: 'Private signup draft', sentence: 'Only after opening the draft', choices: [] };
+            const artifactId = randomUUID();
+            const dataKey = randomBytes(32);
+            try {
+                const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
+                if (!recipient) throw new Error('Expected an enrolled draft owner');
+                const keyEnvelope = await sealAccountRecipientDataKey({
+                    purpose: 'artifact', randomBytes, dataKey, recipient: { kind: 'other', recipient: recipient.recipient },
+                });
+                expect(await createArtifact({
+                    actorUserId: accountId, artifactId, kind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+                    header: decodeBase64(await seal({ kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 }, dataKey)),
+                    body: decodeBase64(await seal({ body: JSON.stringify(draft) }, dataKey)),
+                    dataEncryptionKey: decodeBase64(keyEnvelope.encryptedDataKey),
+                    expectedOwnerContentPublicKeyFingerprint: keyEnvelope.recipientContentPublicKeyFingerprint,
+                })).toMatchObject({ ok: true });
+            } finally { dataKey.fill(0); }
+            const savedDraft = await app.inject({ method: 'POST', url: '/v1/deployments/environments/' + environment.id + '/versions/save',
+                headers, payload: { serverId: homeId, environmentId: environment.id, key: 'signup', expectedRevision: null, content: { artifactId, headerVersion: 1, bodyVersion: 1 } } });
+            expect(savedDraft.statusCode, savedDraft.body).toBe(200);
             const taskClient: TaskResourceClientOptionsV1 = {
                 accountId, readHomeId: () => homeId, requireCurrent: () => {},
                 request: async ({ method, path, body }) => {
@@ -671,7 +710,7 @@ describe('Account recovery key rotation', () => {
                         unreadMessageId = DiscussionPostResponseV1Schema.parse(response.json()).message.id;
                     }
                     promoted.push({ address, path, resource, envelope, discussionId: discussion.id,
-                        wrappedDiscussionKey: taskKey.wrappedDiscussionKey, firstMessage: request.firstMessage,
+                        wrappedDiscussionKey: taskKey.wrappedDiscussionKey,
                         messageId: createdMessage.id, sealedAttachment });
                 } finally { dataKey.fill(0); }
             }
@@ -807,17 +846,6 @@ describe('Account recovery key rotation', () => {
             expect(hiddenDiscussion.statusCode).toBe(404);
             expect(hiddenDiscussion.json()).toEqual({ error: 'discussion_not_found' });
 
-            const taskEdit = await app.inject({ method: 'PUT', url: first.path, headers: reopenedHeaders,
-                payload: { content: first.resource.content, expectedVersion: first.resource.version } });
-            expect(taskEdit.statusCode).toBe(409);
-            expect(taskEdit.json()).toEqual({ error: 'task_content_unavailable' });
-            const second = promoted[1]!;
-            const post = await app.inject({ method: 'POST', headers: reopenedHeaders,
-                url: DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', second.discussionId),
-                payload: { ...second.firstMessage, localId: randomUUID() } });
-            expect(post.statusCode).toBe(409);
-            expect(post.json()).toEqual({ error: 'discussion_content_unavailable' });
-
             expect.soft(await readInbox(reopenedHeaders)).toMatchObject({ incomplete: false, discussions: [unreadComment] });
 
             const oldRead = await app.inject({ method: 'GET',
@@ -868,6 +896,73 @@ describe('Account recovery key rotation', () => {
             }
             expect(queryCounts[1]).toEqual(queryCounts[0]);
 
+            const historyRead = await app.inject({ method: 'POST', url: ACCOUNT_RECOVERY_HISTORY_PATH_V1,
+                headers: reopenedHeaders, payload: { homeId, accountId } });
+            expect(historyRead.statusCode, historyRead.body).toBe(200);
+            const { historyCapsule } = AccountRecoveryHistoryReadResponseV1Schema.parse(historyRead.json());
+            const retained = openAccountRecoveryHistoryV1({ scope: { homeId, accountId, locator },
+                contentRoot: deriveAccountContentRootV2(replacement), capsule: decodeBase64(historyCapsule, 'base64url') });
+            const previousRoot = retained?.predecessorContentRoots[0];
+            if (!previousRoot) throw new Error('Expected the predecessor content root from recovery history');
+            const earlierRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(previousRoot));
+            const kem = await loadXWingDraft11();
+            const listedDraft = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                headers: reopenedHeaders, payload: { serverId: homeId, projectSourceId: source.source.id } });
+            expect(listedDraft.statusCode, listedDraft.body).toBe(200);
+            const draftRef = listedDraft.json().items[0];
+            expect(draftRef).toMatchObject({ key: 'signup', revision: 1, serving: null, content: { artifactId, headerVersion: 1, bodyVersion: 1 } });
+            const retainedDraft = await app.inject({ method: 'GET', url: '/v1/artifacts/' + draftRef.content.artifactId,
+                headers: reopenedHeaders });
+            expect(retainedDraft.statusCode, retainedDraft.body).toBe(200);
+            const draftWire = retainedDraft.json();
+            const draftKey = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(draftWire.dataEncryptionKey), purpose: 'artifact', recipient: earlierRecipient, kem,
+            });
+            if (!draftKey) throw new Error('Expected the retained deployment draft key to open');
+            try { expect(await open(draftWire.body, draftKey)).toEqual({ body: JSON.stringify(draft) }); }
+            finally { draftKey.fill(0); }
+            const openTaskKey = (encryptedDataKey: string | null) => {
+                const key = encryptedDataKey && openEncryptedDataKeyEnvelopeV1({
+                    envelope: decodeBase64(encryptedDataKey), purpose: 'task', recipient: earlierRecipient, kem });
+                if (!key) throw new Error('Expected the retained Task key to open');
+                return key;
+            };
+
+            const resource = TaskResourceV1Schema.parse(taskRead.json());
+            const taskKey = openTaskKey(resource.encryptedDataKey);
+            try {
+                if (resource.content.t !== 'encrypted') throw new Error('Expected encrypted Task content');
+                expect(await open(resource.content.c, taskKey)).toEqual(prePromotion[0]);
+                const changedTask = { ...prePromotion[0], done: true };
+                const content = { t: 'encrypted', k: 'task', c: await seal(changedTask, taskKey) };
+                const taskEdit = await app.inject({ method: 'PUT', url: first.path, headers: reopenedHeaders,
+                    payload: { content, expectedVersion: resource.version } });
+                expect(taskEdit.statusCode, taskEdit.body).toBe(200);
+                expect(TaskResourceV1Schema.parse(taskEdit.json())).toMatchObject({ content, version: resource.version + 1 });
+                expect(TaskResourceV1Schema.parse(taskEdit.json()).encryptedDataKey === resource.encryptedDataKey).toBe(true);
+            } finally { taskKey.fill(0); }
+
+            const second = promoted[1]!;
+            const secondKey = openTaskKey(second.envelope);
+            const discussionKey = await openDiscussionTaskWrappedKeyV1(second.wrappedDiscussionKey, secondKey, open)
+                .finally(() => secondKey.fill(0));
+            if (!discussionKey) throw new Error('Expected the retained Discussion key to open');
+            try {
+                const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Comment after recovery' }] };
+                const reply = { localId: randomUUID(), content, mentionedAccountIds: [] };
+                const url = DISCUSSION_HTTP_PATHS_V1.messages.replace(':discussionId', second.discussionId);
+                const post = await app.inject({ method: 'POST', url, headers: reopenedHeaders, payload: {
+                    ...reply, content: { t: 'encrypted', c: await seal(content, discussionKey) },
+                    requestEqualityEvidenceV1: { kind: 'e2eeTag', tag: deriveDiscussionMutationEqualityTagV1({
+                        dataKey: discussionKey, canonicalIntent: serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...reply }),
+                    }) },
+                } });
+                expect(post.statusCode, post.body).toBe(200);
+                const { message } = DiscussionPostResponseV1Schema.parse(post.json());
+                expect(message.content.t).toBe('encrypted');
+                if (message.content.t === 'encrypted') expect(await open(message.content.c, discussionKey)).toEqual(content);
+            } finally { discussionKey.fill(0); }
+
             const task = await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId, key: `todo.${first.address.taskId}` } } });
             await db.taskKeyEnvelope.delete({ where: { taskId_recipientAccountId: { taskId: task.id, recipientAccountId: accountId } } });
             expect(await readInbox(reopenedHeaders)).toMatchObject({ incomplete: true, discussions: [] });
@@ -885,6 +980,7 @@ describe('Account recovery key rotation', () => {
         await withAuthenticatedTestApp(app => {
             registerAccountEncryptionRoutes(app);
             registerAccountDirectoryRoutes(app);
+            registerAccountApiTokenManagementRoutes(app);
             registerKeyChallengeAuthRoute(app);
             machinesRoutes(app);
             registerTerminalAuthRequestRoutes(app, {
@@ -1159,6 +1255,51 @@ describe('Account recovery key rotation', () => {
                 label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, apiTokenId, 'Automated deployment'),
             });
             expect((await auth.verifyPat(apiToken.token)).ok).toBe(true);
+            const embedConfig = EmbedConfigV1Schema.parse({
+                v: 1, ui: { attachments: true }, newChat: null,
+                organization: { folderId: 'projects', tagIds: ['internal'] }, style: null,
+            });
+            const embedGrant = withApiTokenApprovalSettingsV1(buildEmbedParentGrantV1({
+                send: true, approve: false, changeModel: false, models: null, permissionModes: ['default'],
+                sites: ['https://dashboard.example.test'], create: null, targets: { sessions: [randomUUID()], machines: [] },
+            }, embedConfig));
+            const embedExpiry = new Date(Date.now() + 86_400_000);
+            const issueEmbed = async (root: Uint8Array) => {
+                const tokenId = randomUUID();
+                const recipient = await createXWingDraft11Recipient(randomBytes(32));
+                const proof = tweetnacl.sign.keyPair();
+                try {
+                    const recipientPublicKey = toWire(recipient.publicKey);
+                    return await auth.createApiToken({
+                        accountId, tokenId, expiresAt: embedExpiry, grant: embedGrant, embedConfig,
+                        label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, tokenId, 'Project dashboard'),
+                        encryption: { access: {
+                            v: 3, serverIdentityId: homeId,
+                            contentPublicKey: encodeBase64(tweetnacl.box.keyPair.fromSecretKey(legacySecret).publicKey),
+                            embedSessionRecipientPublicKey: recipientPublicKey,
+                            embedSessionRecipientBinding: signEmbedSessionRecipientBindingV2({ contentRoot: root, payload: {
+                                v: 2, homeId, accountId, tokenId, recipientPublicKey,
+                                proofPublicKey: toWire(proof.publicKey), grant: embedGrant, expiresAt: embedExpiry.toISOString(), computers: [],
+                            } }),
+                        } },
+                    });
+                } finally {
+                    recipient.secretKey.fill(0);
+                    proof.secretKey.fill(0);
+                }
+            };
+            const embed = await issueEmbed(contentRoot);
+            const parent = await auth.verifyPat(embed.token);
+            if (!parent.ok) throw new Error('Expected the Embed key to be admitted before rotation');
+            const childId = randomUUID();
+            const child = await auth.createChildApiToken({
+                principal: parent, tokenId: childId, expiresAt: new Date(Date.now() + 60_000), grant: embedGrant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, childId, 'Dashboard visitor'),
+            });
+            const self = (token: string) => app.inject({ method: 'GET', url: ACCOUNT_API_TOKEN_SELF_HTTP_PATH_V1, headers: headers(token) });
+            expect((await self(embed.token)).statusCode).toBe(200);
+            expect((await self(child.token)).statusCode).toBe(200);
+
             const pendingBeforeRotation = await issue();
             // Machine key conversions prepared for the pre-rotation key, one Machine per attempt so that
             // each credential class gets its own verdict.
@@ -1219,6 +1360,28 @@ describe('Account recovery key rotation', () => {
             const loginAfterFirst = await signIn(await issue(), nextSecret);
             expect(loginAfterFirst.statusCode, loginAfterFirst.body).toBe(200);
             const activeAfterFirst = loginAfterFirst.json().token;
+            expect((await self(embed.token)).statusCode).toBe(401);
+            expect((await self(child.token)).statusCode).toBe(401);
+            await expect(auth.verifyCurrentApiTokenPrincipal(parent)).resolves.toBeNull();
+            const listed = await app.inject({
+                method: 'POST', url: ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, headers: headers(activeAfterFirst), payload: {},
+            });
+            expect(listed.statusCode, listed.body).toBe(200);
+            const retained = AccountApiTokensListActionOutputV1Schema.parse(listed.json()).tokens;
+            expect(retained).toHaveLength(1);
+            expect(retained[0]).toMatchObject({ tokenId: embed.tokenId, embedConfig, grant: embedGrant,
+                expiresAt: embedExpiry.toISOString(), keyMissing: true, hasEncryptionAccess: false, activeChildCount: 0 });
+            expect(retained[0]?.label.content).toEqual(embed.label.content);
+            expect(retained[0]).not.toHaveProperty('embedSessionRecipient');
+            await expect(auth.createChildApiToken({
+                principal: parent, tokenId: childId, expiresAt: new Date(Date.now() + 60_000), grant: embedGrant,
+                label: await prepareCurrentE2eeAccountApiTokenLabel(accountId, childId, 'Dashboard visitor'),
+            })).rejects.toMatchObject({ code: 'invalid_token' });
+            const replacementEmbed = await issueEmbed(first.newRoot);
+            expect(replacementEmbed.tokenId).not.toBe(embed.tokenId);
+            expect((await self(replacementEmbed.token)).statusCode).toBe(200);
+            expect((await self(embed.token)).statusCode).toBe(401);
+
             // After the commit, no credential may have a write accepted that was prepared for the retired key.
             const terminalAfterFirst = await signIn(await issue(), nextSecret, 'terminal');
             expect(terminalAfterFirst.statusCode, terminalAfterFirst.body).toBe(200);
@@ -1473,6 +1636,25 @@ describe('Account recovery key rotation', () => {
             expect(liveOlderSignIns.statusCode, liveOlderSignIns.body).not.toBe(200);
             await db.account.update({ where: { id: accountId }, data: { legacySignInsRevoked: true } });
             expect(await refusedEarlier.stored()).toEqual(beforeRefusals);
+            const [, earlierComputer] = earlierMachines;
+            const readEarlierComputer = () => app.inject({ method: 'GET', url: `/v1/machines/${earlierComputer.machineId}?pairingStatus=1`,
+                headers: headers(currentToken) });
+            const beforePairing = await readEarlierComputer();
+            expect(beforePairing.statusCode).toBe(200);
+            expect(beforePairing.json().machine).toMatchObject({ id: earlierComputer.machineId, pairingRequired: true });
+            const readEarlierComputerBatch = (query: string) => app.inject({ method: 'POST',
+                url: `/v1/machines/read-batch${query}`, headers: headers(currentToken), payload: { machineIds: [earlierComputer.machineId] } });
+            const batch = await readEarlierComputerBatch('?pairingStatus=1');
+            expect(batch.statusCode).toBe(200);
+            expect(batch.json().results).toMatchObject([{ machineId: earlierComputer.machineId, status: 'found',
+                machine: { pairingRequired: true } }]);
+            const census = await app.inject({ method: 'GET', url: '/v1/machines?includeRevoked=true&pairingStatus=1',
+                headers: headers(currentToken) });
+            expect(census.statusCode).toBe(200);
+            expect(census.json()).toContainEqual(expect.objectContaining({ id: earlierComputer.machineId, pairingRequired: true }));
+            const withoutOptIn = await readEarlierComputerBatch('');
+            expect(withoutOptIn.statusCode).toBe(200);
+            expect(withoutOptIn.json().results[0].machine.pairingRequired).toBeUndefined();
             // Approved before this replacement: not ready until the person approves the same Machine again.
             for (const earlier of earlierMachines) {
                 expect(await earlier.target()).toBe('upgrade-pending');
@@ -1487,6 +1669,10 @@ describe('Account recovery key rotation', () => {
                 expect(await earlier.convertKey()).toBe('committed');
             }
 
+            const afterPairing = await readEarlierComputer();
+            expect(afterPairing.statusCode).toBe(200);
+            expect(afterPairing.json().machine.id).toBe(earlierComputer.machineId);
+            expect(afterPairing.json().machine.pairingRequired).toBeUndefined();
 
             const unlocked = await app.inject({ method: 'POST', url: '/v1/auth/email/unlock', payload: {
                 v: 1, email: fixture.email, authKey: toWire(fixture.passwordAuthKey),

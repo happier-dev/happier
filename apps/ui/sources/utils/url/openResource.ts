@@ -17,7 +17,7 @@ import { requestOpenExternalUrl } from './requestOpenExternalUrl';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/destinationInstanceContext';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import { resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell/address';
+import { readBrowserLoopbackAddressPort, resolveExternalUrlTargetFromInput } from '@/sync/domains/browser/shell/address';
 import { selectChatLinkEngineOverride } from '@/sync/domains/browser/adapters/selection';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import { buildCredentialsSecretRoute } from '@/components/settings/connectedServices/collection/connectedServicesCollectionRoutes';
@@ -74,6 +74,7 @@ export function resolveWorkspaceFileResource(resource: Extract<PluginUiHostOpenR
   const file = WorkspaceFileOpenInputSchema.safeParse({
     target: { kind: 'project', workspaceRefId: id, serverId, machineId, rootPath },
     path: resource.path, view: 'view', ...(resource.viewer ? { viewer: resource.viewer } : {}),
+    ...(resource.filePosition ? { filePosition: resource.filePosition } : {}),
   });
   return file.success ? file.data : null;
 }
@@ -83,23 +84,27 @@ async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind
     const opened = await (context?.openExternal ? context.openExternal(url) : requestOpenExternalUrl(url));
     return { status: opened ? 'external' : 'unavailable' };
   };
-  // Chat URLs honor this device's deliberate destination. Explicit SCM resource intents below
-  // retain their contributed destinations and Account preference.
-  if (kind === undefined && context?.chatLink) {
+  const chatContext = kind === undefined && context?.chatLink ? context : undefined;
+  const target = chatContext ? resolveExternalUrlTargetFromInput(url) : null;
+  // Machine-local chat URLs belong to the Session's browser, even if a link pattern matches.
+  if (target?.kind !== 'externalUrl' || !readBrowserLoopbackAddressPort(target.url)) {
+    const contributed = await openContributedResource(url, kind, context);
+    if (contributed) return contributed;
+  }
+  if (chatContext) {
     const unavailable = async (): Promise<OpenResourceOutcome> => {
       const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
       Modal.alert(t('common.error'), t('browserLaunchpad.status.unavailableGeneric'));
       return { status: 'unavailable' };
     };
-    const target = resolveExternalUrlTargetFromInput(url);
     const engineOverride = target && selectChatLinkEngineOverride(target, storage.getState().localSettings.chatLinkOpenLocation);
     if (!target || !engineOverride) return external();
-    if (!context.scopeId) return unavailable();
+    if (!chatContext.scopeId) return unavailable();
     try {
       const result = await execute('browser.workspace.open', {
-        scopeId: context.scopeId, commandId: `chat-link:${Date.now()}:${++chatLinkSequence}`, target, engineOverride,
+        scopeId: chatContext.scopeId, commandId: `chat-link:${Date.now()}:${++chatLinkSequence}`, target, engineOverride,
       }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
-        serverId: context.serverId, defaultSessionId: context.sessionId });
+        serverId: chatContext.serverId, defaultSessionId: chatContext.sessionId });
       if (!result.ok) {
         const { presentActionTurnedOffNoticeIfOff } = await import('@/sync/ops/actions/actionTurnedOffNotice');
         return presentActionTurnedOffNoticeIfOff(result, 'browser.workspace.open')
@@ -112,7 +117,15 @@ async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind
       return unavailable();
     }
   }
-  if (storage.getState().settings.scmResourceOpenLocation === 'github' || !context?.navigation) return external();
+  return external();
+}
+
+async function openContributedResource(
+  url: string,
+  kind: PluginUiResourceIntentV1['kind'] | undefined,
+  context?: OpenResourceContext,
+): Promise<OpenResourceOutcome | undefined> {
+  if (storage.getState().settings.scmResourceOpenLocation === 'github' || !context?.navigation) return undefined;
   const scopedProjection = context.projection === undefined ? context.navigation.projection : context.projection;
   const scoped = scopedProjection === undefined ? readCurrentAppShellPluginUiProjection() : scopedProjection;
   const matchesIn = (catalog: PluginUiProjectionModel, targetKind: 'session' | 'app') => selectRenderablePluginResourceLinkPlacements(catalog)
@@ -127,14 +140,14 @@ async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind
   const sessionScope = context.navigation.targetKind === 'session';
   const sessionMatches = sessionScope && scoped ? matchesIn(scoped, 'session') : [];
   const projection = sessionMatches.length > 0 ? scoped : sessionScope ? readCurrentAppShellPluginUiProjection() : scoped;
-  if (!projection) return external();
+  if (!projection) return undefined;
   const matches = sessionMatches.length > 0 ? sessionMatches : matchesIn(projection, 'app');
   // Contributions offer a handler; declaration order never appoints a winner.
-  if (matches.length !== 1) return external();
+  if (matches.length !== 1) return undefined;
   const match = matches[0]!;
   const destination = qualifyPluginContributionReferenceV1(match.destination, match.pluginId);
   const placements = selectPluginSurfacePlacementsByDestination(projection, destination);
-  if (placements.length !== 1) return external();
+  if (placements.length !== 1) return undefined;
   const resource = { kind: match.kind, url };
   try {
     const result = await context.navigation.openSurface({
@@ -148,7 +161,7 @@ async function openResourceUrl(url: string, kind: PluginUiResourceIntentV1['kind
   } catch {
     return { status: 'unavailable' };
   }
-  return external();
+  return undefined;
 }
 
 export async function requestOpenResourceUrl(url: string, context?: OpenResourceContext): Promise<boolean> {

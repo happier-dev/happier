@@ -3,7 +3,8 @@ import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier
 import { createAuthenticationHttpStatusError, createHttpStatusError, isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
 
 import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { openResourceDataKey, ResourceDataKeyUnavailableError } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, ResourceDataKeyUnavailableError, withSavedSecretOwnerKeys } from '@/api/encryption/resourceDataKey';
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKeyRead';
 import { withStoredCredentialRecoveryHistory } from '@/api/client/storedCredentialRecoveryHistory';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { PairingContentRelinkRequiredError } from "@happier-dev/protocol/crypto/pairingProvisioning";
@@ -17,7 +18,8 @@ import { SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPrede
 import type { SavedSecretResourceContentV1, SavedSecretResourceMaterialV1, SecretReferenceOverlayV1 } from '@happier-dev/protocol';
 import { SAVED_SECRET_VAULT_READ_PHASE_V1 } from '@happier-dev/protocol/plugins/contributions/secretSources';
 import type { RestrictedStartSecretRevisionsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
-import type { SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { openSavedSecretResourceStoredContentV1, recognizesOwnedSavedSecretIdV1, type SavedSecretExternalSourceV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
@@ -180,24 +182,51 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         }
       }
     }
-    const credentials = materialRows.some(row => row.encryptionMode === 'e2ee')
-      ? context?.credentials ?? input.credentials ?? await readStoredCredentials().catch(() => null)
-      : null;
+    const credentials = context?.credentials ?? input.credentials ?? (materialRows.length > 0
+      ? await readStoredCredentials().catch(() => null) : null);
     const ownerAccountId = credentials && readAccountIdFromToken(credentials.token);
-    const openRows = async () => {
+    const openRows = async (
+      readOwnerKeys: (resourceId: string) => Promise<readonly Uint8Array[]> = async () => [],
+      history?: ResourceDataKeyHistory,
+    ) => {
+      let accountMode: Promise<'e2ee' | 'plain' | null> | undefined;
       for (const row of materialRows) {
         let resourceDataKey: Uint8Array | null = null;
         let resourceKeyFailureCause: ActionFailureCauseV1 | undefined;
         let materialStatus = row.entry.materialStatus;
+        let storedContent = row.storedContent;
+        const ownerKeys = storedContent ? await readOwnerKeys(row.resourceId) : [];
+        input.signal?.throwIfAborted();
+        const needProof = ownerKeys.some(key => recognizesOwnedSavedSecretIdV1(key, row.resourceId));
+        const openContent = (dataKey?: Uint8Array) => {
+          const common = { resourceId: row.resourceId, storedContent, ownerKeys };
+          return row.encryptionMode === 'plain' ? openSavedSecretResourceStoredContentV1({ ...common, mode: 'plain' })
+            : dataKey ? openSavedSecretResourceStoredContentV1({ ...common, mode: 'e2ee', resourceDataKey: dataKey }) : null;
+        };
+        if (credentials && needProof && row.encryptionMode === 'plain' && !openContent()) {
+          const mode = await (accountMode ??= readAccountEncryptionCurrentnessForRead({
+            token: input.token, credentials, serverBaseUrl, signal: input.signal,
+          }).then(currentness => currentness.mode, () => null));
+          input.signal?.throwIfAborted();
+          if (mode !== 'plain') {
+            materialStatus = 'temporarily_unavailable';
+            storedContent = null;
+          }
+        }
         if (row.encryptionMode === 'e2ee' && row.recipientEnvelope && credentials?.token === input.token
           && (!ownerRepair || row.entry.relationship === 'owner' && row.entry.ownerAccountId === ownerAccountId
             && ownerRepair.revisions.get(row.resourceId) === row.entry.revision)) {
           try {
             const opened = await openResourceDataKey({
               mode: 'e2ee', dataEncryptionKey: row.recipientEnvelope.encryptedDataKey, credentials, purpose: 'saved-secret',
-              ...(input.predecessor !== 'exclude' ? { access: 'owner-read' } : {}),
+              history: input.predecessor !== 'exclude' ? history : undefined,
             });
-            if (ownerRepair && opened.mode === 'e2ee' && opened.historical) {
+            if (opened.mode !== 'e2ee') throw new ResourceDataKeyUnavailableError();
+            if (needProof && !openContent(opened.dataKey)) {
+              opened.dataKey.fill(0);
+              materialStatus = 'temporarily_unavailable';
+              storedContent = null;
+            } else if (ownerRepair && opened.historical) {
               try {
                 const { repairRetainedSavedSecretOwnerEnvelope } = await import('./repairSavedSecretResourceEnvelopes');
                 const result = await repairRetainedSavedSecretOwnerEnvelope({
@@ -222,14 +251,14 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           resourceId: row.resourceId,
           ownerAccountId: row.entry.ownerAccountId ?? '',
           relationship: row.entry.relationship,
-          capabilities: { use: materialStatus !== row.entry.materialStatus || row.entry.capabilities.use },
+          capabilities: { use: (materialStatus === 'ready' && materialStatus !== row.entry.materialStatus) || row.entry.capabilities.use },
           audience: row.entry.audience,
           accessSources: row.entry.accessSources,
           displayName: row.entry.name,
           kind: row.entry.kind ?? 'other',
           encryptionMode: row.encryptionMode,
           revision: row.entry.revision ?? 1,
-          storedContent: row.storedContent,
+          storedContent,
           materialStatus,
           ...(row.entry.deploymentReferenceState ? { deploymentReferenceState: row.entry.deploymentReferenceState } : {}),
           ...(resourceDataKey ? { resourceDataKey } : {}),
@@ -237,8 +266,12 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
         });
       }
     };
-    if (input.predecessor !== 'exclude' && credentials?.token === input.token) {
-      await runWithServerHttpBaseUrl(serverBaseUrl, () => withStoredCredentialRecoveryHistory(credentials, openRows));
+    if (credentials?.token === input.token) {
+      await runWithServerHttpBaseUrl(serverBaseUrl, () => withStoredCredentialRecoveryHistory(credentials, history => {
+        const readableHistory = history ? { ...history, read: () => history.read().catch(() => null) } : undefined;
+        return credentials.encryptionUnavailable ? openRows(undefined, readableHistory)
+          : withSavedSecretOwnerKeys(credentials, (_keys, readOwnerKeysForId) => openRows(readOwnerKeysForId, readableHistory));
+      }));
     } else {
       await openRows();
     }

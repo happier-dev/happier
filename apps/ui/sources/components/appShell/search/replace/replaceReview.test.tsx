@@ -68,7 +68,8 @@ it.each([
   });
   const row = sections.flatMap(section => section.kind === 'static' ? section.options : [])
     .find(option => option.label === 'example.txt:1');
-  const label = row?.labelContent?.();
+  const visual = row?.labelContent;
+  const label = typeof visual === 'function' ? visual() : visual;
   expect(label).toBeDefined();
   const screen = await renderScreen(<>{label}</>);
   const line = screen.tree.findAll(node => Array.isArray(node.props.children)

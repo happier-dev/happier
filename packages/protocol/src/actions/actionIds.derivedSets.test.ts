@@ -11,7 +11,7 @@ describe('derived Action identity migration sets', () => {
     expect([...ACTION_IDS, 'unknown.action'].filter(isMachineDeploymentEnvironmentAccessActionIdV1).sort()).toEqual([
       'machines.processes.check', 'machines.processes.get', 'machines.processes.list', 'machines.reboot',
       'machines.services.control', 'machines.services.detail', 'machines.services.exec', 'machines.services.list',
-      'machines.services.logs.read',
+      'machines.services.logs.read', 'machines.vitals.history.get',
     ]);
   });
   it('preserves the reachability transport set', () => {

@@ -286,7 +286,7 @@ function usage() {
   return renderhstackRootHelp();
 }
 
-async function runNodeScript(cliRootDir, scriptRelPath, args) {
+async function runNodeScript(cliRootDir, scriptRelPath, args, { forwardTerminalInterruptToDetachedGroup } = {}) {
   const scriptPath = join(cliRootDir, scriptRelPath);
   if (!existsSync(scriptPath)) {
     console.error(`[hstack] missing script: ${scriptPath}`);
@@ -301,7 +301,7 @@ async function runNodeScript(cliRootDir, scriptRelPath, args) {
       return runStackListCommand(list);
     }
   }
-  const res = await runForegroundChild({ command: process.execPath, args: [scriptPath, ...args], options: {
+  const res = await runForegroundChild({ command: process.execPath, args: [scriptPath, ...args], forwardTerminalInterruptToDetachedGroup, options: {
     detached: process.platform !== 'win32',
     stdio: 'inherit',
     env: process.env,
@@ -694,7 +694,7 @@ async function main() {
   }
 
   const args = resolved.argsFromRest ? resolved.argsFromRest(rest) : rest;
-  return runNodeScript(cliRootDir, resolved.scriptRelPath, args);
+  return runNodeScript(cliRootDir, resolved.scriptRelPath, args, resolved);
 }
 
 main().catch((error) => {

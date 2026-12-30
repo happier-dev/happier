@@ -202,7 +202,7 @@ export function ProjectOpenResolutionPage(
         label: t('projects.identity.backToProjects'),
         onPress: () => router.push('/projects'),
       }}
-      onRetry={retry}
+      onRetry={issue.kind === 'unconfirmed' ? issue.retry ?? retry : retry}
     />
   );
   // Only the choice between checkouts can outgrow the page; the other states stand centred in it, like every page that

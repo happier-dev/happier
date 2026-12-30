@@ -46,6 +46,20 @@ const signInNotice = (signInId: string, readAt?: number) => ({ type: 'update' as
     source: { kind: 'host' as const, topic: 'account_sign_in' as const }, ...(readAt ? { readAt } : {}) });
 
 describe('admitted Inbox Artifact projection', () => {
+    it('isolates an unknown Account notice source even when it has a readable header title', () => {
+        const known = createAccountNoticeArtifactFixture({ id: 'existing-notice' });
+        const unknown = createAccountNoticeArtifactFixture({ id: 'newer-home' });
+        const source = { kind: 'host', topic: 'not_yet_known_to_this_app' };
+        const rawHeader = { ...unknown.header, source, title: 'A title from a newer Home' };
+        const body = JSON.stringify({ v: 1, type: 'update', resolved: false, source });
+        const store = createStore<ArtifactsDomain>((set, get) => createArtifactsDomain({ set, get }));
+        store.getState().applyArtifacts([known, { ...unknown, rawHeader, body, title: rawHeader.title }]);
+
+        const inbox = projectInboxArtifactItems(store.getState().artifactInboxOrder, 'account-a');
+        expect(inbox.openAccountNotices.map(entry => entry.artifact.id)).toEqual([known.id]);
+        expect(inbox.count).toBe(1);
+    });
+
     it('keeps recipient reminders on the allowance notices shown in Updates', () => {
         const remindAt = 10_000;
         const artifact = createAccountNoticeArtifactFixture({ header: {

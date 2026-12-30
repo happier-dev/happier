@@ -1,5 +1,7 @@
 
 
+import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
+
 export type Count = Readonly<{ count: number }>;
 
 
@@ -67,9 +69,46 @@ export type ReviewWalkthroughTranslations = {
         scopeRepositoryOnly: string;
         scopeChangesOnly: string;
         whoReviews: string;
+        tryIt: {
+            title: string;
+            who: string;
+            noTesters: string;
+            testerNeeded: string;
+            defaultInstructions: string;
+            addLine: string;
+            addOrReview: string;
+            line: (params: Readonly<{ app: string | null; address: string; signIn: string | null }>) => string;
+            chooseApp: string;
+            everyTesterTitle: string;
+            everyTesterLine: string;
+            app: string;
+            anotherAddress: string;
+            address: string;
+            addressInvalid: string;
+            notReady: string;
+            signInAs: string;
+            noSignIn: string;
+            savedSignInGone: string;
+            browser: string;
+            browserSizes: string;
+            sizeCount: (params: Count) => string;
+            phone: string;
+            smallPhone: string;
+            tablet: string;
+            laptop: string;
+            desktop: string;
+            whatToTry: string;
+            whatToCheck: string;
+            whatToCheckPlaceholder: string;
+            description: string;
+            runQa: string;
+            runQaDescription: (params: Readonly<{ machine: string | null }>) => string;
+        };
         step: (params: Readonly<{ n: number; title: string }>) => string;
         kindReview: string;
         kindVerify: string;
+        shareFindings: string;
+        eachChecksEverything: string;
         checksFindingsOf: (params: Readonly<{ n: number }>) => string;
         reviewsSameChanges: string;
         chooseOwnAgentSignIn: string;
@@ -85,8 +124,6 @@ export type ReviewWalkthroughTranslations = {
         moreReviewers: (params: Count) => string;
         noReviewers: string;
         then: string;
-        reportOnly: string;
-        fixInSession: string;
         walkMeThrough: string;
         walkMeThroughLine: string;
         sharedWith: string;
@@ -99,9 +136,14 @@ export type ReviewWalkthroughTranslations = {
         sharedWithRefusedSourceUnavailable: string;
         advanced: string;
         keysAndAccounts: string;
-        costEstimate: string;
-        acceptEstimate: (params: Readonly<{ engine: string; estimate: string }>) => string;
-        billedTo: (params: Readonly<{ engine: string }>) => string;
+        useDefaults: string;
+        countFiles: string;
+        stopCount: string;
+        countStopped: string;
+        countFailed: string;
+        notStartedTitle: string;
+        countedFiles: (params: Count, formatNumber: FormatNumber) => string;
+        countedSlices: (params: Count, formatNumber: FormatNumber) => string;
         includeTranscript: string;
         includeTranscriptLine: string;
         sheetDescription: string;
@@ -160,12 +202,62 @@ export type ReviewWalkthroughTranslations = {
         doubleCheck: string;
         suggestionGuidance: string;
         unnamedVerifier: string;
+        checkerVerdict: Readonly<{ fix: string; ignore: string; differs: string }>;
+        checkersSayIgnore: string;
+        checkerDuplicateOf: (params: Readonly<{ title: string }>) => string;
+        checkerDuplicate: string;
+        checkerAlreadyFixed: string;
+        checkerOversizedFix: string;
         suggestsFix: (params: Readonly<{ name: string; time: string }>) => string;
         suggestsIgnore: (params: Readonly<{ name: string; time: string }>) => string;
         tabFindings: string;
         tabChanges: string;
         tabRuns: string;
         tabActivity: string;
+        tabQa: string;
+        tryIt: Readonly<{
+          leadFailed: (params: Readonly<{ title: string }>) => string;
+          leadFailedCount: (params: Readonly<{ failed: number; total: number }>) => string;
+          leadDisagree: (params: Readonly<{ first: string; second: string; title: string }>) => string;
+          leadBlocked: (params: Readonly<{ title: string }>) => string;
+          leadBlockedCount: (params: Readonly<{ count: number; total: number }>) => string;
+          leadNotRun: (params: Readonly<{ count: number; total: number }>) => string;
+          leadPassed: (params: Readonly<{ names: string }>) => string;
+          leadPassedUnchecked: (params: Readonly<{ names: string; count: number; total: number }>) => string;
+          groupFailed: (params: Readonly<{ count: number }>) => string;
+          groupBlocked: (params: Readonly<{ count: number }>) => string;
+          groupNotRun: (params: Readonly<{ count: number }>) => string;
+          groupPassed: (params: Readonly<{ count: number }>) => string;
+          sawFail: (params: Readonly<{ name: string }>) => string;
+          sawPass: (params: Readonly<{ name: string }>) => string;
+          sawBlocked: (params: Readonly<{ name: string }>) => string;
+          sawNotRun: (params: Readonly<{ name: string }>) => string;
+          expected: string;
+          whatHappened: string;
+          personSaw: (params: Readonly<{ name: string }>) => string;
+          asExpected: string;
+          seenUnchecked: (params: Readonly<{ names: string }>) => string;
+          openFinding: string;
+          showInQa: string;
+          noRecording: string;
+          partialRecording: (params: Readonly<{ time: string }>) => string;
+          playbackSpeed: (params: Readonly<{ speed: number }>) => string;
+          skipIdle: string;
+          idleSkipped: (params: Readonly<{ duration: string }>) => string;
+          watchUpTo: (params: Readonly<{ time: string }>) => string;
+          recordingFailed: string;
+          browser: string;
+          simulator: string;
+          computer: string;
+          width: (params: Readonly<{ width: number }>) => string;
+          attempt: (params: Readonly<{ number: number }>) => string;
+          app: string;
+          code: string;
+          triedOn: string;
+          triedBy: string;
+          commit: (params: Readonly<{ sha: string }>) => string;
+          notCovered: string;
+        }>;
         historyEarlierRuns: (params: Count) => string;
         seenBefore: string;
         /** Where an opened finding sits in the Review ("3 of 6"), on its pushed phone page. */
@@ -176,9 +268,13 @@ export type ReviewWalkthroughTranslations = {
         notFoundInRound: (params: Readonly<{ round: number }>) => string;
         notRecheckedInRound: (params: Readonly<{ round: number }>) => string;
         preExisting: string;
+        causedByChanges: string;
         historyNewSincePrevious: string;
         historyOpenElsewhere: (params: Count) => string;
-        historyNotFoundThisTime: string;
+        /** Findings of earlier Hunt runs that still wait for a decision and that this run did not report again. */
+        earlierOpenTitle: string;
+        earlierOpenNote: string;
+        earlierOpenWhere: (params: Readonly<{ title: string | null; time: string }>) => string;
         openReview: string;
         emptyTitle: string;
         emptyReason: string;
@@ -186,6 +282,8 @@ export type ReviewWalkthroughTranslations = {
         reviewHabitTitle: string;
         reviewHabitEachTurn: string;
         reviewHabitEachTurnDescription: string;
+        reviewHabitEachCommit: string;
+        reviewHabitEachCommitDescription: string;
         reviewHabitOffDescription: string;
         reviewHabitReviewers: string;
         reviewHabitReviewersDetail: string;
@@ -193,6 +291,8 @@ export type ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: string;
         reviewSuggestionUnreviewed: (params: Count) => string;
         reviewSuggestionReviewThem: (params: Count) => string;
+        reviewSuggestionUiChanged: (params: Count) => string;
+        reviewSuggestionReviewAndTryIt: string;
         round: (params: Readonly<{ round: number }>) => string;
         rounds: string;
         failedTitle: string;
@@ -216,8 +316,11 @@ export type ReviewWalkthroughTranslations = {
         optional: string;
         glanceRunning: string;
         glanceRunningProgress: (params: Readonly<{ done: number; total: number }>) => string;
+        /** How far a running reviewer's own tool is; `name` when several run at once. */
+        reviewerProgress: (params: Readonly<{ index: number; total: number; name?: string }>) => string;
         glanceFailed: string;
         glanceToDecide: (params: Count) => string;
+        glanceNotPosted: (params: { count: string }) => string;
         applyChooseFirst: (params: Readonly<{ choice: string }>) => string;
         applyUnchanged: string;
         quality: (params: Readonly<{ score: number }>) => string;
@@ -234,6 +337,7 @@ export type ReviewWalkthroughTranslations = {
         glanceAllDecided: string;
         glanceNoFindings: string;
         glancePartialNoFindings: string;
+        glanceChecksBlocked: (params: Readonly<{ count: number }>) => string;
         findingsEmpty: string;
         findingNoDetails: string;
         findingNoDetailsAt: (params: Readonly<{ location: string }>) => string;
@@ -269,6 +373,12 @@ export type ReviewWalkthroughTranslations = {
         workflowRun: string;
         reviewerRun: (params: Count) => string;
         fixed: string;
+        implementWorkflow: string;
+        implementPerFolder: string;
+        implementCheckFix: string;
+        implementer: string;
+        fixChecker: string;
+        fixedChecked: string;
         fixedIn: (params: Readonly<{ sha: string }>) => string;
         retryReviewer: (params: Readonly<{ name: string }>) => string;
         chooseAnotherModel: string;
@@ -309,9 +419,42 @@ export type ReviewWalkthroughTranslations = {
         reviewersReadRepository: string;
         reviewersReadComparison: string;
         reviewersReadPullRequest: string;
+        reviewersReadDocument: string;
         fixedCount: (params: Count) => string;
         reviewersDidntFinish: (params: Readonly<{ names: string; count: number }>) => string;
         reviewersFinishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        /** The same words for a round, or a step, whose agents try the running app ("Try it"). */
+        testers: {
+            count: (params: Count) => string;
+            step: (params: Readonly<{ step: number; count: number }>) => string;
+            /** A tester the round recorded no name for: its place. */
+            place: (params: Count) => string;
+            running: string;
+            runningProgress: (params: Readonly<{ done: number; total: number }>) => string;
+            stop: string;
+            title: string;
+            tried: string;
+            retry: (params: Count) => string;
+            retryOneDescription: string;
+            retryManyDescription: string;
+            retryAllDescription: string;
+            newRoundDescription: string;
+            roundPartial: (params: Readonly<{ round: number }>) => string;
+            finishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        };
+        /** The same words for reviewers and testers together. */
+        everyone: {
+            count: (params: Count) => string;
+            runningProgress: (params: Readonly<{ done: number; total: number }>) => string;
+            title: string;
+            did: string;
+            retry: (params: Count) => string;
+            retryManyDescription: string;
+            retryAllDescription: string;
+            newRoundDescription: string;
+            roundPartial: (params: Readonly<{ round: number }>) => string;
+            finishedOf: (params: Readonly<{ count: number; total: number }>) => string;
+        };
         reviewerCoverageUnavailable: string;
         eventDecided: (params: Readonly<{ decision: string; title: string }>) => string;
         eventFixed: (params: Readonly<{ title: string }>) => string;
@@ -432,9 +575,46 @@ export const en: ReviewWalkthroughTranslations = {
         scopeRepositoryOnly: 'Whole repository only. Start it from a Hunt.',
         scopeChangesOnly: 'Reviews changes, not the whole repository.',
         whoReviews: 'Who reviews',
+        tryIt: {
+            title: 'Try it',
+            who: 'Who tries it',
+            noTesters: 'No testers yet',
+            testerNeeded: 'Choose a tester',
+            defaultInstructions: 'Try what these changes touch, and say what works and what does not.',
+            addLine: 'Testers use your app and report what works',
+            addOrReview: 'Try it, or another review',
+            line: ({ app, address, signIn }) => `Try ${app ? `${app} on ${address}` : address}${signIn ? `, signed in as ${signIn}` : ', with no sign\u2011in'}`,
+            chooseApp: 'Choose the app to try',
+            everyTesterTitle: 'What every tester uses',
+            everyTesterLine: 'The same app and sign-in for everyone in Try it.',
+            app: 'App',
+            anotherAddress: 'Another address…',
+            address: 'Address',
+            addressInvalid: 'Enter a web address, such as localhost:5173',
+            notReady: 'Choose the app the testers try',
+            signInAs: 'Sign in as',
+            noSignIn: 'No sign-in',
+            savedSignInGone: 'Saved sign-in not found',
+            browser: 'Browser',
+            browserSizes: 'Browser sizes',
+            sizeCount: ({ count }) => `${count} ${count === 1 ? 'size' : 'sizes'}`,
+            phone: 'Phone',
+            smallPhone: 'Small phone',
+            tablet: 'Tablet',
+            laptop: 'Laptop',
+            desktop: 'Desktop',
+            whatToTry: 'What to try',
+            whatToCheck: 'What to check',
+            whatToCheckPlaceholder: 'Renaming a saved filter keeps its results',
+            description: 'Reviewers read the changes, testers try them on your Machine, and both report here.',
+            runQa: 'Run QA',
+            runQaDescription: ({ machine }) => machine ? `Testers try the changes on ${machine} and report what passed, with a recording.` : 'Testers try the changes and report what passed, with a recording.',
+        },
         step: ({ n, title }) => `Step ${n} · ${title}`,
         kindReview: 'Review the changes',
         kindVerify: 'Double-check',
+        shareFindings: 'Share the findings',
+        eachChecksEverything: 'Each checks everything',
         checksFindingsOf: ({ n }) => `Checks the findings from step ${n}`,
         reviewsSameChanges: 'Reviews the same changes',
         chooseOwnAgentSignIn: 'Choose your own Agent sign-in to start this Review.',
@@ -450,8 +630,6 @@ export const en: ReviewWalkthroughTranslations = {
         moreReviewers: ({ count }) => `+${count}`,
         noReviewers: 'No reviewers yet',
         then: 'Then',
-        reportOnly: 'Report only',
-        fixInSession: 'Fix in this session',
         walkMeThrough: 'Walk me through it',
         walkMeThroughLine: 'A guided tour of the changes, in reading order.',
         sharedWith: 'Shared with',
@@ -464,9 +642,14 @@ export const en: ReviewWalkthroughTranslations = {
         sharedWithRefusedSourceUnavailable: 'This Project isn\'t available to you on this Home, so its Team sharing can\'t be checked.',
         advanced: 'Advanced',
         keysAndAccounts: 'Keys and accounts',
-        costEstimate: 'Cost estimate',
-        acceptEstimate: ({ engine, estimate }) => `Accept ${engine}’s ${estimate} estimate`,
-        billedTo: ({ engine }) => `Billed to your ${engine} account, not to Happier.`,
+        useDefaults: 'Use defaults',
+        countFiles: 'Count',
+        stopCount: 'Stop count',
+        countStopped: 'Count stopped',
+        countFailed: 'Could not count files',
+        notStartedTitle: 'Couldn’t start the Review',
+        countedFiles: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'file' : 'files'}`,
+        countedSlices: ({ count }: { count: number }, formatNumber: FormatNumber) => `${formatNumber(count)} ${count === 1 ? 'slice' : 'slices'}`,
         includeTranscript: 'Include the session’s transcript',
         includeTranscriptLine: 'Every reviewer in this step reads the conversation as well as the changes.',
         sheetDescription: 'Reviewers read the changes and report here. Some agents can still make edits.',
@@ -520,12 +703,62 @@ export const en: ReviewWalkthroughTranslations = {
         doubleCheck: 'Double-check',
         suggestionGuidance: 'Suggestions only. You decide.',
         unnamedVerifier: 'A reviewer',
+        checkerVerdict: { fix: "Checker: fix", ignore: "Checker: ignore", differs: "Checkers differ" },
+        checkersSayIgnore: "Checkers say ignore",
+        checkerDuplicateOf: ({ title }) => `Duplicate of ${title}`,
+        checkerDuplicate: "Duplicate finding",
+        checkerAlreadyFixed: "Already fixed",
+        checkerOversizedFix: "Real, but the proposed fix is too big",
         suggestsFix: ({ name, time }) => `${name} suggests fixing this · ${time}`,
         suggestsIgnore: ({ name, time }) => `${name} suggests ignoring this · ${time}`,
         tabFindings: 'Findings',
         tabChanges: 'Changes',
         tabRuns: 'Runs',
         tabActivity: 'Activity',
+        tabQa: 'QA',
+        tryIt: {
+          leadFailed: ({ title }) => `“${title}” didn’t work.`,
+          leadFailedCount: ({ failed, total }) => `${failed} of ${total} expectations failed.`,
+          leadDisagree: ({ first, second, title }) => `${first} and ${second} disagree about “${title}”.`,
+          leadBlocked: ({ title }) => `“${title}” couldn’t be checked.`,
+          leadBlockedCount: ({ count, total }) => `${count} of ${total} expectations couldn’t be checked.`,
+          leadNotRun: ({ count, total }) => `${count} of ${total} expectations weren’t tried.`,
+          leadPassed: ({ names }) => `Everything ${names} tried works.`,
+          leadPassedUnchecked: ({ names, count, total }) => `Everything ${names} tried works. For ${count} of ${total} steps, that is only the tester’s word.`,
+          groupFailed: ({ count }) => `${count} failed`,
+          groupBlocked: ({ count }) => `${count} blocked`,
+          groupNotRun: ({ count }) => `${count} not run`,
+          groupPassed: ({ count }) => `${count} passed`,
+          sawFail: ({ name }) => `${name} saw it fail`,
+          sawPass: ({ name }) => `${name} saw it pass`,
+          sawBlocked: ({ name }) => `${name} couldn’t check it`,
+          sawNotRun: ({ name }) => `${name} didn’t try it`,
+          expected: 'Expected',
+          whatHappened: 'What happened',
+          personSaw: ({ name }) => `${name} saw`,
+          asExpected: 'As expected',
+          seenUnchecked: ({ names }) => `Seen by ${names}, not checked`,
+          openFinding: 'Open finding',
+          showInQa: 'See it in QA',
+          noRecording: 'There is no recording',
+          partialRecording: ({ time }) => `The recording stops at ${time}. Later steps have results only.`,
+          playbackSpeed: ({ speed }) => `Playback speed, ${speed}×`,
+          skipIdle: 'Skip idle',
+          idleSkipped: ({ duration }) => `${duration} idle, skipped`,
+          watchUpTo: ({ time }) => `Watch up to ${time}`,
+          recordingFailed: 'The recording couldn’t be opened',
+          browser: 'Browser',
+          simulator: 'Simulator',
+          computer: 'Computer',
+          width: ({ width }) => `${width} px`,
+          attempt: ({ number }) => `Try ${number}`,
+          app: 'App',
+          code: 'Code',
+          triedOn: 'Tried on',
+          triedBy: 'Tried by',
+          commit: ({ sha }) => `commit ${sha}`,
+          notCovered: 'What this check couldn’t see',
+        },
         historyEarlierRuns: ({ count }) => count === 1 ? 'Also in 1 earlier run' : `Also in ${count} earlier runs`,
         seenBefore: 'Seen before',
         findingPosition: ({ index, total }) => `${index} of ${total}`,
@@ -534,10 +767,13 @@ export const en: ReviewWalkthroughTranslations = {
         stillThereReworded: 'Still there, described differently',
         notFoundInRound: ({ round }) => `Not found in round ${round}`,
         notRecheckedInRound: ({ round }) => `Not rechecked in round ${round}`,
-        preExisting: 'Was there before these changes',
+        preExisting: 'On lines these changes didn’t touch',
+        causedByChanges: 'On lines these changes touched',
         historyNewSincePrevious: 'New since the last run',
         historyOpenElsewhere: ({ count }) => count === 1 ? 'Open in 1 other review' : `Open in ${count} other reviews`,
-        historyNotFoundThisTime: 'Not found this time',
+        earlierOpenTitle: 'Still open from earlier runs',
+        earlierOpenNote: 'This run didn’t report them again. They may still be there.',
+        earlierOpenWhere: ({ title, time }) => (title ? `${title} · ${time} ago` : `${time} ago`),
         openReview: 'Open review',
         emptyTitle: 'No reviews yet',
         emptyReason: 'Ask reviewers to check a session, branch or pull request before you merge.',
@@ -545,6 +781,8 @@ export const en: ReviewWalkthroughTranslations = {
         reviewHabitTitle: 'Review my changes',
         reviewHabitEachTurn: 'Each turn',
         reviewHabitEachTurnDescription: 'A review when a turn ends with changes.',
+        reviewHabitEachCommit: 'Each commit',
+        reviewHabitEachCommitDescription: 'A review when a turn ends with a commit.',
         reviewHabitOffDescription: 'You can still start one any time.',
         reviewHabitReviewers: 'Who reviews',
         reviewHabitReviewersDetail: 'Findings land in Reviews',
@@ -552,6 +790,8 @@ export const en: ReviewWalkthroughTranslations = {
         reviewAfterEachTurn: 'Review after each turn',
         reviewSuggestionUnreviewed: ({ count }: Count) => count === 1 ? '1 changed file hasn\'t been reviewed.' : `${count} changed files haven\'t been reviewed.`,
         reviewSuggestionReviewThem: ({ count }: Count) => count === 1 ? 'Review it' : 'Review them',
+        reviewSuggestionUiChanged: ({ count }: Count) => count === 1 ? 'UI changed in 1 file.' : `UI changed in ${count} files.`,
+        reviewSuggestionReviewAndTryIt: 'Review and try it',
         round: ({ round }) => `Round ${round}`,
         rounds: 'Rounds',
         failedTitle: 'This review didn’t open',
@@ -560,7 +800,7 @@ export const en: ReviewWalkthroughTranslations = {
         stepReviewers: ({ step, count }) => count === 1 ? `Step ${step} · 1 reviewer` : `Step ${step} · ${count} reviewers`,
         peopleNone: 'No one was asked to review',
         askPeople: 'Ask people',
-        assumptionsDescription: 'What the reviewers took as given',
+        assumptionsDescription: 'What was taken as given',
         decidedByYou: ({ time }) => `by you, ${time}`,
         decidedBy: ({ name, time }) => `by ${name}, ${time}`,
         decidedAt: ({ time }) => `Decided ${time}`,
@@ -575,8 +815,10 @@ export const en: ReviewWalkthroughTranslations = {
         optional: 'Optional',
         glanceRunning: 'Reviewing…',
         glanceRunningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} reviewers done`,
+        reviewerProgress: ({ index, total, name }) => (name ? `${name}: part ${index} of ${total}` : `Part ${index} of ${total}`),
         glanceFailed: 'The review couldn’t finish',
         glanceToDecide: ({ count }) => count === 1 ? '1 finding to decide' : `${count} findings to decide`,
+        glanceNotPosted: ({ count }) => `${count} not posted`,
         applyChooseFirst: ({ choice }) => `Choose “${choice}” on the findings you want fixed in the Review, then approve.`,
         applyUnchanged: 'Nothing accepted, nothing changed',
         quality: ({ score }) => `Quality ${score}/5`,
@@ -593,6 +835,7 @@ export const en: ReviewWalkthroughTranslations = {
         glanceAllDecided: 'Every finding is decided',
         glanceNoFindings: 'Nothing to fix',
         glancePartialNoFindings: 'Didn’t finish · no findings yet',
+        glanceChecksBlocked: ({ count }) => count === 1 ? 'One check couldn’t be done' : `${count} checks couldn’t be done`,
         findingsEmpty: 'No findings in this round',
         findingNoDetails: 'A finding has no details',
         findingNoDetailsAt: ({ location }) => `The finding at ${location} has no details`,
@@ -627,11 +870,17 @@ export const en: ReviewWalkthroughTranslations = {
         workflowRun: 'Workflow run',
         reviewerRun: ({ count }) => `Reviewer ${count}`,
         fixed: 'Fixed',
+        implementWorkflow: 'Implement the findings',
+        implementPerFolder: 'One session per folder',
+        implementCheckFix: 'Have another agent check the fix',
+        implementer: 'Who implements the findings',
+        fixChecker: 'Who checks the fixes',
+        fixedChecked: 'Fixed, checked',
         fixedIn: ({ sha }) => `Fixed in ${sha}`,
         retryReviewer: ({ name }) => `Retry ${name}`,
         chooseAnotherModel: 'Choose another model',
         startAgain: 'Start again',
-        retryReviewerUnavailable: 'This Review can’t retry one reviewer. Start a new round with every reviewer instead.',
+        retryReviewerUnavailable: 'This Review can’t retry just one of them. Start a new round with everyone instead.',
         retryRoundDescription: 'Only this reviewer reads the code again, in a new round. The others’ results stay as they are.',
         reviewerEngineOnRunner: ({ engine, runner }) => `${engine} on ${runner}`,
         reviewerInStep: ({ name, step }) => `${name} · step ${step}`,
@@ -667,9 +916,39 @@ export const en: ReviewWalkthroughTranslations = {
         reviewersReadRepository: 'Each read the whole repository.',
         reviewersReadComparison: 'Each read the same changes.',
         reviewersReadPullRequest: 'Each read the pull request.',
+        reviewersReadDocument: 'Each read the document.',
         fixedCount: ({ count }) => `${count} fixed`,
         reviewersDidntFinish: ({ names }) => `${names} didn’t finish`,
         reviewersFinishedOf: ({ count, total }) => `${count} of ${total} reviewers finished`,
+        testers: {
+            count: ({ count }) => count === 1 ? '1 tester' : `${count} testers`,
+            step: ({ step, count }) => count === 1 ? `Step ${step} · 1 tester` : `Step ${step} · ${count} testers`,
+            place: ({ count }) => `Tester ${count}`,
+            running: 'Trying it…',
+            runningProgress: ({ done, total }) => `Trying it · ${done} of ${total} testers done`,
+            stop: 'Stop QA',
+            title: 'Testers',
+            tried: 'Each tried the running app.',
+            retry: ({ count }) => count === 2 ? 'Retry both' : `Retry ${count} testers`,
+            retryOneDescription: 'Only this tester tries the app again, in a new round. The others’ results stay as they are.',
+            retryManyDescription: 'Only these testers try the app again, in a new round. The others’ results stay as they are.',
+            retryAllDescription: 'These testers try the app again, in a new round.',
+            newRoundDescription: 'The testers try the updated app in this review.',
+            roundPartial: ({ round }) => `Round ${round} finished without every tester`,
+            finishedOf: ({ count, total }) => `${count} of ${total} testers finished`,
+        },
+        everyone: {
+            count: ({ count }) => `${count} agents`,
+            runningProgress: ({ done, total }) => `Reviewing · ${done} of ${total} agents done`,
+            title: 'Reviewers and testers',
+            did: 'Reviewers read the changes, testers tried the running app.',
+            retry: ({ count }) => count === 2 ? 'Retry both' : `Retry ${count} agents`,
+            retryManyDescription: 'Only these agents work again, in a new round. The others’ results stay as they are.',
+            retryAllDescription: 'These agents work again, in a new round.',
+            newRoundDescription: 'The reviewers read the updated code and the testers try the updated app in this review.',
+            roundPartial: ({ round }) => `Round ${round} finished without every agent`,
+            finishedOf: ({ count, total }) => `${count} of ${total} agents finished`,
+        },
         reviewerCoverageUnavailable: 'Couldn’t read which reviewers finished',
         eventDecided: ({ decision, title }) => `chose ${decision} for “${title}”`,
         eventFixed: ({ title }) => `marked “${title}” fixed`,

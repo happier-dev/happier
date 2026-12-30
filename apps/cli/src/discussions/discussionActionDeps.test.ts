@@ -42,13 +42,16 @@ import { verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/acti
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { normalizeActionsSettingsV1, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 
 const { axiosRequest, axiosGet, axiosPost } = vi.hoisted(() => ({ axiosRequest: vi.fn(), axiosGet: vi.fn(), axiosPost: vi.fn() }));
 // Keep Axios URL resolution real for the credential transport. Substitute the network calls.
 vi.mock('axios', async importOriginal => {
   const { default: axios } = await importOriginal<typeof import('axios')>();
   return { default: {
-    defaults: {}, getUri: axios.getUri.bind(axios), interceptors: { request: { use: vi.fn() } },
+    defaults: {}, getUri: axios.getUri.bind(axios), isAxiosError: axios.isAxiosError,
+    interceptors: { request: { use: vi.fn() } },
     request: axiosRequest, get: axiosGet, post: axiosPost,
   } };
 });
@@ -56,10 +59,10 @@ vi.mock('axios', async importOriginal => {
 import { createDiscussionActionDeps, createDiscussionAutonomousCheckInReader } from './discussionActionDeps';
 import { DiscussionAgentPublisherRequestV1Schema } from './discussionAgentPublisher';
 import { createResourceDataKey, openResourceDataKey, openResourceDataKeyEnvelope, type ResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
-import { openDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
+import { openDiscussionArtifactWrappedKeyV1, openDiscussionTaskWrappedKeyV1, sealDiscussionArtifactWrappedKeyV1, sealDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { deriveDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
 import { artifactReadResponse, storedDocumentHeaderRow } from '@/testkit/http/artifactHome';
 import { deriveKey } from '@/utils/deriveKey';
@@ -98,6 +101,7 @@ import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionSc
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 
 const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
 const keyless = { token: credentials.token, encryption: null };
@@ -338,6 +342,69 @@ describe('Home Discussion resource transport', () => {
       actionId: 'discussion.post', input: { anchorTask, localId, content }, context: agentContext,
     });
     expect(result).toMatchObject({ message: { localId, discussionId, content }, messageSeq: 2 });
+  });
+
+  it('starts a shared Task Discussion with the editor’s retained key', async () => {
+    const homeId = 'srv_first_task_comment';
+    const accountId = 'account-1';
+    const ownerAccountId = 'task-owner';
+    const taskId = 'todo-1';
+    const serverHttpBaseUrl = 'https://first-task-comment.test';
+    const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+    const caller = { ...credentials, encryption: { type: 'rotatedContent' as const, contentRoot: account.contentRoot,
+      recoveryLocator: account.locator } };
+    const recipient = await resolveVerifiedResourceRecipientV1({ ...account.originalCurrentness, homeId, accountId });
+    if (!recipient) throw new Error('Expected the signed Task recipient');
+    const dataKey = new Uint8Array(32).fill(53);
+    const { encryptedDataKey } = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
+      purpose: 'task', dataKey, randomBytes: tweetnacl.randomBytes });
+    const anchor = { kind: 'task', entry: { source: INTERNAL_TASK_SOURCE_V1,
+      ...internalTaskLocalRefV1(taskId, ownerAccountId) } } as const;
+    const id = 'task-discussion-todo-1';
+    const featuresHome = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }));
+    const getBefore = axiosGet.getMockImplementation();
+    const postBefore = axiosPost.getMockImplementation();
+    const requestBefore = axiosRequest.getMockImplementation();
+    onTestFinished(() => {
+      featuresHome.mockRestore();
+      resetServerFeaturesClientForTests();
+      if (getBefore) axiosGet.mockImplementation(getBefore);
+      else axiosGet.mockReset();
+      if (postBefore) axiosPost.mockImplementation(postBefore);
+      else axiosPost.mockReset();
+      if (requestBefore) axiosRequest.mockImplementation(requestBefore);
+      else axiosRequest.mockReset();
+    });
+    axiosGet.mockResolvedValue({ status: 200, data: account.currentness });
+    axiosPost.mockImplementation(async url => {
+      expect(url).toBe(serverHttpBaseUrl + ACCOUNT_RECOVERY_HISTORY_PATH_V1);
+      return { status: 200, data: account.history };
+    });
+    axiosRequest.mockImplementation(async request => {
+      const path = new URL(request.url).pathname;
+      if (path === '/v1/tasks/task-owner/todo-1') return { status: 200, data: {
+        ownerAccountId, taskId, version: 1, access: 'edit', encryptionMode: 'e2ee', encryptedDataKey,
+        content: { t: 'encrypted', k: 'task',
+          c: encodeBase64(encryptWithDataKey(createTodoItemV1({ id: taskId, title: 'Shared Task' }, 1), dataKey)) },
+      } };
+      if (request.method === 'GET' && path === '/v1/discussions') return { status: 200, data: { discussions: [], nextCursor: null } };
+      if (request.method === 'POST' && path === '/v1/discussions') {
+        const create = DiscussionCreateRequestV1Schema.parse(JSON.parse(request.data));
+        if (!create.taskKey) throw new Error('Expected a key wrapped by the Task');
+        const discussionKey = await openDiscussionTaskWrappedKeyV1(create.taskKey.wrappedDiscussionKey, dataKey,
+          async (ciphertext, key) => decryptWithDataKey(decodeBase64(ciphertext), key));
+        if (!discussionKey) throw new Error('Expected the retained Task key to open the Discussion key');
+        const crypto = { mode: 'e2ee', ctx: { encryptionKey: discussionKey, encryptionVariant: 'dataKey' } } as const;
+        return { status: 200, data: { discussion: { ...wireSummary(crypto), id, anchor, titleContent: create.titleContent,
+          taskKey: { ...create.taskKey, encryptedTaskKey: encryptedDataKey } },
+        firstMessage: { ...wireMessage(crypto), discussionId: id, localId: create.firstMessage.localId, content: create.firstMessage.content } } };
+      }
+      throw new Error(`Unexpected request: ${request.method} ${path}`);
+    });
+    await expect(action({ credentials: caller, serverHttpBaseUrl, serverIdentityId: homeId })({
+      actionId: 'discussion.create', input: { ...createInput, anchor }, context,
+    })).resolves.toMatchObject({ discussion: { id }, firstMessage: { content } });
   });
 
   it('applies the existing Session answer policy to a Task-addressed post', async () => {
@@ -653,9 +720,9 @@ describe('Home Discussion resource transport', () => {
       externalActionTarget: ownedSessionAuthorization.binding.target,
     };
     const expected = actionId === 'discussion.create' ? { firstMessage: { content: attached } } : { message: { content: attached } };
-    const replayContext = { ...sessionContext, externalActionExecutionAuthorization: ownedSessionAuthorization,
-      approvedActionReplay: { artifactId: 'approved-file', origin: { surface: 'agent' as const, caller,
-        externalActionExecutionAuthorization: ownedSessionAuthorization } },
+    const replayContext: ActionExecutorContext = { ...sessionContext, authority: 'account_automation',
+      externalActionExecutionAuthorization: ownedSessionAuthorization,
+      approvedActionReplay: { artifactId: 'approved-file', origin: { authority: 'account_automation', surface: 'agent', caller } },
     };
     const replay = await deps({ actionId, input, context: replayContext });
     expect(replay).toMatchObject(expected);
@@ -949,7 +1016,7 @@ describe('Home Discussion resource transport', () => {
   });
   beforeEach(async () => {
     vi.clearAllMocks();
-    ownerFingerprint = computeContentPublicKeyFingerprint(libsodiumPublicKeyFromSecretKey(
+    ownerFingerprint = computeContentPublicKeyFingerprint(deriveBoxPublicKeyFromSeed(
       await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']),
     ));
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
@@ -1646,6 +1713,34 @@ describe('Home Discussion resource transport', () => {
       .toEqual([`/v1/discussions/${discussionId}/messages`, `/v1/discussions/${discussionId}`]);
   });
 
+  it('opens an exact prompt comment using the returned key context and the stored anchor', async () => {
+    const artifactId = 'commented-prompt';
+    const item = await createResourceDataKey({ suite: 'self', purpose: 'library-item', artifactId, credentials, mode: 'e2ee' });
+    if (item.mode !== 'e2ee') throw new Error('Expected encrypted item key');
+    const discussionDataKey = new Uint8Array(32).fill(17);
+    const crypto = { mode: 'e2ee' as const, ctx: { encryptionKey: discussionDataKey, encryptionVariant: 'dataKey' as const } };
+    const wrappedDiscussionKey = await sealDiscussionArtifactWrappedKeyV1(discussionId, discussionDataKey, item.dataKey,
+      async (value, key) => encodeBase64(encryptWithDataKey(value, key)));
+    const page = DiscussionMessagesResponseV1Schema.parse({
+      messages: [wireMessage(crypto)], hasMoreOlder: false, messageSeq: 1,
+      keyContext: { encryptionMode: 'e2ee', keyReadiness: true, dataEncryptionKey: null,
+        artifactKey: { wrappedDiscussionKey, encryptedArtifactKey: item.dataEncryptionKey } },
+    });
+    const summary = DiscussionSummaryV1Schema.parse({ ...wireSummary(crypto), keyReadiness: false,
+      anchor: { kind: 'doc', doc: { ref: { kind: 'doc', artifactId, serverId: 'server-1' }, revision: { headerVersion: 1, bodyVersion: 1 } } },
+    });
+    axiosRequest.mockImplementation(async ({ url }) => {
+      const path = new URL(url).pathname;
+      if (path === `/v1/discussions/${discussionId}/messages`) return { status: 200, data: page };
+      if (path === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: summary } };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    await expect(action({ credentials })({ actionId: 'discussion.read',
+      input: { discussionId, messageId: 'message-1', throughSeq: 1 }, context }))
+      .resolves.toMatchObject({ messages: [{ content }], incomplete: false });
+  });
+
   it('intersects exact attachment reads with the protected original cutoff', async () => {
     const blobId = '8578de54-3f59-4d6d-8293-ff6e4682fd10';
     const reference = { blobId, mime: 'text/plain', sizeBytes: 5, sha256: createHash('sha256').update('bytes').digest('hex') };
@@ -1783,7 +1878,7 @@ describe('Home Discussion resource transport', () => {
     if (!fixture.caller.encryption) throw new Error('Expected keyed Discussion credentials');
     const caller: Credentials = variant === 'legacy' ? fixture.caller : { token: fixture.caller.token,
       encryption: { type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey, contentRoot } };
-    const publicKey = variant === 'legacy' ? libsodiumPublicKeyFromSecretKey(
+    const publicKey = variant === 'legacy' ? deriveBoxPublicKeyFromSeed(
       await deriveKey(credentials.encryption.secret, 'Happy EnCoder', ['content']),
     ) : keyPair.publicKey;
     axiosRequest.mockImplementation(async (request: { url: string; method: string; data?: string }) => {
@@ -1804,6 +1899,21 @@ describe('Home Discussion resource transport', () => {
     });
     const result = await action({ credentials: caller, serverIdentityId: fixture.homeId })({ actionId: 'discussion.create', input: createInput, context });
     expect(result).toMatchObject({ discussion: { title: 'Title' }, firstMessage: { content } });
+  });
+
+  it.each([
+    { name: 'its Session has no running host', error: () => new RpcError('RPC method not available', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE), errorCode: 'session_not_running' },
+    { name: 'the request never left', error: () => markRpcRequestDisposition(new Error('connect failed'), 'notSent'), errorCode: 'discussions_unavailable' },
+    { name: 'the answer was lost', error: () => markRpcRequestDisposition(new RpcError('RPC call timeout', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown'), errorCode: 'outcome_unknown' },
+  ])('says whether an Agent’s new Discussion can exist when $name', async ({ error, errorCode }) => {
+    const postAgentMessage = vi.fn<NonNullable<Parameters<typeof createDiscussionActionDeps>[0]['postAgentMessage']>>().mockRejectedValue(error());
+    const { caller, homeId, currentnessResponse } = await discussionCreateFixture('plain');
+    axiosRequest.mockImplementation(async (request: { url: string }) => readDiscussionCurrentnessFixture(new URL(request.url))
+      ? { status: 200, data: currentnessResponse } : { status: 200, data: { discussions: [], nextCursor: null } });
+    expect(await action({ credentials: caller, serverIdentityId: homeId, postAgentMessage })({ actionId: 'discussion.create', input: createInput,
+      context: { ...context, surface: 'agent', defaultSessionId: 'agent-session',
+        actionCaller: { kind: 'session', sessionId: 'agent-session', starterDepth: 0, turnDepth: 0 } } })).toMatchObject({ ok: false, errorCode });
+    expect(postAgentMessage).toHaveBeenCalledTimes(1);
   });
 
   it('keeps native approved creation closed when fresh Account currentness is unavailable', async () => {
@@ -2640,7 +2750,7 @@ describe('Home Discussion resource transport', () => {
       input: { discussionId, localId: 'post-1', content },
       context: { serverId: 'server-1', surface: 'agent', authority: 'account_automation', defaultSessionId: 'participant-session',
         approvalOrigin: null,
-        approvedActionReplay: { ...(artifactId ? { artifactId } : {}), origin: { surface: 'agent',
+        approvedActionReplay: { ...(artifactId ? { artifactId } : {}), origin: { authority: 'account_automation', surface: 'agent',
           caller: { kind: 'session', sessionId: 'participant-session', starterDepth: 0, turnDepth: 0 } } } } });
     expect(transportIssues).toEqual([]);
     expect(result).toMatchObject({ message: { content } });

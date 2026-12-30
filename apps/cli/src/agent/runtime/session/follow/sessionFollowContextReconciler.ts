@@ -20,9 +20,11 @@ import { deriveExecutionRunWorkerUpdateLocalId } from '@/agent/runtime/bridges/e
 import { classifyHomeReadPreparationError } from '@/agent/prompts/library/homeReadPreparationError';
 import { renderRunFollowNotice } from './sessionFollowNotice';
 import { isExecutionRunTerminalDeliveredToParent } from '@/daemon/executionRunRegistry';
+import type { ReturnedFollowAnswers } from './returnedFollowAnswers';
 
 export type SessionFollowQueuedDelivery = Readonly<{
   delivery: SessionFollowInputV1;
+  quietFollowReport?: boolean;
   localInputId: string;
   userMessageSeq: number | null;
   /** Public-safe route reasons projected from the validated Pending admission receipt. */
@@ -48,7 +50,7 @@ export type SessionFollowHydrateObservation = (input: Readonly<{
   selectionChannel?: 'voice';
 }>) => Promise<(SessionFollowUpdateEnvelopeV1 & Partial<Pick<
   SessionFollowHydratedUpdate,
-  'sourceRecencyMs' | 'transcriptConsumedThroughByRenderedMessageCount' | 'pendingHumanIngress' | 'workerUpdate' | 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn' | 'isOwnSource'
+  'sourceRecencyMs' | 'transcriptConsumedThroughByRenderedMessageCount' | 'pendingHumanIngress' | 'workerUpdate' | 'recheckWorkerUpdateAdmission' | 'isOriginalRequestWithdrawn' | 'isOwnSource' | 'terminalAnswerMessageId'
 >>) | null>;
 
 /** One hydrated-source decision shared by active and absent-host Follow admission. */
@@ -193,6 +195,7 @@ function resolveSessionFollowHydrationReadMode(input: Readonly<{
 export function createSessionFollowContextReconciler(input: Readonly<{
   session: ApiSessionClient;
   hydrateObservation: SessionFollowHydrateObservation;
+  returnedFollowAnswers?: Pick<ReturnedFollowAnswers, 'hasSessionAnswer' | 'hasRunAnswer'>;
   observer?: SessionFollowObserverV1;
   sourceMaterialController?: SessionFollowSourceMaterialController | null;
   /** Original-input admission through the incumbent Pending owner, not optional prompt context. */
@@ -483,6 +486,15 @@ export function createSessionFollowContextReconciler(input: Readonly<{
             observation.observed,
           )
         ) return null;
+        const answerId = update.terminalAnswerMessageId;
+        if (input.returnedFollowAnswers && observer.kind === 'destination_session'
+          && answerId !== undefined && 'kind' in observation && queuedOriginal) {
+          recordOriginalWithdrawal(observation, () => input.returnedFollowAnswers!.hasSessionAnswer({
+            kind: 'session', session: { serverId: input.session.getServerBinding().serverId, sessionId: observation.sourceSessionId },
+            messageId: answerId,
+          }));
+          if (withdrawnFollowLocalInputIdSet.has(observation.localInputId)) return null;
+        }
         // A wake needs protected human ingress somewhere in the pending range, not
         // necessarily in the one page delivered now (09D §6.2/§6.3): delivery stays
         // the oldest contiguous prefix and only that prefix is acknowledged.
@@ -501,6 +513,7 @@ export function createSessionFollowContextReconciler(input: Readonly<{
           recheckWorkerUpdateAdmission,
           isOriginalRequestWithdrawn,
           isOwnSource,
+          terminalAnswerMessageId: _terminalAnswerMessageId,
           ...rawPromptUpdate
         } = update;
         if (transcriptConsumedThroughByRenderedMessageCount !== undefined) {
@@ -983,10 +996,14 @@ export function createSessionFollowContextReconciler(input: Readonly<{
     // reached the provider is withdrawn through the existing pre-dispatch path instead of delivered again.
     const deliveredDirectly = new Set((await Promise.all(queued.map(async entry => {
       const original = entry.delivery.original;
-      return 'terminalEventId' in original && 'sessionId' in original.source
-        && original.source.sessionId === input.session.sessionId && observedRuns.has(entry.localInputId)
+      const observation = observedRuns.get(entry.localInputId);
+      if (!('terminalEventId' in original) || !observation || observation.disposition === 'withdrawn'
+        || !sameStrictJsonValue(observation.delivery, entry.delivery)) return [];
+      if ('sessionId' in original.source && original.source.sessionId === input.session.sessionId
         && await isExecutionRunTerminalDeliveredToParent({ runId: original.source.runId,
-          sessionId: original.source.sessionId, terminalEventId: original.terminalEventId }) ? [entry.localInputId] : [];
+          sessionId: original.source.sessionId, terminalEventId: original.terminalEventId })) return [entry.localInputId];
+      if (!('event' in entry.delivery) || entry.delivery.event.kind !== 'finished') return [];
+      return input.returnedFollowAnswers?.hasRunAnswer(original.source.runId, original.terminalEventId) ? [entry.localInputId] : [];
     }))).flat());
     const chargeFollowContext = (text: string): boolean => {
       const cost = measureSessionFollowUtf8Bytes(text);
@@ -998,13 +1015,13 @@ export function createSessionFollowContextReconciler(input: Readonly<{
       const observation = observedRuns.get(entry.localInputId);
       if (!observation || observation.disposition === 'withdrawn' || !selectsRunIntake(observation.effectiveDelivery)
         || !sameStrictJsonValue(observation.delivery, entry.delivery)) return false;
-      if (!('terminalEventId' in entry.delivery.original && 'sessionId' in entry.delivery.original.source)) {
-        const notice = renderRunFollowNotice(entry.delivery);
-        return !notice || chargeFollowContext(`${notice}\n`);
-      }
       if (deliveredDirectly.has(entry.localInputId)) {
         if (!withdrawnFollowLocalInputIds.includes(entry.localInputId)) withdrawnFollowLocalInputIds.push(entry.localInputId);
         return false;
+      }
+      if (!('terminalEventId' in entry.delivery.original && 'sessionId' in entry.delivery.original.source)) {
+        const notice = renderRunFollowNotice(entry.delivery);
+        return !notice || chargeFollowContext(`${notice}\n`);
       }
       const update = observation.workerUpdate;
       // A terminal notice cannot consume its original before the typed outcome

@@ -1,6 +1,7 @@
 import {
   AgentStateRequestStore,
   type AgentStateResponseTargetDispatch,
+  type AgentStateResponseTargetHandler,
 } from '@/agent/permissions/agentStateRequestStore';
 import type { AgentState } from '@/api/types';
 import {
@@ -9,10 +10,12 @@ import {
 } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import { logger } from '@/ui/logger';
-import { markPermissionRefusalByPerson, type PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import type { PermissionResult } from '@/agent/permissions/BasePermissionHandler';
+import { markPermissionRefusalByPerson } from '@/agent/permissions/markPermissionRefusalByPerson';
 import { SessionPermissionDecisionActorV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { resolveNativePermissionChoice } from '@/agent/permissions/nativePermissionChoice';
 import { StructuredQuestionAnswersV1Schema, StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 
 export type { ExecutionRunParentSessionPermissionResponseTarget };
 
@@ -22,7 +25,7 @@ export type ExecutionRunPermissionRequestStore = Readonly<
     'rebindPersistenceTargetFrom' | 'listOutstandingRequests' | 'readOutstandingRequest'
     | 'publishRequestAndWait' | 'completeRequest' | 'retireCompletedRequestsForTurn' | 'cancelRunRequests'
     | 'captureRequestApplication' | 'withRequestApplication' | 'readAppliedCompletion' | 'recoverAppliedCompletions' | 'subscribeToRunRequestChanges'
-    | 'hasPermissionResponseClaim'>>
+    | 'hasPermissionResponseClaim' | 'publishSettledWorkspaceWriteRefusal'>>
 >;
 
 /** Standalone detached requests belong to the live Run, with an exact response binding for each turn. */
@@ -42,8 +45,12 @@ export function createStandaloneExecutionRunPermissionStore(runId: string): Exec
 export function observeExecutionRunPermissionStore(
   store: ExecutionRunPermissionRequestStore,
   changed: () => void,
+  publishDetached?: ExecutionRunTranscriptPublisher,
 ): ExecutionRunPermissionRequestStore {
   return {
+    ...(publishDetached && store.publishSettledWorkspaceWriteRefusal ? {
+      publishSettledWorkspaceWriteRefusal: refusal => store.publishSettledWorkspaceWriteRefusal!(refusal, publishDetached),
+    } : {}),
     ...(store.hasPermissionResponseClaim ? { hasPermissionResponseClaim: (id) => store.hasPermissionResponseClaim!(id) } : {}),
     ...(store.captureRequestApplication ? { captureRequestApplication: (id) => store.captureRequestApplication!(id) } : {}),
     ...(store.withRequestApplication ? {
@@ -80,7 +87,7 @@ export function observeExecutionRunPermissionStore(
 export function bindExecutionRunInputPermissionStore(
   controller: Pick<ExecutionRunBackendController, 'currentInputPermissionRequestStore'>,
   input: Readonly<{ localInputId: string; turnId?: string; store: ExecutionRunPermissionRequestStore }>,
-  handleResponse: (dispatch: AgentStateResponseTargetDispatch) => Promise<boolean>,
+  handleResponse: AgentStateResponseTargetHandler,
 ): void {
   controller.currentInputPermissionRequestStore = {
     ...input,
@@ -120,7 +127,9 @@ export function readExecutionRunPermissionResponseApprovedFromDispatch(
 /** Read the incumbent completion's native offer or structured answer without reducing it to a boolean. */
 export function readExecutionRunPermissionResponseFromDispatch(
   dispatch: AgentStateResponseTargetDispatch,
+  liveQuestionAnswer?: import('@/agent/permissions/structuredQuestionAnswers').LiveQuestionAnswer,
 ): PermissionResult | boolean | null {
+  if (liveQuestionAnswer) return { decision: 'approved', ...liveQuestionAnswer };
   const completed = dispatch.completedRequest;
   const actor = completed.permissionDecisionActorV1 === undefined ? undefined
     : SessionPermissionDecisionActorV1Schema.safeParse(completed.permissionDecisionActorV1).data;

@@ -1942,6 +1942,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             'user_action',
             'AskUserQuestion',
             { question: 'Choose one' },
+            undefined,
+            1,
         );
     });
 
@@ -2005,6 +2007,8 @@ describe('fetchAndApplySessions (/v2/sessions snapshot)', () => {
             'user_action',
             'AskUserQuestion',
             { question: 'Choose one' },
+            undefined,
+            1,
         );
     });
 

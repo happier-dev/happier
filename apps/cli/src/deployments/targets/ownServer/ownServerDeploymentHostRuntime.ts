@@ -405,7 +405,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                                         return refuse('collector_unreachable', { reason: 'collector_route_unavailable' });
                                     const route = await (collectorDomain ??= snapshot.readTelemetryCollectorDomain({ environmentId: environment.environment.id,
                                         targetLinkId: request.input.targetLinkId ?? environment.environment.runtimeTargetLinkId!,
-                                        collectorMachineId, deployment: snapshot.deployment,
+                                        collectorMachineId, deployment: snapshot.deployment, environmentOwner: environment.environment.owner,
                                         context: request.context }));
                                     if (route.kind !== 'ready') return route.reason === 'private_scope_unenforceable'
                                         ? refuse(route.reason,
@@ -753,18 +753,13 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
                 }
                 return [...choices, ...managedChoices];
             } finally {
-                try { await native?.settleNative(); }
-                finally {
-                    released = true;
-                    try { await project?.dispose(); }
-                    finally {
-                        try { await source?.abort(); }
-                        finally {
-                            try { await capturedSource?.folderExport?.dispose(); }
-                            finally { await rm(root, { recursive: true, force: true }); }
-                        }
-                    }
-                }
+                const phase = 'deployment.own_server.runtime.cleanup';
+                await settleDeploymentCleanup('native_processes', () => native?.settleNative(), phase);
+                released = true;
+                await settleDeploymentCleanup('compose_project', () => project?.dispose(), phase);
+                await settleDeploymentCleanup('deployment_source', () => source?.abort(), phase);
+                await settleDeploymentCleanup('folder_export', () => capturedSource?.folderExport?.dispose(), phase);
+                await settleDeploymentCleanup('backup_review_directory', () => rm(root, { recursive: true, force: true }), phase);
             }
         },
         prepareDomainCaddy(request) {
@@ -871,7 +866,7 @@ export function createOwnServerDeploymentRuntimeForHost(host: OwnServerDeploymen
         acquire,
         acquireRetention: acquireNative,
         acquireTeardown: acquireNative,
-        acquireTeardownReview: acquireNative,
+        acquireNativeRead: acquireNative,
         acquireCandidate(request, environment) {
             return acquire({ actionId: 'deployments.deploy', context: request.context, executionRole: 'build',
                 input: { serverId: host.serverId, environmentId: request.environmentId, targetLinkId: request.targetLinkId },

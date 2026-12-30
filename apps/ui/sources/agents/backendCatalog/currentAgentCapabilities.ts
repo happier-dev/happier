@@ -60,6 +60,12 @@ function normalizeAgentId(value: string | null | undefined): string | null {
     return normalized.length > 0 ? normalized : null;
 }
 
+export function readAgentSessionStopScope(
+    current: CurrentProjectedAgentCapabilities | null | undefined,
+): NonNullable<PluginAgentCapabilitiesV2['sessions']>['stopScope'] {
+    return current?.capabilities.sessions?.stopScope;
+}
+
 export function resolveProjectedExternalSessionsAgent(params: Readonly<{
     providerId: string;
     projection: PluginProjectionV2 | null | undefined;
@@ -208,7 +214,7 @@ function readLifecycleAgentId(query: Pick<AgentLifecycleCapabilityQuery, 'agentI
 
 const NO_USAGE_LIMIT_RECOVERY_OPERATIONS: readonly CurrentProjectedAgentUsageLimitRecoveryOperation[] = Object.freeze([]);
 
-/** The Agent's exact declaration, plus Check now while the daemon waits for one connected account, which it asks for every Agent. */
+/** The Agent's exact declaration, plus Check now for a connected-account wait owned by the daemon. */
 export function readAgentSessionUsageLimitRecoveryOperations(
     query: Omit<AgentLifecycleCapabilityQuery, 'capability'> & Readonly<{
         sessionActive: boolean;
@@ -219,9 +225,8 @@ export function readAgentSessionUsageLimitRecoveryOperations(
     const declared = readDeclaredUsageLimitRecoveryOperations(query);
     const recovery = readSessionUsageLimitRecoveryFromMetadata(query.metadata);
     const wait = recovery ?? readSessionUsageLimitWaitFromMetadata(query.metadata);
-    const oneAccount = recovery ? recovery.selectedAuth.kind === 'profile'
-        : query.limitedAccount != null && !query.limitedAccount.groupId;
-    return !declared.includes('checkNow') && wait?.runtimeAuthRecoveryAttemptId && oneAccount
+    const connectedAccountWait = recovery ? recovery.selectedAuth.kind !== 'native' : query.limitedAccount != null;
+    return !declared.includes('checkNow') && wait?.runtimeAuthRecoveryAttemptId && connectedAccountWait
         && isPendingUsageLimitRecoveryStatus(wait.status)
         ? [...declared, 'checkNow'] : declared;
 }

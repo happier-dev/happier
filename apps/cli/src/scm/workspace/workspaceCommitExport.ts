@@ -1,7 +1,6 @@
 import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import type { ScmBackendRegistry } from '../registry';
 import type { ScmHostingProviderKind } from '@happier-dev/protocol/scm/pullRequests';
-import { githubPullRequestHeadRef } from '@happier-dev/plugins-scm-github';
 import { runWithScmBackendRegistryLease } from '../scmBackendCatalog';
 import { resolveScmSelectionOutcome } from '../resolveScmSelection';
 import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries } from './workspaceExportArtifacts';
@@ -26,15 +25,16 @@ export async function requireWorkspaceCommitRepository(sourcePath: string, signa
 }
 
 /** Read the base repository's reviewed change head through the selected SCM backend. */
-export function fetchWorkspacePullRequestHead(input: Omit<Parameters<typeof fetchWorkspaceCommitRef>[0], 'ref'> & Readonly<{
+export async function fetchWorkspacePullRequestHead(input: Omit<Parameters<typeof fetchWorkspaceCommitRef>[0], 'ref'> & Readonly<{
     provider: ScmHostingProviderKind; number: number;
 }>): Promise<void> {
     const { provider, number, ...checkout } = input;
-    const ref = provider === 'github' ? githubPullRequestHeadRef(number)
+    // The GitHub plugin loads with the first pull request, not with the daemon.
+    const ref = provider === 'github' ? (await import('@happier-dev/plugins-scm-github/daemon')).githubPullRequestHeadRef(number)
         : provider === 'gitlab' ? `refs/merge-requests/${number}/head` : null;
-    if (ref === null) return Promise.reject(Object.assign(new Error('SCM pull request ref is unavailable'), {
+    if (ref === null) throw Object.assign(new Error('SCM pull request ref is unavailable'), {
         code: SCM_OPERATION_ERROR_CODES.NOT_FOUND,
-    }));
+    });
     return fetchWorkspaceCommitRef({ ...checkout, ref });
 }
 

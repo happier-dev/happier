@@ -66,11 +66,11 @@ export function createPluginActivationSourceResolver(deps: Readonly<{
             if (typeof rootPathCandidate !== 'string') {
                 throw new TypeError(`Development activation root path is invalid for '${target.pluginId}'`);
             }
-            const rootPath = realpathSync(resolve(rootPathCandidate));
-            const entryPath = realpathSync(resolve(development?.entryPath ?? target.devDaemonEntryPath ?? ''));
+            const rootPath = realpathSync.native(resolve(rootPathCandidate));
+            const entryPath = realpathSync.native(resolve(development?.entryPath ?? target.devDaemonEntryPath ?? ''));
             if (development && (
-                realpathSync(resolve(development.rootPath)) !== development.sourceAuthority.canonicalRoot
-                || realpathSync(resolve(development.entryPath)) !== realpathSync(resolve(target.devDaemonEntryPath ?? target.daemonEntryPath ?? ''))
+                realpathSync.native(resolve(development.rootPath)) !== development.sourceAuthority.canonicalRoot
+                || realpathSync.native(resolve(development.entryPath)) !== realpathSync.native(resolve(target.devDaemonEntryPath ?? target.daemonEntryPath ?? ''))
             )) {
                 throw new Error(`Prepared development activation graph identity does not match '${target.pluginId}'`);
             }
@@ -130,8 +130,8 @@ export function createPluginActivationSourceResolver(deps: Readonly<{
             ? target.devDaemonEntryPath
             : (target.daemonEntryPath ?? target.devDaemonEntryPath);
         if (!targetEntryPath) return null;
-        const entryPath = realpathSync(resolve(targetEntryPath));
-        const generationRootPath = realpathSync(admitted.rootPath);
+        const entryPath = realpathSync.native(resolve(targetEntryPath));
+        const generationRootPath = realpathSync.native(admitted.rootPath);
         const relativeEntryPath = relative(generationRootPath, entryPath);
         if (
             entryPath === generationRootPath
@@ -160,8 +160,8 @@ export function createPluginActivationSourceResolver(deps: Readonly<{
         );
         if (preparedActivationGraph && (
             preparedActivationGraph.immutableGenerationId !== admitted.immutableGenerationId
-            || realpathSync(resolve(preparedActivationGraph.rootPath)) !== generationRootPath
-            || realpathSync(resolve(preparedActivationGraph.entryPath)) !== entryPath
+            || realpathSync.native(resolve(preparedActivationGraph.rootPath)) !== generationRootPath
+            || realpathSync.native(resolve(preparedActivationGraph.entryPath)) !== entryPath
         )) {
             throw new Error(
                 `Prepared plugin activation graph identity does not match admitted immutable generation for '${target.pluginId}'`,

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH, PrivateLabelRecipientCensusResponseV1Schema } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import type { TeamCredentialResourceSummaryV1, TeamCredentialSourceCandidateV1 } from '@happier-dev/protocol/teams';
 
 import { collectRenderedTestIds, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialPoolProfileFixture, teamCredentialResourceFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
@@ -226,6 +226,23 @@ describe('sharing a credential with a Team', () => {
             accountIds: ['pool-account-work', 'pool-account-new'], unencryptedRecipients: false }]));
     });
 
+    it('explains unavailable label encryption and leaves the credential draft unsaved', async () => {
+        const serverId = await addHome();
+        const censusPath = PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH;
+        harness.answer(serverId, censusPath, { status: 409, body: { error: 'encryption_unavailable' } });
+        const screen = await renderScreen(<TeamCredentialCreateScreen serverId={serverId} teamId="team-1" />);
+        await chooseSource(screen);
+        await appears(screen, 'team-credential-create-accounts:pool-account-work');
+        act(() => screen.changeTextByTestId('team-credential-create-name', 'Studio credential'));
+        await screen.pressByTestIdAsync('team-credential-create-submit');
+        await vi.waitFor(() => expect(harness.requestsFor(censusPath)).toHaveLength(1));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('connectedServices.errors.catalogEncryptionUnavailable'));
+        expect(screen.getTextContent()).not.toContain('teams.errors.generic');
+        expect(screen.findByTestId('team-credential-create-name')?.props).toMatchObject({ value: 'Studio credential', editable: true });
+        expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
+        expect(routerReplace).not.toHaveBeenCalled();
+    });
+
     it.each([
         ['share_record_unavailable', 'teams.credentials.share.notSaved', () => { record.failing = 'read'; }],
         ['share_requires_account_key', 'teams.credentials.share.keyBody', () => { record.host = 'needs_key'; }],
@@ -276,9 +293,12 @@ describe('sharing an existing share again', () => {
         return { serverId, screen };
     }
 
-    it('updates the same share in one press and never creates another', async () => {
+    it('updates the same share with the audience shown at the press', async () => {
         record.states['resource-1'] = { kind: 'share_again', usable: false, recorded: null, newPoolAccountIds: [] };
-        const resource = own({ source: ACCOUNT_SOURCE });
+        const resource = own({ source: ACCOUNT_SOURCE, allMembersAllowedRoutes: ['brokered'],
+            groupGrants: [{ teamGroupId: 'group-one', allowedRoutes: ['brokered'] }],
+            memberGrants: [{ teamMembershipId: 'membership-bob', allowedRoutes: ['brokered'] }],
+        });
         const { screen } = await openDetail(resource);
         await vi.waitFor(() => expect(screen.findAllByTestId('team-credential-share-again')[0]?.props.disabled).toBe(false));
         record.states['resource-1'] = { kind: 'shared', recorded: { routes: ['brokered'], unencryptedRecipients: false } };
@@ -286,7 +306,12 @@ describe('sharing an existing share again', () => {
         await vi.waitFor(() => expect(harness.requestsFor(UPDATE_PATH)).toHaveLength(1));
         expect(harness.requestsFor(UPDATE_PATH)[0]!.input).toMatchObject({
             resourceId: 'resource-1', expectedRevision: resource.revision,
-            replacement: { custodian: { source: ACCOUNT_SOURCE, deliveryPolicy: resource.deliveryPolicy, brokerPlacement: null } },
+            replacement: {
+                custodian: { source: ACCOUNT_SOURCE, deliveryPolicy: resource.deliveryPolicy, brokerPlacement: null },
+                allMembersAllowedRoutes: resource.allMembersAllowedRoutes,
+                groupGrants: resource.groupGrants,
+                memberGrants: resource.memberGrants,
+            },
         });
         expect(harness.requestsFor(CREATE_PATH)).toHaveLength(0);
         await vi.waitFor(() => expect(screen.findByTestId('team-credential-share-again')).toBeNull());

@@ -117,9 +117,10 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: (featureId: string) => testState.enabledFeatures.has(featureId),
 }));
 
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: (featureId: string) => (testState.enabledFeatures.has(featureId) ? { state: 'enabled' } : null),
-}));
+vi.mock('@/hooks/server/useFeatureDecision', async () => {
+    const { createServerFeatureDecisionMock } = await import('@/dev/testkit/mocks/serverFeatureDecisions');
+    return createServerFeatureDecisionMock((featureId) => testState.enabledFeatures.has(featureId));
+});
 
 vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
     createDefaultActionExecutor: () => ({

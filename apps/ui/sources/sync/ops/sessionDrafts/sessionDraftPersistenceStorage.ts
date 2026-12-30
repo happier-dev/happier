@@ -7,12 +7,11 @@ import {
     migrateLegacySessionDraftScope,
     parseSessionDraftScopeEnvelope,
     SESSION_DRAFT_RECORD_UNREAD,
+    SESSION_DRAFT_STORAGE_PREFIX,
     sessionDraftHasWithheldLocalEdits,
     sessionDraftRecordReplaces,
     sessionDraftStoredRecordsEqual,
 } from './sessionDraftSerializedScope';
-
-const PREFIX = 'session-drafts-repository-v1:';
 
 type RecordsUpdate<T> = (current: ReadonlyMap<string, string | undefined>) => {
     values: ReadonlyMap<string, string | undefined>;
@@ -21,6 +20,7 @@ type RecordsUpdate<T> = (current: ReadonlyMap<string, string | undefined>) => {
 type Dependencies = {
     legacy: { getAllKeys(): string[]; getString(key: string): string | undefined; delete(key: string): void };
     records: {
+        available?: boolean;
         list(): Promise<Map<string, string>>;
         read(key: string): Promise<string | undefined>;
         /** One transaction over `keys`: every returned change commits, or none does. */
@@ -98,6 +98,11 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
     async function prepare(): Promise<void> {
         if (ready) return;
         if (preparation) return preparation;
+        if (records.available === false) {
+            // Keep earlier draft copies untouched. A flush still reports an unavailable device store.
+            ready = true;
+            return;
+        }
         preparation = (async () => {
             let stored = await records.list();
             let migrated = false;
@@ -106,7 +111,7 @@ export function createSessionDraftPersistenceStorage({ legacy, records }: Depend
                 await migrateScopeRecord(key, value, 'records');
                 migrated = true;
             }
-            for (const key of legacy.getAllKeys().filter((key) => key.startsWith(PREFIX))) {
+            for (const key of legacy.getAllKeys().filter((key) => key.startsWith(SESSION_DRAFT_STORAGE_PREFIX))) {
                 const previous = legacy.getString(key);
                 if (previous === undefined) continue;
                 if (!isLegacySessionDraftScopeRecord(previous)) {
@@ -243,7 +248,8 @@ export function getSessionDraftPersistenceStorage() {
     browserStorage ??= createSessionDraftPersistenceStorage({
         legacy: getPersistenceStorage(),
         records: {
-            list: () => listBrowserRecords(PREFIX),
+            available: typeof indexedDB !== 'undefined',
+            list: () => listBrowserRecords(SESSION_DRAFT_STORAGE_PREFIX),
             read: readBrowserRecord,
             updateMany: updateBrowserRecords,
         },

@@ -35,7 +35,7 @@ export function collectManifestContributionIntrospectionCandidates(params: Reado
     for (const definition of catalogEntry.readEntries(params.manifest.contributes)) {
       if (!definition || typeof definition !== 'object' || Array.isArray(definition)) continue;
       const record = definition as Readonly<Record<string, unknown>>;
-      const introspection = catalogEntry.projectIntrospection(record);
+      const introspection = catalogEntry.projectIntrospection(record, undefined, { admittedDeclaration: true });
       const localId = introspection.localId ?? catalogEntry.conflictKey(record);
       if (localId === null || localId.trim().length === 0) {
         throw new Error(

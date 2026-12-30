@@ -17,6 +17,7 @@ import { readRetentionPolicyFromEnv } from '@/app/retention/config/readRetention
 import { eventRouter } from '@/app/events/eventRouter';
 import { readRunnerUsageThreads } from './readNativeUsageBatchRows';
 import { registerNativeUsageSumTests } from './nativeUsageSums.testkit';
+import { settleUsageCount } from './counted/usageCount';
 import { deleteNativeUsageHistory, recordNativeUsageEventBatch } from './usageWriteService';
 
 const provider = process.env.HAPPIER_DB_PROVIDER;
@@ -112,6 +113,9 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                     metadata: { retentionAffectedSinceMs: row.id === retained.id ? older.observedAt.getTime() : row.observedAt.getTime() } });
                 expect(row.metadata).not.toHaveProperty('diagnostic');
             }
+            await settleUsageCount(accountId);
+            expect(await db.usageCounted.findMany({ where: { accountId }, select: { retentionBoundary: true, events: true } }))
+                .toEqual(Array.from({ length: 3 }, () => ({ retentionBoundary: true, events: 0 })));
         } finally {
             await db.usageEvent.deleteMany({ where: { accountId, machineId } });
             await db.machine.delete({ where: { id: machineId } });
@@ -171,8 +175,8 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 const stop = observePrismaRequests(db, { async after(request) {
                     if (!request.transactionId) return;
                     const raw = request.action === 'queryRaw' ? JSON.stringify(request.args) : '';
-                    // The Account Changes upsert also references related rows. Count the batch's authority locks.
-                    const readTable = request.action === 'findMany' ? request.model
+                    // Report lookup enqueues related conversations; these are the authority locks.
+                    const readTable = request.action === 'findMany' && request.model !== 'UsageReport' ? request.model
                         : /\b(?:FOR KEY SHARE|LOCK IN SHARE MODE)\b/.test(raw)
                             ? /\b(?:Machine|Session|AccessKey|UsageEvent)\b/.exec(raw)?.[0]
                             : undefined;
@@ -310,6 +314,9 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 expect(await db.usageEvent.findMany({
                     where: { accountId: account.id, source: 'codex-native' }, orderBy: { externalKey: 'asc' }, select: { totalTokens: true },
                 })).toEqual([{ totalTokens: 2 }, ...events.slice(1).map(() => ({ totalTokens: 1 }))]);
+                await settleUsageCount(account.id);
+                expect(await db.usageCounted.aggregate({ where: { accountId: account.id, description: { source: 'codex-native' } },
+                    _sum: { totalTokens: true, events: true } })).toMatchObject({ _sum: { totalTokens: 6, events: 5 } });
             } finally {
                 await db.session.deleteMany({ where: { accountId: account.id } });
                 await db.machine.deleteMany({ where: { accountId: account.id } });
@@ -319,7 +326,7 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
     );
 
     it.each(['row', 'transaction'] as const)('settles a native batch after a %s storage failure', async (failureKind) => {
-        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const account = await db.account.create({ data: { id: randomUUID(), publicKey: randomUUID(), encryptionMode: 'plain' } });
         const machineId = randomUUID();
         try {
             await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: '{}' } });
@@ -332,12 +339,12 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
             });
             const rowRejected = failureKind === 'row';
-            const table = rowRejected ? 'UsageEvent' : 'AccountChange';
-            const column = rowRejected ? 'externalKey' : 'entityId';
-            const rejectedValue = rowRejected ? 'f2-rejected' : 'usage-accounting';
+            const table = rowRejected ? 'UsageEvent' : 'UsageCountedConversation';
             const quote = (identifier: string) => isMysql ? '`' + identifier + '`' : '"' + identifier + '"';
+            const acceptsRow = rowRejected ? `${quote('externalKey')} <> 'f2-rejected'`
+                : `${quote('subject')} NOT LIKE '%fixture-session%'`;
             await db.$executeRawUnsafe(
-                `ALTER TABLE ${quote(table)} ADD CONSTRAINT usage_f2_fixture CHECK (${quote(column)} <> '${rejectedValue}')`,
+                `ALTER TABLE ${quote(table)} ADD CONSTRAINT usage_f2_fixture CHECK (${acceptsRow})`,
             );
             try {
                 await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
@@ -383,7 +390,9 @@ describe.skipIf(provider !== 'postgres' && !isMysql)('native Usage batch write o
                 const post = async () => (await app.inject({ method: 'POST', url: '/v2/usage-events/batch', headers, payload: { events: [event] } })).json();
                 expect(await post()).toEqual({ acknowledgedCount: 1 });
                 expect(await post()).toEqual({ acknowledgedCount: 1 });
+                await settleUsageCount(account.id);
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/query', headers, payload: { includeSeries: false } });
+                expect(response.statusCode, response.body).toBe(200);
                 expect(response.json().totals.tokens).toMatchObject({ total, cacheRead: total });
             });
         } finally {

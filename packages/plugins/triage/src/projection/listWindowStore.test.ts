@@ -2021,6 +2021,45 @@ describe('the mounted PRs & Issues window store', () => {
         store.dispose();
     });
 
+    it('shows the latest invocation refusal after a provider failure while retaining rows', async () => {
+        const harness = createHarness();
+        const requestId = 'refresh-request';
+        let refuseSourceB = false;
+        const store = createTriageListWindowStore({
+            readEntries: async (input) => {
+                if (refuseSourceB && input.sources.kind === 'selected'
+                    && input.sources.sourceInstances.some((source) => source.sourceInstanceId === INSTANCE_B)) {
+                    throw new PluginError({ code: 'timeout', retryable: true, details: { requestId } });
+                }
+                return await harness.readEntries(input);
+            },
+            nowMs: () => harness.clock.nowMs,
+        });
+        try {
+            await store.refresh('view');
+            const rows = store.getSnapshot().window?.rows.map((row) => row.entryRef.entryId);
+            expect(rows).toContain('3');
+
+            harness.state.sourceBFailure = { class: 'authentication', code: 'sign-in-required' };
+            harness.clock.nowMs++;
+            await store.refresh('manual');
+            expect(resolveTriageListShellState(store.getSnapshot())).toMatchObject({
+                failure: { sources: [{ sourceInstanceId: INSTANCE_B, code: 'sign-in-required' }] },
+            });
+
+            refuseSourceB = true;
+            harness.clock.nowMs++;
+            await store.refresh('manual');
+            const latest = store.getSnapshot();
+            expect(latest.window?.rows.map((row) => row.entryRef.entryId)).toEqual(rows);
+            expect(resolveTriageListShellState(latest)).toMatchObject({
+                failure: { sources: [{ sourceInstanceId: INSTANCE_B, code: 'timeout', requestId }] },
+            });
+        } finally {
+            store.dispose();
+        }
+    });
+
     it('keeps the pages a connection admitted before its walk failed', async () => {
         // A walk that fails part way through still gave the pages it gave. The
         // pass owner already retains them (`projection/scanPass.ts`) and the

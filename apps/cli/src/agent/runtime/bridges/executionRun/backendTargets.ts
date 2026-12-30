@@ -30,7 +30,7 @@ function readRequestedAgentTarget(
   return parsedTarget.kind === 'agent' ? parsedTarget : null;
 }
 
-function resolveExecutionRunCanonicalBackendTargetKey(
+export function resolveExecutionRunCanonicalBackendTargetKey(
   input: BackendTargetRefV1 | BackendTargetRefV2Input,
   catalog: ExecutionRunRoutingCatalog,
 ): string | null {

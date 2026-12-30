@@ -1,19 +1,23 @@
+import { isDiscussionTaskReturnApproval } from './approvalRequestV1.js';
 import { readUsageCoachReviewFacts } from '../usage/coach/coachRemedy.js';
 import { projectApprovedLaunchProfileReceiptV1 } from '../profiles/launchProfileRevisionV1.js';
 import { isWorkspaceSyncRelationshipWriteActionId } from '../actions/actionIds.js';
 import { ACTION_IDS, SECRET_REQUEST_ACTION_ID_V1, type ActionId } from '../actions/actionIds.js';
 
 const ACTION_ID_SET: ReadonlySet<string> = new Set(ACTION_IDS);
+import { requiresLiveApprovalInput } from '../actions/specs/definition.js';
 import { getActionSpec } from '../actions/actionSpecs.js';
+import { PROJECT_PREPARE_ACTION_ID_V1 } from '../actions/projectActionIdsV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { readPluginInstallApprovalPendingReview } from '../actions/actionApprovalPresentation.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { ApprovalRequestUpdateSchema, ApprovalRequestV2Schema, isHistoricalPublishApprovalRequestV2, isUnansweredSessionSecretTargetFailureV1, settleApprovalExecutionOriginReplayInputsV1, type ApprovalRequest, type ApprovalRequestV2, type CurrentApprovalRequest, type StoredApprovalRequestV2 } from './approvalRequestV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
 import { isMachineRequestReachabilityFailureV1 } from '../machines/machineReachabilityV1.js';
-import type { SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
+import { SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1, type SessionInputAdmissionResultV1 } from '../sessions/messages/sessionInputAdmission.js';
 import { actionAutomationTriggerKeyV1, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { resolveApprovalExecutor } from './resolveApprovalExecutor.js';
+import { isRequesterAppSessionAccessV1, resolveApprovalExecutor } from './resolveApprovalExecutor.js';
 import { projectApprovalArtifactReceiptFactsV1 } from './approvalArtifactHeaderV1.js';
 import { readPluginPublicationApprovalSubject } from './creation.js';
 import { developmentPluginInstallApprovalIdentityV1, digestApprovalTranscriptToolInputV1, digestMachineTerminalMemberV1,
@@ -27,6 +31,7 @@ import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machi
 import { readLocalServiceDeclarationName } from '../actions/specs/localServices.js';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '../local/services/launcher/v1.js';
 import { projectSessionBoardUpsertReceiptBindingV1 } from '../sessions/board/actions.js';
+import { SPAWN_SESSION_ERROR_CODES } from '../sessions/creation/spawnSessionErrorCode.js';
 import { matchesAdmittedApprovalFailureReceiptV1 } from './approvalExecutionFailure.js';
 export { createApprovalRequestArtifact, deriveApprovalRequestArtifactId, assertApprovalRequestCreationBinding, ApprovalRequestConflict } from './creation.js';
 
@@ -62,8 +67,10 @@ export function isApprovalResultRouteUnavailableV1(code: string | null | undefin
     || isMachineRequestReachabilityFailureV1({ rpcErrorCode: code });
 }
 
+/** Nothing was sent, because the route was away: a host may send the result again without a person. */
 export function canReplayApprovalResultDeliveryV1(delivery: SessionInputAdmissionResultV1): boolean {
   const cause = delivery.status === 'rejected' ? delivery.failureCause : undefined;
+  if (cause?.phase === SESSION_INPUT_MACHINE_DISCONNECTED_PHASE_V1) return true;
   return Boolean(cause && 'errorCode' in cause && cause.phase === 'approval.result.delivery'
     && isApprovalResultRouteUnavailableV1(cause.errorCode));
 }
@@ -76,9 +83,14 @@ export function isApprovalResultRouteAwayV1(code: string | null | undefined): bo
   return isApprovalResultRouteUnavailableV1(code) || code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE;
 }
 
+export function isApprovalResultAgentSignedOutV1(delivery: SessionInputAdmissionResultV1 | undefined): boolean {
+  return (delivery?.status === 'held' || delivery?.status === 'rejected')
+    && delivery.failureCause?.errorCode === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
+}
+
 /** A result not known to have arrived may be sent again by a person; the recorded run never changes with it. */
 export function canSendApprovalResultAgainV1(delivery: SessionInputAdmissionResultV1 | undefined): boolean {
-  return delivery?.status === 'rejected' || delivery?.status === 'outcomeUnknown';
+  return delivery?.status === 'rejected' || delivery?.status === 'outcomeUnknown' || isApprovalResultAgentSignedOutV1(delivery);
 }
 
 /** This attempt says nothing new about an earlier one, which may have arrived. */
@@ -112,10 +124,12 @@ export function settleApprovalRequestActionArgs(request: ApprovalRequest): unkno
   const actionId = request.actionId as ActionId;
   const spec = getActionSpec(actionId);
   if (actionId === SECRET_REQUEST_ACTION_ID_V1) return null;
-  if (spec.approvalInputCustody === 'live_only') return request.actionArgs;
+  if (requiresLiveApprovalInput(spec, request.actionArgs)) return request.actionArgs;
   if (spec.approvalPresentation?.retainInputOnSettlement && spec.inputSchema.safeParse(request.actionArgs).success) {
     const review = spec.approvalPresentation.projectInput
-      ? spec.approvalPresentation.projectInput(request.actionArgs, readUsageCoachReviewFacts(request.preview)) : request.actionArgs;
+      ? spec.approvalPresentation.projectInput(request.actionArgs, {
+        ...readUsageCoachReviewFacts(request.preview), settlement: true,
+      }) : request.actionArgs;
     return spec.approvalPresentation.inputSchema ? spec.approvalPresentation.inputSchema.parse(review) : review;
   }
   return spec.projectObservationInput?.(request.actionArgs) ?? null;
@@ -151,7 +165,8 @@ export function settleApprovalRequestReplayInputs(request: ApprovalRequest, exec
   const decision = settleApprovalRequestDecision(request);
   const { preview: _preview, admittedPresetSecretBindingsV1: _bindings, origin: originalToolOrigin, ...subject } = request;
   const origin = originalToolOrigin && settleTranscriptOrigin(originalToolOrigin);
-  const preview = request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
+  const preview = request.v === 2 && isRequesterAppSessionAccessV1(request) ? { requesterAppSessionAccess: true }
+    : request.actionId === SECRET_REQUEST_ACTION_ID_V1 && request.preview && typeof request.preview === 'object'
     && 'sessionSecretRequestInstance' in request.preview && typeof request.preview.sessionSecretRequestInstance === 'string'
     ? { sessionSecretRequestInstance: request.preview.sessionSecretRequestInstance } : undefined;
   // Confidential fill keeps its declared value-free request; its schema also
@@ -236,6 +251,18 @@ function projectStorageRetryRefs(request: ApprovalRequestV2, execution: Approval
 export function resolveApprovalRequestExecutionInput(request: ApprovalRequest):
   | Readonly<{ ok: true; input: unknown }>
   | Readonly<{ ok: false; errorCode: 'invalid_parameters'; error: 'invalid_parameters' }> {
+  if (request.v === 2 && request.actionId === PROJECT_PREPARE_ACTION_ID_V1
+    && request.automaticChecks?.humanApprovalRequired === false
+    && !(request.decision?.kind === 'approve' && request.decision.authority === 'present_user')) {
+    const { consentScope, expectedEffectDigest, ...requestedSetupInput } = readRecord(request.actionArgs);
+    // The preview stages this-time consent for a possible person override. The
+    // request digest identifies any scope added by the preview, while keeping
+    // an exact setup consent that was already part of the admitted invocation.
+    if (consentScope === 'thisTime' && expectedEffectDigest !== undefined
+      && request.requestInputDigest === computeActionInputApprovalDigestV1(PROJECT_PREPARE_ACTION_ID_V1, requestedSetupInput)) {
+      return { ok: true, input: requestedSetupInput };
+    }
+  }
   if (request.v !== 2 || request.decision?.narrowedInput === undefined) return { ok: true, input: request.actionArgs };
   const spec = typeof request.actionId === 'string' && ACTION_ID_SET.has(request.actionId)
     ? getActionSpec(request.actionId as ActionId) : null;
@@ -446,7 +473,8 @@ export function reopenRefusedApprovalRequestV2(request: ApprovalRequest): Stored
   if (request.v !== 2 || isHistoricalPublishApprovalRequestV2(request)
     || request.status !== 'approved' && request.status !== 'executing'
     || request.decision?.kind !== 'approve' || request.approval?.flow !== 'deferred' || request.requesterConfirmation
-    || request.status === 'executing' && resolveApprovalExecutor(request).kind !== 'app') return null;
+    || request.status === 'executing' && resolveApprovalExecutor(request).kind !== 'app'
+      && !isDiscussionTaskReturnApproval(request)) return null;
   const { decision: _decision, automaticChecks, ...ask } = request;
   if (!automaticChecks) return { ...ask, status: 'open' };
   const { humanDecision: _humanDecision, ...checks } = automaticChecks;

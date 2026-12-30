@@ -168,6 +168,44 @@ describe('git pull request checkout operations', () => {
         expect(git(workspace, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/feature/scm-pr-7']) || null).toBe(upstream);
         expect(git(workspace, ['rev-parse', 'HEAD'])).toBe(git(remote, ['rev-parse', 'HEAD']));
     });
+    it.each([
+        { entry: 'checkout', forkRemote: false },
+        { entry: 'checkout', forkRemote: true },
+        { entry: 'worktree', forkRemote: false },
+    ] as const)('takes the pull request from the repository it was selected in when origin fetches from another one ($entry, own remote=$forkRemote)', async ({ entry, forkRemote }) => {
+        const [upstream, fork, workspace] = ['upstream', 'fork', 'clone']
+            .map((name) => mkdtempSync(join(tmpdir(), `happier-pr-two-addresses-${name}-`))) as [string, string, string];
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+        const commit = (cwd: string, message: string) => git(cwd, ['-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '--allow-empty', '-m', message]);
+        for (const repository of [upstream, fork]) {
+            git(repository, ['init', '-b', 'main']);
+            commit(repository, `pull request 7 of ${repository}`);
+            git(repository, ['update-ref', 'refs/pull/7/head', 'HEAD']);
+        }
+        git(workspace, ['clone', upstream, '.']);
+        git(workspace, ['remote', 'set-url', '--push', 'origin', fork]);
+        if (forkRemote) git(workspace, ['remote', 'add', 'fork', fork]);
+        const snapshot = createSnapshot();
+        const operations = createGitPullRequestCheckoutOperations({
+            registry: createRegistry({ pullRequest: { ...pullRequest, isCrossRepository: false } }),
+            readSnapshot: async () => ({ ...snapshot, repo: { ...snapshot.repo, remotes: [
+                { name: 'origin', fetchUrl: upstream, pushUrl: fork },
+                ...(forkRemote ? [{ name: 'fork', fetchUrl: fork, pushUrl: fork }] : []),
+            ] } }),
+        });
+        const actualContext = { ...context, cwd: workspace, detection: { ...context.detection, rootPath: workspace } };
+
+        const response = await runWithRealGitScmRuntime(async () => entry === 'checkout'
+            ? operations.checkout({ context: actualContext, request: { prReference: { number: 7 } } })
+            : operations.prepareWorktree({ context: actualContext,
+                request: { sourcePath: workspace, prReference: { number: 7 }, mode: 'worktree' } }));
+
+        expect(response).toMatchObject({ success: true, branch: 'feature/scm-pr-7' });
+        expect(git(workspace, ['rev-parse', 'feature/scm-pr-7'])).toBe(git(fork, ['rev-parse', 'HEAD']));
+        // origin is the other repository, so its branches never become this branch's upstream.
+        expect(git(workspace, ['for-each-ref', '--format=%(upstream:short)', 'refs/heads/feature/scm-pr-7']))
+            .toBe(forkRemote ? 'fork/feature/scm-pr-7' : '');
+    });
     it('fetches adapter-owned checkout refs and switches to a matching local PR branch without force or stash', async () => {
         const runner = vi.fn<GitScmCommandRunner>()
             .mockResolvedValueOnce({ success: true, stdout: '', stderr: '', exitCode: 0 })
@@ -193,7 +231,7 @@ describe('git pull request checkout operations', () => {
         });
         expect(runner).toHaveBeenNthCalledWith(1, expect.objectContaining({
             command: 'git',
-            args: ['fetch', 'origin', 'refs/pull/7/head'],
+            args: ['fetch', '--', 'origin', 'refs/pull/7/head'],
         }));
         expect(runner).toHaveBeenNthCalledWith(3, expect.objectContaining({
             args: ['branch', '--', 'feature/scm-pr-7', 'FETCH_HEAD'],
@@ -269,7 +307,7 @@ describe('git pull request checkout operations', () => {
         });
         expect(runner).toHaveBeenNthCalledWith(2, expect.objectContaining({
             command: 'git',
-            args: ['fetch', 'origin', 'refs/pull/7/head'],
+            args: ['fetch', '--', 'origin', 'refs/pull/7/head'],
         }));
         expect(runner).toHaveBeenNthCalledWith(4, expect.objectContaining({
             args: ['branch', '--', 'feature/scm-pr-7', 'FETCH_HEAD'],

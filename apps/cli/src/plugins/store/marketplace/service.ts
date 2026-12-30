@@ -188,7 +188,10 @@ export function createMarketplaceIndexService(params?: Readonly<{
           if (!itemId) {
             const listed = await fetchRequest({ op: 'list', kind, query: pluginId });
             if (listed.op === 'error') return refuse(listed.status);
-            itemId = listed.op === 'list' ? listed.page.items.find(item => item.pluginListing?.pluginId === pluginId)?.itemId : undefined;
+            if (listed.op === 'list') {
+              if (listed.page.status.state !== 'ok') return refuse(listed.page.status);
+              itemId = listed.page.items.find(item => item.pluginListing?.pluginId === pluginId)?.itemId;
+            }
           }
           if (!itemId) return { ok: false, code: 'install_unavailable', message: 'No exact marketplace package was found.' };
           const acquired = await fetchRequest({ op: 'read', kind, itemId,

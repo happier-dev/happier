@@ -17,6 +17,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createWorkBoardArtifactBoundary } from '../../../protocol/src/boards/workBoardArtifactV1.testkit.js';
 import { createWorkBoardArtifactPortV1 } from '../../../protocol/src/boards/workBoardArtifactV1.js';
 import { createWorkBoardV1 } from '../../../protocol/src/boards/workBoardV1.js';
+import { createPluginJsonSchemaZodValueAdapter } from '../../../protocol/src/plugins/actions/jsonSchemaValidation.js';
 import { createWorkBoardWidgetActionPortV1 } from '../../../protocol/src/widgets/workBoardWidgetActionPortV1.js';
 import { ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1 } from '../../../protocol/src/artifacts/artifactActionsV1.js';
 import { createPluginTestkit, createTestResourceInvocationContext } from '@happier-dev/plugin-sdk/testing';
@@ -420,6 +421,18 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 expect(executedStatements()).toBe(count + 2);
                 expect(sourceActions.slice(actionCount)).toEqual(Array(3).fill(databaseActionLocalIdV1(DATABASE_STATEMENT_RUN_ACTION_ID_V1)));
             }
+            if (declaresRange === true) {
+                const reader = bindRequester('chart-viewer');
+                const parameters = ['50', '90', '100'].map(value => ({ type: 'integer', value }));
+                const count = executedStatements();
+                await expect.soft(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { ...filtered, parameters }, reader))
+                    .rejects.toMatchObject({ code: 'database_saved_query_parameters_unexpected' });
+                await expect.soft(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, { ...definition, presentation: { kind: 'table' } },
+                    bindRequester(surface.accountId))).resolves.toMatchObject({ artifactId });
+                await expect.soft(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { ...filtered, parameters }, reader))
+                    .rejects.toMatchObject({ code: 'database_saved_query_parameters_unexpected' });
+                expect(executedStatements()).toBe(count);
+            }
             if (declaresRange !== true) {
                 const agent = bindRequester('agent-account', 'agent-session');
                 const result = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, filtered, agent);
@@ -585,19 +598,32 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
             const owner = bindRequester(surface.accountId);
             expect(registeredPlugin.manifest.contributes.actions?.find(action => action.id === ANALYTICS_VIEW_ACTION_IDS.create)?.execution)
                 .toMatchObject({ target: 'account', invokingUi: true });
-            await expect(kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
+            const created = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.create, {
                 title: 'Visits', source: productSource, presentation,
-            }, owner)).resolves.toMatchObject({ artifactId });
+            }, owner);
+            expect(created).toMatchObject({ artifactId, revision });
             expect(lists).toEqual([]);
             const inventory = ArtifactActionOutputSchemasV1['artifact.list'].parse(
                 await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.list, {}, owner));
             expect(inventory.items.map(item => ({ artifactId: item.artifactId, title: item.header.title })))
                 .toEqual([{ artifactId, title: 'Visits' }]);
             expect(lists).toEqual([surface.accountId]);
-            await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
+            const placed = await kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.place, {
                 artifactId: inventory.items[0]!.artifactId, serverId: surface.serverId, accountId: surface.accountId,
                 boardId: surface.owner.boardId, instanceId: 'visits',
             }, owner);
+            expect(placed).toMatchObject({ ref: { instanceId: 'visits' }, instance: { id: 'visits' } });
+            for (const [id, output] of [
+                [ANALYTICS_VIEW_ACTION_IDS.create, created],
+                [ANALYTICS_VIEW_ACTION_IDS.list, inventory],
+                [ANALYTICS_VIEW_ACTION_IDS.place, placed],
+            ] as const) {
+                const schema = registeredPlugin.manifest.contributes.actions?.find(action => action.id === id)?.resultSchema;
+                if (!schema) throw new Error(`Action ${id} is missing its result schema`);
+                const advertisedResult = createPluginJsonSchemaZodValueAdapter(schema);
+                expect(advertisedResult.safeParse(output).success, id).toBe(true);
+                expect(advertisedResult.safeParse({}).success, id).toBe(false);
+            }
             const placement = (await boardStore.readBoard(surface.owner.boardId))?.widgets?.[0]?.instance;
             expect(placement?.bindings).toEqual({ artifactId: { kind: 'value', value: artifactId } });
             expect(reads).toEqual([]);
@@ -670,10 +696,26 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
         let artifactWrites = 0;
         let savedRevision = revision;
         const artifactWatchers = new Set<() => void>();
-        const workbench = await createRegisteredWorkbenchFixture([savedQuery, repinnedSource.savedQuery], {
-            queryViewers: [surface.accountId, 'second-viewer', 'agent-account', 'refused'],
-            connectionViewers: ['second-viewer', 'agent-account'],
+        const marketQuery = { ...savedQuery, rowId: 'orders:5', revision: 5 };
+        const reorderedQuery = { ...savedQuery, rowId: 'orders:6', revision: 6 };
+        const newestQuery = { ...savedQuery, rowId: 'orders:7', revision: 7 };
+        const namedParameters = (fields: readonly string[], defaults: readonly string[]) => ({
+            sql: `SELECT '2026-01-01' AS period, 10 AS total, ${fields.map(field => `:${field} AS ${field}`).join(', ')}`,
+            parameters: fields.map((name, index) => ({ name, defaultValue: { type: 'text' as const, value: defaults[index]! } })),
         });
+        const grants = {
+            queryViewers: [surface.accountId, 'second-viewer', 'agent-account', 'refused'],
+            connectionViewers: [surface.accountId, 'second-viewer', 'agent-account'],
+        };
+        const workbench = await createRegisteredWorkbenchFixture([
+            savedQuery, repinnedSource.savedQuery,
+            { ...marketQuery, definition: namedParameters(['market', 'segment', 'obsolete'], ['US', 'all', 'old']) },
+            { ...reorderedQuery, definition: namedParameters(['segment', 'channel', 'market'], ['all', 'web', 'US']) },
+            { ...newestQuery, definition: {
+                sql: 'SELECT :market AS market, :locale AS locale',
+                parameters: [{ name: 'market', defaultValue: { type: 'text', value: 'CA' } }, { name: 'locale' }],
+            } },
+        ], grants);
         const unavailable = () => { throw new Error('Unexercised Actions service boundary'); };
         function bindRequester(accountId: string, sessionId?: string) {
             const signal = new AbortController().signal;
@@ -932,6 +974,57 @@ describe('analytics view through declared Actions and the WorkBoard owner', () =
                 viewId: artifactId, sourceKind: 'database-query', dimensions: [],
                 sourceRevision: repinnedSource.savedQuery.revision, observedAtMs,
             });
+
+            const chart = { kind: 'chart', series: { periodColumn: 'period', measureColumn: 'total', granularity: 'day' } };
+            const textValues = (...values: string[]) => values.map(value => ({ type: 'text' as const, value }));
+            const repinChart = (savedQuery: SavedDatabaseQueryRefV1, parameters?: ReturnType<typeof textValues>) => update({
+                presentation: chart, source: { kind: 'database-query', savedQuery },
+                ...(parameters === undefined ? {} : { parameters }),
+            });
+            await workbench.verify(newestQuery);
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            await repinChart(reorderedQuery);
+
+            await resource.read({ ...coldOpen,
+                context: { kind: 'surface', mountInstanceKey: 'board-market-reopened', launchInput: { artifactId } },
+            });
+            expect(statementRequests.at(-1)).toMatchObject({
+                accountId: 'second-viewer', input: { savedQuery: reorderedQuery, parameters: textValues('retail', 'web', 'FR') },
+            });
+            const reopenChart = () => kit.invokeAction(ANALYTICS_VIEW_ACTION_IDS.read, { artifactId },
+                bindRequester('agent-account', 'agent-session'));
+            const renderedValues = (...values: string[]) => ({
+                result: {
+                    ok: true, provenance: { savedQuery: reorderedQuery },
+                    results: [{ rows: [{ cells: [...textValues('2026-01-01'), { type: 'integer', value: '10' }, ...textValues(...values)] }] }],
+                },
+            });
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
+            await expect(repinChart(newestQuery)).rejects.toMatchObject({ code: 'database_saved_query_parameter_missing' });
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'web', 'FR'));
+
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            await repinChart(reorderedQuery, []);
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('all', 'web', 'US'));
+
+            await repinChart(marketQuery, textValues('FR', 'retail', 'discard me'));
+            const writesBeforeRefusal = artifactWrites;
+            grants.connectionViewers = grants.connectionViewers.filter(accountId => accountId !== surface.accountId);
+            await expect(repinChart(reorderedQuery)).rejects.toMatchObject({ code: 'database_saved_query_parameter_missing' });
+            expect(artifactWrites).toBe(writesBeforeRefusal);
+            await expect(reopenChart()).resolves.toMatchObject({
+                result: { ok: true, provenance: { savedQuery: marketQuery } },
+            });
+            await repinChart(reorderedQuery, textValues('retail', 'store', 'FR'));
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('retail', 'store', 'FR'));
+
+            await repinChart(marketQuery, textValues('DE', 'business', 'discard me'));
+            workbench.withdrawSharedQuery(marketQuery);
+            await expect(workbench.invoke(definitionRead, marketQuery, surface.accountId))
+                .rejects.toMatchObject({ code: sourceRefusalCode });
+            await expect(workbench.invoke(definitionRead, reorderedQuery, surface.accountId)).resolves.toMatchObject(reorderedQuery);
+            await repinChart(reorderedQuery, textValues('business', 'partner', 'DE'));
+            await expect(reopenChart()).resolves.toMatchObject(renderedValues('business', 'partner', 'DE'));
         } finally {
             try { await kit.dispose(); }
             finally { await workbench.dispose(); }

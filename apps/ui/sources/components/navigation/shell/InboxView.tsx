@@ -5,17 +5,21 @@ import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierListDetailLayout, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
-import { useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useInboxOtherHomeApprovalDemand } from '@/hooks/inbox/useInboxArtifactSource';
 import type { InboxView as InboxContentView } from '@/components/inbox/InboxContent';
 import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute, type InboxItemDetailContext, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { countInboxMentions, countInboxNeedsYou, countInboxNeedsYouByKind, countInboxUpdates, readInboxNeedsYouSummaryKinds } from '@/components/inbox/inboxCounts';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TITLE_ROW_HEADER_CONTROL, useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
-import { Header } from '@/components/navigation/Header';
+import { DefaultBackButton, Header } from '@/components/navigation/Header';
 import { NavigationTitleChromeProvider, PageHeader } from '@/components/ui/layout/PageHeader';
-import { NavigationLargeTitleProvider } from '@/components/ui/layout/navigationTitleChrome';
+import { NavigationLargeTitleProvider, useNavigationTitleChromePublisher } from '@/components/ui/layout/navigationTitleChrome';
 import { PageColumnProvider } from '@/components/ui/lists/listPresentation';
 import { useCollectionRailWidth } from '@/components/ui/lists/collection/useCollectionRailWidth';
 import {
@@ -27,6 +31,7 @@ import { t } from '@/text';
 import { useIsTablet } from '@/utils/platform/responsive';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import { InboxKeyHints } from '@/components/inbox/InboxKeyHints';
+import { InboxShowFirstMenu } from '@/components/inbox/InboxShowFirstMenu';
 import { selectInboxItemsForView, type InboxItem } from '@/components/inbox/inboxItems';
 import { createInboxItemTriageActions } from '@/components/inbox/inboxItemTriage';
 import { useDestinationFocus, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
@@ -36,7 +41,13 @@ const styles = StyleSheet.create((theme) => ({
         flex: 1,
         backgroundColor: theme.colors.surface.base,
     },
+    tabs: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    phoneTabsControl: { flex: 1, minWidth: 0 },
+    phoneActions: { flexDirection: 'row', alignItems: 'center' },
     phoneTabs: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s8,
         paddingHorizontal: theme.space.s16,
         paddingTop: theme.space.s8,
         paddingBottom: theme.space.s4,
@@ -72,6 +83,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
     // step), with the view control under it and no purpose line; the tabs and groups say what it holds.
     // Wide layouts have no navigation title either: the page header carries it beside the control.
     const phone = !useIsTablet();
+    const headerControl = useHeaderControlMetrics(TITLE_ROW_HEADER_CONTROL);
     // `/inbox?item=` (a Boards card) classifies the selected row; where the list is
     // the whole page, the item's own page opens instead (`OpenFocusedItemPage`).
     const focusedItem = props.focusedItem ?? null;
@@ -141,16 +153,27 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
     const renderList = (onSelectItem: ((focus: InboxItemFocus) => void) | undefined) => {
         // Beside an open item the list is a narrow column and the header puts the control under the title.
         const tabs = renderTabs(phone || (onSelectItem !== undefined && focusedItem !== null));
+        // Only Needs you has an order to choose; Updates and Mentions read newest first.
+        const showFirst = view === 'needs_you' ? <InboxShowFirstMenu phone={phone} /> : null;
+        // Earlier answers stay one press away, whatever still waits.
+        const history = phone ? (
+            <IconButton testID="inbox.open-history" iconName="clock-counter-clockwise" variant="plain" size={headerControl.sizePx} iconSize={headerControl.glyphPx}
+                accessibilityLabel={t('inbox.work.history.open')} tooltip={t('inbox.work.history.open')} onPress={() => open('/inbox/history')} />
+        ) : (
+            <RoundButton testID="inbox.open-history" size="small" display="ghost" title={t('inbox.work.history.open')}
+                leading={<Icon name="clock-counter-clockwise" size={16} color={theme.colors.text.secondary} />}
+                onPress={() => open('/inbox/history')} />
+        );
         const header = (
             <>
                 <NavigationLargeTitleProvider largeTitle={phone}>
                     <PageHeader
                         title={t('tabs.inbox')}
                         description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
-                        actions={phone ? undefined : tabs}
+                        actions={phone ? undefined : <View style={styles.tabs}>{history}{tabs}{showFirst}</View>}
                     />
                 </NavigationLargeTitleProvider>
-                {phone ? <View style={styles.phoneTabs}>{tabs}</View> : null}
+                {phone ? <View style={styles.phoneTabs}><View style={styles.phoneTabsControl}>{tabs}</View><View style={styles.phoneActions}>{history}{showFirst}</View></View> : null}
             </>
         );
         return (
@@ -211,26 +234,48 @@ const InboxKeyboardNavigation = React.memo(function InboxKeyboardNavigation(prop
 /**
  * Where the list is the whole page (a phone, or a window too narrow for the detail beside it), the
  * selected item opens its own page. A notice that points nowhere is its own content, so the Inbox is
- * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice).
+ * its page: the notice replaces the list, and Back returns to it (lab P4 phone notice). So is a shared cause.
  */
 function FocusedItemPage(props: Readonly<{ focus: InboxItemFocus | null; list: React.ReactNode; close: () => void }>) {
     const model = useInboxModel();
+    const phone = !useIsTablet();
     const focus = props.focus;
     const notice = focus?.kind === 'notice' ? model.accountNotices.find(entry => entry.artifact.id === focus.id)?.header
         ?? model.openUsageNotices.find(entry => entry.artifact.id === focus.id)?.header ?? null : null;
     const hostsNotice = focus?.kind === 'notice' && (notice !== null || !model.isLoading)
         && resolveInboxNoticeOwnPageRoute(notice, focus.serverId) === null;
-    if (focus && hostsNotice) {
-        return (
+    if (focus && (hostsNotice || focus.kind === 'cause')) {
+        const page = (
             <React.Suspense fallback={<PaneLoadingFallback />}>
-                <InboxItemDetail focus={focus} onClose={props.close} />
+                <InboxItemDetail focus={focus} onClose={props.close} asPage={phone} />
             </React.Suspense>
         );
+        return phone ? <PhoneItemPage close={props.close}>{page}</PhoneItemPage> : page;
     }
     return (
         <>
             {props.list}
             {focus ? <OpenFocusedItemPage focus={focus} notice={notice} /> : null}
+        </>
+    );
+}
+
+/**
+ * The Inbox list heads itself, so its route draws no bar. An item that takes the list's place on a phone is a page
+ * under it: it has the bar every pushed page has, with Back at its start and the page's own actions in its "…".
+ */
+function PhoneItemPage(props: Readonly<{ close: () => void; children: React.ReactNode }>) {
+    const { close } = props;
+    const publisher = useNavigationTitleChromePublisher() ?? undefined;
+    const options = React.useMemo(() => ({
+        headerShown: true,
+        headerTitle: '',
+        headerLeft: () => <DefaultBackButton testID="inbox.detail.back" onPress={close} />,
+    }), [close]);
+    return (
+        <>
+            <Stack.Screen options={options} />
+            <NavigationTitleChromeProvider showsTitle publisher={publisher}>{props.children}</NavigationTitleChromeProvider>
         </>
     );
 }

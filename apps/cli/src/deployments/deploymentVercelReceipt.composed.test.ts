@@ -158,6 +158,8 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         projectTargetAccounts: async () => [], assertTargetAccountMaterializable: async () => undefined,
     });
     const providerRequests: { method: string; path: string; body: unknown }[] = [];
+    const trafficRead = { method: 'GET', path: `/v9/projects/${projectId}`, body: null };
+    const deploymentRead = { method: 'GET', path: '/v13/deployments/dpl_reviewed', body: null };
     let settleConcurrentObservation: (() => void) | undefined;
     let crashedAfterSettlement = false;
     let providerReady = false;
@@ -178,7 +180,9 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         expect(parsed.searchParams.get('teamId')).toBe(providerAccountId);
         expect(new Headers(init?.headers).get('authorization') === 'Bearer preview-fixture-secret').toBe(true);
         providerRequests.push({ method: init?.method ?? 'GET', path: parsed.pathname, body: null });
-        settleConcurrentObservation?.();
+        const settle = settleConcurrentObservation;
+        settleConcurrentObservation = undefined;
+        settle?.();
         if (scopeRefusal && init?.method === 'POST') {
             return Response.json({ error: { code: 'forbidden', message: 'Not authorized for this resource under scope' } }, { status: 403 });
         }
@@ -189,6 +193,12 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         }
         if (scenario === 'status unavailable') {
             return Response.json({ error: { code: 'unavailable', message: 'Service unavailable' } }, { status: 503 });
+        }
+        if ((init?.method ?? 'GET') === trafficRead.method && parsed.pathname === trafficRead.path) {
+            expect(parsed.searchParams.get('rollbackInfo')).toBe('true');
+            const serving = scenario === 'provider already live' || (catchUpFailed ? providerReady : readyState === 'READY');
+            return Response.json({ id: projectId, accountId: providerAccountId,
+                ...(serving ? { targets: { production: { id: 'dpl_reviewed', aliasAssigned: true } } } : {}) });
         }
         if (scenario === 'provider already live' && init?.method === 'PATCH') {
             return Response.json({ error: { code: 'bad_request', message: 'Already terminal' } }, { status: 400 });
@@ -392,8 +402,8 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
             }, context);
             expect(observed, JSON.stringify(observed)).toMatchObject({ ok: true, result: { deploymentId: receipt.id, state: 'succeeded' } });
             expect(receipt.state).toBe('succeeded');
-            expect(providerRequests).toEqual([{ method: 'POST', path: '/v13/deployments', body: null },
-                { method: 'GET', path: '/v13/deployments/dpl_reviewed', body: null }]);
+            expect(providerRequests).toEqual([trafficRead, { method: 'POST', path: '/v13/deployments', body: null },
+                deploymentRead, trafficRead]);
             return;
         }
         if (scopeRefusal) {
@@ -402,7 +412,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
                 failureCause: { errorCode: 'forbidden', httpStatus: 403 },
                 details: { failure: { remedy: 'Your connected Vercel key has no access to this Team. Reconnect Vercel and include this Team.' } } });
             expect(receipt.state).toBe('failed');
-            expect(providerRequests).toEqual([{ method: 'POST', path: '/v13/deployments', body: null }]);
+            expect(providerRequests).toEqual([trafficRead, { method: 'POST', path: '/v13/deployments', body: null }]);
             return;
         }
         receipt = { ...receipt, contentArtifactId: candidate.input.contentArtifactId };
@@ -434,7 +444,7 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
                 ...context, presentUserConfirmation: { actionId: 'deployments.cancel' },
             });
             expect(providerRequests, JSON.stringify({ outcome, receipt, transitions })).toEqual([{ method: 'PATCH', path: '/v12/deployments/dpl_reviewed/cancel', body: null },
-                ...(scenario === 'provider already live' ? [{ method: 'GET', path: '/v13/deployments/dpl_reviewed', body: null }] : [])]);
+                ...(scenario === 'provider already live' ? [deploymentRead, trafficRead] : [])]);
             const state = scenario === 'provider stopped' ? 'cancelled' : 'succeeded';
             expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: {
                 deploymentId: receipt.id, deploymentRevision: 4, state } });
@@ -476,7 +486,9 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         if (scenario === 'concurrent observer') {
             expect(transitions[0]).toMatchObject({ expectedTargetLinkRevision: candidate.content.platform.targetLinkRevision });
         }
-        expect(providerRequests).toEqual([{ method: 'GET', path: rollbackStatusRefused ? '/v9/projects/prj_reviewed' : '/v13/deployments/dpl_reviewed', body: null }]);
+        const expectedProviderReads = rollbackStatusRefused ? [trafficRead]
+            : state === 'succeeded' ? [deploymentRead, trafficRead] : [deploymentRead];
+        expect(providerRequests).toEqual(expectedProviderReads);
         const stored = authored.artifacts.read(receipt.contentArtifactId);
         if (!stored) throw new Error('Expected retained receipt Artifact');
         const decoded = decodePlainArtifactStoredContent(stored.body);
@@ -494,14 +506,14 @@ async function runReceiptCase(scenario: typeof receiptCases[number]['scenario'])
         expect(await executor.execute('deployments.receipts.observe', input, context))
             .toMatchObject({ ok: true, result: { state, deploymentRevision: settledRevision } });
         expect(transitions).toHaveLength(1);
-        expect(providerRequests).toHaveLength(1);
+        expect(providerRequests).toEqual(expectedProviderReads);
         if (scenario === 'READY') {
             // The version was live and went down later: only the platform knows, and the receipt keeps its own history.
             crashedAfterSettlement = true;
             const live = await executor.execute('deployments.observation.get', { ...input, targetLinkId: row.targetLink.id, live: true }, context);
             expect(live, JSON.stringify(live)).toMatchObject({ ok: true, result: { ok: true,
                 receipt: { deployment: { id: receipt.id, state: 'succeeded' }, liveState: 'failed' } } });
-            expect(providerRequests).toHaveLength(2);
+            expect(providerRequests).toEqual([...expectedProviderReads, deploymentRead]);
             expect(receipt).toMatchObject({ state: 'succeeded', revision: settledRevision });
             expect(transitions).toHaveLength(1);
         }

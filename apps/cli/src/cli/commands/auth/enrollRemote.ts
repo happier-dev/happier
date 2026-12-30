@@ -18,7 +18,8 @@ import {
   upsertServerProfileByUrl,
   useServerProfile,
 } from '@/server/serverProfiles';
-import type { Readable } from 'node:stream';
+import { addAbortSignal, type Readable } from 'node:stream';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 const MAX_HOME_TARGET_STDIN_BYTES = 64 * 1024;
 const DEFAULT_REMOTE_ENROLLMENT_TIMEOUT_MS = 10 * 60_000;
@@ -32,10 +33,10 @@ type EnrollRemoteDeps = Readonly<{
   readManagedEnrollmentInput: typeof readManagedEnrollmentInputFromStdin;
 }>;
 
-async function readBoundedStdin(input: Readable = process.stdin): Promise<string> {
+async function readBoundedStdin(input: Readable = process.stdin, signal?: AbortSignal): Promise<string> {
   const chunks: Buffer[] = [];
   let bytes = 0;
-  for await (const chunk of input) {
+  for await (const chunk of signal ? addAbortSignal(signal, input) : input) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     bytes += buffer.length;
     if (bytes > MAX_HOME_TARGET_STDIN_BYTES) {
@@ -46,8 +47,8 @@ async function readBoundedStdin(input: Readable = process.stdin): Promise<string
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function readHomeTargetJson(input?: Readable): Promise<unknown> {
-  const rawInput = await readBoundedStdin(input);
+async function readHomeTargetJson(input?: Readable, signal?: AbortSignal): Promise<unknown> {
+  const rawInput = await readBoundedStdin(input, signal);
   try {
     return JSON.parse(rawInput);
   } catch {
@@ -55,15 +56,15 @@ async function readHomeTargetJson(input?: Readable): Promise<unknown> {
   }
 }
 
-export async function readHomeTargetInputFromStdin(input?: Readable): Promise<HomeTargetInput> {
-  return parseHomeTargetInput(await readHomeTargetJson(input));
+export async function readHomeTargetInputFromStdin(input?: Readable, signal?: AbortSignal): Promise<HomeTargetInput> {
+  return parseHomeTargetInput(await readHomeTargetJson(input, signal));
 }
 
-async function readStandaloneEnrollmentInputFromStdin(input?: Readable): Promise<Readonly<{
+async function readStandaloneEnrollmentInputFromStdin(input?: Readable, signal?: AbortSignal): Promise<Readonly<{
   homeTarget: HomeTargetInput;
   initialAdminAccess?: MachineAdminAccessV1;
 }>> {
-  const value = await readHomeTargetJson(input);
+  const value = await readHomeTargetJson(input, signal);
   // The legacy bare target remains valid. An older guest refuses the separate
   // envelope before requesting pairing instead of discarding the applied policy.
   if (!value || typeof value !== 'object' || !('homeTarget' in value)) {
@@ -76,7 +77,11 @@ async function readStandaloneEnrollmentInputFromStdin(input?: Readable): Promise
     initialAdminAccess: MachineAdminAccessV1Schema.parse(value.initialAdminAccess) };
 }
 
-export async function readManagedEnrollmentInputFromStdin(input?: Readable, mode?: 'hosted-pairing'): Promise<Readonly<{
+export async function readManagedEnrollmentInputFromStdin(
+  input?: Readable,
+  mode?: 'hosted-pairing',
+  signal?: AbortSignal,
+): Promise<Readonly<{
   homeTarget: HomeTargetInput;
   managedEnrollment: MachineEnrollmentCorrelationV1;
   machineDisplayName?: string;
@@ -85,7 +90,7 @@ export async function readManagedEnrollmentInputFromStdin(input?: Readable, mode
   bootstrapRegistration?: ManagedBootstrapRegistrationV1;
   hostedManagedPairing?: ReturnType<typeof HostedManagedPairingPreparationSchema.parse>;
 }>> {
-  const value = await readHomeTargetJson(input);
+  const value = await readHomeTargetJson(input, signal);
   const fields = ['homeTarget', 'managedEnrollment', 'machineDisplayName', 'initialMachineMetadata',
     ...(mode === 'hosted-pairing' ? ['hostedManagedPairing'] : ['deploymentAppBinding', 'bootstrapRegistration'])];
   if (!value || typeof value !== 'object' || Array.isArray(value)
@@ -182,7 +187,7 @@ export async function handleAuthEnrollRemote(
     return !allowed.has(arg);
   });
   if (unexpected.length > 0) {
-    throw new Error('Unknown auth enroll-remote arguments. Run `happier auth help` for supported flags.');
+    throw new Error(`Unknown auth enroll-remote arguments. Run \`${readCliToolName()} auth help\` for supported flags.`);
   }
   const timeoutMs = parseTimeoutMs(args);
   const deps: EnrollRemoteDeps = {
@@ -206,8 +211,8 @@ export async function handleAuthEnrollRemote(
   try {
     signal.throwIfAborted();
     const { homeTarget, ...enrollment } = args.includes('--managed-enrollment-stdin')
-      ? await deps.readManagedEnrollmentInput()
-      : await deps.readStandaloneEnrollmentInput();
+      ? await deps.readManagedEnrollmentInput(undefined, undefined, signal)
+      : await deps.readStandaloneEnrollmentInput(undefined, signal);
     signal.throwIfAborted();
     const prepared = await deps.prepareHomeTarget(homeTarget);
     signal.throwIfAborted();

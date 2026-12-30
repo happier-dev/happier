@@ -1,3 +1,4 @@
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { createPersistentUiState, usePersistentUiStateValue } from '@/sync/domains/state/persistentUiState';
 
@@ -24,8 +25,20 @@ export function useLeavingFootDismissal(serverId: string): LeavingFootDismissal 
     return usePersistentUiStateValue(leavingFootDismissalState, key);
 }
 
-export function writeLeavingFootDismissal(serverId: string, patch: LeavingFootDismissal): void {
+export function writeLeavingFootDismissal(serverId: string, patch: Omit<LeavingFootDismissal, 'homeCopies'>): void {
     const key = resolveServerProfileScopeIdForIdentifier(serverId);
     const existing = leavingFootDismissalState.read(key);
     leavingFootDismissalState.set(key, { ...existing, ...patch });
+}
+
+function homeCopiesDismissalKey(scope: ServerAccountScope): string {
+    return serverAccountScopeKeySuffix({ ...scope, serverId: resolveServerProfileScopeIdForIdentifier(scope.serverId) });
+}
+
+export function useHomeCopiesDismissal(scope: ServerAccountScope | null): boolean {
+    return usePersistentUiStateValue(leavingFootDismissalState, scope ? homeCopiesDismissalKey(scope) : null)?.homeCopies === true;
+}
+
+export function dismissHomeCopies(scope: ServerAccountScope): void {
+    leavingFootDismissalState.set(homeCopiesDismissalKey(scope), { homeCopies: true });
 }

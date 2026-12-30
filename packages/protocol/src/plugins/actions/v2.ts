@@ -1,6 +1,7 @@
 import { maxCodeUnits } from '../../strings/maxCodeUnits.js';
 import { PluginActionWidgetMetricV1Schema } from '../../widgets/pluginActionWidgetMetricV1.js';
 import { deriveActionInputHints } from '../../actions/schemaInputHints.js';
+import { matchesConfidentialInputPath, readActionSecretInputPaths } from '../../actions/actionInputHintsRuntime.js';
 export { PluginActionInvocationBindingV1Schema, type PluginActionInvocationBindingV1 } from './invocationBindingV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -31,7 +32,7 @@ import {
   type ActionInputHints,
 } from '../../actions/actionInputHints.js';
 import { declaresTraversableObjectInput, isExactOrNullableConnectedAccountSelectionInputLeaf, hasValidPurposeBindingInputLeaves, purposeBindingIdentityIssues, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
-export { hasValidPluginConnectedAccountPurposeBindingsV2, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
+export { hasValidPluginConnectedAccountPurposeBindingsV2, PERSONAL_ACCOUNT_SHARE_NOT_RETAINABLE, readRetainedAccountSelectionIssue, PluginActionConnectedAccountPurposeBindingV2Schema, type PluginActionConnectedAccountPurposeBindingV2 } from './connectedAccountPurposeBindingV2.js';
 import { PluginHostAccessRequestIdV2Schema, PluginOptionalStringSchema } from '../_shared.js';
 import {
   PluginAvailabilityDescriptorV2Schema,
@@ -225,13 +226,17 @@ export const PLUGIN_ACTION_CONFIRMATION_PRESENTATION_LIMITS_V2 = Object.freeze({
   bodyUtf16Units: 4_096,
 });
 
+function createPluginActionConfirmationLocalizedTextSchema(maxUtf16Units: number) {
+  return z.strictObject({
+    key: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
+    fallback: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
+  });
+}
+
 function createPluginActionConfirmationPresentationTextSchema(maxUtf16Units: number) {
   return z.union([
     z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
-    z.strictObject({
-      key: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
-      fallback: z.string().check(z.trim(), z.minLength(1), maxCodeUnits(maxUtf16Units)),
-    }),
+    createPluginActionConfirmationLocalizedTextSchema(maxUtf16Units),
   ]);
 }
 
@@ -262,6 +267,11 @@ export type PluginActionConfirmationInputFieldV2 = z.infer<typeof PluginActionCo
 
 const confirmationPresentationShape = {
   title: PluginActionConfirmationTitleV2Schema,
+  /** A localized title using {number} from one visible numeric input. */
+  numberedTitle: z.optional(z.strictObject({
+    path: ActionInputPathSchema,
+    text: createPluginActionConfirmationLocalizedTextSchema(PLUGIN_ACTION_CONFIRMATION_PRESENTATION_LIMITS_V2.titleUtf16Units),
+  })),
   body: z.optional(PluginActionConfirmationBodyV2Schema),
   confirmLabel: z.optional(PluginActionConfirmationTitleV2Schema),
   inputFields: z.optional(z.array(PluginActionConfirmationInputFieldV2Schema)),
@@ -291,13 +301,11 @@ export type PluginActionConfirmationWhenV2 = z.infer<typeof PluginActionConfirma
 // Other typed choices still carry strict JSON through the neutral value owner.
 const PluginActionStaticOptionValueV2Schema = lazyZodSchema(() => InputOptionValueSchema.check(z.refine(value => !QualifiedConnectedAccountRefSchema.safeParse(value).success, { message: 'Static Connected Account choices require the purpose-derived field capability.' })));
 
-const PluginActionInputHintsSchemasV2 = createActionInputHintsSchemasWithoutOptionsSource(
+/** Plugin authors have no arbitrary option-source selector. */
+export const PluginActionInputHintsV2Schema = lazyZodSchema(() => createActionInputHintsSchemasWithoutOptionsSource(
   PluginLocalizedStringV2Schema,
   PluginActionStaticOptionValueV2Schema,
-);
-
-/** Plugin authors have no arbitrary option-source selector. */
-export const PluginActionInputHintsV2Schema = PluginActionInputHintsSchemasV2.hintsSchema;
+).hintsSchema);
 export type PluginActionInputHintsV2 = z.infer<typeof PluginActionInputHintsV2Schema>;
 
 function widgetMatchesInputLeaf(
@@ -385,7 +393,7 @@ export function overlayPluginActionAuthoredInputHintsV2(
   const fields = completed.fields.map(field => {
     const original = authoredByPath.get(field.path);
     if (!original) return field;
-    if (!isFixedInputField(field)) return original;
+    if (!isFixedInputField(field)) return original.widget === 'boolean' && field.options ? { ...original, options: field.options } : original;
     return { ...original, defaultValue: field.defaultValue, requiredWhen: field.requiredWhen, visibleWhen: field.visibleWhen };
   });
   return { ...completed, ...authored, fields };
@@ -417,6 +425,7 @@ const PluginActionCliV2Schema = lazyZodSchema(() => z.strictObject({
 export const PluginActionApprovalScopeV2Schema = lazyZodSchema(() => z.union([
   z.literal('environment'),
   z.literal('healthCheck'),
+  z.strictObject({ kind: z.literal('artifact'), field: ActionInputPathSchema }),
   PluginSubjectProjectionV1Schema,
 ]));
 export type PluginActionApprovalScopeV2 = z.infer<typeof PluginActionApprovalScopeV2Schema>;
@@ -431,7 +440,7 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
   description: z.optional(PluginLocalizedStringV2Schema),
   icon: z.optional(PluginActionIconV2Schema),
   scopes: z.array(PluginActionScopeV2Schema).check(z.minLength(1)),
-  /** Declares the admitted Environment or plugin-owned operand for this Action. */
+  /** Declares the Environment or resource operand used for this Action's approval. */
   approvalScope: z.optional(PluginActionApprovalScopeV2Schema),
   /** Retains executable operands only in the existing live approval waiter. */
   approvalInputCustody: z.optional(z.literal('live_only')),
@@ -580,8 +589,27 @@ export const PluginActionContributionV2Schema = lazyZodSchema(() => z.strictObje
       });
     });
   };
+  const checkNumberedTitle = (
+    title: PluginActionConfirmationV2['numberedTitle'], prefix: readonly string[],
+  ) => {
+    if (!title) return;
+    const inputLeaves = traversableInputSchema && resolveDeclaredInputLeaves(traversableInputSchema, title.path);
+    const segments = title.path.split('.');
+    const confidential = readActionSecretInputPaths(value, undefined, { includeInactive: true }).some(secret => {
+      const pattern = secret.split('.');
+      return segments.some((_segment, index) => matchesConfidentialInputPath(pattern, segments.slice(0, index + 1)));
+    });
+    if (inputLeaves?.every(leaf => leaf.type === 'integer' || leaf.type === 'number') && !confidential) return;
+    ctx.addIssue({
+      code: 'custom',
+      path: [...prefix, 'numberedTitle', 'path'],
+      message: 'A numbered confirmation title must reference a visible numeric input.',
+    });
+  };
   checkConfirmationFields(value.confirmation?.inputFields, ['confirmation']);
   checkConfirmationFields(value.confirmation?.variant?.inputFields, ['confirmation', 'variant']);
+  checkNumberedTitle(value.confirmation?.numberedTitle, ['confirmation']);
+  checkNumberedTitle(value.confirmation?.variant?.numberedTitle, ['confirmation', 'variant']);
   if (purposeBindings.length > 0 && !traversableInputSchema) {
     ctx.addIssue({
       code: "custom",

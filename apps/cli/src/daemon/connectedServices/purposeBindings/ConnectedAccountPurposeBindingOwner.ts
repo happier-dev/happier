@@ -1,3 +1,4 @@
+import { connectedAccountStartIdentity } from '@/settings/connectedAccounts/purposeCatalogStartControl';
 import { projectTeamResourceSelectionToSessionPurposeBinding, type PickPoolAccount, type SessionTeamDirectMaterialOrigin } from '@happier-dev/cli-common/connectedAccounts';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { TeamCredentialDirectMaterialClient } from '../directMaterial/teamCredentialDirectMaterialClient';
@@ -115,6 +116,18 @@ type ActiveConnectedAccountTeamDirectMaterialOrigin =
     consumer: TeamDirectMaterialConsumer;
   }>;
 
+export type OpenedTeamDirectMaterial = Readonly<{
+  sourceVersion: string;
+  materialize(input: Readonly<{
+    observeMaterializationSecretValues?: (values: readonly string[]) => void;
+    request: ConnectedAccountMaterializationRequest;
+    existingFiles?: Readonly<Record<string, Uint8Array>>;
+    sourceFiles?: Readonly<Record<string, Uint8Array>>;
+    signal: AbortSignal;
+    captureAdmittedResource?(resource: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }>): void;
+  }>): Promise<PluginConnectedAccountMaterialization>;
+}>;
+
 export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
   /** Authenticated Account whose credential materializer this owner uses. */
   credentialOwnerAccountId?: string;
@@ -161,18 +174,12 @@ export type ConnectedAccountPurposeBindingOwnerDependencies = Readonly<{
     request: ConnectedAccountMaterializationRequest;
     signal: AbortSignal;
   }>): Promise<PluginConnectedAccountMaterialization>;
-  materializeTeamDirect?(input: Readonly<{
+  openTeamDirect?(input: Readonly<{
     origin: ConnectedAccountTeamDirectMaterialOrigin;
     consumer: TeamDirectMaterialConsumer;
     account: QualifiedConnectedAccountRef;
-    credentialRevisionBasis?: ConnectedAccountMaterializationCredentialRevisionBasis;
-    observeMaterializationSecretValues?: (values: readonly string[]) => void;
-    request: ConnectedAccountMaterializationRequest;
-    existingFiles?: Readonly<Record<string, Uint8Array>>;
-    sourceFiles?: Readonly<Record<string, Uint8Array>>;
     signal: AbortSignal;
-    captureAdmittedResource?(resource: Readonly<{ teamId: string; displayName: string | null; resourceRevision: number }>): void;
-  }>): Promise<PluginConnectedAccountMaterialization>;
+  }>): Promise<OpenedTeamDirectMaterial>;
   /**
    * Credential-free projection from one exact binding target. The runtime owns
    * account/group transport and metadata; this binding owner remains the sole
@@ -531,6 +538,7 @@ export type ConnectedAccountPurposeBindingOwner =
       subjectId: string;
       purposes: readonly QualifiedConnectedAccountPurposeV1[];
       bindings: readonly QualifiedConnectedAccountPurposeBindingV1[];
+      directMaterialResources?: readonly Pick<SessionTeamDirectMaterialOrigin, 'resourceId' | 'teamId'>[];
     }> | null;
     /**
      * Canonical immutable launch snapshot for either a primary Agent session or one exact
@@ -672,19 +680,40 @@ function bindingOutOfScope(): PluginError {
 type BindingUnavailableReason = 'subject_absent' | 'subject_retired' | 'purpose_unauthorized'
   | 'scope_unauthorized' | 'target_unavailable' | 'unselected';
 
-function unavailableBinding(input: Readonly<{ requireSelected?: true }>, reasonCode: BindingUnavailableReason): null {
-  if (input.requireSelected) throw new PluginError({
+type UnavailableBindingTarget = Readonly<{
+  kind: QualifiedConnectedAccountPurposeBindingTargetV1['kind'];
+  service: PluginContributionIdentityV1;
+}>;
+
+// Which selection failed stays beside the error: its details are part of public Action answers.
+const unavailableBindingTargets = new WeakMap<object, UnavailableBindingTarget>();
+
+function unavailableBinding(
+  input: Readonly<{ requireSelected?: true }>,
+  reasonCode: BindingUnavailableReason,
+  target?: QualifiedConnectedAccountPurposeBindingTargetV1,
+): null {
+  if (!input.requireSelected) return null;
+  const error = new PluginError({
     code: 'plugin_connected_account_binding_unavailable',
     message: 'Connected Account binding is unavailable',
     details: { reasonCode },
   });
-  return null;
+  if (target) unavailableBindingTargets.set(error, {
+    kind: target.kind,
+    service: target.kind === 'account' ? target.account.service : target.service,
+  });
+  throw error;
 }
 
 export function readUnavailableBindingReason(error: unknown): unknown {
   return isPluginError(error) && error.code === 'plugin_connected_account_binding_unavailable'
     && error.details !== null && typeof error.details === 'object'
     ? Reflect.get(error.details, 'reasonCode') : undefined;
+}
+
+export function readUnavailableBindingTarget(error: unknown): UnavailableBindingTarget | undefined {
+  return error !== null && typeof error === 'object' ? unavailableBindingTargets.get(error) : undefined;
 }
 
 /**
@@ -742,7 +771,9 @@ function summary(
   target: QualifiedConnectedAccountPurposeBindingTargetV1,
   resolved: ConnectedAccountPurposeResolvedTarget,
 ): PluginConnectedAccountBindingSummary {
+  const profile = resolved.observation?.profiles.find(profile => sameQualifiedConnectedAccountRef(profile.ref, resolved.account));
   return Object.freeze({
+    ...(profile?.secretLocation === 'broker' ? { secretLocation: 'broker' as const } : {}),
     purpose: purpose.purpose,
     service: Object.freeze({ ...targetService(target) }),
     target: Object.freeze({
@@ -1366,12 +1397,12 @@ export function createConnectedAccountPurposeBindingOwner(
         // An unavailable admitted target is still selected. Native open must surface
         // the refusal instead of interpreting it as permission to use a machine login.
         if (sessionBinding.admittedSession && !input.requireSelected) throw connectedAccountUnavailable();
-        return unavailableBinding(input, 'target_unavailable');
+        return unavailableBinding(input, 'target_unavailable', target);
       }
       assertResolvedTargetMatchesIntent(target, resolved);
       if (retainedSelection && !pickPoolAccount && !sameResolvedTarget({ target, resolved }, {
         target: retainedSelection.binding.target, resolved: retainedSelection.resolved,
-      })) return unavailableBinding(input, 'target_unavailable');
+      })) return unavailableBinding(input, 'target_unavailable', target);
       return { target, resolved, directMaterialOrigin: null,
         ...(sessionBinding.admittedSession ? { admittedSession: true as const } : {}) };
     }
@@ -1400,14 +1431,14 @@ export function createConnectedAccountPurposeBindingOwner(
     if (!resolved) {
       // An observation reports the recorded selection as absent; it does not
       // retry the same Pool lookup or seek a usable replacement member.
-      if (input.observationOnly) return unavailableBinding(input, 'target_unavailable');
+      if (input.observationOnly) return unavailableBinding(input, 'target_unavailable', target);
       const revalidatedTarget = readPurposeBinding(
         publishedCatalog ?? await runConnectedAccountBindingStage('account_purpose_read', () => dependencies.store.read(input.signal, { published: true })),
         purpose,
       );
       input.signal.throwIfAborted();
       if (!revalidatedTarget || targetKey(revalidatedTarget) !== targetKey(target)) {
-        return unavailableBinding(input, 'target_unavailable');
+        return unavailableBinding(input, 'target_unavailable', target);
       }
       const revalidatedResolved = await runConnectedAccountBindingStage('target_resolution', () => dependencies.resolveTarget(
         revalidatedTarget,
@@ -1420,7 +1451,7 @@ export function createConnectedAccountPurposeBindingOwner(
         return { target: revalidatedTarget, resolved: revalidatedResolved, directMaterialOrigin: null };
       }
       // Unavailable credential truth does not clear the user's standing selection.
-      return unavailableBinding(input, 'target_unavailable');
+      return unavailableBinding(input, 'target_unavailable', target);
     }
     assertResolvedTargetMatchesIntent(target, resolved);
     return { target, resolved, directMaterialOrigin: null };
@@ -1539,7 +1570,7 @@ export function createConnectedAccountPurposeBindingOwner(
     account: QualifiedConnectedAccountRef;
     resolved: ConnectedAccountPurposeResolvedTarget;
     isTeamResource?: boolean;
-    teamResource?: Readonly<{ teamId: string; displayName: string | null; resourceRevision: number }> | null;
+    teamResource?: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }> | null;
   }>): ActionOperationCredentialUseV1 => {
     const profile = input.resolved.observation?.profiles.find(candidate => sameQualifiedConnectedAccountRef(candidate.ref, input.account));
     const label = input.isTeamResource
@@ -1551,7 +1582,7 @@ export function createConnectedAccountPurposeBindingOwner(
       kind: input.isTeamResource ? 'team_resource' : 'connected_account',
       label: label?.trim() ? label : null,
       owner: input.isTeamResource
-        ? input.teamResource ? { kind: 'team', teamId: input.teamResource.teamId } : null
+        ? input.teamResource?.teamId ? { kind: 'team', teamId: input.teamResource.teamId } : null
         : dependencies.credentialOwnerAccountId ? { kind: 'account', accountId: dependencies.credentialOwnerAccountId } : null,
       service: { ...input.account.service },
       why: { kind: 'purpose_binding', purpose: { consumer: { ...input.purpose.consumer }, purpose: input.purpose.purpose }, target: input.target },
@@ -1560,12 +1591,22 @@ export function createConnectedAccountPurposeBindingOwner(
     };
   };
 
+  const openTeamDirect = async (
+    origin: ActiveConnectedAccountTeamDirectMaterialOrigin,
+    account: QualifiedConnectedAccountRef,
+    signal: AbortSignal,
+  ): Promise<OpenedTeamDirectMaterial> => {
+    if (!dependencies.openTeamDirect) throw bindingOutOfScope();
+    return await dependencies.openTeamDirect({ origin, consumer: origin.consumer, account, signal });
+  };
+
   const materialize = async (
     input: Parameters<StablePluginConnectedAccountsOwner['materialize']>[0],
     recordCredentialUse = input.recordOperationCredentialUse ?? (input.exactPurposeBindingSubjectId
       ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId)?.recordOperationCredentialUse
       : undefined),
     admittedSelection?: NonNullable<Awaited<ReturnType<typeof readAuthorizedResolved>>>,
+    openedDirect?: OpenedTeamDirectMaterial,
   ): Promise<PluginConnectedAccountMaterialization> => {
     if (input.serviceRefs.some(service => contributionKey(service) === contributionKey(HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1))) {
       const basis = input.exactPurposeBindingSubjectId ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId)?.hostMcpRequestAuth : null;
@@ -1635,7 +1676,7 @@ export function createConnectedAccountPurposeBindingOwner(
       throw resourceNotSelected(input.purpose);
     }
     let materializedCredentialRevision: ConnectedServiceCredentialRevisionV1 | null = null;
-    let admittedTeamResource: Readonly<{ teamId: string; displayName: string | null; resourceRevision: number }> | null = null;
+    let admittedTeamResource: Readonly<{ teamId: string | null; displayName: string | null; resourceRevision: number }> | null = null;
     const credentialRevisionBasis = input.credentialRevisionBasis
       ? Object.freeze({
           expectedCredentialRevision:
@@ -1646,13 +1687,8 @@ export function createConnectedAccountPurposeBindingOwner(
         })
       : null;
     const materialization = await observeMaterializationPhase('materialization_invoke', async () => resolved.directMaterialOrigin
-      ? await (() => {
-          if (!dependencies.materializeTeamDirect) throw bindingOutOfScope();
-          return dependencies.materializeTeamDirect({
-            origin: resolved.directMaterialOrigin,
-            consumer: resolved.directMaterialOrigin.consumer,
-            account: resolved.resolved.account,
-            ...(credentialRevisionBasis ? { credentialRevisionBasis } : {}),
+      ? await (await (openedDirect
+          ?? openTeamDirect(resolved.directMaterialOrigin, resolved.resolved.account, input.signal))).materialize({
             ...(input.observeMaterializationSecretValues
               ? { observeMaterializationSecretValues: input.observeMaterializationSecretValues } : {}),
             request: input.request,
@@ -1660,8 +1696,7 @@ export function createConnectedAccountPurposeBindingOwner(
             ...(input.sourceFiles ? { sourceFiles: input.sourceFiles } : {}),
             signal: input.signal,
             captureAdmittedResource(resource) { admittedTeamResource = resource; },
-          });
-        })()
+          })
       : await dependencies.materializeAccount({
           account: resolved.resolved.account,
           ...readAdmittedConfigurationBasis(input.exactPurposeBindingSubjectId, resolved.resolved.account),
@@ -1823,8 +1858,9 @@ export function createConnectedAccountPurposeBindingOwner(
     if (hostGrant && (!mcpBinding || mcpBinding.resource !== hostGrant.resource)) {
       throw new ConnectedAccountRequestAuthError('request_auth_not_active');
     }
-    const revisionLike = before.current.directMaterialOrigin?.resourceId
-      ?? mcpBinding?.credentialRevision
+    const origin = before.current.directMaterialOrigin;
+    const openedDirect = origin ? await openTeamDirect(origin, account, input.signal) : null;
+    const revisionLike = openedDirect?.sourceVersion ?? mcpBinding?.credentialRevision
       ?? (dependencies.resolveCredentialRevision
         ? await dependencies.resolveCredentialRevision(
             before.current.resolved.account,
@@ -1832,10 +1868,9 @@ export function createConnectedAccountPurposeBindingOwner(
           )
         : null);
     input.signal.throwIfAborted();
-    const revision = before.current.directMaterialOrigin
-      ? { success: true as const, data: revisionLike as ConnectedServiceCredentialRevisionV1 }
-      : ConnectedServiceCredentialRevisionV1Schema.safeParse(revisionLike);
-    if (!revision.success || revisionLike === null) return null;
+    const personalRevision = openedDirect ? null : ConnectedServiceCredentialRevisionV1Schema.safeParse(revisionLike);
+    const credentialRevision = openedDirect?.sourceVersion ?? personalRevision?.data;
+    if (credentialRevision === undefined) return null;
     const after = await readCurrent();
     if (
       !after
@@ -1843,6 +1878,7 @@ export function createConnectedAccountPurposeBindingOwner(
         before.current.resolved.account,
         after.current.resolved.account,
       )
+      || origin !== after.current.directMaterialOrigin
       || before.group?.groupId !== after.group?.groupId
       || before.group?.generation !== after.group?.generation
     ) {
@@ -1855,7 +1891,29 @@ export function createConnectedAccountPurposeBindingOwner(
         service: Object.freeze({ ...after.current.resolved.account.service }),
         accountId: after.current.resolved.account.accountId,
       }),
-      credentialRevision: revision.data,
+      credentialRevision,
+      ...(openedDirect ? {
+        directBearer: async (
+          { subjectId: bearerSubjectId, binding: bearerBinding, materialization, signal }:
+            Parameters<NonNullable<ConnectedAccountRequestAuthResolvedBinding['directBearer']>>[0],
+        ) => {
+          if (bearerSubjectId !== subjectId
+            || qualifiedPurposeKey(bearerBinding.purpose) !== qualifiedPurposeKey(binding.purpose)
+            || targetKey(bearerBinding.target) !== targetKey(binding.target)) throw bindingOutOfScope();
+          let credentialUse: ActionOperationCredentialUseV1 | null = null;
+          const material = await materialize({
+            purpose: binding.purpose,
+            serviceRefs: [service],
+            exactPurposeBindingSubjectId: subjectId,
+            expectedAccount: account,
+            request: materialization,
+            signal,
+          }, use => { credentialUse = use; }, after.current, openedDirect);
+          const bearer = parseHttpHeadersRequestAuthMaterial(materialization, material);
+          if (credentialUse) purposeBindingsBySubjectId.get(subjectId)?.recordOperationCredentialUse?.(credentialUse);
+          return bearer;
+        },
+      } : {}),
       ...(after.group ? { group: after.group } : {}),
       ...(selected.modelId ? { modelId: selected.modelId } : {}),
       ...(selected.modelId && pool && selected.account.accountId !== pool.activeConnectedAccountId
@@ -1881,6 +1939,9 @@ export function createConnectedAccountPurposeBindingOwner(
     const binding = QualifiedConnectedAccountPurposeBindingV1Schema.parse(
       input.binding,
     );
+    if (input.resolved.directBearer) {
+      return await input.resolved.directBearer({ subjectId, binding, materialization: input.materialization, signal: input.signal });
+    }
     const revision = ConnectedServiceCredentialRevisionV1Schema.safeParse(
       input.resolved.credentialRevision,
     );
@@ -2005,7 +2066,8 @@ export function createConnectedAccountPurposeBindingOwner(
       pluginId: input.purpose.consumer.pluginId, localId: input.purpose.consumer.localId, purpose: input.purpose.purpose,
     }, async () => {
       const resolved = await runConnectedAccountBindingStage('binding_read', () => readAuthorizedResolved(input));
-      return resolved ? summary(input.purpose, resolved.target, resolved.resolved) : null;
+      if (!resolved || input.expectedAccount && !sameQualifiedConnectedAccountRef(input.expectedAccount, resolved.resolved.account)) return null;
+      return summary(input.purpose, resolved.target, resolved.resolved);
     });
   };
 
@@ -2079,7 +2141,11 @@ export function createConnectedAccountPurposeBindingOwner(
       if (!state || !state.isSubjectCurrent()) return null;
       return Object.freeze({ subjectId: state.subjectId,
         purposes: state.purposes,
-        bindings: state.bindings });
+        bindings: state.bindings,
+        ...(state.directMaterialOriginByPurposeKey.size > 0 ? {
+          directMaterialResources: Object.freeze([...state.directMaterialOriginByPurposeKey.values()]
+            .map(({ resourceId, teamId }) => Object.freeze({ resourceId, teamId }))),
+        } : {}) });
     },
     resolveBindingIntentSelection,
     prepareOperationSelection,
@@ -2459,7 +2525,8 @@ export function createActiveAccountSettingsConnectedAccountPurposeBindingStore(i
       const published = input.operationContext
         ? await input.operationContext.commitConnectedAccountCatalog({ key: 'purposes', catalog })
         : commitActiveConnectedAccountCatalog({ key: 'purposes', catalog,
-            scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: operation.lifetimeToken });
+            scopeKey: resolveAccountSettingsScopeKey(credentials), lifetimeToken: operation.lifetimeToken,
+            startIdentity: connectedAccountStartIdentity(credentials) });
       if (!published) throw unavailable('scope-retired');
       return value;
     },

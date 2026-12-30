@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1, SessionResponsibilityCandidatesResponseSchema, SetSessionResponsibilityResponseSchema, type SessionResponsibilityCandidatesResponse, type SessionResponsibilityCandidatePurposeV1, type SetSessionResponsibilityResponse } from '@happier-dev/protocol/sessions/access/sessionResponsibilityV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -213,7 +214,7 @@ export async function readSessionResponsibleAccount(
             check();
             const payload = response.body;
             if (!response.ok) throw new SessionResponsibilityError(readDetailFailure(response.status, payload));
-            const record = V2SessionByIdResponseSchema.parse(payload).session;
+            const record = answerReader(V2SessionByIdResponseSchema).parse(payload).session;
             if (record.responsibleAccountId === undefined || record.responsibleAccount === undefined) {
                 throw new SessionResponsibilityError('unsupported');
             }

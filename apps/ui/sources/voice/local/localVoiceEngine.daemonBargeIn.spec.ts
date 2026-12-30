@@ -85,7 +85,7 @@ describe('browser playback interrupted by daemon recognition', () => {
         vad.stream = undefined;
     });
 
-    async function startReply(handsFree = true) {
+    async function startReply(handsFree = true, holdFirstReply = false) {
         setPlatformOs('web');
         const context = Object.assign(new TestVoiceAudioContext(), {
             decodeAudioData: async () => ({ duration: 20 }),
@@ -162,18 +162,28 @@ describe('browser playback interrupted by daemon recognition', () => {
                     return originalRpc?.(request);
             }
         });
+        const publishFirstReply = () => publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'm1', text: REPLY });
         localVoicePendingEnqueue.mockImplementation(async request => {
             await publishLocalVoiceSubmittedUserMessage(request);
-            if (localVoicePendingEnqueue.mock.calls.length === 1) {
-                await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'm1', text: REPLY });
+            if (!holdFirstReply && localVoicePendingEnqueue.mock.calls.length === 1) {
+                await publishFirstReply();
             }
             return acknowledgeLocalVoicePendingEnqueue(request);
         });
+        const frame = async (result: typeof recognition) => {
+            const count = receivedChunks.mock.calls.length;
+            recognition = result;
+            context.emitInput(new Float32Array(481).fill(0.25));
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(receivedChunks.mock.calls.length).toBeGreaterThan(count);
+        };
         const engine = await loadLocalVoiceEngineWithCompatState();
         await engine.toggleLocalVoiceTurn('s1');
-        const turn = engine.sendLocalVoiceAgentTextTurn('s1', 'What is the forecast?');
+        const turn = holdFirstReply
+            ? frame(seq => ({ type: 'endpoint', seq, transcript: 'What is the forecast?', reason: 'vad' }))
+            : engine.sendLocalVoiceAgentTextTurn('s1', 'What is the forecast?');
         await vi.waitFor(() => {
-            expect(engine.getLocalVoiceState().status).toBe('speaking');
+            expect(engine.getLocalVoiceState().status).toBe(holdFirstReply ? 'sending' : 'speaking');
             expect(context.processor.onaudioprocess, JSON.stringify({
                 state: engine.getLocalVoiceState(),
                 media: browser?.micTracks.length,
@@ -182,9 +192,9 @@ describe('browser playback interrupted by daemon recognition', () => {
             })).toBeTypeOf('function');
         }, { timeout: 5000 });
         const source = context.sources.find(source => source.start.mock.calls[0]?.length === 2)!;
-        expect(source).toBeDefined();
+        if (!holdFirstReply) expect(source).toBeDefined();
+        await vi.waitFor(() => expect(vad.options?.onSpeechStart).toBeTypeOf('function'));
         if (handsFree) {
-            await vi.waitFor(() => expect(vad.options?.onSpeechStart).toBeTypeOf('function'));
             expect(vad.options).toMatchObject({
                 minSpeechMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.minSpeechMs,
                 redemptionMs: VOICE_HANDS_FREE_ENDPOINTING_DEFAULTS.silenceMs,
@@ -201,20 +211,27 @@ describe('browser playback interrupted by daemon recognition', () => {
             lastElapsedMs = elapsedMs;
             await vi.advanceTimersByTimeAsync(advanceMs);
         };
-        const frame = async (result: typeof recognition) => {
-            const count = receivedChunks.mock.calls.length;
-            recognition = result;
-            context.emitInput(new Float32Array(481).fill(0.25));
-            await new Promise<void>(resolve => setImmediate(resolve));
-            expect(receivedChunks.mock.calls.length).toBeGreaterThan(count);
-        };
-        return { engine, turn, source, context, now, setTime, frame, finishedAt,
+        return { engine, turn, source, context, now, setTime, frame, finishedAt, publishFirstReply,
             sharedStream: browser.micStream, micTrack: browser.micTrack };
     }
+
+    it('stops a playing reply for a hold and discards the cancelled input', async () => {
+        const reply = await startReply();
+        const hold = reply.engine.beginLocalVoiceHold('s1');
+        expect(hold).not.toBeNull();
+        expect(await hold!.ready).toBe(true);
+        expect(reply.source.stop).toHaveBeenCalled();
+        await reply.turn;
+        await hold!.cancel();
+        expect(reply.engine.getLocalVoiceState().sessionId).toBe('s1');
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+    });
 
     it('sends only Yes after speech interrupts the readout and a typed turn takes over', async () => {
         const reply = await startReply(false);
         await reply.setTime(1_000);
+        vad.options?.onSpeechStart?.();
+        expect(reply.source.stop).toHaveBeenCalledTimes(1);
         await reply.frame(seq => ({ type: 'partial', seq, text: 'Wait a moment', isEndpoint: false, confidence: null }));
         await reply.setTime(3_100);
         await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'Wait a moment', reason: 'vad' }));
@@ -240,6 +257,32 @@ describe('browser playback interrupted by daemon recognition', () => {
         }));
         await reply.engine.stopLocalVoiceSession();
         await sent;
+    }, 60_000);
+
+    it('retains the daemon segment heard during thinking until the next spoken endpoint', async () => {
+        const reply = await startReply(true, true);
+        await reply.turn;
+        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledOnce(), { interval: 1 });
+        await reply.setTime(2_000);
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'What about tomorrow?', reason: 'vad' }));
+        expect(reply.finishedAt).toHaveLength(1);
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+
+        await reply.publishFirstReply();
+        await vi.waitFor(() => expect(reply.engine.getLocalVoiceState().status).toBe('speaking'), { interval: 1 });
+        reply.context.sources.at(-1)!.onended?.();
+        await vi.waitFor(() => expect(reply.engine.getLocalVoiceState().status).toBe('recording'), { interval: 1 });
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+
+        await reply.setTime(6_000);
+        await reply.frame(seq => ({ type: 'endpoint', seq, transcript: 'Will it rain?', reason: 'vad' }));
+        await vi.waitFor(() => expect(localVoicePendingEnqueue).toHaveBeenCalledTimes(2), { interval: 1 });
+        expect(localVoicePendingEnqueue).toHaveBeenLastCalledWith(expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                role: 'user', content: { type: 'text', text: 'What about tomorrow? Will it rain?' },
+            }) } }),
+        }));
+        expect(reply.finishedAt).toHaveLength(2);
     }, 60_000);
 
     it.each([

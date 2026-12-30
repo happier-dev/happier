@@ -10,3 +10,10 @@ export function resolveWebDeploymentBaseUrl(exportBasePath = process.env.EXPO_BA
     const basePath = String(exportBasePath ?? '').trim().replace(/^\/+|\/+$/gu, '');
     return basePath === '' ? origin : `${origin}/${basePath}`;
 }
+
+/** The App's own page that holds foreign HTML; its frame leaves out allow-same-origin, so it can't act as the App. */
+export function resolveWebSandboxPageUrl(hostOrigin: string): string {
+    const url = new URL(`${resolveWebDeploymentBaseUrl()}/mcp-app-sandbox.html`, hostOrigin);
+    url.hash = new URLSearchParams({ hostOrigin }).toString();
+    return url.href;
+}

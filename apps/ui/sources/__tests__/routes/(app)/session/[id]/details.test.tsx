@@ -67,7 +67,7 @@ const sessionReads: string[] = [];
 const { createSessionPaneScopeId } = await import('@/components/sessions/panes/sessionPaneScopeId');
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-1',
-    scopeId: ({ sessionId }) => createSessionPaneScopeId(sessionId, mockServerId),
+    scopeId: ({ sessionId, serverId }) => createSessionPaneScopeId(sessionId, serverId),
     request: async (url, init) => {
         const path = new URL(String(url)).pathname;
         if (path !== '/v2/sessions/session-1') return null;
@@ -79,6 +79,7 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
 });
 const { storage } = await import('@/sync/domains/state/storageStore');
+const { useAppPaneScope } = await import('@/components/appShell/panes/hooks/useAppPaneScope');
 const { createSessionCommitDetailsTab } = await import('@/components/sessions/panes/details/sessionDetailsTabBuilders');
 const { createWorkspaceFileDetailsTab } = await import('@/components/appShell/panes/details/fileDetailsTab');
 const { SessionDetailsPanel } = await import('@/components/sessions/panes/SessionDetailsPanel');
@@ -89,7 +90,7 @@ const detailsPanelType = Reflect.get(SessionDetailsPanel, 'type') ?? SessionDeta
 const cockpitType = Reflect.get(SessionCockpitShell, 'type') ?? SessionCockpitShell;
 type ScreenResult = Awaited<ReturnType<typeof renderCanonicalScreen>>;
 
-async function renderScreen(seed?: () => void | Promise<void>) {
+async function renderScreen(seed?: () => void | Promise<void>, probe?: React.ReactNode) {
     // The shared credential fixture also installs React Native. Override the
     // actual SDK viewport port, not the internal device/cockpit decision.
     const native = await import('react-native');
@@ -99,11 +100,11 @@ async function renderScreen(seed?: () => void | Promise<void>) {
     storage.getState().applySettingsLocal({ mobileWorkspaceExperienceV1: mobileWorkspaceExperience });
     // The actual pane probe must mount before its public actions can seed retained state.
     // Mount the route only after those actions have settled, so it sees the same state as a real return.
-    const screen = await renderCanonicalScreen(<></>, { wrapper: runtime.Wrapper, createNodeMock: element => Object.assign(
+    const screen = await renderCanonicalScreen(<>{probe}</>, { wrapper: runtime.Wrapper, createNodeMock: element => Object.assign(
         document.createElement(element.type === 'TextInput' ? 'textarea' : 'div'), { setNativeProps() {},
             measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => callback(0, 0, 300, 100) }) });
     if (seed) await seed();
-    await screen.update(<Screen />);
+    await screen.update(<>{probe}<Screen /></>);
     return screen;
 }
 async function openReadme() { await act(async () => runtime.pane.openDetailsTab(createWorkspaceFileDetailsTab('README.md'), { intent: 'pinned' })); }
@@ -132,6 +133,42 @@ beforeEach(() => {
 });
 
 describe('/session/[id]/details', () => {
+    it.each(['classic', 'cockpit'] as const)('keeps the addressed file open when a late Session read identifies its Home (%s)', async experience => {
+        viewport = { width: 390, height: 844, scale: 1, fontScale: 1 };
+        mobileWorkspaceExperience = experience;
+        mockDetailsParam = 'file'; mockPathParam = 'README.md';
+        holdSessionRead = new Promise(resolve => { releaseSessionRead = resolve; });
+        storage.getState().deleteSession('session-1', runtime.serverId);
+        const href = '/session/session-1/details?details=file&path=README.md';
+        window.history.replaceState(null, '', href);
+
+        let unqualifiedPane: ReturnType<typeof useAppPaneScope> | undefined;
+        function UnqualifiedPaneProbe() {
+            unqualifiedPane = useAppPaneScope(createSessionPaneScopeId('session-1'));
+            return null;
+        }
+        const screen = await renderScreen(async () => {
+            if (!unqualifiedPane) throw new Error('Expected the unqualified pane to mount');
+            const pane = unqualifiedPane;
+            await act(async () => pane.openDetailsTab(createWorkspaceFileDetailsTab('README.md'), { intent: 'pinned' }));
+        }, <UnqualifiedPaneProbe />);
+        await waitForHomeGovernance(() => expect(sessionReads.length).toBeGreaterThan(0));
+        expect(storage.getState().sessions['session-1']).toBeUndefined();
+        expect(unqualifiedPane?.scopeState?.details).toMatchObject({ isOpen: true, activeTabKey: 'file:README.md' });
+        expect(runtime.pane.scopeState?.details.isOpen ?? false).toBe(false);
+
+        await act(async () => releaseSessionRead?.());
+        await waitForHomeGovernance(() => expect(storage.getState().sessions['session-1']?.serverId).toBe(runtime.serverId));
+        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        expect(routerBackSpy).not.toHaveBeenCalled();
+        expect(routerSetParamsSpy).not.toHaveBeenCalled();
+        expect(window.location.pathname + window.location.search).toBe(href);
+        expect(runtime.pane.scopeState?.details).toMatchObject({ isOpen: true, activeTabKey: 'file:README.md' });
+        const { SessionFileDetailsView } = await import('@/components/sessions/files/views/SessionFileDetailsView');
+        await waitForHomeGovernance(() => expect(screen.findByType(SessionFileDetailsView).props).toMatchObject({
+            filePath: 'README.md', serverId: runtime.serverId,
+        }));
+    });
     it('restores file details from route params before falling back to the session route', async () => {
         mockDetailsParam = 'file'; mockPathParam = 'README.md';
         await renderScreen();
@@ -159,7 +196,7 @@ describe('/session/[id]/details', () => {
         await renderScreen();
         // Responsive pane presentation replaces the Session route with Details, so its previous
         // history entry need not be this Session: return by replacing with the Session href.
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/session/session-1?mobileSurface=chat');
+        expect(routerReplaceSpy).toHaveBeenCalledWith(`/session/session-1?mobileSurface=chat&serverId=${encodeURIComponent(runtime.serverId)}`);
         expect(routerBackSpy).not.toHaveBeenCalled();
     });
     it('does not redirect away before the session has hydrated', async () => {
@@ -179,7 +216,7 @@ describe('/session/[id]/details', () => {
         const root = screen.findHostByTestId('session-details-screen');
         expect(root).toBeTruthy();
         expect(panel(screen).props.sessionId).toBe('session-1');
-        expect(panel(screen).props.scopeId).toBe(createSessionPaneScopeId('session-1'));
+        expect(panel(screen).props.scopeId).toBe(createSessionPaneScopeId('session-1', runtime.serverId));
         expect(panel(screen).props.presentation).toBe('screen');
         expect(getStyleValue(root!, 'paddingTop')).toBe(21);
         expect(getStyleValue(root!, 'paddingBottom')).toBe(31);
@@ -261,7 +298,7 @@ describe('/session/[id]/details', () => {
         await act(async () => panel(screen).props.onRequestClose());
         expect(runtime.pane.scopeState?.details.isOpen).toBe(false);
         expect(runtime.pane.scopeState?.right.isOpen).toBe(false);
-        expect(routerReplaceSpy).toHaveBeenCalledWith('/session/session-1?mobileSurface=chat');
+        expect(routerReplaceSpy).toHaveBeenCalledWith(`/session/session-1?mobileSurface=chat&serverId=${encodeURIComponent(runtime.serverId)}`);
         expect(routerBackSpy).not.toHaveBeenCalled();
     });
     it('closes details pane state when the fullscreen details route unmounts', async () => {

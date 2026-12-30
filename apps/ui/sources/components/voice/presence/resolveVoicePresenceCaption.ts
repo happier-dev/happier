@@ -3,6 +3,10 @@ import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { VoiceAttemptControlProjection } from '@/components/voice/attempt/useVoiceAttemptControl';
 import { t } from '@/text';
 
+export function presentsVoiceCallStatus(voice: Pick<VoiceAttemptControlProjection, 'live' | 'ended' | 'runningElsewhere'>): boolean {
+    return voice.live || Boolean(voice.ended) || voice.runningElsewhere === true;
+}
+
 type CaptionedState = 'connecting' | 'listening' | 'transcribing' | 'thinking' | 'speaking' | 'interrupted' | 'reconnecting';
 const CAPTIONED: ReadonlySet<string> = new Set<CaptionedState>(['connecting', 'listening', 'transcribing', 'thinking', 'speaking', 'interrupted', 'reconnecting']);
 
@@ -13,7 +17,7 @@ const FAILED: ReadonlySet<string> = new Set(['permission_required', 'error']);
 const CALL_FIRST: ReadonlySet<string> = new Set(['connecting', 'ending', 'reconnecting', 'permission_required', 'error']);
 
 type CaptionFacts = Pick<VoiceAttemptControlProjection, 'live' | 'muted' | 'surfaceState' | 'captionLabel'>
-    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'inputToComposer' | 'failureMessage' | 'homeUnreachable'>>
+    & Partial<Pick<VoiceAttemptControlProjection, 'statusCell' | 'canCommitInput' | 'capturing' | 'awaitingSend' | 'inputToComposer' | 'failureMessage' | 'homeUnreachable' | 'runningElsewhere'>>
     & Readonly<{ publicPresentation?: Readonly<{ failureTitle?: string; failureMessage?: string | null }> | null }>;
 
 /** The call does not hear the person until this reply is done. */
@@ -43,7 +47,7 @@ export function resolveVoiceListeningNotice(voice: CaptionFacts): string | null 
  */
 export function resolveVoicePresenceCaption(voice: CaptionFacts, targetName: string | null = null): string | null {
     if (voice.surfaceState === 'ending') return t('voiceAssistant.ending');
-    if (FAILED.has(voice.surfaceState)) return voice.captionLabel.trim() || null;
+    if (voice.runningElsewhere || FAILED.has(voice.surfaceState)) return voice.captionLabel.trim() || null;
     if (voice.homeUnreachable) return voice.homeUnreachable;
     if (voice.live && voice.statusCell === 'needs_you') return t('voicePresence.captions.needsYou');
     if (voice.live && voice.muted) return t('voicePresence.captions.muted');
@@ -67,7 +71,8 @@ export function resolveVoiceUnnamedFailure(voice: CaptionFacts): string | null {
 
 /** A bar's line for the state. A failure with its own short word already says why there; its sentence reads whole in the card. */
 export function resolveVoiceBarCaption(voice: CaptionFacts, targetName: string | null = null): string | null {
-    return FAILED.has(voice.surfaceState) && voice.publicPresentation?.failureTitle ? null : resolveVoicePresenceCaption(voice, targetName);
+    return !voice.runningElsewhere && FAILED.has(voice.surfaceState) && voice.publicPresentation?.failureTitle
+        ? null : resolveVoicePresenceCaption(voice, targetName);
 }
 
 /**
@@ -87,7 +92,7 @@ export function resolveVoiceCompactLine(
     if (notice) return { kind: 'caption', text: notice };
     const caption = resolveVoiceBarCaption(voice, targetName);
     const callFirst = (voice.live && (voice.muted || voice.awaitingSend === true || voice.statusCell === 'needs_you'
-        || waitsForReply(voice))) || CALL_FIRST.has(voice.surfaceState);
+        || waitsForReply(voice))) || voice.runningElsewhere || CALL_FIRST.has(voice.surfaceState);
     if (callFirst) return caption ? { kind: 'caption', text: caption } : null;
     const line = latestTranscriptText?.trim();
     if (line) return { kind: 'transcript', text: line };

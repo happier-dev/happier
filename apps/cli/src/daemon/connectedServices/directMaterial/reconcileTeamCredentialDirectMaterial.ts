@@ -15,9 +15,11 @@ import { TeamCredentialShareRecordUnavailableError, TeamCredentialShareRefusedEr
 import { prepareTeamCredentialDirectMaterial } from './teamCredentialDirectMaterialProducer';
 import { TeamCredentialDirectMaterialHttpContractError } from './teamCredentialDirectMaterialContractError';
 import { QualifiedConnectedAccountMaterialError } from '../qualifiedConnectedAccountMaterialError';
+import { isConnectedAccountSourceReconnectRequiredError } from '../purposeBindings/sourceHealth';
+import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
 type PreparationInput = Readonly<{
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   sourceMemberKey: string;
   cursor?: string;
@@ -73,7 +75,7 @@ function shouldWithdrawOnSourceResolutionError(error: unknown, providerCode?: Pr
  * and sourceVersion. This orchestration owns neither decision.
  */
 export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
-  teamId: string;
+  teamId: string | null;
   resourceId: string;
   sourceMemberKey: string;
   fetchPreparation(input: PreparationInput): Promise<TeamCredentialDirectMaterialPreparationResponseV1>;
@@ -96,6 +98,7 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
   let cursor: string | undefined;
   let prepared = 0;
   let skippedUnencryptedRecipient = false;
+  let skippedBrokerRequiredRecipient = false;
   for (;;) {
     try {
       input.signal?.throwIfAborted();
@@ -149,6 +152,8 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         }
         const reason = error instanceof TeamCredentialShareRefusedError || error instanceof TeamCredentialShareRecordUnavailableError
           ? error.code
+          : isConnectedAccountSourceReconnectRequiredError(error)
+          ? CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
           : error instanceof QualifiedConnectedAccountMaterialError && error.code === 'access_only_expiry_unavailable'
           ? error.code
           : providerError.success ? sharedConnectionErrorV1(providerError.data).code : 'source_unavailable';
@@ -221,6 +226,8 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
             if (result.sourceVersion !== item.sourceVersion) throw new TeamCredentialDirectMaterialHttpContractError();
             publishedSourceVersion = result.sourceVersion;
             prepared++;
+          } else if (result.reason === 'broker_operation_unavailable') {
+            skippedBrokerRequiredRecipient = true;
           } else {
             reason ??= result.reason;
           }
@@ -233,12 +240,13 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
       // L10D-R13): a tuple the Home reports current for the version this
       // snapshot would produce is already delivered, and re-sealing it would
       // only publish a Team change that restarts this reconciliation.
-      const servedRecipients = page.recipients.filter(recipient => recipient.recipientMode === 'e2ee' || share.unencryptedRecipients);
-      if (servedRecipients.length < page.recipients.length) {
+      const sharedRecipients = page.recipients.filter(recipient => share.allowsRecipient?.(recipient.recipientAccountId) ?? true);
+      const servedRecipients = sharedRecipients.filter(recipient => recipient.recipientMode === 'e2ee' || share.unencryptedRecipients);
+      if (servedRecipients.length < sharedRecipients.length) {
         skippedUnencryptedRecipient = true;
         // The owner turned readable copies off after one was stored. Withdrawal covers every copy of this account,
         // so the census starts over and seals the other members again.
-        if (page.publishedSourceVersion !== null && page.recipients.some(recipient => recipient.recipientMode !== 'e2ee'
+        if (page.publishedSourceVersion !== null && sharedRecipients.some(recipient => recipient.recipientMode !== 'e2ee'
           && !share.unencryptedRecipients && recipient.expectedStoredSourceVersion !== null)
           && await withdrawPublication()) {
           cursor = undefined;
@@ -299,5 +307,6 @@ export async function reconcileTeamCredentialDirectMaterial(input: Readonly<{
         : { ok: false, reason: 'source_unavailable', prepared };
     }
   }
+  if (skippedBrokerRequiredRecipient) return { ok: false, reason: 'broker_operation_unavailable', prepared };
   return skippedUnencryptedRecipient ? { ok: false, reason: 'unencrypted_recipient_not_shared', prepared } : { ok: true, prepared };
 }

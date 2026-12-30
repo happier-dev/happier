@@ -70,8 +70,10 @@ On a Home that offers paid plans, the Team's billing owner can open **Seats**
 from the Team overview to see how many people can join, review seat requests,
 and manage the Team's subscription. On Team Free, the page shows how many free
 places are in use. On a paid Team, owners, admins, and members each use a seat.
-Guests have their own limit and do not use paid seats. The billing owner can
-still manage an existing subscription if the Home stops selling new seats.
+Guests have their own limit and do not use paid seats. If a paid Team runs out of
+guest places, remove a guest, cancel a pending guest invitation, or add a seated
+person through the usual seat request flow. The billing owner can still manage
+an existing subscription if the Home stops selling new seats.
 
 A Team's seats are paid separately from your own plan, and you can use the same
 email for both. If your Account has exactly one verified email, that address gets
@@ -83,7 +85,9 @@ and its billing access there.
 
 Review the price and billing interval before buying seats. If the purchase is
 still pending when you return to Happier, choose **Check again** on the Seats
-screen. A request can be approved while the billing provider is still
+screen. If the payment was fully refunded, **Seats** shows the refund
+alongside the Team's current plan status. An active subscription still covers
+its seats. A request can be approved while the billing provider is still
 confirming the change. The Seats screen shows that state alongside requests
 that still need a decision.
 
@@ -103,7 +107,8 @@ The review sheet shows an estimate of that amount before tax, along with the nex
 If the payment fails, no seat is added and the request waits for another try.
 When someone leaves, their seat stays paid until renewal. You can give it to
 another person at no extra cost for that period, and the next bill counts the
-people who hold a seat then. Adding a seat to a subscription that is set to end
+people who hold a seat then. When the Team has more than one subscription, open
+the billing portal for renewal dates and amounts. Adding a seat to a subscription that is set to end
 turns its renewal back on, unless a paid seat is still free.
 
 An owner can turn on **Add new seats automatically**. Each new person is then
@@ -111,8 +116,8 @@ charged at once, without a request to approve. That includes people an admin
 adds or invites and people who join through company sign-in or directory sync.
 It is off by default. The
 phone apps show whether it is on; you change it on the web. If the payment
-fails, or the subscription is set to end and no paid seat is free, the request
-still waits for an owner.
+fails, the Team switches subscriptions, or the subscription is set to end and
+no paid seat is free, the request waits for an owner.
 
 If a renewal payment fails, owners see it on the Team page with a button to the
 billing portal, where the card can be changed.
@@ -167,20 +172,36 @@ Team page:
 
 - **Add provider** connects an account with its key. Connect several and drag them
   into the order they are tried. A computer starts on the first one that is active,
-  under its limits and offers the size.
+  under its limits and offers and allows the size.
+- **Sizes** says which ones new computers on that provider may have: **All sizes**, or
+  only those you tick. The Team's choice is independent of the Home's
+  provider policy. Existing computers keep their size. Placement follows the connected
+  provider account or project (for E2B, connect a key from a project in the region you want).
 - Each provider is **Active**, **Draining** (no new computers, the ones it has go on)
   or **Paused** (stopped ones stay off too). You can also set how many computers run
   at once, the price of a standard hour (4 vCPU, 8 GiB) and a spending limit per month.
+  Its page shows what an hour of each size costs, what a stopped computer costs, and how
+  many starts failed.
+- **Spending limits** are the most the Team pays in a day and in a month, for all of its
+  providers together. Empty means no limit, and with 0 nothing starts. Only providers
+  with a standard-hour price count, and the page names the ones that don't. At a limit, no
+  new computer starts, and a running one stops when its current hour ends. The Team's
+  owners and admins get a notice in **Inbox**.
 - **Replace** takes a new key of the same provider account. **Remove** works once
   the provider has no computers left, and deletes nothing at the provider.
 - **Hours per month** under **Each member** is one limit for all of the Team's
   providers together. Empty means no limit. With 0, nobody starts a computer there.
+- **Members with other hours** gives one member more or fewer hours than the rest, no
+  limit, or none at all with 0. **Use default** goes back to the hours of every member.
 - **Computers** lists the running and the stopped ones with their member, size, hours
   this month and estimated cost. **Stop** ends the work on a computer and keeps its
-  files. **Delete** removes the computer and its files for good.
+  files. **Delete** removes the computer and its files for good. A computer that Happier
+  made and has no record of any more stands under **No Happier record**. It may still cost
+  money, and it can only be deleted.
 
 In **New Session**, a member opens the machine picker and chooses the Team's entry. It
-says that the Team pays its own provider. If the Team's plan includes hours too, its own
+says that the Team pays its own provider. A guest without a seat sees the entry too, but
+can't choose it: it says to ask a Team admin for a seat. If the Team's plan includes hours too, its own
 provider comes first and the hours take over when it can't start a computer.
 
 On a Home with plans, **Usage** shows these hours by member under **On the Team's own
@@ -192,7 +213,9 @@ its own providers are deleted.
 An administrator can make a Machine Pool available to a Team from the existing
 Pool editor. The Pool still belongs to its custodian Account. Team members see its
 public details without its controller list or permission to run directly on those
-controllers.
+controllers. When you start a Workflow, Run or Review, Happier can place it on
+an available computer in the Pool you already have permission to use. It can wake
+a sleeping computer if your access permits it.
 
 When editing a Team Machine preset, choose a Pool as the controller location and
 enable **Members may create**. Members can then choose that preset in **New
@@ -378,7 +401,8 @@ Account isn't encrypted sees your amounts without those names. When you choose l
 or leave the Team, the Home deletes the names. A change applies at once, for past days too.
 If the Team page is available during suspension, you can still change your choice
 under **Usage you share**. If a directory suspended you and the page isn't available,
-nothing of yours is shared meanwhile, and you can withdraw your choice from a computer:
+nothing of yours is shared meanwhile. Open the Team’s link in the App, choose **Nothing**, and save.
+You can also withdraw from a computer:
 
 ```bash
 happier actions invoke teams.usage.sharing.set --input-json '{"teamId":"<team-id>","level":"none","includeOutside":false}'

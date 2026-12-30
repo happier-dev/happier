@@ -805,6 +805,31 @@ describe('oauth/[provider] return (keyless)', () => {
         });
     });
 
+    it('names the Home refusal when a linked plain OIDC account returns', async () => {
+        const provider = 'company';
+        setPendingExternalAuthState({
+            ...oauthDefaultHome, provider, proof: 'browser-proof',
+            presentation: { displayName: 'Company', providerKind: 'oidc' },
+        });
+        localSearchParamsMock.mockReturnValue({ provider, flow: 'auth', accountMode: 'plain', pending: 'returning-account' });
+        const request = vi.fn(async (input: RequestInfo | URL) => {
+            if (new URL(String(input)).pathname === '/v1/auth/external/company/finalize-keyless') {
+                return Response.json({ error: 'keyless-disabled' }, { status: 403 });
+            }
+            return Response.json({ ok: true });
+        });
+        setRuntimeFetch(request);
+
+        await runWithOAuthScreen(async (tree) => {
+            await flushOAuthEffects();
+            expect(request.mock.calls.some(([url]) => new URL(String(url)).pathname === '/v1/auth/external/company/finalize-keyless')).toBe(true);
+            const rendered = JSON.stringify(tree.toJSON());
+            expect(rendered).not.toContain(t('settingsAccount.accountServiceOAuth.errors.provider.title'));
+            expect(rendered).toContain('This Home does not let accounts without encryption sign in this way. Sign in another way, or ask the person who runs this Home.');
+            await expect(TokenStorage.getCredentials()).resolves.toBeNull();
+        });
+    });
+
     it('finalizes keyless oauth auth for a plaintext account and logs in with token-only credentials', async () => {
         replaceSpy.mockReset();
         clearPendingExternalAuthMock.mockClear();

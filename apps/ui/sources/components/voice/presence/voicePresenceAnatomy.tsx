@@ -31,13 +31,13 @@ export function resolveVoiceOrbContainerWidth(platform: string, showOptions: boo
 export function VoiceTopBarAnatomy(props: Readonly<{
     anchorRef?: React.RefObject<View | null>; testID?: string;
     mark: React.ReactNode; label: React.ReactNode; transport: React.ReactNode;
-    showDivider: boolean; overlay?: React.ReactNode;
+    showDivider: boolean;
 }>) {
     return <View ref={props.anchorRef} collapsable={false} testID={props.testID}
         style={[styles.pill, { height: VOICE_TOP_BAR_PILL_HEIGHT }]}>
         {props.mark}<View style={styles.pillLabel}>{props.label}</View>
         {props.showDivider ? <View style={styles.divider} /> : null}
-        {props.transport}{props.overlay}
+        {props.transport}
     </View>;
 }
 

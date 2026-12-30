@@ -1,5 +1,5 @@
 // Round 21 · figures for the use-case stories that no capture shows yet. Each one is drawn with the classes of the feature
-// page it belongs to (styles/features/design.css and artifacts.css, plus use-cases/marketing.css for Northwind's Studio
+// page it belongs to (styles/features/design.css and artifacts.css, plus use-cases/northwind.css for Northwind's Studio
 // frames), so it reads exactly like /features/design and /features/artifacts. Northwind is the same fictional coffee roaster
 // those pages and /use-cases/marketing show. stories.css only places the pieces.
 import { icon, mark, say, you } from '../engines/aui.js';
@@ -9,7 +9,7 @@ import { I, frameBox, launchPage } from './marketing.js';
 
 /* ── Design to code: a pinned Side Chat beside Studio, the agent editing the selected card while the canvas follows ── */
 
-const SIDE_CHAT = `<div class="mk ed--design uc-sc">
+const SIDE_CHAT = `<div class="nwf ed--design uc-sc">
   <div class="aui dz-win uc-sc__win" role="img" aria-label="Studio with Northwind’s winter launch page at desktop and phone width and a pinned Side Chat beside it. Asked to make the Regular plan stand out on both widths, Claude selected the Regular card in both frames and gave it the accent border; Undo is one press away.">
     <div class="uc-sc__chat" aria-hidden="true">
       <p class="uc-sc__h">${mark('claude', 14)}<b>Side Chat</b><small>Winter launch</small></p>
@@ -53,8 +53,8 @@ const linkCard = ({ sub, act, actSmall, rows, foot }) => `<div class="bal bx-gla
 </div>`;
 const SWITCH_ON = '<span class="bal-sw is-on" aria-hidden="true"></span>';
 
-const CLIENT_LINK = linkCard({
-  sub: 'Winter launch · Design snapshot · revision 9',
+const clientLink = (what) => linkCard({
+  sub: `${what} · Design snapshot · revision 9`,
   act: 'Anyone with the link · expires in 7 days',
   actSmall: 'Opened 3 times',
   rows: [
@@ -103,8 +103,12 @@ const CLIENT_REPLY = `<div class="bas bx-glass">
 export default {
   'design/side-chat': SIDE_CHAT,
   'client/public-link': art(
-    CLIENT_LINK,
+    clientLink('Winter launch'),
     'Public link options for the Winter launch design, revision 9: anyone with the link can open and comment on it, it expires in 7 days, and it has been opened 3 times.',
+  ),
+  'client/harbor-link': art(
+    clientLink('Harbor &amp; Co'),
+    'Public link options for the Harbor & Co design, revision 9: anyone with the link can open and comment on it, it expires in 7 days, and it has been opened 3 times.',
   ),
   'client/snapshot': art(
     CLIENT_SNAPSHOT,

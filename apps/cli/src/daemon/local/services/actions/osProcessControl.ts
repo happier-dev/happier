@@ -74,7 +74,8 @@ export function createOsProcessControl(input: CreateOsProcessControlInput): Term
     const terminateWithOwnership: TerminateProcessControl['terminateTree'] = ownership ? async request => {
         let refusal: string | null = null;
         const result = await terminateTree({ ...request, authorizeSnapshot: async (snapshot, targets) => {
-            if (request.authorizeSnapshot && !await request.authorizeSnapshot(snapshot, targets)) return false;
+            const authorized = await request.authorizeSnapshot?.(snapshot, targets) ?? true;
+            if (authorized === false) return false;
             const observed = await ownership.resolveSnapshot(snapshot, undefined, { requesterAttribution: 'retained' });
             if (observed.status !== 'ok') { refusal = 'ownership_unavailable'; return false; }
             if (!targets) { refusal = 'ownership_unavailable'; return false; }
@@ -83,7 +84,7 @@ export function createOsProcessControl(input: CreateOsProcessControlInput): Term
                 refusal = resolveRawProcessControlRefusal(row.owner) ?? (row.level === 'unknown' ? 'ownership_unavailable' : null);
                 if (refusal) return false;
             }
-            return true;
+            return authorized;
         } });
         return refusal ? { ...result, outcomes: result.outcomes.map(row => row.outcome === 'refused' ? { ...row, reason: refusal! } : row) } : result;
     } : terminateTree;

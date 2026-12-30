@@ -12,7 +12,7 @@ import { resolveProjectMobileSurfaceStorageKeys } from '@/sync/domains/settings/
 import { projectManager } from '@/sync/runtime/orchestration/projectManager';
 
 import { createProjectsTreeCheckoutFactsSelector, type ProjectsTreeCheckoutFactsChange } from './projectsTreeCheckoutFacts';
-import type { ProjectsTreeCheckoutFacts } from './projectsTreeRows';
+import { filterProjectsTreeByQuery, type ProjectsTreeCheckoutFacts, type ProjectsTreeProject } from './projectsTreeRows';
 
 /**
  * The live facts of one set of checkouts: one selector and shared input subscriptions for every
@@ -121,6 +121,20 @@ export function useProjectsTreeCheckoutFactsSource(refs: readonly WorkspaceRefV1
 export function useProjectsTreeCheckoutFacts(refs: readonly WorkspaceRefV1[]): ReadonlyMap<string, ProjectsTreeCheckoutFacts> {
     const source = useProjectsTreeCheckoutFactsSource(refs);
     return React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+}
+
+const subscribeWithoutQuery = () => () => {};
+const snapshotWithoutQuery = () => undefined;
+
+export function useFilteredProjectsTreeProjects(
+    projects: readonly ProjectsTreeProject[],
+    query: string,
+    source: ProjectsTreeCheckoutFactsSource,
+): readonly ProjectsTreeProject[] {
+    const searching = query.trim().length > 0;
+    const getSnapshot = searching ? source.getSnapshot : snapshotWithoutQuery;
+    const facts = React.useSyncExternalStore(searching ? source.subscribe : subscribeWithoutQuery, getSnapshot, getSnapshot);
+    return React.useMemo(() => filterProjectsTreeByQuery(projects, query, facts), [projects, query, facts]);
 }
 
 /** The facts of `keys`, in order (null while unknown). The reader re-renders only when one of them changes. */

@@ -85,9 +85,9 @@ async function addHome(options: Readonly<{ plans: boolean; paid?: boolean; owner
     return home;
 }
 
-async function renderBilling(serverId: string) {
+async function renderBilling(serverId: string, options?: Parameters<typeof renderScreen>[1]) {
     resetHomeGovernanceEngineForTests();
-    return renderScreen(<HomeAdministrationBillingScreen serverId={serverId} />);
+    return renderScreen(<HomeAdministrationBillingScreen serverId={serverId} />, options);
 }
 
 const ids = (screen: Awaited<ReturnType<typeof renderScreen>>) => collectRenderedTestIds(screen.tree.toJSON());
@@ -279,6 +279,37 @@ describe('HomeAdministrationBillingScreen', () => {
         expect(ids(screen).filter((id) => id.startsWith('home-billing-filter'))).toEqual([]);
         expect(ids(screen)).toContain('home-billing-resync-all');
         expect(harness.requestsFor(RESYNC_PATH).map((request) => request.input)).toEqual([{ accountId: 'pia' }]);
+        expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
+    });
+
+    it('resyncs the selected account from its narrow row menu and refreshes the queue', async () => {
+        const home = await addHome({ plans: true });
+        harness.answer(home, QUEUE_PATH, { body: { items: [
+            queueRow('pia', 'Pia Lund', ['past_due']), queueRow('rui', 'Rui Silva', ['past_due']),
+        ], nextCursor: null } });
+        harness.answer(home, RESYNC_PATH, { body: { changed: true } });
+        const screen = await renderBilling(home, {
+            createNodeMock: () => ({
+                getBoundingClientRect: () => ({ x: 200, y: 100, width: 32, height: 32, top: 100, left: 200, right: 232, bottom: 132 }),
+                measureInWindow: (measure: (x: number, y: number, width: number, height: number) => void) => measure(200, 100, 32, 32),
+            }),
+        });
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-resync:rui'));
+
+        // Measure the queue column, which can be narrow even in a wide window.
+        const queue = screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function'
+            && node.findAll(child => child.props.testID === 'home-billing-filter:all').length > 0
+            && node.findAll(child => child.props.testID === 'home-billing-resync:rui').length > 0).at(-1)!;
+        await act(async () => queue.props.onLayout({ nativeEvent: { layout: { width: 360 } } }));
+        expect(ids(screen)).not.toContain('home-billing-resync:rui');
+
+        harness.answer(home, QUEUE_PATH, { body: { items: [queueRow('pia', 'Pia Lund', ['past_due'])], nextCursor: null } });
+        await screen.pressByTestIdAsync('home-billing-row-more:rui');
+        await waitForHomeGovernance(() => expect(ids(screen)).toContain('home-billing-resync:rui'));
+        await screen.pressByTestIdAsync('home-billing-resync:rui');
+        await waitForHomeGovernance(() => expect(ids(screen)).not.toContain('home-billing-row:rui'));
+        expect(ids(screen)).toContain('home-billing-row:pia');
+        expect(harness.requestsFor(RESYNC_PATH).map(request => request.input)).toEqual([{ accountId: 'rui' }]);
         expect(harness.requestsFor(QUEUE_PATH)).toHaveLength(2);
     });
 

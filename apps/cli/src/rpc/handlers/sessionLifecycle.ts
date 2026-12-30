@@ -20,6 +20,8 @@ import {
 import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams } from './registerActionSpecRpcHandlers';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { createSessionHandoffTargetSpawnNonce } from '@/session/shared/spawnNonce';
+import { DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/idsV1';
+import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SessionHandoffPrepareTargetResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import { logger } from '@/ui/logger';
@@ -59,7 +61,9 @@ import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/fea
 import type { RequesterWorkAttributionV1 } from '@happier-dev/protocol/machines/requesterWorkAttributionV1';
 import type { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import type { SessionHandoffPrepareTargetResultGetSuccessResponse } from '@happier-dev/protocol';
-import { openRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openRetainedArmedWorkflowV1, retainSavedWorkflowStartContentV1, sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { randomBytes } from 'node:crypto';
 import { readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { readKeptWorkflowSessionRefusal } from '@/daemon/workflows/keptWorkflowSession';
 import { createWorkflowRequesterCustody, retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '@/daemon/workflows/requesterCustody';
@@ -510,10 +514,58 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
     observeExecution?: RegisterActionSpecRpcHandlersParams['observeExecution'];
 }>): void {
     const bootstrapRefused = () => ({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+    const runWithRequesterBootstrap = async (handler: RpcHandler<unknown, unknown>, input: unknown,
+        context: RpcHandlerContext, custody: NonNullable<Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>>) => {
+        let response: unknown;
+        try {
+            response = await handler(input, Object.freeze({ ...context, requesterSessionBootstrap: custody.admitted }));
+            if (response && typeof response === 'object'
+                && ['success', 'pending'].includes(String(Reflect.get(response, 'type')))) return response;
+        } catch (error) {
+            response = !context.signal.aborted && readActionErrorCodeV1(error)
+                ? sessionControlThrownFailure(error, 'session.requester_bootstrap.handler') : bootstrapRefused();
+        }
+        try {
+            await custody.cleanupOnFailure();
+        } catch {
+            logger.warnLocalFile('[Session spawn] Could not release the requester bootstrap');
+        }
+        return response;
+    };
     const withRequesterBootstrap = (handler: RpcHandler<unknown, unknown>, custodyOnly = false): RpcHandler<unknown, unknown> => async (input, context) => {
         if (!input || typeof input !== 'object'
             || Reflect.get(input, 'kind') !== 'requester_session_bootstrap_v1') {
-            return custodyOnly ? bootstrapRefused() : await handler(input, context);
+            if (custodyOnly) return bootstrapRefused();
+            const receiving = readHostReviewedChildReceivingAdmissionV1(context?.reviewedChildActionContext);
+            const authorization = context?.callerInputAuthorization;
+            if (!receiving || receiving.actorAccountId === receiving.custodianAccountId
+                || authorization?.binding.actionId !== DISCUSSION_SECOND_OPINION_START_ACTION_ID_V1) {
+                return await handler(input, context);
+            }
+            // The routed Discussion child has already admitted this Account here. Give the
+            // running Session its own custody while keeping the source authorization intact.
+            const boundary = params.requesterBootstrapBoundary;
+            const requester = readRequesterAccountActionContext(authorization);
+            const verifyMachineAdmissionCurrent = context?.verifyMachineAdmissionCurrent;
+            if (!context || !boundary || !requester || !verifyMachineAdmissionCurrent) return bootstrapRefused();
+            let custody: Awaited<ReturnType<typeof prepareRequesterSessionBootstrap>>;
+            try {
+                custody = await prepareRequesterSessionBootstrap({
+                    ownRequestEvidence: { kind: 'admitted' },
+                    admittedAccount: requester,
+                    credentials: requester.credentials,
+                    attribution: { serverId: boundary.serverId, accountId: receiving.actorAccountId,
+                        machineId: receiving.machineId, installationId: receiving.installationId },
+                    machineAdmission: receiving,
+                    homeServerIdentityId: authorization.binding.serverIdentityId,
+                    boundary,
+                    verifyMachineAdmissionCurrent,
+                    signal: context.signal,
+                });
+            } catch (error) {
+                return sessionControlThrownFailure(error, 'session.requester_bootstrap.custody');
+            }
+            return custody ? await runWithRequesterBootstrap(handler, input, context, custody) : bootstrapRefused();
         }
         const parsed = SessionRequesterBootstrapRpcRequestV1Schema.safeParse(input);
         const boundary = params.requesterBootstrapBoundary;
@@ -584,9 +636,17 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                             if (!material) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
                             const refusal = material.session && await readKeptWorkflowSessionRefusal(material.session, holder);
                             if (refusal) return { ok: false, errorCode: refusal, error: refusal };
+                            const signIns = material.signIns;
                             await retainWorkflowRequesterCredentials({ ...requester, armedWorkflow }, {
                                 templateVersion: material.scope.templateVersion,
-                                readTemplateVersion: async sealedStart => (await open(sealedStart))?.scope.templateVersion,
+                                readSaved: async sealedStart => {
+                                    const saved = await open(sealedStart);
+                                    return saved ? { templateVersion: saved.scope.templateVersion, signIns: saved.signIns } : undefined;
+                                },
+                                ...(signIns?.startContent?.kind === 'keep_saved' ? { preserveContent: async saved =>
+                                    await sealRetainedArmedWorkflowV1({ holder, randomBytes,
+                                        installationXWingPublicKey: (await createXWingDraft11Recipient(installationXWingSeed)).publicKey,
+                                        material: { ...material, signIns: retainSavedWorkflowStartContentV1(signIns, saved?.signIns) } }) } : {}),
                             });
                         } finally { installationXWingSeed.fill(0); }
                     }
@@ -601,25 +661,13 @@ export function registerSessionSpawnNewRpcHandlers(params: Readonly<{
                 return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
             } finally { await custody.admitted.dispose(); }
         }
-        const projectedAuthorization = context.callerInputAuthorization
-            ? await custody.admitted.projectExternalActionAuthorization(context.callerInputAuthorization,
-                boundary.getObservedServerIdentityId() ?? '', context.signal)
-            : undefined;
-        if (context.callerInputAuthorization && !projectedAuthorization) {
-            await custody.cleanupOnFailure();
-            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        }
-        const requesterContext = Object.freeze({ ...context, requesterSessionBootstrap: custody.admitted,
-            ...(projectedAuthorization ? { callerInputAuthorization: projectedAuthorization } : {}) });
-        try {
-            const response = await handler(parsed.data.input, requesterContext);
-            if (!response || typeof response !== 'object'
-                || !['success', 'pending'].includes(String(Reflect.get(response, 'type')))) await custody.cleanupOnFailure();
-            return response;
-        } catch {
-            await custody.cleanupOnFailure();
-            return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        }
+        return await runWithRequesterBootstrap(async (childInput, childContext) => {
+            if (!context.callerInputAuthorization) return await handler(childInput, childContext);
+            const callerInputAuthorization = await custody.admitted.projectExternalActionAuthorization(
+                context.callerInputAuthorization, boundary.getObservedServerIdentityId() ?? '', context.signal);
+            return callerInputAuthorization
+                ? await handler(childInput, Object.freeze({ ...childContext, callerInputAuthorization })) : bootstrapRefused();
+        }, parsed.data.input, context, custody);
     };
     if (params.requesterBootstrapBoundary) {
         params.rpcHandlerManager.registerHandler(RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY,

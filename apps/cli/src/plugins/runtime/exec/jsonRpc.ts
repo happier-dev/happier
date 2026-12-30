@@ -13,6 +13,7 @@ import { createJsonlRequestCorrelator } from '@/plugins/runtime/jsonlRequestCorr
 
 import { attachJsonlLineReader } from '@/agent/runtime/jsonl/attachJsonlLineReader';
 import { logger } from '@/ui/logger';
+import { stringifyWellFormedJson } from '@/utils/text';
 
 import {
     PluginExecClientError,
@@ -240,7 +241,7 @@ export function createJsonRpcProcessClient(params: CreateJsonRpcProcessClientPar
         }
         // Answered by the held handshake; the answer arrives as an incoming frame.
         if (!wireMessage) return true;
-        const encoded = JSON.stringify(wireMessage);
+        const encoded = stringifyWellFormedJson(wireMessage);
         if (maxFrameBytes !== undefined && Buffer.byteLength(encoded, 'utf8') > maxFrameBytes) {
             throw createFrameSizeError(maxFrameBytes, readStderrPreview());
         }

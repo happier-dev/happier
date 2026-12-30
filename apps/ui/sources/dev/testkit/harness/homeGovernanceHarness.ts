@@ -705,7 +705,11 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             const homeSettings = homeSnapshot.success && homeSnapshot.data.content?.t === 'plain'
                 ? settingsParse(homeSnapshot.data.content.v)
                 : current;
-            const version = (homeSnapshot.success ? homeSnapshot.data.version : persisted.version ?? 0) + 1;
+            const version = Math.max(
+                homeSnapshot.success ? homeSnapshot.data.version : 0,
+                persisted.version ?? 0,
+                areAccountSettingsScopesEqual(liveSettingsScope, targetScope) ? storage.getState().settingsVersion ?? 0 : 0,
+            ) + 1;
             let policy = normalizeActionsSettingsV1({ ...homeSettings.actionsSettingsV1,
                 actions: { ...homeSettings.actionsSettingsV1.actions, ...current.actionsSettingsV1.actions } });
             for (const rawId of typeof actionId === 'string' ? [actionId] : actionId) {
@@ -724,7 +728,7 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             // saved/nonfocused Home without forging a focused Account scope.
             if (isAppliedAccount && scope) {
                 seededApprovalRequirement ??= { ...scope, policy: current.actionsSettingsV1 };
-                storage.getState().applySettingsLocal({ actionsSettingsV1: settings.actionsSettingsV1 });
+                storage.getState().applySettingsForScope(scope, settings, version);
             } else {
                 // A later activation of this Account starts from its persisted settings.
                 const { saveAccountSettings } = await import('@/sync/domains/state/accountSettingsPersistence');
@@ -745,7 +749,8 @@ export function createHomeGovernanceHarness(): HomeGovernanceHarness {
             // which every Home already answers statefully (`artifacts`).
         },
         requestsFor(path: string): RecordedHomeRequest[] {
-            return requests.filter((request) => request.path === path);
+            // Optional facts a Discussion reader asks for never make it another route.
+            return requests.filter((request) => request.path.replace(/\?(?:inviters|responderSlots|slotNotice)=1$/, '') === path || request.path === path);
         },
         artifacts(serverId: string): ArtifactStoreBoundary {
             const record = findHomeRecord(serverId);

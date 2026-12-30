@@ -202,6 +202,9 @@ async function peerCase(actionId: RuntimeActionIdV1): Promise<ContractCase> {
             : { scope: { ...scope, accountId: 'another-account' } }, expected: { ok: false, errorCode: 'runtime_action_disabled' } } };
 }
 
+const contractPageUrl = 'https://example.test/';
+const contractPageCheck = { met: true, expected: `url equals ${contractPageUrl}`, observed: contractPageUrl };
+
 async function browserFixture() {
     const view = { browserSessionId: sessionId, viewId: 'output-view' };
     const control = createBrowserSidecarCdpControlAdapter({ browserSessionId: sessionId, sidecarId: 'output-sidecar', transport: {
@@ -221,7 +224,11 @@ async function browserFixture() {
         getNavigationGeneration: () => 0,
         dispatchControlCommand: async command => ({ v: 1, commandId: command.commandId, status: 'dispatched',
             adapterKind: 'chromiumSidecar', events: [] }),
-        dispatchPageQuery: async () => fail ? { ok: false, errorCode: 'view_closed' } : { ok: true, data: { title: 'Contract page' } },
+        dispatchPageQuery: async query => {
+            if (fail) return { ok: false, errorCode: 'view_closed' };
+            if (query.actionKind === 'check') return { ok: true, data: { check: contractPageCheck } };
+            return { ok: true, data: { title: 'Contract page' } };
+        },
         dispatchInputCommand: async () => fail ? { ok: false, errorCode: 'view_closed' } : { ok: true },
     } }) });
     const owners: DaemonRuntimeActionRouteOwners = {
@@ -244,7 +251,8 @@ async function automationCase(actionId: RuntimeActionIdV1): Promise<ContractCase
     h.setFailure(false);
     const suffix = actionId.slice('browser.automation.'.length);
     const actionKind = suffix === 'status' ? 'getStatus' : suffix === 'timeline.get' ? 'getActionTimeline' : suffix;
-    const payload = actionKind === 'navigate' ? { url: 'https://example.test/' }
+    const payload = actionKind === 'navigate' ? { url: contractPageUrl }
+        : actionKind === 'check' ? { expect: { kind: 'url', match: 'equals', value: contractPageUrl } }
         : actionKind === 'clipboardWrite' ? { text: 'contract' }
             : actionKind === 'answerDialog' ? { dialogId: 'output-dialog', accept: false }
                 : actionKind === 'download' ? { downloadId: 'output-download', offset: 0, byteLength: 128 } : {};
@@ -252,7 +260,8 @@ async function automationCase(actionId: RuntimeActionIdV1): Promise<ContractCase
     return { owners: h.owners, input,
         expected: actionKind === 'getActionTimeline' ? { entries: [
             expect.objectContaining({ status: 'succeeded' }), expect.objectContaining({ status: 'failed', reasonCode: 'view_closed' }),
-        ] } : actionKind === 'cancelActive' ? { outcome: 'no_active', canceledCount: 0 } : { status: 'succeeded' },
+        ] } : actionKind === 'cancelActive' ? { outcome: 'no_active', canceledCount: 0 }
+            : actionKind === 'check' ? { status: 'succeeded', check: contractPageCheck } : { status: 'succeeded' },
         dispose: h.dispose };
 }
 

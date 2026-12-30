@@ -1,4 +1,6 @@
+import { get as httpsGet } from 'node:https';
 import { isIP } from 'node:net';
+import { checkServerIdentity, type TLSSocket } from 'node:tls';
 import { satisfies } from 'semver';
 import type { CreateHappierSocketParams } from '@happier-dev/sync-client';
 import { getOrganizationPolicyClientCertificateSelector } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -16,7 +18,6 @@ import {
   assertHomeClientCertificateValidity,
   ConfiguredHomeGatewayRefusal,
   HomeClientCertificateUnavailableError,
-  readDeclaredHomeCertificateOrigin,
   readHomeHttpsOrigin,
   parseHomeClientCertificateFiles,
   readHomeClientCertificateFileRevisions,
@@ -25,6 +26,7 @@ import {
   type HomeClientCertificateFiles,
 } from '@/server/homeClientCertificateFiles';
 import { assertSavedHttpHomeAnswering } from '@/api/client/savedHttpHomeAnswer';
+import { readInvocationServerProfileId } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import { sameFileRevision } from '@/utils/fs/sameFileRevision';
 
@@ -67,6 +69,19 @@ function createBunHomeProxyWebSocket(certificate: BoundIdentity, proxyUrl: strin
 }
 
 const loadUndici = () => import('undici/index.js').then(module => module.default);
+type HomeTransport = ReturnType<typeof resolveHomeTransportForUrl>;
+const activeFetchRoutes = new Map<string, { key: string; transport: HomeTransport }>();
+
+function closeTransport(transport: HomeTransport): void {
+  void transport.close().catch(() => process.emitWarning('Failed to release a Home connection.'));
+}
+
+function retireHomeFetchRoute(origin: string): void {
+  const route = activeFetchRoutes.get(origin);
+  if (!route) return;
+  activeFetchRoutes.delete(origin);
+  closeTransport(route.transport);
+}
 
 function readHomeProxyUrl(resolution: ProxyResolution, protectedHome: boolean): string | undefined {
   if (resolution.mode === 'proxy') return resolution.proxyUrl;
@@ -76,33 +91,39 @@ function readHomeProxyUrl(resolution: ProxyResolution, protectedHome: boolean): 
   return undefined;
 }
 
-let activeCertificate: {
+type CertificateRoute = {
+  origin: string;
+  serverId: string | undefined;
   association: unknown;
   identity: Promise<HomeIdentity>;
   revisions: ReturnType<typeof readHomeClientCertificateFileRevisions>;
-  routes: Map<string | undefined, ReturnType<typeof resolveHomeTransportForUrl>>;
-} | undefined;
+  route?: { key: string | undefined; transport: HomeTransport };
+};
 
-function hasScopedHomeCertificateFiles(targetUrl: string): boolean {
-  const association = configuration.homeClientCertificate;
-  if (association === undefined) return false;
-  const targetOrigin = readHomeHttpsOrigin(targetUrl);
-  if (!targetOrigin) return false;
-  const declaredOrigin = readDeclaredHomeCertificateOrigin(association) ?? readHomeHttpsOrigin(configuration.apiServerUrl);
-  return declaredOrigin === targetOrigin;
+const activeCertificates = new Map<string, CertificateRoute>();
+let readLastCertificate: typeof configuration.readHomeClientCertificateForUrl | undefined;
+
+function certificateRouteKey(origin: string, serverId?: string): string {
+  return serverId === undefined ? origin : `${origin}/${serverId}`;
+}
+
+function retireCertificate(key: string, entry: CertificateRoute): void {
+  if (entry.route) closeTransport(entry.route.transport);
+  activeCertificates.delete(key);
 }
 
 function readManagedReference(
   targetUrl: string,
   scope: CertificateScope,
-  personalFiles = scope === 'home' && hasScopedHomeCertificateFiles(targetUrl),
+  personalFiles = scope === 'home' && configuration.readHomeClientCertificateForUrl(targetUrl, 'home', readInvocationServerProfileId()) !== undefined,
 ): string | undefined {
   const selector = getOrganizationPolicyClientCertificateSelector(configuration.organizationPolicy, scope, targetUrl);
   return selector && (selector.locked || !personalFiles) ? selector.reference : undefined;
 }
 
 export function hasConfiguredHomeCertificateForUrl(targetUrl: string): boolean {
-  return hasScopedHomeCertificateFiles(targetUrl) || readManagedReference(targetUrl, 'home') !== undefined;
+  return configuration.readHomeClientCertificateForUrl(targetUrl, 'home', readInvocationServerProfileId()) !== undefined
+    || readManagedReference(targetUrl, 'home', false) !== undefined;
 }
 
 /** The caller already established that this response lacks the Home's own mark. */
@@ -132,7 +153,6 @@ export function prepareConfiguredManagedCertificateForUrl(
   options: Readonly<{ signal?: AbortSignal; env?: NodeJS.ProcessEnv; recheck?: boolean; trial?: Readonly<{ personalFiles: boolean }> }> = {},
 ) {
   const { signal, env = process.env, recheck = false, trial } = options;
-  retainManagedHomeHttpsRoute(scope, (origin, reference) => readManagedReference(origin, scope) === reference);
   const reference = readManagedReference(targetUrl, scope, trial?.personalFiles);
   if (reference === undefined) return undefined;
   const origin = readHomeHttpsOrigin(targetUrl);
@@ -156,69 +176,89 @@ export async function resolveConfiguredHomeTransportForUrl(
 ) {
   const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'home', { signal, env, recheck: recheckManaged });
   if (managed) {
-    if (activeCertificate && hasScopedHomeCertificateFiles(targetUrl)) {
-      retireCertificateRoutes(activeCertificate.routes);
-      activeCertificate = undefined;
-    }
+    const origin = readHomeHttpsOrigin(targetUrl);
+    const key = origin && certificateRouteKey(origin, readInvocationServerProfileId());
+    const entry = key && activeCertificates.get(key);
+    if (key && entry) retireCertificate(key, entry);
     return managed;
   }
-  const association = configuration.homeClientCertificate;
-  if (association === undefined) {
-    if (activeCertificate) retireCertificateRoutes(activeCertificate.routes);
-    activeCertificate = undefined;
+  return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env);
+}
+
+async function resolveConfiguredCertificateFilesTransportForUrl(
+  targetUrl: string,
+  signal?: AbortSignal,
+  env = process.env,
+  scope: CertificateScope = 'home',
+) {
+  const readCertificate = configuration.readHomeClientCertificateForUrl;
+  if (readCertificate !== readLastCertificate) {
+    readLastCertificate = readCertificate;
+    for (const [key, entry] of activeCertificates) {
+      if (entry.association !== readCertificate(entry.origin, 'home', entry.serverId)
+        && (entry.serverId !== undefined || entry.association !== readCertificate(entry.origin, 'accountService'))) {
+        retireCertificate(key, entry);
+      }
+    }
   }
-  if (!hasScopedHomeCertificateFiles(targetUrl)) return undefined;
+
+  const serverId = scope === 'home' ? readInvocationServerProfileId() : undefined;
+  const association = readCertificate(targetUrl, scope, serverId);
   const files = parseHomeClientCertificateFiles(association);
   if (!files) return undefined;
-  let held = activeCertificate?.association === association ? activeCertificate : undefined;
+  const { origin } = files;
+  const routeKey = certificateRouteKey(origin, serverId);
+  let held = activeCertificates.get(routeKey);
   let revisions: ReturnType<typeof readHomeClientCertificateFileRevisions> | undefined;
   if (held) {
     // A renewal replaces these files while Sessions run, and an open socket may outlive the old certificate.
     revisions = readHomeClientCertificateFileRevisions(files);
     const [previous, current] = await Promise.all([held.revisions, revisions]);
     signal?.throwIfAborted();
-    if (activeCertificate !== held) return resolveConfiguredHomeTransportForUrl(targetUrl, signal, env);
+    if (activeCertificates.get(routeKey) !== held) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, scope);
     if (previous.some((value, index) => {
       const observed = current[index];
       return !value || !observed || !sameFileRevision(value, observed);
     })) held = undefined;
   }
   if (!held) {
-    const previous = activeCertificate;
+    const previous = activeCertificates.get(routeKey);
+    if (previous) retireCertificate(routeKey, previous);
     const observedRevisions = revisions ?? readHomeClientCertificateFileRevisions(files);
-    held = activeCertificate = {
+    held = {
+      origin,
+      serverId,
       association,
       // Sample before reading so a replacement cannot label old PEM bytes with new file revisions.
       identity: observedRevisions.then(() => readHomeClientCertificateIdentity(files)),
       revisions: observedRevisions,
-      routes: new Map(),
     };
-    if (previous) retireCertificateRoutes(previous.routes);
+    activeCertificates.set(routeKey, held);
   }
   const entry = held;
   try {
     const identity = await entry.identity;
     signal?.throwIfAborted();
+    if (activeCertificates.get(routeKey) !== entry) return resolveConfiguredCertificateFilesTransportForUrl(targetUrl, signal, env, scope);
     assertHomeClientCertificateValidity(identity);
     const target = new URL(targetUrl);
     if (target.protocol === 'wss:') target.protocol = 'https:';
     const resolution = resolveProxyForUrl({ targetUrl: target.href, env });
-    const route = readHomeProxyUrl(resolution, true);
-    let transport = entry.routes.get(route);
-    if (!transport) {
-      transport = resolveHomeTransportForUrl({
-        targetUrl: target,
-        env,
-        certificate: { origin: files.origin, identity },
-        resolution,
-      });
-      entry.routes.set(route, transport);
-    }
+    const proxyUrl = readHomeProxyUrl(resolution, true);
+    const key = resolution.mode === 'bypass' ? 'bypass' : proxyUrl;
+    if (entry.route && entry.route.key === key) return entry.route.transport;
+    if (entry.route) closeTransport(entry.route.transport);
+    const transport = resolveHomeTransportForUrl({
+      targetUrl: target,
+      env,
+      certificate: { origin: files.origin, identity },
+      resolution,
+    });
+    entry.route = { key, transport };
     return transport;
   } catch (error) {
-    if (error instanceof HomeClientCertificateUnavailableError && activeCertificate === entry) {
-      activeCertificate = undefined;
-      retireCertificateRoutes(entry.routes);
+    if (error instanceof HomeClientCertificateUnavailableError && activeCertificates.get(routeKey) === entry) {
+      retireCertificate(routeKey, entry);
     }
     throw error;
   }
@@ -257,20 +297,20 @@ export async function resolveHomeSocketTransport(targetUrl: string, env: NodeJS.
   return { agent: resolveHomeTransportForUrl({ targetUrl, env }).socketAgent };
 }
 
-function retireCertificateRoutes(routes: NonNullable<typeof activeCertificate>['routes']): void {
-  for (const transport of routes.values()) {
-    void transport.close().catch(() => process.emitWarning('Failed to release a Home certificate connection.'));
-  }
-  routes.clear();
-}
-
 export function closeIdleHomeConnections(targetUrl: string): void {
   const target = new URL(targetUrl);
   closeIdleHomeHttpAgentSockets(target);
-  for (const route of activeCertificate?.routes.values() ?? []) route.closeIdle(target.origin);
+  activeCertificates.get(certificateRouteKey(target.origin, readInvocationServerProfileId()))?.route?.transport.closeIdle(target.origin);
+  retireHomeFetchRoute(target.origin);
 }
 
-async function fetchWithSelectedHomeTransport(input: string | URL | Request, init: RequestInit | undefined, recheckManaged: boolean, fresh = false) {
+async function fetchWithSelectedHomeTransport(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+  recheckManaged: boolean,
+  observation?: 'fresh' | 'initial_readiness',
+) {
+  const fresh = observation !== undefined;
   const url = input instanceof Request ? input.url : String(input);
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
   const authorization = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization');
@@ -278,13 +318,28 @@ async function fetchWithSelectedHomeTransport(input: string | URL | Request, ini
     await assertSavedHttpHomeAnswering(url, { signal, token: authorization.replace(/^Bearer /u, '') });
   }
   const transport = await resolveConfiguredHomeTransportForUrl(url, signal, process.env, recheckManaged);
+  const resolution = transport ? undefined : resolveProxyForUrl({ targetUrl: url, env: process.env });
+  const origin = URL.parse(url)?.origin;
+  const routeKey = resolution?.mode === 'proxy' ? resolution.proxyUrl : resolution?.mode === 'bypass' ? 'bypass' : undefined;
+  let route = origin ? activeFetchRoutes.get(origin) : undefined;
+  if (origin && route && route.key !== routeKey) {
+    retireHomeFetchRoute(origin);
+    route = undefined;
+  }
   if (transport) {
     if ('managed' in transport) return transport.fetch(input, init);
     return transport.fetch(input, init, fresh);
   }
-  const resolution = resolveProxyForUrl({ targetUrl: url, env: process.env });
-  const send: typeof fetch = fresh || resolution.mode !== 'none'
-    ? (input, init) => resolveHomeTransportForUrl({ targetUrl: url, env: process.env, resolution }).fetch(input, init, true)
+  const createTransport = () => resolveHomeTransportForUrl({
+    targetUrl: url, env: process.env, resolution,
+    readMissingCertificate: observation === 'initial_readiness',
+  });
+  if (origin && routeKey && !fresh && !route) {
+    route = { key: routeKey, transport: createTransport() };
+    activeFetchRoutes.set(origin, route);
+  }
+  const send: typeof fetch = fresh || routeKey
+    ? (input, init) => (route?.transport ?? createTransport()).fetch(input, init, fresh)
     : fetch;
   const admission = readHomeCarrierAdmissionHeaders(url);
   if (!admission) return send(input, init);
@@ -299,20 +354,71 @@ export const fetchWithConfiguredHomeTransport: typeof fetch = (input, init) => f
 export const fetchWithRecheckedHomeTransport: typeof fetch = (input, init) => fetchWithSelectedHomeTransport(input, init, true);
 
 /** A new connection must be verified even if the global Fetch pool has idle sockets from before a pause. */
-export function createHomeConnectionObservationFetch(recheckManaged: boolean): typeof fetch {
-  return (input, init) => fetchWithSelectedHomeTransport(input, init, recheckManaged, true);
+export function createHomeConnectionObservationFetch(
+  recheckManaged: boolean,
+  options: Readonly<{ readMissingCertificateOnFirstConnection?: true }> = {},
+): typeof fetch {
+  // The redirect executor calls this Fetch again for each hop, even redirects back to the same URL.
+  let readMissingCertificate = options.readMissingCertificateOnFirstConnection;
+  return (input, init) => {
+    const observation = readMissingCertificate ? 'initial_readiness' : 'fresh';
+    readMissingCertificate = undefined;
+    return fetchWithSelectedHomeTransport(input, init, recheckManaged, observation);
+  };
 }
 
 export const fetchHomeConnectionObservation = createHomeConnectionObservationFetch(true);
+
+/** The separate Account Service uses only its scoped managed identity or the files saved for this exact HTTPS origin. */
+export async function resolveConfiguredAccountServiceTransportForUrl(
+  targetUrl: string,
+  options: Readonly<{ signal?: AbortSignal; recheck?: boolean }> = {},
+) {
+  const managed = prepareConfiguredManagedCertificateForUrl(targetUrl, 'accountService', options);
+  return managed ?? resolveConfiguredCertificateFilesTransportForUrl(targetUrl, options.signal, process.env, 'accountService');
+}
 
 export function createAccountServiceTransportFetch(options: Readonly<{ useHomeTransport?: boolean; recheck?: boolean }> = {}): typeof fetch {
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
-    const transport = await prepareConfiguredManagedCertificateForUrl(url, 'accountService', { signal, recheck: options.recheck });
-    if (transport) return transport.fetch(input, init);
-    return options.useHomeTransport ? fetchWithSelectedHomeTransport(input, init, options.recheck ?? false) : fetch(input, init);
+    const certificateOptions = { signal, recheck: options.recheck };
+    if (options.useHomeTransport) {
+      const managed = await prepareConfiguredManagedCertificateForUrl(url, 'accountService', certificateOptions);
+      return managed ? managed.fetch(input, init) : fetchWithSelectedHomeTransport(input, init, options.recheck ?? false);
+    }
+
+    const credentials = init?.credentials ?? (input instanceof Request ? input.credentials : undefined);
+    // The shared redirect executor marks a cross-origin replay as omitting credentials.
+    if (credentials === 'omit') return fetch(input, init);
+
+    const transport = await resolveConfiguredAccountServiceTransportForUrl(url, certificateOptions);
+    return transport ? transport.fetch(input, init) : fetch(input, init);
   };
+}
+
+function diagnoseBunMissingClientCertificate(
+  url: URL, fingerprint256: string, signal: AbortSignal,
+): Promise<HomeClientCertificateUnavailableError | undefined> {
+  return new Promise(resolve => {
+    let matchedPeer = false;
+    let authorized = false;
+    httpsGet(url, {
+      method: 'HEAD', agent: false, signal, rejectUnauthorized: true,
+      // Native Fetch already verified its peer. The diagnostic only speaks for that same certificate.
+      checkServerIdentity(host, certificate) {
+        const error = checkServerIdentity(host, certificate)
+          ?? (certificate.fingerprint256 === fingerprint256 ? undefined : new Error('The Home TLS peer changed.'));
+        matchedPeer = !error;
+        return error;
+      },
+    }, response => {
+      response.resume();
+      resolve(undefined);
+    }).on('socket', socket => socket.once('secureConnect', () => {
+      authorized = matchedPeer && (socket as TLSSocket).authorized;
+    })).on('error', error => resolve(authorized ? readProtectedHomeConnectionFailure(error, false) : undefined));
+  });
 }
 
 export function resolveHomeTransportForUrl(params: Readonly<{
@@ -320,6 +426,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
   env: NodeJS.ProcessEnv;
   certificate?: BoundIdentity;
   resolution?: ReturnType<typeof resolveProxyForUrl>;
+  readMissingCertificate?: boolean;
 }>) {
   const target = new URL(params.targetUrl);
   if (target.protocol === 'wss:') target.protocol = 'https:';
@@ -340,14 +447,26 @@ export function resolveHomeTransportForUrl(params: Readonly<{
     ? { cert: certificate.identity.cert, key: certificate.identity.key, rejectUnauthorized: true }
     : undefined;
 
-  let dispatcherPromise: Promise<import('undici/index.js').Dispatcher> | undefined;
-  function createFetchDispatcher() {
-    return loadUndici().then(({ Agent, Pool, ProxyAgent, buildConnector }) => {
-      if (resolution.mode !== 'proxy') return new Agent({ connect: targetTls });
+  let dispatcherPromise: ReturnType<typeof createFetchDispatcher> | undefined;
+  function createFetchDispatcher(verifiedErrors?: WeakSet<Error>) {
+    return loadUndici().then(undici => {
+      const { Agent, Pool, ProxyAgent, buildConnector } = undici;
+      if (verifiedErrors) {
+        const connect = buildConnector({});
+        return { undici, dispatcher: new Agent({ connect(destination, callback) {
+          connect(destination, (...result) => {
+            const [error, socket] = result;
+            // Undici returns a TLS socket here only after its secureConnect event.
+            if (!error && (socket as TLSSocket).authorized) socket.prependListener('error', cause => verifiedErrors.add(cause));
+            callback(...result);
+          });
+        } }) };
+      }
+      if (resolution.mode !== 'proxy') return { undici, dispatcher: new Agent({ connect: targetTls }) };
       const { proxy, authorization } = resolveConnectProxyCredentials(resolution.proxyUrl);
       const needsIpConnector = proxy.protocol === 'https:' && isIP(proxy.hostname.replace(/^\[|\]$/gu, '')) !== 0;
       const connectProxy = needsIpConnector ? buildConnector({}) : undefined;
-      return new ProxyAgent({
+      const dispatcher = new ProxyAgent({
         uri: proxy.href,
         // Home HTTP checks use the same CONNECT route as credential Axios and Socket.IO.
         proxyTunnel: true,
@@ -362,6 +481,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
           }),
         } : {}),
       });
+      return { undici, dispatcher };
     });
   }
 
@@ -385,21 +505,36 @@ export function resolveHomeTransportForUrl(params: Readonly<{
         throw new HomeClientCertificateUnavailableError('invalid_configuration');
       }
       const direct = resolution.mode !== 'proxy';
-      if (!targetTls && direct && !fresh) return fetch(input, init);
+      if (!targetTls && resolution.mode === 'none' && !fresh) return fetch(input, init);
       const redirect = init?.redirect === 'error' ? 'error' : 'manual';
+      const observeMissingCertificate = params.readMissingCertificate && !certificate && target.protocol === 'https:'
+        && (resolution.mode === 'bypass' || (resolution.mode === 'none' && !resolution.invalidProxyConfiguration));
+      const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      const bun = typeof process.versions.bun === 'string';
+      const verifiedErrors = observeMissingCertificate && !bun ? new WeakSet<Error>() : undefined;
+      let verifiedBunPeer: string | undefined;
       try {
-        const bun = typeof process.versions.bun === 'string';
         if (bun && direct) {
           return await fetch(input, {
             ...init,
-            ...(targetTls ? { redirect, tls: targetTls } : {}),
+            ...(targetTls ? { redirect, tls: targetTls } : observeMissingCertificate ? {
+              redirect,
+              tls: {
+                checkServerIdentity(host: string, peer: Parameters<typeof checkServerIdentity>[1]) {
+                  const error = checkServerIdentity(host, peer);
+                  if (!error) verifiedBunPeer = peer.fingerprint256;
+                  return error;
+                },
+              },
+            } : {}),
             ...(resolution.mode === 'bypass' ? { proxy: false } : {}),
             ...(fresh ? { keepalive: false } : {}),
           } as RequestInit);
         }
-        const dispatcher = await (fresh ? createFetchDispatcher() : (dispatcherPromise ??= createFetchDispatcher()));
+        // Node's native fetch can also have an environment proxy. A bypass uses an explicitly direct dispatcher.
+        // Start dispatch in this continuation so a retiring route can drain the request.
+        const { undici, dispatcher } = await (fresh ? createFetchDispatcher(verifiedErrors) : (dispatcherPromise ??= createFetchDispatcher()));
         try {
-          const undici = await loadUndici();
           // Node 22 and 24 bring an older undici, whose Fetch takes the package's dispatcher only through this wrapper.
           if (!targetTls && !bun) {
             return await fetch(input, {
@@ -415,7 +550,20 @@ export function resolveHomeTransportForUrl(params: Readonly<{
           if (fresh) void dispatcher.close().catch(() => process.emitWarning('Failed to release a Home observation connection.'));
         }
       } catch (error) {
-        throw (certificate && readProtectedHomeConnectionFailure(error)) || error;
+        const cause = error instanceof Error ? error.cause : undefined;
+        const nativeError = cause instanceof Error ? cause : error;
+        const refusal = certificate ? readProtectedHomeConnectionFailure(error)
+          : nativeError instanceof Error && verifiedErrors?.has(nativeError) ? readProtectedHomeConnectionFailure(nativeError, false) : undefined;
+        if (refusal) throw refusal;
+        const code = cause && typeof cause === 'object' && 'code' in cause ? cause.code
+          : error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+        if (verifiedBunPeer && code === 'EPROTO' && signal) {
+          signal.throwIfAborted();
+          const diagnostic = await diagnoseBunMissingClientCertificate(requestUrl, verifiedBunPeer, signal).catch(() => undefined);
+          signal.throwIfAborted();
+          if (diagnostic) throw diagnostic;
+        }
+        throw error;
       }
     },
     closeIdle(origin: string) {
@@ -423,7 +571,7 @@ export function resolveHomeTransportForUrl(params: Readonly<{
     },
     async close() {
       bound?.retire();
-      if (dispatcherPromise) await (await dispatcherPromise).close();
+      if (dispatcherPromise) await (await dispatcherPromise).dispatcher.close();
     },
   };
 }

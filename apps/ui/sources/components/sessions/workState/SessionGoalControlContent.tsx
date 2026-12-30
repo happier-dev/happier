@@ -3,8 +3,10 @@ import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
-import { Text, TextInput } from '@/components/ui/text/Text';
+import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
+import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { readSessionWorkStateFromMetadata } from '@/sync/domains/session/workState/readSessionWorkState';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
@@ -13,14 +15,22 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 
 import { GoalBudgetDisclosure } from './GoalBudgetDisclosure';
 import { SessionGoalContinuationSection } from './SessionGoalContinuationSection';
+import { SessionGoalConditions, SessionGoalConditionsEditor, type GoalPersonAnswer, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView } from './SessionGoalConditions';
+import { SessionGoalStandingSection } from './SessionGoalStandingSection';
+import type { SessionGoalStanding } from './useSessionGoalStanding';
 import type { SessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
 import { BUSY_DIM_OPACITY, SessionGoalActionsMenu, type SessionGoalMenuAction } from './SessionGoalActionsMenu';
 import { GoalUsageMetadata } from './GoalUsageMetadata';
+import { projectSessionGoalHeadline } from './sessionGoalConditionViews';
 import { resolveGoalActionCapabilities, resolveGoalPauseResumeAction, resolveGoalStatusLabelKey, type GoalActionCapabilities } from './goalActionVisibility';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
-import { motionTokens } from '@/components/ui/motion/motionTokens';
 import type { SessionGoalControlEntry } from './openSessionGoalControl';
 import { resolveEditableGoalItem } from './sessionGoalSelectors';
+
+// The project's scripts and everything that runs them load once somebody edits a goal.
+const SessionGoalScriptConditions = React.lazy(async () => ({
+    default: (await import('./SessionGoalScriptConditions')).SessionGoalScriptConditions,
+}));
 
 type GoalSaveBudgetDraft = Readonly<{
     tokenBudgetChanged: boolean;
@@ -31,6 +41,8 @@ export function SessionGoalControlContent(props: Readonly<{
     goal: SessionWorkStateItem | null;
     draftObjective: string;
     onDraftObjectiveChange: (value: string) => void;
+    /** The form holds words that aren't saved: a Goal arriving from elsewhere doesn't close it. */
+    unsaved?: boolean;
     budgetEnabled: boolean;
     draftBudget: string;
     budgetChanged: boolean;
@@ -55,6 +67,30 @@ export function SessionGoalControlContent(props: Readonly<{
         agentLabel: string;
         keepGoing: SessionKeepGoingTrigger;
     }> | null;
+    /** Where the saved goal stands and how it goes on; absent on surfaces that only show the goal. */
+    standing?: Readonly<{
+        standing: SessionGoalStanding;
+        othersHere: boolean;
+        starting: boolean;
+        error: string | null;
+        onStart: () => void;
+        onSetAgain?: () => void;
+        onOpenRun: (runId: string) => void;
+    }> | null;
+    /** "How we'll know it worked"; absent where this computer can't keep conditions. */
+    conditions?: Readonly<{
+        items: readonly SessionGoalConditionView[];
+        past: readonly SessionGoalPastAnswerView[];
+        drafts: readonly SessionGoalConditionDraft[];
+        onDraftsChange: (drafts: readonly SessionGoalConditionDraft[]) => void;
+        onReset: () => void;
+        reason?: React.ComponentProps<typeof SessionGoalConditionsEditor>['reason'];
+        ready: boolean;
+        /** The Session whose project can offer scripts; absent on surfaces that only show the goal. */
+        session?: Readonly<{ sessionId: string; serverId: string }> | null;
+        onAnswer?: (conditionId: string, answer: GoalPersonAnswer) => void;
+        onLeaveOut?: (conditionId: string, reason?: string) => void;
+    }> | null;
     /** The control that opened the card already names the goal's state ("Goal blocked"): the header says only "Goal". */
     statusShownByAnchor?: boolean;
 }>) {
@@ -63,18 +99,24 @@ export function SessionGoalControlContent(props: Readonly<{
     // the provider fallback profile applies (Claude `{ canEdit, canClear }`); absent both = full
     // Codex-style control.
     const capabilities = resolveGoalActionCapabilities(props.goal, props.goalActionCapabilityProfile);
-    const canComplete = Boolean(props.goal && props.goal.status !== 'complete' && props.goal.statusReason !== 'budgetLimited');
+    // A person can finish any Goal: Happier keeps where it stands, whatever its Agent can do.
+    const showComplete = props.goal !== null && props.goal.status !== 'complete';
     const pauseResumeAction = resolveGoalPauseResumeAction(props.goal);
     const showPauseResume = capabilities.canStop
         && pauseResumeAction !== null
         && (props.goal?.statusReason !== 'budgetLimited' || capabilities.canConfigureBudget);
-    const showComplete = capabilities.canStop && canComplete;
     const [editing, setEditing] = React.useState(!props.goal);
+    const [focusId, setFocusId] = React.useState<string | null>(null);
+    const edit = React.useCallback((conditionId?: string) => {
+        setFocusId(conditionId ?? null);
+        setEditing(true);
+    }, []);
+    const canChangeConditions = capabilities.canEdit && props.goal?.status !== 'complete' && props.busy !== true;
     const { budgetEnabled, draftBudget, budgetChanged, onResetBudget } = props;
     const [budgetError, setBudgetError] = React.useState(false);
 
     React.useEffect(() => {
-        setEditing(!props.goal);
+        if (props.unsaved !== true) setEditing(!props.goal);
     }, [props.goal?.id]);
 
     React.useEffect(() => {
@@ -82,16 +124,31 @@ export function SessionGoalControlContent(props: Readonly<{
     }, [props.goal?.id, props.goal?.tokenBudget]);
 
     const statusText = t(resolveGoalStatusLabelKey(props.goal));
-    const canSave = props.draftObjective.trim().length > 0 && !props.busy;
+    // The agent's own mode already shows its pause as the Keep going switch, off.
+    const pausedHere = props.goal?.status === 'paused' && props.continuation?.nativeGoalOwner !== true;
+    const standingKind = props.standing?.standing.kind;
+    const standingShown = Boolean(props.goal && props.standing && !editing && props.goal.status !== 'complete'
+        && (pausedHere || (props.goal.status !== 'paused' && (standingKind === 'notStarted' || standingKind === 'stopped'))));
+    const othersHereLine = props.standing?.othersHere ? (
+        <Text testID="session-goal-others-here" style={[styles.setSubtitle, { color: theme.colors.text.secondary }]}>
+            {t('goalControl.standing.othersHere')}
+        </Text>
+    ) : null;
+    const conditionsEditing = { drafts: props.conditions?.drafts ?? [], onChange: props.conditions?.onDraftsChange ?? (() => {}), focusId, disabled: props.busy === true, reason: props.conditions?.reason };
+    const conditionsEditor = <SessionGoalConditionsEditor {...conditionsEditing} />;
+    const canSave = props.draftObjective.trim().length > 0 && !props.busy
+        && (!props.conditions || props.conditions.ready);
     const { onDraftObjectiveChange, goal } = props;
     // U-13: narrow deps to the values actually read — this popover re-renders on every workflow
     // progress tick, so depending on the whole `props` object recreated the callback each render.
+    const onResetConditions = props.conditions?.onReset;
     const cancelEdit = React.useCallback(() => {
         onDraftObjectiveChange(goal?.title ?? '');
         onResetBudget();
+        onResetConditions?.();
         setBudgetError(false);
         if (goal) setEditing(false);
-    }, [onDraftObjectiveChange, onResetBudget, goal]);
+    }, [onDraftObjectiveChange, onResetBudget, onResetConditions, goal]);
     // Idle: Cancel just leaves editing. While a Save is in flight it also dismisses the surface through
     // the same onCancel path as the set-first-goal form, releasing the caller wait (the admitted Save may
     // still commit; the next open shows authoritative state).
@@ -125,25 +182,6 @@ export function SessionGoalControlContent(props: Readonly<{
             ...(budgetChanged ? { tokenBudget: parsedBudget } : {}),
         });
     }, [budgetChanged, budgetEnabled, canSave, draftBudget, props]);
-    const saveButton = (
-        <Pressable
-            testID="session-goal-save-button"
-            accessibilityRole="button"
-            onPress={save}
-            disabled={!canSave}
-            style={({ pressed }) => [
-                styles.primaryButton,
-                {
-                    backgroundColor: theme.colors.button.primary.background,
-                    opacity: !canSave ? BUSY_DIM_OPACITY : (pressed ? motionTokens.press.opacitySubtle : 1),
-                },
-            ]}
-        >
-            <Text style={[styles.actionText, { color: theme.colors.button.primary.tint }]}>
-                {props.goal ? t('common.save') : t('session.workState.goal.set')}
-            </Text>
-        </Pressable>
-    );
     const budgetDisclosure = (
         <GoalBudgetDisclosure
             budgetConfigurable={capabilities.canConfigureBudget}
@@ -164,83 +202,66 @@ export function SessionGoalControlContent(props: Readonly<{
 
     return (
         <View style={styles.root}>
-            {props.goal ? (
+            {props.goal && !editing ? (
                 <View style={styles.header}>
                     <View style={styles.heading}>
                         <Text style={[styles.title, { color: theme.colors.text.primary }]}>
                             {t('session.workState.goal.title')}
                         </Text>
-                        {props.statusShownByAnchor === true ? null : (
-                            <Text style={[styles.statusText, { color: theme.colors.text.tertiary }]} numberOfLines={1}>
+                        {props.statusShownByAnchor === true || standingShown ? null : (
+                            <Text style={[styles.statusText, { color: theme.colors.text.secondary }]} numberOfLines={1}>
                                 {statusText}
                             </Text>
                         )}
                     </View>
                     <View style={styles.headerActions}>
-                        {editing ? (
-                            <>
-                                <Pressable
-                                    testID="session-goal-cancel-edit-button"
-                                    accessibilityRole="button"
-                                    onPress={cancelEditAndDismissWhileBusy}
-                                    style={styles.secondaryButton}
-                                >
-                                    <Text style={[styles.secondaryActionText, { color: theme.colors.text.secondary }]}>
-                                        {t('common.cancel')}
-                                    </Text>
-                                </Pressable>
-                                {saveButton}
-                            </>
-                        ) : (
-                            <>
-                                {capabilities.canEdit ? (
-                                    <Pressable
-                                        testID="session-goal-edit-button"
-                                        accessibilityRole="button"
-                                        onPress={() => setEditing(true)}
-                                        disabled={props.busy}
-                                        style={[styles.secondaryButton, props.busy ? styles.busyDimmed : null]}
-                                    >
-                                        <Text style={[styles.secondaryActionText, { color: theme.colors.text.secondary }]}>
-                                            {t('common.edit')}
-                                        </Text>
-                                    </Pressable>
-                                ) : null}
-                                <SessionGoalActionsMenu
-                                    disabled={props.busy}
-                                    actions={[
-                                        ...(showPauseResume
-                                            ? [{
-                                                id: 'session-goal-pause-resume',
-                                                testID: 'session-goal-pause-resume-button',
-                                                label: pauseResumeAction === 'resume' ? t('session.workState.goal.resume') : t('session.workState.goal.pause'),
-                                                icon: (pauseResumeAction === 'resume' ? 'play' : 'pause') as SessionGoalMenuAction['icon'],
-                                                onPress: pauseResumeAction === 'resume' ? props.onResume : props.onPause,
-                                            }]
-                                            : []),
-                                        ...(showComplete
-                                            ? [{
-                                                id: 'session-goal-complete',
-                                                testID: 'session-goal-complete-button',
-                                                label: t('session.workState.goal.statusComplete'),
-                                                icon: 'checks' as const,
-                                                onPress: props.onComplete,
-                                            }]
-                                            : []),
-                                        ...(capabilities.canClear
-                                            ? [{
-                                                id: 'session-goal-clear',
-                                                testID: 'session-goal-clear-button',
-                                                label: t('session.workState.goal.clear'),
-                                                icon: 'trash' as const,
-                                                destructive: true,
-                                                onPress: props.onClear,
-                                            }]
-                                            : []),
-                                    ]}
-                                />
-                            </>
-                        )}
+                        {capabilities.canEdit ? (
+                            <Pressable
+                                testID="session-goal-edit-button"
+                                accessibilityRole="button"
+                                onPress={() => edit()}
+                                disabled={props.busy}
+                                style={[styles.secondaryButton, props.busy ? styles.busyDimmed : null]}
+                            >
+                                <Text style={[styles.secondaryActionText, { color: theme.colors.text.secondary }]}>
+                                    {t('common.edit')}
+                                </Text>
+                            </Pressable>
+                        ) : null}
+                        <SessionGoalActionsMenu
+                            disabled={props.busy}
+                            actions={[
+                                ...(showPauseResume
+                                    ? [{
+                                        id: 'session-goal-pause-resume',
+                                        testID: 'session-goal-pause-resume-button',
+                                        label: pauseResumeAction === 'resume' ? t('session.workState.goal.resume') : t('session.workState.goal.pause'),
+                                        ...(pauseResumeAction === 'pause' ? { subtitle: t('goalControl.standing.pauseHint') } : {}),
+                                        icon: (pauseResumeAction === 'resume' ? 'play' : 'pause') as SessionGoalMenuAction['icon'],
+                                        onPress: pauseResumeAction === 'resume' ? props.onResume : props.onPause,
+                                    }]
+                                    : []),
+                                ...(showComplete
+                                    ? [{
+                                        id: 'session-goal-complete',
+                                        testID: 'session-goal-complete-button',
+                                        label: t('session.workState.goal.statusComplete'),
+                                        icon: 'checks' as const,
+                                        onPress: props.onComplete,
+                                    }]
+                                    : []),
+                                ...(capabilities.canClear
+                                    ? [{
+                                        id: 'session-goal-clear',
+                                        testID: 'session-goal-clear-button',
+                                        label: t('session.workState.goal.clear'),
+                                        icon: 'trash' as const,
+                                        destructive: true,
+                                        onPress: props.onClear,
+                                    }]
+                                    : []),
+                            ]}
+                        />
                     </View>
                 </View>
             ) : (
@@ -251,26 +272,22 @@ export function SessionGoalControlContent(props: Readonly<{
                             {t('session.workState.goal.setTitle')}
                         </Text>
                         <Text style={[styles.setSubtitle, { color: theme.colors.text.secondary }]}>
-                            {t(props.continuation?.nativeGoalOwner ? 'session.workState.goal.setSubtitleStarts' : 'session.workState.goal.setSubtitle')}
+                            {t('session.workState.goal.setSubtitle')}
                         </Text>
                     </View>
                 </View>
             )}
             {editing ? (
-                <TextInput
+                <FieldTextInput
                     testID="session-goal-objective-input"
                     value={props.draftObjective}
                     onChangeText={props.onDraftObjectiveChange}
+                    accessibilityLabel={t('session.workState.goal.placeholder')}
+                    autoCapitalize="sentences"
                     multiline
+                    growWithText
+                    minLines={2}
                     placeholder={t('session.workState.goal.placeholder')}
-                    placeholderTextColor={theme.colors.input.placeholder}
-                    style={[
-                        styles.input,
-                        {
-                            color: theme.colors.text.primary,
-                            borderColor: theme.colors.border.default,
-                        },
-                    ]}
                 />
             ) : props.goal ? (
                 <View style={styles.objectiveRow}>
@@ -280,6 +297,32 @@ export function SessionGoalControlContent(props: Readonly<{
                     </Text>
                 </View>
             ) : null}
+            {standingShown && props.standing ? (
+                <SessionGoalStandingSection
+                    standing={props.standing.standing}
+                    paused={pausedHere}
+                    onStart={props.standing.onStart}
+                    onSetAgain={capabilities.canEdit ? props.standing.onSetAgain ?? null : null}
+                    onResume={showPauseResume && pauseResumeAction === 'resume' ? props.onResume : null}
+                    onChangeBudget={capabilities.canEdit && capabilities.canConfigureBudget ? () => edit() : null}
+                    onOpenRun={props.standing.onOpenRun}
+                    starting={props.standing.starting}
+                    disabled={props.busy === true}
+                    error={props.standing.error}
+                    missing={props.conditions?.items.filter(item => item.open === 'missing').map(item => item.name)}
+                    checkedAgain={props.conditions?.items.some(item => item.open === 'checkedAgain')}
+                />
+            ) : null}
+            {props.goal && !editing && props.conditions ? (
+                <SessionGoalConditions
+                    conditions={props.conditions.items}
+                    past={props.conditions.past}
+                    onAnswer={capabilities.canEdit && props.busy !== true ? props.conditions.onAnswer ?? null : null}
+                    onEdit={canChangeConditions ? edit : null}
+                    onLeaveOut={canChangeConditions ? props.conditions.onLeaveOut ?? null : null}
+                    disabled={props.busy}
+                />
+            ) : null}
             {props.goal && !editing ? <GoalUsageMetadata goal={props.goal} /> : null}
             {props.goal && !editing && props.continuation ? (
                 <View style={[styles.continuation, { borderTopColor: theme.colors.border.default }]}>
@@ -288,26 +331,39 @@ export function SessionGoalControlContent(props: Readonly<{
                         agentLabel={props.continuation.agentLabel}
                         keepGoing={props.continuation.keepGoing}
                         tokenBudget={typeof props.goal.tokenBudget === 'number' ? props.goal.tokenBudget : null}
-                        nativeActive={props.goal.status === 'active'}
+                        // A saved goal waiting for its Session is pursued as soon as it starts.
+                        nativeActive={props.goal.status === 'active' || props.goal.goalApplication?.status === 'pending'}
                         onNativeChange={showPauseResume ? (on) => (on ? props.onResume() : props.onPause()) : null}
                         busy={props.busy}
                     />
+                    {othersHereLine}
                 </View>
             ) : null}
+            {editing && props.conditions ? (
+                <React.Suspense fallback={conditionsEditor}>
+                    {props.conditions.session
+                        ? <SessionGoalScriptConditions {...props.conditions.session} {...conditionsEditing} />
+                        : conditionsEditor}
+                </React.Suspense>
+            ) : null}
             {editing ? budgetDisclosure : null}
-            {!props.goal && editing ? (
+            {!props.goal && editing ? othersHereLine : null}
+            {editing ? (
                 <View style={styles.footerActions}>
-                    <Pressable
-                        testID="session-goal-cancel-button"
-                        accessibilityRole="button"
-                        onPress={() => props.onCancel?.()}
-                        style={styles.secondaryButton}
-                    >
-                        <Text style={[styles.secondaryActionText, { color: theme.colors.text.secondary }]}>
-                            {t('common.cancel')}
-                        </Text>
-                    </Pressable>
-                    {saveButton}
+                    <RoundButton
+                        testID={props.goal ? 'session-goal-cancel-edit-button' : 'session-goal-cancel-button'}
+                        size="normal"
+                        display="ghost"
+                        title={t('common.cancel')}
+                        onPress={props.goal ? cancelEditAndDismissWhileBusy : () => props.onCancel?.()}
+                    />
+                    <RoundButton
+                        testID="session-goal-save-button"
+                        size="normal"
+                        title={t('session.workState.goal.set')}
+                        disabled={!canSave}
+                        onPress={save}
+                    />
                 </View>
             ) : null}
         </View>
@@ -351,7 +407,7 @@ const styles = StyleSheet.create(() => ({
     },
     statusText: {
         // U-8: lighter weight than the 700 action buttons so the status label does not read as tappable.
-        ...Typography.variant('meta', 'medium'),
+        ...Typography.variant('body'),
     },
     objectiveRow: {
         flexDirection: 'row',
@@ -364,19 +420,10 @@ const styles = StyleSheet.create(() => ({
         fontWeight: '400',
         lineHeight: 19,
     },
-    input: {
-        minHeight: 96,
-        borderWidth: StyleSheet.hairlineWidth,
-        borderRadius: 10,
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-        textAlignVertical: 'top',
-        fontSize: 14,
-        backgroundColor: 'transparent',
-    },
     continuation: {
         borderTopWidth: StyleSheet.hairlineWidth,
         paddingTop: 12,
+        gap: 10,
     },
     headerActions: {
         flexDirection: 'row',
@@ -389,16 +436,7 @@ const styles = StyleSheet.create(() => ({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'flex-end',
-        gap: 12,
-        minHeight: 40,
-    },
-    primaryButton: {
-        minHeight: 40,
-        minWidth: 92,
-        borderRadius: 999,
-        paddingHorizontal: 16,
-        justifyContent: 'center',
-        alignItems: 'center',
+        gap: 8,
     },
     busyDimmed: {
         opacity: BUSY_DIM_OPACITY,
@@ -407,9 +445,6 @@ const styles = StyleSheet.create(() => ({
         minHeight: 40,
         justifyContent: 'center',
         paddingHorizontal: 4,
-    },
-    actionText: {
-        ...Typography.variant('body', 'semiBold'),
     },
     secondaryActionText: {
         ...Typography.variant('body', 'semiBold'),
@@ -444,7 +479,7 @@ export function SessionGoalValueItem(props: Readonly<{
     testID?: string;
 }>) {
     const rowRef = React.useRef<View>(null);
-    const value = props.goal ? t(resolveGoalStatusLabelKey(props.goal)) : t('goalControl.row.notSet');
+    const value = props.goal ? projectSessionGoalHeadline(props.goal).text : t('goalControl.row.notSet');
     return (
         <Item
             testID={props.testID ?? 'session-goal.value'}

@@ -2,12 +2,13 @@ import * as React from 'react';
 import type { SessionInitialAccessDraftV1 } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import type { ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
+import { buildManagedSessionDefaultsContext, LEVELED_SETTING_IDS_V1, projectStoredAccountLeveledSettingsV1, resolveManagedSessionDefaultsTeamId } from '@happier-dev/protocol/teams/managedDefaults';
 import { useProjectSessionDefaults } from '@/hooks/projects/useProjectSessionDefaults';
 
 import { useTeamBinding } from './useTeamBinding';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useHomeSessionDefaultsSnapshot } from '@/hooks/home/useHomeSessionDefaultsSnapshot';
+import { readRetainedAccountSettingsRaw, subscribeRawAccountSettingsKeys } from '@/sync/engine/settings/accountSettingsRawSnapshot';
 import {
     readManagedSessionDefaults,
     type ManagedSessionDefaultsReadInput,
@@ -21,7 +22,7 @@ export function useManagedSessionDefaults(input: Omit<ManagedSessionDefaultsRead
     projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
 }>) {
     const enabled = input.enabled !== false;
-    const { serverId, agentTargetKey, explicitChoices, memberDefaults } = input;
+    const { serverId, agentTargetKey, explicitChoices } = input;
     const hasProject = Boolean(input.projectContext?.projectRef || input.projectContext?.sourceRef);
     const sharedTeamIds = React.useMemo(() => [...new Set(input.access?.grants.flatMap(({ subject }) =>
         subject.kind === 'account' ? [] : [subject.teamId]))], [input.access]);
@@ -34,9 +35,20 @@ export function useManagedSessionDefaults(input: Omit<ManagedSessionDefaultsRead
         primaryTeamId: input.teamId, sharedTeamIds,
     }), [input.teamId, sharedTeamIds]);
     const binding = useTeamBinding(enabled ? serverId : '', hasProject ? '' : teamId ?? '');
-    const personalResolution = useServerCredentialAccountScopeResolution(enabled && !hasProject && teamId === null ? serverId : null);
+    const personalResolution = useServerCredentialAccountScopeResolution(enabled ? serverId : null);
     const personalScope = personalResolution.kind === 'bound' ? personalResolution.scope : null;
-    const homeSnapshot = useHomeSessionDefaultsSnapshot(personalScope);
+    const homeSnapshot = useHomeSessionDefaultsSnapshot(hasProject || teamId !== null ? null : personalScope);
+    const subscribeRaw = React.useCallback((listener: () => void) => personalScope
+        ? subscribeRawAccountSettingsKeys(personalScope, LEVELED_SETTING_IDS_V1, listener)
+        : () => {}, [personalScope]);
+    const readRaw = React.useCallback(() => personalScope ? readRetainedAccountSettingsRaw(personalScope) : undefined, [personalScope]);
+    const raw = React.useSyncExternalStore(subscribeRaw, readRaw, readRaw);
+    const capturedMember = input.memberDefaults ?? projectRead.data?.context.memberDefaults;
+    const memberDefaults = React.useMemo(() => {
+        if (raw === undefined) return capturedMember;
+        const settings = projectStoredAccountLeveledSettingsV1(raw);
+        return settings || capturedMember ? { ...capturedMember, settings } : undefined;
+    }, [capturedMember, raw]);
     const read = React.useMemo(() => !enabled || (hasProject && !projectRead.data)
         ? { status: 'unavailable' as const, reason: 'unobserved' as const,
             context: buildManagedSessionDefaultsContext({ memberDefaults }) }

@@ -36,7 +36,6 @@ export function registerMachinePeerTcpTunnelRelayRuntime(input: Readonly<{
   resolveRelayAuthorizationTrustRoots: () => readonly DirectRouteGrantTrustRoot[];
   eventPort: EventPort;
   observability?: RegisterPeerTcpTunnelRelayTerminatorOptions['observability'];
-  voicePort?: number;
   voiceBinaryAppendConsumer?: RegisterPeerTcpTunnelRelayTerminatorOptions['voiceBinaryAppendConsumer'];
   voiceBinaryTerminalConsumer?: RegisterPeerTcpTunnelRelayTerminatorOptions['voiceBinaryTerminalConsumer'];
   resolveProviderBrokerApplicationTarget?: RegisterPeerTcpTunnelRelayTerminatorOptions['resolveProviderBrokerApplicationTarget'];
@@ -75,7 +74,6 @@ export function registerMachinePeerTcpTunnelRelayRuntime(input: Readonly<{
       expiresAt: key.expiresAt,
     })),
     connectTcp: connectPeerTcpTunnelTcp,
-    voicePort: input.voicePort,
     ...(input.resolvePreviewApplication ? { resolvePreviewApplication: input.resolvePreviewApplication } : {}),
     maxFrameBytes: caps.maxFrameBytes,
     maxBinaryHeaderBytes: caps.maxBinaryHeaderBytes,

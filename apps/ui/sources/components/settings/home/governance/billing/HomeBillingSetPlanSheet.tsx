@@ -9,7 +9,8 @@ import {
   toHappierLocalDateTimeDraft,
   type HappierLocalDateTimeDraft,
 } from '@happier-dev/plugin-ui/presentation';
-import type { HomeBillingPersonGetResultV1 } from '@happier-dev/protocol/home/governance';
+import type { HomeBillingPersonGetResultV1, HomeBillingPlanSetResultV1 } from '@happier-dev/protocol/home/governance';
+import { billingPlanChangeSourceV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 
 import { planShortName } from '@/components/plans/planSurfaceCopy';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -167,15 +168,22 @@ export function HomeBillingSetPlanSheet(
 
   const submit = React.useCallback(async () => {
     if (!target?.id || endInPast) return;
-    const value = await write.run(() =>
-      setHomeBillingPlan({
+    const targetPlanId = target.id;
+    const value = await write.run<HomeBillingPlanSetResultV1>(async () => {
+      const reviewedSource = payer
+        ? billingPlanChangeSourceV1({ ...payer, subscriptionId: person.polarSubscriptionId })
+        : undefined;
+      if (mode.kind === 'polar' && !reviewedSource) {
+        return { kind: 'failed', failure: { kind: 'conflict', retryable: false, code: 'home_billing_plan_changed' } };
+      }
+      return setHomeBillingPlan({
         scope: subject.scope,
         accountId: subject.accountId,
-        planId: target.id!,
-        ...(mode.kind === 'polar' ? { effectiveAt: when } : { endsAt }),
+        planId: targetPlanId,
+        ...(mode.kind === 'polar' ? { effectiveAt: when, reviewedSource } : { endsAt }),
         ...homeBillingReason(note),
-      }),
-    );
+      });
+    });
     if (value)
       setDone({ plan: target.name, recovery: value.providerRecoveryNeeded });
   }, [
@@ -183,6 +191,8 @@ export function HomeBillingSetPlanSheet(
     endsAt,
     mode.kind,
     note,
+    payer,
+    person.polarSubscriptionId,
     subject.accountId,
     subject.scope,
     target,
@@ -260,7 +270,7 @@ export function HomeBillingSetPlanSheet(
         title: plan.name,
         ...(description ? { description } : {}),
         ...(priced && !lower ? { trailing: priced } : {}),
-        disabled: lower || (mode.kind === 'polar' && current),
+        disabled: lower || (mode.kind === 'polar' && (current || !plan.monthlyAvailable)),
       },
     ];
   });

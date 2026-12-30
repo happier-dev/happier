@@ -4,9 +4,13 @@ import {
   type RuntimeActionIdV1,
 } from '../actionIds.js';
 import { BROWSER_BRIDGE_CAPTURE_TO_TARGET_ACTION_ID } from '../actionIdsBrowser.js';
-import type { RuntimeActionDispatchArgs } from './types.js';
+import type { ActionExecutorContext, RuntimeActionDispatchArgs } from './types.js';
+import { resolveHostStampedAuthority } from '../invocationAuthority.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import { BrowserCommandDispatchResultV1Schema } from '../../browser/control/v1.js';
-import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema, BrowserReviewedClickPayloadV1Schema } from '../../browser/automation/v1.js';
+import { BrowserAutomationActionRequestV1Schema, BrowserAutomationActionResultV1Schema, BrowserReviewedClickPayloadV1Schema,
+  type BrowserAutomationActionInputV1, type BrowserAutomationActionResultV1 } from '../../browser/automation/v1.js';
+import { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } from '../specs/browser.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { isActionExecuteFailure, readActionFailureCauseV1 } from '../actionExecutionResult.js';
 
@@ -36,42 +40,43 @@ export function projectExternalActionBrowserSessionIdV1(actionId: string, input:
   return typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : undefined;
 }
 
-/** Before an Ask for ordinary input, read the form the Browser already recognizes, without dispatching input. */
-export async function readBrowserFormBeforeInputApproval(
-  args: RuntimeActionDispatchArgs<'browser.automation.tap' | 'browser.automation.press'>,
-  requestId: string,
-): Promise<ActionExecuteResult | null> {
-  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
-  const context = { ...args.context, actionRequestId: requestId };
-  const result = await executeBrowserRuntimeAction({
-    actionId: 'browser.automation.queryElements',
-    input: { ...request, automationRequestId: requestId, actionKind: 'queryElements',
-      payload: { ...request.payload, reviewForm: request.actionKind } },
-    context,
-    runtimeActionExecute: args.runtimeActionExecute,
-  });
-  const inspected = BrowserAutomationActionResultV1Schema.safeParse(result);
-  if (inspected.success) {
-    const details = inspected.data;
-    const form = details.interactionResult;
-    if (form?.kind === 'form' && form.locator) {
-      return { ok: false, errorCode: 'policy_denied', error: 'policy_denied', details };
-    }
-    // Nothing is sent by this step, or the computer is older and can't tell: the ordinary question follows.
-    if (details.status === 'succeeded' || details.errorCode === 'unsupported_action') return null;
-    if (details.errorCode) return { ok: false, errorCode: details.errorCode, error: details.errorCode, details };
-  }
-  return isActionExecuteFailure(result) ? result : { ok: false, errorCode: 'runtime_unavailable', error: 'runtime_unavailable' };
+/**
+ * The step sent nothing: whoever asked learns which form stopped it and the call that asks about it. What its fields
+ * hold is only for the person's question. An Agent's question reads the form itself. For Voice in a shared tab the App
+ * asks with this very form, so it keeps the values; a step the share allows reaches the Machine as the person's own.
+ */
+function stoppedBeforeForm(details: BrowserAutomationActionResultV1, context: ActionExecutorContext): ActionExecuteResult | null {
+  const sent = details.interactionResult;
+  if (sent?.kind !== 'form' || !sent.locator) return null;
+  const { form, locator } = sent;
+  const forPerson = isBrowserStepOfPresentPerson(context) || (context.approvedActionReplay?.origin?.surface ?? context.surface) === 'voice';
+  return { ok: false, errorCode: 'policy_denied',
+    error: `This step would send a form with ${JSON.stringify(form.control)}. Nothing was sent. `
+      + `To send it, call browser.automation.click for the same page with this payload: ${JSON.stringify({ reviewedClick: { locator } })}`,
+    details: forPerson ? details : { ...details, interactionResult: { ...sent, form: { ...form, fields: form.fields.map(({ label }) => ({ label, value: null })) } } } };
 }
 
-export async function prepareBrowserReviewedClick(
-  args: RuntimeActionDispatchArgs<'browser.automation.click'>,
-): Promise<{ input: unknown } | ActionExecuteResult | null> {
-  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
-  if (!request.payload || !('reviewedClick' in request.payload)) return null;
-  const click = BrowserReviewedClickPayloadV1Schema.safeParse(request.payload);
-  if (!click.success) return { ok: false, errorCode: 'invalid_parameters', error: 'Provide the Send button and a filled field for review.' };
-  const locator = click.data.reviewedClick.locator;
+/** A present person asked for this step, also once their own yes to it is carried out. */
+export function isBrowserStepOfPresentPerson(context: ActionExecutorContext): boolean {
+  return (context.approvedActionReplay?.origin?.authority ?? resolveHostStampedAuthority(context)) === 'present_user';
+}
+
+/**
+ * The one place that says when a tap or key stops at a form instead of sending it: when a yes to the step (its own
+ * approval, or the tab shared with Voice) let it run, since that yes showed no form. A person's own step and an Agent
+ * whose steps aren't asked about send as before; `reviewedClick` sends the form a person saw.
+ */
+function withFormReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>): unknown {
+  if (args.actionId !== 'browser.automation.tap' && args.actionId !== 'browser.automation.press'
+    || args.context.shareConsentGranted !== true
+      && (!args.context.approvedActionReplay?.artifactId || isBrowserStepOfPresentPerson(args.context))) return args.input;
+  const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId].parse(args.input);
+  return { ...request, payload: { ...request.payload, reviewForm: true } };
+}
+
+/** Reads the page for a step that is about to be asked about. Only what a read takes goes along, not the step's dialog answer. */
+async function readForReview(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>, request: BrowserAutomationActionInputV1,
+  payload: BrowserAutomationActionInputV1['payload']): Promise<unknown> {
   const requestId = `${request.automationRequestId}:review`;
   const result = await executeBrowserRuntimeAction({
     actionId: 'browser.automation.queryElements',
@@ -84,13 +89,43 @@ export async function prepareBrowserReviewedClick(
       requestedBy: request.requestedBy,
       requesterRef: request.requesterRef,
       actionKind: 'queryElements',
-      payload: { locator, form: true },
+      payload,
       timeoutMs: request.timeoutMs,
     },
     context: { ...args.context, actionRequestId: requestId },
     runtimeActionExecute: args.runtimeActionExecute,
   });
   args.context.signal?.throwIfAborted();
+  return result;
+}
+
+/** Before an Ask for ordinary input, read the form the Browser already recognizes, without dispatching input. */
+export async function readBrowserFormBeforeInputApproval(
+  args: RuntimeActionDispatchArgs<'browser.automation.tap' | 'browser.automation.press'>,
+): Promise<ActionExecuteResult | null> {
+  const request = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS[args.actionId].parse(args.input);
+  const result = await readForReview(args, request, { ...request.payload, reviewForm: request.actionKind });
+  const inspected = BrowserAutomationActionResultV1Schema.safeParse(result);
+  if (inspected.success) {
+    const details = inspected.data;
+    const stopped = stoppedBeforeForm(details, args.context);
+    if (stopped) return stopped;
+    // Nothing is sent by this step, or the computer is older and can't tell: the ordinary question follows.
+    if (details.status === 'succeeded' || details.errorCode === 'unsupported_action') return null;
+    if (details.errorCode) return { ok: false, errorCode: details.errorCode, error: details.errorCode, details };
+  }
+  return isActionExecuteFailure(result) ? result : { ok: false, errorCode: 'runtime_unavailable', error: 'runtime_unavailable' };
+}
+
+export async function prepareBrowserReviewedClick(
+  args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>,
+): Promise<{ input: unknown } | ActionExecuteResult | null> {
+  if (!('reviewedClick' in readRecord(readRecord(args.input).payload))) return null;
+  const request = BrowserAutomationActionRequestV1Schema.parse(args.input);
+  const click = BrowserReviewedClickPayloadV1Schema.safeParse(request.payload);
+  if (!click.success) return { ok: false, errorCode: 'invalid_parameters', error: 'Provide the Send button for review.' };
+  const locator = click.data.reviewedClick.locator;
+  const result = await readForReview(args, request, { locator, form: true });
   if (isActionExecuteFailure(result)) return result;
   const inspected = BrowserAutomationActionResultV1Schema.safeParse(result);
   if (inspected.success) {
@@ -105,10 +140,22 @@ export async function prepareBrowserReviewedClick(
   return { ok: false, errorCode: 'runtime_unavailable', error: 'Could not read the form for approval.' };
 }
 
+function isClickWithoutFormOrField(input: unknown): boolean {
+  const click = readRecord(readRecord(readRecord(input).payload).reviewedClick);
+  return typeof click.locator === 'string' && click.form === undefined && click.field === undefined;
+}
+
 export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArgs<BrowserRuntimeActionId>): Promise<unknown> {
+  let input = withFormReview(args);
+  if (args.actionId === 'browser.automation.click' && isClickWithoutFormOrField(input)) {
+    // Nobody is asked about this click, so nothing has read its form yet.
+    const prepared = await prepareBrowserReviewedClick(args);
+    if (prepared && 'ok' in prepared) return prepared;
+    if (prepared) input = prepared.input;
+  }
   const result = await args.runtimeActionExecute({
     actionId: args.actionId,
-    input: args.input,
+    input,
     context: args.context,
   });
   // Control transports return the Browser protocol outcome. Project its failure
@@ -125,6 +172,11 @@ export async function executeBrowserRuntimeAction(args: RuntimeActionDispatchArg
         error: 'The form changed since it was shown for approval. Nothing was sent. Read the form again and ask before sending.',
         details: automation.data };
     }
+  }
+  if (args.actionId === 'browser.automation.tap' || args.actionId === 'browser.automation.press') {
+    const automation = BrowserAutomationActionResultV1Schema.safeParse(result);
+    const stopped = automation.success ? stoppedBeforeForm(automation.data, args.context) : null;
+    if (stopped) return stopped;
   }
   return result;
 }

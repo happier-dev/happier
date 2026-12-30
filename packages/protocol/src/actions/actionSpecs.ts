@@ -1,3 +1,4 @@
+import { evaluateApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import type { RequesterAccountContentDemand } from '../auth/accountApiTokenCredentialV1.js';
 import { PROJECT_STARTER_ACTION_SPECS_V1 } from './specs/projectStarters.js';
 import { SESSION_DELETE_ACTION_ID_V1 } from './projectActionIdsV1.js';
@@ -67,7 +68,7 @@ import { ARTIFACT_SHARED_FOLDER_ACTION_INPUT_SCHEMAS_V1, ARTIFACT_SHARED_FOLDER_
 import type { ArtifactFolderActionIdV1, SharedArtifactFolderActionIdV1 } from '../prompts/library/artifactFolderActionIdsV1.js';
 import { PROFILE_ACTION_INPUT_SCHEMAS_V1, PROFILE_ACTION_OUTPUT_SCHEMAS_V1, type ProfileActionIdV1 } from '../profiles/profileActionsV1.js';
 import { MANAGED_MACHINE_ACTION_SPECS } from './specs/managedMachines.js';
-import { ManagedMachineActionInputSchemasV1, ManagedMachineActionResultSchemasV1, type ManagedMachineActionIdV1 } from '../machines/managed/actionsV1.js';
+import { ManagedMachineActionInvocationInputSchemasV1, ManagedMachineActionResultSchemasV1, type ManagedMachineActionIdV1 } from '../machines/managed/actionsV1.js';
 import { VOICE_CONVERSATION_ACTION_SPECS, VoiceConversationActionInputSchemas, VoiceConversationActionOutputSchemas, type VoiceConversationActionId } from './voiceConversationActionFamily.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AccountHistoricalEncryptionKeyForgetInputV1Schema, AccountHistoricalEncryptionKeyForgetResultV1Schema,
@@ -172,6 +173,7 @@ import {
   ACTION_IDS,
   ActionIdSchema,
   PLUGIN_DEV_LOOP_ACTION_IDS_V1,
+  REVIEW_START_ACTION_ID_V1,
   isKeptRunContinuationActionIdV1,
   type ActionId,
   type PluginDevLoopActionIdV1,
@@ -315,7 +317,7 @@ import { MACHINE_ADMIN_ACCESS_ACTION_SPECS } from './specs/machine/adminAccess.j
 import { MACHINE_REACHABILITY_ACTION_SPECS_V1 } from './specs/machineReachability.js';
 import { MACHINE_GUARD_ACTION_SPECS } from './specs/machineGuard.js';
 import { TEAM_ACTION_SPECS } from './specs/teams.js';
-import { SHARED_SAVED_SECRET_ACTION_SPECS } from './specs/sharedSavedSecrets.js';
+import { SHARED_SAVED_SECRET_ACTION_SPECS, SHARED_SAVED_SECRET_REVEAL_SURFACE } from './specs/sharedSavedSecrets.js';
 import { HOSTED_DATA_VIEW_ACTION_SPECS } from './specs/hostedDataViews.js';
 import { COPIED_STOCK_MEDIA_ACTION_SPECS_V1 } from './specs/copiedStockMedia.js';
 import { UNSPLASH_MEDIA_ACTION_SPECS_V1 } from './specs/unsplashMedia.js';
@@ -377,7 +379,7 @@ import { AUTOMATION_PREFERRED_SLOT_ACTION_SPECS, createAutomationEventActionSpec
 import { AUTOMATION_OCCURRENCE_ACTION_SPECS } from './specs/occurrences.js';
 import { AutomationOccurrenceInputSchemas, AutomationOccurrenceOutputSchemas, type AutomationOccurrenceActionId } from '../automations/occurrenceActions.js';
 import { PLUGIN_SESSION_HOOK_MANAGEMENT_ACTION_SPECS_V1 } from './specs/pluginSessionHooks.js';
-import { PluginDevLoopActionInputSchemas, PluginDevLoopActionOutputSchemas, createPluginDevLoopActionSpec } from './specs/pluginDevelopment.js';
+import { PLUGIN_CHANGE_DECLINE_SURFACE, PluginDevLoopActionInputSchemas, PluginDevLoopActionOutputSchemas, createPluginDevLoopActionSpec } from './specs/pluginDevelopment.js';
 export * from './specs/pluginPublication.js';
 export { PluginScaffoldActionInputSchema, PluginScaffoldUiModeSchema, type PluginScaffoldUiMode, DEFAULT_PLUGIN_SCAFFOLD_UI_MODE, PluginScaffoldTemplateSchema, type PluginScaffoldTemplate, PluginLogsReadActionInputSchema } from './specs/pluginDevelopment.js';
 export { PluginGitPreviewActionInputSchema, PluginGitPreviewActionOutputSchema } from './specs/pluginDevelopment.js';
@@ -387,7 +389,7 @@ import { APPROVAL_REQUEST_ACTION_SPECS } from './specs/approvals.js';
 import { PERSISTED_TRANSCRIPT_ACTION_SPECS } from './specs/session/persistedTranscript.js';
 export { TranscriptOpenedAgentStateV1Schema, type TranscriptOpenedAgentStateV1, TranscriptOpenedSharedMetadataV1Schema, type TranscriptOpenedSharedMetadataV1, TranscriptFollowChangeV1Schema, type TranscriptFollowChangeV1, TranscriptOpenedFollowOutputV1Schema, type TranscriptOpenedFollowOutputV1 } from './specs/session/persistedTranscript.js';
 import { EXTERNAL_SESSION_OPERATION_ACTION_SPECS_V1 } from './specs/session/external.js';
-import { createPluginWebhookActionSpec, PLUGIN_WEBHOOK_STATUS_ACTION_SPECS } from './specs/pluginWebhooks.js';
+import { createPluginWebhookActionSpec, PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE, PLUGIN_WEBHOOK_STATUS_ACTION_SPECS } from './specs/pluginWebhooks.js';
 import { createPluginSettingsAdministrationActionSpec } from './specs/pluginSettings.js';
 import { PLUGIN_PERMISSION_GRANT_PLUGIN_INPUT_SCHEMAS, createPluginPermissionGrantActionSpec } from './specs/pluginPermissions.js';
 import { defineActionSpecs } from './specs/definition.js';
@@ -404,10 +406,13 @@ import { AGENT_CATALOG_ACTION_SPECS, AGENT_INVENTORY_ACTION_SPECS, ACP_BACKEND_A
 import { PROMPT_DOCUMENT_ACTION_SPECS, PROMPT_INVOCATION_ACTION_SPECS, PROMPT_LIBRARY_ACTION_SPECS } from './specs/prompts.js';
 import { REVIEW_ACTION_SPECS } from './specs/reviews.js';
 import { readReviewRunRequestV1 } from '../reviews/reviewRoundBindingV1.js';
-import { startsSessionRunOnPersonsAccountV1 } from '../execution/runs/runPrimitives.js';
+import { requiresReviewWorkflowCompositionV1 } from '../reviews/reviewStart.js';
+import { readRecord } from '../inputs/inputRecords.js';
+import { isAttachedExecutionRunStartV1, startsSessionRunOnPersonsAccountV1 } from '../execution/runs/runPrimitives.js';
 import type { MachineAccessClassV1 } from '../machines/machineAccessV1.js';
 import { PROJECT_CONTEXT_ACTION_SPECS } from './specs/projects.js';
 import { SESSION_FOLLOW_ACTION_SPECS, SESSION_FOLLOW_RELATION_ACTION_SPECS } from './specs/session/follow.js';
+import { hasSessionFollowSessionSelectorV1, isSessionFollowActionIdV1 } from '../sessions/follow/actions.js';
 import { WORK_BOARD_ACTION_SPECS_V1, SESSION_BOARD_ACTION_SPECS } from './specs/session/boards.js';
 import { SESSION_LIFETIME_CONTROL_ACTION_SPECS, SESSION_RECOVERY_ACTION_SPECS, SESSION_PENDING_ACTION_SPECS } from './specs/session/control.js';
 import { ACTION_CATALOG_ACTION_SPECS, ACTION_OPTIONS_ACTION_SPECS, SESSION_TOOLS_ACTION_SPECS_V1 } from './specs/catalog.js';
@@ -1316,7 +1321,7 @@ type MachinePresetActionSpecDefinition = {
 type ManagedMachineActionSpecDefinition = {
   [TActionId in ManagedMachineActionIdV1]: CanonicalActionSchemaDefinition<
     TActionId,
-    (typeof ManagedMachineActionInputSchemasV1)[TActionId],
+    (typeof ManagedMachineActionInvocationInputSchemasV1)[TActionId],
     (typeof ManagedMachineActionResultSchemasV1)[TActionId]
   >;
 }[ManagedMachineActionIdV1];
@@ -1515,13 +1520,8 @@ type ManagedIdentityProviderActionSpecDefinition = {
   >;
 }[ManagedIdentityProviderActionIdV1];
 
-/**
- * Account Security rows are authored together above, but their shared map
- * deliberately widens to `PreNormalizedActionSpec` while it attaches the
- * common surface metadata. Keep the public/plugin author maps exact by
- * projecting their wire schemas here rather than letting that implementation
- * detail degrade their inputs and results to `unknown`.
- */
+// Keep Account Security's published schema map limited to its typed Action rows.
+// API visibility comes from the actual authored specs below.
 type AccountSecurityActionSpecDefinition =
   | CanonicalActionSchemaDefinition<
       'account.plugins.data.erase',
@@ -1741,11 +1741,21 @@ type ResultRequiredActionsWithoutSchema = {
 }[ResultRequiredActionId];
 type ResultRequiredActionsMustHaveSchema = AssertNever<ResultRequiredActionsWithoutSchema>;
 
+type ApiExcludedSurface = Readonly<{ surfaces: Readonly<{ api: false }> }>;
+
+// Schema-only families omit surface flags. Read those families' declarations
+// from the same rows and surface metadata used to build the runtime catalog.
+type ApiExcludedFromSchemaOnlyFamilies = Extract<
+  | (typeof ACCOUNT_SECURITY_ACTION_SPECS)[number]
+  | typeof PLUGIN_CHANGE_DECLINE_SURFACE
+  | typeof PLUGIN_WEBHOOK_MOVE_PENDING_SURFACE
+  | typeof SHARED_SAVED_SECRET_REVEAL_SURFACE,
+  ApiExcludedSurface
+>['id'];
+
 type DeclaredApiExcludedActionId = {
-  [Id in keyof CanonicalActionSpecBucketsById]: CanonicalActionSpecBucketsById[Id] extends Readonly<{
-    surfaces: Readonly<{ api: false }>;
-  }> ? Id : never;
-}[keyof CanonicalActionSpecBucketsById];
+  [Id in keyof CanonicalActionSpecBucketsById]: CanonicalActionSpecBucketsById[Id] extends ApiExcludedSurface ? Id : never;
+}[keyof CanonicalActionSpecBucketsById] | ApiExcludedFromSchemaOnlyFamilies;
 
 export type PublicActionId = Exclude<SignedRootActionId,
   PluginProvenanceOnlyActionId | DeclaredApiExcludedActionId | UnbackedRuntimeActionId>;
@@ -2059,6 +2069,20 @@ export const PublicActionIdSchema = lazyZodSchema(() => z.custom<PublicActionId>
   { message: 'Action is not available on the public API surface' },
 ));
 
+/** External catalogs can show Actions whose required operand can be picked from the grant. */
+export function evaluateApiTokenActionDiscoveryV1(input: Pick<Parameters<typeof evaluateApiTokenGrantV1>[0],
+  'grant' | 'actionId' | 'surface'>): ReturnType<typeof evaluateApiTokenGrantV1> {
+  const admission = evaluateApiTokenGrantV1({ ...input, discovery: true });
+  if (!admission.ok && admission.reason !== 'target_required') return admission;
+  const targets = input.grant.targets;
+  if (!admission.ok && input.surface === 'mcp' && targets?.sessions.length && !targets.machines.length
+    && isSessionFollowActionIdV1(input.actionId) && !hasSessionFollowSessionSelectorV1(input.actionId)) {
+    // Follow can name Sessions as data without binding a Session for MCP admission.
+    return admission;
+  }
+  return PublicActionIdSchema.safeParse(input.actionId).success ? { ok: true } : { ok: false, reason: 'action_not_granted' };
+}
+
 function projectPublicActionInputSchemas(
   specs: readonly ActionSpecWithoutApproval[],
 ): ActionSchemaCarriersById<PublicActionInputSchemaById>;
@@ -2321,19 +2345,50 @@ export function isActionAboutSessionV1(request: Readonly<{
   return typeof named === 'string' || Array.isArray(named) || named !== null && typeof named === 'object';
 }
 
+type SessionMachineRequester = Readonly<{
+  actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
+  credential: string | undefined; authority: ActionRequiredAuthority | undefined;
+  caller: Readonly<{ kind: string }> | undefined; surface: keyof ActionSurfaces | null | undefined;
+  accountEncryptionMode?: 'e2ee' | 'plain';
+}>;
+
+function isPresentPersonOnFullMachine(request: SessionMachineRequester): boolean {
+  return request.accessClass === 'full' && isPresentPersonOnMachine(request);
+}
+
+function isPresentPersonOnMachine(request: SessionMachineRequester): boolean {
+  return request.authority === 'present_user'
+    && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli');
+}
+
+/** The person's device can request the existing scoped admission for an attached Review. */
+export function requestsRestrictedAttachedReviewStartV1(request: SessionMachineRequester): boolean {
+  if (request.actionId !== REVIEW_START_ACTION_ID_V1 || request.accessClass !== 'restricted'
+    || request.accountEncryptionMode !== 'e2ee' || request.credential !== 'account' || !isPresentPersonOnMachine(request)) return false;
+  const input = readRecord(request.input);
+  return typeof input.sessionId === 'string' && readRecord(input.target).kind !== 'detached'
+    && !requiresReviewWorkflowCompositionV1(input);
+}
+
+/** An encrypted Account's own device can press a start in their Session on a Full computer. */
+export function isFullEncryptedGuestAttachedRunStartV1(request: SessionMachineRequester): boolean {
+  return request.credential === 'account' && request.accountEncryptionMode === 'e2ee'
+    && isAttachedExecutionRunStartV1(request.actionId, request.input) && isPresentPersonOnFullMachine(request);
+}
+
 /**
  * May this request bring the person's sign-in to another person's Machine that runs their Sessions without it?
  * The Home must report full access. The person may delete their Session, start a Review or their own Run, or continue their kept Run.
  */
-export function bringsPersonSignInToFullMachineV1(request: Readonly<{
-  actionId: string; input: unknown; accessClass: MachineAccessClassV1 | undefined;
-  credential: string | undefined; authority: ActionRequiredAuthority | undefined;
-  caller: Readonly<{ kind: string }> | undefined; surface: keyof ActionSurfaces | null | undefined;
-}>): boolean {
-  return request.accessClass === 'full'
-    && (request.credential === 'account' || request.credential === 'terminal') && request.authority === 'present_user'
-    && (!request.caller || request.caller.kind === 'host') && (request.surface === 'ui' || request.surface === 'cli')
+export function bringsPersonSignInToFullMachineV1(request: SessionMachineRequester): boolean {
+  return isFullEncryptedGuestAttachedRunStartV1(request) || isPresentPersonOnFullMachine(request)
+    && (request.credential === 'account' || request.credential === 'terminal')
     && ((request.actionId === SESSION_DELETE_ACTION_ID_V1 && isActionAboutSessionV1(request))
+      || (request.actionId === REVIEW_START_ACTION_ID_V1
+        && request.credential === 'account'
+        && isActionAboutSessionV1(request)
+        && !requiresReviewWorkflowCompositionV1(readRecord(request.input)))
+      || readReviewRunRequestV1(request.actionId, request.input)?.kind === 'follow_up'
       || (isBackgroundRunRequestV1(request.actionId)
         && (readReviewRunRequestV1(request.actionId, request.input) !== null
           || startsSessionRunOnPersonsAccountV1(request.actionId, request.input)

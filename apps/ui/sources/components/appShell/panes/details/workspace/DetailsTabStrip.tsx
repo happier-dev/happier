@@ -59,7 +59,7 @@ export function detailsTabDestinationRef(tab: DetailsTabState, sessionId: string
 const DETAILS_TAB_GLYPHS: Readonly<Record<string, IconName>> = {
     commit: 'git-commit', scmReview: 'git-diff', scmStash: 'archive',
     scmPullRequest: 'git-pull-request', terminal: 'terminal', executionRunLauncher: 'play',
-    'browser-view': 'globe', board: SESSION_BOARD_DESTINATION.icon,
+    'browser-view': 'globe', artifact: 'file-text', board: SESSION_BOARD_DESTINATION.icon,
 };
 
 /** The glyph a Details tab's chip carries (a file chip draws its file type instead). */

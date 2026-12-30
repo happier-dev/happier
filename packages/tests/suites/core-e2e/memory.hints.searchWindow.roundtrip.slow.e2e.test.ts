@@ -73,7 +73,11 @@ describe('core e2e: memory hints search + window roundtrip', () => {
     });
 
     const created = await createSessionWithCiphertexts({
-      baseUrl: server.baseUrl, token: auth.token, metadataCiphertextBase64: encryptLegacyBase64({ path: daemonHomeDir, host: 'e2e' }, secret),
+      baseUrl: server.baseUrl,
+      token: auth.token,
+      metadataCiphertextBase64: encryptLegacyBase64({
+        path: daemonHomeDir, host: 'e2e', machineId: seeded.machineId,
+      }, secret),
     });
     const sessionId = created.sessionId;
 

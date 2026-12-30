@@ -732,6 +732,51 @@ describe('qualifiedConnectedAccountQuotaSnapshotStore', () => {
         }
     });
 
+    it.each(['answered', 'refused'] as const)('refreshes an open quota at its reset and stays quiet after release (%s)', async (outcome) => {
+        vi.useFakeTimers();
+        const now = Date.now();
+        const resetAt = now + 20_000;
+        const snapshot: QualifiedConnectedAccountQuotaSnapshotV4 = {
+            v: 1, ref, activeAccountId: 'provider-work', fetchedAt: now,
+            staleAfterMs: 120_000, planLabel: null, accountLabel: null,
+            meters: [{ meterId: 'five_hour', label: '5-hour', used: 10, limit: 100, unit: 'requests',
+                utilizationPct: 10, resetsAt: resetAt, status: 'ok', details: {} }],
+        };
+        getQuotaMock.mockResolvedValue({ ref, sourceResolution });
+        snapshotFixture.mockReturnValue(snapshot);
+        boundary.refresh.mockImplementation(async () => {
+            if (outcome === 'refused') return Response.json({ error: 'unavailable' }, { status: 503 });
+            snapshotFixture.mockReturnValue({ ...snapshot, fetchedAt: Date.now(), meters: [{
+                ...snapshot.meters[0], used: 0, utilizationPct: 0, resetsAt: resetAt + 18_000_000,
+            }] });
+            return Response.json({ success: true });
+        });
+        const store = await import('@/sync/domains/connectedServices/qualifiedConnectedAccountQuotaSnapshotStore');
+        const context = buildContext('server-a', 1);
+        const key = store.buildQualifiedQuotaSnapshotScopeKey(context);
+        const release = store.retainQualifiedQuotaSnapshotPolling(key, context);
+        try {
+            await vi.advanceTimersByTimeAsync(0);
+            await flushAsyncTurns();
+            await vi.waitFor(() => expect(store.getQualifiedQuotaSnapshotEntry(key).snapshot?.meters[0]?.used).toBe(10));
+            await vi.advanceTimersByTimeAsync(resetAt - Date.now() - 1);
+            expect(boundary.refresh).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(1);
+            await vi.waitFor(() => expect(boundary.refresh).toHaveBeenCalledExactlyOnceWith(ref));
+            await vi.waitFor(() => expect(store.getQualifiedQuotaSnapshotEntry(key).refreshing).toBe(false));
+            // Nobody asked for this reading, so its failure leaves the dated one without an error.
+            expect(store.getQualifiedQuotaSnapshotEntry(key)).toMatchObject({ error: null,
+                snapshot: { meters: [{ used: outcome === 'answered' ? 0 : 10 }] } });
+            release();
+            await vi.advanceTimersByTimeAsync(resetAt + 18_000_000 - Date.now());
+            expect(boundary.refresh).toHaveBeenCalledTimes(1);
+        } finally {
+            release();
+            vi.useRealTimers();
+        }
+    });
+
     it('publishes the retained backoff until its deadline without fetching usage again', async () => {
         vi.useFakeTimers();
         const now = Date.now();

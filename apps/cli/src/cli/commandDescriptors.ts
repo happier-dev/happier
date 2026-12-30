@@ -12,6 +12,11 @@ export type StaticCommandDescriptor = Readonly<{
   /** This family accepts the literal `help` in its subcommand position. */
   helpSubcommand?: boolean;
   policy?: CommandDispatchPolicy;
+  /**
+   * Manages this computer, or chooses or opens its own way to a Home: the whole command, or the named subcommands.
+   * Other typed commands get the connection to the saved Home.
+   */
+  ownsHomeConnection?: true | readonly string[];
   surface: Readonly<Omit<CommandSurfaceDescriptorInput, 'command'>>;
 }>;
 
@@ -336,7 +341,8 @@ export function listStaticCommandSurfaceEntries(): readonly CommandSurfaceDescri
 export const DEFAULT_COMMAND_SURFACE: CommandSurfaceDescriptorInput = Object.freeze({
   command: null,
   rootHelpLabel: 'happier [options]',
-  rootHelpDescription: 'Start the default backend with mobile control',
+  rootHelpDescription: 'Start the default Agent with mobile control',
+  rootHelpDetail: 'Use happier --prompt "<text>" to send the first message',
   allowTmux: true,
 });
 
@@ -363,17 +369,17 @@ const firstClassSessionCommandRegistryEntries: Readonly<Record<string, StaticCom
 );
 
 export const staticCommandDescriptors: Readonly<Record<string, StaticCommandDescriptor>> = {
-  'agent-launch': { handler: handleAgentLaunchCliCommand, surface: { allowTmux: false } },
-  'session-host': { handler: handleSessionHostCliCommand, surface: { allowTmux: false } },
+  'agent-launch': { ownsHomeConnection: true, handler: handleAgentLaunchCliCommand, surface: { allowTmux: false } },
+  'session-host': { ownsHomeConnection: true, handler: handleSessionHostCliCommand, surface: { allowTmux: false } },
   browser: { handler: handleBrowserCliCommand, helpSubcommand: true, help: handleBrowserHelp, surface: { rootHelpLabel: 'happier browser', rootHelpDescription: 'Browser Actions and managed Chromium sandbox setup', allowTmux: false } },
-  setup: { handler: handleSetupCliCommand, helpSubcommand: true, help: handleSetupHelp, surface: { rootHelpLabel: 'happier setup', rootHelpDescription: 'Connect this computer to an existing Home', allowTmux: false } },
-  auth: { handler: handleAuthCliCommand, helpSubcommand: true, help: handleAuthHelp, surface: { rootHelpLabel: 'happier auth', rootHelpDescription: 'Manage authentication', allowTmux: false } },
+  setup: { ownsHomeConnection: true, handler: handleSetupCliCommand, helpSubcommand: true, help: handleSetupHelp, surface: { rootHelpLabel: 'happier setup', rootHelpDescription: 'Connect this computer to an existing Home', allowTmux: false } },
+  auth: { ownsHomeConnection: true, handler: handleAuthCliCommand, helpSubcommand: true, help: handleAuthHelp, surface: { rootHelpLabel: 'happier auth', rootHelpDescription: 'Manage authentication', allowTmux: false } },
   automation: { handler: handleAutomationCliCommand, helpSubcommand: true, help: handleAutomationHelp, surface: { rootHelpLabel: 'happier automation', rootHelpDescription: 'Trigger and manage automations', allowTmux: false } },
   automations: { handler: handleAutomationCliCommand, helpSubcommand: true, help: handleAutomationHelp, surface: { allowTmux: false } },
-  mcp: { handler: handleMcpCliCommand, helpSubcommand: true, help: handleMcpHelp, surface: { rootHelpLabel: 'happier mcp', rootHelpDescription: 'Expose the MCP server and manage MCP clients', allowTmux: false } },
+  mcp: { ownsHomeConnection: ['serve', 'start'], handler: handleMcpCliCommand, helpSubcommand: true, help: handleMcpHelp, surface: { rootHelpLabel: 'happier mcp', rootHelpDescription: 'Expose the MCP server and manage MCP clients', allowTmux: false } },
   // Backwards-compatible alias for the MCP command namespace.
   // Prefer `happier mcp ...` in docs and help output.
-  bridge: { handler: handleMcpCliCommand, helpSubcommand: true, help: handleMcpHelp, surface: { allowTmux: false } },
+  bridge: { ownsHomeConnection: ['serve', 'start'], handler: handleMcpCliCommand, helpSubcommand: true, help: handleMcpHelp, surface: { allowTmux: false } },
   codex: { surface: { rootHelpLabel: 'happier codex', rootHelpDescription: 'Start Codex mode', allowTmux: true } },
   gemini: { surface: { rootHelpLabel: 'happier gemini', rootHelpDescription: 'Start Gemini mode (ACP)', allowTmux: true } },
   connect: { handler: handleConnectCliCommand, helpSubcommand: true, help: handleConnectHelp, surface: { rootHelpLabel: 'happier connect', rootHelpDescription: 'Connect AI vendor API keys', allowTmux: false } },
@@ -386,28 +392,28 @@ export const staticCommandDescriptors: Readonly<Record<string, StaticCommandDesc
   profile: { handler: handleProfilesCliCommand, helpSubcommand: true, help: handleProfilesHelp, surface: { allowTmux: false } },
   plugins: { handler: handlePluginsCliCommand, helpSubcommand: true, help: handlePluginsHelp, surface: { rootHelpLabel: 'happier plugins', rootHelpDescription: 'Discover and manage plugins', allowTmux: false } },
   notify: { handler: handleNotifyCliCommand, surface: { rootHelpLabel: 'happier notify', rootHelpDescription: 'Send a notification using your delivery policy', allowTmux: false } },
-  install: { handler: handleInstallCliCommand, helpSubcommand: true, help: handleInstallHelp, surface: { rootHelpLabel: 'happier install', rootHelpDescription: 'Install agent CLIs and helpers', allowTmux: false } },
+  install: { ownsHomeConnection: true, handler: handleInstallCliCommand, helpSubcommand: true, help: handleInstallHelp, surface: { rootHelpLabel: 'happier install', rootHelpDescription: 'Install agent CLIs and helpers', allowTmux: false } },
   status: { handler: handleStatusCliCommand, help: handleStatusHelp, surface: { rootHelpLabel: 'happier status', rootHelpDescription: 'Show system status and recommended repairs', allowTmux: false } },
-  service: { handler: handleServiceCliCommand, help: handleServiceHelp, surface: { rootHelpLabel: 'happier service', rootHelpDescription: 'Manage the background service that allows', rootHelpDetail: 'to spawn new sessions away from your computer', allowTmux: false } },
-  daemon: { handler: handleDaemonCliCommand, help: handleDaemonHelp, surface: { rootHelpLabel: 'happier daemon', rootHelpDescription: 'Manage daemon status and sessions', allowTmux: false } },
-  home: { handler: handleHomeCliCommand, helpSubcommand: true, help: handleHomeHelp, surface: { rootHelpLabel: 'happier home', rootHelpDescription: 'Create, connect devices to, and manage a Personal Home', allowTmux: false } },
-  machine: { handler: handleMachineCliCommand, helpSubcommand: true, help: handleMachineHelp, surface: { rootHelpLabel: 'happier machine', rootHelpDescription: 'Set up remote machines over SSH', allowTmux: false } },
+  service: { ownsHomeConnection: true, handler: handleServiceCliCommand, help: handleServiceHelp, surface: { rootHelpLabel: 'happier service', rootHelpDescription: 'Manage the background service that allows', rootHelpDetail: 'to spawn new sessions away from your computer', allowTmux: false } },
+  daemon: { ownsHomeConnection: true, handler: handleDaemonCliCommand, help: handleDaemonHelp, surface: { rootHelpLabel: 'happier daemon', rootHelpDescription: 'Manage daemon status and sessions', allowTmux: false } },
+  home: { ownsHomeConnection: true, handler: handleHomeCliCommand, helpSubcommand: true, help: handleHomeHelp, surface: { rootHelpLabel: 'happier home', rootHelpDescription: 'Create, connect devices to, and manage a Personal Home', allowTmux: false } },
+  machine: { ownsHomeConnection: true, handler: handleMachineCliCommand, helpSubcommand: true, help: handleMachineHelp, surface: { rootHelpLabel: 'happier machine', rootHelpDescription: 'Set up remote machines over SSH', allowTmux: false } },
   machines: { handler: handleMachinesCliCommand, helpSubcommand: true, help: handleMachinesHelp, surface: { rootHelpLabel: 'happier machines', rootHelpDescription: 'Discover Account machines for API targeting', allowTmux: false } },
   actions: { handler: handleActionsCliCommand, helpSubcommand: true, help: handleActionsHelp, surface: { rootHelpLabel: 'happier actions', rootHelpDescription: 'Discover and invoke built-in and contributed Actions', allowTmux: false } },
-  relay: { handler: handleRelayCliCommand, helpSubcommand: true, help: handleRelayHelp, surface: { rootHelpLabel: 'happier relay', rootHelpDescription: 'Advanced runtime and public-ingress operations', allowTmux: false } },
+  relay: { ownsHomeConnection: true, handler: handleRelayCliCommand, helpSubcommand: true, help: handleRelayHelp, surface: { rootHelpLabel: 'happier relay', rootHelpDescription: 'Advanced runtime and public-ingress operations', allowTmux: false } },
   doctor: { handler: handleDoctorCliCommand, helpSubcommand: true, help: handleDoctorHelp, surface: { rootHelpLabel: 'happier doctor', rootHelpDescription: 'System diagnostics & troubleshooting', allowTmux: false } },
-  uninstall: { handler: handleUninstallCliCommand, help: handleUninstallHelp, surface: { rootHelpLabel: 'happier uninstall', rootHelpDescription: 'Uninstall the current managed Happier CLI', allowTmux: false } },
-  self: { handler: handleSelfCliCommand, helpSubcommand: true, help: handleSelfHelp, surface: { rootHelpLabel: 'happier self', rootHelpDescription: 'Manage CLI updates and release channels', allowTmux: false } },
-  'self-update': { handler: handleSelfUpdateCliCommand, help: handleSelfHelp, surface: { rootHelpLabel: 'happier self-update', rootHelpDescription: 'Update the Happier CLI', allowTmux: false } },
+  uninstall: { ownsHomeConnection: true, handler: handleUninstallCliCommand, help: handleUninstallHelp, surface: { rootHelpLabel: 'happier uninstall', rootHelpDescription: 'Uninstall the current managed Happier CLI', allowTmux: false } },
+  self: { ownsHomeConnection: true, handler: handleSelfCliCommand, helpSubcommand: true, help: handleSelfHelp, surface: { rootHelpLabel: 'happier self', rootHelpDescription: 'Manage CLI updates and release channels', allowTmux: false } },
+  'self-update': { ownsHomeConnection: true, handler: handleSelfUpdateCliCommand, help: handleSelfHelp, surface: { rootHelpLabel: 'happier self-update', rootHelpDescription: 'Update the Happier CLI', allowTmux: false } },
   session: { handler: handleSessionCliCommand, helpSubcommand: true, help: handleSessionHelp, surface: { rootHelpLabel: 'happier session', rootHelpDescription: 'Manage sessions and execution runs', allowTmux: false } },
   ...firstClassSessionCommandRegistryEntries,
   resume: { handler: handleResumeCliCommand, help: handleResumeHelp, surface: { rootHelpLabel: SESSION_RESUME_HELP_LABEL, rootHelpDescription: 'Resume an inactive session', allowTmux: true } },
   // Backwards-compatible plural alias; keep the singular command canonical in help.
   sessions: { handler: handleSessionCliCommand, helpSubcommand: true, help: handleSessionHelp, surface: { allowTmux: false } },
-  server: { handler: handleServerCliCommand, helpSubcommand: true, help: handleServerHelp, surface: { rootHelpLabel: 'happier server', rootHelpDescription: 'Manage Happier server profiles', allowTmux: false } },
+  server: { ownsHomeConnection: true, handler: handleServerCliCommand, helpSubcommand: true, help: handleServerHelp, surface: { rootHelpLabel: 'happier server', rootHelpDescription: 'Manage Happier server profiles', allowTmux: false } },
   attach: { handler: handleAttachCliCommand, help: handleAttachHelp, surface: { rootHelpLabel: 'happier attach <session-id>', rootHelpDescription: 'Attach a terminal to a running session', allowTmux: false } },
-  herdr: { handler: handleHerdrCliCommand, help: handleHerdrHelp, surface: { rootHelpLabel: 'happier herdr', rootHelpDescription: 'Open the Herdr terminal host', allowTmux: false } },
-  logout: { handler: handleLogoutCliCommand, help: handleLogoutHelp, surface: { allowTmux: false } },
+  herdr: { ownsHomeConnection: true, handler: handleHerdrCliCommand, help: handleHerdrHelp, surface: { rootHelpLabel: 'happier herdr', rootHelpDescription: 'Open the Herdr terminal host', allowTmux: false } },
+  logout: { ownsHomeConnection: true, handler: handleLogoutCliCommand, help: handleLogoutHelp, surface: { allowTmux: false } },
   'acp-catalog': { handler: handleConfiguredAcpCatalogCliCommand, help: handleConfiguredAcpCatalogHelp, surface: { allowTmux: false } },
   'bug-report': { handler: handleBugReportCliCommand, help: handleBugReportHelp, surface: { allowTmux: false } },
   capabilities: { handler: handleCapabilitiesCliCommand, helpSubcommand: true, help: handleCapabilitiesHelp, surface: { allowTmux: false } },

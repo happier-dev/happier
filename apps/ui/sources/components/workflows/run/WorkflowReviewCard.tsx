@@ -27,19 +27,23 @@ import { SectionContentRow } from '@/components/ui/lists/SectionContentRow';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { Text } from '@/components/ui/text/Text';
+import { AskUserQuestionChoices } from '@/components/tools/renderers/workflow/AskUserQuestionChoices';
+import { QuestionKeptPicture } from '@/components/tools/renderers/workflow/QuestionAnswerMedia';
 import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { AgentInputDocumentPreviewText } from '@/components/sessions/agentInput/components/AgentInputDocumentPreviewText';
-import { projectAuthoringDocumentPreview } from '@/components/sessions/authoring/authoringDocumentPreview';
 import { projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import { formatWorkflowInputValue, parseWorkflowInputTextDraft } from '@/sync/domains/workflows/workflowInputText';
 import { readWorkflowPlanResult } from '@/sync/domains/workflows/workflowPlanReview';
+import { formatWorkflowWaitTime } from '@/sync/domains/workflows/workflowWaitDate';
 import { t } from '@/text';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import type { WorkflowProblemPresentation } from '../presentation/workflowProblemPresentation';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import { WorkflowAnswerRounds, readWorkflowAnswerRounds } from './WorkflowRoundAnswers';
+import { readWorkflowReceivedInput } from '../presentation/workflowReceivedInput';
+import { formatWorkflowValueReference, type WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 import { readWorkflowResultRows, readWorkflowResultTechnicalLines, readWorkflowValueText, type WorkflowResultReadingRow } from '../presentation/workflowResultReading';
 import { TechnicalDetailsDisclosure, type TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { describeWorkflowInvocationLifecycle } from '../presentation/workflowLifecyclePresentation';
@@ -58,6 +62,8 @@ export type WorkflowReviewCardProps = Readonly<{
     waitForYou: boolean;
     previousAttemptResult?: JsonValue;
     invocationId?: string;
+    /** The Home the pictures of a Wait's choices are read from. */
+    serverId?: string;
     onOpenWaitResource?: (intent: PluginUiOpenResourceIntentV1) => Promise<boolean>;
     /** The exact frozen Wait's authored question and selected occurrence identity. */
     waitIdentity?: Readonly<{
@@ -83,6 +89,7 @@ export type WorkflowReviewCardProps = Readonly<{
     onChangeReading?: (reading: WorkflowReviewReading) => void;
     onComplete: (choice: WorkflowReviewChoice) => Promise<void>;
     onDiscuss?: () => void;
+    onComparePlan?: (event: unknown) => Promise<void>;
     onEditPlan?: (value: JsonValue, expectedContentRevision: string) => Promise<void>;
     onRunPlan?: (value: JsonValue, expectedContentRevision: string) => Promise<void>;
     startedPlanRunId?: string | null;
@@ -145,9 +152,24 @@ const styles = StyleSheet.create((theme) => ({
     previewScroll: { maxHeight: 240 },
 }));
 
-function WorkflowWaitPresentation(props: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel'>): React.ReactElement {
+function WorkflowWaitPresentation({ serverId, ...props }: Omit<React.ComponentProps<typeof WorkflowWaitCard>, 'theme' | 'noteLabel' | 'choiceList'>
+    & Pick<WorkflowReviewCardProps, 'serverId'>): React.ReactElement {
     const { theme } = useUnistyles();
-    return <WorkflowWaitCard {...props} theme={usePluginUiTheme(theme)} noteLabel={t('workflows.review.requiredWaitNote')} />;
+    const { choices, settlement } = props.wait;
+    const selected = choices.findIndex(({ id }) => id === props.selectedId);
+    // Choices with pictures are compared as in a question; an answer shows them again, a withdrawn one has none to show.
+    const pictured = choices.some(({ picture }) => picture) && (!settlement || selected >= 0);
+    return <WorkflowWaitCard {...props} theme={usePluginUiTheme(theme)} noteLabel={t('workflows.review.requiredWaitNote')}
+        choiceList={pictured ? <AskUserQuestionChoices questionIndex={0} questionLabel={props.wait.title} multiSelect={false} prominent
+            choices={choices.map(({ label, description, picture }) => ({ label, description: description ?? '', picture }))}
+            selected={new Set(selected < 0 ? [] : [selected])} recommendedIndex={null} recorded={settlement !== undefined}
+            canInteract={!settlement && !props.disabled && props.onSelect !== undefined}
+            renderPicture={(index) => {
+                const picture = choices[index]?.picture;
+                return picture ? <QuestionKeptPicture serverId={serverId} picture={picture} role="choice" testID={`ask-user-question.picture:0:${index}`} /> : null;
+            }}
+            onToggle={(index) => { const choice = choices[index]; if (choice) props.onSelect?.(choice.id); }}
+            onSubmitKey={() => false} /> : undefined} />;
 }
 
 /** The touch key of a value edited as one field (the whole result, or a decision). */
@@ -176,16 +198,27 @@ function isLongTextField(schema: PluginJsonSchemaV2, value: unknown): boolean {
     return (schema.maxLength ?? 0) > 200 || (typeof value === 'string' && (value.includes('\n') || value.length > 80));
 }
 
-type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined; blockKind?: WorkflowProgressEnvelopeV1['blockKind']; testIDPrefix: string; scrollProps?: Pick<VirtualizedListProps<never>, 'testID' | 'style' | 'onLayout' | 'onContentSizeChange' | 'onScroll' | 'scrollEventThrottle'> }>;
+type ReviewValueProps = Readonly<{ value: JsonValue; contract: WorkflowResultContract | undefined; blockKind?: WorkflowProgressEnvelopeV1['blockKind']; definition?: WorkflowValuePresentationContext | null; testIDPrefix: string; scrollProps?: Pick<VirtualizedListProps<never>, 'testID' | 'style' | 'onLayout' | 'onContentSizeChange' | 'onScroll' | 'scrollEventThrottle'> }>;
 
 /**
- * Provider rendering and resolved values belong to execution custody. The reading projection is the
- * authored document itself, drawn by the composer's own picture: its words with each reference as the
- * inline chip the editor shows, never a separate row.
+ * What a step was given, drawn by the composer's own picture. Before it is handed over: the authored words with
+ * their chips. Afterwards a short value reads where its chip stood; longer text, a record or list, an empty value,
+ * and a value the words never mention read under their name. The rules and result contract sent around them are never shown.
  */
-function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document: WorkflowAuthoredInputV1['document']; testID: string }>): React.ReactElement {
-    const preview = React.useMemo(() => projectAuthoringDocumentPreview(document), [document]);
-    return <View testID={testID}><AgentInputDocumentPreviewText value={preview.text} references={preview.references} placeholder="" fieldInset={false} /></View>;
+function WorkflowAuthoredInputReading({ authored, definition, testIDPrefix: prefix }: Readonly<{ authored: WorkflowAuthoredInputV1; definition: WorkflowValuePresentationContext | null | undefined; testIDPrefix: string }>): React.ReactElement {
+    const received = React.useMemo(() => readWorkflowReceivedInput(authored), [authored]);
+    return <>
+        <SectionContentRow><View testID={`${prefix}-value`}>
+            <AgentInputDocumentPreviewText value={received.text} references={received.references} placeholder="" fieldInset={false} />
+        </View></SectionContentRow>
+        {received.values.map(({ key, label, reference, value }, index) => {
+            const name = label ?? (definition ? formatWorkflowValueReference(definition, reference) : null);
+            return <React.Fragment key={key}>
+                {name === null ? null : <SectionContentRow showDivider={false}><Text style={styles.secondary}>{name}</Text></SectionContentRow>}
+                <WorkflowReviewValue value={value} contract={undefined} testIDPrefix={`${prefix}-received-${index}`} />
+            </React.Fragment>;
+        })}
+    </>;
 }
 
 /**
@@ -195,7 +228,9 @@ function WorkflowAuthoredInputReading({ document, testID }: Readonly<{ document:
 const workflowResultRowKey = (row: Readonly<{ key: string }>) => row.key;
 const EMPTY_WORKFLOW_TECHNICAL_LINES: readonly TechnicalDetailsLine[] = Object.freeze([]);
 
-export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
+/** The rows a structured value reads as, each at its own height in the page or sheet that scrolls it. */
+export function WorkflowResultRows({ rows, technical, testIDPrefix: prefix, scrollProps }: Readonly<{ rows: readonly WorkflowResultReadingRow[]; technical?: React.ReactElement | null }>
+    & Pick<ReviewValueProps, 'testIDPrefix' | 'scrollProps'>): React.ReactElement {
     const renderResultRow = React.useCallback(
         ({ item: { href, key, label, text } }: Readonly<{ item: WorkflowResultReadingRow }>) => (
             <Item key={key} title={label} showChevron={false} accessoryLayout="stacked"
@@ -206,6 +241,12 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
         ),
         [prefix],
     );
+    return <VirtualizedList data={rows} keyExtractor={workflowResultRowKey} {...scrollProps}
+        {...(technical ? { ListFooterComponent: technical } : {})}
+        renderItem={renderResultRow} />;
+}
+
+export function WorkflowReviewValue({ value, contract, blockKind, definition, testIDPrefix: prefix, scrollProps }: ReviewValueProps): React.ReactElement {
     // A step's authored input reads as the words it was given, never as its wire envelope (DESIGN-17 R1).
     const authored = React.useMemo(
         () => (contract === undefined ? WorkflowAuthoredInputV1Schema.safeParse(value) : null),
@@ -236,8 +277,8 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     // A producer's nested records (ids, hashes, timestamps) wait behind Technical details, one exact value per line,
     // never joined into the page as one paragraph (DESIGN-REVIEW-DEPLOY-2 Move receipt).
     const technicalLines = React.useMemo(
-        () => (rows ? readWorkflowResultTechnicalLines(value) : EMPTY_WORKFLOW_TECHNICAL_LINES),
-        [rows, value],
+        () => (rows ? readWorkflowResultTechnicalLines(value, titles) : EMPTY_WORKFLOW_TECHNICAL_LINES),
+        [rows, titles, value],
     );
     const technical = React.useMemo(
         () => (technicalLines.length === 0 ? null : (
@@ -249,7 +290,7 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     const reading = (content: React.ReactElement) => scrollProps
         ? <ScrollView nestedScrollEnabled keyboardShouldPersistTaps="handled" {...scrollProps}>{content}</ScrollView> : content;
     if (authored?.success) {
-        return reading(<SectionContentRow><WorkflowAuthoredInputReading document={authored.data.document} testID={`${prefix}-value`} /></SectionContentRow>);
+        return reading(<WorkflowAuthoredInputReading authored={authored.data} definition={definition} testIDPrefix={prefix} />);
     }
     if (plan) return reading(<SectionContentRow><MarkdownView testID={`${prefix}-plan-document`} markdown={plan.document} /></SectionContentRow>);
     if (answerRounds) return reading(<WorkflowAnswerRounds rounds={answerRounds} testIDPrefix={prefix} />);
@@ -260,9 +301,7 @@ export function WorkflowReviewValue({ value, contract, blockKind, testIDPrefix: 
     // Rows sit at their own height in the page or sheet that scrolls them (lab run-A_completed); only a caller
     // that bounds the reading (the review card's pane, with its edge fades) passes a viewport style.
     if (rows && rows.length === 0 && technical !== null) return technical;
-    return rows ? <VirtualizedList data={rows} keyExtractor={workflowResultRowKey} {...scrollProps}
-        {...(technical === null ? {} : { ListFooterComponent: technical })}
-        renderItem={renderResultRow} />
+    return rows ? <WorkflowResultRows rows={rows} technical={technical} testIDPrefix={prefix} scrollProps={scrollProps} />
         // Without rows (a scalar, an empty list or page) it reads as its one line: an empty list says "None".
         : reading(<SectionContentRow><Text selectable variant="reading" style={styles.primary} testID={`${prefix}-value`}>{readWorkflowValueText(value)}</Text></SectionContentRow>);
 }
@@ -320,6 +359,11 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const valid = validation?.ok === true;
     const wait = props.waitForYou ? projectWorkflowWaitV1({ index: { id: props.invocationId ?? props.progress.invocationPath.blockId,
         lifecycle: props.lifecycle ?? 'waiting_for_review', contentRevision: props.contentRevision }, progress: props.progress }) : null;
+    const waitEndsAt = props.waitForYou ? props.progress.wait?.waitEndsAt : undefined;
+    const waitBody = waitEndsAt === undefined ? props.waitIdentity?.waitingLabel ?? t('workflows.review.waitBody')
+        : props.machineReachable === false ? t('workflows.review.waitBodyUntilOffline', { time: formatWorkflowWaitTime(waitEndsAt),
+            machine: props.machineName ?? t('workflows.run.technical.machine') })
+            : t('workflows.review.waitBodyUntil', { time: formatWorkflowWaitTime(waitEndsAt) });
     const hasChoices = wait !== null && wait.choices.length > 0;
     const projection = projectWorkflowResultFields(props.contract);
     const emptyWaitFields = props.waitForYou && projection.kind === 'fields' && projection.fields.length === 0;
@@ -501,21 +545,21 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
     const body = <ListPresentationProvider value="page" pageInsets="contained">{stateLine}<ItemGroup constrainToContentWidth={false} {...(title === undefined ? { header: 'none' as const } : { title })}
             {...(sourceHeadsValue ? {} : { action: headerActions })} description={props.waitForYou
             ? props.waitIdentity ? props.waitIdentity.title === undefined ? undefined
-                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : t('workflows.review.waitBody')
+                : props.waitIdentity.waitingLabel ?? [props.waitIdentity.subtitle, t('workflows.review.waitTitle')].filter(Boolean).join(' · ') : waitBody
             : editing ? t('workflows.review.editsBody') : undefined}>
             {valueHead}
             {props.waitForYou && props.waitIdentity ? <SectionContentRow>
                 {/* The card's head, as the lab's hold header reads: what is asked first, then what waiting means. */}
                 <View style={styles.head}>
                     {props.waitIdentity.prompt ? <MarkdownView testID={`${prefix}-wait-prompt`} markdown={props.waitIdentity.prompt} textStyle={styles.prompt} /> : null}
-                    {!wait?.settlement && (!props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
-                        ? <Text style={styles.secondary}>{props.waitIdentity.waitingLabel ?? t('workflows.review.waitBody')}</Text> : null}
+                    {!wait?.settlement && (waitEndsAt !== undefined || !props.waitIdentity.waitingLabel || props.waitIdentity.title === undefined)
+                        ? <Text style={styles.secondary}>{waitBody}</Text> : null}
                 </View>
             </SectionContentRow> : null}
             {props.waitForYou && props.waitIdentity?.previousResult
                 ? <WorkflowReviewValue {...props.waitIdentity.previousResult} testIDPrefix={`${prefix}-previous-result`} /> : null}
             {wait && (wait.waitKind || wait.links.length > 0 || hasChoices || wait.settlement) ? <SectionContentRow>
-                <WorkflowWaitPresentation wait={wait} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
+                <WorkflowWaitPresentation wait={wait} serverId={props.serverId} testIDPrefix={`${prefix}-wait`} note={note} disabled={blocked}
                     selectedId={selectedChoice?.id} onOpenResource={props.onOpenWaitResource}
                     onSelect={held && !props.readOnly ? (id) => {
                         if (!blocked && id !== selectedChoice?.id) updateText(serializeWorkflowReviewValue(id, props.contract));
@@ -632,7 +676,11 @@ export function WorkflowReviewCard(props: WorkflowReviewCardProps): React.ReactE
                 <Text style={styles.secondary}>{props.resultSourceLabel}</Text>
             </SectionContentRow> : null}
             {plan?.proposal !== undefined && props.planProposalPreview ? <SectionContentRow>
-                <Text style={styles.primary}>{t('workflows.review.proposal')}</Text>{props.planProposalPreview}
+                <Text style={styles.primary}>{t('workflows.review.proposal')}</Text>
+                {props.planProposalPreview}
+                {!props.readOnly && props.onComparePlan ? <RoundButton testID={`${prefix}-plan-compare`}
+                    title={t('workflows.save.compare')} size="small" display="secondary" disabled={blocked}
+                    onPress={(event) => { if (!blocked) return props.onComparePlan?.(event); }} /> : null}
             </SectionContentRow> : null}
             {props.startedPlanRunId ? <Item title={t('workflows.review.planStarted')} showChevron={false}
                 rightElement={props.onOpenPlanRun ? <RoundButton testID={`${prefix}-open-plan-run`} size="small" display="secondary"

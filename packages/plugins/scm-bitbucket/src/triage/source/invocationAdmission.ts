@@ -1,4 +1,5 @@
 import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import type {
   TriageConfiguredSourceInstanceV1,
   TriageEntryLocatorV1,
@@ -48,8 +49,13 @@ export type BitbucketEntryRouteV1 = Readonly<{
   entryId: string;
 }>;
 
+export type BitbucketAuthorizedEntry = Readonly<{
+  route: BitbucketEntryRouteV1;
+  client: BitbucketTriageApiClient;
+}>;
+
 export type BitbucketAdmittedInvocation =
-  | Readonly<{ ok: true; route: BitbucketEntryRouteV1; client: BitbucketTriageApiClient }>
+  | (BitbucketAuthorizedEntry & Readonly<{ ok: true; account: ConnectedAccountRef }>)
   | Readonly<{ ok: false; failure: TriageSourceFailureV1 }>;
 
 const KIND_NOT_DECLARED = createBitbucketFailure('unsupportedContract', 'kind-not-declared');
@@ -129,10 +135,8 @@ export async function admitBitbucketEntryInvocation(
     return { ok: false, failure: toTriageSourceFailure(LOCATOR_ROUTING_TOKEN_INVALID) };
   }
 
-  const authorized = await createAuthorizedBitbucketClient(runtime, {
-    purpose: input.instance.binding.purpose,
-    account: input.instance.binding.account,
-  });
+  const { purpose, account } = input.instance.binding;
+  const authorized = await createAuthorizedBitbucketClient(runtime, { purpose, account });
   if (!authorized.ok) return { ok: false, failure: toTriageSourceFailure(authorized.failure) };
 
   return {
@@ -145,5 +149,6 @@ export async function admitBitbucketEntryInvocation(
       entryId: input.localRef.entryId,
     }),
     client: authorized.client,
+    account,
   };
 }

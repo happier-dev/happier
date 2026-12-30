@@ -1,4 +1,5 @@
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
+import { DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -10,6 +11,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { TrackedSession } from '../types';
+import { keepScopedSessionRespawnChoices } from '../sessionRegistry';
 
 import {
   assertRequesterSessionAccountContextCurrent,
@@ -19,6 +21,7 @@ import {
   type ResolveRequesterSessionRuntimeContext,
 } from './requesterSessionCredentials';
 import { isCurrentTrackedSession, type ReadonlyTrackedSessionMap } from '@/daemon/sessions/sessionTrackingKey';
+import { readRequesterHomeWithinActionLifetime } from './requesterCurrentness';
 import { retainRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
 
 type RetainedAttribution = TrackedSession['requesterWorkAttributionV1'];
@@ -41,7 +44,8 @@ export type RequesterSessionAccountContextCustody = Readonly<{
     observeAuthorizedSessionSnapshot?: ObserveAuthorizedRequesterSessionSnapshot) => Promise<RequesterSessionRuntimeContext | null>;
   withSessionAccountContext: <T>(sessionId: string | null,
     operation: (context: RequesterSessionRuntimeContext | null) => Promise<T>,
-    retainedAttribution?: RetainedAttribution, signal?: AbortSignal, admittedRead?: SessionReadContext) => Promise<T>;
+    retainedAttribution?: RetainedAttribution, signal?: AbortSignal, admittedRead?: SessionReadContext,
+    options?: Readonly<{ waitForHome?: boolean }>) => Promise<T>;
   /**
    * For work that needs no Account of the Session's person from here: this Machine stops its process, asks its
    * runner or reads what was applied to it, and a binding uses the accounts it was made with. A Session whose
@@ -104,6 +108,26 @@ export function keepsAccountContentClosed(tracked: TrackedSession | null | undef
   const scoped = tracked?.scopedSessionRequester;
   return startsOnlyByItsPerson(tracked) && (scoped?.attribution.accountId !== custodianAccountId
     || scoped?.start !== undefined && startsWithoutRequesterAccountKeyV1(scoped.start.binding));
+}
+
+export function readScopedSessionAutomaticUsageLimitWait(
+  tracked: Pick<TrackedSession, 'scopedSessionRequester'>,
+): boolean | undefined {
+  const requester = tracked.scopedSessionRequester;
+  const binding = requester?.start?.binding;
+  if (!binding || binding.accountId === binding.custodianAccountId) return undefined;
+  return requester?.startValues?.automaticUsageLimitWait ?? (DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1.mode === 'auto_wait');
+}
+
+export async function keepScopedSessionAutomaticUsageLimitWait(tracked: TrackedSession, enabled: boolean): Promise<boolean> {
+  const before = readScopedSessionAutomaticUsageLimitWait(tracked);
+  if (before === undefined || before === enabled) return true;
+  const { happySessionId } = tracked;
+  if (!happySessionId || !await keepScopedSessionRespawnChoices(tracked.trackingKey, happySessionId, { automaticUsageLimitWait: enabled })) return false;
+  const requester = tracked.scopedSessionRequester;
+  if (!requester) return false;
+  tracked.scopedSessionRequester = { ...requester, startValues: { ...requester.startValues, automaticUsageLimitWait: enabled } };
+  return true;
 }
 
 /** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */
@@ -195,6 +219,9 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
     }
     // The credentials of this Machine's owner are never a substitute.
     if (keepsAccountContentClosed(tracked, params.externalActionAccountId)) {
+      if (retainedAttribution && !isDeepStrictEqual(readTrackedRequester(tracked, params.serverId), retainedAttribution)) {
+        throw new PluginError({ code: 'requester_session_not_current' });
+      }
       throw new PluginError({ code: refuseActionOnSessionWithoutRequesterSignInV1().errorCode, retryable: false,
         message: SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1 });
     }
@@ -205,9 +232,10 @@ export function createRequesterSessionAccountContextCustody(params: Readonly<{
     return null;
   };
   const withSessionAccountContext: RequesterSessionAccountContextCustody['withSessionAccountContext'] = async (
-    sessionId, operation, retainedAttribution, signal, admittedRead,
+    sessionId, operation, retainedAttribution, signal, admittedRead, options,
   ) => {
-    const context = await resolveSessionAccountContext(sessionId, retainedAttribution, signal, admittedRead);
+    const read = () => resolveSessionAccountContext(sessionId, retainedAttribution, signal, admittedRead);
+    const context = options?.waitForHome ? await readRequesterHomeWithinActionLifetime(read, signal) : await read();
     const releaseOperation = context ? retainRequesterSessionRuntimeContext(context) : null;
     try {
       return await operation(context);

@@ -70,6 +70,20 @@ describe('speed: three sources, never blended, no lab INP', () => {
     );
   });
 
+  it('plots only the runner named on the lab lane of a mixed history', () => {
+    const earlierPsi = { ...LAB_RUN, id: 'prior-psi', observedAt: LAB_RUN.observedAt - 2_000 };
+    const local = { ...LAB_RUN, id: 'local', source: 'local' as const, observedAt: LAB_RUN.observedAt - 1_000 };
+    const [, , lab] = speedLanes({
+      metric: 'lcp', rum: { kind: 'ready', value: RUM },
+      cwv: { kind: 'ready', value: { ...CWV, lab: [LAB_RUN, local, earlierPsi] } },
+      running: null, now: NOW,
+    });
+    expect(lab).toMatchObject({
+      source: 'PageSpeed Insights',
+      points: [{ at: earlierPsi.observedAt, value: LAB_RUN.metrics.lcp }, { at: LAB_RUN.observedAt, value: LAB_RUN.metrics.lcp }],
+    });
+  });
+
   it('keeps the other lanes when Analytics is not installed, and never shows its value as 0', () => {
     const lanes = speedLanes({
       metric: 'inp',
@@ -182,12 +196,23 @@ describe('crawl: purposes, inspection and receipts', () => {
       },
     });
     expect(view).toMatchObject({
-      verdict: 'On Google',
+      shown: true,
+      answer: 'Google can show this page',
       canonicalDiffers: true,
     });
     expect(
       view.facts.find((fact) => fact.label === 'Found in sitemap')?.value,
     ).toBe('No');
+  });
+
+  it.each([
+    [{ verdict: 'NEUTRAL', coverageState: 'Excluded by ‘noindex’ tag' }, false, 'Google doesn’t show this page'],
+    [{ verdict: 'FAIL', robotsTxtState: 'DISALLOWED' }, false, 'Google doesn’t show this page'],
+    [{ verdict: 'VERDICT_UNSPECIFIED' }, null, 'Google hasn’t said whether it shows this page'],
+  ])('answers whether Google can show the page: %j', (indexStatusResult, shown, answer) => {
+    const view = inspectionView({ indexStatusResult });
+    expect(view).toMatchObject({ shown, answer });
+    if (shown === false) expect(view.reason).toBeTruthy();
   });
 
   it('offers Retry for a 429 and never calls a 202 indexed', () => {

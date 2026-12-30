@@ -1,5 +1,5 @@
-import { webcrypto } from 'node:crypto';
-import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
+import { sha256Bytes } from '@/utils/crypto/sha256Bytes';
+import { resolveBuildCatalogServiceUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicyPluginCatalog } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 import type { createRegistryHostV1, RegistryRemoteSourceDescriptorV1, RegistrySourceDescriptorV1, RegistryHostDepsV1, RegistryHttpResultV1, RegistryHttpV1 } from '@happier-dev/protocol/registries';
@@ -91,7 +91,7 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
       }
     }
     const sources = listRegistrySourcesV1({ record: read.record.value, pluginSources: [...pluginSources.values()],
-      communitySource: createHappierCommunitySourceV1(resolveBuildAccountServiceUrl(configuration.buildDefaultProfile)),
+      communitySource: createHappierCommunitySourceV1(resolveBuildCatalogServiceUrl(configuration.buildDefaultProfile, configuration.publicReleaseRing)),
       homeCommunitySource,
       organizationCatalog: getOrganizationPolicyPluginCatalog(configuration.organizationPolicy),
     });
@@ -261,7 +261,7 @@ export function createCliRegistryHostV1(input:Readonly<{credentials?:StoredCrede
     };
   };
   const createFetchContext = (resolve: typeof resolveToken) => ({ signal: input.signal,
-    sha256Bytes: async (bytes: Uint8Array) => new Uint8Array(await webcrypto.subtle.digest('SHA-256', new Uint8Array(bytes))),
+    sha256Bytes,
     withAppCatalog: createAppCatalogReadsV1(scopeKey, {
       http: createLazyHttp({resolveToken:resolve}), signal: input.signal,
     }),

@@ -1,4 +1,4 @@
-import type { SessionSummaryShardV1, SessionSynopsisV1 } from '@happier-dev/protocol';
+import type { MemoryHintCommit } from './memoryIndexerBoundary';
 
 import type { SummaryShardIndexDbHandle } from './summaryShardIndexDb';
 import { buildMemorySummaryShardWindows } from './hints/buildMemorySummaryShardWindows';
@@ -54,13 +54,10 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
   tier1: SummaryShardIndexDbHandle;
   settings: SyncMemoryHintsSettings;
   now: () => number;
-  fetchRecentIndexableItems: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<MemoryIndexableTranscriptItem[]>;
+  fetchRecentIndexableItems: (sessionId: string, signal?: AbortSignal, afterSeq?: number) => Promise<
+    Pick<MemoryHintCommit, 'sessionEncryptionMode'> & { items: MemoryIndexableTranscriptItem[] }>;
   runSummarizer: ((prompt: string, sessionId: string, signal?: AbortSignal) => Promise<string>) | null;
-  commitArtifacts: (args: Readonly<{
-    sessionId: string;
-    shardPayload: SessionSummaryShardV1;
-    synopsisPayload: SessionSynopsisV1 | null;
-  }>, signal?: AbortSignal) => Promise<void>;
+  commitArtifacts: (args: MemoryHintCommit, signal?: AbortSignal) => Promise<void>;
   signal?: AbortSignal;
   onDeferred?: (atMs: number) => void;
 }>): Promise<void> {
@@ -124,7 +121,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
     if (!forceSnapshot && observedSeq === 0 && appliedSeq === 0) continue;
     if (!forceSnapshot && fullCoverage && observedSeq !== undefined && observedSeq <= appliedSeq) continue;
     const afterSeq = !forceSnapshot && fullCoverage && appliedSeq > 0 ? appliedSeq : undefined;
-    const items = await params.fetchRecentIndexableItems(sessionId, params.signal, afterSeq);
+    const { items, sessionEncryptionMode } = await params.fetchRecentIndexableItems(sessionId, params.signal, afterSeq);
     params.signal?.throwIfAborted();
     if (forceSnapshot) {
       // Read the current source first; same-sequence edits invalidate committed
@@ -238,7 +235,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
           items: window.items,
           previousSynopsis: null,
           budgets: {
-            windowSizeMessages: targetShardMessages,
+            windowSizeMessages: window.items.length,
             maxShardChars,
           },
           hintSettings: {
@@ -291,6 +288,7 @@ export async function syncMemoryHintsForSessionsOnce(params: Readonly<{
         params.signal?.throwIfAborted();
         await params.commitArtifacts({
           sessionId,
+          sessionEncryptionMode,
           shardPayload: searchableShardPayload,
           synopsisPayload: generated.synopsis?.payload ?? null,
         }, params.signal);

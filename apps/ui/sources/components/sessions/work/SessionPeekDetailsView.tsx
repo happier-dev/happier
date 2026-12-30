@@ -158,7 +158,9 @@ const SessionPeekHeader = React.memo(function SessionPeekHeader(
               compact
               anchorRef={followAnchorRef}
               open={follow.open}
-              onPress={() => follow.openEditor({ address: { serverId: props.serverId!, sessionId: props.sessionId }, archived })}
+              onPress={(focusReturnRef, openerTestId) => follow.openEditor({
+                address: { serverId: props.serverId!, sessionId: props.sessionId }, archived,
+              }, focusReturnRef, openerTestId)}
             />
           ) : null}
           {follow.editor}

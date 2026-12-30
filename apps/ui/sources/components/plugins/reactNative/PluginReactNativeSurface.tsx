@@ -780,6 +780,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const replacementProbe = promotesInPlace ? null : candidateProbe;
 
     if (canonicalRenderContextDiagnostic) {
+        if (props.targetedFallback !== undefined) return <>{props.targetedFallback}</>;
         return (
             <PluginReactNativeUnavailable
                 statePresentation={props.statePresentation}
@@ -794,11 +795,19 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         return <>{props.targetedFallback}</>;
     }
     if (codeRefused && isComposerRegionMount(props.renderContext.surface.mount)) return <></>;
+    const mount = props.renderContext.surface.mount;
+    const hasVisibleDetailFallback = mount.kind === 'embedded' && mount.role === 'detail'
+        && props.targetedFallback != null;
+    const showDetailLoadRecovery = hasVisibleDetailFallback && shouldOfferRetry
+        && (quarantinedFailure === 'load_error' || localFailure?.includes('load_error') === true);
     if (
         props.decision.state !== 'load'
         || (artifactFailed && !retainedModule)
         || !loadPolicy.canLoad
     ) {
+        if (props.targetedFallback !== undefined && !showDetailLoadRecovery) {
+            return <>{props.targetedFallback}{candidateProbe}</>;
+        }
         return (
             <>
             <PluginReactNativeUnavailable
@@ -837,7 +846,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     && !isEphemeralInputMount(props.renderContext.surface.mount)
                     ? null
                     : <PluginSurfaceFallback testID="plugin-rn-ui-loading" state="loading" />
-            ) : (
+            ) : props.targetedFallback !== undefined && !(hasVisibleDetailFallback && retrying) ? props.targetedFallback : (
                 <PluginReactNativeUnavailable
                     statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}
@@ -892,7 +901,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
             </PluginSurfaceInteractionBoundary>
         </PluginUiBoundary>
     );
-    if (!artifactFailed || !retainedModule) return <>{surface}{replacementProbe}</>;
+    if (!artifactFailed || !retainedModule || props.targetedFallback === null) return <>{surface}{replacementProbe}</>;
 
     const retainedPresentation = resolvePluginSurfaceStatePresentation({
         state: 'failedRetry',

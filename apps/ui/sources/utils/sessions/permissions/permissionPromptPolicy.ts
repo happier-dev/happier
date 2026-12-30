@@ -1,4 +1,5 @@
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { normalizeToolNameForView } from '@/components/tools/normalization/policy/normalizeToolNameForView';
 
 export type PermissionPromptSurfaceSetting = 'composer' | 'transcript' | 'both';
 
@@ -9,9 +10,11 @@ export type ResolvedPermissionPromptSurface = 'composer' | 'transcript';
  *
  * Note: legacy setting value `'both'` is treated as `'composer'` to keep the most actionable
  * prompt near the input on mobile and avoid rendering two full PermissionFooters.
+ *
+ * A plan is read and answered whole in the conversation, so the message field stays free for changing it.
  */
-export function resolvePermissionPromptSurface(setting: unknown): ResolvedPermissionPromptSurface {
-    return setting === 'transcript' ? 'transcript' : 'composer';
+export function resolvePermissionPromptSurface(setting: unknown, toolName?: string): ResolvedPermissionPromptSurface {
+    return setting === 'transcript' || (toolName !== undefined && normalizeToolNameForView(toolName) === 'ExitPlanMode') ? 'transcript' : 'composer';
 }
 
 export function shouldShowGenericPermissionPromptForToolName(toolName: string): boolean {

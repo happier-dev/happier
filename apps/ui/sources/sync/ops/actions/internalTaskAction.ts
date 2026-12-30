@@ -1,3 +1,6 @@
+import type { WorkSpendingLimitCheckInputV1 } from '@happier-dev/protocol/usage/workSpendingLimitV1';
+import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
+import { fetchSessionListPageCompat } from '@/sync/engine/sessions/sessionHttpCompat';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { InternalTaskActionId, InternalTaskActionOutput } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -7,9 +10,11 @@ import { createTodoAccountKvTransport } from '@/sync/domains/todos/todoAccountKv
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
 import { bindAccountEncryptionObservation, readAccountEncryptionObservationBinding } from '@/sync/http/accountEncryptionObservationBinding';
 import { sync } from '@/sync/sync';
+import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiTaskResourceOptions } from '@/sync/domains/todos/taskResourceTransport';
+import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { LazyActionAccountContext } from './actionAccountContext';
 
 function captureActiveTaskAccount(signal?: AbortSignal) {
@@ -34,9 +39,54 @@ function captureActiveTaskAccount(signal?: AbortSignal) {
   return { scope: lifetime.scope, credentials, request, requireCurrent };
 }
 
+/** The Task operation reports a failed request by its code, so an unreachable Home gets its own. */
+function nameUnreachableHome(request: ServerFetch, credentials: AuthCredentials): ServerFetch {
+  const named: ServerFetch = async (path, init, options) => {
+    try { return await request(path, init, options); }
+    catch (error) {
+      const code = readServerUnreachableFetchCode(error);
+      throw code === null ? error : Object.assign(new TypeError('Failed to fetch', { cause: error }), { code });
+    }
+  };
+  bindAccountEncryptionObservation(named, readAccountEncryptionObservationBinding(request, credentials) ?? undefined);
+  return named;
+}
+
+export async function readTaskSpendingSessionMembers(account: LazyActionAccountContext, check: WorkSpendingLimitCheckInputV1,
+  signal?: AbortSignal): Promise<WorkSpendingLimitCheckInputV1> {
+  const { leadSessionId } = check;
+  if (leadSessionId === undefined) return check;
+  const sessionIds = new Set(check.members.map(member => member.sessionId));
+  let omitsOtherAccounts = check.omitsOtherAccounts;
+  const storageKinds = ['active', 'archived'] as const;
+  const outcomes = await Promise.allSettled(storageKinds.map(storage => account.withAccountEncryptionReadRequest(signal, async request => {
+    let cursor: string | null = null;
+    do {
+      const page = await fetchSessionListPageCompat({
+        request, token: account.credentials.token, credentials: account.credentials, serverId: account.serverId,
+        source: { kind: 'query', allowV1Fallback: false, body: {
+          v: 1, storage, includeInactive: true, scope: 'all_accessible', attention: 'any',
+          audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, underSessionId: leadSessionId,
+        } },
+        cursor, limit: SESSION_LIST_PAGE_MAX_LIMIT,
+      });
+      if (page.metadataUpgradeRequiredCount > 0 || page.membershipUnavailableReason) omitsOtherAccounts = true;
+      for (const row of page.sessions) {
+        if (row.effectiveAccess?.level === 'owner') sessionIds.add(row.id);
+        else omitsOtherAccounts = true;
+      }
+      cursor = page.nextCursor;
+    } while (cursor);
+  })));
+  signal?.throwIfAborted();
+  account.assertCurrent();
+  return { ...check, members: [...sessionIds].map(sessionId => ({ kind: 'session', sessionId })),
+    omitsOtherAccounts: omitsOtherAccounts || outcomes.some(outcome => outcome.status === 'rejected') };
+}
+
 export async function executeInternalTaskHostAction(args: Readonly<{
   actionId: InternalTaskActionId; input: unknown; shares?: ItemSharesV1; signal?: AbortSignal;
-}>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
+}> & Pick<Parameters<typeof executeInternalTaskAction>[0], 'acceptanceAuthor' | 'readAcceptanceBasis' | 'spending'>, admittedAccount?: LazyActionAccountContext): Promise<InternalTaskActionOutput> {
   const account = admittedAccount ? {
     scope: admittedAccount.accountLifetime.scope, credentials: admittedAccount.credentials, request: admittedAccount.request,
     requireCurrent: () => { args.signal?.throwIfAborted(); admittedAccount.assertCurrent(); },
@@ -44,7 +94,7 @@ export async function executeInternalTaskHostAction(args: Readonly<{
   } : captureActiveTaskAccount(args.signal);
   if (!account) return { status: 'unavailable' };
   const { scope, ...transport } = account;
-  const options = { ...transport, ...scope, signal: args.signal };
+  const options = { ...transport, request: nameUnreachableHome(transport.request, transport.credentials), ...scope, signal: args.signal };
   return executeInternalTaskAction({ ...args, scope, requireCurrent: transport.requireCurrent, createId: randomUUID,
     port: createTodoAccountKvTransport(options),
     resources: createUiTaskResourceOptions(options),

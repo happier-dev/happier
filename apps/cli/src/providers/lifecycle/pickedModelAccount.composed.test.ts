@@ -413,8 +413,8 @@ describe('one model on two accounts of the same service', () => {
         try {
           await expect(runWithServerHttpBaseUrl('https://home.example.test', () => setEffort({
             ...request, valueId: 'unoffered',
-          }))).rejects.toMatchObject({ rpcErrorCode: 'invalid_parameters' });
-          expect(log).toHaveBeenCalledWith('[API] session_config_option_choice_not_offered', { code: 'invalid_parameters' });
+          }))).rejects.toMatchObject({ rpcErrorCode: 'session_config_option_choice_not_offered' });
+          expect(log).toHaveBeenCalledWith('[API] session_config_option_choice_not_offered', { code: 'session_config_option_choice_not_offered' });
         } finally {
           log.mockRestore();
         }

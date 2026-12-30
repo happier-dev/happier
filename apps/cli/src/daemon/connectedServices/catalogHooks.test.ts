@@ -142,7 +142,7 @@ describe('connected-service catalog hooks', () => {
   });
 
   it.each([
-    ['codex', 'happier.agent.codex/openai-codex', 'supported_in_turn'],
+    ['codex', 'happier.agent.codex/openai-codex', 'supported'],
     ['codex', 'happier.agent.codex/openai-codex-access-token', 'unsupported'],
     ['codex', 'happier.agent.kimi/kimi-code', 'unsupported'],
     ['codex', 'happier.voice.openai/openai', 'unsupported'],

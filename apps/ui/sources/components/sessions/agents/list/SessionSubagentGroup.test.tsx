@@ -38,6 +38,41 @@ vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
 describe('SessionSubagentGroup', () => {
+    it('offers one Run details route and keeps Shutdown for a teammate without a route', async () => {
+        const { SessionSubagentGroup } = await import('./SessionSubagentGroup');
+        const { useSessionWorkOpeners } = await import('@/components/sessions/work/useSessionWorkOpeners');
+        const run = createSessionAgentActivityRowForTest({
+            id: 'execution_run:review', kind: 'execution_run', status: 'running', display: { title: 'Review' },
+            transcript: {}, runRef: { runId: 'review' }, recipient: null, timestamps: {},
+            capabilities: { canOpen: true, canSend: false, canStop: true, canLaunchChild: false, canDelete: false, canOpenAdvancedRun: true },
+        });
+        const teammate = createSessionAgentActivityRowForTest({
+            id: 'agent_team_member:qa-team:alpha', kind: 'agent_team_member', status: 'running',
+            display: { title: 'alpha', groupKey: 'qa-team' }, transcript: {}, timestamps: {},
+            recipient: { kind: 'agent_team_member', teamId: 'qa-team', memberId: 'alpha@qa-team' },
+            capabilities: { canOpen: false, canSend: true, canStop: false, canLaunchChild: false, canDelete: true, canOpenAdvancedRun: false },
+        });
+        const rows = [run, teammate];
+        function WorkRoster() {
+            const openers = useSessionWorkOpeners({
+                sessionId: 's1', serverId: 'work-home', scopeId: 'session:s1', subagents: rows.map(row => row.subagent),
+            });
+            return <SessionSubagentGroup sessionId="s1" serverId="work-home" label="qa-team"
+                rows={rows} activityPreviewById={new Map()} onOpenPreview={openers.openSubagentPreview}
+                readFullPress={openers.readSubagentFullPress} />;
+        }
+        const screen = await renderScreen(<WorkRoster />);
+        try {
+            const menuItems = (id: string) => screen.tree.findAllByProps({ testID: `session-subagent-actions:${id}` })
+                .find(node => typeof node.props.onSelect === 'function')?.props.items;
+            expect(menuItems(run.subagent.id)).toEqual([
+                expect.objectContaining({ id: 'open-full', title: 'session.subagents.panel.openAdvancedRun' }),
+                expect.objectContaining({ id: 'stop' }),
+            ]);
+            expect(menuItems(teammate.subagent.id)).toEqual([expect.objectContaining({ id: 'delete' })]);
+        } finally { await screen.unmount(); }
+    });
+
     describe.each([
         { command: 'delete', menuId: 'session-subagent-actions:agent_team_member:qa-team:alpha', kind: 'agent_team_member_delete' },
         { command: 'delete-team', menuId: 'session-subagent-team-actions:qa-team', kind: 'agent_team_delete' },
@@ -89,7 +124,7 @@ describe('SessionSubagentGroup', () => {
                     });
                     const screen = await renderScreen(<SessionSubagentGroup
                         sessionId="s1" serverId={home.serverId} label="qa-team" rows={[row]} activityPreviewById={new Map()}
-                        onOpenPreview={vi.fn()} onOpenFull={vi.fn()} onOpenAdvanced={vi.fn()} />);
+                        onOpenPreview={vi.fn()} readFullPress={() => null} />);
                     try {
                         alert.mockClear();
                         const menu = screen.tree.findAllByProps({ testID: menuId })
@@ -126,7 +161,7 @@ describe('SessionSubagentGroup', () => {
         const openHelper = vi.fn();
         const screen = await renderScreen(<SessionSubagentGroup
             sessionId="s1" label={null} rows={[createUnloadedRunHelperForTest()]} activityPreviewById={new Map()}
-            onOpenPreview={openHelper} onOpenFull={openHelper} onOpenAdvanced={openHelper}
+            onOpenPreview={openHelper} readFullPress={() => openHelper}
             readParentRunPress={runId => runId === 'run_parent' ? openRun : undefined} />);
 
         await screen.pressByTestIdAsync('session-subagent-row:subagent:helper');
@@ -165,8 +200,7 @@ describe('SessionSubagentGroup', () => {
                     rows={subagents.map((subagent) => createSessionAgentActivityRowForTest(subagent))}
                     activityPreviewById={new Map()}
                     onOpenPreview={vi.fn()}
-                    onOpenFull={vi.fn()}
-                    onOpenAdvanced={vi.fn()}
+                    readFullPress={() => null}
                 />)).tree;
 
         // Team operations live in the team's quiet menu, not as buttons on its label (lab AG1).
@@ -216,8 +250,7 @@ describe('SessionSubagentGroup', () => {
                     rows={subagents.map((subagent) => createSessionAgentActivityRowForTest(subagent))}
                     activityPreviewById={new Map()}
                     onOpenPreview={vi.fn()}
-                    onOpenFull={vi.fn()}
-                    onOpenAdvanced={vi.fn()}
+                    readFullPress={() => null}
                 />)).tree;
 
         const text = JSON.stringify(tree!.toJSON());
@@ -251,8 +284,7 @@ describe('SessionSubagentGroup', () => {
                     rows={subagents.map((subagent) => createSessionAgentActivityRowForTest(subagent))}
                     activityPreviewById={new Map()}
                     onOpenPreview={vi.fn()}
-                    onOpenFull={vi.fn()}
-                    onOpenAdvanced={vi.fn()}
+                    readFullPress={() => null}
                     onLaunchTeammate={launchTeammateSpy}
                 />)).tree;
 

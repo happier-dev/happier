@@ -383,7 +383,7 @@ describe('ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore', () => {
     expect(selected.excluded).toContainEqual({
       profileId: 'primary',
       reason: 'quota_exhausted',
-      retryAtMs: 1_000,
+      retryAtMs: 3_000,
     });
   });
 

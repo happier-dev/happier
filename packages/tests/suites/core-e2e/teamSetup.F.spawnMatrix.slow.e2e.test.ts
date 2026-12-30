@@ -6,11 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { isRecord } from '@happier-dev/protocol/common/records';
-import { ActionExecuteResultSchema, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SessionSpawnNewActionResultV1Schema, SessionSpawnNewResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
 import { HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -19,10 +18,12 @@ import { ActionPolicyOutputSchemas } from '@happier-dev/protocol/actions/actionP
 import { BotTemplateDraftResultV1Schema, BotTemplateInstantiateResultV1Schema, BotTemplateReleaseResultV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { WorkflowDefinitionCreateResultV1Schema, WorkflowRunStartResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartFailureDetailsV1Schema, ExecutionRunStartResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
-import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { accountApiTokenLabelBindingV1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { EXTERNAL_ACTION_HTTP_BODY_HEADER_V1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { readOwnAccountXWingPublicKey } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
@@ -37,9 +38,6 @@ import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/p
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { resolveProfiledActionsSettingsV1, type ApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { projectVoiceActionExecutionResult } from '../../../../apps/ui/sources/voice/tools/voiceActionResult';
-import { readDaemonDiagnostics } from '../../src/testkit/daemon/daemon';
-import { redactHarnessLogText } from '../../src/testkit/process/harnessLogRedaction';
-import { readSessionSpawnNewFailure } from '@happier-tests/ui-action-client';
 import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { buildTestAccountCliAuthCredentials } from '../../src/testkit/cliAuth';
@@ -240,9 +238,10 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     }
     const tokenId = randomUUID();
     const label = await prepareCliPrivateLabel({ endpoint: fixture.server.baseUrl, token: account.credentials.token,
-      accountId, accountMode: 'e2ee',
-      recipientCensusPath: '/v1/account/private-labels/recipient-census',
-      binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Matrix PAT' });
+      accountId, accountMode: 'e2ee', homeId: fixture.serverId,
+      readXWingPublicKey: () => readOwnAccountXWingPublicKey(account.credentials),
+      recipientCensusPath: PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+      binding: accountApiTokenLabelBindingV1(tokenId), value: 'Matrix PAT' });
     const token = await account.executeAsPerson('account.apiTokens.create', { tokenId, label, grant: API_TOKEN_FULL_GRANT_V1 });
     if (!token.ok) throw new Error(`Matrix PAT: ${token.errorCode}`);
     actor.pat = AccountApiTokensCreateActionOutputV1Schema.parse(token.result).token;
@@ -290,8 +289,7 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
             directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
             projectContext: { sourceRef: sharedSource } }, randomUUID()));
           const execution = ActionExecuteResultSchema.parse(projectVoiceActionExecutionResult('session.spawn_new', reply));
-          if (!execution.ok) throw new Error(`Voice ${form} native launch refused: ${execution.errorCode}`,
-            { cause: readSessionSpawnNewFailure(execution) });
+          if (!execution.ok) throw new Error(`Voice ${form} native launch refused: ${execution.errorCode} (${execution.failureCause?.phase ?? 'no phase'})`);
           const created = SessionSpawnNewActionResultV1Schema.parse(execution.result);
           expect(created.type).toBe('success');
           if (created.type !== 'success') throw new Error('Voice native launch did not settle');
@@ -355,10 +353,10 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
     }
     const censusOffset = (await readFile(requestCensusPath)).length;
     const expectedProfile = {
-      personal: entry === 'pat' ? homeProfile : personalProfile,
+      personal: personalProfile,
       team: teamProfile,
       'project-defaults': projectProfile,
-      'signed-home': entry === 'pat' ? null : homeProfile,
+      'signed-home': homeProfile,
       'read-only-member': projectProfile,
     }[context];
     const expectedDerived = context === 'team' || context === 'project-defaults' || context === 'read-only-member';
@@ -367,13 +365,13 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       const requests = census ? census.split('\n').map(line => JSON.parse(line) as {
         kind: 'home' | 'privateRows'; signed: boolean; statusCode: number;
       }) : [];
-      const sawSignedHomeRead = requests.some(request => request.kind === 'home' && request.statusCode === 200 && request.signed);
-      if (context === 'signed-home' && (entry === 'action' || entry === 'daemon-credential')) {
-        expect(sawSignedHomeRead, `Home session-defaults transport: ${JSON.stringify(requests)}`).toBe(true);
+      const homeReads = requests.filter(request => request.kind === 'home');
+      if (context === 'signed-home' && entry === 'daemon-credential') {
+        // The daemon can use a caught-up Account feed. Person Actions may read this projection with Account authentication.
+        expect(homeReads.filter(request => request.statusCode === 200 && !request.signed)).toEqual([]);
       }
-      if (context === 'signed-home' && entry === 'mcp') expect(requests.some(request => request.kind === 'home')).toBe(false);
-      if (context === 'signed-home' && entry === 'pat') expect(sawSignedHomeRead).toBe(false);
-      if (entry === 'pat') expect(requests.filter(request => request.kind === 'privateRows')).toEqual([]);
+      if (context === 'signed-home' && entry === 'mcp') expect(homeReads).toEqual([]);
+      if (entry === 'pat') expect(requests).toEqual([]);
     }
     async function executeSignedSpawn(credentials: Account['credentials']) {
       return dispatchOriginalAccountAction({
@@ -470,53 +468,12 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       await assertRequestCustody();
       return;
     } else {
-      async function executeObservedVoiceSpawn(): Promise<unknown> {
-        const transport = await import('../../../../apps/ui/sources/sync/api/externalActionAccountTransport');
-        const execute = transport.executeOriginalAccountMachineAction;
-        // Observe the genuine network boundary and delegate every call to its
-        // real implementation, including encryption, admission and reply decoding.
-        const observation = vi.spyOn(transport, 'executeOriginalAccountMachineAction').mockImplementation(async params => {
-          const parsed = SessionSpawnNewActionInputV2Schema.safeParse(params.input);
-          const selection = parsed.success ? {
-            executionTarget: parsed.data.executionTarget, projectContext: parsed.data.projectContext,
-            agentTarget: parsed.data.agentTarget, directory: parsed.data.directory,
-            permissionMode: parsed.data.permissionMode, modelSelection: parsed.data.modelSelection,
-            configuration: { model: parsed.data.configuration?.model, permissionIntent: parsed.data.configuration?.permissionIntent },
-            approvalProfileId: parsed.data.approvalProfileId, sessionPlacement: parsed.data.sessionPlacement,
-          } : { invalidInput: parsed.error.issues.map(issue => ({ code: issue.code, path: issue.path })) };
-          const request = { actionId: params.actionId, homeId: params.account.serverIdentityId,
-            machineId: params.machineId, authority: params.authority, callerKind: params.actionCaller?.kind, selection };
-          try {
-            const reply = await execute(params);
-            console.info('[F Voice receiving transport]', redactHarnessLogText(JSON.stringify({ request,
-              reply: reply ? { ok: reply.ok, ...(!reply.ok ? { errorCode: reply.errorCode,
-                failureCause: reply.failureCause } : {}), spawnFailure: readSessionSpawnNewFailure(reply) } : null })));
-            return reply;
-          } catch (error) {
-            console.info('[F Voice receiving transport]', redactHarnessLogText(JSON.stringify({ request,
-              thrown: readUnexpectedActionErrorDiagnosticV1(error) })));
-            throw error;
-          }
-        });
-        try {
-          const reply: unknown = JSON.parse(await member.executeViaVoiceSpawn(input));
-          console.info('[F Voice public settlement]', redactHarnessLogText(JSON.stringify({ authored: input,
-            spawnFailure: readSessionSpawnNewFailure(projectVoiceActionExecutionResult('session.spawn_new', reply)) })));
-          return reply;
-        }
-        finally { observation.mockRestore(); }
-      }
-      const result = entry === 'voice' ? await executeObservedVoiceSpawn()
+      const result: unknown = entry === 'voice' ? JSON.parse(await member.executeViaVoiceSpawn(input))
         : entry === 'mcp' ? await fixture.executeSessionMcpAction(member, {
           sessionId: mcpCaller?.sessionId ?? actor.controlSessionId, logPath: actor.agentLogPath,
         }, 'session.spawn_new', input)
         : entry === 'ui' ? await submitUiNewSession(member, machine, input)
         : entry === 'daemon-credential' ? await executeSignedSpawn(member.credentials)
-        : entry === 'action' && context === 'signed-home' ? await (async () => {
-          const credentials = decodeStoredCredentials(member.uiCredentials);
-          if (!credentials) throw new Error('Original Account credentials unavailable');
-          return executeSignedSpawn(credentials);
-        })()
         : entry === 'template' ? await member.executeReviewed('template.instantiate', {
           source: templateSource, expectedVersion: '1.0.0', creation: { ...input, creationKey: randomUUID() } })
         : entry === 'pat' ? await (async () => {
@@ -528,14 +485,17 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
         })() : await member.executeAsPerson('session.spawn_new', input);
       const execution = ActionExecuteResultSchema.parse(entry === 'voice'
         ? projectVoiceActionExecutionResult('session.spawn_new', result) : result);
+      if (entry === 'pat') {
+        expect(execution).toMatchObject({ ok: false, errorCode: 'client_required', effectAttempted: false });
+        await assertRequestCustody();
+        return;
+      }
       if (readOnlyMcp) {
         expect(execution).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
         return;
       }
       if (!execution.ok) {
-        throw new Error(`Spawn refused: ${execution.errorCode} (${execution.failureCause?.phase ?? 'no phase'}); `
-          + `daemon=${JSON.stringify(await readDaemonDiagnostics(machine.daemon))}`,
-          { cause: execution.failureCause });
+        throw new Error(`Spawn refused: ${execution.errorCode} (${execution.failureCause?.phase ?? 'no phase'})`);
       }
       const resultSchema = entry === 'template' ? BotTemplateInstantiateResultV1Schema
         : entry === 'ui' ? SessionSpawnNewResultV1Schema : SessionSpawnNewActionResultV1Schema;
@@ -544,7 +504,6 @@ describe('TS.F.spawnMatrix: creation entry × defaults context', () => {
       if (created.type !== 'success') throw new Error('Spawn did not settle');
       sessionId = created.sessionId;
     }
-    // PAT has no private requester box and therefore cannot read For me.
     const metadata = await member.readSessionMetadata(sessionId);
     expect(metadata.machineId).toBe(machine.target.machineId);
     const defaultsRequests = (await readFile(requestCensusPath)).subarray(censusOffset).toString('utf8').trim();

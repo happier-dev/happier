@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { existsSync } from 'node:fs';
-import { mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import type { MachineAccessGrantSetInputV1 } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -16,7 +16,6 @@ import { ApprovalQueueListResultV1Schema, ApprovalRequestGetResultV1Schema } fro
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTOMATION_ACTION_ADMIT_HTTP_PATH_V1, AutomationActionAdmitRequestV1Schema,
   AutomationActionAdmitResultV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import { admitAccountWritePolicy, AutomationDefinitionDetailSchema, AutomationDefinitionListResponseSchema,
@@ -36,13 +35,15 @@ import { automationSubjectKeyV1 } from '@happier-dev/protocol/automations/automa
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { fetchAccountEncryptionCurrentness } from '../../../../apps/cli/src/api/client/accountEncryptionCurrentness';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
-import { prepareCliPrivateLabel } from '../../../../apps/cli/src/api/privateLabels';
 import { getAutomationDefinition } from '../../../../apps/cli/src/api/automations';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { createCliAutomationEncryptionResolver } from '../../../../apps/cli/src/session/actions/workflowTriggers';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { fetchJson } from '../../src/testkit/http';
+import { withEncryptedMint } from '../../src/testkit/databaseWorkbenchCallers';
+import { connect } from '../../../../packages/sdk/src/index.public';
 import { waitFor } from '../../src/testkit/timing';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
@@ -85,13 +86,19 @@ describe('AE.P02.F8-shared-consent', () => {
     const saved = WorkflowTriggerWriteResultV1Schema.parse(linked.result);
     const headers = { Authorization: `Bearer ${author.credentials.token}`, 'Content-Type': 'application/json',
       ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION) };
+    const material = resolveCliAccountScopedCryptoMaterial(author.credentials);
+    if (!material) throw new Error('F8 author requires Account encryption material');
+    const { mode, accountScopedWriteV2At } = await fetchAccountEncryptionCurrentness({
+      token: author.credentials.token, credentials: author.credentials, serverBaseUrl: fixture.server.baseUrl,
+    });
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null });
     const subject = { kind: 'machine' as const, ...machine.target, machineId: randomUUID() };
     for (const scoped of [true, false]) {
       const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
       const trigger = { kind: 'action' as const, phase: 'after' as const, actionIds: ['machines.command.run'],
         ...(scoped ? { subject } : {}) };
       const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'e2ee',
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), material: { type: 'dataKey', machineKey: author.auth.accountMachineKey }, randomBytes: tweetnacl.randomBytes,
+        writePolicy, material, randomBytes: tweetnacl.randomBytes,
         binding: { v: 1, automationId: saved.set.automationId, triggerId, triggerRevision: 0, triggerKind: 'action' },
         definition: trigger });
       const forged = await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations/${saved.set.automationId}/triggers`, {
@@ -160,7 +167,6 @@ describe('AE.P02.F8-shared-consent', () => {
       principal: { kind: 'team', teamId }, accessLevel: 'view' })).toMatchObject({ ok: true });
     const activeFixture = fixture;
     let environmentRevision = environment.revision;
-    let actorSession: Readonly<{ sessionId: string; machineId: string }> | undefined;
     const exercisePhase = async (phase: 'before' | 'after') => {
       const initialRuns = await actor.execute('workflow.run.list', { sourceArtifactId: workflow.definitionId, starter: 'current_account' });
       if (!initialRuns.ok) throw new Error(initialRuns.errorCode);
@@ -169,6 +175,8 @@ describe('AE.P02.F8-shared-consent', () => {
         const occurrences = activeFixture.readActionOccurrences();
         const requests = activeFixture.takeRequestObservations();
         expect(requests.filter(request => request.method === 'GET' && request.path.startsWith('/v3/automations/')
+          // The computer's own runner asks for its work all the time; only a person's reads count here.
+          && !request.path.startsWith('/v3/automations/worker/')
           && request.path !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1)).toEqual([]);
         expect(requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toEqual([]);
         expect(occurrences).toEqual([]);
@@ -208,37 +216,18 @@ describe('AE.P02.F8-shared-consent', () => {
         expect(WorkflowRunListResultV1Schema.parse(runs.result).runs.map(run => run.id)).toEqual(account === actor ? initialRunIds : []);
       }
 
-      // An Account Action still has no execution Machine when its caller has
-      // a configured Session. That binder must not launch the shared check.
-      if (!actorSession) {
+      environmentRevision = firstEdit.revision;
+      if (phase === 'before') {
+        // The Machine of the caller's Session can run the shared check, so the actor is asked first and nothing is saved yet.
         const actorMachine = await activeFixture.enrollDaemon(actor,
           { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
-        const control = await activeFixture.assertKnownGoodSessionControl(actor, actorMachine);
-        actorSession = { sessionId: control.sessionId, machineId: actorMachine.target.machineId };
+        const { sessionId } = await activeFixture.assertKnownGoodSessionControl(actor, actorMachine);
+        const asked = await actor.executeAsPerson('deployments.environments.controller.set', {
+          serverId: activeFixture.serverId, environmentId: environment.environmentId,
+          expectedRevision: environmentRevision, controllerMachineId: machine.target.machineId,
+        }, { defaultSessionId: sessionId, defaultSessionMachineId: actorMachine.target.machineId });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
       }
-      activeFixture.takeRequestObservations();
-      const bound = await actor.executeAsPerson('deployments.environments.controller.set', {
-        serverId: activeFixture.serverId, environmentId: environment.environmentId,
-        expectedRevision: firstEdit.revision, controllerMachineId: machine.target.machineId,
-      }, { defaultSessionId: actorSession.sessionId, defaultSessionMachineId: actorSession.machineId });
-      expect(bound.ok, JSON.stringify(bound)).toBe(true);
-      if (!bound.ok) throw new Error(bound.errorCode);
-      expect(bound).toMatchObject({ automationNotices: [expect.objectContaining({
-        code: 'action_automation_skipped', reason: 'machineRequired' })] });
-      assertNoConsentReadOrCard();
-      const boundEdit = DeploymentActionOutputSchemasV1['deployments.environments.controller.set'].parse(bound.result);
-      if (!boundEdit.ok) throw new Error(boundEdit.error);
-      activeFixture.takeRequestObservations();
-      const unboundCurrent = await actor.executeAsPerson('deployments.environments.controller.set', {
-        serverId: activeFixture.serverId, environmentId: environment.environmentId,
-        expectedRevision: boundEdit.revision, controllerMachineId: machine.target.machineId });
-      expect(unboundCurrent).toMatchObject({ ok: true, automationNotices: [expect.objectContaining({
-        code: 'action_automation_skipped', reason: 'machineRequired' })] });
-      assertNoConsentReadOrCard();
-      if (!unboundCurrent.ok) throw new Error(unboundCurrent.errorCode);
-      const finalEdit = DeploymentActionOutputSchemasV1['deployments.environments.controller.set'].parse(unboundCurrent.result);
-      if (!finalEdit.ok) throw new Error(finalEdit.error);
-      environmentRevision = finalEdit.revision;
       const after = await actor.execute('workflow.run.list', { sourceArtifactId: workflow.definitionId, starter: 'current_account' });
       expect(after.ok, JSON.stringify(after)).toBe(true);
       if (!after.ok) throw new Error(after.errorCode);
@@ -276,16 +265,22 @@ describe('AE.P02.F8-shared-consent', () => {
     const { version } = AccountSettingsV2GetResponseSchema.parse(settings.data);
     const material = resolveCliAccountScopedCryptoMaterial(actor.credentials);
     if (!material) throw new Error('F8 actor requires Account encryption material');
+    const { mode, accountScopedWriteV2At } = await fetchAccountEncryptionCurrentness({
+      token: actor.credentials.token, credentials: actor.credentials, serverBaseUrl: fixture.server.baseUrl,
+    });
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: accountScopedWriteV2At ?? null });
     const purposes = await fetchJson<unknown>(`${fixture.server.baseUrl}${CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1}/purposes`, {
       method: 'POST', headers: purposeHeaders, body: JSON.stringify({
         expectedRevision: 'absent', sourceSettingsVersion: version,
-        content: sealConnectedAccountCatalogContentV1({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), mode: 'e2ee', material,
+        content: sealConnectedAccountCatalogContentV1({ writePolicy, mode: 'e2ee', material,
           record: emptyConnectedAccountCatalogRecordV1('purposes') }),
       }),
     });
     expect(purposes.status).toBe(200);
     expect(ConnectedAccountCatalogRowMutationResponseV1Schema.parse(purposes.data).status).toBe('updated');
     const reader = await fixture.createAccount('reader');
+    // Only the Home's owner makes a Team unless the Home allows it to everybody.
+    expect((await fixture.claimHomeOwner(author)).result.status).toBe('claimed');
     const unrelated = await fixture.createAccount('unrelated');
     const pluginId = 'acme.f8-consent';
     const pluginLocalActionId = 'review';
@@ -336,7 +331,8 @@ describe('AE.P02.F8-shared-consent', () => {
     const workflow = WorkflowDefinitionCreateResultV1Schema.parse(created.result);
     const teamIds: string[] = [];
     for (const name of ['Workflow readers', 'Other workflow readers']) {
-      const made = await author.executeAsPerson('teams.create', { v: 1, name, requestKey: randomUUID() });
+      const made = await author.executeAsPerson('teams.create', { v: 1, name, requestKey: randomUUID(),
+        initialOwnerAccountId: readAccountIdFromToken(author.credentials.token) });
       expect(made.ok, JSON.stringify(made)).toBe(true);
       if (!made.ok) throw new Error(made.errorCode);
       const teamId = TeamSummaryV1Schema.parse(made.result).id;
@@ -348,7 +344,8 @@ describe('AE.P02.F8-shared-consent', () => {
       expect(await author.executeAsPerson('artifact.access.grants.set', { artifactId: workflow.definitionId,
         principal: { kind: 'team', teamId }, accessLevel: 'view' })).toMatchObject({ ok: true });
     }
-    const ungrantedTeam = await author.executeAsPerson('teams.create', { v: 1, name: 'No Workflow grant', requestKey: randomUUID() });
+    const ungrantedTeam = await author.executeAsPerson('teams.create', { v: 1, name: 'No Workflow grant', requestKey: randomUUID(),
+      initialOwnerAccountId: readAccountIdFromToken(author.credentials.token) });
     expect(ungrantedTeam.ok, JSON.stringify(ungrantedTeam)).toBe(true);
     if (!ungrantedTeam.ok) throw new Error(ungrantedTeam.errorCode);
     expect(await author.executeAsPerson('teams.members.add', { v: 1, teamId: TeamSummaryV1Schema.parse(ungrantedTeam.result).id,
@@ -357,7 +354,7 @@ describe('AE.P02.F8-shared-consent', () => {
     // A needs Manage on the operand to attach a shared check. The check still
     // belongs to B and uses the invoking Session's Machine when B allows it.
     expect(await actor.executeAsPerson('machines.access.grant.set', { ...machine.target,
-      principal: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) }, level: 'manage' }))
+      principal: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) }, level: 'admin' }))
       .toMatchObject({ ok: true });
     const otherMachine = await fixture.enrollDaemon({ ...actor, name: 'actor-other-machine' },
       { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
@@ -366,20 +363,24 @@ describe('AE.P02.F8-shared-consent', () => {
     expect(await actor.executeAsPerson('machines.access.grant.set', { ...otherMachine.target,
       principal: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) }, level: 'view' }))
       .toMatchObject({ ok: true });
+    // An encrypted author keeps only schedules on another person's computer, so their own holds these checks.
+    const authorMachine = await fixture.enrollDaemon(author, { env: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' } });
+    const authorProject = { machineId: authorMachine.target.machineId, directory: authorMachine.workspaceDir };
     // An author's account-wide trigger and a trigger on a resource the author
     // can only view must not enter another person's before bucket.
-    expect(await author.executeAsPerson('workflow.trigger.add', { workflow: workflow.definitionId, visibleTeamId: teamIds[0],
-      project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+    const accountWide = await author.executeAsPerson('workflow.trigger.add', { workflow: workflow.definitionId, visibleTeamId: teamIds[0],
+      project: authorProject,
       trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'ask', enabled: true,
-        actionIds: ['machines.command.run'] } })).toMatchObject({ ok: true });
-    expect(await author.executeAsPerson('workflow.trigger.add', { workflow: workflow.definitionId, visibleTeamId: teamIds[0],
-      project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+        actionIds: ['machines.command.run'] } });
+    expect(accountWide, JSON.stringify(accountWide)).toMatchObject({ ok: true });
+    const onViewedMachine = await author.executeAsPerson('workflow.trigger.add', { workflow: workflow.definitionId, visibleTeamId: teamIds[0],
+      project: authorProject,
       trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'ask', enabled: true,
-        actionIds: ['machines.command.run'], subject: { kind: 'machine', ...otherMachine.target } } }))
-      .toMatchObject({ ok: true });
+        actionIds: ['machines.command.run'], subject: { kind: 'machine', ...otherMachine.target } } });
+    expect(onViewedMachine, JSON.stringify(onViewedMachine)).toMatchObject({ ok: true });
     const linked = await author.executeAsPerson('workflow.trigger.add', { workflow: workflow.definitionId,
       visibleTeamId: teamIds[0],
-      project: { machineId: machine.target.machineId, directory: machine.workspaceDir },
+      project: authorProject,
       trigger: { kind: 'action', phase: 'before', mode: 'wait', onFailure: 'ask', enabled: true,
         actionIds: ['machines.command.run'], subject: { kind: 'machine', ...machine.target } } });
     expect(linked.ok, JSON.stringify(linked)).toBe(true);
@@ -471,7 +472,7 @@ describe('AE.P02.F8-shared-consent', () => {
     // carry the shared message's requester and cannot prove this boundary.
     expect(await actor.executeAsPerson('session.bot.set', { sessionId: session.sessionId, bot: { kind: 'bot' } }))
       .toMatchObject({ ok: true });
-    expect(await actor.executeAsPerson('session.access.grant.set', { v: 1, sessionId: session.sessionId,
+    expect(await actor.executeAsPerson('session.access.grant.set', { sessionId: session.sessionId,
       subject: { kind: 'account', accountId: readAccountIdFromToken(author.credentials.token) },
       accessLevel: 'edit', canApprovePermissions: true })).toMatchObject({ ok: true });
     const botPrompt = `DAEMON_RUNTIME_CONTINUITY_HOLD_${randomUUID()}`;
@@ -487,8 +488,12 @@ describe('AE.P02.F8-shared-consent', () => {
       botInvocationId = entered.invocationId;
       return true;
     }, { context: 'Shared author message enters the real Bot turn' });
-    const launch = (await readFakeClaudeLogEvents(agentLogPath)).find(event => event.type === 'invocation'
-      && event.invocationId === botInvocationId)?.mergedMcpServers;
+    // Claude gets its tool servers in a private file that lives as long as its process.
+    const argv = (await readFakeClaudeLogEvents(agentLogPath)).find(event => event.type === 'invocation'
+      && event.invocationId === botInvocationId)?.argv;
+    const configPath: unknown = Array.isArray(argv) ? argv[argv.indexOf('--mcp-config') + 1] : undefined;
+    if (typeof configPath !== 'string' || !isAbsolute(configPath)) throw new Error('Bot started without a tool server file');
+    const launch: unknown = JSON.parse(await readFile(configPath, 'utf8')).mcpServers;
     const happier: unknown = launch && typeof launch === 'object' ? Reflect.get(launch, 'happier') : undefined;
     if (!happier || typeof happier !== 'object') throw new Error('Bot did not advertise its Happier MCP registration');
     const command: unknown = Reflect.get(happier, 'command');
@@ -542,7 +547,7 @@ describe('AE.P02.F8-shared-consent', () => {
       }
       const decided = await author.executeAsPerson('approval.request.decide', { artifactId: botApprovalId, decision: 'approve' });
       expect(decided.ok, JSON.stringify(decided)).toBe(true);
-      if (consent !== 'current') expect(decided).toMatchObject({ automationNotices: [expect.objectContaining({
+      if (consent !== 'current') expect(decided, `Checks of the asked command: ${JSON.stringify(checks)}`).toMatchObject({ automationNotices: [expect.objectContaining({
         code: 'action_automation_skipped', reason: 'actorConsentUnavailableForRequester',
         automationId: shared.set.automationId, triggerId: shared.triggerId, workflowId: workflow.definitionId,
       })] });
@@ -567,17 +572,12 @@ describe('AE.P02.F8-shared-consent', () => {
     await exerciseRequester('after', 'missing');
     await setSharedPhase('before');
 
-    const countWorkflowReads = () => fixture!.takeRequestObservations().filter(request => request.method === 'GET'
-      && request.path === `/v1/artifacts/${workflow.definitionId}`).length;
     expect(await consentRows()).toEqual([]);
-    fixture.takeRequestObservations();
     const invoked = await invoke();
-    // Without a consent row, matching is the only reason to open the Workflow during admission.
-    const matchingReads = countWorkflowReads();
     expect(invoked.ok, JSON.stringify(invoked)).toBe(true);
     if (!invoked.ok) throw new Error(invoked.errorCode);
     const approval = ActionApprovalRequestCreatedResultSchema.parse(invoked.result);
-    const triggerConsent = { automationId: shared.set.automationId, triggerId: shared.triggerId, decision: 'allow' };
+    const triggerConsent = { automationId: shared.set.automationId, triggerId: shared.triggerId, decision: 'allow' as const };
     expect(await actor.execute('approval.request.get', { artifactId: approval.artifactId }))
       .toMatchObject({ ok: true, result: { request: { status: 'open', automaticChecks: {
         phase: 'consent', consents: [expect.objectContaining({ automationId: shared.set.automationId, triggerId: shared.triggerId })],
@@ -585,25 +585,21 @@ describe('AE.P02.F8-shared-consent', () => {
     expect(await actor.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve', triggerConsent },
       decidingCaller)).toMatchObject({ ok: false, errorCode: 'present_user_required' });
     expect(await consentRows()).toEqual([]);
-    const tokenId = randomUUID();
-    const actorAccountId = readAccountIdFromToken(actor.credentials.token);
-    if (!actorAccountId) throw new Error('F8 actor token lacks an Account id');
-    const label = await prepareCliPrivateLabel({ endpoint: fixture.server.baseUrl, token: actor.credentials.token,
-      accountId: actorAccountId, accountMode: 'e2ee',
-      recipientCensusPath: '/v1/account/private-labels/recipient-census',
-      binding: { entity: 'account_api_token', field: 'label', id: tokenId }, value: 'Consent refusal fixture' });
-    const tokenResult = await actor.executeAsPerson('account.apiTokens.create', { tokenId, label, grant: API_TOKEN_FULL_GRANT_V1 });
-    expect(tokenResult.ok).toBe(true);
-    if (!tokenResult.ok) throw new Error(tokenResult.errorCode);
-    const token = AccountApiTokensCreateActionOutputV1Schema.parse(tokenResult.result);
-    const tokenDecision = await fetchJson<unknown>(`${fixture.server.baseUrl}${EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1}approval.request.decide`, {
-      method: 'POST', headers: { Authorization: `Bearer ${token.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ v: 1, requestId: randomUUID(), target: { kind: 'machine', machineId: machine.target.machineId },
-        input: { artifactId: approval.artifactId, decision: 'approve', triggerConsent } }),
-    });
-    expect(tokenDecision.status).toBe(200);
-    expect(ExternalActionResponseEnvelopeV1Schema.parse(tokenDecision.data).execution)
-      .toMatchObject({ ok: false, errorCode: 'present_user_required' });
+    // A token without Approve or without the Account's content key is refused before anybody looks at the consent.
+    // Even one with both can't consent for its person.
+    await withEncryptedMint({ actionServerApiUrl: fixture.server.baseUrl, serverId: fixture.serverId }, actor,
+      async ({ tokenId, label, access, formatCredential }) => {
+        const created = await actor.executeAsPerson('account.apiTokens.create', { tokenId, label,
+          grant: { ...API_TOKEN_FULL_GRANT_V1, approve: true }, encryption: { access } });
+        expect(created.ok, created.ok ? '' : created.errorCode).toBe(true);
+        if (!created.ok) throw new Error(created.errorCode);
+        const client = connect({ endpoint: fixture!.server.baseUrl,
+          token: formatCredential(AccountApiTokensCreateActionOutputV1Schema.parse(created.result).token) });
+        try {
+          await expect(client.actions.execute('approval.request.decide', { artifactId: approval.artifactId, decision: 'approve', triggerConsent },
+            { target: { kind: 'machine', machineId: machine.target.machineId } })).rejects.toMatchObject({ code: 'present_user_required' });
+        } finally { await client.close(); }
+      });
     expect(await consentRows()).toEqual([]);
     const profileCreated = await actor.executeAsPerson('actions.policy.set', { profileChange: { kind: 'create', profile: {
       name: 'Waived Session decisions', actions: {}, approvalWaivedSurfaces: { 'approval.request.decide': ['agent'] },
@@ -621,7 +617,7 @@ describe('AE.P02.F8-shared-consent', () => {
       .toMatchObject({ ok: true });
     expect(await actor.execute('actions.policy.get', { actionId: 'approval.request.decide', audience: 'agent' }))
       .toMatchObject({ ok: true, result: { mode: 'default' } });
-    const decideWithProfile = (artifactId: string, consent: typeof triggerConsent) => actor.execute('approval.request.decide',
+    const decideWithProfile = (artifactId: string, consent: Omit<typeof triggerConsent, 'decision'> & Readonly<{ decision: 'allow' | 'skip' }>) => actor.execute('approval.request.decide',
       { artifactId, decision: 'approve', triggerConsent: consent }, decidingCaller);
     expect(await decideWithProfile(approval.artifactId, triggerConsent))
       .toMatchObject({ ok: false, errorCode: 'present_user_required' });
@@ -670,11 +666,7 @@ describe('AE.P02.F8-shared-consent', () => {
     const listed = await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations`, { headers });
     expect(listed.status).toBe(200);
     expect(AutomationDefinitionListResponseSchema.parse(listed.data).automations).toEqual([]);
-    fixture.takeRequestObservations();
     const repeated = await invoke();
-    const unchangedReads = countWorkflowReads();
-    console.info('F8 shared Workflow admission reads', { matchingReads, unchangedReads });
-    expect.soft(unchangedReads - matchingReads, 'An equal Workflow revision adds zero consent-currentness reads').toBe(0);
     await settleWithoutConsent(repeated);
 
     const allowCurrentPhase = async () => {

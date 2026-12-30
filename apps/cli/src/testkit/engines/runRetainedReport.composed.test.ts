@@ -106,7 +106,7 @@ it.each(['Session', 'detached kept Run'] as const)('shows a rejected background 
             await vendor.say('I will report back.');
             await vendor.finishTurn();
             expect(await conversation.outcome()).toMatchObject({ status: 'completed' });
-            expect(conversation.working).toBe(false);
+            await vi.waitFor(() => expect(conversation.working).toBe(false));
 
             const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error' };
             await emit(
@@ -216,3 +216,101 @@ it('keeps an autonomous report of a detached Run before taking another message',
         rmSync(home, { recursive: true, force: true });
     }
 });
+
+it.each([
+    { action: 'let the report finish', cancel: false },
+    { action: 'stop and send during the report', cancel: true },
+])('can $action before the Agent takes an already dispatched input', async ({ cancel }) => {
+    const home = mkdtempSync(join(tmpdir(), 'happier-run-report-'));
+    vi.stubEnv('HAPPIER_HOME_DIR', home);
+    reloadConfiguration();
+    try {
+        await withCodexEngine(async engine => {
+            type Listener = Parameters<AgentExecutionRunConversationRuntimeV1['watch']>[0];
+            type Request = Parameters<AgentExecutionRunConversationRuntimeV1['send']>[0];
+            let observer: Listener | undefined;
+            const emit: Listener = event => {
+                if (!observer) throw new Error('The host has not opened the provider conversation');
+                observer(event);
+            };
+            const prompts: Request[] = [];
+            const cancelled: string[] = [];
+            const reportTurnId = 'provider-report';
+            const answer = (request: Request, text: string) => {
+                const { turnId } = request.delivery;
+                emit({ kind: 'input-accepted', delivery: { kind: 'newTurn', turnId }, inputIds: request.inputIds });
+                emit({ kind: 'turn-start', turnId, startedBy: 'host' });
+                emit({ kind: 'message-delta', turnId, channel: 'assistant', text });
+                emit({ kind: 'turn-complete', turnId });
+            };
+            const open = createFixtureConversationOpener(() => ({
+                watch(listener) {
+                    observer = listener;
+                    return { dispose() { observer = undefined; } };
+                },
+                async send(request) {
+                    prompts.push(request);
+                    if (prompts.length === 1) emit({ kind: 'provider-session-id', providerSessionId: 'native-report-thread' });
+                    return { status: 'admitted' };
+                },
+                async cancel({ turnId }) {
+                    cancelled.push(turnId);
+                    emit({ kind: 'turn-cancelled', turnId, cause: 'user' });
+                    return { status: 'requested', turnId };
+                },
+                dispose() {},
+            }));
+            const run = await startRun({ ...engine, runtime: { ...engine.runtime, sessions: { open } } }, 'Tell me when the tests are done');
+            try {
+                await vi.waitFor(() => expect(prompts).toHaveLength(1), { timeout: 15_000 });
+                answer(prompts[0]!, 'I will report back.');
+                expect(await run.outcome()).toMatchObject({ status: 'completed' });
+
+                await run.send('Please investigate the failure');
+                expect(prompts).toHaveLength(2);
+                const pending = prompts[1]!;
+                expect(pending.inputIds).toEqual(['input-2']);
+                expect(run.working).toBe(true);
+
+                const report = 'The tests finished with one failure.';
+                emit({ kind: 'turn-start', turnId: reportTurnId, startedBy: 'provider' });
+                emit({ kind: 'message-delta', turnId: reportTurnId, channel: 'assistant', text: report });
+
+                if (cancel) {
+                    const replacement = run.sendWhileBusy('Check the build instead', 'stop and send');
+                    await Promise.all([
+                        replacement,
+                        vi.waitFor(() => expect(prompts).toHaveLength(3), { timeout: 15_000 }),
+                    ]);
+                    expect(cancelled).toEqual([reportTurnId]);
+                } else {
+                    emit({ kind: 'turn-complete', turnId: reportTurnId });
+                }
+
+                const { runId } = run.readRun()!;
+                const expectStoredAnswer = (text: string) => vi.waitFor(async () =>
+                    expect((await readRetainedExecutionRunRecord(runId))?.state.latestToolResult).toBe(text), { timeout: 15_000 });
+                if (!cancel) {
+                    await expectStoredAnswer(report);
+                    expectReportInTranscript(run.shown(), report);
+                }
+
+                const text = cancel ? 'The build is healthy.' : 'The failure is in the build step.';
+                const next = cancel ? prompts[2]! : pending;
+                answer(next, text);
+                await expectStoredAnswer(text);
+                expect(run.readRun()?.inputTurns?.last).toMatchObject({
+                    inputIds: next.inputIds,
+                    state: 'completed',
+                    result: { kind: 'text', value: text },
+                });
+            } finally {
+                await run.dispose();
+            }
+        });
+    } finally {
+        vi.unstubAllEnvs();
+        reloadConfiguration();
+        rmSync(home, { recursive: true, force: true });
+    }
+}, 60_000);

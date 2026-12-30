@@ -15,8 +15,9 @@ const (
 var securePipeRelayMagic = []byte("HWSPIPE1")
 
 type securePipeRelayOptions struct {
-	pipeName   string
-	targetPort uint16
+	pipeName        string
+	targetPort      uint16
+	waitForPeerExit bool
 }
 
 func parseSecurePipeRelayOptions(args []string) (securePipeRelayOptions, error) {
@@ -31,6 +32,8 @@ func parseSecurePipeRelayOptions(args []string) (securePipeRelayOptions, error) 
 				return securePipeRelayOptions{}, fmt.Errorf("invalid secure pipe relay target port")
 			}
 			options.targetPort = uint16(parsed)
+		case arg == "--wait-for-peer-exit" && !options.waitForPeerExit:
+			options.waitForPeerExit = true
 		default:
 			return securePipeRelayOptions{}, fmt.Errorf("invalid secure pipe relay argument")
 		}

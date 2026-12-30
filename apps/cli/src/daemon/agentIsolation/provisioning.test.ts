@@ -293,6 +293,7 @@ describe('agent isolation provisioning', () => {
           const path = String(args.at(-1));
           if (executable === 'getfacl') return { code: 0, stderr: '', stdout:
             `user::rwx\n${grants.has(path) ? 'user:2401:--x\n' : ''}${unrelatedUid.has(path) ? 'user:2403:--x\n' : ''}group::---\nmask::--x\nother::---\n` };
+          if (executable === 'setfacl' && args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
           if (executable === 'setfacl') {
             if (args.includes('-x')) { expect(args).toContain('u:2401'); grants.delete(path); }
             else { expect(args).toContain('u:2401:--x'); grants.add(path); }

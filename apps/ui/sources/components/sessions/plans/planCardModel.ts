@@ -1,0 +1,76 @@
+import type * as React from 'react';
+
+/** Who will do a step, as the plan or the Session says it. Absent when nobody said. */
+export type PlanCardStepWho =
+    /** The conversation the plan stands in does it itself. */
+    | Readonly<{ kind: 'lead' }>
+    | Readonly<{ kind: 'agent'; name: string; mark: React.ReactNode }>
+    | Readonly<{ kind: 'atStart' }>;
+
+/** One step or proposed Task, as its source wrote it. */
+export type PlanCardStep = Readonly<{ id: string; title: string; detail?: string; who?: PlanCardStepWho }>;
+/** What says the work succeeded: a name with its measure, or plain words when that is all the source has. */
+export type PlanCardCheck = Readonly<{ id: string; name: string; measure?: string }>;
+export type PlanCardGroup = Readonly<{ id: string; title: string; items: readonly PlanCardStep[] }>;
+
+export type PlanCardContent = Readonly<{
+    /** The plan's opening words, or the whole plan when its Agent wrote it as one text. */
+    text: string;
+    steps: readonly PlanCardStep[];
+    groups: readonly PlanCardGroup[];
+    watchOut: readonly string[];
+    checks: readonly PlanCardCheck[];
+}>;
+
+export type PlanCardOption = Readonly<{
+    id: 'agents' | 'where' | 'approvals' | 'limit';
+    value: string;
+    /** What the closed row says, when that is less than the open one. */
+    brief?: string;
+    mark?: React.ReactNode;
+    /** Says what is wrong with it; the row then stands open. */
+    attention?: string;
+    /** Opens the setting's own existing picker. Absent when it can't be changed here. */
+    onPress?: () => void;
+}>;
+
+/** Where the plan stands. The source decides it; the card only shows it. */
+export type PlanCardState =
+    | Readonly<{ kind: 'waiting' }>
+    /** The answer is leaving this device; `starts` is false for a decline or a change. */
+    | Readonly<{ kind: 'sending'; starts: boolean }>
+    /** The answer or message is on its way, for instance while the computer is off. */
+    | Readonly<{ kind: 'queued' }>
+    | Readonly<{ kind: 'delivered' }>
+    | Readonly<{ kind: 'started' }>
+    /** The plan was asked for alone, or the person declined it. Nothing starts from it. */
+    | Readonly<{ kind: 'closed' }>
+    /** A newer version replaced this one. */
+    | Readonly<{ kind: 'overtaken'; onOpenCurrent?: () => void }>
+    | Readonly<{ kind: 'notSent'; reason: string }>
+    /** This person can read the plan but not decide it. */
+    | Readonly<{ kind: 'readOnly'; reason?: string }>;
+
+export type PlanCardModel = Readonly<{
+    version?: number;
+    lead: Readonly<{ mark: React.ReactNode; name: string; helpers?: number }> | null;
+    content: PlanCardContent;
+    options: readonly PlanCardOption[];
+    state: PlanCardState;
+    /** From the approval level: at "Ask me" saving leads, otherwise starting does. */
+    primary: 'start' | 'save';
+    /** Starting also saves the Tasks, so the button says so. */
+    startSaves: boolean;
+    /** The Tasks part first needs an answer, so Start can't be pressed yet. */
+    startHeld?: boolean;
+    /** Whether it was already answered elsewhere is still being read, so nothing can be pressed yet. */
+    answersHeld?: boolean;
+    /** How saving went. In a frame whose body scrolls it stands beside Start. */
+    taskSaveNews?: boolean;
+    onStart?: () => void | Promise<void>;
+    /** Present when there are Tasks to save. */
+    onSave?: () => void;
+    /** Offers the person's version to the source. Absent when the source can't take an edited plan. */
+    onEdit?: (content: PlanCardContent) => void | Promise<void>;
+    onDecline?: () => void | Promise<void>;
+}>;

@@ -61,6 +61,12 @@ describe('ProcessDetail', () => {
     expect(screen.getTextContent()).not.toContain('MainThread MainThread');
   });
 
+  it('says how long the process has been running as a duration, not as a moment in the past', async () => {
+    const screen = await mountDetail(processRow('main', 'owner', { name: 'MainThread', startedAtMs: Date.now() - 4 * 60_000 }));
+    expect(screen.getTextContent()).toMatch(/since .* · 4 min/);
+    expect(screen.getTextContent()).not.toContain('ago');
+  });
+
   it('says the evidence is loading until the detail read delivers it, never an evidence section with only its footnote', async () => {
     const waiting = await mountDetail(processRow('main', 'owner', { name: 'MainThread' }));
     expect(waiting.findByTestId('machine-processes-evidence-loading')).not.toBeNull();

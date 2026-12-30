@@ -297,6 +297,28 @@ it('keeps hydrated empty sections visible while the Sources refetch after a Team
   } finally { await act(async () => { release(); await pending; }); }
 });
 
+it.each([false, true])('shows an offline Source refresh and retries (retained repository: %s)', async (retained) => {
+  const { screen, serverId } = await renderNewMembers(retained ? [infra] : [], true);
+  const initialRow = retained ? `team-new-members-repository:${infra.id}` : 'team-new-members-repositories-empty';
+  await waitForHomeGovernance(() => expect(screen.findByTestId(initialRow)).not.toBeNull());
+  account.home.answer(serverId, '/v1/projects/sources', {
+    status: 503, body: { ok: false, error: 'source_backend_unavailable' },
+  });
+  const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+  const { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } = await import('@happier-dev/protocol/changes');
+  await act(async () => publishHomeAccountChange(serverId, [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1]));
+  await waitForHomeGovernance(() => expect(screen.findByTestId('team-new-members-repositories-failed')).not.toBeNull());
+  expect(screen.findByTestId('team-new-members-repositories-empty')).toBeNull();
+  if (retained) expect(screen.findByTestId(initialRow)).not.toBeNull();
+
+  account.home.answer(serverId, '/v1/projects/sources', {
+    body: { ok: true, sources: [web], coverage: { complete: true, nextCursor: null } },
+  });
+  await screen.pressByTestIdAsync('team-new-members-repositories-failed-retry');
+  await waitForHomeGovernance(() => expect(screen.findByTestId(`team-new-members-repository:${web.id}`)).not.toBeNull());
+  expect(screen.findByTestId('team-new-members-repositories-failed')).toBeNull();
+});
+
 it('opens the Team Home repository in the editor while another Home stays focused', async () => {
   const { screen, serverId, focusedServerId } = await renderNewMembers([web], false, undefined, undefined, undefined, true);
   const { storage } = await import('@/sync/domains/state/storage');

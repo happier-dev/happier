@@ -11,7 +11,7 @@ export function useSessionLifecycleScopeNames(
 ): (subject: AutomationSessionLifecycleSubjectV1 | undefined) => string | undefined {
     const machineNames = useMachineDisplayNamesById(
         subjects.map(subject => subject?.kind === 'machine' ? subject.machineId : undefined), { serverId: serverId ?? undefined });
-    const projects = useProjectPickerOptions(subjects.some(subject => subject?.kind === 'project'));
+    const projects = useProjectPickerOptions(subjects.some(subject => subject?.kind === 'project'), serverId);
     return React.useCallback(subject => {
         if (subject?.kind === 'machine') return machineNames[subject.machineId];
         if (subject?.kind === 'project') return projects.find(project => project.projectKey === subject.projectKey)?.label;

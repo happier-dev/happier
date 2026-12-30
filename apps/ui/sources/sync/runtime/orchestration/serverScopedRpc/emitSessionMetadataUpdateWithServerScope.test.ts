@@ -105,6 +105,31 @@ function jsonResponse(body: unknown, status: number): Response {
 }
 
 describe('emitSessionMetadataUpdateWithServerScope', () => {
+    it('sends retained plaintext owner fields through the checked HTTP tuple and carries Home’s refusal', async () => {
+        const { emitSessionMetadataTuplePatch } = await import('./emitSessionMetadataUpdateWithServerScope');
+        const knownOwnerMetadata = { v: 1 as const, workspace: { name: 'After' } };
+        const retainedOwnerMetadata = { ...knownOwnerMetadata, retired: true };
+        const request = vi.fn(async (_path: string, _init?: RequestInit) =>
+            jsonResponse({ error: 'Invalid parameters' }, 400));
+        const result = await emitSessionMetadataTuplePatch({
+            sessionId: 'session-1',
+            patch: { ...ownerPatch,
+                ownerMetadata: { t: 'plain', v: retainedOwnerMetadata },
+                expectedOwnerMetadata: { t: 'plain', v: { ...retainedOwnerMetadata, workspace: { name: 'Before' } } },
+            },
+            retainedPlain: { knownOwnerEnvelopes: {
+                ownerMetadata: { t: 'plain', v: knownOwnerMetadata },
+                expectedOwnerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'Before' } } },
+            } },
+            request, assertCurrent: () => {},
+        });
+        expect(request).toHaveBeenCalledTimes(1);
+        const body = JSON.parse(String(request.mock.calls[0]?.[1]?.body));
+        expect(body).toHaveProperty('ownerMetadata.v', retainedOwnerMetadata);
+        expect(body).toHaveProperty('expectedOwnerMetadata.v.retired', true);
+        expect(result).toMatchObject({ result: 'error', refusal: { status: 400, body: { error: 'Invalid parameters' } } });
+    });
+
     it.each([
         { name: 'unchanged owner AgentState', patch: ownerPatch, agentStateVersion: 5, accepted: true },
         { name: 'advanced owner AgentState', patch: ownerPatch, agentStateVersion: 6, accepted: true },

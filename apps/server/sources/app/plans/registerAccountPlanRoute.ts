@@ -8,14 +8,13 @@ import type { Fastify } from "@/app/api/types";
 import { resolveServerFeaturesForGating } from "@/app/features/catalog/serverFeatureGate";
 import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
-import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 
-import { readAccountPlanInTx, readAccountPlanQuotaInTx } from "./readAccountPlan";
+import { readAccountPlanInTx, readAccountPlanQuotaInTx, readHomePlanOffers } from "./readAccountPlan";
 import { redeemUsageResetTokenInTx } from './usageGrants';
 
 /**
  * `GET /v1/account/plan`: the session's plan, limits, usage, supporter facts and offers.
- * 404 with the Home's deployment custody offer when both `plans` and `supporter` are off.
+ * 404 with the Home's offers when both `plans` and `supporter` are off.
  * Read on page open and on the plan change hint only; never at boot, never polled.
  */
 export function registerAccountPlanRoute(app: Fastify): void {
@@ -44,7 +43,7 @@ export function registerAccountPlanRoute(app: Fastify): void {
             hostedVoice: readServerEnabledBit(features, "voice.happierVoice") === true,
         };
         if (!bits.plans && !bits.supporter) return reply.code(404).send({
-            error: "not_found", offers: { deploymentCredentialCustody: readDeploymentCredentialCustody() },
+            error: "not_found", offers: readHomePlanOffers(),
         });
         const response = await inReadSnapshot(tx => readAccountPlanInTx(tx, {
             accountId: request.userId, env, bits,

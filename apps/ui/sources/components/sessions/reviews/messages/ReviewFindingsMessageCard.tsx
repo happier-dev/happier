@@ -36,6 +36,7 @@ import { useReviewRunsComments } from '@/components/sessions/reviews/findings/us
 import { resolveEffectiveReviewFindings } from '@/components/sessions/reviews/messages/resolveEffectiveReviewFindings';
 import { reviewFollowUpParentKey } from '@happier-dev/protocol/reviews/resolveEffectiveReviewFindings';
 import { REVIEW_SEVERITY_COLUMN_WIDTH_PX, ReviewSeveritySummary } from '@/components/sessions/reviews/findings/ReviewSeverity';
+import { useSessionRunActionOwner } from '@/components/sessions/shell/sessionViewStableSession';
 import { ReviewWalkMeThroughButton, ReviewWalkthroughEntryHint } from '@/components/sessions/reviews/walkthrough/ReviewWalkthroughEntry';
 import {
     ExecutionRunResultLayout,
@@ -94,8 +95,8 @@ type CardMember = ReviewFindingsMember & Readonly<{
 
 /**
  * A review's result, result first (lab R1/R2): the summary, who reviewed, the findings most severe
- * first with where they are, what changed after a question, a decision under each (Implement fix ·
- * Ignore · Decide later) and a thread for questions (Ask about this), then one primary that
+ * first with where they are, what changed after a question, a decision under each (Fix it ·
+ * Leave it · Later) and a thread for questions (Ask about this), then one primary that
  * implements exactly the chosen fixes, verified first.
  *
  * One component, every place a review result shows: the run pane mounts it as the page (`page`),
@@ -160,6 +161,8 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
     const sessionId = props.sessionId;
     const serverId = props.serverId ?? null;
     const canAct = props.canSendMessages === true;
+    const ownsSession = useSessionRunActionOwner(sessionId, serverId);
+    const canNarrate = canAct && ownsSession;
     const normalized = React.useMemo(() => normalizePayload(props.payload), [props.payload]);
     const runId = normalized.runRef.runId;
     const siblings = useReviewGroupSiblings({ sessionId, scope, groupId: isPage ? props.groupId ?? null : null, selfRunId: runId });
@@ -284,7 +287,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         />
     ) : null;
 
-    const dock = isPage && canAct && openThreadRowId === null ? (
+    const dock = isPage && dockMembers.length > 0 && openThreadRowId === null ? (
         <ReviewFollowUpDock sessionId={sessionId} serverId={serverId} accountLifetime={accountLifetime}
             draftRunId={runId} members={dockMembers} recipient={dockRecipient} followUp={followUp} onSend={model.askReviewers} />
     ) : null;
@@ -300,6 +303,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
         const reviewId = reviewRunCommentsTargetFromFindings(normalized).reviewId;
         const href = reviewId ? artifactResourceRoute({ kind: 'artifact', artifactId: reviewId }, serverId ?? undefined) : openFindingsHref;
         const open = () => { if (href) transcriptSource?.navigate?.(href); };
+        const transcriptGlance = { sentence: headline, tone: highCount > 0 ? 'attention' : 'quiet', facts: [] } as const;
         const summaryProps = {
             subject: null,
             rows: compactRows.map(row => ({ rowId: row.rowId, severity: row.finding.severity, title: row.finding.title,
@@ -311,7 +315,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
             onOpenReview: open,
             // The walkthrough is one more way on from the Review, so it sits in the card's footer beside Open review.
             // It continues the reviewer's Run, which a reviewer Session doesn't have.
-            footerAction: canAct && !normalized.sessionReview ? <ReviewWalkMeThroughButton presentation="link" sessionId={sessionId} serverId={serverId} runId={runId}
+            footerAction: canNarrate && !normalized.sessionReview ? <ReviewWalkMeThroughButton presentation="link" sessionId={sessionId} serverId={serverId} runId={runId}
                 reviewRunIds={memberRunIds} comparisonId={normalized.comparisonId} /> : null,
         };
         return (
@@ -323,8 +327,9 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 presentation="message"
                 testID="review-findings"
             >
-                {reviewId ? <ReviewSummaryHost {...summaryProps} reviewId={reviewId} scope={scope} />
-                    : <ReviewSummary {...summaryProps} glance={{ sentence: headline, tone: highCount > 0 ? 'attention' : 'quiet', facts: [] }} />}
+                {reviewId ? <ReviewSummaryHost {...summaryProps} reviewId={reviewId} scope={scope}
+                    transcriptGlance={compactRows.length > 0 ? transcriptGlance : undefined} />
+                    : <ReviewSummary {...summaryProps} glance={transcriptGlance} />}
             </ExecutionRunResultLayout>
             </>
         );
@@ -344,10 +349,10 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                 : (rows.length > 0 ? <StructuredFindText blockId={findDisplay.count.id} text={findDisplay.count.text} useDefaultTypography={false} /> : null)}
             footDetail={isPage && canAct && implement.count > 0 ? t('runPage.review.verifiedFirst') : null}
             footActions={isPage ? implementButton : (
-                rows.length > 0 || canAct ? (
+                rows.length > 0 || canNarrate ? (
                     <>
                         {rows.length > 0 ? <ReviewOpenResultButton sessionId={sessionId} runId={runId} serverId={serverId} /> : null}
-                        {canAct ? (
+                        {canNarrate ? (
                             <ReviewWalkMeThroughButton
                                 sessionId={sessionId}
                                 serverId={serverId}
@@ -360,7 +365,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                     </>
                 ) : null
             )}
-            footHint={!isPage && canAct ? (
+            footHint={!isPage && canNarrate ? (
                 <ReviewWalkthroughEntryHint continues={members.some((member) => member.followUp.available)} findingsCount={rows.length} />
             ) : null}
             dock={dock}
@@ -439,7 +444,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                                     decisionDisabled={!row.decidable}
                                     decisionNote={commentsComplete && !row.decidable ? t('runPage.review.notSaved') : null}
                                     onDecide={model.onDecide}
-                                    followUp={canAct ? row.followUp : null}
+                                    followUp={row.followUp}
                                     threadEntries={row.threadEntries}
                                     pendingQuestion={model.pendingQuestionByRowId[row.rowId] ?? null}
                                     expanded={openThreadRowId === row.rowId}
@@ -478,7 +483,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
                             </Pressable>
                         </View>
                     ) : null}
-                    {canAct && !followUp.available && !isPage ? (
+                    {dockMembers.length > 0 && !followUp.available && !isPage ? (
                         <StructuredFindText blockId="structured-review:unavailable" text={followUp.reason} testID="review-findings-follow-up-unavailable" style={styles.caption} />
                     ) : null}
                 </View>
@@ -494,7 +499,7 @@ function ReviewFindingsCardContent(props: ReviewFindingsMessageCardProps & Reado
             ) : null}
 
             {isPage ? <ReviewQuestions questions={model.questions} multiReviewer={multiReviewer}
-                canAct={canAct} onAnswer={model.setReplyToQuestion} /> : null}
+                canAnswer={model.canFollowUp} onAnswer={model.setReplyToQuestion} /> : null}
 
             {isPage ? members.filter((member) => member.normalized.assumptions.length > 0).map((member) => (
                 <View key={`assumptions:${member.runId}`} style={styles.section}>

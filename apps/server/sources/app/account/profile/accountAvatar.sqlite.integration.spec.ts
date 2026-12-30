@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
     ACCOUNT_AVATAR_MAX_SOURCE_BYTES_V1,
     AccountAvatarUpdateResponseV1Schema,
@@ -7,7 +7,7 @@ import {
 
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
-import { readPublicFile } from "@/storage/blob/files";
+import * as blobFiles from "@/storage/blob/files";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { accountRoutes } from "@/app/api/routes/account/accountRoutes";
@@ -38,7 +38,7 @@ async function webpBase64(width: number, height: number): Promise<string> {
 
 async function objectExists(path: string): Promise<boolean> {
     try {
-        await readPublicFile(path);
+        await blobFiles.readPublicFile(path);
         return true;
     } catch {
         return false;
@@ -313,6 +313,38 @@ describe("Account avatar upload and removal (SQLite integration)", () => {
             });
             expect(checkA.json().avatar).toEqual(avatarA);
             expect(await objectExists(avatarA.path)).toBe(true);
+        });
+    });
+
+    it.each(["replaced", "removed"] as const)("keeps a %s avatar in the Account's files until storage deleted it", async (change) => {
+        await withAuthenticatedTestApp((app) => accountRoutes(app as any), async (app) => {
+            const account = await db.account.create({
+                data: { publicKey: `pk-avatar-kept-${change}`, encryptionMode: "plain" },
+            });
+            const headers = { "x-test-user-id": account.id };
+            const upload = async (edge: number) => await app.inject({
+                method: "POST", url: "/v1/account/avatar", headers,
+                payload: { image: { mimeType: "image/png", dataBase64: await pngBase64(edge, edge) } },
+            });
+            const path = (await upload(48)).json().avatar.path as string;
+
+            // Object storage is the outward boundary; everything above it stays real.
+            const removeFile = vi.spyOn(blobFiles, "deletePublicFile").mockRejectedValue(new Error("Storage unavailable"));
+            try {
+                const changed = change === "replaced" ? await upload(64)
+                    : await app.inject({ method: "DELETE", url: "/v1/account/avatar", headers });
+                expect(changed.statusCode).toBe(200);
+                expect(changed.json().avatar?.path).not.toBe(path);
+            } finally {
+                removeFile.mockRestore();
+            }
+            expect(await objectExists(path)).toBe(true);
+            expect(await db.uploadedFile.count({ where: { accountId: account.id, path } })).toBe(1);
+
+            await expect(deleteAccountForErasure({ accountId: account.id }))
+                .resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
+            expect(await objectExists(path)).toBe(false);
+            expect(await db.uploadedFile.count({ where: { path } })).toBe(0);
         });
     });
 

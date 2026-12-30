@@ -50,7 +50,6 @@ export function isSourceServerGeneratedInput(path) {
   return SERVER_GENERATED_INPUT_ROOTS.some(root => path.startsWith(`${root}/`));
 }
 
-export { readNativeTestSourceInputs, readNativeTestPreparationDemand } from './nativeTestInputs.mjs';
 
 // Node scripts the Plugin UI producer runs beside its host app.
 const SOURCE_PLUGIN_UI_COMPILER_TOOLING = Object.freeze([

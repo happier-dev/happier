@@ -1,6 +1,8 @@
+import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import * as React from 'react';
 import { View } from 'react-native';
 import type { DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
+import type { DeploymentBindingsSetResultV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { EffectiveActionInputField } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { DeploymentEnvironmentCopyProvisionV1Schema, type DeploymentEnvironmentCopyProvisionV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentCopyV1';
 import { resolveEffectiveActionInputFields } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
@@ -8,6 +10,7 @@ import { isRecord } from '@happier-dev/protocol/common/records';
 import { environmentSecretBindingIdentityV1, type EnvironmentVariableBindingInputV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentBindingReplacementChoices } from './DeploymentBindingReplacementChoices';
+import { DeploymentSecretRecipientsNotice } from './DeploymentSecretRecipientsNotice';
 import type { DeploymentManagedDataAdoptionV1 } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
@@ -46,6 +49,7 @@ import { deploymentSheetStyles } from './deploymentSheet';
 import { isActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readDeploymentActionError } from './deploymentActionOutcome';
+import { readDeploymentFailureRecoveryText } from './deploymentRecoveryText';
 import { useManagedDataForm } from './useManagedDataForm';
 import { omitBlankSoftwareInputs } from '@/components/store/StoreSoftwareInputs';
 
@@ -88,8 +92,9 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     connected => { setAccount(connected); reset(); });
   const needsConnect = account === null && firstConnection.missing;
   const [busy, setBusy] = React.useState(false);
-  const [error, setError] = React.useState<ActionExecuteFailure | null>(null);
-  const [bound, setBound] = React.useState(false);
+  const [error, setError] = React.useState<(ActionExecuteFailure & { readOnly?: boolean }) | null>(null);
+  const [bindingSave, setBindingSave] = React.useState<Extract<DeploymentBindingsSetResultV1, { ok: true }> | null>(null);
+  const bound = bindingSave !== null;
   const [replace, setReplace] = React.useState<readonly string[]>([]);
   const [operationOpen, setOperationOpen] = React.useState(false);
   const [cursors, setCursors] = React.useState<readonly string[]>([]);
@@ -131,16 +136,17 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     || getValueAtPath(seeded, field.path) === ''));
   const blockedCreate = uncertain && (operation?.role === 'projects.provision' || operation?.role === 'branches.create');
   const provider = result ? managedDataLinkContent(result.input.credentialPrincipal, value) : null;
+  const providerConsole = provider?.data?.providerConsole;
   const canLink = provider && (result?.role === 'projects.link' || result?.role === 'projects.provision' || result?.role === 'branches.create');
   const serviceName = result?.role === 'projects.link' && isRecord(value) && typeof value.serviceName === 'string' ? value.serviceName : undefined;
   const inspectedService = adoption && canLink ? provider.providerIdentity.providerResourceId : null;
   const nextCursor = isRecord(value) && typeof value.nextCursor === 'string' ? value.nextCursor : null;
   const resultRows = managedDataResultRows(value ?? (operation?.role === 'projects.provision' ? results['projects.provisionOptions']?.value : undefined), target?.title ?? '');
-  const reset = () => { setResults({}); setError(null); setBound(false); setReplace([]); setCursors([]); setFieldCursors({}); setRequestKey(randomUUID()); };
+  const reset = () => { setResults({}); setError(null); setBindingSave(null); setReplace([]); setCursors([]); setFieldCursors({}); setRequestKey(randomUUID()); };
   const patch = (next: Record<string, unknown>, createdScope = false) => {
     const patched = applyPlatformFieldPatch(fields, seeded, next);
     setValues(createdScope ? { ...patched.values, ...next } : patched.values);
-    setError(null); setBound(false); setReplace([]); setCursors([]); setFieldCursors({});
+    setError(null); setBindingSave(null); setReplace([]); setCursors([]); setFieldCursors({});
     if (adoption) {
       setResults((current): Readonly<Record<string, Result>> => {
         const provision = current['projects.provision'];
@@ -172,11 +178,11 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
       if (!shouldContinue()) return;
       if (!response.ok) {
         if (response.approvalArtifactId) approval(response.approvalArtifactId);
-        else setError({ ...response, errorCode: response.code, error: response.code });
+        else setError({ ...response, errorCode: response.code, error: response.code, readOnly: runOperation.declaration.readOnly === true });
         return;
       }
       setCursors(page);
-      setBound(false); setReplace([]);
+      setBindingSave(null); setReplace([]);
       const next = { value: response.value, input, role: runOperation.role };
       const receipt = runOperation.role === 'projects.provision' ? readManagedDataAdoptionReceipt(response.value) : null;
       if (receipt && operations.some(entry => entry.role === 'projects.link')) {
@@ -190,7 +196,10 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     } catch (failure) {
       const outcome = readDeploymentActionError(failure);
       if (outcome.kind === 'approval') approval(outcome.artifactId);
-      else if (outcome.kind === 'refused') setError(outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code });
+      else if (outcome.kind === 'refused') setError({
+        ...(outcome.failure ?? { ok: false, errorCode: outcome.code, error: outcome.code }),
+        readOnly: runOperation.declaration.readOnly === true,
+      });
     } finally { if (shouldContinue()) setBusy(false); }
   };
   const link = async () => {
@@ -216,7 +225,7 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
     try {
       const response = await props.actions.setBindings({ environmentId: props.detail.environment.id,
         expectedRevision: props.detail.environment.revision, set: connectionBindings, remove: [] });
-      if (response.ok) setBound(true); else setError(isActionExecuteFailure(response)
+      if (response.ok) setBindingSave(response); else setError(isActionExecuteFailure(response)
         ? response : { ok: false, errorCode: response.error, error: response.error, details: response });
     } catch (failure) {
       const outcome = readDeploymentActionError(failure);
@@ -312,6 +321,9 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
           disabled={busy} onPress={() => { void run([...cursors, nextCursor]); }} /> : null}
       </ItemGroup> : result?.role.endsWith('.list') ? <SurfaceStateCard testID="managed-data.none" size="line" kind="empty"
         title={t('commandMenu.empty')} /> : null}
+      {canLink && providerConsole ? <ItemGroup header="none">
+        <Item title={providerConsole.label} onPress={() => { void requestOpenExternalUrl(providerConsole.url); }} />
+      </ItemGroup> : null}
       {complete && !bound ? <DeploymentBindingReplacementChoices names={replaceKeys} selected={replace}
         testID="managed-data" disabled={busy} onChange={setReplace} /> : null}
       {connections.length ? <ItemGroup title={t('projects.deployments.managedData.connections')}>
@@ -319,10 +331,14 @@ export function DeploymentManagedDataSheet(props: DeploymentManagedDataInput & C
           title={connection.name} detail={t('projects.deployments.managedData.saved')} mode="info" />)}
         <Item testID="managed-data.bind" title={t(bound ? 'projects.deployments.managedData.bound' : 'projects.deployments.managedData.bind')}
           disabled={busy || !complete || bound || !replacementsReviewed} onPress={() => { void bind(); }} />
+        {bindingSave?.secretRecipients ? <DeploymentSecretRecipientsNotice recipients={bindingSave.secretRecipients}
+          serverId={props.lifetime.scope.serverId} testID="managed-data.secrets-sent" /> : null}
       </ItemGroup> : null}
     </>}
     {error ? <SurfaceStateCard testID="managed-data.failed" size="line" kind="error" title={t('common.unavailable')}
-      reason={presentActionFailureOutcome(error, 'deployment').reason ?? undefined} diagnosticCode={error.errorCode} /> : null}
+      reason={error.readOnly && error.errorCode === 'plugin_daemon_module_load_failed'
+        ? readDeploymentFailureRecoveryText('deployment_read_failed').remedy
+        : presentActionFailureOutcome(error, 'deployment').reason ?? undefined} diagnosticCode={error.errorCode} /> : null}
     {setChrome ? null : footer}
   </View></ListPresentationProvider>;
 }

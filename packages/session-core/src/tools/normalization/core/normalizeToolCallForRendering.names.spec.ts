@@ -33,6 +33,23 @@ describe('normalizeToolCallForRendering (names)', () => {
             .toMatchObject({ output: { stdout: 'the script printed this field' } });
     });
 
+    it('uses the shell outcome to distinguish a failed raw script from identical successful output', () => {
+        const input = { command: `happier tools run --agent-bridge --raw --code 'return 2;'` };
+        const receipt = { ok: false, error: { message: 'Tool unavailable' }, calls: [{ operation: 'search', ok: false }] };
+        const stdout = JSON.stringify(receipt);
+        const command = { type: 'commandExecution', aggregatedOutput: stdout };
+        const success = makeTool({ name: 'Bash', input, state: 'completed', result: { ...command, exitCode: 0 } });
+        expect(normalizeToolCallForRendering(success).result).toEqual({ stdout, output: receipt });
+        for (const failed of [
+            makeTool({ name: 'Bash', input, state: 'completed', result: JSON.stringify({ ...command, exitCode: 1 }) }),
+            makeTool({ name: 'Bash', input, state: 'error', result: stdout }),
+        ]) {
+            expect(normalizeToolCallForRendering(failed).result).toEqual({
+                stdout, error: 'Tool unavailable', calls: [{ tool: 'search', status: 'error' }],
+            });
+        }
+    });
+
     it('keeps a declined script command as a declined command', () => {
         const input = { command: "happier tools run --agent-bridge --code 'return 2;'" };
         const item = { type: 'commandExecution', id: 'call', status: 'declined', exitCode: null, aggregatedOutput: null };

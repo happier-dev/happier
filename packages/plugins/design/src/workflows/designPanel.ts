@@ -37,7 +37,10 @@ const saveVariantBlockId = 'variant';
 const publishJudgeReviewsBlockId = 'publishJudgeReviews';
 const publishVariantNotesBlockId = 'publishVariantNotes';
 const publishRoundNotesBlockId = 'publishRoundNotes';
-const judgeCandidates = result('prepareJudge', ['judgeCandidates']);
+const completeResult = (blockId: string, path: string[] = []) => ({
+    ...result(blockId, path), preserveInPrompt: true as const,
+});
+const judgeCandidates = completeResult('prepareJudge', ['judgeCandidates']);
 const acceptedReviews = result('summary', ['critique', 'reviews']);
 const acceptedImprovementNotes = result(DESIGN_PANEL_KEEP_BEST_ID, ['notePublications']);
 const itemField = (...path: string[]) => ({ kind: 'item' as const, field: 'value' as const, path });
@@ -81,6 +84,7 @@ const styleDirections = [
     'High-Contrast Bold. Use big silhouettes, hard edges, and opposing light and dark fields to make the primary action unmistakable.',
     'Minimal Swiss Grid. Align every edge to a strict modular grid. Use restrained sans-serif type and deliberate negative space.',
     'Atmospheric Glass. Separate a quiet background, a translucent focal panel, and crisp foreground controls by depth and light.',
+    'Print Workshop. Use ink-like outlines, a warm paper palette, and a single vivid accent to mark interaction.',
 ];
 
 const approachDirections = [
@@ -89,7 +93,39 @@ const approachDirections = [
     'Start with the person’s goal or current situation and guide them to an answer. Test whether a short guided sequence reduces ambiguity.',
     'Make the common path immediate and put secondary choices within reach. Test whether progressive disclosure preserves both speed and control.',
     'Put a concrete example or outcome first, with controls beside it. Test whether seeing the effect helps people act with confidence.',
+    'Start with the item or place people already recognize. Group the work around that object and bring its actions into context.',
 ];
+
+const exploreStyleDirections = [
+    'Use a single color at graduated intensities, with one large quiet area and a precise type scale.',
+    'Use playful shapes, saturated accents, and rounded typography without changing what the controls do.',
+    'Use dark, low-glare surfaces and a sparse set of luminous accents to guide the eye.',
+    'Take cues from signage: plain text, clear rules, and high-legibility color bands.',
+    'Use soft monochrome photography or texture as atmosphere, with crisp silhouettes for controls.',
+    'Give the original layout a journal-like feel through serif typography and a quiet, natural palette.',
+];
+
+const exploreApproachDirections = [
+    'Start where returning people left off. Turn the current state and the next useful action into the organizing principle.',
+    'Organize the experience around mistakes people need to avoid. Put constraints, feedback, and recovery where they would act.',
+    'Let people act directly on a visible result and revise it in context. Test whether this replaces a separate setup flow.',
+    'Separate orientation from execution. Give people a clear map of the available stages, then make the active stage self-contained.',
+    'Organize the information by time. Distinguish what already happened, what needs attention now, and what comes next.',
+    'Start with a lightweight draft people can adjust. Test whether editing a working starting point is easier than setting everything up.',
+];
+
+export function designPanelExploreDirections(mode: DesignExplorationMode, count: number, priorDirections: readonly string[] = []) {
+    const examples = mode === 'styles' ? exploreStyleDirections : exploreApproachDirections;
+    const rejected = new Set(priorDirections);
+    const directions = examples.filter(example => !rejected.has(example)).slice(0, count);
+    const hypothesis = mode === 'styles' ? 'visual style' : 'structural approach';
+    for (let index = 0; directions.length < count; index += 1) {
+        const example = examples[index % examples.length];
+        const alternative = `Alternative ${index + 1}. Invent a fresh ${hypothesis} from this brief beyond the examples contrasted in these assignments. Use this example as a counterexample: ${example}`;
+        if (!rejected.has(alternative)) directions.push(alternative);
+    }
+    return directions;
+}
 
 export function designPanelDirection(mode: DesignExplorationMode, index: number) {
     const directions = mode === 'styles' ? styleDirections : approachDirections;
@@ -112,6 +148,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
             { name: 'judgeSelection', valueType: 'json', required: false, default: [] },
             { name: 'publication', valueType: 'json', required: false },
             { name: 'previous', valueType: 'json', required: false },
+            { name: 'visitorTest', valueType: 'json', required: false },
             { name: 'previousBoardItemId', valueType: 'string', required: false },
             { name: 'note', valueType: 'string', required: false },
         ],
@@ -130,13 +167,13 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         kind: 'step', id: 'draft', name: 'Design an independent variant',
                         document: document([
                             'Draft one independent Design Work variant using the brief, the supplied pinned Work and target frames, design system and evidence.',
-                            'The mode follows the brief. The last two values are your zero-based candidate index and the candidate count.',
+                            'Use request.mode when present, otherwise use the mode following the request. The last two values are your zero-based candidate index and the candidate count.',
                             'Approaches changes how the design solves the problem. Use the indexed structural direction as a hypothesis and adapt it to the brief. Change composition, information order or interaction, beyond styling.',
                             ...approachDirections.map((direction, index) => `Approaches ${index}. ${direction}`),
                             'Styles keeps the brief’s structure and varies typography, color, visual weight and atmosphere.',
                             ...styleDirections.map((direction, index) => `Styles ${index}. ${direction}`),
-                            'With several candidates, select the direction at index modulo the number of directions for your mode. With one candidate, follow the brief directly. Preserve brand constraints.',
-                            'Use request.brief for the goal. A request.note is what the person wants different in this round: follow it, also where it departs from the brief. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration.',
+                            'Use request.directions when supplied, also for one candidate. Select the direction at index modulo the length of that list. Without this list, use the defaults for several candidates and follow the brief directly for one. Preserve brand constraints.',
+                            'Use request.brief for the goal. A request.note is what the person wants different in this round: follow it, also where it departs from the brief. The request keeps each selected part’s label and layer tree in matching order. Treat these parts as inspiration. Follow request.retryContext when present.',
                             `The supplied Work's assets array lists existing asset ids. Reuse an image from its layers with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">, using its exact asset id. Do not invent ids or image URLs.`,
                             'Preserve the supplied font-family references and font tokens when reusing the seed typography; the saved Work carries the referenced packaged fonts.',
                             'Return only a JSON object with title, hypothesis and html. The hypothesis is one sentence explaining what your design tests. Give it a short title drawn from that hypothesis. HTML is a self-contained fragment with inline styles for one editable frame.',
@@ -154,7 +191,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         input: { title: result('draft', ['title']), html: result('draft', ['html']),
                             hypothesis: result('draft', ['hypothesis']),
                             target: input('target'),
-                            breakpoints: result('seed', ['breakpointProjection', 'breakpoints'], { kind: 'outer', levels: 1 }) },
+                            sharedBreakpoints: { ...result('seed', ['sharedBreakpoints'], { kind: 'outer', levels: 1 }), optional: true } },
                     },
                 ],
             },
@@ -188,7 +225,7 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                     {
                         kind: 'action', id: 'judgeImages', name: 'Attach the captured candidate images',
                         actionId: DESIGN_ACTION_IDS.panelJudgeCandidates,
-                        input: { captures: result('renderJudge') },
+                        input: { captures: result('renderJudge'), reviewFrames: { ...result('prepareJudge', ['reviewFrames']), optional: true } },
                     },
                     {
                         kind: 'step', id: 'critique', name: 'Critique the Design variants',
@@ -198,10 +235,11 @@ export const DESIGN_PANEL_WORKFLOW: PluginWorkflowContributionV1 = {
                         document: document([
                             'Review the supplied variants against request.brief and, if present, request.note, which says what the person wants different in this round. Write actionable notes about what works, what needs attention, or what to try next.',
                             'Match the attached images to the successful frame captures in the order supplied. Use the layer structure for frames without an image.',
-                            'Key each review by its exact supplied variant reference. Anchor a note only when it concerns an existing node from a supplied frame.',
+                            'Review every variant in the supplied candidate list, even if its structure is incomplete. Key each review by its exact reference from that list. Anchor a note only when it concerns an existing node from a supplied frame.',
                             'Return only JSON without calling tools.',
                         ].join('\n')),
-                        input: [input('request'), result('prepareJudge', ['reviewFrames']), result('renderJudge')],
+                        input: [input('request'), judgeCandidates, result('judgeImages', ['renderedReviewFrames']),
+                            completeResult('judgeImages', ['structuralReviewFrames']), completeResult('renderJudge')],
                         imageInputs: [result('judgeImages', ['imageArtifacts'])],
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelJudgeNotesSchema) },
                     },
@@ -247,11 +285,13 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
         version: 1,
         defaults: {},
         inputs: [
-            { name: 'brief', valueType: 'string', required: false, default: '' },
+            { name: 'request', valueType: 'string', required: false, default: '' },
+            { name: 'system', valueType: 'json', required: false },
             { name: 'improve', valueType: 'json', required: true },
             { name: 'rounds', valueType: 'number', required: true },
             { name: 'engines', valueType: 'json', required: true, optionsSourceId: 'execution.backends.enabled' },
             { name: 'judgeEngine', valueType: 'json', required: true, optionsSourceId: 'execution.backends.enabled' },
+            { name: 'visitorTest', valueType: 'json', required: false },
             { name: 'engineLabels', valueType: 'json', required: false },
             { name: 'publication', valueType: 'json', required: false },
         ],
@@ -290,12 +330,13 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             'Start from the supplied best scene. Use the last Judge notes as guidance.',
                             'Change layout, type, color, or structure when it improves the outcome. Preserve the purpose, brand, and relevant content.',
                             `Reuse existing images with <img ${designRepoMarkup.assetBindingAttribute}="EXISTING_ASSET_ID">. Preserve any font references you reuse.`,
+                            'Local stylesheet rules still apply inside locked layers. Keep the existing inline declarations on locked layers.',
                             'Preserve every locked layer and its placement, including the lock attribute, layer identity and children. A full lock preserves all content. A style lock allows text and image edits only.',
                             `To preserve identities, wrap the fragment in <div ${designRepoMarkup.repoFrameAttribute}="">, add ${designRepoMarkup.layerIdAttribute}="LAYER_ID" to existing elements, and prefix existing text with <!--${designRepoMarkup.repoTextPrefix}"TEXT_LAYER_ID"-->.`,
                             'Return only JSON with a short title, a one-sentence hypothesis, and one self-contained HTML fragment with inline styles.',
                         ].join('\n')),
-                        input: [input('brief'), result('improveBest', ['source']), result('improveBest', ['best', 'scene']),
-                            previousEvaluation(['notes'])],
+                        input: [input('request'), completeResult('improveBest', ['source']), completeResult('improveBest', ['best', 'scene']),
+                            { ...previousEvaluation(['notes']), preserveInPrompt: true }],
                         result: { kind: 'json', schema: designPanelJsonSchema(DesignPanelVariantDraftSchema) },
                     },
                     {
@@ -323,8 +364,8 @@ export const DESIGN_PANEL_IMPROVE_WORKFLOW: PluginWorkflowContributionV1 = {
                             'Set better to true only if the draft improves on the best. Decide continue if another round would help, otherwise done.',
                             'Return only JSON and do not call tools.',
                         ].join('\n')),
-                        input: [input('brief'), result('improveBest', ['source']), result('improveBest', ['best', 'scene']),
-                            result(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']), { ...result('improveBest', ['best', 'image']), optional: true },
+                        input: [input('request'), completeResult('improveBest', ['source']), completeResult('improveBest', ['best', 'scene']),
+                            completeResult(DESIGN_PANEL_PREPARE_DRAFT_ID, ['draft']), { ...result('improveBest', ['best', 'image']), optional: true },
                             { ...result('captureDraft', ['artifactRef']), optional: true }],
                         imageInputs: [{ ...result('improveBest', ['best', 'image']), optional: true },
                             { ...result('captureDraft', ['artifactRef']), optional: true }],

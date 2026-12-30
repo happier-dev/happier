@@ -22,6 +22,7 @@ export function createSessionPageScreenOptions(): Readonly<Record<string, Native
         file: t('common.fileViewer'),
         commit: t('common.commit'),
         'message/[messageId]': t('common.message'),
+        'plan-change': t('session.planOutput.versionPage'),
         sharing: t('session.collaboration.title'),
         runs: t('session.subagents.panel.title'),
         permissions: t('sessionRemotePermissionGrants.title'),

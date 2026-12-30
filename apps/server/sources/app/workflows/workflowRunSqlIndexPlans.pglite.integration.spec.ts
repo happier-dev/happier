@@ -206,7 +206,7 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
         });
     }
 
-    it('keeps WorkflowRun attention predicates sargable without CAST(... AS TEXT) and uses WorkflowRunInvocation_lifecycle_idx', async () => {
+    it('keeps WorkflowRun attention predicates sargable and indexes invocation lifecycle', async () => {
         const failureSql = workflowRunFailureUnseenSql(soloAccountId);
         const attentionSql = workflowRunInvocationAttentionSql();
 
@@ -218,7 +218,33 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
             FROM "AutomationRun" r
             WHERE r."id" = ${targetRunId} AND ${attentionSql}
         `);
-        expect(nodes.some(node => node['Index Name'] === 'WorkflowRunInvocation_lifecycle_idx'), JSON.stringify(nodes)).toBe(true);
+        expect(nodes.some(node =>
+            node['Index Name']?.startsWith('WorkflowRunInvocation_lifecycle_')
+            && node['Index Cond']?.includes('"WorkflowInvocationLifecycle"'),
+        ), JSON.stringify(nodes)).toBe(true);
+    });
+
+    it('finds an unseen interrupted failure through the PostgreSQL predicate until read or superseded', async () => {
+        const updatedAt = new Date('2026-10-23T10:00:00.000Z');
+        const run = await db.automationRun.create({ data: {
+            accountId: soloAccountId, originKind: 'direct', causeKind: null, state: 'interrupted', workflowCustodyState: 'pending',
+            scheduledAt: updatedAt, dueAt: updatedAt, workflowAcceptedSnapshotEnvelope: '{}',
+        } });
+        const step = await db.workflowRunInvocation.create({ data: {
+            id: randomUUID(), runId: run.id, sequence: 0n, memberOrdinal: 0n, lifecycle: 'failed',
+            updatedAt, contentEnvelope: 'opaque',
+        } });
+        const matching = () => db.$queryRaw<Array<{ id: string }>>(prismaRuntime.sql`
+            SELECT r."id" FROM "AutomationRun" r
+            WHERE r."id" = ${run.id} AND ${workflowRunFailureUnseenSql(soloAccountId)}
+        `);
+        expect(await matching()).toEqual([{ id: run.id }]);
+        await db.automationRun.update({ where: { id: run.id }, data: { attentionSeenFailureAt: updatedAt } });
+        expect(await matching()).toEqual([]);
+        await db.workflowRunInvocation.update({ where: { id: step.id }, data: { updatedAt: new Date(updatedAt.getTime() + 1) } });
+        expect(await matching()).toEqual([{ id: run.id }]);
+        await db.workflowRunInvocation.update({ where: { id: step.id }, data: { lifecycle: 'superseded' } });
+        expect(await matching()).toEqual([]);
     });
 
     it('keeps automationRunClaimExclusionsCte sargable without CAST(... AS TEXT) and finds Runs through a state index', async () => {

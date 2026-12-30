@@ -27,9 +27,11 @@ import {
 import { resolveOpenCodeManagedServerDialect } from './managedServerDialect.js';
 import { buildOpenCodeManagedServerAttachSpec } from './attachSpec.js';
 import { buildOpenCodeManagedServerSpawnSpec } from './spawnSpec.js';
+import { startOpenCodeServer } from './startOpenCodeServer.js';
 import {
   readOpenCodeProviderConfigPart, requireOpenCodeProviderRequestBodySupport, withOpenCodeProviderRequestBodySupport,
 } from '../../providerBinding/runtime.js';
+import { OPENCODE_CONFIG_CONTENT_ENV_KEY } from '../../providerBinding/adapter.js';
 import type { OpenCodeConfigPart } from './opencodeConfigContent.js';
 import {
   buildOpenCodeSessionMcpProjection,
@@ -42,8 +44,11 @@ import { createOpenCodeServerTransport } from './transport.js';
 import { createOpenCodeServerRuntime } from './runtime.js';
 import { createOpenCodeSessionRuntime } from './sessionRuntime.js';
 import { createOpenCodeExecutionRunConversation } from './executionRunRuntime.js';
-import { normalizeOpenCodePromptConfigUpdate, projectOpenCodeSessionConfiguration } from './promptConfig.js';
-import { buildOpenCodeAgentRuntimeDescriptorV1 } from '../../identity/runtimeDescriptor.js';
+import { projectOpenCodeSessionConfiguration } from './promptConfig.js';
+import {
+  buildOpenCodeAgentRuntimeDescriptorV1,
+  readCanonicalOpenCodeAgentRuntimeDescriptorV1,
+} from '../../identity/runtimeDescriptor.js';
 import {
   OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV,
 } from './managedServerState.js';
@@ -118,8 +123,8 @@ async function resolveOpenCodeServer(params: Readonly<{
   workspaceWrites?: NonNullable<AgentSessionOpenRequest['configuration']>['workspaceWrites'];
   signal?: AbortSignal;
   systemToolId: OpenCodeSystemToolId;
-  requestedDialect: ReturnType<typeof resolveRequestedOpenCodeServerDialect>;
   requestAuthRequested: boolean;
+  hasSelectedAccount?: boolean;
 }>): Promise<ResolvedOpenCodeServer> {
   if (params.endpoint.mode === 'external-attach') {
     // Request-auth assets and their private capability are materialized for the owned child.
@@ -131,15 +136,15 @@ async function resolveOpenCodeServer(params: Readonly<{
       throw new Error('Choose a managed OpenCode server to use the Provider selected in Happier.');
     }
     if (
-      typeof params.env?.[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV] === 'string'
-      && params.env[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV].trim().length > 0
+      params.hasSelectedAccount
+      || (typeof params.env?.[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV] === 'string'
+        && params.env[OPENCODE_CONNECTED_SERVICE_SELECTION_IDENTITY_ENV].trim().length > 0)
     ) {
       throw new Error('OpenCode isolated authentication requires a managed server');
     }
     const spec: ManagedServiceSpec = buildOpenCodeManagedServerAttachSpec({
       id: 'opencode-server',
       baseUrl: params.endpoint.baseUrl,
-      requestedDialect: params.requestedDialect,
     });
     const managedService = await params.ctx.managedServices.supervise(
       spec,
@@ -169,27 +174,30 @@ async function resolveOpenCodeServer(params: Readonly<{
     healthPath: managedServerResolution.healthPath,
     systemToolId: params.systemToolId,
     workspaceWrites: params.workspaceWrites,
-    ...(params.env ? { env: params.env } : {}),
+    env: params.providerConfigPart
+      ? { ...params.env, [OPENCODE_CONFIG_CONTENT_ENV_KEY]: JSON.stringify(params.providerConfigPart) }
+      : params.env,
     ...(params.permissionMode === undefined
       ? {}
       : { permissionMode: params.permissionMode }),
     configParts: params.configParts,
     policyConfigParts: params.policyConfigParts,
   });
-  const startManagedProcess = async () => {
+  const signal = params.signal ?? params.ctx.abort.signal;
+  const startManagedProcess = () => startOpenCodeServer(signal, async () => {
     const managedService = await params.ctx.managedServices.supervise(
       spec,
-      { signal: params.signal ?? params.ctx.abort.signal,
-        ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
+      { signal, ...(params.ctx.nativeLaunch ? { nativeLaunch: params.ctx.nativeLaunch } : {}) },
     );
-    return (await waitForHealthyManagedService({
+    await waitForHealthyManagedService({
       ctx: params.ctx,
       managedService,
-      signal: params.signal,
+      signal,
       failureLabel: 'managed server after startup failure',
       managedServerDialect: managedServerResolution.dialect,
-    })).managedService;
-  };
+    });
+    return managedService;
+  });
   return { managedService: await startManagedProcess(), startManagedProcess, managedServerDialect: managedServerResolution.dialect };
 }
 
@@ -204,6 +212,7 @@ type OpenCodeServerRuntimeAssemblyCommon = Readonly<{
   signal?: AbortSignal;
   mcpService?: AgentSessionMcpService;
   models?: AgentSessionRuntimeContext['session']['services']['models'];
+  hasSelectedAccount?: boolean;
   catalogConfidence?: AgentSessionModelsSnapshot['catalogConfidence'];
   modes?: AgentSessionRuntimeContext['session']['services']['modes'];
   inputFiles?: NonNullable<AgentSessionRuntimeContext['session']['services']['inputFiles']>;
@@ -263,7 +272,7 @@ export async function createOpenCodeServerRuntimeAssembly(
     await disposeBestEffort(params.ctx, 'managed service', managedService);
   };
   try {
-    const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env);
+    const providerConfigPart = readOpenCodeProviderConfigPart(params.request.providerBinding, params.env, configuration?.options);
     const launchValues: Readonly<Record<string, unknown>> = {
       ...(params.ctx.config?.values ?? {}),
       ...(params.env ?? {}),
@@ -292,8 +301,8 @@ export async function createOpenCodeServerRuntimeAssembly(
       signal: params.signal,
       workspaceWrites: configuration?.workspaceWrites,
       systemToolId,
-      requestedDialect,
       requestAuthRequested,
+      hasSelectedAccount: params.hasSelectedAccount,
     });
     let activeService = server.managedService;
     managedService = activeService;
@@ -327,16 +336,11 @@ export async function createOpenCodeServerRuntimeAssembly(
               : { probeError: dialectDetection.probe.error }),
           }),
     });
-    const diagnosticModel = normalizeOpenCodePromptConfigUpdate({ modelId: configuration?.model.value }).model;
     const client = createOpenCodeServerClient({
       transport,
       directory: params.directory,
       dialect: dialectDetection.dialect,
       signal: params.signal ?? params.ctx.abort.signal,
-      ...(diagnosticModel ? { inventoryDiagnostic: {
-        model: diagnosticModel,
-        report: (fields: Readonly<Record<string, unknown>>) => params.ctx.logger.debug('[OpenCodeServer] provider inventory shape', fields),
-      } } : {}),
     });
     const initialProjection = buildOpenCodeSessionMcpProjection(
       params.executionRunId ?? params.happierSessionId, configuredMcpServers,
@@ -446,18 +450,24 @@ export async function createOpenCodeServerRuntimeAssembly(
               sessionRollback: { conversation: client.conversationRollback ? 'supported' : 'unsupported' },
             },
             tools: { delivery: 'native_mcp', support: 'supported' },
+            backend: { session: { media: { acceptsImageInput: { supported: !!params.inputFiles } } } },
           },
           prepareTerminalPresentation: async () => {
             const providerSessionId = operations.readSessionIdentity().sessionId;
             if (!providerSessionId) {
               throw new Error('OpenCode provider session identity is unavailable for local CLI attach');
             }
+            const retained = 'runtimeDescriptorV1' in params.request
+              ? readCanonicalOpenCodeAgentRuntimeDescriptorV1(params.request.runtimeDescriptorV1)
+              : null;
             return {
               kind: 'provider_attach' as const,
               metadata: {
                 path: params.directory,
                 runtimeDescriptorV1: buildOpenCodeAgentRuntimeDescriptorV1({
                   backendMode: 'server',
+                  cliGeneration: retained?.cliGeneration,
+                  cliGenerationChoice: retained?.cliGenerationChoice,
                   providerSessionId,
                 }),
               },
@@ -489,15 +499,24 @@ export async function createOpenCodeServerRuntimeAssembly(
     // host needs that evidence to classify a pre-input startup refusal even
     // when configuration prevents this open from returning its Session.
     runtimeDisposer = runtime;
+    let unavailableSavedModel: AgentSessionRuntime['unavailableSavedModel'];
+    const restoreSavedModel = !params.request.providerBinding
+      && 'restoreSavedModel' in params.request && params.request.restoreSavedModel;
     if (runConfiguration) {
       const projection = projectOpenCodeSessionConfiguration(runConfiguration);
       for (const update of projection.updates) {
-        await operations.updateSessionRuntimeConfig(update);
+        await operations.updateSessionRuntimeConfig(update, restoreSavedModel
+          ? fallback => { unavailableSavedModel = fallback; }
+          : undefined);
       }
     }
 
     return {
-      runtime: { ...runtime, ...(params.request.skills ? { skillsDelivered: false } : {}) },
+      runtime: {
+        ...runtime,
+        ...(unavailableSavedModel ? { unavailableSavedModel } : {}),
+        ...(params.request.skills ? { skillsDelivered: false } : {}),
+      },
       dispose,
     };
   } catch (error) {

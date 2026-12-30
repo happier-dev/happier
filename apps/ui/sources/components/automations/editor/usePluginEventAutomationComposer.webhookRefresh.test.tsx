@@ -56,6 +56,10 @@ const MATERIALIZATION_ID = 'github-materialization-a';
 // The dialog painter is a platform boundary; setup, selection and composer remain real.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
+// The Event picker uses the native list recycler.
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+
 const harness = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(harness);
 installDisconnectedServerSocketBoundary();
@@ -72,7 +76,9 @@ const endpointReadPath = getActionSpec('plugin.webhook.endpoint.read').serverTra
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let restoreActionLoader: (() => void) | null = null;
 const editorProjectionReads: string[] = [];
+const offlineEditorWatchers = new Set<string>();
 let setupEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1 | null = null;
+let beforeEditorProjectionReply: (() => Promise<void>) | null = null;
 
 // The machine RPC transport is a process boundary; catalog/cache/hook/editor logic stays real.
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () => {
@@ -85,6 +91,8 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', a
             return { ok: false, code: 'method_not_found' };
         }
         editorProjectionReads.push(request.machineId);
+        if (beforeEditorProjectionReply) await beforeEditorProjectionReply();
+        if (offlineEditorWatchers.has(request.machineId)) return { ok: false, code: 'machine_offline' };
         const watcherEvent = watcherEvents.get(request.machineId);
         if (watcherEvent) return { protocolVersion: 1, projection: setupProjection(watcherEvent), automationEligibleEvents: [watcherEvent] };
         return { protocolVersion: 1, projection: setupEvent ? setupProjection(setupEvent) : PluginProjectionV2Schema.parse({ v: 2, generation: 0 }),
@@ -365,6 +373,10 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const { buildDeploymentPushEventSeed } =
             await import('@/components/workflows/triggers/deploymentPushSetup');
         const base = eligibleEvent();
+        const setupActionRef = {
+            pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
+            localId: GITHUB_EVENT_SETUP_ACTIONS_V1.repository,
+        };
         const githubEvent = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
             ...base,
             event: {
@@ -374,14 +386,15 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                     pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
                     localId: GITHUB_MANAGED_PUSH_EVENT_LOCAL_ID_V1,
                 },
+                automation: {
+                    ...base.event.automation,
+                    source: { ...base.event.automation.source, setupActionRef },
+                },
             },
             setupAction: {
                 ...base.setupAction,
-                id: `${GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId}/${SETUP_ACTION_LOCAL_ID}`,
-                identity: {
-                    pluginId: GITHUB_EVENT_SETUP_ACTIONS_V1.pluginId,
-                    localId: SETUP_ACTION_LOCAL_ID,
-                },
+                id: `${setupActionRef.pluginId}/${setupActionRef.localId}`,
+                identity: setupActionRef,
             },
         });
         const inputs = projectionInputs(githubEvent);
@@ -412,6 +425,26 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         }));
         await flushHookEffects();
         expect(unconstrainedHook.getCurrent().availableObservationTransports).toEqual(['checkpointedPull', 'durablePush']);
+    });
+
+    it.each([[false, true], [true, false]] as const)('says webhooks are off as this Home states it (Home on: %s)', async (enabled, off) => {
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: SERVER_IDENTITY_ID } } });
+        tryWriteServerEnabledBitInPlace(features, 'plugins', true);
+        tryWriteServerEnabledBitInPlace(features, 'plugins.webhooks', enabled);
+        harness.answer(serverId, '/v1/features', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const event = eligibleEvent();
+        const inputs = projectionInputs(event);
+        const initialSetupSeed = { eventRef: event.event.identity, setupInput: {} };
+        const hook = await renderHook(() => usePluginEventAutomationComposer({
+            machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready', projectionInputs: inputs, initialSetupSeed,
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().availableObservationTransports).toContain('durablePush'));
+        await flushHookEffects();
+        expect(hook.getCurrent().webhooksOff).toBe(off);
     });
 
     it('delivers through this Home’s GitHub app only while it is the chosen delivery', async () => {
@@ -716,7 +749,7 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(1);
     });
 
-    it('saves and reopens the existing observed webhook source on a disabled Workflow trigger', async () => {
+    it.each(['retained source', 'moved unsaved webhook', 'webhook added by an agent'] as const)('saves and reopens a disabled Workflow trigger with a %s', async (scenario) => {
         const { AUTHORING_MEMORY_ROUTE_V1, buildWorkflowProjectMemoryKeyV1 } = await import('@happier-dev/protocol/account/authoringMemory');
         const { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema } =
             await import('@happier-dev/protocol/automations/automationApiV3');
@@ -735,13 +768,45 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('Expected the addressed Home');
         const workflowMachineId = 'workflow-machine';
-        harness.answer(serverId, '/v1/machines', { body: [WATCHER_MACHINE_ID, workflowMachineId].map(id =>
+        const moving = scenario === 'moved unsaved webhook';
+        const agent = scenario === 'webhook added by an agent';
+        const secondMachineId = 'watcher-machine-b';
+        const machineIds = moving ? [WATCHER_MACHINE_ID, workflowMachineId, secondMachineId] : [WATCHER_MACHINE_ID, workflowMachineId];
+        harness.answer(serverId, '/v1/machines', { body: machineIds.map(id =>
             createPlainMachineRowFixture({ id, accountId: 'account-a' })) });
         const { sync } = await import('@/sync/sync');
         await sync.refreshMachines({ serverId });
         const automation = createWorkflowAutomationHttpBoundary();
         const memory = createAuthoringMemoryHttpBoundary();
         const event = eligibleEvent();
+        const originalEndpoint = endpointReadResult('ready');
+        let endpoint = originalEndpoint;
+        const secondMaterialization = { ...stableMaterialization, machineId: secondMachineId, materializationId: 'github-materialization-b' };
+        const target = moving ? { machineId: secondMachineId, materializationId: secondMaterialization.materializationId, pluginId: PLUGIN_ID }
+            : originalEndpoint.targetMaterialization;
+        const retargetPath = getActionSpec('plugin.webhook.endpoint.retarget').serverTransport!.path;
+        if (moving) {
+            const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
+            const materializations = [stableMaterialization, secondMaterialization];
+            replacePluginAccountAvailabilityProjection({ scope: lifetime.scope, snapshot: {
+                availabilityCursor: 2, intentReads: [{ pluginId: PLUGIN_ID, response: availabilityResponse }], materializations,
+                snapshots: materializations.map(materialization => ({ serverIdentityId: SERVER_IDENTITY_ID,
+                    machineId: materialization.machineId, materializations: [materialization] })),
+            } });
+            const { PluginWebhookEndpointRetargetInputV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
+            harness.answer(serverId, retargetPath, { select: raw => {
+                expect(PluginWebhookEndpointRetargetInputV1Schema.parse(raw)).toMatchObject({
+                    webhookEndpointId: originalEndpoint.webhookEndpointId, targetMaterialization: target, expectedRevision: originalEndpoint.revision,
+                });
+                endpoint = { ...originalEndpoint, revision: originalEndpoint.revision + 1, targetMaterialization: target };
+                return { body: { kind: 'retargeted', webhookEndpointId: endpoint.webhookEndpointId, revision: endpoint.revision,
+                    previousTargetMaterialization: originalEndpoint.targetMaterialization, targetMaterialization: target } };
+            } });
+        }
+        const { AutomationDefinitionCreateRequestSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+        const { arePluginMachineMaterializationRefsEqual } =
+            await import('@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1');
+        let refusedTarget: { expected: string; received: string | null } | undefined;
         for (const route of ['POST /v3/automations', 'POST /v3/automations/query', 'GET /v3/automations']) {
             harness.answer(serverId, route, { select: async (input, request) => {
                 const declaration = AutomationTriggerEventDeclarationsRequestSchema.safeParse(input);
@@ -751,13 +816,22 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                         event: event.event.identity, payloadSchema: event.event.payloadSchema,
                     }] }) };
                 }
+                if (route === 'POST /v3/automations') {
+                    const { triggers } = AutomationDefinitionCreateRequestSchema.parse(input);
+                    const trigger = triggers[0]?.trigger;
+                    const transport = trigger?.kind === 'pluginEvent' ? trigger.observationTransport : null;
+                    if (transport?.kind !== 'durablePush' || transport.webhookEndpointId !== endpoint.webhookEndpointId
+                        || !arePluginMachineMaterializationRefsEqual(transport.endpointMaterializationRef, endpoint.targetMaterialization)) {
+                        refusedTarget = { expected: endpoint.targetMaterialization.machineId, received: transport?.kind === 'durablePush' ? transport.endpointMaterializationRef.machineId : null };
+                        return { status: 409, body: { error: 'webhook_endpoint_mismatch' } };
+                    }
+                }
                 const response = await automation.handle(new URL(request.url), request.init);
                 if (!response) throw new Error('Expected an Automation HTTP request');
                 return { status: response.status, body: await response.json() };
             } });
         }
-        const endpoint = endpointReadResult('ready');
-        harness.answer(serverId, endpointReadPath, { body: endpoint });
+        harness.answer(serverId, endpointReadPath, { select: () => ({ body: endpoint }) });
         const sourceSelectorId = 'c0569064-d4f5-4efb-9fee-8cc23c4036ff';
         const seed = { ...editSeed(event), sourceSelectorId };
         const occurredAt = 1234;
@@ -790,7 +864,19 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         await waitForHomeGovernance(() => expect(screen.findByType(InlinePluginEventEditor).props.model.sourceStatus).toBe('configured'));
         await screen.pressByTestIdAsync('automation-plugin-event-done');
+        if (moving) {
+            await screen.pressByTestIdAsync(sourceDetails.replace('-sentence-trigger:', '-trigger:').replace(/-detail$/, '-configure-event'));
+            const model = () => screen.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
+            const replacement = () => model().watcherCandidates.find(value =>
+                getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(value)).machineId === secondMachineId);
+            await waitForHomeGovernance(() => expect(replacement()).toBeDefined());
+            await act(async () => expect(model().selectWatcher(replacement()!)).toBe(true));
+            await waitForHomeGovernance(() => expect(model()).toMatchObject({ sourceStatus: 'configured',
+                createDraft: { draft: { observation: { kind: 'durablePush' }, observerMaterializationRef: target } } }));
+            await screen.pressByTestIdAsync('automation-plugin-event-done');
+        }
         expect(automation.creates).toHaveLength(0);
+        expect(harness.requestsFor(retargetPath)).toHaveLength(0);
         const stopAddressingProjectMemory = harness.subscribe(() => {
             const artifact = harness.requests.at(-1);
             if (artifact?.method !== 'POST' || artifact.path !== '/v1/artifacts') return;
@@ -804,10 +890,38 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             } });
         });
         try {
-            await screen.pressByTestIdAsync('workflow-editor-save');
+            if (agent) {
+                const { invokeWorkflowAuthoringAction } = await import('@/sync/ops/actions/workflowAuthoringAction');
+                const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+                const execute = createFrontDoorActionExecute();
+                const draft = screen.findByType(WorkflowEditorBody).props.mountedDraftActions.getSnapshot();
+                const readsBeforeSave = endpointReads().length;
+                await act(async () => {
+                    const result = await invokeWorkflowAuthoringAction({
+                        actionId: 'workflow.authoring.draft.save',
+                        input: { scope: draft.scope, draftId: draft.draftId },
+                        context: { surface: 'agent', authority: 'account_automation',
+                            serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
+                            executeChildAction: (actionId, input, context) => {
+                                // Stand in for the admitting Machine for the Workflow writes.
+                                // App-owned Actions still go through their real caller-surface policy.
+                                if (actionId === 'workflow.definition.create' || actionId === 'workflow.trigger.add') {
+                                    expect(context).toMatchObject({ surface: 'agent', authority: 'account_automation' });
+                                    return execute(actionId, input, { ...context, surface: 'ui', authority: 'present_user' });
+                                }
+                                return execute(actionId, input, context);
+                            },
+                        },
+                    });
+                    expect(result).toEqual({ status: 'applied' });
+                });
+                expect(endpointReads()).toHaveLength(readsBeforeSave);
+            } else {
+                await screen.pressByTestIdAsync('workflow-editor-save');
+            }
             await waitForHomeGovernance(() => {
                 const status = screen.findByType(WorkflowEditorBody).props.saveStatus;
-                expect(status.kind, JSON.stringify({ status, requests: harness.requests.filter(request => request.method !== 'GET')
+                expect(status.kind, JSON.stringify({ status, refusedTarget, requests: harness.requests.filter(request => request.method !== 'GET')
                     .map(request => `${request.method} ${request.path}`) })).toBe('saved');
             });
         } finally {
@@ -815,17 +929,42 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         }
         expect(harness.requests.filter(request => request.method === 'POST' && request.path === '/v1/artifacts')).toHaveLength(1);
         expect(automation.creates).toHaveLength(1);
+        expect(harness.requestsFor(retargetPath)).toHaveLength(moving ? 1 : 0);
+        expect(endpoint.publicUrl).toBe(originalEndpoint.publicUrl);
         expect(automation.creates[0]?.triggers).toMatchObject([{ trigger: { kind: 'pluginEvent', enabled: false,
             eventRef: seed.eventRef, sourceConfig: seed.source.sourceConfig,
             observationTransport: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
                 endpointMaterializationRef: endpoint.targetMaterialization } } }]);
         const saved = (await listWorkflowDefinitions({ accountLifetime: lifetime })).definitions.find(row => row.metadata?.title === name);
         if (!saved) throw new Error('Expected the saved Workflow to reopen from Home');
-        expect(await listWorkflowTriggerSets({ workflow: saved.definitionId }, { accountLifetime: lifetime })).toMatchObject([
+        const sets = await listWorkflowTriggerSets({ workflow: saved.definitionId }, { accountLifetime: lifetime });
+        expect(sets).toMatchObject([
             { triggers: [{ kind: 'pluginEvent', enabled: false, eventRef: seed.eventRef,
                 observation: { kind: 'durablePush', webhookEndpointId: endpoint.webhookEndpointId,
                     endpointMaterializationRef: endpoint.targetMaterialization } }] },
         ]);
+        if (scenario === 'retained source') {
+            const set = sets[0]!;
+            const row = automation.creates[0]!.triggers[0]!;
+            if (row.trigger.kind !== 'pluginEvent' || 'triggerDefinitionEnvelope' in row.trigger) {
+                throw new Error('Expected the saved plain Event trigger');
+            }
+            for (const method of ['GET', 'PUT']) {
+                harness.answer(serverId, `${method} /v3/automations/${set.automationId}`, { select: async (_input, request) => {
+                    const response = await automation.handle(new URL(request.url), request.init);
+                    if (!response) throw new Error('Expected an Automation HTTP request');
+                    return { status: response.status, body: await response.json() };
+                } });
+            }
+            const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { enabled: _enabled, ...trigger } = row.trigger;
+            const filter = { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'filtered' }] } satisfies NonNullable<typeof trigger.filter>;
+            const readsBeforeSave = endpointReads().length;
+            await updateWorkflowTrigger({ automationId: set.automationId, triggerId: row.triggerId,
+                expectedRevision: set.revision, patch: { trigger: { ...trigger, filter } } },
+            { accountLifetime: lifetime, context: { surface: 'ui', authority: 'present_user' }, previousSet: set });
+            expect(endpointReads()).toHaveLength(readsBeforeSave);
+        }
         await screen.unmount();
     });
 
@@ -861,7 +1000,9 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
     beforeEach(async () => {
         editorProjectionReads.length = 0;
         watcherEvents.clear();
+        offlineEditorWatchers.clear();
         setupEvent = null;
+        beforeEditorProjectionReply = null;
         await harness.reset();
         await loadSyncSingletonForTests();
         restoreActionLoader = await installRealActionExecutorModuleLoader();
@@ -1022,7 +1163,8 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         { controller: 'a shared one that offers the Event', shared: true, bound: true, offered: true },
         { controller: 'a shared one without an observer for the Event', shared: true, bound: false, offered: false },
         { controller: 'an own one that the Account inventory does not know', shared: false, bound: true, offered: false },
-    ])('watches on the Environment controller when it is $controller', async ({ shared, bound, offered }) => {
+        { controller: 'a shared one and the Event belongs to no Environment', shared: true, bound: true, offered: false, setupInput: { v: 1 }, refusal: 'not_owned' },
+    ])('watches on the Environment controller when it is $controller', async ({ shared, bound, offered, setupInput, refusal }) => {
         const { sync } = await import('@/sync/sync');
         const { storage } = await import('@/sync/domains/state/storage');
         await sync.refreshMachines({ serverId });
@@ -1057,11 +1199,134 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
             const hook = await renderHook(() => usePluginEventAutomationComposer({ machineId: WATCHER_MACHINE_ID, serverId,
                 projectionPhase: 'ready', projectionInputs: projectionInputs(event), initialEventRef: event.event.identity,
                 initialSetupSeed: { eventRef: event.event.identity, monitoringMachineId: WATCHER_MACHINE_ID,
-                    setupInput: { v: 1, serverId, environmentId: 'production-environment' } },
+                    setupInput: setupInput ?? { v: 1, serverId, environmentId: 'production-environment' } },
             }));
             await waitForHomeGovernance(() => expect(hook.getCurrent().selectedEvent?.event.identity).toEqual(event.event.identity));
             await flushHookEffects();
             expect(hook.getCurrent().selectedWatcherOrigin).toEqual(offered ? executionOrigin : null);
+            if (refusal) expect(hook.getCurrent().watcherFailures?.map(failure => failure.reason)).toEqual([refusal]);
+        } finally { dispose(); }
+    });
+
+    it('keeps unsaved labelled Task Event settings when the inspector resizes', async () => {
+        const { LABELLED_TASK_EVENT_SEED_V1 } = await import('@happier-dev/protocol/workflows/builtins/taskWorkExamples');
+        const { TaskResourcesListResponseV1Schema } = await import('@happier-dev/protocol/actions/internalTaskActions');
+        const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+        const { PLUGIN_MANIFEST, TRIAGE_PLUGIN } = await import('../../../../../../packages/plugins/triage/src/manifest');
+        const { taskEventActions, taskEvents } = await import('../../../../../../packages/plugins/triage/src/internalTasks/automationEvents');
+        const eventRef = LABELLED_TASK_EVENT_SEED_V1.eventRef;
+        const { pluginId, localId } = eventRef;
+        const declaration = taskEvents[localId].declaration;
+        const setupRef = declaration.automation.source.setupActionRef;
+        const setup = taskEventActions[setupRef.localId];
+        const sourceCustody = { kind: 'development' as const, registeredRootId: 'triage-root' };
+        const occurrenceId = 'triage-generation-a';
+        const materializationRef = { machineId: WATCHER_MACHINE_ID, pluginId, materializationId: 'triage-observer' };
+        const executionOrigin = { serverIdentityId: SERVER_IDENTITY_ID,
+            sourceRef: { machineId: WATCHER_MACHINE_ID, pluginId, sourceCustody } };
+        const event = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+            event: { id: `${pluginId}/${localId}`, identity: eventRef, occurrenceId, sourceCustody,
+                title: declaration.title.fallback, description: null, payloadSchema: declaration.payloadSchema,
+                automation: declaration.automation },
+            setupAction: { id: `${pluginId}/${setupRef.localId}`, identity: setupRef, occurrenceId,
+                title: setup.title.fallback, description: null, inputSchema: setup.inputSchema.jsonSchema, inputHints: null },
+            observationBinding: { executionOrigin, materializationRef },
+        });
+        const inputs = publishDaemonMergedProjectionInputs({ projection: PluginProjectionV2Schema.parse({ v: 2, generation: 1,
+            installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Triage', version: '1.0.0',
+                enabled: true, source: { kind: 'path', locator: '/sources/triage' }, occurrenceId, sourceCustody, executionOrigin } },
+        }), automationEligibleEvents: [event] });
+        const facts = readPluginUiExecutionOriginCandidates({ pluginId, projection: inputs.pluginUiProjection,
+            members: [{ machineId: WATCHER_MACHINE_ID, serverId, serverIdentityId: SERVER_IDENTITY_ID,
+                projection: inputs.pluginUiProjection, phase: 'current', interactionEnabled: true }] });
+        const dispose = publishCommittedAppShellPluginUiProjection(() => inputs.pluginUiProjection,
+            id => id === pluginId ? facts : null);
+        const accountId = 'account-a';
+        const { scope } = captureActiveServerAccountScopeLifetime()!;
+        const labelFilter = LABELLED_TASK_EVENT_SEED_V1.initialFilter?.all[0];
+        if (labelFilter?.op !== 'contains' || typeof labelFilter.value !== 'string') {
+            throw new Error('Expected the task event seed to filter for a label');
+        }
+        const label = labelFilter.value;
+        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: TRIAGE_PLUGIN });
+        const source = await (async () => {
+            try {
+                return PluginEventAutomationSetupResultV1Schema.parse(
+                    await kit.invokeAction(setupRef.localId, { v: 1, serverId: scope.serverId }));
+            } finally { await kit.dispose(); }
+        })();
+        const tasks = [
+            { id: 'blocked', title: 'Blocked task', labels: [label], blockedBy: ['blocker'] },
+            { id: 'blocker', title: 'Blocker', labels: [], blockedBy: [] },
+        ];
+        harness.answer(serverId, 'GET /v1/tasks', { body: TaskResourcesListResponseV1Schema.parse({ tasks: tasks.map(task => ({
+            ownerAccountId: accountId, taskId: task.id, access: 'owner', encryptionMode: 'plain', encryptedDataKey: null, version: 1,
+            content: { t: 'plain', v: { ...task, done: false, createdAt: 1, updatedAt: 1 } },
+        })) }) });
+        harness.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
+        const seed: PluginEventAutomationEditSeed = {
+            ...editSeed(event),
+            source,
+            observation: { kind: 'checkpointedPull', watcherMaterializationRef: materializationRef },
+            filter: LABELLED_TASK_EVENT_SEED_V1.initialFilter ?? null,
+        };
+        try {
+            const { WorkflowTriggerInspector } = await import('@/components/workflows/triggers/WorkflowTriggerSentenceLines');
+            const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+            const { Switch } = await import('@/components/ui/forms/Switch');
+            const completed = vi.fn();
+            function TaskEventForm() {
+                const model = usePluginEventAutomationComposer({
+                    machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready',
+                    projectionInputs: inputs, initialEditSeed: seed,
+                });
+                return <InlinePluginEventEditor model={model} presentation="inFlow"
+                    onComplete={completed} onCancel={() => {}} />;
+            }
+            const screen = await renderScreen(<WorkflowTriggerInspector testID="task-trigger" title="Labelled Task"
+                glyph="lightning" compact={false} anchorRef={{ current: null }} onClose={() => {}}
+                renderRows={() => <TaskEventForm />} readInputSchema={() => event.event.payloadSchema ?? null} />);
+            const overlay = 'task-trigger-step-io';
+            const measure = (width: number) => act(async () => {
+                screen.findAll(node => node.props.testID === overlay && typeof node.props.onLayout === 'function')[0]!
+                    .props.onLayout({ nativeEvent: { layout: { width } } });
+            });
+            await measure(1440);
+            expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            const done = () => screen.findByTestId('automation-plugin-event-done');
+            const filter = 'automation-event-filter-clause-persisted-0-value';
+            const readFilter = () => screen.findByTestId(filter)?.props.value;
+            const toggle = () => screen.findAllByType(Switch).find(node => node.props.testID === 'automation-event-include-existing-tasks');
+            await waitForHomeGovernance(() => {
+                expect(done()?.props.disabled).toBe(false);
+                expect(harness.requestsFor('/v1/tasks').length).toBeGreaterThan(0);
+            });
+            expect(screen.findByTestId('automation-event-open-matching-tasks')).toBeNull();
+            expect(toggle()?.props.value).toBe(false);
+            expect(readFilter()).toBe(label);
+            await act(async () => screen.changeTextByTestId(filter, 'ready-for-review'));
+            await act(async () => toggle()!.props.onValueChange(true));
+            expect({ filter: readFilter(), includeExisting: toggle()?.props.value, doneDisabled: done()?.props.disabled })
+                .toEqual({ filter: 'ready-for-review', includeExisting: true, doneDisabled: false });
+
+            await measure(390);
+            expect(screen.findByTestId(`${overlay}-tabs:settings`)).not.toBeNull();
+            await waitForHomeGovernance(() => expect(done()?.props.disabled).toBe(false));
+            expect({ filter: readFilter(), includeExisting: toggle()?.props.value })
+                .toEqual({ filter: 'ready-for-review', includeExisting: true });
+
+            await measure(1440);
+            expect(screen.findByTestId(`${overlay}-centre`)).not.toBeNull();
+            await screen.pressByTestIdAsync('automation-plugin-event-done');
+            await waitForHomeGovernance(() => expect(completed).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    eventRef, sourceInstanceId: source.sourceInstanceId,
+                    sourceConfig: expect.objectContaining({ v: 1, serverId: scope.serverId,
+                        observingSince: expect.any(Number), includeExisting: true }),
+                    filter: { v: 1, all: [{ op: 'contains', field: '/labels', value: 'ready-for-review' }] },
+                }),
+                expect.anything(),
+            ));
         } finally { dispose(); }
     });
 
@@ -1243,7 +1508,195 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(endpointReads()).toHaveLength(0);
     });
 
-    it.each([true, false])('opens the selected Machine catalog for an ordinary saved Event (compatible=%s)', async (compatible) => {
+    it.each(['unchanged', 'display changed', 'required reordered', 'enum reordered', 'source version changed', 'payload schema changed',
+        'setup input changed', 'permission changed'] as const)(
+        'reconciles an open Event editor when the catalog is republished (%s)', async (contract) => {
+            const { InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
+            const { Modal } = await import('@/modal');
+            const fixture = eligibleEvent();
+            const previous = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...fixture,
+                setupAction: {
+                    ...fixture.setupAction,
+                    inputSchema: {
+                        type: 'object', additionalProperties: false,
+                        properties: {
+                            repositoryId: { type: 'string' },
+                            scope: { default: 'all', enum: ['all', { mode: 'limited', include: ['issues', 'pulls'] }] },
+                        },
+                        ...(contract === 'required reordered' ? { required: ['repositoryId', 'scope'] } : {}),
+                    },
+                    inputHints: { fields: [{ path: 'repositoryId', title: 'Repository', widget: 'text' }] },
+                },
+                observationBinding: {
+                    executionOrigin: { serverIdentityId: SERVER_IDENTITY_ID, materializationRef: endpointReadResult().targetMaterialization },
+                    materializationRef: endpointReadResult().targetMaterialization,
+                },
+            });
+            const publication = (occurrenceId: string, version: number, payloadSchema = previous.event.payloadSchema) =>
+                DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                    ...previous,
+                    event: { ...previous.event, occurrenceId, payloadSchema, automation: {
+                        ...previous.event.automation,
+                        source: { ...previous.event.automation.source, sourceContractVersion: version },
+                    } },
+                    setupAction: { ...previous.setupAction, occurrenceId },
+                });
+            harness.answer(serverId, 'GET /v1/machines/' + WATCHER_MACHINE_ID, {
+                body: { machine: createPlainMachineRowFixture({ id: WATCHER_MACHINE_ID, accountId: 'account-a' }) },
+            });
+            setupEvent = previous;
+            const invocations: Array<ReturnType<typeof ActionInvokeInputSchema.parse>> = [];
+            await answerExternalActionAccountForHome(harness, serverId, {
+                machineId: WATCHER_MACHINE_ID, actionId: 'action.invoke', tokenEpoch: 0, requesterInvocation: 'required',
+                execute: input => {
+                    invocations.push(ActionInvokeInputSchema.parse(input));
+                    return editSeed(previous).source;
+                },
+            });
+            const completed = vi.fn();
+            function Editor({ inputs }: Readonly<{ inputs: DaemonMergedProjectionInputs }>) {
+                const model = usePluginEventAutomationComposer({
+                    machineId: WATCHER_MACHINE_ID, serverId, defaultWatcherMachineId: WATCHER_MACHINE_ID,
+                    projectionPhase: 'ready', projectionInputs: inputs,
+                });
+                return <InlinePluginEventEditor model={model} presentation="inFlow" onComplete={completed} onCancel={() => {}} />;
+            }
+            const screen = await renderScreen(<Editor inputs={projectionInputs(previous)} />);
+            const model = () => screen.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
+            await waitForHomeGovernance(() => expect(model().eligibleEvents[0]?.event.occurrenceId).toBe(previous.event.occurrenceId));
+            await screen.pressByTestIdAsync('automation-event-picker');
+            await screen.pressByTestIdAsync(`automation-event-option-${previous.event.id}`);
+            await screen.pressByTestIdAsync('automation-event-filter-add-clause');
+            const filterInput = 'automation-event-filter-clause-draft-0-value';
+            await act(async () => screen.changeTextByTestId(filterInput, 'kept'));
+            await waitForHomeGovernance(() => expect(model().selectedWatcherOrigin).not.toBeNull());
+
+            const announce = async (event: typeof previous) => {
+                setupEvent = event;
+                await screen.update(<Editor inputs={projectionInputs(event)} />);
+                await waitForHomeGovernance(() => expect(model().eligibleEvents[0]?.event.occurrenceId).toBe(event.event.occurrenceId));
+            };
+            const republished = publication('github-generation-b', contract === 'source version changed' ? 4 : 3,
+                contract === 'payload schema changed'
+                    ? { type: 'object', properties: { eventId: { type: 'integer' } } }
+                    : contract === 'display changed'
+                        ? { ...previous.event.payloadSchema, description: 'Repository event payload',
+                            properties: { eventId: { type: 'string', title: 'Event ID' } } }
+                        : previous.event.payloadSchema);
+            const next = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
+                ...republished,
+                event: contract === 'display changed' ? {
+                    ...republished.event, title: 'Repository activity', description: 'Updates from your repository',
+                } : contract === 'permission changed' ? {
+                    ...republished.event, automation: { ...republished.event.automation,
+                        source: { ...republished.event.automation.source, strangersCanWrite: true } },
+                } : republished.event,
+                setupAction: contract === 'display changed' ? {
+                    ...republished.setupAction, title: 'Choose a repository', description: 'Select a repository to watch',
+                    inputSchema: { ...republished.setupAction.inputSchema,
+                        properties: { ...republished.setupAction.inputSchema.properties,
+                            repositoryId: { type: 'string', description: 'Repository identifier' } } },
+                } : contract === 'required reordered' || contract === 'enum reordered' ? {
+                    ...republished.setupAction,
+                    inputSchema: contract === 'required reordered'
+                        ? { ...republished.setupAction.inputSchema, required: ['scope', 'repositoryId'] }
+                        : { ...republished.setupAction.inputSchema, properties: {
+                            ...republished.setupAction.inputSchema.properties,
+                            scope: { default: 'all', enum: [{ include: ['issues', 'pulls'], mode: 'limited' }, 'all'] },
+                        } },
+                } : contract === 'setup input changed' ? {
+                    ...republished.setupAction,
+                    inputSchema: { ...republished.setupAction.inputSchema, properties: { repositoryId: { type: 'integer' } } },
+                } : republished.setupAction,
+            });
+            await announce(next);
+            if (contract === 'source version changed' || contract === 'payload schema changed'
+                || contract === 'setup input changed' || contract === 'permission changed') {
+                expect(model()).toMatchObject({ selectedEvent: null, sourceStatus: 'unavailable', createDraft: null });
+                expect(model().sourceFailure?.reason).toBe('event_contribution_not_current');
+                expect(invocations).toHaveLength(0);
+                return;
+            }
+
+            expect(model().selectedEvent?.event.occurrenceId).toBe(next.event.occurrenceId);
+            expect(screen.findByTestId(filterInput)?.props.value).toBe('kept');
+            expect(model().filterValid).toBe(true);
+            if (contract === 'required reordered' || contract === 'enum reordered') return;
+            const openSetup = async (afterPress?: () => Promise<void>) => {
+                const priorShows = vi.mocked(Modal.show).mock.calls.length;
+                const shown = createDeferred<ActionInputFormModalProps['form']>();
+                vi.mocked(Modal.show).mockImplementationOnce(config => {
+                    shown.resolve((config.props as Pick<ActionInputFormModalProps, 'form'>).form);
+                    return 'republished-event-setup';
+                });
+                await screen.pressByTestIdAsync('automation-event-configure-source');
+                await afterPress?.();
+                await waitForHomeGovernance(() => expect(Modal.show).toHaveBeenCalledTimes(priorShows + 1));
+                return shown.promise;
+            };
+            const retiredForm = await openSetup();
+            const latest = publication('github-generation-c', 3);
+            await announce(latest);
+            expect(model()).toMatchObject({
+                selectedEvent: { event: { occurrenceId: latest.event.occurrenceId } },
+                sourceFailure: { code: 'event_retired', retryable: true },
+            });
+            expect(Modal.hide).toHaveBeenCalledWith('republished-event-setup');
+            await act(async () => { await retiredForm.submit(); });
+            expect(invocations).toHaveLength(0);
+
+            let atOpen = latest;
+            let afterPress: (() => Promise<void>) | undefined;
+            if (contract === 'unchanged') {
+                atOpen = publication('github-generation-d', 3);
+                const releaseProjection = createDeferred<void>();
+                let projectionRequested = false;
+                beforeEditorProjectionReply = async () => {
+                    beforeEditorProjectionReply = null;
+                    projectionRequested = true;
+                    await releaseProjection.promise;
+                };
+                afterPress = async () => {
+                    try {
+                        await waitForHomeGovernance(() => expect(projectionRequested).toBe(true));
+                        await announce(atOpen);
+                    } finally {
+                        releaseProjection.resolve();
+                    }
+                };
+            }
+            const form = await openSetup(afterPress);
+            await act(async () => expect(await form.submit()).toMatchObject({ kind: 'settled', outcome: { ok: true } }));
+            await waitForHomeGovernance(() => expect(model().sourceStatus).toBe('configured'));
+            expect(invocations).toMatchObject([{ action: atOpen.setupAction.identity, expectedContributorOccurrenceId: atOpen.setupAction.occurrenceId }]);
+            expect(model().createDraft?.draft).toMatchObject({
+                expectedEventOccurrenceId: atOpen.event.occurrenceId,
+                expectedSetupActionOccurrenceId: atOpen.setupAction.occurrenceId,
+            });
+
+            const configured = publication('github-generation-e', 3);
+            await announce(configured);
+            expect(model().sourceStatus).toBe('configured');
+            expect(model().createDraft?.draft).toMatchObject({
+                expectedEventOccurrenceId: configured.event.occurrenceId,
+                expectedSetupActionOccurrenceId: configured.setupAction.occurrenceId,
+            });
+            await screen.pressByTestIdAsync('automation-plugin-event-done');
+            expect(completed).toHaveBeenCalledWith(expect.objectContaining({
+                eventRef: configured.event.identity,
+                filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'kept' }] },
+                sourceConfig: editSeed(previous).source.sourceConfig,
+            }), expect.anything());
+            expect(invocations).toHaveLength(1);
+        },
+    );
+
+    it.each([
+        [true, false, 'pull'], [false, false, 'pull'], [true, true, 'pull'],
+        [true, true, 'webhook'], [true, true, 'channel webhook'],
+    ] as const)('opens the selected Machine catalog for a saved Event (compatible=%s, predecessor offline=%s, transport=%s)', async (compatible, predecessorOffline, transport) => {
+        const webhook = transport !== 'pull';
         const { PluginEventAutomationEditor, InlinePluginEventEditor } = await import('./PluginEventAutomationEditor');
         const { replacePluginAccountAvailabilityProjection } = await import('@/sync/domains/plugins/availability/projection');
         const { sync } = await import('@/sync/sync');
@@ -1278,20 +1731,45 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 inputHints: { fields: [{ path: 'repositoryId', title: 'Repository', widget: 'text', required: true }] },
             },
         });
-        const eventB = {
+        const eventB = DaemonContributionRegistryProjectionAutomationEligibleEventV1Schema.parse({
             ...eventA,
             observationBinding: bindingFor(secondMaterialization),
-            event: { ...eventA.event, occurrenceId: 'github-generation-b', automation: { ...eventA.event.automation,
-                source: { ...eventA.event.automation.source, sourceContractVersion: compatible ? 3 : 4 } } },
+            event: {
+                ...eventA.event, occurrenceId: 'github-generation-b',
+                payloadSchema: { type: 'object', properties: { eventId: { type: 'string' }, observer: { type: 'string' } },
+                    required: ['eventId'], additionalProperties: false },
+                automation: { ...eventA.event.automation,
+                    source: { ...eventA.event.automation.source, sourceContractVersion: compatible ? 3 : 4 } },
+            },
             setupAction: { ...eventA.setupAction, occurrenceId: 'github-generation-b' },
-        };
+        });
         watcherEvents.set(WATCHER_MACHINE_ID, eventA);
+        if (predecessorOffline) offlineEditorWatchers.add(WATCHER_MACHINE_ID);
         watcherEvents.set(secondMachineId, eventB);
         const seed: PluginEventAutomationEditSeed = {
-            ...editSeed(eventA), observation: { kind: 'checkpointedPull',
+            ...editSeed(eventA), observation: webhook ? {
+                kind: 'durablePush', webhookEndpointId: PluginWebhookEndpointIdV1Schema.parse(WEBHOOK_ENDPOINT_ID),
+                webhookRoutingSourceInstanceId: transport === 'channel webhook' ? 'channels.connection.telegram-integration' : SOURCE_INSTANCE_ID,
+            } : { kind: 'checkpointedPull',
                 watcherMaterializationRef: endpointReadResult().targetMaterialization },
             filter: { v: 1, all: [{ op: 'eq', field: '/eventId', value: 'retained' }] },
         };
+        const channelRoutingId = 'channels.connection.telegram-integration';
+        const oldEndpoint = { ...endpointReadResult('ready'),
+            ...(transport === 'channel webhook' ? { sourceInstanceId: channelRoutingId } : {}) };
+        let endpoint = oldEndpoint;
+        const target = bindingFor(secondMaterialization).materializationRef;
+        const retargetPath = getActionSpec('plugin.webhook.endpoint.retarget').serverTransport!.path;
+        if (webhook) {
+            const { PluginWebhookEndpointRetargetInputV1Schema } = await import('@happier-dev/protocol/plugins/webhooks/endpointV1');
+            harness.answer(serverId, endpointReadPath, { select: () => ({ body: endpoint }) });
+            harness.answer(serverId, retargetPath, { select: (input) => {
+                expect(PluginWebhookEndpointRetargetInputV1Schema.parse(input)).toMatchObject({
+                    webhookEndpointId: WEBHOOK_ENDPOINT_ID, expectedRevision: oldEndpoint.revision, targetMaterialization: target,
+                });
+                return { body: { kind: 'incompatible', currentRevision: oldEndpoint.revision } };
+            } });
+        }
         const movedSource = { ...seed.source, sourceConfig: { repositoryId: '84' }, displayLabel: 'acme/moved' };
         const destinations: string[] = [];
         await answerExternalActionAccountForHome(harness, serverId, {
@@ -1313,18 +1791,90 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
                 onComplete={value => completed.push({ ...value, enabled: seed.enabled })} onCancel={() => {}} />
         </> });
         const model = () => hook.tree.root.findByType(InlinePluginEventEditor).props.model as ReturnType<typeof usePluginEventAutomationComposer>;
-        await waitForHomeGovernance(() => expect({
-            reads: editorProjectionReads, catalog: model().eventCatalogStatus,
-            event: model().selectedEvent?.event.occurrenceId, setup: model().sourceStatus, failure: model().sourceFailure,
-        }).toEqual({ reads: expect.arrayContaining([WATCHER_MACHINE_ID]), catalog: 'ready',
-            event: eventA.event.occurrenceId, setup: 'configured', failure: null }));
-        expect(model().createDraft).not.toBeNull();
+        if (predecessorOffline) {
+            if (webhook) {
+                await waitForHomeGovernance(() => expect(endpointReads()).toHaveLength(1));
+                await flushHookEffects({ cycles: 8 });
+                if (transport === 'channel webhook') {
+                    expect(model().eventCatalogStatus).toBe('unavailable');
+                    expect(hook.tree.root.findAllByProps({ testID: 'automation-event-watcher-picker' })).toHaveLength(0);
+                    expect(model().createDraft).toBeNull();
+                    return;
+                }
+            } else {
+                await waitForHomeGovernance(() => expect(model().eventCatalogStatus).toBe('unavailable'));
+            }
+            expect(hook.tree.root.findAllByProps({ testID: 'automation-event-watcher-picker' }).length).toBeGreaterThan(0);
+            expect(model().createDraft).toBeNull();
+        } else {
+            await waitForHomeGovernance(() => expect({
+                reads: editorProjectionReads, catalog: model().eventCatalogStatus,
+                event: model().selectedEvent?.event.occurrenceId, setup: model().sourceStatus, failure: model().sourceFailure,
+            }).toEqual({ reads: expect.arrayContaining([WATCHER_MACHINE_ID]), catalog: 'ready',
+                event: eventA.event.occurrenceId, setup: 'configured', failure: null }));
+            expect(model().createDraft).not.toBeNull();
+        }
         const candidate = model().watcherCandidates.find(value =>
             getPluginMachineExecutionOriginRef(getPluginExecutionOriginCandidateOrigin(value)).machineId === secondMachineId);
         expect(candidate).toBeDefined();
         await act(async () => expect(model().selectWatcher(candidate!)).toBe(true));
         await flushHookEffects({ cycles: 8 });
         expect(editorProjectionReads).toContain(secondMachineId);
+        if (webhook) {
+            await waitForHomeGovernance(() => expect(model()).toMatchObject({
+                sourceStatus: 'configured', selectedEvent: { event: { occurrenceId: 'github-generation-b' } },
+            }));
+            const { completePluginEventAutomationEditor } = await import('./PluginEventAutomationEditor');
+            await act(async () => completePluginEventAutomationEditor(model(), hook.tree.root.findByType(InlinePluginEventEditor).props.onComplete));
+            expect(completed).toHaveLength(1);
+            expect(completed[0]).toMatchObject({ observationTransport: {
+                kind: 'durablePush', webhookEndpointId: WEBHOOK_ENDPOINT_ID, endpointMaterializationRef: target,
+            }, sourceConfig: seed.source.sourceConfig, filter: seed.filter });
+            expect(destinations).toEqual([]);
+            expect(harness.requestsFor(retargetPath)).toHaveLength(0);
+
+            const { updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { formatWorkflowProblemMessage } = await import('@/components/workflows/presentation/workflowProblemPresentation');
+            const { t } = await import('@/text');
+            const { enabled, ...trigger } = completed[0]!;
+            const { addWorkflowTrigger, removeWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+            const { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, saveWorkflowTriggerDraft } =
+                await import('@/components/workflows/triggers/workflowTriggerDraft');
+            const { WorkflowTriggerSetV1Schema } = await import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1');
+            const savedSet = WorkflowTriggerSetV1Schema.parse({
+                automationId: seed.automationId, revision: 4, enabled: true, health: 'available', triggers: [],
+            });
+            const draft = editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT, {
+                kind: 'update', triggerId: seed.triggerId, enabled, trigger,
+            });
+            const save = () => saveWorkflowTriggerDraft({
+                workflow: 'workflow-1', project: null, set: savedSet, draft,
+                writer: { add: request => addWorkflowTrigger(request), remove: removeWorkflowTrigger, update: updateWorkflowTrigger },
+            });
+            const refusedMove = await save();
+            expect(refusedMove).toMatchObject({ kind: 'failed', set: savedSet, remaining: draft, error: { rawCode: 'incompatible' } });
+            if (refusedMove.kind !== 'failed') throw new Error('Expected the Home to refuse the move');
+            expect(formatWorkflowProblemMessage(refusedMove.error)).toBe(t('settingsPlugins.webhookAdministration.targetIncompatible'));
+            const triggerPath = `/v3/automations/${seed.automationId}?hostedWorkflowSite=1`;
+            expect(harness.requestsFor(triggerPath)).toHaveLength(0);
+
+            harness.answer(serverId, retargetPath, { select: () => {
+                endpoint = { ...oldEndpoint, revision: oldEndpoint.revision + 1, targetMaterialization: target };
+                return { body: {
+                    kind: 'retargeted', webhookEndpointId: WEBHOOK_ENDPOINT_ID, revision: endpoint.revision,
+                    previousTargetMaterialization: oldEndpoint.targetMaterialization, targetMaterialization: target,
+                } };
+            } });
+            harness.answer(serverId, `GET ${triggerPath}`, { status: 503, body: { error: 'storage_unavailable' } });
+            await expect(save()).resolves.toMatchObject({ kind: 'failed', set: savedSet, remaining: draft, error: { rawCode: 'storage_unavailable' } });
+            expect(harness.requestsFor(triggerPath)).toHaveLength(1);
+            expect(harness.requestsFor(retargetPath)).toHaveLength(2);
+            expect(endpoint.publicUrl).toBe(oldEndpoint.publicUrl);
+            await expect(save()).resolves.toMatchObject({ kind: 'failed', set: savedSet, remaining: draft, error: { rawCode: 'storage_unavailable' } });
+            expect(harness.requestsFor(triggerPath)).toHaveLength(2);
+            expect(harness.requestsFor(retargetPath)).toHaveLength(2);
+            return;
+        }
         await waitForHomeGovernance(() => {
             expect(model().selectedEvent?.event.occurrenceId ?? null).toBe(compatible ? 'github-generation-b' : null);
             expect(model().createDraft).toBeNull();

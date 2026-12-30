@@ -15,6 +15,7 @@ function goalStatusRow(params: Readonly<{
   met: boolean;
   condition: string;
   sentinel?: boolean;
+  timestamp?: string;
   tokens?: number;
   durationMs?: number;
 }>): Record<string, unknown> {
@@ -22,6 +23,7 @@ function goalStatusRow(params: Readonly<{
     type: 'attachment',
     uuid: params.uuid,
     sessionId: params.sessionId,
+    ...(params.timestamp !== undefined ? { timestamp: params.timestamp } : {}),
     attachment: {
       type: 'goal_status',
       met: params.met,
@@ -94,6 +96,35 @@ describe('mapClaudeGoalStatusEventToWorkStateItem', () => {
 });
 
 describe('createClaudeGoalStatusWorkStateTracker', () => {
+  it('uses the native activation timestamp across re-evaluation, usage and completion', () => {
+    const tracker = createClaudeGoalStatusWorkStateTracker({ backendId: 'claude' });
+    const updatedAt = Date.parse('2026-06-26T14:00:00Z');
+    const observe = (uuid: string, timestamp: string | undefined, extra: { sentinel?: boolean; met?: boolean } = {}) => tracker.applyAttachment(
+      parseClaudeGoalStatusAttachment(goalStatusRow({
+        uuid, sessionId: 's1', met: false, condition: 'Same objective', timestamp, ...extra,
+      }))!,
+      { updatedAt, currentClaudeSessionId: 's1' },
+    );
+    const started = '2026-06-26T10:00:00Z';
+    expect(observe('first', started)?.items[0]).toMatchObject({ status: 'active', createdAt: Date.parse(started) });
+    expect(observe('recheck', '2026-06-26T11:00:00Z')).toBeNull();
+    expect(tracker.setGoalCommandSupported(true, { updatedAt })?.items[0]?.createdAt).toBe(Date.parse(started));
+    expect(tracker.foldActiveGoalUsage({ updatedAt, addTokens: 7, timeUsedSeconds: 2 })?.items[0])
+      .toMatchObject({ createdAt: Date.parse(started), tokensUsed: 7 });
+    expect(observe('completed', '2026-06-26T12:00:00Z', { met: true })?.items[0])
+      .toMatchObject({ status: 'complete', createdAt: Date.parse(started) });
+
+    const reset = '2026-06-26T12:30:00Z';
+    expect(observe('set', reset, { sentinel: true })?.items[0])
+      .toMatchObject({ status: 'active', createdAt: Date.parse(reset) });
+
+    tracker.recordGoalControlIntent({ kind: 'set' });
+    const unstamped = observe('unstamped', undefined);
+    expect(unstamped?.items[0]).toMatchObject({ status: 'active', updatedAt });
+    expect(unstamped?.items[0]?.createdAt).toBeUndefined();
+    expect(observe('late-timestamp', '2026-06-26T13:00:00Z')).toBeNull();
+  });
+
   it('keeps active Goal usage across unchanged native re-evaluations with new observation ids', () => {
     const tracker = createClaudeGoalStatusWorkStateTracker({ backendId: 'claude', goalCommandSupported: true });
     const observe = (uuid: string) => tracker.applyAttachment(

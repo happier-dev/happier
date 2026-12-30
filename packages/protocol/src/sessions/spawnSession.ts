@@ -4,7 +4,7 @@ import { z as zMini } from '../zodRuntimePolicy.js';
 import { SessionAuthoringTerminalV1Schema } from './authoring/creationFieldsV1.js';
 import { OperationUpdateRequiredV1Schema } from '../compat/operationUpdateRequiredV1.js';
 import { SessionAccessErrorCodeV1Schema } from './access/sessionAccessErrorCodeV1.js';
-import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../teams/credentials/sessionBindingRejectionV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema, teamCredentialRefusalCodeV1 } from '../teams/credentials/sessionBindingRejectionV1.js';
 
 import {
   CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS,
@@ -176,7 +176,7 @@ export type SessionCreationAccessRefusedSpawnErrorDetail = z.infer<
 
 /** Exact no-effect creation refusals carried to a daemon spawn waiter. */
 export const SessionCreationTerminalSpawnErrorDetailSchema = lazyZodSchema(() => z.union([
-  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.literal(SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE) }),
+  z.extend(SessionSpawnLaunchErrorV1Schema, { code: z.enum([SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, 'recipient_key_unavailable']) }),
   z.strictObject({
     kind: z.literal(SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_CURRENTNESS_UNAVAILABLE),
     code: z.literal('currentness_unavailable'),
@@ -571,6 +571,8 @@ export function readSpawnSessionRefusalCode(detail: SpawnSessionErrorDetail | un
   if (detail.kind === 'provider_error') return detail.providerError.code;
   if (detail.kind === 'connected_service_resume_unreachable') return detail.continuityErrorCode;
   if (detail.kind === 'connected_service_ux_diagnostic') return detail.uxDiagnostic.code;
+  if (detail.kind === 'launch_error' && detail.code === CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES.connectedServiceCredentialReconnectRequired
+    && detail.teamCredential?.reasonCode === detail.code) return teamCredentialRefusalCodeV1(detail.code);
   if (detail.kind === 'launch_error' && detail.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK) {
     return detail.failureCause?.actionCause?.errorCode ?? detail.failureCause?.code ?? detail.code;
   }

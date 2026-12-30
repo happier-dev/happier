@@ -2,14 +2,18 @@ import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/
 
 import { t } from '@/text';
 
-import { formatWorkflowConditionSentence } from '../presentation/workflowConditionPresentation';
+import { formatWorkflowConditionSentence, formatWorkflowStepGuard } from '../presentation/workflowConditionPresentation';
+import { formatWorkflowLoopTurn } from '../presentation/workflowContainerSentences';
 import type { WorkflowValuePresentationContext } from '../presentation/workflowValuePresentation';
 
 type IfBlock = Extract<WorkflowBlock, { kind: 'if' }>;
 
-/** One piece of a sentence line, in reading order. `topLevel` marks a step of the workflow's own list. */
+/**
+ * One piece of a sentence line, in reading order. `topLevel` marks a step of the workflow's own list; `guard` is the
+ * condition a word states about the step before it.
+ */
 export type WorkflowSentencePart =
-  | Readonly<{ kind: 'word'; key: string; text: string }>
+  | Readonly<{ kind: 'word'; key: string; text: string; guard?: string }>
   | Readonly<{ kind: 'step'; key: string; word: string | null; block: WorkflowBlock; topLevel: boolean }>
   | Readonly<{ kind: 'condition'; key: string; word: string; block: IfBlock; sentence: string; topLevel: boolean }>;
 
@@ -29,8 +33,8 @@ const loopLead = (repetition: Extract<WorkflowBlock, { kind: 'loop' }>['repetiti
 
 /**
  * The workflow's steps as sentence lines, one grammar for the editor's chips and the read-only page: steps read
- * "⟨step⟩ then ⟨step⟩"; an If is a clause of its own, "if ⟨condition⟩ → ⟨then…⟩", then "otherwise → ⟨otherwise…⟩"
- * (Reviews lab prauto-sentence); a loop, a lane, a Group or a step's failure handler opens indented lines for its
+ * "⟨step⟩ then ⟨step⟩"; an If is a clause of its own, "if ⟨condition⟩", and both its branches stand one step in
+ * under it, "→ ⟨then…⟩" and "otherwise → ⟨otherwise…⟩"; a loop, a lane, a Group or a step's failure handler opens indented lines for its
  * own steps under the step that owns them (lab workflow-canvas-v2-1205).
  */
 export function projectWorkflowSentenceLines(
@@ -51,9 +55,8 @@ export function projectWorkflowSentenceLines(
     let emitted = false;
     const list = (steps: readonly WorkflowBlock[], lead: string, name: string) => {
       emitted = true;
-      const line = open(depth + 1, { blockId: block.id, list: name });
+      open(depth + 1, { blockId: block.id, list: name });
       sequence(steps, depth + 1, lead);
-      return line;
     };
     if (block.kind === 'loop') {
       list(block.body, loopLead(block.repetition.kind), 'body');
@@ -71,8 +74,12 @@ export function projectWorkflowSentenceLines(
       }
     }
     if ('onFailure' in block && block.onFailure !== undefined) {
-      const failure = list(block.onFailure.steps ?? [], t('workflows.sentence.ifItFails'), 'onFailure');
-      failure.parts.push({
+      const steps = block.onFailure.steps ?? [];
+      const lead = t('workflows.sentence.ifItFails');
+      list(steps, lead, 'onFailure');
+      // Without steps of its own the handler still says when it applies; how it ends closes its last line.
+      if (steps.length === 0) current.parts.push({ kind: 'word', key: 'lead', text: lead });
+      current.parts.push({
         kind: 'word',
         key: 'then',
         text: block.onFailure.then === 'continue'
@@ -82,29 +89,40 @@ export function projectWorkflowSentenceLines(
     }
     return emitted;
   };
-  function sequence(steps: readonly WorkflowBlock[], depth: number, lead: string | null, inBranch = false): void {
-    const topLevel = depth === 0 && !inBranch;
+  function sequence(steps: readonly WorkflowBlock[], depth: number, lead: string | null): void {
+    const topLevel = depth === 0;
     steps.forEach((block, index) => {
       const word = index === 0 ? lead : t('workflows.sentence.then');
       if (block.kind === 'if') {
-        const conditionDepth = inBranch ? depth + 1 : depth;
-        if (inBranch || current.parts.length > 0) open(conditionDepth);
-        if (word !== null && (inBranch || index === 0)) {
-          current.parts.push({ kind: 'word', key: `${block.id}:lead`, text: word });
-        }
+        if (current.parts.length > 0) open(depth);
+        // The lead word belongs to its condition ("then if ⟨…⟩", never broken apart), so a narrow line never leaves it alone. A top-level
+        // If after other steps starts a clause of its own.
+        const lead = index === 0 || !topLevel ? word : null;
         current.parts.push({
-          kind: 'condition', key: block.id, word: t('workflows.sentence.if'), block,
+          kind: 'condition', key: block.id, block,
+          word: lead === null ? t('workflows.sentence.if') : `${lead}\u00a0${t('workflows.sentence.if')}`,
           sentence: formatWorkflowConditionSentence(context, block.when), topLevel,
         });
-        sequence(block.then, conditionDepth, t('workflows.sentence.leadsTo'), true);
+        if (block.then.length > 0) {
+          open(depth + 1);
+          sequence(block.then, depth + 1, t('workflows.sentence.leadsTo'));
+        }
         if (block.otherwise.length > 0) {
-          open(conditionDepth);
-          sequence(block.otherwise, conditionDepth, t('workflows.sentence.otherwise'), true);
+          open(depth + 1);
+          sequence(block.otherwise, depth + 1, t('workflows.sentence.otherwise'));
         }
         open(depth);
         return;
       }
       current.parts.push({ kind: 'step', key: block.id, word, block, topLevel });
+      if ('onlyWhen' in block && block.onlyWhen !== undefined) {
+        current.parts.push({
+          kind: 'word', key: `${block.id}:guard`, text: formatWorkflowStepGuard(context, block.onlyWhen),
+          guard: formatWorkflowConditionSentence(context, block.onlyWhen),
+        });
+      }
+      const turn = block.kind === 'loop' ? formatWorkflowLoopTurn(context, block) : null;
+      if (turn !== null) current.parts.push({ kind: 'word', key: `${block.id}:turn`, text: turn });
       if (children(block, depth)) open(depth);
     });
   }

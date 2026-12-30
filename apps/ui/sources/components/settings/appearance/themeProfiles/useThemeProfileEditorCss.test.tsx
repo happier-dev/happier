@@ -57,7 +57,21 @@ it('projects only demanded CSS facts and inserts after the confirmed engine buff
         const { onInsertSelector } = model.css;
         if (!onInsertSelector) throw new Error('Expected the editable CSS surface to offer selector insertion');
         await act(async () => { await onInsertSelector('composer'); });
-        expect(onChange).toHaveBeenCalledWith(buffer + '\n[data-surface="composer"] {\n  \n}\n');
+        const inserted = onChange.mock.lastCall?.[0] as string;
+        expect(inserted.startsWith(buffer + '\n')).toBe(true);
+        const selector = inserted.slice(buffer.length).split('{')[0]!.trim();
+        const sample = document.createElement('div');
+        sample.innerHTML = '<div data-surface="composer" data-part="root"><span data-surface="composer" data-part="input"></span></div>';
+        expect.soft([...sample.querySelectorAll(selector)]).toEqual([sample.firstElementChild]);
+
+        const prepared = await prepareThemeCssAsync(selector + ' { padding: 8px; }');
+        expect(prepared.light.composer?.root?.base.paddingTop).toBe(8);
+        expect(prepared.light.composer?.input?.base.paddingTop).toBeUndefined();
+
+        const inputSelector = '[data-surface="composer"][data-part="input"]';
+        await act(async () => { await onInsertSelector('composer', inputSelector); });
+        expect(onChange).toHaveBeenLastCalledWith(buffer + '\n' + inputSelector + ' {\n  \n}\n');
+
         await act(async () => root.render(<Harness view="css" presented={false} />));
         expect(model.css.coverage).toBeUndefined();
         expect(model.css.surfaces).toBeUndefined();

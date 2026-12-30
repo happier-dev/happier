@@ -7,6 +7,7 @@ import { projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/deployme
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import type { LogViewerControlsV1 } from '@happier-dev/forge-ci/ui';
@@ -184,6 +185,101 @@ describe('native log viewer authority withdrawal', () => {
         await hook.rerender({ text: '', sourceKey: 'empty-source' });
         expect(hook.getCurrent().navigation.jumpTarget).toBeNull();
         expect(hook.getCurrent().navigation.showContext({ before: 1, after: 1 })).toBe(false);
+        await hook.unmount();
+    });
+
+    it('retains the build log on reopen and settles a refused readmission', async () => {
+        const { useDeploymentStepLog } = await import('@/components/projects/deployments/useDeploymentStepLog');
+        const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
+        const { createNativeLogView } = await import('./MachineServiceLogs');
+        const actionId = 'deployments.logs.read';
+        const reference = { environmentId: 'environment', deploymentId: 'deployment', targetLinkId: 'target',
+            kind: 'build' } as const;
+        const { machine } = await createExternalActionAccountHttpBoundary({
+            serverUrl: 'https://log-viewer-current.test', serverIdentityId: 'srv_log_viewer_current',
+            accountId: 'account', machineId: 'machine', installationId: 'installation',
+            actionId, tokenEpoch: 0, requesterInvocation: 'none',
+            execute: () => { throw new Error('Tests serve log execution at their HTTP boundary'); },
+        });
+        homes.answer(serverId, '/v1/machines/machine', { body: { machine } });
+        homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+            body: await createMachineReadBatchResponseFixture(body, () => machine).json(),
+        }) });
+        let attempts = 0;
+        let refused = false;
+        const recipient = installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(27)), 'installation');
+        const actionPath = `/v1/actions/${actionId}`;
+        homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
+            if (envelope.resourceContinuation?.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_WATCH_OPEN) {
+                attempts++;
+                if (refused) return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable',
+                    requestId: envelope.requestId } };
+            }
+            return { body: { v: 1, token: 'build-proof', installationRecipient: recipient, binding: {
+                serverIdentityId: 'srv_log_viewer_current', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+                actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'machine' },
+                machineId: 'machine', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
+                deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, { ...reference, serverId, tail: true }),
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+            } } };
+        } });
+        const logs = { kind: 'page', page: {
+            sourceRevision: 'deployment', text: 'first', nextCursor: null, truncated: false,
+        } } satisfies ManagedServiceNativeLogResultV1;
+        let current = logs;
+        const content = () => {
+            const bytes = Buffer.from(JSON.stringify(current));
+            const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
+            return { contentType: 'application/json', bytesBase64: bytes.toString('base64'), digest };
+        };
+        homes.answer(serverId, actionPath, { select: body => {
+            const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.envelope);
+            if (envelope.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) {
+                throw new Error('Expected a finite build Resource read');
+            }
+            return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true, result: {
+                ok: true, resource: envelope.resourceContinuation.params.resource, ...content(),
+            } } } };
+        } });
+        const ends: Array<(retired?: boolean) => void> = [];
+        let invalidate: ((digest: string) => void) | undefined;
+        installHostResourceWatchSocket({ actionId, digest: () => content().digest, onOpen(follow) {
+            invalidate = follow.invalidate;
+            ends.push(retired => {
+                if (retired) follow.error('expired_resource', []);
+                follow.refuse(RPC_ERROR_CODES.OUTCOME_UNKNOWN);
+            });
+        } });
+        const view = createNativeLogView();
+        const readLogs = async () => ({ ok: true as const, ...reference, serverId, logs });
+        const hook = await renderHook(() => {
+            const { binding: lifetime } = useServerCredentialAccountScopeBinding(serverId);
+            return useDeploymentStepLog({ view, lifetime, serverId, readLogs, reference, controllerMachineId: 'machine',
+                followable: true, ended: false,
+                active: true, fileName: 'build.log', surfaceId: 'build-log', containsFocus: () => true, isInputFocused: () => false });
+        });
+        await vi.waitFor(() => expect(attempts, JSON.stringify(hook.getCurrent().followed?.error)).toBe(1));
+        await vi.waitFor(() => expect(ends, JSON.stringify(hook.getCurrent().followed?.error)).toHaveLength(1));
+        const lines = () => hook.getCurrent().viewer?.lines.map(line => line.plainText);
+        expect(lines()).toEqual(['first']);
+        current = { ...logs, page: { ...logs.page, text: 'first\nsecond' } };
+        invalidate!(content().digest);
+        await vi.waitFor(() => expect(lines()).toEqual(['first', 'second']));
+        const loaded = hook.getCurrent().viewer?.lines;
+        ends[0]!();
+        await vi.waitFor(() => expect(ends).toHaveLength(2));
+        expect(hook.getCurrent().viewer?.lines).toBe(loaded);
+        ends[1]!(true);
+        await vi.waitFor(() => expect(ends).toHaveLength(3));
+        await vi.waitFor(() => expect(lines()).toEqual(['first', 'second']));
+        refused = true;
+        ends[2]!();
+        await vi.waitFor(() => expect(hook.getCurrent().followed?.error?.code).toBe('target_unavailable'));
+        await new Promise(resolve => setTimeout(resolve, 1_100));
+        expect(attempts).toBe(4);
+        expect(ends).toHaveLength(3);
         await hook.unmount();
     });
 

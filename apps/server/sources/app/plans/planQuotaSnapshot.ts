@@ -142,17 +142,20 @@ export async function readTeamQuotaSnapshotInTx(tx: Tx, input: Readonly<{
     const attribution = await tx.hostedUsageAttribution.findMany({ where: { ownerKind: 'team', ownerId: input.teamId, period },
         select: { accountId: true, metric: true, reserved: true, settled: true } });
     type MemberUsage = { accountId: string; meters: Array<{ metric: string; reserved: number; settled: number }>;
-        teamProviderStandardHoursThisMonth?: number };
+        teamProviderStandardHoursThisMonth?: number; teamProviderEstimatedCostUsdThisMonth?: number };
     const members = new Map<string, MemberUsage>();
     for (const { accountId, metric, reserved, settled } of attribution) {
         const member = members.get(accountId) ?? { accountId, meters: [] };
         member.meters.push({ metric, reserved, settled });
         members.set(accountId, member);
     }
-    for (const [accountId, { plan, teamProvider }] of await readTeamComputerUsageInTx(tx, input.teamId, now)) {
+    for (const [accountId, { plan, teamProvider, estimatedCostUsd }] of await readTeamComputerUsageInTx(tx, input.teamId, now)) {
         const member: MemberUsage = members.get(accountId) ?? { accountId, meters: [] };
         if (plan > 0) member.meters.push({ metric: 'sandbox_credits', reserved: 0, settled: plan });
-        if (teamProvider > 0) member.teamProviderStandardHoursThisMonth = teamProvider / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+        if (teamProvider > 0) {
+            member.teamProviderStandardHoursThisMonth = teamProvider / SANDBOX_MILLICREDITS_PER_STANDARD_HOUR;
+            if (estimatedCostUsd !== null) member.teamProviderEstimatedCostUsdThisMonth = estimatedCostUsd;
+        }
         members.set(accountId, member);
     }
     return { quota: { period, expiresAt: utcUsagePeriodExpiresAt(now).toISOString(), meters },

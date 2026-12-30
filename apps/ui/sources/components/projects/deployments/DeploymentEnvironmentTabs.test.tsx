@@ -1523,6 +1523,9 @@ describe('Environment → Settings: checks, backups, previews', () => {
       totalFilesProcessed: 1, producerChecksumSha256: 'd'.repeat(64) };
     const effects: Array<{ actionId: string; input: unknown }> = [];
     let destinationTests = 0;
+    const stoppable: string[] = [];
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { ActionOperationSnapshotV1Schema } = await import('@happier-dev/protocol/actions/operations/v1');
     const { DEPLOYMENT_BACKUP_ACTION_IDS_V1 } = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
     for (const actionId of DEPLOYMENT_BACKUP_ACTION_IDS_V1) {
       // Only the remote transport/native boundary is substituted; the UI's real Action executor runs.
@@ -1531,8 +1534,16 @@ describe('Environment → Settings: checks, backups, previews', () => {
         failure: result => {
           const code = result && typeof result === 'object' ? Reflect.get(result, 'errorCode') : null;
           return typeof code === 'string' ? { errorCode: code, error: code } : null;
-        }, execute: input => {
+        }, execute: async (input, context) => {
         effects.push({ actionId, input });
+        const stop = actionId === 'deployments.backups.run' ? 'operations.stop' : actionId === 'deployments.backups.prune' ? 'prune.stop' : null;
+        if (stop) {
+          // The computer publishes the running operation; its Stop shows beside the button that started it.
+          await act(async () => actionOperationStore.mergeSnapshots({ serverId: serverIdentityId, snapshots: [
+            ActionOperationSnapshotV1Schema.parse({ version: 1, operationId: `running-${actionId}`, revision: 1, requestId: context.requestId, actionId,
+              state: 'running', scope: { accountId: 'account-owner', machineId: 'machine-a' }, title: 'Backup', createdAt: 1, startedAt: 1, cancellation: 'supported' })] }));
+          if (await settle(`project-deployments.environment.settings.backups.${stop}`)) stoppable.push(actionId);
+        }
         if (actionId === 'deployments.backups.test' && destinationTests++ > 0) {
           return { errorCode: destinationTests === 2 ? 'backup_required' : 'secret_missing' };
         }
@@ -1635,7 +1646,10 @@ describe('Environment → Settings: checks, backups, previews', () => {
       await screen.pressByTestIdAsync(`${id}.prune.run`);
       expect(effects.at(-1)).toMatchObject({ actionId: 'deployments.backups.prune', input: {
         retention: { kind: 'keep', last: 7 }, configRevision: 1, machineId: 'machine-a' } });
-      expect(screen.getTextContent()).toContain('Removed 2 old backups');
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Removed 2 old backups'));
+      expect(stoppable).toEqual(['deployments.backups.run', 'deployments.backups.prune']);
+      expect(screen.findByTestId(`${id}.operations.stop`)).toBeNull();
+      expect(screen.findByTestId(`${id}.prune.stop`)).toBeNull();
       // Keep counts are edited in place and saved through the same Configure owner (lab database/keep).
       await screen.pressByTestIdAsync(`${id}.retention.change`);
       await act(async () => {
@@ -2076,7 +2090,11 @@ describe('Environment → Settings: checks, backups, previews', () => {
       readEnvironment: async () => ({ ...detail, targetLinks: detail.targetLinks.map(row => row.targetLink) }),
       listEnvironments: async () => ({ ok: true, items: [], nextCursor: null, coverage: 'complete' }),
       acquirePluginRuntimeRegistryLease: async () => ({ registry: { contributes }, release: async () => {} }),
-      listActionFormConnectedAccountOptions: async () => connected ? [{ value: watcherAccount, label: 'Fixture GitHub' }] : [],
+      listActionFormConnectedAccountOptions: async ({ selectOption }) => {
+        if (!connected) return [];
+        const option = selectOption({ value: watcherAccount, label: 'Fixture GitHub' });
+        return option === null ? [] : [option];
+      },
     });
     let effects = 0;
     const admissions: Array<Readonly<{ input: unknown; requestId?: string; reviewDigest?: string }>> = [];
@@ -2430,7 +2448,7 @@ describe('Environment → Settings: checks, backups, previews', () => {
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
   });
 
-  it.each(['empty', 'capture'] as const)('authors an unseeded native preview with %s data and a localized template title through the existing intent writer', async mode => {
+  it.each(['empty', 'capture', 'replace'] as const)('saves native preview data through the existing intent writer (%s)', async mode => {
     await homes.reset();
     // The app entry initializes sync before a Saved Secret catalog consumer mounts.
     await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
@@ -2474,9 +2492,13 @@ describe('Environment → Settings: checks, backups, previews', () => {
       title: { key: 'preview.databaseTitle', fallback: 'Localized PostgreSQL template' } };
     homes.answer(serverId, '/apps.json', { body: { schemaVersion: 1, apps: [{ itemId: 'postgresql', app }] } });
     const base = createDeploymentEnvironmentDetailV1();
+    const missingVersion = '0.0.1';
     const detail = createDeploymentEnvironmentDetailV1({ environment: { ...base.environment, serverId: serverIdentityId }, content: { ...base.content,
       previewTemplate: { v: 1, enabled: true, forkPreviews: 'off', repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/shop' },
-        runtimeTargetLinkId: base.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [] } } });
+        runtimeTargetLinkId: base.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: mode === 'replace' ? [{
+          kind: 'template', templateRef: { sourceId, itemId: 'postgresql', version: missingVersion, ref: { kind: 'version', version: missingVersion } },
+          dataExportNames: Object.keys(app.exports ?? {}),
+        }] : [] } } });
     const destination = PLUGIN_MANIFEST.contributes.backupDestinations!.find(row => row.id === 'local')!;
     const backup = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
       destinationRef: { pluginId: PLUGIN_MANIFEST.id, localId: destination.id }, occurrenceId: destination.id,
@@ -2553,20 +2575,46 @@ describe('Environment → Settings: checks, backups, previews', () => {
     try {
       expect(await settle(`${id}.data`)).not.toBeNull();
       expect(inventoryReads).toBe(0);
-      await screen.pressByTestIdAsync(`${id}.data:own`);
+      if (mode === 'replace') {
+        await screen.pressByTestIdAsync(`${id}.native.configure`);
+        expect(await settle(`${id}.native.failed-action`)).not.toBeNull();
+        const catalogReads = homes.requestsFor('/apps.json').length;
+        await screen.pressByTestIdAsync(`${id}.native.failed-action`);
+        await waitForHomeGovernance(() => {
+          expect(homes.requestsFor('/apps.json').length).toBeGreaterThan(catalogReads);
+          expect(screen.findByTestId(`${id}.native.failed-action`)).not.toBeNull();
+        });
+        expect(saved).toEqual([]);
+
+        const change = `${id}.native.template.change`;
+        expect(screen.findByTestId(change)).not.toBeNull();
+        await screen.pressByTestIdAsync(change);
+        expect(await settle(`${id}.native.picker`)).not.toBeNull();
+        const { Modal } = await import('@/modal');
+        await act(async () => Modal.hideAll());
+        expect(saved).toEqual([]);
+
+        await screen.pressByTestIdAsync(`${id}.native.configure`);
+        expect(await settle(`${id}.native.failed-action`)).not.toBeNull();
+        await screen.pressByTestIdAsync(change);
+      } else {
+        await screen.pressByTestIdAsync(`${id}.data:own`);
+      }
       expect(await settle(`${id}.native.picker`)).not.toBeNull();
       const rowId = `store.kind.app.row.app|${sourceId}|postgresql`;
       expect(await settle(rowId)).not.toBeNull();
       await screen.pressByTestIdAsync(rowId);
       await waitForHomeGovernance(async () => { await act(async () => {});
         expect(screen.getTextContent()).toContain('Localized PostgreSQL template'); });
-      if (mode === 'empty') {
+      if (mode !== 'capture') {
+        expect(saved).toEqual([]);
         expect(await settle(`${id}.native.empty.save`)).not.toBeNull();
         expect(inventoryReads).toBe(0);
         await screen.pressByTestIdAsync(`${id}.native.empty.save`);
         await vi.waitFor(() => expect(saved).toHaveLength(1));
         expect(saved[0]!.data).toEqual([{ kind: 'template', templateRef: expect.objectContaining({
           sourceId, itemId: 'postgresql', version: expect.any(String) }), dataExportNames: Object.keys(app.exports ?? {}) }]);
+        if (mode === 'replace') expect(saved[0]!.data).not.toEqual(detail.content.previewTemplate?.data);
         expect(inventoryReads).toBe(0);
         expect(homes.requests.filter(request => /\/v1\/actions\/deployments\.(templates\.instantiate|backups\.(configure|run|restore))($|\/)/.test(request.path))).toEqual([]);
         return;

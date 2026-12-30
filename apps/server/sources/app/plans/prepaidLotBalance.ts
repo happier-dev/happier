@@ -1,5 +1,6 @@
 /** Existing prepaid balances received a fresh year when the expiry policy launched. */
 const ROLLOUT = new Date('2026-12-07T00:00:00.000Z');
+const PREPAID_LOT_YEARS = 1;
 
 export interface PrepaidMovement {
     amount: number;
@@ -11,13 +12,22 @@ export interface PrepaidMovement {
 type Lot = { remaining: number; expiresAt: Date; index: number };
 type LotQueue = { lots: Lot[]; next: number };
 
-function expiryFor(purchasedAt: Date): Date {
+export function prepaidLotExpiry(purchasedAt: Date): Date {
     const start = purchasedAt < ROLLOUT ? ROLLOUT : purchasedAt;
-    const year = start.getUTCFullYear() + 1;
+    const year = start.getUTCFullYear() + PREPAID_LOT_YEARS;
     const month = start.getUTCMonth();
     const day = Math.min(start.getUTCDate(), new Date(Date.UTC(year, month + 1, 0)).getUTCDate());
     return new Date(Date.UTC(year, month, day, start.getUTCHours(), start.getUTCMinutes(),
         start.getUTCSeconds(), start.getUTCMilliseconds()));
+}
+
+/**
+ * The sweep only needs purchases that might still contribute to a balance.
+ * Start at the UTC month boundary so leap-day anniversaries remain in the scan.
+ */
+export function earliestPossiblyUnexpiredPrepaidLotPurchase(now: Date): Date | undefined {
+    if (now < prepaidLotExpiry(ROLLOUT)) return undefined;
+    return new Date(Date.UTC(now.getUTCFullYear() - PREPAID_LOT_YEARS, now.getUTCMonth(), 1));
 }
 
 /** Oldest unspent grant expires first; a reversal tied to an order only revokes that order. */
@@ -37,7 +47,7 @@ export function prepaidLotBalance(entries: readonly PrepaidMovement[], now: Date
             continue;
         }
         if (entry.amount > 0) {
-            const lot = { remaining: entry.amount, expiresAt: expiryFor(entry.createdAt), index: all.lots.length };
+            const lot = { remaining: entry.amount, expiresAt: prepaidLotExpiry(entry.createdAt), index: all.lots.length };
             all.lots.push(lot);
             if (entry.orderId) {
                 const order = byOrder.get(entry.orderId) ?? { lots: [], next: 0 };

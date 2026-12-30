@@ -35,19 +35,23 @@ export function readTeamCredentialAllowedRoutes(value: string): StoredRead<TeamC
         : { success: false };
 }
 
+export function hasTeamCredentialNonBrokeredGrantRoute(deliveryMode: string | null): boolean {
+    if (deliveryMode === null) return false;
+    const routes = readTeamCredentialAllowedRoutes(deliveryMode);
+    return routes.success && routes.data.some(route => route !== 'brokered');
+}
+
 /** Whether any stored grant can deliver outside the custodian's broker. Only
  * those routes read source credential material (and its revision) directly. */
 export function hasTeamCredentialNonBrokeredRoute(resource: Readonly<{
     allMembersDeliveryMode: string | null;
     groupGrants: readonly Readonly<{ deliveryMode: string }>[];
     memberGrants: readonly Readonly<{ deliveryMode: string }>[];
+    accountGrants?: readonly Readonly<{ deliveryMode: string }>[];
 }>): boolean {
     return [resource.allMembersDeliveryMode, ...resource.groupGrants.map(grant => grant.deliveryMode),
-        ...resource.memberGrants.map(grant => grant.deliveryMode)].some(mode => {
-        if (mode === null) return false;
-        const routes = readTeamCredentialAllowedRoutes(mode);
-        return routes.success && routes.data.some(route => route !== 'brokered');
-    });
+        ...resource.memberGrants.map(grant => grant.deliveryMode),
+        ...(resource.accountGrants ?? []).map(grant => grant.deliveryMode)].some(hasTeamCredentialNonBrokeredGrantRoute);
 }
 
 /** Audience ordering is meaningless; stable encoding preserves equal writes. */
@@ -57,7 +61,7 @@ export function serializeTeamCredentialAllowedRoutes(routes: TeamCredentialAllow
 }
 
 export type TeamCredentialAudience = Pick<TeamCredentialResourceReplacementV1,
-    'allMembersAllowedRoutes' | 'groupGrants' | 'memberGrants'>;
+    'allMembersAllowedRoutes' | 'groupGrants' | 'memberGrants' | 'accountGrants'>;
 
 function isDeliveryNarrowing(
     current: TeamCredentialAllowedRoutesV1 | null,
@@ -80,6 +84,7 @@ export function isTeamCredentialAudienceNarrowing(
 ): boolean {
     const currentGroups = grantsBySubject(current.groupGrants, 'teamGroupId');
     const currentMembers = grantsBySubject(current.memberGrants, 'teamMembershipId');
+    const currentAccounts = grantsBySubject(current.accountGrants ?? [], 'accountId');
     return isDeliveryNarrowing(current.allMembersAllowedRoutes, next.allMembersAllowedRoutes)
         && next.groupGrants.every(grant => isDeliveryNarrowing(
             currentGroups.get(grant.teamGroupId) ?? null,
@@ -88,6 +93,9 @@ export function isTeamCredentialAudienceNarrowing(
         && next.memberGrants.every(grant => isDeliveryNarrowing(
             currentMembers.get(grant.teamMembershipId) ?? null,
             grant.allowedRoutes,
+        ))
+        && (next.accountGrants ?? []).every(grant => isDeliveryNarrowing(
+            currentAccounts.get(grant.accountId) ?? null, grant.allowedRoutes,
         ));
 }
 
@@ -96,6 +104,7 @@ export function readTeamCredentialAudience(value: Readonly<{
     allMembersDeliveryMode: string | null;
     groupGrants: readonly Readonly<{ teamGroupId: string; deliveryMode: string }>[];
     memberGrants: readonly Readonly<{ teamMembershipId: string; deliveryMode: string }>[];
+    accountGrants?: readonly Readonly<{ accountId: string; deliveryMode: string }>[];
 }>): StoredRead<TeamCredentialAudience> {
     const all = value.allMembersDeliveryMode === null ? { success: true as const, data: null }
         : readTeamCredentialAllowedRoutes(value.allMembersDeliveryMode);
@@ -112,11 +121,20 @@ export function readTeamCredentialAudience(value: Readonly<{
         if (!routes.success) return { success: false };
         memberGrants.push({ teamMembershipId: grant.teamMembershipId, allowedRoutes: routes.data });
     }
-    return { success: true, data: { allMembersAllowedRoutes: all.data, groupGrants, memberGrants } };
+    const accountGrants: NonNullable<TeamCredentialAudience['accountGrants']> = [];
+    for (const grant of value.accountGrants ?? []) {
+        const routes = readTeamCredentialAllowedRoutes(grant.deliveryMode);
+        if (!routes.success) return { success: false };
+        accountGrants.push({ accountId: grant.accountId, allowedRoutes: routes.data });
+    }
+    return { success: true, data: { allMembersAllowedRoutes: all.data, groupGrants, memberGrants,
+        ...(value.accountGrants === undefined ? {} : { accountGrants }) } };
 }
 
 export function serializeTeamCredentialAudience(value: TeamCredentialAudience) {
     return {
+        accountGrants: (value.accountGrants ?? []).map(grant => ({ accountId: grant.accountId,
+            deliveryMode: serializeTeamCredentialAllowedRoutes(grant.allowedRoutes) })),
         allMembersDeliveryMode: value.allMembersAllowedRoutes === null ? null : serializeTeamCredentialAllowedRoutes(value.allMembersAllowedRoutes),
         groupGrants: value.groupGrants.map(grant => ({ teamGroupId: grant.teamGroupId, deliveryMode: serializeTeamCredentialAllowedRoutes(grant.allowedRoutes) })),
         memberGrants: value.memberGrants.map(grant => ({ teamMembershipId: grant.teamMembershipId, deliveryMode: serializeTeamCredentialAllowedRoutes(grant.allowedRoutes) })),
@@ -148,6 +166,8 @@ export function serializeTeamCredentialAudienceWithAutomationScopes(value: TeamC
         allowTeamAutomations: previous.allMembersAllowTeamAutomations,
     };
     return {
+        accountGrants: (value.accountGrants ?? []).map(grant => ({ accountId: grant.accountId,
+            deliveryMode: serializeTeamCredentialAllowedRoutes(grant.allowedRoutes) })),
         allMembersDeliveryMode: value.allMembersAllowedRoutes === null ? null : serializeTeamCredentialAllowedRoutes(value.allMembersAllowedRoutes),
         allMembersAllowTeamAutomations: retainsAutomationScope(allMembers, value.allMembersAllowedRoutes),
         groupGrants: value.groupGrants.map(grant => ({
@@ -175,5 +195,9 @@ export function narrowTeamCredentialAudience(value: TeamCredentialAudience, allo
         memberGrants: value.memberGrants.flatMap(grant => {
             const allowedRoutes = narrow(grant.allowedRoutes);
             return allowedRoutes.length ? [{ ...grant, allowedRoutes }] : [];
-        }) };
+        }),
+        ...(value.accountGrants === undefined ? {} : { accountGrants: value.accountGrants.flatMap(grant => {
+            const allowedRoutes = narrow(grant.allowedRoutes);
+            return allowedRoutes.length ? [{ ...grant, allowedRoutes }] : [];
+        }) }) };
 }

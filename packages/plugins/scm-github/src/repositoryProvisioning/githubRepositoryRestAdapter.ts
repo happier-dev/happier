@@ -213,6 +213,10 @@ function createAuthSummary(profileKey: string | undefined, account?: ConnectedAc
   };
 }
 
+function supportedRepositoryVisibilities(ownerKind: ScmHostingRepositoryPublishTarget['ownerKind']): ScmHostingRepositoryPublishTarget['supportedVisibilities'] {
+  return ownerKind === 'org' ? ['private', 'public', 'internal'] : ['private', 'public'];
+}
+
 function createTarget(input: Readonly<{
   provider: ScmHostingProviderRef;
   owner: string;
@@ -227,9 +231,7 @@ function createTarget(input: Readonly<{
     ownerKind: input.ownerKind,
     label: input.label,
     ...(input.isDefault ? { isDefault: true } : {}),
-    supportedVisibilities: input.ownerKind === 'org'
-      ? ['private', 'public', 'internal']
-      : ['private', 'public'],
+    supportedVisibilities: supportedRepositoryVisibilities(input.ownerKind),
     supportedRemoteUrlKinds: ['https', 'ssh'],
     auth: input.auth,
   };
@@ -371,6 +373,9 @@ export function createGithubRepositoryRestAdapter(params?: Readonly<{
           throw createGithubRepositoryRemoteRejectedError('GitHub can only create a personal repository for the authenticated user');
         }
         ownerKind = isPersonalOwner ? 'user' : 'org';
+      }
+      if (!supportedRepositoryVisibilities(ownerKind).includes(input.visibility)) {
+        throw createGithubRepositoryRemoteRejectedError('GitHub offers Internal only for repositories of an organization');
       }
       const description = input.description?.trim();
       const body = ownerKind === 'org'

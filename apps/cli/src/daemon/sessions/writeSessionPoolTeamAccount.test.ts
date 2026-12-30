@@ -22,7 +22,7 @@ import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSess
 import { resolveExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
 import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
-import { writeSessionPoolTeamAccount } from './writeSessionPoolTeamAccount';
+import { isSessionPoolTeamAccountCurrent, writeSessionPoolTeamAccount } from './writeSessionPoolTeamAccount';
 
 const sessionId = 'c123456789012345678901234';
 const agentTargetKey = 'agent:happier.agent.codex/codex';
@@ -33,6 +33,12 @@ const binding = { v: 1, slot: { kind: 'provider_model' }, resourceId: 'team-acco
   deliveryMode: 'brokered', providerModelSelection: { agentTargetKey, modelId: 'example', executionMachineId: 'machine' } } as const;
 
 beforeEach(() => { vi.restoreAllMocks(); fetchSessionById.mockReset(); patchSessionMetadataEnvelopeTuple.mockReset(); });
+
+it("knows the shared account the Home recorded, which names the model without this computer's own facts", () => {
+  const recorded = { ...binding, providerModelSelection: { agentTargetKey, modelId: 'example' } };
+  expect(isSessionPoolTeamAccountCurrent(recorded, binding)).toBe(true);
+  expect(isSessionPoolTeamAccountCurrent({ ...recorded, providerModelSelection: { agentTargetKey, modelId: 'other' } }, binding)).toBe(false);
+});
 
 it.each(['plain', 'e2ee'] as const)('records and clears the shared account beside the chosen pool in a Session stored as %s', async mode => {
   const machineKey = new Uint8Array(32).fill(11);

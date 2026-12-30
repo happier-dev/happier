@@ -58,6 +58,18 @@ export const ArtifactOrganizationMutationFailureDetailsV1Schema = lazyZodSchema(
   ]),
 }));
 export type ArtifactOrganizationMutationFailureDetailsV1 = z.infer<typeof ArtifactOrganizationMutationFailureDetailsV1Schema>;
+
+/** A content receipt survives failure of its independent personal organization mutation. */
+export class ArtifactOrganizationMutationFailureV1 extends Error {
+  readonly code = 'artifact_organization_failed';
+  readonly details: ArtifactOrganizationMutationFailureDetailsV1;
+  constructor(details: ArtifactOrganizationMutationFailureDetailsV1, options?: ErrorOptions) {
+    super('artifact_organization_failed', options);
+    this.name = 'ArtifactOrganizationMutationFailureV1';
+    this.details = ArtifactOrganizationMutationFailureDetailsV1Schema.parse(details);
+  }
+}
+
 export const ARTIFACT_FOLDER_ACTION_OUTPUT_SCHEMAS_V1 = {
   'artifact.folders.list': ArtifactFolderListResultV1Schema,
   'artifact.folders.read': ArtifactFolderReadResultV1Schema,

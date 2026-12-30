@@ -83,9 +83,9 @@ describe('the All machines dashboard area (plan 60 AGW-19, D5)', () => {
     const offline = { serverId: runtime.serverId, machineId: 'NLDW6-3-11-20' };
     const online = { serverId: runtime.serverId, machineId: 'NLDW4-5-40-40' };
     const initial = {
-      serverId: runtime.serverId, needsYou: [], thisComputerMachineId: null,
+      needsYou: [],
       reportingMachineKeys: branch === 'reporting' ? [JSON.stringify([offline.serverId, offline.machineId])] : [],
-      fleet: { firstOnline: null as Pinned, first: offline, onlineKeys: [] as string[] }, presenceLoaded: false,
+      fleet: { thisComputer: null, firstOnline: null as Pinned, first: offline, onlineKeys: [] as string[] }, presenceLoaded: false,
     };
     const hook = await renderHook((selection: typeof initial) => {
       const candidate = selectMachinesPresetMachine(selection);
@@ -97,7 +97,7 @@ describe('the All machines dashboard area (plan 60 AGW-19, D5)', () => {
       reportingMachineKeys: [...initial.reportingMachineKeys, JSON.stringify([online.serverId, online.machineId])] });
     expect(pinnedMachineOf(hook.getCurrent())).toBeUndefined();
     await hook.rerender({ ...initial, presenceLoaded: true,
-      fleet: { firstOnline: online, first: offline, onlineKeys: [JSON.stringify([online.serverId, online.machineId])] } });
+      fleet: { thisComputer: null, firstOnline: online, first: offline, onlineKeys: [JSON.stringify([online.serverId, online.machineId])] } });
     expect(pinnedMachineOf(hook.getCurrent())).toEqual({ kind: 'value', value: online });
     // Reproduce the previous QA customization through the real platform writer before Reset.
     await act(async () => { expect(await hook.getCurrent().port!.execute({

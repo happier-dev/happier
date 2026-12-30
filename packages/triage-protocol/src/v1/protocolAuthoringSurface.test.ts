@@ -42,11 +42,11 @@ describe('Triage protocol authoring surface', () => {
             }
         }
 
-        // The published maximum-size derivation walks JSON Schema patterns with
-        // the standard library; it does not author executable schemas. Keep the
-        // composition boundary enforced on every schema-authoring module.
+        // These runtime readers compile the published pattern strings to measure
+        // maximum encoded size or recover an existing URL's route discriminator.
         for (const source of await productionSources(v1Directory, [
             'maximumEncodedValue.ts',
+            'resourceLinks.ts',
         ])) {
             expect(source).not.toMatch(/\bRegExp\b/u);
         }

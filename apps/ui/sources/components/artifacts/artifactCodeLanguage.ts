@@ -17,6 +17,12 @@ export function resolveArtifactCodeLanguage(document: Readonly<{ mime: unknown; 
     return ext ? CODE_EXTENSIONS[ext] ?? null : null;
 }
 
+/** Whether a text document is a table of values. */
+export function isArtifactTableDocument(document: Parameters<typeof resolveArtifactCodeLanguage>[0]): boolean {
+    if (typeof document.mime === 'string' && /^text\/(csv|tab-separated-values)\b/iu.test(document.mime)) return true;
+    return document.mime !== 'text/markdown' && /^(csv|tsv)$/u.test(extensionOf(document.path) ?? extensionOf(document.title) ?? '');
+}
+
 /** A code document reads as one fenced block, prose as it is written. */
 export function artifactDocumentMarkdown(body: string, language: string | null): string {
     if (!language || body.length === 0) return body;

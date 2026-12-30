@@ -163,13 +163,13 @@ export const ThemeLibraryView = React.memo(function ThemeLibraryView(
           {props.sections ? props.sections.map((section, index) => (
             <ThemeSection key={section.mode} mode={section.mode} selectedKey={section.selectedKey} tiles={section.tiles}
               title={t(section.mode === 'dark' ? 'themeLibrary.darkThemes' : 'themeLibrary.lightThemes')}
-              description={index === 0 && !props.hasOwnThemes ? t('settingsAppearance.themeProfiles.emptyDescription') : undefined}
-              testID={index === 0 && !props.hasOwnThemes ? 'settings-theme-profile-custom-empty' : undefined}
+              description={index === 0 && props.showOwnThemesEmpty ? t('settingsAppearance.themeProfiles.emptyDescription') : undefined}
+              testID={index === 0 && props.showOwnThemesEmpty ? 'settings-theme-profile-custom-empty' : undefined}
               phone={phone} onChooseTheme={onChooseTheme} />
           )) : (
             <ThemeSection mode={mode} selectedKey={props.selectedKey} tiles={props.tiles} title={undefined}
-              description={props.hasOwnThemes ? undefined : t('settingsAppearance.themeProfiles.emptyDescription')}
-              testID={props.hasOwnThemes ? undefined : 'settings-theme-profile-custom-empty'}
+              description={props.showOwnThemesEmpty ? t('settingsAppearance.themeProfiles.emptyDescription') : undefined}
+              testID={props.showOwnThemesEmpty ? 'settings-theme-profile-custom-empty' : undefined}
               phone={phone} onChooseTheme={onChooseTheme} />
           )}
         </>

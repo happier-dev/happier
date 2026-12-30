@@ -639,6 +639,32 @@ describe("inTx", () => {
         expect(delayMock).toHaveBeenCalledTimes(1);
     });
 
+    it("replays a PostgreSQL snapshot only until it has published data", async () => {
+        applyEnvValues({ HAPPIER_DB_PROVIDER: "postgres", HAPPIER_DB_TX_MAX_RETRIES: "1" });
+        const failure = new PrismaClientKnownRequestError("Raw query failed", {
+            code: "P2010", clientVersion: "7.10.1", meta: pgDriverMeta("40001"),
+        });
+        let published: string | undefined;
+        const canReplay = () => published === undefined;
+
+        transaction.mockRejectedValueOnce(failure);
+        await expect(inTxModule.inReadSnapshot(async () => "complete", { canReplay })).resolves.toBe("complete");
+
+        transaction.mockImplementationOnce(async fn => {
+            await fn(transactionBoundary());
+            throw failure;
+        });
+        await expect(inTxModule.inReadSnapshot(async () => {
+            published = "published summary";
+            return "complete";
+        }, { canReplay })).rejects.toMatchObject({
+            name: "TransactionConflictExhaustedError",
+            code: "database_transaction_conflict_exhausted",
+            cause: failure,
+        });
+        expect(published).toBe("published summary");
+    });
+
     it("replays a MySQL deadlock reported by a raw statement", async () => {
         applyEnvValues({ HAPPIER_DB_PROVIDER: "mysql", HAPPIER_DB_TX_MAX_RETRIES: "1" });
         let attempts = 0;

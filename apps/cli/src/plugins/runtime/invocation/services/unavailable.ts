@@ -402,6 +402,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                             approvalContext: seed.approvalContext,
                             externalActionContext: seed.externalActionContext,
                             sessionAccount: seed.requesterAccount,
+                            approvedCollections: seed.approvedCollections,
                             agentCaller: seed.surface === 'agent' || seed.initiatingActionCaller?.kind === 'session',
                         },
                     }
@@ -690,6 +691,7 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
                     ...(seed.actionInput === undefined ? {} : { actionInput: seed.actionInput }),
                     ...(seed.reviewedParentByPress ? { reviewedParentByPress: seed.reviewedParentByPress } : {}),
                     ...(seed.currentIntentParent ? { currentIntentParent: seed.currentIntentParent } : {}),
+                    ...(seed.scopedArtifactId ? { scopedArtifactId: seed.scopedArtifactId } : {}),
                     ...(seed.approvedBy ? { approvedBy: seed.approvedBy } : {}),
                     ...(seed.presentUserIntent ? { presentUserIntent: seed.presentUserIntent } : {}),
                     ...(seed.finiteOperation ? { finiteOperation: seed.finiteOperation } : {}),
@@ -772,6 +774,11 @@ export const PLUGIN_SERVICE_DESCRIPTORS = Object.freeze({
         createUnavailable(): undefined { return undefined; },
         createAvailable({ seed }): PluginServices['homeMedia'] | null { return bindHomeMedia(seed) ?? null; },
     },
+    designBuilds: {
+        id: 'designBuilds', publicProperty: 'designBuilds', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
+        createUnavailable: PLUGIN_SERVICE_DEFAULTS.designBuilds,
+        createAvailable(): null { return null; },
+    },
     growthPlacement: {
         id: 'growthPlacement', publicProperty: 'growthPlacement', unavailableCode: PLUGIN_SERVICE_UNAVAILABLE_CODE, deniedCode: PLUGIN_SERVICE_RESOURCE_NOT_SELECTED_CODE,
         createUnavailable: PLUGIN_SERVICE_DEFAULTS.growthPlacement,
@@ -851,7 +858,7 @@ export function createPluginInvocationServicesFromDescriptors(
             ...(params.exec?.posixProcessGroup ? { posixProcessGroup: params.exec.posixProcessGroup } : {}),
             ...(seed.processOwner ? { processOwner: seed.processOwner }
                 : seed.session ? { processOwner: { kind: 'session', sessionId: seed.session.id } } : {}),
-            signal: seed.signal,
+            signal: binding.execInvocationSignal ? AbortSignal.any([seed.signal, binding.execInvocationSignal]) : seed.signal,
             retirementSignal: seed.retirementSignal,
             isOccurrenceCurrent: seed.isOccurrenceCurrent,
             ...(binding.execOutputObserver ? { observeProcessOutput: binding.execOutputObserver } : {}),

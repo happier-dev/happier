@@ -56,6 +56,8 @@ export const CpuTile = React.memo(function CpuTile(
     axis: readonly [string, string];
     freshness: VitalsChartFreshness;
     live: boolean;
+    /** What works the machine hardest now, by name (the Overview); without it the line says the cores. */
+    busiest?: string | null;
     /** A Metric widget's "Warn above", percent of the whole machine. */
     warnAbovePct?: number;
   }>,
@@ -110,7 +112,8 @@ export const CpuTile = React.memo(function CpuTile(
           <VitalsMeta>{t('machineVitals.asOf', { time: formatVitalsPointTime(reading.sampledAt) })}</VitalsMeta>
         ) : cpu?.load1 !== undefined ? (
           <VitalsMeta>
-            {t('machineVitals.cpu.load', { load: formatVitalsLoad(cpu.load1) })}
+            {[t('machineVitals.cpu.load', { load: formatVitalsLoad(cpu.load1) }),
+              props.busiest && cores !== null ? t('machineVitals.cpu.cores', { count: cores }) : null].filter(Boolean).join(' · ')}
           </VitalsMeta>
         ) : null
       }
@@ -128,6 +131,10 @@ export const CpuTile = React.memo(function CpuTile(
         cpu?.throttled ? (
           <VitalsSubLine>
             {t('machineVitals.cpu.coresLimited', { count: cores ?? 0 })}
+          </VitalsSubLine>
+        ) : props.busiest ? (
+          <VitalsSubLine testID="machine-vitals-cpu-busiest">
+            {t('machineVitals.cpu.busiest', { name: props.busiest })}
           </VitalsSubLine>
         ) : cores !== null ? (
           <VitalsSubLine>
@@ -153,7 +160,7 @@ export const CpuTile = React.memo(function CpuTile(
         />
       ) : null}
       {cpu ? (
-        <VitalsTileSecondary>
+        <VitalsTileSecondary tier="disclosure">
         <ExpandableItem
           expanded={open}
           onExpandedChange={setOpen}

@@ -2,6 +2,8 @@ import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks }
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { closeCustomModal } from '@/dev/testkit/harness/closeCustomModal';
 import { AccountPqEnrollmentMutationResponseV1Schema } from '@happier-dev/protocol/crypto/accountPqEnrollment';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -154,6 +156,8 @@ async function mount(params: Readonly<{
     runs?: RunRow[];
     failInventory?: boolean; conflict?: boolean; beforeInventory?: () => Promise<void>; waitForControls?: boolean;
     initialMode?: 'plain' | 'e2ee';
+    focusControl?: { setActive?: (active: boolean) => void };
+    isDestinationFocused?: () => boolean;
     modeAfterRestore?: 'plain' | 'e2ee';
     /** Answers the Account mode on whichever read carries it: the mode route or the observation's currentness read. */
     modeReadResponse?: (mode: 'plain' | 'e2ee') => Promise<Response | undefined> | Response | undefined;
@@ -400,7 +404,28 @@ async function mount(params: Readonly<{
         clientEncryptionRequirementV1: 'follow_account', clientEncryptionRequirementLocalV1: 'follow_account' });
     await updateEffectiveHomeViewState(current => ({ ...current, activeTargetKind: 'server', activeTargetId: restored.home.id }), { scope: 'tab' });
     const { AccountEncryptionSettingsSection } = await import('./AccountEncryptionSettingsSection');
-    const rendered = await renderSettingsView(<AuthProvider initialCredentials={initialCredentials}><ModalProvider><AccountEncryptionSettingsSection /></ModalProvider></AuthProvider>);
+    const Section = () => {
+        const [active, setActive] = React.useState(true);
+        if (params.isDestinationFocused) {
+            return <DestinationInstanceContext.Provider value={{
+                tabId: 'security',
+                ref: { kind: 'settings', params: {} },
+                pathname: '/settings/account/security',
+                focused: true,
+                visible: true,
+                isFocused: params.isDestinationFocused,
+                navigation: { push: vi.fn(), replace: vi.fn(), back: vi.fn() },
+            }}>
+                <AccountEncryptionSettingsSection />
+            </DestinationInstanceContext.Provider>;
+        }
+        if (!params.focusControl) return <AccountEncryptionSettingsSection />;
+        params.focusControl.setActive = setActive;
+        return <PluginSurfaceFocusEligibilityProvider active={active} presentationActive={true}>
+            <AccountEncryptionSettingsSection />
+        </PluginSurfaceFocusEligibilityProvider>;
+    };
+    const rendered = await renderSettingsView(<AuthProvider initialCredentials={initialCredentials}><ModalProvider><Section /></ModalProvider></AuthProvider>);
     const screen = { ...rendered, unmount: async () => {
         await rendered.unmount();
         // Auth's credential adoption can still be switching the live Account.
@@ -588,7 +613,7 @@ describe('Account encryption historical material custody', () => {
             try {
                 await act(async () => { pending = modeSwitch().props.onValueChange(false); });
                 await vi.waitFor(() => expect(Modal.alertAsync).toHaveBeenCalledWith(
-                    'common.error', 'actionConfirmations.turnedOffUnnamedMessage',
+                    'common.error', expect.stringMatching(/^actionConfirmations\.turnedOffUnnamedMessage\n\nbrowserDiagnostics\.host\.devtools\.fields\.requestId: [\da-f-]+$/),
                 ));
                 disabledWhileAlertOpen = modeSwitch().props.disabled;
             } finally {
@@ -1244,6 +1269,32 @@ describe('Account encryption historical material custody', () => {
             }
             await vi.waitFor(() => expect(offSwitch().length).toBeGreaterThan(0));
             expect(h.migrations).toHaveLength(1);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('does not open a late Encryption off confirmation after Settings loses focus', async () => {
+        const focusControl: { setActive?: (active: boolean) => void } = {};
+        const h = await mount({ initialMode: 'e2ee', focusControl, beforeInventory: async () => {
+            await act(async () => focusControl.setActive?.(false));
+        } });
+        try {
+            vi.mocked(Modal.show).mockClear();
+            await convertWithReview(h.screen, false);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(h.migrations).toHaveLength(0);
+        } finally { await h.screen.unmount(); await h.restored.dispose(); }
+    });
+
+    it('does not present a late question after the Workspace navigates while the Security page is still presented', async () => {
+        let focused = true;
+        const h = await mount({ initialMode: 'e2ee', isDestinationFocused: () => focused, beforeInventory: async () => {
+            focused = false;
+        } });
+        try {
+            vi.mocked(Modal.show).mockClear();
+            await convertWithReview(h.screen, false);
+            expect(Modal.show).not.toHaveBeenCalled();
+            expect(h.migrations).toHaveLength(0);
         } finally { await h.screen.unmount(); await h.restored.dispose(); }
     });
 

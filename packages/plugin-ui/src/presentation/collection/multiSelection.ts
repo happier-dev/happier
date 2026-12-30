@@ -221,13 +221,22 @@ function pruneState(
   for (const key of state.selectedKeys) {
     if (eligibleKeys.has(key)) selectedKeys.add(key);
   }
-  const anchorKey = state.anchorKey && selectedKeys.has(readEntityKey(state.anchorKey, entityKeysByOccurrenceKey))
-    ? state.anchorKey
+  const restoreOccurrence = (key: HappierListMultiSelectionKey | null) => {
+    if (key === null) return null;
+    const entityKey = state.entityKeysByOccurrenceKey?.get(key);
+    if (entityKey === undefined
+      || (readEntityKey(key, entityKeysByOccurrenceKey) === entityKey && visibleOrderedKeys.includes(key))) return key;
+    return visibleOrderedKeys.find((candidate) => readEntityKey(candidate, entityKeysByOccurrenceKey) === entityKey) ?? key;
+  };
+  const anchor = restoreOccurrence(state.anchorKey);
+  const focus = state.focusedKey === state.anchorKey ? anchor : restoreOccurrence(state.focusedKey);
+  const anchorKey = anchor !== null && selectedKeys.has(readEntityKey(anchor, entityKeysByOccurrenceKey))
+    ? anchor
     : firstSelectedVisibleKey(selectedKeys, visibleOrderedKeys, entityKeysByOccurrenceKey);
-  const focusedKey = state.focusedKey !== null
-    && eligibleKeys.has(readEntityKey(state.focusedKey, entityKeysByOccurrenceKey))
-    && visibleOrderedKeys.includes(state.focusedKey)
-    ? state.focusedKey
+  const focusedKey = focus !== null
+    && eligibleKeys.has(readEntityKey(focus, entityKeysByOccurrenceKey))
+    && visibleOrderedKeys.includes(focus)
+    ? focus
     : firstSelectedVisibleKey(selectedKeys, visibleOrderedKeys, entityKeysByOccurrenceKey);
   return { selectedKeys, anchorKey, focusedKey };
 }
@@ -583,7 +592,7 @@ export function resolveHappierListMultiSelectionKeyboardIntent(
   if (!input.shiftKey) return null;
   if (input.currentIndex < 0) return null;
   if (input.key === 'Home' || input.key === 'End') {
-    const toIndex = resolveHappierRovingSelection(input);
+    const toIndex = resolveHappierRovingSelection({ ...input, enterFromNone: true });
     return toIndex === null ? null : { kind: 'extendRange', toIndex };
   }
   const step = input.key === 'ArrowDown' || (input.key === 'ArrowRight' && !input.rtl) || (input.key === 'ArrowLeft' && input.rtl)

@@ -113,6 +113,7 @@ test('production hosted HTML guest bootstrap stays lean and excludes unrelated p
     packageRoot,
     outputFile,
     presentationKit,
+    includePageClient: true,
     metafile: true,
   });
 
@@ -120,7 +121,11 @@ test('production hosted HTML guest bootstrap stays lean and excludes unrelated p
     built.scriptBytes <= 150_000,
     `Expected decoded guest bootstrap JS <= 150000 bytes, got ${built.scriptBytes} bytes`,
   );
-  const inputs = Object.keys(built.metafile?.inputs ?? {});
+  assert.ok(built.callerScriptBytes > built.scriptBytes);
+  const inputs = Object.keys(built.callerMetafile.inputs).map(input => input.replaceAll('\\', '/'));
+  assert.ok(inputs.some(input => input.endsWith('/hostedHtmlPageClient.ts')));
+  const zodInputs = inputs.filter(input => /(?:^|\/)zod(?:@|\/)/u.test(input));
+  assert.deepEqual(zodInputs, [], 'The App-injected page client must exclude Zod');
   const forbidden = inputs.filter(input =>
     /(?:^|\/)(?:workflows|deployments|automations)\//u.test(input)
     || /(?:^|\/)machines\/peer\//u.test(input)

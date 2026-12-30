@@ -29,6 +29,7 @@ const CLI_SESSION_STATE_METADATA_CAPABILITIES: SessionStateCapabilitiesV1 = {
     acpConfigOption: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     context: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     memoryEnabled: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
+    workCapacityLimit: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
     voicePreference: { supported: true, happierToProvider: { supported: false }, providerToHappier: { supported: false } },
   },
   display: {
@@ -86,6 +87,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
   }>) => Readonly<Record<string, string>> | null;
   prepareOwnerCopyWithAccountSignIn?: true;
   idOrPrefix: string;
+  expectedSessionId?: string;
   fieldId: F;
   value: SessionStateFieldWriteValue<F>;
   metadataReason: string;
@@ -117,6 +119,7 @@ export async function updateSessionStateFieldForTarget<F extends SessionStateFie
               : {}),
             prepareOwnerCopyWithAccountSignIn: params.prepareOwnerCopyWithAccountSignIn,
             idOrPrefix: sessionId,
+            ...(params.expectedSessionId ? { expectedSessionId: params.expectedSessionId } : {}),
             updater: (metadata, context) => {
               params.checkMetadata?.(metadata);
               return updater(metadata, context?.metadataRevision);

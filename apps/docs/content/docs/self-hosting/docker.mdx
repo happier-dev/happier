@@ -46,6 +46,18 @@ Tags:
 The first start of 0.3 upgrades the database. There is no way back to 0.2
 afterwards. If you want one, stop Happier and make a backup before you update.
 
+Update everything on the same day, the Home first, then the app and every computer.
+Don't work with 0.2 and 0.3 mixed: a computer on 0.3 can't be added to a 0.2 Home,
+and a message to a background Run can stay waiting.
+
+A computer still on 0.2 can go offline as soon as the Home runs 0.3. Update it with
+`happier self update`, or with npm if you installed it that way. It comes back as the
+same computer, with its sessions. If its background service still runs the old
+version afterwards, run `happier service restart`.
+
+If your Account isn't encrypted, the app asks once whether that is right. If you
+never turned encryption on, just continue.
+
 A Home with a public `http://` address needs HTTPS before you upgrade:
 [configure your reverse proxy](/self-hosting/quickstart#3-configure-your-reverse-proxy)
 or use [Tailscale](#optional-expose-a-relay-securely-with-tailscale), then select the
@@ -68,16 +80,40 @@ run `happier auth login` there. It keeps its sessions and schedules.
 
 The server doesn't answer while the database is being upgraded, so the app on
 your other devices says that the Home can't be reached. The log shows each step. A small Home takes seconds to a few minutes. A SQLite Home of 2 GB
-takes several minutes, and much longer on a slow or busy disk. For SQLite, keep
-free disk space of at least three times the size of the database.
+takes several minutes. A very large one, of about 20 GB, can take hours on a busy
+computer. Keep the server running until the upgrade finishes.
+For SQLite, keep free disk space of at least three times the size of the database.
+
+A big SQLite file on a slow disk upgrades much faster when it is in memory already.
+With Happier stopped, read it once before you start 0.3: `cat <database file> > /dev/null`.
+The upgrade frees space inside the file, but the file itself keeps its size. To make it
+smaller, stop Happier afterwards and run `sqlite3 <database file> 'VACUUM;'`.
 
 - **SQLite and PostgreSQL:** an interrupted upgrade goes on at the next start.
 - **MySQL:** a migration step interrupted partway through requires a backup:
   1. Stop all Happier servers.
   2. Make a backup of the database.
-  3. Update and start one 0.3 server. Allow 15 minutes or more for the upgrade.
+  3. Let Happier's database user create triggers. MySQL 8 refuses this by default
+     unless the user is an administrator: set `log_bin_trust_function_creators=ON`
+     on the database server. Also grant `TRIGGER` on the Happier database to
+     Happier's database user. If either requirement is missing, 0.3 stops before
+     it changes the database and reports the missing setting or privilege.
+  4. Update and start one 0.3 server. Allow 15 minutes or more for the upgrade.
      Don't stop the server or the database before it finishes.
-  4. If Happier says a migration was interrupted, restore the backup and start 0.3 again.
+  5. If Happier says a migration was interrupted, restore the backup and start 0.3 again.
+
+  If the interrupted migration is `20261229030000_share_reserved_plugin_declaration_bodies`,
+  you don't need the backup. For the source-built Compose service shown below,
+  keep every server stopped and run this command with the new `server` image.
+  Replace `server` if your Compose service has a different name. Then start 0.3 again:
+
+  ```bash
+  docker compose run --rm \
+    -e NODE_OPTIONS="--conditions=happier-source --import=/repo/packages/cli-common/registerSourceRuntime.mjs" \
+    server pnpm --dir apps/server exec node ./scripts/runTsx.mjs --tsconfig ./tsconfig.exec.json \
+    ./scripts/prismaMigrateCli.ts resolve --schema prisma/mysql/schema.prisma \
+    --rolled-back 20261229030000_share_reserved_plugin_declaration_bodies
+  ```
 
 ## Updates
 
@@ -227,6 +263,10 @@ settings on both. Clearing `HAPPIER_SERVER_UI_DIR` turns off the bundled UI. A
 separate worker needs Redis and `HAPPIER_SOCKET_ADAPTER=redis-streams` on both
 containers. The API accepts client connections on port 3005; the worker does not
 serve the client API. Only the API runs migrations.
+
+For direct Iroh connections to a Home, allow UDP on the API's listening TCP port
+number and route it to the Home container for IPv4 and, when available, IPv6. If
+the IPv4 bind fails, the Home logs the fallback to automatically assigned UDP ports.
 
 Hosted Voice and Automation worker handoffs also require the private Unix
 sockets in the [same-host setup](/self-hosting/scaling#same-host-api-replicas).

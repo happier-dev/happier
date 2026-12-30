@@ -96,7 +96,8 @@ export type SessionBlockedSurfaceActionIntent =
     | 'open_session_access';
 
 export type SessionBlockedSurfaceAction = Readonly<{
-    intent: SessionBlockedSurfaceActionIntent;
+    /** `link_device_again` is performed by the card itself. */
+    intent: SessionBlockedSurfaceActionIntent | 'link_device_again';
     label: string;
 }>;
 
@@ -131,6 +132,8 @@ export function projectSessionBlockedSurfacePresentation(
         collaborationAvailable: boolean;
         /** This device's own Account setup run, from the enrollment scheduler. */
         selfEnrollment?: AccountPqSelfEnrollment | null;
+        /** This App was linked without the current Account key, so only linking it again opens current keys. */
+        needsRelink?: boolean;
     }>,
 ): SessionBlockedSurfacePresentation {
     if (state.kind === 'access_denied') {
@@ -220,6 +223,17 @@ export function projectSessionBlockedSurfacePresentation(
                 secondaryAction: null,
             };
         case 'encrypted_access_needs_repair':
+            if (options.needsRelink) {
+                return {
+                    ...base,
+                    kind: 'warning',
+                    iconName: 'key',
+                    title: t('session.access.repair'),
+                    reason: t('session.access.repairRelinkBody'),
+                    action: { intent: 'link_device_again', label: t('connect.signInShowQr') },
+                    secondaryAction: null,
+                };
+            }
             return {
                 ...base,
                 kind: 'warning',

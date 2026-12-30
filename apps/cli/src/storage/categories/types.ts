@@ -34,6 +34,8 @@ export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     /** Intrinsic facts before descendant presentation is folded into a container. */
     ownVerdict?: Readonly<Pick<StorageItemV1, 'verdict' | 'reason' | 'collectable' | 'loses'>>;
     fingerprintRequired?: boolean;
+    /** The owner's own size for the pile before Review measures it; never projected into the public item. */
+    indexedSize?: StorageItemV1['size'];
     /** The category owner can permanently delete this item but cannot restore it. */
     trashAvailable?: false;
     nestedWorktreePaths?: readonly string[];
@@ -66,7 +68,8 @@ export type StorageCategoryDiscoverySnapshot = Readonly<{
     incomplete?: readonly StorageReadIssueV1[];
 }>;
 export type StorageWorktree = Readonly<{ path: string; repositoryRoot: string; title?: string;
-    isMain?: boolean; facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
+    isMain?: boolean; worktreeBranch?: StorageItemV1['worktreeBranch'];
+    facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
     retentionSupported?: boolean; fingerprint?: string; retentionKind?: 'main' | 'common' | 'orphan' }>;
 export type StorageCategoryCatalogDeps = Readonly<{
     happyHomeDir: string;
@@ -138,6 +141,7 @@ export type StorageCategoryContext = Readonly<{
     discoveryPaths?: readonly string[];
     requestedPaths?: readonly string[];
     agentSessionRoots?: readonly string[];
+    findAgentSessions?: AgentSessionsInventory['find'];
     deps: StorageCategoryCatalogDeps;
     now: number;
     unusedBefore: number;

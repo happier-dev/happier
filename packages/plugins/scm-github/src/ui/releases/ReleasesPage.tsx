@@ -62,6 +62,7 @@ import {
   ReleaseMarks,
   ReleaseNotes,
   ReleaseSessionHelpButton,
+  isUsableReleaseSessionSelectorV1,
   formatGithubPermissionsV1,
   type ReleaseSessionHelpV1,
 } from './ReleaseStory.js';
@@ -390,6 +391,11 @@ function ReleasesBody(
         void navigate('');
       }
     } });
+  const proposedSelector = React.useMemo(() => ({
+    kind: 'proposed' as const,
+    tagName: suggestNextReleaseTagV1(newest?.tagName ?? null),
+    targetCommitish: target.branch ?? '',
+  }), [newest?.tagName, target.branch]);
   const helpWithCurrentFields = React.useCallback<ReleaseSessionHelpV1>(async (intent, _evidence, choice) => {
     const snapshot = intent.kind === 'notes' ? editor?.getSnapshot() : null;
     const fields = snapshot?.fields;
@@ -397,13 +403,15 @@ function ReleasesBody(
     return sessionHelp?.(intent, {
       selector: intent.kind === 'notes' && intent.releaseId !== null
         ? { kind: 'existingDraft', releaseId: intent.releaseId }
-        : { kind: 'proposed', tagName: fields?.tagName ?? suggestNextReleaseTagV1(newest?.tagName ?? null),
-            targetCommitish: fields?.targetCommitish ?? target.branch ?? '',
+        : { ...proposedSelector, tagName: fields?.tagName ?? proposedSelector.tagName,
+            targetCommitish: fields?.targetCommitish ?? proposedSelector.targetCommitish,
             ...(previousTagName ? { previousTagName } : {}) },
       ...(fields ? { proposedNotes: fields.body } : {}),
     }, choice);
-  }, [editor, sessionHelp, newest?.tagName, target.branch]);
-  const boundSessionHelp = sessionHelp ? helpWithCurrentFields : undefined;
+  }, [editor, sessionHelp, newest?.tagName, proposedSelector]);
+  const boundSessionHelp = React.useMemo(() => sessionHelp
+    ? Object.assign(helpWithCurrentFields, { agentLabel: sessionHelp.agentLabel, onButtonMount: sessionHelp.onButtonMount })
+    : undefined, [sessionHelp, helpWithCurrentFields]);
   const mountId = useSurfaceContext().mountId;
   const scope = usePluginUiEphemeralSharedScope();
   // The page's operandless controls. The person's buttons and the mounted Action run this same path and guards.
@@ -639,7 +647,7 @@ function ReleasesBody(
       phone={phone}
       newest={newest}
       draft={drafts[0] ?? null}
-      sessionHelp={boundSessionHelp}
+      sessionHelp={drafts[0] || isUsableReleaseSessionSelectorV1(proposedSelector) ? boundSessionHelp : undefined}
       locale={locale}
       onDraft={() => {
         void runCommand('compose');
@@ -716,10 +724,6 @@ function ReleasesBody(
             )}
             action={
               <Row gap="small" align="center" wrap justify="center">
-                <ReleaseSessionHelpButton
-                  help={boundSessionHelp}
-                  intent={{ kind: 'notes', releaseId: null }}
-                />
                 <Button
                   title={t(
                     'plugins.github.releases.empty.action',

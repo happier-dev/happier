@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { DEPLOYMENT_TARGET_LINK_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { readPlatformResourceName } from '@happier-dev/deployments';
 import type { DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
@@ -190,11 +192,19 @@ export function DeploymentPartialProgress(props: Readonly<{
   const saved = progress.environmentId
     ? t('projects.deployments.deployEnvironmentSaved', { name: props.environmentTitle ?? t('projects.deployments.newEnvironment') }) : null;
   const adoption = progress.dataAdoption !== undefined;
+  const link = progress.continuation?.actionId === DEPLOYMENT_TARGET_LINK_ACTION_ID_V1
+    && progress.continuation.input.role === 'data' ? progress.continuation.input : undefined;
+  const databaseName = readPlatformResourceName(link?.provider, link?.title);
+  const providerConsole = link?.provider.data?.providerConsole;
+  const adoptionProject = progress.dataAdoption?.receipt.projectName;
   const remedy = adoption ? [t('projects.deployments.managedData.adoptionBody'), progress.remedy].filter(Boolean).join(' ')
     : props.remedy ?? registry?.remedy ?? outcome.reason ?? null;
   const skippedRestores = progress.unattemptedRestores?.length
     ? t('projects.deployments.copy.restoreSkipped', { names: progress.unattemptedRestores.join(', ') }) : null;
   const made = [
+    adoptionProject ? <Item key="adoption-project" title={adoptionProject} mode="info" /> : null,
+    providerConsole ? <Item key="database-provider" testID={`${testID}.providerConsole`} title={providerConsole.label}
+      onPress={() => { void requestOpenExternalUrl(providerConsole.url); }} /> : null,
     progress.deployment && 'deploymentId' in progress.deployment ? <Item key="deployment"
       title={deploymentStateLabel(progress.deployment.state)} showChevron={false} /> : null,
     progress.repositoryChange && 'worktree' in progress.repositoryChange && progress.repositoryChange.worktree ? <Item key="worktree"
@@ -209,7 +219,8 @@ export function DeploymentPartialProgress(props: Readonly<{
       onPress: () => props.onOpenRecovery?.(registry.nextAction.destination) } : undefined;
   // One stop look (R5 E7): the shared state line stands unboxed, as name taken and Git access do; only what the producer
   // made is a sheet of rows under it.
-  const stopped = t(adoption ? 'projects.deployments.managedData.adoptionTitle' : progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
+  const stopped = databaseName ? t('projects.deployments.managedData.copyDatabaseUnconnected', { name: databaseName })
+    : t(adoption ? 'projects.deployments.managedData.adoptionTitle' : progress.phase === 'domains' ? 'projects.deployments.domainChangeFailedTitle'
     : progress.phase === 'deploy' ? 'projects.deployments.deployFailedTitle'
     : progress.phase === 'environment' ? 'projects.deployments.createFailedTitle'
     : 'projects.deployments.settingChangeFailedTitle');

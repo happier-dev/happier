@@ -165,6 +165,7 @@ async function setup(options: SetupOptions = {}) {
       bind: bindPrivateExternalSession,
       install: privateOwner.install,
       canFollowNow: privateOwner.canFollowNow,
+      waitForInstallation: privateOwner.waitForInstallation,
       retire: privateOwner.retire,
     },
     machineId: 'machine-1',

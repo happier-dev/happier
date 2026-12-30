@@ -319,7 +319,22 @@ export async function modifyGuestReviewCommentInTx(tx: Tx, access: ReviewAccess,
     });
 }
 
-export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactReviewShare, page: ReviewPage & Readonly<{ messageSeq?: number }>) {
+export async function readOwnerReviewCommentsInTx(tx: Tx, share: OwnedArtifactReviewShare, page: ReviewPage & Readonly<{ messageSeq?: number; localId?: string }>) {
+    const { localId } = page;
+    if (localId !== undefined) {
+        const row = share.reviewDiscussionId ? await tx.discussionMessage.findUnique({
+            where: {
+                discussionId_localId: { discussionId: share.reviewDiscussionId, localId },
+                authorAccountId: share.createdByUserId, publicReviewGuestHash: null, publicReviewReplyGuestHash: { not: null },
+            },
+            select: { ...reviewMessageSelect, publicReviewHidden: true },
+        }) : null;
+        return {
+            discussionId: share.reviewDiscussionId, nextBeforeSeq: null,
+            ...(row ? { matchedLocalId: localId } : {}),
+            comments: row ? [{ ...projectReviewComment(row), hidden: row.publicReviewHidden, author: 'owner' as const }] : [],
+        };
+    }
     const rows = share.reviewDiscussionId ? await tx.discussionMessage.findMany({
         where: { discussionId: share.reviewDiscussionId, ...reviewMessageOnly,
             ...(page.messageSeq === undefined ? reviewPageWhere(page.beforeSeq) : { seq: page.messageSeq }) },

@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { DaemonComputerActionExecuteResponseV1Schema } from '@happier-dev/protocol/computer/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { MACHINE_ROLE_INACTIVE_ERROR_CODE } from '@happier-dev/protocol/machines/roles/machineRolesV1';
 
 import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -111,6 +113,16 @@ it('loads nothing for Computer, Browser or simulator while the devices role is o
     expect(onComputerRoutesReady).not.toHaveBeenCalled();
     expect([RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE, RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES,
       RPC_METHODS.DAEMON_SIMULATOR_PREVIEW_SNAPSHOT].filter(method => manager.hasHandler(method))).toEqual([]);
+
+    fixture.api.setServerFeaturesSnapshotProvider(() => ({ status: 'ready', features: FeaturesResponseSchema.parse({ features: {
+      browser: { enabled: true, internal: { enabled: true }, viewTargets: { enabled: true }, sidecar: { enabled: true } },
+    } }) }));
+    const execute = fixture.api.createBrowserRuntimeActionExecutor();
+    const refused = await execute({ actionId: 'browser.view.open', input: {
+      kind: 'openView', commandId: 'terminal-preview', browserSessionId: 'session-devices', viewId: 'preview',
+      target: { kind: 'externalUrl', targetId: 'terminal-preview', url: 'http://localhost:5173/' }, platform: 'web', engineOverride: 'managed',
+    }, context: { surface: 'ui', authority: 'present_user' } });
+    expect(refused).toMatchObject({ ok: false, errorCode: MACHINE_ROLE_INACTIVE_ERROR_CODE, details: { roleId: 'devices' } });
 
     metadata = { rolesV1: { active: ['sessions', 'devices'] } };
     metadataVersion++;

@@ -117,8 +117,8 @@ export function isDeploymentControllerSetActionIdV1(value: string): value is 'de
 
 /** These finite roots need only the admitted Environment's approval relationship. */
 export function isDeploymentApprovalMetadataPreparationActionIdV1(value: string): value is
-  'deployments.environments.controller.set' | 'deployments.restart' | 'deployments.cancel' | DeploymentDomainDnsActionIdV1 {
-  return isDeploymentControllerSetActionIdV1(value) || value === 'deployments.restart'
+  'deployments.environments.controller.set' | 'deployments.restart' | 'deployments.cancel' | DeploymentDomainDnsActionIdV1 | DeploymentVersionWriteActionIdV1 {
+  return isDeploymentVersionWriteActionIdV1(value) || isDeploymentControllerSetActionIdV1(value) || value === 'deployments.restart'
     || value === DEPLOYMENT_CANCEL_ACTION_ID_V1 || isDeploymentDomainDnsActionIdV1(value);
 }
 
@@ -137,6 +137,8 @@ export function isDeploymentBrokerCredentialActionIdV1(id: string): id is Deploy
     return id === DEPLOYMENT_BROKER_CREDENTIAL_WITHDRAW_ACTION_ID_V1 || id === DEPLOYMENT_BROKER_CREDENTIAL_SET_ACTION_ID_V1;
 }
 
+export const DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 = 'deployments.services.copies';
+
 export const DEPLOYMENT_ACTION_IDS_V1 = [
   DEPLOYMENT_DOMAIN_PAGE_ACTION_ID_V1, DEPLOYMENT_DATA_PAGE_ACTION_ID_V1,
   DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_DNS_VERIFY_ACTION_ID_V1,
@@ -146,7 +148,7 @@ export const DEPLOYMENT_ACTION_IDS_V1 = [
   DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1,
   DEPLOYMENT_TARGET_UNLINK_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1,
   'deployments.promote',
-  'deployments.restart', DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+  'deployments.restart', DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1, DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
   DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1,
   ...DEPLOYMENT_BACKUP_ACTION_IDS_V1,
   DEPLOYMENT_TEARDOWN_ACTION_ID_V1,
@@ -251,9 +253,9 @@ export function isDeploymentMembershipActionIdV1(value: string, admission?: Depl
 /** Map native child effects without changing the root's receipt operation. */
 export function deploymentChildEffectActionIdForRootV1(value: string, admission?: DeploymentPreparationAdmissionV1,
   requestedEffectActionId?: string):
-  DeploymentDomainChildActionIdV1 | 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.environments.update' | undefined {
+  DeploymentDomainChildActionIdV1 | 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.environments.update' | typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 | undefined {
   if (value === 'deployments.environments.update' && requestedEffectActionId === value) return value;
-  if (value === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return value;
+  if (value === DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 || value === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1) return value;
   if (value === DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1) return value;
   if (isDeploymentDomainChildActionIdV1(value)) return value;
   if ((value === DEPLOYMENT_DEPLOY_ACTION_ID_V1 || isDeploymentPromoteActionIdV1(value))
@@ -288,9 +290,9 @@ export function isDeploymentChildEffectActionIdV1(value: string):
 }
 
 /** Existing deployment roots whose installed controller may derive finite child work. */
-export function isDeploymentChildRootActionIdV1(value: string): value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | DeploymentDomainChildActionIdV1;
+export function isDeploymentChildRootActionIdV1(value: string): value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 | DeploymentDomainChildActionIdV1;
 export function isDeploymentChildRootActionIdV1(value: string, admission: DeploymentPreparationAdmissionV1 | undefined):
-  value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.templates.instantiate' | 'deployments.environments.create' | DeploymentDomainChildActionIdV1;
+  value is 'deployments.deploy' | 'deployments.rollback' | 'deployments.promote' | 'deployments.teardown' | 'deployments.bindings.set' | 'deployments.backups.restore' | 'deployments.templates.instantiate' | 'deployments.environments.create' | typeof DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1 | DeploymentDomainChildActionIdV1;
 export function isDeploymentChildRootActionIdV1(value: string, admission?: DeploymentPreparationAdmissionV1): boolean {
   return deploymentChildEffectActionIdForRootV1(value, admission) !== undefined;
 }
@@ -379,3 +381,28 @@ export function isDeploymentRootActionRoleAdmittedV1(rootActionId: string, role:
 }
 /** Read-only teardown preview role for a contributed data project removal. */
 export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'projects.teardownPreview';
+
+export const DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 = 'deployment.version.save';
+export const DEPLOYMENT_VERSION_START_ACTION_ID_V1 = 'deployment.version.start';
+export const DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1 = 'deployment.version.pause';
+export const DEPLOYMENT_VERSION_STOP_ACTION_ID_V1 = 'deployment.version.stop';
+export const DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1 = 'deployment.version.keep';
+export const DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1 = 'deployment.version.turnOff';
+export const DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1 = 'deployment.version.setAudience';
+export const DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 = 'deployment.version.list';
+export const DEPLOYMENT_VERSION_ASK_ACTION_ID_V1 = 'deployment.version.ask';
+
+export const DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1 = [
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+] as const;
+export type DeploymentVersionWriteActionIdV1 = typeof DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1[number];
+
+export function isDeploymentVersionWriteActionIdV1(value: string): value is DeploymentVersionWriteActionIdV1 {
+    return DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1.some(id => value === id);
+}
+
+export const DEPLOYMENT_VERSION_ACTION_IDS_V1 = [
+    ...DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_ASK_ACTION_ID_V1,
+] as const;

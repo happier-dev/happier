@@ -86,6 +86,43 @@ function stripPageFromStart(page: NativeLogPage, initialState: StrippedFragments
     return state;
 }
 
+/**
+ * A cursorless tail can drop its head while retaining the same stream. Carry forward
+ * positions only across a matching suffix, including a head cut in the middle of a line.
+ */
+function alignReplacementTail(state: StrippedFragmentsState, previous: LogIndexV1): StrippedFragmentsState {
+    const text = state.fragments.map(fragment => fragment.text).join('') + state.pendingTail;
+    const lines = previous.lines;
+    const last = lines.at(-1);
+    if (!text || !last) return state;
+    const earlier = lines.map(line => line.originalText).join('');
+    const newline = text.indexOf('\n');
+    const head = newline === -1 ? text : text.slice(0, newline + 1);
+    let offset = 0;
+    let startLine = last.number + 1;
+    let startByte = last.originalStartByte + encoder.encode(last.originalText).length;
+    for (const line of lines) {
+        const original = line.originalText;
+        const cut = Math.max(0, original.length - head.length);
+        const start = offset + cut;
+        if (text.startsWith(earlier.slice(start))) {
+            startLine = line.number;
+            startByte = line.originalStartByte + encoder.encode(original.slice(0, cut)).length;
+            break;
+        }
+        offset += original.length;
+    }
+    const lineShift = startLine - 1;
+    return {
+        ...state,
+        fragments: state.fragments.map(fragment => ({
+            ...fragment, startLine: fragment.startLine + lineShift, startByte: fragment.startByte + startByte,
+        })),
+        nextLine: state.nextLine + lineShift,
+        nextByte: state.nextByte + startByte,
+    };
+}
+
 export type MachineServiceLogProjection =
     | Readonly<{ kind: 'index'; index: LogIndexV1; truncated: boolean; secretMasking: boolean }>
     | Readonly<{ kind: 'sourceChanged'; index: LogIndexV1 | null }>
@@ -119,6 +156,7 @@ export function buildMachineServiceLogIndex(input: Readonly<{
     let firstState: StrippedFragmentsState;
     let state: StrippedFragmentsState;
     let lastChunkNode: LogChunkNode | null = null;
+    const replacementBaseline = previous && cached?.sourceRevision === first.page.sourceRevision ? previous : null;
     if (next && !append) {
         firstState = EMPTY_STRIP_STATE;
         const nextNode = pageChunkNodes.get(next) ?? null;
@@ -129,6 +167,7 @@ export function buildMachineServiceLogIndex(input: Readonly<{
             for (const chunk of delta) state = appendStrippedChunk(state, chunk);
         } else {
             state = stripPageFromStart(next);
+            if (next.truncated && replacementBaseline) state = alignReplacementTail(state, replacementBaseline);
         }
         lastChunkNode = nextNode;
     } else if (next && append) {
@@ -159,6 +198,8 @@ export function buildMachineServiceLogIndex(input: Readonly<{
             firstState = state;
         } else {
             firstState = stripPageFromStart(first.page);
+            if (first.page.truncated && first.page.nextCursor === null && replacementBaseline && !cached?.hasFollowed)
+                firstState = alignReplacementTail(firstState, replacementBaseline);
             state = firstState;
         }
         lastChunkNode = firstNode;
@@ -166,11 +207,12 @@ export function buildMachineServiceLogIndex(input: Readonly<{
     const fragments = state.pendingTail.length > 0
         ? [...state.fragments, { text: state.pendingTail, startLine: state.nextLine, startByte: state.nextByte }]
         : state.fragments;
+    const start = fragments[0];
     const continuation = next ? next.nextCursor : first.page.nextCursor;
     const index = buildLogIndexV1({
         sourceKey: input.sourceKey, positionBasis: 'page', baseline: input.baseline,
-        log: fragments.length > 0
-            ? { logId: first.page.sourceRevision, startLine: 1, startByte: 0, complete: false, continuation, fragments }
+        log: start
+            ? { logId: first.page.sourceRevision, startLine: start.startLine, startByte: start.startByte, complete: false, continuation, fragments }
             : { logId: first.page.sourceRevision, startLine: 1, startByte: 0, complete: false, continuation, text: '' },
     });
     indexStripStates.set(index, {

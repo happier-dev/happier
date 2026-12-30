@@ -75,7 +75,8 @@ const { ProductAnalyticsTab } = await import('./ProductAnalyticsTab');
 const { readProductLiveSnapshot, readProductMarkers } = await import('./productAnalyticsReads');
 const { createHostedAnalyticsReads, createTelemetryCaptureReads } = await import('../telemetryCaptureReads');
 const database = await import('@happier-dev/database-protocol');
-const { compareProductRegression, resolveDeploymentRegression } = await import('@happier-dev/plugins-telemetry/capture-views');
+const { compareProductRegression, productAnalyticsBreakdownLimit, resolveDeploymentRegression } =
+  await import('@happier-dev/plugins-telemetry/capture-views');
 const { formatProductMedian } = await import('./productAnalyticsFormat');
 const { readProductImpact } = await import('./productAnalyticsReads');
 const { applyProductConditionEdit, buildProductConditionModel } =
@@ -201,6 +202,10 @@ it('labels sparse hourly observations by their query grain', async () => {
 type NamedFunnel = { id: string; name: string; steps: { event: string; propertyFilter?: { key: string; value: string | number | boolean } }[] };
 
 /** The collector's Actions as one Environment answers them: named funnels, a receipt, and retention. */
+/** A visible list's read of the window before, for each row's change. */
+const readsWindowBefore = ({ actionId, input }: { actionId: string; input: unknown }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1
+  && database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input).until < PRODUCT_ANALYTICS_NOW;
+
 function machineOverview(
   trend: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>,
   options: { pageviews?: ReturnType<typeof database.TELEMETRY_ANALYTICS_SCHEMAS_V1.trend.result.parse>; empty?: boolean } = {},
@@ -220,9 +225,15 @@ function productReads(options: Readonly<{
   omitFunnelMeasurements?: boolean;
   readPath?: (input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>)
     => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
+  readEntry?: (
+    input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>,
+  ) => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
   beforeRead?: (actionId: string, input: unknown) => Promise<void>;
-  compare?: (funnelId: string | undefined) => unknown;
+  compare?: (funnelId: string | undefined, signal: AbortSignal | undefined) => unknown;
   recordedRelease?: string;
+  readRelease?: (
+    input: Omit<Parameters<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>[0], 'partition' | 'dimension'>,
+  ) => ReturnType<ReturnType<typeof createSqliteAnalyticsStore>['queryBreakdown']>;
   pagedProperties?: boolean;
 }> = {}) {
   const calls: { actionId: string; input: unknown }[] = [];
@@ -234,7 +245,7 @@ function productReads(options: Readonly<{
     ] },
   ];
   const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
-  const reads = createTelemetryCaptureReads(async ({ actionId, input }) => {
+  const reads = createTelemetryCaptureReads(async ({ actionId, input, signal }) => {
     calls.push({ actionId, input });
     await options.beforeRead?.(actionId, input);
     if (actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1) {
@@ -253,6 +264,7 @@ function productReads(options: Readonly<{
     if (actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1) {
       const { dimension, limit, offset, filters, since, until } = schemas.breakdown.input.parse(input);
       if (dimension.kind === 'path' && options.readPath) return options.readPath({ since, until, limit, offset, filters });
+      if (dimension.kind === 'entry' && options.readEntry) return options.readEntry({ since, until, limit, offset, filters });
       if (dimension.kind === 'property' && dimension.key === 'billing' && dimension.scalarValues) {
         const rows = [
           { key: '2', propertyValue: 2, events: 3, uniqueActors: 2 },
@@ -261,6 +273,9 @@ function productReads(options: Readonly<{
         return options.pagedProperties
           ? { rows: rows.slice(offset ?? 0, (offset ?? 0) + 1), hasMore: !offset }
           : { rows, hasMore: false };
+      }
+      if (dimension.kind === 'release' && options.readRelease) {
+        return options.readRelease({ since, until, limit, offset, filters });
       }
       const key = dimension.kind === 'release' && options.recordedRelease ? options.recordedRelease : dimension.kind;
       return { rows: [{ key, events: 2, uniqueActors: 2 }], hasMore: false };
@@ -296,7 +311,7 @@ function productReads(options: Readonly<{
     if (actionId === database.TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1) {
       const funnelId = typeof input === 'object' && input && 'funnelId' in input
         && typeof input.funnelId === 'string' ? input.funnelId : undefined;
-      return options.compare?.(funnelId) ?? { status: 'inconclusive', reasons: ['previous_deployment_required'] };
+      return options.compare?.(funnelId, signal) ?? { status: 'inconclusive', reasons: ['previous_deployment_required'] };
     }
     if (actionId === database.TELEMETRY_EVENTS_EXPORT_ACTION_ID_V1) {
       const parsed = schemas.export.input.parse(input);
@@ -333,11 +348,12 @@ function productTab(
   reads: ReturnType<typeof productReads>['reads'],
   refreshKey: number | null = null,
   canEditFunnel = true,
+  window = { label: '24 h', ms: 86_400_000 },
 ) {
   return (
     <AppPresentationPlatformProvider><ModalProvider><CoreCollectionScope>
       <ProductAnalyticsTab reads={reads} active environmentName="production" collectorName="collector"
-        window={{ label: '24 h', ms: 86_400_000 }} refreshKey={refreshKey} collectorReadiness={null}
+        window={window} refreshKey={refreshKey} collectorReadiness={null}
         endpoint={ENDPOINT} canEditFunnel={canEditFunnel} />
     </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
   );
@@ -347,14 +363,16 @@ describe('ProductAnalyticsView', () => {
   it('refreshes an open Deploy Impact on a collector push and stops when closed', async () => {
     const liveAt = PRODUCT_ANALYTICS_NOW - 60_000;
     const fixture = createCaptureSqliteFixture();
-    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
     const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
     const partition = 'deploy-impact';
     let compareFails = false;
     const readTrend = (window: { since: number; until: number; bucketMs: number }) =>
       store.queryTrend({ ...window, partition });
+    const readEventBreakdown = (window: { since: number; until: number; limit?: number; offset?: number }) =>
+      store.queryBreakdown({ limit: productAnalyticsBreakdownLimit, ...window, partition, dimension: { kind: 'event' } });
     const { reads, calls } = productReads({
-      compare: async () => {
+      compare: async (_funnelId, signal) => {
         if (compareFails) throw Object.assign(new Error('offline'), { code: 'telemetry_unavailable' });
         const until = Date.now();
         const comparison = await compareProductRegression({
@@ -364,11 +382,12 @@ describe('ProductAnalyticsView', () => {
           },
           kind: 'product',
           invokedAtMs: until,
+          signal: signal ?? new AbortController().signal,
           readTrend,
-          readEventBreakdown: window => store.queryBreakdown({ ...window, partition, limit: 10, dimension: { kind: 'event' } }),
+          readEventBreakdown,
           readProductWindow: async window => ({
             trend: await readTrend(window),
-            breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+            breakdowns: { path: null, referrer: null, event: await readEventBreakdown(window), browser: null, device: null },
           }),
         });
         return JSON.parse(JSON.stringify(comparison));
@@ -608,9 +627,10 @@ describe('ProductAnalyticsView', () => {
             endpoint={ENDPOINT} canEditFunnel />
         </CoreCollectionScope></ModalProvider></AppPresentationPlatformProvider>
       );
+      const windowReads = () => calls.filter(call => !readsWindowBefore(call));
       const screen = await renderScreen(tab());
       await vi.waitFor(() => {
-        expect(calls.map(call => call.actionId)).toHaveLength(4);
+        expect(windowReads()).toHaveLength(4);
         expect(screen.findByTestId('project-deployments.telemetry.product.pages.row.path')).toBeTruthy();
         expect(screen.findByTestId(`project-deployments.telemetry.product.retention.cohort.${DAY_START}`)).toBeTruthy();
       });
@@ -618,10 +638,13 @@ describe('ProductAnalyticsView', () => {
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_RETENTION_ACTION_ID_V1)
         .map(call => call.input)).toEqual([{ serverId: 'server', environmentId: 'env',
         since: DAY_START - 30 * 86_400_000, until: PRODUCT_ANALYTICS_NOW, dayOffsets: [0, 1, 7, 30] }]);
-      const dimensions = () => calls
+      const dimensionsOf = (reads: typeof calls) => reads
         .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
         .map(call => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(call.input).dimension.kind);
+      const dimensions = () => dimensionsOf(windowReads());
       expect(dimensions()).toEqual([]);
+      // Each visible list reads the window before once.
+      expect(dimensionsOf(calls.filter(readsWindowBefore)).sort()).toEqual(['browser', 'event', 'path', 'referrer']);
       expect(calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1)).toEqual([{
         actionId: database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1,
         input: { serverId: 'server', environmentId: 'env', since: PRODUCT_ANALYTICS_NOW - 86_400_000,
@@ -642,7 +665,8 @@ describe('ProductAnalyticsView', () => {
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.segment:entry'));
       expect(dimensions()).toEqual(['entry']);
-      expect(calls).toHaveLength(1);
+      expect(windowReads()).toHaveLength(1);
+      expect(dimensionsOf(calls)).toEqual(['entry', 'entry']);
       expect(screen.findByTestId('project-deployments.telemetry.product.pages.row./landing')).toBeTruthy();
       await layOutTrend(screen, 'project-deployments.telemetry.product');
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.trend.tag.release-2'));
@@ -657,19 +681,19 @@ describe('ProductAnalyticsView', () => {
       calls.length = 0;
       await screen.update(tab(week));
       expect.soft(retentionReads()).toHaveLength(0);
-      expect.soft(calls).toHaveLength(3);
+      expect.soft(windowReads()).toHaveLength(3);
       expect(dimensions()).toEqual(['entry']);
 
       calls.length = 0;
       await act(async () => screen.pressByTestId('project-deployments.telemetry.product.pages.row./landing'));
-      expect(calls).toHaveLength(4);
+      expect(windowReads()).toHaveLength(4);
       expect(retentionReads().map(call => call.input)).toEqual([expect.objectContaining({
         filters: [{ kind: 'path', operator: 'is', value: '/landing' }],
       })]);
 
       calls.length = 0;
       await screen.update(tab(week, PRODUCT_ANALYTICS_NOW));
-      expect(calls).toHaveLength(4);
+      expect(windowReads()).toHaveLength(4);
       expect(retentionReads()).toHaveLength(1);
     } finally {
       now.mockRestore();
@@ -951,7 +975,7 @@ describe('ProductAnalyticsView', () => {
   ])('distinguishes an empty filter or period from first use ($hasEvents, $filtered)', async ({ hasEvents, filtered }) => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product';
       if (hasEvents) {
@@ -1003,7 +1027,7 @@ describe('ProductAnalyticsView', () => {
   it.each([false, true])('shows the funnel rate only when someone started (started: %s)', async (started) => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product';
       const steps = [{ event: 'start' }, { event: 'buy' }];
@@ -1051,6 +1075,7 @@ describe('ProductAnalyticsView', () => {
   });
 
   it('offers the current card values in Add filter before a row is clicked', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
     const { reads, calls } = productReads({
       readPath: async () => ({ rows: [{ key: '/pricing', events: 2, uniqueActors: 2 }], hasMore: false }),
     });
@@ -1070,18 +1095,90 @@ describe('ProductAnalyticsView', () => {
       await vi.waitFor(() => expect(screen.findByTestId(`${root}.devices.row.os`)).toBeTruthy());
       expect(fieldValues('os')).toContain('os');
       expect(fieldValues('browser')).toEqual([]);
-      expect(calls.slice(initialReadCount)).toEqual([
+      expect(calls.slice(initialReadCount).filter(call => !readsWindowBefore(call))).toEqual([
         { actionId: database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1, input: expect.objectContaining({ dimension: { kind: 'os' } }) },
       ]);
     } finally {
       await screen.unmount();
+      now.mockRestore();
+    }
+  });
+
+  it('pages the visible breakdown while its refreshed ranking is still loading', async () => {
+    const fixture = createCaptureSqliteFixture();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    const refresh = createDeferred<void>();
+    const refreshedAt = PRODUCT_ANALYTICS_NOW + 2_000;
+    try {
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'entry-pages';
+      const paths = Array.from({ length: 10 }, (_, index) => `/article-${index}`);
+      const promoted = paths[9]!;
+      await store.ingest(partition, paths.map((path, index) => ({
+        id: `page-${index}`, name: '$pageview', path, at: PRODUCT_ANALYTICS_NOW - 1_000, actorId: `reader-${index}`,
+      })));
+      const { reads, calls } = productReads({
+        readEntry: async (input) => {
+          if (input.until === refreshedAt && !input.offset) await refresh.promise;
+          return store.queryBreakdown({ ...input, partition, dimension: { kind: 'entry' } });
+        },
+      });
+      const screen = await renderScreen(productTab(reads, PRODUCT_ANALYTICS_NOW));
+      const card = 'project-deployments.telemetry.product.pages';
+      const drawer = `${card}.drawer`;
+      const entryReads = () => calls
+        .filter(call => call.actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1 && !readsWindowBefore(call))
+        .map(({ input }) => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input))
+        .filter(({ dimension }) => dimension.kind === 'entry');
+      try {
+        await screen.pressByTestIdAsync(`${card}.segment:entry`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${card}.row.${paths[0]}`)).toBeTruthy());
+
+        await store.ingest(partition, [{
+          id: 'later-page', name: '$pageview', path: promoted, at: refreshedAt - 1_000, actorId: 'new-reader',
+        }]);
+        now.mockReturnValue(refreshedAt);
+        await screen.update(productTab(reads, refreshedAt));
+        await vi.waitFor(() => expect(entryReads().at(-1)?.until).toBe(refreshedAt));
+        expect(screen.findByTestId(`${card}.row.${promoted}`)).toBeNull();
+
+        const beforeOpen = entryReads().length;
+        await screen.pressByTestIdAsync(`${card}.all`);
+        expect(entryReads()).toHaveLength(beforeOpen);
+        expect(screen.findByTestId(`${drawer}.row.${paths[0]}`)).toBeTruthy();
+        await act(async () => refresh.resolve(undefined));
+        await vi.waitFor(() => expect(screen.findByTestId(`${card}.row.${promoted}`)).toBeTruthy());
+        await screen.pressByTestIdAsync(`${drawer}.more`);
+        for (const path of paths) {
+          expect(screen.findByTestId(`${drawer}.row.${path}`), path).toBeTruthy();
+        }
+
+        const modalId = modal.spies.show.mock.results.at(-1)?.value;
+        expect(modalId).toBeDefined();
+        await act(async () => { modal.module.Modal.hide(modalId!); });
+        expect(screen.findByTestId(`${drawer}.search`)).toBeNull();
+        await screen.pressByTestIdAsync(`${card}.all`);
+        expect(screen.findByTestId(`${drawer}.row.${promoted}`)).toBeTruthy();
+        await screen.pressByTestIdAsync(`${drawer}.more`);
+        for (const path of paths) {
+          expect(screen.findByTestId(`${drawer}.row.${path}`), path).toBeTruthy();
+        }
+      } finally {
+        refresh.resolve(undefined);
+        await act(async () => { modal.module.Modal.hideAll(); });
+        await screen.unmount();
+      }
+    } finally {
+      now.mockRestore();
+      fixture.close();
     }
   });
 
   it('selects a Page filter from an All drawer row beyond the initial Analytics page', async () => {
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product-pages';
       const lastPath = '/quarter-end-forecast';
@@ -1110,6 +1207,7 @@ describe('ProductAnalyticsView', () => {
         await vi.waitFor(() => expect(screen.findByTestId(`${drawer}.row.${lastPath}`), 'persisted last-page path').toBeTruthy());
         expect(screen.findByTestId(`${drawer}.more`)).toBeNull();
         await screen.pressByTestIdAsync(`${drawer}.row.${lastPath}`);
+        await vi.waitFor(() => expect(screen.findByTestId(`${drawer}.search`)).toBeNull());
         const queries = calls.filter(call => call.actionId === database.TELEMETRY_EVENTS_OVERVIEW_ACTION_ID_V1);
         expect(database.TELEMETRY_ANALYTICS_SCHEMAS_V1.overview.input.parse(queries.at(-1)?.input).filters).toEqual([
           { kind: 'path', operator: 'is', value: lastPath },
@@ -1145,6 +1243,83 @@ describe('ProductAnalyticsView', () => {
       expect(overviewRequests().at(-1)?.filters).toBeUndefined();
     } finally {
       await screen.unmount();
+    }
+  });
+
+  it('retries Release continuation, preserves filters, and clears old choices for a new window', async () => {
+    const fixture = createCaptureSqliteFixture();
+    const now = vi.spyOn(Date, 'now').mockReturnValue(PRODUCT_ANALYTICS_NOW);
+    try {
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
+      const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
+      const partition = 'release-catalog';
+      const versions = Array.from({ length: 10 }, (_, index) => `1.2.${index}`);
+      const tenth = versions[9]!;
+      const recent = '2.0.0';
+      await store.ingest(partition, [...versions, recent].map((serviceVersion, index) => ({
+        id: `purchase-${index}`, name: 'purchase', serviceVersion, actorId: `customer-${index}`,
+        at: PRODUCT_ANALYTICS_NOW - (serviceVersion === recent ? 60_000 : 7_200_000),
+      })));
+      let failContinuation = true;
+      const { reads, calls } = productReads({
+        readRelease: (input) => {
+          if (input.offset && failContinuation) {
+            failContinuation = false;
+            throw new HappyError('analytics_store_unavailable', false, { code: 'analytics_store_unavailable' });
+          }
+          return store.queryBreakdown({ ...input, partition, dimension: { kind: 'release' } });
+        },
+      });
+      const eventFilter = { dimension: 'event', operator: 'is', value: 'purchase' };
+      router.module.router.setParams({ productFilters: JSON.stringify([eventFilter]) });
+      const chip = 'project-deployments.telemetry.product.release';
+      const screen = await renderScreen(productTab(reads));
+      const option = (version: string) => screen.findByTestId(`${chip}:${version}`);
+      const action = (label: string) => screen.findByTestId(`${chip}.list`)?.findAll(node => {
+        const { accessibilityLabel, children, onPress } = node.props;
+        return typeof node.type === 'string' && typeof onPress === 'function' &&
+          (accessibilityLabel === label || children === label);
+      })[0];
+      const releaseReads = () => calls
+        .filter(({ actionId }) => actionId === database.TELEMETRY_EVENTS_BREAKDOWN_ACTION_ID_V1)
+        .map(({ input }) => database.TELEMETRY_ANALYTICS_SCHEMAS_V1.breakdown.input.parse(input))
+        .filter(({ dimension }) => dimension.kind === 'release');
+      try {
+        expect(releaseReads()).toHaveLength(0);
+        await screen.pressByTestIdAsync(chip);
+        await vi.waitFor(() => expect(option(versions[0]!)).toBeTruthy());
+        expect(option(tenth)).toBeNull();
+        expect(releaseReads()).toHaveLength(1);
+        expect(action(t('common.loadMore')), 'Release continuation').toBeTruthy();
+        await act(async () => { action(t('common.loadMore'))!.props.onPress(); });
+        await vi.waitFor(() => expect(action(t('common.retry'))).toBeTruthy());
+        expect(option(versions[0]!)).toBeTruthy();
+        expect(option(tenth)).toBeNull();
+        await act(async () => { action(t('common.retry'))!.props.onPress(); });
+        await vi.waitFor(() => expect(option(tenth)).toBeTruthy());
+        expect(action(t('common.loadMore'))).toBeUndefined();
+        expect(releaseReads()).toHaveLength(3);
+        expect(releaseReads()[2]).toEqual(releaseReads()[1]);
+
+        await screen.pressByTestIdAsync(`${chip}:${tenth}`);
+        expect(JSON.parse(String(router.spies.setParams.mock.lastCall?.[0]?.productFilters))).toEqual([
+          eventFilter, { dimension: 'release', operator: 'is', value: tenth },
+        ]);
+        await screen.pressByTestIdAsync(chip);
+        await vi.waitFor(() => expect(option(versions[0]!)).toBeTruthy());
+        expect(releaseReads().at(-1)?.filters).toEqual([{ kind: 'event', operator: 'is', value: 'purchase' }]);
+        await screen.update(productTab(reads, null, true, { label: '1 h', ms: 3_600_000 }));
+        await vi.waitFor(() => expect(option(recent)).toBeTruthy());
+        expect(releaseReads().at(-1)).toMatchObject({ since: PRODUCT_ANALYTICS_NOW - 3_600_000 });
+        expect(releaseReads().at(-1)?.offset ?? 0).toBe(0);
+        expect(option(versions[0]!)).toBeNull();
+        expect(option(tenth)).toBeTruthy();
+      } finally {
+        await screen.unmount();
+      }
+    } finally {
+      now.mockRestore();
+      fixture.close();
     }
   });
 
@@ -1375,15 +1550,23 @@ describe('ProductAnalyticsView', () => {
     const previous = data.markers.find(marker => marker.id !== live.id)!;
     const before = { since: live.at - 60_000, until: live.at };
     const after = { since: live.at, until: live.at + 60_000 };
+    const readTrend = async (window: { since: number }) => ({
+      totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2, buckets: [],
+    });
+    const readEventBreakdown = async (window: { since: number }) => ({
+      rows: [{ key: '$pageview', events: (await readTrend(window)).totalEvents, uniqueActors: 2 }],
+      hasMore: false,
+    });
     const comparison = await compareProductRegression({
       resolved: { basis: { liveDeploymentId: live.id, previousDeploymentId: previous.id }, windows: [before, after] },
       kind: 'product',
       invokedAtMs: PRODUCT_ANALYTICS_NOW,
-      readTrend: async window => ({ totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2, buckets: [] }),
-      readEventBreakdown: async () => ({ rows: [], hasMore: false }),
+      signal: new AbortController().signal,
+      readTrend,
+      readEventBreakdown,
       readProductWindow: async window => ({
-        trend: { totalEvents: window.since < live.at ? 7 : 11, uniqueActors: 2 },
-        breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+        trend: await readTrend(window),
+        breakdowns: { path: null, referrer: null, event: await readEventBreakdown(window), browser: null, device: null },
       }),
     });
     const reads = createTelemetryCaptureReads(async ({ actionId }) => {
@@ -1447,7 +1630,7 @@ describe('ProductAnalyticsView', () => {
 
     const fixture = createCaptureSqliteFixture();
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const store = createSqliteAnalyticsStore(fixture.db, () => undefined);
       const partition = 'product-impact-intervals';
       const steps = [{ event: 'cart' }, { event: 'paid' }];
@@ -1461,15 +1644,18 @@ describe('ProductAnalyticsView', () => {
       ])).toEqual({ accepted: 6 });
       const readTrend = (window: { since: number; until: number; bucketMs: number }) =>
         store.queryTrend({ ...window, partition });
+      const readEventBreakdown = (window: { since: number; until: number; limit?: number; offset?: number }) =>
+        store.queryBreakdown({ limit: productAnalyticsBreakdownLimit, ...window, partition, dimension: { kind: 'event' } });
       const comparison = await compareProductRegression({
         resolved,
         kind: 'product',
         invokedAtMs: invokedAt,
+        signal: new AbortController().signal,
         readTrend,
-        readEventBreakdown: window => store.queryBreakdown({ ...window, partition, limit: 10, dimension: { kind: 'event' } }),
+        readEventBreakdown,
         readProductWindow: async window => ({
           trend: await readTrend(window),
-          breakdowns: { path: null, referrer: null, event: null, browser: null, device: null },
+          breakdowns: { path: null, referrer: null, event: await readEventBreakdown(window), browser: null, device: null },
         }),
         readFunnel: window => store.queryFunnel({ ...window, partition, steps }),
       });
@@ -1652,6 +1838,26 @@ describe('ProductAnalyticsView', () => {
     expect(screen.findByTestId(`${TEST_ID}.live.panel`)).toBeNull();
   });
 
+  it('shows the green dot only while somebody is there, else the last visit', async () => {
+    const live = createProductAnalyticsFixture();
+    const screen = await renderScreen(view());
+    expect(screen.findByTestId(`${TEST_ID}.live.dot`)).not.toBeNull();
+    await screen.update(view({ data: { ...live, live: null, lastEventAt: PRODUCT_ANALYTICS_NOW - 3_600_000 }, onLiveOpenChange: () => undefined }));
+    expect(screen.findByTestId(`${TEST_ID}.live.dot`)).toBeNull();
+    expect(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toContain('Last visit');
+  });
+
+  it('says an empty Sources or Events card in one sentence, without columns or a way to a view of nothing', async () => {
+    const data = createProductAnalyticsFixture();
+    const none = { rows: [], total: 0 };
+    const screen = await renderScreen(view({ data: { ...data, breakdowns: { ...data.breakdowns,
+      sources: { referrers: none, utmSource: none, campaign: none } } } }));
+    const text = textIn(screen.findByTestId(`${TEST_ID}.sources`));
+    expect(text).toContain(t('deploymentTelemetry.product.cards.empty.sources'));
+    expect(text).not.toContain(t('deploymentTelemetry.product.cards.columns.visitors'));
+    expect(screen.findByTestId(`${TEST_ID}.pages.empty`)).toBeNull();
+  });
+
   it('uses the scrubbed minute clock, visitors and throughput from the real Live Now observation', async () => {
     const fixture = createCaptureSqliteFixture();
     const minute = 60_000;
@@ -1659,7 +1865,7 @@ describe('ProductAnalyticsView', () => {
     const older = readAt - 4 * minute;
     const anonymous = older - minute;
     try {
-      await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+      for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
       const publish = vi.fn();
       const analytics = createSqliteAnalyticsStore(fixture.db, publish);
       const partition = 'live-scrub';
@@ -1705,7 +1911,8 @@ describe('ProductAnalyticsView', () => {
         const next = await analytics.queryLive({ partition, until: readAt + minute + 10_000 });
         const nextLive = readProductLiveSnapshot(new TextEncoder().encode(JSON.stringify({ result: next })));
         await screen.update(view({ data: createProductAnalyticsFixture({ live: nextLive }), now: now + minute }));
-        expect.soft(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toBe(t('deploymentTelemetry.product.live.title'));
+        expect.soft(screen.findByTestId(`${TEST_ID}.live`)?.props.accessibilityLabel).toContain('Last visit');
+        expect.soft(screen.findByTestId(`${TEST_ID}.live.dot`)).toBeNull();
         expect(readout()).toContain(`1${visitors}3${throughput}`);
         expect(readout()).toContain(clock);
       } finally {
@@ -1952,7 +2159,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
 
       nativeExport.os = 'ios';
       await act(async () => {
@@ -2016,7 +2223,7 @@ describe('ProductAnalyticsView', () => {
     try {
       await vi.waitFor(() => expect(screen.findByTestId(`${root}.trend`)).not.toBeNull());
       await screen.pressByTestIdAsync(`${root}.more`);
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(Boolean(screen.findByTestId(`${root}.more.deleteActor`))).toBe(canManage);
     } finally {
       await screen.unmount();
@@ -2043,7 +2250,7 @@ describe('ProductAnalyticsView', () => {
       }
       if (operation === 'overview') return { trend, previous: trend, pageviews: trend,
         visitMetrics: { current: visits, previous: visits }, breakdowns: {
-        device: breakdown, service: breakdown, path: breakdown, referrer: breakdown, event: breakdown, browser: breakdown,
+        device: breakdown, service: breakdown, path: { rows: [{ key: '/pricing', events: 1, uniqueActors: 1 }], hasMore: false }, referrer: breakdown, event: breakdown, browser: breakdown,
       } };
       if (operation === 'retention') return {
         cohorts: [], stickiness: { dau: 0, wau: 0, mau: 0, dauOverWau: null, dauOverMau: null, wauOverMau: null },
@@ -2146,9 +2353,10 @@ describe('ProductAnalyticsView', () => {
         }
         await screen.pressByTestIdAsync(`${root}.kpi.${source}`);
         await screen.pressByTestIdAsync(`${root}.more`);
-        expect(screen.findByTestId(`${root}.more.createView`), `Save action for the displayed ${source} measure`).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.createView`), `Save action for the displayed ${source} measure`).not.toBeNull());
         await screen.pressByTestIdAsync(`${root}.more.createView`);
       }
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
       const period = {
         serverId: 'hosted-home', environmentId: 'env',
         since: PRODUCT_ANALYTICS_NOW - 86_400_000, until: PRODUCT_ANALYTICS_NOW,
@@ -2238,6 +2446,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.deleteActor`)).not.toBeNull());
       await act(async () => {
         screen.pressByTestId(`${root}.more.deleteActor`);
       });
@@ -2248,6 +2457,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.deleteActor`)).not.toBeNull());
       await act(async () => {
         screen.pressByTestId(`${root}.more.deleteActor`);
       });
@@ -2266,7 +2476,7 @@ describe('ProductAnalyticsView', () => {
       await act(async () => {
         screen.pressByTestId(`${root}.more`);
       });
-      expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull();
+      await vi.waitFor(() => expect(screen.findByTestId(`${root}.more.export`)).not.toBeNull());
       expect(screen.findByTestId(`${root}.more.deleteActor`)).toBeNull();
     } finally {
       now.mockRestore();

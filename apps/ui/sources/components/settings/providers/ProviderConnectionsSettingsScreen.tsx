@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import type { ProviderDiscoveryCandidateV1 } from '@happier-dev/protocol/providers/detection/v1';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
@@ -162,7 +163,9 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     const variant = props.variant ?? 'page';
     const rail = variant === 'rail';
     const home = variant === 'home';
-    const active = props.active ?? true;
+    const presented = useIsPresented();
+    const active = presented && props.active !== false;
+    const focused = useIsFocused() && props.active !== false;
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const { theme } = useUnistyles();
@@ -185,7 +188,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
     });
     const catalogCounts = useProviderCatalogCounts(catalog, declarationContext);
     const captureNavigationFocusReturn = useNavigationFocusReturn({
-        ready: active && pathname === PROVIDERS_COLLECTION_ROUTE
+        ready: focused && pathname === PROVIDERS_COLLECTION_ROUTE
             && (!enabled || (!loading && (data !== null || error !== null || machineId === null))),
     });
     // Beside a detail, opening another item replaces the shown detail instead of stacking history.
@@ -237,7 +240,7 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
             source: { label: t('sessionsList.filtersSource'), icon: 'list' as const, valueLabel: (value: string) => sourceNames.get(value) ?? value },
         };
     }, [heldCollection.found, data]);
-    const filter = useSettingsColumnFilter({ column: 'providers', presented: active && !home,
+    const filter = useSettingsColumnFilter({ column: 'providers', presented: focused && !home,
         search: { value: searchQuery, set: setSearchQuery },
         testIDPrefix: 'settings-providers', adapter: providerColumnAdapter, fields: filterFields, facts: filterFacts });
     const shownConnections = React.useMemo(() => collection.connections.filter(row => filter.matches(row.connectionId)),
@@ -253,10 +256,11 @@ export const ProviderConnectionsSettingsScreen = React.memo(function ProviderCon
         ? t('settingsProvidersCollection.onMachine', { machine: machineLabel })
         : t('settingsProvidersCollection.foundOnThisMachine');
 
-    const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string; id: string }>) => {
-        if (!serverId) return;
+    const openTeamResource = React.useCallback((resource: Readonly<{ teamId: string | null; id: string }>) => {
+        if (!serverId || resource.teamId === null) return;
+        const { teamId } = resource;
         captureNavigationFocusReturn(() => {
-            router.push(teamCredentialDetailPath({ serverId, teamId: resource.teamId }, resource.id) as never);
+            router.push(teamCredentialDetailPath({ serverId, teamId }, resource.id) as never);
         });
     }, [captureNavigationFocusReturn, router, serverId]);
 

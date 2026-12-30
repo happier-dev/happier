@@ -8,8 +8,8 @@ describe('machinePageTabRouteParams', () => {
             view: undefined, categoryId: undefined, nodeId: undefined, files: undefined, prepare: undefined, volumeId: undefined };
         // Back from a category page to Storage itself: nothing of the category page survives.
         expect(machinePageTabRouteParams({ id: 'storage' })).toEqual({ ...cleared, tab: 'storage' });
-        // Overview names nothing in the query.
-        expect(machinePageTabRouteParams({ id: 'overview' })).toEqual(cleared);
+        // An explicit Overview overrides any remembered tab.
+        expect(machinePageTabRouteParams({ id: 'overview' })).toEqual({ ...cleared, tab: 'overview' });
         expect(machinePageTabRouteParams({ id: 'storage', page: 'category', categoryId: 'logs' })).toEqual({
             ...cleared, tab: 'storage', page: 'category', categoryId: 'logs',
         });

@@ -72,10 +72,12 @@ const record = {
 };
 
 /** The launch input from the source's own exact read, so the surface admits what the source produces. */
-async function detailInput(shared: boolean | 'environment' | 'legacy-personal', panel?: string, trackerLink?: { kind: 'issue'; url: string }, assigneeIds?: readonly string[], canDeploy = !shared) {
+async function detailInput(shared: boolean | 'environment' | 'legacy-personal', panel?: string, trackerLink?: { kind: 'issue'; url: string }, assigneeIds?: readonly string[],
+  capabilities: { deploy: boolean; changeIssueStatus?: boolean } = { deploy: !shared, changeIssueStatus: !shared },
+  status: 'open' | 'resolved' = 'open') {
   const row = {
     rowId: 'issue-1',
-    value: { ...record, ...(shared === 'legacy-personal' ? { environmentId: '' } : {}), ...(trackerLink === undefined ? {} : { trackerLink }), ...(assigneeIds === undefined ? {} : { assigneeIds }) },
+    value: { ...record, status, ...(shared === 'legacy-personal' ? { environmentId: '' } : {}), ...(trackerLink === undefined ? {} : { trackerLink }), ...(assigneeIds === undefined ? {} : { assigneeIds }) },
     ...(shared ? { ownerAccountId: 'owner-1' } : {}),
   };
   const collection = {
@@ -88,7 +90,7 @@ async function detailInput(shared: boolean | 'environment' | 'legacy-personal', 
     execute: async (action: string | Readonly<{ localId: string }>) => {
       if (action === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1) {
         if (shared === true) return { ok: false, error: 'source_access_denied' };
-        return { ok: true, environment: { id: record.environmentId, serverId: ACCOUNT_SCOPE.serverId, telemetryMachineId: 'collector-1', capabilities: { deploy: canDeploy } } };
+        return { ok: true, environment: { id: record.environmentId, serverId: ACCOUNT_SCOPE.serverId, telemetryMachineId: 'collector-1', capabilities } };
       }
       if (typeof action === 'object' && action.localId === ENVIRONMENT_ISSUES_READ) return { kind: 'present', item: memberIssue };
       throw new Error('Unexpected Action while reading the issue');
@@ -307,10 +309,12 @@ describe('the Happier exception detail', () => {
   });
 
   it.each([
-    { audience: false as const, canDeploy: true, expected: 'Resolve' },
-    { audience: 'environment' as const, canDeploy: true, expected: 'Resolve' },
-    { audience: 'environment' as const, canDeploy: false, expected: undefined },
-  ])('offers the issue header write for $audience with deploy=$canDeploy', async ({ audience, canDeploy, expected }) => {
+    { viewer: 'owner', audience: false as const, capabilities: { deploy: true, changeIssueStatus: true }, expected: 'Reopen' },
+    { viewer: 'ordinary member', audience: 'environment' as const, capabilities: { deploy: false, changeIssueStatus: true }, expected: 'Reopen' },
+    { viewer: 'chosen deployer', audience: 'environment' as const, capabilities: { deploy: true, changeIssueStatus: true }, expected: 'Reopen' },
+    { viewer: 'app-share guest', audience: 'environment' as const, capabilities: { deploy: false, changeIssueStatus: false }, expected: undefined },
+    { viewer: 'deployer on earlier Home', audience: 'environment' as const, capabilities: { deploy: true }, expected: undefined },
+  ])('offers Reopen according to Home for $viewer', async ({ audience, capabilities, expected }) => {
     const offered: (TriageDetailPrimaryWriteV1 | null)[] = [];
     const disclosure = { available: false, disclose: async () => ({ kind: 'inert' as const }),
       primaryWrite: { offer: (write: TriageDetailPrimaryWriteV1 | null) => { offered.push(write); } } };
@@ -325,7 +329,7 @@ describe('the Happier exception detail', () => {
         surface: framed,
         surfaceContext: createSurfaceContextFixture({ locale: 'en-GB', accountScope: { serverId: 'home-1', accountId: 'account-1' } }),
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-        launchInput: await detailInput(audience, undefined, undefined, undefined, canDeploy) as unknown as JsonValue,
+        launchInput: await detailInput(audience, undefined, undefined, undefined, capabilities, 'resolved') as unknown as JsonValue,
         handlers: { executeAction: async ({ input }) => await okRead(input as Record<string, unknown>) },
       });
     });
@@ -335,7 +339,7 @@ describe('the Happier exception detail', () => {
     if (expected) expect(last?.actionRef).toBeDefined();
   });
 
-  it('lets a deployer resolve the issue while view-only shares stay read-only', async () => {
+  it('lets a member resolve the issue while view-only shares stay read-only', async () => {
     const transition = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1);
     const read = async (input: Record<string, unknown>, localId: string): Promise<JsonValue> => localId === transition ? {
       status: 'applied', issue: { issueId: record.id, revision: 2, status: 'resolved', count: record.count,
@@ -343,9 +347,15 @@ describe('the Happier exception detail', () => {
     } : okRead(input);
     const viewer = await mount(await detailInput('environment', 'actions') as JsonValue, read, undefined, { presentedActions: true });
     expect.soft(viewer.presented.presentation('Resolve')).toBeUndefined();
-    const member = await mount(await detailInput('environment', 'actions', undefined, undefined, true) as JsonValue,
-      read, undefined, { presentedActions: true });
+    expect.soft(viewer.presented.presentation('Ignore')).toBeUndefined();
+    const deployer = await mount(await detailInput('environment', 'actions', undefined, undefined,
+      { deploy: true, changeIssueStatus: true }) as JsonValue, read, undefined, { presentedActions: true });
+    await vi.waitFor(() => expect(deployer.presented.presentation('Ignore')).toBeDefined());
+    expect(deployer.presented.presentation('Resolve')).toBeDefined();
+    const member = await mount(await detailInput('environment', 'actions', undefined, undefined,
+      { deploy: false, changeIssueStatus: true }) as JsonValue, read, undefined, { presentedActions: true });
     await vi.waitFor(() => expect(member.presented.presentation('Resolve')).toBeDefined());
+    expect(member.presented.presentation('Ignore')).toBeDefined();
     await act(async () => { await member.presented.press('Resolve'); });
     expect(member.calls.filter(({ localId }) => localId === transition)).toEqual([{
       localId: transition, input: { serverId: 'home-1', environmentId: 'env-production', issueId: record.id, action: 'resolve' },
@@ -548,6 +558,10 @@ describe('the Happier exception detail', () => {
     await expect(page.getByText('No recurrence since v1.42')).resolves.toBeDefined();
     expect(document.body.textContent).toContain('1,284 observed requests');
 
+    await mount({ ...own, detailData: { ...fixed, fingerprint, v: 1, fixVerification: { status: 'verified', requestCount: 1,
+      window: { since: record.resolution.atMs, until: NOW } } } } as JsonValue, okRead);
+    expect(document.body.textContent).toContain('1 observed request ·');
+
     const unavailable = await mount({ ...shared, detailData: {
       ...fixed, v: 1, fixVerification: { status: 'inconclusive', reason: 'history_unavailable' },
     } } as JsonValue, okRead);
@@ -597,7 +611,7 @@ describe('the Happier exception detail', () => {
   it('uses the host people picker for an owned issue without Environment deploy access', async () => {
     const transition = databaseActionLocalIdV1(TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1);
     const { page, calls } = await mount(
-      (await detailInput(false, 'overview', undefined, undefined, false)) as unknown as JsonValue,
+      (await detailInput(false, 'overview', undefined, undefined, { deploy: false, changeIssueStatus: false })) as unknown as JsonValue,
       async (input, localId) => localId === transition ? {
         status: 'applied', issue: { issueId: record.id, revision: 2, status: 'open', count: record.count,
           lastSeenAtMs: record.lastSeenAtMs, asOfMs: record.asOfMs },

@@ -21,7 +21,7 @@ import { COMMUNITY_INDEX_PUBLISHER_PREVIEW_HTTP_PATH_V1, CommunityIndexListingRe
     CommunityIndexAdoptionReceiptV1Schema, CommunityIndexEngagementV1Schema, CommunityIndexFollowingV1Schema,
     CommunityIndexListingV1Schema, CommunityIndexPublisherPreviewV1Schema, CommunityIndexReportsV1Schema, freezeRegistryWorkflowV1,
     RegistryItemPayloadV1Schema, RegistryItemV1Schema, checkRegistryUpstreamV1,
-    createHappierCommunitySourceV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
+    createHappierCommunitySourceV1, createRegistryHostV1, readCommunityIndexHttpRefusalV1, readCommunityIndexUpdatePostRefusalV1 } from '@happier-dev/protocol/registries';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
 import tweetnacl from 'tweetnacl';
 
@@ -119,6 +119,43 @@ describe('Community Index through the server API', () => {
                 payload: { kind: 'abuse', details: 'Listing unavailable' } });
             expect(disabledReport.statusCode).toBe(404);
             expect(disabledReport.json()).toEqual({ error: 'not_found' });
+        }, { authentication: 'real' });
+    });
+
+    it('shows only public Workflow step labels and withholds the projection when restricted', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'workflow-preview-creator' } });
+        const operator = await db.account.create({ data: { publicKey: 'workflow-preview-operator', homeRole: 'owner', encryptionMode: 'plain' } });
+        const signIn = (id: string) => auth.createToken(id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const [creatorToken, operatorToken] = await Promise.all([signIn(creator.id), signIn(operator.id)]);
+        const slug = 'public-workflow-steps';
+        const listing = `/v1/community-index/listings/${slug}`;
+        const prompt = 'The complete review instruction belongs to the Workflow payload.';
+        const payload = freezeRegistryWorkflowV1({ version: '1', definition: {
+            version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'group', id: 'release', name: 'Release', body: [
+                { kind: 'step', id: 'review', name: 'Review changes', document: { text: prompt, references: [], attachments: [] } },
+            ] }],
+        } });
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const created = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(creatorToken),
+                payload: { slug, kind: 'workflow', version: '1', payload, title: 'Release notes', summary: '', markdownDescription: '',
+                    galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' } });
+            expect(created.statusCode, created.body).toBe(201);
+            const previewUrl = `${listing}?workflowPreview=1`;
+            const live = await app.inject(previewUrl);
+            expect(live.statusCode, live.body).toBe(200);
+            expect(live.json().workflowPreview).toEqual([
+                { nodeId: 'release', parentNodeId: null, label: 'Release' },
+                { nodeId: 'review', parentNodeId: 'release', label: 'Review changes' },
+            ]);
+            expect(live.body).not.toContain(prompt);
+            const restricted = await app.inject({ method: 'POST', url: `/v1/community-index/operator/listings/${slug}/restrict`,
+                headers: bearer(operatorToken), payload: { reason: 'Attribution review' } });
+            expect(restricted.statusCode, restricted.body).toBe(200);
+            const hidden = await app.inject(previewUrl);
+            expect(hidden.statusCode, hidden.body).toBe(403);
+            expect(hidden.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
         }, { authentication: 'real' });
     });
 
@@ -234,6 +271,9 @@ describe('Community Index through the server API', () => {
                 items: itemIds.map(itemId => ({ key: itemId, provenance: { sourceId: source.id, format: source.format,
                     sourceUrl: source.url, itemId, importedAt: 0, ref: { kind: 'version' as const, version: '1.0.0' } } })),
             });
+            const checkCopy = (itemId: string, kind: 'designSystem' | 'prompt' = 'designSystem', transport = http) =>
+                createRegistryHostV1({ host: 'node', readSources: async () => [source], http: transport }).execute(
+                    'registries.updates.check', { kind, source: { sourceId: source.id, itemId, version: '2.0.0' } });
             const listingReads: string[] = [];
             const stop = observeSqliteRequests({ before: ({ model, action }) => {
                 if (model === 'CommunityIndexListing') listingReads.push(action);
@@ -266,13 +306,17 @@ describe('Community Index through the server API', () => {
                 older.register(import('@fastify/cors'), createApiCorsOptions(process.env));
             }, async older => {
                 requests.length = 0;
-                const fallback = await check(installed, { ...http, postJson: (url, body) => read('POST', url, body, older) });
+                const transport = { ...http, postJson: (url: string, body: object) => read('POST', url, body, older) };
+                const fallback = await check(installed, transport);
                 expect(requests).toEqual([`POST ${batchPath}`, ...installed.map(slug => `GET /v1/community-index/listings/${slug}`)]);
                 expect([...fallback]).toEqual([
                     ['narrow-live', results.get('narrow-live')],
                     ['narrow-restricted', results.get('narrow-restricted')],
                     ['narrow-missing', { state: 'unchecked', reason: { state: 'not_found' } }],
                 ]);
+                expect(await checkCopy('narrow-missing', 'designSystem', transport)).toMatchObject({ results: [{
+                    kind: 'designSystem', key: 'narrow-missing', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+                }] });
             });
             const purged = await app.inject({ method: 'POST', url: '/v1/community-index/operator/listings/narrow-live/purge',
                 headers: bearer(token), payload: { reason: 'Remove the latest version', version: '2.0.0' },
@@ -282,12 +326,32 @@ describe('Community Index through the server API', () => {
             const afterPurge = await check(installed.slice(0, 1));
             expect(requests).toEqual([`POST ${batchPath}`]);
             expect(afterPurge.get('narrow-live')).toEqual({ state: 'update_available', latest: { kind: 'version', version: '9.0.0' } });
+            expect(await checkCopy('narrow-live')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-live', upstream: afterPurge.get('narrow-live'),
+            }] });
+            expect(await checkCopy('narrow-live', 'prompt')).toMatchObject({ results: [{
+                kind: 'prompt', key: 'narrow-live', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+            }] });
+            expect(await checkCopy('narrow-restricted')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-restricted', upstream: results.get('narrow-restricted'),
+            }] });
+
+            const withdraw = bindHomeDomainActionHttpRequestV1(COMMUNITY_INDEX_ACTION_IDS_V1.withdraw, { slug: 'narrow-live' });
+            const withdrawn = await app.inject({ method: 'DELETE', url: withdraw.path, headers: bearer(token) });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await app.inject('/v1/community-index/listings/narrow-live')).statusCode).toBe(404);
+            expect(await checkCopy('narrow-live')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-live', upstream: { state: 'removed_from_source' },
+            }] });
 
             harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'false' });
             requests.length = 0;
             const disabled = await check(installed);
             expect(requests).toEqual([`POST ${batchPath}`]);
             expect([...disabled]).toEqual(installed.map(slug => [slug, { state: 'unchecked', reason: { state: 'not_found' } }]));
+            expect(await checkCopy('narrow-live')).toMatchObject({ results: [{
+                kind: 'designSystem', key: 'narrow-live', upstream: { state: 'unchecked', reason: { state: 'not_found' } },
+            }] });
         }, { authentication: 'real' });
     });
 
@@ -366,8 +430,8 @@ describe('Community Index through the server API', () => {
             const selectedUrl = `${exact}?listingDetails=1`;
             const selected = await app.inject(selectedUrl);
             expect(selected.statusCode, selected.body).toBe(200);
-            expect(selected.json().listingDetails).toEqual(initial);
-            expect((await app.inject(`${listing}/versions?listingDetails=1`)).json().listingDetails).toEqual(initial);
+            expect(selected.json().listingDetails).toEqual({ ...initial, galleryKeys: [] });
+            expect((await app.inject(`${listing}/versions?listingDetails=1`)).json().listingDetails).toEqual({ ...initial, galleryKeys: [] });
             expect((await app.inject(`${listing}?listingDetails=1`)).json()).toMatchObject(initial);
             expect((await app.inject({ url: selectedUrl, headers: { 'if-none-match': legacy.headers.etag! } })).statusCode).toBe(200);
             expect((await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } })).statusCode).toBe(304);
@@ -377,6 +441,15 @@ describe('Community Index through the server API', () => {
             const reopened = await app.inject({ url: selectedUrl, headers: { 'if-none-match': selected.headers.etag! } });
             expect(reopened.statusCode, reopened.body).toBe(200);
             expect(reopened.json()).toMatchObject({ summary: { version }, payload, listingDetails: revised });
+
+            const pictures = ['b', 'a'].map(letter => letter.repeat(64));
+            const { id: listingId } = await db.communityIndexListing.findUniqueOrThrow({ where: { slug }, select: { id: true } });
+            await db.communityIndexListingMedia.createMany({ data: pictures.map(key => ({ listingId, key,
+                mediaType: 'image/png', byteSize: 1n, contentBytes: new Uint8Array([0]) })) });
+            await db.communityIndexListing.update({ where: { id: listingId }, data: { galleryKeys: pictures } });
+            const illustrated = await app.inject({ url: selectedUrl, headers: { 'if-none-match': reopened.headers.etag! } });
+            expect(illustrated.statusCode, illustrated.body).toBe(200);
+            expect(illustrated.json().listingDetails).toEqual({ ...revised, galleryKeys: pictures });
         }, { authentication: 'real' });
     });
 
@@ -446,6 +519,36 @@ describe('Community Index through the server API', () => {
             expect(CommunityIndexListingReadV1Schema.parse(catalogEntry.json())).toMatchObject({
                 versions: [expect.objectContaining({ version: '2' }), expect.objectContaining({ version: '1' })],
             });
+        }, { authentication: 'real' });
+    });
+
+    it('publishes a Workflow with a bundled Prompt when only the root needs the recipient to choose its Agent', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const creator = await db.account.create({ data: { publicKey: 'root-agent-prompt-publisher' } });
+        const native = await auth.createToken(creator.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
+        const slug = 'root-agent-prompt-bundle';
+        const { buildMentionRefForKindV1, MENTION_KIND_V1 } = await import('@happier-dev/protocol/runtime/input/mentionRefV1');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const kind = MENTION_KIND_V1.artifact;
+        const ref = buildMentionRefForKindV1(kind, '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f');
+        const token = formatInlineReferenceTokenV1({ label: 'Release notes', ref });
+        const payload = freezeRegistryWorkflowV1({
+            version: '1',
+            definition: { version: 1, inputs: [], defaults: { agentTarget: { kind: 'agent',
+                identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'publisher-local' } },
+                blocks: [{ kind: 'step', id: 'release', document: { text: token, references: [{ kind, ref, token }], attachments: [] },
+                    input: [], result: { kind: 'text' } }] },
+            prompts: [{ sourceRef: '3f4455fb-7fb7-43dd-aa25-c79b9f1f065f', key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f', title: 'Release notes', markdown: 'Check the changelog.' }],
+        });
+        expect(payload).not.toBeNull();
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v1/community-index/listings', headers: bearer(native),
+                payload: { slug, kind: 'workflow', version: '1', payload, title: 'Release notes', summary: '', markdownDescription: '',
+                    galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author' } });
+            expect(response.statusCode, response.body).toBe(201);
+            const read = await app.inject({ method: 'GET', url: `/v1/community-index/listings/${slug}/versions/1`, headers: bearer(native) });
+            expect(read.statusCode).toBe(200);
+            expect(read.json().payload).toMatchObject({ definition: { defaults: {} }, prompts: [{ key: '2e6b5368-15d2-48bc-b2f4-bee5f67bd03f' }] });
         }, { authentication: 'real' });
     });
 
@@ -596,6 +699,47 @@ describe('Community Index through the server API', () => {
             expect(await preview()).toBeUndefined();
             expect((await publish(`${listing}/versions`, revision('spring.5', 'Archive the report'))).json())
                 .toEqual({ slug, version: 'spring.5', status: 'live' });
+        }, { authentication: 'real' });
+    });
+
+    it('appends changed Design Template content from version 1 and refuses a different stale write', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const { freezePublishedDesignArtifactV1 } = await import('@happier-dev/plugins-design/published-content');
+        const creator = await db.account.create({ data: { publicKey: 'design-template-version-creator' } });
+        const token = await auth.createToken(creator.id, undefined,
+            { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
+        const kind = 'designTemplate';
+        const slug = 'design-template-version-allocation';
+        const basePath = '/v1/community-index/listings';
+        const revision = (text: string) => {
+            const work = {
+                v: 1, kind: 'design_work.v1', roots: ['frame'],
+                nodes: { frame: { kind: 'frame', title: 'Release frame', children: [] } },
+                frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: {},
+                    layerTree: { roots: ['title'], nodes: { title: { kind: 'text', text } } } } },
+                viewports: [], themeModes: [], assets: [],
+            };
+            const bytes = freezePublishedDesignArtifactV1(kind, { header: { kind: work.kind }, body: JSON.stringify(work) });
+            return { version: '1', payload: { kind, version: '1', contentBase64: Buffer.from(bytes).toString('base64') } };
+        };
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers: bearer(token), payload });
+            const initial = revision('Original headline');
+            const created = await post(basePath, { slug, kind, title: 'Release frame', summary: '', markdownDescription: '',
+                galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0', publisherByline: 'Release author', ...initial });
+            expect(created.statusCode, created.body).toBe(201);
+            expect(created.json()).toMatchObject({ slug, version: '1' });
+            const append = (content: ReturnType<typeof revision>) => post(`${basePath}/${slug}/versions`,
+                { ...content, expectedWorkflowVersion: '1' });
+            const unchanged = await append(initial);
+            expect(unchanged.statusCode, unchanged.body).toBe(201);
+            expect(unchanged.json()).toEqual({ slug, version: '1', status: 'live' });
+            const changed = await append(revision('Revised headline'));
+            expect(changed.statusCode, changed.body).toBe(201);
+            expect(changed.json()).toEqual({ slug, version: '2', status: 'live' });
+            const stale = await append(revision('Another headline'));
+            expect(stale.statusCode, stale.body).toBe(409);
+            expect(stale.json()).toEqual({ error: 'version_exists' });
         }, { authentication: 'real' });
     });
 
@@ -1145,6 +1289,22 @@ describe('Community Index through the server API', () => {
             expect(await readReportedListing()).toMatchObject({ slug: 'weekly-review', title: 'Weekly review system', listingOperation: 'restrict' });
             const moderation = '/v1/community-index/operator/listings/weekly-review';
             expect((await send('POST', `${moderation}/restrict`, operatorToken, { reason: 'Attribution review' })).statusCode).toBe(200);
+            const reportListingUrl = `${moderationReportsPath}?reportId=${encodeURIComponent(report.json().id)}&compareVersion=1.0.0`;
+            expect((await app.inject(reportListingUrl)).statusCode).toBe(401);
+            expect((await app.inject({ url: reportListingUrl, headers: bearer(readerToken) })).statusCode).toBe(403);
+            const reportListing = await app.inject({ url: reportListingUrl, headers: bearer(operatorToken) });
+            expect(reportListing.statusCode, reportListing.body).toBe(200);
+            expect(reportListing.headers['cache-control']).toBe('no-store');
+            expect(reportListing.json().listing).toMatchObject({
+                status: 'restricted',
+                preview: { summary: { version: '2.0.0' }, payload: second },
+                comparison: { summary: { version: '1.0.0' }, payload },
+                versions: [{ version: '2.0.0' }, { version: '1.0.0' }],
+                history: { items: [expect.objectContaining({
+                    action: 'community_index.listing.restricted',
+                    summary: { slug: 'weekly-review', reason: 'Attribution review' },
+                })] },
+            });
             const restricted = await app.inject({ url: exactUrl, headers: { ...warmHeaders, origin: 'https://happier.dev' } });
             expect(restricted.statusCode).toBe(403);
             expect(restricted.json()).toEqual({ status: 'restricted', reason: 'Attribution review' });
@@ -1206,6 +1366,29 @@ describe('Community Index through the server API', () => {
                 expect.objectContaining({ action: 'community_index.listing.restored',
                     summary: { slug: 'weekly-review', reason: 'Confirmed' } }),
             ]));
+
+            const purged = await send('POST', `${moderation}/purge`, operatorToken, { version: '1.0.0', reason: 'Remove the first version' });
+            expect(purged.statusCode, purged.body).toBe(200);
+            const afterPurge = await app.inject({ url: reportListingUrl, headers: bearer(operatorToken) });
+            expect(afterPurge.statusCode, afterPurge.body).toBe(200);
+            expect(afterPurge.json().listing).toMatchObject({
+                preview: { summary: { version: '3.0.0' }, payload: third },
+                comparison: null,
+                versions: [{ version: '3.0.0' }, { version: '2.0.0' }],
+            });
+
+            const withdrawn = await app.inject({ method: 'DELETE', url: path, headers: bearer(creatorToken) });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect((await app.inject(`${path}/versions/3.0.0`)).statusCode).toBe(404);
+            expect((await app.inject(reportListingUrl)).statusCode).toBe(401);
+            for (const token of [readerToken, creatorToken]) {
+                expect((await app.inject({ url: reportListingUrl, headers: bearer(token) })).statusCode).toBe(403);
+            }
+            const afterWithdrawal = await app.inject({ url: reportListingUrl, headers: bearer(operatorToken) });
+            expect(afterWithdrawal.statusCode, afterWithdrawal.body).toBe(200);
+            expect(afterWithdrawal.json().listing).toMatchObject({
+                status: 'withdrawn', preview: { summary: { version: '3.0.0' }, payload: third }, comparison: null,
+            });
         }, { authentication: 'real', bodyLimit: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
     });
 
@@ -1238,7 +1421,7 @@ describe('Community Index through the server API', () => {
             await db.communityIndexListing.update({ where: { slug }, data: { verified: true } });
             const stored = () => db.communityIndexListing.findUniqueOrThrow({ where: { slug },
                 select: { verified: true, publisherByline: true, license: true } });
-            const refusedEdit = await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: ['a'.repeat(64)] });
+            const refusedEdit = await send('PATCH', path, { publisherByline: 'Second name', expectedGalleryKeys: [], galleryKeys: ['a'.repeat(64)] });
             expect(refusedEdit.statusCode).toBe(400);
             expect(refusedEdit.json()).toEqual({ error: 'unknown_gallery_key' });
             expect(await stored()).toEqual({ verified: true, publisherByline: 'First name', license: 'CC0-1.0' });
@@ -1253,9 +1436,47 @@ describe('Community Index through the server API', () => {
             };
             await expectPublicCategory('Brand sets');
             // The accepted edit shows another name, which nobody reviewed yet.
-            expect((await send('PATCH', path, { publisherByline: 'Second name', galleryKeys: [], category: 'Design systems' })).statusCode).toBe(200);
+            expect((await send('PATCH', path, { publisherByline: 'Second name', expectedGalleryKeys: [], galleryKeys: [], category: 'Design systems' })).statusCode).toBe(200);
             expect(await stored()).toEqual({ verified: false, publisherByline: 'Second name', license: 'CC0-1.0' });
             await expectPublicCategory('Design systems');
+        }, { authentication: 'real' });
+    });
+
+    it('takes the reviewed mark back when purging the newest version puts an older one in its place', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const [creator, operator] = await Promise.all([
+            db.account.create({ data: { publicKey: 'purge-mark-creator', encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: 'purge-mark-operator', homeRole: 'owner', encryptionMode: 'plain' } }),
+        ]);
+        const [creatorToken, operatorToken] = await Promise.all([creator, operator].map(account =>
+            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' })));
+        const slug = 'purge-mark-workflow';
+        const listing = `/v1/community-index/listings/${slug}`;
+        const revision = (version: string) => ({ version, payload: freezeRegistryWorkflowV1({ version,
+            definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'release',
+                document: { text: `Notes ${version}`, references: [], attachments: [] } }] } }) });
+        await withAuthenticatedTestApp(registerCommunityIndexRoutes, async app => {
+            const send = (url: string, payload: object, token = creatorToken) =>
+                app.inject({ method: 'POST', url, headers: bearer(token), payload });
+            expect((await send('/v1/community-index/listings', { slug, kind: 'workflow', title: 'Release notes', summary: 'Publish notes',
+                markdownDescription: '', galleryKeys: [], tags: [], cover: null, category: null, license: 'CC0-1.0',
+                publisherByline: 'Release author', ...revision('1') })).statusCode).toBe(201);
+            for (const version of ['2', '3']) expect((await send(`${listing}/versions`, revision(version))).statusCode).toBe(201);
+            await db.communityIndexListing.update({ where: { slug }, data: { verified: true } });
+            const shown = async () => {
+                const { summary } = (await app.inject(listing)).json();
+                return { version: summary.version, verification: summary.publisher.verification };
+            };
+            const purge = async (version: string) => {
+                const purged = await send(`/v1/community-index/operator/listings/${slug}/purge`, { version, reason: `Remove version ${version}` }, operatorToken);
+                expect(purged.statusCode, purged.body).toBe(200);
+            };
+            // The reviewed version is still the one people get.
+            await purge('1');
+            expect(await shown()).toEqual({ version: '3', verification: 'happier-reviewed' });
+            // Nobody reviewed version 2 for this mark.
+            await purge('3');
+            expect(await shown()).toEqual({ version: '2', verification: undefined });
         }, { authentication: 'real' });
     });
 
@@ -1308,6 +1529,43 @@ describe('Community Index through the server API', () => {
             expect((await app.inject('/v1/community-index/listings/public-board')).json()).toMatchObject({
                 versions: [{ version: '1.0.0' }],
             });
+        }, { authentication: 'real' });
+    });
+
+    it('admits report detail and a moderated write against the same publisher authority', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_COMMUNITY_INDEX__ENABLED: 'true' });
+        const [owner, admin, member] = await Promise.all([
+            db.account.create({ data: { publicKey: 'report-authority-owner', homeRole: 'owner', encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: 'report-authority-admin', homeRole: 'admin', encryptionMode: 'plain' } }),
+            db.account.create({ data: { publicKey: 'report-authority-member', encryptionMode: 'plain' } }),
+        ]);
+        const [ownerToken, adminToken] = await Promise.all([owner, admin].map(account =>
+            auth.createToken(account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } })));
+        async function createReport(publisherAccountId: string, slug: string) {
+            const listing = await db.communityIndexListing.create({ data: {
+                publisherAccountId, publisherByline: 'Publisher', slug, kind: 'designSystem', title: 'Review pending',
+                summary: '', markdownDescription: '', galleryKeys: [], tags: [], license: 'CC0-1.0', status: 'live',
+            } });
+            return db.communityIndexReport.create({ data: { listingId: listing.id, kind: 'abuse', details: 'Incorrect attribution' } });
+        }
+        const [protectedReport, ordinaryReport] = await Promise.all([
+            createReport(owner.id, 'reported-owner-listing'), createReport(member.id, 'reported-member-listing'),
+        ]);
+        await withAuthenticatedTestApp(registerRoutes, async app => {
+            const read = (reportId: string, token: string) => app.inject({
+                url: `${moderationReportsPath}?reportId=${reportId}`, headers: bearer(token),
+            });
+            const dismiss = (reportId: string) => app.inject({ method: 'POST', url: `${moderationReportsPath}/${reportId}/dismiss`,
+                headers: bearer(adminToken), payload: { reason: 'Reviewed for attribution' } });
+            expect((await read(protectedReport.id, adminToken)).statusCode).toBe(403);
+            expect((await dismiss(protectedReport.id)).statusCode).toBe(403);
+            expect((await read(protectedReport.id, ownerToken)).statusCode).toBe(200);
+            expect((await read(ordinaryReport.id, adminToken)).statusCode).toBe(200);
+            expect((await dismiss(ordinaryReport.id)).statusCode).toBe(200);
+            const audit = await app.inject({ method: 'POST', url: '/v1/home/audit/list', headers: bearer(ownerToken), payload: {} });
+            const decisions = audit.json().items.filter((event: { action: string }) => event.action === 'community_index.report.dismissed');
+            expect(decisions).toEqual([expect.objectContaining({ actor: expect.objectContaining({ accountId: admin.id }),
+                summary: { slug: 'reported-member-listing', reportId: ordinaryReport.id, reason: 'Reviewed for attribution' } })]);
         }, { authentication: 'real' });
     });
 

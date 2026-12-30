@@ -1,27 +1,34 @@
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
-    DatabaseReadRoleError, generateDatabaseReadRoleName, planDatabaseReadRoleRetirement, summarizeDatabaseAccessV1,
+    DatabaseReadRoleError, generateDatabaseReadRoleName, planDatabaseReadRoleRetirement, summarizeDatabaseAccessV1, type DatabaseReadRoleFailure,
     builtinDatabaseConnectionEngine, parseDatabaseConnectionUrl, withDatabaseConnectionLogin, type DatabaseReadRoleConnection,
 } from '@happier-dev/databases';
 import {
-    DatabaseTeamLoginRetirementV1Schema, type DatabaseTargetsForgetResultV1, type DatabaseTeamLoginRetirementV1,
+    databasePreparedReadOnlyRoleV1, DatabaseConnectionPreparedReadOnlyResultV1Schema, DatabaseConnectionProvisionReadOnlyInputV1Schema, DatabaseTeamLoginRetirementV1Schema, type DatabaseTargetsForgetResultV1, type DatabaseTeamLoginRetirementV1,
 } from '@happier-dev/database-protocol';
+import { parseSavedSecretRefV1 } from '@happier-dev/plugin-sdk/protocol';
 import type { SecretsService } from '@happier-dev/plugin-sdk/secrets';
 import type {
     DatabaseAgentAccessV1, DatabaseDescribeInputV1, DatabaseDescriptorV1, DatabaseManagedDeploymentTargetV1, DatabaseOperationClassV1, DatabaseTargetV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseEngineCapabilities } from './capabilities.js';
+import { databaseEngineCapabilities, databaseEngineMayWrite } from './capabilities.js';
 import {
-    admitConnection, connectionAdministration, connectionOriginMachine, DatabaseConnectionRefV1Schema, databaseConnectionId, ONE_TIME_CONNECTION_AGENT_ACCESS,
+    admitConnection, connectionAdministration, connectionOriginMachine, connectionScopeForSave, DatabaseConnectionRefV1Schema, databaseConnectionId,
     originPlacement, ownedConnection, projectConnectionDescriptor, requireDatabaseConnectionCollection, sharedTeamIds,
     type ConnectionOrigin, type ConnectionResolution, type DatabaseConnectionRefV1, type DatabaseConnectionV1,
 } from './connectionRecords.js';
 import { findDatabaseConnectionDescriptor, openDatabaseConnection } from './connection.js';
 import { isPluginError, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/plugin-sdk/errors';
 import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
-import { DATABASE_CONNECTION_SHARED_SECRET_ID, DATABASE_CONNECTION_SHARED_SECRET_PURPOSE } from './actionIdsDatabaseConnections.js';
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { connectionTeamInput, existingLoginReview, saveConnectionLogin, saveExistingConnectionLogin, shareLoginWithTeams, type ShareableLogin } from './shareConnectionLogin.js';
+import { defineProtocolLiteral, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
 import { DatabaseConnectionShareReadOnlyResultSchema } from './databaseConnectionShareResult.js';
+
+import {
+    isPresentReadOnlySetup, ownedPreparedReadOnlyConnection, readOnlyTeamShareReview, refuseNonPersonReadOnlySetup,
+} from './connectionReadOnlyShare.js';
+
+import { ONE_TIME_CONNECTION_AGENT_ACCESS } from './targetIdentity.js';
 
 export * from './connectionRecords.js';
 
@@ -30,15 +37,16 @@ const closed = { policy: 'closed' } as const;
 export async function connectDatabasePrivately(input: Readonly<{
     scope: ConnectionOrigin; savedSecretRef: string; label?: string; agentAccess?: DatabaseAgentAccessV1; target?: DatabaseManagedDeploymentTargetV1;
 }>, context: PluginInvocationContext): Promise<DatabaseConnectionV1> {
-    const { scope, target } = input;
+    const { target } = input;
     const ownerAccountId = context.requesterAccount?.accountId;
     const host = context.chosenMachine;
-    if (scope.kind === 'environment' || !ownerAccountId || scope.accountId !== ownerAccountId) {
+    if (input.scope.kind === 'environment' || !ownerAccountId || input.scope.accountId !== ownerAccountId) {
         throw new PluginError({
             code: 'database_target_unavailable',
             message: 'Happier couldn’t verify the Account for this connection. Reopen the page from its Account and try again.',
         });
     }
+    const scope = connectionScopeForSave(input.scope, host?.serverIdentityId);
     const originMachine = connectionOriginMachine(scope, host);
     const placement = originPlacement(scope, originMachine);
     if (!host || placement?.installationId !== host.installationId || placement.machineId !== host.machineId) {
@@ -94,80 +102,15 @@ export async function removeOwnedDatabaseConnection(ref: DatabaseConnectionRefV1
     return { ok: true, ...(teamReadSecretRef && teamLogin ? { sharedSecretRef: teamReadSecretRef, teamLogin } : {}) };
 }
 
-const connectionTeamInput = defineProtocolObject({
-    target: DatabaseConnectionRefV1Schema,
-    id: defineProtocolLiteral(DATABASE_CONNECTION_SHARED_SECRET_ID),
-    purpose: defineProtocolLiteral(DATABASE_CONNECTION_SHARED_SECRET_PURPOSE),
-    audience: defineProtocolObject({ teamGrants: defineProtocolArray(text, { minItems: 1 }) }, closed),
-}, closed);
-/** A Team reads through its read-only login first, so another share would hand over a login the Team does not use. */
-function requireNoTeamReadLogin(connection: DatabaseConnectionV1): void {
-    if (!connection.teamReadSecretRef) return;
-    throw new PluginError({ code: 'database_connection_already_shared',
-        message: 'This connection is already shared read-only. Stop sharing it before you share it again.' });
-}
-
-type OwnedConnection = Awaited<ReturnType<typeof ownedConnection>>;
-type ShareableLogin = Readonly<{ connectionString: string; omittedSchemas?: readonly string[] }>;
-
-/**
- * Save one login for every Team of the connection, then let the new Teams see it. A share that leaves out a Team
- * which already has the connection is refused: that Team would still see it, without a login it may read.
- */
-async function shareLoginWithTeams({ collection, row }: OwnedConnection, input: ReturnType<typeof connectionTeamInput.parse>,
-    context: PluginInvocationContext, login: Readonly<{
-        field: 'savedSecretRef' | 'teamReadSecretRef'; read(): Promise<ShareableLogin>; onSaveFailure?(error: unknown): never;
-    }>) {
-    const { signal, services: { secrets } } = context;
-    const { teamGrants } = input.audience;
-    const teamIds = sharedTeamIds(await collection.sharing.listGrants(row.rowId, { signal }));
-    // Without a Team, a left login is one that Stop sharing could not turn off yet. It goes to nobody else.
-    if (teamIds.length === 0) requireNoTeamReadLogin(row.value);
-    if (teamIds.some(teamId => !teamGrants.includes(teamId))) {
-        throw new PluginError({ code: 'database_connection_already_shared', details: { teamIds },
-            message: 'This connection is already shared. Name every Team it is shared with, together with the new one.' });
-    }
-    const { connectionString, omittedSchemas } = await login.read();
-    const bytes = new TextEncoder().encode(connectionString);
-    try {
-        const saving = secrets.saveShared(input.id, { bytes, label: row.value.label, audience: { teamGrants: [...teamGrants] } }, { signal });
-        const shared = await (login.onSaveFailure ? saving.catch(login.onSaveFailure) : saving);
-        const updated = await collection.put({ ...row.value, [login.field]: shared.ref }, { expectedRevision: row.revision, signal });
-        for (const teamId of teamGrants.filter(id => !teamIds.includes(id))) {
-            await collection.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: updated.revision }, { signal });
-        }
-        return { ok: true as const, ...(omittedSchemas ? { omittedSchemas } : {}) };
-    } finally {
-        bytes.fill(0);
-    }
-}
-
 export const saveDatabaseConnectionForTeamAction = {
     ...connectionAdministration, changesAccount: true,
-    title: { key: 'plugins.database.actions.connections.save-for-team', fallback: 'Save connection for Team' }, dangerLevel: 'writesRemote',
+    ...existingLoginReview,
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
-    confirmation: {
-        title: { key: 'plugins.databaseWorkbench.text.shareTheDatabaseLoginAndItsCurrentQuestion', fallback: 'Share the database login and its current privileges with the Team?' }, mountedReview: 'exact_input',
-        body: { key: 'plugins.databaseWorkbench.text.theWorkbenchAccessLevelGovernsWhatYou', fallback: 'The Workbench access level governs what you can do in Workbench.' },
-        inputFields: [{ path: 'audience.teamGrants.[]', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
-    },
-    inputSchema: connectionTeamInput,
-    resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
-    async run(raw: JsonValue, context: PluginInvocationContext) {
-        const input = raw as ReturnType<typeof connectionTeamInput.parse>;
-        const owned = await ownedConnection(input.target, context);
-        const { savedSecretRef } = owned.row.value;
-        requireNoTeamReadLogin(owned.row.value);
-        return shareLoginWithTeams(owned, input, context, { field: 'savedSecretRef',
-            async read() {
-                const connectionString = await context.services.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
-                return { connectionString };
-            } });
-    },
+    run: saveExistingConnectionLogin,
 } satisfies PluginActionDefinition;
 
-const refuseReadOnlyShare = (): never => {
-    throw new PluginError({ code: 'database_read_only_share_unsupported',
+const refuseReadOnlyShare = (effectAttempted?: false): never => {
+    throw new PluginError({ code: 'database_read_only_share_unsupported', effectAttempted,
         message: 'This database can’t create a read-only login, so it can’t be shared read-only. You can share your login with its current privileges instead.' });
 };
 
@@ -181,7 +124,7 @@ function readRoleAdministration(connection: object): DatabaseReadRoleConnection 
 
 /** The owner's login disables the Team login it created; the database refuses it from the next connection. */
 async function retireTeamReadLogin(record: DatabaseConnectionV1, teamReadSecretRef: string,
-    context: PluginInvocationContext): Promise<DatabaseTeamLoginRetirementV1> {
+    context: PluginInvocationContext, preparedRole?: string): Promise<DatabaseTeamLoginRetirementV1> {
     const { signal, services } = context;
     let notDisabled: DatabaseTeamLoginRetirementV1 = { status: 'not_disabled', code: 'database_team_login_not_disabled' };
     try {
@@ -191,12 +134,13 @@ async function retireTeamReadLogin(record: DatabaseConnectionV1, teamReadSecretR
         const { providerEndpoint } = record;
         const suffix = providerEndpoint?.loginUsernameSuffix;
         const role = suffix && username.endsWith(suffix) ? username.slice(0, -suffix.length) : username;
-        notDisabled = { ...notDisabled, statement: planDatabaseReadRoleRetirement(record.engine === 'mysql' ? 'mysql' : 'postgresql', role) };
+        const options = role === preparedRole ? { remove: true as const } : undefined;
+        notDisabled = { ...notDisabled, statement: planDatabaseReadRoleRetirement(record.engine === 'mysql' ? 'mysql' : 'postgresql', role, options) };
         const ownerLogin = await services.secrets.readSavedSecret(record.savedSecretRef, { signal });
         const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal,
             databaseEngines: services.databaseEngines, providerEndpoint });
         try {
-            const retired = await readRoleAdministration(writer)?.retireReadRole(role, signal);
+            const retired = await readRoleAdministration(writer)?.retireReadRole(role, signal, options);
             return retired?.ok ? { status: 'disabled' } : notDisabled;
         } finally {
             await writer.close().catch(() => {});
@@ -237,13 +181,8 @@ async function createTeamReadLogin(record: DatabaseConnectionV1, context: Plugin
 
 export const shareDatabaseConnectionReadOnlyAction = {
     ...connectionAdministration, changesAccount: true,
-    title: { key: 'plugins.database.actions.connections.share-read-only', fallback: 'Share connection read-only with Team' }, dangerLevel: 'writesRemote',
+    ...readOnlyTeamShareReview,
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
-    confirmation: {
-        title: { key: 'plugins.databaseWorkbench.text.createAReadOnlyDatabaseLoginAndQuestion', fallback: 'Create a read-only database login and share it with the Team?' }, mountedReview: 'exact_input',
-        body: { key: 'plugins.databaseWorkbench.text.workbenchCreatesANewLoginThatThe', fallback: 'Workbench creates a new login that the database limits to reading, and shares only that login with the Team. This login also reads tables your login creates later. Your own login stays private.' },
-        inputFields: [{ path: 'audience.teamGrants.[]', title: { key: 'bundledPlugins.shared.team', fallback: 'Team' } }],
-    },
     inputSchema: connectionTeamInput,
     resultSchema: DatabaseConnectionShareReadOnlyResultSchema,
     async run(raw: JsonValue, context: PluginInvocationContext) {
@@ -251,25 +190,101 @@ export const shareDatabaseConnectionReadOnlyAction = {
         const owned = await ownedConnection(input.target, context);
         const { signal, services: { secrets } } = context;
         const { teamReadSecretRef } = owned.row.value;
+        if (!teamReadSecretRef && !isPresentReadOnlySetup(context)) return refuseNonPersonReadOnlySetup();
         // Another Team reads with the login the first one has, so Stop sharing still turns off one login for all of them.
-        if (teamReadSecretRef) {
-            return shareLoginWithTeams(owned, input, context, { field: 'teamReadSecretRef',
-                async read() {
-                    const connectionString = await secrets.readSavedSecret(teamReadSecretRef, { signal });
-                    return { connectionString };
-                } });
-        }
-        return shareLoginWithTeams(owned, input, context, { field: 'teamReadSecretRef',
-            read: () => createTeamReadLogin(owned.row.value, context),
-            onSaveFailure(error) {
+        return shareLoginWithTeams(owned, input.audience, context, { field: 'teamReadSecretRef', async save(existingTeams) {
+            if (teamReadSecretRef) {
+                if (!existingTeams.length) throw new PluginError({ code: 'database_connection_already_shared' });
+                const connectionString = await secrets.readSavedSecret(teamReadSecretRef, { signal });
+                return saveConnectionLogin(owned.row.value.label, input, context, { connectionString });
+            }
+            const login = await createTeamReadLogin(owned.row.value, context);
+            return saveConnectionLogin(owned.row.value.label, input, context, login, error => {
                 signal.throwIfAborted();
                 const inner = isPluginError(error) ? error.data : undefined;
                 throw new PluginError({ code: 'database_read_role_binding_failed', effectAttempted: true,
                     message: 'The read-only login was created, but Workbench could not finish sharing it.',
                     ...(inner?.failureCause ? { failureCause: inner.failureCause } : {}) });
-            } });
+            });
+        } });
     },
 } satisfies PluginActionDefinition;
+
+/** The App holds the login; this Machine applies its exact role and grants with the connection owner's login. */
+export const provisionDatabaseConnectionReadOnlyAction = {
+    ...connectionAdministration,
+    title: readOnlyTeamShareReview.title,
+    dangerLevel: 'writesRemote',
+    confirmation: {
+        title: { key: 'plugins.database.connect.provisionReadOnlyTitle', fallback: 'Set up the prepared read-only database login?' },
+        body: { key: 'plugins.database.connect.provisionReadOnlyBody', fallback: 'Workbench applies the database permissions for the prepared login.' },
+    },
+    surfaces: ['ui', 'cli', 'plugin'],
+    personOnly: true,
+    inputSchema: DatabaseConnectionProvisionReadOnlyInputV1Schema,
+    resultSchema: DatabaseConnectionPreparedReadOnlyResultV1Schema,
+    async run(raw: JsonValue, context: PluginInvocationContext) {
+        const input = DatabaseConnectionProvisionReadOnlyInputV1Schema.parse(raw);
+        if (!isPresentReadOnlySetup(context) || (context.surface !== 'ui' && context.surface !== 'cli')) {
+            return refuseNonPersonReadOnlySetup();
+        }
+        const { signal, services } = context;
+        let writeStarted = false;
+        try {
+            const { row: { value } } = await ownedPreparedReadOnlyConnection(input, context);
+            const ref = parseSavedSecretRefV1(input.savedSecretRef);
+            if (ref.kind !== 'shared_resource') throw new PluginError({ code: 'database_target_unavailable' });
+            const role = databasePreparedReadOnlyRoleV1(ref.resourceId);
+            if (input.retire) {
+                writeStarted = true;
+                const retired = await retireTeamReadLogin(value, input.savedSecretRef, context, role);
+                if (retired.status !== 'disabled') throw new PluginError({ code: retired.code });
+                return { ok: true as const };
+            }
+            const { providerEndpoint } = value;
+            // A bare MySQL URL carries no TLS declaration, and the engine's read-only login requires TLS.
+            if (value.engine === 'mysql' && !providerEndpoint) return refuseReadOnlyShare(false);
+            const ownerLogin = await services.secrets.readSavedSecret(value.savedSecretRef, { signal });
+            const candidate = await services.secrets.readSavedSecret(input.savedSecretRef, { signal });
+            const { username, password } = parseDatabaseConnectionUrl(candidate);
+            const suffix = providerEndpoint?.loginUsernameSuffix ?? '';
+            if (username !== role + suffix || !password
+                || candidate !== withDatabaseConnectionLogin(providerEndpoint?.connectionString ?? ownerLogin, username, password)) {
+                throw new PluginError({ code: 'database_read_role_invalid' });
+            }
+            const writer = await openDatabaseConnection({ connectionString: ownerLogin, access: 'write', signal,
+                databaseEngines: services.databaseEngines, providerEndpoint });
+            try {
+                const administration = readRoleAdministration(writer);
+                if (typeof administration?.setupExactReadRole !== 'function') return refuseReadOnlyShare(false);
+                const plan = await administration.prepareReadRole(role, signal);
+                writeStarted = true;
+                const result = await administration.setupExactReadRole(plan, { username, password }, signal);
+                if (!result.ok) throw new PluginError({ ...readOnlySetupFailure(result), effectAttempted: result.effectAttempted });
+                return { ok: true as const, ...(result.omittedSchemas?.length ? { omittedSchemas: [...result.omittedSchemas] } : {}) };
+            } finally {
+                await writer.close().catch(error => services.logger.warn('Database connection cleanup failed', {
+                    code: isPluginError(error) ? error.code : 'action_failed',
+                }));
+            }
+        } catch (error) {
+            if (isPluginError(error)) throw new PluginError({ ...error.data, ...(!writeStarted ? { effectAttempted: false } : {}) });
+            // Native errors may carry login material. Only publish the read-role owner's bounded diagnostic.
+            const failure = error instanceof DatabaseReadRoleError ? error.failure : undefined;
+            throw new PluginError({ ...readOnlySetupFailure(failure),
+                ...(!writeStarted ? { effectAttempted: false } : {}) });
+        }
+    },
+} satisfies PluginActionDefinition;
+
+function readOnlySetupFailure(failure: DatabaseReadRoleFailure | undefined) {
+    const code = failure?.code ?? 'database_read_role_setup_failed';
+    const cause = failure?.cause;
+    return { code, ...(cause ? { failureCause: {
+        phase: 'database.read_role.setup', errorClass: 'Error' as const, errorCode: code,
+        httpStatus: null, nativeErrorCode: cause.code,
+    } } : {}) };
+}
 
 export const unshareDatabaseConnectionAction = {
     ...connectionAdministration, changesAccount: true,
@@ -277,7 +292,7 @@ export const unshareDatabaseConnectionAction = {
     surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'],
     confirmation: {
         title: { key: 'plugins.databaseWorkbench.text.stopSharingThisConnectionWithTheTeamQuestion', fallback: 'Stop sharing this connection with the Team?' },
-        body: { key: 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe', fallback: 'Team members lose the connection, and the database stops accepting the Team’s read-only login.' },
+        body: { key: 'plugins.databaseWorkbench.text.teamMembersLoseTheConnectionAndThe', fallback: 'Team members lose the connection. If the Team got a read-only login, the database stops accepting it.' },
     },
     inputSchema: defineProtocolObject({ target: DatabaseConnectionRefV1Schema }, closed),
     resultSchema: defineProtocolObject({
@@ -291,12 +306,10 @@ export const unshareDatabaseConnectionAction = {
         const teamLogin = teamReadSecretRef ? await retireTeamReadLogin(row.value, teamReadSecretRef, context) : undefined;
         // A login the database still accepts stays attached, so a later Unshare or Remove can retire it.
         if (teamLogin?.status === 'disabled') await collection.put(kept, { expectedRevision: row.revision, signal });
-        const { grants } = await collection.sharing.listGrants(row.rowId, { signal });
-        const teamGrants = grants.filter(({ principal }) => principal.kind === 'team');
-        if (teamGrants.length > 0) {
-            await Promise.all(teamGrants.map(({ principal }) => collection.sharing.revokeGrant(row.rowId, { principal }, { signal })));
-        }
-        return { ok: true as const, ...(teamReadSecretRef && teamLogin ? { sharedSecretRef: teamReadSecretRef, teamLogin } : {}) };
+        await collection.sharing.revokeTeamGrants([row.rowId], { signal });
+        const sharedSecretRef = teamReadSecretRef ??
+            (parseSavedSecretRefV1(kept.savedSecretRef).kind === 'shared_resource' ? kept.savedSecretRef : undefined);
+        return { ok: true as const, ...(sharedSecretRef ? { sharedSecretRef, ...(teamLogin ? { teamLogin } : {}) } : {}) };
     },
 } satisfies PluginActionDefinition;
 
@@ -315,11 +328,12 @@ async function openOneTimeConnection(target: Extract<DatabaseTargetV1, { kind: '
     const connection = await openDatabaseConnection({ connectionString, access, databaseEngines: context.databaseEngines, signal: context.signal, verify });
     const found = findDatabaseConnectionDescriptor(connectionString, context.databaseEngines);
     const { databaseName, engineVersion } = connection;
+    const capabilities = databaseEngineCapabilities(connection.engine, context.databaseEngines);
     const descriptor: DatabaseDescriptorV1 = {
         target, label: found?.databaseName ?? found?.endpointLabel ?? connection.engine, engine: connection.engine,
         origin: { label: 'One-time connection' },
-        capabilities: [...databaseEngineCapabilities(connection.engine, context.databaseEngines)],
-        placement, access: summarizeDatabaseAccessV1({ person: { mayWrite: true, editingOff: false },
+        capabilities: [...capabilities],
+        placement, access: summarizeDatabaseAccessV1({ person: { mayWrite: databaseEngineMayWrite(capabilities), editingOff: false },
             agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS, requester: 'person' }),
         ...(databaseName ? { databaseName } : {}), ...(engineVersion ? { engineVersion } : {}),
     };
@@ -333,9 +347,16 @@ export async function resolveConnection(target: DatabaseTargetV1, access: Databa
     if (!admitted.value) return openOneTimeConnection(target as Extract<DatabaseTargetV1, { kind: 'connection' }>, access, oneTime, context, verify);
     const { value, facts, savedSecretRef } = admitted;
     const descriptor = projectConnectionDescriptor(value, context, facts.person.mayWrite);
-    if (context.chosenMachine?.machineId !== descriptor.placement.machineId
-        || context.chosenMachine.installationId !== descriptor.placement.installationId) {
-        throw new PluginError({ code: 'database_target_unavailable' });
+    const { chosenMachine } = context;
+    const { machineId, installationId } = descriptor.placement;
+    if (!chosenMachine || chosenMachine.machineId !== machineId || chosenMachine.installationId !== installationId) {
+        throw new PluginError({
+            code: 'database_target_unavailable',
+            ...(context.agentCaller && chosenMachine && chosenMachine.machineId !== machineId ? {
+                message: 'This database is saved on another computer. The Session must run there.',
+                details: { machineId },
+            } : {}),
+        });
     }
     const connectionString = await context.secrets.readSavedSecret(savedSecretRef, { signal: context.signal });
     // Without one, the PostgreSQL driver sends the password this Machine keeps for itself to the owner's server.

@@ -53,7 +53,7 @@ echo Linux
   );
   await chmod(unameStubPath, 0o755);
 
-  const version = '9.9.9';
+  const version = options.version ?? '9.9.9';
   const artifactStem = `happier-v${version}-linux-x64`;
   const artifactName = `${artifactStem}.tar.gz`;
   const artifactDir = join(fixtureDir, artifactStem);
@@ -87,18 +87,20 @@ if [[ "\${1:-}" = "self" && "\${2:-}" = "__install-payload" ]]; then
   # Mimic the real CLI's payload promotion so the installer takes its modern path.
   payload_root=""
   payload_version=""
+  managed_root="cli"
   while [[ $# -gt 0 ]]; do
     case "\$1" in
       --payload-root) payload_root="\$2"; shift 2 ;;
       --version) payload_version="\$2"; shift 2 ;;
+      --channel) [[ "\$2" != "alpha" ]] || managed_root="cli-alpha"; shift 2 ;;
       *) shift ;;
     esac
   done
-  dest="\${HAPPIER_HOME_DIR}/cli/versions/\${payload_version}/\$(basename "\${payload_root}")"
+  dest="\${HAPPIER_HOME_DIR}/\${managed_root}/versions/\${payload_version}/\$(basename "\${payload_root}")"
   mkdir -p "\$(dirname "\${dest}")"
   rm -rf "\${dest}"
   cp -R "\${payload_root}" "\${dest}"
-  ln -sfn "\${dest}" "\${HAPPIER_HOME_DIR}/cli/current"
+  ln -sfn "\${dest}" "\${HAPPIER_HOME_DIR}/\${managed_root}/current"
   exit 0
 fi
 if [[ "\${1:-}" = "auth" && "\${2:-}" = "status" ]]; then
@@ -264,6 +266,29 @@ test('install.sh hands a fresh interactive install off to `happier setup`', asyn
     `expected PATH reload guidance after guided setup completes:\n--- output ---\n${output}`,
   );
 
+  await rm(fixture.root, { recursive: true, force: true });
+});
+
+const ALPHA = { version: '9.9.9-alpha.1' };
+
+test('install.sh leaves the background service to guided setup, which chooses the Home first', async () => {
+  const fixture = await prepareInstallFixture('happier-installer-service-after-home-', ALPHA);
+  const res = runInstallerOnPty(fixture.installerPath, ['--with-daemon'], { ...fixture.env, HAPPIER_CHANNEL: 'alpha' });
+  const invocations = await readCliInvocations(fixture.cliLogPath);
+  assert.ok(invocations.includes('setup'), `${res.stdout}\n${JSON.stringify(invocations)}`);
+  assert.deepEqual(invocations.filter((line) => line.startsWith('service install')), []);
+  await rm(fixture.root, { recursive: true, force: true });
+});
+
+test('install.sh installs the background service itself on a computer that already has its Home', async () => {
+  const fixture = await prepareInstallFixture('happier-installer-service-with-home-', {
+    ...ALPHA,
+    authStatusJson: '{"ok":true,"kind":"auth_status","data":{"authenticated":true,"machineRegistered":true}}',
+  });
+  runInstallerOnPty(fixture.installerPath, ['--with-daemon'], { ...fixture.env, HAPPIER_CHANNEL: 'alpha' });
+  const invocations = await readCliInvocations(fixture.cliLogPath);
+  assert.ok(invocations.some((line) => line.startsWith('service install')), JSON.stringify(invocations));
+  assert.ok(!invocations.includes('setup'));
   await rm(fixture.root, { recursive: true, force: true });
 });
 
@@ -468,6 +493,25 @@ test('install.ps1 routes every installer-initiated CLI invocation through one co
     /\$pattern\s*=\s*"/,
     'the -Run support gate must not keep a second copy of the help-matching pattern',
   );
+});
+
+const pwsh = spawnSync('pwsh', ['-v'], { encoding: 'utf8' }).status === 0;
+test('install.ps1 leaves the background service to guided setup, which chooses the Home first', { skip: !pwsh && 'needs pwsh' }, async () => {
+  const decision = extractPowerShellFunction(await readInstallPs1(), 'Test-GuidedSetupInstallsBackgroundService');
+  assert.ok(decision);
+  const cases = [
+    // configured, run, existing services, guided setup follows
+    ['$false', '', '@()', '$true', 'True'], ['$false', 'setup', '@()', '$false', 'True'],
+    ['$true', '', '@()', '$true', 'False'], ['$false', 'auth-login', '@()', '$true', 'False'],
+    ['$false', '', '@(1)', '$true', 'False'], ['$false', '', '@()', '$false', 'False'],
+  ];
+  const result = spawnSync('pwsh', ['-NoProfile', '-Command', `${decision}
+$SetupRelay = $false
+${cases.map(([configured, run, entries, handsOff]) => `function Test-InstalledCliReportsConfiguredMachine { param($CliPath) ${configured} }
+function Test-ShouldHandOffToGuidedSetup { param($CliPath) ${handsOff} }
+$Run = '${run}'; Test-GuidedSetupInstallsBackgroundService -CliPath cli -Entries ${entries}`).join('\n')}`], { encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trim().split(/\s+/), cases.map((entry) => entry.at(-1)));
 });
 
 test('install.ps1 hands a fresh interactive install off to guided setup and never does it unattended', async () => {

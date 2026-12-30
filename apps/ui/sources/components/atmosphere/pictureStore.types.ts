@@ -16,8 +16,8 @@ export interface PictureStore {
     /** Prepare image bytes once before ingress; put only persists already-prepared bytes. */
     prepare(data: Blob | string, options?: PicturePreparationOptions): Promise<Blob | string>;
     put(input: PictureInput): Promise<PictureRecord>;
-    /** A backdrop may use its exact thumbnail record while full bytes are absent. */
-    get(localId: string, thumbnailLocalId?: string): Promise<PictureRecord | undefined>;
+    /** A backdrop may read its exact thumbnail when full bytes for the current source are unavailable. */
+    get(localId: string, thumbnailLocalId?: string, expectedSource?: BuiltinPicture['src']): Promise<PictureRecord | undefined>;
     remove(localId: string, scope?: ServerAccountScope): Promise<boolean>;
     list(kind?: PictureInfo['kind'], scope?: ServerAccountScope | null): Promise<PictureInfo[]>;
     forgetAccounts(matches: (accountKey: string) => boolean): Promise<void>;

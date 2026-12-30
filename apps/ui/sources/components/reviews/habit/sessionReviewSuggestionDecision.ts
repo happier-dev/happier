@@ -1,7 +1,9 @@
-import { listUnreviewedSessionChangedFilesV1 } from '@happier-dev/protocol/reviews/reviewSessionCoverageV1';
+import { isReviewUiFileV1, listUnreviewedSessionChangedFilesV1 } from '@happier-dev/protocol/reviews/reviewSessionCoverageV1';
+import type { SessionChangeSetFile } from '@happier-dev/protocol/sessions/changes/types';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 
-type CoverageInput = Parameters<typeof listUnreviewedSessionChangedFilesV1>[0];
+type CoverageFile = Pick<SessionChangeSetFile, 'filePath' | 'turns'>;
+type CoverageInput = Parameters<typeof listUnreviewedSessionChangedFilesV1<CoverageFile>>[0];
 
 /** Only accepted changed-files facts from a completed latest turn demand a suggestion. */
 export function isSessionReviewSuggestionTurn(turn: SessionTurnV1 | null | undefined): turn is SessionTurnV1 {
@@ -11,7 +13,8 @@ export function isSessionReviewSuggestionTurn(turn: SessionTurnV1 | null | undef
 /**
  * The session-finished suggestion (lab `session-finished`, OQ1): "N changed files haven't been reviewed", shown while
  * the agent is idle after a completed turn that changed files, there are unreviewed changes, and no review habit is on. The
- * count is the coverage owner's (`listUnreviewedSessionChangedFilesV1`); this only decides whether to say it.
+ * total and UI file counts share the coverage owner's unreviewed files. The Try it offer also needs one of those UI
+ * files to have changed in the latest turn.
  */
 export function resolveSessionReviewSuggestion(input: Readonly<{
     sessionId: string;
@@ -24,12 +27,26 @@ export function resolveSessionReviewSuggestion(input: Readonly<{
     changeSet: CoverageInput['changeSet'] | null;
     /** Null until the Session's Reviews are read. */
     reviews: CoverageInput['reviews'] | null;
-}>): Readonly<{ unreviewedCount: number }> | null {
+}>): Readonly<{
+    unreviewedCount: number;
+    unreviewedUiCount: number;
+    latestTurnHasUnreviewedUiChanges: boolean;
+}> | null {
     if (input.thinking || input.habitOn || !input.changeSet || !input.reviews) return null;
     const latestTurn = input.turns?.find(turn => turn.turnId === input.latestTurnId);
     if (!isSessionReviewSuggestionTurn(latestTurn)) return null;
-    const unreviewedCount = listUnreviewedSessionChangedFilesV1({
+    const unreviewedFiles = listUnreviewedSessionChangedFilesV1({
         sessionId: input.sessionId, changeSet: input.changeSet, reviews: input.reviews,
-    }).length;
-    return unreviewedCount > 0 ? { unreviewedCount } : null;
+    });
+    const unreviewedCount = unreviewedFiles.length;
+    if (unreviewedCount === 0) return null;
+
+    let unreviewedUiCount = 0;
+    let latestTurnHasUnreviewedUiChanges = false;
+    for (const file of unreviewedFiles) {
+        if (!isReviewUiFileV1(file.filePath)) continue;
+        unreviewedUiCount += 1;
+        latestTurnHasUnreviewedUiChanges ||= file.turns.includes(latestTurn.turnId);
+    }
+    return { unreviewedCount, unreviewedUiCount, latestTurnHasUnreviewedUiChanges };
 }

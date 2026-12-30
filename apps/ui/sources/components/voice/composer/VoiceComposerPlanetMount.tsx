@@ -10,9 +10,10 @@ import { resolveVoiceMarkPose } from '@/components/voice/presence/resolveVoiceMa
 import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
-import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
 import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
+import { useHoldToTalkUnavailable } from '@/voice/settings/useHoldToTalkUnavailable';
 
 import { VoiceComposerPlanet } from './VoiceComposerPlanet';
 
@@ -76,6 +77,7 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
     const control = useVoiceAttemptControl(idleTarget);
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
+    const unavailableHoldHint = useHoldToTalkUnavailable(useSetting('voice'));
     const isActivelyFocused = useHostActivelyFocused();
     const { availability, live, muted, primaryAction, primaryActionHint, primaryActionLabel, onPrimaryAction } = control;
     // The attempt owner decides the press means setup; the composer shows that setup in place above
@@ -90,7 +92,7 @@ function VoiceComposerPlanetRuntime(props: Readonly<{
     const startsGlobal = idleTarget.kind === 'global';
     const holdHint = holdEnabled && control.surfaceState !== 'connecting'
         ? control.canHoldToTalk ? t('voicePresence.holdToTalkHint')
-            : t('voicePresence.holdToTalkUnavailable', { service: control.serviceTitle ?? t('voicePresence.title') })
+            : unavailableHoldHint
         : null;
 
     // A transport that cannot do anything is worse than no transport (§2.5).

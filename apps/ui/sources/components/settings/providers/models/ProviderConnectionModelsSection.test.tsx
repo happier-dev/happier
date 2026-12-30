@@ -626,6 +626,27 @@ describe('ProviderConnectionModelsSection', () => {
         expect(sectionState(screen).manualEffortLevels).toEqual([]);
     });
 
+    it.each(['openai-realtime', 'openai-chat'] as const)('saves and clears a hand-added %s model’s image input choice', async protocol => {
+        const saved = ProviderConnectionV1Schema.parse({ v: 1, id: connectionId, source: { kind: 'custom', template: buildCustomProviderTemplate({
+            ...createCustomProviderDraft(protocol), name: 'Acme Models', baseUrl: 'https://acme.test/v1', catalog: 'manual',
+        }) }, role: 'named', displayName: 'Acme Models', displayNameMode: 'custom', revision: state.connectionRevision, createdAt: 1, updatedAt: 1 });
+        await restoreAccount('account-a', undefined, [], saved);
+        const screen = await renderScreen(<ModelsSectionHost connectionId={connectionId} />);
+        await openManualEditor(screen);
+        await act(async () => { screen.findByTestId('provider-manual-model-ids')!.props.onChangeText?.('visual-model'); });
+        await screen.pressByTestIdAsync('provider-manual-model-image-input:supported');
+        await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+        expect(stored.catalog.manualModelsByConnectionId[connectionId]).toEqual([
+            expect.objectContaining({ id: 'visual-model', imageInput: 'supported' }),
+        ]);
+        await act(async () => { screen.findByType(ProviderModelManager).props.onEditManualModel?.(connectionId, 'visual-model'); });
+        await screen.pressByTestIdAsync('provider-manual-model-image-input:unknown');
+        await act(async () => { await screen.findByType(InlineAddExpander).props.onSave?.(); });
+        expect(stored.catalog.manualModelsByConnectionId[connectionId]).toEqual([
+            { id: 'visual-model', addedAt: expect.any(Number) },
+        ]);
+    });
+
     it('says an unreadable context window once, at its own field, and keeps the models draft', async () => {
         const screen = await renderScreen(<ModelsSectionHost connectionId="pc_a" />);
         await act(async () => {

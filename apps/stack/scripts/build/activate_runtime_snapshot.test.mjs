@@ -300,26 +300,6 @@ test('producer publishes another consumer target without replacing its native cu
   assert.equal(selected.snapshotId, published.snapshotId);
 });
 
-test('QA staleness survives snapshot publication and partial component reuse', async (t) => {
-  const stackBaseDir = await mkdtemp(join(tmpdir(), 'qa-stale-snapshot-'));
-  t.after(() => rm(stackBaseDir, { recursive: true, force: true }));
-  const root = join(stackBaseDir, 'artifacts');
-  const stalePackages = [{ packageName: '@happier-dev/example', outputIdentity: 'last-green', diagnosticSummary: 'error TS2322', lastGreenBuiltAt: '2026-10-05T00:00:00Z' }];
-  const artifacts = {
-    web: await createArtifact(root, 'web', { 'index.html': '<html>web</html>' }, { extraManifest: { stalePackages } }),
-    server: await createArtifact(root, 'server', { 'happier-server': 'server' }),
-    daemon: await createArtifact(root, 'daemon', { happier: 'daemon' }),
-  };
-  await activateRuntimeSnapshot({ stackBaseDir, snapshotId: 'stale-first', sourceMetadata: createSourceMetadata(), artifacts });
-  const readManifest = (id) => readFile(join(stackBaseDir, 'runtime', 'builds', id, 'manifest.json'), 'utf8').then(JSON.parse);
-  assert.deepEqual((await readManifest('stale-first')).components.web.stalePackages, stalePackages);
-  await activateRuntimeSnapshot({ stackBaseDir, snapshotId: 'stale-reused', sourceMetadata: createSourceMetadata(), artifacts: { server: artifacts.server } });
-  assert.deepEqual((await readManifest('stale-reused')).components.web.stalePackages, stalePackages);
-  const freshWeb = await createArtifact(root, 'web', { 'index.html': '<html>current</html>' }, { artifactFingerprint: 'web-fresh' });
-  await activateRuntimeSnapshot({ stackBaseDir, snapshotId: 'fresh', sourceMetadata: createSourceMetadata(), artifacts: { web: freshWeb } });
-  assert.equal((await readManifest('fresh')).components.web.stalePackages?.length ?? 0, 0);
-});
-
 test('snapshot reuse cannot bypass web payload integrity through the historical fallback', async (t) => {
   const stackBaseDir = await mkdtemp(join(tmpdir(), 'runtime-snapshot-web-integrity-'));
   t.after(() => rm(stackBaseDir, { recursive: true, force: true }));

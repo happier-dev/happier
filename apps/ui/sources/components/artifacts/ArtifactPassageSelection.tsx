@@ -20,8 +20,8 @@ import {
 import { type MarkdownRenderedSelection, type MarkdownSelectionAction, type MarkdownSourceRangeAction } from '@/components/markdown/MarkdownView';
 import {
   markdownReferenceDefinitionPrefix,
-  readMarkdownReferenceDefinitions,
 } from '@/components/markdown/streaming/splitMarkdownIntoBlockSources';
+import { readMarkdownReferenceDefinitions } from '@/components/markdown/markdownReferenceSyntax';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Text } from '@/components/ui/text/Text';

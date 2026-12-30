@@ -1,3 +1,6 @@
+import { RequestPluginCollectionQueryPageV1Schema, RequestPluginSharedCollectionPageV1Schema } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { readRequestPluginCollectionQuery } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { RequestPluginCollectionQueryV1Schema } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { createRecoverySelectedResealHistoryReader, type RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createCliAccountScopedCryptoMaterialSnapshot } from '@/auth/accountScopedCryptoMaterial';
 import { admitAccountWritePolicy, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -30,7 +33,7 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actio
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_ACTION_IDS } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { assertPluginCollectionContentEnvelopeForModeV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import { createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { admitsPluginCollectionRowResourceKeyV1, createPluginCollectionSharingClientV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
 import { PluginCollectionSharingErrorV1Schema } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { PluginAccountCollectionContributionV1Schema, resolvePluginCollectionMigrationChainV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { PluginCollectionRowIdV1Schema } from '@happier-dev/protocol/plugins/data/collectionUiQueryWireV1';
@@ -82,7 +85,7 @@ import { readAccountEncryptionCurrentnessForRead, waitForObservation } from '@/a
 import { fetchServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readStoredCredentials, type StoredCredentials } from '@/persistence';
 import { configuration } from '@/configuration';
-import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import { openResourceDataKey, readOwnAccountXWingPublicKey, ResourceDataKeyUnavailableError, sealOwnResourceDataKey, type ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { openItemShareRecordForPress } from '@/api/client/readShareRecord';
 import {
@@ -210,6 +213,7 @@ type AdmittedCollection = {
         material: AccountScopedContentCryptoMaterial | null;
         rows: Map<string, Readonly<{
             row: PluginCollectionRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>;
+            encryptedDataKey?: string | null;
         }>>;
     }>;
 };
@@ -423,7 +427,7 @@ function createUnavailableAccountCollection<
     const unavailable = (): never => { throw refuse(); };
     const unavailableAsync = <T>(): Promise<T> => Promise.reject(refuse());
     return Object.freeze({
-        sharing: Object.freeze({ setGrant: unavailableAsync, listGrants: unavailableAsync, revokeGrant: unavailableAsync,
+        sharing: Object.freeze({ setGrant: unavailableAsync, listGrants: unavailableAsync, revokeGrant: unavailableAsync, revokeTeamGrants: unavailableAsync,
             sharedWithMe: unavailableAsync, get: unavailableAsync, put: unavailableAsync }),
         identityTag: unavailableAsync,
         get: unavailableAsync,
@@ -538,9 +542,37 @@ function asJsonObject(value: JsonValue): Readonly<Record<string, JsonValue>> | n
 const accountKeyElsewhere = () => dataError(REQUESTER_ACCOUNT_MATERIAL_UNAVAILABLE_CODE,
     "This is saved encrypted in your Account, and your encryption key isn't on this computer.");
 
+function createContinuedCollectionReads<TDefinition extends PluginAccountCollectionDefinition>(
+    collection: BoundCollection, lifecycle: BoundAccountDataLifecycle, send: NonNullable<ReturnType<typeof readRequestPluginCollectionQuery>>,
+) {
+    type Value = PluginAccountCollectionValue<TDefinition>;
+    const identity = { pluginId: lifecycle.pluginId, collectionId: collection.contract.collectionId };
+    const call = async (operation: unknown, signal?: AbortSignal) => {
+        await assertBoundCurrent(lifecycle, signal);
+        const page = await send(RequestPluginCollectionQueryV1Schema.parse(operation));
+        await assertBoundCurrent(lifecycle, signal);
+        return page;
+    };
+    const open = <T extends { value: Readonly<Record<string, JsonValue>> }>(row: T) => {
+        const value = parseStoredCollectionValue<Value>(collection, row.value);
+        if (!value) throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection value does not satisfy its admitted schema');
+        return Object.freeze({ ...row, value });
+    };
+    const query = async (query: PluginCollectionQuery, options?: Readonly<{ signal?: AbortSignal }>) => {
+        const page = RequestPluginCollectionQueryPageV1Schema.parse(await call({ ...identity, kind: 'query', query }, options?.signal));
+        return Object.freeze({ ...page, rows: page.rows.map(open) });
+    };
+    const sharedWithMe = async (...[query = {}, options]: Parameters<PluginCollectionSharing<Value>['sharedWithMe']>) => {
+        const page = RequestPluginSharedCollectionPageV1Schema.parse(await call({ ...identity, kind: 'sharedWithMe', query }, options?.signal));
+        return Object.freeze({ ...page, rows: page.rows.map(open) });
+    };
+    return { query, sharedWithMe };
+}
+
 /** On a computer without the person's key: the rows their own App sent along, and nothing else. The App saves what changed. */
 function createSentAccountCollection<TDefinition extends PluginAccountCollectionDefinition>(
     collection: BoundCollection, sent: RequestPluginDataV1, lifecycle: BoundAccountDataLifecycle, randomBytes: (length: number) => Uint8Array,
+    continued: ReturnType<typeof createContinuedCollectionReads<TDefinition>> | undefined,
 ): PluginAccountCollectionForDefinition<TDefinition> {
     type Value = PluginAccountCollectionValue<TDefinition>;
     const { collectionId } = collection.contract;
@@ -591,7 +623,9 @@ function createSentAccountCollection<TDefinition extends PluginAccountCollection
             return Object.freeze({ rowId, revision: row.revision, value: row.value, ownerAccountId, access: row.access });
         } }),
     };
-    return Object.freeze({ ...closed, ...sentRows }) as PluginAccountCollectionForDefinition<TDefinition>;
+    const sentCollection = { ...closed, ...sentRows } as PluginAccountCollectionForDefinition<TDefinition>;
+    return Object.freeze(continued ? { ...sentCollection, query: continued.query,
+        sharing: Object.freeze({ ...sentCollection.sharing, sharedWithMe: continued.sharedWithMe }) } : sentCollection);
 }
 
 /**
@@ -809,13 +843,15 @@ function parseStoredCollectionValue<TValue extends PluginAccountCollectionValue<
 }
 
 async function openCollectionResourceDataKeyForWrite(
+    collection: BoundCollection,
     envelope: string | null,
     credentials: StoredCredentials,
     refreshOwnCopy: () => Promise<Uint8Array | null>,
 ): Promise<Uint8Array> {
     try {
         const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: envelope, purpose: 'collection' });
-        if (opened.mode === 'e2ee') return opened.dataKey;
+        if (opened.mode === 'e2ee' && admitsPluginCollectionRowResourceKeyV1(collection.contract, true, opened.authoredBy)) return opened.dataKey;
+        opened.dataKey?.fill(0);
         throw collectionDecodeFailureError('content-mode-mismatch');
     } catch (error) {
         if (!(error instanceof ResourceDataKeyUnavailableError)) throw error;
@@ -831,6 +867,7 @@ async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plugi
     encryptionMode: 'plain' | 'e2ee';
     material: AccountScopedContentCryptoMaterial | null;
     reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>;
+    keyCopyNotAccountMade?: true;
 }> & PluginCollectionRowKeyV1): Promise<PluginCollectionRow<TValue>> {
     const rowKey: PluginCollectionRowKeyV1 = input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {};
     const opening = {
@@ -849,6 +886,7 @@ async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plugi
         rowId: decoded.rowId,
         revision: decoded.revision,
         value: decoded.value,
+        ...(input.keyCopyNotAccountMade ? { keyCopyNotAccountMade: true as const } : {}),
     });
 }
 
@@ -1648,9 +1686,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     diagnosticCollectionId: collection.contract.collectionId,
                     parseError: value => {
                         const collectionError = parseCollectionError(value, options.kind, writerRefusal);
-                        if (collectionError) return collectionError;
                         const parsed = PluginCollectionSharingErrorV1Schema.safeParse(value);
-                        return parsed.success ? dataError(parsed.data.error, 'Collection sharing request was refused') : null;
+                        if (!parsed.success) return collectionError;
+                        if (collectionError) {
+                            return new PluginError({ ...collectionError.data,
+                                details: { ...asJsonObject(collectionError.data.details ?? null), outcome: 'refused' } });
+                        }
+                        return dataError(parsed.data.error, 'Collection sharing request was refused', false,
+                            { ...parsed.data, outcome: 'refused' });
                     },
                     unavailableMessage: 'Collection sharing transport is unavailable',
                 }) }),
@@ -1659,6 +1702,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     readPredecessorHistory: readStoredCollectionHistory(encryption, credentials, operationSignal),
                     readWritePolicy: async () => encryption.writePolicy,
                     randomBytes,
+                    sealOwnDataKey: key => {
+                        if (!credentials.encryption) throw dataError(ACCOUNT_DATA_UNAVAILABLE_CODE, 'Account content encryption is unavailable');
+                        return sealOwnResourceDataKey(credentials.encryption, 'collection', key);
+                    },
                     readOwnXWingPublicKey: () => readOwnAccountXWingPublicKey(credentials),
                     openKey: async (encryptedDataKey, history) => {
                         const opened = await openResourceDataKey({ credentials, mode: 'e2ee', dataEncryptionKey: encryptedDataKey,
@@ -1671,6 +1718,9 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     ...(outcome === 'failed' ? { retryable: true } : {}) }),
             });
         };
+        const sent = readRequestPluginData(authorization, context?.requesterSessionBootstrap).find(data => data.pluginId === lifecycle.pluginId);
+        const approved = requester?.approvedCollections;
+        const collectionApproval = approved?.collections.find(data => data.pluginId === lifecycle.pluginId);
         return Object.freeze({
             accountBaseUrl,
             accountScopeKey,
@@ -1690,8 +1740,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
             createSharingClient,
             post,
             request,
-            sentPluginData: readRequestPluginData(authorization, context?.requesterSessionBootstrap)
-                .find(data => data.pluginId === lifecycle.pluginId),
+            collectionApproval,
+            approvedCollectionQuery: approved?.query,
+            continueRequestPluginCollection: readRequestPluginCollectionQuery(authorization, context?.requesterSessionBootstrap),
+            queryCollections: sent?.queries,
+            sentPluginData: sent?.queries && (authorization?.binding.accountEncryptionMode
+                ?? context?.requesterSessionBootstrap?.accountEncryptionMode) === 'plain' ? undefined : sent,
         });
     };
 
@@ -2256,7 +2310,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         for (const sourceRow of sourceRows) {
                             await assertBoundCurrent(lifecycle);
                             const resourceDataKey = sourceRow.content.t === 'encrypted' && sourceRow.content.k === 'collection'
-                                ? await openCollectionResourceDataKeyForWrite(sourceRow.encryptedDataKey ?? null, credentials,
+                                ? await openCollectionResourceDataKeyForWrite(source, sourceRow.encryptedDataKey ?? null, credentials,
                                     async () => (await requestContext.createSharingClient(source)).openOwnKeyForWrite(sourceRow.rowId))
                                 : undefined;
                             const logical = await mergeLogicalRow<PluginAccountCollectionValue<PluginAccountCollectionDefinition>>({
@@ -2475,6 +2529,10 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                 post,
                 request,
                 sentPluginData: sent,
+                collectionApproval,
+                approvedCollectionQuery,
+                continueRequestPluginCollection,
+                queryCollections,
             } = createBoundRequestContext(lifecycle, binding.requester);
             // Binding a service performs no publication. The daemon publishes
             // declarations explicitly; real Collection demand claims here.
@@ -2916,8 +2974,14 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     return createUnavailableAccountCollection<TDefinition>(COLLECTION_UNDECLARED_CODE);
                 }
 
-                if (sent) {
-                    const sentCollection = createSentAccountCollection<TDefinition>(collection, sent, lifecycle, randomBytes);
+                const approvedForCollection = collectionApproval?.queries?.includes(collection.contract.collectionId)
+                    ? collectionApproval : undefined;
+                const sentQuery = queryCollections?.includes(collection.contract.collectionId) ? continueRequestPluginCollection : undefined;
+                const query = sentQuery ?? (approvedForCollection ? approvedCollectionQuery : undefined);
+                const continued = query ? createContinuedCollectionReads<TDefinition>(collection, lifecycle, query) : undefined;
+                const collectionData = sent ?? approvedForCollection;
+                if (collectionData) {
+                    const sentCollection = createSentAccountCollection<TDefinition>(collection, collectionData, lifecycle, randomBytes, continued);
                     boundCollections.set(definition, sentCollection);
                     return sentCollection;
                 }
@@ -3015,7 +3079,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             : row?.content.t === 'encrypted' && row.content.k === 'collection'
                                 ? row.encryptedDataKey ?? null : undefined;
                         if (resourceEnvelope !== undefined) {
-                            resourceDataKeys.set(rowId, await openCollectionResourceDataKeyForWrite(resourceEnvelope, credentials,
+                            resourceDataKeys.set(rowId, await openCollectionResourceDataKeyForWrite(collection, resourceEnvelope, credentials,
                                 async () => (await sharingClient(operationSignal, 'key-preparation')).openOwnKeyForWrite(rowId)));
                         }
                         // Only a live exact revision can be reused. The server
@@ -3195,7 +3259,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         try { assertPluginCollectionContentEnvelopeForModeV1(row.content, mode); }
                         catch { throw collectionDecodeFailureError('content-mode-mismatch'); }
                     }
-                    if (retained?.row.revision === row.revision) {
+                    if (retained?.row.revision === row.revision && retained.encryptedDataKey === row.encryptedDataKey) {
                         return Object.freeze({ ...retained.row, value: structuredClone(retained.row.value) }) as PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     }
                     const opened = row.content.t === 'encrypted' && row.content.k === 'collection'
@@ -3203,7 +3267,12 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                             purpose: 'collection', history }) : null;
                     let decoded: PluginCollectionRow<PluginAccountCollectionValue<TDefinition>>;
                     try {
+                        if (opened?.mode === 'e2ee' && !admitsPluginCollectionRowResourceKeyV1(collection.contract, true, opened.authoredBy)) {
+                            opened.dataKey.fill(0);
+                            throw collectionDecodeFailureError('content-mode-mismatch');
+                        }
                         decoded = await mergeLogicalRow<PluginAccountCollectionValue<TDefinition>>({ collection, row, encryptionMode: mode, material, reader,
+                            ...(opened?.mode === 'e2ee' && opened.authoredBy !== 'account' ? { keyCopyNotAccountMade: true } : {}),
                             ...collectionRowKey(opened?.dataKey, credentials) });
                     } catch (error) {
                         throw isPluginError(error) && error.code === COLLECTION_PROTOCOL_INVALID_CODE
@@ -3214,6 +3283,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     // The server-issued revision identifies the retained logical row.
                     // Clone values on store and return to isolate callers from retention.
                     rows?.set(row.rowId, {
+                        encryptedDataKey: row.encryptedDataKey,
                         row: { ...decoded, value: structuredClone(decoded.value) },
                     });
                     return decoded;
@@ -3242,7 +3312,11 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                     async setGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).setGrant(rowId, input); },
                     async listGrants(rowId, options) { return await (await sharingClient(options?.signal)).listGrants(rowId); },
                     async revokeGrant(rowId, input, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeGrant(rowId, input); },
-                    async sharedWithMe(input, options) { return await (await sharingClient(options?.signal)).sharedWithMe(input); },
+                    async revokeTeamGrants(rowIds, options) { return await (await sharingClient(options?.signal, 'mutation')).revokeTeamGrants(rowIds); },
+                    async sharedWithMe(input, options) {
+                        if (continued) return await continued.sharedWithMe(input, options);
+                        return await (await sharingClient(options?.signal)).sharedWithMe(input);
+                    },
                     async get(address, options) { return await (await sharingClient(options?.signal)).get(address); },
                     async put(input, options) { return await (await sharingClient(options?.signal, 'mutation')).put(input); },
                 });
@@ -3366,6 +3440,7 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         return Object.freeze({ rowId: entry.rowId, revision: entry.revision, deleted: true as const });
                     },
                     async query(requestInput: PluginCollectionQuery, options?: Readonly<{ signal?: AbortSignal }>) {
+                        if (continued) return await continued.query(requestInput, options);
                         const credentials = await currentCredentials(options?.signal);
                         const encryption = await currentEncryption(credentials, options?.signal, 'observed');
                         if (requestInput.index !== PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1

@@ -31,6 +31,7 @@ import {
 } from '@/app/kv/reservedAccountScopedKvRow';
 import { inTx, transactionResult, type Tx } from '@/storage/inTx';
 import { readUserKvMutationConflict } from '@/app/kv/kvMutate';
+import { retireSessionProjectGrantsForRemovedRowsInTx } from '@/app/session/secretGrants/sessionProjectGrantRecord';
 import { projectAccountRowFromStorage, projectAccountRowStorageDomain, readProjectAccountRowCiphertext } from './projectAccountRowStorage';
 
 /** Publishes only the changed row identity/revision through the incumbent change stream. */
@@ -135,7 +136,9 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
     try {
         return await inTx(async tx => {
             const request = parsed.data;
-            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, "content");
+            const removedWorkspaceKeys = request.mutations.flatMap(mutation => mutation.key.kind === 'workspace-ref' && mutation.content === null
+                ? [buildProjectAccountRowPhysicalKeyV1(mutation.key)] : []);
+            const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.accountId, removedWorkspaceKeys.length ? "serializing" : "content");
             if (fence.status === 'account_not_found') abort({ status: 'account-not-found' });
             if (fence.status === 'account_inconsistent') abort({ status: 'account-inconsistent', reason: fence.reason });
             const mode = fence.account.currentness.encryptionMode;
@@ -241,6 +244,7 @@ export async function mutateProjectAccountRows(input: Readonly<{ accountId: stri
                 abort({ status: 'conflict', key: conflictKey, revision: batchResult.revision });
             }
             if (batchResult.status !== 'updated') abort(batchResult);
+            await retireSessionProjectGrantsForRemovedRowsInTx(tx, input.accountId, removedWorkspaceKeys);
             const revisionByPhysical = new Map(batchResult.rows.map(row => [row.physicalKey, row.revision] as const));
             const rows: ProjectAccountRowV1[] = request.mutations.map(mutation => ({
                 key: mutation.key,

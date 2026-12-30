@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 
 import { fetchJson } from './http';
+import type { MachineContentFixture } from './machineIdentity';
 import { sleep } from './timing';
 import { createSessionScopedSocketCollector, type SocketCollector } from './socketClient';
 
@@ -23,6 +24,7 @@ async function ensureSessionScopedAccessKey(params: Readonly<{
   sessionId: string;
   machineId: string;
   requestTimeoutMs: number;
+  machineContent?: MachineContentFixture;
   onProvisioningStage?: (observation: SessionSocketBindingProvisioningObservation) => void;
 }>): Promise<void> {
   const requestInit = {
@@ -38,10 +40,11 @@ async function ensureSessionScopedAccessKey(params: Readonly<{
     const machineCreateStartedAt = Date.now();
     machineRes = await fetchJson<{ machine?: { id?: string } }>(`${params.baseUrl}/v1/machines`, {
       method: 'POST',
-      headers: requestInit.headers,
+      headers: { ...requestInit.headers, ...params.machineContent?.compatibilityHeaders },
       body: JSON.stringify({
         id: params.machineId,
-        metadata: 'e2e-machine-metadata',
+        metadata: params.machineContent?.metadata ?? 'e2e-machine-metadata',
+        dataEncryptionKey: params.machineContent?.dataEncryptionKey,
       }),
       timeoutMs: requestInit.timeoutMs,
     });
@@ -96,6 +99,8 @@ export async function provisionMachineBoundSessionScopedSocketBinding(params: Re
   sessionId: string;
   machineId?: string;
   requestTimeoutMs?: number;
+  /** The Machine content the Account's mode asks for; opaque fixture text when omitted. */
+  machineContent?: MachineContentFixture;
   onProvisioningStage?: (observation: SessionSocketBindingProvisioningObservation) => void;
 }>): Promise<{ machineId: string }> {
   const machineId = params.machineId ?? randomUUID();
@@ -105,6 +110,7 @@ export async function provisionMachineBoundSessionScopedSocketBinding(params: Re
     sessionId: params.sessionId,
     machineId,
     requestTimeoutMs: params.requestTimeoutMs ?? 15_000,
+    machineContent: params.machineContent,
     onProvisioningStage: params.onProvisioningStage,
   });
   return { machineId };
@@ -120,6 +126,8 @@ export async function createMachineBoundSessionScopedSocketCollector(params: Rea
   autoReconnect?: boolean;
   captureEvents?: boolean;
   requestTimeoutMs?: number;
+  /** The Machine content the Account's mode asks for; opaque fixture text when omitted. */
+  machineContent?: MachineContentFixture;
   onProvisioningStage?: (observation: SessionSocketBindingProvisioningObservation) => void;
 }>): Promise<{ machineId: string; socket: SocketCollector }> {
   const { machineId } = await provisionMachineBoundSessionScopedSocketBinding({
@@ -128,6 +136,7 @@ export async function createMachineBoundSessionScopedSocketCollector(params: Rea
     sessionId: params.sessionId,
     machineId: params.machineId,
     requestTimeoutMs: params.requestTimeoutMs,
+    machineContent: params.machineContent,
     onProvisioningStage: params.onProvisioningStage,
   });
 

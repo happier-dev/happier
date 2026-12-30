@@ -15,7 +15,8 @@ describe('the mounted action catalog projection', () => {
             - new TextEncoder().encode(JSON.stringify(catalog)).byteLength);
         const read = parseTriageActions(catalog);
         expect(read.kind).toBe('parsed');
-        const projection = TriageReadActionsResultV1Schema.parse({ v: 1, availability: 'parsed', revision: '0', actions: read.value.actions });
+        const projection = TriageReadActionsResultV1Schema.parse({ v: 1, availability: 'parsed', revision: '0', actions: read.value.actions,
+            ...(read.shippedFix ? { shippedFix: true } : {}) });
         expect(readTriageActionsProjectionV1(projection))
             .toEqual(read);
     });

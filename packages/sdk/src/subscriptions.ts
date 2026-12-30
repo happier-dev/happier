@@ -1,22 +1,11 @@
 import { followTranscriptSourceWithFiniteActions } from '@happier-dev/agents/runtime/facets/transcriptSource';
 
-import type { PublicActionInputById, PublicActionResultById } from './actions/generated.js';
+import type { PublicActionResultById } from './actions/generated.js';
 import { waitForClientCleanupGrace } from './cleanupGrace.js';
-import { HappierTransportError } from './errors.js';
 import type { ActionExecute, ActionExecutionOptions } from './types.js';
 
 /** A raw row emitted by the canonical finite `transcript.follow` Action. */
 export type HappierTranscriptItem = PublicActionResultById['transcript.follow']['items'][number];
-
-export type HappierExecutionRunStreamEvent = PublicActionResultById['execution.run.stream.read']['events'][number];
-
-/** A direct handle for the canonical bounded execution-run stream Actions. */
-export type HappierExecutionRunStream = Readonly<{
-  runId: string;
-  streamId: string;
-  cancel: () => Promise<void>;
-  [Symbol.asyncIterator]: () => AsyncIterator<HappierExecutionRunStreamEvent>;
-}>;
 
 export type FollowTranscriptOptions = Readonly<{
   cursor?: string;
@@ -30,142 +19,6 @@ type Deferred<T> = Readonly<{
   resolve: (result: IteratorResult<T>) => void;
   reject: (error: unknown) => void;
 }>;
-
-type ExecutionRunStreamReadInput = PublicActionInputById['execution.run.stream.read'];
-type ExecutionRunStreamReadResult = PublicActionResultById['execution.run.stream.read'];
-
-export async function startExecutionRunStream(params: Readonly<{
-  runId: string;
-  start: () => Promise<PublicActionResultById['execution.run.stream.start']>;
-  read: (
-    input: Readonly<Pick<ExecutionRunStreamReadInput, 'runId' | 'streamId' | 'cursor' | 'waitForEvents'>>,
-    signal: AbortSignal,
-  ) => Promise<ExecutionRunStreamReadResult>;
-  cancel: (input: Readonly<Pick<ExecutionRunStreamReadInput, 'runId' | 'streamId'>>) => Promise<void>;
-  closeSignal: AbortSignal;
-  registerCloseCleanup?: (cleanup: () => Promise<void>) => () => void;
-  signal?: AbortSignal;
-}>): Promise<HappierExecutionRunStream> {
-  const started = await params.start();
-  const controller = new AbortController();
-  const signal = params.signal === undefined
-    ? AbortSignal.any([params.closeSignal, controller.signal])
-    : AbortSignal.any([params.closeSignal, controller.signal, params.signal]);
-  let cursor = 0;
-  let events: readonly HappierExecutionRunStreamEvent[] = [];
-  let terminal = false;
-  let cancelled = false;
-  let cancelPromise: Promise<void> | undefined;
-  let terminalCleanupPromise: Promise<void> | undefined;
-  let unregisterCloseCleanup: (() => void) | undefined;
-
-  const removeAbortListener = () => signal.removeEventListener('abort', onAbort);
-  const cancel = (): Promise<void> => {
-    if (cancelPromise !== undefined) return cancelPromise;
-    cancelled = true;
-    cancelPromise = Promise.resolve()
-      .then(async () => {
-        await params.cancel({ runId: params.runId, streamId: started.streamId });
-      })
-      .finally(() => {
-        removeAbortListener();
-        unregisterCloseCleanup?.();
-      });
-    controller.abort();
-    return cancelPromise;
-  };
-  const onAbort = () => {
-    void cancel().catch(() => undefined);
-  };
-  unregisterCloseCleanup = params.registerCloseCleanup?.(cancel);
-  signal.addEventListener('abort', onAbort, { once: true });
-  if (signal.aborted) onAbort();
-
-  const pullNext = async (): Promise<IteratorResult<HappierExecutionRunStreamEvent>> => {
-    if (cancelled) {
-      await terminalCleanupPromise;
-      return { done: true, value: undefined };
-    }
-
-    while (true) {
-      if (cancelled) {
-        await terminalCleanupPromise;
-        return { done: true, value: undefined };
-      }
-
-      const event = events[0];
-      if (event !== undefined) {
-        events = events.slice(1);
-        if (terminal && events.length === 0) {
-          terminalCleanupPromise ??= cancel();
-          void terminalCleanupPromise.catch(() => undefined);
-        }
-        return { done: false, value: event };
-      }
-      if (terminal) {
-        await cancel();
-        return { done: true, value: undefined };
-      }
-
-      try {
-        const page = await params.read({
-          runId: params.runId,
-          streamId: started.streamId,
-          cursor,
-          waitForEvents: true,
-        }, signal);
-        // The stream id is the response's correlation key, not merely a
-        // schema-valid string. Keep the started identity authoritative and
-        // reject before adopting any foreign cursor/events/terminal state.
-        if (page.streamId !== started.streamId) {
-          throw new HappierTransportError(
-            'The execution-run stream response has a mismatched stream id.',
-            {
-              code: 'execution_run_stream_id_mismatch',
-              details: {
-                expectedStreamId: started.streamId,
-                receivedStreamId: page.streamId,
-              },
-            },
-          );
-        }
-        cursor = page.nextCursor;
-        events = page.events;
-        terminal = page.done;
-        if (!terminal && events.length === 0) {
-          throw new HappierTransportError('The execution-run producer does not support waiting for streamed events.', {
-            code: 'execution_run_stream_update_required',
-          });
-        }
-      } catch (error) {
-        const observationCancelled = cancelled || signal.aborted;
-        await cancel().catch(() => undefined);
-        if (observationCancelled) return { done: true, value: undefined };
-        throw error;
-      }
-    }
-  };
-
-  let nextTail = Promise.resolve();
-  const iterator: AsyncIterator<HappierExecutionRunStreamEvent> = {
-    next(): Promise<IteratorResult<HappierExecutionRunStreamEvent>> {
-      const result = nextTail.then(pullNext);
-      nextTail = result.then(() => undefined, () => undefined);
-      return result;
-    },
-    async return(): Promise<IteratorResult<HappierExecutionRunStreamEvent>> {
-      await waitForClientCleanupGrace(cancel());
-      return { done: true, value: undefined };
-    },
-  };
-
-  return Object.freeze({
-    runId: params.runId,
-    streamId: started.streamId,
-    cancel,
-    [Symbol.asyncIterator]: () => iterator,
-  });
-}
 
 function sessionIsActive(value: unknown): boolean {
   if (value === null || typeof value !== 'object') return false;

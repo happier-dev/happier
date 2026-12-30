@@ -4,6 +4,10 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
+import {
+    createEmptyAccountBootstrapHttpResponse,
+    createEmptyAccountMigrationCensusHttpResponse,
+} from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installModalComponentCommonModuleMocks } from '@/modal/components/modalComponentTestHelpers';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -47,7 +51,16 @@ it('returns focus to the same encryption switch after Escape and confirmation', 
             }
             if (request.path === '/v1/account/security') return Response.json({ v: 1, encryptionMode: 'plain', nativeEmail: null,
                 password: { status: 'not_enrolled', revision: null } });
-            return undefined;
+            if (request.path === '/v1/account/encryption/artifacts') {
+                return Response.json({ ownerAccountId: accountId, encryptionMode: 'plain', items: [], nextCursor: null });
+            }
+            if (request.path === '/v1/account/encryption/migrate/automations/inventory') {
+                return Response.json({ templates: [], runs: [] });
+            }
+            const init = { method: request.method, headers: request.headers,
+                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            return createEmptyAccountBootstrapHttpResponse(request.path, init)
+                ?? createEmptyAccountMigrationCensusHttpResponse(request.path, init) ?? undefined;
         },
     });
     const container = document.body.appendChild(document.createElement('div'));
@@ -72,7 +85,7 @@ it('returns focus to the same encryption switch after Escape and confirmation', 
             });
             const approve = await vi.waitFor(() => {
                 const button = find('actions.confirmation-review.decision-approve');
-                expect(button).not.toBeNull();
+                expect(button, document.body.textContent ?? '').not.toBeNull();
                 return button!;
             });
             await act(async () => {

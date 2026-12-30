@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveAccountActorAvatar } from './accountActorPresentation';
+import { resolveAccountActorAvatar, resolveAccountActorWrittenName } from './accountActorPresentation';
 
 describe('resolveAccountActorAvatar', () => {
     const viewer = { serverId: 'home-a', accountId: 'account-alex' };
@@ -13,5 +13,13 @@ describe('resolveAccountActorAvatar', () => {
 
     it('keeps that face while the person is loading', () => {
         expect(resolveAccountActorAvatar(sam, null, viewer).id).toBe('account-sam');
+    });
+});
+
+describe('resolveAccountActorWrittenName', () => {
+    it('gives the name others read, and nothing for a person without one', () => {
+        const profile = { firstName: 'Sarah', lastName: 'Miles', username: 'sarah', avatarUrl: null };
+        expect(resolveAccountActorWrittenName({ profile } as never)).toBe('Sarah Miles');
+        expect(resolveAccountActorWrittenName({ profile: { ...profile, firstName: null, lastName: null, username: null } } as never)).toBeNull();
     });
 });

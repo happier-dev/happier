@@ -165,7 +165,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             verification: input.verification,
             ...(input.probeReadinessOnce ? { probeReadinessOnce: true } : {}),
         };
-        const lease = await supervisor.ensureTunnel(request);
+        const lease = await supervisor.ensureTunnel(request, input.signal);
         if (disposed) {
             // Disposal began while this admitted start was settling. The late
             // handle is released instead of returned; a failed stop stays owned
@@ -199,7 +199,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
         };
     }
 
-    return {
+    const runtime: IrohHomeTunnelRuntime = {
         acquireHomeRuntimeOrigin,
 
         async ensureHomeTunnel(input) {
@@ -209,8 +209,11 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
             await releaseStalePublicationLeases(target);
             // Resolves only after the shared supervisor verified health, authenticated
             // reachability, and Home identity against the lease's exact runtime origin.
-            const lease = await acquireHomeRuntimeOrigin(input);
-            const published = publishActiveServerRuntimeOrigin({
+            return await runtime.publishHomeTunnel(await acquireHomeRuntimeOrigin(input), target);
+        },
+
+        async publishHomeTunnel(lease, target) {
+            const published = !disposed && supervisor.canUseTunnel(lease.key, lease.leaseId, lease.runtimeOrigin) && publishActiveServerRuntimeOrigin({
                 target,
                 leaseId: lease.leaseId,
                 runtimeOrigin: lease.runtimeOrigin,
@@ -352,6 +355,7 @@ export function createIrohHomeTunnelRuntime(params: Readonly<{
 
         listTunnels: () => supervisor.listTunnels(),
     };
+    return runtime;
 }
 
 let singletonRuntime: IrohHomeTunnelRuntime | null = null;

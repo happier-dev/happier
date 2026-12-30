@@ -1,7 +1,8 @@
+import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AppUpdateActionOutputSchemas, AppUpdateStatusResultSchema } from '@happier-dev/protocol/actions/appUpdateActionFamily';
-import { createRootLayoutFeaturesResponse, renderHook } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse, renderHook, renderScreen } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createEmptyActionAutomationIndexHttpResponse } from '@/dev/testkit/fixtures/actionAutomationIndex';
 import { createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
@@ -18,6 +19,7 @@ vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
     return createReactNativeWebMock();
 });
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // This journey accepts the app update confirmation through the human-input boundary.
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal'))
     .createModalModuleMock({ confirmResult: true }).module);
@@ -46,11 +48,15 @@ it('executes desktop skip, check, update, retry and restart through the mounted 
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_DESKTOP_UPDATES_ENABLED', '1');
     vi.stubGlobal('__DEV__', false);
     let offeredVersion = '1.2.0';
+    let refuseCheck = false;
     let downloads = 0;
     const secureStorage = createDesktopSecureStorageBoundary();
     const invoke = vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
         if (command.startsWith('desktop_secure_storage_')) return await secureStorage.invoke(command, args);
-        if (command === 'desktop_fetch_update') return { version: offeredVersion, currentVersion: '1.0.0', downloaded: false };
+        if (command === 'desktop_fetch_update') {
+            if (refuseCheck) throw new Error('test-only check failure');
+            return { version: offeredVersion, currentVersion: '1.0.0', downloaded: false };
+        }
         if (command === 'desktop_download_update') {
             downloads += 1;
             if (downloads === 1) throw new Error('test-only download failure');
@@ -105,6 +111,25 @@ it('executes desktop skip, check, update, retry and restart through the mounted 
         expect(AppUpdateActionOutputSchemas['app.updates.check'].parse(checked.result)).toEqual({ status: 'requested' });
     });
     expect(hook.getCurrent().model.item).toMatchObject({ latestVersion: '1.3.0', skipped: false });
+    const { UpdateRow } = await import('@/components/updates/UpdateRow');
+    const { t } = await import('@/text');
+    function AppRow() {
+        const { model, run } = useAppUpdateStatus();
+        return React.createElement(UpdateRow, { item: model.item, where: 'This app', presentation: 'screen',
+            secondaryAction: false, onRun: () => { void run(); } });
+    }
+    const screen = await renderScreen(React.createElement(AppRow));
+    try {
+        refuseCheck = true;
+        await act(async () => { await execute('app.updates.check', {}, context); });
+        expect(screen.getTextContent()).toContain(t('updates.row.appCheckFailed'));
+        const item = hook.getCurrent().model.item;
+        expect(screen.findHostByTestId(`updates.row.${item.id}.action`)?.props.accessibilityLabel)
+            .toContain(t('common.retry'));
+        refuseCheck = false;
+        await screen.pressByTestIdAsync(`updates.row.${item.id}.action`);
+        await vi.waitFor(() => expect(hook.getCurrent().model.item.state).toBe('available'));
+    } finally { await screen.unmount(); }
     await act(async () => {
         await executeUpdate('app.updates.update');
     });

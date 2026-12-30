@@ -25,6 +25,7 @@ const boundary = vi.hoisted(() => ({
     layouts: {} as Record<string, unknown>,
     pathname: '/session/A1',
     params: { serverId: 'home-a', mobileSurface: 'git' } as Record<string, string>,
+    nativeRouteKey: null as string | null,
     pushes: [] as string[],
     replaces: [] as string[],
     /** Navigations that move an existing screen: the href and the screen's singular id. */
@@ -65,6 +66,13 @@ vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
 });
+vi.mock('expo-router/build/hooks/useNavigationContainerRef', () => ({
+    useNavigationContainerRef: () => nativeNavigationRef,
+}));
+const nativeNavigationRef = {
+    isReady: () => boundary.nativeRouteKey !== null,
+    getCurrentRoute: () => boundary.nativeRouteKey ? { key: boundary.nativeRouteKey } : undefined,
+};
 vi.mock('expo-router', async () => {
     const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
     return createExpoRouterMock({ pathname: () => boundary.pathname, params: () => boundary.params, router: {
@@ -130,6 +138,7 @@ describe('workspace owner on a phone', () => {
         standardCleanup();
         setScreenSharingPrivacyActive(false);
         boundary.layouts = {}; boundary.pathname = '/session/A1'; boundary.params = { serverId: 'home-a', mobileSurface: 'git' };
+        boundary.nativeRouteKey = null;
         boundary.pushes = []; boundary.replaces = []; boundary.singularNavigations = [];
         clearActiveUnsavedChangesGuard();
         clearSessionNavigationCursor();
@@ -416,6 +425,49 @@ describe('workspace owner on a phone', () => {
             .map(row => row.target.kind === 'session' ? row.target.sessionId : '')).toEqual(['B', 'C', 'A']);
     });
 
+    it('lists the only kept tab while leaving the transient preview out of Open tabs', async () => {
+        boundary.pathname = '/session/B';
+        boundary.params = { serverId: 'home-a' };
+        const { readSwitcher } = await renderSwitcher([], 'recent', 'list');
+        await act(async () => {
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                href: '/session/C?serverId=home-a', mode: 'newTab',
+            } })).toEqual({ ok: true });
+            expect(await invokeWorkspaceAction({ actionId: 'workspace.tabs.open', input: {
+                href: '/session/B?serverId=home-a', mode: 'preview',
+            } })).toEqual({ ok: true });
+        });
+        const { phoneTabs, switcher } = readSwitcher();
+        expect(phoneTabs.tabs.map(tab => [tab.session?.sessionId, tab.preview])).toEqual([['C', false], ['B', true]]);
+        const snapshot = readSessionAllTabs({ session: { sessionId: 'B', serverId: 'home-a' }, phoneTabs });
+        expect(snapshot.sections.find(section => section.key === 'openTabs')?.rows.map(row => row.target))
+            .toMatchObject([{ kind: 'session', sessionId: 'C', tabId: phoneTabs.tabs[0]!.id }]);
+        expect(switcher.prepare().rows.up.every(row => row.section !== 'openTabs')).toBe(true);
+    });
+
+    it.each(['empty', 'qualified', 'legacy'] as const)('reads only the needed recent inventory for %s MRU', async (kind) => {
+        const key = buildServerScopedSessionKey('C', 'home-a');
+        const { readSwitcher } = await renderSwitcher(kind === 'empty' ? [] : [kind === 'legacy' ? 'home-a:C' : key], 'recent', 'list');
+        const homeRows = storage.getState().sessionListRowsByServerId['home-a']!;
+        let inventoryReads = 0;
+        storage.setState({ sessionListRowsByServerId: { 'home-a': new Proxy(homeRows, {
+            ownKeys(target) { inventoryReads += 1; return Reflect.ownKeys(target); },
+        }) } });
+        inventoryReads = 0;
+        const entries = Map.prototype.entries;
+        let inventoryIterations = 0;
+        const spy = vi.spyOn(Map.prototype, 'entries').mockImplementation(function (this: Map<unknown, unknown>) {
+            if (this.has(key) && this.has(buildServerScopedSessionKey('A', 'home-a'))) inventoryIterations += 1;
+            return entries.call(this);
+        });
+        try {
+            const snapshot = readSessionAllTabs({ session: { sessionId: 'B', serverId: 'home-a' }, phoneTabs: readSwitcher().phoneTabs });
+            expect(snapshot.rowsByKey.has(key)).toBe(kind !== 'empty');
+            expect.soft(inventoryReads).toBe(kind === 'empty' ? 0 : 1);
+            expect(inventoryIterations).toBe(kind === 'legacy' ? 1 : 0);
+        } finally { spy.mockRestore(); }
+    });
+
     it('walks the vertical list source for flicks while sideways independently uses recent order', async () => {
         const key = (id: string) => buildServerScopedSessionKey(id, 'home-a');
         const { readSwitcher } = await renderSwitcher(['B', 'A', 'C'].map(key), 'list', 'recent');
@@ -571,6 +623,37 @@ describe('workspace owner on a phone', () => {
         expect(boundary.pushes).toEqual([studio]);
         expect(boundary.replaces).toHaveLength(1);
         expect(boundary.replaces[0]).toContain(pathname);
+    });
+
+    it('gives a pushed Project file its actual source screen without carrying the key into a replacement', async () => {
+        boundary.pathname = '/projects/source/code';
+        boundary.params = { serverId: 'home-a' };
+        boundary.nativeRouteKey = 'source-screen-key';
+        const screen = await render();
+        const href = '/projects/target/code?serverId=home-a&initialFile=sample.ts';
+        const { openWorkspaceHrefOrElse } = await import('./workspaceActionRuntime');
+        const { PROJECT_FILE_BACK_TO_ROUTE_PARAM } = await import('@/components/projects/detail/projectRouteState');
+
+        await act(async () => { await openWorkspaceHrefOrElse(href, () => { throw new Error('Expected the mounted workspace to open the file'); }); });
+        const pushed = new URL(boundary.pushes.at(-1)!, 'https://phone-navigation.test');
+        expect(pushed.pathname).toBe('/projects/target/code');
+        expect(pushed.searchParams.get('initialFile')).toBe('sample.ts');
+        expect(pushed.searchParams.get(PROJECT_FILE_BACK_TO_ROUTE_PARAM)).toBe('source-screen-key');
+
+        boundary.pathname = pushed.pathname;
+        boundary.params = Object.fromEntries(pushed.searchParams);
+        boundary.nativeRouteKey = 'file-screen-key';
+        await screen.update(<WorkspaceProvider enabled={false} phone catalog={catalog}><Probe /></WorkspaceProvider>);
+        const { workspace } = read(screen);
+        const tabId = workspace.state.groups[workspace.state.focusedGroupId].activeTabId;
+        expect(workspace.state.tabs[tabId].target.params).not.toHaveProperty(PROJECT_FILE_BACK_TO_ROUTE_PARAM);
+        await act(async () => {
+            workspace.navigationForTab(tabId).replace('/projects/target/code?serverId=home-a&initialFile=other.ts');
+        });
+        const replacement = new URL(boundary.replaces.at(-1)!, 'https://phone-navigation.test');
+        expect(replacement.pathname).toBe(pushed.pathname);
+        expect(replacement.searchParams.get('initialFile')).toBe('other.ts');
+        expect(replacement.searchParams.has(PROJECT_FILE_BACK_TO_ROUTE_PARAM)).toBe(false);
     });
 
     it('offers a session row exactly "Open in new tab" on a phone (splits need a canvas the phone does not have)', async () => {

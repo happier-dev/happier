@@ -66,10 +66,10 @@ export function sameWorkflowResultFieldOrderV1(left: readonly WorkflowBlock[], r
   });
 }
 
-/** Saved authoring content includes visible result-field order; execution and Plan identity remain semantic. */
+/** Compare saved authoring content across JSON round trips while preserving visible result-field order. */
 export function sameWorkflowDefinitionAuthoringContentV1(left: WorkflowDefinitionV1, right: WorkflowDefinitionV1): boolean {
   if (left === right) return true;
-  return sameStrictJsonValue(left, right) && sameWorkflowResultFieldOrderV1(
+  return sameStrictJsonValue(left, right, { omitUndefinedObjectMembers: true }) && sameWorkflowResultFieldOrderV1(
     workflowDefinitionInvocationBlocksV1(left), workflowDefinitionInvocationBlocksV1(right),
   );
 }

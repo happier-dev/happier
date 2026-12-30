@@ -95,7 +95,7 @@ describe('Account managed creation through the app Action executor', () => {
             context: { surface: 'ui', authority: 'present_user', actionRequestId: requestId,
                 ...(mode === 'ordinary' ? {} : { bypassApprovals: true }),
                 ...(mode === 'reviewed' || mode === 'reviewed-e2ee' || mode === 'reviewed-retention' ? {
-                    approvedActionReplay: { artifactId, origin: { surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
+                    approvedActionReplay: { artifactId, origin: { authority: 'present_user', surface: 'ui', caller: { kind: 'host' }, accountId: account.accountId } },
                     presentUserApproval: recordPresentUserApprovalV1({ actionId, input, requestId, artifactId,
                         requestSurface: 'ui', decidingAccountId: account.accountId }),
                 } : {}) },
@@ -371,7 +371,7 @@ describe('Account managed creation through the app Action executor', () => {
         expect(paths.filter(path => path.includes('/sandboxes'))).toEqual([]);
     });
 
-    it.each(['ready', 'keyless', 'missing-pq', 'different-signer', 'app-setup', 'checked-script', 'stale-script-secret', 'unproven-preset'] as const)('checks the approving device and selected setup before renting an encrypted Cloud Computer (%s)', async readiness => {
+    it.each(['ready', 'keyless', 'missing-pq', 'different-signer', 'app-setup', 'checked-script', 'stale-script-secret', 'deleted-script-secret', 'unproven-preset'] as const)('checks the approving device and selected setup before renting an encrypted Cloud Computer (%s)', async readiness => {
         const serverUrl = `https://encrypted-cloud-start-${readiness}.test`;
         const homeId = `srv_encrypted_cloud_start_${readiness}`;
         const accountId = 'owner';
@@ -381,16 +381,17 @@ describe('Account managed creation through the app Action executor', () => {
         const token = createAccountTokenForTests(accountId, { currentAccount: true });
         await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId: homeId }, readiness === 'keyless'
             ? { token } : { token, secret: encodeBase64(recoverySecret, 'base64url') });
-        const projection = readiness !== 'missing-pq' ? (await makeSignedAccountResourceRecipient({
+        const { projection: recipient } = await makeSignedAccountResourceRecipient({
             homeId, accountId, recoverySecret, pqSigningSeed: deriveAccountSigningSeedV2(readiness === 'different-signer'
                 ? new Uint8Array(32).fill(48) : recoverySecret),
-        })).projection : undefined;
+        });
+        const projection = readiness === 'missing-pq' ? undefined : recipient;
         const currentness = createLegacyAccountEncryptionCurrentnessFixture({ secret: recoverySecret });
         const selection = { kind: 'preset' as const, homeId, id: 'private-cloud-preset', revision: 1 };
         const classicalPublicKey = deriveBoxPublicKeyFromSeed(recoverySecret);
         const scriptSecret = { ref: 'happier:shared-secret:v1:setup-login', revision: 1 };
         const encryption = await createEncryptionFromAuthCredentials({ token, secret: encodeBase64(recoverySecret, 'base64url') });
-        const presetContent = projection && await sealManagedMachinePresetContentV1({
+        const presetContent = await sealManagedMachinePresetContentV1({
             mode: 'e2ee', presetId: selection.id, homeId,
             // Without the Account's own seal, whoever knows its public key could have made this content.
             actor: readiness === 'unproven-preset' || readiness === 'different-signer' ? null : { accountId,
@@ -404,14 +405,14 @@ describe('Account managed creation through the app Action executor', () => {
                         definition: { from: 'compose', document: 'services: {}', profiles: [], services: [] }, bindings: [] } }] }
                     : readiness === 'checked-script' ? { scripts: [{ body: 'echo ready', affects: 'none',
                         check: { executable: 'test', args: ['-f', '/prepared'], unsatisfiedExitCodes: [1], requiredFacts: [{ kind: 'administrator' }] } }] }
-                    : readiness === 'stale-script-secret' ? { scripts: [{ body: 'test -n "$SETUP_LOGIN"' }],
+                    : (readiness === 'stale-script-secret' || readiness === 'deleted-script-secret') ? { scripts: [{ body: 'test -n "$SETUP_LOGIN"' }],
                         secretRefs: { v: 1, bindings: { SETUP_LOGIN: scriptSecret } } }
                     : { scripts: [{ body: 'echo ready' }] } },
             recipientCensus: [{ account: { kind: 'account', accountId, name: 'Owner', firstName: 'Owner',
                 lastName: null, username: null, avatarUrl: null },
             readiness: { status: 'available', contentPublicKey: encodeBase64(classicalPublicKey),
                 contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(classicalPublicKey) }, envelopeStatus: 'missing',
-            ...projection }],
+            ...recipient }],
         });
         const preset = { id: selection.id, revision: selection.revision, homeId, owner: { kind: 'account', accountId },
             contentEncryptionMode: 'e2ee', ...presetContent };
@@ -430,6 +431,7 @@ describe('Account managed creation through the app Action executor', () => {
             if (path === '/v1/machines/presets/get') return Response.json({ kind: 'found', preset });
             if (path === '/v1/account/saved-secrets/resources/materials') {
                 requestedSecrets.push(new URLSearchParams(search));
+                if (readiness === 'deleted-script-secret') return Response.json({ resources: [] });
                 return Response.json({ resources: [{ resourceId: 'setup-login', encryptionMode: 'plain', recipientEnvelope: null,
                     storedContent: { t: 'plain', v: { v: 1, name: 'Setup login', kind: 'password', value: 'rotated' } },
                     entry: { ref: scriptSecret.ref, source: 'shared_resource', relationship: 'owner', name: 'Setup login', kind: 'password',
@@ -456,15 +458,17 @@ describe('Account managed creation through the app Action executor', () => {
         } else {
             const setupFailure = { 'app-setup': 'machine_setup_app_preparation_unavailable',
                 'checked-script': 'machine_setup_script_check_unsupported', 'stale-script-secret': 'saved_secret_unavailable',
-                'unproven-preset': 'saved_content_authorship_required' } as const;
-            const details = { 'stale-script-secret': { name: 'SETUP_LOGIN', reason: 'unavailable' }, 'unproven-preset': { savedContentKind: 'preset' } } as const;
+                'deleted-script-secret': 'saved_secret_unavailable', 'unproven-preset': 'saved_content_authorship_required' } as const;
+            const details = { 'stale-script-secret': { name: 'SETUP_LOGIN', reason: 'unavailable' },
+                'deleted-script-secret': { name: 'SETUP_LOGIN', reason: 'unavailable' },
+                'unproven-preset': { savedContentKind: 'preset' } } as const;
             expect(result).toMatchObject({ ok: false, errorCode: readiness in setupFailure
                 ? setupFailure[readiness as keyof typeof setupFailure] : 'recipient_key_unavailable',
             ...(readiness in details ? { details: details[readiness as keyof typeof details] } : {}) });
             expect(admissions).toEqual([]);
         }
         expect(requestedSecrets.map(query => [query.get('resourceId'), query.get('expectedRevision')]))
-            .toEqual(readiness === 'stale-script-secret' ? [['setup-login', '1']] : []);
+            .toEqual(readiness === 'stale-script-secret' || readiness === 'deleted-script-secret' ? [['setup-login', '1']] : []);
     });
 
 });

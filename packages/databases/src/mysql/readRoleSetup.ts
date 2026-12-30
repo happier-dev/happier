@@ -3,13 +3,16 @@ import { mysqlReadRoleDatabase } from '../readRoleSetup.js';
 import { quoteMysqlIdentifier, type MysqlNativeResult } from './operations.js';
 
 export const mysqlReadRoleSettingsQuery = 'SELECT @@GLOBAL.partial_revokes, @@GLOBAL.mandatory_roles';
+export const mysqlExactReadRoleSettingsQuery = `${mysqlReadRoleSettingsQuery}, @@GLOBAL.log_raw`;
 
-export function mysqlReadRoleSettings(frame: MysqlNativeResult): Readonly<{ partialRevokes: boolean; mandatoryRoles: string }> {
-    const [partialRevokes, mandatoryRoles] = frame.rows[0] ?? [];
+
+export function mysqlReadRoleSettings(frame: MysqlNativeResult): Readonly<{ partialRevokes: boolean; mandatoryRoles: string; passwordLoggingDisabled: boolean }> {
+    const [partialRevokes, mandatoryRoles, logRaw] = frame.rows[0] ?? [];
     if ((partialRevokes !== 0 && partialRevokes !== 1 && partialRevokes !== '0' && partialRevokes !== '1') || typeof mandatoryRoles !== 'string') {
         throw new Error('MySQL omitted read role settings');
     }
-    return { partialRevokes: partialRevokes === 1 || partialRevokes === '1', mandatoryRoles };
+    return { partialRevokes: partialRevokes === 1 || partialRevokes === '1', mandatoryRoles,
+        passwordLoggingDisabled: logRaw === 0 || logRaw === '0' };
 }
 
 export function mysqlGeneratedReadPassword(frame: MysqlNativeResult, role: string): string | undefined {
@@ -19,11 +22,13 @@ export function mysqlGeneratedReadPassword(frame: MysqlNativeResult, role: strin
         && typeof password === 'string' && password.length > 0 ? password : undefined;
 }
 
-export function mysqlManagedReadGrants(frame: MysqlNativeResult, role: string, database: string, partialRevokes: boolean): boolean {
+export function mysqlManagedReadGrants(frame: MysqlNativeResult, role: string, database: string, partialRevokes: boolean,
+    { allowMissingDatabaseGrant = false }: Readonly<{ allowMissingDatabaseGrant?: boolean }> = {}): boolean {
     const account = `${quoteMysqlIdentifier(role)}@\`%\``;
     const grants = new Set(frame.rows.map(row => row[0]));
-    return grants.size === 2 && grants.has(`GRANT USAGE ON *.* TO ${account}`)
-        && grants.has(`GRANT SELECT, SHOW VIEW ON ${mysqlReadRoleDatabase(database, partialRevokes)}.* TO ${account}`);
+    return grants.has(`GRANT USAGE ON *.* TO ${account}`)
+        && ((allowMissingDatabaseGrant && grants.size === 1)
+            || (grants.size === 2 && grants.has(`GRANT SELECT, SHOW VIEW ON ${mysqlReadRoleDatabase(database, partialRevokes)}.* TO ${account}`)));
 }
 
 /** SHOW GRANTS for the authenticated login includes mandatory roles and every direct grant.

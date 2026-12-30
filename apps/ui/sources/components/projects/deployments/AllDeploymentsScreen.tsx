@@ -25,6 +25,7 @@ import { SelectionListFilterChips } from '@/components/ui/selectionList/Selectio
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { useDeploymentPresentationDemand } from './useDeploymentPresentationDemand';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useDeploymentNewWorkEnabled } from '@/hooks/server/useFeatureDecision';
 import { t } from '@/text';
 
 import { AllDeploymentsGroups } from './AllDeploymentsGroups';
@@ -43,7 +44,6 @@ import { useServicesListView, useServicesSpaceHeader, type ServicesListViewContr
 
 type EnvironmentItem = DeploymentEnvironmentCollectionV1['items'][number];
 const NO_ITEMS: readonly EnvironmentItem[] = Object.freeze([]);
-const NO_FITTED_COLUMNS: readonly string[] = Object.freeze([]);
 /** One demanded page of the Account-wide Environment list, as `useServicesDeploymentInventory` returns it. */
 export type AllDeploymentsRead = Pick<
   ReturnType<typeof useServicesDeploymentInventory>,
@@ -197,6 +197,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     }]} />
     </View>
   ) : null;
+  const canDeploy = useDeploymentNewWorkEnabled(props.lifetime?.scope.serverId);
   const openNewApp = useOpenNewApp();
   const openDeployApp = React.useCallback(() => openNewApp(), [openNewApp]);
   const openDescribeApp = React.useCallback(() => openNewApp(null, null, { startOn: 'describe' }), [openNewApp]);
@@ -204,7 +205,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   // instead, so the page never shows two.
   const deployCreate = React.useMemo<PageCreateAction>(() => ({ label: t('newApp.title'), onPress: openDeployApp,
     testID: 'all-deployments.deployApp' }), [openDeployApp]);
-  usePublishPageCreateAction(deployCreate);
+  usePublishPageCreateAction(canDeploy ? deployCreate : null);
   const viewDemand = props.demand!;
   // Each view's needs-you count marks its tab (lab "Apps • 3"): Apps from its own read, the others as they report.
   const appsNeedYou = React.useMemo(() => countAppsNeedYou(items), [items]);
@@ -246,7 +247,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
     { id: 'title', title: t('projects.deployments.services.columnEnvironment') }, deploymentEnvironmentColumns(false, columnProjection, localizeColumn)), [columnProjection, localizeColumn]);
   const columnsMenu = view === 'apps' && !phone
     ? <CollectionColumnsMenuButton collectionId={SERVICES_APPS_COLLECTION_ID} columns={appsMenuColumns}
-      fittedIds={columnsFit.fit === null ? null : columnsFit.fit.fittedIds ?? NO_FITTED_COLUMNS}
+      fittedIds={columnsFit.fit?.fittedIds ?? null}
       emptyIds={columnsFit.fit?.emptyIds} testID="all-deployments.columns" />
     : null;
   const header = (create: boolean) => {
@@ -256,9 +257,9 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
       ...(phone ? {} : { description: t('projects.deployments.services.description') }),
       alwaysShowTitle: true,
       ...(columnsMenu ? { actions: columnsMenu } : {}),
-      search: create && !besideColumn ? search : null,
-      create: create ? deployCreate : null,
-      ...(create && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
+      search: create && !besideColumn && view === 'apps' ? search : null,
+      create: create && canDeploy ? deployCreate : null,
+      ...(create && canDeploy && !phone ? { createTrigger: <DeployAppButton onPress={openDeployApp} /> } : {}),
       band: viewTabs || (view === 'apps' && notBackedUpFilter) ? <>{viewTabs}{view === 'apps' ? notBackedUpFilter : null}</> : undefined,
       ...(create && count ? { count } : {}),
     };
@@ -275,7 +276,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   // Each view owns its read state; an empty or unavailable Apps page cannot withhold another view.
   const selectedView = view === 'databases' && props.controller && serverId ? (
     <ServicesDatabasesView controller={props.controller} demand={viewDemand} serverId={serverId}
-      lifetime={props.lifetime ?? null} onCount={setViewCount} />
+      lifetime={props.lifetime ?? null} canDeploy={canDeploy} onCount={setViewCount} />
   ) : view === 'domains' && props.controller && serverId ? (
     <ServicesDomainsView controller={props.controller} demand={viewDemand} serverId={serverId}
       accountId={props.lifetime?.scope.accountId ?? ''} phone={phone} onCount={setViewCount} />
@@ -334,11 +335,11 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
           layout="page"
           scene="shipped"
           title={t('projects.deployments.allEmptyTitle')}
-          subtitle={t('projects.deployments.allEmptyBody')}
+          subtitle={canDeploy ? t('projects.deployments.allEmptyBody') : undefined}
           // The page's one way in: Deploy an app, the flow every entry opens (lab svcEmpty, reuse map §1/§4).
-          primaryAction={{ label: t('newApp.title'), onPress: openDeployApp, testID: 'all-deployments.empty.deployApp', shortcutCommandId: 'session.new' }}
+          primaryAction={canDeploy ? { label: t('newApp.title'), onPress: openDeployApp, testID: 'all-deployments.empty.deployApp', shortcutCommandId: 'session.new' } : undefined}
           // Not sure where to start: the same dialog, on Describe your app (lab empty).
-          prompt={{ question: t('newApp.auto.prompt'), action: { label: t('newApp.auto.entryTitle'), onPress: openDescribeApp, testID: 'all-deployments.empty.describeApp' } }}
+          prompt={canDeploy ? { question: t('newApp.auto.prompt'), action: { label: t('newApp.auto.entryTitle'), onPress: openDescribeApp, testID: 'all-deployments.empty.describeApp' } } : undefined}
         />
       </ItemList>
     );

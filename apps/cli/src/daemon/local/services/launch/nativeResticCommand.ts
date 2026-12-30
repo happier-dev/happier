@@ -23,7 +23,7 @@ import { readNativeComposeEngine } from './nativeComposeEngine';
 import { readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
 import type { NativeComposeProjectRender } from './nativeComposeLifecycle';
 import { nativeSqliteCommand, type NativeSqliteOperation } from './nativeSqliteCommand';
-import { refuseNativeResticHostNetwork } from './nativeResticFailure';
+import { refuseLocalResticDestinationNotDirectory, refuseNativeResticHostNetwork } from './nativeResticFailure';
 import { canonicalAbsolutePathsEqual, isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { findPhysicalAncestor } from '@/utils/path/physicalAncestorPath';
 
@@ -134,13 +134,21 @@ export async function admitNativeResticCommand(input: NativeResticCommandInput, 
         const noNetwork = !request || repositoryMount !== undefined;
         let repositoryPath: string | undefined;
         if (repositoryMount) {
-            if (repositoryMount.initialize) {
-                // The helper runs as root. Keep the full local directory chain
-                // accessible to the daemon's later mount and volume admission.
-                await mkdir(repositoryMount.repositoryHostPath ?? repositoryMount.hostPath, { recursive: true, mode: 0o700 });
+            let directory: Awaited<ReturnType<typeof findPhysicalAncestor>>;
+            try {
+                if (repositoryMount.initialize) {
+                    // The helper runs as root. Keep the full local directory chain
+                    // accessible to the daemon's later mount and volume admission.
+                    await mkdir(repositoryMount.repositoryHostPath ?? repositoryMount.hostPath, { recursive: true, mode: 0o700 });
+                }
+                directory = await findPhysicalAncestor(repositoryMount.hostPath);
+                if (directory && !(await stat(directory.physicalAncestor)).isDirectory()) refuseLocalResticDestinationNotDirectory();
+            } catch (error) {
+                const code = (error as NodeJS.ErrnoException | null)?.code;
+                if (code === 'ENOTDIR' || code === 'EEXIST') refuseLocalResticDestinationNotDirectory();
+                throw error;
             }
-            const directory = await findPhysicalAncestor(repositoryMount.hostPath);
-            if (!directory || !(await stat(directory.physicalAncestor)).isDirectory()) return refuse();
+            if (!directory) return refuse();
             // The admitted root helper owns repository IO and can repair an
             // existing root-owned directory that this daemon cannot open yet.
             repositoryPath = `${directory.physicalAncestor}${directory.absentSuffix}`;

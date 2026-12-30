@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { HOSTED_BOOTSTRAP_LOGIN_RETIREMENT, ManagedOpaquePresetMachineV1Schema, type ManagedMachineFullV1, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import {
   hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetReportV1, reconcileManagedMachine, settleManagedNativeIntent,
 } from '@happier-dev/cli-common/machines/managed';
@@ -287,7 +287,7 @@ describe('managed creation presentation', () => {
     if (!read) throw new Error('Expected the retained machine to open');
     expect(describeManagedCreation(read)).toMatchObject({
       cause: t('managedMachines.creation.homeFilesMissing'), word: t('managedMachines.inspect.notCreated'),
-      actions: ['remove'],
+      actions: ['remove', 'createAnother'],
     });
     expect(isManagedMachineListArchived(read)).toBe(true);
   });
@@ -695,7 +695,7 @@ describe('managed creation presentation', () => {
     });
     it('says why nothing was created', () => {
       expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
-        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
+        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove', 'createAnother'] });
     });
     it('shows a person’s Stop as cancellation while the Home deletes the computer and afterwards', async () => {
       const canceled = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete',
@@ -1763,6 +1763,22 @@ describe('managed creation presentation', () => {
         machineSetup: setup,
       }),
     ).toMatchObject({ recoveryActions: [] });
+  });
+  it('shows failed temporary SSH login removal without offering guest Setup recovery', () => {
+    expect(managedCreationSetup({
+      ...machine,
+      enrolledMachineId: 'guest',
+      machineSetup: {
+        setup: { scripts: [] },
+        state: 'failed',
+        operation: { operationId: HOSTED_BOOTSTRAP_LOGIN_RETIREMENT },
+        errorCode: 'provider_unavailable',
+      },
+    })).toMatchObject({
+      state: 'failed',
+      errorCode: 'provider_unavailable',
+      recoveryActions: ['delete'],
+    });
   });
   it('calls a sandbox its computer runs ready: Happier never connects from inside it', () => {
     const controller = { machineId: 'controller', installationId: 'installation' };

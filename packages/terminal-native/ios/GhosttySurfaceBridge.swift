@@ -294,6 +294,11 @@ final class GhosttySurfaceBridge {
       _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_NONE)
     case .ended, .cancelled:
       _ = ghostty_surface_mouse_button(surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_NONE)
+      if let text = readSelectionText(surface), !text.isEmpty {
+        emitEvent("selection", ["surfaceId": surfaceId(), "state": "ended", "text": text])
+      } else {
+        emitEvent("selection", ["surfaceId": surfaceId(), "state": "cleared"])
+      }
     default:
       break
     }
@@ -302,6 +307,23 @@ final class GhosttySurfaceBridge {
 #else
     _ = touch
     _ = phase
+#endif
+  }
+
+  func sendArrow(_ direction: String, ctrl: Bool, alt: Bool) -> Bool {
+#if HAPPIER_TERMINAL_NATIVE_HAS_GHOSTTY
+    guard !isDisposed, let surface,
+          var key = makeGhosttyArrowInput(direction: direction, ctrl: ctrl, alt: alt) else { return false }
+    let handled = ghostty_surface_key(surface, key)
+    key.action = GHOSTTY_ACTION_RELEASE
+    _ = ghostty_surface_key(surface, key)
+    if handled {
+      drawIfVisible(surface)
+      refreshAccessibilitySummary()
+    }
+    return handled
+#else
+    return false
 #endif
   }
 
@@ -395,6 +417,7 @@ final class GhosttySurfaceBridge {
     emitEvent("selection", [
       "surfaceId": surfaceId(),
       "state": "ended",
+      "text": text,
     ])
     return [
       "selected": true,

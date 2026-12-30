@@ -8,6 +8,7 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/utils/web/reactDomCjs', async () => (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -157,6 +158,70 @@ describe('appendMountedComposerDraft', () => {
             expect(home.requests.some(request => request.path.includes('/sessions') && request.input != null)).toBe(false);
         } finally {
             dismissSessionSideQuestion(target, run.runId);
+        }
+    });
+
+    it('annotates the exact selected code against its original message after another selection is activated', async () => {
+        const { ref, owner } = mountComposer('Keep the original draft');
+        const { TranscriptCodeAskControls } = await import('@/components/sessions/transcript/messageSelection/TranscriptCodeAskControls');
+        const { AskSelectionControls } = await import('@/components/ui/code/selection/AskSelectionControls');
+        const { buildChatListNativeId } = await import('@/components/sessions/transcript/chatListNativeId');
+        const { withPopoverWebGlobals } = await import('@/dev/testkit/harness/popoverHarness');
+        const { JSDOM } = await import('jsdom');
+        const { window } = new JSDOM('<div id="list"><div id="passage"><p>Before</p><div data-happier-code-block="true"><pre>  alder,\n    birch,\ncedar</pre><button>Copy</button></div><p>After</p></div></div>', { url: 'http://localhost/' });
+        const list = window.document.querySelector('#list')!;
+        list.id = buildChatListNativeId(ref.sessionId, 'test');
+        const passage = window.document.querySelector('#passage') as HTMLElement;
+        const code = passage.querySelector('pre')!.firstChild!;
+        const markedCode = '  alder,\n    birch,';
+        const range = window.document.createRange();
+        const rect = new window.DOMRect(40, 40, 120, 18);
+        // jsdom provides the real Range and Selection traversal, with geometry supplied by the test.
+        Object.assign(range, { getClientRects: () => [rect], getBoundingClientRect: () => rect });
+        vi.stubGlobal('document', window.document);
+        try {
+            await withPopoverWebGlobals(async () => {
+                Object.assign(globalThis.window, { getSelection: () => window.getSelection() });
+                const screen = await renderScreen(React.createElement(TranscriptCodeAskControls, {
+                    active: true, scopeId: ref.sessionId, sessionId: ref.sessionId, serverId: scope.serverId,
+                }));
+                const controls = screen.findByType(AskSelectionControls);
+                const activate = async (messageId: string, node: Node, length: number) => {
+                    passage.dataset.happierTranscriptPassage = JSON.stringify({
+                        kind: 'session', session: { serverId: scope.serverId, sessionId: ref.sessionId }, messageId,
+                    });
+                    range.setStart(node, 0);
+                    range.setEnd(node, length);
+                    window.getSelection()!.removeAllRanges();
+                    window.getSelection()!.addRange(range);
+                    const selection = controls.props.getSelection();
+                    expect(selection).toMatchObject({ text: node.textContent?.slice(0, length), source: { messageId } });
+                    const action = controls.props.actionsForSelection(selection)
+                        ?.find((candidate: { id: string }) => candidate.id === 'annotate');
+                    expect(action).toBeDefined();
+                    await act(async () => action!.onPress());
+                };
+                try {
+                    await activate('committed-a', code, markedCode.length);
+                    const note = await vi.waitFor(() => {
+                        const [editor] = screen.findAllHostsByTestId('transcript-annotation-editor-note');
+                        expect(editor).toBeDefined();
+                        return editor!;
+                    });
+                    await act(async () => note.props.onChangeText('My note for A'));
+                    await activate('committed-b', passage.querySelector('p')!.firstChild!, 'Before'.length);
+                    await screen.pressByTestIdAsync('transcript-annotation-editor-save');
+                    expect(owner.read().document).toMatchObject({
+                        text: 'Keep the original draft',
+                        composerAttachments: [{ value: { quote: markedCode, note: 'My note for A', source: { messageId: 'committed-a' } } }],
+                    });
+                } finally {
+                    await screen.unmount();
+                }
+            });
+        } finally {
+            vi.unstubAllGlobals();
+            window.close();
         }
     });
 

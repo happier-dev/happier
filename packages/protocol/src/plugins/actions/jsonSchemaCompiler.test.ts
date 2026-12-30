@@ -273,4 +273,67 @@ describe('Protocol JSON Schema compiler lifetime', () => {
       }
     },
   );
+
+  it('reuses one Draft 2020-12 meta-schema validator across distinct compiles while isolating schemas and enforcing meta-validation', () => {
+    const getSchema = vi.spyOn(AjvCore.prototype, 'getSchema');
+    try {
+      const validators = Array.from({ length: 5 }, (_, index) => compileProtocolJsonSchema({
+        ...(index % 2 === 0 ? { $schema: 'https://json-schema.org/draft/2020-12/schema' } : {}),
+        $id: `https://happier.dev/tests/shared-meta-2020-12/${index}`,
+        type: 'object',
+        $defs: {
+          payload: {
+            type: 'string',
+            format: 'byte',
+            [HAPPIER_MAX_UTF8_BYTES_KEYWORD]: 8 + index,
+          },
+        },
+        properties: {
+          email: { type: 'string', format: 'email' },
+          payload: { $ref: '#/$defs/payload' },
+          tag: { const: `tag-${index}` },
+        },
+        required: ['email', 'payload', 'tag'],
+        additionalProperties: false,
+      }, 'draft-2020-12'));
+
+      const metaSchemaCalls = getSchema.mock.calls.filter(
+        ([key]) => key === 'https://json-schema.org/draft/2020-12/schema',
+      );
+      expect(metaSchemaCalls.length).toBeLessThanOrEqual(1);
+
+      validators.forEach((validate, index) => {
+        expect(validate({ email: 'person@example.com', payload: 'YWJj', tag: `tag-${index}` })).toBe(true);
+        expect(validate({ email: 'not-an-email', payload: 'YWJj', tag: `tag-${index}` })).toBe(false);
+        expect(validate({ email: 'person@example.com', payload: 'not!base64!', tag: `tag-${index}` })).toBe(false);
+        expect(validate({ email: 'person@example.com', payload: 'YWJj', tag: `tag-${index + 1}` })).toBe(false);
+      });
+
+      // Invalid Draft 2020-12 schemas (with implicit, explicit, or trailing-# $schema),
+      // bad $schema, unknown $schema, and unknown keywords must still fail closed.
+      expect(() => compileProtocolJsonSchema({ type: 'not-a-type' }, 'draft-2020-12')).toThrow(/schema is invalid/u);
+      expect(() => compileProtocolJsonSchema({
+        $schema: 'https://json-schema.org/draft/2020-12/schema',
+        type: 'not-a-type',
+      }, 'draft-2020-12')).toThrow(/schema is invalid/u);
+      expect(() => compileProtocolJsonSchema({
+        $schema: 'https://json-schema.org/draft/2020-12/schema#',
+        type: 'not-a-type',
+      }, 'draft-2020-12')).toThrow(/schema is invalid/u);
+      expect(() => compileProtocolJsonSchema({ $schema: 123, type: 'string' }, 'draft-2020-12')).toThrow(/\$schema must be a string/u);
+      expect(() => compileProtocolJsonSchema({ $schema: 'https://happier.dev/unknown-meta', type: 'string' }, 'draft-2020-12')).toThrow();
+      expect(() => compileProtocolJsonSchema({ type: 'string', unknownDraft2020Keyword: true }, 'draft-2020-12')).toThrow(/unknown keyword/u);
+
+      // Valid compile after failures (including trailing-# alias) still succeeds cleanly.
+      const trailingHashValid = compileProtocolJsonSchema({
+        $schema: 'https://json-schema.org/draft/2020-12/schema#',
+        type: 'string',
+        minLength: 2,
+      }, 'draft-2020-12');
+      expect(trailingHashValid('ok')).toBe(true);
+      expect(trailingHashValid('x')).toBe(false);
+    } finally {
+      getSchema.mockRestore();
+    }
+  });
 });

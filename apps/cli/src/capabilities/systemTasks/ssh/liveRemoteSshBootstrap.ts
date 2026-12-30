@@ -57,16 +57,17 @@ import {
   withOpenSshLocalPortForward,
   type OpenSshAuth,
 } from '@happier-dev/cli-common/ssh';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type JsonRecord = Record<string, unknown>;
 type RemoteCommandResult = Readonly<{ status: number; stdout: string; stderr: string }>;
 
-async function transferOpenSshFile(params: Parameters<typeof transferOpenSshFileBoundary>[0]): Promise<void> {
+async function transferOpenSshFile(params: Parameters<typeof transferOpenSshFileBoundary>[0], phase?: SshCommandFailurePhase): Promise<void> {
   try {
     await transferOpenSshFileBoundary(params);
   } catch (error) {
     params.signal?.throwIfAborted();
-    throw sshCommandFailure(error instanceof Error ? error : '', undefined, undefined,
+    throw sshCommandFailure(error instanceof Error ? error : '', undefined, phase,
       { target: params.target, mode: params.auth.mode });
   }
 }
@@ -158,7 +159,7 @@ async function resolveLegacyApprovalSelection(
   // the process's active Home. API-token and Session custody remain owned by
   // the normal credential reader; a different saved Home uses its own files.
   const credentials = await readStoredCredentials({ serverId: selected.activeServerId });
-  if (!credentials) throw new Error('Not authenticated. Run `happier auth login` first.');
+  if (!credentials) throw new Error(`Not authenticated. Run \`${readCliToolName()} auth login\` first.`);
   return {
     accountCredentials: credentials,
     target: {
@@ -388,6 +389,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
   purpose?: Readonly<{ kind: 'personal-home'; canonicalServerUrl: string }>;
   signal?: AbortSignal;
   onDatabaseUpgradeLine?: (line: string) => void;
+  progress?: (stepId: string, message: string) => void;
 }>): Promise<Readonly<{ relayUrl: string; mode: 'user' | 'system' }>> {
   const engineSsh = params.knownHostsMode === 'app' && params.knownHostsPath
     ? { ...params.ssh, knownHostsPath: params.knownHostsPath }
@@ -415,6 +417,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
     },
     runRemoteText: async ({ ssh, remoteCommand, knownHostsMode, phase, onStderrChunk, timeoutMs }) => {
       const transportKnownHostsPath = knownHostsMode === 'app' ? params.knownHostsPath : undefined;
+      if (phase === 'relay.runtime.install') params.progress?.(phase, 'Installing the Home runtime on the destination');
       return runSshPosixCommandResult({
         ssh,
         auth: params.auth,
@@ -434,7 +437,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
         sshConfigFile: ssh.sshConfigFile, knownHostsPath: transportKnownHostsPath, knownHostsMode,
         auth: params.auth, port: ssh.port, connectTimeoutSec: 10,
         serverAliveIntervalSec: 15, serverAliveCountMax: 2,
-        ...(params.signal ? { signal: params.signal } : {}), timeoutMs: 15 * 60_000,
+        signal: params.signal, timeoutMs: null,
       });
     },
     installRemoteComponent: async ({ componentId, channel, ssh, knownHostsMode, installerBinaryPath, remoteHomeDir }) => {
@@ -446,6 +449,8 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
         knownHostsMode,
         installerBinaryPath,
         remoteHomeDir,
+        signal: params.signal,
+        onPhase: phase => params.progress?.(`ssh.payload.${phase}`, systemTasks.REMOTE_CLI_PAYLOAD_PHASE_LABELS[phase]),
       }, {
         resolveRemoteReleaseTarget: async () => {
           const preflight = await runSshPosixJson<Readonly<{ platform?: unknown; arch?: unknown }>>({
@@ -465,13 +470,13 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
             arch: systemTasks.normalizeRemoteReleaseArch(preflight.arch),
           };
         },
-        runRemoteText: async ({ remoteCommand }) => runSshPosixText({
+        runRemoteText: async ({ remoteCommand, timeoutMs, signal }) => runSshPosixCommandResult({
           ssh,
           auth: params.auth,
           knownHostsPath: transportKnownHostsPath,
           knownHostsMode,
           shellCommand: remoteCommand,
-          signal: params.signal,
+          signal, timeoutMs, phase: 'relay.runtime.install', includeStdoutInError: false,
         }),
         copyLocalDirectoryToRemote: async ({ localPath, remotePath }) => {
           await transferOpenSshFile({
@@ -479,8 +484,8 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
             sshConfigFile: ssh.sshConfigFile, knownHostsPath: transportKnownHostsPath, knownHostsMode,
             auth: params.auth, port: ssh.port, connectTimeoutSec: 10,
             serverAliveIntervalSec: 15, serverAliveCountMax: 2,
-            ...(params.signal ? { signal: params.signal } : {}), timeoutMs: 15 * 60_000,
-          });
+            signal: params.signal, timeoutMs: null,
+          }, 'relay.runtime.install');
         },
       });
       return {
@@ -497,6 +502,7 @@ async function installRemoteRelayRuntimeUsingSharedEngine(params: Readonly<{
     env: params.env,
     selfHostRelayBinaryOverride: params.selfHostRelayBinaryOverride,
     onDatabaseUpgradeLine: params.onDatabaseUpgradeLine,
+    signal: params.signal,
     ...(params.purpose ? { purpose: params.purpose } : {}),
   });
 
@@ -596,37 +602,37 @@ function createLiveRemoteCliTransport(params: Readonly<{
 }>) {
   const knownHostsPath = resolveKnownHostsPath(params.ssh, params.knownHostsMode);
   const connection = { ssh: params.ssh, auth: params.auth, knownHostsPath, knownHostsMode: params.knownHostsMode };
-  const exec: ManagedNativeBootstrapIO['exec'] = async request => {
+  const exec: NonNullable<Parameters<typeof systemTasks.createOpenSshRemoteCliTransport>[0]['exec']> = async request => {
     params.signal?.throwIfAborted();
     request.signal?.throwIfAborted();
     return await runSshPosixCommandResult({ ...connection, shellCommand: request.command, input: request.input,
       signal: request.signal ?? params.signal, timeoutMs: request.timeoutMs, onStdoutChunk: request.onStdoutChunk,
-      includeStdoutInError: false });
+      includeStdoutInError: false, phase: request.phase });
   };
   return systemTasks.createOpenSshRemoteCliTransport({ ...params, knownHostsPath, exec, homeFetchImpl: fetchWithConfiguredHomeTransport });
 }
 
 export function createLiveRemoteSshManageHostTaskKind() {
   const runPersonalHomeCommand: NonNullable<systemTasks.RemoteSshManageHostDeps['runPersonalHomeCommand']> = async (commandParams) => {
-    const { ssh, auth, knownHostsMode, channel, args, input, resultContract, signal } = commandParams;
+    const { ssh, auth, knownHostsMode, channel, args, input, resultContract, signal, timeoutMs } = commandParams;
     const restoreOperation = resultContract === 'task' && args[0] === 'home' ? args[1] : undefined;
     const isRestoreTask = restoreOperation === 'restore' || restoreOperation === 'recover-restore';
-    const timeoutMs = ('timeoutMs' in commandParams ? commandParams.timeoutMs : undefined) as
-      Parameters<typeof runSshPosixText>[0]['timeoutMs'];
+    const isApproval = resultContract === 'approval';
     const executor = systemTasks.createOpenSshHappierJsonExecutor({
       ssh,
       auth,
       knownHostsMode,
       channel: resolvePublicReleaseRingIdForLabel(channel),
-      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await (isRestoreTask
+      runRemoteText: async ({ remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput }) => await (isRestoreTask || isApproval
         ? runSshPosixCommandResult : runSshPosixText)({
         ssh, auth: auth as SshAuth, knownHostsPath: resolveKnownHostsPath(ssh, knownHostsMode), knownHostsMode,
         shellCommand: remoteCommand, signal: commandSignal, timeoutMs, onStdoutChunk, includeStdoutInError, input: commandInput,
       }),
     });
+    const readsHomeStorageInventory = args[0] === 'home' && args[1] === 'status';
     const executionOptions = {
       signal,
-      timeoutMs: timeoutMs === undefined ? 15 * 60_000 : timeoutMs,
+      timeoutMs: timeoutMs === undefined && readsHomeStorageInventory ? 15 * 60_000 : timeoutMs,
       input,
     };
     if (resultContract === 'task') {
@@ -640,7 +646,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
     }
     const result = await executor.runHappierJson(
           args,
-          executionOptions as Parameters<typeof executor.runHappierJson>[1],
+          { ...executionOptions, ...(isApproval ? { allowJsonFailure: true, includeStdoutInError: false } : {}) },
     );
     if (!result || typeof result !== 'object' || Array.isArray(result)) {
       throw new systemTasks.SystemTaskExecutionError('invalid_cli_response', 'Remote Personal Home command returned invalid JSON.');
@@ -664,7 +670,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
       serverAliveIntervalSec: 15,
       serverAliveCountMax: 2,
       signal,
-      timeoutMs: 15 * 60_000,
+      timeoutMs: null,
     });
     if (direction === 'upload') {
       await transfer(localPath);
@@ -687,9 +693,9 @@ export function createLiveRemoteSshManageHostTaskKind() {
         shellCommand: 'true', timeoutMs: 15_000, signal,
       });
     },
-    installRemoteCli: async ({ ssh, auth, knownHostsMode, channel, purpose, signal }) => {
+    installRemoteCli: async ({ ssh, auth, knownHostsMode, channel, purpose, signal, emit }) => {
       await installRemoteCli({ channel, purpose, signal,
-        transport: createLiveRemoteCliTransport({ ssh, auth: auth as SshAuth, knownHostsMode, channel, signal }) });
+        transport: createLiveRemoteCliTransport({ ssh, auth: auth as SshAuth, knownHostsMode, channel, signal, emit }) });
     },
     runDaemonServiceCommand: async () => {
       throw new systemTasks.SystemTaskExecutionError('unsupported', 'Remote daemon management is not available through this coordinator yet.');
@@ -718,6 +724,7 @@ export function createLiveRemoteSshManageHostTaskKind() {
             channel: params.channel,
             mode: params.mode,
             purpose,
+            progress: params.progress,
             ...(signal ? { signal } : {}),
           });
         },

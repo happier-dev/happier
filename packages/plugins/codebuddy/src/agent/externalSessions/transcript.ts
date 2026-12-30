@@ -2,7 +2,7 @@ import { open, stat, type FileHandle } from 'node:fs/promises';
 import { parseTimestampMs, PluginError } from '@happier-dev/plugin-sdk';
 import { computeFileBoundaryWitness, createExternalSessionUnsupportedTranscriptItem, getFileBoundaryWitnessRanges, hashFileBoundaryWitness, readFileHandleRange, MAX_SOURCE_DIAGNOSTIC_POSITIONS, readJsonlFileBackwardPage, readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import type { ExternalSessionContentSearchControl, JsonlSourceDiagnostic } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { fitAgentExternalSessionsTranscriptPage, isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
+import { AgentExternalSessionTranscriptRawRecordSchema, fitAgentExternalSessionsTranscriptPage, isExternalSessionSystemRole } from '@happier-dev/plugin-sdk/sessions/external';
 import type { AgentExternalSessionTranscriptItem, AgentExternalSessionsReadAfterTranscriptResult, AgentExternalSessionsTranscriptPage } from '@happier-dev/plugin-sdk/sessions/external';
 import { CodeBuddySourceError, isRecord } from './source.js';
 
@@ -192,11 +192,11 @@ async function verifyPrefix(stamp: Stamp, size: number, signal: AbortSignal, sha
   }
 }
 async function stampFile(file: string, signal: AbortSignal, options: {
-  prior?: Stamp; preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl; maxBytes: number;
+  prior?: Stamp; replayStamp?: Stamp; preparation?: CodeBuddyTranscriptPreparation; control?: ExternalSessionContentSearchControl; maxBytes: number;
   onDiagnostic?: (diagnostic: JsonlSourceDiagnostic) => void;
   sharedHandle?: () => Promise<FileHandle>;
 }): Promise<Stamp> {
-  const { prior, preparation, control, maxBytes, sharedHandle } = options;
+  const { prior, replayStamp, preparation, control, maxBytes, sharedHandle } = options;
   signal.throwIfAborted();
   const info = await stat(file, { bigint: true }).catch((error: unknown) => {
     if (isRecord(error) && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) return null;
@@ -213,6 +213,8 @@ async function stampFile(file: string, signal: AbortSignal, options: {
   if (prior) await verifyPrefix(prior, prior.size, signal, sharedHandle ? await sharedHandle() : undefined);
   const size = prior?.size ?? Number(info.size);
   if (prior) return { ...prior, revision };
+  if (replayStamp?.file === file && replayStamp.identity === identity
+    && replayStamp.revision === revision && BigInt(replayStamp.size) === info.size) return replayStamp;
   // Native default replay retains ordinary disconnected history. Only an
   // explicit resend/content-filter record selects a parent-chain projection.
   // When neither marker exists in raw bytes (common non-branched session),
@@ -272,14 +274,24 @@ function project(value: unknown, position: number): ProjectedRecord | null {
   const createdAtMs = isRecord(value) ? parseTimestampMs(value.timestamp) ?? 0 : 0;
   const unsupported = () => ({ item: createExternalSessionUnsupportedTranscriptItem({ agentId: 'codebuddy', id: `${id}:unsupported`, createdAtMs }), partial: true });
   if (!isRecord(value) || value.version !== undefined || value.schemaVersion !== undefined) return unsupported();
-  if (facts.has(String(value.type)) || value.type === 'reasoning' || value.type === 'function_call') return null;
+  if (facts.has(String(value.type)) || value.type === 'reasoning') return null;
+  if (value.type === 'function_call') {
+    if (typeof value.callId !== 'string' || typeof value.name !== 'string' || typeof value.arguments !== 'string') return unsupported();
+    let input: unknown;
+    try { input = JSON.parse(value.arguments); } catch { return unsupported(); }
+    const raw = AgentExternalSessionTranscriptRawRecordSchema.safeParse({
+      role: 'agent', content: { type: 'acp', agentId: 'codebuddy',
+        data: { type: 'tool-call', callId: value.callId, name: value.name, input } },
+    });
+    return raw.success ? { partial: false, item: { id, createdAtMs, messageRole: 'event', raw: raw.data } } : unsupported();
+  }
   const role = value.type === 'message' && value.role === 'user' ? 'user' : value.type === 'message' && value.role === 'assistant' ? 'agent' : null;
   const tool = value.type === 'function_call_result' || value.type === 'function_call_output';
   if (!role && !tool) {
     if (value.type === 'message' && isExternalSessionSystemRole(value.role)) return null;
     return unsupported();
   }
-  const body = textContent(tool ? value.output : value.content);
+  const body = textContent(tool && isRecord(value.output) ? [value.output] : tool ? value.output : value.content);
   if (!body.text) return body.partial ? unsupported() : null;
   const item: AgentExternalSessionTranscriptItem = { id, createdAtMs, messageRole: role === 'user' ? 'user' : tool ? 'event' : 'agent',
     ...(role === 'user' ? { userProjection: 'source_fact' as const } : {}),
@@ -291,7 +303,7 @@ function project(value: unknown, position: number): ProjectedRecord | null {
 }
 
 /** A bounded backward walk over the native active parent chain. No body cache. */
-export async function readCodeBuddyTranscriptWindow(params: TranscriptPageParams) {
+export async function readCodeBuddyTranscriptWindow(params: TranscriptPageParams, replayStamp?: Stamp) {
   const previous = params.cursor ? decodeCursor(params.cursor) : null;
   if (previous && previous.mode !== 'page') throw new CodeBuddySourceError('invalid_request', 'Expected a CodeBuddy page cursor.');
   let openHandle: FileHandle | undefined;
@@ -301,7 +313,7 @@ export async function readCodeBuddyTranscriptWindow(params: TranscriptPageParams
     return openHandle;
   };
   try {
-    const stamp = await stampFile(params.file, params.signal, { prior: previous?.stamp, preparation: params.preparation,
+    const stamp = await stampFile(params.file, params.signal, { prior: previous?.stamp, replayStamp, preparation: params.preparation,
       control: params.control, maxBytes: params.maxSerializedBytes, onDiagnostic: params.onReplayDiagnostic, sharedHandle: getSharedHandle });
     let offset = previous?.offset ?? stamp.size;
     let expected = previous ? previous.expected : stamp.replay.tip;
@@ -563,7 +575,8 @@ export async function readAfterCodeBuddyTranscript(params: { file: string; curso
     if (malformedPositions.length < MAX_SOURCE_DIAGNOSTIC_POSITIONS) malformedPositions.push(position);
   };
   do {
-    const page = await readCodeBuddyTranscriptWindow({ ...params, cursor, onReplayDiagnostic });
+    const page = await readCodeBuddyTranscriptWindow({ ...params, cursor, onReplayDiagnostic },
+      previous.pending ? previous.stamp : undefined);
     replayLoss ||= page.tornTail || page.incompleteChain;
     tailCursor ||= page.tailCursor;
     const index = page.records.findIndex(record => record.item.id === previous.tip);

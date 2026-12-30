@@ -1,6 +1,10 @@
 import type { ActionExecutorDeps, TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol';
+import { RpcError } from '@happier-dev/protocol/rpc/errors';
 import type { TeamCredentialRouteV1 } from '@happier-dev/protocol/teams';
 
+import { resolveRetainedTeamProviderBindingRevisionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { logger } from '@/ui/logger';
+import type { ReadSessionConfigOptionTeamModel } from '@/providers/sessions/sessionConfigOptionControl';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
@@ -11,9 +15,40 @@ import {
   type TeamCredentialProviderApplicationQueryV1,
   type TeamCredentialProviderApplicationV1,
 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
-import { readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
-import { SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
+import { isDirectCredentialResourceWithdrawn, readSessionTeamCredentialResourceCatalog } from './sessionTeamCredentialCatalog';
+import { createDirectCredentialWithdrawalError, projectTeamCredentialLaunchFailure, SessionTeamCredentialLaunchUnavailableError } from './sessionTeamCredentialLaunchError';
 import { projectTeamCredentialLaunchReadinessRefusal } from './sessionTeamCredentialReadiness';
+
+/** Read the Home projection for the authored selection without opening a Provider binding. */
+export function createSessionTeamConfigOptionModelReader(
+  acquireLease: () => Promise<PluginRuntimeRegistryLease>,
+): ReadSessionConfigOptionTeamModel {
+  return async ({ ref, credentials, agentId, sessionId, machineId, signal }) => {
+    const { createAccountServerActionDeps } = await import('@/api/accountServerActionDeps');
+    const { homeDomainAction } = createAccountServerActionDeps({ credentials, token: credentials.token });
+    if (!homeDomainAction) throw new RpcError('provider_catalog_unavailable', 'provider_catalog_unavailable');
+    const lease = await acquireLease();
+    try {
+      const rows = await readSessionTeamCredentialProviderModels({
+        ...ref, agentId, homeDomainAction, lease, sessionId, executionMachineId: machineId,
+        brokerModelId: ref.modelId, signal: signal ?? new AbortController().signal,
+      });
+      const row = rows.find(({ selection, availability }) => availability === 'available'
+        && selection.agentTargetKey === ref.agentTargetKey && selection.modelId === ref.modelId
+        && resolveRetainedTeamProviderBindingRevisionV1(ref, selection, { requireExactRevision: true }) !== null);
+      if (!row) throw new SessionTeamCredentialLaunchUnavailableError('team_credential_provider_selection_not_current', 'model_selection');
+      return row.descriptor;
+    } catch (error) {
+      if (error instanceof SessionTeamCredentialBindingRejectedError) {
+        throw new RpcError(error.message, error.reason);
+      }
+      const refusal = projectTeamCredentialLaunchFailure(error, 'model_catalog', 'provider_catalog_unavailable');
+      throw new RpcError(refusal.message, refusal.code, refusal.failureCause.actionCause);
+    } finally {
+      await lease.release().catch(() => logger.infoFile('[API] Team model catalog lease cleanup failed'));
+    }
+  };
+}
 
 /** Discover the worker's applications once; exact revalidation reads only its selected application. */
 export async function readSessionTeamCredentialProviderModels(input: Readonly<{
@@ -24,11 +59,9 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
   resourceId: string;
   executionMachineId?: string;
   sessionId?: string;
-  teamId: string;
+  teamId: string | null;
   deliveryMode: TeamCredentialRouteV1;
   application?: TeamCredentialProviderApplicationV1;
-  /** Leaves out the applications a key that is already here can't serve. */
-  serves?: (application: TeamCredentialProviderApplicationQueryV1) => boolean;
   brokerModelId?: string;
   signal: AbortSignal;
 }>): Promise<TeamCredentialResourceCatalogEntryV1['providerModels']> {
@@ -39,23 +72,34 @@ export async function readSessionTeamCredentialProviderModels(input: Readonly<{
       : 'agent_unavailable';
     throw new SessionTeamCredentialLaunchUnavailableError(code, 'agent_requirements');
   }
-  const { application, serves, deliveryMode } = input;
+  const { application, deliveryMode } = input;
   const supported = readSessionTeamCredentialApplications(input, requirements).filter(candidate =>
     deliveryMode === 'direct' || 'implementationIdentity' in candidate);
   const applications = application
-    ? supported.some(candidate => matchesTeamCredentialProviderApplicationV1(candidate, application)) && (!serves || serves(application))
+    ? supported.some(candidate => matchesTeamCredentialProviderApplicationV1(candidate, application))
       ? [application] : []
-    : serves ? supported.filter(serves) : supported;
-  if ((application || serves) && applications.length === 0) {
+    : supported;
+  if (application && applications.length === 0) {
     throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
   }
   const resources = await readSessionTeamCredentialResourceCatalog({
-    homeDomainAction: input.homeDomainAction, applications, teamIds: [input.teamId], resourceId: input.resourceId, signal: input.signal,
+    homeDomainAction: input.homeDomainAction, applications, signal: input.signal,
+    ...(input.teamId === null ? { resourceIds: [input.resourceId] } : { teamIds: [input.teamId], resourceId: input.resourceId }),
     ...(input.executionMachineId ? { executionMachineId: input.executionMachineId } : {}),
     ...(input.sessionId ? { sessionId: input.sessionId } : {}),
     ...(input.brokerModelId ? { brokerModel: { resourceId: input.resourceId, modelId: input.brokerModelId } } : {}),
+    requireAccountShares: input.deliveryMode === 'direct' && input.teamId === null,
+  }).catch(error => {
+    if (input.deliveryMode === 'direct' && error instanceof SessionTeamCredentialBindingRejectedError
+      && error.reason === 'access_removed') {
+      throw createDirectCredentialWithdrawalError(input.teamId ? 'team' : 'personal');
+    }
+    throw error;
   });
   const resource = resources.find(candidate => candidate.id === input.resourceId);
+  if (input.deliveryMode === 'direct' && isDirectCredentialResourceWithdrawn(resource)) {
+    throw createDirectCredentialWithdrawalError(input.teamId ? 'team' : 'personal');
+  }
   if (resource) {
     if (resource.readiness.kind === 'policy_denied' && resource.readiness.reason) {
       throw new SessionTeamCredentialBindingRejectedError(resource.readiness.reason);

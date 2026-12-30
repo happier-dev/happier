@@ -30,11 +30,11 @@ import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import { AZURE_DEVOPS_PLUGIN_ID } from '../azureDevopsContracts.js';
 import { isDeletedAzureThreadEntry } from './detail/projection.js';
 import { AZURE_CHANGES_PAGE_SIZE_V1 } from './detail/reads.js';
-import { readAzureChangeEntryRows, readAzureCollectionRows } from './decode.js';
+import { readAzureChangeEntryRows, readAzureCollectionRows, readCommitId } from './decode.js';
 import { AZURE_DEVOPS_TRIAGE_CONTRIBUTION_ID } from './descriptor.js';
 import { createAzureSourceFailure, projectAzureSourceFailure } from './failureProjection.js';
 import { isAzureDevOpsAmbiguousWriteFailure } from './failures.js';
-import { readAzureIterationObservation } from './iterationRead.js';
+import { readAzureIterationObservation, selectAzureComparisonIteration } from './iterationRead.js';
 import {
   admitAzureMutation,
   observeAzureMutation,
@@ -206,15 +206,21 @@ type CurrentChangedFiles = Readonly<{
   rows: readonly RawChangedFile[];
 }>;
 
-async function readCurrentChangedFiles(
+async function readPublicationChangedFiles(
   mutation: AzureMutationContext,
-): Promise<Readonly<{ ok: true } & CurrentChangedFiles> | Readonly<{ ok: false; failure: AzureDevOpsFailure }>> {
+  revision?: Readonly<{ baseOid: string; headOid: string }>,
+): Promise<Readonly<{ ok: true } & CurrentChangedFiles> | Readonly<{ ok: false; failure: AzureDevOpsFailure }> | null> {
   const observation = await readAzureIterationObservation(mutation.address, mutation);
   if (!observation.ok) return observation;
   if (observation.value.omittedRowCount > 0) {
     return { ok: false, failure: malformed('Azure DevOps returned an incomplete iteration row.') };
   }
-  const iteration = observation.value.current;
+  const pinned = revision === undefined ? undefined : selectAzureComparisonIteration(observation.value.rows, revision);
+  if (revision !== undefined && pinned === undefined) return null;
+  const iteration = pinned === undefined ? observation.value.current : {
+    id: pinned.id,
+    comparison: { base: readCommitId(pinned.raw.commonRefCommit), head: readCommitId(pinned.raw.sourceRefCommit) },
+  };
   if (iteration === null) return { ok: false, failure: malformed('Azure DevOps returned no current pull-request iteration.') };
   const iterationId = iteration.id;
 
@@ -464,13 +470,22 @@ function reconcileEntry(
   });
 }
 
-function revisionsMatch(
+function rejectPublicationRead(
+  observation: Awaited<ReturnType<typeof observeAzureMutation>>['observation'],
+): AzureReviewPublicationResultV1 {
+  return Object.freeze({
+    kind: 'rejected', reason: 'admission-failed',
+    ...(observation.kind === 'unresolved' ? { failure: observation.failure } : {}),
+  });
+}
+
+function changedRevision(
   plan: ReviewCommentPublicationPlanV1,
-  current: Awaited<ReturnType<typeof observeAzureMutation>>,
-): boolean {
-  return current.row !== null
-    && (plan.baseRevision === null || current.row.lastMergeTargetCommitId === plan.baseRevision)
-    && (plan.headRevision === null || current.row.lastMergeSourceCommitId === plan.headRevision);
+  row: NonNullable<Awaited<ReturnType<typeof observeAzureMutation>>['row']>,
+): 'base-advanced' | 'head-advanced' | null {
+  if (plan.baseRevision !== null && row.lastMergeTargetCommitId !== plan.baseRevision) return 'base-advanced';
+  if (plan.headRevision !== null && row.lastMergeSourceCommitId !== plan.headRevision) return 'head-advanced';
+  return null;
 }
 
 /**
@@ -499,22 +514,19 @@ async function executePublication(input: Readonly<{
   context: PluginAccountActionContext;
 }>): Promise<AzureReviewPublicationResultV1> {
   const current = await observeAzureMutation(input.mutation);
-  if (current.row === null) {
-    return Object.freeze({
-      kind: 'rejected', reason: 'admission-failed',
-      ...(current.observation.kind === 'unresolved' ? { failure: current.observation.failure } : {}),
-    });
-  }
+  if (current.row === null) return rejectPublicationRead(current.observation);
   if (current.row.status !== 'active') {
     return Object.freeze({ kind: 'rejected', reason: 'state-changed', observation: current.observation });
   }
-  if (input.plan.baseRevision !== null
-    && current.row.lastMergeTargetCommitId !== input.plan.baseRevision) {
-    return Object.freeze({ kind: 'rejected', reason: 'base-advanced', observation: current.observation });
-  }
-  if (input.plan.headRevision !== null
-    && current.row.lastMergeSourceCommitId !== input.plan.headRevision) {
-    return Object.freeze({ kind: 'rejected', reason: 'head-advanced', observation: current.observation });
+  const changedAtAdmission = changedRevision(input.plan, current.row);
+  // Only an inline comment with a native iteration can address an older comparison.
+  const historicalRevision = changedAtAdmission !== null && input.plan.verdict === null
+    && input.mode.kind !== 'reply' && current.row.supportsIterations === true
+    && input.plan.baseRevision !== null && input.plan.headRevision !== null
+    ? { baseOid: input.plan.baseRevision, headOid: input.plan.headRevision }
+    : undefined;
+  if (changedAtAdmission !== null && historicalRevision === undefined) {
+    return Object.freeze({ kind: 'rejected', reason: changedAtAdmission, observation: current.observation });
   }
   const routing = input.mode.kind === 'submit'
     ? preflightReviewCommentPublicationRoutingV1(input.plan)
@@ -537,7 +549,10 @@ async function executePublication(input: Readonly<{
     let changedIndex: ChangedFileIndex | null = null;
     if (needsInline && current.row.supportsIterations === true) {
       ranMultiPageReads = true;
-      const changed = await readCurrentChangedFiles(input.mutation);
+      const changed = await readPublicationChangedFiles(input.mutation, historicalRevision);
+      if (changed === null) {
+        return Object.freeze({ kind: 'rejected', reason: changedAtAdmission!, observation: current.observation });
+      }
       if (!changed.ok) {
         projectionFailure = changed.failure;
       } else {
@@ -571,6 +586,18 @@ async function executePublication(input: Readonly<{
       return null;
     });
     contexts = resolved;
+    if (historicalRevision !== undefined) {
+      const failure = projectionFailure ?? headEvidenceFailure;
+      if (failure !== undefined) {
+        return Object.freeze({
+          kind: 'rejected', reason: 'admission-failed', observation: current.observation,
+          failure: projectAzureSourceFailure(failure),
+        });
+      }
+      if (contexts.length === 0 || contexts.some(context => context?.pullRequestThreadContext === undefined)) {
+        return Object.freeze({ kind: 'rejected', reason: 'unsupported-anchor', observation: current.observation });
+      }
+    }
   }
 
   type InventoryRead = Awaited<ReturnType<typeof readThreadInventory>>;
@@ -594,13 +621,11 @@ async function executePublication(input: Readonly<{
   // Anchor/inventory reads may span several native pages. Recheck the exact target after those
   // reads and before consuming the durable claim.
   const preclaim = ranMultiPageReads ? await observeAzureMutation(input.mutation) : current;
-  if (!revisionsMatch(input.plan, preclaim) || preclaim.row?.status !== 'active') {
-    const reason = preclaim.row === null || preclaim.row.status !== 'active'
-      ? 'state-changed'
-      : preclaim.row.lastMergeTargetCommitId !== input.plan.baseRevision
-        ? 'base-advanced'
-        : 'head-advanced';
-    return Object.freeze({ kind: 'rejected', reason, observation: preclaim.observation });
+  if (preclaim.row === null) return rejectPublicationRead(preclaim.observation);
+  const preclaimRefusal = preclaim.row.status !== 'active' ? 'state-changed'
+    : historicalRevision === undefined ? changedRevision(input.plan, preclaim.row) : null;
+  if (preclaimRefusal !== null) {
+    return Object.freeze({ kind: 'rejected', reason: preclaimRefusal, observation: preclaim.observation });
   }
 
   let claim: ReviewCommentClaimPublicationDispatchResponseV1;

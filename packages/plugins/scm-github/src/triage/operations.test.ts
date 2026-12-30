@@ -831,6 +831,36 @@ describe('registered GitHub REST → Triage source contract', () => {
       expect(result.kind === 'page' ? result.units.map(unit => unit.id) : result).toEqual(expected);
     } finally { await plugin.dispose(); }
   });
+  it.each([
+    { query: 'octo-org/App', exactStatus: 200, expected: 'partial' },
+    { query: 'octo-org/App', exactStatus: 404, expected: 'failed' },
+    { query: 'org:octo-org app', exactStatus: null, expected: 'failed' },
+  ])('handles throttled repository search for $query with exact status $exactStatus', async ({ query, exactStatus, expected }) => {
+    const transport = createStubGithubTransport({ respond: (request): StubHttpResponse | undefined => {
+      const { pathname } = new URL(request.url);
+      if (pathname === '/search/repositories') return { status: 403,
+        headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-resource': 'search' }, body: { message: 'API rate limit exceeded' } };
+      if (pathname.toLowerCase() !== '/repos/octo-org/app' || exactStatus === null) return undefined;
+      return { status: exactStatus, body: exactStatus === 200 ? { id: 33, full_name: 'octo-org/App' } : { message: 'Not Found' } };
+    } });
+    const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
+      http: transport.context.services.http, connectedAccounts: transport.context.services.connectedAccounts,
+    } });
+    const configured = configuredInstance({ scope: 'account' });
+    try {
+      const result = TriageListScopeUnitsResultV1Schema.parse(await plugin.invokeAction('triage/list-github-scope-units', {
+        v: 1, query, draft: { v: 1, binding: configured.binding, localInstanceKey: configured.localInstanceKey,
+          configuration: configured.configuration },
+      }, { surface: 'agent', sessionId: 'directory-session' }));
+      const failure = { class: 'rateLimit', code: 'github_rate_limited' };
+      expect(result).toMatchObject(expected === 'partial'
+        ? { kind: 'page', status: 'partial', failure, units: [{ id: 'octo-org/app', collisionScope: 'github:33' }] }
+        : { kind: 'failed', failure });
+      expect(transport.requests.map(({ url }) => new URL(url).pathname.toLowerCase())).toEqual([
+        '/search/repositories', ...(exactStatus === null ? [] : ['/repos/octo-org/app']),
+      ]);
+    } finally { await plugin.dispose(); }
+  });
   it('projects configured repository selection for filters through a registered safe Action without provider reads', async () => {
     const transport = createStubGithubTransport({ respond: () => { throw new Error('Configured projection must not read GitHub'); } });
     const plugin = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount }, services: {
@@ -1436,7 +1466,7 @@ describe('GitHub Triage source operations', () => {
       localRef: { kindId, collisionScope: `github:${GITHUB_FIXTURE_REPOSITORY_ID}`, entryId },
       lastKnownLocator: { v: 1, routingToken: REPOSITORY_KEY },
     }, stub.context);
-    expect(result).toMatchObject({ kind: 'present', viewer: { involvement } });
+    expect(result).toMatchObject({ kind: 'present', viewer: { involvement, accountName: '@monalisa' } });
     expect(stub.requests.filter(request => new URL(request.url).pathname === '/user')).toHaveLength(1);
   });
 
@@ -2138,6 +2168,24 @@ describe('GitHub Triage source operations', () => {
 });
 
 describe('GitHub task creation places', () => {
+  it('reads the selected repository’s current assignees only when requested', async () => {
+    const stub = createStubGithubTransport({ respond: request => ({
+      status: 200, body: new URL(request.url).pathname.endsWith('/assignees')
+        ? [{ login: 'octocat' }] : GITHUB_REPOSITORY_RESPONSE,
+    }) });
+    const input = { v: 1 as const, instance: configuredInstance({ scope: 'repository' }), scopeId: REPOSITORY_KEY };
+    const place = await listGithubCreationPlaces(input, stub.context);
+    expect(place).toMatchObject({ kind: 'page', places: [{ assigneeDirectoryScopeId: REPOSITORY_KEY }] });
+    expect(stub.requests).toHaveLength(1);
+    const opened = await listGithubCreationPlaces({ ...input, includeAssignees: true }, stub.context);
+    expect(opened).toMatchObject({ kind: 'page', places: [{
+      id: REPOSITORY_KEY, taskFieldChoices: { assigneeIds: [{ id: 'octocat', label: 'octocat' }] },
+    }] });
+    expect(stub.requests.map(request => new URL(request.url).pathname)).toEqual([
+      '/repos/' + REPOSITORY_KEY, '/repos/' + REPOSITORY_KEY, '/repos/' + REPOSITORY_KEY + '/assignees',
+    ]);
+  });
+
   it('lists named repository places before loading repository creation details', async () => {
     const stub = createStubGithubTransport({ respond: () => ({ status: 200, body: [GITHUB_REPOSITORY_RESPONSE] }) });
     const result = await listGithubCreationPlaces({ v: 1, instance: configuredInstance({ scope: 'account' }) }, stub.context);

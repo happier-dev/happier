@@ -2,9 +2,11 @@ import { parse as parseHtml, serialize, defaultTreeAdapter, type DefaultTreeAdap
 import { parse as parseModule } from 'es-module-lexer/js';
 
 import { decodeBase64, encodeBase64 } from '../crypto/base64.js';
+import type { ArtifactHtmlDeferredResourceV1 } from './artifactHtmlDeferredResourcesV1.js';
 import { isArtifactHtmlNetworkHintRelV1 } from './artifactHtmlFrameAdmissionV1.js';
 import artifactHtmlGuest from './artifactHtmlGuest.generated.json' with { type: 'json' };
-import { ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
+import { artifactHtmlBundleFromBodyV1, ArtifactHtmlBundleV1Schema, GeneratedArtifactHtmlBundleV1Schema, type ArtifactHtmlBundleV1 } from './artifactHtmlV1.js';
+import { declaresSessionWork, SESSION_WORK_OUTSIDE_SESSION_MESSAGE } from '../plugins/ui/sessionWorkResource.js';
 import type { PluginHostedWebBridgeBootstrapConfigV1 } from '../plugins/ui/hostedWebBridge.js';
 import { normalizeUiSurfaceCapabilityRequestV1, type UiSurfaceCapabilityRequestV1 } from '../plugins/contributions/ui/hostedHtmlCapabilitiesV1.js';
 
@@ -29,8 +31,25 @@ export const ARTIFACT_HTML_SHELL_CSP_V1 = buildArtifactHtmlContentCspV1({ networ
   .replace("object-src 'none'", 'object-src blob:');
 
 const BUNDLE_ORIGIN = 'https://happier-bundle.invalid';
+/** A text or background colour a page sets itself, in a stylesheet or a style attribute. */
+const OWN_COLOR = /(?:^|[;{\s/])(?:color|background(?:-color|-image)?)\s*:(?!\s*(?:inherit|initial|unset|revert|revert-layer|transparent|none|currentcolor)\b)/iu;
+/** What a page says about light and dark: its scheme, a query for the viewer's, or the viewer's own theme colours. */
+const LIGHT_AND_DARK = /color-scheme|light-dark\(|--happier-|<happier-/iu;
+const BOTH_SCHEMES = /\b(?:light\s+dark|dark\s+light)\b/iu;
+/** WebKit takes `light dark` from the system, not from the frame the App themes; only its media queries follow the frame.
+ *  So a page that follows is told which of the two it is, and its own `color-scheme: light dark` takes that answer.
+ *  A data: stylesheet is within every content policy, and `:where` lets any rule of the page win. */
+const FOLLOW_VIEWER_THEME = `<link rel="stylesheet" href="data:text/css,${encodeURIComponent(
+  ':where(:root){--happier-color-scheme:light;color-scheme:var(--happier-color-scheme);color:var(--happier-plugin-color-text,CanvasText)}'
+    + '@media(prefers-color-scheme:dark){:where(:root){--happier-color-scheme:dark}}',
+)}">`;
 const JAVASCRIPT_MIMES = new Set(['text/javascript', 'application/javascript', 'application/ecmascript', 'text/ecmascript']);
+export function isArtifactHtmlGeneratedWorkerPathV1(path: string): boolean {
+  return /\.worker-[A-Z0-9]+\.js$/u.test(path);
+}
+
 type Element = DefaultTreeAdapterTypes.Element;
+type ParentNode = DefaultTreeAdapterTypes.ParentNode;
 type ImportMap = Readonly<Record<string, string | null>>;
 
 function collectFrameElements(parsed: DefaultTreeAdapterTypes.ParentNode, egressCeiling = true): Element[] {
@@ -57,19 +76,15 @@ function scriptJson(value: unknown): string {
   return JSON.stringify(value).replaceAll('<', '\\u003c').replaceAll('\u2028', '\\u2028').replaceAll('\u2029', '\\u2029');
 }
 
-/**
- * The single portable bundle resolver and document/CSP owner. Parsing happens
- * without a DOM so native, authenticated and public consumers share the same
- * decisions. Module import maps use data URLs: opaque-origin browser tests
- * prove cycles work, while relative imports from a data/blob URL do not.
- */
-export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, options: Readonly<{
+type ArtifactHtmlDocumentOptionsV1 = Readonly<{
   bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
   /** Host-owned browser client, executed under the same CSP before author code. */
   guestBootstrapScript?: string;
   externalHttpLinks?: boolean;
   requestedCapabilities?: UiSurfaceCapabilityRequestV1;
   networkOff?: boolean;
+  /** An author who can still add a forgotten file is told; a reader gets the page with that picture shown as missing. */
+  refuseMissingAssets?: boolean;
   /** Generated archive scripts are trusted only after the host verifies their bytes. */
   generatedArtifactNonce?: string;
   /**
@@ -77,32 +92,101 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
    * HTML from agents or other people keeps the default ceiling.
    */
   pluginAuthored?: boolean;
-}> = {}): string {
+  /** Browser-only runtime resources served by this verified document's channel. */
+  deferredResources?: Readonly<Record<string, string>>;
+}>;
+
+/**
+ * A generated page's own small script imports at run time for its modules. A module here is a data URL of its whole
+ * text. When a large one imports anything itself, Chromium hangs on the slashes in that address and ends the page.
+ */
+const PAGE_IMPORT = '__HAPPIER_HTML_BUNDLE_IMPORT_V1__';
+
+type DeferredDependencyDiscovery = Readonly<{
+  candidates: ReadonlySet<string>;
+  required: Set<string>;
+}>;
+
+/** Find resources required by native HTML, CSS, or module loading. */
+export function findStaticArtifactHtmlDependenciesV1(
+  bundle: ArtifactHtmlBundleV1,
+  candidates: ReadonlySet<string>,
+): ReadonlySet<string> {
+  const required = new Set<string>();
+  inspectArtifactHtmlDocumentV1(bundle, { generatedArtifactNonce: 'dependency-discovery', pluginAuthored: true }, { candidates, required });
+  return required;
+}
+
+/**
+ * The single portable bundle resolver and document/CSP owner. Parsing happens
+ * without a DOM so native, authenticated and public consumers share the same
+ * decisions. Module import maps use data URLs: opaque-origin browser tests
+ * prove cycles work, while relative imports from a data/blob URL do not.
+ */
+export function buildArtifactHtmlDocumentV1(bundle: ArtifactHtmlBundleV1, options: ArtifactHtmlDocumentOptionsV1 = {}): string {
+  return inspectArtifactHtmlDocumentV1(bundle, options);
+}
+
+function inspectArtifactHtmlDocumentV1(
+  bundleInput: ArtifactHtmlBundleV1,
+  options: ArtifactHtmlDocumentOptionsV1,
+  discovery?: DeferredDependencyDiscovery,
+): string {
   const generatedNonce = options.generatedArtifactNonce;
   const egressCeiling = options.pluginAuthored !== true;
   if (generatedNonce !== undefined && !/^[A-Za-z0-9+/_-]+={0,2}$/u.test(generatedNonce)) {
     throw new Error('Invalid generated Artifact nonce');
   }
-  const bundle = (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
+  const bundle = discovery ? bundleInput
+    : (generatedNonce === undefined ? ArtifactHtmlBundleV1Schema : GeneratedArtifactHtmlBundleV1Schema).parse(bundleInput);
+  if (bundle.inert) return discovery ? '' : buildInertArtifactHtmlDocumentV1(bundle);
+  if (!discovery && options.bootstrapConfig === undefined && !options.refuseMissingAssets
+    && declaresSessionWork(options.requestedCapabilities?.resources ?? bundle.requestedCapabilities?.resources)) {
+    return snapshotDocument('<meta name="color-scheme" content="light dark">'
+      + '<style>body{margin:24px;font:15px/1.5 system-ui,sans-serif}</style>'
+      + `<p>${SESSION_WORK_OUTSIDE_SESSION_MESSAGE}</p>`, true);
+  }
+  // The trusted generated document gets blob-worker capability when it ships
+  // a worker entry. The list resolves local URLs to the verified graph.
+  const deferred = generatedNonce !== undefined && !egressCeiling && options.deferredResources
+    && Object.keys(options.deferredResources).length > 0 ? options.deferredResources : undefined;
+  const workerPaths = generatedNonce === undefined || egressCeiling ? [] : [
+    ...Object.keys(bundle.files).filter(path =>
+      isArtifactHtmlGeneratedWorkerPathV1(path) && JAVASCRIPT_MIMES.has(bundle.files[path]!.mime.toLowerCase())),
+    ...Object.keys(deferred ?? {}).filter(isArtifactHtmlGeneratedWorkerPathV1),
+  ];
+  const connectSources = deferred ? 'data: blob:' : 'data:';
+  const workerSource = workerPaths.length ? 'blob:' : "'none'";
+  const styleSources = egressCeiling ? 'data:' : "'unsafe-inline' data:";
   const generatedImageOrigins = generatedNonce !== undefined && !egressCeiling && options.networkOff !== true
     ? normalizeUiSurfaceCapabilityRequestV1(options.requestedCapabilities)?.networkOrigins ?? []
     : [];
-  const generatedImageSources = ['data:', ...generatedImageOrigins].join(' ');
+  // Hosted renderers create blob URLs for images decoded from their open file.
+  const generatedImageSources = egressCeiling ? 'data:' : ['data:', 'blob:', ...generatedImageOrigins].join(' ');
   // Local resource data URLs represent the verified archive. Script permission
   // is narrower: only the host bootstrap/import map and resolved archive srcs.
-  const contentCsp = !egressCeiling && generatedNonce === undefined ? null : generatedNonce === undefined
+  const contentCsp = !egressCeiling && generatedNonce === undefined ? "worker-src 'none'" : generatedNonce === undefined
     ? buildArtifactHtmlContentCspV1(options.networkOff === true ? { network: 'none' }
       : options.requestedCapabilities ?? bundle.requestedCapabilities)
     // Trusted plugin UI may compile WebAssembly (e.g. terminal players); script
     // execution stays bound to the verified archive nonce, and eval stays off.
-    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src data:; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src data:; frame-src 'none'; worker-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'`;
+    : `default-src 'none'; script-src 'nonce-${generatedNonce}'${egressCeiling ? '' : " 'wasm-unsafe-eval'"}; style-src ${styleSources}; img-src ${generatedImageSources}; font-src data:; media-src 'none'; connect-src ${connectSources}; frame-src 'none'; worker-src ${workerSource}; object-src 'none'; base-uri 'none'; form-action 'none'`;
   const textDecoder = new TextDecoder('utf-8', { fatal: true });
   const textEncoder = new TextEncoder();
-  const text = (path: string): string => textDecoder.decode(decodeBase64(bundle.files[path].contentBase64));
+  const encodeText = (value: string): string => discovery ? '' : encodeBase64(textEncoder.encode(value));
+  let ownColors = false;
+  let supportsBothSchemes = false;
+  const text = (path: string): string => {
+    const file = bundle.files[path];
+    const decoded = textDecoder.decode(decodeBase64(file.contentBase64));
+    if (file.mime.toLowerCase() === 'text/css') ownColors ||= OWN_COLOR.test(decoded);
+    supportsBothSchemes ||= LIGHT_AND_DARK.test(decoded);
+    return decoded;
+  };
   // Physical names are not URL references. Escape URL metacharacters exactly
   // once while retaining the browser's spelling for ordinary path characters.
   const virtualUrl = (path: string): string => new URL(path.replace(/[%#?]/gu, character => encodeURIComponent(character)), BUNDLE_ORIGIN + '/').href;
-  const resolvePath = (reference: string, from: string): string | null => {
+  const locate = (reference: string, from: string): string | null => {
     if (reference.startsWith('data:') || reference.startsWith('#')) return null;
     const url = new URL(reference, virtualUrl(from));
     if (url.origin !== BUNDLE_ORIGIN) return null;
@@ -116,13 +200,40 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       if (part === '..') segments.pop();
       else if (part && part !== '.') segments.push(part);
     }
-    const path = decodeURIComponent(url.pathname.slice(1));
-    if (!Object.hasOwn(bundle.files, path)) throw new Error('HTML bundle asset is missing: ' + path);
-    return path;
+    return decodeURIComponent(url.pathname.slice(1));
+  };
+  const recordDeferredDependency = (path: string): boolean => {
+    if (!discovery?.candidates.has(path)) return false;
+    discovery.required.add(path);
+    return true;
+  };
+  const resolvePath = (reference: string, from: string): string | null => {
+    const path = locate(reference, from);
+    if (path === null || Object.hasOwn(bundle.files, path)) return path;
+    if (recordDeferredDependency(path)) return null;
+    throw new Error('HTML bundle asset is missing: ' + path);
   };
   const parsed = parseHtml(text(bundle.entrypoint));
   const elements = collectFrameElements(parsed, egressCeiling);
   const attr = (element: Element, name: string): string | undefined => element.attrs.find(value => value.name === name)?.value;
+  const preload = new Set<string>();
+  if (deferred) {
+    const paths = Object.keys(deferred);
+    for (const element of elements) {
+      if (element.tagName !== 'meta' || attr(element, 'name') !== 'happier-deferred-preload') continue;
+      const hint = element.attrs.find(value => value.name === 'content');
+      const path = hint === undefined ? null : locate(hint.value, bundle.entrypoint);
+      if (hint === undefined || path === null) continue;
+      // The hosted builder adds content hashes to emitted file names. A hint
+      // may select a unique asset by its build-time name.
+      const matches = Object.hasOwn(deferred, path) ? [path]
+        : paths.filter(candidate => candidate.replace(/-[A-Z0-9]+(?=\.[^.\/]+$)/u, '') === path);
+      if (matches.length !== 1) continue;
+      preload.add(matches[0]!);
+      // The page can wait for the file by the address its hint carries.
+      hint.value = virtualUrl(matches[0]!);
+    }
+  }
   const content = (element: Element): string => element.childNodes.filter((child): child is DefaultTreeAdapterTypes.TextNode => child.nodeName === '#text').map(child => child.value).join('');
   const setContent = (element: Element, value: string): void => { element.childNodes = []; defaultTreeAdapter.insertText(element, value); };
   const imports: Record<string, string | null> = Object.create(null);
@@ -163,7 +274,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   const compiledScopes = Object.keys(scopes)
     .sort((a, b) => b.length - a.length)
     .map(scope => [scope, compileImportMap({ ...imports, ...scopes[scope] })] as const);
-  const resolveModule = (reference: string, from: string): string => {
+  const resolveModule = (reference: string, from: string, dynamic: boolean): string => {
     if (!/^(?:\.{0,2}\/|[a-zA-Z][a-zA-Z\d+.-]*:)/u.test(reference)) {
       const source = virtualUrl(from);
       let compiled = rootImportMap;
@@ -187,6 +298,9 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
           }
         }
       }
+      // Browser dependencies may guard optional Node imports at runtime.
+      // Let the browser reject an unmapped import if that branch runs.
+      if (matchedKey === undefined && dynamic && generatedNonce !== undefined && !egressCeiling) return reference;
       if (matchedKey === undefined || matchedTarget === null || matchedTarget === undefined) {
         throw new Error('Unresolved HTML bundle module: ' + reference);
       }
@@ -196,53 +310,63 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     const path = resolvePath(reference, from);
     return path === null ? reference : virtualUrl(path);
   };
+  let pageImports = false;
   const rewriteJavaScript = (code: string, from: string): string => {
     const [references] = parseModule(code);
     if (references.length === 0) return code;
+    if (discovery) {
+      for (const reference of references) {
+        if (reference.n !== undefined) resolveModule(reference.n, from, reference.d >= 0);
+      }
+      return code;
+    }
     const fromUrl = virtualUrl(from);
     let fromUrlJson: string | undefined;
-    const formatRef = (reference: (typeof references)[number]): string => {
-      if (reference.d === -2) {
-        fromUrlJson ??= scriptJson(fromUrl);
-        return `({url:${fromUrlJson}})`;
+    const edits: { start: number; end: number; text: string }[] = [];
+    for (const reference of references) {
+      const { s: start, e: end, n: name, d: dynamic } = reference;
+      const importedByPage = dynamic >= 0 && reference.t === 2 && reference.a < 0 && generatedNonce !== undefined && !workerPaths.includes(from);
+      if (importedByPage) {
+        pageImports = true;
+        edits.push({ start: reference.ss, end: start, text: `globalThis.${PAGE_IMPORT}(` });
       }
-      if (reference.n !== undefined) {
-        const target = resolveModule(reference.n, from);
-        return reference.d === -1 ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target);
+      if (name !== undefined) {
+        const target = resolveModule(name, from, dynamic >= 0);
+        edits.push({ start, end, text: dynamic === -1
+          ? target.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('"', '\\"') : scriptJson(target) });
+        if (importedByPage) edits.push({ start: end, end, text: `,${fromUrlJson ??= scriptJson(fromUrl)}` });
+        continue;
       }
       fromUrlJson ??= scriptJson(fromUrl);
-      return `globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(${code.slice(reference.s, reference.e)},${fromUrlJson})`;
-    };
-    let nonOverlapping = true;
-    for (let i = 1; i < references.length; i += 1) {
-      if (references[i]!.s < references[i - 1]!.e) {
-        nonOverlapping = false;
-        break;
+      if (dynamic === -2) {
+        edits.push({ start, end, text: `({url:${fromUrlJson}})` });
+        continue;
       }
+      // An import by a computed name. The name can hold further references, so only the text around it changes.
+      if (!importedByPage) edits.push({ start, end: start, text: 'globalThis.__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(' });
+      edits.push({ start: end, end, text: `,${fromUrlJson}${importedByPage ? '' : ')'}` });
     }
-    if (nonOverlapping) {
-      const chunks: string[] = [];
-      let cursor = 0;
-      for (const reference of references) {
-        if (reference.s > cursor) chunks.push(code.slice(cursor, reference.s));
-        chunks.push(formatRef(reference));
-        cursor = reference.e;
-      }
-      if (cursor < code.length) chunks.push(code.slice(cursor));
-      return chunks.join('');
+    const chunks: string[] = [];
+    let cursor = 0;
+    for (const edit of edits.sort((left, right) => left.start - right.start)) {
+      chunks.push(code.slice(cursor, edit.start), edit.text);
+      cursor = edit.end;
     }
-    for (const reference of [...references].reverse()) {
-      code = code.slice(0, reference.s) + formatRef(reference) + code.slice(reference.e);
-    }
-    return code;
+    return chunks.join('') + code.slice(cursor);
   };
   const urls = new Map<string, string>();
   const cssDepsByPath = new Map<string, ReadonlySet<string>>();
   const resolving = new Set<string>();
   const cssFrameStack: Array<{ hitAncestors: Set<string>; deps: Set<string> }> = [];
   const assetUrl = (reference: string, from: string): string => {
-    const path = resolvePath(reference, from);
+    const path = (options.refuseMissingAssets ? resolvePath : locate)(reference, from);
     if (path === null) return reference;
+    // As in any browser, one missing picture or stylesheet leaves the rest of the page. The bundle's own address
+    // never resolves, so the browser marks the picture and nothing is asked of the Home.
+    if (!Object.hasOwn(bundle.files, path)) {
+      recordDeferredDependency(path);
+      return virtualUrl(path);
+    }
     const suffix = new URL(reference, virtualUrl(from)).hash;
     const asset = bundle.files[path];
     const mime = asset.mime.toLowerCase();
@@ -282,7 +406,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     if (mime === 'text/css') {
       const frame = { hitAncestors: new Set<string>(), deps: new Set<string>() };
       cssFrameStack.push(frame);
-      const bytes = encodeBase64(textEncoder.encode(rewriteCss(text(path), path)));
+      const bytes = encodeText(rewriteCss(text(path), path));
       cssFrameStack.pop();
       resolving.delete(path);
       result = `data:${asset.mime};base64,${bytes}`;
@@ -299,7 +423,10 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
         for (const anc of frame.hitAncestors) parentCssFrame.hitAncestors.add(anc);
       }
     } else {
-      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeBase64(textEncoder.encode(rewriteJavaScript(text(path), path))) : asset.contentBase64;
+      // The browser keeps a script's name in every call stack it records, once per function. Without one of its own that
+      // is the whole data URL: some megabytes each time, until the page ends. Authored scripts keep their exact bytes.
+      const scriptName = generatedNonce === undefined ? '' : `\n//# sourceURL=${virtualUrl(path)}`;
+      const bytes = JAVASCRIPT_MIMES.has(mime) ? encodeText(rewriteJavaScript(text(path), path) + scriptName) : discovery ? '' : asset.contentBase64;
       result = `data:${asset.mime};base64,${bytes}`;
       resolving.delete(path);
       urls.set(path, result);
@@ -315,7 +442,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       const url = doubleUrl ?? singleUrl ?? bareUrl;
       return url === undefined ? match : `url("${assetUrl(url, from)}")`;
     },
-  );
+  ).replace(/(color-scheme\s*:\s*)(?:light\s+dark|dark\s+light)\b/giu, '$1var(--happier-color-scheme,light dark)');
   // Materialize all files once for runtime resource reads as well as static
   // references. Module identities are virtual URLs; maps preserve cycles.
   for (const path of Object.keys(bundle.files)) assetUrl(virtualUrl(path), bundle.entrypoint);
@@ -323,9 +450,11 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     let scriptNonce: string | undefined;
     // The import map already carries every file. A page module imports that copy: its own data: address would
     // put a large script in the document twice, and run it twice when another module imports it.
-    const moduleSource = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
-      && attr(element, 'type')?.trim().toLowerCase() === 'module' ? attr(element, 'src') : undefined;
-    const modulePath = moduleSource === undefined ? null : resolvePath(moduleSource, bundle.entrypoint);
+    const scriptSource = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
+      ? attr(element, 'src') : undefined;
+    // A page works without a picture but not without its script, so a missing script refuses the page.
+    const scriptPath = scriptSource === undefined ? null : resolvePath(scriptSource, bundle.entrypoint);
+    const modulePath = attr(element, 'type')?.trim().toLowerCase() === 'module' ? scriptPath : null;
     const importedModule = modulePath !== null && JAVASCRIPT_MIMES.has(bundle.files[modulePath].mime.toLowerCase())
       ? virtualUrl(modulePath) : undefined;
     if (generatedNonce !== undefined) {
@@ -334,10 +463,7 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
       element.attrs = element.attrs.filter(attribute => attribute.name !== 'nonce');
       // SVG scripts do not use HTML's src attribute, and data: classic scripts
       // lack the server response's nosniff boundary. Preserve both decisions.
-      const source = element.tagName === 'script' && element.namespaceURI === 'http://www.w3.org/1999/xhtml'
-        ? attr(element, 'src') : undefined;
-      const path = source === undefined ? null : resolvePath(source, bundle.entrypoint);
-      if (path !== null && JAVASCRIPT_MIMES.has(bundle.files[path].mime.toLowerCase())) scriptNonce = generatedNonce;
+      if (scriptPath !== null && JAVASCRIPT_MIMES.has(bundle.files[scriptPath].mime.toLowerCase())) scriptNonce = generatedNonce;
     }
     if (importedModule !== undefined) element.attrs = element.attrs.filter(attribute => attribute.name !== 'src');
     for (const attribute of element.attrs) {
@@ -359,18 +485,25 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
         }
         attribute.value = sources.join(', ');
       }
-      if (attribute.name === 'style') attribute.value = rewriteCss(attribute.value, bundle.entrypoint);
+      if (attribute.name === 'style') {
+        ownColors ||= OWN_COLOR.test(attribute.value);
+        attribute.value = rewriteCss(attribute.value, bundle.entrypoint);
+      }
     }
     if (scriptNonce !== undefined) element.attrs.push({ name: 'nonce', value: scriptNonce });
     if (importedModule !== undefined) {
       setContent(element, `import ${scriptJson(importedModule)};`);
       continue;
     }
-    if (element.tagName === 'style') setContent(element, rewriteCss(content(element), bundle.entrypoint));
+    if (element.tagName === 'style') {
+      ownColors ||= OWN_COLOR.test(content(element));
+      setContent(element, rewriteCss(content(element), bundle.entrypoint));
+    }
     if (element.tagName === 'script' && !attr(element, 'src') && (!attr(element, 'type') || attr(element, 'type')?.toLowerCase() === 'module')) {
       setContent(element, rewriteJavaScript(content(element), bundle.entrypoint).replace(/<\/script/giu, '<\\/script'));
     }
   }
+  if (discovery) return '';
   const html = parsed.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
   const head = html.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'head')!;
   // Nonces authorize script requests regardless of their URL, including module
@@ -382,13 +515,18 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
     : `<meta http-equiv="Content-Security-Policy" content="${egressCeiling ? ARTIFACT_HTML_CONTENT_CSP_V1
       : ARTIFACT_HTML_CONTENT_CSP_V1
         .replace("script-src 'unsafe-inline' data:", "script-src 'unsafe-inline' 'wasm-unsafe-eval' data:")
-        .replace('img-src data:', `img-src ${generatedImageSources}`)}">`;
-  // The page may follow the viewer's light or dark theme: one that styles `prefers-color-scheme` does, one that sets its
-  // own colours keeps them, and the browser's default ink and controls match the theme. An author's own choice stands.
-  const authoredColorScheme = head.childNodes.some(node => 'tagName' in node && node.tagName === 'meta'
+        .replace("worker-src 'none'", `worker-src ${workerSource}`)
+        .replace('img-src data:', `img-src ${generatedImageSources}`)
+        .replace('connect-src data:', `connect-src ${connectSources}`)}">`;
+  // A page without colours of its own follows the viewer's light or dark theme. One that sets colours and says nothing
+  // about light and dark is a light page, on white paper, as its author saw it. An author's own choice stands.
+  const authored = head.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'meta'
     && attr(node, 'name')?.toLowerCase() === 'color-scheme');
-  const colorScheme = authoredColorScheme ? '' : '<meta name="color-scheme" content="light dark">';
-  const contentPolicy = contentCsp === null ? '' : `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
+  const light = ownColors && !supportsBothSchemes;
+  const colorScheme = authored ? (BOTH_SCHEMES.test(attr(authored, 'content') ?? '') ? FOLLOW_VIEWER_THEME : '')
+    : light ? '<meta name="color-scheme" content="light">'
+      : '<meta name="color-scheme" content="light dark">' + FOLLOW_VIEWER_THEME;
+  const contentPolicy = `<meta http-equiv="Content-Security-Policy" content="${contentCsp}">`;
   const prefix = parseHtml(`${contentPolicy}${generatedUrlCeiling}${colorScheme}<script type="importmap"></script><script></script>`);
   const prefixHtml = prefix.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'html')!;
   const prefixHead = prefixHtml.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === 'head')!;
@@ -409,8 +547,16 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   // Compile these browser helpers at build time so Hermes-hosted documents
   // receive executable source, just as server- and browser-hosted documents do.
   const admission = egressCeiling ? `${artifactHtmlGuest.admission}();` : '';
-  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))});`;
-  setContent(bootstrap, `${config}${links}${admission}${resources}${guest}`);
+  const workerBootstrap = workerPaths.length || deferred
+    ? `,${scriptJson(workerPaths.map(virtualUrl))},${scriptJson(artifactHtmlGuest.resources)}` : '';
+  const deferredBootstrap = deferred === undefined ? '' : ',' + scriptJson(Object.fromEntries(
+    Object.entries(deferred).map(([path, mime]) => [virtualUrl(path), { path, mime } satisfies ArtifactHtmlDeferredResourceV1]),
+  ));
+  const preloadBootstrap = preload.size === 0 ? '' : `,false,${scriptJson([...preload])}`;
+  const resources = `${artifactHtmlGuest.resources}(JSON.parse(document.currentScript.previousElementSibling.textContent).imports,${scriptJson(virtualUrl(bundle.entrypoint))}${workerBootstrap}${deferredBootstrap}${preloadBootstrap});`;
+  const pageImport = pageImports
+    ? `Object.defineProperty(globalThis,"${PAGE_IMPORT}",{value:async(name,from)=>import(__HAPPIER_HTML_BUNDLE_RESOLVE_V1__(name,from))});` : '';
+  setContent(bootstrap, `${config}${links}${admission}${resources}${pageImport}${guest}`);
   for (const node of [...prefixHead.childNodes].reverse()) {
     defaultTreeAdapter.detachNode(node);
     if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, node, head.childNodes[0]);
@@ -419,4 +565,192 @@ export function buildArtifactHtmlDocumentV1(bundleInput: ArtifactHtmlBundleV1, o
   return parsed.childNodes.some(node => node.nodeName === '#documentType')
     ? serialize(parsed)
     : '<!doctype html>\n' + serialize(parsed);
+}
+
+const SNAPSHOT_CSP = "default-src 'none'; script-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; "
+  + "img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
+const SNAPSHOT_LINK = 'data-happier-snapshot-href';
+const ACTIVE_ELEMENTS = new Set([
+  'animate', 'animatemotion', 'animatetransform', 'base', 'discard', 'embed', 'frame', 'frameset', 'iframe',
+  'link', 'object', 'portal', 'script', 'set', 'template',
+]);
+const ACTIVE_ATTRIBUTES = new Set([
+  'action', 'autofocus', 'contenteditable', 'download', 'formaction', 'manifest', 'ping', 'srcdoc', 'srcset', 'target',
+]);
+const WORD_BREAK_ELEMENTS = new Set([
+  'address', 'article', 'aside', 'blockquote', 'br', 'caption', 'dd', 'div', 'dl', 'dt', 'fieldset', 'figcaption', 'figure',
+  'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'hr', 'li', 'main', 'nav', 'p', 'pre', 'section', 'summary', 'text', 'tr',
+]);
+const NON_WORD_ELEMENTS = new Set(['datalist', 'desc', 'head', 'noscript', 'rt', 'rp', 'style', 'title']);
+const READONLY_INPUT_TYPES = new Set([
+  'date', 'datetime-local', 'email', 'month', 'number', 'password', 'search', 'tel', 'text', 'time', 'url', 'week',
+]);
+const NON_WORD_INPUT_TYPES = new Set(['checkbox', 'hidden', 'image', 'password', 'radio']);
+
+function findElement(parent: ParentNode, tagName: string): Element {
+  return parent.childNodes.find((node): node is Element => 'tagName' in node && node.tagName === tagName)!;
+}
+
+function readAttribute(element: Element, name: string): string | undefined {
+  return element.attrs.find(attribute => attribute.name === name)?.value;
+}
+
+function readHttpLink(value: string | undefined): string | undefined {
+  const url = value?.trim();
+  if (!url || !/^https?:\/\//iu.test(url)) return undefined;
+  try {
+    return new URL(url).href;
+  } catch {
+    return undefined;
+  }
+}
+
+function isInlineImage(value: string): boolean {
+  return /^data:image\/[a-z\d.+-]+[;,]/iu.test(value);
+}
+
+function sanitizeSnapshotChildren(parent: ParentNode, saved: boolean): void {
+  for (const child of [...parent.childNodes]) {
+    if (!('tagName' in child)) continue;
+    const tag = child.tagName.toLowerCase();
+    if (ACTIVE_ELEMENTS.has(tag) || (tag === 'meta' && (
+      readAttribute(child, 'http-equiv') !== undefined || readAttribute(child, 'charset') !== undefined
+    ))) {
+      defaultTreeAdapter.detachNode(child);
+      continue;
+    }
+    const href = tag === 'a' || tag === 'area' ? readHttpLink(readAttribute(child, saved ? SNAPSHOT_LINK : 'href')) : undefined;
+    const password = tag === 'input' && readAttribute(child, 'type')?.toLowerCase() === 'password';
+    child.attrs = child.attrs.filter(({ name, value }) => {
+      if (/^on/iu.test(name) || ACTIVE_ATTRIBUTES.has(name) || name === SNAPSHOT_LINK) return false;
+      if (name === 'href') {
+        return child.namespaceURI === 'http://www.w3.org/2000/svg' && tag !== 'a'
+          && (value.startsWith('#') || (tag === 'image' && isInlineImage(value)));
+      }
+      if (name === 'src') return (tag === 'img' || tag === 'input') && isInlineImage(value);
+      if (name === 'poster' || name === 'background') return isInlineImage(value);
+      if (password && name === 'value') return /^\u2022*$/u.test(value);
+      return true;
+    });
+    if (href) child.attrs.push({ name: SNAPSHOT_LINK, value: href });
+    if (child.namespaceURI === 'http://www.w3.org/1999/xhtml') {
+      let freezeAttribute: 'readonly' | 'disabled' | undefined;
+      if (tag === 'textarea') freezeAttribute = 'readonly';
+      if (tag === 'button' || tag === 'select') freezeAttribute = 'disabled';
+      if (tag === 'input') {
+        const type = readAttribute(child, 'type')?.toLowerCase() || 'text';
+        freezeAttribute = READONLY_INPUT_TYPES.has(type) ? 'readonly' : 'disabled';
+      }
+      if (freezeAttribute && readAttribute(child, freezeAttribute) === undefined) {
+        child.attrs.push({ name: freezeAttribute, value: '' });
+      }
+    }
+    sanitizeSnapshotChildren(child, saved);
+  }
+}
+
+function snapshotDocument(html: string, saved: boolean): string {
+  const document = parseHtml(html);
+  sanitizeSnapshotChildren(document, saved);
+  const head = findElement(findElement(document, 'html'), 'head');
+  const prependMeta = (attributes: Element['attrs']) => {
+    const meta = defaultTreeAdapter.createElement('meta', head.namespaceURI, attributes);
+    if (head.childNodes[0]) defaultTreeAdapter.insertBefore(head, meta, head.childNodes[0]);
+    else defaultTreeAdapter.appendChild(head, meta);
+  };
+  prependMeta([{ name: 'http-equiv', value: 'Content-Security-Policy' }, { name: 'content', value: SNAPSHOT_CSP }]);
+  prependMeta([{ name: 'charset', value: 'utf-8' }]);
+  return document.childNodes.some(node => node.nodeName === '#documentType')
+    ? serialize(document)
+    : '<!DOCTYPE html>' + serialize(document);
+}
+
+/** Store only the by-value, powerless document, including the policy used when the HTML is exported. */
+export function prepareArtifactVisualSnapshotV1(html: string): ArtifactHtmlBundleV1 {
+  return {
+    ...artifactHtmlBundleFromBodyV1(snapshotDocument(html, false)),
+    requestedCapabilities: { network: 'none' },
+    inert: true,
+  };
+}
+
+function readSnapshotHtml(bundle: ArtifactHtmlBundleV1): string {
+  return new TextDecoder('utf-8', { fatal: true }).decode(decodeBase64(bundle.files[bundle.entrypoint].contentBase64));
+}
+
+/** The stored declaration narrows authority; it never grants trust to the saved markup. */
+function buildInertArtifactHtmlDocumentV1(bundle: ArtifactHtmlBundleV1): string {
+  return snapshotDocument(readSnapshotHtml(bundle), true);
+}
+
+function collapseWords(value: string): string {
+  return value.replace(/\s+/gu, ' ').trim();
+}
+
+/** Characters that turn the direction of the text around them. */
+const DIRECTION_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
+
+/** What a page says about itself (`<meta name="description">`), as one plain line; null when it says nothing. */
+export function readArtifactHtmlDescriptionV1(bundle: ArtifactHtmlBundleV1): string | null {
+  const head = findElement(findElement(parseHtml(readSnapshotHtml(bundle)), 'html'), 'head');
+  for (const node of head.childNodes) {
+    if (!defaultTreeAdapter.isElementNode(node) || node.tagName !== 'meta'
+      || readAttribute(node, 'name')?.toLowerCase() !== 'description') continue;
+    const line = collapseWords((readAttribute(node, 'content') ?? '').replace(DIRECTION_CONTROLS, '').replace(/\p{Cc}/gu, ' '));
+    if (line) return line;
+  }
+  return null;
+}
+
+/** Derive words and explicit link destinations from the same document the person previews. */
+export function projectArtifactVisualSnapshotWordsV1(bundle: ArtifactHtmlBundleV1): {
+  text: string;
+  links: readonly { label: string; href: string }[];
+} {
+  const document = parseHtml(readSnapshotHtml(bundle));
+  const words: string[] = [];
+  const links: { label: string; href: string }[] = [];
+
+  const visit = (parent: ParentNode): void => {
+    for (const node of parent.childNodes) {
+      if (defaultTreeAdapter.isTextNode(node)) {
+        words.push(node.value.replace(/\s+/gu, ' '));
+        continue;
+      }
+      if (!('tagName' in node) || ACTIVE_ELEMENTS.has(node.tagName) || NON_WORD_ELEMENTS.has(node.tagName)
+        || readAttribute(node, 'hidden') !== undefined || readAttribute(node, 'aria-hidden') === 'true'
+        || (node.tagName === 'option' && readAttribute(node, 'selected') === undefined)) continue;
+
+      const hardBreak = WORD_BREAK_ELEMENTS.has(node.tagName);
+      if (hardBreak) words.push('\n');
+      const start = words.length;
+      const image = node.tagName === 'img' || node.tagName === 'image' || node.tagName === 'area';
+      if (image) words.push(' ', readAttribute(node, 'alt') ?? readAttribute(node, 'aria-label') ?? '', ' ');
+      else if (node.tagName === 'input') {
+        if (!NON_WORD_INPUT_TYPES.has(readAttribute(node, 'type')?.toLowerCase() ?? 'text')) {
+          words.push(' ', readAttribute(node, 'value') ?? '', ' ');
+        }
+      } else if (readAttribute(node, 'role') === 'img') {
+        words.push(' ');
+        visit(node);
+        if (words.length === start + 1) words.push(readAttribute(node, 'aria-label') ?? '');
+        words.push(' ');
+      } else {
+        visit(node);
+      }
+      if (node.tagName === 'a' || node.tagName === 'area') {
+        const href = readHttpLink(readAttribute(node, SNAPSHOT_LINK));
+        if (href) links.push({ label: collapseWords(words.slice(start).join('')) || href, href });
+      }
+      if (node.tagName === 'td' || node.tagName === 'th') words.push('\t');
+      if (hardBreak) words.push('\n');
+    }
+  };
+
+  visit(findElement(findElement(document, 'html'), 'body'));
+  return {
+    text: words.join('').replace(/[ ]*\t[ ]*/gu, '\t').replace(/[ \t]*\n[ \t]*/gu, '\n')
+      .replace(/\n+/gu, '\n').replace(/ {2,}/gu, ' ').trim(),
+    links,
+  };
 }

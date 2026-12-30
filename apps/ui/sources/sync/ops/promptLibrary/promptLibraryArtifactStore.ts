@@ -1,10 +1,8 @@
-import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type {
   PromptLibraryArtifactStore,
   PromptLibraryStoredArtifact,
 } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
-import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
@@ -16,7 +14,6 @@ import type { ArtifactFolderActionPortV1 } from '@happier-dev/protocol/prompts/l
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { throwIfAborted } from '@/utils/runtime/abortSignals';
-import { randomUUID } from '@/platform/randomUUID';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
@@ -37,6 +34,11 @@ function readCompleteAccountArtifactInventory(scope: ServerAccountScope, kinds?:
   // Loaded membership can still contain a refused matching header observation.
   if (!rows.every(artifact => artifact.isDecrypted && artifact.rawHeader && artifact.access !== undefined)) return null;
   return kinds ? rows.filter(artifact => typeof artifact.rawHeader?.kind === 'string' && kinds.includes(artifact.rawHeader.kind)) : rows;
+}
+
+/** A Home names a person's Artifact by Account id and a Team's by its typed owner; the library reads one owner. */
+function readLibraryItemOwner(row: Readonly<{ owner?: PromptLibraryStoredArtifact['owner']; ownerAccountId?: string }>) {
+  return row.owner ?? (row.ownerAccountId ? { kind: 'account' as const, accountId: row.ownerAccountId } : undefined);
 }
 
 /** Keep reads and the writes they derive in one exact Home/Account lifetime. */
@@ -72,6 +74,7 @@ export async function withUiPromptLibraryArtifactStore<T>(
 type QualifiedArtifactHeader = Readonly<{
   header: Readonly<Record<string, unknown>>;
   access: PromptLibraryStoredArtifact['access'];
+  authoredBy?: PromptLibraryStoredArtifact['authoredBy'];
 }> | null;
 
 /** A preparation owns these qualified reads and discards them when it finishes. */
@@ -144,7 +147,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
         const artifact = result?.value;
         if (!artifact?.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
           throw artifactContentUnavailable(artifact);
-        return { header: artifact.rawHeader, access: artifact.access };
+        return { header: artifact.rawHeader, access: artifact.access, authoredBy: artifact.authoredBy };
       })));
     }
     return Promise.allSettled(locations.map(async location => {
@@ -202,6 +205,7 @@ export function createUiPromptLibraryArtifactStore(
     id: artifact.artifactId, revision: artifact.revision, header: artifact.header,
     body: typeof artifact.body === 'string' ? artifact.body : null,
     ...(artifact.provenance ? { provenance: artifact.provenance } : {}),
+    ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
     owned: artifact.access === 'owner', access: artifact.access,
     ...(artifact.owner ? { owner: artifact.owner } : {}),
     ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
@@ -213,6 +217,7 @@ export function createUiPromptLibraryArtifactStore(
     serverId: account.serverId,
     matchesServerId: serverId => areServerProfileIdentifiersEquivalent(serverId, account.serverId),
     assertCurrent: account.assertCurrent,
+    readLibraryItem: async (id, signal) => storedArtifact(await account.readArtifactContent(id, { signal, prepareRecipientKeys: false })),
     readCatalog: (signal, key = 'folders') => readPromptLibraryCatalogInCapturedAccount(account, signal, key),
     writeRecord: async (input, signal) => {
       const { writePromptLibraryRecordAndPublishInContext } = await import('@/sync/api/account/apiPromptLibraryCatalog');
@@ -234,7 +239,7 @@ export function createUiPromptLibraryArtifactStore(
   } : undefined;
   return {
     ...(organization ? { organization } : {}),
-    ...(account ? { readMany: async (ids: readonly string[], options?: Readonly<{ signal?: AbortSignal }>) => {
+    ...(account ? { readMany: async (ids: readonly string[], options?: Parameters<PromptLibraryArtifactStore['read']>[1]) => {
       throwIfAborted(options?.signal);
       const results = await account.readArtifactContents(ids, options);
       account.assertCurrent(); throwIfAborted(options?.signal);
@@ -255,6 +260,7 @@ export function createUiPromptLibraryArtifactStore(
           throw Object.assign(new Error('content_unavailable'), { code: 'content_unavailable' });
         return { id: artifact.id, header: artifact.rawHeader, body: null,
           revision: { headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion },
+          ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
           ...(artifact.provenance ? { provenance: artifact.provenance } : {}), owned: artifact.access === 'owner', access: artifact.access,
           owner: artifact.owner, ownerDisplayName: artifact.ownerDisplayName };
       }));
@@ -264,39 +270,12 @@ export function createUiPromptLibraryArtifactStore(
       const artifact = await (account ? account.readArtifactContent(id, options) : artifacts.read(id, options));
       return storedArtifact(artifact);
     },
-    create: async ({ creationSource, ...input }) => {
+    create: async input => {
       throwIfAborted(input.signal);
-      if (creationSource !== undefined) {
-        if (!account) throw artifactContentUnavailable();
-        const identity = await withActionAccountRequestSignal(account, input.signal, async signal => {
-          const { accountMode, encryption } = await account.resolveAccountEncryption(signal);
-          if (accountMode === 'plain') return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, null);
-          if (!encryption) throw artifactContentUnavailable();
-          const readHistory = encryption.createAccountContentHistoryReader(signal);
-          if (!readHistory) {
-            return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, encryption.getContentPrivateKey());
-          }
-          // Copy IDs keep their original key across recovery-key replacement. The current Artifact codec still owns writes.
-          const history = await readHistory();
-          try {
-            account.assertCurrent();
-            throwIfAborted(signal);
-            if (!history) throw artifactContentUnavailable();
-            return deriveAccountPrivateArtifactCreateIdentityV1(account.accountId, creationSource, history.legacyContentKey);
-          } finally {
-            clearRecoverySelectedResealHistory(history);
-          }
-        });
-        const created = await account.createArtifactDocument({ ...input, ...identity });
-        return { artifactId: created.artifactId, revision: created.revision, acknowledgedBody: created.artifact.body };
-      }
-      const artifactId = randomUUID();
-      if (account) {
-        const created = await account.createArtifactDocument({ ...input, artifactId });
-        return { artifactId: created.artifactId, revision: created.revision };
-      }
-      await artifacts.create({ ...input, artifactId });
-      return artifactId;
+      if (!account) throw artifactContentUnavailable();
+      const created = await account.createArtifactDocument(input);
+      return { artifactId: created.artifactId, revision: created.revision,
+        ...(input.creationSource === undefined ? {} : { acknowledgedBody: created.artifact.body }) };
     },
     update: async (input) => {
       throwIfAborted(input.signal);
@@ -336,7 +315,8 @@ export function createUiPromptLibraryArtifactStore(
           items: rows.map(artifact => ({ artifactId: artifact.id,
             header: artifact.isDecrypted ? artifact.rawHeader ?? {} : {},
             provenance: artifact.provenance, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion,
-            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, access: artifact.access })),
+            createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, access: artifact.access,
+            owner: readLibraryItemOwner(artifact), ownerDisplayName: artifact.ownerDisplayName })),
           options,
           encodeCursor: item => account.encodeArtifactListCursor(item),
         });
@@ -344,7 +324,7 @@ export function createUiPromptLibraryArtifactStore(
         return { items: page.items.map(item => ({ id: item.artifactId, header: item.header,
           ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
           ...(item.provenance ? { provenance: item.provenance } : {}),
-          updatedAtMs: item.updatedAt, owned: item.access === 'owner' })), coverage: 'complete',
+          updatedAtMs: item.updatedAt, owned: item.access === 'owner', owner: readLibraryItemOwner(item), ownerDisplayName: item.ownerDisplayName })), coverage: 'complete',
           ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
       }
       const page = account ? await listArtifactHeadersV1({
@@ -359,7 +339,7 @@ export function createUiPromptLibraryArtifactStore(
           ...(item.bodyVersion === undefined ? {} : { revision: { headerVersion: item.headerVersion, bodyVersion: item.bodyVersion } }),
           ...(item.provenance ? { provenance: item.provenance } : {}),
           updatedAtMs: item.updatedAt,
-          owned: item.access === 'owner', owner: item.owner, ownerDisplayName: item.ownerDisplayName,
+          owned: item.access === 'owner', owner: readLibraryItemOwner(item), ownerDisplayName: item.ownerDisplayName,
         })),
         coverage: page.coverage === 'partial' || page.items.some(
           (item) => Object.keys(item.header).length === 0,

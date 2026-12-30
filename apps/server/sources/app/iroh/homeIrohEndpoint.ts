@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { IrohError } from '@happier-dev/iroh-native/node';
 import { parseIrohEndpointDescriptorV1, type IrohEndpointDescriptorV1 } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 import { resolveHomeIrohEndpointKeyPath } from '@happier-dev/cli-common/firstPartyRuntime/server';
-import { resolveBoundServerListener, type BoundServerListener } from '@/app/runtime/startupReceipt';
+import { resolveBoundServerListener, resolveConfiguredApiListenPort, type BoundServerListener } from '@/app/runtime/startupReceipt';
 import { resolveConfiguredCanonicalServerUrl } from '@/app/serverUrls/effectiveServerUrls';
 import { log } from '@/utils/logging/log';
 import { readHomeIrohEndpointConfigFromEnv, type HomeIrohEndpointEnvConfig } from './homeIrohEndpointConfig';
@@ -25,7 +25,7 @@ import {
  *
  *   existing startApi listener -> one persistent Iroh endpoint (keyed by the
  *   canonical runtime layout key) -> one Home acceptor fixed to
- *   127.0.0.1:<actual Fastify port> -> published descriptor snapshot.
+ *   127.0.0.1:<private HTTP ingress port> -> published descriptor snapshot.
  *
  * Fail-closed contract: invalid explicit Iroh config, missing canonical auth
  * audience, continuity/key loss, endpoint identity drift, native config
@@ -87,9 +87,8 @@ const UNAVAILABLE_STATE: HomeIrohEndpointState = { status: 'unavailable', snapsh
 const RETIRED_STATE: HomeIrohEndpointState = { status: 'retired', snapshot: null, failureReason: null };
 
 /**
- * Derives the Iroh acceptor target port from the actual bound Fastify
- * listener. The target host is always the fixed 127.0.0.1 loopback, never the
- * listen host; a missing/unusable port fails the composition closed.
+ * Reads the bound API listener port, whose number the Home prefers for UDP.
+ * The acceptor forwards traffic to a separate private HTTP ingress.
  */
 export function resolveHomeIrohAcceptorPort(
     api: { server: { address(): AddressInfo | string | null } },
@@ -225,8 +224,10 @@ async function runRelease(owned: OwnedHomeIrohNativeEndpoint): Promise<void> {
 
 export type EnsureHomeIrohEndpointParams = Readonly<{
     env: ServerConfigEnv;
-    /** Actual bound Fastify port (`resolveHomeIrohAcceptorPort`), or null when unavailable. */
+    /** Private HTTP ingress for the native acceptor. */
     apiPort: number | null;
+    /** Bound public API listener port for the native UDP sockets. */
+    preferredUdpPort?: number;
     /** Canonical outer descriptor continuity selected by the server lifecycle. */
     continuityStore?: HomeConnectionDescriptorContinuityStore;
     /**
@@ -380,6 +381,7 @@ export async function materializeHomeIrohEndpointDescriptor(
         config,
         canonicalServerUrl,
         keyPath,
+        preferredUdpPort: resolveConfiguredApiListenPort(params.env),
         continuityStore: params.continuityStore,
     });
     if (provisioned.kind === 'terminal') {
@@ -594,6 +596,7 @@ async function provisionHomeIrohEndpoint(params: Readonly<{
     config: HomeIrohEndpointEnvConfig;
     canonicalServerUrl: string;
     keyPath: string;
+    preferredUdpPort?: number;
     continuityStore?: HomeConnectionDescriptorContinuityStore;
 }>): Promise<ProvisionHomeIrohEndpointResult> {
     const continuityStore = params.continuityStore
@@ -639,8 +642,10 @@ async function provisionHomeIrohEndpoint(params: Readonly<{
 
     let created: { endpointHandle: string; endpointId: string };
     try {
+        const port = params.preferredUdpPort ?? 0;
         const endpointHandle = await params.native.createEndpoint({
             keyPath: params.keyPath,
+            ...(Number.isInteger(port) && port > 0 && port <= 65535 ? { preferredUdpPort: port } : {}),
             relayPolicy: params.config.relayPolicy,
             relayUrls: params.config.relayUrls,
             capProfile: 'homeInteractive',
@@ -712,7 +717,7 @@ async function runEnsure(params: EnsureHomeIrohEndpointParams, admittedEpoch: nu
         return failed('canonical_server_url_missing');
     }
 
-    // (3) The actual bound API port; the acceptor target host is fixed loopback.
+    // (3) The private HTTP ingress port; the acceptor target host is fixed loopback.
     const apiPort = params.apiPort;
     if (apiPort === null || !Number.isInteger(apiPort) || apiPort < 1 || apiPort > 65535) {
         return failed('api_listen_port_unavailable');
@@ -742,11 +747,12 @@ async function runEnsure(params: EnsureHomeIrohEndpointParams, admittedEpoch: nu
         config,
         canonicalServerUrl,
         keyPath,
+        preferredUdpPort: params.preferredUdpPort,
         continuityStore: params.continuityStore,
     });
     if (provisioned.kind === 'terminal') return provisioned.state;
 
-    // (12) One acceptor, fixed to the loopback target and the bound API port.
+    // (12) One acceptor, fixed to the private HTTP ingress.
     const acceptor = await provisioned.native.startHomeAcceptor({
         endpointHandle: provisioned.endpointHandle,
         targetHost: HOME_IROH_ACCEPTOR_TARGET_HOST,

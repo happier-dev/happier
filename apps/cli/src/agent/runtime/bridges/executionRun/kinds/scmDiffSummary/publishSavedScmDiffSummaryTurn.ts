@@ -1,7 +1,7 @@
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ScmComparisonSchema, type ScmComparison } from '@happier-dev/protocol/scm/comparison';
 import { ScmDiffSummaryFailureReasonCodeSchema, ScmDiffSummaryGenerateOutputSchema, ScmDiffSummaryMetadataSchema } from '@happier-dev/protocol/scm/diffSummary';
-import type { ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryResultResponse } from '@happier-dev/protocol';
+import type { ScmDiffSummaryGenerateOutput, ScmDiffSummaryOutputKind, ScmDiffSummaryResultFailure, ScmDiffSummaryResultResponse } from '@happier-dev/protocol';
 import { ScmDiffSummaryPublicationReceiptSchema } from '@happier-dev/protocol/scm/diffSummaryResult';
 import type {
   ExecutionRunProfileDiagnostic, ExecutionRunProfileStartParams, ExecutionRunProfileTurnCompleteParams, ExecutionRunProfileBoundedCompleteResult,
@@ -122,7 +122,8 @@ export async function publishSavedScmDiffSummaryTurn(params: ExecutionRunProfile
   if (saved.result.output.runId && saved.result.output.runId !== params.start.runId) return null;
   // The native initial turn may omit input IDs, but onStarted already admitted
   // its revision. Completion never grants itself authority at a newer revision.
-  const inputIds = params.inputIds?.length ? params.inputIds : [readInitialScmDiffSummaryInputId(params.start)];
+  const initialInputId = readInitialScmDiffSummaryInputId(params.start);
+  const inputIds = params.inputIds?.length ? params.inputIds : [initialInputId];
   const pending = await scmDiffSummaryResultStore.readInput({ ...saved.scope, inputIds });
   if (!pending) return null;
   if (!pending.outputs.length) {
@@ -143,41 +144,51 @@ export async function publishSavedScmDiffSummaryTurn(params: ExecutionRunProfile
   const parsed = parseDiffSummaryModelOutput(params.rawText, pending.reviewExplanation
     ? { comparison: saved.result.output.comparison!, requestedOutputs: pending.outputs, allowReviewExplanation: true } : undefined,
     pending.stopIds ? saved.result.output.outputs?.walkthrough?.value : undefined);
-  if (!parsed) {
-    if (pending.stopIds) {
-      await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
-      return publicationNotice(saved.scope, { success: false, errorCode: 'invalid_output',
-        error: 'The selected-stop refinement did not return valid walkthrough output.' }, saved.result.output, pending.outputs);
+  const hasPriorPublication = params.previousStructuredMeta !== undefined
+    && Object.values(saved.result.output.outputs ?? {}).some((output) => output?.state !== 'pending');
+  let rejectedPublication: ScmDiffSummaryResultFailure | undefined;
+  if (parsed) {
+    const modelId = readScmDiffSummaryProducerModelId(params.start);
+    const comparison = saved.result.output.comparison!;
+    const response = await scmDiffSummaryResultStore.publish({ ...saved.scope, inputId: pending.inputId, modelOutput: parsed,
+      runId: params.start.runId, generatedAtMs: params.finishedAtMs,
+      ...(modelId ? { modelId } : {}),
+      ...(!pending.stopIds && !pending.reviewExplanation ? { outputEnvelope: {
+        analysis: (() => {
+          const supplied = readScmDiffSummaryAvailableRefs(saved.admittedComparison);
+          const suppliedSet = new Set(supplied);
+          return { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
+            remainingChangeRefs: comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id))
+              .filter(ref => !suppliedSet.has(ref)) };
+        })(),
+        producer: buildScmDiffSummaryTurnProducer(params),
+      } } : {}) });
+    if (response.success || response.errorCode !== 'invalid_output'
+      || pending.stopIds || pending.inputId !== initialInputId || !hasPriorPublication) {
+      if (!response.success) await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
+      return publicationNotice(saved.scope, response, saved.result.output, pending.outputs);
     }
-    const hasPriorPublication = params.previousStructuredMeta !== undefined
-      && Object.values(saved.result.output.outputs ?? {}).some((output) => output?.state !== 'pending');
-    if (!hasPriorPublication) {
-      const completion = complete(currentParams, parsed);
-      if (completion) {
-        const response = await scmDiffSummaryResultStore.publishProgress({ ...saved.scope, expectedRevision: pending.baseRevision,
-          inputId: pending.inputId, output: ScmDiffSummaryGenerateOutputSchema.parse(completion.toolResultOutput) });
-        await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
-        return publicationNotice(saved.scope, response, saved.result.output, pending.outputs, completion);
-      }
-    }
-    await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
-    return null;
+    rejectedPublication = response;
   }
-  const modelId = readScmDiffSummaryProducerModelId(params.start);
-  const comparison = saved.result.output.comparison!;
-  const response = await scmDiffSummaryResultStore.publish({ ...saved.scope, inputId: pending.inputId, modelOutput: parsed,
-    runId: params.start.runId, generatedAtMs: params.finishedAtMs,
-    ...(modelId ? { modelId } : {}),
-    ...(!pending.stopIds && !pending.reviewExplanation ? { outputEnvelope: {
-      analysis: (() => {
-        const supplied = readScmDiffSummaryAvailableRefs(saved.admittedComparison);
-        const suppliedSet = new Set(supplied);
-        return { suppliedChangeRefs: supplied, analysedChangeRefs: supplied,
-          remainingChangeRefs: comparison.inventory.files.flatMap(file => file.occurrences.map(change => change.id))
-            .filter(ref => !suppliedSet.has(ref)) };
-      })(),
-      producer: buildScmDiffSummaryTurnProducer(params),
-    } } : {}) });
-  if (!response.success) await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
-  return publicationNotice(saved.scope, response, saved.result.output, pending.outputs);
+
+  if (pending.stopIds) {
+    await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
+    return publicationNotice(saved.scope, { success: false, errorCode: 'invalid_output',
+      error: 'The selected-stop refinement did not return valid walkthrough output.' }, saved.result.output, pending.outputs);
+  }
+  const completion = complete(currentParams, null);
+  if (completion) {
+    const failure = ScmDiffSummaryGenerateOutputSchema.parse(completion.toolResultOutput);
+    // A retry only changes the outcome of its admitted outputs. Keep the saved work and its evidence.
+    const output = hasPriorPublication ? ScmDiffSummaryGenerateOutputSchema.parse({ ...saved.result.output,
+      outputs: { ...saved.result.output.outputs, ...Object.fromEntries(pending.outputs.map(kind => [kind, failure.outputs?.[kind]])) },
+    }) : failure;
+    const response = await scmDiffSummaryResultStore.publishProgress({ ...saved.scope, expectedRevision: pending.baseRevision,
+      inputId: pending.inputId, output, ...(hasPriorPublication ? { preserveUndo: true } : {}) });
+    await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
+    return publicationNotice(saved.scope, response.success ? response : rejectedPublication ?? response,
+      saved.result.output, pending.outputs, completion);
+  }
+  await scmDiffSummaryResultStore.abandonInput({ ...saved.scope, inputId: pending.inputId });
+  return null;
 }

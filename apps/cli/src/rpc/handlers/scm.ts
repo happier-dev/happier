@@ -407,7 +407,8 @@ export function registerScmHandlers(
                         const execute = () => scmRpcOperationContextStorage.run(
                             { context: operationContext, workingDirectory: scoped?.cwd ?? workingDirectory, accessPolicy,
                                 ...(isCustodian && scoped && !managed ? { repositoryPolicy: machinePolicy } : {}),
-                                ...(managedProject ? { managedProject } : {}) },
+                                ...(managedProject ? { managedProject } : {}),
+                                ...(managed ? { managedWorkspaceSourceId: selected.id } : {}) },
                             () => handler((unwrapTarget ? semanticInput : request) as TRequest, operationContext));
                         // Captured comparisons are kept per Account: a direct request reads those of the person admission named.
                         const accountId = custody.authorization?.binding.accountId ?? context?.machineAdmission?.actorAccountId;
@@ -447,8 +448,8 @@ export function registerScmHandlers(
                         await preparation;
                     }));
                     const prepared = preparation ? await preparation : undefined;
-                    if (removed.success) prepared?.settle('deleted');
-                    return { ok: true, result: removed };
+                    const removedWorkspace = removed.success ? prepared?.settle('deleted') : null;
+                    return { ok: true, result: removedWorkspace ? { ...removed, removedWorkspace } : removed };
                 },
             }, ingress);
             if (!result.ok) throw createRpcCallError({ error: result.error, errorCode: result.errorCode,
@@ -528,10 +529,18 @@ export function registerScmHandlers(
             // holds no Account credentials and acts with the folder owner's own OS powers, nobody else's.
             if (deps?.admittedLocalRepositoryOperation && isScmLocalRepositoryRpcMethod(method) && isScmActionId(actionId)) return { accepted: false,
                 response: await executeScmActionOperation({ actionId, input, ...routeBase, rpcCompatibility: true }) };
-            // A folder on a server: the scoped registrar admitted this read and selected that server.
-            const managed = actionId === 'scm.blame.get' ? ManagedWorkspaceScmRpcRequestV1Schema.safeParse(input).data : undefined;
-            if (managed) return { accepted: false,
-                response: await executeScmActionOperation({ actionId: 'scm.blame.get', input: managed.input, ...routeBase, rpcCompatibility: true }) };
+            // The scoped registrar has admitted this managed guest and selected its WorkspaceSource.
+            const managed = actionId === 'scm.blame.get' || actionId === 'scm.diffSummary.capture' || actionId === 'scm.diff.file'
+                ? ManagedWorkspaceScmRpcRequestV1Schema.safeParse(input).data : undefined;
+            if (managed && actionId === 'scm.blame.get') return { accepted: false,
+                response: await executeScmActionOperation({ actionId, input: managed.input, ...routeBase, rpcCompatibility: true }) };
+            if (managed && (actionId === 'scm.diffSummary.capture' || actionId === 'scm.diff.file')
+                && managed.input && typeof managed.input === 'object'
+                && (actionId === 'scm.diffSummary.capture' || 'captured' in managed.input)) {
+                return { accepted: false, response: await executeScmActionOperation({
+                    actionId, input: { ...managed.input, workspace: managed.target }, ...routeBase, rpcCompatibility: true,
+                }) };
+            }
             if (actionId !== 'scm.diff.file') return { accepted: true, input };
             // The scoped registrar already admitted the target. Preserve its
             // envelope for captured evidence's canonical Action admission.

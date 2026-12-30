@@ -493,16 +493,23 @@ The person reviews and submits the resulting editable New Session draft.
 If the App is unavailable, the Action returns a typed client error.
 
 In unreleased 0.3, your plugin can also work with its saved Account data on a computer
-that another person shared, for someone whose Account is encrypted. That computer can't open
-the Account. Declare one Account Action with `surfaces: ['plugin']`, `execution.invokingUi: true`
+that another person shared, including when their Account is encrypted and that computer can't
+open it. Declare one Account Action with `surfaces: ['plugin']`, `execution.invokingUi: true`
 and `execution.requestDataFor`, which lists your `actions`, `resources` and
 `serviceLaunchEnvironments` that need saved data. The person's App runs it before each of them and
-expects `{ kv, rows, secrets }`, each optional: the Account KV keys, the Collection rows
-(`{ collectionId, rowId }`) and the Saved Secret references to send along. There, your work can
-read them, and change the keys and rows one at a time; queries, batches and sharing aren't
-available. The App saves the changes afterwards. If the person changed the same key or row
-meanwhile, theirs stays and they are told. If an Action needs nothing of that computer, answer
-`{ result }` instead: the finished result of that Action, and nothing is sent. The naming Action
+expects `{ kv, rows, secrets, queries }`, each optional. For an encrypted Account, `kv`, `rows`
+(`{ collectionId, rowId }`) and `secrets` name the data to send. The App saves changes to the sent
+keys and rows afterwards. If the person changed the same key or row meanwhile, theirs stays and
+they are told.
+
+Use `queries: [collectionId]` to let the computer list the person's own or shared rows from
+that Collection during this request. The App can return fewer rows than requested to fit the
+connection. Follow the returned cursor to read the next page.
+
+Save several rows together with the Collection's `batch` method and manage sharing with its
+`sharing` methods in your plugin's App Action (`execution.invokingUi: true`). The naming
+Action can run those operations in the person's Account and answer `{ result }` with the
+finished Action result. The naming Action
 also gets the asked `computer`, and `agentCaller` and `authority` of whoever asked for the work, so
 you can decide differently for an Agent. It doesn't run when the person's settings say Off or Ask.
 When an Agent on that computer calls one of the listed Actions and it needs saved data, the person is
@@ -1137,6 +1144,11 @@ the Session has a recorded explicit Stop hold. Use it to show the held state
 before confirming a Send. With an ordinary process exit or an unavailable hold
 record, the field is absent.
 
+In 0.3 development source, `SessionStateV1.settled` is `true` when the Session's
+latest turn completed and none of the Sessions it manages still works, whether or
+not the viewer has read the answer. The field is absent in every other case,
+also when that isn't known.
+
 In 0.3 development source, title-only readers can skip transcript activity and
 select just the title. Keep the selector stable across renders:
 
@@ -1190,7 +1202,7 @@ at its normal text size.
 |---|---|
 | `readSession(sessionId)` | Returns the Session's current state, or `null` for confirmed absence or denied access. A failed hydration rejects with its error code and retryability; it does not imply that the Session is missing. |
 | `watchSession(sessionId, listener)` | Subscribes to changes. It uses the same acknowledged-async setup and bounded `invalidated` signal as `watchResource`. After each `invalidated` event, re-read with `readSession`. An `error` event means the Session became unreachable. |
-| `respondToSessionPermission({ sessionId, requestId, answer })` | Answers one pending permission request with `allowOnce`, `allowForSession` or `deny`. |
+| `respondToSessionPermission({ sessionId, requestId, requestCreatedAt, answer })` | Answers one pending permission request with `allowOnce`, `allowForSession` or `deny`. Pass the displayed request's `createdAtMs` so Home can hold the answer for that request if the computer disconnects. |
 
 ```tsx
 import { Button, Text, usePluginHostApi, useSessionState } from '@happier-dev/plugin-ui';
@@ -1207,7 +1219,10 @@ function AgentStep({ sessionId }: { sessionId: string }) {
     <Button
       key={answer}
       title={answer}
-      onPress={() => host.respondToSessionPermission({ sessionId, requestId: request.requestId, answer })}
+      onPress={() => host.respondToSessionPermission({
+        sessionId, requestId: request.requestId, answer,
+        ...(request.createdAtMs === undefined ? {} : { requestCreatedAt: request.createdAtMs }),
+      })}
     />
   ));
 }

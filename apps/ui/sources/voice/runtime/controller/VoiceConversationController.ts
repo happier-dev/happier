@@ -10,9 +10,10 @@ import type {
   VoiceRealtimeToolCallV1,
   VoiceTranscriptCanonicalEventV1,
 } from '@happier-dev/protocol/voice/realtime/events';
-import type {
-  VoiceConnectionCloseReason,
-  VoiceRealtimeTransportEvent,
+import {
+  readInboundVoiceControl,
+  type VoiceConnectionCloseReason,
+  type VoiceRealtimeTransportEvent,
 } from '@/voice/runtime/connection/VoiceRealtimeConnection';
 import type {
   VoicePlaybackInterruptionMode,
@@ -27,6 +28,7 @@ import {
   type VoiceTurnControlAction,
 } from '@/voice/runtime/protocol/VoiceTurnControlCapabilities';
 import { VOICE_RUNTIME_CONFIG_DEFAULTS } from '@/voice/runtime/voiceRuntimeConfigDefaults';
+import { createAbortRacer } from '@/voice/agent/voiceAgentAbort';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { SpokenActionTurnOrigin } from '@/voice/tools/executeSpokenAction';
@@ -65,7 +67,9 @@ export type VoiceConversationToolBarrier = Readonly<{
     personTurnSeq?: number;
     /** Aborts when the person stops this reply. */
     stopSignal?: AbortSignal;
+    deferredReplyStopSignal?: AbortSignal;
   }>): Promise<Readonly<{ status: 'submitted' | 'cancelled' | 'failed' }>>;
+  answerSpokenApproval?(text: string, personTurnSeq: number, signal: AbortSignal): Promise<void>;
   /** Terminal response/attempt cancellation. */
   cancel(responseId: string): void;
   dispose(): void;
@@ -123,7 +127,7 @@ export type VoiceConversationControllerDeps = Readonly<{
     event: VoiceTranscriptCanonicalEventV1;
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
-  onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
+  onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal, reason?: 'reconnect'): Promise<boolean>;
   /** Told at once and never waited for: the person's next words must not queue behind it. */
   onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
   onPersonTurnFinished?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
@@ -241,6 +245,7 @@ export type VoiceConversationController = Readonly<{
   getOwnedControlSessionId(): string | null;
   /** Existing attempt identity for a current owner-scoped side effect. */
   getOwnedAttemptId(): number | null;
+  waitForCurrentReconnect(controlSessionId: string): Promise<void>;
   requestReconnect(): Promise<boolean>;
   playbackCursorMs(): number | null;
   beginOutputInterruptionCandidate(): VoicePlaybackInterruptionMode;
@@ -303,6 +308,8 @@ type Attempt = {
   activeToolResponseIds: Set<string>;
   /** The person's Stop of each reply; an aborted one is a stopped reply. */
   responseStops: Map<string, AbortController>;
+  /** Full Stop also withdraws answers still waiting across a provider reconnect. */
+  deferredReplyStop: AbortController;
   toolTasks: Set<Promise<void>>;
   inputCommitRequired: boolean;
   heldInputControls: Extract<VoiceRealtimePreparation, Readonly<{ kind: 'prepared' }>>['session']['heldInput'];
@@ -354,6 +361,11 @@ function readResponseStop(attempt: Attempt, responseId: string): AbortController
 
 function isStopped(attempt: Attempt, responseId: string): boolean {
   return attempt.responseStops.get(responseId)?.signal.aborted === true;
+}
+
+function isUnansweredResponse(attempt: Attempt, id: string, input: ResponseInput): boolean {
+  return input.personTurnSeq !== undefined && input.followUp?.isUntold() !== false
+    && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id);
 }
 
 function clearInputOrigins(attempt: Attempt): void {
@@ -497,7 +509,6 @@ export function createVoiceConversationController(
   };
 
   const releaseTerminalOwnership = (attempt: Attempt): void => {
-    attempt.unregisterDecisionLedger();
     attempt.abortController.abort();
     if (current === attempt) current = null;
   };
@@ -545,6 +556,7 @@ export function createVoiceConversationController(
     attempt: Attempt,
     reason: VoiceConnectionCloseReason,
   ): Promise<void> => {
+    attempt.unregisterDecisionLedger();
     void attempt.heldInput?.cancel().catch(() => undefined);
     disposeToolBarrier(attempt);
     clearInputOrigins(attempt);
@@ -667,7 +679,7 @@ export function createVoiceConversationController(
   ): Promise<void> => {
     if (!owns(attempt) || attempt.terminalSettled) return Promise.resolve();
     if (attempt.reconnectPromise) return attempt.reconnectPromise;
-    if (attempt.activeToolResponseIds.size > 0) {
+    if (attempt.activeToolResponseIds.size > 0 || attempt.untoldResults.size > 0) {
       return settleReconnectFailure(attempt, 'voice_tool_result_delivery_unrecoverable');
     }
 
@@ -676,6 +688,15 @@ export function createVoiceConversationController(
     invalidatePendingReadout(attempt);
     void attempt.heldInput?.cancel().catch(() => undefined);
     const previousConnection = attempt.connection;
+    const turn = attempt.currentTurnInput;
+    // The OpenAI transports replay the transcript on reconnect. Keep only a spoken turn that
+    // has not begun an answer or admitted any work. The old response ID belongs to the old carrier.
+    const replyControls = reason === 'reconnect' ? deps.adapter.encodePostInputCommitControls?.() : undefined;
+    const unanswered = replyControls?.length && turn?.origin === 'person' && turn.audioItemId !== undefined && !turn.stopped
+      && !turn.hasToolCalls && ((turn === attempt.pendingResponseInput && attempt.replyAwaited)
+        || [...attempt.responseInputs].some(([id, input]) => turn === input && isUnansweredResponse(attempt, id, input)))
+      ? turn
+      : null;
     try {
       if (reason === 'auth_refresh') {
         let refreshed = false;
@@ -709,6 +730,11 @@ export function createVoiceConversationController(
         try {
           if (reconnectAttempt === 1 && previousConnection) {
             clearInputOrigins(attempt);
+            if (unanswered) {
+              // Keep the pending turn reachable by Stop while the replacement opens.
+              attempt.pendingResponseInput = attempt.currentTurnInput = unanswered;
+              attempt.responseRequested = true;
+            }
             if (attempt.connection === previousConnection) attempt.connection = null;
             await previousConnection.close({ code: 'remote_close' }).catch(() => {});
             await endProviderSession(attempt, 'reconnect');
@@ -803,6 +829,16 @@ export function createVoiceConversationController(
             connection: nextConnection,
             signal: attempt.abortController.signal,
           })));
+          if (unanswered && !unanswered.stopped && owns(attempt) && deps.isSelectionCurrent()) {
+            const sentObservation = await deps.onInputCommitted?.(nextConnection, attempt.abortController.signal, 'reconnect');
+            if (!sentObservation) {
+              for (const event of replyControls ?? []) {
+                if (!owns(attempt) || !deps.isSelectionCurrent() || unanswered.stopped) break;
+                await nextConnection.sendControl(event);
+                attempt.replyAwaited = !unanswered.stopped;
+              }
+            }
+          }
         } catch (error) {
           await nextConnection.close({ code: 'error' }).catch(() => {});
           if (!owns(attempt)) return;
@@ -886,15 +922,17 @@ export function createVoiceConversationController(
           return;
         }
         const events = deps.adapter.decodeControl(control);
+        const inbound = readInboundVoiceControl(control);
+        let privateControl = false;
+        let transcribedSpeech: ResponseInput | undefined;
         for (const event of events) {
           if (!owns(attempt) || attempt.connection !== connection) return;
           if (!deps.isSelectionCurrent()) {
             await settleSelectionInvalidated(attempt);
             return;
           }
-          if (event.type === 'input_speech_started') attempt.personSpeaking = true;
-          if (event.type === 'input_speech_stopped' || event.type === 'input_audio_committed') attempt.personSpeaking = false;
-          const privacy = readPrivateEntryMediaSignal();
+          const currentPrivacy = readPrivateEntryMediaSignal();
+          const privacy = currentPrivacy.aborted ? currentPrivacy : inbound?.privacy ?? currentPrivacy;
           if (event.type === 'input_speech_started') {
             if (speech?.privacy.aborted && speech.itemId) privateAudioItems.add(speech.itemId);
             speech = {
@@ -912,10 +950,19 @@ export function createVoiceConversationController(
               || (itemId !== undefined && privateAudioItems.has(itemId));
             if (userTranscript?.type === 'voice.transcript.final' && currentSpeech) speech = undefined;
             if (privateSpeech) {
-              if (itemId !== undefined) privateAudioItems.add(itemId);
+              privateControl = true;
+              if (itemId !== undefined) {
+                privateAudioItems.add(itemId);
+                if (event.type === 'input_audio_committed' && connection.kind === 'webrtc') {
+                  const discard = deps.adapter.encodeTurnControl('clear_input', { itemId });
+                  if (discard !== null) await connection.sendControl(discard);
+                }
+              }
               continue;
             }
           }
+          if (event.type === 'input_speech_started') attempt.personSpeaking = true;
+          if (event.type === 'input_speech_stopped' || event.type === 'input_audio_committed') attempt.personSpeaking = false;
           if (event.type === 'auth_expired') {
             await reconnect(attempt, 'auth_refresh');
             return;
@@ -961,8 +1008,8 @@ export function createVoiceConversationController(
               const personTurnSeq = speech?.personTurnSeq ?? attempt.decisionLedger.beginPersonTurn();
               speech = undefined;
               deps.onPersonTurnAdmitted?.(attempt.decisionLedger, personTurnSeq);
-              const input: ResponseInput = { origin: 'person', personTurnSeq };
-              recordResponseInput(attempt, input, true);
+              transcribedSpeech = { origin: 'person', personTurnSeq };
+              recordResponseInput(attempt, transcribedSpeech, true);
             } else {
               // Transcription can finish after response.created. Mutate only
               // the input descriptor bound to that exact committed audio item.
@@ -984,6 +1031,7 @@ export function createVoiceConversationController(
                   input.personTurnSeq = input.speechTurnSeq ?? attempt.decisionLedger.beginPersonTurn();
                   deps.onPersonTurnAdmitted?.(attempt.decisionLedger, input.personTurnSeq);
                 }
+                transcribedSpeech = input;
               }
             }
             continue;
@@ -1027,8 +1075,9 @@ export function createVoiceConversationController(
           } else if (event.type === 'assistant_output_started' && attempt.outputStoppedByPerson) {
             continue;
           }
-          if (event.type === 'assistant_output_started' && event.responseId) attempt.responseInputs.get(event.responseId)?.followUp?.noteTold();
           if (event.type === 'assistant_output_started') {
+            const responseId = event.responseId ?? attempt.replyIdForReadout;
+            if (responseId) attempt.responseInputs.get(responseId)?.followUp?.noteTold();
             if (attempt.replySign !== 'response') {
               // It was only a pause: the same reply goes on.
               if (attempt.playingReadout) attempt.decisionLedger.takeBackReadoutFinished(attempt.playingReadout, true);
@@ -1086,6 +1135,13 @@ export function createVoiceConversationController(
             // Speech without words may get no reply at all, and no sign of that either.
             if (userTranscript?.type === 'voice.transcript.final' && !userTranscript.text.trim()
               && userTranscript.itemId === attempt.currentTurnInput?.audioItemId) attempt.replyAwaited = false;
+            if (userTranscript?.type === 'voice.transcript.final' && transcribedSpeech?.personTurnSeq !== undefined
+              && !transcribedSpeech.stopped && (transcribedSpeech.audioItemId === undefined || transcribedSpeech.audioItemId === userTranscript.itemId)) {
+              const answered = attempt.toolBarrier?.answerSpokenApproval?.(
+                userTranscript.text, transcribedSpeech.personTurnSeq, attempt.abortController.signal);
+              if (answered) fireAndForget(answered, { tag: 'VoiceConversation.spokenApproval' });
+              transcribedSpeech = undefined;
+            }
             if (deps.projectTranscript) {
               deps.projectTranscript({
                 controlSessionId: attempt.controlSessionId,
@@ -1125,6 +1181,7 @@ export function createVoiceConversationController(
               turnOrigin,
               personTurnSeq,
               stopSignal: readResponseStop(attempt, responseId).signal,
+              deferredReplyStopSignal: attempt.deferredReplyStop.signal,
             });
             const task = runBarrier().then(async (result) => {
               if (!owns(attempt) || result.status === 'cancelled' || result.status === 'submitted') return;
@@ -1143,6 +1200,7 @@ export function createVoiceConversationController(
           }
           await deps.onCanonicalEvent(event, attempt.abortController.signal);
         }
+        if (!privateControl && owns(attempt) && attempt.connection === connection) inbound?.onReceived?.(control);
         deps.onTurnActivity?.();
       }
       if (owns(attempt) && attempt.connection === connection && connection.state() === 'closed') {
@@ -1156,7 +1214,7 @@ export function createVoiceConversationController(
         await reconnect(attempt, 'reconnect');
         return;
       }
-      await settleReconnectFailure(attempt, failureCode);
+      await settleReconnectFailure(attempt, failureCode, undefined, readSafeVoiceRuntimeFailureFacts(error));
     }
   };
 
@@ -1228,6 +1286,7 @@ export function createVoiceConversationController(
       toolBarrier: null,
       activeToolResponseIds: new Set(),
       responseStops: new Map(),
+      deferredReplyStop: new AbortController(),
       outputResponseId: null,
       outputStoppedByPerson: false,
       toolTasks: new Set(),
@@ -1610,8 +1669,7 @@ export function createVoiceConversationController(
   const isAnswerOwed = (): boolean => {
     const attempt = current;
     return !!attempt && (attempt.untoldResults.size > 0 || [...attempt.responseInputs].some(([id, input]) =>
-      input.personTurnSeq !== undefined && input.followUp?.isUntold() !== false
-      && !input.hasToolCalls && id !== attempt.outputResponseId && !isStopped(attempt, id)));
+      isUnansweredResponse(attempt, id, input)));
   };
 
   const takeBackOpenReply = (): boolean => {
@@ -1636,7 +1694,9 @@ export function createVoiceConversationController(
     if (!attempt || !owns(attempt)) return;
     if (!replyOnly) {
       attempt.untoldResults.clear();
-      for (const id of attempt.activeToolResponseIds) readResponseStop(attempt, id).abort();
+      for (const stop of attempt.responseStops.values()) stop.abort();
+      attempt.deferredReplyStop.abort();
+      attempt.deferredReplyStop = new AbortController();
     }
     const stopReply = (id: string) => {
       if (replyOnly && attempt.activeToolResponseIds.has(id)) return;
@@ -1774,6 +1834,17 @@ export function createVoiceConversationController(
     return attempt && owns(attempt) ? attempt.id : null;
   };
 
+  const waitForCurrentReconnect = async (controlSessionId: string): Promise<void> => {
+    const attempt = current;
+    if (!attempt || attempt.controlSessionId !== controlSessionId || !owns(attempt)) {
+      throw new Error('voice_connection_not_open');
+    }
+    if (attempt.reconnectPromise) {
+      await createAbortRacer(attempt.abortController.signal).race(attempt.reconnectPromise);
+      if (!owns(attempt)) throw new Error('voice_connection_not_open');
+    }
+  };
+
   const requestReconnect = async (): Promise<boolean> => {
     const attempt = current;
     if (!attempt || !owns(attempt) || attempt.terminalSettled) return false;
@@ -1842,6 +1913,7 @@ export function createVoiceConversationController(
     cancelHoldToTalk: async () => { await current?.heldInput?.cancel(); },
     getOwnedControlSessionId,
     getOwnedAttemptId,
+    waitForCurrentReconnect,
     requestReconnect,
     playbackCursorMs,
     beginOutputInterruptionCandidate,

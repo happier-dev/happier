@@ -84,7 +84,7 @@ function writeExecutable(path: string, content: string): void {
     chmodSync(path, 0o755);
 }
 
-function readPackageVersion(relativePackageJson: string): string {
+export function readPackageVersion(relativePackageJson: string): string {
     const packageJson = JSON.parse(readFileSync(resolve(repoRootDir(), relativePackageJson), 'utf8')) as { version?: unknown };
     const version = typeof packageJson.version === 'string' ? packageJson.version.trim() : '';
     if (!version) throw new Error(`${relativePackageJson} has no version`);
@@ -92,12 +92,12 @@ function readPackageVersion(relativePackageJson: string): string {
 }
 
 /** Runs a source entry against the workspace packages' sources instead of their builds. */
-function sourceRuntimeHook(): string {
+export function sourceRuntimeHook(): string {
     return pathToFileURL(resolve(repoRootDir(), 'packages', 'cli-common', 'registerSourceRuntime.mjs')).href;
 }
 
 /** hsetup from its source entry and the workspace packages' sources, so a run needs no package build. */
-function resolveHsetupLaunch(env: NodeJS.ProcessEnv, cwd: string): HsetupLaunch {
+export function resolveHsetupLaunch(env: NodeJS.ProcessEnv, cwd: string): HsetupLaunch {
     return {
         command: process.execPath,
         args: [
@@ -127,7 +127,7 @@ async function resolveLocalCliBuild(testDir: string): Promise<CliTestLaunchSpec>
  * the `current.version` record and shims, as for a verified download) the CLI runs from inside its
  * install root — `argv[1]` carries the channel path hint the CLI derives its release ring from.
  */
-function writeLocalCliPayload(params: Readonly<{ payloadRoot: string; launch: CliTestLaunchSpec }>): void {
+export function writeLocalCliPayload(params: Readonly<{ payloadRoot: string; launch: CliTestLaunchSpec }>): void {
     const entry = params.launch.args.at(-1);
     if (!entry || !/\.(m?js|ts)$/.test(entry)) {
         throw new Error(`Unexpected CLI launch spec (no entry script): ${JSON.stringify(params.launch)}`);
@@ -158,13 +158,13 @@ function writeLocalCliPayload(params: Readonly<{ payloadRoot: string; launch: Cl
  * the light server's source entry (`hermeticServerLauncher.mjs`); the relay-runtime owner installs,
  * configures and supervises it exactly as a downloaded server.
  */
-function writeLocalServerPayload(params: Readonly<{ payloadRoot: string; templateDir: string }>): void {
+export function writeLocalServerPayload(params: Readonly<{ payloadRoot: string; templateDir: string; node?: string }>): void {
     const serverDir = resolve(repoRootDir(), 'apps', 'server');
     writeExecutable(join(params.payloadRoot, 'happier-server'), [
         '#!/bin/sh',
         `export TSX_TSCONFIG_PATH=${shellQuote(resolve(serverDir, 'tsconfig.json'))}`,
         `export HERMETIC_SERVER_TEMPLATE_DIR=${shellQuote(params.templateDir)}`,
-        `exec ${[process.execPath, SERVER_LAUNCHER_SCRIPT, sourceRuntimeHook(), resolve(serverDir, 'sources', 'main.light.ts')].map(shellQuote).join(' ')} "$@"`,
+        `exec ${[params.node ?? process.execPath, SERVER_LAUNCHER_SCRIPT, sourceRuntimeHook(), resolve(serverDir, 'sources', 'main.light.ts')].map(shellQuote).join(' ')} "$@"`,
         '',
     ].join('\n'));
     // A package carries its migrations; the updater reads them to know what the database will hold.
@@ -175,7 +175,7 @@ function writeLocalServerPayload(params: Readonly<{ payloadRoot: string; templat
  * The migrated SQLite schema of this run's server-light template. `startServerLight` (sqlite)
  * builds it; every hermetic Home starts from a copy, as a packaged server migrates a fresh database.
  */
-async function stageServerSchemaTemplate(targetDir: string): Promise<void> {
+export async function stageServerSchemaTemplate(targetDir: string): Promise<void> {
     await prepareCachedDataDir({
         cacheRootDir: resolveServerLightTemplateCacheRoot(),
         templateKey: await createServerLightTemplateCacheKey({ rootDir: repoRootDir(), provider: 'sqlite' }),

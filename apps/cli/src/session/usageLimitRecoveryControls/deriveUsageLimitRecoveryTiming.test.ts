@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { parseClaudeUsageLimitReset } from '../../../../../packages/plugins/claude/src/agent/auth/services/runtime/reset.js';
 
 async function loadDeriveUsageLimitRecoveryTiming() {
   const modulePath = './deriveUsageLimitRecoveryTiming';
@@ -24,6 +25,23 @@ describe('deriveUsageLimitRecoveryTiming', () => {
     })).toEqual({
       resetAtMs: 5_000,
       nextCheckAtMs: 5_000,
+    });
+  });
+
+  it.each([
+    { occurredAtMs: Date.UTC(2026, 2, 8, 6), resetText: '3:30am', expected: Date.UTC(2026, 2, 8, 7, 30) },
+    { occurredAtMs: Date.UTC(2026, 10, 1, 4), resetText: '2:30am', expected: Date.UTC(2026, 10, 1, 7, 30) },
+  ])('uses the advertised Claude reset time across the New York clock change ($resetText)', async ({
+    occurredAtMs, resetText, expected,
+  }) => {
+    const { deriveUsageLimitRecoveryTiming } = await loadDeriveUsageLimitRecoveryTiming();
+    const timing = parseClaudeUsageLimitReset({
+      nowMs: occurredAtMs,
+      body: { result: `You've hit your limit · resets ${resetText} (America/New_York)` },
+    });
+    expect(deriveUsageLimitRecoveryTiming({ occurredAtMs, ...timing })).toEqual({
+      resetAtMs: expected,
+      nextCheckAtMs: expected,
     });
   });
 

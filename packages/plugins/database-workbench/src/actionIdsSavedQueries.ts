@@ -7,3 +7,4 @@ export const SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1 = 'queries/deprec
 export const SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1 = 'queries/delete';
 export const SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1 = 'queries/list';
 export const SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1 = 'queries/share';
+export const SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1 = 'queries/unshare';

@@ -21,6 +21,14 @@ const BaseShape = {
   emittedAtMs: SafeIntegerSchema,
 };
 
+const ReviewProgressPosition = { index: SafeIntegerSchema, total: SafeIntegerSchema };
+
+export const ExecutionRunReviewProgressV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ ...ReviewProgressPosition, kind: z.literal('slice'), phase: z.enum(['start', 'done']) }),
+  z.strictObject({ ...ReviewProgressPosition, kind: z.literal('scan') }),
+]));
+export type ExecutionRunReviewProgressV1 = z.infer<typeof ExecutionRunReviewProgressV1Schema>;
+
 export type AgentExecutionRunEventV1 =
   | Readonly<AgentUsageObservedPayloadV1 & {
       sequence: number;
@@ -31,7 +39,14 @@ export type AgentExecutionRunEventV1 =
       sequence: number;
       runId: string;
       emittedAtMs: number;
-      kind: 'run-start' | 'run-progress';
+      kind: 'run-start';
+    }>
+  | Readonly<{
+      sequence: number;
+      runId: string;
+      emittedAtMs: number;
+      kind: 'run-progress';
+      reviewProgress?: ExecutionRunReviewProgressV1;
     }>
   | Readonly<{
       sequence: number;
@@ -79,7 +94,7 @@ export type AgentExecutionRunEventV1 =
 export const AgentExecutionRunEventV1Schema: z.ZodMiniType<AgentExecutionRunEventV1> = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.safeExtend(AgentUsageObservedPayloadV1Schema, BaseShape),
   z.strictObject({ ...BaseShape, kind: z.literal('run-start') }),
-  z.strictObject({ ...BaseShape, kind: z.literal('run-progress') }),
+  z.strictObject({ ...BaseShape, kind: z.literal('run-progress'), reviewProgress: z.optional(ExecutionRunReviewProgressV1Schema) }),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.strictObject({
     ...BaseShape,
     kind: z.literal('output-delta'),

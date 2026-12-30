@@ -414,6 +414,19 @@ describe('VoiceCredentialItem', () => {
     expect(screen.tree.findAllByType(VoiceRawCredentialAccessReview)).toHaveLength(0);
   });
 
+  it('offers Remove only where the shown key is bound', async () => {
+    await setup(secretSettings('savedSecret', 'stored-secret'));
+    const offered = async (machine: { machineId?: string; machineLabel?: string }) => {
+      const screen = await render(machine);
+      const items = screen.tree.findAllByType(DropdownMenu)[0]!.props.items.map((item: { id: string }) => item.id);
+      await screen.unmount();
+      return items;
+    };
+    expect(await offered({})).toEqual(['useSavedSecret', 'remove']);
+    // The computer only falls back to the Account's key: there is nothing of its own to remove.
+    expect(await offered({ machineId: 'machine-1', machineLabel: 'Tower' })).toEqual(['useSavedSecret']);
+  });
+
   it('replaces a dormant SavedSecret without changing the selected Connected Account', async () => {
     const connectedPurpose = { purpose: { consumer: contribution, purpose: 'voice.client-auth' },
       target: { kind: 'account' as const, account: { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'codex-account' } } };

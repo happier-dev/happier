@@ -15,6 +15,7 @@ import {
   formatQuotaResetDay,
 } from '@/components/plans/planQuotaRows';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
+import { formatComputeUsd } from '@/components/settings/compute/computePresentation';
 import { cloudComputerSizeText } from '@/components/settings/machines/managed/managedSizePresentation';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -93,7 +94,7 @@ function TeamUsageBody(props: Readonly<{ context: TeamSectionContext }>) {
   );
 }
 
-/** How much of the Team's pooled plan is used this month, and by whom, with each member's cloud computer hours. No Happier costs, no content. */
+/** How much of the Team's pooled plan is used this month, and by whom, with each member's cloud computer hours and any provider estimate. */
 function TeamPlanUsageSections(props: Readonly<{ context: TeamSectionContext; usage: TeamPlanRead<TeamUsageResponseV1> }>) {
   const { context, usage } = props;
   const { theme } = useUnistyles();
@@ -196,13 +197,17 @@ function ProviderHoursTable(props: Readonly<{
   const pluginTheme = usePluginUiTheme(theme);
   const locale = getAppFormattingLocale();
   const person = useUsagePerson(props.roster, props.viewerAccountId);
-  const people = props.hours.map(({ accountId, hours }) => ({ accountId, hours, ...person(accountId) }));
+  const people = props.hours.map((row) => ({ ...row, ...person(row.accountId) }));
   return (
     <HappierDataTable
       theme={pluginTheme}
       label={t('teams.usage.providerTitle')}
       columns={[{ label: t('teams.usage.member') }, { label: t('homeGovernance.compute.hoursThisMonth'), priority: 'primary' }]}
-      rows={people.map(({ name, hours }) => [name, teamProviderHoursText(hours, locale)])}
+      rows={people.map(({ name, hours, estimatedCostUsd }) => [
+        name,
+        teamProviderHoursText(hours, locale) + (estimatedCostUsd === undefined ? ''
+          : ` · ${formatComputeUsd(estimatedCostUsd)} ${t('homeGovernance.compute.estimated')}`),
+      ])}
       rowIds={people.map(({ accountId }) => accountId)}
       rowLeads={people.map(({ accountId, avatarUrl }) => <Avatar id={accountId} size={AVATAR} imageUrl={avatarUrl} />)}
     />
@@ -253,7 +258,11 @@ function MemberUsageTable(
       rows.push([
         who.name,
         t('teams.usage.seat'),
-        ...metrics.map((metric) => teamMemberMeterUse(member, metric, locale)),
+        ...metrics.map((metric) => {
+          const use = teamMemberMeterUse(member, metric, locale);
+          const included = metric === 'sandbox_credits' && member.meters.some((meter) => meter.metric === metric);
+          return included ? `${use} · ${t('planSurface.included')}` : use;
+        }),
       ]);
     }
     // Guests join once the figures have: until then the table keeps its placeholder rows.

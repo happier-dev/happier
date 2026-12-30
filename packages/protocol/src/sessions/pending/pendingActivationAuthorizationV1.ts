@@ -1,9 +1,12 @@
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
+import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../../machines/managed/managedRefusalCodeV1.js';
 import { ManagedWakeTargetV1Schema } from '../../machines/managed/managedIntentV1.js';
 import { SessionInputMachineTargetV1Schema } from '../messages/sessionInputAdmission.js';
 import { SpawnSessionErrorCodeSchema } from '../creation/spawnSessionErrorCode.js';
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '../../teams/credentials/sessionBindingRejectionV1.js';
+import { SESSION_WORKSPACE_FAILURE_PREVIEWS, type SessionWorkspaceFailureCodeV1 } from '../control/runtimeIssueV1.js';
 
 export const PendingActivationFailureCodeV1Schema = lazyZodSchema(() => z.enum([
   'runtime_start_failed', 'managed_start_refused', 'managed_start_denied', 'managed_start_expired', 'managed_start_failed',
@@ -12,7 +15,7 @@ export type PendingActivationFailureCodeV1 = z.infer<typeof PendingActivationFai
 
 /** Optional read-only queue diagnostics. Unknown reasons are ignored, never activation authority. */
 export const PendingActivationHoldReasonV1Schema = lazyZodSchema(() => z.enum([
-  'resume_not_requested', 'managed_power_required', SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
+  'resume_not_requested', 'managed_power_required', MANAGED_RENTAL_OWNER_WAKE_REQUIRED, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1,
   /** All an Embed's visitor is told: nobody can answer right now. It names no computer and no cause. */
   'waits_for_person',
   /** A Team Preset made the computer for this member, who may no longer start from it. */
@@ -20,7 +23,14 @@ export const PendingActivationHoldReasonV1Schema = lazyZodSchema(() => z.enum([
 ]));
 export type PendingActivationHoldReasonV1 = z.infer<typeof PendingActivationHoldReasonV1Schema>;
 
+const TEAM_MODEL_ACCESS_FAILURE_REASONS_V1 = ['team_credential_disabled', 'team_credential_access_removed'] as const;
+
+export function isPendingActivationTeamModelFailureReasonV1(code: unknown): code is 'team_credential_provider_binding_unavailable' | typeof TEAM_MODEL_ACCESS_FAILURE_REASONS_V1[number] {
+  return code === 'team_credential_provider_binding_unavailable' || TEAM_MODEL_ACCESS_FAILURE_REASONS_V1.some(reason => reason === code);
+}
+
 export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() => z.enum([
+  ...TEAM_MODEL_ACCESS_FAILURE_REASONS_V1, TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1,
   'runner_authority_unavailable', 'runner_presence_unproven', 'no_token', 'shutdown',
   'transport_unavailable', 'encryption_material_unavailable', 'runtime_upgrade_required',
   'machine_isolation_policy_unreadable',
@@ -28,8 +38,10 @@ export const PendingActivationRuntimeFailureReasonV1Schema = lazyZodSchema(() =>
   'connected_service_auth_group_authority_group_missing',
   'connected_service_credential_reconnect_required', 'connected_service_credential_refresh_unavailable',
   'provider_connection_disabled', 'provider_account_grant_stale', 'provider_not_enabled_on_machine', 'provider_machine_grant_stale',
-  'provider_connection_not_found', 'provider_model_not_found',
+  'provider_connection_not_found', 'provider_model_not_found', 'provider_gateway_machine_offline',
   'provider_binding_changed', 'codex_continuation_unreachable', 'AGENT_RESUME_PROVIDER_STATE_MISSING', 'agent_isolation_unavailable', 'plugin_disabled', 'saved_secret_unavailable',
+  'team_credential_provider_binding_unavailable', 'held_by_person',
+  ...(Object.keys(SESSION_WORKSPACE_FAILURE_PREVIEWS) as SessionWorkspaceFailureCodeV1[]),
 ]));
 
 /** Diagnostic facts only: no native prose, paths, input content or credential material. */
@@ -39,6 +51,16 @@ export const PendingActivationFailureDetailsV1Schema = lazyZodSchema(() => z.str
   runtimeReason: z.optional(PendingActivationRuntimeFailureReasonV1Schema),
 }));
 export type PendingActivationFailureDetailsV1 = z.infer<typeof PendingActivationFailureDetailsV1Schema>;
+
+/** A Session collaborator can see the failed start without learning the sharer's sign-in state. */
+export function projectPendingActivationFailureDetailsForRecipient(
+  details: PendingActivationFailureDetailsV1 | null | undefined, isOwner: boolean,
+): PendingActivationFailureDetailsV1 | null | undefined {
+  if (isOwner || details?.runtimeReason !== TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1) return details;
+  const { runtimeReason: _credentialDetails, ...failure } = details;
+  return failure;
+}
+
 
 // The predecessor ignores query diagnostics and still accepts the unchanged CAS body.
 export const PendingActivationFailureQueryV1Schema = lazyZodSchema(() => z.strictObject({

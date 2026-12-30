@@ -87,6 +87,8 @@ function reachSettings(revision = 2) {
     });
 }
 
+const configuredReach = () => homeReachabilityFixture({ publicAddress: { url: 'https://home-a.example', source: 'home' } });
+
 async function addHome(projection = homeGovernanceProjectionFixture()): Promise<string> {
     const home = await harness.addHome({ name: 'Home A', serverUrl: 'https://home-a.example', currentAccount: true });
     harness.answer(home, GOVERNANCE_PATH, { body: projection });
@@ -280,7 +282,7 @@ describe('HomeAdministrationReachScreen', () => {
     ] as const)('presents the direct connection refusal $code without repeating the change', async ({ code, title, body }) => {
         const home = await addHome();
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
-        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        harness.answer(home, REACH_GET, { body: configuredReach() });
         harness.answer(home, IROH_SET, { status: homeGovernanceErrorHttpStatusV1(code), body: { error: code } });
         const screen = await renderReach(home);
         const { Modal } = await import('@/modal');
@@ -294,6 +296,26 @@ describe('HomeAdministrationReachScreen', () => {
         expect(Modal.alertAsync).toHaveBeenCalledTimes(1);
         expect(harness.requestsFor(IROH_SET)).toHaveLength(1);
         expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(true);
+    });
+
+    it.each(['inferred', 'home', 'deployment'] as const)('uses the %s address source to decide whether direct connections can be turned off', async (source) => {
+        const home = await addHome();
+        if (source !== 'inferred') await harness.setActionPolicy(home, 'home.reachability.iroh.set', 'ui', 'allowed');
+        const reach = homeReachabilityFixture({ publicAddress: { url: 'https://home.example.com', source } });
+        harness.answer(home, SETTINGS_GET, { body: reachSettings() });
+        harness.answer(home, REACH_GET, { body: reach });
+        const screen = await renderReach(home);
+        const control = screen.findByTestId('home-reach-iroh-switch');
+        expect(control?.props.disabled).toBe(source === 'inferred');
+        if (source !== 'inferred') {
+            harness.answer(home, IROH_SET, { body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } } });
+            await act(async () => { await control?.props.onValueChange(false); });
+            await waitForHomeGovernance(() => expect(harness.requestsFor(IROH_SET).map(({ input }) => input)).toEqual([{ mode: 'disabled' }]));
+            expect(screen.findByTestId('home-reach-iroh-switch')?.props.value).toBe(false);
+        } else {
+            expect(screen.getTextContent()).toContain('homeGovernance.reach.irohNeedsAddressHint');
+            expect(harness.requestsFor(IROH_SET)).toHaveLength(0);
+        }
     });
 
     it('shows a failed shutdown and can retry the saved off mode', async () => {
@@ -342,9 +364,10 @@ describe('HomeAdministrationReachScreen', () => {
         const home = await addHome();
         await harness.requireUiApproval(home, 'home.reachability.iroh.set');
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
-        harness.answer(home, REACH_GET, { body: homeReachabilityFixture() });
+        const reach = configuredReach();
+        harness.answer(home, REACH_GET, { body: reach });
         harness.answer(home, IROH_SET, {
-            body: homeReachabilityFixture({ iroh: { ...homeReachabilityFixture().iroh, mode: 'disabled', state: 'retired', endpointId: null } }),
+            body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } },
         });
         const screen = await renderReach(home);
         const { Modal } = await import('@/modal');
@@ -368,12 +391,12 @@ describe('HomeAdministrationReachScreen', () => {
 
     it('keeps the current Reach snapshot when a write admitted by retired credentials answers late', async () => {
         const home = await addHome();
-        const reach = homeReachabilityFixture();
+        const reach = configuredReach();
         const pending = createDeferred<void>();
         harness.answer(home, SETTINGS_GET, { body: reachSettings() });
         harness.answer(home, REACH_GET, { body: reach });
         harness.answer(home, IROH_SET, {
-            body: homeReachabilityFixture({ iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } }),
+            body: { ...reach, iroh: { ...reach.iroh, mode: 'disabled', state: 'retired', endpointId: null } },
             respondAfter: pending.promise,
         });
         const screen = await renderReach(home);
@@ -510,6 +533,31 @@ describe('HomeAdministrationReachScreen', () => {
             expectedRevision: 2,
             values: { [RELAY_URLS]: ['https://relay.northwind.example'] },
         });
+    });
+
+    it('applies the same address rules to Enter as to Save', async () => {
+        const home = await addHome();
+        harness.answer(home, SETTINGS_GET, { body: reachSettings(2) });
+        harness.answer(home, REACH_GET, { body: homeReachabilityFixture({ publicAddress: { url: null, source: 'none' } }) });
+        harness.answer(home, SETTINGS_SET, { body: reachSettings(3) });
+        const screen = await renderReach(home);
+        await screen.pressByTestIdAsync('home-reach-public-address-change');
+
+        const input = 'home-reach-public-address-input';
+        const submit = () => act(async () => { screen.findByTestId(input)?.props.onSubmitEditing?.(); });
+
+        await submit();
+        expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
+        await act(async () => { screen.changeTextByTestId(input, 'http://home.example.com'); });
+        await submit();
+        expect(screen.findByTestId(input + '.error')).not.toBeNull();
+        expect(harness.requestsFor(SETTINGS_SET)).toHaveLength(0);
+
+        await act(async () => { screen.changeTextByTestId(input, 'https://home.example.com'); });
+        await submit();
+        await waitForHomeGovernance(() => expect(harness.requestsFor(SETTINGS_SET).map(({ input }) => input)).toEqual([
+            { expectedRevision: 2, values: { [PUBLIC_ADDRESS]: 'https://home.example.com' } },
+        ]));
     });
 
     it('refuses a plain http public address before asking the Home, and stores an https one', async () => {

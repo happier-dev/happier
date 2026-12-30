@@ -3,6 +3,7 @@ import type { CliAuthState } from '@/capabilities/cliAuth/types';
 import type { DaemonServiceListEntry } from '@/daemon/service/cli';
 
 import { promptInput } from '@/terminal/prompts/promptInput';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type BackgroundServiceFollowUpMode = 'user' | 'system';
 type ServerChangeCredentialState = 'authenticated' | 'authentication-required' | 'unknown';
@@ -74,8 +75,8 @@ function resolveRestartArgs(mode: BackgroundServiceFollowUpMode): string[] {
 
 function restartCommand(mode: BackgroundServiceFollowUpMode): string {
     return mode === 'system'
-        ? 'happier service restart --mode system'
-        : 'happier service restart';
+        ? `${readCliToolName()} service restart --mode system`
+        : `${readCliToolName()} service restart`;
 }
 
 function renderRestartCommand(mode: BackgroundServiceFollowUpMode): string {
@@ -83,7 +84,7 @@ function renderRestartCommand(mode: BackgroundServiceFollowUpMode): string {
 }
 
 function repairCommand(modes: readonly BackgroundServiceFollowUpMode[] | undefined): string {
-    return modes?.includes('system') ? 'sudo happier service repair --yes' : 'happier service repair --yes';
+    return modes?.includes('system') ? `sudo ${readCliToolName()} service repair --yes` : `${readCliToolName()} service repair --yes`;
 }
 
 function hasDuplicateDefaultFollowingModes(
@@ -207,7 +208,7 @@ function renderStandingByFollowUp(params: Readonly<{
         `${params.targetServerUrl} has its own background service, so the default background service stands by:`,
         ...params.pinnedServices.map((service) => `  ${service.label} (${service.releaseChannel}, pinned)`),
         'To keep the default background service on another relay, select that relay again:',
-        '  happier server use <relay>',
+        `  ${readCliToolName()} server use <relay>`,
     ];
 }
 
@@ -225,7 +226,7 @@ function renderManualServerChangeFollowUp(params: Readonly<{
 
     return [
         `Authenticate Happier against ${params.targetServerUrl} and then restart the background service so it follows that server:`,
-        '  happier auth login',
+        `  ${readCliToolName()} auth login`,
         ...resolveRestartModes(params.modes).map(renderRestartCommand),
     ];
 }
@@ -394,7 +395,7 @@ export async function printServiceInstallHintAfterStandaloneAuthentication(
     if (selectServingDaemonService(services)) return;
     log('');
     log('Next: keep this computer reachable from your phone and browser, now and after a restart:');
-    log('  happier service install');
+    log(`  ${readCliToolName()} service install`);
 }
 
 /** The installed services of the relay the terminal now selects, and this home's pinned ones among them. */

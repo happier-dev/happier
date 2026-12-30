@@ -194,6 +194,33 @@ describe('WorkBoard widgets', () => {
         }
     });
 
+    it('lets only an editor go from About to a widget\'s inputs', async () => {
+        const { WidgetAboutPanel } = await import('@/components/widgets/definitions/WidgetAboutPanel');
+        // About speaks for the signed-in Account's own copy.
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const previous = getStorage().getState();
+        onTestFinished(() => getStorage().setState(previous));
+        getStorage().setState({ profileScope: scope });
+        const placed = placement(copy('about', CHECKS, 'main'));
+        const b = boardStore(boardWith([placed]));
+        await b.store.refresh();
+        const about = async (readOnly: boolean) => {
+            const screen = await renderScreen(<BoardWidgetCard boardId="b1" placement={placed} scope={surface} descriptor={CHECKS}
+                size={placed.size} index={0} count={1} dispatch={b.store.queue.dispatch} readOnly={readOnly} active={false}
+                testID="board-widget:about" />, { wrapper: Wrapper });
+            const menu = screen.tree.findAll(node => (node.props as { overflowTriggerTestID?: string }).overflowTriggerTestID === 'board-widget:about.menu').at(-1);
+            const { actions } = menu!.props as { actions: ReadonlyArray<{ id: string; onPress: () => void }> };
+            await act(async () => { actions.find(action => action.id === 'about')!.onPress(); });
+            return { screen, inputs: screen.findByType(WidgetAboutPanel).props.inputs as React.ComponentProps<typeof WidgetAboutPanel>['inputs'] };
+        };
+        const viewer = await about(true);
+        expect(viewer.inputs?.onEdit).toBeUndefined();
+        await viewer.screen.unmount();
+        const editor = await about(false);
+        await act(async () => { editor.inputs!.onEdit!(); });
+        expect(editor.screen.findAllByType(WidgetSetupPopover).at(-1)!.props.open).toBe(true);
+    });
+
     it('offers the Board filter value to a following widget input', async () => {
         const placed = placement({ ...copy('filtered'), bindings: { branch: { kind: 'context', slot: 'branch' } } });
         const b = boardStore(boardWith([placed]));
@@ -419,7 +446,7 @@ describe('WorkBoard widgets', () => {
         };
         const settled = await titleOf('current');
         expect(settled.loading).toBe(false);
-        expect(settled.title).toBe(t('sessionBoard.item.pluginUnavailable.title'));
+        expect(settled.title).toBe(t('projects.widgets.pluginNotSetUp'));
         const pending = await titleOf('establishing');
         expect(pending.loading).toBe(true);
     });
@@ -455,6 +482,28 @@ describe('WorkBoard widgets', () => {
         ]);
         expect(b.board().source.picked).toEqual([work]);
         expect(b.board().widgets?.map(widget => widget.instance.id)).toEqual(['c1']);
+    });
+
+    it('offers "Tell me when…" on a saved Data View’s widget, and on no other', async () => {
+        const { ANALYTICS_VIEWS_PLUGIN_ID, ANALYTICS_VIEW_WIDGET_ID } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+        const { Modal } = await import('@/modal');
+        // The window loads with the first press; here it is loaded before, so the press alone is timed.
+        await import('@/components/workflows/checks/ViewCheckSheet');
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('check');
+        onTestFinished(() => show.mockRestore());
+        const ORDERS: WidgetCandidate = { ...NOTES, surface: { pluginId: ANALYTICS_VIEWS_PLUGIN_ID, localId: ANALYTICS_VIEW_WIDGET_ID },
+            key: `${ANALYTICS_VIEWS_PLUGIN_ID}/${ANALYTICS_VIEW_WIDGET_ID}`, title: 'Data View' };
+        const orders = placement({ ...copy('orders', ORDERS), displayName: 'Orders', bindings: { artifactId: { kind: 'value', value: 'daily-orders' } } });
+        const notes = placement(copy('notes', NOTES));
+        const b = boardStore(boardWith([orders, notes]));
+        await b.store.refresh();
+        const screen = await renderScreen(<>
+            <BoardWidgetCard boardId="b1" placement={orders} scope={surface} descriptor={ORDERS} size={orders.size} index={0} count={2} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:orders" />
+            <BoardWidgetCard boardId="b1" placement={notes} scope={surface} descriptor={NOTES} size={notes.size} index={1} count={2} dispatch={b.store.queue.dispatch} active={false} testID="board-widget:notes" />
+        </>, { wrapper: Wrapper });
+        expect(screen.findHostByTestId('board-widget:notes.bell')).toBeNull();
+        await screen.pressByTestIdAsync('board-widget:orders.bell');
+        await vi.waitFor(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { artifactId: 'daily-orders', name: 'Orders' } })));
     });
 
     it('edits one copy from its ⋯ — two cards wide, then removed — leaving its sibling and the work card', async () => {

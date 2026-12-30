@@ -21,7 +21,7 @@ import type {
     DetailsWorkspaceOverlayState,
     DetailsWorkspacePlacement,
 } from '../details/workspace/detailsWorkspaceTypes';
-import type { PaneScopeState } from '../model/appPaneReducer';
+import type { PaneScopeState, RightPaneSelection } from '../model/appPaneReducer';
 import type { SelectedPaneDestinationV1 } from '../model/selectedPaneDestination';
 import type {
     PluginUiDestinationReferenceV1,
@@ -91,12 +91,15 @@ export type AppPaneScopeApi = {
     /** Command-time focus for the Editor-first folded main drawer. */
     mainOverlayFocusReturnRef?: FocusReturnMutableRef;
     /** URL hydration updates retained state without requesting navigation. */
-    openRight: (options?: Readonly<{ tabId?: string; present?: boolean }>) => void;
+    openRight: (options?: Readonly<
+        | { tabId?: string; present?: boolean; selection?: never }
+        | { tabId?: never; present: false; selection: RightPaneSelection }
+    >) => void;
     closeRight: (options?: Readonly<{ present?: boolean }>) => void;
     setRightTab: (tabId: string) => void;
     selectRightDestination: (destination: SelectedPaneDestinationV1) => void;
     setRightTabState: (tabId: string, nextState: unknown) => void;
-    openBottom: AppPaneScopeApi['openRight'];
+    openBottom: (options?: Readonly<{ tabId?: string; present?: boolean }>) => void;
     closeBottom: AppPaneScopeApi['closeRight'];
     setBottomTab: (tabId: string) => void;
     selectBottomDestination: (destination: SelectedPaneDestinationV1) => void;
@@ -219,10 +222,12 @@ function useRightPaneOpener(scopeId: string, selectPane: ReturnType<typeof usePa
     const openRight = React.useCallback<AppPaneScopeApi['openRight']>((options) => {
         const context = subscription?.getSnapshot();
         if (!context) return;
-        const destination = options?.tabId ? createBuiltinPaneDestination(options.tabId)
+        const selection = options?.selection;
+        const destination = selection ? selection.selectedDestination
+            : options?.tabId ? createBuiltinPaneDestination(options.tabId)
             : context.getReadState().scopes[scopeId]?.right.selectedDestination ?? null;
         const commit = () => {
-            context.dispatch({ type: 'openRight', scopeId, tabId: options?.tabId });
+            context.dispatch({ type: 'openRight', scopeId, tabId: options?.tabId, selection });
             if (options?.present !== false) presentPane?.({ scopeId, pane: 'right', destination });
         };
         if ((options?.tabId && destination) || options?.present === false) selectPane('right', destination, commit, options?.present);

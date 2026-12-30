@@ -76,6 +76,16 @@ const mixedInputCases: readonly MixedInputCase[] = [
   })),
 ];
 
+it('accepts a positive Artifact export body version from command-line flags', () => {
+  const command = ['artifact', 'export'];
+  const args = ['--artifact-id', 'report', '--path', 'report.md', '--body-version'];
+  expect(compose(command, [...args, '2'])).toMatchObject({
+    ok: true, input: { artifactId: 'report', path: 'report.md', bodyVersion: 2 },
+  });
+  expect(compose(command, [...args, '0'])).toMatchObject({ ok: false });
+  expect(compose(command, [...args, '2.5'])).toMatchObject({ ok: false });
+});
+
 describe.each(mixedInputCases)('$name input', ({ path, overlay, base, friendlyBase, complete, missing, collision, session }) => {
   it('accepts input split between friendly arguments and canonical JSON', () => {
     const composed = compose(path, [...overlay, ...json(base)], session);
@@ -123,6 +133,22 @@ it('joins the friendly Workflow retry operand to its canonical invocation', () =
   const input = { kind: 'original' };
   expect(compose(['workflow', 'run', 'invocations', 'retry'], ['--retry-input-json', JSON.stringify(input), ...json(base)]))
     .toMatchObject({ ok: true, input: { ...base, input } });
+});
+
+it('assigns a fresh Workflow Run id when omitted and preserves an explicit retry id', () => {
+  const path = ['workflow', 'run', 'start'];
+  const base = { source: { kind: 'inline', definition: { version: 1, blocks: [{
+    kind: 'step', id: 'check', document: { text: 'Check the work.', references: [], attachments: [] },
+  }] } }, executionTarget: { kind: 'session' } };
+  const first = compose(path, json(base));
+  const second = compose(path, json(base));
+  const uuid = expect.stringMatching(/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
+  expect(first).toMatchObject({ ok: true, input: { ...base, runId: uuid } });
+  expect(second).toMatchObject({ ok: true, input: { ...base, runId: uuid } });
+  if (!first.ok || !second.ok) throw new Error('Workflow input did not compose');
+  expect(second.input).not.toEqual(first.input);
+  const runId = '12345678-4321-4123-a123-123456789012';
+  expect(compose(path, json({ ...base, runId }))).toMatchObject({ ok: true, input: { ...base, runId } });
 });
 
 it('keeps canonical Follow rules when a friendly policy is also supplied', () => {

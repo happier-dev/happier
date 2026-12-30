@@ -1,5 +1,5 @@
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { readCollectiveSessionGrantIdsForAccountInTx } from "./sessionAccessMembershipImpact";
+import { readGrantedSessionIdsForAccountInTx } from "./sessionAccessMembershipImpact";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
     resolveStructuralSessionAccessForSessionsInTx,
@@ -40,9 +40,8 @@ export interface SessionAccessAccountStatusEffects {
  */
 async function resolveAccountStatusAffectedSessionIdsInTx(tx: Tx, accountId: string): Promise<string[]> {
     const owned = await tx.session.findMany({ where: { accountId }, select: { id: true } });
-    const shares = await tx.sessionGrant.findMany({ where: { principalKind: 'account', accountId: accountId }, select: { sessionId: true } });
-    const collective = await readCollectiveSessionGrantIdsForAccountInTx(tx, accountId);
-    return [...new Set([...owned.map(session => session.id), ...shares.map(share => share.sessionId), ...collective])].sort();
+    const granted = await readGrantedSessionIdsForAccountInTx(tx, accountId);
+    return [...new Set([...owned.map(session => session.id), ...granted])].sort();
 }
 
 /** Lock the status transition's Session audience before actor/target Account fences. */

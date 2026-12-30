@@ -28,6 +28,7 @@ vi.mock('@/configuration', () => ({ configuration: {
     activeServerDir: '/private/tmp/happier-api-machine-reconnect-race/server',
     happyHomeDir: '/private/tmp/happier-api-machine-reconnect-race',
     installationIdentityFile: '',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
 } }));
 vi.mock('@/api/connection/createLoopbackReadinessProbe', () => ({ createLoopbackReadinessProbe: () => probeReadiness }));
@@ -317,7 +318,8 @@ describe('ApiMachineClient reconnect race handling', () => {
         const captured = pair.client.captureMachineAdminAccess();
         await expect(captured.readPolicy()).resolves.toMatchObject({ mode: 'preauthorized' });
         const run = new AbortController();
-        const recovery = pair.client.admitTailnetMembershipReconnect({ signal: run.signal }, run.signal);
+        // Enrolled Workflow steps have a Run lifetime but no incoming RPC request.
+        const recovery = pair.client.admitTailnetMembershipReconnect({}, run.signal);
         if (!recovery) throw new Error('Expected an online Home connection');
         try {
             await expect(recovery.currentAdminAccess(run.signal)).resolves.toBeUndefined();

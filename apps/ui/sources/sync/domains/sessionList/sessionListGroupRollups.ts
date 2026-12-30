@@ -28,6 +28,7 @@ export function projectSessionListIndexGroupRollups(input: Readonly<{
     previous?: SessionListIndexGroupRollupProjection;
     changedSubjectKeys?: readonly string[];
     coverage?: CollectionGroupRollup['coverage'];
+    rowUpdates?: ReadonlyMap<number, Exclude<SessionListIndexItem, { type: 'header' }>>;
 }>): SessionListIndexGroupRollupProjection {
     const previous = input.previous;
     const coverage = input.coverage ?? 'complete';
@@ -143,7 +144,9 @@ export function projectSessionListIndexGroupRollups(input: Readonly<{
             coverage: unavailable ? 'unavailable' : incomplete ? 'partial' : 'complete' };
         rollups.set(id, areSessionListGroupRollupsEqual(previousRollup, rollup) ? previousRollup! : rollup);
     }
-    let items = input.items as SessionListIndexItem[];
+    // Row decorations and header rollups share the same copy of the admitted arrangement.
+    let items = input.rowUpdates?.size ? input.items.slice() : input.items as SessionListIndexItem[];
+    for (const [index, item] of input.rowUpdates ?? []) items[index] = item;
     for (const [id, index] of headerIndicesById!) {
         const item = input.items[index];
         if (!item || item.type !== 'header') throw new Error('Session group membership no longer matches its header positions');

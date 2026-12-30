@@ -175,6 +175,42 @@ it('refreshes only the exact target and keeps sibling Pending rows intact', asyn
     expect(storage.getState().sessionPending[sessionId]?.messages.map((row) => row.id).sort()).toEqual(['a-other-home', 'b', 'main']);
 });
 
+it('shows Run rows without settling a loading or failed Main read', async () => {
+    await resetPendingQueueState();
+    const sessionId = 'target-hydration';
+    const outboxScope = { serverId: 'target-server', accountId: 'target-account' };
+    const recipient = { kind: 'execution_run' as const, runId: 'run-a' };
+    storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
+    const mainAnswer = createDeferred<Response>();
+    const readingMain = createDeferred<void>();
+    const read = { sessionId, encryption: null, outboxScope, isOutboxScopeCurrent: () => true };
+    const main = fetchAndApplyPendingMessagesV2({
+        ...read,
+        request: async () => { readingMain.resolve(undefined); return mainAnswer.promise; },
+    });
+    const mainFailure = main.catch((error: unknown) => error);
+    await readingMain.promise;
+
+    const run = (localId: string) => fetchAndApplyPendingMessagesV2({
+        ...read, recipient,
+        request: async () => Response.json({ pending: [{
+            localId, recipient, status: 'queued', position: 0, createdAt: 1, updatedAt: 1,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
+        }] }),
+    });
+    const bucket = () => storage.getState().sessionPending[sessionId];
+    await run('run-loading');
+    const whileLoading = bucket();
+    mainAnswer.reject(new Error('Home disconnected'));
+    expect(await mainFailure).toEqual(new Error('Home disconnected'));
+    expect(whileLoading).toMatchObject({ isLoaded: false, readState: 'loading', messages: [{ localId: 'run-loading' }] });
+    await run('run-error');
+    expect(bucket()).toMatchObject({ isLoaded: false, readState: 'error', messages: [{ localId: 'run-error' }] });
+    await fetchAndApplyPendingMessagesV2({ ...read, request: async () => Response.json({ pending: [] }) });
+    expect(bucket()).toMatchObject({ isLoaded: true, messages: [{ localId: 'run-error' }] });
+    expect(bucket()?.readState).toBeUndefined();
+});
+
 it('discards and restores through the row target, including discarded-only projections', async () => {
     await resetPendingQueueState();
     const sessionId = 'target-mutations';

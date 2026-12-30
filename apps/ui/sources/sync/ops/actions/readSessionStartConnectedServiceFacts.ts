@@ -38,15 +38,17 @@ export async function readSessionStartConnectedServiceFactsInContext(accountCont
     const resources = [];
     const failures: NonNullable<SessionStartConnectedServiceFactsV1['resourceDiscovery']>['failures'][number][] = [];
     let cursor: string | null = null;
+    let includeAccountShares: true | undefined = true;
     if (resourceIds.length) do {
       const outcome = await discoverEntitledTeamCredentialResources({
         scope: { serverId: accountContext.serverId, accountId: accountContext.accountId },
-        teamIds: [], resourceIds, executionMachineId: executionTarget.machineId, cursor: cursor ?? undefined,
+        teamIds: [], resourceIds, includeAccountShares, executionMachineId: executionTarget.machineId, cursor: cursor ?? undefined,
         shouldContinue: accountContext.accountLifetime.isCurrent, actionContext: context, signal,
       });
       accountContext.assertCurrent();
       if (outcome.kind !== 'succeeded') throw createActionExecuteFailureError(
         homeDomainActionFailureFromDomainFailure('teams.credentials.entitled.list', outcome.failure));
+      includeAccountShares = outcome.includeAccountShares;
       resources.push(...outcome.value.resources);
       failures.push(...outcome.value.failures);
       cursor = outcome.value.nextCursor;

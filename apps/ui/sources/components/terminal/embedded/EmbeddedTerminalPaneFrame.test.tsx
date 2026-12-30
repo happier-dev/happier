@@ -141,6 +141,22 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
             await screen.unmount();
         } finally { await home?.dispose(); locks.restore(); }
     });
+    it('allows input in a borrowed terminal without offering to restart the process', async () => {
+        const surface = (status: EmbeddedTerminalPaneController['status'], canRestart: boolean) => {
+            const controller = { ...makeController({ status, readOnly: false }), canRestart };
+            return <EmbeddedTerminalPaneFrame title="Agent shell" controller={controller}
+                surface={React.createElement('TerminalSurface')} testIdPrefix="borrowed" platformOS="web" />;
+        };
+        const screen = await renderScreen(surface('connected', false));
+        expect(screen.findByTestId('borrowed-restart')).toBeFalsy();
+        expect(screen.findByTestId('borrowed-surface')).toBeTruthy();
+        await screen.update(surface('exited', false));
+        expect(screen.findByTestId('borrowed-state-line-action')).toBeFalsy();
+        await screen.update(surface('exited', true));
+        expect(screen.findByTestId('borrowed-state-line-action')).toBeTruthy();
+        await screen.unmount();
+    });
+
     it('keeps writable disconnected Shell input available without admitting read-only or uncertain input', () => {
         const disconnected = makeController({ status: 'error', connectionLost: true });
         expect(terminalAcceptsKeys(disconnected)).toBe(true);
@@ -242,6 +258,24 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         expect(screen.findByTestId('term-overlay')).toBeFalsy();
         const line = screen.findByTestId('term-state-line');
         expect(line).toBeTruthy();
+        screen.findByTestId('term-state-line-action')?.props.onPress();
+        expect(requestRestart).toHaveBeenCalledTimes(1);
+    });
+
+    it('says that a shell the person left keeps running, and offers another terminal', async () => {
+        const requestRestart = vi.fn();
+        const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, {
+            title: 'web',
+            chrome: 'none',
+            controller: makeController({ status: 'exited', exitCode: 1, exitDetached: true, requestRestart }),
+            surface: React.createElement('TerminalSurface'),
+            testIdPrefix: 'term',
+            platformOS: 'web',
+        }));
+        const line = screen.getTextContent();
+        expect(line).toContain('terminalWorkspace.states.detached');
+        expect(line).not.toContain('tools.structuredResult.exit');
+        expect(line).not.toContain('terminalWorkspace.states.restart');
         screen.findByTestId('term-state-line-action')?.props.onPress();
         expect(requestRestart).toHaveBeenCalledTimes(1);
     });

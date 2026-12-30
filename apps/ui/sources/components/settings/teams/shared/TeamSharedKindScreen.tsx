@@ -70,6 +70,7 @@ import {
   TEAM_SHARED_KIND_PRESENTATION,
   TEAM_SHARED_LIST_KINDS,
   TEAM_SHARED_PAGE_SIZE as PAGE_SIZE,
+  teamSharedKindSubtitle,
   type TeamSharedListKind,
 } from './teamSharedKindPresentation';
 
@@ -146,8 +147,7 @@ export const TeamSharedKindScreen = React.memo(function TeamSharedKindScreen(
       title={title}
       description={description}
       listScroll={listScroll}
-      renderHeader={(context) => <TeamSharedKindHeader context={context} title={title} description={description}
-        kind={props.kind} collection={collection} />}
+      renderHeader={(context) => <TeamSharedKindHeader context={context} title={title} kind={props.kind} collection={collection} />}
     >
       {(context) => <TeamSharedKindBody context={context} kind={props.kind} collection={collection} presetScrollContinuation={continuation} />}
     </TeamSection>
@@ -161,7 +161,6 @@ export const TeamSharedKindScreen = React.memo(function TeamSharedKindScreen(
 function TeamSharedKindHeader(props: Readonly<{
   context: TeamSectionContext;
   title: string;
-  description: string;
   kind: TeamSharedListKind | typeof TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1;
   collection: TeamSharedResourceCollectionRefV1 | null;
 }>) {
@@ -169,17 +168,10 @@ function TeamSharedKindHeader(props: Readonly<{
   const router = useRouter();
   const presentation = TEAM_SHARED_KIND_PRESENTATION[kind];
   const summary = useTeamSharedResourcesSummary({ scope: context.scope, address: context.address, enabled: !presentation.description });
-  const row = summary.kinds.find((candidate) => candidate.kind === TEAM_SHAREABLE_COLLECTION_RESOURCE_KIND_V1
-    ? collection !== null && candidate.collection.pluginId === collection.pluginId
-      && candidate.collection.collectionId === collection.collectionId
-    : candidate.kind === kind);
   return (
     <TeamSectionPageHeader
       title={props.title}
-      // The Home counts Docs and files together with Presets, Roles and Skills, which have lists of their own.
-      description={!presentation.description && row?.status === 'available' && kind !== 'otherArtifacts' && kind !== 'prompts'
-        ? t('teams.overview.summary.credentialsShared', { count: row.count })
-        : props.description}
+      description={teamSharedKindSubtitle(kind, collection, summary.kinds)}
       // Only a kind with a share flow passes actions: an action that renders nothing still gives the phone header an
       // empty "…" menu (export a31cc0dacba, L12-machines-phone-390-light-overflow).
       actions={presentation.share ? (
@@ -703,7 +695,7 @@ function KindList(props: Readonly<{ address: TeamAddress; icon: IconName; state:
           }) : undefined}
         />
       ) : null}
-      {!state.loading && !state.failure && state.rows.length === 0 ? (
+      {!state.loading && !state.failure && !state.hasMore && state.rows.length === 0 ? (
         <SurfaceStateCard
           testID="team-shared-kind-empty"
           kind="empty"

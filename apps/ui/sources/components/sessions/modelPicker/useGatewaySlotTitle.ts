@@ -11,7 +11,7 @@ import type { ConnectedAccountTitle, SessionModelGatewaySlot, SessionModelProjec
 
 type SlotTarget = SessionModelGatewaySlot['target'];
 
-function slotTargetKey(target: SlotTarget): string {
+export function connectedAccountModelTargetKey(target: SlotTarget): string {
     return target.kind === 'group'
         ? `group:${buildQualifiedPluginContributionKey(target.service)}:${target.groupId}`
         : `account:${buildQualifiedPluginContributionKey(target.account.service)}:${target.account.accountId}`;
@@ -39,13 +39,13 @@ function useModelSlotPresentations(
     const targets = React.useMemo(() => {
         const byKey = new Map<string, ProjectedQualifiedConnectedAccountTarget>();
         for (const target of additionalTargets ?? []) {
-            const key = slotTargetKey(target);
+            const key = connectedAccountModelTargetKey(target);
             byKey.set(key, { key, target });
         }
         for (const group of groups) {
             for (const row of group.rows) {
                 for (const slot of row.gatewaySlots ?? []) {
-                    const key = slotTargetKey(slot.target);
+                    const key = connectedAccountModelTargetKey(slot.target);
                     if (!byKey.has(key)) byKey.set(key, { key, target: slot.target });
                 }
             }
@@ -56,13 +56,13 @@ function useModelSlotPresentations(
     const slotTitle = React.useMemo(() => {
         if (targets.length === 0 || loading) return undefined;
         return (slot: Pick<SessionModelGatewaySlot, 'target'>) => {
-            const key = slotTargetKey(slot.target);
+            const key = connectedAccountModelTargetKey(slot.target);
             const presentation = presentationsByKey[key];
             return presentation ? slotHeading(serviceTitleByKey[key] ?? '', presentation.primaryLabel) : null;
         };
     }, [loading, presentationsByKey, serviceTitleByKey, targets.length]);
     const unavailableReason = React.useCallback((target: SlotTarget) => {
-        const presentation = presentationsByKey[slotTargetKey(target)];
+        const presentation = presentationsByKey[connectedAccountModelTargetKey(target)];
         return presentation?.unavailableReason ?? (resolved && presentation?.targetMissing
             ? t('connectedServices.purposeTargets.targetMissing') : t('session.startFailure.modelUnavailable'));
     }, [presentationsByKey, resolved]);
@@ -76,10 +76,10 @@ export function useGatewaySlotTitle(groups: readonly Pick<SessionModelProjection
 export function useConnectedAccountModelSourceTitle(
     groups: readonly SessionModelProjectionGroup[],
     serverId: string | null,
-    favoriteTargets?: readonly SlotTarget[],
+    additionalTargets?: readonly SlotTarget[],
 ) {
     const connectedGroups = React.useMemo(() => groups.filter(group => group.connectedAccountTarget !== undefined), [groups]);
-    const { slotTitle, unavailableReason } = useModelSlotPresentations(connectedGroups, serverId, favoriteTargets);
+    const { slotTitle, unavailableReason } = useModelSlotPresentations(connectedGroups, serverId, additionalTargets);
     const groupTitle = React.useCallback<ConnectedAccountTitle>(group => group.connectedAccountTarget
         ? slotTitle?.({ target: group.connectedAccountTarget }) ?? null : null, [slotTitle]);
     return { groupTitle, slotTitle, unavailableReason };

@@ -61,6 +61,17 @@ describe('formatTriggerSummary attention labels', () => {
         expect(summary).toBe('Wenn die Session dich braucht · Stellt eine Frage oder Ist blockiert');
     });
 
+    it.each([
+        ['en', '0 9 * * 1#1', 'Every first Monday at '], ['en', '0 9 * * 7L', 'Every last Sunday at '],
+        ['de', '0 9 * * 5L', 'Jeden letzten Freitag im Monat um '], ['pt', '0 9 * * 6#1', 'Todo primeiro sábado do mês às '],
+        ['pt', '0 9 * * 1L', 'Toda última segunda-feira do mês às '], ['ru', '0 9 * * 0#1', 'Каждый месяц: первое воскресенье, '],
+        ['pl', '0 9 * * 3L', 'Co miesiąc: ostatnia środa, o '], ['ja', '0 9 * * 1#1', '毎月第1月曜日 '],
+    ])('says a monthly weekday in %s for %s', async (language, scheduleExpr, words) => {
+        await preloadTranslationsForSettings(language);
+        setPreferredLanguageFromSettings(language);
+        expect(formatTriggerSummary({ kind: 'schedule', schedule: { kind: 'cron', scheduleExpr, everyMs: null } })).toContain(words);
+    });
+
     it('says in words that it follows a deploy whose outcome is unknown', () => {
         const trigger = { kind: 'action' as const, phase: 'after' as const, actionIds: [DEPLOYMENT_DEPLOY_ACTION_ID_V1],
             filter: { v: 1 as const, all: [{ field: '/outcome', op: 'eq' as const, value: 'outcome_unknown' }] } };

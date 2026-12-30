@@ -95,7 +95,7 @@ export const IdentityConnectionGroupMappings = React.memo(function IdentityConne
         });
         if (!command) { setFailure(t('identityAdministration.required')); return; }
         const finishBinding = () => {
-            setExternalGroupId('');
+            setExternalGroupId(current => current === externalGroupId ? '' : current);
             setChoosingTarget(false);
             fireAndForget(bindings.reload(), { tag: 'IdentityConnectionGroupMappings.revalidate' });
         };

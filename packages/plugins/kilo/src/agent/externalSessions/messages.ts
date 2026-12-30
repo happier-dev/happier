@@ -80,6 +80,20 @@ function isJsonToolInput(value: unknown): value is JsonValue {
   return t === 'object';
 }
 
+export async function listKiloMessagePartFiles(partRoot: string | null, messageId: string): Promise<
+  Readonly<{ directory: string; names: readonly string[] }> | null
+> {
+  if (!partRoot) return null;
+  try {
+    const directory = await confinedChildDir(partRoot, messageId);
+    const names = (await readdir(directory)).filter(name => name.endsWith('.json') && isId(name.slice(0, -5))).sort();
+    return { directory, names };
+  } catch (error) {
+    if (record(error) && error.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
 type NativeKiloPart = Readonly<{ id: string; value: unknown }>;
 
 async function loadKiloMessage(
@@ -106,12 +120,12 @@ async function loadKiloMessage(
   const resolved = dirs ?? await resolveKiloSessionDirs(store, session);
   if (!resolved.messageDir) return null;
   const info = await readConfinedLeafDocument(resolved.messageDir, `${messageId}.json`, signal);
-  if ((record(info) && info.summary === true) || !resolved.partRoot) return { info, parts: [] };
+  if (record(info) && info.summary === true) return { info, parts: [] };
+  const files = await listKiloMessagePartFiles(resolved.partRoot, messageId);
+  if (!files) return { info, parts: [] };
   try {
-    const partDir = await confinedChildDir(resolved.partRoot, messageId);
-    const names = (await readdir(partDir)).sort().filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
-    const parts = await mapWithConcurrency(names, KILO_IO_CONCURRENCY, async (name) => ({
-      id: name.slice(0, -5), value: await readConfinedLeafDocument(partDir, name, signal),
+    const parts = await mapWithConcurrency(files.names, KILO_IO_CONCURRENCY, async (name) => ({
+      id: name.slice(0, -5), value: await readConfinedLeafDocument(files.directory, name, signal),
     }), { signal: signal });
     return { info, parts };
   } catch (error) {
@@ -274,19 +288,12 @@ export async function computeKiloPrefixStatDigest(params: Readonly<{
       lines.push(`p:${msgId}:missing_root`);
       return lines.join('\n');
     }
-    let partDir: string;
-    let names: string[];
-    try {
-      partDir = await confinedChildDir(dirs.partRoot, msgId);
-      names = (await readdir(partDir)).sort();
-    } catch (error) {
-      if (record(error) && error.code === 'ENOENT') {
-        lines.push(`p:${msgId}:missing`);
-        return lines.join('\n');
-      }
-      throw error;
+    const files = await listKiloMessagePartFiles(dirs.partRoot, msgId);
+    if (!files) {
+      lines.push(`p:${msgId}:missing`);
+      return lines.join('\n');
     }
-    const validNames = names.filter(name => name.endsWith('.json') && isId(name.slice(0, -5)));
+    const { directory: partDir, names: validNames } = files;
     let includedNames = validNames;
     if (msgId === lastMessageId && lastPartName !== null) {
       includedNames = validNames.filter(name => name <= lastPartName);

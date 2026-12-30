@@ -35,6 +35,25 @@ describe('the footer locale switcher only ever links to pages that exist', () =>
         );
     });
 
+    it('retains the desktop showcase in the localized no-script markup', () => {
+        const container = document.createElement('div');
+        container.innerHTML = renderToStaticMarkup(createElement(App, { path: '/fr' }));
+        expect.soft(Boolean(container.querySelector('[data-section="explorer"]'))).toBe(false);
+        const showcase = container.querySelector('[data-section="hero-showcase"]');
+        const screenshot = showcase?.querySelector<HTMLImageElement>('picture img[style*="opacity"]');
+        expect.soft(screenshot?.alt).toBeTruthy();
+        expect(screenshot?.hasAttribute('data-reveal')).toBe(true);
+    });
+
+    it('points the unmatched integration fallback at the published Custom ACP card', () => {
+        const listing = document.createElement('div');
+        listing.innerHTML = renderToStaticMarkup(createElement(App, { path: '/integrations' }));
+        const fallback = listing.querySelector<HTMLAnchorElement>('[data-ig-none] a[href^="/agents#agent-"]');
+        const directory = document.createElement('div');
+        directory.innerHTML = renderToStaticMarkup(createElement(App, { path: '/agents' }));
+        expect(fallback?.hash && directory.querySelector(fallback.hash)).toBeTruthy();
+    });
+
     it.each(['/download', '/security'])('offers only a published browser-language alternative on %s', async (path) => {
         const route = findRoute(path)!;
         const savedHead = document.head.innerHTML;
@@ -61,8 +80,23 @@ describe('the footer locale switcher only ever links to pages that exist', () =>
             expect(link?.getAttribute('href') ?? null).toBe(
                 localesFor(route).includes('ja') ? pathForLocale('ja', path) : null,
             );
+            if (link) {
+                const page = document.getElementById('root')!;
+                expect(link.compareDocumentPosition(page) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+                await act(async () => {
+                    history.replaceState(null, '', path + '#details');
+                    window.dispatchEvent(new HashChangeEvent('hashchange'));
+                });
+                expect.soft(link.getAttribute('href')).toBe(pathForLocale('ja', path, '#details'));
+                const choice = document.querySelector<HTMLAnchorElement>('[data-section="locale-switcher"] a[hreflang="en"]')!;
+                expect.soft(choice.getAttribute('href')).toBe(pathForLocale('en', path, '#details'));
+                choice.addEventListener('click', event => event.preventDefault());
+                await act(async () => choice.click());
+                expect.soft(localStorage.getItem('happier.locale.chosen')).toBe('en');
+                expect.soft(document.querySelector('[data-section="locale-suggestion"]')).toBeNull();
+            }
             expect([...document.querySelectorAll('[data-section="locale-switcher"] a')].map((a) => a.getAttribute('href'))).toEqual(
-                localesFor(route).map((locale) => pathForLocale(locale, path)),
+                localesFor(route).map((locale) => pathForLocale(locale, path, link ? '#details' : '')),
             );
         } finally {
             await act(async () => {

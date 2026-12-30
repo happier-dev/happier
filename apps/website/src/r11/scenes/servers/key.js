@@ -6,8 +6,12 @@ const PARTS = ['openssl', 'curl', 'nginx', 'sudo', 'tzdata', 'linux-image'], T =
 const SAYS = { ask: 'There is no key. The updates wait for your yes.', make: 'Your password, typed on your phone, makes one key.', gone: 'The updates are in. The key is gone.', no: 'Nothing changed. The updates wait for you.' };
 
 export const html = `<div class="ky" data-s="gone"><div class="ky__c card"><p>${mark('codex')}<b>Codex</b><span>asks Happier for one thing</span></p><h3>Install 6 updates on dev-box</h3><div><button type="button" class="go">Allow once</button><button type="button">Not now</button></div></div>
-  <canvas aria-hidden="true"></canvas><p class="ky__s" aria-live="polite">${SAYS.gone}</p>
-  <dl><div><dt>What the agent gets back</dt><dd>“6 updates installed. Nothing needs a restart.”</dd></div><div><dt>What no agent ever gets</dt><dd>Your password, or a key to keep.</dd></div></dl></div>`;
+  <canvas aria-hidden="true"></canvas><p class="ky__s" aria-live="polite">${SAYS.gone}</p></div>`;
+
+export const words = [
+  ['What the agent gets back', '“6 updates installed. Nothing needs a restart.”'],
+  ['What no agent ever gets', 'Your password, or a key to keep. <a href="/features/secrets">More on Secrets</a>'],
+];
 
 export function mount(host) {
   const el = host.querySelector('.ky'), canvas = el.querySelector('canvas'), [yes, no] = el.querySelectorAll('button'), say = el.querySelector('.ky__s'); let W, H, s, key, x0, x1, small, answered = 0, how = 'yes', now = 0;

@@ -29,7 +29,7 @@ export async function confirmRealtimeProviderSettingChange(input: Readonly<{
             body: translate(field.confirmBodyKey, translate(field.subtitleKey)), action: translate(field.confirmActionKey, tLoose('common.enable')) };
     }
     if (!confirmation) return true;
-    const approved = await Modal.confirm(confirmation.title, confirmation.body, { confirmText: confirmation.action });
+    const approved = await Modal.confirm(confirmation.title, confirmation.body, { confirmText: confirmation.action, signal: input.signal });
     if (input.signal?.aborted || !input.isCurrent()) return false;
     // Cancel is the person's own answer, so the write reports a decline instead of a failed save.
     if (!approved) throw createActionExecuteFailureError({ ok: false, errorCode: 'approval_canceled', error: 'approval_canceled', effectAttempted: false });

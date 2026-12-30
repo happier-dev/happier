@@ -1,5 +1,5 @@
 import { type ActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { usageQueryNeedsContributionRows, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
+import { usageQueryNeedsCoachAccounting, usageQueryNeedsContributionRows, usageQueryToAnalyticsRequest } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchResponseSchema,
   type UsageAnalyticsQueryBatchRequest, type UsageAnalyticsQueryBatchResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -44,16 +44,19 @@ export async function readUsageAccountingSnapshots(input: Readonly<{
     request: usageQueryToAnalyticsRequest({ ...query, period }, input.nowMs, input.projectScopeKeys) }));
   const unique = (selected: typeof reads) => [...new Map(selected.map(({ request }) =>
     [getUsageAnalyticsQueryRequestKey(request), request])).values()];
+  const detail = reads.filter(({ query }) => usageQueryNeedsContributionRows(query));
+  const evidenceOnly = detail.length > 0 && detail.every(({ query }) => usageQueryNeedsCoachAccounting(query)
+    && !query.includeContributions && (!query.includeWorkEvidence || query.workProjection === 'summary'));
   const request = {
     queries: unique(reads), includeContributions: false,
-    contributionQueries: unique(reads.filter(({ query }) => usageQueryNeedsContributionRows(query))),
+    contributionQueries: unique(detail),
     sessionQueries: unique(reads.filter(({ query }) => query.includeSessionEvidence || query.includeWorkEvidence)),
   } satisfies UsageAnalyticsQueryBatchRequest;
   const body = projectNativeJsonValueForTransport(request);
   const offeredCatalog = input.offerBundledPriceCatalog && request.queries.some(query => query.includePriceCatalog)
     ? (await import('@happier-dev/protocol/usage/usageModelPriceCatalog')).bundledUsageModelPriceCatalog : undefined;
   const path = formatUsageAnalyticsBatchPath(offeredCatalog && getUsageModelPriceCatalogVersion(offeredCatalog));
-  const result = await input.post(path, body, formatUsageAnalyticsBatchAccept());
+  const result = await input.post(path, body, formatUsageAnalyticsBatchAccept(evidenceOnly ? 'evidence' : undefined));
   if ('ok' in result) return [result];
   const failed = (errorCode: string, status: 'error' | 'unsupported' = 'error'): UsageAccountingSourceSnapshot[] =>
     reads.map(({ query, period }) => ({ query, period, status, errorCode }));

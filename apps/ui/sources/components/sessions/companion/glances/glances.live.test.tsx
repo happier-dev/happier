@@ -62,15 +62,17 @@ const boundary = vi.hoisted(() => ({
 }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
+let browserEnabled = true;
 let managedBrowserRelay: Awaited<ReturnType<typeof createServedMachineActionRelay>> | null = null;
 const runtime = installSessionPaneRuntimeTestHarness({
     sessionId: 'session-a',
     credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }) },
-    features: () => createRootLayoutFeaturesResponse({ features: { browser: { enabled: true }, localServices: { enabled: true } } }),
+    features: () => createRootLayoutFeaturesResponse({ features: { browser: { enabled: browserEnabled }, localServices: { enabled: true } } }),
     request: async (input, init) => {
         const requestUrl = new URL(input instanceof Request ? input.url : String(input));
         const path = requestUrl.pathname;
@@ -164,6 +166,7 @@ async function renderServices() {
     return screen;
 }
 beforeEach(async () => {
+    browserEnabled = true;
     await prepareWarmCacheEncryptionKey();
     clearDaemonMergedProjectionCacheForTests();
     forgetPluginUiProjectionAdmissionSnapshots({ serverId: runtime.serverId, accountId: 'account-a' });
@@ -660,7 +663,7 @@ describe('Companion glance consumed owners', () => {
         await act(async () => { screen.pressByTestId('session_summary.surface-fact-changes'); screen.pressByTestId('changes.surface.open'); });
         expect(navigationWrites.mock.calls.map(([, , href]) => href)).toEqual([
             `/session/session-b?serverId=${runtime.serverId}&right=git`,
-            `/session/session-b/details?serverId=${runtime.serverId}&details=scmReview`,
+            `/session/session-b/details?serverId=${runtime.serverId}&details=scmReview&comparison=workingTree`,
         ]);
         expect(parseSessionPaneUrlState({ right: 'git' })).toEqual({ rightTabId: 'git' });
     });
@@ -798,6 +801,23 @@ describe('Companion glance consumed owners', () => {
         await flushHookEffects({ cycles: 6 });
         expect(screen.findByTestId('services.error-action')).toBeNull();
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('widgetGlances.nothingRunning'));
+    });
+
+    it('explains a refused Browser open and keeps Services visible', async () => {
+        browserEnabled = false;
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.alert).mockClear();
+        boundary.rpc.mockImplementation(({ method }: { method: string }) => method === RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH
+            ? new Promise(() => {}) : Promise.resolve(successfulRead(method, [serviceTarget])));
+        const screen = await renderServices();
+        const row = 'services.row.inventory:web';
+        try {
+            await vi.waitFor(() => expect(screen.findByTestId(`${row}.open`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${row}.open`);
+            await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalledWith(
+                'web', expect.any(String), expect.arrayContaining([expect.objectContaining({ text: 'common.details' })])));
+            expect(screen.findByTestId(row)).not.toBeNull();
+        } finally { await screen.unmount(); }
     });
 
     it('retains launcher rows and offers Retry after a launcher refresh fails', async () => {

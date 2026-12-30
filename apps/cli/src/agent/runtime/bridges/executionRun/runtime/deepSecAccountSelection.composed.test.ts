@@ -24,6 +24,7 @@ import type { requestExecutionRunConnectedServicesMaterialization } from '@/daem
 import { resolveExecutionRunConnectedServicesEnv } from './connectedServicesEnv';
 import { prepareCodexConnectedAccountLaunchEnvironment } from '../../../../../../../../packages/plugins/codex/src/agent/runtime/connectedAccountKeys';
 import { activate, PLUGIN_MANIFEST } from '../../../../../../../../packages/plugins/review-deepsec/src/index';
+import { spawnFromDeepSecRun } from '../../../../../../../../packages/plugins/review-deepsec/src/agent/reviews/testkit';
 import { buildGitSnapshot } from '../../../../../../../../packages/plugins/scm-git/src/statusSnapshot';
 import { applyExecutionRunChildSelection } from '../../../../../../../ui/sources/components/sessions/runs/launcher/executionRunChildChoice';
 import { ApiClient } from '@/api/api';
@@ -149,6 +150,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
             actions: { ...unavailable.actions,
                 execute: vi.fn<PluginServices['actions']['execute']>().mockResolvedValue({ success: true, snapshot }) },
             exec: { ...unavailable.exec,
+                spawn: spawnFromDeepSecRun((request, options) => services.exec.run(request, options)),
                 agentCli: { checkReadiness: async () => ({ launchable: [{ agentId: 'codex' }] }) },
                 systemTools: { resolve: async () => ({ executable: { kind: 'systemTool', id: 'deepsec-cli' }, executablePath: '/native/deepsec' }) },
                 async run(request) {
@@ -196,7 +198,7 @@ describe('DeepSec consumes the canonical host Account selection', () => {
                 ...(modelSelection ? { modelSelection } : {}),
                 input: { text: 'Review authentication', structuredInput: {
                     reviewers: [{ kind: 'engine', engineId: 'deepsec' }], instructions: 'Review authentication',
-                    engines: { deepsec: { mode: 'current_diff', confirmedCostWarning: true } },
+                    engines: { deepsec: { mode: 'current_diff', confirmedCostWarning: false } },
                     scmReviewScope: { kind: 'review_scm_scope.v1', status: 'supported', scmBackendId: 'git', scmMode: '.git',
                         repositoryRoot: home.directory, worktreeRoot: home.directory, baseRef: { source: 'unavailable', ref: null },
                         selectedPaths: ['src/auth.ts'], changedPaths: [path], committedPaths: [], uncommittedPaths: [path],

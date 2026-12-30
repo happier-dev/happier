@@ -15,6 +15,7 @@ import { createCliDeploymentActionDeps } from '../../createCliDeploymentActionDe
 import { openDeploymentReceiptForHost, openSettledDeploymentReceiptPageForHost, readDeploymentReceiptForHost,
     readOwnServerDeploymentReceiptHistoryForHost } from '../../readReceiptForHost';
 import { restoreOwnServerDeploymentServices, type RestoreOwnServerDeploymentServicesInput } from './restoreOwnServerDeploymentServices';
+import { observeInterruptedOwnServerDeployment } from './observeInterruptedOwnServerDeployment';
 import { createDaemonDeploymentActionDeps } from '../../createDaemonDeploymentActionDeps';
 import { createOwnServerDeploymentRuntimeForHost, type OwnServerDeploymentRuntimeHostInput } from './ownServerDeploymentHostRuntime';
 import { restorePrivateServiceReferencesForHost } from './privateServiceReferenceRecovery';
@@ -134,18 +135,22 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                 }),
             });
             for await (const receipt of receiptHistory(input.signal, 4)) {
-                let observed = receipt;
+                let observed: DeploymentReceiptDetailV1 = receipt;
                 if (opened.size === 0 && input.readOperation) {
                     try {
                         await assertCurrent();
-                        const settled = await dependencies.settleInterruptedBuildOnRestore(receipt, {
+                        const settled = await dependencies.settleInterruptedReceiptOnRestore(receipt, {
                             accountId: runtime.accountId, installationId: input.installationId, context,
+                            observeNative: (deployment, content, markUnconfirmed) => observeInterruptedOwnServerDeployment({
+                                ...input, deployment, content, link, markUnconfirmed,
+                            }),
                         });
-                        if (settled?.ok) observed = { ...receipt, deployment: { ...receipt.deployment, state: settled.state } };
+                        if (settled?.ok) observed = { ...receipt, content: settled.content, deployment: {
+                            ...receipt.deployment, state: settled.state, revision: settled.deploymentRevision } };
                         else if (settled) settlementFailures.push(createActionExecuteFailureError(settled));
                     } catch (error) { settlementFailures.push(error); }
                 }
-                opened.set(receipt.deployment.id, receipt);
+                opened.set(receipt.deployment.id, observed);
                 const complete = projection.addReceipt(observed);
                 if (complete || projection.getVersions()[input.machineId]?.deploymentId != null) break;
             }
@@ -170,7 +175,8 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                         const [{ restoreOwnServerTemporaryDomainsForHost }, { readEnvironmentDomainsForHost }] = await Promise.all([
                             import('./ownServerTemporaryDomainRoutes'), import('./ownServerDomainActions')]);
                         await restoreOwnServerTemporaryDomainsForHost({ acquirePluginRuntimeRegistryLease, signal: input.signal }, {
-                            serverId: homeServerIdentityId, environmentId: environment.id, machineId: input.machineId, installationId: input.installationId,
+                            serverId: homeServerIdentityId, environmentId: environment.id, environmentOwner: environment.owner,
+                            machineId: input.machineId, installationId: input.installationId,
                             domains: readEnvironmentDomainsForHost(environment.id, context, { serverId: input.serverId, storage: deploymentAction! }), open });
                     })().catch(error => {
                         if (!input.signal.aborted) logger.warnLocalFile('[Deployment] Private addresses are not served again', {

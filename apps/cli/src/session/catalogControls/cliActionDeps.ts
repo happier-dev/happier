@@ -5,6 +5,7 @@ import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/pro
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
 import type { routeSessionCatalogControl } from '@/session/catalogControls/sessionCatalogControlRouter';
 type FamilyActionDeps = Pick<ActionExecutorDeps, 'sessionVendorPluginCatalogList' | 'sessionSkillCatalogList'>;
 
@@ -44,9 +45,8 @@ export function createCliSessionCatalogActionDeps(
     const method = operation === 'vendorPlugins'
       ? SESSION_RPC_METHODS.SESSION_VENDOR_PLUGIN_CATALOG_LIST
       : SESSION_RPC_METHODS.SESSION_SKILL_CATALOG_LIST;
-    const rpcRequest = {
-      ...(typeof request.cwd === 'string' && request.cwd.trim().length > 0 ? { cwd: request.cwd.trim() } : {}),
-    };
+    const cwd = readWorkspacePathSpellingV1(request.cwd);
+    const rpcRequest = cwd ? { cwd } : {};
     const { routeSessionCatalogControl } = await import("@/session/catalogControls/sessionCatalogControlRouter");
     return await routeSessionCatalogControl({
       ...transport,
@@ -59,7 +59,7 @@ export function createCliSessionCatalogActionDeps(
       currentMachineHost: currentMachineIdentity.host,
       currentMachineHomeDir: currentMachineIdentity.homeDir,
       operation,
-      ...('cwd' in rpcRequest ? { cwd: rpcRequest.cwd } : {}),
+      ...rpcRequest,
       callLiveSessionRpc: async () => await callSessionRpcForTransport(
         transport,
         method,

@@ -240,7 +240,14 @@ runs:
 
         case "$status" in
           200)
-            echo "Actor '${ACTOR}' is a member of '${ORG}/${TEAM_SLUG}'."
+            # GitHub also answers 200 for an invitation that nobody has accepted yet (state "pending").
+            state="$(jq -r '.state // ""' "$resp_file" 2>/dev/null || true)"
+            if [ "$state" = "active" ]; then
+              echo "Actor '${ACTOR}' is a member of '${ORG}/${TEAM_SLUG}'."
+            else
+              echo "Actor '${ACTOR}' has no active membership of '${ORG}/${TEAM_SLUG}' (state='${state}')." >&2
+              fallback_repo_admin
+            fi
             ;;
           404)
             echo "Actor '${ACTOR}' is not a member of '${ORG}/${TEAM_SLUG}' (or team is not visible to the app)." >&2

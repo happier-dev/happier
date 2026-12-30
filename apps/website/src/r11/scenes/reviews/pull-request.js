@@ -1,4 +1,4 @@
-// The pull request that two chapters read (shelf.js and the guided tour in data/reviews.js): four stops in reading order, and what
+// The pull request that two chapters read (cake.js and the guided tour in data/reviews.js): four stops in reading order, and what
 // each file changed.
 export const TOUR = [
   { k: 'A', t: 'Start here: what a 409 means', files: ['src/stripe/errors.ts', 'src/stripe/client.ts'],

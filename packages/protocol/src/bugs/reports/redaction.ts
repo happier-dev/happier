@@ -22,6 +22,13 @@ function isLineEscapeLetter(character: string | undefined): boolean {
 function secretTextPattern(source: string, flags: string): RegExp {
   return new RegExp(`${SECRET_TEXT_BOUNDARY}${source}`, flags);
 }
+const GOOGLE_API_KEY_SOURCE = 'AIza[A-Za-z0-9_-]{35}';
+const GOOGLE_API_KEY_VALUE = new RegExp(`^${GOOGLE_API_KEY_SOURCE}$`, 'u');
+
+export function isGoogleApiKeyDiagnosticValue(value: string): boolean {
+  return GOOGLE_API_KEY_VALUE.test(value);
+}
+
 // The same boundary for a scanner that finds its candidate by hand.
 const SECRET_TEXT_START = new RegExp(SECRET_TEXT_BOUNDARY, 'y');
 function startsSecretText(text: string, index: number): boolean {
@@ -254,7 +261,13 @@ function opensQuotedKey(text: string, keyStart: number, close: string): boolean 
  * escape letter and after it; the letter's reading is tried first, the escaped
  * one next.
  */
-function redactCredentialAssignments(input: string): string {
+export function redactCredentialAssignments(
+  input: string,
+  policy?: Readonly<{
+    isCredentialKey: (key: string) => boolean;
+    replaceValue: (value: string, quote?: Readonly<{ quote: string; depth: number }>) => string;
+  }>,
+): string {
   if (!input.includes('=') && !input.includes(':')) return input;
   const isSpacing = (character: string | undefined): boolean => {
     const code = character === undefined ? -1 : character.charCodeAt(0);
@@ -266,7 +279,7 @@ function redactCredentialAssignments(input: string): string {
   const isCredentialKey = (key: string): boolean => {
     let verdict = verdicts.get(key);
     if (verdict === undefined) {
-      verdict = isBaseCredentialDiagnosticKey(key);
+      verdict = policy ? policy.isCredentialKey(key) : isBaseCredentialDiagnosticKey(key);
       verdicts.set(key, verdict);
     }
     return verdict;
@@ -307,13 +320,18 @@ function redactCredentialAssignments(input: string): string {
     const open = readQuote(input, valueStart);
 
     if (open) {
-      if (!isCredentialKey(key) && !LABELLED_SECRET_KEY.test(key)) {
+      if (!isCredentialKey(key) && (policy || !LABELLED_SECRET_KEY.test(key))) {
         index = next;
         continue;
       }
       const valueFrom = valueStart + open.token.length;
-      output += `${input.slice(copyFrom, valueFrom)}[REDACTED]${open.token}`;
-      copyFrom = findQuotedValueEnd(input, valueFrom, open);
+      const valueEnd = findQuotedValueEnd(input, valueFrom, open);
+      const closingQuote = input.slice(valueEnd - open.token.length, valueEnd) === open.token;
+      const replacement = policy
+        ? policy.replaceValue(input.slice(valueFrom, closingQuote ? valueEnd - open.token.length : valueEnd), open)
+        : '[REDACTED]';
+      output += input.slice(copyFrom, valueFrom) + replacement + open.token;
+      copyFrom = valueEnd;
       index = copyFrom;
       continue;
     }
@@ -329,11 +347,17 @@ function redactCredentialAssignments(input: string): string {
     const scheme = UNQUOTED_CREDENTIAL_SCHEME.exec(input)?.[0].length ?? 0;
     let valueEnd = scheme > 0 ? findLineValueEnd(input, valueStart + scheme, isLabelValueStop, lineRun) : valueStart;
     if (valueEnd === valueStart + scheme) valueEnd = findLineValueEnd(input, valueStart, isUnquotedValueStop, lineRun);
-    if (valueEnd === valueStart || input.slice(valueStart, valueEnd).endsWith('[REDACTED]')) {
+    if (policy && scheme === 0) {
+      // Keep the punctuation surrounding a scalar in a structured text response.
+      valueEnd = findLineValueEnd(input, valueStart,
+        (character) => isUnquotedValueStop(character) || /[,}\])]/u.test(character), lineRun);
+    }
+    const value = input.slice(valueStart, valueEnd);
+    if (valueEnd === valueStart || value.endsWith('[REDACTED]')) {
       index = next;
       continue;
     }
-    output += `${input.slice(copyFrom, valueStart)}[REDACTED]`;
+    output += input.slice(copyFrom, valueStart) + (policy ? policy.replaceValue(value) : '[REDACTED]');
     copyFrom = valueEnd;
     index = copyFrom;
   }
@@ -589,7 +613,7 @@ function redactKnownSensitiveText(input: string): string {
     // `pk_` is Stripe's publishable identifier and stays readable; only the secret
     // and restricted key prefixes name a credential.
     .replace(secretTextPattern(String.raw`[sr]k_(?:live|test)_[A-Za-z0-9]{16}[A-Za-z0-9]*\b`, 'g'), '[REDACTED]')
-    .replace(secretTextPattern(String.raw`AIza[A-Za-z0-9_-]{35}(?![A-Za-z0-9_-])`, 'g'), '[REDACTED]')
+    .replace(secretTextPattern(`${GOOGLE_API_KEY_SOURCE}(?![A-Za-z0-9_-])`, 'g'), '[REDACTED]')
     // Google's second credential prefix: an OAuth access token, which `AIza`
     // above cannot match. A dot is a token character here, so the body run
     // carries it and the match ends where the run does.

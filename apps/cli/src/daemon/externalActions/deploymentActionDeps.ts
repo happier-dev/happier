@@ -1,8 +1,9 @@
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { createDaemonDeploymentActionDeps } from '@/deployments/createDaemonDeploymentActionDeps';
+import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRequesterDeploymentArtifactStore } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1, isDeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -46,20 +47,25 @@ export function createRequesterBoundDeploymentActionDeps(
   host: Parameters<typeof createDaemonDeploymentActionDeps>[0],
 ): DaemonDeploymentDeps {
   const forContext = async (context: ActionExecutorContext) => {
+    const binding = context.externalActionExecutionAuthorization?.binding;
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const requesterArtifacts = readRequesterDeploymentArtifactStore(context.externalActionExecutionAuthorization);
     const [{ createDaemonDeploymentActionDeps }, { createEnvironmentDeployerArtifactStore }] = await Promise.all([
       import('@/deployments/createDaemonDeploymentActionDeps'), import('@/deployments/openEnvironmentArtifactForHost')]);
-    const deployerArtifacts = requester && createEnvironmentDeployerArtifactStore({ requester: requester.credentials,
+    const history = binding?.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1;
+    const historyArtifacts = history && requester
+      ? requesterArtifacts ?? createCredentialedAccountArtifactStore(requester.credentials)
+      : undefined;
+    const deployerArtifacts = !history && requester && createEnvironmentDeployerArtifactStore({ requester: requester.credentials,
       installed: host.installedCredentials, serverHttpBaseUrl: requester.serverHttpBaseUrl, context });
     return createDaemonDeploymentActionDeps(requester ? {
-      ...host, credentials: requester.credentials, ...(deployerArtifacts ? { accountArtifacts: deployerArtifacts } : {}),
+      ...host, credentials: requester.credentials, accountArtifacts: historyArtifacts || deployerArtifacts || host.accountArtifacts,
       savedSecretOperationContext: requester.savedSecretOperationContext,
       serverHttpBaseUrl: requester.serverHttpBaseUrl,
       readMachine: undefined,
     } : context.externalActionExecutionAuthorization
       // A signed root must not borrow the deciding invocation's private Settings snapshot.
-      ? { ...host, ...(requesterArtifacts ? { accountArtifacts: requesterArtifacts } : {}), savedSecretOperationContext: undefined } : host);
+      ? { ...host, accountArtifacts: requesterArtifacts ?? host.accountArtifacts, savedSecretOperationContext: undefined } : host);
   };
   return {
     deploymentAction: async (...args) => (await forContext(args[2])).deploymentAction(...args),

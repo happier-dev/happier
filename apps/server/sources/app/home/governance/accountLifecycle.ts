@@ -9,6 +9,7 @@ import {
     captureSessionAccessAccountStatusImpactInTx,
     acquireSessionAccountStatusCursorLocksInTx,
 } from "@/app/session/access/sessionAccessAccountStatusImpact";
+import { retireSessionProjectGrantsForChangedMachineAccessInTx } from "@/app/session/secretGrants/sessionProjectGrantRecord";
 import { publishAccountTeamMembershipsChangedInTx, readAccountTeamMembershipsChangeAudienceInTx } from "@/app/teams/teamChanges";
 import {
     acquireAccountSessionOwnerMetadataFenceInTx,
@@ -130,7 +131,10 @@ export async function setAccountStatusInTx(tx: Tx, input: AccountLifecycleInput)
             detail: { action: "account.status.set", summary: { from: target.status, to: input.status } },
         });
     }
-    if (target.status === "active") await auth.revokeAllAccountCredentialsInTx(tx, target.accountId);
+    if (target.status === "active") {
+        await retireSessionProjectGrantsForChangedMachineAccessInTx(tx, { foreignMachinesForAccountId: target.accountId });
+        await auth.revokeAllAccountCredentialsInTx(tx, target.accountId);
+    }
     await markAccountChanged(tx, { accountId: target.accountId, kind: "account", entityId: "self" });
     await publishHomeGovernanceChangedInTx(tx, {
         facet: "roster",

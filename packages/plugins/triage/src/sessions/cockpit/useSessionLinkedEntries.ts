@@ -14,7 +14,7 @@ import type { TriageSessionLinkedEntrySummaryBaselineV1 } from './linkedEntrySum
 
 export type TriageSessionLinkedEntriesV1 = Readonly<{
     view: TriageSessionLinkedEntriesViewV1;
-    /** Current admitted coverage, independent of whether any links exist. */
+    /** Coverage from the admitted snapshot, including while its replacement is pending. */
     sourceHealth: readonly TriageSourceSessionLinksLaneV1[] | undefined;
     refresh: () => Promise<void>;
     refreshRevision: number;
@@ -154,6 +154,6 @@ export function useTriageSessionLinkedEntries(sessionId: string, resolveEntries 
     }, [admitted, owner, sessionId, resource.error, resource.pending, resource.value, targetedContributions, links, readOwner, rowRevision, openingReads, exactRevision]);
 
     // Every selected corpus page is already included by the relation owner.
-    const sourceHealth = resource.error === undefined && resource.pending === 'idle' ? admitted?.lanes : undefined;
+    const sourceHealth = resource.error === undefined || resource.pending !== 'idle' ? admitted?.lanes : undefined;
     return React.useMemo(() => ({ view, sourceHealth, refresh, refreshRevision, loadMore: noMoreLinks }), [view, sourceHealth, refresh, refreshRevision]);
 }

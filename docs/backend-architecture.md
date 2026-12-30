@@ -80,7 +80,7 @@ flowchart TD
 
 Startup sequence:
 1. Connect Postgres (`db.$connect()`).
-2. Init activity cache (presence) and Redis connection check (`redis.ping()`).
+2. Init activity cache (presence) and Redis connection check (`redis.ping()`). A worker process starts and reads its stored work without waiting for Redis.
 3. Initialize crypto modules:
    - `initEncrypt()` derives a KeyTree from `HANDY_MASTER_SECRET`.
    - `loadFiles()` verifies S3 bucket access.

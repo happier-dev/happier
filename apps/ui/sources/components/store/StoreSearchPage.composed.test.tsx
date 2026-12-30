@@ -21,6 +21,7 @@ const { resolveCompactAppDestinations, resolveDestinationRefFromHref } = await i
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { storage } = await import('@/sync/domains/state/storage');
 const { StoreSearchPage } = await import('./StoreSearchPage');
+const { StoreScreen } = await import('./StoreScreen');
 const { StoreKindPage, StoreKindFrame, Directory } = await import('./StoreKindPage');
 const { StoreDirectory: StoreQueryDirectory } = await import('./StoreSearch');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
@@ -193,7 +194,7 @@ it('keeps a cold failed Skills read distinct from empty and retries the existing
     const raw = 'Scoped RPC socket disconnected during Machine preparation';
     const screen = await renderScreen(<Directory kind="skill" rows={[]} groups={[]} query="" sourceTitle={() => 'skills.sh'}
         list={{ loading: false, hasNextPage: false, error: raw, status: { state: 'needs_machine' }, refresh: retry }} />);
-    expect(screen.findAllByTestId('store.kind.skill.empty').length).toBeGreaterThan(0);
+    expect(screen.findAllByTestId('store.kind.skill.empty')).toHaveLength(0);
     const notice = screen.root.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'store.kind.skill.failure');
     expect(notice).toBeDefined();
     expect(screen.getTextContent()).not.toContain(raw);
@@ -228,7 +229,7 @@ async function giveViewport(screen: Awaited<ReturnType<typeof renderScreen>>) {
     });
 }
 
-async function setup(qualifier = 'cursors', withFailure = false) {
+async function setup(qualifier = 'cursors', withFailure = false, extensionCatalog?: string) {
     const serverUrl = `https://store-page-${qualifier}.test`;
     const sourceId = 'user:paged-mcp';
     const failedSourceId = 'user:failed-mcp';
@@ -238,6 +239,8 @@ async function setup(qualifier = 'cursors', withFailure = false) {
     const fixture = await createPlainPromptLibraryCatalogHomeFixture(serverUrl, {
         key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [{ id: sourceId, title: 'Paged MCP',
             format: 'mcp-registry', kinds: ['mcpServer'], url: 'https://paged-mcp.test', enabled: true, addedAt: 1 },
+            ...(extensionCatalog ? [{ id: 'user:refused-extension-catalog', title: 'Extension catalog', format: 'happier-catalog',
+                kinds: ['browserExtension'], url: extensionCatalog, enabled: true, addedAt: 1 }] : []),
             ...(withFailure ? [{ id: failedSourceId, title: 'Unavailable MCP', format: 'mcp-registry', kinds: ['mcpServer'],
                 url: 'https://failed-mcp.test', enabled: true, addedAt: 1 }] : [])] },
     }, 'updated', { handleExternalRequest: async href => {
@@ -260,10 +263,10 @@ async function setup(qualifier = 'cursors', withFailure = false) {
     const catalog = resolveCompactAppDestinations({ pages: [], builtins: { externalSessions: false, inbox: false, workflows: false, friends: false } });
     const target = resolveDestinationRefFromHref(catalog, '/plugins?view=search')!;
     const initial = { kind: { include: ['mcpServer'], exclude: [] }, source: { include: [sourceId, ...(withFailure ? [failedSourceId] : [])], exclude: [] } };
-    function Page(props: Readonly<{ kind?: 'mcpServer'; filters?: string; presented?: boolean; focused?: boolean }>) {
+    function Page(props: Readonly<{ kind?: 'mcpServer' | 'browserExtension'; filters?: string; query?: string; presented?: boolean; focused?: boolean; dispatch?: boolean }>) {
         const presented = props.presented ?? true;
         const [params, setParams] = React.useState<Record<string, string>>({ ...target.params,
-            filters: props.filters ?? JSON.stringify(initial) });
+            filters: props.filters ?? JSON.stringify(initial), ...(props.query ? { q: props.query } : {}) });
         // The workspace owner keeps one navigation object per tab.
         const navigation = React.useMemo(() => ({ push: () => {}, replace: () => {}, back: () => {},
             setParams: (values: Record<string, string | undefined>) => setParams(previous => {
@@ -277,7 +280,8 @@ async function setup(qualifier = 'cursors', withFailure = false) {
         const destination = React.useMemo(() => ({ ...target, params }), [params]);
         return <DestinationInstanceHost tabId="store-page" ref={destination} pathname="/plugins" focused={props.focused ?? presented} visible={presented}
             navigation={navigation}>
-            <AppPaneProvider>{props.kind ? <StoreKindPage kind={props.kind} presented={presented} /> : <StoreSearchPage presented={presented} />}</AppPaneProvider>
+            <AppPaneProvider>{props.dispatch ? <StoreScreen /> : props.kind ? <StoreKindPage kind={props.kind} presented={presented} />
+                : <StoreSearchPage presented={presented} />}</AppPaneProvider>
         </DestinationInstanceHost>;
     }
     return { Page, cursors, sourceId, pauseReads: () => {
@@ -310,6 +314,17 @@ it('keeps loaded Search coverage in place through a warm native loading phase', 
     expect(screen.findAllByTestId('store.kind.search.moreNote')[0] === note).toBe(true);
 });
 
+it('reads Store Search in a visible unfocused destination and leaves a hidden destination idle', async () => {
+    const { Page, cursors } = await setup('visible-unfocused');
+    const screen = await renderWindowedScreen(<Page dispatch presented={false} focused={false} />);
+    expect(cursors).toEqual([]);
+    await screen.update(<Page dispatch presented focused={false} />);
+    await waitForHomeGovernance(() => {
+        expect(cursors).toEqual([null]);
+        expect(screen.getTextContent()).toContain('Page 1');
+    });
+});
+
 it('uses the current native cursor after each actual Search page load', async () => {
     const { Page, cursors } = await setup();
     const screen = await renderWindowedScreen(<Page />);
@@ -338,6 +353,36 @@ it('mounts the shared kind controller and composes exclusions before native acqu
     expect(await executor.execute('settings.column.filter.get', { column: 'store', ...scope },
         { surface: 'agent', serverId: scope.serverId, runtimeAccountId: scope.accountId })).toMatchObject({ ok: true,
         result: { searchQuery: 'Page', filters: { source: { include: [], exclude: [sourceId] } } } });
+});
+
+it.each([
+    { name: 'browser extensions included', include: ['browserExtension'], exclude: [], showsInstall: true },
+    { name: 'browser extensions excluded', include: ['app', 'browserExtension'], exclude: ['browserExtension'], showsInstall: false },
+    { name: 'Apps only', include: ['app'], exclude: [], showsInstall: false },
+])('only shows the pasted extension result when admitted: $name', async ({ include, exclude, showsInstall }) => {
+    const { Page } = await setup(`pasted-${include.join('-')}-${exclude.join('-')}`);
+    const screen = await renderWindowedScreen(<Page query={`https://chromewebstore.google.com/detail/reader/${'a'.repeat(32)}`}
+        filters={JSON.stringify({ kind: { include, exclude } })} />);
+    const directory = () => screen.root.findByType(Directory);
+    await waitForHomeGovernance(() => expect(directory().props.list.loading).toBe(false));
+    expect(screen.findByTestId('store.browserExtension.link.add') !== null).toBe(showsInstall);
+    expect(directory().props.showEmptyState).toBe(!showsInstall);
+});
+
+it('keeps the pasted install available on Browser Extensions when its catalog refuses', async () => {
+    const { Page } = await setup('refused-extension-catalog', false, 'https://refused-catalog.test/catalog.json');
+    const extensionId = 'a'.repeat(32);
+    const screen = await renderWindowedScreen(<Page kind="browserExtension"
+        query={`https://chromewebstore.google.com/detail/reader/${extensionId}`}
+        filters={JSON.stringify({ source: { include: ['user:refused-extension-catalog'], exclude: [] } })} />);
+    const directory = () => screen.root.findByType(Directory);
+    await waitForHomeGovernance(() => expect(directory().props.list.sourceFailures).toContainEqual(
+        expect.objectContaining({ sourceId: 'user:refused-extension-catalog', status: { state: 'unreachable' } }),
+    ));
+    const add = screen.findHostByTestId('store.browserExtension.link.add');
+    expect(add).not.toBeNull();
+    expect(add?.props.accessibilityState?.disabled).not.toBe(true);
+    expect(directory().props.showEmptyState).toBe(false);
 });
 
 it('keeps malformed kind narrowing unavailable instead of browsing all sources', async () => {
@@ -437,7 +482,6 @@ it('leaves a kind page\'s query and rows still when Discover re-renders without 
 it.each(['starter', 'plugin'] as const)('keeps a failed %s catalog distinct from a successful empty search and retries its owner', async kind => {
     const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
     const { MarketplaceIndexSourceSnapshotV1Schema, deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
-    const { RegistrySourcesUnavailable } = await import('@/components/capabilities/add/RegistrySourcesUnavailable');
     const serverUrl = `https://store-${kind}-search-failure.test`;
     const sourceUrl = `https://${kind}-search.test/catalog.json`;
     const sourceId = kind === 'plugin' ? deriveMarketplaceSourceId(sourceUrl) : `user:${kind}-search`;
@@ -475,12 +519,9 @@ it.each(['starter', 'plugin'] as const)('keeps a failed %s catalog distinct from
     }
     const screen = await renderScreen(<Page />);
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.kind.search.failure').length).toBeGreaterThan(0));
-    expect(screen.findAllByTestId('store.kind.search.empty').length).toBeGreaterThan(0);
-    const sourceFailure = screen.findAllByType(RegistrySourcesUnavailable).flatMap(node => node.props.failures)
-        .find((failure: { key: string }) => failure.key === sourceId);
-    expect(sourceFailure).toBeDefined();
+    expect(screen.findAllByTestId('store.kind.search.empty')).toHaveLength(0);
     failed = false;
-    await act(async () => { await sourceFailure.onRetry(); });
+    await screen.pressByTestIdAsync('store.kind.search.failure.retry');
     await waitForHomeGovernance(() => expect(screen.findAllByTestId('store.kind.search.empty').length).toBeGreaterThan(0));
     expect(screen.findAllByTestId('store.kind.search.failure')).toHaveLength(0);
 });

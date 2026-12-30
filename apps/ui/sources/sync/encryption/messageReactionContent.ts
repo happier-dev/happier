@@ -1,5 +1,5 @@
 import { deriveMessageReactionEqualityTokenV1, type ReactionIdentityV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
-import { MessageReactionV1Schema, type MessageReactionV1, type OpenedMessageReactionV1, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
+import { MessageReactionV1Schema, type MessageReactionV1, type OpenedDiscussionMessageReactionV1, type DiscussionReactionFactV1, type ReactionFactV1 } from '@happier-dev/protocol/expressions/reactionsV1';
 import { openSessionStoredContent, sealSessionStoredContent, type SessionStoredContentContext } from '@happier-dev/sync-client';
 
 import type { ResourceDataKey } from './resourceDataKey';
@@ -45,13 +45,14 @@ export function openMessageReaction(fact: ReactionFactV1, key: ResourceDataKey |
 
 export async function openMessageReactions(
     target: Pick<ReactionFactV1, 'targetKind' | 'targetId'>,
-    facts: readonly ReactionFactV1[],
+    facts: readonly DiscussionReactionFactV1[],
     open: (fact: ReactionFactV1) => Promise<MessageReactionV1 | null>,
-): Promise<OpenedMessageReactionV1[]> {
+): Promise<OpenedDiscussionMessageReactionV1[]> {
     const reactions = await Promise.all(facts.map(async fact => {
         if (fact.targetKind !== target.targetKind || fact.targetId !== target.targetId) return null;
         const reaction = await open(fact);
-        return reaction ? { reaction, actorId: fact.actorId, equalityToken: fact.equalityToken } : null;
+        return reaction ? { reaction, actorId: fact.actorId, equalityToken: fact.equalityToken,
+            ...(fact.guest ? { guest: fact.guest } : {}) } : null;
     }));
     return reactions.filter(reaction => reaction !== null);
 }

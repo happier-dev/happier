@@ -23,6 +23,7 @@ import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback'
 import { useOptionalInboxModel } from '@/hooks/inbox/useInboxModel';
 import { useInboxItemResolved } from '@/hooks/inbox/useInboxItemResolved';
 import { InboxPluginAvailability } from '../InboxPluginAvailability';
+import { InboxCauseDetail } from '../sharedCause/InboxCauseDetail';
 import { PluginSurfaceFallback } from '@/components/sessions/panes/PluginSurfaceFallback';
 import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { findInboxItemForFocus, moveInboxItem } from '../inboxItemNavigation';
@@ -74,6 +75,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     resolvedReceipt?: boolean;
     /** True in Inbox → Needs you, which moves on to its next item after an answer or Settle here. */
     needsYou?: boolean;
+    /** The whole phone page: the navigation bar above it carries the way back, so nothing here closes a pane. */
+    asPage?: boolean;
   }>,
 ) {
   const router = useRouter();
@@ -98,8 +101,8 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
   if (listedNotice) openedNotice.current = { id: focus.id, header: listedNotice };
   const notice = listedNotice ?? (focus.kind === 'notice' && openedNotice.current?.id === focus.id ? openedNotice.current.header : null);
   const pageRoute = resolveInboxItemPageRoute(focus, { notice, discussionAnchor: selected?.discussion?.anchor });
-  // A notice that points nowhere is its own content: the pane is its page, so there is nothing to open.
-  const hasOwnPage = focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
+  // A notice that points nowhere, or a shared cause, is its own content: the pane is its page, so there is nothing to open.
+  const hasOwnPage = focus.kind !== 'cause' && focus.kind !== 'notice' || resolveInboxNoticeOwnPageRoute(notice, focus.serverId) !== null;
   const openLabel = describeOpenPage(focus);
   const renderControls = React.useCallback(
     () => (
@@ -124,7 +127,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
     ),
     [hasOwnPage, onClose, openLabel, pageRoute, router],
   );
-  useStackHeaderActionsPublisher(scopeKey, renderControls);
+  useStackHeaderActionsPublisher(scopeKey, props.asPage ? null : renderControls);
   const controlsInHeader = useStackHeaderActionsClaimed(scopeKey);
   const focusKey = `${focus.kind}:${focus.serverId}:${focus.id}:${focus.kind === 'workflow_run' ? focus.invocationId ?? '' : focus.kind === 'discussion' ? focus.messageId : ''}`;
   const presented = useLayoutPresentationActive();
@@ -135,7 +138,7 @@ export const InboxItemDetail = React.memo(function InboxItemDetail(
 
   return (
     <View testID="inbox.detail" style={styles.root}>
-      {controlsInHeader ? null : (
+      {props.asPage || controlsInHeader ? null : (
         <View style={styles.bar}>{renderControls()}</View>
       )}
       {resolved ? <SurfaceStateCard testID="inbox.detail.resolved" kind="success" size="line"
@@ -196,10 +199,20 @@ function WorkflowDetailAdapter(props: DetailBodyProps) {
           runId={props.focus.id}
           serverId={props.focus.serverId}
           invocationId={props.focus.invocationId}
+          invocationAttempt={props.focus.invocationAttempt}
+          reviewOverview={props.focus.reviewOverview}
           pageRoute={props.pageRoute}
           onClose={props.onClose}
         />
       ) : null;
+}
+
+/** The open Inbox holds the causes; one that ended while it was open here says so. */
+function CauseDetailAdapter({ focus }: DetailBodyProps) {
+  const model = useOptionalInboxModel();
+  const cause = model?.sharedCauses.find(candidate => candidate.key === focus.id && candidate.serverId === focus.serverId);
+  if (cause) return <InboxCauseDetail cause={cause} />;
+  return model?.isLoading ? <PaneLoadingFallback /> : <SurfaceStateCard testID="inbox.cause.over" kind="success" title={t('inbox.resolvedReceipt')} />;
 }
 
 /**
@@ -396,7 +409,7 @@ function PageDetailAdapter(props: DetailBodyProps & Readonly<{ plugin?: Readonly
 }
 
 // Rendering mechanisms only; every source-to-adapter/page decision belongs to the registry above.
-const DETAIL_ADAPTERS = { session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, page: PageDetailAdapter };
+const DETAIL_ADAPTERS = { session: SessionDetailAdapter, approval: ApprovalDetailAdapter, workflow_run: WorkflowDetailAdapter, notice: NoticeDetailAdapter, cause: CauseDetailAdapter, page: PageDetailAdapter };
 const InboxItemDetailBody = React.memo(function InboxItemDetailBody(props: DetailBodyProps) {
   const Adapter = DETAIL_ADAPTERS[INBOX_ITEM_DETAIL_REGISTRY[props.focus.kind].detail];
   return <Adapter {...props} />;
@@ -412,6 +425,8 @@ const InboxRunDetail = React.memo(function InboxRunDetail(
     runId: string;
     serverId: string;
     invocationId?: string;
+    invocationAttempt?: string;
+    reviewOverview?: true;
     pageRoute: string;
     onClose: () => void;
   }>,
@@ -431,6 +446,8 @@ const InboxRunDetail = React.memo(function InboxRunDetail(
       runId={props.runId}
       serverId={props.serverId}
       invocationId={props.invocationId ?? null}
+      invocationAttempt={props.invocationAttempt}
+      reviewOverview={props.reviewOverview}
       pathname={props.pageRoute}
       visible
       navigation={navigation}

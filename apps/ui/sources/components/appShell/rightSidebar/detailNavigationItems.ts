@@ -4,7 +4,7 @@ import type { ResolveRightSidebarTabsInput } from './rightSidebarTabRegistry';
 import type { ProjectPageDescriptor } from '@/components/projects/detail/projectPageCatalog';
 import { t } from '@/text';
 import { getRightSidebarTabLabel } from './rightSidebarTabRegistry';
-import type { NavigationDefaultPlacement, NavigationPlacement, NavigationPlacementPolicy } from '@/sync/domains/settings/navigationPlacement';
+import { SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS, type NavigationDefaultPlacement, type NavigationPlacement, type NavigationPlacementPolicy } from '@/sync/domains/settings/navigationPlacement';
 import type { DetailNavigationDestination } from './rightSidebarBuiltinTabs';
 import { DEPLOYMENT_ENVIRONMENT_TABS_V1, type DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import type { PluginUiPageNavigationItemV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
@@ -36,10 +36,12 @@ function resolveItem(tab: RightSidebarTabDefinition, input: ResolveRightSidebarT
         ? { kind: 'both', page: tab.id, companion: tab.id, desktop: 'tabs' }
         : { kind: 'companion', companion: tab.id });
     const surface = tab.mobileSurfaces?.[input.scope];
-    const phonePlacement = tab.phonePlacement ?? (!surface ? 'none'
-        : input.scope === 'session' && (surface === 'browse' || surface === 'git' || surface === 'terminal') ? 'bar' : 'more');
-    const phoneOrder = tab.phoneOrder ?? (input.scope === 'session'
-        ? surface === 'browse' ? 1 : surface === 'git' ? 2 : surface === 'terminal' ? Number.MAX_SAFE_INTEGER : tab.owner === 'plugin' ? Number.MAX_SAFE_INTEGER - 1 : tab.order + 10
+    const sessionBarIndex = input.scope === 'session'
+        ? SESSION_COCKPIT_DEFAULT_BAR_SURFACE_IDS.findIndex(id => id === surface)
+        : -1;
+    const phonePlacement = sessionBarIndex >= 0 ? 'bar' : tab.phonePlacement ?? (surface ? 'more' : 'none');
+    const phoneOrder = sessionBarIndex >= 0 ? sessionBarIndex : tab.phoneOrder ?? (input.scope === 'session'
+        ? surface === 'terminal' ? Number.MAX_SAFE_INTEGER : tab.owner === 'plugin' ? Number.MAX_SAFE_INTEGER - 1 : tab.order + 10
         : tab.order);
     return Object.freeze({ ...tab, navigation, phonePlacement, phoneOrder,
         ...(tab.id === 'computer' && input.computerDisabledReason ? { disabledReason: input.computerDisabledReason } : {}) });
@@ -100,6 +102,8 @@ type MachineNavigationInput = Readonly<{ scope: 'machine'; pages: readonly (Deta
 type WorkflowNavigationInput = Readonly<({ scope: 'workflowEditor' } | { scope: 'workflowRun' }) & {
     agentAvailable?: boolean;
     canvasCompanionAvailable?: boolean;
+    /** The Run goes over items, so its page offers all of them at once. */
+    runItemsAvailable?: boolean;
 }>;
 /**
  * Host companions an Environment page offers beside itself (DEPLOY-COMPOSE R2). The page names the ones it can show
@@ -179,7 +183,8 @@ export function resolveDetailNavigationItems(input: MachineNavigationInput | Wor
                 ...(input.agentAvailable ? [companion('agent', t('workflows.authoring.agent'), 'sparkle')] : []),
                 // The Events feed beside the workflow being written (D11); on a phone, in More.
                 companion('events', t('workflows.events.liveEvents'), 'pulse')]
-            : [page('flow', t('workflows.tabs.map'), 'graph'), page('steps', t('workflows.tabs.steps'), 'list'),
+            : [...(input.runItemsAvailable ? [page('items', t('workStatus.items.tab'), 'squares-four')] : []),
+                page('flow', t('workflows.tabs.map'), 'graph'), page('steps', t('workflows.tabs.steps'), 'list'),
                 page('activity', t('workflows.tabs.activity'), 'pulse')];
         const primaryPageId = input.scope === 'workflowEditor' ? 'steps' : 'flow';
         return Object.freeze(descriptors.map((item, phoneOrder) => Object.freeze({ ...item, phoneOrder,

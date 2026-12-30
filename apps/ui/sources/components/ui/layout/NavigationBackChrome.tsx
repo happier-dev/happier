@@ -7,7 +7,10 @@ import type { StyleProp, ViewStyle } from 'react-native';
  * which has no native header). The control decides itself whether it applies and renders nothing
  * otherwise; `style` places it on the title line.
  */
-export type NavigationBackControl = React.ComponentType<Readonly<{ style: StyleProp<ViewStyle> }>>;
+export type NavigationBackControl = React.ComponentType<Readonly<{ style: StyleProp<ViewStyle> }>> & Readonly<{
+    /** The words beside its arrow: where it leads. It then takes the line above the title, and a phone's bar shows no other name. */
+    words?: string;
+}>;
 
 const NavigationBackChromeContext = React.createContext<NavigationBackControl | null>(null);
 

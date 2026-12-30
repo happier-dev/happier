@@ -12,15 +12,15 @@ import {
   type ReviewScmScopeV1,
   ReviewStartInputSchema,
   readReviewEngineOptionsV1,
+  type ReviewFinding,
   type ReviewFindingsV2,
 } from '@happier-dev/plugin-sdk/reviews';
 
-import { parseDeepSecCommentOutMarkdown } from './commentOut.js';
-import { parseDeepSecExport } from './exportOutput.js';
-import { isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
-import { DEEPSEC_AGENT_CLIS } from './profile.js';
+import { markdownCode, parseDeepSecExport, type DeepSecExportFinding } from './exportOutput.js';
+import { isDeepSecOpenAiAccessProgram, isDeepSecReviewMode, isDeepSecThinkingLevel, type DeepSecOpenAiAccessProgram, type DeepSecReviewMode, type DeepSecThinkingLevel } from './command.js';
+import { DEEPSEC_DEFAULT_CONCURRENCY } from './profile.js';
 import { resolveDeepSecProfileMode } from './profileMode.js';
-import { normalizeDeepSecFindings } from './findings.js';
+import { normalizeDeepSecFindings, withDeepSecFindingKeys } from './findings.js';
 import {
   runDeepSecReview,
   usesDeepSecBundledClaude,
@@ -28,28 +28,26 @@ import {
   type DeepSecScopedPathListDiagnostic,
 } from './run.js';
 import { createDeepSecTempFiles } from './tempFiles.js';
-import { prepareDeepSecModelAccess, DeepSecProviderHarnessMismatchError } from './modelAccess.js';
-import { isPluginError } from '@happier-dev/plugin-sdk';
+import { prepareDeepSecModelAccess, resolveAgentCliReadiness, readDeepSecAgentCli, DeepSecProviderHarnessMismatchError, type DeepSecAgentCli } from './modelAccess.js';
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import type { DeepSecPrerequisite } from './readiness.js';
 import { DEEPSEC_SCOPE_FAILED, preflightDeepSecReviewScope } from './scopePreflight.js';
-import { buildDeepSecCostWarning } from './costWarning.js';
 
 type NormalizedDeepSecStart = Readonly<{
   mode: DeepSecReviewMode;
   instructions?: string;
   scmScope?: ReviewScmScopeV1 | null;
-  confirmedCostWarning: boolean;
   preferredExecutablePath?: string | null;
   agentCli?: DeepSecAgentCli | null;
   thinkingLevel?: DeepSecThinkingLevel;
-  concurrency?: number;
+  accessProgram?: DeepSecOpenAiAccessProgram;
+  concurrency: number;
+  limit?: number;
+  changedOnly: boolean;
   folder?: string;
   projectId?: string;
   workspaceId?: string;
 }>;
-
-type DeepSecAgentCli = typeof DEEPSEC_AGENT_CLIS[number];
-
 
 function readRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -59,14 +57,6 @@ function readRecord(value: unknown): Record<string, unknown> | null {
 
 function readString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined;
-}
-
-function readBoolean(value: unknown): boolean | undefined {
-  return typeof value === 'boolean' ? value : undefined;
-}
-
-function readAgentCli(value: unknown): DeepSecAgentCli | null {
-  return DEEPSEC_AGENT_CLIS.find(agentCli => agentCli === value) ?? null;
 }
 
 function readScmReviewScope(intentRecord: Record<string, unknown>): ReviewScmScopeV1 | null {
@@ -123,19 +113,18 @@ function normalizeDeepSecStart(params: Readonly<{
   return {
     mode,
     instructions: readString(reviewInput.instructions),
-    concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : undefined,
+    concurrency: typeof engineConfig.concurrency === 'number' ? engineConfig.concurrency : DEEPSEC_DEFAULT_CONCURRENCY,
+    limit: typeof engineConfig.limit === 'number' ? engineConfig.limit : undefined,
     folder: mode === 'repository_security_audit' ? readString(engineConfig.folder) : undefined,
+    changedOnly: mode === 'repository_security_audit' && engineConfig.changedOnly === true,
     ...(scmScope ? { scmScope } : {}),
-    confirmedCostWarning:
-      readBoolean(engineConfig.confirmedCostWarning)
-      ?? readBoolean(reviewInput.confirmedCostWarning)
-      ?? false,
     preferredExecutablePath:
       readString(engineConfig.preferredExecutablePath)
       ?? readString(engineConfig.executablePath)
       ?? null,
-    agentCli: readAgentCli(engineConfig.agentCli) ?? readAgentCli(reviewInput.agentCli) ?? null,
+    agentCli: readDeepSecAgentCli(engineConfig.agentCli) ?? readDeepSecAgentCli(reviewInput.agentCli) ?? null,
     ...(thinkingLevel !== undefined ? { thinkingLevel } : {}),
+    ...(isDeepSecOpenAiAccessProgram(engineConfig.openAiAccess) ? { accessProgram: engineConfig.openAiAccess } : {}),
     ...(readString(reviewInput.projectId) ? { projectId: readString(reviewInput.projectId) } : {}),
     ...(readString(reviewInput.workspaceId) ? { workspaceId: readString(reviewInput.workspaceId) } : {}),
   };
@@ -218,7 +207,7 @@ function createOutput(params: Readonly<{
   runResult: DeepSecReviewRunResult;
   folder?: string;
   configuredAgentCli?: DeepSecAgentCli | null;
-}>): string {
+}>): ReviewFindingsV2 {
   const count = params.findings.length;
   const readiness = params.runResult.status === 'readiness_failed'
     ? params.runResult.readiness
@@ -232,7 +221,8 @@ function createOutput(params: Readonly<{
   const failureDiagnostics = params.runResult.status === 'failed'
     ? [params.runResult.diagnostic]
     : undefined;
-  const overviewMarkdown = readiness
+  const failureMessage = failureDiagnostics?.[0]?.message;
+  const overviewMarkdown = failureMessage ?? (readiness
     ? readinessFailureText(readiness.missing, params.configuredAgentCli)
     : selectedScopeDiagnostics
       ? 'DeepSec could not validate the selected file scope, so no scan was launched.'
@@ -240,26 +230,41 @@ function createOutput(params: Readonly<{
         ? `DeepSec reported ${findingCount(count)} before it stopped early.${partialDiagnostics[0]?.message ? ` ${partialDiagnostics[0].message}` : ''}`
         : count > 0
           ? `DeepSec reported ${findingCount(count)}.`
-          : 'DeepSec reported no findings.';
+          : 'DeepSec reported no findings.');
   const usageNotice = params.runResult.usageUnavailable === 'not_reported'
     ? 'DeepSec did not report usage for this review.'
     : params.runResult.usageUnavailable === 'unavailable' ? 'DeepSec usage was unavailable for this review.' : undefined;
+  const incompletePaths = params.runResult.incompletePaths;
+  const coverageNotice = !incompletePaths ? undefined
+    : incompletePaths.length === 0 ? 'DeepSec did not fully read some files.'
+      : `DeepSec did not fully read ${incompletePaths.length === 1 ? '1 file' : `${incompletePaths.length} files`}: ${incompletePaths.map(markdownCode).join(', ')}`;
+  const limitedCoverage = params.runResult.limitedCoverage;
+  const limitedCoverageNotice = limitedCoverage
+    ? `DeepSec reviewed ${limitedCoverage.reviewed} of ${limitedCoverage.total} files from the scan.` : undefined;
+  const auditReuse = params.runResult.auditReuse;
+  const reuseNotice = auditReuse?.previous === 'missing'
+    ? 'No earlier audit was found. DeepSec considered all files in this scan.'
+    : auditReuse?.previous === 'unavailable'
+      ? 'DeepSec could not read previous audit results. It considered all files in this scan.'
+      : auditReuse
+        ? `DeepSec carried over ${auditReuse.retained} ${auditReuse.retained === 1 ? 'file' : 'files'} from the last audit.`
+        : undefined;
   const output: ReviewFindingsV2 = {
     runRef: {
       runId: params.runId,
       callId: `deepsec:${params.runId}`,
       backendId: 'deepsec',
     },
-    reviewOutcome: params.runResult.status === 'completed' ? (params.folder ? 'partial' : 'complete')
+    reviewOutcome: params.runResult.status === 'completed' ? (params.folder || incompletePaths || limitedCoverage ? 'partial' : 'complete')
       : params.runResult.status === 'partial' ? 'partial' : 'failed',
-    summary: readiness
+    summary: failureMessage ?? (readiness
       ? 'DeepSec review readiness failed.'
       : selectedScopeDiagnostics
         ? 'DeepSec selected-file scope validation failed.'
         : partialDiagnostics
           ? `DeepSec reported ${findingCount(count)} before it stopped early.`
-          : `DeepSec reported ${findingCount(count)}.`,
-    overviewMarkdown: usageNotice ? `${overviewMarkdown}\n\n${usageNotice}` : overviewMarkdown,
+          : `DeepSec reported ${findingCount(count)}.`),
+    overviewMarkdown: [overviewMarkdown, reuseNotice, limitedCoverageNotice, coverageNotice, usageNotice].filter(Boolean).join('\n\n'),
     findings: [...params.findings],
     questions: [],
     assumptions: [],
@@ -268,9 +273,7 @@ function createOutput(params: Readonly<{
       const body = finding.summary.trim();
       if (!filePath || !body) return [];
       const anchor = typeof finding.startLine === 'number'
-        ? typeof finding.endLine === 'number' && finding.endLine > finding.startLine
-          ? { kind: 'range' as const, filePath, startLine: finding.startLine, endLine: finding.endLine }
-          : { kind: 'line' as const, filePath, line: finding.startLine }
+        ? { kind: 'line' as const, filePath, line: finding.startLine }
         : { kind: 'file' as const, filePath };
       const severity = finding.severity === 'blocker'
         ? 'critical' as const
@@ -304,51 +307,38 @@ function createOutput(params: Readonly<{
         : failureDiagnostics
           ? { diagnostics: failureDiagnostics }
           : {}),
-    ...(params.runResult.status === 'partial'
+    ...(params.runResult.status === 'partial' || incompletePaths || limitedCoverage
       ? { limits: { findingsTruncated: true, patchesTruncated: false } }
       : {}),
   };
-  return JSON.stringify(output);
+  return output;
 }
 
-function resolveAgentCliCandidates(agentCli: DeepSecAgentCli | null): readonly string[] {
-  if (agentCli === 'claude') return Object.freeze(['claude']);
-  if (agentCli === 'codex') return Object.freeze(['codex']);
-  return Object.freeze(['claude', 'codex']);
-}
 
-function readReadyAgentCli(readiness: Readonly<{ launchable: readonly Readonly<{ agentId: string }>[] }>): DeepSecAgentCli | null {
-  const readyAgentIds = new Set(readiness.launchable.map((entry) => entry.agentId));
-  const hasClaude = readyAgentIds.has('claude');
-  const hasCodex = readyAgentIds.has('codex');
-  if (hasClaude && hasCodex) return 'both';
-  if (hasClaude) return 'claude';
-  if (hasCodex) return 'codex';
-  return null;
-}
+type CreateReview = Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>;
 
-async function resolveAgentCliReadiness(params: Readonly<{
-  context: AgentRuntimeContext;
-  configuredAgentCli: DeepSecAgentCli | null;
-  cwd: string;
-  projectId?: string;
-  workspaceId?: string;
-  signal: AbortSignal;
-}>): Promise<DeepSecAgentCli | null> {
-  const readiness = await params.context.services.exec.agentCli.checkReadiness({
-    candidates: resolveAgentCliCandidates(params.configuredAgentCli),
-    requirement: 'any',
-    cwd: params.cwd,
-    ...(params.projectId ? { projectId: params.projectId } : {}),
-    ...(params.workspaceId ? { workspaceId: params.workspaceId } : {}),
-    signal: params.signal,
+function resolveReviewStart(request: CreateReview, agentId: string, signal: AbortSignal) {
+  const startInput = normalizeDeepSecStart({
+    intentInput: request.input.structuredInput ?? {},
+    fallbackInstructions: request.input.text,
+    profileId: `${request.profile.pluginId}/${request.profile.localId}`,
+    agentId,
   });
-  return readReadyAgentCli(readiness);
+  const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+  return { startInput, mode };
 }
 
+function needsDeepSecSavedReviewWork(request: CreateReview, agentId: string, signal: AbortSignal): boolean {
+  try {
+    return resolveReviewStart(request, agentId, signal).mode === 'repository_security_audit';
+  } catch (error) {
+    if (signal.aborted || !isPluginError(error)) throw error;
+    return false;
+  }
+}
 
 function createRuntime(
-  request: Extract<AgentExecutionRunOpenRequest, { kind: 'create' }>,
+  request: CreateReview,
   context: AgentRuntimeContext,
 ): AgentExecutionRunRuntime {
   return createFiniteExecutionRunHostRuntime({
@@ -371,34 +361,7 @@ function createRuntime(
       if (context.services.availability('exec').status !== 'available') {
         throw new Error('DeepSec execution requires the host process service');
       }
-      const startInput = normalizeDeepSecStart({
-        intentInput: request.input.structuredInput ?? {},
-        fallbackInstructions: request.input.text,
-        profileId: `${request.profile.pluginId}/${request.profile.localId}`,
-        agentId: context.agent.id,
-      });
-      const warning = buildDeepSecCostWarning({ mode: startInput.mode, confirmedCostWarning: startInput.confirmedCostWarning });
-      if (warning.status === 'requires_confirmation') {
-        emit({
-          kind: 'output-delta',
-          channel: 'assistant',
-          text: JSON.stringify({
-            runRef: { runId: request.runId, callId: `deepsec:${request.runId}`, backendId: 'deepsec' },
-            status: 'failed',
-            error: { code: 'deepsec_confirmation_required' },
-            summary: 'DeepSec review requires confirmation.',
-            overviewMarkdown: 'DeepSec review requires confirmation before launch.',
-            findings: [],
-            questions: [],
-            assumptions: [],
-            generatedAtMs: Date.now(),
-            warning,
-          }),
-        });
-        return { status: 'failed' as const, diagnostic: { code: 'deepsec_confirmation_required', severity: 'error' as const,
-          message: 'DeepSec uses paid model access. Accept its charges, then start the review again.' } };
-      }
-      const mode = preflightDeepSecReviewScope({ mode: startInput.mode, scope: startInput.scmScope, signal });
+      const { startInput, mode } = resolveReviewStart(request, context.agent.id, signal);
       const selectedScope = startInput.mode === 'selected_files' || startInput.mode === 'current_diff'
         || Boolean(startInput.scmScope?.comparison || startInput.scmScope?.revisionRange)
         ? await resolveSelectedScopePaths({ context, cwd: request.cwd, scope: startInput.scmScope, signal })
@@ -407,18 +370,21 @@ function createRuntime(
         const runResult: DeepSecReviewRunResult = {
           status: 'selected_scope_failed',
           diagnostics: selectedScope.diagnostics,
-          commentOutMarkdown: '',
         };
         emit({
           kind: 'output-delta',
           channel: 'assistant',
-          text: createOutput({ runId: request.runId, findings: normalizeDeepSecFindings([]), runResult }),
+          text: JSON.stringify(createOutput({ runId: request.runId, findings: [], runResult })),
         });
         const unreadable = selectedScope.diagnostics.find(diagnostic => diagnostic.path)?.path;
         return { status: 'failed', diagnostic: { code: DEEPSEC_SCOPE_FAILED, severity: 'error', message: unreadable
           ? `DeepSec cannot read ${unreadable} in this folder.` : 'There are no files for DeepSec to read in this change.' } };
       }
       const modelAccess = prepareDeepSecModelAccess(request, startInput.agentCli);
+      if (startInput.accessProgram && !modelAccess.nativeLogin) throw new PluginError({
+        code: 'deepsec_openai_access_unsupported',
+        message: 'OpenAI security access needs a ChatGPT login, but this review uses an API key or gateway. Connect your ChatGPT account and choose it, or set OpenAI security access to Codex default.',
+      });
       const agentCli = usesDeepSecBundledClaude(modelAccess) ? 'claude' : await resolveAgentCliReadiness({
         context,
         configuredAgentCli: modelAccess.agentCli,
@@ -427,6 +393,21 @@ function createRuntime(
         workspaceId: startInput.workspaceId,
         signal,
       });
+      const findings: ReviewFinding[] = [];
+      const delivered = new Map<string, number>();
+      const normalize = async (entries: readonly DeepSecExportFinding[], hashes?: ReadonlyMap<string, string>) => {
+        const normalized = normalizeDeepSecFindings(entries, findings.length);
+        return hashes && context.services.availability('fs').status === 'available'
+          ? await withDeepSecFindingKeys(normalized, hashes, context.services.fs, signal)
+          : normalized;
+      };
+      const publish = (next: readonly ReviewFinding[]) => {
+        for (const finding of next) {
+          const prefix = findings.length ? ',' : '{"findings":[';
+          emit({ kind: 'output-delta', channel: 'assistant', text: prefix + JSON.stringify(finding) });
+          findings.push(finding);
+        }
+      };
       const runResult = await runDeepSecReview({
         cwd: request.cwd,
         mode,
@@ -434,8 +415,15 @@ function createRuntime(
         selectedFiles: selectedScope?.paths,
         preferredExecutablePath: startInput.preferredExecutablePath,
         thinkingLevel: startInput.thinkingLevel,
+        accessProgram: startInput.accessProgram,
         concurrency: startInput.concurrency,
+        limit: startInput.limit,
         folder: startInput.folder,
+        changedOnly: startInput.changedOnly,
+        requesterAccountId: context.requesterAccount?.accountId,
+        auditStorage: context.services.availability('fs').status === 'available' ? context.services.fs : undefined,
+        onAuditStateFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
+          text: 'DeepSec could not save files for future audits. The review result is preserved.\n' }),
         agentCli: agentCli === 'both' ? 'codex' : agentCli ?? undefined,
         exec: context.services.exec,
         tempFiles: await createDeepSecTempFiles(),
@@ -450,7 +438,18 @@ function createRuntime(
           agentCli,
         },
         signal,
+        invocationSignal: context.signal,
         observeUsage: emit,
+        onProgress: progress => emit({ kind: 'run-progress', reviewProgress: { kind: 'scan', ...progress } }),
+        onFindings: async (entries, hashes) => {
+          const next = await normalize(entries, hashes);
+          signal.throwIfAborted();
+          publish(next);
+          for (const entry of entries) {
+            const key = JSON.stringify(entry);
+            delivered.set(key, (delivered.get(key) ?? 0) + 1);
+          }
+        },
         onCleanupFailure: () => emit({ kind: 'output-delta', channel: 'reasoning',
           text: 'DeepSec temporary-file cleanup failed. The original review result is preserved.\n' }),
       });
@@ -458,14 +457,26 @@ function createRuntime(
         return { status: 'cancelled' };
       }
 
-      const findings = normalizeDeepSecFindings('exportedEntries' in runResult && runResult.exportedEntries
-        ? runResult.exportedEntries : parseDeepSecCommentOutMarkdown(runResult.commentOutMarkdown));
-      emit({
-        kind: 'output-delta',
-        channel: 'assistant',
-        text: createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder,
-          configuredAgentCli: modelAccess.agentCli }),
+      const exported = 'exportedEntries' in runResult ? runResult.exportedEntries ?? [] : [];
+      const remaining = exported.filter(entry => {
+        const key = JSON.stringify(entry);
+        const count = delivered.get(key) ?? 0;
+        if (count > 0) delivered.set(key, count - 1);
+        return count === 0;
       });
+      const restored = runResult.restoredPaths;
+      if (restored?.size) remaining.sort((a, b) =>
+        Number(restored.has(b.anchor.filePath)) - Number(restored.has(a.anchor.filePath)));
+      const next = await normalize(remaining, runResult.scannedFileHashes);
+      signal.throwIfAborted();
+      const streamed = findings.length > 0;
+      if (streamed) publish(next);
+      else findings.push(...next);
+      const output = createOutput({ runId: request.runId, findings, runResult, folder: startInput.folder,
+        configuredAgentCli: modelAccess.agentCli });
+      const { findings: _published, ...fields } = output;
+      emit({ kind: 'output-delta', channel: 'assistant',
+        text: streamed ? '],' + JSON.stringify(fields).slice(1) : JSON.stringify(output) });
       if (runResult.status === 'failed') {
         return { status: 'failed', diagnostic: runResult.diagnostic };
       }
@@ -503,6 +514,7 @@ function findingCount(count: number): string {
 
 export function createDeepSecExecutionRunFactory(): AgentExecutionRunRuntimeFactory {
   return Object.freeze({
+    memberProcess: Object.freeze({ needsSavedReviewWork: needsDeepSecSavedReviewWork }),
     readSavedReview(document: string) {
       const findings = normalizeDeepSecFindings(parseDeepSecExport(document));
       // The export lists findings and has no scan completion or coverage field.

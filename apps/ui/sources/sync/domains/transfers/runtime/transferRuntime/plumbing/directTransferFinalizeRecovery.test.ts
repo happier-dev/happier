@@ -35,6 +35,7 @@ function createRecovery(
 
 describe('createDirectTransferFinalizeRecovery', () => {
     beforeEach(() => {
+        vi.spyOn(Date, 'now').mockReturnValue(10_000);
         finalizeDirectImportSessionMock.mockReset();
         abortPreparedDirectImportSessionViaMachineRpcMock.mockReset();
     });
@@ -205,6 +206,14 @@ describe('createDirectTransferFinalizeRecovery', () => {
 
         expect(finalizeDirectImportSessionMock).toHaveBeenCalledTimes(2);
         expect(abortPreparedDirectImportSessionViaMachineRpcMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops offering a continuation at the staged upload expiry', () => {
+        const now = vi.mocked(Date.now).mockReturnValue(69_999);
+        const recovery = createRecovery(70_000);
+        expect(recovery.isActionable()).toBe(true);
+        now.mockReturnValue(70_000);
+        expect(recovery.isActionable()).toBe(false);
     });
 
     it('keeps a transient discard transport failure actionable', async () => {

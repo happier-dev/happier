@@ -204,6 +204,35 @@ describe('SessionModelRunsThrough', () => {
     }
   });
 
+  it('offers the remaining ready route while the selected source is unavailable', async () => {
+    const { selectSessionModelPickerSourceGroups } = await import('./selectSessionModelPickerSourceGroups');
+    const { sessionModelSelectionKey } = await import('./sessionModelSelectionKey');
+    const unavailable = { ...option('pc_off'), upstreamRef: group.upstreamRef, sourceState: 'unavailable' as const };
+    const ready = { ...option('pc_key'), upstreamRef: group.upstreamRef };
+    const [routes] = selectSessionModelPickerSourceGroups([{ id: 'models', options: [unavailable, ready] }]);
+    const pick = vi.fn();
+    const screen = await renderScreen(
+      <SessionModelRunsThrough
+        group={routes!}
+        selectedKey={sessionModelSelectionKey(unavailable.value)}
+        sourceLabel={(source) => source.key}
+        routeRows={routeRows}
+        onPick={pick}
+      />,
+    );
+    try {
+      expect(screen.findByTestId('model-picker-runs-through:sources')).not.toBeNull();
+      const menu = screen.findByType(DropdownMenu);
+      expect(menu.props.selectedId).toBe(routes!.sources[0]?.key);
+      const readyItem = menu.props.items[0];
+      expect(readyItem.title).toBe(routeRows.find(row => row.connectionId === 'pc_key')?.label);
+      await act(async () => menu.props.onSelect(readyItem.id));
+      expect(pick).toHaveBeenCalledWith(expect.objectContaining({ options: [ready] }));
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('shows both ready sources’ distinct usage on the two-source switch', async () => {
     const paid = { ...group.sources[1]!, key: 'paid', providerConnectionId: 'pc_paid', options: [option('pc_paid')] };
     const primary = group.sources[1]!;

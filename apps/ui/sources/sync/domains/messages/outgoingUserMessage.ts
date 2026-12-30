@@ -25,9 +25,10 @@ import { sealSessionGitIdentityV1 } from '@happier-dev/protocol/scm/sessionGitId
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { getModelOverrideForSpawn } from '@/sync/domains/models/modelOverride';
+import { readSessionModelAuthoringChoice } from '@/sync/domains/models/modelOverride';
 import { readAgentUniverseBackendTargetKey } from '@/agents/catalog/agentUniverse';
-import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { resolveSessionModelSelectionDisposition } from '@/sync/domains/models/resolveSessionModelSelectionDisposition';
+import { readAccountSealedSessionStart, readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import {
     resolveSessionActionDefaultBackend,
@@ -67,7 +68,7 @@ export function resolveOutgoingUserMessageModel(params: Readonly<{
     return model?.supportsSelection !== false && modelMode !== 'default' ? modelMode : undefined;
 }
 
-function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: string | null) {
+function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: string | null, maySendRecordedAutomatic: boolean) {
     const session = sessionValue && typeof sessionValue === 'object' && !Array.isArray(sessionValue)
         ? sessionValue as Session : null;
     const defaultBackend = session ? resolveSessionActionDefaultBackend({ session }) : null;
@@ -76,8 +77,16 @@ function resolveOutgoingModelContext(sessionValue: unknown, fallbackAgentId: str
     const agentTargetKey = defaultTarget ? resolveBackendTargetKeyV2(defaultTarget)
         // A presentation id is not an execution selection: a custom Agent's target may still be hydrating.
         : agentId ? readAgentUniverseBackendTargetKey(agentId) : null;
-    const modelOverride = session && agentTargetKey ? getModelOverrideForSpawn(session, agentTargetKey) : null;
-    return { agentId, agentTargetKey, selection: modelOverride?.modelSelection ?? null };
+    const homeRuntime = session?.runtimePlacement?.kind === 'home';
+    const ownsSession = session ? isSessionAccessOwner(session.access, session.accessLevel) : false;
+    const includeRecordedAutomatic = maySendRecordedAutomatic && ownsSession && !homeRuntime && session?.active === false
+        && readAccountSealedSessionStart({ sessionId: session.id, start: session[SESSION_OWNER_METADATA_PROJECTION] })?.onGuestComputer === true;
+    const modelChoice = session && agentTargetKey ? readSessionModelAuthoringChoice(session, agentTargetKey, includeRecordedAutomatic) : null;
+    // The running Agent has another model until its next message. A computer that can't read the Session's choice learns it there.
+    const waitsForNextMessage = session?.active === true && agentId !== null && agentTargetKey !== null
+        && resolveSessionModelSelectionDisposition({ agentId, agentTargetKey, metadata: readSessionOwnerMetadataView(session),
+            sessionActive: true, currentRunnerProcessIdentity: null }).selectionTransitionPending;
+    return { agentId, agentTargetKey, selection: modelChoice?.modelSelection ?? null, waitsForNextMessage, homeRuntime, ownsSession };
 }
 
 /**
@@ -164,11 +173,22 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
             admission: params.hostAdmissionOrigin.admission,
             meta: stripOutgoingUserMessageProtectedMeta(params.metaOverrides) });
     }
-    const modelContext = resolveOutgoingModelContext(params.session, params.agentId);
     // A model chosen for this message comes before the one the Session has saved.
     const chosenModel = readSessionMessageModelSelectionV1(params.metaOverrides);
-    const computerHoldsModel = saysComputerHoldsModel(params.metaOverrides);
-    const structuredModelSelection = params.inheritSessionExecutionOptions ? null : constrainOutgoingModelSelection(
+    const callerHoldsModel = saysComputerHoldsModel(params.metaOverrides);
+    const maySendRecordedAutomatic = chosenModel.status === 'absent' && !callerHoldsModel
+        && params.metaOverrides?.model === undefined && params.allowedModels == null && !params.inheritSessionExecutionOptions;
+    const modelContext = resolveOutgoingModelContext(params.session, params.agentId, maySendRecordedAutomatic);
+    const sessionModel = modelContext.selection;
+    // The unambiguous per-message operand (or a caller grant) stays on the input. A
+    // Session's Direct Team choice belongs to the computer, including after a restart.
+    const computerHoldsModel = callerHoldsModel
+        || (chosenModel.status === 'absent' && !params.allowedModels && !modelContext.waitsForNextMessage
+            && sessionModel?.v === 2 && sessionModel.ref.source === 'team_resource'
+            && sessionModel.ref.deliveryMode === 'direct');
+    const omitModel = params.inheritSessionExecutionOptions
+        || (modelContext.homeRuntime && !modelContext.ownsSession && params.allowedModels == null);
+    const structuredModelSelection = omitModel ? null : constrainOutgoingModelSelection(
         chosenModel.status === 'valid' ? chosenModel.selection : computerHoldsModel ? null : modelContext.selection,
         params.allowedModels,
         modelContext.agentTargetKey,
@@ -177,11 +197,15 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
     const mergedMeta = buildSendMessageMeta({
         sentFrom: params.sentFrom ?? resolveSentFrom(),
         permissionMode: params.permissionMode || 'default',
-        model: computerHoldsModel && !structuredModelSelection ? undefined : resolveOutgoingUserMessageModel({
-            agentId: modelContext.agentId,
-            modelMode: params.modelMode,
-            structuredModelSelection,
-        }),
+        // Explicitly carry the vendor default so a queued Home turn keeps it.
+        model: omitModel ? undefined
+            : modelContext.homeRuntime && !structuredModelSelection ? null
+            : computerHoldsModel && !structuredModelSelection ? undefined
+            : resolveOutgoingUserMessageModel({
+                agentId: modelContext.agentId,
+                modelMode: params.modelMode,
+                structuredModelSelection,
+            }),
         displayText: params.displayText,
         agentId: modelContext.agentId,
         settings: params.settings,
@@ -201,8 +225,8 @@ export function buildOutgoingUserTextRecord(params: Readonly<{
         ...readOutgoingSessionChoices(params),
         ...buildHostAdmissionMeta(params.hostAdmissionOrigin),
     };
-    if (params.inheritSessionExecutionOptions) {
-        delete meta.permissionMode;
+    if (params.inheritSessionExecutionOptions) delete meta.permissionMode;
+    if (omitModel) {
         delete meta.model;
         delete meta.fallbackModel;
         delete meta[SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY];
@@ -275,6 +299,7 @@ export function buildLocalOutboundPendingUserMessage(params: Readonly<{
         source: 'local_outbound',
         deliveryStatus: params.deliveryStatus,
         pendingOutboxScope: params.pendingOutboxScope,
+        ...(params.authorScope && !params.pendingOutboxScope ? { localAuthorScope: params.authorScope } : {}),
         ...(params.recipient ? { recipient: params.recipient } : {}),
         ...(authorScope && params.rawRecord.role === 'user'
             ? { accountActor: buildLocalOutboundAccountActor(authorScope) }

@@ -4,6 +4,7 @@ import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFro
 import { createModelIntentV2MetadataCasCandidate } from '@happier-dev/agents/session/state/metadataWriters';
 import { SessionModelSelectionV2Schema, readSessionModelSelectionProviderConnectionId, type SessionModelSelection, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams';
+import { isRequestedTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { SessionTeamCredentialBindingRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 
 import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayload';
@@ -26,9 +27,7 @@ export function isSessionPoolTeamAccountCurrent(
     return accepted.resourceId === desired.resourceId && accepted.teamId === desired.teamId
         && accepted.deliveryMode === desired.deliveryMode
         && accepted.expectedResourceRevision === desired.expectedResourceRevision
-        && (!model || (model.agentTargetKey === desired.providerModelSelection?.agentTargetKey
-            && model.modelId === desired.providerModelSelection?.modelId
-            && model.executionMachineId === desired.providerModelSelection?.executionMachineId));
+        && (!model || isRequestedTeamCredentialProviderModelSelectionV1(model, desired.providerModelSelection));
 }
 
 /**
@@ -46,7 +45,9 @@ export async function writeSessionPoolTeamAccount(input: Readonly<{
     const { credentials, sessionId, signal } = input;
     // The Home takes the account beside the choice only in the epoch that names its source.
     const choice = input.choice.v === 2 ? input.choice : SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: input.choice.updatedAt,
-        ref: { source: 'account_provider_connection', ...input.choice.ref } });
+        ref: input.choice.ref.providerConnectionId === null
+            ? { source: 'native', agentTargetKey: input.choice.ref.agentTargetKey, modelId: input.choice.ref.modelId }
+            : { source: 'account_provider_connection', ...input.choice.ref } });
     const rawSession = await fetchSessionByIdCompat({ reason: 'session-control', token: credentials.token, sessionId, signal });
     if (!rawSession) throw Object.assign(new Error('The Session is unavailable'), { code: 'session_not_found' });
     const candidate = createModelIntentV2MetadataCasCandidate({ selection: choice });

@@ -1,3 +1,5 @@
+import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents/runtime/agent-state-request-coverage';
+import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { sessionUnarchiveWithServerScope } from './sessionArchive';
 import { t } from '@/text';
@@ -25,6 +27,7 @@ import { resolveTerminalSpawnOptions } from '../domains/settings/terminalSetting
 import { readAccountSettingsForScope } from '../domains/state/accountSettingsPersistence';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '../domains/session/spawn/spawnSessionRpcTimeout';
 import { storage } from '../domains/state/storage';
+import type { PendingMessage } from '../domains/state/storageTypes';
 import { refreshMachineAgentsAfterLaunchRefusal } from '@/agents/machineAgents/useMachineAgents';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -33,6 +36,7 @@ import { nowServerMs } from '../runtime/time';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { emitSessionMetadataUpdateWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/emitSessionMetadataUpdateWithServerScope';
+import { readScopedSessionForPendingAnswer } from '@/sync/domains/session/pending/publishedQuestionOccurrences';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { sessionRpcWithPreferredSessionScope } from '@/sync/runtime/orchestration/serverScopedRpc/sessionRpcWithPreferredSessionScope';
@@ -57,10 +61,13 @@ import type {
 import type {
     SessionInitialGoalRequestV1} from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
-import type {
-    SessionPermissionRespondRpcParamsV1,
-    SessionUserActionAnswerRpcParamsV1,
-    SessionUserActionResponseRpcParamsV1} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
+import {
+    encodeSessionPermissionResponseV1,
+    type SessionPermissionRespondRpcParamsV1,
+    type SessionUserActionAnswerRpcParamsV1,
+    SessionPermissionRespondDecisionV1Schema,
+    type SessionUserActionResponseRpcParamsV1,
+} from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import type {
     SessionForkPoint,
     SessionForkRpcResult,
@@ -81,7 +88,7 @@ import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/
 import { normalizeSpawnSessionResult } from './_shared';
 import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync/engine/settings/accountSettingsSpawnPreparationError';
-import { isSocketIoAckTimeoutError, readRpcRequestDisposition } from '@happier-dev/sync-client';
+import { isSocketIoAckTimeoutError, readRpcRequestDisposition, type NativeAnswerRetentionOptions } from '@happier-dev/sync-client';
 import { readRpcFailureCode } from './actions/rpcFailureCode';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { readMachineControlTargetForSession } from './sessionMachineTarget';
@@ -93,6 +100,7 @@ import {
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { supportsSessionForkRequestId } from '@/utils/system/versionUtils';
 import { machineResolveSpawnSessionByNonceUntilSettled } from './machines';
 import { captureLazyActionAccountContext, withActionAccountRequestSignal } from './actions/actionAccountContext';
@@ -240,6 +248,8 @@ export type PendingInputRuntimeEnsureResult = ResumeSessionResult | Readonly<{ t
 export interface ResumeSessionOptions {
     /** The Happy session ID to resume */
     sessionId: string;
+    /** The mode already observed for this Session. */
+    sessionEncryptionMode?: ResumeHappySessionRpcParams['sessionEncryptionMode'];
     /** The machine ID where the session was running */
     machineId: string;
     /** The directory where the session was running */
@@ -380,6 +390,7 @@ async function runResumeSession(
 
         const {
             sessionId,
+            sessionEncryptionMode: requestedSessionEncryptionMode,
             machineId: rawMachineId,
             directory: rawDirectory,
             agentTarget,
@@ -446,11 +457,18 @@ async function runResumeSession(
         const terminalSettings = exactAccountLifetime
             ? readAccountSettingsForScope({ scope: exactAccountLifetime.scope, focusedScope: state.settingsScope, focusedSettings: state.settings })
             : state.settings;
+        const activeServerId = getActiveServerSnapshot().serverId;
+        const knownSession = !exactAccountLifetime || canProjectResumePresentation()
+            ? selectHomeQualifiedSession(state, sessionId, serverId || activeServerId, activeServerId)
+            : null;
+        const sessionEncryptionMode = knownSession?.encryptionMode === 'e2ee' ? 'e2ee'
+            : requestedSessionEncryptionMode ?? knownSession?.encryptionMode;
         const terminal = resolveTerminalSpawnOptions({ settings: terminalSettings, machineId });
         const params: ResumeHappySessionRpcParams = buildResumeHappySessionRpcParams({
             sessionId,
             machineId,
             directory,
+            ...(sessionEncryptionMode ? { sessionEncryptionMode } : {}),
             ...(terminal ? { terminal } : {}),
             ...(agentTarget ? { agentTarget } : {}),
             backendTarget,
@@ -989,7 +1007,7 @@ export function readRetainedSessionAnswer(result: unknown): RetainedSessionAnswe
 
 /** The request's card shows the accepted answer from here on; the next read of the queue replaces this row. */
 function showRetainedSessionAnswer(sessionId: string, retained: RetainedSessionAnswer,
-    answer: SessionUserActionResponseRpcParamsV1, scope: ServerAccountScope | null, serverId: string): void {
+    answer: NonNullable<PendingMessage['pendingNativeAnswer']>, scope: ServerAccountScope | null, serverId: string): void {
     if (!scope || !areServerProfileIdentifiersEquivalent(scope.serverId, serverId)) return;
     const localId = retained.pendingAnswerLocalId;
     const now = nowServerMs();
@@ -1066,8 +1084,14 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
         if (result.ok === true) return;
         if (result.ok === false && 'errorCode' in result
             && typeof result.errorCode === 'string' && result.errorCode.length > 0) {
-            throw createRpcCallError({ error: result.errorCode, errorCode: result.errorCode,
+            const error = createRpcCallError({ error: result.errorCode, errorCode: result.errorCode,
                 ...('failureCause' in result ? { failureCause: result.failureCause } : {}) });
+            if (result.errorCode === 'permission_request_not_found' && 'details' in result && result.details
+                && typeof result.details === 'object' && 'decision' in result.details) {
+                const decision = SessionPermissionRespondDecisionV1Schema.safeParse(result.details.decision);
+                if (decision.success) Object.assign(error, { details: { decision: decision.data } });
+            }
+            throw error;
         }
     }
     const failed = readMachineRpcFailureReply(result);
@@ -1076,6 +1100,27 @@ function assertSessionInteractionResponseApplied(result: unknown): void {
         error: 'Invalid Session interaction response',
         errorCode: 'session_interaction_response_invalid',
     });
+}
+
+function qualifyNativeAnswerRetention(
+    sessionId: string,
+    scope: ServerAccountScope | null,
+    serverId: string,
+    response: SessionPermissionRespondRpcParamsV1 | undefined,
+    lifetime?: ServerAccountScopeLifetime,
+): NativeAnswerRetentionOptions {
+    if (!scope || !areServerProfileIdentifiersEquivalent(scope.serverId, serverId)
+        || !response || response.requestCreatedAt === undefined) return true;
+    const session = readScopedSessionForPendingAnswer(storage.getState(), scope, sessionId, lifetime);
+    const state = session?.agentState;
+    const request = Object.hasOwn(state?.requests ?? {}, response.id) ? state?.requests?.[response.id] : undefined;
+    if (!session || !request || request.turnId !== response.turnId || request.createdAt !== response.requestCreatedAt) return true;
+    if (response.handoverLocalId !== undefined
+        && readSessionQuestionHandoverV1(request.currentHandler)?.localId !== response.handoverLocalId) return true;
+    if (isAgentStateRequestCoveredByCompletedRequests({
+        requestId: response.id, request, completedRequests: state?.completedRequests,
+    })) return true;
+    return { observedAgentStateVersion: session.agentStateVersion };
 }
 
 async function sendSessionPermissionResponse(
@@ -1089,11 +1134,12 @@ async function sendSessionPermissionResponse(
     const recoveryScope = exactScope?.scope ?? activeAccount?.scope ?? null;
     const recoveryServerId = exactScope?.scope.serverId ?? serverId
         ?? resolvePreferredServerIdForSessionId(sessionId) ?? getActiveServerSnapshot().serverId;
-    const request: SessionPermissionRespondRpcParamsV1 = {
+    const request = encodeSessionPermissionResponseV1({
         ...params,
         answeringClientCategory: readAnsweringClientCategory(),
-        turnId: exactScope ? params.turnId : resolveSessionPermissionTurnId(sessionId, params.id, params.turnId, serverId),
-    };
+        turnId: exactScope || params.requestCreatedAt !== undefined
+            ? params.turnId : resolveSessionPermissionTurnId(sessionId, params.id, params.turnId, serverId),
+    });
     const call = {
         sessionId,
         method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
@@ -1102,7 +1148,8 @@ async function sendSessionPermissionResponse(
         // The permission owner settles the admitted answer. Connection setup
         // stays bounded; the generic RPC cutoff cannot declare its effect failed.
         timeoutMs: null,
-        ...(options?.retainNativeAnswer && TurnIdSchema.safeParse(request.turnId).success ? { retainNativeAnswer: true as const } : {}),
+        ...(options?.retainNativeAnswer && TurnIdSchema.safeParse(request.turnId).success
+            ? { retainNativeAnswer: qualifyNativeAnswerRetention(sessionId, recoveryScope, recoveryServerId, request, activeAccount ?? undefined) } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
     };
     let result: unknown;
@@ -1229,7 +1276,9 @@ export async function sessionAllowWithAnswers(
 export async function sessionRespondToUserAction(
     sessionId: string,
     params: SessionUserActionAnswerRpcParamsV1,
-    options?: SessionAnswerDeliveryOptions & Readonly<{ scope?: ServerAccountScope; networkMode?: 'background-task' }>,
+    options?: SessionAnswerDeliveryOptions & Readonly<{
+        scope?: ServerAccountScope; networkMode?: 'background-task'; workEventLifetime?: ServerAccountScopeLifetime;
+    }>,
 ): Promise<unknown> {
     const serverId = options?.serverId ?? (options?.scope ? undefined : resolvePreferredServerIdForSessionId(sessionId));
     if (!options?.scope) {
@@ -1245,14 +1294,19 @@ export async function sessionRespondToUserAction(
             throw createRpcCallError({ error: 'session_archived', errorCode: 'session_archived' });
         }
     }
+    const activeAccount = options?.scope || !options?.retainNativeAnswer ? null : captureActiveServerAccountScopeLifetime();
     const request = {
         sessionId,
         method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
         ...(options?.signal ? { signal: options.signal } : {}),
         ...(options?.onIssued ? { onIssued: options.onIssued } : {}),
-        ...(options?.retainNativeAnswer && !('disposition' in params) && TurnIdSchema.safeParse(params.turnId).success
-            ? { retainNativeAnswer: true as const } : {}),
-        payload: 'disposition' in params ? params : { ...params, answeringClientCategory: readAnsweringClientCategory() },
+        ...(options?.retainNativeAnswer && 'turnId' in params && TurnIdSchema.safeParse(params.turnId).success
+            ? { retainNativeAnswer: qualifyNativeAnswerRetention(
+                sessionId, options.scope ?? activeAccount?.scope ?? null,
+                options.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId,
+                'disposition' in params ? undefined : params, activeAccount ?? undefined,
+            ) } : {}),
+        payload: 'disposition' in params ? params : encodeSessionPermissionResponseV1({ ...params, answeringClientCategory: readAnsweringClientCategory() }),
     };
     const result = options?.scope
         ? await sessionRpcWithServerAccountScope<unknown, SessionUserActionAnswerRpcParamsV1>({
@@ -1262,8 +1316,14 @@ export async function sessionRespondToUserAction(
             ...request, ...(serverId !== undefined ? { serverId } : {}),
         });
     assertSessionInteractionResponseApplied(result);
+    const lifetime = options?.workEventLifetime;
+    if (lifetime && !('disposition' in params)) {
+        const kind = params.approved ? 'answered' : 'dismissed';
+        fireAndForget(import('./sessions/sessionWorkEvents').then(({ recordHelperWorkEvent }) =>
+            recordHelperWorkEvent({ lifetime, kind, sessionId, requestId: params.id })), { tag: 'sessionUserAction.workEvent' });
+    }
     const retained = readRetainedSessionAnswer(result);
-    if (retained && !('disposition' in request.payload)) {
+    if (retained && !('disposition' in request.payload && request.payload.disposition === 'pass_up')) {
         showRetainedSessionAnswer(sessionId, retained, request.payload, options?.scope ?? getActiveServerAccountScope(),
             options?.scope?.serverId ?? serverId ?? getActiveServerSnapshot().serverId);
     }

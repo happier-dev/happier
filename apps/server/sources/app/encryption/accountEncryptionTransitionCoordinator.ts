@@ -1,6 +1,7 @@
 import { type AccountEncryptionMigrateCollectionRowReplacement } from '@happier-dev/protocol/account/encryptionMigrate';
 import { type VerifiedOtherResourceRecipientV1 } from "@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1";
 import { type AccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { readSavedSecretAuthorizedAccountIdsInTx } from "@/app/account/savedSecrets/savedSecretRecipientAudience";
 import { readCollectionSharingAudienceInTx } from '@/app/plugins/data/collections/sharingStorage';
 
 import { assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountChanged } from "@/app/changes/markAccountChanged";
@@ -15,6 +16,7 @@ import {
     acquireAccountEncryptionTransitionFenceInTx,
     applyAccountEncryptionTransitionInTx,
     type AccountEncryptionTransitionFenceWithSettingsResult,
+    type ReadyAccountEncryptionTransitionFence,
 } from "@/app/encryption/accountEncryptionTransition";
 import {
     applyPluginCollectionAccountEncryptionMigrationInTx,
@@ -80,6 +82,10 @@ async function readAccountEncryptionTransitionAudienceInTx(tx: Tx, accountId: st
             for (const recipient of recipients) accountIds.add(recipient);
         }
     }
+    const secrets = await tx.savedSecretResource.findMany({ where: { ownerAccountId: accountId }, select: { id: true } });
+    for (const recipient of await readSavedSecretAuthorizedAccountIdsInTx(tx, secrets.map(secret => secret.id))) {
+        accountIds.add(recipient);
+    }
     for (const recipient of await readCollectionSharingAudienceInTx(tx, { accountId, deletedAt: null })) accountIds.add(recipient);
     return [...accountIds].sort();
 }
@@ -108,9 +114,8 @@ export async function acquireAccountEncryptionTransitionCoordinatorFenceInTx(
     // enlarged the audience. Replay instead of extending it out of order.
     await validateAudience(tx);
     beforeAccountChangePublication(tx, accountIds, async client => {
-        // A nested fence can observe converted Discussion rows before the
-        // Account mode flip. Their temporary locked projection must not erase
-        // the complete audience admitted by the outer coordinator fence.
+        // Observe the final audience after the rows and Account mode have moved together.
+        // During conversion, a Discussion can temporarily project as locked.
         assertAccountChangePublicationAudienceInTx(client, await readAccountEncryptionTransitionAudienceInTx(client, accountId));
     });
     const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, accountId, "exclusive", { includeSettings: true });
@@ -131,6 +136,7 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
     params: Readonly<{
         tx: Tx;
         accountId: string;
+        fence: ReadyAccountEncryptionTransitionFence;
         fromMode: "plain" | "e2ee";
         toMode: "plain" | "e2ee";
         ordinaryCollectionMigration: Readonly<{
@@ -155,10 +161,8 @@ export async function finalizeAccountEncryptionTransitionCoordinatorInTx(
         retainedPlainItemCommentIds?: ReadonlySet<string>;
     }>,
 ): Promise<AccountEncryptionTransitionCoordinatorInTxResult> {
-    const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(
-        params.tx,
-        params.accountId,
-    );
+    params.fence.assertOwner(params.tx, params.accountId);
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "exclusive");
     if (fence.status === "account_not_found") return fence;
     if (fence.status === "account_inconsistent") {
         return { status: "account_inconsistent" };

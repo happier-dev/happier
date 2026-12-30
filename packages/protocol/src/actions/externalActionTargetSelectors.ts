@@ -1,11 +1,14 @@
-import type { ActionId } from './actionIds.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
+import { readSessionFollowReadSessionIdV1 } from '../sessions/follow/actions.js';
 import { SPAWN_CAPABILITIES_PREVIEW_ACTION_ID_V1 } from './sessionCapabilitiesActionIdsV1.js';
 import { resolveSpawnCapabilitiesPreviewPlacementV1 } from './specs/sessionCapabilities.js';
 import type { ExternalActionTargetV1 } from './externalActionApi.js';
+import { isRetainedSessionTranscriptActionIdV1 } from './externalActionBindingAuthority.js';
 import { callerInputSchema } from './executor/callerInput.js';
 import type { ActionExecutorContext } from './executor/types.js';
-import { isProjectFiniteActionIdV1 } from './projectActionIdsV1.js';
+import { isSessionComposerOptionsRequestV1 } from '../embed/embedSessionOptionsV1.js';
+import { isProjectFiniteActionIdV1, TEST_INBOX_CODE_READ_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { readLocalServiceControlActionRequest } from './specs/localServices.js';
 import { MACHINE_PROCESSES_ACTION_IDS } from './specs/machineProcessesActionIdsV1.js';
 import { isSessionStateFieldActionId } from './sessionStateFieldActions.js';
@@ -27,6 +30,7 @@ const NESTED_MACHINE_SELECTOR_FIELDS: Readonly<Partial<Record<ActionId, string>>
   'projects.inspect': 'workspace',
   'projects.manifest.update': 'workspace',
   'projects.prepare': 'workspace',
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: 'projectService',
   'artifact.publish_from_file': 'workspace',
   'peerMediation.observability.subscribe': 'scope',
   'peerMediation.observability.unsubscribe': 'scope',
@@ -62,9 +66,14 @@ export function readExternalActionSessionSelectionV1(
     return { kind: 'none' };
   }
 
+  const followSessionId = readSessionFollowReadSessionIdV1(actionId, input);
+  const isExactRetainedTranscript = isRetainedSessionTranscriptActionIdV1(actionId)
+    && asRecord(input.source)?.kind === 'runningSession';
   const selectors = [
+    followSessionId,
     readNonEmptyString(input.sessionId),
     readNonEmptyString(input.parentSessionId),
+    isExactRetainedTranscript ? readNonEmptyString(input.remoteSessionId) : null,
   ];
   if (NESTED_SESSION_SELECTOR_ACTION_IDS.has(actionId)) {
     selectors.push(readNonEmptyString(asRecord(input.replay)?.previousSessionId));
@@ -77,8 +86,9 @@ export function readExternalActionSessionSelectionV1(
   return {
     kind: 'exact',
     target: { kind: 'session', sessionId },
-    // The metadata effect can bind an exact Session while executing at Account placement.
-    bindsEnvelopeSession: isSessionStateFieldActionId(actionId),
+    // Machine-placed transcript paging can name an exact Happier Session.
+    bindsEnvelopeSession: followSessionId !== null || isExactRetainedTranscript || isSessionStateFieldActionId(actionId)
+      || actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 && isSessionComposerOptionsRequestV1(input),
   };
 }
 

@@ -53,6 +53,7 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
             }).check(z.superRefine(validateConnectedServiceCredentialMutationGuard)),
             response: {
                 200: z.object({ success: z.literal(true), credentialRevision: z.string() }),
+                503: z.object({ error: z.literal('broker_operation_unavailable') }),
                 400: z.union([
                     z.object({ error: z.literal("invalid-params") }),
                     z.object({ error: z.literal(CONNECTED_SERVICE_ERROR_CODES.credentialInvalid) }),
@@ -121,6 +122,9 @@ export function registerConnectedServiceCredentialRoutesV3(app: Fastify): void {
                 : {}),
             ...(request.body.refreshLeaseOwnerId ? { refreshLeaseOwnerId: request.body.refreshLeaseOwnerId } : {}),
         });
+        if (result.status === 'broker_operation_unavailable') {
+            return reply.code(503).send({ error: result.status });
+        }
         if (result.status === "provider_identity_mismatch") {
             return reply.code(409).send({ error: CONNECTED_SERVICE_ERROR_CODES.reconnectProviderIdentityMismatch });
         }

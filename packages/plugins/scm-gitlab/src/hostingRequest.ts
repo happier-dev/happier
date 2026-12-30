@@ -4,7 +4,12 @@ import { normalizeGitlabConfiguredBaseUrl } from './triage/origin.js';
 import { requestGitlabJson, type GitlabRequestInput } from './triage/http/gitlabClient.js';
 
 export class GitlabHostingError extends Error {
-  constructor(message: string, readonly errorCode: ScmOperationErrorCode, readonly effectNotApplied = false) {
+  constructor(
+    message: string,
+    readonly errorCode: ScmOperationErrorCode,
+    readonly effectNotApplied = false,
+    readonly retryNotBeforeMs?: number,
+  ) {
     super(message);
     this.name = 'GitlabHostingError';
   }
@@ -47,10 +52,12 @@ export async function requestGitlabHosting(input: Omit<GitlabRequestInput, 'fetc
   const errorCode = result.failure.class === 'authentication' || result.failure.class === 'permission'
     ? SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED
     : result.failure.code === 'not-found' ? SCM_OPERATION_ERROR_CODES.REMOTE_NOT_FOUND
-    : result.failure.class === 'rateLimit' || result.failure.class === 'transient' ? SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE
+    : result.failure.class === 'rateLimit' ? SCM_OPERATION_ERROR_CODES.REMOTE_RATE_LIMITED
+    : result.failure.class === 'transient' ? SCM_OPERATION_ERROR_CODES.BACKEND_UNAVAILABLE
     : SCM_OPERATION_ERROR_CODES.COMMAND_FAILED;
   // A provider's definite client rejection proves no creation occurred. A lost
   // transport, server error, cancellation, or unreadable success does not.
   const effectNotApplied = result.status !== undefined && result.status >= 400 && result.status < 500 && result.status !== 408;
-  throw new GitlabHostingError('GitLab hosting operation did not return a usable result.', errorCode, effectNotApplied);
+  throw new GitlabHostingError('GitLab hosting operation did not return a usable result.', errorCode, effectNotApplied,
+    result.failure.retryNotBeforeMs);
 }

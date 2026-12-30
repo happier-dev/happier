@@ -47,15 +47,25 @@ separate model choices rather than being guessed.
 ## Run a Devin Cloud Session
 
 Devin Cloud is experimental in 0.3 development builds. Connect an organization
-service-user key once from an online computer under **Connected services → Devin Cloud**. With a plaintext
-Account you can then start through Home without a paired Machine. Allow Home to
-use the saved credential for Cloud Sessions. Use the organization that issued
-the key and a repository that the organization can access.
+service-user key once from an online computer under **Connected services → Devin Cloud**.
+Use the organization that issued the key and a repository that the organization
+can access. You can then start through Home without a paired computer, even if
+your Happier Account uses end-to-end encryption. Your Home must allow
+unencrypted Sessions.
 [Devin's API authentication guide](https://docs.devin.ai/api-reference/authentication)
 
 In a new Devin Session, choose **In Devin Cloud** under **Where**, check the
 organization ID filled in from the selected connection (or enter it if the field is empty),
 enter the repository as `owner/repository`, then send a text prompt.
+
+If Happier asks to use your saved Devin key, choose **Allow and start**.
+This permission applies to that Connected Account. With an encrypted Account,
+this lets your Home read the key and the Sessions it starts with that key. Your
+Home can also use the key for workflows it runs for you. Devin can read what
+you send. The Session header shows **Not end-to-end encrypted**. If your own
+computer is available, choose **Use my computer** to keep the Session encrypted
+on your Home.
+
 Follow-up messages continue the same Devin Session. You can stop the Happier
 publisher and reopen the same Devin Session. In 0.3 development, Devin's answer
 appears by itself while a turn runs, at the latest about a minute after Devin
@@ -108,13 +118,6 @@ name as a Happier-selected session server, Happier stops before launch instead
 of allowing the higher-priority project entry to silently replace it.
 
 For shared MCP setup and session selection, see [MCP servers](/extending/mcp-servers).
-
-## Interactive terminal
-
-The terminal action launches ordinary `devin` through Happier's existing
-terminal host. It is an auxiliary interactive surface; it does not create a
-second Happier session runtime or promise that terminal and ACP session IDs
-match.
 
 ## Troubleshooting
 

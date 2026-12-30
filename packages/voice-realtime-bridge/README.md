@@ -21,7 +21,9 @@ for the required secrets, provider settings and defaults.
   since the previous report, it drops the socket. A call counts until it ends, so
   a lost connection counts for at most 30 more seconds. Once Home records a disconnect, reconnect
   with the same token within 30 seconds and before its original deadline. Reconnect uses the remaining grant and
-  cumulative provider budgets and gets a new fenced socket ID.
+  cumulative provider budgets and gets a new fenced socket ID. Replayed text uses
+  the WebSocket payload and context byte limits. The context window drops the
+  oldest complete exchanges as needed.
 - Enable Home's dedicated callback listener with `VOICE_BRIDGE_INTERNAL_PORT`
   and optionally `VOICE_BRIDGE_INTERNAL_HOST` (default `127.0.0.1`). Set
   `VOICE_BRIDGE_SERVER_INTERNAL_URL` to that listener's HTTP(S) base URL, reachable
@@ -36,9 +38,12 @@ for the required secrets, provider settings and defaults.
   durable usage after the reconnect window or original expiry. The bridge emits
   `error.error.code = voice_lease_expired` and closes with code 4001 at the
   earlier of token expiry and exhausted connected time.
-- The socket carries 24 kHz mono PCM16. Tools execute on the client. The bridge
-  forwards the tool definitions supplied by the existing client and waits for
-  every result in a tool batch before generating the next reply.
+- The socket carries 24 kHz mono PCM16 to speech recognition. The Hosted
+  reasoning model receives the transcript, shared context, and supported pictures.
+  A conversation item containing raw audio receives `voice_audio_input_unavailable`.
+  Tools execute on the client. The bridge forwards the tool definitions supplied
+  by the existing client and waits for every result in a tool batch before
+  generating the next reply.
 - A dictation lease accepts audio, commit, and clear. Its commit flushes the
   recognition stream and emits a final transcript, including an empty transcript
   for silence. Ship matching Home and bridge builds for dictation support.
@@ -94,7 +99,7 @@ send buffer budget.
 | `VOICE_BRIDGE_MAX_CONTEXT_BYTES` | 262144 | Combined serialized instructions, tools, messages and tool results used for provider requests |
 | `VOICE_BRIDGE_MAX_AUDIO_BYTES_PER_SECOND` | 98304 | Decoded PCM ingress |
 | `VOICE_BRIDGE_MAX_BUFFERED_AUDIO_BYTES` | 5760000 | Speech-recognition send backlog or PCM in one uncommitted input turn |
-| `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages |
+| `VOICE_BRIDGE_MAX_MESSAGES_PER_SECOND` | 60 | Inbound data messages except text-only conversation items |
 | `VOICE_BRIDGE_MAX_LLM_OUTPUT_TOKENS` | 1024 | OpenAI-compatible `max_tokens` |
 | `VOICE_BRIDGE_MAX_TTS_CHARS_PER_TURN` | Unset | Optional UTF-16 code unit budget for each turn. Reaching it ends the reply as incomplete. |
 | `VOICE_BRIDGE_MAX_CONCURRENT_SESSIONS` | 200 | Connections and pending admissions per replica |
@@ -185,12 +190,14 @@ end of speech. The CLI uses these files to measure speech accuracy and replays
 them at microphone speed. Supply the selected provider keys in the environment.
 
 ```bash
-node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts --live --wav-dir /path/to/recordings --llm openai --tts openai > /tmp/voice-live.json
+node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs packages/voice-realtime-bridge/src/benchmark/runBenchmark.ts --live --wav-dir /path/to/recordings > /tmp/voice-live.json
 ```
 
-The example requires `DEEPGRAM_API_KEY` and `OPENAI_API_KEY`. Select
-`--llm gemini` to use `GEMINI_API_KEY`, or `--tts cartesia` to use
-`CARTESIA_API_KEY` and `CARTESIA_VOICE_ID`. `--concurrency 10` runs ten
+The benchmark uses the bridge's provider configuration and defaults to
+Deepgram, native Gemini Flash-Lite, and Cartesia. The default route requires
+`DEEPGRAM_API_KEY`, `GEMINI_API_KEY`, and `CARTESIA_API_KEY`. Use
+`--llm openai` or `--tts openai` to override the corresponding provider
+and supply `OPENAI_API_KEY`. `--concurrency 10` runs ten
 simultaneous loopback scenarios on the same host process. `--rounds N` repeats
 the corpus. Network shaping is applied outside the CLI to the loopback path
 before the mobile-profile run.
@@ -203,7 +210,12 @@ with real Happier session tools and approval. The deterministic run validates
 the harness and its timing boundaries.
 
 Pass `--cpu-bandwidth-usd-hour` with the host's amortized rate to see a provider
-cost estimate. Once the live run's actual expenses are available, put total
+cost estimate when the configured model has a known price. Supply the selected
+speech routes' rates in `VOICE_BRIDGE_STT_DOLLARS_PER_MINUTE` and
+`VOICE_BRIDGE_TTS_DOLLARS_PER_MILLION_CHARACTERS`. The model estimate
+uses the product's model price catalog and the final reported usage of each
+completed model request. Requests without final usage are omitted from this
+estimate. Once the live run's actual expenses are available, put total
 USD by category in an invoice JSON object with `stt`, `llm`, `tts`, and
 `cpuBandwidth` keys. Reconcile the saved report offline.
 

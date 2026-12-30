@@ -299,11 +299,14 @@ export function useSessionListViewFilterController(
             spaceMembership,
             viewerAccountIdByServerId,
         } satisfies Parameters<typeof buildSessionListFilterQueryHomes>[1];
-        const unmountedServerIds = displayFilters.homeServerIds.filter(serverId => !mountedHomeServerIds.includes(serverId));
+        // Saved Home clauses live inside Space membership, outside the temporary refinements.
+        // Project omitted Homes with the same qualified facets before marking them unsearched.
+        const unmountedServerIds = retained.filters.homeServerIds.filter(serverId => !mountedHomeServerIds.includes(serverId));
         const unmountedQueryHomes = unmountedServerIds.length > 0
-            ? buildSessionListFilterQueryHomes(displayFilters, {
+            ? buildSessionListFilterQueryHomes({ ...displayFilters, homeServerIds: unmountedServerIds }, {
                 ...queryOptions, mountedHomeServerIds: unmountedServerIds, tagFacet: 'query',
-            }).map(home => ({ ...home, mounted: false as const }))
+            }).filter(({ query }) => !query.membership || query.membership.filter || query.membership.tagIds.length > 0)
+                .map(home => ({ ...home, mounted: false as const }))
             : [];
         const queryHomes = buildSessionListFilterQueryHomes(displayFilters, queryOptions).map((home) => ({
             ...home,
@@ -317,7 +320,7 @@ export function useSessionListViewFilterController(
                     && resolveOrdinarySessionListHomeOwner(home.serverId) !== null),
         }));
         return { queryHomes, unmountedQueryHomes };
-    }, [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.show,
+    }, [corpusStorage, includeInactive, mountedHomeServerIds, queryEnabled, homeSupportByServerId, retained.filters.homeServerIds, retained.filters.show,
         displayFilters, library, spaceMembership, viewerAccountIdByServerId, projectRefs]);
     const useQuerySource = unmountedQueryHomes.length > 0 || library || Boolean(spaceMembership) || shouldUseSessionListFilterQuerySource(displayFilters, {
         mountedHomeServerIds,

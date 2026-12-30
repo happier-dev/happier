@@ -114,6 +114,7 @@ const retainedRunnerOperationClassification = [
             'plugin_exec.system_tools.resolve_v1',
             'plugin_exec.executable.resolve_v1',
             'plugin_exec.launch.authorize_v1',
+            'plugin_exec.member_review.prepare_v1',
             'plugin_exec.resolved_agent_launch.authorize_v1',
             'plugin_exec.launch.setup_question.open_v1',
             'plugin_exec.launch.release_v1',

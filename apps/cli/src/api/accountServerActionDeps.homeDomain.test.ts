@@ -10,7 +10,7 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/acc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
-import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1, NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -564,6 +564,17 @@ describe('Home family CLI adapter', () => {
     counts: null,
   };
 
+  it('loads current managed defaults through the Team Action and its Home transport', async () => {
+    const settings = { coordinationHelperQuietReport: { afterMinutes: 21 } };
+    app.post('/v1/teams/get', async request => request.headers.accept === TEAM_FIXED_SETTINGS_HTTP_PROJECTION_V1
+      ? { ...summary, policy: { ...summary.policy, managedDefaults: { team: { settings }, groups: {} } } }
+      : summary);
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({
+      actionId: 'teams.get', input: { v: 1, teamId: 'team-1' }, context: { surface: 'cli' } as never,
+    })).resolves.toMatchObject({ policy: { managedDefaults: { team: { settings } } } });
+  });
+
   it('reads and writes headless declared Home and Team settings through their canonical domain Actions', async () => {
     const key = 'HAPPIER_API_CORS_MAX_AGE_SECONDS';
     const anchor = `homeAdministration.serverSettings.${key}`;
@@ -742,6 +753,19 @@ describe('Home family CLI adapter', () => {
       effectAttempted: false,
       details: { error: 'home_governance_forbidden' },
     });
+  });
+
+  it.each([
+    { actionId: 'home.policy.set', path: '/v1/home/policy/set', input: { expectedRevision: 1, authenticationPolicy: { v: 1, admission: 'self_service' } },
+      refusal: { error: 'home_policy_widening_unconfirmed' }, says: 'under Policies, "Who can create an account"' },
+    { actionId: 'teams.members.add', path: '/v1/teams/members/add',
+      input: { v: 1, teamId: 'team-1', accountId: 'account-2', role: 'member', historyAccess: 'from_membership' },
+      refusal: { error: 'team_seat_request_conflict', details: { reason: 'seat_price_confirmation_required' } }, says: 'under Seats in the Team\'s settings' },
+  ] as const)('says where a person confirms what $actionId was missing', async ({ actionId, path, input, refusal, says }) => {
+    app.post(path, async (_request, reply) => reply.code(409).send(refusal));
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({ actionId, input, context: { surface: 'cli' } as never }))
+      .resolves.toMatchObject({ ok: false, errorCode: refusal.error, error: expect.stringContaining(says) });
   });
 
   it('preserves a named Team refusal before classifying a 404 as unsupported', async () => {

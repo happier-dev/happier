@@ -21,6 +21,8 @@ export type DeploymentCopyTranslations = Readonly<{
   /** The copy exists; each step below says what happens to its data. */
   restoreStarted: string;
   restorePending: string;
+  /** What the notice’s two buttons do to the data that still waits. */
+  restorePendingBody: (params: { names: string }) => string;
   restoreStarting: (params: { names: string }) => string;
   restoreFrom: (params: { name: string; time: string }) => string;
   restoreDone: string;
@@ -67,8 +69,8 @@ export const deploymentCopyTranslations = {
     preparePrompt: ({ name, sourceId, environmentId }) => `Prepare deployment for Environment ${name} (${environmentId}), Project Source ${sourceId}. Inspect its repository and instructions. Propose a Dockerfile, compose.yaml and health check in a pull request for me to review. Do not merge or deploy.`,
     menu: "Duplicate environment…",
     title: "Duplicate environment",
-    description: "Copies the deployment definition. Choose the references to keep; nothing deploys until you choose to deploy.",
-    descriptionNoChoice: "Copies the deployment definition; nothing deploys until you choose to deploy.",
+    description: "Makes a second environment with the same setup. Choose what to take along; nothing runs until you deploy.",
+    descriptionNoChoice: "Makes a second environment with the same setup. Nothing runs until you deploy.",
     reviewOwnServer: "Rollout and restore settings",
     reviewServiceExport: ({ name }) => `Private share: ${name}, on the Happier network`,
     reviewDataRestore: ({ name }) => `Restore ${name} from backup after Create.`,
@@ -79,6 +81,7 @@ export const deploymentCopyTranslations = {
     restoreSourceChanged: "The source environment changed. Open it to start a new Duplicate review.",
     restoreStarted: "The copy is created. Keep this page open while its data is restored; the app starts when you deploy it.",
     restorePending: "Database restore pending",
+    restorePendingBody: ({ names }) => `Continue restores ${names} from the chosen backup. Skip keeps the data as it is now.`,
     restoreStarting: ({ names }) => `Starting ${names}`,
     restoreFrom: ({ name, time }) => `${name} · backup from ${time}`,
     restoreDone: "Data restored. Nothing else runs yet: open the environment and deploy it.",
@@ -90,7 +93,7 @@ export const deploymentCopyTranslations = {
     repositoryStorageUnchecked: 'Folders and volumes from the repository’s setup file aren’t checked.',
     reviewRetained: ({ count }) => `Keeps ${count} previous ${count === 1 ? 'version' : 'versions'} for rollback`,
     bindings: "What comes along",
-    same: "Same reference",
+    same: "Use the same",
     choose: "Choose another…",
     omit: "Leave empty",
     include: "Include",

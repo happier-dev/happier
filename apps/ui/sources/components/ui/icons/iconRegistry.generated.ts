@@ -48,7 +48,9 @@ import { BookIcon } from 'phosphor-react-native/src/icons/Book';
 import { BookOpenIcon } from 'phosphor-react-native/src/icons/BookOpen';
 import { BookmarkIcon } from 'phosphor-react-native/src/icons/Bookmark';
 import { BooksIcon } from 'phosphor-react-native/src/icons/Books';
+import { BracketsCurlyIcon } from 'phosphor-react-native/src/icons/BracketsCurly';
 import { BrainIcon } from 'phosphor-react-native/src/icons/Brain';
+import { BroomIcon } from 'phosphor-react-native/src/icons/Broom';
 import { BrowsersIcon } from 'phosphor-react-native/src/icons/Browsers';
 import { BugIcon } from 'phosphor-react-native/src/icons/Bug';
 import { CalendarIcon } from 'phosphor-react-native/src/icons/Calendar';
@@ -70,6 +72,7 @@ import { CheckCircleIcon } from 'phosphor-react-native/src/icons/CheckCircle';
 import { CheckIcon } from 'phosphor-react-native/src/icons/Check';
 import { CheckSquareIcon } from 'phosphor-react-native/src/icons/CheckSquare';
 import { ChecksIcon } from 'phosphor-react-native/src/icons/Checks';
+import { CircleDashedIcon } from 'phosphor-react-native/src/icons/CircleDashed';
 import { CircleHalfIcon } from 'phosphor-react-native/src/icons/CircleHalf';
 import { CircleIcon } from 'phosphor-react-native/src/icons/Circle';
 import { ClipboardIcon } from 'phosphor-react-native/src/icons/Clipboard';
@@ -85,12 +88,14 @@ import { CoffeeIcon } from 'phosphor-react-native/src/icons/Coffee';
 import { CommandIcon } from 'phosphor-react-native/src/icons/Command';
 import { ControlIcon } from 'phosphor-react-native/src/icons/Control';
 import { CopyIcon } from 'phosphor-react-native/src/icons/Copy';
+import { CornersOutIcon } from 'phosphor-react-native/src/icons/CornersOut';
 import { CpuIcon } from 'phosphor-react-native/src/icons/Cpu';
 import { CreditCardIcon } from 'phosphor-react-native/src/icons/CreditCard';
 import { CropIcon } from 'phosphor-react-native/src/icons/Crop';
 import { CrosshairIcon } from 'phosphor-react-native/src/icons/Crosshair';
 import { CubeIcon } from 'phosphor-react-native/src/icons/Cube';
 import { CurrencyDollarIcon } from 'phosphor-react-native/src/icons/CurrencyDollar';
+import { CursorClickIcon } from 'phosphor-react-native/src/icons/CursorClick';
 import { CursorIcon } from 'phosphor-react-native/src/icons/Cursor';
 import { DatabaseIcon } from 'phosphor-react-native/src/icons/Database';
 import { DesktopIcon } from 'phosphor-react-native/src/icons/Desktop';
@@ -337,7 +342,9 @@ export const ICON_REGISTRY = {
     get 'bookmark'() { return BookmarkIcon; },
     get 'bookmark-plus'() { return BookmarkIcon; },
     get 'books'() { return BooksIcon; },
+    get 'brackets-curly'() { return BracketsCurlyIcon; },
     get 'brain'() { return BrainIcon; },
+    get 'broom'() { return BroomIcon; },
     get 'browsers'() { return BrowsersIcon; },
     get 'bug'() { return BugIcon; },
     get 'calendar'() { return CalendarIcon; },
@@ -360,6 +367,7 @@ export const ICON_REGISTRY = {
     get 'check-square'() { return CheckSquareIcon; },
     get 'checks'() { return ChecksIcon; },
     get 'circle'() { return CircleIcon; },
+    get 'circle-dashed'() { return CircleDashedIcon; },
     get 'circle-half'() { return CircleHalfIcon; },
     get 'clipboard'() { return ClipboardIcon; },
     get 'clipboard-arrow-in'() { return ArrowSquareInIcon; },
@@ -376,6 +384,7 @@ export const ICON_REGISTRY = {
     get 'command'() { return CommandIcon; },
     get 'control'() { return ControlIcon; },
     get 'copy'() { return CopyIcon; },
+    get 'corners-out'() { return CornersOutIcon; },
     get 'cpu'() { return CpuIcon; },
     get 'credit-card'() { return CreditCardIcon; },
     get 'crop'() { return CropIcon; },
@@ -383,6 +392,7 @@ export const ICON_REGISTRY = {
     get 'cube'() { return CubeIcon; },
     get 'currency-dollar'() { return CurrencyDollarIcon; },
     get 'cursor'() { return CursorIcon; },
+    get 'cursor-click'() { return CursorClickIcon; },
     get 'database'() { return DatabaseIcon; },
     get 'desktop'() { return DesktopIcon; },
     get 'device-mobile'() { return DeviceMobileIcon; },

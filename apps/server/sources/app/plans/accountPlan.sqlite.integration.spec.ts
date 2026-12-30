@@ -722,9 +722,31 @@ describe("Account plan state on a real database", () => {
         expect.soft(home.json()).toMatchObject({ error: "not_found", offers: { deploymentCredentialCustody: "home" } });
 
         process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = "https://private-broker.test";
+        const homeWithBroker = await getPlan(account.id);
+        expect(homeWithBroker.statusCode).toBe(404);
+        expect.soft(homeWithBroker.json()).toMatchObject({ error: "not_found", offers: { deploymentCredentialCustody: "home" } });
+
+        process.env.HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY = "broker";
         const broker = await getPlan(account.id);
         expect(broker.statusCode).toBe(404);
         expect(broker.json()).toMatchObject({ error: "not_found", offers: { deploymentCredentialCustody: "broker" } });
+    });
+
+    it("reports Broker configuration with or without billing offers", async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
+        delete process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN;
+        expect((await getPlan(account.id)).json()).toMatchObject({ offers: { privateBrokerConfigured: false } });
+
+        process.env.HAPPIER_FEATURE_PLANS__ENABLED = "0";
+        process.env.HAPPIER_FEATURE_SUPPORTER__ENABLED = "0";
+        const withoutBroker = await getPlan(account.id);
+        expect(withoutBroker.statusCode).toBe(404);
+        expect(withoutBroker.json()).toMatchObject({ offers: { privateBrokerConfigured: false } });
+
+        process.env.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN = "https://private-broker.test";
+        const withBroker = await getPlan(account.id);
+        expect(withBroker.statusCode).toBe(404);
+        expect(withBroker.json()).toMatchObject({ offers: { privateBrokerConfigured: true } });
     });
 
     it("grants Voice minutes on an active Pro plan and withholds them during billing grace", async () => {

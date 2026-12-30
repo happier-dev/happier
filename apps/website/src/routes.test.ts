@@ -1,11 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 
 import { AGENTS } from './data/agents';
 import { routeManifest as prerenderManifest } from './entry-server';
 import { LOCALES, LOCALE_META } from './i18n/locales';
 import { BUNDLED_PLUGIN_COUNT } from './r11/generated/bundled-plugins';
+import { SOCIAL_PREVIEWS } from './r11/socialPreviews';
 import { ROUTES, fileForRoute, findRoute, headTagsFor, routeManifest } from './routes';
 import { SITE_ORIGIN } from './siteOrigin';
 
@@ -52,6 +54,28 @@ describe('route table', () => {
             expect(description).toBeTruthy();
             expect(description).not.toMatch(/\bMIT\b/);
         }
+    });
+
+    it('gives every feature and use case its own group picture in a link preview', () => {
+        const pictures = Object.values(SOCIAL_PREVIEWS).map(({ ogImage }) => ogImage as string);
+        const pages = prerenderManifest().filter(({ routePath }) => /^\/(features|use-cases)\/./.test(routePath));
+        expect(pages.length).toBeGreaterThan(pictures.length);
+        const used = pages.map(({ path: page, head }) => {
+            const content = (key: string) => new RegExp(`<meta (?:property|name)="${key}" content="([^"]+)"`).exec(head)?.[1];
+            const picture = content('og:image')?.replace(SITE_ORIGIN, '');
+            expect(pictures, page).toContain(picture);
+            expect(content('og:image'), page).toBe(`${SITE_ORIGIN}${picture}`);
+            expect(content('twitter:image'), page).toBe(content('og:image'));
+            expect(content('og:image:type'), page).toBe('image/jpeg');
+            expect(content('og:image:alt'), page).toBeTruthy();
+            return picture;
+        });
+        expect(new Set(used)).toEqual(new Set(pictures));
+    });
+
+    it.each(Object.values(SOCIAL_PREVIEWS))('ships $ogImage at the size the page announces', async ({ ogImage }) => {
+        const file = path.resolve(__dirname, `../public${ogImage}`);
+        expect(await sharp(file).metadata()).toMatchObject({ format: 'jpeg', width: 1200, height: 630 });
     });
 
     it('redirects both pricing URL spellings to Plans', () => {

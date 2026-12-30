@@ -162,6 +162,11 @@ export function renderDeclarativeNode(node: unknown, context: DeclarativeNodeRen
             return resolver ? resolver() : null;
         },
         incompleteText: t('widgetDefinition.moreInSource'),
+        countedGroupsWords: {
+            states: { known: t('widgetDefinition.groupKnown'), needsYou: t('widgetDefinition.groupNeedsYou'), asks: t('widgetDefinition.groupAsks') },
+            total: (count) => t('widgetDefinition.groupTotal', { count }),
+            markUnit: (count) => t('widgetDefinition.groupMarkUnit', { count }),
+        },
         readDataNode: (value) => { const result = PluginDeclarativeNodeV2Schema.safeParse(value); return result.success ? result.data : null; },
         readDataField: readPluginDeclarativeDataFieldV1,
         readDataRows: readPluginDeclarativeDataRowsV1,

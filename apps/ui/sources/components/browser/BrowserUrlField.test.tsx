@@ -73,6 +73,17 @@ describe('BrowserUrlField — toolbar address density', () => {
         expect(slotOpacity()).toBe(1);
     });
 
+    it('opens the page in the person\'s own browser beside Copy, and says why where it cannot (lab browser Q)', async () => {
+        const onPress = vi.fn();
+        const field = (disabledReason: string | null) => <BrowserUrlField testID={TEST_ID} trailingAction="copy" formatWhileBlurred
+            value="https://www.example.com/docs" onSubmitUrl={vi.fn()} openExternally={{ onPress, disabledReason }} />;
+        const screen = await renderScreen(field(null));
+        await screen.pressByTestIdAsync(`${TEST_ID}-open-externally`);
+        expect(onPress).toHaveBeenCalledOnce();
+        await screen.update(field('Not from here'));
+        expect(screen.findByTestId(`${TEST_ID}-open-externally`)?.props.accessibilityState?.disabled).toBe(true);
+    });
+
     it('shows the pretty display URL while blurred', async () => {
         const screen = await renderScreen(
             <BrowserUrlField
@@ -359,6 +370,28 @@ describe('BrowserUrlField — toolbar address density', () => {
             await press;
         }
         expect(await copy.promise).toBe('https://app.happier.test/private-preview');
+    });
+
+    it('leaves managed preview copy feedback hidden when the browser refuses the reserved write', async ({ onTestFinished }) => {
+        class ClipboardItemPort {
+            constructor(readonly data: Record<string, Promise<Blob>>) {}
+        }
+        vi.stubGlobal('ClipboardItem', ClipboardItemPort);
+        const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        const write = vi.fn(async () => { throw new DOMException('Clipboard access denied', 'NotAllowedError'); });
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+        onTestFinished(() => {
+            vi.unstubAllGlobals();
+            if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+            else Reflect.deleteProperty(navigator, 'clipboard');
+        });
+        const screen = await renderScreen(<BrowserUrlField testID={TEST_ID} trailingAction="copy"
+            value="http://localhost:5173/" onSubmitUrl={vi.fn()}
+            resolveCopyUrl={async () => 'https://app.happier.test/private-preview'} />);
+
+        await screen.pressByTestIdAsync(`${TEST_ID}-copy`);
+        expect(write).toHaveBeenCalledOnce();
+        expect(screen.findHostByTestId(`${TEST_ID}-copy-feedback`)).toBeNull();
     });
 
     it('surfaces an inline invalid message and does not navigate when the input is not an address', async () => {

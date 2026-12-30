@@ -1,3 +1,4 @@
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import {
     TeamDirectoryErrorV1Schema,
     TeamDirectoryGroupPageV1Schema,
@@ -70,7 +71,8 @@ const DirectoryErrors = {
     503: DirectoryRouteErrorV1Schema,
 } as const;
 
-type DirectoryRouteError = TeamErrorCodeV1 | TeamDirectorySafeErrorCodeV1 | "team_identity_not_allowed";
+type DirectoryRouteError = TeamErrorCodeV1 | TeamDirectorySafeErrorCodeV1
+    | Extract<TeamIdentityErrorCodeV1, "team_identity_not_allowed" | "home_forbidden">;
 type DirectoryErrorReply = {
     code: (status: 400 | 403 | 404 | 409 | 503) => {
         send: (payload: TeamErrorV1 | TeamDirectoryErrorV1 | Readonly<{ error: TeamIdentityErrorCodeV1 }>) => void;
@@ -78,7 +80,7 @@ type DirectoryErrorReply = {
 };
 
 function directoryErrorHttpStatus(error: DirectoryRouteError): 400 | 403 | 404 | 409 | 503 {
-    if (error === "team_identity_not_allowed") return teamIdentityErrorHttpStatusV1(error);
+    if (error === "team_identity_not_allowed" || error === "home_forbidden") return teamIdentityErrorHttpStatusV1(error);
     const teamError = TeamErrorCodeV1Schema.safeParse(error);
     if (teamError.success) return teamErrorHttpStatusV1(teamError.data);
     const directoryError = TeamDirectorySafeErrorCodeV1Schema.parse(error);
@@ -103,7 +105,7 @@ function directoryErrorHttpStatus(error: DirectoryRouteError): 400 | 403 | 404 |
 }
 
 function fail(reply: DirectoryErrorReply, error: DirectoryRouteError): void {
-    if (error === "team_identity_not_allowed") {
+    if (error === "team_identity_not_allowed" || error === "home_forbidden") {
         reply.code(directoryErrorHttpStatus(error)).send({ error });
         return;
     }
@@ -207,7 +209,7 @@ export function registerTeamDirectoryRoutes(app: Fastify): void {
             v: 1,
             teamId: request.params.teamId,
             actorAccountId: request.userId,
-            ...readTeamOperationAuthenticationFromRequest(request),
+            ...readTeamOperationAuthenticationFromRequest(request, await readRequestHomeEnv(request)),
             ...request.query,
         });
         if (!result.ok) return fail(reply, result.error);
@@ -226,7 +228,7 @@ export function registerTeamDirectoryRoutes(app: Fastify): void {
             ...request.body,
             teamId: request.params.teamId,
             actorAccountId: request.userId,
-            ...readTeamOperationAuthenticationFromRequest(request),
+            ...readTeamOperationAuthenticationFromRequest(request, await readRequestHomeEnv(request)),
         });
         if (!result.ok) return fail(reply, result.error);
         return reply.send(result.value);

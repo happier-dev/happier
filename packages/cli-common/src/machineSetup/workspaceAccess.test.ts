@@ -2,7 +2,7 @@ import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } 
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { applyMachineSetupEffectPlan, checkMachineSetupEffectPlan, createMachineSetupNativeBackend, type MachineRecipeStepV1 } from './index.js';
 
 const hasAclTools = process.platform === 'linux'
@@ -43,31 +43,58 @@ describe('reviewed workspace access at the setup interpreter', () => {
         } finally { await rm(root, { recursive: true, force: true }); }
     });
 
+    it.skipIf(process.platform !== 'linux')('reports all missing Workspace programs before provisioning a fresh Agent user', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-workspace-programs-'));
+        try {
+            const workspace = join(root, 'workspace');
+            await mkdir(workspace);
+            await mkdir(join(workspace, '.git'));
+            // No system Git is available to this interpreter. Its other OS calls stand in for a fresh machine.
+            vi.stubEnv('PATH', root);
+            const backend = createMachineSetupNativeBackend({ run: async ({ executable }) => {
+                if (executable === 'getent') return { code: 2, stdout: '', stderr: '' };
+                if (executable === 'getfacl' || executable === 'setfacl') {
+                    return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
+                }
+                throw new Error(`The unavailable prerequisite must precede ${executable}`);
+            } });
+            const steps: MachineRecipeStepV1[] = [
+                { id: 'member-user', kind: 'user', username: 'member' },
+                { id: 'workspace-traversal', kind: 'pathTraversal', path: root, agentUsername: 'member' },
+                { id: 'workspace', kind: 'workspaceAccess', path: workspace, agentUsername: 'member', group: 'shared' },
+            ];
+            const basis = { kind: 'agentIsolation' as const, machineId: 'machine', enabled: true, expectedPolicy: { enabled: false } };
+            const plan = await checkMachineSetupEffectPlan({ basis, steps, backend });
+            await expect(applyMachineSetupEffectPlan({ plan, backend })).resolves.toMatchObject({
+                status: 'unavailable', completedStepIds: [],
+                failure: { kind: 'native_check_unavailable', reason: 'required_fact_unavailable',
+                    missingPrograms: ['getfacl', 'setfacl', 'git'] },
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it.skipIf(process.platform !== 'linux').each(['getfacl', 'setfacl'] as const)(
-        'retains the install-acl repair when %s is missing at the native effect boundary', async missing => {
+        'retains the install-acl repair when %s is missing before native effects', async missing => {
         const root = await mkdtemp(join(tmpdir(), 'happier-missing-acl-'));
         try {
-            const calls: string[] = [];
-            const backend = createMachineSetupNativeBackend({ run: async ({ executable }) => {
-                calls.push(executable);
+            const backend = createMachineSetupNativeBackend({ run: async ({ executable, args }) => {
                 if (executable === 'getent') return { code: 0, stdout: 'member:x:41001:41000::/home/member:/usr/sbin/nologin\n', stderr: '' };
                 if (executable === missing) return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
                 if (executable === 'getfacl') return { code: 0, stdout: 'user::rwx\ngroup::---\nother::---\n', stderr: '' };
+                if (executable === 'setfacl' && args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
                 throw new Error(`Unexpected native command ${executable}`);
             } });
             const step: MachineRecipeStepV1 = { id: 'member-traversal', kind: 'pathTraversal', path: root, agentUsername: 'member' };
             const basis = { kind: 'agentIsolation' as const, machineId: 'machine', enabled: true, expectedPolicy: { enabled: false } };
             const plan = await checkMachineSetupEffectPlan({ basis, steps: [step], backend });
-            if (missing === 'getfacl') expect(plan.nativeFacts[0]).toMatchObject({ status: 'unavailable',
-                reason: 'required_fact_unavailable', facts: { requiredFact: 'commandExecutable', executable: missing,
-                    remedy: 'Install the acl package on this Machine, then try again.' } });
             const outcome = await applyMachineSetupEffectPlan({ plan, backend });
-            expect(outcome).toMatchObject({ status: missing === 'getfacl' ? 'unavailable' : 'failed',
-                reason: 'required_fact_unavailable', failure: { kind: missing === 'getfacl' ? 'native_check_unavailable' : 'native_effect_failed',
-                    requiredFact: 'commandExecutable', remedy: 'Install the acl package on this Machine, then try again.' } });
-            if (missing === 'getfacl') expect(calls).not.toContain('setfacl');
-            // Only the actual ACL command decides availability; no command-discovery preflight.
-            expect(calls.every(command => ['getent', 'getfacl', 'setfacl'].includes(command))).toBe(true);
+            expect(outcome).toMatchObject({ status: 'unavailable', completedStepIds: [],
+                reason: 'required_fact_unavailable', failure: { kind: 'native_check_unavailable',
+                    requiredFact: 'commandExecutable', missingPrograms: [missing],
+                    remedy: 'Install the acl package on this Machine, then try again.' } });
         } finally { await rm(root, { recursive: true, force: true }); }
     });
 
@@ -83,6 +110,7 @@ describe('reviewed workspace access at the setup interpreter', () => {
                     return { code: 0, stdout: '', stderr: '' };
                 }
                 if (executable === 'getfacl') return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
+                if (executable === 'setfacl') return { code: 0, stdout: '', stderr: '' };
                 throw new Error(`Unexpected native command ${executable}`);
             } });
             const steps: MachineRecipeStepV1[] = [
@@ -111,6 +139,7 @@ describe('reviewed workspace access at the setup interpreter', () => {
                 if (executable === 'getent') return { code: userPresent ? 0 : 2,
                     stdout: userPresent ? `member:x:${uid}:41000::/home/member:/usr/sbin/nologin\n` : '', stderr: '' };
                 if (executable === 'getfacl') return { code: 0, stdout: acl.join('\n'), stderr: '' };
+                if (executable === 'setfacl' && args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
                 if (executable === 'setfacl') {
                     mutations.push([...args]);
                     expect(args).toEqual(['-n', '-x', 'u:41001', '--', root]);

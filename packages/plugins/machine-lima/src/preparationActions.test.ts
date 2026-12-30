@@ -195,6 +195,10 @@ describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actio
       if (built.kind !== 'unknown') throw new Error('failed build lost its identity');
       const inspected = MachineProvisionerPreparationInspectResultV1Schema.parse(await kit.invokeAction('prepare-inspect', { operationId: input.operationId, launch }, { surface: 'plugin' }));
       expect(inspected).toMatchObject({ kind: 'failed', code: 'lima_preparation_incomplete' });
+      if ('editExit' in options) {
+        expect(built).toMatchObject({ nativeCause: { command: 'edit', exitCode: 8 },
+          nativeOperationRef: inspected.kind === 'failed' ? inspected.nativeOperationRef : undefined });
+      }
       expect(await kit.invokeAction('prepare-destroy', { nativeOperation: built.nativeOperationRef }, { surface: 'plugin' })).toEqual({ kind: 'confirmed' });
       expect(native.instances.size).toBe(0);
     } finally { await kit.dispose(); }

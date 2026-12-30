@@ -11,8 +11,11 @@ import type { GlassSurfaceGroup } from './glassMaterial';
 const CAPSULE_RADIUS = 999;
 /** Cast-shadow elevation tuned for the large floating bars. */
 const DEFAULT_SHADOW_LEVEL: ShadowLevel = 4;
-/** The surface fills a caller-sized frame. */
-const FILL_FRAME: ViewStyle = { flex: 1 };
+/**
+ * The surface fills a caller-sized frame, starting from its content's height: a frame that sets only a width
+ * takes its height from here, and with `flex: 1` a phone lays that out as zero.
+ */
+const FILL_FRAME: ViewStyle = { flexGrow: 1, flexShrink: 1, flexBasis: 'auto' };
 
 export type GlassPanelProps = Readonly<{
     children: React.ReactNode;

@@ -108,6 +108,7 @@ export const ActionOperationSudoQuestion = React.memo(
                 accessoryLayout="stacked"
                 icon={<Icon name="radio-button" size={ICON_SIZE.md} color={theme.colors.state.attention.foreground} />}
                 title={t('inbox.actionOperations.sudo.passwordFor', { username })}
+                titleLines={0}
                 subtitle={t('inbox.actionOperations.sudo.description')}
                 subtitleLines={0}
                 rightElement={
@@ -156,6 +157,7 @@ export const ActionOperationSudoQuestion = React.memo(
               showChevron={false}
               accessoryLayout="stacked"
               title={label}
+              titleLines={0}
               subtitle={t('inbox.actionOperations.sudo.description')}
               subtitleLines={0}
               rightElement={

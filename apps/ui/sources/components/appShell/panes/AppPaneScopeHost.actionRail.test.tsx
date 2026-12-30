@@ -125,6 +125,30 @@ describe('AppPaneScopeHost action rail', () => {
     },
   );
 
+  it('reveals the retained Files column through the shell column command', async () => {
+    const { invokeScopeAction } = await import('@/sync/ops/actions/scopeActionFamily');
+    const screen = await renderScreen(<AppPaneProvider><Harness /></AppPaneProvider>);
+    try {
+      const host = screen.tree.root.findAllByType(View).find(node => typeof node.props.onLayout === 'function');
+      const onLayout = host?.props.onLayout;
+      if (!onLayout) throw new Error('Expected the pane host layout callback');
+      await act(async () => {
+        onLayout(createLayoutChangeEvent({ x: 0, y: 0, width: 900, height: 900 }));
+        pane.openRight({ tabId: 'files' });
+        pane.openDetailsTab({ key: 'file:a.ts', kind: 'file', title: 'a.ts', resource: { path: 'a.ts' } }, { origin: 'main' });
+      });
+      expect(rightHiddenByDetails).toBe('folded');
+      expect(screen.findByTestId('multi-pane-right-docked')).toBeNull();
+      expect(await invokeScopeAction('shell.column.get', { column: 'side' })).toMatchObject({ visible: false });
+      await act(async () => {
+        expect(await invokeScopeAction('shell.column.set', { column: 'side', visible: true })).toEqual({ ok: true });
+      });
+      expect(screen.findByTestId('multi-pane-right-docked')).not.toBeNull();
+      expect(pane.scopeState?.right.activeTabId).toBe('files');
+      expect(pane.scopeState?.details.isOpen).toBe(true);
+    } finally { await screen.unmount(); }
+  });
+
   it('shows a side column folded by Details opened from main beside it instead of closing Details', async () => {
     const screen = await renderScreen(
       <AppPaneProvider>

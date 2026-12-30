@@ -51,9 +51,9 @@ describe('a scoped Session whose runner is gone', () => {
 
   async function recordExitedGuestRunner() {
     const { configuration } = await import('@/configuration');
-    const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
     const { writeSessionMarker } = await import('@/daemon/sessionRegistry');
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const attribution = { serverId: configuration.activeServerId, accountId: 'guest', machineId: 'machine', installationId };
     const trackingKey = legacyPidSessionTrackingKey(12_351);
     await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: guestSession,

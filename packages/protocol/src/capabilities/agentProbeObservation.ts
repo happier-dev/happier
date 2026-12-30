@@ -16,6 +16,8 @@ export const AgentProbeModelSchema = lazyZodSchema(() => z.strictObject({
   /** Native per-input text bound in Unicode scalar values, independent of context tokens. */
   extendedContextModelId: z.optional(NonBlankOpaqueIdentifierSchema),
   modelOptions: z.optional(z.readonly(z.array(ProbedCatalogOptionSchema))),
+  /** Choice advertised by preflight alone, outside the live Session catalog. */
+  preflightOnly: z.optional(z.literal(true)),
   capabilities: ProviderModelDescriptorV1Schema.shape.capabilities,
   costTier: ProviderModelDescriptorV1Schema.shape.costTier,
   upstreamRef: ProviderModelDescriptorV1Schema.shape.upstreamRef,

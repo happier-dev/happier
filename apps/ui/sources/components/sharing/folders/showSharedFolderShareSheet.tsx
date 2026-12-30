@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { ArtifactSharedFolderV1 } from '@happier-dev/protocol/artifacts/artifactSharedFolderV1';
+import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { ShareSheet, type SelectionListOption, type SelectionListSectionDescriptor } from '@happier-dev/plugin-ui/components';
 
 import { retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
@@ -18,6 +19,7 @@ import type { ShareSheetAdapter, ShareUiError, ShareUiReason } from '../shareShe
 import {
   confirmSharedFolderAccessChange,
   listSharedFolderPeople,
+  presentSharedFolderDestinations,
   presentSharedFolderFailure,
   useSharedFolderKeyPreparationNotice,
   useSharedFolderMoveNotice,
@@ -37,6 +39,14 @@ export function sharedFolderKeyPreparationOption(notice: ShareUiReason, id: stri
   };
 }
 
+export function sharedFolderGrantLevelLabel(level: ResourceAccessLevelV1): string {
+  switch (level) {
+    case 'view': return t('shareSheet.levels.canView');
+    case 'edit': return t('shareSheet.folders.levels.canEdit');
+    case 'admin': return t('shareSheet.folders.levels.admin');
+  }
+}
+
 function createSharedFolderShareAdapter(): ShareSheetAdapter {
   return {
     namespace: 'shared-folder-share',
@@ -45,15 +55,15 @@ function createSharedFolderShareAdapter(): ShareSheetAdapter {
     summary: [{ icon: 'info', text: t('shareSheet.folders.description') }],
     levels: {
       view: {
-        label: t('shareSheet.levels.canView'),
+        label: sharedFolderGrantLevelLabel('view'),
         help: t('shareSheet.folders.help.view'),
       },
       edit: {
-        label: t('shareSheet.folders.levels.canEdit'),
+        label: sharedFolderGrantLevelLabel('edit'),
         help: t('shareSheet.folders.help.edit'),
       },
       admin: {
-        label: t('shareSheet.folders.levels.admin'),
+        label: sharedFolderGrantLevelLabel('admin'),
         help: t('shareSheet.folders.help.admin'),
       },
     },
@@ -120,19 +130,14 @@ function useSharedFolderParentSection(
     setIssue(null);
     setGained('');
     try {
-      let previousParent: string | null | undefined;
-      let restores: readonly string[] = [];
-      if (!undoing) {
-        const preview = await previewArtifactSharedFolderReparent(scope, folder.id, parentId);
-        if (!preview.ok) {
-          setIssue(presentSharedFolderFailure(preview.code));
-          return;
-        }
-        previousParent = preview.value.currentFolderId;
-        const previousName = folders.find(entry => entry.id === previousParent)?.name;
-        if (!await confirmSharedFolderAccessChange(previousName, preview.value)) return;
-        restores = preview.value.accessLost.map(person => person.accountId);
+      const preview = await previewArtifactSharedFolderReparent(scope, folder.id, parentId);
+      if (!preview.ok) {
+        setIssue(presentSharedFolderFailure(preview.code));
+        return;
       }
+      const previousParent = preview.value.currentFolderId;
+      const previousName = folders.find(entry => entry.id === previousParent)?.name;
+      if (!await confirmSharedFolderAccessChange(previousName, preview.value)) return;
       const result = await reparentArtifactSharedFolder(scope, folder.id, parentId, undoing ? { shownAccountIds: undoing.restores } : undefined);
       if (!result.ok) {
         setIssue(presentSharedFolderFailure(result.code));
@@ -146,7 +151,7 @@ function useSharedFolderParentSection(
         name: subject.name,
         movedInto: result.value.folder.parentId !== null,
         gained: result.value.accessGained,
-        undo: () => void moveTo(previousParent, { restores }),
+        undo: () => void moveTo(previousParent, { restores: preview.value.accessLost.map(person => person.accountId) }),
       });
     } finally {
       setBusy(false);
@@ -165,10 +170,10 @@ function useSharedFolderParentSection(
         disabled: busy,
         onSelect: () => void moveTo(null),
       },
-      ...destinations.map((entry) => ({
+      ...presentSharedFolderDestinations(destinations, folders).map(({ folder: entry, label }) => ({
         id: `folder-parent:destination:${entry.id}`,
         testID: `shared-folder-share.parent.${entry.id}`,
-        label: entry.name,
+        label,
         selected: folder.parentId === entry.id,
         disabled: busy,
         onSelect: () => void moveTo(entry.id),
@@ -192,24 +197,25 @@ export type SharedFolderShareSheetProps = Readonly<{
   scope: ServerAccountScope;
   folderId: string;
   onRequestClose?: () => void;
-  onFolderChanged?: (folder: ArtifactSharedFolderV1) => void;
+  onFolderChanged?: () => void;
 }>;
 
 /** The one share sheet for a shared folder: its audience reaches everything in it, now and later. */
 export function SharedFolderShareSheet(
   props: SharedFolderShareSheetProps,
 ): React.ReactElement {
+  const { onFolderChanged } = props;
   const share = useSharedFolderShareController({
     scope: props.scope,
     folderId: props.folderId,
+    onFolderChanged,
   });
   const [baseAdapter] = React.useState(createSharedFolderShareAdapter);
   const { replaceFolder } = share;
-  const onFolderChanged = props.onFolderChanged;
   const moved = React.useCallback(
     (folder: ArtifactSharedFolderV1) => {
       replaceFolder(folder);
-      onFolderChanged?.(folder);
+      onFolderChanged?.();
     },
     [onFolderChanged, replaceFolder],
   );
@@ -271,15 +277,25 @@ function SharedFolderShareModal(
   return <SharedFolderShareSheet {...sheet} onRequestClose={onClose} />;
 }
 
+export type SharedFolderShareRequest = Readonly<{
+  scope: ServerAccountScope;
+  folder: Pick<ArtifactSharedFolderV1, 'id' | 'name'>;
+  /** The control it was opened from. */
+  anchor?: ShareSheetAnchor;
+  onFolderChanged?: () => void;
+  onClosed?: () => void;
+}>;
+
+/** What the folder's sheet is about, whether it stands alone or takes the place of an item's sheet. */
+export function sharedFolderShareHead(folder: SharedFolderShareRequest['folder']) {
+  return {
+    title: t('shareSheet.documents.shareTitle', { name: folder.name }),
+    subtitle: t('shareSheet.folders.section'),
+  };
+}
+
 /** Opens the folder's share sheet, hung from the control that opened it on wide layouts. */
-export function showSharedFolderShareSheet(
-  params: Readonly<{
-    scope: ServerAccountScope;
-    folder: Pick<ArtifactSharedFolderV1, 'id' | 'name'>;
-    anchor?: ShareSheetAnchor;
-    onFolderChanged?: (folder: ArtifactSharedFolderV1) => void;
-  }>,
-): string {
+export function showSharedFolderShareSheet(params: SharedFolderShareRequest): string {
   return presentShareSheet({
     component: SharedFolderShareModal,
     props: {
@@ -289,9 +305,9 @@ export function showSharedFolderShareSheet(
         ? { onFolderChanged: params.onFolderChanged }
         : {}),
     },
-    title: t('shareSheet.documents.shareTitle', { name: params.folder.name }),
-    subtitle: t('shareSheet.folders.section'),
+    ...sharedFolderShareHead(params.folder),
     testID: 'shared-folder-share-modal',
+    onDismissRequest: params.onClosed,
     ...(params.anchor ? { anchor: params.anchor } : {}),
   });
 }

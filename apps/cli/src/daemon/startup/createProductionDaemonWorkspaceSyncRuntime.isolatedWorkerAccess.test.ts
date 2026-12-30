@@ -11,7 +11,7 @@ import { parseProjectAccountSnapshotV1 } from '@happier-dev/protocol/projects/pr
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import type { HostAgentIsolationLaunchContext } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
 import type { ActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
@@ -84,7 +84,7 @@ describe.skipIf(!aclToolsAvailable)(
       await mkdir(workerCopyRoot, { mode: 0o700 });
       await writeFile(join(workerCopyRoot, 'public.txt'), 'RWS-CUT48-WORKER-PUBLIC\n', { mode: 0o600 });
 
-      const installation = readOrCreateInstallationIdentitySync();
+      const installation = await readOrCreateInstallationIdentity();
 
       const ownerAccountId = 'e660281d-owner';
       const guestAccountId = 'd1b02bcf-guest';

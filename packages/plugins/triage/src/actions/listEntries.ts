@@ -16,7 +16,7 @@ import {
 
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
-import { readPassInternalTaskList, projectInternalTaskScan, projectInternalTaskSessionLinks, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
+import { readPassInternalTaskList, projectInternalTaskScan, projectInternalTaskSessionLinks, readInternalTaskStatusFacts, internalTaskLocalRefV1, type TaskList } from '../internalTasks/source.js';
 import { isInternalTaskConfiguredInstanceV1 } from '../internalTasks/configuration.js';
 import type { InternalTaskListProjection } from '../internalTasks/listProjection.js';
 import { INTERNAL_TASK_DATA_UNAVAILABLE_V1 } from '../internalTasks/failure.js';
@@ -478,13 +478,22 @@ export async function assembleTriageListPass(
             if (!refKeys.has(keyOf(entryRef))) { refs.push(entryRef); refKeys.add(keyOf(entryRef)); }
         }
         const selectedIds = new Set(refs.filter(ref => ref.collisionScope === 'personal').map(ref => ref.entryId));
-        const claimsByEntry = new Map<string, NonNullable<InternalTaskListProjection['entries'][number]['claim']>>();
+        const statusFactsByEntry = new Map<string, Pick<InternalTaskListProjection['entries'][number], 'claim' | 'hasEarlierWork' | 'savedJobLeadSessionId'>>();
+        const groupTasks = new Set<string>();
         if (loadedTaskList !== null) for (const task of loadedTaskList.todos) {
-            if (!task.attemptBinding || task.version === undefined) continue;
             const owner = task.ownerAccountId === loadedTaskList.scope.accountId ? undefined : task.ownerAccountId;
             const key = keyOf({ source: taskLane.source, ...internalTaskLocalRefV1(task.id, owner) });
-            if (refKeys.has(key)) claimsByEntry.set(key, { attemptBinding: task.attemptBinding, version: task.version,
-                ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) });
+            if (!refKeys.has(key)) continue;
+            if (owner === undefined && 'group' in task && task.group === true) groupTasks.add(key);
+            const { hasEarlierWork, savedJobLeadSessionId } = readInternalTaskStatusFacts(task);
+            const claim = task.attemptBinding !== undefined && task.version !== undefined
+                ? { attemptBinding: task.attemptBinding, version: task.version,
+                    ...(task.claimedAt === undefined ? {} : { claimedAt: task.claimedAt }) }
+                : undefined;
+            if (claim !== undefined || hasEarlierWork !== undefined || savedJobLeadSessionId !== undefined) statusFactsByEntry.set(key, {
+                ...(claim === undefined ? {} : { claim }), ...(hasEarlierWork === undefined ? {} : { hasEarlierWork }),
+                ...(savedJobLeadSessionId === undefined ? {} : { savedJobLeadSessionId }),
+            });
         }
         const linksByEntry = new Map<string, Array<InternalTaskListProjection['entries'][number]['result']['links'][number]>>();
         if (relation.kind !== 'failed') for (const { localRef, ...link } of relation.links) {
@@ -504,10 +513,11 @@ export async function assembleTriageListPass(
             entries: refs.map(entryRef => {
                 const key = keyOf(entryRef);
                 const unavailable = relation.kind === 'failed' || unavailableKeys.has(key);
-                const claim = unavailable ? undefined : claimsByEntry.get(key);
+                const statusFacts = unavailable ? undefined : statusFactsByEntry.get(key);
                 const health = relation.kind === 'failed' ? relation : unavailable
                     ? { kind: 'partial' as const, unavailableRefs: [entryRef] } : { kind: 'complete' as const };
-                return { entryRef, ...(claim === undefined ? {} : { claim }),
+                return { entryRef, ...statusFacts,
+                    ...(!unavailable && groupTasks.has(key) ? { groupTask: true as const } : {}),
                     result: { kind: relation.kind === 'failed' ? 'failed' as const : unavailable ? 'partial' as const : 'complete' as const,
                     links: linksByEntry.get(key) ?? [],
                     lanes: [{ source: taskLane.source, sourceInstanceId: taskLane.sourceInstanceId,

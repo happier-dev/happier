@@ -1,3 +1,4 @@
+import { REVIEW_IMPROVE_STOP_REASON_V1, readReviewImproveStopReasonV1 } from '@happier-dev/protocol/reviews/reviewApplyV1';
 import {
   getBuiltinWorkflowCatalogV1,
   type BuiltinWorkflowIconV1,
@@ -27,6 +28,7 @@ export type WorkflowTriggerRunFoldInput = Readonly<{
   turnCount: number;
   run: Readonly<{
     state: WorkflowRunStateV1;
+    errorCode?: WorkflowRunSummaryV1['errorCode'];
     workflowCustodyState: WorkflowRunSummaryV1['workflowCustodyState'];
   }> | null;
   /** The run's final output; for both built-ins it is the `turns`/`rounds` loop's recorded outcome (08 §3.5, §4.4). */
@@ -34,6 +36,8 @@ export type WorkflowTriggerRunFoldInput = Readonly<{
   inputs: Readonly<Record<string, unknown>> | null;
   /** What Keep going's second opinion said (08 §3.1); null while the run's record of it is not read. */
   secondOpinionDisagreed: boolean | null;
+  /** The run agreed the goal was met, but the Goal didn't take it (it changed meanwhile). */
+  completionRefused?: boolean;
   trigger: AutomationRunCause | null | undefined;
 }>;
 
@@ -62,6 +66,24 @@ export function formatWorkflowLoopExhaustion(rounds: number, catalogRef?: string
   return t(catalogRef === REVIEW_AND_CONVERGE_CATALOG_REF
     ? 'workflows.triggerRunFold.reviewDidNotConverge'
     : 'workflows.triggerRunFold.stoppedAfterRounds', { count: rounds });
+}
+
+/**
+ * Why a Review that fixes and reviews again ended, in the words every page uses: the Review, the transcript's line and
+ * the Run page. Its Workflow recorded the reason; one without its own words ends like any other Run.
+ */
+export function formatReviewImproveEnd(outcome: WorkflowLoopOutcomeV1 | null | undefined): string | null {
+  switch (readReviewImproveStopReasonV1(outcome)) {
+    case REVIEW_IMPROVE_STOP_REASON_V1.unchangedWork: return t('reviewImprove.changedNothing');
+    case REVIEW_IMPROVE_STOP_REASON_V1.nothingConfirmed: return t('reviewImprove.nothingConfirmed');
+    case REVIEW_IMPROVE_STOP_REASON_V1.confirmedFindingsFixed: return t('reviewImprove.fixedConfirmed');
+    default: return null;
+  }
+}
+
+/** The loop ended with work left: its rounds ran out, or a Review's fix changed nothing. */
+export function workflowLoopEndedWithWorkLeft(outcome: WorkflowLoopOutcomeV1 | null | undefined): boolean {
+  return outcome?.kind === 'exhausted' || readReviewImproveStopReasonV1(outcome) === REVIEW_IMPROVE_STOP_REASON_V1.unchangedWork;
 }
 
 function readCount(
@@ -110,11 +132,12 @@ export function describeWorkflowTriggerRunFold(
       : workflowName;
   const finalLoopOutcome =
     input.run?.state === 'succeeded' ? readWorkflowFinalLoopOutcome(input.result) : null;
-  const outcome = finalLoopOutcome?.kind === 'exhausted'
+  const improveEnd = formatReviewImproveEnd(finalLoopOutcome);
+  const outcome = improveEnd !== null || finalLoopOutcome?.kind === 'exhausted'
     || (finalLoopOutcome?.kind === 'stop_condition' && finalLoopOutcome.arm !== undefined)
     ? finalLoopOutcome : null;
   const runState = input.run
-    ? describeWorkflowRunState(input.run.state, {
+    ? describeWorkflowRunState({ state: input.run.state, errorCode: input.run.errorCode }, {
         workflowCustodyState: input.run.workflowCustodyState,
       })
     : null;
@@ -138,7 +161,9 @@ export function describeWorkflowTriggerRunFold(
               : t(
                   input.secondOpinionDisagreed
                     ? 'workflows.triggerRunFold.secondOpinionDisagreed'
-                    : 'workflows.triggerRunFold.goalReached',
+                    : input.completionRefused
+                      ? 'goalControl.standing.stillOpen'
+                      : 'workflows.triggerRunFold.goalReached',
                 )
             : outcome.arm === 1
               ? t('workflows.triggerRunFold.outOfBudget')
@@ -163,7 +188,7 @@ export function describeWorkflowTriggerRunFold(
     const said =
       outcome.kind === 'exhausted'
         ? formatWorkflowLoopExhaustion(outcome.rounds, input.catalogRef)
-        : outcome.kind !== 'stop_condition' ? stateWord
+        : outcome.kind !== 'stop_condition' ? improveEnd ?? stateWord
         : outcome.arm === 0
           ? t('workflows.triggerRunFold.convergedInRounds', {
               count: input.turnCount + 1,
@@ -183,7 +208,8 @@ export function describeWorkflowTriggerRunFold(
   }
   return {
     verb: workflowName ?? t('workflows.run.untitled'),
-    details: line(turns, stateWord),
+    details: line(turns, improveEnd
+      ?? (outcome?.kind === 'exhausted' ? formatWorkflowLoopExhaustion(outcome.rounds) : stateWord)),
     meta: trigger,
     icon: entry?.icon ?? null,
     workflowName,

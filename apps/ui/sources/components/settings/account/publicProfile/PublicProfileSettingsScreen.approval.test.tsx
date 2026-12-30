@@ -104,6 +104,11 @@ describe('PublicProfileSettingsScreen approval defaults', () => {
       } });
     }
     harness.answer(serverId, '/v1/machines?includeRevoked=true', { body: [] });
+    const features = createRootLayoutFeaturesResponse({
+      features: { account: { publicProfiles: { enabled: true } } },
+    });
+    harness.answer(serverId, '/v1/features', { body: features });
+    harness.answer(serverId, '/v1/features/authenticated', { body: features });
     const home = harness.findByServerUrl('https://profile-settings.test');
     if (!home?.token) throw new Error('Expected the Profile Home credential');
     connection = await restoreServerAccountForTest({ serverUrl: home.serverUrl, accountId: 'account-a',
@@ -133,11 +138,6 @@ describe('PublicProfileSettingsScreen approval defaults', () => {
     harness.answer(serverId, 'PUT /v1/account/public-profile/policy', {
       status: 400, body: { error: 'Bad Request' },
     });
-    const features = createRootLayoutFeaturesResponse({
-      features: { account: { publicProfiles: { enabled: true } } },
-    });
-    harness.answer(serverId, '/v1/features', { body: features });
-    harness.answer(serverId, '/v1/features/authenticated', { body: features });
     primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
     const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
     const screen = await renderScreen(<PublicProfileSettingsScreen />);

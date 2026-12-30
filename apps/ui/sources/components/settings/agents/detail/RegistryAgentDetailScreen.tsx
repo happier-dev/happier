@@ -3,17 +3,19 @@ import { createActionExecuteFailureError, isActionApprovalDeclinedErrorCode } fr
 import { View } from 'react-native';
 
 import { AgentsAcpBackendsDeleteOutputV1Schema } from '@happier-dev/protocol/acp/catalog/catalogMutationsV1';
+import { AgentsAcpBackendsInstallFromRegistryPartialV1Schema } from '@happier-dev/protocol/acp/catalog/registry/registryInstallActionV1';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import { BUILT_IN_REGISTRY_SOURCES_V1 } from '@happier-dev/protocol/registries';
 
 import { resolveConfiguredAcpAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { createCustomAcpAgentSettingsRoute } from '@/agents/catalog/agentSettingsRoutes';
 import { useMachineAgentsByMachine } from '@/agents/machineAgents/useMachineAgents';
+import { presentRegistryAgentMachineInstallFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { formatAgentNameList } from '@/components/capabilities/identity/agentNameList';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { HappierBrandMark } from '@/components/ui/media/HappierBrandMark';
+import { ConfiguredAgentMark } from '@/agents/presentation/ConfiguredAgentMark';
 import { useAcpCatalogActionExecution } from '@/components/settings/acpCatalog/useAcpCatalogActionExecution';
 import { useAgentsAdministrationTargetSelection } from '@/components/settings/agents/collection/useAgentAdministrationCatalog';
 import { useAgentPreferenceWriter } from '@/components/settings/agents/useAgentPreferenceWriter';
@@ -174,11 +176,20 @@ export function RegistryAgentDetailScreen(
             presentUserConfirmation: { actionId: 'agents.acp.backends.installFromRegistry' },
           },
         );
-        if (!result.ok && !isActionApprovalDeclinedErrorCode(result.errorCode))
-          Modal.alert(
-            t('common.error'),
-            result.error ?? t('common.unavailable'),
-          );
+        if (result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)) return;
+        if (result.errorCode === 'agent_install_partial') {
+          const partial = AgentsAcpBackendsInstallFromRegistryPartialV1Schema.safeParse(result.details);
+          if (partial.success && partial.data.failures.length > 0) {
+            const lines = partial.data.failures.map((failure) => {
+              const name = installedOnline.find((machine) => machine.machineId === failure.machineId)?.name
+                ?? failure.machineId;
+              return `${name}: ${presentRegistryAgentMachineInstallFailure(failure).body}`;
+            });
+            Modal.alert(t('common.error'), lines.join('\n'));
+            return;
+          }
+        }
+        Modal.alert(t('common.error'), result.error ?? t('common.unavailable'));
       } finally {
         setUpdating(false);
       }
@@ -239,7 +250,7 @@ export function RegistryAgentDetailScreen(
         machineId={null}
         serverId={serverId}
         identityCurrent
-        mark={<HappierBrandMark brand={snapshot?.brandMarks?.[definition.id] ?? { displayName: definition.title || definition.name }} pixelSize={24} externallyLabelled />}
+        mark={<ConfiguredAgentMark title={definition.title || definition.name} mark={snapshot?.brandMarks?.[definition.id]} pixelSize={24} />}
         enabled={
           projection.backendTargetKey
             ? {

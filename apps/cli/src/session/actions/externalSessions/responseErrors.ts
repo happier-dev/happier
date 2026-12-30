@@ -11,7 +11,7 @@ import {
     type ExternalSessionFollowFailureKind,
 } from '@/session/external/externalSessionFollowFailure';
 import { isExternalSessionProviderFailureError, readExternalSessionJsonlRecordLimit } from '@/session/external/providerOps';
-import { isAgentExternalSessionsFailureCode, type AgentExternalSessionNativeImportResult } from '@happier-dev/plugin-sdk/sessions/external';
+import { isAgentExternalSessionsFailureCode, type AgentExternalSessionNativeImportResult, type AgentExternalSessionsFailureCode } from '@happier-dev/plugin-sdk/sessions/external';
 import { ExternalSessionPersistedTakeoverPreflightError } from './persistedTakeoverPreflightError';
 import { classifyServerEndpointError, isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from '@/api/client/classifyServerEndpointError';
 
@@ -60,14 +60,14 @@ const AGENT_FAILURE_CODES_ANSWERED_AS_INVALID_REQUEST: ReadonlySet<string> = new
  * is a genuine internal error. Answering `agent_unavailable` there sends a
  * person to look at their Agent for a fault that is not theirs.
  */
-function mapProviderFailureCodeToExternalSessionsErrorCode(code: string): ExternalSessionsErrorCode {
+function mapProviderFailureCodeToExternalSessionsErrorCode(code: AgentExternalSessionsFailureCode | null): ExternalSessionsErrorCode {
+    if (code === null) return 'internal_error';
     if (AGENT_FAILURE_CODES_ANSWERED_AS_INVALID_REQUEST.has(code)) return 'invalid_request';
     if (code === 'timeout') return 'agent_timeout';
-    if (code === 'agent_error') return 'agent_error';
+    if (code === 'agent_error' || code === 'opencode_managed_server_unhealthy') return 'agent_error';
     if (code === 'format_unsupported') return 'agent_format_unsupported';
     if (code === 'JSONL_RECORD_TOO_LARGE') return code;
-    if (isAgentExternalSessionsFailureCode(code)) return 'agent_unavailable';
-    return 'internal_error';
+    return 'agent_unavailable';
 }
 
 function readExternalSessionsSafeDiagnostic(message: string) {
@@ -133,7 +133,8 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
     error: unknown,
 ): { ok: false; errorCode: ExternalSessionsErrorCode; error: string; retryable: boolean } | null {
     if (!isExternalSessionProviderFailureError(error)) return null;
-    const errorCode = mapProviderFailureCodeToExternalSessionsErrorCode(error.code);
+    const agentCode = isAgentExternalSessionsFailureCode(error.code) ? error.code : null;
+    const errorCode = mapProviderFailureCodeToExternalSessionsErrorCode(agentCode);
     const localHistoryRefusal = error.operation === 'localHistory' && error.code === 'unavailable'
         && (error.message === 'local_history_session_in_use' || error.message === 'local_history_session_activity_unavailable')
         ? error.message : undefined;
@@ -141,14 +142,15 @@ export function mapExternalSessionProviderFailureToExternalSessionsError(
         ?? (error.code === 'source_invalid' ? { failureClass: 'source_validity', reason: 'source_validation' }
             : error.operation === 'pageTranscript' ? { failureClass: 'agent_failure', reason: 'transcript_agent_failure' } : {});
     logger.debug('[externalSessions][agent_failure]', {
-        code: isAgentExternalSessionsFailureCode(error.code) ? error.code : 'unrecognized',
+        code: agentCode ?? 'unrecognized',
         errorCode,
         retryable: error.retryable,
         ...diagnostic,
     });
+    const agentReason = errorCode === 'agent_error' || errorCode === 'agent_unavailable' ? agentCode : null;
     return {
         ...externalSessionsError(errorCode, readExternalSessionJsonlRecordLimit(error)?.message ?? localHistoryRefusal
-            ?? (errorCode === 'agent_format_unsupported' ? readUnsupportedFormatToken(error.message) : undefined)),
+            ?? (errorCode === 'agent_format_unsupported' ? readUnsupportedFormatToken(error.message) : agentReason ?? undefined)),
         retryable: errorCode === 'agent_format_unsupported' ? false : error.retryable,
     };
 }
@@ -370,9 +372,10 @@ export function logExternalSessionsInternalError(context: string, error: unknown
         return;
     }
     if (isExternalSessionProviderFailureError(error)) {
+        const agentCode = isAgentExternalSessionsFailureCode(error.code) ? error.code : null;
         logger.debug('[externalSessions][internal_error]', {
             context: safeContext,
-            errorCode: mapProviderFailureCodeToExternalSessionsErrorCode(error.code),
+            errorCode: mapProviderFailureCodeToExternalSessionsErrorCode(agentCode),
             errorKind: 'agent_failure',
             retryable: error.retryable === true,
         });

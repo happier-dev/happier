@@ -372,6 +372,21 @@ describe('the mounted Azure DevOps Files walk after a refused page', () => {
     await act(async () => { await detail.retire(); });
     expect(signals.every((signal) => signal.aborted)).toBe(true);
   });
+  it('says once what the merged Activity could not show, and never how much was read or shown', async () => {
+    const detail = await mountDetail('activity', undefined, undefined, {
+      visible: () => true,
+      readIterations: async () => ({ ...ITERATIONS_RESULT as object, omittedRowCount: 1 }) as JsonValue,
+      readActivity: localId => localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.listCommits
+        ? { kind: 'commits', rows: [{ commitId: 'abc12345', comment: 'Guard the count.', author: 'Mara', authoredAtMs: 100 }], omittedRowCount: 2, projectionTruncated: false }
+        : localId === AZURE_DEVOPS_TRIAGE_DETAIL_ACTION_IDS.readThreads
+          ? { kind: 'threads', rows: [], omittedRowCount: 3, projectionTruncated: false } : undefined,
+    });
+    await expect(detail.getByText('Guard the count.')).resolves.toBeDefined();
+    const text = document.body.textContent ?? '';
+    expect(text.split('Entries that couldn’t be shown').length - 1).toBe(1);
+    expect(text).toContain('Entries that couldn’t be shown: 6.');
+    expect(text).not.toMatch(/\(s\) (?:read|shown)/u);
+  });
   it('reads commits, iterations and review threads as one chronological stream', async () => {
     threadsAnswer = {
       kind: 'threads',

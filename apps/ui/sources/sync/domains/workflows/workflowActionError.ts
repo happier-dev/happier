@@ -8,6 +8,8 @@ import { GITHUB_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/automa
 import { MCP_WEBHOOK_REMOVAL_UNCONFIRMED } from '@happier-dev/protocol/mcp/protocol2026V1';
 import type { WorkflowTriggerWriteResult } from './workflowTriggerActions';
 
+export const WORKFLOW_TRIGGER_PROJECT_REQUIRED = 'trigger_project_required';
+
 /**
  * An owner-reported failure from the shared Action front door.
  *

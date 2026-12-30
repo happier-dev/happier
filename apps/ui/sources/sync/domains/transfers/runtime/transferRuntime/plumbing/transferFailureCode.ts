@@ -1,7 +1,9 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { isMachineRequestReachabilityFailureV1, isMachineTransferReachabilityFailureCodeV1, readMachineRequestReachabilityFailureCodeV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 import { isMachineStoppedAnsweringError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
+import { HappyError } from '@/utils/errors/errors';
 import { isDirectImportTerminalFinalizeErrorCode } from './directTransferImportClient';
 
 export const STAGED_UPLOAD_DISCARDED_ERROR_CODE = 'staged_upload_discarded';
@@ -16,7 +18,9 @@ export function readTransferFailureCode(error: unknown): string | undefined {
     if (error && typeof error === 'object' && typeof (error as { errorCode?: unknown }).errorCode === 'string') {
         return (error as { errorCode: string }).errorCode;
     }
-    return readRpcErrorCode(error) ?? (isMachineStoppedAnsweringError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : undefined);
+    return readMachineRequestReachabilityFailureCodeV1(error) ?? readRpcErrorCode(error)
+        ?? (error instanceof HappyError ? error.code : undefined)
+        ?? (isMachineStoppedAnsweringError(error) ? MACHINE_RPC_TIMEOUT_ERROR_CODE : undefined);
 }
 
 /**
@@ -30,9 +34,6 @@ export type TransferFailureReason =
     | 'updateRequired' | 'executionUnavailable' | 'permission' | 'tooLarge' | 'sourceUnavailable' | 'sessionUnavailable'
     | 'targetUnavailable' | 'discarded' | 'stagingUnavailable' | 'unconfirmed' | 'other';
 
-const REACHABILITY_CODES: ReadonlySet<string> = new Set([
-    MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE, 'server_unreachable', 'home_unreachable',
-]);
 // Happier refused this caller's access (its credential, grant or role), so only the owner can change it.
 const ACCESS_REFUSED_CODES: ReadonlySet<string> = new Set([
     RPC_ERROR_CODES.FORBIDDEN, 'credential_scope_denied', 'forbidden', 'access_denied', 'role_policy_denied',
@@ -60,7 +61,7 @@ export function classifyTransferFailure(failure: Readonly<{ errorCode?: string |
     if (code === 'machine_carrier_unavailable' || code === RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE) return 'carrierUnavailable';
     // The Home connection broke while the request was out.
     if (code === 'machine_carrier_transport_failed' || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return 'carrierInterrupted';
-    if (REACHABILITY_CODES.has(code)) return 'unreachable';
+    if (isMachineTransferReachabilityFailureCodeV1(code) || isMachineRequestReachabilityFailureV1({ code })) return 'unreachable';
     if ((isActionApprovalDeclinedErrorCode(code) || code === 'approval_stale')) return 'declined';
     if (ACCESS_REFUSED_CODES.has(code)) return 'accessRefused';
     if (code === RPC_ERROR_CODES.TEAM_AUTHENTICATION_REQUIRED) return 'teamSignIn';

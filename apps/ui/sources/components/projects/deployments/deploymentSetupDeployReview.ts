@@ -107,6 +107,7 @@ export type DeployReviewFact =
   | Readonly<{ kind: 'teamCredential' }>
   | Readonly<{ kind: 'otherMachine'; machineIds: readonly string[] }>
   | Readonly<{ kind: 'machineReview' }>
+  | Readonly<{ kind: 'folder' }>
   | Readonly<{ kind: 'controller'; machineId: string }>
   | Readonly<{ kind: 'delivery' }>
   | Readonly<{ kind: 'repositoryAccess' }>
@@ -144,6 +145,7 @@ export function readDeployReviewNews(
   const platform = PlatformDeployReviewSchema.safeParse(preview.deploymentReview);
   if (!platform.success) return [...facts, { kind: 'other' }];
   const review = platform.data;
+  if (review.sourceIntent.kind === 'folder') facts.push({ kind: 'folder' });
   const principalTarget = 'target' in review.platform.credentialPrincipal ? review.platform.credentialPrincipal.target : null;
   const expectedProviderAccountId = review.platform.providerIdentity.providerAccountId || undefined;
   const expectedCredentialAccountId = principalTarget && principalTarget.kind === 'account' && principalTarget.account.accountId

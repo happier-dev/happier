@@ -16,7 +16,7 @@ import { log } from '@/log';
 import { buildManagedAcquireAgentStartV1FromAuthoringDraft, buildNewSessionAuthoringDraftFromResolvedInputs } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import { createCreatedNewSessionCompletion } from '../navigation/completeCreatedNewSession';
 import { projectManagedAgentStartActionInputV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
-import { admitSessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { buildScopedSessionBirthMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -194,7 +194,7 @@ describe('created Session authoring origin', () => {
                 configurationUpdatedAtMs: 1, authoringOrigin: origin,
             };
             const heldStart = buildManagedAcquireAgentStartV1FromAuthoringDraft(authored);
-            const start = admitSessionSpawnNewTargetedAuthoringInputV2(projectManagedAgentStartActionInputV1(heldStart, {
+            const start = admitSessionSpawnNewActionInputV2(projectManagedAgentStartActionInputV1(heldStart, {
                 executionTarget: { serverId: homeId, machineId: 'enrolled-container' },
                 managedCreation: { homeId, managedId: 'managed-container' },
             }));

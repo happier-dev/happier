@@ -117,7 +117,7 @@ it('keeps an idle Claude Run with a live program open', async () => {
       await prompt(engine.vendor, 1);
       await reply(engine.vendor, 'First answer.');
       expect(await run.outcome()).toMatchObject({ status: 'completed' });
-      expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false });
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({ status: 'running', turnInFlight: false }));
       expect(await run.sendAppRun('Next message')).toMatchObject({ ok: true });
       await prompt(engine.vendor, 2);
       await reply(engine.vendor, 'Next answer.');
@@ -149,13 +149,20 @@ it('reopens the same detached Pi Run after its stopped answer and program exit',
 
 it('fails a Pi Run that loses its program during an answer', async () => {
   await withPiEngine(async engine => {
-    const run = await startRun(engine, 'First message');
+    const partial = 'Partial answer.';
+    const received = vi.fn();
+    const run = await startRun(engine, 'First message', { observeMessage: received });
     try {
       await prompt(engine.vendor, 1);
-      await engine.vendor.say('Partial answer.');
-      await vi.waitFor(() => expect(run.readRun()?.turnInFlight).toBe(true));
+      await engine.vendor.say(partial);
+      await vi.waitFor(() => expect(received).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'model-output', textDelta: partial }),
+      ));
       engine.vendor.exitStdout();
-      await vi.waitFor(() => expect(run.readRun()?.status).toBe('failed'), { timeout: 15_000 });
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject({
+        status: 'failed',
+        inputTurns: { last: { state: 'failed', result: { kind: 'text', value: partial } } },
+      }), { timeout: 15_000 });
     } finally { await run.dispose(); }
   });
 }, 40_000);
@@ -170,7 +177,7 @@ it('reopens a kept Codex Run when its program exits after a refused read-only to
       expect(await run.outcome()).toMatchObject({ status: 'failed', reason: expect.stringContaining('read-only') });
       const resting = { status: 'running', turnInFlight: false,
         inputTurns: { last: { state: 'failed', error: { code: 'execution_run_tool_refused' } } } };
-      expect(run.readRun()).toMatchObject(resting);
+      await vi.waitFor(() => expect(run.readRun()).toMatchObject(resting));
 
       engine.vendor.endConnection();
       await vi.waitFor(() => expect(run.readRun()).toMatchObject({ ...resting, lifecycle: { state: 'recoverable' } }));

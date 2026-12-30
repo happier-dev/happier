@@ -25,6 +25,7 @@ type Words = readonly [
   startContentUnreadable: string,
   projectSetup: string,
   prompts: string,
+  projectValuesMissing: string,
 ];
 
 export function copy(words: Words) {
@@ -52,6 +53,7 @@ export function copy(words: Words) {
     startContentUnreadable: words[19],
     projectSetup: words[20],
     prompts: words[21],
+    projectValuesMissing: named(words[22]),
   };
 }
 
@@ -62,5 +64,6 @@ export const capabilityNoticeTranslations = {
     'it couldn’t be checked and is tried again at the next start',
     'The {name} plugin and its tools are missing', 'Plugins couldn’t be checked, so their tools are missing in this session. Happier tries again at the next start.',
     'its saved secret changed or was deleted. Start a new session to use it',
-    "Happier couldn’t load your {name} on this computer.", "they couldn’t be read when this was started", "Project variables and setup", "prompts"]),
+    "Happier couldn’t load your {name} on this computer.", "they couldn’t be read when this was started", "Project variables and setup", "prompts",
+    'This project is missing values: {name}. Add them in the project’s variables.']),
 } as const;

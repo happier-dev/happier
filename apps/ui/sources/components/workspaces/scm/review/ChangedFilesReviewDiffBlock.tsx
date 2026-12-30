@@ -73,6 +73,7 @@ export type ChangedFilesReviewDiffBlockProps = Readonly<{
     previousFilePath?: string;
     isBinaryContent?: boolean;
     estimatedChangedLines?: number | null;
+    presentationStyleOverride?: DiffViewerBaseProps['presentationStyleOverride'];
     diffStateSource: ChangedFilesReviewDiffStateSource;
     onRetryDiff?: (path: string) => void;
     reviewCommentsEnabled: boolean;
@@ -135,6 +136,7 @@ function areChangedFilesReviewDiffBlockPropsEqual(
         || prev.filePath !== next.filePath
         || prev.isBinaryContent !== next.isBinaryContent
         || prev.estimatedChangedLines !== next.estimatedChangedLines
+        || prev.presentationStyleOverride !== next.presentationStyleOverride
         || prev.diffStateSource !== next.diffStateSource
         || prev.onRetryDiff !== next.onRetryDiff
         || prev.reviewCommentsEnabled !== next.reviewCommentsEnabled
@@ -454,6 +456,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             {svgPictures}
                 {withLineCaptions((lane) => (
                 <DiffReviewCommentsViewer
+                    presentationStyleOverride={props.presentationStyleOverride}
                     renderLeadingLane={lane?.renderLeadingLane}
                     highlightLineIds={lane?.highlightLineIds}
                     findActive={props.findActive}
@@ -464,6 +467,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
                     hunks={reviewHunks}
                     reviewUnits={reviewUnits}
                     scrollToLineId={lane?.scrollToLineId ?? props.scrollToLineId}
+                    scrollToLineRequestId={lane?.scrollToLineId ? lane.scrollToLineRequestId : undefined}
                     highlightLineId={reviewHighlightLineId}
                     onScrollToLine={props.onScrollToLine}
                     externalScrollView={props.externalScrollView}
@@ -493,6 +497,7 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             <View style={[props.flat ? FLAT_DIFF_FRAME_STYLE : { borderRadius: 12, overflow: 'hidden', borderWidth: 1, borderColor: theme.colors.border.default }, diffContainerStyle]}>
                 {withLineCaptions((lane) => (
                 <DiffViewer
+                    presentationStyleOverride={props.presentationStyleOverride}
                     renderLeadingLane={lane?.renderLeadingLane}
                     highlightLineIds={lane?.highlightLineIds}
                     findActive={props.findActive}

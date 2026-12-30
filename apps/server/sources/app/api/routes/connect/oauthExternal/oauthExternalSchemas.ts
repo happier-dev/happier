@@ -1,4 +1,5 @@
 import { z } from "zod/mini";
+import { brokerDigestSchemaV1 } from "@happier-dev/protocol/broker/brokerEntryV1";
 import { z as mini } from 'zod/mini';
 import { supporterGitHubAttemptSchema } from "@/app/supporter/supporterLinkBindings";
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -40,7 +41,18 @@ export function hasInvalidOAuthSecurityBinding(value: unknown): boolean {
         && !oauthSecurityBindingSchema.safeParse(value.securityBinding).success;
 }
 
+export const brokerSignInBrowserAttemptSchema = z.strictObject({
+    attemptDigest: brokerDigestSchemaV1,
+    returnValue: brokerDigestSchemaV1,
+    launch: z.nullable(z.strictObject({
+        challengeDigest: brokerDigestSchemaV1,
+        authorizationUrl: z.url(),
+        state: z.string(),
+    })),
+});
+
 export const oauthStateAttemptSchema = z.strictObject({
+    brokerSignIn: z.optional(brokerSignInBrowserAttemptSchema),
     provider: z.string(),
     callbackProvider: z.optional(z.string()),
     securityBinding: z.optional(oauthSecurityBindingSchema),

@@ -7,6 +7,8 @@ import { basename, dirname, join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
+import { MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1 as avccTags } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
+
 import { createFfmpegBrowserRecordingStreamFrameEncoderFactory, resolveRecordingOutputFormat } from './ffmpegStreamEncoder';
 import type { RecordingSession } from './service';
 
@@ -41,6 +43,41 @@ const recording: RecordingSession = {
 };
 
 describe('recording encoder output ownership', () => {
+  it('reports the AVCC playback interval from the first decodable frame through the last accepted frame', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-encoder-avcc-clock-'));
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new Writable({
+        write(_chunk, _encoding, callback) { callback(); },
+        final(callback) { callback(); queueMicrotask(() => child.emit('close', 0, null)); },
+      }),
+      kill: () => true,
+    });
+    try {
+      const factory = createFfmpegBrowserRecordingStreamFrameEncoderFactory({
+        workingDirectory: directory, resolveFfmpegBinaryPath: async () => createProbeFixture(directory),
+        spawnFfmpeg: (_binary, args) => {
+          writeFileSync(args.at(-1)!, 'encoded recording');
+          queueMicrotask(() => child.emit('spawn'));
+          return child;
+        },
+      });
+      const encoder = await factory({ recording, codecId: 'h264.avcc' });
+      const delta = Buffer.from([0, 0, 0, 2, avccTags.delta, 0x41]);
+      const keyframe = Buffer.from([0, 0, 0, 2, avccTags.description, 0x01, 0, 0, 0, 2, avccTags.keyframe, 0x65]);
+      expect(encoder.appendFrame({ sequence: 1, timestampMs: 1_100, payloadKind: 'image_delta', payload: delta })).toBe(false);
+      encoder.appendFrame({ sequence: 2, timestampMs: 1_300, payloadKind: 'image_keyframe', payload: keyframe });
+      expect(encoder.appendFrame({ sequence: 4, timestampMs: 1_800, payloadKind: 'image_delta', payload: delta })).toBe(false);
+      encoder.appendFrame({ sequence: 5, timestampMs: 2_000, payloadKind: 'image_keyframe', payload: keyframe });
+      expect(encoder.appendFrame({ sequence: 7, timestampMs: 2_400, payloadKind: 'image_delta', payload: delta })).toBe(false);
+      const artifact = await encoder.finish({ recording, frameCount: 2, durationMs: 1_500 });
+      expect(artifact.playbackClock).toEqual({ originMs: 1_300, lastOffsetMs: 700 });
+      await artifact.cleanup?.();
+    } finally {
+      child.emit('close', 0, null);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it('refuses an executable that disappeared before recording admission', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'happier-missing-encoder-'));
     try {

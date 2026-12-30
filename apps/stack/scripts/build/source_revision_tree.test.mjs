@@ -1,4 +1,4 @@
-// @happier-test-preparation source-condition
+// needs built packages
 import { readIndexedBundledDeclarationManifest, renderIndexedBundledDeclaration } from '../../../cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
@@ -1090,7 +1090,7 @@ test('a restart onto a new tree keeps the tree it selected; stop releases only t
   assert.equal(await lstat(replacement.entrypoint).then(() => true, () => false), true);
 });
 
-// 2026-11-17 (P03-ACTIVATION-SWAP): the PostgreSQL and MySQL deploy scripts run only
+// 2026-11-17 (P03-ACTIVATION-SWAP): the PostgreSQL and MySQL deploy scripts (and since 2026-12-29 the PGlite one) run only
 // when invoked as the process entry, so importing them from the tree's launcher
 // deployed nothing and exited 0. A bundle rewrites import.meta.url; a tree calls them.
 test('a source tree migration launcher runs the provider deploy, not only its import', { skip: process.platform === 'win32' }, async t => {
@@ -1099,7 +1099,7 @@ test('a source tree migration launcher runs the provider deploy, not only its im
   await gitIn('checkout', '--quiet', '--', '.');
   await gitIn('clean', '-fdq');
   const witness = fixture.path('deployed');
-  for (const [script, exported] of [['full', 'runPostgresMigrationDeploy'], ['mysql', 'runMysqlMigrationDeployMain']]) {
+  for (const [script, exported] of [['full', 'runPostgresMigrationDeploy'], ['mysql', 'runMysqlMigrationDeployMain'], ['light', 'runPgliteMigrationDeploy']]) {
     await writeFile(join(repoDir, `apps/server/scripts/migrate.${script}.deploy.ts`), `import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 export async function ${exported}() { appendFileSync(${JSON.stringify(witness)}, '${script}\\n'); }
@@ -1109,14 +1109,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   await gitIn('add', '-A');
   await gitIn('commit', '--quiet', '-m', 'deploy scripts');
   const stackBaseDir = fixture.path('stacks-root/qa');
-  for (const dbProvider of ['postgres', 'mysql']) {
+  for (const dbProvider of ['postgres', 'mysql', 'pglite']) {
     const revision = await resolveSourceTreeRevision({ repoDir, treesRoot: sourceRevisionTreesRoot(stackBaseDir), rev: 'HEAD', overlay: [],
       outputDir: fixture.path(`descriptors-${dbProvider}`) });
     const { server } = await prepareSourceTreeRuntimeComponents({ repoDir, env: { ...process.env, HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT: join(repoDir, 'manual-payload') }, stackBaseDir, descriptorPath: revision.descriptorPath,
       components: [{ component: 'server', dbProvider }], logger: { error() {} } });
     await promisify(execFile)(process.execPath, [server.migration.command], { cwd: server.migration.cwd });
   }
-  assert.deepEqual((await readFile(witness, 'utf8')).trim().split('\n'), ['full', 'mysql']);
+  assert.deepEqual((await readFile(witness, 'utf8')).trim().split('\n'), ['full', 'mysql', 'light']);
 });
 
 // P03 ORCH 2026-11-17: a replacement that fails readiness after retirement restarts

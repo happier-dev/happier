@@ -37,7 +37,7 @@ export type HomeServerSettingsLayout = Readonly<{
     pending: readonly HomeSettingEntryV1[];
     /** Every setting whose stored value the last start ignored (any page's). */
     ignored: readonly HomeSettingEntryV1[];
-    /** Settings on this page whose value this Home stores (the "Changed" filter). */
+    /** Settings on this page with a Home override or a change pending restart. */
     changedCount: number;
 }>;
 
@@ -109,28 +109,32 @@ function moreRank(group: string): number {
     return group === OTHER_GROUP ? MORE_ORDER.length + 1 : MORE_ORDER.length;
 }
 
+export function isChangedHomeServerSetting(entry: HomeSettingEntryV1): boolean {
+    return entry.source === 'home' || entry.applied?.pending === true;
+}
+
 /** The page's structure; rebuilt only when the projection changes. */
-export function selectHomeServerSettings(settings: HomeSettingsProjectionV1): HomeServerSettingsLayout {
+export function selectHomeServerSettings(settings: HomeSettingsProjectionV1, requestedKey?: string): HomeServerSettingsLayout {
     const byGroup = new Map<string, HomeSettingEntryV1[]>();
     const readOnly: HomeSettingEntryV1[] = [];
     const readOnlyUnset: HomeSettingEntryV1[] = [];
     let changedCount = 0;
     const entriesByKey = new Map(settings.entries.map((entry) => [entry.key, entry]));
     for (const entry of settings.entries) {
-        const condition = entry.declaration?.appliesWhen;
+        const condition = entry.key === requestedKey ? undefined : entry.declaration?.appliesWhen;
         const controllingValue = condition ? entriesByKey.get(condition.key)?.value : undefined;
         // Unknown controller facts keep older projections usable. Defaults are not configured
         // values; explicit plain values and saved secrets must always stay reachable for repair.
         const configured = entry.secretSet === true
             || (entry.source !== 'default' && entry.value !== null && entry.value !== undefined);
-        if (condition && !configured && controllingValue !== null && controllingValue !== undefined
+        if (condition && !configured && entry.applied?.pending !== true && controllingValue !== null && controllingValue !== undefined
             && !condition.values.includes(String(controllingValue))) continue;
         if (entry.editable === 'bootstrap') {
             (configured ? readOnly : readOnlyUnset).push(entry);
             continue;
         }
         if (!isHomeServerSettingsEntry(entry)) continue;
-        if (entry.source === 'home') changedCount += 1;
+        if (isChangedHomeServerSetting(entry)) changedCount += 1;
         const group = homeServerSettingGroupOf(entry);
         const list = byGroup.get(group) ?? [];
         list.push(entry);
@@ -162,7 +166,7 @@ export function homeSettingTitle(entry: HomeSettingEntryV1): string {
     return featureId && homeServerSettingTitleKey(entry.key) === null ? homeFeatureTitle(featureId as FeatureId) : homeServerSettingTitle(entry.key);
 }
 
-export type HomeServerSettingsFilter = Readonly<{ query: string; changedOnly: boolean }>;
+export type HomeServerSettingsFilter = Readonly<{ query: string; changedOnly: boolean; requestedKey?: string }>;
 
 /**
  * The rows a search or the "Changed" filter leave, in the same groups. A changed row is one this
@@ -176,7 +180,8 @@ export function filterHomeServerSettings(
     const query = filter.query.trim().toLowerCase();
     if (!query && !filter.changedOnly) return layout;
     const keep = (entry: HomeSettingEntryV1, editable: boolean): boolean => {
-        if (filter.changedOnly && (!editable || (entry.source !== 'home' && entry.applied?.pending !== true))) return false;
+        if (entry.key === filter.requestedKey) return true;
+        if (filter.changedOnly && (!editable || !isChangedHomeServerSetting(entry))) return false;
         if (!query) return true;
         return entry.key.toLowerCase().includes(query) || homeSettingTitle(entry).toLowerCase().includes(query);
     };

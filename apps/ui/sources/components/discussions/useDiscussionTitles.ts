@@ -3,13 +3,12 @@ import * as React from 'react';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import { createDiscussionClient } from '@/sync/api/discussions/discussionActions';
-import { useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getDiscussionRepository } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { useDiscussionTitleProjections } from '@/sync/ops/discussions/useDiscussionRepositorySnapshot';
 import type { DiscussionHomeAddress } from './discussionDetailsTarget';
 
 const NO_TITLES: ReadonlyMap<string, string> = new Map();
-const NO_SERVER_IDS: readonly string[] = Object.freeze([]);
 const NO_IDS: ReadonlySet<string> = new Set();
 
 export type DiscussionTitleReadings = Readonly<{
@@ -17,6 +16,31 @@ export type DiscussionTitleReadings = Readonly<{
     /** Ids whose title is still being read: neither named nor yet known to be unreadable. */
     resolving: ReadonlySet<string>;
 }>;
+
+/** The one shared Discussion repository of a Home, admitted for its signed-in Account. Null reads nothing. */
+export function useHomeDiscussionRepository(address: DiscussionHomeAddress | null) {
+    const serverId = address?.serverId ?? '';
+    const wanted = address !== null;
+    const { resolution, binding } = useServerCredentialAccountScopeBinding(wanted ? serverId : null);
+    // Supplementary title acquisition is data admission, not presentation; do not start it until support is settled.
+    const availability = useSessionCollaborationAvailabilityState(serverId);
+    const conversations = useFeatureDecision('sessions.conversations', { scopeKind: 'spawn', serverId });
+    const enabled = conversations?.state === 'enabled';
+    // Support that has not settled yet is a read in flight, not an unreadable title.
+    const supportResolving = wanted && (availability === 'loading'
+        || availability === 'available' && (conversations === null
+            || enabled && (resolution.kind === 'resolving' || resolution.kind === 'bound' && !binding)));
+    const repository = React.useMemo(() => {
+        if (!binding || !enabled || availability !== 'available') return null;
+        return getDiscussionRepository({
+            scope: binding.scope,
+            address: binding.scope,
+            client: createDiscussionClient({ scope: binding.scope, availability: 'available' }),
+            accountLifetime: binding,
+        });
+    }, [availability, binding, enabled]);
+    return { repository, supportResolving, accountId: binding?.scope.accountId ?? null, scope: binding?.scope ?? null };
+}
 
 export function useDiscussionTitles(input: Readonly<{
     address: DiscussionHomeAddress | null;
@@ -41,28 +65,7 @@ export function useDiscussionTitleReadings(input: Readonly<{
 }>): DiscussionTitleReadings {
     const serverId = input.address?.serverId ?? '';
     const wanted = input.address !== null && input.discussionIds.length > 0;
-    const requestedServerIds = React.useMemo(() => wanted ? [serverId] : NO_SERVER_IDS, [serverId, wanted]);
-    const scopeStates = useServerCredentialAccountScopeStates(requestedServerIds);
-    const scopeState = [...scopeStates.values()][0];
-    const binding = scopeState?.binding ?? null;
-    // Supplementary title acquisition is data admission, not presentation; do not start it until support is settled.
-    const availability = useSessionCollaborationAvailabilityState(serverId);
-    const conversations = useFeatureDecision('sessions.conversations', { scopeKind: 'spawn', serverId });
-    const enabled = conversations?.state === 'enabled';
-    // Support that has not settled yet is a read in flight, not an unreadable title.
-    const supportResolving = wanted && (availability === 'loading'
-        || availability === 'available' && (conversations === null
-            || enabled && (!scopeState || scopeState.resolution.kind === 'resolving' || scopeState.resolution.kind === 'bound' && !binding)));
-    const address = input.address;
-    const repository = React.useMemo(() => {
-        if (!wanted || !address || !binding || !enabled || availability !== 'available') return null;
-        return getDiscussionRepository({
-            scope: binding.scope,
-            address,
-            client: createDiscussionClient({ scope: binding.scope, availability: 'available' }),
-            accountLifetime: binding,
-        });
-    }, [address, availability, binding, enabled, wanted]);
+    const { repository, supportResolving } = useHomeDiscussionRepository(wanted ? input.address : null);
     const idsKey = input.discussionIds.join('\u0000');
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by the id set, not the array identity
     const discussionIds = React.useMemo(() => input.discussionIds, [idsKey]);

@@ -4,6 +4,11 @@ import { expect, it } from 'vitest';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import type { AgentSessionOpenRequest, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 
+import type { SessionUpdate } from '@/agent/acp/updates/types';
+import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import droidApproval from '@/testkit/engines/recordings/droid-approval.conversation.json';
+import droidStop from '@/testkit/engines/recordings/droid-stop.conversation.json';
+
 import { createAcpSessionRuntimeContextFixture } from '@/agent/acp/testkit/runtimeContextFixture';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
@@ -15,7 +20,7 @@ import { createPublicAcpSession } from './createPublicAcpSession';
 const parentId = 'c150fe65-70d8-4efb-8499-375125987422';
 const childId = '19e03830-db16-42c1-8f25-69ad48ae3864';
 
-function nativeDroidFixture(cwd: string, version: string) {
+function nativeDroidFixture(cwd: string, version: string, toolUpdates: readonly object[] = []) {
   const script = writeAcpTestAgentScript({ dir: cwd, fileName: 'droid-acp.mjs', source: String.raw`
     import { createInterface } from 'node:readline';
     import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -72,6 +77,9 @@ function nativeDroidFixture(cwd: string, version: string) {
           update(params.sessionId, 'user_message_chunk', prompt);
           for (const reply of replies) update(params.sessionId, 'agent_message_chunk', reply.text, reply.id);
         }
+        for (const update of ${JSON.stringify(toolUpdates)}) {
+          send({ method: 'session/update', params: { sessionId: params.sessionId, update } });
+        }
         result = { modes };
       } else if (method === 'session/set_mode') {
         result = {};
@@ -86,6 +94,7 @@ function nativeDroidFixture(cwd: string, version: string) {
   const plugin = { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version };
   return async (request: AgentSessionOpenRequest) => {
     const importedPrompts: string[] = [];
+    const importedTools: ACPMessageData[] = [];
     const signal = new AbortController().signal;
     const factory = await createDroidAgentRuntime({ plugin, agent, signal });
     const services = createUnavailablePluginServices();
@@ -109,8 +118,8 @@ function nativeDroidFixture(cwd: string, version: string) {
               return { persisted: true, delivered: false };
             },
             enqueueAgentMessageCommitted: async (_provider, message) => {
-              if (message.type !== 'message') throw new Error('Expected assistant text in the reopened transcript');
-              importedPrompts.push(message.message);
+              if (message.type === 'message') importedPrompts.push(message.message);
+              else importedTools.push(message);
               return { persisted: true, delivered: false };
             },
             updateMetadata: async () => undefined,
@@ -123,7 +132,7 @@ function nativeDroidFixture(cwd: string, version: string) {
       const runtime = await factory.sessions!.open(request, host.context);
       const events: AgentSessionRuntimeEvent[] = [];
       const subscription = runtime.watch(event => events.push(event));
-      return { runtime, events, importedPrompts, async dispose() {
+      return { runtime, events, importedPrompts, importedTools, async dispose() {
         subscription.dispose();
         try { await runtime.dispose(); } finally { await host.dispose(); }
       } };
@@ -211,5 +220,54 @@ it('refuses a selected turn on an older ACP peer while keeping its negotiated la
       try { expect(child.runtime.getProviderSessionId()).toBe(childId); }
       finally { await child.dispose(); }
     } finally { await parent.dispose(); }
+  });
+});
+
+it('stores initial and subsequent ACP tool results once when a Session resumes', async () => {
+  const updateFrom = (recording: typeof droidApproval | typeof droidStop, status: string) => {
+    for (const step of recording.steps) {
+      for (const frame of step.frames) {
+        if (!('params' in frame) || !frame.params || !('update' in frame.params)) continue;
+        const update: SessionUpdate | undefined = frame.params.update;
+        if (update?.status === status) return update;
+      }
+    }
+    throw new Error(`Droid recording lacks a ${status} tool update`);
+  };
+  const call = updateFrom(droidApproval, 'pending');
+  const completed = updateFrom(droidApproval, 'completed');
+  const failure = updateFrom(droidStop, 'failed');
+  const failedCall = updateFrom(droidStop, 'pending');
+  // Combine recorded call and result fields to exercise the ACP initial-completion form.
+  const completeOnCall = { ...completed, ...call, status: 'completed' };
+  const toolUpdates = [
+    { ...completeOnCall, toolCallId: 'immediate' },
+    { ...call, toolCallId: 'normal' },
+    { ...completed, toolCallId: 'normal' },
+    { ...call, toolCallId: 'unfinished' },
+    { ...failure, ...failedCall, toolCallId: 'failed', status: 'failed' },
+    { ...completeOnCall, toolCallId: 'repeated' },
+    { ...completed, toolCallId: 'repeated' },
+    { ...completed, toolCallId: 'update-only', kind: 'execute', rawInput: call.rawInput },
+  ];
+  await withTempDir('happier-droid-tool-history-', async cwd => {
+    const open = nativeDroidFixture(cwd, '1.33.0', toolUpdates);
+    const parent = await open({ kind: 'create', sessionId: 'parent', cwd });
+    await parent.dispose();
+    const resumed = await open({ kind: 'resume', sessionId: 'parent', cwd, providerSessionId: parentId });
+    try {
+      const expectedCall = (callId: string, input: unknown = call.rawInput) =>
+        expect.objectContaining({ type: 'tool-call', callId, input });
+      const expectedResult = (callId: string, output: unknown = completed.rawOutput, isError = false) =>
+        expect.objectContaining({ type: 'tool-result', callId, output, isError });
+      expect(resumed.importedTools).toEqual([
+        expectedCall('immediate'), expectedResult('immediate'),
+        expectedCall('normal'), expectedResult('normal'),
+        expectedCall('unfinished'),
+        expectedCall('failed', failedCall.rawInput), expectedResult('failed', failure.rawOutput, true),
+        expectedCall('repeated'), expectedResult('repeated'),
+        expectedCall('update-only'), expectedResult('update-only'),
+      ]);
+    } finally { await resumed.dispose(); }
   });
 });

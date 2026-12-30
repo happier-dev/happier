@@ -10,6 +10,9 @@ import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { installBrowserStorageLockBoundary } from '@/dev/testkit/harness/browserStorageLockBoundary';
 import { installWebLayoutBridge } from '@/dev/testkit/render/measureWebLayout';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
+import { presentArtifactGone } from '@/components/artifacts/presentLockedArtifact';
+import { buildDiscussionStorageRouteHref } from '@/components/discussions/discussionRoutes';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { BUILT_IN_ROLE_IDS_V1, BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { captureNativeArtifactSignedInLinkSecret } from '@/utils/url/artifactSignedInLinkSecret';
 import { DEMO_UNAVAILABLE } from '@/sync/runtime/demoUnavailable';
@@ -184,6 +187,13 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         if (!match) throw new Error(`Demo message link ${url.pathname} is missing from the route inventory`);
         return { pathname: url.pathname, params: { ...Object.fromEntries(url.searchParams), ...match.params } };
     }
+    if (key === 'discussions/storage' || key === 'projects/results') {
+        const href = key === 'discussions/storage'
+            ? buildDiscussionStorageRouteHref({ serverId: scope.serverId, discussionId: story.discussion.summary.id })
+            : allResultsRoute({ serverId: scope.serverId, sessionId: story.featuredSessionId });
+        const url = new URL(href, window.location.origin);
+        return { pathname: url.pathname, params: Object.fromEntries(url.searchParams) };
+    }
     if (key === 'projects/setup') {
         const [source] = story.projects.sources;
         const homeTarget = getServerProfileById(scope.serverId)?.serverIdentityId;
@@ -202,6 +212,7 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         switch (segments[2]) {
             case 'file': params.path = story.checkout.diff.path; break;
             case 'commit': params.sha = 'HEAD'; break;
+            case 'plan-change': Object.assign(params, { from: 'plan_run', plan: missingRecordId }); break;
             case 'follow-people': params.direction = 'followers'; break;
             case 'follow-source': params.source = story.sessions[1].id; break;
         }
@@ -388,8 +399,12 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('session-discussion-new-details');
         case 'discussions/storage':
             return has('storage:discussion');
+        case 'projects/results':
+            return has('results:header') && (has('results:empty') || has('results:list') || has('results:collection'));
         case 'inbox':
             return has('inbox.screen') && has('inbox.view:needs_you');
+        case 'inbox/history':
+            return has('decision-history') && has('decision-history.empty');
         case 'new/pick/profile-edit':
             return has('profile-slim-name');
         case 'personalize':
@@ -479,6 +494,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('team-shared-kind-unknown-card');
         case 'settings/teams':
             return has('teams-directory-header');
+        case 'session/[id]/plan-change':
+            // The Demo has no plan to compare: the page says so instead of waiting.
+            return has('plan-change-page') && content.includes(t('session.planOutput.changesUnavailable'));
         case 'session/[id]/commit':
             // The Demo checkout has no commit history: its Machine answers FEATURE_UNSUPPORTED
             // (demoFilesRuntime), which the commit pane presents as its own failed read.
@@ -586,7 +604,7 @@ function rendersExpectedMissingRecord(route: string, params: Readonly<Record<str
         case 'settings/profiles/detail/[profileId]':
             return params.profileId === missingRecordId
                 && body.querySelector('[data-testid="settings.profiles.detail.notFound"]') !== null
-                && content.includes(t('profilesPage.notFoundTitle'));
+                && content.includes(presentArtifactGone().title);
         case 'settings/server/groups/[groupId]':
             return params.groupId === missingRecordId
                 && body.querySelector('[data-testid="settings.homes.group.missing"]') !== null

@@ -1,3 +1,4 @@
+import { isPrivateEntryOpen, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
 import { getCurrentAppShellVoiceProviderActivation } from '@/components/appShell/plugins/committedPluginUiProjection';
 import { getVoiceAdapterRegistry, resolveVoiceAdapterSurfaceCapabilities } from './voiceAdapterRegistry';
 import type { VoiceConversationSelection } from '@/voice/binding/voiceConversationBindingTypes';
@@ -26,7 +27,12 @@ import {
 } from '@/voice/runtime/voiceRuntimeFailureCode';
 import { createVoiceMachineError, type VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
-import { getBundledVoiceProviderEntry } from '@/voice/registry/internalContributions';
+import { resolveVoiceExecutionRoot } from '@/voice/agent/voiceAgentRunState';
+import { resolveConversationCredentialSourceKind } from '@/voice/credentials/accountVoiceCredential';
+import { getConnectedAccountCatalogValue } from '@/sync/store/settings/connectedAccountCatalogSnapshot';
+import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { getBundledVoiceProviderEntry, isBundledAgentSessionRealtimeProvider } from '@/voice/registry/internalContributions';
 import { resolveVoiceConversationAdapterMachineReadiness } from '@/voice/registry/readiness';
 import { projectVoiceExecutionMachineReadiness, resolveVoiceExecutionMachineSelectionFromState } from '@/voice/settings/executionMachine';
 import { recoverVoiceExecutionMachine } from '@/voice/runtime/execution/recoverVoiceExecutionMachine';
@@ -49,8 +55,8 @@ export type VoiceSessionLifecycleController = Readonly<{
     getAttemptTargetSessionAddress: () => SessionAddress | null;
     interrupt: (sessionId: string) => Promise<void>;
     commitInput: (sessionId: string) => Promise<void>;
-    beginHoldToTalk: (sessionId: string) => VoiceHeldInput | null;
-    closeHoldCapture: () => VoiceHeldInput | null;
+    beginHoldToTalk: (sessionId: string) => VoiceCaptureHold | null;
+    closeHoldCapture: (expected?: VoiceCaptureHold) => VoiceCaptureHold | null;
     rearmAfterCredentialAuthorityChange: (options?: Readonly<{
         exactSessionAccountScopeChanged?: boolean;
         globalBindingAuthorityChanged?: boolean;
@@ -215,8 +221,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     // explicit End/provider-selection authority. Home cannot be rebuilt from
     // a session id, including when two Homes contain that same id.
     let recoveryBinding: VoiceRecoveryBinding | null = null;
-    // Requested Start while the preceding explicit Stop still owns physical cleanup.
-    let pendingStart: (VoiceRecoveryBinding & { muteChoice?: MuteChoice }) | null = null;
+    let pendingStart: (VoiceRecoveryBinding & (
+        | { waitingFor: 'activation'; muteChoice?: MuteChoice }
+        | { waitingFor: 'retirement'; muteChoice?: never }
+    )) | null = null;
     let retirementFailure: VoiceSessionSnapshot | null = null;
     let retiringAttempt = deps?.retiringAttempt ?? null;
     let publishedSnapshot = retiringAttempt ? createDisconnectedSnapshot() : getVoiceSessionSnapshot();
@@ -357,6 +365,10 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         muteChoice?: MuteChoice,
     ): Promise<void> => {
         heldInput = null;
+        if (isPrivateEntryOpen()) {
+            if (muteChoice) muteChoice.userMuted = true;
+            else startMuted = true;
+        }
         const ownedSessionId = startAttempt.expectedSnapshotSessionId;
         const replacementMuteOwner = muteChoice
             ? createMuteAttemptOwner(adapter, ownedSessionId, muteChoice, muteChoice.userMuted)
@@ -1067,26 +1079,51 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         const sessionId = requestedTargetSessionAddress?.sessionId ?? '';
         let adapter = resolveConfiguredAdapter();
         const providerId = configuredProviderId;
-        const machine = !adapter ? resolveVoiceExecutionMachineSelectionFromState(storage.getState()) : null;
-        const readiness = machine && providerId && providerId !== 'off'
+        const bundledNative = !!providerId && isBundledAgentSessionRealtimeProvider(providerId);
+        const exactSession = bundledNative && resolveVoiceExecutionRoot(requestedTargetSessionAddress) !== null;
+        const state = storage.getState();
+        const machine = !adapter && !exactSession ? resolveVoiceExecutionMachineSelectionFromState(state) : null;
+        const catalogEntry = providerId && providerId !== 'off' && (bundledNative || machine)
+            ? createDefaultVoiceProviderRegistry().get(providerId) : null;
+        const entry = machine && providerId && providerId !== 'off'
+            ? catalogEntry ?? getBundledVoiceProviderEntry(providerId) : null;
+        let credentialSourceKind: ReturnType<typeof resolveConversationCredentialSourceKind> = null;
+        if (machine && entry?.kind === 'voice.conversation-provider.v1' && entry.declaration?.credentials) {
+            const scope = selectActiveServerAccountScopeForServer(state.settingsScope, getAppliedActiveServerSnapshot().serverId);
+            const purposes = getConnectedAccountCatalogValue(scope, 'purposes');
+            try {
+                credentialSourceKind = resolveConversationCredentialSourceKind(
+                    entry, state.settings, purposes.status === 'ready' && !purposes.stale ? purposes.value : null,
+                );
+            } catch {
+                // Acquisition owns the typed credential refusal; allow no route exemption here.
+            }
+        }
+        const readiness = machine && entry
             ? resolveVoiceConversationAdapterMachineReadiness({
-                entry: createDefaultVoiceProviderRegistry().get(providerId) ?? getBundledVoiceProviderEntry(providerId),
+                entry,
+                credentialSourceKind,
                 role: 'realtime_conversation',
                 executionMachine: projectVoiceExecutionMachineReadiness(machine.kind, machine.kind === 'none' ? null : machine.machineId),
             }) : null;
-        let failure = readiness ? createVoiceMachineError({
+        // A warm bundled executable does not re-admit a service the catalog withdrew.
+        let failure = bundledNative && !catalogEntry ? createVoiceMachineError({
+            kind: 'service_temporarily_unavailable',
+            reason: 'provider_unavailable',
+        }) : readiness ? createVoiceMachineError({
             kind: readiness.recoveryAction === 'select_execution_machine' ? 'execution_machine_unavailable' : 'service_temporarily_unavailable',
             reason: readiness.code,
         }) : undefined;
-        const activation = !failure && !adapter && providerId && providerId !== 'off'
-            ? getCurrentAppShellVoiceProviderActivation(providerId) ?? deps?.activateProvider?.(providerId) : null;
-        if (activation && providerId && providerId !== 'off') {
-            const request = { providerId, conversationSelection, startMuted, muteChoice,
+        const useBundledKey = credentialSourceKind === 'savedSecret' && machine?.kind !== 'resolved';
+        const projectedActivation = !failure && !adapter && providerId && providerId !== 'off' && !bundledNative && !useBundledKey
+            ? getCurrentAppShellVoiceProviderActivation(providerId) : null;
+        if (!failure && !adapter && providerId && providerId !== 'off' && (projectedActivation || deps?.activateProvider)) {
+            const request = { waitingFor: 'activation' as const, providerId, conversationSelection, startMuted, muteChoice,
                 sessionId: sessionId.trim() || VOICE_AGENT_GLOBAL_SESSION_ID, requestedTargetSessionAddress };
             pendingStart = request;
             publishSnapshot();
             try {
-                await activation;
+                await (projectedActivation ?? deps?.activateProvider?.(providerId));
             } catch (error) {
                 failure = createVoiceMachineError({
                     kind: 'service_temporarily_unavailable',
@@ -1186,8 +1223,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (!pendingStart) return false;
         const request = pendingStart;
         pendingStart = null;
-        const { muteChoice, ...binding } = request;
-        recoveryBinding = muteChoice ? { ...binding, startMuted: muteChoice.userMuted } : request;
+        // A preceding Stop can still report a refusal after the queued Start is cancelled.
+        recoveryBinding = request.waitingFor === 'retirement' ? request : null;
         retirementFailure = null;
         deps?.cancelRetiringAttempt?.();
         for (const stop of adapterStopPromises.values()) {
@@ -1198,8 +1235,15 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
     };
 
     const toggle = async (requestedTargetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean): Promise<void> => {
-        if (disposed || cancelPendingStart()) return;
+        if (disposed) return;
+        const pending = pendingStart;
+        if (pending && cancelPendingStart() && (pending.requestedTargetSessionAddress === requestedTargetSessionAddress
+            || areSessionAddressesEqual(pending.requestedTargetSessionAddress, requestedTargetSessionAddress))) return;
         retirementFailure = null;
+        if (startingAdapter && publishedSnapshot.status === 'connecting' && requestedTargetSessionAddress
+            && !areSessionAddressesEqual(startingAdapter.requestedTargetSessionAddress, requestedTargetSessionAddress)) {
+            void endAdapterAttempt(startingAdapter.adapter, startingAdapter.sessionId).catch(() => undefined);
+        }
         const retiringStops = [...adapterStopPromises.values()].filter((stop) => stop.retireAttempt)
             .map((stop) => stop.failed
                 ? stopAdapter(stop.adapter, stop.sessionId, true, stop.reason)
@@ -1207,7 +1251,8 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         if (retiringAttempt) retiringStops.push(retiringAttempt);
         if (retiringStops.length > 0) {
             if (configuredProviderId === null || configuredProviderId === 'off') return;
-            const request: VoiceRecoveryBinding = {
+            const request = {
+                waitingFor: 'retirement' as const,
                 conversationSelection,
                 startMuted,
                 providerId: configuredProviderId,
@@ -1301,7 +1346,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         return completion;
     };
 
-    return {
+    const controller: VoiceSessionLifecycleController = {
         observeSyncedConversationMessages: (address, messages) => {
             if (!disposed) deps?.onSyncedConversationMessages?.(address, messages);
         },
@@ -1340,6 +1385,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 });
             }
             disposed = true;
+            unsubscribePrivateEntry();
             unsubscribeWaitingPreference();
             waitingPlayback.interrupt();
             recoveryBinding = null;
@@ -1430,10 +1476,11 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             void handle.ready.then(publishSnapshot, () => undefined);
             return wrapper;
         },
-        closeHoldCapture: () => {
+        closeHoldCapture: (expected) => {
             const held = heldInput;
             const owned = resolveOwnedAdapter();
-            if (!held || owned?.adapter !== held.adapter || owned.snapshot.sessionId !== held.sessionId) return null;
+            if (!held || (expected && held.handle !== expected)
+                || owned?.adapter !== held.adapter || owned.snapshot.sessionId !== held.sessionId) return null;
             // Settlement observes any failure. The track closes before provider work settles.
             void held.handle.closeCapture().catch(() => undefined);
             publishSnapshot();
@@ -1536,7 +1583,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             if (disposed || providerId === configuredProviderId) return;
             cancelPendingStart();
             retirementFailure = null;
-            suppressedTerminalFailureAdapterId = null;
+            if (canDismissVoiceSessionFailedAttempt(publishedSnapshot)) {
+                suppressedTerminalFailureAdapterId = publishedSnapshot.adapterId;
+            }
             recoveryBinding = null;
             configuredProviderId = providerId;
             if (publishedSnapshot.adapterId !== providerId) {
@@ -1616,7 +1665,7 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             stopForCurrentUiContextToolSetRestart(owned.adapter, owned.snapshot.sessionId);
         },
         setMuted: async (sessionId, muted) => {
-            if (disposed) return;
+            if (disposed || (!muted && isPrivateEntryOpen())) return;
             const owned = resolveOwnedAdapter();
             if (!owned || owned.snapshot.sessionId !== sessionId) {
                 const choice = pendingStart?.sessionId === sessionId ? pendingStart.muteChoice
@@ -1810,4 +1859,9 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
         },
         toggle,
     };
+    const unsubscribePrivateEntry = subscribeToPrivateEntry(() => {
+        const { sessionId } = publishedSnapshot;
+        if (sessionId) void controller.setMuted(sessionId, true).catch(() => undefined);
+    });
+    return controller;
 }

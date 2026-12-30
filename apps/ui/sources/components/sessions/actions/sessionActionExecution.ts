@@ -1,4 +1,5 @@
 import { resolveSessionArchiveAddress, type SessionArchiveOperation } from '@/sync/domains/session/listing/sessionArchiveState';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { roleActions } from '@/sync/ops/roles/roleActions';
 import { showPutUnderSessionModal } from '@/components/sessions/work/PutUnderSessionModal';
 import { showMakeCoordinatorDialog } from '@/components/sessions/coordinator/MakeCoordinatorDialog';
@@ -356,8 +357,10 @@ async function runStopArchiveFlow(params: Readonly<{
         hideInactiveSessions: params.context?.hideInactiveSessions === true,
         isPinned: params.target.isPinned,
         archiveAfterStop: params.archiveAfterStop,
-        stopSession: async () => {
-            const result = await stopSession(params.address.sessionId, { serverId: params.address.serverId });
+        stopSession: async (stopIntent) => {
+            const result = await stopSession(params.address.sessionId, {
+                serverId: params.address.serverId, ...(stopIntent ? { stopIntent } : {}),
+            });
             if (result.success && params.archiveAfterStop === 'never') {
                 publishPresentationNotice({ key: `session-stop:${params.address.serverId}:${params.address.sessionId}`,
                     severity: 'info', message: t('sessionInfo.sessionStopped') });
@@ -526,12 +529,13 @@ export async function executeSessionAction(params: Readonly<{
         }
         case SESSION_ACTION_STOP_ID:
             if (!targetAddress) throwUnsupportedSingleTargetAction();
-            await runStopArchiveFlow({
+            if (await runStopArchiveFlow({
                 target: params.target,
                 address: targetAddress,
                 context: params.context,
                 archiveAfterStop: 'never',
-            });
+            }) === false) return;
+            recordHelperWorkEvent({ kind: 'stopped', sessionId: targetAddress.sessionId, serverId: targetAddress.serverId });
             return;
         case SESSION_ACTION_ARCHIVE_ID:
             if (!targetAddress) throwUnsupportedSingleTargetAction();

@@ -1,5 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { AutomationTriggerIdSchema } from "@happier-dev/protocol";
+import { ActionsSettingsV1Schema, AutomationTriggerIdSchema, createActionExecutor } from "@happier-dev/protocol";
+import { createDeploymentEnvironmentDetailV1 } from "@happier-dev/deployments/testing/v1";
+import { PROJECT_READINESS_ACTION_IDS_V1 } from "@happier-dev/protocol/actions/projectReadinessActionIdsV1";
+import { HealthCheckSourceConfigV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
+import { WORKFLOW_STARTER_EXAMPLES_V1 } from "@happier-dev/protocol/workflows/builtins/catalog";
 import { createCanonicalJsonSigningInput } from "@happier-dev/protocol/crypto/canonicalJson";
 import {
     openWorkflowCheckpointStoredEnvelopeV1,
@@ -11,9 +15,12 @@ import {
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from '../../../../cli/scripts/testkit/workflowCoordinator';
+import { buildWorkflowActionContext } from '../../../../cli/src/daemon/workflows/workflowActionContext';
+import { withoutWorkflowStepRole } from '../../../../cli/src/daemon/workflows/workflowCoordinator.testkit';
+import { createProjectReadinessActionForHost } from '../../../../cli/src/deployments/actions/projectReadiness';
+import { readHealthCheckReadiness } from '../../../../cli/src/deployments/healthChecks/readiness';
 import { listWorkflowRuns, recoverWorkflowInvocations, reserveWorkflowRunObservation, transitionWorkflowRun } from '@/app/workflows/workflowRunService';
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createAutomationWorkflowRecipeFixture } from "@/testkit/automationWorkflowRecipe";
 import { createDeferred } from "@/testkit/createDeferred";
@@ -21,7 +28,6 @@ import { createDeferred } from "@/testkit/createDeferred";
 import { decodeAutomationRunCause } from './automationRunCauseCodec';
 import { claimAutomationRun } from "./automationClaimService";
 import { createAutomation, runAutomationNow } from "./automationCrudService";
-import { admitDueAutomationScheduleTriggersTx } from "./automationRunQueueService";
 import { runAutomationScheduleWorkerPass } from "./automationScheduleWorker";
 
 const MACHINE_ID = "machine-d1-closure";
@@ -291,6 +297,132 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             accountCurrentness: resumed.accountCurrentness, expectedRevision: resumed.revision,
             checkpointEnvelope: resumedCheckpoint, state: resumedResult.state, errorCode: resumedResult.skippedReason,
         })).toMatchObject({ state: 'skipped', skippedReason: 'unchanged' });
+    });
+
+    it.each([
+        { name: 'confirmed health', readings: ['down', 'down', 'up', 'down', 'down'],
+            outcomes: ['succeeded', 'skipped/unchanged', 'skipped/no_work', 'succeeded', 'skipped/unchanged'],
+            starts: [1, 0, 0, 1, 0], failAfterReservation: false },
+        { name: 'unavailable reading', readings: ['down', 'down', 'unavailable', 'down', 'down'],
+            outcomes: ['succeeded', 'skipped/unchanged', 'failed/source_unavailable', 'skipped/unchanged', 'skipped/unchanged'],
+            starts: [1, 0, 0, 0, 0], failAfterReservation: false },
+        { name: 'failed repeat after reservation', readings: ['down', 'up', 'up', 'down', 'down'],
+            outcomes: ['succeeded', 'skipped/no_work', 'failed/source_unavailable', 'succeeded', 'skipped/unchanged'],
+            starts: [1, 0, 0, 1, 0], failAfterReservation: true },
+    ] as const)('uses the last confirmed deployment reading ($name)', async scenario => {
+        const starter = WORKFLOW_STARTER_EXAMPLES_V1.find(example => example.key === 'check-first-deployment-health');
+        if (!starter) throw new Error('Missing Deployment Health starter');
+        const definition = withoutWorkflowStepRole({
+            ...starter.definition, defaults: observationDefinition.defaults,
+            ...(scenario.failAfterReservation ? {
+                inputs: [...(starter.definition.inputs ?? []), { name: 'failAfterReading', valueType: 'boolean', required: true }],
+                blocks: starter.definition.blocks.flatMap(block => block.id === 'check' ? [block, {
+                    kind: 'code' as const, id: 'confirm-reading',
+                    input: [{ kind: 'input' as const, name: 'failAfterReading' }],
+                    code: "if (input) throw Object.assign(new Error('Could not confirm reading'), { code: 'source_unavailable' }); return {};",
+                }] : [block]),
+            } : {}),
+        }, 'diagnose-deploy');
+        const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+        const dueAt = new Date('2026-12-09T12:00:00.000Z');
+        await createAutomation({ accountId, input: {
+            automationId: randomUUID(), name: 'Deployment health observations', enabled: true,
+            executionRecipe: executionRecipe(), assignments: [{ machineId: MACHINE_ID }],
+            triggers: [{ triggerId, trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } } }],
+        } });
+        await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
+        const healthCheck = { automationId: randomUUID(), triggerId: AutomationTriggerIdSchema.parse(randomUUID()),
+            enabled: true, source: HealthCheckSourceConfigV1Schema.parse({
+                v: 1, subject: { kind: 'environment', environmentId: 'production' }, checks: [{
+                    checkId: 'http', kind: { pluginId: 'happier.machine.services', localId: 'http' },
+                    binding: { kind: 'healthCheck' }, config: { endpoint: 'https://example.test/health', expectStatus: 200 },
+                    periodMs: 60_000, consecutiveFailuresBeforeAlerting: 1,
+                }],
+            }) };
+        const actionsSettings = ActionsSettingsV1Schema.parse({
+            v: 1,
+            actions: {},
+            approvalWaivedSurfaces: {
+                [PROJECT_READINESS_ACTION_IDS_V1[0]]: ['agent'],
+                'machines.command.run': ['agent'],
+            },
+        });
+        const starts: number[] = [];
+        const outcomes: string[] = [];
+        for (const [tick, status] of scenario.readings.entries()) {
+            const now = new Date(dueAt.getTime() + tick * 60_000);
+            await runAutomationScheduleWorkerPass({ now });
+            const { run, accountCurrentness } = await claimAutomationRun({
+                accountId, machineId: MACHINE_ID, leaseDurationMs: 30_000,
+                claimRequest: { machineInstallationId: `installation-${MACHINE_ID}`, nonce: randomUUID(),
+                    expiresAt: new Date(Date.now() + 300_000) },
+            });
+            if (!run || !accountCurrentness) throw new Error('Expected claimed Schedule Run');
+            const projectReadinessRead = createProjectReadinessActionForHost({
+                readEnvironment: async () => ({ kind: 'available', durableData: 'absent',
+                    detail: createDeploymentEnvironmentDetailV1() }),
+                readHealthAndAlerts: async () => [{
+                    health: readHealthCheckReadiness({
+                        source: { kind: 'unconfigured' }, observerMachineId: null, observerOnline: null, domains: [],
+                        observeHealthChecks: true, homeChecks: [{ ...healthCheck,
+                            ...(status === 'unavailable' ? {} : { result: { status, observedAt: now.getTime() } }) }],
+                    }),
+                    alerts: { status: 'ready', reason: 'health_alerts_configured' },
+                }],
+            });
+            const executor = createActionExecutor({ projectReadinessRead });
+            const store = createInMemoryWorkflowCoordinatorStore();
+            let agentStarts = 0;
+            const result = await createTestWorkflowCoordinator({
+                store,
+                resolveWorkspace: async () => ({ ok: true, workspace: { machineId: MACHINE_ID,
+                    directory: process.cwd(), checkoutRootPath: process.cwd() } }),
+                action: { executor, buildContext: async execution => ({
+                    ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: accountId, actionsSettings,
+                }),
+                    observeRun: async () => { throw new Error('Unexpected detached Action'); } },
+                executeStep: async ({ beforeInputAdmission }) => {
+                    await beforeInputAdmission();
+                    agentStarts += 1;
+                    return { kind: 'completed', result: 'investigated' };
+                },
+            }).run({
+                runId: run.id, definition, inputs: {
+                    readinessScope: { serverId: 'home', machineId: MACHINE_ID, projectId: 'project',
+                        environments: [{ environmentId: 'production', expectedRevision: 1 }] },
+                    backupAutomationIds: [],
+                    ...(scenario.failAfterReservation ? { failAfterReading: tick === 2 } : {}),
+                }, executionTarget: { kind: 'session' }, automationCause: decodeAutomationRunCause(run),
+                authorization: { principal: { kind: 'host' } },
+                reserveObservation: async reading => (await reserveWorkflowRunObservation({
+                    accountId, runId: run.id, machineId: MACHINE_ID, parentAttempt: run.attempt, accountCurrentness,
+                    key: createHash('sha256').update(createCanonicalJsonSigningInput(reading)).digest('base64url'),
+                })).reserved,
+            });
+            if (result.state !== 'succeeded' && result.state !== 'skipped' && result.state !== 'failed') {
+                throw new Error(`Unexpected Run outcome ${result.state}: ${result.reason}`);
+            }
+            const errorCode = result.skippedReason ?? result.reason;
+            if (errorCode === 'approvals_not_supported' || errorCode === 'approval_required') {
+                const leaf = store.list().find(row => row.reason === errorCode);
+                throw new Error(`The scheduled test Workflow lacked approval for ${leaf?.blockId}: ${leaf?.reasonMessage ?? errorCode}`);
+            }
+            const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+                mode: 'plain', binding: { v: 1, purpose: 'checkpoint', accountId, runId: run.id },
+                checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId: 'root', nextSequence: '1',
+                    frontier: { nextBlockOrdinal: 1, paused: false },
+                    ...(result.state === 'succeeded' && result.observationFingerprint !== undefined
+                        ? { observationFingerprint: result.observationFingerprint } : {}) },
+            }));
+            const settled = await transitionWorkflowRun({ accountId, runId: run.id, machineId: MACHINE_ID,
+                parentAttempt: run.attempt, expectedRevision: run.revision, accountCurrentness, custodyState: 'settled', checkpointEnvelope,
+                state: result.state, ...(errorCode !== undefined ? { errorCode } : {}) });
+            outcomes.push(settled.state === 'succeeded' ? settled.state : `${settled.state}/${settled.errorCode}`);
+            starts.push(agentStarts);
+        }
+        expect.soft(outcomes).toEqual(scenario.outcomes);
+        expect(starts).toEqual(scenario.starts);
     });
 
     it.each([
@@ -610,12 +742,12 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
         });
     });
 
-    it.each([undefined, "keep_latest", "allow_concurrent", "queue_all"] as const)("retains only the newest pending Session schedule tick (%s)", async (overlapPolicy) => {
+    it.each([undefined, "keep_latest", "allow_concurrent", "queue_all"] as const)("retains monthly Session schedule occurrences according to the saved policy (%s)", async (overlapPolicy) => {
         const session = await db.session.create({
             data: { accountId, tag: randomUUID(), metadata: "{}", active: true },
         });
         const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
-        const dueAt = new Date("2026-12-09T14:00:00.000Z");
+        const dueAt = new Date("2026-09-07T14:00:00.000Z");
         const created = await createAutomation({
             accountId,
             input: {
@@ -631,7 +763,7 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
                         kind: "schedule",
                         enabled: true,
                         ...(overlapPolicy ? { overlapPolicy } : {}),
-                        schedule: { kind: "interval", everyMs: 60_000, scheduleExpr: null, timezone: null },
+                        schedule: { kind: "cron", everyMs: null, scheduleExpr: "0 14 * * 1#1", timezone: "UTC" },
                     },
                 }],
             },
@@ -646,25 +778,23 @@ describe("PLAN-D1 P1 Closure (server sqlite integration)", () => {
             },
         });
         expect(claim.run?.triggerId).toBe(triggerId);
-        const middleDue = new Date(dueAt.getTime() + 60_000);
-        const lastDue = new Date(dueAt.getTime() + 120_000);
-        const trigger = await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } });
+        // The computer makes no claims while these two monthly dates come due.
+        const middleDue = new Date("2026-10-05T14:00:00.000Z");
+        const lastDue = new Date("2026-11-02T14:00:00.000Z");
         for (const due of [middleDue, lastDue]) {
-            await inTx((tx) => admitDueAutomationScheduleTriggersTx({
-                tx, accountId, now: due,
-                candidates: [{
-                    triggerId,
-                    expectedRevision: trigger.revision,
-                    expectedNextRunAt: due,
-                }],
-            }));
+            await runAutomationScheduleWorkerPass({ now: due });
         }
         const runs = await db.automationRun.findMany({
             where: { automationId: created.id, triggerId },
             orderBy: { causeScheduledFor: "asc" },
             select: { state: true, causeScheduledFor: true },
         });
-        expect(runs.filter((run) => run.state === "queued")).toEqual([{ state: "queued", causeScheduledFor: lastDue }]);
-        expect(runs[1]).toMatchObject({ state: "skipped", causeScheduledFor: middleDue });
+        expect(runs.filter((run) => run.state === "queued")).toEqual(overlapPolicy === "queue_all"
+            ? [{ state: "queued", causeScheduledFor: middleDue }, { state: "queued", causeScheduledFor: lastDue }]
+            : [{ state: "queued", causeScheduledFor: lastDue }]);
+        expect(runs[1]).toMatchObject({
+            state: overlapPolicy === "queue_all" ? "queued" : "skipped",
+            causeScheduledFor: middleDue,
+        });
     });
 });

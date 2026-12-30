@@ -33,6 +33,7 @@ import {
   GITHUB_CONNECTED_ACCOUNT_PURPOSE,
   GITHUB_CONNECTED_ACCOUNT_SERVICE,
   GithubAutomationRepositorySourceConfigV1Schema,
+  GithubDeploymentMonitoringSetupSelectionV1Schema,
   type GithubRepositorySourceConfigV1,
   type GithubAutomationRepositoryEventSourceConfigV1,
   parseGithubDeploymentMonitoringSelection,
@@ -192,12 +193,15 @@ export async function setupGithubDeploymentReviewEventSource(input: unknown, con
   }
   const setup = parseGithubRepositorySetupInput({ repository: raw.repository,
     credentialRef: raw.credentialRef === undefined ? null : raw.credentialRef }, context.plugin.id, 'deployment');
-  const explicit = raw.deploymentReview === undefined ? null : parseGithubDeploymentMonitoringSelection(raw.deploymentReview);
+  const selection = GithubDeploymentMonitoringSetupSelectionV1Schema.safeParse(raw.deploymentReview === undefined ? {} : raw.deploymentReview);
+  if (!selection.success) throw new PluginError({ code: 'github_setup_input_invalid', message: 'Invalid GitHub deployment delivery preferences.' });
+  const explicit = selection.data;
   const routing = await context.services.actions.getCurrentExecutionRouting?.({ signal: context.signal });
   context.signal.throwIfAborted();
   const unavailable = () => new PluginError({ code: 'github_deployment_monitoring_placement_unavailable',
     message: 'Choose a currently available monitoring Machine in the Event editor.' });
-  if (!routing || routing.pluginId !== context.plugin.id || (explicit && explicit.monitoringMachineId !== routing.machineId)) throw unavailable();
+  if (!routing || routing.pluginId !== context.plugin.id
+    || (explicit.monitoringMachineId !== undefined && explicit.monitoringMachineId !== routing.machineId)) throw unavailable();
   const deploymentReview = { ...explicit, monitoringMachineId: routing.machineId };
   let result: PluginEventAutomationSetupResultV1;
   if (setup.credentialRef && 'teamId' in setup.credentialRef && setup.credentialRef.selection.deliveryMode === 'brokered') {
@@ -214,9 +218,9 @@ export async function setupGithubDeploymentReviewEventSource(input: unknown, con
   context.signal.throwIfAborted();
   if (!current || current.pluginId !== routing.pluginId || current.machineId !== routing.machineId
     || current.serverIdentityId !== routing.serverIdentityId) throw unavailable();
-  const deliveryMode = explicit?.deliveryMode ?? 'automatic';
+  const deliveryMode = explicit.deliveryMode ?? 'automatic';
   return PluginEventAutomationSetupResultV1Schema.parse({ ...result, observationOnly: { kind: 'observationOnly' },
-    ...(deliveryMode === 'polling' ? {} : { webhookDelivery: deliveryMode === 'webhook' ? 'required' : 'automatic' }) });
+    webhookDelivery: deliveryMode === 'polling' ? 'disabled' : deliveryMode === 'webhook' ? 'required' : 'automatic' });
 }
 
 /** Resolve through the existing exact-account repository setup; no second client. */

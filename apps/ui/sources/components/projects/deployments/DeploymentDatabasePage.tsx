@@ -1,5 +1,6 @@
 import { DeploymentAddReview, showDeploymentAppSourcesSheet } from './DeploymentAddReview';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
+import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { ProjectSourceWorkspaceChoice, useProjectSourceWorkspaceChoice } from '@/components/projects/sources/ProjectSourceWorkspaceChoice';
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import { randomUUID } from '@/platform/randomUUID';
@@ -57,6 +58,7 @@ import {
   type DeploymentReviewHandle,
 } from './DeploymentEnvironmentDetail';
 import { useDeploymentTargetDeclarations } from './DeploymentPlatformTargetSheet';
+import { RequesterDisclosureLine } from '@/components/machines/managed/RequesterDisclosure';
 import { StoreRegistryItemPicker } from '@/components/store/StoreKindPage';
 import type { SettingsCollectionFilter } from '@/components/settings/shell/settingsCollectionAdapter';
 import type { RegistryCatalogItemSummary } from '@/registries/registryBrandMark';
@@ -75,6 +77,7 @@ import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protoc
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { DeploymentManagedDataSheet, type DeploymentManagedDataInput } from './DeploymentManagedData';
 import { showManagedDatabaseWriteRebind } from './DeploymentWorkbenchReview';
+import { prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
 import { useDeploymentChangePress, useDeploymentPress } from './deploymentActionOutcome';
 import { createDeploymentActions } from './deploymentActions';
 import {
@@ -87,7 +90,7 @@ import {
 } from './deploymentRestore';
 import {
   deploymentDataTargetOperands, deploymentManagedPostgresqlBackupTargetOperands,
-  isCurrentManagedDataLinkV1, isDeploymentBackupInSavedPlaceV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
+  isCurrentManagedDataLinkV1, canOpenRecordedDeploymentBackupV1, isManagedPostgresqlDataLinkV1, selectDeploymentTargetRemovalChoicesV1,
 } from '@happier-dev/deployments';
 import { useDeploymentEnvironmentDeletion } from './useDeploymentEnvironmentDeletion';
 import { showDeploymentDispositionSheet } from './DeploymentDispositionSheet';
@@ -200,6 +203,11 @@ export function DeploymentDatabasePage(
     return () => { operation.abort(); rebindLifetime.current = null; };
   }, [lifetime, presented, props.environmentId, selectedManagedLink]);
   const projectSourceId = detail?.environment.projectSourceId ?? null;
+  const deploySource = useProjectSource(
+    presented && database?.kind === 'selfHosted' && database.neverDeployed
+      && detail?.content?.definition.kind === 'repository' ? lifetime : null,
+    projectSourceId,
+  );
   const actions = React.useMemo(
     () =>
       lifetime && projectSourceId
@@ -207,25 +215,28 @@ export function DeploymentDatabasePage(
         : null,
     [lifetime, projectSourceId],
   );
-  const controllerInstallationId = useServerScopedMachine(
+  const machineInstallationId = useServerScopedMachine(
     selectedManagedLink ? lifetime?.scope.serverId : null,
     selectedManagedLink ? detail?.environment.controllerMachineId : null,
     selectMachineInstallationId,
   );
+  const controllerInstallationId = detail?.controller?.installationId ?? machineInstallationId;
+  const canOperateBackups = !!detail && (selectedManagedLink ? detail.environment.capabilities.manage
+    : detail.environment.capabilities.manage || detail.environment.capabilities.deploy);
   const target = detail && database?.kind === 'selfHosted'
     ? deploymentDataTargetOperands(detail)
-    : detail && selectedManagedLink && detail.environment.capabilities.manage
+    : detail && selectedManagedLink && detail.environment.capabilities.read
       ? deploymentManagedPostgresqlBackupTargetOperands(detail, selectedManagedLink, controllerInstallationId)
       : null;
   const factsInput = target && backupConfiguration && (activeId || selectedManagedLink)
-    ? { ...target, ...(activeId ? { deploymentId: activeId } : {}), configRevision: backupConfiguration.configRevision }
+    ? { ...target, ...(!selectedManagedLink && activeId ? { deploymentId: activeId } : {}), configRevision: backupConfiguration.configRevision }
     : null;
   // One restore point a run: its dump, or its volume where the database has no dump.
   const ownDumps = ownSources.filter(source => source.kind === 'dump');
-  const restorePointSourceIds = backupConfiguration
+  const restorePointSourceIds = canOperateBackups && backupConfiguration
     ? (ownDumps.length > 0 ? ownDumps : ownSources).map(source => source.sourceId) : null;
   const addToBackups = React.useMemo(() => backupServiceId ? [backupServiceId] : [], [backupServiceId]);
-  const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds);
+  const backup = useDeploymentBackupFacts(actions, factsInput, presented, restorePointSourceIds, { includeMissedSchedules: canOperateBackups, readOnly: !canOperateBackups });
   const backupOperations = useDeploymentBackupOperations({ detail: canBackup ? detail : null,
     configuration: backupConfiguration, ...(selectedManagedLink ? { backupInput: factsInput } : {}),
     readCurrentRunInput: () => readCurrentDeploymentBackupInput(databaseRead, page => {
@@ -234,10 +245,10 @@ export function DeploymentDatabasePage(
       if (!current || !configuration || !('configRevision' in configuration) || !ownBackupSources(configuration).length) return null;
       if (selectedManagedLink === null) return deploymentBackupTargetOperands(current, configuration);
       if (current.environment.controllerMachineId !== detail?.environment.controllerMachineId) return null;
-      const target = deploymentManagedPostgresqlBackupTargetOperands(current, selectedManagedLink, controllerInstallationId);
+      const target = deploymentManagedPostgresqlBackupTargetOperands(current, selectedManagedLink, current.controller?.installationId ?? controllerInstallationId);
       return target ? { ...target, configRevision: configuration.configRevision } : null;
     }),
-    actions, review: props.review, onSettled: backup.reload });
+    actions: canOperateBackups ? actions : null, lifetime, review: props.review, onSettled: backup.reload });
   const rebindManagedDatabase = selectedManagedLink && lifetime && detail?.environment.capabilities.manage ? () => {
     const signal = rebindLifetime.current?.signal;
     if (!signal) return;
@@ -248,7 +259,7 @@ export function DeploymentDatabasePage(
     }, { accountLifetime: lifetime, isCurrent: () => !signal.aborted }, signal);
   } : undefined;
   const copyLatestBackup = props.onCopyLatestBackup;
-  const openRestoreDrill = copyLatestBackup && detail && database?.kind === 'selfHosted'
+  const openRestoreDrill = canOperateBackups && copyLatestBackup && detail && database?.kind === 'selfHosted'
     && deploymentCopyLatestBackupServices(detail).includes(database.data.service) ? (snapshotId = 'latest') => copyLatestBackup(detail, { service: database.data.service, snapshotId }) : null;
   // Use the section's existing outcome banner for target and navigation refusals.
   const consoleOpen = useDeploymentChangePress(props.review, noop);
@@ -455,10 +466,13 @@ export function DeploymentDatabasePage(
                 busy: deployPress.running,
                 disabled: deployPress.running || deployPress.reviewPending,
                 onPress: () => {
-                  void deployPress.press(() => deployAction({
-                    environmentId: detail.environment.id,
-                    targetLinkId: availability.targetLinkId,
-                  }));
+                  void deployPress.press(async () => {
+                    if (lifetime) await prepareDeploymentSourceCheckout(lifetime, detail, deploySource.resolveSource);
+                    return deployAction({
+                      environmentId: detail.environment.id,
+                      targetLinkId: availability.targetLinkId,
+                    });
+                  });
                 },
               } : backAction}
               {...(canDeploy ? { secondaryAction: backAction } : {})}
@@ -485,7 +499,7 @@ export function DeploymentDatabasePage(
       : null;
   const retainedBackup = retainedCopy?.service === backupServiceId ? retainedCopy : null;
   const backupCopyLeftBehind = retained.result.value?.capture.target.service === backupServiceId
-    && !isDeploymentBackupInSavedPlaceV1(retained.result.value.capture.configuration, detail.content?.backup);
+    && !canOpenRecordedDeploymentBackupV1(retained.result.value.capture.configuration, detail.content?.backup);
   const restoreOperands = retainedBackup
     ? deploymentRestoreOperands(detail, retainedBackup)
     : null;
@@ -500,7 +514,7 @@ export function DeploymentDatabasePage(
   const retainedInventory = backup.inventory;
   const readInventory = backup.readInventory;
   const uploadDatabase = database.kind === 'selfHosted'
-    ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup)
+    ? deploymentRestoreDatabaseUploadDestination(database.data.service, database.data.engine, retainedBackup, database.data.logicalBackup)
     : null;
   const uploadDestinations: NonNullable<DeploymentRestoreSheetInput['uploadTarget']>['destinations'] = database.kind === 'selfHosted'
     ? [...(uploadDatabase ? [uploadDatabase] : []),
@@ -512,7 +526,7 @@ export function DeploymentDatabasePage(
     ? { scope: lifetime.scope, operands: { ...target, deploymentId: activeId }, destinations: uploadDestinations } : undefined;
   const restoreMachineId = restoreOperands?.machineId ?? target?.machineId ?? null;
   const restoreController = props.controller;
-  const openRestore = restoreAction && restoreController && readInventory && target && backupServiceId && restoreMachineId ? () => {
+  const openRestore = canOperateBackups && restoreAction && restoreController && readInventory && target && backupServiceId && restoreMachineId ? () => {
     let canReuseRetained = true;
     const loadChoices = async (signal: AbortSignal): Promise<readonly DeploymentRestoreChoice[]> => {
       const inventory = canReuseRetained && retainedInventory
@@ -589,12 +603,12 @@ export function DeploymentDatabasePage(
   const restorePointFailure = backup.restorePoints?.status === 'unavailable' ? backup.restorePoints.failure : null;
   const restorePointReason = restorePointFailure ? presentActionFailureOutcome(restorePointFailure, 'deployment').reason : null;
   const headerFacts: FactStripFact[] = !redacted && canBackup ? [
-    { key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
+    ...(canOperateBackups ? [{ key: 'lastBackup', label: t('projects.deployments.databaseLastBackup'),
       value: historyStatus === 'loading' ? t('common.loading')
         : historyStatus === 'unavailable' ? t('common.unavailable')
         : lastGood ? formatAsOfTime(lastGood.completedAt) : t('projects.deployments.databaseNoBackupYet'),
       ...(lastVerified ? { detail: t('projects.deployments.databaseBackupVerified') } : {}),
-      ...(missed || (!lastGood && historyStatus !== 'loading') ? { tone: 'attention' as const } : {}) },
+      ...(missed || (!lastGood && historyStatus !== 'loading') ? { tone: 'attention' as const } : {}) }] : []),
     ...(backup.restorePoints ? [{ key: 'restorePoints', label: t('projects.deployments.databaseRestorePoints'),
       value: backup.restorePoints.status === 'ready' ? String(backup.restorePoints.count)
         : backup.restorePoints.status === 'loading' ? t('common.loading') : t('common.unavailable'),
@@ -623,11 +637,10 @@ export function DeploymentDatabasePage(
   const openSharing = sharing.kind === 'ready' || (sharing.kind === 'unavailable' && sharing.reason === 'repository')
     ? () => props.onNavigate({ tab: 'settings', section: 'sharing' }) : null;
   const sharingBlocked = sharing.kind === 'unavailable' ? privateServiceExportUnavailableReason(sharing.reason) : null;
-  const openConnect = !redacted && database.kind === 'selfHosted' && controller && lifetime && detail.environment.capabilities.manage
+  const openConnect = !redacted && database.kind === 'selfHosted' && lifetime && detail.environment.capabilities.manage
     ? () => showDeploymentSheet({
         component: DeploymentDatabaseConnectSheet,
         props: {
-          controller,
           source: detail,
           data: database.data,
           lifetime,
@@ -778,18 +791,18 @@ export function DeploymentDatabasePage(
               testID={`${id}.backups`}
               title={t('projects.deployments.dataBackups')}
               description={t('projects.deployments.databaseBackupsDescription')}
-              action={
+              action={canOperateBackups ? (
                 <DeploymentBackupSectionActions
                   operations={backupOperations}
                   onRestore={openRestore}
                   more={backupMore}
                   testID={id}
                 />
-              }
+              ) : undefined}
             >
               <DeploymentBackupControls operations={backupOperations} facts={facts}
                 machineName={machineName} testID={id} onRebindManagedDatabase={rebindManagedDatabase} />
-              {actions && target ? <DeploymentVaultPhraseRow configuration={backupConfiguration} machineId={target.machineId}
+              {canOperateBackups && actions && target ? <DeploymentVaultPhraseRow configuration={backupConfiguration} machineId={target.machineId}
                 machineName={machineName(target.machineId)} lifetime={lifetime} facts={facts} presented={presented} testID={id} /> : null}
             </ItemGroup>
           ) : null}
@@ -974,6 +987,11 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
   [props.lifetime.scope.serverId, controllerMachineId]);
   const link = detail.runtimeTargetLink;
   const member = link?.targetKind === 'ownServer' ? link.members[0] : undefined;
+  const sharedDestination = useServerScopedMachine(
+    machineScope?.serverId,
+    chosen ? null : member?.machineId,
+    machine => machine?.isShared === true,
+  );
   const definition = detail.content?.definition;
   const { setChrome, onClose } = props;
   const router = useRouter();
@@ -1001,6 +1019,7 @@ function DeploymentAddSheetContent(props: AddSheetProps & Readonly<{
     return (
       <View testID="project-deployments.add.choose" style={deploymentSheetStyles.body}>
         {props.managedEntry}
+        {sharedDestination ? <RequesterDisclosureLine machine={props.machineName(member.machineId)} /> : null}
         <StoreRegistryItemPicker presented lifetime={props.lifetime} initialFilters={props.catalogFilters} onSelect={select}
           machine={machineScope}
           testID="project-deployments.add.picker" />

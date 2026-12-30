@@ -2,7 +2,7 @@ import * as zMini from '../../zodRuntimePolicy.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
-import { WorkspaceFileOpenInputSchema } from '../../actions/workspaceActionFamily.js';
+import { WorkspaceFileOpenOptionsV1Schema } from '../../workspaces/workspaceFileOpenOptionsV1.js';
 import { ScmReviewComparisonSelectorSchema } from '../../scm/diffSummaryResult.js';
 import { WorkspaceAddressV2Schema } from '../../workspaces/workspaceRefV1.js';
 import { PROJECT_PAGES } from '../../workspaces/projectPagesV1.js';
@@ -33,8 +33,8 @@ export const PluginUiNewSessionSeedOriginV1Schema = lazyZodSchema(() => z.strict
   resource: z.optional(z.discriminatedUnion('kind', [
     z.strictObject({ kind: z.literal('file'), path: z.string().check(z.minLength(1)), anchor: z.optional(OriginFileAnchorV1Schema),
       anchorSource: zMini.optional(WorkspaceAnchorSourceV1Schema),
-      view: WorkspaceFileOpenInputSchema.shape.view, viewer: WorkspaceFileOpenInputSchema.shape.viewer,
-      blame: WorkspaceFileOpenInputSchema.shape.blame, rootPath: WorkspaceFileOpenInputSchema.shape.rootPath,
+      view: WorkspaceFileOpenOptionsV1Schema.shape.view, viewer: WorkspaceFileOpenOptionsV1Schema.shape.viewer,
+      blame: WorkspaceFileOpenOptionsV1Schema.shape.blame, rootPath: WorkspaceFileOpenOptionsV1Schema.shape.rootPath,
       openAs: z.optional(z.enum(['preview', 'pinned'])), changes: z.optional(ScmReviewComparisonSelectorSchema) }),
     z.strictObject({ kind: z.literal('commit'), sha: z.string().check(z.trim(), z.minLength(1)) }),
   ])),

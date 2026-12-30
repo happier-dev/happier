@@ -1,4 +1,6 @@
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { presetNamesAgentProgram, readAiLaunchProfileEnabledV1 } from '@happier-dev/protocol/profiles/read';
+import { readLaunchValuesPresetIdV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { hasInstalledRuntimeAccountCustody } from '@/daemon/lifecycle/requesterWorkAttribution';
 import { readAgentSessionCloudLaunchV1, readRetainedProviderSessionIdV1 } from '@happier-dev/protocol/runtime';
 import { accountSettingsParse, readCrewRecipientChoicesForIdV1 } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -24,20 +26,23 @@ import { basename } from 'node:path';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { openSandboxCopySource } from './prepareEnrolledSessionProjectFiles';
-import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
-import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { incompatibleSessionSpawnTarget, projectMachineReachSpawnRefusal, projectRequesterSessionSpawnDispatchFailure, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
+import { SessionInitialAccessIneligibleSubjectsV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
 import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
 import { AgentStartRefusalV1Schema } from '@happier-dev/protocol/account/settings/admitAgentStartV1';
 import type { SessionFollowSourceKeyPreparationResultV1, ActionExecutorDeps, ActionExecutorContext, SessionSpawnNewResultV1, SessionCreationTargetPreparationRequestV1, SessionCreationTargetPreparationResultV1 } from '@happier-dev/protocol';
+import type { SessionBirthMemoryV1 } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { buildAcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeSessionCreationOrganizationPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
+import { readAdmittedHelperQuietInterval } from '@/agent/runtime/bridges/executionRun/resolveHelperQuietInterval';
 import type { buildSessionCreationCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
-import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
-import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
+import { isDiscussionCrewParticipantLaunch, projectDiscussionModelParticipantLaunchV1, type DiscussionReservedParticipantLaunchV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
+import { readSessionCreationTargetPreparationResultV1, projectSessionCreationTargetPreparationRpcFailureV1, buildSessionCreationDirectoryPreflightRequestV1, needsSessionCreationDirectoryApprovalPreflightV1, projectSessionCreationDirectoryApprovalV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { SessionAuthoringTerminalV1Schema } from '@happier-dev/protocol/sessions/authoring/creationFieldsV1';
 import { projectSessionAuthoringTerminalForSpawn, projectSessionAuthoringWindowsForSpawn } from '@/terminal/runtime/terminalConfig';
 import { normalizeSpawnSessionErrorDetail, SessionCreationTerminalSpawnErrorDetailSchema, SPAWN_SESSION_ERROR_DETAIL_KINDS, isSessionCreationCorrespondenceConflictSpawnErrorDetail, isSessionCreationOrganizationInvalidSpawnErrorDetail } from '@happier-dev/protocol/spawnSession';
@@ -66,9 +71,10 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptio
 import { measureSessionLaunchPhase } from './sessionLaunchTiming';
 import { readProvenLimitedApiToken } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { listRequesterRoleIdsV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createRoleLeftOutFailureV1, listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
@@ -76,7 +82,7 @@ import type { projectSessionSpawnFailure } from '@/session/creation/projectSessi
 import type { dispatchRequesterSessionSpawnNewRpc, readMachineRpcRequestDisposition } from '@/session/transport/rpc/machineRpc';
 import type { resolveLiveDaemonControlTargetForServer } from '@/daemon/multiDaemon';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { type RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { CliMachineActionCall } from '@/session/actions/cliActionDeps/machineTransport';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
@@ -88,13 +94,13 @@ import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/boot
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLoader,
-  readSessionCreationAccountSettingsContext, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
+  readSessionCreationAccountSettingsContext, readSessionCreationLaunchPreset, readSessionCreationPoolAuthoring } from './cliManagedSessionDefaultsContext';
 import type { ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
 import type { ListSessionSpawnConnectedServices } from './prepareSessionSpawnInput';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
-import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from './resolveSessionSpawnMultiProviderPool';
+import { resolveSessionSpawnMultiProviderPool, type MultiProviderPoolLaunchRoute } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { MultiProviderPoolLaunchAccountAdmission } from './admitMultiProviderPoolLaunchRoute';
 import type { SessionSpawnIsolationDecision } from './resolveSessionSpawnManagedDefaults';
 
@@ -115,7 +121,7 @@ type SpawnIsolationContext = ActionExecutorContext & Readonly<{
 
 export function createCliSpawnActionDeps(
   params: CliActionDepsParams,
-  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, prepareSessionInitialAutomations }: Readonly<{
+  { callMachineAction, isSameActionHomeId, machineReferenceServerUrl, normalizeStringValue, prepareAccountRoleOverrides, prepareSourceKeyAfterCommit, projectHomeId, readAccountRoleOverrides, readAdmittedCrewLeadMemory, readMachineAgentProjection, readRecord, readRoleSources, resolveServerRequestHeaders, roleSettingsProvider, spawnConnectedServicesList, prepareSessionInitialAutomations }: Readonly<{
     callMachineAction: CliMachineActionCall;
     isSameActionHomeId: (serverId: string) => boolean;
     machineReferenceServerUrl: string;
@@ -130,6 +136,8 @@ export function createCliSpawnActionDeps(
   }>) => Promise<SessionFollowSourceKeyPreparationResultV1>;
     projectHomeId: string;
     readAccountRoleOverrides: () => AccountRoleOverridesReadV1 | Readonly<{ status: 'unavailable'; reason: string }>;
+    readAdmittedCrewLeadMemory: (context: ActionExecutorContext) =>
+      Promise<SessionBirthMemoryV1 | undefined>;
     readMachineAgentProjection: ReadMachineAgentProjection;
     readRecord: (value: unknown) => Record<string, unknown>;
     readRoleSources: RoleSourceReader;
@@ -246,9 +254,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
     const directTargetTransport = params.sessionSpawnDirectTargetTransport?.machineId === input.executionTarget.machineId
       ? params.sessionSpawnDirectTargetTransport : undefined;
 
+    const directoryPreflight = needsSessionCreationDirectoryApprovalPreflightV1(input);
     let rawPreparedTarget: unknown;
     try {
-      rawPreparedTarget = directTargetTransport && !needsSessionCreationDirectoryApprovalPreflightV1(input)
+      rawPreparedTarget = directTargetTransport && !directoryPreflight
         ? await directTargetTransport.prepare(
           {
             directory: input.directory,
@@ -263,11 +272,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             machineId: input.executionTarget.machineId,
             exactMachine: true,
             ...(input.context ? { context: input.context, effectActionId: 'session.spawn_new' } : {}),
-            method: needsSessionCreationDirectoryApprovalPreflightV1(input)
+            method: directoryPreflight
               ? RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT : RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE,
             request: {
-              directory: input.directory,
-              ...(needsSessionCreationDirectoryApprovalPreflightV1(input) ? { prepareAgentIsolationMember: true as const } : {}),
+              ...(directoryPreflight
+                ? buildSessionCreationDirectoryPreflightRequestV1(input.directory) : { directory: input.directory }),
               ...(input.sessionCreationTag ? { sessionCreationTag: input.sessionCreationTag } : {}),
               ...(input.checkoutCreationDraft !== undefined
                 ? { checkoutCreationDraft: input.checkoutCreationDraft }
@@ -275,7 +284,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             },
             ...(input.signal ? { signal: input.signal } : {}),
             // A person's first start can ask for the administrator password. Their answer ends that wait.
-            ...(needsSessionCreationDirectoryApprovalPreflightV1(input) ? { timeoutMs: null } : {}),
+            ...(directoryPreflight ? { timeoutMs: null } : {}),
+            // Only the read can reattach, and only while the admitted Workflow start is live.
+            ...(directoryPreflight && input.signal && input.context?.admittedWorkflowStepStart === SESSION_SPAWN_NEW_ACTION_ID_V1
+              ? { reattachOnReconnect: true as const }
+              : {}),
           });
     } catch (error) {
       if (input.signal?.aborted) {
@@ -286,12 +299,6 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       }
       const refusal = projectSessionCreationTargetPreparationRpcFailureV1(error);
       if (refusal) return { ok: false, result: refusal };
-      if (isRpcMethodNotAvailableError(error) || isRpcMethodNotFoundError(error)) {
-        return {
-          ok: false,
-          result: incompatibleSessionSpawnTarget('target_preparation_rpc_unavailable'),
-        };
-      }
       const [{ MachineRpcTargetNotCurrentError }, { projectSessionSpawnFailure }] = await Promise.all([
         import('@/session/transport/rpc/machineRpc'), import('./projectSessionSpawnFailure'),
       ]);
@@ -463,6 +470,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         import('@/session/services/spawnConnectedServicesDefaults'), import('./resolveSessionCreationAgentTarget'),
       ]);
       const poolAuthoring = readSessionCreationPoolAuthoring(input.context?.sessionCreationDefaults);
+      const scopedStart = input.context?.scopedRequesterSessionStart;
+      const scopedSessionSource = scopedStart && params.externalActionMachineInstallationId && params.externalActionMachineRequestPrivateKey
+        ? { machineId: scopedStart.sourceMachineId, origin: scopedStart.origin, installationId: params.externalActionMachineInstallationId,
+          privateKey: params.externalActionMachineRequestPrivateKey } : undefined;
+      if (scopedStart && !scopedSessionSource) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
       const reviewedOpinionSpawn = input.context?.externalActionExecutionAuthorization?.binding.actionId === 'discussion.second_opinion.start';
       const providerSelection = input.configuration?.providerSessionResume;
       const retainedProviderId = readRetainedProviderSessionIdV1(providerSelection);
@@ -482,9 +494,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           try {
             const { dispatchRequesterSessionSpawnNewRpc } = await import("@/session/transport/rpc/machineRpc");
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
-              context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+              context: input.context, readAdmittedCrewLeadMemory, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
               ...(needsTargetAction || copiesSession ? { requireTargetAction: true } : {}),
               ...(copiesSession ? { copiesSession } : {}),
+              ...(scopedSessionSource ? { scopedSessionSource } : {}),
               ...(params.followAdmittedStartSignIn ? { followAdmittedStartSignIn: params.followAdmittedStartSignIn } : {}),
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
               ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
@@ -496,13 +509,11 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             });
             if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
           } catch (error) {
-            const errorCode = input.signal?.aborted ? 'cancelled' : 'target_unavailable';
-            return { ok: false, errorCode, error: errorCode,
-              failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
+            return projectRequesterSessionSpawnDispatchFailure(error, input.signal);
           }
         }
       }
-      if (needsTargetAction || copiesSession) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
+      if (needsTargetAction || copiesSession || scopedStart) return incompatibleSessionSpawnTarget('session_spawn_protocol_unavailable');
       const preparedPreset = await readPreparedPresetPlacement(input.context);
       if (preparedPreset?.placement.kind === 'remote') {
         const context = input.context;
@@ -621,13 +632,25 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
       const inPlaceWorkspace = inPlaceSelection?.workspace;
       const sessionCreationTag = birthContext?.sessionCreationTag ?? requestedSessionCreationTag;
       const startAuthorization = context?.externalActionExecutionAuthorization;
+      const startsForAnotherAccount = startAuthorization !== undefined
+        && startAuthorization.binding.accountId !== startAuthorization.binding.custodianAccountId;
       const authorizedFirstInputTag = startAuthorization?.binding.verifiedPresentSessionSpawnCreationTag;
       const initialInputAuthorization = authorizedFirstInputTag && authorizedFirstInputTag === sessionCreationTag
         && startAuthorization?.binding.machineId === executionTarget.machineId ? startAuthorization : undefined;
       let initialSessionRolesV1 = birthContext?.initialSessionRolesV1 ?? requestedInitialSessionRolesV1;
       let configurationSnapshot = requestedConfigurationSnapshot;
+      // A forwarded Start carries the admitted row and its authored IDs. Home
+      // matches those IDs to the slot and keeps the slot's original display.
+      const startedCrewRow = requestedInitialSessionRolesV1?.startedCrewRow;
+      const crewLaunch: DiscussionReservedParticipantLaunchV1 | undefined =
+        discussionParticipant && input.crewId && input.crewRowId && startedCrewRow?.crewName !== undefined
+          && startedCrewRow.rowId === input.crewRowId
+          ? { kind: 'crew_member', crewId: input.crewId, crewRowId: input.crewRowId,
+              display: { name: startedCrewRow.title, agentIdentity: originalAgentTarget.identity } }
+          : undefined;
       const discussionParticipantLaunch = discussionParticipant
-        ? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
+        ? isDiscussionCrewParticipantLaunch(admittedDiscussionLaunch) ? admittedDiscussionLaunch
+          : crewLaunch ?? admittedDiscussionLaunch ?? projectDiscussionModelParticipantLaunchV1(input)
         : undefined;
       const sessionAllowedTools = allowedTools ?? configurationSnapshot?.allowedTools;
       const sessionUnlistedTools = unlistedTools ?? configurationSnapshot?.unlistedTools;
@@ -774,7 +797,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         && installedRestrictedScope?.managedEnrollment
         && restrictedSpawnAuthorization?.binding.accountEncryptionMode === 'e2ee'
         && !restrictedSpawnAuthorization.binding.enrolledWorkflowRunStep
-        && restrictedSpawnAuthorization.binding.accountId === restrictedSpawnAuthorization.binding.custodianAccountId) {
+        && !startsForAnotherAccount) {
         // This guest holds its exact enrolled computer and the signed Start. Home checks the live row at Session birth.
         if (managedCreation.homeId !== installedRestrictedScope.homeId
           || managedCreation.managedId !== installedRestrictedScope.managedEnrollment.managedId) {
@@ -1006,7 +1029,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         try {
           const { dispatchRequesterSessionSpawnNewRpc } = await import('@/session/transport/rpc/machineRpc');
           const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: defaultsCredentials,
-            input: input.admittedInput, context, serverId: executionTarget.serverId, serverUrl: machineReferenceServerUrl,
+            input: input.admittedInput, context, readAdmittedCrewLeadMemory, serverId: executionTarget.serverId, serverUrl: machineReferenceServerUrl,
             serverIdentityId: params.serverIdentityId ?? context?.serverIdentityId,
             poolAuthoring: { ...poolAuthoring, executionTarget, creationKey: input.creationKey,
               multiProviderPoolId: poolSelection.pool.id },
@@ -1014,8 +1037,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           if (dispatched) return dispatched.ok ? dispatched.result : dispatched;
         } catch (error) {
           signal?.throwIfAborted();
-          return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
-            failureCause: projectActionFailureCauseV1(error, 'session.requester_dispatch') };
+          return projectRequesterSessionSpawnDispatchFailure(error);
         }
         return poolRefusal('multi_provider_pool_launch_admission_unavailable');
       }
@@ -1127,8 +1149,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           sessionSource: selectedRuntimeSource?.descriptor.agent.source === 'cloud'
             || birthContext?.runtimeDescriptorV1?.agent.source === 'cloud' ? 'cloud' : 'local',
           get accountSettings() { return defaultsCustody?.settingsWithheld ? null : defaultsSettings; },
-          openedMachineMetadata, startContext: context, admittedInput: input.admittedInput,
+          rawAccountSettings: defaultsCustody?.settingsWithheld ? undefined : defaultsSnapshot?.rawSettings,
+          openedMachineMetadata, startContext: context, admittedInput: input.admittedInput, helperSessionBirth: manager !== undefined,
           ...(context?.sessionCreationDefaults ? { capturedContext: context.sessionCreationDefaults.context,
+            preparedQuietReport: context.sessionCreationDefaults.quietReport,
             authoredChoices: context.sessionCreationDefaults.authoredChoices,
             unavailableDefaults: context.sessionCreationDefaults.unavailableDefaults } : {}),
           ...(birthContext?.sessionPlacement ? { admittedWorkflowPlacement: birthContext.sessionPlacement } : {}),
@@ -1248,7 +1272,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const carrier = startAuthorization && readRestrictedSessionBirthCarrier(startAuthorization);
         // Another person's start without Roles never takes this computer's Account's in their place.
         const brought: RequesterRolesV1 | undefined = (startAuthorization && readStartRoles(startAuthorization))
-          ?? (restrictedSpawnAuthorization && restrictedSpawnAuthorization.binding.accountId !== restrictedSpawnAuthorization.binding.custodianAccountId
+          ?? (restrictedSpawnAuthorization && startsForAnotherAccount
             ? { changes: { status: 'ready', overrides: {} }, own: { status: 'ready', entries: [] }, leftOut: [] } : undefined);
         // Without that person's sign-in it brings only the Role it starts with.
         if (brought && !carrier?.birth.credentials && listRequesterRoleIdsV1(brought).some(id => id !== roleId)) {
@@ -1270,6 +1294,23 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { ok: false, errorCode: code, error: code };
         }
         initialSessionRolesV1 = { roleId, overrides: {}, sessionRoles: roles, notes: '' };
+      }
+      if (initialSessionRolesV1?.crew && startsForAnotherAccount && startAuthorization
+        && readRestrictedSessionBirthCarrier(startAuthorization)?.birth.credentials) {
+        const brought = readStartRoles(startAuthorization);
+        const overrides = brought && readRequesterRoleOverridesV1(brought);
+        if (brought && overrides?.status === 'ready') {
+          const roles = resolveRolesSnapshotV1({ roleSourceInventory: readRequesterRoleSourcesV1(brought),
+            settingsOverrides: overrides.overrides,
+            defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+              ...(modelSelection?.ref.modelId ? { modelId: modelSelection.ref.modelId } : {}) },
+          });
+          const sessionRoles = { ...initialSessionRolesV1.sessionRoles };
+          for (const { roleId: memberRoleId } of selectSessionCrewRowsV1(initialSessionRolesV1)) {
+            if (memberRoleId && Object.hasOwn(roles, memberRoleId)) sessionRoles[memberRoleId] = roles[memberRoleId];
+          }
+          initialSessionRolesV1 = { ...initialSessionRolesV1, sessionRoles };
+        }
       }
       if (signal?.aborted) {
         return { type: 'error', code: 'cancelled', retryable: true };
@@ -1372,7 +1413,28 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         });
         if (setupFailure) return setupFailure;
       }
-      const agentReadiness = await prepareSessionAgentReadiness({
+      const launchPresetId = !selectedRuntimeSource && agentTarget.definitionId === undefined
+        ? readLaunchValuesPresetIdV1({ profileId, admittedPreset: context?.admittedPresetSecretBindingsV1 })
+        : undefined;
+      let useOrdinaryAgentReadiness = true;
+      if (launchPresetId) {
+        const supplied = (restrictedSpawnAuthorization && readAdmittedSessionStartValues(restrictedSpawnAuthorization)?.launchProfile)
+          ?? readSessionCreationLaunchPreset(context?.sessionCreationDefaults);
+        let preset = supplied?.id === launchPresetId ? supplied : undefined;
+        if (!preset && operation && !restrictedSpawnAuthorization) {
+          const { readAccountLaunchProfiles, ProfileCatalogUnavailableError } = await import('@/settings/profiles/readProfilesFromAccountSettings');
+          const profiles = await readAccountLaunchProfiles(defaultsContext?.settings, defaultsCredentials, signal, undefined, operation)
+            .catch(error => {
+              if (error instanceof ProfileCatalogUnavailableError && !signal?.aborted) return undefined;
+              throw error;
+            });
+          preset = profiles?.visibleProfiles.find(profile => profile.id === launchPresetId
+            && readAiLaunchProfileEnabledV1(profile, profiles.enabledByProfileId));
+        }
+        // The target launch owns validation, including a missing Preset or program.
+        useOrdinaryAgentReadiness = preset !== undefined && !presetNamesAgentProgram(preset, resolvedAgentTarget.agentId);
+      }
+      const agentReadiness = useOrdinaryAgentReadiness ? await prepareSessionAgentReadiness({
         machineId: executionTarget.machineId, serverId: executionTarget.serverId, agentId: resolvedAgentTarget.agentId,
         ...(selectedRuntimeSource ? { sessionSource: 'cloud' } : {}),
         ...(selectedRuntimeSource?.cloudCredentialPurpose ? { cloudCredentialPurpose: selectedRuntimeSource.cloudCredentialPurpose } : {}),
@@ -1380,7 +1442,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         ...(input.agentInstallConsent === undefined ? {} : { consent: input.agentInstallConsent }),
         ...(normalizedActionRequestId ? { requestId: normalizedActionRequestId } : {}),
         invoke: input.invokeAgentReadinessAction, ...(signal ? { signal } : {}),
-      });
+      }) : null;
       if (agentReadiness && 'result' in agentReadiness) return agentReadiness.result;
       const initialTriggerPreparationState: { failure?: unknown } = {};
       let cleanupInitialTriggerCustody: (() => Promise<void>) | undefined;
@@ -1671,6 +1733,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         // The owner allowed this start. This computer makes the Session with its own sign-in. The call itself has no Account
         // keys: what it names was read without them above, or refused.
         const startCredentials = limitedToken && params.installedCredentials ? params.installedCredentials : requesterCredentials;
+        const crewLeadMemoryEnabled = startsForAnotherAccount
+          ? readAdmittedSessionStartValues(startAuthorization)?.crewLeadMemoryEnabled : undefined;
         const created = await createSpawnedSession({
           ...(context?.operationAcceptance?.actionId === 'session.spawn_new'
             && context.operationAcceptance.previousSessionCreationFailure
@@ -1680,6 +1744,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           credentials: startCredentials,
           ...(admittedRequester ? { admittedAccount: admittedRequester } : {}),
           ...(launchOperationId ? { launchOperationId } : {}),
+          ...(crewLeadMemoryEnabled !== undefined ? { admittedCrewLeadMemoryEnabled: crewLeadMemoryEnabled } : {}),
           ...(requesterHttpAuthorization ? { authorizeRequest: requesterHttpAuthorization } : {}),
           ...(accountEncryptionCurrentness !== undefined ? { accountEncryptionCurrentness } : {}),
           serverId: executionTarget.serverId,
@@ -1693,7 +1758,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(managedDirectorySeed ? { managedDirectorySeed } : {}),
           ...(initialAccess !== undefined ? { initialAccess } : {}),
           ...(prepareInitialTriggers ? { prepareInitialTriggers } : {}),
-          ...((promptStack?.length ?? 0) > 0 ? { preparePromptStack: async () => {
+          // The requester's device already prepared the attachments for a cross-Account start.
+          ...(!startsForAnotherAccount && (promptStack?.length ?? 0) > 0 ? { preparePromptStack: async () => {
             const { resolveCliPromptStackSystemAppendBlocks } = await import("@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks");
             await resolveCliPromptStackSystemAppendBlocks({ surface: 'coding', sessionEntries: promptStack,
               credentials: params.credentials, serverId: executionTarget.serverId, ...(memoryEnabled !== undefined ? { memoryEnabled } : {}),
@@ -1701,7 +1767,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           } } : {}),
           ...(initialSessionRolesV1 !== undefined ? { initialSessionRolesV1 } : {}),
           ...(manager !== undefined ? { manager: isUnapprovedWorkForAnotherPersonV1(context)
-            ? { ...manager, setByAnotherPerson: true } : manager } : {}),
+            ? { ...manager, setByAnotherPerson: true } : manager,
+            readAdmittedHelperQuietInterval: () => readAdmittedHelperQuietInterval(defaults.quietReport) } : {}),
           ...(selectedPrimaryTeamId !== undefined ? { primaryTeamId: selectedPrimaryTeamId } : {}),
           ...(resolvedTeamCredentialBindings !== undefined
             ? { teamCredentialBindings: resolvedTeamCredentialBindings }
@@ -1731,6 +1798,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           ...(placementOrigin && placementOriginSupported ? { placementOrigin } : {}),
           ...(managedTargetPlacement ? { managedTargetPlacement } : {}),
           ...(authoringOrigin !== undefined ? { authoringOrigin } : {}),
+          ...(context?.sessionCreationDefaults?.startProvenance ? { startProvenance: context.sessionCreationDefaults.startProvenance } : {}),
           ...(resolvedModelSelection ? { modelSelection: resolvedModelSelection } : {}),
           ...(profileId ? { profileId } : {}),
           ...(profileId && input.admittedInput?.profileRevision ? { profileRevision: input.admittedInput.profileRevision } : {}),
@@ -1941,7 +2009,18 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             errorMessage: readRecord(error).message, errorDetail: busy });
         }
         const initialAccessFailure = projectSessionInitialAccessEnvelopeHostErrorResult(error);
-        if (initialAccessFailure) return initialAccessFailure;
+        if (initialAccessFailure) {
+          if (initialAccessFailure.code === 'session_access_subject_ineligible') {
+            const ineligibleSubjects = SessionInitialAccessIneligibleSubjectsV1Schema.safeParse(
+              details.ineligibleSubjects ?? spawnResponse.ineligibleSubjects,
+            ).data;
+            if (ineligibleSubjects) {
+              return { ...projectSessionSpawnNewRefusalFailureV1(initialAccessFailure),
+                details: { ...initialAccessFailure, ineligibleSubjects } };
+            }
+          }
+          return initialAccessFailure;
+        }
         const reachRefusal = projectMachineReachSpawnRefusal(error);
         if (reachRefusal) return reachRefusal;
         const accessRefusal = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED);

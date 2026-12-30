@@ -513,7 +513,7 @@ describe('HubSetupSection on Home (tiles)', () => {
             await screen.pressByTestIdAsync('hub-setup.startMachine.action');
             expect(pushed).toEqual(['/settings/machines/this-computer']);
         } finally {
-            publishLocalDaemonStatus(runner, previous);
+            publishLocalDaemonStatus(runner, previous ?? { serviceInstalled: false, daemonRunning: false });
         }
     });
 

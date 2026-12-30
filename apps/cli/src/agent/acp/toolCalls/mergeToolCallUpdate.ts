@@ -284,19 +284,33 @@ export function mergeAcpToolObservation(
         changed = !record.hasRawInput || changed;
         record.hasRawInput = true;
     }
-    if (hasOwn(patch, 'rawOutput') && patch.rawOutput !== undefined) {
+    const hasContentUpdate = hasOwn(patch, 'content') && patch.content !== undefined;
+    const nextContent = patch.content ?? undefined;
+    const emptyContent = nextContent?.length === 0;
+    const hadPendingCommandContent = hasContentUpdate && record.contentReportedWhilePending
+        && (emptyContent || patch.rawOutput === undefined)
+        && splitAcpCommandContent(snapshotAcpToolCall(record)) !== null;
+    // The legacy adapter can forward the empty content array itself as output.
+    const rawOutput = hadPendingCommandContent && emptyContent && patch.rawOutput === nextContent
+        ? undefined : patch.rawOutput;
+    if (hasOwn(patch, 'rawOutput') && rawOutput !== undefined) {
         if (record.payloadCompacted && record.rawOutput === undefined && record.rawOutputDigest !== undefined) {
-            if (fingerprintAcpPayload(patch.rawOutput) !== record.rawOutputDigest) {
-                record.rawOutput = patch.rawOutput;
+            if (fingerprintAcpPayload(rawOutput) !== record.rawOutputDigest) {
+                record.rawOutput = rawOutput;
                 record.rawOutputDigest = undefined;
                 changed = true;
             }
         } else {
-            changed = assignIfChanged(record, 'rawOutput', patch.rawOutput) || changed;
+            changed = assignIfChanged(record, 'rawOutput', rawOutput) || changed;
             record.rawOutputDigest = undefined;
         }
         changed = !record.hasRawOutput || changed;
         record.hasRawOutput = true;
+    } else if (hadPendingCommandContent && record.hasRawOutput && valuesEqual(record.rawOutput, record.content)) {
+        record.hasRawOutput = false;
+        record.rawOutput = undefined;
+        record.rawOutputDigest = undefined;
+        changed = true;
     }
     if (hasOwn(patch, 'error') && patch.error !== undefined) {
         if (record.payloadCompacted && record.error === undefined && record.errorDigest !== undefined) {
@@ -321,9 +335,8 @@ export function mergeAcpToolObservation(
         }
     }
 
-    if (hasOwn(patch, 'content') && patch.content !== undefined) {
-        const nextContent = patch.content === null ? undefined : patch.content;
-        // An approval changes the status without re-reporting the pending description.
+    if (hasContentUpdate && !(hadPendingCommandContent && emptyContent)) {
+        // An empty command update carries no new context to replace the pending description.
         changed = assignIfChanged(record, 'contentReportedWhilePending',
             nextContent !== undefined && record.status === 'pending' ? true : undefined) || changed;
         if (record.payloadCompacted && record.content === undefined && record.contentDigest !== undefined) {

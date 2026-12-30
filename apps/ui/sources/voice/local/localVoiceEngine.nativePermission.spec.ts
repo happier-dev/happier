@@ -13,6 +13,7 @@ import {
   applyLocalVoiceSessionAgentState,
   readLocalVoiceHttpRequests, setLocalVoiceHttpResponder, localVoiceSpeechOutputBoundary, flushMicrotasks,
   emitSpeechRecEvent, setPlatformOs, speechRecStart, speechRecStop,
+  emitAudioStreamEvent, LOCAL_VOICE_STT_PACK_ID, sherpaStreamingFinish, sherpaStreamingPushFrame,
 } from './localVoiceEngine.testHarness';
 
 const createMicVad = vi.hoisted(() => vi.fn(async () => ({ start() {}, pause() {} })));
@@ -61,6 +62,7 @@ describe('native Voice permission input', () => {
 
   it.each<{
     answer: string;
+    sherpa?: 'empty' | 'final';
     offeredRule?: boolean;
     choiceId?: string;
     readback?: string;
@@ -79,10 +81,13 @@ describe('native Voice permission input', () => {
       finishAfterSpeech?: boolean;
       early?: boolean;
       interim?: boolean;
+      cough?: boolean;
       timings?: Readonly<{ audioStartMs: number; speechStartMs: number; finalMs: number }>;
     };
   }>([
     { answer: 'Yes', offeredRule: false, choiceId: 'accept' },
+    { answer: 'Yes', sherpa: 'empty' },
+    { answer: 'Yes', sherpa: 'final', choiceId: 'accept' },
     { answer: 'Yes, this once', offeredRule: true, choiceId: 'accept' },
     { answer: 'For this Session', offeredRule: true, choiceId: 'acceptForSession', readback: 'Allowed for this session.' },
     { answer: 'Always allow', offeredRule: true, choiceId: 'execpolicy:2', readback: 'Saved for future requests.', rule: 'printf saved-prefix' },
@@ -108,10 +113,11 @@ describe('native Voice permission input', () => {
       interruptions: true, during: true, finishAfterSpeech: true } },
     { answer: 'Yes', browser: { label: 'duplex early speech finalized after the question', assets: true,
       interruptions: true, early: true } },
+    { answer: 'Yes', choiceId: 'accept', browser: { label: 'after a cough', assets: true, cough: true } },
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'hands-free without VAD assets' } },
     { answer: 'Yes', choiceId: 'accept', browser: { label: 'tap to talk with VAD assets', assets: true, manual: true, end: true } },
-  ])('handles device recognition of $answer ($retainedAgent, lasting offer: $offeredRule, $browser.label)', async ({
-    answer, offeredRule, choiceId, readback, rule, shareDetails = true, retainedAgent, retainedResponse, browser,
+  ])('handles device recognition of $answer ($retainedAgent, lasting offer: $offeredRule, $browser.label, Sherpa: $sherpa)', async ({
+    answer, sherpa, offeredRule, choiceId, readback, rule, shareDetails = true, retainedAgent, retainedResponse, browser,
   }) => {
     const storage = await getStorage();
     const { settings, sessions } = storage.getState();
@@ -129,7 +135,9 @@ describe('native Voice permission input', () => {
       providers: { ...settings.voice.providers, local_conversation: { schemaVersion: 1,
         config: { ...config, conversationMode: 'agent', agent: { ...config.agent, prewarmOnConnect: false },
           handsFree: { ...config.handsFree, enabled: !!browser && !browser.manual },
-          stt: { ...config.stt, provider: 'device' }, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true,
+          stt: { ...config.stt, provider: sherpa ? 'local_neural' : 'device',
+            ...(sherpa ? { localNeural: { assetId: LOCAL_VOICE_STT_PACK_ID, language: 'en', execution: 'device' } } : {}),
+          }, tts: { ...config.tts, provider: 'device', autoSpeakReplies: true,
             bargeInEnabled: browser?.interruptions ?? false } } } },
     } } });
     speechRecStart.mockImplementation(() => emitSpeechRecEvent('audiostart'));
@@ -224,11 +232,23 @@ describe('native Voice permission input', () => {
         if (!browser.interruptions) expect(speechRecStart.mock.calls.length).toBeGreaterThan(recognitionStartsAtPlayback);
         expect(createMicVad).toHaveBeenCalled();
         if (timings) await new Promise(resolve => setTimeout(resolve, timings.speechStartMs));
+        if (browser.cough) {
+          emitSpeechRecEvent('speechstart');
+          emitSpeechRecEvent('nomatch');
+          await listening();
+        }
         if (!browser.early) emitSpeechRecEvent('speechstart');
         if (browser.interim) emitSpeechRecEvent('result', { isFinal: false, results: [{ transcript: 'Yes', confidence: 0.9 }] });
         if (timings) await new Promise(resolve => setTimeout(resolve, timings.finalMs));
       }
-      hear(answer);
+      if (sherpa) {
+        sherpaStreamingPushFrame.mockResolvedValueOnce({ text: answer, isEndpoint: false });
+        sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: sherpa === 'final' ? answer : '' });
+        emitAudioStreamEvent('audioFrame', { streamId: 'audio-stream-1', pcm16leBase64: 'AA==', sampleRate: 16_000, channels: 1 });
+        await waitForLocalVoiceBoundaryEvent('native-frame');
+      } else {
+        hear(answer);
+      }
       if (browser?.finishAfterSpeech) playback();
       if (browser?.end) emitSpeechRecEvent('end');
       if (browser?.early) {
@@ -243,6 +263,7 @@ describe('native Voice permission input', () => {
       } else {
         await vi.waitFor(() => expect(permissionCalls()).toHaveLength(1), { timeout: 7_000 });
       }
+      if (sherpa) expect(sherpaStreamingFinish).toHaveBeenCalledTimes(1);
       const acknowledgement = expoSpeechSpeak.mock.calls.at(-1)?.[0];
       if (readback) expect(acknowledgement).toContain(readback);
       if (rule) expect(acknowledgement).toContain(rule);
@@ -258,7 +279,7 @@ describe('native Voice permission input', () => {
       }
       expect(permissionCalls()).toEqual([expect.objectContaining({ sessionId: requestSessionId,
         payload: expect.objectContaining({ id: 'terminal-request', nativeChoice: { requirementId: choices.requirementId, choiceId } }) })]);
-      if (answer !== 'Yes' || browser) return;
+      if (answer !== 'Yes' || browser || sherpa) return;
       await listening();
       hear(answer);
       const repeated = commit();
@@ -483,11 +504,12 @@ describe('native Voice permission input', () => {
   });
 
   it.each([
-    { answer: "No, don't run it", nextRequest: false },
-    { answer: 'NO DO NOT RUN IT I', nextRequest: false },
-    { answer: 'Yes.', nextRequest: true },
+    { answer: "No, don't run it", nextRequest: false, reuseId: false },
+    { answer: 'NO DO NOT RUN IT I', nextRequest: false, reuseId: false },
+    { answer: 'Yes.', nextRequest: true, reuseId: false },
+    { answer: 'Yes.', nextRequest: true, reuseId: true },
   ])(
-    'settles the exact read-out request with delayed sync before a second request ($answer, next=$nextRequest)', async ({ answer, nextRequest }) => {
+    'settles the exact read-out request with delayed sync before a second request ($answer, next=$nextRequest, reuse=$reuseId)', async ({ answer, nextRequest, reuseId }) => {
       const storage = await getStorage();
       const state = storage.getState();
       const config = readLocalConversationVoiceSettings(state.settings.voice);
@@ -517,18 +539,20 @@ describe('native Voice permission input', () => {
         agentStateVersion: (session.agentStateVersion ?? 0) + 1,
         updatedAt: Math.max(Date.now(), session.updatedAt + 1),
         agentState: { requests: { 'native-write': { kind: 'permission', tool: 'Write',
-          arguments: { file_path: '/tmp/native-voice-test' }, createdAt: Date.now(), nativeChoices: codexChoices } } },
+          arguments: { file_path: '/tmp/native-voice-test' }, createdAt: Date.now(), nativeChoices: codexChoices,
+          ...(reuseId ? { turnId: 'first-turn' } : {}) } } },
       });
       let expectedRequestId = 'native-write';
+      let expectedTurnId = reuseId ? 'first-turn' : undefined;
       const incumbent = sessionRpcWithServerScope.getMockImplementation()!;
       sessionRpcWithServerScope.mockImplementation(async request => {
         if (request.method !== RPC_METHODS.SESSION_PERMISSION_RESPOND) return incumbent(request);
         const payload = SessionPermissionRespondRpcParamsV1Schema.parse(request.payload);
-        expect(payload).toMatchObject({ id: expectedRequestId, nativeChoice: {
+        expect(payload).toMatchObject({ id: expectedRequestId, ...(expectedTurnId ? { turnId: expectedTurnId } : {}), nativeChoice: {
           requirementId: codexChoices.requirementId, choiceId: nextRequest ? 'accept' : 'decline',
         } });
         // The native RPC acknowledges before its state publication reaches the client.
-        if (nextRequest && expectedRequestId === 'native-write') return { ok: true };
+        if (nextRequest && expectedRequestId === 'native-write' && expectedTurnId !== 'second-turn') return { ok: true };
         const pending = storage.getState().sessions[requestSessionId]!;
         await applyLocalVoiceSessionAgentState({ ...pending,
           agentStateVersion: (pending.agentStateVersion ?? 0) + 1,
@@ -557,13 +581,15 @@ describe('native Voice permission input', () => {
         expect(settled).toHaveBeenCalledWith({ ok: true, decision: nextRequest ? 'approved' : 'denied' });
         if (nextRequest) {
           const pending = storage.getState().sessions[requestSessionId]!;
-          expectedRequestId = 'native-second-write';
+          expectedRequestId = reuseId ? 'native-write' : 'native-second-write';
+          expectedTurnId = reuseId ? 'second-turn' : undefined;
           await applyLocalVoiceSessionAgentState({ ...pending,
             agentStateVersion: (pending.agentStateVersion ?? 0) + 1,
             updatedAt: Math.max(Date.now(), pending.updatedAt + 1),
             agentState: { requests: { ...pending.agentState?.requests, [expectedRequestId]: {
               kind: 'permission', tool: 'Write', arguments: { file_path: '/tmp/native-second-voice-test' },
               createdAt: Date.now(), nativeChoices: codexChoices,
+              ...(expectedTurnId ? { turnId: expectedTurnId } : {}),
             } } },
           });
           await input.waitForPendingReadout();
@@ -583,6 +609,12 @@ describe('native Voice permission input', () => {
     { label: 'Run admitted ON then preference OFF', enabled: true, preferenceAfterAdmission: false, answer: 'Yes.', approved: null, end: false, replaceRequest: false, delegated: true, carrierSettled: true },
     { label: 'Run admitted OFF then preference ON', enabled: false, preferenceAfterAdmission: true, answer: 'Yes.', approved: null, end: false, replaceRequest: false, delegated: true, carrierSettled: true },
     { label: 'RUN120 command preview with argument sharing off', enabled: true, answer: 'YES ALLOW THE COMMAND', approved: true, end: false, replaceRequest: false, delegated: true, carrierSettled: true, nativeOffer: true, run120: true },
+    { label: 'muted held Yes after the full readout', heldAnswer: 'complete' as const, mutedHold: 'complete' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'muted held Yes after releasing an interrupted readout', heldAnswer: 'interrupted' as const, mutedHold: 'release' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'muted held Yes after cancelling an interrupted readout', heldAnswer: 'interrupted' as const, mutedHold: 'cancel' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'held Yes after the full readout', heldAnswer: 'complete' as const, enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
+    { label: 'held Yes before the full readout', heldAnswer: 'interrupted' as const, enabled: true, answer: 'Yes.', approved: null, end: false, replaceRequest: false },
+    { label: 'held Yes with spoken approvals off', heldAnswer: 'complete' as const, enabled: false, answer: 'Yes.', approved: null, end: false, replaceRequest: false },
     { label: 'Yes', enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false },
     { label: 'Codex offered Yes after carrier settlement', enabled: true, answer: 'Yes.', approved: true, end: false, replaceRequest: false, delegated: true, carrierSettled: true, nativeOffer: true },
     { label: 'Codex offered No', enabled: true, answer: "NO DON'T", approved: false, end: false, replaceRequest: false, delegated: true, nativeOffer: true },
@@ -638,7 +670,7 @@ describe('native Voice permission input', () => {
     { label: 'an unclear decision after the carrier settles', enabled: true, answer: 'Maybe.', approved: null, end: false, replaceRequest: false, delegated: true, carrierSettled: true },
     { label: 'End', enabled: true, answer: '', approved: null, end: true, replaceRequest: false },
     { label: 'a replacement request while ASR is pending', enabled: true, answer: 'Yes.', approved: null, end: false, replaceRequest: true },
-  ])('reads a native permission aloud and respects $label', async ({ label, enabled, preferenceAfterAdmission, answer, approved, end, replaceRequest, turnError, continues, endAfterResponse, providerFailure, delegated, carrierSettled, responseFailure, uiAnswer, retarget, replacedReadout, emptyFollowUp, startedReadout, nonStreaming, readoutCompleteBeforeFinal, readoutFailure, syncedResult, nativeOffer, nativeStop, run111, run120, readyOnly, resultPrivacyOff, stoppedReady, ordinaryQuestion, continuedQuestion, typedQuestion }) => {
+  ])('reads a native permission aloud and respects $label', async ({ label, heldAnswer, mutedHold, enabled, preferenceAfterAdmission, answer, approved, end, replaceRequest, turnError, continues, endAfterResponse, providerFailure, delegated, carrierSettled, responseFailure, uiAnswer, retarget, replacedReadout, emptyFollowUp, startedReadout, nonStreaming, readoutCompleteBeforeFinal, readoutFailure, syncedResult, nativeOffer, nativeStop, run111, run120, readyOnly, resultPrivacyOff, stoppedReady, ordinaryQuestion, continuedQuestion, typedQuestion }) => {
     const textOnly = label === 'a text-only prompt during an empty native turn';
     const quotaRetryAtMs = Date.now() + 60 * 60 * 1000;
     const offeredChoices = run120 ? run120Choices : run111 ? run111Choices : nativeStop ? run107Choices : codexChoices;
@@ -736,6 +768,7 @@ describe('native Voice permission input', () => {
     const target = { serverId: localVoiceHomeId, sessionId: 's1' };
     let submitted: Promise<{ result: unknown } | { error: unknown }> | undefined;
     let finishReadout: (() => void) | undefined;
+    const heldReadout = mutedHold || heldAnswer === 'interrupted' ? localVoiceSpeechOutputBoundary.holdNextPlayback('device') : null;
     try {
       await lifecycle.toggle(target);
       expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', mode: 'listening', canCommitInput: true });
@@ -861,6 +894,12 @@ describe('native Voice permission input', () => {
         expect(voiceConversationBindingResolver.resolveByControlSessionId({ controlSessionId: binding.controlSessionId })?.targetSessionAddress)
           .toEqual({ serverId: target.serverId, sessionId: 'delegated-next' });
       }
+      if (mutedHold) {
+        await lifecycle.setMuted(binding.controlSessionId, true);
+        expect(lifecycle.getSnapshot().micMuted).toBe(true);
+      }
+      const recordingStarts = localVoiceSpeechOutputBoundary.fileRecording.start;
+      const precedingRecordingCount = recordingStarts.mock.calls.length;
       const precedingSpeechCount = expoSpeechSpeak.mock.calls.length;
       const actualRequestSessionId = retarget ? 'delegated-next' : requestSessionId;
       if (readoutFailure) expoSpeechSpeak.mockImplementationOnce((_text, options) => {
@@ -957,6 +996,66 @@ describe('native Voice permission input', () => {
         expect(transcript.find(message => message.kind === 'agent-text' && message.text === spoken),
           'A spoken permission question must be an acknowledged saved conversation row')
           .toMatchObject({ seq: expect.any(Number) });
+      }
+      if (heldAnswer) {
+        if (heldReadout) {
+          await heldReadout.started;
+          expect(lifecycle.getSnapshot().mode).toBe('speaking');
+          if (mutedHold === 'complete') {
+            heldReadout();
+            await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.mode !== 'speaking');
+          }
+        } else {
+          await waitForTestEvent(lifecycle.subscribe, lifecycle.getSnapshot, snapshot => snapshot.canCommitInput === true);
+        }
+        const permissionResponses = () => sessionRpcWithServerScope.mock.calls
+          .map(([request]) => request).filter(request => request.method === RPC_METHODS.SESSION_PERMISSION_RESPOND);
+        const beginHold = async () => {
+          const hold = lifecycle.beginHoldToTalk(binding.controlSessionId);
+          if (!hold) throw new Error('Expected to open the permission answer hold');
+          expect(await hold.ready).toBe(true);
+          return hold;
+        };
+        let expectedRecordingCount = precedingRecordingCount;
+        if (mutedHold === 'release' || mutedHold === 'cancel') {
+          const interruptingHold = await beginHold();
+          expectedRecordingCount++;
+          if (mutedHold === 'cancel') await interruptingHold.cancel();
+          else await interruptingHold.release();
+          expect(permissionResponses()).toHaveLength(0);
+          expect(expoSpeechSpeak.mock.calls.slice(precedingSpeechCount).map(([text]) => text))
+            .toEqual([expect.stringContaining('permission'), expect.stringContaining('permission')]);
+          expect(lifecycle.getSnapshot().micMuted).toBe(true);
+          expect(recordingStarts).toHaveBeenCalledTimes(expectedRecordingCount);
+        }
+        const hold = await beginHold();
+        // Opening the hold discards the previous recorder and its file.
+        const { File } = await import('expo-file-system');
+        const uri = 'file:///tmp/held-native-permission-answer.m4a';
+        new File(uri).writeSync(new Uint8Array([1, 2, 3]));
+        setRecorderUri(uri);
+        expect(permissionResponses()).toHaveLength(0);
+        await hold.release();
+        await hold.release();
+        if (approved) {
+          expect(permissionResponses()).toEqual([expect.objectContaining({
+            sessionId: actualRequestSessionId, payload: expect.objectContaining({ id: 'native-write', approved: true }),
+          })]);
+          expect(storage.getState().sessions[actualRequestSessionId]?.agentState?.completedRequests?.['native-write'])
+            .toMatchObject({ status: 'approved' });
+          await submitted;
+          if (mutedHold) {
+            expect(lifecycle.getSnapshot().micMuted).toBe(true);
+            expect(recordingStarts).toHaveBeenCalledTimes(expectedRecordingCount + 1);
+          }
+        } else {
+          expect(permissionResponses()).toHaveLength(0);
+          expect(storage.getState().sessions[actualRequestSessionId]?.agentState?.requests).toHaveProperty('native-write');
+          expect(expoSpeechSpeak.mock.calls.slice(precedingSpeechCount)).toHaveLength(2);
+          expect(lifecycle.getSnapshot().canCommitInput).toBe(true);
+        }
+        expect(sessionRpcWithServerScope.mock.calls.some(([request]) => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_CANCEL)).toBe(false);
+        return;
       }
       if (readoutFailure) {
         await vi.waitFor(() => expect(lifecycle.getSnapshot()).toMatchObject({
@@ -1236,6 +1335,7 @@ describe('native Voice permission input', () => {
       await expectNextCommitAccepted();
       if (!readoutFailure) expect(originalResult).toHaveProperty('result');
     } finally {
+      heldReadout?.();
       asrHeld.resolve(answer);
       waiting.resolve();
       finishReadout?.();

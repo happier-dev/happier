@@ -13,7 +13,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { LANGUAGES, getLanguageDisplayName } from '@/constants/Languages';
 import { Modal } from '@/modal';
-import { t } from '@/text';
+import { t, tLoose } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { bundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import { VoiceCredentialItem } from '@/voice/credentials/CredentialItem';
@@ -187,15 +187,18 @@ function BundledSpeechSettings(props: Readonly<{
   /** The remote select whose own value is being typed inline beneath its menu. */
   const [customKey, setCustomKey] = React.useState<string | null>(null);
   const [catalogRefreshRevision, setCatalogRefreshRevision] = React.useState(0);
-  const catalogTargetKey = `${machine.machineId ?? ''}:${catalogRefreshRevision}`;
+  const canonicalConfig = readVoiceProviderSettingsConfig(props.voice, props.descriptor.providerId);
+  const hasCanonicalConfig = canonicalConfig !== null;
+  const config = canonicalConfig ?? {};
+  const voiceCatalogLanguageField = props.descriptor.fields.some(field => field.kind === 'remote_select' && field.catalog === 'voices')
+    ? props.descriptor.fields.find(field => field.kind === 'language') : undefined;
+  const voiceCatalogLanguage = voiceCatalogLanguageField ? config[voiceCatalogLanguageField.key] : null;
+  const catalogTargetKey = JSON.stringify([machine.machineId, catalogRefreshRevision, voiceCatalogLanguage ?? '']);
   const [catalogState, setCatalogState] = React.useState<Readonly<{
     targetKey: string;
     catalogs: BundledSpeechCatalogs;
   }> | null>(null);
   const catalogs = catalogState?.targetKey === catalogTargetKey ? catalogState.catalogs : {};
-  const canonicalConfig = readVoiceProviderSettingsConfig(props.voice, props.descriptor.providerId);
-  const hasCanonicalConfig = canonicalConfig !== null;
-  const config = canonicalConfig ?? {};
   const persistCanonicalConfig = React.useCallback((nextConfig: Record<string, unknown>) => {
     if (!hasCanonicalConfig) return;
     props.onVoiceChange(writeVoiceProviderSettingsConfig(
@@ -391,6 +394,7 @@ function BundledSpeechSettings(props: Readonly<{
           );
         }
         if (field.kind === 'number') {
+          // Keep the decimal separator so the schema can reject fractional input for integer fields.
           const saved = typeof value === 'number' ? String(value) : '';
           return (
             <React.Fragment key={field.key}>
@@ -410,6 +414,10 @@ function BundledSpeechSettings(props: Readonly<{
                     return '';
                   }
                   const next = Number(draft);
+                  if (field.integer && !Number.isInteger(next)) {
+                    Modal.alert(t('common.error'), tLoose('settingsVoice.realtimeProviders.invalidValue'));
+                    return saved;
+                  }
                   if (!Number.isFinite(next) || next < (field.min ?? -Infinity) || next > (field.max ?? Infinity)) {
                     Modal.alert(t('common.error'), `${field.min}–${field.max}`);
                     return saved;
@@ -646,7 +654,7 @@ export function createBundledLocalTtsProviderSpec(
     detail: translateDescriptorKey(descriptor.detailKey),
     iconName: descriptor.iconName,
     Settings,
-    test: async ({ cfgTts, voice, sample }: LocalTtsProviderTestContext) => {
+    test: async ({ voice, sample, signal, isCurrent, registerPlaybackStopper }: LocalTtsProviderTestContext) => {
       if (!testDescriptor) {
         await Modal.alert(t('common.error'), t('common.unavailable'));
         return;
@@ -683,11 +691,13 @@ export function createBundledLocalTtsProviderSpec(
         entry,
         input: sample,
         correspondence,
+        signal,
       });
+      if (signal?.aborted || isCurrent?.() === false) return;
       await playAudioBytesWithStopper({
         bytes: result.bytes.buffer.slice(result.bytes.byteOffset, result.bytes.byteOffset + result.bytes.byteLength) as ArrayBuffer,
         format: result.mimeType === 'audio/wav' ? 'wav' : 'mp3',
-        registerPlaybackStopper: () => () => {},
+        registerPlaybackStopper: registerPlaybackStopper ?? (() => () => {}),
       });
     },
   });

@@ -214,8 +214,8 @@ function MonthGrid(
     [props.clock.locale, props.days],
   );
   return (
-    <Stack testID="social.calendar.month">
-      <Row>
+    <Stack gap="none" testID="social.calendar.month">
+      <Row gap="none">
         {weekdays.map((name) => (
           <Stack
             key={name}
@@ -228,6 +228,7 @@ function MonthGrid(
       </Row>
       {weeks.map((week) => (
         <Row
+          gap="none"
           key={week[0]!.date}
           style={{ borderTopWidth: 1, borderTopColor: theme.colors.divider }}
         >
@@ -305,7 +306,7 @@ function WeekColumns(
   const t = usePluginTranslation();
   const theme = usePluginTheme();
   return (
-    <Row testID="social.calendar.week" align="flex-start">
+    <Row gap="none" testID="social.calendar.week" align="flex-start">
       {props.days.map((day, index) => {
         const posts = props.entries.get(day.date) ?? [];
         return (

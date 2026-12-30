@@ -11,6 +11,7 @@ import { request, requestPagesAssets, uploadStagingReply } from './deploymentHtt
 import { observePagesDeployment } from './pages.js';
 import { createPagesDeployment, pagesResult } from './pagesDeploy.js';
 import { preparePagesBuild } from './pagesBuild.js';
+import { readPagesProject } from './pagesPrepare.js';
 import { cloudflareRoleSchema, pagesBranch, type CloudflareRoleInput, type PagesSelection } from './targetSelection.js';
 
 // Wrangler 4.156.0 bounds Pages buckets by raw asset bytes and file count.
@@ -23,16 +24,24 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
   const io = { http: context.services.http, signal: context.signal, now: () => Date.now() };
   if (input.providerDeploymentId) return pagesResult(await observePagesDeployment(input, io));
   const native = input.preparedNative;
-  if (input.sourceIntent.kind !== 'repository' || !native?.pages
-    || !pagesBranch(input.providerEnvironment.selection, native.pages.productionBranch)) {
+  if ((input.sourceIntent.kind !== 'repository' && (input.sourceIntent.kind !== 'folder'
+    || input.providerEnvironment.selection.kind !== 'production')) || !native?.pages) {
     throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
   }
+  const { project, settings } = await readPagesProject(io, input.providerIdentity.providerAccountId,
+    native.projectName, input.providerIdentity.providerResourceId);
+  if (!pagesBranch(input.providerEnvironment.selection, project.productionBranch)) {
+    throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
+  }
+  // Old Create versions kept the form values only in the link. A provider output setting takes precedence over that
+  // legacy pair, including an explicitly cleared build command. Existing links with no provider settings keep working.
+  const build = settings.buildOutputDirectory || settings.buildCommand ? settings : native.pages;
   const source = await context.services.deploymentSource.materialize({ environmentId: input.environmentId,
     deploymentId: input.deploymentId }, { signal: context.signal });
-  const prepared = await preparePagesBuild({ rootPath: source.rootPath, rootDirectory: native.pages.rootDirectory,
+  const prepared = await preparePagesBuild({ rootPath: source.rootPath, rootDirectory: settings.rootDirectory ?? native.pages.rootDirectory,
     actionOperationId: input.actionOperationId,
-    buildCommand: native.pages.buildCommand,
-    ...(native.pages.buildOutputDirectory !== undefined ? { outputDirectory: native.pages.buildOutputDirectory || '.' } : {}),
+    buildCommand: build.buildCommand,
+    ...(build.buildOutputDirectory !== undefined ? { outputDirectory: build.buildOutputDirectory || '.' } : {}),
   }, { exec: context.services.exec, signal: context.signal });
   context.signal.throwIfAborted();
   const token = await uploadStagingReply(request(io, input.providerIdentity.providerAccountId,
@@ -101,7 +110,7 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
     files.push({ name: file.name, contentType: file.contentType, sha256: file.sha256 });
   }
   // The source stays uncommitted: the existing invocation cleanup owns scratch.
-  const result = pagesResult(await createPagesDeployment(input, form, io));
+  const result = pagesResult(await createPagesDeployment({ ...input, preparedNative: { ...native, pages: { ...native.pages, productionBranch: project.productionBranch } } }, form, io));
   return { ...result, uploadProvenance: { sourceManifestFingerprint: source.manifestFingerprint,
     build: { location: 'controller', image: prepared.provenance.image,
       toolchain: { name: 'wrangler', version: prepared.provenance.wranglerVersion },
@@ -117,7 +126,7 @@ export const pagesUpload: Extract<PluginActionDeclaration, { execution?: { targe
 } = { execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['cloudflare-pages', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   title: { key: 'bundledPlugins.deployCloudflare.text.uploadTheReviewedPreparedCloudflarePagesOutput', fallback: 'Upload the reviewed prepared Cloudflare Pages output' }, dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.buildAndUploadThisReviewedCommitToQuestion', fallback: 'Build and upload this reviewed commit to Cloudflare Pages?' } },
+  confirmation: { title: { key: 'bundledPlugins.deployCloudflare.text.buildAndUploadThisReviewedCommitToQuestion', fallback: 'Build and upload this reviewed source to Cloudflare Pages?' } },
   inputSchema: cloudflareRoleSchema(inputs.uploadDeploy.jsonSchema, 'pages'), resultSchema: output.jsonSchema,
   run: (value: JsonValue, context: PluginInvocationContext) => upload(value as unknown as CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context),
 };

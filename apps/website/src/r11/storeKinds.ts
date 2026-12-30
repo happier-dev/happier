@@ -56,7 +56,7 @@ const STORE_KIND_COPY = {
     icon: 'heart',
     desc: 'Companions and Bot faces for your sessions. Add one to your pets, or create your own.',
     inApp:
-      'Built-in pets ship with Happier, so they are always in your pets. More come from pet catalogs in the Store, or describe one and Codex draws it in a new Session.',
+      'Built-in pets ship with Happier, so they are always in your pets. Find more in the Store from codex-pets.net, petdex.dev and OpenPets, or describe one and Codex draws it in a new Session.',
   },
   software: {
     label: 'Software',

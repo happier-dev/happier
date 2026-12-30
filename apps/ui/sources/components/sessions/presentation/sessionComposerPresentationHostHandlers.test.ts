@@ -195,6 +195,7 @@ function createIssueAttachmentTransactionApplier() {
 function createHandlers(options: Readonly<{
     isCurrent?: () => boolean;
     scope?: ServerAccountScope;
+    mountedComposer?: typeof sessionRef;
 }> = {}) {
     return createComposerPresentationHostHandlers({
         owner: {
@@ -231,12 +232,17 @@ describe('composer presentation host handlers', () => {
             : registerComposerPresentationTarget(ref, target);
         cleanups.push(releaseOpener);
         cleanups.push(registerSessionComposerPresentationTarget({ serverId: scope.serverId, sessionId: otherSessionRef.sessionId }, other));
+        const otherHome = Object.assign(createTarget(createSnapshot({ ref, text: 'other Home draft' })), {
+            readScope: () => ({ serverId: 'other-home', accountId: 'other-account' }),
+        });
+        if (kind === 'session') cleanups.push(registerSessionComposerPresentationTarget({
+            serverId: 'other-home', sessionId: sessionRef.sessionId,
+        }, otherHome));
         let current = true;
         const input = { scope, mountedComposer: ref, owner: {
             identity: { pluginId: 'acme.fixture', localId: 'composer-tools' }, occurrenceId: 'generation-1', surfaceInstanceKey: 'mounted-1',
         }, isCurrent: () => current,
-        transactionApplier: createComposerPresentationTransactionApplier({ composerAttachmentsById: {}, scope,
-            ...(kind === 'session' ? { sessionAddress: { serverId: scope.serverId, sessionId: sessionRef.sessionId } } : {}) }) };
+        transactionApplier: createComposerPresentationTransactionApplier({ composerAttachmentsById: {} }) };
         const handlers = createComposerPresentationHostHandlers(input);
         cleanups.push(handlers.dispose);
         const api = createPluginSurfaceHostApi({ surfaceContext: request('activeComposer').surface, handlers });
@@ -246,6 +252,7 @@ describe('composer presentation host handlers', () => {
         const transaction = { expectedRevision: 3, operations: [{ kind: 'text.set', text: 'opener edit' }] };
         expect(await api.handleRequest(request('applyComposer', { ref, transaction }))).toEqual({ status: 'applied', revision: 4 });
         expect(target.readSnapshot?.().text).toBe('opener edit');
+        if (kind === 'session') expect(otherHome.readSnapshot?.().text).toBe('other Home draft');
         expect(await api.handleRequest(request('applyComposer', { ref: otherSessionRef, transaction })))
             .toEqual({ status: 'composerUnavailable' });
         expect(other.readSnapshot?.().text).toBe('draft');
@@ -964,6 +971,27 @@ describe('composer presentation host handlers', () => {
         handlers.focusComposer!(request('focusComposer', { ref: sessionRef }));
         expect(present).toHaveBeenCalledTimes(1);
         handlers.dispose();
+    });
+
+    it('focuses the Session composer while it is presented under a mounted file', () => {
+        const scope = { serverId: 'home', accountId: 'account' };
+        const address = { serverId: scope.serverId, sessionId: sessionRef.sessionId };
+        const composer = Object.assign(createTarget(createSnapshot()), {
+            readScope: () => scope,
+            isPresented: () => true,
+        });
+        cleanups.push(registerSessionComposerPresentationTarget(address, composer));
+        const returnToChat = vi.fn(() => ({ status: 'applied' as const }));
+        cleanups.push(registerSessionPresentationOnlyTarget(address, {
+            applySessionPresentationIntent: returnToChat, isCurrent: () => true,
+        }));
+        const handlers = createHandlers({ scope, mountedComposer: sessionRef });
+        cleanups.push(handlers.dispose);
+
+        expect(handlers.focusComposer!(request('focusComposer', { ref: sessionRef })))
+            .toEqual({ status: 'focused' });
+        expect(composer.focus).toHaveBeenCalledOnce();
+        expect(returnToChat).not.toHaveBeenCalled();
     });
 
     it('returns no active composer when more than one current target reports focus', () => {

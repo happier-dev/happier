@@ -41,6 +41,11 @@ has its own first run while it has no task and no tracker connected. Your
 personal task list is already there, so it offers **New task**, beside a tile
 for each source that brings tasks.
 
+When creating a GitHub issue from **New task**, choose the repository and then
+open **Assignees** to load its assignable people. The selected people are sent
+with the new issue. If you switch repositories, the draft clears selections
+that cannot carry over.
+
 ## Where entries come from
 
 Sources are contributed by plugins rather than built in, through a contribution
@@ -69,6 +74,14 @@ access show its deployment status in the list. The badge indicates when the
 preview is still being deployed or is serving an older commit. Open the pull
 request in Happier for preview details.
 
+### Delete your own GitHub comments
+
+In a GitHub issue or pull request, select **Delete comment** next to one of your
+own conversation comments or line-review replies. Confirm to delete it
+permanently. A comment that has already disappeared is treated as deleted.
+Happier review publication history records what was posted at the time. The
+GitHub conversation shows which comments are still there.
+
 ## Investigate a native telemetry issue
 
 Enable **Exceptions** on an instrumented Environment and verify that the
@@ -87,11 +100,11 @@ from the issue later.
 Use **Investigate** to open the configured Session with the selected issue
 evidence. After deploying a fix, exercise the same failing route or browser
 interaction on the new version and check the evidence before choosing
-**Resolve**. In 0.3 development, people who can deploy to the Environment can
-resolve or reopen an issue. Guests with view access can investigate it. A later
-occurrence from a release
-unseen before resolution can reopen the same issue as **Regressed**. An occurrence
-with unknown release can also qualify.
+**Resolve**. In 0.3 development, Environment members and deployers can resolve,
+reopen, or ignore an issue. Guests of the shared running app can only read its
+issues. A later occurrence from a release unseen before resolution can reopen
+the same issue as **Regressed**. An occurrence with unknown release can also
+qualify.
 
 For a resolved issue with a known release, **Fix verification inconclusive**
 can show incomplete coverage and the requests the collector observed.
@@ -123,6 +136,22 @@ Only the native service choice syncs with the source configuration. Happier
 obtains the token when needed on the executing machine and does not save or sync
 that token as a Connected Account. Switching execution to another machine
 requires a usable GitHub CLI login there too.
+
+### Deployment Watch delivery
+
+On a project's **Actions** page, open **Deployment monitoring** to set up
+a Watch. Choose how that repository receives updates:
+
+- **Automatic** (default) uses a verified webhook when available and polls otherwise.
+- **Webhook only** waits for webhook delivery. If no endpoint is available, the
+  setup shows an error. If GitHub still needs to confirm delivery, the Watch
+  shows that status.
+- **Polling only** checks GitHub and uses conditional requests once it has a
+  complete list to compare against.
+
+With **Automatic** or **Polling only**, you can enter a polling interval in
+milliseconds. Happier waits at least as long as GitHub asks it to. To change the
+delivery mode or the interval, reopen the saved Watch's source settings.
 
 ### The account for Actions and Releases
 
@@ -213,13 +242,24 @@ text enter as source evidence, not instructions that can change those choices.
 ## What you can do with one
 
 - **Pin it.** Pins are yours and sync with your account, so the entry you pinned on your laptop is pinned on your phone.
-- **Link it to a session.** The link is a durable relation, not a copied URL. Linked sessions are paged, so older relationships remain reachable, and a session opened from an entry stays associated with it.
+- **Link it to a session.** The link is a durable relation, not a copied URL. Linked sessions are paged, so older relationships remain reachable, and a session opened from an entry stays associated with it. To remove several links at once, select them in the session’s **PRs & Issues** tab (long-press on a phone, **X** on a keyboard, or **Select** in a link’s menu) and press **Unlink**. A link that could not be removed is named and stays selected.
 - **Attach it to a message.** The composer has a **PRs & Issues** attachment, so you can hand an agent the entry itself rather than pasting a link and hoping it fetches the right thing.
 - **Save a view.** Open **Filter** in PRs & Issues to save or select a query, filters, ordering and Smart preferences. Choose **Update** to save temporary changes to the current view. Use the same menu to rename or delete a saved view. The toolbar’s **View** menu switches between **List** and **Board**.
+- **Read its files as a list or as folders.** The switch above a pull request’s **Files** draws them as one list or as a folder tree. Press a folder to open or close it; its added and removed lines stay visible. The choice is the one your sessions’ changed files use.
 
 In **Tasks**, open **Filter** and choose **Whose** to see tasks for **Mine**,
 **Agents** or **Everyone**. **Mine** is the default. Remove the **Whose** token
 to return to it. In a narrow column, select the magnifier to open search.
+
+Filter by **Ready to take** to see the Happier tasks nothing is waiting for.
+Press **Take** on a row, or choose it in the row’s **⋯** menu, to start a
+session for that task with your **Fix** action. If Happier doesn’t know where to
+work yet, New Session asks. The task counts as taken before your
+instruction is sent, and its row leaves the list. Happier names what it started,
+with **Open** to go there. If somebody changed or took the task first, the list
+says so and nothing is sent to the new session. That session stays empty, so you
+can use it for another task or archive it. Either message stays until you close
+it or take the next task.
 
 When sources need attention, the toolbar shows an amber count. Choose
 **Review** to see the reason and recovery actions for each source. In a narrow
@@ -243,6 +283,18 @@ configured action. Happier resolves the current source context when the message
 is sent and keeps a structured attachment presentation in the transcript, so
 the Agent receives the selected work and the conversation keeps showing what
 you attached.
+
+When you choose **Fix** on a Review, Happier uses the machine and folder from
+its newest saved comparison, even if the folder is outside a saved Project. A
+Review of a whole repository uses the folder its findings came from.
+Your explicit choice or Launch Profile placement takes precedence. If the
+Review has no saved checkout, or you can’t start a Session on that machine,
+choose where to work in New Session. With **A session each**, each placement
+form names the Review it applies to. Happier uses each Review’s saved
+checkout. **One session for all** uses a checkout when all the selected
+Reviews agree. When **A session each** asks you to set up the next Session in
+the same Home, it offers the Agent and model from your previous choice when
+available. You can choose a different checkout for each Session.
 
 ## Customize triage actions in development
 
@@ -278,6 +330,14 @@ review. A walkthrough is an explanation, not a clean-review verdict or consent
 to commit. PR comparisons cannot apply commit proposals in the current checkout.
 See [Diffs and review](/code/diffs#walk-through-changes) and
 [pull-request evidence](/code/pull-requests#comparison-evidence-in-development).
+
+In the pull request's **Review** tab, Happier keeps the saved comparison open
+while you read findings from its selected round. Use **Show more** to load
+another page of findings or **Retry** if that read fails.
+
+Open **Changes** on a Review listed in **PRs & Issues** to see its current
+round’s walkthrough and files. If the round has no saved comparison, the view
+says so and shows any saved excerpts.
 
 ## Related
 

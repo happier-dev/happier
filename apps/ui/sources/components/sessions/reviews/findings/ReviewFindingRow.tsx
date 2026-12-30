@@ -6,7 +6,6 @@ import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding'
 import { HappierReviewFinding } from '@happier-dev/plugin-ui';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
-import { MarkdownExcerpt } from '@/components/markdown/MarkdownExcerpt';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { mountedPluginUiSections } from '@/sync/domains/plugins/ui/projectionSections';
@@ -28,6 +27,7 @@ import {
     ReviewFindingThreadEntries,
     ReviewFindingCommentReply,
     type ReviewFindingAskContext,
+    type ReviewFindingPendingQuestion,
     type ReviewFindingThreadEntryView,
 } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import type { ReviewFollowUpAvailability } from '@/components/sessions/reviews/findings/reviewFollowUpAvailability';
@@ -37,6 +37,7 @@ import { StructuredFindText } from '@/components/sessions/transcript/structured/
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { SelectionCheckGlyph } from '@/components/ui/selection/SelectionCheckGlyph';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
 const ReviewFindingBody = React.lazy(() => import('@/components/reviews/finding/ReviewFindingBody')
@@ -51,7 +52,7 @@ export const REVIEW_FINDING_DECISIONS: readonly ReviewFindingDecision[] = ['acce
  */
 export type ReviewFindingRowDensity = 'page' | 'card';
 
-/** The shipped decision words (Pending, Implement fix, Ignore, Decide later), one owner for every surface. */
+/** The shipped decision words (Pending, Fix it, Leave it, Later), one owner for every surface. */
 export function reviewFindingDecisionLabel(decision: ReviewFindingDecision | 'undecided'): string {
     switch (decision) {
         case 'undecided': return t('session.reviewFindings.status.untriaged');
@@ -66,6 +67,8 @@ export const ReviewFindingDecisionControl = React.memo(function ReviewFindingDec
     testIDPrefix: string;
     decision: ReviewFindingDecision | 'undecided';
     disabled: boolean;
+    /** A phone's bottom bar: the answers share its width at a finger's height. */
+    fill?: boolean;
     onDecide: (decision: ReviewFindingDecision) => void;
 }>) {
     const language = usePreferredLanguage();
@@ -77,8 +80,8 @@ export const ReviewFindingDecisionControl = React.memo(function ReviewFindingDec
             activeTabId={props.decision as ReviewFindingDecision}
             onSelectTab={props.onDecide}
             disabled={props.disabled}
-            compact
-            segmentSizing="content"
+            compact={!props.fill}
+            segmentSizing={props.fill ? 'equal-or-label' : 'content'}
             accessibilityLabel={t('runPage.review.triageLabel')}
             testIDPrefix={props.testIDPrefix}
         />
@@ -120,14 +123,13 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
     decisionNote: string | null;
     /** Who decided it, opening its history; takes the note's place on the Review page. */
     decisionHistory?: React.ReactNode;
-    suggestions?: readonly Readonly<{ key: string; source: string; reason: string }>[];
     onDecide: (findingId: string, decision: ReviewFindingDecision) => void;
     /** A fixed finding that was found again: opens it again, in the place its decision control had. */
     onReopen?: (rowId: string) => void;
     /** `null` hides Ask about this (a read-only transcript). */
     followUp: ReviewFollowUpAvailability | null;
     threadEntries: readonly ReviewFindingThreadEntryView[];
-    pendingQuestion: string | null;
+    pendingQuestion: ReviewFindingPendingQuestion | null;
     /** `page`: the finding is opened (merged B). `card`: its thread is open under it. */
     expanded: boolean;
     onToggleExpanded: (rowId: string) => void;
@@ -200,7 +202,7 @@ export const ReviewFindingRow = React.memo(function ReviewFindingRow(props: Read
         );
     }
 
-    const threadToggle = props.followUp !== null ? (
+    const threadToggle = replyCount > 0 || props.followUp !== null ? (
         <Pressable
             testID={replyCount > 0 ? `review-finding-replies:${rowId}` : `review-finding-ask:${rowId}`}
             accessibilityRole="button"
@@ -354,7 +356,7 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
  * The opened finding's body (why, where, verification, history, conversation) for a page whose header already
  * names the finding: the opened page row, and a phone's pushed finding page (lab `detail-finding-390`).
  */
-export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & {
+export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & Pick<React.ComponentProps<typeof ReviewFindingBody>, 'excerptOf' | 'arrange'> & {
     ask: (messageMarkdown: string) => Promise<boolean>;
 }>) {
     const { finding, rowId } = props;
@@ -366,12 +368,16 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             pendingQuestion={props.pendingQuestion}
             askContext={props.askContext}
             onAsk={props.ask}
+            fieldElsewhere={props.arrange !== undefined}
         />
     ) : props.threadEntries.length > 0 || (followUp !== null && !followUp.available) ? (
         <>
             {props.threadEntries.length > 0 ? <ReviewFindingThreadHistory entries={props.threadEntries} /> : null}
             {followUp !== null && !followUp.available ? followUp.session ? (
                 <OpenReviewerSession rowId={rowId} label={followUp.reason} session={followUp.session} />
+            ) : followUp.retry ? (
+                <SurfaceStateCard testID={`review-finding-ask-unavailable:${rowId}`} kind="unavailable" size="line"
+                    title={followUp.reason} action={{ label: t('common.retry'), onPress: followUp.retry }} />
             ) : (
                 <Text testID={`review-finding-ask-unavailable:${rowId}`} style={styles.note}>{followUp.reason}</Text>
             ) : null}
@@ -386,23 +392,11 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             reviewContext={props.reviewContext}
             seenBefore={props.seenBefore}
             reviewers={props.reviewers}
-            notice={(
+            excerptOf={props.excerptOf}
+            arrange={props.arrange}
+            notice={props.original === null && !props.decisionHistory && !(props.decision !== null && props.decisionNote) ? null : (
                 <>
                     <ReviewFindingUpdatedNotice rowId={rowId} finding={finding} original={props.original} />
-                    {props.suggestions && props.suggestions.length > 0 ? (
-                        <View style={styles.suggestions}>
-                            <Text variant="meta" emphasis="semiBold">{t('reviewWalkthrough.detail.doubleCheck')}</Text>
-                            {props.decision === 'undecided' && props.decisionEditable !== false && !props.decisionDisabled ? (
-                                <Text testID="review-finding-suggestion-guidance" style={styles.note}>
-                                    {t('reviewWalkthrough.detail.suggestionGuidance')}
-                                </Text>
-                            ) : null}
-                            {props.suggestions.map(suggestion => (
-                                <MarkdownExcerpt key={suggestion.key} markdown={suggestion.reason} source={suggestion.source}
-                                    showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')} />
-                            ))}
-                        </View>
-                    ) : null}
                     {props.decisionHistory ?? (props.decision !== null && props.decisionNote
                         ? <Text style={styles.note}>{props.decisionNote}</Text> : null)}
                 </>
@@ -545,7 +539,6 @@ const styles = StyleSheet.create((theme) => ({
         color: theme.colors.text.tertiary,
         ...Typography.variant('meta'),
     },
-    suggestions: { gap: theme.space.s6 },
     history: {
         gap: theme.space.s10,
         paddingTop: theme.space.s6,

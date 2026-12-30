@@ -606,6 +606,27 @@ describe('WorkspaceRepositoryTreeBrowserView (toolbar actions)', () => {
         expect(menuItem(screen, 'repository-tree-create-menu', 'repository-tree-upload-files')?.disabled).toBe(true);
     });
 
+    it('returns to List when a folder search result is opened from Media', async () => {
+        const media = React.createElement('View', { testID: 'test-media' });
+        machineWorkspaceFileListSpy.mockResolvedValueOnce({ ok: true, paths: ['src/needle/index.ts'], truncated: false });
+        const { useRepositoryTreeBrowserState } = await import('@/hooks/workspaces/files/repositoryTreeBrowserState');
+        const key = buildWorkspaceCacheKey({ serverId, machineId: 'm1', rootPath: '/repo' });
+        let browse!: ReturnType<typeof useRepositoryTreeBrowserState>;
+        function BrowseState() { browse = useRepositoryTreeBrowserState(key); return null; }
+        await renderScreen(<BrowseState />);
+        const screen = await renderView({ gallery: { media } });
+        await screen.pressByTestIdAsync('workspace-repository-tree-show-media');
+        expect(screen.findHostByTestId('test-media')).not.toBeNull();
+        await act(async () => browse.setSearchQuery('needle'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('needle'));
+        const folder = screen.root.findAll(node => typeof node.props.onFolderPress === 'function').at(0);
+        expect(folder).toBeDefined();
+        await act(async () => folder!.props.onFolderPress({ fullPath: 'src/needle/' }));
+        expect(browse.searchQuery).toBe('');
+        expect(screen.findHostByTestId('workspace-repository-tree-list-stub')).not.toBeNull();
+        expect(screen.findHostByTestId('test-media')).toBeNull();
+    });
+
     it('keeps the active transfer visible through Gallery, Media and List', async () => {
         transferHookState.uploadState = {
             status: 'uploading',

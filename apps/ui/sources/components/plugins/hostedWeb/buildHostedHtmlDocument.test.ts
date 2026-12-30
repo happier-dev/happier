@@ -23,7 +23,7 @@ describe('buildHostedHtmlDocument', () => {
         });
         expect(readCsp(document)).toContain("script-src 'nonce-mount-nonce';");
         expect(readCsp(document)).not.toMatch(/unsafe-inline|unsafe-eval|https:/u);
-        expect(document).toContain('src="data:text/javascript;base64," nonce="mount-nonce"');
+        expect(document).toMatch(/src="data:text\/javascript;base64,[^"]*" nonce="mount-nonce"/u);
         expect(document).toContain('<script>globalThis.injected = true</script>');
     });
     it('accepts the canonical bundle and preserves local executable assets without network admission', async () => {
@@ -38,12 +38,26 @@ describe('buildHostedHtmlDocument', () => {
         expect(readCsp(document)).toContain("frame-src 'none'");
         expect(document).toContain('dependency.js');
     });
-    it('lets a page follow the viewer\'s light or dark theme when it opts in, and keeps an author\'s own color-scheme choice', async () => {
+    it('follows the viewer\'s light or dark theme unless the page sets colors and says nothing about light and dark', async () => {
         const scheme = (html: string) => [...html.matchAll(/<meta name="color-scheme" content="([^"]*)">/gu)].map(match => match[1]);
-        // Pages that style both schemes (prefers-color-scheme) follow the theme; ones that set their own colours keep them.
         expect(scheme(await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<p>Plain</p>')))).toEqual(['light dark']);
         expect(scheme(await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<meta name="color-scheme" content="light"><p>Paper</p>'))))
             .toEqual(['light']);
+        for (const page of [
+            '<style>body{background:#fff}</style><p>Ground</p>',
+            '<style>h1 { color : #223 }</style><h1>Ink</h1>',
+            '<i style="width:9px;background-color:teal"></i>',
+        ]) expect(scheme(await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(page))), page).toEqual(['light']);
+        const linked = artifactHtmlBundleFromBodyV1('<link rel="stylesheet" href="page.css"><p>Linked</p>');
+        linked.files['page.css'] = { mime: 'text/css', contentBase64: btoa('p{color:#333}') };
+        expect(scheme(await buildHostedHtmlDocument(linked))).toEqual(['light']);
+        for (const page of [
+            '<style>p{color:inherit;background:transparent;border-color:red}</style><p>No color of its own</p>',
+            '<style>p{color:#333}@media (prefers-color-scheme: dark){p{color:#eee}}</style><p>Both</p>',
+            '<style>:root{color-scheme:light dark}p{color:teal}</style><p>Both</p>',
+            '<style>p{color:light-dark(#333,#eee)}</style><p>Both</p>',
+            '<style>p{color:var(--happier-plugin-color-accent)}</style><p>The theme of the viewer</p>',
+        ]) expect(scheme(await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1(page))), page).toEqual(['light dark']);
     });
     it('denies every egress by default', async () => {
         expect(readCsp(await buildHostedHtmlDocument(artifactHtmlBundleFromBodyV1('<p>Hello</p>')))).toContain('connect-src data:');

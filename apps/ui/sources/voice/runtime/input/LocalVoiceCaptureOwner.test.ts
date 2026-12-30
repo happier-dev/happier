@@ -1129,6 +1129,17 @@ describe('createLocalVoiceCaptureOwner', () => {
         await owner.stopSession();
     });
 
+    it('keeps the microphone closed when the recognizer rejects Mute', async () => {
+        const browser = installBrowserCaptureBoundary();
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {} });
+        await owner.startCapture({ handsFree: true, provider: 'device', sessionId: 'session-1' });
+        expect(browser.micTrack.enabled).toBe(true);
+        sdk.recognitionStop.mockImplementationOnce(() => { throw new Error('device_mute_failed'); });
+        await expect(owner.setMuted({ muted: true, sessionId: 'session-1' })).rejects.toThrow('device_mute_failed');
+        expect(browser.micTrack.enabled).toBe(false);
+        await owner.stopSession();
+    });
+
     it('awaits native recorded-input unmute and keeps the acknowledged mute when resume fails', async () => {
         (Platform as { OS: string }).OS = 'ios';
         const resume = createDeferred<void>();
@@ -1509,6 +1520,41 @@ describe('createLocalVoiceCaptureOwner', () => {
         expect(onSpeechCandidateFalseAlarm).toHaveBeenCalledWith({ controlSessionId: 'control-session', source: 'web_vad' });
         await owner.stopCapture({ provider: 'device', sessionId: 'control-session' });
         await owner.stopSession();
+    });
+
+    it('reuses the browser detector across Local turns and releases it on End', async () => {
+        const browser = installBrowserCaptureBoundary();
+        const destroy = vi.fn(async () => {});
+        const onSpeechCandidateStart = vi.fn();
+        micVadNew.mockImplementation(async (options: { onSpeechStart: () => void }) => {
+            activeOnSpeechStart = options.onSpeechStart;
+            return { start: micVadStart, pause: micVadPause, destroy };
+        });
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {},
+            onSpeechCandidateStart });
+        const turn = { handsFree: true, provider: 'device', sessionId: 'control-session' } as const;
+        for (const transcript of ['first command', 'second command']) {
+            await owner.startCapture(turn);
+            activeOnSpeechStart?.();
+            emitRecognition('result', { isFinal: true, results: [{ transcript }] });
+            await expect(owner.stopCapture(turn)).resolves.toMatchObject({ text: transcript, continueHandsFree: true });
+            activeOnSpeechStart?.();
+        }
+        expect(browser.captureAcquire).toHaveBeenCalledOnce();
+        expect(micVadStart).toHaveBeenCalledTimes(2);
+        expect(micVadNew).toHaveBeenCalledOnce();
+        expect(onSpeechCandidateStart.mock.calls.filter(([event]) => event.source === 'web_vad')).toHaveLength(2);
+        expect(destroy).not.toHaveBeenCalled();
+        await owner.stopSession();
+        expect(destroy).toHaveBeenCalledOnce();
+
+        installBrowserCaptureBoundary();
+        await owner.startCapture({ ...turn, sessionId: 'next-call' });
+        activeOnSpeechStart?.();
+        expect(onSpeechCandidateStart).toHaveBeenLastCalledWith({ controlSessionId: 'next-call', source: 'web_vad' });
+        expect(micVadNew).toHaveBeenCalledTimes(2);
+        await owner.stopSession();
+        expect(destroy).toHaveBeenCalledTimes(2);
     });
 
     it('forwards finalized device-STT endpoint signals with the active control session id', async () => {

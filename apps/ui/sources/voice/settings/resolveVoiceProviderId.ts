@@ -1,6 +1,10 @@
-import { VoiceProviderIdSchema, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
+import { resolveVoiceDictationSttSource } from '@happier-dev/protocol/voice/settings/providerSelection';
+
+import { readLocalConversationVoiceSettings, VoiceProviderIdSchema, type VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import type { VoiceSessionSnapshot } from '@/voice/session/types';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
+import { getBundledBaseVoiceProviderRegistry } from '@/voice/registry/internalContributions';
 import {
     isVoiceProviderSettingsProjectionCurrent,
     projectVoiceProviderSettings,
@@ -28,6 +32,20 @@ function normalizeStoredVoiceProviderId(value: unknown): string | null {
 
 export function resolveStoredVoiceProviderId(value: unknown): string | null {
     return normalizeStoredVoiceProviderId(value);
+}
+
+/** Use stored selections for acquisition so the catalog can report a disabled provider. */
+export function hasSelectedContributedVoiceProvider(voice: VoiceSettings): boolean {
+    const conversationId = resolveStoredVoiceProviderId(voice.providerId);
+    if (conversationId && parseQualifiedPluginContributionKey(conversationId)) return true;
+
+    const { stt, tts } = readLocalConversationVoiceSettings(voice);
+    const dictationSource = resolveVoiceDictationSttSource(voice, getBundledBaseVoiceProviderRegistry());
+    return ((conversationId === 'local_conversation' || dictationSource === 'local')
+        && parseQualifiedPluginContributionKey(stt.provider) !== null)
+        // Read aloud uses the local Speak selection whenever Voice is on.
+        || (conversationId !== null && parseQualifiedPluginContributionKey(tts.provider) !== null)
+        || (dictationSource === 'explicit' && parseQualifiedPluginContributionKey(voice.dictation.stt.provider) !== null);
 }
 
 export function resolveVoiceProviderId(

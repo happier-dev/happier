@@ -1967,6 +1967,34 @@ describe('ConnectedServiceAuthGroupSwitchCoordinator', () => {
     ]);
   });
 
+  it.each([
+    { recoveryMode: 'wait_until_reset', resetsAtMs: 900, replayedFailureObservedAtMs: undefined, status: 'no_eligible_member' },
+    { recoveryMode: 'wait_until_reset', resetsAtMs: 9_000, replayedFailureObservedAtMs: 800, status: 'no_eligible_member' },
+    { recoveryMode: 'off', resetsAtMs: 900, replayedFailureObservedAtMs: 800, status: 'auto_switch_disabled' },
+  ] as const)('keeps policy $recoveryMode for a failure observed at $replayedFailureObservedAtMs with reset at $resetsAtMs', async ({
+    recoveryMode, resetsAtMs, replayedFailureObservedAtMs, status,
+  }) => {
+    const probes: string[] = [];
+    const current = state('primary', 1);
+    const coordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
+      leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(),
+      nowMs: () => 1_000,
+      loadState: async () => ({ ...current, policy: { ...current.policy, recoveryMode } }),
+      probeQuotaSnapshotsForGroup: async ({ profileIds }) => { probes.push(...profileIds); },
+      commitSwitch: async () => { throw new Error('The pool must keep its account'); },
+      applyGeneration: async () => { throw new Error('There is no due policy wait to continue'); },
+    });
+
+    await expect(coordinator.switchAfterClassifiedFailure({
+      serviceId: 'openai-codex', groupId: 'main', reason: 'usage_limit', observedProfileId: 'primary',
+      resetsAtMs, replayedFailureObservedAtMs, allowCurrentProfileRetry: true,
+    })).resolves.toMatchObject(status === 'no_eligible_member'
+      ? { status, retryAtMs: resetsAtMs, excluded: [expect.objectContaining({ reason: 'policy_wait_until_reset' }),
+        expect.objectContaining({ reason: 'policy_wait_until_reset' })] }
+      : { status });
+    expect(probes).toEqual([]);
+  });
+
   it('does not ask lease losers to apply a generation when no switch was committed', async () => {
     const applied: string[] = [];
     const events: unknown[] = [];

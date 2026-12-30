@@ -1,5 +1,5 @@
 import type { MarketplaceIndexSourceSnapshotV1 } from '../../marketplace/marketplaceIndexV1.js';
-import { deriveMarketplaceSourceId } from '../../marketplace/marketplaceSourceRegistryV1.js';
+import { deriveMarketplaceSourceId } from '../../marketplace/catalogSourceIdentityV1.js';
 import { parseQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import { RegistrySourceDescriptorV1Schema, type RegistrySourceV1 } from '../registrySourcesV1.js';

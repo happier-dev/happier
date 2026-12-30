@@ -120,6 +120,53 @@ describe('installOrUpdateRelayRuntimeLocal', () => {
     }
   });
 
+  it.each(['defaults', 'tuned', 'explicit'] as const)('uses the %s SQLite address for both configuration and migration', async (scenario) => {
+    const homeDir = await mkdtemp(join(tmpdir(), 'happier-relay-sqlite-url-'));
+    const options = { platform: 'linux', mode: 'user', channel: 'preview', homeDir } as const;
+    const defaults = resolveRelayRuntimeDefaults(options);
+    const explicit = 'file:custom.sqlite?connection_limit=3&socket_timeout=15';
+    try {
+      for (const prefix of ['HAPPIER', 'HAPPY']) {
+        vi.stubEnv(`${prefix}_SQLITE_BUSY_TIMEOUT_MS`, undefined);
+        vi.stubEnv(`${prefix}_SQLITE_CONNECTION_LIMIT`, undefined);
+      }
+      const payloadRoot = join(homeDir, 'payload');
+      const migration = join(payloadRoot, 'prisma', 'sqlite', 'migrations', '20200101000000_init');
+      await mkdir(migration, { recursive: true });
+      await writeFile(join(migration, 'migration.sql'), '-- init\n', 'utf8');
+      const serverBinaryPath = join(payloadRoot, 'happier-server');
+      await writeFile(serverBinaryPath, '#!/bin/sh\necho ok\n', 'utf8');
+
+      let migrationUrl: string | undefined;
+      await installOrUpdateRelayRuntimeLocal({
+        ...options,
+        arch: 'arm64',
+        serverBinaryPath,
+        purpose: { kind: 'generic' },
+        env: {
+          ...(scenario === 'defaults' ? {} : {
+            HAPPIER_SQLITE_BUSY_TIMEOUT_MS: '45678',
+            HAPPIER_SQLITE_CONNECTION_LIMIT: '7',
+          }),
+          ...(scenario === 'explicit' ? { DATABASE_URL: explicit } : {}),
+        },
+        runServiceCommands: false,
+        skipHealthCheck: true,
+        runMigrationCommand: async ({ env }) => { migrationUrl = env.DATABASE_URL; },
+      });
+
+      const generated = `file:${join(defaults.dataDir, 'happier-server-light.sqlite')}`;
+      const expected = scenario === 'explicit' ? explicit
+        : `${generated}?${scenario === 'tuned' ? 'socket_timeout=46&connection_limit=7' : 'socket_timeout=30&connection_limit=1'}`;
+      const saved = await readFileText(join(defaults.configDir, 'server.env'));
+      expect(saved.split('\n')).toContain(`DATABASE_URL=${expected}`);
+      expect(migrationUrl).toEqual(expected);
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(homeDir, { recursive: true, force: true });
+    }
+  });
+
   it('preserves the frozen Home device-approval setting on a first Personal Home install', async () => {
     const homeDir = await mkdtemp(join(tmpdir(), 'happier-cli-common-personal-home-approval-'));
     const previousApproval = process.env.HAPPIER_HOME_DEVICE_APPROVAL_REQUIRED;

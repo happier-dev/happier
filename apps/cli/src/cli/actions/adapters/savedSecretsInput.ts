@@ -32,7 +32,7 @@ function invalid(message: string): never {
 
 export function needsSavedSecretsInputPreparation(actionId: string): boolean {
   return actionId === 'secrets.create' || actionId === 'secrets.update' || actionId === 'secrets.delete'
-    || actionId === 'registries.sources.create' || actionId === 'registries.sources.token.set' || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
+    || actionId === 'secrets.shared.grants.set' || actionId === 'registries.sources.create' || actionId === 'registries.sources.token.set' || actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1;
 }
 
 /**
@@ -52,9 +52,9 @@ export function selectSavedSecretsTypedSchema(params: Readonly<{
     ? params.callerSchema : null;
 }
 
-async function readMetadata(execute: ReadAction, actionId: ActionId): Promise<unknown> {
+async function readMetadata(execute: ReadAction, actionId: ActionId, input: Input = {}): Promise<unknown> {
   const { normalizeActionExecuteResult, unwrapCliActionSuccessPayload } = await import('@/cli/commands/session/shared/normalizeActionExecuteResult');
-  const result = normalizeActionExecuteResult(await execute(actionId, {}));
+  const result = normalizeActionExecuteResult(await execute(actionId, input));
   if (!result.ok) throw new SavedSecretsInputFailure(result);
   const payload = unwrapCliActionSuccessPayload(result.data);
   if (isApprovalRequestCreatedResult(payload)) throw new SavedSecretsInputReadApproval(payload);
@@ -112,14 +112,20 @@ async function readSecretValue(signal?: AbortSignal): Promise<string> {
   return value;
 }
 
-async function resolveSecretRef(execute: ReadAction, identifier: string): Promise<string> {
+async function resolveSavedSecretEntry(execute: ReadAction, identifier: unknown) {
   const [{ SharedSavedSecretListOutputV1Schema }, { parseSavedSecretRefV1 }] = await Promise.all([
     import('@happier-dev/protocol/account/settings/savedSecretResourceActionsV1'),
     import('@happier-dev/protocol/account/settings/savedSecretReferenceV1'),
   ]);
-  const parsed = SharedSavedSecretListOutputV1Schema.safeParse(await readMetadata(execute, 'secrets.shared.list'));
-  if (!parsed.success) invalid('Saved Secret metadata is unavailable.');
-  const entries = parsed.data.resources.filter(entry => 'ref' in entry);
+  const entries: import('@happier-dev/protocol/account/settings/savedSecretCatalogV1').SavedSecretCatalogEntryV1[] = [];
+  let cursor: string | null | undefined;
+  do {
+    const parsed = SharedSavedSecretListOutputV1Schema.safeParse(await readMetadata(execute,
+      'secrets.shared.list', cursor ? { cursor } : {}));
+    if (!parsed.success) invalid('Saved Secret metadata is unavailable.');
+    entries.push(...parsed.data.resources.filter(entry => 'ref' in entry));
+    cursor = parsed.data.nextCursor;
+  } while (cursor);
   const identities = entries.filter(entry => {
     if (entry.ref === identifier) return true;
     try {
@@ -127,7 +133,12 @@ async function resolveSecretRef(execute: ReadAction, identifier: string): Promis
       return (ref.kind === 'shared_resource' ? ref.resourceId : ref.personalId) === identifier;
     } catch { return false; }
   });
-  const entry = selectUnique(identities.length ? identities : entries.filter(entry => entry.name === identifier), 'Saved Secret');
+  return selectUnique(identities.length ? identities : entries.filter(entry => entry.name === identifier), 'Saved Secret');
+}
+
+async function resolveSecretRef(execute: ReadAction, identifier: string): Promise<string> {
+  const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+  const entry = await resolveSavedSecretEntry(execute, identifier);
   if (!entry.capabilities.use) invalid('This Saved Secret cannot be used.');
   if(parseSavedSecretRefV1(entry.ref).kind!=='shared_resource')invalid('Import this Saved Secret into the current private resource catalog before binding it.');
   return entry.ref;
@@ -136,7 +147,7 @@ async function resolveSecretRef(execute: ReadAction, identifier: string): Promis
 /** Prepare through the authenticated executor; no Settings writer or secret materializer belongs here. */
 export async function prepareSavedSecretsCliInput(params: Readonly<{
   actionId: string; input: Input; execute: ReadAction; signal?: AbortSignal; secretInput?: SecretInputDeclaration;
-  sessionContext?: boolean;
+  sessionContext?: boolean; optionalSecretPath?: string;
 }>): Promise<Input> {
   const { actionId, input, execute } = params;
   if (actionId === SUPPORTER_CODE_APPLY_ACTION_ID_V1) {
@@ -147,7 +158,9 @@ export async function prepareSavedSecretsCliInput(params: Readonly<{
     return { ...input, code };
   }
   if (!needsSavedSecretsInputPreparation(actionId)) {
-    let prepared = input;
+    let prepared = params.optionalSecretPath
+      ? writeInputPath(input, params.optionalSecretPath, await readSecretValue(params.signal))
+      : input;
     for (const path of readMissingActionSecretInputPaths(params.secretInput ?? {}, input)) {
       prepared = writeInputPath(prepared, path, await readSecretValue(params.signal));
     }
@@ -183,6 +196,20 @@ export async function prepareSavedSecretsCliInput(params: Readonly<{
     return typeof input.rename === 'string'
       ? { ...resolved, name: input.rename }
       : { ...resolved, value: await readSecretValue(params.signal) };
+  }
+  if (actionId === 'secrets.shared.grants.set') {
+    const { accountId, teamId, ...canonical } = input;
+    if (accountId === undefined && teamId === undefined) return canonical;
+    if (Object.keys(canonical).some(key => key !== 'resourceId')) invalid('Use either recipient flags or the complete audience input.');
+    const { parseSavedSecretRefV1 } = await import('@happier-dev/protocol/account/settings/savedSecretReferenceV1');
+    const entry = await resolveSavedSecretEntry(execute, canonical.resourceId);
+    const ref = parseSavedSecretRefV1(entry.ref);
+    if (!entry.capabilities.manageAccess || ref.kind !== 'shared_resource' || entry.revision === null) {
+      invalid('Access cannot be changed for this Saved Secret.');
+    }
+    return { resourceId: ref.resourceId, expectedRevision: entry.revision,
+      accountGrants: accountId === undefined ? [] : [accountId],
+      teamGrants: teamId === undefined ? [] : [teamId], groupGrants: [] };
   }
   const { tokenSecret, secret, clear, npmProfile, clearNpmProfile, ...ordinaryInput } = input;
   const canonical: Record<string, unknown> = ordinaryInput;

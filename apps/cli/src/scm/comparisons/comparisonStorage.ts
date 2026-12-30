@@ -15,14 +15,23 @@ import { projectCapturedComparisonFileIndex } from './projectCapturedComparison'
 import { encodeRepositoryCheckpointScope } from '../checkpoints/refs';
 import { resolveScmAccountStorageDirectory } from '../accountScope';
 
+export function resolveComparisonScopeSegments(input: Readonly<{
+  sessionId?: string; workspaceScopeKey?: string;
+}>): string[] {
+  if (input.workspaceScopeKey) {
+    return ['workspaces', input.workspaceScopeKey];
+  }
+  return [input.sessionId ? encodeRepositoryCheckpointScope(input.sessionId) : 'repository'];
+}
+
 export function resolveStoredScmComparisonPath(input: Readonly<{
-  activeServerDir: string; comparisonId: string; sessionId?: string; accountId?: string;
+  activeServerDir: string; comparisonId: string; sessionId?: string; accountId?: string; workspaceScopeKey?: string;
 }>): string {
   if (!/^[a-f0-9]{64}$/.test(input.comparisonId)) {
     throw Object.assign(new Error('Captured comparison identity is invalid'), { code: 'DIFF_UNAVAILABLE' });
   }
   return join(resolveScmAccountStorageDirectory(join(input.activeServerDir, 'runtime', 'scm', 'comparisons'), input.accountId),
-    input.sessionId ? encodeRepositoryCheckpointScope(input.sessionId) : 'repository', `${input.comparisonId}.json`);
+    ...resolveComparisonScopeSegments(input), `${input.comparisonId}.json`);
 }
 
 export function resolveStoredScmComparisonEndpointsPath(comparisonPath: string): string {

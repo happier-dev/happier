@@ -27,6 +27,7 @@ export function HtmlDocumentFrame(
     onError: () => void;
     failure: React.ReactNode;
     loading: React.ReactNode;
+    height?: number;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -41,11 +42,13 @@ export function HtmlDocumentFrame(
     <HappierHtmlSandboxFrame
       testID={props.testID}
       title={props.title}
-      backgroundColor={theme.colors.surface.elevated}
+      // A document opened on its own reads on paper. The frame paints nothing: a page inside a card shows its card.
+      backgroundColor={theme.colors.surface.base}
       state={state}
       onError={props.onError}
       failure={props.failure}
       loading={props.loading}
+      height={props.height}
       host={{
         renderFrame: ({ title, onError, nativeStyle }) =>
           state.phase === 'ready' ? (

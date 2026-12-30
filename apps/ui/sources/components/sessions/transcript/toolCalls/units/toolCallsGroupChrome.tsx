@@ -44,12 +44,13 @@ export function toolCallsGroupChromeModeForVariant(
 
 export function resolveToolCallMessageForSession(
     message: ToolCallMessage,
-    interaction: Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline'>,
+    interaction: Pick<TranscriptInteraction, 'permissionDisabledReason' | 'machineOffline' | 'processLost'>,
 ): ToolCallMessage {
     const nextTool = resolveInactiveSessionToolCallFailure({
         tool: message.tool,
         permissionDisabledReason: interaction.permissionDisabledReason,
         machineOffline: interaction.machineOffline,
+        processLost: interaction.processLost,
     });
     if (nextTool === message.tool) return message;
     return { ...message, tool: nextTool };
@@ -144,6 +145,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
     expanded: boolean;
     onToggleExpanded: () => void;
     showToolCalls?: boolean;
+    hasVisibleTools: boolean;
     /** How far the header's hit area may reach past its drawn box, where a neighbour contends for the room. */
     hitReach?: HappierHitReach;
     /** The group as one line (`toolCallsGroupRunLine.ts`, #996): a digest title, and the call in flight. */
@@ -156,7 +158,7 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
             : props.status === 'refused'
                 ? props.outcomes?.refusalLabel ?? t('toolView.actionOutcome.refused')
                 : props.status === 'permission_denied'
-                ? t('errors.permissionDenied')
+                ? props.outcomes?.singleWriteRefusalLabel ?? t('errors.permissionDenied')
                 : props.status === 'stopped' ? t('machineGuard.session.stopped')
                 : props.status === 'machine_offline' ? props.outcomes?.machinePowerWord ?? t('sessionWork.workerFollow.offline')
                 : null;
@@ -168,7 +170,10 @@ export const ToolCallsGroupHeaderChrome = React.memo(function ToolCallsGroupHead
     const count = runLine?.count ?? props.count;
     const showCount = runLine?.title == null && count > 0;
 
-    const status = shouldShowToolCallsGroupStatusIndicator(props) ? (
+    const refusalAlreadyVisible = props.chromeMode === 'activity_feed'
+        && props.hasVisibleTools
+        && props.outcomes?.singleWriteRefusalLabel !== undefined;
+    const status = !refusalAlreadyVisible && shouldShowToolCallsGroupStatusIndicator(props) ? (
         terminalStatusLabel ? (
             <ToolOutcomeStatus
                 testID={`tool-calls-group-status:${props.status}`}

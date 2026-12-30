@@ -30,6 +30,13 @@ export function toHappierLocalDateTimeDraft(value: Date): HappierLocalDateTimeDr
   return { date: formatHappierLocalDateInput(value), time: formatHappierLocalTimeInput(value) };
 }
 
+/** Resolve a calendar day even if a clock change skips its midnight. */
+export function resolveHappierLocalDayStart(date: string): number | null {
+  const localDate = date.trim();
+  const start = new Date(`${localDate}T00:00`);
+  return formatHappierLocalDateInput(start) === localDate ? start.getTime() : null;
+}
+
 /**
  * The epoch instant for one local wall-clock reading, or `null` when the text is
  * not a real local moment.

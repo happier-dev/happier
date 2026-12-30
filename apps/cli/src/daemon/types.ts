@@ -35,7 +35,7 @@ import type {
 import type { RequesterWorkAttributionV1 } from './lifecycle/requesterWorkAttribution';
 import type { RequesterSessionRuntimeContext } from './sessionEncryption/requesterSessionCredentials';
 import type { OwnerRemainderCapture, OwnerRemainderResult } from './processes/endOwnerRemainder';
-import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
+import type { ConnectedServiceMaterializedStateObservationBinding, ConnectedServicesMaterialization } from './connectedServices/materialization/materializer';
 import type { ChildExit } from './sessions/onChildExited';
 import type { SessionTrackingKey } from './sessions/sessionTrackingKey';
 
@@ -112,6 +112,8 @@ export interface TrackedSession {
   lentConnectedAccounts?: import('./connectedServices/sessionGrants/lentConnectedAccounts').LentConnectedAccounts;
   /** The accounts this Session's person sent with the starts of its Runs, newest first. In memory only, and gone when this daemon restarts. */
   lentRunAccounts?: readonly import('./spawn/readRestrictedDaemonSessionEnvironment').RestrictedDaemonSessionConnectedServiceGrant[];
+  /** Own Agents with the credentials opened from this Session's admitted start. In memory only. */
+  admittedRunOwnAgents?: readonly import('@happier-dev/protocol/sessions/creation/restrictedStartAgentV1').RunOwnAgentV1[];
   /** The own Agents this Session's person sent with the starts of its Runs, newest first, with their keys. In memory only, and gone when this daemon restarts. */
   lentRunOwnAgents?: readonly import('@happier-dev/protocol/sessions/creation/restrictedStartAgentV1').RunOwnAgentV1[];
   /** The Provider lent to this Session, with its key. In memory only, and gone when this daemon restarts. */
@@ -152,6 +154,8 @@ export interface TrackedSession {
    * It stays in memory and is returned only to the matching spawn awaiter.
    */
   sessionCreationOutcome?: SessionCreationOutcome;
+  /** Initial Home row for the one workspace registration of a newly created Session. */
+  registrationBirthRead?: import('@/daemon/sessions/registerAcceptedSessionWorkspace').AcceptedSessionWorkspaceBirthRead;
   /** Fresh birth proof for initial requester custody. Kept in memory only. */
   committedLaunchOwnerRead?: import('@/daemon/agentIsolation/agentIsolationAccountCustody').AdmittedSessionOwnerRead;
   /** Selected at fresh Session birth; child requests cannot name a different Workspace. */
@@ -213,6 +217,7 @@ export interface TrackedSession {
   runnerAgentSourceCustodyV1?: PluginSourceCustodyV1;
   /** Exact host-materialized state links; never accepted from spawn options or Session metadata. */
   materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
+  nativeHomeDirectCredentialResources?: ConnectedServicesMaterialization['nativeHomeDirectCredentialResources'];
   runnerManagedDependencyRetentionV1?:
     RunnerManagedDependencyRetentionV1;
   /**

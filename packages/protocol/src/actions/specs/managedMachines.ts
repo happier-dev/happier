@@ -1,3 +1,4 @@
+import { z } from '../../zodRuntimePolicy.js';
 import { formatGovernanceApprovalSummary } from './definition.js';
 import { lazyActionSpecArray , type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import { MACHINE_PRESET_INPUT_FIELDS, MACHINE_POOL_INPUT_FIELDS, MANAGED_MACHINE_INPUT_FIELDS, MANAGED_RETENTION_UPDATE_APPROVAL_INPUT_HINTS } from './machineInputHints.js';
@@ -15,6 +16,7 @@ import { EPHEMERAL_RUNNER_ACTION_IDS_V1, EPHEMERAL_RUNNER_ACTION_TRANSPORTS_V1, 
 import {
   MANAGED_MACHINE_ACTION_IDS_V1,
   ManagedMachineActionInputSchemasV1,
+  ManagedMachineActionInvocationInputSchemasV1,
   ManagedMachineActionResultSchemasV1,
   ManagedRetentionUpdateInputV1Schema,
   managedMachineActionEndpointPathV1,
@@ -242,7 +244,7 @@ function createManagedMachineActionSpecs() {
     bindings: { mcpToolName: actionId.replaceAll('.', '_'), voiceClientToolName: actionId.replaceAll('.', '_'), rpcMethod: actionId },
     cli: { acceptsServerId: true, commands: [{ path: actionId.split('.'), visibility: 'canonical' }] },
     inputHints: { title: managedMachineCopy[actionId][0], description: managedMachineCopy[actionId][1], fields: MANAGED_MACHINE_INPUT_FIELDS[actionId] },
-    inputSchema: ManagedMachineActionInputSchemasV1[actionId],
+    inputSchema: ManagedMachineActionInvocationInputSchemasV1[actionId],
     outputSchema: ManagedMachineActionResultSchemasV1[actionId],
     ...(actionId === MANAGED_GET_ACTION_ID_V1 ? presetReadApprovalCustody : {}),
     ...(isMachineSetupOperationActionIdV1(actionId)
@@ -320,7 +322,7 @@ export const MACHINE_PRESET_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       inputHints: { title, description: personDescription, fields: MACHINE_PRESET_INPUT_FIELDS[id] },
       ...(id === MACHINE_PRESET_UPDATE_ACTION_ID_V1 ? { approvalPresentation: {
         clearInputPaths: ['patch.controller', 'patch.controllerPoolId', 'patch.retention',
-          'patch.wakeOnAcceptedMessage', 'patch.simultaneousLimit', 'patch.stopWhenQuiet'],
+          'patch.wakeOnAcceptedMessage', 'patch.simultaneousLimit', 'patch.stopWhenQuiet', 'patch.workflowRunEndEffect'],
         inputHints: { title, fields: MACHINE_PRESET_INPUT_FIELDS[id].map(field =>
           field.path === 'patch.controllerPoolId' ? { ...field, title: 'Controller pool' } : field) },
       } } : {}),

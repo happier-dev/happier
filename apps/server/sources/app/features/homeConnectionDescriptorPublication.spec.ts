@@ -503,22 +503,41 @@ describe("home connection descriptor production read path", () => {
         await Promise.all(dataDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
     });
 
+    it("recovers HTTPS when a file-backed Home scales without an Iroh holder", async () => {
+        env.HAPPIER_PUBLIC_SERVER_URL = "https://ingress.example.test";
+        const continuityStore = createFileHomeConnectionDescriptorContinuityStore(continuityPath());
+        const standalone = await readHomeConnectionDescriptor({
+            env, continuityStore, visibility: "authenticated", resolveIrohEndpointState: activeIroh,
+        });
+        expect(standalone?.endpoints.map(endpoint => endpoint.kind)).toEqual(["https", "iroh"]);
+
+        restart();
+        const followerEnv = { ...env, HAPPIER_SOCKET_ADAPTER: "redis-streams" };
+        const follower = await readHomeConnectionDescriptor({
+            env: followerEnv, continuityStore, visibility: "authenticated",
+            resolveIrohEndpointState: () => ({ status: "unavailable", snapshot: null, failureReason: null }),
+        });
+        expect(follower?.endpoints).toEqual([{ kind: "https", url: env.HAPPIER_PUBLIC_SERVER_URL }]);
+        expect(follower?.revision ?? 0).toBeGreaterThan(standalone?.revision ?? 0);
+        expect((await continuityStore.read())?.irohEndpointId).toBe(irohSnapshot.endpoint.endpointId);
+    });
+
     it("validates live destination authorities after preparation without publishing another revision", async () => {
         env.HAPPIER_PUBLIC_SERVER_URL = "https://home.example.test";
         const store = createFileHomeConnectionDescriptorContinuityStore(continuityPath());
         const prepared = await readRequiredAuthenticatedHomeConnectionDescriptor({ env, continuityStore: store });
         if (!prepared) throw new Error("Expected prepared Home descriptor");
         const persisted = await readFile(continuityPath(), "utf8");
-        expect(readPreparedHomeCredentialDestination({ env, prepared })).toEqual(prepared);
+        expect(await readPreparedHomeCredentialDestination({ env, prepared })).toEqual(prepared);
         env.HAPPIER_PUBLIC_SERVER_URL = "https://replacement.test";
-        expect(readPreparedHomeCredentialDestination({ env, prepared })?.endpoints).toEqual([
+        expect((await readPreparedHomeCredentialDestination({ env, prepared }))?.endpoints).toEqual([
             { kind: "https", url: "https://replacement.test" },
         ]);
         env.HAPPIER_CANONICAL_SERVER_URL = "https://new-home.test";
-        expect(readPreparedHomeCredentialDestination({ env, prepared })?.canonicalServerUrl).toBe("https://new-home.test");
+        expect((await readPreparedHomeCredentialDestination({ env, prepared }))?.canonicalServerUrl).toBe("https://new-home.test");
         expect(await readFile(continuityPath(), "utf8")).toBe(persisted);
         restart();
-        expect(() => readPreparedHomeCredentialDestination({ env, prepared })).toThrowError(
+        await expect(readPreparedHomeCredentialDestination({ env, prepared })).rejects.toThrowError(
             "Home connection descriptor publication is unavailable",
         );
     });
@@ -1287,7 +1306,7 @@ describe("home connection descriptor production read path", () => {
         expect(write).not.toHaveBeenCalled();
 
         // Prepared credential destination keeps machineRelayUrls consistent.
-        expect(readPreparedHomeCredentialDestination({
+        expect(await readPreparedHomeCredentialDestination({
             env: {
                 ...baseEnv,
                 HAPPIER_IROH_RELAY_URLS: "https://relay-a.example.test,https://relay-b.example.test",

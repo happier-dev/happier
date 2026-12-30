@@ -1332,11 +1332,13 @@ export async function createPluginTestkit(
                     // The test host supplies only the portable public capability
                     // set. Machine services cannot accidentally make this test pass.
                     const accountHandler = handler as unknown as PluginAccountActionHandler;
+                    const designBuilds = invocationOptions.services?.designBuilds ?? defaultServicesFixture.designBuilds;
                     return await executeOrObserve(accountHandler, Object.freeze({ ...commonContext,
                         ...(invocationOptions.accountScope ? { accountScope: invocationOptions.accountScope } : {}),
                         ...(invocationOptions.sessionTargetsV1 ? { sessionTargetsV1: invocationOptions.sessionTargetsV1 } : {}),
                         services: Object.freeze({
                         http: invocationServices.http,
+                        ...(designBuilds ? { designBuilds } : {}),
                         ...(invocationServices.growthPlacement ? { growthPlacement: invocationServices.growthPlacement } : {}),
                         ...(invocationServices.homeMedia ? { homeMedia: invocationServices.homeMedia } : {}),
                         secrets: invocationServices.secrets,

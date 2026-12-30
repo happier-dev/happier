@@ -22,7 +22,7 @@ import { ManagedMachineStateRow, type ManagedLifecycleHandlers } from './Managed
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { nativeIdentityLines } from './managedMachineDisplay';
 import { currentManagedCreationOperation, resolveManagedInstallationRecovery, describeManagedInstallationFailure, isManagedCreationStateRowVisible, managedCreationSetup, resolveManagedSetupMainStep, managedCreationState, readManagedInstallationPrompt, type ManagedCreationContext } from './managedCreationPresentation';
-import { describeManagedLifecycleState, type ManagedLifecycleState } from './managedLifecyclePresentation';
+import { describeManagedLifecycleState, managedLifecycleActionLabel, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
 import { isManagedInstallNotedOnConnectedGuest, isManagedMachineBootstrapIncomplete } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
@@ -209,8 +209,11 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const installationRetry = canRetryInstallation && props.handlers?.reinstall ?
         <RoundButton title={installationActionLabel} display="secondary" size="small"
             testID="managed-machine.installation-retry" onPress={props.handlers.reinstall} /> : undefined;
+    const createAnother = operationTells && lifecycle.actions.includes('createAnother') ? props.handlers?.createAnother : undefined;
     const failureAction = canRetryInstallation && props.handlers?.reinstall ? { label: installationActionLabel,
         onPress: props.handlers.reinstall, testID: 'managed-machine.installation-retry' }
+        : createAnother ? { label: managedLifecycleActionLabel('createAnother', props.provider),
+            onPress: createAnother, testID: 'managed-machine.progress:createAnother' }
         : checkNow && !stateRowChecks ? { label: t('managedMachines.inspect.checkNow'), onPress: checkNow,
             testID: 'managed-machine.installation-check', busy: props.checking === true } : undefined;
     const reviewHeldApproval = operationCard && !failure && heldAsk && props.reviewApproval
@@ -337,7 +340,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
 }
 
 /**
- * A failed install, in the app's words with its recovery (Retry, else Check now), and Investigate beside it (D5): it
+ * A failed install, in the app's words with its recovery and Investigate beside it (D5): it
  * hands this exact operation to configured Triage through the Account's one investigation owner.
  */
 function FailedInstallationCard(props: Readonly<{
@@ -351,7 +354,6 @@ function FailedInstallationCard(props: Readonly<{
         operation: { serverId, machineId: snapshot.scope.machineId, operationId: snapshot.operationId } }),
     [serverId, snapshot.scope.machineId, snapshot.operationId]);
     return <>
-        {/* Retry when the failed install is confirmed; Check now re-reads unavailable history. */}
         <AttentionBanner tone="danger" title={props.title} testID="managed-machine.installation-error"
             details={props.detail ? [props.detail] : undefined}
             action={props.action ? { label: props.action.label, onPress: () => { void props.action?.onPress(); },

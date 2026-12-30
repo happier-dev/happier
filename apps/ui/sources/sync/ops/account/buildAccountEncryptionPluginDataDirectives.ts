@@ -11,7 +11,7 @@ import {
     sealAccountScopedBlobCiphertext,
     useAccountScopedPredecessorHistory,
 } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { ENCRYPTED_DATA_KEY_V1_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_V1_BYTES, sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import {
     assertPluginAccountStorageEnvelopeForModeV1,
@@ -31,7 +31,10 @@ import {
     PluginAccountSettingsValuesV1StoredSchema,
 } from '@happier-dev/protocol/plugins/settings/accountSettingsV1';
 import { HOME_READABLE_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
-import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1,
+import { admitsPluginCollectionRowResourceKeyV1 } from '@happier-dev/protocol/plugins/data/collectionSharingClientV1';
+import { encodeBase64 } from '@/encryption/base64';
+import { isResourceDataKeyAuthoredByAccount } from '@/sync/encryption/resourceDataKey';
+import { createResourceRecipientVerificationPassV1, AccountRecipientKeyUnavailableError, prepareOwnResourceRecipientEnvelopeV1, sealResourceRecipientKeyEnvelopesV1,
     type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ResourceRecipientCensusRowV1 } from '@happier-dev/protocol/teams';
 import type { AccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -142,7 +145,9 @@ async function buildCollectionReplacements(input: PluginDataMigrationInput): Pro
         }
         if (row.sourceEnvelope?.t === 'encrypted' && row.sourceEnvelope.k === 'collection') {
             const wrapped = row.resource?.callerDataEncryptionKey;
-            if (!wrapped) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            if (!wrapped || !admitsPluginCollectionRowResourceKeyV1(row, true, isResourceDataKeyAuthoredByAccount(wrapped) ? 'account' : undefined)) {
+                throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+            }
             sourceEnvelopes.set(row, wrapped);
         }
     }
@@ -161,6 +166,7 @@ async function buildCollectionReplacements(input: PluginDataMigrationInput): Pro
         assertCurrent();
         return convertPluginCollectionIdentityTagV1({ tag, targetAccountEncryptionMode: target.mode, material, predecessorHistory });
     };
+    const verifyRecipient = createResourceRecipientVerificationPassV1();
     const replacements: AccountEncryptionMigrateCollectionRowReplacement[] = [];
     try {
         for (const row of input.collections) {
@@ -210,17 +216,20 @@ async function buildCollectionReplacements(input: PluginDataMigrationInput): Pro
                 }) } });
             } else {
                 const recipient = input.targetAccountRecipient;
-                if (recipient?.recipientAccountId !== accountId) throw new AccountRecipientKeyUnavailableError('update_required');
+                const { contentRoot } = target.material;
+                if (recipient?.recipientAccountId !== accountId || !contentRoot) throw new AccountRecipientKeyUnavailableError('update_required');
                 const recipients = row.resource.recipients.filter(item => item.recipientAccountId !== accountId);
                 const resourceDataKey = randomBytes(ENCRYPTED_DATA_KEY_V1_BYTES);
                 try {
                     const addressAtTarget = { ...address, rowId: targetRowId };
-                    const owner = await sealAccountRecipientDataKey({ recipient: { kind: 'other', recipient },
-                        purpose: 'collection', dataKey: resourceDataKey, randomBytes });
+                    const owner = await prepareOwnResourceRecipientEnvelopeV1(recipient, resourceDataKey,
+                        dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                            purpose: 'collection', dataKey, contentRoot, randomBytes,
+                        }), 'base64'));
                     const shared = await sealResourceRecipientKeyEnvelopesV1({
                         actor: { accountId }, admits: HOME_READABLE_ITEM_RECIPIENTS_V1, recipients,
                         purpose: 'collection', dataKey: resourceDataKey, randomBytes,
-                        replaceExisting: true, homeId: input.targetRecipientHomeId,
+                        verifyRecipient, replaceExisting: true, homeId: input.targetRecipientHomeId,
                     });
                     input.reportSharedRecipients?.(recipients);
                     replacements.push({ ...replacement, recipientKeyEnvelopes: [owner, ...shared],

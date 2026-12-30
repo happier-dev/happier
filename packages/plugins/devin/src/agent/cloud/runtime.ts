@@ -23,22 +23,23 @@ import {
 type RestSession = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['read']>>;
 type MessageHistory = Awaited<ReturnType<ReturnType<typeof createDevinRestSessionClient>['readMessages']>>;
 type TurnEnd = Parameters<typeof describeTurnEnd>[1];
+type ReplyPhase = 'before' | 'ours' | 'later-prompt' | 'later-reply';
 
 type TurnPrompt = {
     /** The last event before the POST and Devin's cursor directly after it, when supplied. */
     afterEventId: string | null;
     afterCursor: string | null;
     /** The input boundary at the cursor already scanned. */
-    scanned?: { cursor: string; phase: 'before' | 'ours' | 'after' };
+    scanned?: { cursor: string; phase: ReplyPhase };
 };
 
 type ActiveTurn = {
     id: string;
     submittedAt: number;
-    /** Devin has said something since this prompt, so its wait for the person ends the turn. */
+    /** A reply to this prompt was seen on this or an earlier read. */
     replied: boolean;
     /**
-     * Devin's receipt for a follow-up. A finished or paused state that agrees with it may still be the previous turn's.
+     * Devin's receipt for a follow-up. A terminal state or input wait that agrees with it may still be the previous turn's.
      * Null for a Session's first prompt, and once Devin has shown anything of this turn.
      */
     endedBefore: Pick<RestSession, 'status' | 'statusDetail'> | null;
@@ -80,33 +81,35 @@ function parseAgentTurnId(agentTurnId: string): Omit<ActiveTurn, 'id' | 'replied
     return { ...state, sentBy: null, staleKeyLimit: false };
 }
 
-function readTurnReplies(active: ActiveTurn, history: MessageHistory, after: string | null): Set<string> {
-    const replies = new Set<string>();
+function readTurnReplies(active: ActiveTurn, history: MessageHistory, after: string | null): { replyIds: Set<string>; phase: ReplyPhase } {
+    const replyIds = new Set<string>();
     const { prompt } = active;
     if (!prompt) {
         active.replied ||= history.messages.some(message => message.source === 'devin' && message.createdAt >= active.submittedAt);
-        return replies;
+        return { replyIds, phase: 'before' };
     }
 
     const scanned = after !== null && after === prompt.scanned?.cursor ? prompt.scanned : undefined;
     let phase = scanned?.phase ?? 'before';
     const afterBoundary = scanned || (after !== null && after === prompt.afterCursor) || prompt.afterEventId === null;
     const start = afterBoundary ? 0 : history.messages.findIndex(message => message.eventId === prompt.afterEventId) + 1;
-    if (!afterBoundary && start === 0) return replies;
+    if (!afterBoundary && start === 0) return { replyIds, phase };
     for (let index = start; index < history.messages.length; index += 1) {
         const message = history.messages[index]!;
         if (message.source === 'user') {
-            if (phase === 'ours') phase = 'after';
+            if (phase === 'ours') phase = 'later-prompt';
             else if (phase === 'before' && message.throughApi) phase = 'ours';
-        } else if (phase !== 'before') {
-            active.replied = true;
-            if (phase === 'ours') replies.add(message.eventId);
+        } else if (phase === 'ours') {
+            replyIds.add(message.eventId);
+        } else if (phase === 'later-prompt') {
+            phase = 'later-reply';
         }
         // Devin lists a message only after it has woken for it (seen 2026-12-26), so a limit it shows now isn't the old key's.
         if (phase !== 'before') active.staleKeyLimit = false;
     }
+    active.replied ||= replyIds.size > 0;
     if (history.tailCursor) prompt.scanned = { cursor: history.tailCursor, phase };
-    return replies;
+    return { replyIds, phase };
 }
 
 const issue = (code: string, message: string): PluginDiagnosticData => ({ code, message, severity: 'error' });
@@ -119,7 +122,7 @@ const providerFailure = (error: unknown) => isPluginError(error)
     ? issue(error.code, error.message)
     : issue('devin_cloud_observation_unavailable', 'Devin Cloud could not be reached.');
 
-function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState> | Readonly<{ kind: 'terminal'; outcome: 'stopped' }>): string {
+function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState> | Readonly<{ kind: 'terminal' } & TurnEnd>): string {
     const status = (session.statusDetail ?? session.status).replace(/[^a-z_]/gi, '');
     const pullRequests = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
     const provenance = `${encodeURIComponent(organizationId)} / ${encodeURIComponent(session.sessionId)}`;
@@ -151,7 +154,7 @@ function readSessionState(session: RestSession) {
     return { kind: 'pending' } as const;
 }
 
-function describeTurnEnd(turnId: string, end: Readonly<{ outcome: 'failed' | 'complete' | 'stopped' } | { outcome: 'used-up'; reason: string } | { outcome: 'paused'; message: string }>) {
+function describeTurnEnd(turnId: string, end: Readonly<{ outcome: 'failed' | 'complete' | 'stopped' } | { outcome: 'used-up'; reason: string } | { outcome: 'paused' | 'without-answer'; message: string }>) {
     if (end.outcome === 'used-up') return {
         kind: 'turn-failed', turnId,
         diagnostic: buildAgentProviderLimitDiagnostic({ limitCategory: 'usage_limit', quotaScope: end.reason === KEY_USED_UP ? 'account' : 'unknown',
@@ -159,6 +162,7 @@ function describeTurnEnd(turnId: string, end: Readonly<{ outcome: 'failed' | 'co
     } as const;
     if (end.outcome === 'stopped') return { kind: 'turn-cancelled', cause: 'user', turnId } as const;
     if (end.outcome === 'paused') return { kind: 'turn-failed', turnId, diagnostic: issue('devin_session_paused', end.message) } as const;
+    if (end.outcome === 'without-answer') return { kind: 'turn-failed', turnId, diagnostic: issue('devin_cloud_turn_without_answer', end.message) } as const;
     return end.outcome === 'failed' ? {
         kind: 'turn-failed', turnId,
         diagnostic: issue('provider_request_rejected', 'Devin reported an error. Open Devin to see the Session status.'),
@@ -294,6 +298,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         if (unsent) return reject(unsent);
                         const refusal = sending ? turn.readPromptHttpRefusal(error) : undefined;
                         if (refusal) return reject(refusal);
+                        const missingTask = providerSessionId !== null ? turn.readMissingTaskForPrompt(error) : undefined;
+                        if (missingTask) return reject(missingTask);
                         const status = readVendorStatus(error);
                         if (!sending || (isPluginError(error) && (error.data.effectAttempted === false
                             || (status !== null && status >= 400 && status < 500 && status !== 408)))) {
@@ -317,9 +323,11 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                     const stopped = activeTurn;
                     if (!stopped || stopped.end || stopped.id !== turnId || !providerSessionId) return { status: 'notRunning' };
                     const signal = turn.signalFor(options?.signal);
+                    let account: ConnectedAccountRef | undefined;
                     try {
-                        const { client } = await clientForEffect(signal);
-                        const session = await client.sleep(providerSessionId, signal);
+                        const effect = await clientForEffect(signal);
+                        account = effect.account;
+                        const session = await effect.client.sleep(providerSessionId, signal);
                         stopped.stopAccepted = true;
                         stopped.endedBefore = null;
                         // Otherwise the next reading that finds Devin paused ends the turn.
@@ -328,12 +336,14 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                             emit(describeTurnEnd(turnId, { outcome: 'stopped' }));
                         }
                         return { status: 'requested', turnId, providerStopAccepted: true };
-                    } catch {
-                        // Closing the Session here must still work.
-                        emit({ kind: 'transcript-message-committed', messageId: `devin-stop:${turnId}`, role: 'assistant',
-                            text: 'Devin did not confirm the Stop. Open Devin to check this turn.' });
+                    } catch (error) {
+                        await leaveRefusedKey(error, account, signal);
+                        if (stopped !== activeTurn || stopped.end) return { status: 'requested', turnId };
+                        const diagnostic = isPluginError(error) ? {
+                            ...issue(error.code, error.message), details: error.details,
+                        } : issue('outcome_unknown', 'Devin did not confirm the Stop. Open Devin to check this turn.');
+                        return { status: 'unavailable', diagnostic };
                     }
-                    return { status: 'requested', turnId };
                 },
                 takeUpCloudTurn({ turnId, agentTurnId, providerStopAccepted }) {
                     activeTurn = { id: turnId, ...parseAgentTurnId(agentTurnId), replied: false,
@@ -356,9 +366,8 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         ]);
                         turn.readingAnswered();
                         rememberTranscriptTail(after, history);
-                        const replyIds = observedTurn && observedTurn === activeTurn ? readTurnReplies(observedTurn, history, after) : null;
-                        // Devin waits for the person after every reply. The next message goes to the same Session, so
-                        // the turn is over; an approval is given only in Devin.
+                        // readMessages drains the vendor pages before the reply window is classified.
+                        const replies = observedTurn && observedTurn === activeTurn ? readTurnReplies(observedTurn, history, after) : null;
                         const observed = readSessionState(session);
                         const keyLimit = observed.kind === 'terminal' && observed.outcome === 'used-up' && observed.reason === KEY_USED_UP;
                         if (observedTurn?.staleKeyLimit && (observedTurn.replied || (!keyLimit && (session.status === 'running' || session.statusDetail !== null)))) {
@@ -368,16 +377,24 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                         if (observedTurn?.endedBefore) {
                             // Devin documents the detail only for reads, so without one in the receipt its status decides.
                             const { status, statusDetail } = observedTurn.endedBefore;
-                            if (observedTurn.replied || observed.kind !== 'terminal' || session.status !== status
+                            const sameInputWait = observed.kind === 'waiting'
+                                && (statusDetail === null || session.statusDetail === statusDetail);
+                            if (observedTurn.replied || replies?.phase === 'later-reply' || (observed.kind !== 'terminal' && !sameInputWait) || session.status !== status
                                 || (statusDetail !== null && session.statusDetail !== statusDetail)) observedTurn.endedBefore = null;
                         }
                         const paused = observed.kind === 'terminal' && observed.outcome === 'paused' ? observed : null;
                         // An idle Devin falls asleep by itself, also when it answered before anybody looked.
-                        const answered = observedTurn?.replied === true && (observed.kind === 'waiting' || paused?.reason === 'inactivity');
+                        const idle = observed.kind === 'waiting' || paused?.reason === 'inactivity';
+                        const answered = idle && observedTurn?.replied === true;
                         const usedUp = observed.kind === 'terminal' && observed.outcome === 'used-up';
                         const state = (keyLimit && observedTurn?.staleKeyLimit) || (!usedUp && observedTurn?.endedBefore) ? { kind: 'pending' } as const
                             : observedTurn?.stopAccepted && paused ? { kind: 'terminal', outcome: 'stopped' } as const
-                            : answered ? { kind: 'terminal', outcome: 'complete' } as const : observed;
+                            : answered ? { kind: 'terminal', outcome: 'complete' } as const
+                            : idle && replies?.phase === 'later-reply' ? {
+                                kind: 'terminal', outcome: 'without-answer', message: 'Devin ended this turn without an answer. Open Devin to see why.',
+                            } as const
+                            : idle && replies?.phase === 'later-prompt' ? { kind: 'pending' } as const
+                            : observed;
                         const end = observedTurn && observedTurn === activeTurn ? observedTurn.end ?? (state.kind === 'terminal' ? state : null) : null;
                         const text = renderVendorResult(session, environment.organizationId, state);
                         const emittedAtMs = session.updatedAt === null ? Date.now() : Math.trunc(session.updatedAt * 1000);
@@ -387,7 +404,7 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                                 kind: 'transcript-message-committed',
                                 messageId: message.eventId, text: message.text,
                                 role: message.source === 'devin' ? 'assistant' : 'user',
-                                ...(observedTurn && replyIds?.has(message.eventId) ? { turnId: observedTurn.id } : {}),
+                                ...(observedTurn && replies?.replyIds.has(message.eventId) ? { turnId: observedTurn.id } : {}),
                             }),
                             emittedAtMs: Math.trunc(message.createdAt * 1000),
                         })),

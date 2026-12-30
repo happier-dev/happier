@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { Redirect, useLocalSearchParams } from '@/components/appShell/workspace/destinationRoute';
+import { HomeCredentialUnreadableCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { resolveTriggerEditorHref, type TriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { AutomationApiError, getAutomationDefinition } from '@/sync/api/automations/apiAutomations';
@@ -24,6 +25,7 @@ export function RetiredAutomationRoute(): React.ReactElement {
 
 function ResolveAutomation({ id, serverId }: Readonly<{ id: string; serverId: string | null }>): React.ReactElement {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(serverId);
+    const unreadableHome = resolution.kind === 'unavailable' && !resolution.reason ? serverId : null;
     const [destination, setDestination] = React.useState<TriggerEditorHref | Readonly<{
         pathname: '/workflows'; params: Readonly<{ automationUnavailable: '1' }>;
     }> | null>(null);
@@ -37,7 +39,9 @@ function ResolveAutomation({ id, serverId }: Readonly<{ id: string; serverId: st
         const current = () => !cancelled && lifetime?.isCurrent() === true;
         setFailure(null);
         if (!lifetime) {
-            if (resolution.kind !== 'resolving') setDestination({ pathname: '/workflows', params: { automationUnavailable: '1' } });
+            if (resolution.kind !== 'resolving' && unreadableHome === null) {
+                setDestination({ pathname: '/workflows', params: { automationUnavailable: '1' } });
+            }
             return;
         }
         void (async () => {
@@ -64,8 +68,9 @@ function ResolveAutomation({ id, serverId }: Readonly<{ id: string; serverId: st
             } else setFailure({ code: isDemoUnavailable(error) ? DEMO_UNAVAILABLE : null });
         });
         return () => { cancelled = true; };
-    }, [id, attempt, binding, resolution.kind]);
+    }, [id, attempt, binding, resolution.kind, unreadableHome]);
     if (destination !== null) return <Redirect href={destination} />;
+    if (unreadableHome !== null) return <HomeCredentialUnreadableCard serverId={unreadableHome} testID="retired-automation-home-unavailable" />;
     return <SurfaceStateCard testID="retired-automation-read" kind={failed ? 'error' : 'loading'}
         title={t(failed ? 'workflows.loadFailedTitle' : 'workflows.editor.loadingTitle')}
         {...(failed ? { reason: t('workflows.loadFailedBody'), diagnosticCode: failure.code, action: {

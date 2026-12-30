@@ -3,9 +3,9 @@ import * as React from 'react';
 
 import { InboxStatesSpecimen } from '@/components/dev/inbox/InboxStatesSpecimen';
 
-/** Dev-only: the Inbox Mentions view (lab V3 P4-Mp) through the real Inbox content. `?scene=mentions|failed|signIn|signInBusy|signInFailed`. */
+/** Dev-only: Inbox states through the real Inbox content. */
 export default function InboxStatesDevScreen() {
-    const params = useLocalSearchParams<{ scene?: string }>();
-    const scene = (['failed', 'signIn', 'signInBusy', 'signInFailed'] as const).find(name => name === params.scene) ?? 'mentions';
-    return <InboxStatesSpecimen scene={scene} />;
+    const params = useLocalSearchParams<{ scene?: string; detail?: string }>();
+    const scene = (['failed', 'signIn', 'signInBusy', 'signInFailed', 'managedComputer', 'number', 'numberBack', 'questions', 'questionsOldest', 'machineCause', 'machineCauseRepaired', 'accountCause', 'accountCauseSignedIn'] as const).find(name => name === params.scene) ?? 'mentions';
+    return <InboxStatesSpecimen scene={scene} detail={params.detail === '1'} />;
 }

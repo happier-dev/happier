@@ -66,6 +66,10 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
      * then says where the work stands once, on the right, and the line keeps only its facts.
      */
     trailingState?: Readonly<{ word: string; tone: 'neutral' | 'attention' | 'danger' }>;
+    /** The owner's status mark at the trailing edge, where a working row has neither time nor word. */
+    trailingMark?: React.ReactNode;
+    /** Drawn in place of the Agent's mark. */
+    mark?: React.ReactNode;
     /** Where the title's distinguishing end starts; that end stays whole when the row truncates. */
     titleTailStart?: number;
 }>) => {
@@ -109,12 +113,13 @@ export const SessionAgentActivitySummary = React.memo((props: Readonly<{
             title={presentation.title}
             titleTailStart={props.titleTailStart}
             phase={phase === 'idle' ? 'finished' : phase}
-            mark={<ExecutionRunAgentMark agentId={presentation.agentId} iconName={presentation.iconName} size={MARK_SIZE} />}
+            mark={props.mark ?? <ExecutionRunAgentMark agentId={presentation.agentId} iconName={presentation.iconName} size={MARK_SIZE} />}
             liveIndicator={<ActivitySpinner size={9} color={theme.colors.text.secondary} />}
             facts={facts}
             trailingTime={trailingTime}
             unread={presentation.unread}
             trailingState={trailingState}
+            trailingMark={props.trailingMark}
             theme={workTheme}
             host={WORK_HOST}
         />

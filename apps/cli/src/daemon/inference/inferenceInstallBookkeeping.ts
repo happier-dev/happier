@@ -22,6 +22,8 @@ export type InstalledInferenceModel = Readonly<{
   updatedAtMs: number;
   progress: InferenceInstallProgress | null;
   lastError: string | null;
+  /** A retained artifact failed recovery validation, independently of the latest attempt. */
+  artifactRejected?: true;
 }>;
 
 type PersistedInstallState = Readonly<{
@@ -55,6 +57,10 @@ function sanitizePersistedInstallModel(model: InstalledInferenceModel): Installe
     lastError: model.lastError
       ? sanitizeInferenceInstallDiagnostic(model.lastError)
       : null,
+    artifactRejected: model.artifactRejected === true
+      || (model.state === 'error' && model.lastError === INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC)
+      ? true
+      : undefined,
   };
 }
 
@@ -151,14 +157,20 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
     await initializationPromise;
   }
 
+  function publishModelChange(modelId: string): void {
+    for (const listener of listeners) listener(modelId);
+  }
+
   function recover(): Promise<void> {
     return recoveryPromise ??= (async () => {
       await ensureLoaded();
+      const changedModelIds: string[] = [];
       const { verifyInterruptedInstall } = params;
       if (verifyInterruptedInstall) {
         const reconciledEntries = await Promise.all(
           Object.entries(state.modelsById).map(async ([modelId, model]) => {
             if (model.state !== 'installing') return [modelId, model] as const;
+            changedModelIds.push(modelId);
             let outcome: 'installed' | 'interrupted' = 'interrupted';
             try {
               outcome = await verifyInterruptedInstall(model);
@@ -173,6 +185,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
                   updatedAtMs: now(),
                   progress: { phase: 'complete', progress: 1 },
                   lastError: null,
+                  artifactRejected: undefined,
                 }
               : {
                   ...model,
@@ -184,20 +197,21 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
                     message: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
                   },
                   lastError: INFERENCE_INSTALL_INTERRUPTED_DIAGNOSTIC,
+                  artifactRejected: true,
                 };
             return [modelId, reconciled] as const;
           }),
         );
-        const reconciledModels = Object.fromEntries(reconciledEntries);
-        shouldRewriteSanitizedState ||= JSON.stringify(reconciledModels) !== JSON.stringify(state.modelsById);
-        state = { modelsById: reconciledModels };
+        if (changedModelIds.length > 0) state = { modelsById: Object.fromEntries(reconciledEntries) };
       }
-      if (shouldRewriteSanitizedState) {
+      if (shouldRewriteSanitizedState || changedModelIds.length > 0) {
         try {
           await save();
         } catch {
           // A read-only legacy file can still supply sanitized status.
+          return;
         }
+        for (const modelId of changedModelIds) publishModelChange(modelId);
       }
     })();
   }
@@ -231,7 +245,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
     };
     await save();
     if (previous.state !== model.state || !isDeepStrictEqual(previous.progress, model.progress)) {
-      for (const listener of listeners) listener(model.modelId);
+      publishModelChange(model.modelId);
     }
   }
 
@@ -285,6 +299,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
           updatedAtMs: now(),
           progress: publicProgress,
           lastError: publicProgress.phase === 'error' ? publicProgress.message ?? null : null,
+          artifactRejected: publicProgress.phase === 'complete' ? undefined : previousModel.artifactRejected,
         }).catch(error => {
           if (!progressWriteFailed) {
             progressWriteFailed = true;
@@ -375,7 +390,7 @@ export function createInferenceInstallBookkeeping(params: Readonly<{
       delete next[modelId];
       state = { modelsById: next };
       await save();
-      for (const listener of listeners) listener(modelId);
+      publishModelChange(modelId);
     },
     status: async (modelId) => {
       await ensureLoaded();

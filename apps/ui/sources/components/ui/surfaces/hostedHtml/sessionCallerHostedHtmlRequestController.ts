@@ -4,6 +4,7 @@ import { isApprovalRequiredByActionsSettings } from '@happier-dev/protocol/actio
 import { buildQualifiedPluginContributionKey, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import {
     PluginUiExecuteActionRequestV1Schema,
+    PluginUiSessionWorkReadReferenceV1Schema,
     PluginUiResourceSubscriptionRequestV1Schema,
     type PluginUiJsonValueV1,
     type PluginUiResourceSubscriptionEventV1,
@@ -37,6 +38,9 @@ import {
     type PluginSurfaceResourceWatchTransport,
 } from '@/components/plugins/surfaces/pluginSurfaceResourceWatch';
 
+import type { WorkItem } from '@/components/sessions/work/workProjection';
+import { createSessionWorkHostResource } from './sessionWorkHostResource';
+
 export type CurrentCallerHostedHtmlPluginTarget = Readonly<{
     machineId: string | null;
     serverId: string | null;
@@ -46,6 +50,10 @@ export type CurrentCallerHostedHtmlPluginTarget = Readonly<{
 
 export type SessionCallerHostedHtmlRequestController = Readonly<{
     handleRequest: CallerHostedHtmlHostApiRequestHandler;
+    setPresentationActive?(active: boolean): void;
+    retireWork?(code: 'denied' | 'stale_surface'): void;
+    readWorkSnapshot?(): string | undefined;
+    canPublishWork?(): boolean;
     updateSurfaceTarget?(target: PluginUiHostApiSurfaceTargetV1): void;
     dispose(): void;
 }>;
@@ -135,7 +143,17 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     isSessionOwned?: () => boolean;
     /** Host-admitted fact that someone other than the viewer owns the surface this HTML comes from. */
     isContentForeign?: () => boolean;
+    /** The Board host already classified this item's Action as the viewer's own. */
+    boardActionContentWrittenByViewer?: true;
     readActionsSettings?: (signal?: AbortSignal) => Promise<ActionsSettingsV1>;
+    sessionWork?: boolean;
+    isWorkRequestReady?: () => boolean;
+    openWorkRow?: (item: WorkItem) => void;
+    canOpenWorkRow?: (item: WorkItem) => boolean;
+    subscribeWorkPolicy?: (listener: (settings: ActionsSettingsV1) => void) => () => void;
+    onWorkAccessEnded?: () => void;
+    onWorkRefusal?: (code: 'approval_required' | 'action_disabled') => void;
+    subscribeWorkAccess?: (onWithdraw: () => void) => () => void;
     pluginTarget: CurrentCallerHostedHtmlPluginTarget | null;
     surfaceTarget?: PluginUiHostApiSurfaceTargetV1;
     mountInstanceKey?: string;
@@ -163,10 +181,40 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     const callerContext = () => input.isContentForeign?.() === true
         || input.sessionId !== undefined && input.isSessionOwned?.() !== true
         ? { callerSurface: 'foreign_session_html' as const } : {};
+    const actionCallerContext = () => input.boardActionContentWrittenByViewer ? {} : callerContext();
     const readSettings = async (signal?: AbortSignal) => {
         const settings = await input.readActionsSettings?.(signal) ?? { v: 1 as const, actions: {} };
         return settings;
     };
+    const workPolicyRefusal = (settings: ActionsSettingsV1) => {
+        const context = { surface: 'ui' as const, ...callerContext() };
+        const id = 'session.work.get';
+        if (!isActionEnabledByActionsSettings(id, settings, context)) return 'action_disabled';
+        if (isApprovalRequiredByActionsSettings(id, settings, context)) return 'approval_required';
+        return null;
+    };
+    const work = input.sessionWork && input.sessionId ? createSessionWorkHostResource({
+        scope: { serverId: input.serverId, accountId: input.accountId },
+        sessionId: input.sessionId,
+        isCurrent,
+        isRequestReady: input.isWorkRequestReady,
+        isSessionOwned: () => input.isSessionOwned?.() === true,
+        async admit(signal) {
+            const refusal = workPolicyRefusal(await readSettings(signal));
+            if (refusal) {
+                input.onWorkRefusal?.(refusal);
+                throw Object.assign(new Error(refusal), { code: refusal });
+            }
+        },
+        subscribePolicy: input.subscribeWorkPolicy && (withdraw => input.subscribeWorkPolicy!(settings => {
+            if (workPolicyRefusal(settings)) withdraw();
+        })),
+        subscribeAccess: input.subscribeWorkAccess,
+        onWithdraw: input.onWorkAccessEnded,
+        publish: input.publishResourceEvent,
+        canOpen: input.canOpenWorkRow,
+        open: input.openWorkRow,
+    }) : null;
     const readPluginTarget = (): CurrentCallerHostedHtmlPluginTarget => {
         const target = input.pluginTarget;
         if (!target || !target.isCurrent()) {
@@ -209,6 +257,15 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
     };
 
     const handleRequest: CallerHostedHtmlHostApiRequestHandler = async (request, options) => {
+        if (work) {
+            const record = readJsonRecord(request.payload);
+            const isWorkRead = (request.method === 'readResource' || request.method === 'watchResource')
+                && PluginUiSessionWorkReadReferenceV1Schema.safeParse(record?.resource).success;
+            const isWorkDisposal = request.method === 'disposeHostResource' && typeof record?.subscriptionId === 'string'
+                && work.ownsSubscription(record.subscriptionId);
+            return isWorkRead || isWorkDisposal || request.method === 'openResource'
+                ? work.handle(request, options) : createPluginSurfaceHostApiError('denied');
+        }
         if (!isCurrent()) throw new Error('caller_surface_retired');
         if (request.method === 'executeAction') {
             const parsed = PluginUiExecuteActionRequestV1Schema.safeParse(request.payload);
@@ -230,7 +287,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
                     ...(input.sessionId ? { defaultSessionId: input.sessionId } : {}),
                     actionRequestId: request.requestId,
                     surface: 'ui',
-                    ...callerContext(),
+                    ...actionCallerContext(),
                     // Caller-authored HTML is executable automation, not a
                     // host-observed present-user gesture. Stamp this at the
                     // bridge so the shared Action policy keeps its dangerous
@@ -266,7 +323,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
                 invocationSurface: 'ui',
                 hostAction: { execute: input.executeHostAction, context: {
                     serverId: input.serverId, serverIdentityId: input.serverIdentityId, runtimeAccountId: input.accountId,
-                    authority: 'account_automation', surface: 'ui', actionsSettings: settings, ...callerContext(),
+                    authority: 'account_automation', surface: 'ui', actionsSettings: settings, ...actionCallerContext(),
                 } },
                 isContributedActionAvailable: target.isCurrent,
                 isCurrent: () => isCurrent() && target.isCurrent(),
@@ -285,7 +342,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
             const binding = resolveResourceBinding(target, reference);
             // Own-Session callers keep the incumbent missing-declaration result without
             // acquiring Account settings for a Resource that cannot be read.
-            if (!binding && !callerContext().callerSurface) throw new Error('plugin_resource_not_found');
+            if (!binding && !callerContext().callerSurface) return createPluginSurfaceHostApiError('unavailable', ['plugin_resource_not_found']);
             const settings = await readSettings(options?.signal);
             const context = { surface: 'ui' as const, ...callerContext() };
             const policyId = formatQualifiedPluginResourcePolicyId(reference);
@@ -297,7 +354,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
             if (isApprovalRequiredByActionsSettings(policyId, settings, context)) {
                 return createPluginSurfaceHostApiError('approval_required', ['approval_required']);
             }
-            if (!binding) throw new Error('plugin_resource_not_found');
+            if (!binding) return createPluginSurfaceHostApiError('unavailable', ['plugin_resource_not_found']);
             if (request.method === 'readResource') {
                 const handler = createPluginSurfaceResourceReadHandler({
                     pluginId: reference.pluginId,
@@ -357,6 +414,10 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
 
     return Object.freeze({
         handleRequest,
+        setPresentationActive: work?.setActive,
+        retireWork: work?.retire,
+        readWorkSnapshot: work?.readSnapshot,
+        canPublishWork: work?.canPublish,
         updateSurfaceTarget(target: PluginUiHostApiSurfaceTargetV1): void {
             if (disposed || areSnapshotProjectionsEquivalent(surfaceTarget, target)) return;
             if (input.sessionId !== undefined && (target.kind !== 'session' || target.sessionId !== input.sessionId)) {
@@ -375,6 +436,7 @@ export function createSessionCallerHostedHtmlRequestController(input: Readonly<{
         dispose(): void {
             if (disposed) return;
             disposed = true;
+            work?.retire();
             retireResourceTarget();
         },
     });

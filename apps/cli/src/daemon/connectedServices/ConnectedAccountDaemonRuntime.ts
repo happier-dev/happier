@@ -43,6 +43,7 @@ import {
 import {
     revokeQualifiedConnectedAccount,
 } from './revokeQualifiedConnectedAccount';
+import { readSelectedConnectedAccountSecrets } from './readSelectedConnectedAccountSecrets';
 import type { QualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
 import {
     revokeRevisionedLegacyConnectedAccount,
@@ -149,7 +150,7 @@ export type ConnectedAccountDaemonPersistence = Readonly<{
     attempts: Pick<
         AttemptOwnerParams,
         'accounts' | 'oauth' | 'settlement'
-    > & Partial<Pick<AttemptOwnerParams, 'deviceTransactions' | 'lateEvidence' | 'attemptAddresses' | 'readHomeWebappUrl'>>
+    > & Partial<Pick<AttemptOwnerParams, 'deviceTransactions' | 'lateEvidence' | 'attemptAddresses' | 'readHomeWebappUrl' | 'createSavedSecretResourceId'>>
       & Readonly<{
           listPending?(service: PluginContributionRef): Promise<readonly PendingConnectedAccountAttemptTransaction[]>;
           assertAuthenticationActionAllowed?(input: Readonly<{
@@ -372,16 +373,9 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
     const attempts = createConnectedAccountAuthenticationAttemptOwner({
         createAttemptId: params.createAttemptId ?? (() => `caa_${randomUUID()}`),
         createAccountId: params.createAccountId ?? (() => `ca_${randomUUID()}`),
-        createSavedSecretResourceId: randomUUID,
-        readSelectedSecrets: async (selections, signal) => {
-            const secrets = params.persistence.configuration.secrets;
-            await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });
-            return Object.fromEntries(await Promise.all(Object.entries(selections).map(async ([fieldId, selection]) => {
-                const value = await secrets.read(selection.ref, { signal });
-                if (value === null) throw new Error('connected_account_credential_secret_unavailable');
-                return [fieldId, value];
-            })));
-        },
+        createSavedSecretResourceId: params.persistence.attempts.createSavedSecretResourceId ?? randomUUID,
+        readSelectedSecrets: (selections, signal) =>
+            readSelectedConnectedAccountSecrets(params.persistence.configuration.secrets, selections, signal),
         now: params.now ?? Date.now,
         resolveExecutionMachine: params.resolveExecutionMachine,
         onBackgroundTransition: ({ response, service, settlementPhase }) => {
@@ -803,6 +797,8 @@ export function createConnectedAccountDaemonRuntime(params: Readonly<{
                             status: 'revoked' as const,
                             account: command.account,
                             remoteStatus: result.remoteStatus,
+                            ...('revocationInstruction' in result && result.revocationInstruction
+                                ? { revocationInstruction: result.revocationInstruction } : {}),
                         })
                         : Object.freeze({
                             status: 'outcomeUnknown' as const,

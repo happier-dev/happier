@@ -4,12 +4,12 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderSettingsView, standardCleanup } from '@/dev/testkit';
+import { renderWithBoundAccountSettings } from '@/dev/testkit/harness/renderWithBoundAccountSettings';
 import { createVoiceSettingsAccountTestHarness } from '@/voice/settings/panels/voiceSettingsAccountTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { storage } from '@/sync/domains/state/storage';
-import { InjectedAuthProvider } from '@/auth/context/AuthContext';
 
 vi.mock('socket.io-client', async original =>
   (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
@@ -35,7 +35,7 @@ describe('VoiceSettingsScreen OpenAI settings composition', () => {
       providerId, providers: { [providerId]: { schemaVersion: descriptor.schemaVersion, config: descriptor.defaultConfig } },
     } }));
     try {
-      const screen = await renderSettingsView(<InjectedAuthProvider credentials={account.credentials}><VoiceConversationsSettingsScreen /></InjectedAuthProvider>);
+      const screen = await renderWithBoundAccountSettings(renderSettingsView, <VoiceConversationsSettingsScreen />, account);
       expect(descriptor.presentation).toMatchObject({
         fields: expect.arrayContaining([expect.objectContaining({ kind: 'select', path: 'turnDetection' })]),
       });

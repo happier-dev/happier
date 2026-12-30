@@ -97,3 +97,32 @@ it('opens selected Design Template bytes as a viewer-registered frozen preview',
   expect(resolveArtifactReadOnlyViewer(opened?.artifact?.rawHeader?.kind)).toBeDefined();
   expect(opened?.exactText).toContain('Pricing');
 });
+
+
+it('renders the pinned Git System color in the Store preview', async () => {
+  const commit = 'a'.repeat(40);
+  const opened = await openStorePayloadPreview({
+    kind: 'designSystem', state: 'ready', itemId: 'warm',
+    ref: { kind: 'gitTree', repo: 'https://github.com/happier-dev/designs', path: 'warm', commit, treeSha: commit },
+    designMarkdown: '# Warm',
+    tokensCss: ':root { --color-store-coral: #d34b61; }',
+    files: [{ path: 'DESIGN.md', blobSha: 'b'.repeat(40) }, { path: 'tokens.css', blobSha: 'c'.repeat(40) }],
+  }, 'Warm');
+  const artifact = opened?.artifact;
+  expect(artifact).toBeTruthy();
+  await resolveArtifactReadOnlyViewer(artifact?.rawHeader?.kind)!();
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<ArtifactReadOnlyPreview artifact={artifact!} />));
+    const findTokens = () => [...host.querySelectorAll('button')].find(button => button.textContent === 'Tokens');
+    await vi.waitFor(() => expect(findTokens()).toBeDefined());
+    await act(async () => findTokens()!.click());
+    const swatchRow = [...host.querySelectorAll('span')].find(row => row.textContent === 'color-store-coral#d34b61');
+    expect(swatchRow?.querySelector('i')?.style.backgroundColor).toBe('rgb(211, 75, 97)');
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

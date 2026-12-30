@@ -1,7 +1,7 @@
 import { act } from 'react-test-renderer';
 import { createElement, Profiler, useLayoutEffect, type ProfilerOnRenderCallback, type PropsWithChildren } from 'react';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { MachineAgentInventoryItem} from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -152,8 +152,8 @@ describe('machine inventory lifecycle boundary', () => {
                 artifactDataKeys: new Map(), applySessions: () => {}, fetchSessions: () => {}, applyMessages: () => {},
                 onSessionVisible: () => {}, isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0,
                 markSessionMaterializedMaxSeq: () => {}, onMessageGapDetected: () => {}, assumeUsers: async () => {},
-                applyTodoSocketUpdates: async () => {}, invalidateMachines, invalidateSessions: () => {}, invalidateArtifacts: () => {},
-                invalidateFriends: () => {}, invalidateFeed: () => {}, invalidateAutomations: () => {}, invalidateTodos: () => {}, log: { log: () => {} },
+                invalidateMachines, invalidateSessions: () => {}, invalidateArtifacts: () => {},
+                invalidateFriends: () => {}, invalidateFeed: () => {}, invalidateAutomations: () => {}, log: { log: () => {} },
             }));
         };
         try {
@@ -1213,8 +1213,9 @@ describe('machine inventory lifecycle boundary', () => {
             });
             await vi.waitFor(() => { for (const row of rows()) expect(row).toMatchObject({ state: 'needsSignIn',
                 signIn: { status: 'signedOut', connectedAccountFailure: { code: 'connected_service_credential_reconnect_required', profileId: 'work' } } }); });
+            const teamId = 'team-one';
             const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
-                id: 'shared-codex', teamId: 'team-one', displayName: teamCredentialDisplayNameFixture('Shared account'), resourceRevision: 1,
+                id: 'shared-codex', teamId, displayName: teamCredentialDisplayNameFixture('Shared account'), resourceRevision: 1,
                 readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: false,
                 directMaterialState: 'never_delivered', sessionUsePolicy: 'personal_allowed',
                 connectedServiceSelections: [{ source: 'team_resource', resourceId: 'shared-codex', deliveryMode: 'brokered' }],
@@ -1228,7 +1229,7 @@ describe('machine inventory lifecycle boundary', () => {
                 });
                 if (path === TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
                     const { teamIds } = TeamCredentialResourceDiscoverInputV1Schema.parse(JSON.parse(String(init?.body)));
-                    return Response.json({ resources: teamIds.includes(resource.teamId) ? [resource] : [], nextCursor: null, failures: [] });
+                    return Response.json({ resources: teamIds.includes(teamId) ? [resource] : [], nextCursor: null, failures: [] });
                 }
                 return null;
             });
@@ -1264,10 +1265,25 @@ describe('machine inventory lifecycle boundary', () => {
                     status: 'signedIn', via: { kind: 'connected', profileLabel: 'Codex pool' },
                 });
             });
-            await act(async () => selectSharedPool('team-two'));
-            await vi.waitFor(() => {
-                for (const row of [...rows(), heldRead()]) expect(row?.signIn).toMatchObject({ status: 'signedOut', via: null });
-            });
+            const { MachineAgentRow } = await import('@/components/machines/agents/MachineAgentRow');
+            const renderRow = () => {
+                const agent = hook.getCurrent().inventory.agents[0];
+                if (!agent) throw new Error('Expected the projected Codex inventory row');
+                return createElement(MachineAgentRow, { agent, mark: null, testID: 'codex-pool', onAction: vi.fn() });
+            };
+            const screen = await renderScreen(renderRow());
+            try {
+                expect(screen.getTextContent()).toContain('Codex pool');
+                expect(screen.findByTestId('codex-pool.action.signIn')).toBeNull();
+                await act(async () => selectSharedPool('team-two'));
+                await vi.waitFor(() => {
+                    for (const row of [...rows(), heldRead()]) expect(row?.signIn).toMatchObject({ status: 'signedOut', via: null });
+                });
+                await screen.update(renderRow());
+                expect(screen.findByTestId('codex-pool.action.signIn')).not.toBeNull();
+            } finally {
+                await screen.unmount();
+            }
             expect(network.requests.filter(request => request.method === 'capabilities.detect')).toHaveLength(detects);
         } finally { await hook.unmount(); resetServerFeaturesClientForTests(); }
     });
@@ -2397,7 +2413,11 @@ describe('machine inventory lifecycle boundary', () => {
         const projection = createDeferred<unknown>();
         rpc.mockImplementation(async ({ method }: { method: string }) => method.includes('contributionRegistryProjection.describe')
             ? { protocolVersion: 1, projection: await projection.promise } : { jobs: [] });
-        const hook = await renderHook(() => useAgentCollection({ executionTarget: { serverId: server.id, machine }, agentEntries: [] } as never, ''));
+        const hook = await renderHook(() => useAgentCollection({
+            machineOnline: true,
+            projectionScope: { serverId: server.id, machineId: machine.id },
+            agentEntries: [],
+        }, ''));
         try {
             // No read has said which agents this Machine has, so a surface holds the places of what will arrive.
             expect(hook.getCurrent().detecting).toBe(true);

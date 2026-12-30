@@ -283,6 +283,9 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
     const factSeparator = <Text style={stylesheet.factSeparator} accessibilityElementsHidden importantForAccessibility="no">·</Text>;
     const connectionTest = props.testConnection;
     const connectionTestTitle = t('connectedServicesSettings.testConnection');
+    const noConnectionTest = status === 'connected' && !connectionTest
+        ? t('connectedServicesSettings.detailNoConnectionTest')
+        : undefined;
     // A key has no sign-in (lab `muse-accounts` A1): Replace lives with the key and the page ends with "Remove key".
     const isKey = props.accessMode?.kind === 'apiKey';
     const disconnectTitle = isKey ? t('connectedServicesSettings.detailRemoveKey') : t('connectedServicesSettings.detailRemoveAccount');
@@ -413,7 +416,11 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             ...(isKey && connectionTest ? [{ id: 'test-connection', title: connectionTestTitle,
                                 disabled: Boolean(connectionTest.disabledReason), loading: connectionTest.pending,
                                 subtitle: connectionTest.disabledReason ?? connectionTest.message,
+                                keepMenuOpen: true,
                                 onSelect: () => connectionTest.run() }] : []),
+                            ...(isKey && noConnectionTest ? [{
+                                id: 'test-connection-unavailable', title: noConnectionTest, disabled: true, onSelect: () => {},
+                            }] : []),
                             ...(share && compact ? [{ id: 'share', testID: `${testID}:share`, title: t('secretsSettings.share'), onSelect: (intent?: PageHeaderMenuIntent) => share(intent?.anchor) }] : []),
                             ...(onDisconnect ? [{
                                 id: 'disconnect', testID: `${testID}:menu:disconnect`, title: disconnectTitle,
@@ -494,6 +501,10 @@ export const QualifiedAccountDetailView = React.memo(function QualifiedAccountDe
                             onPress={() => { void connectionTest.run(); }}
                         />}
                         rightElementOutsidePressable
+                    /> : noConnectionTest ? <Item
+                        title={noConnectionTest}
+                        mode="info"
+                        showChevron={false}
                     /> : null}
                     {/* A fact, not a control: the key exists because the account connected; its value stays sealed. */}
                     {props.includedApiKey ? <Item

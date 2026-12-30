@@ -170,6 +170,55 @@ it('shows who reacted in the bottom sheet the reaction picker uses on a phone', 
   }
 });
 
+it('shows all remaining reactors when the selected reaction is optimistically removed', async () => {
+  const { createDeferred } = await import('@/dev/testkit/hooks/createDeferred');
+  const { useMessageReactionToggle } = await import('./MessageReactions');
+  const reply = createDeferred<{ kind: 'succeeded' }>();
+  const onClose = vi.fn();
+  const reactions = [
+    { actorId: 'alice', equalityToken: 'alice-token', reaction: { kind: 'unicode', emoji: '👍' } },
+    { actorId: 'bob', equalityToken: 'bob-token', reaction: { kind: 'unicode', emoji: '🎉' } },
+    { actorId: 'carol', equalityToken: 'carol-token', reaction: { kind: 'unicode', emoji: '🚀' } },
+  ] as const;
+
+  function Reactors({ anchorRef }: { anchorRef: React.RefObject<React.ComponentRef<typeof View> | null> }) {
+    const { pills, toggle } = useMessageReactionToggle({
+      messageId: 'removed-reaction-message', reactions, viewerAccountId: 'alice', mutate: () => reply.promise,
+    });
+    return <MessageReactorListPopover
+      testID="reactors" open anchorRef={anchorRef} initialKey="unicode:👍" viewerAccountId="alice"
+      pills={pills} onToggle={toggle} onClose={onClose}
+      resolveActor={(accountId) => ({ label: accountId, avatar: { id: accountId, imageUrl: null } })}
+    />;
+  }
+
+  const screen = await renderAt({ width: 1440, height: 900 }, { x: 364, y: 196 }, (anchorRef) => (
+    <Reactors anchorRef={anchorRef} />
+  ));
+  const find = (id: string) => screen.panel()?.querySelector<HTMLElement>(`[data-testid="reactors:${id}"]`);
+  try {
+    expect(find('tab:unicode:👍')?.getAttribute('aria-selected')).toBe('true');
+    expect(find('actor:alice')).toBeTruthy();
+    expect(find('actor:bob')).toBeNull();
+
+    await act(async () => { find('remove:unicode:👍')!.click(); });
+    expect(find('tab:unicode:👍')).toBeNull();
+    expect(find('tab:all')?.getAttribute('aria-selected')).toBe('true');
+    expect(find('actor:alice')).toBeNull();
+    expect(find('actor:bob')).toBeTruthy();
+    expect(find('actor:carol')).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+
+    await act(async () => { find('tab:unicode:🎉')!.click(); });
+    expect(find('tab:unicode:🎉')?.getAttribute('aria-selected')).toBe('true');
+    expect(find('actor:bob')).toBeTruthy();
+    expect(find('actor:carol')).toBeNull();
+  } finally {
+    await act(async () => reply.resolve({ kind: 'succeeded' }));
+    await screen.unmount();
+  }
+});
+
 it('hangs who reacted from the near edge of a pill on the right', async () => {
   const screen = await renderAt({ width: 1440, height: 900 }, { x: 1100, y: 196 }, (anchorRef) => (
     <MessageReactorListPopover

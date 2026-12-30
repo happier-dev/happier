@@ -1,10 +1,5 @@
-import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
-import { requireOptionalNativeModule } from 'expo-modules-core';
-
-import { parseActivitySurfaceSessionTarget } from '@/activity/actions/activitySurfaceTargets';
-
 import type { LiveActivitySnapshot } from '../liveActivities/buildLiveActivitySnapshots';
-import { buildHappierFocusLiveActivityIdentity, buildLiveActivityInstanceKey } from '../liveActivities/liveActivityIdentity';
+import { readLiveActivityBackgroundWakeActivityKey } from './readLiveActivityBackgroundWakeActivityKey';
 import {
     resolveLiveActivityBackgroundWakePayloadActivityInstanceKey,
     resolveLiveActivityBackgroundWakePayloadApplication,
@@ -33,13 +28,6 @@ function readTaskPayload(raw: unknown): unknown {
     return raw;
 }
 
-function readNativeLiveActivitySessionTarget(): string | null {
-    const bridge = requireOptionalNativeModule<{
-        readLiveActivitySessionTarget?: (activityName: string) => string | null;
-    }>('HappierLiveActivityAuthorization');
-    return bridge?.readLiveActivitySessionTarget?.(HAPPIER_FOCUS_LIVE_ACTIVITY_NAME) ?? null;
-}
-
 export async function executeLiveActivityBackgroundWakeTaskPayload(params: Readonly<{
     payload: unknown;
     stateStore: LiveActivityBackgroundWakeStateStore;
@@ -66,9 +54,7 @@ export async function executeLiveActivityBackgroundWakeTaskPayload(params: Reado
         return { action: 'ignore', reason: 'ambiguous_activity_instances' };
     }
     const instance = instances[0];
-    const nativeTarget = (params.readNativeSessionTarget ?? readNativeLiveActivitySessionTarget)();
-    const nativeSession = nativeTarget ? parseActivitySurfaceSessionTarget(nativeTarget) : null;
-    const nativeKey = nativeSession && buildLiveActivityInstanceKey(buildHappierFocusLiveActivityIdentity(nativeSession));
+    const nativeKey = readLiveActivityBackgroundWakeActivityKey(params.readNativeSessionTarget);
     if (nativeKey !== activityInstanceKey) return { action: 'ignore', reason: 'activity_mismatch' };
 
     if (result.action === 'apply_end') {

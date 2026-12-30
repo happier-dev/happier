@@ -23,7 +23,6 @@ vi.mock('@/text', async () => {
     return createTextModuleMock();
 });
 installDisconnectedServerSocketBoundary();
-const { ToolCodeViewWithClamp } = await import('./ToolInlineBody');
 const { ToolView } = await import('./ToolView');
 const { ToolTimelineRow } = await import('./ToolTimelineRow');
 const { ToolError } = await import('../presentation/ToolError');
@@ -38,17 +37,6 @@ describe('Find tool owner reveal', () => {
         expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['needle']);
         const container = screen.findByTestId('tool-error-body');
         expect(container?.props.style.flat().at(-1).maxHeight).toBeUndefined();
-    });
-    it('opens the code clamp for a selected hidden range and still allows user collapse', async () => {
-        const store = createTranscriptFindRowStore();
-        const screen = await renderScreen(<TranscriptFindProvider store={store}>
-            <ToolCodeViewWithClamp value="prefix needle" maxChars={4} sourceId="test" {...{ messageId: 'm1', blockId: 'tool-output' }} />
-        </TranscriptFindProvider>);
-        expect(screen.findAllHostsByTestId('find-match-current')).toHaveLength(0);
-        await act(() => store.publish(new Map([['m1', { blocks: [{ id: 'tool-output', sourceRanges: [{ start: 7, end: 13, current: true }] }], reveal: { blockId: 'tool-output', requestId: 1 } }]])));
-        expect(screen.findAllHostsByTestId('find-match-current').map((node) => node.children.join(''))).toEqual(['needle']);
-        await act(() => screen.findByTestId('tool-code-clamp:test')?.props.onPress());
-        expect(screen.findAllHostsByTestId('find-match-current')).toHaveLength(0);
     });
 
     it.each([ToolView, ToolTimelineRow])('opens a collapsed real tool body at full detail without changing preferences (%#)', async (ToolShell) => {

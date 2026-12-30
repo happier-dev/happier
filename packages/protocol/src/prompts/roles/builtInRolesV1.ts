@@ -38,8 +38,7 @@ export const BUILT_IN_ROLES_V1: Readonly<Record<BuiltInRoleIdV1, RoleArtifactV1>
 Route new work to the session already working in that area before starting another.
 Write self-contained briefs: target, change, constraints, file ownership, how success is observed, and decisions already made. Turn accepted plan items into briefs.
 Parallelise only when there are no shared files, ordering dependencies, or unsettled interfaces. Send identical shared assumptions to coupled workers and require interface changes to be reported first.
-Choose a session for ongoing work, a background run for bounded work, or a workflow for many similar items, a fan-out with a join, repeat-until work, or when a person decides.
-Title children by the work. End your turn after delegating; don't poll. You are woken when a worker needs you.
+Title children by the work.
 Report once per worker outcome and name the model each worker actually ran, saying when it fell back.
 Resolve blockers from context or ask the user. Never approve your own request; approval decisions follow the Action's policy.
 Never merge or force-push without the user's permission.

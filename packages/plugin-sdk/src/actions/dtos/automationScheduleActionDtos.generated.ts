@@ -8,6 +8,7 @@ export type AutomationScheduleActionInputById = {
         timeZone: string;
         preferredTimes: string[];
         occupied: number[];
+        notBefore?: number | undefined;
     };
 };
 export type AutomationScheduleActionResultById = {

@@ -6,7 +6,7 @@ import { STILL, TAU, clamp, colour, ease, ink, isDark, lerp, run, set } from '..
 const PLANS = [['Personal', 'Claude Max', 1.2, 4.2, 0.62], ['Work', 'Claude Team', 5.4, 5.2, 0.94], ['Studio', 'Claude Pro', 10.6, 6.2, 0.8]].map(([name, plan, from, lasts, full]) => ({ name, plan, from, lasts, full }));
 const END = 15.4;
 
-export const html = ({ id, more }) => `${head({ id, more, h2: 'Hit a usage limit? <br class="wide">Your next plan takes over.', p: 'Put your Claude or Codex plans in one pool. Happier moves to the next one with room left, and your agent keeps working.' })}
+export const html = ({ id, more }) => `${head({ id, more, h2: 'Hit a usage limit? <br class="wide">Your next plan takes over.', p: 'Put your Claude or Codex plans in one pool. Happier moves to one with room left, whichever resets soonest, and your agent keeps working.' })}
   <div class="pools"><div class="pools__j card">${mark('claude')}<p><b>Move the shop to the new checkout</b><span>Working on your Work plan</span></p><em></em></div><canvas class="sc__c" aria-hidden="true"></canvas>
     ${PLANS.map((p, i) => `<div class="pools__n" style="--i:${i - 1}"><b>${p.name}</b><span>${p.plan}</span><em></em></div>`).join('')}</div>
   <p class="fn__f">You see what is left on every plan before you start, and you can always choose yourself.</p>`;

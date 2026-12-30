@@ -37,11 +37,17 @@ function buildSidecarLaunchArgs(profileDirectory: string, extensionDirectories: 
         ...(presentation === 'headless' ? ['--headless=new'] : []),
         `--user-data-dir=${profileDirectory}`,
         '--remote-debugging-pipe',
+        // Chrome can leave ForceRedraw pending for background screenshots (crbug.com/377715191).
+        // Copy from a fresh compositor surface instead.
+        '--enable-features=CDPScreenshotNewSurface',
         '--no-first-run',
         '--no-default-browser-check',
         // Managed cookie storage must not use the person's login Keychain.
         // Chromium's fixed mock secret leaves at-rest protection to the profile filesystem.
         ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
+        // A locked Linux keyring never answers without a person at the screen. Chromium then holds
+        // the first page back until its 25 second D-Bus call ends. Same trade-off as on macOS.
+        ...(process.platform === 'linux' ? ['--password-store=basic'] : []),
         ...(extensionDirectories.length > 0 ? [
             `--load-extension=${extensionDirectories.join(',')}`,
             `--disable-extensions-except=${extensionDirectories.join(',')}`,

@@ -78,7 +78,7 @@ export async function openServedSessionDataEncryptionKey(params: Readonly<{
   credential: StoredCredentials;
   session?: ServedSessionKeyRow;
   admittedSessionDataKey?: AdmittedSessionDataKey;
-  /** Only a read passes the Account's recovery history; a key it opens is never used to write. */
+  /** The caller supplies recovery history when its admitted operation can open a historical copy. */
   history?: ResourceDataKeyHistory;
 }>): Promise<Readonly<{ key: Uint8Array; custody: SessionKeyCustody; authoredBy?: 'account' }> | null> {
   const { credential, session, admittedSessionDataKey, history } = params;
@@ -174,6 +174,27 @@ export async function sessionDataKeyAgreesWithServedOwnerMetadata(params: Readon
     credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee', history,
   });
   return sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey, provenance);
+}
+
+/**
+ * A served envelope alone only shows that somebody knew the Account's public key. This key is the
+ * Session's when the Account's own key opens the Session, or its sealed owner metadata names the key.
+ */
+export async function isSessionDataKeyNamedByOwner(params: Readonly<{
+  credential: StoredCredentials;
+  session: ServedSessionKeyRow;
+  sessionId: string;
+  dataKey: Uint8Array;
+}>): Promise<boolean> {
+  const { credential, session, sessionId, dataKey } = params;
+  if (session.dataEncryptionKey == null) return true;
+  const { readSessionOwnerMetadataWithHistory } = await import('@/session/transport/encryption/sessionEncryptionContext');
+  const ownerMetadata = await readSessionOwnerMetadataWithHistory({
+    credentials: credential, rawSession: session, accountEncryptionMode: 'e2ee',
+  });
+  // A digest without the Session's id only repeats the key the Home served for an older Session.
+  return ownerMetadata?.sessionId === sessionId && ownerMetadata.sessionKeyDigest !== undefined
+    && sessionKeyAgreesWithOwnerMetadataV1(ownerMetadata, sessionId, dataKey);
 }
 
 function proveServedSessionDataKey(session: ServedSessionKeyRow, dataKey: Uint8Array | null): ProvenSessionDataKey | null {

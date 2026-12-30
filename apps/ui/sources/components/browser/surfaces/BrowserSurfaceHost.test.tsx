@@ -1273,10 +1273,13 @@ describe('BrowserSurfaceHost', () => {
         browserPreviewBoundary.response = { protocolVersion: 1, status: 'existing', preview,
             snapshot: { v: 1, machineId: 'machine_1', generatedAt: 1, refreshState: 'idle',
                 resources: [resource], previews: [preview], diagnostics: [] } };
-        browserActionHttp = async input => new URL(String(input)).pathname === '/v1/local-services/preview/preview_1/access'
-            ? Response.json({ v: 1, kind: 'server_preview', previewId: resource.previewId,
-                machineId: resource.machineId, accessUrl: preview.accessUrl, expiresAt: Date.now() + 60_000 })
-            : null;
+        const releasePreviewAccess = createDeferred<void>();
+        browserActionHttp = async input => {
+            if (new URL(String(input)).pathname !== '/v1/local-services/preview/preview_1/access') return null;
+            await releasePreviewAccess.promise;
+            return Response.json({ v: 1, kind: 'server_preview', previewId: resource.previewId,
+                machineId: resource.machineId, accessUrl: preview.accessUrl, expiresAt: Date.now() + 60_000 });
+        };
         const launchpadRows = [{ id: 'localService:preview_1', section: 'running', sourceKind: 'localService',
             title: 'Preview', subtitle: 'localhost:5173', detail: 'vite', target,
             currentUrl: preview.accessUrl, disabledReason: null, lastSeenAt: 1, launchMode: 'currentView' }] as const;
@@ -1305,9 +1308,15 @@ describe('BrowserSurfaceHost', () => {
             expect(browserPanelPane!.scopeState?.details.isOpen).toBe(false);
             expect(browserPanelPane!.scopeState?.right).toMatchObject({ isOpen: true, activeTabId: 'browser' });
             await screen.update(workspace('workspace'));
-            await act(async () => { await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(preview.accessUrl)); });
+            expect(screen.findByTestId('browser-view-details-surface-view-loading')).not.toBeNull();
+            // Let the admission update commit before waiting for its rendered result.
+            await act(async () => { releasePreviewAccess.resolve(); });
+            await vi.waitFor(() => expect(screen.findByType('iframe').props.src).toBe(preview.accessUrl));
             expect(browserPanelPane!.scopeState?.details.tabs).toHaveLength(1);
-        } finally { await screen.unmount(); }
+        } finally {
+            releasePreviewAccess.resolve();
+            await screen.unmount();
+        }
     });
 
     it.each(['standalone', 'from supplied launchpad rows', 'with launchpad', 'restart and restore'] as const)('updates the open Service from the existing Machine watch (%s)', async mode => {
@@ -3504,6 +3513,9 @@ describe('BrowserSurfaceHost', () => {
             />,
         );
 
+        // The launchpad opens a Service for the Account it has read; that read finishes after the first render.
+        const { BrowserLaunchpad } = await import('../launchpad/BrowserLaunchpad');
+        await vi.waitFor(() => expect(screen.findByType(BrowserLaunchpad).props.previewAccountLifetime).not.toBeNull());
         await act(async () => {
             await screen.pressByTestIdAsync('browser-surface-launchpad-card:localService:preview_1');
         });

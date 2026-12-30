@@ -40,16 +40,16 @@ export function compareSessionsLibraryResource<Row extends Readonly<{ key: strin
     };
 }
 
-type ChosenSort = Omit<SessionsLibraryResourceSort, 'snapshot'> & Readonly<{
-    snapshot: ReadonlyMap<string, SortReading>;
-}>;
+type ChosenSort = Readonly<{ key: 'updated'; direction: SessionsLibraryResourceSort['direction'] }>
+    | (Omit<SessionsLibraryResourceSort, 'snapshot'> & Readonly<{ snapshot: ReadonlyMap<string, SortReading> }>);
+const DEFAULT_SORT = { key: 'updated', direction: 'descending' } as const;
 
 function accountMatches(reading: SortReading, accounts: ReadonlyMap<string, string> | undefined) {
     return !accounts || accounts.get(reading.serverId) === reading.binding.scope.accountId;
 }
 
-function retainEligibleSortReadings(chosen: ChosenSort | null, accounts: ReadonlyMap<string, string> | undefined) {
-    if (!chosen?.snapshot.size) return chosen;
+function retainEligibleSortReadings(chosen: ChosenSort, accounts: ReadonlyMap<string, string> | undefined) {
+    if (chosen.key === 'updated' || !chosen.snapshot.size) return chosen;
     let snapshot: Map<string, SortReading> | undefined;
     for (const [rowKey, reading] of chosen.snapshot) {
         if (accountMatches(reading, accounts)) continue;
@@ -61,9 +61,12 @@ function retainEligibleSortReadings(chosen: ChosenSort | null, accounts: Readonl
 
 /** Sort only on user intent. The order stays until the next sort; an Account that changes or signs out takes its readings along. */
 export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: string; item: Readonly<{ type: string }> }>>(
-    accounts: ReadonlyMap<string, string> | undefined, fallback: (left: Row, right: Row) => number,
+    accounts: ReadonlyMap<string, string> | undefined,
+    byUpdated: (left: Row, right: Row, direction?: SessionsLibraryResourceSort['direction']) => number,
+    /** A phone draws no columns (lab r3b `t-sorthelp`, 390): it keeps the choice and shows the newest first. */
+    columns = true,
 ) {
-    const [chosen, setChosen] = React.useState<ChosenSort | null>(null);
+    const [chosen, setChosen] = React.useState<ChosenSort>(DEFAULT_SORT);
     const current = React.useMemo(() => retainEligibleSortReadings(chosen, accounts), [accounts, chosen]);
     React.useLayoutEffect(() => {
         if (chosen !== current) {
@@ -71,21 +74,28 @@ export function useSessionsLibraryResourceSort<Row extends Readonly<{ key: strin
         }
     }, [accounts, chosen, current]);
 
+    const shown = columns || current.key === 'updated' ? current : DEFAULT_SORT;
     const [readings] = React.useState<SortReadings>(() => new Map());
-    const order = React.useMemo(() => current ? compareSessionsLibraryResource(current, fallback) : fallback, [current, fallback]);
+    const order = React.useMemo(() => shown.key === 'updated'
+        ? (left: Row, right: Row) => byUpdated(left, right, shown.direction)
+        : compareSessionsLibraryResource(shown, byUpdated), [byUpdated, shown]);
     const sort = React.useMemo(() => ({
-        key: current?.key ?? '', direction: current?.direction ?? 'descending' as const,
+        key: shown.key, direction: shown.direction,
         onChange: (key: string) => {
+            const direction = shown.key === key && shown.direction === 'descending' ? 'ascending' : 'descending';
+            if (key === 'updated') {
+                setChosen({ key, direction });
+                return;
+            }
             if (key !== 'cpu' && key !== 'memory') return;
-            const again = current?.key === key && current.direction === 'descending';
             const snapshot = new Map<string, SortReading>();
             for (const [rowKey, values] of readings) {
                 const value = values[key];
                 if (value?.binding.isCurrent() && accountMatches(value, accounts)) snapshot.set(rowKey, value);
             }
-            setChosen({ key, direction: again ? 'ascending' : 'descending', snapshot });
+            setChosen({ key, direction, snapshot });
         },
-    }), [accounts, current, readings]);
+    }), [accounts, readings, shown]);
     return { readings, order, sort };
 }
 

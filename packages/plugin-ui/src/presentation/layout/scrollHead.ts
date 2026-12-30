@@ -6,12 +6,18 @@ import { createContext, type ReactNode } from 'react';
  * at the top. `claim` reports that a scroll area draws them, so the Tabs do not draw them above the panel too;
  * a panel with no scroll area of its own (a bounded chat) leaves them to the Tabs.
  */
+export type HappierScrollHeadClaim = {
+  selection: string | undefined;
+  readPinnedOffset: () => number;
+};
+
 export type HappierScrollHeadInternal = Readonly<{
   lead: ReactNode;
   strip: ReactNode;
   /** The selected tab: a switch while the row is pinned brings the new panel in at its top, under the row. */
   selection: string;
-  claim: () => () => void;
+  claimed: HappierScrollHeadClaim | undefined;
+  claim: (scroll: HappierScrollHeadClaim) => () => void;
 }>;
 
 export const HappierScrollHeadContextInternal =

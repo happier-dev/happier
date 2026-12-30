@@ -12,7 +12,7 @@ import type { fetchSessionById, fetchSessionRuntimeManagedSubtreeQueryPage } fro
 import type { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import type { summarizeSessionRecord } from '@/cli/output/session/sessionSummary';
 import type { SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { CliActionDepsParams } from './cliActionDeps/types';
 import { createSessionFollowPreview } from './followPreview';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -41,6 +41,8 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
   serverId: string;
   serverHttpBaseUrl: string;
   material: SessionTransportEncryptionMaterial;
+  /** The scoped launch signed only the exact Session detail read. */
+  sessionDetailProof?: Readonly<Record<string, string>>;
   contributionRegistry?: Parameters<typeof listSessions>[0]['contributionRegistry'];
 }>): NonNullable<ActionExecutorDeps['sessionList']> {
   return async (input) => {
@@ -52,7 +54,7 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     const [
       { runWithServerHttpBaseUrl }, { resolveAdmittedSessionListQueryAdmission },
       { fetchSessionRuntimeManagedSubtreeQueryPage, fetchSessionById }, { buildCliSessionRowModel },
-      { summarizeSessionRecord }, { isServerProfileHomeIdentity }, { readSessionPresentationContentFromMaterial },
+      { summarizeSessionRowWithMetadata }, { isServerProfileHomeIdentity }, { readSessionPresentationContentFromMaterial },
     ] = await Promise.all([
       import("@/api/client/serverHttpBaseUrl"), import("@/session/services/listSessions"),
       import("@/session/transport/http/sessionsHttp"), import("@/cli/output/session/buildCliSessionRowModel"),
@@ -91,20 +93,25 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     }
 
     const query = input.query;
-    const page = underSelf && query
+    const useSubtree = underSelf && !params.sessionDetailProof;
+    const page = useSubtree && query
       ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionRuntimeManagedSubtreeQueryPage({
           token: params.credentials.token, query, ...(input.signal ? { signal: input.signal } : {}),
         }))
       : null;
-    const detail = page ? null : await fetchSessionById({
+    const detail = page ? null : await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => fetchSessionById({
       reason: 'session-action',
       token: params.credentials.token,
       sessionId: params.sessionId,
       serverUrl: params.serverHttpBaseUrl,
+      sessionDetailProof: params.sessionDetailProof,
       ...(input.signal ? { signal: input.signal } : {}),
-    });
-    const admission = !underSelf && input.query && detail
-      ? resolveAdmittedSessionListQueryAdmission(input.query, detail)
+    }));
+    // Admission may add Under-self for another person's work. The exact proof
+    // supplies that root row alone, so apply the remaining filters to it.
+    const detailQuery = underSelf && query ? { ...query, underSessionId: undefined } : query;
+    const admission = !useSubtree && detailQuery && detail
+      ? resolveAdmittedSessionListQueryAdmission(detailQuery, detail)
       : null;
     if (admission?.kind === 'unsupported') {
       return unsupportedSessionListQueryArmsResult(admission.arms);
@@ -116,19 +123,26 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
       : null;
     const accountEncryptionMode = params.material.mode;
     const botFilter = query?.bot;
-    const needsPresentation = botFilter !== undefined || input.view === 'awareness';
     let botFilterUnavailableCount = 0;
     const entries = (queryMatches ? page?.sessions ?? (detail ? [detail] : []) : []).flatMap(rawSession => {
       // The current Session key is never a worker's key. Encrypted workers stay
       // locked unless their own material is admitted by the existing key owner.
-      const credentials = rawSession.id === params.sessionId ? params.credentials
+      const isCurrentSession = rawSession.id === params.sessionId;
+      const credentials = isCurrentSession ? params.credentials
         : { token: params.credentials.token, encryption: null };
+      const plain = rawSession.encryptionMode === 'plain';
+      const presentation = plain || isCurrentSession
+        ? readSessionPresentationContentFromMaterial({
+            rawSession, material: plain ? { mode: 'plain' } : params.material,
+          })
+        : null;
       const row = buildCliSessionRowModel({
         credentials,
         rawSession,
         accountEncryptionMode,
         accountSettings: null,
         contributionRegistry,
+        presentationMetadata: presentation?.metadata ?? null,
       });
       const presentationMatches = (input.includeSystem === true || row.isSystem !== true)
         && (input.activeOnly !== true || row.active === true)
@@ -140,12 +154,6 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
         ));
       if (!presentationMatches) return [];
 
-      const plain = rawSession.encryptionMode === 'plain';
-      const presentation = needsPresentation && (plain || rawSession.id === params.sessionId)
-        ? readSessionPresentationContentFromMaterial({
-            rawSession, material: plain ? { mode: 'plain' } : params.material,
-          })
-        : null;
       const match = matchSessionBotFilterV1(presentation?.metadata, botFilter);
       if (match === 'unavailable') botFilterUnavailableCount += 1;
       return match === 'match' ? [{ rawSession, row, credentials, presentation }] : [];
@@ -179,8 +187,8 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
     }
 
     const result = {
-      sessions: entries.map(({ rawSession, row, credentials }) => ({
-        ...summarizeSessionRecord({ credentials, accountEncryptionMode, session: rawSession }),
+      sessions: entries.map(({ rawSession, row, credentials, presentation }) => ({
+        ...summarizeSessionRowWithMetadata({ credentials, row: rawSession, metadata: presentation?.metadata ?? null }),
         agentId: row.agentId,
         vendorResumeEligible: row.vendorResume.eligible,
         ...(row.vendorResume.eligible ? {} : { vendorResumeReasonCode: row.vendorResume.reasonCode }),
@@ -200,7 +208,7 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
 
 /** One CLI/daemon adapter from the shared Action contract to Session listing. */
 export function createSessionListActionDeps(params: Readonly<{
-  readWorkspaceRefs?: (input: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]) => Promise<readonly WorkspaceRefV1[]>;
+  readWorkspaceRefs?: (input: Readonly<{ project?: QualifiedProjectKeyV1; context: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]['context']; signal?: AbortSignal }>) => Promise<readonly WorkspaceRefV1[]>;
   credentials: StoredCredentials;
   happyHomeDir?: string;
   includeResumeStatus?: boolean;
@@ -233,13 +241,20 @@ export function createSessionListActionDeps(params: Readonly<{
   exactRead?: Parameters<NonNullable<ActionExecutorDeps['sessionRead']>>[0]) => {
     const normalizedActiveOnly = activeOnly === true;
     const normalizedArchivedOnly = archivedOnly === true;
-    const [{ resolveExternalActionServerRequestHeaders }, { readRequesterAccountActionContext }, { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId }] = await Promise.all([import("@/api/externalActionExecutionAuthorization"), import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/server/serverProfiles")]);
+    const [{ resolveExternalActionServerRequestHeaders }, { readRequesterAccountActionContext, readRequesterAccountActionTransportContext }, { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId }] = await Promise.all([import("@/api/externalActionExecutionAuthorization"), import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/server/serverProfiles")]);
     if ((requestedServerId && !await isServerProfileHomeIdentity(serverId, requestedServerId))
       || (context?.serverId && !await isServerProfileHomeIdentity(serverId, context.serverId))) {
       return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
     }
-    if (project && !await isServerProfileHomeIdentity(serverId, project.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
-    const qualifiedProject = project ? { ...project, serverId: await resolveServerProfileHomeIdentityId(serverId) ?? serverId } : undefined;
+    const namedProject = project === 'current' ? undefined : project;
+    if (namedProject && !await isServerProfileHomeIdentity(serverId, namedProject.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+    const projectHome = project ? await resolveServerProfileHomeIdentityId(serverId) ?? serverId : undefined;
+    const qualifiedProject = namedProject && projectHome ? { ...namedProject, serverId: projectHome } : undefined;
+    const currentProject = project === 'current' && projectHome && context.actionCaller?.kind === 'session'
+      ? { serverId: projectHome, sessionId: context.actionCaller.sessionId } : undefined;
+    if (project === 'current' && (!currentProject || !params.readWorkspaceRefs)) {
+      return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+    }
     if (normalizedActiveOnly && normalizedArchivedOnly) {
       return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     }
@@ -289,9 +304,13 @@ export function createSessionListActionDeps(params: Readonly<{
       && params.resolveAccountSettings
       ? params.resolveAccountSettings()
       : undefined;
-    const requester = filterCandidates ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization) : null;
+    const requester = filterCandidates ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
+      : currentProject || qualifiedProject ? readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization) : null;
     if (filterCandidates && context.externalActionExecutionAuthorization && (!requester || !await requester.isCurrent())) {
       return { ok: false as const, errorCode: 'follow_rule_account_scope_unavailable', error: 'follow_rule_account_scope_unavailable' };
+    }
+    if (currentProject && context.externalActionExecutionAuthorization && !requester) {
+      return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
     }
     const run = async () => {
       if (exactRead) {
@@ -304,7 +323,8 @@ export function createSessionListActionDeps(params: Readonly<{
       }
       const { listSessions } = await import("@/session/services/listSessions");
       return await listSessions({
-      ...(qualifiedProject ? { project: qualifiedProject, workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
+      ...(qualifiedProject || currentProject ? { project: qualifiedProject, currentProject,
+        workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
       ...(filterCandidates ? { filterCandidates, workspaceRefs, accountSettings: params.resolveAccountSettings?.() ?? null } : {}),
       credentials: requester?.credentials ?? params.credentials,
       happyHomeDir: params.happyHomeDir,
@@ -342,7 +362,9 @@ export function createSessionListActionDeps(params: Readonly<{
       const [{ runWithServerHttpBaseUrl }, { readRequesterHomeWithinActionLifetime }] = await Promise.all([import("@/api/client/serverHttpBaseUrl"), import("@/daemon/sessionEncryption/requesterCurrentness")]);
       return await readRequesterHomeWithinActionLifetime(() => params.serverHttpBaseUrl
         ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, run)
-        : run(), signal);
+        : run(),
+        // A person at a terminal is told at once and tries again; nothing admitted has to outlive the outage.
+        context.surface === 'cli' && !context.externalActionExecutionAuthorization ? undefined : signal);
     } catch (error) {
       // The admitted one-Session corpus cannot answer every query arm; that is a
       // typed contract answer, not a transport failure.
@@ -350,11 +372,85 @@ export function createSessionListActionDeps(params: Readonly<{
       if (error instanceof SessionListAdmittedQueryUnsupportedError) {
         return unsupportedSessionListQueryArmsResult(error.arms);
       }
+      // The list reads several things at once. Whichever fails first, a Home that didn't answer is the reason to name.
+      const { SavedHttpHomeUnavailableError } = await import('@/api/client/savedHttpHomeAnswer');
+      if (error instanceof Error && error.cause instanceof SavedHttpHomeUnavailableError) throw error.cause;
       throw error;
     }
   };
   return {
-    sessionList: read,
+    sessionList: async input => {
+      const target = input.context.externalActionTarget;
+      const authorization = input.context.externalActionExecutionAuthorization;
+      if (target?.kind !== 'session' || !authorization) return read(input);
+      const { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } =
+        await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
+      if (!readProvenLimitedApiToken(authorization)) return read(input);
+      if (input.project === 'current') {
+        return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+      }
+      const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(authorization, target.sessionId);
+      if (!exactSessionMaterial) {
+        return { ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable' };
+      }
+
+      const unsupportedArms = Object.entries({
+        project: input.project, view: input.view, includeRows: input.includeRows,
+        includeLastMessagePreview: input.includeLastMessagePreview, resumableOnly: input.resumableOnly,
+      }).filter(([, value]) => value).map(([name]) => name);
+      if (unsupportedArms.length) return unsupportedSessionListQueryArmsResult(unsupportedArms);
+      const [
+        { resolveSessionTransportContext }, { runWithServerHttpBaseUrl }, { resolveExternalActionServerRequestHeaders },
+        { summarizeSessionRowWithMetadata }, { resolveAdmittedSessionListQueryAdmission }, { readEncryptedSessionSharedMetadata },
+      ] = await Promise.all([
+        import('@/session/services/resolveSessionTransportContext'), import('@/api/client/serverHttpBaseUrl'),
+        import('@/api/externalActionExecutionAuthorization'), import('@/cli/output/session/sessionSummary'),
+        import('@/session/services/listSessions'), import('@/session/transport/encryption/sessionEncryptionContext'),
+      ]);
+      const readExact = () => resolveSessionTransportContext({
+        reason: 'session-query', usage: 'owner-read', credentials: params.credentials,
+        idOrPrefix: target.sessionId, exactSessionMaterial, signal: input.signal,
+        expectedSessionAddress: input.context.expectedSessionAddress,
+        resolveAuthorizationHeaders: request => requireExternalActionHeaders(resolveExternalActionServerRequestHeaders({
+          context: input.context,
+          effectActionId: authorization.binding.actionId,
+          ...request,
+          daemonToken: params.credentials.token,
+          serverIdentityId: params.serverIdentityId,
+          privateKey: params.externalActionMachineRequestPrivateKey,
+          installationId: params.externalActionMachineInstallationId,
+        })),
+      });
+      const session = params.serverHttpBaseUrl
+        ? await runWithServerHttpBaseUrl(params.serverHttpBaseUrl, readExact)
+        : await readExact();
+      if (!session.ok) return { ok: false, errorCode: session.code, error: session.code };
+
+      if (session.mode !== 'e2ee') {
+        return { ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable' };
+      }
+      const row = session.rawSession;
+      const query = input.query;
+      // This list has no attention page. Here includeInactive only filters the exact row's state.
+      const admission = query && resolveAdmittedSessionListQueryAdmission({ ...query, includeInactive: true }, row);
+      if (admission?.kind === 'unsupported') return unsupportedSessionListQueryArmsResult(admission.arms);
+      const { metadata } = readEncryptedSessionSharedMetadata({ rawSession: row, ctx: session.ctx });
+      const summary = summarizeSessionRowWithMetadata({ credentials: params.credentials, row, metadata });
+      const visible = admission?.kind !== 'miss'
+        && (!(query?.includeInactive === false || input.activeOnly) || row.active)
+        && (!input.archivedOnly || row.archivedAt != null)
+        && !input.cursor
+        && (input.includeSystem || !summary.isSystem)
+        && matchSessionBotFilterV1(metadata, query?.bot) === 'match';
+      // Describe only the granted Session. Relationships may name other Sessions.
+      const { id, title, createdAt, updatedAt, active, activeAt, archivedAt, encryptionMode } = summary;
+      const result = {
+        sessions: visible ? [{ id, title, createdAt, updatedAt, active, activeAt, archivedAt, encryptionMode,
+          encryption: { type: 'dataKey' as const } }] : [],
+        nextCursor: null, hasNext: false,
+      };
+      return query ? markSessionListQueryResultV1({ ...result, attentionNextCursor: null, attentionHasNext: false }) : result;
+    },
     sessionRead: args => read({ context: args.context, serverId: args.serverId, signal: args.signal },
       undefined, undefined, undefined, args),
     sessionFollowPreview: createSessionFollowPreview({ ...params, serverId, read }),

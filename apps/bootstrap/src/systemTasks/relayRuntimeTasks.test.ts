@@ -68,15 +68,17 @@ afterEach(() => {
 
 describe('Personal Home operation composition', () => {
     it('builds Personal Home task operations from the shared local composition owner with the bootstrap engine', async () => {
-        const engine = {
-            readStatus: vi.fn<RelayHostEngine['readStatus']>(async () => ({
-                installed: true,
-                version: 'happier-server-v9',
-                service: { active: true, enabled: true },
-                baseUrl: 'http://127.0.0.1:43123',
-                healthy: true,
-                purpose: { kind: 'personal-home' as const, canonicalServerUrl: 'http://127.0.0.1:43123' },
-            })),
+        const readStatus = vi.fn<RelayHostEngine['readStatus']>(async () => ({
+            installed: true,
+            version: 'happier-server-v9',
+            service: { active: true, enabled: true },
+            baseUrl: 'http://127.0.0.1:43123',
+            healthy: true,
+            purpose: { kind: 'personal-home' as const, canonicalServerUrl: 'http://127.0.0.1:43123' },
+        }));
+        const engine: RelayHostEngine = {
+            readStatus,
+            readLocalStatuses: vi.fn<RelayHostEngine['readLocalStatuses']>(async requests => Promise.all(requests.map(request => readStatus(request)))),
             installOrUpdate: vi.fn(async () => ({ relayUrl: 'http://127.0.0.1:43123', mode: 'user' as const })),
             control: vi.fn(async () => undefined),
         };
@@ -224,6 +226,37 @@ function withPatchedPath<T>(binDir: string, run: () => Promise<T>): Promise<T> {
 }
 
 describe('installOrUpdateRelayRuntimeDefault', () => {
+    it('checks a policy-only Home restart against the local state even when payload acquisition is unavailable', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'hsetup-relay-closure-'));
+        const previousCwd = process.cwd();
+        try {
+            vi.stubEnv('HOME', join(root, 'home'));
+            vi.stubEnv('USERPROFILE', join(root, 'home'));
+            vi.stubEnv('HAPPIER_HOME_DIR', join(root, 'happier'));
+            vi.stubEnv('HAPPIER_BOOTSTRAP_SELF_HOST_SERVER_PATH', undefined);
+            vi.stubEnv('PATH', '');
+            process.chdir(root);
+            preparePayloadMock.mockRejectedValueOnce(new Error('Payload acquisition is offline'));
+            const canonicalServerUrl = 'http://127.0.0.1:43123';
+
+            await expect(installOrUpdateRelayRuntimeDefault({
+                target: { kind: 'local' },
+                channel: 'stable',
+                mode: 'user',
+                purpose: { kind: 'personal-home', canonicalServerUrl },
+                expectedPersonalHomeState: { installed: true, canonicalServerUrl, dataPresent: true },
+                env: { AUTH_ANONYMOUS_SIGNUP_ENABLED: '0' },
+            }, { runLocalServiceCommands: false, skipLocalHealthCheck: true })).rejects.toMatchObject({
+                code: 'personal_home_bootstrap_interrupted',
+            });
+            expect(preparePayloadMock).not.toHaveBeenCalled();
+        } finally {
+            preparePayloadMock.mockReset();
+            process.chdir(previousCwd);
+            rmSync(root, { recursive: true, force: true });
+        }
+    });
+
     it.each([false, true])('records the selected local server version (external override: %s)', async (external) => {
         const root = mkdtempSync(join(tmpdir(), 'hsetup-relay-selection-'));
         const osHome = join(root, 'home');

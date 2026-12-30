@@ -21,9 +21,9 @@ import {
   classifyVitestShardTermination,
   summarizeVitestShardOutcomes,
 } from '../../../scripts/testing/vitestShardOutcomes.mjs';
-import { partitionByWeight } from '../../../scripts/testing/weightedPartition.mjs';
+import { partitionVitestFilesIntoShards } from '../../../scripts/testing/vitestFileDurations.mjs';
 import { resolveMaxOldSpaceSizeMb, upsertMaxOldSpaceSize } from './withNodeHeapLimit.mjs';
-import { loadVitestUnitDurations, vitestDurationKey } from './vitestUnitDurations.mjs';
+import { loadVitestUnitDurations } from './vitestUnitDurations.mjs';
 
 export {
   classifyVitestShardTermination,
@@ -176,18 +176,7 @@ export function buildVitestShardRunArgs({ configPath, passthroughArgs, positiona
   ];
 }
 
-/**
- * Balances shards by measured file seconds (vitestUnitDurations.mjs). A file
- * with no measurement weighs the median measured file; with no measurements at
- * all every file weighs the same, which is round-robin over the sorted paths.
- */
-export function partitionVitestFilesIntoShards(files, shardCount, weights = new Map()) {
-  const count = Number.isFinite(shardCount) && shardCount > 0 ? Math.floor(shardCount) : 1;
-  const measured = [...weights.values()].sort((a, b) => a - b);
-  const fallback = measured.length ? measured[Math.floor(measured.length / 2)] : 1;
-  return partitionByWeight({ items: Array.from(files ?? []).filter(Boolean), partitionCount: count,
-    weightOf: (file) => weights.get(vitestDurationKey(file)) ?? fallback });
-}
+export { partitionVitestFilesIntoShards };
 
 /**
  * The Gate's affected-unit plan (`runAffectedTests.ts --units --plan`): the UI entry's selected

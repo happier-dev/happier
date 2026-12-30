@@ -49,6 +49,7 @@ import { readOpenedMachineMetadataSnapshot, publishMachineMetadataOnce } from '@
 import { registerDaemonMachineAgentIsolationRpcHandlers } from '@/rpc/handlers/daemonMachineAgentIsolation';
 import { registerDaemonMachineAdminAccessRpcHandlers } from '@/rpc/handlers/daemonMachineAdminAccess';
 import { registerCapabilitiesHandlers } from '@/rpc/handlers/capabilities';
+import { createRequesterAccountOperationContext } from '@/daemon/externalActions/executionAdmission';
 import { createMachineAdminAccessObserver } from '@/machines/adminAccess/observeMachineAdminAccess';
 import { createMachineAdminAccessHost } from '@/machines/adminAccess/machineAdminAccessHost';
 import { createDaemonMachineAdminAccessRoutes } from '@/machines/adminAccess/createDaemonMachineAdminAccessRoutes';
@@ -87,6 +88,7 @@ export function readS0Installation(home: DeploymentSocketHomeFixture) {
 
 /** The incumbent receiving daemon ingress, shared by composed deployment journeys. */
 export type S0DeploymentDaemonIngress = Readonly<{
+    machineSocket: ReturnType<typeof io>;
     actionOperations: ReturnType<typeof createHostActionOperationRuntime>;
     executor: ReturnType<typeof createCliActionExecutorFromCredentials>;
     externalActionIngressOwner: ExternalActionIngressOwner;
@@ -142,11 +144,14 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         readMetadata: () => MachineMetadataFieldReadV1;
         captureMetadataPort: () => MachineMetadataFieldPortV1;
     }>): readonly string[] | Promise<readonly string[]>;
+    /** The start this computer keeps for a person's Session, as its daemon opens it for them. */
+    openRetainedSession?: ExternalActionRpcRegistrationOptions['openRetainedSession'];
     /** Whether this Machine keeps people apart, as its daemon reads it for each request. */
     readAgentIsolation?: () => ReturnType<typeof readAgentIsolationSnapshot>;
     hostResourceFollow?: boolean;
     /** Observe the actual socket frame without replacing admission or dispatch. */
     observeReceivedRequest?(request: SocketRpcRequestPayload): Promise<void>;
+    observeCompletedRequest?(request: SocketRpcRequestPayload): void;
     /** Exercise the installed daemon's owner-scoped Activity publisher. */
     observeOperationPublication?(content: ActionOperationRevisionEphemeralV1['content']): void;
 }>): Promise<S0DeploymentDaemonIngress> {
@@ -161,7 +166,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     const daemonLifetime = new AbortController();
     const managedProviderOperationAuthority = createEnrollmentJourneyProviderAuthority(home.baseDir);
     const actionOperationPublisher = input.observeOperationPublication ? createActionOperationSnapshotPublisher({
-        resolveAccountId: async () => home.accountId, serverBaseUrl: home.baseUrl,
+        readAccountId: () => home.accountId, serverBaseUrl: home.baseUrl,
         readCredentials: async () => credentials,
         publishContent: content => {
             input.observeOperationPublication?.(content);
@@ -210,6 +215,9 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
         serverUrl: home.baseUrl, resolveCurrentMachineId: () => home.machineId,
         resolveCurrentServerIdentityId: () => home.serverId,
+    });
+    const requesterOperationContext = createRequesterAccountOperationContext({
+        machineId: home.machineId, custodianAccountId: home.accountId, installationIdentity: readS0Installation(home),
     });
     const createExecutor = (scopedCredentials: typeof credentials, requester?: RequesterAccountActionContext) => {
         const deployment = input.createDeploymentActionDeps?.(requester, actionOperations);
@@ -269,7 +277,13 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             }),
             machineActionDirectTargetTransport: { machineId: home.machineId,
                 ...(input.machineServiceAction ? { machineServiceAction: input.machineServiceAction } : {}),
-                invoke: (method, request, options) => rpc.invokeLocal(method, request, options) },
+                invoke: (method, request, options) => rpc.invokeLocal(method, request, {
+                    ...options,
+                    ...(requester ? { rpcContext: {
+                        ...requesterOperationContext({ getMachineEncryptionMode: () => home.encryptionMode }, requester, options?.signal),
+                        callerInputAuthorization: requester.authorization,
+                    } } : {}),
+                }) },
         });
         const installed = input.createExternalActionExecutor?.({
             credentials: scopedCredentials, controllerCredentials: credentials, requester,
@@ -311,6 +325,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
     }
     registerExternalActionRpcHandler(rpc, {
         receivingCustody: testAccountActionCustody,
+        ...(input.openRetainedSession ? { openRetainedSession: input.openRetainedSession } : {}),
         ...(input.hostResourceFollow ? { invokeResource: (method, request, context) =>
             rpc.invokeLocal(method, request, { signal: context.signal, localActionContext: context.localActionContext, rpcContext: context }) } : {}),
         machineId: home.machineId, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
@@ -505,7 +520,10 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         void (async () => {
             await input.observeReceivedRequest?.(request);
             return installationBoundary.run(readS0Installation(home), () => rpc.handleRequest(request, undefined, 'authenticated_home_socket'));
-        })().then(acknowledge);
+        })().then(response => {
+            input.observeCompletedRequest?.(request);
+            acknowledge(response);
+        });
     });
     let closed = false;
     let presenceInterval: ReturnType<typeof setInterval> | undefined;
@@ -557,7 +575,7 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
         presenceInterval = setInterval(publishPresence, 20_000);
         await expect.poll(async () => runWithServerHttpBaseUrl(home.baseUrl,
             async () => (await readPublishedMachineRow(home.machineId, credentials))?.active), { timeout: 300_000 }).toBe(true);
-        return { actionOperations, executor, publishDaemonState: daemonStatePublication,
+        return { machineSocket, actionOperations, executor, publishDaemonState: daemonStatePublication,
             externalActionIngressOwner: { receivingCustody: testAccountActionCustody, currentServerId: home.serverId, currentServerHttpBaseUrl: home.baseUrl,
                 prepareRequesterAccountContext, resolveEncryption, executor,
                 resolveTarget,

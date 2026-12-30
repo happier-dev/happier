@@ -1,13 +1,17 @@
-import { resolveCoordinatorKeepDefault, type AccountSettings, type CoordinatorKeepDefault } from '../../account/settings/accountSettings.js';
+import { resolveCoordinatorKeepDefault, type CoordinatorKeepDefault } from '../../account/settings/accountSettings.js';
 import { QualifiedProjectKeyV1Schema, type QualifiedProjectKeyV1 } from '../../workspaces/workspaceRefV1.js';
 import { normalizeSessionListFilterV1, type SessionListFilterV1 } from '../listFilter/sessionListFilterV1.js';
 import { OpenedSessionFollowRuleV1Schema, type OpenedSessionFollowRuleV1, type SessionFollowActionOutputV1 } from './actions.js';
 import { SessionCoordinatorRuleSuggestionV1Schema, type SessionCoordinatorEnableInputV1 } from './sessionCoordinatorActionsV1.js';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
-export type SessionCoordinatorCreationDefaultsV1 = Pick<AccountSettings,
-  'coordinationCoordinatorRoleId' | 'coordinationCoordinatorKeep' | 'coordinationCoordinatorAnswersWorkerQuestions'
-  | 'coordinationCoordinatorSuggestProjectRule' | 'coordinationCoordinatorSuggestHomeRule'>;
+import { createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
+import { resolveLeveledSettingV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import type { LeveledSettingIdV1 } from '../../teams/leveledSettingsV1.js';
+
+export type SessionCoordinatorCreationDefaultsV1 = ManagedSessionDefaultsContext & Readonly<{
+  nearer?: readonly LeveledSettingNearerLayerV1[];
+}>;
 
 export type SessionCoordinatorRuleCensusV1 = Readonly<{
   serverId: string;
@@ -43,7 +47,7 @@ function isHomeWide(filter: SessionListFilterV1, serverId: string): boolean {
   return sameStrictJsonValue(projectNativeJsonValueForTransport(effective), baseline);
 }
 
-function suggestManager(serverId: string, sessionId: string, census?: SessionCoordinatorRuleCensusV1 | null): string | null {
+export function suggestSessionCoordinatorManagerV1(serverId: string, sessionId: string, census?: SessionCoordinatorRuleCensusV1 | null): string | null {
   if (!census || census.serverId.trim() !== serverId || census.coverage !== 'complete') return null;
   const receivers = new Set<string>();
   for (const row of census.rules) {
@@ -64,7 +68,7 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
   /** The user's actual selected scope, not an inference from available suggestions. */
   scope: 'project' | 'home';
   project?: QualifiedProjectKeyV1 | null;
-  settings: SessionCoordinatorCreationDefaultsV1;
+  managedDefaults: SessionCoordinatorCreationDefaultsV1;
   /** The caller's existing identity owner allocates these exact new-rule identities. */
   ruleIds: Readonly<{ project: string; home: string }>;
   ruleCensus?: SessionCoordinatorRuleCensusV1 | null;
@@ -74,6 +78,13 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
   if (!serverId || project && project.serverId !== serverId || input.scope === 'project' && !project) {
     throw Object.assign(new Error('invalid_parameters'), { code: 'invalid_parameters' });
   }
+  const choose = <Id extends LeveledSettingIdV1>(id: Id) => {
+    const decision = resolveLeveledSettingV1({ ...input.managedDefaults, id });
+    if (decision.status === 'unavailable') throw createActionExecuteFailureError(decision.failure);
+    if (decision.status === 'repair_required') throw Object.assign(new Error('repair_required'), { code: 'repair_required' });
+    return decision.value;
+  };
+  const keepPreference = choose('coordinationCoordinatorKeep');
   const ruleSuggestions: SessionCoordinatorEnableInputV1['ruleSuggestions'] = [];
   const suggest = (ruleId: string, projectScope: QualifiedProjectKeyV1 | null) => {
     ruleSuggestions.push(SessionCoordinatorRuleSuggestionV1Schema.parse({
@@ -84,14 +95,14 @@ export function prepareSessionCoordinatorSetupV1(input: Readonly<{
       }) },
     }));
   };
-  if (project && input.settings.coordinationCoordinatorSuggestProjectRule) suggest(input.ruleIds.project, project);
-  if (input.settings.coordinationCoordinatorSuggestHomeRule) suggest(input.ruleIds.home, null);
+  if (project && choose('coordinationCoordinatorSuggestProjectRule')) suggest(input.ruleIds.project, project);
+  if (choose('coordinationCoordinatorSuggestHomeRule')) suggest(input.ruleIds.home, null);
   return {
-    roleId: input.settings.coordinationCoordinatorRoleId,
-    answersWorkerQuestions: input.settings.coordinationCoordinatorAnswersWorkerQuestions,
-    keepPreference: input.settings.coordinationCoordinatorKeep,
-    keep: resolveCoordinatorKeepDefault(input.settings.coordinationCoordinatorKeep),
+    roleId: choose('coordinationCoordinatorRoleId'),
+    answersWorkerQuestions: choose('coordinationCoordinatorAnswersWorkerQuestions'),
+    keepPreference,
+    keep: resolveCoordinatorKeepDefault(keepPreference),
     ruleSuggestions,
-    managedBySessionId: suggestManager(serverId, input.sessionId, input.ruleCensus),
+    managedBySessionId: suggestSessionCoordinatorManagerV1(serverId, input.sessionId, input.ruleCensus),
   };
 }

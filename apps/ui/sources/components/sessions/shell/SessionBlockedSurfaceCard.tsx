@@ -4,12 +4,15 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Icon } from '@/components/ui/icons/Icon';
 import { useUnistyles } from 'react-native-unistyles';
 
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useAccountContentRelink } from '@/components/settings/account/useAccountContentRelink';
 import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 
 import {
     projectSessionBlockedSurfacePresentation,
+    type SessionBlockedSurfaceAction,
     type SessionBlockedSurfaceActionIntent,
     type SessionBlockedStateWithCopy,
     type SessionBlockedSurfaceState,
@@ -39,17 +42,19 @@ type SessionBlockedSurfaceCardProps = Readonly<{
 function SessionBlockedStateCard(props: SessionBlockedSurfaceCardProps & Readonly<{ state: SessionBlockedStateWithCopy }>) {
     const { theme } = useUnistyles();
     const selfEnrollment = useAccountPqSelfEnrollment(props.accountScope);
+    const onRelink = useAccountContentRelink(useRouter(), props.accountScope ?? null);
     const presentation = projectSessionBlockedSurfacePresentation(props.state, {
         collaborationAvailable: props.collaborationAvailable,
         selfEnrollment,
+        needsRelink: onRelink !== undefined,
     });
     const { onAction } = props;
-    const runPrimary = React.useCallback(() => {
-        return presentation.action ? onAction?.(presentation.action.intent) : undefined;
-    }, [onAction, presentation.action]);
-    const runSecondary = React.useCallback(() => {
-        return presentation.secondaryAction ? onAction?.(presentation.secondaryAction.intent) : undefined;
-    }, [onAction, presentation.secondaryAction]);
+    const run = React.useCallback((action: SessionBlockedSurfaceAction | null) => {
+        if (!action) return undefined;
+        return action.intent === 'link_device_again' ? onRelink?.() : onAction?.(action.intent);
+    }, [onAction, onRelink]);
+    const runPrimary = React.useCallback(() => run(presentation.action), [run, presentation.action]);
+    const runSecondary = React.useCallback(() => run(presentation.secondaryAction), [run, presentation.secondaryAction]);
 
     return (
         <SurfaceStateCard

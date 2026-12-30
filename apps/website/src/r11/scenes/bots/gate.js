@@ -15,15 +15,14 @@ const ART = {
   star: ['....o....', '....o....', '...ooo...', 'ooooooooo', '..ooooo..', '..ooooo..', '.oo...oo.', '.o.....o.'], heart: ['.rr...rr.', 'rrrr.rrrr', 'rrrrrrrrr', '.rrrrrrr.', '..rrrrr..', '...rrr...', '....r....'], clock: ['..ddddd..', '.dwwwwwd.', 'dwwwdwwwd', 'dwwwdwwwd', 'dwwwdddwd', 'dwwwwwwwd', '.dwwwwwd.', '..ddddd..'],
 };
 const PAINT = { w: '#ffffff', d: '#4a4266', y: '#e0a21a', g: '#6fc48b', b: '#6d8cf0', o: '#f2803e', r: '#e65f7c' };
-const chip = (t, i) => (t.lock ? `<li data-i="${i}"><span>${t.name}<small>Always yours</small></span></li>` : `<li data-i="${i}"><button type="button" aria-pressed="${t.go}">${t.name}</button></li>`);
-const list = (go) => THINGS.map((t, i) => (!!t.go === go ? chip(t, i) : '')).join('');
+const chip = (t, i) => (t.lock ? `<span>${t.name}<small>Always yours</small></span>` : `<button type="button" aria-pressed="${t.go}" data-i="${i}">${t.name}</button>`);
 
-export const html = `<div class="gt"><div class="gt__l"><div><h3>Stays with you</h3><ul data-go="false">${list(false)}</ul></div><div><h3>Goes along</h3><ul data-go="true">${list(true)}</ul></div></div>
-  <div class="gt__s"><canvas aria-hidden="true"></canvas></div><ul class="gt__n">${TEAM.map(([, name], i) => `<li style="--i:${i}"><b>${name}</b><span>own Machine, own accounts</span></li>`).join('')}</ul><p class="gt__b"><button type="button" class="go">Give a copy</button></p></div>`;
+export const html = `<div class="gt"><div class="gt__s"><canvas aria-hidden="true"></canvas></div><ul class="gt__n">${TEAM.map(([, name], i) => `<li style="--i:${i}"><b>${name}</b><span>own Machine, own accounts</span></li>`).join('')}</ul>
+  <div class="gt__l" role="group" aria-label="What goes along with a copy">${[...THINGS.keys()].sort((a, b) => !!THINGS[a].lock - !!THINGS[b].lock).map((i) => chip(THINGS[i], i)).join('')}</div></div>`;
 
-const EVERY = 0.95, OPEN = 1.2 + THINGS.length * EVERY + 1.2, LENGTH = OPEN + 11;
+const EVERY = 0.7, OPEN = 0.3 + THINGS.length * EVERY + 1.2, LENGTH = OPEN + 11;
 export function mount(host) {
-  const el = host.querySelector('.gt'), goes = THINGS.map((t) => !!t.go), lists = { true: el.querySelector('[data-go="true"]'), false: el.querySelector('[data-go="false"]') }, names = [...el.querySelectorAll('.gt__n li')], give = el.querySelector('.gt__b button');
+  const el = host.querySelector('.gt'), goes = THINGS.map((t) => !!t.go), names = [...el.querySelectorAll('.gt__n li')];
   import('./pixels.js').then(({ bot, hop, picture, stage }) => {
     let scene; const me = stage(el.querySelector('canvas'), (w) => (w < 520 ? 1.5 : w < 820 ? 2 : w < 1700 ? 3 : 3.5), () => scene?.redraw());
     scene = timeline({ el, len: LENGTH, still: OPEN + 6, frame(t) {
@@ -33,9 +32,9 @@ export function mount(host) {
       me.box(gate + 9, y - 52, 5, 52, '#8d82c4'); 
       let kept = 0;
       THINGS.forEach((thing, i) => {
-        const s = t - 1.2 - i * EVERY, rows = ART[thing.art], h = rows.length, w = rows[0].length, reach = 1.7, back = !goes[i], slot = back ? kept++ : 0; if (s < 0 && !STILL) return;
-        const x0 = home + 22, stop = gate - 14; if (s < reach) { picture(me, rows, lerp(x0, stop, s / reach), y - h, PAINT); return; }
-        if (back) { const k = STILL ? 1 : ease((s - reach) / 0.7), row = small ? 2 : 3, tx = home + (small ? 16 : 19) + (slot % row) * 11, ty = y - h - Math.floor(slot / row) * 9; picture(me, rows, lerp(stop, tx, k), lerp(y - h, ty, k) - Math.sin(k * Math.PI) * 26, PAINT); } else if (s < reach + 0.5) picture(me, rows, lerp(stop, gate + 4, (s - reach) / 0.5), y - h, PAINT);
+        const s = t - 0.3 - i * EVERY, rows = ART[thing.art], size = small ? 1 : 2, h = rows.length * size, w = rows[0].length * size, reach = 1.4, back = !goes[i], slot = back ? kept++ : 0; if (s < 0 && !STILL) return;
+        const x0 = home + 22, stop = gate - 12 - w; if (s < reach) { picture(me, rows, lerp(x0, stop, s / reach), y - h, PAINT, size); return; }
+        if (back) { const k = STILL ? 1 : ease((s - reach) / 0.7), row = small ? 2 : 3, tx = home + (small ? 16 : 20) + (slot % row) * 11 * size, ty = y - h - Math.floor(slot / row) * 9 * size; picture(me, rows, lerp(stop, tx, k), lerp(y - h, ty, k) - Math.sin(k * Math.PI) * 26, PAINT, size); } else if (s < reach + 0.5) picture(me, rows, lerp(stop, gate + 4, (s - reach) / 0.5), y - h, PAINT, size);
       });
       // Everybody's own computer. It wakes up when their copy arrives.
       const seat = (i) => W * (small ? [0.57, 0.74, 0.905] : [0.6, 0.75, 0.9])[i];
@@ -46,11 +45,10 @@ export function mount(host) {
         bot(me.c, id, { x, y, mood: !there ? 'working' : cheer ? 'done' : 'quiet', t: there ? (s - walk) * 1000 : s * 1000, yaw: there ? 0 : 0.5, ...(STILL ? {} : there ? hop(s - walk, 8) : { lift: Math.abs(Math.sin(s * 8)) * 2 }) }); me.c.restore();
       });
       // The near side covers what is inside it; its lamp says yes or no.
-      const last = Math.floor((t - 1.2 - 1.7) / EVERY), refused = !open && last >= 0 && last < THINGS.length && !goes[last]; me.box(gate - 14, y - 52, 24, 52, '#a99fe0'); me.box(gate - 14, y - 52, 24, 2, '#c9c1f2'); me.box(gate - 9, y - 38, 14, 38, '#241f42'); me.box(gate - 5, y - 47, 6, 5, open || !refused ? '#3fae6d' : '#e65f7c');
-      bot(me.c, 'scout', { x: home, y, mood: open ? 'quiet' : t < 1.2 ? 'needsYou' : refused ? 'failed' : 'quiet', yaw: 0.5, ...(STILL ? {} : hop(t - 0.2, 6)) });
+      const last = Math.floor((t - 0.3 - 1.4) / EVERY), refused = !open && last >= 0 && last < THINGS.length && !goes[last]; me.box(gate - 14, y - 52, 24, 52, '#a99fe0'); me.box(gate - 14, y - 52, 24, 2, '#c9c1f2'); me.box(gate - 9, y - 38, 14, 38, '#241f42'); me.box(gate - 5, y - 47, 6, 5, open || !refused ? '#3fae6d' : '#e65f7c');
+      bot(me.c, 'scout', { x: home, y, mood: open ? 'quiet' : t < 0.3 ? 'needsYou' : refused ? 'failed' : 'quiet', yaw: 0.5, ...(STILL ? {} : hop(t - 0.2, 6)) });
     } });
     const again = () => { scene.t = STILL ? OPEN + 6 : 0; scene.redraw(); };
-    el.querySelectorAll('.gt__l button').forEach((b) => { b.onclick = () => { const li = b.parentElement, i = +li.dataset.i; goes[i] = !goes[i]; b.setAttribute('aria-pressed', String(goes[i])); const to = lists[goes[i]]; to.insertBefore(li, [...to.children].find((n) => +n.dataset.i > i) ?? null); b.focus(); again(); }; });
-    give.onclick = again;
+    el.querySelectorAll('.gt__l button').forEach((b) => { b.onclick = () => { const i = +b.dataset.i; goes[i] = !goes[i]; b.setAttribute('aria-pressed', String(goes[i])); again(); }; });
   });
 }

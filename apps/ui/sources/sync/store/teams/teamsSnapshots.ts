@@ -53,6 +53,7 @@ import {
     teamSetupStepId,
     type TeamAddress,
 } from '@/sync/domains/teams/teamAddress';
+import type { TeamCredentialCatalogAddress } from '@/sync/domains/teams/teamCredentialCatalogAddress';
 import {
     isAuthoritativeScopedSnapshotRefusal,
     isAuthoritativeScopedSnapshotRefusalKind,
@@ -88,6 +89,10 @@ export type TeamsDirectorySnapshot = Readonly<{
     reachability: ScopedSnapshotReachability;
     error: ScopedSnapshotError | null;
 }>;
+
+export function isCompleteTeamsDirectorySnapshot(snapshot: TeamsDirectorySnapshot | null | undefined): boolean {
+    return snapshot?.status === 'ready' && !snapshot.stale && snapshot.nextCursor === null;
+}
 
 /**
  * One Team's Groups for one archive filter.
@@ -199,7 +204,7 @@ export type TeamSharedResourcesSummarySnapshot = Readonly<{
  * read, and an entitlement outage must not blank otherwise usable admin rows.
  */
 type TeamCredentialResourceCatalogDemand = Readonly<{
-    address: TeamAddress;
+    address: TeamCredentialCatalogAddress;
     application?: TeamCredentialProviderApplicationQueryV1;
     executionMachineId?: string;
     resourceId?: string;
@@ -429,9 +434,9 @@ function sharedResourceSummaryKey(scope: ServerAccountScope, address: TeamAddres
 }
 
 function credentialSnapshotMatches(
-    snapshot: Readonly<{ scope: ServerAccountScope; address: TeamAddress }>,
+    snapshot: Readonly<{ scope: ServerAccountScope; address: TeamCredentialCatalogAddress }>,
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
 ): boolean {
     return snapshot.scope.serverId === scope.serverId
         && snapshot.scope.accountId === scope.accountId
@@ -689,7 +694,7 @@ export function getTeamCredentialResourcesSnapshot(
 
 export function getTeamCredentialResourceCatalogSnapshot(
     scope: ServerAccountScope | null | undefined,
-    address: TeamAddress | null | undefined,
+    address: TeamCredentialCatalogAddress | null | undefined,
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
     resourceId?: string,
@@ -740,10 +745,10 @@ export function createTeamCredentialResourceCatalogSelectionReader(
 }
 
 /** One identity shared by the retained snapshot and its in-flight loader. */
-export function teamCredentialResourceCatalogKey(scope: ServerAccountScope, address: TeamAddress,
+export function teamCredentialResourceCatalogKey(scope: ServerAccountScope, address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1, executionMachineId?: string, resourceId?: string,
     plannedSession?: PlannedSessionTeamCredentialContextV1): string {
-    return JSON.stringify([serverAccountScopedTeamKey(scope, address),
+    return JSON.stringify([serverAccountScopeKeySuffix(scope), address.serverId, address.teamId,
         application ? teamCredentialProviderApplicationKeyV1(application) : null, executionMachineId ?? null, resourceId ?? null,
         ...(plannedSession ? [plannedSession.primaryTeamId, plannedSession.teamVisibilityTeamIds] : [])]);
 }
@@ -1326,7 +1331,7 @@ export function applyTeamCredentialResourceCatalogWave(updates: readonly TeamCre
 
 export function beginTeamCredentialResourceCatalogLoad(
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     executionMachineId?: string,
 ): void {
@@ -1343,7 +1348,7 @@ export function applyTeamCredentialResourceCatalogFailure(params: TeamCredential
 
 export function invalidateTeamCredentialResourceCatalog(
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     options?: Readonly<{ retainSelection: boolean }>,
     executionMachineId?: string,
@@ -1358,7 +1363,7 @@ export function invalidateTeamCredentialResourceCatalog(
 
 function markTeamCredentialResourceCatalogStale(
     scope: ServerAccountScope,
-    address: TeamAddress,
+    address: TeamCredentialCatalogAddress,
     application?: TeamCredentialProviderApplicationQueryV1,
     retainSelection = false,
     executionMachineId?: string,

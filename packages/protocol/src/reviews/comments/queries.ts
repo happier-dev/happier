@@ -1,4 +1,4 @@
-import type { ReviewCommentListRequestV1 } from './actions.js';
+import type { ReviewCommentListActionRequestV1, ReviewCommentListRequestV1 } from './actions.js';
 import type { ReviewCommentActorRefV1 } from './v1.js';
 import type { ReviewCommentV1 } from './v1.js';
 import { isSameReviewEngineV1, readReviewRoundReviewerEngineV1, type ReviewRoundEngineRosterV1 } from '../reviewArtifactV1.js';
@@ -75,6 +75,18 @@ export function normalizeReviewCommentListFilters(
         includeHistory: filters.includeHistory ?? false,
         limit: filters.limit ?? 50,
     };
+}
+
+/** A thread keeps its share as the list is paged or its order changes. */
+export function matchesReviewCommentCheckerShareV1(
+    { threadId }: Pick<ReviewCommentV1, 'threadId'>,
+    share: NonNullable<ReviewCommentListActionRequestV1['checkerShare']>,
+): boolean {
+    let hash = 2166136261;
+    for (let index = 0; index < threadId.length; index += 1) {
+        hash = Math.imul(hash ^ threadId.charCodeAt(index), 16777619);
+    }
+    return (hash >>> 0) % share.count === share.index;
 }
 
 export function compareReviewCommentListOrder(left: Pick<ReviewCommentV1, 'id' | 'updatedAt' | 'serverRevision'>, right: Pick<ReviewCommentV1, 'id' | 'updatedAt' | 'serverRevision'>): number {

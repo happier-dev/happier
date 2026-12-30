@@ -5,8 +5,11 @@ import { StyleSheet } from 'react-native-unistyles';
 import type { Message } from '@happier-dev/session-core/messages';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { MessageView } from '@/components/sessions/transcript/MessageView';
+import { filterVisibleTranscriptMessageIds } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
+import { TranscriptMarkerRow } from '@/components/sessions/transcript/markers/TranscriptMarkerRow';
 import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { SessionUsageLimitRecoveryBanner } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { buildSessionUsageLimitRecoveryPresentation } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
@@ -19,7 +22,7 @@ import { useDemoMessages } from '@/hooks/session/useDemoMessages';
  * transcript failure rows (model not found, Team refusal, Team reconnect, Team model reset, usage limit, Agent sign-in),
  * an Agent Action refused before any Ask, the receipt of an approved Action whose run failed,
  * the quota card, and the Terminal tool card title. Every frame mounts the real owner with fixture data.
- * `?only=transcript|quota` renders one section.
+ * `?only=transcript|quota|limit` renders one section; `limit` is one chat that met its limit, with the card for each kind of wait.
  */
 function runtimeRow(
   nowMs: number,
@@ -307,10 +310,35 @@ function buildQuotaIssue(nowMs: number) {
   });
 }
 
+function buildLimitIssue(nowMs: number, kind: 'reset' | 'credit' | 'key cap') {
+  return SessionRuntimeIssueV1Schema.parse({
+    v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+    occurredAt: nowMs - 60_000, agentId: 'claude',
+    ...(kind === 'credit' ? { failureCause: { phase: 'turn', failureReason: 'usage_limit', httpStatus: 400, providerErrorCode: 'billing_error' } } : {}),
+    usageLimit: { v: 1, quotaScope: 'account', retryAfterMs: null, ...(kind === 'reset'
+      ? { recoverability: 'wait', resetAtMs: nowMs + 3 * 3_600_000 }
+      : { recoverability: 'manual', resetAtMs: null, recoveryDecision: 'manual_intervention' }) },
+  });
+}
+
+function buildLimitedTranscript(nowMs: number): Message[] {
+  return [
+    userRow(nowMs, 'limit-ask', 3 * 60_000, 'Tidy the checkout tests and push the branch.'),
+    runtimeRow(nowMs, 'limit-line', 60_000, 'Usage limit reached', buildLimitIssue(nowMs, 'reset')),
+    {
+      kind: 'agent-event', id: 'limit-retry', localId: null, createdAt: nowMs - 60_000,
+      event: { type: 'connected-service-runtime-auth-recovery', status: 'retry_scheduled', serviceId: 'claude', profileId: 'work',
+        nextRetryAtMs: nowMs + 3 * 3_600_000, diagnostic: { code: 'recovery_retry_scheduled', failurePhase: 'runtime_auth_recovery',
+          source: 'runtime_auth_recovery', diagnostics: { runtimeFailureKind: 'usage_limit' }, suggestedActions: ['retry'] } },
+    } as Message,
+  ];
+}
+
 type SessionStatesFixture = Readonly<{
   nowMs: number;
   transcript: Message[];
   quotaIssue: ReturnType<typeof buildQuotaIssue>;
+  limited: Message[];
 }>;
 
 let cachedSessionStatesFixture: SessionStatesFixture | null = null;
@@ -322,15 +350,21 @@ function getSessionStatesFixture(): SessionStatesFixture {
     nowMs,
     transcript: buildTranscript(nowMs),
     quotaIssue: buildQuotaIssue(nowMs),
+    limited: buildLimitedTranscript(nowMs),
   };
   return cachedSessionStatesFixture;
 }
 
-function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; quotaIssue: SessionStatesFixture['quotaIssue'] }>) {
+function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; quotaIssue: SessionStatesFixture['quotaIssue'];
+  wait?: 'waiting' | 'cancelled'; onlyAccount?: boolean }>) {
+  const resetAtMs = props.quotaIssue.usageLimit?.resetAtMs ?? null;
   const presentation = buildSessionUsageLimitRecoveryPresentation({
     featureEnabled: true,
     lastRuntimeIssue: props.quotaIssue,
-    recoveryState: null,
+    latestTurnStatus: 'failed',
+    recoveryState: props.wait ? { status: props.wait, issueFingerprint: buildUsageLimitIssueFingerprint(props.quotaIssue),
+      armedAtMs: props.nowMs, runtimeAuthRecoveryAttemptId: 'attempt', resetAtMs,
+      nextCheckAtMs: props.wait === 'waiting' ? resetAtMs : null, attemptCount: 0 } : null,
     machineReachable: true,
     checkNowSupported: true,
     nowMs: props.nowMs,
@@ -344,7 +378,9 @@ function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; 
     <SessionUsageLimitRecoveryBanner
       runtimeIssue={props.quotaIssue}
       accountLabel="Work (maya@northwind.dev)"
-      onUseAnotherAccount={() => {}}
+      waiting={presentation.waiting}
+      deliveryRecovery={props.wait && !props.onlyAccount ? 'choose_account' : null}
+      onUseAnotherAccount={props.onlyAccount ? undefined : () => {}}
       accountRecoveryIsPrimary={banner.mode === 'switch_account_now'}
       temporaryThrottle={banner.temporaryThrottle}
       resetAtMs={banner.resetAtMs}
@@ -374,6 +410,8 @@ export default function SessionStatesDevScreen() {
   const fixture = getSessionStatesFixture();
   const source = useDemoMessages(fixture.transcript);
   const messagesById = source.useMessagesById();
+  const limitedSource = useDemoMessages(fixture.limited);
+  const limitedById = limitedSource.useMessagesById();
   return (
     <ScrollView style={styles.page} contentContainerStyle={styles.content}>
       {only === null || only === 'transcript' ? (
@@ -397,6 +435,22 @@ export default function SessionStatesDevScreen() {
         <View style={styles.section}>
           <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={fixture.quotaIssue} />
           <QuotaFrame mode="auto_wait" nowMs={fixture.nowMs} quotaIssue={fixture.quotaIssue} />
+        </View>
+      ) : null}
+      {only === null || only === 'limit' ? (
+        <View style={styles.section}>
+          <SessionTranscriptSourceProvider source={limitedSource}>
+            {filterVisibleTranscriptMessageIds(fixture.limited.map(message => message.id), limitedById).map(id => limitedById[id]
+              ? <MessageView key={id} message={limitedById[id]} metadata={null} sessionId={limitedSource.sessionId}
+                getMessageById={(messageId: string): Message | null => limitedById[messageId] ?? null} />
+              : null)}
+            <TranscriptMarkerRow marker={{ type: 'turn-end', outcome: 'limited', durationMs: 14_000, joinsChanges: false }} />
+          </SessionTranscriptSourceProvider>
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'reset')} wait="waiting" onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'reset')} wait="waiting" />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'credit')} wait="waiting" onlyAccount />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'credit')} wait="waiting" />
+          <QuotaFrame mode="ask" nowMs={fixture.nowMs} quotaIssue={buildLimitIssue(fixture.nowMs, 'key cap')} onlyAccount />
         </View>
       ) : null}
     </ScrollView>

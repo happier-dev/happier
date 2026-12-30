@@ -27,7 +27,7 @@ export function createMapSelection(selectedNodeId: string | null) {
 
 export type MapSelection = ReturnType<typeof createMapSelection>;
 
-export function useMapNodeSelected(selection: MapSelection, nodeId: string): boolean {
+export function useMapNodeSelected(selection: Pick<MapSelection, 'isSelected' | 'subscribe'>, nodeId: string): boolean {
   const subscribe = useCallback((listener: () => void) => selection.subscribe(nodeId, listener), [selection, nodeId]);
   const read = useCallback(() => selection.isSelected(nodeId), [selection, nodeId]);
   return useSyncExternalStore(subscribe, read, read);

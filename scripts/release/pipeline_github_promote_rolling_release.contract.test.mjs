@@ -119,11 +119,17 @@ not_found() {
   exit 1
 }
 
+# Assets transfer at the same time, so each call takes its number under a lock.
+next_count() {
+  until mkdir "$1.lock" 2>/dev/null; do :; done
+  count=$(($(cat "$1") + 1))
+  printf '%s' "$count" > "$1"
+  rmdir "$1.lock"
+}
+
 fail_download_if_requested() {
   if [ "\${HAPPIER_TEST_DOWNLOAD_FAILURE_PHASE:-}" != "$1" ]; then return; fi
-  count="$(cat ${JSON.stringify(downloadFailureCounter)})"
-  count=$((count + 1))
-  printf '%s' "$count" > ${JSON.stringify(downloadFailureCounter)}
+  next_count ${JSON.stringify(downloadFailureCounter)}
   if [ "$count" -le "\${HAPPIER_TEST_DOWNLOAD_FAILURES:-1}" ]; then
     printf 'partial-bytes'
     echo "\${HAPPIER_TEST_DOWNLOAD_ERROR:-unexpected end of JSON input}" >&2
@@ -162,9 +168,7 @@ if [ "$1" = "release" ] && [ "$2" = "download" ]; then
 fi
 
 if [ "$1" = "release" ] && [ "$2" = "upload" ]; then
-  count="$(cat ${JSON.stringify(uploadCounter)})"
-  count=$((count + 1))
-  printf '%s' "$count" > ${JSON.stringify(uploadCounter)}
+  next_count ${JSON.stringify(uploadCounter)}
   if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
     echo "injected upload failure" >&2
     exit 1
@@ -191,9 +195,7 @@ if [ "$1" = "api" ]; then
   fi
   case "$*" in
     *uploads.github.com*releases/77/assets*)
-      count="$(cat ${JSON.stringify(uploadCounter)})"
-      count=$((count + 1))
-      printf '%s' "$count" > ${JSON.stringify(uploadCounter)}
+      next_count ${JSON.stringify(uploadCounter)}
       if [ "\${HAPPIER_TEST_FAIL_UPLOAD_NUMBER:-0}" = "$count" ]; then
         echo "injected upload failure" >&2
         exit 1

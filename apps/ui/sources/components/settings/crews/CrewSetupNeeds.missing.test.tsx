@@ -12,6 +12,9 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
 
+import { t } from '@/text';
+
+import { CrewFinishSetup } from './CrewFinishSetup';
 import { CrewSetupNeeds } from './CrewSetupNeeds';
 import { useCrewRecipientSetup } from './useCrewRecipientSetup';
 
@@ -116,9 +119,11 @@ it('updates open draft and saved Crew setup after a connected account push and a
             credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [],
         }],
     } });
-    await act(async () => publishHomeAccountChangeWake(serverId, {
-        t: 'account-change', changeKinds: ['account'], entityIds: [buildConnectedServicesAccountChangeV1(service).entityId],
-    }, 'socket'));
+    await act(async () => {
+        publishHomeAccountChangeWake(serverId, {
+            t: 'account-change', changeKinds: ['account'], entityIds: [buildConnectedServicesAccountChangeV1(service).entityId],
+        }, 'socket');
+    });
     await waitForHomeGovernance(() => {
         expect(page.findByTestId('draft.connectedAccounts.github.connect')).toBeNull();
         expect(page.findByTestId('saved.connectedAccounts.github')).toBeNull();
@@ -130,6 +135,23 @@ it('updates open draft and saved Crew setup after a connected account push and a
     await page.update(<OpenSetup scope={{ serverId, accountId: otherAccountId }} />);
     await waitForHomeGovernance(expectMissing);
     await page.unmount();
+});
+
+it('keeps the saved software need visible when no computer is selected', async () => {
+    const homes = createHomeGovernanceHarness();
+    installHomeGovernanceBoundaries(homes);
+    onTestFinished(() => homes.reset());
+    await loadSyncSingletonForTests();
+    const accountId = 'crew-owner';
+    const serverId = await homes.addHome({ name: 'Crew Home', serverUrl: 'https://crew-software.test',
+        accountId, currentAccount: true, active: true });
+    const page = await renderScreen(<CrewFinishSetup crewId="support" needs={{ ...needs, mcpServers: [] }}
+        scope={{ serverId, accountId }} agentIds={[]} testID="crew.needs" />);
+
+    const row = 'crew.needs.software.gh';
+    expect(page.findByTestId(row)).toBeTruthy();
+    expect(page.findByTestId(`${row}.setUp`)).toBeNull();
+    expect(page.getTextContent()).toContain(t('crews.softwareChooseMachine'));
 });
 
 it('offers software the computer has not reported on, since only Set up can check it', async () => {

@@ -53,8 +53,8 @@ export async function observeSessionAtHome<T>({ account, sessionId, machineId, s
 
 /**
  * Resume through a request that waits at the Home. While the computer is there, it is done once the Session runs, its start
- * failed, its own request is held for sign-in, or nothing waits for it any more. While the computer is away it is done too: the request stays waiting, which the
- * Session shows, and starts it when the computer is back. So `ok` alone doesn't say that the Session runs.
+ * failed, its own request is held for sign-in, or nothing waits for it any more. If the computer is away or absent from the local list, the Home
+ * keeps the accepted request waiting and starts the Session when the computer is back. So `ok` alone doesn't say that the Session runs.
  */
 export async function openSessionAtHome({ account, sessionId, machineId, onAccepted, readActive, signal }: Readonly<{
     account: LazyActionAccountContext;
@@ -94,7 +94,7 @@ export async function openSessionAtHome({ account, sessionId, machineId, onAccep
         if (machine === 'removed') return unavailable;
         // The request also ends when the Session took it, and that can show here before the Session does.
         if (session.archivedAt != null || waited && !start) return await readActive() ? { ok: true } : unavailable;
-        return machine === 'away' ? { ok: true } : null;
+        return machine === 'away' || machine === 'unknown' ? { ok: true } : null;
     }, () => {
         waited ||= readSession()?.pendingActivationAuthorization?.status === 'waiting';
     });

@@ -71,6 +71,8 @@ export const BrowserSidecarErrorCodeV1Schema = lazyZodSchema(() => z.enum([
   'capture_unavailable',
   'cdp_unavailable',
   'sandbox_unavailable',
+  'browser_root_unsupported',
+  'browser_request_rules_unsupported',
 ]));
 export type BrowserSidecarErrorCodeV1 = z.infer<typeof BrowserSidecarErrorCodeV1Schema>;
 

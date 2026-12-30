@@ -1,6 +1,7 @@
 import type { DemoStory } from '@happier-dev/protocol/demo/story';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactAccessActionInputSchemasV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { isArtifactReadHeaderVersionAvailableV1 } from '@happier-dev/protocol/artifacts/artifactRevisionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { readMemoryDocInLibrary, readPromptDocInLibrary } from '@happier-dev/protocol/prompts/library/promptLibraryActionOperations';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -43,10 +44,19 @@ export function registerDemoArtifactActions(backend: DemoBackend, story: DemoSto
         },
     };
     backend.registerAction('artifact.get', (input, _context, options) => {
-        const { artifactId } = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
+        const { artifactId, revision: requested } = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
         const artifact = byId.get(artifactId);
-        if (!artifact) return { ok: true, result: { artifact: null } };
-        if (options?.artifactView?.artifactId === artifactId) options.artifactView.capture(artifact);
+        if (!artifact) return requested
+            ? { ok: false, errorCode: 'not_found', error: 'not_found' }
+            : { ok: true, result: { artifact: null } };
+        if (requested && (artifact.bodyVersion !== requested.bodyVersion
+            || !isArtifactReadHeaderVersionAvailableV1(artifact.headerVersion, requested.headerVersion))) {
+            return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'The exact Artifact revision is unavailable.' };
+        }
+        const view = options?.artifactView;
+        if (view?.artifactId === artifactId && requested?.headerVersion === undefined && view.revision?.bodyVersion === requested?.bodyVersion) {
+            view.capture(artifact, requested ? { latest: artifact, savedAt: artifact.updatedAt } : undefined);
+        }
         return { ok: true, result: { artifact: { artifactId, header: artifact.rawHeader, body: artifact.body,
             ownerAccountId: artifact.ownerAccountId, access: artifact.access, publicAudience: artifact.publicAudience,
             seq: artifact.seq, createdAt: artifact.createdAt, updatedAt: artifact.updatedAt, revision: revision(artifact) } } };

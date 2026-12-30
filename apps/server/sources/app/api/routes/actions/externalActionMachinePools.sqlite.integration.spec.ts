@@ -209,7 +209,7 @@ describe("External Action Machine Pool Home-domain dispatch (SQLite)", () => {
         }
     });
 
-    it("refuses worker placement on the unbound external Action while allowing Session placement", async () => {
+    it("keeps live finite worker selection with the caller, refuses service placement and allows Session placement", async () => {
         const owner = await db.account.create({ data: { publicKey: null, encryptionMode: "plain" } });
         const machineId = randomUUID();
         await db.machine.create({ data: { id: machineId, accountId: owner.id, metadata: "{}", active: true } });
@@ -237,10 +237,14 @@ describe("External Action Machine Pool Home-domain dispatch (SQLite)", () => {
                         workspace: { serverId: "home", refId: "checkout" } } },
                 });
                 expect(response.statusCode).toBe(200);
-                expect(parseExternalActionResponseEnvelopeV1(response.json())?.execution).toMatchObject({
-                    ok: false, errorCode: "unsupported_action",
-                    details: { code: "unsupported_action", message: expect.any(String) },
-                });
+                const execution = parseExternalActionResponseEnvelopeV1(response.json())?.execution;
+                if (purpose === "finite") {
+                    expect(execution).toMatchObject({
+                        ok: true, result: { kind: "unavailable", poolId, reason: "no_available_machine" },
+                    });
+                } else {
+                    expect(execution).toMatchObject({ ok: false, errorCode: "unsupported_action" });
+                }
             }
             const response = await app.inject({
                 method: "POST", url: "/v1/actions/machines.pools.resolve",

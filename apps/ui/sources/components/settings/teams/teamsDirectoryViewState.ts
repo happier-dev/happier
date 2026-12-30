@@ -4,7 +4,7 @@ import { isTeamLegacyCredentialRefusalV1, type TeamSummaryV1 } from '@happier-de
 
 import type { TeamsHomeAdmissionEntry } from '@/sync/domains/teams/teamsSettingsAdmission';
 import { teamAddressKey, type TeamAddress } from '@/sync/domains/teams/teamAddress';
-import type { TeamsDirectorySnapshot } from '@/sync/store/teams/teamsSnapshots';
+import { isCompleteTeamsDirectorySnapshot, type TeamsDirectorySnapshot } from '@/sync/store/teams/teamsSnapshots';
 import type { ScopedSnapshotError } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { isActionTurnedOffErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { t } from '@/text';
@@ -59,6 +59,7 @@ export type TeamsDirectoryViewState = Readonly<{
 
 export type TeamsDirectoryViewStateInput = Readonly<{
     homes: readonly TeamsHomeAdmissionEntry[];
+    requireComplete?: boolean;
     homeNamesByServerId: Readonly<Record<string, string | undefined>>;
     snapshotsByServerId: Readonly<Record<string, TeamsDirectorySnapshot | readonly (TeamsDirectorySnapshot | undefined)[] | undefined>>;
 }>;
@@ -210,12 +211,13 @@ export function resolveTeamsDirectoryViewState(
 
         const source = input.snapshotsByServerId[home.serverId];
         const snapshots = source === undefined || 'scope' in source ? [source] : source;
-        const missing = snapshots.filter((snapshot) => !snapshot?.data);
+        const missing = snapshots.some(snapshot => input.requireComplete
+            ? !isCompleteTeamsDirectorySnapshot(snapshot) : !snapshot?.data);
         // A retained page already has a stale state for a transport failure.
         // An exact refusal still needs words and, if possible, its own recovery.
         const failed = snapshots.find((snapshot) => snapshot?.error
-            && (!snapshot.data || snapshot.error.kind !== 'unreachable' && snapshot.error.code != null));
-        if (failed || missing.length > 0) {
+            && (input.requireComplete || !snapshot.data || snapshot.error.kind !== 'unreachable' && snapshot.error.code != null));
+        if (failed || missing) {
             // One Home can have answered the active sequence while its archived
             // sequence is still loading or failed. Keep its rows and name the gap.
             const { reason, retryable } = teamsUnavailableReason(failed?.error);

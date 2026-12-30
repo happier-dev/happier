@@ -16,13 +16,15 @@ import { executeBoundedBackendRun } from './loop';
 import { composeExecutionRunWorkerUpdate } from '../executionRunWorkerUpdate';
 import { renderWorkerUpdatePromptBlockV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { AgentRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createNativeAgentSessionInteractionHostRuntime } from '../nativeAgentExecutionRun';
+import { createFiniteExecutionRunHostRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import { createNativeAgentExecutionRunHostRuntime, createNativeAgentSessionInteractionHostRuntime } from '../nativeAgentExecutionRun';
 import { createNativeSessionBoundary, createVoiceSessionContextLease } from '../testkit/nativeSessionContext';
 import { projectRetainedExecutionRunState, RetainedExecutionRunRecordSchema } from '../retainedState';
 import { ExecutionRunErrorSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectExecutionRunPublicState } from '../publicState';
 import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
-import { createExecutionRunTranscriptCustodyError } from '../executionRunTranscriptPublisher';
+import { createExecutionRunTranscriptCustodyError, type ExecutionRunTranscriptPublisher } from '../executionRunTranscriptPublisher';
+import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { cancelCurrentExecutionRunTurn } from '../cancelCurrentExecutionRunTurn';
 import { createExecutionRunOccurrenceWitnessRegistry } from '../runOccurrenceWitness';
 import { reloadConfiguration } from '@/configuration';
@@ -191,13 +193,16 @@ describe('executeBoundedBackendRun', () => {
     });
 
     it.each([
-      { selectedModelSupportsStructuredOutput: true, returnsSchemaEcho: false },
-      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: false },
-      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: true },
-    ])('settles native Review output (native schema=$selectedModelSupportsStructuredOutput, schema echo=$returnsSchemaEcho)', async ({
-      selectedModelSupportsStructuredOutput, returnsSchemaEcho,
+      { selectedModelSupportsStructuredOutput: true, returnsSchemaEcho: false, stopped: false, withNotice: false, terminalWriteFails: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: false, stopped: false, withNotice: false, terminalWriteFails: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: true, stopped: false, withNotice: false, terminalWriteFails: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: false, stopped: true, withNotice: false, terminalWriteFails: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: false, stopped: false, withNotice: true, terminalWriteFails: false },
+      { selectedModelSupportsStructuredOutput: false, returnsSchemaEcho: false, stopped: false, withNotice: true, terminalWriteFails: true },
+    ])('settles native Review output (native schema=$selectedModelSupportsStructuredOutput, schema echo=$returnsSchemaEcho, stopped=$stopped, notice=$withNotice, terminal write fails=$terminalWriteFails)', async ({
+      selectedModelSupportsStructuredOutput, returnsSchemaEcho, stopped, withNotice, terminalWriteFails,
     }) => {
-      const boundary = createNativeSessionBoundary();
+      const boundary = createNativeSessionBoundary(undefined, undefined, 'providerCancelled');
       const sessionId = 'review-schema-session';
       const state: ExecutionRunState = {
         runId: 'review-schema-run', callId: 'review-schema-call', sidechainId: 'review-schema-side', sessionId,
@@ -205,7 +210,37 @@ describe('executeBoundedBackendRun', () => {
         instructions: 'Review the changed code', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
         runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 0,
       };
-      const host = createNativeAgentSessionInteractionHostRuntime({
+      const finding = { id: 'f1', title: 'The result always returns zero', severity: 'blocker', category: 'correctness',
+        filePath: 'line_total.py', startLine: 3, endLine: 3, summary: 'Nonzero inputs still return zero.',
+        whyItMatters: 'Ordinary prices are wrong.', evidence: 'The function returns zero.',
+        confidence: 0.99, suggestion: 'Multiply the inputs.', patch: null };
+      const finiteFinish = Promise.withResolvers<void>();
+      const finiteOpened = Promise.withResolvers<void>();
+      const host = withNotice ? createNativeAgentExecutionRunHostRuntime({
+        runtime: { executionRuns: { open(request, context) {
+          if (request.kind !== 'create') throw new Error('Expected a new Review');
+          finiteOpened.resolve();
+          return createFiniteExecutionRunHostRuntime({
+            request, signal: context.signal,
+            unsupportedSendDiagnostic: { code: 'unsupported', severity: 'error' },
+            mapFailure: () => ({ code: 'native_failed', severity: 'error' }),
+            async execute({ emit }) {
+              await finiteFinish.promise;
+              emit({ kind: 'output-delta', channel: 'assistant', text: JSON.stringify({
+                reviewOutcome: 'partial', summary: 'Review complete', overviewMarkdown: 'The provider limited the review before all files were checked.',
+                findings: [finding], questions: [], assumptions: [],
+              }) });
+              return { status: 'complete', diagnostic: { code: 'coderabbit_rate_limit', severity: 'error',
+                details: { source: 'usage_limit', usageLimit: { retryAfterMs: 270_000 } } } };
+            },
+          });
+        } } },
+        lease: { pluginId: 'acme.boundary', pluginVersion: '1.0.0', agentId: 'acme.boundary/default',
+          localAgentId: 'default', occurrenceId: 'review-notice-fixture', isCurrent: () => true },
+        options: { cwd: process.cwd(), runId: state.runId, scope: 'detached', backendId: 'acme.boundary/default',
+          permissionMode: 'read_only', start: { intent: 'review', runClass: 'bounded', retentionPolicy: 'ephemeral' } },
+        supportsResume: false,
+      }) : createNativeAgentSessionInteractionHostRuntime({
         runtime: { sessions: { open: boundary.open } },
         lease: { pluginId: 'acme.boundary', pluginVersion: '1.0.0', agentId: 'acme.boundary/default',
           localAgentId: 'default', occurrenceId: 'review-schema-fixture', isCurrent: () => true },
@@ -231,21 +266,49 @@ describe('executeBoundedBackendRun', () => {
         scope: { workspace: { machineId: 'review-machine', path: process.cwd() } },
         execute: Object.assign(async () => { throw new Error('Expected batched Review comment publication'); }, { createBatch }),
       });
+      const witness = createExecutionRunOccurrenceWitnessRegistry(controllers);
+      const occurrence = witness.register({
+        ...state, controller: ctrl, runtimeLifetimeSignal: host.getRuntimeLifetimeSignal(),
+        readActiveTurnAdmissionWitness: () => null,
+      });
+      const sent: ACPMessageData[] = [];
+      const sendAcp: ExecutionRunTranscriptPublisher = async (_provider, message) => {
+        if (terminalWriteFails && message.type === 'tool-result') throw createExecutionRunTranscriptCustodyError();
+        sent.push(message);
+      };
       const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
         ctrl, runId: state.runId, sidechainId: state.sidechainId,
         computeSidechainStreamText: text => text, sendAcp: async () => {}, parentProvider: 'codex', runs,
         backendSupportsResume: false, getNowMs: Date.now, writeActivityMarker: async () => {},
       }));
       const run = executeBoundedBackendRun({
-        ...state, params: state, runs, controllers, sendAcp: async () => {}, parentProvider: 'codex',
-        getNowMs: Date.now, boundedTimeoutMs: null,
+        ...state, params: stopped ? { ...state, localInputId: 'review-input' } : state,
+        runs, controllers, sendAcp, parentProvider: 'codex', getNowMs: Date.now, boundedTimeoutMs: null,
         finishRun: async (runId, next, toolResult, structuredMeta) => {
           await finishExecutionRun({ runId, next, toolResult, structuredMeta, runs, controllers, budgetRegistry: null,
-            parentProvider: 'codex', sendAcp: async () => {}, terminalMarkerWritePromises: new Map(),
+            parentProvider: 'codex', sendAcp, terminalMarkerWritePromises: new Map(),
             enqueueMarkerWrite: async () => {}, reviewComments });
         },
       });
       try {
+        if (withNotice) {
+          await Promise.race([finiteOpened.promise, run]);
+          finiteFinish.resolve();
+          await run;
+          const completed = runs.get(state.runId);
+          expect(completed?.status, completed?.summary).toBe('succeeded');
+          expect(completed?.summary).toBe('Review complete');
+          expect(completed?.structuredMeta).toMatchObject({ kind: 'review_findings.v2', payload: { reviewOutcome: 'partial',
+            findings: [expect.objectContaining({ id: finding.id, title: finding.title })], commentIds: ['saved-f1'] },
+          });
+          if (!terminalWriteFails) {
+            const parentResult = sent.find(message => message.type === 'tool-result');
+            expect(parentResult).toMatchObject({ callId: state.callId, output: { status: 'succeeded' } });
+            expect(parentResult).not.toHaveProperty('isError');
+          }
+          expect(completed?.error?.code).toBe(terminalWriteFails ? 'execution_run_transcript_custody_unavailable' : 'coderabbit_rate_limit');
+          return;
+        }
         await boundary.waitForInputs(1);
         const input = boundary.inputs[0].input;
         if (selectedModelSupportsStructuredOutput) {
@@ -259,6 +322,29 @@ describe('executeBoundedBackendRun', () => {
           expect(input).not.toHaveProperty('outputSchema.properties.findings.items.properties.extensions');
         } else {
           expect(input).not.toHaveProperty('outputSchema');
+        }
+        if (stopped) {
+          const validReview = JSON.stringify({ reviewOutcome: 'complete', summary: 'Review complete',
+            overviewMarkdown: '', findings: [finding], questions: [], assumptions: [] });
+          boundary.emit({ kind: 'message-delta', text: '{"findings":[' + JSON.stringify(finding) });
+          await expect(cancelCurrentExecutionRunTurn({
+            runId: state.runId, occurrenceId: occurrence.occurrence.occurrenceId, turnId: ctrl.currentInputTurn!.turnId,
+            runs, controllers, occurrenceReader: witness.reader,
+          })).resolves.toMatchObject({ ok: true, status: 'requested' });
+          await Promise.race([boundary.waitForInputs(2), run]);
+          if (boundary.inputs.length === 2) boundary.complete(validReview);
+          await run;
+          expect(boundary.inputs).toHaveLength(1);
+          expect(runs.get(state.runId)).toMatchObject({
+            status: 'cancelled', summary: 'Cancelled',
+            inputTurns: { last: { state: 'cancelled', inputIds: ['review-input'] } },
+            structuredMeta: { kind: 'review_findings.v2', payload: { reviewOutcome: 'partial', findings: [expect.objectContaining({ id: finding.id, title: finding.title })] } },
+          });
+          expect(runs.get(state.runId)?.inputTurns?.current).toBeUndefined();
+          const parentResult = sent.find(message => message.type === 'tool-result');
+          expect(parentResult).toMatchObject({ callId: state.callId, output: { status: 'cancelled' } });
+          expect(parentResult).not.toHaveProperty('isError');
+          return;
         }
         if (returnsSchemaEcho) {
           // Captured from OpenCode 2.6.4 with MiMo-V2.6-Flash Free. The outer
@@ -299,6 +385,7 @@ describe('executeBoundedBackendRun', () => {
         expect(runs.get(state.runId)).toMatchObject({ status: 'succeeded',
           structuredMeta: { kind: 'review_findings.v2', payload: { summary: 'Review complete', findings: [] } } });
       } finally {
+        finiteFinish.resolve();
         unsubscribe();
         await host.dispose();
       }
@@ -584,7 +671,11 @@ describe('executeBoundedBackendRun', () => {
         error: error ?? { code: 'execution_run_transcript_custody_unavailable' } });
     });
 
-    it.each(['the answer to a message', 'the last line'] as const)('keeps a finished answer when storing %s is refused once', async refused => {
+    it.each([
+      { refused: 'the answer to a message', notice: undefined },
+      { refused: 'the last line', notice: undefined },
+      { refused: 'the last line with an Agent notice', notice: { code: 'codex_output_limit' } },
+    ])('keeps a finished answer when storing $refused is refused once', async ({ refused, notice }) => {
       const text = JSON.stringify({ summary: 'The links are fine.', deliverables: [] });
       const state: ExecutionRunState = {
         runId: 'run-kept', callId: 'call-kept', sidechainId: 'side-kept', sessionId: 'session-kept', depth: 0,
@@ -600,6 +691,7 @@ describe('executeBoundedBackendRun', () => {
         },
         async waitForTurnCompletion() {
           if (refused === 'the answer to a message') ctrl.lastInputTurn = { turnId: 'message-turn', inputIds: ['message'], state: 'completed' };
+          return notice;
         },
       }), 'child-kept');
       const runs = new Map([[state.runId, state]]);
@@ -742,7 +834,7 @@ describe('executeBoundedBackendRun', () => {
         },
         controllers: new Map([['run-refused', ctrl]]), sendAcp: async () => {},
         parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun,
-        initialInputAdmission: { resolve: () => undefined, reject: rejectAdmission },
+        initialInputAdmission: { resolve: () => undefined, reject: rejectAdmission, checkpointInputWork: async () => {} },
       });
       expect(rejectAdmission).toHaveBeenCalledWith(expect.objectContaining({ executionRunErrorCode: 'input_refused' }));
       expect(rejectAdmission.mock.calls[0]?.[0].message).not.toContain('PRIVATE_BOUNDED_READMISSION_BODY');
@@ -813,13 +905,14 @@ describe('executeBoundedBackendRun', () => {
     });
 
     it.each([false, true])('admits waiting follow-ups in order only for a bounded Run without a fixed result (fixed=%s)', async fixed => {
-      let finishFirst!: () => void;
-      const firstTurn = new Promise<void>(resolve => { finishFirst = resolve; });
+      const firstTurn = Promise.withResolvers<{ code: string }>();
+      const firstNotice = { code: 'codex_output_limit' };
       let observeCancel!: () => void;
       const cancellation = new Promise<'cancelled'>(resolve => { observeCancel = () => resolve('cancelled'); });
       const cancel = vi.fn(async () => { observeCancel(); });
       const deliverInput = vi.fn<ExecutionRunHostRuntime['deliverInput']>(async () => ({ status: 'admitted' }));
-      const waitForTurnCompletion = vi.fn(async () => {}).mockReturnValueOnce(firstTurn);
+      const waitForTurnCompletion = vi.fn<NonNullable<ExecutionRunHostRuntime['waitForTurnCompletion']>>(async () => {})
+        .mockReturnValueOnce(firstTurn.promise);
       const ctrl = createController(createRuntime({ deliverInput, waitForTurnCompletion, cancel }), 'bounded-wait');
       const firstReply = new Promise<Error | null>((resolve) => {
         ctrl.admittedLiveInterventions.push({
@@ -832,6 +925,7 @@ describe('executeBoundedBackendRun', () => {
         });
       });
       let thirdReply: Promise<Error | null> | undefined;
+      const finishRun = vi.fn<FinishExecutionRun>(async () => {});
       const run = executeBoundedBackendRun({
         runId: 'bounded-wait', callId: 'call', sidechainId: 'side', startedAtMs: 0,
         params: {
@@ -841,7 +935,7 @@ describe('executeBoundedBackendRun', () => {
           ...(fixed ? { intentInput: { resultContract: { kind: 'text' } } } : {}),
         },
         controllers: new Map([['bounded-wait', ctrl]]), sendAcp: async () => {},
-        parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun: async () => {},
+        parentProvider: 'codex', getNowMs: () => 1, boundedTimeoutMs: null, finishRun,
       });
       try {
         if (fixed) {
@@ -861,10 +955,12 @@ describe('executeBoundedBackendRun', () => {
         expect(deliverInput).toHaveBeenCalledOnce();
         expect(cancel).not.toHaveBeenCalled();
       } finally {
-        finishFirst();
+        firstTurn.resolve(firstNotice);
         await run;
       }
       if (!fixed) expect(await Promise.all([firstReply, extraReply, thirdReply])).toEqual([null, null, null]);
+      expect(finishRun.mock.calls[0]?.[1]).toMatchObject({ status: 'succeeded' });
+      expect(finishRun.mock.calls[0]?.[1].error).toEqual(fixed ? firstNotice : undefined);
       expect(deliverInput.mock.calls.map(([, input]) => input.text)).toEqual(fixed
         ? [expect.stringContaining('initial task')]
         : [expect.stringContaining('initial task'), 'follow-up', 'second follow-up', 'third follow-up']);

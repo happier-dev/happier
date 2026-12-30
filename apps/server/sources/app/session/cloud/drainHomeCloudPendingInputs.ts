@@ -1,5 +1,4 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
-import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import type { AgentPermissionIntentV1 } from '@happier-dev/protocol/runtime/permissionIntentV1';
 
 import type { HomeSessionPublisherAuthority } from '@/app/session/pending/hasExactCurrentPublisherAuthorityInTx';
@@ -17,17 +16,19 @@ import {
 import { publishSessionAfterCommit } from '@/app/session/publishSessionAfterCommit';
 
 import type { dispatchAdmittedHomeCloudPendingTurn } from './dispatchAdmittedHomeCloudPendingTurn';
+import type { openAdmittedHomeCloudPublisher } from './openAdmittedHomeCloudPublisher';
+import { homeCloudPendingRequester } from '@/app/session/pending/homeCloudPendingRequester';
 import { prepareProtectedHomeCloudPendingTurn } from './prepareProtectedHomeCloudPendingTurn';
 
 type DispatchTurn = (params: Pick<Parameters<typeof dispatchAdmittedHomeCloudPendingTurn>[0],
-    'turn' | 'localId' | 'userMessageSeq'>) => Promise<void>;
+    'turn' | 'localId' | 'userMessageSeq' | 'sessionSelection'>) => Promise<void>;
 
 /** The active publisher alone drains its normal Pending queue, one vendor Turn at a time. */
 export async function drainHomeCloudPendingInputs(params: Readonly<{
     publisher: HomeSessionPublisherAuthority;
     dispatchTurn: DispatchTurn;
     readPermissionCeiling(): AgentPermissionIntentV1;
-    modelRef: SessionModelRef | 'automatic';
+    readDispatchSelection: Awaited<ReturnType<typeof openAdmittedHomeCloudPublisher>>['readDispatchSelection'];
     signal: AbortSignal;
     reportPublicationFailure(error: unknown): void;
 }>): Promise<void> {
@@ -55,7 +56,25 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
             continue;
         }
-        const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), params.modelRef);
+        const requester = claim[homeCloudPendingRequester];
+        const { content, inputAdmissionReceipt, sentAgainAfterRefusal } = claim.message;
+        const selection = await params.readDispatchSelection(
+            requester?.brokerSendAdmission, content, inputAdmissionReceipt, sentAgainAfterRefusal, requester,
+        );
+        if (!selection.ok) {
+            const result = await blockPendingDelivery({
+                ...target, localId, reason: 'runtime_config_blocked',
+                runtimeIssueV1: {
+                    v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                    occurredAt: Date.now(), code: selection.code, sanitizedPreview: selection.preview, inputRejected: true,
+                },
+            });
+            await publishBlockedPendingDelivery({ actorUserId, sessionId, result }).catch(reportPublicationFailure);
+            if (!result.ok) throw new PluginError({ code: result.error, effectAttempted: false });
+            continue;
+        }
+        const { modelRef, sessionSelection } = selection;
+        const turn = prepareProtectedHomeCloudPendingTurn(claim, params.readPermissionCeiling(), modelRef);
         const result = await settlePendingInputAdmission({
             ...target, localId, decision: turn.kind === 'admit'
                 ? { kind: 'admit', finalContent: turn.finalContent }
@@ -70,6 +89,6 @@ export async function drainHomeCloudPendingInputs(params: Readonly<{
             throw new PluginError({ code: 'session_input_unauthorized', effectAttempted: false });
         }
         if (signal.aborted) return;
-        await params.dispatchTurn({ turn, localId, userMessageSeq });
+        await params.dispatchTurn({ turn, localId, userMessageSeq, sessionSelection });
     }
 }

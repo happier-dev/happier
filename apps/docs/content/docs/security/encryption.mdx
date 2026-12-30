@@ -79,6 +79,8 @@ After a device is restored:
 
 ## Planned 0.3 encryption changes
 
+New content stored under your Account can still use the older encryption format while your Home reports that your Account has yet to switch.
+
 The planned 0.3 encryption upgrade starts by deriving new keys from your existing
 recovery key. If someone recorded an older 0.2 device-link or terminal sign-in
 that carried that key and later breaks the exchange, they can recover the recovery
@@ -151,25 +153,48 @@ In 0.3 development builds, plugin settings, stored values, and Collections move
 with the Account when you switch encryption modes. If the app lists queued plugin
 webhooks, wait for their processing to finish and try again.
 
+Saved Secrets you own also move with the Account and keep their sharing
+grants. When you turn encryption on, the review includes the people and
+Teams you shared with. A recipient who still needs to set up encryption can
+open the secret once their account is ready and the owner’s App delivers the key.
+
 The app lists saved pets and Docs with sharing links before requesting your
-password. Revoke the links in each Doc’s sharing settings to proceed. Accounts
-with pets must keep their current mode until pet library conversion is supported.
+password. Revoke the links in each Doc’s sharing settings to proceed. If the
+app lists a saved pet, delete it first, then switch encryption modes.
 Switching encryption deletes connected-service usage history. The app tells you
 this when it asks you to confirm. A Deploy queued with **Deploy when finished**
 on an Environment you own is cancelled. Choose **Deploy** again after the
 switch to start a new one.
 
-The Home processes a switch in one request. The app says the Account is too
-large to switch in one operation if the request exceeds the Home’s HTTP body
-limit or the database transaction runs out of time and rolls back. The Home’s
-logs identify which limit was reached.
+The Home switches encryption in one request. The newest finished Workflow Runs
+are included as space allows, after live work and finished Runs with results
+still to deliver. If older finished Runs will stay in their previous form,
+the app tells you how many before you confirm. Older unencrypted Runs stay
+readable by your Home. Older encrypted Runs stay encrypted and open only
+on devices with the key. Runs kept in their previous form open only in the app.
+Switching encryption keeps your Run history.
+
+If the Home runs out of time and rolls back, the app can ask you to confirm
+again with fewer finished Runs included. Cancelling leaves the Run history
+and encryption mode as they were.
 
 If your Home offers encrypted starts for [cloud computers](/apps/control-panel#cloud-computers-your-home-provides) on Boat or E2B, keep the device that started it open until the Session starts. The Home operator can read the Sessions you start on that computer and the data you send there.
 
+In 0.3 development, scheduled Social posts and the daily Search Console sync can run in your Home while your computers are off. For that, your Home can open the sign-in you allow it to use, for that connected account and purpose only. It can't use a sign-in stored with end-to-end encryption. To withdraw the permission, delete its Home credential in **Saved Secrets**.
+
+When you turn on end-to-end encryption, your existing unencrypted Sessions stay
+readable to this Home and to the people you shared them with, including anything you
+add to them. The question names the people and Teams who keep access to your other
+shared items. Start a new Session to use end-to-end encryption.
+
 If you already have cloud computers provided by your Home when you turn encryption on, the question
 names them and its button is **Delete them and switch**. One yes deletes the computers
-with all files on them. Push or download what you need first. Happier then turns on
-encryption. Stay on this page until the switch finishes. If a computer can't be deleted,
+with all files and installed tools on them, and ends work running there. Push what you need
+first, or download it in the question: it lists each computer's workspaces, and while a
+download runs or after one failed, nothing can be deleted. A download is a ZIP file without
+symbolic links and, by default, without `.git`, `.sl`, `node_modules` and `.happier`, so push
+commits you want to keep. Files of a computer that is off can be downloaded once you start it.
+Happier then turns on encryption. Stay on this page until the switch finishes. If a computer can't be deleted,
 or you reopen the page and encryption is still off, turn it on again. Files from deleted
 computers are gone.
 

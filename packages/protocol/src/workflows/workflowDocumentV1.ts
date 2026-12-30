@@ -9,6 +9,7 @@ import type {
 } from './workflowV1.js';
 import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { readYamlDocument, serializeWorkflowYaml } from './workflowDocumentYaml.js';
+export { editWorkflowYamlLocatorsV1 } from './workflowDocumentYaml.js';
 
 import { readWorkflowDocumentAuthoredDetailsV1, WorkflowDocumentAuthoredDetailsV1Schema, type WorkflowDocumentV1, type WorkflowDocumentYamlLocationV1 } from './workflowDocumentSchemasV1.js';
 export { WorkflowDocumentV1Schema, WorkflowDocumentParseFailureV1Schema, readWorkflowDocumentAuthoredDetailsV1,

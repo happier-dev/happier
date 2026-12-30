@@ -38,11 +38,11 @@ export type ProbedAgentConfigOptionsResult = Readonly<AgentConfigOptionsProbeObs
 }>;
 
 const PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS = 24 * 60 * 60_000;
-const PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS = 60_000;
+const PROBE_CONFIG_OPTIONS_REFRESH_ERROR_TTL_MS = 60_000;
 
 const agentConfigOptionsProbeCache = new AsyncTtlCache<ProbedAgentConfigOptionsResult>({
   successTtlMs: PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS,
-  errorTtlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS,
+  errorTtlMs: 0,
 });
 function buildStatic(agentId: CatalogAgentLookupId): ProbedAgentConfigOptionsResult {
   return { agentId, configOptions: [], source: 'static' };
@@ -97,6 +97,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
   backendTarget?: BackendTargetRefV1;
   runtimeDescriptorV1?: RuntimeDescriptorV1;
   runtimeKindOverride?: string;
+  homeServerIds?: PreflightSessionControlsProbeParams['homeServerIds'];
   cwd: string;
   timeoutMs?: number;
   accountSettings?: Readonly<Record<string, unknown>> | null;
@@ -105,6 +106,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
   machineAdmission?: SavedSecretOperationContextV1['machineAdmission'];
   secretSources?: Parameters<typeof probeConfiguredAcpBackend>[0]['secretSources'];
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
+  withholdAccount?: boolean;
   credentials?: StoredCredentials | null;
   env?: NodeJS.ProcessEnv;
   materializedEnv?: Readonly<Record<string, string>>;
@@ -124,6 +126,8 @@ export async function probeAgentConfigOptionsBestEffort(params: {
     runtimeCacheKey: params.runtimeCacheKey,
     runtimeDescriptorV1: params.runtimeDescriptorV1,
     runtimeKindOverride: params.runtimeKindOverride,
+    homeServerIds: params.homeServerIds,
+    configOptionOverrides: params.configOptionOverrides,
     probeKind: 'configOptions',
     backendTarget: params.backendTarget,
     accountSettings: params.accountSettings,
@@ -175,10 +179,10 @@ export async function probeAgentConfigOptionsBestEffort(params: {
       if (configured.result) {
         const result: ProbedAgentConfigOptionsResult = { ...fallback, ...configured.result, source: 'dynamic' };
         agentConfigOptionsProbeCache.setSuccess(cacheKey, result, { nowMs: nowMs2,
-          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
+          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_REFRESH_ERROR_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
         return result;
       }
-      agentConfigOptionsProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS });
+      agentConfigOptionsProbeCache.setError(cacheKey);
       return buildUnavailable(params.agentId, failureCause);
     }
     const preflightAdapter = await resolvePreflightSessionControlsProbeAdapter(params.agentId, params.catalogEntry).catch(() => null);
@@ -186,7 +190,7 @@ export async function probeAgentConfigOptionsBestEffort(params: {
     // transport may differ from the Agent's interactive CLI.
     if (!preflightAdapter?.probeConfigOptionsRaw && shouldFailClosedForMissingCli({ ...params, env })) {
       const unavailable = buildUnavailable(params.agentId);
-      agentConfigOptionsProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS });
+      agentConfigOptionsProbeCache.setError(cacheKey);
       return unavailable;
     }
     if (preflightAdapter?.probeConfigOptionsRaw) {
@@ -207,7 +211,9 @@ export async function probeAgentConfigOptionsBestEffort(params: {
           commandArgsSuffix: params.commandArgsSuffix,
           runtimeDescriptorV1: params.runtimeDescriptorV1,
           runtimeKindOverride: params.runtimeKindOverride,
+          homeServerIds: params.homeServerIds,
           probeKind: 'configOptions',
+          withholdAccount: params.withholdAccount,
           bypassCache: params.bypassCache,
           cwd,
           timeoutMs,
@@ -228,12 +234,12 @@ export async function probeAgentConfigOptionsBestEffort(params: {
       if (probeResult.kind === 'success') {
         const result: ProbedAgentConfigOptionsResult = { ...fallback, ...probeResult.value };
         agentConfigOptionsProbeCache.setSuccess(cacheKey, result, { nowMs: nowMs2,
-          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
+          ttlMs: result.refreshError ? PROBE_CONFIG_OPTIONS_REFRESH_ERROR_TTL_MS : PROBE_CONFIG_OPTIONS_SUCCESS_TTL_MS });
         return result;
       }
 
       const result = buildUnavailable(params.agentId, failureCause);
-      agentConfigOptionsProbeCache.setError(cacheKey, { nowMs: nowMs2, ttlMs: PROBE_CONFIG_OPTIONS_FAILURE_TTL_MS });
+      agentConfigOptionsProbeCache.setError(cacheKey);
       return result;
     }
 

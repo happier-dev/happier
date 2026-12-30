@@ -583,7 +583,7 @@ describe('AppPaneProvider persistence', () => {
             const retainedScopes = publishedScopes;
             const retainedTabs = publishedScopes?.[scopeId].details.tabsByKey;
             const subscriptionsBefore = ownerSubscription.mock.calls.length;
-            writes.mockClear(); broadNotifications.mockClear(); keyedNotifications.mockClear();
+            writes.mockClear(); deletes.mockClear(); broadNotifications.mockClear(); keyedNotifications.mockClear();
             renders.reset(); callbacks = 0;
             // Exercise the real store's Machine-arrival path without a live Account.
             await act(async () => getStorage().getState().applyMachines([createMachineFixture({ id: 'unrelated-idle-machine' })]));

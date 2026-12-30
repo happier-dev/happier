@@ -6,12 +6,6 @@ export function codexProcessExitedSuccessfully(result: PluginProcessResult): boo
     && result.termination.observed.exitCode === 0;
 }
 
-export const CODEX_APP_SERVER_ARGS = Object.freeze([
-  'app-server',
-  '--listen',
-  'stdio://',
-] as const);
-
 export const CODEX_REALTIME_CONVERSATION_FEATURE = 'realtime_conversation';
 
 export const CODEX_APP_SERVER_CLIENT_INFO = Object.freeze({

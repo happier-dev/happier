@@ -62,7 +62,7 @@ const BAL = {
     canPurchaseTopUp: true,
     packOffers: PACK_OFFERS,
     status: 'depleted',
-  }),
+  }, { monthlySeconds: 3 * 60 + 12, packSeconds: 45 }),
   free: projectHappierVoiceMinutes({
     remainingSeconds: 0,
     monthlyIncludedSeconds: 0,
@@ -84,11 +84,59 @@ const BAL = {
     status: 'ready',
   }),
 };
+/** Amounts around one minute, and what the last call used: from the month, from a pack, or both. */
+const AMOUNT_CASES = [
+  {
+    key: 'month-30s',
+    minutes: projectHappierVoiceMinutes({
+      remainingSeconds: 30, monthlyIncludedSeconds: 30, packRemainingSeconds: 0, resetsAt: RESETS, planId: 'plus',
+      canPurchaseTopUp: true, packOffers: PACK_OFFERS, status: 'low',
+    }),
+  },
+  {
+    key: 'month-61s',
+    minutes: projectHappierVoiceMinutes({
+      remainingSeconds: 61, monthlyIncludedSeconds: 61, packRemainingSeconds: 0, resetsAt: RESETS, planId: 'plus',
+      canPurchaseTopUp: true, packOffers: PACK_OFFERS, status: 'low',
+    }),
+  },
+  {
+    key: 'last-call-month',
+    minutes: projectHappierVoiceMinutes({
+      remainingSeconds: 29 * 60 + 52, monthlyIncludedSeconds: 30 * 60, packRemainingSeconds: 0, resetsAt: RESETS, planId: 'plus',
+      canPurchaseTopUp: true, packOffers: PACK_OFFERS, status: 'ready',
+    }, { monthlySeconds: 8, packSeconds: 0 }),
+  },
+  {
+    key: 'last-seconds',
+    minutes: projectHappierVoiceMinutes({
+      remainingSeconds: 30, monthlyIncludedSeconds: 30 * 60, packRemainingSeconds: 0, resetsAt: RESETS, planId: 'plus',
+      canPurchaseTopUp: true, packOffers: PACK_OFFERS, status: 'low',
+    }, { monthlySeconds: 17 * 60 + 40, packSeconds: 0 }),
+  },
+  {
+    key: 'short-pack-last-call-both',
+    minutes: projectHappierVoiceMinutes({
+      remainingSeconds: 45, monthlyIncludedSeconds: 30 * 60, packRemainingSeconds: 45, resetsAt: RESETS, planId: 'plus',
+      canPurchaseTopUp: true, packOffers: PACK_OFFERS, status: 'low',
+    }, { monthlySeconds: 3 * 60 + 12, packSeconds: 15 }),
+  },
+  {
+    key: 'last-call-pack',
+    minutes: projectHappierVoiceMinutes({
+      remainingSeconds: 48 * 60 + 20, monthlyIncludedSeconds: 30 * 60, packRemainingSeconds: 48 * 60 + 20, resetsAt: RESETS, planId: 'plus',
+      canPurchaseTopUp: true, packOffers: PACK_OFFERS, status: 'ready',
+    }, { monthlySeconds: 0, packSeconds: 11 * 60 + 40 }),
+  },
+];
 const FACTS = {
   local: ['Hybrid · local speech, cloud brain', 'MacBook Pro'],
   external: ['OpenAI Realtime', 'Work account'],
 };
 const noop = () => {};
+const openAddMinutes = () => openSheet('add');
+const LOW_QUOTA = { minutes: BAL.low, onAddMinutes: openAddMinutes, onSwitchOwnStack: noop };
+const USED_UP_QUOTA = { minutes: BAL.out, onAddMinutes: openAddMinutes, onSwitchOwnStack: noop };
 
 /** A Happier Voice attempt that stopped at 0 minutes, as the attempt owner projects a failed attempt. */
 const failed = resolveVoiceAttemptControl({ surfaceState: 'error', tone: 'error', status: 'error', sessionId: 'voice-1',
@@ -138,24 +186,28 @@ export function VoiceMinutesSpecimen() {
         mode="hosted"
         minutes={BAL.plus}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-hosted"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.low}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-low"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.out}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-out"
       />
       <VoiceStatusCardView
         mode="hosted"
         minutes={BAL.free}
         planName="Free"
+        onAddMinutes={openAddMinutes}
         testID="card-free"
       />
       <VoiceStatusCardView
@@ -163,6 +215,7 @@ export function VoiceMinutesSpecimen() {
         facts={FACTS}
         minutes={BAL.plus}
         planName="Plus"
+        onAddMinutes={openAddMinutes}
         testID="card-local"
       />
       <VoiceStatusCardView
@@ -170,16 +223,27 @@ export function VoiceMinutesSpecimen() {
         facts={FACTS}
         minutes={BAL.free}
         planName="Free"
+        onAddMinutes={openAddMinutes}
         testID="card-external"
       />
+      {AMOUNT_CASES.map((item) => (
+        <VoiceStatusCardView
+          key={item.key}
+          mode="hosted"
+          minutes={item.minutes}
+          planName="Plus"
+          onAddMinutes={openAddMinutes}
+          testID={`card-${item.key}`}
+        />
+      ))}
       <ItemGroup title="Live dock · low" surface="none">
         <View style={{ maxWidth: 420 }}>
-          <VoiceGlance model={LOW} presentation="popover" testID="glance-low" />
+          <VoiceGlance model={LOW} quota={LOW_QUOTA} presentation="popover" testID="glance-low" />
         </View>
       </ItemGroup>
       <ItemGroup title="Live dock · used up" surface="none">
         <View style={{ maxWidth: 420 }}>
-          <VoiceGlance model={USED_UP} presentation="popover" testID="glance-used-up" />
+          <VoiceGlance model={USED_UP} quota={USED_UP_QUOTA} presentation="popover" testID="glance-used-up" />
         </View>
       </ItemGroup>
       <ItemGroup surface="none">
@@ -188,7 +252,7 @@ export function VoiceMinutesSpecimen() {
             size="small"
             display="secondary"
             title="Add minutes"
-            onPress={() => openSheet('add')}
+            onPress={openAddMinutes}
           />
           <RoundButton
             size="small"

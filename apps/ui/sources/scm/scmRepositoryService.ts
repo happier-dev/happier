@@ -16,6 +16,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import type { ScmCapabilities, ScmStatus, ScmWorkingSnapshot as UiScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { sessionScmStatusSnapshot } from '@/sync/ops/sessionScm';
 import { machineScmStatusSnapshot, runMachineScmRpc } from '@/sync/ops/scm/machineScm';
+import { readUiScmActionFailure } from '@/sync/ops/scm/scmActionInvocation';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import { resolveRepoScmMachinePathRequest } from '@/scm/repository/resolveRepoScmMachinePathRequest';
 import { resolveRepoScmSessionRequest } from '@/scm/repository/resolveRepoScmSessionRequest';
@@ -254,7 +255,7 @@ function normalizeScmSnapshotResponseOrThrow(input: {
         if ('diagnosticDetail' in response && typeof response.diagnosticDetail === 'string') {
             err.diagnosticDetail = response.diagnosticDetail;
         }
-        throw err;
+        throw Object.assign(err, readUiScmActionFailure(response));
     }
 
     const fetchedAt = Date.now();
@@ -456,9 +457,7 @@ export class ScmRepositoryService {
                 continue;
             }
 
-            const isMatch =
-                normalizedResolvedPath === normalizedRootPath
-                || normalizedResolvedPath.startsWith(`${normalizedRootPath}/`);
+            const isMatch = isWorkspacePathWithinRootV1(normalizedResolvedPath, normalizedRootPath);
             if (!isMatch) {
                 continue;
             }
@@ -891,9 +890,7 @@ export class ScmRepositoryService {
             if (!normalizedRootPath) {
                 continue;
             }
-            const isMatch =
-                normalizedResolvedPath === normalizedRootPath
-                || normalizedResolvedPath.startsWith(`${normalizedRootPath}/`);
+            const isMatch = isWorkspacePathWithinRootV1(normalizedResolvedPath, normalizedRootPath);
             if (isMatch && normalizedRootPath.length > bestMatchRootLen) {
                 bestMatchRootLen = normalizedRootPath.length;
                 bestMatchKey = candidateKey;

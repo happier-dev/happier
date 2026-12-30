@@ -53,6 +53,9 @@ import { PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, DEFAULT_PROVIDER_CONNECTIONS_CA
     ProviderConnectionsCatalogV1Schema, openProviderConnectionsContentV1, sealProviderConnectionsContentV1,
     type ProviderConnectionsMigrationContentV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
+import { computeBrokerEntryDigestV1 } from '@happier-dev/protocol/broker/brokerEntryV1';
 import { NotificationChannelCatalogRecordV1Schema } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { buildProfilePhysicalKey, PROFILE_REFERENCE_GUARD_ACCOUNT_KV_KEY, PROFILE_TRANSFER_ACCOUNT_KV_KEY } from '@/app/kv/accountScopedKv';
 
@@ -64,9 +67,13 @@ import {
     deriveAccountEncryptionMigrationKeyFingerprints,
 } from "@/app/encryption/accountEncryptionTransition";
 import { db } from "@/storage/db";
+import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
+import { mutateConnectedServiceCredential } from '@/app/api/routes/connect/credentials/mutation';
+import { mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { inTx } from "@/storage/inTx";
 import {
+    createSessionMessage,
     updateSessionMetadataEnvelopeTupleInTx,
 } from "@/app/session/sessionWriteService";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -87,15 +94,26 @@ import { sealSessionFollowRuleContentV1 } from '@happier-dev/protocol/sessions/f
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
 import { setAccountFollowRule } from '@/app/session/follow/accountFollowRuleService';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
-import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionMigrationContinuationV1 } from '@happier-dev/protocol/account/encryptionMigrate';
+import { AccountEncryptionMigrateSuccessResponseSchema, createAccountEncryptionMigrationContinuationV1, type AccountEncryptionMigrateAutomationsDirectiveInput } from '@happier-dev/protocol/account/encryptionMigrate';
 import { deriveMessageReactionEqualityTokenV1 } from '@happier-dev/protocol/expressions/reactionEqualityV1';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { getDiscussion, readDiscussionMessages } from '@/app/discussions/queries';
+import { setSessionMessageReaction } from '@/app/session/messages/setSessionMessageReaction';
+import { publishSessionRecipientReadinessWake } from '@/app/session/encryption/sessionDataKeyEnvelopeService';
+import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { createDiscussion } from '@/app/discussions/mutations';
 import { prepareDocDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { openPrivateBinaryContent, preparePrivateBinaryContent } from '@/storage/privateFiles/privateBinaryContent';
+import { BinaryBlobAccountEncryptionStageV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
+import { WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1,
+    bindWorkflowRunFileHttpPathV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { encodeBinaryUploadMetadataV1 } from '@happier-dev/transfers';
+import { workflowRunFileContentPath } from '@/app/workflows/workflowRunFileService';
+import { openAesGcmPayloadWebCrypto, sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
+import { frameSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
 import * as privateFiles from '@/storage/blob/files';
 import { publicShareRoutes } from '@/app/api/routes/share/publicShareRoutes';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -103,8 +121,13 @@ import { commitDiscussionRecipientKeyEnvelopes, readDiscussionRecipientCensus } 
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { sealSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionDisplayEnvelopesV1';
 
+import { openWorkflowInvocationFilmStoredEnvelopeV1, sealWorkflowInvocationFilmStoredEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { AccountEncryptionMigrateAutomationsInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
+import { encodeAutomationRunCause } from '@/app/automations/automationRunCauseCodec';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { convertWorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
@@ -116,6 +139,15 @@ import {
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { getWorkflowRun } from '@/app/workflows/workflowRunService';
 import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAcceptedSnapshot';
+import { AutomationObservationOnlyDefinitionV1Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
+import { HostedDataViewDeliveryBindingV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
+import { publishHostedDataView } from '@/app/dataViews/hostedDataViewPublication';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
+import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 
 const SESSION_OWNER_MATERIAL = {
     type: "legacy",
@@ -437,6 +469,7 @@ async function installSessionBeforeAccountModeTrigger(params: Readonly<{
 describe("account encryption migration .7 SQLite matrix", () => {
     let harness: LightSqliteHarness;
     let discussionRecipientReadinessQueries = 0;
+    let transitionDiscussionInventoryQueries = 0;
     let ioTo: ReturnType<typeof vi.fn>;
     let socketEmit: ReturnType<typeof vi.fn>;
 
@@ -444,6 +477,10 @@ describe("account encryption migration .7 SQLite matrix", () => {
         harness = await createLightSqliteHarness({
             tempDirPrefix: "happier-account-encryption-migrate-v7-",
             onSqliteStatementAttempt: (sql) => {
+                const discussionInventory = /^SELECT [^,]*\.id FROM (?:main\.)?Discussion WHERE (?:main\.)?Discussion\.ownerAccountId = \?(?: LIMIT| OFFSET|$)/i;
+                if (discussionInventory.test(sql.replace(/["`]/g, ""))) {
+                    transitionDiscussionInventoryQueries += 1;
+                }
                 const columns = /^SELECT (.*?) FROM .*?\bAccount\b.*? WHERE .*?\bid\b[^a-z]*IN\s*\(/is.exec(sql)?.[1]?.split(',');
                 if (columns?.length === 5 && columns.some(column => /\bcontentPublicKeySig\b/.test(column))) {
                     discussionRecipientReadinessQueries += 1;
@@ -546,7 +583,149 @@ describe("account encryption migration .7 SQLite matrix", () => {
             signature: privacyKit.encodeBase64(await signInitialAccountMlDsa65Proof(input, owner.recoverySecret, owner.randomBytes)) } };
     }
 
-    it('converts retained Discussions atomically in both directions and rejoins exact replay without changing grants or history', async () => {
+    it.each(['Saved Secret', 'legacy Connected Account', 'qualified Connected Account', 'Connected Account configuration'] as const)(
+        'preserves the Cloud Broker refusal and rolls back a Plain migration with a %s', async (resource) => {
+            const migrationEnv = { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1' };
+            harness.resetEnv({ ...migrationEnv, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' });
+            const { id: accountId } = await db.account.create({ data: {
+                ...createSignedAccountContentBinding(), encryptionMode: 'e2ee', settings: 'sealed-settings', settingsVersion: 1,
+            } });
+            let connectedServices: AccountEncryptionMigrateUnsignedRequest['connectedServices'] = { action: 'assert_empty' };
+            let savedSecretResources: AccountEncryptionMigrateUnsignedRequest['savedSecretResources'];
+            if (resource === 'Saved Secret') {
+                const resourceId = randomUUID();
+                const content = { v: 1, name: 'Migration secret', kind: 'token', value: 'fixture-secret' } as const;
+                const sealed = sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', content,
+                    resourceDataKey: new Uint8Array(32).fill(1), randomBytes: (length) => new Uint8Array(length).fill(2) });
+                await db.savedSecretResource.create({ data: {
+                    id: resourceId, ownerAccountId: accountId, encryptionMode: 'e2ee', kind: content.kind, displayName: '',
+                    storedContent: encodeSensitiveContentForAtRestStorage({ contentMode: 'e2ee',
+                        keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'], content: sealed,
+                        contentSchema: SavedSecretResourceStoredContentV1Schema }),
+                } });
+                savedSecretResources = { items: [{ resourceId, expectedRevision: 1, storedContent: { t: 'plain', v: content } }] };
+            } else if (resource === 'legacy Connected Account') {
+                const serviceId = 'anthropic';
+                const profileId = 'migration';
+                const providerAccountId = 'provider-account';
+                const credential = await mutateConnectedServiceCredential({ accountId, serviceId, profileId,
+                    token: new TextEncoder().encode('fixture-ciphertext'), metadata: { v: 2, format: 'account_scoped_v1', kind: 'token', providerAccountId },
+                    expiresAt: null, storageMode: 'sealed', allowProviderIdentityChange: false, expectedCredentialRevision: null });
+                if (credential.status !== 'written') throw new Error(`Could not seed legacy credential: ${credential.status}`);
+                connectedServices = { action: 'migrate', qualifiedCredentials: [], credentials: [{ serviceId, profileId,
+                    expectedCredentialRevision: credential.credentialRevision, kind: 'plain', record: {
+                        v: 1, serviceId, profileId, createdAt: 1, updatedAt: 2, expiresAt: null, kind: 'token', oauth: null,
+                        token: { token: 'fixture-secret', providerAccountId, providerEmail: null, raw: null },
+                    },
+                }] };
+            } else {
+                const ref = { service: { pluginId: 'example.connected-accounts', localId: 'migration' }, accountId: 'provider-account' };
+                const authenticationModeId = 'api-key';
+                const hasConfiguration = resource === 'Connected Account configuration';
+                const credential = await mutateQualifiedConnectedServiceCredential({ accountId, ref, authenticationModeId,
+                    content: { t: 'encrypted', c: 'fixture-ciphertext' }, metadata: { scopes: [] }, expectedCredentialRevision: null,
+                    ...(hasConfiguration ? { initialConfiguration: { expectedConfigurationRevision: null,
+                        replacementContentEnvelope: { t: 'encrypted', c: 'fixture-configuration-ciphertext' } } } : {}),
+                });
+                if (credential.status !== 'written') throw new Error(`Could not seed qualified credential: ${credential.status}`);
+                const digest = encodeBase64(new Uint8Array(32), 'base64url');
+                const entry = { v: 1, brokerId: 'broker-migration', homeId: 'home-migration', accountId, entryId: randomUUID(),
+                    entryVersion: 1, ref, authenticationModeId, destination: null, settings: {}, ownerSigningPublicKey: digest,
+                    sealedSecretDigest: digest, completion: { stateDigest: digest, callbackUrl: 'https://api.happier.dev/callback' } } as const;
+                connectedServices = { action: 'migrate', credentials: [], qualifiedCredentials: [{ ref, authenticationModeId,
+                    expectedCredentialRevision: credential.credentialRevision, expectedConfigurationRevision: credential.configurationRevision,
+                    metadata: { scopes: [], ...(hasConfiguration ? { secretLocation: 'broker' } : {}) },
+                    replacementCredentialContentEnvelope: { t: 'plain', v: hasConfiguration ? {
+                        v: 1, signedEntry: { entry, signature: digest }, entryDigest: computeBrokerEntryDigestV1(entry),
+                        completion: { accountId: ref.accountId, displayName: null },
+                    } : { token: 'fixture-secret' } },
+                    ...(hasConfiguration ? { replacementConfigurationContentEnvelope: { t: 'plain',
+                        v: { values: {}, secretRefs: {}, secretValues: { apiKey: 'fixture-secret' } } } } : {}),
+                }] };
+            }
+
+            const readState = () => Promise.all([
+                db.account.findUniqueOrThrow({ where: { id: accountId } }),
+                db.savedSecretResource.findMany({ where: { ownerAccountId: accountId } }),
+                db.serviceAccountToken.findMany({ where: { accountId } }),
+            ]);
+            const before = await readState();
+            const [account] = before;
+            const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+            const request = { toMode: 'plain', expectedAccountVersion: account.seq, expectedSettingsVersion: account.settingsVersion,
+                expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+                expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+                settingsContent: { t: 'plain', v: { schemaVersion: 2 } }, connectedServices, savedSecretResources,
+                automations: { action: 'assert_empty' }, machines: { action: 'assert_empty' }, todos: { action: 'assert_empty' },
+                artifacts: { action: 'assert_empty' }, sessions: { action: 'assert_empty' }, ...EMPTY_AMENDMENT9_DIRECTIVES,
+            } satisfies AccountEncryptionMigrateUnsignedRequest;
+            const app = createTestApp();
+            const migrate = (payload: AccountEncryptionMigrateUnsignedRequest) => app.inject({
+                method: 'POST', url: '/v1/account/encryption/migrate',
+                headers: { ...currentCompatibilityHeaders(), 'x-test-user-id': accountId }, payload,
+            });
+            try {
+                const response = await migrate(request);
+                expect.soft(response.statusCode, response.body).toBe(400);
+                expect.soft(response.json()).toEqual({ error: 'invalid-params', reason: 'broker_operation_unavailable' });
+                expect(await readState()).toEqual(before);
+
+                // Prove the same source revisions can still convert after the refusal.
+                let allowedRequest: AccountEncryptionMigrateUnsignedRequest = request;
+                if (resource === 'Connected Account configuration' && connectedServices.action === 'migrate') {
+                    allowedRequest = { ...request, connectedServices: { ...connectedServices,
+                        qualifiedCredentials: connectedServices.qualifiedCredentials.map(credential => ({ ...credential,
+                            replacementConfigurationContentEnvelope: { t: 'plain', v: { values: {}, secretRefs: {} } },
+                        })),
+                    } };
+                } else {
+                    harness.resetEnv({ ...migrationEnv, HAPPIER_CANONICAL_SERVER_URL: 'https://migration.example.test' });
+                }
+                if (resource === 'Saved Secret') {
+                    const [saved] = before[1];
+                    if (!saved) throw new Error('Expected the Saved Secret fixture');
+                    const addedId = randomUUID();
+                    const storeSecret = (resourceId: string, value: string) => encodeSensitiveContentForAtRestStorage({
+                        contentMode: 'e2ee', keyPath: ['storage', 'saved_secret_resource', resourceId, 'v1'],
+                        content: sealSavedSecretResourceStoredContentV1({
+                            resourceId, mode: 'e2ee', resourceDataKey: new Uint8Array(32).fill(1),
+                            content: { v: 1, name: 'Migration secret', kind: 'token', value },
+                            randomBytes: tweetnacl.randomBytes,
+                        }),
+                        contentSchema: SavedSecretResourceStoredContentV1Schema,
+                    });
+                    const changes = () => db.accountChange.findMany({ where: { accountId }, orderBy: { cursor: 'asc' } });
+                    for (const drift of ['changed', 'added', 'removed'] as const) {
+                        if (drift === 'changed') await db.savedSecretResource.update({ where: { id: saved.id }, data: {
+                            revision: { increment: 1 }, storedContent: storeSecret(saved.id, 'changed-value'),
+                        } });
+                        if (drift === 'added') await db.savedSecretResource.create({ data: {
+                            ...saved, id: addedId, storedContent: storeSecret(addedId, 'added-value'),
+                        } });
+                        if (drift === 'removed') await db.savedSecretResource.delete({ where: { id: saved.id } });
+                        const afterDrift = await readState();
+                        const beforeChanges = await changes();
+                        const refused = await migrate(allowedRequest);
+                        expect(refused.statusCode, refused.body).toBe(400);
+                        expect(refused.json(), drift).toEqual({ error: 'invalid-params', reason: 'migration_inventory_changed' });
+                        expect(await readState()).toEqual(afterDrift);
+                        expect(await changes()).toEqual(beforeChanges);
+                        if (drift === 'changed') await db.savedSecretResource.update({ where: { id: saved.id },
+                            data: { revision: saved.revision, storedContent: saved.storedContent, updatedAt: saved.updatedAt } });
+                        if (drift === 'added') await db.savedSecretResource.delete({ where: { id: addedId } });
+                        if (drift === 'removed') await db.savedSecretResource.create({ data: saved });
+                    }
+                }
+                const allowed = await migrate(allowedRequest);
+                expect(allowed.statusCode, allowed.body).toBe(200);
+                expect((await readState())[0].encryptionMode).toBe('plain');
+            } finally {
+                await app.close();
+            }
+        },
+    );
+
+    it.each(['apply', 'replay'] as const)('converts retained Discussions in both directions with concurrent activity during %s', async (activityPhase) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
             HAPPIER_PUBLIC_SERVER_URL: 'https://migration.example.test' });
         const [owner, recipient, pending, outsider] = await Promise.all([
@@ -580,6 +759,45 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const encryptedReaction = { ...reactionIdentity, equalityToken: deriveMessageReactionEqualityTokenV1(reactionIdentity, reaction, contentKey),
             encryptedPayload: { t: 'encrypted' as const, c: 'sealed-reaction' } };
         const reactionRow = await db.messageReaction.create({ data: plainReaction });
+        // A legacy Session outside this Account conversion inventory.
+        const activitySession = await db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), encryptionMode: 'plain',
+                metadataLayoutVersion: 0, metadata: JSON.stringify({}) },
+        });
+        await makeShareEligibleForTest(owner.id, recipient.id);
+        await db.sessionGrant.create({ data: {
+            principalKind: 'account', sessionId: activitySession.id, createdByAccountId: owner.id,
+            accountId: recipient.id, accessLevel: 'view',
+        } });
+        const readCursor = async () => (await db.account.findUniqueOrThrow({
+            where: { id: owner.id }, select: { seq: true },
+        })).seq;
+        const publishActivity = async () => {
+            const beforeMessage = await readCursor();
+            const localId = randomUUID();
+            expect(await createSessionMessage({ actorUserId: owner.id, sessionId: activitySession.id,
+                localId, inputAdmission: 'transcriptOnly',
+                content: { t: 'plain', v: { role: 'agent', content: { type: 'text', text: 'Result' } } },
+            })).toMatchObject({ ok: true, didWrite: true });
+            const message = await db.sessionMessage.findFirstOrThrow({ where: { sessionId: activitySession.id, localId } });
+            const afterMessage = await readCursor();
+            expect(afterMessage).toBeGreaterThan(beforeMessage);
+            const identity = { targetKind: 'session_message' as const, targetId: message.id, actorId: recipient.id };
+            expect(await setSessionMessageReaction({
+                sessionId: activitySession.id, messageId: message.id, actorAccountId: recipient.id,
+                authentication: createPresentUserSessionAccessAuthentication(),
+                request: { operation: 'add', equalityToken: deriveMessageReactionEqualityTokenV1(identity, reaction, null),
+                    encryptedPayload: { t: 'plain', v: reaction } },
+            })).toMatchObject({ ok: true, changed: true });
+            const afterReaction = await readCursor();
+            expect(afterReaction).toBeGreaterThan(afterMessage);
+            await publishSessionRecipientReadinessWake(recipient.id);
+            const wake = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: {
+                accountId: owner.id, kind: 'account', entityId: 'teams',
+            } } });
+            expect(wake.cursor).toBeGreaterThan(afterReaction);
+            return identity;
+        };
         const { prepareDiscussionAttachmentWrite, completeDiscussionAttachmentCandidateCustodyInTx } = await import('@/app/discussions/attachmentService');
         const preparedAttachment = await prepareDiscussionAttachmentWrite({ accountId: owner.id, blobId: attachmentId,
             content: { t: 'plain', v: privacyKit.encodeBase64(attachmentBytes) } });
@@ -677,9 +895,35 @@ describe("account encryption migration .7 SQLite matrix", () => {
                         expect((await db.account.findUniqueOrThrow({ where: { id: owner.id } })).encryptionMode).toBe('plain');
                     } finally { await db.account.update({ where: { id: recipient.id }, data: recipient.identity }); }
                 }
+                let activityReaction: Awaited<ReturnType<typeof publishActivity>> | undefined;
+                if (toMode === 'e2ee' && activityPhase === 'apply') {
+                    activityReaction = await publishActivity();
+                    expect(await readCursor()).toBeGreaterThan(request.expectedAccountVersion);
+                }
+                if (toMode === 'plain') {
+                    const enrolled = await createRotatedE2eeAccount({ existingAccountId: pending.id });
+                    const authentication = createPresentUserSessionAccessAuthentication();
+                    const actor = { actorAccountId: owner.id, discussionId: row.id, authentication };
+                    const refreshed = await readDiscussionRecipientCensus(actor);
+                    if (!refreshed.ok || !refreshed.value.dataEncryptionKey) throw new Error('Expected the refreshed Discussion census');
+                    const envelopes = await sealResourceRecipientKeyEnvelopesV1({
+                        purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
+                        recipients: refreshed.value.recipients.filter(reader => reader.recipientAccountId === pending.id),
+                        randomBytes: owner.randomBytes, actor: { accountId: owner.id }, admits: () => true,
+                    });
+                    expect(await commitDiscussionRecipientKeyEnvelopes({ ...actor, request: {
+                        expectedDataEncryptionKey: refreshed.value.dataEncryptionKey, recipientKeyEnvelopes: envelopes,
+                    } })).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [pending.id] } });
+                    const reopened = await getDiscussion({ ...actor, actorAccountId: pending.id });
+                    if (!reopened.ok || !reopened.value.discussion.dataEncryptionKey) throw new Error('Expected the newly enrolled reader wrap');
+                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(reopened.value.discussion.dataEncryptionKey),
+                        recipient: enrolled.currentRecipient, purpose: 'discussion', kem: await loadXWingDraft11() })).toEqual(contentKey);
+                }
                 discussionRecipientReadinessQueries = 0;
+                transitionDiscussionInventoryQueries = 0;
                 const response = await app.inject(options);
                 expect(response.statusCode, response.body).toBe(200);
+                expect(transitionDiscussionInventoryQueries).toBe(3);
                 if (toMode === 'plain') expect(discussionRecipientReadinessQueries).toBe(0);
                 const acknowledged = AccountEncryptionMigrateSuccessResponseSchema.parse(response.json());
                 expect(acknowledged.mode).toBe(toMode);
@@ -714,7 +958,9 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 const changes = await db.accountChange.count();
                 const replay = await app.inject(options);
                 expect(replay.statusCode, replay.body).toBe(200);
-                expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual(acknowledged);
+                expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replay.json())).toEqual({
+                    ...acknowledged, accountVersion: await readCursor(),
+                });
                 expect(await db.accountChange.count()).toBe(changes);
                 if (toMode === 'e2ee') {
                     await db.messageReaction.updateMany({ where: reactionIdentity, data: { encryptedPayload: { t: 'encrypted', c: 'different-reaction' } } });
@@ -727,26 +973,33 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     expect(inconsistentInventory.statusCode, inconsistentInventory.body).toBe(500);
                     expect(inconsistentInventory.body).not.toContain(reaction.emoji);
                     await db.messageReaction.updateMany({ where: reactionIdentity, data: { encryptedPayload: encryptedReaction.encryptedPayload } });
-                    const enrolled = await createRotatedE2eeAccount({ existingAccountId: pending.id });
-                    const authentication = createPresentUserSessionAccessAuthentication();
-                    const actor = { actorAccountId: owner.id, discussionId: row.id, authentication };
-                    const refreshed = await readDiscussionRecipientCensus(actor);
-                    if (!refreshed.ok || !refreshed.value.dataEncryptionKey) throw new Error('Expected the refreshed Discussion census');
-                    const envelopes = await sealResourceRecipientKeyEnvelopesV1({
-                        purpose: 'discussion', homeId: owner.enrollment.binding.homeId, dataKey: contentKey,
-                        recipients: refreshed.value.recipients.filter(reader => reader.recipientAccountId === pending.id),
-                        randomBytes: owner.randomBytes, actor: { accountId: owner.id }, admits: () => true,
-                    });
-                    expect(await commitDiscussionRecipientKeyEnvelopes({ ...actor, request: {
-                        expectedDataEncryptionKey: refreshed.value.dataEncryptionKey, recipientKeyEnvelopes: envelopes,
-                    } })).toMatchObject({ ok: true, value: { appliedRecipientAccountIds: [pending.id] } });
-                    const reopened = await getDiscussion({ ...actor, actorAccountId: pending.id });
-                    if (!reopened.ok || !reopened.value.discussion.dataEncryptionKey) throw new Error('Expected the newly enrolled reader wrap');
-                    expect(openEncryptedDataKeyEnvelopeV1({ envelope: privacyKit.decodeBase64(reopened.value.discussion.dataEncryptionKey),
-                        recipient: enrolled.currentRecipient, purpose: 'discussion', kem: await loadXWingDraft11() })).toEqual(contentKey);
+                    if (activityPhase === 'replay') {
+                        activityReaction = await publishActivity();
+                        const accountVersion = await readCursor();
+                        expect(accountVersion).toBeGreaterThan(acknowledged.accountVersion);
+                        const changesAfterActivity = await db.accountChange.count();
+                        const replayAfterActivity = await app.inject(options);
+                        expect(replayAfterActivity.statusCode, replayAfterActivity.body).toBe(200);
+                        expect(AccountEncryptionMigrateSuccessResponseSchema.parse(replayAfterActivity.json())).toEqual({
+                            ...acknowledged, accountVersion,
+                        });
+                        expect(await db.accountChange.count()).toBe(changesAfterActivity);
+                    }
+                    if (!activityReaction) throw new Error('Expected the activity reaction');
+                    expect(await db.messageReaction.findFirstOrThrow({ where: activityReaction }))
+                        .toMatchObject({ encryptedPayload: { t: 'plain', v: reaction } });
+                } else {
+                    expect(await getDiscussion({ discussionId: row.id, actorAccountId: pending.id,
+                        authentication: createPresentUserSessionAccessAuthentication() }))
+                        .toMatchObject({ ok: true, value: { discussion: { encryptionMode: 'plain', keyReadiness: true } } });
+                    expect(await readDiscussionMessages({ discussionId: row.id, actorAccountId: pending.id,
+                        authentication: createPresentUserSessionAccessAuthentication() }))
+                        .toMatchObject({ ok: true, value: { messages: [expect.objectContaining({ content })] } });
                 }
             }
         } finally {
+            const activityMessages = await db.sessionMessage.findMany({ where: { sessionId: activitySession.id }, select: { id: true } });
+            await db.messageReaction.deleteMany({ where: { targetKind: 'session_message', targetId: { in: activityMessages.map(message => message.id) } } });
             await db.messageReaction.deleteMany({ where: reactionIdentity });
             await app.close();
         }
@@ -1095,7 +1348,140 @@ describe("account encryption migration .7 SQLite matrix", () => {
         } finally { await app.close(); }
     });
 
-    it("preserves ordered Workflow Run steps through both Account encryption conversions and exact replay", async () => {
+    it('serves a current Broker schedule without its device-only review', async () => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' });
+        const owner = await createRecipient('plain', 38);
+        const accountId = owner.id;
+        const view = await db.dataView.create({ data: {
+            id: randomUUID(), accountId, viewArtifactId: randomUUID(), revision: 1,
+            sourceKind: 'broker_delivery', sourceRef: {}, hostedSourceCiphertext: new Uint8Array(),
+            rowLimit: 1, outputBytesLimit: 1024,
+        } });
+        const brokerDelivery = {
+            brokerId: 'schedule-broker',
+            permission: { permissionId: randomUUID(), permissionDigest: privacyKit.encodeBase64(new Uint8Array(32).fill(22), 'base64url').replace(/=+$/u, '') },
+            input: { sealedOperand: { keyId: 'broker-key', ciphertext: 'YQ' } },
+        };
+        const definition = AutomationObservationOnlyDefinitionV1Schema.parse({ kind: 'observationOnly', templateVersion: 1, brokerDelivery });
+        const automation = await db.automation.create({ data: {
+            accountId, name: 'Scheduled report', cloudJobKind: 'data_view_run',
+            cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            templateVersion: definition.templateVersion, templateCiphertext: JSON.stringify(definition),
+        } });
+        const app = createTestApp();
+        try {
+            registerAutomationV3Routes(app);
+            const review = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}?dataViewReview=1`,
+                headers: { 'x-test-user-id': accountId } });
+            expect(review.statusCode, review.body).toBe(200);
+            expect(review.json()).toMatchObject({ observationOnly: { brokerDelivery } });
+            expect(review.json()).not.toHaveProperty('hostedDataViewDeliveryReview');
+        } finally { await app.close(); }
+    });
+
+    it('requires renewed consent for a scheduled hosted Data View alert after switching to encrypted', async () => {
+        harness.resetEnv({
+            HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+            HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY: 'home',
+        });
+        const owner = await createRecipient('plain', 38);
+        const accountId = owner.id;
+        const artifactHeader = { kind: 'data-view.v1', title: 'Checkout trend' };
+        const analyticsDefinition = { operation: 'trend', input: { metric: 'checkout' } } as const;
+        const artifactBody = { body: analyticsDefinition };
+        const created = await createArtifact({
+            actorUserId: accountId, artifactId: randomUUID(),
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent(artifactHeader)),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent(artifactBody)),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER),
+        });
+        if (!created.ok) throw new Error(created.error);
+        const artifact = created.artifact;
+        const connectionId = randomUUID();
+        const deliveryBinding = HostedDataViewDeliveryBindingV1Schema.parse({
+            connectionId, connectionRevision: 1, destinationDigest: 'a'.repeat(64),
+            credentialResourceId: randomUUID(), credentialRevision: 1,
+        });
+        const view = await publishHostedDataView({
+            actorAccountId: accountId, id: randomUUID(), viewArtifactId: artifact.id, viewRevision: artifact.bodyVersion,
+            source: { kind: 'analytics_view', definition: analyticsDefinition },
+            deliveryIntent: 'alert', consent: { cloudMayReadSource: true, deliveryBinding },
+        });
+        if (!view.ok) throw new Error(view.code);
+        const observation = AutomationObservationOnlyDefinitionV1Schema.parse({
+            kind: 'observationOnly', templateVersion: 1,
+            hostedDataViewAlert: {
+                condition: {
+                    kind: 'threshold', seasonality: 'none', direction: 'above', threshold: 15, cooldownMs: 0,
+                    series: { kind: 'result', producer: { blockId: 'data-view', scope: { kind: 'current' } }, path: [] },
+                },
+                destination: { connectionId, endpoint: { kind: 'direct', audience: 'direct', id: '12345' } },
+            },
+        });
+        const scheduledAt = new Date(Date.now() + 15 * 60_000);
+        const automation = await db.automation.create({ data: {
+            accountId, name: 'Scheduled Data View alert',
+            cloudJobKind: 'data_view_run', cloudDataViewId: view.id, cloudDataViewRevision: view.revision,
+            templateVersion: observation.templateVersion, templateCiphertext: JSON.stringify(observation),
+            triggers: { create: { kind: 'schedule', enabled: true, scheduleKind: 'interval',
+                everyMs: 15 * 60_000, nextRunAt: scheduledAt } },
+        } });
+        const account = await db.account.findUniqueOrThrow({ where: { id: accountId } });
+        const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
+        const dataKey = owner.randomBytes(32);
+        const encryptedKey = await sealAccountRecipientDataKey({
+            purpose: 'artifact', dataKey, randomBytes: owner.randomBytes,
+            recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(owner.enrollment.binding) },
+        });
+        const convertedObservation = {
+            kind: 'observationOnly', templateVersion: automation.templateVersion + 1,
+        };
+        const payload = await signRetainedPlainToE2eeRequest(owner, { request: {
+            toMode: 'e2ee', expectedAccountVersion: account.seq, expectedSettingsVersion: account.settingsVersion,
+            expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint,
+            expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
+            settingsContent: null, connectedServices: { action: 'assert_empty' }, machines: { action: 'assert_empty' },
+            todos: { action: 'assert_empty' }, sessions: { action: 'assert_empty' },
+            ...EMPTY_AMENDMENT9_DIRECTIVES,
+            artifacts: { action: 'migrate', items: [{
+                artifactId: artifact.id, expectedHeaderVersion: artifact.headerVersion, expectedBodyVersion: artifact.bodyVersion,
+                expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, dataEncryptionKey: encryptedKey.encryptedDataKey,
+                header: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(artifactHeader, dataKey)),
+                body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(artifactBody, dataKey)),
+                recipientKeyEnvelopes: [], revisions: [], blobs: [],
+            }] },
+            automations: { action: 'migrate', runs: [], templates: [{
+                automationId: automation.id, expectedTemplateVersion: automation.templateVersion,
+                templateCiphertext: JSON.stringify(convertedObservation), triggerDefinitionEnvelopes: [],
+            }] },
+            keyProof: { v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding },
+        } });
+
+        const app = createTestApp();
+        const headers = { 'x-test-user-id': accountId, ...currentCompatibilityHeaders() };
+        try {
+            registerAutomationV3Routes(app);
+            const switched = await app.inject({ method: 'POST', url: '/v1/account/encryption/migrate', headers, payload });
+            expect(switched.statusCode, switched.body).toBe(200);
+            expect(switched.json()).toMatchObject({ mode: 'e2ee' });
+            const stored = await db.automation.findUniqueOrThrow({ where: { id: automation.id } });
+            expect(JSON.parse(stored.templateCiphertext)).toEqual(convertedObservation);
+            expect(stored.armedWorkflowGrant).toBeNull();
+
+            const review = await app.inject({ method: 'GET', url: `/v3/automations/${automation.id}?dataViewReview=1`, headers });
+            expect(review.statusCode, review.body).toBe(200);
+            expect(review.json()).toMatchObject({ hostedDataViewDeliveryReview: { kind: 'view_changed' } });
+
+            await runAutomationScheduleWorkerPass({ now: scheduledAt });
+            expect(await db.automationRun.findFirst({ where: { automationId: automation.id, scheduledAt } })).toMatchObject({
+                state: 'failed', errorCode: 'data_view_revision_invalidated', cloudDataViewRevision: view.revision,
+                claimedAt: null, startedAt: null, hostedDataViewDeliveryOutcome: null, dataViewResultCiphertext: null,
+            });
+        } finally { await app.close(); }
+    });
+
+    it.each(["complete", "retained", "film", "kept film"] as const)("preserves Workflow Run steps through both conversions and replay with %s history", async (history) => {
+        const retainFinished = history === "retained";
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1130,16 +1516,79 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const now = new Date();
         await db.automationRun.create({ data: {
             id: runId, accountId, originKind: "direct", causeKind: null, state: "succeeded", workflowCustodyState: "settled",
-            scheduledAt: now, dueAt: now,
+            scheduledAt: now, dueAt: now, finishedAt: now,
+            ...(retainFinished ? { revision: 1, originDeliveryAckRevision: 0 } : {}),
             workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
                 mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId }, acceptedSnapshot: snapshot,
             })),
         } });
+        const filmBinding = { v: 1 as const, purpose: "invocation_film" as const, accountId, runId, recordId: rootId };
+        const hasFilm = history === "film" || history === "kept film";
+        const kept = history === "kept film";
+        const movie = Buffer.from("The private film of a failed test");
+        const reference = { blobId: randomUUID(), mime: "video/mp4", sizeBytes: movie.length,
+            sha256: createHash("sha256").update(movie).digest("hex") };
+        const path = workflowRunFileContentPath(accountId, runId, reference.blobId);
+        const firstStorageKey = `workflow-runs/${reference.blobId}/${randomUUID()}`;
+        const film = kept ? { status: "kept", chapters: [], download: reference } as const :
+            { status: "dropped", reason: "passed" } as const;
+        if (kept) {
+            const stored = preparePrivateBinaryContent(path, { t: "plain", v: movie.toString("base64") }).stored;
+            await privateFiles.writePrivateFile(firstStorageKey, stored);
+            await db.workflowRunFile.create({ data: { id: reference.blobId, runId, storageKey: firstStorageKey,
+                encryptionMode: "plain", storedSizeBytes: BigInt(stored.byteLength) } });
+        }
         await db.workflowRunInvocation.create({ data: {
             id: rootId, runId, sequence: 0n, memberOrdinal: 0n, attempt: 0n, lifecycle: "completed",
+            ...(hasFilm ? { filmEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowInvocationFilmStoredEnvelopeV1({ mode: "plain", binding: filmBinding, film })) } : {}),
             contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({ mode: "plain", binding, progress })),
         } });
         await db.workflowRunDestination.createMany({ data: [...destinationWrites].reverse().map(row => ({ rootRecordId: rootId, ...row })) });
+
+        const oldestId = randomUUID();
+        const newestId = randomUUID();
+        const triggerId = randomUUID();
+        const observationTemplate = (templateVersion: number) => JSON.stringify({ kind: "observationOnly", templateVersion });
+        const check = retainFinished ? await db.automation.create({ data: {
+            accountId, name: "Hosted check", targetType: null, templateVersion: 1, templateCiphertext: observationTemplate(1),
+        } }) : null;
+        const period = { from: 1000, to: 2000 };
+        const failed = { at: 2000, period, outcome: "failed", reason: "private failure detail" };
+        const crossed = { at: 3000, period, outcome: "crossed", value: 19, limits: [5, 10] };
+        const measuredPayload = { sealed: "retained-observation-state", reading: crossed };
+        if (check) {
+            for (const [id, createdAt] of [[oldestId, new Date(1000)], [newestId, new Date(2000)]] as const) {
+                await db.automationRun.create({ data: {
+                    id, accountId, linkedAccountId: accountId, automationId: check.id, originKind: "automation",
+                    triggerId, causeKind: "trigger", causeTriggerKind: "schedule", causeTriggerRevision: 1,
+                    causeOccurredAt: createdAt, causeScheduledFor: createdAt,
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({
+                        triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: createdAt.getTime() },
+                    }),
+                    state: "succeeded", workflowCustodyState: "settled", startedAt: createdAt,
+                    createdAt, finishedAt: createdAt, scheduledAt: createdAt, dueAt: createdAt, revision: 3, originDeliveryAckRevision: 3,
+                    workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                        mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+                    })),
+                } });
+            }
+            await db.automationRunEvent.createMany({ data: [
+                { runId: oldestId, ts: new Date(1000), type: hostedAlertObservationEvent, payload: measuredPayload },
+                { runId: newestId, ts: new Date(2000), type: hostedAlertReadingEvent, payload: { reading: failed } },
+                { runId: newestId, ts: new Date(3000), type: hostedAlertObservationEvent, payload: measuredPayload },
+            ] });
+        }
+        const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id } });
+        const comparisonRunId = randomUUID();
+        const createComparisonRun = (id: string) => db.automationRun.create({ data: {
+            id, accountId, originKind: "direct", causeKind: null, state: "succeeded", workflowCustodyState: "settled",
+            scheduledAt: now, dueAt: now, finishedAt: now,
+            workflowAcceptedSnapshotEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                mode: "plain", binding: { v: 1, purpose: "accepted_snapshot", accountId, runId: id }, acceptedSnapshot: snapshot,
+            })),
+        } });
+        if (!retainFinished) await createComparisonRun(comparisonRunId);
 
         const readStoredRows = () => db.workflowRunDestination.findMany({ where: { rootRecordId: rootId }, orderBy: { ordinal: "asc" } });
         const encryptionFor = (witness: AutomationAccountCurrentnessWitnessV1): AvailableAutomationAccountEncryptionV1 => {
@@ -1158,6 +1607,20 @@ describe("account encryption migration .7 SQLite matrix", () => {
             const resolved = await resolveWorkflowRunDataKeyV1({ encryption, census: visible.keyCensus });
             if (resolved.kind !== "available") throw new Error(resolved.kind);
             expect(resolved.encryption.runCrypto.mode).toBe(mode);
+            if (hasFilm) {
+                const invocation = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId } });
+                expect(openWorkflowInvocationFilmStoredEnvelopeV1({ ...resolved.encryption.runCrypto, binding: filmBinding,
+                    envelope: parseWorkflowStoredContentEnvelopeV1(invocation.filmEnvelope) })).toEqual({ kind: "available", content: film });
+                if (kept) {
+                    const row = await db.workflowRunFile.findUniqueOrThrow({ where: { id: reference.blobId } });
+                    expect(row.encryptionMode).toBe(mode);
+                    const bytes = await openPrivateBinaryContent(path, row);
+                    if (resolved.encryption.runCrypto.mode === "e2ee") {
+                        expect(Buffer.from(bytes)).not.toEqual(movie);
+                        expect(Buffer.from(await openAesGcmPayloadWebCrypto(bytes.subarray(1), resolved.encryption.runCrypto.runDataKey))).toEqual(movie);
+                    } else expect(Buffer.from(bytes)).toEqual(movie);
+                }
+            }
             expect(openWorkflowProgressSnapshotV1({ ...resolved.encryption.runCrypto, binding,
                 envelope: parseWorkflowStoredContentEnvelopeV1(visible.rootProgress?.contentEnvelope),
                 destinationEnvelopes: visible.rootProgress?.destinationEnvelopes,
@@ -1167,21 +1630,109 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const app = createTestApp();
         const headers = { "x-test-user-id": accountId, ...currentCompatibilityHeaders() };
         try {
+            registerWorkflowRunStorageRoutes(app);
+            const readCheckHistory = async () => {
+                const result = await app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH, headers,
+                    payload: { operation: "readings", triggerIds: [triggerId] } });
+                expect(result.statusCode, result.body).toBe(200);
+                return WorkflowRunReadingsResultV1Schema.parse(result.json()).readingsByTriggerId[triggerId];
+            };
+            if (check) {
+                expect(await readCheckHistory()).toEqual([{ runId: newestId, reading: crossed }, { runId: oldestId, reading: crossed }]);
+            }
             for (const toMode of ["e2ee", "plain"] as const) {
+                const templates: Array<{ automationId: string; expectedTemplateVersion: number; templateCiphertext: string; triggerDefinitionEnvelopes: [] }> = [];
+                if (check) {
+                    const { templateVersion } = await db.automation.findUniqueOrThrow({ where: { id: check.id } });
+                    templates.push({ automationId: check.id, expectedTemplateVersion: templateVersion,
+                        templateCiphertext: observationTemplate(templateVersion + 1), triggerDefinitionEnvelopes: [] });
+                }
+                if (retainFinished && toMode === "plain") {
+                    const automation = await db.automation.create({ data: {
+                        accountId, name: "Workflow lifecycle watcher", targetType: "new_session",
+                        templateCiphertext: JSON.stringify({
+                            kind: "happier_automation_template_encrypted_v1", payloadCiphertext: "workflow-lifecycle-watcher",
+                        }),
+                    } });
+                    templates.push({
+                        automationId: automation.id, expectedTemplateVersion: automation.templateVersion,
+                        templateCiphertext: JSON.stringify({
+                            kind: "happier_automation_template_plain_v1", payload: { prompt: "Follow up on the Workflow" },
+                        }),
+                        triggerDefinitionEnvelopes: [],
+                    });
+                    // This already-admitted Run keeps its finished, already-plain cause.
+                    const triggerId = randomUUID();
+                    const occurredAt = now.getTime();
+                    const evidence = { source: { kind: "workflow_run", runId: oldestId }, condition: "terminal", sourceRevision: 3 } as const;
+                    const cause = AutomationRunCauseSchema.parse({
+                        kind: "trigger", triggerKind: "runLifecycle", triggerId, triggerRevision: 1, occurredAt, evidence,
+                        occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { ...evidence, v: 1, kind: "runLifecycle", occurredAt } }),
+                    });
+                    await db.automationRun.create({ data: {
+                        accountId, linkedAccountId: accountId, automationId: automation.id, originKind: "automation", state: "queued",
+                        scheduledAt: now, dueAt: now, ...encodeAutomationRunCause(cause),
+                    } });
+                }
                 const sourceAccount = await db.account.findUniqueOrThrow({ where: { id: accountId } });
-                const inventory = await app.inject({ method: "GET", headers, url: "/v1/account/encryption/migrate/automations/inventory" });
+                const inventoryUrl = "/v1/account/encryption/migrate/automations/inventory";
+                if (retainFinished && toMode === "e2ee") {
+                    const legacy = await app.inject({ method: "GET", headers, url: inventoryUrl });
+                    expect(legacy.statusCode, legacy.body).toBe(200);
+                    const all = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(legacy.json());
+                    expect(all.runs.map(run => run.runId).sort()).toEqual([runId, oldestId, newestId].sort());
+                    expect(all).not.toHaveProperty("finishedRuns");
+                }
+                const inventory = await app.inject({ method: "GET", headers,
+                    url: hasFilm ? `${inventoryUrl}?runFilms=1`
+                        : retainFinished ? `${inventoryUrl}?toMode=${toMode}` : inventoryUrl });
+                if (hasFilm) {
+                    expect(inventory.json().runs.find((run: { runId: string }) => run.runId === runId)?.workflow.invocations[0])
+                        .toHaveProperty("filmEnvelope", (await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId } })).filmEnvelope);
+                }
                 expect(inventory.statusCode, inventory.body).toBe(200);
-                const { runs } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory.json());
-                expect(runs.map(run => run.runId)).toEqual([runId]);
-                const run = runs[0]!;
-                const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
-                const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
-                    sourceEncryption: encryptionFor(witness),
-                    ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: contentRoot }
-                        : { targetEncryption: { kind: "available" as const,
-                            witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
-                    randomBytes: owner.randomBytes,
-                });
+                const { runs, finishedRuns } = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(inventory.json());
+                expect(runs.map(run => run.runId).sort()).toEqual((retainFinished ? [runId] : [runId, comparisonRunId]).sort());
+                const firstSwitch = toMode === "e2ee";
+                if (retainFinished) {
+                    expect(finishedRuns?.total).toBe(firstSwitch ? 2 : 1);
+                    expect(finishedRuns?.items.map(run => run.runId)).toEqual(firstSwitch ? [newestId, oldestId] : [newestId]);
+                }
+                const selectedFinished = retainFinished && firstSwitch ? finishedRuns!.items.slice(0, 1) : [];
+                const retainedFinishedRuns = retainFinished ? { afterRunId: selectedFinished[0]?.runId ?? null,
+                    count: finishedRuns!.total - selectedFinished.length } : undefined;
+                const replacedFile = kept ? await db.workflowRunFile.findUniqueOrThrow({ where: { id: reference.blobId } }) : null;
+                const targets = await Promise.all([...runs, ...selectedFinished].map(async (run) => {
+                    const witness = run.workflow!.keyCensus.ownerAccountCurrentness;
+                    const converted = await convertWorkflowRunAccountEncryptionV1({ accountId, homeId, run,
+                        sourceEncryption: encryptionFor(witness),
+                        ...(toMode === "e2ee" ? { targetAccountRecipient, targetContentRoot: contentRoot }
+                            : { targetEncryption: { kind: "available" as const,
+                                witness: { mode: "plain" as const, version: witness.version + 1, contentKeyFingerprint: null } } }),
+                        randomBytes: owner.randomBytes,
+                        stageFilm: async ({ source, target }) => {
+                            const oldBytes = await openPrivateBinaryContent(path, replacedFile!);
+                            const raw = source.mode === "plain" ? oldBytes : await openAesGcmPayloadWebCrypto(oldBytes.subarray(1), source.runDataKey);
+                            expect(Buffer.from(raw)).toEqual(movie);
+                            const bytes = target.mode === "plain" ? raw : frameSessionDataKeyBundle(await sealAesGcmPayloadWebCrypto(raw, target.runDataKey), 0);
+                            const t = target.mode === "plain" ? "plain" : "encrypted";
+                            const response = await app.inject({
+                                method: "POST",
+                                url: bindWorkflowRunFileHttpPathV1(WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH, runId, reference.blobId),
+                                headers: { ...headers, "content-type": WORKFLOW_RUN_FILM_CONTENT_TYPE_V1 },
+                                payload: Buffer.concat([encodeBinaryUploadMetadataV1({ t, storedSizeBytes: bytes.length }), bytes]),
+                            });
+                            expect(response.statusCode, response.body).toBe(200);
+                            return { expectedContentSha256: createHash("sha256").update(oldBytes).digest("hex"),
+                                content: BinaryBlobAccountEncryptionStageV1Schema.parse(response.json()) };
+                        },
+                    });
+                    return {
+                        runId: run.runId, expectedRunRevision: run.expectedRunRevision, resultEnvelope: converted.resultEnvelope,
+                        triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null,
+                        replyContextEnvelope: null, failureDetailEnvelope: null, workflow: converted.workflow,
+                    };
+                }));
                 const { signingKeyFingerprint, contentKeyFingerprint } = deriveAccountEncryptionMigrationKeyFingerprints(sourceAccount);
                 const unsigned = {
                     toMode, expectedAccountVersion: sourceAccount.seq, expectedSettingsVersion: sourceAccount.settingsVersion,
@@ -1189,23 +1740,118 @@ describe("account encryption migration .7 SQLite matrix", () => {
                     settingsContent: null, artifacts: { action: "assert_empty" as const }, sessions: { action: "assert_empty" as const },
                     connectedServices: { action: "assert_empty" as const }, machines: { action: "assert_empty" as const },
                     todos: { action: "assert_empty" as const }, ...EMPTY_AMENDMENT9_DIRECTIVES,
-                    automations: { action: "migrate" as const, templates: [], runs: [{
-                        runId, expectedRunRevision: run.expectedRunRevision, resultEnvelope: converted.resultEnvelope,
-                        triggerEvidenceEnvelope: null, occurrenceEvidenceEqualityTag: null, executionInputEnvelope: null,
-                        replyContextEnvelope: null, failureDetailEnvelope: null, workflow: converted.workflow,
-                    }] },
+                    automations: { action: "migrate" as const, templates, runs: targets,
+                        ...(retainedFinishedRuns ? { retainedFinishedRuns } : {}) },
                 };
                 const payload = toMode === "e2ee" ? await signRetainedPlainToE2eeRequest(owner, { request: { ...unsigned, keyProof: {
                     v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding,
                 } } }) : unsigned;
                 const request = { method: "POST" as const, url: "/v1/account/encryption/migrate", headers, payload };
+                if (kept && toMode === "e2ee") {
+                    const legacy = await app.inject({ method: "GET", headers, url: inventoryUrl });
+                    expect(legacy.statusCode, legacy.body).toBe(200);
+                    const legacyInventory = AccountEncryptionMigrateAutomationsInventoryResponseSchema.parse(legacy.json());
+                    const legacyInvocation = legacyInventory.runs.find(run => run.runId === runId)?.workflow?.invocations
+                        .find(invocation => invocation.index.id === rootId);
+                    expect(legacyInvocation).toBeDefined();
+                    expect(legacyInvocation).not.toHaveProperty("filmEnvelope");
+                    const legacyPayload = await signRetainedPlainToE2eeRequest(owner, { request: {
+                        ...unsigned,
+                        automations: { ...unsigned.automations, runs: targets.map(target => ({
+                            ...target, workflow: { ...target.workflow, invocations: target.workflow.invocations.map(
+                                ({ film: _film, ...invocation }) => invocation),
+                            },
+                        })) },
+                        keyProof: { v: 1, publicKey: privacyKit.encodeBase64(owner.signing.publicKey), ...owner.binding },
+                    } });
+                    const readState = () => Promise.all([
+                        db.account.findUniqueOrThrow({ where: { id: accountId } }),
+                        db.automationRun.findMany({ where: { accountId }, orderBy: { id: "asc" } }),
+                        db.workflowRunInvocation.findUniqueOrThrow({ where: { id: rootId } }),
+                        readStoredRows(),
+                        db.workflowRunFile.findMany({ where: { runId } }),
+                        privateFiles.readPrivateFile(replacedFile!.storageKey),
+                    ]);
+                    const before = await readState();
+                    const refused = await app.inject({ ...request, payload: legacyPayload });
+                    expect(refused.statusCode, refused.body).toBe(400);
+                    expect(refused.json()).toEqual({ error: "automations_not_empty" });
+                    expect(await readState()).toEqual(before);
+                }
+                const beforeOldest = retainFinished ? await readRun(oldestId) : null;
+                const beforeNewest = retainFinished ? await readRun(newestId) : null;
+                if (!retainFinished && toMode === "e2ee") {
+                    expect(targets.map(target => target.runId)).toEqual(expect.arrayContaining([runId, comparisonRunId]));
+                    const readState = () => Promise.all([
+                        readSessionMigrationState(accountId), readStoredRows(),
+                        db.automationRun.findMany({ where: { accountId }, orderBy: { id: "asc" } }),
+                    ]);
+                    const expectRefusal = async (result: { error: string; reason?: string }) => {
+                        const before = await readState();
+                        const refused = await app.inject(request);
+                        expect(refused.statusCode, refused.body).toBe(400);
+                        expect(refused.json()).toEqual(result);
+                        expect(await readState()).toEqual(before);
+                    };
+                    const { revision } = await readRun(runId);
+                    await db.automationRun.update({ where: { id: runId }, data: { revision: revision + 1 } });
+                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    await db.automationRun.update({ where: { id: runId }, data: { revision } });
+
+                    const added = await createComparisonRun(randomUUID());
+                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    await db.automationRun.delete({ where: { id: added.id } });
+
+                    await db.automationRun.delete({ where: { id: comparisonRunId } });
+                    await expectRefusal({ error: "invalid-params", reason: "migration_inventory_changed" });
+                    await createComparisonRun(comparisonRunId);
+                }
+                if (retainFinished && toMode === "plain") {
+                    const { retainedFinishedRuns: _optIn, ...legacyAutomations } = unsigned.automations;
+                    const directives: Extract<AccountEncryptionMigrateAutomationsDirectiveInput, { action: "migrate" }>[] = [
+                        legacyAutomations,
+                        { ...unsigned.automations, runs: [] },
+                        { ...unsigned.automations, retainedFinishedRuns: { afterRunId: null, count: 0 } },
+                    ];
+                    for (const [index, automations] of directives.entries()) {
+                        const refused = await app.inject({ ...request, payload: { ...payload, automations } });
+                        expect(refused.statusCode, refused.body).toBe(400);
+                        expect(refused.json()).toEqual(index < 2
+                            ? { error: "invalid-params", reason: "migration_inventory_changed" }
+                            : { error: "automations_not_empty" });
+                    }
+                    expect((await db.account.findUniqueOrThrow({ where: { id: accountId } })).encryptionMode).toBe("e2ee");
+                }
                 const response = await app.inject(request);
                 expect(response.statusCode, response.body).toBe(200);
+                if (retainFinished) {
+                    expect(await readRun(oldestId)).toEqual(beforeOldest);
+                    const newest = await readRun(newestId);
+                    if (firstSwitch) {
+                        expect(parseWorkflowStoredContentEnvelopeV1(newest.workflowAcceptedSnapshotEnvelope)?.t).toBe("encrypted");
+                        expect(newest.originDeliveryAckRevision).toBe(newest.revision);
+                        const retained = { at: crossed.at, period, outcome: crossed.outcome };
+                        const stored = await db.automationRunEvent.findMany({
+                            where: { runId: { in: [oldestId, newestId] }, type: { in: [hostedAlertObservationEvent, hostedAlertReadingEvent] } },
+                            orderBy: { ts: "asc" }, select: { runId: true, payload: true },
+                        });
+                        expect(stored).toEqual([
+                            { runId: oldestId, payload: measuredPayload },
+                            { runId: newestId, payload: { reading: { at: failed.at, period, outcome: failed.outcome } } },
+                            { runId: newestId, payload: { ...measuredPayload, reading: retained } },
+                        ]);
+                        expect(await readCheckHistory()).toEqual([{ runId: newestId, reading: retained }, { runId: oldestId, reading: crossed }]);
+                    } else {
+                        expect(newest).toEqual(beforeNewest);
+                    }
+                    expect((await readRun(runId)).originDeliveryAckRevision).toBe(0);
+                }
                 const stored = await readStoredRows();
                 const tag = toMode === "e2ee" ? "encrypted" : "plain";
                 expect(stored.map(row => [row.ordinal, parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope)?.t]))
                     .toEqual([[0, tag], [1, tag]]);
                 await expectReadableProgress(toMode);
+                if (replacedFile) await expect(privateFiles.readPrivateFile(replacedFile.storageKey)).rejects.toThrow();
                 const replay = await app.inject(request);
                 expect(replay.statusCode, replay.body).toBe(200);
                 expect(replay.json()).toEqual(response.json());
@@ -1292,16 +1938,17 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }
     });
 
-    it.each(["body", "added_revision", "document_quota", "account_quota"] as const)("rejects retained Artifact %s without replacing the head or Account mode", async (drift) => {
+    it.each(["head", "added_artifact", "removed_artifact", "body", "added_revision", "removed_revision", "document_quota", "account_quota"] as const)("rejects retained Artifact %s without replacing the head or Account mode", async (drift) => {
         harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1", HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST: "none" });
         const account = await db.account.create({ data: { ...createSignedAccountContentBinding(), encryptionMode: "e2ee" } });
         const artifactId = randomUUID();
         const sourceBody = Buffer.from([2, 1, 2]);
         const sourceKey = Buffer.from([3, 4, 5]);
-        await db.artifact.create({ data: { id: artifactId, accountId: account.id,
+        const createArtifact = (id: string) => db.artifact.create({ data: { id, accountId: account.id,
             header: Buffer.from([2, 3, 4]), body: Buffer.from([2, 5, 6]), headerVersion: 1, bodyVersion: 3,
             dataEncryptionKey: sourceKey, revisions: { create: [{ bodyVersion: 1, body: sourceBody }] } } });
+        await createArtifact(artifactId);
         const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(account);
         const payload = { toMode: "plain" as const, expectedAccountVersion: account.seq,
             expectedSigningKeyFingerprint: fingerprints.signingKeyFingerprint, expectedContentKeyFingerprint: fingerprints.contentKeyFingerprint,
@@ -1313,16 +1960,18 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 recipientKeyEnvelopes: [], blobs: [], header: encodePlainArtifactStoredContent({ title: "Target" }),
                 body: encodePlainArtifactStoredContent({ body: "Current" }), revisions: [{ bodyVersion: 1,
                     expectedBody: privacyKit.encodeBase64(sourceBody), body: encodePlainArtifactStoredContent({ body: "Retained" }) }] }] } };
-        if (drift === "body") await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } }, data: { body: Buffer.from([2, 7, 8]) } });
+        if (drift === "head") await db.artifact.update({ where: { id: artifactId }, data: { header: Buffer.from([2, 6, 8]), headerVersion: 2 } });
+        else if (drift === "added_artifact") await createArtifact(randomUUID());
+        else if (drift === "removed_artifact") await db.artifact.delete({ where: { id: artifactId } });
+        else if (drift === "body") await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } }, data: { body: Buffer.from([2, 7, 8]) } });
         else if (drift === "added_revision") await db.artifactRevision.create({ data: { artifactId, bodyVersion: 2, body: Buffer.from([2, 9, 10]) } });
+        else if (drift === "removed_revision") await db.artifactRevision.delete({ where: { artifactId_bodyVersion: { artifactId, bodyVersion: 1 } } });
         const item = payload.artifacts.items[0]!;
         const headBytes = Buffer.from(item.header, "base64").byteLength + Buffer.from(item.body, "base64").byteLength;
         const convertedDocumentBytes = headBytes + Buffer.from(item.revisions[0]!.body, "base64").byteLength;
         if (drift === "account_quota") {
             const otherArtifactId = randomUUID();
-            await db.artifact.create({ data: { id: otherArtifactId, accountId: account.id,
-                header: Buffer.from([2, 3, 4]), body: Buffer.from([2, 5, 6]), headerVersion: 1, bodyVersion: 3,
-                dataEncryptionKey: sourceKey, revisions: { create: [{ bodyVersion: 1, body: sourceBody }] } } });
+            await createArtifact(otherArtifactId);
             payload.artifacts.items.push({ ...item, artifactId: otherArtifactId });
         }
         // Both byte budgets include the retained physical content.
@@ -3704,6 +4353,59 @@ describe("account encryption migration .7 SQLite matrix", () => {
             await app.close();
         }
     }, 30_000);
+
+    it.each(['owner display', 'added Session', 'removed Session'] as const)("rejects an inventory taken before a %s change", async (drift) => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+            HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
+            HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_SETTINGS_AT_REST: "none" });
+        const fixture = await createE2eeSessionInventoryFixture();
+        const accountId = fixture.account.id;
+        const active = fixture.sessions.find(session => session.tag === "active-layout-1")!;
+        const readDisplay = () => db.session.findUnique({
+            where: { id: active.id }, select: { displayProjectionV1: true },
+        });
+        if (drift === 'added Session') {
+            await db.session.create({ data: {
+                accountId, tag: "new-layout-1", metadata: active.metadata, metadataLayoutVersion: 1,
+                ownerMetadata: active.ownerMetadata, agentState: active.agentState,
+            } });
+        } else if (drift === 'removed Session') {
+            await db.session.delete({ where: { id: active.id } });
+        } else {
+            const ownerDisplay = sealSessionOwnerDisplayEnvelopeV1({
+                accountMode: 'e2ee', display: { v: 1, branch: 'current' },
+                material: SESSION_OWNER_MATERIAL, randomBytes: tweetnacl.randomBytes,
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+            });
+            if (!ownerDisplay.ok) throw new Error(ownerDisplay.reason);
+            const displayProjectionV1 = { v: 1 as const, metadataLayoutVersion: 1 as const,
+                shared: { t: 'encrypted' as const, c: 'shared-display' }, owner: ownerDisplay.envelope,
+                sourceMetadataVersion: active.metadataVersion + 1 };
+            const result = await inTx(tx => updateSessionMetadataEnvelopeTupleInTx(tx, {
+                mode: "owner", actorUserId: accountId, sessionId: active.id, metadataLayoutVersion: 1,
+                expectedOwnerMetadata: fixture.sourceOwnerMetadata, ownerMetadata: fixture.sourceOwnerMetadata,
+                sharedMetadata: { ciphertext: active.metadata, expectedVersion: active.metadataVersion },
+                agentState: { ciphertext: active.agentState!, expectedVersion: active.agentStateVersion },
+                displayProjectionV1,
+            }));
+            expect(result).toMatchObject({ ok: true });
+            const written = await db.session.findUniqueOrThrow({ where: { id: active.id } });
+            expect(JSON.parse(written.displayProjectionV1!)).toEqual(displayProjectionV1);
+            expect(written).toMatchObject({ metadataVersion: active.metadataVersion + 1, metadata: active.metadata,
+                ownerMetadata: active.ownerMetadata, agentState: active.agentState, agentStateVersion: active.agentStateVersion });
+        }
+        const before = await readSessionMigrationState(accountId);
+        const displayBefore = await readDisplay();
+        const app = createTestApp();
+        try {
+            const response = await app.inject({ method: "POST", url: "/v1/account/encryption/migrate",
+                headers: { "x-test-user-id": accountId, ...currentCompatibilityHeaders() }, payload: fixture.request });
+            expect(response.statusCode, response.body).toBe(400);
+            expect(response.json()).toEqual({ error: "invalid-params", reason: "migration_inventory_changed" });
+            expect(await readSessionMigrationState(accountId)).toEqual(before);
+            expect(await readDisplay()).toEqual(displayBefore);
+        } finally { await app.close(); }
+    });
 
     it.each([
         {

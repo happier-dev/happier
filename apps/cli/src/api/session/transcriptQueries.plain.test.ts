@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/configuration', () => ({
   configuration: { serverUrl: 'http://example.test', apiServerUrl: 'http://example.test',
-    settingsFile: '/nonexistent/settings.json', organizationPolicy: { status: 'absent' } },
+    settingsFile: '/nonexistent/settings.json', readHomeClientCertificateForUrl: () => undefined, organizationPolicy: { status: 'absent' } },
 }))
 
 vi.mock('@/ui/logger', () => ({
@@ -106,17 +106,36 @@ describe('transcriptQueries (plaintext envelopes)', () => {
     }
   });
 
-  // The Session's own process restarts while a background Agent works: the next process still has to answer the launch.
-  it.each(['plain', 'e2ee'] as const)('lets a later process answer only the unanswered launches of a %s Session', async encryptionMode => {
-    const resultRow = (toolCallId: string, output: unknown, seq: number) => {
-      const localId = createAcpToolIdentity({ sessionId: 's1', turnId: null, sidechainId: null, toolCallId }).resultLocalId;
-      const payload = buildAcpAgentMessageEnvelope({ provider: 'opencode', body: { type: 'tool-result', callId: toolCallId, output, id: localId } });
+  it.each(['plain', 'e2ee'] as const)('lets late tool results revise their original rows in a %s Session', async encryptionMode => {
+    const identity = (toolCallId: string, turnId: string | null) =>
+      createAcpToolIdentity({ sessionId: 's1', turnId, sidechainId: null, toolCallId }).resultLocalId;
+    const resultRow = (toolCallId: string, output: unknown, seq: number, turnId: string | null = null, isError?: boolean) => {
+      const localId = identity(toolCallId, turnId);
+      const payload = buildAcpAgentMessageEnvelope({ provider: 'opencode', body: { type: 'tool-result', callId: toolCallId, output, id: localId, isError } });
       return SessionMessageV1Schema.parse({ id: `row-${seq}`, seq, localId, sidechainId: null, messageRole: 'event', createdAt: 500, sourceCreatedAt: 100 + seq,
         content: encryptionMode === 'plain' ? { t: 'plain', v: payload }
           : { t: 'encrypted', c: encodeBase64(encrypt(queryParams.encryptionKey, queryParams.encryptionVariant, payload)) } });
     };
+    const source = { protocol: 'native', agent: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } as const;
+    const shellOutput = {
+      metadata: { shellID: 'sh_native', status: 'running' },
+      _happier: { v: 3, ...source, rawToolName: 'shell', canonicalToolName: 'Bash' },
+    };
+    const restart = { errorCode: 'opencode_background_shell_restarted' };
+    const oldShell = resultRow('shell', shellOutput, 3, 'previous-turn');
+    const otherLaunch = resultRow('other-shell', { metadata: shellOutput.metadata }, 4, 'previous-turn');
+    const settledShell = resultRow('settled', {
+      ...restart, _happier: { v: 3, ...source, rawToolName: 'unknown', canonicalToolName: 'Unknown' },
+    }, 5, 'previous-turn', true);
+    const provisional = resultRow('bash', {
+      status: 'failed', error: 'The turn ended before a tool result was received. The operation may have taken effect.',
+    }, 6, 'previous-turn', true);
     vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
-      messages: [resultRow('open', { status: 'async_launched', output: 'launched' }, 1), resultRow('answered', { status: 'completed', output: 'Done' }, 2)],
+      messages: [
+        resultRow('open', { status: 'async_launched', output: 'launched' }, 1),
+        resultRow('answered', { status: 'completed', output: 'Done' }, 2),
+        oldShell, otherLaunch, settledShell, provisional,
+      ],
       hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
     } } as AxiosResponse);
     const enqueueAgentMessageCommitted = vi.fn(async (..._args: unknown[]) => ({ persisted: true, delivered: true }));
@@ -126,15 +145,34 @@ describe('transcriptQueries (plaintext envelopes)', () => {
       localIds: getSessionCommittedTranscriptLocalIds(session),
     });
     const project = createRuntimeTranscriptProjector();
-    for (const toolCallId of ['answered', 'open', 'open']) {
-      await expect(project({ session, provider: 'opencode', event: {
-        kind: 'tool-result', sessionId: 's1', toolCallId, sequence: 1, emittedAtMs: 900, output: { status: 'completed', output: 'Child words' },
-      } })).resolves.toEqual({ projected: true, kind: 'tool-result' });
-    }
+    const publish = (provider: 'opencode' | 'claude', toolCallId: string, output: Record<string, string>, isError: boolean, emittedAtMs: number) =>
+      project({ session, provider, ...(provider === 'opencode' ? { toolNormalizationSource: source } : {}), event: {
+        kind: 'tool-result', sessionId: 's1', toolCallId, sequence: 1, emittedAtMs, output, isError,
+      } });
+
+    const lateResult = { status: 'completed', output: 'Command output' };
+    const childResult = { status: 'completed', output: 'Child words' };
+    await publish('opencode', 'answered', { status: 'completed', output: 'Done' }, false, 900);
+    await publish('opencode', 'open', childResult, false, 900);
+    await publish('opencode', 'open', childResult, false, 901);
+    await publish('opencode', 'shell', restart, true, 902);
+    await publish('opencode', 'shell', restart, true, 903);
+    await publish('opencode', 'settled', restart, true, 904);
+    await publish('opencode', 'settled', lateResult, false, 905);
+    await publish('opencode', 'settled', lateResult, false, 905);
+    await publish('claude', 'bash', lateResult, false, 906);
+    await publish('opencode', 'other-shell', restart, true, 907);
+
     // Home takes a second write of one row as a revision only when it keeps the row's creation time.
     expect(enqueueAgentMessageCommitted.mock.calls.map(([, body, opts]) => [body, opts])).toEqual([
-      [expect.objectContaining({ callId: 'open', output: { status: 'completed', output: 'Child words' } }),
-        expect.objectContaining({ createdAt: 101, updatedAt: 900 })],
+      [expect.objectContaining({ callId: 'open', output: childResult }), expect.objectContaining({ createdAt: 101, updatedAt: 900 })],
+      [expect.objectContaining({ callId: 'shell', output: restart }), expect.objectContaining({ localId: oldShell.localId, createdAt: 103 })],
+      [expect.objectContaining({ callId: 'shell', output: restart }), expect.objectContaining({ localId: oldShell.localId, createdAt: 103 })],
+      [expect.objectContaining({ callId: 'settled', output: restart }), expect.objectContaining({ localId: settledShell.localId, createdAt: 105 })],
+      [expect.objectContaining({ callId: 'settled', output: lateResult }), expect.objectContaining({ localId: settledShell.localId, createdAt: 105 })],
+      [expect.objectContaining({ callId: 'bash', output: lateResult }), expect.objectContaining({ localId: provisional.localId, createdAt: 106 })],
+      [expect.objectContaining({ callId: 'other-shell', output: restart }),
+        expect.objectContaining({ localId: identity('other-shell', null), createdAt: 907 })],
     ]);
   });
 

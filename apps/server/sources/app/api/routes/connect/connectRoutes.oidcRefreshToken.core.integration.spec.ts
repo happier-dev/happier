@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
 import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -59,7 +60,14 @@ describe("connectRoutes (OIDC) refresh token storage (integration)", () => {
         await oidcStub.close();
     });
 
-    it("persists refresh token when storeRefreshToken=true and a refresh_token is returned", async () => {
+    it.each([
+        { url: "https://home.example.test", brokerOrigin: undefined, retainsToken: true },
+        { url: "https://home.example.test", brokerOrigin: "https://broker.example.test", retainsToken: true },
+        { url: "https://api.happier.dev", brokerOrigin: undefined, retainsToken: false },
+        { url: "https://api-alpha.happier.dev", brokerOrigin: undefined, retainsToken: false },
+    ])("signs in with OIDC at $url (Broker: $brokerOrigin, retains refresh token: $retainsToken)", async ({
+        url, brokerOrigin, retainsToken,
+    }) => {
         harness.resetEnv({
             AUTH_SIGNUP_PROVIDERS: "okta",
             AUTH_PROVIDERS_CONFIG_JSON: JSON.stringify([
@@ -76,7 +84,10 @@ describe("connectRoutes (OIDC) refresh token storage (integration)", () => {
                 },
             ]),
             HAPPIER_WEBAPP_URL: "https://app.example.test",
-            HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test",
+            HAPPIER_CANONICAL_SERVER_URL: url,
+            HAPPIER_PUBLIC_SERVER_URL: url,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN: brokerOrigin,
+            HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: brokerOrigin ? "synthetic-broker-submit-token" : undefined,
         });
 
         const seed = new Uint8Array(32).fill(1);
@@ -87,42 +98,50 @@ describe("connectRoutes (OIDC) refresh token storage (integration)", () => {
         connectRoutes(app as any);
         await app.ready();
 
-        const paramsRes = await app.inject({
-            method: "GET",
-            url: `/v1/auth/external/okta/params?publicKey=${encodeURIComponent(publicKey)}`,
-        });
-        expect(paramsRes.statusCode).toBe(200);
-        const paramsUrl = new URL((paramsRes.json() as { url: string }).url);
+        async function signIn() {
+            const paramsRes = await app.inject({
+                method: "GET",
+                url: `/v1/auth/external/okta/params?publicKey=${encodeURIComponent(publicKey)}`,
+            });
+            expect(paramsRes.statusCode).toBe(200);
+            const paramsUrl = new URL((paramsRes.json() as { url: string }).url);
+            const authRes = await fetch(paramsUrl.toString(), { redirect: "manual" });
+            expect(authRes.status).toBe(302);
 
-        const authRes = await fetch(paramsUrl.toString(), { redirect: "manual" });
-        expect(authRes.status).toBe(302);
-        const location = authRes.headers.get("location");
-        expect(location).toBeTruthy();
+            const callback = new URL(authRes.headers.get("location")!);
+            const callbackRes = await app.inject({ method: "GET", url: `${callback.pathname}${callback.search}` });
+            expect(callbackRes.statusCode).toBe(302);
+            const pending = new URL(callbackRes.headers.location!).searchParams.get("pending");
+            expect(pending).toBeTruthy();
+            const pendingRow = await db.repeatKey.findUniqueOrThrow({ where: { key: pending! } });
 
-        const callback = new URL(location!);
-        const callbackRes = await app.inject({
-            method: "GET",
-            url: `${callback.pathname}${callback.search}`,
-        });
-        expect(callbackRes.statusCode).toBe(302);
-        const redirect = new URL(callbackRes.headers.location as string);
-        const pending = redirect.searchParams.get("pending");
-        expect(pending).toBeTruthy();
+            const finalizeRes = await app.inject({
+                method: "POST",
+                url: "/v1/auth/external/okta/finalize",
+                payload: {
+                    pending,
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
+                },
+            });
+            expect(finalizeRes.statusCode).toBe(200);
+            expect(finalizeRes.json()).toMatchObject({ success: true, token: expect.any(String) });
+            const authenticated = await auth.verifyToken(finalizeRes.json().token);
+            const identity = await db.accountIdentity.findFirstOrThrow({
+                where: { provider: "okta" },
+                select: { accountId: true, providerUserId: true, providerLogin: true, token: true },
+            });
+            expect(authenticated?.userId).toBe(identity.accountId);
+            expect(identity.providerUserId).toBeTruthy();
+            expect(identity.providerLogin).toBeTruthy();
+            expect.soft(Boolean(identity.token)).toBe(retainsToken);
+            expect.soft(Boolean(JSON.parse(pendingRow.value).refreshTokenEnc)).toBe(retainsToken);
+            return identity.accountId;
+        }
 
-
-        const finalizeRes = await app.inject({
-            method: "POST",
-            url: "/v1/auth/external/okta/finalize",
-            payload: {
-                pending,
-                ...(await signExternalOAuthFinalize({ providerId: "okta", pending: pending!, signingKeyPair: kp })),
-            },
-        });
-        expect(finalizeRes.statusCode).toBe(200);
-
-        const identity = await db.accountIdentity.findFirst({ where: { provider: "okta" }, select: { token: true } });
-        expect(identity).toBeTruthy();
-        expect(identity?.token).toBeTruthy();
+        const accountId = await signIn();
+        expect(await signIn()).toBe(accountId);
+        expect(await db.accountIdentity.count({ where: { provider: "okta" } })).toBe(1);
 
         await app.close();
     });

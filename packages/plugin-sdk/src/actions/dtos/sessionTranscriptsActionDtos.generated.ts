@@ -3,7 +3,7 @@
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_0da64156511cae1a, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_25dd7b6d31302699, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_358f1085dcf94441, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_7ee2ffbd7ed72a2e, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_908f1652d2999d57, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a1cdc4073ff63468, ActionDtoShape_a72513205e583987, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_018437f8f05070dd, ActionDtoShape_0568c59e0ae71731, ActionDtoShape_11574700c7eb01af, ActionDtoShape_117d6137ce55c4ec, ActionDtoShape_12bbfd990caac010, ActionDtoShape_1eb71fe3d50135eb, ActionDtoShape_2671802692acc1d9, ActionDtoShape_2fe6006562f0c18f, ActionDtoShape_3325621bb5e693ff, ActionDtoShape_3e00d61ead5141ee, ActionDtoShape_442ce1a90e0f3366, ActionDtoShape_52467d7b20d3d268, ActionDtoShape_679bc43f11196ece, ActionDtoShape_731723e8c29b7659, ActionDtoShape_7d917989e67547d1, ActionDtoShape_86f6cda7f3ea380c, ActionDtoShape_8ff43e0e44977d01, ActionDtoShape_9460ef8b4ec81f44, ActionDtoShape_9bd52cb8774da89a, ActionDtoShape_a40bbb5e25528a87, ActionDtoShape_a72513205e583987, ActionDtoShape_c5f96bee3698cc1d, ActionDtoShape_cbfa97b8aa3d1361, ActionDtoShape_da872101393cd06a, ActionDtoShape_e9e9c992468c1793, ActionDtoShape_f34f01cf94ab096f, ActionDtoShape_f75945dfd74794eb } from './pluginActionDtoShapes.generated.js';
 import type { SessionTargetV1 } from './pluginActionDtoSupport.generated.js';
 
 export type SessionTranscriptsActionInputById = {
@@ -11,6 +11,7 @@ export type SessionTranscriptsActionInputById = {
         sessionId: SessionTargetV1<true>;
         localId: string;
         projection?: 'reply' | undefined;
+        timeoutSeconds?: number | undefined;
     };
     readonly "session.transcript.get": {
         sessionId: string;
@@ -102,7 +103,7 @@ export type SessionTranscriptsActionResultById = {
         reply: {
             v: 1;
             status: 'available';
-            progress: ActionDtoShape_358f1085dcf94441;
+            progress: ActionDtoShape_a40bbb5e25528a87;
             verifiedPersonQuestion?: true | undefined;
             recipient?: ActionDtoShape_731723e8c29b7659;
             returnRecipient?: ActionDtoShape_731723e8c29b7659;
@@ -127,7 +128,7 @@ export type SessionTranscriptsActionResultById = {
         } | {
             kind: 'failed';
             message: string;
-            runtimeIssueV1?: ActionDtoShape_7ee2ffbd7ed72a2e;
+            runtimeIssueV1?: ActionDtoShape_f75945dfd74794eb;
             usage?: ActionDtoShape_1eb71fe3d50135eb;
         } | {
             kind: 'final_text';
@@ -196,26 +197,26 @@ export type SessionTranscriptsActionResultById = {
                 t: 'plain';
                 v: Record<string, JsonValue>;
             };
-            localId?: null | string | undefined;
-            sidechainId?: null | string | undefined;
-            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
             attentionImpact?: ActionDtoShape_12bbfd990caac010;
             reactions?: ActionDtoShape_e9e9c992468c1793;
             toolOutputAvailability?: ActionDtoShape_f34f01cf94ab096f;
             toolOutputPart?: ActionDtoShape_8ff43e0e44977d01;
-            updatedAt?: number | undefined;
             sourceCreatedAt?: number | undefined;
             sourceUpdatedAt?: number | undefined;
             transcriptObservationProvenance?: ActionDtoShape_11574700c7eb01af;
             surfaceItemReference?: ActionDtoShape_117d6137ce55c4ec;
             deliveryResolution?: ActionDtoShape_da872101393cd06a;
             reactionWithdrawn?: true | undefined;
-            notDelivered?: ActionDtoShape_25dd7b6d31302699;
+            notDelivered?: ActionDtoShape_c5f96bee3698cc1d;
             pendingOwnsTranscript?: true | undefined;
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_a1cdc4073ff63468;
+            inputAdmissionReceipt?: ActionDtoShape_52467d7b20d3d268;
+            localId?: null | string | undefined;
+            sidechainId?: null | string | undefined;
+            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
+            updatedAt?: number | undefined;
             openFailure?: undefined;
         } | {
             id: string;
@@ -226,26 +227,26 @@ export type SessionTranscriptsActionResultById = {
                 v: null;
             };
             openFailure: 'corrupt_or_unopenable' | 'mode_mismatch';
-            localId?: null | string | undefined;
-            sidechainId?: null | string | undefined;
-            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
             attentionImpact?: ActionDtoShape_12bbfd990caac010;
             reactions?: ActionDtoShape_e9e9c992468c1793;
             toolOutputAvailability?: ActionDtoShape_f34f01cf94ab096f;
             toolOutputPart?: ActionDtoShape_8ff43e0e44977d01;
-            updatedAt?: number | undefined;
             sourceCreatedAt?: number | undefined;
             sourceUpdatedAt?: number | undefined;
             transcriptObservationProvenance?: ActionDtoShape_11574700c7eb01af;
             surfaceItemReference?: ActionDtoShape_117d6137ce55c4ec;
             deliveryResolution?: ActionDtoShape_da872101393cd06a;
             reactionWithdrawn?: true | undefined;
-            notDelivered?: ActionDtoShape_25dd7b6d31302699;
+            notDelivered?: ActionDtoShape_c5f96bee3698cc1d;
             pendingOwnsTranscript?: true | undefined;
             followDeliveryProjection?: ActionDtoShape_cbfa97b8aa3d1361;
             messageActionReference?: ActionDtoShape_3e00d61ead5141ee;
             accountActor?: ActionDtoShape_9460ef8b4ec81f44;
-            inputAdmissionReceipt?: ActionDtoShape_a1cdc4073ff63468;
+            inputAdmissionReceipt?: ActionDtoShape_52467d7b20d3d268;
+            localId?: null | string | undefined;
+            sidechainId?: null | string | undefined;
+            messageRole?: 'agent' | 'event' | 'unknown' | 'user' | null | undefined;
+            updatedAt?: number | undefined;
         })[];
         nextCursor: null | string;
         truncated: boolean;
@@ -267,6 +268,8 @@ export type SessionTranscriptsActionResultById = {
                 agentPresentation?: undefined | {
                     agentId: string;
                     label?: string | undefined;
+                    modelId?: string | undefined;
+                    permissionMode?: 'acceptEdits' | 'bypassPermissions' | 'default' | 'plan' | 'read-only' | 'safe-yolo' | 'yolo' | undefined;
                 };
                 modelChoiceByOwner?: true | undefined;
                 externalSessionOperationPresentationV1?: undefined | ActionDtoShape_679bc43f11196ece;
@@ -291,11 +294,11 @@ export type SessionTranscriptsActionResultById = {
                     requests: Record<string, {
                         tool: 'Happier Action confirmation';
                         kind: 'user_action';
-                        arguments: ActionDtoShape_908f1652d2999d57;
+                        arguments: ActionDtoShape_0568c59e0ae71731;
                         createdAt: number;
                         turnId: string;
                         source: 'happier_action';
-                        responseTarget: ActionDtoShape_0da64156511cae1a;
+                        responseTarget: ActionDtoShape_86f6cda7f3ea380c;
                         sidechainId?: string | undefined;
                         permissionResponseClaimV1?: undefined | {
                             version: 1;
@@ -309,14 +312,14 @@ export type SessionTranscriptsActionResultById = {
                     completedRequests: Record<string, {
                         tool: 'Happier Action confirmation';
                         kind: 'user_action';
-                        arguments: ActionDtoShape_908f1652d2999d57;
+                        arguments: ActionDtoShape_0568c59e0ae71731;
                         createdAt: number;
                         completedAt: number;
                         status: 'approved' | 'canceled' | 'denied';
                         decision: 'abort' | 'approved' | 'denied';
                         turnId: string;
                         source: 'happier_action';
-                        responseTarget: ActionDtoShape_0da64156511cae1a;
+                        responseTarget: ActionDtoShape_86f6cda7f3ea380c;
                         reason?: string | undefined;
                         sidechainId?: string | undefined;
                         permissionDecisionActorV1?: undefined | ActionDtoShape_a72513205e583987;
@@ -371,6 +374,7 @@ export type SessionTranscriptsActionResultById = {
                     phase: 'retrying';
                     reason: 'authentication_required' | 'connection_failed' | 'rate_limited' | 'server_error' | 'unknown';
                     attempt?: number | undefined;
+                    nextRetryAtMs?: number | undefined;
                 };
                 teamShareStatementV1?: undefined | {
                     v: 1;
@@ -381,6 +385,7 @@ export type SessionTranscriptsActionResultById = {
                     v: 1;
                     publicKey: string;
                 };
+                projectSourceId?: string | undefined;
                 usageLimitWaitV1?: undefined | {
                     status: 'armed' | 'checking' | 'paused' | 'waiting';
                     resetAtMs: null | number;

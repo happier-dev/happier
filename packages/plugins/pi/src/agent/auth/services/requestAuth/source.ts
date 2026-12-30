@@ -306,6 +306,11 @@ function classifyFailure(structured, exact) {
   return structured || exact;
 }
 
+function readEpochSecondsResetAtMs(seconds) {
+  const millis = seconds * 1000;
+  return seconds > 0 && Number.isSafeInteger(millis) ? millis : undefined;
+}
+
 function readCodexRetryAfterMs(headers) {
   const value = new Headers(headers).get("retry-after");
   if (!value) return undefined;
@@ -404,9 +409,8 @@ function wrapProviderStream(providerId, purpose, baseStream) {
                   try {
                     const body = await upstream.clone().json();
                     const epochSeconds = body?.error?.resets_at;
-                    if (typeof epochSeconds === "number" && epochSeconds > 0
-                        && Number.isSafeInteger(epochSeconds * 1000)) {
-                      resetAtMs = epochSeconds * 1000;
+                    if (typeof epochSeconds === "number") {
+                      resetAtMs = readEpochSecondsResetAtMs(epochSeconds);
                     }
                   } catch {
                     // Let Pi handle the original response and report its status.
@@ -452,9 +456,38 @@ function wrapProviderStream(providerId, purpose, baseStream) {
           )
             ? structuredTerminal
             : null;
+          const refusal = PROVIDER_LIMIT_EVIDENCE.anthropicSubscriptionRefusal;
+          const subscriptionHeaders = providerId === "anthropic" && observedStatus === refusal.status
+            ? new Headers(response.headers) : null;
+          const subscriptionRefusal = !responseEventEscaped
+            && subscriptionHeaders?.get(refusal.header) === refusal.rejected;
+          if (subscriptionRefusal) {
+            resetAtMs = readEpochSecondsResetAtMs(Number(subscriptionHeaders.get(refusal.resetHeader)));
+            const envelope = readStructuredTerminalEnvelope(terminalError.error.errorMessage);
+            terminalError = {
+              ...terminalError,
+              error: {
+                ...terminalError.error,
+                // Pi's transient retry matches text. Give Happier the structured refusal so
+                // the existing connected-account owner can recover the turn.
+                errorMessage: "Provider request failed without a safe automatic continuation.",
+                happierRequestAuthProviderDiagnostic: JSON.stringify({
+                  status: observedStatus,
+                  headers: { [refusal.header]: refusal.rejected },
+                  resetAtMs,
+                  error: envelope?.providerError,
+                }),
+              },
+            };
+          }
           const exact = parseExactTerminalEvidence(providerId, terminalError);
           const structuredFailure =
-            matchedStructuredTerminal?.failure
+            (subscriptionRefusal ? {
+              category: refusal.category,
+              quotaScope: refusal.quotaScope,
+              evidenceSource: { kind: "structured" },
+            } : null)
+            || matchedStructuredTerminal?.failure
             || structuredResponseFailure
             || null;
           const structuredHttpStatus =
@@ -470,15 +503,32 @@ function wrapProviderStream(providerId, purpose, baseStream) {
             && !responseEventEscaped
             && hasReportableEvidence
           ) {
+            if (providerId === "openai-codex" && failure === exact && resetAtMs !== undefined) {
+              // Pi's message rounds the reset. Keep it alongside the vendor's exact timestamp.
+              terminalError = {
+                ...terminalError,
+                error: {
+                  ...terminalError.error,
+                  happierRequestAuthProviderDiagnostic: JSON.stringify({
+                    status: observedStatus,
+                    message: terminalError.error.errorMessage,
+                    resetAtMs,
+                  }),
+                },
+              };
+            }
             try {
               outcome = await reportFailure(
                 failure,
                 structuredHttpStatus ?? failure.httpStatus ?? null,
                 material,
                 options.signal,
-                providerId === "openai-codex" && observedStatus === 429
-                  ? { resetAtMs, retryAfterMs: readCodexRetryAfterMs(response.headers) }
-                  : {},
+                {
+                  resetAtMs,
+                  ...(providerId === "openai-codex" && observedStatus === 429
+                    ? { retryAfterMs: readCodexRetryAfterMs(response.headers) }
+                    : {}),
+                },
               );
             } catch {
               // Preserve the exact upstream terminal failure when reporting is unavailable.

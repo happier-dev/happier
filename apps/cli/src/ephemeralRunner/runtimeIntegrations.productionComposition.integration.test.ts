@@ -14,6 +14,7 @@ import { resolveRunnerMcpMaterialV1 } from '@happier-dev/protocol/ephemeralRunne
 import { runnerArtifactTargetForPlatform } from '@happier-dev/protocol/ephemeralRunner/runnerArtifact';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1, SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
 import tweetnacl from 'tweetnacl';
@@ -302,6 +303,7 @@ export const sampleAgentRuntimeFactory = () => ({
         },
         async dispose() {
           globalThis.__HAPPIER_RUNNER_PRODUCTION_TEST_EVENTS__?.push('dispose');
+          await globalThis.__HAPPIER_RUNNER_PRODUCTION_TEST_DISPOSE__?.();
           listener = null;
         },
         sessionId: request.sessionId,
@@ -326,6 +328,10 @@ describe('production Ephemeral Runner composition', () => {
     const root = await mkdtemp(join(tmpdir(), 'happier-runner-production-composition-'));
     const agentEvents: string[] = [];
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_EVENTS__', agentEvents);
+    const firstDispose = Promise.withResolvers<void>();
+    const failFirstDispose = vi.fn(async () => {});
+    if (mode === 'e2ee') failFirstDispose.mockImplementationOnce(() => firstDispose.promise);
+    vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_DISPOSE__', failFirstDispose);
     let endTurn!: () => void;
     vi.stubGlobal('__HAPPIER_RUNNER_PRODUCTION_TEST_TURN_END__', new Promise<void>((resolve) => { endTurn = resolve; }));
     const agentWorkingDirectories: string[] = [];
@@ -947,13 +953,35 @@ describe('production Ephemeral Runner composition', () => {
         ownerActivityDelivery: 'home_required',
       });
 
-      await Promise.race([
-        runtime.stop(),
-        new Promise<never>((_resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('Runner production stop did not settle')), 10_000);
-          timer.unref?.();
-        }),
-      ]);
+      if (mode === 'e2ee') {
+        const requestStop = async (callId: string) => {
+          const method = `machine-1:${RPC_METHODS.STOP_SESSION}`;
+          const params = await socketRpcCodec.encodeParams(rpcContent, { sessionId: 'session-1' }, { method, callId });
+          const reply = await new Promise<unknown>((resolve) => {
+            machineSocket.trigger(SOCKET_RPC_EVENTS.REQUEST, {
+              method,
+              params,
+              authorization: { kind: 'session.write', sessionId: 'session-1' },
+            }, resolve);
+          });
+          return StopSessionResultSchema.parse(await socketRpcCodec.decodeResult(rpcContent, { ok: true, result: reply }, callId));
+        };
+
+        // Both replies must arrive while Agent disposal is still pending.
+        await expect(Promise.all([requestStop('b'.repeat(32)), requestStop('c'.repeat(32))])).resolves.toEqual([
+          { status: 'requested' },
+          { status: 'requested' },
+        ]);
+        await vi.waitFor(() => expect(failFirstDispose).toHaveBeenCalledOnce());
+        const firstStop = expect(runtime.stop()).rejects.toThrow('agent disposal failed once');
+        firstDispose.reject(new Error('agent disposal failed once'));
+        await firstStop;
+
+        await expect(requestStop('d'.repeat(32))).resolves.toEqual({ status: 'requested' });
+        await vi.waitFor(() => expect(failFirstDispose).toHaveBeenCalledTimes(2));
+      } else {
+        await runtime.stop();
+      }
       await expect(Promise.race([
         runtime.terminal,
         new Promise<never>((_resolve, reject) => {
@@ -968,6 +996,7 @@ describe('production Ephemeral Runner composition', () => {
       expect(boundary.nativeEndpointShutdown).toHaveBeenCalledOnce();
       expect(agentEvents).toContain('dispose');
     } finally {
+      firstDispose.resolve();
       controller.abort();
       await Promise.race([
         runtime?.stop().catch(() => undefined) ?? Promise.resolve(),

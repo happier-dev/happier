@@ -427,6 +427,19 @@ describe('session runner restart op', () => {
         await expect(restartCases[0][1]()).resolves.toMatchObject({ ok: true, status: 'restarted' });
     });
 
+    it('keeps the Home Machine refusal when a different runner is already current', async () => {
+        const refusal = { ok: false as const, error: 'RPC target unavailable', errorCode: 'target_unavailable',
+            effectAttempted: false,
+            failureCause: { phase: 'rpc.admission.machine', errorClass: 'Error', errorCode: 'machine_unavailable', httpStatus: null },
+            machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
+        boundary.setRpcAckResponder(async request => request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART
+            ? refusal : { ok: true, result: statusResponse() });
+        await expect(restartCases[0][1]()).resolves.toMatchObject({
+            ok: false, status: 'partial_failure', diagnostics: { errorCode: 'target_unavailable' },
+        });
+        expect(boundary.requests.map(request => request.method)).toEqual([RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART]);
+    });
+
     it('reconciles with a supported older daemon aggregate when V2 status is unavailable', async () => {
         response = method => method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART
             ? { ok: false, status: 'runner_identity_changed', sessionId: 's1' }

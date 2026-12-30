@@ -89,7 +89,7 @@ function RunWorkflowFormBody({
   const cancel = onCancel === undefined ? null : (
     <Button variant="secondary" title={t('happier.plugin-ui.form.cancel', 'Cancel')} onPress={onCancel} />
   );
-  const notice =
+  const dispatchNotice =
     result && result.kind !== 'confirmed' ? (
       result.kind === 'accepted' ? (
         <Text
@@ -112,7 +112,8 @@ function RunWorkflowFormBody({
           })}
         />
       )
-    ) : readStatus.snapshot?.failure ? (
+    ) : null;
+  const readNotice = readStatus.snapshot?.failure ? (
       <ForgeCiStateNotice
         presentation={draft === null ? "surface" : "banner"}
         about={about}
@@ -125,13 +126,14 @@ function RunWorkflowFormBody({
       />
     ) : null;
 
-  if (open === false) return <Stack gap="medium">{refPicker}{notice}</Stack>;
+  if (open === false) return <Stack gap="medium">{refPicker}{dispatchNotice}{readNotice}</Stack>;
 
   if (draft === null) {
     return (
       <Stack gap="medium" {...(testID === undefined ? {} : { testID })}>
         {refPicker}
-        {notice ?? (
+        {dispatchNotice}
+        {readNotice ?? (
           <LoadingState
             title={t(
               'forgeCi.trigger.loading',
@@ -154,7 +156,7 @@ function RunWorkflowFormBody({
       onRun={run}
       busy={sending}
       disabled={ci.adapter === null || current === null}
-      notice={notice}
+      notice={<>{dispatchNotice}{readNotice}</>}
       {...(onCancel === undefined ? {} : { onCancel })}
       {...(testID === undefined ? {} : { testID })}
     />

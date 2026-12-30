@@ -13,7 +13,7 @@ import { Deferred } from '@/components/ui/forms/Deferred';
 import { Text } from '@/components/ui/text/Text';
 import { useSessionExternalSessionRuntime } from '@/components/sessions/model/useSessionExternalSessionRuntime';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { useSessionRunningExecutionRuns } from '@/hooks/session/useSessionRunningExecutionRuns';
+import { useSessionFinishedExecutionRuns, useSessionRunningExecutionRuns } from '@/hooks/session/useSessionRunningExecutionRuns';
 import type { Message } from "@happier-dev/session-core/messages";
 import {
     deriveAutoRecipientFromFocusedToolTranscript,
@@ -142,7 +142,9 @@ function ToolCallDetailsView(props: Readonly<{
     showComposer: boolean | 'host';
     bottomCleared: boolean;
     recipientOverride?: ParticipantRecipientV1;
+    pendingRunTurnInFlight?: boolean;
     header?: React.ComponentProps<typeof ToolFullView>['header'];
+    transcriptActivity?: React.ComponentProps<typeof ToolFullView>['transcriptActivity'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) {
     const ownerMetadata = readSessionOwnerMetadataView(props.session);
@@ -170,12 +172,17 @@ function ToolCallDetailsView(props: Readonly<{
     const executionRunPollingRefreshKey = React.useMemo(() => {
         return deriveExecutionRunPollingRefreshKey(committedMessages);
     }, [committedMessages]);
-    const runningExecutionRuns = useSessionRunningExecutionRuns({
+    const executionRunRoster = {
         sessionId: props.sessionId,
         serverId: props.session.serverId,
         enabled: executionRunPollingEnabled,
-        refreshKey: executionRunPollingRefreshKey,
-    });
+    };
+    const runningExecutionRuns = useSessionRunningExecutionRuns({ ...executionRunRoster, refreshKey: executionRunPollingRefreshKey });
+    const finishedExecutionRuns = useSessionFinishedExecutionRuns(executionRunRoster);
+    const listedExecutionRuns = React.useMemo(
+        () => finishedExecutionRuns.length ? [...runningExecutionRuns, ...finishedExecutionRuns] : runningExecutionRuns,
+        [runningExecutionRuns, finishedExecutionRuns],
+    );
     const externalSessionRuntime = useSessionExternalSessionRuntime({
         sessionId: props.sessionId,
         metadata: ownerMetadata,
@@ -194,10 +201,10 @@ function ToolCallDetailsView(props: Readonly<{
             accountScope,
             session: props.session,
             messages: committedMessages,
-            activeExecutionRuns: runningExecutionRuns,
+            activeExecutionRuns: listedExecutionRuns,
             canControlExecutionRuns,
         });
-    }, [accountScope, canControlExecutionRuns, committedMessages, props.session, runningExecutionRuns]);
+    }, [accountScope, canControlExecutionRuns, committedMessages, props.session, listedExecutionRuns]);
 
     const inferredRecipient = React.useMemo(() => {
         if (!canShowComposer) return null;
@@ -206,11 +213,11 @@ function ToolCallDetailsView(props: Readonly<{
             session: props.session,
             tool: focusedTool,
             messages: committedMessages,
-            activeExecutionRuns: runningExecutionRuns,
+            activeExecutionRuns: listedExecutionRuns,
             focusedMessages: props.message.children,
             canControlExecutionRuns,
         });
-    }, [accountScope, canControlExecutionRuns, canShowComposer, committedMessages, focusedTool, props.message.children, props.session, runningExecutionRuns]);
+    }, [accountScope, canControlExecutionRuns, canShowComposer, committedMessages, focusedTool, props.message.children, props.session, listedExecutionRuns]);
 
     // A mounted Run Details surface already has an exact, server-loaded Run
     // identity. It must not re-infer (and potentially retarget) that destination
@@ -224,9 +231,9 @@ function ToolCallDetailsView(props: Readonly<{
             tool: focusedTool,
             messages: committedMessages,
             focusedMessages: props.message.children,
-            activeExecutionRuns: runningExecutionRuns,
+            activeExecutionRuns: listedExecutionRuns,
         });
-    }, [accountScope, committedMessages, focusedTool, props.message.children, props.session, runningExecutionRuns]);
+    }, [accountScope, committedMessages, focusedTool, props.message.children, props.session, listedExecutionRuns]);
 
     const participantTargets = React.useMemo(() => {
         return props.recipientOverride
@@ -254,7 +261,7 @@ function ToolCallDetailsView(props: Readonly<{
             : undefined),
         [autoRecipient],
     );
-    const targetPending = useSessionPendingMessages(props.sessionId, executionRunRecipient);
+    const targetPending = useSessionPendingMessages(props.sessionId, executionRunRecipient, accountScope);
 
     const composer = shouldShowComposer ? (
         <SessionParticipantComposer
@@ -286,6 +293,9 @@ function ToolCallDetailsView(props: Readonly<{
                 pendingMessages={executionRunRecipient ? targetPending.messages : null}
                 discardedMessages={executionRunRecipient ? targetPending.discarded : null}
                 pendingRecipient={executionRunRecipient}
+                pendingRunTurnInFlight={props.recipientOverride ? props.pendingRunTurnInFlight
+                    : runningExecutionRuns.find(run => run.runId === executionRunRecipient?.runId)?.turnInFlight ?? undefined}
+                transcriptActivity={props.transcriptActivity}
                 header={props.header}
                 declinedApproval={props.declinedApproval}
             />
@@ -305,18 +315,19 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
     /** The page around this one already keeps the bottom clear. */
     bottomCleared?: boolean;
     recipientOverride?: ParticipantRecipientV1;
+    pendingRunTurnInFlight?: boolean;
     /** What scrolls above the conversation: the tool-details page's own header, or a phone Run page's choices. */
     header?: React.ComponentProps<typeof ToolFullView>['header'];
+    transcriptActivity?: React.ComponentProps<typeof ToolFullView>['transcriptActivity'];
     declinedApproval?: DeclinedApprovalDisposition | null;
 }>) => {
     const { theme } = useUnistyles();
     const styles = React.useMemo(() => createSessionMessageDetailsStyles(theme), [theme]);
     const { machineReachability, machinePower } = useSessionMachineReachability(props.sessionId, props.session.serverId);
-    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({
-        access: props.session.access,
-        active: props.session.active,
-        presence: props.session.presence,
-    }, machineReachability, machinePower?.word), [machinePower?.word, machineReachability, props.session.access, props.session.active, props.session.presence]);
+    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession(
+        props.session, machineReachability, machinePower?.word),
+    [props.session.access, props.session.active, props.session.presence, props.session.archivedAt, props.session.metadata,
+        props.session.ownerMetadataView, props.session.historicalContentReadOnly, props.session.latestTurnStatus, props.session.lastRuntimeIssue, machineReachability, machinePower?.word]);
 
     return (
         <AppSessionTranscriptSourceProvider sessionId={props.sessionId} serverId={props.session.serverId} interaction={interaction}>
@@ -331,6 +342,8 @@ export const SessionMessageDetailsView = React.memo((props: Readonly<{
                         showComposer={props.showComposer ?? true}
                         bottomCleared={props.bottomCleared === true}
                         recipientOverride={props.recipientOverride}
+                        pendingRunTurnInFlight={props.pendingRunTurnInFlight}
+                        transcriptActivity={props.transcriptActivity}
                         header={props.header}
                         declinedApproval={props.declinedApproval}
                     />

@@ -70,7 +70,7 @@ import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { VoiceMarkArt } from '@/components/voice/presence/VoiceMark';
-import { useHappierVoiceMinutes, useHappierVoicePlanName } from '@/voice/minutes/happierVoiceMinutes';
+import { formatHappierVoiceDuration, useHappierVoiceMinutes, useHappierVoicePlanName } from '@/voice/minutes/happierVoiceMinutes';
 import { VoiceProcessingLine } from '@/voice/settings/panels/VoiceProcessingLine';
 import { showHappierVoiceMinutesSheet } from '@/voice/minutes/showHappierVoiceMinutesSheet';
 
@@ -395,18 +395,18 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
   const hostedOffered = engineOptions.some((option) => option.id === 'hosted');
   const hostedPresented = useLayoutPresentationActive() && hostedOffered;
   const minutes = useHappierVoiceMinutes(hostedPresented);
-  const usesPlanName = minutes !== null && minutes.sessionLimitMinutes === undefined
-    && (minutes.leftMinutes === 0 || minutes.monthlyLeftMinutes > 0);
+  const usesPlanName = minutes !== null && minutes.sessionLimitSeconds === undefined
+    && (minutes.remainingSeconds === 0 || (minutes.month?.remainingSeconds ?? 0) > 0);
   const planName = useHappierVoicePlanName(hostedPresented && usesPlanName);
   const planIncludesVoice = useAccountPlanValue(selectPlanIncludesVoice);
-  const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitMinutes !== undefined || minutes.leftMinutes > 0;
+  const hostedHasMinutes = minutes === null ? null : minutes.sessionLimitSeconds !== undefined || minutes.remainingSeconds > 0;
   let hostedSubtitle = t('settingsVoice.pages.minutes.managed');
-  if (minutes?.sessionLimitMinutes !== undefined) {
-    hostedSubtitle = t('settingsVoice.pages.minutes.perConversation', { minutes: minutes.sessionLimitMinutes });
-  } else if (minutes && minutes.leftMinutes > 0) {
-    hostedSubtitle = planName && planIncludesVoice && minutes.monthlyLeftMinutes > 0
+  if (minutes?.sessionLimitSeconds !== undefined) {
+    hostedSubtitle = t('settingsVoice.pages.minutes.perConversation', { duration: formatHappierVoiceDuration(minutes.sessionLimitSeconds) });
+  } else if (minutes && minutes.remainingSeconds > 0) {
+    hostedSubtitle = planName && planIncludesVoice && (minutes.month?.remainingSeconds ?? 0) > 0
       ? t('settingsVoice.pages.minutes.includedWith', { plan: planName })
-      : t('settingsVoice.pages.minutes.minLeft', { minutes: minutes.leftMinutes });
+      : t('settingsVoice.pages.minutes.minLeft', { duration: formatHappierVoiceDuration(minutes.remainingSeconds) });
   } else if (minutes && planName !== null) {
     hostedSubtitle = t('settingsVoice.pages.minutes.noMinutesManaged', { plan: planName });
   }
@@ -527,7 +527,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
       </SettingAnchor>
       </SettingAnchor>
 
-      <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
+      {pipelineStt.providerId !== 'hosted' ? <ItemGroup title={t('settingsVoice.pages.dictation.languageTitle')}>
         <SettingAnchor setting={VOICE_DICTATION_SETTINGS.settings.language}>
           <DropdownMenu
             open={openMenu === 'language'}
@@ -587,7 +587,7 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
             }}
           />
         </SettingAnchor>
-      </ItemGroup>
+      </ItemGroup> : null}
 
       <ItemGroup title={t('settingsVoice.pages.dictation.relatedTitle')}>
         <Item

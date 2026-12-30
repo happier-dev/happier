@@ -5,7 +5,7 @@ import type { SessionHandoffWorkspaceCaptureRequestV3 } from '@happier-dev/proto
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createRpcCallError, isRpcError, isRpcMachineAdmissionUnavailable, isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readMachineRpcFailureReply } from '@happier-dev/protocol/rpcErrors';
 
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffControllerV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareExternalActionHandoffPreflightAuthorization, type ExternalActionHandoffAuthorizationRefusalReason,
   type ExternalActionMachineRequestSigningKey } from '@/api/externalActionExecutionAuthorization';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -69,9 +69,10 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
         const boundary = deps.authorization;
         const signer = boundary?.readSourceInstallation();
         const admission = root.binding.handoffAdmission;
-        if (!boundary || !signer || !admission || admission.sessionId !== input.request.sessionId
+        const controller = admission && readExternalActionHandoffControllerV1(admission);
+        if (!boundary || !signer || !admission || !controller || admission.sessionId !== input.request.sessionId
           || admission.sourceMachineId !== input.request.sourceMachineId || admission.targetMachineId !== input.request.targetMachineId
-          || signer.machineId !== admission.sourceMachineId || signer.installationId !== admission.sourceInstallationId
+          || signer.machineId !== controller.machineId || signer.installationId !== controller.installationId
           || ![admission.sourceMachineId, admission.targetMachineId].includes(input.machineId)
           || input.method !== RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET && input.machineId !== admission.targetMachineId) return sessionControlUnavailable('session.handoff.preflight.admission');
         let childRefusal: ExternalActionHandoffAuthorizationRefusalReason = 'construction_failed';

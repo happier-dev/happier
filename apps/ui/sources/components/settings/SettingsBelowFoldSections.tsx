@@ -115,7 +115,7 @@ export const SettingsBelowFoldSections = React.memo(function SettingsBelowFoldSe
     return (
         <>
             {props.stage >= 3 ? (
-                <SettingsDeveloperSection devModeEnabled={props.devModeEnabled} router={props.router} />
+                <SettingsDeveloperSection router={props.router} />
             ) : null}
             {props.stage >= 4 ? (
                 <SettingsAboutSection

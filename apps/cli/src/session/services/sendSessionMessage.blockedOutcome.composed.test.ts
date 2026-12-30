@@ -5,8 +5,11 @@ import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecut
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { deriveWorkflowSessionInputLocalIdV2, SessionInputAuthorityV2Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { classifyWorkflowSessionInputResult, observeWorkflowSessionInputResult } from '@/daemon/workflows/stepExecution';
+import { projectWorkflowSessionReviewResult } from '@/daemon/workflows/reviewSessionStep';
 import { SessionTurnPublicationRejectedError } from '@/api/session/client/transport/mutations/deliverSessionTurnMutation';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createLocalMachineActionTransportFixture } from '@/testkit/apiMachineTransport';
@@ -25,6 +28,96 @@ vi.mock('@/api/session/sockets', () => sockets);
 
 describe('Send preserves the effect uncertainty of blocked accepted input', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('waits for the accepted reviewer turn and projects its host startup failure', async () => {
+    const app = fastify();
+    const origin = 'http://review-host-outcome.test';
+    const sessionId = 'c123456789012345678901234';
+    const workflowInvocation = { runId: 'review-workflow', invocationRecordId: 'review-invocation' };
+    const workflow = { purpose: 'invocation' as const, ...workflowInvocation };
+    const localId = deriveWorkflowSessionInputLocalIdV2(workflow);
+    const turnId = 'reviewer-turn';
+    const sessionPath = `/v2/sessions/${sessionId}`;
+    const credentials = { token: 'requester', encryption: null };
+    const issue: SessionRuntimeIssueV1 = {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+      code: 'agent_startup_transport_failed', occurredAt: 3,
+      failureCause: { code: 'agent_startup_transport_failed', phase: 'client_start',
+        failureReason: 'unclassified_provider_error', providerErrorCode: 47 },
+    };
+    let hostFailed = false;
+    let failureOnReply = false;
+    let activeTurnObserved: (() => void) | undefined;
+    const socket = createApiSessionSocketStub();
+    sockets.createSessionScopedSocketConnection.mockImplementation(() => ({ socket, transport: createSocketTransportAdapter(socket) }));
+    app.get('/v1/account/encryption/currentness', async () => ({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 }));
+    app.get(sessionPath, async () => ({ session: createSessionRecordFixture({
+      id: sessionId, active: true, encryptionMode: 'plain', dataEncryptionKey: null,
+      metadata: JSON.stringify({ machineId: 'machine-a' }),
+    }) }));
+    app.get(`${sessionPath}/pending`, async () => ({ pending: [] }));
+    app.get(`${sessionPath}/messages/by-local-id/${localId}`, async () => ({ message: {
+      id: 'admitted-reviewer-input', localId, seq: 1, createdAt: 1, updatedAt: 1, sidechainId: null,
+      messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Review the changes' },
+        meta: { happierInputAuthorityV1: SessionInputAuthorityV2Schema.parse({ v: 2, producer: 'workflow',
+          caller: { kind: 'host' }, permission: { admittedPermissionCeiling: 'default', requestedPermissionCeiling: 'default' },
+          workflow: { ...workflow, stepOrdinal: '1', workDepth: 1 },
+        }) },
+      } },
+    } }));
+    app.get(`${sessionPath}/messages/by-local-id/${localId}/reply`, async () => ({
+      v: 1, status: 'available', progress: {
+        v: 1, mode: 'wait', disposition: 'observing', acceptedTurnId: turnId, workflow,
+        outcome: { kind: 'failed', ...(failureOnReply ? { runtimeIssueV1: issue } : {}) },
+      },
+    }));
+    app.get(`/v1/sessions/${sessionId}/turns`, async () => {
+      if (!hostFailed) activeTurnObserved?.();
+      return { v: 1, sessionId, updatedAt: 3, turns: [{
+        turnId, status: hostFailed ? 'failed' : 'in_progress', startedAt: 1, updatedAt: hostFailed ? 3 : 1,
+        workflowInvocation, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] },
+        ...(hostFailed ? { terminalAt: 3, ...(!failureOnReply ? { lastRuntimeIssue: issue } : {}) } : {}),
+      }] };
+    });
+    app.get(`${sessionPath}/messages`, async () => ({ messages: [], hasMore: false }));
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin });
+    try {
+      const observe = (timing: { snapshotAtMs: number } | { signal: AbortSignal }) => runWithServerHttpBaseUrl(origin, () =>
+        observeWorkflowSessionInputResult({ credentials, sessionId, localId, ...timing }));
+      await expect.soft(observe({ snapshotAtMs: Date.now() })).resolves.toMatchObject({ ok: true, result: { kind: 'pending' } });
+      const activeRead = Promise.withResolvers<void>();
+      activeTurnObserved = activeRead.resolve;
+      const controller = new AbortController();
+      const waiting = observe({ signal: controller.signal });
+      try {
+        await Promise.race([activeRead.promise, waiting]);
+        hostFailed = true;
+        socket.trigger('ephemeral', { type: 'session-message-reply-pending-v1', v: 1, sessionId, requestLocalId: localId });
+        await expect.soft(waiting).resolves.toMatchObject({ ok: true, result: { kind: 'failed', runtimeIssueV1: issue } });
+      } finally {
+        controller.abort();
+      }
+      hostFailed = true;
+      for (failureOnReply of [false, true]) {
+        const observed = await observe({ snapshotAtMs: Date.now() });
+        if (!observed.ok) throw new Error(`The reviewer input observation returned ${observed.code}`);
+        const classified = classifyWorkflowSessionInputResult(observed.result, observed.replyOutcome);
+        if (classified.kind !== 'failed') throw new Error(`Expected failed reviewer input, got ${classified.kind}`);
+        const review = projectWorkflowSessionReviewResult({ input: { values: [
+          { reviewRound: { reviewId: 'review', roundOrdinal: 1 } },
+          { kind: 'review_session.v1', reviewerId: 'reviewer' },
+        ] } }, classified);
+        expect.soft(review).toMatchObject({ kind: 'completed', result: { perEngineOutcome: [{
+          outcome: 'failed', errorCode: issue.code, runtimeIssueV1: issue,
+        }] } });
+      }
+    } finally {
+      restore();
+      await app.close();
+    }
+  });
 
   it.each([
     { target: 'session', reason: 'delivery_outcome_uncertain', uncertain: true },
@@ -51,6 +144,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
     { target: 'session', reason: 'runtime_config_blocked', uncertain: false, runtimeConfigBlock: true, runtimeConfigCause: true },
     { target: 'session', reason: 'session_input_target_unavailable', uncertain: false },
     { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false },
+    { target: 'execution_run', reason: 'session_input_target_unavailable', uncertain: false, missingRun: true },
   ] as const)('$target: projects $reason (committed refusal: $committedRefusal, during read: $refusalDuringRead)', async row => {
     const { target, reason, uncertain } = row;
     const inputDeliveryIssue: SessionRuntimeIssueV1 | undefined = 'committedRefusal' in row ? {
@@ -75,6 +169,10 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       code: 'kilo_launch_permission_intent_unverified', occurredAt: 2,
     } : undefined;
     const app = fastify();
+    const missingRunIssue: SessionRuntimeIssueV1 | undefined = 'missingRun' in row ? {
+      v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+      code: 'execution_run_not_found', occurredAt: 2,
+    } : undefined;
     const origin = 'http://send-blocked.test';
     const sessionId = 'c123456789012345678901234';
     const localId = 'ed5e8f72-d963-47f3-90b8-19f6324df8e8';
@@ -109,7 +207,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       }
       if ('earlierBlocked' in row) return { message: null };
       expect(accepted.has(localId)).toBe(true);
-      if ((providerIssue && !('materializedBeforeRefusal' in row)) || 'runtimeConfigBlock' in row) return { message: null };
+      if ((providerIssue && !('materializedBeforeRefusal' in row)) || 'runtimeConfigBlock' in row || missingRunIssue) return { message: null };
       const issue = 'materializedImageRefusal' in row ? providerIssue : inputDeliveryIssue;
       // The incident's user row was already committed when Turn publication
       // failed after native acceptance; a committed row cannot decide effects.
@@ -140,8 +238,8 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       return { ...(recipient ? { recipient } : {}), pending: [{
         localId, status: 'queued', requestedAction: { v: 1, kind: 'send_now' },
         deliveryState: 'blocked', deliveryBlockedReason: reason,
-        ...(configIssue || 'startupBlocked' in row
-          ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: configIssue ?? providerIssue } } : {}),
+        ...(missingRunIssue || configIssue || 'startupBlocked' in row
+          ? { deliveryStatus: { status: 'blocked', reason, runtimeIssueV1: missingRunIssue ?? configIssue ?? providerIssue } } : {}),
       }] };
     });
     await app.ready();
@@ -164,7 +262,11 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
       };
       const sent = 'earlierBlocked' in row ? null : await send(true, localId);
       if (!providerIssue && !('runtimeConfigBlock' in row) && !('earlierBlocked' in row)) expect(sent).toMatchObject({ ok: false, code: 'wait_failed', admissionResult });
-      if (inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row || 'earlierBlocked' in row) {
+      if (missingRunIssue) {
+        expect.soft(sent).toMatchObject({ ok: false, message: expect.stringContaining('This Run'),
+          settlementResult: { status: 'failed', runtimeIssueV1: missingRunIssue } });
+      }
+      if (missingRunIssue || inputDeliveryIssue || providerIssue || 'runtimeConfigBlock' in row || 'earlierBlocked' in row) {
         const credentials = { token: 'requester', encryption: null };
         const deps = createCliActionDeps({
           credentials, token: credentials.token, mode: 'plain', ctx: null, sessionId, serverHttpBaseUrl: origin,
@@ -183,7 +285,7 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
           }),
         });
         const execute = (reply: 'none' | 'wait', inputId: string) => runWithServerHttpBaseUrl(origin, () => executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
-          { sessionId, localId: inputId, message: 'Run pwd', reply, timeoutSeconds: 1, ...('earlierBlocked' in row ? {} : { requestedAction: { v: 1, kind: 'send_now' } }) },
+          { sessionId, localId: inputId, message: 'Run pwd', reply, timeoutSeconds: 1, ...(recipient ? { recipient } : {}), ...('earlierBlocked' in row ? {} : { requestedAction: { v: 1, kind: 'send_now' } }) },
           { surface: 'cli', authority: 'present_user', defaultSessionId: sessionId }));
         const control = await execute('none', 'action-admission-control');
         expect(control, JSON.stringify(control)).toMatchObject({ ok: true, result: {
@@ -192,7 +294,10 @@ describe('Send preserves the effect uncertainty of blocked accepted input', () =
         if (inputDeliveryIssue) expect.soft(sent).toMatchObject({ settlementResult });
         if ('refusalDuringRead' in row) refusalCommitted = false;
         const action = await execute('wait', localId);
-        if ('startupRefusal' in row && !('earlierBlocked' in row)) {
+        if (missingRunIssue) {
+          expect(action).toMatchObject({ ok: false, errorCode: missingRunIssue.code,
+            error: expect.stringContaining('This Run'), details: { runtimeIssueV1: missingRunIssue } });
+        } else if ('startupRefusal' in row && !('earlierBlocked' in row)) {
           expect(action).toMatchObject({ ok: false,
             errorCode: 'startupBlocked' in row ? reason : 'session_input_turn_failed', error: startupReason,
             details: { runtimeIssueV1: providerIssue } });

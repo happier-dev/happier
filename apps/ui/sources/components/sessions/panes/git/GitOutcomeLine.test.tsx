@@ -164,6 +164,20 @@ describe('GitOutcomeLine (Git lab C/S/SX)', () => {
         expect(allText(screen)).toContain('gh auth login');
     });
 
+    it('points SSH key rejection to the SSH key while keeping the Terminal action', async () => {
+        const openTerminal = vi.fn();
+        const screen = await render({
+            operation: { phase: 'needs_input', action: 'push', id: 'auth-ssh', at: 1, message: '', provider: 'GitHub',
+                outcome: { v: 1, kind: 'needs_input', errorCode: 'REMOTE_AUTH_REQUIRED', nextActions: [{ kind: 'authenticate' }],
+                    message: 'git@github.com: Permission denied (publickey).' } },
+            recovery: { openTerminal }, authenticationCommand: 'gh auth login',
+        });
+        expect(allText(screen)).toContain('errors.scmSshKeyRejected');
+        expect(allText(screen)).not.toContain('gh auth login');
+        await screen.pressByTestIdAsync('session-git-outcome-needs_input.action');
+        expect(openTerminal).toHaveBeenCalledOnce();
+    });
+
     it('offers Connect a repository, not a sign-in, when a Project has no repository to push to', async () => {
         const connectRepository = vi.fn();
         const openTerminal = vi.fn();

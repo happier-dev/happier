@@ -295,6 +295,8 @@ export type PluginAgentRuntimeAcpV2 = z.infer<typeof PluginAgentRuntimeAcpV2Sche
 
 export const PluginAgentRuntimeCustomV2Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('custom'),
+  /** The required local executable dependency for Machine setup and readiness. */
+  managedDependency: z.optional(asProtocolZod(PluginContributionLocalIdSchema)),
   /** The same read-only ACP permission preset applies when an Agent factory owns launch. */
   readOnlyPermissionModeConfigOptionId: acpReadOnlyPermissionModeConfigOptionId(),
   /** The Agent's Session factory supports vendor Cloud placement. */
@@ -447,6 +449,8 @@ const PluginAgentCodingPromptBehaviorBlockV1Schema = lazyZodSchema(() => z.stric
 }));
 
 const PluginAgentCodingPromptBehaviorV1Schema = lazyZodSchema(() => z.strictObject({
+  /** A question tool the Agent can expose. Its actual availability is decided by the Agent runtime. */
+  nativeQuestionTool: z.optional(z.literal('AskUserQuestion')),
   blocks: z.array(PluginAgentCodingPromptBehaviorBlockV1Schema).check(z.minLength(1)),
 }));
 

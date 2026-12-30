@@ -369,7 +369,7 @@ describe('createArtifactWithHeaderViaApi', () => {
     expect(added[0]?.title).toBe('Flow');
     expect(added[0]?.rawHeader).toMatchObject({ metadata: { title: 'Flow' } });
   });
-  it('seals a new Review as its Account, and leaves Docs and Designs without that mark', async () => {
+  it('seals a new Review and prompt as their Account, and leaves a Design without that mark', async () => {
     const keyholder = await createArtifactOwnerFixture('personal-review');
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const sealed: Record<string, unknown> = {};
@@ -387,7 +387,7 @@ describe('createArtifactWithHeaderViaApi', () => {
         } });
     }
     expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
-      [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_OTHER_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+      [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_SELF_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
   });
 
   it.each(['plain', 'e2ee'] as const)('refuses a reference-only create in %s before any request can persist missing file bytes', async (mode) => {

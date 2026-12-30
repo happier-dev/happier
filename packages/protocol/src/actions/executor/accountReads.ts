@@ -16,6 +16,7 @@ const otherProject = (read: (input: Readonly<Record<string, unknown>>) => unknow
   return typeof named !== 'string' || !context.defaultSessionProjectIds?.includes(named);
 };
 const otherWorkspace = otherProject(input => readRecord(input.workspace).refId);
+const namesNoReviewSourceSession = namesNo('sourceSessionId');
 const otherDiscussion: ReadAnswer = (input, context) => {
   const origin = context.actionRequestAttributionV1?.origin;
   return origin?.kind !== 'discussion' || input.discussionId !== origin.discussion.discussionId;
@@ -47,7 +48,9 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'media.unsplash.search': false, 'media.unsplash.acquire': false,
   // The Sessions an input names are checked in `sessionListAccess.ts`.
   'session.list': false, 'session.capabilities.get': false, 'session.targets.resolve': false,
-  'reviews.list': namesNo('sourceSessionId'),
+  // Space membership can add Reviews from outside the named Sessions.
+  'reviews.list': input => typeof input.spaceId === 'string'
+    || (namesNoReviewSourceSession(input) && (!Array.isArray(input.sourceSessionIds) || input.sourceSessionIds.length === 0)),
   'workflow.run.list': namesNo('originSessionId', 'targetSessionId', 'underSessionId'),
   'action.operations.list': namesNo('sessionId'),
   'usage.query': input => !Array.isArray(input.queries) || !input.queries.length
@@ -82,7 +85,7 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'sessions.external.operation.status.get': true,
   'machines.vitals.get': true, 'machines.vitals.history.get': true, 'machines.work.summary.get': true, 'machines.runs.list': true,
   'machines.scheduled.list': true, 'machines.scheduled.watch': true, 'machines.localHistory.status.get': true,
-  'machines.localHistory.due.list': true, 'machines.localHistory.sessions.list': true,
+  'machines.localHistory.due.list': true, 'machines.localHistory.sessions.list': true, 'machines.localHistory.cleanup.preview': true,
   'machines.guard.get': true, 'machines.guard.activity.list': true, 'machines.agents.list': true, 'machines.agents.signIn.status': true,
   'machines.doctor.snapshot': true, 'machines.security.inspect': true, 'machines.setup.adminAccess.inspect': true,
   'machines.processes.list': true, 'machines.terminal.list': true, 'machines.terminal.read': true, 'workflow.events.list': true, 'paths.list_recent': true,

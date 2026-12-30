@@ -663,6 +663,32 @@ describe('DesktopActivityOverlayRoute', () => {
         expect(focus.focusedTestIds.at(-1)).toBe('desktop-activity-overlay-session-row-session-1');
     });
 
+    it('honors focused pins from hover-open and pinned without focusing a later unfocused open', async () => {
+        vi.useFakeTimers();
+        const focus = createFocusRecorder();
+        const screen = await renderRoute(createWindowState(), { createNodeMock: focus.createNodeMock });
+        const request = async (state: 'rest' | 'open' | 'pinned', shouldFocus: boolean) => {
+            await act(async () => { presentation.handler?.({ state, focus: shouldFocus }); });
+        };
+
+        await act(async () => { pointer.handler?.({ kind: 'enter' }); });
+        await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+        expect(notchForm(screen)).toBe('open');
+        expect(focus.focusedTestIds).toEqual([]);
+
+        const firstControl = 'desktop-activity-overlay-session-row-session-1';
+        await request('pinned', true);
+        expect(focus.focusedTestIds).toEqual([firstControl]);
+        await request('pinned', true);
+        expect(focus.focusedTestIds).toEqual([firstControl, firstControl]);
+
+        await request('rest', false);
+        expect(notchForm(screen)).toBe('standard');
+        await request('open', false);
+        expect(notchForm(screen)).toBe('open');
+        expect(focus.focusedTestIds).toEqual([firstControl, firstControl]);
+    });
+
     it.each(['overlay', 'window'] as const)('opens a plain Session with the notch conversation preference %s', async (where) => {
         const state = createWindowState();
         const screen = await renderRoute({ ...state, policy: { ...state.policy, notchConversationPresentation: where } });

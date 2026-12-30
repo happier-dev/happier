@@ -11,7 +11,7 @@ const CREWS = [
   ['antigravity', 'Test crew', 'Tries it like a customer', 'Antigravity · cloud sandbox'],
 ];
 const MIX = ['claude', 'codex', 'antigravity', 'codex', 'claude', 'antigravity', 'opencode', 'claude', 'codex', 'cursor', 'antigravity', 'grok'];
-const T = { crew: 1.5, spawn: 2.4, back: 9.2, done: 11.2, end: 17 };
+const T = { crew: 0.5, spawn: 0.9, back: 7.4, done: 9.4, end: 14.5 };
 
 export const html = ({ id, more }) => `<canvas class="sc__c" aria-hidden="true"></canvas>
   ${head({ id, more, h2: 'One lead. A whole swarm of agents.', p: 'Claude, Codex, Antigravity and any other agent, on the same job. Each reports back up, and you talk to one.',
@@ -48,7 +48,7 @@ export function mount(el) {
   const nearest = (x) => crews.reduce((b, crew) => (Math.abs(crew.x - x) < Math.abs(b.x - x) ? crew : b));
 
   const scene = {
-    el, canvas, still: 8.2,
+    el, canvas, still: 6.7,
     async layout(w, h, phone, dpr) {
       W = w; H = h; small = phone; cx = W / 2;
       const words = el.querySelector('.sc__h'); top = words.offsetTop + words.offsetHeight + (small ? 150 : 172);
@@ -69,7 +69,7 @@ export function mount(el) {
       const t = STILL ? now : now % T.end, fade = STILL ? 1 : 1 - ease((t - (T.end - 0.7)) / 0.7), pick = looked ?? held; if (pick) shown = pick;
       mix = STILL ? (pick ? 1 : 0) : lerp(mix, pick ? 1 : 0, 1 - Math.exp(-dt * 10));
       const up = cells.filter((x) => t > x.at).length;
-      set(job, t < T.done ? JOB.slice(0, Math.floor(clamp((t - 0.1) / 1.1) * JOB.length)) : DONE);
+      set(job, t < T.done ? JOB.slice(0, Math.floor(clamp((t + 0.5) / 1.1) * JOB.length)) : DONE);
       set(state, t < T.crew ? '' : t < T.done ? `${up + CREWS.length} agents` : 'Back to you'); lead.classList.toggle('is-done', t >= T.done);
       c.globalAlpha = fade * (0.6 + 0.4 * ease((t - T.crew) / 3)); c.drawImage(planet, 0, 0, W, H); c.globalAlpha = 1;
 

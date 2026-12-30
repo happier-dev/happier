@@ -72,6 +72,8 @@ is left and when it resets. From there you can:
 In 0.3 development, deleting a pool keeps its Agent home and saved
 conversations on the machine. Disconnecting an account removes its sign-in
 files from Agent homes after active sessions and runs finish using them.
+When you disconnect an account you connected with a pasted token, Happier shows
+where to revoke the token if the service provides instructions.
 
 In 0.3 development, service cards still expand sign-in in place. **Add account**
 opens the same flow in the account detail, retaining its machine choice and
@@ -83,8 +85,12 @@ machines with a Happier CLI that supports connected-account authentication.
 A machine with Restricted access can't be used to sign in or to import a login,
 so choose one with Full access. You can also connect in the phone or desktop app.
 
-In 0.3 development, you can add an OpenAI API key, an OpenRouter API key or a
-Telegram bot account from the web app without a Machine. For an Anthropic API key,
+In 0.3 development, you can add an OpenAI API key or a Telegram bot account from
+the web app without a Machine. For OpenRouter, sign in through OpenRouter or
+paste an inference API key. To replace the key on an existing OpenRouter
+account, choose **Reconnect** to use that account's saved sign-in method. For an
+account connected through the browser, sign in to the same OpenRouter account.
+For an Anthropic API key,
 use the phone or desktop app, or select an online Machine to verify the key from
 web. Telegram Channel delivery still needs its configured runtime.
 
@@ -196,7 +202,8 @@ Open a saved account and choose **Test connection**, either in its details or
 the **⋯** menu. Happier checks the selected account with a read-only service
 request that does not generate a response or spend inference usage. The result
 says whether the connection works, needs sign-in again, cannot reach the service,
-or has no supported test. An unsupported test stays visible with its reason.
+or has no supported test. When the service offers no test that avoids usage,
+the account details explain that where the test would appear.
 
 The CLI exposes the same operation through the
 `connectedServices.accounts.testConnection` Action. A successful test confirms
@@ -434,7 +441,9 @@ happier plugins dev ./packages/plugin-sdk/examples/http-quota-source
 ```
 
 In **Connect**, add an **HTTP quota source** account. Enter the endpoint URL.
-If the endpoint requires authentication, fill in **Bearer token**.
+If the endpoint requires authentication, fill in **Bearer token**. When editing the
+account, leave the field blank to keep the saved token, or choose **Remove** and
+save to clear it.
 If your Happier Account uses end-to-end encryption, Happier seals the configuration
 before sending it to the Home. On the connected account page, turn on **Read account usage**
 and confirm the request. Each configured source has its own consent for manual and
@@ -745,7 +754,8 @@ Supported methods:
 
 In 0.3 development builds, you can import a **Happier Codex profile** from the
 Machine that holds it. Choose **Import native login**, select that source, and
-choose the **Happier profile** to use for this Connected Account.
+choose the **Happier profile** to use for this Connected Account. The picker
+shows profiles with a native Codex sign-in that can be imported.
 
 OpenAI Codex can also be connected with an API key, but that is modeled as the separate `openai` service.
 
@@ -814,7 +824,16 @@ A connected GitHub token can let Happier use GitHub REST APIs for:
 
 The local `gh` CLI is not stored as a connected service. If `gh` is installed and authenticated with `gh auth login`, Happier can use it as an optional fallback for GitHub source-control workflows.
 
-GitLab is not currently documented as a connected service in Happier. GitLab merge-request workflows use an authenticated local `glab` CLI when available, or a no-auth compare URL fallback.
+### GitLab, Bitbucket and Azure DevOps
+
+In 0.3 development builds you can connect these accounts too, for pull requests or merge requests. GitLab also brings its issues.
+
+- **GitLab.com:** a personal access token.
+- **Self-managed GitLab:** a personal access token from that deployment, plus its HTTPS address.
+- **Bitbucket:** your email or username, plus an API token.
+- **Azure DevOps:** your organization or collection address, plus a personal access token.
+
+A GitLab token needs `read_api` to read merge requests and issues, and `api` to change them. See [Pull requests](/code/pull-requests#provider-support) for what each provider supports. Older versions use an authenticated local `glab` CLI for GitLab instead.
 
 ### Why web behaves differently
 
@@ -845,8 +864,9 @@ Important limitations:
 | --- | --- | --- |
 | Publish repository to GitHub | Connected `github` token when enabled | Authenticated `gh` CLI |
 | GitHub pull requests | Connected `github` token when enabled | Authenticated `gh` CLI, then compare URL |
-| GitLab merge requests | Not a connected service today | Authenticated `glab` CLI, then compare URL |
-| Bitbucket pull requests | Not a connected service today | Compare URL only |
+| GitLab merge requests | Connected GitLab account (0.3 development) | Compare URL; older versions use an authenticated `glab` CLI |
+| Bitbucket pull requests | Connected Bitbucket account (0.3 development) | Compare page in the browser |
+| Azure DevOps pull requests | Connected Azure DevOps account (0.3 development) | Compare page in the browser |
 
 This means a user who already has `gh` installed and authenticated can use GitHub PR/publish features without connecting GitHub in Happier first when the source-control integration supports that fallback. Connecting GitHub is still the preferred cross-machine path where available because the credential can be reused by the daemon on the target machine.
 
@@ -970,7 +990,8 @@ In 0.3 development, active quota snapshots are available for Codex / ChatGPT,
 Claude subscriptions, Grok subscriptions, Kimi Code, Moonshot platform balances,
 Cursor subscriptions, and Antigravity. Gemini
 API-key accounts report unknown quota. Muse subscription usage comes from
-Session observations and on-demand OAuth-only Account allowance refresh.
+Session observations and on-demand OAuth-only Account allowance refresh. For a selected
+Muse account, a Session meter update that omits the plan name keeps the last reported name.
 
 GitHub connected accounts do not currently expose quota meters in Happier.
 
@@ -981,7 +1002,9 @@ They appear in:
 - the **Usage** page, which opens when you select **Usage** in the sidebar rail. Hover over the
   pinned icon to preview connected-account limits. A red count marks accounts that need a new sign-in.
   In 0.3 development, the preview can show dated readings while accounts are loading. Once the
-  app confirms an account was disconnected, its reading leaves the preview.
+  app confirms an account was disconnected, its reading leaves the preview. While the preview is
+  open, it requests a fresh reading when a displayed limit window resets, if refresh is available
+  for that account.
 - a session banner above the composer when an account has 10% or less left and a usage reset can be
   applied (once per limit window, dismissible)
 - the new-session auth picker for connected profiles
@@ -1005,7 +1028,8 @@ Anthropic API keys do not provide this OAuth operation.
 
 The account controls and session recovery use the same reset owner. Refresh reads
 current inventory; applying a reset checks the provider again and sends one
-redemption request. For subscription pools, automatic reset use must be explicitly
+redemption request. After a successful reset, the approval names the limits Claude
+reports it cleared. For subscription pools, automatic reset use must be explicitly
 enabled and the grant must clear a limit that stops the work. The separate limit of
 one model counts only when a Session of the pool is known to use that model. If another limit
 of the account is used up too and the grant does not clear it, Happier spends the
@@ -1047,10 +1071,13 @@ workflows are unreleased and still being validated in 0.3 development builds.
 The Usage entry requires **Usage reporting**, which is enabled by default;
 allowance surfaces also require the quota support described above. Source
 discovery and capture need a connected, available machine with a supported
-accounting reader.
+accounting reader. If Sources asks you to update this Home, update its Happier
+server before retrying the import from this computer.
 
 Coach checks, model price overrides, and Night shift hours follow the Home whose
-Usage you’re viewing.
+Usage you’re viewing. Coach checks become available again when the current save
+finishes. If saving Night shift hours is refused, Usage shows the last saved
+hours again.
 
 Usage includes measured replies from supported direct Runs and Codex background
 tasks such as Session titles and suggested commit messages without asking you
@@ -1078,10 +1105,15 @@ loading. Returning to a view can reuse its latest settled read while its
 inputs and access still match. If the read fails, still-authorized cards can
 remain with a failure notice. Use Retry to read the selected view. When
 accounting is present, **As of** reflects its latest successful read. **Details**
-can show an older retained read or source observation separately.
+can show an older retained read or source observation separately. On iPhone,
+VoiceOver announces when the visible Usage status changes.
 
 Opening Usage from a Session starts with that Session's whole recorded period.
 You can choose a different period for the same Session.
+
+The job total in the Session header also appears when you open **What it used**
+for its breakdown. The breakdown looks up the payer on the Home where you
+opened it. If that Home cannot identify the payer, it shows **Not known who pays**.
 
 In Models and Efficiency, a contributor can show **100%** when it accounts for
 the whole. A partial share that would round up to 100% appears as **>99%**.
@@ -1112,7 +1144,8 @@ In current development source, chart marks and figures with hidden precision
 reveal their values on hover, keyboard focus or press. Fully displayed values and
 source-status text remain readable inline. These interactions use the same
 widget bodies on Usage, Home, Boards and Projects; loaded acceptance across the
-remaining widgets and platforms is still in progress.
+remaining widgets and platforms is still in progress. On a phone, tap a day
+to hold its details and use the actions shown for that day.
 
 Cost calculations preserve decimal minor units through multiplication and
 aggregation before converting the result for display. Read the selected cost
@@ -1131,13 +1164,21 @@ Open **Work** to inspect the project ledger, Session value and recorded outcomes
 Follow a row's evidence into its Session, checkpoint, commit or pull request.
 Happier attributes work only where recorded evidence connects those steps;
 matching a repository name or time is not proof that an Agent caused a merge.
-Several Sessions can contribute to one pull request. Evidence linking one turn
-to several outcomes is ambiguous and stays unallocated, as does unlinked or
-conflicting evidence; amounts are not spread across known outcomes. Read
-coverage and cost kinds alongside the total: an unavailable amount is not zero
-or a bill.
+Several Sessions can contribute to one pull request. When they span Projects,
+the **Project ledger** shows each Project’s share. **Outcomes** shows the
+combined amount once.
+
+Evidence linking one turn to several outcomes is ambiguous and stays
+unallocated, as does unlinked or conflicting evidence; amounts are not spread
+across known outcomes. Read coverage and cost kinds alongside the total: an
+unavailable amount is not zero or a bill.
 
 ### Coach suggestions and Undo
+
+When a plan is on pace to have allowance left at reset, Coach can suggest up to
+three of your unfinished Sessions signed in with that account. Sessions waiting
+for you come first. Open one to continue it, or use the new Session option below.
+The model and account picker can show that same projection on the account row.
 
 Open **Coach** and inspect a finding's **Why** evidence before changing anything.
 Findings depend on the selected query and the evidence actually available;
@@ -1147,6 +1188,9 @@ policy; a suggestion alone changes nothing. Where Undo is offered, it reverses
 that exact applied change and refuses to overwrite an intervening edit. Dismiss,
 snooze or restore a finding through its controls.
 
+Coach uses the saved facts for each turn. When older Sessions still need to be
+read, choose **Read now** to include evidence from their transcripts.
+
 A digest suggestion is opt-in: review its schedule and execution target to
 create an [Automation](/extras/automations). Reading Coach does not schedule it.
 A repository remedy that offers a new Session uses the existing Session-start
@@ -1154,6 +1198,11 @@ flow and its approval policy rather than writing files from the finding itself.
 Coach offers it for any period except All time, because a recurring review needs a fixed lookback.
 
 ### Private recap images
+
+In Recap, **Personal records** can show your best-used week. It picks the ended
+weekly window with the highest measured use and evidence that the allowance
+lasted until reset. You see the meter, dates and plan. This record stays in
+Personal records and is omitted when weekly evidence is unavailable.
 
 Choose Share on a recap widget to open the image composer. Select the period,
 whole usage or Happier-only usage, the fields to include, a style and an output
@@ -1335,14 +1384,20 @@ cannot check which machine presets use a secret, it keeps the secret and explain
 why after removing the account. Check **Saved Secrets** before deleting any
 remaining key.
 
+In 0.3 development builds with a private Broker, connect Google Search Console
+from **Connected Accounts**. If you connect a different Google account, open the
+existing sync trigger and choose **Re-authorize and resume Search Console**.
+Review the property and next start before giving the new connection access.
+
 After disconnecting Google Search Console or ending its daily sync, [open your Google account](https://myaccount.google.com/connections) to remove Happier completely.
 
 ## Security model
 
 In Happier 0.3, the Connected Account plugin handles the sign-in flow for its
 service. Codex and Claude subscription sign-ins exchange provider codes on the
-computer running the plugin. Google Search Console uses your Home to exchange
-and refresh tokens with its configured OAuth client.
+computer running the plugin. Google Search Console exchanges and refreshes
+tokens on your private Broker when you connect through it. On a Home without a
+private Broker, the Home handles the exchange and refresh.
 
 Happier 0.2 used a different Home OAuth flow. Update your Home and clients
 together when moving to 0.3. Previously stored credentials remain readable.
@@ -1422,8 +1477,3 @@ Quota fetchers:
 
 - `HAPPIER_CONNECTED_SERVICES_QUOTAS_STALE_AFTER_MS`
 - `HAPPIER_CONNECTED_SERVICES_QUOTAS_USER_AGENT`
-- `HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_USAGE_URL`
-- `HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL`
-- `HAPPIER_CONNECTED_SERVICES_ANTHROPIC_USAGE_URL`
-
-`HAPPIER_CONNECTED_SERVICES_ANTHROPIC_USAGE_URL` remains accepted as a fallback override for Claude subscription quota fetching, but the primary service identity is `claude-subscription`.

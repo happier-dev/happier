@@ -8,9 +8,10 @@ import {
   deploymentRevisionLabelV1,
   type DeploymentConnectWorkflowInputV1,
   type DeploymentEnvironmentReadDetailV1,
-  type DeploymentReadControllerV1,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, EnvironmentVariableBindingInputV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentBindingsPatchV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
+import { environmentSecretBindingIdentityV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { readMachineAdminAccessV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { MachinePrivateNetworkObservationV1Schema, type MachinePrivateNetworkObservationV1 } from '@happier-dev/protocol/plugins/contributions/accessProviders';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -42,6 +43,7 @@ import { useSavedSecretCatalogEntries } from '@/components/secrets/useSavedSecre
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
 import { DeploymentEnvironmentChooser } from './DeploymentEnvironmentCollection';
+import { useDeploymentAccountController } from './useDeploymentProject';
 import { useDeploymentEnvironmentRecord } from './useDeploymentReads';
 import { useDeploymentWorkflow } from './useDeploymentWorkflow';
 import { deploymentBindingSourceTitle } from './deploymentBindingSource';
@@ -58,7 +60,6 @@ import {
 } from './DeploymentPrivateServiceExports';
 import { deploymentSheetStyles } from './deploymentSheet';
 
-const VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const HAPPIER_NETWORK = 'happierNetwork';
 const DEMAND = Object.freeze({ mounted: true, visible: true, focused: true });
 type SourceMachineConnectFacts = Readonly<{
@@ -100,7 +101,6 @@ type TemplateData = NonNullable<NonNullable<NonNullable<Detail['content']>['temp
 type ServiceExport = NonNullable<NonNullable<NonNullable<Detail['content']>['ownServer']>['serviceExports']>[number];
 
 export type DeploymentDatabaseConnectSheetProps = Readonly<{
-  controller: DeploymentReadControllerV1;
   source: Detail;
   data: TemplateData;
   lifetime: ServerAccountScopeLifetime;
@@ -125,7 +125,8 @@ const ENGINE_DEFAULT_PORTS: Readonly<Record<TemplateData['engine'], number>> = {
  * through the canonical Workflow owner — never redirecting unshared databases to Settings.
  */
 export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectSheetProps & CustomModalInjectedProps) {
-  const { controller, source, data, lifetime, onClose, setChrome } = props;
+  const { source, data, lifetime, onClose, setChrome } = props;
+  const controller = useDeploymentAccountController(lifetime, true, DEMAND);
   const router = useRouter();
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -166,17 +167,26 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     () => readSourceMachineElevationRequirement(sourceMetadata, sourceAdminAccess),
     [sourceMetadata, sourceAdminAccess],
   );
-  const networks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
+  const liveNetworks = React.useMemo(() => !Array.isArray(rawNetworks) ? [] : rawNetworks.flatMap(value => {
     const parsed = MachinePrivateNetworkObservationV1Schema.safeParse(value);
     return parsed.success && parsed.data.state === 'ready' && parsed.data.networkIdentity && parsed.data.addresses.length > 0
       ? [parsed.data] : [];
   }), [rawNetworks]);
 
+  // The Review keeps the networks and the app it was opened with, so it shows what Confirm sends.
+  const [reviewed, setReviewed] = React.useState<Readonly<{
+    input: Omit<DeploymentConnectWorkflowInputV1, 'requestId'>;
+    networks: typeof liveNetworks;
+    destination: Detail | null;
+  }> | null>(null);
+  const reviewing = reviewed !== null;
+  const networks = reviewed?.networks ?? liveNetworks;
+
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [selectedTitle, setSelectedTitle] = React.useState<string | null>(null);
   const destinationRecord = useDeploymentEnvironmentRecord(controller, selectedId, DEMAND);
   const { snapshot: destinationSnapshot, refresh: refreshDestination } = destinationRecord;
-  const destinationDetail = destinationSnapshot.status === 'ready' ? destinationSnapshot.value : null;
+  const destinationDetail = reviewed?.destination ?? (destinationSnapshot.status === 'ready' ? destinationSnapshot.value : null);
   const destinationReadFailed = destinationSnapshot.status === 'unavailable';
 
   const [exportKey, setExportKey] = React.useState<string>(existingExports[0]?.key ?? data.service);
@@ -184,7 +194,6 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   const [reachId, setReachId] = React.useState<string>(HAPPIER_NETWORK);
   const [hostAddressOverride, setHostAddressOverride] = React.useState<string | null>(null);
   const [hostPort, setHostPort] = React.useState<string>(String(data.port ?? ENGINE_DEFAULT_PORTS[data.engine]));
-  const [reviewing, setReviewing] = React.useState(false);
   const [starting, setStarting] = React.useState(false);
 
   const workflow = useDeploymentWorkflow(lifetime, source.environment.projectSourceId, `deployment-connect:${source.environment.id}`);
@@ -257,13 +266,44 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     [secretCatalog],
   );
 
-  const effectiveExportKey = needsShare ? data.service : exportKey;
+  const parsedHostPort = Number(hostPort.trim());
+  const selectedReach = React.useMemo<PrivateServiceExportReach | null>(() => {
+    if (!needsShare || sharing.kind !== 'ready') return null;
+    return happier
+      ? { kind: 'happierNetwork' }
+      : selectedNetwork?.networkIdentity && hostAddress
+        ? { kind: 'privateNetwork', privateNetwork: selectedNetwork.networkIdentity, hostAddress }
+        : null;
+  }, [needsShare, sharing.kind, happier, selectedNetwork, hostAddress]);
+
+  const privateShareAuthoring = React.useMemo(() => {
+    if (!selectedReach || !sourceContent) return null;
+    try {
+      return buildPrivateServiceExportAuthoring(sourceContent, {
+        service: data.service,
+        containerPort,
+        scheme,
+        reach: selectedReach,
+        ...(selectedReach.kind === 'privateNetwork' ? { hostPort: parsedHostPort } : {}),
+      });
+    } catch {
+      return null;
+    }
+  }, [selectedReach, sourceContent, parsedHostPort, data.service, containerPort, scheme]);
+
+  const privateSharePatch = privateShareAuthoring?.patch ?? null;
+  const repositoryUpdate = privateShareAuthoring?.repositoryUpdate ?? null;
+
+  const chosenExistingExport = existingExports.find((entry) => entry.key === exportKey) ?? existingExports[0] ?? null;
+  const targetExport = privateShareAuthoring?.authoredExport ?? chosenExistingExport;
+  const effectiveExportKey = targetExport?.key ?? null;
   const destinationRevision = destinationDetail?.environment.revision ?? null;
   const destinationName = destinationDetail?.content?.name ?? selectedTitle ?? selectedId ?? '';
   const destinationMachineId = destinationDetail?.runtimeTargetLink?.machines[0] ?? null;
   const destinationMachineLabel = useServerScopedMachineLabel(serverId, destinationMachineId);
 
   const referenceBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(() => {
+    if (effectiveExportKey === null) return [];
     const copiedName = (name: string | undefined) => credentialBindings.some(binding => binding.name === name) ? name : undefined;
     const username = copiedName(data.variables?.username);
     const password = copiedName(data.variables?.password);
@@ -288,51 +328,29 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     return rows;
   }, [variable, source.environment.id, effectiveExportKey, directExport, credentialBindings, data.variables]);
 
-  const consumerBindings = React.useMemo<readonly EnvironmentVariableBindingInputV1[]>(
-    () => [...referenceBindings, ...credentialBindings],
-    [referenceBindings, credentialBindings],
-  );
-
-  const parsedHostPort = Number(hostPort.trim());
-  const selectedReach = React.useMemo<PrivateServiceExportReach | null>(() => {
-    if (!needsShare || sharing.kind !== 'ready') return null;
-    return happier
-      ? { kind: 'happierNetwork' }
-      : selectedNetwork?.networkIdentity && hostAddress
-        ? { kind: 'privateNetwork', privateNetwork: selectedNetwork.networkIdentity, hostAddress }
-        : null;
-  }, [needsShare, sharing.kind, happier, selectedNetwork, hostAddress]);
-
-  const privateShareAuthoring = React.useMemo(() => {
-    if (!selectedReach || !sourceContent) return null;
-    try {
-      return buildPrivateServiceExportAuthoring(sourceContent, {
-        key: data.service,
-        service: data.service,
-        containerPort,
-        scheme,
-        reach: selectedReach,
-        ...(selectedReach.kind === 'privateNetwork' ? { hostPort: parsedHostPort } : {}),
-      });
-    } catch {
-      return null;
-    }
-  }, [selectedReach, sourceContent, parsedHostPort, data.service, containerPort, scheme]);
-
-  const privateSharePatch = privateShareAuthoring?.patch ?? null;
-  const repositoryUpdate = privateShareAuthoring?.repositoryUpdate ?? null;
-
-  const canShareOrShared = !needsShare || privateShareAuthoring !== null;
+  const { bindingPatch, bindingCollision } = React.useMemo(() => {
+    const set = [...referenceBindings, ...credentialBindings];
+    const parsed = DeploymentBindingsPatchV1Schema.safeParse({ set, remove: [] });
+    if (parsed.success) return { bindingPatch: parsed.data, bindingCollision: null };
+    const seen = new Set<string>();
+    const duplicate = set.find((binding) => {
+      const identity = environmentSecretBindingIdentityV1(binding);
+      if (seen.has(identity)) return true;
+      seen.add(identity);
+      return false;
+    });
+    return { bindingPatch: null, bindingCollision: duplicate?.name ?? null };
+  }, [referenceBindings, credentialBindings]);
   const canReview = selectedId !== null
     && destinationRevision !== null
-    && VARIABLE_NAME.test(variable)
-    && canShareOrShared
+    && bindingPatch !== null
+    && targetExport !== null
     && plainPasswordVariable === null
     && controllerMachineId !== null;
   const busy = starting || workflow.pending;
 
   const buildInput = React.useCallback((): Omit<DeploymentConnectWorkflowInputV1, 'requestId'> | null => {
-    if (!selectedId || destinationRevision === null || plainPasswordVariable !== null) return null;
+    if (!selectedId || destinationRevision === null || !bindingPatch) return null;
     const sourceContentId = source.environment.contentArtifactId;
     if (privateSharePatch && sourceContentId === null) return null;
     const dataTargetLinkId = source.runtimeTargetLink?.id;
@@ -355,8 +373,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
         serverId,
         environmentId: selectedId,
         expectedRevision: destinationRevision,
-        set: [...consumerBindings],
-        remove: [],
+        ...bindingPatch,
       },
       ...(privateSharePatch && dataTargetLinkId ? {
         dataDeploy: {
@@ -373,17 +390,15 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
         },
       } : {}),
     };
-  }, [selectedId, destinationRevision, plainPasswordVariable, source, destinationDetail, serverId, repositoryUpdate, privateSharePatch, consumerBindings]);
+  }, [selectedId, destinationRevision, source, destinationDetail, serverId, repositoryUpdate, privateSharePatch, bindingPatch]);
 
   const confirm = async () => {
-    if (busy || !controllerMachineId) return;
-    const input = buildInput();
-    if (!input) return;
+    if (busy || !controllerMachineId || !reviewed) return;
     setStarting(true);
     try {
       const title = `${sourceContent?.name ?? source.environment.id} · ${t('projects.deployments.databaseConnectTitle')}`;
       const accepted = await workflow.run(
-        (requestId) => buildDeploymentConnectWorkflowDefinition({ ...input, requestId }),
+        (requestId) => buildDeploymentConnectWorkflowDefinition({ ...reviewed.input, requestId }),
         title,
         controllerMachineId,
       );
@@ -398,8 +413,11 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
 
   const blockedByPassword = plainPasswordVariable !== null;
   const blockedBySharing = !blockedByPassword && needsShare && sharingBlocked !== null;
-  const onReview = useEventCallback(() => { if (canReview) setReviewing(true); });
-  const onBack = useEventCallback(() => setReviewing(false));
+  const onReview = useEventCallback(() => {
+    const input = canReview ? buildInput() : null;
+    if (input) setReviewed({ input, networks, destination: destinationDetail });
+  });
+  const onBack = useEventCallback(() => setReviewed(null));
   const onConfirm = useEventCallback(() => { void confirm(); });
   const onOpenVariables = useEventCallback(() => {
     onClose();
@@ -456,20 +474,13 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
     (id: string) => (id === source.environment.id ? sourceName : id === selectedId ? destinationName : null),
     [source.environment.id, sourceName, selectedId, destinationName],
   );
-  const chosenExistingExport = existingExports.find((entry) => entry.key === exportKey) ?? existingExports[0] ?? null;
-
-  // D4: describe exposure after-state through `privateServiceExportReachLabel` + port (never 127.0.0.1, no raw export key).
-  const targetExport: ServiceExport = chosenExistingExport ?? (happier
-    ? { key: data.service, service: data.service, containerPort, scheme, exposure: 'loopback', transport: { kind: 'iroh' } }
-    : { key: data.service, service: data.service, containerPort, scheme, exposure: 'privateNetwork',
-        privateNetwork: selectedNetwork?.networkIdentity ?? '' });
-  const reachLabel = privateServiceExportReachLabel(targetExport);
-  const exposureAfterLabel = targetExport.transport?.kind === 'iroh'
-    ? `${reachLabel} · port ${targetExport.containerPort}`
-    : needsShare && hostAddress
-      ? `${reachLabel} · ${hostAddress}:${parsedHostPort}`
-      : `${reachLabel} · port ${targetExport.containerPort}`;
-  const addressVariables = directExport && variable === 'DATABASE_URL' ? `${variable}, DIRECT_URL` : variable;
+  // The Review summary names the reach and port, with the key shown in Technical details.
+  const exposureAfterLabel = targetExport ? `${privateServiceExportReachLabel(targetExport)} · ${
+    targetExport.transport?.kind !== 'iroh' && needsShare && hostAddress
+      ? `${hostAddress}:${parsedHostPort}`
+      : `port ${targetExport.containerPort}`
+  }` : null;
+  const addressVariables = referenceBindings.map((binding) => binding.name).join(', ');
 
   const deploysData = Boolean(privateSharePatch && source.runtimeTargetLink?.id);
   const deploysConsumer = Boolean(destinationDetail?.runtimeTargetLink?.id);
@@ -503,7 +514,9 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
   // credentials are already shown at rest in `credentialLines`.
   const bindingLines = React.useMemo<readonly TechnicalDetailsLine[]>(() => [
     { key: 'service', label: t('projects.deployments.settingsSections.privateSharingService'), value: `${data.service}:${containerPort}` },
-    { key: 'exportKey', label: t('projects.deployments.settingsSections.privateSharingKey'), value: effectiveExportKey },
+    ...(effectiveExportKey ? [{
+      key: 'exportKey', label: t('projects.deployments.settingsSections.privateSharingKey'), value: effectiveExportKey,
+    }] : []),
     ...(repositoryUpdate ? [{
       key: 'repositoryCompose',
       label: repositoryUpdate.composePath,
@@ -699,6 +712,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
             <Text style={deploymentSheetStyles.lead}>{t('projects.deployments.databaseConnectLead')}</Text>
             <DeploymentEnvironmentChooser
               controller={controller}
+              lifetime={lifetime}
               testID="project-deployments.connect.destination"
               title={t('projects.deployments.databaseConnectDestination')}
               eligible={(row) => row.environment.id !== source.environment.id && row.environment.capabilities.manage}
@@ -775,7 +789,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                     accessibilityRole="radio"
                     title={privateServiceExportReachLabel(entry)}
                     subtitle={`${entry.service}:${entry.containerPort}`}
-                    selected={exportKey === entry.key}
+                    selected={chosenExistingExport?.key === entry.key}
                     showChevron={false}
                     disabled={busy}
                     onPress={() => setExportKey(entry.key)}
@@ -790,6 +804,7 @@ export function DeploymentDatabaseConnectSheet(props: DeploymentDatabaseConnectS
                 onChangeText={setVariable}
                 autoCapitalize="none"
                 accessibilityLabel={t('projects.deployments.databaseConnectVariable')}
+                error={bindingCollision ? `${bindingCollision} · ${t('projects.deployments.variableExists')}` : null}
               />
             </FieldItem>
           </>

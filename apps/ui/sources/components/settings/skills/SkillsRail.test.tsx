@@ -304,6 +304,19 @@ it('draws the standalone page as Settings sections and keeps the rail\'s light g
     } finally { await standardCleanup(); await home.dispose(); }
 });
 
+it.each(['rail', 'page'] as const)('names the person who shared a skill on its %s row, and nobody on an own one', async variant => {
+    const home = await createSkillsSurfaceHarness('https://skills-shared-owner.test');
+    const items = [skill('own', { owner: { kind: 'account', accountId: home.scope.accountId }, ownerDisplayName: 'Leeroy' }),
+        skill('shared', { owner: { kind: 'account', accountId: 'maya' }, ownerDisplayName: 'Maya Rowan' })];
+    try {
+        const screen = await renderScreen(<SkillsList variant={variant} library={library(items, { scope: home.scope })} />);
+        await vi.waitFor(() => expect(screen.findByTestId('skills.rail.row.shared')).not.toBeNull());
+        const text = screen.getTextContent();
+        expect(text).toContain('Maya Rowan');
+        expect(text).not.toContain('Leeroy');
+    } finally { await standardCleanup(); await home.dispose(); }
+});
+
 it.each(['rail', 'page'] as const)('keeps an unknown route Machine as a removable condition instead of widening the %s collection', async variant => {
     const home = await createSkillsSurfaceHarness('https://skills-unknown-machine-filter.test');
     const items = [skill('on'), skill('off', { rules: [] })];
@@ -538,6 +551,25 @@ it.each(['rail', 'page'] as const)('narrows the %s by a Source condition from th
         await act(async () => filter().onValuePickerChange?.(null));
         await act(async () => screen.pressByTestId('skills.rail-filter-token:source:remove'));
         expect(screen.findByTestId('skills.rail.row.builtin')).not.toBeNull();
+    } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
+});
+
+it('does not promise a complete filter count while a skill is inaccessible', async () => {
+    const home = await createSkillsSurfaceHarness('https://skills-filter-partial.test');
+    const mine = skill('mine');
+    const unavailableItems = [{ skillId: 'withheld', title: 'Withheld', reason: 'skill_content_unavailable' as const }];
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn() });
+    try {
+        const screen = await renderScreen(<SkillsList variant="page" library={library([mine], { unavailableItems })} />);
+        await checkCollectionFilterValue(screen.root, 'skills.rail-filter-open', 'source', 'you');
+
+        expect(screen.findByTestId('skills.rail.row.mine')).not.toBeNull();
+        expect(readMountedCollectionFilter(screen.root, 'skills.rail-filter-open').doneLabel)
+            .toBe(t('sessionsList.filtersDone'));
+
+        await screen.update(<SkillsList variant="page" library={library([mine])} />);
+        expect(readMountedCollectionFilter(screen.root, 'skills.rail-filter-open').doneLabel)
+            .toBe(t('sessionsList.filterShowCount', { count: 1 }));
     } finally { vi.unstubAllGlobals(); await standardCleanup(); await home.dispose(); }
 });
 

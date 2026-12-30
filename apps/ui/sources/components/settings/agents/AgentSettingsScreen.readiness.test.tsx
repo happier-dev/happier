@@ -16,6 +16,8 @@ import { serverAccountScopedResourceKey } from '@/sync/domains/scope/serverAccou
 import type { MachineAgentInventoryItem } from '@happier-dev/protocol/capabilities';
 import type { ConnectSheetAccountRequest } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { BadgeGrid } from '@/components/ui/layout/BadgeGrid';
+import { PLUGIN_MANIFEST as KIMI_MANIFEST } from '../../../../../../packages/plugins/kimi/src/manifest';
 
 const navigation = vi.hoisted(() => ({ params: {} as Record<string, string>, pathname: '/settings/agents', push: vi.fn(), replace: vi.fn() }));
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -71,6 +73,58 @@ it.each([
     expect(description.includes('settingsAgents.detailPage.usedByNewSessions')).toBe(sessionAgent);
     expect(screen.findAll(node => node.props.title === 'settingsAgents.detailPage.sessionDefaultsTitle').length > 0).toBe(sessionAgent);
     expect(screen.findHostByTestId('settings.agents.detail.machines')).not.toBeNull();
+});
+
+it('renders local control from the current Agent declaration for a managed Kimi Session', async () => {
+    const declaration = BUNDLED_CANONICAL_AGENT_DECLARATIONS.kimi;
+    const kimi = KIMI_MANIFEST.contributes.agents?.[0];
+    if (!declaration || !kimi) throw new Error('Missing Kimi declaration');
+    daemon.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async () =>
+        DaemonContributionRegistryProjectionDescribeResponseSchema.parse({ protocolVersion: 1, projection: {
+            v: 2, generation: 1, agentsById: { kimi: {
+                id: 'kimi', title: 'Kimi', identity: declaration.identity, cli: declaration.cli, capabilities: kimi.capabilities,
+            } },
+        } }));
+    const machine = createMachineFixture({ id: 'kimi-machine', activeAt: Date.now() });
+    const { serverId } = await account.restore({ serverIdentityId: 'srv_kimi_agent', machines: [machine] });
+    await account.selectMachine(serverId, machine.id, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
+    navigation.params = { agentId: 'kimi', pluginId: declaration.identity.pluginId };
+    const screen = await renderScreen(<AppPaneProvider><AgentSettingsScreen /></AppPaneProvider>);
+    const header = 'settings.agents.detail.capabilities.header';
+    await vi.waitFor(() => expect(screen.findHostByTestId(header)).not.toBeNull());
+    await screen.pressByTestIdAsync(header);
+    const badges = screen.findByType(BadgeGrid).props.items;
+    expect(badges.find((item: { id: string }) => item.id === 'localControl')).toMatchObject({
+        status: 'negative', detail: 'settingsAgents.notSupported',
+    });
+    expect(badges.find((item: { id: string }) => item.id === 'resume')).toMatchObject({ status: 'positive' });
+});
+
+it('opens a Provider from Agents on the selected computer even when Providers has a different saved selection', async () => {
+    const { installBundledProviderDeclarationsRpcBoundary } = await import('@/dev/testkit/harness/providerSettingsHarness');
+    const { readMachineAdministrationTargetRouteParams } = await import('@/sync/domains/machines/administration/targetSelection');
+    const providerKey = 'happier.provider.deepseek/deepseek';
+    installBundledProviderDeclarationsRpcBoundary(daemon, {}, { contributionKeys: [providerKey] });
+    const describe = daemon.state.interceptors.get(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE)!;
+    daemon.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, async (request, next) =>
+        request.machineId === 'agent-studio' ? await describe(request, next)
+            : DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
+                protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {}, familiesById: {} },
+            }));
+    const serverIdentityId = 'srv_agent_provider_route';
+    const { serverId } = await account.restore({ serverIdentityId,
+        machines: ['agent-studio', 'provider-laptop'].map(id => createMachineFixture({ id, activeAt: Date.now() })) });
+    await account.selectMachine(serverId, 'agent-studio', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents);
+    await account.selectMachine(serverId, 'provider-laptop', MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers);
+    const screen = await renderInCollectionLayout(<AppPaneProvider><AgentSettingsIndex /></AppPaneProvider>, 'split');
+    const provider = `settings-agents-home.models.provider.${providerKey}`;
+    await vi.waitFor(() => expect(screen.findByTestId(provider)).not.toBeNull());
+    await screen.pressByTestIdAsync(provider);
+    const route = new URL(navigation.push.mock.lastCall?.[0], 'https://app.test');
+    expect(route.pathname).toBe('/(app)/settings/providers/new');
+    expect(route.searchParams.get('contributionKey')).toBe(providerKey);
+    expect(readMachineAdministrationTargetRouteParams(Object.fromEntries(route.searchParams)))
+        .toEqual({ serverIdentityId, machineId: 'agent-studio' });
 });
 
 it.each(['none', 'offline'] as const)('keeps the Agents root reachable with %s Machine availability and returns there from an explicit detail', async availability => {

@@ -87,10 +87,6 @@ export function resolveNativeFilesystemPathForAuthorization(pathValue: string): 
   return resolveRealPathForAuthorization(pathValue, process.platform, 'native_literal');
 }
 
-function resolveAllowedRootForAuthorization(pathValue: string, platform: NodeJS.Platform): string {
-  return resolveRealPathForAuthorization(pathValue, platform);
-}
-
 /** Link facts of the disk that owns a path: this Machine's, or a workspace target's. */
 export type WorkspacePathFacts = Readonly<{
   realpath(path: string): Promise<string>;
@@ -174,12 +170,6 @@ function isWithinResolvedRoot(targetPath: string, rootPath: string, platform: No
     || (relativePath !== '..' && !relativePath.startsWith(`..${api.sep}`) && !api.isAbsolute(relativePath));
 }
 
-function isWithinRoot(targetPath: string, rootPath: string, platform: NodeJS.Platform): boolean {
-  const target = filesystemPathComparisonKey(resolveRealPathForAuthorization(targetPath, platform), platform);
-  const root = filesystemPathComparisonKey(resolveAllowedRootForAuthorization(rootPath, platform), platform);
-  return isWithinResolvedRoot(target, root, platform);
-}
-
 function normalizeAdditionalAllowedDirs(
   additionalAllowedDirs: readonly string[] | undefined,
   platform: NodeJS.Platform,
@@ -240,14 +230,20 @@ export function authorizeFilesystemPath(input: AuthorizeFilesystemPathInput): Fi
     ...input.accessPolicy.roots,
     ...normalizeAdditionalAllowedDirs(input.additionalAllowedDirs, platform),
   ];
+  let targetKey: string;
   try {
-    for (const root of allowedRoots) {
-      if (isWithinRoot(resolved.resolvedPath, root, platform)) {
-        return resolved;
-      }
-    }
+    targetKey = filesystemPathComparisonKey(resolveRealPathForAuthorization(resolved.resolvedPath, platform), platform);
   } catch {
     return { valid: false, error: 'Access denied: Path could not be resolved', errorCode: 'access_denied' };
+  }
+  for (const root of allowedRoots) {
+    let rootKey: string;
+    try {
+      rootKey = filesystemPathComparisonKey(resolveRealPathForAuthorization(root, platform), platform);
+    } catch {
+      continue;
+    }
+    if (isWithinResolvedRoot(targetKey, rootKey, platform)) return resolved;
   }
 
   return {
@@ -292,9 +288,10 @@ export async function prepareFilesystemPathAuthorizer(
     ...input.accessPolicy.roots,
     ...normalizeAdditionalAllowedDirs(input.additionalAllowedDirs, platform),
   ];
-  const resolvedRootKeys = await Promise.all(allowedRoots.map(async (root) => (
-    filesystemPathComparisonKey(await resolveRealPathForAuthorizationAsync(root, platform), platform)
-  )));
+  // Each admitted root is independent; a path must match one whose real location is known.
+  const resolvedRoots = await Promise.allSettled(allowedRoots.map(async (root) =>
+    filesystemPathComparisonKey(await resolveRealPathForAuthorizationAsync(root, platform), platform)));
+  const resolvedRootKeys = resolvedRoots.flatMap(root => root.status === 'fulfilled' ? [root.value] : []);
 
   return async (targetPath) => {
     const resolved = resolveFilesystemTargetPath({

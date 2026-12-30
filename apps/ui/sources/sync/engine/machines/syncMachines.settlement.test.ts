@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import * as platformCrypto from 'rn-encryption';
 import { readSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDataKeyBundleV0';
+import { MACHINE_PAIRING_STATUS_QUERY_V1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 
@@ -781,7 +782,9 @@ describe('Machine-list settlement through sync and the real store', () => {
             }
             exact = fetchAndApplyMachines({ ...reader, exactSelection: true, machineIds: [machineId],
                 request: async (path, init) => {
-                    expect(path).toBe('/v1/machines/read-batch');
+                    const url = new URL(path, 'https://home.test');
+                    expect(url.pathname).toBe('/v1/machines/read-batch');
+                    expect(url.searchParams.get(MACHINE_PAIRING_STATUS_QUERY_V1)).toBe('1');
                     enteredBatch.resolve();
                     await releaseBatch.promise;
                     return createMachineReadBatchResponseFixture(init.body, () => row);

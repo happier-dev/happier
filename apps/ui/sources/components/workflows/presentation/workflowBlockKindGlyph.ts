@@ -1,6 +1,7 @@
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
+import { workflowBlockShownKind, type WorkflowBlockShownKind } from '@/sync/domains/workflows/workflowBlockLabel';
 
 /**
  * The one glyph for each kind of authored block (lab `uw-editor.js`: `wf`, `zap`, `fork`, `repeat`,
@@ -13,10 +14,16 @@ export const WORKFLOW_BLOCK_KIND_GLYPH = {
     workflow: 'tree-structure',
     action: 'lightning',
     wait: 'hand',
+    waitDate: 'calendar',
     code: 'code',
     finish: 'check-circle',
     parallel: 'git-branch',
     loop: 'repeat',
     if: 'diamond',
     group: 'stack-simple',
-} as const satisfies Readonly<Record<WorkflowBlock['kind'], IconName>>;
+} as const satisfies Readonly<Record<WorkflowBlockShownKind, IconName>>;
+
+/** The mark of one authored block. */
+export function workflowBlockGlyph(block: WorkflowBlock): IconName {
+    return WORKFLOW_BLOCK_KIND_GLYPH[workflowBlockShownKind(block)];
+}

@@ -377,7 +377,7 @@ const ConnectedServicesSettingsBody = React.memo(function ConnectedServicesSetti
           catalog={teamCredentialCatalog}
           onRetry={teamCredentialCatalog.reload}
           onOpen={(resource) => {
-            if (!activeAccountScope) return;
+            if (!activeAccountScope || resource.teamId === null) return;
             navigate(teamCredentialDetailPath({
               serverId: activeAccountScope.serverId,
               teamId: resource.teamId,

@@ -21,7 +21,6 @@ import { defineProtocolLiteral, defineProtocolObject, defineProtocolString, defi
 import {
   normalizeGithubWebhookDelivery,
 } from './observations/githubWebhookNormalization.js';
-import { classifyGithubAutomationAdmissionTelemetry } from './observations/githubAutomationAdmissionAccounting.js';
 import {
   GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
   GITHUB_PLUGIN_ID,
@@ -131,14 +130,6 @@ function isGithubAutomationDefinitionForSource(
     && (webhookEndpointId === undefined || definition.observationTransport.webhookEndpointId === webhookEndpointId);
 }
 
-function isCheckpointSafeAdmissionResult(
-  result: PluginActionResultById['automation.event.admit'],
-  expectedCount: number,
-): boolean {
-  return result.results.length === expectedCount
-    && result.results.every((item) => item.checkpointSafe === true);
-}
-
 type GithubAutomationWebhookSourceFilterV1 = PluginActionInputById['automation.event.sources.list']['source'];
 
 async function readCurrentAutomationSources(
@@ -244,31 +235,6 @@ function catalogStatusReports(params: Readonly<{
   }));
 }
 
-function sourceStatusReports(params: Readonly<{
-  definitions: readonly GithubAutomationWebhookSourceDefinitionV1[];
-  observedAtMs: number;
-  results: PluginActionResultById['automation.event.admit']['results'] | null;
-}>): readonly AutomationEventSourceStatusInputV1[] {
-  return params.definitions.map((definition, index) => {
-    const result = params.results?.[index] ?? null;
-    const settled = result?.checkpointSafe === true;
-    const telemetry = classifyGithubAutomationAdmissionTelemetry(result);
-    return {
-      ...projectPluginEventAdmissionSourceStatusV1({
-        definition,
-        result: result ?? undefined,
-        observationReceivedAt: params.observedAtMs,
-        observedDelta: settled ? 1 : 0,
-      }),
-      // A retryable delivery has no terminal disposition, so it does not
-      // multiply counters. Settled outcomes are mapped positionally to the
-      // exact trigger definition that produced them.
-      admittedDelta: telemetry.admittedDelta,
-      skippedDelta: telemetry.skippedDelta,
-    };
-  });
-}
-
 async function admitAutomationWebhookEvent(params: Readonly<{
   input: PluginWebhookActionInput;
   normalized: NonNullable<ReturnType<typeof normalizeGithubWebhookDelivery>['automationEvent']>;
@@ -297,20 +263,20 @@ async function admitAutomationWebhookEvent(params: Readonly<{
   }
   const reportHealth = async (
     results: PluginActionResultById['automation.event.admit']['results'] | null,
-  ): Promise<void> => {
-    const reports = [
-      ...catalogReports,
-      ...sourceStatusReports({
-        definitions,
-        observedAtMs: params.input.delivery.receivedAtMs,
-        results,
-      }),
-    ];
-    if (reports.length === 0) return;
+  ): Promise<boolean> => {
+    const delivery = params.input.delivery;
+    const completeResults = results?.length === definitions.length ? results : undefined;
+    const reports = definitions.map((definition, index) => projectPluginEventAdmissionSourceStatusV1({
+      definition,
+      result: completeResults?.[index],
+      observationReceivedAt: delivery.receivedAtMs,
+      repeatedDelivery: delivery.attempt > 1 || delivery.replay > 0,
+    }));
     await reportAutomationWebhookStatus({
       context: params.context,
-      reports,
+      reports: [...catalogReports, ...reports],
     });
+    return reports.every(report => report.lastDispositionAt !== null);
   };
 
   let admitted: PluginActionResultById['automation.event.admit'];
@@ -344,13 +310,6 @@ async function admitAutomationWebhookEvent(params: Readonly<{
       };
     }
     admitted = executed;
-    if (!isCheckpointSafeAdmissionResult(admitted, definitions.length)) {
-      await reportHealth(null);
-      return {
-        kind: 'retry',
-        code: 'github.automation-unavailable',
-      };
-    }
   } catch (error) {
     if (params.context.signal.aborted) throw error;
     await reportHealth(null);
@@ -359,8 +318,9 @@ async function admitAutomationWebhookEvent(params: Readonly<{
       code: 'github.automation-unavailable',
     };
   }
-  await reportHealth(admitted.results);
-  return { kind: 'settled', disposition: 'accepted' };
+  const settled = await reportHealth(admitted.results);
+  return settled ? { kind: 'settled', disposition: 'accepted' }
+    : { kind: 'retry', code: 'github.automation-unavailable' };
 }
 
 async function admitChannelComment(input: Readonly<{
@@ -372,6 +332,7 @@ async function admitChannelComment(input: Readonly<{
 }>): Promise<PluginWebhookActionResult> {
   const { connectionId, webhookEndpointId, comment, context: { services, signal } } = input;
   const ignored = { kind: 'settled', disposition: 'ignored' } as const;
+  if (comment.isForeignEdit) return ignored;
   try {
     const snapshots = ConversationProviderConnectionReadResultV1Schema.parse(await services.actions.execute({
       pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead,
@@ -389,7 +350,8 @@ async function admitChannelComment(input: Readonly<{
       }, { connection, actor: actor.label === undefined ? { id: actor.id } : { id: actor.id, label: actor.label } }, { signal }))
       : {};
     const observation = projectGithubIssueCommentIngress({
-      config, transport: { kind: 'webhook', providerDeliveryId: input.providerDeliveryId }, unsupportedEdit: comment.isUnsupportedEdit, ...permission,
+      config, transport: { kind: 'webhook', providerDeliveryId: input.providerDeliveryId }, unsupportedEdit: comment.isUnsupportedEdit,
+      authorEdit: comment.isAuthorEdit && comment.endpointKind === 'pullRequest', ...permission,
       issue: {
         id: comment.issueId, number: comment.issueNumber, title: comment.issueTitle,
         kind: comment.endpointKind === 'pullRequest' ? 'githubPullRequest' : 'githubIssue',
@@ -434,7 +396,6 @@ async function handleGithubWebhookActionV1(
     }
     normalized = normalizeGithubWebhookDelivery({
       rawBody: decodePluginWebhookActionRawBody(input),
-      eventType: input.verified.eventType,
       providerDeliveryId: input.delivery.providerDeliveryId,
       receivedAtMs: input.delivery.receivedAtMs,
       consumesIssueComments: connectionId !== null,

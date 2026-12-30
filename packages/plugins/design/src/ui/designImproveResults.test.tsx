@@ -12,6 +12,7 @@ import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
 import { DESIGN_PANEL_WORKFLOW, designPanelPublication } from '../workflows/designPanel.js';
+import type { DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
 import { DESIGN_PANEL_IMPROVE_LOOP_ID, DESIGN_PANEL_KEEP_BEST_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from '../workflows/designPanelResults.js';
 import { resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -42,7 +43,7 @@ const CODEX = 'agent:happier.agent.codex/codex';
 const CLAUDE = 'agent:happier.agent.claude/claude';
 
 /** A finished Keep improving run, as `workflow.run.get` returns it. */
-function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded') {
+function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve: string; judge: string }, state: 'succeeded' | 'interrupted' | 'cancelled' = 'succeeded', visitorTest?: DesignPanelVisitorTest) {
     return WorkflowRunGetResultV1Schema.parse({
         run: {
             id: runId, sourceArtifactId: null, ownerAccountId: 'account-a', visibleTeamId: null,
@@ -59,7 +60,7 @@ function finishedRun(improve: Record<string, unknown>, engineLabels?: { improve:
             source: { kind: 'catalog', ref: formatWorkflowDefinitionRefV1({ kind: 'plugin', contribution: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_PANEL_WORKFLOW.id } }), version: '0.0.0' },
             inputs: { improve, rounds: improve.rounds, brief: 'Make Team the obvious choice',
                 engines: [parseWorkflowLiteralEngineSelectionV1(CODEX).data], judgeEngine: parseWorkflowLiteralEngineSelectionV1(CLAUDE).data,
-                ...(engineLabels ? { engineLabels } : {}) }, machineId: 'machine-a', executionTarget: { kind: 'session' },
+                ...(engineLabels ? { engineLabels } : {}), ...(visitorTest ? { visitorTest } : {}) }, machineId: 'machine-a', executionTarget: { kind: 'session' },
             materializedLeaves: [], frozenChildren: {},
             workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
             origin: { kind: 'direct', originSessionId: session.sessionId },
@@ -111,12 +112,15 @@ const drawnImages = (element: HTMLElement) => [...element.querySelectorAll('*')]
 async function mountImprovement(listed: readonly Readonly<{ value: string; label: string }>[], options: Readonly<{
     home?: Awaited<ReturnType<typeof createDesignMixFixture>>;
     rounds?: number;
+    admittedSaveRevision?: ReturnType<typeof pinned>['revision'];
     presentFailure?: (error: unknown) => Promise<string | undefined>;
     /** Round 1 is rejected with a photo on the as-drawn revision, which opens with its media and a Personal width; round 2 is saved as a later best. */
     laterBest?: boolean;
     engineLabels?: { improve: string; judge: string };
     displayedRound?: ReturnType<typeof designDisplayedRevision>;
     readDisplayedRevision?: Parameters<typeof mountDesignPanelWidget>[0]['readDisplayedRevision'];
+    visitorTest?: DesignPanelVisitorTest;
+    onBuildVersions?: Parameters<typeof mountDesignPanelWidget>[0]['onBuildVersions'];
     onRestoreTurn?: Parameters<typeof mountDesignPanelWidget>[0]['onRestoreTurn'];
     prepareMix?: Parameters<typeof mountDesignPanelWidget>[0]['prepareMix'];
     openedWorks?: Map<number, ReturnType<typeof work>>;
@@ -139,6 +143,20 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
     const asDrawn = withPhoto(scene);
     const media = decodeDesignPackageV1(encodeDesignPackageV1({ snapshot: JSON.stringify(asDrawn), assets: [photo], fontFaces: [] }));
     const breakpointProjection = { breakpoints: [1440, 390], personalBreakpoints: [768] };
+    const rejected = async (round: number, headline: string, last: boolean) => {
+        const rows = rejectedRound(round, headline, scene, revision, last);
+        if (!options.admittedSaveRevision) return rows;
+        const draft = work(headline, pinned('destination'));
+        const value = await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+            source: improve, bestRef: ref, bestRevision: revision, saveRevision: options.admittedSaveRevision,
+            draft, title: headline, decision: { consumedImageCount: 0, value: {
+                decision: last ? 'done' : 'continue', better: false, reason: 'Keep the earlier drawing.', notes: [],
+            } },
+        });
+        return [rows[0]!, ...roundRows(round, [{ blockId: DESIGN_PANEL_KEEP_BEST_ID, result: value }]).map(row => ({
+            ...row, index: rows[1]!.index, progress: { ...row.progress, logicalInvocationRecordId: rows[1]!.index.id },
+        }))];
+    };
     const rows = WorkflowInvocationListResultV1Schema.parse({
         invocations: [], parentRevision: 1,
         invocationDetails: options.captureFailed ? roundRows(1, [{ blockId: 'captureBase', result: undefined }]).map(row => ({
@@ -159,7 +177,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                     },
                 }),
         ] : [
-            ...headlines.flatMap((headline, at) => rejectedRound(at + 1, headline, scene, revision, !options.failedRound && at === headlines.length - 1)),
+            ...(await Promise.all(headlines.map((headline, at) => rejected(at + 1, headline, !options.failedRound && at === headlines.length - 1)))).flat(),
             ...(options.failedRound ? roundRows(2, [{ blockId: options.failedRound.judge ? 'improveJudge' : DESIGN_PANEL_PREPARE_DRAFT_ID, result: undefined }]).map(row => ({
                 ...row, index: { ...row.index, lifecycle: 'failed' }, progress: { ...row.progress,
                     reason: { code: options.failedRound!.code, ...(options.failedRound!.message ? { message: options.failedRound!.message } : {}) } } })) : []),
@@ -178,7 +196,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
         const dispose = mountDesignPanelWidget({
             element, signal: lifetime.signal, session, launchInput: widget.input,
             async executeAction(id: string, value: JsonValue) {
-                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded');
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return finishedRun(improve, options.engineLabels, options.cancelled ? 'cancelled' : options.interrupted ? 'interrupted' : 'succeeded', options.visitorTest);
                 if (id === 'workflow.run.wait') return new Promise(() => {});
                 if (id === 'discussion.list') return { v: 1, serverId: session.serverId, nextCursor: null, incomplete: false, discussions: [] };
                 if (id === 'action.options.resolve') {
@@ -211,7 +229,7 @@ async function mountImprovement(listed: readonly Readonly<{ value: string; label
                 return { artifactId: target.artifactId, revision: target.revision, title: 'Pricing hero', work: options.laterBest ? asDrawn : home.rows.get(target.artifactId)!,
                     ...(options.laterBest ? { media, breakpointProjection } : {}) };
             },
-            onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine,
+            onOpenInDetails: vi.fn(), onImplement, onPreviewDraft, onRefine, onBuildVersions: options.onBuildVersions,
             readDisplayedRevision: options.readDisplayedRevision,
             onRestoreTurn: options.onRestoreTurn,
             prepareMix: options.prepareMix,
@@ -251,12 +269,29 @@ it('hands the selected rejected round to Implement with its notes and without ad
 
     await act(async () => tabs()[1]!.click());
     expect(element.querySelector('[role=group][aria-label="Design review"]')?.textContent).toContain('The new headline wraps to three lines.');
-    await act(async () => button('Implement')!.click());
+    await act(async () => button('Build this')!.click());
     await vi.waitFor(() => expect(onImplement).toHaveBeenCalledTimes(1));
     expect(home.revisions.get(ref.artifactId)).toEqual(revision);
     expect(saves).toEqual([]);
     const handoff = onImplement.mock.calls[0]![0];
     expect(handoff.opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Team, the obvious choice' });
+});
+
+it('builds only the selected saved improvement for a visitor test', async () => {
+    const visitorTest = { key: 'pricing', environment: { serverId: session.serverId,
+        projectSourceId: 'storefront', environmentId: 'staging' } };
+    const onBuildVersions = vi.fn();
+    const { later, tabs, button, saves, onImplement } = await mountImprovement([], { visitorTest, onBuildVersions, laterBest: true });
+    await act(async () => tabs()[1]!.click());
+    expect(button('Build this')?.disabled).toBe(true);
+    await act(async () => tabs()[2]!.click());
+    await act(async () => button('Build this')!.click());
+    expect(onBuildVersions).toHaveBeenCalledExactlyOnceWith(runId, visitorTest, [expect.objectContaining({
+        ref: expect.objectContaining({ revision: later }),
+        round: { runId, round: 2 },
+    })]);
+    expect(saves).toHaveLength(0);
+    expect(onImplement).not.toHaveBeenCalled();
 });
 
 it('shows a capture failure before the first round and keeps the original design', async () => {
@@ -387,6 +422,42 @@ it('saves a second rejected round on the revision the first save returned', asyn
     expect(onRefine.mock.calls[1]![0].ref).toEqual({ ...ref, revision: second });
 });
 
+it.each([false, true])('uses the admitted save revision for a rejected older drawing after reopening (peer edit: %s)', async peerEdit => {
+    const home = await createDesignMixFixture({ targetSession: session });
+    onTestFinished(home.dispose);
+    const { ref, revision } = pinned('destination');
+    home.advance(ref.artifactId, work('Already newer at admission', pinned('destination')));
+    const admittedSaveRevision = home.revisions.get(ref.artifactId)!;
+    const openedWorks = new Map([
+        [revision.bodyVersion, work('Original drawing', pinned('destination'))],
+        [admittedSaveRevision.bodyVersion, home.rows.get(ref.artifactId)!],
+    ]);
+    const { displayedRound } = improvementDeviceState();
+    const options: Parameters<typeof mountImprovement>[1] = {
+        home, rounds: 2, admittedSaveRevision, openedWorks, displayedRound,
+        readDisplayedRevision: (ref, options) => displayedRound.read(ref, ref.revision, options),
+    };
+    const first = await mountImprovement([], options);
+    await act(async () => first.close());
+    if (peerEdit) home.advance(ref.artifactId, work('Peer edit after admission', pinned('destination')));
+    const head = home.revisions.get(ref.artifactId)!;
+    const card = await mountImprovement([], options);
+    await act(async () => card.tabs()[1]!.click());
+    await act(async () => card.button('Refine')!.click());
+    expect(card.saves).toEqual([expect.objectContaining({ expectedRevision: admittedSaveRevision })]);
+    if (peerEdit) {
+        expect(card.onRefine).not.toHaveBeenCalled();
+        expect(home.revisions.get(ref.artifactId)).toEqual(head);
+        return;
+    }
+    expect(card.onRefine).toHaveBeenCalledOnce();
+    const firstSave = home.revisions.get(ref.artifactId)!;
+    await act(async () => card.tabs()[2]!.click());
+    await act(async () => card.button('Refine')!.click());
+    expect(card.saves[1]).toMatchObject({ expectedRevision: firstSave });
+    expect(card.onRefine).toHaveBeenCalledTimes(2);
+});
+
 it('saves the selected rejected round after reopening a card with an earlier promotion', async () => {
     const { displayedRound } = improvementDeviceState();
     const options: Parameters<typeof mountImprovement>[1] = {
@@ -493,7 +564,7 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     }, 'refined', original);
     await act(async () => first.close());
     const reopened = await mountImprovement([], options);
-    await act(async () => reopened.button('Implement')!.click());
+    await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledOnce());
     expect(reopened.onImplement.mock.calls[0]![0].ref.revision).toEqual(refined);
     expect(reopened.onImplement.mock.calls[0]![0].opened.work.frames[frameId]!.layerTree.nodes.copy).toMatchObject({ text: 'Accepted edit' });
@@ -503,7 +574,7 @@ it('reopens the committed Work for a retained round and uses its displayed revis
     await vi.waitFor(() => expect(onRestoreTurn).toHaveBeenCalledOnce());
     expect(onRestoreTurn.mock.calls[0]![0]).toMatchObject({ original, ref: { revision: refined } });
     await act(async () => reopened.tabs()[0]!.click());
-    await act(async () => reopened.button('Implement')!.click());
+    await act(async () => reopened.button('Build this')!.click());
     await vi.waitFor(() => expect(reopened.onImplement).toHaveBeenCalledTimes(2));
     expect(reopened.onImplement.mock.calls[1]![0].ref.revision).toEqual(first.revision);
 });
@@ -650,7 +721,7 @@ it.each(['transcript', 'card'] as const)('keeps the saved drawing of a rejected 
     const reopened = await mount();
     const implementsRevision = async (revision: typeof basis, text: string) => {
         const count = home.sends.length;
-        await reopened.press('Implement');
+        await reopened.press('Build this');
         expect(home.sends).toHaveLength(count + 1);
         const [attachment] = (await home.resolveAttachment(home.sends.at(-1)!.input.attachments![0]!)).attachments;
         const { destination, bundle } = JSON.parse(attachment!.context!);

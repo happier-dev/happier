@@ -10,6 +10,7 @@ import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { isServerFeatureEnabledForHome, readHomeEffectiveEnv } from '@/app/features/catalog/serverFeatureGate';
 import { loadHomeCompute } from '@/app/sandboxes/homeComputeProviders';
+import { readMachineIdsMadeForOneRunInTx, resolveEffectiveMachineAccessClassesInTx } from '@/app/machines/machineAccess';
 import { readActiveTeamMembershipsInTx } from '@/app/teams/actorContext';
 import {
     getMachineDaemonPresenceInventory,
@@ -78,7 +79,8 @@ const poolCandidateAggregate = {
 type StoredCandidatePool = Prisma.MachinePoolGetPayload<typeof poolCandidateAggregate>;
 type PoolResult<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: MachinePoolErrorV1 }>;
 type PoolMachine = Readonly<{ machineId: string; machine: StoredPool["members"][number]["machine"]; deleting?: boolean }>;
-type PoolDefinitionInput = Pick<MachinePoolUpdateInputV1, 'name' | 'description' | 'audience' | 'routing' | 'members'>;
+type PoolDefinitionInput = Pick<MachinePoolUpdateInputV1, 'name' | 'description' | 'audience' | 'routing' | 'members'
+    | 'maximumCpuBusyPercent' | 'minimumFreeMemoryPercent'>;
 
 class MachinePoolDeleteCasLost extends Error {}
 
@@ -140,6 +142,8 @@ function sameDefinition(
             : serializePrivateLabelStoredV1(input.description))
         && (input.audience === undefined || stored.teamId === (input.audience.kind === 'team' ? input.audience.teamId : null))
         && (input.routing === undefined || stored.routing === input.routing)
+        && (input.maximumCpuBusyPercent === undefined || stored.maximumCpuBusyPercent === input.maximumCpuBusyPercent)
+        && (input.minimumFreeMemoryPercent === undefined || stored.minimumFreeMemoryPercent === input.minimumFreeMemoryPercent)
         && JSON.stringify(normalizedPresets(stored.presetMembers)) === JSON.stringify(normalizedPresets(presets))
         && JSON.stringify(normalizedMembers(stored.members)) === JSON.stringify(normalizedMembers(machines));
 }
@@ -154,7 +158,8 @@ function classifyPoolMemberState(member: PoolMachine, inventory: MachineDaemonPr
 }
 
 function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInventory,
-    access: MachinePoolAccessV1 = CUSTODIAN_POOL_ACCESS, recipientAccountId = stored.accountId): MachinePoolPrivateViewV1 {
+    access: MachinePoolAccessV1 = CUSTODIAN_POOL_ACCESS, recipientAccountId = stored.accountId,
+    includeLoadLimits = false): MachinePoolPrivateViewV1 {
     // The count tells how many computers take new Sessions. A Pool for credentials or controllers uses the others too.
     const stateOf = (member: PoolMachine) => {
         const state = classifyPoolMemberState(member, inventory);
@@ -186,6 +191,10 @@ function projectPool(stored: StoredPool, inventory: MachineDaemonPresenceInvento
     return {
         pool: {
             id: stored.id,
+            ...(includeLoadLimits ? {
+                maximumCpuBusyPercent: stored.maximumCpuBusyPercent,
+                minimumFreeMemoryPercent: stored.minimumFreeMemoryPercent,
+            } : {}),
             name: projectMachinePoolPrivateLabelForRecipient({
                 serialized: stored.name,
                 recipientAccountId,
@@ -234,6 +243,7 @@ async function publishMachinePoolChangedInTx(
 }
 
 export async function listMachinePools(params: Readonly<{
+    includeLoadLimits?: boolean;
     accountId: string;
     sharedWithTeamId?: string;
     authentication?: MachinePoolActor['authentication'];
@@ -278,10 +288,11 @@ export async function listMachinePools(params: Readonly<{
     const inventories = new Map(await Promise.all([...poolsByCustodian].map(async ([accountId, pools]) =>
         [accountId, await inventoryFor(accountId, params.io, pools)] as const)));
     const pools = stored.map(pool => ({ ...projectPool(pool, inventories.get(pool.accountId)!, pool.accountId === params.accountId
-        ? CUSTODIAN_POOL_ACCESS : TEAM_POOL_ACCESS, params.accountId),
+        ? CUSTODIAN_POOL_ACCESS : TEAM_POOL_ACCESS, params.accountId, params.includeLoadLimits),
         ...(params.sharedWithTeamId ? { sharedWithTeamScope: 'team' as const } : {}),
     }));
-    return { pools, ...(teamUnavailable ? { teamUnavailable } : {}) };
+    return { pools, ...(params.includeLoadLimits ? { loadLimitsSupported: true } : {}),
+        ...(teamUnavailable ? { teamUnavailable } : {}) };
 }
 
 /** Team overview reads the same pool relation without members, labels or presence. */
@@ -299,6 +310,7 @@ export async function countScopedTeamMachinePoolsInTx(tx: Tx, params: Readonly<{
 }
 
 export async function getMachinePool(params: Readonly<{
+    includeLoadLimits?: boolean;
     accountId: string;
     authentication?: MachinePoolActor['authentication'];
     poolId: string;
@@ -314,24 +326,26 @@ export async function getMachinePool(params: Readonly<{
     if (result?.error !== undefined) return { ok: false, error: { code: result.error } };
     return result
         ? { ok: true, value: projectPool(result.stored,
-            await inventoryFor(result.stored.accountId, params.io, [result.stored]), result.access, params.accountId) }
+            await inventoryFor(result.stored.accountId, params.io, [result.stored]), result.access, params.accountId, params.includeLoadLimits) }
         : { ok: false, error: { code: "pool_not_found" } };
 }
 
 async function settleCreateCollision(params: Readonly<{
+    includeLoadLimits?: boolean;
     accountId: string;
     input: MachinePoolCreateInputV1;
     io: MachineDaemonPresenceSocketServer;
 }>): Promise<PoolResult<MachinePoolPrivateViewV1>> {
     const owned = await readOwnedPool(db, params.accountId, params.input.poolId);
     if (!owned) return { ok: false, error: { code: "pool_changed" } };
-    const current = projectPool(owned, await inventoryFor(params.accountId, params.io, [owned]), CUSTODIAN_POOL_ACCESS, params.accountId);
+    const current = projectPool(owned, await inventoryFor(params.accountId, params.io, [owned]), CUSTODIAN_POOL_ACCESS, params.accountId, params.includeLoadLimits);
     return sameDefinition(owned, params.input)
         ? { ok: true, value: current }
         : { ok: false, error: { code: "pool_changed", current } };
 }
 
 export async function createMachinePool(params: Readonly<{
+    includeLoadLimits?: boolean;
     accountId: string;
     authentication?: MachinePoolActor['authentication'];
     input: MachinePoolCreateInputV1;
@@ -369,6 +383,8 @@ export async function createMachinePool(params: Readonly<{
                     name: labels.name,
                     description: labels.description,
                     ...(params.input.routing ? { routing: params.input.routing } : {}),
+                    ...(params.input.maximumCpuBusyPercent === undefined ? {} : { maximumCpuBusyPercent: params.input.maximumCpuBusyPercent }),
+                    ...(params.input.minimumFreeMemoryPercent === undefined ? {} : { minimumFreeMemoryPercent: params.input.minimumFreeMemoryPercent }),
                 },
             });
             if (presets.length > 0) {
@@ -408,10 +424,11 @@ export async function createMachinePool(params: Readonly<{
         if (!isPrismaUniqueConstraintError(error)) throw error;
         return await settleCreateCollision(params);
     }
-    return { ok: true, value: projectPool(stored, await inventoryFor(params.accountId, params.io, [stored]), CUSTODIAN_POOL_ACCESS, params.accountId) };
+    return { ok: true, value: projectPool(stored, await inventoryFor(params.accountId, params.io, [stored]), CUSTODIAN_POOL_ACCESS, params.accountId, params.includeLoadLimits) };
 }
 
 export async function updateMachinePool(params: Readonly<{
+    includeLoadLimits?: boolean;
     accountId: string;
     authentication?: MachinePoolActor['authentication'];
     input: MachinePoolUpdateInputV1;
@@ -461,6 +478,8 @@ export async function updateMachinePool(params: Readonly<{
                 name: labels.name,
                 description: labels.description,
                 ...(params.input.routing ? { routing: params.input.routing } : {}),
+                ...(params.input.maximumCpuBusyPercent === undefined ? {} : { maximumCpuBusyPercent: params.input.maximumCpuBusyPercent }),
+                ...(params.input.minimumFreeMemoryPercent === undefined ? {} : { minimumFreeMemoryPercent: params.input.minimumFreeMemoryPercent }),
                 ...(params.input.audience === undefined ? {} : { teamId: params.input.audience.kind === 'team' ? params.input.audience.teamId : null }),
                 revision: { increment: 1 },
             },
@@ -492,12 +511,12 @@ export async function updateMachinePool(params: Readonly<{
     if (result.kind === "invalid") return { ok: false, error: { code: "member_machine_not_eligible", machineIds: [...result.machineIds] } };
     if (result.kind === 'invalid_presets') return { ok: false, error: { code: 'member_preset_not_eligible', presetIds: [...result.presetIds] } };
     if (result.kind === "cas_lost") {
-        const current = await getMachinePool({ accountId: params.accountId, poolId: params.input.poolId, io: params.io });
+        const current = await getMachinePool({ accountId: params.accountId, poolId: params.input.poolId, io: params.io, includeLoadLimits: params.includeLoadLimits });
         return current.ok
             ? { ok: false, error: { code: "pool_changed", current: current.value } }
             : current;
     }
-    const current = projectPool(result.stored, await inventoryFor(params.accountId, params.io, [result.stored]), CUSTODIAN_POOL_ACCESS, params.accountId);
+    const current = projectPool(result.stored, await inventoryFor(params.accountId, params.io, [result.stored]), CUSTODIAN_POOL_ACCESS, params.accountId, params.includeLoadLimits);
     return result.kind === "conflict"
         ? { ok: false, error: { code: "pool_changed", current } }
         : { ok: true, value: current };
@@ -762,36 +781,69 @@ export async function resolveMachinePool(params: Readonly<{
     existingOnly?: boolean;
     request?: object;
 }> & MachineDaemonPresenceSource): Promise<PoolResult<MachinePoolResolveResultV1>> {
-    // Worker selection needs exact target status at the Action caller, not server presence alone.
-    if (params.input.purpose !== undefined && params.input.purpose !== 'session') {
+    // Connected workers need exact target status from the Action caller.
+    if (params.input.purpose === 'service-start' || params.input.purpose === 'managed-preset') {
         return { ok: false, error: { code: "unsupported_action", message: "Worker placement requires the Action resolver." } };
     }
-    const stored = await readOwnedPool(db, params.accountId, params.input.poolId);
+    const purpose = params.input.purpose;
+    const pressPurpose = purpose === 'workflow' || purpose === 'run' || purpose === 'review' ? purpose : undefined;
+    const stored = pressPurpose === undefined ? await readOwnedPool(db, params.accountId, params.input.poolId)
+        : await inReadSnapshot(async tx => {
+            const pool = await tx.machinePool.findUnique({ where: { id: params.input.poolId }, ...poolAggregate });
+            if (!pool) return null;
+            const access = await resolveMachinePoolAccessInTx(tx, params, pool);
+            return access && 'error' in access ? access : access ? pool : null;
+        });
     if (!stored) return { ok: false, error: { code: "pool_not_found" } };
+    if ('error' in stored) return { ok: false, error: { code: stored.error } };
     const poolId = stored.id;
+    const existingOnly = params.existingOnly || (pressPurpose !== undefined
+        && (pressPurpose !== 'workflow' || stored.accountId !== params.accountId));
     const presets = stored.presetMembers.filter(member => member.enabled);
     const machines = stored.members.filter(member => member.enabled);
     if (machines.length === 0 && presets.length === 0) {
-        return { ok: true, value: { kind: "unavailable", poolId, reason: "empty" } };
+        return { ok: true, value: { kind: "unavailable", poolId,
+            reason: pressPurpose ? "no_available_machine" : "empty" } };
     }
     const computers = [
         ...machines.map(({ machineId, priorityTier, enabled, machine }) => ({ machineId, priorityTier, enabled, machine, deleting: false, presetId: undefined })),
         ...presets.flatMap(({ presetId, priorityTier, enabled }) => startedPoolMachines(stored, presetId)
             .map(started => ({ ...started, presetId, priorityTier, enabled }))),
         // One that serves only the Run it was made for takes no other work. Its place still counts toward the maximum.
-    ].filter(({ machine }) => takesMachinePoolWork(params.accountId, machine));
-    const inventory: MachineDaemonPresenceInventory = computers.length === 0 ? { state: 'known', machineIds: new Set() }
-        : await ('io' in params ? getMachineDaemonPresenceInventory({ accountId: params.accountId, io: params.io,
-            machineIds: computers.map(member => member.machineId) })
-            : params.readMachinePresence({ accountId: params.accountId, machineIds: computers.map(member => member.machineId) }));
-    const eligibleComputers = computers.filter(({ machine }) => !readPoolMemberIneligibility(machine));
+    ].filter(({ machine }) => pressPurpose ? machine.accountId === stored.accountId : takesMachinePoolWork(params.accountId, machine));
+    const pressAccess = pressPurpose === undefined ? undefined : await inReadSnapshot(async tx => {
+        const ids = computers.filter(({ machine, deleting }) => !deleting && !readPoolMemberIneligibility(machine)).map(member => member.machineId);
+        const access = await resolveEffectiveMachineAccessClassesInTx(tx, ids, params.accountId);
+        // The class projection already derives a current Use or Manage grant. A Run-only computer never takes another press.
+        for (const id of await readMachineIdsMadeForOneRunInTx(tx, [...access.keys()])) access.delete(id);
+        return access;
+    });
+    const presenceTarget = { accountId: stored.accountId, machineIds: pressAccess ? [...pressAccess.keys()] : computers.map(member => member.machineId) };
+    const inventory: MachineDaemonPresenceInventory = presenceTarget.machineIds.length === 0 ? { state: 'known', machineIds: new Set() }
+        : await ('io' in params ? getMachineDaemonPresenceInventory({ ...presenceTarget, io: params.io }) : params.readMachinePresence(presenceTarget));
+    const eligibleComputers = computers.filter(({ machineId, machine }) =>
+        pressAccess ? pressAccess.has(machineId) : !readPoolMemberIneligibility(machine));
     const availableMachineIds = new Set(eligibleComputers.flatMap(member =>
         !member.deleting && classifyMachineDaemonPresence(inventory, member.machineId) === 'connected' ? [member.machineId] : []));
     if (inventory.state !== 'known' && availableMachineIds.size === 0) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "presence_unavailable" } };
     }
-    if (availableMachineIds.size === 0 && presets.length === 0) {
+    if (availableMachineIds.size === 0 && presets.length === 0 && pressPurpose === undefined) {
         return { ok: true, value: { kind: "unavailable", poolId, reason: "no_available_machine" } };
+    }
+    const placement = {
+        accountId: params.accountId, authentication: params.authentication,
+        poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
+        computers: eligibleComputers, availableMachineIds, presets, pressPurpose,
+    };
+    if ('workspace' in params.input) {
+        // The finite caller already checked connected workers. If one reconnected, its
+        // worker status belongs to that same caller on retry.
+        if (availableMachineIds.size > 0) {
+            return { ok: true, value: { kind: 'unavailable', poolId, reason: 'no_available_machine' } };
+        }
+        const value = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, { ...placement, existingOnly: true, sleepingProjectWorkers: true }));
+        return { ok: true, value };
     }
     let locality = params.input.localRepositoryMachineIds;
     if (locality === undefined && params.input.repository) {
@@ -808,7 +860,7 @@ export async function resolveMachinePool(params: Readonly<{
     const localRepositoryMachineIds = locality === undefined ? undefined
         : new Set(locality);
     const busyMachineIds = params.input.busyMachineIds === undefined ? undefined : new Set(params.input.busyMachineIds);
-    const env = presets.length > 0 && !params.existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
+    const env = presets.length > 0 && !existingOnly ? await readHomeEffectiveEnv({ request: params.request }) : undefined;
     const home = env ? await loadHomeCompute(env, true).catch((error: unknown) => {
         // Invalid provider settings leave the funded start decision to admission. Own computers remain usable.
         if (error instanceof core.$ZodError) return undefined;
@@ -816,10 +868,8 @@ export async function resolveMachinePool(params: Readonly<{
     }) : undefined;
     const homeCompute = home && env ? { env, home } : undefined;
     const selected = await inReadSnapshot(tx => selectMachinePoolSessionComputerInTx(tx, {
-        accountId: params.accountId, authentication: params.authentication,
-        poolId, requestKey: params.input.requestKey, routing: MachinePoolRoutingV1Schema.parse(stored.routing),
-        computers: eligibleComputers, availableMachineIds, presets, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
-        existingOnly: params.existingOnly, homeCompute,
+        ...placement, repositoryPresentMachineIds: localRepositoryMachineIds, busyMachineIds,
+        existingOnly, homeCompute,
     }));
     if (selected.kind !== 'resolved') return { ok: true, value: selected };
     return { ok: true, value: { ...selected,

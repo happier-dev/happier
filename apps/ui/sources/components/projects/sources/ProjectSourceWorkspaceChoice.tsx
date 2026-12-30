@@ -3,6 +3,7 @@ import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceR
 import type { ProjectAccountWorkspaceRefKeyV1 } from '@happier-dev/protocol/projects/workspaceRefKeyV1';
 import { readScmHostingRepositoryIdentity, type ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
 import { matchesRepositoryWorkspaceIntentV1, resolveWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { useShallow } from 'zustand/react/shallow';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
@@ -11,7 +12,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { useWorkspaceRefs, useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
+import { useWorkspaceScmSummarySnapshot } from '@/sync/domains/state/storage';
+import { EMPTY_WORKSPACE_REFS, isProjectAccountRowsCensusComplete } from '@/sync/store/domains/projectAccountRows';
+import { useProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { t } from '@/text';
 import { useProjectSource } from './useProjectSources';
@@ -29,7 +32,12 @@ export function useProjectSourceWorkspaceChoice(input: Readonly<{
 }>) {
     const read = useProjectSource(input.lifetime, input.sourceId);
     const source = read.source?.source ?? null;
-    const refs = useWorkspaceRefs();
+    const { refs, censusPending, censusComplete } = useProjectCheckoutCensus(input.lifetime.scope, input.lifetime,
+        useShallow(({ snapshot, pending }) => ({
+            refs: snapshot?.workspaceRefs ?? EMPTY_WORKSPACE_REFS,
+            censusPending: pending,
+            censusComplete: isProjectAccountRowsCensusComplete(snapshot),
+        })));
     const repository = input.repository ?? (source?.repository ? readScmHostingRepositoryIdentity({ ...source.repository.provider,
         nameWithOwner: source.repository.repository.nameWithOwner }) : null);
     const { candidates, hasUnavailableCheckouts } = React.useMemo(() => {
@@ -58,7 +66,7 @@ export function useProjectSourceWorkspaceChoice(input: Readonly<{
         catch { setError('repository_read_failed'); }
         finally { setLoading(false); }
     };
-    return { source, status: read.status, issue: read.issue, repository, candidates, hasUnavailableCheckouts, workspace,
+    return { source, status: read.status, issue: read.issue, repository, candidates, hasUnavailableCheckouts, workspace, censusPending, censusComplete,
         baseCommit: snapshot?.branch.headOid ?? null, baseBranch: snapshot?.branch.head ?? null, refresh, loading, error };
 }
 
@@ -89,8 +97,10 @@ export function ProjectSourceWorkspaceChoice(props: Readonly<{
             subtitle={model.baseCommit ?? t(`${copy}.baseMissing`)} showChevron={false}
             rightElement={<SectionActionButton testID={`${testID}.refresh`} title={t(`${copy}.refresh`)} icon="arrows-clockwise"
                 disabled={props.disabled || model.loading} onPress={() => { void model.refresh(); }} />} />
-            : model.status === 'ready' && model.candidates.length === 0 && !model.hasUnavailableCheckouts
-                ? <SurfaceStateCard testID={`${testID}.empty`} size="line" kind="empty" title={t(`${copy}.workspaceMissing`)} /> : null}
+            : model.censusPending
+                ? <SurfaceStateCard testID={`${testID}.loading`} size="line" kind="loading" title={t('common.loading')} />
+                : model.status === 'ready' && model.censusComplete && model.candidates.length === 0 && !model.hasUnavailableCheckouts
+                    ? <SurfaceStateCard testID={`${testID}.empty`} size="line" kind="empty" title={t(`${copy}.workspaceMissing`)} /> : null}
         {model.error ? <SurfaceStateCard size="line" kind="error" title={t(`${copy}.sourceFailed`)} diagnosticCode={model.error} /> : null}
     </>;
 }

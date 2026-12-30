@@ -86,7 +86,8 @@ async function installOwner() {
     let items: readonly UpdateItem[] = [cli];
     const groups = (): UpdatesGroup[] => [{ id: 'machine:studio', kind: 'machine', machineId: 'studio', machineName: 'Studio',
         online: true, lastSeenAt: null, items }];
-    unregister = registerUpdatesActionOwner(() => ({ scope, groups: groups(), check: async () => {},
+    const check = vi.fn(async () => {});
+    unregister = registerUpdatesActionOwner(() => ({ scope, groups: groups(), check,
         executeItem: async item => { await runMachineItemUpdate(item, { scope }); } }));
     rpc.mockImplementation(async ({ method }) => {
         if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
@@ -95,12 +96,24 @@ async function installOwner() {
         if (method !== RPC_METHODS.CAPABILITIES_INVOKE) throw new Error(`Unexpected Updates RPC: ${method}`);
         return { ok: true, result: {} };
     });
-    return { scope, replaceItems: (next: readonly UpdateItem[]) => { items = next; } };
+    return { scope, check, replaceItems: (next: readonly UpdateItem[]) => { items = next; } };
 }
 const starts = () => rpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.CAPABILITIES_INVOKE
     || request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
 
 describe('Updates Actions through current UI update owners', () => {
+    it('checks for updates once from an app press without asking', async () => {
+        const { scope, check } = await installOwner();
+        const presentUserActionConfirmation = vi.fn(async () => false);
+        const executor = createDefaultActionExecutor({ presentUserActionConfirmation });
+        const result = await executor.execute('updates.check', {}, {
+            surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId: scope.serverId, expectedAccountId: scope.accountId,
+        });
+        expect(result).toMatchObject({ ok: true });
+        expect(check).toHaveBeenCalledOnce();
+        expect(presentUserActionConfirmation).not.toHaveBeenCalled();
+    });
     it('reads the mounted model, admits a selected batch, and stops after the in-flight machine task', async () => {
         const { scope } = await installOwner();
         unregister?.(); unregister = undefined;

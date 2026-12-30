@@ -109,18 +109,20 @@ describe('Environment collector key pins', () => {
     });
   });
 
-  it.each(['pinned', 'unpinned', 'plain'] as const)('reads a redacted Environment runtime Link (%s)', async mode => {
-    const present = mode === 'pinned';
+  it.each(['pinned', 'unpinned', 'missing-key', 'plain', 'invalid-plain'] as const)('reads a redacted Environment runtime Link (%s)', async mode => {
+    const present = mode === 'pinned' || mode === 'missing-key';
+    const plain = mode === 'plain' || mode === 'invalid-plain';
     const row = environment('shared');
     const link = createDeploymentTargetLinkHeaderV1({ environmentId: row.header.id });
     const runtimeLinkPin = { ...pin, installationId: 'collector-installation' };
     const artifact = {
       ...row.artifact, artifactId: link.contentArtifactId, access: 'read' as const,
       revision: { headerVersion: link.contentHeaderVersion, bodyVersion: link.contentBodyVersion },
-      encryptionMode: mode === 'plain' ? 'plain' as const : 'e2ee' as const, dataKey: mode === 'plain' ? null : new Uint8Array(32),
+      encryptionMode: plain ? 'plain' as const : 'e2ee' as const,
+      dataKey: plain || mode === 'missing-key' ? null : new Uint8Array(32),
       header: { kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, title: 'Runtime',
         ...(present ? { telemetryCollectorPin: { environmentId: row.header.id, collector: runtimeLinkPin } } : {}) },
-      body: '{}',
+      body: mode === 'invalid-plain' ? 'unreadable content' : '{}',
     };
     const result = await readTelemetryCollectorKeyPinsV1([row.header.id], {
       listEnvironments: async () => [{ ...row.header, contentRedacted: true as const, contentArtifactId: null,
@@ -130,10 +132,14 @@ describe('Environment collector key pins', () => {
       readArtifactWithKey: async (id: string) => id === link.contentArtifactId ? artifact : null,
     }).catch(parseActionExecuteFailure);
     if (mode === 'plain') {
+      expect(result).toEqual([{ environmentId: row.header.id, runtimeLinkPin: 'plain' }]);
+      return;
+    }
+    if (mode === 'invalid-plain') {
       expect(result).toMatchObject({ ok: false, errorCode: 'deployment_content_unavailable' });
       return;
     }
-    expect(result).toEqual(present ? [{ environmentId: row.header.id, runtimeLinkPin }] : expect.objectContaining({
+    expect(result).toEqual(mode === 'pinned' ? [{ environmentId: row.header.id, runtimeLinkPin }] : expect.objectContaining({
       errorCode: 'telemetry_collector_owner_open_required', details: { environmentIds: [row.header.id], recovery: 'owner_open_environment' },
     }));
   });

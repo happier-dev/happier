@@ -10,8 +10,10 @@ import axios from '@/api/client/credentialAxios';
 import { createAuthenticationHttpStatusError, isAuthenticationStatus, readAuthenticationStatus } from '@/api/client/httpStatusError';
 import { projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isDeepStrictEqual } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { withSavedSecretOwnerKeys } from '@/api/encryption/resourceDataKey';
 
-import { openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, type SavedSecretResourceSourceV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { makeOwnedSavedSecretIdV1, openSavedSecretResourceStoredContentV1, sealSavedSecretResourceStoredContentV1, SavedSecretResourceContentV1Schema, type SavedSecretResourceSourceV1, type SavedSecretResourceContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { deriveSavedSecretImportResourceIdV1, listSavedSecretReferenceCatalogRefsV1, rewriteSavedSecretReferenceCatalogsV1, type SavedSecretReferenceCatalogsV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
 import { MCP_SERVER_CATALOG_ACCOUNT_CIPHER_KIND_V1, openMcpServerCatalogContentV1, sealMcpServerCatalogContentV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ACP_CATALOG_ACCOUNT_CIPHER_KIND_V1, openAcpCatalogContentV1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
@@ -529,10 +531,21 @@ export async function captureSavedSecretSourcePreparationForOperation(input: Rea
   });
 }
 
+function newSavedSecretResourceId(ownerKey?: Uint8Array, randomBytes: (length: number) => Uint8Array = getRandomBytes): string {
+  return ownerKey ? makeOwnedSavedSecretIdV1(ownerKey, randomBytes) : randomUUID();
+}
+
+export async function allocateSavedSecretResourceIdForOperation(
+  credentials: StoredCredentials, accountMode: 'plain' | 'e2ee',
+): Promise<string> {
+  if (accountMode === 'plain') return newSavedSecretResourceId();
+  return withSavedSecretOwnerKeys(credentials, async ownerKeys => newSavedSecretResourceId(ownerKeys[0]));
+}
+
 /** Resource preparation is shared by composite Settings and Remote host transactions. */
 export async function prepareSavedSecretResourceCreateForOperation(input: Readonly<{
   credentials: StoredCredentials; accountId: string; accountMode: 'plain' | 'e2ee';
-  resourceId: string; displayName: string; kind: SharedSavedSecretCreateInputV1['kind']; value?: string;
+  resourceId?: string; displayName: string; kind: SharedSavedSecretCreateInputV1['kind']; value?: string;
   source?: SavedSecretResourceSourceV1;
   content?: SavedSecretResourceContentV1;
   createdByPlugin?: Readonly<{ pluginId: string; secretId: string }>;
@@ -546,18 +559,23 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
         ...(input.createdByPlugin ? { createdByPlugin: input.createdByPlugin } : {}) }
     : { v: 1 as const, name: input.displayName, kind: input.kind, value: input.value!,
         ...(input.createdByPlugin ? { createdByPlugin: input.createdByPlugin } : {}) });
-  if (input.accountMode === 'plain') return SharedSavedSecretCreateInputV1Schema.parse({
-    resourceId: input.resourceId, displayName: input.displayName, kind: input.kind, encryptionMode: 'plain',
-    storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: input.resourceId, mode: 'plain', content }),
-    keyEnvelopes: [], accountGrants: [], teamGrants: [], groupGrants: [],
-  });
+  if (input.accountMode === 'plain') {
+    const resourceId = input.resourceId ?? newSavedSecretResourceId();
+    return SharedSavedSecretCreateInputV1Schema.parse({
+      resourceId, displayName: input.displayName, kind: input.kind, encryptionMode: 'plain',
+      storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
+      keyEnvelopes: [], accountGrants: [], teamGrants: [], groupGrants: [],
+    });
+  }
   if (!hasUsableAccountSettingsEncryptionMaterial(input.credentials)) throw new Error('saved_secret_encryption_unavailable');
-  const encryption = input.credentials.encryption;
   const randomBytes = input.randomBytes ?? getRandomBytes;
   const resourceDataKey = randomBytes(32);
   try {
-    const storedContent = sealSavedSecretResourceStoredContentV1({
-      resourceId: input.resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes,
+    const { resourceId, storedContent } = await withSavedSecretOwnerKeys(input.credentials, async ownerKeys => {
+      const resourceId = input.resourceId ?? newSavedSecretResourceId(ownerKeys[0], randomBytes);
+      return { resourceId, storedContent: sealSavedSecretResourceStoredContentV1({
+        resourceId, mode: 'e2ee', content, resourceDataKey, randomBytes, ownerKeys,
+      }) };
     });
     let keyEnvelopes;
     {
@@ -582,7 +600,7 @@ export async function prepareSavedSecretResourceCreateForOperation(input: Readon
     }
     input.signal?.throwIfAborted();
     return SharedSavedSecretCreateInputV1Schema.parse({
-      resourceId: input.resourceId, displayName: input.displayName, kind: input.kind, encryptionMode: 'e2ee',
+      resourceId, kind: input.kind, encryptionMode: 'e2ee',
       storedContent, keyEnvelopes, accountGrants: [], teamGrants: [], groupGrants: [],
     });
   } finally { resourceDataKey.fill(0); }

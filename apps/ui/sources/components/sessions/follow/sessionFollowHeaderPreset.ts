@@ -33,6 +33,7 @@ export function sessionFollowPresetLabel(preset: SessionFollowHeaderPreset): str
 export function readSessionFollowHeaderPreset(
   session: Parameters<typeof normalizeSessionViewerCompatibility>[0] & Readonly<{ archivedAt?: number | null }>,
   defaultPreferences?: SessionAutoFollowPreferencesV1,
+  matchedPolicy?: FollowPolicyV1,
 ): SessionFollowHeaderPreset | null {
   const normalized = normalizeSessionViewerCompatibility(session);
   if (normalized.kind === 'legacy_owner') return 'important';
@@ -55,6 +56,6 @@ export function readSessionFollowHeaderPreset(
           relationships: facts.defaultRelationships ?? {},
           hasPersistentFollow: facts.notificationLevel !== null,
         })?.preset
-      : undefined) ?? 'none';
+      : undefined) ?? matchedPolicy?.preset ?? 'none';
   return resolveEffectiveAccountFollowPolicyV1({ facts, isSessionOwner })?.preset ?? 'none';
 }

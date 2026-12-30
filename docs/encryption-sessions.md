@@ -30,8 +30,8 @@ This prevents a co-editor from amplifying a small encrypted message into an
 unbounded allocation in another member's reader.
 
 Pending content already encrypted before transcript admission remains readable
-in its original format when copied into SessionMessage. Pending and other
-content domains will adopt new writes in later batches. This describes
+in its original format when copied into SessionMessage. The App uses the
+Session message codec for new encrypted pending messages. This describes
 unreleased 0.3 development; 0.2-created data remains readable in 0.3, while old
 binaries reading newly written version-1 data are not a supported coexistence
 or rollback direction.
@@ -1216,15 +1216,14 @@ envelope protects that content, and every transcript reader can see it. Other pr
 Agent state stays with the owner. The decision still requires `approveRuntimePermissions`,
 which the server checks when forwarding the response to the Session runtime.
 
-In unreleased 0.3, C79 (2026-11-13) permits one recipient-safe routing exception:
-authenticated Session detail reads may carry optional `computerMachineBinding`
-(`homeId`, `machineId`) for a participant who already holds Manage on that Machine.
-The Home projects its accepted Session placement using the existing Machine permission
-decision. Use-only participants, public recipients and Session runtime credentials do
-not receive it. This is outside the shared encrypted document, whose key holders all
-read the same bytes. No owner envelope, workspace path or owner display leaf is
-disclosed. The binding opens the Session's Computer entry; existing server-side
-Manage admission still governs viewing the owner's real display.
+In unreleased 0.3, authenticated Session detail can carry optional
+`computerMachineBinding` (`homeId`, `machineId`) for a Session recipient or the
+owner of an encrypted Workflow step who already has Use or Manage on that Machine.
+The Home projects the accepted placement through the existing Machine permission
+decision. The App and CLI can route a message to an encrypted step while its
+owner metadata is still sealed to the Run. Public recipients and Session runtime
+credentials do not receive the hint. The hint sits outside the encrypted documents.
+Viewing the owner's real display still requires server-side Manage admission.
 
 The canonical 0.3 compact list carries document descriptors rather than these full
 documents. Its shared `agentStateDocument: 'redacted'` records the tombstone;

@@ -1,6 +1,6 @@
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { DESIGN_ACTION_IDS, DESIGN_PLUGIN_ID } from '@happier-dev/plugins-design/action-ids';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { isTranscriptSessionBoardItemReplyCallV1 } from '@happier-dev/protocol/sessions/board';
 import { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
@@ -15,6 +15,13 @@ import { readTranscriptBrowserActionIdentity } from './transcriptBrowserActionRe
 import { resolveTranscriptComputerActionReference } from './transcriptComputerActionReference';
 import { isTranscriptWorkflowDefinitionWrite } from './transcriptWorkflowDefinitionReference';
 import { isTranscriptDeploySuggestionCheckCall } from './transcriptDeploySuggestionReference';
+import { OFFICE_ACTION_REFS, OfficeEditResultSchema } from '@happier-dev/plugins-document-previews/office-action-contract';
+
+const officeEditActionId = formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit);
+
+import { readDesignBuildActionResultReference } from './designBuildActionResultModel';
+
+export { readDesignBuildActionResultReference };
 
 /** Result placement belongs to the transcript, shared by grouping and both tool chromes.
  * Card-producing calls keep their place while an approval supplies the eventual result. */
@@ -31,11 +38,40 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
     if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
     if (readHappierActionExecuteActionId(tool.name, tool.input, isDesignPanelStartActionId)) return 'design-panel';
+    if (readDesignBuildActionResultReference(tool)) return 'design-build';
     if (isTranscriptWorkflowDefinitionWrite(tool)) return 'workflow-definition';
     if (isTranscriptDeploySuggestionCheckCall(tool)) return 'deploy-suggestion';
+    if (readTranscriptOfficeEditReference(tool)) return 'office-edit';
     if (readTranscriptBrowserActionIdentity({ toolName: tool.name, input: tool.input })) return 'browser';
     if (resolveTranscriptComputerActionReference({ toolName: tool.name, state: tool.state, input: tool.input, result: tool.result })) return 'computer';
     if (isTranscriptSessionBoardItemReplyCallV1({ toolName: tool.name, state: tool.state, input: tool.input, result: tool.result })) return 'board';
+    return null;
+}
+
+/** A working-file edit points back to its checkout and its first changed place. */
+export function readTranscriptOfficeEditReference(tool: ToolCall) {
+    if (tool.state !== 'completed' || !readHappierActionExecuteActionId(tool.name, tool.input,
+        (id): id is typeof officeEditActionId => id === officeEditActionId)) return null;
+    for (const candidate of readHappierActionToolResultCandidates(tool.result, tool.input)) {
+        const output = isRecord(candidate) && candidate.ok === true && 'result' in candidate ? candidate.result : candidate;
+        const result = OfficeEditResultSchema.safeParse(output);
+        if (!result.success || result.data.kind !== 'edited') continue;
+        const { source, changes, after } = result.data.change;
+        const place = changes[0]?.place;
+        if (source.kind !== 'workspaceFile' || !place) return null;
+        return {
+            name: source.path.split(/[\\/]/).at(-1) || source.path,
+            format: place.format,
+            sha256: after.sha256,
+            resource: {
+                kind: 'workspace_file' as const,
+                workspaceId: source.workspaceId,
+                machineId: source.machineId,
+                path: source.path,
+                filePosition: { pluginId: OFFICE_ACTION_REFS.edit.pluginId, position: place },
+            },
+        };
+    }
     return null;
 }
 

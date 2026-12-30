@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
+// @vitest-environment-options {"resources":"usable"}
 import { act } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -10,14 +12,15 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { designActions, openDesignWorkRevision } from '../../actions/designActions.js';
 import { decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../../artifacts/designPackageV1.js';
-import { DesignWorkV1Schema } from '../../artifacts/designWorkV1.js';
+import { importDesignHtml } from '../../artifacts/designMarkup.js';
+import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../../artifacts/designWorkV1.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../../actions/designRenderActions.js';
 import {
   createFillTemplate,
   FILL_TEMPLATE_HERO,
   FILL_TEMPLATE_MEDIA,
 } from '../../testkit/fillTemplate.js';
-import { mountDesignEditor } from '../mountDesignEditor.js';
+import { mountDesignEditor, type DesignEditorMountInput } from '../mountDesignEditor.js';
 
 const emptyDiscussions = {
   v: 1,
@@ -31,13 +34,17 @@ const revision = { headerVersion: 1, bodyVersion: 4 };
 /** The Studio on the launch kit, with `template/apply` and the page's open-created-Work hook as the host boundary. */
 async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work: ReturnType<typeof createFillTemplate>) => void,
   actions?: { dispatch(id: string, input: JsonValue): Promise<JsonValue>; social?: boolean; templateApply?: boolean;
-    initialSelection?: { frameId: string; layerId: string } }) {
+    initialSelection?: { frameId: string; layerId: string }; artifactId?: string;
+    refresh?: Pick<DesignEditorMountInput, 'watchRevision' | 'reopen'> }) {
   const work = createFillTemplate();
   configure?.(work);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   const host = document.createElement('div');
   document.body.append(host);
   const lifetime = new AbortController();
+  const { theme } = createSurfaceContextFixture();
+  let phone = chrome === 'touch';
+  let onAppearance: (() => void) | undefined;
   const applied: unknown[] = [];
   const executeAction = vi.fn(async (id: string, input: unknown) => {
     if (id === 'discussion.list') return emptyDiscussions;
@@ -76,11 +83,15 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       signal: lifetime.signal,
       serverId: 'home',
       chrome,
+      appearanceSource: {
+        current: () => ({ phone, mode: 'light', theme, sideChatDocked: false }),
+        subscribe(listener) { onAppearance = listener; return () => { onAppearance = undefined; }; },
+      },
       ...(actions?.initialSelection ? { editorOptions: { initialSelection: actions.initialSelection } } : {}),
       canEdit: true,
       hostApi: { openSideChat, ...(actions?.social ? { openSurface } : {}), publishCurrentUiContext() {} },
       opened: {
-        artifactId: 'kit',
+        artifactId: actions?.artifactId ?? 'kit',
         revision,
         title: 'Launch kit',
         projectKey: 'launch',
@@ -94,6 +105,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
       },
       onStatus,
       onCreatedWork,
+      ...actions?.refresh,
     });
   });
   const press = async (name: string) => {
@@ -139,6 +151,7 @@ async function mountKit(chrome: 'studio' | 'touch' = 'studio', configure?: (work
     press,
     type,
     drawn,
+    resize: (next: boolean) => act(async () => { phone = next; onAppearance?.(); }),
   };
 }
 
@@ -154,7 +167,172 @@ function bulkCsv(rows: number, empty?: number) {
   return lines.join('\n');
 }
 
+async function chooseBulkFile(kit: Awaited<ReturnType<typeof mountKit>>, name: string) {
+  const read = Promise.withResolvers<string>();
+  const file = new File([], name, { type: 'text/csv' });
+  Object.defineProperty(file, 'text', { value: () => read.promise });
+  const picker = kit.host.querySelector<HTMLInputElement>('input[aria-label="Choose a rows file"]')!;
+  Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+  await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+  return read;
+}
+
 describe('Design Fill', () => {
+  it('Bulk: keeps and applies the latest file when an earlier read finishes last', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const first = await chooseBulkFile(kit, 'first.csv');
+    const latest = await chooseBulkFile(kit, 'latest.csv');
+    const headline = () => kit.host.querySelector('button[aria-label="Row 1 headline"]')?.textContent;
+
+    await act(async () => latest.resolve('headline\nSpring launch'));
+    expect(headline()).toBe('Spring launch');
+    await act(async () => first.resolve('headline\nWinter launch'));
+
+    expect(headline()).toBe('Spring launch');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Spring launch', values: { headline: 'Spring launch' } }],
+    })]);
+  });
+
+  it('Bulk: maps a pending file to the parameter renamed in the Inspector', async () => {
+    let source = createFillTemplate();
+    const headlineLayer = Object.entries(source.frames.og!.layerTree.nodes).find(([, node]) =>
+      node.kind === 'element' && node.attributes['data-design-param'] === 'headline')![0];
+    const saved = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const kit = await mountKit('studio', work => { source = work; }, {
+      initialSelection: { frameId: 'og', layerId: headlineLayer },
+      async dispatch(id, value) {
+        expect(id).toBe(DESIGN_ACTION_IDS.edit);
+        const request = value as { frameId: string; operations: unknown };
+        const edited = editDesignWorkLayers(source, request.frameId, DesignLayerEditV1Schema.array().parse(request.operations), saved.bodyVersion);
+        source = edited.work;
+        return { revision: saved, rebased: false, frameRevision: source.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const pending = await chooseBulkFile(kit, 'launch.csv');
+    await kit.press('Design');
+    const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(row => row.querySelector('.t')?.textContent === name);
+    if (!layer('Headline')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
+    await act(async () => layer('Headline')!.click());
+    await kit.type(kit.host.querySelector<HTMLInputElement>('[aria-label="Parameter key"]')!, 'launchTitle');
+    await kit.press('Save parameter');
+    expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
+    await act(async () => pending.resolve('launchTitle\nSpring launch'));
+    await kit.press('Fill');
+
+    expect(kit.drawn().join(' ')).toContain('Spring launch');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Spring launch', values: { launchTitle: 'Spring launch' } }],
+    })]);
+  });
+
+  it('Bulk: withdraws a pending replacement when starting a new batch', async () => {
+    const kit = await mountKit('studio', undefined, {
+      templateApply: true,
+      async dispatch(id) {
+        expect(id).toBe(DESIGN_ACTION_IDS.templateApply);
+        return { outcomes: [{
+          rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Spring launch',
+        }] };
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const first = await chooseBulkFile(kit, 'first.csv');
+    await act(async () => first.resolve('headline\nSpring launch'));
+    await kit.press('One design per row');
+    await kit.press('Create 1 design');
+    const replacement = await chooseBulkFile(kit, 'replacement.csv');
+    await kit.press('New batch');
+    await act(async () => replacement.resolve('headline\nWinter launch'));
+
+    expect(kit.host.querySelector('.dcf-strip')).toBeNull();
+    await kit.press('Choose file');
+    const fresh = await chooseBulkFile(kit, 'fresh.csv');
+    await act(async () => fresh.resolve('headline\nSummer launch'));
+    expect(kit.drawn().join(' ')).toContain('Summer launch');
+  });
+
+  it('Bulk: reports a failed replacement and keeps the reviewed rows until another file is read', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    const reviewed = await chooseBulkFile(kit, 'reviewed.csv');
+    await act(async () => reviewed.resolve('headline\nSpring launch'));
+
+    const older = await chooseBulkFile(kit, 'older.csv');
+    const latest = await chooseBulkFile(kit, 'unreadable.csv');
+    await act(async () => latest.reject(new DOMException('The file is unavailable.', 'NotReadableError')));
+    await act(async () => older.resolve('headline\nWinter launch'));
+
+    const problem = () => kit.host.querySelector('.dcf-src [role="alert"]');
+    expect(problem()?.textContent?.trim()).toBeTruthy();
+    expect(kit.host.querySelector('button[aria-label="Row 1 headline"]')?.textContent).toBe('Spring launch');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [{ title: 'Spring launch', values: { headline: 'Spring launch' } }],
+    })]);
+
+    await kit.press('Replace file');
+    const retry = await chooseBulkFile(kit, 'retry.csv');
+    await act(async () => retry.resolve('headline\nSummer launch'));
+    expect(problem()).toBeNull();
+    expect(kit.host.querySelector('button[aria-label="Row 1 headline"]')?.textContent).toBe('Summer launch');
+  });
+
+  it('keeps unsaved Single Fill text through wide, phone and wide Studio', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    const headline = () => kit.host.querySelector<HTMLInputElement>('input[aria-label="Headline"]')!;
+    await kit.type(headline(), 'Launch next Tuesday');
+    await kit.resize(true);
+    expect(headline().value).toBe('Launch next Tuesday');
+    await kit.resize(false);
+    expect(headline().value).toBe('Launch next Tuesday');
+    await kit.press('Create design');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [expect.objectContaining({ values: expect.objectContaining({ headline: 'Launch next Tuesday' }) })],
+    })]);
+  });
+  it('waits for the replacement picture before Create and Send to Social', async () => {
+    const captured: unknown[] = [];
+    const report = { checks: { contrast: 'passed', safeZone: 'passed', imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+    const kit = await mountKit('studio', undefined, { social: true, async dispatch(id, value) {
+      if (id === DESIGN_ACTION_IDS.lint) return report;
+      if (id === DESIGN_ACTION_IDS.screenshot) {
+        captured.push(value);
+        return { artifactRef: { artifactId: 'picture', revision }, digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' };
+      }
+      throw new Error(id);
+    } });
+    await kit.press('Fill');
+    const bytes = Uint8Array.from(atob(INLINE_HERO), character => character.charCodeAt(0));
+    const read = Promise.withResolvers<ArrayBuffer>();
+    const file = new File([bytes], 'replacement.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: () => read.promise });
+    const picker = kit.host.querySelector<HTMLInputElement>('input[type="file"][aria-label="Replace Hero image"]')!;
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create design')!;
+    const send = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Send to Social')!;
+    expect([create.disabled, send.disabled]).toEqual([true, true]);
+
+    await act(async () => read.resolve(bytes.buffer));
+    await kit.press('Send to Social');
+    await kit.press('Create design');
+    const hero = { kind: 'base64', mime: 'image/png', data: INLINE_HERO };
+    expect(captured).toHaveLength(3);
+    expect(captured).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ filledValues: { hero } })));
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [{ title: 'Acme v0.3 is here', values: { hero } }] })]);
+  });
+
   it('offers Fill | Design only for a parameterised Work and leaves Design mode the editor it was', async () => {
     const kit = await mountKit();
     const modes = kit.host.querySelector(
@@ -179,6 +357,34 @@ describe('Design Fill', () => {
     expect(kit.host.querySelector('.dce-rail')).not.toBeNull();
   });
 
+  it('opens the colour picker at a typed RGB value and applies black on picker close', async () => {
+    const kit = await mountKit('studio', work => {
+      const accent = work.parameters?.find(parameter => parameter.key === 'accent');
+      if (accent?.kind !== 'color') throw new Error('Expected accent colour');
+      delete accent.swatches;
+    });
+    await kit.press('Fill');
+    const field = kit.host.querySelector<HTMLInputElement>('input[aria-label="Accent colour"]')!;
+    const well = () => kit.host.querySelector<HTMLInputElement>('input[type="color"]')!;
+    await act(async () => field.focus());
+    await kit.type(field, 'rgb(255, 0, 0)');
+    await act(async () => field.blur());
+    expect(well().value).toBe('#ff0000');
+
+    const picker = well();
+    await act(async () => {
+      picker.value = '#000000';
+      picker.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(field.value).toBe('rgb(255, 0, 0)');
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(field.value).toBe('#000000');
+    await kit.press('Create design');
+    expect(kit.applied).toEqual([expect.objectContaining({
+      rows: [expect.objectContaining({ values: expect.objectContaining({ accent: '#000000' }) })],
+    })]);
+  });
+
   it('previews every frame with the typed value, shows the owner’s refusal, and creates the design through template/apply', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
@@ -201,7 +407,7 @@ describe('Design Fill', () => {
     await kit.press('Dark');
     await kit.type(headline, ' ');
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe(
-      'A value is required.',
+      'Fill in this field.',
     );
     const create = [...kit.host.querySelectorAll('button')].find(
       (button) => button.textContent === 'Create design',
@@ -230,6 +436,118 @@ describe('Design Fill', () => {
     expect(kit.onCreatedWork).toHaveBeenCalledExactlyOnceWith('created');
   });
 
+  it('Bulk: says what to do about a value a field can’t take', async () => {
+    const kit = await mountKit();
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!, 'headline,accent\nLaunch,not a color');
+    await kit.press('Use rows');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 1 · Accent colour: Enter a color, like #1A73E8.');
+  });
+
+  it('Bulk: required fields follow the selected format while unbound required fields apply everywhere', async () => {
+    const kit = await mountKit('studio', work => {
+      work.parameters!.push(
+        { key: 'storyCaption', kind: 'text', label: 'Story caption', required: true },
+        { key: 'campaign', kind: 'text', label: 'Campaign', required: true },
+      );
+      const caption = Object.values(work.frames.story!.layerTree.nodes).find(
+        node => node.kind === 'element' && node.attributes['data-design-param'] === 'subhead',
+      );
+      if (caption?.kind !== 'element') throw new Error('Expected the Story subhead');
+      caption.attributes['data-design-param'] = 'storyCaption';
+    });
+    const switchFormat = async (from: string, to: string) => {
+      await kit.press(`Format: ${from}`);
+      await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+        .find(button => button.textContent?.includes(to))!.click());
+    };
+    const rowProblem = () => kit.host.querySelector('[role=alert]')?.textContent;
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Rows to paste"]')!,
+      'headline,storyCaption,campaign\nLaunch,,Spring\nFollow-up,Read more,');
+    await kit.press('Use rows');
+    const starredColumns = () => [...kit.host.querySelectorAll('[role=columnheader]')]
+      .filter(header => header.querySelector('[aria-label=required]')).map(header => header.textContent);
+    await switchFormat('Open Graph', 'Story / Reel');
+    expect(rowProblem()).toContain('Row 1 · Story caption');
+    expect(starredColumns()).toContain('storyCaption*');
+    await switchFormat('Story / Reel', 'Open Graph');
+    expect(rowProblem()).toContain('Row 2 · Campaign');
+    expect(starredColumns()).not.toContain('storyCaption*');
+    expect(starredColumns()).toContain('campaign*');
+    const create = [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 1 slide');
+    expect(create?.disabled).toBe(false);
+    await switchFormat('Open Graph', 'Story / Reel');
+    expect(rowProblem()).toContain('Row 1 · Story caption');
+  });
+
+  it.each(['studio', 'touch'] as const)('Bulk (%s): creates and reopens one format for the next Fill', async chrome => {
+    const source = createFillTemplate();
+    source.assets = [];
+    source.frames.og!.layerTree = importDesignHtml('<h1 data-design-param="headline">Before</h1>');
+    source.frames.story!.layerTree = importDesignHtml('<p data-design-param="storyCaption" data-design-lock="full">Legal</p>');
+    delete source.frames.portrait;
+    delete source.nodes.portrait;
+    source.nodes.kit!.children = ['og', 'story'];
+    source.viewports = source.viewports.filter(viewport => viewport.id !== 'portrait');
+    source.parameters = [
+      { key: 'headline', kind: 'text', label: 'Headline', required: true },
+      { key: 'storyCaption', kind: 'text', label: 'Story caption', required: true },
+      { key: 'campaign', kind: 'text', label: 'Campaign', required: true },
+    ];
+    const bodies = new Map([['kit', JSON.stringify(source)]]);
+    const created: string[] = [];
+    const context = {
+      signal: new AbortController().signal,
+      accountScope: { serverId: 'home', accountId: 'designer' },
+      services: { storage: { account: { kv: { async get() { return null; } } } }, actions: { async execute(id: string, value: unknown) {
+        if (id === 'artifact.get') {
+          const { artifactId } = ArtifactActionInputSchemasV1[id].parse(value);
+          return { artifact: { artifactId, revision, body: bodies.get(artifactId), header: { kind: source.kind, title: 'Launch kit' } } };
+        }
+        if (id === 'artifact.create') {
+          const input = ArtifactActionInputSchemasV1[id].parse(value);
+          if (!('body' in input) || typeof input.body !== 'string') throw new Error('Expected a saved Design Work');
+          const artifactId = `saved-${created.length + 1}`;
+          bodies.set(artifactId, input.body);
+          created.push(artifactId);
+          return { artifactId, revision };
+        }
+        throw new Error(id);
+      } } },
+    } as unknown as PluginAccountActionContext;
+    const dispatch = (id: string, input: JsonValue) => {
+      if (id !== DESIGN_ACTION_IDS.templateApply) throw new Error(id);
+      return designActions[id].run(input, context) as Promise<JsonValue>;
+    };
+    const sourceKit = await mountKit(chrome, draft => Object.assign(draft, source), { templateApply: true, dispatch });
+    await sourceKit.press('Fill');
+    await sourceKit.press('Bulk');
+    await sourceKit.press('Paste rows');
+    await sourceKit.type(sourceKit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+      'headline,campaign\nToday,Spring');
+    await sourceKit.press('Use rows');
+    await sourceKit.press('Create 1 slide');
+    expect(created).toHaveLength(1);
+    const open = async (artifactId: string) => (await openDesignWorkRevision(context, { serverId: 'home', artifactId }, revision)).work;
+    const saved = await open(created[0]!);
+    const reopened = await mountKit(chrome, draft => Object.assign(draft, saved),
+      { artifactId: created[0], templateApply: true, dispatch });
+    await reopened.press('Fill');
+    await reopened.type(reopened.host.querySelector<HTMLInputElement>('[aria-label="Headline"]')!, 'Tomorrow');
+    await reopened.press('Create design');
+    expect(created).toHaveLength(2);
+    expect(reopened.host.querySelector('[aria-label="Campaign"]')).not.toBeNull();
+    expect(reopened.host.querySelector('[aria-label="Story caption"]')).toBeNull();
+    const reused = await open(created[1]!);
+    expect(Object.values(Object.values(reused.frames)[0]!.layerTree.nodes))
+      .toContainEqual({ kind: 'text', text: 'Tomorrow' });
+  });
+
   it('Bulk: 500 rows mount a bounded window, a missing value names its row, an edit reapplies one row, and Create sends every row', async () => {
     const kit = await mountKit();
     await kit.press('Fill');
@@ -255,7 +573,7 @@ describe('Design Fill', () => {
     expect(rows.length).toBeLessThanOrEqual(40);
     expect(slides.length).toBeLessThanOrEqual(40);
     expect(kit.host.querySelector('[role=alert]')?.textContent).toBe(
-      'Row 250 · Headline: A value is required.',
+      'Row 250 · Headline: Fill in this field.',
     );
     const create = [...kit.host.querySelectorAll('button')].find(
       (button) => button.textContent === 'Create 499 slides',
@@ -335,35 +653,6 @@ describe('Design Fill', () => {
     expect(text(filled!)).toContain('Four times faster');
     expect(text(blank!)).toContain('Second row.');
     expect(text(blank!)).not.toContain('Acme v0.3 is here');
-  });
-
-  it('Bulk: leaving an unchanged image cell preserves its typed value for Create', async () => {
-    const kit = await mountKit();
-    await kit.press('Fill');
-    await kit.press('Bulk');
-    await kit.press('Paste rows');
-    const templateAssetId = FILL_TEMPLATE_MEDIA.assets.keys().next().value!;
-    const hero = { kind: 'base64', mime: 'image/png',
-      data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=' };
-    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
-      JSON.stringify([{ headline: 'Original row', hero }, { headline: 'Second row', hero }]));
-    await kit.press('Use rows');
-    await kit.press('Row 1 hero');
-    const imageCell = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 1 hero"]')!;
-    await act(async () => {
-      imageCell.focus();
-      imageCell.blur();
-    });
-    await kit.press('Row 2 hero');
-    const editedCell = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 2 hero"]')!;
-    await kit.type(editedCell, templateAssetId);
-    await act(async () => editedCell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
-    const create = kit.host.querySelector<HTMLButtonElement>('.dcf-pane .dcf-foot button.primary')!;
-    await act(async () => create.click());
-    expect(kit.applied).toEqual([expect.objectContaining({ rows: [
-      expect.objectContaining({ values: { headline: 'Original row', hero } }),
-      expect.objectContaining({ values: { headline: 'Second row', hero: { kind: 'asset', assetId: templateAssetId } } }),
-    ] })]);
   });
 
   it('hides conditional and fully locked fields without blocking creation on their required values', async () => {
@@ -459,8 +748,7 @@ describe('Design Fill', () => {
     expect(kit.host.textContent).toContain('Row 2');
     expect(kit.host.textContent).toContain('Upload expired.');
     expect(kit.host.textContent).toContain('Row 4');
-    expect(kit.host.textContent).toContain('Check Design Home');
-    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: A value is required.');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toBe('Row 3 · Headline: Fill in this field.');
     await kit.press('Retry 1 failed row');
     expect(attempts).toEqual(['Saved', 'Refused', 'Unconfirmed']);
     expect(kit.host.textContent).toContain('Approval was withdrawn.');
@@ -862,11 +1150,34 @@ describe('Design Fill', () => {
     await kit.press('Bulk');
     await kit.press('Paste rows');
     await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, JSON.stringify([
-      { headline: 'Launch 1' },
+      { headline: 'Launch 1', hero: { kind: 'asset', assetId: FILL_TEMPLATE_HERO.assetId } },
       { headline: '' },
-      { headline: 'Launch 3', hero: { kind: 'base64', mime: 'image/png', data: INLINE_HERO } },
+      { headline: 'Launch 3', hero: { kind: 'asset', assetId: FILL_TEMPLATE_HERO.assetId } },
     ]));
     await kit.press('Use rows');
+    if (chrome === 'touch') {
+      await kit.press('Select row 3');
+    }
+    const picker = chrome === 'touch'
+      ? kit.host.querySelector<HTMLInputElement>('[aria-label="Edit row 3"] input[type="file"]')
+      : kit.host.querySelector<HTMLInputElement>('[role="row"]:has([aria-label="Row 3 headline"]) input[type="file"]');
+    expect(picker, 'row picture picker').not.toBeNull();
+    const file = new File([], 'replacement.png', { type: 'image/png' });
+    const read = Promise.withResolvers<ArrayBuffer>();
+    Object.defineProperty(file, 'arrayBuffer', { value: () => read.promise });
+    Object.defineProperty(picker!, 'files', { value: [file] });
+    await act(async () => picker!.dispatchEvent(new Event('change', { bubbles: true })));
+    if (chrome === 'studio') await kit.press('Row 3 headline');
+    const titleField = kit.host.querySelector<HTMLInputElement>('input[aria-label="Row 3 headline"]')!;
+    await kit.type(titleField, 'Edited launch 3');
+    await act(async () => titleField.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    const createSlides = () => [...kit.host.querySelectorAll('button')].find(button => button.textContent === 'Create 2 slides');
+    expect(createSlides()?.disabled).toBe(true);
+    await kit.resize(chrome === 'studio');
+    expect(createSlides()?.disabled).toBe(true);
+    await act(async () => read.resolve(Uint8Array.from(atob(INLINE_HERO), character => character.charCodeAt(0)).buffer));
+    expect(createSlides()?.disabled).toBe(false);
+    await kit.resize(chrome === 'touch');
     const format = kit.host.querySelector<HTMLButtonElement>('button[aria-label^="Format:"]');
     expect(format).not.toBeNull();
     await act(async () => format!.click());
@@ -886,7 +1197,7 @@ describe('Design Fill', () => {
     await kit.press('Download PNGs');
     await act(async () => vi.waitFor(() => expect(download).toHaveBeenCalledOnce()));
     expect(scenes[0]).toContain('Launch 1');
-    expect(scenes[1]).toContain('Launch 3');
+    expect(scenes[1]).toContain('Edited launch 3');
     expect(scenes[0]).toContain(previewImages[0]);
     expect(scenes[1]).toContain(previewImages[1]);
     const zip = blob.mock.calls.at(-1)![0];
@@ -919,6 +1230,7 @@ describe('Design Fill', () => {
 
   it('sends the filled formats in preview order to Social with matching ALT and no new Design Work', async () => {
     const source = createFillTemplate();
+    const widthQueries = '@media (min-width: 1150px){.phone{display:none}} @media (max-width: 1149px){.wide{display:none}}';
     const screenshots: Array<{ viewport: { width: number; height: number }; expression: string }> = [];
     const effects: DesignRenderEffects = {
       requesterAccountId: 'designer', signal: new AbortController().signal,
@@ -941,6 +1253,8 @@ describe('Design Fill', () => {
       work.assets = [];
       // One linked design is drawn at Landscape and Story. The separate Portrait design remains pinned.
       const { viewportId: _viewportId, ...linked } = work.frames.og!;
+      linked.stylesheet = widthQueries;
+      linked.layerTree = importDesignHtml('<h1 data-design-param="headline">Launch</h1><p class="wide">In store only</p><p class="phone">Online only</p>');
       work.frames = { og: linked, portrait: work.frames.portrait! };
       delete work.nodes.story;
       work.nodes.kit!.children = ['og', 'portrait'];
@@ -958,16 +1272,365 @@ describe('Design Fill', () => {
       .map(host => host.shadowRoot?.querySelector<HTMLElement>('[data-sc-frame]'))
       .map(frame => ({ width: parseInt(frame?.style.width ?? ''), height: parseInt(frame?.style.height ?? '') }));
     expect(previewSizes()).toEqual(sizes);
+    // jsdom doesn't evaluate container queries. Chromium QA exercises the actual cascade under the hosted policy.
+    const computeStyle = window.getComputedStyle.bind(window);
+    const hiddenStyle = document.createElement('span').style;
+    hiddenStyle.display = 'none';
+    const layout = vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
+      const frame = element.closest<HTMLElement>('[data-sc-frame]');
+      if (frame) {
+        const narrow = parseInt(frame.style.width) < 1150;
+        if (element.classList.contains(narrow ? 'wide' : 'phone')) return hiddenStyle;
+      }
+      return computeStyle(element, pseudo);
+    });
+    onTestFinished(() => layout.mockRestore());
     await kit.press('Send to Social');
     await vi.waitFor(() => expect(kit.openSurface).toHaveBeenCalledOnce());
     expect(screenshots.map(({ viewport }) => viewport)).toEqual(sizes);
     expect(screenshots.every(({ expression }) => expression.includes('Filled launch week'))).toBe(true);
+    expect(screenshots.slice(0, 2).map(({ expression }) => [
+      expression.includes('@container (min-width: 1150px)'),
+      expression.includes('In store only'),
+      expression.includes('Online only'),
+    ])).toEqual([[true, true, true], [true, true, true]]);
+    const descriptions = ['Filled launch week. In store only', 'Filled launch week. Online only',
+      expect.stringContaining('Filled launch week')];
     expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
       draftId: expect.any(String),
       media: source.viewports.map((_, index) => expect.objectContaining({ artifactId: `capture-${index + 1}`,
-        altText: expect.stringContaining('Filled launch week') })),
+        altText: descriptions[index] })),
     } }, expect.anything());
     expect(kit.applied).toEqual([]);
+  });
+
+  it('carries a typed headline through the Inspector rename and Undo, including its picture and Social values', async () => {
+    let source = createFillTemplate();
+    let saved = revision;
+    const headlineLayer = Object.entries(source.frames.og!.layerTree.nodes).find(([, node]) =>
+      node.kind === 'element' && node.attributes['data-design-param'] === 'headline')![0];
+    const kit = await mountKit('studio', work => { source = work; }, {
+      initialSelection: { frameId: 'og', layerId: headlineLayer },
+      social: true,
+      async dispatch(id, value) {
+        if (id === DESIGN_ACTION_IDS.edit) {
+          const request = value as { frameId: string; operations: unknown };
+          saved = { ...saved, bodyVersion: saved.bodyVersion + 1 };
+          const edited = editDesignWorkLayers(source, request.frameId, DesignLayerEditV1Schema.array().parse(request.operations), saved.bodyVersion);
+          source = edited.work;
+          return { revision: saved, rebased: false, frameRevision: source.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+        }
+        if (id === DESIGN_ACTION_IDS.lint) return { checks: { contrast: 'passed', safeZone: 'passed',
+          imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+        if (id === DESIGN_ACTION_IDS.screenshot) return { artifactRef: { serverId: 'home', artifactId: 'capture', revision: saved },
+          digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png' };
+        throw new Error(id);
+      },
+    });
+    const field = (label: string) => kit.host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+    await kit.press('Fill');
+    await kit.type(field('Headline'), 'Draft headline');
+    await kit.type(field('Subhead'), 'Keep the subhead');
+    const bytes = Uint8Array.from(atob(INLINE_HERO), character => character.charCodeAt(0));
+    const file = new File([bytes], 'kept.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes.buffer });
+    const picker = field('Replace Hero image');
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+
+    await kit.press('Design');
+    const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(row => row.querySelector('.t')?.textContent === name);
+    const rename = async (layerName: string, key: string, nextLabel?: string) => {
+      if (!layer(layerName)) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
+      await act(async () => layer(layerName)!.click());
+      await kit.type(field('Parameter key'), key);
+      if (nextLabel) await kit.type(field('Label in Fill'), nextLabel);
+      await kit.press('Save parameter');
+    };
+    await rename('Headline', 'launchTitle', 'Launch title');
+    expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchTitle' }));
+    await kit.press('Fill');
+    expect(field('Launch title').value).toBe('Draft headline');
+    expect(field('Subhead').value).toBe('Keep the subhead');
+    expect(kit.host.textContent).toContain('kept.png');
+    await kit.type(field('Launch title'), 'Edited headline');
+    await kit.press('Create design');
+    await kit.press('Send to Social');
+
+    const hero = { kind: 'base64', mime: 'image/png', data: INLINE_HERO };
+    const renamed = { launchTitle: 'Edited headline', subhead: 'Keep the subhead', hero };
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [expect.objectContaining({ values: renamed })] })]);
+    const screenshots = kit.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot).map(([, request]) => request);
+    expect(screenshots).toHaveLength(3);
+    expect(screenshots).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ filledValues: renamed })));
+    expect(kit.openSurface).toHaveBeenCalledOnce();
+
+    await kit.press('Design');
+    await kit.press('Undo');
+    await kit.press('Fill');
+    expect(field('Headline').value).toBe('Edited headline');
+    await kit.press('Create design');
+    expect(kit.applied.at(-1)).toEqual(expect.objectContaining({
+      rows: [expect.objectContaining({ values: { headline: 'Edited headline', subhead: 'Keep the subhead', hero } })],
+    }));
+
+    await kit.press('Design');
+    await rename('Headline', 'temporary');
+    await rename('Subhead', 'headline');
+    await rename('Headline', 'subhead');
+    await kit.press('Fill');
+    expect(field('Headline').value).toBe('Edited headline');
+    expect(field('Subhead').value).toBe('Keep the subhead');
+    await kit.press('Create design');
+    expect(kit.applied.at(-1)).toEqual(expect.objectContaining({
+      rows: [expect.objectContaining({ values: { subhead: 'Edited headline', headline: 'Keep the subhead', hero } })],
+    }));
+  });
+
+  it.each(['Single', 'Bulk'] as const)('keeps a pending %s picture on its field through a local rename', async mode => {
+    let source = createFillTemplate();
+    let saved = revision;
+    const kit = await mountKit('studio', work => { source = work; }, {
+      async dispatch(id, value) {
+        if (id !== DESIGN_ACTION_IDS.edit) throw new Error(id);
+        const request = value as { frameId: string; operations: unknown };
+        saved = { ...saved, bodyVersion: saved.bodyVersion + 1 };
+        const edited = editDesignWorkLayers(source, request.frameId, DesignLayerEditV1Schema.array().parse(request.operations), saved.bodyVersion);
+        source = edited.work;
+        return { revision: saved, rebased: false, frameRevision: source.frames[request.frameId]!.frameRevision, result: { inverse: edited.inverse } };
+      },
+    });
+    const field = (label: string) => kit.host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+    await kit.press('Fill');
+    if (mode === 'Bulk') {
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(field('Rows to paste'), 'headline,hero\nBulk headline,');
+      await kit.press('Use rows');
+      await kit.press('Row 1 headline');
+      const editor = field('Row 1 headline');
+      await kit.type(editor, 'Edited Bulk row');
+      await act(async () => editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    }
+    const bytes = Uint8Array.from(atob(INLINE_HERO), character => character.charCodeAt(0));
+    const buffer = Promise.withResolvers<ArrayBuffer>();
+    const file = new File([bytes], 'pending.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: () => buffer.promise });
+    const picker = field(mode === 'Bulk' ? 'Replace Row 1 hero' : 'Replace Hero image');
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+    await kit.press('Design');
+    const layer = (name: string) => [...kit.host.querySelectorAll<HTMLElement>('[role="treeitem"]')]
+      .find(row => row.querySelector('.t')?.textContent === name);
+    if (!layer('Hero image')) await act(async () => layer('Card')!.querySelector<HTMLElement>('.car')!.click());
+    await act(async () => layer('Hero image')!.click());
+    await kit.type(field('Parameter key'), 'launchPhoto');
+    await kit.press('Save parameter');
+    expect(source.parameters).toContainEqual(expect.objectContaining({ key: 'launchPhoto' }));
+    await kit.press('Fill');
+    await act(async () => buffer.resolve(bytes.buffer));
+    if (mode === 'Single') expect(kit.host.textContent).toContain('pending.png');
+    await kit.press(mode === 'Bulk' ? 'Create 1 slide' : 'Create design');
+    const picture = { kind: 'base64', mime: 'image/png', data: INLINE_HERO };
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [expect.objectContaining({
+      values: mode === 'Bulk' ? { headline: 'Edited Bulk row', launchPhoto: picture } : { launchPhoto: picture },
+    })] })]);
+  });
+
+  it('keeps Fill usable when a peer snapshot retires a typed key and drops a pending picture', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    let notify: ((value: typeof revision) => void) | undefined;
+    let latest = createFillTemplate();
+    const kit = await mountKit('studio', work => {
+      latest = editDesignWorkLayers(work, 'og', [
+        { op: 'rename_parameter', from: 'headline', to: 'peerTitle' },
+      ], next.bodyVersion).work;
+      latest.parameters = latest.parameters!.filter(parameter => parameter.key !== 'hero');
+      for (const frame of Object.values(latest.frames)) {
+        for (const layer of Object.values(frame.layerTree.nodes)) {
+          if (layer.kind === 'element' && layer.attributes['data-design-param'] === 'hero') {
+            delete layer.attributes['data-design-param'];
+          }
+        }
+      }
+      latest = DesignWorkV1Schema.parse(latest);
+    }, {
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true,
+          media: { snapshot: '', assets: FILL_TEMPLATE_MEDIA.assets, mimeByAssetId: new Map(), fontFaces: [] } }),
+      },
+      async dispatch(id) { throw new Error(id); },
+    });
+    const field = (label: string) => kit.host.querySelector<HTMLInputElement | HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+    await kit.press('Fill');
+    await kit.type(field('Headline'), 'Old key value');
+    await kit.type(field('Subhead'), 'Still here');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(field('Rows to paste'), 'headline,subhead\nOld header,Keep the Bulk cell');
+    await kit.press('Use rows');
+    await kit.press('Single');
+    const bytes = Uint8Array.from(atob(INLINE_HERO), character => character.charCodeAt(0));
+    const buffer = Promise.withResolvers<ArrayBuffer>();
+    const file = new File([bytes], 'retired.png', { type: 'image/png' });
+    Object.defineProperty(file, 'arrayBuffer', { value: () => buffer.promise });
+    const picker = field('Replace Hero image');
+    Object.defineProperty(picker, 'files', { value: [file] });
+    await act(async () => picker.dispatchEvent(new Event('change', { bubbles: true })));
+    await act(async () => notify!(next));
+    expect(field('Headline').value).toBe('Acme v0.3 is here');
+    await kit.press('Create design');
+    await act(async () => buffer.resolve(bytes.buffer));
+    await kit.type(field('Headline'), 'Peer key value');
+    await kit.press('Create design');
+    await kit.press('Bulk');
+    await kit.press('Create 1 slide');
+    expect(kit.applied).toEqual([
+      expect.objectContaining({ rows: [expect.objectContaining({ values: { subhead: 'Still here' } })] }),
+      expect.objectContaining({ rows: [expect.objectContaining({ values: { peerTitle: 'Peer key value', subhead: 'Still here' } })] }),
+      expect.objectContaining({ rows: [expect.objectContaining({ values: { subhead: 'Keep the Bulk cell' } })] }),
+    ]);
+  });
+
+  it('does not retry an omitted Bulk row against a revision that still requires a deleted field', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    let notify: ((value: typeof revision) => void) | undefined;
+    let latest = createFillTemplate();
+    const kit = await mountKit('studio', work => {
+      work.parameters = work.parameters!.map(parameter => {
+        if (parameter.kind !== 'text' || parameter.key !== 'badge') return parameter;
+        return { kind: 'text', label: parameter.label, key: 'badge', required: true, showWhen: 'showBadge' };
+      });
+      latest = structuredClone(work);
+      latest.parameters = latest.parameters!.filter(parameter => parameter.key !== 'badge');
+      for (const frame of Object.values(latest.frames)) {
+        for (const layer of Object.values(frame.layerTree.nodes)) {
+          if (layer.kind === 'element' && layer.attributes['data-design-param'] === 'badge') {
+            delete layer.attributes['data-design-param'];
+          }
+        }
+      }
+      latest = DesignWorkV1Schema.parse(latest);
+    }, {
+      templateApply: true,
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true,
+          media: { snapshot: '', assets: FILL_TEMPLATE_MEDIA.assets, mimeByAssetId: new Map(), fontFaces: [] } }),
+      },
+      async dispatch(id) {
+        expect(id).toBe(DESIGN_ACTION_IDS.templateApply);
+        return { outcomes: [{
+          rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Ready',
+        }] };
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!,
+      'headline,showBadge\nReady,false\nNeeds badge,true');
+    await kit.press('Use rows');
+    await kit.press('One design per row');
+    expect(kit.host.querySelector('[role=alert]')?.textContent).toContain('Row 2');
+    await kit.press('Create 1 design');
+    expect(kit.applied).toEqual([expect.objectContaining({ rows: [{
+      title: 'Ready', values: { headline: 'Ready', showBadge: false },
+    }] })]);
+    await act(async () => notify!(next));
+    expect(kit.host.querySelector('[role=alert]')).toBeNull();
+    expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+  });
+
+  it('keeps the result of a running Bulk retry when a peer rename changes the draft mapping', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const retry = Promise.withResolvers<JsonValue>();
+    let notify: ((value: typeof revision) => void) | undefined;
+    let latest = createFillTemplate();
+    let attempts = 0;
+    const kit = await mountKit('studio', work => {
+      latest = editDesignWorkLayers(work, 'og', [
+        { op: 'rename_parameter', from: 'headline', to: 'peerTitle' },
+      ], next.bodyVersion).work;
+    }, {
+      templateApply: true,
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => ({ artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true,
+          media: { snapshot: '', assets: FILL_TEMPLATE_MEDIA.assets, mimeByAssetId: new Map(), fontFaces: [] } }),
+      },
+      async dispatch(id) {
+        expect(id).toBe(DESIGN_ACTION_IDS.templateApply);
+        if (++attempts === 2) return retry.promise;
+        return { outcomes: [{
+          rowIndex: 0, status: 'failed', failure: { code: 'artifact_blob_stage_unavailable' }, title: 'Ready',
+        }] };
+      },
+    });
+    await kit.press('Fill');
+    await kit.press('Bulk');
+    await kit.press('Paste rows');
+    await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, 'headline\nReady');
+    await kit.press('Use rows');
+    await kit.press('One design per row');
+    await kit.press('Create 1 design');
+    await kit.press('Retry 1 failed row');
+    expect(kit.applied[1]).toEqual(expect.objectContaining({
+      revision, rows: [{ title: 'Ready', values: { headline: 'Ready' } }],
+    }));
+    await act(async () => notify!(next));
+    await act(async () => retry.resolve({ outcomes: [{
+      rowIndex: 0, status: 'created', ref: { serverId: 'home', artifactId: 'created' }, revision, title: 'Ready',
+    }] }));
+    expect(kit.host.textContent).toContain('1 design created');
+    expect(kit.host.textContent).not.toContain('Retry 1 failed row');
+  });
+
+  it('refuses to send Fill descriptions from before a queued peer refresh', async () => {
+    const next = { ...revision, bodyVersion: revision.bodyVersion + 1 };
+    const refreshing = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    let notify: ((value: typeof revision) => void) | undefined;
+    let latest = createFillTemplate();
+    const kit = await mountKit('studio', work => {
+      latest = structuredClone(work);
+      latest.frames.og!.frameRevision++;
+      latest.frames.og!.layerTree = importDesignHtml('<h1 data-design-param="headline">Launch</h1><p>Peer headline</p>');
+    }, {
+      social: true,
+      refresh: {
+        watchRevision: async (_id, listener) => { notify = listener; return { dispose() {} }; },
+        reopen: async () => {
+          refreshing.resolve();
+          await resumed.promise;
+          return { artifactId: 'kit', revision: next, title: 'Launch kit', work: latest, canEdit: true,
+            media: { snapshot: '', assets: FILL_TEMPLATE_MEDIA.assets, mimeByAssetId: new Map(), fontFaces: [] } };
+        },
+      },
+      async dispatch(id, value) {
+        if (id === DESIGN_ACTION_IDS.lint) return { checks: { contrast: 'passed', safeZone: 'passed',
+          imageResolution: 'passed', altText: 'passed' }, issues: [], summary: { errors: 0, warnings: 0 } };
+        if (id === DESIGN_ACTION_IDS.screenshot) return { artifactRef: { serverId: 'home', artifactId: 'capture', revision: next },
+          digest: 'c'.repeat(64), byteSize: 64, mime: 'image/png',
+          ...(value as Record<string, JsonValue>) };
+        throw new Error(id);
+      },
+    });
+    await kit.press('Fill');
+    await act(async () => { notify!(next); await refreshing.promise; });
+    await kit.press('Send to Social');
+    await act(async () => { resumed.resolve(); });
+    expect(kit.executeAction.mock.calls.filter(([id]) => id === DESIGN_ACTION_IDS.screenshot)).toEqual([]);
+    expect(kit.openSurface).not.toHaveBeenCalled();
+    await kit.press('Send to Social');
+    await vi.waitFor(() => expect(kit.openSurface).toHaveBeenCalledOnce());
+    expect(kit.openSurface).toHaveBeenCalledWith({ pluginId: 'happier.social', localId: 'posts' }, { compose: {
+      draftId: expect.any(String), media: expect.arrayContaining([
+        expect.objectContaining({ altText: expect.stringContaining('Peer headline') }),
+      ]),
+    } }, expect.anything());
   });
 
   it.each(['studio', 'touch'] as const)('Bulk (%s): resolves each visible row’s images from its own applied media', async chrome => {
@@ -999,6 +1662,43 @@ describe('Design Fill', () => {
     expect(images()).toEqual([undefined, undefined, undefined]);
     await scroll(0);
     expect(images()).toEqual(expected);
+  });
+
+  it('mounts newly visible Bulk slides when the strip widens without scrolling', async () => {
+    let width = 216;
+    const callbacks = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(target: Element) { callbacks.set(target, this.callback); }
+      disconnect() {}
+    });
+    const clientWidth = Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth')!.get!;
+    const size = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      return this.classList.contains('dcf-strip') ? width : clientWidth.call(this);
+    });
+    try {
+      const kit = await mountKit('studio');
+      await kit.press('Fill');
+      await kit.press('Bulk');
+      await kit.press('Paste rows');
+      await kit.type(kit.host.querySelector<HTMLTextAreaElement>('[aria-label="Rows to paste"]')!, bulkCsv(60));
+      await kit.press('Use rows');
+      const strip = kit.host.querySelector('.dcf-strip')!;
+      const slide = (index: number) => strip.querySelector(`[aria-label="Slide ${index}"]`);
+      // With the first slide aligned to the viewport, a 2808px strip would still fit within the overscan.
+      // Keep the viewport between slide edges, where the newly exposed slide can fall beyond the old window.
+      Object.defineProperty(strip, 'scrollLeft', { configurable: true, value: 216 * 5 });
+      await act(async () => strip.dispatchEvent(new Event('scroll')));
+      expect(slide(6)).not.toBeNull();
+      expect(slide(18)).toBeNull();
+      width = 216 * 13;
+      await act(async () => callbacks.get(strip)?.());
+      expect(slide(19)).not.toBeNull();
+      expect(slide(60)).toBeNull();
+    } finally {
+      size.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it('phone: each format has a named pager control above the Fill form', async () => {

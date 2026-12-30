@@ -66,6 +66,7 @@ vi.mock('@/configuration', () => ({
     settingsFile: privateSettingsFile,
     publicReleaseRing: 'stable',
     isDaemonProcess: false,
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));

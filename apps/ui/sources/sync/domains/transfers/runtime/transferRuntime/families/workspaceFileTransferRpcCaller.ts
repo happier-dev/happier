@@ -1,8 +1,11 @@
+import { readMachineRequestReachabilityFailureCodeV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { assertRpcResponseWithSuccess } from '@/sync/runtime/assertRpcResponseWithSuccess';
 import { callGuardedMachineRpcWithPolicy } from '@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc';
 
 import { readTransferFailureCode } from '../plumbing/transferFailureCode';
-import { resolvePreferScopedMachineRpc } from '../routing/resolvePreferScopedMachineRpc';
 
 type WorkspaceFileTransferRpcCallParams<TRequest> = Readonly<{
     request: TRequest;
@@ -27,17 +30,6 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
     serverId?: string | null;
     accountId?: string;
 }>): WorkspaceFileTransferRpcCaller {
-    let preferScopedPromise: Promise<boolean> | null = null;
-
-    const getPreferScoped = async (): Promise<boolean> => {
-        preferScopedPromise ??= resolvePreferScopedMachineRpc({
-            machineId: params.machineId,
-            serverId: params.serverId,
-            timeoutMs: 500,
-        });
-        return await preferScopedPromise;
-    };
-
     return {
         call: async <TResponse extends Readonly<{ success: boolean }>, TRequest>(
             callParams: WorkspaceFileTransferRpcCallParams<TRequest>,
@@ -49,17 +41,20 @@ export function createWorkspaceFileTransferRpcCaller(params: Readonly<{
                     ...(params.accountId ? { accountId: params.accountId } : {}),
                     timeoutMs: typeof callParams.timeoutMs === 'number' ? callParams.timeoutMs : undefined,
                     ...(callParams.signal ? { signal: callParams.signal } : {}),
-                    preferScoped: await getPreferScoped(),
+                    preferScoped: true,
                     method: callParams.machineMethod,
                     payload: callParams.request,
                 });
 
                 return assertRpcResponseWithSuccess<TResponse>(response);
             } catch (error) {
+                const availability = callParams.machineMethod === RPC_METHODS.STAT_FILE
+                    ? resolveMachineRpcAvailabilityFailure(error)
+                    : null;
                 return {
                     success: false,
-                    error: error instanceof Error ? error.message : 'Workspace transfer RPC failed',
-                    errorCode: readTransferFailureCode(error),
+                    error: availability?.error ?? (error instanceof Error ? error.message : 'Workspace transfer RPC failed'),
+                    errorCode: readMachineRequestReachabilityFailureCodeV1(error) ?? availability?.errorCode ?? readTransferFailureCode(error),
                 } as unknown as TResponse;
             }
         },

@@ -4,12 +4,14 @@ import type { ScmReviewedMarksRecord, ScmReviewedMarksSelection, ScmReviewedMark
 import { buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 
 import { useOptionalAuth } from '@/auth/context/AuthContext';
+import { t } from '@/text';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getActiveServerSnapshot, readActiveServerTransportFields } from '@/sync/domains/server/serverRuntime';
 import { isServerRuntimeTransportPublished } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { captureAccountEncryptionObservationForHome } from '@/sync/http/accountEncryptionObservationBinding';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
+import type { ScmComparisonReadHost } from '@/sync/ops/scmDiffSummary/generate';
 import { createScmReviewedMarksOperations } from '@/sync/ops/scmDiffSummary/reviewedMarks';
 import { createScmDiffSummaryResultOperations, type ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -46,7 +48,7 @@ const UNAVAILABLE: ScmReviewedMarks = { record: null, pending: false, unavailabl
  */
 export function useScmReviewedMarks(params: Readonly<{
     comparison: ScmComparison | null; source?: ScmReviewedMarksSource; serverId: string | null;
-    host: ScmDiffSummaryHost | null;
+    host: ScmComparisonReadHost | null;
     /** Retained capture namespace, independent of its Machine execution target. */
     comparisonSessionId?: string;
     writeUnavailableReason?: string | null;
@@ -58,12 +60,15 @@ export function useScmReviewedMarks(params: Readonly<{
     const server = useActiveServerSnapshot(credentials !== null);
     const { runtimeOrigin, homeCarrier, certificateEndpoint } = readActiveServerTransportFields();
     const execution = useMountedActionExecution(params.serverId ?? server.serverId, { retainInvocation: true });
-    const selection: ScmReviewedMarksSelection | null = params.comparison ? { comparison: params.comparison }
-        : params.source ? { source: params.source } : null;
+    // Reviewed marks use a Session or Machine target. A managed capture cannot reuse its controller's marks scope.
+    const managedWorkspace = params.host?.workspace;
+    const marksHost = managedWorkspace ? null : params.host;
+    const selection: ScmReviewedMarksSelection | null = managedWorkspace ? null
+        : params.comparison ? { comparison: params.comparison } : params.source ? { source: params.source } : null;
     const selectionRef = React.useRef(selection);
     selectionRef.current = selection;
-    const writeTarget = React.useRef({ host: params.host, unavailableReason: params.writeUnavailableReason, comparisonSessionId: params.comparisonSessionId });
-    writeTarget.current = { host: params.host, unavailableReason: params.writeUnavailableReason, comparisonSessionId: params.comparisonSessionId };
+    const writeTarget = React.useRef({ host: marksHost, unavailableReason: params.writeUnavailableReason, comparisonSessionId: params.comparisonSessionId });
+    writeTarget.current = { host: marksHost, unavailableReason: params.writeUnavailableReason, comparisonSessionId: params.comparisonSessionId };
     const executeRef = React.useRef(execution.execute);
     executeRef.current = execution.execute;
     const scopeId = selection ? buildScmReviewScopeId(selection.comparison
@@ -147,12 +152,15 @@ export function useScmReviewedMarks(params: Readonly<{
         const clear = () => { if (canWrite()) void operations.clear(); };
         const publish = () => {
             const snapshot = operations.getSnapshot();
+            const unavailableReason = snapshot.status === 'ready' || snapshot.status === 'idle' ? null
+                : snapshot.currentnessReason === 'unreachable' ? t('settingsPlugins.targetSelection.unreachableThisHome')
+                : snapshot.errorCode ?? 'reviewed_marks_unavailable';
             setPublished({ scopeId, credentials, serverId: server.serverId, serverUrl: server.serverUrl, generation: server.generation,
                 current: shouldContinue, marks: {
                 get record() { return operations.recordSource.getSnapshot(); },
                 recordSource: operations.recordSource,
                 pending: snapshot.status === 'idle',
-                unavailableReason: snapshot.status === 'ready' || snapshot.status === 'idle' ? null : snapshot.errorCode ?? 'reviewed_marks_unavailable',
+                unavailableReason,
                 setReviewed,
                 setReviewedKeys,
                 clear,
@@ -173,7 +181,7 @@ export function useScmReviewedMarks(params: Readonly<{
         && published.serverId === server.serverId && published.serverUrl === server.serverUrl
         && published.generation === server.generation && published.current() ? published.marks : UNAVAILABLE;
     const unavailableReason = observed.unavailableReason ?? params.writeUnavailableReason
-        ?? (params.host ? null : 'reviewed_marks_unavailable');
+        ?? (marksHost ? null : 'reviewed_marks_unavailable');
     return React.useMemo(() => unavailableReason === observed.unavailableReason ? observed : {
         ...observed, get record() { return observed.record; }, unavailableReason,
     },

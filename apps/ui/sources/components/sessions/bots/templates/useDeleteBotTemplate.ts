@@ -11,12 +11,15 @@ import { clearUiSessionTemplateDraftRef, readUiBotTemplateAuthorDraft } from '@/
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { readSessionTemplateDraftRef, type SessionBotTemplateSource } from './openBotTemplate';
+import { useBotTemplateDraftIsGone } from './useBotTemplateFollowOffer';
 
 /** The Bot's existing menu addresses its private draft; Artifact admission owns deletion. */
-export function useDeleteBotTemplate(session: SessionBotTemplateSource, serverId: string | null) {
+export function useDeleteBotTemplate(session: SessionBotTemplateSource, serverId: string | null, presented: boolean) {
     const ref = serverId && session.access?.role === 'owner' && readSessionBotV1(session.metadata?.bot)?.kind === 'bot'
         ? readSessionTemplateDraftRef(session, serverId) : null;
-    return useDeleteBotTemplateDraft(ref ? { ...ref, sessionId: session.id } : null);
+    const gone = useBotTemplateDraftIsGone(presented ? ref : null);
+    const remove = useDeleteBotTemplateDraft(ref ? { ...ref, sessionId: session.id } : null);
+    return gone ? null : remove;
 }
 
 /**
@@ -49,7 +52,7 @@ export function useDeleteBotTemplateDraft(ref: Readonly<{ serverId: string; arti
                 });
             if (current) {
                 const result = await actions.execute('artifact.delete', { artifactId, expectedRevision: current.revision }, { confirmed: true });
-                // The template is gone whatever happens to its address: Delete stays in the menu and clears it on the next try.
+                // Clearing the address after a successful delete is best effort.
                 if (result.ok && ArtifactActionOutputSchemasV1['artifact.delete'].safeParse(result.result).success) await clearAddress().catch(() => {});
                 if (!actions.isCurrent()) return;
                 if (!result.ok) throw result;

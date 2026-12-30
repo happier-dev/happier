@@ -1,0 +1,332 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
+import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
+
+import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
+import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
+import { settleExecutionRunController } from '@/agent/runtime/bridges/executionRun/settleExecutionRunController';
+import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
+import { DelegateProfile } from '@/agent/executionRuns/profiles/delegate/DelegateProfile';
+import { requestExplicitRunnerStop } from '@/agent/runtime/session/loop/runnerRuntimeDisposal';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createPlainAccountArtifactHttpBoundary, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createExecutionRunReportArtifacts } from '@/api/session/client/executionRuns/createExecutionRunReportArtifacts';
+import { reloadConfiguration } from '@/configuration';
+import { readPendingExecutionRunWorkerUpdates } from '@/daemon/executionRunRegistry';
+import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+
+const sessionId = 'c123456789012345678901234';
+const leadId = 'c987654321098765432109876';
+const runId = 'returned-run';
+const accountId = 'worker-requester';
+const installAccountId = 'installed-account';
+const machineId = 'report-machine';
+const projectKey = 'worker-project';
+const homeId = 'srv_return_home';
+const homeUrl = 'https://return-home.test';
+const filePaths = ['first.txt', 'second.txt', 'third.txt'];
+const report = {
+  summary: 'The files are ready.',
+  deliverables: filePaths.map(path => ({ kind: 'workspace_file' as const, sessionId, path, title: path })),
+};
+
+describe('Stop while keeping a worker report', () => {
+  let directory: string;
+  let home: ReturnType<typeof createPlainAccountArtifactHttpBoundary>;
+  let originalPost: NonNullable<ReturnType<ReturnType<typeof createPlainAccountArtifactHttpBoundary>['writes']['getMockImplementation']>>;
+  let committed: { report: SessionUpdatePostInputV1; eventId?: string }[];
+
+  beforeEach(async () => {
+    directory = await mkdtemp(join(tmpdir(), 'report-file-stop-'));
+    vi.stubEnv('HAPPIER_HOME_DIR', directory);
+    reloadConfiguration();
+    home = createPlainAccountArtifactHttpBoundary(accountId);
+    originalPost = home.writes.getMockImplementation()!;
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url, config) => {
+      if (new URL(url).pathname === `/v2/sessions/${sessionId}`) {
+        expect(new URL(url).origin).toBe(homeUrl);
+        const row = createSessionRecordFixture({
+          id: sessionId, encryptionMode: 'plain', metadata: JSON.stringify({ machineId, path: directory }),
+        });
+        return Promise.resolve({ status: 200, data: { session: { ...row, manager: { sessionId: leadId }, projectKey } } });
+      }
+      return readHome(url, config);
+    });
+    committed = [];
+    await updateMachineRegistration(() => ({ machineId, accountId }));
+    await Promise.all(filePaths.map(path => writeFile(join(directory, path), `accepted bytes of ${path}`)));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    reloadConfiguration();
+    await rm(directory, { recursive: true, force: true });
+  });
+
+  function setupHome(accepted: number) {
+    const seen = new Set<string>();
+    const arrived = Promise.withResolvers<void>();
+    const wireClosed = Promise.withResolvers<void>();
+    const pendingReceipts: Promise<void>[] = [];
+    home.writes.mockImplementation(async (url, input, config) => {
+      const { pathname, origin } = new URL(url);
+      if (pathname !== '/v1/artifacts' && pathname !== ARTIFACT_UPLOAD_PATH_V1) return originalPost(url, input, config);
+      expect(origin).toBe(homeUrl);
+      const mutation = readCarrierMutation(input);
+      const header = decodePlainArtifactStoredContent(String(mutation.header));
+      const title = String(Reflect.get(Object(header), 'title'));
+      const index = filePaths.indexOf(title);
+      expect(index).toBeGreaterThanOrEqual(0);
+      seen.add(title);
+      const receipt = index < accepted ? await originalPost(url, input, config) : undefined;
+      if (seen.size === filePaths.length && home.rows.size === accepted) arrived.resolve();
+      // Earlier writes have returned their receipt. The rest are held before
+      // acceptance, or after the last commit with its receipt still on the wire.
+      if (index >= accepted || (accepted === filePaths.length && index === accepted - 1)) {
+        const pending = Promise.withResolvers<void>();
+        pendingReceipts.push(pending.promise);
+        await wireClosed.promise;
+        pending.resolve();
+        if (!receipt) throw new Error('Connection closed before Home accepted the request');
+      }
+      return receipt!;
+    });
+    return { arrived: arrived.promise, close: async () => {
+      wireClosed.resolve();
+      await Promise.all(pendingReceipts);
+    } };
+  }
+
+  function sessionActionParams() {
+    return {
+      token: home.credentials.token, credentials: home.credentials, sessionId, mode: 'plain' as const, ctx: null,
+      admittedAccountEncryptionMode: 'plain' as const, serverId: 'return-home', serverIdentityId: homeId,
+      serverHttpBaseUrl: homeUrl, getCurrentSessionMetadata: () => ({ machineId, path: directory }),
+      getCurrentSessionProjectKey: () => projectKey,
+      // Session transcript transport is a separate boundary from Artifact HTTP.
+      postSessionUpdate: async (content: SessionUpdatePostInputV1, eventId?: string) => {
+        committed.push({ report: content, eventId });
+        return { persisted: true, localId: eventId ?? 'worker-report' };
+      },
+    };
+  }
+
+  function startSessionReport(signal: AbortSignal) {
+    return createCliActionDeps(sessionActionParams()).sessionUpdatePost!({ ...report,
+      context: { surface: 'agent', actionRequestId: 'same-report', defaultSessionId: sessionId, signal,
+        actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } },
+    });
+  }
+
+  function startRunReport(hostWork?: Promise<void>) {
+    const terminalRows: unknown[] = [];
+    const stopping = Promise.withResolvers<void>();
+    const bridge = new ExecutionRunHostBridge({
+      parentProvider: 'codex', cwd: directory, happyHomeDir: directory,
+      reportArtifacts: createExecutionRunReportArtifacts({ sessionActionParams: sessionActionParams(),
+        runtimeAccountId: installAccountId, readOwnerAccountCredentials: async () => home.credentials }),
+      sendAcp: async (_provider, body, options) => {
+        if (body.type === 'tool-result') terminalRows.push(options?.meta?.happier);
+      },
+    });
+    // Begin at the provider's completed-answer handoff. The real bridge owns
+    // publication, cancellation, terminal custody and recovery from disk.
+    const run: ExecutionRunState = {
+      runId, callId: 'completed-answer', sidechainId: 'sidechain', sessionId, depth: 0, intent: 'delegate',
+      backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, backendId: 'codex',
+      instructions: 'Return files', permissionMode: 'read_only', retentionPolicy: 'ephemeral',
+      runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+      notifyParentOnCompletion: true, runReportPolicy: { preset: 'everything' },
+      launch: { cwd: directory, launchOrigin: { kind: 'session', sessionId: leadId },
+        actionRequestAttributionV1: { requestRef: 'requester-input', requester: { serverId: 'return-home', accountId },
+          persona: { serverId: 'return-home', sessionId }, origin: null } },
+    };
+    const runs = Reflect.get(bridge, 'runs') as Map<string, ExecutionRunState>;
+    runs.set(runId, run);
+    const rawText = JSON.stringify({ summary: report.summary, deliverables: [], evidence: report.deliverables });
+    const answer = DelegateProfile.onBoundedComplete({ start: run, finishedAtMs: 2, rawText });
+    const finish = Reflect.get(bridge, 'finishRun') as import('@/agent/runtime/bridges/executionRun/executionRunFinishRun').FinishExecutionRun;
+    const { runtime } = createTestExecutionRunHostRuntime();
+    const finishedAnswer = {
+      state: { summary: answer.summary, structuredMeta: answer.structuredMeta, finishedAtMs: 2, latestToolResult: answer.toolResultOutput },
+      settled: Promise.withResolvers<void>(),
+    };
+    const controller: ExecutionRunBackendController = {
+      kind: 'backend', controllerOccurrenceId: 'running-occurrence', backend: runtime, backendSupportsResume: true,
+      runtimeId: 'native', buffer: '', sidechainStreamBuffer: '', sidechainStreamKey: '', streamWriter: null,
+      cancelled: false, turnCount: 1, turnEpoch: 1, turnInFlight: false, turnCancelReason: null, turnCancelEpoch: null,
+      admittedLiveInterventions: [], admittedLiveInterventionsSignal: null, lastMarkerWriteAtMs: 0,
+      terminalPromise: Promise.resolve(), resolveTerminal: () => {},
+      ...(hostWork ? {
+        boundedInput: {
+          prepareNextTurn: async input => input,
+          keepFinishedAnswer: () => {},
+          attachment: {
+            release: async () => {},
+            awaitInputAdmission: async () => 'accepted' as const,
+            endHomeAdmissionWait: () => stopping.resolve(),
+          },
+        },
+        lastInputTurn: { turnId: 'earlier-turn', inputIds: ['earlier-input'], state: 'completed' },
+      } : { finishedAnswer }),
+    };
+    const controllers = Reflect.get(bridge, 'controllers') as Map<string, ExecutionRunController>;
+    controllers.set(runId, controller);
+    if (hostWork) controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(controller, hostWork);
+    const settled = finish.call(bridge, runId, { status: 'succeeded', finishedAtMs: 2, summary: answer.summary },
+      { output: answer.toolResultOutput }, answer.structuredMeta).finally(async () => {
+      finishedAnswer.settled.resolve();
+      await settleExecutionRunController({ runId, controller, controllers });
+    });
+    return { bridge, terminalRows, settled, stopping: stopping.promise, runs, controllers };
+  }
+
+  async function expectStored(accepted: number, kind: 'session' | 'execution_run') {
+    expect(home.rows.size).toBe(accepted);
+    const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
+      getAccountEncryptionMode: async () => 'plain' });
+    const titles = [];
+    for (const id of home.rows.keys()) {
+      const item = await runWithServerHttpBaseUrl(homeUrl, () => store.read(id, { includeSharedAudience: false, prepareRecipients: false }));
+      expect(item).toMatchObject({ revision: { bodyVersion: 1 }, header: { projectKey } });
+      const header = item?.header;
+      if (!header) throw new Error('Accepted address could not be opened');
+      const title = String(header.title);
+      expect(item.body).toBe(`accepted bytes of ${title}`);
+      expect(readArtifactReturnedV1(header)).toMatchObject({
+        by: { kind, id: kind === 'session' ? sessionId : runId }, forSessionId: leadId,
+      });
+      titles.push(title);
+    }
+    expect(titles.sort()).toEqual(filePaths.slice(0, accepted).sort());
+  }
+
+  it.each([0, 1, 3])('stops the Session with %i files accepted and no report admission', async accepted => {
+    const network = setupHome(accepted);
+    const turn = new AbortController();
+    const completion = startSessionReport(turn.signal).then(result => ({ result }), error => ({ error }));
+    let state: 'running' | 'stopped' = 'running';
+    const stop = () => requestExplicitRunnerStop({
+      retireUndispatchedInput: () => {},
+      abortActiveTurn: async () => turn.abort(),
+      disposeRuntime: async () => {},
+      requestTermination: event => { if (event.kind === 'killSession') state = 'stopped'; },
+    });
+    try {
+      expect(await Promise.race([network.arrived.then(() => 'held'), completion])).toBe('held');
+      await stop();
+      expect(state).toBe('stopped');
+      await expect(completion).resolves.toEqual({ error: turn.signal.reason });
+      await network.close();
+      await stop();
+      await expect(startSessionReport(turn.signal)).rejects.toMatchObject({ name: 'AbortError' });
+      expect(committed).toEqual([]);
+      await expectStored(accepted, 'session');
+    } finally {
+      await network.close();
+      await completion;
+    }
+  });
+
+  it.each([0, 1, 3])('stops the attached Run with %i files accepted and no report admission', async accepted => {
+    const network = setupHome(accepted);
+    const { bridge, settled, terminalRows } = startRunReport();
+    const restarted = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: directory, happyHomeDir: directory,
+      sendAcp: async (_provider, body, options) => { if (body.type === 'tool-result') terminalRows.push(options?.meta?.happier); } });
+    try {
+      expect(await Promise.race([network.arrived.then(() => 'held'), settled.then(() => 'finished')])).toBe('held');
+      await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      await settled;
+      await network.close();
+      await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled', outcome: 'already_finished' });
+      await expect(restarted.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled', outcome: 'already_finished' });
+      const updates = await readPendingExecutionRunWorkerUpdates();
+      expect(updates).toMatchObject([{ update: { ownerState: 'cancelled' } }]);
+      expect(updates[0]?.update.deliverables).toBeUndefined();
+      expect(terminalRows).toHaveLength(1);
+      await expectStored(accepted, 'execution_run');
+    } finally {
+      await network.close();
+      await settled;
+      await bridge.dispose();
+      await restarted.dispose();
+    }
+  });
+
+  it('keeps all three editions when Stop arrives after the Run report is finished', async () => {
+    const { bridge, settled } = startRunReport();
+    try {
+      await settled;
+      await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'succeeded', outcome: 'already_finished' });
+      const updates = await readPendingExecutionRunWorkerUpdates();
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.update.deliverables).toEqual(filePaths.map(sourcePath => expect.objectContaining({
+        kind: 'artifact', artifactId: expect.any(String), bodyVersion: 1, sourcePath,
+      })));
+      expect(updates[0]?.update.deliverables?.map(item => item.kind === 'artifact' && home.rows.has(item.artifactId)))
+        .toEqual([true, true, true]);
+      await expectStored(3, 'execution_run');
+    } finally {
+      await bridge.dispose();
+    }
+  });
+
+  it('stops a Run whose approval profile changes while the finishing controller retires', async () => {
+    const network = setupHome(0);
+    const hostWork = Promise.withResolvers<void>();
+    const { bridge, settled, stopping, runs, controllers } = startRunReport(hostWork.promise);
+    try {
+      expect(await Promise.race([network.arrived.then(() => 'held'), settled.then(() => 'finished')])).toBe('held');
+      const beforeStop = runs.get(runId)!;
+      const stopped = bridge.stop(runId, beforeStop);
+      await stopping;
+      await expect(bridge.applyAction(runId, {
+        actionId: 'approval_profile.set', input: { approvalProfileId: 'custom:read-only' },
+      })).resolves.toMatchObject({ ok: true });
+      await settled;
+      expect(controllers.has(runId)).toBe(false);
+      expect(runs.get(runId)).toMatchObject({ status: 'running', approvalProfileId: 'custom:read-only' });
+      expect(runs.get(runId)).not.toBe(beforeStop);
+      hostWork.resolve();
+      await expect(stopped).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled', outcome: 'already_finished' });
+      await expectStored(0, 'execution_run');
+    } finally {
+      hostWork.resolve();
+      await network.close();
+      await settled;
+      await bridge.dispose();
+    }
+  });
+
+  it('keeps the Run answer when its Session closes during file publication', async () => {
+    const network = setupHome(0);
+    const { bridge, settled } = startRunReport();
+    try {
+      expect(await Promise.race([network.arrived.then(() => 'held'), settled.then(() => 'finished')])).toBe('held');
+      await bridge.dispose('session_closed');
+      expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: {
+        ownerState: 'succeeded',
+        result: expect.stringContaining(report.summary),
+        deliverables: report.deliverables.map(file => ({ ...file, notKept: { code: 'cancelled' } })),
+      } }]);
+    } finally {
+      await network.close();
+      await settled;
+      await bridge.dispose();
+    }
+  });
+});

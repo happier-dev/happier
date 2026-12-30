@@ -11,6 +11,11 @@ export type BoundServerListener = Readonly<{
     port: number;
 }>;
 
+/** The API listen configuration, including zero to request an OS-assigned port. */
+export function resolveConfiguredApiListenPort(env: Readonly<Record<string, string | undefined>>): number {
+    return env.PORT ? parseInt(env.PORT, 10) : 3005;
+}
+
 type TcpServerAddressOwner = Readonly<{
     server: Readonly<{
         address(): AddressInfo | string | null;
@@ -31,6 +36,7 @@ export async function writeStartupReceiptFromEnvironment(
     env: NodeJS.ProcessEnv | Readonly<Record<string, string | undefined>>,
     listenerOwner: TcpServerAddressOwner | null | undefined,
     personalHomeReadiness?: PersonalHomeAuthenticatedReadiness | null,
+    homeServerIdentityId?: string | null,
 ): Promise<boolean> {
     const receiptPath = String(env[SERVER_STARTUP_RECEIPT_PATH_ENV] ?? '').trim();
     const nonce = String(env[SERVER_STARTUP_RECEIPT_NONCE_ENV] ?? '').trim();
@@ -47,6 +53,7 @@ export async function writeStartupReceiptFromEnvironment(
         pid: process.pid,
         host: listener.host,
         port: listener.port,
+        ...(homeServerIdentityId ? { homeServerIdentityId } : {}),
         ...(personalHomeReadiness ? { personalHomeReadiness } : {}),
     })}\n`, {
         encoding: 'utf8',

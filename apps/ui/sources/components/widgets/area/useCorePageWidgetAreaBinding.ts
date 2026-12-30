@@ -129,7 +129,7 @@ export function useCorePageWidgetAreaBinding<C extends WidgetSurfaceContext>(inp
                 return executeLayoutAction('widgets.area.layout.select', { surface: { ...surface, owner: { ...surface.owner, layoutId } } }, callerContext);
             },
             executeLayoutAction,
-            undoReset: (capture: WidgetAreaPresetUndoV1) => execute('widgets.area.layout.undo', { capture }) };
+            undoReset: (capture: WidgetAreaPresetUndoV1) => executeLayoutAction('widgets.area.layout.undo', { capture }) };
     }, [bindingIdentity, handoffBinding, readHandoff, selectionIdentity, input.area, input.authority, input.context, input.initialLayoutId, input.onSelectLayout, input.pageId, input.preset, input.presets, lifetime, surface]);
     const currentLayoutAction = React.useRef(binding.executeLayoutAction);
     currentLayoutAction.current = binding.executeLayoutAction;

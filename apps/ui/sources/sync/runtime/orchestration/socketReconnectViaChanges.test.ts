@@ -517,6 +517,31 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
         });
     });
 
+    it('checkpoints the Home cursor after applying every row of a page with a filtered tail', async () => {
+        const checkpointCursor = vi.fn(async () => true);
+        const fetchChanges = vi.fn<FetchChangesFn>()
+            .mockResolvedValueOnce({
+                status: 'ok',
+                changes: [{ cursor: 1, kind: 'session', entityId: 's1', changedAt: 1 }],
+                nextCursor: '4',
+            })
+            .mockResolvedValueOnce({ status: 'ok', changes: [], nextCursor: '4' });
+
+        const result = await runSocketReconnectCatchUpViaChanges({
+            credentials,
+            accountId: 'a',
+            afterCursor: '0',
+            changesPageLimit: 1,
+            fetchChanges,
+            checkpointCursor,
+            applyPlanned: async () => ({ status: 'complete', safeAdvanceCursor: '1' }),
+            snapshotRefresh: async () => { throw new Error('The Home supplied the changes'); },
+        });
+
+        expect(checkpointCursor).toHaveBeenCalledWith('4', expect.anything());
+        expect(result).toMatchObject({ status: 'ok', nextCursor: '4' });
+    });
+
     it('advances only to applyPlanned safeAdvanceCursor when a page partially applies', async () => {
         const applyPlanned = vi.fn(async () => ({ status: 'partial' as const, safeAdvanceCursor: '2' }));
         const snapshotRefresh = vi.fn(async () => ({ status: 'complete' as const }));
@@ -608,7 +633,6 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
             applyPlanned: planned => applyPlannedChangeActions({
                 planned, credentials, isSessionMessagesLoaded: () => false, invalidate: {},
                 invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             }),
             snapshotRefresh: async () => { throw new Error('A refused checkpoint must end this scan'); },
         });
@@ -639,7 +663,6 @@ describe('runSocketReconnectCatchUpViaChanges', () => {
             applyPlanned: planned => applyPlannedChangeActions({
                 planned, credentials, isSessionMessagesLoaded: () => false, invalidate: {},
                 invalidateMessagesForSession: async () => {}, invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {}, kvBulkGet: async () => ({ values: [] }),
             }),
             snapshotRefresh: async () => { throw new Error('A short tail needs no snapshot repair'); },
         });

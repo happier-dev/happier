@@ -53,7 +53,8 @@ export function canCancelPersonalHomeOperationProgress(
         if (!params || typeof params !== 'object' || Array.isArray(params)
             || (params as Record<string, unknown>).action !== 'personalHome.relocate') return false;
         if (stepId === null) return true;
-        if (stepId === 'remote.cli.install') return true;
+        // The installs on the other computer come before the first irreversible step.
+        if (stepId === 'remote.cli.install' || stepId === 'relay.runtime.install' || stepId.startsWith('ssh.payload.')) return true;
         const relocationStep = normalizeStepId(stepId);
         return relocationStep !== null && RELOCATION_CANCELLABLE_STEPS.has(relocationStep);
     }

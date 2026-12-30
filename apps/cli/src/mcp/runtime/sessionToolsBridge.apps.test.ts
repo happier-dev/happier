@@ -9,7 +9,7 @@ import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { normalizeRawMessage } from '@happier-dev/session-core/raw';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
-import type { AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { projectRuntimeTranscriptEvent, type RuntimeTranscriptProjectionSession } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { createPiMcpToolPolicyContractFixture } from '../../../../../packages/plugins/pi/src/agent/tools/mcpToolPolicy.test-support';
 import { AgentStateSchema } from '@happier-dev/session-core/state';
@@ -118,7 +118,7 @@ describe.runIf(process.platform === 'linux')('Managed Session MCP Apps', () => {
           return { persisted: true, delivered: true, committedSequence: ++sequence };
         },
       };
-      for (const event of native.observeLaunch().runtimeEvents) {
+      for (const event of native.observeLaunch().runtimeEvents as readonly AgentSessionRuntimeEvent[]) {
         if (event.kind === 'tool-call' || event.kind === 'tool-result') {
           await expect(projectRuntimeTranscriptEvent({ session: transcript, provider: 'pi', event }))
             .resolves.toMatchObject({ projected: true });

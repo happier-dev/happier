@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { t } from '@/text';
-import { View, Platform, StatusBar, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
+import { View, Platform, StatusBar, type ColorValue, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import type { NativeStackHeaderProps } from 'expo-router/build/react-navigation/native-stack/index';
 import { useLayoutMaxWidth } from '../ui/layout/layout';
 import { useHeaderHeight } from '@/utils/platform/responsive';
@@ -82,10 +82,6 @@ export const Header = React.memo((props: HeaderProps) => {
         headerStyle,
     ];
 
-    const subtitleStyle = [
-        styles.subtitle,
-        headerSubtitleStyle,
-    ];
     const leading = headerLeft ? headerLeft() : null;
     const hasLeading = leading !== null && leading !== undefined && leading !== false;
 
@@ -117,14 +113,9 @@ export const Header = React.memo((props: HeaderProps) => {
                     <View
                         testID="desktop-route-header-center"
                         pointerEvents="box-none"
-                        style={[styles.centerContainer, !hasLeading && styles.centerContainerAtPageEdge]}
+                        style={[styles.centerContainer, title ? styles.centerContainerNamed : null, !hasLeading && styles.centerContainerAtPageEdge]}
                     >
-                        {subtitle ? (
-                            <View testID="desktop-route-header-title-stack" style={styles.titleStack}>
-                                {title}
-                                <Text style={subtitleStyle} numberOfLines={1}>{subtitle}</Text>
-                            </View>
-                        ) : title}
+                        {subtitle ? <HeaderTitleStack title={title} subtitle={subtitle} subtitleStyle={headerSubtitleStyle} /> : title}
                     </View>
 
                     <View pointerEvents="box-none" style={[styles.rightContainer, title ? null : styles.rightContainerUntitled,
@@ -137,6 +128,15 @@ export const Header = React.memo((props: HeaderProps) => {
     );
 });
 
+/** A bar's name over its quiet second line; the iPhone's own bar takes it as its `headerTitle`, having no subtitle. */
+export function HeaderTitleStack(props: Readonly<{ title: React.ReactNode; subtitle: string; subtitleStyle?: StyleProp<TextStyle> }>) {
+    const styles = stylesheet;
+    return <View testID="desktop-route-header-title-stack" style={styles.titleStack}>
+        {props.title}
+        <Text style={[styles.subtitle, props.subtitleStyle]} numberOfLines={1}>{props.subtitle}</Text>
+    </View>;
+}
+
 // Extended navigation options to support subtitle
 interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['options']> {
     headerSubtitle?: string;
@@ -145,6 +145,8 @@ interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['opti
 
 /** The Back glyph's drawn size: the phone header's icon size (phone-system lab D1). */
 const BACK_GLYPH_SIZE_PX = 24;
+/** Beside quiet words the arrow is a mark of the line, not the bar's control. */
+const BACK_QUIET_GLYPH_SIZE_PX = 14;
 
 /**
  * How far the Back chevron's ink starts inside its 24 px glyph box (the default family's chevron is drawn
@@ -164,16 +166,32 @@ export const DefaultBackButton: React.FC<{
     onPress: () => void;
     testID?: string;
     label?: string;
+    /**
+     * `title`: the words are the bar's only name and stand in its title's type. `quiet`: a small line above a page's
+     * title. Absent: the parent's name beside a bar's own title.
+     */
+    labelRole?: 'title' | 'quiet';
     accessibilityLabel?: string;
     /** A neighbour flush after Back (an identity mark): Back's reach on that side stops at half the gap to it. */
     trailingReachPx?: number;
-}> = ({ tintColor, onPress, testID, label, accessibilityLabel, trailingReachPx }) => {
+}> = ({ tintColor, onPress, testID, label, labelRole, accessibilityLabel, trailingReachPx }) => {
     const styles = stylesheet;
     const { theme } = useUnistyles();
     // A Back drawn without a tint (a plugin's pushed detail publishing its way back to the band) takes the band's
     // own ink, so it reads in both themes rather than staying black on a dark band.
     const ink = tintColor ?? theme.colors.chrome.header.foreground;
     const bounded = trailingReachPx !== undefined;
+    if (label && labelRole === 'quiet') return (
+        <HappierPressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? t('common.back')} testID={testID} style={styles.backButtonTarget}>
+            {({ hovered }) => {
+                const quietInk = hovered ? theme.colors.text.primary : theme.colors.text.secondary;
+                return <>
+                    <Icon name={Platform.OS === 'ios' ? 'caret-left' : 'arrow-left'} size={BACK_QUIET_GLYPH_SIZE_PX} color={quietInk} />
+                    <Text numberOfLines={1} style={[Typography.variant('body', 'medium'), styles.backButtonQuietLabel, { color: quietInk }]}>{label}</Text>
+                </>;
+            }}
+        </HappierPressable>
+    );
     return (
         <HappierPressable onPress={onPress} accessibilityRole="button" accessibilityLabel={accessibilityLabel ?? t('common.back')} testID={testID}
             style={bounded ? [styles.backButtonTarget, styles.backButtonTargetBoundedTrailing] : styles.backButtonTarget}
@@ -183,7 +201,7 @@ export const DefaultBackButton: React.FC<{
                 size={BACK_GLYPH_SIZE_PX}
                 color={typeof ink === 'string' ? ink : theme.colors.chrome.header.foreground}
             />
-            {label ? <Text numberOfLines={1} style={[Typography.variant('reading'), styles.backButtonLabel, { color: ink }]}>{label}</Text> : null}
+            {label ? <Text numberOfLines={1} style={[Typography.variant(labelRole === 'title' ? 'heading' : 'reading'), styles.backButtonLabel, labelRole === 'title' ? styles.backButtonTitleLabel : null, { color: ink }]}>{label}</Text> : null}
         </HappierPressable>
     );
 };
@@ -230,13 +248,10 @@ export const StackOptionsHeader = React.memo(function StackOptionsHeader(props: 
 
     // Extract title - handle both string and function types
     let title: React.ReactNode | null = null;
-    if (options.headerTitle) {
-        if (typeof options.headerTitle === 'string') {
-            title = <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
-        } else if (typeof options.headerTitle === 'function') {
-            // Handle function type headerTitle
-            title = options.headerTitle({ children: routeName, tintColor: options.headerTintColor });
-        }
+    if (typeof options.headerTitle === 'string') {
+        title = <NavigationHeaderTitle title={options.headerTitle} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
+    } else if (typeof options.headerTitle === 'function') {
+        title = options.headerTitle({ children: routeName, tintColor: options.headerTintColor });
     } else if (typeof options.title === 'string') {
         title = <NavigationHeaderTitle title={options.title} tintColor={options.headerTintColor} style={options.headerTitleStyle} />;
     }
@@ -357,13 +372,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         paddingHorizontal: HEADER_CONTENT_PADDING_PX,
         width: '100%',
     },
-    // Back, the title and the trailing controls share a narrow bar by their own widths: each gives up room in
-    // proportion to what it holds, so Back's parent name and a long control shorten before the title is cut to
-    // its first letters (phone 390: "← PRs & Issues  f.  [machine chip]").
+    // In a narrow bar the title gives up its room first, down to a readable part of it. A control as wide as its words
+    // can't: narrowed, it ran out of its box and under the Side Chat launcher. Only then do Back's parent name and a
+    // long control shorten (phone 390: "← PRs & Issues  f.  [machine chip]").
     leftContainer: {
         flexGrow: 0,
         flexShrink: 1,
-        minWidth: 0,
+        // Back's arrow stays whole.
+        minWidth: BACK_GLYPH_SIZE_PX,
         // A row, so Back itself shortens with the bar rather than overflowing a narrowed column.
         flexDirection: 'row',
         alignItems: 'center',
@@ -379,6 +395,10 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         justifyContent: Platform.OS === 'ios' ? 'center' : 'flex-start',
         paddingLeft: theme.space.s12,
         paddingRight: theme.space.s12,
+    },
+    centerContainerNamed: {
+        flexShrink: 1000,
+        minWidth: '30%',
     },
     // With nothing before it (a deep link with no Back), a leading-aligned title starts on the page's own
     // text edge, the line its purpose and sections start on, not a back button's width in.
@@ -440,6 +460,14 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
     },
     backButtonLabel: {
         marginLeft: theme.space.s4,
+        flexShrink: 1,
+    },
+    // Where a bar's title would start: Back's box and the title's own distance from it.
+    backButtonTitleLabel: {
+        marginLeft: theme.space.s12,
+    },
+    backButtonQuietLabel: {
+        marginLeft: theme.space.s6,
         flexShrink: 1,
     },
 }));

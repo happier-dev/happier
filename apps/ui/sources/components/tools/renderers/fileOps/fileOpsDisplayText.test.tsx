@@ -93,6 +93,11 @@ describe('file-operation display text', () => {
         });
         try {
             await act(async () => {
+                model.setQuery('@@');
+                await model.settled();
+            });
+            expect(model.status).toMatchObject({ kind: 'results', total: 0 });
+            await act(async () => {
                 model.setOptions({ matchCase: false, regex: true });
                 model.setQuery('needle-(first|last)');
                 await model.settled();

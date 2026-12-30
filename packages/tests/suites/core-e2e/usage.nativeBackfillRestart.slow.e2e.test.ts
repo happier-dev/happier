@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 
 import { SESSION_MANAGER_NOTICE_HTTP_PATH_V1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { UsageAnalyticsQueryResponseSchema, UsageEventIngestRequestSchema, USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { UsageSourcesActionListV1Schema, UsageSourceResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
+import { UsageSourceDeleteResultV1Schema, UsageSourcesActionListV1Schema, UsageSourceResultV1Schema } from '@happier-dev/protocol/usage/usageSources';
 import {
   USAGE_SOURCE_CONSENT_SET_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID, USAGE_SOURCE_GET_ACTION_ID, USAGE_SOURCE_HISTORY_DELETE_ACTION_ID,
 } from '@happier-dev/protocol/usage/usageSourcesActionIdsV1';
@@ -201,7 +201,14 @@ it('counts everything once when the daemon dies between two parts of a history b
         }
       };
       await onEach(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { enabled: true });
-      return { machine, query, until, onEach };
+      const deleteHistory = async () => {
+        for (const { sourceId } of found) {
+          const result = await account.executeReviewed(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID, { ...machine.target, sourceId });
+          if (!result.ok) throw new Error(`Usage deletion refused: ${result.errorCode}`);
+          expect(UsageSourceDeleteResultV1Schema.parse(result.result).deletedEventCount).toBeGreaterThan(0);
+        }
+      };
+      return { machine, query, until, onEach, deleteHistory };
     };
     const sentKeys = () => new Set((fixture.requestProxy?.entries() ?? []).filter(entry => isBatch(entry) && entry.statusCode === 200)
       .flatMap(entry => UsageNativeEventIngestBatchRequestSchema.parse(JSON.parse(entry.body!.text)).events.map(event => UsageEventIngestRequestSchema.parse(event).externalKey!)));
@@ -238,7 +245,7 @@ it('counts everything once when the daemon dies between two parts of a history b
     expect(numbers).toEqual(await once.query());
 
     // Deleting takes all of it away, and allowing the sources again brings it back.
-    await once.onEach(USAGE_SOURCE_HISTORY_DELETE_ACTION_ID);
+    await once.deleteHistory();
     expect((await once.query()).totals.tokens.total).toBe(0);
     await once.onEach(USAGE_SOURCE_CONSENT_SET_ACTION_ID, { enabled: true });
     await once.until(3_000_014 + 10 * replies);

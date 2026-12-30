@@ -87,9 +87,10 @@ describe('the full examples picker (#184 F2)', () => {
     const groupOf = (key: string) =>
       sections.find((section) => section.items.some((item) => item.key === key))
         ?.group?.key;
-    // The labelled queue starts from a Task event; the other three run when asked.
+    // The labelled queue starts from a Task event. The other examples run when asked.
     expect(groupOf('work-a-labelled-queue')).toBe('event');
     expect(groupOf('fix-an-incident')).toBe('runNow');
+    expect(groupOf('work-through-a-job')).toBe('runNow');
     expect(groupOf('daily-self-repair')).toBe('runNow');
     expect(groupOf('repo-hygiene-sweep')).toBe('runNow');
   });

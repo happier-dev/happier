@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import Fastify, { type FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "fastify-type-provider-zod";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { findActionSpec } from "@happier-dev/protocol/actions/actionSpecs";
 import { MCP_PROTOCOL_VERSION_2025_11_25 } from "@happier-dev/protocol/mcp/protocol2026V1";
@@ -10,6 +10,12 @@ import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { registerRemoteMcpRoutes } from "./registerRemoteMcpRoutes";
 import { readRemoteMcpTestResponse, remoteMcpTestRequest } from "./remoteMcpTestWire";
+
+// An authenticated Account has no custom tool exposure settings in these tests.
+vi.mock("@/storage/db", async (importOriginal) => ({
+    ...await importOriginal<typeof import("@/storage/db")>(),
+    db: { $queryRaw: async () => [{ encryptionMode: "plain", settings: null, encryptedSettings: null }] },
+}));
 
 const SKILL_URI = "skill://happier-sessions/SKILL.md";
 let app: AppFastify;
@@ -30,7 +36,9 @@ async function call(method: string, params?: Record<string, unknown>, headers?: 
     const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", ...(headers ? { headers } : {}),
         payload: { jsonrpc: "2.0", id: 1, method, ...(params ? { params } : {}) } }));
     expect(response.statusCode, response.body).toBe(200);
-    return (readRemoteMcpTestResponse(response) as { result: Record<string, any> }).result;
+    const envelope = readRemoteMcpTestResponse(response) as { result?: Record<string, any>; error?: unknown };
+    expect(envelope.error).toBeUndefined();
+    return envelope.result!;
 }
 
 describe("the Sessions Skill on the Home MCP address", () => {
@@ -50,17 +58,18 @@ describe("the Sessions Skill on the Home MCP address", () => {
 
     it("names only Actions that this address offers", async () => {
         const { contents: [file] } = await call("resources/read", { uri: SKILL_URI });
-        const { tools } = await call("tools/list");
-        const offered = new Set(tools.map((tool: { name: string }) => tool.name));
         const named = [...file.text.matchAll(/`([a-z]+(?:[._][a-z]+)+)`/gu)].map((match: RegExpMatchArray) => match[1]!);
         const actions = named.filter((name) => name.includes("."));
         expect(actions.length).toBeGreaterThan(8);
+        const tools = new Set(named.filter((name) => /^(?:action|session)_/u.test(name) && name !== "action_outcome_unknown"));
         for (const action of actions) {
-            const names = Object.values(findActionSpec(action)?.bindings ?? {});
-            expect(names.some((name) => offered.has(name)), action).toBe(true);
+            const tool = findActionSpec(action)?.bindings?.mcpToolName;
+            expect(tool, action).toBeDefined();
+            if (tool) tools.add(tool);
         }
-        for (const tool of named.filter((name) => /^(?:action|session)_/u.test(name) && name !== "action_outcome_unknown")) {
-            expect(offered.has(tool), tool).toBe(true);
+        for (const tool of tools) {
+            const { tools: discovered } = await call("tools/list", { query: tool });
+            expect(discovered, tool).toContainEqual(expect.objectContaining({ name: tool }));
         }
     });
 

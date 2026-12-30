@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ReviewCommentV1 } from '@happier-dev/protocol/reviews/comments/v1';
-import { ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
+import { ReviewCommentBulkTransitionRequestV1Schema, ReviewCommentListActionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentTransitionRequestV1Schema } from '@happier-dev/protocol/reviews/comments/v1';
 import { reviewCommentTransitionAllowedV1 } from '@happier-dev/protocol/reviews/comments/mutation';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -1060,6 +1060,40 @@ describe('ReviewCommentsSessionSurface', () => {
         expect(screen.getTextContent()).not.toContain('Proposed finding.');
         expect(screen.getTextContent()).not.toContain('Resolved finding.');
         expect(screen.getTextContent()).toContain('2');
+    });
+
+    it.each(['session-1', undefined])('retries only the unfinished bulk decisions (Session %s)', async (sessionId) => {
+        const rows = [
+            comment({ id: 'bulk-open', state: 'open', sessionId: 'session-1' }),
+            comment({ id: 'bulk-delegated', state: 'delegated', sessionId: 'session-1' }),
+        ];
+        let failDelegated = true;
+        const execute = vi.fn(async (actionId: ActionId, input: unknown) => {
+            if (actionId === 'reviews.comments.list') return { items: rows, cursor: null };
+            expect(actionId).toBe('reviews.comments.bulkTransition');
+            const request = ReviewCommentBulkTransitionRequestV1Schema.parse(input);
+            if (request.expectedState === 'delegated' && failDelegated) throw new Error('Connection interrupted');
+            if (request.expectedState === 'resolved') throw new Error('Already resolved');
+            return { bulkActionId: request.expectedState, failed: [], updated: rows
+                .filter(row => request.commentIds.includes(row.id))
+                .map(row => ({ ...row, state: 'resolved', serverRevision: 2 })) };
+        });
+        const screen = await renderScreen(<ReviewCommentsSessionSurface scope={RUN.scope} projectId="project-1"
+            sessionId={sessionId} execute={execute} testID="bulk-retry" />);
+        await flushHookEffects();
+        await screen.pressByTestIdAsync('bulk-retry-panel-bulk-resolve');
+        await flushHookEffects();
+        expect(screen.findHostByTestId('review-comment-bulk-open')).toBeNull();
+        expect(screen.findHostByTestId('review-comment-bulk-delegated')).toBeTruthy();
+        expect(screen.findHostByTestId('bulk-retry-mutation-error')).toBeTruthy();
+        failDelegated = false;
+        execute.mockClear();
+        await screen.pressByTestIdAsync('bulk-retry-mutation-error-retry');
+        await flushHookEffects();
+        expect(execute.mock.calls.map(([, input]) => ReviewCommentBulkTransitionRequestV1Schema.parse(input).commentIds))
+            .toEqual([['bulk-delegated']]);
+        expect(screen.findHostByTestId('bulk-retry-mutation-error')).toBeNull();
+        expect(screen.findHostByTestId('review-comment-bulk-delegated')).toBeNull();
     });
 
     it('wires edit reply transition redact and bulk actions through durable review actions', async () => {

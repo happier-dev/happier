@@ -77,6 +77,20 @@ describe('saved MCP server header menu', () => {
     expect(current.onDuplicate).toHaveBeenCalledOnce();
   });
 
+  it('explains why a server with a working folder cannot be shared as an install link', async () => {
+    const saved = McpServerCatalogEntryV1Schema.parse({
+      id: 'local', name: 'local', transport: 'stdio', env: {}, createdAt: 1, updatedAt: 1,
+      stdio: { command: 'true', args: [], cwd: { t: 'session' } },
+    });
+    const current = await page(vi.fn(), saved);
+    const copy = current.actions().find(action => action.id === 'copyInstallLink');
+    expect(copy).toMatchObject({
+      disabled: true,
+      subtitle: 'capabilities.mcp.detail.installLinkWorkingFolder',
+    });
+    expect(boundary.copy).not.toHaveBeenCalled();
+  });
+
   it('leaves an install link out of the menu for an address with setup values', async () => {
     const saved = McpServerCatalogEntryV1Schema.parse({ ...server, remote: {
       ...server.remote, urlTemplate: { t: 'template', template: 'https://mcp.linear.app/{tenant}/mcp',
@@ -170,6 +184,7 @@ describe('saved MCP server header menu', () => {
     const current = await page();
     await waitForHomeGovernance(() => expect(current.actions()).toHaveLength(2));
     await current.actions()[1]!.onSelect();
+    expect(boundary.copy).toHaveBeenCalledExactlyOnceWith(LINK);
     expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
   });
 });

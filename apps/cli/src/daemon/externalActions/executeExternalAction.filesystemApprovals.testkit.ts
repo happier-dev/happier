@@ -19,7 +19,7 @@ import { createSocketTransportAdapter } from '@happier-dev/sync-client';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, SignedRootActionIdSchema, type ActionExecuteResult, type ActionId,
   type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
-import { DeploymentChildRpcV1Schema, HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol';
+import { DeploymentChildRpcV1Schema, HomeConnectionDescriptorV1Schema, type DeploymentChildRpcV1 } from '@happier-dev/protocol';
 import { ManagedListInputV1Schema, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -34,7 +34,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from
 import { PROJECT_SETUP_ARTIFACT_KIND_V1, ProjectSetupContentV1Schema, projectSetupSelectionV1, projectSharedSetupDigestV1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { ProjectManifestV1Schema } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { ApprovalRequestV2Schema, resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { ApprovalRequestV2Schema, resolveApprovalExecutor, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionRequestEnvelopeV1Schema,
   ExternalActionResponseEnvelopeV1Schema, projectExternalActionHttpError,
   projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDeploymentPreparationEnvelopeAdmissionV1,
@@ -167,6 +167,7 @@ import { ActionOperationCancelV1ResponseSchema, ActionOperationSnapshotV1Schema 
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { createProjectServiceRelocationRoute } from '@/daemon/local/services/actions/projectServiceRelocationRoute';
 import { createLocalServicesDaemonRuntimeActionExecutor } from '@/daemon/local/services/actions/runtimeActionExecutor';
+import type { LocalServiceInventoryRegistry } from '@/daemon/local/services/inventory/registry';
 import { createLocalServicesDaemonFeatureGate } from '@/daemon/local/services/featureGate';
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
@@ -192,6 +193,8 @@ const createHomeSocket = syncClient.createHappierSocket;
 const bytes = Buffer.from([0, 255, 128, 10]);
 const acceptedProjectSetupId = 'accepted-project-setup';
 export const acceptedProjectSetupPath = `/v1/artifacts/${acceptedProjectSetupId}`;
+type DeploymentChildDelivery = (job: DeploymentChildRpcV1, result: unknown) => Promise<void>;
+
 const repository = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
   repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git' }, protocol: 'https' as const };
 
@@ -209,6 +212,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   cliPolicy?: Readonly<{ authentication: 'account' | 'terminal'; askWithUiWaiver?: boolean; hostOnlyAsk?: 'waived' | 'unavailable';
     requireMoveChild?: true; approvalDecisionActorAccountId?: string; machineCustodianAccountId?: string; machineRole?: 'manage' | 'use';
     machineUnshared?: true;
+    captureLocalServiceInventory?: (inventory: LocalServiceInventoryRegistry) => void;
     deploymentRuntimeMachine?: true; waiveDeploymentChild?: true; additionalActionIds?: readonly ActionId[];
     acceptedProjectSetup?: true;
     /** The guest's Account is encrypted: this computer has their sign-in without their key, and their App sends what the request needs. */
@@ -228,7 +232,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
   const deploymentAction = actionId.startsWith('deployments.') || actionId === 'projects.readiness.read';
   const runLookup = actionId === 'execution.run.get';
   const workflowAction = actionId === 'workflow.trigger.run_now' || actionId === 'workflow.run.start';
-  let deploymentChildDelivery: ((job: ReturnType<typeof DeploymentChildRpcV1Schema.parse>, result: unknown) => Promise<void>) | undefined;
+  let deploymentChildDelivery: DeploymentChildDelivery | undefined;
   const accountSockets: ReturnType<typeof createApiSessionSocketStub>[] = [];
   // Home tells the Account's connected clients about a changed Artifact after the write has answered.
   const announceArtifact = (artifactId: string) => setImmediate(() => {
@@ -570,7 +574,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       : workflowAction || cliPolicy?.stopPolicy === 'before' ? { workflows: { enabled: true }, automations: { enabled: true } }
       : deploymentAction ? { deployments: { enabled: true } }
       : serviceAction ? { localServices: { enabled: true,
-      inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true }, managed: { enabled: true }, preview: { enabled: true } },
+      inventory: { enabled: true }, launcher: { enabled: true }, actions: { enabled: true, terminate: { enabled: true } }, managed: { enabled: true }, preview: { enabled: true } },
       browser: { enabled: true, viewTargets: { enabled: true } } } : {},
       capabilities: { serverIdentity: { serverIdentityId: homeId } } });
   });
@@ -1519,6 +1523,10 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
     api, connectedServicesMaterializationBaseDir: join(directory, 'connected-services'),
     ...(connectedAccountPurposeBindingRuntime ? { sessionConnectedAccountProcessRuntime: connectedAccountPurposeBindingRuntime } : {}),
     ...(serviceAction ? { runtimeActionExecute } : {}),
+    ...(cliPolicy?.captureLocalServiceInventory ? { onLocalServicesSummaryReady: (source: object) => {
+      if (!('inventoryRegistry' in source)) throw new Error('Local Service inventory is unavailable');
+      cliPolicy.captureLocalServiceInventory?.(source.inventoryRegistry as LocalServiceInventoryRegistry);
+    } } : {}),
     ...(serviceAction || runLookup ? { resolveServerFeaturesSnapshot: () => features } : {}),
     ...(actionId === 'projects.service.relocate' || returnFixture ? { resolveWorkspaceSyncHandoffAdapter: () => workerWorkspaceSync?.handoffAdapter ?? null } : {}),
     daemonSessionMutationCustody: { stageTranscriptEvent: async () => { throw new Error('Unexpected Session event'); },
@@ -1655,7 +1663,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       copies = 0;
       return status;
     },
-    onDeploymentChildDelivery(listener: NonNullable<typeof deploymentChildDelivery>) { deploymentChildDelivery = listener; },
+    onDeploymentChildDelivery(listener: DeploymentChildDelivery) { deploymentChildDelivery = listener; },
     failSourcePreparationDelivery(error: unknown) {
       let failures = 0;
       sourcePreparationDeliveryFailure = () => { failures++; throw error; };
@@ -2306,7 +2314,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
       platform: { os: process.platform, arch: process.arch }, nativeIo: { ...nativeIo.commandIo,
         resolveTool: async tool => ({ executablePath: `/managed/${tool}`, version: '1' }) },
     }),
-    approval: async () => {
+    approval: async (): Promise<ApprovalRequestV2> => {
       const request = ApprovalRequestV2Schema.parse(await store.approvalsGet({ artifactId: artifactId() }));
       if (request.execution?.ok) retainOperation(request.execution.result);
       return request;

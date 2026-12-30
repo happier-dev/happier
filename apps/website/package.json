@@ -13,6 +13,8 @@
     "generate:marketplace-catalog": "node scripts/generate-marketplace-catalog.mjs",
     "generate:artifact-viewers": "node ../ui/scripts/generateArtifactReadOnlyViewerLoaders.mjs",
     "generate:tree-marks": "node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs scripts/generate-tree-marks.mjs",
+    "generate:story-cards": "node scripts/generate-story-cards.mjs",
+    "generate:supporter-passes": "node scripts/generate-supporter-passes.mjs",
     "generate:actions": "node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs scripts/generate-actions-catalog.mjs",
     "check:actions": "node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs scripts/generate-actions-catalog.mjs --check",
     "generate:workflow-starters": "node --conditions=happier-source --import ../../packages/cli-common/registerSourceRuntime.mjs scripts/generate-workflow-starters.mjs",

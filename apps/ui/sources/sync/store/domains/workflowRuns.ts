@@ -1,4 +1,4 @@
-import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, mergeWorkflowNotificationConditionV1, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, type WorkflowNotificationConditionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1, mergeWorkflowNotificationConditionV1, workflowRunPresentedFailureAt, type WorkflowRunInvocationIndexV1, type WorkflowRunSummaryV1, type WorkflowNotificationConditionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowRunPrivateMetadataV1, WorkflowRunGetResultV1, WorkflowInvocationGetResultV1, WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -8,6 +8,7 @@ import type { AutomationDefinitionRun } from '@/sync/domains/automations/automat
 
 import type { StoreGet, StoreSet } from './_shared';
 import { markChangedStorageKeys } from '@/sync/domains/state/storageSubscriptions';
+import { retainIfEqual } from '@/sync/domains/state/structuralSharing';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -132,6 +133,8 @@ export type WorkflowRunsDomain = {
         mode: 'replace' | 'append';
         attentionRunIds?: readonly string[];
         activeWaits?: WorkflowRunListWindow['activeWaits'];
+        answeredReviews?: WorkflowRunListWindow['answeredReviews'];
+        answeredReviewsIncomplete?: true;
         triggerDispositions?: WorkflowRunListWindow['triggerDispositions'];
         lastSuccessfulReadAt?: number;
     }>) => void;
@@ -210,6 +213,8 @@ export type WorkflowRunListWindow = Readonly<{
     attentionRunIds?: readonly string[];
     /** Opened, access-filtered Wait facts from the same authorized page as these Runs. */
     activeWaits?: readonly import('@happier-dev/protocol/workflows/workflowProgressV1').WorkflowInvocationDetailV1[];
+    answeredReviews?: readonly import('@happier-dev/protocol/workflows/actionsV1').WorkflowAnsweredReviewV1[];
+    answeredReviewsIncomplete?: true;
     triggerDispositions?: readonly AutomationTriggerDispositionEntryV1[];
     lastSuccessfulReadAt?: number;
 }>;
@@ -715,7 +720,7 @@ function selectCurrentSummaryProjection(
     if (!incoming.summary) return stored;
     if (!stored.summary) return incoming;
     let incomingSummary = incoming.summary;
-    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'heldStep', 'heldCount', 'stepProgress', 'stepProgressCurrentness', 'usageSummary'] as const) {
+    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'sourceWorkflow', 'heldStep', 'heldCount', 'stepProgress', 'stepProgressCurrentness', 'usageSummary'] as const) {
         if (incomingSummary[key] === undefined && stored.summary[key] !== undefined) {
             incomingSummary = { ...incomingSummary, [key]: stored.summary[key] };
         }
@@ -725,6 +730,8 @@ function selectCurrentSummaryProjection(
         || (incoming.summary.revision === stored.summary.revision
             && toEpochMilliseconds(incoming.summary.updatedAt) > toEpochMilliseconds(stored.summary.updatedAt))
         ? incomingSummary : stored.summary;
+    const starterOrigin = stored.summary.starterOrigin ?? incoming.summary.starterOrigin;
+    if (summary.starterOrigin !== starterOrigin) summary = { ...summary, starterOrigin };
     // Accepted Discussion routing is immutable and opened by the Action host.
     // Raw control rows omit it; equal-revision full reads can first reveal it.
     if (summary.origin.kind === 'direct') {
@@ -739,23 +746,30 @@ function selectCurrentSummaryProjection(
     // revision. A delayed pre-acknowledgement read cannot undo the committed fact.
     const storedSeen = stored.summary.attentionSeenFailureAt;
     const incomingSeen = incoming.summary.attentionSeenFailureAt;
-    const sameFailure = incoming.summary.state === 'failed' && stored.summary.state === 'failed'
-        && incoming.summary.finishedAt === stored.summary.finishedAt;
+    const storedFailure = workflowRunPresentedFailureAt(stored.summary);
+    const incomingFailure = workflowRunPresentedFailureAt(incoming.summary);
+    const sameFailure = stored.summary.state === incoming.summary.state && storedFailure === incomingFailure
+        && (stored.summary.state === 'failed' || storedFailure !== null);
     const incomingAckNewer = sameFailure && incomingSeen !== null && (storedSeen === null || incomingSeen > storedSeen);
     const storedAckNewer = sameFailure && storedSeen !== null && (incomingSeen === null || incomingSeen < storedSeen);
+    const olderInterruptedRead = incoming.summary.revision === stored.summary.revision && stored.summary.state === 'interrupted'
+        && incoming.summary.state === 'interrupted' && storedFailure !== null && (incomingFailure === null || incomingFailure < storedFailure);
     const failureSource = incomingAckNewer ? incoming.summary
-        : !parentCurrent || storedAckNewer ? stored.summary : incoming.summary;
+        : !parentCurrent || storedAckNewer || olderInterruptedRead ? stored.summary : incoming.summary;
     const invocationAttentionRequired = parentCurrent ? incoming.summary.invocationAttentionRequired : stored.summary.invocationAttentionRequired;
     const attentionRequired = failureSource.failureUnseen || invocationAttentionRequired;
     if (summary.failureUnseen !== failureSource.failureUnseen || summary.attentionSeenFailureAt !== failureSource.attentionSeenFailureAt
+        || summary.interruptedFailureAt !== failureSource.interruptedFailureAt
         || summary.invocationAttentionRequired !== invocationAttentionRequired || summary.attentionRequired !== attentionRequired) {
-        summary = { ...summary, failureUnseen: failureSource.failureUnseen,
+        const { interruptedFailureAt: _previousFailure, ...rest } = summary;
+        summary = { ...rest, failureUnseen: failureSource.failureUnseen,
+            ...(failureSource.interruptedFailureAt ? { interruptedFailureAt: failureSource.interruptedFailureAt } : {}),
             attentionSeenFailureAt: failureSource.attentionSeenFailureAt, invocationAttentionRequired, attentionRequired };
     }
     // Private list projections are opened by the authorized list host, including
     // progress which can advance without a parent control revision. Omission by
     // a control operation preserves the observation; explicit unreadability clears it.
-    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'heldStep', 'heldCount', 'usageSummary'] as const) {
+    for (const key of ['where', 'startedBy', 'sourceSavedBy', 'sourceWorkflow', 'heldStep', 'heldCount', 'usageSummary'] as const) {
         const value = incomingSummary[key];
         if (parentCurrent && value !== undefined && (summary[key] === undefined || !sameStrictJsonValue(summary[key], value))) {
             summary = { ...summary, [key]: value };
@@ -776,15 +790,29 @@ function selectCurrentSummaryProjection(
         acceptProgress = true;
     }
     const progressSource = acceptProgress ? incoming.summary : stored.summary;
-    for (const key of ['stepProgress', 'stepProgressCurrentness', 'startWaitReason'] as const) {
+    for (const key of ['stepProgress', 'stepProgressCurrentness', 'answerRecording', 'startWaitReason'] as const) {
         if (!sameStrictJsonValue(summary[key], progressSource[key])) {
             summary = { ...summary, [key]: progressSource[key] };
         }
     }
+    const outsideServiceOrigins = retainIfEqual(stored.summary.outsideServiceOrigins, progressSource.outsideServiceOrigins);
+    if (summary.outsideServiceOrigins !== outsideServiceOrigins) {
+        summary = { ...summary, outsideServiceOrigins };
+    }
+    const { observedAgentTurns } = progressSource;
+    if (summary.observedAgentTurns !== observedAgentTurns) {
+        const { observedAgentTurns: _previousTurns, ...withoutTurns } = summary;
+        summary = observedAgentTurns === undefined ? withoutTurns : { ...withoutTurns, observedAgentTurns };
+    }
     // Opening private content can recover without advancing the server-owned
     // Run revision. At the same accepted revision an available projection is
     // strictly more informative than unavailable, regardless of read order.
-    const metadata = incoming.summary.revision > stored.summary.revision
+    const repositoryRefusal = incoming.summary.revision >= stored.summary.revision
+        && incoming.metadata?.kind === 'repository_source_refusal' && stored.metadata?.kind !== 'available'
+        ? (stored.metadata?.kind === 'repository_source_refusal' && stored.metadata.file === incoming.metadata.file
+            ? stored.metadata : incoming.metadata)
+        : undefined;
+    const metadata = repositoryRefusal ?? (incoming.summary.revision > stored.summary.revision
         ? incoming.metadata ?? stored.metadata
         : stored.metadata?.kind === 'available'
         ? stored.metadata
@@ -792,7 +820,7 @@ function selectCurrentSummaryProjection(
             ? incoming.metadata
             : summary === incoming.summary
                 ? incoming.metadata ?? stored.metadata
-                : stored.metadata ?? incoming.metadata;
+                : stored.metadata ?? incoming.metadata);
     return { summary, metadata };
 }
 
@@ -806,7 +834,8 @@ function mergeListRow(stored: WorkflowRunListRow, incoming: WorkflowRunListRow):
     );
     const supportsAnotherRound = incoming.supportsAnotherRound ?? stored.supportsAnotherRound;
     const callerAccess = incoming.callerAccess === undefined ? stored.callerAccess
-        : incoming.callerAccess.canEdit === stored.callerAccess?.canEdit ? stored.callerAccess : incoming.callerAccess;
+        : incoming.callerAccess.canEdit === stored.callerAccess?.canEdit
+            && incoming.callerAccess.historyOnly === stored.callerAccess?.historyOnly ? stored.callerAccess : incoming.callerAccess;
     if (summary === stored.summary && automation === stored.automation && metadata === stored.metadata
         && supportsAnotherRound === stored.supportsAnotherRound && callerAccess === stored.callerAccess) return stored;
     const revision = Math.max(summary?.revision ?? 0, automation?.revision ?? 0);
@@ -917,11 +946,12 @@ export function resolveWorkflowRunRows(
     runsById: WorkflowRunsById,
     runIds: readonly string[],
     scope: ServerAccountScope | null = getActiveServerAccountScope(),
+    includeRow?: (row: WorkflowRunListRow) => boolean,
 ): WorkflowRunListRow[] {
     const rows: WorkflowRunListRow[] = [];
     for (const runId of runIds) {
         const row = runsById[workflowRunStoreKey(runId, scope)];
-        if (row) rows.push(row);
+        if (row && (!includeRow || includeRow(row))) rows.push(row);
     }
     return rows;
 }
@@ -1031,13 +1061,16 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
         applyWorkflowRunFailureSeenReceipt: (scope, request, receipt) =>
             set(state => {
                 const { runId, attentionSeenFailureAt } = receipt;
-                if (runId !== request.runId || attentionSeenFailureAt !== request.failedAt) return state;
+                if (runId !== request.runId || attentionSeenFailureAt === null) return state;
                 const key = workflowRunStoreKey(runId, scope);
                 const row = state.workflowRunsById[key];
                 const summary = row?.summary;
                 // Custody can advance independently of the acknowledged failure.
-                if (!summary || summary.ownerAccountId !== scope.accountId || summary.state !== 'failed'
-                    || summary.finishedAt !== request.failedAt || summary.revision < request.revision) return state;
+                if (!summary || summary.ownerAccountId !== scope.accountId || summary.revision < request.revision
+                    || workflowRunPresentedFailureAt(summary) !== request.failedAt) return state;
+                const readAt = toEpochMilliseconds(attentionSeenFailureAt);
+                const failedAt = toEpochMilliseconds(request.failedAt);
+                if (summary.state === 'interrupted' ? readAt < failedAt : readAt !== failedAt) return state;
                 const workflowRunsById = mergeWorkflowRunBodies(state.workflowRunsById, [{ ...row, summary: {
                     ...summary, attentionSeenFailureAt, failureUnseen: false, attentionRequired: summary.invocationAttentionRequired,
                 } }], scope);
@@ -1118,12 +1151,13 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                 workflowRunListWindows[id as keyof typeof workflowRunListWindows] = { ...window,
                     runIds: window.runIds.filter(candidate => !removedIds.has(candidate)),
                     ...(window.activeWaits ? { activeWaits: window.activeWaits.filter(wait => !removedIds.has(wait.index.runId)) } : {}),
+                    ...(window.answeredReviews ? { answeredReviews: window.answeredReviews.filter(review => !removedIds.has(review.runId)) } : {}),
                     ...(sourceArtifactIdsByRunId ? { sourceArtifactIdsByRunId } : {}),
                     ...(window.attentionRunIds ? { attentionRunIds: window.attentionRunIds.filter(candidate => !removedIds.has(candidate)) } : {}) };
             }
             return { ...state, workflowRunsById, workflowRunDetailsById, workflowRunListWindows, workflowRunInvocationsByRunId };
         }),
-        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, triggerDispositions, lastSuccessfulReadAt }) =>
+        applyWorkflowRunListPage: ({ scope = getActiveServerAccountScope(), windowId, runs, projection, automationRuns = [], metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, nextCursor, mode, attentionRunIds, activeWaits, answeredReviews, answeredReviewsIncomplete, triggerDispositions, lastSuccessfulReadAt }) =>
             set((state) => {
                 const previous = state.workflowRunListWindows[windowId];
                 // Membership proves ids/order only. Never publish unopened summaries
@@ -1156,6 +1190,11 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                     const pageRunIdSet = new Set(pageRunIds);
                     windowWaits = [...previous.activeWaits.filter(wait => !pageRunIdSet.has(wait.index.runId)), ...activeWaits];
                 }
+                let reviews = answeredReviews;
+                if (answeredReviews !== undefined && mode === 'append' && previous?.answeredReviews) {
+                    const pageRunIdSet = new Set(pageRunIds);
+                    reviews = [...previous.answeredReviews.filter(review => !pageRunIdSet.has(review.runId)), ...answeredReviews];
+                }
                 const failureNewsRunIds = mergeFailureNewsRunIds(previous?.failureNewsRunIds, membership.runIds, runs);
                 const dispositions = mode === 'append' ? previous?.triggerDispositions : triggerDispositions;
                 const window: WorkflowRunListWindow = { ...membership,
@@ -1163,6 +1202,9 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
                         ? previous.triggerDispositions : dispositions }),
                     ...(windowWaits === undefined ? {} : { activeWaits: previous?.activeWaits && sameStrictJsonValue(previous.activeWaits, windowWaits)
                         ? previous.activeWaits : windowWaits }),
+                    ...(reviews === undefined ? {} : { answeredReviews: sameStrictJsonValue(previous?.answeredReviews, reviews)
+                        ? previous?.answeredReviews : reviews }),
+                    ...(answeredReviewsIncomplete || mode === 'append' && previous?.answeredReviewsIncomplete ? { answeredReviewsIncomplete: true as const } : {}),
                     runIds: previous && sameStrictJsonValue(previous.runIds, membership.runIds) ? previous.runIds : membership.runIds,
                     sourceArtifactIdsByRunId: previous?.sourceArtifactIdsByRunId && sameStrictJsonValue(previous.sourceArtifactIdsByRunId, sourceArtifactIdsByRunId)
                         ? previous.sourceArtifactIdsByRunId : sourceArtifactIdsByRunId,

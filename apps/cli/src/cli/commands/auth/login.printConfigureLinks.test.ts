@@ -21,6 +21,9 @@ const isInteractiveTerminalMock = vi.hoisted(() => vi.fn(() => false));
 const promptConfirmYesNoMock = vi.hoisted(() => vi.fn(async () => false));
 const readMachineRegistrationMock = vi.hoisted(() => vi.fn<() => Promise<MachineRegistration>>(async () => ({})));
 const clearCredentialsMock = vi.hoisted(() => vi.fn(async () => {}));
+const inspectDaemonMock = vi.hoisted(() => vi.fn<() => Promise<
+  { status: 'not-running' } | { status: 'starting'; state: { homeRoute: { carrier: null; waitingReason: 'sign_in_refused' } } }
+>>(async () => ({ status: 'not-running' })));
 const stopDaemonMock = vi.hoisted(() => vi.fn(async () => ({ status: 'not_running' as const })));
 const isDaemonStopIncompleteErrorMock = vi.hoisted(() => vi.fn((error: unknown) => (
   typeof error === 'object'
@@ -55,6 +58,7 @@ vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async (importOrigin
 }));
 
 vi.mock('@/daemon/controlClient', () => ({
+  inspectDaemonRunningStateAndCleanupStaleState: () => inspectDaemonMock(),
   isDaemonStopIncompleteError: (error: unknown) => isDaemonStopIncompleteErrorMock(error),
   stopDaemon: () => stopDaemonMock(),
 }));
@@ -106,6 +110,8 @@ describe('happier auth login', () => {
     readMachineRegistrationMock.mockReset();
     readMachineRegistrationMock.mockResolvedValue({});
     clearCredentialsMock.mockReset();
+    inspectDaemonMock.mockReset();
+    inspectDaemonMock.mockResolvedValue({ status: 'not-running' });
     stopDaemonMock.mockReset();
     stopDaemonMock.mockResolvedValue({ status: 'not_running' });
     isDaemonStopIncompleteErrorMock.mockClear();
@@ -236,7 +242,7 @@ describe('happier auth login', () => {
     try {
       const { handleAuthLogin } = await import('./login');
       await handleAuthLogin(['--no-daemon-start']);
-      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed' });
+      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed', explicitSignIn: true });
     } finally {
       consoleSpy.mockRestore();
     }
@@ -250,6 +256,7 @@ describe('happier auth login', () => {
       await handleAuthLogin(['--no-daemon-start'], controller.signal);
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({
         callerIntent: 'setup-managed',
+        explicitSignIn: true,
         signal: controller.signal,
       });
     } finally {
@@ -271,6 +278,7 @@ describe('happier auth login', () => {
       expect(clearCredentialsMock).not.toHaveBeenCalled();
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({
         callerIntent: 'setup-managed',
+        explicitSignIn: true,
         requireAccountMaterial: true,
       });
     } finally {
@@ -291,7 +299,7 @@ describe('happier auth login', () => {
     try {
       const { handleAuthLogin } = await import('./login');
       await expect(handleAuthLogin(['--no-daemon-start'])).rejects.toThrow('process.exit:1');
-      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed' });
+      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed', explicitSignIn: true });
       expect(exitSpy).toHaveBeenCalledWith(1);
     } finally {
       exitSpy.mockRestore();
@@ -429,6 +437,23 @@ describe('happier auth login', () => {
 
       expect(clearCredentialsMock).not.toHaveBeenCalled();
       expect(authAndSetupMachineIfNeededMock).not.toHaveBeenCalled();
+    } finally {
+      consoleSpy.mockRestore();
+    }
+  });
+
+  it('leaves a daemon waiting for a new sign-in running during force login', async () => {
+    inspectDaemonMock.mockResolvedValue({
+      status: 'starting', state: { homeRoute: { carrier: null, waitingReason: 'sign_in_refused' } },
+    });
+    const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const { handleAuthLogin } = await import('./login');
+      await handleAuthLogin(['--force', '--yes']);
+      expect(stopDaemonMock).not.toHaveBeenCalled();
+      expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith(
+        expect.objectContaining({ requireManualSignIn: true, deferDaemonAutostart: true }),
+      );
     } finally {
       consoleSpy.mockRestore();
     }

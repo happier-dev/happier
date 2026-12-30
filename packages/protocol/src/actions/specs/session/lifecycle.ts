@@ -1,11 +1,12 @@
-import { startChangesAccount } from '../accountChangingInput.js';
+import { goalChangesAccount, startChangesAccount } from '../accountChangingInput.js';
 import { VOICE_SPAWN_NAMED_MODEL_GUIDANCE } from '../../actionInputVoiceGuidance.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_SPECS_V1 } from './projectFilesReturn.js';
 import { sessionProjectFilesConsumeRequesterAccountContentV1 } from '../../../sessions/creation/sessionProjectFilesOpenV1.js';
 import { selectTeamCredentialSourcesForApproval } from '../teamCredentialApproval.js';
+import { phrase } from '../approvalPhrase.js';
 import { admitSessionSpawnNewTargetedAuthoringInputV2, hasSessionSpawnFirstInputV1, projectSessionSpawnNewActionInputV2 } from '../../../sessions/creation/sessionSpawnNewInputV2.js';
-import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
+import { SessionSpawnNewResultV1Schema, SessionSpawnNewActionResultV1Schema, SessionSpawnNewMachineActionResultV1Schema, isSessionStartOutcomeUnknownV1, readSessionSpawnNewActionResultV1 } from '../../../sessions/creation/sessionSpawnNewResultV1.js';
 import type { ActionSpecProjectionMetadata, ActionSpecSurfaceBindings, ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { actionInputServerId } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -46,7 +47,7 @@ import {
 import { SESSION_HANDOFF_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1 } from '../../actionIds.js';
 import type { ActionExecuteFailure } from '../../actionExecutionResult.js';
 import { HandoffTargetReplacementApprovalV1Schema } from '../../../sessions/control/handoff/handoffTargetReplacementApprovalV1.js';
-import { HandoffWorkspaceActionV1Schema } from '../../../sessions/control/handoff/workspaceSyncSchemas.js';
+import { HandoffWorkspaceActionV1Schema, HandoffWorkspaceOutcomeV1Schema } from '../../../sessions/control/handoff/workspaceSyncSchemas.js';
 import { SessionContinueWithReplayRpcParamsSchema } from '../../../sessions/continueWithReplay.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../rpc/methods.js';
 import { OpenProjectRefusalV1Schema } from '../../../projects/openProjectRefusalV1.js';
@@ -160,8 +161,13 @@ export function projectSessionHandoffFailureDetails(
       }).data;
     }
     default: {
+      const details = readRecord(failure.details);
+      if (failure.effectAttempted !== false && isSessionStartOutcomeUnknownV1(failure.errorCode)) {
+        const workspace = HandoffWorkspaceOutcomeV1Schema.safeParse(details.workspace).data;
+        if (workspace && workspace.kind !== 'none') return { handoffWorkspace: workspace };
+      }
       // Whatever refused the move, a stopped source stays recoverable.
-      const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(readRecord(failure.details).handoffRecovery);
+      const recovery = SessionHandoffSourceStoppedV1Schema.safeParse(details.handoffRecovery);
       return recovery.success ? { handoffRecovery: recovery.data } : undefined;
     }
   }
@@ -181,7 +187,8 @@ export const SessionHandoffPublicInputSchema = lazyZodSchema(() => (<T extends z
   handoffTargetReplacementApprovalActionInput: true,
 })).check(z.superRefine(refineSessionHandoffStateTransferV3)));
 
-export const SessionSpawnNewInputSchema = lazyZodSchema(() => SessionSpawnNewActionInputV2Schema);
+export const SessionSpawnNewInputSchema: typeof SessionSpawnNewActionInputV2Schema =
+  lazyZodSchema(() => SessionSpawnNewActionInputV2Schema);
 /** Ordinary terminal callers do not own negotiated committed-observer lifecycle. */
 export const SessionSpawnNewTerminalInputSchema = lazyZodSchema(() => z.omit(SessionSpawnNewActionInputV2BaseSchema, {
   observeSessionCommit: true,
@@ -198,7 +205,10 @@ const SessionSpawnNewMachineApiInputSchema = lazyZodSchema(() => (<T extends z.Z
   spokenModelName: true,
   spokenAgentName: true,
 }), { executionTarget: true })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1)));
-export const SessionSpawnNewApiInputSchema = lazyZodSchema(() =>
+export const SessionSpawnNewApiInputSchema: z.ZodMiniUnion<readonly [
+  typeof SessionSpawnNewHomeActionInputV2Schema,
+  typeof SessionSpawnNewMachineApiInputSchema,
+]> = lazyZodSchema(() =>
   z.union([SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewMachineApiInputSchema]));
 export const SessionSpawnNewInputHints = {
   title: 'Create a new session',
@@ -225,7 +235,7 @@ export const SessionSpawnNewInputHints = {
         + ' For Cloud, use no Project file transfer and supply a first text message. For a fresh Session set configuration.providerEnvironment and pass the selection declared by the Agent. For Agents that accept a saved environment ID, put it in configuration.providerEnvironment.selection.savedEnvironmentId. To continue a known conversation set configuration.providerSessionResume with kind "provider_session.v1", source "cloud" and the exact providerSessionId. Use a managed directory for explicit environments and continuation. Use an empty providerEnvironment only when the Agent declares a default and follow its checkout requirements.',
     },
     { path: 'profileId', title: 'Profile id', widget: 'text', optionsSourceId: 'sessions.spawn.profiles.available' },
-    { path: 'crewRowId', title: 'Crew row id', description: 'Start a row from the managed Session’s current Crew roster. A person also supplies manager.sessionId.', widget: 'text' },
+    { path: 'crewRowId', title: 'Crew row id', description: 'With crewId, start one row of that saved Crew as a standalone Session. With a lead Session, start from its current roster. A person supplies manager.sessionId for the roster path.', widget: 'text' },
     { path: 'connectedServices', title: 'Connected services', description: 'From an Agent Session, omission inherits the parent Connected selection when the child resolves to the same Agent. Root starts and other Agents use Account defaults. Pass an explicit binding object to override; {v:2,bindingsByServiceId:{}} requests native authentication. Read your Session selection through session.status.get. Pass the selected option.value through this schema; a Connected Account profile id is not a modelSelection.ref.providerConnectionId.', widget: 'json', optionsSourceId: 'sessions.spawn.connected_services.available' },
     { path: 'useOwnAccountForPurpose', title: 'Use my own account for this start', widget: 'json',
       description: 'Pass the qualified purpose from a saved Team account refusal. This start uses the requester’s personal Connected Account for that purpose without editing the saved choice.' },
@@ -330,7 +340,7 @@ function createSessionLifecycleActionSpecs() {
     titleKey: "runs.openSession",
     title: 'Open Session',
     description: 'Show a Session on the person\'s screen, or resume it. When the person names a Session, include their name as sessionTitle, even alongside sessionId. A destination shows one Run, one message or an SCM comparison (Files, Walkthrough or pending-only Commits). It is open only once this succeeds. If the name does not match, use listSessions to check how it is written. If several fit, ask which one they mean. Explicit fresh-folder consent lets the daemon recover a missing managed folder.',
-    sideEffectClass: 'external', changesAccount: false,
+    sideEffectClass: 'external', changesAccount: (input: unknown) => goalChangesAccount(readRecord(readRecord(input).resumeRequest).initialGoal),
     safety: 'safe',
     placements: ['command_palette', 'session_info', 'voice_panel'],
     prompting: { voiceHotPath: true },
@@ -769,14 +779,19 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       return parsed.useOwnAccountForPurpose || hasSessionSpawnFirstInputV1(parsed) ? 'own-account' : false;
     },
     projectObservationInput: projectSessionSpawnNewObservationInput,
-    approvalPresentation: { summary: () => null, teamCredentialSources: selectTeamCredentialSourcesForApproval,
+    approvalPresentation: {
+      summary: (_input, context) => context?.crewMemberStart
+        ? phrase(context, 'Start {memberName} from {crewName}', context.crewMemberStart) : null,
+      teamCredentialSources: selectTeamCredentialSourcesForApproval,
       projectInput: projectSessionSpawnNewObservationInput, inputSchema: SessionSpawnNewInputSchema,
       leadInputPaths: ['title', 'initialInput.text'],
       // A Machine placement already names its exact destination in the Machine row.
       technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } },
         // A Preset makes the machine the Session runs on; the Machine that asks for it, and its folder, are routing.
         { path: 'executionTarget.machineId', when: { path: 'sessionPlacement.kind', equals: 'preset' } },
-        { path: 'directory', when: { path: 'directory.kind', equals: 'managed' } }],
+        { path: 'directory', when: { path: 'directory.kind', equals: 'managed' } },
+        // Names the record the computer was made from; the Machine row already says which computer it is.
+        'managedCreation'],
       referenceForField: (path, value, input) => {
         if (path === 'sessionPlacement') {
           const placement = SessionPresetPlacementV1Schema.safeParse(value);
@@ -851,7 +866,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
     },
     titleKey: "sessionGettingStarted.steps.createSession.copyLabel",
     title: 'Create Session',
-    description: 'Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory {kind:"path",path} for a folder or {kind:"managed"} for a private folder. If a folder is needed, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”',
+    description: 'Start another Session, for work that goes on by itself. Put its task in initialInput.text. From a Session you can leave out the rest: it then uses this computer, this folder and the same Agent. For another computer give executionTarget; for another folder give directory {kind:"path",path}, or {kind:"managed"} for a private one. The answer says that the Session was created and took the task, not that the work is done. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. In Voice, read session.status.get for the outcome. If a folder is needed there, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”',
     prompting: { voiceHotPath: true },
     sideEffectClass: 'write', changesAccount: startChangesAccount,
     safety: 'safe',
@@ -869,7 +884,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
           title: true, initialInput: true, permissionMode: true, modelSelection: true,
           connectedServicesAuthIntent: true, teamCredentialBindings: true,
         })),
-        toolDescription: 'Start a separate coding Session. Put the computer IDs in executionTarget {serverId,machineId}, the Agent name in spokenAgentName, and the model name in spokenModelName. Use directory {kind:"path",path} or {kind:"managed"}; ask which folder if needed. Give the first request as initialInput {text}. Read Session status for the outcome.',
+        toolDescription: 'Start a separate coding Session. Put the computer IDs in executionTarget {serverId,machineId}, the Agent name in spokenAgentName, and a model explicitly named by the person in spokenModelName. Use directory {kind:"path",path} or {kind:"managed"}; ask which folder if needed. Use initialInput {text} only for a task the person asks the new Agent to do. Read Session status for the outcome.',
         inputHints: { ...SessionSpawnNewInputHints, fields: [...SessionSpawnNewInputHints.fields.map(field => field.path === 'agentTarget'
           ? { ...field, required: false, description: `${field.description} For an Agent the person named, use spokenAgentName. Omit both to use the configured default Agent; the host resolves its exact catalog target.` }
           : field.path === 'modelSelection'
@@ -901,6 +916,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       },
     },
     examples: {
+      mcp: { argsExample: '{"initialInput":{"text":"Inspect recent changes and report what you find."}}' },
       voice: { argsExample: '{"executionTarget":{"serverId":"active","machineId":"machine-1"},"directory":{"kind":"path","path":"/workspace/project"},"initialInput":{"text":"Help me inspect this workspace."}}' },
     },
     surfaces: {

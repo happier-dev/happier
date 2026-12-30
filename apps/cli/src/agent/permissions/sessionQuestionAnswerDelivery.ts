@@ -1,8 +1,11 @@
 import { z } from 'zod/mini';
+import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { formatStructuredQuestionAnswer, StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema,
     type StructuredQuestionAnswerDetailsV1, type StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
+import { SessionMessageProvenanceV2Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageProvenanceV1';
 import { SessionQuestionContextV1Schema, SessionQuestionHandlerV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
+import { WorkerDirectionOccurrenceV1Schema } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import type { StoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -57,11 +60,22 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
         const answers = StructuredQuestionAnswersV1Schema.safeParse(row.structuredAnswersV1 ?? row.answers);
         const answerDetails = row.answerDetails === undefined ? undefined : StructuredQuestionAnswerDetailsV1Schema.safeParse(row.answerDetails);
         const actor = row.answeredBy === undefined ? undefined : SessionQuestionHandlerV1Schema.safeParse(row.answeredBy);
+        const workflow = actor?.success && actor.data.kind === 'automation'
+            ? SessionMessageProvenanceV2Schema.safeParse(row.answeredByWorkflow) : undefined;
         if (!question.success || !answers.success || (answerDetails && !answerDetails.success) || (actor && !actor.success)) return false;
         const displayText = readableQuestionAnswer(row.arguments, answers.data, answerDetails?.data);
         const credentials = await input.readCredentials();
         if (!credentials || input.signal.aborted) return false;
         const run = readRunScopedExecutionPermissionRequestIdentity(dispatch.requestId);
+        const reportsOccurrence = run ? null : WorkerDirectionOccurrenceV1Schema.safeParse({
+            kind: 'question_answer', requestId: dispatch.requestId, turnId: row.turnId, createdAt: row.createdAt,
+        });
+        const occurrenceKey = row.questionReplyByOccurrence === true ? pendingRequestOccurrenceKey({
+            ...(run ? { runId: run.runId } : { sessionId: input.sessionId }),
+            requestId: dispatch.requestId,
+            turnId: typeof row.turnId === 'string' ? row.turnId : undefined,
+            requestCreatedAt: typeof row.createdAt === 'number' ? row.createdAt : undefined,
+        }) : undefined;
         const result = await runWithServerHttpBaseUrl(input.serverUrl, async () => {
             const actionRequestAttributionV1 = target.data.actionRequestAttributionV1
                 ?? await input.readAdmittedCause(target.data);
@@ -69,13 +83,15 @@ export function registerSessionQuestionAnswerDelivery(input: Pick<Parameters<typ
             return deliverSessionMessageReply({
                 credentials, sessionId: input.sessionId, requestSessionId: input.sessionId,
                 requestLocalId: dispatch.requestId, mode: question.data.mode, outcome: 'answer',
+                questionOccurrenceKey: occurrenceKey,
                 ...(run ? { recipient: { kind: 'execution_run', runId: run.runId } } : {}),
                 ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
                 message: JSON.stringify({ requestId: dispatch.requestId, question: row.arguments,
                     context: question.data, answers: answers.data,
+                    ...(reportsOccurrence?.success ? { reportsOccurrence: reportsOccurrence.data } : {}),
                     ...(answerDetails?.success ? { answerDetails: answerDetails.data } : {}) }),
                 ...(displayText ? { displayText } : {}),
-                ...(actor?.success && actor.data.kind === 'session' ? {
+                ...(workflow?.success ? { answeredBy: workflow.data } : actor?.success && actor.data.kind === 'session' ? {
                     senderSessionId: actor.data.sessionId,
                     answeredBy: { v: 1 as const, kind: 'happierSession' as const,
                         sourceSessionId: actor.data.sessionId, via: 'action' as const },

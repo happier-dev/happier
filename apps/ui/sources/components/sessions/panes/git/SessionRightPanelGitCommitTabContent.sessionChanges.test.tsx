@@ -112,6 +112,52 @@ describe('SessionRightPanelGitCommitTabContent', () => {
         expect(screen.getTextContent()).toContain('a.ts');
     });
 
+    it('opens Review on the scope the button stands beside', async () => {
+        seedTurn(['src/a.ts']);
+        const { screen, scope, input } = await mount();
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'workingTree' });
+        await scope('turn');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'turnCheckpoint', turnId: 'turn_1' });
+    });
+
+    it('opens Review with the selected paths and patch instead of the working tree', async () => {
+        const pickedPatch = {
+            path: 'src/part.ts',
+            patch: 'diff --git a/src/part.ts b/src/part.ts\n--- a/src/part.ts\n+++ b/src/part.ts\n@@ -1 +1 @@\n-before\n+selected\n',
+        };
+        const changes = snapshot(['src/whole.ts', 'src/part.ts', 'src/new-name.ts', 'src/unselected.ts']);
+        const { screen, scope, input } = await mount({
+            scmSnapshot: { ...changes, entries: changes.entries.map(entry => entry.path === 'src/new-name.ts'
+                ? { ...entry, kind: 'renamed', previousPath: 'src/old-name.ts' } : entry) },
+            commitSelectionUiEnabled: true,
+            commitSelectionPaths: ['src/whole.ts', 'src/new-name.ts'],
+            commitSelectionPatches: [pickedPatch],
+        });
+        await scope('selected');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({
+            kind: 'workingTree',
+            area: 'included',
+            commitSelection: { paths: ['src/new-name.ts', 'src/old-name.ts', 'src/whole.ts'], patches: [pickedPatch] },
+        });
+    });
+
+    it('selects only the Git index when the commit strategy uses staging', async () => {
+        const changes = snapshot(['src/staged.ts', 'src/unstaged.ts']);
+        const { screen, scope, input } = await mount({
+            scmSnapshot: { ...changes, entries: changes.entries.map(entry => entry.path === 'src/staged.ts'
+                ? { ...entry, hasIncludedDelta: true, hasPendingDelta: false }
+                : entry) },
+            scmCommitStrategy: 'git_staging',
+            commitSelectionUiEnabled: true,
+        });
+        await scope('selected');
+        await screen.pressByTestIdAsync('session-rightpanel-git-open-review');
+        expect(input.onOpenReviewAllChanges).toHaveBeenLastCalledWith({ kind: 'workingTree', area: 'included' });
+    });
+
     it('falls back to repository view when no provider changes can be displayed in a scoped view', async () => {
         seedTurn([]);
         const { tab, scope } = await mount();

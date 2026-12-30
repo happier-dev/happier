@@ -17,7 +17,7 @@ import { useArtifact } from '@/sync/domains/state/storage';
 /**
  * Dev-only specimen of the deploy approval page (lab d3 `review`) drawn by the real ApprovalDetailScreen over a
  * stored approval whose `preview.deploymentReview` has the shape the installed host returns. `?variant=` picks
- * `review` (default), `multi` (two Machines), `promotion`, `desktop` (Docker Desktop), `steps` (the review plus the
+ * `review` (default), `multi` (two Machines), `promotion`, `rollback`, `desktop` (Docker Desktop), `steps` (the review plus the
  * child steps the host folded into the approval), `steps-plain` (those steps with no review), `plain` (an unstructured deploy)
  * `railway-create` (the branch-following service review) or `vercel-create` (an uploaded project's create review), both
  * carried the way the host's create preparation carries them (`hostReviewedContent.deploymentReview`). `?machine=` names
@@ -101,6 +101,7 @@ function buildReview(variant: string, machineId: string): DeploymentApprovalRevi
   const desktop = machineReview({ target: { engine: 'dockerDesktop', requiresAwakeComputerAndDockerDesktop: true, domains: 'unavailableDockerDesktop' } });
   const review = variant === 'desktop' ? desktop : own;
   const aggregate = { ...review, runtimeMachines: [{ machineId, review }] };
+  if (variant === 'rollback') return { ...aggregate, rollbackData: 'keep' };
   if (variant === 'railpack') return { ...aggregate, buildStrategy: { kind: 'railpack',
     overrides: { root: 'apps/web', start: 'npm start', port: 3000 }, bindingPhases: [
       { name: 'VITE_PUBLIC_URL', phase: 'build' }, { name: 'VITE_PUBLIC_URL', phase: 'runtime' },
@@ -132,17 +133,19 @@ export function DeployReviewSpecimen(props: Readonly<{ variant: string; machineI
   const create = props.variant === 'railway-create' || props.variant === 'vercel-create' ? props.variant : null;
   const teardown = props.variant === 'railway-delete';
   const artifactId = create ? `${ARTIFACT_ID}-${create}` : teardown ? `${ARTIFACT_ID}-railway-delete`
-    : props.variant === 'railpack' ? `${ARTIFACT_ID}-railpack` : ARTIFACT_ID;
+    : props.variant === 'railpack' || props.variant === 'rollback' ? `${ARTIFACT_ID}-${props.variant}` : ARTIFACT_ID;
   const present = useArtifact(artifactId) !== null;
   // The Home's artifact sync can replace the store's rows, so the stored approval is seeded again whenever it is missing.
   React.useEffect(() => {
     if (!scope || present) return;
     const hostReviewedContent = create ? buildCreateReview(create) : null;
     const summary = create ? hostReviewedContent && 'summary' in hostReviewedContent ? hostReviewedContent.summary : 'Link deployment target'
-      : teardown ? RAILWAY_DELETE_REVIEW.summary : props.variant === 'promotion' ? 'Promote Staging to Production API' : 'Deploy 7f3e2b1 to Production API';
-    const actionId = create ? 'deployments.targets.link' : teardown ? 'deployments.teardown' : props.variant === 'promotion' ? 'deployments.promote' : 'deployments.deploy';
+      : teardown ? RAILWAY_DELETE_REVIEW.summary : props.variant === 'promotion' ? 'Promote Staging to Production API'
+        : props.variant === 'rollback' ? 'Roll back Production API to 7f3e2b1' : 'Deploy 7f3e2b1 to Production API';
+    const actionId = create ? 'deployments.targets.link' : teardown ? 'deployments.teardown' : props.variant === 'promotion' ? 'deployments.promote'
+      : props.variant === 'rollback' ? 'deployments.rollback' : 'deployments.deploy';
     const args = create === 'railway-create' ? RAILWAY_CREATE_ARGS : create === 'vercel-create' ? VERCEL_CREATE_ARGS
-      : teardown ? RAILWAY_DELETE_ARGS : ACTION_ARGS;
+      : teardown ? RAILWAY_DELETE_ARGS : props.variant === 'rollback' ? { ...ACTION_ARGS, deploymentId: 'deployment-37' } : ACTION_ARGS;
     const review = create ? null : teardown ? RAILWAY_DELETE_REVIEW : buildReview(props.variant, props.machineId);
     const executionOriginV1 = buildApprovalExecutionOriginV1({ actionId, input: args, targetSessionId: null,
       context: { surface: 'agent', authority: 'account_automation', serverId: scope.serverId, runtimeAccountId: scope.accountId,

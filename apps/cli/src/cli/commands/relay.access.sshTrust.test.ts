@@ -1,10 +1,11 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { promptInput, remoteCommand, unreadableTrust } = vi.hoisted(() => ({
+const { promptInput, promptSecret, remoteCommand, unreadableTrust } = vi.hoisted(() => ({
   promptInput: vi.fn<(message: string) => Promise<string>>(),
+  promptSecret: vi.fn<(message: string) => Promise<string>>(),
   remoteCommand: vi.fn(async () => { throw new Error('Stopped at the SSH execution boundary'); }),
   unreadableTrust: { path: '' },
 }));
@@ -25,6 +26,7 @@ vi.mock('@/terminal/prompts/promptInput', async importOriginal => ({
   isInteractiveTerminal: () => true,
   promptInput,
 }));
+vi.mock('@/terminal/prompts/promptSecret', () => ({ promptSecret }));
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -116,25 +118,54 @@ it('merges overlapping relay access approvals with the latest real known_hosts c
   const path = join(root, 'known_hosts');
   const retained = 'retained.test ssh-ed25519 AAAARETAINED';
   await writeFile(path, `${retained}\r\n`, 'utf8');
-  const answers: Array<() => void> = [];
-  promptInput.mockImplementation(() => new Promise(resolve => answers.push(() => resolve('yes'))));
+  const { promise: answer, resolve: approve } = Promise.withResolvers<string>();
+  promptInput.mockReturnValue(answer);
   const attempts = ['a.test', 'b.test'].map(host => runRelayAccessSubcommand([
     'status', '--ssh', `dev@${host}`, '--ssh-auth', 'agent', '--known-hosts-path', path,
   ]).then(() => null, (error: unknown) => error));
   try {
-    await vi.waitFor(() => expect(answers).toHaveLength(2));
-    answers[0]!();
-    expect(await attempts[0]).toBeInstanceOf(Error);
-    answers[1]!();
-    expect(await attempts[1]).toBeInstanceOf(Error);
+    await vi.waitFor(() => expect(promptInput).toHaveBeenCalledTimes(2));
+    approve('yes');
+    for (const outcome of await Promise.all(attempts)) expect(outcome).toBeInstanceOf(Error);
     const persisted = await readFile(path, 'utf8');
     expect(persisted).toContain(retained);
     expect(persisted).toContain('a.test ssh-ed25519 AAAATEST');
     expect(persisted).toContain('b.test ssh-ed25519 AAAATEST');
     expect(remoteCommand).toHaveBeenCalledTimes(2);
   } finally {
-    for (const answer of answers) answer();
+    approve('no');
     await Promise.all(attempts);
     await rm(root, { recursive: true, force: true });
   }
+});
+
+describe.each(['status', 'configure', 'disable'] as const)('SSH password for relay access %s', command => {
+  it.each([
+    { label: 'padded environment', env: '  fixture-ssh  ', answer: '' },
+    { label: 'spaces-only environment', env: '   ', answer: '' },
+    { label: 'padded prompt', env: '', answer: '  fixture-ssh  ' },
+    { label: 'spaces-only prompt', env: '', answer: '   ' },
+    { label: 'empty prompt', env: '', answer: '' },
+  ])('passes $label input to the SSH execution boundary', async ({ env, answer }) => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-relay-password-'));
+    const path = join(root, 'known_hosts');
+    await writeFile(path, 'example.test ssh-ed25519 AAAATEST\n');
+    vi.stubEnv('HAPPIER_SSH_PASSWORD', env);
+    promptSecret.mockResolvedValue(answer);
+    try {
+      await expect(runRelayAccessSubcommand([
+        command, '--ssh', 'dev@example.test', '--ssh-auth', 'password', '--known-hosts-path', path,
+        ...(command === 'configure' ? ['--provider', 'lan', '--url', 'https://relay.example.test'] : []),
+        ...(command === 'disable' ? ['--yes'] : []),
+      ])).rejects.toThrow('Stopped at the SSH execution boundary');
+      expect(remoteCommand).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { mode: 'password', password: env || answer },
+      }));
+      if (env) expect(promptSecret).not.toHaveBeenCalled();
+      else expect(promptSecret).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

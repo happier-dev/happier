@@ -28,6 +28,7 @@ import {
   type OwnedPreparedImmutablePluginGeneration,
 } from '@/plugins/store/registry/generationStore';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
+import { materializeDeferredOptionalDependency } from '@/plugins/distribution/npm/deferredOptionalDependencies';
 import type { PluginStateRecord } from '@/plugins/store/state';
 import { createVerifiedPortablePluginInstallationAvailability } from '@/plugins/availability/releaseFacts';
 
@@ -156,6 +157,11 @@ export function createDaemonArchivePluginChangePreparer(params: Readonly<{
         manifest: staged.candidate.manifest.value,
         generatedUiArtifacts: staged.candidate.generatedUiArtifacts.manifest,
         packageAssetArchive: staged.candidate.packageAssetArchive.descriptor,
+      });
+      await materializeDeferredOptionalDependency({
+        root: staged.candidate.rootPath,
+        operationRoot: operationRootPath,
+        signal: context?.signal,
       });
       const candidateGeneration = await prepareOwnedImmutablePluginGeneration({
         paths: resolvePluginStorePaths({ happyHomeDir: params.happyHomeDir }),

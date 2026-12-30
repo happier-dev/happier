@@ -564,6 +564,79 @@ describe('ActionSettingsDetailView', () => {
         });
     });
 
+
+    it('keeps the inherited Ask and Off when a person saves Decision bounds', async () => {
+        const actionId = 'session.user_action.answer';
+        const id = 'inherited-ask-bounds-profile';
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            actions: { [actionId]: { approvalRequiredSurfaces: ['agent', 'cli'], disabledSurfaces: ['voice'] } },
+        } }));
+        const content = ApprovalProfileArtifactV1Schema.parse({
+            kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Inherited Ask', unlistedDefault: 'inherit' },
+        });
+        account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+            body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.scope.accountId));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readBoundApprovalProfile, readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const { resolveProfiledActionsSettingsV1 } = await import('@happier-dev/protocol/actions/approvalProfiles');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        await readApprovalProfileCatalog(context);
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
+        const kinds = () => renderedProps(MultiSelectField).find(props => props.testID === 'settings-actions:session-attention:kinds');
+        await vi.waitFor(() => expect(kinds()).toBeDefined());
+        await React.act(async () => { await (kinds()?.onCommit as (ids: string[]) => Promise<void>)(['decision']); });
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.confirm).mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync('settings-actions:approval-profile-draft:save');
+        await vi.waitFor(() => {
+            const saved = ApprovalProfileArtifactV1Schema.parse(JSON.parse(account.artifacts.readPlainBody(id)!));
+            expect(saved.profile.actions?.[actionId]?.sessionAttention?.allowedAttentionKinds).toEqual(['decision']);
+        });
+        await screen.unmount();
+        const reopened = await readBoundApprovalProfile(context, id);
+        const effective = resolveProfiledActionsSettingsV1(account.persistedSettings.actionsSettingsV1, id, { boundProfile: reopened });
+        expect(effective.settings.actions[actionId]).toMatchObject({
+            approvalRequiredSurfaces: ['agent', 'cli'], disabledSurfaces: ['voice'],
+        });
+    });
+
+    it.each(['off', 'inherit'] as const)('labels and saves an Action reset for a profile starting %s', async (unlistedDefault) => {
+        const actionId = 'review.start';
+        const id = 'reset-action-profile';
+        const content = ApprovalProfileArtifactV1Schema.parse({
+            kind: APPROVAL_PROFILE_ARTIFACT_KIND_V1,
+            profile: { name: 'Reset profile', unlistedDefault, actions: { [actionId]: { enabled: true } } },
+        });
+        account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+            id, isDecrypted: true, title: content.profile.name, rawHeader: buildApprovalProfileArtifactHeaderV1(content),
+            body: JSON.stringify(content), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, account.scope.accountId));
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { readApprovalProfileCatalog } = await import('@/sync/engine/settings/approvalProfileCatalog');
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
+        const { t } = await import('@/text');
+        const context = await captureLazyActionAccountContext(account.scope.serverId);
+        await readApprovalProfileCatalog(context);
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} target={{ kind: 'profile', id }} />);
+        const reset = `settings-actions:action:${actionId}:use-account-setting`;
+        const button = () => renderedProps(RoundButton).find(props => props.testID === reset);
+        await vi.waitFor(() => expect(button()?.title).toBe(t(unlistedDefault === 'off'
+            ? 'approvalProfilePage.remove' : 'workflows.triggers.guided.profile.useAccountSetting')));
+        await screen.pressByTestIdAsync(reset);
+        await screen.pressByTestIdAsync('settings-actions:approval-profile-draft:save');
+        await vi.waitFor(() => {
+            const profile = ApprovalProfileArtifactV1Schema.parse(JSON.parse(account.artifacts.readPlainBody(id)!)).profile;
+            expect(profile.unlistedDefault).toBe(unlistedDefault);
+            expect(profile.actions?.[actionId]).toBeUndefined();
+        });
+    });
+
     it('reopens explicit Off separately from inherited approval for automatic Session responses', async () => {
         const actionId = 'session.user_action.answer';
         const inheritedId = 'inherited-attention-profile';
@@ -750,6 +823,25 @@ describe('ActionSettingsDetailView', () => {
         await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions['review.start']?.approvalRequiredSurfaces).toEqual(['cli']));
     });
 
+    it('keeps the person\'s Allowed for Decide approval request through Off and back', async () => {
+        const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
+        const actionId = 'approval.request.decide';
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+        const prefix = `settings-actions:action:${actionId}:target:agent:mode`;
+        const checked = (mode: string) => screen.findByTestId(`${prefix}:${mode}`)?.props.accessibilityState.checked;
+        const waived = () => account.persistedSettings.actionsSettingsV1.approvalWaivedSurfaces?.[actionId];
+        expect(checked('ask_first')).toBe(true);
+        await screen.pressByTestIdAsync(`${prefix}:allowed`);
+        await vi.waitFor(() => expect(waived()).toEqual(['agent']));
+        await screen.pressByTestIdAsync(`${prefix}:off`);
+        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions[actionId]?.disabledSurfaces).toEqual(['agent']));
+        await screen.pressByTestIdAsync(`${prefix}:allowed`);
+        await vi.waitFor(() => expect(account.persistedSettings.actionsSettingsV1.actions[actionId]?.disabledSurfaces ?? []).toEqual([]));
+        expect(waived()).toEqual(['agent']);
+        await screen.update(<ActionSettingsDetailContent key="readback" actionId={actionId} />);
+        expect(checked('allowed')).toBe(true);
+    });
+
     it('persists the MCP Allowed choice for widget rename through the real detail control', async () => {
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
             ...account.persistedSettings.actionsSettingsV1,
@@ -802,6 +894,8 @@ describe('ActionSettingsDetailView', () => {
             { machineId: 'shop-prod', displayName: 'shop-prod' },
             { machineId: 'vps-1', displayName: 'vps-1' },
         ]);
+        const isolationRow = { actionId: 'machines.agentIsolation.set', scope: { kind: 'machine', machineId: 'shop-prod' } as const,
+            approvalRequiredSurfaces: ['agent' as const], approvalWaivedSurfaces: [] };
         const shopProd = { actionId, scope: { kind: 'machine', machineId: 'shop-prod' } as const,
             approvalRequiredSurfaces: ['agent' as const], approvalWaivedSurfaces: [] };
         account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
@@ -810,7 +904,20 @@ describe('ActionSettingsDetailView', () => {
                 approvalRequiredSurfaces: [], approvalWaivedSurfaces: ['agent'] }],
         } }));
         const { ActionSettingsDetailContent } = await import('./ActionSettingsDetailView');
-        const screen = await renderScreen(<ActionSettingsDetailContent actionId={actionId} />);
+        const screen = await renderScreen(<ActionSettingsDetailContent actionId="machines.agentIsolation.set" />);
+        const isolation = 'settings-actions:action:machines.agentIsolation.set:machines';
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            scopedApprovalPreferences: [...scopedRows(), isolationRow],
+        } }));
+        await screen.update(<ActionSettingsDetailContent key="isolated" actionId="machines.agentIsolation.set" />);
+        expect(screen.findByTestId(`${isolation}:machine:shop-prod:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
+        expect(screen.findByTestId(`${isolation}:machine:shop-prod:mode:allowed`)).toBeNull();
+        account.replaceSettings(settingsParse({ ...account.persistedSettings, actionsSettingsV1: {
+            ...account.persistedSettings.actionsSettingsV1,
+            scopedApprovalPreferences: scopedRows().filter(row => row.actionId !== isolationRow.actionId),
+        } }));
+        await screen.update(<ActionSettingsDetailContent key="create" actionId={actionId} />);
 
         expect(screen.findByTestId(`${prefix}:machine:shop-prod:mode:ask_first`)?.props.accessibilityState.checked).toBe(true);
         // A Machine no longer on the Account keeps only an explicit removal.

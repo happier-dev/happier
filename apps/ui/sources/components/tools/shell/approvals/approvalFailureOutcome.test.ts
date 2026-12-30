@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { buildDiscussionRequesterApprovalArtifact } from '@/dev/testkit/fixtures/discussionRequesterApprovalArtifact';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { t } from '@/text';
+import { DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { ApprovalRequestV1Schema, ApprovalRequestV2Schema, StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { projectApprovalExecutionFailureV2, readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
@@ -17,11 +18,45 @@ import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/pro
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
-import { presentActionFailureOutcome, presentActionFailureTechnicalDetails, presentApprovalFailureOutcome } from './approvalFailureOutcome';
+import { presentActionFailureOutcome, presentActionFailureTechnicalDetails, presentApprovalFailureOutcome, readApprovalOfflineMachineId } from './approvalFailureOutcome';
 import { presentRecordedApprovalFailure } from './useApprovalDecisionHandler';
 import { formatApprovalStatusLabel, resolveApprovalDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { readDeploymentActionError } from '@/components/projects/deployments/deploymentActionOutcome';
 import { HappyError } from '@/utils/errors/errors';
+
+it('explains why an approved telemetry change could not use the selected Machine', () => {
+    const code = 'telemetry_role_inactive';
+    const request = ApprovalRequestV1Schema.parse({
+        v: 1, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        actionId: DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1,
+        actionArgs: { environmentId: 'production' }, summary: 'Set up telemetry',
+        decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: false, errorCode: code, error: code },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing telemetry refusal');
+    expect(presentApprovalFailureOutcome(request, failure)).toMatchObject({
+        reason: t('deploymentTelemetry.sheet.refused.telemetry_role_inactive'), code, message: null,
+    });
+});
+
+it('explains why an approved Save could not run, keeping its failure code', () => {
+    const code = 'client_surface_unavailable';
+    const request = ApprovalRequestV1Schema.parse({
+        v: 1, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
+        createdBy: { surface: 'agent', sessionId: 'session' }, requestedSurface: 'agent',
+        actionId: 'file.editor.save', actionArgs: {}, summary: 'Save the file',
+        decision: { kind: 'approve', decidedAtMs: 2 },
+        execution: { executedAtMs: 3, ok: false, errorCode: code, error: code },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing Save refusal');
+    const outcome = presentApprovalFailureOutcome(request, failure);
+    expect(outcome).toMatchObject({ code, message: null });
+    expect(outcome.reason).toContain('Happier window');
+    expect(presentRecordedApprovalFailure(failure)).toEqual({ code, reason: outcome.reason });
+});
 
 it('says a Home server failure as one, keeping home_unknown as its code', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'home_unknown', error: 'home_unknown', effectAttempted: false });
@@ -47,11 +82,70 @@ it.each(['switch', 'start', 'stored start'] as const)('says a refused Provider %
     expect(outcome.technicalDetails.map(line => line.value)).not.toContain(failure.error);
 });
 
+it('localizes a stored gateway offline refusal without repeating its English sentence', () => {
+    const refusal = createProviderErrorV1('provider_gateway_machine_offline', { connectionId: 'pc_work', machineId: 'gateway-computer' });
+    const failure = ActionExecuteFailureSchema.parse({
+        ok: false, errorCode: 'spawn_failed', error: describeProviderRefusalV1(refusal),
+        failureCause: { phase: 'session.launch', errorClass: 'Error', errorCode: refusal.code, httpStatus: null },
+    });
+    const outcome = presentActionFailureOutcome(failure, undefined, failure.error);
+    expect(outcome).toMatchObject({ reason: t('settingsProviders.errors.gatewayMachineOfflineDescription'), message: null, code: failure.errorCode });
+    expect(outcome.technicalDetails.map(line => line.value)).not.toContain(failure.error);
+});
+
 it('says why an approved second opinion asked nobody', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'preview_changed', effectAttempted: false,
         error: 'Who can read this, or the reviewer, changed after the preview. Nobody was asked. Preview it again, then ask.' });
     expect(presentRecordedApprovalFailure(failure)).toEqual({
         reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code: 'preview_changed' });
+});
+
+it.each([
+    ['session.target_preparation', 'machine_target_not_current', 'session.startFailure.cause.admission_unavailable'],
+    ['session.launch', 'filesystem_identity_custody_unavailable', 'errors.agentIsolationUnavailable'],
+] as const)('reuses the Session start reason when an approved opinion could not start its reviewer (%s)', (phase, causeCode, reason) => {
+    const errorCode = 'spawn_failed';
+    const failureCause = { phase, errorClass: 'Error', errorCode: causeCode, httpStatus: null };
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId: 'source' },
+        requestedSurface: 'agent', actionId: 'discussion.second_opinion.start', actionArgs: { question: 'What would you change?' },
+        summary: 'Get a second opinion', decision: { kind: 'approve', decidedAtMs: 2 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            serverId: 'home', sessionId: 'source', actionId: 'discussion.second_opinion.start', requestId: 'review' },
+        execution: { executedAtMs: 3, ok: false, errorCode, error: errorCode, failureCause,
+            details: { status: 'pending', stage: 'invite', errorCode, grantedAccountIds: [],
+                discussion: { serverId: 'home', discussionId: 'private-discussion' },
+                failure: { ok: false, errorCode, error: errorCode, failureCause,
+                    details: { type: 'error', code: errorCode, retryable: false, launchError: {
+                        kind: 'launch_error', code: failureCause.errorCode, message: 'child_not_derived', policyPath: '/private/repo',
+                    } } } } },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing reviewer invite refusal');
+    const expected = { reason: t(reason), code: errorCode, message: null };
+    expect.soft(presentActionFailureOutcome(failure, undefined, t('approvals.failureNoReason'))).toMatchObject(expected);
+    expect(presentApprovalFailureOutcome(request, failure)).toMatchObject(expected);
+});
+
+it.each([
+    ['machine_offline', { failure: { ok: false, errorCode: 'machine_offline', error: 'machine_offline', details: { machineId: 'studio' } } },
+        'errors.machineNotAnsweringNamed'],
+    ['session_not_running', {}, 'errors.sessionNotRunning'],
+] as const)('says why an approved second opinion stopped (%s) and that the Agent has to ask again', (errorCode, details, reason) => {
+    const request = ApprovalRequestV2Schema.parse({
+        v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 3, createdBy: { surface: 'agent', sessionId: 'source' },
+        requestedSurface: 'agent', actionId: 'discussion.second_opinion.start', actionArgs: null,
+        summary: 'Get a second opinion', decision: { kind: 'approve', decidedAtMs: 2 },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', caller: { kind: 'host' },
+            serverId: 'home', sessionId: 'source', actionId: 'discussion.second_opinion.start', requestId: 'review' },
+        execution: { executedAtMs: 3, ok: false, errorCode, error: errorCode,
+            details: { status: 'pending', stage: 'invite', errorCode, grantedAccountIds: [], ...details } },
+    });
+    const failure = readApprovalExecutionFailure(request);
+    if (!failure) throw new Error('Missing second opinion refusal');
+    expect(readApprovalOfflineMachineId(failure)).toBe(errorCode === 'machine_offline' ? 'studio' : null);
+    expect(presentApprovalFailureOutcome(request, failure, 'Studio').reason)
+        .toBe(`${reason === 'errors.sessionNotRunning' ? t(reason) : t(reason, { machine: 'Studio' })} ${t('approvals.askAgentToRequestAgain')}`);
 });
 
 it('says cancelled approved work stopped before it finished, wherever its record is read', () => {

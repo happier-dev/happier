@@ -176,11 +176,13 @@ describe('useProviderModelProjection', () => {
     it.each(['restricted', 'full'] as const)('opens the whole picker with %s access to a shared Machine', async accessClass => {
         await account.reset();
         const machine = createMachineFixture({ id: 'foreign-machine', activeAt: Date.now(), isShared: true, accessClass,
+            installationId: 'foreign-installation',
             access: { custodian: { accountId: 'foreign-custodian', displayName: 'Machine owner' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready' },
             installationPublicKey: encodeBase64(nacl.sign.keyPair().publicKey) });
         const own = createMachineFixture({ id: 'own-machine', activeAt: Date.now() });
         rpc.state.machines.splice(0, rpc.state.machines.length, machine, own);
+        installBundledProviderDeclarationsRpcBoundary(rpc);
         const guest = await account.restore({ accountId: 'projection-guest', currentAccount: true,
             serverIdentityId: 'srv_provider_combined_guest', machines: [machine, own] });
         describeProviderModels.mockResolvedValue({
@@ -195,7 +197,14 @@ describe('useProviderModelProjection', () => {
 
         await flushHookEffects();
         if (accessClass === 'restricted') {
-            expect(result.getCurrent()).toMatchObject({ status: 'disabled', combinedProjectionRequested: false, data: null });
+            await waitForHomeGovernance(() => {
+                const state = result.getCurrent();
+                expect(state, JSON.stringify(state.error)).toMatchObject({
+                    status: 'success', combinedProjectionRequested: false, data: { groups: [] },
+                });
+            });
+            await act(async () => { await result.getCurrent().refresh(); });
+            expect(result.getCurrent()).toMatchObject({ error: null, data: { groups: [] } });
             expect(projectionRequests).toHaveLength(0);
         } else {
             await waitForHomeGovernance(() => {
@@ -635,6 +644,7 @@ describe('useProviderModelProjection', () => {
             providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
         } }) })).serverId;
         account.home.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+        answerDiscovery([]);
         rpc.intercept(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, () => {
             throw new RpcError('Machine transport unavailable', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
         });
@@ -916,6 +926,103 @@ describe('useProviderModelProjection', () => {
         expect(reopenedWhileRefreshing.loading).toBe(true);
         expect(projectionRequests).toHaveLength(3);
         expect(reopened.getCurrent().data?.groups[0]?.connectionId).toBe('pc_revalidated');
+    });
+
+    it('shares display observations without treating them as a complete answer for either reader', async () => {
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        const finishPicker = createDeferred<void>();
+        const input = { enabled: true, machineId: 'machine-a', serverId, mode: 'picker' as const,
+            agentTargetKey: 'agent:happier.agent.codex/codex' };
+        const reads = () => rpc.state.requests.filter(read => read.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
+            await request.notifyContinuation(projection(['pc_a']));
+            await finishPicker.promise;
+            return projection(['pc_a', 'pc_b']);
+        });
+        try {
+            const picker = await renderHook(() => useProviderModelProjection({ ...input, open: true }));
+            await waitForHomeGovernance(() => expect(picker.getCurrent().shownData?.groups.map(group => group.connectionId)).toEqual(['pc_a']));
+            const reader = await renderHook(() => useProviderModelProjection(input));
+            await flushHookEffects();
+            expect(reads()).toHaveLength(1);
+            await waitForHomeGovernance(() => {
+                expect(reader.getCurrent().shownData?.groups.map(group => group.connectionId)).toEqual(['pc_a']);
+            });
+            expect(picker.getCurrent()).toMatchObject({ status: 'pending', data: null });
+            expect(reader.getCurrent()).toMatchObject({ status: 'pending', data: null });
+            await act(async () => finishPicker.resolve());
+            await waitForHomeGovernance(() => {
+                for (const hook of [picker, reader]) {
+                    expect(hook.getCurrent().status).toBe('success');
+                    expect(hook.getCurrent().data?.groups.map(group => group.connectionId)).toEqual(['pc_a', 'pc_b']);
+                }
+            });
+            expect(reads()).toHaveLength(1);
+        } finally {
+            finishPicker.resolve();
+        }
+    });
+
+    it('settles the shared projection when a later borrower closes before the reply', async () => {
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        const terminal = createDeferred<void>();
+        const input = { enabled: true, open: true, machineId: 'machine-a', serverId, mode: 'picker' as const,
+            agentTargetKey: 'agent:happier.agent.codex/codex' };
+        const reads = () => rpc.state.requests.filter(read => read.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async () => {
+            await terminal.promise;
+            return projection(['pc_a', 'pc_b']);
+        });
+        try {
+            const first = await renderHook(() => useProviderModelProjection(input));
+            await waitForHomeGovernance(() => expect(reads()).toHaveLength(1));
+            const second = await renderHook(() => useProviderModelProjection(input));
+            await flushHookEffects();
+            await second.unmount();
+            await act(async () => terminal.resolve());
+            await waitForHomeGovernance(() => expect(first.getCurrent()).toMatchObject({ loading: false, error: null }));
+            expect(first.getCurrent().status).toBe('success');
+            expect(first.getCurrent().data?.groups.map(group => group.connectionId)).toEqual(['pc_a', 'pc_b']);
+            expect(reads()).toHaveLength(1);
+        } finally {
+            terminal.resolve();
+        }
+    });
+
+    it('shares source updates after another borrower joins and after the first borrower closes', async () => {
+        installBundledProviderDeclarationsRpcBoundary(rpc);
+        const terminal = createDeferred<void>();
+        const input = { enabled: true, open: true, machineId: 'machine-a', serverId, mode: 'picker' as const,
+            agentTargetKey: 'agent:happier.agent.codex/codex' };
+        const reads = () => rpc.state.requests.filter(read => read.method === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION);
+        let notify!: (value: unknown) => Promise<void>;
+        rpc.intercept(RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION, async request => {
+            notify = request.notifyContinuation;
+            await terminal.promise;
+            return { ...projection(['pc_a', 'pc_b']), hiddenSources: [], refreshFailures: [], currentSelectionRecovery: null };
+        });
+        try {
+            const first = await renderHook(() => useProviderModelProjection(input));
+            await waitForHomeGovernance(() => expect(notify).toBeDefined());
+            const second = await renderHook(() => useProviderModelProjection(input));
+            await flushHookEffects();
+            expect(reads()).toHaveLength(1);
+            await act(async () => notify(projection(['pc_a'])));
+            await waitForHomeGovernance(() => {
+                expect(first.getCurrent().shownData?.groups.map(group => group.connectionId)).toEqual(['pc_a']);
+                expect(second.getCurrent().shownData).toBe(first.getCurrent().shownData);
+            });
+            await first.unmount();
+            await act(async () => notify(projection(['pc_b'])));
+            await waitForHomeGovernance(() => expect(second.getCurrent().shownData?.groups.map(group => group.connectionId)).toEqual(['pc_a', 'pc_b']));
+            expect(second.getCurrent()).toMatchObject({ status: 'pending', data: null });
+            await act(async () => terminal.resolve());
+            await waitForHomeGovernance(() => expect(second.getCurrent().status).toBe('success'));
+            expect(second.getCurrent().data?.groups.map(group => group.connectionId)).toEqual(['pc_a', 'pc_b']);
+            expect(reads()).toHaveLength(1);
+        } finally {
+            terminal.resolve();
+        }
     });
 
     describe('a refresh held for the person’s confirmation', () => {

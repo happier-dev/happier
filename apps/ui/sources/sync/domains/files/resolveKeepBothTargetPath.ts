@@ -1,10 +1,9 @@
 function splitFileName(fileName: string): { stem: string; ext: string } {
-    const name = fileName.trim();
-    const dot = name.lastIndexOf('.');
-    if (dot <= 0 || dot === name.length - 1) {
-        return { stem: name, ext: '' };
+    const dot = fileName.lastIndexOf('.');
+    if (dot <= 0 || dot === fileName.length - 1) {
+        return { stem: fileName, ext: '' };
     }
-    return { stem: name.slice(0, dot), ext: name.slice(dot) };
+    return { stem: fileName.slice(0, dot), ext: fileName.slice(dot) };
 }
 
 function withKeepBothSuffix(fileName: string, n: number): string {
@@ -19,8 +18,8 @@ export async function resolveKeepBothTargetPath(input: Readonly<{
     maxAttempts: number;
     pathExists: (path: string) => Promise<boolean>;
 }>): Promise<string> {
-    const desired = input.desiredPath.trim().replace(/\/+$/g, '');
-    if (!desired) return desired;
+    const desired = input.desiredPath.replace(/\/+$/g, '');
+    if (!desired.trim()) return '';
 
     const usedPaths = new Set<string>(input.usedPaths ?? []);
     if (!usedPaths.has(desired) && !(await input.pathExists(desired))) {
@@ -28,13 +27,13 @@ export async function resolveKeepBothTargetPath(input: Readonly<{
         return desired;
     }
 
-    const lastSlash = desired.lastIndexOf('/');
-    const dir = lastSlash >= 0 ? desired.slice(0, lastSlash) : '';
-    const base = lastSlash >= 0 ? desired.slice(lastSlash + 1) : desired;
+    const basenameStart = Math.max(desired.lastIndexOf('/'), desired.lastIndexOf('\\')) + 1;
+    const directoryPrefix = desired.slice(0, basenameStart);
+    const base = desired.slice(basenameStart);
 
     for (let n = 1; n <= input.maxAttempts; n += 1) {
         const candidateBase = withKeepBothSuffix(base, n);
-        const candidate = dir ? `${dir}/${candidateBase}` : candidateBase;
+        const candidate = `${directoryPrefix}${candidateBase}`;
         if (usedPaths.has(candidate)) continue;
         if (!(await input.pathExists(candidate))) {
             usedPaths.add(candidate);

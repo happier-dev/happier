@@ -83,6 +83,19 @@ describe('sessionReadState', () => {
         expect(deriveSessionReadState(session)).toBe('read');
     });
 
+    it('offers Mark as Read for a cold first turn with unread content on the Home', () => {
+        const session = {
+            seq: 3, latestTurnStatus: 'in_progress' as const, metadata: null,
+            viewer: { readState: { state: 'tracking' as const, lastViewedSessionSeq: 0, unreadSince: 1 },
+                attention: { needsAttention: true, reasons: ['unread' as const], primary: 'unread' as const, presentation: 'full' as const } },
+        };
+        expect(resolveSessionReadStateAction(session)).toEqual({ kind: 'mark-read', visible: true, targetState: 'read' });
+        expect(resolveSessionReadStateAction({ ...session, viewer: { ...session.viewer,
+            readState: { ...session.viewer.readState, lastViewedSessionSeq: 3, unreadSince: null },
+            attention: { ...session.viewer.attention, needsAttention: false, reasons: [], primary: null },
+        } }).visible).toBe(false);
+    });
+
     it('uses the private viewer frontier ahead of a stale legacy scalar and cached unread flag', () => {
         const session = {
             seq: 8,

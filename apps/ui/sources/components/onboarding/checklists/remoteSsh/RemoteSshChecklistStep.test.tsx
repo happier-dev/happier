@@ -1,4 +1,6 @@
 import { createdSshHomeDescriptor } from '@/dev/testkit/harness/personalHomeOverSshHost';
+import { buildRemoteSshChecklistItems } from './buildRemoteSshChecklistItems';
+import { mapRemoteSshTaskToChecklistExecution } from './mapRemoteSshTaskToChecklistExecution';
 import { createManualSystemTaskRunner } from '@/dev/testkit/harness/manualSystemTaskRunner';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
@@ -484,6 +486,18 @@ describe('RemoteSshChecklistStep', () => {
         expect((spec?.params as any)?.ssh?.password).toBe('private-password');
 
         expect(runnerHarness.respondSpy).toHaveBeenCalledTimes(0);
+
+        // The set-up works, but the Home does not take the saved host's update.
+        const taskId = String(await runnerHarness.startSpy.mock.results[0]?.value);
+        await act(async () => {
+            runnerHarness.setSnapshot(taskId, { status: 'succeeded', currentStepId: null, latestMessage: null, awaitingInput: false, events: [],
+                result: { ok: true, data: { action: 'personalHome.create', personalHome: {
+                    canonicalServerUrl: createdSshHomeDescriptor.canonicalServerUrl, descriptor: createdSshHomeDescriptor } } } } as any);
+        });
+        await vi.waitFor(() => expect(screen.findByTestId('remote-ssh-step-complete-checklist')).toBeTruthy());
+        expect(screen.findHostByTestId('remote-ssh-step-saved-host-notice')).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Prod box');
+        expect(requirePrimary().disabled).toBe(false);
     });
 
     it('prefills the inline SSH form from a configured-host suggestion without selecting a saved host', async () => {
@@ -543,6 +557,41 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findAllByTestId('remote-ssh-step-remote-host-picker')).toHaveLength(0);
     });
 
+    it('keeps the first SSH discovery error and retry visible until a successful empty result opens the manual form', async () => {
+        tauriState.isDesktop = true;
+        let discoveries = 0;
+        const runnerHarness = createRunner({
+            startBehavior: (spec, taskId) => {
+                if (spec.kind !== 'local.ssh.discoverConfiguredHosts.v1') return undefined;
+                const first = discoveries++ === 0;
+                return {
+                    taskId,
+                    snapshot: {
+                        taskId, status: first ? 'failed' : 'succeeded', currentStepId: null, latestMessage: null,
+                        awaitingInput: false, cancelRequested: false, events: [],
+                        result: first
+                            ? { protocolVersion: 1, taskId, ok: false, error: { code: 'read_failed', message: 'SSH configuration could not be read' } }
+                            : { protocolVersion: 1, taskId, ok: true, data: [] },
+                    },
+                };
+            },
+        });
+        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+            testID: 'remote-ssh-step', mode: 'remoteRelayHost', relayUrl: 'https://relay.example.test',
+            runner: { ...runnerHarness.runner, mode: 'tauri' },
+        }));
+        await flushHookEffects({ cycles: 3, turns: 3 });
+
+        expect(screen.findByTestId('remote-ssh-step-configured-host-picker-error')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-new-host')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')).toBeNull();
+        await screen.pressByTestIdAsync('remote-ssh-step-configured-host-picker-refresh');
+        await flushHookEffects({ cycles: 3, turns: 3 });
+
+        expect(screen.findByTestId('remote-ssh-step-ssh-sshHostInput')).toBeTruthy();
+        expect(screen.findByTestId('remote-ssh-step-configured-host-picker')).toBeNull();
+    });
+
     it('opens the credentials form directly after SSH discovery finds no hosts', async () => {
         tauriState.isDesktop = true;
         const runnerHarness = createRunner({
@@ -566,14 +615,23 @@ describe('RemoteSshChecklistStep', () => {
     });
 
     it('routes the remote Personal Home plan through the canonical remote host action', async () => {
-        const runnerHarness = createRunner();
+        const runnerHarness = createRunner({
+            startBehavior: (spec, taskId) => spec.kind === 'local.ssh.discoverConfiguredHosts.v1' ? {
+                taskId,
+                snapshot: {
+                    taskId, status: 'succeeded', currentStepId: null, latestMessage: null,
+                    awaitingInput: false, cancelRequested: false, events: [],
+                    result: { protocolVersion: 1, taskId, ok: true, data: [] },
+                },
+            } : undefined,
+        });
         let primary: { onPress: (() => void) | (() => Promise<void>); disabled: boolean } | null = null;
 
         const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
             testID: 'remote-ssh-step',
             mode: 'remoteRelayHost',
             relayUrl: 'https://relay.example.test',
-            runner: runnerHarness.runner,
+            runner: { ...runnerHarness.runner, mode: 'tauri' },
             initialDraft: {
                 username: 'dev',
                 host: 'example.test',
@@ -611,14 +669,18 @@ describe('RemoteSshChecklistStep', () => {
             await (requirePrimary().onPress as any)?.();
         });
 
-        expect(runnerHarness.startSpy).toHaveBeenCalledTimes(1);
-        const spec = runnerHarness.startSpy.mock.calls[0]?.[0] as SystemTaskSpec | undefined;
+        const setups = runnerHarness.startSpy.mock.calls
+            .map(([candidate]) => candidate as SystemTaskSpec)
+            .filter((candidate) => candidate.kind === 'remote.ssh.manageHost.v1');
+        expect(setups).toHaveLength(1);
+        const [spec] = setups;
         expect(spec).toMatchObject({
             kind: 'remote.ssh.manageHost.v1',
             params: {
                 action: 'personalHome.create',
                 relayRuntime: { mode: 'user' },
                 enrollInvokingClient: true,
+                signInInvokingApp: true,
                 ssh: { target: 'dev@example.test', auth: 'agent' },
             },
         });
@@ -632,7 +694,11 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findByTestId('remote-ssh-step-execution')).toBeTruthy();
     });
 
-    it('hands on the Home it made, saved as that server described it', async () => {
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+        { label: 'empty', password: '' },
+    ])('hands off the created Home and resolves a $label relay password on explicit use', async ({ password }) => {
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -659,7 +725,7 @@ describe('RemoteSshChecklistStep', () => {
             runner: runnerHarness.runner,
             initialDraft: {
                 username: 'dev',
-                host: 'example.test',
+                host: 'example.test', authMode: 'password', password,
             },
             onCompleted: (payload) => {
                 completed.push(payload);
@@ -688,13 +754,24 @@ describe('RemoteSshChecklistStep', () => {
         expect(completed).toEqual([
             expect.objectContaining({
                 home: expect.objectContaining({ name: 'example.test', homeConnectionDescriptor: createdSshHomeDescriptor }),
-                relayAccessTarget: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'agent' } },
+                relayAccessTarget: { kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'password' } },
             }),
         ]);
         expect(screen.getTextContent()).not.toContain('127.0.0.1');
+        expect(screen.findHostByTestId('remote-ssh-step-saved-host-notice')).toBeNull();
+        const run = completed[0]?.runWithRelayAccessTarget;
+        expect(run).toBeTypeOf('function');
+        const target = run!((target) => Promise.resolve(target));
+        if (password === '') await expect(target).rejects.toThrow('relay_access_target_unavailable');
+        else await expect(target).resolves.toEqual({
+            kind: 'ssh', ssh: { target: 'dev@example.test', auth: 'password', password },
+        });
     });
 
-    it('uses wizard chrome actions for SSH password prompts', async () => {
+    it.each([
+        { label: 'padded', password: '  fixture-ssh  ' },
+        { label: 'spaces only', password: '   ' },
+    ])('enables the wizard SSH password action for $label input', async ({ password }) => {
         const runnerHarness = createRunner({
             snapshot: {
                 status: 'running',
@@ -766,7 +843,7 @@ describe('RemoteSshChecklistStep', () => {
         expect(screen.findByTestId('remote-ssh-step-prompt-password')).toBeTruthy();
 
         await act(async () => {
-            screen.changeTextByTestId('remote-ssh-step-prompt-password', 'hunter2');
+            screen.changeTextByTestId('remote-ssh-step-prompt-password', password);
         });
         expect(requirePrimary().disabled).toBe(false);
 
@@ -774,7 +851,7 @@ describe('RemoteSshChecklistStep', () => {
             await (requirePrimary().onPress as any)?.();
         });
 
-        expect(runnerHarness.respondSpy).toHaveBeenCalledTimes(1);
+        expect(runnerHarness.respondSpy).toHaveBeenCalledExactlyOnceWith(expect.any(String), { password });
 
         await act(async () => {
             requireSkip().onPress?.();
@@ -854,6 +931,40 @@ describe('RemoteSshChecklistStep', () => {
         });
 
         expect(runnerHarness.respondSpy).toHaveBeenCalledWith(expect.any(String), { replaceExistingServices: true });
+    });
+
+    it.each(['running', 'failed'] as const)('keeps the row of the step it is in while the command line is copied (%s)', async (status) => {
+        const failure = 'Remote payload transfer failed (exit 1).';
+        const snapshot = {
+            status,
+            currentStepId: 'ssh.payload.transfer',
+            latestMessage: 'Transferring',
+            awaitingInput: false,
+            events: ['ssh.trust', 'remote.cli.install', 'ssh.transport.ready', 'ssh.payload.transfer']
+                .map((stepId) => ({ type: 'progress', stepId, message: stepId })),
+            result: status === 'failed'
+                ? { ok: false, error: { code: 'remote_command_failed', message: `${failure}\nError: boom\n    at remoteInternals (/tmp/x.js:1:1)` } }
+                : null,
+        } as any;
+        const runnerHarness = createRunner({ snapshot });
+        let primary: { onPress: (() => void) | (() => Promise<void>) } | null = null;
+        const screen = await renderScreen(React.createElement(RemoteSshChecklistStep, {
+            testID: 'remote-ssh-step', mode: 'remoteRelayHost', relayUrl: 'https://relay.example.test',
+            runner: runnerHarness.runner, initialDraft: { username: 'dev', host: 'example.test' },
+            onWizardPrimaryChange: (state) => { primary = state as any; },
+        }));
+        for (let press = 0; press < 2; press++) {
+            await act(async () => { await primary?.onPress(); });
+            await flushHookEffects({ cycles: 3, turns: 3 });
+        }
+        const items = buildRemoteSshChecklistItems({ mode: 'remoteRelayHost' });
+        const rows = mapRemoteSshTaskToChecklistExecution({
+            snapshot, items, selectedIds: items.map((item) => item.id), errorTitle: 'Error',
+        });
+        expect([rows.trust_host?.status, rows.install_cli?.status]).toEqual(['done', status === 'failed' ? 'error' : 'running']);
+        // What the other computer's program printed belongs to the row's details, not on the page above Retry.
+        if (status === 'failed') expect(screen.getTextContent()).toContain(failure);
+        expect(screen.getTextContent()).not.toContain('remoteInternals');
     });
 
     it('asks a new host key in the one trust sheet, never inline, and continues with the trusted key', async () => {
@@ -1021,6 +1132,9 @@ describe('RemoteSshChecklistStep', () => {
             else await act(async () => { setup.sheets.at(-1)!.props?.onResolve?.(false); });
             expect(setup.manual.bridge.cancel).toHaveBeenCalledTimes(1);
             await setup.fail('cancelled');
+            const { t } = await import('@/text');
+            expect(setup.screen.getTextContent()).toContain(t('status.canceled'));
+            expect(setup.screen.findAllByProps({ children: t('common.error') })).toHaveLength(0);
             expect(setup.chrome.primary).toMatchObject({ label: 'Retry', disabled: false });
             const before = setup.starts();
             await setup.press('primary');

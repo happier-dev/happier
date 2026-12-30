@@ -8,6 +8,10 @@ export type HostPerson = Readonly<{
   nameIsFallback?: true;
   /** Supporting identity ("@ada", "You"), kept apart from the name. */
   handle?: string;
+  /** The Task's access line for this person, as currently read by the host. */
+  note?: string;
+  /** Choosing this person on the Task page can grant edit access. */
+  gainsAccess?: true;
 }>;
 
 export type HostPeopleDirectoryRequest = Readonly<{
@@ -16,6 +20,8 @@ export type HostPeopleDirectoryRequest = Readonly<{
   /** Read only while a picker demands it; nothing is read before. */
   enabled: boolean;
   query?: string;
+  /** The Task the picked person gets. `opened` counts how often the picker was opened: who can open the Task is read each time. */
+  task?: Readonly<{ taskId: string; ownerAccountId: string; opened: number }>;
 }>;
 
 /** The people the viewer can name (themselves and the people they collaborate with), as the host reads them. */
@@ -25,6 +31,8 @@ export type HostPeopleDirectory = Readonly<{
   searchable?: true;
   continuation?: Readonly<{ label: string; loading: boolean; load(): void }>;
   retry(): void;
+  /** After applying the picker assignment, shares and asks if the current read marked this person. */
+  giveTask?(accountId: string): Promise<string | null>;
 }>;
 
 /**

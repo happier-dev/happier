@@ -1761,6 +1761,25 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(text).not.toContain('Machine RPC timed out');
     });
 
+    it('shows the existing unhealthy-service message for an attached OpenCode history refusal', async () => {
+        candidatesListSpy.mockResolvedValue({
+            ok: false,
+            errorCode: 'agent_error',
+            error: 'opencode_managed_server_unhealthy',
+            retryable: true,
+        });
+        const { ExternalSessionsBrowseScreen } = await externalSessionsBrowseScreenModulePromise;
+        const screen = await renderScreen(<ExternalSessionsBrowseScreen
+            lockScope={{ serverId: serverA, machineId: 'machine-1', providerId: 'opencode',
+                source: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:4096' } }}
+        />);
+
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.getTextContent()).toContain('projects.deployments.overviewStatus.serviceUnhealthy');
+        });
+    });
+
     it('maps typed candidate-list failures without rendering daemon-owned messages', async () => {
         candidatesListSpy.mockResolvedValue({
             ok: false,
@@ -1944,7 +1963,7 @@ describe('ExternalSessionsBrowseScreen', () => {
         expect(findVisibleRowText(candidateItem, 'Augmented app-server result')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-fast-only-session-8')).toBeTruthy();
         expect(screen.findByTestId('direct-session-candidate:codex-augmented-only-session-7')).toBeTruthy();
-        expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeNull();
+        expect(screen.findByTestId('direct-session-candidates-search-incomplete')).toBeTruthy();
     });
 
     it('makes retained rows offline-aware instead of leaving them falsely actionable', async () => {

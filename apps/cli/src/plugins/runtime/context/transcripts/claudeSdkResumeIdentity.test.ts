@@ -104,13 +104,23 @@ async function createIdentityFixture(member = false) {
     hooks.service.observeSessionHook.mockImplementation(async request => {
         await hookOwner.observeSessionHook({ ...request, providerId: 'claude', sessionId: scope.sessionId });
     });
+    async function emitSessionStart() {
+        const onSessionHook = hooks.service.startServer.mock.calls.at(-1)?.[0].onSessionHook;
+        if (!onSessionHook) throw new Error('Claude SessionStart hook server did not start');
+        const payload = { hook_event_name: 'SessionStart', source: 'startup',
+            session_id: providerSessionId, transcript_path: path };
+        // At the HTTP boundary the host admits the transcript before delivering the callback.
+        await hookOwner.observeSessionHook({ providerSessionId, payload, providerId: 'claude', sessionId: scope.sessionId });
+        await onSessionHook(providerSessionId, payload);
+    }
     const writeSystemRecord = vi.fn(async (_record: unknown) => undefined);
     const context = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
         exec: exec.service, sessionHooks: hooks.service, transcripts: { fileFollow },
         sessionWriteSystemRecord: writeSystemRecord,
     });
     const ctx = member ? { ...context, agentRuntime: { ...context.agentRuntime, startsRemote: true as const } } : context;
-    return { root, path, providerSessionId, ctx, exec, hooks, writeSystemRecord, memberReadFailures, memberOpenCount: () => memberOpenCount };
+    return { root, path, providerSessionId, ctx, exec, hooks, emitSessionStart,
+        writeSystemRecord, memberReadFailures, memberOpenCount: () => memberOpenCount };
 }
 
 function nativeRows(providerSessionId: string, prompt: string) {
@@ -265,10 +275,7 @@ describe('Claude SDK native resume proof with the host file follower', () => {
             ].map(row => JSON.stringify(row)).join('\n') + '\n');
 
             await operations.sendProviderTurnPrompt('Review the draft');
-            await fixture.exec.emitSessionHook(fixture.providerSessionId, {
-                hook_event_name: 'SessionStart', source: 'startup',
-                session_id: fixture.providerSessionId, transcript_path: fixture.path,
-            });
+            await fixture.emitSessionStart();
             const neighboringDirectory = join(fixture.root, 'neighbor', 'subagents', 'workflows', runId);
             await mkdir(neighboringDirectory, { recursive: true });
             const neighboringJournal = join(neighboringDirectory, 'journal.jsonl');
@@ -337,12 +344,10 @@ describe('Claude SDK native resume proof with the host file follower', () => {
         operations.subscribeProviderEvents(event => events.push(event));
         try {
             await operations.sendProviderTurnPrompt('accepted prompt');
-            const hook = fixture.exec.emitSessionHook;
-            await hook(fixture.providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
-                session_id: fixture.providerSessionId, transcript_path: fixture.path });
+            await fixture.emitSessionStart();
             await fixture.exec.emit({ type: 'system', subtype: 'init', session_id: fixture.providerSessionId });
             expect(events.filter(event => event.kind === 'session-id-publish')).toEqual([]);
-            await hook(fixture.providerSessionId, { hook_event_name: 'UserPromptSubmit',
+            await fixture.exec.emitSessionHook(fixture.providerSessionId, { hook_event_name: 'UserPromptSubmit',
                 session_id: fixture.providerSessionId, prompt: 'accepted prompt' });
             await writeFile(fixture.path, nativeRows(fixture.providerSessionId, 'accepted prompt'));
             await fixture.exec.emit({ type: 'result', subtype: 'success', is_error: false, result: 'done',
@@ -374,10 +379,8 @@ describe('Claude SDK native resume proof with the host file follower', () => {
         operations.subscribeProviderEvents(event => events.push(event));
         try {
             await operations.sendProviderTurnPrompt('accepted prompt');
-            const hook = fixture.exec.emitSessionHook;
-            await hook(fixture.providerSessionId, { hook_event_name: 'SessionStart', source: 'startup',
-                session_id: fixture.providerSessionId, transcript_path: fixture.path });
-            if (kind !== 'unaccepted') await hook(fixture.providerSessionId, { hook_event_name: 'UserPromptSubmit',
+            await fixture.emitSessionStart();
+            if (kind !== 'unaccepted') await fixture.exec.emitSessionHook(fixture.providerSessionId, { hook_event_name: 'UserPromptSubmit',
                 session_id: fixture.providerSessionId, prompt: 'accepted prompt' });
             if (kind === 'unaccepted') await writeFile(fixture.path, nativeRows(fixture.providerSessionId, 'accepted prompt'));
             if (kind === 'empty') await writeFile(fixture.path, '');

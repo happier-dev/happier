@@ -10,6 +10,7 @@ import {
     mutateTriageAction,
     planTriageOfferedActionsV1,
     readTriageActionLaunchModeV1,
+    readTriageActionButtonLaunchModeV1,
     readTriageActionTitleKeyV1,
     readTriageActions,
     readTriageContributedActionDeclarationsV1,
@@ -28,6 +29,7 @@ import type {
 } from './actionsCatalogProtocol.js';
 import { createTriageAccountKvCatalogStore } from '../settings/accountKvCatalogStore.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
+import { readTriageEntrySessionStartTargetV1 } from '../sessions/entryStartChoices.js';
 import { resolveTriageCallerSources } from './callerSource.js';
 
 /**
@@ -102,6 +104,7 @@ export async function readTriageActionsForSurface(
         // newer writer instead of offering the seed as a replacement for it.
         availability: read.kind === 'unreadable' ? 'unavailable' : read.kind,
         actions: projectActions(read.value.actions),
+        ...(input.button && read.shippedFix ? { shippedFix: true as const } : {}),
         // Carried to the caller unread. It is what makes the NEXT write a
         // statement about the catalogue this reader is looking at, rather than
         // about whatever the record held a moment before that write.
@@ -220,21 +223,31 @@ export function createTriageReadActionsActionHandler(): TriageDataActionHandler<
                 .flatMap(subject => planTriageOfferedActionsV1(read.value.actions, subject));
         const sharedSet = new Set(shared);
         const ownSet = new Set(own);
+        const defaultActionId = input.task === 'investigate' ? TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 : TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
+        const defaultAction = input.button && defaultActionId === TRIAGE_DEFAULT_FIX_ACTION_ID_V1
+            ? shared.find(action => action.actionId === defaultActionId && action.target.kind === 'agent') : undefined;
+        const startsNow = defaultAction !== undefined
+            && readTriageActionButtonLaunchModeV1(defaultAction, read.kind === 'absent' || read.shippedFix === true) === 'start';
+        const target = startsNow && defaultAction && context.ui
+            ? await readTriageEntrySessionStartTargetV1(context.ui, defaultAction.profileId, { signal: context.signal }) : undefined;
+        const agent = target?.status === 'ready' ? target.agent : null;
         const actions: Extract<TriageSessionHandoffChoicesV1, { kind: 'choices' }>['actions'] = read.value.actions
             .filter(action => action.target.kind === 'agent' && (sharedSet.has(action) || ownSet.has(action)))
             .flatMap(action => {
                 const startable = applyTriageActionLaunchModeV1(action, 'start') !== null;
                 if (source !== null && !startable) return [];
                 const titleKey = readTriageActionTitleKeyV1(action);
+                const buttonAgent = action === defaultAction ? agent : null;
                 return [{ label: action.label, selection: {
                     configuredActionId: action.actionId,
-                    sessionChoice: { kind: 'configured' }, agentChoice: { kind: 'configured' }, delivery: 'configured',
-                }, launchMode: readTriageActionLaunchModeV1(action),
+                    sessionChoice: { kind: 'configured' },
+                    agentChoice: buttonAgent ? { kind: 'target', targetKey: buttonAgent.targetKey } : { kind: 'configured' },
+                    delivery: action !== defaultAction || !startsNow ? 'configured' : buttonAgent ? 'send' : 'compose',
+                }, ...(buttonAgent ? { agentLabel: buttonAgent.label } : {}), launchMode: readTriageActionLaunchModeV1(action),
                 startable,
                 ...(titleKey === null ? {} : { titleKey }),
                 ...(ownSet.has(action) ? { forSubject: true as const } : {}) }];
             });
-        const defaultActionId = input.task === 'investigate' ? TRIAGE_DEFAULT_INVESTIGATE_ACTION_ID_V1 : TRIAGE_DEFAULT_FIX_ACTION_ID_V1;
         return { v: 1, kind: 'choices', actions,
             defaultActionId: actions.some(action => action.selection.configuredActionId === defaultActionId) ? defaultActionId : null };
     };

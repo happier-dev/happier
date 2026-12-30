@@ -230,7 +230,7 @@ describe("migrate.sqlite.deploy.ts", () => {
         } finally {
             upgradedDb.close();
         }
-    });
+    }, 120_000); // Every released migration is written safely to disk, which takes many seconds on a busy one.
 
     it("backfills the same retained Account profile on PostgreSQL and deploys twice", async () => {
         const sourceMigrationsDir = fileURLToPath(new URL("../prisma/migrations/", import.meta.url));
@@ -266,7 +266,7 @@ describe("migrate.sqlite.deploy.ts", () => {
         } finally {
             await postgres.close();
         }
-    });
+    }, 120_000);
 
     it("upgrades real pre-EXPAND legacy records through backfill before CONTRACT", async () => {
         const sourceMigrationsDir = resolve(

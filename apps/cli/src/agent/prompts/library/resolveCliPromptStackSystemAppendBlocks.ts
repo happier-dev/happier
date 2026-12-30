@@ -204,26 +204,31 @@ export async function withCliPromptLibraryArtifactReader<T>(
     return Promise.allSettled(addressed.map(({ ref, serverId }) => read('header', ref, async () => {
       const result = await headers.get(headerKey(serverId, ref.artifactId))!;
       if (result.status === 'rejected') throw result.reason;
-      return result.value ? { header: result.value.header } : null;
+      const artifact = result.value;
+      return artifact ? { header: artifact.header, access: artifact.access,
+        ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}) } : null;
     })));
   };
   const readArtifacts: CliPromptLibraryArtifactReader['readArtifacts'] = async refs => {
-    const byHome = new Map<string, Set<string>>();
+    const byHome = new Map<string, { serverId: string; ids: Set<string> }>();
     const artifactKey = (serverId: string, id: string) => JSON.stringify([serverId, id]);
     const addressed = refs.map(ref => ({ ref, serverId: ref.serverId?.trim() || defaultServerId }));
     for (const { ref, serverId } of addressed) {
       if (artifacts.has(artifactKey(serverId, ref.artifactId))) continue;
-      const ids = byHome.get(serverId) ?? new Set<string>();
-      ids.add(ref.artifactId);
-      byHome.set(serverId, ids);
+      const key = serverId;
+      const group = byHome.get(key) ?? { serverId, ids: new Set<string>() };
+      group.ids.add(ref.artifactId);
+      byHome.set(key, group);
     }
-    for (const [serverId, ids] of byHome) {
+    for (const { serverId, ids } of byHome.values()) {
       const artifactIds = [...ids];
       const batch = (async () => {
         await assertOperationCurrent();
         const { serverUrl, store } = await storeForHome(serverId).pending;
         if (!store) throw new ArtifactEncryptionMaterialUnavailableError();
-        return runWithServerHttpBaseUrl(serverUrl, () => store.readMany(artifactIds, { signal: options?.signal }));
+        return runWithServerHttpBaseUrl(serverUrl, () => store.readMany(artifactIds, {
+          signal: options?.signal,
+        }));
       })();
       for (const [index, id] of artifactIds.entries()) {
         artifacts.set(artifactKey(serverId, id), batch.then<ArtifactResult, ArtifactResult>(
@@ -241,6 +246,8 @@ export async function withCliPromptLibraryArtifactReader<T>(
             id: artifact.artifactId,
             revision: artifact.revision,
             header: artifact.header,
+            access: artifact.access,
+            ...(artifact.authoredBy ? { authoredBy: artifact.authoredBy } : {}),
             body: typeof artifact.body === 'string' ? artifact.body : null,
           }
         : null;

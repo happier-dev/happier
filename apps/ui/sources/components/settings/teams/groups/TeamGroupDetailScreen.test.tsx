@@ -1255,6 +1255,28 @@ describe('TeamGroupDetailScreen', () => {
         expect(harness.requestsFor(ARTIFACT_CREATE_PATH)).toHaveLength(0);
     });
 
+    it('keeps looking when every person on the first Team roster page is already in the Group', async () => {
+        const serverId = await addManagedHome();
+        harness.answer(serverId, GROUP_GET_PATH, {
+            body: teamGroupFixture({ capabilities: MANAGED_GROUP_CAPABILITIES, memberCount: 1 }),
+        });
+        harness.answer(serverId, GROUP_MEMBERS_LIST_PATH, {
+            body: { items: [teamGroupMemberFixture()], nextCursor: null },
+        });
+        harness.answer(serverId, TEAM_MEMBERS_LIST_PATH, {
+            select: (input) => (input as { cursor?: string }).cursor
+                ? { body: { items: [teamMembershipFixture({ id: 'later', accountId: 'account-later' })], nextCursor: null } }
+                : { body: { items: [teamMembershipFixture()], nextCursor: 'cursor-2' } },
+        });
+        const screen = await renderGroupDetail(serverId);
+        await waitForTestId(screen, 'team-group-member:account-ada');
+        await screen.pressByTestIdAsync('team-group-add-member');
+        await waitForTestId(screen, 'team-group-candidates-load-more');
+        expect(screen.findByTestId('team-group-candidates-empty')).toBeNull();
+        await screen.pressByTestIdAsync('team-group-candidates-load-more');
+        await waitForTestId(screen, 'team-group-candidate:account-later');
+    });
+
     /**
      * KNOWN FAILING — a real defect in this screen, not in this case.
      *

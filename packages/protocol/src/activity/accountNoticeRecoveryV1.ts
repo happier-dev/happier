@@ -4,6 +4,8 @@ import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentRollbackInputV1Schema } from '../deployments/deploymentActionsV1.js';
 import { DeploymentBackupRunInputV1Schema } from '../deployments/deploymentBackupActionsV1.js';
 import { DeploymentRestartInputV1Schema } from '../deployments/deploymentRestartV1.js';
+import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
+import { TaskResourceV1Schema } from '../todos/taskResourceV1.js';
 import { defineStoredReadProjection } from '../json/storedReadSchema.js';
 
 /** A notice reference is data; Account admission and fresh C1 custody own dismissal. */
@@ -16,8 +18,15 @@ export const AccountNoticeDismissResultV1Schema = lazyZodSchema(() => z.strictOb
   artifactId: z.string().check(z.minLength(1)), status: z.enum(['dismissed', 'unchanged']),
 }));
 
+export const AccountNoticeAllowTaskWorkV1Schema = lazyZodSchema(() => z.strictObject({
+  taskId: z.string().check(z.minLength(1)),
+  expectedVersion: TaskResourceV1Schema.shape.version,
+}));
+
 /** Recovery offers restore-and-rollback, code-only rollback, or keep-and-fix-forward. */
 export const AccountNoticeRecoveryChoiceV1Schema = lazyZodSchema(() => z.discriminatedUnion('actionId', [
+  z.strictObject({ actionId: z.literal(INTERNAL_TASK_EDIT_ACTION_ID_V1), label: z.string().check(z.minLength(1)),
+    input: z.extend(AccountNoticeAllowTaskWorkV1Schema, { fields: z.strictObject({ hold: z.null() }) }) }),
   z.strictObject({ actionId: z.literal('deployments.rollback'), input: DeploymentRollbackInputV1Schema,
     label: z.string().check(z.minLength(1)) }),
   z.strictObject({ actionId: z.literal('inbox.notice.dismiss'), input: AccountNoticeDismissInputV1Schema,

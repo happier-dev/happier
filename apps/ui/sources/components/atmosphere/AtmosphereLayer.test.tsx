@@ -10,7 +10,8 @@ import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { storage } from '@/sync/domains/state/storageStore';
 import { AtmosphereLayer } from './AtmosphereLayer';
 import { AtmosphereDissolve } from './AtmosphereDissolve';
-import { atmosphereStageStore } from './atmosphereStage';
+import { atmosphereResettleFact, atmosphereStageStore } from './atmosphereStage';
+import { HomeIdleResettle } from './HomeIdleResettle';
 import { pictureStore } from './pictureStore';
 import type { BackdropWorkerRequest, BackdropWorkerResponse } from './backdropCanvas.types';
 import { GlassAtmosphereBehindSetterProvider, GlassAtmosphereToneSetterProvider, GlassRuntimeEnvironmentProvider, useGlassRuntimeEnvironment } from '@/components/ui/glass/glassRuntimeEnvironment';
@@ -120,6 +121,87 @@ it.each(['window', 'profile', 'reviewed'] as const)('releases clipped %s preview
         await screen?.unmount();
         storage.setState(previous, true);
         await pictureStore.remove(localId, pictureAccountScope);
+    }
+});
+
+it('pauses and resumes both wallpaper haze canvases while the Home composer is writing', async () => {
+    const previous = storage.getState();
+    const canvases: { frames: number }[] = [];
+    const home = { id: -1, surface: 'home' as const, geometry: {
+        rect: { x: 0, y: 0, width: 80, height: 60 }, band: 35, horizonAt: 0.86, focus: { x: 40, y: 25 },
+    } };
+    vi.stubGlobal('Worker', class {
+        onmessage: ((event: { data: BackdropWorkerResponse }) => void) | null = null;
+        postMessage(message: BackdropWorkerRequest) {
+            if (!('request' in message)) return;
+            const { width: w, height: h } = message.request;
+            const target = 'localId' in message.request.source && message.request.source.localId === 'haze-new';
+            queueMicrotask(() => this.onmessage?.({ data: { id: message.id, ok: true,
+                result: { rgba: new Uint8ClampedArray(w * h * 4).fill(target ? 210 : 10), w, h } } }));
+        }
+        terminate() {}
+    });
+    vi.stubGlobal('ImageData', class {
+        constructor(public data: Uint8ClampedArray, public width: number, public height: number) {}
+    });
+    const frames = new Map<number, FrameRequestCallback>();
+    let token = 0;
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.set(++token, callback); return token; });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+    const step = () => act(async () => {
+        const callbacks = [...frames.values()];
+        frames.clear();
+        for (const callback of callbacks) callback(performance.now() + 16);
+    });
+    const select = (localId: string) => storage.setState(state => ({
+        settingsScope: pictureAccountScope,
+        settings: { ...state.settings, homeAtmosphere: { ...DEFAULT_HOME_ATMOSPHERE, source: 'picture',
+            picture: { ref: { kind: 'user', localId }, layout: 'wallpaper' } } },
+    }));
+    const element = (writing: boolean) => <>
+        <HomeIdleResettle picture={null} focused writing={writing} sending={false} />
+        <AtmosphereLayer sheetRadius={12} chrome={false} />
+    </>;
+    let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+    try {
+        for (const localId of ['haze-old', 'haze-new']) {
+            await pictureStore.put({ localId, kind: 'user', accountScope: pictureAccountScope, data: new Blob([localId]) });
+        }
+        select('haze-old');
+        atmosphereStageStore.setStage(home, true);
+        screen = await renderScreen(element(false), { createNodeMock: element => {
+            if (element.type !== 'canvas') {
+                return { measureInWindow: (done: (x: number, y: number, width: number, height: number) => void) => done(0, 0, 80, 60) };
+            }
+            const canvas = { frames: 0 };
+            canvases.push(canvas);
+            return {
+                getContext: () => ({
+                    getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4).fill(10) }),
+                    putImageData: () => { canvas.frames++; },
+                }),
+            };
+        } });
+        const counts = () => canvases.map(canvas => canvas.frames);
+        await vi.waitFor(() => expect(counts()).toEqual([1, 1, 1]));
+        await act(async () => { atmosphereResettleFact.announce('haze-new', false); select('haze-new'); });
+        await vi.waitFor(async () => {
+            await step();
+            for (const canvas of canvases) expect(canvas.frames).toBeGreaterThan(1);
+        });
+        await screen.update(element(true));
+        const pausedCounts = counts();
+        await step();
+        expect(counts()).toEqual(pausedCounts);
+        await screen.update(element(false));
+        await step();
+        expect(counts()).toEqual(pausedCounts.map(count => count + 1));
+    } finally {
+        await screen?.unmount();
+        atmosphereResettleFact.clear();
+        atmosphereResettleFact.setPaused(true);
+        storage.setState(previous, true);
+        for (const localId of ['haze-old', 'haze-new']) await pictureStore.remove(localId, pictureAccountScope);
     }
 });
 

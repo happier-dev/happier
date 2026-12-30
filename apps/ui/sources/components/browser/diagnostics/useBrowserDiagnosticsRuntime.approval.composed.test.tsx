@@ -65,8 +65,9 @@ it('resumes the exact mounted console after native product review through defaul
     const hook = await renderHook(() => {
         const actions = useMountedActionExecution(scope, { retainInvocation: true });
         const diagnostics = useBrowserDiagnosticsRuntime({ view, enabled: true, actionExecute: actions.execute });
+        const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
         React.useEffect(() => registerBrowserRuntimeControlAdapter({ browserSessionId: view.browserSessionId,
-            control: { readState: () => state, applyDispatchResult: () => {} }, diagnostics: diagnostics?.runtimeAdapter,
+            control: { readState: () => state, applyDispatchResult: () => {}, accountLifetime }, diagnostics: diagnostics?.runtimeAdapter,
         }), [diagnostics?.runtimeAdapter]);
         return { actions, diagnostics };
     });

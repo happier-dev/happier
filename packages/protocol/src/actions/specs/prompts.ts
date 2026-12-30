@@ -211,7 +211,7 @@ function createPromptLibraryActionSpecs() {
     inputSchema: lazyZodSchema(() => z.strictObject({ query: z.optional(z.string()) })),
     outputSchema: lazyZodSchema(() => z.strictObject({ coverage: z.enum(['complete', 'partial', 'unavailable']), items: z.array(z.strictObject({
       artifactId: z.string().check(z.minLength(1)), title: z.string(), folderId: z.nullable(z.string()), tags: z.array(z.string()),
-      favorite: z.boolean(), updatedAtMs: z.number(),
+      favorite: z.boolean(), updatedAtMs: z.number(), ownerDisplayName: z.optional(z.string()),
     })) })),
     inputHints: { description: 'Browse prompt names and details in your Prompt Library.', title: 'List prompt library', fields: [{ path: 'query', title: 'Search', widget: 'text' }] },
   } satisfies PreNormalizedActionSpec,

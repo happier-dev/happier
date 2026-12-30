@@ -57,7 +57,7 @@ export const PileBar = React.memo(function PileBar(
   const { theme } = useUnistyles();
   // Docked on a phone page, the pile stands above the floating tab bar, as every pinned page bar does.
   const chromeClearance = useFloatingChromeClearance();
-  const motion = useMotionPreferences();
+  const travels = useMotionPreferences().entrance.kind === 'travel';
   const visible = props.bar.kind !== 'hidden' || props.recovery != null;
   // The first item rises from the bottom edge (12 px + opacity, 240 ms); the last leaves faster (160 ms).
   const [rise] = React.useState(() => new Animated.Value(visible ? 1 : 0));
@@ -80,7 +80,7 @@ export const PileBar = React.memo(function PileBar(
   );
   React.useEffect(() => {
     if (visible) setMounted(true);
-    if (motion.reduceMotion) {
+    if (!travels) {
       rise.setValue(visible ? 1 : 0);
       if (!visible) setMounted(false);
       return;
@@ -95,7 +95,7 @@ export const PileBar = React.memo(function PileBar(
       if (finished && !visible) setMounted(false);
     });
     return () => animation.stop();
-  }, [motion.reduceMotion, rise, visible]);
+  }, [rise, travels, visible]);
   const last = React.useRef(props.bar);
   if (visible) last.current = props.bar;
   if (!mounted) return null;
@@ -118,18 +118,20 @@ export const PileBar = React.memo(function PileBar(
         ? t('machineStorage.pile.freed', { amount: amount(bar.freedBytes) })
         : bar.kind === 'checking'
           ? t('machineStorage.pile.checking', { count: bar.count })
-          : bar.kind === 'ready'
-            ? t('machineStorage.pile.items', { count: bar.count })
-            : bar.kind === 'dropped'
-              ? t('machineStorage.pile.items', { count: 0 })
-              : '';
+          : bar.kind === 'applying'
+            ? t(bar.mode === 'trash' ? 'machineStorage.pile.movingToTrash' : 'machineStorage.pile.deleting')
+            : bar.kind === 'ready'
+              ? t('machineStorage.pile.items', { count: bar.count })
+              : bar.kind === 'dropped'
+                ? t('machineStorage.pile.items', { count: 0 })
+                : '';
   const total =
     bar.kind === 'held'
       ? bar.inTrashBytes === null ? t('machineStorage.pile.sizeUnknown') : amount(bar.inTrashBytes)
       : bar.kind === 'checking'
-        ? amount(bar.freesBytes)
+        ? bar.freesBytes > 0 ? amount(bar.freesBytes) : ''
         : bar.kind === 'ready'
-          ? bar.freesBytes === null ? t('machineStorage.sizing') : t('machineStorage.pile.frees', { amount: amount(bar.freesBytes) })
+          ? bar.freesBytes === null ? t('machineStorage.sizing') : bar.freesBytes === undefined ? '' : t('machineStorage.pile.frees', { amount: amount(bar.freesBytes) })
           : bar.kind === 'freed'
             ? t('machineStorage.pile.goneForGood', { count: bar.count })
             : '';
@@ -168,7 +170,7 @@ export const PileBar = React.memo(function PileBar(
           }}
         />
       ) : null}
-      {bar.kind === 'held' && props.onUndo ? (
+      {(bar.kind === 'held' || bar.kind === 'ready') && props.onUndo ? (
         <RoundButton
           testID="machine-storage-pile-undo"
           size="small"
@@ -206,7 +208,7 @@ export const PileBar = React.memo(function PileBar(
   const content = bar.kind === 'hidden' ? null : (
     <View style={styles.row}>
       <View style={styles.glyph}>
-        {bar.kind === 'checking' ? (
+        {bar.kind === 'checking' || bar.kind === 'applying' ? (
           <ActivitySpinner size="small" color={theme.colors.text.secondary} />
         ) : (
           <Icon

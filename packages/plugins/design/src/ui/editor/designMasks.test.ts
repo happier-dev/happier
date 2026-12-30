@@ -9,8 +9,12 @@ import { serializeDesignMarkup } from '../../artifacts/designCode.js';
 import { DESIGN_CODE_EXPORT_FORMATS, exportDesignCode } from '../../artifacts/designExport.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from '../../render/compileDesignRenderDocument.js';
 import { createDesignPackageAssetV1 } from '../../artifacts/designPackageV1.js';
+import { placeDesignBlock, projectDesignBlockLayer, releaseDesignBlockInstance } from '../../artifacts/designBlocks.js';
+import { DesignSystemV1Schema } from '../../artifacts/designSystemV1.js';
+import { DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import {
   designLayerMask,
+  duplicateDesignLayers,
   releaseDesignLayerMask,
   setDesignMaskMode,
   useDesignLayerAsMask,
@@ -285,6 +289,96 @@ describe('Use as mask / Release mask (one atomic layers/edit each)', () => {
 });
 
 
+function editableMaskedTarget(kind: 'HTML' | 'SVG') {
+  const work = heroArt();
+  const tree = work.frames.card!.layerTree;
+  if (kind === 'HTML') {
+    const source = tree.nodes.title!;
+    if (source.kind !== 'element') throw new Error('Expected mask source');
+    source.styles = { width: '60px', height: '60px', 'background-color': 'white' };
+    tree.roots = ['title', 'art'];
+  }
+  const sourceId = kind === 'HTML' ? 'title' : 'blob';
+  const targetId = kind === 'HTML' ? 'art' : 'shapes';
+  const operation = useDesignLayerAsMask(tree, sourceId, 'alpha', () => 'editable-mask')!;
+  return { work: editDesignWorkLayers(work, 'card', operation, 2).work, sourceId, targetId };
+}
+
+function reopenMaskWork(work: DesignWorkV1): DesignWorkV1 {
+  return DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work)));
+}
+
+it.each(['HTML', 'SVG'] as const)('places a Library selection with two independent editable %s masks', kind => {
+  const { work, targetId } = editableMaskedTarget(kind);
+  const projection = projectDesignBlockLayer(work, work.frames.card!, targetId);
+  const { tree } = releaseDesignBlockInstance(projection, undefined);
+  const system = DesignSystemV1Schema.parse(JSON.parse(JSON.stringify({
+    v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '', tokenModes: [],
+    provenance: [], specimens: [], assets: [],
+    blocks: [{ id: 'hero', revision: 1, title: 'Masked Hero', layerTree: tree }],
+  })));
+  let index = 0;
+  const copies = [1, 2].map(() => placeDesignBlock(system.blocks![0]!, 'library', () => `inserted-${++index}`));
+  const inserted = editDesignWorkLayers(heroArt(), 'card', copies.map(({ layerTree }) =>
+    ({ op: 'insert_layers', parentId: null, layerTree })), 2);
+  const reopened = reopenMaskWork(inserted.work);
+  const frame = reopened.frames.card!;
+  const sources = Object.keys(frame.layerTree.nodes).filter(id => designLayerMask(frame.layerTree, id));
+  expect(sources).toHaveLength(2);
+  const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+  const expectMasks = (code: string) => {
+    const ids = [...code.matchAll(/<mask\b[^>]*id=(?:\{)?"([^"]+)"/gu)].map(match => match[1]);
+    expect(new Set(ids).size).toBe(2);
+    for (const id of ids) expect(code).toContain(`url(#${id})`);
+  };
+  for (const format of DESIGN_CODE_EXPORT_FORMATS) expectMasks(exportDesignCode(format, input).code);
+  expectMasks(compileDesignRenderSvg(input));
+  const released = editDesignWorkLayers(reopened, 'card', releaseDesignLayerMask(frame.layerTree, sources[0]!)!, 3);
+  const releasedTree = reopenMaskWork(released.work).frames.card!.layerTree;
+  expect(designLayerMask(releasedTree, sources[0]!)).toBeUndefined();
+  expect(designLayerMask(releasedTree, sources[1]!)).toEqual(designLayerMask(frame.layerTree, sources[1]!));
+  expect(reopenMaskWork(editDesignWorkLayers(released.work, 'card', released.inverse, 4).work).frames.card!.layerTree)
+    .toEqual(frame.layerTree);
+});
+
+it.each(['HTML', 'SVG'] as const)('lets a duplicated target keep its %s mask when the original is released', kind => {
+  const { work, sourceId, targetId } = editableMaskedTarget(kind);
+  const duplicated = duplicateDesignLayers(work.frames.card!.layerTree, [targetId]);
+  const copied = editDesignWorkLayers(work, 'card', duplicated.operations, 3);
+  const copiedTree = copied.work.frames.card!.layerTree;
+  const released = editDesignWorkLayers(copied.work, 'card', releaseDesignLayerMask(copiedTree, sourceId)!, 4);
+  const reopened = reopenMaskWork(released.work);
+  const tree = reopened.frames.card!.layerTree;
+  expect(Object.keys(tree.nodes).find(id => designLayerMask(tree, id)?.targetId === duplicated.ids[0])).toBeDefined();
+  expect(designLayerMask(tree, sourceId)).toBeUndefined();
+  expect(reopenMaskWork(editDesignWorkLayers(released.work, 'card', released.inverse, 5).work).frames.card!.layerTree)
+    .toEqual(copiedTree);
+});
+
+it('keeps the duplicate of an HTML layer masked by a CSS-sized SVG', () => {
+  const work = heroArt();
+  const frame = work.frames.card!;
+  frame.layerTree = importDesignHtml(
+    '<svg style="position:absolute;width:0;height:0"><defs><mask id="m"><rect width="80" height="60" fill="white"/></mask></defs></svg>'
+    + '<div style="width:160px;height:120px;mask-image:url(#m)">Target</div>',
+  );
+  const [originalHolder, target] = frame.layerTree.roots;
+  const duplicate = duplicateDesignLayers(frame.layerTree, [target!]);
+  const copied = editDesignWorkLayers(work, 'card', [
+    ...duplicate.operations,
+    { op: 'delete', nodeId: originalHolder! },
+    { op: 'delete', nodeId: target! },
+  ], 2).work;
+  const tree = reopenMaskWork(copied).frames.card!.layerTree;
+  const rendered = importDesignHtml(serializeDesignMarkup(tree, { referenceScope: 'card' }));
+  const mask = Object.values(rendered.nodes).find(layer => layer.kind === 'element' && layer.namespace === 'svg' && layer.tag === 'mask');
+  const html = Object.values(rendered.nodes).find(layer => layer.kind === 'element' && layer.tag === 'div' && layer.styles['mask-image']);
+  expect(mask).toBeDefined();
+  if (mask?.kind !== 'element' || html?.kind !== 'element') throw new Error('Expected the copied SVG mask and HTML target');
+  expect(html.styles['mask-image']).toBe(`url(#${mask.attributes.id})`);
+  expect(mask.attributes.id).not.toBe('m');
+});
+
 describe('HTML mask paint survives export', () => {
   function maskFromHtml(html: string, mode: 'alpha' | 'luminance' = 'luminance') {
     const work = heroArt();
@@ -297,6 +391,19 @@ describe('HTML mask paint survives export', () => {
     const masked = editDesignWorkLayers(work, 'card', operations, 2);
     return { frame: masked.work.frames.card!, original, sourceId };
   }
+
+  it('keeps the authored transform and clip on a grouped mask’s paint', () => {
+    const { frame } = maskFromHtml('<div style="width:200px;height:100px;transform:rotate(45deg);clip-path:ellipse(40% 30% at 50% 50%);background:linear-gradient(white, black)"></div>', 'alpha');
+    const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [exportDesignCode('html-css', input).code, compileDesignRenderDocument(input), compileDesignRenderSvg(input)]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1];
+      const paint = /<g\b[^>]*>[\s\S]*?<\/g>/u.exec(mask ?? '')?.[0];
+      expect(paint).toBeDefined();
+      expect(paint).toMatch(/rotate\(45(?:deg)?\)/u);
+      expect(paint).toMatch(/ellipse\(40% 30% at 50% 50%\)/u);
+      expect(paint).toMatch(/fill:url\(#/u);
+    }
+  });
 
   it('keeps nested inline text and its authored paint inside the SVG mask', () => {
     const { frame, original, sourceId } = maskFromHtml('<h1 style="width:200px;height:100px;color:white">Hello <span style="font-weight:700;color:gray">nested <em>letters</em></span>!</h1>');

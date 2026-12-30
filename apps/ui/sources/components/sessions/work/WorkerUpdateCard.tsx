@@ -1,39 +1,43 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
+import { useSessionDeliveryMute } from '@/components/sessions/follow/useSessionDeliveryMute';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { workTextStyle } from '@/components/work/workTextStyle';
 
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { hasAgentIconMark } from '@/agents/catalog/catalog';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useCurrentWorkerUpdate } from '@/components/sessions/transcript/source/useCurrentWorkerUpdate';
 import { useTranscriptWorkflowRunAnswer } from '@/components/sessions/transcript/source/TranscriptWorkflowRunAnswer';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
-import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { useArtifactOpener } from '@/components/artifacts/useArtifactOpener';
+import { WhatCameBack, type WhatCameBackItem } from '@/components/results/WhatCameBack';
 import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkerUpdateHeadline, isContentFreeWorkerUpdateHeadline, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { presentSessionRuntimeIssue, readExecutionRunIssueReason, readUnexplainedTurnReason, readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentExecutionRunFailure, presentSessionRuntimeIssue, readUnexplainedTurnReason, readUnreadableRunAnswer } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readableRuntimeIssue } from '@/components/sessions/presentation/visitorRuntimeIssue';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useActiveServerAccountScope, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useSessionDisplayNameSource, useWorkflowRun } from '@/sync/domains/state/storage';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { t } from '@/text';
+import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
@@ -46,6 +50,7 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
+import { ExperimentRunSummary } from '@/components/experiments/ExperimentRunSummary';
 import { WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -53,37 +58,41 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
-import { readWorkerResult } from './readWorkerResult';
+import { workerUpdateFallbackTitle } from './workerUpdateTitle';
+import { isWorkerResultFailure, readWorkerResult } from './readWorkerResult';
 import { useSessionWorkSources } from './sessionWorkSources';
+import { useWorkReportContentDemand } from './useWorkReportContentDemand';
+import type { WorkItem } from './workProjection';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
-
-function workerUpdateFallbackTitle(update: WorkerUpdateV1): string {
-    return isContentFreeWorkerUpdateHeadline(update) ? describeWorkKind(update.workerKind) : update.headline;
-}
 
 function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean; stateWord?: string }> = {}) {
     const age = options.at === undefined ? '' : formatShortRelativeTime(options.at);
     const kind = describeWorkKind(update.workerKind);
     const engine = update.engine;
-    const engineLabel = engine ? resolveExecutionRunBackendLabel({ kind: 'backend', backendId: engine.agentId }) ?? engine.agentId : null;
+    const engineLabel = engine ? resolveAgentCatalogTitle(engine.agentId) : null;
+    const model = engine?.modelId ? findKnownModelName({ agentId: engine.agentId, agentTargetKey: engine.agentId, modelId: engine.modelId, serverId: null }) ?? engine.modelId : null;
     // A failed worker's result that carries its runtime issue is that failure, not a result: the shared
     // presenter says it once, as one line, and keeps the raw text for Details.
-    const preview = update.runtimeIssueV1?.sanitizedPreview;
     const unreadableAnswer = update.workerKind === 'execution_run' && !isEmbedWindowContext()
         ? readUnreadableRunAnswer(update.executionRunOutcome?.error) : null;
-    const resultIsFailure = Boolean(update.runtimeIssueV1 && update.result
-        && (update.result === unreadableAnswer || update.result === update.runtimeIssueV1.code || update.result === preview || (preview && update.result.includes(preview))));
+    const resultIsFailure = isWorkerResultFailure(update, unreadableAnswer);
     // A Run worker is run again, never restarted as a Session; a Session worker is a Session the person can restart.
     const runtimeIssue = update.runtimeIssueV1 && readableRuntimeIssue(update.runtimeIssueV1);
     const issue = presentSessionRuntimeIssue(runtimeIssue, {
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
         ...(resultIsFailure && runtimeIssue === update.runtimeIssueV1 ? { failureText: update.result } : {}),
     });
-    // Why, where the worker carries the Agent's reason; a known cause keeps its own words.
-    const readIssueReason = update.workerKind === 'execution_run' ? readExecutionRunIssueReason : readUnexplainedTurnReason;
-    const issueText = unreadableAnswer ?? (runtimeIssue ? readIssueReason(issue, runtimeIssue) : null)
-        ?? (issue.unexplained && issue.details === runtimeIssue?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
+    // A Run says here what its own page says; a Session worker, the Agent's reason where it carries one.
+    const reason = !runtimeIssue ? null : update.workerKind === 'execution_run'
+        ? presentExecutionRunFailure({ code: runtimeIssue.code, runtimeIssueV1: runtimeIssue }, engineLabel)?.message ?? null
+        : readUnexplainedTurnReason(issue, runtimeIssue);
+    // A report without a reason: none was recorded, or it left out one that the Run's own page may show.
+    const withoutReason = issue.unexplained && (reason === null || reason === issue.summary)
+        ? issue.details === runtimeIssue?.code ? t('approvals.failureNoReason')
+            : update.workerKind === 'execution_run' && options.canInspect ? t('runs.runDetails.openForDetails') : null
+        : null;
+    const issueText = unreadableAnswer ?? (withoutReason ? `${issue.summary} ${withoutReason}` : reason ?? issue.summary);
     const event = classifyWorkerUpdateEventV1(update);
     const workflowEvent = update.workerKind === 'workflow_run' ? event : null;
     const workflowProblem = !resultIsFailure && update.result && (workflowEvent === 'failed_or_stopped' || workflowEvent === 'needs_you')
@@ -97,14 +106,15 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         state: describeWorkerUpdateHeadline(update, { title, stateWord: options.stateWord }),
         // A Run named by its kind does not say the kind again beside the state word.
         kind: joinHappierFacts(title === kind ? null : kind, age),
-        result: result?.text,
+        result: result?.format === 'plain' ? undefined : result?.text,
+        quietResult: result?.format === 'plain' ? result.text : undefined,
         reviewId: result?.reviewId ?? null,
         deviations: update.deviations,
         nextStep: update.nextStep,
         issue: hidesCause ? runtimeIssue ? issueText : null : workflowProblem?.message ?? (!resultIsFailure && issueText === update.result ? null : issueText),
         technicalLines: hidesCause ? [] : workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
         reset: issue.reset,
-        engine: engineLabel ? joinHappierFacts(engineLabel, engine?.modelId) : null,
+        engine: engineLabel ? joinHappierFacts(engineLabel, model) : null,
         truncated: update.truncated ? t('sessionWork.workerUpdate.truncated') : null,
         inspect: options.canInspect ? (update.transcriptPointer?.kind === 'session' ? t('runs.openSession') : t('runs.openRun')) : null,
     };
@@ -133,87 +143,36 @@ const WorkerMark = React.memo(function WorkerMark(props: Readonly<{ update: Work
     return <Icon name={WORKER_KIND_GLYPHS[props.update.workerKind]} size={MARK_SIZE} color={theme.colors.text.secondary} />;
 });
 
-/** Closed rows do no reads. File destinations own their reads; inline Artifacts recheck access. */
-function WorkerDeliverable(props: Readonly<{
-    reference: WorkerDeliverableReferenceV1;
-    index: number;
-    serverId: string | null | undefined;
-    enabled: boolean;
-}>) {
-    const transcriptSource = useSessionTranscriptSource();
-    const [preview, setPreview] = React.useState<Readonly<{ title: string; body: string }> | null>(null);
-    const [unavailable, setUnavailable] = React.useState(false);
-    const reference = props.reference;
-    const operation = React.useRef<Readonly<{ controller: AbortController; dispose: () => void }> | null>(null);
-    React.useEffect(() => () => {
-        operation.current?.controller.abort();
-        operation.current?.dispose();
-    }, []);
-    const open = async () => {
-        operation.current?.controller.abort();
-        operation.current?.dispose();
-        operation.current = null;
-        setPreview(null);
-        if (preview) return;
-        setUnavailable(false);
-        const controller = new AbortController();
-        operation.current = { controller, dispose: () => {} };
-        let context: Awaited<ReturnType<typeof import('@/sync/ops/actions/actionAccountContext').captureLazyActionAccountContext>> | null = null;
-        let keepPreview = false;
-        try {
-            if (!props.enabled || !props.serverId) throw new Error('content_unavailable');
-            if (reference.kind === 'pull_request' || reference.kind === 'preview_url') {
-                const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
-                if (!await requestOpenExternalUrl(reference.url, { serverId: props.serverId, signal: controller.signal })) {
-                    setUnavailable(!controller.signal.aborted);
-                }
-                return;
-            }
-            if (reference.kind === 'check_outcome') return;
-            if (reference.kind === 'workspace_file') {
-                if (!transcriptSource.navigate) throw new Error('content_unavailable');
-                // The existing Home-qualified file route owns hydration, access and file failures.
-                transcriptSource.navigate(buildScopedSessionRouteHref({
-                    sessionId: reference.sessionId, serverId: props.serverId,
-                    suffix: '/file', query: { path: reference.path },
-                }));
-                return;
-            }
-            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-            context = await captureLazyActionAccountContext(props.serverId, controller.signal);
-            const retirement = context.accountLifetime.onRetire(() => {
-                if (!controller.signal.aborted) { setPreview(null); setUnavailable(true); }
-            });
-            operation.current = { controller, dispose: () => { retirement.dispose(); context?.dispose(); } };
-            const artifact = await context.fetchArtifact(reference.artifactId);
-            if (!artifact?.isDecrypted || (artifact.body !== null && typeof artifact.body !== 'string')) throw new Error('content_unavailable');
-            context.assertCurrent();
-            setPreview({ title: artifact.title ?? t('artifacts.untitled'), body: artifact.body ?? '' });
-            keepPreview = true;
-        } catch {
-            if (!controller.signal.aborted) { setPreview(null); setUnavailable(true); }
-        } finally {
-            if (!keepPreview && operation.current?.controller === controller) {
-                operation.current.dispose();
-                operation.current = null;
-            }
+/** Opening is a press: the destination owns its read, its access and its failures. False: there was nothing to open. */
+async function openDeliverable(reference: WorkerDeliverableReferenceV1, serverId: string, navigate: ((href: string) => void) | null,
+    openArtifact: ReturnType<typeof useArtifactOpener>): Promise<boolean> {
+    switch (reference.kind) {
+        case 'pull_request':
+        case 'preview_url': {
+            const { requestOpenExternalUrl } = await import('@/utils/url/requestOpenExternalUrl');
+            return requestOpenExternalUrl(reference.url, { serverId });
         }
-    };
-    if (reference.kind === 'check_outcome') {
-        const label = reference.outcome === 'passed'
-            ? t('workflows.triggers.checks.passed', { workflow: reference.name })
-            : joinHappierFacts(reference.name, t(`workflows.runState.${reference.outcome}`));
-        return <Text testID={`worker-deliverable:${props.index}`} style={styles.fact}>{label}</Text>;
+        case 'workspace_file':
+            navigate?.(buildScopedSessionRouteHref({ sessionId: reference.sessionId, serverId, suffix: '/file', query: { path: reference.path } }));
+            return navigate !== null;
+        case 'artifact':
+        case 'screenshot':
+            // The version that came back, also after somebody has changed the entry.
+            return openArtifact({ artifactId: reference.artifactId, bodyVersion: reference.bodyVersion }, 'title' in reference ? reference.title : undefined);
+        case 'check_outcome': return false;
     }
-    const label = reference.kind === 'workspace_file' ? reference.path
-        : 'url' in reference ? reference.url : preview?.title ?? t('artifacts.untitled');
-    return <View style={styles.deliverable}>
-        <RoundButton testID={`worker-deliverable:${props.index}`} size="small" display="inverted"
-            title={label} titleNumberOfLines="complete" action={open} disabled={!props.enabled}
-            expanded={preview !== null} />
-        {unavailable || !props.enabled ? <Text testID="worker-deliverable-unavailable" style={styles.fact}>{t('common.unavailable')}</Text> : null}
-        {preview ? <MarkdownView testID="worker-deliverable-preview" markdown={preview.body} selectable /> : null}
-    </View>;
+}
+
+function WorkerDeliverables(props: Readonly<{ deliverables: readonly WorkerDeliverableReferenceV1[]; serverId: string | null | undefined; enabled: boolean }>) {
+    const { navigate, sessionId } = useSessionTranscriptSource();
+    const { deliverables, serverId, enabled } = props;
+    const openArtifact = useArtifactOpener({ sessionId, serverId: serverId ?? null, navigate });
+    const items = React.useMemo(() => deliverables.map((reference, index): WhatCameBackItem => {
+        const opens = enabled && Boolean(serverId) && ('url' in reference || navigate !== null);
+        return { key: `${serverId}:${index}`, testID: `worker-deliverable:${index}`, reference,
+            ...(opens && serverId ? { onOpen: () => openDeliverable(reference, serverId, navigate, openArtifact) } : {}) };
+    }), [deliverables, enabled, navigate, openArtifact, serverId]);
+    return <WhatCameBack testID="worker-deliverables" items={items} serverId={serverId} />;
 }
 
 /**
@@ -223,12 +182,17 @@ function WorkerDeliverable(props: Readonly<{
  * current eligible card, so historical reports do not subscribe to or display later requests;
  * once it is answered anywhere, it leaves the current card.
  */
-const WorkerUpdateAnswers = React.memo(function WorkerUpdateAnswers(props: Readonly<{ address: SessionAddress }>) {
-    const { session, prompts } = useSessionPendingPrompts(props.address);
+const WorkerUpdateAnswers = React.memo(function WorkerUpdateAnswers({ address }: Readonly<{ address: SessionAddress }>) {
+    const { serverId, sessionId } = address;
+    const reports = React.useMemo<readonly Pick<WorkItem, 'open'>[]>(() => [
+        { open: { kind: 'session', sessionId } },
+    ], [sessionId]);
+    useWorkReportContentDemand(reports, serverId, true, true);
+    const { session, prompts } = useSessionPendingPrompts(address);
     if (!session || !prompts) return null;
     return (
         <View testID="worker-update-answers" style={styles.answers}>
-            <WorkerPendingPrompts testID="worker-update-prompts" address={props.address} session={session} prompts={prompts} />
+            <WorkerPendingPrompts testID="worker-update-prompts" address={address} session={session} prompts={prompts} />
         </View>
     );
 });
@@ -242,7 +206,7 @@ export function WorkerPendingPrompts(props: Readonly<{
     address: SessionAddress;
     session: NonNullable<ReturnType<typeof useSessionPendingPrompts>['session']>;
     prompts: NonNullable<ReturnType<typeof useSessionPendingPrompts>['prompts']>;
-}>) {
+}> & Pick<React.ComponentProps<typeof SessionPendingPromptCards>, 'questionWaits' | 'questionAnswersInFoot'>) {
     return (
         <AppSessionTranscriptSourceProvider sessionId={props.address.sessionId} serverId={props.address.serverId}>
             <SessionPendingPromptCards
@@ -252,6 +216,8 @@ export function WorkerPendingPrompts(props: Readonly<{
                 session={props.session}
                 permissions={props.prompts.permissions}
                 userActions={props.prompts.userActions}
+                questionWaits={props.questionWaits}
+                questionAnswersInFoot={props.questionAnswersInFoot}
                 chrome="inline"
             />
         </AppSessionTranscriptSourceProvider>
@@ -279,34 +245,27 @@ function readWorkerMuteScope(update: WorkerUpdateV1): FollowDeliveryMuteScopeV1 
         ? { kind: 'source', source: { kind: 'execution_run', sessionId: pointer.sessionId, runId: pointer.runId } } : null;
 }
 
-/**
- * The receiver's Mute (A10): this session stops hearing from the worker, through the Follow
- * family's mute Action, with Undo while the card is in view. Nothing is read to draw it.
- */
 function WorkerUpdateMuteAction(props: Readonly<{ receiverSessionId: string; serverId: string; scope: FollowDeliveryMuteScopeV1 }>) {
-    const [state, setState] = React.useState<'idle' | 'busy' | 'muted' | 'failed'>('idle');
-    const change = (actionId: 'session.delivery.mute.set' | 'session.delivery.mute.remove') => {
-        setState('busy');
-        fireAndForget(executeSessionFollowAction({
-            actionId,
-            input: { receiver: { kind: 'session', sessionId: props.receiverSessionId }, scope: props.scope },
-            serverId: props.serverId,
-        }).then((result) => setState(result.kind === 'ok'
-                ? (actionId === 'session.delivery.mute.set' ? 'muted' : 'idle') : 'failed'),
-            () => setState('failed')), { tag: `WorkerUpdateMuteAction.${actionId}` });
-    };
+    const { state, change } = useSessionDeliveryMute(props.serverId, props.receiverSessionId, props.scope);
     if (state === 'muted') {
         return <View style={styles.muted}>
             <Text testID="worker-update-muted" style={styles.fact}>{t('sessionWork.workerUpdate.muted')}</Text>
             <RoundButton testID="worker-update-unmute" size="small" display="inverted" title={t('sessionWork.workerUpdate.unmute')}
-                onPress={() => change('session.delivery.mute.remove')} />
+                onPress={() => fireAndForget(change(false), { tag: 'WorkerUpdateMuteAction.undo' })} />
         </View>;
     }
     return <RoundButton testID="worker-update-mute" size="small" display="inverted"
         title={state === 'failed' ? t('sessionWork.workerUpdate.muteFailed') : t('sessionWork.workerUpdate.mute')}
-        loading={state === 'busy'} disabled={state === 'busy'} onPress={() => change('session.delivery.mute.set')} />;
+        loading={state === 'busy'} disabled={state === 'busy'} onPress={() => fireAndForget(change(true), { tag: 'WorkerUpdateMuteAction.mute' })} />;
 }
 
+
+/** How an experiment ended, in its own words; its result is a record for the Agent that asked. */
+function WorkerExperimentEnd(props: Readonly<{ run: React.ComponentProps<typeof ExperimentRunSummary>['run']; title: string }>) {
+    const accountLifetime = useActiveServerAccountScopeLifetime();
+    return accountLifetime === null ? null
+        : <ExperimentRunSummary run={props.run} accountLifetime={accountLifetime} title={props.title} fallback={null} />;
+}
 
 const FOLLOW_STATUS_KEY = {
     queued: 'sessionWork.workerFollow.queued',
@@ -414,7 +373,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const run = useWorkflowRun(runInActiveHome ? update.workerId : null);
     const { canOpen } = useTranscriptWorkflowRunAnswer(pointer?.kind === 'workflow_run' ? pointer.runId : null, run !== null);
     const canInspect = update.canInspect && props.navigationEnabled !== false && transcriptSource.navigate !== null && pointer !== undefined && canOpen;
-    const progress = run?.summary ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
+    const experiment = run?.summary?.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN ? run.summary : null;
+    const progress = run?.summary && experiment === null ? describeWorkflowRunProgress(run.summary.stepProgress) : null;
     // A run is named by its workflow when this device reads it, so the state word says the outcome once.
     const workerTitle = useWorkerTitle(update, props.serverId, props.runName);
     const title = run?.metadata?.kind === 'available' ? run.metadata.value.title : workerTitle;
@@ -431,7 +391,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         if (!canInspect || !pointer) return;
         if (pointer.kind === 'workflow_run') {
             // The step that waits when the update names it; otherwise the run.
-            const route = pointer.invocationRecordId
+            const route = pointer.invocationRecordId && experiment === null
                 ? createWorkflowInvocationRoute(pointer.runId, pointer.invocationRecordId, props.serverId)
                 : createWorkflowRunRoute(pointer.runId, props.serverId);
             transcriptSource.navigate?.(route);
@@ -460,8 +420,10 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         ? <WorkflowRunReview runId={update.workerId} reviewId={content.reviewId} scope={activeScope} enabled workflowTranscript testID="worker-update-review" />
         : null;
     const resultBody = props.children === undefined
-        ? (content.result || review ? <>
+        ? experiment !== null && !content.issue ? <WorkerExperimentEnd run={experiment} title={title} /> : (content.result || content.quietResult || review ? <>
             {review}
+            {content.quietResult ? <StructuredFindText blockId="structured-worker-quietResult" testID="worker-update-result"
+                selectable style={styles.result} text={content.quietResult} /> : null}
             {content.result ? <ClippedMarkdown testID="worker-update-result" markdownTestID="worker-update-result" markdown={content.result} lines={6} selectable textStyle={styles.result}
                 showMore={t('session.returnedAnswer.showMore')} showLess={t('session.returnedAnswer.showLess')}
                 findBlockId="structured-worker-result" /> : null}
@@ -475,9 +437,8 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
             selectable style={styles.issue} text={content.issue} /> : null}
         {content.issue && content.technicalLines.length ? <TechnicalDetailsDisclosure testID="worker-update-details-toggle"
             title={t('approvals.technicalDetails')} lines={content.technicalLines} /> : null}
-        {update.deliverables?.map((reference, index) => <WorkerDeliverable
-            key={JSON.stringify([serverId, reference, index])} reference={reference} index={index}
-            serverId={serverId} enabled={props.navigationEnabled !== false && Boolean(serverId)} />)}
+        {update.deliverables?.length ? <WorkerDeliverables deliverables={update.deliverables}
+            serverId={serverId} enabled={props.navigationEnabled !== false} /> : null}
         {answersAddress ? <WorkerUpdateAnswers address={answersAddress} /> : null}
     </> : null;
 
@@ -508,7 +469,7 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     ) : (
         <RoundButton testID="worker-update-inspect" size="small"
             display={needsYou && update.workerKind === 'execution_run' ? 'default' : 'inverted'}
-            title={decorate('inspect', content.inspect)} onPress={inspect} />
+            title={experiment === null ? decorate('inspect', content.inspect) : t('experiments.openOne')} onPress={inspect} />
     );
 
     return (
@@ -557,12 +518,6 @@ const styles = StyleSheet.create((theme) => ({
         ...Typography.default(),
         color: theme.colors.text.primary,
         lineHeight: 21,
-    },
-    deliverable: {
-        alignItems: 'flex-start',
-        alignSelf: 'stretch',
-        gap: theme.space.s4,
-        marginTop: theme.space.s8,
     },
     answers: {
         alignSelf: 'stretch',

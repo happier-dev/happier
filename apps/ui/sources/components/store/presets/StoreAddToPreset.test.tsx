@@ -274,6 +274,29 @@ it('keeps a shared preset visible until its recipient key arrives', async () => 
     expect(routerPush).toHaveBeenCalledWith(expect.stringContaining(id));
 });
 
+it('keeps preset Retry visible when the Software search has no matched preset', async () => {
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { StorePresetsShelf } = await import('./StorePresetsShelf');
+    const { t } = await import('@/text');
+    const accountId = 'owner';
+    const serverId = await home.addHome({ name: 'Presets', serverUrl: 'https://filtered-presets.test',
+        serverIdentityId: 'srv_filtered_presets', accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+    await act(async () => { await storage.getState().activateSettingsScope({ serverId, accountId }); });
+    let available = false;
+    const path = '/v1/machines/presets/list';
+    home.answer(serverId, path, { select: () => available ? { body: { kind: 'listed', presets: [] } }
+        : { status: 503, body: { error: 'unavailable' } } });
+    const screen = await renderScreen(<StorePresetsShelf presented query="no such preset" />);
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.presets.state')).not.toBeNull());
+    available = true;
+    const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
+    const failure = screen.root.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'store.software.presets.state');
+    expect(failure?.props.action?.label).toBe(t('common.retry'));
+    await act(async () => { await failure?.props.action?.onPress(); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('store.software.presets')).toBeNull());
+    expect(home.requestsFor(path).length).toBeGreaterThan(1);
+});
+
 it('reads one of two preset pages on open and keeps both pages after Load more', async () => {
     const homeId = 'srv_picker_pages';
     const accountId = 'owner';
@@ -316,6 +339,20 @@ it('reads one of two preset pages on open and keeps both pages after Load more',
     await act(async () => menu().props.onOpenChange(true));
     expect(requests()).toHaveLength(2);
     expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-50' }));
+
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } =
+        await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    const { flushHookEffects } = await import('@/dev/testkit');
+    await act(async () => menu().props.onOpenChange(false));
+    presets[0] = createPlainManagedMachinePresetFixture({ id: 'preset-0', homeId, owner: { kind: 'account', accountId },
+        name: 'Updated preset', revision: 2, setup: { scripts: [{ body: 'echo ready' }] } });
+    await act(async () => publishHomeAccountChange(serverId, [MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1],
+        { source: 'socket', changeKinds: ['account'] }));
+    await flushHookEffects();
+    expect(requests()).toHaveLength(2);
+    await act(async () => menu().props.onOpenChange(true));
+    await waitForHomeGovernance(() => expect(items()).toContainEqual(expect.objectContaining({ id: 'preset-0', title: 'Updated preset' })));
 });
 
 it('says why its presets could not be read, with Retry, instead of an empty menu', async () => {

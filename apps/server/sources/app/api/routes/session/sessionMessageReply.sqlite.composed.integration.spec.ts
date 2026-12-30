@@ -1,7 +1,10 @@
 import axios from 'axios';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { Socket } from 'socket.io';
 import { eventRouter } from '@/app/events/eventRouter';
+import { buildNewMessageUpdate } from '@/app/events/eventPayloadBuilders';
+import { serializePendingMaterializedMessage } from '@/app/session/pending/serializePendingMaterializedMessage';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -18,6 +21,7 @@ import { createSessionMessageFromPending } from '@/app/session/pending/pendingMe
 import { applySessionTurnMutation } from '@/app/session/sessionWriteService';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
+import { publishSessionOnline } from '@/app/presence/publishSessionPublisherReachability';
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createAuthenticatedFakeSocket, getSocketHandler } from '@/app/api/testkit/socketHarness';
 import { SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, SessionMessageReplyMutationResultV1Schema, type SessionMessageReplyMutationResultV1,
@@ -30,7 +34,11 @@ import { buildTrustedHostSessionInputAdmissionV1, withSessionInputRequestV1, wit
     withSessionInputRequest, withSessionInputAuthority, settleSessionInputRequestV2, deriveWorkflowSessionInputLocalIdV2,
     settleSessionMessageProvenanceV1, SESSION_MESSAGE_PROVENANCE_META_KEY,
     type SessionInputRequestV1, type SessionInputEnqueueResultV1, SessionInputEnqueueResultV1Schema,
-    SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+    assertSessionInputAdmissionReceiptForAuthorityV1, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER } from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
+import { SESSION_METADATA_LAYOUT_VERSION_V1, SESSION_SHARED_METADATA_VERSION_V1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionPendingEnqueueByMachineRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { decodeBase64 } from 'privacy-kit';
@@ -66,7 +74,7 @@ describe('original Session input reply custody', () => {
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
-    it('keeps the typed runtime configuration cause with the retryable Pending input', async () => {
+    it.each(['queued', 'retired before dispatch'] as const)('keeps the typed runtime configuration cause with the retryable Pending input (%s)', async (state) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
         const request = { actorUserId: account.id, sessionId: session.id, localId: 'native-config-refusal', authentication };
@@ -79,8 +87,18 @@ describe('original Session input reply custody', () => {
         await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
             const url = `/v2/sessions/${session.id}/pending`;
             const headers = { 'x-test-user-id': account.id };
-            const blocked = await app.inject({ method: 'POST', url: `${url}/${request.localId}/delivery/block`, headers,
-                payload: { reason: 'runtime_config_blocked', runtimeIssueV1: { ...runtimeIssue, sanitizedPreview: 'Private native diagnostic' } } });
+            const postBlock = (payload: Record<string, unknown>) => app.inject({
+                method: 'POST', url: `${url}/${request.localId}/delivery/block`, headers, payload,
+            });
+            const failure = { reason: state === 'retired before dispatch' ? BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG : 'runtime_config_blocked',
+                runtimeIssueV1: { ...runtimeIssue, sanitizedPreview: 'Private native diagnostic' } };
+            if (state === 'retired before dispatch') {
+                const where = { sessionId_localId: { sessionId: session.id, localId: request.localId } };
+                await db.sessionPendingMessage.update({ where, data: { deliveryState: 'delivering', providerAction: 'send' } });
+                expect((await postBlock(failure)).statusCode).toBe(409);
+                expect((await postBlock({ reason: 'host_retired_before_dispatch' })).statusCode).toBe(200);
+            }
+            const blocked = await postBlock(failure);
             expect(blocked.statusCode).toBe(200);
             const pending = await app.inject({ method: 'GET', url, headers });
             expect(pending.statusCode).toBe(200);
@@ -143,6 +161,77 @@ describe('original Session input reply custody', () => {
         });
         expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: 'external-input' } } }))
             .toMatchObject({ acceptedTurnCounted: false, autonomousExchangeState: null, autonomousExchangeRootSessionId: null, autonomousExchangeRootLocalId: null });
+    });
+
+    it('shares a settled Run return without exposing the native admission marker', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}', seq: 3 } });
+        const localId = 'returned-run';
+        const turnId = 'turn-after-return';
+        const sidechainId = 'starter-history';
+        const marker = { kind: 'execution_run', sessionId: session.id, runId: 'child-run', localId } as const;
+        const shared = { v: 1, issuer: 'authenticatedMachine' } as const;
+        const receipt = { ...shared, startedWorkReturn: marker };
+        const authority = settleSessionInputRequestV1({
+            request: { v: 1, producer: 'sessionAction', caller: { kind: 'host' }, permission: {},
+                returnedAnswer: { outcome: 'answer', delivery: 'wake', startedWork: marker } },
+            currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: receipt,
+        });
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'Child finished' },
+            meta: withSessionInputAuthorityV1({}, authority) } };
+        const message = await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId, messageRole: 'user',
+            sidechainId, targetExecutionRunId: 'starter-run', content, inputAdmissionReceipt: receipt,
+            acceptedTurnId: turnId, acceptedTurnKind: 'newTurn' } });
+        const witness = { turnId, inputIds: [localId] };
+        await db.sessionMessage.createMany({ data: [
+            { sessionId: session.id, seq: 2, sidechainId, messageRole: 'agent', content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', data: { type: 'message', message: 'The starter read the result', sidechainId } },
+                meta: { runtimeEventKind: 'transcript-message-committed', happierExecutionRunInputTurnV1: { ...witness, state: 'active' } },
+            } } },
+            { sessionId: session.id, seq: 3, sidechainId, messageRole: 'event', content: { t: 'plain', v: {
+                role: 'agent', content: { type: 'acp', data: { type: 'task_complete', sidechainId } },
+                meta: { happierExecutionRunInputTurnV1: { ...witness, state: 'completed' } },
+            } } },
+        ] });
+
+        const materialized = { ...message, localId, messageRole: 'user' as const, inputAdmissionReceipt: receipt };
+        expect.soft(buildNewMessageUpdate(materialized, session.id, 1, 'update').body.message.inputAdmissionReceipt).toEqual(shared);
+        expect.soft(serializePendingMaterializedMessage(materialized).inputAdmissionReceipt).toEqual(shared);
+        expect(serializePendingMaterializedMessage(materialized, { nativeAdmission: true }).inputAdmissionReceipt).toEqual(receipt);
+
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const headers = { 'x-test-user-id': account.id };
+            const readPage = async ({ afterSeq, limit }: { afterSeq: number; limit: number }) => {
+                const page = await app.inject({ method: 'GET', headers,
+                    url: `/v1/sessions/${session.id}/messages?scope=sidechain&sidechainId=${sidechainId}&afterSeq=${afterSeq}&limit=${limit}` });
+                expect(page.statusCode).toBe(200);
+                return page.json().messages;
+            };
+            const page = await readPage({ afterSeq: 0, limit: 10 });
+            expect.soft(page.find((row: { localId?: string }) => row.localId === localId)?.inputAdmissionReceipt).toEqual(shared);
+            const response = await app.inject({ method: 'GET', headers, url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}` });
+            expect(response.statusCode).toBe(200);
+            const found = parseTranscriptLookupMessageFromUnknown(response.json().message);
+            if (!found) throw new Error('Expected the committed return');
+            expect.soft(found.inputAdmissionReceipt).toEqual(shared);
+            const result = await readSessionInputResult({ localId }, {
+                resolveSession: async () => ({ ok: true, address: { serverId: 'home', sessionId: session.id }, transcript: {
+                    openContent: entry => entry.t === 'plain' ? entry.v : null,
+                    readPage,
+                } }),
+                readOriginal: async () => ({ type: 'found', message: found }),
+                readReply: async () => { throw new Error('Unexpected discussion reply read'); },
+            });
+            expect.soft(result).toMatchObject({ ok: true, result: { kind: 'final_text', text: 'The starter read the result' } });
+        });
+        expect.soft(() => assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: shared })).not.toThrow();
+        expect(() => assertSessionInputAdmissionReceiptForAuthorityV1({ authority,
+            inputAdmissionReceipt: { ...receipt, startedWorkReturn: { ...marker, runId: 'other-child' } },
+        })).toThrow(/does not match the authenticated occurrence/);
+        const { returnedAnswer: _returnedAnswer, ...withoutClaim } = authority;
+        expect(() => assertSessionInputAdmissionReceiptForAuthorityV1({ authority: withoutClaim, inputAdmissionReceipt: receipt }))
+            .toThrow(/does not match the authenticated occurrence/);
     });
 
     it('joins a committed steer to the exact completed incumbent even after its final assistant row', async () => {
@@ -646,7 +735,14 @@ describe('original Session input reply custody', () => {
             meta: withSessionInputRequestV1({}, request) } };
         const content = encryptionMode === 'plain' ? plainContent : { t: 'encrypted' as const, c: 'shared-human-ask' };
         const reply = { mode: 'return' as const, humanOrigin };
-        await withAuthenticatedTestApp(app => { sessionPendingRoutes(app); registerSessionMessageRoutes(app); machinesRoutes(app); }, async app => {
+        await withAuthenticatedTestApp(app => {
+            sessionPendingRoutes(app);
+            registerSessionMessageRoutes(app);
+            registerSessionListingRoutes(app);
+            registerSessionFollowRoutes(app);
+            registerAccountEncryptionRoutes(app);
+            machinesRoutes(app);
+        }, async app => {
             const url = `/v2/sessions/${target.id}/pending`;
             const headers = { 'x-test-user-id': bob.id };
             const localId = randomUUID();
@@ -787,6 +883,107 @@ describe('original Session input reply custody', () => {
                 select: { localId: true, acceptedTurnId: true } }))
                 .toEqual([{ localId: returnedInputLocalId, acceptedTurnId: returnedTurnId }]);
             expect(await acknowledge()).toMatchObject({ ok: true, progress: { disposition: 'returned', returnedInputLocalId } });
+
+            if (encryptionMode === 'e2ee') {
+                const { sealSessionStoredContent, openSessionStoredContent, encryptSessionPayload } =
+                    await vi.importActual<typeof import('../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec')>(
+                        '../../../../../../cli/src/session/transport/encryption/sessionStoredContentCodec');
+                const { recoverSessionMessageRepliesForMachine: recoverWithdrawn } =
+                    await vi.importActual<typeof import('../../../../../../cli/src/session/services/sessionMessageReply')>(
+                        '../../../../../../cli/src/session/services/sessionMessageReply');
+                const bobKeys = keys[1]!;
+                const targetCtx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+                const sourceCtx = { encryptionKey: tweetnacl.randomBytes(32), encryptionVariant: 'dataKey' as const };
+                for (const [session, ctx] of [[target, targetCtx], [source, sourceCtx]] as const) {
+                    const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({
+                        purpose: 'session', suite: 'legacy', dataKey: ctx.encryptionKey,
+                        recipientPublicKey: bobKeys.publicKey, randomBytes: tweetnacl.randomBytes,
+                    }));
+                    const shared = session.id === target.id;
+                    await db.session.update({ where: { id: session.id }, data: {
+                        ...(shared ? {
+                            metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+                            ownerMetadata: JSON.stringify(sealSessionOwnerMetadataEnvelopeV1({
+                                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                                material: { type: 'dataKey', machineKey: keys[0]!.secretKey },
+                                ownerMetadata: { v: 1 }, randomBytes: tweetnacl.randomBytes,
+                            })),
+                        } : {}),
+                        metadata: encryptSessionPayload({ ctx, payload: shared
+                            ? { v: SESSION_SHARED_METADATA_VERSION_V1 }
+                            : { machineId: sourceHost.id, path: '/test' } }),
+                    } });
+                    await db.sessionDataKeyEnvelope.create({ data: {
+                        sessionId: session.id, recipientAccountId: bob.id, encryptedDataKey,
+                    } });
+                }
+                const withdrawnId = randomUUID();
+                const originalContent = sealSessionStoredContent({ mode: 'e2ee', ctx: targetCtx, payload: plainContent.v });
+                const asked = await app.inject({ method: 'POST', url, headers, payload: {
+                    localId: withdrawnId, content: originalContent, targetMachineId: machine.id, reply,
+                } });
+                expect(asked.statusCode, asked.body).toBe(200);
+                const withdrawn = await app.inject({ method: 'POST', url: `${url}/${withdrawnId}/withdraw`, headers, payload: {} });
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                expect((await inventory()).json()).toMatchObject({ entries: [{ requestLocalId: withdrawnId,
+                    progress: { disposition: 'return_pending', humanOrigin, outcome: { kind: 'cancelled' } } }] });
+
+                const exactUrl = `/v2/sessions/${target.id}/messages/by-local-id/${withdrawnId}`;
+                expect((await app.inject({ method: 'GET', url: exactUrl, headers })).statusCode).toBe(404);
+                await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: target.id, createdByAccountId: alice.id,
+                    accountId: outsider.id, accessLevel: 'view' } });
+                const unrelatedRead = await app.inject({ method: 'GET', url: `${exactUrl}?include=retainedInput`,
+                    headers: { 'x-test-user-id': outsider.id } });
+                expect(unrelatedRead.statusCode).toBe(404);
+
+                const reads: Array<{ path: string; status: number }> = [];
+                const transport = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+                    const requestUrl = new URL(url);
+                    for (const [key, value] of Object.entries(config?.params ?? {})) requestUrl.searchParams.set(key, String(value));
+                    const version = axios.AxiosHeaders.from(config?.headers).get(ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER);
+                    const response = await app.inject({ method: 'GET', url: requestUrl.pathname + requestUrl.search,
+                        headers: { ...headers, ...(typeof version === 'string'
+                            ? { [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: version } : {}) } });
+                    reads.push({ path: requestUrl.pathname, status: response.statusCode });
+                    const result = { status: response.statusCode, data: response.json() };
+                    if (response.statusCode >= 400) {
+                        throw new axios.AxiosError('Home refused the read', undefined, undefined, undefined,
+                            result as ConstructorParameters<typeof axios.AxiosError>[4]);
+                    }
+                    return result;
+                });
+                const cancelledReturnId = deriveSessionMessageReplyReturnLocalIdV1({ sessionId: target.id, localId: withdrawnId });
+                try {
+                    await runWithServerHttpBaseUrl('http://return-recovery.test', () => recoverWithdrawn({
+                        machineId: returnMachine.id, serverId: 'return-recovery',
+                        credentials: { token: 'fixture', encryption: { type: 'dataKey', publicKey: bobKeys.publicKey, machineKey: bobKeys.secretKey } },
+                        signal: new AbortController().signal, isCurrent: async () => true,
+                        machineAdmissionTransport: async delivery => SessionInputEnqueueResultV1Schema.parse(await enqueuePendingMessageByAuthenticatedMachine({
+                            ...SessionPendingEnqueueByMachineRequestV1Schema.parse(delivery), accountId: bob.id, sourceMachineId: returnMachine.id,
+                        })),
+                        markReturned: receipt => inTx(tx => mutateSessionMessageReplyForMachineInTx(tx, {
+                            accountId: bob.id, installationId: returnMachine.installationId!, authentication, mutation: {
+                                v: 1, machineId: returnMachine.id, requestSessionId: receipt.requestSessionId,
+                                requestLocalId: receipt.requestLocalId, operation: { kind: 'returned', returnedInputLocalId: receipt.returnedInputLocalId },
+                            },
+                        })),
+                    }));
+                } finally {
+                    transport.mockRestore();
+                }
+                const returnedInput = await db.sessionPendingMessage.findUnique({
+                    where: { sessionId_localId: { sessionId: source.id, localId: cancelledReturnId } },
+                });
+                expect(returnedInput, JSON.stringify(reads)).not.toBeNull();
+                expect(openSessionStoredContent({ mode: 'e2ee', ctx: sourceCtx, content: returnedInput?.content })).toMatchObject({
+                    meta: { happierInputRequestV1: { returnedAnswer: {
+                        requestSessionId: target.id, requestLocalId: withdrawnId, outcome: 'cancelled',
+                    } } },
+                });
+                const authoredRead = await app.inject({ method: 'GET', url: `${exactUrl}?include=retainedInput`, headers });
+                expect(authoredRead.statusCode, authoredRead.body).toBe(200);
+                expect(authoredRead.json()).toMatchObject({ message: { localId: withdrawnId, content: originalContent } });
+            }
 
             // The other members of the same requester fanout settle independently.
             // Use the native lifecycle and explicit Pass publisher for each member.
@@ -1021,6 +1218,65 @@ describe('original Session input reply custody', () => {
         });
     });
 
+    it('admits a human Ask for the requester’s Session on a restricted Machine and gives recovery to the requester', async () => {
+        const [requester, custodian] = await Promise.all(['requester', 'custodian'].map(() =>
+            db.account.create({ data: { encryptionMode: 'plain' } })));
+        const [source, target] = await Promise.all(['source', 'target'].map(() =>
+            db.session.create({ data: { accountId: requester.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } })));
+        const [restrictedMachine, requesterMachine] = await Promise.all([custodian.id, requester.id].map(accountId =>
+            db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId, kind: 'persistent',
+                accessClass: accountId === custodian.id ? 'restricted' : 'full',
+                metadata: encodePlainMachineStoredContent({ host: 'host', platform: 'linux', happyCliVersion: 'test',
+                    homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }),
+                dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),
+                operationProtocolCapabilities: { sessionInputAdmission: { protocolVersions: [1, 2] }, sessionMessageReply: { protocolVersions: [1] } },
+                operationProtocolCapabilitiesRevision: 1 } })));
+        await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: restrictedMachine.id,
+            principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
+        await db.accessKey.create({ data: { accountId: requester.id, machineId: restrictedMachine.id, sessionId: target.id, data: 'fixture-key' } });
+        const binding = { accountId: requester.id, machineId: restrictedMachine.id, sessionId: target.id };
+        expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: requester.id, machineId: restrictedMachine.id })))
+            .toMatchObject({ kind: 'admitted', custodianAccountId: custodian.id, role: 'use' });
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error(`Restricted publisher did not register: ${JSON.stringify(registered)}`);
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+
+        const humanOrigin = { sessionId: source.id };
+        const reply = { mode: 'return' as const, humanOrigin };
+        const request: SessionInputRequestV1 = { ...buildTrustedHostSessionInputAdmissionV1('ui').request, replyIntent: reply };
+        const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'What did you find?' },
+            meta: withSessionInputRequestV1({}, request) } };
+        const localId = randomUUID();
+        await withAuthenticatedTestApp(app => { sessionPendingRoutes(app); machinesRoutes(app); }, async app => {
+            const headers = { 'x-test-user-id': requester.id };
+            const accepted = await app.inject({ method: 'POST', url: `/v2/sessions/${target.id}/pending`, headers,
+                payload: { localId, content, requestedAction: { v: 1, kind: 'send_now' }, reply } });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const original = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: target.id, localId } } });
+            expect(original.inputAdmissionReceipt).toMatchObject({ issuer: 'authenticatedAccount', actorAccountId: requester.id,
+                admittedTarget: { ...binding, installationId: restrictedMachine.installationId } });
+            const delivery = { actorUserId: requester.id, sessionId: target.id, publisherAuthority };
+            expect(await materializeNextPendingMessage({ ...delivery, deliveryState: 'provider', deliveryTiming: 'after_foreground_ready',
+                foregroundState: 'ready' })).toMatchObject({ ok: true, didMaterialize: true, message: { localId } });
+            const authority = settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default',
+                inputAdmissionReceipt: original.inputAdmissionReceipt });
+            const finalContent = { ...content, v: { ...content.v, meta: { ...withSessionInputAuthorityV1(content.v.meta, authority),
+                [SESSION_MESSAGE_PROVENANCE_META_KEY]: settleSessionMessageProvenanceV1({ request, requestedProvenance: null,
+                    inputAdmissionReceipt: original.inputAdmissionReceipt }) } } };
+            expect(await settlePendingInputAdmission({ ...delivery, localId, decision: { kind: 'admit', finalContent,
+                validation: { reply } } })).toMatchObject({ ok: true, result: { status: 'accepted', localId } });
+            expect(await resolveAcceptedPendingDelivery({ ...delivery, localId })).toMatchObject({ ok: true, didResolve: true });
+
+            const pendingReplies = (machineId: string, accountId: string) => app.inject({ method: 'GET',
+                url: `/v2/machines/${machineId}/session-message-replies/pending`, headers: { 'x-test-user-id': accountId } });
+            expect((await pendingReplies(requesterMachine.id, requester.id)).json()).toMatchObject({ entries: [{
+                requestSessionId: target.id, requestLocalId: localId, progress: { humanOrigin, outcome: { kind: 'terminal_no_result' } },
+            }] });
+            expect((await pendingReplies(restrictedMachine.id, custodian.id)).json()).toMatchObject({ entries: [] });
+        });
+    });
+
     it('binds an asserted primary causal input to its real turn user-message anchors', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -1145,6 +1401,46 @@ describe('original Session input reply custody', () => {
             expect(result.statusCode).toBe(200);
             expect(result.json()).toEqual({ v: 1, status: 'none' });
         });
+    });
+
+    it.each(['plain', 'e2ee'] as const)('wakes only the original reply Machine when its Session opens (%s)', async encryptionMode => {
+        const keys = tweetnacl.box.keyPair();
+        const account = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding(keys.publicKey) } });
+        const source = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode, metadata: '{}' } });
+        const receiver = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const sockets = await Promise.all([0, 1].map(async () => {
+            const machine = await db.machine.create({ data: { id: randomUUID(), installationId: randomUUID(), accountId: account.id,
+                metadata: 'encrypted-metadata', dataEncryptionKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    purpose: 'session', suite: 'legacy', dataKey: tweetnacl.randomBytes(32),
+                    recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes,
+                })) } });
+            const socket = createAuthenticatedFakeSocket({ id: randomUUID() });
+            const connection = { connectionType: 'machine-scoped' as const, userId: account.id, machineId: machine.id,
+                socket: socket as unknown as Socket };
+            eventRouter.addConnection(account.id, connection);
+            onTestFinished(() => eventRouter.removeConnection(account.id, connection));
+            return { machine, socket };
+        }));
+        const [original, other] = sockets;
+        expect(await inTx(tx => resolveMachineAdmissionInTx(tx, { actorAccountId: account.id, machineId: original!.machine.id })))
+            .toMatchObject({ kind: 'admitted' });
+        const requestLocalId = 'original-ask';
+        const sourceSession = { sourceSessionId: source.id, sourceTurnId: 'original-ask-turn', via: 'action' } as const;
+        const receipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedMachine',
+            admittedTarget: { homeId: await getOrCreateServerIdentityId(), accountId: account.id, sessionId: receiver.id,
+                machineId: original!.machine.id, installationId: original!.machine.installationId! } });
+        await db.sessionMessage.create({ data: {
+            sessionId: receiver.id, localId: requestLocalId, seq: 1, messageRole: 'user', content: { t: 'plain', v: {} },
+            authorAccountId: account.id, inputAdmissionReceipt: receipt, replyTargetMachineId: original!.machine.id,
+            replySourceSessionId: source.id, replySourceTurnId: sourceSession.sourceTurnId, replyDisposition: 'return_pending',
+            replyProgress: SessionMessageReplyProgressV1Schema.parse({ v: 1, mode: 'return', disposition: 'return_pending',
+                sourceSession, acceptedTurnId: 'reply-turn', outcome: { kind: 'pass' } }),
+        } });
+        await publishSessionOnline({ sessionId: source.id, accountId: account.id, activeAt: Date.now() });
+        const hint = { type: 'session-message-reply-pending-v1', v: 1, sessionId: receiver.id, requestLocalId };
+        if (encryptionMode === 'plain') expect(original!.socket.emit).toHaveBeenCalledWith('ephemeral', hint);
+        else expect(original!.socket.emit).not.toHaveBeenCalledWith('ephemeral', hint);
+        expect(other!.socket.emit).not.toHaveBeenCalledWith('ephemeral', hint);
     });
 
     it('exposes only the owning Machine original-custody recovery page', async () => {
@@ -1575,14 +1871,37 @@ describe('original Session input reply custody', () => {
         expect(await updatePendingMessage({ ...ordinary, content: { t: 'plain', v: { text: 'ordinary change' } } })).toMatchObject({ ok: true });
     });
 
-    it('retains actual failed, cancelled and terminal-no-result outcomes without inventing answers', async () => {
+    it.each([
+        { errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', childExit: { code: 1, signal: null } }, issue: { code: 'CHILD_EXITED_BEFORE_WEBHOOK' } },
+        // The ended runner's own refusal says more than that it ended.
+        { errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', failureCause: { phase: 'client_start', failureReason: 'unknown', code: 'agent_cli_missing' } },
+            issue: { code: 'agent_cli_missing', failureCause: { phase: 'client_start' } } },
+        { errorDetail: undefined, issue: undefined },
+    ] as const)('tells the asker why the asked Session could not start ($issue.code)', async ({ errorDetail, issue }) => {
         const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        const request = { actorUserId: account.id, sessionId: session.id, localId: 'refused-start', authentication };
+        expect(await enqueuePendingMessage({ ...request, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'question' } } },
+            requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' } })).toMatchObject({ ok: true });
+        expect(await discardPendingMessage({ ...request, reason: 'resume_failed', ...(errorDetail ? { errorDetail } : {}) })).toMatchObject({ ok: true });
+        await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+            const reply = (await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/messages/by-local-id/refused-start/reply`, headers: { 'x-test-user-id': account.id } })).json();
+            expect(reply).toMatchObject({ status: 'available', progress: { outcome: { kind: 'failed', ...(issue ? { runtimeIssueV1: issue } : {}) } } });
+            if (!issue) expect(reply.progress.outcome).toEqual({ kind: 'failed' });
+        });
+    });
+
+    it('retains actual failed, cancelled and terminal-no-result outcomes without inventing answers', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const sender = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
+        await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: session.id, createdByAccountId: account.id,
+            accountId: sender.id, accessLevel: 'edit' } });
         let observedAt = Date.now();
         for (const [action, kind] of [['fail', 'failed'], ['cancel', 'cancelled'], ['complete', 'terminal_no_result']] as const) {
             const localId = `terminal-${action}`;
             const content = { t: 'plain' as const, v: { role: 'user', content: { type: 'text', text: 'one exact input' } } };
-            expect(await enqueuePendingMessage({ actorUserId: account.id, sessionId: session.id, localId, content,
+            expect(await enqueuePendingMessage({ actorUserId: sender.id, sessionId: session.id, localId, content,
                 requestedAction: { v: 1, kind: 'enqueue' }, reply: { mode: 'wait' }, authentication })).toMatchObject({ ok: true });
             const pending = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId } } });
             const input = await inTx(async tx => {
@@ -1595,11 +1914,37 @@ describe('original Session input reply custody', () => {
             });
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { v: 1, sessionId: session.id,
                 turnId: localId, mutationId: randomUUID(), action: 'begin', observedAt: ++observedAt, transcriptAnchors: { userMessageSeqs: [input.seq] } } })).toMatchObject({ ok: true });
+            const failureAt = ++observedAt;
+            const resetAtMs = failureAt + 60_000;
+            const serviceId = 'happier.agents/openai-codex';
+            const profileId = 'private-profile';
+            const groupId = 'private-pool';
             expect(await applySessionTurnMutation({ actorUserId: account.id, authentication, mutation: { v: 1, sessionId: session.id,
-                turnId: localId, mutationId: randomUUID(), action, observedAt: ++observedAt,
+                turnId: localId, mutationId: randomUUID(), action, observedAt: failureAt,
                 ...(action === 'fail' ? { issue: { v: 1, scope: 'primary_session', status: 'failed', code: 'native_task_failed',
-                    source: 'agent_session_error', occurredAt: observedAt } } : {}) } })).toMatchObject({ ok: true });
-            expect((await db.sessionMessage.findUniqueOrThrow({ where: { id: input.id } })).replyProgress).toMatchObject({ acceptedTurnId: localId, outcome: { kind } });
+                    source: 'usage_limit', occurredAt: failureAt, sanitizedPreview: 'Private native diagnostic',
+                    usageLimit: {
+                        v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait', planType: null,
+                        connectedService: { serviceId, profileId, groupId },
+                        quotaSnapshotRef: { serviceId, profileId, groupId, fetchedAtMs: failureAt },
+                        action: { kind: 'open_url', url: 'https://owner.example.test/private-profile' },
+                    } } } : {}) } })).toMatchObject({ ok: true });
+            const { replyProgress } = await db.sessionMessage.findUniqueOrThrow({ where: { id: input.id } });
+            expect(replyProgress).toMatchObject({ acceptedTurnId: localId, outcome: { kind } });
+            if (kind === 'failed') {
+                const expected = { kind: 'failed', runtimeIssueV1: { code: 'native_task_failed', usageLimit: { resetAtMs } } };
+                expect(replyProgress).toMatchObject({ outcome: expected });
+                await withAuthenticatedTestApp(registerSessionMessageRoutes, async app => {
+                    const response = await app.inject({ method: 'GET', url: `/v2/sessions/${session.id}/messages/by-local-id/${localId}/reply`,
+                        headers: { 'x-test-user-id': sender.id } });
+                    expect(response.json()).toMatchObject({ status: 'available', progress: { outcome: expected } });
+                    const returned = response.json().progress.outcome.runtimeIssueV1.usageLimit;
+                    expect(returned).not.toHaveProperty('connectedService');
+                    expect(returned).not.toHaveProperty('quotaSnapshotRef');
+                    expect(returned).not.toHaveProperty('action');
+                });
+            }
+            expect(JSON.stringify(replyProgress)).not.toContain('Private native diagnostic');
         }
     });
 

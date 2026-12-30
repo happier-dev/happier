@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -22,6 +23,9 @@ import {
     type HostedWorkerSecretConsentV1,
 } from "@happier-dev/protocol/account/settings/savedSecretResourceContentV1";
 import { readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { z } from 'zod';
+import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import * as logModule from "@/utils/logging/log";
 
 import {
@@ -31,7 +35,7 @@ import {
     mintHeldRunSecretUseInTx,
     type AdmittedSecretUse,
 } from "./admittedSecretUse";
-import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, migrateSavedSecretResourcesForAccountModeInTx, readOwnedHomeCloudCredentialSelectionInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
+import { allowHostedArmedWorkflowResourcesInTx, createSavedSecretResourceInTx, listHostedCredentialResourcesInTx, migrateSavedSecretResourcesForAccountModeInTx, readOwnedHomeCloudCredentialSelectionInTx, readOwnedHomeCloudEmailCredentialInTx, readHostedWorkerSavedSecretInTx, readHostedWorkerMaterialInTx, readOwnedHostedCredentialPinInTx } from "./savedSecretResourceService";
 import { acquireHostedSocialCredential } from '@/app/growth/hostedSocialCredential';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, readQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -291,7 +295,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         expect(await readColumn()).toBe(before);
     });
 
-    it('records a specific Cloud assent before a hosted worker can receive a new secret', async () => {
+    it('refuses to create a Home-readable deployment key on Cloud even with assent', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-secret-${randomUUID().slice(0, 8)}`;
         const app = createAuthenticatedTestApp();
@@ -306,17 +310,12 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                         hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
                     ...(termsAcceptance ? { termsAcceptance } : {}) },
             });
-            const missing = await create();
-            expect(missing.statusCode).toBe(403);
-            expect(missing.json()).toEqual({ error: 'terms_acceptance_required' });
+            for (const terms of [undefined, { version: '2026-12-06' }] as const) {
+                const response = await create(terms);
+                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+            }
             expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
-
-            const accepted = await create({ version: '2026-12-06' });
-            expect(accepted.statusCode, accepted.body).toBe(200);
-            expect(await db.accountLegalAcceptance.findMany({ where: { accountId: owner.id } })).toEqual([
-                expect.objectContaining({ accountId: owner.id, termsVersion: '2026-12-06',
-                    acceptedAt: expect.any(Date), context: 'provider_key_attachment' }),
-            ]);
+            expect(await db.accountLegalAcceptance.count({ where: { accountId: owner.id } })).toBe(0);
         } finally {
             vi.unstubAllEnvs();
             await app.close();
@@ -349,7 +348,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
     });
 
-    it('enforces the Cloud consent at the saved-secret write owner', async () => {
+    it('refuses a Home-readable write at the Saved Secret owner on Cloud', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-service-secret-${randomUUID().slice(0, 8)}`;
         const input = { accountId: owner.id, resourceId, displayName: 'Cloud token', kind: 'token' as const,
@@ -357,11 +356,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
                     hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] },
             }), env: { ...process.env, HAPPIER_CANONICAL_SERVER_URL: 'https://api.happier.dev' } };
-        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'terms_acceptance_required' });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, input))).toEqual({ ok: false, error: 'broker_operation_unavailable' });
         expect(await db.savedSecretResource.count({ where: { id: resourceId } })).toBe(0);
     });
 
-    it('requires assent when an existing key first gains a hosted-worker grant', async () => {
+    it('refuses to update a retained Home-readable deployment key on Cloud even with assent', async () => {
         const owner = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' }, select: { id: true } });
         const resourceId = `cloud-update-secret-${randomUUID().slice(0, 8)}`;
         await db.savedSecretResource.create({ data: { id: resourceId, ownerAccountId: owner.id,
@@ -378,10 +377,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     storedContent: { t: 'plain', v: { v: 1, name: 'Cloud token', kind: 'token', value: 'secret',
                         hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } },
                     ...(termsAcceptance ? { termsAcceptance } : {}) } });
-            expect((await update()).statusCode).toBe(403);
+            for (const terms of [undefined, { version: '2026-12-06' }] as const) {
+                const response = await update(terms);
+                expect([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+            }
             expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(1);
-            expect((await update({ version: '2026-12-06' })).statusCode).toBe(200);
-            expect((await db.savedSecretResource.findUniqueOrThrow({ where: { id: resourceId } })).revision).toBe(2);
         } finally { vi.unstubAllEnvs(); await app.close(); }
     });
 
@@ -396,24 +396,35 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
             }),
         } });
-        const choices = (accountId: string) => inReadSnapshot(tx => listHostedCredentialResourcesInTx(tx, {
-            requesterAccountId: owner.id, purpose: 'growth_x_publish',
-            ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId },
-        }));
-        expect(await choices('provider-account-1')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
-        expect(await choices('another-account')).toEqual({ resources: [] });
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const choices = async (accountId: string) => {
+            const response = await app.inject({ method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+                headers: { 'x-test-user-id': owner.id }, payload: { purpose: 'growth_x_publish',
+                    ref: { service: { pluginId: 'happier.social', localId: 'x' }, accountId } },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return response.json<unknown>();
+        };
         const input = { requesterAccountId: owner.id, resourceId,
             purpose: 'growth_x_publish' as const, jobId: randomUUID(), expiresAt: new Date(Date.now() + 60_000),
             expectedTeamId: null, expectedAccountRef: { service: { pluginId: 'happier.social', localId: 'x' }, accountId: 'provider-account-1' } };
-        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
-        expect(await acquireHostedSocialCredential({ ...input, expectedAccountRef: { ...input.expectedAccountRef, accountId: 'another-account' } }))
-            .toEqual({ ok: false, error: 'cloud_credential_missing' });
-        await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2,
-            storedContent: encodePlainV1(resourceId, 'Social standalone', JSON.stringify({ ...JSON.parse(grant), expiresAtMs: Date.now() - 1 }), {
-                hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
-            }),
-        } });
-        expect(await acquireHostedSocialCredential(input)).toEqual({ ok: false, error: 'reauth_required' });
+        try {
+            expect(await choices('provider-account-1')).toEqual({ resources: [{ resourceId, revision: 1, displayName: 'Social standalone', source: 'standalone' }] });
+            expect(await choices('another-account')).toEqual({ resources: [] });
+            expect(await acquireHostedSocialCredential(input)).toEqual({ ok: true, value: { grant } });
+            expect(await acquireHostedSocialCredential({ ...input, expectedAccountRef: { ...input.expectedAccountRef, accountId: 'another-account' } }))
+                .toEqual({ ok: false, error: 'cloud_credential_missing' });
+            await db.savedSecretResource.update({ where: { id: resourceId }, data: { revision: 2,
+                storedContent: encodePlainV1(resourceId, 'Social standalone', JSON.stringify({ ...JSON.parse(grant), expiresAtMs: Date.now() - 1 }), {
+                    hostedWorkerConsents: [{ service: 'always_on', purpose: 'growth_x_publish' }],
+                }),
+            } });
+            expect(await acquireHostedSocialCredential(input)).toEqual({ ok: false, error: 'reauth_required' });
+            expect(await choices('provider-account-1')).toEqual({ resources: [] });
+        } finally {
+            await app.close();
+        }
     });
 
     it('refreshes one expired Plain Qualified Social credential through the canonical lease and staged CAS', async () => {
@@ -570,7 +581,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'competing-grants' };
         const app = createAuthenticatedTestApp();
         registerSavedSecretResourceRoutes(app);
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
         try {
             const headers = { 'x-test-user-id': owner.id };
             const grant = (resourceId: string) => app.inject({
@@ -612,7 +623,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             const selected = await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
                 ownerAccountId: owner.id, ref,
             }));
-            expect(selected?.resourceId).toBe(first.json().resourceId);
+            expect(selected).toMatchObject({ resourceId: first.json().resourceId });
             const list = () => app.inject({
                 method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'), headers,
                 payload: { purpose: 'cloud_session', ref },
@@ -656,23 +667,106 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         }
     });
 
-    it.each(['withdrawal', 'replacement', 'held Secret replacement', 'disconnect', 'turning encryption off'] as const)(
+    it('pins an encrypted owner’s Broker Session consent to the current connection and withdraws it on replacement', async () => {
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const owner = await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee',
+            contentPublicKey, contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }) } });
+        const service = { pluginId: 'happier.agent.cursor', localId: 'cursor-account' };
+        const brokerage = { service, accountId: 'broker-cloud' };
+        const direct = { service, accountId: 'direct-cloud' };
+        async function writeCredential(ref: typeof brokerage, previous?: { credentialRevision: string; configurationRevision: string | null }) {
+            const written = await mutateQualifiedConnectedServiceCredential({
+                accountId: owner.id, ref, authenticationModeId: 'api-key',
+                ...(previous ? { expectedCredentialRevision: previous.credentialRevision,
+                    expectedConfigurationRevision: previous.configurationRevision } : { expectedCredentialRevision: null }),
+                content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(previous ? 14 : 13), 'base64') },
+                metadata: { kind: 'token', scopes: [], ...(ref === brokerage ? { secretLocation: 'broker' as const } : {}) },
+            });
+            if (written.status !== 'written') throw new Error(`Could not persist credential: ${written.status}`);
+            return written;
+        }
+        const initial = await writeCredential(brokerage);
+        const directlyHeld = await writeCredential(direct);
+        const headers = { 'x-test-user-id': owner.id };
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const resourceId = randomUUID();
+        const fields = { resourceId, displayName: 'Cloud Account', kind: 'token' };
+        const content = (ref: typeof brokerage, consent: boolean) => ({ t: 'plain', v: {
+            v: 3, name: fields.displayName, kind: fields.kind, source: { kind: 'qualified-connected-account', ref },
+            hostedWorkerConsents: consent ? [{ service: 'always_on', purpose: 'cloud_session' }] : [],
+        } });
+        const create = (ref: typeof brokerage, extraHeaders?: Record<string, string>) => app.inject({
+            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+            headers: { ...headers, ...extraHeaders },
+            payload: { ...fields, encryptionMode: 'plain', storedContent: content(ref, true),
+                termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION } },
+        });
+        const list = async (ref: typeof brokerage, brokerCredentialRevision?: string) => {
+            const response = await app.inject({
+                method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.hostedCredentials.list', 'POST'),
+                headers, payload: { ref, purpose: 'cloud_session', brokerCredentialRevision },
+            });
+            expect(response.statusCode, response.body).toBe(200);
+            return SharedHostedCredentialListOutputV1Schema.parse(response.json());
+        };
+        const update = (expectedRevision: number, consent: boolean) => app.inject({
+            method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers,
+            payload: { ...fields, expectedRevision, toMode: 'plain', storedContent: content(brokerage, consent) },
+        });
+        vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
+        try {
+            const directRefusal = await create(direct, { 'x-test-auth-token-kind': 'terminal' });
+            expect(directRefusal.statusCode).toBe(409);
+            expect(directRefusal.json()).toEqual({ error: 'account_mode_mismatch' });
+            expect((await create(brokerage, { 'x-test-auth-token-kind': 'terminal' })).statusCode).toBe(403);
+            const allowed = await create(brokerage);
+            expect(allowed.statusCode, allowed.body).toBe(200);
+            const pin = { resourceId, revision: 1, displayName: fields.displayName, source: 'qualified_connected_account' };
+            expect(await list(brokerage)).toEqual({ resources: [pin] });
+            expect(await list(brokerage, initial.credentialRevision)).toEqual({ resources: [pin], cloudSelection: 'ready' });
+            expect(await list(brokerage, directlyHeld.credentialRevision)).toEqual({ resources: [] });
+            expect(await list(direct)).toEqual({ resources: [] });
+
+            const replacement = await writeCredential(brokerage, initial);
+            expect(await list(brokerage)).toEqual({ resources: [] });
+            expect(await list(brokerage, replacement.credentialRevision)).toEqual({ resources: [] });
+            const reallowed = await update(2, true);
+            expect(reallowed.statusCode, reallowed.body).toBe(200);
+            expect(await list(brokerage, initial.credentialRevision)).toEqual({ resources: [] });
+            expect(await list(brokerage, replacement.credentialRevision)).toEqual({ resources: [{ ...pin, revision: 3 }], cloudSelection: 'ready' });
+
+            const withdrawn = await update(3, false);
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect(await list(brokerage, replacement.credentialRevision)).toEqual({ resources: [] });
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
+    });
+
+    it.each(['withdrawal', 'replacement', 'held Secret replacement', 'disconnect', 'turning encryption off',
+        'held Secret replacement after rotation', 'turning encryption off after rotation'] as const)(
         'erases an admitted Cloud credential copy after %s and keeps it out of owner reads', async invalidation => {
         const signing = tweetnacl.sign.keyPair();
         const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
         const contentPublicKeySig = signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey });
-        const heldRecipient = invalidation === 'held Secret replacement' ? await createSavedSecretWriteRecipient(105) : undefined;
+        const copyless = invalidation.endsWith('after rotation');
+        const editsHeldSecret = invalidation.startsWith('held Secret replacement');
+        const heldRecipient = editsHeldSecret ? await createSavedSecretWriteRecipient(copyless ? 109 : 105) : undefined;
         const owner = heldRecipient ?? await db.account.create({ data: { publicKey: Buffer.from(signing.publicKey).toString('hex'),
             encryptionMode: 'e2ee', contentPublicKey, contentPublicKeySig } });
         const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cloud-copy' };
         const heldSecretId = randomUUID();
-        const source = heldRecipient?.rotated ? sealQualifiedConnectedAccountContentEnvelope({
+        const sealCredential = (legacyByte: number) => heldRecipient?.rotated ? sealQualifiedConnectedAccountContentEnvelope({
             accountMode: 'e2ee', kind: 'credential',
             payload: { v: 1, values: {}, secretRefs: { apiKey: formatSharedSavedSecretRefV1(heldSecretId) } },
             writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }),
             material: { type: 'contentRoot', contentRoot: new Uint8Array(heldRecipient.rotated.rotatedRoot) },
             randomBytes: tweetnacl.randomBytes,
-        }) : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(13), 'base64') };
+        }) : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(legacyByte), 'base64') };
+        const source = sealCredential(13);
         const sealHeldSecret = (value: string) => sealSavedSecretResourceStoredContentV1({
             resourceId: heldSecretId, mode: 'e2ee', resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
             content: { v: 1, name: 'Held key', kind: 'token', value }, randomBytes: tweetnacl.randomBytes,
@@ -688,7 +782,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const written = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
             expectedCredentialRevision: null, authenticationModeId: 'api-key', content: source,
             metadata: { kind: 'token', scopes: [] },
-            ...(invalidation === 'held Secret replacement' ? {
+            ...(editsHeldSecret ? {
                 savedSecretResourceIds: [heldSecretId],
                 savedSecretRevisions: [{ resourceId: heldSecretId, expectedRevision: 1 }],
             } : {}),
@@ -703,8 +797,8 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const app = createAuthenticatedTestApp(verifyCopyResponses ? { loggerInstance: logModule.logger } : {});
         registerSavedSecretResourceRoutes(app);
         const fields = { resourceId, displayName: base.name, kind: base.kind };
-        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
-        // Cloud Sessions are plain, so their Home allows plain storage. The default Home requires encryption.
+        vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
+        // This own Home accepts legacy Allow copies and permits plain Account storage.
         vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
         const create = (credentialRevision: string, extraHeaders?: Record<string, string>) => app.inject({
             method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
@@ -778,6 +872,21 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     cloudSessionCredential: { credentialRevision: written.credentialRevision },
                 } });
             }
+            let activeCredentialRevision = written.credentialRevision;
+            if (copyless) {
+                const rotated = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref,
+                    expectedCredentialRevision: activeCredentialRevision, expectedConfigurationRevision: null,
+                    authenticationModeId: 'api-key', metadata: { kind: 'token', scopes: [] },
+                    content: sealCredential(17),
+                });
+                if (rotated.status !== 'written') throw new Error(`Fixture could not rotate credential: ${rotated.status}`);
+                activeCredentialRevision = rotated.credentialRevision;
+                consentRevision += 1;
+                const withoutCopy = await readStored();
+                expect(withoutCopy.row.revision).toBe(consentRevision);
+                expect(withoutCopy.envelope).toMatchObject({ t: 'plain', v: { hostedWorkerConsents: [cloudConsent, otherConsent] } });
+                expect(withoutCopy.envelope.t === 'plain' && withoutCopy.envelope.v).not.toHaveProperty('cloudSessionCredential');
+            }
             switch (invalidation) {
                 case 'withdrawal': {
                     vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'required_e2ee');
@@ -796,7 +905,8 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                         content: { t: 'encrypted', c: encodeBase64(new Uint8Array(64).fill(17), 'base64') },
                     })).toMatchObject({ status: 'written' });
                     break;
-                case 'held Secret replacement': {
+                case 'held Secret replacement':
+                case 'held Secret replacement after rotation': {
                     const replacement = sealHeldSecret('replacement-fixture-key');
                     const updated = await app.inject({
                         method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'), headers,
@@ -806,7 +916,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     expect(updated.statusCode, updated.body).toBe(200);
                     expect(updated.json()).toEqual({ resourceId: heldSecretId, revision: 2 });
                     expect(await readQualifiedConnectedServiceCredential({ accountId: owner.id, ref })).toMatchObject({
-                        status: 'resolved', credential: { content: source, credentialRevision: written.credentialRevision },
+                        status: 'resolved', credential: { credentialRevision: activeCredentialRevision },
                     });
                     break;
                 }
@@ -816,6 +926,7 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                     })).toMatchObject({ status: 'deleted' });
                     break;
                 case 'turning encryption off':
+                case 'turning encryption off after rotation':
                     expect(await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
                         accountId: owner.id, fromMode: 'e2ee', toMode: 'plain',
                         directive: undefined, ownerContentPublicKeyFingerprint: null,
@@ -824,12 +935,17 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
             }
             const { row, envelope } = await readStored();
             expect(row.revision).toBe(consentRevision + 1);
-            if (verifyCopyResponses) {
+            if (invalidation === 'replacement') {
+                expect((await listCloudConsent()).json()).toMatchObject({ resources: [{ resourceId, revision: row.revision }] });
+            } else if (verifyCopyResponses || copyless) {
                 expect((await listCloudConsent()).json()).toEqual({ resources: [] });
             }
-            expect(envelope).toMatchObject({ t: 'plain', v: { ...base, hostedWorkerConsents: [otherConsent] } });
+            const remainingConsents = invalidation === 'replacement' ? [cloudConsent, otherConsent] : [otherConsent];
+            expect(envelope).toMatchObject({ t: 'plain', v: { ...base, hostedWorkerConsents: remainingConsents } });
             expect(envelope.t === 'plain' && envelope.v).not.toHaveProperty('cloudSessionCredential');
-            expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, { ownerAccountId: owner.id, ref }))).toBeNull();
+            expect(await inReadSnapshot(tx => readOwnedHomeCloudCredentialSelectionInTx(tx, {
+                ownerAccountId: owner.id, ref, accountEncryptionMode: 'e2ee',
+            }))).toBeNull();
         } finally {
             vi.unstubAllEnvs();
             await app.close();
@@ -840,25 +956,28 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
         const cloudConsent = { service: 'always_on', purpose: 'cloud_session' } as const;
         const otherConsent = { service: 'always_on', purpose: 'growth_x_publish' } as const;
 
-        async function openAllowedConnection(options: Readonly<{ madeByPerson?: true; consents?: readonly HostedWorkerSecretConsentV1[] }> = {}) {
+        async function openAllowedConnection(options: Readonly<{ madeByPerson?: true; consents?: readonly HostedWorkerSecretConsentV1[]; email?: true }> = {}) {
             const signing = tweetnacl.sign.keyPair();
             const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
             const owner = await db.account.create({ data: mode === 'plain' ? { encryptionMode: 'plain' } : {
                 publicKey: Buffer.from(signing.publicKey).toString('hex'), encryptionMode: 'e2ee', contentPublicKey,
                 contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
             } });
-            const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: `allowed-${randomUUID()}` };
+            const ref = { service: options.email
+                ? { pluginId: 'happier.channel.email', localId: 'email-imap-smtp' }
+                : { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: `allowed-${randomUUID()}` };
             const material = (byte: number) => mode === 'plain'
-                ? { t: 'plain' as const, v: { v: 1 as const, values: { apiKey: `fixture-key-${byte}` } } }
+                ? { t: 'plain' as const, v: { v: 1 as const, values: options.email
+                    ? { resendApiKey: 're_receiving_fixture' } : { apiKey: `fixture-key-${byte}` } } }
                 : { t: 'encrypted' as const, c: encodeBase64(new Uint8Array(64).fill(byte), 'base64') };
             const written = await mutateQualifiedConnectedServiceCredential({ accountId: owner.id, ref, expectedCredentialRevision: null,
-                authenticationModeId: 'api-key', content: material(13), metadata: { kind: 'token', scopes: [] } });
+                authenticationModeId: options.email ? 'password-resend' : 'api-key', content: material(13), metadata: { kind: 'token', scopes: [] } });
             if (written.status !== 'written') throw new Error(`Fixture could not write credential: ${written.status}`);
             const app = createAuthenticatedTestApp();
             registerSavedSecretResourceRoutes(app);
-            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://api.happier.dev');
+            vi.stubEnv('HAPPIER_CANONICAL_SERVER_URL', 'https://home.example.test');
             vi.stubEnv('HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY', 'optional');
-            const post = (actionId: 'secrets.shared.create' | 'secrets.shared.update', payload: Record<string, unknown>) => app.inject({
+            const post = (actionId: 'secrets.shared.create' | 'secrets.shared.update' | 'secrets.shared.hostedCredentials.list', payload: Record<string, unknown>) => app.inject({
                 method: 'POST', url: homeDomainActionPathForMethod(actionId, 'POST'), headers: { 'x-test-user-id': owner.id }, payload,
             });
             const content = (name: string, hostedWorkerConsents: readonly HostedWorkerSecretConsentV1[]) => ({
@@ -866,19 +985,25 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 ...(options.madeByPerson ? {} : { createdForCloudSession: true }),
             });
             const consents = options.consents ?? [cloudConsent];
-            const allow = async () => {
+            type Pairs = Record<string, { mailbox: string; receivingAddress: string }>;
+            const allow = async (cloudSessionEmailEndpoints?: Pairs) => {
                 const resourceId = randomUUID();
                 const created = await post('secrets.shared.create', { resourceId, displayName: 'Cloud Sessions', kind: 'token',
                     encryptionMode: 'plain', termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
-                    storedContent: { t: 'plain', v: { ...content('Cloud Sessions', consents), ...(mode === 'plain' ? {} : {
-                        cloudSessionCredential: { credentialRevision: written.credentialRevision, values: { apiKey: 'fixture-key' } },
+                    storedContent: { t: 'plain', v: { ...content('Cloud Sessions', consents),
+                        ...(cloudSessionEmailEndpoints ? { cloudSessionEmailEndpoints } : {}), ...(mode === 'plain' ? {} : {
+                        cloudSessionCredential: { credentialRevision: written.credentialRevision, values: options.email
+                            ? { resendApiKey: 're_receiving_fixture' } : { apiKey: 'fixture-key' } },
                     }) } } });
                 expect(created.statusCode, created.body).toBe(200);
                 return resourceId;
             };
-            const write = (resourceId: string, expectedRevision: number, name: string, next: readonly HostedWorkerSecretConsentV1[]) =>
-                post('secrets.shared.update', { resourceId, expectedRevision, displayName: name, kind: 'token',
-                    ...(mode === 'plain' ? {} : { toMode: 'plain' }), storedContent: { t: 'plain', v: content(name, next) } });
+            const write = (resourceId: string, expectedRevision: number, name: string, next: readonly HostedWorkerSecretConsentV1[],
+                cloudSessionEmailEndpoints?: Pairs, nextRef = ref) => post('secrets.shared.update', { resourceId, expectedRevision, displayName: name, kind: 'token',
+                ...(mode === 'plain' ? {} : { toMode: 'plain' }), storedContent: { t: 'plain', v: { ...content(name, next),
+                    source: { kind: 'qualified-connected-account', ref: nextRef },
+                    ...(cloudSessionEmailEndpoints ? { cloudSessionEmailEndpoints } : {}),
+                } } });
             const entries = async () => (await db.savedSecretResource.findMany({ where: { ownerAccountId: owner.id }, orderBy: { id: 'asc' } }))
                 .map(row => {
                     const stored = decodeSensitiveContentFromAtRestStorage({ value: row.storedContent,
@@ -887,6 +1012,11 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                         consents: stored.t === 'plain' && stored.v.v === 3 ? stored.v.hostedWorkerConsents : null };
                 });
             return { owner, ref, allow, write, entries, consents,
+                readMaterials: (resourceId: string) => app.inject({
+                    method: 'GET', url: '/v1/account/saved-secrets/resources/materials', query: { resourceId },
+                    headers: { 'x-test-user-id': owner.id },
+                }),
+                listEmail: (cloudSessionEmailEndpointId: string) => post('secrets.shared.hostedCredentials.list', { purpose: 'cloud_session', ref, cloudSessionEmailEndpointId }),
                 withdraw: (resourceId: string, revision = 1) =>
                     write(resourceId, revision, 'Cloud Sessions', consents.filter(consent => consent !== cloudConsent)),
                 async disconnect() {
@@ -895,6 +1025,80 @@ describe("readHostedWorkerSavedSecretInTx + domain-minted AdmittedSecretUse", ()
                 },
                 async close() { vi.unstubAllEnvs(); await app.close(); } };
         }
+
+        it('renews one Email endpoint on the same Allow and removes all endpoints on withdrawal', async () => {
+            const connection = await openAllowedConnection({ madeByPerson: true, email: true });
+            try {
+                const endpoint = async (accountId: string) => {
+                    const id = formatPluginWebhookEndpointIdV1(new Uint8Array(Buffer.from(randomUUID().replaceAll('-', ''), 'hex')));
+                    const route = await db.pluginWebhookRoute.create({ data: {
+                        opaqueRouteId: randomUUID(), routingKind: 'accountEndpoint', verifierKind: 'inbound_email_webhook_v1',
+                    } });
+                    await db.pluginWebhookEndpoint.create({ data: {
+                        id, accountId, pluginId: connection.ref.service.pluginId, webhookContributionId: 'resend-inbound',
+                        sourceInstanceId: randomUUID(), routeId: route.id, routingKind: 'accountEndpoint',
+                    } });
+                    await db.pluginWebhookRoute.update({ where: { id: route.id }, data: { accountEndpointId: id } });
+                    return id;
+                };
+                const other = await db.account.create({ data: { encryptionMode: 'plain' } });
+                const [first, second, foreign] = await Promise.all([
+                    endpoint(connection.owner.id), endpoint(connection.owner.id), endpoint(other.id),
+                ]);
+                const original = { mailbox: 'first@example.test', receivingAddress: 'initial@resend.example.test' };
+                const renewed = { ...original, receivingAddress: 'renewed@resend.example.test' };
+                const otherPair = { mailbox: 'second@example.test', receivingAddress: 'second@resend.example.test' };
+                const id = await connection.allow({ [first]: original, [second]: otherPair });
+                const materials = await connection.readMaterials(id);
+                expect(materials.statusCode, materials.body).toBe(200);
+                const projected = SavedSecretResourceMaterialsResponseV1Schema.parse(materials.json()).resources;
+                expect(projected).toHaveLength(1);
+                // The linked-login arm in 436fe9b77e contained these keys in a strict object.
+                // Keep the prior field set explicit so a new storage field cannot widen this check.
+                const previousLinkedLogin = z.strictObject({
+                    v: z.literal(3), name: z.string(), kind: z.literal('token'), source: z.object({}),
+                    hostedWorkerConsents: z.array(z.unknown()), cloudSessionCredential: z.optional(z.object({})),
+                    createdForCloudSession: z.optional(z.literal(true)), createdByPlugin: z.optional(z.object({})),
+                });
+                expect(z.strictObject({ t: z.literal('plain'), v: previousLinkedLogin }).parse(
+                    'storedContent' in projected[0]! ? projected[0].storedContent : null,
+                ).v.name).toBe('Cloud Sessions');
+                const update = (revision: number, pairs: Record<string, typeof original>) => connection.write(
+                    id, revision, 'Cloud Sessions', connection.consents, pairs,
+                );
+                const show = (endpointId: string) => connection.listEmail(endpointId);
+                const open = (endpointId: string, ownerAccountId = connection.owner.id) => inTx(tx =>
+                    readOwnedHomeCloudEmailCredentialInTx(tx, { ownerAccountId, endpointId, requestId: randomUUID(), accountEncryptionMode: mode }));
+                expect(await open(first)).toEqual({ ok: true, value: { emailEndpoint: original, resendApiKey: 're_receiving_fixture' } });
+                expect(await open(second, other.id)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+                expect((await show(first)).json()).toMatchObject({ cloudSessionEmail: { kind: 'available', endpoint: original } });
+                if (mode === 'plain') {
+                    const retargeted = await connection.write(id, 1, 'Cloud Sessions', connection.consents,
+                        { [first]: original, [second]: otherPair }, { ...connection.ref,
+                            service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' },
+                        });
+                    expect(retargeted.statusCode, retargeted.body).toBe(400);
+                    expect(retargeted.json()).toEqual({ error: 'invalid_resource' });
+                }
+                const refused = await update(1, { [first]: original, [second]: otherPair, [foreign]: otherPair });
+                expect(refused.statusCode, refused.body).toBe(400);
+                const updated = await update(1, { [first]: renewed, [second]: otherPair });
+                expect(updated.statusCode, updated.body).toBe(200);
+                expect((await show(first)).json()).toMatchObject({ cloudSessionEmail: { kind: 'available', endpoint: renewed } });
+                expect((await show(second)).json()).toMatchObject({ cloudSessionEmail: { kind: 'available', endpoint: otherPair } });
+                expect(await open(first)).toEqual({ ok: true, value: { emailEndpoint: renewed, resendApiKey: 're_receiving_fixture' } });
+                expect(await open(second)).toEqual({ ok: true, value: { emailEndpoint: otherPair, resendApiKey: 're_receiving_fixture' } });
+                const withdrawn = await connection.withdraw(id, 2);
+                expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+                expect((await show(first)).json()).toEqual({ resources: [], cloudSessionEmail: { kind: 'available' } });
+                expect((await show(second)).json()).toEqual({ resources: [], cloudSessionEmail: { kind: 'available' } });
+                expect(await open(first)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+                expect(await open(second)).toEqual({ ok: false, error: 'cloud_credential_missing' });
+                expect(await connection.entries()).toEqual([{ id, name: 'Cloud Sessions', consents: [] }]);
+            } finally {
+                await connection.close();
+            }
+        });
 
         it('goes with the Allow, so a new Allow leaves one entry and removing the connection none', async () => {
             const connection = await openAllowedConnection();

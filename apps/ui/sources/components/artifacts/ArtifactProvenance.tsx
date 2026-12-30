@@ -2,13 +2,25 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { isSafeWorkspaceFilePath } from '@happier-dev/protocol/actions/workspaceActionFamily';
+import { readReturnedSessionIdV1, type ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierProvenanceChip } from '@happier-dev/plugin-ui/presentation';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useMachineDisplayNamesById, useSessionDisplayNameSource } from '@/sync/store/hooks';
+import { useConversationName } from '@/components/sessions/presentation/useConversationName';
+import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useReturnedRunName, useReturnedRunsRead } from '@/components/results/returnedRunName';
+import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/components/workspaces/files/useWorkspaceFileOpener';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
+import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
+import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { useServerScopedMachineName, useSessionDisplayNameSource, useSessionReferenceTarget, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -24,18 +36,29 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 }
 
 /** The session and machine names a provenance names, from the store's narrow display projections. */
-function useProvenanceNames(provenance: Provenance): Readonly<{ sessionId: string | null; session: string; machine: string | null }> {
-    const sessionId = 'sessionId' in provenance ? provenance.sessionId : null;
-    const source = useSessionDisplayNameSource(sessionId ?? '');
+function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined): Readonly<{ sessionId: string | null; session: string; machine: string | null; named: boolean }> {
+    const sessionId = (provenance && 'sessionId' in provenance ? provenance.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) ?? null : null);
+    const source = useSessionDisplayNameSource(sessionId ?? '', serverId);
+    const homeId = serverId ?? source?.serverId;
+    const { deleted } = useSessionReferenceTarget(sessionId ?? '', homeId);
+    useSessionContentDemand(sessionId && homeId && !deleted ? [{ sessionId, serverId: homeId }] : [],
+        { tag: 'artifacts.provenanceSession', hydrate: 'unsettled', contentDemand: 'list-display' });
     const isSessionVisible = useSessionRecordingVisibility();
-    const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: source?.serverId });
-    const machineIds = React.useMemo(() => [provenance.machineId], [provenance.machineId]);
-    const machines = useMachineDisplayNamesById(machineIds);
-    const fileName = provenance.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance.path;
+    const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: homeId });
+    const run = useReturnedRunName(returned);
+    const machine = useServerScopedMachineName(homeId, identityVisible ? provenance?.machineId : null, { loadHistorical: false });
     return {
-        sessionId,
-        session: !identityVisible ? t('message.provenanceSession') : source ? getSessionName(source) : t('artifacts.browser.provenance.fromFile', { name: fileName }),
-        machine: identityVisible ? machines[provenance.machineId] ?? null : null,
+        sessionId: deleted ? null : sessionId,
+        // An agent's work whose conversation isn't known: a list has nothing to say about it.
+        named: deleted || !identityVisible || run !== null || source !== null || !returned || returned.by.kind === 'account',
+        session: deleted ? t('message.sessionReferenceUnavailable')
+            : !identityVisible || (provenance === null && !source && run === null) ? t('message.provenanceSession')
+            // An Automation's work is known by the Automation's name, not by the one conversation a step worked in.
+            : run ?? (source ? getSessionName(source)
+            // What an agent gave back came from its work, not from the file it wrote.
+            : returned ? t('artifacts.browser.provenance.agentWork')
+                : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' })),
+        machine,
     };
 }
 
@@ -47,30 +70,94 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
     provenance: Provenance | null;
     /** What to say when no producer recorded a source (an artifact someone wrote by hand). */
     fallback: string;
+    /** Who gave it back, for an artifact that is a result: said while its Session's name isn't known. */
+    returned?: ArtifactReturnedV1 | null;
     presentation: 'line' | 'chip';
+    serverId?: string | null;
     testID?: string;
 }>) {
-    if (props.provenance === null) return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
-    return <SourcedProvenance provenance={props.provenance} presentation={props.presentation} testID={props.testID} />;
+    // A posted snapshot has no source file; it came from the conversation whose page it shows.
+    if (props.provenance === null && props.returned?.by.kind !== 'account') return <ProvenanceText icon="user-circle" session={props.fallback} machine={null} presentation={props.presentation} testID={props.testID} />;
+    return <SourcedProvenance provenance={props.provenance} returned={props.returned ?? null} presentation={props.presentation} serverId={props.serverId} testID={props.testID} />;
 });
 
-function SourcedProvenance(props: Readonly<{ provenance: Provenance; presentation: 'line' | 'chip'; testID?: string }>) {
-    const names = useProvenanceNames(props.provenance);
+function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
+    // A list has read its Runs already; an opened result reads its own.
+    const alone = React.useMemo(() => [{ returned: props.returned }], [props.returned]);
+    useReturnedRunsRead(alone, props.presentation === 'chip');
+    const names = useProvenanceNames(props.provenance, props.returned, props.serverId);
     const sessionId = names.sessionId;
     const router = useRouter();
+    if (props.presentation === 'line' && !names.named) return null;
     return <ProvenanceText icon="chat-circle" session={names.session} machine={names.machine}
         presentation={props.presentation} chevron={props.presentation === 'chip' && sessionId !== null} testID={props.testID}
         {...(props.presentation === 'chip' && sessionId ? {
             accessibilityLabel: t('artifacts.browser.provenance.openSession', { session: names.session }),
-            onPress: () => router.push(buildScopedSessionRouteHref({ sessionId }) as never),
+            onPress: () => router.push(buildScopedSessionRouteHref({ sessionId, serverId: props.serverId }) as never),
         } : {})} />;
 }
 
+const copyDateFormat: Intl.DateTimeFormatOptions = { dateStyle: 'medium' };
+
+export type ArtifactFileProvenanceAddress = Readonly<{
+    serverId: string | null;
+    activeScope: ServerAccountScope | null;
+    lifetime: ServerAccountScopeLifetime | null;
+}>;
+
+export function ArtifactFileProvenance(props: Readonly<{
+    provenance: Provenance;
+    createdAt: number;
+    address: ArtifactFileProvenanceAddress;
+    testID: string;
+}>) {
+    const { provenance, address } = props;
+    const sourceScope = address.activeScope ?? address.lifetime?.scope;
+    const { canOpen, open } = useWorkspaceFileOpener();
+    const sessionId = 'sessionId' in provenance ? provenance.sessionId : null;
+    const isSessionVisible = useSessionRecordingVisibility(sessionId !== null);
+    const visible = sessionId === null || isSessionVisible({ sessionId, serverId: address.serverId });
+    const session = useSessionMachineTarget(sourceScope && sessionId ? { ...sourceScope, sessionId } : null);
+    const resolveProjectId = (refs: readonly WorkspaceRefV1[]) => sourceScope && 'rootPath' in provenance
+        ? findWorkspaceRefByScope(refs, { serverId: sourceScope.serverId, machineId: provenance.machineId, rootPath: provenance.rootPath })?.id ?? null
+        : null;
+    const activeProjectId = useWorkspaceRefsSelector(refs => address.activeScope ? resolveProjectId(refs) : null);
+    const { result } = useAddressedProjectCheckoutCensus(
+        canOpen && 'rootPath' in provenance && !address.activeScope ? address.lifetime : null,
+    );
+    const projectId = result?.snapshot ? resolveProjectId(result.snapshot.workspaceRefs) : activeProjectId;
+    let target: WorkspaceFileOpenTarget | null = null;
+    if (sourceScope && canOpen && visible && isSafeWorkspaceFilePath(provenance.path)) {
+        const { path, machineId } = provenance;
+        const { serverId } = sourceScope;
+        if ('rootPath' in provenance && projectId) {
+            target = { kind: 'project', workspaceRefId: projectId, serverId, machineId, rootPath: provenance.rootPath, path };
+        } else if (sessionId && session?.machineId === machineId) {
+            target = { kind: 'session', serverId, sessionId, path };
+        }
+    }
+    const label = visible ? t('artifacts.browser.provenance.copiedFromFile', {
+        path: provenance.path,
+        date: formatWithCachedDateTimeFormatter(props.createdAt, undefined, copyDateFormat),
+    }) : t('message.provenanceSession');
+    const openTarget = target;
+    return <ProvenanceText icon="file-text" session={label} machine={null} presentation="chip" wrap
+        chevron={openTarget !== null} testID={props.testID}
+        onPress={openTarget ? () => { void open(openTarget); } : undefined} />;
+}
+
+/** The conversation something came from, by its name; nothing while that isn't known. */
+export function ConversationProvenanceLine({ serverId, sessionId, testID }: Readonly<{ serverId: string; sessionId: string; testID?: string }>) {
+    const name = useConversationName(serverId, sessionId);
+    return name === null ? null : <ProvenanceText icon="chat-circle" session={name} machine={null} presentation="line" testID={testID} />;
+}
+
 function ProvenanceText(props: Readonly<{
-    icon: 'chat-circle' | 'user-circle';
+    icon: 'chat-circle' | 'file-text' | 'user-circle';
     session: string;
     machine: string | null;
     presentation: 'line' | 'chip';
+    wrap?: boolean;
     chevron?: boolean;
     testID?: string;
     accessibilityLabel?: string;
@@ -84,11 +171,11 @@ function ProvenanceText(props: Readonly<{
         accessibilityLabel={props.accessibilityLabel} onPress={props.onPress} style={styles.chipPress}
         colors={{ foreground: theme.colors.text.primary, background: theme.colors.surface.elevated,
             focus: theme.colors.border.focus }}
-        badgeStyle={[styles.chip, { paddingVertical: 0 }]}
+        badgeStyle={[styles.chip, props.wrap ? styles.multilineChip : { paddingVertical: 0 }]}
         leading={<Icon name={props.icon} size={13} color={theme.colors.text.tertiary} />}
         trailing={props.chevron ? <Icon name="caret-right" size={11} color={theme.colors.text.tertiary} /> : undefined}
         labelContent={<View style={styles.row} testID={props.onPress ? props.testID : undefined}>
-            <Text numberOfLines={1} style={[styles.session, styles.chipText]}>{props.session}</Text>
+            <Text numberOfLines={props.wrap ? undefined : 1} style={[styles.session, styles.chipText]}>{props.session}</Text>
             {props.machine ? <Text numberOfLines={1} style={styles.machine}>{`· ${props.machine}`}</Text> : null}
         </View>} />;
     return (
@@ -117,6 +204,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderRadius: 13,
         backgroundColor: theme.colors.surface.elevated,
     },
+    multilineChip: { height: 'auto', minHeight: 26, paddingVertical: theme.space.s4 },
     chipPress: {
         alignSelf: 'flex-start',
         borderRadius: 13,

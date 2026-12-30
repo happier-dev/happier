@@ -14,6 +14,7 @@ import { mergeWorktreesEnrichmentIntoSnapshot, scmRepositoryService } from '@/sc
 import { scmStatusSync } from '@/scm/scmStatusSync';
 import { sessionScmBranchCheckout, sessionScmBranchCreate, sessionScmStashCreate } from '@/sync/ops';
 import { storage, useSetting } from '@/sync/domains/state/storage';
+import { useMachineField } from '@/sync/store/hooks';
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { useSessionMachineDisplayTarget, useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { usePreferredServerIdForSession } from '@/sync/runtime/orchestration/serverScopedRpc/usePreferredServerIdForSession';
@@ -101,6 +102,10 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
     const canReadStashes = capabilities?.readStash === true;
     const canCreateStash = capabilities?.writeStashCreate === true;
     const [open, setOpen] = React.useState(false);
+    const homeDir = useMachineField(draftTarget?.machineId ?? '', 'metadata', 'homeDir', {
+        enabled: open && canLaunchWorktreeSession && Boolean(draftTarget?.machineId),
+        serverId: targetServerId,
+    });
     const [includeRemotes, setIncludeRemotes] = React.useState(false);
     const [focusSearchRequest, setFocusSearchRequest] = React.useState(0);
     const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -208,6 +213,7 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         hasMachineTarget: Boolean(machineTarget),
         worktreeRows,
         checkIconColor: theme.colors.text.secondary,
+        homeDir,
         current: { changedCount, ahead: snapshot?.branch.ahead ?? 0 },
         keptAside: stashes,
         keepAside: { available: canCreateStash && !disabled, changedCount },
@@ -215,7 +221,7 @@ export function GitBranchButton(props: GitBranchButtonProps): React.ReactElement
         loadError,
     }), [
         branches, canCheckout, canCreate, canCreateStash, canCreateWorktrees, canLaunchWorktreeSession, canReadBranches,
-        changedCount, currentBranch, disabled, includeRemotes, loadError, loading, machineTarget, snapshot?.branch.ahead,
+        changedCount, currentBranch, disabled, homeDir, includeRemotes, loadError, loading, machineTarget, snapshot?.branch.ahead,
         stashes, theme.colors.text.secondary, worktreeRows,
     ]);
 

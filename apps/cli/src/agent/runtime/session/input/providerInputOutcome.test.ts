@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { AgentInputImageUnavailableError, resolveVerifiedAgentInputImages } from '@happier-dev/plugin-sdk/agents/runtime';
 
-import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue } from '@happier-dev/agent-session-host/providerInputOutcome';
+import { createSessionProviderInputOutcomeBinding, createSessionProviderInputOutcomeNormalizer, normalizeHostProviderInputOutcome, projectSessionProviderInputRuntimeIssue, resolveSessionProviderInputBlockReason } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { resolveTrackedSessionRunnerActivity } from '@/daemon/sessionRunnerRuntime/resolveRuntimeState';
 import { applyTrackedSessionTurnLifecycle } from '@/daemon/sessions/applyTrackedSessionTurnLifecycle';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -593,6 +593,23 @@ describe('createSessionProviderInputOutcomeNormalizer', () => {
       expect.objectContaining({ kind: 'rejected_before_effect', reason }),
       expect.objectContaining({ kind: 'accepted', localId: 'same-pending-local' }),
     ]);
+  });
+
+  it('keeps the reason of a withdrawn share for the person', () => {
+    const observeSettlement = vi.fn();
+    const observe = createSessionProviderInputOutcomeNormalizer({
+      getTarget: () => ({
+        sessionId: 'session-1',
+        hasPendingProviderInput: () => true,
+        observeProviderInputSettlement: observeSettlement,
+      }),
+    });
+
+    observe({ type: 'rejected_before_write', localIds: ['withdrawn-share'], userMessageSeq: 43, reason: 'team_access_removed' });
+
+    const [[outcome]] = observeSettlement.mock.calls;
+    expect(outcome).toMatchObject({ kind: 'rejected_before_effect', reason: 'team_access_removed', retryable: false });
+    expect(resolveSessionProviderInputBlockReason(outcome)).toBe('team_access_removed');
   });
 
   it('keeps a provider-reported retryable pre-effect rejection nonterminal for later exact acceptance', () => {

@@ -7,6 +7,8 @@ import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
 import { afterEach, expect, it } from 'vitest';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { TriageActivityAgentProvider } from '@happier-dev/triage-sources/ui';
 import { JIRA_ACCOUNT_PURPOSE, JIRA_ACTIONS, JIRA_PLUGIN_ID, JIRA_SOURCE_ID } from '../contracts.js';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { JIRA_PLUGIN } from '../manifest.js';
@@ -39,6 +41,7 @@ async function mountComments(outcome: 'applied' | 'uncertain' | 'failed') {
     assignee: null, labels: [], created: '2026-10-01T12:00:00Z', updated: '2026-10-18T12:00:00Z',
     description: adf('Keep queued work.'),
   }, schema: {} };
+  let failRefresh = false;
   const methods: string[] = [];
   const readPaths: string[] = [];
   const context = { signal: new AbortController().signal, services: {
@@ -54,7 +57,7 @@ async function mountComments(outcome: 'applied' | 'uncertain' | 'failed') {
       const body = path.endsWith('/myself') ? { accountId: 'person-1' }
         : request.method === 'POST' ? { id: 'comment-1' }
           : path.endsWith('/comment/comment-1') ? { id: 'comment-1', body: adf('Checked recovery.') } : issue;
-      return { status: request.method === 'POST' && outcome === 'failed' ? 403 : 200,
+      return { status: request.method === 'POST' && outcome === 'failed' ? 403 : failRefresh ? 503 : 200,
         finalUrl: request.url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
     } },
   } } as unknown as PluginInvocationContext;
@@ -69,11 +72,16 @@ async function mountComments(outcome: 'applied' | 'uncertain' | 'failed') {
     observation: { entryRef: { source: instance.instance.source, ...localRef }, observedAtMs: 1000,
       locator: { v: 1, webUrl: `${origin}/browse/ABC-123` }, snapshot: { v: 1, title: issue.fields.summary,
         scopeLabel: 'Platform', state: { presentation: 'active' }, facts: [] }, viewer: { involvement: [] } } });
+  let refreshGeneration = 0;
+  const surfaceContext = createSurfaceContextFixture();
   let page!: PluginUiTestkit;
   await act(async () => {
     page = await createPluginUiTestkit({ identity: { instanceId: 'jira-comments', mountNonce: outcome },
-      authorPlugin: { id: JIRA_PLUGIN_ID, version: '0.0.0' }, surface: renderSurface,
-      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      authorPlugin: { id: JIRA_PLUGIN_ID, version: '0.0.0' },
+      surface: defineUiSurface(context => <TriageActivityAgentProvider value={{ events: [], refreshGeneration }}>
+        {renderSurface(context) as React.ReactElement}
+      </TriageActivityAgentProvider>),
+      surfaceContext, adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       launchInput: input as unknown as JsonValue, handlers: {
         executeAction: async ({ action, input }) => {
           expect(action).toEqual({ pluginId: JIRA_PLUGIN_ID, localId: JIRA_ACTIONS.detail });
@@ -98,7 +106,13 @@ async function mountComments(outcome: 'applied' | 'uncertain' | 'failed') {
       } });
   });
   mounted.push(page);
-  return { page, prepared, settlements, detailReads, readPaths, methods, instance, localRef, control: () => [...controls.values()][0]! };
+  return { page, prepared, settlements, detailReads, readPaths, methods, instance, localRef, control: () => [...controls.values()][0]!,
+    async refresh(failed = false) {
+      failRefresh = failed;
+      refreshGeneration += 1;
+      await act(async () => { await page.updateSurface({ ...surfaceContext }); });
+    },
+  };
 }
 
 it.each(['applied', 'uncertain', 'failed'] as const)('settles a Jira comment as %s through its registered writer without replay', async outcome => {
@@ -128,6 +142,12 @@ it.each(['applied', 'uncertain', 'failed'] as const)('settles a Jira comment as 
     expect(mounted.control().disabled).toBe(true);
     await act(async () => { mounted.control().publish({ kind: 'prepare', requestId: 'press-2' }); });
     expect(mounted.prepared.at(-1)).toBeNull();
+    await mounted.refresh(true);
+    expect(mounted.control().disabled).toBe(true);
+    await mounted.refresh();
+    expect(field.value).toBe('Checked recovery.');
     expect(mounted.methods.filter(method => method === 'POST')).toHaveLength(1);
+    expect(mounted.control().disabled).not.toBe(true);
+    expect(mounted.detailReads).toHaveLength(3);
   }
 });

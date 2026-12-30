@@ -6,6 +6,7 @@ import {
   type ApprovalRequestV2,
 } from '@happier-dev/protocol';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions';
+import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { MANAGED_POWER_SET_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { executeCliManagedAccountPower } from './accountPower';
 import { executeCliManagedAccountDelete } from './accountDelete';
@@ -125,13 +126,13 @@ it('admits an accepted-input Start without feeding the opened E2EE Machine to th
       stored = ApprovalRequestV2Schema.parse(request);
       return { ok: true as const };
     },
-    approvalsWaitForDecision: async (args: Parameters<typeof coordinator.waitForDecision>[0]) => {
+    approvalsWaitForDecision: async args => {
       const result = await coordinator.waitForDecision({ ...args, readRequest: async () => stored ?? null });
       return { ...result, request: ApprovalRequestV2Schema.parse(result.request) };
     },
     approvalsResolveBlockingDecision: (args: Parameters<typeof coordinator.resolveBlockingDecision>[0]) =>
       coordinator.resolveBlockingDecision(args),
-  };
+  } satisfies ActionExecutorDeps;
   const policy: Parameters<typeof executeManagedMachinePolicyAction<typeof machine>>[0] & {
     reviewedMachineRead: typeof reviewedMachineRead;
   } = {

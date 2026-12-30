@@ -35,6 +35,8 @@ export type { SessionPersonalFollowCommit } from '@happier-dev/agent-session-hos
 export type SessionProviderInputConsumer = ((message: UserMessage) => boolean | void) & Readonly<{
   /** Must read the live queue: collected/dispatched inputs are not retained context. */
   readRetainedContextLocalIds?: () => readonly string[];
+  /** Those of them that are a muted worker's report, held quietly although it was offered as a wake. */
+  readQuietReportLocalIds?: () => readonly string[];
 }>;
 
 export type MaterializeNextPendingResult =
@@ -62,7 +64,14 @@ export type PendingMaterializationDiagnosticPhase =
   | 'materialize.input_admission';
 
 export type MaterializeNextPendingOptions = {
+  /** The local consumer can withdraw a claim attempt waiting for runner replacement. */
+  admissionSignal?: AbortSignal;
+  /** Apply consumer eligibility and count claim work only after receiving admission opens. */
+  runAdmittedMaterialization?: (
+    claim: (scope?: 'foreground_turn') => Promise<MaterializeNextPendingResult>,
+  ) => Promise<MaterializeNextPendingResult>;
   reconcileWhenEmpty?: 'force' | 'throttled' | 'skip';
+  togetherTurn?: Readonly<{ localId: string; signal: AbortSignal }>;
   deliveryTiming?: PendingMaterializationDeliveryTiming;
   expectedRuntimeActivityRevision?: number;
   /** Locally held Follow wakes whose source Home uses to constrain the next claim. */

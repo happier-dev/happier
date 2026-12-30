@@ -26,10 +26,13 @@ import { readActionReadoutDisposition, resolveSpokenActionOutcome } from '@/voic
 import { isCurrentUiContextActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
 import type { VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { resolveSpokenApprovalAnswer } from './executeSpokenAction';
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import {
   createRealtimeToolBarrier,
   RealtimeToolExecutionError,
+  type BeginSessionReply,
+  type QueueSessionReply,
   type RealtimeToolContinuation,
 } from './realtimeToolBarrier';
 
@@ -37,8 +40,11 @@ type VoiceToolHandlers = Readonly<Record<string, VoiceToolHandler>>;
 
 type VoiceHandlerBarrierDeps = Readonly<{
   handlers: VoiceToolHandlers;
+  decisionLedger?: VoiceSpokenDecisionLedger;
   exposure?: 'voice_assistant' | 'current_ui_only';
   readRedactionPrefs: () => VoiceToolResultRedactionPrefs;
+  queueSessionReply?: QueueSessionReply;
+  beginSessionReply?: BeginSessionReply;
   canSubmitImage?: () => boolean;
   submitResults: (
     responseId: string,
@@ -62,6 +68,8 @@ type DefaultRealtimeToolBarrierDeps = Readonly<{
   resolveCurrentSessionAddress?: () => Promise<SessionAddress | null>;
   /** Provider-local current-context capability; absent means no such tool. */
   currentUiContext?: VoiceCurrentUiToolPort;
+  queueSessionReply?: QueueSessionReply;
+  beginSessionReply?: BeginSessionReply;
   canSubmitImage?: () => boolean;
   submitResults: (
     responseId: string,
@@ -80,8 +88,10 @@ function parseHandlerResult(serialized: string): unknown {
 }
 
 export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarrierDeps) {
-  return createRealtimeToolBarrier({
+  const barrier = createRealtimeToolBarrier({
     readRedactionContext: deps.readRedactionPrefs,
+    queueSessionReply: deps.queueSessionReply,
+    beginSessionReply: deps.beginSessionReply,
     canSubmitImage: deps.canSubmitImage,
     validateCall: (call) => {
       const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
@@ -94,7 +104,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
         : { ...rejected, failure: input };
     },
     classifyCall: (call) => resolveVoiceToolEffectClass(call.toolName, call.arguments),
-    executeCall: async (call, signal, turnOrigin, _responseSignal, personTurnSeq, attachImage, stopSignal, stopFurtherEffects) => {
+    executeCall: async (call, signal, turnOrigin, _responseSignal, personTurnSeq, attachImage, stopSignal, stopFurtherEffects, endInReply, onSessionReplyAwaited) => {
       const handler = deps.handlers[call.toolName];
       if (!handler) throw new RealtimeToolExecutionError('error', 'unsupported_action');
       return parseHandlerResult(await handler(call.arguments, {
@@ -104,6 +114,8 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
         personTurnSeq,
         stopSignal,
         stopFurtherEffects,
+        endInReply,
+        onSessionReplyAwaited,
         ...(attachImage ? { attachImage } : {}),
       }));
     },
@@ -120,7 +132,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       // The projection only copies valid JSON and removes fields.
       return compactVoiceToolResultForProvider(actionId, output, wrapped) as typeof output;
     },
-    readSuccessReadoutDisposition: readActionReadoutDisposition,
+    readActionReadoutDisposition,
     doesToolSpeakItsOwnAnswer: (output, call) => {
       const outcome = resolveSpokenActionOutcome({ t: call.toolName, args: call.arguments, result: output });
       return outcome !== null && typeof outcome !== 'string' && outcome.kind === 'delegated_reply';
@@ -134,6 +146,15 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
     submitResults: deps.submitResults,
     continueResponse: deps.continueResponse,
   });
+  const ledger = deps.decisionLedger;
+  const execute = deps.handlers[VOICE_ACTION_EXECUTE_TOOL_NAME];
+  if (!ledger || !execute || deps.exposure === 'current_ui_only') return barrier;
+  return { ...barrier, async answerSpokenApproval(text: string, personTurnSeq: number, signal: AbortSignal) {
+    const answer = await resolveSpokenApprovalAnswer(text, ledger, personTurnSeq);
+    if (!answer || signal.aborted) return;
+    await execute(answer, { signal, turnOrigin: 'person', personTurnSeq,
+      effectId: `spoken-approval:${answer.input.artifactId}:${personTurnSeq}`, reportApprovalSettlement: true });
+  } };
 }
 
 export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrierDeps) {
@@ -152,6 +173,9 @@ export function createDefaultRealtimeToolBarrier(deps: DefaultRealtimeToolBarrie
       ...(deps.currentUiContext ? { currentUiContext: deps.currentUiContext } : {}),
     }),
     exposure: deps.exposure,
+    decisionLedger: deps.decisionLedger,
+    queueSessionReply: deps.queueSessionReply,
+    beginSessionReply: deps.beginSessionReply,
     canSubmitImage: deps.canSubmitImage,
     readRedactionPrefs: () => {
       const settings = (storage.getState() as { settings?: unknown }).settings;

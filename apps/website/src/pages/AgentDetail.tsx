@@ -7,6 +7,8 @@ import {
 import { P, PageHeader, PageShell, Prose } from '../components/PageShell';
 import { InstallCommand } from '../components/InstallCommand';
 import { DOCS_URL, GUIDES_URL, WEB_APP_URL } from '../data/downloads';
+import { TERMINAL_DOCS_URL } from '../data/terminalFeature';
+import { USAGE_LIMITS_DOCS_URL } from '../data/usageLimits';
 import { rich, substitute } from '../i18n/rich';
 import type { ReactNode } from 'react';
 import { useSiteData } from '../i18n/siteData';
@@ -220,7 +222,7 @@ function RunsOnAccount({ agent }: { agent: AgentRecord }) {
                     {
                         1: (c: ReactNode) => (
                             <a
-                                href={docsHref('/features/connected-services')}
+                                href={USAGE_LIMITS_DOCS_URL}
                                 target="_blank"
                                 rel="noreferrer"
                                 className="underline underline-offset-2"
@@ -457,7 +459,7 @@ export function AgentDetail({ slug }: { slug: string }) {
                 <P>{rich(PAGE_PROSE.agentDetail.p7, { 1: (c: ReactNode) => <code className="font-mono">{c}</code> }, { id: agent.id, name: agent.name })}</P>
                 <TerminalHandoff agent={agent} />
                 <P>{rich(PAGE_PROSE.agentDetail.p8, { 1: (c: ReactNode) => <a
-                        href={docsHref('/features/attach-to-session')}
+                        href={TERMINAL_DOCS_URL}
                         target="_blank"
                         rel="noreferrer"
                         className="underline underline-offset-2"

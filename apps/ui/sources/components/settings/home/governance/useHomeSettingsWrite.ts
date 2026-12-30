@@ -103,6 +103,7 @@ export function useHomeSettingsWrite(
         const outcome = await setHomeSettings({
           scope: context.scope,
           expectedRevision,
+          currentSettings: current,
           values: request.values,
           ...(request.mtlsMappingConfirmation === undefined ? {} : { mtlsMappingConfirmation: request.mtlsMappingConfirmation }),
           ...(request.mtlsMappingCursor === undefined ? {} : { mtlsMappingCursor: request.mtlsMappingCursor }),

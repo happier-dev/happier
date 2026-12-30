@@ -115,7 +115,7 @@ it('offers the copy a deploy kept only while backups still go to the place it is
 });
 
 describe('restore lookup from receipt history', () => {
-  it.each(['available', 'history unavailable', 'receipt unavailable'] as const)(
+  it.each(['available', 'interrupted restore', 'history unavailable', 'receipt unavailable'] as const)(
     'opens only matching receipts and keeps the ordinary list when %s', async availability => {
       const fixture = createDeploymentEnvironmentDetailV1();
       const saved = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 1,
@@ -132,13 +132,16 @@ describe('restore lookup from receipt history', () => {
         const requestedAtMs = epoch + (300 - index) * 1000;
         return createDeploymentReceiptHeaderV1({ id: `attempt-${index}`, operation: index === 110 ? 'rollback' : 'deploy',
           environmentId: target.environmentId, targetLinkId: target.targetLinkId,
-          requestedAtMs, startedAtMs: requestedAtMs + 100, settledAtMs: requestedAtMs + 500 });
+          requestedAtMs, startedAtMs: requestedAtMs + 100,
+          ...(index === 110 && availability === 'interrupted restore'
+            ? { state: 'running' as const, settledAtMs: undefined }
+            : { settledAtMs: requestedAtMs + 500 }) });
       });
       const matching = attempts[110]!;
       const repositoryId = 'c'.repeat(64);
       const snapshot = (id: string, time: number) => ({ snapshotId: id.repeat(64), treeId: 'd'.repeat(64), hostname: 'host',
         time: new Date(time).toISOString(), paths: ['/db.dump'], tags: [] });
-      const safety = snapshot('a', matching.startedAtMs! + 1);
+      const safety = snapshot('a', matching.startedAtMs! + 150);
       const foreign = snapshot('b', attempts[140]!.settledAtMs! + 1);
       const ordinary = snapshot('f', matching.requestedAtMs);
       const source = { kind: 'dump' as const, sourceId: 'database' };
@@ -192,7 +195,7 @@ describe('restore lookup from receipt history', () => {
           .toEqual({ kind: 'repository', snapshotId: ordinary.snapshotId, backupOperationId: 'backup-run' });
         expect(choices.find(choice => choice.snapshotId === foreign.snapshotId)?.restore).toBeNull();
         const restored = choices.find(choice => choice.snapshotId === safety.snapshotId);
-        if (availability === 'available') expect(restored).toMatchObject({ kind: 'beforeRestore', restore: { operands: {
+        if (availability === 'available' || availability === 'interrupted restore') expect(restored).toMatchObject({ kind: 'beforeRestore', restore: { operands: {
           deploymentId: matching.id, source: { kind: 'repository', snapshotId: safety.snapshotId },
         } } });
         else expect(restored?.restore).toBeNull();
@@ -321,6 +324,8 @@ describe('database backup capture choices', () => {
 
 it('offers a file target for PostgreSQL and SQLite without offering MongoDB file restore', () => {
     expect(deploymentRestoreDatabaseUploadDestination('db', 'postgres', null)).toEqual({ kind: 'database', service: 'db' });
-    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null)).toEqual({ kind: 'database', service: 'db' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null, { adapter: 'sqlite-v1', path: '/data/app.sqlite' }))
+        .toEqual({ kind: 'database', service: 'db', databasePath: '/data/app.sqlite' });
+    expect(deploymentRestoreDatabaseUploadDestination('db', 'sqlite', null)).toBeNull();
     expect(deploymentRestoreDatabaseUploadDestination('db', 'mongo', null)).toBeNull();
 });

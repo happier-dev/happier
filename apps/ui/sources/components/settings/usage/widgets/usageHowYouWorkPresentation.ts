@@ -240,6 +240,60 @@ export function groupUsageTodayLanes(
     }));
 }
 
+/** One Session's part of a day, on the day's own clock in hours. */
+export type UsageTodaySession = Readonly<{
+  sessionId: string; workId: string; agentId: string | null;
+  spans: readonly Readonly<{ from: number; to: number }>[];
+  waits: readonly Readonly<{ from: number; to: number }>[];
+  /** Recorded work only: a turn still running adds nothing until it ends. */
+  workedMs: number;
+  live: boolean;
+}>;
+
+/**
+ * The day by Session, the earliest start first (Home's Today). `working` names the Sessions at work at this moment and
+ * when their running turn started: that turn is drawn from its start to the day's end, or as a mark there when its start
+ * is unknown. A Session with nothing recorded and nothing running is left out.
+ */
+export function groupUsageTodaySessions(lanes: Lanes, day: Readonly<{ startMs: number; endMs: number }>, dayStartMs: number,
+  working: ReadonlyMap<string, number | null>): UsageTodaySession[] {
+  const HOUR_MS = 60 * MINUTE_MS;
+  const hours = (startMs: number, endMs: number) => ({ from: (startMs - dayStartMs) / HOUR_MS, to: (endMs - dayStartMs) / HOUR_MS });
+  const clip = (span: Readonly<{ startMs: number; endMs: number }>) => {
+    const startMs = Math.max(span.startMs, day.startMs), endMs = Math.min(span.endMs, day.endMs);
+    return startMs < endMs ? { startMs, endMs } : null;
+  };
+  const sessions = new Map<string, { workId: string; spans: { from: number; to: number }[]; waits: { from: number; to: number }[];
+    workedMs: number; byAgent: Map<string | null, number> }>();
+  for (const lane of lanes) {
+    const sessionId = readUsageWorkSessionId(lane.workId) ?? lane.workId;
+    const session = sessions.get(sessionId) ?? { workId: lane.workId, spans: [], waits: [], workedMs: 0, byAgent: new Map() };
+    sessions.set(sessionId, session);
+    let workedMs = 0;
+    for (const busy of lane.busy) {
+      const span = clip(busy);
+      if (!span) continue;
+      session.spans.push(hours(span.startMs, span.endMs));
+      workedMs += span.endMs - span.startMs;
+    }
+    for (const wait of lane.waits) {
+      const span = wait.kind === 'child_wait' ? null : clip(wait);
+      if (span) session.waits.push(hours(span.startMs, span.endMs));
+    }
+    session.workedMs += workedMs;
+    session.byAgent.set(lane.agentId, (session.byAgent.get(lane.agentId) ?? 0) + workedMs);
+  }
+  const first = (session: UsageTodaySession) => Math.min(...[...session.spans, ...session.waits].map(span => span.from));
+  return [...sessions].flatMap(([sessionId, { byAgent, ...session }]): UsageTodaySession[] => {
+    const live = working.has(sessionId);
+    const startedAtMs = working.get(sessionId) ?? null;
+    if (live) session.spans.push(hours(startedAtMs === null ? day.endMs : Math.min(day.endMs, Math.max(startedAtMs, day.startMs)), day.endMs));
+    if (session.spans.length === 0 && session.waits.length === 0) return [];
+    const [agentId] = [...byAgent].sort((a, b) => b[1] - a[1])[0]!;
+    return [{ sessionId, ...session, agentId, live }];
+  }).sort((a, b) => first(a) - first(b));
+}
+
 /** Time spent waiting on the person (approvals and replies), today; sub-agent waits are the agent's own. */
 export function sumUsageWaitingOnYouMs(
   groups: readonly UsageTodayMachineGroup[],

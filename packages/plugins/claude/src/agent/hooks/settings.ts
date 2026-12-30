@@ -16,6 +16,8 @@ export type ClaudeSessionHookEventName =
     | 'SessionEnd'
     | 'PostToolUse'
     | 'Notification'
+    | 'PreCompact'
+    | 'PostCompact'
     | 'SubagentStart'
     | 'SubagentStop';
 
@@ -134,7 +136,10 @@ export function buildClaudeHookPluginHooks(params: BuildClaudeHookPluginHooksPar
     });
     // Claude emits startup before the initialize request can register SDK callbacks.
     // Keep this fact on the authenticated command carrier, with no duplicate SDK owner.
-    for (const eventName of params.transport === 'sdk' ? ['SessionStart'] as const : [...CLAUDE_SESSION_HOOK_EVENTS, 'Notification'] as const) {
+    const sessionEvents = params.transport === 'sdk'
+        ? ['SessionStart'] as const
+        : [...CLAUDE_SESSION_HOOK_EVENTS, 'Notification', 'PreCompact', 'PostCompact'] as const;
+    for (const eventName of sessionEvents) {
         hooks[eventName] = [buildCommandHook({
             command: buildForwarderCommand({
                 platform: params.platform,

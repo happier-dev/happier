@@ -1,6 +1,8 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import { UnsupportedServerMigrationPredecessorError } from "./unsupportedServerMigrationPredecessorError";
+
 import { assertMysqlMigrationServerVersion, mysqlMigrationStoppedNotice } from "../app/runtime/updaterMigrationAdmission";
 
 type MysqlTriggerExpectation = Readonly<{
@@ -321,7 +323,7 @@ export async function runMysqlMigrationDeploy(input: Readonly<{
         try {
             await input.deploy();
         } catch (error) {
-            console.error(mysqlMigrationStoppedNotice);
+            if (!(error instanceof UnsupportedServerMigrationPredecessorError)) console.error(mysqlMigrationStoppedNotice);
             throw error;
         }
     };

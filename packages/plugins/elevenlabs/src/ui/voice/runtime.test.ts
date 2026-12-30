@@ -642,6 +642,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
         },
       },
       credentials: createElevenLabsByoCredentials(agentId, { token: 'short-lived-token' }),
+      prepareConversationReplay: () => () => [{ role: 'user', text: 'committed earlier ElevenLabs turn' }],
       providerConversation: null,
       hostedConversation: null,
       signal,
@@ -684,6 +685,7 @@ describe('ElevenLabs public Voice provider leaf', () => {
     await connection.connect(new AbortController().signal);
     expect(sdk.startSession).toHaveBeenCalledWith(expect.objectContaining({
       conversationToken: 'short-lived-token',
+      dynamicVariables: expect.objectContaining({ initialConversationContext: expect.stringContaining('committed earlier ElevenLabs turn') }),
       overrides: expect.objectContaining({
         agent: expect.objectContaining({ firstMessage: 'Bonjour, je vous écoute.', language: 'fr' }),
       }),

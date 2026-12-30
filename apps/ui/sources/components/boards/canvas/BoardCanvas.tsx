@@ -28,7 +28,7 @@ import { t } from '@/text';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { BoardCardView } from '../cards/BoardCardView';
 import type { BoardCard } from '../model/boardCards';
-import type { BoardCardAction } from '../model/boardCardOpenTarget';
+import type { BoardCardActionHandler } from '../model/boardCardOpenTarget';
 import { BOARD_CANVAS_METRICS, ceilToBoardCanvasGrid, moveBoardCardByKeyboard, resolveBoardCanvasColumnCount, resolveBoardCanvasPositions, type BoardCanvasDirection, type BoardCanvasPoint, type BoardCanvasRect } from '../model/boardCanvasGeometry';
 import { readWorkBoardCanvasKeys, workBoardCanvasKey, workBoardDragItem, workBoardEnclosingEntityItem, workBoardWidgetDragItem } from '../model/workBoardEntityDrop';
 import type { WorkBoardEntityBinding } from '../model/workBoardEntityBinding';
@@ -77,7 +77,7 @@ export type BoardCanvasProps = Readonly<{
     placingKey?: string | null;
     onPlaced?: () => void;
     onOpen: (card: BoardCard) => void;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
 }>;
 
 const NO_WIDGETS: readonly BoardCanvasWidget[] = Object.freeze([]);
@@ -213,8 +213,8 @@ export const BoardCanvas = React.memo(function BoardCanvas(props: BoardCanvasPro
     latest.current = props;
     const onOpen = React.useCallback((card: BoardCard) => latest.current.onOpen(card), []);
     const hasAction = props.onAction !== undefined;
-    const onAction = React.useMemo(() => hasAction
-        ? (card: BoardCard, action: BoardCardAction) => latest.current.onAction?.(card, action) : undefined, [hasAction]);
+    const onAction = React.useMemo((): BoardCardActionHandler | undefined => hasAction
+        ? (...args) => latest.current.onAction?.(...args) : undefined, [hasAction]);
     const onPlaced = React.useCallback(() => latest.current.onPlaced?.(), []);
     // A card being carried stays built when it travels outside the window.
     const [heldKey, setHeldKey] = React.useState<string | null>(null);
@@ -278,7 +278,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     positioned: boolean; saved: boolean; placing: boolean; restoreFocus: boolean;
     binding: WorkBoardEntityBinding; readOnly: boolean; canvas: ReturnType<typeof useBoardCanvasEntityDrop>;
     onOpen: (card: BoardCard) => void; onPlaced?: () => void;
-    onAction?: (card: BoardCard, action: BoardCardAction) => void;
+    onAction?: BoardCardActionHandler;
     renderWidget?: BoardCanvasWidgetRender;
     verticalDemand: NearViewportTracker; horizontalDemand: NearViewportTracker;
     onReportRect: (key: string, rect: CardRect | null) => void;
@@ -306,7 +306,7 @@ const CanvasCard = React.memo(function CanvasCard(props: Readonly<{
     const destinations = chooser.destinations;
     const sections = React.useMemo(() => !chooserOpen ? EMPTY_CHOOSER_SECTIONS : resolveHappierDropChooserSections({
         options: destinations.map((destination, index) => ({
-            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group,
+            id: String(index), label: destination.label ?? t('entityDragDrop.organize.title'), group: destination.group, detail: destination.place,
             refusedReason: destination.admission.status === 'refused' ? destination.admission.reason.message : null,
         })),
         unavailableTitle: t('entityDragDrop.chooser.unavailable'),

@@ -1,4 +1,4 @@
-import { Children, cloneElement, createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Children, cloneElement, createContext, Fragment, isValidElement, useCallback, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import {
   Platform,
   ScrollView,
@@ -32,7 +32,7 @@ import {
 import { useHappierPageChrome } from './pageChrome.js';
 import { HappierColumnEdgeContext, useHappierColumnEdgePx } from './columnEdge.js';
 import { HAPPIER_PAGE_METRICS } from './pageMetrics.js';
-import { HappierScrollHeadContextInternal } from './scrollHead.js';
+import { HappierScrollHeadContextInternal, type HappierScrollHeadClaim } from './scrollHead.js';
 import { resolveHappierUiPalette, useOptionalHappierUiPalette, useOptionalHappierUiTheme } from '../../environment/context.js';
 
 // The semantic gap vocabulary is owned by the RN-free shared module so the
@@ -74,6 +74,8 @@ export type HappierScreenProps = Readonly<{
 export type HappierScrollAreaProps = Readonly<{
   children?: ReactNode;
   horizontal?: boolean;
+  /** `false` for a strip of short choices: the one cut at the edge says there is more. */
+  showsHorizontalScrollIndicator?: boolean;
   /** Clip web descendants at the laid-out content edge so their overflow cannot add scroll range. */
   clipContentOverflow?: boolean;
   scrollEnabled?: boolean;
@@ -244,7 +246,6 @@ export function HappierScrollArea({
   const offeredHead = useContext(HappierScrollHeadContextInternal);
   const head = !nested && scrollProps.horizontal !== true ? offeredHead : null;
   const claimHead = head?.claim;
-  useLayoutEffect(() => claimHead?.(), [claimHead]);
   // RNW maps children when given sticky indices. Keep that path stable when the tab row arrives or leaves.
   const stickyHeaderIndices = scrollProps.horizontal === true ? undefined : head === null ? NO_STICKY_HEADERS : PINNED_TAB_ROW;
   const [pageScrollAnchorClaims, setPageScrollAnchorClaims] = useState(0);
@@ -262,12 +263,15 @@ export function HappierScrollArea({
   const pinnedHeaderRef = useRef<View | null>(null);
   const pinnedHeaderHeight = useRef(0);
   const selection = head?.selection;
-  const lastSelection = useRef(selection);
+  const headClaim = useRef<HappierScrollHeadClaim>({ selection, readPinnedOffset: () => 0 });
+  useLayoutEffect(() => {
+    headClaim.current.readPinnedOffset = () => offsetRef.current >= leadHeightPx ? leadHeightPx : 0;
+  }, [leadHeightPx]);
   // A switch while the row is pinned brings the new tab in at its top, the row still pinned; above that, it stays put.
   useEffect(() => {
-    const previousSelection = lastSelection.current;
+    const previousSelection = headClaim.current.selection;
     if (previousSelection === selection) return;
-    lastSelection.current = selection;
+    headClaim.current.selection = selection;
     // Showing or hiding the pinned row during a layout handoff keeps the current tab's offset.
     if (previousSelection !== undefined && selection !== undefined
       && retainedRestore.current === null && offsetRef.current > leadHeightPx) {
@@ -332,6 +336,17 @@ export function HappierScrollArea({
       },
     };
   }, [tracker]);
+  const attachHead = useEffectEvent(() => {
+    if (head === null) return;
+    const previous = head.claimed;
+    const pinnedOffset = previous && previous !== headClaim.current && previous.selection !== selection
+      ? previous.readPinnedOffset() : 0;
+    const releaseClaim = head.claim(headClaim.current);
+    const releaseRestore = pinnedOffset > retainedScroll.readOffset() && retainedRestore.current === null
+      ? retainedScroll.restoreOffset(pinnedOffset, true) : undefined;
+    return () => { releaseClaim(); releaseRestore?.(); };
+  });
+  useLayoutEffect(() => attachHead(), [claimHead]);
   const [overflowing, setOverflowing] = useState(false);
   const axis = scrollProps.horizontal === true ? 'width' : 'height';
   const remeasureOverflow = () => {

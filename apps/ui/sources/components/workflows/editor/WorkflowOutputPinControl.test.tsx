@@ -103,11 +103,13 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
     await screen.unmount();
   });
 
-  it('uses mounted Action policy for physical Pin and Unpin and retires the previous occurrence address', async () => {
+  it.each(['Workflow editor', 'Quick Sentence'] as const)(
+    '%s uses mounted Action policy for Pin and Unpin and retires the previous occurrence address',
+    async surfaceName => {
     const { CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } =
       await import('@happier-dev/protocol/actions/actionIds');
     const { CurrentUiContextSnapshotV1Schema } = await import('@happier-dev/protocol/plugins/ui/currentUiContext');
-    const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands } =
+    const { CurrentUiContextCommandsProvider, useCurrentUiContextComposedCommands, useCurrentUiContextLocalCommands } =
       await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
     const { usePublishCurrentUiContext } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
     const { createPlainArtifactHomeFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
@@ -127,9 +129,18 @@ describe('WorkflowOutputPinControl (Plan D OD-D1)', () => {
         usePublishCurrentUiContext(enrichment);
         return null;
       }
+      function QuickSentenceCommand() {
+        useCurrentUiContextLocalCommands([{
+          key: 'open-in-editor',
+          title: t('workflows.sentence.builder.openInEditor'),
+          invoke: () => true,
+        }], { foregroundOverlay: true, contextKey: workflowId });
+        return null;
+      }
       const surface = (occurrencePath: typeof extractPath | typeof loopPath) => (
         <CurrentUiContextCommandsProvider authority={lifetime}>
           <Publication />
+          {surfaceName === 'Quick Sentence' ? <QuickSentenceCommand /> : null}
           <WorkflowOutputPinControl scope={lifetime.scope} workflowId={workflowId}
             occurrencePath={occurrencePath} output="Local output" testIDPrefix="test-output" />
         </CurrentUiContextCommandsProvider>

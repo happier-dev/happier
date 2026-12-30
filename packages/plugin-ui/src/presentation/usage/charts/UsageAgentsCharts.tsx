@@ -9,7 +9,7 @@ import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget,
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision, resolveHappierSeriesRampColor, resolveHappierSeriesRampStep } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
-  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartValues, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath, createUsageSmoothProgress,
+  UsageChartCaption, UsageChartColumn, UsageChartKey, UsageChartRowMarks, UsageChartValues, USAGE_CHART_ROW_MARK_SLOT_PX, resolveUsageChartInk, usageChartRound as r1, usageSmoothPath, createUsageSmoothProgress,
   useUsageChartSvgText, useUsageChartWidth, type UsageChartAgent, type UsageChartBaseProps, type UsageChartKeyItem, type UsageChartValuesLabels,
 } from './chartKit.js';
 import type { UsagePlanetSlot } from './usagePlanetSlot.js';
@@ -65,19 +65,14 @@ export type UsageScoreLabels = Readonly<{
 }>;
 /** A Score names this many Agents; a larger cast folds the rest into one Other row (the values table keeps every Agent). */
 const SCORE_LEADERS = 6;
-type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; hours: readonly (readonly (number | null)[])[] }>;
+type ScoreRow = Readonly<{ key: string; name: string; full: string; color: string; mark?: ReactNode; hours: readonly (readonly (number | null)[])[] }>;
 const busyTotal = (hours: readonly (readonly (number | null)[])[]) => hours.reduce((sum, day) => sum + day.reduce<number>((acc, minutes) => acc + (minutes ?? 0), 0), 0);
-// Height encodes the tier, leaving each tick one hour slot wide at the Agent's full hue.
-const SCORE_TIERS = [{ id: 'light', scale: 1 / 3 }, { id: 'medium', scale: 2 / 3 }, { id: 'strong', scale: 1 }] as const;
-const scoreTier = (encoding: UsageScoreModel['encoding'], minutes: number) =>
-  SCORE_TIERS[encoding === 'presence' || minutes > 40 ? 2 : minutes > 15 ? 1 : 0];
-
-function ScoreTick({ x, center, width, band, scale, color }: Readonly<{
-  x: number; center: number; width: number; band: number; scale: number; color: string;
-}>) {
-  const height = band * scale;
-  return <Rect x={x} y={center - height / 2} width={width} height={height} fill={color} />;
-}
+// Every busy hour is one equal round dot on its Agent's line; its strength is the tier (lab u3 Score).
+const SCORE_TIERS = [{ id: 'light', opacity: 0.36 }, { id: 'medium', opacity: 0.66 }, { id: 'strong', opacity: 1 }] as const;
+const SCORE_PRESENCE_OPACITY = 0.9;
+const scoreOpacity = (encoding: UsageScoreModel['encoding'], minutes: number) => encoding === 'presence' ? SCORE_PRESENCE_OPACITY
+  : SCORE_TIERS[minutes > 40 ? 2 : minutes > 15 ? 1 : 0].opacity;
+const scoreDotRadius = (step: number, most: number) => r1(Math.min(most, step * 0.4));
 
 export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreModel; labels: UsageScoreLabels }>) {
   const [width, onLayout] = useUsageChartWidth(props.width);
@@ -88,7 +83,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
   const agentsById = indexAgentsById(props.agents);
   const colour = (id: string | null) => agentOfMap(agentsById, id)?.color ?? ink.neutral;
   const own = props.model.rows.map((row): ScoreRow => ({ key: agentKey(row.agentId), name: shortNameFromMap(agentsById, row.agentId, props.labels.unknownAgent),
-    full: fullNameFromMap(agentsById, row.agentId, props.labels.unknownAgent), color: colour(row.agentId), hours: row.hours }));
+    full: fullNameFromMap(agentsById, row.agentId, props.labels.unknownAgent), color: colour(row.agentId),
+    mark: agentOfMap(agentsById, row.agentId)?.mark, hours: row.hours }));
   // A large cast keeps its busiest Agents in owner order; the rest share one Other row whose hour is their combined agent
   // time (20 + 30 min reads as 50 min, as the key's "agent time in the hour" says), never the busiest member alone.
   const rows = (() => {
@@ -134,30 +130,33 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     return { key, bounds, datum: datum(row, day, hour, minutes), testID: props.testID ? `${props.testID}.hour.${key}` : undefined };
   };
   const plotTestID = props.testID ? `${props.testID}.plot` : undefined;
-  const keyTick = (scale: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
-    node: <Svg width={8} height={8}><ScoreTick x={0} center={4} width={8} band={8} scale={scale} color={ink.secondary} /></Svg>,
+  const keyDot = (opacity: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
+    node: <Svg width={8} height={8}><Circle cx={4} cy={4} r={3} fill={ink.secondary} fillOpacity={opacity} /></Svg>,
   });
   const keyItems: UsageChartKeyItem[] = props.model.encoding === 'presence'
-    ? [{ id: 'p', label: props.labels.key.presence, swatch: keyTick(1) }]
-    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyTick(tier.scale) }));
+    ? [{ id: 'p', label: props.labels.key.presence, swatch: keyDot(SCORE_PRESENCE_OPACITY) }]
+    : SCORE_TIERS.map((tier) => ({ id: tier.id, label: props.labels.key[tier.id], swatch: keyDot(tier.opacity) }));
   let chart: ReactNode = <View style={{ height: rows.length * 26 + 26 }} />;
   if (width !== null && !phone) {
-    const label = 92, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26;
+    // The lab's row: the Agent's mark, its name, then its staff line. A host without marks keeps the names at the edge.
+    const markSlot = rows.some((row) => row.mark) ? USAGE_CHART_ROW_MARK_SLOT_PX : 0;
+    const label = 92 + markSlot, plot = width - label, step = plot / (24 * dayCount), rowHeight = 26, height = rows.length * rowHeight + 26;
     chart = <ChartDrawing style={{ height }} accessibilityLabel={props.label}><Svg width={width} height={height}>
       {Array.from({ length: dayCount + 1 }, (_, day) => <Path key={`v${day}`} d={`M${r1(label + day * 24 * step)},2V${height - 18}`} stroke={ink.grid} strokeWidth={1} />)}
       {rows.map((row, index) => {
         const y = index * rowHeight + rowHeight / 2 + 2;
         return <G key={row.key}>
           <Path d={`M${label},${y}H${width}`} stroke={ink.grid} strokeWidth={1} />
-          {svgText.draw({ x: 0, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
+          {svgText.draw({ x: markSlot, y: y + 4, text: row.name, tone: 'secondary', size: 'body' })}
           {row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes
-            ? <ScoreTick key={`${day}-${hour}`} x={label + (day * 24 + hour) * step} center={y} width={step}
-              band={rowHeight} scale={scoreTier(props.model.encoding, minutes).scale} color={row.color} />
+            ? <Circle key={`${day}-${hour}`} cx={r1(label + (day * 24 + hour + 0.5) * step)} cy={y} r={scoreDotRadius(step, 2.5)}
+              fill={row.color} fillOpacity={scoreOpacity(props.model.encoding, minutes)} />
             : null))}
         </G>;
       })}
       {Array.from({ length: dayCount }, (_, day) => svgText.draw({ x: label + day * 24 * step + 3, y: height - 4, text: props.labels.day(day) }, `d${day}`))}
-    </Svg><ChartPlotHitTarget width={width} height={height} testID={plotTestID} hitAt={(x, y) => {
+    </Svg><UsageChartRowMarks rows={rows.map((row, index) => ({ key: row.key, mark: row.mark, center: index * rowHeight + rowHeight / 2 + 2 }))} />
+    <ChartPlotHitTarget width={width} height={height} testID={plotTestID} hitAt={(x, y) => {
       const slot = Math.floor((x - label) / step);
       const index = Math.floor((y - 2) / rowHeight);
       if (slot < 0 || slot >= dayCount * 24) return undefined;
@@ -165,7 +164,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
         { x: label + slot * step, y: index * rowHeight + 2, width: step, height: rowHeight }, false);
     }} /></ChartDrawing>;
   } else if (width !== null) {
-    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one tick row per Agent across 24
+    // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one dot row per Agent across 24
     // hours, named in a left gutter sized to the longest day name so no hour mark draws under it (native N5).
     // An explicit span keeps each in-period date. Legacy week callers omit unread days at either end.
     const read = Array.from({ length: dayCount }, (_, day) => props.model.dayCount !== undefined
@@ -173,7 +172,7 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     const first = read.indexOf(true), last = read.lastIndexOf(true);
     const days = first < 0 ? [] : Array.from({ length: last - first + 1 }, (_, index) => first + index);
     const size = svgText.styles.body.fontSize ?? 13, longest = Math.max(0, ...days.map((day) => props.labels.day(day).length));
-    const gutter = Math.min(width * 0.2, Math.max(32, Math.ceil(longest * size * 0.62) + 8)), step = (width - gutter) / 24, pitch = 6;
+    const gutter = Math.min(width * 0.2, Math.max(32, Math.ceil(longest * size * 0.62) + 8)), step = (width - gutter) / 24, pitch = 7;
     const bandHeight = Math.max(size + 2, rows.length * pitch + 2);
     const bandStride = bandHeight + 8;
     const plotHeight = days.length ? days.length * bandStride - 8 : 0;
@@ -183,9 +182,8 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
       {days.map((day, dayIndex) => <G key={day} y={dayIndex * bandStride}>
           {svgText.draw({ x: 0, y: size - 2, text: props.labels.day(day), tone: 'secondary', size: 'body' })}
           {rows.map((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null ? null
-            : <ScoreTick key={`${index}-${hour}`} x={gutter + hour * step} center={3 + index * pitch} width={step}
-              band={pitch} scale={(minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale}
-              color={minutes ? row.color : ink.track} />))}
+            : <Circle key={`${index}-${hour}`} cx={r1(gutter + (hour + 0.5) * step)} cy={3 + index * pitch} r={scoreDotRadius(step, 2.1)}
+              fill={minutes ? row.color : ink.track} fillOpacity={minutes ? scoreOpacity(props.model.encoding, minutes) : 1} />))}
       </G>)}
       {[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: axisStart + 11, text: props.labels.clock(hour) }, `h${hour}`))}
       </Svg>
@@ -281,7 +279,8 @@ export function UsageOrbit(props: AgentsProps & Readonly<{ model: readonly Usage
           <Svg width={width} height={height}>
             {known.map((_, index) => <Ellipse key={`o${index}`} cx={cx} cy={cy} rx={r1(rx0 + index * step)} ry={r1((rx0 + index * step) * aspect)} stroke={ink.grid} strokeWidth={1} fill="none" />)}
             {placed.map(({ entry, x, y, radius }) => <Circle key={keyOf(entry)} cx={r1(x)} cy={r1(y)} r={r1(radius)} fill={colourOf(entry)} />)}
-            {placed.map(({ entry, text, at, anchor }, index) => svgText.draw({ x: at, y: labelY[index]!, anchor, tone: 'secondary', size: 'body', halo: props.paint.paper, text }, `l${index}-${keyOf(entry)}`))}
+            {placed.map(({ entry, at, anchor }, index) => svgText.draw({ x: at, y: labelY[index]!, anchor, tone: 'secondary', size: 'body', halo: props.paint.paper,
+              text: nameOf(entry), figure: props.labels.percent(entry.share), figureTone: 'strong' }, `l${index}-${keyOf(entry)}`))}
             {unknown.length ? svgText.draw({ x: width, y: height - 4, anchor: 'end', text: props.labels.unknown(unknown.map((entry) => shortNameFromMap(agentsById, entry.agentId, props.labels.unknownAgent)).join(', ')) }) : null}
           </Svg>
           {placed.map(({ entry, x, y, radius }) => <ChartMark key={keyOf(entry)} testID={`${props.testID}.agent.${entry.other ? 'other' : entry.agentId}`}
@@ -637,7 +636,6 @@ export function UsageAgentRiver(props: AgentsProps & Readonly<{ model: UsageRive
       {drawing?.node}
     </ChartDrawing>
     {/* When no band has room for its name, the shared key names every colour under the plot. */}
-    {/* How the shares are counted is said when the values open (82E). */}
     <UsageChartValues lead={drawing?.unnamed ? <UsageChartKey theme={props.theme} testID={`${props.testID}.key`} items={order.slice().reverse().map((id) => ({
       id: id ?? 'unknown', label: shortNameFast(id),
       swatch: { kind: 'dot' as const, color: colour(id) } }))} /> : null} reading={caption || undefined} theme={props.theme} label={props.label} labels={props.labels.values} testID={props.testID}
@@ -705,13 +703,16 @@ export function UsageShipped(props: AgentsProps & Readonly<{ model: UsageShipped
         </Defs>
         {model.mode === 'count' ? (() => {
           const n = model.total, spine = Math.max(3, Math.min(9, (width - 4) / Math.max(1, n) - 2.5));
-          const perRow = Math.max(1, Math.floor((width - 4) / (spine + 2.5))), rows = Math.max(1, Math.ceil(n / perRow)), per = Math.ceil(n / rows), rowHeight = Math.min(46, (bottom - 4) / rows);
+          const perRow = Math.max(1, Math.floor((width - 4) / (spine + 2.5))), rows = Math.max(1, Math.ceil(n / perRow)), per = Math.ceil(n / rows);
+          const rowRoom = bottom - 4;
+          const rowGap = Math.min(6, rowRoom / rows / 2);
+          const rowHeight = Math.min(46, (rowRoom - (rows - 1) * rowGap) / rows);
           hits.push({ key: 'count', testID: props.testID ? `${props.testID}.count` : undefined,
             datum: { keyboard: false, placement: 'top', label: props.label, value: props.labels.countLine(model.total), color: spineInk },
             bounds: { x: 0, y: 0, width, height: bottom } });
           return [...Array.from({ length: n }, (_, index) => {
             const row = Math.floor(index / per), column = index % per, h = rowHeight * (0.72 + ((index * 7) % 5) * 0.06);
-            return <Rect key={index} x={r1(column * (spine + 2.5))} y={r1(bottom - row * (rowHeight + 6) - h)} width={r1(spine)} height={r1(h)} rx={1} fill={spineInk} />;
+            return <Rect key={index} x={r1(column * (spine + 2.5))} y={r1(bottom - row * (rowHeight + rowGap) - h)} width={r1(spine)} height={r1(h)} rx={1} fill={spineInk} />;
           }), <Path key="base" d={`M0,${bottom + 0.5}H${width}`} stroke={ink.base} strokeWidth={1} />,
           svgText.draw({ x: 0, y: height - 3, text: props.labels.countLine(n) }, 'count')];
         })() : (() => {

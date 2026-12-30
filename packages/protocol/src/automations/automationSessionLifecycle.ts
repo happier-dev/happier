@@ -38,6 +38,7 @@ export const AutomationSessionLifecycleEventSchema = lazyZodSchema(() => z.enum(
   'sessionIdle',
   'costThresholdReached',
   'sessionPrUpdated',
+  'turnCommitted',
   'turnTestsFailed',
   'planProposed',
 ]));
@@ -52,6 +53,7 @@ export const AUTOMATION_SESSION_LIFECYCLE_SIGNAL_EVENTS_V1 = [
   'sessionIdle',
   'costThresholdReached',
   'sessionPrUpdated',
+  'turnCommitted',
   'turnTestsFailed',
   'planProposed',
 ] as const satisfies readonly AutomationSessionLifecycleEvent[];
@@ -70,9 +72,18 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1 = {
   sessionIdle: ['sessionIdle'],
   costThresholdReached: ['costThresholdReached'],
   sessionPrUpdated: ['sessionPrUpdated'],
+  turnCommitted: ['turnCommitted'],
   turnTestsFailed: ['turnTestsFailed'],
   planProposed: ['planProposed'],
 } as const satisfies Readonly<Record<string, readonly AutomationSessionLifecycleEvent[]>>;
+
+/** Whether an editor can keep a trigger bound to a turn that is already in progress. */
+export function canRetainCurrentTurnForSessionLifecycleGroupV1(
+  group: keyof typeof AUTOMATION_SESSION_LIFECYCLE_EVENT_GROUPS_V1,
+): boolean {
+  // A turn's start has already occurred. Session starts and archives belong to the Session itself.
+  return group !== 'turnStarts' && group !== 'sessionStarts' && group !== 'sessionArchived';
+}
 
 export const AutomationSessionLifecycleRequestKindSchema =
   lazyZodSchema(() => SessionUserActionRequiredRequestKindV1Schema);
@@ -181,6 +192,10 @@ export const AutomationSessionLifecycleFactsSchema = lazyZodSchema(() => z.stric
   idleMinutes: z.optional(z.nullable(z.number().check(z.minimum(0)))),
   /** Content-free PR lifecycle transition for sessionPrUpdated filtering. */
   prAction: z.optional(z.nullable(AutomationSessionLifecyclePrActionSchema)),
+  /** The specific transitions when the Agent both opened and merged in one turn. */
+  prActions: z.optional(z.array(AutomationSessionLifecyclePrActionSchema)),
+  /** Content-free: the Agent made at least one commit in this turn. */
+  committed: z.optional(z.literal(true)),
   /** Content-free: the last test run of the turn reported failed tests. */
   testsFailed: z.optional(z.literal(true)),
 }));
@@ -205,6 +220,7 @@ export const AUTOMATION_SESSION_LIFECYCLE_EVENT_FACT_FIELDS_V1: Readonly<
   sessionIdle: ['/idleMinutes'],
   costThresholdReached: [AUTOMATION_SESSION_LIFECYCLE_COST_FIELD_V1],
   sessionPrUpdated: terminalFactFields,
+  turnCommitted: terminalFactFields,
   turnTestsFailed: terminalFactFields,
   planProposed: ['/attentionKind'],
 };
@@ -227,7 +243,7 @@ export function isAutomationSessionLifecycleFilterComplete(
 }
 
 export const AUTOMATION_SESSION_LIFECYCLE_FILTER_PAYLOAD_SCHEMA_V1: PluginJsonSchemaV2 = lazyDefinition(() =>
-  normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(AutomationSessionLifecycleFactsSchema, { target: 'draft-7' })));
+  normalizePluginJsonSchema(zodSchemaToJsonSchemaObject(z.omit(AutomationSessionLifecycleFactsSchema, { prActions: true }), { target: 'draft-7' })));
 
 const AutomationSessionLifecycleFilterSchema = lazyZodSchema(() => AutomationEventFilterV1Schema.check(z.superRefine((filter, context) => {
   const result = validateAutomationEventFilterAgainstPayloadSchemaV1({
@@ -262,6 +278,9 @@ export function matchesAutomationSessionLifecycleFilter(
   filter: AutomationEventFilterV1 | undefined,
   facts: AutomationSessionLifecycleFacts | undefined,
 ): boolean {
+  if (facts?.prActions && filter?.all.some(clause => clause.field === '/prAction')) {
+    return facts.prActions.some(prAction => evaluateAutomationEventFilterV1(filter, { ...facts, prAction }));
+  }
   return evaluateAutomationEventFilterV1(filter ?? null, facts ?? {});
 }
 

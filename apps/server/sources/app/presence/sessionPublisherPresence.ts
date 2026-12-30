@@ -39,7 +39,7 @@ import {
     SESSION_TRANSCRIPT_PUBLICATION_SELECT,
     type SessionTranscriptPublicationRecipientProjectionRow,
 } from "@/app/session/sessionTranscriptPublicationPolicy";
-import { inReadSnapshot, inTx, transactionResult } from "@/storage/inTx";
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, transactionResult } from "@/storage/inTx";
 import { assertSessionOwnerInTx, type EffectiveSessionAccess } from '@/app/session/access/sessionAccess';
 import { admitSessionLifecycleAutomationRunsTx, prepareSessionLifecyclePoolSelections, type SessionLifecyclePoolSelections,
     type SessionLifecyclePoolTransport } from '@/app/automations/automationSessionLifecycleAdmission';
@@ -381,12 +381,9 @@ export async function retryHomePublisherRetirements(): Promise<void> {
 
 /** Computers for Workflows on a Machine Pool that a stalled Session starts, chosen before the expiry transaction. */
 async function prepareStalledSessionPoolSelections(sessionIds: readonly string[],
-    transport: SessionLifecyclePoolTransport | undefined): Promise<ReadonlyMap<string, SessionLifecyclePoolSelections>> {
+    transport: SessionLifecyclePoolTransport): Promise<ReadonlyMap<string, SessionLifecyclePoolSelections>> {
     const selections = new Map<string, SessionLifecyclePoolSelections>();
-    if (!transport) return selections;
-    const demand = await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'));
-    if (!demand) return selections;
-    for (const ids of portableQueryChunks({ values: [...new Set(sessionIds)], bindingsPerValue: 1, fixedBindings: 0 })) {
+    for (const ids of portableQueryChunks({ values: sessionIds, bindingsPerValue: 1, fixedBindings: 0 })) {
         const rows = await db.session.findMany({ where: { id: { in: [...ids] }, latestTurnId: { not: null } },
             select: { id: true, latestTurnStatus: true } });
         for (const row of rows) {
@@ -406,9 +403,22 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
     poolTransport?: SessionLifecyclePoolTransport;
 }>): Promise<readonly ExpireSessionPublisherResult[]> {
     if (params.candidates.length === 0) return [];
-    const stalledPoolSelections = await prepareStalledSessionPoolSelections(params.candidates.map(candidate => candidate.sessionId), params.poolTransport);
+    const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
+    const transport = params.poolTransport;
+    let hasPlacementDemand = transport
+        ? await inReadSnapshot(tx => hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle'))
+        : false;
+    let stalledPoolSelections = transport && hasPlacementDemand
+        ? await prepareStalledSessionPoolSelections(sessionIds, transport)
+        : undefined;
+    let poolSelectionsReplayed = false;
+    const replayWithPoolSelections = (): never => {
+        poolSelectionsReplayed = true;
+        hasPlacementDemand = true;
+        stalledPoolSelections = undefined;
+        throw new TransactionReplayRequiredError('automation-idle-pool-placement-changed');
+    };
     return await inTx(async (tx) => {
-        const sessionIds = [...new Set(params.candidates.map(candidate => candidate.sessionId))];
         await acquireSessionAccountCursorLocksInTx(tx, sessionIds, [], {
             readAdditionalAccountIdsInTx: currentTx => readSessionProviderBrokerCustodianAccountIdsInTx(currentTx, sessionIds),
         });
@@ -451,7 +461,7 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             sessionIds: expiredIds, sessions: expiredSessions,
         });
         let sessionsFollowingEnabled: boolean | undefined;
-        let sessionIdleDemand: boolean | undefined;
+        let sessionIdleDemand: boolean | undefined = hasPlacementDemand ? true : undefined;
         const results: PresenceInTxResult<ExpireSessionPublisherResult>[] = [];
         for (const [index, candidate] of params.candidates.entries()) {
             const session = selected.get(index);
@@ -471,11 +481,18 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
                 afterTx(tx, () => eventRouter.announceSessionInputReplyChange({ sessionId: session.id }));
                 const stalledOccurrence = { turnId: session.latestTurnId, publisherFence: candidate.observedFence.getTime() };
                 sessionIdleDemand ??= await hasEnabledAutomationSessionLifecycleDemandInTx(tx, 'sessionIdle');
+                if (sessionIdleDemand && transport && !hasPlacementDemand) {
+                    // Demand appeared after preflight. Prepare placement before retrying the expiry writer.
+                    replayWithPoolSelections();
+                }
                 if (sessionIdleDemand) {
                     const occurredAt = Date.now();
                     await admitSessionLifecycleAutomationRunsTx({
                         tx, accountId: session.accountId, sourceSession: session, recipientAccountIds,
-                        presetPoolSelections: stalledPoolSelections.get(session.id),
+                        presetPoolSelections: stalledPoolSelections?.get(session.id),
+                        recipientPoolTransport: transport,
+                        // One fresh preparation; a Pool it doesn't cover is refused as before.
+                        onUnpreparedPool: transport && !poolSelectionsReplayed ? replayWithPoolSelections : undefined,
                         occurrence: {
                             v: 1, kind: 'sessionLifecycle', event: 'sessionIdle', sourceSessionId: session.id,
                             sourceTurnId: stalledOccurrence.turnId, signalId: String(stalledOccurrence.publisherFence),
@@ -534,7 +551,13 @@ export async function expireSessionPublisherCandidates(params: Readonly<{
             }));
         }
         return transactionResult(() => results.map(result => "resolveResult" in result ? result.resolveResult() : result));
-    });
+    }, transport ? {
+        prepare: async () => {
+            // Reprepare here if the locked writer found new demand or an unprepared Pool.
+            if (hasPlacementDemand) stalledPoolSelections ??= await prepareStalledSessionPoolSelections(sessionIds, transport);
+            return async () => {};
+        },
+    } : undefined);
 }
 
 type PublisherCloseAuthority =
@@ -548,6 +571,8 @@ type MachinePublisherClose = Readonly<{
     authority: PublisherCloseAuthority;
     requireCurrentRunner?: true;
     settleLatestTurn?: boolean;
+    /** A person's Stop also ends the answers kept for this Session; a runner that is only gone leaves them waiting. */
+    personStopped?: true;
     deletedPlacement?: SessionInputMachineTargetV1;
     installedMachineCustody?: InstalledMachineTerminalCustody;
 }>;
@@ -558,6 +583,7 @@ type HomePublisherClose = Readonly<{
     authority: Extract<PublisherCloseAuthority, { kind: "generation" }>;
     settleLatestTurn: boolean;
     requireCurrentRunner?: never;
+    personStopped?: never;
     deletedPlacement?: never;
     installedMachineCustody?: never;
 }>;
@@ -565,6 +591,7 @@ type HomePublisherClose = Readonly<{
 type CloseSessionPublisherParams = (MachinePublisherClose | HomePublisherClose) & Readonly<{
     mutationId: string;
     publisherDisconnected?: true;
+    preserveAcceptedCloudTurn?: true;
     presetPoolSelections?: SessionLifecyclePoolSelections;
     admittedAccess?: EffectiveSessionAccess;
 }>;
@@ -642,6 +669,7 @@ async function closeSessionPublisherBindingInTx(
     const closesInactiveWake = params.authority.kind !== 'legacy-heartbeat'
         && session.publisherGenerationLastActiveAt !== null && session.runtimeActivityScheduledWake !== null;
     if (!session.active && !retiredPlacement && !closesInactiveWake) {
+        let recipientCursors: Awaited<ReturnType<typeof markSessionProjectionRecipientsChanged>> | undefined;
         if (
             params.authority.kind !== "legacy-heartbeat"
             && session.publisherGenerationLastActiveAt !== null
@@ -658,12 +686,19 @@ async function closeSessionPublisherBindingInTx(
                 data: { publisherGenerationLastActiveAt: null },
             });
             if (terminalized.count !== 1) return { status: "superseded" };
+            recipientCursors = await markSessionProjectionRecipientsChanged({
+                tx, sessionId: params.binding.sessionId, usageAccountingChanged: false, memoryInputsChanged: false,
+            });
+        }
+        if (params.personStopped) {
             await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
         }
         if (machineBinding && runnerBindingState === "current") {
             await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
         }
-        return { status: "already_inactive" };
+        return recipientCursors
+            ? sessionRecipientPublicationResult({ status: "closed", activeAt: session.lastActiveAt, recipientCursors })
+            : { status: "already_inactive" };
     }
     // A guest's runner may hold no owner sign-in to say why it ended, so the Home records the lost access itself.
     const withdrawnPlacement = !retiredPlacement && placement && "machineId" in placement
@@ -696,7 +731,9 @@ async function closeSessionPublisherBindingInTx(
         },
     });
     if (updated.count !== 1) return { status: "superseded" };
-    await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
+    if (params.personStopped) {
+        await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId: params.binding.sessionId, accountId: session.accountId });
+    }
     await publishSessionProviderBrokerConsumersChangedInTx(tx, params.binding.sessionId);
     if (machineBinding && runnerBindingState === "current") {
         await revokeMaterializedEphemeralRunnerBindingInTx(tx, machineBinding);
@@ -711,6 +748,7 @@ async function closeSessionPublisherBindingInTx(
             observedAt: now().getTime(),
             ...(retiredPlacement ? { machineDeleted: true } : {}),
             publisherDisconnected: params.publisherDisconnected,
+            preserveAcceptedCloudTurn: params.preserveAcceptedCloudTurn,
             presetPoolSelections: params.presetPoolSelections,
             admittedAccess: params.admittedAccess,
         });
@@ -1367,9 +1405,6 @@ export function createSessionPublisherPresence(options: Readonly<{
         }
         const runnerAccessCurrent = mayBeTemporary && (!session.active || params.captureRunnerAccess)
             && await readMaterializedEphemeralRunnerBindingStateInTx(tx, params.binding) === "current";
-        if (!session.active && !runnerAccessCurrent) {
-            return { status: "already_inactive" };
-        }
         const authority = session.publisherGeneration > 0n
             && session.publisherGenerationLastActiveAt?.getTime() === session.lastActiveAt.getTime()
             ? {
@@ -1380,6 +1415,14 @@ export function createSessionPublisherPresence(options: Readonly<{
                 kind: "legacy-heartbeat" as const,
                 committedFence: new Date(session.lastActiveAt.getTime()),
             };
+        if (!session.active && !runnerAccessCurrent) {
+            // Presence expiry does not end a publisher. A terminal report or confirmed
+            // Stop can still retire the exact retained publisher on its committed Machine.
+            const target = readRetainedSessionMachineBinding({ ...session, id: params.binding.sessionId });
+            if (authority.kind !== "generation" || target?.machineId !== params.binding.machineId) {
+                return { status: "already_inactive" };
+            }
+        }
         return {
             status: "captured",
             ...(runnerAccessCurrent ? { runnerAccessCurrent: true } : {}),
@@ -1405,6 +1448,7 @@ export function createSessionPublisherPresence(options: Readonly<{
     }>): Promise<CloseSessionPublisherResult> => await closeBinding({
         binding: params.target.binding,
         authority: params.target.authority,
+        personStopped: true,
         ...(params.delivery === "not_delivered" ? { requireCurrentRunner: true, publisherDisconnected: true } : {}),
         mutationId: params.target.authority.kind === "generation"
             ? `explicit-machine-stop:generation:${params.target.authority.publisherGeneration}`
@@ -1447,6 +1491,7 @@ export function createSessionPublisherPresence(options: Readonly<{
                 },
                 mutationId: `publisher-close:${registration.committedFence.getTime()}`,
                 publisherDisconnected: true,
+                preserveAcceptedCloudTurn: true,
             });
         });
         closeResults.set(params.socket, result);

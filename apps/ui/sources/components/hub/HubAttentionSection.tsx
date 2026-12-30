@@ -43,12 +43,13 @@ import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/s
 import { retrySessionListQueryHome } from '@/sync/domains/session/listing/sessionListQueryRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-import { summarizeMachinesNeedingAttention, useMachinesNeedingAttention } from '@/components/machines/attention/useMachinesNeedingAttention';
+import { summarizeMachinesNeedingAttention, useMachinesNeedingAttention, type MachinesNeedingAttentionSummary } from '@/components/machines/attention/useMachinesNeedingAttention';
 import { machinePageHref, machinesIndexHref } from '@/components/settings/machines/collection/machineCollectionModel';
 import { beginMachinePageTabIntent } from '@/components/machines/page/machinePageIntent';
 
 import type { HubSectionProps } from './hubSectionProps';
-import { useSharedInboxSummary } from '@/hooks/inbox/useInboxSummary';
+import { useHomeAttention, type HomeAttention } from '@/hooks/inbox/useHomeAttention';
+import { HubQuestionRow } from './HubQuestionRow';
 
 const MARK_SIZE = 18;
 
@@ -60,21 +61,25 @@ export type AttentionItem = Readonly<{
     onAction: (event?: unknown) => void;
 }>;
 
+/** A question draws its own row: its words, and its choices when one short one answers it. */
+export type AttentionContent = Readonly<{ key: string; content: React.ReactNode }>;
+
 /**
- * Home says how many items the Inbox lists under Needs you, the view Review opens; unread Updates wait
- * for nobody. The shared census finishes while the count is visible; an unfinished count stays hidden.
+ * Home shows the Inbox's first question and says how many other items Needs you holds, the view Review opens;
+ * unread Updates wait for nobody. The shared census finishes while the count is visible; an unfinished count
+ * stays hidden.
  */
-function useInboxNeedingAttention(): AttentionItem[] {
-    const { needsYouCount: count } = useSharedInboxSummary(true, { exactArtifactCounts: true });
-    const router = useRouter();
+function useInboxNeedingAttention({ question, otherCount: count }: HomeAttention, review: () => void): (AttentionItem | AttentionContent)[] {
     const { theme } = useUnistyles();
-    return React.useMemo(() => count !== null && count > 0 ? [{
+    const asks = question !== null;
+    const others = React.useMemo(() => count !== null && count > 0 ? [{
         key: 'inbox',
         mark: <Icon name="chat-circle" size={MARK_SIZE} color={theme.colors.text.secondary} />,
-        title: t('homeIndex.inboxWaiting', { count }),
+        title: asks ? t('inbox.work.question.more', { count }) : t('homeIndex.inboxWaiting', { count }),
         actionLabel: t('settingsOverview.review'),
-        onAction: () => router.push('/inbox'),
-    }] : [], [count, router, theme.colors.text.secondary]);
+        onAction: review,
+    }] : [], [asks, count, review, theme.colors.text.secondary]);
+    return question ? [{ key: 'question', content: <HubQuestionRow question={question} /> }, ...others] : others;
 }
 
 /**
@@ -224,53 +229,65 @@ function useHomesNotAnswering(): AttentionItem[] {
  * Machines that need you now (MPG-23), as one row like the Sessions above: one machine by its name and
  * reason with its action, several as a count that opens the list of machines — through the rail door.
  */
-function useMachinesNeedingYou(): AttentionItem[] {
-    const router = useRouter();
+function useMachinesNeedingYou(summary: MachinesNeedingAttentionSummary | null, open: (target: MachinesNeedingAttentionSummary['machine']) => void): AttentionItem[] {
     const { theme } = useUnistyles();
-    const machines = useMachinesNeedingAttention();
     return React.useMemo(() => {
-        const summary = summarizeMachinesNeedingAttention(machines);
         if (!summary) return [];
-        const target = summary.machine;
         return [{
             key: 'machines',
             mark: <Icon name="desktop" size={MARK_SIZE} color={theme.colors.text.secondary} />,
             title: summary.title,
             actionLabel: summary.actionLabel,
-            onAction: () => {
-                if (!target) {
-                    router.push(machinesIndexHref('rail') as never);
-                    return;
-                }
-                beginMachinePageTabIntent({ machineId: target.machineId, serverId: target.serverId }, target.tab);
-                router.push(machinePageHref({ door: 'rail', target: { machineId: target.machineId, serverId: target.serverId },
-                    ...(target.tab ? { tab: target.tab } : {}) }) as never);
-            },
+            onAction: () => open(summary.machine),
         }];
-    }, [machines, router, theme.colors.text.secondary]);
+    }, [summary, open, theme.colors.text.secondary]);
 }
 
-/** What setup can repair: Homes not answering, then updates, sign-ins and plugin reviews. */
-function useSetupNeedingAttention(): AttentionItem[] {
+/** What setup can repair: what stops work (Homes not answering, sign-ins), then updates and plugin reviews. */
+function useSetupNeedingAttention(): Readonly<{ blocking: AttentionItem[]; waiting: AttentionItem[] }> {
     const homes = useHomesNotAnswering();
     const updates = useUpdatesNeedingAttention();
     const agents = useAgentsNeedingSignIn();
     const services = useConnectedAccountsNeedingSignIn();
     const plugins = usePluginChangesAwaitingReview();
-    return [...homes, ...updates, ...agents, ...services, ...plugins];
+    return { blocking: [...homes, ...agents, ...services], waiting: [...updates, ...plugins] };
 }
 
 /**
- * Home's list: only what needs the person now, each with the action that resolves it. The section is
- * absent when nothing does: a healthy setup is quiet.
+ * Home's list: only what needs the person now, each with the action that resolves it: what stops work, then
+ * the first question, then the rest. The section is absent when nothing does: a healthy setup is quiet.
  */
 export const HubAttentionSection = React.memo(function HubAttentionSection(props: HubSectionProps) {
-    const inbox = useInboxNeedingAttention();
-    const machines = useMachinesNeedingYou();
+    const attention = useHomeAttention();
+    const machines = useMachinesNeedingAttention();
+    const machine = React.useMemo(() => summarizeMachinesNeedingAttention(machines), [machines]);
     const setup = useSetupNeedingAttention();
-    return <HubAttentionList items={[...inbox, ...machines, ...setup]} menu={props.menu} />;
+    const router = useRouter();
+    const review = React.useCallback(() => router.push('/inbox'), [router]);
+    const openMachine = React.useCallback((target: MachinesNeedingAttentionSummary['machine']) => {
+        if (!target) {
+            router.push(machinesIndexHref('rail') as never);
+            return;
+        }
+        beginMachinePageTabIntent({ machineId: target.machineId, serverId: target.serverId }, target.tab);
+        router.push(machinePageHref({ door: 'rail', target: { machineId: target.machineId, serverId: target.serverId },
+            ...(target.tab ? { tab: target.tab } : {}) }) as never);
+    }, [router]);
+    return <HubHomeAttentionView attention={attention} machine={machine} setup={setup} review={review} openMachine={openMachine} menu={props.menu} />;
 });
 
+export function HubHomeAttentionView(props: Readonly<{
+    attention: HomeAttention;
+    machine: MachinesNeedingAttentionSummary | null;
+    setup?: ReturnType<typeof useSetupNeedingAttention>;
+    review: () => void;
+    openMachine: (target: MachinesNeedingAttentionSummary['machine']) => void;
+    menu?: React.ReactNode;
+}>) {
+    const inbox = useInboxNeedingAttention(props.attention, props.review);
+    const machines = useMachinesNeedingYou(props.machine, props.openMachine);
+    return <HubAttentionList items={[...machines, ...(props.setup?.blocking ?? []), ...inbox, ...(props.setup?.waiting ?? [])]} menu={props.menu} />;
+}
 /**
  * Settings › Overview's list: what setup can repair, on the same rows. What waits in the Inbox belongs to
  * Home and the Inbox, and the page's own Machines section already says which machines need the person.
@@ -279,16 +296,18 @@ export const SettingsAttentionSection = React.memo(function SettingsAttentionSec
     /** Without the rail (phones) the Settings pages lead: several needs fold into one row that opens them. */
     folded?: boolean;
 }>) {
-    return <HubAttentionList items={useSetupNeedingAttention()} folded={props.folded} />;
+    const setup = useSetupNeedingAttention();
+    return <HubAttentionList items={[...setup.blocking, ...setup.waiting]} folded={props.folded} />;
 });
 
 
 /** The needs-you rows as drawn, each with its action (the `/dev/home` fixture draws it too). Absent when empty. */
-export function HubAttentionList(props: Readonly<{ items: readonly AttentionItem[]; menu?: React.ReactNode; folded?: boolean }>) {
+export function HubAttentionList(props: Readonly<{ items: readonly (AttentionItem | AttentionContent)[]; menu?: React.ReactNode; folded?: boolean }>) {
     const { items } = props;
     const { theme } = useUnistyles();
     if (items.length === 0) return null;
-    const rows = items.map((item) => <HubAttentionRow key={item.key} item={item} />);
+    const rows = items.map((item) => 'content' in item ? <React.Fragment key={item.key}>{item.content}</React.Fragment>
+        : <HubAttentionRow key={item.key} item={item} />);
     // Folded, several needs are one row that says what they share and how many, opening them in place;
     // a single need is already one row, so it stands as itself.
     if (props.folded && items.length > 1) return (

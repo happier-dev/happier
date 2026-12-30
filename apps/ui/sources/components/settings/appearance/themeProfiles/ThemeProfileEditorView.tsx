@@ -99,7 +99,7 @@ export const ThemeProfileEditorView = React.memo(
       ) : props.view === 'style' ? (
         <StyleView {...props} />
       ) : (
-        <CssView {...props} />
+        <CssView {...props} showSurfaceReference={phone} />
       );
     // The CSS view puts the surface reference where the preview stands.
     const aside =
@@ -597,7 +597,7 @@ function StyleView(props: ThemeProfileEditorViewProps) {
   );
 }
 
-function CssView(props: ThemeProfileEditorViewProps) {
+function CssView(props: ThemeProfileEditorViewProps & { showSurfaceReference: boolean }) {
   const { css } = props;
   return (
     <ItemGroup
@@ -615,6 +615,8 @@ function CssView(props: ThemeProfileEditorViewProps) {
         coverage={css.coverage}
         webOnlyRules={css.webOnlyRules}
         onRevealLine={css.onRevealLine}
+        surfaces={props.showSurfaceReference ? css.surfaces : undefined}
+        onInsertSelector={props.showSurfaceReference && !props.readonly ? css.onInsertSelector : undefined}
         testID="settings-theme-profile-css"
       />
     </ItemGroup>

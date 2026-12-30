@@ -233,7 +233,36 @@ describe('Session Role and notes controls', () => {
         }]));
     });
 
-    it('lets the user relax hands-off from the Role popover through the override Action', async () => {
+    it('relaxes hands-off without overwriting a concurrent Role engine or second opinion edit', async () => {
+        const actionId = 'session.roles.override.set';
+        const agentTargetKey = buildBackendTargetKeyV2({ kind: 'backend', backendId: 'codex' });
+        await act(async () => {
+            setMetadata({ work: { sessionRolesV1: {
+                roleId: 'orchestrator', sessionRoles: {}, notes: '',
+                overrides: { orchestrator: {
+                    roleId: 'orchestrator', workspaceWrites: 'deny', secondOpinion: 'off',
+                    engine: { agentTargetKey, modelId: 'old-model' },
+                } },
+            } } });
+        });
+        const write = shared.rpc.getMockImplementation()!;
+        const latest = {
+            sessionId: 'lead', roleId: 'orchestrator', secondOpinion: 'encouraged',
+            engine: { agentTargetKey, modelId: 'current-model' },
+        } as const;
+        shared.rpc.mockImplementationOnce(async (request: Parameters<typeof import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionRpc')['sessionRpcWithServerScope']>[0]) => {
+            const result = await write(request);
+            const input = RoleActionInputSchemasV1[actionId].parse(request.payload);
+            const session = storage.getState().sessions[input.sessionId];
+            if (!session?.ownerMetadataView) throw new Error('Expected the addressed owner metadata');
+            const current = applySessionRoleEditToMetadata(session.ownerMetadataView, { actionId, input: latest });
+            storage.getState().applySessions([{
+                ...session,
+                metadataVersion: session.metadataVersion + 1,
+                ownerMetadataView: applySessionRoleEditToMetadata(current, { actionId, input }),
+            }]);
+            return result;
+        });
         const screen = await renderScreen(<SessionHandsOffRow sessionId="lead" roleId="orchestrator" />);
         const toggle = screen.findByTestId('session-role.handsOff')!
             .findAll((node: any) => typeof node.props?.onValueChange === 'function')[0]!;
@@ -243,6 +272,10 @@ describe('Session Role and notes controls', () => {
             actionId: 'session.roles.override.set',
             input: { sessionId: 'lead', roleId: 'orchestrator', workspaceWrites: 'allow' },
         }]);
+        const saved = readSessionRolesV1(storage.getState().sessions.lead?.ownerMetadataView)?.overrides.orchestrator;
+        expect(saved).toMatchObject({
+            engine: latest.engine, secondOpinion: latest.secondOpinion, workspaceWrites: 'allow',
+        });
     });
 
     it('clamps the notes to three lines and offers More only when they overflow', async () => {
@@ -526,6 +559,24 @@ describe('Session Role and notes controls', () => {
         expect(onStart).toHaveBeenCalledExactlyOnceWith(rowId);
     });
 
+    it('adds a row beneath someone who has not started', async () => {
+        const { SessionCrewRowSheet } = await import('../SessionCrewRowSheet');
+        const writer = { rowId: 'writer', as: 'session' as const, label: 'Writer', job: 'Write it' };
+        setMetadata({ work: { sessionRolesV1: {
+            overrides: {}, sessionRoles: {}, notes: '', crew: { source: { kind: 'account' }, rows: [writer] },
+        } } });
+        const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
+        const onClose = vi.fn();
+        const setChrome = vi.fn();
+        const screen = await renderScreen(<SessionCrewRowSheet sessionId="worker" scope={scope} as="subagent" usedRoleIds={[]}
+            under={{ name: 'Writer', rowId: 'writer' }} onClose={onClose} setChrome={setChrome} />);
+        expect(setChrome).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'crews.addSubagentUnder' }));
+        await act(async () => { screen.changeTextByTestId('session-crew-row.name', 'Fact checker'); });
+        await screen.pressByTestIdAsync('session-crew-row.save');
+        await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+        expect(savedCrewRows()).toEqual([writer, { rowId: expect.any(String), as: 'subagent', label: 'Fact checker', job: '', parentRowId: 'writer' }]);
+    });
+
     it('keeps an explicit parent or an existing root when editing from a member’s Session', async () => {
         const scope = { serverId: connection!.serverId, accountId: storage.getState().settingsScope!.accountId };
         const member = { rowId: 'member', as: 'session' as const, label: 'Builder', job: 'Build it' };
@@ -581,7 +632,7 @@ describe('Session Role and notes controls', () => {
         const inner = projectSessionCrewTree({ rows, rowIdByItemKey: new Map(), groups }).roots;
         const panel = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={inner} groups={groups} title="Ship it" sessionId="worker" serverId={scope.serverId}
             presented reportsRead roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         // The list came from no Crew, so its heading says where it does come from.
         expect(panel.findAllByType(WorkSection)[0]!.props.count).toBe('sessionWork.crewSetup.origins.account');
         await act(async () => { panel.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
@@ -648,7 +699,7 @@ describe('Session Role and notes controls', () => {
         const panel = await renderScreen(<SessionCrewTree onEditRow={onEditRow} inner={inner} groups={groups} title="Ship it"
             sessionId="worker" serverId={connection!.serverId} presented reportsRead
             roles={snapshotSessionRolesAtSpawnV1({ roles: {}, crew: { source: { kind: 'account' }, rows } })}
-            onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
+            onPressWaiting={() => {}} onOpenItem={() => {}} readRun={() => null} renderArchivedAction={() => null} />);
         await act(async () => { panel.findAllByType(ExpandableItem).find(row => row.props.testID === 'session-crew-pending')!.props.onExpandedChange(true); });
         await vi.waitFor(() => expect(panel.getTextContent()).toContain('crews.memberCrewGone'));
         await panel.pressByTestIdAsync('session-crew-pending-row:row-0.problem.action');
@@ -673,9 +724,9 @@ describe('Session Role and notes controls', () => {
         onTestFinished(restore);
         const screen = await renderScreen(<SessionCrewRowSheet hasChildren={hasChildren} sessionId="worker" scope={scope} as="session"
             row={row} usedRoleIds={[]} onClose={() => {}} setChrome={() => {}} />);
-        const getSetup = () => declared(screen, 'crew.row.research.setup', 'items')!;
-        await act(async () => { getSetup().props.onOpenChange(true); });
-        const crewOffered = () => getSetup().props.items.some((item: { title: string }) => item.title === crew.name);
+        await screen.pressByTestIdAsync('crew.row.research.setup.trigger');
+        await vi.waitFor(() => expect(screen.findByTestId('crew.row.research.setup:own')).toBeTruthy());
+        const crewOffered = () => Boolean(screen.findByTestId('crew.row.research.setup:crew:delivery'));
         if (!hasChildren) await vi.waitFor(() => expect(crewOffered()).toBe(true));
         else {
             expect(crewOffered()).toBe(false);

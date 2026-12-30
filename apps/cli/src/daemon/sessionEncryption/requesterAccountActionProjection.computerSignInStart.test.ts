@@ -23,6 +23,9 @@ function appStart(
     accountId: string;
     custodianAccountId: string;
     apiToken?: boolean;
+    askedBySession?: boolean;
+    /** The person whose message the asking Session was working on. */
+    turnRequester?: string;
   }>,
 ) {
   const principal = input.apiToken
@@ -47,6 +50,29 @@ function appStart(
       accountEncryptionMode: 'plain',
       machineId: 'machine',
       installationId: 'installation',
+      ...(input.askedBySession
+        ? {
+            sessionActionOrigin: {
+              v: 1,
+              caller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 },
+              sourceTurnId: 'turn',
+              sourceInputId: 'input',
+              callerPermissionMode: 'default',
+              requestId: 'request',
+              ...(input.turnRequester
+                ? {
+                    actionRequestAttributionV1: {
+                      requestRef: 'input',
+                      requester: { serverId: 'srv_home', accountId: input.turnRequester },
+                      persona: { serverId: 'srv_home', sessionId: 'asking-session' },
+                      origin: null,
+                    },
+                  }
+                : {}),
+            },
+            sessionActionSource: { machineId: 'machine', installationId: 'installation' },
+          }
+        : {}),
     },
   });
 }
@@ -98,6 +124,41 @@ describe('an app start on the person’s own computer', () => {
       stored: plainComputer,
       currentness: published(null),
       expected: true,
+    },
+    {
+      name: 'runs on the computer’s sign-in when the person’s own Session asked for it',
+      authorization: appStart({
+        accountId: 'alice',
+        custodianAccountId: 'alice',
+        askedBySession: true,
+      }),
+      stored: keys(7),
+      currentness: published(fingerprintOf(keys(7))),
+      expected: true,
+    },
+    {
+      // Whose request it is travels with the new Session's first message, not with the sign-in.
+      name: 'runs on the computer’s sign-in when a guest’s message made the person’s own Session ask',
+      authorization: appStart({
+        accountId: 'alice',
+        custodianAccountId: 'alice',
+        askedBySession: true,
+        turnRequester: 'guest',
+      }),
+      stored: keys(7),
+      currentness: published(fingerprintOf(keys(7))),
+      expected: true,
+    },
+    {
+      name: 'keeps another person’s sign-in when their Session asked for it',
+      authorization: appStart({
+        accountId: 'bob',
+        custodianAccountId: 'alice',
+        askedBySession: true,
+      }),
+      stored: plainComputer,
+      currentness: published(null),
+      expected: false,
     },
     {
       name: 'keeps the API token it was admitted with',

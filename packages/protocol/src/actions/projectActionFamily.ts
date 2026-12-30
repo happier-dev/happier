@@ -6,10 +6,12 @@ import { actionCliDerivedDefault, type ActionCliBindContext } from './actionCliP
 import { readRecord } from '../inputs/inputRecords.js';
 import { WorkspaceAddressV1Schema, type WorkspaceAddressV1 } from '../workspaces/workspaceRefV1.js';
 import { ProjectExecutionChoiceV1Schema, type ProjectExecutionChoiceV1 } from '../workspaces/projectWorkerPreferencesV1.js';
-import { ProjectNativeRefV1Schema, ProjectMemoryDemandV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
-import { QualifiedProjectTrustProjectV1Schema, ProjectTrustValueV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
+import { ProjectMemoryDemandV1Schema } from '../workspaces/projectSetup/projectManifestV1.js';
+import { QualifiedProjectTrustProjectV1Schema, ProjectTrustRevocationInputV1Schema, ProjectTrustRevocationListRowV1Schema } from '../workspaces/projectSetup/projectTrustRowV1.js';
 import { ProjectCommandActionOutputV1Schema, createProjectCommandActionCompletionV1 } from './actionCompletion.js';
 import type { ApprovalPresentationContext, PreNormalizedActionSpec } from './actionSpecs.js';
+import { ProjectScriptRunInputV1Schema, ProjectScriptSelectionV1Schema } from './projectScriptRunInputV1.js';
+import { redactObservationInputPaths } from './specs/observationRedaction.js';
 import { phrase } from './specs/approvalPhrase.js';
 import { actionInputServerId } from './specs/definition.js';
 import { RPC_METHODS } from '../rpc/methods.js';
@@ -28,7 +30,7 @@ import { ProjectComputeExecResultV1Schema, ProjectSetupConsentRequiredV1Schema, 
 export { ProjectSetupConsentRequiredV1Schema, type ProjectSetupConsentRequiredV1 } from './projectComputeExecResultV1.js';
 export { ProjectSetupConsentFailureDetailsV1Schema, ProjectSetupConsentScopeV1Schema,
   type ProjectSetupConsentFailureDetailsV1, type ProjectSetupConsentScopeV1 } from './projectSetupConsentFailure.js';
-import { PROJECT_ACTION_IDS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, isProjectFiniteActionIdV1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
+import { PROJECT_ACTION_IDS_V1, PROJECT_FINITE_ACTION_RPC_METHODS_V1, isProjectFiniteActionIdV1, TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1, TEST_INBOX_CODE_READ_ACTION_ID_V1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
 export { PROJECT_FINITE_ACTION_RPC_METHODS_V1 } from './projectActionIdsV1.js';
 export { PROJECT_ACTION_IDS_V1, isProjectActionIdV1, isProjectWorkspaceSyncPreparationActionV1, type ProjectActionIdV1 } from './projectActionIdsV1.js';
 export { ProjectWorkerNoAcceptanceFailureDetailsV1Schema, readProjectWorkerNoAcceptanceFailureV1,
@@ -115,14 +117,15 @@ export type ProjectPrepareInputV1 = z.infer<typeof ProjectPrepareInputV1Schema>;
 import { isProjectSetupTrustRequestV1 } from './presentUserApprovalAuthority.js';
 export { isProjectSetupTrustRequestV1 };
 
-/** The retained producer, not caller-provided effect facts, supplies remembered-consent review. */
+/** Read the matching producer's held review or typed refusal. */
 export function readProjectSetupTrustRequestOperationV1(input: ProjectPrepareInputV1, response: unknown): ActionOperationSnapshotV1 | null {
   const parsed = ActionOperationGetV1ResponseSchema.safeParse(response);
   if (!parsed.success || parsed.data.kind !== 'found') return null;
   const operation = parsed.data.operation;
   const target = operation.domainRef;
   return operation.operationId === input.heldOperationId && canRetainProjectSetupReviewV1(operation.actionId)
-    && (operation.state === 'accepted' || operation.state === 'running') && operation.setupReview
+    && ((operation.state === 'accepted' || operation.state === 'running') && operation.setupReview
+      || operation.state === 'failed' && operation.error)
     && target?.kind === 'projectCommand' && target.sourceWorkspace !== undefined
     && target.serverId === input.workspace.serverId && target.machineId === input.workspace.machineId
     && operation.scope.machineId === target.machineId && target.workspaceRefId === input.workspace.workspaceId
@@ -145,23 +148,24 @@ export type ProjectPagesListInputV1 = z.infer<typeof ProjectPagesListInputV1Sche
 export const ProjectPagesListOutputV1Schema = lazyZodSchema(() => z.strictObject({ pages: z.array(ProjectPageDescriptorV1Schema) }));
 export type ProjectPagesListOutputV1 = z.infer<typeof ProjectPagesListOutputV1Schema>;
 const projectComputeExecEnvSchema = ProjectComputeExecEnvV1Schema;
-const projectScriptSelectionSchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('named'), name: nonempty }),
-  z.strictObject({ kind: z.literal('native'), source: ProjectNativeRefV1Schema }),
-]));
+const testInboxAddressInput = lazyZodSchema(() => z.strictObject({}));
+export const TestInboxCodeReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+  projectService: z.strictObject({ ...WorkspaceAddressV1Schema.shape, serviceId: nonempty }),
+  address: z.email(),
+  pattern: z.optional(nonempty),
+}));
+export type TestInboxCodeReadInputV1 = z.infer<typeof TestInboxCodeReadInputV1Schema>;
+const testInboxAddressOutput = lazyZodSchema(() => z.strictObject({ address: z.email() }));
+const testInboxCodeOutput = lazyZodSchema(() => z.strictObject({ code: nonempty }));
+
 export const PROJECT_ACTION_INPUT_SCHEMAS_V1 = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: testInboxAddressInput,
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: TestInboxCodeReadInputV1Schema,
   'projects.pages.list': ProjectPagesListInputV1Schema,
   'projects.trust.list': lazyZodSchema(() => z.strictObject({ project: z.optional(QualifiedProjectTrustProjectV1Schema) })),
-  'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema,
-    expectedRevision: z.number().check(z.int(), z.nonnegative()), expectedEffectDigest: nonempty })),
+  'projects.trust.revoke': ProjectTrustRevocationInputV1Schema,
   'projects.prepare': ProjectPrepareInputV1Schema,
-  'projects.script.run': lazyZodSchema(() => z.strictObject({
-    workspace,
-    selection: projectScriptSelectionSchema,
-    choice: z.optional(ProjectExecutionChoiceV1Schema), expectedEffectDigest: z.optional(nonempty),
-    memoryDemand: z.optional(ProjectMemoryDemandV1Schema),
-    successExitCodes: z.optional(CommandSuccessExitCodesV1Schema),
-  })),
+  'projects.script.run': ProjectScriptRunInputV1Schema,
   'projects.compute.exec': lazyZodSchema(() => z.strictObject({
     workspace, executable: nonempty, argv: z.array(z.string()), cwd: nonempty,
     env: z.optional(projectComputeExecEnvSchema),
@@ -191,7 +195,7 @@ function checkPlacementMutualExclusivity(
 const ProjectScriptRunCliInputV1Schema = lazyZodSchema(() => z.strictObject({
   workspace: z.optional(workspace),
   name: z.optional(nonempty),
-  selection: z.optional(projectScriptSelectionSchema),
+  selection: z.optional(ProjectScriptSelectionV1Schema),
   on: z.optional(nonempty),
   pool: z.optional(nonempty),
   choice: z.optional(ProjectExecutionChoiceV1Schema),
@@ -273,13 +277,11 @@ function bindProjectComputeExecCliInput(raw: unknown, context: ActionCliBindCont
   return result;
 }
 export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
+    [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: typeof testInboxAddressOutput;
+    [TEST_INBOX_CODE_READ_ACTION_ID_V1]: typeof testInboxCodeOutput;
     'projects.pages.list': typeof ProjectPagesListOutputV1Schema;
     'projects.trust.list': z.ZodMiniObject<{
-        trust: z.ZodMiniArray<z.ZodMiniObject<{
-            project: typeof QualifiedProjectTrustProjectV1Schema;
-            revision: z.ZodMiniNumber<number>;
-            value: typeof ProjectTrustValueV1Schema;
-        }, z.core.$strict>>;
+        trust: z.ZodMiniArray<typeof ProjectTrustRevocationListRowV1Schema>;
     }, z.core.$strict>;
     'projects.trust.revoke': z.ZodMiniObject<{
         project: typeof QualifiedProjectTrustProjectV1Schema;
@@ -289,10 +291,10 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
     'projects.script.run': typeof ProjectComputeExecResultV1Schema;
     'projects.compute.exec': typeof ProjectComputeExecResultV1Schema;
 }> = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: testInboxAddressOutput,
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: testInboxCodeOutput,
   'projects.pages.list': ProjectPagesListOutputV1Schema,
-  'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(z.strictObject({
-    project: QualifiedProjectTrustProjectV1Schema, revision: z.number().check(z.int(), z.nonnegative()), value: ProjectTrustValueV1Schema,
-  })) })),
+  'projects.trust.list': lazyZodSchema(() => z.strictObject({ trust: z.array(ProjectTrustRevocationListRowV1Schema) })),
   'projects.trust.revoke': lazyZodSchema(() => z.strictObject({ project: QualifiedProjectTrustProjectV1Schema, status: z.enum(['removed', 'notFound', 'conflict', 'refused']) })),
   'projects.prepare': ProjectPrepareResultV1Schema,
   // Deferred: this family can load while the completion schemas below that result are still initializing.
@@ -302,9 +304,11 @@ export const PROJECT_ACTION_OUTPUT_SCHEMAS_V1: Readonly<{
 
 // What a person reads in Settings, approvals and the form. Agents read `description`.
 const PROJECT_ACTION_COPY = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: ['Create test inbox address', 'Create a fresh email address for one test attempt.'],
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: ['Read test inbox code', 'Wait for the latest message for this address in the exact Project test mailbox. Bind the code in a deterministic Workflow step.'],
   'projects.pages.list': ['List project pages', 'See the pages available for this project on this device.'],
   'projects.trust.list': ['List trusted projects', 'See which projects you have allowed to run their setup on your machines.'],
-  'projects.trust.revoke': ['Stop trusting a project', 'Take back a project\'s permission to run its setup. It asks again next time.'],
+  'projects.trust.revoke': ['Stop trusting a project', 'Remove your saved setup approval and all Workflow approvals for a project, including earlier versions. It asks again next time.'],
   'projects.prepare': ['Set up a project', 'Run a project\'s setup on a machine, so it is ready to work in.'],
   'projects.script.run': ['Run a project script', 'Run one of the scripts a project declares, on a machine you choose.'],
   'projects.compute.exec': ['Run a command in a project', 'Run a command you give in a project\'s folder on a machine.'],
@@ -312,6 +316,12 @@ const PROJECT_ACTION_COPY = {
 
 // Forms and approval review share these operands; schemas alone do not publish review fields.
 const PROJECT_ACTION_INPUT_FIELDS = {
+  [TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1]: [],
+  [TEST_INBOX_CODE_READ_ACTION_ID_V1]: [
+    { path: 'projectService', title: 'Project service', widget: 'json', required: true },
+    { path: 'address', title: 'Recipient address', widget: 'text', required: true },
+    { path: 'pattern', title: 'Code pattern', widget: 'text' },
+  ],
   'projects.pages.list': [
     { path: 'workspaceRefId', title: 'Checkout', widget: 'text', required: true },
     { path: 'serverId', title: 'Home', widget: 'text', required: true },
@@ -321,8 +331,8 @@ const PROJECT_ACTION_INPUT_FIELDS = {
   ],
   'projects.trust.revoke': [
     { path: 'project', title: 'Project', widget: 'json', required: true },
-    { path: 'expectedRevision', title: 'Reviewed revision', widget: 'number', required: true },
-    { path: 'expectedEffectDigest', title: 'Reviewed setup effect', widget: 'text', required: true },
+    { path: 'expectedRevision', title: 'Reviewed revision', widget: 'number' },
+    { path: 'expectedEffectDigest', title: 'Reviewed setup effect', widget: 'text' },
   ],
   'projects.prepare': [
     { path: 'workspace', title: 'Checkout', widget: 'json', required: true },
@@ -390,7 +400,9 @@ function formatProjectCommandApprovalSummary(
   });
 }
 
-function row<const Id extends ProjectActionIdV1>(id: Id) {
+type ProjectCommandFamilyId = Exclude<ProjectActionIdV1, typeof TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 | typeof TEST_INBOX_CODE_READ_ACTION_ID_V1>;
+
+function row<const Id extends ProjectCommandFamilyId>(id: Id) {
   const clientRead = id === 'projects.pages.list';
   const read = id === 'projects.trust.list' || clientRead;
   return {
@@ -459,7 +471,7 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
       : id === 'projects.prepare'
       ? 'Prepare the exact Project checkout. Request consentScope untilChanged with heldOperationId and expectedEffectDigest to ask a present person to remember the retained setup effect until it changes. A person must approve through the ordinary approval flow; an agent cannot grant or approve its own setup trust. Approval rechecks the retained target review and uses the approving Account Trust writer. Ordinary preparation and one-time consent follow the projects.prepare approval policy; a waiver writes no remembered trust.'
       : PROJECT_ACTION_COPY[id][1],
-    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : id === 'projects.trust.revoke' ? 'write' : 'external', changesAccount: id === 'projects.compute.exec'
+    safety: read ? 'safe' : 'danger', sideEffectClass: read ? 'read' : id === 'projects.trust.revoke' ? 'write' : 'external', changesAccount: id === 'projects.compute.exec' || id === 'projects.script.run'
       ? (input: unknown) => readRecord(input).environmentBindings !== undefined : id === 'projects.trust.revoke',
     requiredAuthority: 'account_automation', executionPlacement: clientRead ? 'client' : id.startsWith('projects.trust.') ? 'account' : 'machine',
     placements: [], surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: !clientRead && !id.startsWith('projects.trust.') },
@@ -533,8 +545,32 @@ function row<const Id extends ProjectActionIdV1>(id: Id) {
     inputHints: { title: PROJECT_ACTION_COPY[id][0], description: PROJECT_ACTION_COPY[id][1], fields: PROJECT_ACTION_INPUT_FIELDS[id] },
   } satisfies PreNormalizedActionSpec;
 }
+function testInboxRow<const Id extends typeof TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 | typeof TEST_INBOX_CODE_READ_ACTION_ID_V1>(id: Id) {
+  const read = id === TEST_INBOX_CODE_READ_ACTION_ID_V1;
+  return {
+    id,
+    title: PROJECT_ACTION_COPY[id][0],
+    description: PROJECT_ACTION_COPY[id][1],
+    approval: { result: 'required' },
+    originalExecution: { accountRoot: 'allowed', ...(read ? { machineAdmission: 'requester_use' as const } : {}) },
+    safety: 'safe', sideEffectClass: 'read', returnsContent: read ? 'files' : 'none',
+    requiredAuthority: 'account_automation',
+    executionPlacement: read ? 'machine' : 'account', placements: [],
+    surfaces: { ui: false, voice: false, agent: true, mcp: !read, cli: true, rpc: read },
+    bindings: read ? { rpcMethod: RPC_METHODS.DAEMON_TEST_INBOX_CODE_READ } : { mcpToolName: id.replaceAll('.', '_') },
+    cli: { acceptsServerId: true, commands: [{ path: ['project', 'test-inbox', read ? 'code' : 'address'], visibility: 'canonical' }] },
+    inputSchema: PROJECT_ACTION_INPUT_SCHEMAS_V1[id], outputSchema: PROJECT_ACTION_OUTPUT_SCHEMAS_V1[id],
+    inputHints: { title: PROJECT_ACTION_COPY[id][0], description: PROJECT_ACTION_COPY[id][1], fields: PROJECT_ACTION_INPUT_FIELDS[id] },
+    ...(read ? {
+      invocationServerIdForInput: actionInputServerId(TestInboxCodeReadInputV1Schema, input => input.projectService.serverId),
+      projectObservationOutput: redactObservationInputPaths('code'),
+    } : {}),
+  } satisfies PreNormalizedActionSpec;
+}
+
 function createProjectActionSpecsV1() {
-  return PROJECT_ACTION_IDS_V1.map(id => row(id));
+  return PROJECT_ACTION_IDS_V1.map(id => id === TEST_INBOX_ADDRESS_CREATE_ACTION_ID_V1 || id === TEST_INBOX_CODE_READ_ACTION_ID_V1
+    ? testInboxRow(id) : row(id));
 }
 
 export const PROJECT_ACTION_SPECS_V1: ReturnType<typeof createProjectActionSpecsV1> = lazyActionSpecArray(createProjectActionSpecsV1);

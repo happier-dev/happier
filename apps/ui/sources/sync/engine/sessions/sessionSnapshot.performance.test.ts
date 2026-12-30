@@ -549,9 +549,9 @@ it('opens current request identity after a cache-only socket advances an observe
         fetchSessions() {}, hydrateSessionById() {}, applyMessages() {}, onSessionVisible() {},
         isSessionMessagesLoaded: () => false, getSessionMaterializedMaxSeq: () => 0,
         markSessionMaterializedMaxSeq() {}, onMessageGapDetected() {}, assumeUsers: async () => {},
-        applyTodoSocketUpdates: async () => {}, invalidateMachines() {}, invalidateSessions() {},
+        invalidateMachines() {}, invalidateSessions() {},
         invalidateArtifacts() {}, invalidateFriends() {}, invalidateFeed() {},
-        invalidateAutomations() {}, invalidateTodos() {}, log: { log() {} },
+        invalidateAutomations() {}, log: { log() {} },
     });
     await vi.advanceTimersByTimeAsync(loadSyncTuning().activityUpdateDebounceMs);
     vi.useRealTimers();

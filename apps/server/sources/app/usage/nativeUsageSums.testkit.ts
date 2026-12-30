@@ -5,6 +5,7 @@ import { createUsageEventRetentionRule } from '@/app/retention/rules/usageEventR
 import { UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema, type UsageAnalyticsQueryRequest } from '@happier-dev/protocol';
 import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db } from '@/storage/db';
+import { settleUsageCount } from './counted/usageCount';
 import { ingestNativeUsageEvents, ingestUsageEvent } from './ingestUsageEvent';
 import { readNativeUsageImportCoverage } from './query/readNativeUsageImportCoverage';
 import { startUsageAnalyticsBatch } from './query/queryUsageAnalyticsBatch';
@@ -106,6 +107,7 @@ async function reportFromSession(accountId: string, sessionId: string, { subject
 const readRows = (accountId: string) => db.usageEvent.findMany({ where: { accountId }, orderBy: { id: 'asc' } });
 
 async function readPage(accountId: string, request: Partial<UsageAnalyticsQueryRequest> = {}) {
+    await settleUsageCount(accountId);
     const { contributions: _contributions, generatedAtMs: _generatedAtMs, ...page } = await queryUsageAnalytics(accountId,
         UsageAnalyticsQueryRequestSchema.parse({ breakdowns: ['model', 'project', 'agent', 'source'], includeInsights: true, includeActivity: true,
             includeLeaders: true, includeModelTimeline: true, activityResolution: 'both', ...request })) as
@@ -342,6 +344,7 @@ export function registerNativeUsageSumTests(): void {
             expect(await readRows(accountId)).toHaveLength(3);
             // Two people share one running read, another reads by itself.
             const query = UsageAnalyticsQueryRequestSchema.parse({ granularity: 'day' });
+            await settleUsageCount(accountId);
             const start = () => startUsageAnalyticsBatch(accountId, { queries: [query], includeContributions: false }, [query], () => false).result;
             const answers = await Promise.all([start(), start()]);
             for (const { results } of answers) expect(results).toMatchObject([{ value: { totals: { eventCount: 2, tokens: { total: 200 } } } }]);

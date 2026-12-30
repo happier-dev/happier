@@ -2,6 +2,8 @@ import React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import renderer, { act } from 'react-test-renderer';
 
+import { CONTEXT_USAGE_WARN_THRESHOLD_PCT } from '@/components/instrument/gauge/gaugeMath';
+
 import { GoalUsageMetadata } from './GoalUsageMetadata';
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
@@ -111,15 +113,17 @@ describe('GoalUsageMetadata', () => {
     });
 
     it('escalates the meter tone toward danger as consumed fill approaches the budget', () => {
-        const belowWarning = render({ ...base, tokensUsed: 890, tokenBudget: 1000 });
+        const tokenBudget = 1000;
+        const warningTokens = tokenBudget * CONTEXT_USAGE_WARN_THRESHOLD_PCT / 100;
+        const belowWarning = render({ ...base, tokensUsed: warningTokens - 1, tokenBudget });
         expect(belowWarning.root.findByProps({ testID: 'session-goal-budget-meter' }).props.tone).toBe('neutral');
         act(() => belowWarning.unmount());
 
-        const warn = render({ ...base, tokensUsed: 900, tokenBudget: 1000 });
+        const warn = render({ ...base, tokensUsed: warningTokens, tokenBudget });
         expect(warn.root.findByProps({ testID: 'session-goal-budget-meter' }).props.tone).toBe('warning');
         act(() => warn.unmount());
 
-        const danger = render({ ...base, tokensUsed: 1200, tokenBudget: 1000 });
+        const danger = render({ ...base, tokensUsed: 1200, tokenBudget });
         const dangerMeter = danger.root.findByProps({ testID: 'session-goal-budget-meter' });
         expect(dangerMeter.props.tone).toBe('danger');
         // Over-budget fill is clamped by MeterBar to 1; the passed fraction is >= 1.

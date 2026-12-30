@@ -1,9 +1,11 @@
 import { homeGovernancePolicyProjectionFixture, homeGovernanceProjectionFixture } from '@/dev/testkit/fixtures/homeGovernanceFixtures';
-import '@/sync/domains/state/storage';
+import { storage } from '@/sync/domains/state/storage';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
 import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -341,6 +343,24 @@ describe('createHomeDomainActionExecutorForScope', () => {
             ...(status === 409 ? {} : { effectAttempted: false }) });
     });
 
+    it('retires an absent archived Session only from the addressed Home', async () => {
+        const { scope } = await scopeForNewHome('https://archived-delete.example');
+        const other = await homes.addHome({ serverUrl: 'https://other-delete.example', name: 'Other', accountId: 'other', active: false });
+        const row = createSessionListRenderableSessionFixture({ id: 'archived-session', active: false, archivedAt: 1 });
+        for (const serverId of [scope.serverId, other]) {
+            storage.getState().applyServerScopedSessionListRows(serverId, [row], { source: 'ordinary', mode: 'replace' });
+        }
+        runtimeFetchMock.mockResolvedValue(jsonResponse({ error: 'Session not found or not owned by user' }, 404));
+
+        const result = await createHomeDomainActionExecutorForScope(scope)({
+            actionId: 'session.delete', input: { sessionId: row.id }, context: {},
+        });
+
+        expect(result).toMatchObject({ ok: false, errorCode: 'session_absent' });
+        expect(storage.getState().sessionListRowsByServerId[scope.serverId]?.[row.id]).toBeUndefined();
+        expect(storage.getState().sessionListRowsByServerId[other]?.[row.id]).toBeDefined();
+    });
+
     it('settles a confirmed transaction rollback as a typed failure instead of an unknown mutation outcome', async () => {
         const { scope } = await scopeForNewHome('https://delete-rollback.example');
         runtimeFetchMock.mockResolvedValue(jsonResponse({
@@ -360,9 +380,17 @@ describe('createHomeDomainActionExecutorForScope', () => {
                 errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 },
         });
     });
-    it('carries a family intent to the path its Action row declares', async () => {
+    it('reads current Home defaults through the governance Action', async () => {
         const { scope } = await scopeForNewHome('https://home-a.example');
-        runtimeFetchMock.mockResolvedValue(jsonResponse(projection(), 200));
+        const legacy = projection();
+        const current = { ...legacy, policy: { ...legacy.policy,
+            sessionDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 21 } } },
+        } };
+        runtimeFetchMock.mockImplementation(async request => jsonResponse(
+            new Headers(request.init?.headers).get('accept') === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1
+                ? current : legacy,
+            200,
+        ));
 
         const execute = createHomeDomainActionExecutorForScope(scope);
         const result = await execute({
@@ -371,7 +399,7 @@ describe('createHomeDomainActionExecutorForScope', () => {
             context: { surface: 'ui', authority: 'present_user' } as never,
         });
 
-        expect(result).toEqual(projection());
+        expect(result).toEqual(current);
         expect(String(runtimeFetchMock.mock.calls[0]?.[0]?.url))
             .toBe('https://home-a.example/v1/home/governance/get');
     });
@@ -441,6 +469,25 @@ describe('createHomeDomainActionExecutorForScope', () => {
             errorCode: 'home_unreachable',
             error: 'home_unreachable',
         });
+    });
+
+    it.each([
+        { answer: () => new Response(new ReadableStream({ start(controller) {
+            controller.error(new TypeError('response stream closed'));
+        } })), code: 'outcome_unknown' },
+        { answer: () => new Response('{'), code: 'home_invalid' },
+    ])('distinguishes a truncated write response from invalid JSON: $code', async ({ answer, code }) => {
+        const { scope } = await scopeForNewHome('https://write-answer.example');
+        runtimeFetchMock.mockResolvedValue(answer());
+
+        await expect(createHomeDomainActionExecutorForScope(scope)({
+            actionId: 'identity.githubApps.create',
+            input: {
+                owner: { kind: 'home' }, githubHost: 'https://github.com', githubAppId: '44',
+                githubClientId: 'Iv1.client', secrets: { privateKey: 'fixture' },
+            },
+            context: { surface: 'ui', authority: 'present_user' },
+        })).resolves.toMatchObject({ ok: false, errorCode: code });
     });
 
     it('reports a Home denial as a typed Action failure instead of throwing', async () => {
@@ -574,6 +621,22 @@ describe('createHomeDomainActionExecutorForScope', () => {
 });
 
 describe('Home domain contributed-family failure decoding', () => {
+    it('preserves the typed provider refusal for preset Save only', () => {
+        const code = 'provider_unavailable';
+        const reason = { available: false, code, status: 'Install Dev Containers CLI to use a devcontainer.json configuration.' };
+        const details = { name: 'PluginError', code, details: reason };
+        for (const actionId of ['machines.presets.create', 'machines.presets.update'] as const) {
+            expect(homeDomainFailureFromActionFailure({ errorCode: code, details }, actionId)).toMatchObject({ code, details });
+        }
+        expect(homeDomainFailureFromActionFailure({ errorCode: code, details }, 'machines.presets.archive')).not.toHaveProperty('details');
+        expect(homeDomainFailureFromActionFailure({ errorCode: code, details: { ...details, details: { ...reason, code: 'other' } } }, 'machines.presets.create')).not.toHaveProperty('details');
+    });
+
+    it('carries the preset Archive share refusal to the scoped mutation surface', () => {
+        const details = { actionId: 'machines.presets.archive', resourceId: 'preset' };
+        expect(homeDomainFailureFromActionFailure({ errorCode: 'share_record_unavailable', details }, 'machines.presets.archive'))
+            .toMatchObject({ code: 'share_record_unavailable', details });
+    });
     it('preserves the Machine availability cause and remedy only for target unavailability', () => {
         const details = { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' };
         expect(homeDomainFailureFromActionFailure({ errorCode: 'target_unavailable', details }))

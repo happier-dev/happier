@@ -172,31 +172,34 @@ export const ValueRefRowsEditor = React.memo(function ValueRefRowsEditor(
   );
 
   const openRowModal = React.useCallback(
-    (key: string | null, valueRef: ValueRefV1) => {
+    (originalKey: string | null, valueRef: ValueRefV1, pendingName?: string) => {
       Modal.show({
         component: ValueRefEditorModal,
         props: {
           kind: props.kind,
-          initialKey: key ?? '',
+          initialKey: pendingName ?? originalKey ?? '',
           lockKey: props.declaredNames === true,
           initialValueRef: valueRef,
           secrets: props.secrets,
           ...(props.scope === undefined ? {} : { scope: props.scope }),
           onDelete:
-            key === null || props.declaredNames === true
+            originalKey === null || props.declaredNames === true
               ? null
               : () => {
-                  editor.removeEntry(key);
+                  editor.removeEntry(originalKey);
                 },
           onSubmit: ({ key: nextKey, valueRef: nextValueRef }) => {
-            const result = editor.submitEntry(key, nextKey, nextValueRef);
-            if (!result.ok)
+            const result = editor.submitEntry(originalKey, nextKey, nextValueRef);
+            if (!result.ok) {
               Modal.alert(
                 t('common.error'),
                 result.error === 'duplicate_key'
                   ? t('capabilities.valueRows.duplicateName')
                   : t('errors.operationFailed'),
               );
+            } else if (pendingName !== undefined) {
+              setPendingRow(false);
+            }
             return result.ok;
           },
         },
@@ -335,10 +338,7 @@ export const ValueRefRowsEditor = React.memo(function ValueRefRowsEditor(
             return result;
           }}
           onRemove={() => setPendingRow(false)}
-          onEditInModal={() => {
-            setPendingRow(false);
-            openRowModal(null, { t: 'literal', v: '' });
-          }}
+          onEditInModal={(name) => openRowModal(null, { t: 'literal', v: '' }, name)}
         />
       ) : null}
       {readOnly || props.declaredNames === true || props.addLabel === undefined ? null : (
@@ -388,7 +388,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
     commitOnChange?: boolean;
     onSubmit: (key: string, valueRef: ValueRefV1) => SubmitResult;
     onRemove: () => void;
-    onEditInModal: () => void;
+    onEditInModal: (name: string) => void;
   }>,
 ) {
   const { theme } = useUnistyles();
@@ -655,7 +655,7 @@ const ValueRefInlineRow = React.memo(function ValueRefInlineRow(
             onSelect={(id) => {
               setMenuOpen(false);
               if (id === 'remove') props.onRemove();
-              else props.onEditInModal();
+              else props.onEditInModal(name);
             }}
             placement="bottom"
             popoverAnchorAlign="end"

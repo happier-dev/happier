@@ -4,6 +4,7 @@ import * as React from 'react';
 import type { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
 
+import { SessionWorkUsedInHead } from '@/components/sessions/stayInCharge/SessionWorkUsedInHead';
 import { SessionHeaderActionMenu } from '@/components/sessions/actions/SessionHeaderActionMenu';
 import { resolvePluginSessionHeaderActionPresentations } from '@/components/sessions/actions/pluginHeaderActions';
 import { SessionHeaderIconWithCount } from '@/components/sessions/actions/SessionHeaderIconWithCount';
@@ -100,7 +101,12 @@ export type SessionViewHeaderLiveStatusSource = Readonly<{
 export function resolveSessionViewHeaderLiveStatus(
     session: Session,
     managedWakeProjection: ResolveSessionViewHeaderPropsInput['managedWakeProjection'],
-): Readonly<{ botFace: SessionBotFaceFacts | null; botActivity: BotActivity | undefined; isConnected: boolean }> {
+): Readonly<{
+    botFace: SessionBotFaceFacts | null;
+    botActivity: BotActivity | undefined;
+    isConnected: boolean;
+    turnRetry: ReturnType<typeof getSessionStatus>['turnRetry'];
+}> {
     const nowMs = Date.now();
     const botFace = readSessionBotFaceFacts(session, session.serverId ?? null);
     const status = getSessionStatus(session, nowMs, { managedWakeProjection });
@@ -108,6 +114,7 @@ export function resolveSessionViewHeaderLiveStatus(
         botFace,
         botActivity: botFace ? readBotActivity(session, nowMs, status) : undefined,
         isConnected: status.isConnected,
+        turnRetry: status.turnRetry,
     };
 }
 
@@ -134,7 +141,6 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     mobileTerminalTabAvailable?: boolean;
     /** Browser is a destination of this Session on this device (desktop/web with Browser enabled). */
     browserMenuEntryAvailable?: boolean;
-    sessionAutomationsEnabledCount: number;
     sessionExecutionRunsSupported: boolean;
     showAutomations: boolean;
     shouldShowSubagentsButton: boolean;
@@ -144,6 +150,8 @@ type ResolveSessionViewHeaderPropsInput = Readonly<{
     navigateWithBlurOnWeb: (action: () => void) => void;
     handleHeaderExtraItemSelect: NonNullable<React.ComponentProps<typeof SessionHeaderActionMenu>['onSelectExtraItem']>;
     headerMenuExtraItems?: ReadonlyArray<DropdownMenuItem>;
+    /** Shows Work, for the job's amount in the head. */
+    openWork?: () => void;
     collaborationHeader?: Readonly<{
         target: SessionAddress;
     }>;
@@ -270,7 +278,6 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         ownerMetadata,
         input.currentMachineId,
     );
-    const badgeLabel = input.sessionAutomationsEnabledCount > 99 ? '99+' : String(input.sessionAutomationsEnabledCount);
     const title = getSessionName(session);
     const fallbackSubtitle = ownerMetadata?.path
         ? formatSessionPath(ownerMetadata.path, ownerMetadata.homeDir)
@@ -309,9 +316,12 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         controllerName ?? (machineName && machineName !== placeSubtitle && !machinePower.word.includes(machineName) ? machineName : undefined),
     ].filter((part): part is string => typeof part === 'string' && part.length > 0);
     const avatarId = getSessionAvatarId(session);
-    const { botFace, botActivity, isConnected } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
+    const { botFace, botActivity, isConnected, turnRetry } = resolveSessionViewHeaderLiveStatus(session, input.managedWakeProjection);
     const externalRuntime = input.externalSessionRuntime;
-    const cloudOffline = (externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected);
+    // A Home-hosted turn can read its vendor independently of the Session's control connection.
+    const cloudOffline = session.runtimePlacement?.kind === 'home'
+        ? turnRetry?.reason === 'server_error' || turnRetry?.reason === 'connection_failed'
+        : externalRuntime ? externalRuntime.controlConnectivity === 'offline' : !isConnected;
     const cloudAcceptsInputInVendor = externalRuntime?.externalAgent.state === 'waiting'
         || (session.lastRuntimeIssue?.agentTurnId === session.latestTurnId
             && session.lastRuntimeIssue?.failureCause?.providerErrorCode === 'approval_context_unavailable');
@@ -439,7 +449,8 @@ export function resolveSessionViewHeaderProps(input: ResolveSessionViewHeaderPro
         pluginHeaderActionPlacement: pluginHeaderActionPlacement,
         collaborationHeader: input.collaborationHeader,
         destinationsInMenu: destinationsInMenu,
-        beforeMenu: destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} /> : null,
+        beforeMenu: destinationsInMenu ? <SessionHeaderInfoButton onPress={openSessionInfo} />
+            : input.openWork && session.owner === undefined ? <SessionWorkUsedInHead onOpenWork={input.openWork} /> : null,
     };
     const next: SessionViewHeaderProps = {
         title,

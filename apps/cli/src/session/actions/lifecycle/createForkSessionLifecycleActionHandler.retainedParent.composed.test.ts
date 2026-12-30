@@ -269,11 +269,19 @@ describe('forking a Session written before two recovery-key replacements, throug
     });
   });
 
-  it('keeps a committed Replay child when launch is cancelled and reuses it on retry', async () => {
+  it('reuses a committed latest Replay child and only copies visuals from its original cutoff', async () => {
     await withTempDir('replay-fork-committed-', async dir => {
       const f = await pairedMachine(dir);
-      await f.store({ id: 'retained', writer: f.original, title: 'Source',
-        turns: [['user', 'Retained question'], ['agent', 'Retained answer']] });
+      const parentCtx = await f.store({ id: 'retained', writer: f.original, title: 'Source',
+        turns: [['user', 'Retained question'], ...visualTurns(configuration.activeServerId, 'retained', 'original-visual')] });
+      const visualRecord = (itemId: string) => ({
+        id: `${itemId}-record`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: itemId },
+        content: sealSessionStoredContent({ mode: 'e2ee', ctx: parentCtx, payload: visualItem }), revision: REPLACED_HOME_RECORD_REVISION,
+        createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z',
+      });
+      const records = new Map([['original-visual', visualRecord('original-visual')]]);
+      f.home.state.sessionRecords.set('retained', records);
+      f.home.state.features = { sessions: { enabled: true, board: { enabled: true } } };
       f.home.state.creation = 'commit';
 
       const request = { v: 1, parentSessionId: 'retained', forkPoint: { type: 'latest' },
@@ -289,10 +297,38 @@ describe('forking a Session written before two recovery-key replacements, throug
         .resolves.toMatchObject({ ok: false, errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED });
       const childId = f.launch.mock.calls[0]?.[0].existingSessionId;
       if (!childId) throw new Error('Expected the launch to identify the committed Replay child');
-      expect(f.home.state.sessions.get(childId)?.archivedAt).toBeNull();
+      const readChild = () => {
+        const row = f.home.state.sessions.get(childId);
+        if (!row) throw new Error('Expected the child to remain committed');
+        return tryDecryptSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee', rawSession: row });
+      };
+      expect(readChild()?.history?.forkV1).toMatchObject({ parentSessionId: 'retained', parentCutoffSeqInclusive: 3 });
+      expect(readChild()?.history?.forkV1?.visualCopies).toBeUndefined();
+      expect(f.home.state.importedTranscript.get(childId)).toBeUndefined();
+
+      const parent = f.home.state.sessions.get('retained');
+      const parentMessages = f.home.state.messages.get('retained');
+      if (!parent || !parentMessages) throw new Error('Expected the Home to retain the parent');
+      const laterRows = visualTurns(configuration.activeServerId, 'retained', 'later-visual').map(([role, content], index) => ({
+        seq: parent.seq + index + 1, createdAt: 13 + index, messageRole: role,
+        content: sealSessionStoredContent({ mode: 'e2ee', ctx: parentCtx, payload: { role, content } }),
+      }));
+      f.home.state.messages.set('retained', [...parentMessages, ...laterRows]);
+      f.home.state.sessions.set('retained', { ...parent, seq: parent.seq + laterRows.length });
+      records.set('later-visual', visualRecord('later-visual'));
 
       await expect(f.forkAction(request, {})).resolves.toEqual({ ok: true, childSessionId: childId });
       expect([...f.home.state.sessions.keys()]).toEqual(['retained', childId]);
+      expect(readChild()?.history?.forkV1).toMatchObject({
+        parentSessionId: 'retained', parentCutoffSeqInclusive: 3,
+        visualCopies: [expect.objectContaining({ status: 'copied', originItemId: 'original-visual' })],
+      });
+      expect(f.home.state.sessionRecords.get(childId)?.size).toBe(1);
+      const imported = f.home.state.importedTranscript.get(childId) ?? [];
+      expect(imported).toHaveLength(2);
+      for (const row of imported) expect(row).toMatchObject({
+        surfaceItemReference: { references: [expect.objectContaining({ sourceItemId: 'original-visual' })] },
+      });
       expect(f.launch).toHaveBeenCalledTimes(2);
       expect(f.home.state.unexpected).toEqual([]);
     });
@@ -302,7 +338,15 @@ describe('forking a Session written before two recovery-key replacements, throug
     'handles a native Auggie fork refusal with strategy %s (ambiguous %s)', async (strategy, ambiguous) => {
       await withTempDir('acp-process-fork-', async dir => {
         const sourceId = '2ceb8af9-21f1-46c6-8ca0-482a757654c1';
-        const f = await pairedMachine(dir, { sourceId, ambiguous });
+        const childMetadataRequests: string[] = [];
+        const f = await pairedMachine(dir, { sourceId, ambiguous }, app => {
+          app.addHook('onRequest', async request => {
+            if (request.url.split('?')[0] === '/v2/sessions/created-1'
+              && (request.method === 'PATCH' || request.headers['x-happier-request-purpose'] === 'session-detail:session-replay')) {
+              childMetadataRequests.push(request.method);
+            }
+          });
+        });
         await f.store({ id: 'retained', writer: f.original, title: 'Source', nativeSourceId: sourceId,
           turns: [['user', 'Retained question'], ['agent', 'Retained answer']] });
         f.home.state.creation = 'commit';
@@ -316,7 +360,9 @@ describe('forking a Session written before two recovery-key replacements, throug
           expect(created && tryDecryptSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee',
             rawSession: created })?.history).toMatchObject({
             replaySeedV1: { sourceSessionId: 'retained', seedText: expect.stringContaining('Retained answer') },
+            forkV1: { visualCopies: [] },
           });
+          expect(childMetadataRequests.at(-1)).toBe('PATCH');
         } else {
           expect(outcome).toMatchObject({ ok: false,
             errorCode: ambiguous ? 'agent_session_error' : 'agent_session_fork_unavailable',
@@ -415,15 +461,22 @@ describe('forking a Session written before two recovery-key replacements, throug
     });
   });
 
-  // The whole replay fork through the lifecycle RPC, with a Home that commits the child: the canonical creator seeds the
-  // child's visual copies inside the fork's one history lease. A creator that seeds without that lease opens the
-  // retained parent to nothing, so the child would settle `forkV1.visualCopies: []` before the handler's leased seed
-  // runs, and the handler would then leave that settled empty seed in place.
-  it('creates the child and copies a retained parent visual on current custody, with one history read', async () => {
+  // The creator needs the fork's history lease to copy a visual from the retained parent.
+  it.each([true, false])('settles Replay visuals with one child detail read (visual present: %s)', async withVisual => {
     await withTempDir('rotated-fork-', async dir => {
-      const f = await pairedMachine(dir);
+      const childReplayReads: string[] = [];
+      const f = await pairedMachine(dir, undefined, app => {
+        app.addHook('onRequest', async request => {
+          const path = request.url.split('?')[0];
+          if (request.method === 'GET' && path.startsWith('/v2/sessions/created-')
+            && request.headers['x-happier-request-purpose'] === 'session-detail:session-replay') {
+            childReplayReads.push(path);
+          }
+        });
+      });
       const parentCtx = await f.store({ id: 'retained', writer: f.original, title: 'Retained title', turns: [
-        ['user', 'VISUAL_QUESTION'], ...visualTurns(configuration.activeServerId, 'retained', 'retained-visual'),
+        ['user', 'VISUAL_QUESTION'],
+        ...(withVisual ? visualTurns(configuration.activeServerId, 'retained', 'retained-visual') : []),
         ['agent', 'VISUAL_ANSWER'], ['user', 'AFTER_FORK_POINT'],
       ] });
       f.home.state.sessionRecords.set('retained', new Map([['retained-visual', { id: 'retained-record',
@@ -433,7 +486,7 @@ describe('forking a Session written before two recovery-key replacements, throug
       f.home.state.features = { sessions: { enabled: true, board: { enabled: true } } };
       f.home.state.creation = 'commit';
 
-      const forked = await f.fork('retained', 4);
+      const forked = await f.fork('retained', withVisual ? 4 : 2);
       expect(forked).toMatchObject({ outcome: { ok: true, childSessionId: expect.any(String) }, historyReads: 1 });
       const childSessionId = (forked.outcome as { childSessionId: string }).childSessionId;
 
@@ -442,6 +495,13 @@ describe('forking a Session written before two recovery-key replacements, throug
       const childMetadata = tryDecryptSessionOwnerMetadata({ credentials: f.credentials, accountEncryptionMode: 'e2ee',
         rawSession: { metadataLayoutVersion: 1, ownerMetadata: childRow?.ownerMetadata } });
       const visualCopies = childMetadata?.history?.forkV1?.visualCopies as readonly Readonly<{ itemId?: string }>[] | undefined;
+      expect(childReplayReads).toEqual([`/v2/sessions/${childSessionId}`]);
+      if (!withVisual) {
+        expect(visualCopies).toEqual([]);
+        expect(f.home.state.importedTranscript.get(childSessionId)).toBeUndefined();
+        expect(f.home.state.unexpected).toEqual([]);
+        return;
+      }
       expect(visualCopies).toEqual([expect.objectContaining({ status: 'copied', originSessionId: 'retained', originItemId: 'retained-visual' })]);
       const copiedItemId = visualCopies?.[0]?.itemId;
 

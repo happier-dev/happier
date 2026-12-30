@@ -167,8 +167,19 @@ a complete list of matches.
 
 Follows stay within one Home and require existing source access. Encrypted source
 material must be readable by the authorized device or machine doing the work.
-Following grants no access or keys.
-In 0.3 development, a Session on someone else's computer can't receive encrypted Follow updates, even with Full access.
+
+In 0.3 development, open an encrypted Session you own and use
+**Follow in another Session…** to select your guest Session on someone else’s
+computer in the same Home. The computer’s owner can read the Follow context
+delivered there. See [what the guest computer receives](/accounts/session-sharing#session-to-session-follow-context-03-development).
+
+Once the key is prepared, updates can resume after the guest daemon restarts on
+the same installation, even with the app closed. If the guest computer is offline,
+delivery waits for it to reconnect. With an older app or guest daemon, update it
+before retrying a waiting Follow. If Happier is still waiting for the key, or if
+you move the guest Session to a different installation, use **Retry** from a
+device that can unlock the source Session. Encrypted guest Follow requires a
+source Session with its own data key.
 
 For a session receiver, quiet delivery waits for its next turn; a wake still respects busy work, an explicit Stop, archive,
 machine availability and the autonomous check-in. Updates can wait while its

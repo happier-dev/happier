@@ -383,6 +383,8 @@ export type WorkspaceCheckoutCreationRequest = Readonly<{
     displayName: string;
     baseRef: string | null;
     branchMode: 'new' | 'existing';
+    /** For a new checkout at its default path, first try this name if its branch and folder are free. */
+    preferredDisplayName?: string;
 }>;
 
 export type WorkspaceCheckoutCreationResult = Readonly<{
@@ -409,12 +411,7 @@ export type WorkspaceCheckoutMaterializationResult = Readonly<{
     worktreeInclude?: Extract<ScmWorktreeCreateResponse, { success: true }>['worktreeInclude'];
 }>;
 
-export type WorkspaceCheckoutRealizationRequest = Readonly<{
-    kind: CreatableWorkspaceCheckoutKind;
-    sourcePath: string;
-    displayName: string;
-    baseRef: string | null;
-    branchMode: 'new' | 'existing';
+export type WorkspaceCheckoutRealizationRequest = WorkspaceCheckoutCreationRequest & Readonly<{
     targetPath: string | null;
 }>;
 
@@ -688,7 +685,10 @@ export type BackendRuntimeHandlers = Readonly<{
             input: BackendRuntimeHandlerInput<ScmBlameFileRequest>
         ) => Promise<ScmBlameFileResponse> | ScmBlameFileResponse;
         fileAtRevision?: (
-            input: BackendRuntimeHandlerInput<ScmFileAtRevisionRequest>
+            input: BackendRuntimeHandlerInput<ScmFileAtRevisionRequest> & Readonly<{
+                /** Host-selected demand for a pinned commit, using the active repository transport. */
+                fetchMissingCommit?: true;
+            }>
         ) => Promise<ScmFileAtRevisionResponse> | ScmFileAtRevisionResponse;
         diffCommit?: (
             input: BackendRuntimeHandlerInput<ScmDiffCommitRequest>
@@ -904,7 +904,7 @@ export type BackendRuntimeServices = Readonly<{
     runCommand(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Optional operation: a buffered-only host cannot silently satisfy a streamed read. */
     runCommandStreaming?(input: BackendCommandStreamInput): Promise<BackendCommandRunResult>;
-    /** Feed Git output to `git patch-id --stable` at the admitted workspace placement. */
+    /** Feed Git output to `git patch-id --verbatim` at the admitted workspace placement. */
     runGitPatchId?(input: BackendCommandRunInput): Promise<BackendCommandRunResult>;
     /** Host OS boundary: same-volume rename with no replacement, fenced to the reviewed source identity. */
     renamePathNoReplace?(input: Readonly<{ sourcePath: string; targetPath: string;
@@ -925,6 +925,7 @@ export {
     ScmBackendContributionSchema,
     createScmCapabilitiesFromBackendCapabilities,
     mapGitScmErrorCode,
+    readGitScmSshFailure,
     mapSaplingScmErrorCode,
     supportedCapability,
     unsupportedCapability,

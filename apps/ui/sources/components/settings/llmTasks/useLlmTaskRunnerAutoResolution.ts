@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { LlmTaskPermissionMode } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import type { LlmTaskIdV1, LlmTaskRunnerResolutionWireV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerSelection';
 
@@ -24,7 +25,7 @@ type Observation = Readonly<{ key: string; lifetime: ServerAccountScopeLifetime;
  * re-reads when the enabled Agents change.
  */
 export function useLlmTaskRunnerAutoResolution(params: Readonly<{
-    task: LlmTaskIdV1;
+    task: LlmTaskIdV1 | null;
     machineId: string | null;
     serverId: string | null;
     permissionMode: LlmTaskPermissionMode;
@@ -38,10 +39,10 @@ export function useLlmTaskRunnerAutoResolution(params: Readonly<{
     const key = JSON.stringify([params.task, params.machineId, params.serverId, params.permissionMode, params.sessionAgentTargetKey]);
     const [observation, setObservation] = React.useState<Observation | null>(null);
     const [checking, setChecking] = React.useState(false);
-    const active = params.enabled && params.machineId !== null && params.serverId !== null && lifetime !== null;
+    const active = params.enabled && params.task !== null && params.machineId !== null && params.serverId !== null && lifetime !== null;
 
     React.useEffect(() => {
-        if (!active || !params.machineId || !params.serverId || !lifetime) return;
+        if (!active || !params.task || !params.machineId || !params.serverId || !lifetime) return;
         const { machineId, serverId, task, permissionMode, sessionAgentTargetKey } = params;
         const abort = new AbortController();
         let account: Awaited<ReturnType<typeof captureLazyActionAccountContext>> | null = null;
@@ -51,9 +52,10 @@ export function useLlmTaskRunnerAutoResolution(params: Readonly<{
             try {
                 account = await captureLazyActionAccountContext(serverId, abort.signal);
                 if (abort.signal.aborted || !lifetime.isCurrent()) return;
-                resolution = await readLlmTaskRunnerResolutionForMachine(account, {
+                const result = await readLlmTaskRunnerResolutionForMachine(account, {
                     machineId, task, choice: { v: 1, mode: 'auto', permissionMode }, sessionAgentTargetKey, signal: abort.signal,
                 });
+                resolution = isActionExecuteFailure(result) ? null : result;
             } catch {
                 resolution = null;
             } finally {

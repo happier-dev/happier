@@ -8,10 +8,14 @@ import { KIMI_ACP_MANAGED_HOOK_FILES } from '../acp/managedHookFiles.js';
 import { createKimiWireSource } from '../acp/wireSource.js';
 import { projectKimiTerminalEvidence } from '../acp/failures.js';
 import { projectKimiChildTasks, resolveKimiAgentToolName } from '../acp/childTasks.js';
-import { KIMI_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
 import { KIMI_RENEWAL_SERVICE_ID, openKimiRenewedSignIn } from './renewedSignIn.js';
 import { KIMI_ACCESS_TOKEN_ENV, KIMI_ACCESS_TOKEN_EXPIRY_ENV } from '../../connectedAccounts/service.js';
 export { kimiExternalSessionsContribution } from '../externalSessions/contribution.js';
+
+// Kimi sends this as its own untagged chunk between native message IDs.
+function isKimiModelRetryNotice(text: string): boolean {
+  return /^\n\nModel request failed; retrying \(attempt [0-9]+\) \u00b7 in [0-9]+(?:\.[0-9]+)?s \u00b7 [^\r\n]+ \u00b7 [^\r\n]+\n\n$/.test(text);
+}
 
 const options: AgentAcpRuntimeOptions = {
   transport: {
@@ -50,6 +54,8 @@ const options: AgentAcpRuntimeOptions = {
     toolNameResolver: resolveKimiAgentToolName,
     sessionUpdates: {
       project: () => null,
+      isOutputNotice: isKimiModelRetryNotice,
+      isInterruptedOutputNotice: isKimiModelRetryNotice,
       projectTerminalEvidence: projectKimiTerminalEvidence,
       projectToolChildObservations: projectKimiChildTasks,
     },
@@ -80,7 +86,6 @@ function limitKimiTools({ configuration, launchEnvironment }: Pick<AgentSessionO
 }
 
 export const createKimiAgentRuntime: AgentRuntimeFactory = () => ({
-  surfaces: { terminal: KIMI_TERMINAL_CONTRIBUTION },
   sessions: { open: createAcpConversationOpener(async (request, context) => {
     const launchEnvironment = limitKimiTools(request);
     // Exec projects the selected home into the Agent's OS identity after the factory opens.

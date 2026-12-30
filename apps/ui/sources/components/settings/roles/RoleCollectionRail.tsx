@@ -12,6 +12,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { CollectionDraftRow, CollectionList } from '@/components/ui/lists/collection/CollectionList';
 import { roleDisplayName, type RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -102,27 +103,33 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
                 presentation="rail"
                 selectedRoleId={selectedRoleId}
                 onOpen={roleId => openRoleCollectionHref(router, roleRoute(roleId), selection.kind !== 'none', 'RoleCollectionRail.open')}
-                header={selection.kind === 'draft' ? (
-                <CollectionDraftRow
-                    rowRole="item"
-                    testID="settings.roles.rail.draft"
-                    titles={roleDraftTitle}
-                    placeholder={t('roles.settings.newRoleName')}
-                    mark={(
-                        <HappierCollectionListMark>
-                            {roleMark(DRAFT_ROLE_MARK, 20)}
-                        </HappierCollectionListMark>
-                    )}
-                />
+                header={selection.kind === 'draft' || catalog.readFailed ? (
+                    <>
+                        {selection.kind === 'draft' ? (
+                            <CollectionDraftRow
+                                rowRole="item"
+                                testID="settings.roles.rail.draft"
+                                titles={roleDraftTitle}
+                                placeholder={t('roles.settings.newRoleName')}
+                                mark={(
+                                    <HappierCollectionListMark>
+                                        {roleMark(DRAFT_ROLE_MARK, 20)}
+                                    </HappierCollectionListMark>
+                                )}
+                            />
+                        ) : null}
+                        {catalog.readFailed ? (
+                            <SurfaceStateCard testID="settings.roles.rail.failed" size="line" kind="error"
+                                title={t('roles.settings.loadFailed')} action={{ label: t('common.retry'), onPress: catalog.refresh }} />
+                        ) : null}
+                    </>
                 ) : null}
-                empty={groups.length === 0 ? (
-                // Loading, failed and empty are the rail's one quiet line (as every settings collection rail).
+                empty={groups.length === 0 && !catalog.readFailed ? (
                 <EmptyState
                     testID={catalog.status === 'loading' ? 'settings.roles.rail.loading' : 'settings.roles.rail.empty'}
                     layout="line"
                     lineLoading={catalog.status === 'loading'}
-                    title={catalog.status === 'loading' ? t('common.loading') : catalog.status === 'failed'
-                        ? t('roles.settings.loadFailed')
+                    title={catalog.status === 'loading' ? t('common.loading')
                         : searchable && query.trim() ? t('common.noMatches') : t('roles.rail.empty')}
                 />
                 ) : null}

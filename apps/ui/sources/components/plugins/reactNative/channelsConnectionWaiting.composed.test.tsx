@@ -3,12 +3,16 @@ import * as React from 'react';
 import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { sealAutomationRunResultStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationReplyHandoffStoredContent';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes/pluginDomain';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createManagedControllerMachineFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
@@ -31,6 +35,7 @@ const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontD
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 const { resetScopedHomeActionExecutorsForTests } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
 const { t } = await import('@/text');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const HOME_ID = 'srv_channels_wait';
@@ -71,7 +76,7 @@ function answerWebhookStatus(queued: number) {
 }
 
 /** Each case names its own machine: a machine seen online keeps that sighting for the whole file. */
-async function mountConnection(selectedTransport: 'durablePush' | 'checkpointedPull', selectedMachineId: string) {
+async function mountConnection(selectedTransport: 'durablePush' | 'checkpointedPull', selectedMachineId: string, twoConnections = false) {
     const execute = createFrontDoorActionExecute();
     const connection = { connectionId: 'connection-1', revision: 1, authorityEpoch: 1, providerPluginId: 'happier.channel.telegram',
         selectedMachineId, selectedTransport, integrationPrincipalLabel: 'Support bot', enabled: true, deletionState: 'none',
@@ -83,7 +88,9 @@ async function mountConnection(selectedTransport: 'durablePush' | 'checkpointedP
     const owner = createPluginSurfaceHostApi({ surfaceContext: requestSurface, handlers: {
         readResource: async request => {
             const resource = (request.payload as { resource: { localId: string } }).resource;
-            const body = resource.localId === 'connections-v1' ? { connections: [connection] } : { bindings: [] };
+            const connections = twoConnections ? [connection, { ...connection, connectionId: 'connection-2',
+                integrationPrincipalLabel: 'Ordinary bot' }] : [connection];
+            const body = resource.localId === 'connections-v1' ? { connections } : { bindings: [] };
             return { contentType: 'application/json', digest: `sha256:${'a'.repeat(64)}`,
                 bytesBase64: Buffer.from(JSON.stringify(body)).toString('base64') };
         },
@@ -123,6 +130,23 @@ async function mountConnection(selectedTransport: 'durablePush' | 'checkpointedP
     return await renderScreen(<Page />);
 }
 
+function wakeEndpointStatus(provider: string, machineId: string, latestDeliveryId: string, twoConnections = false) {
+    const endpoint = {
+        webhookEndpointId: 'wh_ep_AAAAAAAAAAAAAAAAAAAAAA', revision: 1,
+        contribution: { pluginId: provider, localId: 'webhook' },
+        targetMaterialization: { machineId, materializationId: 'materialization', pluginId: provider },
+        sourceInstanceId: 'channels.connection.connection-1', routing: 'accountEndpoint', readiness: 'ready',
+        targetStatus: 'current', createdAt: 1, publicUrl: 'https://channels-wait.test/webhook',
+        queue: { queued: 0, retrying: 0, claimed: 0, deadLetter: 0, oldestPendingAtMs: null },
+    };
+    return {
+        endpoints: [{ ...endpoint, latestDeliveryId }, ...(twoConnections ? [
+            { ...endpoint, webhookEndpointId: 'wh_ep_BBBBBBBBBBBBBBBBBBBBBA', sourceInstanceId: 'channels.connection.connection-2' },
+        ] : [])],
+        nextEndpointCursor: null, deadLetters: [],
+    };
+}
+
 describe('a messaging connection whose machine is off', () => {
     it('says what it waits for, starts that machine from the row and gives the reason when starting is refused', async () => {
         const provider = { pluginId: 'happier.machine.coder', localId: 'coder' };
@@ -151,14 +175,145 @@ describe('a messaging connection whose machine is off', () => {
         await screen.pressByTestIdAsync(action);
         await waitForHomeGovernance(() => expect(home.requestsFor('/v1/actions/machines.managed.power.set')).toHaveLength(1));
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('common.retry')));
-        // The opened connection keeps the reason beside the next try.
+        // The Home still knows the failed wake from the notice after the queue stops showing it.
+        const deliveryId = 'cjkz31r5v0000t3dbi11c6r15';
+        const channelProvider = 'happier.channel.telegram';
+        const wakeReadPath = '/v1/plugins/webhooks/delivery/wake/read';
+        answerWebhookStatus(0);
+        home.answer(serverId, '/v1/plugins/webhooks/status/read', { body: wakeEndpointStatus(channelProvider, 'guest', deliveryId) });
+        home.answer(serverId, wakeReadPath, { body: {
+            deliveryId, stages: ['received', 'statusNoteSent', 'wakingMachine'],
+            machine: { machineId: 'guest', managedId: managed.id, power: 'stopped' },
+            incoming: null, incomingConversation: null, reply: null, automationRunId: null, repliedAt: null,
+            statusNotice: { outcome: 'delivered', sentAt: 2, text: 'Your machine could not be started.' },
+            connectionWake: { receivedAt: 1, agentStartedAt: null, wakeFailed: true, endToEndEncrypted: true },
+        } });
         await screen.pressByTestIdAsync('channels-connection-connection-1');
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('managedMachines.controller.requiredUnnamed')));
+        await waitForHomeGovernance(() => expect(home.requestsFor(`${wakeReadPath}?connectionWake=1&rentalWakeHold=1`).length).toBeGreaterThan(0));
+        expect(screen.findByTestId('always-on-wake-rail')).toBeNull();
         expect(screen.getTextContent()).toContain('Messages are kept for up to 7 days.');
 
         await act(async () => { await publishMachineInventoryForTest({ serverId, accountId: 'owner' },
             [controller, createMachineFixture({ id: 'guest', active: true, activeAt: Date.now() })]); });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).not.toContain('Waiting for '));
+    });
+
+    it.each([
+        { renter: 'renter', text: 'managedWake.rentalOwnerWakeRequired', offersStep: false },
+        { renter: 'owner', text: 'managedWake.ownRentalWakeRequired', offersStep: true },
+    ] as const)('shows a queued rental delivery waiting for $renter before any Wake attempt', async ({ renter, text, offersStep }) => {
+        const deliveryId = 'cjkz31r5v0000t3dbi11c6r15';
+        const provider = 'happier.channel.telegram';
+        const machineId = 'rental-guest';
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        answerWebhookStatus(1);
+        home.answer(serverId, '/v1/plugins/webhooks/status/read', { body: wakeEndpointStatus(provider, machineId, deliveryId) });
+        home.answer(serverId, '/v1/plugins/webhooks/delivery/wake/read', { body: {
+            deliveryId, stages: ['received'], machine: { machineId, managedId: 'rental', power: 'stopped', rentalWakeOwnerAccountId: renter },
+            incoming: null, incomingConversation: null, statusNotice: null, automationRunId: null, repliedAt: null, reply: null,
+            connectionWake: { receivedAt: 1, agentStartedAt: null, wakeFailed: false, endToEndEncrypted: true },
+        } });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+            createMachineFixture({ id: machineId, active: false, activeAt: 0 }),
+        ]);
+        const screen = await mountConnection('durablePush', machineId);
+        await screen.pressByTestIdAsync('channels-connection-connection-1');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t(text)));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('always-on-wake-machine-action') !== null).toBe(offersStep));
+        expect(screen.findByTestId('always-on-wake-rail')).not.toBeNull();
+    });
+
+    it('shows the opened webhook wake and refreshes it with the Account change', async () => {
+        const wakeReadPath = '/v1/plugins/webhooks/delivery/wake/read';
+        const provider = 'happier.channel.telegram';
+        const delivery = {
+            deliveryId: 'cjkz31r5v0000t3dbi11c6r15',
+            stages: ['received', 'wakingMachine'],
+            machine: { machineId: 'wake-guest', managedId: 'wake-managed', power: 'stopped' },
+            incoming: { t: 'encrypted', c: 'bG9ja2VkLWNvbnRlbnQ=' },
+            incomingConversation: null, statusNotice: null, automationRunId: null, repliedAt: null, reply: null,
+            connectionWake: { receivedAt: 1, agentStartedAt: null, wakeFailed: false, endToEndEncrypted: true },
+        };
+        home.answer(serverId, '/v1/machines/managed/actions/list', { body: { machines: [] } });
+        answerWebhookStatus(0);
+        home.answer(serverId, '/v1/plugins/webhooks/status/read', { body: wakeEndpointStatus(provider, 'wake-guest', delivery.deliveryId, true) });
+        home.answer(serverId, wakeReadPath, { body: delivery });
+        await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [
+            createMachineFixture({ id: 'wake-guest', active: true, activeAt: Date.now() }),
+        ]);
+        const screen = await mountConnection('durablePush', 'wake-guest', true);
+        await screen.pressByTestIdAsync('channels-connection-connection-2');
+        expect(screen.findByTestId('always-on-wake-rail')).toBeNull();
+        await screen.pressByTestIdAsync('channels-connection-connection-1');
+        await waitForHomeGovernance(() => expect(screen.findByTestId('always-on-wake-rail')).not.toBeNull());
+        expect(screen.getTextContent()).not.toContain('locked-content');
+
+        home.answer(serverId, wakeReadPath, { status: 404, body: { error: 'delivery_not_found' } });
+        await act(async () => publishHomeAccountChange(serverId,
+            [buildPluginDomainAccountChangeEntityId({ pluginDomain: 'webhook', pluginId: provider })],
+            { source: 'socket', changeKinds: ['pluginDomain'] }));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('always-on-wake-rail')).toBeNull());
+    });
+
+    it('opens wake messages only in the signed-in Account mode and keeps the steps visible', async () => {
+        const question = 'Can you check the deployment?';
+        const answer = 'Deployment is healthy.';
+        const deliveryId = 'cjkz31r5v0000t3dbi11c6r15';
+        const provider = 'happier.channel.telegram';
+        const rawBody = Buffer.from(JSON.stringify({ update_id: 100, message: {
+            message_id: 1, date: 1, text: question, chat: { id: 3, type: 'private' },
+            from: { id: 4, is_bot: false, first_name: 'Ana' },
+        } }));
+
+        for (const mode of ['plain', 'e2ee'] as const) {
+            const accountId = `wake-${mode}-account`;
+            const machineId = `wake-${mode}-machine`;
+            const homeId = `srv_wake_${mode}`;
+            const credentials = mode === 'e2ee' ? {
+                token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: Buffer.alloc(32, 7).toString('base64url'),
+            } : undefined;
+            serverId = await home.addHome({ name: 'Channels', serverUrl: `https://channels-${mode}.test`,
+                serverIdentityId: homeId, accountId, currentAccount: true, accountEncryptionMode: mode,
+                ...(credentials ? { credentials } : {}) });
+            const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: homeId } } });
+            for (const id of ['plugins', 'plugins.webhooks'] as const) tryWriteServerEnabledBitInPlace(features, id, true);
+            home.answer(serverId, '/v1/features', { body: features });
+            if (credentials) home.answer(serverId, '/v1/account/encryption/currentness', {
+                body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials),
+            });
+            answerWebhookStatus(0);
+            home.answer(serverId, '/v1/plugins/webhooks/status/read', { body: wakeEndpointStatus(provider, machineId, deliveryId) });
+            home.answer(serverId, '/v1/plugins/webhooks/delivery/wake/read', { body: {
+                deliveryId, stages: ['received', 'wakingMachine', 'agentWorking', 'replied'],
+                machine: { machineId, managedId: null, power: 'running' },
+                incoming: { t: 'plain', v: { v: 1, receivedAtMs: 1, contentType: 'application/json', headers: [],
+                    rawBodyBytes: rawBody.length, rawBodyBase64: rawBody.toString('base64'),
+                    verified: { verifier: 'telegram_secret_token_v1', providerDeliveryId: '100', credentialVersionId: 'key-1' },
+                } },
+                incomingConversation: null, statusNotice: null, automationRunId: 'run-1', repliedAt: 3,
+                reply: sealAutomationRunResultStoredEnvelopeV1({
+                    mode: 'plain',
+                    correspondence: { accountId, automationId: 'automation-1', runId: 'run-1', handoffId: 'handoff-1' },
+                    result: { v: 1, kind: 'text', text: answer },
+                }),
+                connectionWake: { receivedAt: 1, agentStartedAt: 2, wakeFailed: false, endToEndEncrypted: false },
+            } });
+            await publishMachineInventoryForTest({ serverId, accountId }, [
+                createMachineFixture({ id: machineId, active: true, activeAt: Date.now() }),
+            ]);
+            const screen = await mountConnection('durablePush', machineId);
+            await screen.pressByTestIdAsync('channels-connection-connection-1');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('always-on-wake-rail')).not.toBeNull());
+            if (mode === 'plain') {
+                expect(screen.getTextContent()).toContain(question);
+                expect(screen.getTextContent()).toContain(answer);
+            } else {
+                expect([question, answer].filter(text => screen.getTextContent().includes(text))).toEqual([]);
+            }
+            await screen.unmount();
+        }
     });
 
     it('stays quiet while a webhook connection has nothing waiting on a machine that is off', async () => {

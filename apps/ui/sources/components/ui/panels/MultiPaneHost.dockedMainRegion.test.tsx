@@ -1,10 +1,12 @@
 import * as React from 'react';
 import renderer, { act } from 'react-test-renderer';
-import { describe, expect, it } from 'vitest';
+import { PanResponder, type GestureResponderEvent, type PanResponderGestureState } from 'react-native';
+import { describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 
 import { MultiPaneHost } from './MultiPaneHost';
+import { MULTI_PANE_MAIN_COLUMN_TEST_ID } from './multiPaneTestIds';
 import type { ResolvedPaneLayout } from './paneBreakpoints';
 import { PaneMainBodyPresentationContext } from './paneMainComposerAnchor';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -100,6 +102,53 @@ describe('MultiPaneHost (docked main region)', () => {
         await screen.update(tree(true, true));
         expect(presented.at(-1)).toBe(true);
         await screen.unmount();
+    });
+
+    it('dismisses the open Session drawer on an outward touch drag', async () => {
+        // The host stub does not install responder props. Carry through the OS callback that the drawer attaches.
+        const create = vi.spyOn(PanResponder, 'create').mockImplementation(config => ({
+            panHandlers: { onMoveShouldSetResponder: config.onMoveShouldSetPanResponder },
+            getInteractionHandle: () => null,
+        } as ReturnType<typeof PanResponder.create>));
+        const close = vi.fn();
+        const screen = await renderScreen(<MultiPaneHost
+            main={<Main />}
+            rightPane={<Right />}
+            detailsPane={null}
+            mirrored
+            mainDrawerOpen
+            mainDockWidthPx={360}
+            layout={{ main: 'overlay', kind: 'twoPane', right: 'docked', details: 'hidden' }}
+            rightDockWidthPx={360}
+            detailsDockWidthPx={520}
+            onCloseMain={close}
+            onCloseRight={() => {}}
+            onCloseDetails={() => {}}
+            onCommitRightDockWidthPx={() => {}}
+            onCommitDetailsDockWidthPx={() => {}}
+        />);
+        const touch = { nativeEvent: { type: 'touchmove' } } as unknown as GestureResponderEvent;
+        const gesture: PanResponderGestureState = {
+            stateID: 1, moveX: 0, moveY: 0, x0: 0, y0: 0,
+            dx: 160, dy: 0, vx: 0, vy: 0, numberActiveTouches: 1, _accountsForMovesUpTo: 0,
+        };
+        try {
+            const mountedHandler = screen.findHostByTestId(MULTI_PANE_MAIN_COLUMN_TEST_ID)?.props.onMoveShouldSetResponder;
+            expect(mountedHandler).toBeTypeOf('function');
+            const responder = create.mock.results.findIndex(result => result.type === 'return'
+                && result.value.panHandlers.onMoveShouldSetResponder === mountedHandler);
+            const drag = create.mock.calls[responder]?.[0];
+            expect(drag?.onMoveShouldSetPanResponder?.(touch, gesture)).toBe(true);
+            expect(drag?.onMoveShouldSetPanResponder?.(touch, { ...gesture, dx: -160 })).toBe(false);
+            expect(drag?.onMoveShouldSetPanResponder?.(touch, { ...gesture, dx: 10, dy: 160 })).toBe(false);
+            await act(async () => { drag?.onPanResponderRelease?.(touch, { ...gesture, dx: 40 }); });
+            expect(close).not.toHaveBeenCalled();
+            await act(async () => { drag?.onPanResponderRelease?.(touch, gesture); });
+            expect(close).toHaveBeenCalledOnce();
+        } finally {
+            await screen.unmount();
+            create.mockRestore();
+        }
     });
 
     it('allows the main region to shrink beside a docked right pane on web', async () => {

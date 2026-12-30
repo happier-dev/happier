@@ -1088,12 +1088,40 @@ describe('What you share', () => {
     await screen.unmount();
   });
 
-  it('cannot open the sharing route if the Home returns team_not_found for a directory-managed suspended member', async () => {
+  it.each(['overview', 'sharing'] as const)('withdraws a directory-suspended member’s own choice from %s without reading Team data', async (entry) => {
     const serverId = await home({ viewTeam: false, viewRoster: false, leave: false });
     harness.answer(serverId, '/v1/teams/get', { status: 404, body: { error: 'team_not_found' } });
+    harness.answer(serverId, SHARING_PATH, { body: { level: 'totals', includeOutside: true, monthlyBudgetUsd: 99 } });
+    harness.answer(serverId, SHARING_SET_PATH, { body: { level: 'none', includeOutside: false } });
+    const screen = entry === 'overview'
+      ? await renderScreen(<AppPaneProvider><TeamOverviewScreen serverId={serverId} teamId="team-1" /></AppPaneProvider>)
+      : await sharingPage(serverId);
+    try {
+      await vi.waitFor(() => expect(levels(screen)).toEqual(['none']));
+      expect(text(screen)).toContain('teams.errors.notFound');
+      expect(ids(screen)).not.toContain('team-usage-sharing-outside');
+      expect(ids(screen)).not.toContain('team-usage-sharing-budget');
+      expect(ids(screen)).not.toContain('team-usage-sharing-preview');
+      await screen.pressByTestIdAsync('team-usage-sharing-level:none');
+      await screen.pressByTestIdAsync('team-usage-sharing-save');
+      await vi.waitFor(() => expect(harness.requestsFor(SHARING_SET_PATH).map(({ input }) => input)).toEqual([
+        { v: 1, teamId: 'team-1', level: 'none', includeOutside: false },
+      ]));
+      await vi.waitFor(() => expect(levels(screen)).toEqual([]));
+      expect(text(screen)).toContain('teams.errors.notFound');
+    } finally { await screen.unmount(); }
+  });
+
+  it('keeps the generic Team refusal when the signed-in Account has no sharing choice there', async () => {
+    const serverId = await home({ viewTeam: false, viewRoster: false, leave: false });
+    harness.answer(serverId, '/v1/teams/get', { status: 404, body: { error: 'team_not_found' } });
+    harness.answer(serverId, SHARING_PATH, { status: 404, body: { error: 'team_not_found' } });
     const screen = await sharingPage(serverId);
-    await vi.waitFor(() => expect(text(screen)).toContain('teams.errors.notFound'));
-    expect(harness.requestsFor(SHARING_PATH)).toEqual([]);
-    await screen.unmount();
+    try {
+      await vi.waitFor(() => expect(harness.requestsFor(SHARING_PATH)).toHaveLength(1));
+      await vi.waitFor(() => expect(text(screen)).toContain('teams.errors.notFound'));
+      expect(levels(screen)).toEqual([]);
+      expect(harness.requestsFor(SHARING_SET_PATH)).toEqual([]);
+    } finally { await screen.unmount(); }
   });
 });

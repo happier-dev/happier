@@ -1,5 +1,10 @@
 import * as React from 'react';
 import { artifactHtmlBundleFromBodyV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
+import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
+import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import { CollectionToolbar } from '@happier-dev/plugin-ui';
+import { PluginUiScrollActivityProvider } from '@happier-dev/plugin-ui/advanced';
 import renderer, { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,12 +16,21 @@ import '@/sync/ops/actions/defaultActionExecutor';
 // Compile the real lazy guest payload before assertions about native lifecycle settlement.
 import './guestBootstrap.generated';
 
+import { PluginUiProviderInternal } from '../../../../../../packages/plugin-ui/src/components/PluginUiProvider';
+import { createHostApiStub } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
+import { createPricingWork } from '../../../../../../packages/plugins/design/src/testkit/pricingWork';
+import { designWorkCover } from '../../../../../../packages/plugins/design/src/ui/native/designCatalog';
+import { useDesignCover, useDesignCovers } from '../../../../../../packages/plugins/design/src/ui/native/DesignSpecimenCards';
+import { renderSurface as renderDesignHome } from '../../../../../../packages/plugins/design/src/ui/native/DesignHomeSurface';
+import { PhoneDesignHomeCover } from '../../../../../../packages/plugins/design/src/ui/native/PhoneDesignHomeCover';
+
 type NativeViewTestProps = Readonly<{
     artifactHandleToken?: string;
     inlineDocumentHandleToken?: string;
     initialPathAndQuery: string;
     allowedNavigationOrigins: readonly string[];
     onMessage?: (event: unknown) => unknown;
+    onLoadEnd?: (event: unknown) => void;
     onLoadError?: (event: unknown) => unknown;
     onExternalNavigation?: (event: unknown) => unknown;
     onBlockedNavigation?: (event: unknown) => unknown;
@@ -43,6 +57,8 @@ const randomIds = vi.hoisted(() => ({
     ],
 }));
 
+vi.mock('@/components/plugins/hostedWeb/NativeArtifactCoverList', () => import('./NativeArtifactCoverList.native'));
+
 vi.mock('@/components/plugins/hostedWeb/PluginHostedWebFrame', () => import('./PluginHostedWebFrame.native'));
 
 vi.mock('expo-modules-core', () => ({
@@ -54,7 +70,16 @@ vi.mock('expo-modules-core', () => ({
 vi.mock('react-native', async () => {
     const { createReactNativeNativeMock } = await import('@/dev/testkit/mocks/reactNative');
     const native = await createReactNativeNativeMock({ platformOS: 'ios' });
-    return { ...native, Linking: { ...native.Linking, openURL: openExternalUrlMock } };
+    return {
+        ...native,
+        PixelRatio: { getPixelSizeForLayoutSize: (size: number) => size * 2 },
+        AccessibilityInfo: {
+            ...native.AccessibilityInfo,
+            isReduceMotionEnabled: async () => true,
+            addEventListener: () => ({ remove() {} }),
+        },
+        Linking: { ...native.Linking, openURL: openExternalUrlMock },
+    };
 });
 vi.mock('@/platform/randomUUID', () => ({
     randomUUID: () => {
@@ -64,9 +89,16 @@ vi.mock('@/platform/randomUUID', () => ({
     },
 }));
 
+vi.mock('expo-image', async () => ({
+    Image: (props: Record<string, unknown>) => React.createElement('NativeCoverImage', props),
+}));
+
+vi.mock('expo-file-system', async () => (await import('@/dev/testkit/mocks/expoCoverFileSystem')).createExpoCoverFileSystemBoundary());
+
 describe('HostedArtifactFrame native adapter', () => {
     let restoreAuth: () => void;
-    beforeEach(() => {
+    beforeEach(async () => {
+        await (await import('@/sync/domains/state/warmCacheEncryptionKey')).prepareWarmCacheEncryptionKey();
         restoreAuth = installSignedOutAuthForTest();
         nativeModuleMock.goBack.mockReset();
         nativeModuleMock.goBack.mockResolvedValue(true);
@@ -81,6 +113,8 @@ describe('HostedArtifactFrame native adapter', () => {
             '22222222-2222-4222-8222-222222222222',
             '33333333-3333-4333-8333-333333333333',
             '44444444-4444-4444-8444-444444444444',
+            '55555555-5555-4555-8555-555555555555',
+            '66666666-6666-4666-8666-666666666666',
         ];
         openExternalUrlMock.mockReset();
         openExternalUrlMock.mockResolvedValue(true);
@@ -91,6 +125,271 @@ describe('HostedArtifactFrame native adapter', () => {
         requireNativeViewManagerMock.mockReturnValue(nativeViewMock);
     });
     afterEach(() => restoreAuth());
+
+    it('puts a private PNG over a visible Design card and tears down the empty worker', async () => {
+        const { createNativeArtifactCoverPresenter } = await import('./NativeArtifactCoverList.native');
+        const { createMountedPluginUiPresentationHost } = await import('../surfaces/mountedPluginUiPresentationHost');
+        const lifetime = {
+            scope: { serverId: 'home', accountId: 'person' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const artifactCovers = createNativeArtifactCoverPresenter(lifetime);
+        const context = createSurfaceContextFixture({ platform: 'ios', colorScheme: 'dark', reducedMotion: true });
+        const work = createPricingWork();
+        const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' };
+        const artifact = {
+            artifactId: 'pricing', header, body: JSON.stringify(work), ownerAccountId: 'person', access: 'owner',
+            seq: 1, createdAt: 1, updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 },
+        };
+        const executeAction = vi.fn(async () => ({ artifact }));
+        // These are the transport calls actually consumed by the mounted, real plugin card.
+        const hostApi = {
+            executeAction,
+            context: async () => context,
+            watchContext: async () => ({ dispose() {} }),
+            readResource: async () => { throw new Error('The card should use the existing Artifact Action.'); },
+        } as unknown as PluginUiHostApi;
+        const row = {
+            id: 'pricing', title: 'Pricing', kind: 'work', seq: 1, updatedAt: 1, team: false,
+            ownership: { teamId: null, yours: true }, cover: { kind: 'work', cover: designWorkCover(work) },
+        } as const;
+        const rows = [row];
+        const tracker = {
+            onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+            getLayoutRevision: () => 0,
+            subscribe: () => () => {},
+            getWindow: () => ({ top: 0, bottom: 800 }),
+            getVisibleWindow: () => ({ top: 0, bottom: 800 }),
+            measureSpan: async () => ({ top: 120, height: 100 }),
+        };
+        function Card() {
+            const covers = useDesignCovers(hostApi, rows);
+            return <PhoneDesignHomeCover row={row} covers={covers} aspect={1.6} />;
+        }
+
+        const screen = await renderScreen(
+            <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}>
+                <PluginUiScrollActivityProvider tracker={tracker}>
+                    {artifactCovers.renderList({ active: true, children: <Card /> })}
+                </PluginUiScrollActivityProvider>
+            </PluginUiProviderInternal>,
+        );
+
+        expect(screen.findByTestId('design.home.cover.pricing')).toBeTruthy();
+        expect(screen.findByTestId('native-artifact-cover-picture')).toBeNull();
+        await act(async () => screen.findByTestId('native-artifact-cover-slot')?.props.onLayout({
+            nativeEvent: { layout: { x: 0, y: 120, width: 160, height: 100 } },
+        }));
+        await vi.waitFor(() => expect(nativeViewMock.mock.calls.at(-1)?.[0].onLoadEnd).toBeTypeOf('function'));
+        const frame = nativeViewMock.mock.calls.at(-1)?.[0];
+        await act(async () => frame?.onLoadEnd?.({ nativeEvent: {} }));
+        const request = JSON.parse(nativeModuleMock.postHostMessage.mock.lastCall?.[1] ?? '{}');
+        expect(request).toMatchObject({ width: 320, height: 200, frames: expect.arrayContaining([expect.objectContaining({ svg: expect.stringContaining('<svg') })]) });
+        await act(async () => void frame?.onMessage?.({
+            nativeEvent: { data: JSON.stringify({ id: request.id, png: 'iVBORw0KGgo=' }) },
+        }));
+
+        await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')?.props.source.uri)
+            .toBe('data:image/png;base64,iVBORw0KGgo='));
+        const image = screen.findByTestId('native-artifact-cover-picture');
+        expect(image?.props.transition).toBe(0);
+        expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledOnce();
+        expect(nativeModuleMock.unregisterInlineDocument).toHaveBeenCalledOnce();
+
+        // A later revision reaches the App before the list is read again; the picture stands until then.
+        const { getStorage } = await import('@/sync/domains/state/storage');
+        const stored = (seq: number) => ({ id: 'pricing', seq, updatedAt: seq }) as never;
+        const applyRows = (artifacts: Record<string, never>) => act(async () =>
+            getStorage().setState({ profileScope: lifetime.scope, artifacts }));
+        await applyRows({ pricing: stored(1) });
+        await applyRows({ pricing: stored(2) });
+        expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy();
+        await applyRows({});
+        expect(screen.findByTestId('native-artifact-cover-picture')).toBeNull();
+    });
+
+    it.each(['tiles before the held draw and on scroll back', 'next picture after a failed page'] as const)(
+        'handles three visible Work cards: %s', async scenario => {
+            const scope = { serverId: 'home', accountId: 'three-cards' };
+            const { createNativeArtifactCoverPresenter } = await import('./NativeArtifactCoverList.native');
+            const { createMountedPluginUiPresentationHost } = await import('../surfaces/mountedPluginUiPresentationHost');
+            const artifactCovers = createNativeArtifactCoverPresenter({
+                scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+            });
+            const context = createSurfaceContextFixture({ platform: 'ios', colorScheme: 'light' });
+            const work = createPricingWork();
+            const rows = ['one', 'two', 'three'].map(id => ({
+                id, title: id, kind: 'work' as const, seq: 1, updatedAt: 1, team: false,
+                ownership: { teamId: null, yours: true },
+            }));
+            const executeAction = vi.fn(async (_id: string, input: { artifactId: string }) => ({ artifact: {
+                artifactId: input.artifactId, header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: input.artifactId },
+                body: JSON.stringify(work), ownerAccountId: scope.accountId, access: 'owner',
+                seq: 1, createdAt: 1, updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 },
+            } }));
+            const hostApi = {
+                executeAction, context: async () => context, watchContext: async () => ({ dispose() {} }),
+                readResource: async () => { throw new Error('Design Home reads through Artifact Actions.'); },
+            } as unknown as PluginUiHostApi;
+            const tracker = {
+                onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+                getLayoutRevision: () => 0, subscribe: () => () => {},
+                getWindow: () => ({ top: 0, bottom: 800 }), getVisibleWindow: () => ({ top: 0, bottom: 800 }),
+                measureSpan: async () => ({ top: 120, height: 100 }),
+            };
+            let setFirstVisible!: React.Dispatch<React.SetStateAction<boolean>>;
+            function Cards() {
+                const [firstVisible, setVisible] = React.useState(true);
+                setFirstVisible = setVisible;
+                const covers = useDesignCovers(hostApi, rows);
+                return rows.filter((_, position) => position !== 0 || firstVisible).map(row =>
+                    <Card key={row.id} row={row} covers={covers} />);
+            }
+            function Card({ row, covers }: { row: typeof rows[number]; covers: ReturnType<typeof useDesignCovers> }) {
+                const cover = useDesignCover(covers, row);
+                return <PhoneDesignHomeCover row={{ ...row, cover }} covers={covers} aspect={1.6} />;
+            }
+            const screen = await renderScreen(
+                <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={{ ...createMountedPluginUiPresentationHost({ displayName: 'Design' }), artifactCovers }}>
+                    <PluginUiScrollActivityProvider tracker={tracker}>
+                        {artifactCovers.renderList({ active: true, children: <Cards /> })}
+                    </PluginUiScrollActivityProvider>
+                </PluginUiProviderInternal>,
+            );
+            const layout = async () => act(async () => {
+                for (const slot of screen.tree.root.findAll(node => node.props.testID === 'native-artifact-cover-slot'
+                    && typeof node.type === 'string')) {
+                    slot.props.onLayout({ nativeEvent: { layout: { x: 0, y: 120, width: 160, height: 100 } } });
+                }
+            });
+            await layout();
+            await vi.waitFor(() => expect(nativeViewMock.mock.calls.at(-1)?.[0].onLoadEnd).toBeTypeOf('function'));
+            const initial = nativeViewMock.mock.calls.at(-1)?.[0];
+            await act(async () => initial?.onLoadEnd?.({ nativeEvent: {} }));
+            expect(nativeModuleMock.postHostMessage).toHaveBeenCalledOnce();
+            if (scenario === 'next picture after a failed page') {
+                await act(async () => void initial?.onLoadError?.({ nativeEvent: { code: 'navigation_failed' } }));
+                await vi.waitFor(() => expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalledTimes(2));
+                const replacement = nativeViewMock.mock.calls.at(-1)?.[0];
+                expect(replacement?.inlineDocumentHandleToken).not.toBe(initial?.inlineDocumentHandleToken);
+                await act(async () => replacement?.onLoadEnd?.({ nativeEvent: {} }));
+                expect(nativeModuleMock.postHostMessage).toHaveBeenCalledTimes(2);
+                const request = JSON.parse(nativeModuleMock.postHostMessage.mock.lastCall?.[1] ?? '{}');
+                await act(async () => void replacement?.onMessage?.({
+                    nativeEvent: { data: JSON.stringify({ id: request.id, png: 'iVBORw0KGgo=' }) },
+                }));
+                await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy());
+            } else {
+                await vi.waitFor(() => {
+                    for (const { id } of rows) expect(screen.findByTestId(`design.home.cover.${id}.frame`)).toBeTruthy();
+                });
+                await act(async () => setFirstVisible(false));
+                await act(async () => setFirstVisible(true));
+                await layout();
+                for (const { id } of rows) expect(screen.findByTestId(`design.home.cover.${id}.frame`)).toBeTruthy();
+            }
+        },
+    );
+
+    it('preserves the mounted Design Home search across view and presentation host changes without drawing the cover twice', async () => {
+        const { createMountedPluginUiPresentationHost } = await import('../surfaces/mountedPluginUiPresentationHost');
+        const lifetime = {
+            scope: { serverId: 'home', accountId: 'person' },
+            isCurrent: () => true,
+            onRetire: () => ({ dispose() {} }),
+        };
+        const context = createSurfaceContextFixture({ platform: 'ios', colorScheme: 'dark', reducedMotion: true });
+        const artifact = {
+            artifactId: 'home-pricing', header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title: 'Pricing' },
+            body: JSON.stringify(createPricingWork()), ownerAccountId: 'person', access: 'owner',
+            seq: 1, createdAt: 1, updatedAt: 1, revision: { headerVersion: 1, bodyVersion: 1 },
+        };
+        const hostApi: PluginUiHostApi = {
+            ...createHostApiStub(context),
+            executeAction: (async (action: string, input?: { kind?: string }) => {
+                if (action === 'artifact.list') return { items: input?.kind === DESIGN_WORK_ARTIFACT_KIND_V1 ? [artifact] : [] };
+                if (action === 'artifact.get') return { artifact };
+                if (action === 'artifact.folders.list') {
+                    return { status: 'ready', items: [], revision: 1, coverage: 'complete', nextCursor: null, placements: [] };
+                }
+                return { items: [], preferences: {} };
+            }) as PluginUiHostApi['executeAction'],
+            readResource: async () => { throw new Error('Design Home reads through Artifact Actions.'); },
+        };
+        const tracker = {
+            onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
+            getLayoutRevision: () => 0,
+            subscribe: () => () => {},
+            getWindow: () => ({ top: 0, bottom: 800 }),
+            getVisibleWindow: () => ({ top: 0, bottom: 800 }),
+            measureSpan: async () => ({ top: 120, height: 100 }),
+        };
+        const makeHost = () => ({
+            ...createMountedPluginUiPresentationHost({ displayName: 'Design' }, {
+                automations: { accountLifetime: lifetime, target: { kind: 'app' }, isCurrent: lifetime.isCurrent },
+            }),
+            createScrollActivityTracker: () => tracker,
+        });
+        let remake = () => {};
+        function Home() {
+            const [presentationHost, setPresentationHost] = React.useState(makeHost);
+            remake = () => setPresentationHost(makeHost());
+            return (
+                <PluginUiProviderInternal hostApi={hostApi} context={context} presentationHost={presentationHost}>
+                    <PluginUiScrollActivityProvider tracker={tracker}>
+                        {renderDesignHome({
+                            plugin: { id: 'happier.design', version: '0.0.0' },
+                            surface: context, hostApi, signal: new AbortController().signal, activity: { active: true },
+                        }) as React.ReactNode}
+                    </PluginUiScrollActivityProvider>
+                </PluginUiProviderInternal>
+            );
+        }
+
+        const screen = await renderScreen(<Home />, { createNodeMock: () => ({ scrollTo() {}, scrollToOffset() {} }) });
+        const layout = (width: number, height: number) => ({ nativeEvent: { layout: { x: 0, y: 0, width, height } } });
+        const home = () => screen.findByTestId('design.home.layout');
+        const search = () => screen.findByTestId('design.home.search');
+        await act(async () => home()?.props.onLayout(layout(390, 800)));
+        const stage = screen.root.findAll(node => typeof node.props.testID === 'string' &&
+            node.props.testID.endsWith(':stage') && typeof node.props.onLayout === 'function').at(-1);
+        await act(async () => stage?.props.onLayout(layout(390, 800)));
+        expect(search()).toBeTruthy();
+        await act(async () => screen.changeTextByTestId('design.home.search', 'pricing'));
+        const originalHome = home();
+        expect(originalHome).toBeTruthy();
+        expect(search()?.props.value).toBe('pricing');
+
+        const slot = screen.findByTestId('native-artifact-cover-slot');
+        expect(slot).toBeTruthy();
+        expect(screen.findByTestId('design.home.cover.home-pricing')).toBeTruthy();
+        await act(async () => slot?.props.onLayout(layout(160, 100)));
+        await vi.waitFor(() => expect(nativeViewMock.mock.calls.at(-1)?.[0].onLoadEnd).toBeTypeOf('function'));
+        const frame = nativeViewMock.mock.calls.at(-1)?.[0];
+        await act(async () => frame?.onLoadEnd?.({ nativeEvent: {} }));
+        const request = JSON.parse(nativeModuleMock.postHostMessage.mock.lastCall?.[1] ?? '{}');
+        await act(async () => void frame?.onMessage?.({
+            nativeEvent: { data: JSON.stringify({ id: request.id, png: 'iVBORw0KGgo=' }) },
+        }));
+        await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy());
+
+        const switchTo = (view: 'grid' | 'list') =>
+            act(async () => screen.findByType(CollectionToolbar).props.views.onChange(view));
+        await switchTo('list');
+        expect.soft(home() === originalHome, 'switching to list must keep Home mounted').toBe(true);
+        expect.soft(search()?.props.value).toBe('pricing');
+
+        await switchTo('grid');
+        const beforeHostChange = home();
+        await act(async () => remake());
+        expect.soft(home() === beforeHostChange, 'a new presentation host must keep Home mounted').toBe(true);
+        expect(search()?.props.value).toBe('pricing');
+        const visibleSlot = screen.findByTestId('native-artifact-cover-slot');
+        await act(async () => visibleSlot?.props.onLayout(layout(160, 100)));
+        await vi.waitFor(() => expect(screen.findByTestId('native-artifact-cover-picture')).toBeTruthy());
+        expect(nativeModuleMock.postHostMessage).toHaveBeenCalledOnce();
+    });
 
     it('renders only an opaque registered token and lends the native delivery primitive while mounted', async () => {
         const attachHostMessages = vi.fn<(send: (message: unknown) => void) => () => void>();
@@ -597,7 +896,12 @@ describe('HostedArtifactFrame native adapter', () => {
             if (!placeholder) throw new Error('Expected the native retained frame placeholder');
             await act(() => { placeholder.props.onLayout({ nativeEvent: { layout: { x: 20, y: 120, width: 335, height: 280 } } }); });
             expect(fullscreenButton()).toBeUndefined();
-            await act(async () => { await import('./mcpAppSandbox.native'); });
+            // The frame and its sandbox are two lazy modules; the document is registered after both.
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(nativeModuleMock.registerInlineDocument).toHaveBeenCalled();
+                expect(nativeViewMock).toHaveBeenCalled();
+            });
             const inlineToken = nativeModuleMock.registerInlineDocument.mock.calls.at(-1)?.[0]?.token;
             expect(inlineToken).toBeTypeOf('string');
             expect(nativeViewMock.mock.calls.at(-1)?.[0]?.inlineDocumentHandleToken).toBe(inlineToken);

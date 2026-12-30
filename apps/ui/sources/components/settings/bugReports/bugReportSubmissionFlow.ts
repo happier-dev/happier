@@ -14,8 +14,7 @@ export type BugReportComposerSubmissionInput = BugReportDraftInput;
 export type BugReportDraftValidation =
     | { code: 'ok' }
     | { code: 'title'; title: string; message: string }
-    | { code: 'details'; title: string; message: string }
-    | { code: 'privacy'; title: string; message: string };
+    | { code: 'details'; title: string; message: string };
 
 export type BugReportSubmissionOutcome =
     | { mode: 'fallback' }
@@ -63,7 +62,7 @@ function buildBugReportForm(input: BugReportComposerSubmissionInput): BugReportF
 const BUG_REPORT_TITLE_MIN_CHARS = 3;
 const BUG_REPORT_SUMMARY_MIN_CHARS = 3;
 
-export type BugReportDraftField = 'title' | 'summary' | 'privacy';
+export type BugReportDraftField = 'title' | 'summary';
 export type BugReportDraftFieldErrors = Partial<Record<BugReportDraftField, string>>;
 
 export function getBugReportDraftFieldErrors(input: BugReportComposerSubmissionInput): BugReportDraftFieldErrors {

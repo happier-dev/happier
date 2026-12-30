@@ -7,13 +7,18 @@ import tweetnacl from 'tweetnacl';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ExecutionRunStartCliInputSchema, bindExecutionRunStartCliInput } from '@happier-dev/protocol/actions/specs/executionRunCli';
 import { ActionsSettingsV1Schema, AutomationRunCauseSchema, buildBackendTargetKeyV2, createActionExecutor, DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { readExecutionRunWorkflowObservationSink, type ExecutionRunWorkflowObservationSink } from '@/agent/runtime/bridges/executionRun/executionRunWorkflowObservation';
 import { deriveExecutionRunIdFromActionRequestId } from '@/agent/runtime/bridges/executionRun/startExecutionRun';
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { ProjectSessionDefaultsContextSelectionV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsSelectionV1';
+import { ExecutionRunStartAdmissionRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { ExecutionRunStartActionRequestSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { EXECUTION_RUN_TASK_INSTRUCTIONS_MAX_CHARS, ExecutionRunSendRequestSchema } from '@happier-dev/protocol/execution/runs/index';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
@@ -33,6 +38,7 @@ import {
   projectWorkflowRetainedRuntimeSelectionV1,
   prepareWorkflowRunStartV1,
   WorkflowDefinitionV1Schema,
+  validateWorkflowDefinition,
   WorkflowProgressEnvelopeV1Schema,
   type WorkflowStepExecutionSelection,
   type WorkflowDefinitionV1,
@@ -387,6 +393,106 @@ describe('workflow detached Execution Run step executor', () => {
       expect([...starts.values()].map(start => start.approvalProfileId)).toEqual([profileId, profileId]);
     }
   });
+
+  it.each(['structure first', 'picture first'] as const)(
+    'replays a pending fresh Run with the whole protected result and its picture (%s)',
+    async (order) => {
+      const accountId = 'account-1';
+      const runId = '44444444-4444-4444-8444-444444444444';
+      const { step, workspace: baseWorkspace } = baseParams();
+      const workspace = { ...baseWorkspace, directory: process.cwd(), checkoutRootPath: process.cwd() };
+      const protectedOpening = 'Original structural opening.';
+      const structure = protectedOpening + ' Structural detail.'.repeat(6100);
+      const picture = { serverId: 'home', artifactId: 'screenshot', revision: { headerVersion: 1, bodyVersion: 1 } };
+      const result = (field: string) => ({
+        kind: 'result' as const, producer: { blockId: 'capture', scope: { kind: 'current' as const } },
+        path: ['data', field], optional: true as const,
+      });
+      const protectedResult = { ...result('structure'), preserveInPrompt: true };
+      const picturedResult = result('pictured');
+      const definition = WorkflowDefinitionV1Schema.parse({
+        version: 1, defaults: { agentTarget: CLAUDE_TARGET },
+        blocks: [
+          { kind: 'code', id: 'capture', timeoutMs: 10_000, input: [],
+            code: `return { outcome: "continue", data: {
+              structure: ${JSON.stringify(protectedOpening)} + ' Structural detail.'.repeat(6100),
+              pictured: 'Rendered detail. '.repeat(6400),
+              picture: ${JSON.stringify(picture)},
+            } };` },
+          { ...step, execution: { conversation: { kind: 'fresh' } },
+            input: [result('omitted'), ...(order === 'structure first'
+              ? [protectedResult, picturedResult] : [picturedResult, protectedResult])],
+            imageInputs: [result('missingPicture'), result('picture')] },
+        ],
+        finalOutput: { kind: 'result', producer: { blockId: step.id, scope: { kind: 'current' } }, path: ['value', 'summary'] },
+      });
+      const storage = createWorkflowRunStorageTestkit({ runId, machineId: workspace.machineId, origin: { kind: 'direct' } });
+      const owner = createWorkflowRunActionOwner({
+        storage, resolveAccountId: async () => accountId, definitions: { get: async () => { throw new Error('Expected inline Workflow'); } },
+        resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+        prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: workspace } }),
+        resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+      });
+      await owner.execute({
+        actionId: 'workflow.run.start',
+        context: { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+          runtimeAccountId: accountId, serverId: 'home', serverIdentityId: 'home', callerPermissionMode: 'safe-yolo',
+          externalActionTarget: { kind: 'machine', machineId: workspace.machineId, project: workspace } },
+        input: WorkflowRunStartRequestV1Schema.parse({ runId,
+          executionTarget: { kind: 'detached_run' }, source: { kind: 'inline', definition } }),
+      });
+      const accepted = openWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        envelope: parseWorkflowStoredContentEnvelopeV1(storage.acceptedEnvelope()),
+      });
+      if (accepted.kind !== 'available') throw new Error('Expected the accepted Run');
+
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const dispatches: { instructions: string; structuredInput: unknown }[] = [];
+      let localInputId = '';
+      const actionExecutor = createActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: workspace.machineId }),
+        executionRunStart: async (_sessionId, request) => {
+          dispatches.push({ instructions: request.instructions ?? '', structuredInput: request.structuredInput });
+          localInputId = String(request.localInputId);
+          return { runId: 'native', callId: 'call', sidechainId: 'side' };
+        },
+        executionRunGet: async () => {
+          const { run } = completedRun('native', localInputId, { summary: 'Reviewed' });
+          return { run: { ...run, inputTurns: { ...run.inputTurns,
+            last: { ...run.inputTurns.last, consumedWorkflowImageCount: 1 } } } };
+        },
+      });
+      const executeStep = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor, workDepth: 0, buildActionContext, resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const run = (interrupt: boolean) => createWorkflowCoordinator({
+        store, executeStep,
+        resolveWorkspace: async ({ step: current }) => {
+          if (interrupt && current.id === step.id) throw new WorkflowRuntimeInterruption();
+          return { ok: true, workspace };
+        },
+      }).run({ ...accepted.content, runId });
+
+      await expect(run(true)).rejects.toBeInstanceOf(WorkflowRuntimeInterruption);
+      const pending = store.list().find(row => row.blockId === step.id);
+      expect(pending).toMatchObject({ lifecycle: 'pending', input: { imageInputs: [picture] } });
+      expect(dispatches).toHaveLength(0);
+
+      const outcome = await run(false);
+      const settled = store.list().find(row => row.blockId === step.id);
+      expect(outcome, JSON.stringify({ outcome, reason: settled?.reason, message: settled?.reasonMessage, dispatches: dispatches.length }))
+        .toMatchObject({ state: 'succeeded', finalOutput: 'Reviewed' });
+      expect(dispatches).toHaveLength(1);
+      const [dispatch] = dispatches;
+      if (!dispatch) throw new Error('Expected native Run dispatch');
+      expect(dispatch.instructions.includes(structure), 'the complete protected structure reached the native Run').toBe(true);
+      expect(dispatch.instructions.split(protectedOpening)).toHaveLength(2);
+      expect(dispatch.instructions).toBe(pending?.input?.renderedText);
+      expect(dispatch.structuredInput).toEqual({ v: 1, workflowImageInputCount: 1 });
+    },
+  );
 
   it('keeps a native Workflow start prompt whole at the limit and classifies an over-limit start before launch', async () => {
     let localInputId = '';
@@ -875,25 +981,70 @@ describe('workflow detached Execution Run step executor', () => {
     expect(result).toMatchObject({ kind: 'completed', result: { done: true } });
   });
 
-  it('settles a detached requester refusal as a visible typed failed step without re-polling', async () => {
+  it('reports the named result of a detached Agent when its optional image was omitted', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    let localInputId = '';
+    const actionExecutor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunStart: async (_sessionId, request) => {
+        localInputId = String(request.localInputId);
+        return { runId: 'describe', callId: 'call', sidechainId: 'sidechain' };
+      },
+      executionRunGet: async () => completedRun('describe', localInputId, { summary: 'Ready to review' }),
+    });
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+    const validation = validateWorkflowDefinition({
+      version: 1, inputs: [], defaults: params.execution,
+      blocks: [
+        { kind: 'wait', id: 'picture', document: { text: 'Attach a picture', references: [], attachments: [] },
+          onlyWhen: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: false } } },
+        { ...params.step, imageInputs: [{ kind: 'result', producer: { blockId: 'picture', scope: { kind: 'current' } },
+          path: [], optional: true }], result: { kind: 'json', schema: { type: 'object', additionalProperties: false,
+          required: ['summary'], properties: { summary: { type: 'string' } } } } },
+      ],
+      finalOutput: { kind: 'result', producer: { blockId: params.step.id, scope: { kind: 'current' } },
+        path: ['value', 'summary'] },
+    });
+    expect(validation.issues).toEqual([]);
+    if (!validation.normalizedDefinition) throw new Error('Expected the workflow definition');
+    await expect(coordinator.run({ runId: params.runId, definition: validation.normalizedDefinition,
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toMatchObject({ state: 'succeeded', finalOutput: 'Ready to review' });
+    expect(store.list().find(row => row.blockId === params.step.id)?.result)
+      .toEqual({ value: { summary: 'Ready to review' }, consumedImageCount: 0 });
+  });
+
+  it.each([
+    { kind: 'manual', code: 'approval_requester_unavailable', state: 'interrupted' },
+    { kind: 'scheduled', code: 'approval_requester_unavailable', state: 'failed' },
+    { kind: 'handled', code: 'approval_requester_unavailable', state: 'succeeded' },
+    { kind: 'scheduled', code: 'project_requester_home_unavailable', state: 'interrupted' },
+  ] as const)('settles a $kind detached failure through Run start admission ($code)', async ({ kind, code, state }) => {
     const store = createInMemoryWorkflowCoordinatorStore();
     const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
       conversation: { kind: 'fresh' } } });
     let localInputId = '';
     let reads = 0;
+    let admittedStart: unknown;
     // Only native Run start/read transport is substituted. Action admission,
     // exact-turn observation and the Workflow failure writer stay real.
     const actionExecutor = createActionExecutor({
       executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
       executionRunStart: async (_sessionId, request) => {
         localInputId = String(request.localInputId);
+        admittedStart = ExecutionRunStartAdmissionRequestSchema.parse(JSON.parse(JSON.stringify(request)));
         return { runId: 'detached-requester-refusal', callId: 'call', sidechainId: 'sidechain' };
       },
       executionRunGet: async () => {
         reads++;
         const { run } = completedRun('detached-requester-refusal', localInputId, 'unused');
-        return { run: { ...run, status: 'failed', error: { code: 'approval_requester_unavailable',
-          message: 'The detached request has no bindable Session requester.' },
+        return { run: { ...run, status: 'failed', error: { code, message: 'The detached requester is unavailable.' },
           inputTurns: { occurrenceId: run.inputTurns.occurrenceId, last: {
             turnId: `turn-${localInputId}`, inputIds: [localInputId], state: 'failed',
           } },
@@ -906,11 +1057,19 @@ describe('workflow detached Execution Run step executor', () => {
     const coordinator = createWorkflowCoordinator({ store, executeStep,
       resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
     await expect(coordinator.run({ runId: params.runId,
-      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: kind === 'handled'
+        ? [{ kind: 'parallel', id: 'group', failurePolicy: 'collect_outcomes', branches: [{ id: 'member', blocks: [params.step] }] }]
+        : [params.step] },
       inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
-    })).resolves.toEqual({ state: 'interrupted', reason: 'approval_requester_unavailable' });
+      ...(kind === 'manual' ? {} : { automationCause: AutomationRunCauseSchema.parse({
+        kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule-1',
+        triggerRevision: 1, occurredAt: 1, evidence: { scheduledFor: 1 }, occurrenceKey: 'A'.repeat(43),
+      }) }),
+    })).resolves.toMatchObject(state === 'succeeded' ? { state } : { state, reason: code });
+    expect(ExecutionRunStartAdmissionRequestSchema.parse(admittedStart).workflowOwnsRunFailure)
+      .toBe(kind === 'manual' ? undefined : true);
     expect(store.list().find(row => row.blockId === params.step.id))
-      .toMatchObject({ lifecycle: 'failed', reason: 'approval_requester_unavailable' });
+      .toMatchObject({ lifecycle: 'failed', reason: code });
     expect(reads).toBe(1);
   });
 
@@ -1757,6 +1916,50 @@ describe('workflow detached Execution Run step executor', () => {
     await operation.replaceAccountSettings(createWithheldRequesterAccountSettings(credentials, 2));
     expect(await step(baseParams())).toMatchObject({ kind: 'failed', code: 'action_disabled' });
     expect(executionRunStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['background Run', 'Workflow step'] as const)('opens the trailing-space workspace for a %s', async entry => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-run-workspace-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const directory = join(root, 'notes ');
+    const marker = 'Contents of the trailing-space workspace';
+    await mkdir(directory);
+    await writeFile(join(directory, 'workspace.txt'), marker);
+
+    let localInputId = '';
+    let admittedDirectory: unknown;
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async (_sessionId, value) => {
+        const input = requireActionInput(value);
+        admittedDirectory = input.cwd;
+        localInputId = String(input.localInputId);
+        return { runId: 'run-workspace', callId: 'call-workspace', sidechainId: 'sidechain-workspace' };
+      },
+      executionRunGet: async () => completedRun('run-workspace', localInputId, 'done'),
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+    });
+
+    if (entry === 'Workflow step') {
+      const execute = createWorkflowDetachedExecutionRunStepExecutor({
+        actionExecutor, buildActionContext, workDepth: 2,
+        resolveRoleInstructions: () => 'Read the workspace file',
+        resolveSharedRunConversation: async () => null,
+        resolveProducerConversation: async () => null,
+      });
+      const result = await execute(baseParams({ workspace: { machineId: 'machine-1', directory, checkoutRootPath: directory } }));
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed' });
+    } else {
+      const input = bindExecutionRunStartCliInput(ExecutionRunStartCliInputSchema.parse({
+        sessionId: null, cwd: directory, intent: 'agent', agent: 'claude', instructions: 'Read the workspace file',
+        permissionMode: 'read-only', retention: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      }));
+      const result = await actionExecutor.execute('execution.run.start', input, {
+        surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, executionRunTargetMachineId: 'machine-1',
+      });
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    }
+    expect(admittedDirectory).toBe(directory);
+    await expect(readFile(join(String(admittedDirectory), 'workspace.txt'), 'utf8')).resolves.toBe(marker);
   });
 
   it.each([

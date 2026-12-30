@@ -252,7 +252,7 @@ describe('Dictation: Happier Voice', () => {
     }), 'Starter');
 
     expect(row(screen, 'hosted').description).toBe(
-      t('settingsVoice.pages.minutes.minLeft', { minutes: 18 }),
+      t('settingsVoice.pages.minutes.minLeft', { duration: '18\u00a0min' }),
     );
     expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     expect(addMinutes(screen)).toHaveLength(0);
@@ -267,7 +267,7 @@ describe('Dictation: Happier Voice', () => {
     }), null);
 
     expect(row(screen, 'hosted').description).toBe(
-      t('settingsVoice.pages.minutes.perConversation', { minutes: 20 }),
+      t('settingsVoice.pages.minutes.perConversation', { duration: '20\u00a0min' }),
     );
     expect(row(screen, 'hosted').trailing).toBe(t('settingsVoice.pages.pipeline.ready'));
     expect(addMinutes(screen)).toHaveLength(0);

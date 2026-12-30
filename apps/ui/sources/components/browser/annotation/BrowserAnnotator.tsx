@@ -21,12 +21,14 @@ import { AnnotatorCaptionSlot, AnnotatorHistoryButtons, AnnotatorPalette, Annota
 import { AnnotatorPictureFrame } from '@/components/ui/media/annotation/AnnotatorPictureFrame';
 import { useImageAnnotator, useImageAnnotatorState } from '@/components/ui/media/annotation';
 import type { ElementPicker, ImageAnnotationSource, ImageAnnotator } from '@/components/ui/media/annotation';
+import { resolvePaneUnderlayAccessibilityProps } from '@/components/ui/panels/ModalPaneBoundary';
 import { motionTokens, resolveInPlaceMorphTiming } from '@/components/ui/motion/motionTokens';
 import { playElementRectDeparture, playElementRectFlight, captureElementFlightRect, type WindowFlightRect } from '@/components/ui/motion/rectFlight';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { Text } from '@/components/ui/text/Text';
 import type { HappierFocusable } from '@happier-dev/plugin-ui/presentation';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { resolveComposerSendShortcutAction } from '@/keyboard/composer';
 import { ESCAPE_LAYER_PRIORITIES, EscapeLayerProvider, useEscapeLayer, type EscapeLayerScope } from '@/keyboard/escape';
@@ -144,12 +146,15 @@ function readPageOrigin(pageUrl: string | undefined): string | null {
 export function BrowserAnnotatorMount(props: Readonly<{
     session: BrowserAnnotatorSession;
     onAnnotator: (annotator: ImageAnnotator | null) => void;
+    editingPaused: boolean;
 }>) {
     const { session, onAnnotator } = props;
+    const isEditingPaused = useEventCallback(() => props.editingPaused);
     const annotator = useImageAnnotator({
         source: session.source,
         initial: session.document,
         tools: { ...(session.element ? { element: session.element } : {}), ...(session.heldPictureId ? { crop: false } : {}) },
+        isEditingPaused,
         onDocumentChange: session.onDocumentChange,
         guidance: session.guidance,
         onGuidanceChange: session.onGuidanceChange,
@@ -181,6 +186,7 @@ export function BrowserAnnotatorBar(props: Readonly<{
     /** The stage control's Escape scope: the palette's popover answers Esc before Cancel. */
     escapeScope: EscapeLayerScope;
 }>) {
+    const editControls = resolvePaneUnderlayAccessibilityProps(props.attach.busy, Platform.OS === 'web');
     const close = (
         <AnnotatorPaperCapsule>
             <IconButton
@@ -207,7 +213,7 @@ export function BrowserAnnotatorBar(props: Readonly<{
                 {close}
                 <View style={styles.grow} />
                 <AnnotatorPaperCapsule>
-                    <AnnotatorHistoryButtons annotator={props.annotator} />
+                    <View {...editControls} style={styles.history}><AnnotatorHistoryButtons annotator={props.annotator} /></View>
                     <BrowserAnnotatorAttachButton attach={props.attach} />
                 </AnnotatorPaperCapsule>
             </EscapeLayerProvider>
@@ -217,6 +223,7 @@ export function BrowserAnnotatorBar(props: Readonly<{
         <EscapeLayerProvider layer={props.escapeScope}>
             {close}
             <ScrollView
+                {...editControls}
                 horizontal
                 showsHorizontalScrollIndicator={false}
                 style={styles.paletteTrack}
@@ -264,6 +271,7 @@ function BrowserAnnotatorPicture(props: Readonly<{
     area: Size;
     /** Only the current still answers the person; the one before it stands above until this one is loaded. */
     current: boolean;
+    editingPaused?: boolean;
     pictureRef?: React.RefObject<View | null>;
     onLoaded?: (uri: string) => void;
 }>) {
@@ -282,7 +290,8 @@ function BrowserAnnotatorPicture(props: Readonly<{
                 <AnnotatorPictureFrame annotator={annotator} size={size} style={size}>
                     <Image source={{ uri: source.uri }} style={StyleSheet.absoluteFill} resizeMode="stretch"
                         onLoadEnd={onLoaded ? () => onLoaded(source.uri) : undefined} />
-                    <View pointerEvents={session.heldPictureId ? 'none' : 'auto'} style={StyleSheet.absoluteFill}>
+                    <View {...resolvePaneUnderlayAccessibilityProps(props.editingPaused === true, Platform.OS === 'web')}
+                        pointerEvents={session.heldPictureId || props.editingPaused ? 'none' : 'auto'} style={StyleSheet.absoluteFill}>
                         <AnnotatorCanvas key={session.draftId ?? session.heldPictureId} annotator={annotator} guidance={session.guidance} />
                     </View>
                 </AnnotatorPictureFrame>
@@ -325,7 +334,7 @@ export function BrowserAnnotatorStage(props: Readonly<{
         <View ref={control.regionRef} collapsable={false} style={[styles.stage, phone ? styles.stagePhone : null, shown ? null : styles.waiting]} testID="browser-annotator-stage">
             <View style={styles.pictureArea} onLayout={onAreaLayout}>
                 {area ? [
-                    <BrowserAnnotatorPicture key={annotator.source.uri} annotator={annotator} session={session} area={area} current
+                    <BrowserAnnotatorPicture key={annotator.source.uri} annotator={annotator} session={session} area={area} current editingPaused={control.attach.busy}
                         pictureRef={control.pictureRef} onLoaded={setLoaded} />,
                     previous
                         ? <BrowserAnnotatorPicture key={previous.annotator.source.uri} {...previous} area={area} current={false} />
@@ -339,7 +348,12 @@ export function BrowserAnnotatorStage(props: Readonly<{
                     </View>
                 </AnnotatorCaptionSlot>
             </View> : null}
-            {phone && session.onAttach ? <AnnotatorPalette key={session.draftId} annotator={annotator} layout="phone" surface="paper" /> : null}
+            {phone && session.onAttach ? (
+                <View {...resolvePaneUnderlayAccessibilityProps(control.attach.busy, Platform.OS === 'web')}
+                    pointerEvents={control.attach.busy ? 'none' : 'box-none'} style={styles.phonePalette}>
+                    <AnnotatorPalette key={session.draftId} annotator={annotator} layout="phone" surface="paper" />
+                </View>
+            ) : null}
         </View>
         </EscapeLayerProvider>
     );
@@ -397,6 +411,7 @@ function BrowserAnnotatorCommentCard(props: Readonly<{
                 ref={inputRef}
                 onKeyPress={onKeyPress}
                 value={control.comment}
+                editable={!control.attach.busy}
                 onChangeText={control.onCommentChange}
                 onBlur={control.onCommentBlur}
                 placeholder={t('browserContext.editor.commentPlaceholder')}
@@ -485,7 +500,8 @@ function useBrowserAnnotatorStageControl(input: Readonly<{
     const cardRef = React.useRef<View | null>(null);
     const [comment, setComment] = React.useState(session?.comment ?? '');
     const [confirming, setConfirming] = React.useState(false);
-    const [busy, setBusy] = React.useState(false);
+    const [attachingDraftIds, setAttachingDraftIds] = React.useState<ReadonlySet<string>>(() => new Set());
+    const busy = session?.draftId !== undefined && attachingDraftIds.has(session.draftId);
     const leaving = React.useRef(false);
     const sessionRef = React.useRef(session);
     sessionRef.current = session;
@@ -554,9 +570,9 @@ function useBrowserAnnotatorStageControl(input: Readonly<{
 
     const attach = React.useCallback(() => {
         const current = sessionRef.current;
-        if (!current?.onAttach || busy) return;
-        const { onAttach, onCommentChange } = current;
-        setBusy(true);
+        if (!current?.onAttach || !current.draftId || attachingDraftIds.has(current.draftId)) return;
+        const { draftId, onAttach, onCommentChange } = current;
+        setAttachingDraftIds(ids => new Set(ids).add(draftId));
         const picture = pictureRef.current as unknown as HTMLElement | null;
         const ghost = !reducedMotion && Platform.OS === 'web' && picture ? createAttachGhost(picture) : null;
         void (async () => {
@@ -566,16 +582,24 @@ function useBrowserAnnotatorStageControl(input: Readonly<{
                 if (ok) ghost?.fly();
             } finally {
                 ghost?.dispose();
-                setBusy(false);
+                setAttachingDraftIds(ids => {
+                    const pending = new Set(ids);
+                    pending.delete(draftId);
+                    return pending;
+                });
             }
         })();
-    }, [busy, reducedMotion]);
+    }, [attachingDraftIds, reducedMotion]);
 
+    const onCommentChange = React.useCallback((next: string) => {
+        if (!busy) setComment(next);
+    }, [busy]);
     return {
-        regionRef, pictureRef, cardRef, readLiveRect, comment, onCommentChange: setComment, confirming,
+        regionRef, pictureRef, cardRef, readLiveRect, comment, confirming,
+        onCommentChange,
         onCommentBlur: () => {
             const current = sessionRef.current;
-            if (current && commentRef.current !== current.comment) void current.onCommentChange?.(commentRef.current);
+            if (!busy && current && commentRef.current !== current.comment) void current.onCommentChange?.(commentRef.current);
         },
         onKeepEditing: () => setConfirming(false),
         onDiscard: leave,
@@ -657,6 +681,8 @@ function useBrowserAnnotatorInset(control: BrowserAnnotatorStageControl, shown: 
 }
 
 const styles = StyleSheet.create((theme) => ({
+    history: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s2 },
+    phonePalette: { alignSelf: 'stretch' },
     grow: { flexGrow: 1 },
     paletteTrack: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
     paletteContent: { flexGrow: 1, justifyContent: 'center' },

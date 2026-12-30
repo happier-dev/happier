@@ -1,10 +1,9 @@
 import { readServerConfig, type ServerConfigEnv } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { z } from "zod/mini";
 
+import { BILLING_PROVIDER_REQUEST_TIMEOUT_MS } from './billingProviderRequestTimeout';
 import { BILLING_SERVER_CONFIG } from './billingServerConfig';
 
-/** Polar answers webhooks within 10 s; a provider read must never hold a delivery past that. */
-const POLAR_READ_TIMEOUT_MS = 10_000;
 /** Polar's documented page-size maximum for list endpoints. */
 const POLAR_PAGE_LIMIT = 100;
 // Unit pricing and dispute reconciliation use Polar's 2026-10 contract.
@@ -53,6 +52,7 @@ const MetadataSchema = z.nullish(z.record(z.string(), z.unknown()));
 const ProductMetadataSchema = z.nullish(z.object({ metadata: MetadataSchema }));
 const PolarCatalogProductSchema = z.object({
     id: z.string(),
+    metadata: MetadataSchema,
     is_archived: z.boolean(),
     recurring_interval: z.nullable(z.string()),
     recurring_interval_count: z.nullable(z.number()),
@@ -88,6 +88,8 @@ const PolarSubscriptionSchema = z.object({
     currency: z.nullish(z.string()),
     cancel_at_period_end: z.nullish(z.boolean()),
     started_at: z.nullish(z.string()),
+    trial_start: z.nullish(z.string()),
+    trial_end: z.nullish(z.string()),
     ended_at: z.nullish(z.string()),
     customer_id: z.nullish(z.string()),
     customer: z.nullish(z.object({ email: z.nullish(z.string()), external_id: z.nullish(z.string()) })),
@@ -100,6 +102,7 @@ const PolarProductSubscriptionSchema = z.object({
     id: PolarSubscriptionSchema.shape.id,
     status: PolarSubscriptionSchema.shape.status,
     cancel_at_period_end: PolarSubscriptionSchema.shape.cancel_at_period_end,
+    pending_update: PolarSubscriptionSchema.shape.pending_update,
     product_id: z.string(),
     metadata: MetadataSchema,
 });
@@ -281,7 +284,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
         listSubscriptionOwnersForProducts(
             productIds: readonly string[], ownerKey: "reference_id" | "team_id",
             statuses: ReadonlySet<string>, shouldStop: () => boolean,
-        ): Promise<Array<Pick<PolarProductSubscription, "id" | "status" | "cancel_at_period_end"> & { productId: string; ownerId: string }>>;
+        ): Promise<Array<Pick<PolarProductSubscription, "id" | "status" | "cancel_at_period_end"> & { productId: string; ownerId: string; pendingProductId: string | null }>>;
     }> {
     async function request(path: string, options: Readonly<{
         version?: string;
@@ -300,7 +303,7 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                 },
                 body: options.body ? JSON.stringify(options.body) : undefined,
                 redirect: "error",
-                signal: AbortSignal.timeout(POLAR_READ_TIMEOUT_MS),
+                signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS),
             });
         } catch (error) {
             const name = error instanceof Error ? error.name : "Error";
@@ -420,10 +423,11 @@ export function createPolarClient(config: PolarConfig, fetchImpl: typeof fetch =
                 ...productIds.map(productId => ["product_id", productId] as const),
                 ...Array.from(statuses, status => ["status", status] as const),
             ], PolarProductSubscriptionSchema, POLAR_API_VERSION, shouldStop);
-            return subscriptions.flatMap(({ id, status, cancel_at_period_end, product_id, metadata }) => {
+            return subscriptions.flatMap(({ id, status, cancel_at_period_end, product_id, pending_update, metadata }) => {
                 const ownerId = metadata?.[ownerKey];
                 return typeof ownerId === "string" && ownerId
-                    ? [{ productId: product_id, ownerId, id, status, cancel_at_period_end }] : [];
+                    ? [{ productId: product_id, ownerId, id, status, cancel_at_period_end,
+                        pendingProductId: pending_update?.product_id ?? null }] : [];
             });
         },
         async createReferralDiscount(productIds, amountCents, kind) {

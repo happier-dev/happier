@@ -34,7 +34,8 @@ export function completeReviewPublicationComment(
 
 export type ReviewPublicationFixtureRound = Readonly<{
   ordinal: number;
-  reviewedHead: string;
+  reviewedHead?: string;
+  state?: 'running' | 'completed';
   /** A range round proves only the comment verdict; its source is the captured comparison. */
   range?: Readonly<{ baseOid: string; headOid: string }>;
   reviewerQuality?: readonly Readonly<{ displayName?: string; score: number }>[];
@@ -49,7 +50,8 @@ const SAVED_RESULT_ID = 'saved-walkthrough';
 function roundRecord(round: ReviewPublicationFixtureRound): Round {
   const source = round.range ? { kind: 'revisionRange' as const, ...round.range } : { kind: 'workingTree' as const };
   return {
-    ordinal: round.ordinal, reviewedHead: round.reviewedHead, state: 'completed', startedAt: round.ordinal, finishedAt: round.ordinal,
+    ordinal: round.ordinal, reviewedHead: round.reviewedHead, state: round.state ?? 'completed', startedAt: round.ordinal,
+    finishedAt: round.state === 'running' ? null : round.ordinal,
     reviewerIds: [], runs: [{ kind: 'workflow', runId: `run-${round.ordinal}` }],
     comparisonCapture: { target: { kind: 'machine', machineId: MACHINE_ID },
       input: { cwd: CWD, source, comparisonId: `${round.ordinal}`.repeat(64) } },

@@ -66,6 +66,27 @@ describe('resolveSessionRuntimeSnapshot connected-services V2', () => {
       updatedAt: 10,
     });
   });
+  it('uses the second Direct model on a cold Resume even when the retained launch still says the first model', () => {
+    const first = { ...teamSelection, updatedAt: 10, ref: { ...teamSelection.ref,
+      deliveryMode: 'direct' as const, resourceId: 'original-resource', modelId: 'original-model' } };
+    const second = { ...teamSelection, ref: { ...teamSelection.ref, deliveryMode: 'direct' as const } };
+    const result = resolveSessionRuntimeSnapshot({
+      incomingOptions: { directory: '/repo', existingSessionId: 'session' },
+      trackedSpawnOptions: { directory: '/repo', modelSelection: first },
+      persistedMetadata: { modelSelectionIntentV2: second },
+      acceptedTeamCredentialBinding: {
+        v: 1, slot: { kind: 'provider_model' }, deliveryMode: second.ref.deliveryMode,
+        resourceId: second.ref.resourceId, expectedResourceRevision: second.ref.expectedResourceRevision, teamId: second.ref.teamId,
+        providerModelSelection: { agentTargetKey, modelId: second.ref.modelId },
+      },
+    });
+
+    expect(result.spawnOptions.modelSelection).toEqual(second);
+    expect(result.spawnOptions.teamCredentialBindings).toMatchObject([{
+      resourceId: second.ref.resourceId, deliveryMode: 'direct', providerModelSelection: { modelId: second.ref.modelId },
+    }]);
+  });
+
   it('leaves a native persisted model intent out of the Team launch binding', () => {
     const result = resolveSessionRuntimeSnapshot({
       incomingOptions: { directory: '/tmp/repo' },

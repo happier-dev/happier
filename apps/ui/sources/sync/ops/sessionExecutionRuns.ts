@@ -118,8 +118,8 @@ type SessionExecutionRunReadOptions = Readonly<{
 }>;
 
 /** Nobody answered for this Session: its process is gone, or it never had one that knows the call. */
-export function isSessionRunHostAbsentFailure(errorCode: string | undefined): boolean {
-    return errorCode !== undefined && [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
+export function isSessionRunHostAbsentFailure(errorCode: unknown): boolean {
+    return typeof errorCode === 'string' && [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
         RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
         'target_unavailable', 'execution_run_target_unavailable'].includes(errorCode);
 }
@@ -214,11 +214,20 @@ export function isExecutionRunNotRunningMutationError(result: unknown): boolean 
     return error.includes('not running') || error.includes('already finished');
 }
 
+function readExecutionRunMutationErrorCode(result: unknown): unknown {
+    return result && typeof result === 'object' && 'errorCode' in result
+        ? result.errorCode : readRpcErrorCode(result);
+}
+
 /** Withdrawal of a caller's observation is not a daemon refusal and must not offer destructive fallback. */
 export function isExecutionRunMutationCancelled(result: unknown): boolean {
-    const errorCode = result && typeof result === 'object' && 'errorCode' in result
-        ? result.errorCode : readRpcErrorCode(result);
+    const errorCode = readExecutionRunMutationErrorCode(result);
     return errorCode === 'SOCKET_RPC_ABORTED' || errorCode === 'MACHINE_RPC_ABORTED';
+}
+
+/** A refused Run mutation has no uncertain stop to recover. */
+export function isExecutionRunMutationForbidden(result: unknown): boolean {
+    return readExecutionRunMutationErrorCode(result) === RPC_ERROR_CODES.FORBIDDEN;
 }
 
 function resolveExecutionRunSessionServerId(
@@ -260,9 +269,7 @@ function ensureExecutionRunUserMessageAllowed(sessionId: string): { ok: false; e
     const state = storage.getState();
     const session = state.sessions[sessionId] ?? null;
     if (!session) return null;
-    return canSendUserMessageToSession(session, {
-        resumeCapabilityOptions: { accountSettings: state.settings },
-    }) ? null : createSessionMessageNotResumableResult();
+    return canSendUserMessageToSession(session) ? null : createSessionMessageNotResumableResult();
 }
 
 function notifyExecutionRunMutationSuccess(
@@ -276,13 +283,29 @@ function notifyExecutionRunMutationSuccess(
     }
 }
 
-export async function sessionExecutionRunStart(
-    sessionId: string,
-    request: ExecutionRunStartRequest,
-    opts?: Readonly<{ serverId?: string | null; expectedMachineId?: string | null; scope?: ServerAccountScope;
-        signal?: AbortSignal; onIssued?: () => void; onStartMachine?: (machineId: string) => void }>,
+export type SharedSessionRunDraftStart = Pick<ExecutionRunStartRequest,
+    'intent' | 'retentionPolicy' | 'runClass' | 'ioMode' | 'display' | 'launchOrigin'>;
+
+type SessionRunStartOptions = Readonly<{
+    serverId?: string | null;
+    expectedMachineId?: string | null;
+    scope?: ServerAccountScope;
+    usesSessionSelection?: boolean;
+    signal?: AbortSignal;
+    onIssued?: () => void;
+    onStartMachine?: (machineId: string) => void;
+}>;
+
+export function sessionExecutionRunStart(sessionId: string, request: SharedSessionRunDraftStart,
+    opts: SessionRunStartOptions & { usesSessionSelection: true }): Promise<SessionExecutionRunStartResult>;
+export function sessionExecutionRunStart(sessionId: string, request: ExecutionRunStartRequest,
+    opts?: SessionRunStartOptions): Promise<SessionExecutionRunStartResult>;
+export async function sessionExecutionRunStart(sessionId: string,
+    request: ExecutionRunStartRequest | SharedSessionRunDraftStart, opts?: SessionRunStartOptions,
 ): Promise<SessionExecutionRunStartResult> {
-    const protectedSelection = requiresProviderSafeExecutionRunStartRpc(request, true);
+    const protectedStart = !opts?.usesSessionSelection && 'permissionMode' in request
+        && requiresProviderSafeExecutionRunStartRpc(request, true)
+        ? { runId: null, resume: false, start: request } satisfies ExecutionRunEnsureOrStartRequest : null;
     let account: LazyActionAccountContext | undefined;
     try {
         const serverId = resolveExecutionRunSessionServerId(sessionId, opts?.serverId);
@@ -318,13 +341,13 @@ export async function sessionExecutionRunStart(
                 };
             }
         }
-        const response = await executionRunSessionRpc<unknown, ExecutionRunStartRequest | ExecutionRunEnsureOrStartRequest>({
+        const response = await executionRunSessionRpc<unknown, typeof request | ExecutionRunEnsureOrStartRequest>({
             sessionId,
             serverId,
             ...(account ? { scope: account.accountLifetime.scope } : {}),
             ...(opts?.scope ? { scope: opts.scope } : {}),
-            method: protectedSelection ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
-            payload: protectedSelection ? { runId: null, resume: false, start: request } : request,
+            method: protectedStart ? SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE_OR_START_PROVIDER_SAFE_V1 : SESSION_RPC_METHODS.EXECUTION_RUN_START,
+            payload: protectedStart ?? request,
             // Admission owns its preparation lifetime; progress follows the returned Run.
             timeoutMs: null,
             signal: opts?.signal,

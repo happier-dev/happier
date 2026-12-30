@@ -12,11 +12,13 @@ import { classifyServerEndpointError } from '@/api/client/classifyServerEndpoint
 import { logger } from '@/ui/logger';
 import type { MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ExternalActionHttpErrorCodeSchema, projectExternalActionHttpFailureV1, type ExternalActionHttpErrorCode } from '@happier-dev/protocol/actions/externalActionHttpError';
+import { PQ_ACCOUNT_FOREIGN_MACHINE } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
 import { readActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 type ExternalActionAuthorizationHttpFailure = Pick<ActionExecuteFailure, 'details' | 'failureCause' | 'requestId'> & Readonly<{
   ok: false;
   code: ExternalActionHttpErrorCode;
+  error?: string;
   /** Private preparation fact; HTTP adapters still project only their existing code. */
   retryable?: true;
   diagnostic?: MachineAvailabilityDiagnosticV1;
@@ -43,6 +45,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
   restrictedSpawnBeforeActionSelection?: ExternalActionExecutionAuthorizationRequestV1['restrictedSpawnBeforeActionSelection'];
   requesterRunTeamCredential?: ExternalActionExecutionAuthorizationRequestV1['requesterRunTeamCredential'];
   enrolledWorkflowRunStep?: ExternalActionExecutionAuthorizationRequestV1['enrolledWorkflowRunStep'];
+  workflowRequesterConfirmation?: ExternalActionExecutionAuthorizationRequestV1['workflowRequesterConfirmation'];
   armedActionKey?: ExternalActionExecutionAuthorizationRequestV1['armedActionKey'];
   startsWithoutSignIn?: true;
   signal?: AbortSignal;
@@ -64,6 +67,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
           ? { restrictedSpawnBeforeActionSelection: input.restrictedSpawnBeforeActionSelection } : {}),
         ...(input.requesterRunTeamCredential ? { requesterRunTeamCredential: input.requesterRunTeamCredential } : {}),
         ...(input.enrolledWorkflowRunStep ? { enrolledWorkflowRunStep: input.enrolledWorkflowRunStep } : {}),
+        ...(input.workflowRequesterConfirmation ? { workflowRequesterConfirmation: input.workflowRequesterConfirmation } : {}),
         ...(input.armedActionKey ? { armedActionKey: input.armedActionKey } : {}),
         ...(input.startsWithoutSignIn ? { startsWithoutSignIn: true } : {}),
         ...(input.installationProof ? { installationProof: input.installationProof } : {}) };
@@ -133,6 +137,7 @@ export async function mintExternalActionExecutionAuthorization(input: Readonly<{
     // Home uses 409 for typed issuer refusals. The generic conflict retry only
     // applies when Home did not return a recognized refusal.
     return { ok: false, code,
+      ...(code === PQ_ACCOUNT_FOREIGN_MACHINE ? { error: failure.error } : {}),
       ...(failure.requestId === undefined ? {} : { requestId: failure.requestId }),
       ...(failure.details === undefined ? {} : { details: failure.details }),
       ...(failureCause === undefined ? {} : { failureCause }),

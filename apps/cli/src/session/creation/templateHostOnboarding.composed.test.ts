@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { afterEach, expect, it, vi } from 'vitest';
 import { FeaturesResponseSchema, SessionSpawnNewInputV2Schema, accountSettingsParse } from '@happier-dev/protocol';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { BotTemplateInstantiateInputV1Schema } from '@happier-dev/protocol/bots/templates/botTemplateActionSchemasV1';
+import { projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -52,10 +54,12 @@ it.each([
       ...['requester', 'session-machine-owner'].flatMap(sessionMachineOwner => [
         { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: true, sessionMachineOwner },
         { ...testCase, localMachineId: 'parent-machine', differentRoot: true, admitted: true, sessionMachineOwner, ownMachineOnly: true },
+        ...(sessionMachineOwner === 'session-machine-owner' ? [{ ...testCase, localMachineId: 'parent-machine', differentRoot: true,
+          admitted: true, sessionMachineOwner, personWillSendFirstInput: true }] : []),
       ])] : []),
-]).map(testCase => ({ sessionMachineOwner: undefined, ownMachineOnly: false, ...testCase })).map(testCase => ({ ...testCase, permissionMode: testCase.localMachineId === 'machine-1' ? 'read-only' as const : 'default' as const })))('uses the admitted requester for committed birth ($active, v$protocolVersion, path=$path, checkout=$checkout, local=$localMachineId, differentRoot=$differentRoot, admitted=$admitted, Agent Session on $sessionMachineOwner, ownMachineOnly=$ownMachineOnly, permission=$permissionMode)', async ({ active, protocolVersion, path: authoredPath, checkout, localMachineId, differentRoot, admitted, permissionMode, sessionMachineOwner, ownMachineOnly }) => {
+]).map(testCase => ({ sessionMachineOwner: undefined, ownMachineOnly: false, personWillSendFirstInput: false, ...testCase })).map(testCase => ({ ...testCase, casePrefix: testCase.personWillSendFirstInput ? 'aaw-ao-' : '', permissionMode: testCase.localMachineId === 'machine-1' ? 'read-only' as const : 'default' as const })))('$casePrefix uses the admitted requester for committed birth ($active, v$protocolVersion, path=$path, checkout=$checkout, local=$localMachineId, differentRoot=$differentRoot, admitted=$admitted, Agent Session on $sessionMachineOwner, ownMachineOnly=$ownMachineOnly, personWillSendFirstInput=$personWillSendFirstInput, permission=$permissionMode)', async ({ active, protocolVersion, path: authoredPath, checkout, localMachineId, differentRoot, admitted, permissionMode, sessionMachineOwner, ownMachineOnly, personWillSendFirstInput }) => {
   const accountId = 'requester';
-  const sessionId = `requester-session-${active ? 'active' : 'offline'}-v${protocolVersion}-${authoredPath ? 'path' : 'managed'}-${checkout ? 'checkout' : 'plain'}-${localMachineId ?? 'remote'}-${sessionMachineOwner ?? 'person'}`;
+  const sessionId = `requester-session-${active ? 'active' : 'offline'}-v${protocolVersion}-${authoredPath ? 'path' : 'managed'}-${checkout ? 'checkout' : 'plain'}-${localMachineId ?? 'remote'}-${sessionMachineOwner ?? 'person'}${personWillSendFirstInput ? '-awaiting-person' : ''}`;
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null };
   const rootMachineId = differentRoot ? 'parent-machine' : 'machine-1';
@@ -72,8 +76,12 @@ it.each([
     ...(checkoutCreationDraft ? { checkoutCreationDraft } : {}),
   });
   const agentCaller = { kind: 'session' as const, sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 };
+  const parentInput = personWillSendFirstInput ? BotTemplateInstantiateInputV1Schema.parse({
+    source: { kind: 'artifact', serverId: 'home-a', artifactId: 'fc3ad681-1bb7-4a2d-983a-61a7bd07560c' },
+    expectedVersion: '1.0.0', creation: projectSessionSpawnNewActionInputV2(input), personWillSendFirstInput,
+  }) : { creation: input };
   const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'finite-template-birth',
-    target: { kind: 'machine', machineId: rootMachineId }, input: { creation: input } });
+    target: { kind: 'machine', machineId: rootMachineId }, input: parentInput });
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'root-proof', binding: {
     accountId, authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
     custodianAccountId: sessionMachineOwner ?? accountId, serverIdentityId: 'home-a', machineId: rootMachineId, installationId: 'installation-1',
@@ -316,11 +324,11 @@ it.each([
       defaultSessionMachineId: rootMachineId, callerPermissionMode: 'default', machineDriveReach: { kind: ownMachineOnly ? 'own_machine' : 'any' },
       agentStartContext: { caller: agentCaller, baseline: { machineId: rootMachineId, directory: '/repo' }, ledSubtreeSessionIds: [],
         workDepthLimit: 4, roles: {}, callerPermissionCeiling: 'default' } } satisfies Partial<ActionExecutorContext> : {}) };
-  const result = await invokeHostReviewedChildV1({ parent: { actionId: 'template.instantiate', input: { creation: input } }, context,
+  const result = await invokeHostReviewedChildV1({ parent: { actionId: 'template.instantiate', input: parentInput }, context,
     child: { action: 'session.spawn_new', role: 'create_bot', input },
     admittedReview: { action: 'session.spawn_new', role: 'create_bot', surface: context.surface },
     invocationServices: { sessionCreation: { beforeLaunch: async () => { events.push('content'); },
-      hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } } },
+      ...(personWillSendFirstInput ? {} : { hostOnboarding: { templateName: 'Helper', templateVersion: '1.0.0' } }) } },
     execute: (childInput, childContext, actionId) => executor.execute(actionId, childInput, admitted ? childContext : context),
   });
   expect(boundaryFailure).toBeUndefined();
@@ -336,10 +344,11 @@ it.each([
     return;
   }
   expect(result, JSON.stringify({ result, events, posts })).toMatchObject({ ok: true,
-    result: { type: 'success', sessionId, initialInput: { status: 'accepted' } } });
-  if (differentRoot) expect(events).toContain('resume');
+    result: { type: 'success', sessionId, initialInput: { status: personWillSendFirstInput ? 'notRequested' : 'accepted' } } });
+  if (personWillSendFirstInput) expect(events).toContain('content');
+  else if (differentRoot) expect(events).toContain('resume');
   expect(posts).toEqual(['/v1/sessions', `/v1/access-keys/${sessionId}/machine-1`,
-    `/v2/sessions/${sessionId}/pending/template-onboarding`]);
+    ...(personWillSendFirstInput ? [] : [`/v2/sessions/${sessionId}/pending/template-onboarding`])]);
 });
 
 it('classifies a persistent template manager through the admitted child requester before requiring a source key', async () => {

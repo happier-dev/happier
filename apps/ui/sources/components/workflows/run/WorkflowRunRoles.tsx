@@ -27,9 +27,10 @@ import { t } from '@/text';
 /** Text paints no colour of its own; role facts read in primary ink in both themes. */
 const styles = StyleSheet.create((theme) => ({
     primary: { color: theme.colors.text.primary },
+    fields: { gap: theme.space.s16 },
 }));
 
-export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
+export type WorkflowRoleDefinition = Pick<WorkflowDefinitionV1, 'purpose' | 'blocks' | 'defaults' | 'roles' | 'onRunFailure' | 'alwaysAtEnd'>;
 
 export function workflowUsedRoleIds(definition: WorkflowRoleDefinition): readonly string[] {
     return [...new Set(walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).flatMap((block) => {
@@ -86,7 +87,7 @@ export function useWorkflowRunRoleSelections(
         original.ok && current.ok && (!original.selection.engine || !current.selection.engine) && !rolesWithProfiles.has(roleId));
     const originTargetKey = useSessionSelector(originSession?.sessionId ?? '', originSession?.serverId, readOriginAgentTargetKey);
     const engineCatalog = useRoleEngineCatalog(needsDefault ? start?.serverId : null);
-    const { entry, availableAgentTargetKeys } = useRoleEngineDefaults({
+    const { entry, availableAgentTargetKeys, readOnlyAgentTargetKeys } = useRoleEngineDefaults({
         ...engineCatalog, enabled: needsDefault, machineId: start?.machineId,
     });
     const targetKey = originSession ? originTargetKey : entry?.backendTargetKey;
@@ -94,7 +95,8 @@ export function useWorkflowRunRoleSelections(
         const selections = resolved.map(({ roleId, original, current, layers }) => {
             const defaultSelection = targetKey && !rolesWithProfiles.has(roleId)
                 ? resolveRoleSelectionV1({ ...layers, defaultEngine: { agentTargetKey: targetKey },
-                    availableAgentTargetKeys: originSession ? [...availableAgentTargetKeys, targetKey] : availableAgentTargetKeys })
+                    availableAgentTargetKeys: originSession ? [...availableAgentTargetKeys, targetKey] : availableAgentTargetKeys,
+                    readOnlyAgentTargetKeys })
                 : null;
             const defaultEngine = defaultSelection?.ok ? defaultSelection.selection.engine : undefined;
             return { roleId, original, current, defaultEngine };
@@ -107,7 +109,7 @@ export function useWorkflowRunRoleSelections(
         const merged = new Map(overrides.map(override => [override.roleId, override] as const));
         for (const choice of submitted) merged.set(choice.roleId, { ...merged.get(choice.roleId), ...choice });
         return { catalog, selections, startOverrides: [...merged.values()] };
-    }, [availableAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
+    }, [availableAgentTargetKeys, readOnlyAgentTargetKeys, catalog, originSession, overrides, resolved, rolesWithProfiles, targetKey]);
 }
 
 /** Mounted only while the chip is open. */
@@ -118,6 +120,8 @@ export function WorkflowRunRoles(props: Readonly<{
     pending: boolean;
     prefix: string;
     showAccountDefault?: boolean;
+    /** Only who does it: a place that says itself how its steps run. */
+    engineOnly?: boolean;
     serverId?: string | null;
     machineId?: string | null;
     directory?: string | null;
@@ -131,7 +135,7 @@ export function WorkflowRunRoles(props: Readonly<{
         </Text>
         {catalog.status === 'failed' ? <RoundButton size="small" title={t('common.retry')} onPress={catalog.refresh} /> : null}
     </View>;
-    return <View>{selections.map(({ roleId, original, current, defaultEngine }) => {
+    return <View style={props.engineOnly ? styles.fields : undefined}>{selections.map(({ roleId, original, current, defaultEngine }) => {
         if (!original.ok || !current.ok) return <Text key={roleId} accessibilityRole="alert" style={styles.primary}>{t('roles.settings.engineUnavailable')}</Text>;
         const override = props.overrides.find((value) => value.roleId === roleId);
         const selectedEngine = current.selection.engine ?? defaultEngine;
@@ -142,20 +146,20 @@ export function WorkflowRunRoles(props: Readonly<{
             ...props.overrides.filter((value) => value.roleId !== roleId), { ...override, roleId, ...patch },
         ]);
         return <View key={roleId}>
-            <FieldItem label={roleDisplayName(current.selection)} supportingText={t('workflows.start.rolesUnchanged')}>
-                {!pluginJsonValuesEqual(baselineEngine ?? null, selectedEngine ?? null)
+            <FieldItem label={roleDisplayName(current.selection)} supportingText={props.engineOnly ? undefined : t('workflows.start.rolesUnchanged')}>
+                {!props.engineOnly && !pluginJsonValuesEqual(baselineEngine ?? null, selectedEngine ?? null)
                     ? <Text style={styles.primary}>{`${originalEngine.label ?? t('roles.rail.defaultEngine')} → ${engine.label ?? t('roles.rail.defaultEngine')}`}</Text> : null}
                 <RoleEngineField engine={selectedEngine} label={engine.label} leading={engine.icon}
                     serverId={props.serverId} machineId={props.machineId} directory={props.directory}
                     disabled={props.pending} onChange={(value) => change({ engine: value })} testID={`${props.prefix}-role-${roleId}-engine`} />
             </FieldItem>
-            <SegmentedChoiceItem title={t('workflows.page.sections.eachStepRunsIn')}
+            {props.engineOnly ? null : <SegmentedChoiceItem title={t('workflows.page.sections.eachStepRunsIn')}
                 value={current.selection.runsAs.kind} options={[
                     { id: 'session', label: describeRoleRunsAs('session') },
                     { id: 'background_run', label: describeRoleRunsAs('background_run') },
                 ]} disabled={props.pending} testIDPrefix={`${props.prefix}-role-${roleId}-target`}
-                onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, current.selection.runsAs) })} />
-            {override ? <RoundButton size="small" display="inverted" title={t('workflows.start.useYourRole')}
+                onChange={(kind) => change({ runsAs: resolveRoleRunsAsKindV1(kind, current.selection.runsAs) })} />}
+            {override && !props.engineOnly ? <RoundButton size="small" display="inverted" title={t('workflows.start.useYourRole')}
                 disabled={props.pending} testID={`${props.prefix}-role-${roleId}-reset`}
                 onPress={() => props.onChange(props.overrides.filter((value) => value.roleId !== roleId))} /> : null}
         </View>;
@@ -164,7 +168,7 @@ export function WorkflowRunRoles(props: Readonly<{
 
 /** Repeat reads only frozen role facts, never today's mutable Settings or role catalog. */
 export function WorkflowAcceptedRunRoles(props: Readonly<{ leaves: readonly WorkflowMaterializedLeafV1[] }>) {
-    const presentEngine = useRoleEnginePresentation(undefined, { namesDefault: false });
+    const presentEngine = useRoleEnginePresentation(undefined, { recorded: true });
     const roles = [...new Map(props.leaves.flatMap((leaf) => {
         if (!leaf.role) return [];
         // The step's own selection is what ran; a rerun with another Agent keeps the role as it was.

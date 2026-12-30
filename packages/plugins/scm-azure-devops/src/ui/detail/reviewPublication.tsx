@@ -201,16 +201,22 @@ export function AzureReviewPublicationControls({ input, open, onOpenChange }: Re
   );
 }
 
-export function AzureThreadReplyPublicationControl({ input, thread }: Readonly<{
+export function AzureThreadReplyPublicationControl({ input, thread, onReplyPublished }: Readonly<{
   input: TriageDetailSurfaceInputV1;
   thread: AzureProjectedThreadRowV1;
+  onReplyPublished: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const read = useProposals(input);
   const { proposals } = read;
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const action = useTriageReviewPublicationActionV1({
-    forgeName: 'Azure DevOps', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setSelectedId(null); },
+    forgeName: 'Azure DevOps',
+    readAnswer: readPublicationAnswer,
+    onPublished: ({ commentIds, complete }) => {
+      if (complete) setSelectedId(null);
+      if (commentIds.length > 0) onReplyPublished();
+    },
   });
   const selected = proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const parent = thread.comments.at(-1);

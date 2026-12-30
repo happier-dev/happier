@@ -98,7 +98,7 @@ const ConfigurationValuesSchema = lazyZodSchema(() => z.record(
 })));
 const SecretValuesSchema = lazyZodSchema(() => z.record(
   z.string().check(z.trim(), z.minLength(1), z.maxLength(128)),
-  z.string().check(z.minLength(1), z.maxLength(64 * 1024)),
+  z.nullable(z.string().check(z.minLength(1), z.maxLength(64 * 1024))),
 ).check(z.superRefine((values, context) => {
   if (Object.keys(values).length > 64) {
     context.addIssue({
@@ -345,6 +345,7 @@ export const ConnectedAccountAttemptResponseSchema =
       status: z.literal('awaitingOAuth'),
       attemptId: BoundedIdentitySchema,
       authorizationUrl: z.optional(z.url().check(z.maxLength(8_192))),
+      brokerEntryDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
       callbackUrl: z.url().check(z.maxLength(2_048)),
       expiresAtMs: z.optional(z.number().check(z.int(), z.nonnegative())),
     }),
@@ -446,6 +447,7 @@ export const ConnectedAccountRevokedResponseV1Schema = lazyZodSchema(() => z.str
     status: z.literal('revoked'),
     account: asProtocolZod(QualifiedConnectedAccountRefSchema),
     remoteStatus: z.enum(['remoteRevoked', 'remoteUnsupported', 'remoteNotAttempted']),
+    revocationInstruction: z.optional(z.string()),
   }));
 
 const ConnectedAccountControlConflictResponseSchema = lazyZodSchema(() =>

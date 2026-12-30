@@ -1,0 +1,131 @@
+import * as React from 'react';
+import { describe, expect, it, vi } from 'vitest';
+
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
+
+const bar = vi.hoisted(() => ({ getMerged: (): unknown => undefined }));
+vi.mock('expo-router', async () => {
+    const { createExpoRouterMock, createStackOptionsCapture } = await import('@/dev/testkit/mocks/router');
+    const capture = createStackOptionsCapture();
+    bar.getMerged = () => capture.getResolved();
+    return createExpoRouterMock({ stackOptionsCapture: capture, pathname: '/projects/one/experiments' }).module;
+});
+
+describe('the page of one experiment', () => {
+    it('says that a faster try broke paying, and what still works', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ended" open="try-3" /></AppPaneProvider>);
+        const text = screen.getTextContent();
+        expect(text).toContain('Paying doesn’t work any more');
+        expect(text).toContain('Two of five test payments were refused.');
+        expect(text).toContain('Customers can still write to you');
+    });
+
+    it('asks after a try whether it goes on, and hands over the answer once', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="asking" /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain('Load the reviews later: 2.8 s');
+        await screen.pressByTestIdAsync('experiment-continue');
+        expect(screen.findByTestId('experiment-finish')?.props.disabled).toBe(true);
+    });
+
+    it('says that a version stayed because the person chose it, and does not offer it a second time', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const screen = await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="kept_anyway" open="try-2" /></AppPaneProvider>);
+        expect(screen.getTextContent()).toContain('You chose');
+        expect(screen.findByTestId('experiment-measure-again')).not.toBeNull();
+        for (const id of ['experiment-keep-remaining', 'experiment-keep-anyway']) expect(screen.findAllByTestId(id), id).toHaveLength(0);
+    });
+
+    it('says what the kept version takes on another computer, and draws nothing against the number from before', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const page = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).getTextContent();
+        const moved = await page('moved');
+        expect(moved).toContain(t('experiments.moved.other', { value: '2.6 s', there: '1.9 s', going: true }));
+        expect(moved).toContain(t('experiments.moved.otherLine', { value: '2.6 s' }));
+        expect(moved.split('1.9')).toHaveLength(2);
+        expect(await page('moved_same')).toContain(t('experiments.moved.same', { value: '2.6 s', going: true }));
+        expect(await page('moved_start')).toContain(t('experiments.moved.startLine', { value: '2.6 s' }));
+        expect(await page('moved_unmeasured')).toContain(t('experiments.moved.unmeasured'));
+    });
+
+    it('lets the person say which version the others are measured against', async () => {
+        const { ExperimentStartSpecimen } = await import('@/components/dev/experiments/ExperimentStartSpecimen');
+        const screen = await renderScreen(<ExperimentStartSpecimen window="compare" />);
+        expect(screen.getTextContent()).toContain('Compare them with');
+        expect(screen.findByTestId('experiment-start-baseline')).not.toBeNull();
+    });
+
+    it('offers another round where a limit came first, and none where it is good enough', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const text = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).getTextContent();
+        expect(await text('limit')).toContain('Go on with 5 more');
+        expect(await text('ended')).not.toContain('Go on with');
+    });
+
+    it('names the best version and what measuring it again said', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const text = (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="ended" /></AppPaneProvider>)).getTextContent();
+        expect(text).toContain('1.8 instead of 3.4 seconds');
+        expect(text).toContain('Under 2 s');
+        expect(text).toContain('measured twice');
+    });
+
+    it('opens the window with its options, and refuses a number that is already reached', async () => {
+        const { ExperimentStartSpecimen } = await import('@/components/dev/experiments/ExperimentStartSpecimen');
+        const screen = await renderScreen(<ExperimentStartSpecimen window="already" options />);
+        expect(screen.getTextContent()).toContain('It’s at 3.4 seconds already.');
+    });
+
+    it('asks for everything where nothing is known yet', async () => {
+        const { ExperimentStartSpecimen } = await import('@/components/dev/experiments/ExperimentStartSpecimen');
+        const text = (await renderScreen(<ExperimentStartSpecimen window="open" />)).getTextContent();
+        expect(text).toContain('What should get better?');
+        expect(text).toContain('How it’s measured');
+    });
+
+    it('shows a proposal as its number, what is good enough, what must stay and how it is measured', async () => {
+        const { ExperimentProposalSpecimen } = await import('@/components/dev/experiments/ExperimentStartSpecimen');
+        const text = (await renderScreen(<ExperimentProposalSpecimen measured />)).getTextContent();
+        for (const part of ['3.4', 'seconds', 'Under 2 seconds', 'All 214 tests pass']) expect(text).toContain(part);
+        expect((await renderScreen(<ExperimentProposalSpecimen measured={false} />)).getTextContent()).toContain('is good enough');
+    });
+
+    it('puts the newest try first in the list of a phone, with what was measured so far', async () => {
+        const { ExperimentTryList } = await import('./ExperimentTryList');
+        const { EXPERIMENT_SCENES } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const rows = async (compact: boolean) => (await renderScreen(<ExperimentTryList view={EXPERIMENT_SCENES.running!} openId={null} compact={compact} onOpen={() => {}} />)).getTextContent();
+        const [phone, wide] = [await rows(true), await rows(false)];
+        expect(phone.indexOf('Make every page in advance')).toBeLessThan(phone.indexOf('Send smaller pictures'));
+        expect(wide.indexOf('Make every page in advance')).toBeGreaterThan(wide.indexOf('Send smaller pictures'));
+        expect(phone).toContain('2.0 s');
+    });
+
+    it('keeps New on a phone, where the bar above belongs to the Project', async () => {
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        try {
+            const { ExperimentsPage } = await import('./ExperimentsPage');
+            const { NavigationTitleChromeProvider } = await import('@/components/ui/layout/navigationTitleChrome');
+            const onNew = vi.fn();
+            const screen = await renderScreen(<NavigationTitleChromeProvider showsTitle>
+                <ExperimentsPage onOpen={() => {}} onNew={onNew} entries={[{ id: 'one', title: 'Product page', state: 'ended', withVisitors: false }]} />
+            </NavigationTitleChromeProvider>);
+            await screen.pressByTestIdAsync('experiments-new:header');
+            expect(onNew).toHaveBeenCalledTimes(1);
+        } finally {
+            size.mockRestore();
+        }
+    });
+
+    it('has one bar on a phone: its own, not the ordinary Run bar above it', async () => {
+        const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const { Dimensions } = await import('react-native');
+        const size = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene="running" /></AppPaneProvider>);
+        size.mockRestore();
+        expect(bar.getMerged()).toMatchObject({ headerShown: false });
+    });
+});

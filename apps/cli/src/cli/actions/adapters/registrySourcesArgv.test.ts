@@ -1,9 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { listCompiledActionCliCommands, findCompiledActionCliCommand } from '../compiledCommands';
 import { runCompiledActionCliCommand } from '../executeCommand';
 import { tryHandleRegistrySourceCliCommand } from './registrySourcesArgv';
 import { createSavedSecretsCliHttpFixture } from './savedSecretsCliHttpFixture';
+
+beforeAll(async () => {
+  await import('../executeCommandRuntime');
+  await import('@/session/actions/createCliActionExecutorFromCredentials');
+});
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); vi.unstubAllGlobals(); process.exitCode = 0; });
@@ -24,7 +29,7 @@ async function harness() {
     const output = captureConsoleJsonOutput();
     try {
       await fixture.inHome(() => runCompiledActionCliCommand({ command,
-        argv: [...path, ...argv, '--server-id', 'home-fixture', '--json'], deps: fixture.deps }));
+        argv: [...path, ...argv, '--server-id', fixture.home.serverId, '--json'], deps: fixture.deps }));
       return output.json();
     } finally { output.restore(); }
   }
@@ -34,7 +39,8 @@ async function harness() {
 describe('compiled registry credential input', () => {
   it.each(['Acme', 'resource-id', 'happier:shared-secret:v1:resource-id'])('stores catalog-produced refs from %s', async name => {
     const h = await harness();
-    expect(await h.run(['registries', 'token'], ['Acme catalog', '--secret', name, '--npm-profile', 'new-profile'])).toMatchObject({ ok: true });
+    const result = await h.run(['registries', 'token'], ['Acme catalog', '--secret', name, '--npm-profile', 'new-profile']);
+    expect(result, result && !result.ok && 'error' in result ? String(result.error?.code) : undefined).toMatchObject({ ok: true });
     expect(h.registryWrites).toEqual([expect.objectContaining({ key: 'registry-sources', value: expect.objectContaining({ sources: [
       expect.objectContaining({ id: 'catalog-id', token: { secretRef: h.ref }, npmRegistryProfileId: 'new-profile' }),
     ] }) })]);
@@ -65,7 +71,7 @@ describe('compiled registry credential input', () => {
     const h = await harness(); const output = captureConsoleJsonOutput();
     try {
       expect(await h.inHome(() => tryHandleRegistrySourceCliCommand({ argv: ['registries', 'add', 'https://github.com/acme/skills',
-        '--dry-run', '--token-secret', 'Acme', '--server-id', 'home-fixture', '--json'], actionExecutionDeps: h.deps }))).toBe(true);
+        '--dry-run', '--token-secret', 'Acme', '--server-id', h.home.serverId, '--json'], actionExecutionDeps: h.deps }))).toBe(true);
       expect(output.json()).toMatchObject({ ok: false, error: { code: 'invalid_arguments' } });
       expect(h.registryWrites).toEqual([]);
     } finally { output.restore(); }

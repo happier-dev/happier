@@ -41,3 +41,12 @@ it.each(DatabaseAccessRefusalV1Schema.options)('shows the localized %s reason on
         setPreferredLanguageFromSettings(previousLanguage);
     }
 });
+
+it('says why an approved Session share was refused', () => {
+    const refusal = { ok: false as const, errorCode: 'session_access_subject_ineligible', error: 'session_access_subject_ineligible' };
+    const expected = { reason: t('session.access.subjectIneligible'), code: 'session_access_subject_ineligible' };
+    expect(presentRecordedApprovalFailure(refusal)).toEqual(expected);
+    let thrown: unknown;
+    try { assertApprovalExecutionSucceeded({ ...refusal, executedAtMs: 1 }); } catch (error) { thrown = error; }
+    expect(presentApprovalFailure(thrown)).toEqual(expected);
+});

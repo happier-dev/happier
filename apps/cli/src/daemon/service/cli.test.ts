@@ -1,13 +1,14 @@
 import { resolveDaemonServiceSystemdUnitName } from './plan';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, rmSync, statSync, symlinkSync } from 'node:fs';
+import { userInfo } from 'node:os';
 import { mkdir } from 'node:fs/promises';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, join, win32 } from 'node:path';
 import { once } from 'node:events';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 
 import { resolveDesiredShimTargets, resolveInstalledFirstPartyComponentPaths, resolveRelayRuntimeDefaults } from '@happier-dev/cli-common/firstPartyRuntime';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
+import { buildWindowsScheduledTaskLauncherAction, buildLaunchdPlistXml, HAPPIER_CRITICAL_SLICE_NAME, parseSystemdUnit, renderSystemdServiceUnit, renderWindowsScheduledTaskWrapperPs1 } from '@happier-dev/cli-common/service';
 import { withConfiguredDaemonTestHome, writeDaemonSettingsFixture } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -17,6 +18,7 @@ import { captureStderr, captureStdout, captureStdoutJsonOutput } from '@/testkit
 import { spawnDaemonLifecycleOwner } from '@/testkit/process/daemonLifecycleOwner';
 import type { DaemonLocallyPersistedState } from '@/persistence';
 import type { DaemonStopResult } from '@/daemon/controlClient';
+import { DAEMON_GLIBC_TUNABLES } from '@/daemon/runtime/daemonAllocatorEnvironment';
 import { planDaemonServiceInstall } from './plan';
 const stopDaemonMock = vi.fn<
   (params?: { stopSessions?: boolean }) => Promise<DaemonStopResult>
@@ -51,19 +53,20 @@ function isWindowsScheduledTaskStatusRead(command: string, args: readonly string
 }
 
 type WindowsNativeTaskPaths = Readonly<{
+  taskName: string;
   installedPath: string;
   launcherPath: string;
   launcherDiagnosticLogPath: string;
 }>;
 
 /** What the ScheduledTasks status read reports for a task registered with the native launcher action. */
-function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths): Buffer {
+function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths, args: readonly string[]): string {
   const action = buildWindowsScheduledTaskLauncherAction({
     launcherPath: paths.launcherPath,
     definitionPath: paths.installedPath,
     diagnosticLogPath: paths.launcherDiagnosticLogPath,
   });
-  return Buffer.from(JSON.stringify({
+  const status = {
     exists: true,
     enabled: true,
     active: true,
@@ -72,7 +75,11 @@ function windowsNativeLauncherTaskStatusStdout(paths: WindowsNativeTaskPaths): B
     lastRunTime: '',
     lastTaskResult: 0,
     taskToRun: `${action.executable} ${action.arguments}`,
-  }));
+  };
+  const script = args.at(-1) ?? '';
+  if (!script.includes('$taskNames = @("')) return JSON.stringify(status);
+  const taskName = win32.basename(paths.taskName);
+  return JSON.stringify(script.includes(JSON.stringify(taskName)) ? [{ taskName, status }] : []);
 }
 const SCOPED_ENV_KEYS = [
   'HAPPIER_DAEMON_SERVICE_PLATFORM',
@@ -104,6 +111,7 @@ const SCOPED_ENV_KEYS = [
   'HAPPIER_DAEMON_START_WAIT_POLL_MS',
   'HAPPIER_CLI_INVOKER_NAME',
   'PATH',
+  'NODE_EXTRA_CA_CERTS',
 ] as const;
 
 async function loadCliModule(): Promise<typeof import('./cli.js')> {
@@ -116,7 +124,7 @@ function writeValidInstalledDaemonServiceFile(
   options: Readonly<{
     activeServerId?: string;
     execStart?: string[];
-    releaseChannel?: 'stable' | 'preview' | 'dev';
+    releaseChannel?: PublicReleaseRingLabel;
     targetMode?: 'default-following' | 'pinned';
   }> = {},
 ): void {
@@ -214,6 +222,7 @@ describe('runDaemonServiceCliCommand', () => {
     vi.restoreAllMocks();
     process.exitCode = undefined;
     vi.doUnmock('node:child_process');
+    vi.doUnmock('node:os');
     vi.doUnmock('./commandExistsInPath');
     vi.doUnmock('@/daemon/controlClient');
     vi.doUnmock('@/daemon/restartDaemonAndWait');
@@ -1603,6 +1612,189 @@ describe('runDaemonServiceCliCommand', () => {
     });
   });
 
+  it.each([
+    { scenario: 'stock template', source: 'managed', shim: true, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'no shim', source: 'managed', shim: false, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'external native', source: 'native', shim: true, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'external npm', source: 'npm', shim: true, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'Homebrew keg upgrade', source: 'brew', shim: false, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'different Homebrew installation', source: 'other-brew', shim: false, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'missing external native', source: 'missing-native', shim: true, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'missing external npm entry', source: 'missing-npm', shim: true, active: 'active', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'linger refused in human output', source: 'managed', shim: true, active: 'active', enabled: 'enabled', refusal: 'linger', json: false },
+    { scenario: 'linger refused in JSON output', source: 'managed', shim: true, active: 'active', enabled: 'enabled', refusal: 'linger', json: true },
+    { scenario: 'activity unknown', source: 'managed', shim: true, active: 'unknown', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'stopped service', source: 'managed', shim: true, active: 'inactive', enabled: 'enabled', refusal: null, json: false },
+    { scenario: 'temporary enablement', source: 'managed', shim: true, active: 'active', enabled: 'enabled-runtime', refusal: null, json: false },
+    { scenario: 'reload refused', source: 'managed', shim: true, active: 'active', enabled: 'enabled', refusal: 'reload', json: true },
+  ] as const)('handles the Linux upgrade restart: $scenario', async ({ scenario, source, shim, active, enabled, refusal, json }) => {
+    await withConfiguredDaemonTestHome({ prefix: 'service-upgrade-restart-', env: {
+      HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux',
+      HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+      HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+      HAPPIER_DAEMON_SERVICE_NODE_PATH: undefined,
+      HAPPIER_DAEMON_SERVICE_ENTRY_PATH: undefined,
+      HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_TIMEOUT_MS: '1000',
+      HAPPIER_DAEMON_SERVICE_OWNERSHIP_WAIT_POLL_MS: '10',
+    } }, async ({ homeDir }) => {
+      envScope.patch({ HAPPIER_FIRST_PARTY_INSTALL_HOME: homeDir });
+      const install = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', channel: 'stable', processEnv: process.env });
+      const oldExecutable = join(install.versionsDir, '0.2.29', 'happier');
+      const newExecutable = join(install.versionsDir, '0.3.0', 'happier');
+      for (const executable of [oldExecutable, newExecutable]) {
+        mkdirSync(dirname(executable), { recursive: true });
+        writeFileSync(executable, '', { mode: 0o755 });
+      }
+      symlinkSync(dirname(newExecutable), install.currentPath, 'dir');
+      const [managedShim] = await resolveDesiredShimTargets({ componentId: 'happier-daemon', channel: 'stable', processEnv: process.env });
+      if (!managedShim) throw new Error('Missing fixture launcher path');
+      if (shim) {
+        mkdirSync(dirname(managedShim.shimPath), { recursive: true });
+        symlinkSync(install.binaryPath, managedShim.shimPath);
+      }
+      const native = join(homeDir, 'self-built', 'happier');
+      const node = join(homeDir, 'npm-runtime', 'node');
+      const npmEntry = join(homeDir, 'npm', 'happier', 'index.mjs');
+      const brewPrefix = join(homeDir, 'homebrew');
+      const oldBrewPrefix = source === 'other-brew' ? join(homeDir, 'other-homebrew') : brewPrefix;
+      const oldKeg = join(oldBrewPrefix, 'Cellar', 'happier', '0.2.29');
+      const newKeg = join(brewPrefix, 'Cellar', 'happier', '0.3.0');
+      const oldBrew = join(oldKeg, 'libexec', 'happier');
+      const newBrew = join(newKeg, 'libexec', 'happier');
+      const brewOpt = join(brewPrefix, 'opt', 'happier');
+      const files = [node];
+      if (source === 'native') files.push(native);
+      if (source === 'npm') files.push(npmEntry);
+      const invokingBrew = source === 'brew' || source === 'other-brew';
+      if (invokingBrew) files.push(oldBrew, newBrew);
+      for (const file of files) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, '', { mode: 0o755 });
+      }
+      if (invokingBrew) {
+        mkdirSync(dirname(brewOpt), { recursive: true });
+        symlinkSync(newKeg, brewOpt, 'dir');
+      }
+      if (source === 'other-brew') {
+        const oldBrewOpt = join(oldBrewPrefix, 'opt', 'happier');
+        mkdirSync(dirname(oldBrewOpt), { recursive: true });
+        symlinkSync(oldKeg, oldBrewOpt, 'dir');
+      }
+      const originalLauncher = {
+        managed: [oldExecutable],
+        native: [native],
+        npm: [node, npmEntry],
+        brew: [oldBrew],
+        'other-brew': [oldBrew],
+        'missing-native': [native],
+        'missing-npm': [node, npmEntry],
+      }[source];
+      const daemonArgs = ['daemon', 'start-sync', '--takeover'];
+      const certificate = join(homeDir, 'private-ca.pem');
+      if (scenario === 'stock template') {
+        writeFileSync(certificate, 'test certificate path');
+        envScope.patch({ NODE_EXTRA_CA_CERTS: certificate, HAPPIER_IROH_RELAY_POLICY: 'disabled' });
+      }
+      const operations: string[] = [];
+      let installedPath: string;
+      let managerLauncher: readonly string[] | null = originalLauncher;
+      let liveLauncher: readonly string[] | null = managerLauncher;
+      doMockChildProcessSpawnSync((command, args = []) => {
+        if (command === 'sh' && args.some((arg) => arg.includes('loginctl'))) {
+          operations.push('linger');
+          const token = refusal === 'linger' ? 'linger_refused' : 'linger_enabled';
+          return { status: refusal === 'linger' ? 1 : 0, stdout: Buffer.from(`${token}\n`), stderr: Buffer.from('') };
+        }
+        if (command !== 'systemctl') return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
+        if (args.includes('show')) {
+          return { status: active === 'unknown' ? 1 : 0, stdout: Buffer.from(`ActiveState=${active}\nUnitFileState=${enabled}\n`), stderr: Buffer.from('') };
+        }
+        if (args.includes('is-active')) return { status: liveLauncher ? 0 : 3, stdout: Buffer.from(liveLauncher ? 'active' : 'inactive'), stderr: Buffer.from('') };
+        if (args.includes('daemon-reload')) {
+          operations.push('reload');
+          if (refusal === 'reload') return { status: 1, stdout: Buffer.from(''), stderr: Buffer.from('reload refused') };
+          managerLauncher = parseSystemdUnit({ contents: readFileSync(installedPath, 'utf8'), sourcePath: installedPath })?.programArgs.slice(0, -daemonArgs.length) ?? null;
+        }
+        if (args.includes('restart')) {
+          operations.push('restart');
+          liveLauncher = managerLauncher;
+        }
+        return { status: 0, stdout: Buffer.from(''), stderr: Buffer.from('') };
+      });
+      const invokingExecutable = process.execPath;
+      process.execPath = invokingBrew ? newBrew : newExecutable;
+      const stderr = captureStderr();
+      const stdout = captureStdout();
+      try {
+        vi.resetModules();
+        const cli = await loadCliModule();
+        const { handleDaemonControlCliCommand } = await import('@/cli/commands/daemonControl');
+        const paths = cli.resolveDaemonServicePaths(cli.resolveDaemonServiceCliRuntimeFromEnv());
+        installedPath = paths.installedPath;
+        mkdirSync(dirname(installedPath), { recursive: true });
+        const originalUnit = renderSystemdServiceUnit({
+          description: 'Happier CLI daemon (default)', execStart: [...originalLauncher, ...daemonArgs], workingDirectory: '%h',
+          env: {
+            PATH: `${dirname(oldExecutable)}:/usr/bin`, HAPPIER_HOME_DIR: homeDir, HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
+            HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following', HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+          },
+          killMode: 'process', managedOomPreference: 'avoid', restart: 'on-failure', wantedBy: 'default.target',
+        });
+        writeFileSync(installedPath, originalUnit);
+        const siblingPath = join(dirname(installedPath), 'happier-daemon.other.service');
+        writeFileSync(siblingPath, originalUnit);
+        const args = ['daemon', 'service', 'restart', ...(json ? ['--json'] : [])];
+        await handleDaemonControlCliCommand({ args, rawArgv: args, terminalRuntime: null });
+        const definition = readFileSync(installedPath, 'utf8');
+        expect(readFileSync(siblingPath, 'utf8')).toBe(originalUnit);
+        if (refusal === 'reload') {
+          expect(JSON.parse(stdout.text())).toMatchObject({ ok: false });
+          expect(definition).not.toBe(originalUnit);
+          expect(operations).toEqual(['reload']);
+          expect(liveLauncher).toEqual(originalLauncher);
+          return;
+        }
+        if (json) expect(JSON.parse(stdout.text())).toMatchObject({ ok: true });
+        else expect(stdout.text()).toContain('Background service restarted.');
+        const expectedLauncher = {
+          managed: [shim ? managedShim.shimPath : install.binaryPath],
+          native: originalLauncher,
+          npm: originalLauncher,
+          brew: [join(brewOpt, 'libexec', 'happier')],
+          'other-brew': originalLauncher,
+          'missing-native': [managedShim.shimPath],
+          'missing-npm': [managedShim.shimPath],
+        }[source];
+        expect(liveLauncher).toEqual(expectedLauncher);
+        if (source === 'brew') {
+          rmSync(oldKeg, { recursive: true });
+          expect(realpathSync(expectedLauncher[0]!)).toBe(newBrew);
+        }
+        if (scenario === 'stock template') {
+          const rendered = parseSystemdUnit({ contents: definition, sourcePath: installedPath });
+          expect.soft(rendered?.env.GLIBC_TUNABLES).toBe(DAEMON_GLIBC_TUNABLES);
+          expect.soft(definition).toContain('\nUMask=0002\n');
+          expect.soft(definition).toContain(`\nSlice=${HAPPIER_CRITICAL_SLICE_NAME}\n`);
+          expect.soft(rendered?.env.PATH?.split(delimiter)).not.toContain(dirname(oldExecutable));
+          expect.soft(rendered?.env.PATH?.split(delimiter)[0]).toBe(dirname(managedShim.shimPath));
+          expect.soft(rendered?.env.NODE_EXTRA_CA_CERTS).toBe(certificate);
+          expect.soft(rendered?.env.HAPPIER_IROH_RELAY_POLICY).toBe('disabled');
+          expect.soft(rendered?.programArgs.slice(-3)).toEqual(daemonArgs);
+        }
+        const expectLinger = source === 'managed' && active === 'active' && enabled === 'enabled';
+        expect(operations).toEqual(expectLinger ? ['reload', 'restart', 'linger'] : ['reload', 'restart']);
+        const output = `${stdout.text()}\n${stderr.text()}`;
+        if (refusal === 'linger') expect(output).toContain(`sudo loginctl enable-linger ${userInfo().username}`);
+        expect(output.split('sudo loginctl enable-linger ')).toHaveLength(refusal === 'linger' ? 2 : 1);
+      } finally {
+        stdout.restore();
+        stderr.restore();
+        process.execPath = invokingExecutable;
+      }
+    });
+  });
+
   it('restarts a drifted linux service on start so the running default-following service adopts the active relay', async () => {
     await withTempDir('happier-service-start-drifted-active-unit-', async (homeDir) => {
       const spawnedCommands: Array<{ command: string; args: readonly string[] }> = [];
@@ -1922,7 +2114,7 @@ describe('runDaemonServiceCliCommand', () => {
                 if (queryTimesOut && options?.timeout) {
                   return { status: null, error: Object.assign(new Error('query timed out'), { code: 'ETIMEDOUT' }), stdout: encode(''), stderr: encode('') };
                 }
-                return { status: 0, stdout: encode(windowsNativeLauncherTaskStatusStdout(paths).toString('utf8')), stderr: encode('') };
+                return { status: 0, stdout: encode(windowsNativeLauncherTaskStatusStdout(paths, args)), stderr: encode('') };
               }
               if (command !== 'schtasks') {
                 return { status: 0, stdout: encode(''), stderr: encode('') };
@@ -2314,7 +2506,7 @@ describe('runDaemonServiceCliCommand', () => {
               if (isHappierTaskFolderListing(command, args)) {
                 stdout = JSON.stringify([`\\${taskName}`]);
               } else if (isWindowsScheduledTaskStatusRead(command, args) && nativePaths) {
-                stdout = windowsNativeLauncherTaskStatusStdout(nativePaths).toString('utf8');
+                stdout = windowsNativeLauncherTaskStatusStdout(nativePaths, args);
               } else if (command === 'schtasks' && args.includes('/XML')) {
                 stdout = `<Task><Actions><Exec><Command>powershell.exe</Command><Arguments>-File &quot;${installedPath}&quot;</Arguments></Exec></Actions></Task>`;
               } else if (command === 'schtasks' && args[0]?.toLowerCase() === '/query') {

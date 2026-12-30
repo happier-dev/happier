@@ -13,7 +13,6 @@ import {
     buildUsageLimitIssueFingerprint,
     isDaemonRetryWaitForIssue,
     isTemporaryThrottleRecoveryFingerprint,
-    isSessionUsageLimitRecoveryForIssue,
     isSessionUsageLimitIssueCurrentV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -26,6 +25,7 @@ import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } fro
 import { t } from '@/text';
 
 import { formatExhaustedAccountPoolWait } from './formatExhaustedAccountPoolWait';
+import { readMatchingSessionUsageLimitRecovery } from './sessionUsageLimitWorkFacts';
 
 export const SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY = 'usage-limit-recovery';
 
@@ -85,7 +85,7 @@ export type SessionUsageLimitRecoveryActionKind =
     | 'forget';
 
 export type SessionUsageLimitRecoverySecondaryActionPresentation = Readonly<{
-    kind: Exclude<SessionUsageLimitRecoveryActionKind, 'cancel'>;
+    kind: SessionUsageLimitRecoveryActionKind;
     label: string;
     accessibilityLabel: string;
     testID: string;
@@ -168,6 +168,8 @@ export type SessionUsageLimitRecoveryPresentation = Readonly<{
     armedAtMs: number;
     runtimeAuthRecoveryAttemptId?: string;
     waiting: boolean;
+    /** Nothing goes on by itself: the person first pays for credit or raises the key's cap. */
+    needsPerson?: boolean;
     banner: SessionUsageLimitRecoveryBannerPresentation;
     statusBadge: AgentInputStatusBadge;
 }>;
@@ -434,13 +436,14 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     }
     // A usage limit the daemon is already retrying on its own (a limit not scoped to the account) is
     // presented as that retry: offering an opt-in wait here contradicted the retry already scheduled.
-    if (daemonRetry && isActiveRecoveryStatus(daemonRetry.status)) {
+    const matchedRecovery = readMatchingSessionUsageLimitRecovery(lastRuntimeIssue, params.recoveryState);
+    if (daemonRetry && matchedRecovery && isActiveRecoveryStatus(daemonRetry.status)) {
         if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
             latestTurnStatus: params.latestTurnStatus, hasActivityAfterRuntimeIssue: params.hasActivityAfterRuntimeIssue })) return null;
         return buildDaemonRetryPresentation({ ...params, issue: lastRuntimeIssue, recovery: daemonRetry, usageLimit: true });
     }
-    if (params.recoveryState && !isSessionUsageLimitRecoveryForIssue(lastRuntimeIssue, params.recoveryState)) {
-        params = { ...params, recoveryState: null };
+    if (params.recoveryState !== matchedRecovery) {
+        params = { ...params, recoveryState: matchedRecovery };
     }
     if (!isSessionUsageLimitIssueCurrentV1({ issue: lastRuntimeIssue,
         latestTurnStatus: params.latestTurnStatus,
@@ -450,19 +453,25 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     const resetsNever = lastRuntimeIssue.usageLimit?.recoveryDecision === 'manual_intervention';
     const resetAtMs = resetsNever ? null : readUsageLimitResetAtMs(lastRuntimeIssue, params.recoveryState);
     const resetElapsed = hasSessionUsageLimitResetElapsed(resetAtMs, params.nowMs);
-    const ready = params.operationStatus === 'ready'
-        || (
-            params.hasInterruptedWorkToResume === true
-            && resetElapsed
-        );
-    const checking = !ready && params.operationStatus === 'checking';
-    const waiting = checking || (!ready && (params.operationStatus === 'waiting' || isActiveRecoveryStatus(params.recoveryState?.status)));
-    const exhaustedPoolWait = waiting && !checking && !creditExhausted
+    const recoveryActive = isActiveRecoveryStatus(params.recoveryState?.status);
+    const manualPoolRetry = !creditExhausted && resetAtMs === null
+        && params.recoveryState?.selectedAuth?.kind === 'group'
+        && Boolean(params.recoveryState.runtimeAuthRecoveryAttemptId) && params.recoveryState.nextCheckAtMs === null;
+    const exhaustedPoolRecovery = !creditExhausted
         && params.recoveryState?.selectedAuth?.kind === 'group'
         && params.recoveryState.lastProbeError === 'no_eligible_member'
         ? params.recoveryState : null;
-    const poolWaitTitle = exhaustedPoolWait
-        ? params.translate(exhaustedPoolWait.nextCheckAtMs === null
+    const ready = params.operationStatus === 'ready'
+        || (params.hasInterruptedWorkToResume === true && resetElapsed && !(recoveryActive && exhaustedPoolRecovery));
+    const checking = !ready && params.operationStatus === 'checking';
+    // Used-up credit or a spent key cap, and no time to try again: nothing goes on until the person pays or raises it,
+    // so the card never says that it waits and leads with Resume.
+    const needsPerson = !ready && !manualPoolRetry && (creditExhausted || resetsNever)
+        && resetAtMs === null && params.recoveryState?.nextCheckAtMs == null;
+    const waiting = !needsPerson && (checking || (!ready && (params.operationStatus === 'waiting' || recoveryActive)));
+    const exhaustedPoolWait = waiting && !checking && !manualPoolRetry ? exhaustedPoolRecovery : null;
+    const poolWaitTitle = manualPoolRetry || exhaustedPoolWait
+        ? params.translate(manualPoolRetry || exhaustedPoolWait?.nextCheckAtMs === null
             ? 'session.usageLimitRecovery.banner.title'
             : 'connectedServices.diagnostics.status.recovery_retry_scheduled')
         : null;
@@ -473,22 +482,28 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
     );
     const issueFingerprint = params.recoveryState?.issueFingerprint ?? buildUsageLimitIssueFingerprint(lastRuntimeIssue);
     // The daemon keeps a cancelled wait and can take it up again beside the switch.
-    const keptWait = !resetsNever && !ready && !waiting && params.recoveryState?.status === 'cancelled'
+    const keptWait = !resetsNever && !needsPerson && !ready && !waiting && params.recoveryState?.status === 'cancelled'
         && params.recoveryState.runtimeAuthRecoveryAttemptId && !params.recoveryState.multiProviderPoolRecoveryV1;
-    const primaryMode = resolvePrimaryAction({
+    const rankedMode = resolvePrimaryAction({
         issue: lastRuntimeIssue,
         recoveryState: params.recoveryState,
         ready,
-        waiting: isActiveRecoveryStatus(params.recoveryState?.status),
+        waiting: recoveryActive,
         checkNowSupported,
     });
-    const poolRecovery = !ready && !waiting ? presentMultiProviderPoolRecovery(params.recoveryState?.multiProviderPoolRecoveryV1,
+    const poolRecovery = !ready && !waiting && !recoveryActive ? presentMultiProviderPoolRecovery(params.recoveryState?.multiProviderPoolRecoveryV1,
         params.recoveryState?.lastProbeError, params.nowMs ?? Date.now()) : null;
+    // Without a running wait, a pool still offers its next account first.
+    const personResumes = needsPerson && !poolRecovery && (rankedMode === 'cancel' || rankedMode === 'enable'
+        || (rankedMode === 'switch_account_now' && !lastRuntimeIssue.usageLimit?.connectedService?.groupId));
+    // Only a wait can be checked; without one, Resume starts it, and the Agent is then asked at once.
+    const primaryMode = !personResumes ? rankedMode : recoveryActive ? 'resume_now' : 'enable';
     // After the reset a running Session goes on through its wait, which is then due at once.
     const lifted = ready || (resetElapsed && !waiting && !poolRecovery && (primaryMode === 'enable' || Boolean(keptWait)));
     const mode = lifted && !ready ? 'enable' : primaryMode;
-    const mayAct = mayViewerAct(params.guest, mode) && !((params.keepsNoWait || resetsNever) && mode === 'enable');
-    const title = poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
+    const mayAct = mayViewerAct(params.guest, mode) && !((params.keepsNoWait || (resetsNever && !personResumes)) && mode === 'enable');
+    const title = checking && !lifted ? params.translate('session.usageLimitRecovery.status.checking')
+        : poolRecovery ? params.translate(poolRecovery.titleKey) : lifted
         ? params.translate('session.usageLimitRecovery.banner.readyTitle')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditExhausted')
         : poolWaitTitle ? poolWaitTitle
@@ -499,6 +514,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         ? params.translate(mayViewerAct(params.guest, mode) ? 'session.usageLimitRecovery.banner.readyBody'
             : 'session.usageLimitRecovery.banner.ownerReadyBody')
         : creditExhausted ? params.translate('session.runtimeFailure.providerCreditRecovery')
+        : manualPoolRetry && keptWait ? formatExhaustedAccountPoolWait(null, params.nowMs ?? Date.now())
+        : manualPoolRetry && waiting && !checking ? t('multiProviderPools.exhausted')
         : exhaustedPoolWait ? formatExhaustedAccountPoolWait(exhaustedPoolWait.nextCheckAtMs, params.nowMs ?? Date.now())
         : waiting
         ? params.translate('session.usageLimitRecovery.banner.waitingBody')
@@ -506,7 +523,7 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
         : params.translate(params.keepsNoWait ? 'session.usageLimitRecovery.banner.noWaitBody'
             : mayAct ? 'session.usageLimitRecovery.banner.body'
             : 'session.usageLimitRecovery.banner.ownerBody'));
-    const actionLabel = params.translate(actionLabelKeyForMode(lifted ? 'resume_now' : mode));
+    const actionLabel = params.translate(actionLabelKeyForMode(lifted || personResumes || (keptWait && manualPoolRetry && mode === 'enable') ? 'resume_now' : mode));
     const checkNowLabel = params.translate('session.usageLimitRecovery.actions.checkNow');
     const consumeResetCreditLabel = params.translate('session.usageLimitRecovery.actions.consumeResetCredit');
     const bodyWithRecoveryCreditSummary = recoveryCreditSummary
@@ -515,7 +532,9 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             expiresAt: recoveryCreditSummary.nextExpiresAtMs === null ? null : formatMoment(recoveryCreditSummary.nextExpiresAtMs, Date.now()),
         })}`
         : body;
-    const waitLabel = params.translate('session.usageLimitRecovery.actions.enable');
+    const cancelLabel = params.translate(actionLabelKeyForMode('cancel'));
+    const waitLabel = params.translate(manualPoolRetry
+        ? 'session.usageLimitRecovery.actions.resumeNow' : 'session.usageLimitRecovery.actions.enable');
     const rememberActionKind = params.settings.mode === 'auto_wait' ? 'forget' : 'remember';
     const rememberLabel = params.translate(
         rememberActionKind === 'forget'
@@ -541,16 +560,21 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             ? { runtimeAuthRecoveryAttemptId: params.recoveryState.runtimeAuthRecoveryAttemptId }
             : {}),
         waiting,
+        ...(needsPerson ? { needsPerson } : {}),
         banner: {
             testID: 'session-usageLimit-recovery',
             actionTestID: actionTestIdForMode(mode),
             title,
             body: bodyWithRecoveryCreditSummary,
             // An exhausted pool shows its next check separately from the account's own reset.
-            ...(resetsNever || (resetAtMs === null && (poolRecovery || exhaustedPoolWait || lifted)) ? {} : { resetAtMs }),
+            ...(resetsNever || (resetAtMs === null && (poolRecovery || exhaustedPoolWait || manualPoolRetry || lifted)) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             ...(mayAct ? { mode, actionLabel, actionAccessibilityLabel: actionLabel } : { mode: null }),
             secondaryActions: [
+                ...(needsPerson && recoveryActive && mayViewerAct(params.guest, 'cancel') ? [{
+                    kind: 'cancel' as const, label: cancelLabel, accessibilityLabel: cancelLabel,
+                    testID: actionTestIdForMode('cancel'),
+                }] : []),
                 ...(keptWait && !params.guest && mode !== 'enable' ? [{
                     kind: 'enable' as const, label: waitLabel, accessibilityLabel: waitLabel,
                     testID: actionTestIdForMode('enable'),
@@ -561,14 +585,14 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
                     accessibilityLabel: consumeResetCreditLabel,
                     testID: 'session-usageLimit-recovery-consumeResetCredit',
                 }] : []),
-                ...(!lifted && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode)
+                ...(!lifted && !needsPerson && checkNowSupported && !isSessionUsageLimitRecoveryCheckNowAction(mode)
                     && (!params.guest || waiting) && mayViewerAct(params.guest, 'check_now') ? [{
                     kind: 'check_now' as const,
                     label: checkNowLabel,
                     accessibilityLabel: checkNowLabel,
                     testID: 'session-usageLimit-recovery-checkNow',
                 }] : []),
-                ...(params.guest || params.keepsNoWait || resetsNever ? [] : [{
+                ...(params.guest || params.keepsNoWait || resetsNever || needsPerson ? [] : [{
                     kind: rememberActionKind,
                     label: rememberLabel,
                     accessibilityLabel: rememberLabel,

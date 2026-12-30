@@ -612,7 +612,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(JSON.stringify(account!.settingsWrites)).not.toContain('fixture-live-key');
     }, CASE_TIMEOUT_MS);
 
-    it('links the selected own secret without a second recipient-contract approval', async () => {
+    it('links and removes a Voice binding without another prompt or losing the saved key', async () => {
         await renderRow({ credentialSourcePurpose: 'voice.client-auth', withRecipientContract: true });
         await openSavedKeys();
         await selectSavedSecret(importedSecretRef(SECRETS[1]!.id));
@@ -628,6 +628,19 @@ describe('Voice credential row → Connect → account-settings write', () => {
         });
         expect(account!.settingsWrites).toHaveLength(1);
         expect(credentialDetail()).toContain(t('settingsVoice.local.voiceCredential.setOnAccount'));
+
+        const resource = account!.resources.find(({ entry }) => 'ref' in entry && entry.ref === importedSecretRef(SECRETS[1]!.id));
+        expect(resource).toBeDefined();
+        const row = requireNode('voice-credential');
+        const trigger = row.querySelector<HTMLElement>('[tabindex="0"],[role="button"],button') ?? row;
+        await act(async () => { pressWithPointer(trigger); });
+        const remove = await waitForTestEvent(subscribeDomMutations, () => query('dropdown-option-remove'), node => node !== null);
+        await act(async () => { pressWithPointer(remove!); });
+        await flush();
+        expect(query('web-modal-confirm')).toBeNull();
+        await waitForTestEvent(subscribeDomMutations, credentialDetail, detail => detail.includes(t('settingsVoice.local.notSet')));
+        expect(account!.settingsWrites).toHaveLength(2);
+        expect(account!.resources).toContain(resource);
     }, CASE_TIMEOUT_MS);
 
     it('records one bounded failure when the Home refuses the settings compare-and-set', async () => {
@@ -642,7 +655,7 @@ describe('Voice credential row → Connect → account-settings write', () => {
         expect(account!.settingsWrites).toHaveLength(1);
         expect(account!.persistedSettings.voiceSettingsV1).toEqual(before);
         expect(appliedVoiceBinding()).toBeNull();
-        expect(credentialDetail()).toContain(t('settingsVoice.local.voiceCredential.notSetOnAccount'));
+        expect(credentialDetail()).toContain(t('settingsVoice.local.notSet'));
         expect(voiceCredentialGestureRecords()).toHaveLength(1);
         expect(voiceCredentialGestureRecords()[0]).toContain('voice_credential_source_conflict');
         expect(voiceCredentialGestureRecords()[0]).toContain('"outcome":"failed"');

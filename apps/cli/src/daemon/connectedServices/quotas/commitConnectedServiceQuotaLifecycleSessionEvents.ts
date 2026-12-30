@@ -15,8 +15,6 @@ function buildQuotaLifecycleTranscriptEvent(
     return {
       type: 'agent-quota-wait',
       serviceId: transition.serviceId,
-      ...(transition.activeProfileId ? { profileId: transition.activeProfileId } : {}),
-      groupId: transition.groupId,
       resetAtMs: Math.trunc(transition.resetAtMs),
       reason: transition.reason,
     };
@@ -24,8 +22,6 @@ function buildQuotaLifecycleTranscriptEvent(
   return {
     type: 'agent-quota-recovered',
     serviceId: transition.serviceId,
-    ...(transition.activeProfileId ? { profileId: transition.activeProfileId } : {}),
-    groupId: transition.groupId,
     reason: transition.reason,
   };
 }
@@ -41,7 +37,7 @@ export async function commitConnectedServiceQuotaLifecycleSessionEvents(params: 
 
   const eventId = buildQuotaLifecycleTranscriptEventId({
     eventType: parsedEvent.data.type,
-    issueFingerprint: params.transition.issueFingerprint || `${params.transition.serviceId}:${params.transition.groupId}`,
+    issueFingerprint: params.transition.serviceId,
     resetAtMs: params.transition.resetAtMs,
     cycleId: params.transition.cycleId,
     reason: params.transition.reason,

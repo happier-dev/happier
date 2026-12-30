@@ -3,7 +3,7 @@ import * as React from 'react';
 import type { MachineAgent } from '@/agents/machineAgents/machineAgentTypes';
 import type { MachineAgentsSnapshot } from '@/agents/machineAgents/machineAgentInventoryStore';
 import { MachineAgentPickerMarker } from '@/components/machines/agents/MachineAgentPickerMarker';
-import { canPerformMachineAgentAction, resolveMachineAgentPickerPlacement, type MachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
+import { MACHINE_AGENT_UNPLACED_SECTION, canPerformMachineAgentAction, resolveMachineAgentPickerPlacement, type MachineAgentPickerPlacement } from '@/components/machines/agents/machineAgentPresentation';
 import { t } from '@/text';
 
 import type { SessionAgentPickerOptionPresentation } from './buildSessionAgentPickerOptions';
@@ -45,8 +45,7 @@ export function presentMachineAgentSetupRow(row: MachineAgentSetupRow, params: R
 
 /**
  * Which rail group a row sits in, from the Machine's placement, for every Agent row whether or not it opens setup:
- * a retained "not installed" row keeps its group through a re-check instead of rejoining the top group. A pending row
- * waits unnamed after the groups (see `MachineAgentPickerPlacement`).
+ * Retained absence keeps its place through a re-check. Rows without confirmed placement follow the known groups.
  */
 export function presentMachineAgentPlacementGroup(placement: MachineAgentPickerPlacement):
     Pick<SessionAgentPickerOptionPresentation, 'muted' | 'section' | 'placementPending'> {
@@ -54,7 +53,9 @@ export function presentMachineAgentPlacementGroup(placement: MachineAgentPickerP
         case 'onMachine':
             return { muted: false };
         case 'pending':
-            return { muted: false, placementPending: true };
+            return { muted: true, placementPending: true, section: { id: MACHINE_AGENT_UNPLACED_SECTION, rank: 3 } };
+        case 'unplaced':
+            return { muted: true, section: { id: MACHINE_AGENT_UNPLACED_SECTION, rank: 3 } };
         case 'notOnMachine':
             return { muted: true, section: { id: 'notOnMachine', label: t('machineAgents.notOnThisMachineYet'), rank: 1 } };
         case 'cantRun':

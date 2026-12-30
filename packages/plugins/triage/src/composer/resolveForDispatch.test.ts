@@ -781,6 +781,19 @@ describe('resolving an attached Triage entry for dispatch', () => {
             .resolves.toMatchObject({ attachments: [{ status: 'failed', retryable: true }] });
     });
 
+    it('blocks dispatch with a content-unavailable explanation if the matching Task has no local key', async () => {
+        const harness = createHarness({ get: async () => ({
+            kind: 'present_content_withheld', localRef: LOCAL_REF,
+            reason: 'resource_encryption_material_unavailable',
+        }) });
+        const result = await resolveTriageEntryForDispatch({ attachments: [attachment()] }, harness.deps);
+        expect(result.attachments).toEqual([{
+            instanceId: 'attachment-1', status: 'unavailable', retryable: false,
+            message: expect.stringMatching(/content is not available on this computer/i),
+            sourceFailureCode: 'resource_encryption_material_unavailable',
+        }]);
+    });
+
     it('explains a permanent source refusal without disclosing its detail', async () => {
         const harness = createHarness({ get: async () => ({
             kind: 'unresolved', localRef: LOCAL_REF,

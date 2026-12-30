@@ -1,3 +1,4 @@
+import { clearPendingNavigationState, markSessionPendingAnswer } from '@/activity/source/pendingNavigationRuntime';
 import 'fake-indexeddb/auto';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
 import * as React from 'react';
@@ -30,7 +31,8 @@ import {
 import { SessionCurrentProjectionRecordV1Schema} from '@happier-dev/protocol/sessions/listing/response';
 import {
     SessionAgentTransitionRequestV1Schema, SessionAgentTransitionResultV1Schema, type SessionAgentTransitionRequestV1,
-    type SessionAgentTransitionResultV1, SessionContinuationInspectionBatchRequestV1Schema, SessionContinuationInspectionBatchResultV1Schema} from '@happier-dev/protocol/sessions/agentTransition';
+    type SessionAgentTransitionResultV1} from '@happier-dev/protocol/sessions/agentTransition';
+import { SESSION_CONTINUATION_INSPECT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import {
     SessionMetadataTuplePatchV1Schema, SessionMetadataTuplePatchSuccessV1Schema,
     SessionMetadataVersionConflictV1Schema} from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -84,6 +86,14 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import type { SessionAgentPickerSelection } from '@/components/sessions/agentPicker/buildSessionAgentPickerDetailContent';
 import type { SessionComposerRenderer } from '@/components/sessions/composer/sessionComposerModel';
 import { readComposerText } from '@/dev/testkit/readComposerText';
+import {
+    chatListHarnessState,
+    resetChatListHarness,
+    triggerLegendChatListInitialFill,
+    triggerLegendChatListScroll,
+} from '@/dev/testkit/harness/chatListHarness';
+import type { ChatListProps } from '@/components/sessions/transcript/chatListTypes';
+import type { CapturingLegendListMockState } from '@/dev/testkit/mocks/legendList';
 
 installDisconnectedServerSocketBoundary(configureAttachmentSocket);
 
@@ -246,6 +256,9 @@ function createRunningSubAgentRunMessage(runId: string) {
 }
 
 const chatListPropsSpy = vi.hoisted(() => vi.fn());
+const transcriptViewport = vi.hoisted(() => ({
+    component: null as typeof import('@/components/sessions/transcript/ChatList').ChatList | null,
+}));
 
 vi.mock('expo-linear-gradient', () => ({
     LinearGradient: 'LinearGradient',
@@ -291,10 +304,15 @@ vi.mock('@/components/sessions/shell/view/SessionPaneHeader', () => ({
     SessionPaneHeader: () => null,
 }));
 vi.mock('@/components/sessions/transcript/ChatList', () => ({
-    ChatList: (props: any) => {
+    ChatList: (props: ChatListProps) => {
+        if (transcriptViewport.component) return React.createElement(transcriptViewport.component, props);
         chatListPropsSpy(props);
         return React.createElement('ChatList', props);
     },
+}));
+vi.mock('@legendapp/list/react-native', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@legendapp/list/react-native')>()),
+    ...(await import('@/dev/testkit/harness/chatListHarness')).createLegendChatListModuleMock(),
 }));
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
     EmptyMessages: () => null,
@@ -461,12 +479,6 @@ function configureAttachmentSocket(socket: Socket, serverUrl?: string) {
             }
             if (method === RPC_METHODS.SCM_DIFF_SUMMARY_DISCUSS) throw new Error('Discussion admission requires requester-carrying Home HTTP');
             if (method === RPC_METHODS.CAPABILITIES_DETECT) return { ok: true, result: attachmentAgentInventory.capabilities };
-            if (method === RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH) {
-                const request = SessionContinuationInspectionBatchRequestV1Schema.parse(payload.params);
-                return { ok: true, result: SessionContinuationInspectionBatchResultV1Schema.parse({ v: 1,
-                    inspections: request.selections.map(() => ({ type: 'available', protocolVersion: 1, sameSessionTransition: true })),
-                }) };
-            }
             if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
                 return { ok: true, result: DaemonContributionRegistryProjectionDescribeResponseSchema.parse({
                     protocolVersion: 1,
@@ -910,6 +922,7 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         resumeSessionSpy.mockReset().mockResolvedValue({ type: 'success', sessionId: 's1' });
         uploadSpy.mockReset().mockResolvedValue({ success: true, path: 'p1', sizeBytes: 1, sha256: 'h1' });
         messageAckSpy.mockReset().mockImplementation(async (payload) => acceptedMessageAck(payload));
+        clearPendingNavigationState();
         permissionResponseBoundary.mockClear();
         permissionGuidanceDeliveryBoundary.mockClear();
         discussionTransport.mockReset().mockImplementation(async () => { throw new Error('Unexpected saved-result discussion admission'); });
@@ -974,8 +987,13 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         const sendSchemaRelay = await createServedMachineActionRelay({
             homes: [{ serverId: 'srv_session_view', serverUrl: 'https://server-1', serverIdentityId: 'srv_session_view',
                 accountId: TEST_SERVER_ACCOUNT_SCOPE.accountId }],
-            machineIds: ['m1'], actionIds: ['action.spec.get', 'session.message.send'],
+            machineIds: ['m1'], actionIds: ['action.spec.get', 'session.message.send', SESSION_CONTINUATION_INSPECT_ACTION_ID_V1],
             execute: async (actionId, input) => {
+                if (actionId === SESSION_CONTINUATION_INSPECT_ACTION_ID_V1) {
+                    const inspection = { status: 'answered', inspection: { type: 'available', protocolVersion: 1, sameSessionTransition: true } };
+                    const selection = z.object({ selections: z.array(z.unknown()) }).safeParse(input);
+                    return selection.success ? { status: 'batch', inspections: selection.data.selections.map(() => inspection) } : inspection;
+                }
                 if (actionId === 'action.spec.get') {
                     return { actionSpec: actionSpecToActionDefinitionV1(getActionSpec('session.message.send'),
                         { surface: 'ui', includeOutputSchema: false }) };
@@ -1234,9 +1252,129 @@ describe('SessionView (attachments.uploads resumable send)', () => {
         }
     });
 
+    it.each(['native', 'legacy after reopening', 'native beside a sub-agent plan'] as const)('sends composer text as a revision to the waiting plan (%s)', async (variant) => {
+        const native = variant !== 'legacy after reopening';
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: {
+                ordinary: { tool: 'Read', arguments: {}, turnId: 'turn-a' },
+                question: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, turnId: 'turn-a' },
+                ...(variant === 'native beside a sub-agent plan' ? {
+                    childPlan: { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Child plan' },
+                        turnId: 'turn-a', sidechainId: 'sub-agent', toolCallId: 'child-tool', createdAt: 1 },
+                } : {}),
+                'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a', createdAt: 2,
+                    ...(native ? { nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                        { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                            response: { approved: false } },
+                    ] } } : {}) },
+            } },
+        });
+        if (variant === 'legacy after reopening') {
+            const previous = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+            await previous.unmount();
+        }
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const guidance = native ? 'Use the existing test fixture' : '/review this step with the existing fixture';
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+            await act(async () => {
+                invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionResponseBoundary.mock.calls).toEqual([['s1', expect.objectContaining({
+                id: 'request-a', turnId: 'turn-a',
+                ...(native
+                    ? { nativeChoice: { requirementId: 'request-a', choiceId: 'keep-planning', feedback: guidance } }
+                    : { approved: false, reason: guidance }),
+            })]]);
+            expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
+            expect(sendMessageSpy).not.toHaveBeenCalled();
+            expect(relayedSends).toEqual([]);
+            expect(enqueuePendingMessageSpy).not.toHaveBeenCalled();
+            expect(readComposerText(readInput())).toBe('');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('returns the sending viewport to the live tail after a waiting plan revision is accepted', async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': {
+                tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a', createdAt: 2,
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] },
+            } } },
+        });
+        sessionSubagentSourceMessagesState.current = [
+            { kind: 'agent-text', id: 'earlier', localId: null, createdAt: 1, text: 'Earlier transcript' },
+        ];
+        resetChatListHarness();
+        transcriptViewport.component = (await vi.importActual<typeof import('@/components/sessions/transcript/ChatList')>(
+            '@/components/sessions/transcript/ChatList',
+        )).ChatList;
+        const contentHeight = 3000;
+        const layoutHeight = 600;
+        const liveTail = contentHeight - layoutHeight;
+        const geometry = {
+            contentSize: { height: contentHeight, width: 400 },
+            layoutMeasurement: { height: layoutHeight, width: 400 },
+            isTrusted: true,
+        };
+        try {
+            const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+            try {
+                const listProps = () => chatListHarnessState.legendListProps;
+                await vi.waitFor(() => expect(listProps()?.data.length).toBeGreaterThan(0));
+                await triggerLegendChatListInitialFill(screen, {
+                    contentHeight, layoutHeight,
+                    state: { startBuffered: 0, endBuffered: listProps()!.data.length - 1, scroll: liveTail },
+                });
+                await act(async () => listProps()?.onLoad?.({ elapsedTimeInMs: 0 }));
+                await triggerLegendChatListScroll(liveTail, geometry, { turns: 1 });
+                await act(async () => listProps()?.onScrollBeginDrag?.());
+                let offset = 200;
+                chatListHarnessState.legendListState = {
+                    contentLength: contentHeight, scrollLength: layoutHeight, scroll: offset,
+                    isAtEnd: false, isNearEnd: false, isWithinMaintainScrollAtEndThreshold: false,
+                };
+                await triggerLegendChatListScroll(offset, geometry, { turns: 1 });
+                await act(async () => listProps()?.onScrollEndDrag?.());
+                expect(listProps()?.maintainScrollAtEnd).toBe(false);
+
+                const renderer = chatListHarnessState.legendListRefHandle as CapturingLegendListMockState['refHandle'];
+                renderer.scrollToEnd.mockImplementation(() => {
+                    offset = liveTail;
+                    return Promise.resolve();
+                });
+                const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+                const guidance = 'Use the existing test fixture';
+                await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+                expect(offset).toBe(200);
+                await act(async () => {
+                    invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput');
+                    await Promise.all(pendingFireAndForget);
+                });
+
+                expect(permissionResponseBoundary).toHaveBeenCalledExactlyOnceWith('s1', expect.objectContaining({
+                    id: 'request-a',
+                    nativeChoice: { requirementId: 'request-a', choiceId: 'keep-planning', feedback: guidance },
+                }));
+                expect(offset).toBe(liveTail);
+            } finally {
+                await screen.unmount();
+            }
+        } finally {
+            transcriptViewport.component = null;
+            resetChatListHarness();
+        }
+    });
+
     it.each([false, true])(`${NATIVE_PERMISSION_REDIRECT_CASE} (first attempt refused: %s)`, async (refuseFirst) => {
         sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
-            agentState: { requests: { 'request-a': { tool: 'ExitPlanMode', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
                 nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
                     { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
                         response: { approved: false } },
@@ -1273,6 +1411,95 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(permissionGuidanceDeliveryBoundary).not.toHaveBeenCalled();
             expect(readComposerText(readInput())).toBe('');
         } finally {
+            await screen.unmount();
+        }
+    });
+
+    it.each(['answered here', 'no longer waiting'] as const)(`${NATIVE_PERMISSION_REDIRECT_CASE} falls through when %s`, async (settlement) => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            const guidance = 'Use the existing test fixture';
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', guidance, 'AgentInput'));
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => {
+                if (settlement === 'answered here') {
+                    // The permission action has accepted the answer, and Session sync still shows the request.
+                    markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined,
+                        { turnId: 'turn-a', requestCreatedAt: redirect.targets[0].requestCreatedAt });
+                } else {
+                    permissionResponseBoundary.mockResolvedValueOnce({ ok: false, errorCode: 'permission_request_not_found' });
+                }
+                invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput');
+                await Promise.all(pendingFireAndForget);
+            });
+
+            expect(permissionGuidanceDeliveryBoundary.mock.calls)
+                .toEqual([[expect.objectContaining({ sessionId: 's1', message: guidance })]]);
+            expect(permissionResponseBoundary).toHaveBeenCalledTimes(settlement === 'answered here' ? 0 : 1);
+            expect(readComposerText(readInput())).toBe('');
+            expect(screen.findByTestId('session-permission-redirect-failure')).toBeNull();
+        } finally {
+            clearPendingNavigationState();
+            await screen.unmount();
+        }
+    });
+
+    it(`${NATIVE_PERMISSION_REDIRECT_CASE} keeps the second Send when the first follows an approval`, async () => {
+        sessionState.session = createSessionFixture({ ...sessionState.session, active: true, presence: 'online',
+            agentState: { requests: { 'request-a': { tool: 'Bash', kind: 'permission', arguments: { plan: 'Plan' }, turnId: 'turn-a',
+                nativeChoices: { requirementId: 'request-a', source: 'native-test', choices: [
+                    { id: 'keep-planning', label: 'Keep planning', decision: 'denied', scope: 'once', allowsFeedback: true,
+                        response: { approved: false } },
+                ] } } } },
+        });
+        let finishPermissionResponse!: () => void;
+        const permissionResponse = new Promise<void>(resolve => { finishPermissionResponse = resolve; });
+        permissionResponseBoundary.mockImplementationOnce(async () => {
+            await permissionResponse;
+            return { ok: false, errorCode: 'permission_request_not_found' };
+        });
+
+        const screen = await renderScreen(<AppPaneProvider><SessionView id="s1" /></AppPaneProvider>);
+        try {
+            const readInput = () => findTestInstanceByTypeWithProps(screen.tree, 'AgentInput', {})!;
+            async function changeText(text: string) {
+                await act(async () => invokeTestInstanceHandler(readInput(), 'onChangeText', text, 'AgentInput'));
+            }
+            const first = 'First message after Allow once';
+            const second = 'Second message after Allow once';
+            await changeText(first);
+            const redirect = readInput().props.permissionRedirect;
+            expect(redirect?.targets).toEqual([expect.objectContaining({ requestId: 'request-a', turnId: 'turn-a' })]);
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', { permissionRedirect: redirect.targets }, 'AgentInput'));
+            await vi.waitFor(() => expect(permissionResponseBoundary).toHaveBeenCalledTimes(1));
+
+            // Allow settled while the first send was resolving the older prompt projection.
+            markSessionPendingAnswer({ serverId: 'srv_session_view', sessionId: 's1' }, 'request-a', undefined,
+                        { turnId: 'turn-a', requestCreatedAt: redirect.targets[0].requestCreatedAt });
+            await changeText(second);
+            await act(async () => invokeTestInstanceHandler(readInput(), 'onSend', undefined, 'AgentInput'));
+
+            await act(async () => {
+                finishPermissionResponse();
+                await Promise.all(pendingFireAndForget);
+            });
+            expect(permissionGuidanceDeliveryBoundary.mock.calls).toEqual([
+                [expect.objectContaining({ message: first })],
+                [expect.objectContaining({ message: second })],
+            ]);
+            expect(readComposerText(readInput())).toBe('');
+        } finally {
+            finishPermissionResponse();
+            clearPendingNavigationState();
             await screen.unmount();
         }
     });
@@ -3815,6 +4042,14 @@ describe('SessionView (attachments.uploads resumable send)', () => {
             expect(modalAlertSpy).toHaveBeenCalledWith('common.error', 'session.pendingMessages.errors.editStructuredInputUnsupported');
             // Nothing was withdrawn, so there is no outcome to report.
             expect(recovery).toBeUndefined();
+            // Remove leaves it to the row, which asks first.
+            modalAlertSpy.mockClear();
+            await act(async () => {
+                recovery = await chatListPropsSpy.mock.calls.at(-1)?.[0].onEditPendingMessage({
+                    id: message.id, text: message.text, message, mode: 'remove' });
+            });
+            expect(recovery).toBeUndefined();
+            expect(modalAlertSpy).not.toHaveBeenCalled();
         } finally {
             act(() => { tree.unmount(); });
         }

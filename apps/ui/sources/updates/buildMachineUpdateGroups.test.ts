@@ -1,5 +1,6 @@
 import { createDeploymentEnvironmentCollectionV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import type { InstalledAppRow } from '@/components/store/catalog/storeKinds';
+import { fleetRolloutCandidates, readFleetUpdatesRow } from '@/components/machines/updates/machineFleetUpdates';
 import { buildStoreUpdates } from '@/components/store/updates/storeUpdatesModel';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,10 +84,17 @@ describe('Machine Updates projections', () => {
             upstream: { state: 'update_available', latest: { kind: 'version', version: '2.0' } } }]);
         const params = { accountScope: row.scope, machines: [machine('machine-a'), machine('other')], thisMachineId: null,
             thisComputerItem: null, runs: NO_RUNS, machineAgents: new Map(), snapshots: new Map(), installables: [], storeUpdates: store };
-        const built = buildMachineUpdateGroups(params);
+        const built = buildMachineUpdateGroups({ ...params, enrolledOnly: true, storeInventoryPartial: true });
         expect(built.groups.find(group => group.machineId === 'machine-a')?.storeItems).toEqual(store.sections[0]!.entries);
         expect(built.groups.find(group => group.machineId === 'machine-a')?.storeItems?.[0]).toBe(store.sections[0]!.entries[0]);
         expect(built.groups.find(group => group.machineId === 'other')?.storeItems).toEqual([]);
+        const rows = params.machines.map(({ id }) => readFleetUpdatesRow({
+            machineId: id, name: id, installationId: null, online: true, platform: 'linux',
+        }, undefined, built.groups.find(group => group.machineId === id)?.appsAndTools?.summary));
+        expect(rows.map(row => row.appsAndTools)).toEqual([
+            { count: 1, partial: true }, { count: 0, partial: true },
+        ]);
+        expect(fleetRolloutCandidates(rows, 'all')).toEqual([]);
         expect(buildMachineUpdateGroups({ ...params, storeUpdates: buildStoreUpdates([row], []) })
             .groups.every(group => group.storeItems?.length === 0)).toBe(true);
     });

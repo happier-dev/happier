@@ -227,20 +227,29 @@ export async function readGithubTriageScopeDirectory(input: unknown, context: Gi
   if (!opened.ok) return { kind: 'failed', failure: opened.failure };
   try {
     const page = await readGithubRepositoryDirectoryPage({ client: opened.client, url, now: () => context.invokedAtMs });
-    if (page.kind === 'failed') return { kind: 'failed', failure: toTriageFailure(page.failure) };
+    if (page.kind === 'failed' && page.failure.class !== 'rateLimit') {
+      return { kind: 'failed', failure: toTriageFailure(page.failure) };
+    }
     // GitHub's repository search ranks by words and leaves forks and unindexed repositories out.
     // A name typed as owner/name is read directly, so it is always the first choice.
     const typed = cursor === undefined ? parseGithubRoutingToken(query) : null;
     const exact = typed === null ? null
       : await createGithubRepositoryReader({ client: opened.client, now: () => context.invokedAtMs }).read(typed);
-    const repositories = exact?.kind !== 'readable' ? page.repositories
-      : [exact, ...page.repositories.filter(repository => repository.repositoryId !== exact.repositoryId)];
+    if (page.kind === 'failed' && exact?.kind !== 'readable') {
+      return { kind: 'failed', failure: toTriageFailure(page.failure) };
+    }
+    const searchRepositories = page.kind === 'page' ? page.repositories : [];
+    const repositories = exact?.kind !== 'readable' ? searchRepositories
+      : [exact, ...searchRepositories.filter(repository => repository.repositoryId !== exact.repositoryId)];
     const projected = repositories.map(repository => {
       return TriageSourceScopeUnitV1Schema.safeParse({
         id: repository.repositoryKey, label: repository.repositoryKey, collisionScope: buildGithubCollisionScope(repository.repositoryId),
       });
     });
     const listed = projected.flatMap((unit) => unit?.success ? [unit.data] : []);
+    if (page.kind === 'failed') return {
+      kind: 'page', status: 'partial', selection, units: listed, failure: toTriageFailure(page.failure), repositories,
+    };
     const next = page.nextUrl;
     const nextToken = next !== null && admits(next) ? encodeTriagePagingTokenV1({
       v: 1, binding: draft.binding, localInstanceKey: draft.localInstanceKey, query, url: next,
@@ -605,7 +614,8 @@ export async function getGithubTriageEntry(
   }
 
   const read = await runGithubTriageGet({ localRef, routingToken,
-    ...(getInput.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}) }, {
+    ...(getInput.includeTaskFieldChoices === true ? { includeTaskFieldChoices: true as const } : {}),
+    ...(getInput.summaryOnly === true ? { summaryOnly: true as const } : {}) }, {
     client: opened.client,
     now: dependencies.now ?? (() => context.invokedAtMs),
     signal: context.signal,

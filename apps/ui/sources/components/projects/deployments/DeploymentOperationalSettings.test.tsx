@@ -81,8 +81,10 @@ it('saves Environment database editing and agent access in one reviewed revision
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, execute: raw => {
       const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+      if (input.expectedRevision !== detail.environment.revision) return { ok: false, error: 'deployment_conflict' };
       writes.push({ expectedRevision: input.expectedRevision, patch: input.patch });
-      detail = { ...detail, environment: { ...detail.environment, revision: revision + 1,
+      detail = { ...detail, environment: { ...detail.environment, revision: detail.environment.revision + 1,
+        dataEditors: input.patch?.dataEditors ?? detail.environment.dataEditors,
         dataEditorMode: input.patch?.dataEditorMode ?? detail.environment.dataEditorMode,
         dataAgentAccess: input.patch?.dataAgentAccess ?? detail.environment.dataAgentAccess } };
       return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision };
@@ -121,6 +123,35 @@ it('saves Environment database editing and agent access in one reviewed revision
     expect(field('editors').props.selectedId).toBe('managers');
     expect(agents().props.selectedId).toBe('none');
     expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
+
+    const people = ['account-ana', 'account-bea', 'account-cora'].map(accountId => ({ kind: 'account' as const, accountId }));
+    const [ana, bea, cora] = people;
+    const personRow = (accountId: string) => `project-deployments.environment.permissions.chosen.account.${accountId}`;
+    detail = { ...detail, environment: { ...detail.environment, revision: revision + 2, dataEditorMode: 'chosen', dataEditors: people } };
+    await screen.update(element());
+    await screen.pressByTestIdAsync(`${personRow(bea.accountId)}.remove`);
+    expect(screen.findByTestId(personRow(ana.accountId))).not.toBeNull();
+    expect(screen.findByTestId(personRow(bea.accountId))).toBeNull();
+
+    // Someone else removes Ana while the first editor's changes are still a draft.
+    detail = { ...detail, environment: { ...detail.environment, revision: revision + 3, dataEditors: [bea, cora] } };
+    await screen.update(element());
+    await screen.pressByTestIdAsync(`${section}.save`);
+    const conflict = 'project-deployments.outcome.refused.other';
+    await vi.waitFor(() => expect(screen.findByTestId(conflict)).not.toBeNull());
+    expect(writes).toHaveLength(1);
+    expect(detail.environment.dataEditors).toEqual([bea, cora]);
+
+    await screen.pressByTestIdAsync(`${conflict}.action`);
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(screen.findByTestId(conflict)).toBeNull();
+    expect(screen.findByTestId(personRow(ana.accountId))).toBeNull();
+    expect(screen.findByTestId(personRow(bea.accountId))).not.toBeNull();
+    expect(screen.findByTestId(`${section}.save`)?.props.disabled).toBe(true);
+
+    await screen.pressByTestIdAsync(`${personRow(bea.accountId)}.remove`);
+    await screen.pressByTestIdAsync(`${section}.save`);
+    await vi.waitFor(() => expect(writes.at(-1)).toEqual({ expectedRevision: revision + 3, patch: { dataEditors: [cora] } }));
   } finally { controller.retire(); context.dispose(); }
 });
 
@@ -452,13 +483,16 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     serverIdentityId: context.serverIdentityId!, accountId: context.accountId, machineId: detail.environment.controllerMachineId,
     actionId: 'deployments.environments.update', tokenEpoch: 0, ...(encryption ? { encryption } : {}), execute: raw => {
       const input = DeploymentActionInputSchemasV1['deployments.environments.update'].parse(raw);
+      // The Home admits an update only for the revision it was made from.
+      if (input.expectedRevision !== detail.environment.revision) return { ok: false, error: 'deployment_conflict' };
       writes.push(input.patch?.ownServer);
       return { ok: true, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
     } });
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
     transport: createDeploymentReadTransport(context.accountLifetime) });
   const actions = createDeploymentActions(context.accountLifetime, detail.environment.projectSourceId);
-  const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged() {} };
+  const onChanged = vi.fn();
+  const editing = { actions, serverId: home.scope.serverId, review: { pendingId: null, request() {}, open() {} }, onChanged };
   const element = () => <ModalProvider><ListPresentationProvider value="page"><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
     definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', changed: false, change() {} }}
     demand={{ mounted: false, visible: false, focused: false }} machineName={id => id} environmentTitle={() => null}
@@ -498,6 +532,29 @@ it.each(['plain', 'e2ee'] as const)('saves and removes a literal candidate migra
     expect.soft(writes[3]).toEqual({
       migration: { ...migration, pendingCheck: { argv: ['pending', '--new'] } }, backupBeforeMigration: true,
     });
+
+    // Another manager saves a newer command while this editor is open: the open draft must not replace it.
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    await act(async () => screen.findHostByTestId(`${prefix}.argv.input`)!.props.onChangeText('migrate\n--older-draft'));
+    detail = { ...detail, environment: { ...detail.environment, revision: detail.environment.revision + 1 },
+      content: { ...detail.content, ownServer: { ...detail.content.ownServer!, migration: { service: 'app', argv: ['migrate', '--newer'] } } } };
+    await screen.update(element());
+    await screen.pressByTestIdAsync(`${prefix}.save`);
+    await vi.waitFor(() => expect(screen.findAllByType(DeployOutcomeBanner).map(node => node.props.controller.outcome?.code))
+      .toContain('deployment_conflict'));
+    expect(writes).toHaveLength(4);
+    const refreshed = onChanged.mock.calls.length;
+    expect(screen.findHostByTestId(`${prefix}.argv.input`)!.props.value).toBe('migrate\n--older-draft');
+    // "Review latest changes" leaves the draft for the saved command; repeating the refused revision could only fail again.
+    await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
+    expect(screen.findByTestId(`${prefix}.argv.input`)).toBeNull();
+    expect(screen.getTextContent()).toContain('migrate · --newer');
+    expect(onChanged).toHaveBeenCalledTimes(refreshed + 1);
+    // The conflict is settled: its button must not be left to throw away the next draft.
+    expect(screen.findByTestId('project-deployments.outcome.refused.other')).toBeNull();
+    await screen.pressByTestIdAsync(`${prefix}.edit`);
+    expect(screen.findHostByTestId(`${prefix}.argv.input`)!.props.value).toBe('migrate\n--newer');
+    await screen.pressByTestIdAsync(`${prefix}.cancel`);
 
     await screen.pressByTestIdAsync(`${prefix}.remove`);
     await vi.waitFor(() => expect(writes.at(-1)).toEqual({ migration: null }));
@@ -574,7 +631,10 @@ it.each(['plain', 'e2ee'] as const)('edits and removes registry access through t
     await screen.pressByTestIdAsync(`${registry}.save`);
     await vi.waitFor(() => expect(writes.at(-1)).toEqual({ set: [{ ...binding, registryOrigin: 'https://other.registry',
       source: { ...binding.source, resourceRevision: entry.revision } }], remove: [] }));
-    expect(home.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials'))).toHaveLength(0);
+    // The list opens an encrypted secret's content only for its name.
+    if (mode === 'plain') {
+      expect(home.request.mock.calls.filter(([url]) => new URL(String(url)).pathname.endsWith('/resources/materials'))).toHaveLength(0);
+    }
   } finally { controller.retire(); context.dispose(); }
 });
 
@@ -721,11 +781,20 @@ it.each(['backups', 'checks-alerts'] as const)('brings the addressed Settings se
   } finally { controller.retire(); context.dispose(); }
 });
 
-it.each([true, false])('opens configured Backups with Database route available: %s', async hasDatabasePage => {
+it.each([
+  { hasDatabasePage: true, reader: false },
+  { hasDatabasePage: false, reader: false },
+  { hasDatabasePage: false, reader: true, history: 'entries' },
+  { hasDatabasePage: false, reader: true, history: 'empty' },
+  { hasDatabasePage: false, reader: true, history: 'refused' },
+])('opens configured Backups ($hasDatabasePage Database page, $reader read-only, $history history)', async ({ hasDatabasePage, reader, history }) => {
   let historyBoundary: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | null = null;
   let historyReads = 0;
-  const serverIdentityId = `srv_${(hasDatabasePage ? 'b1' : 'c1').repeat(16)}`;
-  const base = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId }) });
+  const serverIdentityId = `srv_${(history === 'refused' ? 'e3' : history === 'empty' ? 'e2' : reader ? 'e1' : hasDatabasePage ? 'b1' : 'c1').repeat(16)}`;
+  const environment = createDeploymentEnvironmentHeaderV1({ serverId: serverIdentityId });
+  const base = createDeploymentEnvironmentDetailV1({ environment: reader ? { ...environment,
+    capabilities: { ...environment.capabilities, role: 'reader', deploy: false, manage: false,
+      manageBindings: false, manageTargets: false, delete: false, editData: false } } : environment });
   const environmentId = base.environment.id;
   const detail = createDeploymentEnvironmentDetailV1({ ...base, content: { ...base.content,
     backup: { configRevision: 1, destinationRef: { pluginId: 'happier.backup.destinations', localId: 'open' },
@@ -758,8 +827,14 @@ it.each([true, false])('opens configured Backups with Database route available: 
   const member = runtimeTargetLink.members[0]!;
   historyBoundary = await createExternalActionAccountHttpBoundary({ serverUrl: context.endpointUrl, serverIdentityId,
     accountId: context.accountId, machineId: member.machineId, installationId: member.installationId,
-    actionId: 'deployments.backups.history', tokenEpoch: 0, execute: () => {
+    actionId: 'deployments.backups.history', tokenEpoch: 0,
+    failure: result => result === 'refused' ? { errorCode: 'action_forbidden', error: 'action_forbidden' } : null,
+    execute: () => {
       historyReads++;
+      if (history === 'refused') return 'refused';
+      if (reader) return { kind: 'history', audience: 'reader', environmentId, history: { entries: history === 'empty' ? [] : [
+        { action: 'backup', completedAt: 12345, state: 'succeeded' },
+      ] } };
       return { kind: 'history', environmentId, configRevision: 1, history: { entries: [] } };
     } });
   const controller = createDeploymentReadControllerV1({ scope: { ...home.scope, projectSourceId: detail.environment.projectSourceId },
@@ -779,14 +854,21 @@ it.each([true, false])('opens configured Backups with Database route available: 
       review={{ pendingId: null, request() {}, open() {} }} onOpenDatabase={hasDatabasePage ? openDatabase : null}
     /></ModalProvider>);
     try {
-      await waitForHomeGovernance(() => expect(screen.findByTestId(`${section}.schedule.on`)).not.toBeNull());
+      if (!reader) await waitForHomeGovernance(() => expect(screen.findByTestId(`${section}.schedule.on`)).not.toBeNull());
       if (hasDatabasePage) {
         await screen.pressByTestIdAsync(`${section}.database.postgres`);
         expect(openDatabase).toHaveBeenCalledWith('postgres');
         expect(screen.findByTestId(`${section}.status`)).toBeNull();
       } else {
         await vi.waitFor(() => expect(historyReads).toBe(1));
-        expect(screen.findByTestId(`${section}.status`)).not.toBeNull();
+        expect(screen.findByTestId(`${section}.status`) !== null).toBe(!reader);
+        if (reader) {
+          expect(screen.findByTestId(`${section}.history.reader.0`) !== null).toBe(history === 'entries');
+          expect(screen.findByTestId(`${section}.history.empty`) !== null).toBe(history === 'empty');
+          expect(screen.findByTestId(`${section}.history.unavailable`) !== null).toBe(history === 'refused');
+          expect(screen.findByTestId(`${section}.operations.run`)).toBeNull();
+          expect(screen.findByTestId(`${section}.operations.restore`)).toBeNull();
+        }
       }
       await flushHookEffects();
       expect(historyReads).toBe(hasDatabasePage ? 0 : 1);

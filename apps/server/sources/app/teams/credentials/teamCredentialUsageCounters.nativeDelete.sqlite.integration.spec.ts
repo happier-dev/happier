@@ -56,7 +56,7 @@ it('deletes a native history larger than a SQLite statement and refreshes its li
         } finally {
             db.$transaction = transaction;
         }
-        const maxDeleteWidth = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 1 });
+        const maxDeleteWidth = portableQueryMaxChunkSize({ bindingsPerValue: 1, fixedBindings: 9 });
         expect({ transferredCandidates, deleteWidths }).toEqual({
             transferredCandidates: eventCount,
             deleteWidths: [maxDeleteWidth, eventCount - maxDeleteWidth],

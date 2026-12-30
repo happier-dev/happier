@@ -1,7 +1,12 @@
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+
+import { buildDiscussionAccountMentionPayload } from './discussionComposerDocument';
+
 import * as React from 'react';
+import { buildComposerAttachmentDedupeKeyV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import type {
-    SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
+    DiscussionDraftRecipientV2, SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import type { JsonValue as StrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { canonicalSessionDraftAddressV2, DiscussionDraftDocumentV2Schema, type DiscussionDraftDocumentV2, type DiscussionDraftSubmittedContentV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
@@ -69,8 +74,8 @@ export type DiscussionDraftContentOptions = Readonly<{
 
 export type DiscussionDraft = DiscussionComposerValue & Readonly<{
     title: string;
-    recipients: readonly DiscussionParticipantRefV1[];
-    setRecipients(recipients: readonly DiscussionParticipantRefV1[]): void;
+    recipients: readonly DiscussionDraftRecipientV2[];
+    setRecipients(recipients: readonly DiscussionDraftRecipientV2[]): void;
     replyTarget: DiscussionReplyTargetV1 | null;
     setReplyTarget(replyTarget: DiscussionReplyTargetV1 | null): void;
     /** New Discussion only: the people and agents invited at create (never who a message addresses). */
@@ -141,7 +146,7 @@ function sameNonComposerDocumentFields(left: unknown, right: unknown): boolean {
 
 type NonComposerDraftFields = Readonly<{
     title: string;
-    recipients: readonly DiscussionParticipantRefV1[];
+    recipients: readonly DiscussionDraftRecipientV2[];
     recipientsMutationId?: string;
     replyTarget: DiscussionReplyTargetV1 | null;
     replyTargetMutationId?: string;
@@ -183,6 +188,23 @@ function extractNonComposerDraftFields(
 function readDiscussionComposerSnapshot(scope: ServerAccountScope, address: DiscussionDraftAddress) {
     const snapshot = getSessionComposerDraftSnapshot(scope, address);
     return snapshot?.targetKind === address.kind ? snapshot : null;
+}
+
+export function appendDiscussionAccountMention(scope: ServerAccountScope, address: DiscussionDraftAddress, accountId: string, label: string): void {
+    const current = readCurrentDiscussionComposer(scope, address);
+    const mention = buildDiscussionAccountMentionPayload(accountId, label);
+    if (current.mentions.some(existing => 'ref' in existing && existing.ref === mention.ref)) return;
+    const prefix = current.text && !/\s$/u.test(current.text) ? current.text + ' ' : current.text;
+    const tokenText = formatInlineReferenceTokenV1(mention);
+    writeDiscussionSessionDraft({ scope, address, patch: discussionComposerDraftPatch({
+        text: prefix + tokenText,
+        mentions: [...current.mentions, { ...mention, tokenText, start: prefix.length, end: prefix.length + tokenText.length }],
+        attachments: current.attachments,
+    }) });
+}
+
+export function discussionDraftFocusKey(scope: ServerAccountScope, address: DiscussionDraftAddress): string {
+    return JSON.stringify([scope.serverId, scope.accountId, address.kind, address.kind === 'discussion' ? address.discussionId : address.draftId]);
 }
 
 export function readCurrentDiscussionComposer(scope: ServerAccountScope, address: DiscussionDraftAddress): DiscussionComposerValue {
@@ -253,9 +275,32 @@ export function seedDiscussionDraft(input: DiscussionComposerValue & Readonly<{
     title?: string;
     participants?: readonly DiscussionInitialParticipantV1[];
     replyTarget?: Extract<DiscussionReplyTargetV1, { kind: 'message' }>;
+    /** An explicit Task report appends to this Discussion's private draft. */
+    appendTaskReport?: true;
 }>): boolean {
     const address: DiscussionDraftAddress = input.address ?? { kind: 'newDiscussion' };
     const current = readDiscussionDraftFields(input.scope, address);
+    if (input.appendTaskReport) {
+        const task = input.attachments?.[0];
+        if (address.kind !== 'discussion' || !task) return false;
+        const attachments = current.attachments ?? [];
+        if (attachments.some(attachment => attachment.instanceId === task.instanceId)) return false;
+        const taskKey = buildComposerAttachmentDedupeKeyV1(task.attachment, task.key, task.instanceId);
+        const prefix = current.text && input.text ? current.text + '\n\n' : current.text;
+        writeDiscussionSessionDraft({
+            scope: input.scope,
+            address,
+            patch: discussionComposerDraftPatch({
+                text: prefix + input.text,
+                mentions: [...current.mentions, ...input.mentions.map(mention => ({
+                    ...mention, start: mention.start + prefix.length, end: mention.end + prefix.length,
+                }))],
+                attachments: [...attachments.filter(attachment =>
+                    buildComposerAttachmentDedupeKeyV1(attachment.attachment, attachment.key, attachment.instanceId) !== taskKey), task],
+            }),
+        });
+        return true;
+    }
     const seedComposer = !current.text.trim() && !current.title.trim() && !current.attachments?.length;
     if (!seedComposer && !input.replyTarget) return false;
     writeDiscussionSessionDraft({
@@ -272,6 +317,18 @@ export function seedDiscussionDraft(input: DiscussionComposerValue & Readonly<{
         },
     });
     return seedComposer;
+}
+
+/** Whether a Discussion draft holds any words. Its subscriber renders when that answer changes, not per keystroke. */
+export function useDiscussionDraftHasText(params: Readonly<{ scope: ServerAccountScope; address: DiscussionDraftAddress; enabled: boolean }>): boolean {
+    const { scope, address, enabled } = params;
+    const subscribe = React.useCallback((listener: () => void) => subscribeSessionDraft(scope, address, listener), [address, scope]);
+    const read = React.useCallback(() => {
+        if (!enabled) return false;
+        const text = readDiscussionComposerSnapshot(scope, address)?.composer.text.value;
+        return typeof text === 'string' && text.trim() !== '';
+    }, [address, enabled, scope]);
+    return React.useSyncExternalStore(subscribe, read, read);
 }
 
 /**
@@ -366,7 +423,9 @@ function useDiscussionDraftView(params: DiscussionDraftViewParams) {
             const next = readDiscussionComposerSnapshot(scope, address);
             const rawDoc = getSessionDraftSnapshot(scope, address)?.document ?? null;
             if (view !== undefined && next === source && rawDoc === sourceRawDoc) return view;
-            const status = next?.status ?? 'clean';
+            // A queued save presents the same way as a clean draft on the page without composer fields.
+            const saveStatus = next?.status ?? 'clean';
+            const status = !includeComposer && saveStatus === 'pending' ? 'clean' : saveStatus;
             const conflict = next?.conflict ?? null;
             const attempt = next?.localSupplement.discussionMutationAttempt ?? null;
             const nonComposerUnchanged = cachedNonComposer !== undefined && sameNonComposerDocumentFields(rawDoc, sourceRawDoc);
@@ -459,7 +518,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
             return typeof text === 'string' ? text.length : 0;
         },
     }), [scope, address]);
-    const scheduleDraftSave = useNewSessionDraftAutoPersist({
+    const { armDebouncedPersist: scheduleDraftSave } = useNewSessionDraftAutoPersist({
         persistDraftNow, draftText, draftIdentity: JSON.stringify([serverAccountScopeKeySuffix(scope), addressKey]),
     });
     const writeDraftEdit = React.useCallback((patch: DiscussionSessionDraftPatch) => {
@@ -468,7 +527,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
     const setPassage = React.useCallback((value: DocPassageRefV1 | null) => {
         writeDraftEdit({ passage: value });
     }, [writeDraftEdit]);
-    const setRecipients = React.useCallback((value: readonly DiscussionParticipantRefV1[]) => {
+    const setRecipients = React.useCallback((value: readonly DiscussionDraftRecipientV2[]) => {
         writeDraftEdit({ recipients: value });
     }, [writeDraftEdit]);
     const setReplyTarget = React.useCallback((value: DiscussionReplyTargetV1 | null) => {
@@ -486,7 +545,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
         options?: DiscussionDraftContentOptions): DiscussionMessageContentV1 => {
         const basis = readDiscussionDraftFields(scope, address);
         return prepareDiscussionContentForPassage({ content: prepareDiscussionContentForRecipients({
-            content, recipients: options?.recipients ?? basis.recipients, replyTarget: options?.replyTarget ?? basis.replyTarget ?? undefined,
+            content, recipients: options?.recipients ?? basis.recipients.filter(recipient => recipient.kind !== 'model'), replyTarget: options?.replyTarget ?? basis.replyTarget ?? undefined,
         }), passage: basis.passage });
     }, [address, scope]);
 
@@ -526,7 +585,7 @@ export function useDiscussionDraft(params: DiscussionDraftViewParams): Discussio
         if (attempt) {
             const current = readDiscussionDraftFields(scope, address);
             const content = submitted?.content ?? prepareDiscussionContentForPassage({ content: prepareDiscussionContentForRecipients({
-                content: buildDiscussionContent(current.text, current.mentions), recipients: current.recipients,
+                content: buildDiscussionContent(current.text, current.mentions), recipients: current.recipients.filter(recipient => recipient.kind !== 'model'),
                 replyTarget: attempt.replyTarget ?? current.replyTarget ?? undefined,
             }), passage: current.passage });
             const title = attempt.kind === 'create' ? submitted?.title ?? resolveDiscussionCreationTitle({ title: current.title, text: current.text }) ?? undefined : undefined;

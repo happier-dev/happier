@@ -37,6 +37,7 @@ import { logger } from '@/utils/logger';
 import { ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore } from './accountGroups/quotas/ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore';
 import { ConnectedServiceQuotasCoordinator } from './quotas/ConnectedServiceQuotasCoordinator';
 import { createProviderAccountUsageStore } from './accountUsage/store';
+import { createConnectedServiceLaunchAuthGroupSwitch } from './resolveConnectedServiceAuthForLaunch';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from './runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { readConnectedServiceChildSelectionsFromEnv } from './connectedServiceChildEnvironment';
 import {
@@ -75,6 +76,7 @@ import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolv
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { resolveConnectedServiceMaterializedRootDir } from './materialize/resolveConnectedServiceMaterializedRootDir';
+import { projectConnectedAccountPoolSpawnRefusal } from '@/daemon/spawn/projectConnectedAccountPoolSpawnRefusal';
 import { resolveConnectedServiceHomeDir, resolveConnectedServiceGroupHomeDir } from './homes/resolveConnectedServiceHomeDir';
 
 // Genuine provider HTTP boundary; keep the package's real dispatcher and other services.
@@ -227,7 +229,7 @@ function createSpawnPreflightRefreshService(input: Readonly<{
   api: ApiClient;
   activeServerDir: string;
   baseDir: string;
-}>, providerRefusal?: 'invalid_grant') {
+}>, providerRefusal?: 'invalid_grant', onHealthWrite?: () => void) {
   if (providerRefusal) {
     // Exercise real provider classification with a conclusive HTTP refusal.
     const refreshHttpFixture = vi.mocked(providerFetch).mockImplementation(async input => {
@@ -263,6 +265,7 @@ function createSpawnPreflightRefreshService(input: Readonly<{
       mutateCredentialHealth: async ({ patch }) => {
         const request = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(patch);
         if (request.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
+        onHealthWrite?.();
         return { credentialRevision: request.expectedCredentialRevision, configurationRevision: request.expectedConfigurationRevision };
       },
     },
@@ -1976,7 +1979,7 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       }),
     } as unknown as ApiClient;
 
-    await expect(resolveConnectedServiceAuthForSpawn({
+    const launch = resolveConnectedServiceAuthForSpawn({
       agentId: 'codex',
       connectedServicesBindingsRaw: resolveConnectedServicesLaunchAuth({
         intent: parseConnectedServicesLaunchAuth('cs:openai-codex:group:codex-main'),
@@ -1989,7 +1992,8 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       baseDir,
       credentials,
       api,
-    })).rejects.toMatchObject(state === 'empty' ? {
+    });
+    await expect(launch).rejects.toMatchObject(state === 'empty' ? {
       code: 'no_eligible_member',
       serviceId: 'happier.agent.codex/openai-codex',
       failureCause: { code: 'no_eligible_member', phase: 'client_start', failureReason: 'session_configuration_invalid' },
@@ -1999,6 +2003,11 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       serviceId: 'happier.agent.codex/openai-codex',
       groupId: 'codex-main',
     });
+    if (state === 'empty') {
+      const refusal = await launch.catch(projectConnectedAccountPoolSpawnRefusal);
+      expect(refusal).toMatchObject({ errorDetail: { code: 'no_eligible_member',
+        message: 'No connected account in the selected pool is available.' } });
+    }
   });
 
   it('fails typed without performing raw CAS when an exhausted group needs the canonical switch owner', async () => {
@@ -2679,7 +2688,11 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     const scenario = await createSpawnPreTurnSwitchScenario({
       activeRemainingPercent: 0, backupRemainingPercent: 0, useRealSwitchCoordinator: true,
     });
-    await expect(scenario.run()).rejects.toMatchObject({ code: 'no_eligible_member' });
+    const launch = scenario.run();
+    await expect(launch).rejects.toMatchObject({ code: 'no_eligible_member' });
+    expect(await launch.catch(projectConnectedAccountPoolSpawnRefusal)).toMatchObject({
+      errorDetail: { code: 'usage_limit', message: 'The selected pool has reached its usage limits.' },
+    });
     expect(scenario.getConnectedServiceCredentialPlain).not.toHaveBeenCalled();
   });
 
@@ -3710,7 +3723,9 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
       }
     }
     const authGroupSwitchCoordinator = new BoundSwitchCoordinator();
-    const refreshService = createSpawnPreflightRefreshService({ credentials, api, activeServerDir, baseDir }, 'invalid_grant');
+    let cancelledStart: AbortController | undefined;
+    const refreshService = createSpawnPreflightRefreshService({ credentials, api, activeServerDir, baseDir },
+      'invalid_grant', () => cancelledStart?.abort());
     const params: Parameters<typeof resolveConnectedServiceAuthForSpawn>[0] & {
       credentialRefreshService: SpawnPreflightRefreshService;
       authGroupSwitchCoordinator: SpawnAuthGroupSwitchCoordinator;
@@ -3768,6 +3783,26 @@ describe('resolveConnectedServiceAuthForSpawn', () => {
     await expect(readFile(join(resolveConnectedServiceMaterializedRootDir({
       baseDir, agentId: 'codex', materializationKey: 'session-legacy-backup',
     }), 'auth.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+
+    cancelledStart = new AbortController();
+    const readRecoveryGroup = vi.fn(async () => { throw new Error('Cancelled Start entered Pool recovery'); });
+    const createSwitch = createConnectedServiceLaunchAuthGroupSwitch(async ({ applyGeneration }) =>
+      createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator({
+        token: credentials.token,
+        nowMs: Date.now,
+        applyGeneration,
+        api: {
+          readGroup: readRecoveryGroup,
+          listAccounts: readRecoveryGroup,
+          setActiveAccount: readRecoveryGroup,
+          updateRuntimeState: readRecoveryGroup,
+        },
+      }), cancelledStart.signal);
+    await expect(resolveConnectedServiceAuthForSpawn({ ...params, signal: cancelledStart.signal,
+      authGroupSwitchCoordinator: createSwitch,
+      materializationKey: 'session-cancelled-start' })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(cancelledStart.signal.aborted).toBe(true);
+    expect(readRecoveryGroup).not.toHaveBeenCalled();
   });
 
   it('does not reapply an authoritative active profile after spawn preflight refresh requires reconnect', async () => {

@@ -22,6 +22,7 @@ import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
 import { readSessionMcpToolCallId, SESSION_MCP_APPROVAL_SETTINGS_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
   SESSION_MCP_TOOL_WARNINGS_META_KEY } from './sessionMcpLocalContext';
 import type { McpToolApprovalSettings, SelectedMcpToolPolicyInput } from './resolveMcpToolIdentity';
+import { startMcpToolProgress } from '@/mcp/server/mcpToolProgress';
 import { registerMcpToolsChangedSource } from '@/mcp/sdk/protocolBoundary';
 
 export { readSessionMcpToolCallId, SESSION_MCP_TOOL_SOURCES_META_KEY, SESSION_MCP_TOOL_SOURCE_META_KEY,
@@ -32,7 +33,7 @@ export type SessionMcpCustomToolsBridge = Readonly<{
   subscribeToolsChanged?: (listener: (source: string) => void | Promise<void>) => () => void;
   /** Computed once by the Session profile owner. */
   codeMode?: Readonly<{ bootstrap: boolean; scriptRunner: boolean; onDemandServers?: readonly string[] }>;
-  list: (signal?: AbortSignal) => Promise<Readonly<{
+  list: (signal?: AbortSignal, source?: string) => Promise<Readonly<{
     tools: readonly ResolvedCustomHappierTool[];
     warnings: readonly ResolvedCustomHappierToolWarning[];
   }>>;
@@ -53,6 +54,7 @@ export type SessionCustomMcpServer = Readonly<{
 }>;
 
 type CustomCallInput = Parameters<SessionMcpCustomToolsBridge['call']>[0];
+type SelectedCallInput = CustomCallInput & Readonly<{ nativeToolCallId?: string }>;
 type ResolvedCallResult = Awaited<ReturnType<typeof callResolvedCustomHappierTool>>;
 type CustomCallResult = ResolvedCallResult & Readonly<{ signInMessage?: string }>;
 type ManagedCallResult = Extract<CustomCallResult, { ok: false }> | Readonly<{ ok: true; result: CallToolResult }>;
@@ -121,7 +123,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   readServer?: (source: string, normalizedSource: string, signal: AbortSignal) =>
     SessionCustomMcpServer | undefined | Promise<SessionCustomMcpServer | undefined>;
   readServers: (signal: AbortSignal) => ReadonlyMap<string, SessionCustomMcpServer> | Promise<ReadonlyMap<string, SessionCustomMcpServer>>;
-  authorize: (request: CustomCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput;
+  authorize: (request: SelectedCallInput & Readonly<{ requesterAccountId?: string; selectedTool: SelectedMcpToolPolicyInput;
     execute: () => Promise<ManagedCallResult> }>,
     signal: AbortSignal, client: Pick<Client, 'listTools'>) => Promise<CustomCallAdmission>;
   readPreparedApprovalSettings?: ManagedSessionMcpToolsBridge['readPreparedApprovalSettings'];
@@ -138,11 +140,10 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
   const unsubscribeTools = input.pool.subscribeToolsChanged(async (serverId, connection) => {
     const pending = probes.get(connection);
     if (!pending) return;
-    probes.delete(connection);
     const previous = await pending;
     const server = await findServer(previous.source, input.pool.signal);
     if (server?.id !== serverId) return;
-    const next = await probe(server, connection, input.pool.signal);
+    const next = await probe(server, connection, input.pool.signal, pending);
     if (!isDeepStrictEqual(previous.tools, next.tools)) {
       await Promise.all([...toolChanges].map(notify => notify(server.source)));
     }
@@ -160,8 +161,9 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     });
   }
   const open = (server: SessionCustomMcpServer) => input.pool.get(server.id, server.connection);
-  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal): Promise<ProbedTools> {
-    let pending = probes.get(connection);
+  function probe(server: SessionCustomMcpServer, connection: Connection, signal: AbortSignal,
+    previous?: Promise<ProbedTools>): Promise<ProbedTools> {
+    let pending = previous ? undefined : probes.get(connection);
     if (!pending) {
       const poolSignal = input.pool.signal;
       pending = (async () => {
@@ -188,7 +190,11 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
         return { source: server.source, tools, byName };
       })();
       probes.set(connection, pending);
-      void pending.catch(() => { if (probes.get(connection) === pending) probes.delete(connection); });
+      void pending.catch(() => {
+        if (probes.get(connection) !== pending) return;
+        if (previous) probes.set(connection, previous);
+        else probes.delete(connection);
+      });
     }
     return raceSignal(pending, signal);
   }
@@ -217,7 +223,7 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       throw error;
     }
   }
-  async function callSelected(request: CustomCallInput, server: SessionCustomMcpServer, openConnection: () => Connection,
+  async function callSelected(request: SelectedCallInput, server: SessionCustomMcpServer, openConnection: () => Connection,
     active: AbortSignal, requesterAccountId?: string): Promise<ManagedCallResult> {
     const model = requesterAccountId === undefined;
     if (model && !input.readPreparedApprovalSettings && !isExposedCustomMcpTool(server.settings?.tools, request.toolName)) {
@@ -277,7 +283,9 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
     // Shell discovery cannot represent the Agent's native tool allowlist. The native
     // launch planner projects that allowlist and the existing permission owner enforces it.
     if (transport === 'shell' ? input.isConfined() : input.hasNoTools?.()) return permissionDenied;
-    return await callSelected(request, server, () => open(server), active);
+    // Code Mode can carry an enclosing tool id. Only native delivery identifies this call itself.
+    const nativeToolCallId = transport === 'native' ? request.toolCallId : undefined;
+    return await callSelected({ ...request, nativeToolCallId }, server, () => open(server), active);
   }
   return {
     subscribeToolsChanged(listener) {
@@ -285,10 +293,13 @@ export function createSessionMcpCustomToolsBridge(input: Readonly<{
       return () => { toolChanges.delete(listener); };
     },
     readPreparedApprovalSettings: input.readPreparedApprovalSettings,
-    async list(signal) {
+    async list(signal, source) {
       const active = await input.pool.admit(signal);
       if (input.isConfined()) return { tools: [], warnings: [] };
-      const entries = await mapWithConcurrency([...(await input.readServers(active)).values()], MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
+      const servers = source === undefined
+        ? [...(await input.readServers(active)).values()]
+        : [await findServer(source, active)].filter(server => server !== undefined);
+      const entries = await mapWithConcurrency(servers, MCP_DISCOVERY_PROBE_CONCURRENCY, async server => {
         try {
           const snapshot = server.settings?.toolsSnapshot;
           const connection = input.pool.readOpen(server.id);
@@ -417,19 +428,16 @@ async function callManagedMcpFromTransport<Result extends CustomCallResult>(sour
   const metadata = { ...request.params._meta };
   delete metadata[SESSION_MCP_TOOL_SOURCE_META_KEY];
   const toolCallId = readSessionMcpToolCallId(metadata, input.toolCallIdMetaKey);
-  const progressToken = metadata.progressToken;
-  const sendNotification = (extra as ServerContext | undefined)?.mcpReq?.notify;
-  const onprogress: RequestOptions['onprogress'] = sendNotification
-    && (typeof progressToken === 'string' || typeof progressToken === 'number')
-    ? async progress => {
-      // SDK handler extras are an external boundary; retain its typed wire notification.
-      await sendNotification({ method: 'notifications/progress', params: { ...progress, progressToken } });
-    } : undefined;
-  return await invokeSelectedProfile(() => input.call({ source, toolName: request.params.name, args: request.params.arguments,
-    ...(toolCallId ? { toolCallId } : {}),
-    ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
-    ...(onprogress ? { onprogress } : {}),
-  }, signal));
+  const progress = startMcpToolProgress(extra as ServerContext | undefined, signal);
+  try {
+    return await invokeSelectedProfile(() => input.call({ source, toolName: request.params.name, args: request.params.arguments,
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(Object.keys(metadata).length ? { requestMetadata: metadata } : {}),
+      ...(progress ? { onprogress: progress.forward } : {}),
+    }, signal));
+  } finally {
+    progress?.stop();
+  }
 }
 
 function isReservedAppResource(uri: string, mimeType?: string): boolean {

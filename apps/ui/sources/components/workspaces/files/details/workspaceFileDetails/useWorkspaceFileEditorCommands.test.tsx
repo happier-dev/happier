@@ -49,9 +49,11 @@ function editorFor(id: FileId): WorkspaceFileEditorState {
     return editor;
 }
 
-function RetainedEditor({ id, focused, target = scope, path = `src/${id}.ts`, drafts }: Readonly<{
+function RetainedEditor({ id, focused, target = scope, path = `src/${id}.ts`, drafts, fileText = `base ${id}`, fileHash = `base-${id}` }: Readonly<{
     id: FileId; focused: boolean; target?: typeof scope; path?: string;
     drafts?: Map<FileId, WorkspaceFileEditorDraft>;
+    fileText?: string;
+    fileHash?: string;
 }>) {
     const account = useActiveServerAccountScope(target.serverId);
     const mountedRef = React.useRef(true);
@@ -61,7 +63,7 @@ function RetainedEditor({ id, focused, target = scope, path = `src/${id}.ts`, dr
         scope: target, accountId: account?.accountId ?? null, filePath: path, displayMode: 'file',
         persistedDraft: drafts?.get(id),
         persistDraft: draft => { if (draft) drafts?.set(id, draft); else drafts?.delete(id); },
-        fileText: `base ${id}`, fileHash: `base-${id}`, fileWriteSupported, setFileWriteSupported,
+        fileText, fileHash, fileWriteSupported, setFileWriteSupported,
         fileEditorFeatureEnabled: true, filesEditorWebMonacoEnabled: true, filesEditorNativeCodeMirrorEnabled: true,
         filesEditorAutoSave: false, filesEditorChangeDebounceMs: 100, mountedRef, refreshAll,
     });
@@ -110,6 +112,36 @@ describe('mounted file editor commands through the real editor, keyboard and Act
         });
         await cleanupWorkspaceFileDetailsActionBoundary();
         browser.restore();
+    });
+
+    it('keeps the working draft and its Compare choice when the person keeps editing', async () => {
+        const { runGuardedNavigation } = await import('@/utils/navigation/runGuardedNavigation');
+        const content = (name: string) => [`one`, `${name} A`, 'middle', 'spacer', 'another line', 'still unchanged', `${name} B`, 'end', ''].join('\n');
+        const tree = (name: string) => <KeyboardShortcutProvider handlers={{}}>
+            <RetainedEditor id="a" focused fileText={content(name)} fileHash={name} />
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(tree('base'));
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation((_title, _message, buttons) => {
+            buttons?.find(button => button.style === 'cancel')?.onPress?.();
+        });
+        try {
+            await act(async () => { editorFor('a').startEditingFile(); });
+            await act(async () => { editorFor('a').onEditorChange(content('mine')); });
+            await screen.update(tree('theirs'));
+            await act(async () => { editorFor('a').startComparison(); });
+            await vi.waitFor(() => expect(editorFor('a').comparison?.places).toHaveLength(2));
+            await act(async () => { editorFor('a').usePlaceTheirs(0); });
+            expect(editorFor('a').comparison?.places[0]?.choice).toBe('theirs');
+            const navigate = vi.fn();
+            await act(async () => { expect(await runGuardedNavigation(navigate)).toBe(false); });
+            expect(alert).toHaveBeenCalledOnce();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(editorFor('a').comparison?.places[0]?.choice).toBe('theirs');
+            expect(editorFor('a').getEditorText()).toBe(content('mine'));
+        } finally {
+            alert.mockRestore();
+            await screen.unmount();
+        }
     });
 
     it.each([

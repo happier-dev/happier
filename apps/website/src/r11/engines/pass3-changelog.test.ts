@@ -173,6 +173,7 @@ describe('Pass 3 contracts for changelog.js', () => {
     afterEach(() => {
         vi.restoreAllMocks();
         vi.useRealTimers();
+        vi.unstubAllGlobals();
         vi.resetModules();
         Object.assign(globalThis, orig);
     });
@@ -212,7 +213,7 @@ describe('Pass 3 contracts for changelog.js', () => {
                         items: Array.from({ length: 20 }, (__, j) => ({
                             t: 'li',
                             area: `Area ${j % 4}`,
-                            md: `Change \`item-${j}\` in release ${12 - idx}`,
+                            md: idx === 0 && j === 0 ? 'Run `happier attach <session-id>`' : `Change \`item-${j}\` in release ${12 - idx}`,
                         })),
                     },
                 ],
@@ -331,6 +332,7 @@ describe('Pass 3 contracts for changelog.js', () => {
         });
 
         const dateParseSpy = vi.spyOn(Date, 'parse');
+        vi.stubGlobal('scrollTo', vi.fn());
 
         await import('../pages/changelog.js');
         await Promise.resolve();
@@ -370,5 +372,20 @@ describe('Pass 3 contracts for changelog.js', () => {
         docEvents.emit('visibilitychange');
         expect(rafQueue.size).toBe(0);
         expect(cancelRafMock.mock.calls.length).toBeGreaterThanOrEqual(1);
+
+        searchEl.value = '<session-id>';
+        searchEl._listeners.emit('input');
+        await vi.advanceTimersByTimeAsync(120);
+        expect.soft(timelineEl.innerHTML).toContain('<mark>&lt;session-id&gt;</mark>');
+        expect.soft(statusEl.textContent).toContain('1 matching release');
+        searchEl.value = 'item-2';
+        searchEl._listeners.emit('input');
+        await vi.advanceTimersByTimeAsync(120);
+        expect.soft(timelineEl.innerHTML).toContain('<mark>item-2</mark>');
+        expect.soft(statusEl.textContent).toContain('12 matching releases');
+        searchEl.value = 'not-a-real-item';
+        searchEl._listeners.emit('input');
+        await vi.advanceTimersByTimeAsync(120);
+        expect(statusEl.textContent).toContain('Nothing matches');
     });
 });

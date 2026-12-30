@@ -3,15 +3,10 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import type { WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { reviewRoundReviewerShortStateLabel, reviewRoundReviewerStateLabel, type ReviewRoundReviewer } from '@/components/reviews/reviewRoundReviewers';
-import { describeWorkflowInvocationLifecycle, type WorkflowLifecyclePresentation } from '../presentation/workflowLifecyclePresentation';
-
-export type WorkflowReviewerStatus = Pick<WorkflowLifecyclePresentation, 'label' | 'variant' | 'marker'> & Readonly<{
-  /** The whole sentence, for the opened step; the pill says `label`. */
-  detail: string;
-}>;
+import { describeWorkflowInvocationLifecycle, type WorkflowRecordedStatus } from '../presentation/workflowLifecyclePresentation';
 
 /** Review settlement owns coverage; successful invocation mechanics do not imply a finished reviewer. */
-export function projectWorkflowReviewerStatuses(reviewers: readonly ReviewRoundReviewer[] | undefined): ReadonlyMap<string, WorkflowReviewerStatus> {
+export function projectWorkflowReviewerStatuses(reviewers: readonly ReviewRoundReviewer[] | undefined): ReadonlyMap<string, WorkflowRecordedStatus> {
   return new Map((reviewers ?? []).flatMap(reviewer => {
     if (reviewer.outcome === null || reviewer.outcome === 'running') return [];
     const presentation = reviewer.outcome === 'failed' || reviewer.outcome === 'partial'
@@ -23,7 +18,8 @@ export function projectWorkflowReviewerStatuses(reviewers: readonly ReviewRoundR
       detail: reviewRoundReviewerStateLabel(reviewer)!,
       variant: presentation.variant,
       marker: presentation.marker,
-    } satisfies WorkflowReviewerStatus] as const];
+      named: presentation.variant === 'warning',
+    } satisfies WorkflowRecordedStatus] as const];
   }));
 }
 

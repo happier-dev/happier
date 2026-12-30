@@ -484,6 +484,31 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     expect(client.getMetadataSnapshot()?.path).toBe('/after-conflict');
   });
 
+  it('names the Direct model on a publisher change and omits the sidecar on a restatement', async () => {
+    const owner = createOwnerSession('tuple-writer-direct-publisher');
+    row = owner.row;
+    row.acceptedTeamCredentialBinding = null;
+    serve();
+    const client = createClient(owner.session);
+    const selection = SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 10, ref: {
+      source: 'team_resource', resourceId: 'resource-1', teamId: 'team-1',
+      expectedResourceRevision: 4, deliveryMode: 'direct', agentTargetKey: 'backend:codex', modelId: 'working-model',
+    } });
+    await client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, modelSelectionIntentV2: selection }));
+    expect(axios.patch).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      teamCredentialBindings: [expect.objectContaining({ providerModelSelection: {
+        agentTargetKey: selection.ref.agentTargetKey, modelId: selection.ref.modelId,
+      } })],
+    }), expect.anything());
+
+    await client.updateMetadataAsCurrentPublisher(metadata => ({
+      ...metadata, path: '/fresh-runtime', modelSelectionIntentV2: { ...selection, updatedAt: 20 },
+    }));
+    expect(axios.patch).toHaveBeenLastCalledWith(expect.anything(), expect.not.objectContaining({
+      teamCredentialBindings: expect.anything(),
+    }), expect.anything());
+  });
+
   it('exposes only the Team binding admitted with the committed metadata tuple without rereading Home', async () => {
     const owner = createOwnerSession('tuple-writer-team-binding');
     row = owner.row;
@@ -661,6 +686,26 @@ describe('ApiSessionClient owner tuple writer snapshot', () => {
     await expect(client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/refused' })))
       .rejects.toMatchObject({ code: 'session_publisher_authority_lost' });
     expect(client.getMetadataSnapshot()?.path).toBe('/second');
+  });
+
+  it('names the process that alerts for a request, and still saves the request once another one took over', async () => {
+    const owner = createOwnerSession('tuple-writer-own-request-push');
+    row = owner.row;
+    serve();
+    const client = createClient(owner.session);
+    await client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/first' }));
+    const ask = (id: string, ownRequestPush?: true) => client.updateAgentState(state => ({ ...state,
+      requests: { ...state.requests, [id]: { tool: 'bash', kind: 'permission', arguments: {}, createdAt: 1 } } } as AgentState), ownRequestPush);
+    const lastPatch = () => SessionMetadataTuplePatchV1Schema.parse(vi.mocked(axios.patch).mock.calls.at(-1)![1]);
+    await ask('home-alerts');
+    expect(lastPatch()).not.toHaveProperty('publisherPrecondition');
+    await ask('process-alerts', true);
+    expect(lastPatch()).toMatchObject({ publisherPrecondition: { machineId: 'machine-1', publisherGeneration: '1' } });
+
+    vi.mocked(axios.patch).mockResolvedValueOnce({ status: 409, data: { code: 'session_publisher_authority_lost' } });
+    await ask('taken-over', true);
+    expect(lastPatch()).not.toHaveProperty('publisherPrecondition');
+    expect(Object.keys(client.getAgentStateSnapshot()?.requests ?? {}).sort()).toEqual(['home-alerts', 'process-alerts', 'taken-over']);
   });
 
   // Blocker 23: an E2EE owner's reopened runner keeps owner Session authority, but launch

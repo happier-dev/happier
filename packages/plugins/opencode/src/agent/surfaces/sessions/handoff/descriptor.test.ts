@@ -2,12 +2,22 @@ import { chmod, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
-import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
+import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
+import { readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
+import { mergeSessionMetadataForStartup } from '@/agent/runtime/mergeSessionMetadataForStartup';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import type { ManagedServiceSpec, ManagedServices } from '@happier-dev/plugin-sdk/managed-services';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
+import { readCanonicalOpenCodeAgentRuntimeDescriptorV1 } from '../../../identity/runtimeDescriptor.js';
+import { createOpenCodeAgentRuntime } from '../../../runtime/nativeRuntime.js';
+import { createContextFixture, managedServiceHandle } from '../../../runtime/server/assembly.managedServices.testkit.js';
 import { openCodeHandoffSurface } from './descriptor.js';
+import { OPEN_CODE_SYSTEM_TOOL_ID, OPEN_CODE_STABLE_SYSTEM_TOOL_ID, OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../../../systemTool.js';
 
 const SESSION_ID = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
 
@@ -71,6 +81,10 @@ function processResult(exitCode: number, stdout = '', stderr = ''): PluginProces
  */
 function createComputer(params: Readonly<{
   version: '1.19.6' | '2.6.7';
+  versionOutput?: string;
+  dualInstall?: boolean;
+  ordinaryOnly?: boolean;
+  generation?: 'auto' | 'stable' | 'v2';
   session?: VendorSession;
   /** A server the person runs, reached by its address instead of a started one. */
   externalServer?: Readonly<{ baseUrl: string; session?: VendorSession }>;
@@ -81,8 +95,9 @@ function createComputer(params: Readonly<{
   /** How many of the next imports fail. */
   failingImports?: number;
 }>) {
-  const v2 = params.version.startsWith('2.');
+  const versionFor = (toolId: unknown) => params.dualInstall && toolId !== OPEN_CODE_V2_SYSTEM_TOOL_ID ? '1.19.6' : params.version;
   let stored = params.session;
+  let alternateHistory: VendorSession | undefined;
   let failingImports = params.failingImports ?? 0;
   const commands: string[][] = [];
   const liveServers = new Set<ManagedServiceSpec>();
@@ -91,13 +106,18 @@ function createComputer(params: Readonly<{
 
   const exec = {
     systemTools: {
-      async resolve() {
-        return { executable: { kind: 'systemTool', id: 'opencode-cli' }, executablePath: '/opt/opencode' };
+      async resolve({ toolId }: Parameters<ExecService['systemTools']['resolve']>[0]) {
+        if (params.ordinaryOnly && toolId !== OPEN_CODE_SYSTEM_TOOL_ID) {
+          throw new PluginError({ code: 'agent_cli_missing', message: 'OpenCode executable is missing' });
+        }
+        return { executable: { kind: 'systemTool', id: toolId }, executablePath: '/opt/opencode' };
       },
     },
     async run(request: Parameters<ExecService['run']>[0]) {
+      const version = versionFor(request.executable.kind === 'systemTool' ? request.executable.id : undefined);
+      const v2 = version.startsWith('2.');
       const args = [...request.args ?? []];
-      if (args[0] === '--version') return processResult(0, v2 ? `opencode v${params.version}\n` : `${params.version}\n`);
+      if (args[0] === '--version') return processResult(0, params.versionOutput ?? (v2 ? `opencode v${version}\n` : `${version}\n`));
       commands.push(args.slice(0, -1));
       const operation = v2 ? args[0] === 'session' ? args[1] : null : args[0];
       if (operation === 'export') {
@@ -133,17 +153,22 @@ function createComputer(params: Readonly<{
       if (spec.mode.kind === 'attach' && spec.mode.baseUrl !== params.externalServer?.baseUrl) {
         throw new Error('The server did not answer');
       }
+      const tool = spec.mode.kind === 'spawn' ? spec.mode.launch.executable : null;
+      const version = spec.mode.kind === 'attach' ? params.version : versionFor(tool?.kind === 'systemTool' ? tool.id : undefined);
+      const v2 = version.startsWith('2.');
       liveServers.add(spec);
-      return {
-        async waitUntilHealthy() {},
-        async request({ pathAndQuery }: Readonly<{ pathAndQuery: string }>) {
-          const session = spec.mode.kind === 'attach' ? params.externalServer?.session : stored;
+      return managedServiceHandle({
+        baseUrl: 'http://127.0.0.1:49213',
+        async request({ pathAndQuery }) {
+          const session = spec.mode.kind === 'attach' ? params.externalServer?.session
+            : params.dualInstall && stored && ('location' in stored.info) !== v2 ? alternateHistory : stored;
           const path = pathAndQuery.split('?')[0];
           if (path === (v2 ? '/api/info' : '/global/health')) {
-            return respond(200, v2 ? { version: params.version, pid: 1, urls: [], paths: {} } : { healthy: true });
+            return respond(200, v2 ? { version, pid: 1, urls: [], paths: {} } : { healthy: true });
           }
           const missing = respond(404, { message: `Session not found: ${SESSION_ID}` });
           if (v2 && path === `/api/experimental/session/${SESSION_ID}/export`) return session ? respond(200, { data: session }) : missing;
+          if (v2 && path === `/api/session/${SESSION_ID}`) return session ? respond(200, { data: session.info }) : missing;
           if (v2 && path === '/api/session' && new URLSearchParams(pathAndQuery.split('?')[1]).get('parentID') === SESSION_ID) {
             return respond(200, { data: params.hasChildren ? [{ id: 'ses_child' }] : [], cursor: {} });
           }
@@ -151,11 +176,11 @@ function createComputer(params: Readonly<{
           if (!v2 && path === `/session/${SESSION_ID}/message`) return session ? respond(200, session.messages) : missing;
           return respond(404, {});
         },
-        async dispose() {
+        onDispose() {
           if (params.cleanUpFails) throw new Error('The server did not stop');
           liveServers.delete(spec);
         },
-      };
+      });
     },
   } as unknown as ManagedServices;
 
@@ -165,13 +190,16 @@ function createComputer(params: Readonly<{
       contribution: { id: 'opencode', qualifiedId: 'happier.agent.opencode/agents/opencode' },
       surface: 'agent',
       signal: new AbortController().signal,
-      services: { exec, managedServices, logger: { warn: (message: string) => { warnings.push(message); } } },
+      services: { exec, managedServices,
+        settings: { forScope: () => ({ get: async () => params.generation ?? null }) },
+        logger: { warn: (message: string) => { warnings.push(message); } } },
     } as PluginInvocationContext,
     commands,
     importedFiles,
     warnings,
     liveServers,
     readStored: () => stored,
+    addAlternateHistory(session: VendorSession) { alternateHistory = session; },
   };
 }
 
@@ -202,6 +230,171 @@ describe('openCodeHandoffSurface', () => {
     if (previousTmp === undefined) delete process.env.TMPDIR;
     else process.env.TMPDIR = previousTmp;
     await rm(temporaryRoot, { recursive: true, force: true });
+  });
+
+  it('exports a readable conversation when the source version command is inconclusive', async () => {
+    const source = createComputer({ version: '1.19.6', versionOutput: 'custom development build', session: v1Session() });
+    await expect(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle', metadata: {} }, source.context))
+      .resolves.toEqual({ available: true });
+    await expect(exportFrom(source)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('exports, accepts, and replaces a V2 Session across dual installs', async () => {
+    const source = createComputer({ version: '2.6.7', dualInstall: true, generation: 'v2', session: v2Session() });
+    const target = createComputer({ version: '2.6.7', dualInstall: true, session: v2Session() });
+    const stableOnly = createComputer({ version: '1.19.6' });
+    await expect.soft(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle', metadata: {} }, source.context))
+      .resolves.toMatchObject({ available: true, bundleFormat: 'v2' });
+    await expect.soft(openCodeHandoffSurface.evaluateAvailability({ operation: 'importBundle', bundleFormat: 'v2' }, target.context))
+      .resolves.toMatchObject({ available: true });
+    await expect.soft(openCodeHandoffSurface.evaluateAvailability({ operation: 'importBundle', bundleFormat: 'v2' }, stableOnly.context))
+      .resolves.toMatchObject({ available: false, reasonCode: 'session_state_unsupported' });
+    await expect(move(source, target)).resolves.toMatchObject({ ok: true, value: { providerSessionId: SESSION_ID } });
+    expect(target.commands).toEqual([['session', 'delete', '--standalone'], ['session', 'import', '--standalone']]);
+    expect(target.readStored()?.info.location).toEqual({ directory: '/target' });
+  });
+
+  it.each([
+    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: true, sessionChoice: undefined },
+    { targetGeneration: 'auto', sourceGeneration: 'v2', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: true, sessionChoice: 'v2' },
+    { targetGeneration: 'stable', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+    { targetGeneration: 'v2', sourceGeneration: 'v2', tool: OPEN_CODE_V2_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+    { targetGeneration: 'v2', sourceGeneration: 'stable', tool: OPEN_CODE_SYSTEM_TOOL_ID, ordinaryOnly: false, sessionChoice: undefined },
+  ] as const)('reopens an imported $sourceGeneration Session on $targetGeneration using $tool (Session choice $sessionChoice)', async ({
+    targetGeneration, sourceGeneration, tool, ordinaryOnly, sessionChoice,
+  }) => {
+    const source = createComputer({ version: '2.6.7', dualInstall: true, generation: sourceGeneration,
+      session: sourceGeneration === 'v2' ? v2Session() : v1Session() });
+    const target = createComputer({ version: '2.6.7', dualInstall: !ordinaryOnly, generation: targetGeneration, ordinaryOnly });
+    const expectedChoice = tool === OPEN_CODE_SYSTEM_TOOL_ID ? 'auto' : sourceGeneration;
+    const unset = { value: null, updatedAtMs: 0 };
+    const configuration = { model: unset, mode: unset, permissionIntent: unset, options: {
+      ...(sessionChoice ? { opencodeCliGeneration: { value: sessionChoice, updatedAtMs: 1 } } : {}),
+    } };
+    const sourceRuntime = createOpenCodeAgentRuntime({ plugin: source.context.plugin, agent: { id: 'opencode' }, signal: source.context.signal });
+    const sourcePlan = await sourceRuntime.sessions!.resolveTerminalPresentation!({ configuration },
+      { settings: source.context.services.settings, features: { isEnabled: () => false } });
+    if (sessionChoice) {
+      await expect(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle',
+        metadata: { runtimeDescriptorV1: sourcePlan.runtimeDescriptorV1 } }, source.context))
+        .resolves.toMatchObject({ available: true, bundleFormat: 'v2:v2' });
+    }
+    const moved = await move(source, target, { runtimeDescriptorV1: sourcePlan.runtimeDescriptorV1 });
+    if (!moved.ok) throw new Error(moved.message);
+
+    const launch = moved.value.launch;
+    const targetMetadata = createTestMetadata({ path: launch.directory, flavor: 'opencode' });
+    const importedMetadata = applyAgentAuthoredSessionStateUpdatesToMetadata(targetMetadata, launch.sessionStateUpdates);
+    const importedDescriptor = readRuntimeDescriptorV1FromMetadata(importedMetadata) ?? undefined;
+    const signal = target.context.signal;
+    const boundary = createContextFixture({ managedServerBaseUrl: 'http://127.0.0.1:49213' });
+    const context = {
+      signal,
+      session: { id: 'moved-session' },
+      services: {
+        ...target.context.services,
+        logger: boundary.logger,
+        storage: boundary.storage,
+        connectedAccounts: {
+          getBinding: async () => null,
+          watch(_purpose: string, listener: (event: { kind: 'resync'; authorityChanged: false }) => void) {
+            listener({ kind: 'resync', authorityChanged: false });
+            return { dispose() {} };
+          },
+        },
+      },
+    } as unknown as AgentSessionRuntimeContext;
+    const createRuntime = () => createOpenCodeAgentRuntime({ plugin: target.context.plugin, agent: { id: 'opencode' }, signal });
+    const runtime = createRuntime();
+    const launchEnvironment = { values: launch.environmentVariables ?? {} };
+    const launchPlan = await runtime.sessions!.resolveTerminalPresentation!({
+      runtimeDescriptorV1: importedDescriptor,
+      launchEnvironment,
+      configuration,
+    }, { settings: context.services.settings, features: { isEnabled: () => false } });
+    const first = await runtime.sessions!.open({
+      kind: 'resume',
+      sessionId: 'moved-session',
+      providerSessionId: moved.value.providerSessionId,
+      cwd: launch.directory,
+      runtimeDescriptorV1: launchPlan.runtimeDescriptorV1,
+      launchEnvironment,
+      configuration,
+    }, context);
+    let savedByHome: ReturnType<typeof mergeSessionMetadataForStartup>;
+    try {
+      expect([...target.liveServers].map(spec => spec.mode)).toMatchObject([
+        { kind: 'spawn', launch: { executable: { id: tool } } },
+      ]);
+      const presentation = await first.prepareTerminalPresentation!();
+      if (presentation.kind !== 'provider_attach') throw new Error('Expected native provider attach');
+      expect(readCanonicalOpenCodeAgentRuntimeDescriptorV1(presentation.metadata.runtimeDescriptorV1)?.cliGeneration)
+        .toBe(expectedChoice);
+      savedByHome = mergeSessionMetadataForStartup({
+        mode: 'attach',
+        nowMs: 1,
+        current: importedMetadata,
+        next: { ...targetMetadata, runtimeDescriptorV1: launchPlan.runtimeDescriptorV1 },
+      });
+    } finally {
+      await first.dispose();
+    }
+    expect(target.liveServers.size).toBe(0);
+
+    const savedMetadata: typeof savedByHome = JSON.parse(JSON.stringify(savedByHome));
+    const persistedDescriptor = readRuntimeDescriptorV1FromMetadata(savedMetadata) ?? undefined;
+    const savedProviderSessionId = readProviderSessionIdSessionState(savedMetadata).value;
+    if (!savedProviderSessionId) throw new Error('Home did not save the provider Session id');
+    const resumeRequest = {
+      kind: 'resume' as const,
+      sessionId: 'moved-session',
+      providerSessionId: savedProviderSessionId,
+      cwd: savedMetadata.path,
+      runtimeDescriptorV1: persistedDescriptor,
+      configuration,
+    };
+    const resumed = await createRuntime().sessions!.open(resumeRequest, context);
+    try {
+      expect([...target.liveServers].map(spec => spec.mode)).toMatchObject([
+        { kind: 'spawn', launch: { executable: { id: tool } } },
+      ]);
+      const refreshed = await resumed.prepareTerminalPresentation!();
+      if (refreshed.kind !== 'provider_attach') throw new Error('Expected native provider attach');
+      expect(readCanonicalOpenCodeAgentRuntimeDescriptorV1(refreshed.metadata.runtimeDescriptorV1)?.cliGeneration)
+        .toBe(expectedChoice);
+    } finally {
+      await resumed.dispose();
+    }
+    const metadata = { path: savedMetadata.path, runtimeDescriptorV1: persistedDescriptor };
+    await expect(openCodeHandoffSurface.evaluateAvailability({ operation: 'exportBundle', metadata }, target.context))
+      .resolves.toMatchObject({ available: true, bundleFormat: (sourceGeneration === 'v2' ? 'v2' : 'v1') + (sessionChoice ? `:${sessionChoice}` : '') });
+    await expect(openCodeHandoffSurface.exportBundle({
+      sessionId: savedProviderSessionId, metadata, directory: savedMetadata.path,
+    }, target.context)).resolves.toMatchObject({ ok: true });
+
+    if (sessionChoice) {
+      const returned = await move(target, source, metadata);
+      if (!returned.ok) throw new Error(returned.message);
+      const identity = returned.value.launch.sessionStateUpdates.find(update => update.fieldId === 'identity.runtimeDescriptor');
+      expect(readCanonicalOpenCodeAgentRuntimeDescriptorV1(identity?.value)?.cliGeneration).toBe(sessionChoice);
+    }
+
+    if (targetGeneration === 'v2' && sourceGeneration === 'v2') {
+      // The person can explicitly select another installed generation. Give its store a copy it can open.
+      target.addAlternateHistory(v1Session({ directory: '/target', projectID: 'target-project' }));
+      const explicit = await createRuntime().sessions!.open({
+        ...resumeRequest,
+        configuration: { ...resumeRequest.configuration, options: { opencodeCliGeneration: { value: 'stable', updatedAtMs: 2 } } },
+      }, context);
+      try {
+        expect([...target.liveServers].map(spec => spec.mode)).toMatchObject([
+          { kind: 'spawn', launch: { executable: { id: OPEN_CODE_STABLE_SYSTEM_TOOL_ID } } },
+        ]);
+      } finally {
+        await explicit.dispose();
+      }
+    }
   });
 
   it.each([
@@ -267,6 +460,16 @@ describe('openCodeHandoffSurface', () => {
     await expect(move(createComputer({ version: '1.19.6', session: v1Session() }), ahead))
       .resolves.toMatchObject({ ok: false, code: 'target_identity_conflict' });
     expect(ahead.commands).toEqual([]);
+  });
+
+  it('continues an OpenCode 1 conversation in the chosen folder when this computer has it in another one', async () => {
+    const target = createComputer({ version: '1.19.6', session: v1Session({ directory: '/an-earlier-folder' }) });
+
+    await expect(move(createComputer({ version: '1.19.6', session: v1Session() }), target)).resolves.toMatchObject({
+      ok: true, value: { launch: { directory: '/target' } } });
+
+    expect(target.readStored()).toMatchObject({ info: { directory: '/target' }, messages: v1Session().messages });
+    expect(target.commands).toEqual([['import']]);
   });
 
   // OpenCode 2 works in the folder it saved with the conversation, and an import never changes one it has.

@@ -84,7 +84,7 @@ function readParam(value: string | string[] | undefined): string | null {
 
 /** Presence first, as every machine row reads (K1 picker anatomy), then the row's own facts. */
 function statusLine(row: MachineCollectionRow, withHost: boolean): string {
-    return [row.presence, row.reason, row.ownership, withHost ? row.host : null, withHost && !row.ownership ? row.platformLabel : null].filter(Boolean).join(' · ');
+    return [row.pairingRequired ? null : row.presence, row.reason, row.ownership, withHost ? row.host : null, withHost && !row.ownership ? row.platformLabel : null].filter(Boolean).join(' · ');
 }
 
 function openHref(router: ReturnType<typeof useRouter>, href: string, replace: boolean, tag: string) {
@@ -205,7 +205,8 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
     const isThisComputer = (row.kind === 'machine' ? row.machineId : row.enrolledMachineId) === thisComputerMachineId;
     // The rail's one word: a native word (Asleep) as the presence owner says it; a machine that is simply offline
     // says Offline, its last-seen time staying in the accessible name and on its page. Whose machine it is stands in
-    // the group's heading and the accessible name: as an end word it took the name's room.
+    // the group's heading and the accessible name: as an end word it took the name's room. A reason (why it is locked)
+    // is a sentence, so it stands under the name.
     const railWord = row.reason ?? (row.kind === 'managed' || row.presenceSource?.managedPresence ? row.presenceWord
         : row.fleetPresence?.online === false ? t('machineDetailPage.offline') : row.presenceWord);
     const machineId = rail && row.kind === 'machine' && row.online && !railWord && !row.enrollmentRecovery ? row.machineId : '';
@@ -228,13 +229,13 @@ const MachineListRow = React.memo(function MachineListRow(props: Readonly<{
                 titleQualifierWhole
                 // One line with or without a qualifier: a wrapping name ("Docker container") drew under its end word.
                 titleLines={1}
-                detail={railWord ?? undefined}
+                detail={row.reason && !row.enrollmentRecovery ? undefined : railWord ?? undefined}
                 subtitle={row.enrollmentRecovery ? <MachineEnrollmentRecoveryLine /> : machineId && (hasResourceLine || hasReadings) ? (<>
                     {hasResourceLine ? <MachineListRowSummaryContent publishedHeadline={headline} serverId={row.serverId}
                         machineId={machineId} online quietWord={quietWord} figure={false} availability={availability} /> : null}
                     {hasReadings ? <MachineSummaryStrip availability={availability} metrics={measures.metrics} style={measures.style}
                         layout="labelled-columns" testID={`settings.machines.row.${row.serverId}.${machineId}.summary`} /> : null}
-                </>) : undefined}
+                </>) : row.reason ?? undefined}
                 accessibilityLabel={[row.title, statusLine(row, true),
                     row.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', ')}
                 icon={(

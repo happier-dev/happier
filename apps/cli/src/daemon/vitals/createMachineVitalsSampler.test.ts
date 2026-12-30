@@ -9,6 +9,7 @@ import { createMachineVitalsSampler, type MachineVitalsSamplerOptions } from './
 import { createMinuteHistoryStore } from './history/minuteHistoryStore';
 import { createLinuxMachineVitalsReader } from './readers/linux';
 import { createDarwinMachineVitalsReader } from './readers/darwin';
+import { createWindowsMachineVitalsReader } from './readers/windows';
 import type { ProcessCustodyExecFile } from '@/subprocess/supervision/processCustody';
 import { createLinuxVitalsFixture } from './readers/linux.testkit';
 import type { MachineVitalsReader, MachineVitalsReaderInput } from './readers/types';
@@ -32,7 +33,7 @@ interface CounterFixture {
     tx: number;
     mem: number;
     cpuPct: number | null;
-    interfaces?: string[];
+    interfaceId?: string;
     failure?: 'reader_failed' | 'helper_failing';
     lowMemorySignal?: boolean;
     commitUsedBytes?: number;
@@ -88,7 +89,7 @@ describe('createMachineVitalsSampler', () => {
                     network: { reported: true, rxBps: null, txBps: null },
                 },
                 minuteCounters: { monotonicMs: input.monotonicMs, cpu: { busy: fixture.busy, total: fixture.total },
-                    network: { interfaceIds: fixture.interfaces ?? ['eth0'], rxBytes: fixture.rx, txBytes: fixture.tx } },
+                    network: { [`${fixture.interfaceId ?? 'eth0'}:rx`]: fixture.rx, [`${fixture.interfaceId ?? 'eth0'}:tx`]: fixture.tx } },
             };
         } };
         const historyStore = await createMinuteHistoryStore({ directory: join(directory, 'history'), nowMs: () => Date.now() });
@@ -261,6 +262,25 @@ describe('createMachineVitalsSampler', () => {
             unsubscribe();
             await sampler.stop();
         }
+    });
+
+    it('samples approved service accounting on the existing clock with host monitoring off', async () => {
+        const reads: MachineVitalsReaderInput[] = [];
+        const account = vi.fn(async () => []);
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } });
+        const sampler = await setup({ readPolicy: () => policy, readServiceUsage: account },
+            async () => readFile(fixturePath, 'utf8'), input => reads.push(input));
+        try {
+            await sampler.start();
+            sampler.setServiceAccountingDemand(true);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(account.mock.calls).toEqual([[true], [true], [true]]);
+            expect(reads).toEqual([]);
+            expect(sampler.minutes(initialTime)).toEqual([]);
+            sampler.setServiceAccountingDemand(false);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(account).toHaveBeenCalledTimes(3);
+        } finally { await sampler.stop(); }
     });
 
     it('does zero sampling, timer fires and history writes when monitoring is off, then follows deliberate policy and viewing demand', async () => {
@@ -616,6 +636,26 @@ describe('createMachineVitalsSampler', () => {
         await sampler.stop();
     });
 
+    it('samples once a minute while a Services list is the only monitoring viewer', async () => {
+        const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs: 2_000 } });
+        const reads: number[] = [];
+        const sampler = await setup({ readPolicy: () => policy }, async () =>
+            JSON.stringify({ busy: 20, total: 100, rx: 30, tx: 60, mem: 100, cpuPct: null } satisfies CounterFixture),
+        input => reads.push(input.intervalMs));
+        await sampler.start();
+        const release = sampler.demand('service_list');
+        try {
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads).toEqual([60_000, 60_000]);
+            release();
+            await vi.advanceTimersByTimeAsync(60_000);
+            expect(reads).toHaveLength(2);
+        } finally {
+            release();
+            await sampler.stop();
+        }
+    });
+
     it('preserves helper backoff when a watch renews before its first successful sample', async () => {
         const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'while_viewing', intervalMs: 2_000 } });
         const starts: number[] = [];
@@ -679,11 +719,11 @@ describe('createMachineVitalsSampler', () => {
         await writeCounters({ busy: 200, total: 500, rx: 1000, tx: 500 });
         const sampler = await setup({ readPolicy: policyAtInterval(60_000) });
         await sampler.start();
-        await writeCounters({ busy: 1, total: 100, rx: 100, tx: 100, interfaces: ['eth1'] });
+        await writeCounters({ busy: 1, total: 100, rx: 100, tx: 100, interfaceId: 'eth1' });
         await vi.advanceTimersByTimeAsync(60_000);
         await sampler.start();
         expect(sampler.minutes(initialTime)[0]).toMatchObject({ cpu: null, rx: null, tx: null });
-        await writeCounters({ busy: 51, total: 200, rx: 500, tx: 200, interfaces: ['eth1'] });
+        await writeCounters({ busy: 51, total: 200, rx: 500, tx: 200, interfaceId: 'eth1' });
         await vi.advanceTimersByTimeAsync(60_000);
         await sampler.start();
         expect(sampler.minutes(initialTime)[1]).toMatchObject({ cpu: 50, rx: 400, tx: 100 });
@@ -913,6 +953,74 @@ describe('createMachineVitalsSampler', () => {
             const restored = await createMinuteHistoryStore({ directory: historyDirectory, nowMs: Date.now });
             expect(restored.minutes(initialTime)).toEqual(sampler.minutes(initialTime));
         } finally { release(); await sampler.stop(); await fixture.cleanup(); }
+    });
+
+    it.each(['linux', 'darwin', 'win32'] as const)('keeps same-interface resets out of History and Today on %s', async platform => {
+        const fixture = platform === 'linux' ? await createLinuxVitalsFixture() : undefined;
+        const historyDirectory = join(directory, 'network-reset');
+        const names = platform === 'darwin' ? ['en0', 'en1', 'en2']
+            : platform === 'win32' ? ['Ethernet', 'Wi-Fi', 'Ethernet 2'] : ['eth0', 'eth1', 'eth2'];
+        let traffic: readonly (readonly [number, number])[] = [];
+        const setTraffic = async (counters: typeof traffic) => {
+            traffic = counters;
+            await fixture?.put('/proc/net/dev', counters.map(([rx, tx], i) =>
+                `${names[i]}: ${rx} 0 0 0 0 0 0 0 ${tx} 0 0 0 0 0 0 0\n`).join(''));
+        };
+        const execFile: ProcessCustodyExecFile = async command => ({ stdout: command === '/helper'
+            ? JSON.stringify({ v: 1, t: 'vitals-sample', sample: {
+                cpu: [{ idle: 100, user: 50, system: 20 }],
+                memory: { totalBytes: 100_000, ...(platform === 'win32' ? { availableBytes: 40_000 } : {}),
+                    pressureLevel: 'not_reported', pressureSource: 'none' },
+                volumes: [],
+                interfaces: traffic.map(([rxBytes, txBytes], i) =>
+                    ({ id: platform === 'darwin' ? `${i + 1}:${names[i]}` : String(i + 1), name: names[i], rxBytes, txBytes, included: true })),
+            } }) : '', stderr: '' });
+        vi.mocked(freemem).mockReturnValue(40_000);
+        const nativeOptions = { executablePath: '/helper', execFile };
+        const open = async () => createMachineVitalsSampler({
+            readers: fixture ? createLinuxMachineVitalsReader({ root: fixture.root })
+                : platform === 'darwin' ? createDarwinMachineVitalsReader(nativeOptions)
+                    : createWindowsMachineVitalsReader(nativeOptions),
+            historyStore: await createMinuteHistoryStore({ directory: historyDirectory, nowMs: Date.now }),
+            monotonicMs: () => Date.now() - initialTime,
+            readPolicy: policyAtInterval(60_000),
+        });
+        let sampler = await open();
+        const tick = async (counters: typeof traffic) => {
+            await setTraffic(counters);
+            await vi.advanceTimersByTimeAsync(60_000);
+            await sampler.start();
+        };
+        const lastMinute = () => sampler.minutes(initialTime).at(-1);
+        try {
+            await setTraffic([[100, 200], [0, 0]]);
+            await sampler.start();
+            await tick([[5, 10], [300, 600]]);
+            expect(sampler.latest()?.network).toMatchObject({ reported: true, rxBps: null, txBps: null });
+            expect(lastMinute()).toMatchObject({ t: initialTime + 60_000, rx: null, tx: null });
+            expect(lastMinute()).not.toHaveProperty('observedNetworkBytes');
+
+            await tick([[15, 30], [330, 660]]);
+            expect(lastMinute()).toMatchObject({ rx: 40, tx: 80, observedNetworkBytes: { rx: 40, tx: 80 } });
+            await tick([[25, 50], [360, 720], [1000, 2000]]);
+            expect(lastMinute()).toMatchObject({ rx: null, tx: null });
+            await tick([[35, 70], [390, 780]]);
+            expect(lastMinute()).toMatchObject({ rx: null, tx: null });
+
+            await sampler.stop();
+            await vi.advanceTimersByTimeAsync(60_000);
+            await setTraffic([[500, 1000], [600, 1200]]);
+            sampler = await open();
+            await sampler.start();
+            await tick([[510, 1020], [620, 1240]]);
+            const history = MachineVitalsHistoryV1Schema.parse(sampler.history('1h'));
+            expect(history.points).toContainEqual(expect.objectContaining({ t: initialTime + 60_000, rx: null, tx: null }));
+            expect(history.points).toContainEqual(expect.objectContaining({ t: initialTime + 120_000, rx: 40, tx: 80 }));
+            expect(history.today).toEqual({ rxBytes: 70, txBytes: 140 });
+        } finally {
+            await sampler.stop();
+            await fixture?.cleanup();
+        }
     });
 
     it.each(['decrease', 'counted_interface', 'expired'] as const)('preserves an honest journal gap after %s', async (change) => {

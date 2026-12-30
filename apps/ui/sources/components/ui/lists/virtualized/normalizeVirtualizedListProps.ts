@@ -64,6 +64,7 @@ export type NormalizedSharedListProps<T> = Readonly<{
     onRefresh?: () => void;
     refreshControl?: React.ReactElement;
     webScrollHandlers?: VirtualizedListProps<T>['webScrollHandlers'];
+    stickyHeaderIndices?: number[];
     extraData?: unknown;
 }>;
 
@@ -146,6 +147,7 @@ export function normalizeVirtualizedListProps<T>(
             onRefresh: props.onRefresh,
             refreshControl: props.refreshControl,
             webScrollHandlers: props.webScrollHandlers,
+            stickyHeaderIndices: props.stickyHeaderIndices,
             extraData: props.extraData,
         },
         virtualization: {

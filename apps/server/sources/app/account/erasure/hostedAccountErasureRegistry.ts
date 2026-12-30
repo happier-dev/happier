@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BrokerJobV1Schema, type BrokerJobV1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { readServerConfigRaw } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { AccountErasureExternalStepV1Schema, type AccountErasureExternalStepV1 } from '@happier-dev/protocol/home/governance';
 import { PrivateProvisionBrokerLifecycleRequestV1Schema, type PrivateProvisionBrokerLifecycleRequestV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
@@ -16,11 +17,12 @@ const outsideErasureSchema = z.strictObject({
     phase: z.literal('outside'),
     pending: z.array(z.enum(AccountErasureExternalStepV1Schema.options.filter(step => step !== 'hosted_analytics'))),
     brokerOperations: z.array(PrivateProvisionBrokerLifecycleRequestV1Schema),
+    rentalPress: z.optional(BrokerJobV1Schema),
 });
 
 type OutsideErasure = z.infer<typeof outsideErasureSchema>;
 type Marker = Readonly<{ key: string; value: string }>;
-type HostedAccountErasure = Readonly<{ accountId: string; env: NodeJS.ProcessEnv }>;
+type HostedAccountErasure = Readonly<{ accountId: string; env: NodeJS.ProcessEnv; rentalPress?: BrokerJobV1 }>;
 type OutsideStep = OutsideErasure['pending'][number];
 type ServiceStep = Exclude<OutsideStep, 'cloud_machines'>;
 
@@ -32,12 +34,12 @@ const participants = {
         return true;
     },
     backup_vault: ({ accountId, env }: HostedAccountErasure) => eraseBackupVaultForAccount(accountId, env),
-    deployment_access: ({ accountId, env }: HostedAccountErasure) => closeDeploymentBrokerAccount(accountId, env),
+    deployment_access: ({ accountId, env, rentalPress }: HostedAccountErasure) => closeDeploymentBrokerAccount(accountId, env, rentalPress),
 } satisfies Record<ServiceStep, (erasure: HostedAccountErasure) => Promise<boolean>>;
 
 const outsideServices = ['billing', 'backup_vault', 'deployment_access'] as const satisfies readonly ServiceStep[];
 
-function outsideErasureServiceRemoved(step: OutsideStep, env: NodeJS.ProcessEnv): boolean {
+function outsideErasureServiceMissing(step: OutsideStep, env: NodeJS.ProcessEnv): boolean {
     switch (step) {
         case 'billing':
             return !readServerConfigRaw(env, BILLING_SERVER_CONFIG.POLAR_ACCESS_TOKEN)
@@ -52,13 +54,13 @@ function outsideErasureServiceRemoved(step: OutsideStep, env: NodeJS.ProcessEnv)
 }
 
 export function makeInitialOutsideAccountErasure(
-    brokerOperations: PrivateProvisionBrokerLifecycleRequestV1[], env: NodeJS.ProcessEnv,
+    brokerOperations: PrivateProvisionBrokerLifecycleRequestV1[], env: NodeJS.ProcessEnv, rentalPress?: BrokerJobV1,
 ): OutsideErasure {
     const pending: OutsideStep[] = outsideServices.filter(step =>
-        step === 'backup_vault' || !outsideErasureServiceRemoved(step, env));
-    // Existing operation references still need an unconfirmed notice if the destination was removed.
+        step === 'backup_vault' || (step === 'deployment_access' && rentalPress !== undefined) || !outsideErasureServiceMissing(step, env));
+    // Work the Broker already holds stays pending even while its settings are missing.
     if (brokerOperations.length) pending.push('cloud_machines');
-    return { phase: 'outside', pending, brokerOperations };
+    return { phase: 'outside', pending, brokerOperations, ...(rentalPress ? { rentalPress } : {}) };
 }
 
 export function readOutsideAccountErasure(value: string): OutsideErasure | null {
@@ -69,17 +71,12 @@ export function readOutsideAccountErasure(value: string): OutsideErasure | null 
 
 /** Retry each unfinished outside effect independently against its existing authority. */
 export async function finishHostedAccountErasure(input: HostedAccountErasure, marker: Marker, outside: OutsideErasure) {
+    // Settings may be missing for one sweep, so only the service's own answer finishes its step.
     const pending: OutsideStep[] = [];
-    const unconfirmed: AccountErasureExternalStepV1[] = [];
     let brokerOperations = outside.brokerOperations;
+    let rentalPress = outside.rentalPress;
     for (const step of outside.pending) {
-        const removed = outsideErasureServiceRemoved(step, input.env);
         if (step === 'cloud_machines') {
-            if (removed) {
-                unconfirmed.push(step);
-                brokerOperations = [];
-                continue;
-            }
             const signal = new AbortController().signal;
             const remaining: PrivateProvisionBrokerLifecycleRequestV1[] = [];
             for (const operation of brokerOperations) {
@@ -97,15 +94,17 @@ export async function finishHostedAccountErasure(input: HostedAccountErasure, ma
             if (remaining.length === 0) continue;
         } else {
             try {
-                if ((step === 'backup_vault' || !removed) && await participants[step](input)) continue;
+                if (await participants[step]({ ...input, rentalPress })) {
+                    if (step === 'deployment_access') rentalPress = undefined;
+                    continue;
+                }
             } catch {
-                // A failed outside participant leaves its own step pending while configured.
+                // A failed outside participant leaves its own step pending.
             }
         }
-        if (!removed) pending.push(step);
-        unconfirmed.push(step);
+        pending.push(step);
     }
-    for (const step of unconfirmed) {
+    for (const step of pending) {
         warn({ module: 'account-erasure', participant: step }, 'Outside Account erasure remains unconfirmed');
     }
     try {
@@ -114,12 +113,12 @@ export async function finishHostedAccountErasure(input: HostedAccountErasure, ma
                 await tx.simpleCache.deleteMany({ where: marker });
             } else {
                 await tx.simpleCache.updateMany({ where: marker,
-                    data: { value: JSON.stringify({ phase: 'outside', pending, brokerOperations } satisfies OutsideErasure) } });
+                    data: { value: JSON.stringify({ phase: 'outside', pending, brokerOperations, rentalPress } satisfies OutsideErasure) } });
             }
         });
     } catch {
         // The committed marker remains retryable. Keep the physical purging result.
         warn({ module: 'account-erasure' }, 'Outside Account erasure progress could not be recorded');
     }
-    return unconfirmed;
+    return pending;
 }

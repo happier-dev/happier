@@ -66,6 +66,7 @@ export function DiscussionSecondOpinionPaneTab(
       source={request.source}
       intent={request.intent}
       sourceText={request.sourceText}
+      selectionFormat={request.selectionFormat}
       onNavigate={request.onNavigate}
       sourcePaneScopeId={request.paneScopeId}
       retained={request.retained}

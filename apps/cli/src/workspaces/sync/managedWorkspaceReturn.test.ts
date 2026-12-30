@@ -85,6 +85,35 @@ it('reviews only the child effects when a deleted sandbox directory must keep a 
   }
 });
 
+it.skipIf(process.platform === 'win32')('does not turn older peer exclusions into reviewed deletions', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'hreturn-legacy-exclusions-'));
+  try {
+    const hostRoot = join(directory, 'host');
+    const stageRoot = join(directory, 'staged');
+    const sessionId = 'returned-directory-excluded-by-older-peer';
+    await mkdir(join(hostRoot, ' leading'), { recursive: true });
+    await mkdir(stageRoot);
+    await writeFile(join(hostRoot, ' leading', 'nested'), 'preserve omitted contents');
+    await writeFile(join(hostRoot, 'notes '), 'preserve omitted file');
+    await writeFile(join(hostRoot, 'notes'), 'original');
+    await writeFile(join(stageRoot, 'notes'), 'changed');
+    const baseline = await scanWorkspaceManifest({ workspaceRoot: hostRoot,
+      safeFilterPolicy: { excludeAdministrativePaths: false } });
+
+    // An older fallback sender reports the excluded folder itself without walking it.
+    const preview = await prepareManagedWorkspaceReturnFromStage({
+      sessionId, activeServerDir: directory, hostRoot, stageRoot, registry: createScmBackendRegistry([]),
+      baseline, excludedPaths: [' leading', 'notes '],
+    });
+    expect(preview.paths.flatMap(group => group.files.map(file => file.path))).toEqual(['notes']);
+    await expect(applyManagedWorkspaceReturn({ sessionId, activeServerDir: directory, returnId: preview.returnId, paths: ['notes'] }))
+      .resolves.toEqual({ appliedPaths: ['notes'], conflicts: [] });
+    await expect(readFile(join(hostRoot, ' leading', 'nested'), 'utf8')).resolves.toBe('preserve omitted contents');
+    await expect(readFile(join(hostRoot, 'notes '), 'utf8')).resolves.toBe('preserve omitted file');
+    await expect(readFile(join(hostRoot, 'notes'), 'utf8')).resolves.toBe('changed');
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
 describe.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)('managed workspace reviewed return', () => {
   let directory: string;
   let hostRoot: string;

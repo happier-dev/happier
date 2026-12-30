@@ -42,6 +42,42 @@ function createRegistry(entries: readonly SshTunnelRegistryEntry[] = []) {
 }
 
 describe('createSshTunnelSupervisor', () => {
+  it.each([
+    { label: 'padded', password: '  fixture-ssh  ' },
+    { label: 'spaces only', password: '   ' },
+    { label: 'empty', password: '' },
+  ])('handles a $label password when opening the SSH forward', async ({ password }) => {
+    const { createSshTunnelSupervisor } = await import('./supervisor');
+    const openForward = vi.fn(async () => ({
+      localPort: 49152,
+      remoteHost: '127.0.0.1',
+      remotePort: 8787,
+      controlPath: '/tmp/control.sock',
+      close: vi.fn(),
+    }));
+    const supervisor = createSshTunnelSupervisor({
+      registry: createRegistry(),
+      openForward,
+      allocateLocalPort: async () => 49152,
+      isLocalPortAvailable: async () => true,
+      probeUrl: async () => ({ state: 'healthy', checkedAt: '2026-05-06T00:00:00.000Z' }),
+      closeForward: async () => {},
+    });
+    const request = createRequest();
+    try {
+      const result = supervisor.ensureTunnel({ ...request, ssh: { ...request.ssh, auth: 'password', password } });
+      if (password === '') {
+        await expect(result).rejects.toThrow('password is required for password SSH tunnel auth');
+        expect(openForward).not.toHaveBeenCalled();
+      } else {
+        await result;
+        expect(openForward).toHaveBeenCalledWith(expect.objectContaining({ auth: { mode: 'password', password } }));
+      }
+    } finally {
+      await supervisor.stopAllTunnels();
+    }
+  });
+
   it('isolates tunnel adoption and shutdown between daemon scopes sharing a data root', async () => {
     const home = await mkdtemp(join(tmpdir(), 'happier-tunnel-scopes-'));
     vi.stubEnv('HAPPIER_HOME_DIR', home);
@@ -367,6 +403,48 @@ describe('createSshTunnelSupervisor', () => {
     expect(scheduled[1]).toEqual(expect.any(Function));
     scheduled[1]?.();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a live forward if the idle forward closes during its reuse probe', async () => {
+    const { createSshTunnelSupervisor } = await import('./supervisor');
+    const healthy = { state: 'healthy', checkedAt: '2026-05-06T00:00:00.000Z' } as const;
+    const reuseProbe = Promise.withResolvers<typeof healthy>();
+    const probing = Promise.withResolvers<void>();
+    let expireIdle: (() => void) | undefined;
+    let closed = false;
+    const ports = [49152, 49153];
+    const supervisor = createSshTunnelSupervisor({
+      registry: createRegistry(),
+      openForward: async ({ localPort }) => ({
+        localPort, remoteHost: '127.0.0.1', remotePort: 8787,
+        controlPath: `/tmp/control-${localPort}.sock`,
+        close: () => { if (localPort === 49152) closed = true; },
+      }),
+      allocateLocalPort: async () => ports.shift()!,
+      isLocalPortAvailable: async () => true,
+      probeUrl: async (url) => {
+        if (url !== 'http://127.0.0.1:49152' || !expireIdle) return healthy;
+        probing.resolve();
+        return reuseProbe.promise;
+      },
+      setTimeout: (callback) => {
+        expireIdle = callback;
+        return 1;
+      },
+      clearTimeout: () => {},
+    });
+
+    const first = await supervisor.ensureTunnel(createRequest());
+    await supervisor.releaseTunnel(first.leaseId);
+    const reacquiring = supervisor.ensureTunnel(createRequest());
+    await probing.promise;
+    expireIdle?.();
+    expect(closed).toBe(true);
+    reuseProbe.resolve(healthy);
+
+    const next = await reacquiring;
+    expect(next.httpBaseUrl).toBe('http://127.0.0.1:49153');
+    expect(await supervisor.listTunnels()).toMatchObject([{ httpBaseUrl: next.httpBaseUrl }]);
   });
 
   it('adopts healthy advisory registry entries after daemon restart even when the old daemon pid is gone', async () => {

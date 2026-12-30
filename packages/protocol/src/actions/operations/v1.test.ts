@@ -49,6 +49,19 @@ const baseSnapshot = {
 } as const;
 
 describe('Action operation v1 contract', () => {
+  it('retains the committed workspace only on unconfirmed handoffs and projects the released read', () => {
+    const handoffWorkspace = { kind: 'copied', operationId: 'copy-1' };
+    const error = { errorCode: 'outcome_unknown', error: 'Outcome unconfirmed', details: { handoffWorkspace } };
+    const raw = { ...baseSnapshot, actionId: 'session.handoff', state: 'failed', startedAt: 110, settledAt: 120, error };
+    const operation = ActionOperationSnapshotV1Schema.parse(raw);
+    expect(readActionOperationTerminalResultV1(operation)).toMatchObject({ ok: false, ...error });
+    expect(projectActionOperationSnapshotForV1Reader(operation).error).toEqual({ errorCode: error.errorCode, error: error.error });
+    expect(ActionOperationSnapshotV1Schema.safeParse({ ...raw, actionId: 'session.spawn_new' }).success).toBe(false);
+    expect(ActionOperationSnapshotV1Schema.safeParse({
+      ...raw, error: { ...error, errorCode: 'target_unavailable' },
+    }).success).toBe(false);
+  });
+
   it('keeps handoff cancellation details for current observers and preserves the older reader shape', () => {
     const details = {
       warning: 'session_handoff_cancellation_unconfirmed',

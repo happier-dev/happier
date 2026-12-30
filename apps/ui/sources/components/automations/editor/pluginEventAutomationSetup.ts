@@ -1,6 +1,7 @@
 import { arePluginMachineExecutionOriginsEqual, arePluginMachineMaterializationRefsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import type { PluginEventAutomationSetupResultV1 } from '@happier-dev/protocol/automations/event-setup-result';
+import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugins-scm-github/connected-account-service';
 import type { DaemonContributionRegistryProjectionAutomationEligibleEventV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { PluginUiJsonValueV1Schema, reconstructPluginUiSelectedActionInput, type PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
@@ -8,6 +9,7 @@ import { AutomationEventSourceDisplayLabelV1Schema } from '@happier-dev/protocol
 import { SavedHealthTransitionSourceV1Schema } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 import { HEALTH_CHECK_SETUP_ACTION_REF_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { isFolderFileArrivedEventRefV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readInputPath, writeInputPath } from '@happier-dev/protocol/inputs';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -42,11 +44,14 @@ import {
 import {
     areFreshPluginMachineExecutionOriginsCurrent,
     arePluginContributionIdentitiesEqual,
+    arePluginEventAutomationSelectionsCompatible,
+    resolveUniquePluginEventAutomationEligibleEvent,
 } from '@/sync/domains/automations/pluginEventAutomationCurrentness';
 
 import {
     buildPluginEventAutomationTriggerInput,
     createPluginEventAutomationAuthoringDraft,
+    isGithubDeploymentWatchSetup,
     supportsPluginEventAutomationObservationTransport,
     type PluginEventAutomationCreateDraft,
     type PluginEventAutomationObservationDraft,
@@ -105,12 +110,11 @@ export function arePluginEventAutomationEligibleSetupPresentationsEqual(
     left: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
     right: DaemonContributionRegistryProjectionAutomationEligibleEventV1,
 ): boolean {
-    return arePluginContributionIdentitiesEqual(left.event.identity, right.event.identity)
-        && left.event.occurrenceId === right.event.occurrenceId
-        && arePluginContributionIdentitiesEqual(left.setupAction.identity, right.setupAction.identity)
+    return left.event.occurrenceId === right.event.occurrenceId
         && left.setupAction.occurrenceId === right.setupAction.occurrenceId
         && sameObservationBinding(left.observationBinding, right.observationBinding)
-        && sameSetupSurface(left.setupSurface, right.setupSurface);
+        && sameSetupSurface(left.setupSurface, right.setupSurface)
+        && arePluginEventAutomationSelectionsCompatible(left, right);
 }
 
 function sameObservationBinding(
@@ -190,6 +194,7 @@ type CurrentSetupSnapshot = Readonly<{
 
 function resolveCurrentSetupSnapshot(params: Readonly<{
     desiredEvent: DaemonContributionRegistryProjectionAutomationEligibleEventV1;
+    opening: boolean;
     inputs: DaemonMergedProjectionInputs | null;
     origin: FreshPluginMachineExecutionOriginV1 | null;
     accountLifetime: ActiveServerAccountScopeLifetime;
@@ -202,10 +207,11 @@ function resolveCurrentSetupSnapshot(params: Readonly<{
     if (!inputs || !origin || params.signal.aborted || !params.accountLifetime.isCurrent()) {
         return { kind: 'unavailable' };
     }
-    const event = inputs.automationEligibleEvents?.find((candidate) => (
-        arePluginContributionIdentitiesEqual(candidate.event.identity, params.desiredEvent.event.identity)
-    )) ?? null;
-    if (!event || !arePluginEventAutomationEligibleSetupPresentationsEqual(event, params.desiredEvent)) {
+    const event = resolveUniquePluginEventAutomationEligibleEvent(inputs.automationEligibleEvents, params.desiredEvent.event.identity);
+    const matchesSelection = params.opening
+        ? arePluginEventAutomationSelectionsCompatible
+        : arePluginEventAutomationEligibleSetupPresentationsEqual;
+    if (!event || !matchesSelection(event, params.desiredEvent)) {
         return { kind: 'stale', reason: 'event_retired' };
     }
     if (!hasExactCurrentSetupPresentation(event, origin)) {
@@ -273,6 +279,8 @@ export type PluginEventAutomationSetupSeed = PluginUiOpenAutomationEventRequestV
 export async function configurePluginEventAutomationSetup(params: Readonly<{
     initialSetupSeed?: PluginEventAutomationSetupSeed;
     nativeSetupDraft?: Readonly<Record<string, unknown>>;
+    /** A guided start may fix operands already selected by the person on its enclosing surface. */
+    boundSetupInputPaths?: readonly string[];
     watcherSelection?: NativeSetupWatcherSelection;
     requireNativeRenderer?: boolean;
     /** The host's name for the setup (native surface or Action form); the seed's heading, then the Event's or Action's own title otherwise. */
@@ -303,6 +311,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
     resolveConnectedAccountOptions?: PluginContributedActionConnectedAccountOptionsTransport;
     present?: typeof presentActionInputForm;
     presentSetupSurface?: typeof presentPluginEventAutomationSetupSurface;
+    onAdmitted?: (event: CurrentSetupSnapshot['event'], retire: () => void) => void;
     onApplying?: () => void;
     /** The setup sheet is about to stand over the page: it says its own state from here on. */
     onPresenting?: () => void;
@@ -335,7 +344,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         retirement.dispose();
         return { kind: 'unavailable', ...EVENT_OBSERVER_BINDING_UNAVAILABLE };
     }
-    const load = async (origin: FreshPluginMachineExecutionOriginV1) => {
+    const load = async (origin: FreshPluginMachineExecutionOriginV1, presentedEvent?: CurrentSetupSnapshot['event']) => {
         const inputs = await params.loadCurrentProjection({
             machineId: origin.machineTarget.target.machineId,
             serverId: origin.machineTarget.serverId,
@@ -346,7 +355,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             return { kind: 'stale', reason: 'event_retired' } as const;
         }
         return resolveCurrentSetupSnapshot({
-            desiredEvent: params.eligibleEvent,
+            desiredEvent: presentedEvent ?? params.eligibleEvent,
+            opening: presentedEvent === undefined,
             inputs,
             origin: currentOrigin,
             accountLifetime: params.accountLifetime,
@@ -359,6 +369,8 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
     try {
         const initial = await load(currentOrigin);
         if ('kind' in initial) return initial;
+        params.onAdmitted?.(initial.event, onExternalAbort);
+        if (operationScope.signal.aborted) return { kind: 'stale', reason: 'event_retired' };
         const explicitSeed = params.initialSetupSeed;
         const surfaceHeading = params.surfaceHeading ?? explicitSeed?.heading;
         const serverId = initial.origin.machineTarget.serverId;
@@ -400,7 +412,9 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             ...(customSetupSurface ? {} : { inputContextSlots: [] }),
             ...(seed ? {
                 draft: seed.setupInput,
-                connectedAccount: seed.connectedAccount,
+                connectedAccount: params.boundSetupInputPaths
+                    && !initial.event.setupAction.inputHints?.fields.some(field => field.connectedAccountOptions)
+                    ? undefined : seed.connectedAccount,
                 allowSchemaDeclaredDraftFields: true,
                 ...(customSetupSurface ? { allowRendererOnlyDraftFields: true } : {}),
             } : {}),
@@ -482,7 +496,11 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                     if (saved) {
                         const sourceConfig: Readonly<Record<string, unknown>> =
                             isSetupSurfaceObjectInput(saved.sourceConfig) ? saved.sourceConfig : {};
-                        const retainedInput = { ...sourceConfig, sourceInstanceId: saved.sourceInstanceId };
+                        const retainedInput = isGithubDeploymentWatchSetup(initial.event)
+                            ? { ...sourceConfig, sourceInstanceId: saved.sourceInstanceId,
+                                repository: readInputPath(sourceConfig, 'repository.nameWithOwner'),
+                                credentialRef: sourceConfig.credentialRef === null ? GITHUB_CONNECTED_ACCOUNT_SERVICE : sourceConfig.credentialRef }
+                            : { ...sourceConfig, sourceInstanceId: saved.sourceInstanceId };
                         let draft = selection.form.getInput();
                         for (const field of selection.form.presentation.inputHints.fields) {
                             if (readInputPath(seed?.setupInput, field.path) !== undefined
@@ -567,17 +585,20 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         }
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
 
-        const current = await load(initial.origin);
+        const current = await load(initial.origin, initial.event);
         if ('kind' in current) return current;
         actionSnapshotRef.current = current.actionSnapshot;
-        if (
-            !arePluginEventAutomationEligibleSetupPresentationsEqual(current.event, initial.event)
-            || !areFreshPluginMachineExecutionOriginsCurrent(current.origin, initial.origin)
-        ) {
-            return { kind: 'stale', reason: 'event_retired' };
+        const submittedInput = reconstructPluginUiSelectedActionInput(settled);
+        if (!submittedInput || operationScope.signal.aborted) return { kind: 'unavailable' };
+        if (params.boundSetupInputPaths?.some(path => {
+            const boundValue = readInputPath(seed?.setupInput, path);
+            return boundValue === undefined || !sameStrictJsonValue(readInputPath(submittedInput, path), boundValue);
+        })) {
+            return { kind: 'unavailable', code: 'invalid_input', reason: 'invalid_input' };
         }
-        const input = reconstructPluginUiSelectedActionInput(settled);
-        if (!input || operationScope.signal.aborted) return { kind: 'unavailable' };
+        // This app may know the Home by a local address; the watching computer compares its shared identity.
+        const homeIdentityId = current.origin.origin.serverIdentityId;
+        const input = homeField ? PluginUiJsonValueV1Schema.parse(writeInputPath(submittedInput, homeField.path, homeIdentityId)) : submittedInput;
         const dispatch = params.dispatch ?? dispatchPluginSurfaceAction;
         const requestId = randomUUID();
         const outcome = await dispatch({
@@ -622,12 +643,17 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const parsedRoutingPolicy = rawRoutingPolicy === undefined ? null
             : PluginWebhookRoutingPolicyV1Schema.safeParse(rawRoutingPolicy);
         if (parsedRoutingPolicy && !parsedRoutingPolicy.success) return { kind: 'unavailable' };
-        if (source.result.webhookDelivery === 'disabled' && params.observationTransport === 'durablePush') {
+        // A Watch's explicit delivery preference belongs to its setup Action.
+        // The saved transport describes the previous binding, which may change here.
+        const requestedTransport = source.result.observationOnly && source.result.webhookDelivery !== undefined
+            ? undefined
+            : params.observationTransport;
+        if (source.result.webhookDelivery === 'disabled' && requestedTransport === 'durablePush') {
             return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: 'webhook_endpoint_unavailable' };
         }
         const sourceUsesWebhook = source.result.webhookDelivery === 'required'
-            || (source.result.webhookDelivery === 'automatic' && params.observationTransport === undefined);
-        const webhookEndpointResult = params.observationTransport === 'durablePush' || sourceUsesWebhook
+            || (source.result.webhookDelivery === 'automatic' && requestedTransport === undefined);
+        const webhookEndpointResult = requestedTransport === 'durablePush' || sourceUsesWebhook
             ? await (params.ensureWebhookEndpoint ?? ensurePluginEventAutomationWebhookEndpoint)({
                 eligibleEvent: current.event,
                 origin: current.origin,
@@ -641,7 +667,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             : null;
         if (operationScope.signal.aborted) return { kind: 'unavailable' };
         const webhookEndpointUnavailable = webhookEndpointResult?.kind === 'unavailable';
-        if (webhookEndpointUnavailable && (params.observationTransport === 'durablePush' || source.result.webhookDelivery === 'required')) {
+        if (webhookEndpointUnavailable && (requestedTransport === 'durablePush' || source.result.webhookDelivery === 'required')) {
             const { failureCause, reason } = webhookEndpointResult;
             return { kind: 'unavailable', code: 'webhook_endpoint_unavailable', reason: reason ?? 'webhook_endpoint_unavailable',
                 ...(failureCause ? { failureCause } : {}) };
@@ -649,7 +675,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         const webhookEndpoint = webhookEndpointResult?.kind === 'available' ? webhookEndpointResult.endpoint : null;
         // The setup Action's delivery intent selects the existing push arm,
         // retaining the very same selected origin as its endpoint target.
-        const selectsDurablePush = params.observationTransport === 'durablePush'
+        const selectsDurablePush = requestedTransport === 'durablePush'
             || (sourceUsesWebhook
                 && supportsPluginEventAutomationObservationTransport(current.event, 'durablePush'));
         const selectedCheck = submitted.check;
@@ -660,7 +686,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
         // place if its setup did not yield an exact named option.
         const homeLabel = !savedCheckField && homeField && submitted.home
             && isSetupSurfaceObjectInput(source.result.sourceConfig)
-            && readInputPath(source.result.sourceConfig, homeField.path) === submitted.home.value
+            && readInputPath(source.result.sourceConfig, homeField.path) === homeIdentityId
             ? submitted.home.label : undefined;
         const sourceLabel = submitted.preboundLabel ?? checkLabel ?? homeLabel;
         const displayLabel = sourceLabel === undefined ? null
@@ -679,7 +705,7 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
             watcherOrigin: current.origin.origin,
             observation: selectsDurablePush && webhookEndpoint
                 ? { kind: 'durablePush', webhookEndpointId: webhookEndpoint.webhookEndpointId }
-                : params.observationTransport === 'socket'
+                : requestedTransport === 'socket'
                     ? { kind: 'socket' }
                     : { kind: 'checkpointedPull' },
             filter: params.filter,

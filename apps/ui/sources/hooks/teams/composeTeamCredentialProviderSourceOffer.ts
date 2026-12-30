@@ -4,7 +4,7 @@ import {
     teamCredentialSourceCandidateIdV1,
     type TeamCredentialSourceCandidateV1,
 } from '@happier-dev/protocol/teams';
-import { projectProviderRequestAuthBrokerPurposes } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
+import { projectOwnApiKeyAccountBrokerPurpose, projectProviderRequestAuthBrokerPurposes } from '@happier-dev/protocol/providers/catalog/brokerApplicationProjectionV1';
 import { parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
@@ -24,7 +24,10 @@ export type TeamCredentialSourceCandidatePresentationV1 = Readonly<{
 const accountProviderPurposes = readAccountProviderDeclarations({ kind: 'account' }).flatMap(declaration => {
     const provider = parseProviderContributionIdentityV1(declaration.contributionKey);
     if (!provider) return [];
-    return projectProviderRequestAuthBrokerPurposes({ definition: declaration.definition, identity: provider.identity })
+    const contribution = { definition: declaration.definition, identity: provider.identity };
+    const ownAccount = projectOwnApiKeyAccountBrokerPurpose(contribution);
+    return projectProviderRequestAuthBrokerPurposes(contribution)
+        .filter(family => family.purpose !== ownAccount?.purpose)
         .map(family => ({
             serviceKey: buildQualifiedPluginContributionKey(family.service),
             purpose: { consumer: provider.identity, purpose: family.purpose },

@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod/mini';
 import { createFiniteUploadSender, TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE } from '@happier-dev/transfers/node';
-import { bindPreparedUploadEnvelope, bindTransferEnvelope, createPreparedMachineTransferRpcRequester, selectTransferEnvelopeFormat, uploadInChunks, type FiniteCarrierAdmission, type PreparedMachineTransferRpc, type TransferEnvelope } from '@happier-dev/transfers';
+import { bindPreparedUploadEnvelope, bindTransferEnvelope, createPreparedMachineTransferRpcRequester, uploadInChunks, type FiniteCarrierAdmission, type PreparedMachineTransferRpc, type TransferEnvelope } from '@happier-dev/transfers';
 import {
   FilesystemUploadOutputSchema, FilesystemDownloadOutputSchema, FilesystemCopyOutputSchema,
   type FilesystemUploadOutput, type FilesystemDownloadOutput, type FilesystemTransferActionId,
@@ -109,10 +109,9 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               errorCode: confirmedReceiverFailure ? errorCode ?? 'indeterminate' : 'indeterminate' }
           : { success: false, status: input.signal?.aborted ? 'cancelled' : 'failed', error, ...(errorCode ? { errorCode } : {}) };
       try {
-        const format = selectTransferEnvelopeFormat();
         tunnel = await params.openMachineTunnel({ targetMachineId: input.targetMachineId,
           ...(input.serverId ? { serverId: input.serverId } : {}), ...(input.signal ? { signal: input.signal } : {}) });
-        const earlyEnvelope = bindTransferEnvelope(tunnel.finiteAdmission, format);
+        const earlyEnvelope = bindTransferEnvelope(tunnel.finiteAdmission);
         if (earlyEnvelope.format === 'unavailable') return failure('Machine transfer carrier is unavailable', earlyEnvelope.errorCode, true);
         file = await open(input.sourcePath, 'r');
         const stat = await file.stat();
@@ -136,7 +135,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         if (!candidate) throw new Error('Prepared upload endpoints are unavailable');
         const url = carrierUrl(candidate.url, tunnel.localPort);
         preparedAbortEndpoint = appendEndpoint(url, 'abort');
-        const envelope = bindPreparedUploadEnvelope({ requiredFormat: format, recipientPublicKeyBase64: receipt.prepared.recipientPublicKeyBase64,
+        const envelope = bindPreparedUploadEnvelope({ recipientPublicKeyBase64: receipt.prepared.recipientPublicKeyBase64,
           admission: tunnel.finiteAdmission });
         if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
         const result = await uploadPreparedFile({ file, prepared: receipt.prepared, endpoint: url, signal: input.signal, envelope,
@@ -350,7 +349,6 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
       const imports = [{ transferId: receipt.entryTree.operationId, prepared: accepted.prepared.manifest }, ...accepted.prepared.blobs];
       if (imports.length !== payloads.length || new Set(imports.map(record => record.transferId)).size !== payloads.length) throw new Error('Entry import commitment changed');
       destinationCarrier = await openCopyCarrier('destination', { serverId: input.destination.serverId, targetMachineId: input.destination.machineId, signal: input.signal });
-      const destinationFormat = selectTransferEnvelopeFormat();
       const destinationRoute = destinationCarrier;
       // Pre-validate every import commitment and envelope before launching bounded concurrent uploads.
       const preparedUploads = imports.map(record => {
@@ -360,7 +358,7 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
         const candidate = record.prepared.endpointCandidates[0];
         if (!candidate) throw new Error('Entry import endpoints are unavailable');
         const { finiteAdmission, request } = destinationRoute.bind(record.prepared.uploadId);
-        const envelope = bindPreparedUploadEnvelope({ requiredFormat: destinationFormat, recipientPublicKeyBase64: record.prepared.recipientPublicKeyBase64,
+        const envelope = bindPreparedUploadEnvelope({ recipientPublicKeyBase64: record.prepared.recipientPublicKeyBase64,
           admission: finiteAdmission });
         if (envelope.format === 'unavailable') throw machineCarrierUnavailableError();
         return { record, sourcePath, endpoint: destinationRoute.endpoint(candidate.url), envelope, request };
@@ -383,16 +381,16 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
               envelope: item.envelope, request: item.request,
               abort: async () => await postJson(appendEndpoint(item.endpoint, 'abort'), undefined, undefined, 'POST', undefined, false, item.request) });
             if (!uploaded.success) {
-              const recoveryRequired = uploaded.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE;
-              if (recoveryRequired || uploaded.errorCode === 'indeterminate') retainImports = true;
-              if (recoveryRequired || !firstUploadFailure) {
+              if (uploaded.errorCode === 'indeterminate') retainImports = true;
+              if (!hasUploadError && !firstUploadFailure) {
                 firstUploadFailure = uploaded;
                 uploadAbort.abort();
               }
               return;
             }
           } catch (error) {
-            if (!hasUploadError) {
+            // Cancelling the siblings can throw from their in-flight requests.
+            if (!hasUploadError && (!firstUploadFailure || error instanceof CredentialRequestRedirectError)) {
               hasUploadError = true;
               firstUploadError = error;
               uploadAbort.abort();
@@ -403,10 +401,18 @@ export function createPreparedFilesystemTransferClient(params: Readonly<{
           }
         }
       }));
-      if (hasUploadError && firstUploadFailure?.errorCode !== TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) {
-        throw firstUploadError;
-      }
+      if (hasUploadError) throw firstUploadError;
       if (firstUploadFailure) {
+        if (firstUploadFailure.errorCode === TRANSFER_FINALIZE_RECOVERY_REQUIRED_ERROR_CODE) {
+          // Entry apply requires every import to succeed, even if a sibling's reply was lost.
+          retainImports = false;
+          return withActionFailureDiagnostic({
+            success: false as const,
+            status: 'failed' as const,
+            error: 'The copy failed before anything changed at the destination. The original is still there. Try the copy again.',
+            errorCode: firstUploadFailure.errorCode,
+          }, { phase: 'daemon.filesystem.copy', causeKind: 'native_failure', error: new Error(firstUploadFailure.error) });
+        }
         return carryActionFailureDiagnostic({
           success: false,
           status: retainImports ? 'unknown' : input.signal?.aborted ? 'cancelled' : 'failed',

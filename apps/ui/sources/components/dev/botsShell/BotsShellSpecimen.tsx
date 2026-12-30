@@ -490,18 +490,17 @@ function WorkScene(props: Readonly<{ phone: boolean }>) {
     onOpenItem: noop,
     onShowItemInTranscript: noop,
     onOpenPreview: noop,
-    onOpenFull: noop,
-    onOpenAdvanced: noop,
+    readFullPress: () => null,
     onLaunchTeammate: null,
   }), [serverId]);
   if (!seeded) return null;
   return (
     <View style={props.phone ? styles.phoneColumn : styles.workPane} testID="bots-shell.work">
-      {WORK_STATE_SECTIONS.filter((section) => section.key === 'needsYou' || section.key === 'working').map((section) => (
+      {WORK_STATE_SECTIONS.filter((section) => section.key === 'working').map((section) => (
         <WorkStateSection
           key={section.key}
           section={section}
-          items={section.key === 'needsYou' ? WORK_GROUPS.needsYou : WORK_GROUPS.working}
+          items={[...WORK_GROUPS.needsYou, ...WORK_GROUPS.working]}
           loading={false}
           titleTailStartByKey={NO_TITLE_TAILS}
           roster={roster}

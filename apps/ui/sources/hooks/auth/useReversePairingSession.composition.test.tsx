@@ -8,6 +8,8 @@ import {
 
 import { installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
 import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { createDesktopSecureStorageBoundary } from '@/dev/testkit/mocks/desktopSecureStorage';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { renderHook } from '@/dev/testkit';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
@@ -58,6 +60,7 @@ describe('requester-displayed Home QR role composition', () => {
         if (previousScope === undefined) delete process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE;
         else process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = previousScope;
         vi.useRealTimers();
+        vi.unstubAllGlobals();
         vi.restoreAllMocks();
         vi.resetModules();
         boundary.createRequest.mockReset();
@@ -68,6 +71,7 @@ describe('requester-displayed Home QR role composition', () => {
     it.each([
         { materialKind: 'tokenOnly', refusedAt: null },
         { materialKind: 'dataKey', refusedAt: null },
+        { materialKind: 'tokenOnly', refusedAt: 'desktop_notification' },
         { materialKind: 'tokenOnly', refusedAt: 'register' },
         { materialKind: 'tokenOnly', refusedAt: 'scanner_row' },
         { materialKind: 'tokenOnly', refusedAt: 'wait' },
@@ -76,12 +80,21 @@ describe('requester-displayed Home QR role composition', () => {
         { materialKind: 'tokenOnly', refusedAt: 'network_wait' },
         { materialKind: 'tokenOnly', refusedAt: 'server_trust_wait' },
     ] as const)(
-        'completes $materialKind requester QR with gateway refusal at $refusedAt',
+        'completes $materialKind requester QR with a boundary refusal at $refusedAt',
         async ({ materialKind, refusedAt }) => {
         vi.useFakeTimers({ now: new Date('2026-09-06T12:00:00.000Z') });
         vi.spyOn(Math, 'random').mockReturnValue(0);
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = `reverse_qr_composition_${Date.now()}`;
         restoreLocalStorage = installLocalStorageMock().restore;
+
+        const vault = createDesktopSecureStorageBoundary();
+        const nativeInvoke = vi.fn(async (command: string, args?: Readonly<Record<string, unknown>>) => {
+            if (command === 'desktop_app_windows_auth_changed') throw new Error('desktop notification unavailable');
+            return await vault.invoke(command, args);
+        });
+        if (refusedAt === 'desktop_notification') {
+            vi.stubGlobal('__TAURI_INTERNALS__', { invoke: nativeInvoke, metadata: { currentWindow: { label: 'main' } } });
+        }
 
         const profiles = await import('@/sync/domains/server/serverProfiles');
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
@@ -107,6 +120,11 @@ describe('requester-displayed Home QR role composition', () => {
         expect(await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, {
             serverId: descriptor.homeServerIdentityId,
         })).toBeNull();
+
+        if (refusedAt === 'desktop_notification') {
+            await TokenStorage.setCredentialsForServerUrl(descriptor.canonicalServerUrl,
+                { serverId: descriptor.homeServerIdentityId }, { token: createAccountTokenForTests('incumbent') });
+        }
 
         boundary.probe.mockResolvedValue({
             status: 'ready',
@@ -309,7 +327,8 @@ describe('requester-displayed Home QR role composition', () => {
         if (ready.invite.direction !== 'requester_displays' || scannerStatus.ok === false || scannerStatus.data.state !== 'requested') {
             throw new Error('Expected the Home-admitted requester key');
         }
-        const token = materialKind === 'tokenOnly' ? 'home-b-token' : 'home-b-data-key-token';
+        const token = refusedAt === 'desktop_notification' ? createAccountTokenForTests('new-home-account')
+            : materialKind === 'tokenOnly' ? 'home-b-token' : 'home-b-data-key-token';
         const dataKey = new Uint8Array(Array.from({ length: 32 }, (_, index) => index + 1));
         authorizedResponse = await makeAuthorizedHomeQrResponseForTests(
             ready.invite,
@@ -323,7 +342,10 @@ describe('requester-displayed Home QR role composition', () => {
         await act(async () => {
             await vi.advanceTimersByTimeAsync(1_000);
         });
-        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('succeeded'));
+        await vi.waitFor(() => expect(hook.getCurrent().presentation).toMatchObject({ phase: 'succeeded', profileId: homeB.id }));
+        if (refusedAt === 'desktop_notification') {
+            expect(nativeInvoke.mock.calls.filter(([command]) => command === 'desktop_app_windows_auth_changed')).toHaveLength(1);
+        }
         expect(registerCount).toBe(refusedAt === 'register' ? 2 : 1);
         if (refusedAt === 'server_trust_wait' || refusedAt === 'network_wait') expect(refusedPolls).toBe(1);
 

@@ -3,10 +3,12 @@ import { posix } from 'node:path';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { createPluginJsonSchemaZodValueAdapter } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { mintManagedMachineSecretUseInTx } from '@/app/account/savedSecrets/admittedSecretUse';
+import { reportManagedComputerCondition } from '@/app/activity/managedComputerNoticeEpisodes';
 import { ManagedMachineError } from '@/app/machines/managed/managedRows';
 import { openMadeComputerCredentialInTx } from '@/app/machines/managed/madeComputerCredential';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
 import { emitHostedWorkerSecretAudit, isHostedWakeKeyUnchangedSinceInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
+import type { OutboundIdentityFetch } from '@/app/net/outboundIdentityFetch';
 import { readHomeComputerKeyInTx } from '@/app/sandboxes/homeComputeProviders';
 import type { HostedCredentialRef } from '@/app/machines/managed/managedMachineProjection';
 import { renewHostedMachineSignIn } from './hostedMachineSignIn';
@@ -50,7 +52,7 @@ type Policy = Readonly<{ allowedOrigins: readonly string[]; allowedHttpsHostSuff
 type Materialize = PluginInvocationContext['services']['connectedAccounts']['materialize'];
 
 export function createManagedMachineProviderEffectContext(input: Policy & Readonly<{
-    pluginId: string; localId: string; signal: AbortSignal; fetch: typeof fetch; materialize: Materialize;
+    pluginId: string; localId: string; signal: AbortSignal; fetch: OutboundIdentityFetch['fetch']; materialize: Materialize;
     /** The host identity a new server is made with, for the create call only. */
     guestHostPrivateKey?: string;
 }>): PluginInvocationContext {
@@ -95,10 +97,13 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
     } as PluginInvocationContext;
 }
 
+type ProviderMachineProvisioner = NonNullable<DefinedPluginContributes['machineProvisioners']>[number];
+
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
     machineProvisioners?: readonly Readonly<{ id: string; title?: MachineProvisionerContributionV1['title']; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
-        preparation?: MachineProvisionerContributionV1['preparation']; actions: Readonly<{ acquire: string; inspect: string; destroy: string; options?: string; bootstrap?: string; power?: string; renew?: string }>;
+        preparation?: MachineProvisionerContributionV1['preparation']; homeComputeOwnership?: true; billing?: ProviderMachineProvisioner['billing'];
+        actions: Readonly<{ acquire: string; inspect: string; destroy: string; check?: string; options?: string; bootstrap?: string; power?: string; renew?: string }>;
         reconciliation?: Readonly<{ action: string; continueAcquire?: true }>; retention?: Readonly<{
             supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][];
             deletionNotices?: readonly NonNullable<NonNullable<MachineProvisionerContributionV1['retention']>['deletionNotices']>[number][] }>;
@@ -107,7 +112,7 @@ type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonl
 
 export function openManagedMachineProviderEffectHost(input: Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    signal: AbortSignal; fetch: typeof fetch; guestHostPrivateKey?: string;
+    signal: AbortSignal; fetch: OutboundIdentityFetch['fetch']; guestHostPrivateKey?: string;
 }>) {
     const context = createManagedMachineProviderEffectContext({
         ...input, materialize: (...args) => materialize(...args),
@@ -216,12 +221,16 @@ export async function openHostedProvider(
             expiresAt: new Date(Date.now() + 60_000),
         });
         if (!minted.ok) return null;
-        const own = input.made && await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }));
+        const own = input.made
+            ? await openMadeComputerCredentialInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: input.managedId } }))
+            : undefined;
         if (own !== undefined) emitHostedWorkerSecretAudit(minted.value, { outcome: own ? 'granted' : 'cloud_credential_missing', ownerAccountId: input.requesterAccountId });
         if (own === null) throw new HostedKeyMissingError('computer_key_unavailable');
         const grant = own ? { ok: true as const, value: own } : await readRuntimeWorkerWakeSecretInTx(tx, minted.value);
         if (!grant.ok) {
-            if (grant.error === 'automation_rearm_required' || grant.error === 'automation_resource_consent_required') {
+            if (grant.error === 'automation_rearm_required'
+                || grant.error === 'automation_resource_consent_required'
+                || grant.error === 'broker_operation_unavailable') {
                 throw new HostedKeyMissingError(grant.error);
             }
             if (grant.error === 'hosted_worker_use_not_allowed') throw new HostedKeyMissingError('automation_resource_consent_required');
@@ -241,11 +250,19 @@ export async function openHostedProvider(
         opened = await open();
         // One that still works for a few minutes is used all the same.
         if (opened?.signIn && opened.signIn.expiresAtMs <= Date.now()) {
-            if (renewed === 'refused') throw new ManagedMachineNativeRefusal('connected_service_credential_reconnect_required');
+            if (renewed === 'refused') {
+                await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'provider_sign_in',
+                    credentialResourceId: resourceId, phase: 'open' });
+                throw new ManagedMachineNativeRefusal('connected_service_credential_reconnect_required');
+            }
             throw new ManagedMachineError('provider_unavailable');
         }
     }
     if (opened === null) throw new ManagedMachineError('provider_unavailable');
+    if (!opened.isOwn && (!opened.signIn || opened.signIn.expiresAtMs > Date.now())) {
+        await reportManagedComputerCondition({ managedMachineId: input.managedId, cause: 'provider_sign_in',
+            credentialResourceId: resourceId, phase: 'recovered' });
+    }
     // The revision the computer was made with: a later one may hold another team's key.
     return { target, provider, policy, credential: opened.credential,
         account: { resourceId, resourceRevision },
@@ -254,27 +271,29 @@ export async function openHostedProvider(
 
 /** What the Home knows when it makes a computer from a preset by itself. */
 type HostedGuest = Readonly<{
-    preset: ManagedMachinePresetContentV1 & Readonly<{ launch: NonNullable<ManagedMachinePresetContentV1['launch']> }>;
+    preset: ManagedMachinePresetContentV1;
     guestCli: GuestCliIdentityV1;
     readHomeUrl(): Promise<string>;
     /** Happier answered on this computer before, so it isn't installed again. */
     installed?: true;
-    /** Present for a rented server, which the Home reaches over SSH with the keys it was made with. */
+    /** Present when the caller reaches this server over SSH with its provisioned identity. */
     server?: Readonly<{
         keys: HostedServerSshKeys;
         credentialRef: Extract<ManagedBootstrapCarrierV1, { kind: 'ssh' }>['credentialRef'];
         correlation: ManagedEnrollmentCorrelationV1;
         enrolledMachineId?: string;
         homeTarget: ResolvedHomeTarget;
+        reportHostKeyCondition?(phase: 'open' | 'recovered'): Promise<unknown>;
     }>;
 }>;
 
 type SandboxProvisionInput = Policy & Readonly<{
     plugin: Provider; pluginId: string; localId: string; bindMaterializer(context: PluginInvocationContext): Materialize;
-    choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: typeof fetch;
+    choices: Record<string, unknown>; managedId: string; retention: RetentionV1; signal: AbortSignal; fetch: OutboundIdentityFetch['fetch'];
     brokerDeadlineAt?: number;
+    homeCompute?: Readonly<{ homeId: string; connectionId: string }>;
     retainedResult?: AcquireResultV1;
-    recoverUnreportedSubmission?: boolean; requestId?: string;
+    recoverUnreportedSubmission?: boolean | 'lookup-only'; requestId?: string;
     /** Absent when the chosen image is known to hold Happier already. */
     guest?: HostedGuest;
     reportResult(result: AcquireResultV1, execution?: ManagedMachinePresetPreparationExecutionV1): Promise<void>;
@@ -320,7 +339,7 @@ async function selectPreparedExecution(input: SandboxProvisionInput, guest: Host
     Promise<ManagedMachinePresetPreparationExecutionV1 | undefined> {
     const { provisioner: { id, schemaVersion, launchSchema, preparation } } = opened;
     const { launch, prepared } = guest.preset;
-    if (!prepared || !preparation || !launchSchema || schemaVersion === undefined) return undefined;
+    if (!launch || !prepared || !preparation || !launchSchema || schemaVersion === undefined) return undefined;
     const decision = await resolveManagedMachinePresetPreparationV1({ content: guest.preset, preparationDefaults: preparation,
         // The Home spends its own saved key, so it has no device key revision to compare.
         credentialConfigurations: prepared.binding.credentialConfigurations,
@@ -442,6 +461,20 @@ async function readGuestInstallation(nativeExecutor: HappierJsonExecutor): Promi
 /** Causes that stay the same however often the Home tries again. Everything else, such as a server still starting, is retried. */
 const TERMINAL_SERVER_SETUP_CODES = ['guest_payload_missing', 'guest_architecture_unsupported', 'dedicated_identity_unsupported', 'ssh_host_key_changed'];
 
+/** Select the same host and login pair the provider installed, including across Home key rotation. */
+export async function openHostedServerSsh(input: Omit<Parameters<typeof resolveHostedManagedSshBootstrap>[0], 'guestHostPublicKey'> & Readonly<{
+    keys: NonNullable<HostedGuest['server']>['keys'];
+    channel: ReturnType<typeof resolvePublicReleaseRingLabelForId>;
+}>) {
+    const { keys, channel, signal } = input;
+    const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, guestHostPublicKey: keys.active.host.publicKey });
+    const identities = [{ trustedHostKey, ...keys.active.login }, ...keys.previous.flatMap(({ host, login }) => {
+        const earlier = readManagedSshTrustedHostKey(carrier, host.publicKey);
+        return earlier ? [{ trustedHostKey: earlier, ...login }] : [];
+    })];
+    return openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
+}
+
 /** Prepare a rented server the way a person's device does: its own user, Happier installed for it, and setup rights. */
 async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGuest, server: NonNullable<HostedGuest['server']>,
     resource: Extract<AcquireResultV1, { kind: 'bound' }>['resource'], execution: ManagedMachinePresetPreparationExecutionV1 | undefined) {
@@ -452,19 +485,17 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
     const enrollmentIdentity = MANAGED_SERVER_ENROLLMENT_IDENTITY_V1;
     let close: (() => Promise<void>) | undefined;
     try {
-        const { carrier, trustedHostKey } = await resolveHostedManagedSshBootstrap({ ...input, resource, credentialRef, guestHostPublicKey: keys.active.host.publicKey });
-        const identities = [{ trustedHostKey, privateKey: keys.active.login.privateKey }, ...keys.previous.flatMap(({ host, login }) => {
-            const earlier = readManagedSshTrustedHostKey(carrier, host.publicKey);
-            return earlier ? [{ trustedHostKey: earlier, privateKey: login.privateKey }] : [];
-        })];
-        const ssh = await openHostedManagedSsh({ carrier, identities, channel, signal, homeFetchImpl: input.fetch });
+        const ssh = await openHostedServerSsh({ ...input, resource, credentialRef, keys, channel });
         close = ssh.close;
+        await server.reportHostKeyCondition?.('recovered');
         if (guest.installed) {
             const binaryPath = execution && !execution.updateCli ? execution.binaryPath
                 : resolveRemoteInstalledFirstPartyBinaryPath({ componentId: 'happier-cli', channel: guestCli.channel,
                     remoteHomeDir: DEDICATED_DAEMON_INSTALL_HOME });
             return { nativeExecutor: ssh.createExecutor({ enrollmentIdentity, installedBinaryPath: binaryPath }), close };
         }
+        const { launch } = guest.preset;
+        if (!launch) throw new ManagedMachineNativeRefusal('provider_unavailable');
         const { binaryPath } = await installRemoteCli({ channel, transport: ssh.transport, signal, bootstrap: {
             parsed: { relay: { relayUrl: homeTarget.applicationUrl }, homeTarget, managedEnrollment: correlation, enrollmentIdentity, guestCli },
             enrolledMachineId,
@@ -473,7 +504,7 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
                 prompt: async () => { throw new SystemTaskExecutionError('admission_unavailable', 'Nobody is there to answer.'); } },
             createPromptId: randomUUID,
             prepareManagedBootstrap: async ({ exec, binaryPath, context, channel }) => {
-                await prepareDedicatedDaemonBootstrap({ row: { launch: guest.preset.launch, enrollmentIdentity, enrolledMachineId }, correlation,
+                await prepareDedicatedDaemonBootstrap({ row: { launch, enrollmentIdentity, enrolledMachineId }, correlation,
                     binaryPath, channel, exec, emit: context.emit, prompt: context.prompt, signal, createPromptId: randomUUID });
             },
         } });
@@ -482,6 +513,9 @@ async function openHostedServerCli(input: SandboxProvisionInput, guest: HostedGu
         await close?.();
         signal.throwIfAborted();
         if (error instanceof SystemTaskExecutionError && TERMINAL_SERVER_SETUP_CODES.includes(error.code)) {
+            if (error.code === 'ssh_host_key_changed') {
+                await server.reportHostKeyCondition?.('open');
+            }
             throw new ManagedMachineNativeRefusal(error.code, undefined, undefined, undefined, error);
         }
         throw error;
@@ -492,6 +526,7 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
     choices: SandboxProvisionInput['choices'] | ManagedMachinePresetPreparationExecutionV1['launch']['choices'], allowContinuation: boolean, execution?: ManagedMachinePresetPreparationExecutionV1) {
     const server = input.guest?.server;
     const deadline = input.brokerDeadlineAt === undefined ? {} : { deadlineAt: input.brokerDeadlineAt };
+    const finiteRun = input.retention.kind === 'until-delete' ? {} : { finiteRun: true as const };
     const report = async (value: unknown, recovery?: { previous?: AcquireResultV1 }) => {
         const result = AcquireResultV1Schema.parse(value);
         if (recovery && result.kind === 'rejected' && result.code !== 'managed_not_found') {
@@ -505,19 +540,22 @@ async function acquireHostedSandbox(input: SandboxProvisionInput, { context, pro
     const recoverByCorrelation = async (previous: AcquireResultV1 | undefined) => {
         if (!provisioner.reconciliation?.action || !input.requestId) throw new PluginError({ code: 'provider_unavailable' });
         return await report(await invoke(provisioner.reconciliation.action, { correlation: {
-            managedId: input.managedId, requestId: input.requestId, launch: choices, ...deadline,
+            managedId: input.managedId, requestId: input.requestId, launch: choices, ...deadline, ...finiteRun,
         } }), { previous });
     };
     const acquireAction = provisioner.actions?.acquire;
     if (!acquireAction) throw new PluginError({ code: 'provider_unavailable' });
     const acquire = async () => await report(await invoke(acquireAction,
-        { managedId: input.managedId, launch: choices, ...deadline, ...(input.retention.kind === 'until-delete' ? {} : { finiteRun: true }),
+        { managedId: input.managedId, launch: choices, ...deadline, ...finiteRun,
+            ...(input.homeCompute ? { homeCompute: input.homeCompute } : {}),
             ...(server ? { bootstrapPublicKey: server.keys.active.login.publicKey, guestHostPublicKey: server.keys.active.host.publicKey } : {}) }));
-    let result = input.recoverUnreportedSubmission || input.retainedResult?.kind === 'unknown'
-        ? await recoverByCorrelation(input.retainedResult)
-        : input.retainedResult ?? await acquire();
+    const retained = input.retainedResult;
+    const recover = retained?.kind === 'unknown' || input.recoverUnreportedSubmission === true
+        || (!retained && input.recoverUnreportedSubmission === 'lookup-only');
+    let result = recover ? await recoverByCorrelation(retained) : retained ?? await acquire();
     while (result.kind === 'pending' || result.kind === 'unknown') {
         if (result.kind === 'unknown') {
+            if (input.recoverUnreportedSubmission === 'lookup-only') throw new PluginError({ code: 'outcome_unknown' });
             // The provider may have created the resource, so a repeated acquire could create a second billable one. Only a
             // provider that continues the same acquire is asked again, or whoever stopped before the create waits for ever.
             const continues = allowContinuation && provisioner.reconciliation?.continueAcquire && result.recovery.reason === MANAGED_NATIVE_NO_MATCH_V1;

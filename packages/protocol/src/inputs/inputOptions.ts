@@ -20,7 +20,6 @@ import { isWorkflowSavedDefinitionActionId } from '../actions/workflowSavedDefin
 import { DaemonProviderModelProjectionResponseV1Schema, getConnectedAccountModelObservationConfidence, isProviderSourceModelCatalogConfidenceUsable } from '../rpc/providers.js';
 import { resolveTeamCredentialModelOptionsV1 } from './teamCredentialModelOptions.js';
 import { AgentExecutionTargetV1Schema } from '../agents/executionTargetV1.js';
-import { BackendTargetKeyV2InputSchema } from '../backends/targets/backendTargetRefV2.js';
 import { SessionDirectoryIntentV1Schema } from '../sessions/creation/sessionDirectoryIntentV1.js';
 import { buildCloudAgentInventoryDescriptorV1 } from '../sessions/metadata/runtimeDescriptorV1.js';
 import { isAgentStartReadinessBlockingV1, listAgentBackendsWithReadinessV1 } from '../actions/executor/agents/agentBackendReadiness.js';
@@ -32,7 +31,8 @@ import { resolveReviewNarratorPolicy, ReviewEngineCapabilitiesSchema, ReviewEngi
   SAVED_REVIEW_DECODER_INVENTORY_OPTIONS } from '../reviews/reviewEngines.js';
 import { ExecutionRunRetentionPolicySchema } from '../execution/runs/runPrimitives.js';
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
-import { resolveActionBackendTargetSelection, resolveExecutionBackendTargetSelectionForValue } from '../actions/resolveActionBackendTargetSelection.js';
+import { resolveActionBackendTargetSelection, tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
+import { isDeferredApprovalResult } from '../actions/executor/resultProjection.js';
 import { readRecord, readRecordListProperty, readNonEmptyString, isRecord, hasOwn } from './inputRecords.js';
 import { ARTIFACT_FOLDERS_OPTIONS_SOURCE_ID_V1, projectArtifactFolderChoicesV1 } from '../prompts/library/artifactFolderOptionsV1.js';
 import { ArtifactFolderListResultV1Schema } from '../prompts/library/promptFolderActionSchemasV1.js';
@@ -166,12 +166,7 @@ function isMachineAnswering(machine: Readonly<Record<string, unknown>>): boolean
   return machine.presence === 'online' || (machine.presence === undefined && machine.active === true);
 }
 
-export function tryNormalizeExecutionBackendOptionValue(value: string): string | null {
-  // Options carry durable identity, not a host-catalog routing decision.
-  const canonicalKey = BackendTargetKeyV2InputSchema.safeParse(value.trim());
-  if (canonicalKey.success) return canonicalKey.data;
-  return resolveExecutionBackendTargetSelectionForValue(value)?.backendTargetKey ?? null;
-}
+export { tryNormalizeExecutionBackendOptionValue } from '../actions/resolveActionBackendTargetSelection.js';
 
 export function readReviewNarratorOptions(value: unknown) {
   const items = readRecordListProperty(value, 'items').length > 0
@@ -179,7 +174,6 @@ export function readReviewNarratorOptions(value: unknown) {
     : Array.isArray(value) ? value.filter(isRecord) : [];
   return items.flatMap((item) => {
     const capability = ReviewEngineCapabilitiesSchema.safeParse(item.capabilities);
-    const costConsent = ReviewEngineListItemSchema.shape.costConsent.safeParse(item.costConsent);
     const readiness = ReviewEngineListItemSchema.shape.readiness.safeParse(item.readiness);
     const retentionPolicy = ExecutionRunRetentionPolicySchema.safeParse(item.retentionPolicy);
     const profileSourceCustody = PluginSourceCustodyV1Schema.safeParse(item.profileSourceCustody);
@@ -187,7 +181,6 @@ export function readReviewNarratorOptions(value: unknown) {
       ...option,
       value: tryNormalizeExecutionBackendOptionValue(option.value) ?? option.value,
       capabilities: capability.success ? capability.data : { structuredNarration: false },
-      ...(costConsent.success && costConsent.data ? { costConsent: costConsent.data } : {}),
       ...(retentionPolicy.success ? { retentionPolicy: retentionPolicy.data } : {}),
       ...(readiness.success && readiness.data ? { readiness: readiness.data } : {}),
       ...(typeof item.unavailableCode === 'string' ? { unavailableCode: item.unavailableCode } : {}),
@@ -336,6 +329,13 @@ function readSessionAwarenessOption(serverId: string, session: SessionAwarenessP
   return { group, option };
 }
 
+/** A read that asks first has no choices yet: the caller learns that it waits for approval, and for which request. */
+async function settleOptionRead(execution: Promise<ActionExecuteResult>): Promise<ActionExecuteResult> {
+  const result = await execution;
+  return result.ok && isDeferredApprovalResult(result)
+    ? { ok: false, errorCode: 'approval_request_created', error: 'approval_request_created', details: readRecord(result.result) } : result;
+}
+
 /**
  * The `sessions` source's point check: each picked Session is answered by the one-Session status read
  * instead of paging the whole Home, then judged by the same rule as the scan. A pick the Home reports gone
@@ -354,7 +354,7 @@ async function readSessionOptionsForValues(params: Readonly<{
     // The inventory only ever offers this Home's Sessions, so any other pick has no option there either.
     if (!address.success || !params.sameHome(address.data.serverId, params.serverId)) continue;
     params.ctx.signal?.throwIfAborted();
-    const result = await params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx);
+    const result = await settleOptionRead(params.executor.execute('session.status.get', { sessionId: address.data.sessionId }, params.ctx));
     if (!result.ok) {
       if (result.errorCode === 'session_not_found') continue;
       return result;
@@ -406,6 +406,9 @@ export async function resolveTypedInputFieldOptions(params: Omit<Parameters<type
     ...(field.options !== undefined || !field.optionsSourceId && !type.definition.options ? { optionsSourceId: null } : {}) };
 }
 
+/** Reads the vitals Action with the caller's own access, which decides about it; no Action has a field for it. */
+export const MACHINE_VOLUMES_OPTIONS_SOURCE_ID = 'machines.volumes.available';
+
 /** Choices that name what Happier or this Session offers. Every other source names the Account's own things, such as its accounts, Machines, Sessions or people. */
 const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID, 'agents.backends.enabled',
   'agents.session_modes.available', 'agents.config_options.available', 'session.modes.available', 'review.engines.available',
@@ -416,7 +419,7 @@ const anyonesOptionSources: ReadonlySet<string> = new Set([EXECUTION_BACKENDS_EN
 
 /** What a token limited to some Sessions or computers may also choose from: the computer or Session it named. Its Sessions and computers it lists with their own Actions. */
 const limitedTokenOptionSources: ReadonlySet<string> = new Set([...anyonesOptionSources,
-  'machines.volumes.available', 'agents.models.available', 'sessions.spawn.paths.recent',
+  MACHINE_VOLUMES_OPTIONS_SOURCE_ID, 'agents.models.available', 'sessions.spawn.paths.recent',
   'sessions.spawn.capabilities.preview', 'sessions.spawn.mcp_servers.preview',
   // Deployment reads keep their own Environment admission.
   DEPLOYMENT_TELEMETRY_ENVIRONMENTS_OPTIONS_SOURCE_ID_V1, DEPLOYMENT_TELEMETRY_ROUTES_OPTIONS_SOURCE_ID_V1]);
@@ -457,6 +460,7 @@ export async function resolveInputOptions(params: Readonly<{
   teamCatalogFailureCause?: NonNullable<PublicActionResultById['action.options.resolve']['teamCatalogFailureCause']>;
   machineRecipeDetails?: NonNullable<PublicActionResultById['action.options.resolve']['machineRecipeDetails']>;
   executionRunDetails?: readonly ExecutionRunOptionDetailV1[];
+  executionRunListIncomplete?: true;
 }>> {
   const { deps, ctx, actionId, optionsSourceId } = params;
   const otherPersonRefusal = readAccountChangeRefusalV1(ctx);
@@ -734,12 +738,12 @@ export async function resolveInputOptions(params: Readonly<{
         : !savedHealthSource && input.scope === SAVED_ENVIRONMENT_KEY_FLOW_SCOPE_V1 ? { filter: { scope: input.scope } } : {}) });
   }
 
-  if (optionsSourceId === 'machines.volumes.available') {
+  if (optionsSourceId === MACHINE_VOLUMES_OPTIONS_SOURCE_ID) {
     const machine = MachineTargetV1Schema.safeParse(input.machine);
     if (!machine.success) return { ok: false, errorCode: 'missing_option_dependency', error: 'missing_option_dependency',
       details: { requiredDraftPath: 'machine' } };
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const result = await createActionExecutor(deps).execute('machines.vitals.get', { ...machine.data, view: 'overview' }, ctx);
+    const result = await settleOptionRead(createActionExecutor(deps).execute('machines.vitals.get', { ...machine.data, view: 'overview' }, ctx));
     if (!result.ok) return result;
     const snapshot = MachineVitalsSnapshotV1Schema.safeParse(result.result);
     if (!snapshot.success) return { ok: false, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
@@ -799,7 +803,7 @@ export async function resolveInputOptions(params: Readonly<{
     const readOwner = params.executeOwnerAction
       ?? (await import('../actions/actionExecutor.js')).createActionExecutor(deps).execute;
     const reads = await Promise.all(readFrom.map(async machine => ({ machine,
-      read: await readOwner('machines.runs.list', { machineId: machine.id }, ctx) })));
+      read: await settleOptionRead(readOwner('machines.runs.list', { machineId: machine.id }, ctx)) })));
     ctx.signal?.throwIfAborted();
     const answered = reads.flatMap(({ machine, read }) => read.ok ? [{ machine, runs: readRecordListProperty(read.result, 'runs') as unknown as DaemonExecutionRunEntry[] }] : []);
     if (answered.length === 0 && reads[0] && !reads[0].read.ok) return reads[0].read;
@@ -809,7 +813,8 @@ export async function resolveInputOptions(params: Readonly<{
         .filter(run => sessionScope === undefined || run.happySessionId === sessionScope)
         .map(run => readExecutionRunOptionDetail(run, machine.id, nameMachines ? machine.label : undefined)))
       .sort((left, right) => right.startedAtMs - left.startedAtMs);
-    return { ok: true, executionRunDetails: details,
+    const incomplete = answered.length < reads.length || (typeof sessionScope !== 'string' && reads.length < machines.length);
+    return { ok: true, executionRunDetails: details, ...(incomplete ? { executionRunListIncomplete: true } : {}),
       result: details.map(detail => ({ value: detail.runId, label: detail.title ?? detail.intent, description: detail.status })) };
   }
 
@@ -844,13 +849,13 @@ export async function resolveInputOptions(params: Readonly<{
       let cursor: string | undefined;
       do {
         ctx.signal?.throwIfAborted();
-        const result = await executor.execute('session.list', { view: 'awareness', ...(projectFilter ? { project: projectFilter } : {}), query: {
+        const result = await settleOptionRead(executor.execute('session.list', { view: 'awareness', ...(projectFilter ? { project: projectFilter } : {}), query: {
           v: 1, storage: 'active', includeInactive: true, scope: 'all_accessible', attention: 'any',
           audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, includeAttention: false,
           // The picker reads the whole inventory, one round trip per page: ask for the largest page the Home's list allows.
           limit: SESSION_LIST_PAGE_MAX_LIMIT,
           ...(cursor ? { cursor } : {}),
-        } }, ctx);
+        } }, ctx));
         if (!result.ok) return result;
         const page = parseSessionAwarenessListResultV1(result.result);
         if (!page || (page.hasNext && !page.nextCursor)) {
@@ -947,7 +952,7 @@ export async function resolveInputOptions(params: Readonly<{
       ...(optionsMachineId === undefined ? {} : { machineId: optionsMachineId }),
     };
     const result = readsReadiness
-      ? await listAgentBackendsWithReadinessV1(deps, args, ctx)
+      ? await listAgentBackendsWithReadinessV1(deps, args, ctx, actionId === null)
       : await deps.agentsBackendsList(args);
     const failure = params.readFailure(result);
     if (failure) return failure;
@@ -1296,13 +1301,13 @@ export async function resolveInputOptions(params: Readonly<{
     // Preview owns Profile seed admission and the Machine projection. Options
     // replace the whole field, so the draft item writer preserves other choices.
     const { createActionExecutor } = await import('../actions/actionExecutor.js');
-    const result = await createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
+    const result = await settleOptionRead(createActionExecutor(deps).execute('sessions.spawn.capabilities.preview', {
       machineId,
       agentId: selectionArgs.agentId,
       ...(directory ? { directory } : {}),
       ...(hasOwn(input, 'profileId') ? { profileId: input.profileId } : {}),
       ...(hasOwn(input, 'capabilitySelection') ? { capabilitySelection: selection.data } : {}),
-    }, serverId ? { ...ctx, serverId } : ctx);
+    }, serverId ? { ...ctx, serverId } : ctx));
     if (!result.ok) return result;
     const preview = SpawnCapabilitiesPreviewOutputV1Schema.parse(result.result);
     if (!preview.ok) return { ok: false, errorCode: preview.reason, error: preview.reason };

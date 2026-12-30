@@ -34,7 +34,6 @@ export interface ProvidersParallelMergedTokenLedgers {
 export function parseArgs(argv: string[]): ProvidersParallelRunArgs;
 export function filterProviderIdsByScenarioRegistry(input: {
   providerIds: string[];
-  tier: 'smoke' | 'extended';
   scenarioSelectionRaw: string;
 }): Promise<string[]>;
 export function buildProviderChildEnv(input: {

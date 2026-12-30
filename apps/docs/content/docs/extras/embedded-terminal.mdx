@@ -20,7 +20,7 @@ The embedded terminal requires all of the following:
 
 If the machine goes offline, the terminal keeps its last output and says so with **Check again**. If a terminal cannot start, it names the cause and offers **Try again**.
 
-If the terminal ended while the machine was out of reach, for example because Happier or the computer restarted there, the terminal keeps its last output, says that it exited and offers **Restart**. When Happier restarts, it closes its terminals the way you would: the shell and what runs in it end, and work you started with `nohup` goes on. After a crash, some commands can keep running on the machine.
+If the terminal ended while the machine was out of reach, the terminal keeps its last output and says that it exited. A shell you started in that session also offers **Restart**. When Happier restarts, it closes its terminals the way you would: the shell and what runs in it end, and work you started with `nohup` goes on. After a crash, some commands can keep running on the machine.
 
 In 0.3 development builds, your own cloud computer can be asleep. Nothing runs there then, so the terminal says **No terminal open**, in a session, on a project and on the machine's page. **Open** starts the computer and goes on to the terminal. A sleeping computer that somebody shared with you is started by its owner.
 
@@ -71,7 +71,8 @@ The bottom panel has one strip:
 - Right-click a tab (long-press on touch) for **Rename**, **Split right**, **Move to its own tab**,
   **Open in Details**, **Copy selection**, **Paste**, **Clear**, **Restart** and **Close**. Closing
   a shell stops what runs in it; closing the agent's terminal or another session's terminal only
-  removes the view.
+  removes the view. In 0.3 development builds, if you open another session's terminal through
+  **Jump**, return to its original session to restart it.
 
 ### Project service terminals (0.3 development)
 
@@ -85,6 +86,9 @@ Sessions that run in tmux, zellij or Herdr have the agent's own terminal. It is 
 shells, marked with the agent. When the agent shows a dialog in its terminal, its tab turns amber
 (and so does the rail's Terminal while the panel is hidden), and the chat card offers to show it.
 
+In 0.3 development builds, a running OpenCode Session started from the app can also open its own
+terminal on demand. Open the **+** menu in the terminal panel and choose **OpenCode’s terminal**.
+
 On a machine with [separate users](/accounts/session-sharing#guest-execution-placement), the agent has no
 terminal of its own. Use the chat, or open the session's Shell, which runs as your own user there.
 
@@ -92,7 +96,8 @@ terminal of its own. Use the chat, or open the session's Shell, which runs as yo
 
 When a terminal prints a local address, the strip shows it as a pill — for example
 `localhost:5173 · Open`. **Local services** lists the same address. Package scripts from Local
-services run in a new terminal tab.
+services run in a new terminal tab. In 0.3 development builds, the terminal's address pill
+disappears when its process exits.
 
 In 0.3 development builds, a script's tab keeps showing the same run when you reload the app. On
 another device, open the running script from the **+** menu or **Jump to a terminal…**; closing it
@@ -100,18 +105,22 @@ there leaves it running. In the tab that started it, **Close** and **Restart** s
 first. When the computer has restarted, that tab offers **Open** instead of starting the script
 again by itself.
 
-In 0.3 development builds with Local services enabled, the computer's owner can open the
-running-programs pill in the Session header to see programs from that Session's terminals,
+In 0.3 development builds with Local services enabled, the computer's owner and guests
+running their own Session on a shared computer can open the running-programs pill in the
+Session header to see programs from that Session's terminals,
 including workers without a listening port. **Stop** acts on one program and **Stop all**
 tries each running program. The panel shows which program needs attention if a stop fails.
-Guests in the shared Session can choose **Open preview** for supported HTTP services and see a
-notice when other programs are running.
+Guests viewing someone else's shared Session can choose **Open preview** for supported HTTP
+services and see a notice when other programs are running.
 
-In **Machine > Local Services**, **Restart** is available for a worker the computer's
-owner started from a recorded launch.
+In 0.3 development builds, **Machine > Local Services** shows the Session name for a
+program when that Session is visible to you on the same Home. The name stays on the
+service row and its detail when the program starts listening. **Restart** is available
+for a worker the computer's owner started from a recorded launch.
 
 If the terminal's own process is listening on a port, stopping it can close
-the terminal. **Stop all** shows the affected terminals in one confirmation.
+the terminal. The computer's owner sees the affected terminals in one confirmation when
+using **Stop all**.
 
 **Restart** is available when the terminal has a recorded launch command. It runs that command
 again in the same session terminal with the original working directory and environment. To restart

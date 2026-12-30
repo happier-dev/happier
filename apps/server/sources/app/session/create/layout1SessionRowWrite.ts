@@ -417,9 +417,11 @@ export async function insertLayout1SessionRowInTx(
         && authorization.actionId === 'session.spawn_new' && authorization.custodianAccountId === prepared.accountId
         ? authorization.machineId
         : !authorization && signedBirth?.custodianAccountId === prepared.accountId ? signedBirth.machineId : undefined;
-    // No device of the person follows a start by their API key, so its birth binds here too. Any other start's own device binds it.
+    // Unattended starts have no device to bind the new Session. Plain Run steps need only the machine association.
     const startedByApiToken = authorization && !('binding' in authorization) && authorization.startedByApiTokenId !== undefined;
-    const boundMachineId = signedOwnedMachineId ?? (startedByApiToken && prepared.restrictedSpawnBirth ? authorizedMachineId : undefined);
+    const plainRestrictedStep = scopedStepBirth && effectiveEncryptionMode === 'plain'
+        && restrictedBirthInstallation?.enrolledWorkflowRunStep?.pressed === true;
+    const boundMachineId = signedOwnedMachineId ?? (startedByApiToken || plainRestrictedStep ? restrictedBirthInstallation?.machineId : undefined);
     let machineAccessBindingCommittedFor: string | undefined;
     if (boundMachineId && (!managedBirth || restrictedBirthInstallation)) {
         const binding = await createSessionMachineAccessKeyInTx(tx, {
@@ -465,7 +467,7 @@ export async function insertLayout1SessionRowInTx(
             },
         },
     });
-    if (!accessResult.ok) throw new SessionInitialAccessError(accessResult.error);
+    if (!accessResult.ok) throw new SessionInitialAccessError(accessResult.error, accessResult.ineligibleSubjects);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch) {
         const bound = await bindDiscussionParticipantSessionInTx(tx, {
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,
@@ -517,9 +519,12 @@ export async function insertLayout1SessionRowInTx(
         });
         if (!bindingResult.ok) throw new SessionTeamCredentialBindingError(bindingResult.reason);
         if (teamCredentialBindings.length > 0) {
+            // Access must still be current at publication. The accepted row owns the model decision.
+            const resourceIntents = teamCredentialBindings.map(intent => intent.resourceId !== null && intent.deliveryMode === 'direct'
+                ? { ...intent, providerModelSelection: undefined } : intent);
             beforeAccountChangePublication(tx, [prepared.accountId], async client => {
                 const current = await validateSessionTeamCredentialBindingIntentsInTx(client, {
-                    sessionId: session.id, accountId: prepared.accountId, intents: teamCredentialBindings,
+                    sessionId: session.id, accountId: prepared.accountId, intents: resourceIntents,
                     authentication: params.authentication,
                 });
                 if (!current.ok) throw new SessionTeamCredentialBindingError(current.reason);

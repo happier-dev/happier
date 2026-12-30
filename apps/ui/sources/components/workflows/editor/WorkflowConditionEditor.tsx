@@ -452,13 +452,17 @@ export function WorkflowConditionEditor(props: Readonly<{
     onChange: (condition: WorkflowCondition | undefined) => void;
     testIDPrefix: string;
 }>): React.ReactElement {
+    const valueContext = React.useContext(WorkflowEventValueContext);
     const [newSeriesKind, setNewSeriesKind] = React.useState<WorkflowSeriesCondition['kind'] | null>(null);
-    if (props.editable === false) return <View testID={props.testIDPrefix}>
-        <Text style={workflowEditorStyles.metaText}>{props.label}</Text>
-        <Text style={workflowEditorStyles.metaText}>{props.condition === undefined ? t('workflows.condition.always')
-            : <WorkflowReferenceSentence draft={props.draft} sentence={formatWorkflowConditionSentence(props.draft, props.condition)}
-                references={collectWorkflowConditionValueReferences(props.condition)} />}</Text>
-    </View>;
+    if (props.editable === false) {
+        const presentation = { ...props.draft, triggerEvents: valueContext?.triggerEvents };
+        return <View testID={props.testIDPrefix}>
+            <Text style={workflowEditorStyles.metaText}>{props.label}</Text>
+            <Text style={workflowEditorStyles.metaText}>{props.condition === undefined ? t('workflows.condition.always')
+                : <WorkflowReferenceSentence draft={presentation} sentence={formatWorkflowConditionSentence(presentation, props.condition)}
+                    references={collectWorkflowConditionValueReferences(props.condition)} />}</Text>
+        </View>;
+    }
     if (props.condition === undefined) {
         if (props.allowAnomaly && newSeriesKind !== null) return <NewSeriesCondition {...props} kind={newSeriesKind}
             continuation={props.continuation === true} onCancel={() => setNewSeriesKind(null)}

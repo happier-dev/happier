@@ -126,6 +126,7 @@ async function loadModule() {
             attachmentRowItem?: {
                 key: string;
                 label: string;
+                accessibilityLabel?: string;
                 testID?: string;
                 kind: 'badge';
                 onRemove?: () => void;
@@ -134,13 +135,17 @@ async function loadModule() {
     }>;
 }
 
-function createAttachedState(): BrowserContextState {
+function createAttachedState(
+    state = createBrowserContextState(),
+    viewId = 'view_1',
+    attachmentId = 'attachment_1',
+): BrowserContextState {
     const captured = captureBrowserPageReference({
-        state: createBrowserContextState(),
+        state,
         browserContextEnabled: true,
         contextCapabilities,
         adapterCapabilities,
-        viewId: 'view_1',
+        viewId,
         target,
         page: {
             url: 'https://preview.localhost.test/dashboard',
@@ -153,7 +158,7 @@ function createAttachedState(): BrowserContextState {
     if (captured.status !== 'captured') throw new Error('fixture failed to capture context');
 
     const attached = attachBrowserContextToComposer(captured.state, {
-        attachmentId: 'attachment_1',
+        attachmentId,
         contextId: captured.itemId,
     });
     expect(attached.status).toBe('attached');
@@ -311,6 +316,20 @@ describe('createBrowserContextActionChip', () => {
         });
 
         expect(presentation.attachmentRowItem?.label).toBe('browserContext.composer.attachedPageStale:Dashboard');
+    });
+
+    it('shows when a draft with two pages needs one page refreshed', async () => {
+        const { createBrowserContextActionChip } = await loadModule();
+        const state = createAttachedState(createAttachedState(), 'view_2', 'attachment_2');
+        const fresh = createBrowserContextActionChip({ state }).attachmentRowItem;
+        expect(fresh?.label).toBe('browserContext.composer.attachedCount:2');
+
+        const navigated = markBrowserContextViewNavigation(state, { viewId: 'view_2', navigationGeneration: 3 });
+        const stale = createBrowserContextActionChip({ state: navigated }).attachmentRowItem;
+        expect(stale).toMatchObject({
+            label: 'browserContext.composer.attachedPageStale:browserContext.composer.attachedCount:2',
+            accessibilityLabel: 'browserContext.composer.attachedPageStale:browserContext.composer.attachedCount:2',
+        });
     });
 
     it('keeps the action visible but disabled when browser context is policy unavailable', async () => {

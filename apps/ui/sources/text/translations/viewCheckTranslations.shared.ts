@@ -1,0 +1,139 @@
+type Named = Readonly<{ name: string }>;
+type CheckUnit = 'hour' | 'day' | 'week' | 'reading';
+type Limit = Readonly<{ side: 'above' | 'below'; limit: string }>;
+
+/** "Tell me when…": one check of a number, from its bell to its message. */
+export type ViewCheckCopy = Readonly<{
+    open: string;
+    /** Under it in a menu, where there is room to say what it does. */
+    openHint: string;
+    /** The window's title. `side` and `limit` are controls inside it, so each language places them itself; `row` is `rowWords`. */
+    sentence: (params: Readonly<{ name: string; side: string; limit: string; row: string | null }>) => string;
+    above: string;
+    below: string;
+    side: string;
+    limit: string;
+    chart: (params: Named & Limit) => string;
+    /** `dates` names the days while they are few enough to read. */
+    would: (params: Readonly<{ count: number; since: string; dates: string | null }>) => string;
+    howLong: string;
+    atOnce: string;
+    /** `count` readings one after another, each of them a day, a week or an hour. */
+    inARow: (params: Readonly<{ count: number; unit: CheckUnit }>) => string;
+    /** The same inside a sentence, with the number as a word where the language writes small ones out. */
+    rowWords: (params: Readonly<{ count: number; unit: CheckUnit }>) => string;
+    /** How often an answer would have told you. */
+    times: (params: Readonly<{ count: number }>) => string;
+    toldTimes: (params: Readonly<{ count: number }>) => string;
+    /** Days nobody has a number for, between the ones that counted. */
+    missingBetween: (params: Readonly<{ dates: string; count: number }>) => string;
+    more: string;
+    /** When it may tell once more after it has told. */
+    again: string;
+    againValue: (params: Readonly<{ worse: boolean }>) => string;
+    againTold: string;
+    alsoWorse: string;
+    /** The label of the second limit's own field. */
+    limitSide: (params: Pick<Limit, 'side'>) => string;
+    worseLine: (params: Limit & Readonly<{ row: string | null; unit: CheckUnit }>) => string;
+    secondLimitCloser: string;
+    /** The least the View has to have counted behind a number before it is judged. */
+    atLeast: string;
+    atLeastLine: string;
+    noLeast: string;
+    startsNow: string;
+    tooFew: string;
+    noNumbers: string;
+    notRead: string;
+    then: string;
+    /** The message as it stood on a day it would have been sent. */
+    asOn: (params: Readonly<{ date: string }>) => string;
+    asExample: string;
+    messageTitle: string;
+    defaultTitle: (params: Named & Limit) => string;
+    messageText: string;
+    /** Under a title that already says the side; short enough for one line of a phone. `value` is the number the check read; `words` stand last. */
+    message: (params: Readonly<{ value: string; words: string }>) => string;
+    /** The words after the number while nobody wrote their own. */
+    messageWords: (params: Limit) => string;
+    noAi: string;
+    settings: string;
+    /** What the number is called where it is a token in a text. */
+    value: string;
+    looks: string;
+    computerLooks: (params: Readonly<{ computer: string }>) => string;
+    /** Follows the schedule on its line: "Every day at 09:00 · your Home looks". */
+    homeLooks: string;
+    /** The choice between the Home and the computer, each with its condition below it. */
+    whoLooks: string;
+    yourHome: string;
+    homeEven: string;
+    computerWhile: string;
+    homeLeast: (params: Readonly<{ minutes: number }>) => string;
+    /** What the Home writes for an encrypted Account, where it knows neither the view nor its numbers. */
+    homeSealed: string;
+    /** A browser can't give the approval a check of the Home needs. */
+    homeNeedsApp: string;
+    /** A check the Home makes is one the person approved; `limit` is the one that counts until then. */
+    approveLimit: (params: Pick<Limit, 'limit'>) => string;
+    approveRule: string;
+    approve: string;
+    approveSave: string;
+    thisComputer: string;
+    on: string;
+    paused: string;
+    start: string;
+    stop: string;
+    /** Where an ordinary notice arrives. */
+    where: string;
+    needsLimit: string;
+    needsMachine: string;
+    needsSchedule: string;
+    saveFailed: string;
+    stopFailed: string;
+    stopTitle: string;
+    stopBody: string;
+    stopped: (params: Named) => string;
+    stoppedLine: string;
+    loadFailed: string;
+    /** Several checks of one view. */
+    list: string;
+    listLine: (params: Named & Readonly<{ count: number }>) => string;
+    newCheck: string;
+    otherCheck: string;
+    openCheck: (params: Named) => string;
+    /** The page of one check: what it does, under its name. `row` is `rowWords`. */
+    tellsYou: (params: Named & Limit & Readonly<{ row: string | null }>) => string;
+    /** The limit's own row, whose value stands beside it. */
+    crosses: (params: Pick<Limit, 'side'>) => string;
+    /** What happened, over the page: past its limit, and the day. */
+    pastOn: (params: Limit & Readonly<{ day: string }>) => string;
+    firstLook: (params: Readonly<{ date: string }>) => string;
+    latestLimit: (params: Limit) => string;
+    /** A fact's label; its value is `toldCount`. */
+    toldYou: string;
+    toldCount: (params: Readonly<{ count: number }>) => string;
+    since: (params: Readonly<{ date: string }>) => string;
+    within: string;
+    quietFor: (params: Readonly<{ count: number; unit: CheckUnit; since: string }>) => string;
+    toldSince: (params: Readonly<{ count: number; since: string }>) => string;
+    /** `day` is "tomorrow" or "in 3 days"; null for later today. */
+    looksAgain: (params: Readonly<{ day: string | null; time: string }>) => string;
+    /** How the numbers follow each other, beside the chart's name. */
+    each: (params: Readonly<{ unit: CheckUnit }>) => string;
+    tells: string;
+    counted: string;
+    countedValue: (params: Readonly<{ unit: CheckUnit }>) => string;
+    change: string;
+    openWorkflow: string;
+    looksAt: string;
+    /** Over the places a check reaches by itself, and over the ones it can be sent to as well. */
+    homeTells: string;
+    alsoTo: string;
+    inbox: string;
+    phone: string;
+}>;
+
+export function createViewCheckTranslations(copy: ViewCheckCopy) {
+    return { viewChecks: copy };
+}

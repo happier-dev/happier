@@ -16,6 +16,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./installables/gitInstallable": {
+      "happier-source": "./src/installables/gitInstallable.ts",
+      "types": "./dist/installables/gitInstallable.d.ts",
+      "default": "./dist/installables/gitInstallable.js"
+    },
     "./operations/stashOperations": {
       "happier-source": "./src/operations/stashOperations.ts",
       "types": "./dist/operations/stashOperations.d.ts",

@@ -1,8 +1,8 @@
 import { inTx } from '@/storage/inTx';
 import { mintGrowthWorkerSecretUseInTx, type GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
 import { readHostedWorkerMaterialInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
-import { invokeHostedSocialCredential, hostedSecretPurpose, isHostedSocialProvider,
-    readHostedSocialGrantFreshness, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/scheduled-posts';
+import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
+import { hostedBrokerPluginImports } from '@/app/plugins/hostedBrokerPluginImports';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { standaloneSocialGrantBelongsTo } from './standaloneSocialGrant';
@@ -41,6 +41,7 @@ export async function acquireHostedSocialCredential(input: Readonly<{
         if (!standaloneSocialGrantBelongsTo({ purpose: input.purpose, grant: material.value.secretValue, ref: input.expectedAccountRef })) {
             return { ok: false, error: 'cloud_credential_missing' };
         }
+        const { readHostedSocialGrantFreshness } = await hostedBrokerPluginImports[SOCIAL_PLUGIN_ID].load();
         return readHostedSocialGrantFreshness({ purpose: input.purpose, grant: material.value.secretValue }) === 'valid'
             ? { ok: true, value: { grant: material.value.secretValue } }
             : { ok: false, error: 'reauth_required' };
@@ -59,6 +60,8 @@ async function acquireQualifiedHostedSocialCredential(input: Readonly<{
 }>): Promise<HostedSocialCredentialResult> {
     const { ref } = input;
     const provider = ref.service.localId;
+    const { invokeHostedSocialCredential, hostedSecretPurpose, isHostedSocialProvider } =
+        await hostedBrokerPluginImports[SOCIAL_PLUGIN_ID].load();
     if (ref.service.pluginId !== SOCIAL_PLUGIN_ID || !isHostedSocialProvider(provider)
         || hostedSecretPurpose(provider) !== input.purpose) {
         return { ok: false, error: 'cloud_credential_missing' };

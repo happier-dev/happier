@@ -2,6 +2,7 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import axios, { AxiosError, type InternalAxiosRequestConfig } from "axios";
 import { buildProviderAccountUsageRecordId } from "@happier-dev/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { publishServerHttpRuntimeOrigin } from "./serverHttpBaseUrl";
 
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from "@/api/clientCompatibility/cliClientCompatibility";
 import { runTracedExternalActionStage } from "@/daemon/externalActions/externalActionPhase";
@@ -19,9 +20,7 @@ import {
     readQualifiedConnectedAccountGroupV4,
     readQualifiedConnectedAccountQuotaV4,
     readQualifiedProviderAccountUsageRecordV4,
-    requestQualifiedProviderAccountUsageRefreshV4,
     resolveQualifiedProviderAccountUsageSourceV4,
-    requestQualifiedConnectedAccountQuotaRefreshV4,
     QualifiedConnectedAccountCredentialConflictError,
     QualifiedConnectedAccountCompatibilityError,
     QualifiedConnectedAccountGroupConflictError,
@@ -29,15 +28,11 @@ import {
     mutateQualifiedConnectedAccountCredentialV4,
     updateQualifiedConnectedAccountGroupRuntimeStateV4,
     setQualifiedConnectedAccountGroupActiveAccountV4,
-    unlinkQualifiedConnectedAccountQuotaV4,
     writeQualifiedProviderAccountUsageV4,
 } from "./qualifiedConnectedAccountApi";
 
 const predecessorUsageWritePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null });
 
-vi.mock("./serverHttpBaseUrl", () => ({
-    resolveServerHttpBaseUrl: () => "https://server.example",
-}));
 vi.mock("./connectedServicesServerApiTimeout", () => ({
     resolveConnectedServicesServerApiTimeoutMs: () => 1_000,
 }));
@@ -62,23 +57,17 @@ function replyToMutationOnce(response: HttpReply, method: "post" | "patch" = "po
 }
 
 describe("qualified Connected Account V4 API", () => {
-    it.each(['quota', 'refresh', 'source', 'record'] as const)('preserves ownership refusal for %s reads', async (operation) => {
+    it.each(['quota', 'source', 'record'] as const)('preserves ownership refusal for %s reads', async (operation) => {
         const response = { status: 409, data: { error: 'ownership_unproven' } };
-        if (operation === 'refresh') {
-            replyToMutationOnce(response);
-        } else {
-            getResponse.mockResolvedValueOnce(response);
-        }
+        getResponse.mockResolvedValueOnce(response);
         const ref = { service, accountId: 'work' };
         const result = operation === 'quota'
             ? readQualifiedConnectedAccountQuotaV4({ token: 'fixture', ref })
-            : operation === 'refresh'
-                ? requestQualifiedConnectedAccountQuotaRefreshV4({ token: 'fixture', ref })
-                : operation === 'source'
-                    ? resolveQualifiedProviderAccountUsageSourceV4({ token: 'fixture', source: { ref, bindingKind: 'account' } })
-                    : readQualifiedProviderAccountUsageRecordV4({ token: 'fixture', recordId: buildProviderAccountUsageRecordId({
-                        providerId: 'codex', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account',
-                    }) });
+            : operation === 'source'
+                ? resolveQualifiedProviderAccountUsageSourceV4({ token: 'fixture', source: { ref, bindingKind: 'account' } })
+                : readQualifiedProviderAccountUsageRecordV4({ token: 'fixture', recordId: buildProviderAccountUsageRecordId({
+                    providerId: 'codex', accountSubjectId: 'account', subjectKind: 'account', quotaScope: 'account',
+                }) });
         await expect(result).rejects.toMatchObject({ status: 409, code: 'ownership_unproven' });
     });
 
@@ -152,7 +141,9 @@ describe("qualified Connected Account V4 API", () => {
             await expect(request).rejects.toMatchObject({ code: 'connected_account_v4_contract_violation' });
         });
     let originalAdapter: typeof axios.defaults.adapter;
+    let releaseHome: () => void;
     beforeEach(() => {
+        releaseHome = publishServerHttpRuntimeOrigin("https://server.example", "https");
         getResponse.mockReset();
         patchResponse.mockReset();
         postResponse.mockReset();
@@ -190,6 +181,7 @@ describe("qualified Connected Account V4 API", () => {
         };
     });
     afterEach(() => {
+        releaseHome();
         axios.defaults.adapter = originalAdapter;
     });
 
@@ -409,6 +401,14 @@ describe("qualified Connected Account V4 API", () => {
         );
     });
 
+    it("does not report a group as missing when the group route is unavailable", async () => {
+        getResponse.mockResolvedValueOnce({ status: 404, data: { error: "route_not_found" } });
+        await expect(readQualifiedConnectedAccountGroupV4({
+            token: "token",
+            group: { service, groupId: "primary-group" },
+        })).rejects.toMatchObject({ code: "connected_account_v4_contract_violation" });
+    });
+
     it("rejects a group read projection for a different qualified identity", async () => {
         getResponse.mockResolvedValueOnce({
             status: 200,
@@ -497,11 +497,6 @@ describe("qualified Connected Account V4 API", () => {
                     sources: [source],
                 },
             });
-        postResponse.mockResolvedValueOnce({
-            status: 200,
-            data: { success: true },
-        });
-
         await expect(resolveQualifiedProviderAccountUsageSourceV4({
             token: "token",
             source,
@@ -526,11 +521,6 @@ describe("qualified Connected Account V4 API", () => {
         })).rejects.toBeInstanceOf(
             QualifiedProviderAccountUsageReadConflictError,
         );
-        await expect(requestQualifiedProviderAccountUsageRefreshV4({
-            token: "token",
-            recordId,
-        })).resolves.toEqual({ success: true });
-
         const sourceUrl = new URL(String(
             getResponse.mock.calls[0]?.[0],
         ));
@@ -545,10 +535,6 @@ describe("qualified Connected Account V4 API", () => {
             "/v4/connect/qualified/provider-account-usage/record",
         );
         expect(readUrl.searchParams.get("recordId")).toBe(recordId);
-        expect(String(postResponse.mock.calls[0]?.[0])).toContain(
-            "/v4/connect/qualified/provider-account-usage/record/refresh",
-        );
-        expect(postResponse.mock.calls[0]?.[1]).toEqual({ recordId });
     });
 
     it("sets the active qualified group account with runtime-state CAS", async () => {
@@ -855,20 +841,11 @@ describe("qualified Connected Account V4 API", () => {
             .mockResolvedValueOnce({
                 status: 200,
                 data: { success: true },
-            })
-            .mockResolvedValueOnce({
-                status: 200,
-                data: { success: true },
             });
-        deleteResponse
-            .mockResolvedValueOnce({
-                status: 200,
-                data: { success: true },
-            })
-            .mockResolvedValueOnce({
-                status: 200,
-                data: { success: true },
-            });
+        deleteResponse.mockResolvedValueOnce({
+            status: 200,
+            data: { success: true },
+        });
         getResponse.mockResolvedValueOnce({
             status: 200,
             data: {
@@ -913,14 +890,6 @@ describe("qualified Connected Account V4 API", () => {
             ref,
             content: { t: "encrypted", c: "sealed-quota" },
         });
-        await expect(unlinkQualifiedConnectedAccountQuotaV4({
-            token: "token",
-            ref,
-        })).resolves.toEqual({ success: true });
-        await expect(requestQualifiedConnectedAccountQuotaRefreshV4({
-            token: "token",
-            ref,
-        })).resolves.toEqual({ success: true });
         await expect(writeQualifiedProviderAccountUsageV4({
             token: "token",
             write: {
@@ -949,12 +918,12 @@ describe("qualified Connected Account V4 API", () => {
         expect(String(getResponse.mock.calls[0]?.[0])).toContain(
             "/v4/connect/qualified/quotas?ref=%7B",
         );
-        expect(String(postResponse.mock.calls[2]?.[0])).toContain(
+        expect(String(postResponse.mock.calls[1]?.[0])).toContain(
             "/v4/connect/qualified/provider-account-usage",
         );
     });
 
-    it("normalizes storage-mode conflicts across V4 quota reads and mutations", async () => {
+    it("normalizes a V4 quota read storage-mode conflict", async () => {
         const ref = { service, accountId: "provider/account" };
         const conflict = {
             error: "provider_account_usage_storage_mode_mismatch",
@@ -967,44 +936,6 @@ describe("qualified Connected Account V4 API", () => {
         await expect(readQualifiedConnectedAccountQuotaV4({
             token: "token",
             ref,
-        })).rejects.toBeInstanceOf(
-            QualifiedProviderAccountUsageReadConflictError,
-        );
-
-        deleteResponse.mockResolvedValueOnce({
-            status: 409,
-            data: conflict,
-        });
-        await expect(unlinkQualifiedConnectedAccountQuotaV4({
-            token: "token",
-            ref,
-        })).rejects.toBeInstanceOf(
-            QualifiedProviderAccountUsageReadConflictError,
-        );
-
-        postResponse.mockResolvedValueOnce({
-            status: 409,
-            data: conflict,
-        });
-        await expect(requestQualifiedConnectedAccountQuotaRefreshV4({
-            token: "token",
-            ref,
-        })).rejects.toBeInstanceOf(
-            QualifiedProviderAccountUsageReadConflictError,
-        );
-
-        postResponse.mockResolvedValueOnce({
-            status: 409,
-            data: conflict,
-        });
-        await expect(requestQualifiedProviderAccountUsageRefreshV4({
-            token: "token",
-            recordId: buildProviderAccountUsageRecordId({
-                providerId: "codex",
-                accountSubjectId: "acct-v4",
-                subjectKind: "account",
-                quotaScope: "account",
-            }),
         })).rejects.toBeInstanceOf(
             QualifiedProviderAccountUsageReadConflictError,
         );

@@ -43,7 +43,7 @@ beforeEach(() => {
             happyHomeDir: '/Users/tester/.happy-dev', homeDir: '/home',
         },
     })], true, { sourceServerId: runtime.serverId });
-    storage.getState().applySettingsLocal({ usePathPickerSearch: false, favoriteDirectories: [] });
+    storage.getState().applySettingsLocal({ favoriteDirectories: [] });
     navigation.getState = () => ({ index: PICKER_NAV_STATE.index, routes: PICKER_NAV_STATE.routes.map((route) => ({ key: route.key })) });
     navigation.dispatch.mockClear(); navigation.goBack.mockClear(); navigation.setParams.mockClear();
     router.push.mockClear(); router.back.mockClear(); router.replace.mockClear(); router.setParams.mockClear();

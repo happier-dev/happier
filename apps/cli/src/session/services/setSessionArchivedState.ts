@@ -5,6 +5,7 @@ import { requestSessionStop } from './requestSessionStop';
 import { isSessionActiveArchiveError, setSessionArchivedStateById } from './sessionArchivedStateById';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
+import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readSessionStopConfirmationFailure } from '@happier-dev/protocol/actions/executor/session/stopConfirmation';
 import type { SessionStopOutcome } from '@happier-dev/protocol/sessions/control/contract';
 
@@ -80,9 +81,17 @@ export async function setSessionArchivedState(params: Readonly<{
     if (!stopResult.ok) {
       return stopResult;
     }
-    if ('effectAttempted' in stopResult && stopResult.effectAttempted === false) {
+    const context = params.externalAction?.context;
+    const agentStopUnconfirmed = context && isAgentCaller(context)
+      && stopResult.stopped === false && stopResult.stopOutcome?.status === 'physical_stop_unconfirmed';
+    if (agentStopUnconfirmed || stopResult.effectAttempted === false) {
       const refusal = readSessionStopConfirmationFailure(resolved.sessionId, stopResult);
-      if (refusal) return { ...refusal, code: refusal.errorCode };
+      if (refusal) {
+        const error = agentStopUnconfirmed && refusal.error === refusal.errorCode
+          ? 'Stop could not be confirmed. If the Session is still active, check its owning computer, then try Archive again.'
+          : refusal.error;
+        return { ...refusal, code: refusal.errorCode, error };
+      }
     }
 
     result = await archiveSessionOnceInactive({

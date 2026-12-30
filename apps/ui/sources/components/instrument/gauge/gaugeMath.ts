@@ -4,17 +4,11 @@ import type { TokenUsageTone } from '@/components/sessions/usage/tokenUsageTone'
  * Pure gauge math. Every function carries a `'worklet'` directive so the same
  * canonical logic runs inside Reanimated worklets (fill sweeps, threshold
  * reactions) and on the JS thread.
- *
- * Tone thresholds mirror `sessions/agentInput/contextWarning.ts` (out of this
- * lane's write scope), which keys on REMAINING context: ≤5% remaining → danger,
- * ≤10% remaining → warn. Expressed here as USED percentage: ≥95 danger, ≥90 warn.
- * If contextWarning's thresholds ever change, change these with them (L5 owns
- * unifying the two files into one import).
  */
 
 export type UsageTone = 'ok' | 'warn' | 'danger';
 
-export const CONTEXT_USAGE_WARN_THRESHOLD_PCT = 90;
+export const CONTEXT_USAGE_WARN_THRESHOLD_PCT = 85;
 export const CONTEXT_USAGE_DANGER_THRESHOLD_PCT = 95;
 
 /** Attention thresholds that fire a one-shot haptic tick + pulse when crossed upward. */

@@ -452,8 +452,9 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   createRequestId: () => string;
 }>): Promise<DaemonProviderBrokerRuntime> {
   const admitShare = <T extends Parameters<TeamCredentialShareAdmission['admit']>[0]['source']>(
-    share: Readonly<{ teamId: string; resourceId: string }>, source: T,
-  ) => input.shareAdmission.admit({ teamId: share.teamId, resourceId: share.resourceId, source, route: 'brokered' });
+    share: Readonly<{ teamId: string | null; resourceId: string; initiator?: Readonly<{ accountId: string }> }>, source: T,
+  ) => input.shareAdmission.admit({ teamId: share.teamId, resourceId: share.resourceId, source, route: 'brokered',
+    ...(share.initiator ? { recipientAccountId: share.initiator.accountId } : {}) });
   const retireExternalApiKey = async (request: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
     application: ProviderBrokerSourceApplicationBindingV1;

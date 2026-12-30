@@ -48,6 +48,8 @@ import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 
 /** A narrow mix's legend: the strip's own key layout (one entry a row), never a page-local legend. */
 const MIX_KEY_LEGEND = { legend: 'compact', layout: 'key' } as const;
+/** With room, the entries run on in one line, each with its bold share (lab d2views `efficiency`); amounts stay in Exact values. */
+const MIX_FLOW_LEGEND = { legend: 'compact', layout: 'flow' } as const;
 /** A segment's colour is a height:100% fill, so its tooltip trigger fills the segment or the strip paints only its track. */
 const MIX_SEGMENT_TRIGGER_STYLE = { flex: 1 } as const;
 
@@ -193,7 +195,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
           // On a phone, a narrow frame or a tile the legend is the strip's key: one entry a row, its share in one
           // right-aligned column. Two columns of name, share and amount broke "Cache read" into fragments on a phone
           // (native N1); the exact amounts stay one press away in Exact values.
-          {...(keyLegend || waffle ? { appearance: MIX_KEY_LEGEND } : {})}
+          appearance={keyLegend || waffle ? MIX_KEY_LEGEND : MIX_FLOW_LEGEND}
           variant={waffle ? 'waffle' : 'strip'}
           minimumVisibleFraction={0.005}
           minimumFillWidth={2}

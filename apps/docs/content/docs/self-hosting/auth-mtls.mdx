@@ -94,7 +94,12 @@ the **Certificate** card and turn on **Create an account at first sign-in**. Rea
 
 To change something later, open **Certificate** on **Sign-in providers** again. Each
 setting opens in place. Changing how people are recognised can affect certificates
-that are already linked, so Happier shows a review before it saves.
+that are already linked, so Happier shows a review before it saves. Choose **Load
+more** to see more people from the current review. Save checks the links again.
+If they changed while you were reviewing, reopen the review before saving.
+
+To manage direct connections for the same Home, choose **Reach** below **Direct
+connections** in the Certificate gateway settings.
 
 **Account type** on the same card says who can read what people keep on this Home.
 You change it in **Policies**, for every way to sign in.
@@ -102,9 +107,10 @@ You change it in **Policies**, for every way to sign in.
 ### Managed computer certificates (0.3 development)
 
 For 0.3 development clients with a native managed certificate provider, configure
-the identity for the exact HTTPS address your organization has approved. A Home
-and a separate Account Service each need their own certificate selection. The
-operating system or local managed provider signs without exporting the key.
+the identity for the exact HTTPS origin your organization has approved. A Home
+and an Account Service at different paths on the same HTTPS origin share the
+client certificate approved for that origin. The operating system or local
+managed provider signs without exporting the key.
 
 When a required identity is unavailable, unlock the certificate provider or ask
 IT to restore your access. The unattended daemon needs a certificate it can use
@@ -180,6 +186,18 @@ certificate may have expired and how to get a new one, and end with
 Keep the status `400` and those exact sentences. The 0.3 development app reads them
 to tell people that a certificate is missing or was refused.
 
+## Certificate sign-in at an Account Service (0.3 development)
+
+An Account Service can offer certificate sign-in. A certificate already linked to an
+active Account signs in to the service and lets you list your Homes. You can do this
+before unlocking an encrypted Account. Opening an encrypted Home still requires its
+normal unlock step.
+
+If the service is also its own Home and allows certificate sign-up, it can create an
+Account after you confirm. It offers the protection modes the Home allows for new
+Accounts. Certificate approval applies to the HTTPS origin. Accounts and sign-in
+remain tied to the full service address, including any path.
+
 ## Stable identity mapping (multi-device behavior)
 
 Enterprises typically want a user to be the “same account” across devices.
@@ -197,8 +215,10 @@ Recommendation:
 ## Auto-provisioning
 
 With auto-provisioning enabled, a verified personal certificate can start setup
-for an unlinked identity when Home admission allows it. A known identity returns
-to the Account already linked to it. When auto-provisioning is disabled, an
+for an unlinked identity when Home admission allows it. In 0.3 development,
+the App and CLI ask for confirmation before creating an Account without
+end-to-end encryption. Opening the App can still sign in a returning certificate
+to its linked Account automatically. When auto-provisioning is disabled, an
 unlinked identity needs another permitted Account setup method.
 
 ### Encrypted Account setup (0.3 development)
@@ -290,26 +310,27 @@ to match the header your gateway sends after verifying the client certificate.
 - `rfc9440_client_cert` uses the verified leaf's DER bytes in the
   `Client-Cert` structured byte sequence.
 
-Have the gateway remove client-supplied certificate and identity headers.
-Restrict upstream access to the gateway. The gateway must verify client TLS
-before it forwards certificate evidence.
+Strip client-supplied certificate and identity headers at the gateway. Verify
+client TLS there and restrict upstream access to that peer. Set
+`HAPPIER_SERVER_TRUST_PROXY` to its dedicated address and restart the Home.
 
-When the deployment sets a non-default identity source or forwarding format on
-a fresh Home, the first certificate link records both active values. On an
-upgraded Home with existing certificate links and no recorded mapping, save the
-original mapping before admitting new certificate Accounts under an override.
+On a fresh Home, the first certificate link records the active identity source
+and forwarding format, including the defaults. An upgraded Home with existing
+certificate links still recognizes exact returning matches. If it has no recorded
+source or inherits a non-default forwarding format from the deployment, it
+pauses new certificate Accounts until an operator records the mapping through
+the impact review, even when keeping the active values.
 
-If a Home was upgraded without its former identity source setting, the default
-matches none of the existing links and new certificate Accounts are refused.
-Set the former source in the deployment again, then record it with
-`happier home settings set`. To keep the default instead, record `san_email`
-the same way.
+Resetting the identity source records the default, `san_email`. If that changes
+existing links, Happier shows the same review before it saves.
 
-Recording the default changes no existing link. People linked under the former
-source can't sign in with their certificate until they connect it again from
-their Account. If an older link holds too little to recognize its owner, that
-person's certificate can create a new Account, so prefer the former source when
-you still know it.
+If the deployment now uses a different source, set the former source in the
+deployment again, sign in, and record it through the review. An owner who signs
+in only by certificate needs the former source to reach the review. The review
+lists links that need attention. People whose links need repair can use another
+sign-in method and reconnect their certificate from their Account.
+If a link cannot be repaired, keep or restore the previous mapping and
+leave the Account and its data in place.
 
 Keep independent operator access when changing the mapping. If deployment
 variables lock the old mapping, first record the same values in Home settings
@@ -318,8 +339,10 @@ review and save the proposed rule. Resolve the listed links before confirming.
 Avoid deploying a different rule over the saved values.
 
 In 0.3 development builds, `happier home settings set` shows the same review once
-the change is approved in the Happier app. For the next page, repeat the command
-with the same values and add `--mtls-mapping-cursor` with the cursor it printed.
+the change is approved in the Happier app. The terminal shows up to 50 people per
+page. For the next page, repeat the command with the same values and add
+`--mtls-mapping-cursor` with the cursor it printed. With `--json`, the review
+details include every row the Home returned.
 When you have seen every page, repeat it with `--mtls-mapping-confirmation` and the
 printed confirmation, and approve it again. If no confirmation is printed, resolve
 the listed links first.
@@ -334,6 +357,12 @@ the listed links first.
 ### Native app handoff
 
 In 0.3 development builds, the native iOS and Android apps can use a certificate selected for the Home's HTTPS origin. Development tests in the iOS simulator and the Android emulator reached a certificate-enforcing gateway over HTTPS, including Socket.IO polling and WebSocket upgrade. Android also passed tests with a personal certificate over explicit CONNECT and Wi-Fi PAC. iOS also follows the system's proxy, proxy script and exceptions, and never goes around a proxy it can't use. That was tested with the iOS simulator's network system, not yet in the app on a network that requires a proxy. SOCKS proxies aren't supported. Enrolled phones, production builds, and managed proxy routes still need separate validation. See [managed phone policy](/self-hosting/organization-policy#managed-phones).
+
+On iPhone, the app verifies that it can reopen an imported certificate before
+replacing the Home's saved certificate. If the import fails, the previous
+certificate stays selected. When the app first loads its device certificate
+settings, it removes recognizable personal imports without a saved Home.
+Organization-managed certificates are kept.
 
 Use **Remove** on the saved Home's device certificate card to clear its certificate association. When signed in, your Action policy controls approval. When signed out, the App asks before removing the certificate.
 
@@ -402,8 +431,9 @@ Account first.
 
 **Disconnect** removes certificate sign-in for the Account on every device.
 Keep another usable sign-in method first. The device certificate can still
-open the gateway. If the Home allows automatic enrollment, presenting that
-certificate again can create a new Account.
+open the gateway. The terminal confirmation explains that signing in with
+the certificate again can create a new Account if the Home allows automatic
+enrollment.
 
 An agent in one of your Sessions can ask for the same three changes. See
 [Account security](/accounts/account-security#review-a-new-sign-in).
@@ -434,6 +464,7 @@ history. See [Account Security](/accounts/account-security#if-you-lose-a-device-
 - Confirm **New accounts** on the Certificate card says **Created at first sign-in**, or that `HAPPIER_FEATURE_AUTH_MTLS__AUTO_PROVISION=1` is set.
 - Confirm your identity mapping is producing a stable id (use `san_email`/`san_upn` when possible).
 - Confirm domain allowlists are not rejecting the cert.
+- On an upgraded 0.3 development Home that already has certificate links, open **Certificate → Recognise people by**. If **Confirm** is shown there, press it and finish the review.
 
 Also confirm that plaintext storage is allowed if you want keyless auto-provisioning:
 

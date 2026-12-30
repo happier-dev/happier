@@ -70,7 +70,7 @@ export function resolveWebDesktopSetupHandoffTarget(params: MachineAddHomeTarget
     const isAlpha = resolvePreferredPublicReleaseRingIdForCurrentApp() === 'alpha';
     const guestCli = params.guestCli;
     if (!isAlpha) {
-        const delivery = readMachineProvisionerHostAvailability({ host: 'browser', guestCli,
+        const delivery = readMachineProvisionerHostAvailability({ host: 'browser', guestCli, personRunsInstaller: true,
             ...MANAGED_GUEST_CLI_REMOTE_PAYLOAD_CAPABILITIES });
         if (!delivery.available && delivery.code === 'guest_cli_identity_unavailable') return {
             kind: 'unavailable', code: delivery.code, reason: params.homeFeatures === 'loading' ? 'home_reading'

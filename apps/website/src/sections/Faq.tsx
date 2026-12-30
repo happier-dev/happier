@@ -1,5 +1,4 @@
 import { RevealText } from '../components/RevealText';
-import { trackFaqOpened } from '../analytics/events';
 import { useSiteData } from '../i18n/siteData';
 import { rich } from '../i18n/rich';
 
@@ -54,18 +53,7 @@ export function Faq() {
                         <details
                             key={item.id}
                             className="faq__item"
-                            /* Now that these start closed this fires on OPEN, which
-                               is the more direct signal than the collapse it used to
-                               record: an entry people open is an entry the page left
-                               them wondering about. `question` carries the literal
-                               text rather than a slug, so the PostHog breakdown is
-                               the keyword report. */
-                            onToggle={(event) =>
-                                trackFaqOpened({
-                                    question: item.q,
-                                    open: (event.currentTarget as HTMLDetailsElement).open,
-                                })
-                            }
+                            data-faq-question=""
                         >
                             <summary className="faq__q" style={{ color: 'var(--fg)' }}>
                                 {/* The question is a heading, not a styled span.

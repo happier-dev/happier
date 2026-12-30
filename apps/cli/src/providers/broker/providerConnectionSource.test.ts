@@ -293,6 +293,7 @@ describe('Provider Connection Team broker source', () => {
   it.each([
     ['ready', null],
     ['changed', null],
+    ['deleted', null],
     ['selection', 'source_selection_unavailable'],
     ['selectionTransport', 'source_currentness_unknown'],
     ['resource', 'resource_not_current'],
@@ -312,7 +313,7 @@ describe('Provider Connection Team broker source', () => {
       .set(contributionKey, { ...contribution, definition: chatDefinition }),
       providerActivationOccurrenceIdsByPluginId: scenario === 'activation' ? new Map<string, string>()
         : registry.providerActivationOccurrenceIdsByPluginId };
-    const settings = accountSettings(chatRegistry);
+    let settings = accountSettings(chatRegistry);
     installBrokerSavedSecretHome(brokerAccountToken, () => settings);
     const source = resourceSource(settings, chatRegistry);
     const application = { agentTargetKey: 'agent:happier.agent.opencode/opencode',
@@ -342,6 +343,15 @@ describe('Provider Connection Team broker source', () => {
       readSourceModelCatalogs: models.readSourceModelCatalogs }))[0];
     if (!catalog) throw new Error('Expected Team source catalog');
     registryUnavailable = scenario === 'selectionTransport';
+    if (scenario === 'deleted') {
+      settings = snapshotFromProviderSettings(ProviderSettingsV1Schema.parse({
+        ...readProviderSettingsForCli(settings).settings,
+        connections: [],
+        accountGrants: [],
+        secretBindingsByConnectionId: {},
+        connectionTombstones: [{ v: 1, id: source.connectionId, contributionKey, lastDisplayName: 'Gateway', deletedAt: 3 }],
+      }));
+    }
     // The share still names the connection as it was before its owner changed it.
     const shared = scenario === 'changed' ? { ...source,
       connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:before') } : source;
@@ -368,7 +378,9 @@ describe('Provider Connection Team broker source', () => {
     try {
       const acquiring = lifetime.acquireSource({ share: plainShare(shared), resourceId: 'team-resource', brokerMachineId: 'machine-a',
         expectedResourceRevision: 4, application, operation, modelId: 'openai/gpt-4.1-mini', sourceRevision: scenario === 'selection' ? 'catalog-r162-stale' : catalog.sourceRevision });
-      if (scenario === 'changed') return await expect(acquiring).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_changed' } });
+      if (scenario === 'changed' || scenario === 'deleted') {
+        return await expect(acquiring).rejects.toMatchObject({ failure: { reasonCode: 'shared_connection_changed' } });
+      }
       const result = await acquiring;
       if (reason) {
         expect(result).toMatchObject({ ok: false, reasonCode: 'resource_unavailable', sourceOpenFailureReason: reason });

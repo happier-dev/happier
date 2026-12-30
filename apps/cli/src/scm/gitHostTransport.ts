@@ -18,6 +18,12 @@ function entries(output: string): Array<readonly [string, string]> {
     });
 }
 
+function refLines(output: string): string[] {
+    const lines = output.split(/\r?\n/);
+    if (lines.at(-1) === '') lines.pop();
+    return lines;
+}
+
 async function trustedHostEntries(output: string, cwd: string, context: HostAgentIsolationLaunchContext | undefined,
     readSource: (canonicalPath: string) => Promise<ReadonlySet<string>>): Promise<Array<readonly [string, string]>> {
     const fields = output.split('\0');
@@ -125,9 +131,12 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         return { success: false, stdout: '', stderr: 'Git transport object storage is unavailable', exitCode: -1 };
     }
     const oid = objectFormat === 'sha256' ? '[0-9a-f]{64}' : '[0-9a-f]{40}';
-    const validRef = new RegExp(`^${oid} refs/[^\\s\\x00-\\x1f]+$`);
-    const referenceLines = refs.stdout.trim().split(/\r?\n/).filter(Boolean);
-    if (!new RegExp(`^${oid}$`).test(head.stdout.trim()) || referenceLines.some(line => !validRef.test(line))) {
+    const refName = 'refs/[^\\x00-\\x20\\x7f]+';
+    const validRef = new RegExp(`^${oid} ${refName}$`);
+    const referenceLines = refLines(refs.stdout);
+    const symbolicReference = symbolicHead.success ? refLines(symbolicHead.stdout).join('\n') : undefined;
+    if (!new RegExp(`^${oid}$`).test(head.stdout.trim()) || referenceLines.some(line => !validRef.test(line))
+        || (symbolicReference !== undefined && !new RegExp(`^${refName}$`).test(symbolicReference))) {
         return { success: false, stdout: '', stderr: 'Git transport references are invalid', exitCode: -1 };
     }
     const directory = createHappierTempDir({ purpose: 'scm-transport' });
@@ -177,8 +186,8 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         await Promise.all([
             writeConfig(viewEntries),
             writeFile(join(directory, 'packed-refs'), `# pack-refs with: sorted\n${referenceLines.join('\n')}\n`, { mode: 0o600 }),
-            writeFile(join(directory, 'HEAD'), symbolicHead.success
-                ? `ref: ${symbolicHead.stdout.trim()}\n` : `${head.stdout.trim()}\n`, { mode: 0o600 }),
+            writeFile(join(directory, 'HEAD'), symbolicReference !== undefined
+                ? `ref: ${symbolicReference}\n` : `${head.stdout.trim()}\n`, { mode: 0o600 }),
         ]);
         let commandIndex = 0;
         const safeOverrides: string[] = [];
@@ -204,7 +213,7 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
         // argument grammars remain at the existing Agent execution boundary.
         if (commandArguments.some(argument => argument.startsWith('--repo=')
             || ['--repo', '--receive-pack', '--exec', '-o', '--push-option'].includes(argument))) return undefined;
-        const currentBranch = symbolicHead.success ? symbolicHead.stdout.trim().replace(/^refs\/heads\//, '') : '';
+        const currentBranch = symbolicReference?.replace(/^refs\/heads\//, '') ?? '';
         const configByKey = new Map<string, string>();
         for (const [name, value] of hostEntries) configByKey.set(name, value);
         for (const [name, value] of repositoryEntries) configByKey.set(name, value);
@@ -264,7 +273,7 @@ export async function runHostGitPush(input: ScmCommandInput, runHost: ScmCommand
                 stdin: undefined, stdinInteraction: undefined, stdoutConsumer: undefined, stdoutFilePath: undefined });
             if (!tracking.success) return { ...result, stderr: `${result.stderr}\nPush succeeded; tracking references unavailable: ${tracking.stderr}` };
             const original = new Map(referenceLines.map(line => [line.slice(line.indexOf(' ') + 1), line.slice(0, line.indexOf(' '))]));
-            const updates = tracking.stdout.trim().split(/\r?\n/).filter(Boolean).flatMap(line => {
+            const updates = refLines(tracking.stdout).flatMap(line => {
                 if (!validRef.test(line)) throw new Error('Git tracking reference is invalid');
                 const separator = line.indexOf(' ');
                 const name = line.slice(separator + 1);

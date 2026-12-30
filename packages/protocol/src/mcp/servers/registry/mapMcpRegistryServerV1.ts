@@ -10,7 +10,8 @@ function preferredRemote(server: McpRegistryServerV1, transport?: McpServerCatal
 /** The catalogue Add flow offers sign-in when its preferred remote asks for no required credential. */
 export function selectMcpRegistryServerAddTransportV1(server: McpRegistryServerV1) {
   const remote = preferredRemote(server);
-  const oauth = remote !== undefined && remote.inputs.every(input => !input.required);
+  const oauth = remote !== undefined && remote.inputs.every(input => !input.required
+    && (input.value === undefined || !Object.values(input.variables ?? {}).some(variable => variable.required)));
   return { selected: selectTransport(server, { oauth }, remote), oauth };
 }
 

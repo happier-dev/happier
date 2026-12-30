@@ -66,6 +66,8 @@ export type FileMenuContext = Readonly<{
     copyLink?: FileMenuRun;
     mentionInComposer?: FileMenuRun;
     saveAsArtifact?: FileMenuRun;
+    /** Sends the version that is open: it is kept as a copy, then the one share window says who gets it. */
+    share?: FileMenuRun;
     download?: FileMenuRun;
     shareFile?: FileMenuRun;
     rename?: FileMenuRun;
@@ -149,6 +151,7 @@ export const FILE_MENU_ITEMS: readonly FileMenuItem[] = [
     item({ id: 'copyLink', group: 'share', titleKey: 'files.pane.menu.copyHappierLink', callback: c => c.copyLink }),
     item({ id: 'mentionInComposer', group: 'share', titleKey: 'entityDragDrop.composer.mentionInComposer', callback: c => c.mentionInComposer }),
     item({ id: 'saveAsArtifact', group: 'share', titleKey: 'files.pane.menu.saveAsArtifact', callback: c => c.saveAsArtifact, requiresMachine: true }),
+    item({ id: 'share', group: 'share', titleKey: 'files.pane.menu.share', callback: c => c.share, requiresContent: true }),
     item({ id: 'download', group: 'share', titleKey: 'files.repositoryTree.actions.download', callback: c => c.download, requiresContent: true }),
     item({ id: 'shareFile', group: 'share', titleKey: 'common.share', callback: c => c.shareFile,
         visible: c => c.platform === 'android', requiresContent: true }),

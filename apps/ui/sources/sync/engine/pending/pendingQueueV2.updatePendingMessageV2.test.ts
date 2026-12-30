@@ -1861,7 +1861,8 @@ describe('pendingQueueV2 updatePendingMessageV2', () => {
             },
         });
 
-        expect(accepted?.sessionMediaMetadata).toEqual({ key: 'happierMedia', envelope });
+        if (!accepted || !('sessionMediaMetadata' in accepted)) throw new Error('Expected accepted Composer media');
+        expect(accepted.sessionMediaMetadata).toEqual({ key: 'happierMedia', envelope });
         expect(readPatchBody()?.content).toMatchObject({
             t: 'plain',
             v: {

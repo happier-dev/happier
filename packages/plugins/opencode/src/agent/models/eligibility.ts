@@ -5,6 +5,7 @@ export type OpenCodeProviderInventory = Readonly<{
   id: string;
   env?: readonly string[];
   models?: Readonly<Record<string, unknown>>;
+  defaultModelId?: string;
   usesChatGptAccount?: true;
 }>;
 

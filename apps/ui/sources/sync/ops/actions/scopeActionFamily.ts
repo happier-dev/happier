@@ -404,6 +404,10 @@ export async function invokeScopeAction(actionId: ScopeActionId, rawInput: unkno
       // Main-page selection is route state: reselecting the active page would clear its nested params.
       // Side companion selection remains an effect because repeated selection may toggle that pane.
       if (columnId !== 'main' || column.activeTab !== update.tab) column.selectTab(update.tab);
+      else if (column.visible !== update.visible) {
+        if (column.toggleAvailable === false) return unavailable('client_control_unavailable');
+        column.setVisible(update.visible);
+      }
     } else {
       // The palette and this Action read one owner fact: a column that is not a panel here is never "ok".
       if (column.toggleAvailable === false) return unavailable('client_control_unavailable');

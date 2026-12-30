@@ -21,7 +21,6 @@ import { BrowserFrameStatusCapsule } from '@/components/browser/frame/BrowserFra
 import { RemoteViewerStage, remoteViewerFillTransform, useRemoteViewerFillsPane, type RemoteViewerStageControls, type RemoteViewerHostActions } from '@/components/stream/RemoteViewerStage';
 import { useRemoteViewerActions } from '@happier-dev/plugin-ui/presentation';
 import { RemoteViewerControlBar, RemoteViewerHandBackScope } from '@/components/stream/RemoteViewerControlBar';
-import { useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { useBrowserSoftKeyboard } from '@/components/browser/streamed/useBrowserSoftKeyboard';
 import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { LiveStreamPlayer } from '@/components/stream/LiveStreamPlayer';
@@ -82,6 +81,16 @@ const stylesheet = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         alignItems: 'center',
         gap: theme.space.s8,
+    },
+    barAccess: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+        flexShrink: 0,
+    },
+    barAccessLabel: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
     },
     barTitle: {
         ...Typography.variant('label', 'semiBold'),
@@ -176,7 +185,7 @@ export type ComputerScreenViewerProps = Readonly<{
     onStopSharing: () => void;
     /** The docked desktop pane's way back to the floating frame, offered only while that frame fits. */
     onFloat?: () => void;
-    /** Phone and narrow panes: the capsule spans the frame in thumb reach. */
+    /** On a phone, in any host: the capsule spans the frame in thumb reach, and the person in control gets the keyboard. */
     compact?: boolean;
     /**
      * `bar` names the window above the picture (the Details pane). `none`: the picture is the
@@ -231,7 +240,7 @@ export function computerCaptureNeedsPermission(props: Pick<ComputerScreenViewerP
  * the person can only watch: the capsule says so once and offers no Take control.
  */
 export function resolveComputerPresenceCapsule(
-    props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle' | 'checking' | 'inputDenied' | 'onTakeControl' | 'onHandBack' | 'onCheckAgain'>,
+    props: Pick<ComputerScreenViewerProps, 'presence' | 'agent' | 'agentActing' | 'access' | 'appName' | 'targetTitle' | 'machineName' | 'checking' | 'inputDenied' | 'onTakeControl' | 'onHandBack' | 'onCheckAgain'>,
 ): Omit<BrowserPresenceCapsuleProps, 'testID' | 'compact' | 'placement'> {
     return {
         presence: props.presence,
@@ -239,6 +248,10 @@ export function resolveComputerPresenceCapsule(
         agentTitle: resolveComputerAgentTitle(props),
         agentNote: props.inputDenied ? t('computerUse.presentation.controlNotAllowed')
             : props.access === 'see' ? t('computerUse.presentation.seeOnly') : undefined,
+        stoppingDetail: props.access === 'see' ? undefined : props.machineName
+            ? t('computerUse.presentation.stoppingDetail', { machine: keepHyphenatedNameTogether(props.machineName) }) : undefined,
+        // Esc is a layer of its own while the agent acts (`useEscapeTakesControl`).
+        takeControlKey: 'Esc',
         checking: props.checking,
         // A see-only share gives the agent no mouse or keyboard, so there is no control to take from it.
         onTakeControl: props.inputDenied || props.access === 'see' ? undefined : props.onTakeControl,
@@ -258,6 +271,8 @@ function ViewerStreamInput(props: Readonly<{
     label: string;
     controls: RemoteViewerStageControls;
     controlling: boolean;
+    /** The viewer's `compact`: a phone has no keys of its own, so the bar offers its keyboard. */
+    phone: boolean;
     onRemoteActionsChange?: (actions: RemoteViewerHostActions | null) => void;
     testID: string;
 }>): React.ReactElement {
@@ -270,7 +285,7 @@ function ViewerStreamInput(props: Readonly<{
     const sequence = React.useRef(0);
     const sendAction = React.useCallback((action: LiveStreamInputGesture) => sendGesture({eventId: `viewer:${Date.now()}:${++sequence.current}`, action}), [sendGesture]);
     const actions = useRemoteViewerActions({enabled: props.controlling, sendGesture: sendAction, clipboardShortcut: props.input.clipboardShortcut});
-    const phone = useSurfaceStateSize() === 'phone';
+    const { phone } = props;
     const keyboard = useBrowserSoftKeyboard({enabled: phone && props.controlling, target: null, manual: true, sendText: actions.sendText, sendKey: actions.sendKey});
     const keyboardActions = React.useMemo(() => phone ? ({available: keyboard.available, focused: keyboard.focused,
         showKeyboard: keyboard.showKeyboard, hideKeyboard: keyboard.hideKeyboard}) : undefined,
@@ -459,6 +474,8 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
     const restView = fillsPane && pageRect && viewport ? remoteViewerFillTransform(viewport, pageRect, pictureSize ?? pageRect) : null;
     const shownRect = restView && pageRect ? { x: pageRect.x * restView.scale + restView.x, y: pageRect.y * restView.scale + restView.y,
         width: pageRect.width * restView.scale, height: pageRect.height * restView.scale } : pageRect;
+    // The shared window is gone, so there is nothing left to control: the card's Choose a window is the one step.
+    const windowClosed = !pictureUp && (surfaceState === 'ended' || recovery?.cause === 'source_lost');
     const [menuOpen, setMenuOpen] = React.useState(false);
     const recordingFailure = props.recording?.failure;
     const recordingFailurePresentation = recordingFailure ? presentActionExecutionFailure(recordingFailure,
@@ -574,7 +591,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                 enabled={Boolean(stream.input && viewport && pageRect && inputOpen)} testID={testID}
                 renderInput={controls => stream.input && viewport && pageRect && inputOpen ? (
                     <ViewerStreamInput input={stream.input} viewport={viewport} content={pageRect} controls={controls}
-                        controlling={props.presence.kind === 'human'} onRemoteActionsChange={props.onRemoteActionsChange}
+                        controlling={props.presence.kind === 'human'} phone={props.compact === true} onRemoteActionsChange={props.onRemoteActionsChange}
                         label={t('computerUse.presentation.inputA11y', {target})} testID={`${testID}-input`} />
                 ) : null}>
             <View
@@ -634,6 +651,15 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                         <SessionViewerMachineMark name={machine} online={props.machineOnline} testID={`${testID}-machine`} />
                     ) : null}
                 </View>
+                {/* What the person allowed, said where the window is named (lab `computer` LV); a phone's bar has no room. */}
+                {props.shared && props.access && !props.compact ? (
+                    <View style={stylesheet.barAccess} testID={`${testID}-access`}>
+                        <Icon name={props.access === 'see' ? 'eye' : 'hand'} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
+                        <Text style={stylesheet.barAccessLabel} numberOfLines={1}>
+                            {t(props.access === 'see' ? 'computerUse.presentation.canSee' : 'computerUse.presentation.canSeeAndUse')}
+                        </Text>
+                    </View>
+                ) : null}
                 {props.shared && props.recording?.recording ? (
                     <BrowserRecordingCapsule recording={props.recording.recording} onStop={props.recording.onStop} testID={`${testID}-recording`} />
                 ) : null}
@@ -715,7 +741,7 @@ function ComputerScreenViewerBody(props: ComputerScreenViewerProps): React.React
                     />
                 ) : null}
             </View>
-            {props.shared && props.chrome !== 'none' && !needsPermission ? (
+            {props.shared && props.chrome !== 'none' && !needsPermission && !windowClosed ? (
                 // Reserve the capsule's own height below the picture and its input controls. A dock
                 // over the picture can cover Escape and the keyboard toggle when the picture fills it.
                 <BrowserPresenceFooter

@@ -16,9 +16,7 @@ import {
 } from '@happier-dev/protocol/sessions/organization/batch';
 
 import { fetchJson } from '../http';
-import { mutateUiE2eLocalSettings } from './localSettingsStorage';
 import { gotoDomContentLoadedWithRetries } from './pageNavigation';
-import { mutateUiE2eScopedAccountSettings } from './scopedAccountSettingsStorage';
 import {
   buildSessionOrganizationImportRequestFromFolderSettings,
   fetchSessionOrganizationSnapshot,
@@ -29,7 +27,6 @@ import {
 } from './sessionOrganization';
 
 export {
-  beginSteppedSessionDrag,
   dragFolderToTarget,
   dragSessionToTarget,
   dragSessionWithGeometryProbe,
@@ -39,7 +36,6 @@ export {
   type DragDispatchResult,
   type DragGeometryProbe,
   type LongTaskSummary,
-  type SteppedSessionDrag,
 } from './sessionFoldersPointerDrag';
 
 export type { SessionFolderSettingsSnapshot, SessionFoldersSetting } from './sessionOrganization';
@@ -63,15 +59,6 @@ type SessionFolderDragSettingsRouteParams = Readonly<{
   token: string;
   serverId: string;
 }>;
-
-export function buildSessionFolderDragLocalSettingsPatch(params: Readonly<{
-  folderSortMode?: 'foldersFirst' | 'mixed';
-}>): Record<string, unknown> {
-  return {
-    sessionListFolderSortModeV1: params.folderSortMode ?? 'mixed',
-    sessionsListStorageTab: 'persisted',
-  };
-}
 
 export function deriveServerIdFromUrl(url: string): string {
   const normalized = url.trim();
@@ -100,10 +87,6 @@ export function sessionOrderKey(serverId: string, sessionId: string): string {
   return `${serverId}:${sessionId}`;
 }
 
-export function folderOrderKey(folderId: string): string {
-  return `folder:${folderId}`;
-}
-
 function readOrderIndex(
   order: Readonly<Record<string, readonly string[] | undefined>>,
   firstKey: string,
@@ -118,56 +101,6 @@ function readOrderIndex(
   return null;
 }
 
-async function ensureSessionFolderViewMode(params: Readonly<{
-  page: Page;
-  folderViewMode: 'tree' | 'off';
-  sessionFoldersV1: SessionFoldersSetting;
-}>): Promise<void> {
-  if (params.folderViewMode !== 'tree') return;
-  const firstFolderId = params.sessionFoldersV1.folders[0]?.id;
-  if (!firstFolderId) return;
-
-  const firstFolderHeader = params.page.getByTestId(`session-folder-header-${firstFolderId}`);
-  const alreadyTree = await firstFolderHeader.waitFor({ state: 'attached', timeout: 2_000 }).then(
-    () => true,
-    () => false,
-  );
-  if (alreadyTree) return;
-
-  await params.page.getByTestId('session-list-ordering-menu-trigger').first().click();
-  const folderViewToggle = params.page.getByTestId('session-folder-view-toggle');
-  await expect(folderViewToggle).toHaveCount(1, { timeout: 60_000 });
-  await folderViewToggle.click();
-  await expect(firstFolderHeader).toHaveCount(1, { timeout: 120_000 });
-}
-
-async function selectSessionListViewMenuItem(page: Page, testId: string): Promise<void> {
-  await page.getByTestId('session-list-ordering-menu-trigger').first().click();
-  const item = page.getByTestId(testId);
-  await expect(item).toHaveCount(1, { timeout: 60_000 });
-  await item.click();
-}
-
-async function ensureSessionFolderDragOrderingPreferences(params: Readonly<{
-  page: Page;
-  folderSortMode: 'foldersFirst' | 'mixed';
-}>): Promise<void> {
-  await selectSessionListViewMenuItem(params.page, 'session-list-ordering-mode-custom');
-  await selectSessionListViewMenuItem(
-    params.page,
-    params.folderSortMode === 'mixed'
-      ? 'session-folder-sort-mode-mixed'
-      : 'session-folder-sort-mode-folders-first',
-  );
-}
-
-async function selectPersistedSessionListStorageTab(page: Page): Promise<void> {
-  const persistedTab = page.getByTestId('sessions-list-storage-tab:persisted');
-  await expect(persistedTab).toHaveCount(1, { timeout: 120_000 });
-  await persistedTab.click();
-  await expect(persistedTab).toHaveAttribute('aria-selected', 'true', { timeout: 60_000 });
-}
-
 export async function setSessionFolderDragSettings(params: Readonly<{
   page: Page;
   baseUrl: string;
@@ -176,8 +109,6 @@ export async function setSessionFolderDragSettings(params: Readonly<{
   serverId: string;
   sessionFoldersV1: SessionFoldersSetting;
   sessionListGroupOrderV1?: Record<string, string[]>;
-  folderViewMode?: 'tree' | 'off';
-  folderSortMode?: 'foldersFirst' | 'mixed';
 }>): Promise<void> {
   await importSessionOrganization({
     baseUrl: params.apiBaseUrl,
@@ -189,34 +120,7 @@ export async function setSessionFolderDragSettings(params: Readonly<{
     }),
   });
 
-  await mutateUiE2eScopedAccountSettings({
-    page: params.page,
-    settingsPatch: {
-      sessionFolderViewModeV1: params.folderViewMode ?? 'tree',
-      sessionListActiveGroupingV1: 'project',
-      sessionListInactiveGroupingV1: 'project',
-      sessionListOrderingModeV1: 'custom',
-    },
-  });
-
-  await mutateUiE2eLocalSettings({
-    page: params.page,
-    settingsPatch: buildSessionFolderDragLocalSettingsPatch({
-      folderSortMode: params.folderSortMode,
-    }),
-  });
-
   await gotoDomContentLoadedWithRetries(params.page, `${params.baseUrl}/?happier_hmr=0`, 120_000);
-  await selectPersistedSessionListStorageTab(params.page);
-  await ensureSessionFolderDragOrderingPreferences({
-    page: params.page,
-    folderSortMode: params.folderSortMode ?? 'mixed',
-  });
-  await ensureSessionFolderViewMode({
-    page: params.page,
-    folderViewMode: params.folderViewMode ?? 'tree',
-    sessionFoldersV1: params.sessionFoldersV1,
-  });
 }
 
 export async function readSessionFolderDragSettings(
@@ -367,15 +271,18 @@ export async function expectOrderMapContainsBefore(params: Readonly<{
   throw new Error(`Expected ${params.firstKey} before ${params.secondKey}; last order map=${JSON.stringify(lastSnapshot?.sessionListGroupOrderV1 ?? null)}`);
 }
 
-export async function expectOrderMapStartsWith(params: Readonly<{
+/** Folders keep their order in their own records, never in the Session order. */
+export async function expectFolderBeforeSibling(params: Readonly<{
   baseUrl: string;
   token: string;
   serverId: string;
-  firstKey: string;
+  firstFolderId: string;
+  secondFolderId: string;
 }>): Promise<void> {
   await expect.poll(async () => {
-    const snapshot = await readSessionFolderDragSettings(params);
-    return Object.values(snapshot.sessionListGroupOrderV1)
-      .some((keys) => Array.isArray(keys) && keys[0] === params.firstKey);
+    const { folders } = (await readSessionFolderDragSettings(params)).sessionFoldersV1;
+    const first = folders.find((folder) => folder.id === params.firstFolderId);
+    const second = folders.find((folder) => folder.id === params.secondFolderId);
+    return Boolean(first?.sortKey && second?.sortKey && first.parentId === second.parentId && first.sortKey < second.sortKey);
   }, { timeout: 60_000 }).toBe(true);
 }

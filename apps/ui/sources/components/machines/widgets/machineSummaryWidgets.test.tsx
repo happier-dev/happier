@@ -788,6 +788,41 @@ describe('Vitals widget (lab rw V, VS)', () => {
     }
   });
 
+  it('stops advertising Live and skips Retry for retained samples when Monitoring is Off', async () => {
+    const { MachineResourcesPolicyV1Schema } = await import('@happier-dev/protocol/machines/resources/machineResourcesPolicyV1');
+    const serverId = getActiveServerSnapshot().serverId;
+    const now = Date.now();
+    const machines = ['off', 'monitored'].map(id => createMachineFixture({
+      id, active: true, activeAt: now, daemonState: { resources },
+    }));
+    const scope = { serverId, accountId: 'owner' };
+    await publishMachineInventoryForTest(scope, machines);
+    const keys = machines.map(({ id }) => ({ serverId, machineId: id }));
+    const [off, monitored] = keys.map(key => ({ ...key, expectedAccountId: 'owner', view: 'summary' as const }));
+    boundary.rpc.mockResolvedValue({
+      state: 'reporting', sample: sample(now), series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
+      attention: { level: 'calm', reasons: [] },
+    });
+    await machineResourceStore.read(off!);
+    const onlyKey = keys.slice(0, 1);
+    const onlyOff = await renderHook(() => useMachineSummaryFreshnessFacts(onlyKey, 'page'));
+    expect(onlyOff.getCurrent().map(fact => fact.testID)).toEqual(['page.live']);
+    const machine = storage.getState().machineRecordsByServerId[serverId]!['off']!;
+    await act(async () => storage.getState().applyMachines([{ ...machine, metadataVersion: machine.metadataVersion + 1,
+      metadata: { ...machine.metadata!,
+        resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: 'off' } }),
+      },
+    }], false, { sourceServerId: serverId, sourceAccountId: 'owner' }));
+    expect.soft(onlyOff.getCurrent()).toEqual([]);
+    boundary.rpc.mockRejectedValue(new Error('transport unavailable'));
+    await machineResourceStore.retry(off!);
+    await machineResourceStore.retry(monitored!);
+    const fleet = await renderHook(() => useMachineSummaryFreshnessFacts(keys, 'page'));
+    boundary.rpc.mockClear();
+    await act(async () => { fleet.getCurrent().find(fact => fact.key === 'retry')!.onPress!(); });
+    await vi.waitFor(() => expect(boundary.rpc.mock.calls.map(([call]) => call.machineId)).toEqual(['monitored']));
+  });
+
   it('keeps Counts when only a released summary ages and offers Retry when the demanded summary stops', async () => {
     const serverId = getActiveServerSnapshot().serverId;
     const sampledAt = Date.now();

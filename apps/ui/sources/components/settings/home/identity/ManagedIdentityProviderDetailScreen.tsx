@@ -4,6 +4,7 @@ import type { IdentityConnectionTestDiagnosticsV1 } from '@happier-dev/protocol/
 
 import { IdentityTestDiagnosticsGroup } from '@/components/settings/identity/IdentityTestDiagnosticsGroup';
 import { HOME_IDENTITY_PROVIDER_SETTINGS } from '@/components/settings/identity/identitySettings';
+import { identityProviderKindLabel } from '@/components/settings/teams/identity/identityAdministrationPresentation';
 import { SettingAnchor, SettingSection } from '@/components/settings/shell/SettingRow';
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
@@ -338,7 +339,7 @@ const DetailContent = React.memo(function DetailContent(props: Readonly<{
                             key={consumer.binding.id}
                             testID={`identity-provider-team-consumer:${consumer.binding.id}`}
                             title={consumer.team.name}
-                            subtitle={t('identityAdministration.githubFacetSignIn')}
+                            subtitle={identityProviderKindLabel(provider.kind)}
                             detail={signInConnectionStatusLabel(consumer.binding.enabled ? 'active' : 'disabled')}
                             showChevron={false}
                         />

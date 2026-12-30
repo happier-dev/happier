@@ -59,6 +59,22 @@ function inventoryEntry(overrides: Partial<NormalizedLocalServiceInventoryEntry>
 
 
 describe('buildLocalServiceLauncherSnapshot', () => {
+    it('offers an independently running loopback listener in its project launcher', () => {
+        const ledger = inventoryEntry({
+            port: 43733,
+            endpoint: undefined,
+            presentation: undefined,
+            classification: { confidence: 'medium', signals: [] },
+            processOwnershipConfidence: 'low',
+            provenance: { workspace: { id: 'ledger', path: '/repo/ledger', association: 'cwd_containment' } },
+        });
+        const input = { machineId: 'machine-a', updatedAt: 1, runTargets: [], previewResources: [], inventoryEntries: [ledger] };
+
+        expect(buildLocalServiceLauncherSnapshot({ ...input, workspaceScopePaths: ['/repo/ledger'] }).targets)
+            .toMatchObject([{ source: 'inventory_entry', state: 'available', subtitle: '127.0.0.1:43733' }]);
+        expect(buildLocalServiceLauncherSnapshot({ ...input, workspaceScopePaths: ['/repo/ledger-other'] }).targets).toEqual([]);
+        expect(buildLocalServiceLauncherSnapshot(input).targets).toEqual([]);
+    });
     it.each([
         { kind: 'short', command: 'python -m http.server 5173', expected: 'python -m http.server 5173' },
         { kind: 'clipped Unicode', command: `printf '${'x'.repeat(LOCAL_SERVICE_LAUNCH_TARGET_COMMAND_PREVIEW_MAX_LENGTH - 10)}😀more text'`,
@@ -434,7 +450,7 @@ describe('buildLocalServiceLauncherSnapshot', () => {
         expect(ipv6.targets[0]?.actions).toEqual(['register_preview']);
     });
 
-    it('does not mint an open target for a non-loopback (LAN) listening entry', () => {
+    it('does not offer preview registration for a non-loopback (LAN) listening entry', () => {
         const snapshot = buildLocalServiceLauncherSnapshot({
             machineId: 'machine-a',
             updatedAt: 3_000,
@@ -446,9 +462,8 @@ describe('buildLocalServiceLauncherSnapshot', () => {
             })],
             previewResources: [],
         });
-        const target = snapshot.targets[0];
-        expect(target?.actions).toEqual(['register_preview']);
-        expect(target).not.toHaveProperty('browserTarget');
+        expect(snapshot.targets[0]).toMatchObject({ id: 'inventory:inventory-lan', state: 'available', actions: [] });
+        expect(snapshot.targets[0]).not.toHaveProperty('browserTarget');
     });
 
 

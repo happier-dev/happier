@@ -25,10 +25,7 @@ type PublishedSteerReason = 'unsafe_window' | 'user_terminal_draft' | 'turn_sett
  *   turn-truth owner, no second turn-state source;
  * - publishes changed states immediately and de-duplicates identical observations;
  * - stamps `inFlightSteerStateAt` so the UI can ignore stale snapshots;
- * - when `inFlightConfigApplySupported` is enabled (lane Q: the TUI runtime-control gate is ON),
- *   publishes that STATIC capability immediately at creation — the UI's "Apply & steer now" gate
- *   is fail-closed on this bit, so it must land before the first steer snapshot — and folds it
- *   into every later capability write so concurrent agent-state writers cannot clobber it.
+ * - includes the runtime's configuration-apply support in every snapshot.
  */
 export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
   publishStatus: AgentSessionRuntimeContext['session']['services']['activeInput']['publishStatus'];
@@ -45,11 +42,13 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
   const nowMs = opts.nowMs ?? Date.now;
   const configApplySupported = opts.inFlightConfigApplySupported === true;
 
-  function publishStatus(status: Parameters<typeof opts.publishStatus>[0]): void {
+  function publishStatus(status: Parameters<typeof opts.publishStatus>[0]): boolean {
     try {
       opts.publishStatus(status);
+      return true;
     } catch (error) {
       opts.logger.debug('[ClaudeUnifiedTerminal] steer capability publish failed (non-fatal)', { error });
+      return false;
     }
   }
 
@@ -74,24 +73,19 @@ export function createClaudeUnifiedSteerCapabilityPublisher(opts: Readonly<{
     const terminalComposerDraftPresent = snapshot.reason === 'user_terminal_draft';
     const key = `${snapshot.available}:${reason ?? ''}:${terminalComposerDraftPresent}`;
     if (key === lastPublishedKey) return;
-    lastPublishedKey = key;
-    lastPublishAtMs = nowMs();
-    publishStatus({
+    const stateUpdatedAtMs = nowMs();
+    if (!publishStatus({
       steerAvailable: snapshot.available,
       steerUnavailableReason: reason,
-      stateUpdatedAtMs: lastPublishAtMs,
+      stateUpdatedAtMs,
       terminalComposerDraftPresent,
       terminalComposerClearSupported: true,
       inFlightConfigurationApplySupported: configApplySupported,
       pendingInputInterruptAndRunLocalId,
       pendingInputInterruptAndRunStateAt,
-    });
-  }
-
-  // The UI can learn the static capability before the first native observation.
-  // Retain that publication so an identical first observation keeps its timestamp.
-  if (configApplySupported) {
-    write(lastAvailability, 'turn_settling');
+    })) return;
+    lastPublishedKey = key;
+    lastPublishAtMs = stateUpdatedAtMs;
   }
 
   return {

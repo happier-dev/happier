@@ -26,6 +26,8 @@ export function buildStackTauriExportEnv({ baseEnv, tauriServerUrl } = {}) {
   env.EXPO_PUBLIC_DEBUG = '0';
   env.EXPO_PUBLIC_HAPPY_SERVER_CONTEXT = 'stack';
 
+  env.HAPPIER_UI_TAURI_EXPORT = '1';
+
   // In Tauri, window.location.origin is a tauri:// origin, so hardcode the API base.
   env.EXPO_PUBLIC_HAPPIER_SERVER_URL = String(tauriServerUrl || '').trim();
   env.EXPO_PUBLIC_HAPPY_SERVER_URL = env.EXPO_PUBLIC_HAPPIER_SERVER_URL;

@@ -10,6 +10,7 @@ import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { MachineLiveStreamRelayCapsV1Schema } from '@happier-dev/protocol/machines/peer/mediation/stream/v1';
 import { serveAccountHomes, installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchHttpBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -256,8 +257,11 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
         const localId = send.localId ?? `action-request:${requestId}`;
         sessionSends.push({ ...send, localId });
         if (conversationModeState.current === 'direct_session') directSendEntered.resolve();
-        return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
+        const admission = SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId });
+        if (send.reply === 'wait') return { ok: false, errorCode: 'session_reply_timeout', error: 'session_reply_timeout', details: { admission } };
+        return admission;
       },
+      failure: outcome => ActionExecuteFailureSchema.safeParse(outcome).data ?? null,
     });
     const sessionSendSchemaHttp = await createExternalActionAccountHttpBoundary({ ...voiceHome,
       machineId: 'machine-1', actionId: 'action.spec.get', tokenEpoch: 0,
@@ -286,6 +290,12 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       // This Home has no target Session: do not serve the active Home's seed
       // through another Home's real scoped fetch.
       if (request.home === 'other') return undefined;
+      const machine = { ...actionHttp[0]!.machine, operationProtocolCapabilitiesRevision: 1,
+        operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+      if (request.path === '/v1/machines/read-batch' && request.method === 'POST') return createMachineReadBatchResponseFixture(
+        request.body, id => id === machine.id ? machine : null);
+      if (request.path === '/v1/machines') return Response.json([machine]);
+      if (request.path === '/v1/machines/machine-1') return Response.json({ machine });
       for (const boundary of actionHttp) {
         const response = await boundary.handle(request.url, { method: request.method, headers: request.headers,
           ...(request.body !== undefined ? { body: JSON.stringify(request.body) } : {}) });
@@ -305,11 +315,6 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
           return Response.json({ status: 'updated', revision: ++webhookRevision, cursor: webhookRevision });
         }
       }
-      const machine = actionHttp[0]!.machine;
-      if (request.path === '/v1/machines/read-batch' && request.method === 'POST') return createMachineReadBatchResponseFixture(
-        request.body, id => id === machine.id ? machine : null);
-      if (request.path === '/v1/machines') return Response.json([machine]);
-      if (request.path === '/v1/machines/machine-1') return Response.json({ machine });
       if (/^\/v2\/sessions\/[^/]+\/pending$/.test(request.path)) {
         if (request.method !== 'POST') return Response.json({ pending: [], discarded: [], pendingVersion: 0 });
         const body = request.body;
@@ -882,11 +887,93 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     expect(pendingRecords()).toHaveLength(1);
   });
 
+  it('says one queue receipt and answers the question in the same Local turn', async () => {
+    const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
+    const settings = buildAccountSettings();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    const spokenSettings = { ...settings, voice: { ...settings.voice, providers: { ...settings.voice.providers,
+      local_conversation: { schemaVersion: 1, config: { ...config, tts: { autoSpeakReplies: true, provider: 'device' } } },
+    } } };
+    speech.speak.mockReset();
+    speech.speak.mockImplementation((_text, options) => { options.onStart?.(); options.onDone?.(); });
+    turnReplies = (index, message) => {
+      if (index === 0) return { assistantText: 'I will send that now.', actions: [
+        { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'check ticket 966' } },
+      ] };
+      expect(parseVoiceToolResultsFollowUp(message)).toMatchObject({
+        toolResults: [{ t: 'sendSessionMessage', result: { ok: true, status: 'accepted' } }],
+      });
+      return { assistantText: 'Two plus two is four.', actions: [] };
+    };
+
+    await sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings: spokenSettings,
+      userText: 'Send check ticket 966 to this Session, and tell me what two plus two is.',
+      playbackController: createVoicePlaybackController(),
+      voiceAgentSessions,
+    });
+
+    expect(sessionSends).toMatchObject([{ sessionId: 's1', message: 'check ticket 966' }]);
+    expect(speech.speak.mock.calls.map(call => call[0])).toEqual([expect.stringMatching(/^Message queued\b/), 'Two plus two is four.']);
+    expectNoSyntheticTranscript();
+  });
+
+  it.each(['Local', 'direct service'] as const)('reports an admitted send with a pending reply through %s', async via => {
+    const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
+    const { t } = await import('@/text');
+    const serverId = account.homes.voice!.id;
+    const target = createSessionFixture({ ...storage.getState().sessions.s1, id: 's-harbour',
+      metadata: { ...storage.getState().sessions.s1!.metadata!, summary: { text: 'Harbour', updatedAt: 1 } } });
+    storage.getState().applySessions([target]);
+    sessionMetadata.replaceSession(target.id);
+    const input = { sessionTitle: 'Harbour', message: 'What failed?', reply: 'wait' as const };
+    const pending = `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+    const failure = { ok: false, errorCode: 'session_reply_timeout', details: { admission: { status: 'accepted' } } };
+
+    if (via === 'direct service') {
+      const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+      const { resolveVoiceToolResultHumanSummary } = await import('@/voice/context/resolveVoiceToolResultHumanSummary');
+      const tools = createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: serverId,
+        currentSessionAddress: { sessionId: 's1', serverId } });
+      const result = JSON.parse(await tools.sendSessionMessage(input, { effectId: 'harbour-send' }));
+      expect(result, JSON.stringify(result)).toMatchObject(failure);
+      expect(sessionSends).toMatchObject([{ sessionId: target.id, message: input.message, reply: 'wait' }]);
+      expect(resolveVoiceToolResultHumanSummary({ toolName: 'sendSessionMessage', toolInput: input, toolResult: result,
+        shareFilePaths: false, shareSessionSummary: true })).toBe(pending);
+      return;
+    }
+
+    const settings = buildAccountSettings();
+    const config = readLocalConversationVoiceSettings(settings.voice);
+    const spokenSettings = { ...settings, voice: { ...settings.voice, providers: { ...settings.voice.providers,
+      local_conversation: { schemaVersion: 1, config: { ...config, tts: { autoSpeakReplies: true, provider: 'device' } } },
+    } } };
+    speech.speak.mockReset();
+    speech.speak.mockImplementation((_text, options) => { options.onStart?.(); options.onDone?.(); });
+    turnReplies = (index, message) => {
+      if (index === 0) return { assistantText: 'I’ll ask Harbour.', actions: [{ t: 'sendSessionMessage', args: input }] };
+      expect(parseVoiceToolResultsFollowUp(message)).toMatchObject({ toolResults: [{ t: 'sendSessionMessage', result: failure }] });
+      return { assistantText: 'Two plus two is four.', actions: [] };
+    };
+
+    await sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID, settings: spokenSettings,
+      userText: 'Ask Harbour what failed, and tell me what two plus two is.',
+      playbackController: createVoicePlaybackController(), voiceAgentSessions,
+    });
+
+    expect(sessionSends).toMatchObject([{ sessionId: target.id, message: input.message, reply: 'wait' }]);
+    expect(speech.speak.mock.calls.map(call => call[0])).toEqual([
+      t('voiceSurface.sessionReplyAwaited', { title: 'Harbour' }), pending, 'Two plus two is four.',
+    ]);
+  });
+
   it('normalizes sendSessionMessage preambles without creating synthetic tool transcript rows', async () => {
     const { sendVoiceTextTurn } = await loadSendVoiceTextTurnWithProductionBinding();
 
     turnReplies = index => index === 0
-      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { message: 'hello' } }] }
+      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'hello' } }] }
       : { assistantText: 'Done.', actions: [] };
 
     await sendVoiceTextTurn({
@@ -930,7 +1017,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       });
       const result = await handlers.action_execute!({
         actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
-        input: { sessionId: 's1', message: 'hello' },
+        input: { sessionTitle: null, message: 'hello' },
       }, { serverId, effectId: 'voice-send', ...(turnOrigin ? { turnOrigin } : {}),
         // The App sends by itself only while it goes on with what the person asked.
         ...(turnOrigin === 'synthetic' ? { personTurnSeq: 1 } : {}) });
@@ -950,7 +1037,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     const { voiceTextTurnPendingPort } = await import('@/voice/binding/sendVoiceSessionComposerText');
     turnReplies = index => index === 9
       ? { assistantText: 'The requested messages were sent.', actions: [] }
-      : { assistantText: 'Round ' + (index + 1), actions: [{ t: 'sendSessionMessage', args: { message: 'hello-' + (index + 1) } }] };
+      : { assistantText: 'Round ' + (index + 1), actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'hello-' + (index + 1) } }] };
 
     const admitted = await voiceTextTurnPendingPort.enqueuePendingMessage({
       conversationSessionId: 'carrier-s1', text: 'keep sending', localId: 'bounded-tool-input',
@@ -990,7 +1077,7 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
     });
 
     turnReplies = index => index === 0
-      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { message: 'hello on Home B' } }] }
+      ? { assistantText: 'I will send that now.', actions: [{ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'hello on Home B' } }] }
       : { assistantText: 'Done.', actions: [] };
 
     await sendVoiceTextTurn({

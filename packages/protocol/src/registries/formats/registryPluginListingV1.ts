@@ -1,5 +1,5 @@
 import { MarketplaceIndexSourceSnapshotV1Schema, type MarketplaceIndexEntryV1, type MarketplaceIndexSourceSnapshotV1 } from '../../marketplace/marketplaceIndexV1.js';
-import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '../../marketplace/marketplaceSourceRegistryV1.js';
+import { DEFAULT_CURATED_MARKETPLACE_SOURCE_URL } from '../../marketplace/catalogSourceIdentityV1.js';
 import type { RegistryKindV1, RegistrySourceV1 } from '../registrySourcesV1.js';
 import type { RegistryItemSummaryV1, RegistryItemV1, RegistryPluginListingSummaryV1 } from '../registryItemsV1.js';
 

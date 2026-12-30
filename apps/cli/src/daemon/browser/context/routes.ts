@@ -42,7 +42,7 @@ export type BrowserContextAccessTarget = Readonly<{
 }>;
 
 export type BrowserContextRoutes = Readonly<{
-  dispatch(actionId: RuntimeActionIdV1, input: unknown): Promise<BrowserContextRouteResult>;
+  dispatch(actionId: RuntimeActionIdV1, input: unknown, scope?: BrowserContextCaptureScope): Promise<BrowserContextRouteResult>;
   /** Resolve the real saved item, including one a capture would replace. */
   resolveAccessTargets?(actionId: RuntimeActionIdV1, input: unknown): readonly BrowserContextAccessTarget[];
   /**
@@ -100,6 +100,7 @@ type ParsedContextInput = Readonly<{
   contextId: string;
   annotationId?: string;
   includeDesignStyles?: boolean;
+  wholePage?: boolean;
 }>;
 
 function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedContextInput | null {
@@ -126,6 +127,7 @@ function parseContextInput(actionId: RuntimeActionIdV1, input: unknown): ParsedC
     contextId,
     ...(annotationId ? { annotationId } : {}),
     ...(typeof data.includeDesignStyles === 'boolean' ? { includeDesignStyles: data.includeDesignStyles } : {}),
+    ...(typeof data.wholePage === 'boolean' ? { wholePage: data.wholePage } : {}),
   };
 }
 
@@ -211,7 +213,7 @@ export function createBrowserContextRoutes(input: Readonly<{
         existingProfile: { adapterKind: item.sourceAdapterKind, ...(source.profileId ? { profileId: source.profileId } : {}) } });
       return targets;
     },
-    async dispatch(actionId, rawInput) {
+    async dispatch(actionId, rawInput, scope) {
       const parsed = parseContextInput(actionId, rawInput);
       if (!parsed) return invalidParameters;
       const previousItem = store.item(parsed.contextId);
@@ -273,7 +275,10 @@ export function createBrowserContextRoutes(input: Readonly<{
         case 'screenshot':
           return mapCaptureResult(await service.captureScreenshot({
             ...captureRequest,
+            ...(scope?.signal ? { signal: scope.signal } : {}),
+            ...(scope?.deadlineMs !== undefined ? { deadlineMs: scope.deadlineMs } : {}),
             ...(parsed.includeDesignStyles === undefined ? {} : { includeDesignStyles: parsed.includeDesignStyles }),
+            ...(parsed.wholePage === undefined ? {} : { wholePage: parsed.wholePage }),
           }), { record, requireCapture: true });
         case 'selectedElement':
           return mapCaptureResult(await service.captureSelectedElement(captureRequest), { record });

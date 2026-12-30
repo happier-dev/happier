@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
-import { renderHook, renderScreen, flushHookEffects } from '@/dev/testkit';
+import { installBrowserClipboardBoundary, renderHook, renderScreen, flushHookEffects } from '@/dev/testkit';
 
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { holdNativeConfirmation } from '@/dev/testkit/harness/nativeConfirmation';
@@ -187,6 +187,114 @@ describe('UI clipboard Action', () => {
       expect(clipboard.mock.calls).toEqual([[control === 'embed' ? `HAPPIER_EMBED_KEY=${value}` : value]]);
       if (control === 'embed') expect(acknowledged).toHaveBeenCalledOnce();
     } finally { await screen.unmount(); }
+  });
+
+  it('confirms an invitation link copied by the browser fallback, then clears the tick and reports a refused write', async () => {
+    const { createElement } = await import('react');
+    const { TeamLinkDelivery } = await import('@/components/settings/teams/TeamLinkDelivery');
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const previous = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
+    try {
+      const url = 'https://example.test/team/join';
+      const screen = await renderScreen(createElement(TeamLinkDelivery, { url, testIDPrefix: 'invitation', presentation: 'sheet',
+        copyLabel: 'Copy link', shareLabel: 'Share link', qrAccessibilityLabel: 'Invitation link QR' }));
+      const writeText = vi.fn<(text: string) => Promise<void>>().mockRejectedValue(new DOMException('', 'NotAllowedError'));
+      const browser = installBrowserClipboardBoundary(writeText, true);
+      // The pending web button also publishes its spinner styles in the document.
+      Object.assign(document, { getElementById: () => null, head: { appendChild: vi.fn() } });
+
+      await screen.pressByTestIdAsync('invitation-copy-link');
+      expect(writeText).toHaveBeenLastCalledWith(url);
+      expect(browser.textField.value).toBe(url);
+      expect(screen.findAllByType(Icon).some(icon => icon.props.name === 'check')).toBe(true);
+      expect(alert).not.toHaveBeenCalled();
+
+      browser.execCommand.mockReturnValue(false);
+      await screen.pressByTestIdAsync('invitation-copy-link');
+      expect(screen.findAllByType(Icon).some(icon => icon.props.name === 'check')).toBe(false);
+      expect(alert).toHaveBeenCalledExactlyOnceWith(t('common.error'), t('items.failedToCopyToClipboard'), expect.any(Array));
+    } finally {
+      alert.mockRestore();
+      Object.defineProperty(Platform, 'OS', previous);
+    }
+  });
+
+  it('waits quietly for native copy approval before confirming the link was copied', async () => {
+    const serverId = await homes.addHome({ name: 'Link copy', serverUrl: 'https://link-copy.test', accountId: 'alice' });
+    await homes.requireUiApproval(serverId, 'clipboard.write');
+    clipboard.mockResolvedValue(true);
+    const { createElement } = await import('react');
+    const { CopyValueField } = await import('@/components/ui/copy/CopyValueField');
+    const { Icon } = await import('@/components/ui/icons/Icon');
+    const { Modal } = await import('@/modal');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const approval = holdNativeConfirmation();
+    const url = 'https://example.test/team/join';
+    const screen = await renderScreen(createElement(CopyValueField, { value: url, accessibilityLabel: 'Invitation link',
+      testID: 'invitation', scope: { serverId, accountId: 'alice' } }));
+    try {
+      await screen.pressByTestIdAsync('invitation:copy');
+      await waitForHomeGovernance(() => expect(approval.presented).toHaveLength(1));
+      expect(clipboard).not.toHaveBeenCalled();
+      expect(screen.findAllByType(Icon).some(icon => icon.props.name === 'check')).toBe(false);
+      expect(alert).not.toHaveBeenCalled();
+
+      approval.settle(true);
+      await waitForHomeGovernance(() => {
+        expect(clipboard.mock.calls).toEqual([[url]]);
+        expect(screen.findAllByType(Icon).some(icon => icon.props.name === 'check')).toBe(true);
+      });
+      expect(alert).not.toHaveBeenCalled();
+    } finally {
+      approval.settle(false);
+      alert.mockRestore();
+    }
+  });
+
+  it.each([false, true])('reports a webhook clipboard effect only when native approval was granted (%s)', async approved => {
+    const serverId = await homes.addHome({ name: 'Webhook copy', serverUrl: 'https://webhook-copy.test', accountId: 'alice' });
+    await homes.requireUiApproval(serverId, 'clipboard.write');
+    clipboard.mockResolvedValue(false);
+    const { useCopyWebhookUrl } = await import('@/components/settings/plugins/webhooks/useCopyWebhookUrl');
+    const { Modal } = await import('@/modal');
+    const { t } = await import('@/text');
+    const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const alert = vi.spyOn(Modal, 'alertAsync').mockResolvedValue(undefined);
+    const approval = holdNativeConfirmation();
+    const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
+    const publicUrl = 'https://example.test/v1/plugins/webhooks/opaque';
+    const executeAction = vi.fn(async () => ({
+      webhookEndpointId, publicUrl, revision: 1, sourceInstanceId: 'source-1',
+      routing: 'accountEndpoint', readiness: 'ready', createdAt: 1,
+      contribution: { pluginId: 'happier.channel.email', localId: 'resend-inbound' },
+      targetMaterialization: { machineId: 'machine-1', materializationId: 'materialization-1', pluginId: 'happier.channel.email' },
+    }));
+    const hook = await renderHook(() => useCopyWebhookUrl({ serverId, accountId: 'alice' }, executeAction));
+    try {
+      let copying: Promise<void> | undefined;
+      await act(async () => { copying = hook.getCurrent().copy(webhookEndpointId); });
+      await waitForHomeGovernance(() => expect(approval.presented).toHaveLength(1));
+      expect(executeAction).toHaveBeenCalledWith('plugin.webhook.endpoint.read', { webhookEndpointId });
+      expect(clipboard).not.toHaveBeenCalled();
+
+      await act(async () => { approval.settle(approved); await copying; });
+      expect(hook.getCurrent().copied).toBe(false);
+      if (approved) {
+        expect(clipboard).toHaveBeenCalledExactlyOnceWith(publicUrl);
+        expect(alert).toHaveBeenCalledExactlyOnceWith(t('common.error'), t('items.failedToCopyToClipboard'));
+      } else {
+        expect(clipboard).not.toHaveBeenCalled();
+        expect(alert).not.toHaveBeenCalled();
+      }
+    } finally {
+      approval.settle(false);
+      alert.mockRestore();
+    }
   });
 
   it('honors clipboard Action admission when copying the current code selection', async () => {

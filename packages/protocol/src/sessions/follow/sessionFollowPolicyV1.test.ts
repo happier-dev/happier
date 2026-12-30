@@ -76,10 +76,13 @@ describe('Follow policy receiver projections', () => {
     expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence,
       followEvent: { kind: 'needs_you', type: 'blocked', mode: 'continue', handling: 'manager' },
     }).success).toBe(true);
-    for (const followEvent of [{ kind: 'finished' },
-      { kind: 'needs_you', type: 'decision', managerSessionId: 'private' }]) {
-      expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence, followEvent }).success).toBe(false);
-    }
+    expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence,
+      followEvent: { kind: 'finished' } }).success).toBe(false);
+    // An intent this Home can't read is left out, never the request.
+    const unreadable = SessionUserActionRequiredOccurrenceV1Schema.parse({ ...occurrence,
+      followEvent: { kind: 'needs_you', type: 'decision', managerSessionId: 'private' } });
+    expect(unreadable).toMatchObject(occurrence);
+    expect(unreadable.followEvent).toBeUndefined();
     expect(SessionUserActionRequiredOccurrenceV1Schema.safeParse({ ...occurrence, requestKind: 'permission',
       followEvent: { kind: 'needs_you', type: 'blocked' },
     }).success).toBe(false);
@@ -137,6 +140,27 @@ describe('Follow policy receiver projections', () => {
     }
   });
 
+  it('wakes the waiting starter on reports and leaves observers and Quiet on next turn', () => {
+    const report = { event: { kind: 'update_posted' } } as const;
+    const important = { ...report, policies: [{ preset: 'important' }] } as const;
+    expect(resolveFollowDeliveryV1({ ...important, ownWorker: true }).session).toEqual({ nextTurn: false, wake: true });
+    expect(resolveFollowDeliveryV1(important).session).toEqual({ nextTurn: true, wake: false });
+    expect(resolveFollowDeliveryV1({ ...report, policies: [{ preset: 'quiet' }], ownWorker: true }).session)
+      .toEqual({ nextTurn: true, wake: false });
+  });
+
+  it('keeps a muted starter’s reports quiet without suppressing their finish, failure or ask', () => {
+    const selection = { policies: [{ preset: 'everything' }], muted: true, ownWorker: true } as const;
+    const report = { kind: 'update_posted' } as const;
+    expect(resolveFollowDeliveryV1({ ...selection, event: report }).session).toEqual({ nextTurn: true, wake: false });
+    expect(resolveFollowDeliveryV1({ ...selection, ownWorker: false, event: report }).session)
+      .toEqual({ nextTurn: false, wake: false });
+    for (const event of [{ kind: 'finished' }, { kind: 'failed_or_stopped' },
+      { kind: 'needs_you', type: 'decision' }] as const) {
+      expect(resolveFollowDeliveryV1({ ...selection, event }).session).toEqual({ nextTurn: false, wake: true });
+    }
+  });
+
   it('unions matching routes by event, with additive Voice and no quiet veto', () => {
     const policies: FollowPolicyV1[] = [
       { preset: 'quiet' },
@@ -163,6 +187,23 @@ describe('Follow policy receiver projections', () => {
     expect(resolveFollowDeliveryV1({ policies: [custom], event: { kind: 'needs_you', type: 'approval', mode: 'continue' } }).interrupt).toBe(true);
     expect(resolveFollowDeliveryV1({ policies: [{ preset: 'important' }], event: { kind: 'needs_you', type: 'decision', mode: 'continue' } }))
       .toMatchObject({ person: { inbox: true, push: false }, session: { nextTurn: true, wake: false } });
+  });
+
+  it('keeps the existing Quiet helper-idle and Important question-mode routes', () => {
+    const route = (policy: FollowPolicyV1, event: FollowEventV1) =>
+      resolveFollowDeliveryV1({ policies: [FollowPolicyV1Schema.parse(policy)], event, ownWorker: true }).session;
+    const helperIdle = { kind: 'helper_quiet' } as const;
+    expect(route({ preset: 'quiet' }, helperIdle)).toEqual({ nextTurn: true, wake: false });
+    expect(route({ preset: 'custom', events: {} }, helperIdle)).toEqual({ nextTurn: false, wake: true });
+
+    const blocking = { kind: 'needs_you', type: 'decision', mode: 'wait' } as const;
+    const nonblocking = { ...blocking, mode: 'continue' } as const;
+    expect(route({ preset: 'important' }, blocking)).toEqual({ nextTurn: false, wake: true });
+    expect(route({ preset: 'important' }, nonblocking)).toEqual({ nextTurn: true, wake: false });
+    for (const delivery of ['off', 'quiet', 'interrupt'] as const) {
+      const policy: FollowPolicyV1 = { preset: 'custom', events: { needs_you: { decision: { delivery } } } };
+      expect(route(policy, blocking)).toEqual(route(policy, nonblocking));
+    }
   });
 
   it('keeps manager-handled requests visible and quiet for the person, with delivery to the manager', () => {

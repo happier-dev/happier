@@ -1,4 +1,9 @@
 import * as React from 'react';
+import { resolveComposerAttachmentCatalogRowDescriptor } from '@/components/sessions/composer/composerAttachmentProjection';
+import { executeWorkspaceUiAction, openWorkspaceHrefOrElse } from '@/components/appShell/workspace/workspaceActionRuntime';
+import { useRouter } from 'expo-router';
+import { resolveHref } from 'expo-router/build/link/href';
+import type { RenderPostedComposerAttachment } from '@/components/sessions/transcript/composerAttachments/messageComposerAttachments';
 import { useDaemonProjectionPluginSlices } from '@/agents/backendCatalog/useDaemonProjectionPluginSlices';
 import { useMountedClientActionDemand } from '@/components/appShell/plugins/mountedClientActionDemand';
 import { Platform, View } from 'react-native';
@@ -24,6 +29,7 @@ import type { PluginSurfaceTarget } from '@happier-dev/plugin-sdk/ui';
 
 import type { DaemonMergedProjectionPhase } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { DaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
+import { PluginSurfaceCompanionContext } from '@/components/plugins/shared/pluginSurfaceInteractionAvailability';
 import { compareOrderedComposerContributions } from '@/components/plugins/actions/pluginComposerPlacement';
 export { compareOrderedComposerContributions } from '@/components/plugins/actions/pluginComposerPlacement';
 import {
@@ -143,6 +149,7 @@ export type ComposerScopePluginPresentation = Readonly<{
     /** Items consumed by the incumbent instrument strip, in canonical region order. */
     statusRegions: readonly AgentInputStatusRegion[];
     renderAttachmentSurface: (input: ComposerAttachmentPresentationRequest) => ComposerAttachmentRowSurfacePresentation | undefined;
+    renderPostedAttachmentSurface: RenderPostedComposerAttachment;
     resolveAttachmentInteraction: (input: ComposerAttachmentPresentationRequest) => ComposerAttachmentRowInteractionPresentation | undefined;
 }>;
 
@@ -459,6 +466,7 @@ export function useComposerScopePluginPresentation(
     const renderComposerSurface = React.useCallback((request: ComposerPluginSurfaceMountRequest & Readonly<{
         fallback?: React.ReactNode;
         statusStrip?: boolean;
+        readOnly?: boolean;
     }>, openSurface: PluginSurfaceOpenHandler | undefined = openDestinationSurface): React.ReactNode => {
         const snapshot = actionSnapshotRef.current;
         const inputs = params.projectionInputs;
@@ -472,13 +480,14 @@ export function useComposerScopePluginPresentation(
         ) {
             return null;
         }
-        const { fallback, statusStrip, ...mountRequest } = request;
+        const { fallback, statusStrip, readOnly, ...mountRequest } = request;
         return (
             <ComposerPluginSurface
                 scope={params.accountLifetime?.scope}
                 key={request.instanceKey}
                 request={mountRequest}
                 statusStrip={statusStrip}
+                readOnly={readOnly}
                 {...(fallback === undefined ? {} : { fallback })}
                 physicalTarget={physicalTargetRef.current}
                 serverId={snapshot.host.serverId}
@@ -674,6 +683,7 @@ export function useComposerScopePluginPresentation(
     }, [params.composer, renderComposerSurface]);
     const renderAttachmentSurface = React.useCallback((
         input: ComposerAttachmentPresentationRequest,
+        postedComposer?: Extract<ComposerRefV1, { kind: 'session' }>,
     ): ComposerAttachmentRowSurfacePresentation | undefined => {
         if (input.catalog.display?.kind !== 'surface') return undefined;
         const renderedContent = renderComposerSurface({
@@ -683,11 +693,12 @@ export function useComposerScopePluginPresentation(
             input: {
                 v: 1,
                 role: 'attachmentDisplay',
-                composer: params.composer,
+                composer: postedComposer ?? params.composer,
                 attachmentLocalId: input.catalog.identity.localId,
                 instance: input.attachment,
             },
-            instanceKey: `composer:attachmentDisplay:${input.attachment.instanceId}`,
+            instanceKey: `${postedComposer ? 'transcript' : 'composer'}:attachmentDisplay:${input.attachment.instanceId}`,
+            ...(postedComposer ? { readOnly: true, fallback: <></> } : {}),
             // No fallback is installed on purpose. `AgentInputAttachmentsRow`
             // is the sole owner of this instance's row chrome — label, error
             // feedback and removal — and already renders it around this mount.
@@ -698,6 +709,24 @@ export function useComposerScopePluginPresentation(
         if (renderedContent === null || renderedContent === undefined) return undefined;
         return { sizing: input.catalog.display.sizing, renderedContent };
     }, [params.composer, renderComposerSurface]);
+    const router = useRouter();
+    const renderPostedAttachmentSurface = React.useCallback<RenderPostedComposerAttachment>((attachment, source) => {
+        const lifetime = params.accountLifetime;
+        if (!lifetime || source.serverId !== lifetime.scope.serverId || source.sessionId !== physicalTargetSessionId) return undefined;
+        const catalog = resolveComposerAttachmentCatalogRowDescriptor({ attachment, entriesById: attachmentEntriesById });
+        const surface = catalog
+            ? renderAttachmentSurface({ attachment, catalog }, { kind: 'session', sessionId: source.sessionId })
+            : undefined;
+        const resource = attachment.presentation.openFile;
+        const onPress = resource && source.canOpenFiles ? () => {
+            void executeWorkspaceUiAction({ actionId: 'workspace.tabs.open', input: { resource } }, href => {
+                fireAndForget(openWorkspaceHrefOrElse(resolveHref(href), () => router.push(href)), { tag: 'ComposerAttachment.openApproval' });
+            }, resource.path, lifetime);
+        } : undefined;
+        // What was sent does not change, so it says nothing about the computer being away.
+        const content = surface ? <PluginSurfaceCompanionContext.Provider value={true}>{surface.renderedContent}</PluginSurfaceCompanionContext.Provider> : null;
+        return surface || onPress ? { content, ...(onPress ? { onPress } : {}) } : undefined;
+    }, [attachmentEntriesById, params.accountLifetime, physicalTargetSessionId, renderAttachmentSurface, router]);
     const resolveAttachmentInteraction = React.useCallback((
         input: ComposerAttachmentPresentationRequest,
     ): ComposerAttachmentRowInteractionPresentation | undefined => {
@@ -962,6 +991,7 @@ export function useComposerScopePluginPresentation(
         afterComposer,
         statusRegions,
         renderAttachmentSurface,
+        renderPostedAttachmentSurface,
         resolveAttachmentInteraction,
     }), [
         afterComposer,
@@ -973,6 +1003,7 @@ export function useComposerScopePluginPresentation(
         extraActionChips,
         getCurrentActionSnapshot,
         renderAttachmentSurface,
+        renderPostedAttachmentSurface,
         renderComposerRegion,
         resolveAttachmentInteraction,
         scopeAbort,

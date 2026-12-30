@@ -12,6 +12,7 @@ describe('W72 SEO deploy learning & site trigger concurrency cost contracts', ()
             id: `crawl-${i + 1}`,
             deploymentId: `dep-${i + 1}`,
             observedAt: now - (20 - i) * day,
+            servingUrl: 'https://example.com/',
         }));
 
         let inFlightDiff = 0;

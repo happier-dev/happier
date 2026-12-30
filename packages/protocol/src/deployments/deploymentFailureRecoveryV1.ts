@@ -10,6 +10,7 @@ import { OpenProjectInputV1Schema, OpenProjectRefusalV1Schema, type OpenProjectI
 import { DeploymentIdentifierV1Schema } from './deploymentIdentifiersV1.js';
 import { RPC_ERROR_CODES } from '../rpc/errorIdentity.js';
 import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from './deploymentActionIdsV1.js';
+import { DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1 } from './deploymentBrokerRecoveryV1.js';
 
 const DeploymentMoveStorageFailureDetailsV1Schema = z.strictObject({
     service: z.string().check(z.minLength(1)),
@@ -55,7 +56,7 @@ export function describeDeploymentImageResolutionFailureV1(failure: z.infer<type
 export type DeploymentFailureRecoveryDestinationV1 =
     | 'source' | 'project' | 'domains' | 'variables' | 'permissions' | 'settings' | 'history' | 'logs'
     | 'machines' | 'machineAdminAccess' | 'buildMachineSetup' | 'connectedAccounts' | 'registryCredentials' | 'store' | 'review' | 'deploy' | 'reinstall'
-    | 'databaseRecovery' | 'previewParent' | 'backupSetup' | 'restoreInCopy';
+    | 'databaseRecovery' | 'previewParent' | 'backupSetup' | 'restoreInCopy' | 'pagesBuildSettings';
 export type DeploymentFailureRecoveryNextActionV1 = Readonly<{
     kind: 'navigate'; destination: DeploymentFailureRecoveryDestinationV1; label: string; machineId?: string;
     statefulService?: string;
@@ -101,6 +102,7 @@ const recoveries = {
         "This Machine can't open your Account's encrypted content. If the Machine is yours, link it again. If someone else owns it, deploy from a Machine of your own for now.",
         'machines', 'Review Machine access',
     ),
+    cloudflare_pages_build_failed: recovery('Check the build logs and update the Pages build command or output folder, then deploy again.', 'pagesBuildSettings', 'Edit Pages build settings'),
     cloudflare_build_token_missing: recovery('Create a Workers Builds token in Cloudflare, then try again.', 'connectedAccounts', 'Check Cloudflare connection'),
     cloudflare_build_token_choice_required: recovery('Choose a build token in More settings.', 'settings', 'Open settings'),
     cloudflare_build_token_choice_unavailable: recovery('Choose an available build token in More settings.', 'settings', 'Open settings'),
@@ -115,6 +117,7 @@ const recoveries = {
     restore_snapshot_not_confirmed: recovery('The Machine snapshot was not confirmed. Data has not been replaced. Stop here, or reopen Restore and review continuing without a confirmed snapshot. An agent can review the original restore input with snapshot disabled.', 'settings', 'Review restore'),
     restore_destination_not_running: recovery("The database isn't running, so Happier can't save its current data first.", 'logs', 'Open service logs'),
     service_not_stopped: recovery("A service of the app didn't stop, so the data was left as it was. Read its log, then try again.", 'logs', 'Open service logs'),
+    effect_in_progress: recovery('Another operation is running on this computer. Try again when it finishes.', 'review', 'Try again'),
     deployment_operation_not_started: recovery("The operation didn't start. No application data was changed.", 'review', 'Try again'),
     stateful_service_multi_machine: recovery('A service keeps data on its server, so this Environment needs one server. To run the app on several servers, move its database to a separate Environment or review creating or linking a managed database. Managed setup does not import existing data.', 'databaseRecovery', 'Review database options'),
     deployment_start_first_unavailable: recovery('“Start new first” runs the new release beside the current one, so every service needs a health check and must not keep data on the server, publish a fixed host port, or set a container name or fixed address. Switch the rollout to “Restart in place” in Environment Settings, or change the service.', 'settings', 'Review rollout'),
@@ -173,9 +176,10 @@ const recoveries = {
     deployment_failed: recovery('The deployment failed. Open its build and service logs, fix the reported cause, then deploy again.', 'logs', 'Open deployment logs'),
     database_transaction_conflict_exhausted: recovery('The Home was too busy to record the result, so it is not known whether the change took effect. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
     outcome_unknown: recovery('Happier lost confirmation of the change. Check deployment history and the running app before starting another change.', 'history', 'Check change outcome'),
-    broker_operation_outcome_uncertain: recovery('The broker could not confirm the provider change. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
-    broker_signer_unavailable: recovery('Open this deployment on the installed client that enrolled this provider, then review the change again.', 'review', 'Review deployment settings'),
-    broker_operation_unavailable: recovery('The deployment broker cannot run this change. Check the linked provider and its enrollment.', 'settings', 'Review target'),
+    broker_operation_outcome_uncertain: recovery('The private service could not confirm the provider change. Check deployment history and the running app before trying again.', 'history', 'Check change outcome'),
+    broker_signer_unavailable: recovery(DEPLOYMENT_BROKER_SIGNER_UNAVAILABLE_REMEDY_V1, 'review', 'Review deployment settings'),
+    broker_credential_owner_required: recovery('Ask the owner of the provider credential to make this deployment change.', 'review', 'Review deployment settings'),
+    broker_operation_unavailable: recovery('The private service cannot run this change. Check the linked provider and its enrollment.', 'settings', 'Review target'),
     unsupported_action: recovery('This target does not support the requested change. Review the linked target and choose a supported operation.', 'settings', 'Review target'),
     unsupported: recovery('This deployment option is not supported by the selected target. Choose a compatible target or option.', 'settings', 'Change deployment option'),
     deployment_unavailable: recovery('This Environment or deployment is no longer available. Open its history to choose an available deployment.', 'history', 'Find deployment'),
@@ -184,6 +188,7 @@ const recoveries = {
     deployment_teardown_required: recovery('This Environment still has running resources. Review Stop and remove before deleting it.', 'settings', 'Review Stop and remove'),
     deployment_in_progress: recovery('A deployment is already running for this Environment. Wait for it to finish, or open its history and use Stop before trying again.', 'history', 'Open running deployment'),
     deployment_executor_unavailable: recovery('The deployment controller is not available. Reconnect its machine or choose another controller.', 'machines', 'Check controller'),
+    deployment_preview_provider_branch_missing: recovery("The provider hasn't made its branch yet. Push another commit or retry when the branch is ready.", 'settings', 'Open settings'),
     deployment_target_role_unavailable: recovery('The linked target cannot perform this deployment step. Review its setup and supported operations.', 'settings', 'Check linked target'),
     deployment_generation_required: recovery('This app still needs its deployment files. Open the source and finish generating them before deploying.', 'source', 'Prepare deployment files'),
     deployment_image_unavailable: recovery('The prepared app image is unavailable. Check the build logs and build the app again.', 'logs', 'Check app build'),
@@ -196,6 +201,9 @@ const recoveries = {
         'source', 'Open Source details'),
     repository_required: recovery('This deployment needs a repository. Choose one for the project before deploying.', 'source', 'Choose repository'),
     deployment_build_requires_machine_owner: recovery("This machine builds only for its owner, because a build here would use the owner's credentials. Prebuilt images still deploy here, or choose one of your own machines to build.", 'machines', 'Choose machine'),
+    deployment_personal_create_requires_own_machine: recovery("This Machine is shared with you, so a personal app can't run on it. Choose a Machine of your own or a Team Project.", 'machines', 'Choose machine'),
+    deployment_create_machine_encryption_unavailable: recovery("This Machine can't save the Environment with the encryption your Account requires. Choose another Machine, or ask this Machine's owner to check its encryption.", 'machines', 'Choose machine'),
+    deployment_create_requires_machine_owner_fresh_create: recovery("Only this Machine's owner can create this Environment, on a device that has their original Account key. Ask them to create it.", 'machines', 'View machines'),
     needs_repository: recovery('The selected operation needs repository files. Link a repository source and review the operation again.', 'source', 'Link repository'),
     source_access_denied: recovery('You cannot manage the selected project source. Ask its owner for access or choose a source you can manage.', 'source', 'Review source access'),
     source_changed: recovery('The project source changed after preparation. Reload it and review the deployment from the current source.', 'source', 'Reload project source'),
@@ -213,6 +221,7 @@ const recoveries = {
     action_forbidden: recovery('This change is not permitted with your current access. Ask the Environment or machine owner for the needed permission.', 'permissions', 'Check access'),
     action_not_allowed: recovery('Your approval settings do not allow this deployment action. Review the permissions with the owner before continuing.', 'permissions', 'Review action permissions'),
     credential_scope_denied: recovery('The connected account is not allowed to perform this change. Choose an account with the required access.', 'connectedAccounts', 'Choose connected account'),
+    vercel_auto_assign_custom_domains_disabled: recovery('Vercel built this deployment, but the production address still serves the previous version because automatic domain assignment is off. Promote this deployment in Vercel or turn automatic assignment on.', 'settings', 'Open settings'),
     vercel_permissions_update_required: recovery('Your connected Vercel key has no access to this Team. Reconnect Vercel and include this Team.', 'connectedAccounts', 'Reconnect Vercel'),
     connected_account_required: recovery('This target needs a connected account. Connect the service account used for this deployment.', 'connectedAccounts', 'Connect service account'),
     // A Git platform integration reads the repository at its host, with this person's account there.
@@ -243,6 +252,10 @@ const recoveries = {
     backup_vault_recovery_required: recovery('This computer doesn\'t hold the recovery phrase that opens your Happier Vault. Export the phrase on the computer that already backs up there, then run \'happier auth vault-recovery import\' in this computer\'s terminal.', 'settings', 'Open backup settings'),
     backup_failed: recovery('The backup failed. Check the backup destination and credentials before running it again.', 'settings', 'Check backup settings'),
     backup_repository_missing: recovery('The backup folder or bucket has no backups any more. If it is on another disk, connect that disk and try again. Otherwise set up backups again to start new ones there.', 'backupSetup', 'Open backup settings'),
+    vault_quota_exceeded: recovery('The Backup Vault is full. Choose another writable backup destination.', 'backupSetup', 'Open backup settings'),
+    vault_entitlement_required: recovery('The Backup Vault subscription no longer allows new backups. Renew it, or choose another writable backup destination.', 'backupSetup', 'Open backup settings'),
+    vault_read_entitlement_required: recovery('Backup Vault can no longer be read. Use another backup if you have one.', 'databaseRecovery', 'Review database options'),
+    vault_unavailable: recovery('Happier could not open your Backup Vault. Try again later, or choose another writable backup destination.', 'backupSetup', 'Open backup settings'),
     backup_source_not_running: recovery('Nothing was backed up, because the services that hold the data aren\'t running. Get them running again, or leave them out in the backup settings.', 'settings', 'Open backup settings'),
     backup_integrity_failed: recovery('The backup could not be verified. Check its details and choose a verified backup before restoring.', 'settings', 'Review backup verification'),
     restore_prepare_required: recovery('This restore needs a fresh review of the backup and destination. Prepare the restore again.', 'settings', 'Prepare restore'),
@@ -321,6 +334,7 @@ const missingFacts = {
     domain_ingress_required: recovery('Choose how this address reaches the app before adding it to an Environment with several machines.', 'domains', 'Choose address route'),
     activeDomainMembers: recovery('Nothing is serving this app yet. Deploy it, then add the address.', 'deploy', 'Deploy'),
     servingReleaseVariables: recovery('Deploy the saved changes first.', 'deploy', 'Deploy'),
+    joiningServingReleaseVariables: recovery('Remove the pending computer from this Environment, deploy the saved changes, then add the computer again.', 'settings', 'Environment settings'),
     cloudflareTunnelConnectorLimit: recovery('Cloudflare limits the total connectors per tunnel. Lower the connector count per Machine or reduce the number of serving Machines, then apply again.', 'settings', 'Environment settings'),
     memberCaddyObservation: recovery('Happier could not read the address proxy on a serving machine. Reconnect the machine and check its services.', 'machines', 'Check address proxy'),
     publicCaddyObservation: recovery('Happier could not read the public address proxy. Reconnect the edge machine and check its services.', 'machines', 'Check public proxy'),
@@ -368,6 +382,10 @@ export function isDeploymentRepositoryComposeFileMissingV1(errorCode: string, de
     const phase = cause?.phase ?? (isRecord(record.failureCause) ? record.failureCause.phase : undefined);
     return repositoryComposeFileAbsent(record, phase);
 }
+/** The Home refused the sign-in while the connection opened, so the step it was for never reached its computer. */
+export function isDeploymentHomeSignInRefusedV1(cause: unknown): boolean {
+    return isRecord(cause) && cause.phase === 'rpc.connect' && cause.errorCode === 'invalid-token';
+}
 function repositoryComposeFileAbsent(details: Record<string, unknown>, phase: unknown): boolean {
     return phase === 'deployment.source.compose_file.absent'
         || (details.kind === 'deploymentSourceFileUnavailable' && details.source !== 'folder' && details.reason === 'absent');
@@ -392,7 +410,7 @@ function sourceFileRecovery(details: Record<string, unknown>, phase: unknown) {
 }
 
 /** What the press asked for, supplied by the caller that made the request; never inferred from the refusal. */
-export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean; restoreInCopy?: boolean }>;
+export type DeploymentRefusalRequestV1 = Readonly<{ pullRequestHead?: boolean; restoreInCopy?: boolean; backupVaultRead?: boolean }>;
 export const DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1 = 'deployment.source.acquire.pull_request_head';
 // An exact pull-request head the Source can't supply is that head's problem, not the Source's setup.
 const pullRequestHeadRecovery = recovery('This pull request head could not be fetched for deploy. The pull request may be merged, closed or from a fork. Read its latest head again, or deploy its branch.', 'source', 'Open Source details');
@@ -412,9 +430,9 @@ function recoveryDetails(details: Record<string, unknown>): Record<string, unkno
         ? details.failure : details;
 }
 
-export function createDeploymentServingReleaseVariablesRefusalV1() {
+export function createDeploymentServingReleaseVariablesRefusalV1(forJoin = false) {
     const errorCode = 'required_fact_unavailable';
-    const requiredFact = 'servingReleaseVariables';
+    const requiredFact = forJoin ? 'joiningServingReleaseVariables' : 'servingReleaseVariables';
     return { ok: false as const, errorCode, error: errorCode, effectAttempted: false as const,
         details: { requiredFact, remedy: missingFacts[requiredFact].remedy } };
 }
@@ -521,6 +539,7 @@ const cases = {
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
     folder_compose_unreadable: recovery('Happier could not read the Compose file in this folder. Check the file and its permissions, then deploy again.', 'review', 'Review deployment'),
+    home_sign_in_refused: { ...recovery('Your Home didn’t accept the sign-in this was started with. Try again. If it’s refused again, sign in to Happier again where you started it, in the App or on that computer.', 'deploy', 'Deploy'), remedyIsCause: true },
     preparation_connection_lost: { ...recovery('Happier lost its connection to the computer during this step. You can deploy again.', 'machines', 'Check machines'), remedyIsCause: true },
     source_remote_unreadable: recovery('Happier couldn’t read this branch from its Git host. Check the internet connection and Git sign-in of the computer that deploys, then try again.', 'source', 'Open Source details'),
     private_network_interface_missing: recovery('This Machine has no ready native interface for the selected private network. Configure the network’s native interface on the Machine, then use Add address in Domains to review the private route again.', 'domains', 'Open Domains'),
@@ -577,6 +596,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
         : isRecord(failure?.failureCause) ? failure.failureCause : undefined);
     if ((errorCode ?? details.code) === 'machine_unavailable' && details.effectAttempted === false
         && failureCause?.errorCode === RPC_ERROR_CODES.OUTCOME_UNKNOWN) return cases.preparation_connection_lost;
+    if (isDeploymentHomeSignInRefusedV1(failureCause)) return cases.home_sign_in_refused;
     if (errorCode === 'deployment_source_unavailable'
         && failureCause?.phase === DEPLOYMENT_PULL_REQUEST_SOURCE_ACQUISITION_PHASE_V1) return pullRequestHeadRecovery;
     if (failureCause?.phase === 'deployment.source.acquire') {
@@ -598,6 +618,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
             `This app’s files are only on ${machine}. Build on ${machine}, or use a repository.`,
             'settings', recoveries[code].nextAction.label);
     }
+    if (code === 'vault_entitlement_required' && request?.backupVaultRead) return recoveries.vault_read_entitlement_required;
     if (code === 'restore_destination_not_running' && request?.restoreInCopy) return cases.restore_in_copy;
     if (code === 'stateful_service_multi_machine') {
         const selected = recoveries.stateful_service_multi_machine;
@@ -613,7 +634,7 @@ function recoveryFor(details: Record<string, unknown>, errorCode?: string, reque
     if (code === 'backup_source_not_running') {
         const missing = DeploymentBackupMissingServicesV1Schema.safeParse(details.missingServices).data;
         if (missing) return namedRecovery({ id: 'backup_service_not_running', values: { service: missing.join(', ') } },
-            `Not backed up: ${missing.join(', ')} (not running, or it keeps restarting). Get it running again, or leave it out in the backup settings.`,
+            `Not backed up: ${missing.join(', ')}. Get it running again, or check its volume in the backup settings.`,
             'settings', recoveries[code].nextAction.label);
     }
     if (code === 'service_not_stopped' && typeof details.runningService === 'string') {
@@ -773,6 +794,7 @@ export function readDeploymentFailureRecoveryV1(errorCode: string, details?: unk
                 : authored === 'wait_for_maintenance_window' ? recoveries.outside_window.remedy
                 // The press's own request mode outranks the generic Source sentence a refusal may have stored.
                 : supersededRemedies.has(authored) || authored === fallback.remedy
+                    || selected === recoveries.vault_read_entitlement_required
                     || selected === pullRequestHeadRecovery || selected === previewParentRecovery || selected === cases.restore_in_copy
                     ? selected.remedy : authored,
         nextAction: selected.nextAction, ...(selected.remedyIsCause ? { remedyIsCause: true } : {}) };

@@ -3,8 +3,8 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import * as React from 'react';
 import { act } from 'react-test-renderer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createDeferred, flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createDeferred, createTestSessionTranscriptSource, flushHookEffects, renderHook, renderScreen, renderWithSessionTranscriptSource } from '@/dev/testkit';
 import { AccountProfileSchema} from '@happier-dev/protocol/account/profile';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-key';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -13,12 +13,18 @@ import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
-import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import {
+    PluginAccountStorageMutationRequestV1Schema,
+    type PluginAccountStorageMutationRequestV1,
+} from '@happier-dev/protocol/plugins/data/accountKvV1';
+import { createServedHomeAccountToken, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { runtimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { DocumentShareSheet } from './DocumentShareSheet';
 import { showDocumentShareSheet } from './showDocumentShareSheet';
+import type { CustomModalChromeCardConfig } from '@/modal/types';
 import { artifactHtmlBundleFromBodyV1, ARTIFACT_HTML_BUNDLE_MIME_V1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { encodeBase64 } from '@/encryption/base64';
@@ -33,7 +39,7 @@ import { isWorkflowPublicationHeaderV1 } from '@happier-dev/protocol/artifacts/a
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationUpdateV1Schema,
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationCreateV1Schema, CloudDesignPreviewPublicationUpdateV1Schema,
     StoredContentPublicShareCreateRequestV1Schema, type CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
@@ -59,10 +65,14 @@ import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1, buildAccountDirectoryLinkHttpPathV1 
 import { accountDirectoryAuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint } from '@/sync/domains/server/serverProfiles';
+import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { useRouter } from 'expo-router';
 import { storage } from '@/sync/domains/state/storage';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    type PrivateLabelRecipientCensusResponseV1 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createAccountServiceDesignPreviewPublicationClient } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -102,9 +112,10 @@ vi.mock('@/modal', async () => {
 // Load the genuine generic approval presentation after platform boundaries are installed,
 // before the sheet harness replaces timers for its debounced controls.
 const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
+const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
 await import('@/components/sharing/publicLinkApprovalPreparation');
 const { Modal: renderedModalHost, ModalProvider } = await import('@/modal');
-const showNetworkConfirmation = vi.mocked(renderedModalHost.show);
+const showModal = vi.mocked(renderedModalHost.show);
 const confirmAction = vi.mocked(renderedModalHost.confirm);
 
 /**
@@ -135,7 +146,17 @@ const host = vi.hoisted(() => ({
     grantReadGate: null as Promise<void> | null,
     document: { header: {} as Record<string, unknown>, body: '' },
     publicShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    publicAddressRevision: undefined as string | undefined,
     siblingPreviewShare: null as import('@happier-dev/protocol/sharing/storedContentPublicShareV1').StoredContentPublicShareV1 | null,
+    audienceFolder: null as string | null,
+    folderOwner: null as string | null,
+    folderAdminRevoked: false,
+    hiddenFolderGrantsEdit: false,
+    placementReadGate: null as Promise<void> | null,
+    placementReadFailed: false,
+    placementReads: 0,
+    publicCreateGate: null as Promise<void> | null,
+    publicUpdateGate: null as Promise<void> | null,
     publicRequests: [] as Array<Readonly<{ method: string; body?: unknown }>>,
     previewReadRequests: 0,
     countPreviewReads: false,
@@ -152,13 +173,18 @@ const host = vi.hoisted(() => ({
     publicDeleteError: null as string | null,
     publicUpdateError: null as string | null,
     cloudPublication: null as CloudDesignPreviewPublicationV1 | null,
+    secondCloudPublication: null as CloudDesignPreviewPublicationV1 | null,
     cloudRequests: [] as Array<Readonly<{ path: string; method: string; accountId: string | null }>>,
     cloudUnreachable: false,
-    cloudCreateResponse: null as (() => Response) | null,
+    /** What the community's own server says it offers; null while it does not answer. */
+    cloudFeatures: null as object | null,
+    cloudCreateResponse: null as ((body: unknown) => Response) | null,
+    cloudRecipientCensus: null as PrivateLabelRecipientCensusResponseV1 | null,
     previewAssociationRows: [] as PluginCollectionRowV1[],
     previewAssociationReads: null as number | null,
     previewAssociationWrites: [] as unknown[],
     designStorePosts: null as { path: string; body: unknown }[] | null,
+    repositoryStoreRoute: null as ((request: import('@/dev/testkit/harness/actionHomesHttpHarness').ServedHomeRequest) => Response | undefined) | null,
     previewAssociationReadGate: null as Promise<void> | null,
     documentUpdates: [] as Array<Readonly<Record<string, unknown>>>,
     documentUpdateGate: null as Promise<void> | null,
@@ -172,6 +198,7 @@ const host = vi.hoisted(() => ({
     documentBodyVersion: null as number | null,
     binaryHtml: false,
     blobUnavailable: false,
+    workflowBodyUnavailable: false,
     settings: {} as Record<string, unknown>,
     attachedWorkflows: [] as import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1').WorkflowAttachedTriggerV1[],
     attachedWorkflowPages: [] as import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1').WorkflowAttachedTriggerPageV1[],
@@ -240,7 +267,9 @@ function storedArtifact(artifactId: string, document = host.document) {
     const body = host.binaryHtml ? { blobId: binaryBlobId(), mime: ARTIFACT_HTML_BUNDLE_MIME_V1,
         sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : document.body;
     return { id: artifactId, header: encodePlainArtifactStoredContent(document.header),
-        body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        body: artifactId === 'wf-1' && host.workflowBodyUnavailable
+            ? 'unreadable' : encodePlainArtifactStoredContent({ body }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         headerVersion: host.documentVersion, bodyVersion: host.documentBodyVersion ?? host.documentVersion, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: host.ownerAccountId, access: host.access, encryptionMode: 'plain' as const,
         publicAudience: host.publicShare ? 'retained' as const : 'none' as const };
@@ -283,36 +312,48 @@ async function serveHome(): Promise<void> {
                     ? Response.json({ v: 1, issuerSubjectId: CLOUD_ACCOUNT })
                     : Response.json({ error: 'directory_link_not_found' }, { status: 404 });
             }
+            if (request.accountId === CLOUD_ACCOUNT && request.method === 'POST'
+                && request.path + request.url.search === ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && host.cloudRecipientCensus) {
+                return Response.json(host.cloudRecipientCensus);
+            }
+            if (request.home === 'focused' && request.path === '/v1/features' && host.cloudFeatures) return Response.json(host.cloudFeatures);
             if (request.home === 'focused' && request.path.startsWith(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1)) {
                 host.cloudRequests.push({ path: request.path + request.url.search, method: request.method, accountId: request.accountId });
                 if (host.cloudUnreachable) throw new TypeError('Cloud test transport unreachable');
                 if (request.accountId === CLOUD_ACCOUNT && request.method === 'POST'
                     && request.path === CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1) {
-                    return host.cloudCreateResponse?.() ?? Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
+                    return host.cloudCreateResponse?.(request.body) ?? Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
                 }
-                const share = host.cloudPublication?.publicShare;
-                const publicationPath = `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share?.subject.id}`;
-                const addressedPath = request.method === 'GET' ? publicationPath : `${publicationPath}/${share?.id}`;
-                const batchMatch = request.method === 'GET' && share
-                    && request.url.searchParams.getAll('additionalArtifactId').includes(share.subject.id);
-                if (request.accountId !== CLOUD_ACCOUNT || !host.cloudPublication || (request.path !== addressedPath && !batchMatch)) {
-                    return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
+                const publications = [host.cloudPublication, host.secondCloudPublication].filter(row => row !== null);
+                const artifactId = request.path.slice(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1.length + 1);
+                const additionalIds = request.url.searchParams.getAll('additionalArtifactId');
+                if (request.accountId !== CLOUD_ACCOUNT) return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
+                if (request.method === 'GET' && additionalIds.length > 0) {
+                    const all = publications.filter(row => [artifactId, ...additionalIds].includes(row.publicShare.subject.id))
+                        .sort((left, right) => right.publicShare.createdAt - left.publicShare.createdAt);
+                    return all.length ? Response.json({ publications: all })
+                        : Response.json({ error: 'public_share_unavailable' }, { status: 404 });
                 }
+                const publication = request.method === 'GET'
+                    ? publications.find(row => row.publicShare.subject.id === artifactId)
+                    : publications.find(({ publicShare: share }) =>
+                        request.path === `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${share.subject.id}/${share.id}`);
+                if (!publication) return Response.json({ error: 'public_share_unavailable' }, { status: 404 });
                 const previewBodyVersion = request.url.searchParams.get('previewBodyVersion');
-                if (request.method === 'GET' && previewBodyVersion !== null
-                    && Number(previewBodyVersion) !== host.cloudPublication.bodyVersion) {
+                if (request.method === 'GET' && previewBodyVersion !== null && Number(previewBodyVersion) !== publication.bodyVersion) {
                     return Response.json({ error: 'version-mismatch' }, { status: 409 });
                 }
+                const slot = publication === host.cloudPublication ? 'cloudPublication' : 'secondCloudPublication';
                 if (request.method === 'PATCH') {
                     const { commentMode, expiresAt } = CloudDesignPreviewPublicationUpdateV1Schema.parse(request.body);
-                    host.cloudPublication = { ...host.cloudPublication, publicShare: { ...host.cloudPublication.publicShare,
-                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }), updatedAt: host.cloudPublication.publicShare.updatedAt + 1 } };
+                    host[slot] = { ...publication, publicShare: { ...publication.publicShare,
+                        ...(commentMode ? { commentMode } : {}), ...(expiresAt === undefined ? {} : { expiresAt }), updatedAt: publication.publicShare.updatedAt + 1 } };
                 }
                 if (request.method === 'DELETE') {
-                    host.cloudPublication = null;
+                    host[slot] = null;
                     return Response.json({ success: true });
                 }
-                return Response.json(host.cloudPublication);
+                return Response.json(host[slot]);
             }
             // The sheet targets its captured profile scope, not the focused Home's transport.
             if (request.home !== 'home') return undefined;
@@ -340,6 +381,8 @@ async function serveHome(): Promise<void> {
                     return Response.json({ access: 'writable', contract });
                 }
             }
+            const repositoryStoreResponse = host.repositoryStoreRoute?.(request);
+            if (repositoryStoreResponse) return repositoryStoreResponse;
             if (host.designStorePosts) {
                 if (request.path === '/v1/community-index/publisher-preview') {
                     return host.designStorePosts.length === 0 ? Response.json({ publicByline: 'Public Designer' })
@@ -448,8 +491,10 @@ async function serveHome(): Promise<void> {
                     const created = { id: 'share-1', subject: input.subject, expiresAt: input.expiresAt ?? null,
                         maxUses: input.maxUses ?? null, useCount: 0, isConsentRequired: input.isConsentRequired ?? false,
                         networkOff: input.networkOff ?? false, createdAt: 1, updatedAt: 1, keyDerivation: input.keyDerivation,
-                        ...(signed ? { audience: 'signed_in' as const } : {}) };
+                        ...(signed ? { audience: 'signed_in' as const } : host.publicAddressRevision
+                            ? { addressRevision: host.publicAddressRevision } : {}) };
                     if (signed) host.signedInShare = created; else host.publicShare = created;
+                    if (host.publicCreateGate) await host.publicCreateGate;
                     return Response.json({ publicShare: created, viewerOrigin: 'https://document-share-sheet.test',
                         ...(workflowCopyRevision ? { workflowCopyRevision } : {}) });
                 }
@@ -457,7 +502,9 @@ async function serveHome(): Promise<void> {
                     if (host.publicUpdateError) return Response.json({ error: host.publicUpdateError }, { status: 409 });
                     const { artifactId: _artifactId, ...settings } = request.body as Record<string, unknown>;
                     host.publicShare = { ...host.publicShare!, ...settings, updatedAt: host.publicShare!.updatedAt + 1 };
-                    return Response.json({ publicShare: host.publicShare });
+                    const response = Response.json({ publicShare: host.publicShare });
+                    if (host.publicUpdateGate) await host.publicUpdateGate;
+                    return response;
                 }
                 if (request.method === 'DELETE') {
                     const refusal = signed ? host.signedInDeleteError : host.publicDeleteError;
@@ -487,6 +534,36 @@ async function serveHome(): Promise<void> {
                 if (request.path.endsWith('/folder/preview')) return Response.json({ currentFolderId: null, accessLost: [], accessDowngraded: [] });
                 if (request.path.endsWith('/folder')) return Response.json(request.method === 'GET' ? { folder: null } : { folder, prepare: [] });
             }
+            const audienceFolder = { id: 'audience-folder', name: 'Team drafts', parentId: null,
+                projectKey: null, ownerAccountId: host.folderOwner ?? 'owner', access: host.folderOwner ? 'admin' : 'owner' };
+            if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+                return Response.json({ folders: host.folderAdminRevoked ? [] : [audienceFolder] });
+            }
+            if (host.folderOwner && request.path === '/v1/artifact-folders/audience-folder/access/grants') {
+                if (request.method === 'DELETE' && request.accountId === host.folderOwner) {
+                    expect(request.body).toEqual({ principal: { kind: 'account', accountId: 'owner' } });
+                    host.folderAdminRevoked = true;
+                    return Response.json({ folder: { ...audienceFolder, access: 'owner' }, grants: [], prepare: [] });
+                }
+                if (request.method === 'GET') return Response.json({ folder: audienceFolder, grants: [] });
+            }
+            if (request.path === '/v1/artifacts/wf-1/folder/preview') return Response.json({
+                // A folder the caller can't open is left out, not null.
+                ...(host.folderAdminRevoked && host.audienceFolder ? { losesAccess: true, accessLost: [{ accountId: 'folder-owner', displayName: 'Mira' }] }
+                    : { currentFolderId: host.audienceFolder, accessLost: [] }), accessDowngraded: [],
+            });
+            if (request.path === '/v1/artifacts/wf-1/folder') {
+                if (request.method === 'GET') {
+                    host.placementReads += 1;
+                    if (host.placementReadGate) await host.placementReadGate;
+                    if (host.placementReadFailed) return Response.json({ error: 'failed' }, { status: 500 });
+                } else if (request.method === 'PUT') {
+                    host.audienceFolder = (request.body as { folderId: string | null }).folderId;
+                }
+                return Response.json({ folder: host.audienceFolder && !host.folderAdminRevoked ? audienceFolder : null,
+                    ...(request.method === 'PUT' ? { prepare: [] } : {}) });
+            }
+            if (request.method === 'GET' && request.path.endsWith('/folder')) return Response.json({ folder: null });
             const route = /^\/v1\/artifacts\/([^/]+)(\/access\/grants|\/content\/binary)?$/.exec(request.path);
             if (!route) return undefined;
             const artifactId = decodeURIComponent(route[1]!);
@@ -556,6 +633,9 @@ async function serveHome(): Promise<void> {
                 return Response.json(storedArtifact(artifactId));
             }
             if (request.method === 'GET' && host.grantReadGate) await host.grantReadGate;
+            if (request.method === 'GET' && host.folderOwner && request.accountId === host.folderOwner && host.audienceFolder) {
+                return Response.json({ artifactId, ownerAccountId: 'owner', access: 'edit', grants: [] });
+            }
             const input = request.body as any;
             host.requests.push({ method: request.method, ...(input ? { body: input } : {}) });
             if (host.grantStatus !== 200 && (host.grantFailureMethod === null || request.method === host.grantFailureMethod)) {
@@ -581,6 +661,8 @@ async function serveHome(): Promise<void> {
             return Response.json({ artifactId, ...(host.teamOwned ?? { ownerAccountId: host.ownerAccountId }), access: host.access, grants: host.access === null ? []
                 : request.method === 'PUT' && host.receiptPredatesKeys
                     ? host.grants.map(row => same(row) ? { ...row, readiness: keyReadiness({ pendingCount: 1 }) } : row) : host.grants,
+                ...(request.method === 'GET' && (host.hiddenFolderGrantsEdit || host.folderOwner && host.audienceFolder)
+                    ? { inheritedAudienceAccess: 'edit' } : {}),
                 ...(request.method === 'GET' && request.url.searchParams.has('requestedAudience') && host.reviewedMissingAudience !== undefined
                     ? { missingAudience: host.reviewedMissingAudience } : {}),
                 ...(request.method === 'GET' ? {} : { changed: true }) });
@@ -668,29 +750,22 @@ async function createGenericArtifactApproval(updateApproval = false) {
     return ActionApprovalRequestCreatedResultSchema.parse(result.result).artifactId;
 }
 
-async function startGenericArtifactDecision(artifactId: string) {
+/** The request's own card, once it shows what the link would load. */
+async function renderArtifactApprovalCard(artifactId: string) {
     const approval = await readStoredApproval(artifactId);
-    const hook = await renderHook(() => useApprovalDecisionHandler({ id: artifactId, header: null }, approval, '', host.serverId));
-    let decision: Promise<boolean> | undefined;
-    let failure: unknown;
-    let settled: boolean | undefined;
-    await act(async () => {
-        decision = hook.getCurrent()('approve');
-        void decision.then(value => { settled = value; }, error => { failure = error; });
-    });
-    await waitForHomeGovernance(() => expect(showNetworkConfirmation.mock.calls.length > 0 || failure !== undefined || settled !== undefined).toBe(true));
-    if (failure !== undefined) throw failure;
-    expect(showNetworkConfirmation.mock.calls.length, JSON.stringify({ approval, settled })).toBeGreaterThan(0);
-    const { PublicLinkNetworkConfirmation } = await import('@/components/sharing/PublicLinkNetworkConfirmation');
-    type ConfirmationProps = React.ComponentProps<typeof PublicLinkNetworkConfirmation>;
-    // The modal host is the external rendering boundary; mount its real component and props.
-    const configuration = showNetworkConfirmation.mock.lastCall![0] as {
-        component: typeof PublicLinkNetworkConfirmation; props: Omit<ConfirmationProps, 'onClose'>; onRequestClose?: () => void;
-    };
-    const screen = await renderScreen(React.createElement(configuration.component, { ...configuration.props,
-        onClose: () => configuration.onRequestClose?.() }));
-    return { hook, screen, decision: decision! };
+    const screen = await renderWithSessionTranscriptSource(React.createElement(ApprovalPromptCard, {
+        artifact: { id: artifactId, header: null, sourceServerId: host.serverId }, approval, sessionId: 'session', canApprove: true,
+    }), createTestSessionTranscriptSource({ sessionId: 'session', serverId: host.serverId,
+        interaction: { canSendMessages: true, canApprovePermissions: true },
+        actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } }));
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId('approval-prompt-approve')?.props.accessibilityState,
+        screen.getTextContent()).toMatchObject({ disabled: false }));
+    return screen;
 }
+
+/** The windows the person met; the one that hands over the finished link asks nothing. */
+const openedQuestions = () => showModal.mock.calls.map(([config]) => config as { chrome?: { testID?: string } })
+    .filter(config => config.chrome?.testID !== 'document-issued-link');
 
 async function installDesignForShare() {
     const pluginDataVersion = PLUGIN_DATA_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion;
@@ -752,6 +827,25 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(hook.getCurrent().shareUrl).toBeNull();
         expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
+    });
+
+    it('offers a theme no shared folder, only the way out of one it is already in', async () => {
+        host.document = { header: { kind: THEME_ARTIFACT_KIND, title: 'Garden' }, body: '{}' };
+        const open = async () => {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={THEME_ARTIFACT_KIND} name="Garden" />);
+            await settle();
+            return screen;
+        };
+        const outside = await open();
+        expect(outside.findByTestId('document-share-publish-to-store')).not.toBeNull();
+        expect(renderedTestIds(outside, 'document-shared-folder.')).toEqual([]);
+        await outside.unmount();
+        host.audienceFolder = 'audience-folder';
+        const inside = await open();
+        await inside.pressByTestIdAsync('document-shared-folder.remove');
+        await settle();
+        expect(host.audienceFolder).toBeNull();
+        expect(renderedTestIds(inside, 'document-shared-folder.')).toEqual([]);
     });
 
     it('starts a new shared folder in the Project the document belongs to', async () => {
@@ -1090,7 +1184,15 @@ describe('DocumentShareSheet', () => {
         host.rejectedReviewAccountId = null;
         host.document = WORKFLOW_DOCUMENT;
         host.publicShare = null;
+        host.publicAddressRevision = undefined;
         host.siblingPreviewShare = null;
+        host.audienceFolder = null;
+        host.folderOwner = null;
+        host.folderAdminRevoked = false;
+        host.hiddenFolderGrantsEdit = false;
+        host.placementReadGate = null;
+        host.placementReadFailed = false;
+        host.placementReads = 0;
         host.publicRequests = [];
         host.signedInShare = null;
         host.signedInRequests = [];
@@ -1104,12 +1206,14 @@ describe('DocumentShareSheet', () => {
         host.publicDeleteError = null;
         host.publicUpdateError = null;
         host.cloudPublication = null;
+        host.secondCloudPublication = null;
         host.cloudRequests = [];
         host.cloudUnreachable = false;
         host.cloudCreateResponse = null;
+        host.cloudRecipientCensus = null;
         modal.alert.mockClear();
         confirmAction.mockClear();
-        showNetworkConfirmation.mockClear();
+        showModal.mockClear();
         renderedModalHost.hideAll();
         host.documentUpdates = [];
         host.documentUpdateGate = null;
@@ -1123,6 +1227,7 @@ describe('DocumentShareSheet', () => {
         host.documentBodyVersion = null;
         host.binaryHtml = false;
         host.blobUnavailable = false;
+        host.workflowBodyUnavailable = false;
         host.settings = {};
         host.attachedWorkflows = [];
         host.attachedWorkflowPages = [];
@@ -1800,6 +1905,111 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('document-share-publish-to-store')).toBeNull();
     });
 
+    it('republishes a checkout Design to its original listing when two listings have the same title', async () => {
+        const { DESIGN_ACTION_IDS } = await import('@happier-dev/plugins-design');
+        const services = await import('@/components/plugins/surfaces/pluginSurfaceAccountActionServices');
+        const createServices = services.createPluginSurfaceAccountActionServices;
+        const ref = { kind: 'repo', machineId: 'desktop', workspaceId: 'pricing', path: '.happier/designs/pricing/work.json' } as const;
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const work = { v: 1, kind: 'design_work.v1', roots: [], nodes: {}, frames: {}, viewports: [], themeModes: [], assets: [] };
+        let basis = { files: {}, manifestHash: 'a'.repeat(64) };
+        let breakpoints: number[] = [720];
+        // Leave the real Account Action and sheet in place. Only the checkout Machine is remote here.
+        const daemon = vi.spyOn(services, 'createPluginSurfaceAccountActionServices').mockImplementation(input => createServices({
+            ...input,
+            async execute(action, value, options) {
+                if (typeof action === 'string' || action.localId !== DESIGN_ACTION_IDS.repoRead) return input.execute(action, value, options);
+                expect(options.machineId).toBe(ref.machineId);
+                expect(value).toMatchObject({ ref, repoSaveBasis: basis });
+                return { ref, title: 'Checkout pricing', work: { ...work, breakpoints }, diagnostics: [], repoSaveBasis: basis };
+            },
+        }));
+        const posts: { path: string; body: unknown }[] = [];
+        const createdSlug = 'pricing-for-retail';
+        const otherSlug = 'checkout-pricing';
+        const listing = (slug: string) => ({
+            id: `row-${slug}`, slug, kind: 'designTemplate', title: 'Public Launch', summary: '',
+            markdownDescription: '', galleryKeys: [], tags: [], status: 'live', restrictionReason: null,
+            cover: null, category: null, license: 'CC0', publisherByline: 'Public Designer',
+            versions: [{ version: '1', createdAt: 1, changelog: null }], reportCount: 0,
+        });
+        let accountKv: { revision: number; content: NonNullable<PluginAccountStorageMutationRequestV1['content']> } | undefined;
+        host.repositoryStoreRoute = request => {
+            if (request.path === '/v1/account/plugin-storage/happier.design') {
+                if (request.method === 'GET') return Response.json(accountKv ? { status: 'present', ...accountKv } : { status: 'absent' });
+                if (request.method === 'POST') {
+                    const { expectedRevision, content } = PluginAccountStorageMutationRequestV1Schema.parse(request.body);
+                    const revision = accountKv?.revision ?? 'absent';
+                    if (expectedRevision !== revision) return Response.json({ status: 'conflict', revision });
+                    if (!content) throw new Error('Expected the publication receipt');
+                    accountKv = { revision: (accountKv?.revision ?? 0) + 1, content };
+                    return Response.json({ status: 'updated', revision: accountKv.revision });
+                }
+                return undefined;
+            }
+            if (request.path === '/v1/community-index/mine') {
+                return Response.json({ listings: posts.length ? [listing(otherSlug), listing(createdSlug)] : [] });
+            }
+            if (request.path === '/v1/community-index/publisher-preview') {
+                const slug = request.url.searchParams.get('slug');
+                return posts.length && (slug === createdSlug || slug === otherSlug)
+                    ? Response.json({ listing: { title: 'Public Launch', summary: '', license: 'CC0',
+                        publisherByline: 'Public Designer', status: 'live', expectedWorkflowVersion: '1' } })
+                    : Response.json({ publicByline: 'Public Designer' });
+            }
+            if (request.method !== 'POST' || !request.path.startsWith('/v1/community-index/listings')) return undefined;
+            posts.push({ path: request.path, body: request.body });
+            if (request.path === '/v1/community-index/listings') {
+                return Response.json({ slug: createdSlug, version: '1' }, { status: 201 });
+            }
+            const slug = request.path.split('/')[4];
+            return Response.json({ slug, version: '2', status: 'live' }, { status: 201 });
+        };
+        const features = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(features, 'sharing.public', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(features, 'communityIndex', true)).toBe(true);
+        primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } });
+        await activateWidgetHome();
+        vi.useRealTimers();
+        const disposeDesign = await installDesignForShare();
+        const open = () => renderScreen(<ModalProvider>
+            <DocumentShareSheet scope={scope} repo={{ kind: 'design_repo_work', presentation: 'share', name: 'Checkout pricing', ref, repoSaveBasis: basis }} />
+        </ModalProvider>);
+        let screen = await open();
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(
+                screen.findByTestId('store.publish.cancel') ?? modal.alert.mock.lastCall,
+            ).toBeDefined());
+            expect(modal.alert.mock.lastCall?.[1]).toBeUndefined();
+            expect(screen.findByTestId('store.publish.title')).not.toBeNull();
+            await act(async () => screen.changeTextByTestId('store.publish.title', 'Pricing for retail'));
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.publish.primary');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.done')).not.toBeNull());
+            expect(posts).toMatchObject([{ path: '/v1/community-index/listings', body: { slug: createdSlug } }]);
+            await screen.pressByTestIdAsync('store.publish.done');
+            await screen.unmount();
+
+            basis = { files: {}, manifestHash: 'b'.repeat(64) };
+            breakpoints = [360];
+            screen = await open();
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            await screen.pressByTestIdAsync('document-share-publish-to-store');
+            await waitForHomeGovernance(() => expect(screen.findByTestId('store.publish.primary')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.publish.primary');
+            await waitForHomeGovernance(() => expect(posts).toHaveLength(2));
+            expect(posts[1]?.path).toBe(`/v1/community-index/listings/${createdSlug}/versions`);
+        } finally {
+            await screen.unmount();
+            await disposeDesign();
+            daemon.mockRestore();
+            host.repositoryStoreRoute = null;
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
     it('opens Store review without writing and publishes edited Design Work to its original listing', async () => {
         vi.useRealTimers();
         host.previewAssociationReads = 0;
@@ -1821,6 +2031,7 @@ describe('DocumentShareSheet', () => {
         </ModalProvider>);
         try {
             await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('shareSheet.documents.notes.builtPictures'));
             await screen.pressByTestIdAsync('document-share-publish-to-store');
             await waitForHomeGovernance(() => expect(
                 screen.findByTestId('store.publish.cancel') ?? modal.alert.mock.lastCall ?? host.previewAssociationWrites[0],
@@ -1934,16 +2145,42 @@ describe('DocumentShareSheet', () => {
             reviewedSelection={{ onSubmit: submit }} />);
         await settle();
         expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
-        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests].filter(request => request.method !== 'GET')).toEqual([]);
         await screen.pressByTestIdAsync('document-share-public-link');
         const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link' && typeof node.props.onValueChange === 'function');
         await act(async () => { toggle.props.onValueChange(true); });
         expect(submit).not.toHaveBeenCalled();
-        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests].filter(request => request.method !== 'GET')).toEqual([]);
         await screen.pressByTestIdAsync('document-share-submit');
         expect(submit).toHaveBeenCalledWith({ recipients: [], signedInLink: true });
         expect(host.requests.filter(request => request.method !== 'GET')).toEqual([]);
-        expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
+        expect([...host.publicRequests, ...host.signedInRequests].filter(request => request.method !== 'GET')).toEqual([]);
+    });
+
+    it('shows the signed-in link an owner already has while reviewing a new version', async () => {
+        host.signedInShare = {
+            id: 'existing-link', subject: { kind: 'artifact', id: 'wf-1' }, audience: 'signed_in',
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1',
+        };
+        const submit = vi.fn(async () => {});
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="bot_template.v1"
+            reviewedSelection={{ onSubmit: submit }} />);
+        try {
+            await settle();
+            expect(screen.findByTestId('document-share-public-link')?.props.accessibilityLabel)
+                .toBe(`${t('botTemplates.signedInLink')}, ${t('common.on')}`);
+            await screen.pressByTestIdAsync('document-share-public-link');
+            const toggle = screen.find(node => node.props.testID === 'document-share-signed-in-link'
+                && typeof node.props.onValueChange === 'function');
+            expect(toggle.props).toMatchObject({ value: true, disabled: true });
+            await screen.pressByTestIdAsync('document-share-submit');
+            expect(submit).toHaveBeenCalledWith({ recipients: [], signedInLink: false });
+            expect(host.signedInShare.id).toBe('existing-link');
+            expect(host.signedInRequests.every(request => request.method === 'GET')).toBe(true);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('says in the sheet why a level is held while a template version is shared', async () => {
@@ -2041,14 +2278,209 @@ describe('DocumentShareSheet', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('says who can open it only outside a shared folder', async () => {
+        host.grants = [];
+        const placement = createDeferred<void>();
+        host.placementReadGate = placement.promise;
+        const open = () => renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        const audience = t('shareSheet.documents.audience', { people: 1, teams: 0 });
+        const assertAudience = (screen: Awaited<ReturnType<typeof open>>, outsideFolder: boolean) => {
+            const signedIn = screen.findByTestId('document-share-signed-in-link-row');
+            expect(signedIn).not.toBeNull();
+            const signedInText = screen.getTextContent(signedIn!);
+            expect.soft(signedInText).toContain(t(outsideFolder ? 'shareSheet.documents.signedInLink.off' : 'common.off'));
+            if (outsideFolder) expect.soft(screen.getTextContent()).toContain(audience);
+            else {
+                expect.soft(screen.getTextContent()).not.toContain(audience);
+                expect.soft(signedInText).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            }
+        };
+        const screen = await open();
+        try {
+            await settle();
+            expect(host.placementReads).toBe(1);
+            assertAudience(screen, false);
+            await act(async () => { placement.resolve(); });
+            await settle();
+            assertAudience(screen, true);
+
+            await screen.pressByTestIdAsync('document-shared-folder.option.audience-folder');
+            await settle();
+            expect(screen.getTextContent()).toContain(t('shareSheet.folders.via', { name: 'Team drafts' }));
+            assertAudience(screen, false);
+            await screen.pressByTestIdAsync('document-shared-folder.remove');
+            await settle();
+            assertAudience(screen, true);
+            await screen.pressByTestIdAsync('document-shared-folder.option.audience-folder');
+            await settle();
+            expect(host.placementReads).toBe(1);
+        } finally {
+            placement.resolve();
+            await screen.unmount();
+        }
+        const reopened = await open();
+        try {
+            await settle();
+            expect(host.placementReads).toBe(2);
+            expect(reopened.getTextContent()).toContain(t('shareSheet.folders.via', { name: 'Team drafts' }));
+            assertAudience(reopened, false);
+        } finally { await reopened.unmount(); }
+    });
+
+    it('does not call an owned Design private when a hidden folder still grants Edit', async () => {
+        host.grants = [];
+        host.hiddenFolderGrantsEdit = true;
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="design_work.v1" />);
+        try {
+            await settle();
+            expect(host.placementReads).toBe(1);
+            const row = screen.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            expect.soft(screen.getTextContent()).not.toContain(t('shareSheet.documents.audience', { people: 1, teams: 0 }));
+            expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            expect.soft(screen.getTextContent(row!)).toContain(t('common.off'));
+        } finally { await screen.unmount(); }
+    });
+
+    it('shows the folder in the place of the item sheet, and Back or Done returns to the control that opened it', async () => {
+        host.audienceFolder = 'audience-folder';
+        const screen = await renderScreen(<ModalProvider />);
+        try {
+            showModal.mockClear();
+            await act(async () => showDocumentShareSheet({ artifactId: 'wf-1', kind: 'workflow-definition.v1', name: 'Release review',
+                scope: { serverId: host.serverId, accountId: 'owner' } }));
+            await settle();
+            const chrome = () => screen.root.findByType('ModalChromeFacts' as never).props.chrome as CustomModalChromeCardConfig;
+            const itemActions = chrome().actions;
+            expect(itemActions).toBeTruthy();
+            // Hidden with `display: none` counts as gone: nobody sees or reaches it.
+            const onScreen = (testID: string) => screen.root.findAll(node => node.props.testID === testID).some(node => {
+                for (let at: typeof node | null = node; at; at = at.parent) {
+                    if (at.props.style?.display === 'none') return false;
+                }
+                return true;
+            });
+            for (const way of ['done', 'back'] as const) {
+                const focus = vi.fn();
+                const control = { getBoundingClientRect: () => ({ left: 900, top: 320, width: 80, height: 32 }), focus };
+                const open = screen.root.findAll(node => node.props.testID === 'document-shared-folder.change-on-folder'
+                    && typeof node.props.onPress === 'function')[0]!;
+                await act(async () => open.props.onPress({ currentTarget: control }));
+                await settle();
+                // One sheet, one Done: the folder took the item's place and the head says so.
+                expect(showModal).toHaveBeenCalledOnce();
+                expect(onScreen('shared-folder-share:shared-folder-share-done')).toBe(true);
+                expect(onScreen('document-share-done')).toBe(false);
+                expect(chrome()).toMatchObject({ title: t('shareSheet.documents.shareTitle', { name: 'Team drafts' }), actions: null });
+                expect(focus).not.toHaveBeenCalled();
+                const reads = host.placementReads;
+                if (way === 'back') await act(async () => chrome().back?.onPress());
+                else await screen.pressByTestIdAsync('shared-folder-share:shared-folder-share-done');
+                await settle();
+                expect(onScreen('document-share-done')).toBe(true);
+                expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).toBeNull();
+                expect(chrome().actions).toBe(itemActions);
+                expect(chrome().back).toBeUndefined();
+                // The folder may have changed: the item reads its placement again.
+                expect(host.placementReads).toBe(reads + 1);
+                expect(focus).toHaveBeenCalledOnce();
+            }
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps the document audience accurate when Back returns from a folder the owner can no longer see', async () => {
+        host.grants = [];
+        host.folderOwner = 'folder-owner';
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const screen = await renderScreen(<ModalProvider />);
+        const onlyOwner = t('shareSheet.documents.audience', { people: 1, teams: 0 });
+        const assertNoPrivateClaim = () => {
+            const row = screen.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            expect.soft(screen.getTextContent()).not.toContain(onlyOwner);
+            expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
+        };
+        const requestAsFolderOwner = (path: string, method: string, body?: unknown) => runtimeFetch(`${HOME_ENDPOINT}${path}`, {
+            method,
+            headers: { Authorization: `Bearer ${createServedHomeAccountToken('folder-owner')}`, 'Content-Type': 'application/json' },
+            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        });
+        try {
+            await act(async () => showDocumentShareSheet({ artifactId: 'wf-1', kind: 'workflow-definition.v1', name: 'Release review', scope }));
+            await settle();
+            expect(screen.getTextContent()).toContain(onlyOwner);
+            await screen.pressByTestIdAsync('document-shared-folder.option.audience-folder');
+            await settle();
+            assertNoPrivateClaim();
+            await screen.pressByTestIdAsync('document-shared-folder.change-on-folder');
+            await settle();
+            expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).not.toBeNull();
+            const revoked = await requestAsFolderOwner('/v1/artifact-folders/audience-folder/access/grants', 'DELETE', {
+                principal: { kind: 'account', accountId: 'owner' },
+            });
+            expect(revoked.ok).toBe(true);
+            const chrome = screen.root.findByType('ModalChromeFacts' as never).props.chrome as CustomModalChromeCardConfig;
+            await act(async () => chrome.back?.onPress());
+            await settle();
+            expect(screen.findByTestId('shared-folder-share:shared-folder-share-done')).toBeNull();
+            // The folder isn't named any more, yet the owner sees that one still shares the document.
+            expect(screen.findByTestId('document-shared-folder.change-on-folder')).toBeNull();
+            const hiddenFolder = screen.findByTestId('document-shared-folder.current');
+            expect(hiddenFolder).not.toBeNull();
+            expect(screen.getTextContent(hiddenFolder!)).toContain(t('shareSheet.folders.viaHidden'));
+            expect(screen.getTextContent(hiddenFolder!)).not.toContain('Team drafts');
+            const folderOwnerRoster = await requestAsFolderOwner('/v1/artifacts/wf-1/access/grants', 'GET');
+            expect(await folderOwnerRoster.json()).toMatchObject({ ownerAccountId: 'owner', access: 'edit' });
+            assertNoPrivateClaim();
+            // Taking it out names who loses access, and only then is the document the owner's alone.
+            await screen.pressByTestIdAsync('document-shared-folder.remove');
+            await settle();
+            expect(confirmAction).toHaveBeenLastCalledWith(t('shareSheet.folders.moveOut.titleHidden'), expect.any(String),
+                expect.objectContaining({
+                    people: [expect.objectContaining({
+                        label: t('shareSheet.folders.moveOut.loses'),
+                        people: [expect.objectContaining({ name: 'Mira' })],
+                    })],
+                }));
+            expect(host.audienceFolder).toBeNull();
+            expect(screen.findByTestId('document-shared-folder.current')).toBeNull();
+            expect(screen.getTextContent()).toContain(onlyOwner);
+        } finally { await screen.unmount(); }
+    });
+
+    it('withholds the audience claim when the folder placement read fails', async () => {
+        host.grants = [];
+        host.placementReadFailed = true;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await settle();
+            expect(host.placementReads).toBe(1);
+            const row = screen.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            expect.soft(screen.getTextContent(row!)).toContain(t('common.off'));
+            expect.soft(screen.getTextContent(row!)).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            expect.soft(screen.getTextContent()).not.toContain(t('shareSheet.documents.audience', { people: 1, teams: 0 }));
+        } finally { await screen.unmount(); }
+    });
+
     it('says who a public link lets in instead of counting people', async () => {
         const kind = 'design_preview.v1';
         host.document = { header: { kind, title: 'Garden' }, body: '{}' };
         const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
         const audience = t('shareSheet.documents.audience', { people: 2, teams: 1 });
+        const directOnly = t('shareSheet.documents.signedInLink.off');
+        const assertSignedInSubtitle = (sheet: typeof screen, expected: string) => {
+            const row = sheet.findByTestId('document-share-signed-in-link-row');
+            expect(row).not.toBeNull();
+            const text = sheet.getTextContent(row!);
+            expect.soft(text).toContain(expected);
+            if (expected !== directOnly) expect.soft(text).not.toContain(directOnly);
+        };
         try {
             await settle();
             expect(screen.getTextContent()).toContain(audience);
+            assertSignedInSubtitle(screen, directOnly);
             const signedIn = screen.find(node => node.props.testID === 'document-share-signed-in-link'
                 && typeof node.props.onValueChange === 'function');
             await act(async () => { await signedIn.props.onValueChange(true); });
@@ -2065,14 +2497,38 @@ describe('DocumentShareSheet', () => {
             await settle();
             expect(open.getTextContent()).toContain(t('shareSheet.documents.anyoneWithPublicLink'));
             expect(open.getTextContent()).not.toContain(audience);
+            assertSignedInSubtitle(open, t('common.off'));
         } finally { await open.unmount(); }
         // A link that could not be read leaves open who can open it, so the sheet claims nothing.
+        host.publicShare = null;
         host.publicListError = 'public_share_forbidden';
         const unread = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
         try {
             await settle();
             expect(unread.getTextContent()).not.toContain(audience);
+            assertSignedInSubtitle(unread, t('common.off'));
+
+            await unread.pressByTestIdAsync('document-share-public-link');
+            host.publicListError = null;
+            await unread.pressByTestIdAsync('session-public-link-retry-action');
+            await settle();
+            await unread.pressByTestIdAsync('document-share-tab:people');
+            expect(unread.getTextContent()).toContain(audience);
+            assertSignedInSubtitle(unread, directOnly);
         } finally { await unread.unmount(); }
+
+        host.signedInListError = 'public_share_forbidden';
+        const signedInUnread = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        try {
+            await settle();
+            expect(signedInUnread.findByTestId('document-share-signed-in-link-retry')).not.toBeNull();
+            expect.soft(signedInUnread.getTextContent()).not.toContain(audience);
+            host.signedInListError = null;
+            await signedInUnread.pressByTestIdAsync('document-share-signed-in-link-retry');
+            await settle();
+            expect(signedInUnread.getTextContent()).toContain(audience);
+            assertSignedInSubtitle(signedInUnread, directOnly);
+        } finally { await signedInUnread.unmount(); }
     });
 
     it('shows an expired document link without claiming that anyone with it can open the document', async () => {
@@ -2120,6 +2576,159 @@ describe('DocumentShareSheet', () => {
         } finally {
             await screen.unmount();
             await disconnect();
+        }
+    });
+
+    it('sends the stored Design source when replacing its Home preview link', async () => {
+        const sourceId = 'wf-1';
+        const previewId = 'design-preview';
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const preview = { header: { kind: 'design_preview.v1', title: 'Garden' }, body: '{}' };
+        host.workflowPublications.set(previewId, { ...storedArtifact(previewId, preview), access: 'owner',
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+        const { manifest } = await import('@happier-dev/plugins-design');
+        const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+        if (!contribution) throw new Error('Missing Design Preview collection declaration');
+        const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+        const row = encodePluginCollectionLogicalValueV1({ contract, value: { id: previewId, workArtifactId: sourceId },
+            isValidLogicalValue: value => value.id === previewId, encryptionMode: 'plain', writePolicy: null,
+            material: null, randomBytes: length => new Uint8Array(length) });
+        if (row.status !== 'encoded') throw new Error(row.reason);
+        host.previewAssociationRows = [{ rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 }];
+        host.previewAssociationReads = 0;
+        host.publicShare = { id: 'existing-preview-link', subject: { kind: 'artifact', id: previewId },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        let disposeDesign: (() => Promise<void>) | undefined;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await activateWidgetHome();
+            vi.useRealTimers();
+            disposeDesign = await installDesignForShare();
+            const sheet = await renderScreen(<DocumentShareSheet artifactId={sourceId} kind="design_work.v1" />);
+            screen = sheet;
+            await sheet.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => expect(sheet.findByTestId('session-public-link-new')).not.toBeNull());
+            await sheet.pressByTestIdAsync('session-public-link-new');
+            await sheet.pressByTestIdAsync('session-public-link-options-create');
+            await waitForHomeGovernance(() => expect(host.publicRequests.find(request => request.method === 'POST')?.body)
+                .toMatchObject({ subject: { kind: 'artifact', id: previewId }, workflowSourceArtifactId: sourceId }));
+        } finally {
+            await screen?.unmount();
+            await disposeDesign?.();
+            host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
+        }
+    });
+
+    it.each([
+        { mode: 'Home with empty Cloud', home: true, cloud: 'empty', expected: 'guest' },
+        { mode: 'Cloud with empty Home', home: false, cloud: 'single', expected: 'guest' },
+        { mode: 'expired selected Cloud link with a working sibling', home: false, cloud: 'mixed', expected: 'guest' },
+        { mode: 'unresolved Cloud with empty Home', home: false, cloud: 'failed', expected: 'unknown' },
+    ])('reports the guest audience in People for $mode', async ({ home, cloud, expected }) => {
+        const disconnect = await connectCloudAccount();
+        const features = createRootLayoutFeaturesResponse();
+        for (const id of ['sharing.public', 'happierCloud.hostLinks'] as const) {
+            expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+        }
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        const sourceId = 'wf-1';
+        const previewId = 'design-preview';
+        host.document = { header: { kind: 'design_work.v1', title: 'Garden' }, body: '{}' };
+        const preview = { header: { kind: 'design_preview.v1', title: 'Garden' }, body: '{}' };
+        host.workflowPublications.set(previewId, { ...storedArtifact(previewId, preview), access: 'owner',
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+        const { manifest } = await import('@happier-dev/plugins-design');
+        const contribution = manifest.contributes?.accountCollections?.find(row => row.id === 'preview-sources');
+        if (!contribution) throw new Error('Missing Design Preview collection declaration');
+        const { normalized: contract } = preparePluginAccountCollectionContractV1({ pluginId: manifest.id, contribution });
+        const cloudIds = cloud === 'mixed' ? [CLOUD_PREVIEW_ID, 'c4a03e95-f381-4a05-9785-e4e1f06c6fdf'] : cloud === 'empty' ? [] : [CLOUD_PREVIEW_ID];
+        for (const id of cloudIds) host.workflowPublications.set(id, { ...storedArtifact(id, preview), access: 'owner',
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+        const associations = [{ id: previewId, workArtifactId: sourceId },
+            ...cloudIds.map(id => ({ id, workArtifactId: sourceId, cloudDestination: CLOUD_DESTINATION }))];
+        host.previewAssociationRows = associations.map(value => {
+            const row = encodePluginCollectionLogicalValueV1({ contract, value, isValidLogicalValue: value => typeof value.id === 'string',
+                encryptionMode: 'plain', writePolicy: null, material: null, randomBytes: length => new Uint8Array(length) });
+            if (row.status !== 'encoded') throw new Error(row.reason);
+            return { rowId: row.rowId, content: row.content, projection: row.projection, revision: 1 };
+        });
+        host.previewAssociationReads = 0;
+        host.publicShare = home ? { id: 'existing-preview-link', subject: { kind: 'artifact', id: previewId },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' } : null;
+        const makeCloud = (id: string, createdAt: number, expiresAt: number | null): CloudDesignPreviewPublicationV1 => ({
+            publicShare: { id: `${id}-share`, subject: { kind: 'artifact', id }, expiresAt, maxUses: null, useCount: 0,
+                isConsentRequired: false, networkOff: false, createdAt, updatedAt: createdAt, keyDerivation: 'fragment_v1' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: createdAt,
+            dataEncryptionKey: 'YQ==', sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        });
+        if (cloud === 'single' || cloud === 'mixed') host.cloudPublication = makeCloud(CLOUD_PREVIEW_ID, 2, cloud === 'mixed' ? 1 : null);
+        if (cloud === 'mixed') host.secondCloudPublication = makeCloud(cloudIds[1]!, 1, null);
+        host.cloudUnreachable = cloud === 'failed';
+        let disposeDesign: (() => Promise<void>) | undefined;
+        let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+        try {
+            await activateWidgetHome();
+            vi.useRealTimers();
+            disposeDesign = await installDesignForShare();
+            const sheet = await renderScreen(<DocumentShareSheet artifactId={sourceId} kind="design_work.v1" />);
+            screen = sheet;
+            const expectNeutralSignedInRow = () => {
+                const row = sheet.findByTestId('document-share-signed-in-link-row');
+                expect(row).not.toBeNull();
+                const text = sheet.getTextContent(row!);
+                expect.soft(text).toContain(t('common.off'));
+                expect.soft(text).not.toContain(t('shareSheet.documents.signedInLink.off'));
+            };
+            if (cloud === 'single') {
+                await waitForHomeGovernance(() => {
+                    expect(host.placementReads).toBeGreaterThan(0);
+                    expect(host.signedInRequests.some(request => request.method === 'GET')).toBe(true);
+                });
+                await flushHookEffects();
+                expectNeutralSignedInRow();
+            }
+            await sheet.pressByTestIdAsync('document-share-public-link');
+            await waitForHomeGovernance(() => {
+                expect(sheet.findByTestId('document-share-link-destination:cloud')).not.toBeNull();
+                if (home) expect(sheet.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            await flushHookEffects();
+            await sheet.pressByTestIdAsync('document-share-link-destination:cloud');
+            if (cloud !== 'empty') await waitForHomeGovernance(() => expect(host.cloudRequests.some(request => request.method === 'GET')).toBe(true));
+            if (cloud === 'single' || cloud === 'mixed') {
+                await waitForHomeGovernance(() => expect(sheet.getTextContent()).toContain('Frozen at version 2'));
+            } else if (cloud === 'failed') {
+                await waitForHomeGovernance(() => expect(sheet.findByTestId('session-public-link-retry')).not.toBeNull());
+                await flushHookEffects();
+            } else {
+                await waitForHomeGovernance(() => {
+                    expect(sheet.findByTestId('session-public-link-turn-off')).toBeNull();
+                    expect(sheet.findByTestId('session-public-link-options')).not.toBeNull();
+                });
+            }
+            if (cloud === 'single' || cloud === 'failed') {
+                await sheet.pressByTestIdAsync('document-share-link-destination:home');
+                await flushHookEffects();
+                expect(sheet.findByTestId('session-public-link-turn-off')).toBeNull();
+            }
+            await sheet.pressByTestIdAsync('document-share-tab:people');
+            expectNeutralSignedInRow();
+            if (expected === 'guest') expect(sheet.getTextContent()).toContain(t('shareSheet.documents.guestPreview.emptyBody'));
+            else {
+                expect(host.placementReads).toBeGreaterThan(0);
+                expect(sheet.getTextContent()).not.toContain(t('shareSheet.documents.audience', { people: 2, teams: 1 }));
+            }
+        } finally {
+            await screen?.unmount();
+            await disposeDesign?.();
+            await disconnect();
+            host.previewAssociationReads = null;
+            host.previewAssociationRows = [];
+            recordAccountStoredContentServerRequirements({ serverUrl: HOME_ENDPOINT, requirements: undefined });
         }
     });
 
@@ -2184,6 +2793,34 @@ describe('DocumentShareSheet', () => {
         }
     });
 
+    it.each([
+        { server: 'lists no community items yet', serves: false, answers: true },
+        { server: 'does not answer', serves: true, answers: false },
+        { server: 'is open', serves: true, answers: true },
+    ])('offers the community to a signed-in person only from what its own server says: it $server', async ({ serves, answers }) => {
+        const disconnect = await connectCloudAccount();
+        const home = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(home, 'communityIndex', false)).toBe(true);
+        expect(tryWriteServerEnabledBitInPlace(home, 'happierCloud.publishToCommunity', true)).toBe(true);
+        const cloudFeatures = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(cloudFeatures, 'communityIndex', serves)).toBe(true);
+        host.cloudFeatures = answers ? cloudFeatures : null;
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features: home } }));
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('document-share-publish-to-store')).not.toBeNull());
+            const open = serves && answers;
+            const text = screen.getTextContent();
+            expect(text.includes(t('capabilities.store.community.publish.entry'))).toBe(open);
+            // Saving a catalog file needs no server, so it is what remains.
+            expect(text.includes(t('capabilities.store.community.publish.destinationFile'))).toBe(!open);
+        } finally {
+            host.cloudFeatures = null;
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
     it('offers to connect Happier Cloud where it would let a person publish or host a link, until the Home or the Account turns suggestions off', async () => {
         const previous = resolveSelectedAccountServiceEndpoint();
         await setAccountServiceEndpoint({ url: HAPPIER_CLOUD_ORIGIN, source: 'user' });
@@ -2199,6 +2836,11 @@ describe('DocumentShareSheet', () => {
         const onRequestClose = vi.fn();
         const push = vi.mocked(useRouter().push);
         push.mockClear();
+        const community = createRootLayoutFeaturesResponse();
+        expect(tryWriteServerEnabledBitInPlace(community, 'communityIndex', true)).toBe(true);
+        const homes = servedHome!.fetch;
+        setRuntimeFetch((url, init) => new URL(String(url)).origin === HAPPIER_CLOUD_ORIGIN
+            ? Promise.resolve(Response.json(community)) : homes(url, init));
         await serve(true);
         const publish = 'document-share-publish-to-store';
         const connect = 'document-share-publish-connect-cloud';
@@ -2240,6 +2882,7 @@ describe('DocumentShareSheet', () => {
         } finally {
             await act(async () => storage.getState().applySettingsLocal({ featureToggles: {} }));
             await screen.unmount();
+            setRuntimeFetch(homes);
             await setAccountServiceEndpoint(previous);
         }
     });
@@ -2340,6 +2983,210 @@ describe('DocumentShareSheet', () => {
             })));
         } finally {
             await hook.unmount();
+            await disconnect();
+        }
+    });
+
+    it.each([
+        { reason: 'a lost confirmed reply', retry: false, malformed: false },
+        { reason: 'a retry conflict', retry: true, malformed: false },
+        { reason: 'a malformed successful reply', retry: false, malformed: true },
+    ])('shows the committed Cloud publication after $reason in the open Share card', async ({ retry, malformed }) => {
+        vi.useRealTimers();
+        const disconnect = await connectCloudAccount();
+        const recoverySecret = new Uint8Array(32).fill(23);
+        const { projection } = await makeSignedAccountResourceRecipient({
+            homeId: CLOUD_IDENTITY, accountId: CLOUD_ACCOUNT, recoverySecret,
+        });
+        host.cloudRecipientCensus = {
+            contentEncryptionMode: 'e2ee',
+            recipients: [{ account: { kind: 'account', accountId: CLOUD_ACCOUNT,
+                name: null, firstName: null, lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+                envelopeStatus: 'missing', ...projection }],
+        };
+        const target = { endpoint: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY };
+        const credentials = await accountDirectoryAuthCredentials.get(target);
+        if (!credentials) throw new Error('Expected the Cloud account credential');
+        const owner = await createEncryptionFromAuthCredentials({
+            ...credentials, secret: encodeBase64(recoverySecret, 'base64url'),
+        });
+        await accountDirectoryAuthCredentials.set(target, credentials, { retainedContentKey: {
+            publicKey: encodeBase64(owner.contentDataKey, 'base64'),
+            machineKey: encodeBase64(owner.getContentPrivateKey(), 'base64'),
+            contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret), 'base64'),
+        } });
+        const features = createRootLayoutFeaturesResponse();
+        for (const id of ['sharing.public', 'happierCloud.hostLinks'] as const) {
+            expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+        }
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        const preview = { header: { kind: 'design_preview.v1', title: 'Garden', unsplashPhotoDelivery: 'embedded' }, body: 'Frozen Garden' };
+        host.workflowPublications.set(CLOUD_PREVIEW_ID, { ...storedArtifact(CLOUD_PREVIEW_ID, preview), access: 'owner',
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+        let lookupId: string | undefined;
+        let postCount = 0;
+        host.cloudCreateResponse = body => {
+            const request = CloudDesignPreviewPublicationCreateV1Schema.parse(body);
+            postCount += 1;
+            if (host.cloudPublication) {
+                return request.lookupId === lookupId
+                    ? Response.json(host.cloudPublication)
+                    : Response.json({ error: 'conflict' }, { status: 409 });
+            }
+            lookupId = request.lookupId;
+            host.cloudPublication = {
+                publicShare: { id: postCount === 1 ? 'committed-cloud-share' : 'replacement-cloud-share',
+                    subject: { kind: 'artifact', id: request.artifactId }, expiresAt: request.expiresAt ?? null,
+                    maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false, keyDerivation: 'fragment_v1',
+                    commentMode: 'off', createdAt: 1, updatedAt: 1 },
+                viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1,
+                header: request.header, body: request.body, dataEncryptionKey: request.dataEncryptionKey,
+                sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+            };
+            if (postCount > 1) return Response.json(host.cloudPublication);
+            if (malformed) return Response.json({ publicShare: {} }, { status: 201 });
+            // The retry scenario also loses the first opportunity to read the committed publication.
+            host.cloudUnreachable = retry;
+            return new Response(new ReadableStream({
+                start(controller) { controller.enqueue(new TextEncoder().encode('{"publicShare":')); },
+                pull(controller) { controller.error(new TypeError('Connection closed while reading the response')); },
+            }));
+        };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        function CloudLink() {
+            const link = useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection key={link.publication?.id ?? 'off'} link={link} idPrefix="" kind="design_preview.v1" />;
+        }
+        const screen = await renderScreen(<CloudLink />);
+        const create = 'session-public-link-options-create';
+        const turnOff = 'session-public-link-turn-off';
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(create)).not.toBeNull());
+            await screen.pressByTestIdAsync(create);
+            await waitForHomeGovernance(() => expect(host.cloudPublication?.publicShare.id).toBe('committed-cloud-share'));
+            if (retry) {
+                await waitForHomeGovernance(() => expect(diagnosticCodes(screen, 'session-public-link-mutation-error'))
+                    .toContain('cloud_link_destination_outcome_unknown'));
+                expect(screen.findByTestId(turnOff)).toBeNull();
+                host.cloudUnreachable = false;
+                await screen.pressByTestIdAsync(create);
+            }
+            await waitForHomeGovernance(() => expect(screen.findByTestId(turnOff)).not.toBeNull());
+            expect(postCount).toBe(retry ? 2 : 1);
+            expect(screen.findByTestId(create)).toBeNull();
+            expect(screen.findByTestId('session-public-link-copy')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkHidden'));
+            await screen.pressByTestIdAsync(turnOff);
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(host.cloudPublication).toBeNull();
+                expect(screen.findByTestId(create)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(create);
+            await waitForHomeGovernance(() => {
+                expect(host.cloudPublication?.publicShare.id).toBe('replacement-cloud-share');
+                expect(screen.findByTestId('session-public-link-copy')).not.toBeNull();
+            });
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
+    it('reopens on the newest Cloud publication and can turn off only the older one', async () => {
+        const disconnect = await connectCloudAccount();
+        const olderId = 'c4a03e95-f381-4a05-9785-e4e1f06c6fdf';
+        const publication = (artifactId: string, id: string, createdAt: number, bodyVersion: number): CloudDesignPreviewPublicationV1 => ({
+            publicShare: { id, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null, useCount: 0,
+                isConsentRequired: false, networkOff: false, createdAt, updatedAt: createdAt, keyDerivation: 'fragment_v1' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion, dataEncryptionKey: 'YQ==',
+            sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        });
+        host.cloudPublication = publication(olderId, 'older-cloud-share', 1, 4);
+        host.secondCloudPublication = publication(CLOUD_PREVIEW_ID, 'newer-cloud-share', 7200001, 6);
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        const subject = { key: 'cloud-design', list: async () => [{ artifactId: olderId }, { artifactId: CLOUD_PREVIEW_ID }], prepare: async () => null };
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({ scope, subject, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        try {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Frozen at version 6');
+                expect(screen.findByTestId(picker)).not.toBeNull();
+            });
+            const olderChoice = `${picker}:${olderId}`;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(olderChoice)).not.toBeNull());
+            await screen.pressByTestIdAsync(olderChoice);
+            await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Frozen at version 4'));
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Frozen at version 6');
+                expect(screen.findByTestId(picker)).toBeNull();
+                expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            });
+            expect(host.cloudRequests.slice(-2)).toEqual([
+                { method: 'DELETE', path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${olderId}/older-cloud-share`, accountId: CLOUD_ACCOUNT },
+                { method: 'GET', path: `${CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1}/${olderId}?additionalArtifactId=${CLOUD_PREVIEW_ID}`, accountId: CLOUD_ACCOUNT },
+            ]);
+        } finally {
+            await screen.unmount();
+            await disconnect();
+        }
+    });
+
+    it.each([false, true])('reconciles a Cloud preview update only when its link is gone (offline: %s)', async offline => {
+        const disconnect = await connectCloudAccount();
+        const olderId = 'c4a03e95-f381-4a05-9785-e4e1f06c6fdf';
+        const publication = (artifactId: string, id: string, createdAt: number, bodyVersion: number): CloudDesignPreviewPublicationV1 => ({
+            publicShare: { id, subject: { kind: 'artifact', id: artifactId }, expiresAt: null, maxUses: null, useCount: 0,
+                isConsentRequired: false, networkOff: false, createdAt, updatedAt: createdAt, keyDerivation: 'fragment_v1' },
+            viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion, dataEncryptionKey: 'YQ==',
+            sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+        });
+        host.cloudPublication = publication(olderId, 'older-cloud-share', 1, 4);
+        host.secondCloudPublication = publication(CLOUD_PREVIEW_ID, 'newer-cloud-share', 7200001, 6);
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        const subject = { key: 'cloud-design', list: async () => [{ artifactId: olderId }, { artifactId: CLOUD_PREVIEW_ID }], prepare: async () => null };
+        const updatePreview = async () => {
+            const directory = createAccountServiceDesignPreviewPublicationClient(CLOUD_DESTINATION);
+            try {
+                const current = await directory.read(CLOUD_PREVIEW_ID);
+                if (current) throw new Error('Expected the publication to be absent');
+                return { ok: false as const, code: 'public_share_unavailable', reason: 'public_share_unavailable' };
+            } catch (error) {
+                if (!(error instanceof Error) || !('code' in error) || error.code !== 'cloud_link_destination_unreachable') throw error;
+                return { ok: false as const, code: error.code, reason: error.code };
+            }
+        };
+        function PreviewLink() {
+            const link = useDocumentPublicLinkController({ scope, subject, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={updatePreview} />;
+        }
+        const screen = await renderScreen(<PreviewLink />);
+        try {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain('Frozen at version 6');
+                expect(screen.findByTestId(picker)).not.toBeNull();
+            });
+            if (offline) host.cloudUnreachable = true;
+            else host.secondCloudPublication = null;
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            await settle();
+            expect(Boolean(screen.findByTestId('document-share-public-link-gone'))).toBe(!offline);
+            expect(screen.getTextContent()).toContain(offline ? 'Frozen at version 6' : 'Frozen at version 4');
+            expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+        } finally {
+            await screen.unmount();
             await disconnect();
         }
     });
@@ -2459,7 +3306,7 @@ describe('DocumentShareSheet', () => {
         host.previewAssociationRows = Array.from({ length: previewCount }, (_, index) => {
             const id = index === 0 ? previewId : `preview-${index}`;
             const artifact = storedArtifact(id);
-            if (previewCount > 1) host.workflowPublications.set(id, { ...artifact, updatedAt: index + 1,
+            if (previewCount > 1) host.workflowPublications.set(id, { ...artifact, access: 'owner', updatedAt: index + 1,
                 ...projectArtifactStoredKind(deriveArtifactStoredKindV1(host.document.header)) });
             const row = encodePluginCollectionLogicalValueV1({ contract, value: { id, repo: repo.ref },
                 isValidLogicalValue: value => value.id === id, encryptionMode: 'plain', writePolicy: null,
@@ -2550,6 +3397,69 @@ describe('DocumentShareSheet', () => {
                 expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
             });
             expect(host.siblingPreviewShare?.id).toBe('newer-checkout-share');
+        }, 2, {});
+    });
+
+    it('keeps the selected Work link when the previous link settings update answers late', async () => {
+        await withCheckoutWorkLink({}, { commentMode: 'open' }, async screen => {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+            const newer = screen.findByTestId(picker)?.props.accessibilityLabel;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+            await screen.pressByTestIdAsync(picker + ':wf-1');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).not.toBe(newer));
+
+            const response = createDeferred<void>();
+            host.publicUpdateGate = response.promise;
+            try {
+                await screen.pressByTestIdAsync('document-share-public-link-comments:view_only');
+                await waitForHomeGovernance(() => expect(host.publicShare?.commentMode).toBe('view_only'));
+                await screen.pressByTestIdAsync(picker);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':preview-1')).not.toBeNull());
+                await screen.pressByTestIdAsync(picker + ':preview-1');
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer));
+                await act(async () => { response.resolve(); });
+                await flushHookEffects();
+                expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer);
+            } finally {
+                host.publicUpdateGate = null;
+                response.resolve();
+            }
+        }, 2, {});
+    });
+
+    it('keeps the selected Work link when replacement of the earlier link answers late', async () => {
+        await withCheckoutWorkLink({}, {}, async screen => {
+            const picker = 'document-share-public-link-select';
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)).not.toBeNull());
+            const newer = screen.findByTestId(picker)?.props.accessibilityLabel;
+            await screen.pressByTestIdAsync(picker);
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+            await screen.pressByTestIdAsync(picker + ':wf-1');
+            await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).not.toBe(newer));
+
+            const response = createDeferred<void>();
+            host.publicCreateGate = response.promise;
+            try {
+                await screen.pressByTestIdAsync('session-public-link-new');
+                await screen.pressByTestIdAsync('session-public-link-options-create');
+                await waitForHomeGovernance(() => expect(host.publicShare?.id).toBe('share-1'));
+                await screen.pressByTestIdAsync(picker);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':preview-1')).not.toBeNull());
+                await screen.pressByTestIdAsync(picker + ':preview-1');
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer));
+                await act(async () => { response.resolve(); });
+                await flushHookEffects();
+                expect(screen.findByTestId(picker)?.props.accessibilityLabel).toBe(newer);
+                await screen.pressByTestIdAsync(picker);
+                await waitForHomeGovernance(() => expect(screen.findByTestId(picker + ':wf-1')).not.toBeNull());
+                await screen.pressByTestIdAsync(picker + ':wf-1');
+                await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-url')).not.toBeNull());
+            } finally {
+                host.publicCreateGate = null;
+                response.resolve();
+            }
         }, 2, {});
     });
 
@@ -2927,6 +3837,20 @@ describe('DocumentShareSheet', () => {
         expect([...host.publicRequests, ...host.signedInRequests]).toEqual([]);
     });
 
+    it('copies an address that names the Home the item lives on', async () => {
+        await setServerProfileIdentityForUrl(getServerProfileById(host.serverId)!.serverUrl, 'srv_share_sheet_home');
+        const writeText = vi.fn(async (_value: string) => undefined);
+        vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+        try {
+            const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" linkPath="/workflows/wf-1" />);
+            await settle();
+            await screen.pressByTestIdAsync('document-share-copy-link');
+            await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/\/workflows\/wf-1\?serverId=srv_share_sheet_home$/)));
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('copies the link that lets people in, and offers no address nobody new can open once that link is no longer known here', async () => {
         const open = () => renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" linkPath="/artifacts/wf-1" />);
         const screen = await open();
@@ -2999,6 +3923,34 @@ describe('DocumentShareSheet', () => {
         await screen.pressByTestIdAsync('document-share-public-link');
         await settle();
         expect(screen.findByTestId('session-public-link-options')).not.toBeNull();
+    });
+
+    it.each([
+        ['workflow-definition.v1', WORKFLOW_DOCUMENT, true],
+        ['design_preview.v1', { header: { kind: 'design_preview.v1', title: 'Review' }, body: '{}' }, true],
+        ['work-board.v1', { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' }, false],
+        ['prompt_doc.v2', { header: { kind: 'prompt_doc.v2', title: 'Notes' }, body: '{}' }, false],
+    ] as const)('says before a %s link is made whether guests keep this version or read the latest one', async (kind, document, keepsVersion) => {
+        host.document = document;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind={kind} />);
+        await settle();
+        await screen.pressByTestIdAsync('document-share-public-link');
+        await settle();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('session-public-link-options')).not.toBeNull());
+        const kept = t('shareSheet.publicLink.frozenUntilUpdate'), latest = t('shareSheet.publicLink.latestOnOpen');
+        expect(screen.getTextContent()).toContain(keepsVersion ? kept : latest);
+        expect(screen.getTextContent()).not.toContain(keepsVersion ? latest : kept);
+    });
+
+    it('says on a Board link that guests read the latest saved version', async () => {
+        host.document = { header: { kind: 'work-board.v1', title: 'Launch' }, body: '{}' };
+        host.publicShare = { id: 'board-share', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null, useCount: 0,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="work-board.v1" />);
+        await settle();
+        if (!screen.findByTestId('document-share-pane:link')) await screen.pressByTestIdAsync('document-share-public-link');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('shareSheet.publicLink.latestOnOpen')));
+        expect(screen.getTextContent()).not.toContain(t('shareSheet.publicLink.frozenUntilUpdate'));
     });
 
     it('shows an existing public link as on before the owner opens its controls', async () => {
@@ -3168,6 +4120,95 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().publicationGone).toBe(true);
         expect(hook.getCurrent().publication).toBeNull();
         expect(hook.getCurrent().shareUrl).toBeNull();
+    });
+
+    it('keeps the surviving Design address when Update discovers the selected sibling link is gone', async () => {
+        vi.useRealTimers();
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const first = { key: 'work-1', list: async () => [{ artifactId: 'wf-1' }], prepare: async () => 'wf-1' };
+        const both = { ...first, list: async () => [{ artifactId: 'wf-1' }, { artifactId: 'visual' }] };
+        const updatePreview = async () => ({ ok: true as const, result: { revision: { headerVersion: 1, bodyVersion: 1 } } });
+        function PreviewLinks({ subject }: { subject: typeof first }) {
+            const link = useDocumentPublicLinkController({ scope, subject, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection link={link} idPrefix="" kind="design_preview.v1" updatePreview={updatePreview} />;
+        }
+        const screen = await renderScreen(<PreviewLinks subject={first} />);
+        try {
+            const qr = 'session-public-link-qr';
+            const picker = 'document-share-public-link-select';
+            const create = 'session-public-link-options-create';
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(create))).toBe(true));
+            await screen.pressByTestIdAsync(create);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(true));
+
+            host.siblingPreviewShare = { ...host.publicShare!, id: 'sibling-share', subject: { kind: 'artifact', id: 'visual' } };
+            await screen.update(<PreviewLinks subject={both} />);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(picker))).toBe(true));
+            await screen.pressByTestIdAsync(picker);
+            const sibling = `${picker}:visual`;
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(sibling))).toBe(true));
+            await screen.pressByTestIdAsync(sibling);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(false));
+
+            host.siblingPreviewShare = null;
+            host.repositoryStoreRoute = request => request.method === 'GET' && request.path === '/v1/public-shares'
+                && request.url.searchParams.getAll('subjectId').length > 1
+                ? Response.json({ error: 'public_share_failed' }, { status: 503 }) : undefined;
+            await screen.pressByTestIdAsync('document-share-public-link-update-preview');
+            const retry = 'session-public-link-retry-action';
+            await waitForHomeGovernance(() => {
+                expect(Boolean(screen.findByTestId('document-share-public-link-gone'))).toBe(true);
+                expect(Boolean(screen.findByTestId(retry))).toBe(true);
+            });
+            expect.soft(Boolean(screen.findByTestId(qr))).toBe(true);
+            expect.soft(Boolean(screen.findByTestId('session-public-link-turn-off'))).toBe(true);
+            host.repositoryStoreRoute = null;
+            await screen.pressByTestIdAsync(retry);
+            await waitForHomeGovernance(() => expect(Boolean(screen.findByTestId(qr))).toBe(true));
+            expect(Boolean(screen.findByTestId(retry))).toBe(false);
+        } finally {
+            host.repositoryStoreRoute = null;
+            await screen.unmount();
+        }
+    });
+
+    it.each([false, true])('late answer of a left link: the kept address and the chosen link stay right (gone: %s)', async gone => {
+        host.document = { header: { kind: 'design_preview.v1', title: 'Review', unsplashPhotoDelivery: 'embedded' }, body: '{}' };
+        host.publicShare = { id: 'share-a', subject: { kind: 'artifact', id: 'wf-1' }, expiresAt: null, maxUses: null, useCount: 0,
+            isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        host.siblingPreviewShare = { ...host.publicShare, id: 'share-b', subject: { kind: 'artifact', id: 'visual' } };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        let listGate: Promise<void> | null = null;
+        const subject = { key: 'work-1', prepare: async () => 'wf-1',
+            list: async () => { await listGate; return [{ artifactId: 'wf-1' }, { artifactId: 'visual' }]; } };
+        const hook = await renderHook(() => useDocumentPublicLinkController({ scope, subject, enabled: true, canManage: true }));
+        await settle();
+        await act(async () => { await hook.getCurrent().selectDesignLink('wf-1'); });
+        const creating = hook.getCurrent().create();
+        await act(async () => { await creating; });
+        const issued = hook.getCurrent().shareUrl;
+        expect(issued).toMatch(/#k=/);
+        const gate = createDeferred<void>();
+        listGate = gate.promise;
+        if (gone) host.publicUpdateError = 'public_share_not_found';
+        let updating!: Promise<unknown>;
+        let selecting!: Promise<void>;
+        await act(async () => {
+            updating = hook.getCurrent().updateComments({ commentMode: 'view_only' }).then(() => 'saved', () => 'refused');
+            selecting = hook.getCurrent().selectDesignLink('visual');
+            await updating;
+        });
+        expect(await updating).toBe(gone ? 'refused' : 'saved');
+        await act(async () => { gate.resolve(); await selecting; });
+        await settle();
+        expect(hook.getCurrent().publication?.id).toBe('share-b');
+        expect(hook.getCurrent().loading).toBe(false);
+        expect(hook.getCurrent().publicationGone).toBe(false);
+        await act(async () => { await hook.getCurrent().selectDesignLink('wf-1'); });
+        if (!gone) expect(hook.getCurrent().publication?.commentMode).toBe('view_only');
+        expect(hook.getCurrent().shareUrl).toBe(issued);
+        await hook.unmount();
     });
 
     it('uses the frozen Work revision for the label and private-edit count on Home and Cloud', async () => {
@@ -3448,6 +4489,28 @@ describe('DocumentShareSheet', () => {
         expect(text).not.toContain(t('common.retry'));
     });
 
+    it('keeps an issued Workflow address through visits and settings, then clears it when settings reach a replacement', async () => {
+        host.publicAddressRevision = 'initial-address';
+        const hook = await renderHook(() => useDocumentPublicLinkController({ artifactId: 'wf-1', kind: 'workflow-definition.v1',
+            scope: { serverId: host.serverId, accountId: 'owner' }, enabled: true, canManage: true }));
+        await settle();
+        await act(async () => { await hook.getCurrent().create(); });
+        const issued = hook.getCurrent().shareUrl;
+        expect(issued).toMatch(/#k=/);
+        host.publicShare = { ...host.publicShare!, useCount: 1, updatedAt: 2 };
+        await act(async () => { await hook.getCurrent().refreshWorkflow?.(); });
+        expect(hook.getCurrent().shareUrl).toBe(issued);
+        expect(hook.getCurrent().publication?.useCount).toBe(1);
+
+        await act(async () => { await hook.getCurrent().updateComments({ commentMode: 'view_only' }); });
+        expect(hook.getCurrent().shareUrl).toBe(issued);
+        host.publicShare = { ...host.publicShare!, addressRevision: 'replacement-address', updatedAt: 4 };
+        await act(async () => { await hook.getCurrent().updateComments({ commentMode: 'off' }); });
+        expect(hook.getCurrent().shareUrl).toBeNull();
+        await act(async () => { await hook.getCurrent().refreshWorkflow?.(); });
+        expect(hook.getCurrent().shareUrl).toBeNull();
+    });
+
     it('withdraws an issued Workflow address when Update finds a replacement with the same share id', async () => {
         const hook = await renderHook(() => useDocumentPublicLinkController({ artifactId: 'wf-1', kind: 'workflow-definition.v1',
             scope: { serverId: host.serverId, accountId: 'owner' }, enabled: true, canManage: true }));
@@ -3465,6 +4528,60 @@ describe('DocumentShareSheet', () => {
         expect(hook.getCurrent().shareUrl).toBeNull();
         expect(hook.getCurrent().publication).toMatchObject({ id: 'share-1', expiresAt });
         expect(host.artifactRequests.filter(({ method, path }) => method === 'POST' && path === '/v1/artifacts')).toEqual(initialWrites);
+    });
+
+    it.each([
+        { action: 'Update', id: 'document-share-public-link-refresh-workflow' },
+        { action: 'Turn off', id: 'session-public-link-turn-off' },
+        { action: 'Access log', id: 'document-share-public-link-audit' },
+    ])('clears a withdrawn Workflow address after $action even when the next read fails', async ({ id }) => {
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        const addressControls = ['session-public-link-copy', 'session-public-link-qr', 'session-public-link-open'];
+        const turnOff = 'session-public-link-turn-off';
+        const pressAction = async () => {
+            await screen.pressByTestIdAsync(id);
+            if (id === turnOff) await answerNativeReview();
+            await settle();
+        };
+        try {
+            await settle();
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await screen.pressByTestIdAsync('session-public-link-options-create');
+            await settle();
+            const issued = host.publicShare;
+            expect(issued).not.toBeNull();
+            for (const control of [...addressControls, turnOff]) expect(screen.findByTestId(control)).not.toBeNull();
+
+            host.publicListError = 'public_share_failed';
+            await pressAction();
+            expect(screen.findByTestId('document-share-public-link-gone')).toBeNull();
+            for (const control of [...addressControls, turnOff]) expect(screen.findByTestId(control)).not.toBeNull();
+            host.publicListError = null;
+
+            host.publicShare = null; // Another device withdrew the link.
+            let publicationReads = 0;
+            host.repositoryStoreRoute = request => {
+                if (request.method !== 'GET' || request.path !== '/v1/public-shares') return undefined;
+                if (++publicationReads === 1) return undefined; // The action sees the empty list.
+                return Response.json({ error: 'public_share_failed' }, { status: 503 });
+            };
+            await pressAction();
+            expect(screen.findByTestId('document-share-public-link-gone')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-retry-action')).not.toBeNull();
+            for (const control of [...addressControls, turnOff]) expect.soft(Boolean(screen.findByTestId(control)), control).toBe(false);
+
+            // Retry can find a replacement. Only addresses issued by this sheet are shown.
+            host.repositoryStoreRoute = null;
+            host.publicShare = { ...issued!, id: 'replacement-share' };
+            await screen.pressByTestIdAsync('session-public-link-retry-action');
+            await settle();
+            expect(screen.findByTestId('session-public-link-retry-action')).toBeNull();
+            expect(screen.findByTestId(turnOff)).not.toBeNull();
+            for (const control of addressControls) expect(screen.findByTestId(control)).toBeNull();
+        } finally {
+            host.repositoryStoreRoute = null;
+            await screen.unmount();
+        }
     });
 
     it('shows a Workflow link that was turned off elsewhere as gone when its contents are updated', async () => {
@@ -3563,8 +4680,6 @@ describe('DocumentShareSheet', () => {
         await settle();
         expect(confirmAction).not.toHaveBeenCalled();
 
-        // A document's link field names the link; its address is carried by Copy, Open and the QR code.
-        expect(String(screen.findByTestId('session-public-link-url')?.props.children)).not.toContain('document-share-sheet.test');
         const readIssuedUrl = async () => {
             await screen.pressByTestIdAsync('session-public-link-qr');
             await settle();
@@ -3582,6 +4697,15 @@ describe('DocumentShareSheet', () => {
         expect(url.origin).toBe('https://document-share-sheet.test');
         expect(url.pathname).toMatch(/^\/s\/[A-Za-z0-9_-]+$/);
         expect(url.hash).toMatch(/^#k=[A-Za-z0-9_-]{43}$/);
+        // The field shows where the link leads and nothing on the page holds its key; Copy still copies the whole link.
+        expect(screen.findByTestId('session-public-link-url')?.props.children).toBe(`document-share-sheet.test${url.pathname}#k=•••••`);
+        expect(JSON.stringify(screen.tree.toJSON())).not.toContain(url.hash.slice(3));
+        const writeText = vi.fn(async () => undefined);
+        vi.stubGlobal('navigator', { ...globalThis.navigator, clipboard: { writeText } });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        await screen.pressByTestIdAsync('session-public-link-copy');
+        await settle();
+        expect(writeText).toHaveBeenCalledWith(issuedUrl);
         const created = host.publicRequests.find((request) => request.method === 'POST')!;
         expect(created.body).toMatchObject({ subject: { kind: 'artifact', id: WORKFLOW_PUBLICATION_ID }, keyDerivation: 'fragment_v1' });
         expect(JSON.stringify(host.publicRequests)).not.toContain(url.hash.slice(3));
@@ -3695,6 +4819,61 @@ describe('DocumentShareSheet', () => {
         expect(host.documentUpdates).toEqual([]);
     });
 
+    it.each(['locally', 'on another device'])('reflects a Workflow link turned off %s while the preview is unavailable', async (where) => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
+        host.workflowBodyUnavailable = true;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-new')).toBeNull();
+            expect(screen.findByTestId('document-share-public-link-refresh-workflow')).toBeNull();
+            if (where === 'locally') {
+                await screen.pressByTestIdAsync('session-public-link-turn-off');
+                await answerNativeReview();
+                await vi.waitFor(() => expect(host.publicShare).toBeNull());
+            } else {
+                host.publicShare = null;
+                await screen.pressByTestIdAsync('session-public-link-retry-action');
+            }
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-turn-off')).toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-options')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('retries a failed list and can turn off the listed visual link when the preview bytes fail', async () => {
+        host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
+            body: JSON.stringify(artifactHtmlBundleFromBodyV1('<p>Saved visual</p>')) };
+        host.binaryHtml = true;
+        host.blobUnavailable = true;
+        host.publicListError = 'public_share_failed';
+        host.publicShare = { id: 'existing-visual-link', subject: { kind: 'artifact', id: 'visual' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1', networkOff: false };
+        const screen = await renderScreen(<DocumentShareSheet artifactId="visual" kind="html" />);
+        try {
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry-action')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-turn-off')).toBeNull();
+
+            host.publicListError = null;
+            await screen.pressByTestIdAsync('session-public-link-retry-action');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-retry')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await vi.waitFor(() => expect(host.publicShare).toBeNull());
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('can issue a signed-in link when the anonymous preview bytes are unavailable', async () => {
         host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
@@ -3784,26 +4963,26 @@ describe('DocumentShareSheet', () => {
         host.publicCreateError = 'public_share_failed';
         const artifactId = await createGenericArtifactApproval();
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         let acknowledge: (() => void) | undefined;
         host.documentUpdateGate = new Promise<void>(resolve => { acknowledge = resolve; });
         try {
-            expect(decision.screen.getTextContent()).toContain('https://api.example.test');
+            expect(card.getTextContent()).toContain('https://api.example.test');
             expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
-            await act(async () => { decision.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-            await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-            await expect(decision.decision).rejects.toMatchObject({ code: 'public_share_request_failed' });
+            await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
+            expect(openedQuestions()).toEqual([]);
             expect(host.publicRequests.find(request => request.method === 'POST')?.body).toMatchObject({ networkOff: true });
             expect(host.documentUpdates).toEqual([]);
             expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
             expect(host.publicShare).toBeNull();
-            expect((await readStoredApproval(artifactId)).status).not.toBe('open');
             expect([...host.approvalArtifacts.values()]).toHaveLength(1);
             expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             expect(host.artifactRequests.filter(request => request.method === 'POST')
                 .every(request => request.home === 'home' && request.accountId === 'owner')).toBe(true);
             host.publicCreateError = null;
-            showNetworkConfirmation.mockClear();
+            showModal.mockClear();
             // A settled request keeps only its compact receipt (ddbce367980): another press sends the recorded
             // answer again (c5f37089ad2). It asks for no network review and creates nothing.
             const failed = await readStoredApproval(artifactId);
@@ -3813,7 +4992,7 @@ describe('DocumentShareSheet', () => {
                 let handled: boolean | undefined;
                 await act(async () => { handled = await retry.getCurrent()('approve'); });
                 expect(handled).toBe(true);
-                expect(showNetworkConfirmation).not.toHaveBeenCalled();
+                expect(showModal).not.toHaveBeenCalled();
                 expect(host.documentUpdates).toEqual([]);
                 expect([...host.approvalArtifacts.values()]).toHaveLength(1);
                 expect((await readStoredApproval(artifactId)).status).toBe(failed.status);
@@ -3821,7 +5000,7 @@ describe('DocumentShareSheet', () => {
                 expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
                 expect(host.networkAtPublicCreate).toEqual([{ networkOrigins: ['https://api.example.test'] }]);
             } finally { await retry.unmount(); }
-        } finally { acknowledge?.(); await decision.screen.unmount(); await decision.hook.unmount(); }
+        } finally { acknowledge?.(); await card.unmount(); }
     });
 
     it('generic Artifact approval refuses an unreviewed widening of the network consequence', async () => {
@@ -3829,16 +5008,46 @@ describe('DocumentShareSheet', () => {
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'),
                 requestedCapabilities: { network: 'none' } }) };
         const artifactId = await createGenericArtifactApproval();
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         try {
             host.document = { ...host.document, body: JSON.stringify({ ...JSON.parse(host.document.body), requestedCapabilities: { network: 'open' } }) };
             host.documentVersion += 1;
-            await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-            await expect(decision.decision).rejects.toMatchObject({ code: 'approval_stale' });
+            expect(card.getTextContent()).toContain('0 of 1 included visuals can contact other sites');
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(() => expect(modal.alert.mock.lastCall?.[1]).toContain(t('approvals.staleFailure')));
             expect((await readStoredApproval(artifactId)).status).toBe('open');
             expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
-        } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+            // The card now shows what the link would load, so the next press approves that.
+            await waitForHomeGovernance(() => expect(card.getTextContent()).toContain('1 of 1 included visuals can contact other sites'));
+            await waitForHomeGovernance(() => expect(card.findHostByTestId('approval-prompt-approve')?.props.accessibilityState).toMatchObject({ disabled: false }));
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(() => expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1));
+        } finally { await card.unmount(); }
+    });
+
+    it('shows and approves the Workflow environment and fixed values its link exposes in one card', async () => {
+        const workflow = (environmentVariables: Record<string, string>) => ({ ...WORKFLOW_DOCUMENT, body: JSON.stringify({
+            kind: 'workflow-definition.v1', definition: { version: 1, inputs: [], defaults: {}, blocks: [
+                { kind: 'step', id: 'ship', name: 'Ship', input: [], result: { kind: 'text' },
+                    document: { text: 'Ship it', references: [], attachments: [] }, execution: { environmentVariables } },
+                { kind: 'action', id: 'preview', name: 'Preview tools', actionId: 'sessions.spawn.mcp_servers.preview',
+                    input: { directory: { kind: 'literal', value: '/publisher/private' } } },
+            ] } }) });
+        host.document = workflow({ DEPLOY_TOKEN: 'private-value' });
+        const artifactId = await createGenericArtifactApproval();
+        const card = await renderArtifactApprovalCard(artifactId);
+        try {
+            expect(card.getTextContent()).toContain('DEPLOY_TOKEN');
+            expect(card.getTextContent()).toContain('Preview tools');
+            expect(card.getTextContent()).not.toContain('private-value');
+            host.document = workflow({ DEPLOY_TOKEN: 'private-value', SIGNING_KEY: 'another-value' });
+            host.documentVersion += 1;
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(() => expect(card.getTextContent()).toContain('SIGNING_KEY'));
+            expect((await readStoredApproval(artifactId)).status).toBe('open');
+            expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
+        } finally { await card.unmount(); }
     });
 
     it('a waived public-link Action does not acquire an unrelated document-update approval', async () => {
@@ -3863,13 +5072,13 @@ describe('DocumentShareSheet', () => {
         host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
         const artifactId = await createGenericArtifactApproval(true);
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         try {
-            await act(async () => { decision.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-            await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-            await expect(decision.decision).resolves.toBe(true);
+            await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+            await card.pressByTestIdAsync('approval-prompt-approve');
+            await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
             expect(host.approvalArtifacts.size).toBe(1);
-            expect((await readStoredApproval(artifactId)).status).not.toBe('open');
+            expect(openedQuestions()).toEqual([]);
             expect(host.documentUpdates).toEqual([]);
             expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(1);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
@@ -3877,39 +5086,37 @@ describe('DocumentShareSheet', () => {
             expect(host.publicShare).not.toBeNull();
             expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             expect(confirmAction).not.toHaveBeenCalled();
-        } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+        } finally { await card.unmount(); }
     });
 
-    it.each(['cancel', 'refused'] as const)('generic Artifact approval preserves the saved policy and original request when network preparation is %s', async (outcome) => {
+    it.each(['left', 'refused'] as const)('generic Artifact approval preserves the saved policy and original request when its card is %s', async (outcome) => {
         host.document = { header: { kind: 'html', title: 'Saved visual', mime: ARTIFACT_HTML_BUNDLE_MIME_V1 },
             body: JSON.stringify({ ...artifactHtmlBundleFromBodyV1('<p>Saved visual</p>'), requestedCapabilities: { network: 'open' } }) };
         const artifactId = await createGenericArtifactApproval();
-        const decision = await startGenericArtifactDecision(artifactId);
+        const card = await renderArtifactApprovalCard(artifactId);
         try {
-            if (outcome === 'cancel') {
-                const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
-                const cancel = decision.screen.findAllByType(RoundButton).find(button => button.props.title === t('common.cancel'))!;
-                await act(async () => { cancel.props.onPress(); });
-                await expect(decision.decision).resolves.toBe(true);
+            if (outcome === 'left') {
+                await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+                await card.unmount();
                 expect(host.documentUpdates).toEqual([]);
             } else {
                 host.publicCreateError = 'public_share_failed';
-                await act(async () => { decision.screen.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
-                await decision.screen.pressByTestIdAsync('public-link-network-confirm');
-                await expect(decision.decision).rejects.toBeInstanceOf(Error);
+                await act(async () => { card.findByTestId('session-public-link-network-off')!.props.onValueChange(true); });
+                await card.pressByTestIdAsync('approval-prompt-approve');
+                await waitForHomeGovernance(async () => expect((await readStoredApproval(artifactId)).status).not.toBe('open'));
                 expect(host.documentUpdates).toEqual([]);
             }
-            if (outcome === 'cancel') {
+            if (outcome === 'left') {
                 expect((await readStoredApproval(artifactId)).status).toBe('open');
                 expect(host.approvalUpdateIds).toEqual([]);
             } else {
                 expect((await readStoredApproval(artifactId)).status).not.toBe('open');
                 expect(host.approvalUpdateIds.every(id => id === artifactId)).toBe(true);
             }
-            expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(outcome === 'cancel' ? 0 : 1);
+            expect(host.publicRequests.filter(request => request.method === 'POST')).toHaveLength(outcome === 'left' ? 0 : 1);
             expect(JSON.parse(host.document.body).requestedCapabilities).toEqual({ network: 'open' });
             expect(host.approvalArtifacts.size).toBe(1);
-        } finally { await decision.screen.unmount(); await decision.hook.unmount(); }
+        } finally { await card.unmount(); }
     });
 
     it('offers reading the saved widget Artifact without implying permission to open the widget on a shared Board', async () => {

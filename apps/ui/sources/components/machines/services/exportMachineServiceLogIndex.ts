@@ -7,9 +7,9 @@ export async function exportMachineServiceLogIndex(input: Readonly<{
   fileName: string;
   isCurrent(): boolean;
   scope?: ServerAccountScope;
-}>): Promise<'saved' | 'canceled' | 'failed'> {
-  if (!input.isCurrent()) return 'canceled';
+}>): ReturnType<typeof requestSaveFile> {
+  if (!input.isCurrent()) return { status: 'canceled' };
   const log = input.index.log;
   const text = 'text' in log ? log.text : log.fragments.map(fragment => fragment.text).join('');
-  return (await requestSaveFile({ fileName: input.fileName, source: { kind: 'text', text } }, input.scope)).status;
+  return requestSaveFile({ fileName: input.fileName, source: { kind: 'text', text } }, input.scope);
 }

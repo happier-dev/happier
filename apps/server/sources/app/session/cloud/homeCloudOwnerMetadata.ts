@@ -1,3 +1,5 @@
+import { projectSessionRuntimeModes } from '@happier-dev/agent-session-host/sessionControlsMetadata';
+import type { AgentSessionModesSnapshot } from '@happier-dev/plugin-sdk/agents/runtime';
 import { getAgentResumeConfig, type BundledAgentId } from '@happier-dev/agents';
 import { writeProviderSessionIdSessionState } from '@happier-dev/agents/session/state/bindings/providerSessionId';
 import { PluginError } from '@happier-dev/plugin-sdk';
@@ -66,10 +68,12 @@ export async function readAdmittedHomeCloudOwnerMetadata(params: Readonly<{
     }
     return {
         ownerEnvelope: envelope,
+        accountEncryptionMode: ownerMode.mode,
         publisherGeneration: row.publisherGeneration,
         active: row.active,
         hasTurn: row.latestTurnId !== null,
         runningTurnId: row.latestTurnStatus === 'in_progress' ? row.latestTurnId : null,
+        placement,
         admittedSharedMetadata: sharedMetadata.data,
         sharedMetadata: { ciphertext: row.metadata, expectedVersion: row.metadataVersion },
         agentState: { ciphertext: row.agentState, expectedVersion: row.agentStateVersion },
@@ -144,6 +148,24 @@ export function bindHomeCloudMetadataPublication(params: Readonly<{
         });
     });
     return {
+        replaceBrokerStartOperation(previousOperationId: string, operationId: string, expiresAt: number) {
+            return updateRuntime(runtime => {
+                if (runtime.cloudBrokerStartOperationId === operationId) return runtime;
+                if (runtime.cloudBrokerStartOperationId !== previousOperationId) {
+                    throw new PluginError({ code: 'broker_operation_unavailable', effectAttempted: false });
+                }
+                const launch = runtime.cloudBrokerStartLaunchV1;
+                return { ...runtime, cloudBrokerStartOperationId: operationId,
+                    ...(launch ? { cloudBrokerStartLaunchV1: { ...launch, expiresAt } } : {}) };
+            });
+        },
+        publishModeObservation(snapshot: AgentSessionModesSnapshot) {
+            if (snapshot.modes === null && !snapshot.currentModeId) return;
+            void updateRuntime(runtime => {
+                const sessionModesV2 = projectSessionRuntimeModes({ agentId, snapshot, previous: runtime.sessionModesV2 });
+                return !sessionModesV2 || sessionModesV2 === runtime.sessionModesV2 ? runtime : { ...runtime, sessionModesV2 };
+            }).catch(reportPublicationFailure);
+        },
         recordStopHold: (stop: SessionExplicitStopV1) => updateRuntime(runtime => recordSessionStopHoldV1(runtime, stop)),
         clearStopHold: (requestId: string) => updateRuntime(runtime => clearSessionExplicitStopV1FromMetadata(runtime, requestId)),
         recordProviderStopAccepted(turnId: string): Promise<void> {

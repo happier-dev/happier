@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import type { LayoutChangeEvent, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -29,11 +30,9 @@ export interface MultiTextInputHandle {
     setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
-    flushPendingTextChange: () => string;
+    flushPendingTextChange: (reason?: 'submit') => string;
     focus: () => void;
     blur: () => void;
-    measureInWindow: (callback: (x: number, y: number, width: number, height: number) => void) => void;
-    getReactNodeTag: () => number | null;
     getCaretRect: () => ComposerEditorCaretRect | null;
     subscribeCaretRect: (listener: () => void) => () => void;
     offsetAtPoint: (point: Readonly<{ x: number; y: number }>) => Promise<number | null>;
@@ -242,9 +241,15 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         clearTimer(); pending.current = null; lastEmitted.current = text; confirmed.current = false;
         currentProps.current.onChangeText(text);
     };
-    const flush = (): string => {
+    const flush = (reason?: 'submit'): string => {
         const text = controllerRef.current?.read().text ?? currentProps.current.value;
-        if (pending.current !== null || text !== lastEmitted.current) emit(text);
+        const needsEmission = pending.current !== null || text !== lastEmitted.current;
+        if (reason === 'submit' && (needsEmission || !confirmed.current)) {
+            // Commit the last edit before Send can replace the controlled value in the same gesture.
+            flushSync(() => { if (needsEmission) emit(text); });
+        } else if (needsEmission) {
+            emit(text);
+        }
         return text;
     };
     const notifyCaret = () => { for (const listener of caretListeners.current) listener(); };
@@ -295,14 +300,12 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             const parentText = pending.current ?? lastEmitted.current;
             if (!changed || containsLikelyNonWhitespace(document.text) === containsLikelyNonWhitespace(parentText)) return;
         }
-        const inputState = { text: document.text, selection: document.selection };
-        latest.onStateChange?.(inputState);
-        if (changed) latest.onReferencesChange?.(document.references);
-        latest.onSelectionChange?.(document.selection);
         // Text the parent already holds is not re-emitted: it would never be confirmed by a
         // differing `value`, leaving the next genuine external value misread as stale.
         if (changed && (pending.current !== null || document.text !== lastEmitted.current)) {
-            if (isLargeTextInputValueLength(document.text.length)) {
+            // Publish text before its offsets, as on native. If bindings move, the parent
+            // needs the corresponding text now, even when large text would usually be deferred.
+            if (isLargeTextInputValueLength(document.text.length) && sameReferenceLayout(latest.references, document.references)) {
                 pending.current = document.text; clearTimer();
                 timer.current = setTimeout(() => { if (pending.current !== null) emit(pending.current); }, TEXT_INPUT_LARGE_TEXT_CHANGE_DEBOUNCE_MS);
             } else emit(document.text);
@@ -310,6 +313,10 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
                 textLength: document.text.length, selection: document.selection, valueLength: latest.value.length,
                 liveTextLength: document.text.length, pendingTextLength: pending.current?.length });
         }
+        const inputState = { text: document.text, selection: document.selection };
+        latest.onStateChange?.(inputState);
+        if (changed) latest.onReferencesChange?.(document.references);
+        latest.onSelectionChange?.(document.selection);
     };
     const makeOptions = () => ({
         text: currentProps.current.value,
@@ -330,7 +337,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             const normalized = normalizeKeyboardKeyPressEvent(event, shortcutCandidate);
             if (normalized && latest.onKeyPress?.({ ...normalized, inputState: { text: document.text, selection: document.selection } })) return true;
             if (event.key === 'Enter' && !event.shiftKey && (latest.submitBehavior === 'submit' || latest.submitBehavior === 'blurAndSubmit')) {
-                flush(); latest.onSubmitEditing?.();
+                flush('submit'); latest.onSubmitEditing?.();
                 if (latest.submitBehavior === 'blurAndSubmit') controllerRef.current?.editor.view.dom.blur();
                 return true;
             }
@@ -483,8 +490,6 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             view.dispatch(view.state.tr.scrollIntoView());
         },
         blur: () => controllerRef.current?.editor.view.dom.blur(),
-        measureInWindow: callback => { const rect = hostRef.current?.getBoundingClientRect(); if (rect) callback(rect.left, rect.top, rect.width, rect.height); },
-        getReactNodeTag: () => null,
         getCaretRect: () => controllerRef.current?.getCaretRect() ?? null,
         subscribeCaretRect: listener => { caretListeners.current.add(listener); return () => { caretListeners.current.delete(listener); }; },
         offsetAtPoint: async point => controllerRef.current?.offsetAtPoint(point) ?? null,

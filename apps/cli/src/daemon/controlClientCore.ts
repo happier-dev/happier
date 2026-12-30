@@ -9,7 +9,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
+import { readCliProcessReleaseRing, readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 import { resolveCliHappyHomeDirForLightweightRead } from '@/configuration/resolveCliHappyHomeDir';
 import { CANONICAL_DAEMON_STATE_BASENAME, resolveDaemonStateCandidatePaths } from '@/daemon/ownership/daemonOwnershipPaths';
 import {
@@ -91,7 +91,7 @@ export function hasAnyDaemonLifecycleArtifactSync(
   argv: readonly string[] = process.argv,
 ): boolean {
   try {
-    const publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: env, argv }).ringId;
+    const publicReleaseRing = readCliProcessReleaseRing(env, argv);
     const happyHomeDir = resolveCliHappyHomeDirForLightweightRead(env, publicReleaseRing);
     if (happyHomeDir === null) return true;
     const serversDir = join(happyHomeDir, 'servers');
@@ -119,7 +119,7 @@ export function hasAnyDaemonLifecycleArtifactSync(
 export type DaemonRunningInspection =
   | { status: 'not-running' }
   | { status: 'starting'; pid: number }
-  | { status: 'starting'; state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>> }
+  | { status: 'starting'; state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>; processPresent?: true }
   | {
     status: 'running';
     state: NonNullable<Awaited<ReturnType<typeof readDaemonStateFn>>>;
@@ -154,7 +154,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
         const presence = await inspectPublishedDaemonPresence(state);
         if (presence.status === 'running') {
           return state.httpPort === 0
-            ? { status: 'starting', state }
+            ? { status: 'starting', state, processPresent: true }
             : { status: 'running', state, machineControlReady: presence.machineControlReady };
         }
         if (presence.status === 'unverified') return { status: 'starting', state };
@@ -183,7 +183,7 @@ export async function inspectDaemonRunningStateAndCleanupStaleState(): Promise<D
   const presence = await inspectPublishedDaemonPresence(state);
   if (presence.status === 'running') {
     return state.httpPort === 0
-      ? { status: 'starting', state }
+      ? { status: 'starting', state, processPresent: true }
       : { status: 'running', state, machineControlReady: presence.machineControlReady };
   }
   if (presence.status === 'unverified') return { status: 'starting', state };
@@ -343,7 +343,7 @@ export class DaemonStopIncompleteError extends Error {
       ? `; Sessions with incomplete cleanup: ${input.incompleteSessions.map(({ sessionId, result }) => `${sessionId} (${result.reason})`).join(', ')}`
       : '';
     const recovery = input.incompleteSessions
-      ? '. The daemon is still running. Check the Sessions and retry, or run `happier daemon stop` to stop only the daemon.'
+      ? `. The daemon is still running. Check the Sessions and retry, or run \`${readCliToolName()} daemon stop\` to stop only the daemon.`
       : '';
     super(
       input.pid === undefined

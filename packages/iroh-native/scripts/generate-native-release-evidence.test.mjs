@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -7,6 +7,7 @@ import test from 'node:test';
 import {
   collectCargoLicenseTexts,
   createIrohNativeReleaseEvidence,
+  generateIrohNativeReleaseEvidence,
   writeOrCheckIrohNativeReleaseEvidence,
 } from './generate-native-release-evidence.mjs';
 
@@ -222,4 +223,26 @@ test('release evidence check fails closed when evidence is missing or stale', as
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('reads the graph with the toolchain pinned beside the manifest, whatever folder the build runs in', {
+  skip: process.platform === 'win32' && 'the stand-in for rustup is a shell script',
+}, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'iroh-evidence-toolchain-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'package/rust'), { recursive: true });
+  await mkdir(join(root, 'bin'));
+  await writeFile(join(root, 'package/rust-toolchain.toml'), '[toolchain]\nchannel = "1.94.1"\n');
+  await writeFile(join(root, 'package/rust/Cargo.lock'), 'version = 4\n');
+  // Like rustup without a default toolchain: only a pin above the working folder chooses a Cargo.
+  await writeFile(join(root, 'bin/cargo'), `#!/bin/sh
+if [ ! -f ../rust-toolchain.toml ]; then echo 'no default is configured' >&2; exit 1; fi
+echo '{"packages":[],"resolve":{"nodes":[]}}'
+`, { mode: 0o755 });
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; });
+  process.env.PATH = `${join(root, 'bin')}:${path}`;
+
+  const evidence = await generateIrohNativeReleaseEvidence({ packageRoot: join(root, 'package') });
+  assert.match(evidence.notices, /Third-party packages: 0/u);
 });

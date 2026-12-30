@@ -46,7 +46,8 @@ export function resolveConnectSheetOpening<Key extends SavedKey>(request: Connec
         // Adding makes a new key; only a caller linking one to something chooses among the saved ones.
         const savedKeys = request.intent === 'add' ? [] : (inventory.keys ?? []).filter(key => !request.service.keyKind
             || key.kind === request.service.keyKind || rank(key) < 2).sort((a, b) => rank(a) - rank(b));
-        const matching = savedKeys.find(key => rank(key) < 2);
+        const matching = savedKeys.find(key => rank(key) < 2)
+            ?? (request.service.keyKind && savedKeys.length === 1 ? savedKeys[0] : undefined);
         return { initialMode: savedKeys.length > 0 ? 'saved' : 'new', preselected: matching?.ref ?? null,
             offerSaved: savedKeys.length > 0, savedKeys };
     }

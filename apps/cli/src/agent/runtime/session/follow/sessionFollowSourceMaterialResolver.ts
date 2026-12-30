@@ -23,6 +23,7 @@ export function createSessionFollowSourceMaterialResolver(): SessionFollowSource
   };
 
   return {
+    hasPreparedDataKey: (sourceSessionId) => keys.has(sourceSessionId),
     installPreparedDataKey: ({ sourceSessionId, dataKey }) => {
       if (disposed) throw new Error('session_follow_source_material_disposed');
       if (dataKey.byteLength !== 32) throw new Error('session_follow_source_data_key_invalid');

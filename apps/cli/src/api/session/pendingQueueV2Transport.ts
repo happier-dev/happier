@@ -1,7 +1,9 @@
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
+import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { configuration } from '@/configuration';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectPendingDeliveryFailureRuntimeIssueV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { createExternalActionHeaderRefusalError } from '@/api/externalActionHeaderRefusal';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import type { UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
@@ -18,8 +20,8 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/ca
 import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
 import { resolveSessionMessageAdmissionTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, AcceptedPendingSettlementRequestV1Schema, AcceptedPendingSettlementResponseV1Schema } from '@happier-dev/protocol/sessions/pending/acceptedPendingSettlementV1';
-import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { PendingClaimCustodySchema, PendingDeliveryFailureV1Schema, PendingDeliveryRecoveryV1Schema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { PendingClaimCustodySchema, PendingTogetherClaimSchema, PendingDeliveryFailureV1Schema, PendingDeliveryRecoveryV1Schema, type PendingClaimCustody, normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryFailureV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { AGENT_CLI_MISSING_PREVIEW } from '@/packagedRuntime/managedTools/agentCliNotFoundError';
 import { normalizePendingRequestedActionV1, PendingRequestedActionV1Schema, PendingResetStartSetInputV1Schema, SessionPendingActionSetResultV1Schema, type PendingRequestedActionV1, type PendingResetStartBindingV1, type PendingResetStartSetInputV1, type SessionPendingActionSetResultV1 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -117,9 +119,10 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     resumeWhenAvailable?: boolean;
     expectedQuotaRefusalAtMs?: number;
     initialInput?: PendingResetStartSetInputV1['initialInput'];
-    /** Who sends the new input. */
+    /** Who asks. Without a present person the ask is the computer's own and never ends a person's Stop. */
     executionAuthority?: ActionRequiredAuthority;
-    resolveAuthorizationHeaders: (request: Readonly<{ method: 'PATCH' | 'POST'; path: string; body: unknown }>) => Readonly<Record<string, string>> | null;
+    resolveAuthorizationHeaders: (request: Readonly<{ method: 'PATCH' | 'POST'; path: string; body: unknown }>) =>
+        Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
 }>): Promise<SessionPendingActionSetResultV1> {
     const requestedAction = PendingRequestedActionV1Schema.parse(params.requestedAction);
     if (params.initialInput !== undefined) {
@@ -143,10 +146,11 @@ export async function updatePendingQueueV2RequestedAction(params: Readonly<{
     const body = { requestedAction,
         ...(params.expectedQuotaRefusalAtMs !== undefined ? { expectedQuotaRefusalAtMs: params.expectedQuotaRefusalAtMs } : {}),
         ...(params.resumeWhenAvailable !== undefined ? { resumeWhenAvailable: params.resumeWhenAvailable } : {}) };
-    const authorization = params.resolveAuthorizationHeaders({ method: 'PATCH', path, body });
+    const authorization = await params.resolveAuthorizationHeaders({ method: 'PATCH', path, body });
     if (!authorization) throw Object.assign(new Error('admission_unavailable'), { code: 'admission_unavailable' });
     const response = await axios.patch<unknown>(`${resolveServerHttpBaseUrl()}${path}`, body, {
-        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization },
+        headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authorization,
+            ...(params.executionAuthority === 'present_user' ? {} : { [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' }) },
         ...(params.signal ? { signal: params.signal } : {}),
     });
     const data = response.data;
@@ -228,6 +232,7 @@ export type PendingQueueMaterializeNextResult = {
     deferredReason?: 'waiting_for_foreground_turn' | 'waiting_for_runtime_activity' | 'runtime_activity_unknown' | 'waiting_for_predecessor' | 'waiting_for_quota_reset' | 'steering_unavailable';
     /** Delivery statuses of the claim's `custodyLocalIds` (queued or visible discarded rows; absent = no row). */
     custodyDeliveryStatuses?: readonly PendingCustodyDeliveryStatus[];
+    waitingSendNowLocalIds?: readonly string[];
 };
 
 export type PendingCustodyDeliveryStatus = Readonly<{ localId: string; deliveryStatus: PendingDeliveryStatusV1 }>;
@@ -417,6 +422,7 @@ type PendingMaterializePayload = Readonly<{
     foregroundState?: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
     retainedContext?: RetainedPendingContextV1;
+    togetherWithLocalId?: string;
 }> & PendingClaimCustody;
 
 export type PendingQueueDeliveryBlockedReason = PendingDeliveryBlockedReason;
@@ -490,17 +496,13 @@ function readPendingDeliveryStatusFromRecord(record: Record<string, unknown>) {
             discardedReason: record.discardedReason,
         });
     if (status.status !== 'discarded' || status.reason !== 'resume_failed' || status.runtimeIssueV1) return status;
-    const cause = PendingDeliveryFailureV1Schema.safeParse(record.failure).data?.errorDetail;
-    if (cause?.kind !== 'launch_error') return status;
-    const preview = cause.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing.'
-        : cause.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? AGENT_CLI_MISSING_PREVIEW : undefined;
-    if (!preview) return status;
     const discardedAt = typeof record.discardedAt === 'string' ? Date.parse(record.discardedAt) : record.discardedAt;
     const occurredAt = typeof discardedAt === 'number' && discardedAt >= 0 && Number.isSafeInteger(discardedAt)
         ? discardedAt : Date.now();
-    const runtimeIssueV1: SessionRuntimeIssueV1 = { v: 1, code: cause.code, source: 'dependency_failure',
-        scope: 'primary_session', status: 'failed', sanitizedPreview: preview, occurredAt };
-    return { ...status, runtimeIssueV1 };
+    const issue = projectPendingDeliveryFailureRuntimeIssueV1(PendingDeliveryFailureV1Schema.safeParse(record.failure).data?.errorDetail, occurredAt);
+    const sanitizedPreview = issue?.code === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING ? 'The Session folder is missing.'
+        : issue?.code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING ? AGENT_CLI_MISSING_PREVIEW : undefined;
+    return issue && sanitizedPreview ? { ...status, runtimeIssueV1: { ...issue, sanitizedPreview } } : status;
 }
 
 function readPendingMaterializePayload(payload: unknown): PendingMaterializePayload {
@@ -514,8 +516,9 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
     if (typeof record.sid !== 'string') {
         throw new Error('Invalid pending queue materialize session id');
     }
-    const pendingVersion = record.pendingVersion;
+    const { pendingVersion, expectedRuntimeActivityRevision } = record;
     const custody = PendingClaimCustodySchema.safeParse(record);
+    const together = PendingTogetherClaimSchema.parse(record);
     return {
         sid: record.sid,
         ...(typeof pendingVersion === 'number' && Number.isSafeInteger(pendingVersion) && pendingVersion >= 0
@@ -528,7 +531,12 @@ function readPendingMaterializePayload(payload: unknown): PendingMaterializePayl
         ...(record.foregroundState === 'ready' || record.foregroundState === 'active_steerable' || record.foregroundState === 'active_unsteerable'
             ? { foregroundState: record.foregroundState }
             : {}),
+        ...(typeof expectedRuntimeActivityRevision === 'number' && Number.isSafeInteger(expectedRuntimeActivityRevision)
+            && expectedRuntimeActivityRevision >= 0
+            ? { expectedRuntimeActivityRevision }
+            : {}),
         ...(custody.success ? custody.data : {}),
+        ...together,
     };
 }
 
@@ -921,16 +929,18 @@ function fetchPendingQueueSnapshotCoalesced(params: Readonly<{
     /** Join discarded-inclusive custody reads only when both ask about the same observation. */
     custodyPendingVersion?: number;
     projection?: 'localIds';
+    activationRequestId?: string;
 }>): Promise<unknown> {
     params.signal?.throwIfAborted();
     const projection = params.projection ?? '';
-    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}\0${projection}`;
+    const key = `${params.serverUrl}\0${params.token}\0${params.sessionId}\0${params.custodyPendingVersion ?? ''}\0${projection}\0${params.activationRequestId ?? ''}`;
     let entry = inFlightPendingQueueReads.get(key);
     if (!entry) {
         const controller = new AbortController();
         const searchParams = new URLSearchParams();
         if (params.custodyPendingVersion !== undefined) searchParams.set('includeDiscarded', 'true');
         if (params.projection === 'localIds') searchParams.set('projection', 'localIds');
+        if (params.activationRequestId !== undefined) searchParams.set('activationRequestId', params.activationRequestId);
         const query = searchParams.toString();
         const url = `${params.serverUrl}/v2/sessions/${encodeURIComponent(params.sessionId)}/pending${query ? `?${query}` : ''}`;
         const promise = axios.get<unknown>(url, {
@@ -1010,6 +1020,20 @@ export async function listPendingQueueV2LocalIdsFromServer(params: {
     }
 }
 
+/** Requires a complete, empty Pending response before an unattended runner may start. */
+export async function isPendingQueueV2EmptyOnServer(params: Readonly<{
+    token: string;
+    sessionId: string;
+    signal: AbortSignal;
+}>): Promise<boolean> {
+    const data = await fetchPendingQueueSnapshotCoalesced({
+        ...params,
+        serverUrl: resolveServerHttpBaseUrl(),
+        projection: 'localIds',
+    }) as { pending?: unknown } | null | undefined;
+    return Array.isArray(data?.pending) && data.pending.length === 0;
+}
+
 /** Reads the incumbent durable queue; claimed, withdrawn and ordinary inputs are not reset demand. */
 export async function listPendingQueueV2ResetStartDemands(params: Readonly<{
     token: string; sessionId: string; signal?: AbortSignal;
@@ -1041,6 +1065,7 @@ export type PendingQueueV2ActivationEligibility = 'eligible' | 'claimed' | 'miss
 
 type PendingActivationCandidate =
     | Readonly<{ status: 'eligible'; authorAccountId: string | null; content: SessionMessageContent | null;
+        targetsExecutionRun?: true;
         requestedAction: PendingRequestedActionV1; /** The Session's owner asked for this start, whoever wrote the message. */ startAskedByOwner: boolean;
         personMessageAt?: number;
         /** An Embed's visitor, or a token with its own models or permission modes, wrote it through the owner's Account. */ sentWithLimitedAccess: boolean }>
@@ -1062,6 +1087,7 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         serverUrl,
         token: params.token,
         sessionId: params.sessionId,
+        activationRequestId: params.requestId,
     }) as { pending?: unknown } | null | undefined;
     const pending = Array.isArray(data?.pending) ? data.pending : [];
     for (const row of pending) {
@@ -1074,6 +1100,8 @@ export async function readPendingQueueV2ActivationCandidateFromServer(params: {
         if (!messageRole.success || messageRole.data !== 'user') return { status: 'ineligible' };
         if (deliveryStatus.status === 'queued') {
             return { status: 'eligible', authorAccountId: readNonBlankOpaqueIdentifier(record.authorAccountId), requestedAction,
+                ...(ParticipantExecutionRunRecipientRoutingIdentityV1Schema.safeParse(record.recipient).success
+                    ? { targetsExecutionRun: true as const } : {}),
                 startAskedByOwner: record.startAskedByOwner === true, sentWithLimitedAccess: record.sentWithLimitedAccess === true,
                 personMessageAt: readPendingPersonMessageAt(record),
                 content: SessionMessageContentSchema.safeParse(record.content).data ?? null };
@@ -1090,14 +1118,23 @@ export async function readPendingQueueV2ActivationEligibilityFromServer(
     return (await readPendingQueueV2ActivationCandidateFromServer(params)).status;
 }
 
+type PendingQueueStoredMessage = Readonly<{
+    content: SessionMessageContent;
+    createdAt?: number;
+    personMessageAt?: number;
+    startAskedByOwner: boolean;
+    sentWithLimitedAccess: boolean;
+}>;
+
 /** Reads the exact stored message already held by one pending local identity. */
 export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     token: string;
     sessionId: string;
     localId: string;
+    activationRequestId?: string;
     signal?: AbortSignal;
     resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
-}): Promise<Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null> {
+}): Promise<PendingQueueStoredMessage | null> {
     const localId = readPendingLocalId(params.localId);
     if (localId === null) throw new Error('Invalid pending local id');
     const serverUrl = resolveServerHttpBaseUrl();
@@ -1112,6 +1149,7 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
                 ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
                 ...authorizationHeaders,
             },
+            ...(params.activationRequestId ? { params: { activationRequestId: params.activationRequestId } } : {}),
             timeout: 10_000,
             ...(params.signal ? { signal: params.signal } : {}),
         },
@@ -1120,7 +1158,7 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
     if (!data || typeof data !== 'object' || !Array.isArray((data as { pending?: unknown }).pending)) {
         throw new Error('Malformed pending queue response');
     }
-    let found: Readonly<{ content: SessionMessageContent; personMessageAt?: number }> | null = null;
+    let found: PendingQueueStoredMessage | null = null;
     for (const row of (data as { pending: unknown[] }).pending) {
         if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
         const record = row as Record<string, unknown>;
@@ -1128,7 +1166,14 @@ export async function readPendingQueueV2MessageByLocalIdFromServer(params: {
         if (found !== null) throw new Error('Duplicate pending local id');
         const content = SessionMessageContentSchema.safeParse(record.content);
         if (!content.success) throw new Error('Malformed pending message content');
-        found = { content: content.data, personMessageAt: readPendingPersonMessageAt(record) };
+        const { createdAt } = record;
+        found = {
+            content: content.data,
+            createdAt: typeof createdAt === 'number' && Number.isSafeInteger(createdAt) && createdAt >= 0 ? createdAt : undefined,
+            personMessageAt: readPendingPersonMessageAt(record),
+            startAskedByOwner: record.startAskedByOwner === true,
+            sentWithLimitedAccess: record.sentWithLimitedAccess === true,
+        };
     }
     return found;
 }
@@ -1148,6 +1193,8 @@ export type PendingQueueV2DeliveryStatusEntry = Readonly<{
     personMessageAt?: number;
     /** Exact persisted intent; only a declared recovery action can resume a Run. */
     requestedAction?: PendingRequestedActionV1;
+    /** Home admitted this exact Run return for scheduling. Claim carries the actual proof. */
+    startedWorkReturnAdmitted?: true;
     /** When Home accepted the message, on Home's clock. */
     createdAt?: number;
     /** Home permits a copy of this uncertain message under a new identity. */
@@ -1236,6 +1283,7 @@ export async function listPendingQueueV2DeliveryStatusesFromServer(params: {
             ...(personMessageAt !== undefined ? { personMessageAt } : {}),
             ...(activationHoldReason ? { activationHoldReason } : {}),
             ...(requestedAction.success ? { requestedAction: requestedAction.data } : {}),
+            ...(record.startedWorkReturnAdmitted === true ? { startedWorkReturnAdmitted: true as const } : {}),
             ...(typeof record.createdAt === 'number' ? { createdAt: record.createdAt } : {}),
             ...(PendingDeliveryRecoveryV1Schema.safeParse(record.recovery).data?.canSendAsNew ? { canSendAsNew: true as const } : {}) });
     }
@@ -1393,6 +1441,9 @@ type PendingQueueEnqueueHttpResult = Readonly<{
     pendingActivationLocalId?: string;
 }>;
 
+type ResolvePendingQueueWriteAuthorizationHeaders = (request: Readonly<{ method: 'POST'; path: string; body: unknown }>) =>
+    Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
+
 export async function enqueuePendingQueueV2MessageViaHttp(params: {
     token: string;
     sessionId: string;
@@ -1400,7 +1451,7 @@ export async function enqueuePendingQueueV2MessageViaHttp(params: {
     executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
-    resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
+    resolveAuthorizationHeaders?: ResolvePendingQueueWriteAuthorizationHeaders;
 }): Promise<PendingQueueEnqueueHttpResult> {
     return postPendingQueueMessageViaHttp({
         ...params,
@@ -1433,15 +1484,15 @@ async function postPendingQueueMessageViaHttp(params: {
     executionAuthority?: ActionRequiredAuthority;
     timeoutMs?: number;
     signal?: AbortSignal;
-    resolveAuthorizationHeaders?: ResolvePendingQueueAuthorizationHeaders;
+    resolveAuthorizationHeaders?: ResolvePendingQueueWriteAuthorizationHeaders;
 }): Promise<PendingQueueEnqueueHttpResult> {
     const serverUrl = resolveServerHttpBaseUrl();
     // This marker only suppresses present-person attribution at the Home.
     const body = params.executionAuthority === 'present_user'
         ? params.body : { ...params.body, automatedInput: true };
-    const authorizationHeaders = params.resolveAuthorizationHeaders?.({
+    const authorizationHeaders = (await params.resolveAuthorizationHeaders?.({
         method: 'POST', path: params.path, body,
-    }) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
+    })) ?? (params.resolveAuthorizationHeaders ? null : { Authorization: `Bearer ${params.token}` });
     if (!authorizationHeaders) throw createExternalActionHeaderRefusalError();
     const response = await (async () => {
         try {
@@ -1586,6 +1637,7 @@ export async function materializeNextPendingExecutionRunMessage(params: Omit<Ses
             localId: result.didMaterialize ? result.message.localId : result.localId ?? null,
             message, deliveryState: result.deliveryState,
             pendingQueueState: readKnownPendingQueueState(result),
+            ...(result.didMaterialize && result.waitingSendNowLocalIds ? { waitingSendNowLocalIds: result.waitingSendNowLocalIds } : {}),
             ...(!result.didMaterialize && result.deferredReason ? { deferredReason: result.deferredReason } : {}),
         };
     } catch (error) {
@@ -1653,7 +1705,7 @@ export async function blockPendingQueueV2Delivery(params: {
     token: string;
     sessionId: string;
     localId: string;
-    reason: PendingQueueDeliveryBlockedReason;
+    reason: PendingQueueDeliveryBlockedReason | typeof BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG;
     runtimeIssueV1?: SessionRuntimeIssueV1;
     signal?: AbortSignal;
 }): Promise<{
@@ -1789,6 +1841,7 @@ async function tryMaterializeNextViaSocket(params: {
     foregroundState?: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
     retainedContext?: RetainedPendingContextV1;
+    togetherWithLocalId?: string;
 } & PendingClaimCustody): Promise<PendingQueueSocketMaterializeResult> {
     try {
         const rawAck = await emitSocketWithAck<Record<string, unknown>>({
@@ -1803,6 +1856,7 @@ async function tryMaterializeNextViaSocket(params: {
                 ...(params.deliveryTiming ? { deliveryTiming: params.deliveryTiming } : {}),
                 ...(params.foregroundState ? { foregroundState: params.foregroundState } : {}),
                 ...(params.retainedContext ? { retainedContext: params.retainedContext } : {}),
+                ...(params.togetherWithLocalId ? { togetherWithLocalId: params.togetherWithLocalId } : {}),
                 ...(params.custodyLocalIds?.length ? { custodyLocalIds: params.custodyLocalIds } : {}),
                 ...(params.acceptedCustodyLocalIds?.length ? { acceptedCustodyLocalIds: params.acceptedCustodyLocalIds } : {}),
                 ...(typeof params.expectedRuntimeActivityRevision === 'number'
@@ -1967,6 +2021,7 @@ export async function materializeNextPendingQueueV2Message(params: {
     foregroundState?: PendingClaimForegroundState;
     expectedRuntimeActivityRevision?: number;
     retainedContext?: RetainedPendingContextV1;
+    togetherWithLocalId?: string;
 } & PendingClaimCustody): Promise<PendingQueueMaterializeNextResult> {
     const requiresBoundSessionSocket = Boolean(params.deliveryStateOptIn);
     const socketRes = params.socket.connected
@@ -1980,6 +2035,7 @@ export async function materializeNextPendingQueueV2Message(params: {
             foregroundState: params.foregroundState,
             expectedRuntimeActivityRevision: params.expectedRuntimeActivityRevision,
             retainedContext: params.retainedContext,
+            togetherWithLocalId: params.togetherWithLocalId,
             custodyLocalIds: params.custodyLocalIds,
             acceptedCustodyLocalIds: params.acceptedCustodyLocalIds,
         })

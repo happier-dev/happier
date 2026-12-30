@@ -33,7 +33,6 @@ describe('resolveEndpointReachabilityRemediation', () => {
                 status: 'server_unreachable',
                 errorMessage: 'Network request failed',
             },
-            platformOs: 'web',
             isDesktopShell: false,
         })).toBeNull();
 
@@ -43,7 +42,6 @@ describe('resolveEndpointReachabilityRemediation', () => {
                 status: 'auth_failed',
                 errorMessage: 'Authenticated probe returned 401',
             },
-            platformOs: 'web',
             isDesktopShell: false,
         })).toBeNull();
     });

@@ -465,7 +465,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
         get: vi.fn(),
         getRunningCount: vi.fn(() => 0),
         getDepthByCallId: vi.fn(() => null),
-        listPublicForRequest: vi.fn(() => []),
+        listPublicForRequest: vi.fn(() => ({ runs: [] })),
       } as never,
       context: sessionSocketStubState.executionRunHandlerContext,
       policy: resolveExecutionRunPolicy({
@@ -564,7 +564,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     const detachedExecutor = createExecutionRunRpcActionExecutor({
       manager: {
         get: vi.fn(), getRunningCount: vi.fn(() => 0), getDepthByCallId: vi.fn(() => null),
-        listPublicForRequest: vi.fn(() => []),
+        listPublicForRequest: vi.fn(() => ({ runs: [] })),
       } as never,
       context: { ...sessionSocketStubState.executionRunHandlerContext, sessionId: null },
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
@@ -650,7 +650,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager: {
         get: vi.fn(), getRunningCount: vi.fn(() => 0), getDepthByCallId: vi.fn(() => null),
-        listPublicForRequest: vi.fn(() => []),
+        listPublicForRequest: vi.fn(() => ({ runs: [] })),
       } as never,
       context: sessionSocketStubState.executionRunHandlerContext,
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
@@ -818,7 +818,7 @@ describe('ApiSessionClient execution-run backend wiring', () => {
     const executor = createExecutionRunRpcActionExecutor({
       manager: {
         get: vi.fn(), getRunningCount: vi.fn(() => 0), getDepthByCallId: vi.fn(() => null),
-        listPublicForRequest: vi.fn(() => []),
+        listPublicForRequest: vi.fn(() => ({ runs: [] })),
       } as never,
       context: sessionSocketStubState.executionRunHandlerContext,
       policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,

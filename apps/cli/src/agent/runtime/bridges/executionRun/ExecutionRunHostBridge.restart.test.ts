@@ -2,17 +2,15 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, join } from 'node:path';
-import { fork } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { once } from 'node:events';
-import { isPidPresent } from '@happier-dev/cli-common/process';
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createScopedWorkProofsV1 } from '@happier-dev/protocol/crypto/accountKeyProofV1';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // The publication fixture imports fs; load it before replacing that OS boundary.
 const { createBundledPluginPublicationFsFixture } = await vi.hoisted(async () => (
   import('@/plugins/projection/registry/builtIn/locators.testkit')
 ));
-import { ExternalActionExecutionAuthorizationV1Schema, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
@@ -20,10 +18,6 @@ import { gcExecutionRunMarkers, readRetainedExecutionRunRecords, removeExecution
 import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
 import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
 import { ExecutionRunHostBridge, type ExecutionRunHostBridgeOptions } from './ExecutionRunHostBridge';
-import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
-import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
-import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
-import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { finishExecutionRun } from './finishExecutionRun';
 import { writeExecutionRunActivityMarker } from './activityMarkers';
 import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
@@ -33,6 +27,7 @@ import { ensureExecutionRun } from './ensureExecutionRun';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { projectExecutionRunSetupBase } from './executionRunProjectSetup';
 import { createTestExecutionRunHostRuntime } from './testkit';
+import { createRetainedRunRestartState } from './testkit/retainedRunRestartState.testkit';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
 import { RetainedExecutionRunRecordSchema, projectExecutionRunHostLoss, projectRetainedExecutionRunState } from './retainedState';
 import { buildReviewFindingsV2Payload } from '@/agent/reviews/normalize/buildReviewFindingsV2Payload';
@@ -82,18 +77,7 @@ afterEach(async () => {
 });
 
 function state(sessionId: string | null, retentionPolicy: ExecutionRunState['retentionPolicy']): ExecutionRunState {
-  return {
-    runId: 'restart-run', callId: 'restart-call', sidechainId: 'restart-side', sessionId, depth: 2,
-    intent: 'agent', backendId: 'test.agent', backendTarget: { kind: 'builtInAgent', agentId: 'test.agent' },
-    instructions: 'Continue the exact task', permissionMode: 'read_only', retentionPolicy,
-    runClass: 'long_lived', ioMode: 'streaming', status: 'running', startedAtMs: 1,
-    launch: { cwd: directory, modelId: 'admitted-model' },
-    resumeHandle: retentionPolicy === 'resumable'
-      ? { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'test.agent' }), providerSessionId: 'exact-thread' }
-      : null,
-    notifyParentOnCompletion: true,
-    inputTurns: { occurrenceId: 'old-occurrence', current: { turnId: 'old-turn', inputIds: ['exact-input'], state: 'active' } },
-  };
+  return createRetainedRunRestartState(directory, sessionId, retentionPolicy);
 }
 
 function bridge(options?: Partial<ExecutionRunHostBridgeOptions>) {
@@ -103,6 +87,32 @@ function bridge(options?: Partial<ExecutionRunHostBridgeOptions>) {
 }
 
 describe('execution lifecycle restart recovery', () => {
+  it('opens both generations of retained detached Runs after recovery', async () => {
+    const requester = { serverId: 'home', accountId: 'person', machineId: 'machine', installationId: 'installation' };
+    const keys = [new Uint8Array(32).fill(22), new Uint8Array(32).fill(17)];
+    const items = ['current', 'earlier', 'without-key'];
+    for (const [index, runId] of items.entries()) {
+      const key = keys[index];
+      const run = { ...state(null, 'resumable'), runId, status: 'succeeded' as const, finishedAtMs: 2,
+        requesterWorkAttributionV1: requester, ...(key ? { guestWorkKey: encodeBase64(key) } : {}) };
+      await retainExecutionRunState(run);
+    }
+
+    const reopened = bridge({ runtimeAccountId: 'installed' });
+    await reopened.recoverRetainedRuns();
+    await expect(reopened.getForRequest('earlier', null, requester, { scopedWorkProof: null }))
+      .rejects.toMatchObject({ errorCode: 'account_key_proof_required' });
+    const request = { requestId: 'list-after-recovery' };
+    const proof = (held: readonly Uint8Array[]) => ({ request, proofs: createScopedWorkProofsV1(request, held) });
+    const list = (held: readonly Uint8Array[]) => reopened.listPublicForRequest({}, null, requester, undefined, proof(held));
+    expect(list(keys)?.runs.map(run => run.runId).sort()).toEqual([...items].sort());
+    expect(list([keys[0]!])?.runs.map(run => run.runId).sort()).toEqual(['current', 'without-key']);
+    expect(list([])?.runs.map(run => run.runId)).toEqual(['without-key']);
+    expect(list([keys[0]!])?.runsOmittedForProof).toBe(1);
+    expect(list(keys)?.runsOmittedForProof).toBeUndefined();
+    expect(list(keys)?.runs.every(run => !('guestWorkKey' in run))).toBe(true);
+  });
+
   it('keeps the cold Run refusal when retained requester cleanup fails', async () => {
     const run = { ...state(null, 'resumable'), requesterWorkAttributionV1: {
       serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation',
@@ -149,6 +159,28 @@ describe('execution lifecycle restart recovery', () => {
     const record = (await readRetainedExecutionRunRecords()).find(value => value.state.runId === run.runId);
     expect(record?.state).toMatchObject({ runId: run.runId, intent: 'voice_agent', resumeHandle: run.resumeHandle });
     expect(record?.state).not.toHaveProperty('actionInvocation');
+  });
+
+  it('reports the carried start content that a restarted Run lost', async () => {
+    const run: ExecutionRunState = {
+      ...state(null, 'resumable'), status: 'succeeded', finishedAtMs: 2,
+      startContentOmissions: ['git_identity'],
+      broughtStartContent: {
+        project: { directory, grant: { rows: { workspaceRefs: [] }, secrets: { PROJECT_VALUE: 'guest-project-value' } } },
+        skills: [{ skillId: 'private-skill', name: 'Private Skill' }],
+        startSkills: [{ skillId: 'private-skill', files: [{ path: 'SKILL.md', contentKind: 'utf8', contentBase64: 'dGVzdA==' }] }],
+        mcp: { servers: [{ id: 'private-tools', name: 'private_tools', entry: {
+          id: 'private-tools', name: 'private_tools', transport: 'http',
+          remote: { url: 'https://tools.example.test', headers: {} }, env: {}, createdAt: 1, updatedAt: 1,
+        } }] },
+      },
+    };
+    await retainExecutionRunState(run);
+
+    const restarted = bridge();
+    await restarted.recoverRetainedRuns();
+    expect(restarted.getPublic(run.runId)?.startContentOmissions).toEqual(['git_identity', 'skill', 'mcp_server', 'project_setup']);
+    expect(restarted.get(run.runId)).not.toHaveProperty('broughtStartContent');
   });
 
   it('retains an already published review at retirement without repeating comment materialization', async () => {
@@ -228,96 +260,6 @@ describe('execution lifecycle restart recovery', () => {
     expect(resumedLoss.terminalEventId).not.toBe(first.terminalEventId);
   });
 
-  describe('real retained host fixture', () => {
-    let observer: ExecutionRunHostBridge;
-    let child: ReturnType<typeof fork> | undefined;
-    let phase: string;
-    let completed: boolean;
-    let stderr = '';
-
-    const waitForHostMessage = (phase: string) => new Promise<unknown>((resolve, reject) => {
-      child!.once('message', resolve);
-      child!.once('error', reject);
-      child!.once('exit', (code) => reject(new Error(`Retained host exited before ${phase} (${code}): ${stderr}`)));
-    });
-
-    afterEach(async () => {
-      if (child && child.exitCode === null && child.signalCode === null) {
-        const exited = once(child, 'exit');
-        child.kill('SIGKILL');
-        await exited;
-      }
-    });
-
-    it.each(['ephemeral', 'resumable'] as const)('reconciles actual process death after an earlier empty baseline (%s)', async (retentionPolicy) => {
-      // Readiness and process death share the original unit-test allowance.
-      phase = 'recovering empty baseline';
-      completed = false;
-      stderr = '';
-      child = undefined;
-      onTestFinished(() => {
-        if (!completed) console.error('Actual retained host failure phase', phase);
-      });
-      const session = createMutableApiSessionClientFixture({ sessionId: 'parent-session' });
-      const permissionHandler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[restart test]' });
-      const requests = new AgentStateRequestStore({ logPrefix: '[restart test]', session });
-      observer = bridge({ getPermissionRequestStore: () => requests, sessionInteractionHost: {
-        session, permissionHandler, machineId: 'machine',
-      } });
-      await observer.recoverRetainedRuns();
-      const requestId = buildRunScopedExecutionPermissionRequestId({
-        runId: 'restart-run', controllerOccurrenceId: 'old-controller', providerRequestId: 'approval',
-      });
-      const siblingId = buildRunScopedExecutionPermissionRequestId({
-        runId: 'sibling-run', controllerOccurrenceId: 'other-controller', providerRequestId: 'approval',
-      });
-      for (const id of [requestId, siblingId]) {
-        await requests.publishRequestAndWait({ requestId: id, toolName: 'Bash', toolInput: { command: 'printf test' }, createdAt: 1 });
-      }
-      phase = 'child readiness';
-      child = fork(fileURLToPath(new URL('./testkit/retainedRunHost.fixture.ts', import.meta.url)), {
-        execArgv: ['--import', fileURLToPath(new URL('../../../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url))],
-        env: { ...process.env, TSX_TSCONFIG_PATH: fileURLToPath(new URL('../../../../../tsconfig.runtime.json', import.meta.url)) },
-        stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
-      });
-      child.stderr?.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
-      expect(await waitForHostMessage('readiness')).toBe('ready');
-      const host = child!;
-      phase = 'retaining child state';
-      const retained = waitForHostMessage('retaining state');
-      host.send(state('parent-session', retentionPolicy));
-      expect(await retained).toBe('retained');
-      phase = 'recognizing live child';
-      // The daemon's boolean process-recognition adapter collapses an
-      // unreadable process to false. It is not proof of owner death/reuse.
-      await gcExecutionRunMarkers({
-        nowMs: Date.now(), terminalTtlMs: 100,
-        isPidAlive: isPidPresent, isPidSafeHappyProcess: () => false,
-      });
-      await observer.recoverRetainedRuns();
-      expect(observer.get('restart-run')).toBeNull(); // No local authority over a live foreign host.
-      expect(requests.readOutstandingRequest(requestId)).not.toBeNull();
-      const exited = once(host, 'exit');
-      host.kill('SIGKILL');
-      await exited;
-      phase = 'observing child host loss';
-      if (retentionPolicy === 'ephemeral') await observer.recoverRetainedRuns();
-      else await observer.waitForTerminal('restart-run');
-      expect(session.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({ status: 'canceled' });
-      expect(requests.readOutstandingRequest(siblingId)).not.toBeNull();
-      expect(observer.getPublic('restart-run')).toMatchObject({
-        status: 'failed', error: { code: 'execution_run_host_lost' },
-        lifecycle: { state: retentionPolicy === 'resumable' ? 'recoverable' : 'unavailable' },
-      });
-      expect(await observer.waitForInputTurn('restart-run', 'exact-input')).toMatchObject({
-        occurrenceId: 'old-occurrence', turn: { state: 'failed', inputIds: ['exact-input'] },
-      });
-      expect((await observer.takeWorkerUpdate('parent-session', new AbortController().signal))?.update)
-        .toMatchObject({ ownerState: 'failed', transcriptPointer: { runId: 'restart-run' } });
-      completed = true;
-    });
-  });
-
   it.each([null, 'parent-session'])('restores resumable control state independently of marker visibility (%s)', async (sessionId) => {
     const run = { ...state(sessionId, 'resumable'), requesterWorkAttributionV1: {
       serverId: 'home', accountId: 'owner', machineId: 'machine', installationId: 'installation',
@@ -344,7 +286,7 @@ describe('execution lifecycle restart recovery', () => {
     });
     expect(restarted.getPublic(run.runId)?.lifecycle).toEqual({ v: 1, state: 'recoverable' });
     expect(JSON.stringify(restarted.get(run.runId))).not.toContain('future');
-    expect(restarted.listPublicForRequest({}, sessionId, run.requesterWorkAttributionV1)?.map((item) => item.runId)).toEqual([run.runId]);
+    expect(restarted.listPublicForRequest({}, sessionId, run.requesterWorkAttributionV1, undefined, undefined)?.runs.map((item) => item.runId)).toEqual([run.runId]);
     const restored = restarted.get(run.runId);
     if (!restored) throw new Error('Expected restored control state');
     let resumedThread: string | undefined;
@@ -448,6 +390,25 @@ describe('execution lifecycle restart recovery', () => {
       expect(projectExecutionRunHostLoss(reopened, 22).state)
         .toMatchObject({ status: 'failed', error: { code: 'execution_run_host_lost' } });
     }
+  });
+
+  it('restores a finished answer without publishing bare files again after host loss', async () => {
+    const file = { kind: 'workspace_file', sessionId: 'parent-session', path: 'report.md' };
+    const kept = { kind: 'artifact', artifactId: 'kept', bodyVersion: 1 };
+    const refused = { ...file, path: 'other.md', notKept: { code: 'artifact_source_forbidden' } };
+    const report = { summary: 'The answer', deliverables: [file, kept, refused] };
+    const run: ExecutionRunState = { ...state('parent-session', 'resumable'), finishedAtMs: 15,
+      latestToolResult: report, summary: report.summary };
+    await retainExecutionRunState(run);
+    await gcExecutionRunMarkers({ nowMs: 20, terminalTtlMs: 100, isPidAlive: () => false, isPidSafeHappyProcess: () => false });
+    const reportArtifacts = vi.fn(() => { throw new Error('A replacement host cannot republish the old answer'); });
+    const restarted = bridge({ reportArtifacts });
+    await restarted.waitForTerminal(run.runId);
+    expect(restarted.get(run.runId)).toMatchObject({
+      status: 'succeeded', finishedAtMs: 15, summary: report.summary,
+      latestToolResult: { ...report, deliverables: [{ ...file, notKept: { code: 'execution_run_host_lost' } }, kept, refused] },
+    });
+    expect(reportArtifacts).not.toHaveBeenCalled();
   });
 
   it('does not call a Run finished when its host ended after a failed turn', () => {

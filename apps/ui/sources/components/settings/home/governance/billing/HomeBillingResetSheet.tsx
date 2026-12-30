@@ -24,6 +24,7 @@ import {
 import { t } from '@/text';
 import { getAppFormattingLocale, formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { randomUUID } from '@/platform/randomUUID';
 
 import {
   formatHomeBillingDay,
@@ -51,7 +52,8 @@ const BILLING_RESET_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({
 type How = 'grant' | 'token';
 type Done =
   | Readonly<{ kind: 'grant'; limit: string; expiresAt: number }>
-  | Readonly<{ kind: 'token'; token: string; claimExpiresAt: number }>;
+  | Readonly<{ kind: 'token'; token: string; claimExpiresAt: number }>
+  | Readonly<{ kind: 'redeemed' }>;
 
 /**
  * Reset limits (lab `abSheets-RL`): one more full limit of one monthly allowance, on top of this period's. Applied now
@@ -81,6 +83,7 @@ export function HomeBillingResetSheet(
   );
   const [preferredHow, setHow] = React.useState<How>('grant');
   const [note, setNote] = React.useState('');
+  const [requestKey] = React.useState(randomUUID);
   const [done, setDone] = React.useState<Done | null>(null);
   const write = useHomeBillingWrite(subject, onClose);
   const chosen = meters.find((entry) => entry.meter.metric === metric) ?? null;
@@ -96,6 +99,7 @@ export function HomeBillingResetSheet(
       accountId: subject.accountId,
       meter: chosen.meter.metric,
       amount: chosen.amount,
+      key: `${requestKey}:${how}:${chosen.meter.metric}`,
       ...homeBillingReason(note),
     };
     if (how === 'grant') {
@@ -104,13 +108,13 @@ export function HomeBillingResetSheet(
       return;
     }
     const value = await write.run(() => issueHomeBillingResetToken(input));
-    if (value)
-      setDone({
-        kind: 'token',
-        token: value.token,
-        claimExpiresAt: value.claimExpiresAt,
-      });
-  }, [chosen, how, limit, note, subject.accountId, subject.scope, write]);
+    if (!value) return;
+    if ('token' in value) {
+      setDone({ kind: 'token', token: value.token, claimExpiresAt: value.claimExpiresAt });
+    } else {
+      setDone({ kind: 'redeemed' });
+    }
+  }, [chosen, how, limit, note, requestKey, subject.accountId, subject.scope, write]);
 
   const primary =
     how === 'token'
@@ -122,12 +126,10 @@ export function HomeBillingResetSheet(
   const status = chosen
     ? null
     : t('homeGovernance.billing.sheets.noResettable');
-  const title =
-    done?.kind === 'grant'
-      ? t('homeGovernance.billing.sheets.resetDoneTitle', { limit: done.limit })
-      : done?.kind === 'token'
-        ? t('homeGovernance.billing.sheets.tokenDoneTitle')
-        : t('homeGovernance.billing.sheets.resetTitle');
+  let title = t('homeGovernance.billing.sheets.resetTitle');
+  if (done?.kind === 'grant') title = t('homeGovernance.billing.sheets.resetDoneTitle', { limit: done.limit });
+  if (done?.kind === 'token') title = t('homeGovernance.billing.sheets.tokenDoneTitle');
+  if (done?.kind === 'redeemed') title = t('homeGovernance.billing.sheets.tokenRedeemedTitle');
   const subtitle =
     done?.kind === 'grant'
       ? t('homeGovernance.billing.sheets.resetDoneLine', {

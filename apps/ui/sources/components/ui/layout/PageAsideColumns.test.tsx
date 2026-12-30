@@ -39,6 +39,8 @@ describe('PageAsideColumns continuity', () => {
             await act(async () => { frame.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 800 } } }); });
             expect(screen.findByTestId('main')!.props.accessibilityValue.now).toBe(1);
             expect(screen.findByTestId('aside')!.props.accessibilityValue.now).toBe(1);
+            expect(screen.findAllByType(StatefulControl).map(control => control.props.id))
+                .toEqual(width === 320 ? ['aside', 'main'] : ['main', 'aside']);
         }
     });
 

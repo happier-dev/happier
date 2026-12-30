@@ -186,6 +186,17 @@ describe('retained triggers whose Workflow is gone', () => {
             .toMatchObject([{ key: definitionId, group: 'library', name: 'Deploy verification' }]);
     });
 
+    it('keeps an unavailable checkout schedule visible with its trigger identity', () => {
+        const repository = set('checkout-nightly', { name: 'Checkout nightly', health: 'source_unavailable',
+            target: { kind: 'workflow', ref: 'repo:.happier/workflows/nightly.yaml' },
+            triggers: [schedule('nightly', 9)] });
+        expect(projectWorkflowLibraryRecords({ definitions: { library: [], sharedWithYou: [] },
+            accountTriggers: [repository], summaries: null, automationSummaries: null, savedLibraryIncomplete: true })).toMatchObject([{
+            name: 'Checkout nightly', state: 'unavailable',
+            openTarget: { kind: 'accountTrigger', automationId: 'checkout-nightly', triggerId: 'nightly' },
+        }]);
+    });
+
     it('labels an unreadable legacy record by its state rather than its stored identity', () => {
         const legacy = set('cmwg2ttqc01hwmcswcfldvi20', { name: 'cmwg2ttqc01hwmcswcfldvi20',
             health: 'source_unavailable', legacy: { editable: false, reason: 'created_in_0_2', lockedReason: 'decryption_failed' } });

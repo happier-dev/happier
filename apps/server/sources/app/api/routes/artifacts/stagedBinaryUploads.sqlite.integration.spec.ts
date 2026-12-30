@@ -10,6 +10,7 @@ import { sealAesGcmPayloadWebCrypto } from '@happier-dev/protocol/crypto/session
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, DISCUSSION_UPLOAD_CONTENT_TYPE_V1 } from '@happier-dev/transfers';
 import { db } from '@/storage/db';
+import { logger } from '@/utils/logging/log';
 import { resolveLocalPrivateFilesDir } from '@/storage/privateFiles/privateFilesLocal';
 import { decodeBase64 } from 'privacy-kit';
 import { createArtifact } from '@/app/artifacts/artifactWriteService';
@@ -21,7 +22,11 @@ import { createAttachmentApp } from '../discussions/discussionAttachments.testki
 import { artifactsRoutes } from './artifactsRoutes';
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 
-const staging = vi.hoisted(() => ({ fullReads: 0, fullStoragePrefix: '' }));
+const staging = vi.hoisted(() => ({
+    fullReads: 0, fullStoragePrefix: '', failUploadRemoval: false,
+    afterPrivateWrite: undefined as ((path: string) => void) | undefined,
+    failRemovalPath: '', failedCandidateRemovals: 0,
+}));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof fs>();
     const readFile: typeof actual.readFile = (async (...args: Parameters<typeof actual.readFile>) => {
@@ -33,8 +38,19 @@ vi.mock('node:fs/promises', async importOriginal => {
             throw Object.assign(new Error('Storage full'), { code: 'ENOSPC' });
         }
         await actual.writeFile(path, data, options);
+        staging.afterPrivateWrite?.(String(path));
     };
-    return { ...actual, readFile, writeFile };
+    const rm: typeof actual.rm = async (path, options) => {
+        if (staging.failUploadRemoval && String(path).endsWith('.upload')) {
+            throw Object.assign(new Error('Scratch file busy'), { code: 'EBUSY' });
+        }
+        if (staging.failRemovalPath && String(path) === staging.failRemovalPath) {
+            staging.failedCandidateRemovals += 1;
+            throw Object.assign(new Error('Candidate file busy'), { code: 'EBUSY' });
+        }
+        await actual.rm(path, options);
+    };
+    return { ...actual, readFile, writeFile, rm };
 });
 
 const profile = process.env.HAPPIER_TEST_PROFILE_STAGED_BINARY_UPLOAD;
@@ -60,6 +76,34 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
         });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
+
+    it('returns the committed artifact when scratch cleanup fails', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
+        registerArtifactUploadRoutes(app);
+        const artifactId = randomUUID();
+        const blobId = randomUUID();
+        const metadata = {
+            kind: 'create', t: 'plain', artifactId, blobId, sizeBytes,
+            header: encodePlainArtifactStoredContent({ title: 'Upload fixture' }),
+            body: encodePlainArtifactStoredContent({ body: { blobId, sizeBytes, sha256, mime: 'application/octet-stream' } }),
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        };
+        try {
+            staging.failUploadRemoval = true;
+            const response = await app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                payload: Buffer.concat([Buffer.from(JSON.stringify(metadata) + '\n'), ...payload()]),
+            });
+            expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } }))
+                .toEqual({ currentBlobId: blobId });
+            expect(response.statusCode, response.body).toBe(200);
+        } finally {
+            staging.failUploadRemoval = false;
+            await app.close();
+            restoreEnvironment();
+        }
+    }, 60_000);
 
     it('replaces a shared Team Design Blob for an Agent of its editor', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -98,20 +142,56 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             expect(metadataRow).toMatchObject({ id: artifactId, hasBinaryBody: true });
             expect(metadataRow).not.toHaveProperty('currentBlobId');
             expect(metadataRow).not.toHaveProperty('body');
+
+            const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: viewer.id, role: 'member' } });
+            await db.artifactGrant.updateMany({ where: { artifactId, teamId: team.id }, data: { accessLevel: 'view' } });
+            const { app: viewerApp, restoreEnvironment: restoreViewerEnvironment } = createAttachmentApp(() => viewer.id, {
+                authenticate: request => { request.authAuthority = 'account_automation'; },
+            });
+            artifactsRoutes(viewerApp);
+            try {
+                const rejectedBlobId = randomUUID();
+                const denied = await viewerApp.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
+                    headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
+                    payload: Buffer.concat([Buffer.from(JSON.stringify({ ...metadata, blobId: rejectedBlobId, expectedBodyVersion: 2,
+                        body: encodePlainArtifactStoredContent({ body: { blobId: rejectedBlobId, sizeBytes, sha256, mime: 'application/octet-stream' } }),
+                    }) + '\n'), ...payload()]),
+                });
+                expect.soft(denied.statusCode, denied.body).toBe(403);
+                expect.soft(denied.json()).toEqual({ error: 'artifact_view_only' });
+                expect(await db.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, bodyVersion: true } }))
+                    .toEqual({ currentBlobId: blobId, bodyVersion: 2 });
+            } finally {
+                await viewerApp.close();
+                restoreViewerEnvironment();
+            }
         } finally {
             await app.close();
             restoreEnvironment();
         }
     }, 60_000);
 
-    it('returns the private storage refusal when conversion staging runs out of space and keeps the original blob readable', async () => {
+    it('preserves the original blob and upload failure across conversion staging and cancellation faults', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id);
-        artifactsRoutes(app);
         const artifactId = randomUUID();
         const blobId = randomUUID();
+        let interruptConversion = false;
+        const { app, restoreEnvironment } = createAttachmentApp(() => owner.id, {
+            authenticate: request => {
+                if (!interruptConversion) return;
+                const prefix = join(resolveLocalPrivateFilesDir(), 'artifacts', artifactId, blobId) + sep;
+                staging.afterPrivateWrite = path => {
+                    if (!path.startsWith(prefix)) return;
+                    staging.failRemovalPath = path;
+                    request.raw.emit('aborted');
+                };
+            },
+        });
+        artifactsRoutes(app);
         const original = Buffer.from('original blob');
         const replacement = Buffer.from([2, 1, 2]);
+        const warnings = vi.spyOn(logger, 'warn');
         const upload = (metadata: object, bytes: Buffer) => app.inject({ method: 'POST', url: ARTIFACT_UPLOAD_PATH_V1,
             headers: { 'content-type': ARTIFACT_UPLOAD_CONTENT_TYPE_V1 },
             payload: Buffer.concat([Buffer.from(JSON.stringify({ artifactId, blobId, sizeBytes: bytes.length, ...metadata }) + '\n'), bytes]),
@@ -133,11 +213,28 @@ describe('staged binary HTTP finalization (SQLite, local private storage)', () =
             const refused = await convert();
             expect.soft(refused.statusCode, refused.body).toBe(503);
             expect.soft(refused.json()).toEqual({ error: 'private_storage_unavailable', reason: 'backend_unavailable' });
+
+            staging.fullStoragePrefix = '';
+            interruptConversion = true;
+            const canceled = await convert();
+            expect(staging.failedCandidateRemovals).toBeGreaterThan(0);
+            expect.soft(canceled.statusCode, canceled.body).toBe(400);
+            expect.soft(canceled.json()).toEqual({ error: 'artifact_upload_failed' });
+            const entries = warnings.mock.calls.map(([entry]) => entry);
+            expect(entries).toEqual(expect.arrayContaining([
+                expect.objectContaining({ module: 'artifact-upload',
+                    failureCause: expect.objectContaining({ errorCode: 'EBUSY' }) }),
+                expect.objectContaining({ module: 'artifact-upload', statusCode: 400,
+                    failureCause: expect.objectContaining({ errorCode: null }) }),
+            ]));
             const read = await app.inject({ url: '/v1/artifacts/' + artifactId + '/blobs/' + blobId });
             expect(read.statusCode, read.body).toBe(200);
             expect(read.json()).toMatchObject({ blobId, content: { t: 'plain', v: original.toString('base64') } });
         } finally {
             staging.fullStoragePrefix = '';
+            staging.afterPrivateWrite = undefined;
+            staging.failRemovalPath = '';
+            warnings.mockRestore();
             await app.close();
             restoreEnvironment();
         }

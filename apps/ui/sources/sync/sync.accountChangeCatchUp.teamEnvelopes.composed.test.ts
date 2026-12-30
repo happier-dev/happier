@@ -19,6 +19,133 @@ import { createPrivateLabelClientForAccountContext } from '@/sync/ops/privateLab
 import { createAccountEncryptionCurrentnessFixtureForCredentials, createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 
 describe('sync AccountChange catch-up projection · Team envelope repair', () => {
+    it.each(['Team wake', 'owner startup'] as const)('opens a Discussion message for a person invited before their first key (%s)', async (source) => {
+        const { createDiscussionActionAdapter } = await import('./api/discussions/discussionActions');
+        const { DiscussionCreateRequestV1Schema } = await import('@happier-dev/protocol/discussions/api');
+        const { DiscussionRecipientKeyEnvelopeCommitInputV1Schema } = await import('@happier-dev/protocol/discussions/access');
+        const { deriveDiscussionIdV1 } = await import('@happier-dev/protocol/discussions/sealedIdentityV1');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const { recordItemShare } = await import('./ops/teams/shareRecordTransport');
+        const homeId = 'srv_discussion_first_key';
+        const ownerSecret = new Uint8Array(32).fill(82);
+        const readerSecret = new Uint8Array(32).fill(83);
+        const readerId = 'invited-reader';
+        const credentials = { token: ACCOUNT_TOKEN, secret: encodeBase64(ownerSecret, 'base64url') };
+        const currentness = await createSealingLegacyAccountEncryptionCurrentnessFixture({ accountId: ACCOUNT_ID, homeId, secret: ownerSecret });
+        const owner = await createEncryptionFromAuthCredentials(credentials);
+        const reader = await createEncryptionFromAuthCredentials({ token: 'reader-fixture', secret: encodeBase64(readerSecret, 'base64url') });
+        const ownerScope = { accountId: ACCOUNT_ID, serverId: homeId };
+        const context = { surface: 'ui' as const, serverId: homeId };
+        const creationLocalId = 'before-first-key';
+        const discussionId = deriveDiscussionIdV1({ createdByAccountId: ACCOUNT_ID, creationLocalId })!;
+        const root = `/v1/discussions/${discussionId}`;
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Ready to review' }] };
+        const kv = createAccountKvHttpFixture();
+        let create: ReturnType<typeof DiscussionCreateRequestV1Schema.parse> | undefined;
+        let invited = false;
+        let recipient: Awaited<ReturnType<typeof makeSignedAccountResourceRecipient>> | undefined;
+        let recipientEnvelope: string | null = null;
+        const readDiscussion = (forOwner: boolean) => {
+            if (!create) throw new Error('Discussion has not been created');
+            const message = { id: 'first-message', discussionId, seq: 1, localId: 'message-local', authorAccountId: ACCOUNT_ID,
+                accountActor: { v: 1, accountId: ACCOUNT_ID, profile: null }, producerV1: null, createdAt: 1,
+                content: create.firstMessage.content, mentionedAccountIds: [] };
+            const { discussionId: _id, mentionedAccountIds: _mentions, ...latestMessage } = message;
+            const key = forOwner ? create.dataEncryptionKey : recipientEnvelope;
+            return { firstMessage: message, discussion: { id: discussionId, ownerAccountId: ACCOUNT_ID, encryptionMode: 'e2ee',
+                access: forOwner ? 'owner' : 'comment', anchor: null, creationLocalId, keyReadiness: !!key, dataEncryptionKey: key ?? null,
+                titleContent: create.titleContent, latestMessage, messageSeq: 1, lastReadSeq: 0, unreadCount: 1, unreadMentionCount: 0,
+                recentAuthorAccountIds: [ACCOUNT_ID], archivedAt: null, recipientKeyPreparationRequired: forOwner && invited && !!recipient && !recipientEnvelope,
+                capabilities: { postMessages: true, rename: forOwner, archive: forOwner, restore: false, askAgent: false,
+                    sendToSession: false, manageAccess: forOwner, leave: !forOwner } } };
+        };
+        const ownerRequest = async (path: string, init?: RequestInit): Promise<Response> => {
+            if (path.startsWith('/v1/account/encryption/currentness')) return jsonResponse(currentness);
+            if (path === '/v1/discussions' && init?.method === 'POST') {
+                create = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init.body)));
+                return jsonResponse(readDiscussion(true));
+            }
+            if (path === `${root}/participants/invite`) {
+                invited = true;
+                return jsonResponse({ discussionId, ownerAccountId: ACCOUNT_ID, access: 'owner', grants: [], changed: true });
+            }
+            if (path === root) return jsonResponse({ discussion: readDiscussion(true).discussion });
+            if (path === `${root}/data-key/recipients`) {
+                return jsonResponse({ discussionId, ownerAccountId: ACCOUNT_ID, access: 'owner', encryptionMode: 'e2ee',
+                    dataEncryptionKey: create?.dataEncryptionKey, callerDataEncryptionKey: create?.dataEncryptionKey,
+                    recipients: invited ? [{ recipientAccountId: readerId,
+                        contentKey: { status: 'unavailable', reason: 'encryption_setup_required' },
+                        ...(recipient ? { ...recipient.projection, contentPublicKeyFingerprint: recipient.verified.bindingFingerprint } : {}),
+                        encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }] : [] });
+            }
+            if (path === `${root}/data-key/envelopes`) {
+                const commit = DiscussionRecipientKeyEnvelopeCommitInputV1Schema.parse(JSON.parse(String(init?.body)));
+                expect(commit.expectedDataEncryptionKey).toBe(create?.dataEncryptionKey);
+                expect(commit.recipientKeyEnvelopes.map(entry => entry.recipientAccountId)).toEqual([readerId]);
+                recipientEnvelope = commit.recipientKeyEnvelopes[0]!.encryptedDataKey;
+                return jsonResponse({ appliedRecipientAccountIds: [readerId], skippedRecipientAccountIds: [] });
+            }
+            return jsonResponse({ error: 'discussion_not_found' }, 404);
+        };
+        const discussionReads: string[] = [];
+        const restoreOwner = () => restoreTestAccount({ credentials, accountMode: 'e2ee', serverIdentityId: homeId, physicalRequest: (url, init) => {
+            const { pathname, search } = new URL(url);
+            if (pathname === '/v1/account/profile') return Promise.resolve(jsonResponse({ id: ACCOUNT_ID, repairCandidates: {
+                artifacts: false, tasks: false, savedSecrets: false, machinePresets: false, teamLabels: false,
+                ...(create && readDiscussion(true).discussion.recipientKeyPreparationRequired ? { discussions: true } : {}),
+            } }));
+            if (pathname.startsWith('/v1/kv')) return kv.handleFetch(url, init).then(response => response ?? jsonResponse({}));
+            if (pathname.startsWith('/v1/discussions')) {
+                if (!init?.method || init.method === 'GET') discussionReads.push(pathname);
+                return ownerRequest(pathname + search, init);
+            }
+            if (pathname === '/v1/account/encryption/currentness') return ownerRequest(pathname + search, init);
+            return undefined;
+        } });
+        await restoreOwner();
+        const { getActiveServerAccountScope } = await import('./domains/scope/activeServerAccountScope');
+        const scope = getActiveServerAccountScope()!;
+        await captureFixtureServerCredentialScope(scope.serverId);
+        const author = createDiscussionActionAdapter({ scope: ownerScope, serverIdentityId: homeId, request: ownerRequest,
+            accountMode: 'e2ee', encryption: owner, availability: 'available' });
+        expect(await author({ actionId: 'discussion.create', context, input: { creationLocalId, title: 'Review',
+            firstMessage: { localId: 'message-local', content } } })).toMatchObject({ discussion: { id: discussionId } });
+        await recordItemShare(scope, 'discussion', { id: discussionId, audience: { accountIds: [readerId], teamIds: [], groupIds: [] } });
+        expect(await author({ actionId: 'discussion.invite', context, input: { discussionId,
+            participant: { kind: 'account', accountId: readerId } } })).toMatchObject({ changed: true });
+        const read = createDiscussionActionAdapter({ scope: { ...ownerScope, accountId: readerId }, serverIdentityId: homeId, encryption: reader,
+            availability: 'available', request: async () => jsonResponse({ discussion: readDiscussion(false).discussion }) });
+        const open = () => read({ actionId: 'discussion.get', context, input: { discussionId } });
+        await expect(open()).resolves.toMatchObject({ discussion: { keyReadiness: false, latestMessage: { content: null } } });
+
+        recipient = await makeSignedAccountResourceRecipient({ homeId, accountId: readerId, recoverySecret: readerSecret });
+        if (source === 'owner startup') {
+            await account?.dispose();
+            await restoreOwner();
+        } else {
+            changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 1, changedAt: 1, kind: 'account',
+                entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, hint: null }], nextCursor: 1 });
+            const runtime = syncRuntime as unknown as SyncAccountChangeCatchUpHarness;
+            await runtime.resumeViaChanges({ accountId: ACCOUNT_ID });
+        }
+        await waitForHomeGovernance(async () => expect(await open()).toMatchObject({ discussion: {
+            keyReadiness: true, latestMessage: { content },
+        } }));
+
+        if (source === 'owner startup') {
+            await account?.dispose();
+            discussionReads.length = 0;
+            await restoreOwner();
+            const runtime = syncRuntime as unknown as {
+                bootstrapEnvelopeRepairProfile: object | null;
+                teamResourceEnvelopeSync: { awaitQueue(): Promise<void> };
+            };
+            await waitForHomeGovernance(() => expect(runtime.bootstrapEnvelopeRepairProfile).toBeNull());
+            await runtime.teamResourceEnvelopeSync.awaitQueue();
+            expect(discussionReads).toEqual([]);
+        }
+    });
+
     it.each([200, 503])('hands over the serving receipt while the press that shares its Environment is still saving (owed list answers %s)', async owedStatus => {
         const homeId = 'srv_environment_share';
         const secret = new Uint8Array(32).fill(74);

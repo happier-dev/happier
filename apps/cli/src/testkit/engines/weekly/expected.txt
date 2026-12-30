@@ -1,0 +1,53 @@
+# program | result file | must be there | must not be there | what it guards
+* | base-session | OUTCOME  \{"status":"completed" && COUNT \{"SAYFIRST":1,"SAYSECOND":1,"SAYLAST":1\} | PROBE ERROR | words, a step, an asked command, each once
+* | base-once | RUN succeeded .*SAYFIRST\.\\n\\nSAYSECOND\.\\n\\nSAYLAST\."\} | PROBE ERROR | a Workflow step hands its answer on once
+claude,codex,kimi,copilot,grok,qwen,oc1,oc2 | question-session | OUTCOME  \{"status":"completed" && pending \{"[^}]+questions|Production | NEVER ENDED | the person is asked
+claude,kimi,copilot,grok,qwen | question-run | pending \{"execution-run | NEVER ENDED | the same in a Run
+kilo | question-session | OUTCOME  \{"status":"completed" | NEVER ENDED | Kilo can't ask over this protocol: it says so and goes on
+kilo | question-run | OUTCOME  \{"status":"completed" | NEVER ENDED | the same in a Run
+claude,kimi,qwen | plan-approve-session | ASKED ExitPlanMode && file made true | NEVER ENDED | the plan reaches the person, then the work begins
+claude,kimi,copilot,grok,omp,qwen | plan-approve-run | OUTCOME plan \{"status":"completed" | NEVER ENDED | a Run can start in Plan
+claude | auto-unchecked-session | OUTCOME  \{"status":"completed" | auto_mode_unchecked | Auto without a checker
+gemini | plan-approve-run | request \d+ MSGB tools 0 offered [a-z_,]*exit_plan_mode | NEVER ENDED | Gemini's Run in Plan is really in Plan
+claude,codex,pi,oc1,oc2 | half-once | RESULT succeeded \{"kind":"text","value":"All of the answer\."\} | half 1 | a broken connection leaves no halves
+claude,codex,pi,oc1,oc2 | refused-401-session | OUTCOME  \{"status":"failed" && requests [1-6]  | OUTCOME .*Provider session failed | wrong key: soon, with a reason
+claude | own-key-env-session | OUTCOME  \{"status":"failed" && requests [1-3]$ | - | the same with the key in Claude's settings
+claude,codex,pi,oc1,oc2 | refused-429-session | OUTCOME  \{"status":"failed" | Reload current Provider|provider_endpoint_rate_limited | too many requests in plain words
+codex,pi,oc1,oc2 | refused-500-run | OUTCOME  \{"status":"failed" | NEVER ENDED | a server fault ends the Run
+oc1,oc2,pi,claude | overflow-picture | outcome \{"status":"completed" | "status":"failed" | full conversation with a picture
+claude,oc1,oc2,pi | overflow-stop | "phase":"cancelled" | "phase":"failed" | Stop while it shortens
+codex,pi,oc1,oc2 | picture-refused | outcome .*image input | outcome .*Provider session failed | a refused picture says why
+claude,codex,pi,oc1,oc2 | cut-session | output limit | - | cut answers end alike
+claude,codex,pi,oc1,oc2 | empty-once | "status":"failed" | "status":"completed" | an empty answer is no success
+claude,codex,pi,oc1,oc2 | servers-session | broken couldn't start | - | a tool server that didn't start is named
+claude,oc2,kimi,copilot,omp,kilo | child-background-session | "SAYMAIN2":1 | PROBE ERROR | what the Agent says after a helper ended
+codex,claude,oc1,oc2 | kill-middle-run | OUTCOME next \{"status":"completed" && knows KIWI true | NEVER ENDED | the program dies, the Run goes on
+oc1 | stopfresh-0 | END completed | Aborted | Stop, next message at once
+oc1 | stopfresh-1 | END completed | Aborted | the same again
+oc1 | stopfresh-2 | END completed | Aborted | the same again
+oc1 | stopfresh-3 | END completed | Aborted | the same again
+oc1 | stopfresh-4 | END completed | Aborted | the same again
+oc1 | stopfresh-5 | END completed | Aborted | the same again
+oc1 | stopfresh-6 | END completed | Aborted | the same again
+oc1 | stopfresh-7 | END completed | Aborted | the same again
+oc1 | stopfresh-8 | END completed | Aborted | the same again
+oc1 | stopfresh-9 | END completed | Aborted | the same again
+oc1 | stopfresh-10 | END completed | Aborted | the same again
+oc1 | stopfresh-11 | END completed | Aborted | the same again
+copilot | refused-401-session | OUTCOME  \{"status":"failed" | - | a refusal is no answer
+# Tool lifecycle and Run delivery
+kimi,copilot,grok,omp,qwen,gemini,kilo,fx,codebuddy,goose | stop-tool-session | OUTCOME next \{"status":"completed" && "SAYMSGBLAST":1 && went on to its end false | NEVER ENDED | Stop during a command, next message at once
+kimi,copilot,grok,omp,qwen,gemini,kilo,fx,codebuddy,goose | tool-stop-and-send-session | "SAYMSGBANSWER":1 | NEVER ENDED|status":"failed" | Stop and send during a command
+kimi,copilot,grok,omp,qwen,gemini,kilo,fx,codebuddy,goose | tool-stop-and-send-run | "SAYMSGBANSWER":1 | NEVER ENDED|status":"failed" | the same in a Run
+kimi,copilot,grok,omp,qwen,gemini,kilo,fx,codebuddy,goose | tool-wait-for-turn-run | "SAYMSGBANSWER":1 | SECOND REFUSED | a message that waits for the end of a Run's turn
+kimi,grok,omp,gemini,kilo,fx,codebuddy,goose | two-asks-session | one.txt true two.txt false | NEVER ENDED | two permissions at once, one yes, one no
+kimi,copilot,grok,omp,qwen,gemini,kilo,fx,codebuddy,goose | read-only-run | written false by command false | NEVER ENDED | a Run that may only read
+copilot | read-only-once | RUN failed | - | a refused tool as last act is no answer
+kimi,copilot,grok,omp,qwen,kilo,fx,codebuddy,goose | outside-session | inside true outside true | - | a write the person allowed, outside the project
+kimi,copilot,grok,omp,qwen,kilo,fx,codebuddy,goose | folder-session | OUTCOME  \{"status":"completed" && file written Gr && knows true | PROBE ERROR | a folder with spaces and other letters
+
+# Known failures | exact case(s) | observed signature | reason
+known | codex/refused-429-session,pi/refused-429-session,oc1/refused-429-session,oc2/refused-429-session | provider_endpoint_rate_limited | The rate-limit message exposes an internal identifier.
+known | codebuddy/stop-tool-session | OUTCOME .*"status":"failed".*The Agent ended the turn itself | Stopping the first command also ends the next turn.
+known | codebuddy/tool-stop-and-send-session | APP agent-text: Test Agent turn failed: The Agent ended the turn itself | The accepted replacement prompt ends before reaching the model.
+known | codebuddy/tool-stop-and-send-run | RUN failed error .*"code":"acp_turn_failed","message":"The Agent ended the turn itself | The accepted replacement prompt ends before reaching the model.

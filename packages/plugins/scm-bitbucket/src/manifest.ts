@@ -84,7 +84,7 @@ export {
 export const BITBUCKET_PLUGIN = definePlugin({
   id: BITBUCKET_PLUGIN_ID,
   version: '0.0.0',
-  displayName: { key: 'plugin.scmBitbucket.name', fallback: 'Bitbucket SCM hosting provider' },
+  displayName: { key: 'plugin.scmBitbucket.name', fallback: 'Bitbucket' },
   description: { key: 'plugin.scmBitbucket.description', fallback: 'Detects Bitbucket Cloud remotes, provides repository operations, and brings its pull requests into PRs & Issues.' },
   brand: { iconResourceId: 'brand-icon', monochrome: true },
   resources: {

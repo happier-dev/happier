@@ -16,6 +16,7 @@ export async function appendMountedComposerDraft(input: Readonly<{
         scope: input.scope,
         ref: input.ref,
         callerContext: input.callerContext,
+        // The request goes on its own line below what the person already wrote.
         operations: (snapshot) => [{
             kind: 'text.insert',
             position: { offset: snapshot.text.length },

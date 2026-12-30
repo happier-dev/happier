@@ -1,8 +1,9 @@
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import * as privacyKit from 'privacy-kit';
+import type { Prisma } from '@prisma/client';
 import { PluginCollectionProjectionV1Schema } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
-import type { PluginCollectionSharingSetGrantRequestV1, PluginCollectionSharingRevokeGrantRequestV1,
+import type { PluginCollectionSharingSetGrantRequestV1, PluginCollectionSharingRevokeGrantRequestV1, PluginCollectionSharingRevokeTeamGrantsRequestV1,
     PluginCollectionSharingCensusRequestV1, PluginCollectionSharingCensusResponseV1, PluginCollectionSharingGrantsResponseV1,
     PluginCollectionSharingCommitKeysRequestV1, PluginCollectionSharingAddressV1 } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import type { ResourceRecipientKeyEnvelopeInputV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
@@ -12,11 +13,13 @@ import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAcco
 import { readPluginsFeatureEnv } from '@/app/features/catalog/readFeatureEnv';
 import { RECIPIENT_READINESS_SELECT } from '@/app/session/encryption/sessionDataKeyRecipientProjection';
 import { mayManageResourceGrants, projectResourceGrantRows, validateResourceGrantPrincipalInTx, readResourceGrantPrincipalAudienceInTx,
-    projectCurrentResourceRecipientEnvelope,
+    projectCurrentResourceRecipientEnvelope, resolveResourceGrantAudienceFromFacts,
     validateResourceRecipientEnvelopeCommit, validateResourceRecipientKeyEnvelopes, applyResourceRecipientKeyEnvelopesInTx } from '@/app/teams/resourceGrantAccess';
-import { collectionRecipientEnvelopeStorageAdapter, resolveCollectionAudienceInTx, publishCollectionSharingChangedInTx } from './sharingStorage';
+import { admitCollectionRowsInTx, collectionGrantFacts, collectionRecipientEnvelopeStorageAdapter, deleteCollectionGrantsInTx,
+    publishCollectionSharingChangedInTx, publishLoadedCollectionSharingRowsChangedInTx,
+    readCollectionWithdrawalRowsInTx, resolveCollectionAudienceInTx } from './sharingStorage';
 import { captureCollectionRecipientCensusesInTx, projectCollectionRecipientCensus, readCollectionRecipientAudiencesInTx } from './sharingRecipientCensus';
-import { CollectionSharingError, collectionIdentityWhere, resolveCollectionSharingContextInTx, type CollectionSharingContext, type CollectionActorInput } from './sharingResourceService';
+import { admitLoadedCollectionSharingRow, CollectionSharingError, collectionIdentityWhere, resolveCollectionSharingContextInTx, type CollectionSharingContext, type CollectionActorInput } from './sharingResourceService';
 import { mutatePluginCollectionInTx } from './mutation';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabels';
@@ -31,12 +34,17 @@ async function lockMutation(tx: Tx, input: CollectionActorInput, principal?: Pri
     if (!row) throw new CollectionSharingError('collection_unavailable');
     const audience = await resolveCollectionAudienceInTx(tx, row.id);
     if (principal) audience.push(...await readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId: input.ownerAccountId, principal }));
-    await acquireAccountChangePublicationLocksInTx(tx, [input.ownerAccountId, ...audience], { includeSingleAccount: true, intent: 'serializing' });
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, input.ownerAccountId, 'serializing');
-    if (fence.status !== 'ready') throw new CollectionSharingError('collection_content_mode_mismatch');
+    await lockSharingAudienceInTx(tx, input.ownerAccountId, audience);
     return resolveCollectionSharingContextInTx(tx, input);
 }
-function requireManage(context: CollectionSharingContext) {
+
+async function lockSharingAudienceInTx(tx: Tx, ownerAccountId: string, audience: readonly string[]) {
+    await acquireAccountChangePublicationLocksInTx(tx, [ownerAccountId, ...audience], { includeSingleAccount: true, intent: 'serializing' });
+    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, ownerAccountId, 'serializing');
+    if (fence.status !== 'ready') throw new CollectionSharingError('collection_content_mode_mismatch');
+}
+
+function requireManage(context: Pick<CollectionSharingContext, 'access'>) {
     if (!mayManageResourceGrants(context.access)) throw new CollectionSharingError('collection_access_forbidden');
 }
 function address(input: PluginCollectionSharingAddressV1) {
@@ -128,8 +136,8 @@ async function writeGrant(tx: Tx, input: PluginCollectionSharingSetGrantRequestV
     else await tx.pluginCollectionGrant.upsert({ where: { rowDbId_teamGroupId: { rowDbId, teamGroupId: principal.groupId } },
         create: { rowDbId, principalKind: 'group', teamGroupId: principal.groupId, ...data }, update: data });
 }
-function validEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[]) {
-    if (!validateResourceRecipientKeyEnvelopes(envelopes)) throw new CollectionSharingError('collection_invalid_recipient_envelope');
+function validEnvelopes(envelopes: readonly ResourceRecipientKeyEnvelopeInputV1[], ownerAccountId?: string) {
+    if (!validateResourceRecipientKeyEnvelopes(envelopes, ownerAccountId)) throw new CollectionSharingError('collection_invalid_recipient_envelope');
 }
 
 /** First E2EE share commits canonical body CAS, owner/recipient wraps and grant together. */
@@ -148,17 +156,21 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
         const resource = context.content.t === 'encrypted' && context.content.k === 'collection';
         if (access.encryptionMode === 'plain' && (promotion || input.recipientKeyEnvelopes?.length)) throw new CollectionSharingError('collection_content_mode_mismatch');
         if (access.encryptionMode === 'e2ee' && !resource && !promotion) throw new CollectionSharingError('collection_promotion_required');
+        const wraps = promotion?.recipientKeyEnvelopes ?? input.recipientKeyEnvelopes ?? [];
+        const ownerSelfRefreshAccountId = !promotion && access.level === 'owner' ? input.ownerAccountId : undefined;
+        validEnvelopes(wraps, ownerSelfRefreshAccountId);
         const previousAudience = await resolveCollectionAudienceInTx(tx, row.id);
+        let revision: number | undefined;
         if (promotion) {
             if (resource || promotion.content.t !== 'encrypted' || promotion.content.k !== 'collection'
                 || promotion.ownerKeyEnvelope.recipientAccountId !== input.ownerAccountId) throw new CollectionSharingError('collection_invalid_recipient_envelope');
             if (promotion.expectedRevision !== input.expectedRevision) throw new CollectionSharingError('collection_revision_conflict');
-            validEnvelopes([promotion.ownerKeyEnvelope, ...promotion.recipientKeyEnvelopes]);
+            validEnvelopes([promotion.ownerKeyEnvelope], input.ownerAccountId);
             const owner = await tx.account.findUnique({ where: { id: input.ownerAccountId }, select: RECIPIENT_READINESS_SELECT });
             const currentRecipient = (await readCurrentAccountResourceRecipientsInTx(tx, [input.ownerAccountId])).get(input.ownerAccountId);
             if (!owner || !currentRecipient
                 || !projectCurrentResourceRecipientEnvelope(owner, { ...promotion.ownerKeyEnvelope,
-                    encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) }, undefined, currentRecipient)) {
+                    encryptedDataKey: privacyKit.decodeBase64(promotion.ownerKeyEnvelope.encryptedDataKey) }, undefined, currentRecipient, false, true)) {
                 throw new CollectionSharingError('collection_invalid_recipient_envelope');
             }
             const projection = Object.fromEntries(row.projections.map(field => [field.fieldId, JSON.parse(field.typedEncodedValue) as unknown]));
@@ -169,34 +181,57 @@ export function setCollectionGrant(actorAccountId: string, input: PluginCollecti
                         projection: PluginCollectionProjectionV1Schema.parse(projection) }] },
                 deployment: readPluginsFeatureEnv(process.env).collectionLimits, authentication, resourcePromotionRowId: row.rowId });
             if (result.status !== 'updated') throw new CollectionSharingError('collection_revision_conflict');
+            revision = result.results[0]!.revision;
             await collectionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(tx, row.id, promotion.ownerKeyEnvelope);
         }
-        const wraps = promotion?.recipientKeyEnvelopes ?? input.recipientKeyEnvelopes ?? [];
-        validEnvelopes(wraps);
         const changed = previous?.accessLevel !== input.accessLevel;
         if (changed) await writeGrant(tx, input, row.id, actorAccountId);
         if (wraps.length) await applyResourceRecipientKeyEnvelopesInTx(tx, { ...collectionRecipientEnvelopeStorageAdapter,
-            publishRecipientsChangedInTx: async () => {} }, { resourceId: row.id, recipientKeyEnvelopes: wraps });
+            publishRecipientsChangedInTx: async () => {} }, { resourceId: row.id, recipientKeyEnvelopes: wraps, actorAccountId: ownerSelfRefreshAccountId, ownerSelfRefreshAccountId });
         if (changed || promotion || wraps.length) await publishCollectionSharingChangedInTx(tx, row.id, previousAudience);
-        return { changed: changed || Boolean(promotion) || wraps.length > 0 };
+        return { changed: changed || Boolean(promotion) || wraps.length > 0, ...(revision === undefined ? {} : { revision }) };
     });
 }
 
 /** Access ends at the next request; old recipient wraps never admit a reader. */
-export function revokeCollectionGrant(actorAccountId: string, input: PluginCollectionSharingRevokeGrantRequestV1, authentication?: SessionAccessAuthentication) {
+async function withdrawCollectionGrants(actorAccountId: string, input: PluginCollectionSharingRevokeTeamGrantsRequestV1,
+    grant: Prisma.PluginCollectionGrantWhereInput, point?: Readonly<{ authentication?: SessionAccessAuthentication }>) {
+    const rowIds = [...new Set(input.rowIds)];
+    if (!rowIds.length) return { changed: false };
     return inTx(async tx => {
-        const context = await lockMutation(tx, { ...input, actorAccountId, authentication });
-        requireManage(context);
-        const rowDbId = context.row.id;
-        const audience = await resolveCollectionAudienceInTx(tx, rowDbId);
-        const principal = input.principal;
-        const removed = principal.kind === 'account'
-            ? await tx.pluginCollectionGrant.deleteMany({ where: { rowDbId, accountId: principal.accountId } })
-            : principal.kind === 'team' ? await tx.pluginCollectionGrant.deleteMany({ where: { rowDbId, teamId: principal.teamId } })
-                : await tx.pluginCollectionGrant.deleteMany({ where: { rowDbId, teamGroupId: principal.groupId } });
-        if (removed.count) await publishCollectionSharingChangedInTx(tx, rowDbId, audience);
-        return { changed: removed.count > 0 };
+        const readRows = async () => {
+            const rows = await readCollectionWithdrawalRowsInTx(tx, { ...input, rowIds }, grant);
+            if (rows.length !== rowIds.length) throw new CollectionSharingError('collection_unavailable');
+            return rows;
+        };
+        let rows = await readRows();
+        const candidates = rows.filter(row => row._count.grants > 0);
+        if (point || candidates.length) {
+            const audience = new Set(candidates.flatMap(row => resolveResourceGrantAudienceFromFacts(collectionGrantFacts(row))));
+            await lockSharingAudienceInTx(tx, input.ownerAccountId, [...audience]);
+            // The grant writers take the same owner fence. Use the rows under it for deletion and publication.
+            rows = await readRows();
+        }
+        const admission = await admitCollectionRowsInTx(tx, rows, actorAccountId, point?.authentication);
+        for (const row of rows) requireManage(admitLoadedCollectionSharingRow(row, admission));
+        const affected = rows.filter(row => row._count.grants > 0);
+        if (!(await deleteCollectionGrantsInTx(tx, affected.map(row => row.id), grant))) return { changed: false };
+        // A withdrawal only shrinks the audience. Publish to everyone who had access before it.
+        await publishLoadedCollectionSharingRowsChangedInTx(tx, affected);
+        return { changed: true };
     });
+}
+
+export function revokeCollectionGrant(actorAccountId: string, input: PluginCollectionSharingRevokeGrantRequestV1, authentication?: SessionAccessAuthentication) {
+    const { principal } = input;
+    const grant = principal.kind === 'account' ? { accountId: principal.accountId }
+        : principal.kind === 'team' ? { teamId: principal.teamId } : { teamGroupId: principal.groupId };
+    return withdrawCollectionGrants(actorAccountId, { ...input, rowIds: [input.rowId] }, grant, { authentication });
+}
+
+export async function revokeCollectionTeamGrants(actorAccountId: string, input: PluginCollectionSharingRevokeTeamGrantsRequestV1) {
+    if (actorAccountId !== input.ownerAccountId) throw new CollectionSharingError('collection_access_forbidden');
+    return withdrawCollectionGrants(actorAccountId, input, { principalKind: { in: ['team', 'group'] } });
 }
 
 export function commitCollectionRecipientKeys(actorAccountId: string, input: PluginCollectionSharingCommitKeysRequestV1, authentication?: SessionAccessAuthentication) {
@@ -207,11 +242,12 @@ export function commitCollectionRecipientKeys(actorAccountId: string, input: Plu
         const ownerEnvelope = await tx.pluginCollectionKeyEnvelope.findUnique({ where: { rowDbId_recipientAccountId: {
             rowDbId: context.row.id, recipientAccountId: input.ownerAccountId } } });
         if (!ownerEnvelope) throw new CollectionSharingError('collection_content_unavailable');
-        const error = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: ownerEnvelope.encryptedDataKey,
+        const ownerSelfRefreshAccountId = context.access.level === 'owner' ? input.ownerAccountId : undefined;
+        const error = validateResourceRecipientEnvelopeCommit({ ownerDataEncryptionKey: ownerEnvelope.encryptedDataKey, ownerSelfRefreshAccountId,
             expectedDataEncryptionKey: input.expectedDataEncryptionKey, recipientKeyEnvelopes: input.recipientKeyEnvelopes });
         if (error) throw new CollectionSharingError(error === 'data_key_changed' ? 'collection_revision_conflict' : 'collection_invalid_recipient_envelope');
         return applyResourceRecipientKeyEnvelopesInTx(tx, collectionRecipientEnvelopeStorageAdapter,
-            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId,
+            { resourceId: context.row.id, recipientKeyEnvelopes: input.recipientKeyEnvelopes, actorAccountId, ownerSelfRefreshAccountId,
                 async readRecipientCensusInTx(accountIds) {
                     const captured = await captureCollectionRecipientCensusesInTx(tx, actorAccountId,
                         new Map([[context.row.id, { access: context.access, accountIds: [actorAccountId, ...accountIds] }]]));

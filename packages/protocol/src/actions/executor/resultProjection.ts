@@ -9,6 +9,8 @@ import type { ActionExecuteResult } from './types.js';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from './actionFailureEnvelope.js';
 import { isFilesystemActionId } from '../filesystemActionFamily.js';
 import { type ActionId } from '../actionIds.js';
+import { isDeploymentActionIdV1 } from '../../deployments/deploymentActionIdsV1.js';
+import { readDeploymentRefusalRecoveryV1 } from '../../deployments/deploymentFailureRecoveryV1.js';
 import {
   ExecutionRunActionResponseSchema,
   ExecutionRunEnsureOrStartResponseSchema,
@@ -18,7 +20,7 @@ import { SessionSpawnNewResultV1Schema, projectSessionSpawnNewActionResultV1, pr
 
 import { readActionOutputDiagnostic, invalidActionOutputFailure } from './actionFailureDiagnostic.js';
 import type { ActionOutputDiagnostic } from './actionFailureDiagnostic.js';
-import { readCarriedActionFailureCause } from './normalizeActionExecutorThrownError.js';
+import { readCarriedActionFailureCause } from './carriedActionFailureCause.js';
 export { normalizeActionExecutorThrownError } from './normalizeActionExecutorThrownError.js';
 export { readActionOutputDiagnostic, invalidActionOutputFailure, withActionFailureDiagnostic, carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 export type { ActionOutputDiagnostic, ActionFailureDiagnosticInput } from './actionFailureDiagnostic.js';
@@ -79,7 +81,10 @@ export function settleActionOutput(actionId: ActionId, result: ActionExecuteResu
       settled = completeUnknownProjectOpenResult(settled.details);
     }
     const carriedCause = settled.ok ? undefined : readCarriedActionFailureCause(settled) ?? diagnostic?.failureCause;
+    const recovery = !settled.ok && settled.error === settled.errorCode && isDeploymentActionIdV1(actionId)
+      ? readDeploymentRefusalRecoveryV1(settled.errorCode, settled.details, undefined, carriedCause)?.remedy : undefined;
     const projected = settled.ok ? settled : projectActionExecuteFailure({ ...settled,
+      ...(recovery ? { error: recovery } : {}),
       ...(carriedCause ? { failureCause: carriedCause } : {}) }, requestId);
     const annotated = withActionAutomationNoticesV1(projected, readActionAutomationNoticesV1(result.automationNotices));
     return result.operationCredentialUses?.length ? { ...annotated, operationCredentialUses: result.operationCredentialUses } : annotated;

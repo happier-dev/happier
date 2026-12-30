@@ -5,11 +5,23 @@ import { projectWorkflowDiscussionResultContentV1 } from '@happier-dev/protocol/
 import { describeWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
+import { readPresentationNotices } from '@/components/sessions/presentation/presentationNotices';
+import { createUiApprovalRequest } from '@/dev/testkit/harness/approvalInbox';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import {
+    captureServerCredentialAccountScopeLifetime,
+    resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
+import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { createWorkflowDefinitionFixture, createWorkflowRunListStorageFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -18,13 +30,15 @@ const viewport = vi.hoisted(() => ({ width: 1440, height: 900, scale: 1, fontSca
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({ useWindowDimensions: () => viewport }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const routerPush = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/web/radixCjs', async () =>
+    (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: routerPush } }).module);
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
+const { ModalProvider, useModal } = await import('@/modal');
 const { DiscussionWorkflowRoundRow, DiscussionWorkflowRunEndRow, DiscussionWorkflowRunRow } = await import('./DiscussionWorkflowRunRow');
 const { projectWorkflowRunPublishedAnswerIds } = await import('./prepareDiscussionSelectionHandoff');
 const { storage } = await import('@/sync/domains/state/storageStore');
@@ -52,6 +66,29 @@ it('folds a finished round to its digest and reports only presented rows to the 
     expect(presented.mock.lastCall?.[1]).toEqual(['reply', 'digest']);
     await act(async () => screen.update(renderRound(false)));
     expect(presented.mock.lastCall?.[1]).toEqual([]);
+});
+
+it('opens a folded round for each reply a link names, and keeps it as the person leaves it', async () => {
+    const { TranscriptContentDemandProvider } = await import('@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand');
+    const round = { runId: 'debate', index: 0, messageIds: ['reply', 'answer', 'digest'], digestMessageId: 'digest',
+        speakerCount: 2, sitOut: [], allPassed: false, finished: true };
+    const rows = round.messageIds.map(id => ({ message: { id } }));
+    const presented = vi.fn();
+    const renderRound = (linkedMessageId: string, canPresent = true) => <TranscriptContentDemandProvider enabled={canPresent}>
+        <DiscussionWorkflowRoundRow round={round} rows={rows} linkedMessageId={linkedMessageId} resolveSessionLabel={() => null}
+            onVisibleMessageIdsChange={presented} digest={null}>{null}</DiscussionWorkflowRoundRow>
+    </TranscriptContentDemandProvider>;
+    // The digest already stands under the folded round.
+    const screen = await renderScreen(renderRound('digest'));
+    expect(presented.mock.lastCall?.[1]).toEqual(['digest']);
+    await act(async () => screen.update(renderRound('reply')));
+    expect(presented.mock.lastCall?.[1]).toEqual(round.messageIds);
+    await screen.pressByTestIdAsync('workflow-run-fold-toggle:debate:round:0');
+    await act(async () => screen.update(renderRound('reply', false)));
+    await act(async () => screen.update(renderRound('reply')));
+    expect(presented.mock.lastCall?.[1]).toEqual(['digest']);
+    await act(async () => screen.update(renderRound('answer')));
+    expect(presented.mock.lastCall?.[1]).toEqual(round.messageIds);
 });
 
 afterEach(async () => {
@@ -209,6 +246,100 @@ it('opens the source Run for repeat review from Discussion without starting', as
     expect(onStarted).not.toHaveBeenCalled();
 });
 
+it('reopens and withdraws a dismissed Another round approval from the Discussion', async () => {
+    const serverUrl = 'https://discussion-start-approval.test';
+    const serverIdentityId = 'srv_discussion_start_approval';
+    const accountId = 'alice';
+    const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl, serverIdentityId, accountId, currentAccount: true });
+    const binding = await resolveServerCredentialAccountScope(serverId);
+    if (binding.kind !== 'bound') throw new Error('Expected the Discussion Home Account binding');
+    const accountLifetime = captureServerCredentialAccountScopeLifetime(binding);
+    const run = createWorkflowRunSummaryFixture({ id: '11111111-1111-4111-8111-111111111111',
+        ownerAccountId: accountId, state: 'succeeded', workflowCustodyState: 'settled', origin: { kind: 'direct' },
+        availability: { pause: false, cancel: false } });
+    const definition = createWorkflowDefinitionFixture({
+        inputs: [{ name: 'previousRoundContext', valueType: 'json', required: false, default: null }],
+        defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+    });
+    const stored = await createWorkflowRunListStorageFixture({ runs: [run], definition });
+    const keyCensus = stored.keyCensusByRunId[run.id];
+    homes.answer(serverId, '/v3/automations/runs/workflow-storage', { select: input => {
+        expect(input).toMatchObject({ runId: run.id });
+        if ((input as { operation?: unknown }).operation === 'invocations.list') {
+            return { body: { invocations: [], parentRevision: run.revision, nextCursor: null,
+                progressEnvelopesByInvocationId: {}, keyCensus } };
+        }
+        expect(input).toMatchObject({ operation: 'get' });
+        return { body: { run, acceptedEnvelope: stored.acceptedEnvelopesByRunId[run.id],
+            checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+    } });
+    const starts: Array<{ runId: string; artifactId: string }> = [];
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl, serverIdentityId, accountId, machineId: 'machine-1',
+        actionId: 'workflow.run.start', tokenEpoch: 0, execute: async (input, { target }) => {
+            const request = WorkflowRunStartRequestV1Schema.parse(input);
+            const artifactId = await createUiApprovalRequest({ serverId, actionId: 'workflow.run.start',
+                actionInput: request, actionRequestId: request.runId, externalActionTarget: target });
+            starts.push({ runId: request.runId, artifactId });
+            return { kind: 'approval_request_created', artifactId, actionId: 'workflow.run.start' };
+        } });
+    setRuntimeFetch(async (url, init) => await boundary.handle(new URL(String(url)), init) ?? homes.request(url, init));
+    const previousMachines = storage.getState().machineListByServerId;
+    const machine = createMachineFixture({ id: 'machine-1', activeAt: Date.now(),
+        access: { custodian: { accountId, displayName: 'Alice' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } });
+    storage.setState({ machineListByServerId: { ...previousMachines, [accountLifetime.scope.serverId]: [machine] } });
+    onTestFinished(() => storage.setState({ machineListByServerId: previousMachines }));
+
+    let modals: ReturnType<typeof useModal>['state']['modals'] = [];
+    function ReadModals() {
+        modals = useModal().state.modals;
+        return null;
+    }
+    const review = () => modals.filter(modal => modal.type === 'custom').find(modal =>
+        'visible' in modal && modal.visible === true && modal.chrome?.testID === 'approvals.in-place.modal');
+    const onStarted = vi.fn();
+    const screen = await renderScreen(<AppPaneProvider><ModalProvider><ReadModals />
+        <DiscussionWorkflowRunRow run={run} metadata={null} supportsAnotherRound canEdit accountLifetime={accountLifetime}
+            onStarted={onStarted} onSaveAsPattern={() => undefined} publishedMessageIds={[]} />
+    </ModalProvider></AppPaneProvider>);
+    const startButton = `discussion-workflow-run-another-round:${run.id}`;
+    const waiting = `discussion-workflow-run-approval:${run.id}`;
+    async function startAndReadApproval(attempt: number) {
+        await screen.pressByTestIdAsync(startButton);
+        await waitForHomeGovernance(() => expect(starts).toHaveLength(attempt));
+        const start = starts[attempt - 1]!;
+        await waitForHomeGovernance(() => expect(review()?.props).toMatchObject({ artifactId: start.artifactId }));
+        return start;
+    }
+    const first = await startAndReadApproval(1);
+    const firstModalId = review()?.id;
+    await screen.pressByTestIdAsync('modal-card-close');
+    await waitForHomeGovernance(() => expect(screen.findByTestId(`${waiting}.open`)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${waiting}.open`);
+    await waitForHomeGovernance(() => expect(review()?.props).toMatchObject({ artifactId: first.artifactId }));
+    expect(review()?.id).not.toBe(firstModalId);
+
+    await screen.pressByTestIdAsync('modal-card-close');
+    await waitForHomeGovernance(() => expect(screen.findHostByTestId(waiting)).not.toBeNull());
+    await screen.pressByTestIdAsync(`${waiting}-cancel`);
+    const artifacts = homes.artifacts(serverId);
+    await waitForHomeGovernance(() => expect(JSON.parse(artifacts.readPlainBody(first.artifactId) ?? 'null'))
+        .toMatchObject({ status: 'canceled' }));
+    await waitForHomeGovernance(() => {
+        expect(screen.findHostByTestId(waiting)).toBeNull();
+        expect(screen.findByTestId(`${waiting}-cancel`)).toBeNull();
+    });
+    expect(starts).toHaveLength(1);
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(screen.findByTestId(`discussion-workflow-run-refusal:${run.id}`)).toBeNull();
+    expect(readPresentationNotices().filter(notice => notice.severity === 'error')).toEqual([]);
+
+    const second = await startAndReadApproval(2);
+    expect(second.runId).not.toBe(first.runId);
+    expect(second.artifactId).not.toBe(first.artifactId);
+    expect(JSON.parse(artifacts.readPlainBody(second.artifactId) ?? 'null')).toMatchObject({ status: 'open' });
+    expect(onStarted).not.toHaveBeenCalled();
+});
+
 it.each(['finished', 'run', 'account'] as const)('retires accepted Stop feedback when the %s changes', async change => {
     const serverId = await homes.addHome({ name: 'Pattern Home', serverUrl: 'https://inline-pattern-receipt.test', accountId: 'alice' });
     const accountLifetime = { scope: { serverId, accountId: 'alice' }, isCurrent: () => true,
@@ -281,7 +412,7 @@ it.each(['cancelled', 'failed'] as const)('renders the %s Run state without a pu
 });
 
 it('offers end-row capture from committed Workflow and Agent answers, bound to the exact Run', async () => {
-    const messages = (['agent', 'workflow', 'execution'] as const).map((kind, index) => {
+    const messages = (['agent', 'workflow', 'execution'] as const).map<DiscussionOpenedMessageV1>((kind, index) => {
         const committed = DiscussionMessageV1Schema.parse({
             id: `answer-${kind}`, discussionId: 'discussion-a', localId: `answer-${kind}`, seq: index + 1,
             authorAccountId: 'alice', accountActor: { v: 1, accountId: 'alice', profile: null },
@@ -296,7 +427,7 @@ it('offers end-row capture from committed Workflow and Agent answers, bound to t
             content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Published answer' }] } },
             mentionedAccountIds: [], createdAt: 1,
         });
-        return { ...committed, content: { v: 1 as const, parts: [{ t: 'text' as const, text: 'Published answer' }] },
+        return { ...committed, content: { v: 1, parts: [{ t: 'text', text: 'Published answer' }] }, reactions: [],
             messageRef: createDiscussionMessageRefV1({ serverId: 'home-a', discussionId: 'discussion-a' }, committed) };
     });
     const byRun = projectWorkflowRunPublishedAnswerIds(messages);

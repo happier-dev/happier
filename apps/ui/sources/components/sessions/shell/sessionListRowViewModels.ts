@@ -859,6 +859,7 @@ function areRowViewModelsSignatureEqual(a: SessionListRowViewModel, b: SessionLi
         && a.attentionStandingEnabled === b.attentionStandingEnabled
         && (a.sessionStatus?.state ?? '') === (b.sessionStatus?.state ?? '')
         && (a.sessionStatus?.statusText ?? '') === (b.sessionStatus?.statusText ?? '')
+        && a.sessionStatus?.nextRetryAtMs === b.sessionStatus?.nextRetryAtMs
         && (a.sessionStatus?.shouldShowStatus === true) === (b.sessionStatus?.shouldShowStatus === true)
         && (a.externalSessionRuntime?.controlConnectivity ?? '') === (b.externalSessionRuntime?.controlConnectivity ?? '')
         && (a.externalSessionRuntime?.detachedActivity ?? '') === (b.externalSessionRuntime?.detachedActivity ?? '')

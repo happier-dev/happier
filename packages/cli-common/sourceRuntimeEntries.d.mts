@@ -53,6 +53,7 @@ export function packageNameOfSpecifier(specifier: string): string;
 export function runtimePackageExports(value: unknown): unknown;
 export function resolveWorkspaceSource(packages: Map<string, WorkspaceSourcePackage>, specifier: string, options?: Readonly<{ conditions?: readonly string[] }>): string;
 export function workspaceSourceCompilerPaths(packages: Map<string, WorkspaceSourcePackage>): Record<string, string[]>;
+export function resolveBundledDaemonEntryPath(packageRoot: string, build: 'source' | 'dist', exists?: (path: string) => boolean, fallback?: string): string;
 export type CliSourcePluginMetadata = Readonly<{
   prefix: string;
   sourceDir: string;

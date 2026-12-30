@@ -14,7 +14,7 @@ import type {
 import type {
   DaemonLocalServicePreviewOpenOrCreateResponseV1,
 } from '@happier-dev/protocol/local/services/preview/v1';
-import { Platform, View } from 'react-native';
+import { Animated, Platform, View } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -356,10 +356,12 @@ async function createShellState() {
     },
   ];
 
-  return events.reduce(
+  // The frame reports where the Home serves the preview, as BrowserViewHost does in product.
+  return reducer.applyBrowserControlEvent(events.reduce(
     (state, event) => reducer.applyBrowserControlEvent(state, event),
     reducer.createBrowserControlState(),
-  );
+  ), { kind: 'previewAdmitted', eventId: 'event_admitted', browserSessionId: 'browser_session_1', viewId: 'view_1',
+    occurredAt: 1_004, origin: 'https://preview.happier.test' });
 }
 
 async function createAnnotationCapableShellState(): Promise<
@@ -515,6 +517,36 @@ describe('BrowserShell', () => {
     }
   });
 
+  it.each([false, true])('hands the page over from the launchpad to the page opened in its place (reduced motion: %s)', async (reducedMotion) => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+    const { setReducedMotionPreferenceOverride } = await import('@/hooks/ui/useReducedMotionPreference');
+    const page = await createShellState();
+    const render = (state: typeof page) => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
+      onCommand={vi.fn()} testID="browser-shell" />;
+    setReducedMotionPreferenceOverride(reducedMotion);
+    // The platform animation runs for its own length; the test one would land in the same tick.
+    const timing = vi.spyOn(Animated, 'timing').mockImplementation(() => ({ start: () => {}, stop: () => {}, reset: () => {} }) as unknown as Animated.CompositeAnimation);
+    try {
+      const screen = await renderScreen(render(createBrowserControlState()));
+      expect(screen.findByTestId('browser-shell-launchpad')).toBeTruthy();
+      await screen.update(render(page));
+      expect(screen.findByTestId('browser-shell-view')).toBeTruthy();
+      const leaving = screen.findByTestId('browser-shell-launchpad-layer');
+      if (reducedMotion) {
+        expect(leaving).toBeNull();
+        return;
+      }
+      // Over the page for the length of its fade, and out of reach meanwhile.
+      expect(leaving?.props).toMatchObject({ pointerEvents: 'none', 'aria-hidden': true });
+      await waitForTestEvent(notify => screen.tree.subscribe(notify),
+        () => expect(screen.findByTestId('browser-shell-launchpad')).toBeNull());
+    } finally {
+      timing.mockRestore();
+      setReducedMotionPreferenceOverride(null);
+    }
+  });
+
   it('removes failed navigation progress without announcing success, then completes a successful retry', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control/reducer');
@@ -537,6 +569,7 @@ describe('BrowserShell', () => {
     });
     await screen.update(render());
     expect(progress()).toHaveLength(0);
+    expect(screen.findByTestId('browser-shell-status-action')).toBeTruthy();
 
     state = applyBrowserControlEvent(state, {
       ...navigation, kind: 'navigationStarted', eventId: 'retry-started', pendingUrl: 'https://preview.happier.test/next',
@@ -548,6 +581,31 @@ describe('BrowserShell', () => {
     });
     await screen.update(render());
     expect(progress()[0]?.props.accessibilityValue).toMatchObject({ now: 100 });
+  });
+
+  it('offers Try this app with the committed origin and path when the Review entry is available', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const state = await createShellState();
+    const view = { ...state.viewsById.view_1!, currentUrl: 'https://example.com/ledger?private=value#saved',
+      pendingUrl: 'https://example.com/pending' };
+    const props = { browserSessionId: view.browserSessionId, platform: 'web' as const,
+      state: { ...state, viewsById: { ...state.viewsById, [view.viewId]: view } }, onCommand: vi.fn(), testID: 'browser-shell' };
+    const onTryApp = vi.fn<(address: string) => void>();
+    const screen = await renderScreen(<BrowserShell {...props} onTryApp={onTryApp} />);
+    const readTry = () => {
+      const menu = screen.root.findAll(node => node.props?.testID === 'browser-shell-overflow' && Array.isArray(node.props.items))[0];
+      const items: readonly import('./toolbar').BrowserToolbarOverflowItem[] = menu?.props.items ?? [];
+      return items.find(item => item.id === 'try-this-app');
+    };
+    expect(readTry()).toBeDefined();
+    await act(async () => { readTry()?.onPress(); });
+    expect(onTryApp).toHaveBeenCalledExactlyOnceWith('https://example.com/ledger');
+    await screen.update(<BrowserShell {...props} />);
+    expect(readTry()).toBeUndefined();
+    await screen.update(<BrowserShell {...props} onTryApp={onTryApp} state={{ ...state,
+      viewsById: { ...state.viewsById, [view.viewId]: { ...view, currentUrl: null } },
+    }} />);
+    expect(readTry()).toBeUndefined();
   });
 
   it('offers the streamed public-page escape and hides Machine loopback', async () => {
@@ -834,6 +892,77 @@ describe('BrowserShell', () => {
         // One annotated element is named in the badge, after the page title.
         .toBe('Preview · Checkout');
     } finally { await screen.unmount(); vi.unstubAllGlobals(); }
+  });
+
+  it('keeps a new annotation editable when a discarded draft is still uploading', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { BrowserAnnotatorBar } = await import('./annotation/BrowserAnnotator');
+    const { MultiTextInput } = await import('@/components/ui/forms/MultiTextInput');
+    const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+    const scope = { serverId: (await addBrowserHome('https://browser-shell-reattach.example.test')).id, accountId: 'viewer-account' };
+    const shellState = await createAnnotationCapableShellState();
+    const view = shellState.viewsById.view_1!;
+    const capabilities = { ...contextCapabilities, supportedContextKinds: ['browserPageReference', 'browserAnnotation'],
+      screenshot: { supported: true, requiresAttachmentUploads: true } } satisfies BrowserContextCapabilities;
+    installImageAnnotationCanvasBoundary();
+    const captureProvider = createBrowserAnnotationCaptureProvider({ captureScreenshot: async () => ({ ok: true,
+      snapshot: { bytes: new Uint8Array([1, 2, 3]), mimeType: 'image/png', width: 40, height: 30, sizeBytes: 3 } }) });
+    const uploading = createDeferred<BrowserAnnotationCommitInput>();
+    const finishUpload = createDeferred<void>();
+    const committed = createDeferred<void>();
+    const commitAnnotation = async (input: BrowserAnnotationCommitInput) => {
+      uploading.resolve(input);
+      await finishUpload.promise;
+      return { ok: true as const, imageRef: { mediaId: 'flattened_first', mediaKind: 'image' as const,
+        width: input.width, height: input.height, sizeBytes: input.png.length } };
+    };
+    const execute = createFrontDoorRuntimeActionExecutor(createDefaultActionExecutor());
+    let contextState = createBrowserContextState();
+    function Harness() {
+      const [state, publish] = React.useState(contextState);
+      return <BrowserShell browserSessionId={view.browserSessionId} platform="web" state={shellState}
+        onCommand={vi.fn()} testID="browser-shell" browserContext={{ accountScope: scope,
+          state, readState: () => contextState, contextCapabilities: capabilities, attachmentsUploadsEnabled: true,
+          annotationCaptureProvider: captureProvider, commitAnnotation, queryElementAtPoint: async () => null,
+          annotationRuntimeActionExecute: execute, onStateChange: next => {
+            contextState = next;
+            publish(next);
+            if (next.attachmentOrder.length === 1) committed.resolve();
+          } }} />;
+    }
+
+    const screen = await renderScreen(<Harness />);
+    const annotator = (): ImageAnnotator => screen.tree.root.findByType(BrowserAnnotatorBar).props.annotator;
+    const comment = () => screen.tree.root.findByType(MultiTextInput);
+    try {
+      await screen.pressByTestIdAsync('browser-shell-mark-up');
+      await flushHookEffects();
+      await act(async () => {
+        annotator().setTool('arrow');
+        comment().props.onChangeText('First picture');
+      });
+      await screen.pressByTestIdAsync('browser-annotator-attach');
+      const first = await uploading.promise;
+      expect(comment().props.editable).toBe(false);
+      await screen.pressByTestIdAsync('browser-annotator-close');
+      await screen.pressByTestIdAsync('browser-annotator-discard');
+      expect(contextState.annotationDraftByViewId[view.viewId]).toBeUndefined();
+
+      await screen.pressByTestIdAsync('browser-shell-mark-up');
+      await flushHookEffects();
+      const replacement = contextState.annotationDraftByViewId[view.viewId]!;
+      expect(replacement.annotationId).not.toBe(first.annotationId);
+      expect.soft(comment().props.editable).toBe(true);
+      expect.soft(annotator().store.getState().tool).toBe('element');
+      await act(async () => { comment().props.onChangeText('Second picture'); });
+      await act(async () => { finishUpload.resolve(); await committed.promise; });
+
+      expect(contextState.annotationDraftByViewId[view.viewId]).toBe(replacement);
+      expect(comment().props.value).toBe('Second picture');
+      expect(comment().props.editable).toBe(true);
+      expect(annotator().store.getState().tool).toBe('element');
+      expect(contextState.itemsById[contextState.itemOrder[0]!]).toMatchObject({ annotationId: first.annotationId });
+    } finally { finishUpload.resolve(); await screen.unmount(); vi.unstubAllGlobals(); }
   });
 
   it.each(['ui', 'agent'] as const)('admits mounted page and draft attachments from %s before capture, media or composer effects', async (surface) => {
@@ -2537,6 +2666,41 @@ describe('BrowserShell', () => {
     expect(idle.findByTestId('browser-shell-address')?.props.value).toBe('');
   });
 
+  it('shows the scoped provisioning refusal in Browser technical details', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const { BrowserStreamedSurfaceScope } = await import('./streamed/BrowserStreamedSurfaceScope');
+    const { createBrowserControlState } = await import('@/sync/domains/browser/control/reducer');
+    const failure = ActionExecuteFailureSchema.parse({
+      ok: false,
+      errorCode: 'browser_runtime_provisioning_failed',
+      error: 'Private installation trace',
+      requestId: 'browser-provisioning-refused',
+      effectAttempted: false,
+      failureCause: { phase: 'action.owner', errorClass: 'HttpStatusError', errorCode: 'forbidden', httpStatus: 403 },
+    });
+    const screen = await renderScreen(
+      <BrowserStreamedSurfaceScope runtime={{ machineName: 'Remote', playerState: null, firstUse: 'installFailed', firstUseFailure: failure }}>
+        <BrowserShell
+          browserSessionId="browser_session_1"
+          platform="web"
+          state={createBrowserControlState()}
+          onCommand={vi.fn()}
+          launchpadRows={[]}
+          launchpadRefreshStatus="idle"
+          testID="browser-shell"
+        />
+      </BrowserStreamedSurfaceScope>,
+    );
+    try {
+      await screen.pressByTestIdAsync('browser-shell-launchpad-agent-browser-details-toggle');
+      expect(screen.getTextContent()).toContain('browser-provisioning-refused');
+      expect(screen.getTextContent()).toContain('forbidden');
+      expect(screen.getTextContent()).not.toContain('Private installation trace');
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('keeps the launchpad beside a failed first open and hands the sandbox action to its card', async () => {
     const { BrowserShell } = await import('./BrowserShell');
     const reducer = await import('@/sync/domains/browser/control/reducer');
@@ -3166,10 +3330,23 @@ describe('BrowserShell', () => {
     const { BrowserShell } = await import('./BrowserShell');
     const { createBrowserRecordingState } = await import('@/sync/domains/browser/recording');
     const { applyBrowserControlEvent } = await import('@/sync/domains/browser/control');
-    let state = await createSimulatorPreviewShellState();
+    const initial = await createShellState();
+    const view = {
+      ...initial.viewsById.view_1!,
+      target: { kind: 'streamedBrowser', targetId: 'managed-page', streamId: 'managed-stream' } as const,
+      adapterKind: 'streamedBrowserSurface' as const,
+      engineKind: 'streamedSurface' as const,
+      adapterCapabilities: buildBrowserAdapterCapabilities({
+        adapterKind: 'streamedBrowserSurface',
+        supportedTargetKinds: ['streamedBrowser'],
+        supportedRenderEngines: ['streamedSurface'],
+      }),
+    };
+    let state = { ...initial, viewsById: { ...initial.viewsById, [view.viewId]: view } };
     const onViewAttached = vi.fn(() => undefined);
-    const browserRecording = { state: createBrowserRecordingState(),
-      recordingCapabilities: availableRecordingCapabilities, enabled: true, onViewAttached };
+    const browserRecording: React.ComponentProps<typeof BrowserShell>['browserRecording'] = { state: createBrowserRecordingState(),
+      recordingCapabilities: { ...availableRecordingCapabilities, supportedAdapterKinds: ['streamedBrowserSurface'] },
+      enabled: true, onViewAttached };
     const shell = () => <BrowserShell browserSessionId="browser_session_1" platform="web" state={state}
       onCommand={vi.fn()} browserRecording={browserRecording} testID="browser-shell" />;
     const screen = await renderScreen(shell());
@@ -3216,11 +3393,11 @@ describe('BrowserShell', () => {
         platform="web"
         state={state}
         onCommand={vi.fn()}
+        nowMs={() => 10_000}
         browserRecording={{
           state: createBrowserRecordingState(),
           recordingCapabilities: availableRecordingCapabilities,
           enabled: true,
-          nowMs: () => 10_000,
           isCaptureSourceAvailable: () => true,
           onStartRecording,
         }}
@@ -3287,11 +3464,11 @@ describe('BrowserShell', () => {
         platform="web"
         state={state}
         onCommand={vi.fn()}
+        nowMs={() => 12_300}
         browserRecording={{
           state: recordingState,
           recordingCapabilities: availableRecordingCapabilities,
           enabled: true,
-          nowMs: () => 12_300,
           onStartRecording: vi.fn(),
           onStopRecording,
           onCancelRecording,
@@ -3509,6 +3686,48 @@ describe('BrowserShell', () => {
       }),
     );
     expect(sendCommand).not.toHaveBeenCalled();
+  });
+
+  it('keeps the page tools away until the interrupted agent has let go of the page (lab browser K)', async () => {
+    const { BrowserShell } = await import('./BrowserShell');
+    const state = await createShellState();
+    const view = state.viewsById.view_1;
+    const shell = (interruptionSettling: boolean) => (
+      <BrowserShell
+        browserSessionId="browser_session_1"
+        platform="web"
+        state={{
+          ...state,
+          viewsById: {
+            ...state.viewsById,
+            view_1: {
+              ...view,
+              adapterKind: 'chromiumSidecar',
+              automationController: {
+                browserSessionId: 'browser_session_1',
+                viewId: 'view_1',
+                controller: 'human',
+                controlEpoch: 1,
+                interruptionSettling,
+              },
+            },
+          },
+        }}
+        onCommand={vi.fn()}
+        testID="browser-shell"
+        browserContext={{
+          state: createBrowserContextState(),
+          contextCapabilities,
+          onStateChange: vi.fn(),
+          daemonControl: { sendCommand: vi.fn() },
+        }}
+      />
+    );
+    const screen = await renderScreen(shell(true));
+    expect(screen.findByTestId('browser-shell-presence-stopping')).toBeTruthy();
+    expect(screen.findByTestId('browser-shell-attach-page')).toBeNull();
+    await screen.update(shell(false));
+    expect(screen.findByTestId('browser-shell-attach-page')).toBeTruthy();
   });
 
   it('acquires daemon ring history only while the Diagnostics drawer is open', async () => {

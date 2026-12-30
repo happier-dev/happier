@@ -138,7 +138,7 @@ export async function resolveCodexDaemonSpawnPrerequisites(
     return {
       decision: 'deny',
       ...toDaemonSpawnPrerequisiteDenial(resolveCodexAcpSpawnPrerequisiteFailure({
-        availabilityErrorMessage: resolvedTool.errorMessage,
+        resolveErrorMessage: resolvedTool.errorMessage,
       })),
     };
   }

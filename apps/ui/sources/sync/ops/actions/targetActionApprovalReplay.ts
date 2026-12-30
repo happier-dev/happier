@@ -2,7 +2,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { createTargetActionApprovalDecision, publishTargetActionApprovalResult } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { projectTargetActionApprovalInvocationV1, readSavedDataAskSessionId, savedDataAskDigestV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { isSavedDataApprovalRefusal, projectTargetActionApprovalInvocationV1, readSavedDataAskSessionId, savedDataAskDigestV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { readRequestPluginWorkV1 } from '@happier-dev/protocol/plugins/data/requestPluginWorkV1';
 import { projectCarriedAskV1 } from '@happier-dev/protocol/approvals/carriedAskV1';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
@@ -45,8 +45,8 @@ export function carriedAskForeignCustodyInput(account: LazyActionAccountContext,
 }
 
 /**
- * Without a yes from the person, the App answers an Ask only when their settings, as the Home has them now, allow this
- * Action for whoever asked. Off refuses; with Ask first, or when that can't be read, the question stays theirs.
+ * The App reads the Home's settings for whoever asked. A connection refusal settles the Ask; an allowed Action
+ * can proceed. Ask first and unreadable settings leave the question with the person.
  */
 async function readSettingsRefusal(account: LazyActionAccountContext, request: TargetActionApprovalRequestV1,
     artifactId: string, machineId: string, signal?: AbortSignal) {
@@ -68,6 +68,7 @@ async function readSettingsRefusal(account: LazyActionAccountContext, request: T
         const choice = await readChoiceForCaller({ accountLifetime: account.accountOnlyLifetime }, work, {
             surface: origin.surface, authority: origin.authority, actionCaller: origin.caller, serverId: account.serverId,
             actionsSettings: resolveExecutorActionsSettingsV1(settingsParse(raw)), sessionApprovalConsents, ...(signal ? { signal } : {}) });
+        if (typeof choice !== 'string') return { connectionRefusal: choice };
         if (choice !== 'allowed') return refused(choice === 'off' ? 'action_disabled' : 'present_user_required');
         return { askDigest: savedDataAskDigestV1(artifactId, request), executorKeyPin: installation };
     } catch (error) { return refused(signal?.aborted ? 'cancelled' : readErrorCode(error)); }
@@ -124,10 +125,18 @@ export function createUiTargetActionApprovalReplay(params: Readonly<{
         if (!machineId || !route || route.serverIdentityId !== account.serverIdentityId) {
             return { ok: false, errorCode: 'approval_origin_unavailable', error: 'approval_origin_unavailable' };
         }
+        if (isSavedDataApprovalRefusal(request) || args.bySettings && request.status !== 'open') {
+            account.assertCurrent();
+            return local({ ...args, initialRead: { request } });
+        }
         const settings = args.bySettings ? await readSettingsRefusal(account, request, args.artifactId, machineId, args.signal) : null;
         if (settings && 'ok' in settings) return settings;
         account.assertCurrent();
+        if (settings && 'connectionRefusal' in settings && settings.connectionRefusal) {
+            return local({ ...args, initialRead: { request } }, settings.connectionRefusal);
+        }
         const input = { artifactId: args.artifactId, decision: args.decision,
+            ...(args.cancelIfOpen ? { cancelIfOpen: args.cancelIfOpen } : {}),
             ...(args.triggerConsent ? { triggerConsent: args.triggerConsent } : {}),
             ...(args.bySettings ? { bySettings: args.bySettings } : {}),
             serverIdentityId: route.serverIdentityId, originServerId: route.originServerId };

@@ -11,7 +11,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import type { AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { sealAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
-import { AutomationTriggerDetailSchema } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
+import { AutomationTriggerDetailSchema, AutomationTriggerListItemSchema } from '@happier-dev/protocol/automations/automationTriggerProjectionV1';
 import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 
 // Configuration is the process/environment Home boundary; the Action owner stays real.
@@ -68,7 +68,7 @@ async function retainSessionPrWatch(binding: Partial<Pick<PullRequestBinding, 'a
     resolveWorkflow: async () => ({ definition }),
     resolveSession: async () => ({ project: { machineId: 'machine-one', directory: '/repo' }, nativeGoalOwner: false }),
     pullRequests: {
-      listLinks: async () => [{ provider: 'github', ...pullRequest }],
+      listLinks: async () => [{ provider: 'github', ...pullRequest, url: 'https://github.com/happier-dev/happier/pull/42' }],
       attach: async () => undefined,
       removeTrigger: async () => undefined,
       ...binding,
@@ -141,7 +141,14 @@ describe('handleAutomationCommand', () => {
     }, expect.objectContaining({ surface: 'cli', authority: 'present_user' }));
   });
 
-  it('lists automations with stable ids in human and JSON output', async () => {
+  it('lists stable ids and shows a deployment Event needs setup in human and JSON output', async () => {
+    const trigger = AutomationTriggerListItemSchema.parse({
+      id: 'saved-trigger', revision: 1, enabled: true, createdAt: 1, updatedAt: 1, kind: 'pluginEvent',
+      eventRef: { pluginId: 'happier.deployments', localId: 'deployment-succeeded' },
+      sourceSelectorId: '6a5a55a0-e128-4cfd-a50c-abfe29b0b8d7', sourceContractVersion: 1,
+      observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+      sourceSetupRequired: 'deploymentControllerChanged',
+    });
     const listAutomationDefinitionsFn = vi.fn(async () => ({
       automations: [{
         id: 'automation-2',
@@ -155,7 +162,7 @@ describe('handleAutomationCommand', () => {
         createdAt: 1,
         updatedAt: 2,
         assignments: [],
-        triggers: [],
+        triggers: [trigger],
       }],
       nextCursor: null,
     }));
@@ -171,6 +178,7 @@ describe('handleAutomationCommand', () => {
       expect(humanOutput.text()).toContain('automation-2');
       expect(humanOutput.text()).toContain('Nightly review');
       expect(humanOutput.text()).toContain('paused');
+      expect(humanOutput.text()).toContain('needs setup');
     } finally {
       humanOutput.restore();
     }
@@ -182,7 +190,8 @@ describe('handleAutomationCommand', () => {
         ok: true,
         kind: 'automation_list',
         data: {
-          automations: [{ id: 'automation-2', name: 'Nightly review', enabled: false }],
+          automations: [{ id: 'automation-2', name: 'Nightly review', enabled: false,
+            triggers: [{ id: trigger.id, sourceSetupRequired: 'deploymentControllerChanged' }] }],
           nextCursor: null,
         },
       });
@@ -381,10 +390,10 @@ describe('handleAutomationCommand', () => {
     };
     const neighbor = { ...unreadable, id: 'automation-neighbor' };
     const rows = new Map([[unreadable.id, unreadable], [neighbor.id, neighbor]]);
-    const automations = {
+    const automations: Parameters<typeof createAccountWorkflowTriggerActions>[0]['automations'] = {
       list: unexpectedPersistence, listDetails: unexpectedPersistence,
       get: async (id: string) => rows.get(id) ?? null,
-      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: async (id: string) => { rows.delete(id); return {}; },
+      create: unexpectedPersistence, reconcile: unexpectedPersistence, delete: async (id: string) => { rows.delete(id); return { ok: true }; },
       pause: async ({ id, templateVersion }: AutomationDefinitionDetail) => {
         const previous = rows.get(id);
         if (!previous || previous.templateVersion !== templateVersion) {
@@ -398,6 +407,7 @@ describe('handleAutomationCommand', () => {
     const triggers = createAccountWorkflowTriggerActions({
       resolveEncryption: async () => ({
         kind: 'available', witness: { mode: 'e2ee', version: 1, contentKeyFingerprint: 'current' },
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         material: createAccountScopedCryptoMaterialSnapshotV1({
           accountEncryptionMode: 'e2ee', material: { type: 'contentRoot', contentRoot: new Uint8Array(32).fill(1) },
         }),
@@ -452,7 +462,7 @@ describe('handleAutomationCommand', () => {
         .rejects.toMatchObject({ code: 'currentness_conflict', details: { revision: watch.revision } });
     } finally { output.restore(); }
     const input = { automationId: watch.automationId, triggerId: watch.triggerId, expectedRevision: watch.revision, patch: { enabled: false } };
-    const requester = { surface: 'agent' as const, actionCaller: { kind: 'session' as const, sessionId: 'different-session' } };
+    const requester = { surface: 'agent' as const, actionCaller: { kind: 'session' as const, sessionId: 'different-session', starterDepth: 0, turnDepth: 0 } };
     await expect(watch.triggers.update(input, requester)).rejects.toMatchObject({ code: 'target_unavailable' });
     const { expectedRevision: _expectedRevision, ...unreviewed } = input;
     await expect(watch.triggers.update(unreviewed, {

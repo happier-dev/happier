@@ -1,3 +1,4 @@
+import { overviewTranslations, type OverviewCopy } from './overviewTranslations';
 
 
 export type SessionCompanionTranslations = Readonly<{
@@ -36,6 +37,8 @@ export type SessionCompanionTranslations = Readonly<{
         onTheBoard: (params: Readonly<{ source: string }>) => string;
     }>;
     drop: Readonly<{ keepBesideChat: string }>;
+    /** Overview's groups; Needs you and In progress keep the words Work has for them. */
+    overview: OverviewCopy;
     sections: Readonly<{
         environment: string; running: string; usage: string; links: string; noLinks: string; noEnvironment: string; commit: string;
         pullRequest: string;
@@ -83,13 +86,14 @@ export const sessionCompanionTranslationsEnglish = { en: {
             stepCurrent: 'Current step',
         },
         picker: {
-            open: 'Add to companion',
+            open: 'Add to Overview',
             chooseWidget: 'Choose a widget…',
             onTheBoard: ({ source }) => `${source} · on the board`,
         },
         drop: { keepBesideChat: 'Keep beside your chat' },
+        overview: overviewTranslations.en,
         sections: { environment: 'Environment', running: 'Running', usage: 'Usage', links: 'Links', noLinks: 'No links yet', noEnvironment: 'No folder or branch yet', commit: 'Commit',
             pullRequest: "Pull request", pullRequestOpen: ({ number }) => `#${number} · Open`, agentsCount: ({ count }) => (count === 1 ? "1 agent" : `${count} agents`), servicesCount: ({ count }) => (count === 1 ? "1 service on this Machine" : `${count} services on this Machine`), filesCount: ({ count }) => (count === 1 ? '1 file' : `${count} files`), more: ({ count }) => `${count} more`, context: 'Context', machineFolderA11y: ({ machine, folder }) => `${machine}, ${folder}` },
         freshness: { machineOffline: ({ machine }) => `${machine} is offline`, sessionDisconnected: "The session isn’t connected", waitingForUpdates: "Waiting for the session to check in" },
-        needsYouA11y: ({ count }) => `Companion, ${count} waiting for you`,
+        needsYouA11y: ({ count }) => `Overview, ${count} waiting for you`,
     } } as const satisfies Pick<Readonly<Record<string, SessionCompanionTranslations>>, "en">;

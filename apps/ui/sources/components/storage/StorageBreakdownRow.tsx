@@ -29,6 +29,8 @@ export const StorageBreakdownRow = React.memo(function StorageBreakdownRow(
     icon: React.ReactNode;
     title: string;
     facts: string;
+    /** A phone row whose facts are a sentence takes a second line for them (lab `lhStorage` phone). */
+    compactFactsLines?: 2;
     /** `null` when the owner has not measured it: no bar, and the size column says so. */
     bytes: number | null;
     largest: number;
@@ -71,7 +73,8 @@ export const StorageBreakdownRow = React.memo(function StorageBreakdownRow(
         icon={props.icon}
         title={props.title}
         subtitle={props.facts}
-        subtitleLines={1}
+        subtitleLines={props.compactFactsLines ?? 1}
+        contentAlign="start"
         showChevron={props.onPress !== undefined}
         keepChevronWithRightElement
         reservesChevron
@@ -222,6 +225,5 @@ const styles = StyleSheet.create((theme) => ({
   },
   compactBottom: {
     gap: theme.space.s6,
-    paddingTop: theme.space.s6,
   },
 }));

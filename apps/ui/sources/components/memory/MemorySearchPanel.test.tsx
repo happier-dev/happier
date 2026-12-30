@@ -11,7 +11,7 @@ import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { createDeferred } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
-import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -21,7 +21,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createRpcCallError } from '@/sync/runtime/rpcErrors';
 import { setScreenSharingPrivacyActive } from '@/desktop/capture/useNativeRecordingActive';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerSnapshot, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
 const machineRpc = vi.hoisted(() => vi.fn());
 const settingsPush = vi.hoisted(() => vi.fn());
@@ -63,6 +63,7 @@ const { ContextMemorySection } = await import('@/components/settings/prompts/con
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 let administration: Awaited<ReturnType<typeof createMachineAdministrationFixture>>;
 let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
+let focusedConnection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 let caseSignal: AbortSignal;
 const baseline = storage.getState();
@@ -113,6 +114,8 @@ beforeEach(async ({ signal }) => {
 afterEach(async () => {
     setScreenSharingPrivacyActive(false);
     standardCleanup();
+    await focusedConnection?.dispose();
+    focusedConnection = null;
     await connection?.dispose();
     connection = null;
     const { serverScopedRpcSocketPool } = await import('@/sync/runtime/orchestration/serverScopedRpc/serverScopedRpcSocketPool');
@@ -176,6 +179,67 @@ it('omits recording-private Session hits and restores them when sharing ends', a
     expect(screen.findByTestId('search.session.0')).toBeNull();
     await act(async () => setScreenSharingPrivacyActive(false));
     expect(screen.findByTestId('search.session.0')).not.toBeNull();
+});
+
+it.each(['explicit Action', 'mounted panel'] as const)('searches the non-focused Home through the %s', async entry => {
+    const serverId = administration.serverIds[0]!;
+    const { machineId } = administration.targets[0]!;
+    const machine = createMachineFixture({ id: machineId, activeAt: Date.now() });
+    const focusedUrl = 'https://other-memory-home.example.test';
+    const focusedServerId = await homes.addHome({
+        name: 'Other Memory Home', serverUrl: focusedUrl, accountId: 'account-b', active: false,
+    });
+    homes.answer(focusedServerId, '/v1/machines', { body: [] });
+    focusedConnection = await restoreServerAccountForTest({
+        serverUrl: focusedUrl, accountId: 'account-b', request: homes.request,
+        additionalRequestOrigins: [connection!.home.serverUrl],
+    });
+    installHomeGovernanceBoundaries(homes);
+    const focusedScope = { serverId: focusedServerId, accountId: 'account-b' };
+    storage.getState().activateProfileScope(focusedScope);
+    storage.setState({ settingsScope: focusedScope });
+    storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+    administration.selectTarget(administration.targets[0]!);
+
+    const hit = { ...document, ref: { ...document.ref, serverId } };
+    machineRpc.mockImplementation(async ({ method }) => method === RPC_METHODS.DAEMON_MEMORY_STATUS
+        ? { ...status, documentSearchSupported: true }
+        : { v: 1, ok: true, hits: [hit, transcript], documents: { state: 'ready' } });
+
+    if (entry === 'explicit Action') {
+        const executor = createDefaultActionExecutor();
+        const input = {
+            machineId,
+            query: { v: 1, query: 'fact', scope: { type: 'global' }, mode: 'auto', corpora: ['documents', 'sessions'] },
+        };
+        const context = { serverId, surface: 'ui', authority: 'present_user', signal: caseSignal } as const;
+        const mismatch = await executor.execute('memory.search', input, { ...context, expectedAccountId: 'account-b' });
+        expect(mismatch).toMatchObject({ ok: false, errorCode: 'action_account_scope_changed' });
+        expect(machineRpc).not.toHaveBeenCalled();
+        const result = await executor.execute('memory.search', input, { ...context, expectedAccountId: 'account-a' });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { hits: [hit, transcript] } });
+    } else {
+        const screen = await renderScreen(<InjectedAuthProvider credentials={focusedConnection.credentials}>
+            <MemorySearchPanel testID="remote-search" serverId={serverId} />
+        </InjectedAuthProvider>);
+        await waitForHomeGovernance(async () => {
+            caseSignal.throwIfAborted();
+            await flushHookEffects();
+            expect(screen.findByTestId('remote-search.input')?.props.editable).toBe(true);
+        });
+        await act(async () => screen.findByTestId('remote-search.input')!.props.onChangeText('fact'));
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('remote-search.remembered.0')).not.toBeNull();
+            expect(screen.findByTestId('remote-search.session.0')).not.toBeNull();
+        });
+    }
+
+    expect(machineRpc).toHaveBeenCalledWith(expect.objectContaining({
+        method: RPC_METHODS.DAEMON_MEMORY_SEARCH, serverId: resolveServerProfileScopeIdForIdentifier(serverId),
+        machineId, accountId: 'account-a',
+    }));
+    expect(getActiveServerSnapshot().serverId).toBe(focusedServerId);
 });
 
 describe('MemorySearchPanel corpus coverage', () => {

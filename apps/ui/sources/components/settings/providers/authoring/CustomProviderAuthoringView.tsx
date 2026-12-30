@@ -11,7 +11,7 @@ import { AddDialogEditorPage, AddDialogHostContext } from '@/components/capabili
 import { PageHeaderMarkSlot } from '@/components/ui/layout/PageHeaderMarkSlot';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { readCustomProviderDefaultModelsPath, updateCustomProviderDraftAdvanced, type CustomProviderDraft } from '@/providers/authoring/state';
+import { customProviderDraftOffersClaudeSignIn, readCustomProviderDefaultModelsPath, updateCustomProviderDraftAdvanced, type CustomProviderDraft } from '@/providers/authoring/state';
 import { ProviderIcon } from '@/providers/connection/ProviderIcon';
 import { t } from '@/text';
 import { ProviderErrorItems } from '../ProviderErrorItems';
@@ -252,7 +252,10 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 ) : null}
                 <Item
                     title={t('settingsProviders.authoring.requiresApiKey')}
-                    subtitle={draft.requiresApiKey ? t('settingsProviders.authoring.requiresApiKeyYes') : t('settingsProviders.authoring.requiresApiKeyNo')}
+                    subtitle={draft.requiresApiKey ? t('settingsProviders.authoring.requiresApiKeyYes')
+                        : customProviderDraftOffersClaudeSignIn(draft)
+                            ? t('settingsProviders.authoring.claudeSignInWithAddress')
+                            : t('settingsProviders.authoring.requiresApiKeyNo')}
                     showChevron={false}
                     rightElement={<Switch testID="settings-provider-authoring-requires-api-key" accessibilityLabel={t('settingsProviders.authoring.requiresApiKey')} value={draft.requiresApiKey} onValueChange={(requiresApiKey) => actions.onDraftChange((current) => ({ ...current, requiresApiKey }))} />}
                     rightElementOutsidePressable

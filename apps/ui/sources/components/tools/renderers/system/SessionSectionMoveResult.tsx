@@ -59,9 +59,13 @@ export function SessionSectionMoveResult(props: Readonly<{
         const result = await executeAcknowledgedActionInverse(fact, scope).catch(() => null);
         if (result?.ok) { setPhase('undone'); return; }
         setPhase('idle');
-        Modal.alert(t('sessionsList.sectionMoveUndoFailed'), result?.errorCode === 'section_membership_changed'
-            ? t('sessionsList.sectionMoveChangedSince') : result?.error ?? t('errors.unknownError'));
-    }, [fact, scope]);
+        const message = result?.errorCode === 'section_membership_changed'
+            ? movedThisSession
+                ? t('sessionsList.sectionMoveChangedSince')
+                : `${movedSession} · ${t('sideChat.agentEdit.changedSince')}`
+            : result?.error ?? t('errors.unknownError');
+        Modal.alert(t('sessionsList.sectionMoveUndoFailed'), message);
+    }, [fact, movedSession, movedThisSession, scope]);
     const headerAction = React.useMemo(() => fact.inverse && scope && phase !== 'undone' ? (
         <RoundButton size="mini" display="secondary" title={t('sessionsList.sectionMoveUndo')}
             leading={<Icon name="arrow-arc-left" size={13} color={theme.colors.text.secondary} />}

@@ -56,6 +56,8 @@ import {
 import { readWorkflowEventsVacancy, useWorkflowEventsFeed, type WorkflowEventsFeed } from './WorkflowEventsList';
 import { useWatchFolderAction } from './useWatchFolderAction';
 import { WorkflowEventMark } from './WorkflowEventMark';
+import { WorkflowPluginEventAutomateButton } from './WorkflowPluginEventAutomateButton';
+export { WorkflowPluginEventAutomateButton };
 import { WorkflowEventActionBar, WorkflowEventMoreMenu, type WorkflowEventMenuItem } from './WorkflowEventActionBar';
 import { WorkflowEventStartedRuns } from './WorkflowEventStartedRuns';
 import { useSelectedWorkflowEventSourceTitle } from './useWorkflowEventSourceTitles';
@@ -373,15 +375,6 @@ export function useWorkflowEventIntents(
     automatePluginEvent: pluginEvent ? automatePluginEvent : null,
     addTo: automatable && linkSource !== null ? addTo : null,
   };
-}
-
-export function WorkflowPluginEventAutomateButton(props: Readonly<{
-  testID: string;
-  size: 'normal' | 'small';
-  automate: () => Promise<void>;
-}>) {
-  return <RoundButton testID={props.testID} size={props.size} action={props.automate}
-    title={t('workflows.events.automatePluginEvent')} />;
 }
 
 /**

@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "Rebre missatges",
   "channels.telegram.setup.transport.poll": "Happier ho comprova regularment",
   "channels.telegram.setup.transport.webhooks": "Telegram els envia",
-  "channels.telegram.setup.transport.description": "Si Telegram els envia, un missatge pot despertar un ordinador en repòs. Funciona per a un xat privat, que després vincularàs amb un codi. La comprovació regular també funciona per a grups, però els missatges no desperten l’ordinador.",
+  "channels.telegram.setup.transport.wakeDescription": "Si Telegram els envia, un missatge pot despertar un ordinador en repòs, i el bot atén un sol xat privat, grup o tema. Amb la comprovació regular en pot atendre diversos, però els missatges esperen fins que l’ordinador estigui encès.",
   "channels.telegram.setup.statusNoticeToken": "Testimoni del bot de Telegram",
   "channels.telegram.setup.statusNoticeToken.placeholder": "Enganxa el testimoni de @BotFather",
   "channels.telegram.remediation.title": "Elimina el webhook de Telegram",

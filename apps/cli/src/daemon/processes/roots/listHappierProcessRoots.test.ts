@@ -260,6 +260,20 @@ describe('listHappierProcessRoots', () => {
             pid: 5, start: old.start, live: true }] });
         expect(adopted.find(root => root.pid === 5)?.live).toBe(true);
     });
+    it.each(['linux', 'darwin'] as const)('keeps a typed terminal start in a borrowed service process its Session\'s own after the service restarted (%s)', platform => {
+        // Its start environment still names the service that lent the process; only its Session names it now.
+        const daemonTag = `v1.${scope}.happier.daemon`;
+        const cgroup = `/user.slice/${createHappierLinuxScopeName(daemonTag)!}`;
+        const observed = snapshot([row(100, 1, daemonTag), { ...row(20, 1, daemonTag), ...(platform === 'linux' ? { cgroup } : {}) },
+            row(30, 1, daemonTag)]);
+        const roots = listHappierProcessRoots({ snapshot: observed, selfPid: 100, daemonScopeKey: scope, platform, bootTimeMs: 0,
+            trackedSessions: [{ pid: 20, happySessionId: 'typed-session', processStartTimeMs: 200 }] });
+        const ownership = resolveProcessOwnership({ snapshot: observed, roots, daemonPrincipal: principal, daemonScopeKey: scope, platform });
+        expect(ownership.find(process => process.pid === 20)).toMatchObject({
+            owner: { kind: 'session', sessionId: 'typed-session' }, ownerEnded: false, level: 'proven' });
+        // The same process without a Session is what the earlier service left behind.
+        expect(ownership.find(process => process.pid === 30)).toMatchObject({ ownerEnded: true, level: 'left_behind' });
+    });
     it('keeps an old named helper ended when another generation of the same component is running', () => {
         const tag = `v1.${scope}.happier.voice_worker`;
         const observed = snapshot([row(10, 1), row(5, 1, tag), row(20, 10, tag)]);

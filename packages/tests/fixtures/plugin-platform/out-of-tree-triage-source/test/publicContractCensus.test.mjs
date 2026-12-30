@@ -180,6 +180,7 @@ test('QB-22: the census rejects health promoted into watermark, completeness or 
 
 const EXPECTED_GET_ARMS = Object.freeze({
     present: { required: ['kind', 'localRef', 'locator', 'snapshot', 'viewer'] },
+    present_content_withheld: { required: ['kind', 'localRef', 'reason'] },
     absent: { required: ['kind', 'localRef'] },
     merged: { required: ['kind', 'localRef', 'successor'] },
     unresolved: { required: ['failure', 'kind', 'localRef'] },
@@ -238,20 +239,20 @@ export function censusAuthoritativeReadArms(getSchema, scanSchema) {
     return findings;
 }
 
-test('QB-20: get keeps exactly four arms and only its own absent arm concludes absence', () => {
+test('QB-20: get distinguishes withheld content and only its absent arm concludes absence', () => {
     assert.deepEqual(censusAuthoritativeReadArms(getResultSchema, scanResultSchema), []);
 });
 
-test('QB-20: the census rejects a fifth arm, a justified absence, and an absence-bearing walk', () => {
-    // Wrong implementation 1: a fifth arm splits absence into two meanings.
-    const fifthArm = clone(getResultSchema);
-    (fifthArm.anyOf ?? fifthArm.oneOf).push({
+test('QB-20: the census rejects a second absence arm, a justified absence, and an absence-bearing walk', () => {
+    // Wrong implementation 1: another arm splits absence into two meanings.
+    const extraArm = clone(getResultSchema);
+    (extraArm.anyOf ?? extraArm.oneOf).push({
         type: 'object',
         properties: { kind: { const: 'notFound' }, localRef: { type: 'object' } },
         required: ['kind', 'localRef'],
         additionalProperties: false,
     });
-    assert.ok(censusAuthoritativeReadArms(fifthArm, scanResultSchema)
+    assert.ok(censusAuthoritativeReadArms(extraArm, scanResultSchema)
         .some((f) => f.includes('not exactly')));
 
     // Wrong implementation 2: `absent` gains a failure, so a transport error can

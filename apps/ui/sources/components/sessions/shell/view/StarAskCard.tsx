@@ -15,6 +15,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { CoveredGauge } from '@/components/plans/CoveredGauge';
 import { Icon } from '@/components/ui/icons/Icon';
 // Reanimated timings need its own worklet easing; the plain token holds React Native's.
 import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
@@ -22,13 +23,14 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { shadowLevelStyle } from '@/shadowElevation';
+import type { CostsCovered } from '@/sync/api/supporters/readCostsCovered';
 import { t } from '@/text';
 
 /** Where the Machine's GitHub account comes from: the GitHub CLI's login or a connected GitHub account. */
 export type StarAskAccountSource = Extract<GithubStarStatusResultV1, { status: 'unstarred' }>['source'];
 
 export type StarAskPresentation =
-  | { kind: 'supporter_prompt' }
+  | { kind: 'supporter_prompt'; covered?: CostsCovered | null }
   | { kind: 'star'; count: number | null; login?: string; source?: StarAskAccountSource };
 
 /** How long the thanks stays on the card before it fades away. */
@@ -155,6 +157,9 @@ export function StarAskCard(
               supporter ? 'supporterAsk.supportBody' : 'supporterAsk.starBody',
             )}
           </Text>
+          {props.presentation.kind === 'supporter_prompt' && props.presentation.covered ? (
+            <CoveredGauge covered={props.presentation.covered} />
+          ) : null}
           <View style={styles.actions}>
             {done ? (
               <View
@@ -189,10 +194,8 @@ export function StarAskCard(
                     testID="session-supporter-ask-star"
                     accessibilityLabel={
                       count === null
-                        ? undefined
-                        : t('supporterAsk.starWithCount', {
-                            count: formatWithCachedNumberFormatter(count),
-                          })
+                        ? starLabel
+                        : `${starLabel} · ${formatWithCachedNumberFormatter(count)}`
                     }
                     title={starLabel}
                     leading={

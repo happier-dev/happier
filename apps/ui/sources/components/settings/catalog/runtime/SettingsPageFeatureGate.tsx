@@ -43,7 +43,9 @@ function GatedPage(props: Readonly<{ gate: SettingsPageGate; featureId: FeatureI
     const featureTitleKey = getUiFeatureDefinition(props.featureId).settingsToggle?.titleKey;
     const reason = featuresHref && featureTitleKey
         ? t('settingsVoice.pages.conversations.agentFeatureRequired', { feature: tLoose(featureTitleKey) })
-        : arm === 'unknown' ? tLoose('voice.readiness.server_feature_unknown') : tLoose('voice.readiness.server_feature_disabled');
+        : arm === 'unsupported_context' && decision.blockerCode === 'mixed_scope_support'
+            ? t('settingsVoice.pages.conversations.mixedHomeSupport')
+            : arm === 'unknown' ? tLoose('voice.readiness.server_feature_unknown') : tLoose('voice.readiness.server_feature_disabled');
     return <SurfaceStateCard
         testID="settings-page-feature-gate-unavailable"
         kind="unavailable"

@@ -75,6 +75,40 @@ it('gives a phone sheet placement list a measured height and reaches its last co
     }
 });
 
+it('leaves the composer preview in view for the first group and reveals a later group', async () => {
+    viewport.width = 390;
+    viewport.height = 844;
+    const groups = items.map((item, index) => ({ ...item, group: index < 20 ? 'Session' : 'New session' }));
+    const revealedGroups: string[] = [];
+    const previous = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollIntoView');
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+        configurable: true,
+        value(this: HTMLElement) {
+            const group = this.querySelector('[data-testid^="placements.group:"]')?.getAttribute('data-testid');
+            if (group) revealedGroups.push(group);
+        },
+    });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        for (const activeGroup of ['Session', 'New session']) {
+            await act(async () => root.render(<NavigationPlacementCustomizerView key={activeGroup}
+                surfaceId="composer" items={groups} activeGroup={activeGroup} scrollsInBody showHeader={false}
+                preferences={{ orderedIds: [], placements: {} }} onChange={() => {}} testID="placements"
+                renderPreview={() => <Text>Composer preview</Text>} />));
+            await act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+            expect(host.querySelector('[data-testid="placements.preview"]')?.textContent).toBe('Composer preview');
+            expect(revealedGroups.splice(0)).toEqual(activeGroup === 'Session' ? [] : ['placements.group:New session']);
+        }
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+        if (previous) Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', previous);
+        else Reflect.deleteProperty(HTMLElement.prototype, 'scrollIntoView');
+    }
+});
+
 it('fits a desktop single-row customizer to its content within the modal bound', async () => {
     viewport.width = 1440;
     viewport.height = 900;
@@ -99,6 +133,72 @@ it('fits a desktop single-row customizer to its content within the modal bound',
         // The reported regression consumed almost the entire 900px viewport for one row.
         expect(layout.rect('desktop-card').height).toBeLessThan(viewport.height / 2);
         expect(layout.rect('desktop-placements.placement:action-0:pinned').receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('fits the German composer and phone tab placement labels at 390 px and measures every locale', async () => {
+    viewport.width = 390;
+    viewport.height = 844;
+    const { getTranslationValue, preloadTranslations } = await import('@/text');
+    const { SUPPORTED_LANGUAGE_CODES } = await import('@/text/_all');
+    const translations = await Promise.all(SUPPORTED_LANGUAGE_CODES.map(async language => {
+        await preloadTranslations(language);
+        const label = (key: string) => {
+            const value = getTranslationValue(`navigationPlacement.${key}`, language);
+            if (typeof value !== 'string') throw new Error(`Missing ${language} placement label: ${key}`);
+            return value;
+        };
+        return {
+            language,
+            composer: { pinned: label('shown'), overflow: label('inPlus'), hidden: label('hidden') },
+            sessionTabBar: { pinned: label('pinned'), overflow: label('overflow'), hidden: label('hidden') },
+        };
+    }));
+    const rows = translations.flatMap(({ language, composer, sessionTabBar }) => [
+        { id: `${language}-composer`, language, surface: 'composer' as const, labels: composer },
+        { id: `${language}-tabs`, language, surface: 'sessionTabBar' as const, labels: sessionTabBar },
+    ]);
+    const sample: NavigationPlacementItem = { id: 'destination', title: 'Destination', icon: 'folder', defaultPlacement: 'pinned' };
+    function Body() {
+        return <>{rows.map(row => <NavigationPlacementCustomizerView key={row.id}
+            surfaceId={row.surface} testID={row.id} items={[sample]} placementLabels={row.labels}
+            preferences={{ orderedIds: [], placements: {} }} onChange={() => {}}
+            scope={{ serverId: 'home-a', accountId: 'account-a' }} showHeader={false} scrollsInBody />)}</>;
+    }
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+        await act(async () => root.render(<CustomModal visible onClose={() => {}}
+            config={{ id: 'placement-labels', type: 'custom', component: Body, chrome: {
+                kind: 'card', title: 'Customize', scrollHost: 'body', bodyScroll: 'auto',
+                phonePresentation: 'sheet', dimensions: { size: 'lg' },
+            } }} />));
+        const layout = await measureWebLayout(document.body, {
+            viewport, settle: replay => act(replay),
+            texts: [...new Set(rows.flatMap(row => Object.values(row.labels)))],
+        });
+        const measurements = rows.flatMap(row => Object.entries(row.labels).map(([placement, label]) => {
+            const segment = layout.rect(`${row.id}.placement:destination:${placement}`);
+            const text = layout.textRects(label).find(rect => rect.top >= segment.top - 1
+                && rect.bottom <= segment.bottom + 1 && rect.left >= segment.left - 1 && rect.left < segment.right);
+            if (!text?.textFragments?.length) throw new Error(`Missing text geometry for ${row.id}/${placement}: ${label}`);
+            const textWidth = Math.max(...text.textFragments.map(fragment => fragment.width));
+            const cut = text.clipped === true || text.textFragments.some(fragment =>
+                fragment.left < segment.left - 1 || fragment.right > segment.right + 1);
+            return {
+                row: row.id, placement, label, segmentWidth: segment.width, textWidth,
+                availableWidth: text.clientWidth, cut,
+            };
+        }));
+        console.info('Placement labels at 390 px', JSON.stringify(measurements.filter(item => item.row.startsWith('de-') || item.cut)));
+        for (const item of measurements.filter(item => item.row.startsWith('de-'))) {
+            expect(item.textWidth, `${item.row}: ${item.label}`).toBeLessThanOrEqual(item.segmentWidth);
+            expect(item.cut, `${item.row}: ${item.label}`).toBe(false);
+        }
     } finally {
         await act(async () => root.unmount());
         host.remove();

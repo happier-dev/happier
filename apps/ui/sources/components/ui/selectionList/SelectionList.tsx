@@ -818,6 +818,13 @@ export function SelectionList(props: SelectionListProps): React.ReactElement {
     if (focusedOptionId === null || focusedOptionId !== pointerFocusedOptionIdRef.current) {
         scrollFollowOptionIdRef.current = focusedOptionId;
     }
+    // A chosen row is the one to keep in view from then on: a list that changes height after the choice would
+    // otherwise go back to the row it followed before.
+    const followedSelectionRef = React.useRef(selectedOptionId);
+    if (followedSelectionRef.current !== selectedOptionId) {
+        followedSelectionRef.current = selectedOptionId;
+        if (selectedOptionId !== null) scrollFollowOptionIdRef.current = selectedOptionId;
+    }
     const bodyScrollTargetOptionId = props.activeScrollOptionId
         ?? scrollFollowOptionIdRef.current
         ?? selectedOptionId;

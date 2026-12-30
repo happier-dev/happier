@@ -7,7 +7,7 @@ import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/s
 import { readSessionListAcceptedWorkspaceRef } from '@/sync/domains/session/sessionAcceptedWorkspace';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
-import { projectSessionSelectionRows, type SessionSelectionRow } from './projectSessionSelectionRows';
+import { projectSessionSelectionRows, type SessionSelectionCandidate, type SessionSelectionRow } from './projectSessionSelectionRows';
 import { isReadableSessionSelectionCandidate, isWritableSessionSelectionCandidate } from './sessionSelectionCandidates';
 
 export type SessionSelectionPageReader = Readonly<{
@@ -35,6 +35,12 @@ export function createSessionSelectionPageReader(scope: ServerAccountScope, quer
 /** Choosing a Session or Bot to read also admits view-only access: the ordinary pages carry both. */
 export function createOpenSessionPageReader(serverId: string): SessionSelectionPageReader {
     return createPageReader(serverId, row => isReadableSessionSelectionCandidate(row));
+}
+
+/** Choosing a chat of one's own that isn't archived: only such a chat can lead one's helpers. */
+export function createOwnSessionPageReader(serverId: string, isOffered: (candidate: SessionSelectionCandidate) => boolean): SessionSelectionPageReader {
+    return createPageReader(serverId, candidate => candidate.owner === undefined && candidate.archivedAt == null
+        && isWritableSessionSelectionCandidate(candidate) && isOffered(candidate));
 }
 
 function createPageReader(

@@ -33,5 +33,8 @@ export function useMachineVitalsOverview(input: MachineResourceKey & Readonly<{ 
         retryHistory();
     }, [enabled, key, retryHistory]);
     const stale = isMachineResourceStateStale(state, Date.now());
-    return React.useMemo(() => ({ ...state, stale, refreshing, history: historyState.history, historyStatus: historyState.status, retry }), [historyState, refreshing, retry, stale, state]);
+    return React.useMemo(() => {
+        const history = historyState.history;
+        return { ...state, stale, refreshing, history: history && 'points' in history ? history : null, historyStatus: historyState.status, retry };
+    }, [historyState, refreshing, retry, stale, state]);
 }

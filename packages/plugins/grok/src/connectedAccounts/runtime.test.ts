@@ -126,7 +126,8 @@ describe('xAI OAuth discovery and refresh', () => {
     // A native import whose kind was never recorded is lent access-only too, never as stored.
     const imported = { xaiCredential: JSON.stringify({ mode: 'subscription', accessToken: 'fake-import', refreshToken: 'fake-import-refresh' }),
       accessToken: 'fake-import', refreshToken: 'fake-import-refresh' };
-    expect(lend('native-import', undefined, imported)).toEqual({ ok: false, code: 'access_only_expiry_unavailable' });
+    expect(lend('native-import', undefined, imported)).toEqual({ ok: true,
+      credential: { v: 1, values: { accessToken: 'fake-import' } } });
     expect(lend('native-import', 'oauth', { ...imported, expiresAtMs: '9000' })).toEqual({ ok: true,
       credential: { v: 1, values: { accessToken: 'fake-import', expiresAtMs: '9000' } } });
   });

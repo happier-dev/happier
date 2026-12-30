@@ -29,10 +29,12 @@ import {
     type ComposerRefV1,
     type PluginHostedWebBridgeResponseEnvelopeV1,
     type PluginUiCurrentUiActionResultV1,
+    type PluginUiHostedFileHeadPressV1,
     type PluginUiHostApiErrorCodeV1,
     type PluginUiHostApiErrorPayloadV1,
     type PluginUiHostApiRequestMethodV1,
     type PluginUiHostMethodV1,
+    PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1,
     type PluginUiHostApiRequestEnvelopeV1,
     type PluginUiHostApiWireEnvelopeV1,
     type PluginUiHostApiWireIdentityV1,
@@ -73,7 +75,7 @@ export type PluginHostedWebHostApiRequestHandler = (
 
 /** Host-private viewer authority. It is never serialized into guest context. */
 export type CallerHostedHtmlMountAuthority = Readonly<{
-    kind: 'callerHostedHtml';
+    kind: 'callerHostedHtml' | 'questionPage';
     sessionId?: string;
     recordRevision: string;
 }>;
@@ -144,6 +146,8 @@ const HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
         'watchComposer',
         'acquireComposerInputLock',
         'watchSession',
+        'watchOpenableContent',
+        'onHeadPress',
         'watchLiveStream',
         'watchPresence',
         'watchEntityDragDrop',
@@ -157,6 +161,8 @@ const HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethod
         'watchComposer',
         'acquireComposerInputLock',
         'watchSession',
+        'watchOpenableContent',
+        'onHeadPress',
         'watchLiveStream',
         'watchPresence',
         'watchEntityDragDrop',
@@ -204,6 +210,7 @@ export type HostedFrameHostApiBridgeHandler<TAuthority> = ((
      */
     publishResourceSubscriptionEvent(
         event: PluginUiResourceSubscriptionEventV1,
+        terminal?: boolean,
     ): boolean;
     /** Delivers one exact Composer snapshot through the existing framed wire. */
     publishComposerSubscriptionEvent: PluginHostedWebComposerSubscriptionPublisher;
@@ -297,12 +304,15 @@ type HostedFrameHostApiBridgeParams<TAuthority> = Readonly<{
     readInstalledMethods?: () => readonly PluginUiHostMethodV1[];
     /** Optional exact outer-source ceiling after incumbent transport projection. */
     negotiatedMethodCeiling?: readonly PluginUiHostMethodV1[];
+    questionPage?: true;
     /**
      * EU-8: the mounted frame's host->frame sink. Absent when no frame is
      * attached, which is exactly when this transport must not advertise a
      * subscription method.
      */
     postToFrame?: PluginHostedWebHostMessageSink;
+    /** A volatile caller Resource uses the attached frame's synchronous delivery edge. */
+    canPublishCallerResourceResult?: () => boolean;
     bootstrap?: Readonly<{
         frameOrigin: string;
         launchInput?: PluginUiLaunchInputV1;
@@ -349,6 +359,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 // Hosted HTML owns the whole frame. Native/declarative pages retain the shared
                 // area port, but it is neither advertised nor dispatched through this carrier.
                 if (method === 'widgetArea') return false;
+                if (method === 'proposeAnswer' && params.questionPage !== true) return false;
                 if (ceiling && !ceiling.has(method)) return false;
                 if (CANONICAL_SUBSCRIPTION_METHODS.has(method)) {
                     return HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS.has(method);
@@ -585,10 +596,11 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 ...(bootstrap.launchInput === undefined ? {} : { launchInput: bootstrap.launchInput }),
                 ...(bootstrap.launch === undefined ? {} : { launch: bootstrap.launch }),
                 ...(bootstrap.composerRef === undefined ? {} : { composerRef: bootstrap.composerRef }),
-                ...(includeInitialContext || mountedRender ? {
+                ...(includeInitialContext || mountedRender || canonicalMethods.has('proposeAnswer') ? {
                     capabilities: {
                         accountData: accountDataBridge !== undefined,
                         ...(mountedRender ? { mountedRender: true as const } : {}),
+                        ...(canonicalMethods.has('proposeAnswer') ? { questionPage: true as const } : {}),
                     },
                 } : {}),
                 ...(includeInitialContext
@@ -769,24 +781,30 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
             if (targetedSelection === null) return canonicalRequestError(envelope, message, 'invalid_payload');
             let admission: PluginUiJsonValueV1 | undefined;
             if (HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS.has(message.method)) {
-                // Establishment reaches the mount's own `watchResource`,
-                // factual `watchComposer`, or Composer-lock handler. The
-                // guest's own id is the key, so request retirement and typed
-                // event delivery address the same existing lifecycle rather
-                // than a second channel.
                 if (!hasMountedRequestHandler) {
                     return canonicalRequestError(envelope, message, 'unavailable');
                 }
-                // The envelope owns the subscription identity: it is stamped
-                // after the guest payload, so admission, event routing and
-                // retirement all address the one watch the bridge tracks.
-                const requestPayload = {
-                    ...(message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
-                        ? message.payload
-                        : {}),
-                    subscriptionId: message.subscriptionId,
-                };
+                // Callback-owned subscriptions keep the guest payload intact.
+                // In-band subscriptions get their identity from the envelope.
+                const requestPayload = message.method === 'watchOpenableContent' || message.method === 'onHeadPress'
+                    ? message.payload
+                    : {
+                        ...(message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload)
+                            ? message.payload
+                            : {}),
+                        subscriptionId: message.subscriptionId,
+                    };
                 hostResourceSubscriptions.set(message.subscriptionId, 'pending');
+                const retainMountedSubscription = (release: () => void) => {
+                    const state = hostResourceState(message.subscriptionId);
+                    if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
+                    hostResourceSubscriptions.set(message.subscriptionId, { state, release });
+                };
+                const publishMountedSubscription = (event: PluginUiJsonValueV1) => {
+                    if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
+                    pushToFrame({ wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1, kind: 'subscription', identity: binding.identity,
+                        subscriptionId: message.subscriptionId, event });
+                };
                 const cancellation = new AbortController();
                 canonicalPending.set(message.requestId, cancellation);
                 const response = await settleMountedRequest({
@@ -816,21 +834,16 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                         },
                     } } } : {}),
                     ...(message.method === 'watchCurrentUiAction' ? { options: { currentUiActionSubscription: {
-                        retain: (release: () => void) => {
-                            const state = hostResourceState(message.subscriptionId);
-                            if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
-                            hostResourceSubscriptions.set(message.subscriptionId, { state, release });
-                        },
-                        publish: (event: PluginUiCurrentUiActionResultV1) => {
-                            if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
-                            pushToFrame({
-                                wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
-                                kind: 'subscription',
-                                identity: binding.identity,
-                                subscriptionId: message.subscriptionId,
-                                event,
-                            });
-                        },
+                        retain: retainMountedSubscription,
+                        publish: (event: PluginUiCurrentUiActionResultV1) => publishMountedSubscription(event),
+                    } } } : {}),
+                    ...(message.method === 'watchOpenableContent' ? { options: { openableContentSubscription: {
+                        retain: retainMountedSubscription,
+                        publish: () => publishMountedSubscription('invalidated'),
+                    } } } : {}),
+                    ...(message.method === 'onHeadPress' ? { options: { headPressSubscription: {
+                        retain: retainMountedSubscription,
+                        publish: (event: PluginUiHostedFileHeadPressV1) => publishMountedSubscription(event),
                     } } } : {}),
                     ...(message.method === 'watchEntityDragDrop' ? { options: { entityDragDropSubscription: {
                         retain: (release: () => void) => { hostResourceSubscriptions.set(message.subscriptionId, { state: 'pending', release }); },
@@ -1022,14 +1035,23 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                     }
                 }
             }
-            return canonicalBridgeResponse(envelope, {
+            const wire = {
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'result',
                 identity: binding.identity,
                 requestId: message.requestId,
                 method: message.method,
                 ...(result === undefined ? {} : { result }),
-            });
+            } as const;
+            if (params.canPublishCallerResourceResult
+                && (message.method === 'readResource' || message.method === 'watchResource')) {
+                if (disposed || !isCurrent() || !params.canPublishCallerResourceResult()) {
+                    return canonicalRequestError(envelope, message, 'unavailable');
+                }
+                pushToFrame(wire);
+                return canonicalBridgeAck(envelope);
+            }
+            return canonicalBridgeResponse(envelope, wire);
         } catch {
             return canonicalRequestError(envelope, message, 'internal_error', ['host_api_handler_failed']);
         } finally {
@@ -1245,17 +1267,18 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                 });
             }
         },
-        publishResourceSubscriptionEvent: (event: PluginUiResourceSubscriptionEventV1): boolean => {
+        publishResourceSubscriptionEvent: (event: PluginUiResourceSubscriptionEventV1, terminal = false): boolean => {
             const binding = params.canonicalHostApi;
             const state = hostResourceState(event.subscriptionId);
-            if (disposed || !binding || !isCurrent() || !isPublishableHostResourceState(state)) return false;
+            const deliverAtRetirement = terminal && state === 'active' && event.kind === 'error';
+            if (disposed || !binding || (!deliverAtRetirement && !isCurrent()) || !isPublishableHostResourceState(state)) return false;
             pushToFrame({
                 wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1,
                 kind: 'subscription',
                 identity: binding.identity,
                 subscriptionId: event.subscriptionId,
                 event: event as unknown as PluginUiJsonValueV1,
-            });
+            }, deliverAtRetirement);
             // A terminal arm ends the subscription at the host too, so a later
             // event cannot address a subscription the guest already retired.
             // While the establishment is still in flight the id must stay
@@ -1342,7 +1365,7 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
 
 type InstalledPluginHostedWebBridgeParams = Omit<
     HostedFrameHostApiBridgeParams<PluginUiSurfaceContextV1>,
-    'authority' | 'handleMountedRequest'
+    'authority' | 'handleMountedRequest' | 'questionPage'
 > & Readonly<{
     surface: PluginUiSurfaceContextV1;
     handleRequest?: PluginHostedWebHostApiRequestHandler;
@@ -1356,6 +1379,7 @@ export function createPluginHostedWebHostApiBridgeHandler(
     return createHostedFrameHostApiBridgeHandler({
         ...bridgeParams,
         authority: surface,
+        questionPage: undefined,
         ...(handleRequest === undefined ? {} : {
             handleMountedRequest: async (input): Promise<MountedRequestSettlement> => {
                 const request = PluginUiHostApiRequestEnvelopeV1Schema.safeParse({
@@ -1385,7 +1409,7 @@ export function createPluginHostedWebHostApiBridgeHandler(
 
 type CallerHostedHtmlBridgeParams = Omit<
     HostedFrameHostApiBridgeParams<CallerHostedHtmlMountAuthority>,
-    'authority' | 'handleMountedRequest' | 'createAccountDataBridge' | 'negotiatedMethodCeiling'
+    'authority' | 'handleMountedRequest' | 'createAccountDataBridge' | 'negotiatedMethodCeiling' | 'questionPage'
 > & Readonly<{
     callerAuthority: CallerHostedHtmlMountAuthority;
     handleRequest?: CallerHostedHtmlHostApiRequestHandler;
@@ -1400,7 +1424,10 @@ export function createCallerHostedHtmlHostApiBridgeHandler(
     return createHostedFrameHostApiBridgeHandler({
         ...bridgeParams,
         authority: callerAuthority,
-        negotiatedMethodCeiling: bridgeParams.canonicalHostApi?.methods ?? [],
+        questionPage: callerAuthority.kind === 'questionPage' ? true : undefined,
+        negotiatedMethodCeiling: callerAuthority.kind === 'questionPage'
+            ? PLUGIN_UI_QUESTION_PAGE_HOST_METHODS_V1
+            : bridgeParams.canonicalHostApi?.methods ?? [],
         ...(handleRequest === undefined ? {} : {
             handleMountedRequest: async (input): Promise<MountedRequestSettlement> => {
                 const request = {

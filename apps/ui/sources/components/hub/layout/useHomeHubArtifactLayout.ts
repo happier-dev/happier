@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Platform } from 'react-native';
 import { useShallow } from 'zustand/react/shallow';
 import { buildHomeHubArtifactIdV1, HOME_HUB_ARTIFACT_KIND_V1, projectHomeHubDefaultUsageBasisV1, readHomeHubArtifactLayoutV1, type HomeHubArtifactTransportV1 } from '@happier-dev/protocol/home';
-import { flattenWidgetLayoutWidgetsV1 } from '@happier-dev/protocol/widgets';
+import { flattenWidgetLayoutWidgetsV1, getWidgetLayoutItemIdV1 } from '@happier-dev/protocol/widgets';
 import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -20,6 +20,8 @@ import { waitForPendingAuthenticatedHomeDescriptor } from '@/sync/api/capabiliti
 import { readConfirmedUsagePlanCount, subscribeUsagePlanCount } from '@/sync/api/account/usageQueryInvalidation';
 import { InvalidateSync } from '@/utils/sessions/sync';
 import { parseToken } from '@/utils/auth/parseToken';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { createHomeHubAccountStore } from './homeHubAccountStore';
 import { executeHomeHubLayoutIntent } from './homeHubActionWriter';
 import { createActionApprovalContinuationObserver } from '@/components/approvals/actionApprovalContinuation';
@@ -174,10 +176,34 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
                         signal: controller.signal, onRevision, onApprovalPending: approval.requestApproval });
                 },
             });
+            const noticeKey = `home-layout-write:${serverAccountScopeKeySuffix(scope)}`;
+            function notifyFailure(error: unknown) {
+                if (!isCurrent()) return;
+                publishPresentationNotice({ key: noticeKey, severity: 'error',
+                    message: resolveActionExecutionErrorMessage(error, t('widgetAdd.saveFailed')),
+                    undo: { label: t('common.retry'), run: () => { void retry(); } },
+                });
+            }
+            function retireReadyNotice() {
+                if (isCurrent() && domain.getSnapshot().status === 'ready') retirePresentationNotice(noticeKey);
+            }
+            async function reportWrite(write: () => Promise<void>, rethrow?: boolean) {
+                try {
+                    await write();
+                    retireReadyNotice();
+                } catch (error) {
+                    notifyFailure(error);
+                    if (rethrow) throw error;
+                }
+            }
+            const retry: typeof domain.retry = options => reportWrite(() => domain.retry({ rethrow: true }), options?.rethrow);
             let references = 0;
             let detach: (() => void) | null = null;
             const artifactId = buildHomeHubArtifactIdV1(scope.accountId);
-            mounted = { ...domain, isCurrent, retain() {
+            mounted = { ...domain, isCurrent, retry,
+                dispatch: (intent, options) => reportWrite(() => domain.dispatch(intent, { rethrow: true }), options?.rethrow),
+                cancelFailedIntent: () => { domain.cancelFailedIntent(); retireReadyNotice(); },
+                retain() {
                 if (++references === 1) {
                     const invalidation = new InvalidateSync(async () => {
                         if (!isCurrent()) return;
@@ -217,6 +243,7 @@ function useHomeHubAccountStore(enabled = true, prepaint = false) {
             lifetime.onRetire(() => {
                 const pendingApproval = approval.getSnapshot().approval;
                 if (pendingApproval) retirePresentationNotice(`home-layout-approval:${pendingApproval.artifactId}`);
+                retirePresentationNotice(noticeKey);
                 domain.retire();
                 controller.abort(); stopApprovalObservation(); observeApproval(); approval.dispose();
                 detach?.(); detach = null; if (context) void context.then(account => account.dispose(), () => {});
@@ -258,7 +285,8 @@ export function useHomeHubBuiltinWidgetShown(id: string): boolean {
         const { layout, hasSnapshot, preview } = store.getSnapshot();
         if (!hasSnapshot || preview) return false;
         const hidden = new Set(layout.hidden);
-        return flattenWidgetLayoutWidgetsV1(layout.items).some(({ instance }) =>
+        const visibleItems = layout.items.filter(item => !hidden.has(getWidgetLayoutItemIdV1(item)));
+        return flattenWidgetLayoutWidgetsV1(visibleItems).some(({ instance }) =>
             instance.definition.kind === 'builtin' && instance.definition.id === id && !hidden.has(instance.id));
     }, [id, store]);
     return React.useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);

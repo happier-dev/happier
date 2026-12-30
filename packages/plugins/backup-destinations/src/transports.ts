@@ -3,15 +3,17 @@ import { joinNativePath, joinPosixPath, isWindowsAbsolutePath } from '@happier-d
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString,
   defineProtocolUnion, defineProtocolUniqueArray, ProtocolValidationError } from '@happier-dev/plugin-sdk/protocol';
 
-export function assertExactDestinationPrefix(prefix: string, path: string): void {
-  if (prefix && prefix.split('/').some(part => !part || part === '.' || part === '..')) {
-    throw new ProtocolValidationError([{ path: [path], code: 'invalid_value',
-      message: 'Use an exact repository prefix without empty or dot path segments.' }]);
-  }
-}
+// Restic cleans these segments, which would silently change the repository identity.
+const exactPrefixSegment = '(?!\\.{1,2}(?:/|$))[^/]+';
+export const ExactDestinationPrefixSchema = defineProtocolString({
+  pattern: `^(?:${exactPrefixSegment}(?:/${exactPrefixSegment})*)?$`,
+});
 
 export function assertDestinationOwnershipPrefix(prefix: string): void {
-  assertExactDestinationPrefix(prefix, 'ownershipPrefix');
+  if (!ExactDestinationPrefixSchema.safeParse(prefix).success) {
+    throw new ProtocolValidationError([{ path: ['ownershipPrefix'], code: 'invalid_value',
+      message: 'Use an exact repository prefix without empty or dot path segments.' }]);
+  }
   if (/[\\\u0000-\u001F\u007F]/.test(prefix) || isWindowsAbsolutePath(prefix)) {
     throw new ProtocolValidationError([{ path: ['ownershipPrefix'], code: 'invalid_value',
       message: 'Use a relative repository prefix with forward slashes and no control characters.' }]);

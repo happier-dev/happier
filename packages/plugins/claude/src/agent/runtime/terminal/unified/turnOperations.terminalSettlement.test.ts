@@ -3,7 +3,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/protocol/runtime';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/plugin-sdk/sessions';
 
 import { createEventsFixture, createPluginContextFixture, createTerminalHostFixture } from '../../engine.testkit.js';
 import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
@@ -14,6 +15,7 @@ async function createFixture(
   awaitTurnPublication?: (turnId: string, signal?: AbortSignal) => Promise<void>,
   followFailure?: Promise<Error>,
   source: 'startup' | 'resume' = 'startup',
+  createFailure?: PluginError,
 ) {
   const terminal = createTerminalHostFixture();
   let exit: Parameters<NonNullable<typeof terminal.service.subscribeExit>>[1] | undefined;
@@ -44,13 +46,22 @@ async function createFixture(
   } } } as unknown as AgentSessionRuntimeContext);
   const events: AgentSessionRuntimeEvent[] = [];
   session.watch(event => events.push(event));
-  await operations.startProviderSession();
-  const hooks = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
-  const hook = hooks?.onSessionHook;
-  const submit = hooks?.onPermissionHook;
-  if (!hook || !submit || !session.observeSourceTranscript) throw new Error('Native hooks/transcript were not bound');
-  await hook('claude-native', { hook_event_name: 'SessionStart', session_id: 'claude-native',
-    transcript_path: '/tmp/claude-native.jsonl', source });
+  if (createFailure) {
+    vi.mocked(terminal.service.createOrAttachHost).mockRejectedValue(createFailure);
+  } else {
+    await operations.startProviderSession();
+  }
+  const readHooks = () => {
+    const hooks = vi.mocked(ctx.agentRuntime.sessionHooks.startServer).mock.calls[0]?.[0];
+    if (!hooks?.onSessionHook || !hooks.onPermissionHook) throw new Error('Native hooks were not bound');
+    return { hook: hooks.onSessionHook, submit: hooks.onPermissionHook };
+  };
+  const hook: ReturnType<typeof readHooks>['hook'] = (...args) => readHooks().hook(...args);
+  const submit: ReturnType<typeof readHooks>['submit'] = (...args) => readHooks().submit(...args);
+  if (!createFailure) {
+    await hook('claude-native', { hook_event_name: 'SessionStart', session_id: 'claude-native',
+      transcript_path: '/tmp/claude-native.jsonl', source });
+  }
   let sequence = 0;
   const row = async (value: Record<string, JsonValue>) => {
     const nativeRow = { ...value, sessionId: 'claude-native' };
@@ -68,6 +79,69 @@ async function createFixture(
 }
 
 describe('Claude terminal native settlement', () => {
+  it('carries the missing CLI refusal before any prompt was written', async () => {
+    const code = SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING;
+    const f = await createFixture(undefined, undefined, 'startup', new PluginError({
+      code, message: 'Claude CLI not installed', retryable: false,
+    }));
+    try {
+      await f.send();
+      expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['input-1'], retryable: false, diagnostic: { code } },
+      ]);
+      expect(f.terminal.service.injectUserPrompt).not.toHaveBeenCalled();
+    } finally { await f.session.dispose(); }
+  });
+
+  it('carries invalid prompt text as a non-retryable refusal of that input', async () => {
+    const f = await createFixture();
+    vi.mocked(f.terminal.service.injectUserPrompt).mockImplementationOnce(async (handle) => ({
+      status: 'failed',
+      phase: 'before_write',
+      reason: 'invalid_prompt_text',
+      recoverable: false,
+      duplicateRisk: 'none',
+      observedAt: 123,
+      hostKind: handle.kind,
+      hostSessionName: handle.sessionName,
+    }));
+    try {
+      await f.session.send({ inputIds: ['invalid-input'], input: { text: 'bad\u0001prompt' },
+        delivery: { kind: 'newTurn', turnId: 'host-turn' } });
+      expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['invalid-input'], retryable: false,
+          diagnostic: { code: 'invalid_prompt_text' } },
+      ]);
+    } finally { await f.session.dispose(); }
+  });
+
+  it.each(['readiness', 'injection'] as const)('reports a closed pane before writing from %s', async (observation) => {
+    const f = await createFixture();
+    try {
+      if (observation === 'readiness') {
+        vi.mocked(f.terminal.service.evaluateLiveness).mockResolvedValue({
+          paneAlive: false, paneDead: true, observedAt: 123,
+        });
+      } else {
+        vi.mocked(f.terminal.service.injectUserPrompt).mockImplementationOnce(async (handle) => ({
+          status: 'failed',
+          phase: 'liveness',
+          reason: 'pane_dead',
+          recoverable: false,
+          duplicateRisk: 'none',
+          observedAt: 123,
+          hostKind: handle.kind,
+          hostSessionName: handle.sessionName,
+        }));
+      }
+      await f.send();
+      await vi.waitFor(() => expect(f.events.filter(event => event.kind.startsWith('input-'))).toMatchObject([
+        { kind: 'input-rejected', inputIds: ['input-1'], diagnostic: { code: 'host_retired_before_dispatch' } },
+      ]));
+      if (observation === 'readiness') expect(f.terminal.service.injectUserPrompt).not.toHaveBeenCalled();
+    } finally { await f.session.dispose(); }
+  });
+
   it('rejects a Send whose transcript follow failed before typing, then types the next Send', async () => {
     const f = await createFixture();
     const failureCause = { code: 'native_agent_identity_publication_unavailable', phase: 'client_start', failureReason: 'unknown' };

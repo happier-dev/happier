@@ -62,7 +62,7 @@ export class JsonlFollower {
     private buffer = '';
     private timer: NodeJS.Timeout | null = null;
     private startPromise: Promise<void> | null = null;
-    private inFlight: Promise<void> | null = null;
+    private inFlight: Promise<JsonlFollowerDrainOutcome> | null = null;
     private drainQueued = false;
     private pollingActive = false;
     private watcherAvailable = false;
@@ -150,6 +150,25 @@ export class JsonlFollower {
         await this.drain(source);
     }
 
+    async drainEndedFile(): Promise<boolean> {
+        this.pollingActive = false;
+        if (this.timer) {
+            clearTimeout(this.timer);
+            this.timer = null;
+        }
+        const activeDrain = await this.inFlight;
+        if (activeDrain?.hadError || activeDrain?.hadReset) return false;
+        while (!this.stopped) {
+            const outcome = await this.drainInner('manual');
+            if (outcome.hadError || outcome.hadReset || outcome.missingFile) return false;
+            if (!outcome.hasBacklog) {
+                return !this.discardPartialRow && this.buffer.length === 0 && this.decoder.end() === '';
+            }
+            if (outcome.bytesRead === 0 && outcome.rowsEmitted === 0) return false;
+        }
+        return false;
+    }
+
     setWatcherAvailable(available: boolean): void {
         if (this.stopped) return;
         this.watcherAvailable = available;
@@ -179,7 +198,7 @@ export class JsonlFollower {
         await work;
     }
 
-    private async drainLoop(initialSource: JsonlFollowerDrainSource): Promise<void> {
+    private async drainLoop(initialSource: JsonlFollowerDrainSource): Promise<JsonlFollowerDrainOutcome> {
         let source = initialSource;
         let aggregate: JsonlFollowerDrainOutcome = emptyDrainOutcome();
         do {
@@ -192,6 +211,7 @@ export class JsonlFollower {
             source = 'queued';
         } while (this.drainQueued && !this.stopped);
         this.scheduleNextPoll(aggregate);
+        return aggregate;
     }
 
     private async drainInner(source: JsonlFollowerDrainSource): Promise<JsonlFollowerDrainOutcome> {

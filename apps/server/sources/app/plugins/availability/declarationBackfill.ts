@@ -1,9 +1,10 @@
+import { isReservedHappierPluginId } from '@happier-dev/protocol/plugins/plugin-id';
 import { compactReleaseLessDeclarations, isSplitReleaseLessDeclaration, readReleaseLessDeclarationsV2 } from './currentDeclaration';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { db } from '@/storage/db';
 
 /** Validate body references after schema deployment and compact inline declarations before activation. */
-export async function backfillPluginDeclarations(client: Pick<typeof db, 'accountPluginIntent'>, apply = false) {
+export async function backfillPluginDeclarations(client: Pick<typeof db, 'accountPluginIntent' | 'sharedPluginDeclarationBody'>, apply = false) {
     let cursor: string | undefined;
     let scanned = 0, converted = 0, conflicts = 0, unsupported = 0, incomplete = 0;
     let beforeBytes = 0, afterBytes = 0;
@@ -24,7 +25,10 @@ export async function backfillPluginDeclarations(client: Pick<typeof db, 'accoun
             const digests = new Set<string>(expanded.machines.map(entry => entry.declaration.manifestDigestSha256));
             if (expanded.legacyDeclaration) digests.add(expanded.legacyDeclaration.manifestDigestSha256);
             if (digests.size === 0 || digests.size !== row.declarationBodies.length
-                || row.declarationBodies.some(body => !digests.has(body.declarationDigest))) incomplete++;
+                || row.declarationBodies.some(body => !digests.has(body.declarationDigest))
+                || (isReservedHappierPluginId(row.pluginId) && await client.sharedPluginDeclarationBody.count({
+                    where: { pluginId: row.pluginId, declarationDigest: { in: [...digests] } },
+                }) !== digests.size)) incomplete++;
             continue;
         }
         if (row.declarationBodies.length > 0) {

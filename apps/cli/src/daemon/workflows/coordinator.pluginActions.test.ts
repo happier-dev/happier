@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -27,7 +27,7 @@ import { encodeBase64 } from '@/api/encryption';
 import { createDaemonApprovalExecutionOriginCurrentness } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createDaemonExternalActionContributedApprovalReplay, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createTargetActionCurrentIntentAdapter } from '@/session/actions/approvals/targetActionCurrentIntent';
-import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { renderWorkflowSessionStepInput } from './sessionStepExecutor';
 import { ActionsSettingsV1Schema, ExternalActionExecutionAuthorizationV1Schema, TargetActionApprovalRequestV1Schema, WorkflowProgressEnvelopeV1Schema, WorkflowRunStartRequestV1Schema, WorkflowRunSummaryV1Schema,
   SessionAgentSpawnPolicyV1StrictSchema, WorkflowAcceptedSnapshotV1Schema, openWorkflowAcceptedSnapshotStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1,
@@ -58,9 +58,132 @@ const outputSchema = { type: 'object', properties: { kind: { const: 'accepted' }
   required: ['kind', 'custodyId'], additionalProperties: false };
 
 describe('workflow contributed Action leaves', () => {
-  it.each(['single', 'batch'] as const)('dispatches %s SQL after resolving a write mode loop item', async form => {
+  it.each(['plain', 'e2ee'] as const)('reads each saved Data View once per Repeat step on a %s Account', async (mode) => {
+    const { default: fastify } = await import('fastify');
+    const { randomUUID } = await import('node:crypto');
+    const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
+    const { createAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
+    const { createResourceDataKey } = await import('@/api/encryption/resourceDataKey');
+    const { encryptWithDataKey } = await import('@/api/encryption');
+    const { createCliArtifactActions } = await import('@/session/actions/artifactActions');
+    const { registerAccountArtifactRoutes, registerAccountHomeHttp } = await import('@/session/actions/widgetApproval.testkit');
+    const { installAxiosFastifyAdapter } = await import('@/testkit/http/axiosAdapter');
+    const { withReopenedWorkbenchEngineQuery } = await import('@/plugins/runtime/lifecycle/contributions/installedWorkbenchEngine.test-support');
+    const { plugin } = await import('../../../../../packages/plugins/analytics-views/src/manifest');
+    const engine = await import('../../../../../packages/plugins/database-clickhouse/src/index');
+    const { createPluginTestkit } = await import('@happier-dev/plugin-sdk/testing');
+    const { ANALYTICS_VIEW_ACTION_IDS, ARTIFACT_GET_ACTION_ID_V1 } = await import('@happier-dev/protocol/artifacts/artifactActionIdsV1');
+    const { encodePlainArtifactStoredContent } = await import('@happier-dev/protocol');
+    const { encodeAnalyticsViewArtifact, DatabaseStatementReadSavedQueryInputV1Schema } = await import('@happier-dev/database-protocol/v1');
+    const { runViewStatement } = await import('../../../../../packages/plugins/analytics-views/src/viewAccountActions');
+    const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+    type ActionsService = import('@happier-dev/plugin-sdk/actions').ActionsService;
+
+    const accountId = 'owner';
+    const origin = 'https://view-home.test';
+    const app = fastify();
+    const reads: string[] = [];
+    app.addHook('onRequest', async request => {
+      const match = /^\/v1\/artifacts\/([^/?]+)(?:\?|$)/.exec(request.url);
+      if (request.method === 'GET' && match) reads.push(match[1]!);
+    });
+    registerAccountHomeHttp(app, { accountId, serverId: 'home', encryptionMode: mode });
+    const home = registerAccountArtifactRoutes(app, accountId, { encryptionMode: mode });
+    const restoreHttp = installAxiosFastifyAdapter({ app, origin });
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      expect(url.hostname).toBe('fixture-clickhouse');
+      expect(String(init.body)).toMatch(/^SELECT (1|42 AS value)$/);
+      return String(init.body) === 'SELECT 1' ? new Response('["1"]\n["UInt8"]\n["1"]\n')
+        : new Response('["value"]\n["UInt64"]\n["42"]\n');
+    });
+    try {
+      await runWithServerHttpBaseUrl(origin, () => withReopenedWorkbenchEngineQuery(engine, {
+        connectionString: 'clickhouse://fixture@fixture-clickhouse:8123/default?transport=http', sql: 'SELECT 42 AS value',
+      }, async query => {
+        const machineKey = new Uint8Array(32).fill(7);
+        const encryption = { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey };
+        const token = `header.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const artifacts = createAccountArtifactStore({ credentials: { token, encryption: mode === 'plain' ? null : encryption },
+          getAccountEncryptionMode: async () => mode });
+        const unused = (): never => { throw new Error('Unexpected operation while reading saved Data Views'); };
+        const artifactAction = createCliArtifactActions({ store: artifacts, beforeDelete: unused, resolvePublishCaller: unused });
+        const alpha = { title: 'Alpha', id: randomUUID() };
+        const beta = { title: 'Beta', id: randomUUID() };
+        for (const { id, title } of [alpha, beta]) {
+          const { header, body } = encodeAnalyticsViewArtifact({ title,
+            source: { kind: 'database-query', savedQuery: query.ref }, presentation: { kind: 'table' } });
+          if (mode === 'plain') {
+            home.seed(id, encodePlainArtifactStoredContent(header), encodePlainArtifactStoredContent({ body }));
+          } else {
+            const key = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', mode, credentials: { encryption } });
+            if (key.mode !== 'e2ee') throw new Error('Expected an encrypted Artifact key');
+            home.seed(id, encodeBase64(encryptWithDataKey(header, key.dataKey)), encodeBase64(encryptWithDataKey({ body }, key.dataKey)), key.dataEncryptionKey);
+          }
+        }
+
+        const localId = ANALYTICS_VIEW_ACTION_IDS.read;
+        const actionId = formatQualifiedPluginActionId({ pluginId: plugin.manifest.id, localId });
+        const declared = plugin.manifest.contributes.actions?.find(action => action.id === localId);
+        const action = ActionDefinitionV1Schema.parse({ kindVersion: 1, id: actionId, title: 'Read Data View', description: null,
+          safety: 'safe', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true },
+          inputHints: null, inputSchema: declared?.inputSchema, outputSchema: declared?.resultSchema });
+        const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+          listContributedActionDefinitions: () => [action], readContributedActionSchemas: createCommittedContributedActionSchemaReader(() => [action]),
+          async invokeContributedAction({ input, context }) {
+            const execute = (async (ref: string | import('@happier-dev/plugin-sdk').PluginContributionRef, value: JsonValue,
+              options?: { signal?: AbortSignal }) => {
+              if (ref === ARTIFACT_GET_ACTION_ID_V1) {
+                return artifactAction({ actionId: ref, input: value, context, signal: options?.signal, readOnly: true });
+              }
+              expect(ref).toEqual(runViewStatement);
+              const { savedQuery, parameters } = DatabaseStatementReadSavedQueryInputV1Schema.parse(value);
+              expect(savedQuery).toEqual(query.ref);
+              return query.invokeStatement({ parameters }, accountId, { signal: options?.signal });
+            }) as ActionsService['execute'];
+            const result = await kit.invokeAction(localId, input as JsonValue, { requesterAccount: { accountId }, surface: 'cli', signal: context.signal,
+              services: { actions: { execute, observe: unused, executeAdmittedTargetedOperation: unused,
+                observeAdmittedTargetedOperation: unused, executeWithExecutionOrigin: unused,
+                executeAdmittedTargetedOperationWithExecutionOrigin: unused } } });
+            return { ok: true, result };
+          },
+        });
+        const repeat = (count: number, order: readonly (typeof alpha)[]): WorkflowDefinitionV1 => ({ version: 1, inputs: [], defaults: {}, blocks: [
+          { kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: count } }, body: order.map(({ id }, index) => ({
+            kind: 'action', id: `read-${index}`, actionId, input: { artifactId: { kind: 'literal', value: id } },
+          })) },
+        ] });
+        const short = repeat(2, [beta, alpha]);
+        try {
+          for (const [definition, count, order] of [[short, 2, [beta, alpha]], [short, 2, [beta, alpha]],
+            [repeat(20, [beta, alpha]), 20, [beta, alpha]], [repeat(2, [alpha, beta]), 2, [alpha, beta]]] as const) {
+            reads.length = 0;
+            const store = createInMemoryWorkflowCoordinatorStore();
+            const coordinator = createTestWorkflowCoordinator({ store, resolveWorkspace: async () => ({ ok: true, workspace }), executeStep: unused,
+              action: { executor, buildContext: async params => buildWorkflowActionContext(params), observeRun: unused },
+            }, undefined, [action]);
+            const result = await coordinator.run({ runId: randomUUID(), inputs: {}, definition, authorization, executionTarget: { kind: 'session' } });
+            const leaves = store.list().filter(row => row.blockId.startsWith('read-'));
+            expect(result, JSON.stringify(leaves)).toMatchObject({ state: 'succeeded' });
+            expect(leaves.map(row => row.result)).toMatchObject(Array.from({ length: count }, () => order.map(({ title }) => ({ title }))).flat());
+            expect(reads).toEqual(Array.from({ length: count }, () => order.map(({ id }) => id)).flat());
+          }
+        } finally { await kit.dispose(); }
+      }));
+    } finally {
+      restoreHttp();
+      vi.unstubAllGlobals();
+      await app.close();
+    }
+  });
+
+  it.each([
+    { form: 'single', outcome: 'succeeded' },
+    { form: 'batch', outcome: 'succeeded' },
+    { form: 'single', outcome: 'outcome_uncertain' },
+  ] as const)('settles $form SQL as $outcome after resolving a write mode loop item', async ({ form, outcome }) => {
     const sqlActionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;
-    const action = databaseWorkbench.contributes.actions.find(candidate => candidate.id === databaseActionLocalIdV1(sqlActionId));
+    const action = databaseWorkbench.contributes.actions?.find(candidate => candidate.id === databaseActionLocalIdV1(sqlActionId));
     if (!action?.inputSchema || !action.resultSchema) throw new Error('Expected the Workbench SQL Action contract');
     const { inputSchema: sqlInput, resultSchema: sqlOutput } = action;
     const target = { kind: 'connection', ownerAccountId: 'owner', connectionId: 'fixture' } as const;
@@ -96,6 +219,9 @@ describe('workflow contributed Action leaves', () => {
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions),
       invokeContributedAction: async ({ input }) => {
         submitted.push(input);
+        if (outcome === 'outcome_uncertain') {
+          return { ok: true, result: { ok: false, status: 'outcome_unknown', code: 'database_outcome_unknown' } };
+        }
         return { ok: true, result: { ok: true, operation: 'statement.run',
           results: [{ command: 'DELETE', columns: [], rows: [], affectedRows: '1', completeness: { complete: true } }] } };
       },
@@ -107,9 +233,14 @@ describe('workflow contributed Action leaves', () => {
       action: { executor, buildContext: async params => buildWorkflowActionContext(params),
         observeRun: async () => { throw new Error('No child Run in this Workflow'); } },
     });
-    const result = await coordinator.run({ ...accepted.snapshot, runId: 'sql-loop-run' });
+    const run = { ...accepted.snapshot, runId: 'sql-loop-run' };
+    const result = await coordinator.run(run);
     const row = store.list().find(row => row.blockId === 'sql');
-    expect(result, JSON.stringify({ reason: row?.reason, issues: row?.validationIssues })).toMatchObject({ state: 'succeeded' });
+    expect(result, JSON.stringify({ reason: row?.reason, issues: row?.validationIssues })).toMatchObject({ state: outcome });
+    if (outcome === 'outcome_uncertain') {
+      expect(row).toMatchObject({ lifecycle: 'outcome_uncertain', reason: 'outcome_unknown' });
+      await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'outcome_uncertain' });
+    }
     expect(submitted).toEqual([{ operation: 'statement.run', mode: 'write', target,
       ...(form === 'single' ? { statement } : { executionMode: 'transaction', statements }),
     }]);
@@ -296,14 +427,20 @@ describe('workflow contributed Action leaves', () => {
     const secretActionId = `${machineServices.id}/actions/http/request`;
     const ref = 'happier:shared-secret:v1:key';
     const headers = [{ name: 'Authorization', secret: { ref, resourceRevision: 1 } }];
-    const literal = (value: JsonValue): WorkflowActionFieldBindingV1 => ({ kind: 'literal', value });
-    const fromRun = (name: string): WorkflowActionFieldBindingV1 => ({ kind: 'input', name });
-    const text = (before: string, after = ''): WorkflowActionFieldBindingV1 => {
-      const mention = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
-      const token = formatInlineReferenceTokenV1({ label: 'value', ref: mention });
-      return { kind: 'text', document: { text: `${before}${token}${after}`,
-        references: [{ kind: MENTION_KIND_V1.workflowInput, ref: mention, label: 'value', token }] }, input: [{ kind: 'input', name: 'value' }] };
+    const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });
+    const fromRun = (name: string) => ({ kind: 'input' as const, name });
+    const template = (
+      input: Extract<WorkflowActionFieldBindingV1, { kind: 'text' }>['input'],
+      render: (tokens: string[]) => string,
+    ): WorkflowActionFieldBindingV1 => {
+      const references = input.map((_, index) => {
+        const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
+        const label = `value ${index + 1}`;
+        return { kind: MENTION_KIND_V1.workflowInput, ref, label, token: formatInlineReferenceTokenV1({ label, ref }) };
+      });
+      return { kind: 'text', document: { text: render(references.map(reference => reference.token)), references }, input };
     };
+    const text = (before: string, after = '') => template([fromRun('value')], ([token]) => `${before}${token}${after}`);
     const saved = (accountId: string) => ({ kind: 'saved' as const, definitionId: 'definition',
       revision: { headerVersion: 1, bodyVersion: 1 }, savedBy: { kind: 'agent' as const, accountId } });
     const own = { source: saved('owner'), destination: literal('https://api.example.test/items'), value: 'unused' };
@@ -369,18 +506,24 @@ describe('workflow contributed Action leaves', () => {
 
     /** Unless the owner left it at Ask, this Action doesn't ask, so only the rule about their Saved Secret stands between the Run and the send. */
     async function runStep(step: Readonly<{ source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'];
-      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1; headers?: WorkflowActionFieldBindingV1 }>,
+      destination: WorkflowActionFieldBindingV1; value: string; body?: WorkflowActionFieldBindingV1;
+      headers?: WorkflowActionFieldBindingV1; suppliedHeaders?: JsonValue }>,
     ask?: 'approve') {
-      const sent: Array<Readonly<{ url: string; authorization?: string }>> = [];
+      const sent: Array<Readonly<{ url: string; authorization?: string; body?: string }>> = [];
       const refusals: unknown[] = [];
+      const savedSecretReads: string[] = [];
       const runtimeRegistry = createExternalActionRuntime('global', machineServices.id, undefined, undefined,
         () => ({ serverId: 'home', machineId: workspace.machineId }), undefined, {
         resolveHostBinding: createTargetActionHostBindingResolver(),
         createServices: () => {
           const services = createUnavailablePluginServices();
-          return { ...services, secrets: { ...services.secrets, readSavedSecret: async () => 'owner-key' },
+          return { ...services, secrets: { ...services.secrets, readSavedSecret: async ref => {
+            savedSecretReads.push(ref);
+            return 'owner-key';
+          } },
             http: { ...services.http, request: async request => {
-              sent.push({ url: String(request.url), authorization: new Headers(request.headers).get('authorization') ?? undefined });
+              sent.push({ url: String(request.url), authorization: new Headers(request.headers).get('authorization') ?? undefined,
+                ...(request.body ? { body: new TextDecoder().decode(request.body) } : {}) });
               return { status: 200, finalUrl: String(request.url), headers: {}, body: new Uint8Array() };
             } } };
         },
@@ -391,7 +534,7 @@ describe('workflow contributed Action leaves', () => {
         { name: 'headers', valueType: 'json', required: true }],
         blocks: [{ kind: 'action', id: 'send', actionId: secretActionId, input: { method: literal('POST'),
           destination: step.destination, headers: step.headers ?? literal(headers), ...(step.body ? { body: step.body } : {}) } }] },
-      { value: step.value, headers }), source: step.source });
+      { value: step.value, headers: step.suppliedHeaders ?? headers }), source: step.source });
       const listDefinitions = () => [ActionDefinitionV1Schema.parse({ kindVersion: 1, id: secretActionId, title: 'Send', description: null,
         safety: 'danger', placements: [], slash: null, bindings: null, examples: null, surfaces: { agent: true }, inputHints: null,
         inputSchema: httpAction.inputSchema, outputSchema: httpAction.resultSchema })];
@@ -424,7 +567,7 @@ describe('workflow contributed Action leaves', () => {
       const asked = stored;
       const answer = asked && ask ? await answerAsGuest() : undefined;
       await runtimeRegistry.dispose();
-      return { state, sent, refusals, ...(ask ? { asked: asked?.requesterConfirmation?.requesterAccountId, answer } : {}) };
+      return { state, sent, refusals, savedSecretReads, ...(ask ? { asked: asked?.requesterConfirmation?.requesterAccountId, answer } : {}) };
 
       /** The guest's yes, replayed against the Run as Home stored it. */
       async function answerAsGuest() {
@@ -479,9 +622,43 @@ describe('workflow contributed Action leaves', () => {
       ['a Project file, which the start only accepts from another person once the owner approved it',
         { ...own, source: { kind: 'repo' as const, workflow: 'repo:.happier/workflows/notify.yaml', digest: 'a'.repeat(64) } }, 'https://api.example.test/items'],
       ['a step that takes the path from the Run', { ...own, destination: text('https://api.example.test/items/'), value: '42' }, 'https://api.example.test/items/42'],
-      ['a step that takes the body from the Run', { ...own, body: fromRun('value'), value: '{"note":"see https://elsewhere.test"}' }, 'https://api.example.test/items'],
+      ['a step with an authored URL prefix token and a path from the Run', { ...own,
+        destination: template([literal('https://api.example.test/items/'), fromRun('value')], tokens => tokens.join('')), value: '42' },
+        'https://api.example.test/items/42'],
     ])('works in %s', async (_name, step, url) => {
-      expect(await runStep(step)).toEqual({ state: 'succeeded', sent: [{ url, authorization: 'owner-key' }], refusals: [] });
+      expect(await runStep(step)).toEqual({ state: 'succeeded', sent: [{ url, authorization: 'owner-key' }], refusals: [], savedSecretReads: [ref] });
+    });
+
+    it('sends an authored JSON template header after the guest approves the step', async () => {
+      const run = await runStep({ ...own, value: 'Authorization', headers: template([fromRun('value')], ([name]) =>
+        `[{"name":${name},"secret":${JSON.stringify(headers[0]!.secret)}}]`) }, 'approve');
+      expect(run, JSON.stringify(run)).toMatchObject({ state: 'paused', asked: 'guest', refusals: [],
+        answer: { ok: true, result: { status: 'executed' } },
+        sent: [{ url: 'https://api.example.test/items', authorization: 'owner-key' }], savedSecretReads: [ref] });
+    });
+
+    it('refuses a JSON template that takes its secret selection from the Run', async () => {
+      const run = await runStep({ ...own, value: ref, headers: template([fromRun('value')], ([selection]) =>
+        `[{"name":"Authorization","secret":{"ref":${selection},"resourceRevision":1}}]`) });
+      expect(run).toMatchObject({ sent: [], refusals: ['permission_denied'], savedSecretReads: [] });
+    });
+
+    it.each(['Ready', 'https://elsewhere.test/items'])('sends the guest body %s unchanged to the authored address', async (value) => {
+      expect(await runStep({ ...own, body: fromRun('value'), value })).toEqual({
+        state: 'succeeded', sent: [{ url: 'https://api.example.test/items', authorization: 'owner-key', body: value }],
+        refusals: [], savedSecretReads: [ref],
+      });
+    });
+
+    it('does not treat an authored header name as an authored secret reference', async () => {
+      const guestRef = 'happier:shared-secret:v1:guest-selected';
+      const run = await runStep({
+        ...own,
+        headers: { kind: 'list', items: [literal({ ...headers[0]!, name: guestRef }), fromRun('headers')] },
+        suppliedHeaders: { name: 'Authorization', secret: { ref: guestRef, resourceRevision: 1 } },
+      });
+      expect(run.savedSecretReads).toEqual([]);
+      expect(run).toMatchObject({ sent: [], refusals: ['permission_denied'] });
     });
 
     it.each([

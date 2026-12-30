@@ -1,6 +1,6 @@
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 
-export { ConnectedAccountSourceReconnectRequiredError } from '@happier-dev/cli-common/connectedAccounts';
+export { ConnectedAccountSourceReconnectRequiredError } from '@happier-dev/cli-common/connectedAccounts/purposeBinding';
 
 /** Wrappers recognize the closed code, never provider prose or a missing binding. */
 export function isConnectedAccountSourceReconnectRequiredError(error: unknown): boolean {

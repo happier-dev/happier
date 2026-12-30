@@ -12,7 +12,7 @@ export function readWorkflowPresetVersion(profile: AiLaunchProfile | null): stri
     return profile ? JSON.stringify([profile.profileRecordRevision ?? profile.updatedAt, profile.revision ?? null]) : null;
 }
 
-export async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal) {
+export async function readForeignRunLaunchProfile(account: LazyActionAccountContext, profileId: string, signal?: AbortSignal, crew?: Readonly<{ roleId?: string }>) {
     let reason: string | undefined;
     let version: string | null = null;
     const profile = await prepareRestrictedStartLaunchProfileV1(profileId, async id => {
@@ -25,7 +25,7 @@ export async function readForeignRunLaunchProfile(account: LazyActionAccountCont
             reason = error.code;
             return null;
         }
-    });
+    }, crew);
     return { profile: !profile.ok && reason ? { ...profile, details: { profileId, reason } } : profile,
         version, missing: reason === 'profile-not-found' || reason === 'disabled' };
 }
@@ -36,9 +36,9 @@ export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
     renewal?: {
         readSecretRevisions: () => Promise<ReadonlyMap<string, number> | null>;
         onUnavailable: (version: string | null, secretVersions?: ReadonlyMap<string, number | null>) => void;
-    }) {
+    }, crew?: Readonly<{ roleId?: string }>) {
     const { profileId } = input;
-    const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal) : undefined;
+    const read = profileId ? cache?.get(profileId) ?? readForeignRunLaunchProfile(account, profileId, signal, crew) : undefined;
     if (profileId && read) cache?.set(profileId, read);
     const resolved = await read;
     const profile = resolved?.profile;
@@ -72,5 +72,5 @@ export async function prepareForeignRunLaunch(account: LazyActionAccountContext,
     // Receipt selectors already contain the names the destination matches.
     const selection = 'environmentVariableNames' in input ? input : projectRunStartEnvironmentSelectorV1(input);
     return { ok: true as const, selection, values: prepared.environment,
-        sources: prepared.sources, launchProfile: profile?.launchProfile, version: resolved?.version ?? null, secretVersions };
+        sources: prepared.sources, launchProfile: profile?.launchProfile, crewContent: profile?.crewContent, version: resolved?.version ?? null, secretVersions };
 }

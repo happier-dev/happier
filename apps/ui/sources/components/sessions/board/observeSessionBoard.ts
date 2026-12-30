@@ -31,8 +31,9 @@ function toBoardUnavailableReason(
 }
 
 /** A placement-local projection; all stored bytes, requests and invalidation stay in the repository. */
+export const SESSION_BOARD_RECORD_NAMESPACE = 'surface';
+
 export function observeSessionBoard(options: SessionBoardObservationOptions): () => void {
-    if (options.demanded === false) return () => {};
     type ListQuery = Extract<SessionSystemRecordQuery, { type: 'list' }>;
     type Page = SessionSystemRecordRepositoryEntry<SessionSystemRecordStoredPageResponse>;
     type ObservedPage = { query: ListQuery; snapshot: Page; stop: () => void };
@@ -79,11 +80,13 @@ export function observeSessionBoard(options: SessionBoardObservationOptions): ()
     function observe(cursor: string): ObservedPage {
         const existing = pages.get(cursor);
         if (existing) return existing;
-        const query: ListQuery = { type: 'list', namespace: 'surface', ...(cursor ? { cursor } : {}) };
+        const query: ListQuery = { type: 'list', namespace: SESSION_BOARD_RECORD_NAMESPACE, ...(cursor ? { cursor } : {}) };
         const page: ObservedPage = { query, snapshot: options.repository.getSnapshot(options.session, query), stop: () => {} };
         pages.set(cursor, page);
-        page.stop = options.repository.subscribe(options.session, query, () => changed(page));
-        page.snapshot = options.repository.getSnapshot(options.session, query);
+        if (options.demanded !== false) {
+            page.stop = options.repository.subscribe(options.session, query, () => changed(page), { cancelOnUnsubscribe: true });
+            page.snapshot = options.repository.getSnapshot(options.session, query);
+        }
         return page;
     }
     function schedule() {
@@ -136,7 +139,8 @@ export function observeSessionBoard(options: SessionBoardObservationOptions): ()
                     layout = { revision: record.revision, outcome: await openSessionSystemRecord({ record, address: record.address,
                         context: authority.contentContext, decode: value => decode(SessionBoardLayoutV1StoredSchema, value) }) };
                 } else if (record.address.kind === 'item.v1') {
-                    items.set(record.address.localId, { revision: record.revision,
+                    items.set(record.address.localId, { revision: record.revision, changedAt: Date.parse(record.updatedAt),
+                        ...(record.contentWrittenByViewer ? { contentWrittenByViewer: record.contentWrittenByViewer } : {}),
                         outcome: await options.repository.openSurfaceItem(record, authority.contentContext) });
                 }
             }
@@ -150,7 +154,8 @@ export function observeSessionBoard(options: SessionBoardObservationOptions): ()
             if (!stopped && currentJob === job) unavailable(toBoardUnavailableReason(projectSessionSystemRecordFetchFailure(error).status));
         });
     }
-    observe('');
+    const firstPage = observe('');
+    if (options.demanded === false && !firstPage.snapshot.data) return () => {};
     schedule();
     return () => {
         stopped = true;

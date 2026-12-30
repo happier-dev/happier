@@ -20,7 +20,7 @@ import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput
 import type { DaemonMergedProjectionInputsState } from '@/agents/backendCatalog/useDaemonMergedProjectionInputs';
 import type { NewSessionConnectedServicesSelectionContentProps } from '../components/NewSessionConnectedServicesSelectionContent';
 import { SelectionList, type SelectionListStep } from '@/components/ui/selectionList';
-import { createConnectedServiceOptionId, createReauthServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
+import { createConnectedServiceGroupOptionId, createConnectedServiceOptionId, createReauthServiceOptionId, createTeamResourceServiceOptionId } from '../components/buildNewSessionConnectedServicesSelectionListModel';
 import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -37,7 +37,10 @@ import { applyConnectedAccountCatalogSnapshot } from '@/sync/store/settings/conn
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
-import type { ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
+import { TeamCredentialResourceCatalogEntryV1Schema, type ManagedSessionDefaultsContext } from '@happier-dev/protocol/teams';
+import { writeAgentConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
+import { SessionInstrumentStrip } from '@/components/sessions/agentInput/instrumentStrip';
+import { buildNewSessionLaunchStatus } from '../hooks/screenModel/newSessionLaunchStatusBadges';
 
 vi.mock('socket.io-client', async (importOriginal) => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -546,10 +549,15 @@ describe('New Session purpose catalog authority', () => {
     });
 
     it.each([
-        { native: 'signedOut' as const, connected: true, selected: 'native', ready: false },
+        { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, defaultKind: 'absent' },
+        { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, defaultKind: 'own-sign-in' },
+        { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, defaultKind: 'removed' },
         { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, poolRecovery: true },
         { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, duplicateNames: true },
         { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, noDefaultPool: true },
+        { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, unavailableSharedPool: true },
+        { native: 'signedOut' as const, connected: true, selected: 'native', ready: false, shared: true },
+        { native: 'signedOut' as const, connected: false, selected: 'native', ready: false, shared: true },
         { native: 'signedIn' as const, connected: true, selected: 'native', ready: true },
         { native: 'signedOut' as const, connected: true, selected: 'connected', ready: true },
         { native: 'signedOut' as const, connected: false, selected: 'native', ready: false },
@@ -558,36 +566,61 @@ describe('New Session purpose catalog authority', () => {
         { native: 'signedOut' as const, connected: true, selected: 'inherited', ready: true, withdrawPurposeCatalog: true },
         { native: 'signedIn' as const, connected: true, selected: 'inherited', ready: true },
         { native: 'signedIn' as const, connected: true, selected: 'inherited', ready: false, status: 'needs_reauth' as const },
-    ])('launch readiness follows the selected credential and offers a one-tap binding recovery: %j', async (scenario) => {
+    ])('launch readiness follows the selected credential and offers account recovery: %j', async (scenario) => {
         const bridge = await loadSyncSingletonForTests();
         const accountId = 'selected-launch-credential';
         const status = 'status' in scenario ? scenario.status : 'connected';
         const poolRecovery = 'poolRecovery' in scenario;
         const duplicateNames = 'duplicateNames' in scenario;
         const availablePool = poolRecovery || 'noDefaultPool' in scenario;
+        const unavailableSharedPool = 'unavailableSharedPool' in scenario;
+        const shared = 'shared' in scenario;
         const push = vi.fn();
         const features = buildServerFeaturesResponse();
         features.capabilities.connectedServices.qualifiedAccounts = { protocolVersion: 4 };
         features.features.connectedServices.accountGroups.enabled = true;
-        const value: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: poolRecovery ? [{
+        const consumer = { pluginId: 'happier.agent.claude', localId: 'claude' };
+        const service = CLAUDE_CONNECTED_ACCOUNTS[0]!.service;
+        const target = { kind: 'account' as const, account: { service, accountId: 'work' } };
+        const selection = { source: 'team_resource', resourceId: 'lent', deliveryMode: 'direct',
+            disclosedMember: { service, accountId: 'lent-work' } } as const;
+        const resource = TeamCredentialResourceCatalogEntryV1Schema.parse({
+            id: 'lent', teamId: 'team-1', displayName: null, sourceOwnerDisplayName: null, resourceRevision: 1,
+            readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: false, mayReceiveDirect: true, directMaterialState: 'current',
+            sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [selection],
+            sourcePresentation: { kind: 'connected_service', service },
+        });
+        const defaultKind = 'defaultKind' in scenario ? scenario.defaultKind : undefined;
+        const savedDefault: QualifiedConnectedAccountPurposeBindingsV1 = { v: 1, bindings: poolRecovery ? [{
             purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'primary' },
             target: { kind: 'group', service: CLAUDE_CONNECTED_ACCOUNTS[0]!.service, groupId: 'primary' },
         }] : scenario.selected === 'inherited' || duplicateNames ? [{
             purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'primary' },
             target: { kind: 'account', account: { service: CLAUDE_CONNECTED_ACCOUNTS[0]!.service, accountId: 'work' } },
+        }] : defaultKind === 'own-sign-in' || defaultKind === 'removed' ? [{
+            purpose: { consumer, purpose: 'primary' },
+            target: defaultKind === 'removed' ? { ...target, account: { ...target.account, accountId: 'removed' } } : target,
         }] : [] };
+        const value = defaultKind === 'own-sign-in' ? writeAgentConnectedAccountPurposeDefault({
+            purposeBindings: savedDefault, consumer, purpose: 'primary', target: null,
+        }).connectedAccountPurposeBindingsV1 : savedDefault;
         const profile = AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: scenario.connected
             ? [{ ...v4Account({ ...CLAUDE_CONNECTED_ACCOUNTS[0]!.service, accountId: 'work', displayName: 'Work', kind: 'token', email: 'work@example.com' }),
                 revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`, authenticationModeId: 'api-key', status },
                 ...(availablePool || duplicateNames ? [{ ...v4Account({ ...CLAUDE_CONNECTED_ACCOUNTS[0]!.service,
                     accountId: 'backup', displayName: duplicateNames ? 'Work' : 'Backup', email: 'backup@example.com', kind: 'token' }),
                     revisionSemantics: 'revisioned', credentialRevision: `csr_${'b'.repeat(22)}`, authenticationModeId: 'api-key' }] : [])] : [],
-            connectedAccountGroupsV4: availablePool ? [{ v: 1,
-                ref: { service: CLAUDE_CONNECTED_ACCOUNTS[0]!.service, groupId: 'primary' },
-                incarnation: 'primary:1', displayName: 'Primary pool', policy: {}, activeConnectedAccountId: 'backup',
+            connectedAccountGroupsV4: availablePool || unavailableSharedPool ? [{ v: 1,
+                ref: { service, groupId: 'primary' },
+                incarnation: 'primary:1', displayName: 'Primary pool', policy: {},
+                activeConnectedAccountId: unavailableSharedPool ? null : 'backup',
+                ...(unavailableSharedPool ? { activeTeamCredentialMemberKey: 'member-one' } : {}),
                 generation: 1, runtimeStateRevision: 1, state: { status: 'ready' }, createdAt: 0, updatedAt: 0,
-                members: ['work', 'backup'].map(connectedAccountId => ({ v: 1, connectedAccountId, priority: 0,
-                    enabled: true, state: {}, createdAt: 0, updatedAt: 0 })),
+                members: unavailableSharedPool ? [{ v: 1, memberKey: 'member-one', teamCredential: { teamId: 'team-1', resourceId: 'removed' },
+                    priority: 0, enabled: true, state: {}, createdAt: 0, updatedAt: 0 }]
+                    : ['work', 'backup'].map(connectedAccountId => ({ v: 1, connectedAccountId, priority: 0,
+                        enabled: true, state: {}, createdAt: 0, updatedAt: 0 })),
             }] : [],
         });
         const http = createHomeHubArtifactHttpBoundary(accountId, profile);
@@ -620,15 +653,27 @@ describe('New Session purpose catalog authority', () => {
                     [CLAUDE_SERVICE_KEY]: { source: 'native' },
                 } },
             } : {});
-            return useNewSessionConnectedServicesAgentOptions({ staticAgentId: 'claude', runtimeCarrierAgentId: 'claude', selectedMachineId: 'devbox',
+            const requestAccountPickerRef = React.useRef<(chipKey: string) => void>(() => {});
+            const requestAccountPicker = React.useCallback((chipKey: string) => requestAccountPickerRef.current(chipKey), []);
+            const connected = useNewSessionConnectedServicesAgentOptions({ staticAgentId: 'claude', runtimeCarrierAgentId: 'claude', selectedMachineId: 'devbox',
                 targetServerId: connection.home.id, selectedBackendTargetKey: 'agent:happier.agent.claude/claude',
                 connectedAccounts: CLAUDE_CONNECTED_ACCOUNTS, agentIdentity: { pluginId: 'happier.agent.claude', localId: 'claude' }, machineAgent,
                 settings: { connectedServicesDefaultProfileByServiceId: {} }, agentOptionState: options['agent:happier.agent.claude/claude'] ?? null,
-                setBackendNewSessionOptionStateByTargetKey: setOptions, router: { push } });
+                setBackendNewSessionOptionStateByTargetKey: setOptions, router: { push }, requestAccountPicker,
+                teamCredentialResources: shared ? [resource] : undefined, teamCredentialDisplayNames: { lent: 'Lent Work' },
+            });
+            const overlay = useAgentInputSelectionOverlayController({
+                extraActionChips: connected.connectedServicesAuthChip ? [connected.connectedServicesAuthChip] : [],
+                shouldRenderSessionModeChip: false, canChangePermission: false, hasMachinePopover: false,
+                hasPathPopover: false, hasResumePopover: false, hasProfilePopover: false,
+                hasEnvVarsPopover: false, hasAgentPickerOptions: false,
+            });
+            requestAccountPickerRef.current = chipKey => overlay.openSelectionOverlay('collapsedExtra', 'chip', chipKey);
+            return { ...connected, overlay };
         });
         try {
             await waitForHomeGovernance(() => expect(hook.getCurrent().connectedAccountDefaultsStatus).toBe('ready'));
-            if (poolRecovery) await waitForHomeGovernance(() =>
+            if (availablePool || unavailableSharedPool) await waitForHomeGovernance(() =>
                 expect(hook.getCurrent().connectedServicesRecoveryAction?.testID).toBe('new-session-agent-blocker.connected'));
             expect(isMachineAgentReady(hook.getCurrent().selectedCredentialMachineAgent)).toBe(scenario.ready);
             // Aggregate Machine/Agent rows retain their "any usable credential" contract.
@@ -636,9 +681,66 @@ describe('New Session purpose catalog authority', () => {
             const line = resolveAgentSessionStartBlockLine({ agent: hook.getCurrent().selectedCredentialMachineAgent,
                 machineName: 'Devbox', onSetUp: () => {}, connectedServicesRecoveryAction: hook.getCurrent().connectedServicesRecoveryAction });
             expect(line !== null).toBe(!scenario.ready);
-            const canRecover = scenario.native === 'signedOut' && scenario.connected && scenario.selected === 'native'
-                && (poolRecovery || duplicateNames);
-            expect(line?.action?.testID === 'new-session-agent-blocker.connected').toBe(canRecover);
+            if (defaultKind || duplicateNames || availablePool || unavailableSharedPool || shared) {
+                const renderStrip = () => {
+                    const current = hook.getCurrent();
+                    const status = buildNewSessionLaunchStatus({
+                        isCreating: false, startingText: 'Starting',
+                        agentStartBlock: resolveAgentSessionStartBlockLine({
+                            agent: current.selectedCredentialMachineAgent, machineName: 'Devbox', onSetUp: () => {},
+                            connectedServicesRecoveryAction: current.connectedServicesRecoveryAction,
+                        }),
+                    }).line;
+                    return <SessionInstrumentStrip connectionStatus={status && { ...status, color: '#222', dotColor: '#222' }} />;
+                };
+                const screen = await renderScreen(renderStrip());
+                try {
+                    const statusLine = screen.findByTestId('agent-input-connection-line');
+                    expect(statusLine).not.toBeNull();
+                    expect(screen.findByTestId('new-session-agent-blocker.action')).not.toBeNull();
+                    expect(screen.findByTestId('new-session-agent-blocker.connected')).not.toBeNull();
+                    const stripHost = () => screen.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')[0];
+                    const initialStrip = stripHost();
+                    expect(initialStrip).toBeDefined();
+                    await act(async () => initialStrip!.props.onLayout({ nativeEvent: { layout: { width: 320, height: 28 } } }));
+                    expect(screen.findByTestId('agent-input-connection-line')).toBe(statusLine);
+                    expect(screen.findByTestId('agent-input-connection-status-text')?.props.numberOfLines).toBe(1);
+                    const choose = duplicateNames || availablePool || (shared && scenario.connected);
+                    expect(screen.getTextContent()).toContain(choose ? 'projects.sources.chooseAccount' : 'Work');
+                    expect(hook.getCurrent().authoredConnectedServices?.bindingsByServiceId[CLAUDE_SERVICE_KEY]?.source ?? 'native').toBe('native');
+                    await screen.pressByTestIdAsync('new-session-agent-blocker.connected');
+                    if (choose) {
+                        expect(isMachineAgentReady(hook.getCurrent().selectedCredentialMachineAgent)).toBe(false);
+                        const popover = requireCollapsedContentPopover(hook.getCurrent().overlay.activeExtraCollapsedPopoverChip);
+                        const { AuthProvider } = await import('@/auth/context/AuthContext');
+                        if (typeof popover.renderContent !== 'function') throw new Error('Expected the Runs through picker');
+                        const picker = await renderScreen(<AuthProvider initialCredentials={null}>
+                            {popover.renderContent({ maxHeight: 420, requestClose: vi.fn() })}
+                        </AuthProvider>);
+                        try {
+                            const choiceId = shared ? createTeamResourceServiceOptionId(selection)
+                                : availablePool ? createConnectedServiceGroupOptionId(CLAUDE_SERVICE_KEY, 'primary')
+                                    : createConnectedServiceOptionId(CLAUDE_SERVICE_KEY, 'backup');
+                            const step: SelectionListStep = picker.findByType(SelectionList).props.rootStep;
+                            expect(renderedAccountOptionIds(picker)).toContain(choiceId);
+                            await picker.pressByTestIdAsync(`new-session.connected-services.selection-list:${step.id}:option:${choiceId}`);
+                        } finally { await picker.unmount(); }
+                    }
+                    expect(isMachineAgentReady(hook.getCurrent().selectedCredentialMachineAgent)).toBe(true);
+                    await screen.update(renderStrip());
+                    expect(screen.findByTestId('agent-input-connection-line')).toBeNull();
+                    expect(stripHost()).toBe(initialStrip);
+                    expect(hook.getCurrent().agentNewSessionOptions).toMatchObject({ connectedServices: { bindingsByServiceId: {
+                        [CLAUDE_SERVICE_KEY]: shared ? selection
+                            : availablePool ? { source: 'connected', selection: 'group', groupId: 'primary' }
+                                : { source: 'connected', selection: 'profile', profileId: duplicateNames ? 'backup' : 'work' },
+                    } } });
+                    const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
+                    expect(getConnectedAccountCatalogValue(scope, 'purposes').value).toEqual(value);
+                } finally { await screen.unmount(); }
+                return;
+            }
+            expect(line?.action?.testID).not.toBe('new-session-agent-blocker.connected');
             if (status === 'needs_reauth') {
                 expect(line?.text).toBe('connectedServices.diagnostics.status.connected_service_credential_reconnect_required');
                 expect(hook.getCurrent().selectedCredentialMachineAgent?.signIn.connectedAccountFailure).toMatchObject({
@@ -647,25 +749,6 @@ describe('New Session purpose catalog authority', () => {
                 expect(line?.action?.testID).toBe('new-session-agent-blocker.reconnect');
                 await act(async () => { line?.action?.onPress(); });
                 expect(push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ accountId: 'work' }) }));
-            }
-            if (line && canRecover) {
-                const action = line.action;
-                if (!action) throw new Error('Expected the connected-service recovery action');
-                if (poolRecovery) {
-                    expect(action.label).toContain('Primary pool');
-                    expect(action.label).not.toContain('Backup');
-                }
-                if (duplicateNames) expect(action.label).toContain('work@example.com');
-                expect(line.secondaryAction?.testID).toBe('new-session-agent-blocker.action');
-                await act(async () => { action.onPress(); });
-                expect(isMachineAgentReady(hook.getCurrent().selectedCredentialMachineAgent)).toBe(true);
-                expect(hook.getCurrent().agentNewSessionOptions).toMatchObject({ connectedServices: { bindingsByServiceId: {
-                    [CLAUDE_SERVICE_KEY]: poolRecovery
-                        ? { source: 'connected', selection: 'group', groupId: 'primary' }
-                        : { source: 'connected', selection: 'profile', profileId: 'work' },
-                } } });
-                const { getConnectedAccountCatalogValue } = await import('@/sync/store/settings/connectedAccountCatalogSnapshot');
-                expect(getConnectedAccountCatalogValue(scope, 'purposes').value).toEqual(value);
             }
             if ('withdrawPurposeCatalog' in scenario) {
                 await act(async () => { applyConnectedAccountCatalogSnapshot(scope, 'purposes', { status: 'unavailable', reason: 'forbidden' }, true); });

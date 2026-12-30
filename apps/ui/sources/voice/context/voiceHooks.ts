@@ -12,14 +12,17 @@ import {
   summarizeAgentRequestForVoiceHuman,
 } from './contextFormatters';
 import type { Message } from "@happier-dev/session-core/messages";
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
+import { listPendingSessionRequests } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionInputEnqueueResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionInputResultForAction } from '@/sync/api/session/sessionInputResultActions';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
 import { readExecutionRunIdFromToolPayload } from '@/sync/domains/session/participants/deriveExecutionRunPollingRefreshKey';
 import { isAgentThreadTextConversationTurnMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
@@ -34,7 +37,8 @@ import { resolveEffectiveVoiceTargetState } from '@/voice/context/resolveEffecti
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 import { useVoiceTargetStore } from '@/voice/runtime/voiceTargetStore';
 import { readSessionIncludedInVoiceFromState, resolveVoiceSessionUpdatePolicy, type VoiceSessionUpdatePolicy } from '@/voice/runtime/voiceUpdatePolicy';
-import type { AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { buildAgentRequestSemanticSummary, type AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { readNativeVoiceRequestAddresses } from '@/voice/binding/VoiceConversationBindingResolver';
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import type { VoiceCurrentUiContext } from '@/voice/tools/currentUiContextToolPort';
 import type { HostAuthoredContextClass, VoiceHostAuthoredContextScope, VoiceHostTextNow } from '@/voice/session/types';
@@ -47,6 +51,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
+import { readDeliveredAnswerSessionAddress, readSessionSendReplyTimeoutAdmission } from './spokenActionOutcome';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -68,10 +73,11 @@ const voiceAttemptAnnouncedPermissionRequests = new Set<string>();
  * What a watch of this attempt speaks for: the whole Session, or one of its Runs. The general notices about it only
  * inform Voice. `told` lasts until the Session gets new input: its last answer and Ready often arrive after the end.
  */
-type VoiceSessionWatch = 'watching' | 'told' | Readonly<{ runId: string }>;
+type VoiceSessionWatch = { runs: Set<string>; session: boolean; told: boolean };
 type OwedSessionAnswer = Readonly<{ localId: string; account: ServerAccountScopeLifetime }>;
+type AwaitingSessionAnswer = { ready: boolean; owed?: OwedSessionAnswer };
 /** An explicit watch takes precedence over an answer owed or already delivered by a tool. */
-const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | 'answered'>();
+const voiceAttemptSessionWatches = new Map<string, VoiceSessionWatch | OwedSessionAnswer | AwaitingSessionAnswer | 'answered' | 'told'>();
 
 type VoiceDebugEvent =
   | 'voice_contextual_update'
@@ -256,9 +262,9 @@ function reportAnnouncedSessionUpdate(sink: VoiceContextSink, sessionId: string,
   else sink.sendTextMessage(sessionId, update);
 }
 
-function announceAssistantText(sink: VoiceContextSink, sessionId: string, update: string | null | undefined) {
+function announceAssistantText(sink: VoiceContextSink, sessionId: string, update: string | null | undefined, isWanted?: () => boolean) {
   if (!update) return;
-  sink.announceAssistantText?.(sessionId, update);
+  sink.announceAssistantText?.(sessionId, update, isWanted);
 }
 
 function reportSession(sink: VoiceContextSink, address: SessionAddress, level: VoiceSessionUpdatePolicy['level']) {
@@ -323,12 +329,20 @@ function isToldByWatch(address: SessionAddress, messages: readonly Message[], al
     voiceAttemptSessionWatches.delete(key);
     return false;
   }
-  // The Session answers the end of its Run next, and the watch has that covered.
-  if (typeof watch === 'object' && 'runId' in watch && messages.some(message => tellsRunEnded(message, watch.runId))) {
-    voiceAttemptSessionWatches.set(key, 'told');
-    return true;
+  if (typeof watch !== 'object' || !('runs' in watch)) return watch === 'told';
+  if (watch.told && messages.some(message => message.kind === 'user-text')) watch.told = false;
+  // The Session answers the end of each watched Run next.
+  for (const runId of watch.runs) {
+    if (messages.some(message => tellsRunEnded(message, runId))) {
+      watch.runs.delete(runId);
+      watch.told = true;
+    }
   }
-  return watch === 'watching' || watch === 'told';
+  if (!watch.session && !watch.runs.size) {
+    if (watch.told) voiceAttemptSessionWatches.set(key, 'told');
+    else voiceAttemptSessionWatches.delete(key);
+  }
+  return watch.session || watch.told;
 }
 
 function voiceSessionWatchKey(address: SessionAddress): string {
@@ -336,7 +350,12 @@ function voiceSessionWatchKey(address: SessionAddress): string {
 }
 
 function consumeDeliveredSessionAnswer(key: string): boolean {
-  if (voiceAttemptSessionWatches.get(key) !== 'answered') return false;
+  const watch = voiceAttemptSessionWatches.get(key);
+  if (typeof watch === 'object' && 'ready' in watch) {
+    watch.ready = true;
+    return true;
+  }
+  if (watch !== 'answered') return false;
   voiceAttemptSessionWatches.delete(key);
   return true;
 }
@@ -423,35 +442,52 @@ export const voiceHooks = {
     // or machine identity to a provider.
   },
 
-  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any) {
+  async onAgentRequest(addressInput: SessionAddress, requestId: string, requestKind: AgentRequestKind, toolName: string, toolArgs: any, turnId?: string, requestCreatedAt?: number) {
     const address = normalizeLifecycleAddress(addressInput);
     if (!address) return;
     if (VOICE_CONFIG.DISABLE_PERMISSION_REQUESTS) return;
     const sessionId = address.sessionId;
+    const snapshot = getVoiceSessionSnapshot();
+    if (requestKind === 'user_action' && snapshot.adapterId === 'local_conversation' && snapshot.sessionId
+      && readNativeVoiceRequestAddresses(snapshot.sessionId).some(bound => areSessionAddressesEqual(address, bound))
+      && buildAgentRequestSemanticSummary({ kind: requestKind, toolName, toolInput: toolArgs }).questions.length > 0) return;
     const admitted = await admitSessionUpdate(address);
     if (!admitted) return;
     const { sink } = admitted;
     if (!readVoicePrivacySettings(storage.getState().settings).sharePermissionRequests) return;
 
     if (requestKind === 'permission') {
-      const announcementKey = JSON.stringify([sessionAddressKey(address), requestId]);
+      const announcementKey = pendingRequestOccurrenceKey({ ...address, requestId, turnId, requestCreatedAt });
       if (voiceAttemptAnnouncedPermissionRequests.has(announcementKey)) return;
       voiceAttemptAnnouncedPermissionRequests.add(announcementKey);
     }
     // Only a reply that starts after Voice got the words can have read them out.
     const observe = () => {
-      recordActiveVoiceSpokenRequestObserved(
-        requestKind === 'user_action' ? `user_action:${sessionId}:${requestId}` : `permission:${sessionId}:${requestId}`,
-      );
+      const key = requestKind === 'user_action'
+        ? resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, {
+          sessionId, requestId, turnId, requestCreatedAt,
+        }, address.serverId)
+        : `permission:${sessionId}:${requestId}`;
+      if (key) recordActiveVoiceSpokenRequestObserved(key);
       return true;
     };
     if (sink.announceAssistantText) observe();
+    // An announcement waits for a quiet moment; the person may have answered by then.
+    const isStillPending = () => {
+      const state = storage.getState();
+      const session = resolveVoiceContextSessionFromState(address, state);
+      const pending = !session || listPendingSessionRequests(session, readStoredSessionMessagesForAddress(state, address))
+        .some(request => matchesPendingRequestOccurrence({ ...address, requestId, turnId, requestCreatedAt },
+          { ...address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) }));
+      return pending;
+    };
     const prefs = getVoiceContextPrefs(address);
     announceAssistantText(
       sink,
       sessionId,
       summarizeAgentRequestForVoiceHuman(requestKind, requestId, toolName, toolArgs, prefs,
         resolveVoiceSessionLabel(address, prefs, { fallbackLabel: '' })),
+      isStillPending,
     );
     reportAnnouncedSessionUpdate(
       sink,
@@ -481,10 +517,19 @@ export const voiceHooks = {
     return true;
   },
 
-  /** `null` leaves the Session to the general notices again. */
-  onSessionWatch(address: SessionAddress, watch: VoiceSessionWatch | null): void {
+  /** Follow each Run's effect on its Session's general notices independently. */
+  onSessionWatch(address: SessionAddress, runId: string | undefined, state: 'watching' | 'told' | null): void {
     const key = voiceSessionWatchKey(address);
-    if (watch) voiceAttemptSessionWatches.set(key, watch);
+    const previous = voiceAttemptSessionWatches.get(key);
+    const watch = typeof previous === 'object' && 'runs' in previous
+      ? previous
+      : { runs: new Set<string>(), session: false, told: previous === 'told' };
+    if (runId === undefined) watch.session = state === 'watching';
+    else if (state === 'watching') watch.runs.add(runId);
+    else watch.runs.delete(runId);
+    if (state === 'told') watch.told = true;
+    if (watch.session || watch.runs.size) voiceAttemptSessionWatches.set(key, watch);
+    else if (watch.told) voiceAttemptSessionWatches.set(key, 'told');
     else voiceAttemptSessionWatches.delete(key);
   },
 
@@ -492,18 +537,34 @@ export const voiceHooks = {
     const attemptId = getVoiceSessionAttemptId();
     return (result: unknown) => {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
-      const failure = ActionExecuteFailureSchema.safeParse(result).data;
-      const details = failure?.details;
-      const admission = failure?.errorCode === 'session_reply_timeout'
-        ? SessionInputEnqueueResultV1Schema.safeParse(
-          details && typeof details === 'object' && 'admission' in details ? details.admission : undefined).data
-        : SessionMessageSendResultV1Schema.safeParse(result).data;
+      const admission = readSessionSendReplyTimeoutAdmission(result) ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
       const key = voiceSessionWatchKey(address);
       const watch = voiceAttemptSessionWatches.get(key);
-      if (!watch || watch === 'answered' || (typeof watch === 'object' && 'localId' in watch)) {
-        voiceAttemptSessionWatches.set(key, { localId: admission.localId, account });
+      const owed = { localId: admission.localId, account };
+      if (typeof watch === 'object' && 'ready' in watch) {
+        watch.owed = owed;
+      } else if (!watch || watch === 'answered' || (typeof watch === 'object' && 'localId' in watch)) {
+        voiceAttemptSessionWatches.set(key, owed);
       }
+    };
+  },
+
+  onSessionReplyAwaited(address: SessionAddress): ((result: unknown) => void) | undefined {
+    const key = voiceSessionWatchKey(address);
+    const previous = voiceAttemptSessionWatches.get(key);
+    if (previous && previous !== 'answered' && !(typeof previous === 'object' && 'localId' in previous)) return;
+    const awaiting: AwaitingSessionAnswer = { ready: false };
+    if (typeof previous === 'object') awaiting.owed = previous;
+    voiceAttemptSessionWatches.set(key, awaiting);
+    return result => {
+      if (voiceAttemptSessionWatches.get(key) !== awaiting) return;
+      const delivered = readDeliveredAnswerSessionAddress(result);
+      const hasAnswer = delivered?.sessionId === address.sessionId
+        && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId);
+      if (hasAnswer && !awaiting.ready) voiceAttemptSessionWatches.set(key, 'answered');
+      else if (!hasAnswer && awaiting.owed) voiceAttemptSessionWatches.set(key, awaiting.owed);
+      else voiceAttemptSessionWatches.delete(key);
     };
   },
 
@@ -519,8 +580,13 @@ export const voiceHooks = {
   },
 
   /** The Session's name as far as the person shares names with Voice. */
-  readSessionName(address: SessionAddress): string {
-    return resolveVoiceSessionLabel(address, getVoiceContextPrefs(address), { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
+  readSessionName(address: SessionAddress, disclosure: 'update' | 'requested' = 'update'): string {
+    // A name requested in the watch list follows the Account's title switch.
+    // Per-Session update levels govern the reports sent without a request.
+    const prefs = disclosure === 'requested'
+      ? getVoiceContextFormatterPrefs({ settings: storage.getState().settings })
+      : getVoiceContextPrefs(address);
+    return resolveVoiceSessionLabel(address, prefs, { fallbackLabel: t('voicePresence.sessionWatch.unnamed') });
   },
 
   /**
@@ -644,14 +710,13 @@ export const voiceHooks = {
     const storedMessages = readStoredSessionMessagesForAddress(storage.getState(), address, {
       activeServerId: address.serverId,
     });
-    const recentMessages = Array.isArray(messages) && messages.length > 0 ? messages : storedMessages;
+    const recentMessages = [...storedMessages, ...(messages ?? [])];
     const formatterPrefs = getVoiceContextPrefs(address);
     if (sink.announceAssistantText) {
       // Ready may carry only its event, with the completed response already
       // materialized by an earlier Messages batch. Speak that known response;
       // never ask the target to execute a confirmation check.
-      const completion = summarizeAssistantMessagesForVoiceHuman(
-        [...storedMessages, ...(messages ?? [])], formatterPrefs);
+      const completion = summarizeAssistantMessagesForVoiceHuman(recentMessages, formatterPrefs);
       announceAssistantText(sink, sessionId, completion);
       return;
     }
@@ -683,7 +748,7 @@ export const voiceHooks = {
   },
 };
 
-registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs) => {
-  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs),
+registerVoiceAgentRequestHook((addressInput, requestId, requestKind, toolName, toolArgs, turnId, requestCreatedAt) => {
+  fireAndForget(voiceHooks.onAgentRequest(addressInput, requestId, requestKind, toolName, toolArgs, turnId, requestCreatedAt),
     { tag: 'Voice.foregroundAgentRequest' });
 });

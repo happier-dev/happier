@@ -117,6 +117,9 @@ export function measureText(
   return '—';
 }
 
+/** Whether a count is said as one: "1 visit", not "1 visits". */
+export const isOne = (measure: SeoMeasure): boolean => measure.kind === 'measured' && measure.value === 1;
+
 export const formatCount = (value: number, locale?: string): string => formatSeoNumber(Math.round(value), locale);
 
 /** A rate that only exists when both sides were measured and the base is not zero. */
@@ -128,7 +131,8 @@ export function rate(part: SeoMeasure, whole: SeoMeasure): SeoMeasure {
     : { kind: 'unknown', source: 'analytics', reason: 'noData' };
 }
 
-export const formatPercent = (value: number) => `${(value * 100).toFixed(1)}%`;
+export const formatPercent = (value: number, locale?: string): string =>
+  formatSeoNumber(value, locale, { min: 1, max: 1, percent: true });
 
 /**
  * An optional plugin's read either answers or says why it cannot. Runtime Action discovery reports an absent plugin

@@ -85,6 +85,7 @@ class MockTerminal {
         for (const addon of this.addons) addon.dispose?.();
     });
     onData = () => ({ dispose: vi.fn() });
+    onBell = () => ({ dispose: vi.fn() });
     onCursorMove = () => ({ dispose: vi.fn() });
     onScroll = () => ({ dispose: vi.fn() });
     onResize = () => ({ dispose: vi.fn() });

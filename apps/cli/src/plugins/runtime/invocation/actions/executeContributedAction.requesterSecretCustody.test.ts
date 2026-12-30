@@ -33,6 +33,7 @@ import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { DaemonPluginUiResourceReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { registerActionSpecRpcHandlers } from '@/rpc/handlers/registerActionSpecRpcHandlers';
@@ -146,7 +147,20 @@ describe('executeContributedAction requester Secret custody', () => {
                     { id: 'ping', title: 'Ping', scopes: ['global'], surfaces: ['cli', 'ui'],
                         placementBindings: ['composer.primary'],
                         dangerLevel: 'safe', execution: { target: 'daemon' } },
+                    { id: 'read-through', title: 'Read token through another Action', scopes: ['global'], surfaces: ['ui'],
+                        placementBindings: ['composer.primary'],
+                        dangerLevel: 'safe', execution: { target: 'daemon' } },
+                    { id: 'list-secrets', title: 'List Saved Secrets', scopes: ['global'], surfaces: ['ui'],
+                        placementBindings: ['composer.primary'],
+                        dangerLevel: 'safe', execution: { target: 'daemon' } },
+                    { id: 'read-for-page', title: 'Read token for a page', scopes: ['global'], surfaces: ['plugin'],
+                        placementBindings: [], readOnly: true,
+                        dangerLevel: 'safe', execution: { target: 'daemon' } },
                 ],
+                ui: { renderers: [{ id: 'panel', kind: 'declarative', root: { kind: 'action', action: 'read', input: {}, label: 'Read' } }],
+                    views: [{ id: 'page', container: 'appPage', target: { kind: 'app' }, renderer: 'panel' }] },
+                resources: [{ id: 'page-data', source: 'dynamic', kind: 'config', contentType: 'application/json',
+                    scope: 'surface', execution: { target: 'daemon' } }],
                 events: [{ id: 'notice', kind: 'event', title: 'Notice' }],
                 notifications: [{ id: 'notices', kind: 'activity', title: 'Notices',
                     eventIds: ['notice'], defaultChannels: ['relay'] }],
@@ -157,10 +171,25 @@ describe('executeContributedAction requester Secret custody', () => {
                 },
             }),
             files: { 'daemon.mjs': `export function activate(api) {
-                api.actions.register('read', async (_input, context) => {
+                const read = async (_input, context) => {
                     // Host redaction masks the raw value, so report only which Account's Secret was read.
                     const owners = { '${installedSecretValue}': 'installed', '${requesterSecretValue}': 'requester' };
                     return { read: owners[await context.services.secrets.get('${secretId}')] ?? 'other' };
+                };
+                api.actions.register('read', read);
+                api.actions.register('read-for-page', read);
+                api.actions.register('read-through', async (_input, context) =>
+                    await context.services.actions.execute({ pluginId: '${pluginId}', localId: 'read-for-page' }, {}));
+                api.actions.register('list-secrets', async (_input, context) => {
+                    try { return { listed: await context.services.actions.execute('secrets.list', {}) }; }
+                    catch (error) { return { refused: error.code }; }
+                });
+                api.resources.registerDynamicResource('page-data', {
+                    async read({ readAction }) {
+                        const outcome = await readAction({ pluginId: '${pluginId}', localId: 'read-for-page' }, {});
+                        return JSON.stringify(outcome.ok ? outcome.result : { errorCode: outcome.errorCode });
+                    },
+                    observe() { return { dispose() {} }; },
                 });
                 api.actions.register('region', async (_input, context) =>
                     ({ region: await context.services.settings.forScope({ kind: 'account' }).get('region') }));
@@ -194,7 +223,7 @@ describe('executeContributedAction requester Secret custody', () => {
             return createMergedContributionRegistry(projectLoadedPluginContributes({
                 loadResult: await loadInstalledPlugins({ happyHomeDir }), provenance: 'external',
             }), {});
-        } });
+        }, runtimeOptions: { resolveCurrentMachineId: () => machineId } });
         onTestFinished(() => runtime.dispose());
 
         const invoke = (callerInputAuthorization?: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>,
@@ -227,7 +256,8 @@ describe('executeContributedAction requester Secret custody', () => {
             authorizeRequest: (request, source) => authorizeMachineRpcRequest(request, { machineId,
                 resolveInstallationId: () => installationId, resolveCustodianAccountId: async () => custodianAccountId,
                 verifyMachineAdmission: async () => true }, source) });
-        registerDaemonContributionRegistryProjectionHandler(rpc, { resolveRuntimeRegistry: async () => runtime.registry });
+        registerDaemonContributionRegistryProjectionHandler(rpc, { resolveRuntimeRegistry: async () => runtime.registry,
+            resolvePluginProjectionExecutionOriginContext: () => ({ machineId, serverIdentityId }) });
         registerActionSpecRpcHandlers({ rpcHandlerManager: rpc, actionIds: ['action.invoke'], targetMachineId: machineId,
             defaultMachineTarget: true, actionExecutor: createActionExecutor({ ...createUnavailableActionTransportDeps(),
                 actionAutomations: createEmptyActionAutomationPort(custodianAccountId),
@@ -249,6 +279,17 @@ describe('executeContributedAction requester Secret custody', () => {
             press: (localId: string, actorAccountId: string, role?: 'use' | 'manage', input?: Record<string, string>) => call(
                 RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, pressRequest(localId, input), actorAccountId,
                 { v: 1, machineId, invocationKind: 'hostPresentedComposer', sessionIds: [] }, role),
+            /** The same press from another place in the App. */
+            pressFrom: (place: { invocation: { kind: string } & Record<string, unknown>; sessionId?: string }, localId: string, actorAccountId: string, sessionIds: string[]) => call(
+                RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, { ...pressRequest(localId), ...place }, actorAccountId,
+                { v: 1, machineId, invocationKind: place.invocation.kind, sessionIds }, 'use'),
+            readPageData: async (actorAccountId: string) => {
+                const response = await call(RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ, { machineId, callerPluginId: pluginId,
+                    expectedCallerOccurrenceId: occurrenceId, resource: { pluginId, localId: 'page-data' },
+                    context: { kind: 'surface', mountInstanceKey: `page-of-${actorAccountId}`, launchInput: {} } }, actorAccountId, undefined, 'use');
+                const parsed = DaemonPluginUiResourceReadResponseSchema.parse(response);
+                return parsed.ok ? JSON.parse(Buffer.from(parsed.bytesBase64, 'base64').toString('utf8')) : parsed;
+            },
             /** A Workflow step enters here with the bootstrap its Run retained for the requester. */
             invokeWorkflowStep: (requesterSessionBootstrap: AdmittedRequesterSessionBootstrap, localId = 'read') => rpc.invokeLocal(
                 RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE, pressRequest(localId), { rpcContext: {
@@ -272,6 +313,38 @@ describe('executeContributedAction requester Secret custody', () => {
             // An Action that reads no Account Secret runs for them.
             expect(await ingress.press('ping', requesterAccountId, role)).toEqual({ ok: true, result: { pong: true } });
         }
+    });
+
+    it('never reads the custodian\'s Account Secret for another person\'s press on a page, in a Session or through another Action', async () => {
+        const { runtime } = await createRequesterFixture({ requesterHasSecret: true });
+        const ingress = createMachineIngress(runtime);
+        const sourceCustody = runtime.registry.readPluginSourceCustody?.(pluginId);
+        const materializationRef = runtime.registry.resolveAdmittedPluginMaterializationRef?.(pluginId);
+        const pageButton = { invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId, contributionLocalId: 'page',
+            occurrenceId: runtime.registry.readPluginOccurrenceId?.(pluginId), sourceCustody,
+            ...(materializationRef ? { materializationRef } : {}) } } };
+        const sessionId = 'custodian-session';
+        const inSession = { sessionId, invocation: { kind: 'hostPresentedComposer',
+            currentComposerIntent: { composer: { kind: 'session', sessionId }, revision: 1 } } };
+        const places = [
+            { place: pageButton, sessionIds: [] },
+            { place: { ...pageButton, sessionId }, sessionIds: [sessionId] },
+            { place: inSession, sessionIds: [sessionId] },
+        ];
+        for (const { place, sessionIds } of places) {
+            for (const localId of ['read', 'read-through']) {
+                expect.soft(JSON.stringify(await ingress.pressFrom(place, localId, custodianAccountId, sessionIds))).toContain('"read":"installed"');
+                const refused = JSON.stringify(await ingress.pressFrom(place, localId, requesterAccountId, sessionIds));
+                expect.soft(refused).toContain('requester_account_material_unavailable');
+                expect.soft(refused).not.toContain('"read"');
+            }
+            expect.soft(await ingress.pressFrom(place, 'ping', requesterAccountId, sessionIds)).toEqual({ ok: true, result: { pong: true } });
+        }
+        // Happier's own tools answer from an Account, so a plugin can't ask them for the custodian's either.
+        expect.soft(await ingress.press('list-secrets', custodianAccountId)).toMatchObject({ ok: true, result: { listed: expect.anything() } });
+        expect.soft(await ingress.press('list-secrets', requesterAccountId)).toEqual({ ok: true, result: { refused: 'requester_account_material_unavailable' } });
+        expect.soft(await ingress.readPageData(custodianAccountId)).toEqual({ read: 'installed' });
+        expect.soft(await ingress.readPageData(requesterAccountId)).toEqual({ errorCode: 'requester_account_material_unavailable' });
     });
 
     it('reads the requester\'s own Account Secret in their Workflow step', async () => {
@@ -355,12 +428,13 @@ describe('executeContributedAction requester Secret custody', () => {
             { surface: 'agent', authority: 'account_automation', runtimeAccountId: actorAccountId,
                 machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId, role: 'manage', encryptionMode: 'plain' },
             } as Parameters<NonNullable<ReturnType<typeof createCliNotificationActionDeps>['notificationsNotifyMe']>>[1]);
-        const delivered = { attemptedChannels: 1, deliveredChannels: 1 };
+        const reached = [{ channelId: `${pluginId}/mailbox` }];
+        const delivered = { attemptedChannels: 1, deliveredChannels: 1, reached };
         expect.soft(await notify(custodianAccountId, { credentials: credential(custodianAccountId) }, custodianAccountId)).toEqual(delivered);
         expect.soft(await notify(requesterAccountId, { credentials, savedSecretOperationContext })).toEqual(delivered);
         // One channel can't be reached: the others still go out, and the result names the one that didn't.
         expect.soft(await notify(requesterAccountId, { credentials, savedSecretOperationContext }, requesterAccountId, ['mailbox', 'relay']))
-            .toEqual({ attemptedChannels: 2, deliveredChannels: 1, notReached: [{ channelId: `${pluginId}/relay`, reason: expect.any(String) }] });
+            .toEqual({ attemptedChannels: 2, deliveredChannels: 1, reached, notReached: [{ channelId: `${pluginId}/relay`, reason: expect.any(String) }] });
         // This computer can't open an encrypted Account's Settings: nothing is sent, and the step says so.
         const withheld = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: null, settingsWithheld: true,
             serverHttpBaseUrl, isCurrent: async () => true });

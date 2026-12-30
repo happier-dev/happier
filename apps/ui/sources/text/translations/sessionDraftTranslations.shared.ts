@@ -52,7 +52,8 @@ export const en = {
     delete: {
         action: 'Delete draft',
         confirmTitle: 'Delete this draft?',
-        confirmDescription: 'This removes the draft from your synced devices.',
+        confirmDescription: 'You can’t get it back.',
+        deleted: 'Draft deleted',
         failedTitle: 'Couldn’t delete this draft',
         launchInCustody: 'This draft is starting a session. You can delete it once the start finishes.',
     },

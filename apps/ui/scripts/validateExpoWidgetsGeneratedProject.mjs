@@ -1,15 +1,12 @@
 import { spawnSync } from 'node:child_process';
 import { access, readFile, readdir } from 'node:fs/promises';
 import { constants as fsConstants } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const DEFAULT_GENERATED_TARGET_NAME = 'ExpoWidgetsTarget';
-export const DEFAULT_GENERATED_WIDGET_NAMES = [
-  'HappierFocusWidget',
-  'HappierSessionsWidget',
-  'HappierFocusLiveActivity',
-];
+import widgetConfig from '../widgetExtensionConfig.cjs';
+
+export const DEFAULT_GENERATED_TARGET_NAME = widgetConfig.widgetExtensionTarget;
 
 async function assertReadableFile(filePath) {
   await access(filePath, fsConstants.R_OK);
@@ -192,7 +189,6 @@ export async function assertExpoWidgetsGeneratedProject({
   cwd,
   iosDir,
   targetName = DEFAULT_GENERATED_TARGET_NAME,
-  requiredWidgetNames = DEFAULT_GENERATED_WIDGET_NAMES,
   spawnSyncImpl = spawnSync,
 } = {}) {
   const scriptsDir = dirname(fileURLToPath(import.meta.url));
@@ -233,13 +229,19 @@ export async function assertExpoWidgetsGeneratedProject({
   );
   assertUniqueWidgetTargetGraph(pbxprojRaw, targetName);
 
-  for (const widgetName of requiredWidgetNames) {
-    await assertReadableFile(join(paths.targetDir, `${widgetName}.swift`));
-    ensurePattern(
-      pbxprojRaw,
-      new RegExp(`${widgetName}\\.swift`),
-      `Generated Xcode project is missing source reference '${widgetName}.swift'.`,
-    );
+  const { widgetName, sourceFiles } = widgetConfig.widgetExtension;
+  const entryFile = 'index.swift';
+  const entrySource = await readFile(join(paths.targetDir, entryFile), 'utf8');
+  ensurePattern(
+    entrySource,
+    new RegExp(`\\b${widgetName}\\s*\\(\\s*\\)`),
+    `Generated extension launcher does not instantiate '${widgetName}'.`,
+  );
+  for (const sourceName of [entryFile, ...sourceFiles.map((file) => basename(file))]) {
+    await assertReadableFile(join(paths.targetDir, sourceName));
+    if (!pbxprojRaw.includes(sourceName)) {
+      throw new Error(`Generated Xcode project is missing source reference '${sourceName}'.`);
+    }
   }
 
   const bundleIdentifier = resolveWidgetBundleIdentifier(pbxprojRaw, targetName);
@@ -270,7 +272,7 @@ export async function assertExpoWidgetsGeneratedProject({
   return {
     targetName,
     bundleIdentifier,
-    widgetNames: [...requiredWidgetNames],
+    widgetName,
     xcodeprojPath: paths.xcodeprojPath,
     usedXcodebuildValidation,
   };
@@ -284,7 +286,7 @@ async function runCli() {
         'Expo widgets generated iOS project validated.',
         `target=${summary.targetName}`,
         `bundleIdentifier=${summary.bundleIdentifier}`,
-        `widgets=${summary.widgetNames.join(',')}`,
+        `entry=${summary.widgetName}`,
         `xcodebuild=${summary.usedXcodebuildValidation ? 'validated' : 'skipped'}`,
       ].join(' '),
     );

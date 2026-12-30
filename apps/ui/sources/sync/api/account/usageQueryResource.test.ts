@@ -2976,6 +2976,41 @@ describe('usage query captured Resource adapter', () => {
     ]) }] } });
   });
 
+  it('settles both fresh spending checks when starts of one job overlap', async () => {
+    const firstStarted = createDeferred<void>();
+    const releaseFirst = createDeferred<void>();
+    let reads = 0;
+    const captured = await context(async request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const readNumber = ++reads;
+      if (readNumber === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const measured = { ...value, totals: { ...value.totals,
+        tokens: { ...value.totals.tokens, input: 10, total: 15 } } };
+      return Response.json({ v: 1, results: queries.map(query => ({ query, value: measured })) });
+    });
+    const query = normalizeUsageQuery({ session: ['job-worker'], period: { startMs: 0, endMs: 1000 },
+      includeQuota: false, includeComparison: false, includeWorkEvidence: false, includeSessionEvidence: false });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
+    const first = entry.acquire(caller, 'fresh');
+    const firstCompletion = Promise.allSettled([first.evidenceCompletion, first.accounting]);
+    await firstStarted.promise;
+    const second = entry.acquire(caller, 'fresh');
+    const secondCompletion = Promise.allSettled([second.evidenceCompletion, second.accounting]);
+    releaseFirst.resolve();
+    const [a, b] = await Promise.all([firstCompletion, secondCompletion]);
+    expect(a[0]).toMatchObject({ status: 'fulfilled' });
+    expect(b[0]).toMatchObject({ status: 'fulfilled' });
+    if (a[0]?.status !== 'fulfilled' || b[0]?.status !== 'fulfilled') throw new Error('Expected both Usage answers');
+    expect([a[0].value, b[0].value].map(content =>
+      decodeUsageQueryResource(content).results[0]?.accounting?.totals.tokens.total)).toEqual([15, 15]);
+  });
+
   it('issues allowance and Coach reads while the initial Account cursor holds Accounting', async () => {
     const release = createDeferred<void>();
     const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'work' };
@@ -14755,6 +14790,50 @@ describe('Usage compact fact publication', () => {
 
 
 describe('Usage projected batch settlement', () => {
+  it('publishes the Coach slice totals from its own stream while its turn evidence is held', async () => {
+    const finishDetail = createDeferred<void>();
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, includeAccounting: true,
+      includeSessionEvidence: true, includeCoach: true, includeWorkEvidence: false,
+      includeTranscriptEvidence: false, includeComparison: false, includeQuota: false });
+    const captured = await context(request => {
+      if (request.path !== '/v2/usage/query-batch') return undefined;
+      const demand = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
+      const frames = [...projectUsageAnalyticsBatchDelivery({ v: 1, results: demand.queries.map(request => ({
+        query: request, value: { ...value, contributions: [workContribution] },
+      })) }, demand, true, 'evidence')];
+      const detail = frames.pop()!;
+      expect(detail.contributionPages?.[0]?.rows).toHaveLength(1);
+      const encoder = new TextEncoder();
+      const encode = (frame: unknown) => encoder.encode(JSON.stringify(frame) + '\n');
+      return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { for (const frame of frames) controller.enqueue(encode(frame)); },
+        async pull(controller) {
+          await finishDetail.promise;
+          controller.enqueue(encode(detail));
+          controller.close();
+        },
+      }), { headers: { 'Content-Type': 'application/x-ndjson' } });
+    });
+    const entry = getUsageQueryResourceStore(captured).getEntry({ hostRead: 'usage.query',
+      input: projectNativeJsonValueForTransport({ queries: [query] }) });
+    const read = () => {
+      const shown = entry.getSnapshot().value;
+      return shown && decodeUsageQueryResource(shown).results[0];
+    };
+    const requests = () => home!.httpRequests.filter(request => request.path === '/v2/usage/query-batch');
+    const release = entry.subscribe(() => {}, false);
+    const refreshing = entry.refresh();
+    try {
+      await expect.poll(() => read()?.accounting?.totals).toMatchObject(value.totals);
+      expect(read()?.pending).toBe(true);
+      expect(read()?.accounting?.contributions).toBeUndefined();
+      expect(requests()).toHaveLength(1);
+    } finally { finishDetail.resolve(); await refreshing; release(); }
+    expect(read()?.accounting?.totals).toMatchObject(value.totals);
+    expect(read()?.pending).toBe(false);
+    expect(requests()).toHaveLength(1);
+  });
+
   it('publishes the exact summary from one stream while a sibling still awaits contribution detail', async () => {
     const finishDetail = createDeferred<void>();
     const period = { startMs: 0, endMs: 1000 };

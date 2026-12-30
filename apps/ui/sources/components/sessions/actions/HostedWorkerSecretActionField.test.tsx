@@ -269,12 +269,15 @@ it('saves a new token readable by the Home for status notices only after showing
   }
   const view = await openSetup(
     () =>
-      home!.creations.map((created) =>
-        entry(created.resourceId, created.displayName, {
+      home!.creations.map((created) => {
+        if (created.displayName === undefined) {
+          throw new Error('Expected the Home-readable notice token to have a display name');
+        }
+        return entry(created.resourceId, created.displayName, {
           revision: 1,
           hostedWorkerConsents: [NOTICE_CONSENT],
-        }),
-      ),
+        });
+      }),
     WEBHOOKS,
     'plain',
     serverUrl,

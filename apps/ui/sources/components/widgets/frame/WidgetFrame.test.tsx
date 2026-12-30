@@ -787,9 +787,10 @@ describe('WidgetFrame', () => {
         expect(StyleSheet.flatten(title!.props.style)?.color).toBe(lightTheme.colors.text.secondary);
         expect(screen.findAllByProps({ name: 'timer' })).toHaveLength(0);
         standardCleanup();
-        // A card keeps its heading and its mark.
+        // A card keeps its mark and its heading; on Home the figure leads, so the heading stays quiet.
         const card = await renderFrame({ frameStyle: 'card', placement });
-        expect(StyleSheet.flatten(card.findByTestId('frame.title')!.props.style)?.color).toBe(lightTheme.colors.text.primary);
+        expect(StyleSheet.flatten(card.findByTestId('frame.title')!.props.style)?.color)
+            .toBe(placement === 'home' ? lightTheme.colors.text.secondary : lightTheme.colors.text.primary);
         expect(card.findAllByProps({ name: 'timer' }).length).toBeGreaterThan(0);
     });
 

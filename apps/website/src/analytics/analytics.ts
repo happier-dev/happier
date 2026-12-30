@@ -67,7 +67,7 @@ import {
 let started = false;
 let loading = false;
 let client: PostHog | null = null;
-/** What the visitor chose on this open page. It holds even when the browser refuses to store it. */
+/** An explicit choice this page could not write to browser storage. */
 let pageChoice: 'on' | 'off' | null = null;
 let addressRead = false;
 
@@ -146,7 +146,7 @@ export function shouldCapture(): boolean {
     return captureBlockStatus() === null;
 }
 
-/** The visitor's refusal: the choice made on this page, else the one stored by an earlier visit. */
+/** The visitor's refusal, using the local choice when it could not be stored. */
 export function readOptOut(): boolean {
     if (pageChoice) return pageChoice === 'off';
     try {
@@ -158,12 +158,12 @@ export function readOptOut(): boolean {
 
 /** Keeps a choice for this page, and for future visits when the browser allows it. */
 function remember(choice: 'on' | 'off'): void {
-    pageChoice = choice;
     try {
         if (choice === 'off') window.localStorage.setItem(OPT_OUT_STORAGE_KEY, 'off');
         else window.localStorage.removeItem(OPT_OUT_STORAGE_KEY);
+        pageChoice = null;
     } catch {
-        /* storage refused: the choice holds until this page closes */
+        pageChoice = choice;
     }
 }
 
@@ -187,22 +187,36 @@ export function optOut(): void {
     setAnalyticsStatus('opted-out');
 }
 
+function reconcileCaptureChoice(): void {
+    const blocked = captureBlockStatus();
+    if (blocked) {
+        if (status !== blocked) {
+            client?.set_config({ before_send: () => null });
+            setAnalyticsStatus(blocked);
+        }
+    } else if (client && started) {
+        if (status !== 'active') {
+            client.set_config({ before_send: undefined });
+            setAnalyticsStatus('active');
+        }
+    } else {
+        void initAnalytics();
+    }
+}
+
+function onStoredChoiceChanged(event: StorageEvent): void {
+    if (event.key === OPT_OUT_STORAGE_KEY || event.key === null) reconcileCaptureChoice();
+}
+
+function onPageRestored(event: PageTransitionEvent): void {
+    if (event.persisted) reconcileCaptureChoice();
+}
+
 /** Re-enable analytics immediately when the browser permits it. */
 export function optIn(): void {
     remember('on');
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
-    const blocked = captureBlockStatus();
-    if (blocked) {
-        setAnalyticsStatus(blocked);
-        return;
-    }
-    if (client && started) {
-        client.set_config({ before_send: undefined });
-        setAnalyticsStatus('active');
-        return;
-    }
-    setAnalyticsStatus('loading');
-    initAnalytics();
+    reconcileCaptureChoice();
 }
 
 /**
@@ -236,6 +250,8 @@ function readAddressChoice(): void {
 export function initAnalytics(): void {
     if (started || loading) return;
     if (typeof window === 'undefined' || typeof navigator === 'undefined') return;
+    window.addEventListener('storage', onStoredChoiceChanged);
+    window.addEventListener('pageshow', onPageRestored);
     readAddressChoice();
     const blocked = captureBlockStatus();
     if (blocked) {

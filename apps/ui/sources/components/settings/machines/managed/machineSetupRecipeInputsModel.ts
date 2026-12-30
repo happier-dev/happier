@@ -8,8 +8,10 @@ import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projecti
 
 /** Selected recipes reuse their own schema and Action fields; absent declarations remain the native Plan's decision. */
 export function readMachineSetupRecipeInputState(setup: MachineSetupV1, projection: PluginUiProjectionModel | null,
-    options: Readonly<{ suppliedInputKeys?: readonly string[] }> = {}) {
+    options: Readonly<{ suppliedInputKeys?: readonly string[]; requiredInputKeys?: readonly string[] }> = {}) {
     const supplied = new Set(options.suppliedInputKeys);
+    // A recipe may ask a nested input as its own fields ("endpoint.host"); they belong to the input they fill.
+    const inputKey = (path: string) => path.split('.', 1)[0]!;
     const rows = (setup.items ?? []).flatMap((item, index) => {
         if (!isMachineSetupRecipeItemV1(item)) return [];
         const ref = item.selection.ref;
@@ -18,7 +20,11 @@ export function readMachineSetupRecipeInputState(setup: MachineSetupV1, projecti
         const input = typeof item.selection.inputs === 'object' && item.selection.inputs !== null && !Array.isArray(item.selection.inputs)
             ? item.selection.inputs : {};
         const hints = normalizePluginActionInputHintsV2(recipe.definition.inputHints, recipe.definition.inputSchema);
-        const form = readSoftwareInputFields(hints ? { ...hints, fields: hints.fields.filter(field => !supplied.has(field.path)) } : undefined, input);
+        const form = readSoftwareInputFields(hints ? {
+            ...hints,
+            fields: hints.fields.filter(field => !supplied.has(inputKey(field.path)))
+                .map(field => options.requiredInputKeys?.includes(inputKey(field.path)) ? { ...field, required: true } : field),
+        } : undefined, input);
         const inputs = typeof item.selection.inputs === 'object' && item.selection.inputs !== null && !Array.isArray(item.selection.inputs)
             ? omitBlankSoftwareInputs(input) ?? {} : item.selection.inputs;
         const validate = compilePluginJsonSchema(recipe.definition.inputSchema);

@@ -17,6 +17,7 @@ const BOOTSTRAP_MUTATION_ALLOWLIST: Readonly<Record<string, string>> = Object.fr
   'index.ts': 'Isolates the internal machine setup child process before it loads the runtime.',
   'plugins/authoring/bundleDaemonRuntime.ts': 'Selects the verified native esbuild binary during synchronous module loading and restores the prior override in finally.',
   'server/serverSelection.ts': 'Owns process-wide active-server selection before session execution.',
+  'terminal/lent/borrower.ts': 'Adopts the invoking command environment after the idle Session host retires its endpoint and before the one-shot CLI starts.',
   'ui/auth.ts': 'Owns authenticated process-wide server selection during CLI bootstrap.',
 });
 

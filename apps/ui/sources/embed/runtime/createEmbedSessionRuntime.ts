@@ -1,14 +1,15 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { resolveEffectiveApiTokenModelRefV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { evaluateApiTokenGrantV1, resolveEffectiveApiTokenModelRefV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import {
     type AccountApiTokenSelfV1} from '@happier-dev/protocol/auth/accountApiTokens';
 import { type ProviderBoundModelRef,
 } from '@happier-dev/protocol/providers/selection/v1';
 import {
-    EmbedCredentialV1Schema, EmbedErrorCodeV1Schema, EmbedUiOverridesV1Schema,
+    EmbedCredentialV1Schema, EmbedErrorCodeV1Schema, EmbedUiOverridesV1Schema, SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1,
     type EmbedCredentialV1, type EmbedCredentialRequestV1, type EmbedErrorCodeV1,
-    type EmbedUiOverridesV1,
+    type ComposerOptionsInputV1, type EmbedUiOverridesV1,
 } from '@happier-dev/protocol/embed';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import type { EmbeddedNewSessionDraft, EmbeddedSessionNewChatCreation } from '@/components/sessions/shell/embedded/embeddedSessionTarget';
@@ -36,6 +37,7 @@ export type EmbedSessionRuntimeSnapshot = Readonly<{
     creationConfig: EmbeddedSessionNewChatCreation | null;
     creationModels: readonly ProviderBoundModelRef[] | null;
     self: AccountApiTokenSelfV1 | null;
+    hasSessionComposerOptions?: boolean;
     credential: AuthCredentials | null;
     reconnecting: boolean;
     ui: EmbedUiOverridesV1;
@@ -134,7 +136,9 @@ export function createEmbedSessionRuntime(input: Readonly<{
                 const { statement, permissionPublicKey } = credential.proof;
                 const secret = input.encryption.openSecret(credential.proof.secret);
                 if (!secret) throw new Error('credential_rejected');
-                proof = { secret, statement, permissionPublicKey, accountId: self.accountId, tokenId: self.credentialId };
+                const { sessionKey } = credential;
+                proof = { secret, statement, permissionPublicKey, accountId: self.accountId, tokenId: self.credentialId,
+                    ...(sessionKey ? { readSessionDataKey: () => input.encryption.openSecret(sessionKey) } : {}) };
             }
             admittedScope = { intent: target, controller, request, self, token: credential.token, ...(proof ? { proof } : {}) };
             // Keep the incumbent live while the host responds and origin/key admission runs.
@@ -146,6 +150,7 @@ export function createEmbedSessionRuntime(input: Readonly<{
             scope = admittedScope;
             let creationModels: readonly ProviderBoundModelRef[] | null = snapshot.creationModels;
             let creationConfig = snapshot.creationConfig;
+            let composerOptionsInput: ComposerOptionsInputV1 | undefined;
             if (target.sessionId === null) {
                 const binding = self.grant.create;
                 if (!binding || self.embedConfig?.newChat?.enabled !== true) throw new Error('create_not_granted');
@@ -202,6 +207,26 @@ export function createEmbedSessionRuntime(input: Readonly<{
                     modelCatalog,
                     permissionModes: self.grant.permissionModes, attachments: self.embedConfig?.ui.attachments !== false && snapshot.ui.attachments !== false };
             } else {
+                const sessionTarget = { kind: 'session', sessionId: target.sessionId } as const;
+                if (proof) {
+                    const allowsChoice = (actionId: string) => evaluateApiTokenGrantV1({ grant: self.grant, actionId, target: sessionTarget }).ok;
+                    const choice = allowsChoice(SESSION_MODEL_SET_ACTION_ID_V1)
+                        ? { actionId: SESSION_MODEL_SET_ACTION_ID_V1, fieldPath: 'modelId' }
+                        : allowsChoice(SESSION_PERMISSION_MODE_SET_ACTION_ID_V1)
+                            ? { actionId: SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, fieldPath: 'permissionMode' }
+                            : null;
+                    if (choice) {
+                        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+                        const { PUBLIC_ACTION_OUTPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/actionSpecs');
+                        const executor = createDefaultActionExecutor({ apiTokenAction: { request, target: sessionTarget, proof } });
+                        const result = await executor.execute(ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, {
+                            ...choice, sessionId: sessionTarget.sessionId, optionsSourceId: SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1,
+                        }, { surface: 'ui', serverId: input.endpointUrl, signal: controller.signal }).catch(() => null);
+                        if (!current(target) || scope !== admittedScope) { controller.abort(); return; }
+                        const parsed = result?.ok ? PUBLIC_ACTION_OUTPUT_SCHEMAS[ACTION_OPTIONS_RESOLVE_ACTION_ID_V1].safeParse(result.result) : null;
+                        composerOptionsInput = parsed?.success ? parsed.data.composerOptionsInput : undefined;
+                    }
+                }
                 syncOwner ??= (await import('@/sync/sync')).sync;
                 if (!current(target) || scope !== admittedScope) { controller.abort(); return; }
                 const { watchEmbedConfiguration } = await import('./watchEmbedConfiguration');
@@ -220,6 +245,7 @@ export function createEmbedSessionRuntime(input: Readonly<{
                     accountId: self.accountId, accountMode: self.accountEncryptionMode,
                     approvalGranted: self.grant.approve,
                     sessionKey: credential.sessionKey ?? null, composerOptionsGrant: self.grant,
+                    ...(composerOptionsInput && proof ? { composerOptionsInput, actionProof: proof } : {}),
                     isCurrent: () => current(target) && scope === admittedScope && !controller.signal.aborted,
                     onCredentialRejected: () => { void requestCredential('rejected'); },
                 });
@@ -230,7 +256,8 @@ export function createEmbedSessionRuntime(input: Readonly<{
             // A failed exchange keeps it for Retry; subsequent renewal uses host ownership.
             if (target.sessionId !== null) delete target.createdByTokenId;
             publish({ ...snapshot, phase: 'ready', reconnecting: false, error: undefined, requestedSessionId: target.sessionId,
-                displayedSessionId: target.sessionId, self: admittedScope.self, credential: { token: credential.token }, creationModels, creationConfig });
+                displayedSessionId: target.sessionId, self: admittedScope.self, credential: { token: credential.token },
+                hasSessionComposerOptions: composerOptionsInput !== undefined, creationModels, creationConfig });
             const refreshAt = expiry - Math.min(60_000, (expiry - Date.now()) / 2);
             const scheduleRefresh = () => {
                 timer = setTimeout(() => {

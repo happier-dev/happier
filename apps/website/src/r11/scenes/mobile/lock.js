@@ -1,5 +1,5 @@
 // The section is a Lock Screen at dawn, as wide as the page. Press and hold a notification to answer it; every answer brings the sun up a little.
-import { reserveHTML } from '../../engines/reserve.js';
+import { facts } from '../markup.js';
 import { ICO, androidNote, esc, iosNote } from './os.js';
 
 /** Notifications as Happier sends them: the session, the tool, the push body and the buttons that belong to it. */
@@ -32,22 +32,22 @@ function feed(st) {
   if (left.length > 1 && !st.spread) return `<div class="os-stack" role="button" tabindex="0" data-stack data-push="${left[0].id}" aria-label="${left.length} Happier notifications. Press to show all, press and hold for the first one’s buttons.">${iosNote(left[0])}<i></i>${left.length > 2 ? '<i></i>' : ''}</div>`;
   return `${left.length > 1 ? '<div class="os-stack__h"><b>Happier</b><button type="button" data-less>Show less</button></div>' : ''}${left.map(held).join('')}`;
 }
-const how = (os) => HOW[os].map((p) => `<span>${p}</span>`).join(' ');
 
 export const html = `<div class="lk" data-done="0"><div class="lk__sky" aria-hidden="true"><i class="lk__sun"></i>
     <svg viewBox="0 0 1920 420" preserveAspectRatio="xMidYMax slice"><path d="M-400 420V214C-200 150 60 118 330 176S820 300 1130 204s520-92 900-10 300 40 300 40v186z"/><path d="M-400 420V300C-140 214 160 236 460 306s560 34 830-44 520-20 1040 40v118z"/><path d="M-400 420V372c240-64 560-34 830-6s700-52 1000-18 500 40 900 0v72z"/></svg></div>
   <div class="lk__clock" aria-hidden="true"><span>Wednesday, October 14</span><b>9:41</b></div>
-  <div class="lk__how"><div class="ed-seg" role="group" aria-label="Phone"><button type="button" aria-pressed="true" data-os="ios">iPhone</button><button type="button" aria-pressed="false" data-os="android">Android</button></div><p class="ed-reserve"><span data-how>${how('ios')}</span>${reserveHTML([how('ios'), how('android')])}</p></div>
   <div class="lk__feed os">${feed(start())}</div>
-  <div class="lk__log"><p aria-live="polite">${LEFT[3]}</p><ol></ol></div></div>`;
+  <div class="lk__k ed-seg" role="group" aria-label="Phone"><button type="button" aria-pressed="true" data-os="ios">iPhone</button><button type="button" aria-pressed="false" data-os="android">Android</button></div>
+  <div class="lk__log" aria-live="polite"><p>${LEFT[3]}</p><ol></ol></div>
+  ${facts([['On iPhone', HOW.ios[0]], ['Face ID first', HOW.ios[1]], ['On Android', HOW.android[0]], ['Sent in the background', HOW.android[1]]])}</div>`;
 
 export function mount(host) {
-  const el = host.querySelector('.lk'), box = el.querySelector('.lk__feed'), log = el.querySelector('.lk__log ol'), left = el.querySelector('.lk__log p'), says = el.querySelector('[data-how]'), os = [...el.querySelectorAll('[data-os]')];
+  const el = host.querySelector('.lk'), box = el.querySelector('.lk__feed'), log = el.querySelector('.lk__log ol'), left = el.querySelector('.lk__log p'), os = [...el.querySelectorAll('[data-os]')];
   let st = start(), answers = [], timer = 0, hold = 0, held = false;
   st.spread = innerWidth < 820; // on a phone this is your own Lock Screen, so everything is there to press
   const render = () => {
     const at = document.activeElement?.closest?.('[data-push]')?.dataset.push;
-    box.innerHTML = feed(st); el.toggleAttribute('data-menu', !!st.menu && st.os === 'ios'); el.dataset.done = st.done.size; left.textContent = LEFT[PUSHES.length - st.done.size];
+    box.innerHTML = feed(st); el.toggleAttribute('data-menu', !!st.menu && st.os === 'ios'); el.dataset.done = st.done.size; left.textContent = LEFT[PUSHES.length - st.done.size]; el.toggleAttribute('data-answered', !!answers.length);
     log.innerHTML = answers.map((a) => `<li><span>${a.text}</span><small>${a.how}</small></li>`).join('');
     (box.querySelector('[data-reply] input') && st.os === 'ios' ? box.querySelector('[data-reply] input') : at && box.querySelector(`[data-push="${at}"]`))?.focus({ preventScroll: true });
   };
@@ -59,7 +59,7 @@ export function mount(host) {
     st.auth = 'scan'; render(); clearTimeout(timer); timer = setTimeout(() => { st.auth = 'ok'; render(); timer = setTimeout(send, 420); }, 650);
   };
   const open = (id) => { if (!st.auth) { st.menu = id; render(); } };
-  os.forEach((b) => { b.onclick = () => { clearTimeout(timer); st = { ...st, os: b.dataset.os, menu: '', auth: '' }; os.forEach((x) => x.setAttribute('aria-pressed', String(x === b))); says.innerHTML = how(st.os); render(); }; });
+  os.forEach((b) => { b.onclick = () => { clearTimeout(timer); st = { ...st, os: b.dataset.os, menu: '', auth: '' }; os.forEach((x) => x.setAttribute('aria-pressed', String(x === b))); render(); }; });
   box.addEventListener('pointerdown', (e) => { const n = e.target.closest('[data-push]'); held = false; clearTimeout(hold); if (n) hold = setTimeout(() => { held = true; open(n.dataset.push); }, 380); });
   for (const type of ['pointerup', 'pointerleave', 'pointercancel']) box.addEventListener(type, () => clearTimeout(hold));
   box.addEventListener('contextmenu', (e) => { if (e.target.closest('[data-push]')) e.preventDefault(); });

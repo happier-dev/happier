@@ -150,6 +150,61 @@ describe('a Chrome tab that ended', () => {
     } finally { tab.dispose(); }
   });
 
+  it.each(['with name', 'without name'])('keeps the same Chrome tab after two managed takeovers (%s)', async mode => {
+    const tab = await openTab(false);
+    const reported = {
+      targetId: 'tab-1', sessionId: 'ext-tab-1', attachmentId: 'attachment-1', browserSessionId: view.browserSessionId,
+      url: 'https://example.test/dragged', ...(mode === 'with name' ? { viewId: 'dragged' } : {}),
+    };
+    let nextManaged = 0;
+    const managedCloseTargets: unknown[] = [];
+    const managed = createBrowserSidecarCdpControlAdapter({
+      browserSessionId: view.browserSessionId, sidecarId: 'managed',
+      transport: {
+        openPage: async () => ({ targetId: `managed-${++nextManaged}`, sessionId: `cdp-${nextManaged}` }),
+        dispatchPageCommand: async () => ({}),
+        dispatchBrowserCommand: async ({ method, params }) => {
+          if (method === 'Target.closeTarget') managedCloseTargets.push(params?.targetId);
+          return { success: true };
+        },
+      },
+    });
+    const unregister = tab.broker.registerAdapter(managed);
+    try {
+      tab.bridge.handleIncomingBridgeMessage({ kind: 'tab_lifecycle', event: 'attached', ...reported });
+      const managedViews = [];
+      for (let i = 0; i < 2; i++) {
+        const chrome = tab.views().find(row => row.adapterKind === 'userBrowserExtension');
+        if (!chrome) throw new Error('Expected the still attached Chrome tab');
+        managedViews.push(chrome.viewId);
+        await expect(tab.broker.dispatchCommand({ ...openCommand, viewId: chrome.viewId,
+          commandId: `takeover-${i}`, engineOverride: 'managed' }, alice))
+          .resolves.toMatchObject({ status: 'dispatched', adapterKind: 'chromiumSidecar' });
+      }
+      const chrome = tab.views().filter(row => row.adapterKind === 'userBrowserExtension');
+      expect(chrome).toMatchObject([{ target: { url: reported.url } }]);
+      const chromeViewId = chrome[0]!.viewId;
+      expect(managedViews).not.toContain(chromeViewId);
+      tab.disconnect();
+      tab.reconnect([reported]);
+      expect(tab.views().filter(row => row.adapterKind === 'userBrowserExtension')).toMatchObject([{ viewId: chromeViewId }]);
+
+      await expect(tab.broker.dispatchCommand({ kind: 'closeView', commandId: 'close-chrome', ...view, viewId: chromeViewId }, alice))
+        .resolves.toMatchObject({ status: 'dispatched', adapterKind: 'userBrowserExtension' });
+      expect(tab.closed).toEqual(['tab-1']);
+      expect(managedCloseTargets).toEqual([]);
+      for (const [i, viewId] of managedViews.entries()) {
+        await expect(tab.broker.dispatchCommand({ kind: 'closeView', commandId: `close-managed-${i}`, ...view, viewId }, alice))
+          .resolves.toMatchObject({ status: 'dispatched', adapterKind: 'chromiumSidecar' });
+      }
+      expect(managedCloseTargets).toEqual(['managed-1', 'managed-2']);
+    } finally {
+      unregister();
+      await managed.dispose();
+      tab.dispose();
+    }
+  });
+
   it('keeps a dragged-in Chrome tab listed and closable when its view is released', async () => {
     const tab = await openTab(false);
     const dragged = { ...view, viewId: 'ext-view-attachment-1' };

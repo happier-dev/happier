@@ -16,6 +16,7 @@ export type {
   MachineProvisionerContributionV1,
   MachineProvisionerDeletionNoticeV1,
   MachineProvisionerDestroyResultV1,
+  MachineProvisionerInventoryDeleteResultV1,
   MachineProvisionerNativeExecResultV1,
   MachineProvisionerNativeStreamResultV1,
   MachineProvisionerNativeIntentV1,

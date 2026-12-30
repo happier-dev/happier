@@ -11,7 +11,7 @@ import {
 import { z } from '../../zodRuntimePolicy.js';
 import { HttpsOrLoopbackApplicationOriginV1Schema } from '../../auth/homeApplicationOriginV1.js';
 import { isNormalizedPluginJsonSchema, isRecursivelyClosedPluginJsonSchemaV2 as isClosedSchema } from './jsonSchema.js';
-import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { jsonSchemaContainsReference, zodSchemaToJsonSchemaObject } from '../../actions/actionInputJsonSchema.js';
 import * as mini from '../../zodRuntimePolicy.js';
 import { lazyDefinition, lazyZodSchema } from '../../lazyZodSchema.js';
@@ -27,7 +27,7 @@ import { PluginDeclaredExecutableRefSchema } from './agentAcpTransport.js';
 import { PluginJsonSchemaV2Schema, PluginLocalizedStringV2Schema, type PluginJsonSchemaV2 } from './publicTypes.js';
 import { PluginJsonValueV2Schema, type PluginJsonValueV2 } from './jsonSchema.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
-import { ConnectedAccountActionFormSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema } from '../../connect/connectedAccountPurposeBindings.js';
 import { ManagedControllerV1Schema } from '../../machines/managed/managedMachineV1.js';
 import { DevcontainerEffectReviewV1Schema } from '../../machines/managed/devcontainerV1.js';
 import { ManagedGuestCliBuildInputV1Schema as managedGuestCliBuildInputSchema,
@@ -43,6 +43,13 @@ export { MACHINE_PROVISIONER_SIZE_DIMENSIONS_V1, type MachineProvisionerSizeDime
 import { createProtocolComposableSchema, ProtocolValidationError, defineProtocolObject, defineProtocolString, defineProtocolNumber, defineProtocolArray, defineProtocolLiteral, defineProtocolUnion, defineProtocolJsonValue, embedProtocolJsonSchema, normalizePluginJsonSchema, pluginJsonValuesEqual, type ProtocolComposableSchema, type ProtocolJsonValue, type ProtocolSchemaSafeParseResult } from '../actions/protocolComposableSchema.js';
 import * as preparationSchemas from './machineProvisionerPreparationSchemas.js';
 export * from './machineProvisionerPreparationSchemas.js';
+
+export const MachineProvisionerInventoryDeletionV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('pending'), operation: StrictJsonValueSchema }),
+  z.strictObject({ kind: z.literal('blocked'), code: z.literal('native_delete_blocked') }),
+]));
+export type MachineProvisionerInventoryDeleteResultV1 = Readonly<{ kind: 'gone' }>
+  | Readonly<z.infer<typeof MachineProvisionerInventoryDeletionV1Schema>>;
 
 export const MACHINE_PROVISIONER_EFFECT_ROLES_V1 = ['acquire', 'bootstrap', 'exec', 'putFile', 'stream', 'power', 'destroy', 'rebuild', 'resize', 'snapshot', 'nativeCredentialApply', 'renew', 'preparationBuild', 'preparationDestroy'] as const;
 export type MachineProvisionerEffectRoleV1 = typeof MACHINE_PROVISIONER_EFFECT_ROLES_V1[number];
@@ -174,6 +181,7 @@ export const MachineProvisionerContributionV1Schema = lazyZodSchema(() => z.stri
   // Waive only a positively qualified native launch variant. Omission keeps
   // the Action's declared purpose required; this never grants HostAccess.
   credentialPurposeRequirements: z.optional(z.array(z.strictObject({ purpose: local(), optionalWhen: InputPredicateSchema }))),
+  homeComputeOwnership: z.optional(z.literal(true)),
   reconciliation: z.optional(z.strictObject({ nativeOperationSchema: strictPortableSchema, action: local(), cleanup: z.optional(local()),
     continueAcquire: z.optional(z.literal(true)) })),
   preparation: z.optional(z.strictObject({
@@ -504,7 +512,7 @@ export const MachineProvisionersListResultV1Schema = lazyZodSchema(() => z.stric
   descriptor: MachineProvisionerContributionV1Schema,
   credentialPurposes: z.optional(z.array(z.strictObject({
     purpose: QualifiedConnectedAccountPurposeV1Schema,
-    options: z.array(z.strictObject({ value: ConnectedAccountActionFormSelectionV1Schema, label: z.string().check(z.minLength(1)) })),
+    options: z.array(z.strictObject({ value: ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, label: z.string().check(z.minLength(1)) })),
   }))),
 })) }).check(z.superRefine((result, context) => {
   result.provisioners.forEach((entry, entryIndex) => {
@@ -966,6 +974,7 @@ function machineProvisionerRoleInputProjection(descriptor: MachineProvisionerCon
   const native = role === 'acquire' ? descriptor.launchSchema : descriptor.resourceSchema;
   return { ...schema.jsonSchema, properties: {
     ...schema.jsonSchema.properties, [key]: nestedProjection(native),
+    ...(role === 'acquire' && descriptor.homeComputeOwnership ? { homeCompute: nestedProjection(homeComputeOwnershipInput.jsonSchema) } : {}),
     ...(role === 'acquire' && descriptor.reconciliation?.continueAcquire ? { resource: nestedProjection(descriptor.resourceSchema) } : {}),
   } };
 }
@@ -1021,6 +1030,11 @@ function defineRebuildResult<I, O>(resource: ProtocolComposableSchema<I, O>) {
     }) : { success: false, error: native.error };
   });
 }
+const acquisitionDurationFields = {
+  finiteRun: defineProtocolLiteral(true).optional(),
+  deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(),
+};
+
 /** The same declared result is used by acquire and read-only pending reconciliation. */
 export function defineMachineProvisionerReconciliationSchemas<LI, LO, RI, RO, NI, NO>(schemas: Readonly<{
   launch: ProtocolComposableSchema<LI, LO>; resource: ProtocolComposableSchema<RI, RO>; nativeOperation: ProtocolComposableSchema<NI, NO>;
@@ -1030,7 +1044,7 @@ export function defineMachineProvisionerReconciliationSchemas<LI, LO, RI, RO, NI
   return Object.freeze({
     input: defineProtocolUnion([pending, defineProtocolObject({ correlation: defineProtocolObject({
       managedId: defineProtocolString({ minLength: 1 }), requestId: defineProtocolString({ minLength: 1 }), launch: schemas.launch,
-      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(),
+      ...acquisitionDurationFields,
     }, closed) }, closed)]),
     destroyInput: defineProtocolUnion([defineProtocolObject({ resource: schemas.resource }, closed), pending]),
     destroyResult: defineDestroyResult(schemas.nativeOperation),
@@ -1105,9 +1119,14 @@ export const MachineProvisionerGuestHomeV1Schema = lazyZodSchema(() => z.strictO
 }));
 export type MachineProvisionerGuestHomeV1 = Readonly<z.infer<typeof MachineProvisionerGuestHomeV1Schema>>;
 
+const homeComputeOwnershipInput = defineProtocolObject({
+  homeId: defineProtocolString({ minLength: 1 }), connectionId: defineProtocolString({ minLength: 1 }),
+}, { policy: 'closed' });
+
 export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResourceInput, TResource>(schemas: Readonly<{
   launch: ProtocolComposableSchema<TLaunchInput, TLaunch>; resource: ProtocolComposableSchema<TResourceInput, TResource>;
   continueAcquire?: true;
+  homeComputeOwnership?: true;
 }>) {
   const closed = { policy: 'closed' } as const;
   const guestHostPublicKey = defineProtocolString({ pattern: '^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\\r\\n]*)?$' }).optional();
@@ -1115,9 +1134,10 @@ export function defineMachineProvisionerSchemas<TLaunchInput, TLaunch, TResource
   return Object.freeze({
     checkInput: MachineProvisionerCheckInputV1Schema,
     nativeCredentialApplyInput: defineNativeCredentialApplyInput(schemas.resource),
-    acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), finiteRun: defineProtocolLiteral(true).optional(),
-      deadlineAt: defineProtocolNumber({ minimum: 0 }).optional(), bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
+    acquireInput: defineProtocolObject({ launch: schemas.launch, managedId: defineProtocolString({ minLength: 1 }).optional(), ...acquisitionDurationFields,
+      bootstrapPublicKey: defineProtocolString({ minLength: 1 }).optional(), guestHostPublicKey, guestHome,
       reviewedEffectDigest: defineProtocolString({ minLength: 1 }).optional(),
+      ...(schemas.homeComputeOwnership ? { homeCompute: homeComputeOwnershipInput.optional() } : {}),
       ...(schemas.continueAcquire ? { resource: schemas.resource.optional() } : {}) }, closed),
     acquireResult: defineAcquireResult(schemas.resource),
     rebuildInput: defineProtocolObject({ resource: schemas.resource, reviewedEffectDigest: defineProtocolString({ minLength: 1 }), guestHome }, closed),

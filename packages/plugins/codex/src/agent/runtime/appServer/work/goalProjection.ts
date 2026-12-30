@@ -30,7 +30,7 @@ export function readCodexGoalPayload(value: unknown): CodexGoalPayload {
 export function createCodexGoalProjection() {
   let sourceSequence = 0;
   return Object.freeze({
-    async publish(payload: CodexGoalPayload, goalSource: WorkStatePublisher): Promise<AgentSessionGoalRefreshResult> {
+    async publish(payload: CodexGoalPayload, goalSource: WorkStatePublisher, goalControl?: 'set'): Promise<AgentSessionGoalRefreshResult> {
       if (payload.kind === 'malformed') {
         return { status: 'unavailable' as const, retryable: false, diagnostic: diagnostic('codex_goal_payload_invalid'), goalControlFailure: { phase: 'native_effect' as const } };
       }
@@ -57,7 +57,7 @@ export function createCodexGoalProjection() {
           ...(typeof decoded.createdAt === 'number' ? { createdAtMs: decoded.createdAt } : {}),
           updatedAtMs: decoded.updatedAt,
         }] : [],
-        ...(decoded ? { primaryLocalId: decoded.id } : {}),
+        ...(decoded ? { primaryLocalId: decoded.id, ...(goalControl ? { goalControl } : {}) } : {}),
       });
       if (outcome.status === 'applied' || outcome.status === 'unchanged') {
         return { status: outcome.status, revision: outcome.revision } as const;

@@ -18,7 +18,8 @@ import {
     useVoiceAttemptControl,
     VOICE_ATTEMPT_IDLE_TARGET_DEFAULT,
 } from '@/components/voice/attempt/useVoiceAttemptControl';
-import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
+import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
+import { readDocumentFocusReturnRef, type FocusReturnRef } from '@/keyboard/focusReturn';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -34,11 +35,13 @@ import {
     registerVoiceGlancePresentation,
     revealVoiceCompanionSection,
     subscribeVoiceCompanionSectionOnScreen,
+    useCloseVoiceGlanceWithCall,
 } from './voiceCompanionSectionReveal';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
+import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { resolveVoiceOrbInteractionPadding } from './voicePresenceAnatomy';
 import {
@@ -63,10 +66,10 @@ const FLOAT_MIN_TOP = 56;
  * never a second floating presence.
  */
 export function VoicePresenceAppShellMount(): React.ReactElement | null {
-    const voiceEnabled = useFeatureEnabled('voice');
+    const { showControls } = useVoiceTransportAvailability();
     const container = useVoicePresenceContainer();
     const readAloud = useVoiceReadAloud();
-    if ((voiceEnabled !== true && readAloud.phase === 'idle') || container === 'top_bar') return null;
+    if ((!showControls && readAloud.phase === 'idle') || container === 'top_bar') return null;
     // Measurement custody follows the container; admitted Voice state outlives its presentation.
     return <VoiceFloatingPresenceRuntime key={container} container={container} readAloud={readAloud} />;
 }
@@ -77,7 +80,7 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
     const readAloud = props.readAloud;
     const phone = useDeviceType() === 'phone';
     // Keep glance intent when the Companion temporarily suppresses this float.
-    const [open, setOpen] = React.useState(false);
+    const [glance, setGlance] = React.useState<Readonly<{ focusReturnRef: FocusReturnRef }> | null>(null);
     const orb = props.container === 'orb';
     // While the Companion's Voice section is on screen it is the call's one glance: the floating
     // presence steps back instead of resting over the Companion column (on a phone the Orb stays).
@@ -87,13 +90,25 @@ function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'o
     // One visibility fact governs both the container and its measured composer clearance.
     // Keyboard-open moves the same presence above measured keyboard chrome; transport stays reachable.
     // A reading stays presented with its Stop whatever the call can do next.
-    const visible = !yieldsToSection && (resolveVoicePresenceReadAloud(voice, readAloud) !== null
-        || (voice.availability !== 'unavailable' && (orb || voice.live || Boolean(voice.ended))));
-    React.useLayoutEffect(() => visible ? registerVoiceGlancePresentation((expanded) => {
-        if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
-    }) : undefined, [visible]);
+    const reading = resolveVoicePresenceReadAloud(voice, readAloud) !== null;
+    const callPresented = presentsVoiceCallStatus(voice);
+    // The glance opens at rest too: its field starts Voice with the microphone closed.
+    const glanceAvailable = !yieldsToSection && voice.availability !== 'unavailable';
+    const visible = !yieldsToSection && (reading || (glanceAvailable && (orb || callPresented || glance !== null)));
+    useCloseVoiceGlanceWithCall(callPresented, React.useCallback(() => setGlance(null), []));
+    React.useLayoutEffect(() => glanceAvailable ? registerVoiceGlancePresentation((expanded) => {
+        if (!expanded) {
+            setGlance(null);
+        } else if (!revealVoiceCompanionSection()) {
+            // Moving focus out of the inert capsule can precede the popover mounting.
+            const focusReturnRef = Platform.OS === 'web' && typeof document !== 'undefined'
+                ? readDocumentFocusReturnRef(document) : undefined;
+            setGlance(current => current ?? { focusReturnRef });
+        }
+    }) : undefined, [glanceAvailable]);
     if (!visible) return null;
-    return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone} open={open} />;
+    return <VoiceVisibleFloatingPresence {...props} voice={voice} phone={phone}
+        open={glanceAvailable && glance !== null} focusReturnRef={glance?.focusReturnRef} />;
 }
 
 type VoiceVisibleFloatingPresenceProps = Readonly<{
@@ -102,6 +117,7 @@ type VoiceVisibleFloatingPresenceProps = Readonly<{
     voice: ReturnType<typeof useVoiceAttemptControl>;
     phone: boolean;
     open: boolean;
+    focusReturnRef?: FocusReturnRef;
 }>;
 
 /** Only a desktop Orb shares the companion window's resting band. */
@@ -124,6 +140,8 @@ function VoiceDesktopPetFloatingPresence(props: VoiceVisibleFloatingPresenceProp
 function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & Readonly<{ petOffset: number }>): React.ReactElement {
     const { voice, readAloud, phone, open } = props;
     const orb = props.container === 'orb';
+    // An Island at rest is only the open glance's anchor: it takes no room from the page.
+    const drawn = orb || presentsVoiceCallStatus(voice) || readAloud.phase !== 'idle';
     const insets = useChromeSafeAreaInsets();
     const bottomChromeHeight = useSessionCockpitBottomChromeHeight();
     const composerChromeHeight = useSessionCockpitComposerChromeHeight();
@@ -153,7 +171,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
 
     // The keyboard scaffold already lifts the composer. In that state the float clears the
     // measured composer instead of reporting the keyboard height back as composer reservation.
-    const reservesComposerSpace = phone && !orb && keyboardHeight === 0;
+    const reservesComposerSpace = drawn && phone && !orb && keyboardHeight === 0;
     const reportBottomReservation = useReportSessionCockpitFloatingBottomChromeHeight(reservesComposerSpace);
     // Resting above the composer instead, it covers the transcript's last rows: the transcript keeps
     // that much space after its last row (the composer stays where it is).
@@ -178,7 +196,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
     // The open glance takes the container's place (lab: the glance replaces the capsule), so the call's
     // state and any request show once. The container stays mounted: the glance anchors to it and
     // returns focus there when it closes.
-    const glanceShown = open && (voice.live || Boolean(voice.ended));
+    const glanceShown = open;
     return (
         <View
             pointerEvents="box-none"
@@ -193,7 +211,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                 edgeInset={orb ? ORB_EDGE : ISLAND_EDGE}
                 columnRightInset={columnRightInset}
                 minimumTop={FLOAT_MIN_TOP + insets.top}
-                interactionPaddingHorizontal={orb ? resolveVoiceOrbInteractionPadding(Platform.OS, voice.live || Boolean(voice.ended) || readAloud.phase !== 'idle') : 0}
+                interactionPaddingHorizontal={orb ? resolveVoiceOrbInteractionPadding(Platform.OS, presentsVoiceCallStatus(voice) || readAloud.phase !== 'idle') : 0}
                 restCentred={!orb && phone}
                 anchors={orb ? 'orb' : 'island'}
                 // Docked under the composer, what the float adds above the bar lifts the composer; resting
@@ -201,7 +219,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                 bottomChromeInset={reservesComposerSpace
                     ? insets.bottom + bottomChromeHeight
                     : resolveVoicePresenceContentBottom(restingChrome)}
-                onBottomReservationChange={reservesComposerSpace ? reportBottomReservation : reportTranscriptClearance}
+                onBottomReservationChange={!drawn ? undefined : reservesComposerSpace ? reportBottomReservation : reportTranscriptClearance}
                 avoidRects={avoidRects}
             >
                 {(render) => (
@@ -239,7 +257,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
                 )}
             </VoicePresenceFloat>
             {/* Pinned to the container's bottom edge: the glance stands where the container was. */}
-            <VoiceGlancePopover open={glanceShown} anchorRef={anchorRef} placement="top" gap={-height} onRequestClose={close} />
+            <VoiceGlancePopover open={glanceShown} anchorRef={anchorRef} focusReturnRef={props.focusReturnRef} placement="top" gap={-height} onRequestClose={close} />
         </View>
     );
 }

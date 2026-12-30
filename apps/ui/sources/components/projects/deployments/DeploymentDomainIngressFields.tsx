@@ -127,7 +127,7 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
   const zonesNeed = reading !== null ? null : !selectedCredential ? t('projects.deployments.editors.zonesNeedAccount', { provider: provider.account })
     : !props.hostname ? t('projects.deployments.editors.zonesNeedDomain') : null;
   const stopRead = React.useCallback(() => { flight.current?.abort(); flight.current = null; }, []);
-  React.useEffect(() => stopRead, [stopRead, credentialKey, props.hostname, tunnelChoice, props.enabled]);
+  React.useEffect(() => stopRead, [stopRead, credentialKey, props.hostname, props.enabled]);
   const canRead = !!props.inspect && !!selectedCredential && !!props.hostname
     && (zonesOnly || !connectorOverride || !!connectorOverride.imageRef && !!connectorOverride.version) && !props.busy && !reading;
   const inspect = async (kind: 'zones' | 'tunnels', chainedZoneId?: string): Promise<void> => {
@@ -354,7 +354,9 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
         <FieldItem label={t('projects.deployments.domainIngressTunnel')}>
           <ValueFieldSelect testID={`${id}.tunnel`} label={t('projects.deployments.domainIngressTunnel')}
             items={currentTunnels.options.map((option, index) => ({ id: String(index), title: option.label }))}
-            selectedId={tunnelChoice} onSelect={setTunnelChoice} placeholder={t('projects.deployments.domainIngressChoose')}
+            selectedId={tunnelChoice} onSelect={next => {
+              stopRead(); setReading(null); setTunnelChoice(next);
+            }} placeholder={t('projects.deployments.domainIngressChoose')}
             disabled={props.busy || currentTunnels.options.length === 0} fill />
           {currentTunnels.options.length === 0 ? <Text>{t('projects.deployments.domainIngressEmpty')}</Text> : null}
         </FieldItem>

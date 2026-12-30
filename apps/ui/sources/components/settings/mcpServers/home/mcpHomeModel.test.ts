@@ -166,7 +166,7 @@ describe('MCP homepage model (P7 U7.11, lab hm-A)', () => {
       servers: [entry('alpha-key', 'key'), entry('zulu-runtime', 'local'), entry('healthy', 'remote'), entry('off', 'key')],
       off: ['off'],
       machineFactsOf: row => row.server.transport === 'stdio' ? {
-        tests: { m1: { ok: false, errorCode: 'mcp_connect_failed', checkedAt: 1 } },
+        tests: { m1: { ok: false, errorCode: 'mcp_connect_failed', checkedAt: 1, signedInAtStart: false } },
         machines: [{ machineId: 'm1', name: 'Build', online: true }],
       } : { tests: {}, machines: [] },
     });

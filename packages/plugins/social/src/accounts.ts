@@ -3,8 +3,9 @@ import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/co
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import {
     buildOAuthAuthorizationCodeForm, buildOAuthAuthorizationCodeUrl, requestOAuthEndpoint,
-    type ConnectedAccountAuthCompletionResult, type ConnectedAccountHealthResult, type ConnectedAccountReadContext,
-    type ConnectedAccountRuntime, type ConnectedAccountMutationContext,
+    type ConnectedAccountAuthCompletionResult, type ConnectedAccountCredentialStore, type ConnectedAccountHealthResult, type ConnectedAccountReadContext,
+    type ConnectedAccountMutationContext, type ConnectedAccountOAuthBeginRequest, type ConnectedAccountOAuthBeginResult,
+    type ConnectedAccountOAuthCompletion, type ConnectedAccountRuntime, type ConnectedAccountRuntimeConfiguration,
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { BlueskySessions, type BlueskyLogin } from './providers/blueskySession.js';
@@ -14,7 +15,9 @@ import { X_API, xIdentity } from './providers/xIdentity.js';
 import { devtoIdentity } from './providers/devto.js';
 import { mastodonIdentity } from './providers/mastodonIdentity.js';
 import { FACEBOOK_GRAPH, INSTAGRAM_GRAPH, META_GRAPH_VERSION, THREADS_GRAPH } from './providers/metaGraph.js';
-import { BSKY_DEFAULT_SERVICE, nativeProviders, type NativeSocialProvider } from './providerRegistry.js';
+import { BSKY_DEFAULT_SERVICE, isHostedSocialProvider, nativeProviders, type NativeSocialProvider } from './providerRegistry.js';
+
+export { SOCIAL_PLUGIN_ID } from './actionIds.js';
 
 export const SOCIAL_GRANT_KEY = 'HAPPIER_SOCIAL_GRANT';
 type OAuthGrant = Awaited<ReturnType<typeof retainedGrant>>;
@@ -191,7 +194,14 @@ async function registerMastodonClient(io: Transport, origin: string, callbackUrl
     }
 }
 
-function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
+type SocialOAuthContext = Readonly<{
+    signal: AbortSignal;
+    services: Readonly<{ http: Transport['http'] }>;
+    configuration: Pick<ConnectedAccountRuntimeConfiguration, 'values' | 'getSecret'>;
+    attemptCredentials: Pick<ConnectedAccountCredentialStore, 'get' | 'set'>;
+}>;
+
+function oauthRuntime(provider: OAuthProvider) {
     const meta = provider === 'instagram' || provider === 'threads' || provider === 'facebook-pages' ? provider : undefined;
     const mastodon = provider === 'mastodon';
     const config = oauthConfigurations[provider];
@@ -245,7 +255,10 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
     return {
         authentication: { modes: { oauth: {
             kind: 'oauthAuthorizationCode',
-            async begin(input, context, options) {
+            ...(isHostedSocialProvider(provider) ? { hostedAuthorizationOrigin: new URL(config.authorizationUrl).origin } : {}),
+            async begin(
+                input: ConnectedAccountOAuthBeginRequest, context: SocialOAuthContext, options?: { signal?: AbortSignal },
+            ): Promise<ConnectedAccountOAuthBeginResult> {
                 const io = transport(context, options);
                 const { signal } = io;
                 try {
@@ -266,7 +279,9 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
                     return { status: 'awaitingOAuthRedirect', authorizationUrl, issuer: new URL(authorizeAt).origin };
                 } catch (error) { return authFailure(error, signal); }
             },
-            async complete(input, context, options) {
+            async complete(
+                input: ConnectedAccountOAuthCompletion, context: SocialOAuthContext, options?: { signal?: AbortSignal },
+            ): Promise<ConnectedAccountAuthCompletionResult> {
                 const io = transport(context, options);
                 const { signal } = io;
                 try {
@@ -387,7 +402,7 @@ function oauthRuntime(provider: OAuthProvider): ConnectedAccountRuntime {
             const configuration = response.status === 200 ? asObject(jsonBody(response).configuration) : undefined;
             return materializeGrant({ ...grant, origin, configuration });
         },
-    };
+    } satisfies ConnectedAccountRuntime;
 }
 
 const sessions = new BlueskySessions();
@@ -471,9 +486,14 @@ const mastodonConfiguration = {
 function oauthDescriptor(provider: OAuthProvider, title: string) {
     const runtime = oauthRuntime(provider);
     const fallback = provider === 'mastodon' ? manualTokenMode('mastodon') : undefined;
+    const authenticationModeId = 'oauth';
+    const { oauth } = runtime.authentication.modes;
     return {
-        declaration: { title, authentication: { defaultModeId: 'oauth', modes: [{
-            id: 'oauth', title: { key: `plugins.social.account.signIn.${provider}`, fallback: 'Sign in with ' + title }, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
+        hostedOAuth: oauth.hostedAuthorizationOrigin
+            ? createHostedSocialOAuth(authenticationModeId, oauth.hostedAuthorizationOrigin, oauth)
+            : undefined,
+        declaration: { title, authentication: { defaultModeId: authenticationModeId, modes: [{
+            id: authenticationModeId, title: { key: `plugins.social.account.signIn.${provider}`, fallback: 'Sign in with ' + title }, kind: 'oauthAuthorizationCode' as const, pkce: 'required' as const,
             outcomeReconciliation: 'none' as const, browserReachability: 'unreachable' as const,
             scopes: [...oauthConfigurations[provider].scopes],
             configuration: provider === 'mastodon' ? mastodonConfiguration : provider === 'facebook-pages' ? {
@@ -581,33 +601,135 @@ export const connectedAccounts = Object.fromEntries(nativeProviders.map(provider
     declaration: { authentication: { account: typeof accountArtifact } };
 }>;
 
+type HostedOAuthValues = Readonly<Record<string, string | null>>;
+type HostedOAuthTransport = Readonly<{
+    configurationValues: ConnectedAccountRuntimeConfiguration['values'];
+    http: Transport['http'];
+    signal: AbortSignal;
+}>;
+
+function stageHostedOAuthCredentials(values: HostedOAuthValues = {}) {
+    const staged = new Map(Object.entries(values));
+    return {
+        async get(key: string) { return staged.get(key) ?? null; },
+        async set(key: string, value: string) { staged.set(key, value); },
+        snapshot: () => Object.fromEntries(staged),
+    };
+}
+
+function throwHostedOAuthFailure(result: ConnectedAccountOAuthBeginResult | ConnectedAccountAuthCompletionResult): never {
+    throw refusal('diagnostic' in result ? result.diagnostic.code : 'configuration_required');
+}
+
+function createHostedSocialOAuth(
+    authenticationModeId: string,
+    authorizationOrigin: string,
+    runtime: ReturnType<typeof oauthRuntime>['authentication']['modes']['oauth'],
+) {
+    return {
+        authenticationModeId,
+        authorizationOrigin,
+        async begin(input: ConnectedAccountOAuthBeginRequest & HostedOAuthTransport & Readonly<{
+            configurationSecrets: HostedOAuthValues;
+        }>) {
+            const { configurationValues, configurationSecrets, http, signal, ...request } = input;
+            const attemptCredentials = stageHostedOAuthCredentials();
+            const result = await runtime.begin(request, {
+                signal, services: { http }, attemptCredentials,
+                configuration: { values: configurationValues, getSecret: async key => configurationSecrets[key] ?? null },
+            });
+            if (result.status !== 'awaitingOAuthRedirect') throwHostedOAuthFailure(result);
+            return { authorizationUrl: result.authorizationUrl, attemptCredentials: attemptCredentials.snapshot() };
+        },
+        async complete(input: ConnectedAccountOAuthCompletion & HostedOAuthTransport & Readonly<{
+            attemptCredentials: HostedOAuthValues;
+        }>) {
+            const { configurationValues, attemptCredentials: staged, http, signal, ...request } = input;
+            const attemptCredentials = stageHostedOAuthCredentials(staged);
+            const result = await runtime.complete(request, {
+                signal, services: { http }, attemptCredentials,
+                configuration: { values: configurationValues, getSecret: async () => null },
+            });
+            if (result.status !== 'connected') throwHostedOAuthFailure(result);
+            return {
+                providerAccountId: result.accountId ?? null,
+                providerIssuer: authorizationOrigin,
+                displayName: result.displayName,
+                credentialValues: attemptCredentials.snapshot(),
+                configurationValues: {},
+            };
+        },
+    };
+}
+
+function hostedSocialOAuthEntries() {
+    return nativeProviders.flatMap(provider => {
+        const account = connectedAccounts[provider.id];
+        return 'hostedOAuth' in account && account.hostedOAuth ? [[provider.id, account.hostedOAuth] as const] : [];
+    });
+}
+
+export const socialHostedOAuth: Readonly<Partial<Record<string, ReturnType<typeof createHostedSocialOAuth>>>> =
+    Object.fromEntries(hostedSocialOAuthEntries());
+
+export function readHostedSocialOAuthAuthorizationOrigin(providerId: string, modeId: string): string | null {
+    if (!Object.hasOwn(socialHostedOAuth, providerId)) return null;
+    const oauth = socialHostedOAuth[providerId];
+    return oauth?.authenticationModeId === modeId ? oauth.authorizationOrigin : null;
+}
+
 export function activate(api: PluginAccountApi): void {
     for (const provider of nativeProviders) {
         api.connectedAccounts.register(provider.id, connectedAccounts[provider.id].accountRuntime);
     }
 }
 
-/** Host-only adapter for the same Social refresh/materialize callbacks used by a Machine connection. */
-export async function invokeHostedSocialCredential(input: Readonly<{
-    provider: NativeSocialProvider;
-    operation: 'refresh' | 'materialize';
+type HostedSocialCredentialInvocation = Readonly<{
     credentialValues: Readonly<Record<string, string | null>>;
     configurationValues: Readonly<Record<string, string | null>>;
     http: Transport['http'];
     signal: AbortSignal;
-    stagedCredentials?: (key: string, value: string) => Promise<void>;
-}>): Promise<Awaited<ReturnType<ConnectedAccountRuntime['refresh']>> | string> {
+}>;
+type HostedSocialCredentialRequest = HostedSocialCredentialInvocation & Readonly<{ provider: NativeSocialProvider }> & (
+    | Readonly<{ operation: 'materialize' }>
+    | Readonly<{ operation: 'refresh'; stagedCredentials: ConnectedAccountCredentialStore | ConnectedAccountCredentialStore['set'] }>
+);
+type HostedSocialCredentialHealth = Awaited<ReturnType<ConnectedAccountRuntime['refresh']>>;
+
+/** Host-only adapter for the same Social refresh/materialize callbacks used by a Machine connection. */
+export function invokeHostedSocialCredential(input: HostedSocialCredentialRequest & { operation: 'materialize' }): Promise<string>;
+export function invokeHostedSocialCredential(input: HostedSocialCredentialRequest & { operation: 'refresh' }): Promise<HostedSocialCredentialHealth>;
+export async function invokeHostedSocialCredential(input: HostedSocialCredentialRequest): Promise<HostedSocialCredentialHealth | string> {
     const runtime = connectedAccounts[input.provider].runtime;
+    const stage = input.operation === 'refresh' ? input.stagedCredentials : undefined;
+    const stagedCredentials = typeof stage === 'function' ? { set: stage } : stage;
     // These callbacks read only the fields supplied here. Keep the SDK's full context shape inside the Social owner.
     const context = {
         signal: input.signal,
         services: { http: input.http },
         configuration: { values: input.configurationValues },
         credentials: { get: async (key: string) => input.credentialValues[key] ?? null },
-        stagedCredentials: { set: async (key: string, value: string) => input.stagedCredentials?.(key, value) },
+        stagedCredentials,
     } as unknown as ConnectedAccountMutationContext;
     if (input.operation === 'refresh') return runtime.refresh(context, { signal: input.signal });
     const result = await runtime.materialize({ kind: 'environment', keys: [SOCIAL_GRANT_KEY] }, context, { signal: input.signal });
     if (result.kind !== 'environment' || typeof result.env[SOCIAL_GRANT_KEY] !== 'string') throw refusal('credential_unavailable');
     return result.env[SOCIAL_GRANT_KEY];
+}
+
+type HostedSocialCredentialLifecycle = Readonly<{
+    materialize(input: HostedSocialCredentialInvocation): Promise<string>;
+    refresh(input: HostedSocialCredentialInvocation & Readonly<{ stagedCredentials: ConnectedAccountCredentialStore }>):
+        Promise<HostedSocialCredentialHealth>;
+}>;
+
+export function readHostedSocialCredentialLifecycle(
+    provider: string, authenticationModeId: string,
+): HostedSocialCredentialLifecycle | undefined {
+    if (!isHostedSocialProvider(provider)
+        || connectedAccounts[provider].declaration.authentication.defaultModeId !== authenticationModeId) return;
+    return {
+        materialize: input => invokeHostedSocialCredential({ ...input, provider, operation: 'materialize' }),
+        refresh: input => invokeHostedSocialCredential({ ...input, provider, operation: 'refresh' }),
+    };
 }

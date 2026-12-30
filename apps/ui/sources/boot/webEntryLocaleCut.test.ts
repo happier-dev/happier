@@ -121,6 +121,18 @@ describe('Web entry bundle & locale boot cuts (W22-A)', () => {
         expect(out).not.toContain('Deutscher Titel');
     });
 
+    it('leaves Metro’s cache key request, which names no file, outside the English boot copy', () => {
+        expect(uiRequire('./scripts/englishBootCopy.cjs').appliesTo(undefined)).toBe(false);
+    });
+
+    it('retains the device-language failure panel copy in Metro before locale assets load', () => {
+        const failureCopy = resolve(UI_PACKAGE_ROOT, 'sources/text/translations/launchShellLoadFailureTranslations.ts');
+        const exports = evaluateMetroModule(transformLikeMetro(failureCopy, 'web'), () => OPAQUE_MODULE);
+        expect(exports.launchShellLoadFailureTranslations).toMatchObject({
+            de: { title: 'Happier konnte nicht starten', retry: 'Erneut versuchen' },
+        });
+    });
+
     it('localeBundlesSync does not eagerly require English translations at module load and resolves English synchronously on first read', async () => {
         const localeBundlesSyncPath = resolve(UI_PACKAGE_ROOT, 'sources/text/localeBundlesSync.ts');
         const requiredAtLoad: string[] = [];

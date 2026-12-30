@@ -16,6 +16,7 @@ import { PluginProjectedResourceV2Schema } from '@happier-dev/protocol/daemon/co
 import { PluginDynamicResourceContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { RpcError, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { createAgentApprovalRequest, decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { createExternalActionAccountHttpBoundary } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
 import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { socketRpcCodec } from '@happier-dev/sync-client';
@@ -30,7 +31,7 @@ import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, type ManagedMachineSignInOccurrenceV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
-import { createDeferred, createMachineFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, createPlainAccountEncryptionCurrentnessFixture, createSessionFixture, createSessionViewerFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -47,6 +48,7 @@ import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/d
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildUpdatedSessionListRenderablePatchFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import type { WorkflowRunListPage } from '@/sync/domains/workflows/workflowRunListActions';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -78,12 +80,14 @@ import { createExecutionRunHeaderDemand } from '@/sync/runtime/executionRuns/exe
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { InboxSummaryProvider, useSharedInboxSummary, type InboxSummary } from './useInboxSummary';
+import { useInboxArtifactOpenCount, useInboxArtifactNeedsYouCount } from './useInboxArtifactSource';
 import { countInbox, countInboxNeedsYou } from '@/components/inbox/inboxCounts';
 import { KeyboardShortcutProvider } from '@/keyboard/KeyboardShortcutProvider';
 import { useInboxItemNavigation } from './useInboxItemNavigation';
 import { createInboxItemTriageActions } from '@/components/inbox/inboxItemTriage';
 import { useInboxItemResolved } from './useInboxItemResolved';
-import { createInboxItemRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { createInboxItemRoute, resolveInboxItemPageRoute, type InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { readAccountNoticeArtifactHeader } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
@@ -136,8 +140,11 @@ const executionRunBoundary = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn(), fo
 let executionRunRelay: Awaited<ReturnType<typeof createExternalActionAccountHttpBoundary>> | undefined;
 let artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
 let noticeReadRefusalId: string | undefined;
+type FailureSeenRequest = Readonly<{ runId: string; revision: number; failedAt: string }>;
+let writeWorkflowFailureState: ((input: FailureSeenRequest) => Response | Promise<Response>) | undefined;
 let attentionConflict = false;
 let accountSignInRows: readonly AccountSignIn[] = [];
+let friendRequestRefusal: Response | undefined;
 const accountSignInListQueries: string[] = [];
 let advertiseSignInChangeFeed = false;
 let refuseAccountSignInList = false;
@@ -568,14 +575,21 @@ describe('useInboxModel work groups (ORC R-10)', () => {
     });
 
     it.each([
-        ['reboot', 'blocked', 'machines.reboot'],
-        ['backup', 'blocked', 'deployments.backups.run'],
-        ['deploy', 'update', 'deployments.deploy'],
-    ] as const)('adds and removes expected downtime for a readable %s and a %s C1 notice', async (kind, type, actionId) => {
+        ['reboot', 'blocked', 'machines.reboot', false],
+        ['backup', 'blocked', 'deployments.backups.run', false],
+        ['backup', 'blocked', 'deployments.backups.run', true],
+        ['deploy', 'update', 'deployments.deploy', false],
+    ] as const)('adds and removes expected downtime for a readable %s and a %s C1 notice (%s, unrelated outage: %s)', async (kind, type, actionId, unrelatedOutage = false) => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;
         const artifact = createServiceHealthNoticeArtifactFixture(serverId, { header: { type } });
-        const unaffected = createAccountNoticeArtifactFixture({ id: 'unrelated-update' });
+        const unrelatedService = { kind: 'deployment', machineId: 'machine', environmentId: 'environment',
+            environmentInstanceId: 'instance', composeService: 'worker', serviceId: 'instance/worker' } as const;
+        const unaffected = unrelatedOutage ? createServiceHealthNoticeArtifactFixture(serverId, { id: 'unrelated-outage', header: {
+            type: 'blocked', source: { kind: 'host', topic: 'service_health', subject: unrelatedService },
+            page: { kind: 'host', page: 'machine_service', machine: { serverId, machineId: 'machine' }, service: unrelatedService,
+                environment: { serverId, projectSourceId: 'project', environmentId: 'environment' } },
+        } }) : createAccountNoticeArtifactFixture({ id: 'unrelated-update' });
         seedArtifacts({ [artifact.id]: artifact, [unaffected.id]: unaffected });
         const operation: ActionOperationSnapshotV1 = {
             version: 1, operationId: `health-${kind}`, revision: 1, actionId, state: 'running',
@@ -595,7 +609,17 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             return useInboxModel().items.filter(item => item.producer === 'notice')
                 .map(item => <RowProbe key={item.key} item={item} />);
         }
-        const screen = await renderModel(<><MountedInboxContent view="updates" /><NoticeRows /></>);
+        let badge: InboxSummary | null = null;
+        let artifactCounts: { count: number; needsYouCount: number } | null = null;
+        function Badge() {
+            badge = useSharedInboxSummary();
+            artifactCounts = { count: useInboxArtifactOpenCount(), needsYouCount: useInboxArtifactNeedsYouCount() };
+            return null;
+        }
+        const screen = await renderScreen(<InboxSummaryProvider><Badge /><InboxModelProvider>
+            <Probe /><MountedInboxContent view="updates" /><NoticeRows />
+        </InboxModelProvider></InboxSummaryProvider>);
+        await vi.waitFor(() => expect(isArtifactInventoryReady(storage.getState(), 'inboxOpen')).toBe(true));
         const label = t('inbox.actionOperations.expectedDuring', { operation: kind });
         try {
             const rows = () => model!.items.filter(item => item.source.id === artifact.id);
@@ -605,6 +629,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(screen.getTextContent()).not.toContain(label);
             expect(renders.get(artifact.id)).toBeGreaterThan(0);
             expect(renders.get(unaffected.id)).toBeGreaterThan(0);
+            expect(artifactCounts).toEqual({ count: 2, needsYouCount: Number(type === 'blocked') + Number(unrelatedOutage) });
             renders.clear();
 
             for (let arrival = 0; arrival < 4; arrival += 1) {
@@ -619,22 +644,79 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 kind, operation: { serverId, machineId: 'machine', operationId: `health-${kind}` },
             } })]);
             expect(screen.getTextContent()).toContain(label);
+            expect(artifactCounts).toEqual({ count: 2, needsYouCount: Number(unrelatedOutage) });
+            if (kind === 'backup') expect(badge).toMatchObject(artifactCounts!);
             expect([...renders]).toEqual([[artifact.id, 1]]);
             expect(await readInbox()).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
                 expect.objectContaining({ expectedDuring: { kind, operation: {
                     serverId, machineId: 'machine', operationId: `health-${kind}`,
                 } } }),
             ]) } });
-            await act(async () => model!.markItemOpened(rows()[0]!));
             expect(model!.accountNotices.find(entry => entry.artifact.id === artifact.id)?.header).toMatchObject({ healthPhase: 'open', resolved: false });
             await act(async () => actionOperationStore.mergeSnapshots({ serverId, snapshots: [{ ...operation,
                 revision: 2, state: 'failed', settledAt: Date.now() }] }));
             expect(rows()).toEqual([expect.objectContaining({ view: restingView, type })]);
             expect(rows()[0]!.expectedDuring).toBeUndefined();
             expect(screen.getTextContent()).not.toContain(label);
+            expect(artifactCounts).toEqual({ count: 2, needsYouCount: Number(type === 'blocked') + Number(unrelatedOutage) });
+            await act(async () => model!.markItemOpened(rows()[0]!));
             expect(readAccountNoticeArtifactHeader(storage.getState().artifacts[artifact.id]!, 'account-a'))
                 .toMatchObject({ type, healthPhase: 'open', resolved: false });
         } finally { await screen.unmount(); actionOperationStore.reset(); }
+    });
+
+    it('opens the named computer from its stored outage and keeps the return readable after removal', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        // Header, body and key marker replay the caretaking SQLite writer's persisted Plain Account rows.
+        const machineId = '0bb71d7d-ca46-4c1d-bcf2-9bf6677449d1';
+        const outage = {
+            id: '4ceea8ae-f3f8-4844-a085-a79023e36fee',
+            header: 'eyJ0IjoicGxhaW4iLCJ2Ijp7InYiOjEsInNvdXJjZSI6eyJraW5kIjoiaG9zdCIsInRvcGljIjoibWFuYWdlZF9jb21wdXRlciIsImNhdXNlIjoid2VudF9vZmZsaW5lIiwidGFyZ2V0Ijp7ImtpbmQiOiJtYWNoaW5lIiwiaWQiOiIwYmI3MWQ3ZC1jYTQ2LTRjMWQtYmNmMi05YmY2Njc3NDQ5ZDEifX0sInR5cGUiOiJ1cGRhdGUiLCJyZXNvbHZlZCI6ZmFsc2UsImtpbmQiOiJhY2NvdW50X25vdGljZS52MSIsInRpdGxlIjoiQSBtYWNoaW5lIHlvdSBmb2xsb3cgd2VudCBvZmZsaW5lIiwic3RhdHVzIjoib3BlbiJ9fQ==',
+            body: 'eyJ0IjoicGxhaW4iLCJ2Ijp7ImJvZHkiOiJ7XCJ2XCI6MSxcInR5cGVcIjpcInVwZGF0ZVwiLFwicmVzb2x2ZWRcIjpmYWxzZSxcInNvdXJjZVwiOntcImtpbmRcIjpcImhvc3RcIixcInRvcGljXCI6XCJtYW5hZ2VkX2NvbXB1dGVyXCIsXCJjYXVzZVwiOlwid2VudF9vZmZsaW5lXCIsXCJ0YXJnZXRcIjp7XCJraW5kXCI6XCJtYWNoaW5lXCIsXCJpZFwiOlwiMGJiNzFkN2QtY2E0Ni00YzFkLWJjZjItOWJmNjY3NzQ0OWQxXCJ9fX0ifX0=',
+        };
+        const backOnline = {
+            id: '47263b78-d5d6-48de-a225-e0c0a6760a13',
+            header: 'eyJ0IjoicGxhaW4iLCJ2Ijp7InYiOjEsInNvdXJjZSI6eyJraW5kIjoiaG9zdCIsInRvcGljIjoibWFuYWdlZF9jb21wdXRlciIsImNhdXNlIjoiYmFja19vbmxpbmUiLCJ0YXJnZXQiOnsia2luZCI6Im1hY2hpbmUiLCJpZCI6IjBiYjcxZDdkLWNhNDYtNGMxZC1iY2YyLTliZjY2Nzc0NDlkMSJ9fSwidHlwZSI6InVwZGF0ZSIsInJlc29sdmVkIjpmYWxzZSwia2luZCI6ImFjY291bnRfbm90aWNlLnYxIiwidGl0bGUiOiJBIG1hY2hpbmUgeW91IGZvbGxvdyBpcyBiYWNrIG9ubGluZSIsInN0YXR1cyI6Im9wZW4ifX0=',
+            body: 'eyJ0IjoicGxhaW4iLCJ2Ijp7ImJvZHkiOiJ7XCJ2XCI6MSxcInR5cGVcIjpcInVwZGF0ZVwiLFwicmVzb2x2ZWRcIjpmYWxzZSxcInNvdXJjZVwiOntcImtpbmRcIjpcImhvc3RcIixcInRvcGljXCI6XCJtYW5hZ2VkX2NvbXB1dGVyXCIsXCJjYXVzZVwiOlwiYmFja19vbmxpbmVcIixcInRhcmdldFwiOntcImtpbmRcIjpcIm1hY2hpbmVcIixcImlkXCI6XCIwYmI3MWQ3ZC1jYTQ2LTRjMWQtYmNmMi05YmY2Njc3NDQ5ZDFcIn19fSJ9fQ==',
+        };
+        const storeNotice = (notice: typeof outage) => artifactStore.replaceStoredRow({
+            ...notice, ownerAccountId: 'account-a', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+            kind: 'other', kindHint: 'account_notice.v1', dataEncryptionKey: 'eyJ0IjoicGxhaW4iLCJ2IjpudWxsfQ==',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        });
+        const noticeRow = (id: string) => `inbox.item.notice:${serverId}:${id}`;
+        const machine = createMachineFixture({
+            id: machineId, kind: 'persistent', activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ displayName: 'West bench' }),
+        });
+        storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        storeNotice(outage);
+        const screen = await renderModel(<MountedInboxContent view="updates" />);
+        try {
+            const offlineRow = noticeRow(outage.id);
+            const offlineItem = screen.findByTestId(offlineRow);
+            expect(offlineItem).not.toBeNull();
+            expect(screen.getTextContent(offlineItem!)).toContain('West bench went offline');
+            const push = vi.mocked((await import('expo-router')).router.push);
+            push.mockClear();
+            await screen.pressByTestIdAsync(offlineRow);
+            expect(push).toHaveBeenCalledExactlyOnceWith(`/machines/${encodeURIComponent(machineId)}?serverId=${encodeURIComponent(serverId)}`);
+
+            // The producer retired the original row and published the return.
+            artifactStore.clear();
+            storeNotice(backOnline);
+            const { sync } = await import('@/sync/sync');
+            await act(async () => { await sync.fetchArtifactsList({ selection: 'inboxOpen' }); });
+            const returnRow = noticeRow(backOnline.id);
+            expect(screen.findByTestId(offlineRow)).toBeNull();
+            const returnItem = screen.findByTestId(returnRow);
+            expect(returnItem).not.toBeNull();
+            expect(screen.getTextContent(returnItem!)).toContain('West bench is back online');
+
+            await act(async () => storage.getState().applyMachines([], true, { sourceServerId: serverId }));
+            expect(screen.getTextContent(screen.findByTestId(returnRow)!)).toContain('A computer is back online');
+        } finally { await screen.unmount(); }
     });
 
     it('exposes exact readable reboot downtime in Updates and returns to actual presence after settlement', async () => {
@@ -747,6 +829,285 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(hook.getCurrent().sessionMessagesById?.[session.id]).toBe(updated);
             expect(addressReads).toBeGreaterThan(0);
         } finally { await hook.unmount(); }
+    });
+
+    it('names the Machine of interrupted workers a cold App has not read yet, and says who went on once it wakes', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { sync } = await import('@/sync/sync');
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const machineId = 'cold-outage-machine';
+        const worker = (id: string, overrides: Partial<Session> = {}) => createSessionFixture({
+            id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+            metadata: { path: '/project', host: 'cold-host', machineId }, manager: { sessionId: 'cold-lead' },
+            active: false, activeAt: at - 5, presence: 0, latestTurnId: id + '-turn', latestTurnStatus: 'in_progress',
+            latestTurnStatusObservedAt: at - 10, ...overrides,
+        });
+        const sessions = [worker('cold-first'), worker('cold-second'), worker('cold-idle', { latestTurnId: null, latestTurnStatus: null })];
+        const rows = (list: typeof sessions, opened: boolean) => Object.fromEntries(list.map(session => [session.id,
+            buildSessionListRenderableFromSession(opened ? session : { ...session, metadata: null })]));
+        storage.setState({
+            sessionListRowsByServerId: { [serverId]: rows(sessions, false) },
+            ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+        });
+        const offline = { revision: 1, occurredAt: at };
+        const publishMachine = (active: boolean) => storage.getState().applyMachines([createMachineFixture({
+            id: machineId, active, activeAt: active ? at + 10 : at - 5, presenceProtocolVersion: 1,
+            presenceTransitions: { v: 1, revision: active ? 2 : 1, offline, online: active ? { revision: 2, occurredAt: at + 10 } : null },
+        })], true, { sourceServerId: serverId });
+        publishMachine(false);
+        const asked: string[] = [];
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockImplementation(async (addresses) => {
+            asked.push(...addresses.map(({ sessionId }) => sessionId));
+            storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: {
+                ...state.sessionListRowsByServerId[serverId],
+                ...rows(sessions.filter(({ id }) => addresses.some(address => address.sessionId === id)), true),
+            } } }));
+        });
+        const screen = await renderModel();
+        try {
+            await vi.waitFor(() => expect(model?.sharedCauses).toMatchObject([{ machineId, standing: 'blocked', affected: [{ standing: 'waiting' }, { standing: 'waiting' }] }]));
+            expect(asked.sort()).toEqual(['cold-first', 'cold-second']);
+            const listed = () => model!.sharedCauses[0]!.affected.map(row => row.address.id);
+            const order = listed();
+            // A waking Machine's Sessions reach Home before the Machine itself is announced as back.
+            await act(async () => {
+                const state = storage.getState();
+                const renderable = state.sessionListRowsByServerId[serverId]['cold-first'];
+                state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: 'cold-first', patch: await buildUpdatedSessionListRenderablePatchFromSocketUpdate({
+                    renderable, sessionEncryption: null, updateSeq: renderable.seq + 1, updateCreatedAt: at + 5,
+                    updateBody: { latestTurnId: 'cold-first-turn', latestTurnStatus: 'completed', latestTurnStatusObservedAt: at + 5 },
+                }) }]);
+            });
+            await act(async () => publishMachine(true));
+            expect(Object.fromEntries(model!.sharedCauses[0]!.affected.map(row => [row.address.id, row.standing])))
+                .toEqual({ 'cold-first': 'resumed', 'cold-second': 'unknown' });
+            // Nobody moves under a finger while the Machine comes back.
+            expect(listed()).toEqual(order);
+        } finally { hydrate.mockRestore(); await screen.unmount(); }
+    });
+
+    it('keeps the outage when the Machine drops again before its Sessions read as disconnected', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const machineId = 'relapse-machine';
+        const publishWorkers = (connected: boolean) => {
+            const sessions = ['relapse-first', 'relapse-second'].map(id => createSessionFixture({
+                id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+                metadata: { path: '/project', host: 'relapse-host', machineId }, manager: { sessionId: 'relapse-lead' },
+                active: connected, activeAt: connected ? Date.now() : at - 5, presence: connected ? 'online' : 0,
+                latestTurnId: id + '-turn', latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: at - 10,
+            }));
+            storage.setState({
+                sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+                ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+            });
+        };
+        const publishMachine = (active: boolean, revision: number) => storage.getState().applyMachines([createMachineFixture({
+            id: machineId, active, activeAt: revision === 1 ? at - 5 : Date.now(), presenceProtocolVersion: 1,
+            presenceTransitions: { v: 1, revision, offline: { revision: active ? revision - 1 : revision, occurredAt: at + (active ? revision - 1 : revision) },
+                online: revision === 1 ? null : { revision: active ? revision : revision - 1, occurredAt: at + (active ? revision : revision - 1) } },
+        })], true, { sourceServerId: serverId });
+        publishWorkers(false);
+        publishMachine(false, 1);
+        const screen = await renderModel();
+        try {
+            await vi.waitFor(() => expect(model?.sharedCauses).toMatchObject([{ machineId, standing: 'blocked', affected: { length: 2 } }]));
+            await act(async () => { publishMachine(true, 2); publishWorkers(true); });
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', affected: { length: 2 } }]);
+            // Home says at once that the Machine is gone; its Sessions read as connected until their own contact lapses.
+            await act(async () => publishMachine(false, 3));
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'blocked', sinceMs: at + 3, affected: { length: 2 } }]);
+            await act(async () => publishMachine(true, 4));
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', repairedAtMs: at + 4, affected: { length: 2 } }]);
+        } finally { await screen.unmount(); }
+    });
+
+    it('keeps an observed Machine outage separate from each interrupted worker’s own progress and requests', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const machineId = 'outage-machine';
+        const worker = (id: string, overrides: Partial<Session> = {}) => createSessionFixture({
+            id, serverId, ownerAccountId: 'account-a',
+            encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+            metadata: { path: '/project', host: 'outage-host', machineId },
+            manager: { sessionId: 'outage-lead' },
+            active: false, activeAt: at - 5, presence: 0, latestTurnId: id + '-turn',
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: at - 10,
+            ...overrides,
+        });
+        const first = worker('outage-first');
+        const loaded = worker('outage-loaded');
+        const withPermission = worker('outage-permission', {
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: at - 5,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
+            agentState: { controlledByUser: false,
+                requests: { 'outage-independent-permission': { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: at - 5 } } },
+        });
+        pendingCensusSessions.set(withPermission.id, withPermission);
+        const idle = worker('outage-idle', { latestTurnId: null, latestTurnStatus: null });
+        const finished = worker('outage-finished', { latestTurnStatus: 'completed' });
+        const unplaced = worker('outage-unplaced', { metadata: { host: 'outage-host', path: '/project' } });
+        const homeHosted = worker('outage-home-hosted', { runtimePlacement: { kind: 'home' } });
+        const otherAccount = worker('outage-other-account', { ownerAccountId: 'other-account' });
+        const otherHome = worker(first.id, { serverId: 'unrelated-home' });
+        const sessions = Object.fromEntries([first, loaded, withPermission, idle, finished, unplaced, homeHosted, otherAccount].map(session => [session.id, session]));
+        storage.setState({
+            sessions: Object.fromEntries(Object.values(sessions).filter(session => session.id !== first.id).map(session => [session.id, session])),
+            sessionListRowsByServerId: {
+                [serverId]: Object.fromEntries(Object.values(sessions).map(session => [session.id, buildSessionListRenderableFromSession(session)])),
+                'unrelated-home': { [otherHome.id]: buildSessionListRenderableFromSession(otherHome) },
+            },
+            ordinarySessionListMembershipByServerId: { [serverId]: Object.keys(sessions), 'unrelated-home': [otherHome.id] },
+        });
+        const publishMachine = (active: boolean) => storage.getState().applyMachines([createMachineFixture({
+            id: machineId, active, activeAt: active ? at + 10 : at, presenceProtocolVersion: 1,
+        })], true, { sourceServerId: serverId });
+        const publishWorker = async (updateBody: Partial<Session>, offset: number) => {
+            const state = storage.getState();
+            const renderable = state.sessionListRowsByServerId[serverId][first.id];
+            const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable,
+                sessionEncryption: null, updateBody, updateSeq: renderable.seq + 1, updateCreatedAt: at + offset });
+            state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: first.id, patch }]);
+        };
+        const standings = () => Object.fromEntries((model?.sharedCauses?.[0]?.affected ?? []).map(row => [row.address.id, row.standing]));
+        publishMachine(false);
+        const screen = await renderModel();
+        try {
+            expect(model?.sharedCauses).toMatchObject([{ kind: 'machine', serverId, machineId, standing: 'blocked' }]);
+            expect(model?.sharedCauses?.[0]).toMatchObject({ idle: { length: 2 } });
+            await vi.waitFor(() => expect(model?.items.find(item => item.focus.id === withPermission.id)?.view).toBe('needs_you'));
+            expect(standings()).toEqual({ [first.id]: 'waiting', [loaded.id]: 'waiting', [withPermission.id]: 'needs_you' });
+            // The computer's row speaks for the workers it holds up; none of them says it is stalled besides.
+            expect(model?.workGroups.flatMap(group => group.items).flatMap(item => item.kind === 'stalled' ? [item.session.id] : [])).toContain(loaded.id);
+            const stalled = () => model?.items.filter(item => item.key.startsWith('stalled:')).map(item => item.focus.id) ?? [];
+            expect(stalled()).toContain(unplaced.id);
+            expect(stalled()).not.toContain(loaded.id);
+            expect(stalled()).not.toContain(withPermission.id);
+            expect(await readInbox()).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+                expect.objectContaining({ key: expect.stringMatching(/^stalled:/), focus: { kind: 'session', serverId, id: loaded.id } }),
+                expect.objectContaining({ view: 'needs_you', focus: { kind: 'session', serverId, id: withPermission.id } }),
+                expect.objectContaining({ key: expect.stringMatching(/^stalled:/), focus: { kind: 'session', serverId, id: unplaced.id } }),
+            ]) } });
+            await act(async () => publishMachine(true));
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', repairedAtMs: at + 10 }]);
+            expect(standings()).toEqual({ [first.id]: 'unknown', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
+
+            await act(async () => publishWorker({ latestTurnAuthorityInput: {
+                turnId: first.latestTurnId!, localId: 'previous-input', observedAt: at + 8,
+            } }, 11));
+            expect(standings()[first.id]).toBe('unknown');
+            await act(async () => publishWorker({ latestTurnAuthorityInput: {
+                turnId: first.latestTurnId!, localId: 'accepted-input', observedAt: at + 12,
+            } }, 12));
+            expect(standings()).toEqual({ [first.id]: 'resumed', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
+            await act(async () => publishWorker({ latestTurnId: first.latestTurnId, latestTurnStatus: 'failed', latestTurnStatusObservedAt: at + 13,
+                lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', occurredAt: at + 13, source: 'stream_error' },
+            }, 13));
+            expect(standings()).toEqual({ [first.id]: 'stopped', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
+        } finally { await screen.unmount(); }
+
+        const reopened = await renderModel();
+        try {
+            expect(model?.sharedCauses).toEqual([]);
+            expect(model?.items.some(item => item.focus.id === withPermission.id)).toBe(true);
+        } finally { await reopened.unmount(); }
+    });
+
+    it('says once that an own account is signed out for every Session it stopped, and lets each go with its next turn', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const serviceId = 'happier.agent.claude/claude-subscription';
+        const signedOut = (connectedService: Readonly<{ profileId: string | null; groupId: string | null }> | null,
+            failureReason: 'authentication_required' | 'auth_expired' | 'refresh_failed' = 'authentication_required'): NonNullable<Session['lastRuntimeIssue']> => ({
+            v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', code: 'provider_endpoint_auth_required', agentId: 'claude', occurredAt: at - 5,
+            failureCause: { phase: 'authentication', failureReason },
+            usageLimit: connectedService ? { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'manual',
+                connectedService: { serviceId, ...connectedService } } : undefined,
+        });
+        const stopped = (id: string, connectedService: Parameters<typeof signedOut>[0], overrides: Partial<Session> = {}) => createSessionFixture({
+            id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5, metadata: { path: '/project', host: 'host' },
+            latestTurnId: id + '-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: at - 5, lastRuntimeIssue: signedOut(connectedService),
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }), ...overrides,
+        });
+        const work = { profileId: 'work', groupId: null };
+        const sessions = [
+            // A limit of the same account names it too, and needs no sign-in.
+            stopped('limited', work, { lastRuntimeIssue: { ...signedOut(work), source: 'usage_limit', code: 'usage_limit',
+                failureCause: { phase: 'turn', failureReason: 'usage_limit' } } }),
+            stopped('signed-out-alone', work), stopped('signed-out-pool', { profileId: 'work', groupId: 'studio' }),
+            // One Session of another account, two whose account isn't named, the Agent's own sign-in, and another person's Session stay by themselves.
+            stopped('signed-out-other', { profileId: 'other', groupId: null }), stopped('signed-out-lent', { profileId: null, groupId: null }),
+            stopped('signed-out-lent-too', { profileId: null, groupId: null }),
+            stopped('signed-out-own', null), stopped('signed-out-guest', work, { ownerAccountId: 'other-account' }),
+        ];
+        storage.setState({
+            // The Sessions nobody opened: Home's list is all the Inbox has of them.
+            sessions: {},
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries(sessions.map(session => [session.id, buildSessionListRenderableFromSession(session)])) },
+            ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+        });
+        const publish = async (id: string, turn: string, latestTurnStatus: 'in_progress' | 'completed' | 'failed', offset: number,
+            failureReason?: Parameters<typeof signedOut>[1]) => {
+            const state = storage.getState();
+            const renderable = state.sessionListRowsByServerId[serverId][id];
+            const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable, sessionEncryption: null, updateSeq: renderable.seq + 1,
+                updateCreatedAt: at + offset, updateBody: { latestTurnId: turn, latestTurnStatus, latestTurnStatusObservedAt: at + offset,
+                    lastRuntimeIssue: latestTurnStatus === 'failed' ? signedOut(work, failureReason) : null } });
+            await act(async () => state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: id, patch }]));
+        };
+        const standings = () => model?.sharedCauses.map(cause => Object.fromEntries(cause.affected.map(row => [row.address.id, row.standing])));
+        const listed = () => model?.items.flatMap(item => item.focus.kind === 'session' ? [item.focus.id] : []) ?? [];
+        const screen = await renderModel();
+        try {
+            expect(model?.sharedCauses).toMatchObject([{ kind: 'account', serverId, serviceId, profileId: 'work', affected: [{ groupId: null }, { groupId: 'studio' }] }]);
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            await vi.waitFor(() => expect(listed()).toEqual(expect.arrayContaining(['limited', 'signed-out-other', 'signed-out-lent', 'signed-out-lent-too', 'signed-out-own'])));
+            expect(listed()).not.toContain('signed-out-alone');
+            expect(listed()).not.toContain('signed-out-pool');
+            expect(await readInbox()).toMatchObject({ ok: true, result: { items: expect.arrayContaining([
+                expect.objectContaining({ type: 'update', focus: { kind: 'session', serverId, id: 'signed-out-alone' } }),
+                expect.objectContaining({ type: 'update', focus: { kind: 'session', serverId, id: 'signed-out-pool' } }),
+                expect.objectContaining({ type: 'update', focus: { kind: 'session', serverId, id: 'signed-out-other' } }),
+            ]) } });
+
+            await publish('signed-out-alone', 'went-on', 'in_progress', 10);
+            expect(standings()).toEqual([{ 'signed-out-alone': 'resumed', 'signed-out-pool': 'waiting' }]);
+            // Signed out again is one more failed turn of the same account.
+            await publish('signed-out-alone', 'went-on', 'failed', 11);
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            await publish('signed-out-alone', 'again', 'completed', 12);
+            await publish('signed-out-pool', 'pool-again', 'in_progress', 13);
+            expect(model?.sharedCauses).toEqual([]);
+
+            // An account whose sign-in ran out may be renewed by its computer: it needs the person once its Home says so.
+            const accountStatus = (status: 'connected' | 'needs_reauth') => act(async () => storage.setState(state => ({ profile: { ...state.profile,
+                connectedAccountsV4: [{ ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' }, status,
+                    authenticationModeId: 'oauth', configurationReady: true, configurationRevision: null, revisionSemantics: 'revisioned',
+                    credentialRevision: 'csr_aaaaaaaaaaaaaaaaaaaaaa', scopes: [] }] } })));
+            await accountStatus('connected');
+            await publish('signed-out-alone', 'ran-out', 'failed', 14, 'auth_expired');
+            await publish('signed-out-pool', 'pool-ran-out', 'failed', 15, 'refresh_failed');
+            expect(model?.sharedCauses).toEqual([]);
+            await accountStatus('needs_reauth');
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            // Signed in again, the row stays for the work that hasn't gone on.
+            await accountStatus('connected');
+            expect(standings()).toEqual([{ 'signed-out-alone': 'waiting', 'signed-out-pool': 'waiting' }]);
+            // What a person stopped isn't waiting for the sign-in, and nothing of it is left once the other has gone on.
+            const patchRow = (patch: Partial<ReturnType<typeof buildSessionListRenderableFromSession>>) => act(async () =>
+                storage.getState().applyServerScopedSessionListRowPatches(serverId, [{ sessionId: 'signed-out-alone', patch }]));
+            await patchRow({ active: false });
+            await patchRow({ workerQuestionHandling: { answersWorkerQuestions: false, explicitlyStopped: true } });
+            expect(standings()).toEqual([{ 'signed-out-pool': 'waiting' }]);
+            await publish('signed-out-pool', 'pool-renewed', 'in_progress', 17);
+            expect(model?.sharedCauses).toEqual([]);
+        } finally { await screen.unmount(); }
     });
 
     it('keeps a list-only lead title current and private without reading transcript bodies on unrelated arrivals', async () => {
@@ -1417,6 +1778,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         attentionConflict = false;
         accountSignInRows = [];
         accountSignInListQueries.length = 0;
+        friendRequestRefusal = undefined;
         advertiseSignInChangeFeed = false;
         refuseAccountSignInList = false;
         listRuns.mockReset();
@@ -1427,6 +1789,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         reviewReadBoundary.request.mockReset().mockResolvedValue(null);
         artifactStore = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
         noticeReadRefusalId = undefined;
+        writeWorkflowFailureState = undefined;
         executionRunBoundary.list.mockReset().mockResolvedValue({ runs: [] });
         executionRunBoundary.get.mockReset();
         executionRunBoundary.follows.mockReset().mockResolvedValue({ follows: [] });
@@ -1492,6 +1855,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                     ...(advertiseSignInChangeFeed ? { signInsChangeFeed: { enabled: true } } : {}),
                 } },
             });
+            if (path.startsWith('/v1/friends/') && friendRequestRefusal) return friendRequestRefusal.clone();
             if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
@@ -1540,6 +1904,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v3/automations/runs') return (await automationBoundary.request(url, init)) ?? null;
             if (automationBoundary.definition && (path === '/v3/automations/query' || path === '/v3/automations/automation-1')) return (await automationBoundary.definition(path, init)) ?? null;
             if (path === '/v3/automations/runs/workflow-storage') {
+                const operation = JSON.parse(String(init?.body)) as FailureSeenRequest & { operation?: string };
+                if (operation.operation === 'read_state.set' && writeWorkflowFailureState) {
+                    const { runId, revision, failedAt } = operation;
+                    return writeWorkflowFailureState({ runId, revision, failedAt });
+                }
                 const body = JSON.parse(String(init?.body)) as { request: Record<string, unknown> };
                 const result = await listRuns({ filter: body.request });
                 return Response.json({ runs: result.runs, nextCursor: result.nextCursor,
@@ -1667,6 +2036,122 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await screen.update(view(true));
             await vi.waitFor(() => expect(readCount(false)).toBe(1));
         } finally { await screen.unmount(); }
+    });
+
+    it('reads Project Overview attention once while shown, keeps questions on a Run failure, and retries that source', async () => {
+        const { useProjectSinceYouWereHere } = await import('@/components/projects/overview/sinceYouWereHere/useProjectSinceYouWereHere');
+        const { InboxWorkProjectionBoundary } = await import('./useInboxWorkProjection');
+        const { applyProjectAccountRowsFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+        const serverId = appliedSnapshot().serverId;
+        const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        applyProjectAccountRowsFixture(storage, { workspaceRefs: [workspaceRef] });
+        const now = Date.now();
+        const sessions = ['/repo', '/other'].map((path, i) => createSessionFixture({
+            id: `project-request-${i}`, serverId, encryptionMode: 'plain', active: true,
+            ownerAccountId: 'account-a', createdAt: now, updatedAt: now, activeAt: now,
+            metadata: { path, machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: now,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
+            agentState: { controlledByUser: false,
+                requests: { [`permission-${i}`]: { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: now } } },
+        }));
+        // Newer than the question, but only the question waits for the person's answer.
+        const stuck = createSessionFixture({
+            id: 'project-stuck', serverId, encryptionMode: 'plain', active: true,
+            ownerAccountId: 'account-a', createdAt: now + 1, updatedAt: now + 1, activeAt: now + 1,
+            metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' }, pendingBlockedCount: 1,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }),
+        });
+        // A Workflow step's Session fails with its Run, which reports it: one failure, one row.
+        const stepOrigin = { kind: 'run_step' as const, runId: 'latest-failure' };
+        const laterStepOrigin = { kind: 'run_step' as const, runId: 'older-failure' };
+        const failedOrigins = [undefined, stepOrigin, laterStepOrigin];
+        const failedAt = [now, now - 11_000, now - 25_000];
+        const [failed, failedStep, laterStepFailure] = failedOrigins.map((origin, i) => createSessionFixture({
+            id: `project-failed-${i}`, serverId, encryptionMode: 'plain', active: true, ...(origin ? { origin } : {}),
+            ownerAccountId: 'account-a', createdAt: now, updatedAt: now, activeAt: now,
+            metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
+            latestTurnId: `failed-turn-${i}`, latestTurnStatus: 'failed', latestTurnStatusObservedAt: failedAt[i]!,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        }));
+        const listed = [stuck, ...sessions, failed!, failedStep!, laterStepFailure!];
+        for (const session of listed) pendingCensusSessions.set(session.id, session);
+        storage.setState({
+            ordinarySessionListMembershipByServerId: { [serverId]: listed.map(({ id }) => id) },
+            sessionListRowsByServerId: { [serverId]: Object.fromEntries(listed.map(session => [session.id,
+                buildSessionListRenderableFromSession({ ...session, agentState: null })])) },
+        });
+        const run = (id: string, finishedAt: string) => createWorkflowRunSummaryFixture({
+            id, ownerAccountId: 'account-a', origin: { kind: 'direct', originSessionId: sessions[0]!.id },
+            state: 'failed', attentionRequired: true, failureUnseen: true, finishedAt,
+        });
+        const fails = createDeferred<WorkflowRunListPage>();
+        const isFullAttention = ({ filter }: { filter?: Record<string, unknown> }) =>
+            filter?.attention === 'required' && filter.projection !== 'membership';
+        const readCount = () => listRuns.mock.calls.filter(([request]) => isFullAttention(request)).length;
+        const openFailureAt = new Date(now - 20_000).toISOString();
+        const successfulPage = page([run('older-failure', new Date(now - 30_000).toISOString()),
+            run('latest-failure', new Date(now - 10_000).toISOString()),
+            // A step failed and the Run stays open for a retry: it has no end, yet it didn't work.
+            { ...run('open-failure', openFailureAt), state: 'interrupted' as const, finishedAt: null, interruptedFailureAt: openFailureAt }]);
+        listRuns.mockImplementation(async request => {
+            if (isFullAttention(request)) return readCount() === 1 ? fails.promise : successfulPage;
+            return { ...page([]), ...(request.filter?.projection === 'membership' ? { projection: 'membership' as const } : {}) };
+        });
+        let result: ReturnType<typeof useProjectSinceYouWereHere> | undefined;
+        function Project({ enabled }: Readonly<{ enabled: boolean }>) {
+            result = useProjectSinceYouWereHere({ workspaceRef, enabled });
+            return null;
+        }
+        const view = (enabled: boolean) => <InboxWorkProjectionBoundary enabled={enabled}>
+            <Project enabled={enabled} />
+        </InboxWorkProjectionBoundary>;
+        const screen = await renderScreen(view(false));
+        try {
+            expect(result).toMatchObject({ loading: false, needsYou: [], didntWork: [], failedSources: [] });
+            expect(listRuns).toHaveBeenCalledTimes(0);
+            expect(pendingCensusBatches).toEqual([]);
+            await screen.update(view(true));
+            await vi.waitFor(() => expect(result?.needsYou[0]).toMatchObject({
+                kind: 'session', entry: { pendingPermissions: [{ id: 'permission-0' }] },
+            }));
+            expect(pendingCensusBatches).toEqual([[sessions[0]!.id]]);
+            // Its pages under "You keep here" come from the same Sessions.
+            expect(sessions.map(({ id }) => result?.belongsToProject({ serverId, sessionId: id }))).toEqual([true, false]);
+            await vi.waitFor(() => expect(readCount()).toBe(1));
+            await act(async () => fails.reject(new Error('Workflow Home unavailable')));
+            await vi.waitFor(() => expect(result?.failedSources).toContain('workflowRuns'));
+            expect(result?.needsYou.map(row => 'kind' in row && row.key)).toEqual([
+                expect.stringContaining('project-request-0'), expect.stringContaining('project-stuck'),
+            ]);
+            await act(async () => result?.retry());
+            await vi.waitFor(() => expect(result?.didntWork).toMatchObject([
+                { kind: 'session', entry: { candidate: { sessionId: 'project-failed-0' } } },
+                { kind: 'workflow_run', runId: 'latest-failure' }, { kind: 'workflow_run', runId: 'open-failure' },
+                { kind: 'session', entry: { candidate: { sessionId: 'project-failed-2' } } },
+                { kind: 'workflow_run', runId: 'older-failure' },
+            ]));
+            expect(result?.failedSources).not.toContain('workflowRuns');
+            expect(readCount()).toBe(2);
+            expect(pendingCensusBatches).toEqual([[sessions[0]!.id]]);
+            await screen.update(view(false));
+            expect(result).toMatchObject({ loading: false, needsYou: [], didntWork: [], failedSources: [] });
+            expect(readCount()).toBe(2);
+            const { ProjectSinceYouWereHereWidgetBody } = await import('@/components/projects/widgets/ProjectSinceYouWereHereWidgetBody');
+            await screen.update(<ProjectSinceYouWereHereWidgetBody target={{ kind: 'project', projectKey: 'anchor', checkout: workspaceRef }} serverId={serverId} testID="since" />);
+            await vi.waitFor(() => expect(screen.findByTestId('since.needsYou')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('since.didntWork')).not.toBeNull());
+            const order = ['inbox.run.latest-failure', 'inbox.run.open-failure'].map(id => screen.findByTestId(id));
+            expect(order.every(Boolean)).toBe(true);
+            // Each of them is done once more from its own row.
+            expect(screen.findByTestId('inbox.run.open-failure.repeat')).not.toBeNull();
+            expect(screen.findByTestId('since.cameBack')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('reads all newly visible Inbox permission details in one Session batch and withdraws on hide', async () => {
@@ -2383,7 +2868,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const noticeFor = (signInId: string) => {
             const content = { v: 1, source: { kind: 'host', topic: 'account_sign_in' } as const, type: 'update',
                 resolved: false, signInId } as const;
-            const header = { ...content, kind: 'account_notice.v1', title: 'New sign-in', status: 'open' } as const;
+            const header = { ...content, kind: 'account_notice.v1', title: 'New sign-in to your Happier account', status: 'open' } as const;
             return createUsageNoticeArtifactFixture({ id: `notice-${signInId}`, header, rawHeader: header, body: JSON.stringify(content) });
         };
         const ownNotice = noticeFor(current.id);
@@ -2420,10 +2905,12 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect({
                 lists: accountSignInListQueries,
                 name: model?.accountSignIns?.names.get(terminal.id),
+                title: model?.items.find(item => item.focus.id === terminalNotice.id)?.title,
                 excerpt: model?.items.find(item => item.focus.id === terminalNotice.id)?.excerpt,
                 detailShowsDescription: screen.getTextContent().includes(description),
                 detailOffersSignOut: screen.findByTestId('inbox.notice.sign-out') !== null,
-            }).toEqual({ lists: ['', ''], name: cli, excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
+            }).toEqual({ lists: ['', ''], name: cli, title: t('settingsAccount.deviceSignIns.newSignIn'),
+                excerpt: description, detailShowsDescription: true, detailOffersSignOut: true }));
 
             await act(async () => { showNotices(ownNotice, terminalNotice, revokedNotice); });
             if (hasFeed) expect(accountSignInListQueries).toEqual(['', '']);
@@ -2644,7 +3131,8 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('snoozes a highlighted notice through the catalog input form and preserves cancellation', async () => {
+    it('snoozes a highlighted notice from Later and preserves cancellation', async () => {
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
         listRuns.mockResolvedValue(page([]));
         const artifact = createAccountNoticeArtifactFixture({ header: { type: 'decision' } });
         seedArtifacts({ [artifact.id]: artifact });
@@ -2655,23 +3143,67 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             const action = createInboxItemTriageActions(row, model!).snooze;
             expect(action).toBeTypeOf('function');
             let pending!: Promise<boolean>;
-            const shownCount = show.mock.calls.length;
             await act(async () => { pending = action!(row); });
-            await vi.waitFor(() => expect(show.mock.calls.length).toBeGreaterThan(shownCount));
-            const shown = show.mock.calls.at(-1)?.[0];
-            const form = shown?.props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-            expect(form).toBeDefined();
-            form.cancel();
+            await act(async () => {
+                const shown = show.mock.calls.at(-1)?.[0] as { onRequestClose?: () => void };
+                shown.onRequestClose?.();
+                Modal.hide(show.mock.results.at(-1)?.value);
+            });
             await expect(pending).resolves.toBe(false);
+            expect(model!.items.find(item => item.source.id === artifact.id)?.remindAt).toBeUndefined();
             await act(async () => { pending = action!(row); });
-            await vi.waitFor(() => expect(show.mock.calls.length).toBeGreaterThan(shownCount + 1));
-            const nextForm = show.mock.calls.at(-1)?.[0].props?.form as import('@/components/plugins/actions/actionInputForm').ActionInputForm;
-            const remindAt = Date.now() + 3_600_000;
-            nextForm.replaceInput({ ...nextForm.getInput(), remindAt });
-            await act(async () => { await nextForm.submit(); });
+            const choices = screen.findAllByType(HappierRadioChoiceList).filter(node => node.props.testIDPrefix === 'later-choices').at(-1)!;
+            await act(async () => { await choices.props.onChange(choices.props.options[0].id); });
             await expect(pending).resolves.toBe(true);
-            expect(model!.items.find(item => item.source.id === artifact.id)).toMatchObject({ remindAt, view: 'updates' });
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.id === artifact.id)).toMatchObject({ remindAt: expect.any(Number), view: 'updates' }));
         } finally { show.mockRestore(); await screen.unmount(); }
+    });
+
+    it('needs a person for a number crossing until read or dismissed and files other Notify me notices under Updates', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const fixture = createAccountNoticeArtifactFixture();
+        const notice = (id: string, type: 'blocked' | 'update', title: string) => {
+            const content = { v: 1, source: { kind: 'host', topic: 'notify_me', actionRequestId: id }, type, resolved: false };
+            const header = { ...content, kind: 'account_notice.v1', title, status: 'open' } as const;
+            return { ...fixture, id, header, rawHeader: header, title, body: JSON.stringify(content) };
+        };
+        const crossing = notice('crossing', 'blocked', 'Orders crossed your limit');
+        const otherCrossing = notice('other-crossing', 'blocked', 'Visits crossed your limit');
+        const recovery = notice('recovery', 'update', 'Orders are back to normal');
+        const ordinary = notice('ordinary', 'update', 'Build finished');
+        seedArtifacts({ crossing, 'other-crossing': otherCrossing, recovery, ordinary });
+        let selectCrossing!: (focus: InboxItemFocus) => void;
+        function NoticeSelection() {
+            const inbox = useInboxModel();
+            const [focus, select] = React.useState<InboxItemFocus | null>(null);
+            selectCrossing = select;
+            useInboxItemNavigation({ items: inbox.items, view: 'needs_you', focus, enabled: true, select,
+                close() {}, open() {}, markOpened: inbox.markItemOpened });
+            return null;
+        }
+        const screen = await renderModel(<KeyboardShortcutProvider handlers={{}}><NoticeSelection /></KeyboardShortcutProvider>);
+        try {
+            const row = (id: string) => model!.items.find(item => item.source.id === id);
+            expect(row(crossing.id)).toMatchObject({ read: false, view: 'needs_you' });
+            expect(row(otherCrossing.id)).toMatchObject({ read: false, view: 'needs_you' });
+            expect(row(recovery.id)).toMatchObject({ read: false, view: 'updates' });
+            expect(row(ordinary.id)).toMatchObject({ read: false, view: 'updates' });
+
+            expect(countInboxNeedsYou(model!)).toBe(2);
+
+            await act(async () => { selectCrossing(row(crossing.id)!.focus); });
+            await vi.waitFor(() => expect(row(crossing.id)).toMatchObject({ read: true, view: 'updates' }));
+            expect(countInboxNeedsYou(model!)).toBe(1);
+            expect(decodePlainArtifactStoredContent(artifactStore.read(crossing.id)!.header))
+                .toMatchObject({ type: 'blocked', status: 'open', readAt: expect.any(Number) });
+
+            const entry = model!.accountNotices.find(item => item.artifact.id === otherCrossing.id)!;
+            await act(async () => { await model!.dismissAccountNotice(entry); });
+            expect(row(otherCrossing.id)).toBeUndefined();
+            expect(countInboxNeedsYou(model!)).toBe(0);
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it.each([['read', 'host'], ['dismiss', 'host'], ['read', 'plugin'], ['dismiss', 'plugin']] as const)(
@@ -3332,6 +3864,88 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await vi.waitFor(() => expect(model?.automationAttentionItems[0]?.title).toBe('Notify me'));
     });
 
+    it('shows an Automation step failure once in Updates while inbox.get keeps both items', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const finishedAt = Date.now();
+        const run = createAutomationRunFixture({ id: 'failed-automation', state: 'failed', finishedAt });
+        automationBoundary.request.mockImplementation(async () => Response.json({ runs: [run], nextCursor: null }));
+        const step = createSessionFixture({ id: 'failed-step', serverId, ownerAccountId: 'account-a',
+            origin: { kind: 'run_step', runId: run.id }, encryptionMode: 'plain', updatedAt: finishedAt - 1,
+            latestTurnId: 'failed-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: finishedAt - 1,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        });
+        storage.setState({
+            sessions: {},
+            sessionListRowsByServerId: { [serverId]: { [step.id]: buildSessionListRenderableFromSession(step) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [step.id] },
+        });
+        await renderModel(null);
+        const updateIds = (items: NonNullable<typeof model>['items']) =>
+            items.filter(item => item.view === 'updates').map(item => item.focus.id).sort();
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([run.id, step.id]));
+        expect(updateIds(model!.items)).toEqual([run.id]);
+        expect(await readInbox()).toMatchObject({ ok: true, result: { status: 'ready', items: expect.arrayContaining([
+            expect.objectContaining({ source: expect.objectContaining({ kind: 'automation_run', id: run.id }) }),
+            expect.objectContaining({ source: expect.objectContaining({ kind: 'session', id: step.id }) }),
+        ]) } });
+    });
+
+    it('keeps a read Automation step out of Updates while its Run is retained', async () => {
+        const { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const { serverId, accountId } = accountLifetime.scope;
+        const finishedAt = Date.now();
+        const run = createWorkflowRunSummaryFixture({ id: 'read-automation', ownerAccountId: accountId,
+            origin: { kind: 'automation', automationId: 'automation-1' }, state: 'failed',
+            finishedAt: new Date(finishedAt).toISOString(), failureUnseen: true, attentionRequired: true });
+        let needsAttention = true;
+        listRuns.mockImplementation(async ({ filter }) => ({
+            ...page(needsAttention && filter?.attention === 'required' ? [run] : []),
+            ...(filter?.projection === 'membership' ? { projection: 'membership' } : {}),
+        }));
+        writeWorkflowFailureState = ({ runId, failedAt }) => {
+            needsAttention = false;
+            return Response.json({ runId, attentionSeenFailureAt: failedAt });
+        };
+        const step = createSessionFixture({ id: 'failed-step', serverId, ownerAccountId: 'account-a',
+            origin: { kind: 'run_step', runId: run.id }, encryptionMode: 'plain', updatedAt: finishedAt - 1,
+            latestTurnId: 'failed-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: finishedAt - 1,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        });
+        storage.setState({
+            sessions: {},
+            sessionListRowsByServerId: { [serverId]: { [step.id]: buildSessionListRenderableFromSession(step) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [step.id] },
+        });
+        const screen = await renderModel(null);
+        const updateIds = (items: NonNullable<typeof model>['items']) =>
+            items.filter(item => item.view === 'updates').map(item => item.focus.id).sort();
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([step.id, run.id]));
+        expect(updateIds(model!.items)).toEqual([run.id]);
+        const request = readWorkflowRunFailureSeenInput(run, accountId)!;
+        await act(async () => {
+            const receipt = await createWorkflowRunDetailActions({ accountLifetime }).markFailureSeen(request);
+            storage.getState().applyWorkflowRunFailureSeenReceipt(accountLifetime.scope, request, receipt);
+        });
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([step.id]));
+        expect.soft(updateIds(model!.items)).toEqual([]);
+
+        // Reopening retains the Run body even though the attention window excludes it.
+        await screen.unmount();
+        const reopened = await renderModel(null);
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([step.id]));
+        expect.soft(updateIds(model!.items)).toEqual([]);
+
+        // A cold reload has no retained Run facts. Keep the step failure visible.
+        await reopened.unmount();
+        await act(async () => storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} }));
+        await renderModel(null);
+        await vi.waitFor(() => expect(updateIds(model!.items)).toEqual([step.id]));
+    });
+
     it('lists a followed Run once from its owner and clears it on settlement despite a retained notice copy', async () => {
         // Historical 0.3 writer output. Current Run attention must not inherit its independent lifetime.
         const content = { v: 1, type: 'update', resolved: false, source: { kind: 'host', topic: 'follow_update' },
@@ -3592,6 +4206,105 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         alert.mockRestore();
     });
 
+    it('offers the same Later choices from H and the question row, then brings the question back through the Inbox writer', async () => {
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { InboxRowMenu } = await import('@/components/inbox/InboxRowMenu');
+        const { HappierRadioChoiceList } = await import('@happier-dev/plugin-ui/presentation');
+        const { useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const now = Date.now();
+        const session = createSessionFixture({ id: 'later-question', serverId, active: true, agentStateVersion: 7,
+            pendingUserActionRequestCount: 1, pendingRequestObservedAt: now,
+            agentState: { requests: { question: { tool: 'AskUserQuestion', kind: 'user_action',
+                arguments: { questions: [{ question: 'Continue?' }] }, createdAt: now,
+                questionV1: SessionQuestionContextV1Schema.parse({ mode: 'continue', assumption: 'Keep working', lasting: false, type: 'blocked' }),
+            } } } });
+        storage.setState({ sessions: { [session.id]: session }, ordinarySessionListMembershipByServerId: { [serverId]: [session.id] },
+            sessionListRowsByServerId: { [serverId]: { [session.id]: createSessionListRenderableSessionFixture({
+                ...session, hasPendingUserActionRequests: true,
+            }) } } });
+        let runCommand: ReturnType<typeof useKeyboardCommand>;
+        const focus: InboxItemFocus = { kind: 'session', id: session.id, serverId };
+        const noop = () => {};
+        function FocusedQuestion() {
+            const inbox = useInboxModel();
+            runCommand = useKeyboardCommand();
+            const row = inbox.items.find(item => item.source.id === session.id);
+            useInboxItemNavigation({
+                enabled: true, items: inbox.items, view: 'needs_you', focus, select: noop, close: noop, open: noop,
+                markOpened: inbox.markItemOpened, triageActions: createInboxItemTriageActions(row, inbox),
+            });
+            return null;
+        }
+        const screen = await renderModel(<AppPaneProvider><KeyboardShortcutProvider handlers={{}}>
+            <FocusedQuestion /><MountedInboxContent view="needs_you" /><MountedInboxContent view="updates" /><ModalProvider />
+        </KeyboardShortcutProvider></AppPaneProvider>);
+        const show = vi.spyOn(Modal, 'show');
+        const alert = vi.spyOn(Modal, 'alert');
+        try {
+            const rowMenu = () => screen.findAllByType(InboxRowMenu).find(node => node.props.testID === `inbox.row_menu.${session.id}`)!;
+            const later = () => rowMenu().props.items.find((item: { id: string }) => item.id === 'attention-reminder');
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.id === session.id)).toMatchObject({ type: 'blocked', view: 'needs_you' }));
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+            expect(later()?.title).toBe(t('sessionsList.reminders.later'));
+            const menuChoices = later().submenu.items;
+            await act(async () => { rowMenu().props.onOpenChange(false); });
+            await act(async () => { expect(runCommand('inbox.item.snooze')).toBe(true); });
+            const picker = show.mock.calls.at(-1)?.[0] as { chrome?: { title?: string }; onRequestClose?: () => void } | undefined;
+            expect(picker?.chrome?.title).toBe(t('sessionsList.reminders.later'));
+            const card = () => screen.findAllByType(HappierRadioChoiceList).find(node => node.props.testIDPrefix === 'later-choices')!;
+            const choices = (items: readonly { id: string; title: string }[]) => items.map(({ id, title }) => ({ id, title }));
+            expect(choices(card().props.options)).toEqual(choices(menuChoices));
+            await act(async () => { picker?.onRequestClose?.(); Modal.hide(show.mock.results.at(-1)?.value); });
+            expect(executed).toEqual([]);
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+
+            attentionConflict = true;
+            await act(async () => { rowMenu().props.onSelect(menuChoices[0].id); });
+            await vi.waitFor(() => expect(alert.mock.calls.at(-1)?.[1]).toContain(presentActionExecutionFailure({
+                ok: false, errorCode: 'session_attention_changed', error: 'session_attention_changed',
+            }).reason));
+            expect(later()?.title).toBe(t('sessionsList.reminders.later'));
+            expect(model!.items.find(item => item.source.id === session.id)?.type).toBe('blocked');
+            attentionConflict = false;
+            await act(async () => { rowMenu().props.onOpenChange(false); });
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+            await act(async () => { rowMenu().props.onSelect(menuChoices[0].id); });
+            await vi.waitFor(() => expect(executed).toHaveLength(2));
+            expect(executed.at(-1)).toMatchObject({ actionId: 'session.attention.set', input: {
+                sessionId: session.id, remindAt: expect.any(Number), expectedAgentStateVersion: 7,
+            } });
+            await vi.waitFor(() => expect(model!.workGroups.flatMap(group => group.items)).toContainEqual(
+                expect.objectContaining({ kind: 'snoozed', session: expect.objectContaining({ id: session.id }) })));
+            expect(model!.items.find(item => item.source.id === session.id)?.view).toBe('updates');
+            expect(screen.findByTestId(`inbox.snoozed.${session.id}`)).not.toBeNull();
+            await act(async () => { rowMenu().props.onOpenChange(true); });
+            expect(later()?.title).toMatch(/^Later · /);
+            const clear = later().submenu.items.at(-1);
+            expect(clear.title).toBe(t('sessionsList.reminders.bringBackNow'));
+            await act(async () => { rowMenu().props.onSelect(clear.id); });
+            await vi.waitFor(() => expect(model!.items.find(item => item.source.id === session.id)).toMatchObject({ type: 'blocked', view: 'needs_you' }));
+            expect(executed.at(-1)).toEqual({ actionId: 'session.attention.set', input: { sessionId: session.id, remindAt: null } });
+
+            vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+            try {
+                await act(async () => { await model!.setReminder(session, Date.now() + 1_000); });
+                expect(screen.findByTestId(`inbox.snoozed.${session.id}`)).not.toBeNull();
+                await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+                expect(model!.items.find(item => item.source.id === session.id)).toMatchObject({ type: 'blocked', view: 'needs_you' });
+                await act(async () => { rowMenu().props.onOpenChange(true); });
+                expect(later()?.title).toMatch(/^Later · /);
+                expect(later().submenu.items.some((choice: { checked?: boolean }) => choice.checked)).toBe(true);
+            } finally { vi.useRealTimers(); }
+        } finally {
+            show.mockRestore();
+            alert.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it.each(['row', 'keyboard'] as const)('settles through the one attention Action and the read-state Action, in that order (%s)', async surface => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;
@@ -3803,6 +4516,57 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         }
     });
 
+    it.each(['accepted', 'refused', 'superseded'] as const)('marks a Workflow failure via Mark all when %s', async outcome => {
+        const failure = createWorkflowRunSummaryFixture({
+            id: 'unread-workflow', ownerAccountId: 'account-a', origin: { kind: 'direct' }, state: 'failed',
+            attentionRequired: true, failureUnseen: true, revision: 3, finishedAt: '2026-01-02T03:04:05.000Z',
+        });
+        let latest = failure;
+        listRuns.mockImplementation(async ({ filter }) => {
+            if (filter?.attention !== 'required') return page([]);
+            return { ...page([latest]), ...(filter.projection === 'membership' ? { projection: 'membership' as const } : {}) };
+        });
+        const pending = createDeferred<Response>();
+        const acknowledge = (input: FailureSeenRequest) => Response.json({
+            runId: input.runId, attentionSeenFailureAt: input.failedAt,
+        });
+        const write = vi.fn((input: FailureSeenRequest) => {
+            if (outcome === 'refused') return Response.json({ error: 'currentness_conflict' }, { status: 409 });
+            if (outcome === 'superseded' && input.revision === failure.revision) return pending.promise;
+            return acknowledge(input);
+        });
+        writeWorkflowFailureState = write;
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        const screen = await renderModel(<MountedInboxContent view="updates" />);
+        const unread = () => model?.items.filter(item => item.view === 'updates' && !item.read);
+        try {
+            await vi.waitFor(() => expect(unread()).toEqual([expect.objectContaining({ focus: expect.objectContaining({ id: failure.id }) })]));
+            await act(async () => { await model!.markItemOpened(unread()![0]); });
+            expect(write).not.toHaveBeenCalled();
+            const markAll = 'inbox.ready.mark_all_read';
+            await screen.pressByTestIdAsync(markAll);
+            const first = { runId: failure.id, revision: failure.revision, failedAt: failure.finishedAt! };
+            await vi.waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith(first));
+            if (outcome === 'refused') {
+                await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
+                expect(unread()).toHaveLength(1);
+                return;
+            }
+            if (outcome === 'superseded') {
+                latest = { ...failure, revision: 4, finishedAt: '2026-01-03T03:04:05.000Z' };
+                await act(async () => storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(latest, null)]));
+                await act(async () => { pending.resolve(acknowledge(first)); });
+                expect(unread()).toHaveLength(1);
+                await screen.pressByTestIdAsync(markAll);
+                await vi.waitFor(() => expect(write).toHaveBeenLastCalledWith({
+                    runId: latest.id, revision: latest.revision, failedAt: latest.finishedAt,
+                }));
+            }
+            await vi.waitFor(() => expect(unread()).toEqual([]));
+            expect(alert).not.toHaveBeenCalled();
+        } finally { alert.mockRestore(); await screen.unmount(); }
+    });
+
     it('lists an authored Wait and counts it in Needs you before and after the Home turns Workflows off', async () => {
         const { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunListStorageFixture } =
             await import('@/dev/testkit/fixtures/workflowRunFixtures');
@@ -3915,6 +4679,112 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         await act(async () => { model?.workflowAttention.retry(); });
         expect(model?.workflowAttention.refreshFailed).toBe(true);
         expect(model?.showCaughtUp).toBe(false);
+    });
+
+    describe('an approved step that failed (S419)', () => {
+        /** The person says yes through the shipped executor, and the Home refuses the effect itself. */
+        async function approveRefusedFriendRequest(requestId: string, sessionId?: string) {
+            const { serverId } = appliedSnapshot();
+            friendRequestRefusal = Response.json({ error: 'provider-required', provider: 'github' }, { status: 400 });
+            const artifactId = await createAgentApprovalRequest({ serverId, actionId: 'friends.add',
+                actionInput: { uid: 'friend-1' }, actionRequestId: requestId, ...(sessionId ? { defaultSessionId: sessionId } : {}) });
+            expect(await decideApprovalAsInbox(serverId, artifactId, 'approve')).toMatchObject({ ok: true, result: { status: 'failed' } });
+            return artifactId;
+        }
+        /** The same failure as another caller's own step would have recorded it. */
+        function storeCopyAskedBy(artifactId: string, id: string, origin: Record<string, unknown>) {
+            const stored = artifactStore.read(artifactId)!;
+            const failed = ApprovalRequestV2Schema.parse(JSON.parse(artifactStore.readPlainBody(artifactId)!));
+            const request = ApprovalRequestV2Schema.parse({ ...failed, executionOriginV1: { ...failed.executionOriginV1, ...origin } });
+            artifactStore.replaceStoredRow(createPlainArtifactHttpFixture({ id, isDecrypted: true, title: request.summary,
+                header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request), headerVersion: 1, bodyVersion: 1,
+                seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt }, 'account-a'));
+        }
+        /** What a reloaded App starts from: no Artifact read yet. */
+        async function reload() {
+            const initial = Object.fromEntries(Object.entries(storage.getInitialState())
+                .filter(([key, value]) => key.startsWith('artifact') && typeof value !== 'function'));
+            await act(async () => storage.setState(initial));
+        }
+        const receipts = () => model!.items.filter(item => item.focus.kind === 'approval');
+        let badge: number | null = null;
+        function Badge() { badge = useInboxArtifactOpenCount(); return null; }
+        const openUpdates = () => renderModel(<><MountedInboxContent view="updates" /><Badge /></>);
+
+        beforeEach(() => listRuns.mockResolvedValue(page([])));
+
+        it('is one Updates row after a fresh load, says why, opens the asking Session and clears with Mark all read', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-in-session', 'run-session');
+            await reload();
+            let screen = await openUpdates();
+
+            await vi.waitFor(() => expect(receipts()).toHaveLength(1));
+            expect(receipts()[0]).toMatchObject({ view: 'updates', read: false, title: 'Request or accept friendship.',
+                focus: { kind: 'approval', id: artifactId } });
+            expect(badge).toBe(1);
+            const row = `inbox.approval.${artifactId}`;
+            await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId(row)!)).toContain(t('friends.bothMustHaveGithub')));
+
+            const push = vi.mocked((await import('expo-router')).router.push);
+            push.mockClear();
+            await screen.pressByTestIdAsync(row);
+            expect(push).toHaveBeenCalledExactlyOnceWith(createActivitySurfaceSessionRoute('run-session', receipts()[0]!.focus.serverId));
+            // The Session keeps the whole card until it is dismissed, so arriving there does not take it away.
+            expect(receipts()).toHaveLength(1);
+
+            await screen.pressByTestIdAsync('inbox.ready.mark_all_read');
+            await vi.waitFor(() => expect(receipts()).toEqual([]));
+            expect(badge).toBe(0);
+            await screen.unmount();
+            await reload();
+            screen = await openUpdates();
+            await vi.waitFor(() => expect(storage.getState().artifacts[artifactId]).toBeDefined());
+            expect(receipts()).toEqual([]);
+            expect(badge).toBe(0);
+        });
+
+        it('opens the request itself and is read by that when no Session asked', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-elsewhere');
+            await reload();
+            const screen = await openUpdates();
+            await vi.waitFor(() => expect(receipts()).toHaveLength(1));
+            const { focus } = receipts()[0]!;
+            const push = vi.mocked((await import('expo-router')).router.push);
+            push.mockClear();
+            await screen.pressByTestIdAsync(`inbox.approval.${artifactId}`);
+            expect(push).toHaveBeenCalledExactlyOnceWith(resolveInboxItemPageRoute(focus));
+            await vi.waitFor(() => expect(receipts()).toEqual([]));
+        });
+
+        it('says that the step failed when no reason was recorded', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-in-session', 'run-session');
+            const failed = ApprovalRequestV2Schema.parse(JSON.parse(artifactStore.readPlainBody(artifactId)!));
+            const unexplained = ApprovalRequestV2Schema.parse({ ...failed,
+                execution: { executedAtMs: failed.updatedAtMs, ok: false, errorCode: 'action_failed', error: 'action_failed' } });
+            const stored = artifactStore.read(artifactId)!;
+            artifactStore.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'unexplained', isDecrypted: true, title: unexplained.summary,
+                header: buildApprovalRequestArtifactHeaderV1(unexplained), body: JSON.stringify(unexplained), headerVersion: 1, bodyVersion: 1,
+                seq: stored.seq, createdAt: stored.createdAt, updatedAt: stored.updatedAt }, 'account-a'));
+            await reload();
+            const screen = await openUpdates();
+            await vi.waitFor(() => expect(screen.getTextContent(screen.findByTestId('inbox.approval.unexplained')!)).toContain(t('approvals.status.failed')));
+        });
+
+        it('leaves a failed step to the Automation or Workflow Run that asked', async () => {
+            const artifactId = await approveRefusedFriendRequest('asked-in-session', 'run-session');
+            storeCopyAskedBy(artifactId, 'asked-by-automation', { runId: 'automation-run-1', caller: { kind: 'automationRun',
+                runId: 'automation-run-1', automationId: 'automation-1', cause: { kind: 'manual', invokedAt: 1 } } });
+            storeCopyAskedBy(artifactId, 'asked-by-workflow', { runId: 'workflow-run-1', caller: { kind: 'workflowRun',
+                runId: 'workflow-run-1', authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } });
+            await reload();
+            await openUpdates();
+            await vi.waitFor(() => expect(storage.getState().artifacts['asked-by-workflow']?.body).toBeDefined());
+            expect(receipts().map(item => item.focus.id)).toEqual([artifactId]);
+            expect(badge).toBe(1);
+            // Its body is dropped again when nothing shows it: the row must not come back with it.
+            await act(async () => storage.getState().evictArtifactContent(['asked-by-workflow']));
+            expect(receipts().map(item => item.focus.id)).toEqual([artifactId]);
+        });
     });
 
     it('snoozes with remindAt and clears it with null through the same Action', async () => {

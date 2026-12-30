@@ -301,6 +301,10 @@ export async function installPypiWheelAsset(params: Readonly<{
   onProgress?: AgentInstallProgressCallback;
 }>): Promise<InstalledPypiWheelAsset> {
   params.signal?.throwIfAborted();
+  const { compatibilityProbe, probeExecutable } = params;
+  if (compatibilityProbe && !probeExecutable) {
+    throw new PypiWheelAssetError('compatibility_probe_failed', '[pypi-wheel-asset] compatibility probe failed: No compatibility probe runner is available');
+  }
   const resolved = await resolvePypiWheelAsset({
     signal: params.signal,
     distribution: params.distribution,
@@ -351,24 +355,22 @@ export async function installPypiWheelAsset(params: Readonly<{
     }
 
     let probeResult: InstalledPypiWheelAssetMetadata['compatibilityProbe'] = { id: null, ok: true };
-    if (params.compatibilityProbe) {
-      const probe = params.probeExecutable
-        ? await params.probeExecutable({
-          signal: params.signal,
-          executablePath,
-          probeId: params.compatibilityProbe,
-          distribution: resolved.distribution,
-          version: resolved.version,
-        })
-        : { ok: false as const, errorMessage: 'No compatibility probe runner is available' };
+    if (compatibilityProbe && probeExecutable) {
+      const probe = await probeExecutable({
+        signal: params.signal,
+        executablePath,
+        probeId: compatibilityProbe,
+        distribution: resolved.distribution,
+        version: resolved.version,
+      });
       params.signal?.throwIfAborted();
       probeResult = {
-        id: params.compatibilityProbe,
+        id: compatibilityProbe,
         ok: probe.ok,
         ...(!probe.ok && probe.errorMessage ? { errorMessage: probe.errorMessage } : {}),
       };
       if (!probe.ok) {
-        throw new PypiWheelAssetError('compatibility_probe_failed', `[pypi-wheel-asset] compatibility probe failed: ${probe.errorMessage ?? params.compatibilityProbe}`);
+        throw new PypiWheelAssetError('compatibility_probe_failed', `[pypi-wheel-asset] compatibility probe failed: ${probe.errorMessage ?? compatibilityProbe}`);
       }
     }
 

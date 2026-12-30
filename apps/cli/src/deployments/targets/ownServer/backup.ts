@@ -33,7 +33,7 @@ export async function executeOwnServerBackupOperationForHost(
     const destinations = 'destinations' in operands ? operands.destinations : undefined;
     const restoreTargets = destinations?.map(({ environmentId: _environmentId, ...target }) => target);
     const common = { environmentId: request.input.environmentId, configuration: operands.configuration,
-        access: native.access, signal: native.signal, execute: native.executeBackup };
+        destinationRef: operands.configuration.destinationRef, access: native.access, signal: native.signal, execute: native.executeBackup };
     switch (request.actionId) {
         case DEPLOYMENT_BACKUP_TEST_ACTION_ID_V1: return testDeploymentBackupDestinationV1({ ...common, operationId });
         case 'deployments.backups.run': {

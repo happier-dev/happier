@@ -13,7 +13,7 @@ import type {
   TeamCredentialResourceCatalogEntryV1,
   TeamCredentialRouteV1,
 } from '@happier-dev/protocol/teams';
-import { TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
+import { computeTeamCredentialSourceMemberKeyV1, TeamCredentialDirectMaterialPayloadV1Schema } from '@happier-dev/protocol/teams/credentials/directMaterialV1';
 
 import { observeCurrentConnectedServiceMaterializationPhase as observePhase } from '@/daemon/connectedServices/materialize/materializationPhase';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -33,7 +33,11 @@ import { readProviderLaunchCredentialRedactionValues } from '@/providers/spawn/r
 import { resolveProviderCredentialPlaintextAsync } from '@/providers/spawn/credentials';
 import { IrohNativeOperationError, MACHINE_HTTP_LOCAL_CAPABILITY_HEADER } from '@happier-dev/iroh-native/node';
 import { readMachinesUnreachableCode } from '@/daemon/peer/iroh/machineCarrier';
-import { readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { ProviderModelDescriptorV1Schema, type ProviderModelDescriptorV1 } from '@happier-dev/protocol/models/descriptor';
+import { formatReasoningEffortTierLabel, isProviderThinkingSwitchValue, PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortOption } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import type { SessionTeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { PROVIDER_REQUEST_ROUTING_FORMATS_V1 } from '@happier-dev/protocol/providers/requestRoutingV1';
+import { mergeProviderCatalogV1 } from '@happier-dev/protocol/providers/catalog/merge';
 import {
   encodeProviderBrokerModelIdHeaders,
   PROVIDER_BROKER_RUNNABLE_EFFORTS_HEADER,
@@ -57,6 +61,7 @@ import {
 import { SessionTeamCredentialBindingRejectedError } from '@/api/session/sessionCreationInitialAccess';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
 import { readTeamCredentialLaunchReadinessRefusal } from '@/session/services/sessionTeamCredentialReadiness';
+import { readSessionTeamCredentialApplications } from '@/session/services/sessionTeamCredentialProviderCatalog';
 
 import type { ProviderBrokerMachineCarrierTunnel as BrokerTunnel } from '@/daemon/peer/iroh/providerBrokerMachineCarrierTunnelOpen';
 import { assertSessionTeamCredentialNativeModel, materializeSessionTeamCredentialNativeBinding, type SessionTeamCredentialNativeOpen } from './sessionTeamCredentialNativeBinding';
@@ -112,6 +117,23 @@ type ProviderTeamDirectOpen = NonNullable<
 export type SessionTeamCredentialDirectOpen = (
   input: Parameters<ProviderTeamDirectOpen>[0] & Readonly<{ consumer: ProviderBrokerRuntimeConsumerV1 }>,
 ) => ReturnType<ProviderTeamDirectOpen>;
+
+type TeamDirectProviderRuntimeBinding = Extract<TeamCredentialDirectMaterialPayloadV1['material'],
+  { kind: 'provider_api_key' }>['runtimeBinding'];
+
+/** Use the sealed connection for matching and for the address that receives the key. */
+function findTeamDirectProviderEndpoint(
+  runtimeBinding: TeamDirectProviderRuntimeBinding,
+  application: TeamCredentialProviderApplicationQueryV1,
+): TeamDirectProviderRuntimeBinding['endpoints'][number] | undefined {
+  const { provider } = runtimeBinding;
+  return runtimeBinding.endpoints.find(endpoint => matchesTeamCredentialProviderApplicationV1(application, {
+    agentTargetKey: application.agentTargetKey,
+    endpointTemplateId: endpoint.endpointTemplateId,
+    protocol: endpoint.protocol,
+    ...(provider ? { implementationIdentity: provider.identity } : { kind: 'custom_direct' as const }),
+  }));
+}
 
 /** One automatic route decision for presentation and fresh launch admission.
  * Home supplies effective allowance; the exact worker supplies compatibility.
@@ -364,21 +386,23 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
       try {
         const endpointPromise = readEndpoint(wave.signal).then(
           url => ({ ok: true as const, url }),
-          (error: unknown) => { wave.abort(error); return { ok: false as const, error }; },
+          (error: unknown) => { wave.abort(error); return { ok: false as const }; },
         );
         const exposurePromise = observePhase('broker_consumer_endpoint_expose', () =>
           exposeEndpoint({ endpointUrl: localOrigin, signal: wave.signal })).then(
           value => ({ ok: true as const, value }),
-          (error: unknown) => { wave.abort(error); return { ok: false as const, error }; },
+          (error: unknown) => {
+            wave.abort(new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint', {
+              failureCause: { ...projectActionFailureCauseV1(error), phase: SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 },
+            }));
+            return { ok: false as const };
+          },
         );
         const [endpointResult, exposureResult] = await Promise.all([endpointPromise, exposurePromise]);
         if (exposureResult.ok) exposure = exposureResult.value;
-        if (!endpointResult.ok) throw endpointResult.error;
-        if (!exposureResult.ok) {
+        if (!endpointResult.ok || !exposureResult.ok) {
           input.signal.throwIfAborted();
-          // This computer failed here, not the one that shares the model: the step says so whatever the error's own cause is.
-          throw new SessionTeamCredentialLaunchUnavailableError('provider_endpoint_unavailable', 'consumer_endpoint', {
-            failureCause: { ...projectActionFailureCauseV1(exposureResult.error), phase: SHARED_MODEL_OWN_ENDPOINT_PHASE_V1 } });
+          throw wave.signal.reason;
         }
         controllerEndpointUrl = endpointResult.url;
       } finally {
@@ -519,23 +543,6 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   }
 }
 
-type TeamDirectProviderRuntimeBinding = Extract<TeamCredentialDirectMaterialPayloadV1['material'],
-  { kind: 'provider_api_key' }>['runtimeBinding'];
-
-/** Use the sealed connection for matching and for the address that receives the key. */
-export function findTeamDirectProviderEndpoint(
-  runtimeBinding: TeamDirectProviderRuntimeBinding,
-  application: TeamCredentialProviderApplicationQueryV1,
-): TeamDirectProviderRuntimeBinding['endpoints'][number] | undefined {
-  const { provider } = runtimeBinding;
-  return runtimeBinding.endpoints.find(endpoint => matchesTeamCredentialProviderApplicationV1(application, {
-    agentTargetKey: application.agentTargetKey,
-    endpointTemplateId: endpoint.endpointTemplateId,
-    protocol: endpoint.protocol,
-    ...(provider ? { implementationIdentity: provider.identity } : { kind: 'custom_direct' as const }),
-  }));
-}
-
 /**
  * Opens the one Session-lived worker side of a Team credential broker binding.
  * Home remains the selection/currentness owner, the machine carrier owns the
@@ -558,6 +565,8 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
   beginBrokerRequest?: SessionTeamCredentialProviderBindingOpenDependencies['beginBrokerRequest'];
   exposeEndpoint?: ExposeManagedProviderConsumerEndpoint;
   openTeamDirect?: SessionTeamCredentialDirectOpen;
+  /** Material released by Home for this scoped Session's admitted pick. */
+  lentDirectMaterial?: TeamCredentialDirectMaterialPayloadV1;
   openVendorNative?: SessionTeamCredentialNativeOpen;
 }>): Promise<SessionTeamCredentialProviderBinding | null> {
   if (input.binding.slot.kind !== 'provider_model' || input.binding.resourceId === null) return null;
@@ -588,10 +597,58 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     }
     return await materializeSessionTeamCredentialNativeBinding({ ...input, consumer, row, binding: input.binding, opened });
   }
+  const selection = input.binding.providerModelSelection;
+  const allowedProtocols = selection?.directAdmission?.allowedProtocols;
+  const admittedEffort = selection?.directAdmission?.reasoningEffort;
+  if (input.binding.deliveryMode === 'direct' && input.lentDirectMaterial) {
+    const { material, sourceMember, sourceVersion } = input.lentDirectMaterial;
+    if (material.kind !== 'provider_api_key') throw new Error('team_credential_direct_material_invalid');
+    const { readSealedDirectProviderSourceFacts } = await import('@/providers/modelManagement/directProviderConnectionSourceCatalog');
+    const source = readSealedDirectProviderSourceFacts(material, input.lease.registry.contributes);
+    const applications = readSessionTeamCredentialApplications(input);
+    const exact = input.binding.providerModelSelection?.application;
+    const match = applications.map(query => {
+      if ((allowedProtocols && !allowedProtocols.includes(query.protocol))
+        || (exact && !matchesTeamCredentialProviderApplicationV1(query, exact))) return null;
+      const endpoint = findTeamDirectProviderEndpoint(material.runtimeBinding, exact ?? query);
+      return endpoint ? { endpoint, application: { ...query, endpointTemplateId: endpoint.endpointTemplateId } } : null;
+    }).find(match => match !== null);
+    const template = match && source?.facts.endpointTemplates.find(template => template.id === match.endpoint.endpointTemplateId);
+    if (!match || !template || !source) throw directEndpointUnavailable();
+    const { catalog } = source.facts;
+    const knownModel = mergeProviderCatalogV1({
+      staticModels: 'staticModels' in catalog ? catalog.staticModels : [],
+      manualModels: material.runtimeBinding.custom?.manualModels ?? [],
+      probeState: { snapshot: null, staleProbeModels: [] },
+    }).rows.find(row => row.descriptor.id === input.modelId)?.descriptor;
+    const usesOpenRouterReasoning = source.facts.endpointTemplates.some(endpoint =>
+      endpoint.requestRouting?.format === PROVIDER_REQUEST_ROUTING_FORMATS_V1.openRouter);
+    const descriptor = await assertTeamCredentialModelAdmission({
+      lease: input.lease, agentId: input.agentId, signal: input.signal,
+      model: {
+        application: match.application,
+        descriptor: projectDirectTeamCredentialModel(knownModel ?? { id: input.modelId, name: input.modelId },
+          selection, usesOpenRouterReasoning),
+        sourceFacts: { endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities,
+          modelIdPattern: template.modelIdPattern }, credential: source.facts.credential,
+          compatibilityOverrides: source.facts.compatibilityOverrides },
+        availability: 'available', deliveryMode: 'direct',
+        direct: { sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember), sourceVersion },
+      },
+    });
+    return await materializeDirectTeamCredentialBinding({
+      ...input, materializationScopeId, resourceId: input.binding.resourceId,
+      resourceRevision: input.binding.expectedResourceRevision,
+      descriptor, sourceRevision: sourceVersion, sharedEndpoint: match.endpoint, credentialValue: material.value,
+      ...(admittedEffort ? { reasoningEffortAtAdmission: admittedEffort.value } : {}),
+    });
+  }
   const application = input.binding.deliveryMode === 'direct' ? input.binding.providerModelSelection?.application : undefined;
   const rows = await input.readCatalog(input.signal, application);
   const row = rows.find((candidate) => (
-    candidate.selection.resourceId === input.binding.resourceId
+    (!allowedProtocols || allowedProtocols.includes(candidate.application.protocol))
+    && (!application || matchesTeamCredentialProviderApplicationV1(application, candidate.application))
+    && candidate.selection.resourceId === input.binding.resourceId
     && candidate.selection.deliveryMode === input.binding.deliveryMode
     && candidate.selection.agentTargetKey === input.agentTargetKey
     && candidate.selection.modelId === input.modelId
@@ -603,7 +660,7 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       throw new Error('team_credential_direct_material_not_current');
     }
     const descriptor = await assertTeamCredentialModelAdmission({ lease: input.lease, agentId: input.agentId,
-      model: { ...row, deliveryMode: 'direct' }, signal: input.signal });
+      model: { ...row, descriptor: projectDirectTeamCredentialModel(row.descriptor, selection), deliveryMode: 'direct' }, signal: input.signal });
     if (!input.openTeamDirect) throw new Error('team_credential_direct_material_unavailable');
     const direct = row.direct;
     let openedDirectPayload: unknown;
@@ -634,72 +691,12 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
       throw new Error('team_credential_direct_material_invalid');
     }
     const sharedEndpoint = findTeamDirectProviderEndpoint(privatePayload.data.material.runtimeBinding, row.application);
-    if (!sharedEndpoint) {
-      throw new Error('team_credential_provider_selection_changed');
-    }
-    const { credentialTransport, ...endpoint } = sharedEndpoint;
-
-    input.signal.throwIfAborted();
-
-    const bindingKey = `team_resource:${row.selection.resourceId}:revision:${row.selection.expectedResourceRevision}:route:direct`;
-    const prepared = prepareLeasedAgentProviderBinding({
-      lease: input.lease,
-      agentId: input.agentId,
-      input: { v: 1, agentTargetKey: row.selection.agentTargetKey, bindingKey },
-    });
-    const materialization = await materializeLeasedAgentProviderBinding({
-      lease: input.lease,
-      agentId: input.agentId,
-      binding: {
-        v: 1,
-        agentTargetKey: row.selection.agentTargetKey,
-        selection: { bindingKey, model: descriptor },
-        contributionKey: null,
-        endpoint,
-        runtimeCredentialTransport: credentialTransport,
-        compatibilityFingerprint: row.sourceRevision,
-      },
-      prepared,
-      credential: {
-        kind: 'apiKey',
-        transport: credentialTransport,
-        value: resolved.credential.value,
-      },
-    });
-    const composed = await composeProviderBindingMaterialization({
-      materialization,
-      materializationBaseDir: join(input.materializationBaseDir, 'team-direct'),
-      nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),
-      sessionId: materializationScopeId,
-    });
-    const retainedCleanup = composed.takeCleanupOwnership();
-    let closed = false;
-    return Object.freeze({
-      providerBinding: {
-        source: {
-          kind: 'team_resource',
-          resourceId: row.selection.resourceId,
-          resourceRevision: row.selection.expectedResourceRevision,
-        },
-        model: descriptor,
-        upstream: {
-          protocol: endpoint.protocol,
-          normalizedUrl: endpoint.normalizedUrl,
-          credential: 'apiKey',
-        },
-        materialization: composed.launchMaterialization,
-      },
-      environmentOverlay: composed.providerEnvironmentOverlay,
-      ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
-      additionalRedactionValues: Object.freeze([
-        ...readProviderLaunchCredentialRedactionValues(resolved.credential.value, credentialTransport),
-        ...composed.additionalRedactionValues,
-      ]),
-      async cleanup() {
-        if (closed) return;
-        closed = true;
-        retainedCleanup?.();
-      },
+    if (!sharedEndpoint) throw directEndpointUnavailable();
+    return await materializeDirectTeamCredentialBinding({
+      ...input, materializationScopeId, resourceId: row.selection.resourceId,
+      resourceRevision: row.selection.expectedResourceRevision,
+      descriptor, sourceRevision: row.sourceRevision, sharedEndpoint, credentialValue: resolved.credential.value,
+      ...(admittedEffort ? { reasoningEffortAtAdmission: admittedEffort.value } : {}),
     });
   }
 
@@ -729,5 +726,125 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     openTunnel: input.openTunnel,
     ...(input.beginBrokerRequest ? { beginBrokerRequest: input.beginBrokerRequest } : {}),
     ...(input.exposeEndpoint ? { exposeEndpoint: input.exposeEndpoint } : {}),
+  });
+}
+
+/** Translate Home's decision to native model options, without selecting another effort. */
+function projectDirectTeamCredentialModel(
+  model: ProviderModelDescriptorV1,
+  selection: SessionTeamCredentialProviderModelSelectionV1 | undefined,
+  usesOpenRouterReasoning = false,
+) {
+  const reasoning = selection?.reasoning;
+  const admitted = selection?.directAdmission?.reasoningEffort;
+  if (!admitted && reasoning === undefined) return ProviderModelDescriptorV1Schema.parse(model);
+  const declared = readProviderReasoningEffortOption(model) ?? reasoning?.option;
+  const option = admitted ? {
+    id: PROVIDER_REASONING_EFFORT_OPTION_ID, name: declared?.name ?? 'Thinking', type: 'select',
+    currentValue: admitted.value,
+    options: admitted.allowedValues.map(value => declared?.options?.find(choice => choice.value === value)
+      ?? { value, name: formatReasoningEffortTierLabel(value) }),
+  } : reasoning?.option;
+  const thinkingControl = admitted && isProviderThinkingSwitchValue(admitted.value)
+    ? usesOpenRouterReasoning ? 'reasoning-enabled' : model.thinkingControl
+    : reasoning?.thinkingControl ?? model.thinkingControl;
+  return ProviderModelDescriptorV1Schema.parse({
+    ...model, thinkingControl,
+    capabilities: { ...model.capabilities, reasoningControls: option ? 'supported' : 'unsupported' },
+    modelOptions: [
+      ...model.modelOptions?.filter(option => option.id !== PROVIDER_REASONING_EFFORT_OPTION_ID) ?? [],
+      ...(option ? [option] : []),
+    ],
+  });
+}
+
+function directEndpointUnavailable() {
+  return new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements', undefined,
+    'The shared provider has no endpoint this agent can use.');
+}
+
+async function materializeDirectTeamCredentialBinding(input: Readonly<{
+  lease: PluginRuntimeRegistryLease;
+  agentId: string;
+  agentTargetKey: string;
+  materializationBaseDir: string;
+  signal: AbortSignal;
+  materializationScopeId: string;
+  resourceId: string;
+  resourceRevision: number;
+  descriptor: TeamCredentialProviderModelCatalogEntryV1['descriptor'];
+  sourceRevision: string;
+  sharedEndpoint: TeamDirectProviderRuntimeBinding['endpoints'][number];
+  credentialValue: string;
+  reasoningEffortAtAdmission?: string;
+}>): Promise<SessionTeamCredentialProviderBinding> {
+  if (input.reasoningEffortAtAdmission !== undefined
+    && readProviderReasoningEffortOption(input.descriptor)?.currentValue !== input.reasoningEffortAtAdmission) {
+    throw new SessionTeamCredentialLaunchUnavailableError('provider_incompatible_with_agent', 'agent_requirements');
+  }
+  const { credentialTransport, ...endpoint } = input.sharedEndpoint;
+
+  input.signal.throwIfAborted();
+
+  const bindingKey = `team_resource:${input.resourceId}:revision:${input.resourceRevision}:route:direct`;
+  const prepared = prepareLeasedAgentProviderBinding({
+    lease: input.lease,
+    agentId: input.agentId,
+    input: { v: 1, agentTargetKey: input.agentTargetKey, bindingKey },
+  });
+  const materialization = await materializeLeasedAgentProviderBinding({
+    lease: input.lease,
+    agentId: input.agentId,
+    binding: {
+      v: 1,
+      agentTargetKey: input.agentTargetKey,
+      selection: { bindingKey, model: input.descriptor },
+      contributionKey: null,
+      endpoint,
+      runtimeCredentialTransport: credentialTransport,
+      compatibilityFingerprint: input.sourceRevision,
+    },
+    prepared,
+    credential: {
+      kind: 'apiKey',
+      transport: credentialTransport,
+      value: input.credentialValue,
+    },
+  });
+  const composed = await composeProviderBindingMaterialization({
+    materialization,
+    materializationBaseDir: join(input.materializationBaseDir, 'team-direct'),
+    nativeHome: readLeasedAgentProviderNativeHome({ lease: input.lease, agentId: input.agentId }),
+    sessionId: input.materializationScopeId,
+  });
+  const retainedCleanup = composed.takeCleanupOwnership();
+  let closed = false;
+  return Object.freeze({
+    providerBinding: {
+      source: {
+        kind: 'team_resource',
+        resourceId: input.resourceId,
+        resourceRevision: input.resourceRevision,
+        ...(input.reasoningEffortAtAdmission !== undefined ? { reasoningEffortAtAdmission: input.reasoningEffortAtAdmission } : {}),
+      },
+      model: input.descriptor,
+      upstream: {
+        protocol: endpoint.protocol,
+        normalizedUrl: endpoint.normalizedUrl,
+        credential: 'apiKey',
+      },
+      materialization: composed.launchMaterialization,
+    },
+    environmentOverlay: composed.providerEnvironmentOverlay,
+    ...(composed.memberNativeConfig ? { memberNativeConfig: composed.memberNativeConfig } : {}),
+    additionalRedactionValues: Object.freeze([
+      ...readProviderLaunchCredentialRedactionValues(input.credentialValue, credentialTransport),
+      ...composed.additionalRedactionValues,
+    ]),
+    async cleanup() {
+      if (closed) return;
+      closed = true;
+      retainedCleanup?.();
+    },
   });
 }

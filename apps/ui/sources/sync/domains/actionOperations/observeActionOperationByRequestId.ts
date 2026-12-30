@@ -1,8 +1,8 @@
 import type { ActionOperationListV2Request, ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { MACHINE_RPC_UNREACHABLE_ERROR_CODE, RPC_ERROR_CODES, readRpcErrorCode } from '@happier-dev/protocol/rpc/errors';
-import { getActionOperation, listActionOperations, listRequesterActionOperations } from '@/sync/ops/actionOperations';
+import { getActionOperation, getRequesterActionOperation, listActionOperations, listRequesterActionOperations } from '@/sync/ops/actionOperations';
 import { isMachineRequestReachabilityFailure } from '@/sync/domains/machines/reachability/machineReachability';
-import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { readServerUnreachableFetchCode, SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { isMachineStoppedAnsweringError } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcTimeoutError';
 import { subscribeMachineRpcRecovery } from '@/sync/runtime/orchestration/serverScopedRpc/subscribeMachineRpcRecovery';
 import { subscribeActionOperation } from './subscribeActionOperationByRequestId';
@@ -15,6 +15,8 @@ type OperationObservation = Readonly<{
     signal?: AbortSignal;
     /** Present owner progress while this same observer joins the terminal result. */
     onUpdate?: (operation: ActionOperationSnapshotV1) => void;
+    /** Return early when the owner records the fact needed by a continuation. */
+    stopAt?: (operation: ActionOperationSnapshotV1) => boolean;
     /** A typed owner read refusal, distinct from a recoverable connection loss. */
     onUnavailable?: (errorCode: string) => void;
 }>;
@@ -26,6 +28,8 @@ type RequestObservation = Readonly<{
     requesterScopedLookup?: true;
     /** Keep following an issued request after its exact lookup returns no operation. */
     waitForPublication?: boolean;
+    /** A domain may publish its own request change when the controller cannot push to this Account. */
+    subscribeToPublication?: (wake: () => void) => () => void;
     operationId?: never;
     actionId?: never;
 }>;
@@ -39,6 +43,7 @@ export function observeActionOperation(input: OperationObservation & (
     RequestObservation
     | Readonly<{ operationId: string; actionId: string; requestIdentity?: never }>
 )): Promise<ActionOperationSnapshotV1 | null> {
+    const requesterScopedLookup = input.requestIdentity && input.requesterScopedLookup;
     return new Promise(resolve => {
         let finished = false;
         let reading = false;
@@ -53,7 +58,7 @@ export function observeActionOperation(input: OperationObservation & (
             : operation.operationId === input.operationId && operation.actionId === input.actionId)
             && operation.scope.accountId === input.accountId
             && operation.scope.machineId === input.machineId;
-        const finish = (operation: ActionOperationSnapshotV1 | null) => {
+        const finish = (operation: ActionOperationSnapshotV1 | null, snapshotComplete = true) => {
             if (finished) return;
             finished = true;
             releases.splice(0).forEach(release => release());
@@ -61,22 +66,22 @@ export function observeActionOperation(input: OperationObservation & (
             // The finite owner may answer before its push reaches this client.
             // Publish that same complete result before a continuation consumes it.
             if (operation) actionOperationStore.mergeSnapshots({ serverId: input.serverId,
-                snapshots: [operation], snapshotComplete: true });
+                snapshots: [operation], ...(snapshotComplete ? { snapshotComplete } : {}) });
             resolve(operation);
         };
         const read = async () => {
             if (finished) return;
             // Full reconciled records settle even failures without a result.
             // List summaries still need the owner read, including at the same revision.
-            if (retained && retainedComplete && isActionOperationTerminal(retained.state)) {
-                finish(retained);
+            if (retained && (isActionOperationTerminal(retained.state) ? retainedComplete : input.stopAt?.(retained))) {
+                finish(retained, retainedComplete);
                 return;
             }
             if (reading) { changedWhileReading = true; return; }
             reading = true;
             try {
                 if (!retained && input.requestIdentity) {
-                    const page = await (input.requesterScopedLookup
+                    const page = await (requesterScopedLookup
                         ? listRequesterActionOperations({ ...input, requestIdentity: input.requestIdentity, signal: readController.signal })
                         : listActionOperations({ ...input, signal: readController.signal, request: { requestIdentity: input.requestIdentity } }));
                     if (finished) return;
@@ -84,6 +89,10 @@ export function observeActionOperation(input: OperationObservation & (
                     retained ??= page.items.find(matches) ?? null;
                     if (retained) input.onUpdate?.(retained);
                     if (finished) return;
+                    if (retained && !isActionOperationTerminal(retained.state) && input.stopAt?.(retained)) {
+                        finish(retained, retainedComplete);
+                        return;
+                    }
                     // A missing operation leaves the outcome unknown. Discovery-only callers can present recovery now.
                     if (!retained && (page.items.length > 0 || input.waitForPublication === false)) {
                         finish(null);
@@ -94,8 +103,10 @@ export function observeActionOperation(input: OperationObservation & (
                 const operationId = selected?.operationId ?? input.operationId;
                 if (!operationId) return; // Publication or reconnect wakes this same observer; absence is not failure.
                 activeWaitOperationId = operationId;
-                const read = await getActionOperation({ ...input, signal: readController.signal,
-                    operationId, waitForTerminal: true });
+                const sinceRevision = input.stopAt && selected && !isActionOperationTerminal(selected.state) ? selected.revision : undefined;
+                const read = await (requesterScopedLookup
+                    ? getRequesterActionOperation({ ...input, signal: readController.signal, operationId, sinceRevision })
+                    : getActionOperation({ ...input, signal: readController.signal, operationId, sinceRevision, waitForTerminal: true }));
                 if (finished) return;
                 if (read.kind === 'not_found') {
                     if (retained?.operationId !== selected?.operationId || retained?.revision !== selected?.revision) {
@@ -106,7 +117,7 @@ export function observeActionOperation(input: OperationObservation & (
                         machineId: input.machineId, operationId,
                         actionId: input.requestIdentity ? input.requestIdentity.actionId : input.actionId,
                         expectedRevision: selected?.revision });
-                    if (!input.requestIdentity) { finish(null); return; }
+                    if (!input.requestIdentity || input.waitForPublication === false) { finish(null); return; }
                     retained = null;
                     retainedComplete = false;
                     return;
@@ -114,13 +125,19 @@ export function observeActionOperation(input: OperationObservation & (
                 if (!matches(read.operation) || read.operation.operationId !== operationId) { finish(null); return; }
                 if (read.operation.revision < (retained?.revision ?? 0)) { changedWhileReading = true; return; }
                 input.onUpdate?.(read.operation);
+                if (input.stopAt && !isActionOperationTerminal(read.operation.state) && !input.stopAt(read.operation)) {
+                    retained = read.operation;
+                    retainedComplete = true;
+                    changedWhileReading = true;
+                    return;
+                }
                 finish(read.operation);
             } catch (error) {
                 if (finished) return;
                 const code = readRpcErrorCode(error);
                 // The existing connection owner supplies the wake; never replay the effect or start a timer.
                 if (!isMachineRequestReachabilityFailure(error) && !isMachineStoppedAnsweringError(error)
-                    && !readServerUnreachableFetchCode(error)
+                    && !readServerUnreachableFetchCode(error) && code !== SERVER_UNREACHABLE_ERROR_CODE
                     && code !== MACHINE_RPC_UNREACHABLE_ERROR_CODE && code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE
                     && code !== RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE) {
                     if (code) input.onUnavailable?.(code);
@@ -143,14 +160,20 @@ export function observeActionOperation(input: OperationObservation & (
                 retained = operation;
                 retainedComplete = complete;
                 input.onUpdate?.(operation);
-                if (reading && activeWaitOperationId === operation.operationId
-                    && !(complete && isActionOperationTerminal(operation.state))) return;
+                // Keep a terminal summary as a wake even if the outstanding owner read loses its reply.
+                if (reading && activeWaitOperationId === operation.operationId && !isActionOperationTerminal(operation.state)) return;
                 void read();
             } });
         // Subscription immediately publishes a retained result when one exists.
         if (finished) { releaseObservation(); return; }
         releases.push(releaseObservation);
-        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, () => { void read(); }));
-        if (!reading && !finished) void read();
+        const wake = () => { void read(); };
+        releases.push(subscribeMachineRpcRecovery({ ...input, expectedAccountId: input.accountId }, wake));
+        const releasePublication = input.requestIdentity && input.subscribeToPublication?.(wake);
+        if (releasePublication) {
+            if (finished) releasePublication();
+            else releases.push(releasePublication);
+        }
+        if (!reading && !finished) wake();
     });
 }

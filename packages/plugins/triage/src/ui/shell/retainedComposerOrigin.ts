@@ -51,6 +51,13 @@ export function useTriageRetainedComposerOriginV1(input: Readonly<{
         setRetained({ entryRef: launchedEntryRef, composer: launchedComposer ?? null });
     }, [launchedComposer, launchedEntryRef]);
 
+    React.useEffect(() => {
+        if (launchedEntryRef !== undefined || retained === null) return;
+        if (selectedEntryRef === null || !sameTriageEntryRefV1(retained.entryRef, selectedEntryRef)) {
+            setRetained(null);
+        }
+    }, [launchedEntryRef, retained, selectedEntryRef]);
+
     return React.useMemo(() => {
         if (selectedEntryRef === null) return null;
         // The live launch wins for its own entry in its own commit — including

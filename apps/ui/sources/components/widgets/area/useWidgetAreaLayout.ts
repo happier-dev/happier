@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useDestinationPresentation } from '@/components/appShell/workspace/destinationInstanceContext';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { WidgetAreaReadFailureDetailsV1Schema, projectWidgetAreaReadExceptionV1 } from '@happier-dev/protocol/widgets';
 import { buildWidgetAreaActionInputV1, type PluginUiWidgetAreaOperationV1, type PluginUiWidgetAreaResultV1 } from '@happier-dev/protocol/plugins/ui';
@@ -313,36 +314,41 @@ export function useWidgetAreaLayout<C extends WidgetSurfaceContext>(port: Widget
 
     // The native Host API keeps its identity through Machine readiness changes. Re-observe its
     // area on settlement/re-admission, including a settled outage that does not advance revision.
+    const presented = useDestinationPresentation();
     const previousReadiness = React.useRef({ pending: hostPending, revision: hostRevision });
     React.useEffect(() => {
+        if (!presented) return;
         const previous = previousReadiness.current;
         previousReadiness.current = { pending: hostPending, revision: hostRevision };
         const shown = displayed.current;
         if (previous.pending === hostPending && previous.revision === hostRevision
-            && shown.status === 'ready' && shown.context === context && shown.isCurrent()
-            && readAdmittedWidgetAreaLayout(port.surface, context, port.accountLifetime ?? captureActiveServerAccountScopeLifetime(), port.presets)) return;
+            && shown.status === 'ready' && shown.context === context) {
+            // The Artifact effect refreshes a stale admission when the pane returns.
+            if (!shown.isCurrent()
+                || readAdmittedWidgetAreaLayout(port.surface, context, port.accountLifetime ?? captureActiveServerAccountScopeLifetime(), port.presets)) return;
+        }
         const controller = new AbortController();
         void read(controller.signal);
         return () => controller.abort();
-    }, [context, hostPending, hostRevision, port, read]);
+    }, [context, hostPending, hostRevision, port, presented, read]);
 
     React.useEffect(() => {
         const serverId = port.surface?.serverId ?? lifetime?.scope.serverId;
-        if (!serverId) return;
+        if (!presented || !serverId) return;
         return subscribeHomeAccountChange(event => {
             if (event.source === 'connected' && areServerProfileIdentifiersEquivalent(event.serverId, serverId)) void read();
         }, { serverIds: [serverId], reconnect: 'refresh' });
-    }, [lifetime, port.surface?.serverId, read]);
+    }, [lifetime, port.surface?.serverId, presented, read]);
 
     React.useEffect(() => {
-        if (!artifactId) return;
+        if (!presented || !artifactId) return;
         const admitted = displayed.current;
         if (admitted.status === 'ready' && admitted.isCurrent()) return;
         const controller = new AbortController();
         // Canonical Artifact publication reaches both ends of an Action-driven transfer.
         void read(controller.signal);
         return () => controller.abort();
-    }, [artifactId, artifact, read]);
+    }, [artifactId, artifact, presented, read]);
 
     const reload = React.useCallback(async () => {
         if (!mounted.current || binding.current.port !== port || binding.current.context !== context) return;

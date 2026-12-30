@@ -200,14 +200,20 @@ export async function crawlSite(
     const failed = (failureCode: string) => ({ state: 'failed' as const, failureCode,
         pages: [...pages.values()], discovery: null, sitemapStatus: 'inconclusive' as const, truncated, robots: robotsResult(), llms, links });
     async function discoverSitemap() {
-        let sitemapStatus: DocumentStatus = 'absent';
+        let sitemapStatus: DocumentStatus | 'limited' = 'absent';
+        const stopAtLimit = () => {
+            truncated = true;
+            if (sitemapStatus !== 'inconclusive') sitemapStatus = 'limited';
+        };
         const sitemapUrls = new Map<string, number>();
         const sitemapPages = new Set<string>();
         const sitemapPageLimit = Math.min(MAX_SITEMAP_PAGES, site.sitemapPageLimit ?? MAX_SITEMAP_PAGES);
         let sitemapFiles = 0;
+        let sitemapRequestsExhausted = false;
         const takeSitemapRequest = () => {
             if (sitemapFiles === MAX_SITEMAP_FILES) {
-                truncated = true;
+                sitemapRequestsExhausted = true;
+                stopAtLimit();
                 return false;
             }
             sitemapFiles++;
@@ -220,8 +226,7 @@ export async function crawlSite(
                 return;
             }
             if (depth > MAX_SITEMAP_DEPTH || sitemapUrls.size === MAX_SITEMAP_FILES) {
-                truncated = true;
-                sitemapStatus = 'inconclusive';
+                stopAtLimit();
                 return;
             }
             sitemapUrls.set(url.href, depth);
@@ -230,8 +235,9 @@ export async function crawlSite(
             const url = httpUrl(address, base.href);
             if (url) queueSitemap(url, 0);
         }
-        sitemapDiscovery: for (const [address, depth] of sitemapUrls) {
+        for (const [address, depth] of sitemapUrls) {
             const document = await readDocument(new URL(address), 'xml', mayFetch, { takeRequest: takeSitemapRequest });
+            if (sitemapRequestsExhausted) break;
             if (document.status !== 'present') {
                 if (document.status === 'inconclusive') sitemapStatus = 'inconclusive';
                 continue;
@@ -243,15 +249,14 @@ export async function crawlSite(
                     if (nested) queueSitemap(nested, depth + 1);
                 }
             } else if (xml('urlset').length) {
-                if (sitemapStatus !== 'inconclusive') sitemapStatus = 'present';
+                if (sitemapStatus === 'absent') sitemapStatus = 'present';
                 for (const entry of xml('urlset > url > loc')) {
                     const target = httpUrl(xml(entry).text().trim(), document.url.href);
                     if (!target || target.origin !== base.origin || sitemapPages.has(target.href)) continue;
                     if (!mayFetch(target)) { truncated = true; continue; }
                     if (sitemapPages.size === sitemapPageLimit) {
-                        truncated = true;
-                        sitemapStatus = 'inconclusive';
-                        break sitemapDiscovery;
+                        stopAtLimit();
+                        break;
                     }
                     sitemapPages.add(target.href);
                 }

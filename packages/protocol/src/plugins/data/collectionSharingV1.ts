@@ -19,11 +19,13 @@ export const PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 = {
   grants: '/v1/plugins/data/sharing/grants', census: '/v1/plugins/data/sharing/census',
   owed: '/v1/plugins/data/sharing/envelope-census/owed',
   setGrant: '/v1/plugins/data/sharing/set-grant', revokeGrant: '/v1/plugins/data/sharing/revoke-grant',
+  revokeTeamGrants: '/v1/plugins/data/sharing/revoke-team-grants',
   commitKeys: '/v1/plugins/data/sharing/commit-keys', get: '/v1/plugins/data/sharing/get',
   put: '/v1/plugins/data/sharing/put', sharedWithMe: '/v1/plugins/data/sharing/shared-with-me',
 } as const;
 const identity = () => ({ pluginId: asProtocolZod(PluginIdSchema), collectionId: asProtocolZod(PluginContributionLocalIdSchema) });
-const address = () => ({ ...identity(), ownerAccountId: z.string().check(z.minLength(1)), rowId: PluginCollectionRowIdV1Schema });
+const ownerAddress = () => ({ ...identity(), ownerAccountId: z.string().check(z.minLength(1)) });
+const address = () => ({ ...ownerAddress(), rowId: PluginCollectionRowIdV1Schema });
 export const PluginCollectionSharingAddressV1Schema = lazyZodSchema(() => z.strictObject(address()));
 export type PluginCollectionSharingAddressV1 = z.infer<typeof PluginCollectionSharingAddressV1Schema>;
 export const PluginCollectionSharingPromotionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -39,6 +41,10 @@ export const PluginCollectionSharingSetGrantRequestV1Schema = lazyZodSchema(() =
 export type PluginCollectionSharingSetGrantRequestV1 = z.infer<typeof PluginCollectionSharingSetGrantRequestV1Schema>;
 export const PluginCollectionSharingRevokeGrantRequestV1Schema = lazyZodSchema(() => z.strictObject({ ...address(), principal: PrincipalRefV1Schema }));
 export type PluginCollectionSharingRevokeGrantRequestV1 = z.infer<typeof PluginCollectionSharingRevokeGrantRequestV1Schema>;
+export const PluginCollectionSharingRevokeTeamGrantsRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  ...ownerAddress(), rowIds: z.array(PluginCollectionRowIdV1Schema),
+}));
+export type PluginCollectionSharingRevokeTeamGrantsRequestV1 = z.infer<typeof PluginCollectionSharingRevokeTeamGrantsRequestV1Schema>;
 export const PluginCollectionSharingCensusRequestV1Schema = lazyZodSchema(() => z.strictObject({ ...address(), principal: z.optional(PrincipalRefV1Schema) }));
 export type PluginCollectionSharingCensusRequestV1 = z.infer<typeof PluginCollectionSharingCensusRequestV1Schema>;
 export const PluginCollectionSharingCensusResponseV1Schema = lazyZodSchema(() => z.strictObject({ ...address(),
@@ -60,6 +66,11 @@ export const PluginCollectionSharingGrantsResponseV1Schema = lazyZodSchema(() =>
 }));
 export type PluginCollectionSharingGrantsResponseV1 = z.infer<typeof PluginCollectionSharingGrantsResponseV1Schema>;
 export const PluginCollectionSharingMutationResponseV1Schema = lazyZodSchema(() => z.strictObject({ changed: z.boolean() }));
+/** A first encrypted grant includes the row revision committed with its promotion. */
+export const PluginCollectionSharingSetGrantResponseV1Schema = lazyZodSchema(() => z.strictObject({
+  changed: z.boolean(),
+  revision: z.optional(PluginCollectionRevisionV1Schema),
+}));
 export const PluginCollectionSharingCommitKeysRequestV1Schema = lazyZodSchema(() => z.strictObject({ ...address(), ...ResourceRecipientKeyEnvelopeCommitInputV1Schema.shape }));
 export type PluginCollectionSharingCommitKeysRequestV1 = z.infer<typeof PluginCollectionSharingCommitKeysRequestV1Schema>;
 export const PluginCollectionSharingCommitKeysResponseV1Schema = ResourceRecipientKeyEnvelopeCommitResponseV1Schema;

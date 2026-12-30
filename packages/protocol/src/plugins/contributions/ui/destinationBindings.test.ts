@@ -941,3 +941,28 @@ describe('Registry-derived inline role vocabulary', () => {
     ) !== null)).toBe(true);
   });
 });
+
+it('admits a normal App Details tab on web and native phones', () => {
+  const binding = normalizePluginUiDestinationBindingV1({
+    pluginId: 'acme.review', destinationId: 'discussion-task-details', rendererId: 'native',
+    container: 'detailsTab', target: { kind: 'app' }, instancePolicy: 'multiple',
+  });
+  expect(binding).toMatchObject({ container: 'detailsTab', targetKind: 'app', instancePolicy: 'multiple' });
+  if (!binding) throw new Error('Missing App Details binding');
+  for (const platform of ['web', 'ios', 'android'] as const) {
+    expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({
+      binding, platform, formFactor: 'phone',
+    })).toBe(true);
+  }
+});
+
+it('opens an App Details file viewer only with its file', () => {
+  const binding = normalizePluginUiDestinationBindingV1({
+    pluginId: 'acme.review', destinationId: 'file-viewer', rendererId: 'native',
+    container: 'detailsTab', target: { kind: 'app' }, instancePolicy: 'singleton',
+  });
+  if (!binding) throw new Error('Missing App file viewer binding');
+  const mounted = { binding, platform: 'web', formFactor: 'tablet' } as const;
+  expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1(mounted)).toBe(false);
+  expect(surfaceRegistry.isPluginUiDestinationBindingAdmittedAtRuntimeV1({ ...mounted, hostPurpose: 'openableContentViewer' })).toBe(true);
+});

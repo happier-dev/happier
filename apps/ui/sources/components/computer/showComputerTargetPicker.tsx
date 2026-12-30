@@ -79,13 +79,12 @@ export function computerTargetPickerChrome(params: Readonly<{ agentName: string;
     };
 }
 
-export type PickerModalProps = CustomModalInjectedProps & Pick<ComputerTargetPickerInput, 'preferredTargetKind'> & Readonly<{
+export type PickerModalProps = CustomModalInjectedProps & Pick<ComputerTargetPickerInput, 'preferredTargetKind' | 'currentShare'> & Readonly<{
     scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     agentName: string;
     agentless?: boolean;
     machineName: string;
-    currentTargetKey: string | null;
     access?: ComputerAccessV1;
     maxAccess?: ComputerAccessV1;
     /** The agent's suggestion while approving its `computer.target.select` (W15 `requestedTarget`). */
@@ -151,7 +150,7 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
             sharing={picker.sharing}
             noticeCode={picker.noticeCode}
             noticeFailure={picker.noticeFailure}
-            canStopSharing={props.currentTargetKey !== null}
+            canStopSharing={props.currentShare !== undefined}
             onShare={picker.share}
             onStopSharing={picker.stopSharing}
             onCancel={props.onClose}
@@ -169,13 +168,13 @@ export function ComputerTargetPickerModal(props: PickerModalProps): React.ReactE
             suggestedKey={picker.suggestedKey}
             preferredTargetKind={props.preferredTargetKind}
             density={props.density}
-            currentKey={props.currentTargetKey}
+            currentKey={picker.currentTargetKey}
             ownDesktop={ownDesktop}
         />
     );
 }
 
-export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'preferredTargetKind'> & Readonly<{
+export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'preferredTargetKind' | 'currentShare'> & Readonly<{
     scope: ComputerScope;
     accountLifetime?: ServerAccountScopeLifetime | null;
     commandBridge?: React.ComponentType<ModalCommandBridgeProps>;
@@ -185,7 +184,6 @@ export type ComputerTargetPickerRequest = Pick<ComputerTargetPickerInput, 'prefe
     machineName: string;
     /** "For “<session>” in <project>." */
     purpose?: string | null;
-    currentTargetKey?: string | null;
     access?: ComputerAccessV1;
     maxAccess?: ComputerAccessV1;
     refusalCode?: string;
@@ -204,7 +202,7 @@ export function computerTargetPickerProps(params: ComputerTargetPickerRequest): 
         agentName: params.agentName,
         ...(params.agentless ? { agentless: true } : {}),
         machineName: params.machineName,
-        currentTargetKey: params.currentTargetKey ?? null,
+        currentShare: params.currentShare,
         access: params.access,
         maxAccess: params.maxAccess,
         preferredTargetKind: params.preferredTargetKind,

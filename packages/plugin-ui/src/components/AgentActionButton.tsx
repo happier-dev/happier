@@ -2,9 +2,10 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { HappierChevron } from '../presentation/collection/DisclosureChevron.js';
-import { Button, PluginUiButtonFillContext } from './Button.js';
+import { HappierSpinner } from '../presentation/feedback/Spinner.js';
+import { Button, PluginUiBusyLabelContext, PluginUiButtonFillContext } from './Button.js';
 import { Row } from './Layout.js';
-import { Menu, type MenuGroup } from './Overlay.js';
+import { Menu, type MenuGroup, type MenuItem } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
 /**
@@ -22,13 +23,19 @@ export type AgentActionButtonProps = Readonly<{
   actionName?: string;
   /** Why "Start now" cannot run this action (it names no task); the row stays, disabled, with this reason. */
   startUnavailableReason?: string;
+  /** The caller's refusal to launch in either mode. */
+  launchDisabledReason?: string | undefined;
   /** The action's configured launch mode, used by the main press. */
   launchMode: AgentActionLaunchMode;
   /** One launch, in the mode the person chose: the main press passes `launchMode`, the chevron the other one. */
   onLaunch(mode: AgentActionLaunchMode): void;
+  /** Optional main press when the menu still needs explicit launch choices. */
+  onPress?: () => void;
   /** Opens this action's record where it is edited. Without it the chevron offers no Edit row. */
   onEdit?: () => void;
-  /** Where else the same action can go (a few recent Sessions), drawn after the launch choices. */
+  /** Where else this same action can go (a running Session), as rows right after its two launches. */
+  destinations?: readonly MenuItem[];
+  /** Other work the menu also offers, each group parted from this action's own choices. */
   groups?: readonly MenuGroup[];
   onSelectDestination?: (id: string) => void;
   /** Draw the groups' headings (default); a lone destination row can say what it does itself. */
@@ -37,8 +44,8 @@ export type AgentActionButtonProps = Readonly<{
   onMenuOpenChange?: (open: boolean) => void;
   disabled?: boolean;
   /**
-   * The launch is not ready yet (its actions are still loading): the face shows the button's quiet ring and reads busy
-   * to assistive technology, and neither press runs until it settles, so the control never looks dead.
+   * The launch is not ready yet (its actions are still loading): the face keeps its words and reads busy to assistive
+   * technology, the caret shows the spinner, and neither press runs until it settles, so the control never looks dead.
    */
   pending?: boolean;
   /** A phone's band: the main face gives up width first and ends in "…". */
@@ -53,7 +60,7 @@ const EDIT_ID = 'agent-action:edit';
 
 /**
  * The one agent-action control: a split button whose face launches in the action's own mode and whose chevron offers
- * "Start now", "Add instructions…" and "Edit action…", then any destinations the caller adds. Triage, Deployments,
+ * "Start now", "Add instructions…", the caller's other destinations and, parted from them, "Edit action…". Triage, Deployments,
  * Workflow Runs, Projects and plugins draw this one control rather than their own split, so the words, the order and
  * the two launch modes cannot drift between features. It decides nothing about the launch itself: the caller's
  * owner resolves prompt, Profile, placement and checkout for the mode it is handed.
@@ -78,29 +85,34 @@ export function AgentActionButton(
     '{action} options',
     { action: props.actionName ?? props.title },
   );
-  const items = [
+  const launchRefusal = props.launchDisabledReason === undefined ? {} : { disabled: true, disabledReason: props.launchDisabledReason };
+  const items: readonly MenuItem[] = [
     {
       id: START_ID,
+      icon: 'run',
       label: text('happier.plugin-ui.agentAction.startNow', 'Start now'),
       ...(props.startUnavailableReason === undefined
         ? {}
         : { disabled: true, subtitle: props.startUnavailableReason }),
+      ...launchRefusal,
     },
     {
       id: REVIEW_ID,
+      icon: 'edit',
+      ...launchRefusal,
       label: text(
         'happier.plugin-ui.agentAction.addInstructions',
         'Add instructions…',
       ),
     },
+    ...(props.destinations ?? []),
+  ];
+  const editLabel = text('happier.plugin-ui.agentAction.edit', 'Edit action…');
+  const groups: readonly MenuGroup[] = [
     ...(props.onEdit === undefined
       ? []
-      : [
-          {
-            id: EDIT_ID,
-            label: text('happier.plugin-ui.agentAction.edit', 'Edit action…'),
-          },
-        ]),
+      : [{ id: EDIT_ID, accessibilityLabel: editLabel, showLabel: false, items: [{ id: EDIT_ID, icon: 'settings' as const, label: editLabel }] }]),
+    ...(props.groups ?? []),
   ];
   const select = (id: string) => {
     setMenuOpen(false);
@@ -109,7 +121,9 @@ export function AgentActionButton(
     else if (id === EDIT_ID) props.onEdit?.();
     else props.onSelectDestination?.(id);
   };
+  const ink = face === 'primary' ? theme.colors.onAccent : theme.colors.text;
   const mainFace = (
+    <PluginUiBusyLabelContext.Provider value={props.pending === true}>
       <Button
         {...(props.titleKey === undefined ? {} : { titleKey: props.titleKey })}
         title={props.title}
@@ -117,12 +131,12 @@ export function AgentActionButton(
         size="small"
         joinedEdge="end"
         {...(props.compact === true ? { singleLine: true } : {})}
-        disabled={props.disabled === true}
+        disabled={props.disabled === true || props.launchDisabledReason !== undefined}
+        disabledReason={props.launchDisabledReason}
         busy={props.pending === true}
-        onPress={() => {
-          props.onLaunch(props.launchMode);
-        }}
+        onPress={props.onPress ?? (() => props.onLaunch(props.launchMode))}
       />
+    </PluginUiBusyLabelContext.Provider>
   );
   return (
     <Row
@@ -145,18 +159,13 @@ export function AgentActionButton(
         triggerSize="small"
         triggerJoinedEdge="start"
         triggerContent={
-          <HappierChevron
-            direction="down"
-            size={12}
-            color={face === 'primary' ? theme.colors.onAccent : theme.colors.text}
-          />
+          props.pending === true ? <HappierSpinner size={12} color={ink} /> : <HappierChevron direction="down" size={12} color={ink} />
         }
-        disabled={props.disabled === true || props.pending === true}
-        sheet={{ title: optionsLabel }}
+        disabled={props.disabled === true}
+        triggerBusy={props.pending === true && props.launchDisabledReason === undefined}
+        sheet={{ title: props.actionName ?? props.title }}
         items={items}
-        {...(props.groups === undefined || props.groups.length === 0
-          ? {}
-          : { groups: props.groups, showGroupLabels: props.showGroupLabels ?? true })}
+        {...(groups.length === 0 ? {} : { groups, showGroupLabels: props.showGroupLabels ?? true })}
         onSelect={select}
       />
     </Row>

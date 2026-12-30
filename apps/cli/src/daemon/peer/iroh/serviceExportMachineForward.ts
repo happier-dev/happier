@@ -150,11 +150,13 @@ export function createServiceExportMachineForward(input: Readonly<{
             if (decoded.frame.kind === 'abort') {
               // Retire the child before a second terminal frame can change the diagnosis.
               sessions.delete(decoded.substreamId);
-              destinationFailed = decoded.frame.reasonCode === 'tcp_connect_failed';
-              // Existing sibling traffic cannot prove a subsequent destination dial recovered.
-              for (const entry of sessions.values()) entry.recoveryEligible = false;
-              const failure = new MachineCarrierError(decoded.frame.reasonCode, 'The service connection failed.');
-              notifyObserver(() => request.onFailure?.(failure));
+              if (decoded.frame.reasonCode === 'tcp_connect_failed') {
+                destinationFailed = true;
+                // Existing sibling traffic cannot prove a subsequent destination dial recovered.
+                for (const entry of sessions.values()) entry.recoveryEligible = false;
+                const failure = new MachineCarrierError(decoded.frame.reasonCode, 'The service connection failed.');
+                notifyObserver(() => request.onFailure?.(failure));
+              }
             }
             const accepted = await active.session.acceptFrame(decoded.frame);
             if (accepted.ok && destinationFailed && active.recoveryEligible && !disposing && !signal.aborted

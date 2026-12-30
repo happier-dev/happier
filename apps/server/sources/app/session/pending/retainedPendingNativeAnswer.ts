@@ -3,6 +3,7 @@ import { isStoredContentKindAllowedForSessionByStoragePolicy } from '@happier-de
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { supportsMachineSessionInputAdmissionProtocolVersion } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import type { SessionInputMachineTargetV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import {
     PENDING_NATIVE_ANSWER_DAEMON_VERSION, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PENDING_NATIVE_ANSWER_UNSUPPORTED,
@@ -16,7 +17,9 @@ import { resolveSessionAccountChangePublications } from '@/app/session/changeTra
 import {
     readCurrentCommittedSessionInputMachineTargetForSessionInTx, readStoredSessionMachineBinding, sameMachineTarget,
 } from '@/app/session/messages/sessionInputAdmission';
-import { afterTx, type Tx } from '@/storage/inTx';
+import { readRemainingNativeRequestCountsInTx } from '@/app/session/personal/pendingRequestAttention';
+import { isStoredSessionProcessLost } from '@/app/session/turns/parseSessionTurnState';
+import { afterTx, inTx, type Tx } from '@/storage/inTx';
 import { logger } from '@/utils/logging/log';
 import { applyPendingSessionStateChange } from './applyPendingSessionStateChange';
 import { fenceExactCurrentPublisherAuthorityInTx } from './hasExactCurrentPublisherAuthorityInTx';
@@ -36,9 +39,10 @@ async function publishNativeAnswerChangeInTx(tx: Tx, input: Readonly<{
     sessionId: string; changedByAccountId: string; position?: number;
 }>) {
     const state = await applyPendingSessionStateChange({ tx, sessionId: input.sessionId, pendingQueueSeq: input.position });
+    const remainingNativeRequestCountsV1 = await readRemainingNativeRequestCountsInTx(tx, input.sessionId);
     afterTx(tx, () => {
         void emitPendingChanged({
-            ...state, sessionId: input.sessionId, changedByAccountId: input.changedByAccountId,
+            ...state, remainingNativeRequestCountsV1, sessionId: input.sessionId, changedByAccountId: input.changedByAccountId,
             recipientCursors: resolveSessionAccountChangePublications(state.recipientCursors),
         })
             .catch(error => logger.warn({ module: 'session-pending-publication', sessionId: input.sessionId, error },
@@ -52,6 +56,7 @@ export async function retainPendingNativeAnswer(input: Readonly<{
     method: PendingNativeAnswerV1['method'];
     authorization: PendingNativeAnswerV1['authorization'];
     callParams: unknown;
+    observedAgentStateVersion?: number;
     readAdmittedWakeInTx: (tx: Tx, input: Readonly<{
         sessionId: string; localId: string; target: SessionInputMachineTargetV1; requestedAt: Date;
     }>) => Promise<Readonly<{
@@ -64,7 +69,7 @@ export async function retainPendingNativeAnswer(input: Readonly<{
     return await inPendingQueuePositionTx(sessionId, async tx => {
         const session = await tx.session.findUnique({ where: { id: sessionId }, select: {
             accountId: true, archivedAt: true, runtimeMachineTarget: true, encryptionMode: true,
-            publisherGenerationLastActiveAt: true,
+            publisherGenerationLastActiveAt: true, latestTurnStatus: true, latestTurnId: true, lastRuntimeIssue: true, agentStateVersion: true,
         } });
         if (!session) return refusal('target_unavailable');
 
@@ -92,14 +97,22 @@ export async function retainPendingNativeAnswer(input: Readonly<{
         if (!supportsMachineSessionInputAdmissionProtocolVersion(machine?.operationProtocolCapabilities, PENDING_NATIVE_ANSWER_DAEMON_VERSION)) {
             return refusal(PENDING_NATIVE_ANSWER_UNSUPPORTED);
         }
-        if (session.publisherGenerationLastActiveAt === null) return refusal('permission_request_not_found');
+        // Without a runner the answer waits until the person resumes the Session, unless its last turn was stopped.
+        const waitsForResume = session.publisherGenerationLastActiveAt === null;
+        if (waitsForResume && (session.archivedAt !== null || session.latestTurnStatus === 'cancelled')) return refusal('permission_request_not_found');
+        // A question's words still reach the agent as a message; a permission has nothing left to act on once its process is known to be lost.
+        if (method === RPC_METHODS.SESSION_PERMISSION_RESPOND && isStoredSessionProcessLost(session)) return refusal('permission_request_not_found');
 
         const requestedAt = new Date();
-        const wake = await input.readAdmittedWakeInTx(tx, { sessionId, localId, target, requestedAt });
+        const wake = waitsForResume ? undefined : await input.readAdmittedWakeInTx(tx, { sessionId, localId, target, requestedAt });
         // Accepting it would promise a start nobody makes; the App then starts the computer with the person's own press.
         if (wake === 'not_started_by_answer') return refusal(PENDING_NATIVE_ANSWER_UNSUPPORTED);
         const receipt: RetainedPendingNativeAnswerReceipt = {
             v: 1, kind: 'native_answer', method, authorization, target,
+            ...(mode === 'e2ee' && input.observedAgentStateVersion === session.agentStateVersion ? {
+                observedAgentStateVersion: input.observedAgentStateVersion,
+                ...(session.latestTurnId ? { observedTurnId: session.latestTurnId } : {}),
+            } : {}),
             ...(wake ? { managedWakeTarget: wake.target } : {}),
         };
         const position = await peekNextPendingQueuePosition(tx, sessionId);
@@ -124,7 +137,7 @@ async function readNativeAnswerPublisherTargetInTx(tx: Tx, authority: CurrentSes
 const nativeAnswerRowSelect = { localId: true, content: true, inputAdmissionReceipt: true, deliveryState: true } as const;
 
 export async function readPendingNativeAnswerForPublisherInTx(tx: Tx, input: Readonly<{
-    authority: CurrentSessionPublisherAuthority;
+    authority: CurrentSessionPublisherAuthority; waitingLocalIds?: readonly string[];
 }>): Promise<PendingNativeAnswerReadResultV1> {
     const { authority } = input;
     if (!await fenceExactCurrentPublisherAuthorityInTx(
@@ -138,6 +151,7 @@ export async function readPendingNativeAnswerForPublisherInTx(tx: Tx, input: Rea
         orderBy: [{ position: 'asc' }, { localId: 'asc' }], select: nativeAnswerRowSelect,
     });
     for (const row of rows) {
+        if (input.waitingLocalIds?.includes(row.localId)) continue;
         const receipt = readRetainedPendingNativeAnswerReceipt(row.inputAdmissionReceipt);
         if (!receipt || !sameMachineTarget(receipt.target, target)) continue;
         const answer = readPendingNativeAnswerV1({ localId: row.localId, content: row.content,
@@ -183,4 +197,13 @@ export async function retirePendingNativeAnswersForPublisherInTx(tx: Tx, input: 
         data: { status: 'discarded', deliveryState: null, discardedReason: 'permission_request_not_found', discardedAt: new Date() },
     });
     if (retired.count > 0) await publishNativeAnswerChangeInTx(tx, { sessionId, changedByAccountId: accountId });
+}
+
+/** A Stop of a Session whose runner is gone. A Session resumed meanwhile has a new runner, and its answers stay. */
+export async function retireAnswersOfStoppedSession(sessionId: string): Promise<void> {
+    await inTx(async tx => {
+        const session = await tx.session.findFirst({ where: { id: sessionId, publisherGenerationLastActiveAt: null },
+            select: { accountId: true } });
+        if (session) await retirePendingNativeAnswersForPublisherInTx(tx, { sessionId, accountId: session.accountId });
+    });
 }

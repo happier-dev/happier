@@ -125,7 +125,8 @@ export function useStartAsPresetSource(
               ],
           setsFactIds: isDefault ? [] : sets.map((fact) => fact.id),
         },
-        ...(onEditPreset && !profile.isBuiltIn
+        // The variables a Preset sets are read on its own page, for Happier's own Presets too.
+        ...(onEditPreset && (!profile.isBuiltIn || profile.environmentVariables.length > 0)
           ? { onEdit: () => onEditPreset(profile) }
           : {}),
       };

@@ -8,6 +8,7 @@ import { createStage, STYLES } from '../engines/stage.js';
 import { createSky } from '../engines/moods.js';
 import { paintDotIcon, DOT_ICONS, markDots, paintMark } from '../engines/doticon.js';
 import { createMarks } from '../engines/marks.js';
+import { MARKS } from '../engines/marks-r11.js';
 import { createIntro } from '../engines/intro.js';
 import { mountHomeTree } from '../engines/home-tree.js';
 import { armLook, armRise, paintFigs, resetLook } from '../engines/figures.js';
@@ -66,7 +67,7 @@ function scaleGlassRadius() { document.documentElement.style.setProperty('--win-
 
 mountNav('home');
 mountFooter();
-{ const cta = document.querySelector('.nav__cta'); cta.setAttribute('data-dl-open', 'all'); cta.setAttribute('aria-haspopup', 'menu'); cta.setAttribute('aria-expanded', 'false'); } // Download stays one press away at any depth: the menu opens under the pill
+if (!ALPHA_MODE) { const cta = document.querySelector('.nav__cta'); cta.setAttribute('data-dl-open', 'all'); cta.setAttribute('aria-haspopup', 'menu'); cta.setAttribute('aria-expanded', 'false'); } // Download stays one press away at any depth: the menu opens under the pill. During the alpha the pill opens the sign-up dialog, which owns the focus.
 const root = document.documentElement;
 const theme = () => (isDark() ? 'dark' : 'light');
 const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
@@ -155,16 +156,11 @@ const stage = createStage($('#stage'), { ...PLANET(), atmosphere: 0.62, comp: 'r
 const low = (W, H) => { const R = Math.max(W * (W < 700 ? 0.95 : 0.62), H * 0.85); return { cx: W / 2, cy: H * (W < 700 ? 0.86 : 0.84) + R, R }; };
 const dusk = createStage($('#duskStage'), { ...PLANET(), geo: low, comp: 'horizon', light: 'off', sun: HERO_PLANET.sun, surface: [3.3, 3.2, 0.3], haloPack: HERO_PLANET.haloPack, reach: HERO_PLANET.reach, productInk: true, paperBloom: 0.5, theme: theme(), motion: motionOn(), atmosphere: 0.55 });
 // The first-visit intro. Whether it plays was decided before first paint by the inline script in /'s head
-// (html[data-intro="pending"] hides the words); from here this module owns it. ?intro=1 forces, ?intro=0 disables.
+// (html[data-intro="pending"] hides the page) and is never decided again here: that would hide a page already on screen. ?intro=1 forces, ?intro=0 disables.
 const INTRO_Q = new URLSearchParams(location.search);
 // While it runs, it owns the planet's pose and the words' fade; paintHero asks it first.
 const introOpts = () => ({ text: `${HEADS[headMode].phrases[0].lead}|${HEADS[headMode].phrases[0].vary}`, line: Math.min(2, Math.max(0, (parseInt(INTRO_Q.get('line'), 10) || 1) - 1)), via: INTRO_Q.get('via') === 'mark' ? 'mark' : 'direct', style: ['type', 'digits'].includes(INTRO_Q.get('introstyle')) ? INTRO_Q.get('introstyle') : 'overlay', tail: INTRO_Q.get('introtail') === 'carry' ? 'carry' : 'none', keep: headMode === 'era' });
-const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('#fresh'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('#fresh'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
-// A return from the Discord join (?alpha=) opens straight on its result, never behind the first-visit intro.
-if (INTRO_Q.get('intro') === '1' || (INTRO_Q.get('intro') !== '0' && !INTRO_Q.has('alpha') && !reduced() && !sessionStorage.getItem('happier-r11-intro-seen'))) {
-  root.dataset.intro = 'pending';
-  try { sessionStorage.setItem('happier-r11-intro-seen', '1'); } catch {}
-}
+const intro = createIntro({ frame, stage, theme, copy: { h1: $('#hero-h'), box: heroCopy, hl: $('#hl'), line1: () => (headMode === 'era' ? [...document.querySelectorAll('#hl .hl__era')] : [$('#hlRun'), $('#hlName')]), line2: $('#hero-h .hl2'), rest: [$('.eyebrow'), $('.hero__sub'), $('#install')], items: [$('#hero-h'), $('.eyebrow'), $('.hero__sub'), $('#install')] }, hooks: { frame: () => paintHero(heroP ?? 0), settled: () => layoutHero(), hold: (on) => { const m = !on && motionOn(); field.set({ motion: m }); sky.set({ motion: m }); } } }); // hold: the field and sky stand still under the glass
 if (root.dataset.intro === 'pending') intro.prepare(); // the planet waits below the frame from its very first sample
 
 let marks = null;
@@ -422,12 +418,12 @@ h1.addEventListener('pointerenter', () => { headHold = true; }); h1.addEventList
 heroCopy.addEventListener('focusin', () => { headHold = true; }); heroCopy.addEventListener('focusout', () => { headHold = false; });
 setInterval(() => { if (HEADS[headMode].still || headHold || document.hidden || !motionOn() || swapping || intro?.active || intro?.pending || scrollY > innerHeight * 0.3) return; ai = (ai + 1) % HEADS[headMode].phrases.length; swapTo(phrase()); }, 3200);
 
-// ── Provider marks: the real logos (the page's own #m-* symbols) in dots, on slots that never touch the copy ───────────
-// The dome draws the Agents that have a symbol in the page's sprite (SLOT_ORDER below); the rest are headline phrases only.
-const MARK_ITEMS = AGENTS.flatMap((n) => { const id = AGENT_IDS[n], sym = document.getElementById('m-' + id); return sym ? [{ id, name: n, viewBox: sym.getAttribute('viewBox'), markup: sym.innerHTML }] : []; });
-marks = createMarks($('#world'), { items: MARK_ITEMS, theme: theme(), motion: motionOn() });
+// ── Provider marks: the real logos (engines/marks-r11.js) in dots, on slots that never touch the copy ───────────
 // Which mark sits where: stable and hand-ordered, so the best-known marks land nearest the words on every width.
 const SLOT_ORDER = ['claude', 'codex', 'opencode', 'antigravity', 'cursor', 'copilot', 'pi', 'kimi', 'qwen', 'grok', 'kiro', 'auggie', 'kilo'];
+// The dome draws these Agents; the rest are headline phrases only.
+const MARK_ITEMS = AGENTS.flatMap((n) => { const id = AGENT_IDS[n]; return SLOT_ORDER.includes(id) ? [{ id, name: n, viewBox: MARKS[id].viewBox, markup: MARKS[id].markup }] : []; });
+marks = createMarks($('#world'), { items: MARK_ITEMS, theme: theme(), motion: motionOn() });
 const jitter = (i, k) => (((i * 2654435761 + k * 40503) >>> 0) % 1000) / 1000 - 0.5;
 // r5's placement: flanks and across the planet's cap. Kept as ?logos=over.
 function slotsOver() {
@@ -624,8 +620,8 @@ function paintIcons() {
   document.querySelectorAll('canvas[data-dot-icon]').forEach((c) => paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size: +(c.dataset.size || 56), theme: theme(), pitch: +(c.dataset.pitch || (+(c.dataset.size || 56) < 40 ? 1.9 : 2.5)), depth: +(c.dataset.size || 56) < 40 ? 0.9 : 2, accent: c.dataset.accent ? +c.dataset.accent : 0 }));
 }
 
-// ── Downloads: one lead for this visitor, the rest quieter, the command as a line. URLs and platforms: downloads.js ─────────
-const { DESKTOP_PLATFORMS, DESKTOP_RELEASES_PAGE, LINUX_APPIMAGE_REQUIREMENTS_URL, APP_STORE_URL, ANDROID_PLAY_URL, ANDROID_APK_URL, WEB_APP_URL, INSTALL_COMMAND_UNIX, INSTALL_COMMAND_WINDOWS, DOWNLOAD_TOTAL, fetchDownloadTotal, detectPlatform, readArchitecture } = DL_SRC;
+// ── Downloads: one lead for this visitor, the rest quieter. The command line lives on /download. URLs and platforms: downloads.js ─────────
+const { DESKTOP_PLATFORMS, DESKTOP_RELEASES_PAGE, LINUX_APPIMAGE_REQUIREMENTS_URL, APP_STORE_URL, ANDROID_PLAY_URL, ANDROID_APK_URL, WEB_APP_URL, DOWNLOAD_TOTAL, fetchDownloadTotal, detectPlatform, readArchitecture } = DL_SRC;
 const BRAND = {
   apple: { viewBox: '0 0 24 24', markup: '<path d="M17.0473 12.7227C17.0763 15.8597 19.8 16.9047 19.83 16.917C19.807 16.9897 19.402 18.405 18.387 19.866C17.508 21.131 16.598 22.391 15.165 22.416C13.756 22.441 13.302 21.586 11.692 21.586C10.082 21.586 9.578 22.391 8.244 22.441C6.86 22.491 5.808 21.067 4.92 19.807C3.106 17.228 1.72 12.515 3.582 9.337C4.506 7.755 6.161 6.752 7.957 6.727C9.317 6.702 10.601 7.62 11.432 7.62C12.262 7.62 13.821 6.517 15.461 6.682C16.149 6.71 18.078 6.961 19.317 8.79C19.217 8.852 17.022 10.118 17.047 12.7227M14.39 4.95C15.123 4.064 15.617 2.83 15.482 1.6C14.434 1.642 13.166 2.297 12.408 3.182C11.728 3.967 11.134 5.221 11.293 6.427C12.46 6.518 13.656 5.836 14.39 4.95"/>' },
   android: { viewBox: '0 0 24 24', markup: '<path d="M6.8 8.2h10.4a.6.6 0 0 1 .6.6v7.4a1.4 1.4 0 0 1-1.4 1.4H7.6a1.4 1.4 0 0 1-1.4-1.4V8.8a.6.6 0 0 1 .6-.6Z"/><rect x="3" y="8.6" width="2.3" height="6.6" rx="1.15"/><rect x="18.7" y="8.6" width="2.3" height="6.6" rx="1.15"/><rect x="8" y="17.8" width="2.3" height="4.4" rx="1.15"/><rect x="13.7" y="17.8" width="2.3" height="4.4" rx="1.15"/><path d="M8.4 7.1a4.2 4.2 0 0 1 7.2 0" fill="none" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/><circle cx="9.6" cy="5.4" r="0.62"/><circle cx="14.4" cy="5.4" r="0.62"/><path d="M8.5 3 7.8 1.9M15.5 3l.7-1.1" fill="none" stroke="#fff" stroke-width="1.1" stroke-linecap="round"/>' },
@@ -634,7 +630,6 @@ const BRAND = {
 };
 const CHEV = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 const ARROW = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
-const COPY_ICON = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="3"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>';
 const platform = detectPlatform(), handheld = ['ios', 'ipados', 'android'].includes(platform);
 const isMobileStore = { ios: 'app-store', ipados: 'app-store', android: 'google-play' }[platform];
 let arch = 'unknown';
@@ -662,11 +657,9 @@ function ctaHTML(place) {
   const store = `<div class="dlb${isMobileStore === 'app-store' ? ' dlb--lead' : ''}"><a href="${APP_STORE_URL}" target="_blank" rel="noopener">${iconCanvas('apple')}<span>App Store</span></a></div>`;
   const play = `<div class="dlb${isMobileStore === 'google-play' ? ' dlb--lead' : ''}"><a href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener">${iconCanvas('android')}<span>Google Play</span></a><button class="dlb__more" type="button" data-dl-open="android" aria-haspopup="menu" aria-expanded="false" aria-label="Other Android downloads">${CHEV}</button></div>`;
   const web = `<a class="dla__web" href="${WEB_APP_URL}" target="_blank" rel="noopener">Web app ${ARROW}</a>`;
-  const cmd = platform === 'windows' ? INSTALL_COMMAND_WINDOWS : INSTALL_COMMAND_UNIX;
-  // A phone needs its store; the desktop builds are a line away in #apps, and the command is for the computer that runs the agents.
+  // A phone needs its store; the desktop builds are a line away in #apps.
   const row = handheld ? (platform === 'android' ? play : store) + web + `<a class="dla__web" href="#apps">All downloads ${ARROW}</a>` : desktop + store + play + web;
-  return `<div class="dla"><div class="dla__row">${row}</div>
-    <div class="dla__foot"><span class="dla__cli">${handheld ? '<em>On your computer</em>' : ''}<b>$</b><span>${esc(cmd)}</span><button type="button" data-copy="${esc(cmd)}" aria-label="Copy the install command">${COPY_ICON}<span class="label">Copy</span></button></span>${place === 'hero' ? `<span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span>` : ''}</div></div>`;
+  return `<div class="dla"><div class="dla__row">${row}</div>${place === 'hero' ? `<div class="dla__foot"><span class="dla__count" title="stats.happier.dev">${DOWNLOAD_TOTAL.toLocaleString('en')} downloads</span></div>` : ''}</div>`;
 }
 const NAV_ROWS = () => `<a role="menuitem" href="${APP_STORE_URL}" target="_blank" rel="noopener"><b>App Store</b><small>iPhone and iPad</small></a><a role="menuitem" href="${ANDROID_PLAY_URL}" target="_blank" rel="noopener"><b>Google Play</b><small>Android</small></a><a role="menuitem" href="${ANDROID_APK_URL}"><b>Android APK</b><small>Direct download</small></a><a role="menuitem" href="${WEB_APP_URL}" target="_blank" rel="noopener"><b>Web app</b><small>cloud.happier.dev</small></a>`;
 const menu = document.createElement('div'); menu.className = 'dlmenu glass'; menu.hidden = true; menu.setAttribute('role', 'menu'); document.body.appendChild(menu);
@@ -715,8 +708,8 @@ readArchitecture().then((a) => { if (a !== arch) { arch = a; paintCtas(); stage.
 
 paintIcons(); paintMarkIcons();
 
-// ── Freshness: the latest promoted public release ──────────────────────────────────────────────────────────────────
-fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
+// ── Freshness: the latest promoted public release, once there is one to announce (html/home.ts) ──────────────────────────────────────────────────────────────────
+if ($('#fresh')) fetch('/r11/data/changelog-latest.json').then((r) => (r.ok ? r.json() : null)).then((latest) => {
   const rel = latest && selectPromotedRelease(latest);
   if (!rel) return;
   const t = $('#freshDate');

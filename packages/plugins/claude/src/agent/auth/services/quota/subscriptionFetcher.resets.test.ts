@@ -28,6 +28,12 @@ function network(payload = usage(), post: unknown = { result: 'reset' }, profile
 beforeEach(() => vi.spyOn(Date, 'now').mockReturnValue(now));
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 describe('Claude reset HTTP vertical', () => {
+ it('keeps the limits the successful reset reply actually cleared', async () => {
+  network(usage(), { result: 'reset', cleared: ['seven_day_opus', 'five_hour', 'seven_day_opus'] });
+  const result = await claudeSubscriptionConnectedAccountRuntime.recoveryCredits!.consume(
+   { idempotencyKey: 'account-scoped-operation', providerCreditId: 'promo' }, context());
+  expect(result).toEqual({ status: 'consumed', clearedProviderLimitIds: ['five_hour', 'seven_day_opus'] });
+ });
  it('reads ordinary meters and saved grants in one usage request in the legacy adapter', async () => {
   const { requests } = network(usage({ extra_usage: { is_enabled: true, used_credits: 20, monthly_limit: 100 } }));
   const fetcher = createClaudeSubscriptionQuotaFetcher({ userAgent: 'claude-cli/2.1.296 (external, cli)' });

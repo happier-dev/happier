@@ -7,10 +7,18 @@ import type { StreamedTranscriptSegmentState } from './segmentRuntime.js';
 
 export type StreamedTranscriptWriterSession = TranscriptSessionPort;
 
+export type StreamedTranscriptCheckpoint = Readonly<{
+  localId: string;
+  startedAtMs: number;
+  text: string;
+  textGeneration: number;
+}>;
+
 export type StreamedTranscriptWriter = Readonly<{
-  appendAssistantDelta: (deltaText: string, opts?: { sidechainId?: string | null; meta?: Readonly<Record<string, unknown>>; holderReplay?: HolderReplayCommit; sourceMessageId?: string }) => void;
+  restoreCheckpoint: (kind: StreamedTranscriptSegmentKind, checkpoint: StreamedTranscriptCheckpoint, streamMessageId?: string) => void;
+  appendAssistantDelta: (deltaText: string, opts?: { sidechainId?: string | null; meta?: Readonly<Record<string, unknown>>; holderReplay?: HolderReplayCommit; sourceMessageId?: string; streamMessageId?: string }) => void;
   appendThinkingDelta: (deltaText: string, opts?: { sidechainId?: string | null; holderReplay?: HolderReplayCommit }) => void;
-  overrideAssistantText: (text: string, opts?: { sidechainId?: string | null; sourceMessageId?: string }) => boolean;
+  overrideAssistantText: (text: string, opts?: { sidechainId?: string | null; sourceMessageId?: string; streamMessageId?: string }) => boolean;
   overrideThinkingText: (text: string, opts?: { sidechainId?: string | null }) => boolean;
   enableDurableCommits: () => void;
   discard: () => void;
@@ -51,9 +59,11 @@ export type StreamedTranscriptSegmentFlushSummary = Readonly<{
   /** Home's receipt for this exact snapshot; absent for journal-only custody. */
   committedSequence?: number;
   lastCommittedState: StreamedTranscriptSegmentState | null;
-  /** A cut-off segment: what it had said so far, and the way to store the Agent's own id of that text on its row. */
+  /** The cut-off reply's identities and the way to attach the committed source to its row. */
   interrupted?: Readonly<{
     text: string;
+    sourceMessageId?: string;
+    streamMessageId?: string;
     nameSource: (sourceMessageId: string, admission?: CommittedTranscriptAdmission) => Promise<StreamedTranscriptFlushSummary>;
   }>;
 }>;

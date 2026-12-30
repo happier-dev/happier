@@ -40,6 +40,12 @@ import {
 const MarkdownStarterKit = StarterKit.extend({
     addExtensions() {
         return this.parent?.().map((extension) => {
+            if (extension.name === 'paragraph') {
+                return extension.extend({
+                    // Tiptap writes a blank line after another as `&nbsp;`, text the person never typed.
+                    renderMarkdown: (node, helpers) => (node.content ? helpers.renderChildren(node.content) : ''),
+                });
+            }
             if (extension.name !== 'codeBlock') return extension;
 
             return extension.extend({

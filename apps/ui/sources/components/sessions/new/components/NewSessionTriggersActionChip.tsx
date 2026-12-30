@@ -56,7 +56,9 @@ export function createNewSessionTriggersActionChip(props: InitialTriggersProps):
         key: CHIP_KEY,
         controlId: 'automation',
         placement: getNewSessionTriggersActionChipPlacement({ chosen: triggers.length > 0 }),
-        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability, props.thisSessionUnavailable, props.initialTriggerRunsOn?.scope ?? props.initialTriggerRunsOn]),
+        stabilityKey: JSON.stringify([triggers, props.machineId, props.serverId, props.newSessionAutomation?.availability,
+            Boolean(props.newSessionAutomation?.replaceTriggers), props.newSessionAutomation?.presetPlacement,
+            props.thisSessionUnavailable, props.initialTriggerRunsOn?.scope ?? props.initialTriggerRunsOn]),
         collapsedAction: ({ openCollapsedPopover, tint }) => ({
             id: CHIP_KEY, label,
             icon: <Icon name="lightning" size={AGENT_INPUT_CHIP_ICON_SIZE_PX} color={tint} />,

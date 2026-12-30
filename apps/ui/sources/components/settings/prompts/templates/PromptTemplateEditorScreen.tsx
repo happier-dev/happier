@@ -7,6 +7,7 @@ import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { PromptInvocationCreateOutputSchema, PromptInvocationUpdateOutputSchema, PromptInvocationDeleteOutputSchema } from '@happier-dev/protocol/actions/promptInvocationCreateActionSpecs';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -145,6 +146,10 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
   const complete = title.trim().length > 0 && token.trim().length > 0 && targetArtifactId.trim().length > 0;
   const canSave = canWriteInvocations && complete && !saving && (isNew || changed);
 
+  const selectTarget = useEventCallback((artifactId: string) => {
+    if (!saving) setTargetArtifactId(artifactId);
+  });
+
   const updateToken = React.useCallback((next: string) => {
     setTokenError(null);
     setToken(next);
@@ -170,6 +175,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
 
     try {
       setSaving(true);
+      setTargetMenuOpen(false);
       const entry = updating?.entry;
       const fields = {
         token: rawToken,
@@ -282,6 +288,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
           rightElement={(
             <FieldTextInput
               testID="promptTemplate.title"
+              editable={!saving}
               value={title}
               onChangeText={setTitle}
               accessibilityLabel={t('promptLibrary.surface.nameTitle')}
@@ -298,6 +305,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
           rightElement={(
             <FieldTextInput
               testID="promptTemplate.token"
+              editable={!saving}
               value={token}
               onChangeText={updateToken}
               accessibilityLabel={t('promptLibrary.templateTokenLabel')}
@@ -313,8 +321,9 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
       <PromptDocSelectionGroup
         promptDocs={promptDocs}
         selectedArtifactId={targetArtifactId}
-        onSelect={setTargetArtifactId}
-        menuOpen={targetMenuOpen}
+        onSelect={selectTarget}
+        disabled={saving}
+        menuOpen={!saving && targetMenuOpen}
         onMenuOpenChange={setTargetMenuOpen}
       />
 
@@ -322,6 +331,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
         <SegmentedChoiceItem<TemplateBehavior>
           title={t('promptLibrary.surface.behaviorTitle')}
           options={behaviorOptions}
+          disabled={saving}
           value={behavior}
           onChange={setBehavior}
           testIDPrefix="promptTemplate.behavior"
@@ -330,7 +340,7 @@ export const PromptTemplateEditorScreen = React.memo((props: Readonly<{ invocati
           testID="promptTemplate.allowArgs"
           title={t('promptLibrary.templateAllowArgs')}
           subtitle={t('promptLibrary.templateAllowArgsSubtitle')}
-          rightElement={<Switch value={allowArgs} onValueChange={setAllowArgs} />}
+          rightElement={<Switch disabled={saving} value={allowArgs} onValueChange={setAllowArgs} />}
           showChevron={false}
         />
       </ItemGroup>

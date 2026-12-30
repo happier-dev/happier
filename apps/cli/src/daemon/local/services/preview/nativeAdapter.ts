@@ -8,8 +8,14 @@ import { writeLocalServicePreviewDownstream } from '@happier-dev/peer-mediation/
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { logger } from '@/ui/logger';
 
-function requestLocation(target: string | undefined): URL | null {
-    try { return new URL(target ?? '/', 'http://127.0.0.1'); }
+function requestLocation(target = '/'): Readonly<{ pathname: string; search: string }> | null {
+    if (target.startsWith('/')) {
+        // Origin-form is already a path and query, including repeated leading slashes.
+        const query = target.indexOf('?');
+        return query === -1 ? { pathname: target, search: '' }
+            : { pathname: target.slice(0, query), search: target.slice(query) };
+    }
+    try { return new URL(target, 'http://127.0.0.1'); }
     catch { return null; }
 }
 

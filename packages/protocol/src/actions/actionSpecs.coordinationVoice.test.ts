@@ -20,9 +20,8 @@ describe('Coordination Voice parity', () => {
     const reply = getActionSpec('session.message.reply');
     const askInput = JSON.parse(send.examples?.voice?.argsExample ?? '{}');
     const passInput = JSON.parse(reply.examples?.voice?.argsExample ?? '{}');
-    expect(askInput).toMatchObject({ reply: 'wait' });
+    expect(send.surfaceBindings.voice.inputSchema.parse(askInput)).toMatchObject({ reply: 'wait' });
     expect(passInput).toMatchObject({ requestLocalId: expect.any(String), reply: { kind: 'pass' } });
-    expect(send.inputSchema.safeParse(askInput).success).toBe(true);
     expect(reply.inputSchema.safeParse(passInput).success).toBe(true);
   });
 

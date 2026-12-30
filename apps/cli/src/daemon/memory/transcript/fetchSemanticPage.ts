@@ -5,7 +5,13 @@ import {
 import type { SessionRollbackRangeV1 } from '@happier-dev/protocol/sessions/metadata/sessionRollbackRangesV1';
 import type { SessionStoredContentCryptoContext } from '@/session/transport/encryption/sessionEncryptionContext';
 
-import { normalizeMemoryContentPolicy, storedTranscriptRolesForPolicy, transcriptRolesForPolicy, type MemoryContentPolicy } from './contentPolicy';
+import {
+  normalizeMemoryContentPolicy,
+  shouldSkipAssistantAcpPayload,
+  storedTranscriptRolesForPolicy,
+  transcriptRolesForPolicy,
+  type MemoryContentPolicy,
+} from './contentPolicy';
 import { mapSemanticTranscriptItemToMemoryIndexable } from './extractIndexableItem';
 import type { MemoryIndexableTranscriptItem } from './indexableItem';
 
@@ -35,6 +41,7 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
   scope?: 'main' | 'sidechain' | 'all';
   sidechainId?: string | null;
   contentPolicy?: MemoryContentPolicy | null;
+  includeAssistantAcpMessage?: boolean;
   rollbackRanges?: readonly SessionRollbackRangeV1[];
   fetchPage?: FetchTranscriptRawPage;
   signal?: AbortSignal;
@@ -57,6 +64,12 @@ export async function fetchMemorySemanticTranscriptPage(params: Readonly<{
     mode: 'transcript',
     transcriptRoles: transcriptRolesForPolicy(policy),
     includeReasoning: policy.includeReasoning,
+    ...(params.includeAssistantAcpMessage === false ? {
+      includeDecryptedMessage: (decrypted: unknown) => {
+        const content = decrypted && typeof decrypted === 'object' && 'content' in decrypted ? decrypted.content : undefined;
+        return !shouldSkipAssistantAcpPayload(content, false);
+      },
+    } : {}),
     rollbackRanges: params.rollbackRanges,
     includeTools: policy.includeToolSummaries || policy.includeToolOutputs,
     ...(policy.includeToolOutputs ? { includeToolOutput: true } : {}),

@@ -34,14 +34,27 @@ describe('Store directory states', () => {
         expect(state.props.subtitle).toBeTruthy();
     });
 
-    it('keeps every catalog failure as a line above the directory empty state', async () => {
+    it('makes the outage the state of a page it leaves empty, never saying the rest is here', async () => {
+        const retried: string[] = [];
         const screen = await render({ sourceFailures: [
-            { sourceId: 'a', message: 'A failed', onRetry: () => {} }, { sourceId: 'b', message: 'B failed', onRetry: () => {} },
+            { sourceId: 'a', message: 'A failed', onRetry: () => { retried.push('a'); } },
+            { sourceId: 'b', message: 'B failed', onRetry: () => { retried.push('b'); } },
         ] });
-        expect(screen.findByTestId('store.kind.bot.empty')).toBeTruthy();
+        expect(screen.findByTestId('store.kind.bot.empty')).toBeNull();
+        expect(screen.findAllByType(SurfaceStateCard)[0]!.props.size).toBe('page');
+        expect(screen.getTextContent()).toContain('capabilities.store.sourcesUnreachable');
+        expect(screen.getTextContent()).not.toContain('capabilities.store.sourcesHidden');
+        await screen.pressByTestIdAsync('store.kind.bot.failure.retry');
+        expect(retried).toEqual(['a', 'b']);
+    });
+
+    it('keeps what loaded, with the outage as a line that says only its items are hidden', async () => {
+        const row = { key: 'a', title: 'Alpha', description: null, mark: null, group: 'g', open: () => {} };
+        const screen = await renderScreen(<Directory kind="bot" rows={[row]} groups={[{ key: 'g', title: 'Group' }]} query="" sourceTitle={() => 'Team catalog'}
+            list={{ ...idle, sourceFailures: [{ sourceId: 'a', message: 'A failed', onRetry: () => {} }] }} />);
+        expect(screen.findByTestId('store.kind.bot.list')).not.toBeNull();
         expect(screen.findAllByType(SurfaceStateCard)[0]!.props.size).toBe('line');
-        // The line says why the page is empty: the page state does not also say no catalog is added.
-        expect(screen.findAllByType(EmptyState)[0]!.props.subtitle).toBeUndefined();
+        expect(screen.getTextContent()).toContain('capabilities.store.sourcesHidden');
     });
 
     it('lets a section keep its own empty state instead of the page state', async () => {

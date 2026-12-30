@@ -1,30 +1,9 @@
-import {
-  useSessionMachineDisplayIdentity,
-  useSessionMachineTarget,
-} from '@/components/sessions/model/useSessionMachineTarget';
+import { useSessionMachinePresenceId } from '@/components/sessions/model/useSessionMachineTarget';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { t } from '@/text';
-import { useSessionSelector } from '@/sync/store/hooks';
 
 import { useOptionalSessionViewerController } from './SessionViewerController';
 import type { SessionViewerSource } from './sessionViewerPresentation';
-
-/**
- * The Machine a Session's Computer is on, named even while it cannot be reached: the viewer then
- * says so itself instead of the Computer vanishing with the Machine. Null only when the Session
- * has no Machine at all.
- */
-export function useSessionViewerMachineId(
-  sessionId: string,
-  serverId: string | null,
-): string | null {
-  const sharedMachineId = useSessionSelector(sessionId, serverId, readSharedSessionMachineId);
-  const reachable =
-    useSessionMachineTarget(sessionId, serverId)?.machineId ?? null;
-  const named = useSessionMachineDisplayIdentity(sessionId, serverId).machineId;
-  return sharedMachineId ?? reachable ?? (named || null);
-}
 
 /**
  * The one name the viewer gives a Machine, wherever it says it (the controls' identity capsule, a
@@ -50,7 +29,7 @@ export function useSessionViewerMachine(
 ): Readonly<{ name: string; online: boolean | null; targetTitle: string | null }> {
   const facts = useOptionalSessionViewerController()?.facts[source];
   const stated = facts?.machineName ?? null;
-  const machineId = useSessionViewerMachineId(sessionId, serverId);
+  const machineId = useSessionMachinePresenceId(sessionId, serverId);
   const presence = useMachinePresenceSummary(serverId, machineId);
   return {
     name: resolveSessionViewerMachineName(stated, presence.name) ?? '',

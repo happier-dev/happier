@@ -2219,6 +2219,122 @@ describe('saved PostHog trends through the portable Actions', () => {
     });
 });
 
+describe('connected releases through the PostHog Account Actions', () => {
+    const list = POSTHOG_ACTION_IDS.listConnectedReleases;
+    const toggle = POSTHOG_ACTION_IDS.setConnectedFlagEnabled;
+    const target = {
+        binding: { purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE, account: ACCOUNT },
+        scope: { projectId: '4821' },
+    };
+    const flag = {
+        id: 53, version: 3, name: 'Checkout', key: 'checkout-v2', active: true, archived: false,
+        filters: { groups: [{ rollout_percentage: 25, properties: [{ type: 'person', key: 'plan', operator: 'exact', value: ['pro'] }] }] },
+    };
+    const access = { surface: 'agent' } as const;
+    async function withActions(host: ReturnType<typeof context>, run: (kit: Awaited<ReturnType<typeof createPluginTestkit>>) => Promise<void>) {
+        const kit = await createPluginTestkit({
+            manifest: PLUGIN_MANIFEST, module: { activate: POSTHOG_PLUGIN.activate, activateAccount },
+            services: host.value.services,
+        });
+        try {
+            await run(kit);
+        } finally {
+            await kit.dispose();
+        }
+    }
+
+    it('returns one provider page, continues on request, and reads experiment traffic from its linked flag', async () => {
+        const flagPath = '/api/projects/4821/feature_flags/';
+        const host = context([
+            { count: 101, next: `https://eu.posthog.com${flagPath}?limit=100&offset=0100`, results: [flag] },
+            { count: 101, next: null, results: [{ ...flag, id: 89, active: false }] },
+            { count: 1, next: null, results: [{
+                id: 14, name: 'Checkout layout', start_date: '2025-12-01T00:00:00Z', end_date: null,
+                archived: false, feature_flag_key: flag.key, feature_flag: flag,
+            }] },
+        ]);
+        await withActions(host, async (kit) => {
+            const first = await kit.invokeAction(list, { ...target, kind: 'flags' }, access);
+            expect(first).toMatchObject({
+                kind: 'page', nextCursor: '100',
+                rows: [{ id: '53', title: 'Checkout', state: 'enabled', provider: 'happier.posthog', flagVersion: '3',
+                    url: 'https://eu.posthog.com/project/4821/feature_flags/53',
+                    audience: { kind: 'rules', rules: [{ rolloutPercentage: 25, conditions: flag.filters.groups[0]!.properties }] } }],
+            });
+            expect(host.request).toHaveBeenCalledTimes(1);
+            expect(await kit.invokeAction(list, { ...target, kind: 'flags', cursor: '100' }, access))
+                .toMatchObject({ kind: 'page', nextCursor: null, rows: [{ id: '89', state: 'disabled' }] });
+            expect(await kit.invokeAction(list, { ...target, kind: 'experiments' }, access))
+                .toMatchObject({ kind: 'page', rows: [{ id: '14', state: 'running', flagId: '53',
+                    url: 'https://eu.posthog.com/project/4821/experiments/14',
+                    audience: { kind: 'rules', rules: [{ rolloutPercentage: 25 }] } }] });
+            expect(host.request.mock.calls.map(([request]) => new URL(request.url).pathname))
+                .toEqual([flagPath, flagPath, '/api/projects/4821/experiments/']);
+            expect(new URL(host.request.mock.calls[1]![0].url).searchParams.get('offset')).toBe('100');
+        });
+    });
+
+    it('reads a counted last page with no next field and keeps good rows around a bad one', async () => {
+        const host = context([{ count: 3, results: [flag, { id: 'broken' }, { ...flag, id: 89, active: false }] }]);
+        await withActions(host, async (kit) => {
+            const result = await kit.invokeAction(list, { ...target, kind: 'flags' }, access);
+            expect(result).toMatchObject({
+                kind: 'page', nextCursor: null, rows: [{ id: '53', state: 'enabled' }, { id: '89', state: 'disabled' }],
+            });
+        });
+    });
+
+    it('uses the experiment state and does not report the whole flag as the audience for a single rule', async () => {
+        const host = context([{ count: 1, next: null, results: [{
+            id: 14, name: 'Checkout layout', start_date: '2025-12-01T00:00:00Z', end_date: null,
+            status: 'exposure_frozen', feature_flag_rule_id: '98cbf5da-2111-42a4-be96-0ee7db0c8b3c',
+            feature_flag: flag,
+        }] }]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(list, { ...target, kind: 'experiments' }, access))
+                .toMatchObject({ kind: 'page', rows: [{ id: '14', state: 'exposureFrozen', audience: { kind: 'unknown' } }] });
+        });
+    });
+
+    it('reports an unavailable list and refuses a toggle with a read-only key', async () => {
+        const host = context([{ detail: 'Unauthorized' }, { detail: 'Missing scope' }], [401, 403]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(list, { ...target, kind: 'experiments' }, access))
+                .toMatchObject({ kind: 'unavailable', failure: { class: 'authentication' } });
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: false }, access))
+                .toMatchObject({ kind: 'refused', failure: { class: 'permission' } });
+        });
+    });
+
+    it.each([
+        [400, 'refused'], [404, 'refused'], [409, 'refused'], [429, 'refused'],
+        // Written by something between us and PostHog: the flag may have changed.
+        [408, 'notKnown'], [499, 'notKnown'], [504, 'notKnown'],
+    ] as const)('reports a toggle answered with %i as %s', async (status, kind) => {
+        const host = context([{ detail: 'Synthetic answer' }], [status]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: false }, access)).toMatchObject({ kind });
+            expect(host.request).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it('confirms only the returned flag identity and state, and never replays an unknown write', async () => {
+        const host = context([{ ...flag, active: false }, { ...flag, id: 54 }]);
+        await withActions(host, async (kit) => {
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', flagVersion: '3', enabled: false }, access))
+                .toEqual({ kind: 'confirmed', flagId: '53', enabled: false });
+            expect(await kit.invokeAction(toggle, { ...target, flagId: '53', enabled: true }, access))
+                .toMatchObject({ kind: 'notKnown' });
+            expect(host.request.mock.calls.map(([request]) => [request.method, new URL(request.url).pathname]))
+                .toEqual([
+                    ['POST', '/api/projects/4821/feature_flags/53/disable/'],
+                    ['POST', '/api/projects/4821/feature_flags/53/enable/'],
+                ]);
+            expect(new TextDecoder().decode(host.request.mock.calls[0]![0].body)).toBe('{"version":3}');
+        });
+    });
+});
+
 describe('PostHog detail overview and discovery concurrency contracts', () => {
     async function flushMicrotasks(): Promise<void> {
         for (let i = 0; i < 16; i += 1) {

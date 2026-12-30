@@ -191,6 +191,8 @@ export function ProductBreakdownCard(
       })),
     [card.segments],
   );
+  // Nothing measured is one sentence, not a tall card of empty rows.
+  const empty = !compare && !pending && failure?.segment !== segment && list.rows.length === 0;
   const showConversion = card.id === 'events' && segment === 'events';
   // Devices' mix takes one row slot, so every card holds the same height with no void (BRIEF §12).
   const rowSlots = card.id === 'devices' ? PRODUCT_BREAKDOWN_ROWS - 1 : PRODUCT_BREAKDOWN_ROWS;
@@ -203,7 +205,7 @@ export function ProductBreakdownCard(
       component: ProductBreakdownDrawer,
       props: {
         list,
-        readPage: readBreakdown ? (offset: number, signal: AbortSignal) => readBreakdown(segment, signal, false, offset) : undefined,
+        readPage: loaded ? (offset, signal) => loaded.read(loaded.segment, signal, false, offset) : undefined,
         mono: card.mono(segment),
         dimension,
         locale,
@@ -253,6 +255,11 @@ export function ProductBreakdownCard(
           testID={`${props.testID}.mix`}
         />
       ) : null}
+      {empty ? (
+        <Text variant="body" style={[styles.quiet, styles.emptyLine]} testID={`${props.testID}.empty`}>
+          {t(`deploymentTelemetry.product.cards.empty.${card.id}`)}
+        </Text>
+      ) : <>
       <View style={styles.columns}>
         <Text variant="micro" style={[styles.quiet, styles.grow]}>
           {card.column(segment)}
@@ -355,6 +362,7 @@ export function ProductBreakdownCard(
           />
         ) : null}
       </View>
+      </>}
     </View>
   );
 }
@@ -749,6 +757,7 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.space.s4,
   },
   grow: { flexGrow: 1 },
+  emptyLine: { paddingBottom: theme.space.s8 },
   // The reserved rows hold their height whatever the segment or filter returns.
   rows: { minHeight: PRODUCT_BREAKDOWN_ROWS * ROW_HEIGHT_PX },
   rowsBesideMix: { minHeight: (PRODUCT_BREAKDOWN_ROWS - 1) * ROW_HEIGHT_PX },

@@ -6,6 +6,7 @@ import { createPluginClientTestkit, createPluginUiTestkit, createSurfaceContextF
 import type { PluginClientTestkit } from '@happier-dev/plugin-sdk/testing';
 import type { PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
 import { createPluginActionPresentUserGate } from '@happier-dev/protocol';
 import {
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
@@ -236,7 +237,7 @@ async function mountShell(options: Readonly<{
     selectedViewId?: string | null;
     gateViewsRead?: Promise<void>;
     viewsReadUnavailable?: boolean;
-    rejectRoute?: boolean;
+    rejectRoute?: boolean | ((subPath: string) => boolean | Promise<boolean>);
     savedViewApprovalRequired?: boolean;
     directAccountRead?: boolean;
 }> = {}): Promise<Readonly<{
@@ -324,8 +325,10 @@ async function mountShell(options: Readonly<{
                     }
                     return await harness.executeAction({ action, input });
                 },
-                replacePageLocation: ({ subPath: written }) => {
-                    if (options.rejectRoute === true) throw new Error('host rejected replacement');
+                replacePageLocation: async ({ subPath: written }) => {
+                    if (options.rejectRoute === true || (typeof options.rejectRoute === 'function' && await options.rejectRoute(written))) {
+                        throw new Error('host rejected replacement');
+                    }
                     locations.push(written);
                     return written;
                 },
@@ -466,6 +469,117 @@ describe('the PRs & Issues saved-view lens', () => {
         await expect(shell.queryByText(
             'Happier cannot reach your account right now, so saved views cannot be changed.',
         )).resolves.toBeUndefined();
+    });
+
+    it('replaces a settled search when applying a view with the previous query', async () => {
+        const { shell, locations } = await mountShell({ subPath: `q,${VIEW_QUERY}` });
+        const input = document.querySelector<HTMLInputElement>('input');
+        if (input === null) throw new Error('Search input is missing');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'unmatched');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect(locations.at(-1)).toContain('q,unmatched');
+        await act(async () => {
+            await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL }));
+        });
+        expect(locations.at(-1)).toContain(`q,${VIEW_QUERY}`);
+        expect((await shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
+    });
+
+    it('keeps a search in its field when it is too long to apply', async () => {
+        const { shell, locations } = await mountShell({ subPath: `q,${VIEW_QUERY}` });
+        const input = document.querySelector<HTMLInputElement>('input');
+        if (input === null) throw new Error('Search input is missing');
+        const settled = locations.at(-1);
+        const pasted = 'x'.repeat(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 + 1);
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, pasted);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        expect((await shell.getByRole('textbox')).value).toBe(pasted);
+        expect(locations.at(-1)).toBe(settled);
+    });
+
+    it('keeps a refused search entered while a saved view is settling', async () => {
+        const savedViewWrite = Promise.withResolvers<void>();
+        const savedViewReply = Promise.withResolvers<boolean>();
+        const { shell, locations } = await mountShell({
+            subPath: 'q,current',
+            rejectRoute: subPath => {
+                if (!subPath.includes(VIEW_ID)) return false;
+                savedViewWrite.resolve();
+                return savedViewReply.promise;
+            },
+        });
+        const item = await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL });
+        try {
+            await act(async () => { await shell.press(item); });
+            await savedViewWrite.promise;
+            const input = document.querySelector<HTMLInputElement>('input');
+            if (input === null) throw new Error('Search input is missing');
+            const pasted = 'x'.repeat(PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 + 1);
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, pasted);
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            expect((await shell.getByRole('textbox')).value).toBe(pasted);
+
+            await act(async () => { savedViewReply.resolve(false); });
+            expect(locations.at(-1)).toContain(VIEW_ID);
+            expect((await shell.getByRole('textbox')).value).toBe(pasted);
+        } finally {
+            savedViewReply.resolve(false);
+        }
+    });
+
+    it('keeps typed search text when the host refuses the route', async () => {
+        let rejectSearch = true;
+        const { shell } = await mountShell({ subPath: `q,${VIEW_QUERY}`, rejectRoute: () => rejectSearch });
+        const input = document.querySelector<HTMLInputElement>('input');
+        if (input === null) throw new Error('Search input is missing');
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, 'edited search');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
+        expect((await shell.getByRole('textbox')).value).toBe('edited search');
+        rejectSearch = false;
+        await act(async () => {
+            await shell.press(await filterMenuItem(shell, 'menuitemradio', { name: VIEW_LABEL }));
+        });
+        expect((await shell.getByRole('textbox')).value).toBe(VIEW_QUERY);
+    });
+
+    it('keeps the latest typed text when queued search changes are refused', async () => {
+        const firstRefusal = Promise.withResolvers<boolean>();
+        const firstWrite = Promise.withResolvers<void>();
+        const { shell } = await mountShell({
+            subPath: `q,${VIEW_QUERY}`,
+            rejectRoute: subPath => {
+                if (subPath.includes('first-search')) {
+                    firstWrite.resolve();
+                    return firstRefusal.promise;
+                }
+                return subPath.includes('next-search');
+            },
+        });
+        const input = document.querySelector<HTMLInputElement>('input');
+        if (input === null) throw new Error('Search input is missing');
+        const type = (value: string) => act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        try {
+            await type('first-search');
+            await firstWrite.promise;
+            await type('next-search');
+            await act(async () => { firstRefusal.resolve(true); });
+            await expect(shell.getByText('This page could not be updated')).resolves.toBeDefined();
+            expect((await shell.getByRole('textbox')).value).toBe('next-search');
+        } finally {
+            firstRefusal.resolve(true);
+        }
     });
 
     it('applies a selected view’s query, facets, order and Smart policy together', async () => {

@@ -332,8 +332,9 @@ it.each([{ refuseFirst: false }, { refuseFirst: true }])('cleans the original im
     expect(native).toHaveLength(refuseFirst ? 2 : 1);
 });
 
-it('archives a restored cold definition without requiring its previous provider', async () => {
-    const fixture = await archiveFixture(undefined, false, true);
+it.each(['plain', 'e2ee'] as const)('archives a cold personal preset without its previous provider or a share record (%s)', async mode => {
+    const fixture = await archiveFixture(undefined, false, true, false, mode);
+    homes.answer(fixture.serverId, '/v1/kv/bulk', { status: 403, body: { error: 'permission_denied' } });
     const restore = installBundledPluginUiDeclarationsForTests([]);
     clearPluginAccountAvailabilityProjection();
     try {
@@ -343,5 +344,6 @@ it('archives a restored cold definition without requiring its previous provider'
         }, { serverId: fixture.serverId, surface: 'ui', authority: 'present_user', actionRequestId: 'archive-cold', signal: fixture.signal });
         expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { kind: 'saved' } });
         expect(fixture.row()).toHaveProperty('archivedAt');
+        expect(homes.requestsFor('/v1/kv/bulk')).toEqual([]);
     } finally { restore(); }
 });

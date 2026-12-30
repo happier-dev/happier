@@ -298,8 +298,8 @@ export function usePresetTableAnatomy(
 
 /** The step a wide row shows as its own button: Out of date → Rebuild, Failed or Cancelled → Retry. */
 function readPresetTableRowStep(item: PresetTableItem): 'rebuild' | 'retry' | null {
-  const next = readPresetTableImage(item).next;
-  return next === 'rebuild' || next === 'retry' ? next : null;
+  const { kind, next } = readPresetTableImage(item);
+  return kind !== 'ready' && (next === 'rebuild' || next === 'retry') ? next : null;
 }
 
 /** Whether any row shows its next step, so the table keeps that column. */
@@ -423,16 +423,14 @@ function PresetPhoneLine(
  * attention step as its own button.
  */
 export function readPresetTableMenuStep(item: PresetTableItem): Readonly<{ id: PresetTableStep; label: string }> | null {
-  const image = readPresetTableImage(item);
-  switch (image.kind) {
-    case 'ready':
-    case 'stale':
+  switch (readPresetTableImage(item).next) {
+    case 'rebuild':
       return { id: 'rebuild', label: t('machinePresets.prepareRebuild') };
-    case 'failed':
+    case 'retry':
       return { id: 'retry', label: t('common.retry') };
-    case 'notBuilt':
+    case 'build':
       return { id: 'build', label: t('machinePresets.prepareBuild') };
-    default:
+    case null:
       return null;
   }
 }

@@ -14,6 +14,7 @@ function requireFromAppConfig(modulePath) {
 const { getAppEnvironmentConfig, resolveFixedExpoRuntime } = requireFromAppConfig('./appVariantConfig.cjs');
 const { EXPO_PROJECT_CONFIG, resolveExpoUpdatesProject } = requireFromAppConfig('./appProjectConfig.cjs');
 const { resolveWebVadAssetDirectory } = requireFromAppConfig('./tools/voice/webVadAssets.cjs');
+const { widgetExtensionTarget, widgetExtension } = requireFromAppConfig('./widgetExtensionConfig.cjs');
 
 const cloudBrokerPinJson = process.env.HAPPIER_CLOUD_BROKER_PIN_JSON;
 const happierCloudBrokerPin = cloudBrokerPinJson ? JSON.parse(cloudBrokerPinJson) : undefined;
@@ -545,7 +546,7 @@ const baseExpoConfig = {
             [
                 "expo-widgets",
                 {
-                    bundleIdentifier: `${iosBundleId}.ExpoWidgetsTarget`,
+                    bundleIdentifier: `${iosBundleId}.${widgetExtensionTarget}`,
                     deploymentTarget: expoBuildPropertiesPlugin[1].ios.deploymentTarget,
                     frequentUpdates: iosLiveActivitiesFrequentUpdates,
                     enablePushNotifications: iosLiveActivitiesPushNotifications,
@@ -557,14 +558,7 @@ const baseExpoConfig = {
                     // canonical agent-mark.svg.
                     widgets: [],
                     liveActivity: {
-                        widgetName: "HappierWidgetExtension",
-                        sourceFiles: [
-                            "./widgets/native/HappierActivityDesign.swift",
-                            "./widgets/native/HappierFocusLiveActivityView.swift",
-                            "./widgets/native/HappierActivityWidgets.swift",
-                            "./widgets/native/HappierWidgetTemplates.swift",
-                            "./widgets/native/HappierWidgetGallery.swift",
-                        ],
+                        ...widgetExtension,
                         svgAssets: resolveLiveActivityAgentMarkAssets(),
                     },
                 }

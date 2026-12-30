@@ -2,6 +2,8 @@ import type { MachineSetupUpdatesRolloutInputV1 } from '@happier-dev/protocol/ma
 import type { MachineSetupEffectPlanV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import type { WorkflowFailurePolicy } from '@happier-dev/protocol/workflows/workflowV1';
 
+import type { MachineAppsAndTools } from '@/updates/buildMachineUpdateGroups';
+
 import type { MachineUpdatesScope } from '../security/machineUpdatesActions';
 import { isMachineUpdatesCheckUnavailable, type MachineUpdatesPageEntry } from '../security/useMachineUpdatesPage';
 
@@ -21,6 +23,7 @@ export type FleetUpdatesRow = FleetMachine &
     all: number | null;
     held?: number;
     restartNeeded: boolean;
+    appsAndTools?: MachineAppsAndTools['summary'];
     /** When the Machine's last native update check completed (epoch ms); null when it never reported one. */
     checkedAt: number | null;
   }>;
@@ -48,8 +51,10 @@ export function countFleetMachinesWithUpdates(
 export function readFleetUpdatesRow(
   machine: FleetMachine,
   entry: MachineUpdatesPageEntry | undefined,
+  appsAndTools?: MachineAppsAndTools['summary'],
 ): FleetUpdatesRow {
-  return { ...machine, ...readMachineUpdateFacts(entry?.observation ?? null, machine.online) };
+  return { ...machine, ...readMachineUpdateFacts(entry?.observation ?? null, machine.online),
+    ...(appsAndTools ? { appsAndTools } : {}) };
 }
 
 export type MachineUpdateFacts = Pick<FleetUpdatesRow, 'security' | 'all' | 'held' | 'restartNeeded' | 'checkedAt'>;

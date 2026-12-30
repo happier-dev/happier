@@ -1,6 +1,7 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
+import { scmComparisonKey } from '@/components/sessions/files/comparison/filesComparison';
 import { resolveExecutionRunAvailableBackends, type ExecutionRunBackendCapabilityMap } from '@/sync/domains/executionRuns/resolveExecutionRunAvailableBackends';
 import type { PermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import { resolveExecutionRunIntentTitle } from '@/components/sessions/runs/resolveExecutionRunIntentTitle';
@@ -114,7 +115,11 @@ export function createComparisonReviewExecutionRunDraftDetailsTab(
     sessionId?: string,
 ): DetailsTab {
     const tab = createExecutionRunLauncherDetailsTab('review');
-    return { ...tab, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
+    const { cwd, comparison, comparisonId } = comparisonReview;
+    const comparisonKey = scmComparisonKey(comparisonId ? { ...comparison, comparisonId } : comparison);
+    // A Project pane can open the same comparison selector for two evidence Sessions before either is captured.
+    const key = `${tab.key}:${JSON.stringify([cwd, comparisonKey, ...(sessionId ? [sessionId] : [])])}`;
+    return { ...tab, key, resource: { kind: 'executionRunLauncher', intent: 'review', comparisonReview,
         ...(detachedWorkspace ? { sessionId: null, workspace: detachedWorkspace } : {}),
         ...(sessionId ? { sessionId } : {}) } };
 }

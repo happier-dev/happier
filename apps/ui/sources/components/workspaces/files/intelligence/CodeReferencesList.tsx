@@ -109,10 +109,6 @@ export function CodeReferencesList(
               props.selected?.path === row.path &&
               props.selected.line === row.line &&
               props.selected.startCharacter === row.startCharacter;
-            const text = row.lineText.replace(/\t/gu, '  ');
-            const leading = text.length - text.trimStart().length;
-            const start = Math.max(0, row.startCharacter - leading);
-            const body = text.trimStart();
             return (
               <HappierPressable
                 key={`${row.line}:${row.startCharacter}`}
@@ -136,14 +132,11 @@ export function CodeReferencesList(
                   {row.line + 1}
                 </Text>
                 <Text numberOfLines={1} style={styles.code}>
-                  {body.slice(0, start)}
+                  {row.lineText.slice(0, row.startCharacter).trimStart().replace(/\t/gu, '  ')}
                   <Text style={styles.match}>
-                    {body.slice(
-                      start,
-                      start + (row.endCharacter - row.startCharacter),
-                    )}
+                    {row.lineText.slice(row.startCharacter, row.endCharacter).replace(/\t/gu, '  ')}
                   </Text>
-                  {body.slice(start + (row.endCharacter - row.startCharacter))}
+                  {row.lineText.slice(row.endCharacter).replace(/\t/gu, '  ')}
                 </Text>
               </HappierPressable>
             );

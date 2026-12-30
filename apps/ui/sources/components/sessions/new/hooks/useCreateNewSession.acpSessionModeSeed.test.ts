@@ -7,7 +7,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import React from 'react';
 import { createNewSessionPromptStore } from '@/components/sessions/new/hooks/screenModel/newSessionPromptStore';
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION} from '@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1';
 import { MACHINE_PLAIN_DATA_KEY_MARKER} from '@happier-dev/protocol/machines/machineStoredContent';
@@ -69,7 +69,10 @@ const modalShowSpy = vi.hoisted(() => vi.fn((dialog: {
   return 'test-action-confirmation';
 }));
 const scopedSocketEmitWithAckSpy = vi.hoisted(() => vi.fn());
-const withdrawals: ((path: string) => string)[] = [];
+const withdrawals: ((path: string) => Response)[] = [];
+const taskPendingWrite = vi.hoisted(() => ({ handle: undefined as ((body: unknown) => Response | undefined) | undefined }));
+const taskHomeHttp = { handle: undefined as ((url: URL, init?: RequestInit) => Response | undefined) | undefined };
+const sourceReadOverrides = new Map<string, () => Response>();
 const sourceQueue: string[] = [];
 const nativeTriageActionHost = vi.hoisted(() => ({ enabled: false }));
 
@@ -119,6 +122,8 @@ type HarnessOptions = Readonly<{
   /** The Home's prompt-library rows never answer (a saturated server); everything else responds. */
   promptLibraryRowsNeverAnswer?: boolean;
   browserAutomation?: boolean;
+  taskPendingInput?: boolean;
+  taskHomeId?: string;
   destinationCodexSettings?: { scopedMode: 'acp' | null };
 }>;
 let currentHarnessOptions: HarnessOptions | undefined;
@@ -151,10 +156,13 @@ async function createHarness() {
   await loadSyncSingletonForTests();
   const restoreAccount = () => restoreServerAccountForTest({
     serverUrl: 'https://server-a', accountId: 'account-a',
+    serverIdentityId: currentHarnessOptions?.taskHomeId,
     additionalRequestOrigins: ['https://server-b'],
     request: createSessionReadBatchFetchBoundary(async (url, init) => {
       const target = new URL(String(url));
       const path = target.pathname;
+      const taskHomeResponse = taskHomeHttp.handle?.(target, init);
+      if (taskHomeResponse) return taskHomeResponse;
       const sessionRows = target.origin === 'https://server-b' ? temporaryDestinationSessions : createdSessions;
       const artifactResponse = artifactBoundary.handle(path, init);
       if (artifactResponse) return await artifactResponse;
@@ -174,7 +182,9 @@ async function createHarness() {
         }
         // This manually added Home has no portable identity. Its real profile
         // scope stays server-a, matching the authenticated authoring fixture.
-        return Response.json({ ...features, capabilities: { ...features.capabilities, serverIdentity: { serverIdentityId: target.origin === 'https://server-b'
+        return Response.json({ ...features, capabilities: { ...features.capabilities,
+          ...(currentHarnessOptions?.taskPendingInput ? { session: { ...features.capabilities.session, pendingInput: { protocolVersion: 5 } } } : {}),
+          serverIdentity: { serverIdentityId: target.origin === 'https://server-b'
           && currentHarnessOptions?.destinationCodexSettings ? 'srv_codex_destination' : null } } });
       }
       if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -192,12 +202,29 @@ async function createHarness() {
       if (path === '/v2/sessions' || path === '/v2/sessions/active') return Response.json(createSessionListSourceFixture({
         sessions: [...sessionRows.values()], nextCursor: null, hasNext: false,
       }));
+      if (currentHarnessOptions?.taskPendingInput && path === '/v1/sessions/sess_new/turns') {
+        return Response.json({ v: 1, sessionId: 'sess_new', updatedAt: 1, turns: [] });
+      }
+      if (currentHarnessOptions?.taskPendingInput && path === '/v1/sessions/sess_new/messages') {
+        return Response.json({ messages: [], hasMore: false, nextAfterSeq: null });
+      }
+      if (currentHarnessOptions?.taskPendingInput && path === '/v2/sessions/sess_new/pending') {
+        if (init?.method !== 'POST') return Response.json({ pendingCount: 0, pendingVersion: 1, pending: [] });
+        const body = JSON.parse(String(init.body));
+        const refusal = taskPendingWrite.handle?.(body);
+        if (refusal) return refusal;
+        return Response.json({ didWrite: true, pending: { localId: body.localId },
+          requestedAction: body.requestedAction ?? { v: 1, kind: 'enqueue' }, pendingCount: 1, pendingVersion: 1 });
+      }
+      const sourceRead = sourceReadOverrides.get(path + target.search);
+      if (sourceRead) return sourceRead();
       if (path === '/v2/sessions/old/pending') return Response.json({ pendingVersion: 3, pending: sourceQueue.map((localId, position) => ({
         localId, position, status: 'queued', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: localId } } },
         createdAt: 1, updatedAt: 1, discardedAt: null, discardedReason: null })) });
+      if (path.startsWith('/v2/sessions/old/messages/by-local-id/')) return Response.json({ error: 'not-found' }, { status: 404 });
       const withdrawal = /^\/v2\/sessions\/(.+)\/withdraw$/.exec(path);
       if (withdrawal) {
-        return Response.json({ ok: true, outcome: withdrawals.shift()!(withdrawal[1]) });
+        return withdrawals.shift()!(withdrawal[1]);
       }
       const sessionRead = /^\/v2\/sessions\/([^/]+)$/.exec(path);
       if (sessionRead) {
@@ -262,9 +289,11 @@ async function createHarness() {
         details: { reviewDigest: 'a'.repeat(43), review: { actionArgs: input, preview: { kind: 'session_spawn' } } } };
     }
     const result = await sessionSpawnNewRpcSpy(input);
-    if (result.type === 'success') createdSessions.set(result.sessionId,
-      createPlainSessionCurrentProjectionRecordFixture({ id: result.sessionId,
-        metadata: { path: '/tmp', host: 'test-machine', machineId: result.executionTarget.machineId } }));
+    if (result.type === 'success') createdSessions.set(result.sessionId, {
+      ...createPlainSessionCurrentProjectionRecordFixture({ id: result.sessionId,
+        metadata: { path: '/tmp', host: 'test-machine', machineId: result.executionTarget.machineId } }),
+      ...(currentHarnessOptions?.taskPendingInput ? { active: true, activeAt: fixedServerNowMs, pendingCount: 0, pendingVersion: 0 } : {}),
+    });
     return result;
   };
   const { apiSocket } = await import('@/sync/api/session/apiSocket');
@@ -325,8 +354,8 @@ async function createHarness() {
       sessionMetadataWrites.length = 0;
       artifactBoundary.clear();
       promptLibraryBoundary = createPromptLibraryCatalogBoundary();
-      account = await restoreAccount();
       currentHarnessOptions = options;
+      account = await restoreAccount();
       createdSessions.clear();
       reviewIssued = false;
       nativeSpawnReview.respond = false;
@@ -419,7 +448,6 @@ function buildCreateSessionHookParams(overrides: Record<string, unknown> = {}): 
     setIsResumeSupportChecking: vi.fn(),
     selectedProfileId: null,
     profileMap: new Map(),
-    recentMachinePaths: [],
     agentType: 'codex' as any,
     permissionMode: 'default' as PermissionMode,
     modelMode: 'default' as ModelMode,
@@ -452,6 +480,9 @@ afterAll(async () => {
 
 describe('useCreateNewSession (ACP mode seeding)', () => {
   beforeEach(() => {
+    sourceReadOverrides.clear();
+    taskHomeHttp.handle = undefined;
+    taskPendingWrite.handle = undefined;
     unservedReads.reset();
     unservedReads.reportOnFailure();
     modalAlertSpy.mockReset();
@@ -466,6 +497,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     vi.useRealTimers();
     vi.clearAllMocks();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it('keeps a Temporary computer Composer submission pending until its real first input is admitted', async () => {
@@ -635,7 +667,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -914,9 +945,28 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     'agent', 'linked', 'refused', 'confirmation', 'account-mismatch',
     'docked-fix-start', 'docked-add-instructions', 'docked-investigate', 'docked-refused', 'docked-plain',
     'docked-fix-review', 'docked-add-instructions-review', 'docked-walkthrough',
+    'docked-task', 'docked-task-deferred-input-refused', 'docked-task-file-input-refused', 'docked-task-home-input-rejected',
+    'docked-task-home-release-refused', 'docked-task-home-input-unknown', 'docked-task-conflict', 'docked-task-claimed', 'docked-task-claimed-handoff', 'docked-task-hold', 'docked-task-lost-reply',
   ] as const)('settles a New Session draft with an ordinary Triage Action (%s)', async scenario => {
-    const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } = await setupHarness();
     const docked = scenario.startsWith('docked-');
+    const task = scenario.startsWith('docked-task');
+    const homeId = scenario.startsWith('docked-task-home-') ? 'srv_composer_task' : undefined;
+    const unknownHomeInput = scenario === 'docked-task-home-input-unknown';
+    const refusedHomeRelease = scenario === 'docked-task-home-release-refused';
+    const { useCreateNewSession, sessionSpawnNewRpcSpy, actionOperationGetRpcSpy, seedOwnedSession, seedTemporaryDestination } =
+      await setupHarness(task ? { taskPendingInput: true, taskHomeId: homeId } : undefined);
+    const handoff = scenario === 'docked-task-claimed-handoff' ? {
+      reachedTake: createDeferred<void>(), finishTake: createDeferred<void>(),
+    } : undefined;
+    const fileInputRefused = scenario === 'docked-task-file-input-refused';
+    const deferredInputRefused = scenario === 'docked-task-deferred-input-refused' || fileInputRefused;
+    const competingTake = scenario === 'docked-task-conflict';
+    const alreadyClaimed = scenario === 'docked-task-claimed' || handoff !== undefined;
+    const takeRefusal = alreadyClaimed ? 'task_claimed' : competingTake ? 'task_version_conflict'
+      : scenario === 'docked-task-hold' ? 'on_hold' : undefined;
+    const refusalLine = alreadyClaimed ? 'inbox.actionOperations.taskAlreadyClaimed'
+      : scenario === 'docked-task-hold' ? 'plugins.triage.tasks.hold.startDisabled' : 'inbox.actionOperations.followUpNeedsAttention';
+    const editedRequest = 'The edited Task request';
     const refused = scenario === 'refused' || scenario === 'docked-refused';
     const plain = scenario === 'docked-plain';
     const startsAnother = scenario === 'docked-add-instructions' || scenario === 'docked-add-instructions-review';
@@ -965,7 +1015,124 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     const draftScope = scenario === 'account-mismatch' ? await seedTemporaryDestination('unused-session') : scope;
     let draftId = '00000000-0000-4000-8000-000000000058';
     const { collections, control } = createTestkitCorpusCollections();
-    const entryRef = scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
+    const entryRef = task ? { source: { pluginId: 'happier.triage', localId: 'internal' },
+      kindId: 'task', collisionScope: 'personal', entryId: 'task-1' }
+      : scenario === 'agent' ? testkitEntryRef({ kindId: 'issue' }) : testkitEntryRef();
+    const { executeInternalTaskAction } = await import('@happier-dev/protocol/todos/todoActionOperationsV1');
+    const taskRows = new Map<string, { key: string; version: number; value: unknown }>([
+      ['todo.task-1', { key: 'todo.task-1', version: 4, value: {
+        id: 'task-1', title: 'The Task', done: false, state: 'started', createdAt: 1, updatedAt: 1,
+        attemptBinding: { sessionId: 'earlier-session' }, assignee: { kind: 'session', sessionId: 'earlier-session' },
+      } }],
+      ['todo.index', { key: 'todo.index', version: 1, value: { undoneOrder: ['task-1'], completedOrder: [] } }],
+    ]);
+    const admittedMessages: unknown[] = [];
+    let refuseDeferredInput = deferredInputRefused;
+    if (task) taskPendingWrite.handle = body => {
+      if (refuseDeferredInput) {
+        refuseDeferredInput = false;
+        expect(taskRows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId: 'sess_new' } });
+        return Response.json({ error: 'forbidden', code: 'session_access_forbidden' }, { status: 403 });
+      }
+      admittedMessages.push({ body, task: taskRows.get('todo.task-1')?.value });
+    };
+    const homeStarts: string[] = [];
+    let homeAuthoringDraft: ReturnType<
+      typeof import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters').buildNewSessionAuthoringDraftFromResolvedInputs
+    > | undefined;
+    if (homeId) {
+      const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+      const { createUiConnectedAccountCredentialPersistence } = await import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence');
+      const { prepareInstalledBrokerOAuthEntry } = await import('@/sync/ops/actions/actionAccountAutomationArming');
+      const { createXWingDraft11Recipient } = await import('@happier-dev/protocol/crypto/xWingDraft11');
+      const { encodeBase64 } = await import('@happier-dev/protocol/crypto/base64');
+      const { createDesktopSecureStorageBoundary } = await import('@/dev/testkit/mocks/desktopSecureStorage');
+      vi.stubGlobal('__TAURI_INTERNALS__', { invoke: createDesktopSecureStorageBoundary().invoke });
+      vi.stubGlobal('location', new URL('tauri://localhost/'));
+      const { buildNewSessionAuthoringDraftFromResolvedInputs } = await import('@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters');
+      const { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } = await import('@happier-dev/agents/agent-ids');
+      const { SESSION_SPAWN_NEW_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+      const { ExternalActionRequestEnvelopeV1Schema, projectExternalActionResponseEnvelopeV1 } =
+        await import('@happier-dev/protocol/actions/externalActionApi');
+      const account = await captureLazyActionAccountContext(scope.serverId);
+      onTestFinished(account.dispose);
+      const recipient = await createXWingDraft11Recipient(new Uint8Array(32).fill(22));
+      const pin = { v: 1 as const, homeId, homeOrigin: 'https://server-a/', brokerId: 'private-broker', proofLifetimeMs: 55_000,
+        wrappingKey: { keyId: 'test-wrap', publicKey: encodeBase64(recipient.publicKey, 'base64url') },
+        callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.test/oauth/connected-account/callback',
+      };
+      vi.stubEnv('APP_MANIFEST', JSON.stringify({ extra: { app: { happierCloudBrokerPin: pin } } }));
+      const ref = { service: { pluginId: 'happier.agent.cursor', localId: 'cursor-account' }, accountId: 'cursor-profile' };
+      const enrolled = await prepareInstalledBrokerOAuthEntry({
+        homeId, accountId: scope.accountId, credentials: account.credentials, isCurrent: accountLifetime.isCurrent, encryptionMode: 'plain',
+      }, { ...pin, authorizeOrigin: 'https://cursor.test', configurationValues: {},
+        entry: { entryId: 'a57eb631-7faa-40ec-92ba-75937e0dcaef', entryVersion: 1, authenticationModeId: 'subscription',
+          ref, destination: null, settings: {} },
+      });
+      if (!enrolled) throw new Error('Expected the Account to sign its Broker enrollment');
+      onTestFinished(enrolled.close);
+      const { signedEntry, entryDigest } = enrolled;
+      const credential = { ref, authenticationModeId: 'subscription', revisionSemantics: 'revisioned',
+        credentialRevision: 'csr_123456789ABCDEFGHJKMNPQRST', configurationRevision: null,
+        metadata: { kind: 'oauth', secretLocation: 'broker' },
+        content: await createUiConnectedAccountCredentialPersistence(account).content.seal('credential', undefined, {
+          v: 1, signedEntry, entryDigest, completion: { accountId: 'cursor-owner', displayName: null },
+        }),
+      };
+      homeAuthoringDraft = buildNewSessionAuthoringDraftFromResolvedInputs({
+        prompt: editedRequest, directory: '', directoryKind: 'managed',
+        agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.cursor },
+        providerEnvironment: { selection: { savedEnvironmentId: 'cursor-environment' } },
+        connectedServices: { v: 2, bindingsByServiceId: {
+          'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId: ref.accountId },
+        } },
+        transcriptStorage: 'persisted', capabilitySelection: {},
+      });
+      taskHomeHttp.handle = (url, init) => {
+        if (url.pathname === '/v4/connect/qualified/credential') return Response.json(credential);
+        if (url.pathname !== '/v1/actions/' + SESSION_SPAWN_NEW_ACTION_ID_V1 || init?.method !== 'POST') return;
+        const { requestId, input, brokerPress } = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init.body)));
+        expect(input).toMatchObject({ initialInput: { text: editedRequest } });
+        const sessionId = brokerPress?.request.requester.sessionId;
+        if (!sessionId) throw new Error('Expected signed Start to name the Session claimed by Triage');
+        expect(taskRows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId } });
+        seedOwnedSession(sessionId);
+        homeStarts.push(sessionId);
+        return Response.json(projectExternalActionResponseEnvelopeV1({
+          v: 1, actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId,
+          execution: { ok: true, result: { type: 'success', disposition: 'created', sessionId,
+            executionTarget: { kind: 'home', homeId }, organizationPlacement: { sectionId: null, tagIds: [] },
+            initialInput: unknownHomeInput ? { status: 'outcomeUnknown', localId: 'home-first-input', code: 'outcome_unknown' }
+              : homeStarts.length === 1 ? { status: 'rejected', code: 'session_input_muted' }
+                : { status: 'accepted', localId: 'home-first-input' },
+          } },
+        }));
+      };
+    }
+    let loseTaskReply = scenario === 'docked-task-lost-reply';
+    let refusedRelease = false;
+    const port = {
+      read: async (key: string) => taskRows.get(key) ?? { value: null, version: -1 },
+      list: async (prefix: string) => [...taskRows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async (rows: readonly { key: string; value: unknown; version: number }[]) => {
+        const errors = rows.filter(row => (taskRows.get(row.key)?.version ?? -1) !== row.version)
+          .map(row => taskRows.get(row.key)!);
+        if (errors.length) return { success: false as const, errors };
+        const release = rows.find(row => row.key === 'todo.task-1' && row.version === 5);
+        if (refusedHomeRelease && release) {
+          refusedRelease = true;
+          return { success: false as const, errors: [taskRows.get(release.key)!] };
+        }
+        const results = rows.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) taskRows.set(row.key, row);
+        if (loseTaskReply) {
+          loseTaskReply = false;
+          throw new Error('Task write reply lost');
+        }
+        return { success: true as const, results };
+      },
+    };
     const configured = testkitConfiguredInstance();
     if (!refused) {
       control.sourceInstances.seed(toCorpusStoredValue({ instanceTag: 'a'.repeat(43),
@@ -1038,7 +1205,8 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
             }
             api.actions.register(id, (value, context) => {
               const input = TriageLinkEntryToSessionInputV1Schema.parse(value);
-              invocations.push({ sessionId: input.sessionId, accountScope: context.accountScope });
+              const sessionId = 'sessionId' in input ? input.sessionId : input.claimSessionId;
+              invocations.push({ sessionId, accountScope: context.accountScope });
               linkRequestId = context.requestId;
               // Supply the source census and Account Collections at their service boundaries.
               const collection = ((definition: { id: string }) => {
@@ -1047,7 +1215,20 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
                 if (definition.id === CORPUS_USER_MARKS_COLLECTION_ID) return collections.userMarks;
                 throw new Error('Unexpected Collection ' + definition.id);
               }) as typeof context.services.storage.account.collection;
-              return handler(value, { ...context, services: { ...context.services, storage: {
+              const execute = (async (id: string, input: unknown, ...args: unknown[]) => {
+                if (id === 'tasks.internal.transition') {
+                  if (handoff) {
+                    handoff.reachedTake.resolve();
+                    await handoff.finishTake.promise;
+                  }
+                  // FIRST predates the Hold writer. Exercise its typed refusal at the Account Action boundary.
+                  if (scenario === 'docked-task-hold') return { status: 'refused', reason: 'on_hold' };
+                  return executeInternalTaskAction({ actionId: id, input, scope, port, requireCurrent: () => {}, createId: () => 'unused' });
+                }
+                return Reflect.apply(context.services.actions.execute, context.services.actions, [id, input, ...args]);
+              }) as typeof context.services.actions.execute;
+              return handler(value, { ...context, services: { ...context.services, actions: task
+                ? { ...context.services.actions, execute } : context.services.actions, storage: {
                 account: { ...context.services.storage.account, collection },
               }, targetedContributions: { observeForSelf<TContribution>(point: import('@happier-dev/cli-common/plugins/registration/contracts').TargetedContributionPointRef<TContribution>) {
                 const expected = TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1;
@@ -1113,9 +1294,15 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
       } else if (plain) open({ prompt: 'Address this entry' });
       else {
+        const { INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 } = await import('@happier-dev/triage-protocol/v1');
         const authoring = {
-          entries: [],
-          linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: configured.instance },
+          entries: competingTake || deferredInputRefused || homeId ? [{ entryRef,
+            sourceInstance: { source: entryRef.source, sourceInstanceId: INTERNAL_TASK_SOURCE_INSTANCE_ID_V1 },
+            presentation: { label: 'The Task' },
+          }] : [],
+          linkEntry: { entryRef, display: TESTKIT_LINK_DISPLAY, ...(task ? {} : { sourceInstance: configured.instance }) },
+          ...(task ? { take: { expectedVersion: competingTake ? 3 : 4,
+            ...(!alreadyClaimed ? { replaceAttempt: { sessionId: 'earlier-session' } } : {}) } } : {}),
           ...(scenario === 'docked-walkthrough' ? {
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' } as const,
           } : {}),
@@ -1163,7 +1350,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       const { NewSessionEmbeddedHostProvider } = await import('../navigation/newSessionHost');
       const host = { kind: 'docked' as const, params: {}, demanded: true, createdSessionPresentation: 'inPlace' as const,
         setParams: vi.fn(), openDraft: vi.fn(), onHandedOff: vi.fn() };
-      if (docked) {
+      if (docked && !homeId) {
         const terminal = sessionSpawnNewRpcSpy.getMockImplementation()!;
         sessionSpawnNewRpcSpy.mockImplementationOnce(async input => {
           const result = await terminal(input);
@@ -1180,18 +1367,64 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           return { type: 'pending', outcome: 'accepted', retryWithSameCreationKey: true, operation, sessionId: result.sessionId };
         });
       }
+      const promptStore = createNewSessionPromptStore(editedRequest);
       const params = buildCreateSessionHookParams({ draftId, draftScope, targetServerId: scope.serverId, router,
+        ...(task ? { promptStore } : {}),
         onStartAnother: () => presentedWithInvocationCounts.push(invocations.length),
         ...(docked ? { launchUserAttemptId: createRequestId, selectedMachine: createMachineFixture({ id: 'm1',
           operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } },
         }) } : {}),
+        ...(homeId ? { selectedMachineId: null, selectedMachine: null, selectedPath: '', directoryKind: 'managed', agentType: 'cursor',
+          authoringDraft: homeAuthoringDraft, allowedTargetServerIds: [scope.serverId], launchUserAttemptId: undefined } : {}),
       });
       const hook = await renderHook(() => useCreateNewSession(params as never), docked ? {
         wrapper: ({ children }: React.PropsWithChildren) => React.createElement(NewSessionEmbeddedHostProvider, { host, children }),
       } : undefined);
+      const { useNewSessionComposerDocument } = await import('./screenModel/useNewSessionComposerDocument');
+      const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest/ingest');
+      const { compilePluginJsonSchema } = await import('@happier-dev/protocol/plugins/actions/json-schema-validation');
+      const parsed = ingestPluginManifestV2(manifest);
+      const attachmentCatalog = Object.fromEntries((parsed.ok ? parsed.manifest.contributes.composerAttachments : []).map(definition => {
+        const id = manifest.id + '/' + definition.id;
+        return [id, { id, pluginId: manifest.id, identity: { pluginId: manifest.id, localId: definition.id },
+          occurrenceId: 'triage-release', definition, valueValidator: compilePluginJsonSchema(definition.valueSchema) }];
+      }));
+      const composer = competingTake ? await renderHook(() => useNewSessionComposerDocument({
+        draftId, draftScope, promptStore, scopeKey: draftId,
+        persistedAttachments: [],
+        persistedAttachmentSeeds: readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.composerAttachmentSeeds,
+        composerAttachmentEntriesById: attachmentCatalog,
+        canSubmitRef: React.useRef(true), isSubmitting: false,
+      })) : undefined;
       try {
+        if (composer) {
+          await vi.waitFor(() => expect(composer.getCurrent().attachmentRowItems).toMatchObject([{ label: 'The Task' }]));
+          act(() => { promptStore.setPrompt(editedRequest); });
+          expect(composer.getCurrent().captureSubmissionSnapshot()).toMatchObject({
+            text: editedRequest, attachments: [{ value: { entryRef }, availability: { status: 'ready' } }],
+          });
+        }
         nativeSpawnReview.respond = reviewCopy !== undefined;
-        await act(async () => { await hook.getCurrent().handleCreateSession(docked && !startsAnother ? { afterSend: 'open' } : undefined); });
+        const { newSessionBackgroundLaunches } = await import('../modules/newSessionBackgroundLaunches');
+        if (handoff) newSessionBackgroundLaunches.resetForTests();
+        const { followUpSpawnedSessionWithServerScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/followUpSpawnedSession');
+        // A file that travels over the computer is uploaded into the new Session, which then gets its message.
+        const fileSend = {
+          initialMessage: 'skip', afterCreated: ({ sessionId, effectiveSpawnServerId, launchAttempt }) => followUpSpawnedSessionWithServerScope({
+            sessionId, targetServerId: effectiveSpawnServerId, initialMessageText: editedRequest,
+            messageLocalId: launchAttempt.attachmentMessageLocalId,
+          }),
+        } satisfies Parameters<ReturnType<typeof useCreateNewSession>['handleCreateSession']>[0];
+        const openSend = { afterSend: 'open' as const, ...(fileInputRefused ? fileSend : {}) };
+        await act(async () => {
+          const creation = hook.getCurrent().handleCreateSession(docked && !startsAnother ? openSend : undefined);
+          if (handoff) {
+            await handoff.reachedTake.promise;
+            hook.getCurrent().handOffLaunchToBackground();
+            handoff.finishTake.resolve();
+          }
+          await creation;
+        });
         if (reviewCopy) {
           expect(modalShowSpy).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
             chrome: expect.objectContaining({ testID: 'actions.confirmation-review.modal',
@@ -1204,7 +1437,166 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(readNewSessionDraftFromRepository({ scope: draftScope, draftId })?.postCreateAction).toEqual(postCreateAction);
           return;
         }
+        if (homeId) {
+          expect(homeStarts, JSON.stringify(modalAlertSpy.mock.calls)).toHaveLength(1);
+          if (unknownHomeInput || refusedHomeRelease) {
+            expect(taskRows.get('todo.task-1')).toMatchObject({
+              version: 5, value: { attemptBinding: { sessionId: homeStarts[0] } },
+            });
+            expect(refusedRelease).toBe(refusedHomeRelease);
+            const alerts = modalAlertSpy.mock.calls.map(args => args.join(' '));
+            if (refusedHomeRelease) {
+              expect(alerts).toEqual(expect.arrayContaining([
+                expect.stringContaining('inbox.actionOperations.followUpNeedsAttention'),
+                expect.stringContaining('session_input_muted'),
+              ]));
+            } else {
+              expect(alerts.join(' ')).toContain('newSession.initialInputNotConfirmed');
+            }
+            expect(promptStore.getPrompt()).toBe(editedRequest);
+            expect(router.replace).not.toHaveBeenCalled();
+            return;
+          }
+          expect(taskRows.get('todo.task-1')?.version).toBe(6);
+          expect(modalAlertSpy.mock.calls.flat().join(' ')).toContain('session_input_muted');
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
+          expect(retainedDraft?.composerAttachmentSeeds?.find(seed => seed.attachmentLocalId === 'entry')?.value)
+            .toMatchObject({ value: { entryRef } });
+          expect(retainedDraft?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 6 } } } });
+          expect(router.replace).not.toHaveBeenCalled();
+          await act(async () => { await hook.getCurrent().handleCreateSession({ afterSend: 'open' }); });
+          expect(homeStarts).toHaveLength(2);
+          expect(homeStarts[1]).not.toBe(homeStarts[0]);
+          expect(taskRows.get('todo.task-1')?.version).toBe(7);
+          expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+          return;
+        }
         expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+        if (deferredInputRefused) {
+          expect(refuseDeferredInput, JSON.stringify(modalAlertSpy.mock.calls)).toBe(false);
+          expect(taskRows.get('todo.task-1')?.version).toBe(6);
+          expect(taskRows.get('todo.task-1')?.value).not.toHaveProperty('attemptBinding');
+          expect(admittedMessages).toEqual([]);
+          expect(modalAlertSpy.mock.calls.flat().join(' ')).toContain('session_access_forbidden');
+          expect(modalAlertSpy.mock.calls.flat()).toContain('newSession.initialInputRejectedTitle');
+          expect(promptStore.getPrompt()).toBe(editedRequest);
+          const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
+          expect(retainedDraft?.composerAttachmentSeeds?.find(seed => seed.attachmentLocalId === 'entry')?.value)
+            .toMatchObject({ value: { entryRef } });
+          expect(retainedDraft?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 6 } } } });
+          expect(router.replace).not.toHaveBeenCalled();
+          await act(async () => { await hook.getCurrent().handleCreateSession(openSend); });
+          expect(taskRows.get('todo.task-1')?.version).toBe(7);
+          expect(admittedMessages).toEqual([expect.objectContaining({
+            body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+              content: expect.objectContaining({ text: editedRequest }),
+            }) } }),
+            task: expect.objectContaining({ attemptBinding: { sessionId: 'sess_new' } }),
+          })]);
+          return;
+        }
+        if (task) {
+          expect(taskRows.get('todo.task-1')?.value).toMatchObject({
+            attemptBinding: { sessionId: takeRefusal ? 'earlier-session' : 'sess_new' },
+          });
+          expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0].initialInput).toBeUndefined();
+          if (takeRefusal) {
+            expect(admittedMessages).toEqual([]);
+            expect(promptStore.getPrompt()).toBe(editedRequest);
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+            expect(router.push).not.toHaveBeenCalled();
+            expect(router.replace).not.toHaveBeenCalled();
+            if (handoff) {
+              const { useNewSessionBackgroundLaunchStatus } = await import('../components/useNewSessionBackgroundLaunchStatus');
+              const openDraft = vi.fn();
+              const status = await renderHook(() => useNewSessionBackgroundLaunchStatus({ openSession: router.push, openDraft }));
+              try {
+                const failure = status.getCurrent();
+                expect(failure?.text.split('\n')[0]).toBe(refusalLine);
+                expect(failure?.text).toContain(takeRefusal);
+                expect(failure?.secondaryAction?.testID).toBe('new-session-start-failure-open-session');
+                await act(async () => { failure?.secondaryAction?.onPress(); });
+                await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(
+                  `/session/sess_new?serverId=${encodeURIComponent(scope.serverId)}`,
+                ));
+                expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+                act(() => { failure?.action?.onPress(); });
+                expect(openDraft).toHaveBeenCalledWith(draftId);
+              } finally {
+                await status.unmount();
+                newSessionBackgroundLaunches.resetForTests();
+              }
+              return;
+            }
+            const failure = hook.getCurrent().startFailureLine;
+            expect(failure?.text).toBe(refusalLine);
+            expect(failure?.action?.testID).toBe('new-session-start-failure-open-session');
+            failure?.secondaryAction?.onPress();
+            expect(modalAlertSpy.mock.lastCall?.join(' ')).toContain(takeRefusal);
+            await act(async () => { failure?.action?.onPress(); });
+            await vi.waitFor(() => expect(router.push).toHaveBeenCalledWith(
+              `/session/sess_new?serverId=${encodeURIComponent(scope.serverId)}`,
+            ));
+            expect(readNewSessionDraftFromRepository({ scope, draftId })).toBeDefined();
+            if (competingTake) {
+              const { flushSessionDraftLocally, reloadSessionDraftFromLocalPersistence } =
+                await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+              const { createExistingSessionComposerDocumentOwner } = await import('../../composer/existingSessionComposerDocumentOwner');
+              const { buildStructuredInputMetaOverrides } = await import('@/components/sessions/agentInput/structuredInputMentions');
+              const { submitSessionUserMessage } = await import('@/sync/domains/session/input/submitSessionUserMessage');
+              const { createSyncBackedSubmitPort } = await import('@/sync/domains/session/input/syncBackedSubmitPort');
+              const { storage } = await import('@/sync/domains/state/storageStore');
+              const { sync } = await import('@/sync/syncEngine');
+              const address = { kind: 'session' as const, sessionId: 'sess_new' };
+              await sync.ensureSessionVisibleForMessageRoute(address.sessionId, { serverId: scope.serverId, hydrateMessages: false });
+              await flushSessionDraftLocally({ scope, address });
+              await reloadSessionDraftFromLocalPersistence({ scope, address });
+              const { document } = createExistingSessionComposerDocumentOwner({ scope, ref: address }).read();
+              expect(document).toMatchObject({ text: editedRequest, composerAttachments: [
+                { presentation: { label: 'The Task' }, value: { entryRef } },
+              ] });
+              expect(admittedMessages).toEqual([]);
+              const takeCount = invocations.length;
+              const session = storage.getState().sessions[address.sessionId];
+              if (!session) throw new Error('Expected the opened Session from Home');
+              // The standalone Action's Home credential is outside this Session draft fixture.
+              // Use the ordinary Send owner with a test boundary for the remote Pending write.
+              const enqueue = vi.fn(async () => ({ accepted: true, localId: 'recovered-task-message' }));
+              const submitted = await submitSessionUserMessage({ ...createSyncBackedSubmitPort(), enqueuePendingMessage: enqueue }, {
+                session, sessionId: address.sessionId, serverId: scope.serverId, accountLifetime,
+                text: document.text, metaOverrides: buildStructuredInputMetaOverrides({
+                  text: document.text, mentions: document.structuredInputMentions, composerAttachments: document.composerAttachments,
+                }), configuredMode: 'server_pending', requestedAction: { v: 1, kind: 'enqueue' },
+                sessionInactiveResumePolicy: 'manual', resumeCapabilityOptions: {},
+              });
+              expect(submitted).toMatchObject({
+                type: 'wake_pending',
+                persistence: 'pending',
+                localId: 'recovered-task-message',
+              });
+              expect(invocations).toHaveLength(takeCount);
+              expect(taskRows.get('todo.task-1')?.version).toBe(4);
+              expect(admittedMessages).toEqual([]);
+              expect(enqueue).toHaveBeenCalledExactlyOnceWith(address.sessionId, editedRequest, undefined,
+                expect.objectContaining({ happierStructuredInputV1: expect.objectContaining({ composerAttachments: [
+                  expect.objectContaining({
+                    presentation: expect.objectContaining({ label: 'The Task' }),
+                    value: expect.objectContaining({ entryRef }),
+                  }),
+                ] }) }), expect.objectContaining({ serverId: scope.serverId }));
+            }
+          } else {
+            expect(taskRows.get('todo.task-1')?.version).toBe(5);
+            expect(admittedMessages, JSON.stringify(modalAlertSpy.mock.calls)).toEqual([expect.objectContaining({
+              body: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+                content: expect.objectContaining({ text: editedRequest }),
+              }) } }),
+              task: expect.objectContaining({ attemptBinding: { sessionId: 'sess_new' } }),
+            })]);
+          }
+          return;
+        }
         if (docked) expect(presentedWithInvocationCounts).toEqual([plain ? 0 : 1]);
         if (plain) expect(actionOperationGetRpcSpy).toHaveBeenCalledWith({ operationId, waitForTerminal: true });
         if (plain || scenario === 'docked-walkthrough') {
@@ -1278,6 +1670,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
           expect(notice?.[1]).toContain(linkRequestId);
         }
       } finally {
+        await composer?.unmount();
         await hook.unmount();
       }
     } finally {
@@ -1463,7 +1856,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -1509,20 +1901,31 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     { name: 'answer for the first one lost, the Home no longer has it', outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
     { name: 'first one just being handed over', queued: ['one', 'two'], outcomes: ['delivery_unknown', 'removed'], withdrawn: ['one'], starts: 0, left: ['two'], text: 'two\n\nmine' },
     { name: 'second one already with the Agent', outcomes: ['removed', 'already_delivered'], withdrawn: ['one', 'two'], starts: 0, left: ['one'], text: 'one\n\nmine' },
-  ] satisfies readonly { name: string; repeated?: boolean; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
-  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, repeated = false, queued = [], outcomes, withdrawn, starts, left, text }) => {
+    { name: 'only this App still shows the first one awaiting confirmation', localEcho: true, outcomes: ['delivery_unknown', 'removed'], withdrawn: ['local-one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+    { name: 'the first device Send is still settling', localEcho: true, sending: true, outcomes: ['delivery_unknown', 'removed'], withdrawn: ['local-one', 'two'], starts: 1, left: [], text: 'one\n\ntwo\n\nmine' },
+  ] satisfies readonly { name: string; repeated?: boolean; localEcho?: boolean; sending?: boolean; queued?: string[]; outcomes: string[]; withdrawn: string[]; starts: number; left: string[]; text: string }[],
+  )('takes the waiting messages out of the continued Session before it starts anything ($name)', async ({ name, repeated = false, localEcho = false, sending = false, queued = [], outcomes, withdrawn, starts, left, text }) => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness({ storageState: { sessions: { sess_new: { id: 'sess_new' } } } });
     const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
     const scope = { serverId: 'server-a', accountId: 'account-a' };
     const draftId = `continued-${name}`;
+    const firstWaitingId = localEcho ? 'local-one' : 'one';
     const firstWaitingText = repeated ? waitingFileToken : 'one';
     const input = repeated ? text : 'one\n\ntwo\n\nmine';
     sourceQueue.splice(0, Infinity, ...queued);
+    if (localEcho) {
+      const [{ storage }, { createPendingMessageFixture }] = await Promise.all([
+        import('@/sync/domains/state/storage'), import('@/dev/testkit/fixtures/transcriptFixtures'),
+      ]);
+      storage.getState().upsertPendingMessage('old', createPendingMessageFixture({
+        id: firstWaitingId, localId: firstWaitingId, source: 'local_outbound', deliveryStatus: 'queued', sendState: 'unconfirmed',
+      }));
+    }
     writeNewSessionDraftToRepository({ scope, draftId, materializationIntent: 'seeded', draft: {
       input, selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
       selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
       continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'old', forkPoint: { type: 'latest' }, continuation: true },
-        waiting: { someStay: false, messages: [{ localId: 'one', text: firstWaitingText }, { localId: 'two', text: 'two' }] } },
+        waiting: { someStay: false, messages: [{ localId: firstWaitingId, text: firstWaitingText }, { localId: 'two', text: 'two' }] } },
     } });
     const { createNewSessionComposerDocumentOwner } = await import('@/components/sessions/composer/newSessionComposerDocumentOwner');
     const owner = createNewSessionComposerDocumentOwner({ scope, ref: { kind: 'newSession', instanceId: draftId } });
@@ -1537,15 +1940,34 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
 
     const order: string[] = [];
     withdrawals.length = 0;
-    withdrawals.push(...outcomes.map(outcome => (path: string) => { order.push(path); return outcome; }));
+    withdrawals.push(...outcomes.map(outcome => (path: string) => { order.push(path); return Response.json({ ok: true, outcome }); }));
     sessionSpawnNewRpcSpy.mockImplementation(async () => { order.push('start'); return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never; });
     const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
       draftScope: scope, draftId, promptStore: createNewSessionPromptStore(input),
     }) as never));
-    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    if (sending) {
+      const { createExistingSessionComposerDocumentOwner } = await import('@/components/sessions/composer/existingSessionComposerDocumentOwner');
+      const original = createExistingSessionComposerDocumentOwner({ scope, ref: { kind: 'session', sessionId: 'old' } });
+      original.replaceDocument({ text: firstWaitingText, structuredInputMentions: [], composerAttachments: [] });
+      const currentness = original.captureCurrentness();
+      expect(original.holdSubmitted(currentness, firstWaitingId)).toBe(true);
+      let start: Promise<unknown> | undefined;
+      await act(async () => { start = hook.getCurrent().handleCreateSession(); });
+      expect(order).toEqual([]);
+      await act(async () => { original.clearAccepted(currentness); await start; });
+    } else {
+      await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    }
     expect(order).toEqual([...withdrawn.map(id => `old/pending/${id}`), ...Array(starts).fill('start')]);
+    if (starts) {
+      expect(sessionSpawnNewRpcSpy.mock.calls[0]?.[0]).toMatchObject({ initialInput: { text } });
+    }
     const kept = readNewSessionDraftFromRepository({ scope, draftId });
     expect(kept?.input).toBe(text);
+    if (localEcho) {
+      const { storage } = await import('@/sync/domains/state/storage');
+      expect(storage.getState().sessionPending.old?.messages).not.toContainEqual(expect.objectContaining({ localId: firstWaitingId }));
+    }
     expect(owner.read().document.structuredInputMentions).toEqual(mentions);
     if (repeated) {
       const { t } = await import('@/text');
@@ -1553,13 +1975,133 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
     // What left the old Session is noted, so Send again doesn't ask for it twice.
     expect(kept?.continuedSession?.waiting?.messages.map(message => [message.localId, message.takenOut === true]))
-      .toEqual(starts ? [['one', true], ['two', true]] : left.map(id => [id, withdrawn.length === 2]));
+      .toEqual(starts ? [[firstWaitingId, true], ['two', true]] : left.map(id => [id, withdrawn.length === 2]));
     expect(modalAlertSpy).toHaveBeenCalledTimes(starts ? 0 : 1);
     order.length = 0;
     withdrawals.length = 0;
-    withdrawals.push(path => { order.push(path); return 'removed'; });
+    const stillWaiting = withdrawn.length === 1 ? ['two'] : [];
+    withdrawals.push(...stillWaiting.map(() => (path: string) => { order.push(path); return Response.json({ ok: true, outcome: 'removed' }); }));
     await act(async () => { await hook.getCurrent().handleCreateSession(); });
-    expect(order).toEqual([...(withdrawn.length === 1 ? ['old/pending/two'] : []), 'start']);
+    expect(order).toEqual([...stillWaiting.map(id => `old/pending/${id}`), 'start']);
+    await hook.unmount();
+  });
+
+  it.each([
+    { name: 'a colliding projection from a different Account', collision: true, reply: () => Response.json({ ok: true, outcome: 'removed' }) },
+    { name: 'truncated JSON', reply: () => new Response('{"ok":true,"outcome":') },
+    { name: 'broken stream', reply: () => new Response(new ReadableStream({
+      start(controller) { controller.error(new TypeError('connection closed during response')); },
+    })) },
+    { name: 'an acknowledgement without an outcome', reply: () => Response.json({ ok: true }) },
+    { name: 'a retained undelivered transcript row', moved: true, reply: () => new Response('{"ok":') },
+    { name: 'a message already with the Agent', delivered: true, reply: () => new Response('{"ok":') },
+    { name: 'a failed confirming read', retry: true, reply: () => new Response('{"ok":') },
+    { name: 'a connection lost before status', retry: true, reply: () => { throw new TypeError('connection closed'); } },
+    { name: 'an older Home without the withdraw route', queued: true, reply: () => new Response(null, { status: 404 }) },
+    { name: 'a 404 from a Home that cannot read the source Session', missing: true, reply: () => new Response(null, { status: 404 }) },
+  ] satisfies readonly {
+    name: string; moved?: boolean; delivered?: boolean; retry?: boolean; queued?: boolean; missing?: boolean; collision?: boolean; reply: () => Response;
+  }[])('keeps waiting message custody through $name', async ({ name, reply, moved, delivered, retry, queued, missing, collision }) => {
+    const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
+    const { readNewSessionDraftFromRepository, writeNewSessionDraftToRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+    const { t } = await import('@/text');
+    const { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } =
+      await import('@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1');
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const draftId = `custody-${name}`;
+    const draft = { scope, draftId };
+    const localId = 'waiting';
+    const text = 'Take these words along';
+    sourceQueue.splice(0, Infinity, localId);
+    const { storage } = await import('@/sync/domains/state/storage');
+    if (collision) {
+      const { createPendingMessageFixture } = await import('@/dev/testkit/fixtures/transcriptFixtures');
+      storage.getState().upsertPendingMessage('old', createPendingMessageFixture({
+        id: localId, localId, source: 'local_outbound', deliveryStatus: 'queued', sendState: 'unconfirmed',
+        pendingOutboxScope: { ...scope, accountId: 'other-account' },
+      }));
+    }
+    writeNewSessionDraftToRepository({ ...draft, materializationIntent: 'seeded', draft: {
+      input: text, selectedMachineId: 'm1', selectedPath: '/tmp', entryIntent: 'session', selectedProfileId: null,
+      selectedSecretId: null, agentType: 'codex', permissionMode: 'default', acpSessionModeId: null, updatedAt: 1,
+      continuedSession: { sourceContext: { v: 1, kind: 'session_replay', sourceSessionId: 'old', forkPoint: { type: 'latest' }, continuation: true },
+        waiting: { someStay: false, messages: [{ localId, text }] } },
+    } });
+    const confirmingQueue = '/v2/sessions/old/pending?includeDiscarded=1&includeNativeAnswers=1';
+    if (retry || missing) sourceReadOverrides.set(confirmingQueue, () => new Response(null, { status: missing ? 404 : 403 }));
+    const agentMessages: string[] = [];
+    const publishTranscript = () => sourceReadOverrides.set(`/v2/sessions/old/messages/by-local-id/${localId}`, () => Response.json({
+      message: { id: 'transcript-message', localId, seq: 1, messageRole: 'user', accountActor: null,
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } }, createdAt: 1, updatedAt: 2,
+        ...(moved ? { notDelivered: { reason: SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1 } } : {}) },
+    }));
+    if (delivered) {
+      // The old Agent takes the message between opening the draft and pressing Send.
+      sourceQueue.length = 0;
+      agentMessages.push(text);
+      publishTranscript();
+    }
+    const withdraw = vi.fn(() => {
+      // Commit the Home's mutation before the client gets the response stream.
+      if (!queued && !missing && !delivered) {
+        expect(sourceQueue.pop()).toBe(localId);
+        if (moved) publishTranscript();
+      }
+      return reply();
+    });
+    withdrawals.splice(0, Infinity, withdraw);
+    sessionSpawnNewRpcSpy.mockImplementation(async ({ initialInput }) => {
+      if (initialInput?.text) agentMessages.push(initialInput.text);
+      return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'no' } as never;
+    });
+    const hook = await renderHook(() => useCreateNewSession(buildCreateSessionHookParams({
+      draftScope: scope, draftId, promptStore: createNewSessionPromptStore(text),
+    }) as never));
+    const send = async () => { await act(async () => { await hook.getCurrent().handleCreateSession(); }); };
+    expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+    await send();
+    const kept = () => readNewSessionDraftFromRepository(draft);
+    if (collision) {
+      expect(kept()?.input).toBe(text);
+      expect(kept()?.continuedSession?.waiting?.messages).toEqual([{ localId, text }]);
+      expect(sourceQueue).toEqual([localId]);
+      expect(withdraw).not.toHaveBeenCalled();
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('common.error'), expect.any(String));
+      storage.getState().removePendingMessage('old', localId);
+      await send();
+    }
+    expect(withdraw).toHaveBeenCalledExactlyOnceWith(`old/pending/${localId}`);
+    if (delivered || queued) {
+      expect(kept()?.input).toBe('');
+      expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('session.sourceContext.mayHaveArrivedTitle'),
+        t('session.sourceContext.mayHaveArrivedRemoved', { message: text }));
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(agentMessages).toEqual(delivered ? [text] : []);
+      expect(sourceQueue).toEqual(queued ? [localId] : []);
+      await hook.unmount();
+      return;
+    }
+    expect(kept()?.input).toBe(text);
+    expect(sourceQueue).toEqual(missing ? [localId] : []);
+    if (retry || missing) {
+      expect(kept()?.continuedSession?.waiting?.messages).toEqual([{ localId, text }]);
+      expect(modalAlertSpy).toHaveBeenCalledExactlyOnceWith(t('common.error'), expect.any(String));
+      expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
+      expect(agentMessages).toEqual([]);
+      if (missing) {
+        await hook.unmount();
+        return;
+      }
+      sourceReadOverrides.delete(confirmingQueue);
+      const replay = vi.fn(() => Response.json({ ok: true, outcome: 'delivery_unknown' }));
+      withdrawals.push(replay);
+      await send();
+      expect(replay).toHaveBeenCalledExactlyOnceWith(`old/pending/${localId}`);
+    }
+    expect(kept()?.continuedSession?.waiting?.messages).toEqual([{ localId, text, takenOut: true }]);
+    expect(sessionSpawnNewRpcSpy).toHaveBeenCalledTimes(1);
+    expect(agentMessages).toEqual([text]);
     await hook.unmount();
   });
 
@@ -2021,7 +2563,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     }
   });
 
-  it('shows typed update guidance when an older CLI does not implement session.spawn_new', async () => {
+  it('shows daemon reachability guidance when Home cannot route session.spawn_new', async () => {
     const { useCreateNewSession, sessionSpawnNewRpcSpy } = await setupHarness();
     const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
     const activeServer = getActiveServerSnapshot();
@@ -2086,7 +2628,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2129,7 +2670,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       }
     }
     // The refusal keeps its Technical details action (e5c68e969e6), on the line above the composer.
-    expect(startFailureLine).toMatchObject({ text: 'newSession.actionMethodUnavailable',
+    expect(startFailureLine).toMatchObject({ text: 'newSession.daemonRpcUnavailableBody',
       secondaryAction: { label: 'approvals.technicalDetails' } });
     expect(modalAlertSpy).not.toHaveBeenCalled();
     expect(await TokenStorage.removeCredentialsForServerUrl(
@@ -2164,7 +2705,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'claude' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2223,7 +2763,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2282,7 +2821,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2427,7 +2965,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         pluginSettings: { account: { codexBackendMode: 'acp' } },
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2493,7 +3030,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,
@@ -2556,7 +3092,6 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
         setIsResumeSupportChecking: vi.fn(),
         selectedProfileId: null,
         profileMap: new Map(),
-        recentMachinePaths: [],
         agentType: 'codex' as any,
         permissionMode: 'default' as PermissionMode,
         modelMode: 'default' as ModelMode,

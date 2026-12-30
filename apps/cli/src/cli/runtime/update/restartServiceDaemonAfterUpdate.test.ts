@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -33,7 +33,14 @@ const SCOPED_ENV_KEYS = [
 
 type SpawnCall = Readonly<{ command: string; args: readonly string[]; env: NodeJS.ProcessEnv | undefined; windowsHide?: boolean }>;
 
-async function loadWithSpawnRecorder(options: Readonly<{ onRestart?: (env: NodeJS.ProcessEnv | undefined) => void; status?: number; legacyLauncher?: readonly string[]; installStatus?: number }> = {}): Promise<Readonly<{
+async function loadWithSpawnRecorder(options: Readonly<{
+  onRestart?: (env: NodeJS.ProcessEnv | undefined) => void;
+  status?: number;
+  legacyLauncher?: readonly string[];
+  installStatus?: number;
+  systemd?: (args: readonly string[]) => string;
+  linuxLauncher?: string;
+}> = {}): Promise<Readonly<{
   calls: SpawnCall[];
   restart: (params: Readonly<{ channel: 'stable' | 'preview'; updatedToVersion: string; ownerBeforeUpdate?: DaemonOwnerEvaluation }>) => Promise<unknown>;
   writeDaemonState: typeof import('@/persistence').writeDaemonState;
@@ -51,6 +58,7 @@ async function loadWithSpawnRecorder(options: Readonly<{ onRestart?: (env: NodeJ
       ...actual,
       spawnSync: vi.fn((command: string, args: readonly string[] = [], spawnOptions?: { env?: NodeJS.ProcessEnv; windowsHide?: boolean }) => {
         calls.push({ command, args, env: spawnOptions?.env, windowsHide: spawnOptions?.windowsHide });
+        if (command === 'systemctl' && options.systemd) return { status: 0, stdout: options.systemd(args), stderr: '' };
         if (command === 'powershell.exe') return { status: 0, stdout: args.some((arg) => arg.includes('.GetFolder(')) ? JSON.stringify([...tasks.keys()]) : '{"exists":true,"active":true,"enabled":true}', stderr: '' };
         if (command === 'schtasks') {
           const wrapper = tasks.get(String(args[args.indexOf('/TN') + 1]));
@@ -106,7 +114,9 @@ async function loadWithSpawnRecorder(options: Readonly<{ onRestart?: (env: NodeJ
       instanceId: runtime.instanceId, activeServerId: runtime.activeServerId,
       userHomeDir: runtime.userHomeDir, happierHomeDir: runtime.happierHomeDir,
       serverUrl: runtime.serverUrl, webappUrl: runtime.webappUrl, publicServerUrl: runtime.publicServerUrl,
-      nodePath: process.execPath, entryPath: '/opt/happier/index.mjs', uid: runtime.uid ?? undefined,
+      nodePath: options.linuxLauncher ?? process.execPath,
+      entryPath: options.linuxLauncher ? '' : '/opt/happier/index.mjs',
+      uid: runtime.uid ?? undefined,
     }).files[0]!;
     mkdirSync(dirname(definition.path), { recursive: true });
     writeFileSync(definition.path, definition.content);
@@ -182,6 +192,47 @@ describe('service daemon restart after an update', { timeout: 300_000 }, () => {
       const restartCall = calls.find((call) => call.args.join(' ') === 'service restart');
       expect(restartCall?.command).toMatch(/[\\/]cli[\\/]current[\\/]happier(?:\.exe)?$/);
       expect(restartCall?.env?.HAPPIER_DAEMON_SERVICE_TARGET_MODE).toBe('default-following');
+    });
+  });
+
+  it.runIf(process.platform === 'linux').each([
+    { circumstance: 'running managed service', launcher: 'managed', active: true, runsInstalledBinary: true, result: 'restart' },
+    { circumstance: 'running external service', launcher: 'external', active: true, runsInstalledBinary: false, result: 'skip' },
+    { circumstance: 'stopped managed service', launcher: 'managed', active: false, runsInstalledBinary: false, result: 'skip' },
+    { circumstance: 'managed service that kept its old binary', launcher: 'managed', active: true, runsInstalledBinary: false, result: 'refuse' },
+  ])('updates with no Home owner and a $circumstance', async (scenario) => {
+    await withTempDir('happier-self-update-native-service-', async (homeDir) => {
+      patchHome(homeDir);
+      const { binaryPath, installRoot } = resolveInstalledFirstPartyComponentPaths({
+        componentId: 'happier-cli', channel: 'stable', processEnv: process.env,
+      });
+      mkdirSync(dirname(binaryPath), { recursive: true });
+      if (scenario.runsInstalledBinary) symlinkSync(process.execPath, binaryPath);
+      else writeFileSync(binaryPath, '');
+      const { calls } = await loadWithSpawnRecorder({
+        linuxLauncher: scenario.launcher === 'managed' ? join(installRoot, 'bin', 'happier') : '/opt/happier',
+        systemd: () => `ActiveState=${scenario.active ? 'active' : 'inactive'}\nMainPID=${scenario.active ? process.pid : 0}\nFragmentPath=${join(homeDir, '.config/systemd/user/happier-daemon.default.service')}\n`,
+      });
+      const { planServiceDaemonsRestartAfterUpdate } = await import('./restartServiceDaemonAfterUpdate');
+      const service = await planServiceDaemonsRestartAfterUpdate({
+        channel: 'stable', ownerBeforeUpdate: { kind: 'none' }, includeOtherServices: false,
+      });
+
+      if (scenario.result === 'skip') {
+        expect(service.restart).toBeNull();
+        return;
+      }
+
+      expect(service.restart).not.toBeNull();
+      const switchingService = service.restart?.({ expectedVersion: '1.1.0', phase: 'activated' });
+      if (scenario.result === 'refuse') {
+        await expect(switchingService).rejects.toThrow('instead of 1.1.0');
+        return;
+      }
+      await switchingService;
+      expect(calls).toContainEqual(expect.objectContaining({
+        command: binaryPath, args: ['service', 'restart'],
+      }));
     });
   });
 

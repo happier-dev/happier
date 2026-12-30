@@ -38,6 +38,7 @@ export type HomeBillingPlanChoice = Readonly<{
   name: string;
   /** "$6.99" for a month, where this app shows prices; `null` for Cloud Free and wherever it shows none. */
   price: string | null;
+  monthlyAvailable: boolean;
   limits: AccountLimitsV1;
 }>;
 
@@ -58,14 +59,16 @@ export function homeBillingPlanChoices(
       id: null,
       name: homeBillingPlanTitle(null, plans),
       price: null,
+      monthlyAvailable: false,
       limits: plans.baseLimits,
     },
     ...plans.plans.map((plan) => {
-      const price = priced ? monthlyPrice(plan) : null;
+      const price = monthlyPrice(plan);
       return {
         id: plan.id,
         name: plan.name,
-        price: price
+        monthlyAvailable: price != null,
+        price: priced && price
           ? formatMinorAmount(price.amountMinor, price.currency, locale)
           : null,
         limits: plan.limits,
@@ -130,7 +133,7 @@ export function homeBillingRenewingPayer(
 
 /** What the Home lists for the payer's plan (a store's own price may differ by region). */
 export function homeBillingPayerPrice(
-  payer: ProviderPlan | null,
+  payer: Pick<ProviderPlan, 'planId' | 'interval'> | null,
   plans: HomePlans | null,
   locale?: string,
 ): string | null {
@@ -141,6 +144,28 @@ export function homeBillingPayerPrice(
   if (!price) return null;
   const amount = formatMinorAmount(price.amountMinor, price.currency, locale);
   return interval === 'year' ? amount + t('planInterval.perYear') : amount;
+}
+
+/** The same price with its period: "$6.99/month". */
+function homeBillingPeriodPrice(
+  offer: Pick<ProviderPlan, 'planId' | 'interval'> | null,
+  plans: HomePlans | null,
+  locale?: string,
+): string | null {
+  const price = homeBillingPayerPrice(offer, plans, locale);
+  return price && offer?.interval !== 'year'
+    ? t('homeGovernance.billing.sheets.perMonth', { price })
+    : price;
+}
+
+/** What a renewing payer moves to at that renewal, or null when it stays as it is. */
+function homeBillingNextOffer(
+  payer: ProviderPlan,
+): Pick<ProviderPlan, 'planId' | 'interval'> | null {
+  if (payer.nextPlan) return payer.nextPlan;
+  return payer.nextInterval
+    ? { planId: payer.planId, interval: payer.nextInterval }
+    : null;
 }
 
 function homeBillingPlanEnded({ effective }: HomeBillingPersonGetResultV1): boolean {
@@ -165,12 +190,8 @@ export function homeBillingFacts(
   const payer = person.providerFactsVerified
     ? homeBillingRenewingPayer(person)
     : null;
-  const price = homeBillingPayerPrice(payer, plans, locale);
-  if (price) {
-    facts.push(payer?.interval === 'year'
-      ? price
-      : t('homeGovernance.billing.sheets.perMonth', { price }));
-  }
+  const price = homeBillingPeriodPrice(payer, plans, locale);
+  if (price) facts.push(price);
   if (effective.endsAt !== null) {
     facts.push(
       // An ended plan stays the effective one while its history limits last.
@@ -220,6 +241,16 @@ export function homeBillingFacts(
           date: formatHomeBillingDay(payer.endsAt, locale),
         }),
   );
+  const next = payer.renews ? homeBillingNextOffer(payer) : null;
+  if (next) {
+    facts.push(t('homeGovernance.billing.person.thenPlan', {
+      plan: [
+        homeBillingPlanName(next.planId, plans),
+        homeBillingPeriodPrice(next, plans, locale)
+          ?? t(next.interval === 'year' ? 'planInterval.yearly' : 'planInterval.monthly'),
+      ].join(' · '),
+    }));
+  }
   return facts;
 }
 

@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 const fsCounts = vi.hoisted(() => ({
@@ -9,12 +9,18 @@ const fsCounts = vi.hoisted(() => ({
   stat: 0,
   readdir: 0,
   mkdir: 0,
+  declaredFiles: new Set<string>(),
+  declaredReadsInFlight: 0,
+  peakDeclaredReadsInFlight: 0,
   reset() {
     this.lstat = 0;
     this.realpath = 0;
     this.stat = 0;
     this.readdir = 0;
     this.mkdir = 0;
+    this.declaredFiles.clear();
+    this.declaredReadsInFlight = 0;
+    this.peakDeclaredReadsInFlight = 0;
   },
 }));
 
@@ -22,9 +28,19 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
-    lstat: (...args: Parameters<typeof actual.lstat>) => {
+    lstat: async (...args: Parameters<typeof actual.lstat>) => {
       fsCounts.lstat += 1;
-      return actual.lstat(...args);
+      const [path] = args;
+      if (typeof path !== 'string' || !fsCounts.declaredFiles.has(path)) {
+        return actual.lstat(...args);
+      }
+      fsCounts.declaredReadsInFlight += 1;
+      fsCounts.peakDeclaredReadsInFlight = Math.max(fsCounts.peakDeclaredReadsInFlight, fsCounts.declaredReadsInFlight);
+      try {
+        return await actual.lstat(...args);
+      } finally {
+        fsCounts.declaredReadsInFlight -= 1;
+      }
     },
     realpath: (...args: Parameters<typeof actual.realpath>) => {
       fsCounts.realpath += 1;
@@ -49,7 +65,9 @@ import { hasLocalConnectedServiceResumeState } from '@/daemon/connectedServices/
 import { resolvePluginAuthorTypeScriptConfigBoundary } from './authoring/typescriptConfigBoundary';
 import { publishAccountPluginArtifactFiles } from './runtime/publishAccountPluginArtifactFiles';
 import { createDaemonPluginDevelopmentRootsOwner } from './daemon/developmentRoots';
-import * as generationStore from './store/registry/generationStore';
+import { PLUGIN_MANIFEST_RELATIVE_PATH, resolvePluginStorePaths } from './store/paths';
+import { seedCurrentLocalPathPluginFixture } from './store/registry/currentState.testkit';
+import { inspectCurrentCommittedPluginGenerations } from './store/registry/generationStore';
 import { diagnoseInstalledPluginGenerations } from './store/registry/installedGenerationDiagnosis';
 
 describe('W88 P6 Filesystem syscall & parallel I/O cost contracts (W5, W10, W11, W12)', () => {
@@ -147,50 +165,43 @@ describe('W88 P6 Filesystem syscall & parallel I/O cost contracts (W5, W10, W11,
   });
 
   it('W12a: diagnoseInstalledPluginGenerations checks declared files concurrently while preserving deterministic diagnostic order', async () => {
-    let inFlight = 0;
-    let peakInFlight = 0;
-    const files = Array.from({ length: 16 }, (_, i) => ({
-      relativePath: `dist/file-${String(i).padStart(2, '0')}.js`,
-      byteLength: 10,
-    }));
-    const readCurrentSpy = vi.spyOn(generationStore, 'readCurrentCommittedPluginGenerations').mockResolvedValueOnce({
-      commit: {
-        pluginOccurrenceIds: { 'acme.p1': 'occ-1' },
-      },
-      rejectedGenerations: new Map(),
-      generations: new Map([
-        ['acme.p1', {
-          pluginId: 'acme.p1',
-          immutableGenerationId: 'gen-1',
-          rootPath: '/tmp/nonexistent-w88-gen',
-          installation: { enabled: true },
-          record: {
-            files,
-            manifestRelativePath: 'plugin.json',
-            sourceProvenance: { kind: 'local' },
-          },
-        }],
-      ]),
-    } as any);
-    const assertFileSpy = vi.spyOn(generationStore, 'assertContainedRegularGenerationFile').mockImplementation(
-      async (_root, relPath) => {
-        inFlight += 1;
-        if (inFlight > peakInFlight) peakInFlight = inFlight;
-        await new Promise((r) => setTimeout(r, 10));
-        inFlight -= 1;
-        if (relPath.endsWith('02.js') || relPath.endsWith('09.js')) {
-          throw new generationStore.ContainedGenerationFileError('missing', relPath, `missing ${relPath}`);
-        }
-      },
-    );
+    const root = await mkdtemp(join(tmpdir(), 'w88-w12-installed-'));
+    const happyHomeDir = join(root, 'home');
+    const pluginRoot = join(root, 'source');
+    const pluginId = 'acme.p1';
+    const manifestVersion = '1.0.0';
+    const files = Array.from({ length: 16 }, (_, i) => `dist/file-${String(i).padStart(2, '0')}.js`);
+    const missing = ['dist/file-02.js', 'dist/file-09.js'];
     try {
-      const result = await diagnoseInstalledPluginGenerations({ paths: {} as any });
-      expect(peakInFlight).toBeGreaterThanOrEqual(4);
+      const manifestPath = join(pluginRoot, PLUGIN_MANIFEST_RELATIVE_PATH);
+      await mkdir(dirname(manifestPath), { recursive: true });
+      await mkdir(join(pluginRoot, 'dist'), { recursive: true });
+      await writeFile(manifestPath, JSON.stringify({
+        schemaVersion: 2,
+        id: pluginId,
+        version: manifestVersion,
+        displayName: 'Acme',
+        engines: { happier: '^0.3.0' },
+        runtime: { apiVersion: 1 },
+        contributes: {},
+      }));
+      await Promise.all(files.map(file => writeFile(join(pluginRoot, file), '// fixture')));
+      await seedCurrentLocalPathPluginFixture({ happyHomeDir, pluginRoot, pluginId, manifestVersion });
+      const paths = resolvePluginStorePaths({ happyHomeDir });
+      const current = await inspectCurrentCommittedPluginGenerations(paths);
+      const generation = current?.generations.get(pluginId);
+      if (!generation) throw new Error('Installed plugin fixture did not publish a generation');
+      await Promise.all(missing.map(file => unlink(join(generation.rootPath, file))));
+
+      fsCounts.reset();
+      fsCounts.declaredFiles = new Set(files.map(file => join(generation.rootPath, file)));
+      const result = await diagnoseInstalledPluginGenerations({ paths });
+      expect(fsCounts.peakDeclaredReadsInFlight).toBeGreaterThanOrEqual(4);
       const fileDiags = result.plugins[0]!.diagnostics.filter((d) => d.code === 'plugin_installed_generation_file_missing');
-      expect(fileDiags.map((d) => d.relativePath)).toEqual(['dist/file-02.js', 'dist/file-09.js']);
+      expect(fileDiags.map((d) => d.relativePath)).toEqual(missing);
     } finally {
-      readCurrentSpy.mockRestore();
-      assertFileSpy.mockRestore();
+      fsCounts.reset();
+      await rm(root, { recursive: true, force: true });
     }
   });
 

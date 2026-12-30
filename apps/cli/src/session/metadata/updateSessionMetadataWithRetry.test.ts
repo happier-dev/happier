@@ -5,7 +5,7 @@ import * as canonicalBase64 from '../../../../../packages/protocol/src/crypto/ba
 import {
   buildSessionMetadataEnvelopeFields,
 } from './buildSessionMetadataEnvelopeCreateFields';
-import { SessionMetadataTuplePatchV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { SessionMetadataTuplePatchV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { SessionDisplayProjectionV1Schema, openSessionSharedDisplayEnvelopeV1Sync,
   openSessionOwnerDisplayEnvelopeV1 } from '@happier-dev/protocol';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
@@ -267,7 +267,7 @@ describe('updateSessionMetadataWithRetry', () => {
       projectKey: 'accepted-project', ownerMetadata: fields.ownerMetadata });
     expect(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0].patch.sharedMetadata.ciphertext).not.toContain('/private/checkout');
   });
-  it('drops persisted extras recursively while applying a real Bot field mutation to an owner tuple', async () => {
+  it('sends the retained plain payload extensions to the existing strict Home admission', async () => {
     const credentials = { token: 'token-1', encryption: null };
     const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata: { path: '/repo', host: 'host', summary: { text: 'Keep', updatedAt: 1 },
@@ -289,7 +289,13 @@ describe('updateSessionMetadataWithRetry', () => {
     expect(patch).toMatchObject({ mode: 'owner', ownerMetadata: { t: 'plain', v: {
       work: { bot: { kind: 'bot' }, viewPreferences: { toolCalls: 'grouped' } },
     } } });
-    expect(JSON.stringify(patch)).not.toMatch(/futureShared|futureEnvelope|futureOwner|futureWork|futureView/);
+    expect(patch).toMatchObject({ ownerMetadata: { t: 'plain', v: { futureOwner: true,
+      work: { futureWork: true, viewPreferences: { futureView: true } } } } });
+    expect(patch).not.toHaveProperty('ownerMetadata.futureEnvelope');
+    const sentSharedMetadata: unknown = JSON.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0].patch.sharedMetadata.ciphertext);
+    expect(sentSharedMetadata).toHaveProperty('futureShared', { ignored: true });
+    expect(SessionSharedMetadataV1Schema.safeParse(sentSharedMetadata).success).toBe(false);
+    expect(SessionMetadataTuplePatchV1Schema.safeParse(patch).success).toBe(false);
   });
   it('normalizes additive legacy host metadata at the real tuple-reader boundary before an owner mutation', async () => {
     const snapshot = await readSessionMetadataTupleWriterSnapshot({
@@ -309,6 +315,47 @@ describe('updateSessionMetadataWithRetry', () => {
     patchSessionMetadataMock.mockReset();
     fetchAccountEncryptionCurrentnessMock.mockReset();
     fetchAccountEncryptionCurrentnessMock.mockResolvedValue(plainCurrentness);
+  });
+
+  it('preserves a concurrent private work-capacity update when a stale editor renames the Session', async () => {
+    const credentials = { token: 'capacity-token', encryption: null };
+    const workCapacityV1 = { v: 1 as const, limit: 3, workflowShares: { 'workflow-run': 2 } };
+    const rawSession = {
+      id: 'sess_capacity_edit', encryptionMode: 'plain' as const, metadataLayoutVersion: 1,
+      runtimePlacement: { kind: 'home' as const }, metadata: JSON.stringify({ v: 1 }),
+      ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'Before' } } },
+      metadataVersion: 4, agentState: null, agentStateVersion: 7, dataEncryptionKey: null, effectiveAccess: ownerEffectiveAccess,
+    };
+    patchSessionMetadataEnvelopeTupleMock
+      .mockResolvedValueOnce({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: 5 }, agentState: { version: 7 } })
+      .mockResolvedValueOnce({ success: false, error: 'session_metadata_version_conflict' })
+      .mockResolvedValueOnce({ success: true, metadataLayoutVersion: 1,
+        sharedMetadata: { version: 6 }, agentState: { version: 7 } });
+
+    await updateSessionMetadataWithRetry({
+      token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
+      accountEncryptionCurrentness: plainCurrentness,
+      updater: current => ({ ...current, workCapacityV1 }),
+    });
+    const applied = SessionMetadataTuplePatchV1Schema.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[0]?.[0].patch);
+    if (applied.mode !== 'owner' || !applied.ownerMetadata) throw new Error('Expected owner capacity patch');
+    fetchSessionByIdCompatMock.mockResolvedValue({
+      ...rawSession, metadataVersion: 5, metadata: applied.sharedMetadata.ciphertext, ownerMetadata: applied.ownerMetadata,
+    });
+
+    await updateSessionMetadataWithRetry({
+      token: credentials.token, credentials, sessionId: rawSession.id, rawSession,
+      accountEncryptionCurrentness: plainCurrentness,
+      updater: current => ({ ...current, name: 'After' }),
+    });
+    const retried = SessionMetadataTuplePatchV1Schema.parse(patchSessionMetadataEnvelopeTupleMock.mock.calls[2]?.[0].patch);
+    expect(retried).toMatchObject({
+      mode: 'owner', expectedOwnerMetadata: applied.ownerMetadata,
+      ownerMetadata: { t: 'plain', v: { v: 1, workspace: { name: 'After' }, workCapacityV1 } },
+    });
+    if (retried.mode !== 'owner') throw new Error('Expected retried owner capacity patch');
+    expect(retried.sharedMetadata.ciphertext).not.toContain('workflow-run');
   });
 
   it('refuses a reported plain Home Session after an encrypted rename conflicts', async () => {

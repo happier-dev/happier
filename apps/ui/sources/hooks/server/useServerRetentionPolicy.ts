@@ -26,7 +26,10 @@ function cachedState(serverId: string): ServerRetentionPolicyState {
 
 export function useServerRetentionPolicy(serverId?: string | null): ServerRetentionPolicyState {
     const normalizedServerId = String(serverId ?? '').trim();
-    const [state, setState] = React.useState<ServerRetentionPolicyState>(() => cachedState(normalizedServerId));
+    const [readState, setReadState] = React.useState(() => ({
+        serverId: normalizedServerId,
+        state: cachedState(normalizedServerId),
+    }));
     const [attempt, setAttempt] = React.useState(0);
     const retry = React.useCallback(() => setAttempt((current) => current + 1), []);
 
@@ -36,19 +39,21 @@ export function useServerRetentionPolicy(serverId?: string | null): ServerRetent
 
     React.useEffect(() => {
         if (!normalizedServerId) {
-            setState(LOADING);
             return;
         }
         let active = true;
-        setState(cachedState(normalizedServerId));
+        setReadState({ serverId: normalizedServerId, state: cachedState(normalizedServerId) });
         void getServerRetentionPolicy({ serverId: normalizedServerId, force: attempt > 0 }).then((read) => {
             if (!active) return;
-            setState(read.status === 'ready' ? { status: 'ready', policy: read.policy } : { status: 'failed', retry });
+            setReadState({
+                serverId: normalizedServerId,
+                state: read.status === 'ready' ? { status: 'ready', policy: read.policy } : { status: 'failed', retry },
+            });
         });
         return () => {
             active = false;
         };
     }, [attempt, normalizedServerId, retry]);
 
-    return state;
+    return readState.serverId === normalizedServerId ? readState.state : cachedState(normalizedServerId);
 }

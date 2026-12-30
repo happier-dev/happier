@@ -128,6 +128,13 @@ export interface WorkspaceSyncMutagenAdapter {
   listConflicts(request: WorkspaceSyncConflictPageRequestV1, signal?: AbortSignal): Promise<WorkspaceSyncConflictPageV1>;
   diagnoseSelection(request: WorkspaceSyncSelectionDiagnoseV1, signal?: AbortSignal): Promise<WorkspaceSyncPathSelectionV1>;
 }
+type WorkspaceSyncPreparedTargetCustody = Readonly<{ machineId: string; custodianAccountId: string }>;
+type WorkspaceSyncRelationshipFence = Readonly<{
+  handles: WorkspaceRootOwnershipHandle[];
+  ownedHandles: WorkspaceRootOwnershipHandle[];
+  targetCustody?: WorkspaceSyncPreparedTargetCustody;
+}>;
+
 export type WorkspaceSyncControllerOptions = Readonly<{
   adapter: WorkspaceSyncMutagenAdapter;
   lifecycle: Readonly<{ start(): Promise<void>; stop(): Promise<void> }>;
@@ -141,6 +148,7 @@ export type WorkspaceSyncControllerOptions = Readonly<{
     admitted?: WorkspaceSyncFlushExpectation, seedRequestKey?: string): Promise<Readonly<{
     /** Borrowed custody; its bootstrap/target authority remains the release owner. */
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
+    targetCustody?: WorkspaceSyncPreparedTargetCustody;
   }> | void>;
   recoverCopyOnceTarget?: WorkspaceSyncCopyOnceTargetRecovery;
   borrowLinkedSourceRoot?: (operationId: string, workspaceRefId: string, requester?: WorkspaceSyncCopySourceRequester) => Promise<WorkspaceSyncSourceRootLoan | null>;
@@ -411,10 +419,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private readonly copyTerminalPending = new Set<string>();
   private readonly pendingRootReleases = new Set<WorkspaceRootOwnershipHandle>();
   private readonly statuses = new Map<string, WorkspaceSyncStatusV1>();
-  private readonly fences = new Map<string, Readonly<{
-    handles: WorkspaceRootOwnershipHandle[];
-    ownedHandles: WorkspaceRootOwnershipHandle[];
-  }>>();
+  private readonly fences = new Map<string, WorkspaceSyncRelationshipFence>();
   private readonly preparedEndpoints = new Map<string, Readonly<{
     alpha: Readonly<{ rootPath: string; machineId: string; managedId?: string }>;
     beta: Readonly<{ rootPath: string; machineId: string; managedId?: string }>;
@@ -1264,12 +1269,17 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         await this.prepareTarget(valid, signal, preparation, this.queues.get(valid.relationshipId)?.transfer.preparation, seedRequestKey)
       ));
       const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
+      const previousFence = this.fences.get(valid.relationshipId);
+      const targetCustody = targetPreparation?.targetCustody ?? previousFence?.targetCustody;
       if (needsOwnership) {
         acquiredHandles = await this.acquireRoots(valid, carriedHandles, undefined, undefined, signal);
         this.fences.set(valid.relationshipId, {
           handles: [...carriedHandles, ...acquiredHandles],
           ownedHandles: [...acquiredHandles],
+          targetCustody,
         });
+      } else if (previousFence && targetCustody !== previousFence.targetCustody) {
+        this.fences.set(valid.relationshipId, { ...previousFence, targetCustody });
       }
       const runtimeDefinition = !valid.enabled && preparation?.transient ? { ...valid, enabled: true } : valid;
       if (needsOwnership) this.definitions.set(valid.relationshipId, runtimeDefinition);
@@ -2849,7 +2859,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
           cleanupFailures.push(error);
         }
       } else {
-        this.fences.set(id, { handles: custody.handles, ownedHandles: failedHandles });
+        this.fences.set(id, { ...custody, ownedHandles: failedHandles });
       }
     }
     for (const [id, handles] of [...this.copyOwnedFences]) {
@@ -2977,10 +2987,7 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
         const definition = this.definitions.get(id);
         if (definition && !desired.has(id)) desired.set(id, definition);
       }
-      const pendingFences = new Map<string, Readonly<{
-        handles: WorkspaceRootOwnershipHandle[];
-        ownedHandles: WorkspaceRootOwnershipHandle[];
-      }>>();
+      const pendingFences = new Map<string, WorkspaceSyncRelationshipFence>();
       const failedPreparations = new Map<string, string>();
       try {
         for (const relationship of enabledRelationships) {
@@ -3015,7 +3022,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
               const carriedHandles = [...sourceHandles, ...(targetPreparation?.ownershipHandles ?? [])];
               const acquiredHandles = await this.acquireRoots(relationship, carriedHandles);
               const handles = [...carriedHandles, ...acquiredHandles];
-              pendingFences.set(relationship.relationshipId, { handles, ownedHandles: acquiredHandles });
+              pendingFences.set(relationship.relationshipId, { handles, ownedHandles: acquiredHandles,
+                targetCustody: targetPreparation?.targetCustody ?? this.fences.get(relationship.relationshipId)?.targetCustody });
               if (lost) this.assertSamePhysicalRoots(lost, handles);
             }
           } catch (error) {
@@ -3350,11 +3358,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
       return await retainIfStillOwned(await this.openLocalAgent({ operationId, role, workspaceRefId: endpointRefId, canonicalRoot, ...(input.signal ? { signal: input.signal } : {}) }));
     }
     if (!this.openMachineCarrier) throw machineCarrierUnavailableError();
+    const targetMachineId = executionMachineId(endpoint);
+    const targetCustody = this.fences.get(operationId)?.targetCustody;
     const tunnel = await this.openMachineCarrier({
       operationId,
       sourceMachineId: executionMachineId(counterpart),
-      targetMachineId: executionMachineId(endpoint),
+      targetMachineId,
       flow: 'workspace_sync',
+      ...(targetCustody?.machineId === targetMachineId ? { targetCustodianAccountId: targetCustody.custodianAccountId } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     }, this.queues.get(operationId)?.transfer.admission);
     const ownedTunnel = await connectWorkspaceSyncMachineTunnel(tunnel, input.signal);

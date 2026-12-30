@@ -13,7 +13,7 @@ const LINES = [
   [58, '+', '    </Text>'], [59, '+', '    <UnreadBadge count={n} />', 'Cap the badge at 99+, so a busy inbox never blows out the header.', 'l'],
   [60, '+', '  </View>'], [61, '', '  <SessionActions />', 'Can I reach these with one thumb?', 'r'], [62, '', '</View>'],
 ];
-const NOTED = LINES.filter((l) => l[3]).length, TAPS = [[5, 1.2], [7, 2.5], [3, 3.8]], GROW = 5.6, SEND = 9, LEN = 14.5;
+const NOTED = LINES.filter((l) => l[3]).length, TAPS = [[5, 0.4], [7, 1.4], [3, 2.4]], GROW = 3.8, SEND = 6.8, LEN = 11.8;
 const SAY = {
   none: 'Press a line to leave a note.', some: (n) => `${n === 1 ? 'One note' : `${n} notes`}, and nothing sent yet.`,
   moved: 'Your agent added two lines above. The notes stay with theirs.', sent: (n) => `Claude has ${n === 1 ? 'your note' : `all ${n} notes`}, and starts on ${n === 1 ? 'it' : 'them'}.`,

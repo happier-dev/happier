@@ -2,9 +2,11 @@ import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DiscussionAddressV1Schema, DiscussionMessageIdSchema, DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import type { DiscussionOpenedMessageV1 } from '../discussions/actions.js';
-import { StrictJsonValueSchema, projectNativeJsonValueForTransport, type JsonValue } from '../json/strictJsonValue.js';
-import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowBlock, type WorkflowInputDefinition, type WorkflowStep } from './workflowV1.js';
-import type { WorkflowValueReference } from './workflowReferenceV1.js';
+import { StrictJsonValueSchema, type JsonValue } from '../json/strictJsonValue.js';
+import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1, type WorkflowInputDefinition } from './workflowV1.js';
+import { expandWorkflowCaptureDependenciesV1, projectWorkflowCaptureBlocksV1 } from './workflowCaptureGraphV1.js';
+import { WorkflowSessionCaptureRequestV1Schema, WorkflowSessionCaptureResultV1Schema } from './workflowSessionCaptureV1.js';
+import { WorkflowSessionCaptureSourcesV1Schema } from './workflowSessionCaptureSourcesV1.js';
 import { WorkflowDefinitionCaptureProvenanceV1Schema } from './workflowDefinitionV1.js';
 import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/executableParticipants.js';
 import { readDiscussionAttachmentPayloadsV1 } from '../discussions/content.js';
@@ -46,6 +48,53 @@ export const WorkflowDefinitionCaptureResultV1Schema = lazyZodSchema(() => z.str
   : value.definition === null && value.unresolved.length > 0,
   'Only a resolved capture has an executable draft')));
 export type WorkflowDefinitionCaptureResultV1 = z.infer<typeof WorkflowDefinitionCaptureResultV1Schema>;
+
+const reviewCaptureId = () => z.string().check(z.minLength(1));
+const reviewCaptureOrdinal = () => z.number().check(z.int(), z.minimum(1));
+const reviewCaptureScenario = () => z.strictObject({
+  scenarioId: reviewCaptureId(), targetId: reviewCaptureId(),
+  row: z.optional(reviewCaptureId()), attempt: reviewCaptureOrdinal(),
+});
+export const WorkflowReviewCaptureRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('review'), reviewId: reviewCaptureId(),
+  roundOrdinal: reviewCaptureOrdinal(), reviewerId: reviewCaptureId(),
+  scenarios: z.array(reviewCaptureScenario()).check(z.minLength(1)),
+}));
+export type WorkflowReviewCaptureRequestV1 = z.infer<typeof WorkflowReviewCaptureRequestV1Schema>;
+export const WorkflowReviewCaptureResultV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('review'),
+  drafts: z.array(z.strictObject({
+    scenario: reviewCaptureScenario(),
+    name: z.string(),
+    definition: z.nullable(WorkflowDefinitionV1Schema),
+    /** Ephemeral values for the person to review before setting defaults on the kept definition. */
+    proposedOperands: z.optional(z.array(z.strictObject({
+      stepId: reviewCaptureId(), occurrence: reviewCaptureOrdinal(), requestId: reviewCaptureId(),
+      inputName: reviewCaptureId(), value: z.string(),
+      inputValue: z.optional(StrictJsonValueSchema),
+    }))),
+    unresolved: z.array(z.strictObject({
+      stepId: z.optional(reviewCaptureId()), occurrence: z.optional(reviewCaptureOrdinal()),
+      name: z.string(),
+      reason: z.enum(['unsupported_target', 'missing_steps', 'needs_agent', 'needs_saved_secret',
+        'protected_operand', 'session_operand_unavailable', 'needs_check']),
+      suggestedInput: z.optional(z.string()),
+      /** Zero-based position in the Review step's recorded Actions. */
+      actionIndex: z.optional(z.number().check(z.int(), z.nonnegative())),
+      /** Expectation from the Review when there is no replayable proof. */
+      expected: z.optional(z.string()),
+    })),
+  })),
+}));
+export type WorkflowReviewCaptureResultV1 = z.infer<typeof WorkflowReviewCaptureResultV1Schema>;
+
+export const WorkflowCaptureActionRequestV1Schema = lazyZodSchema(() => z.union([
+  WorkflowDefinitionCaptureRequestV1Schema, WorkflowReviewCaptureRequestV1Schema, WorkflowSessionCaptureRequestV1Schema,
+]));
+export const WorkflowCaptureActionResultV1Schema = lazyZodSchema(() => z.union([
+  WorkflowDefinitionCaptureResultV1Schema, WorkflowReviewCaptureResultV1Schema,
+  WorkflowSessionCaptureSourcesV1Schema, WorkflowSessionCaptureResultV1Schema,
+]));
 
 /** One draft graph producer for UI, Agents and plugins. Answer prose is review data, never a prompt. */
 export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRequestV1,
@@ -94,18 +143,8 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
         : 'Respond to the supplied question and context.') } : {}),
     };
   });
-  // A person's follow-up can address a reviewer while replying to an earlier
-  // answer. Its authored input and that exact answer are both dependencies.
-  // Chronological validation above makes this one forward pass, not a graph scheduler.
-  const expandedDependencies = new Map<string, readonly string[]>();
-  const stepByMessage = new Map(steps.map(step => [step.messageId, step]));
-  for (const step of steps) {
-    const dependencies = [...new Set(step.dependsOnMessageIds.flatMap(id => [id,
-      ...(stepByMessage.get(id)?.role === 'input' ? expandedDependencies.get(id) ?? [] : []),
-    ]))];
-    step.dependsOnMessageIds = dependencies;
-    expandedDependencies.set(step.messageId, dependencies);
-  }
+  // Follow-ups can depend both on a person's input and the exact answer it replies to.
+  expandWorkflowCaptureDependenciesV1(steps);
   const executable = steps.filter(step => step.role === 'step');
   const executableDependencies = new Set(executable.flatMap(step => step.dependsOnMessageIds));
   for (const step of steps) {
@@ -118,75 +157,7 @@ export function captureWorkflowDiscussionV1(request: WorkflowDefinitionCaptureRe
     name: step.inputName!, valueType: 'string', required: step.perRun,
     ...(!step.perRun ? { default: inputs[step.inputName!]! } : {}),
   }));
-  const blocks: WorkflowBlock[] = [];
-  const references = new Map<string, WorkflowValueReference>();
-  steps.forEach(step => { if (step.inputName) references.set(step.messageId, { kind: 'input', name: step.inputName }); });
-  const depths = new Map<string, number>();
-  const siblingsByLevel = new Map<number, typeof executable>();
-  const executableIndexByMessageId = new Map<string, number>();
-  for (let i = 0; i < executable.length; i += 1) {
-    const step = executable[i]!;
-    executableIndexByMessageId.set(step.messageId, i + 1);
-    let depth = 0;
-    for (const id of step.dependsOnMessageIds) {
-      const parentDepth = depths.get(id);
-      if (parentDepth !== undefined && parentDepth + 1 > depth) depth = parentDepth + 1;
-    }
-    depths.set(step.messageId, depth);
-    const bucket = siblingsByLevel.get(depth);
-    if (bucket) bucket.push(step);
-    else siblingsByLevel.set(depth, [step]);
-  }
-  const levels = [...siblingsByLevel.keys()].sort((a, b) => a - b);
-  let participantGroupIndex = 0;
-  for (const level of levels) {
-    const siblings = siblingsByLevel.get(level)!;
-    // Interchangeable replies can share an editable roster. A reply used as
-    // an exact dependency keeps its own participant and result.
-    const rolesByKey = new Map<string, typeof siblings>();
-    for (const step of siblings) {
-      const exactReply = executableDependencies.has(step.messageId) ? step.messageId : null;
-      const key = JSON.stringify([step.instruction, step.perRun, step.dependsOnMessageIds, exactReply]);
-      const role = rolesByKey.get(key);
-      if (role) role.push(step);
-      else rolesByKey.set(key, [step]);
-    }
-    const roles = [...rolesByKey.values()];
-    const parallel = roles.length > 1;
-    const groupId = `exchange_${level + 1}`;
-    const leaves = roles.map((role, branchIndex): WorkflowBlock => {
-      const step = role[0]!;
-      const index = executableIndexByMessageId.get(step.messageId)!;
-      const id = `step_${index}`;
-      const multiple = role.length > 1;
-      const participantName = multiple ? ++participantGroupIndex === 1 ? 'participants' : `participants_${participantGroupIndex}` : `participant_${index}`;
-      role.forEach(member => { member.participantInputName = participantName; });
-      const participantValue = multiple
-        ? role.every(member => member.participant) ? projectNativeJsonValueForTransport(role.map(member => member.participant)) : undefined
-        : step.participant ? projectNativeJsonValueForTransport(step.participant) : undefined;
-      inputDefinitions.push({ name: participantName, valueType: 'json', ...(multiple ? { multiple: true } : {}),
-        required: step.perRun, inputType: { hostType: 'agentParticipant' },
-        ...(!step.perRun && participantValue !== undefined ? { default: participantValue } : {}) });
-      if (participantValue !== undefined) inputs[participantName] = participantValue;
-      const outerLevels = Number(parallel) + Number(multiple);
-      const input = step.dependsOnMessageIds.flatMap(messageId => {
-        const ref = references.get(messageId);
-        if (!ref) return [];
-        return [ref.kind === 'result' && outerLevels ? { ...ref, producer: { ...ref.producer, scope: { kind: 'outer' as const, levels: outerLevels } } } : ref];
-      });
-      const roleId = parallel ? `role_${index}` : groupId;
-      if (!multiple) references.set(step.messageId, {
-        kind: 'result', producer: { blockId: parallel ? groupId : id, scope: { kind: 'current' } },
-        path: parallel ? [branchIndex, 'results', id] : [],
-      });
-      const leaf: WorkflowStep = { kind: 'step', id, document: { text: step.instruction!, references: [], attachments: [] },
-        execution: { participant: multiple ? { kind: 'item', field: 'value' } : { kind: 'input', name: participantName } }, input, result: { kind: 'text' } };
-      return multiple ? { kind: 'loop', id: roleId, repetition: { kind: 'items', items: { kind: 'input', name: participantName },
-        execution: 'parallel', failurePolicy: 'collect_outcomes' }, body: [leaf] } : leaf;
-    });
-    blocks.push(...(parallel ? [{ kind: 'parallel' as const, id: groupId, failurePolicy: 'collect_outcomes' as const,
-      branches: leaves.map(leaf => ({ id: `branch_${leaf.id}`, blocks: [leaf] })) }] : leaves));
-  }
+  const blocks = projectWorkflowCaptureBlocksV1(steps, inputDefinitions, inputs);
   const definition: WorkflowDefinitionV1 | null = unresolved.length ? null : { version: 1, defaults: {}, inputs: inputDefinitions, blocks };
   return WorkflowDefinitionCaptureResultV1Schema.parse({ status: definition ? 'ready' : 'needs_review',
     name: request.name ?? 'Untitled pattern', definition, steps, inputs, unresolved,

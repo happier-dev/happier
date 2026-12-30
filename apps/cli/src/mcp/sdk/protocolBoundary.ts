@@ -1,6 +1,7 @@
-import { createMcpHandler, InMemoryServerEventBus, SUBSCRIPTION_ID_META_KEY, SERVER_INFO_META_KEY } from '@/mcp/sdk/server';
-import type { McpServer, Server, McpServerFactory, McpHttpHandler, CreateMcpHandlerOptions, ServerEvent, Notification, SubscriptionFilter, Transport } from '@/mcp/sdk/server';
-import { SubscriptionsListenRequestSchema } from '@/mcp/sdk/core';
+import { createMcpHandler, InMemoryServerEventBus, ProtocolError, ProtocolErrorCode, SdkError, SdkErrorCode, SUBSCRIPTION_ID_META_KEY, SERVER_INFO_META_KEY } from '@/mcp/sdk/server';
+import type { McpServer, Server, McpServerFactory, McpHttpHandler, CreateMcpHandlerOptions, ServerEvent, Notification, SubscriptionFilter, Transport, JSONRPCErrorResponse } from '@/mcp/sdk/server';
+import { RequestIdSchema, SubscriptionsAcknowledgedNotificationSchema } from '@/mcp/sdk/core';
+import { readMcpHttpEventStream } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { serveStdio, StdioServerTransport } from '@/mcp/sdk/serverStdio';
 import type { ServeStdioOptions, StdioServerHandle } from '@/mcp/sdk/serverStdio';
 
@@ -66,6 +67,13 @@ function logSubscriptionFeedFailure(error: Error): void {
   void import('@/ui/logger').then(({ logger }) => logger.debug('[happierMCP] Subscription feed failed', error)).catch(() => {});
 }
 
+function subscriptionRefusal(cause: unknown): JSONRPCErrorResponse['error'] {
+  if (cause instanceof ProtocolError) return { code: cause.code, message: cause.message, data: cause.data };
+  const message = cause instanceof SdkError && cause.code === SdkErrorCode.ConnectionClosed
+    ? cause.message : 'MCP subscription failed';
+  return { code: ProtocolErrorCode.InternalError, message };
+}
+
 /** Native HTTP serving; each request bus listener owns its domain feed lifetime. */
 export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<CreateMcpHandlerOptions, 'onerror'> = {}): McpHttpHandler {
   const reportError = options.onerror ?? logSubscriptionFeedFailure;
@@ -76,8 +84,9 @@ export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<Cr
     bus,
     notify: notifier.notify,
     async fetch(request, requestOptions) {
-      const body = requestOptions?.parsedBody === undefined ? request.clone() : undefined;
       let source: McpSubscriptionSource | undefined;
+      let subscriptionListener: ((event: ServerEvent) => void) | undefined;
+      let refusal: JSONRPCErrorResponse | undefined;
       const controller = new AbortController();
       const signal = AbortSignal.any([request.signal, controller.signal]);
       const handler = createMcpHandler(async context => {
@@ -88,35 +97,59 @@ export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<Cr
         publish: event => bus.publish(event),
         subscribe(listener) {
           const unsubscribe = bus.subscribe(listener);
-          if (source) {
-            void (async () => {
-              const parsed = SubscriptionsListenRequestSchema.parse(requestOptions?.parsedBody ?? await body?.json());
-              await source!(parsed.params.notifications, signal, async notification => {
-                const event = changeEvent(sourceNotification(notification));
-                if (event) listener(event);
-              });
-            })().catch(error => {
-              if (signal.aborted) return;
-              controller.abort(error);
-              reportError(error instanceof Error ? error : new Error(String(error)));
-              void handler.close().catch(reportError);
-            });
-          }
+          subscriptionListener = listener;
           return () => { controller.abort(); unsubscribe(); };
         },
       } });
       handlers.add(handler);
       const finish = async () => { controller.abort(); handlers.delete(handler); await handler.close().catch(reportError); };
       try {
-        const response = await handler.fetch(request, requestOptions);
+        const response = await handler.fetch(new Request(request, { signal }), requestOptions);
         if (!response.body) { await finish(); return response; }
-        const reader = response.body.getReader();
+        let body = response.body;
+        const feed = source;
+        const listener = subscriptionListener;
+        if (feed && listener) {
+          const [wire, control] = body.tee();
+          body = wire;
+          void (async () => {
+            // The SDK's initial acknowledgement contains the approved filter.
+            const frames = readMcpHttpEventStream(control);
+            // The tee branch cancels only once the wire branch also settles.
+            const ack = await frames.next().finally(() => { void frames.return(undefined); });
+            if (signal.aborted) return;
+            const { params } = SubscriptionsAcknowledgedNotificationSchema.parse(ack.value);
+            const id = RequestIdSchema.parse(params._meta?.[SUBSCRIPTION_ID_META_KEY]);
+            try {
+              await feed(params.notifications, signal, async notification => {
+                const event = changeEvent(sourceNotification(notification));
+                if (event) listener(event);
+              });
+            } catch (error) {
+              if (signal.aborted) return;
+              refusal = { jsonrpc: '2.0', id, error: subscriptionRefusal(error) };
+              throw error;
+            }
+            if (!signal.aborted) void handler.close().catch(reportError);
+          })().catch(error => {
+            if (signal.aborted) return;
+            // Abort the SDK's stream without generating its successful completion frame.
+            controller.abort(error);
+            reportError(error instanceof Error ? error : new Error(String(error)));
+          });
+        }
+        const reader = body.getReader();
         return new Response(new ReadableStream<Uint8Array>({
           async pull(stream) {
             try {
               const result = await reader.read();
-              if (result.done) { stream.close(); await finish(); }
-              else stream.enqueue(result.value);
+              if (result.done) {
+                if (refusal && !request.signal.aborted) {
+                  stream.enqueue(new TextEncoder().encode(`event: message\ndata: ${JSON.stringify(refusal)}\n\n`));
+                }
+                stream.close();
+                await finish();
+              } else stream.enqueue(result.value);
             } catch (error) { stream.error(error); await finish(); }
           },
           async cancel(reason) { await reader.cancel(reason); await finish(); },
@@ -130,7 +163,8 @@ export function createMcpHttpHandler(factory: McpServerFactory, options: Pick<Cr
 /** The SDK owns era selection, filtering, acknowledgements and subscription identifiers. */
 export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOptions = {}): StdioServerHandle {
   const wire = options.transport ?? new StdioServerTransport();
-  const filters = new Map<string | number, SubscriptionFilter>();
+  const legacyCatalog = Symbol('legacy catalog');
+  const filters = new Map<string | number | typeof legacyCatalog, Map<string, SubscriptionFilter>>();
   const feeds = new Map<string, AbortController>();
   let product: McpServer | Server | undefined;
   let source: McpSubscriptionSource | undefined;
@@ -145,10 +179,7 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
     // Restarting the union would replace surviving watches' baselines.
     const desired = new Map<string, SubscriptionFilter>();
     for (const subscribed of filters.values()) {
-      if (subscribed.toolsListChanged) desired.set('tools', { toolsListChanged: true });
-      if (subscribed.promptsListChanged) desired.set('prompts', { promptsListChanged: true });
-      if (subscribed.resourcesListChanged) desired.set('resources', { resourcesListChanged: true });
-      for (const uri of subscribed.resourceSubscriptions ?? []) desired.set(`uri:${uri}`, { resourceSubscriptions: [uri] });
+      for (const [key, filter] of subscribed) desired.set(key, filter);
     }
     for (const [key, controller] of feeds) {
       if (desired.has(key)) continue;
@@ -164,14 +195,32 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
       const controller = new AbortController();
       feeds.set(key, controller);
       void (async () => {
+        let refusal: JSONRPCErrorResponse['error'] | undefined;
         try {
           await currentSource(filter, controller.signal, notification => target.notification(sourceNotification(notification)));
         } catch (error) {
-          if (!controller.signal.aborted) {
-            reportError(error);
+          if (controller.signal.aborted) return;
+          reportError(error);
+          if (filters.get(legacyCatalog)?.has(key)) {
             await serving?.close().catch(reportError);
+            return;
           }
+          refusal = subscriptionRefusal(error);
         }
+        if (feeds.get(key) !== controller) return;
+        feeds.delete(key);
+        for (const [id, subscribed] of filters) {
+          if (!subscribed.delete(key) || (!refusal && subscribed.size > 0)) continue;
+          filters.delete(id);
+          if (id === legacyCatalog) continue;
+          // The SDK exposes per-listen teardown through its inbound cancellation path.
+          transport.onmessage?.({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+          const response = refusal
+            ? { error: refusal }
+            : { result: { resultType: 'complete', _meta: { [SUBSCRIPTION_ID_META_KEY]: id } } };
+          void wire.send({ jsonrpc: '2.0', id, ...response }).catch(reportError);
+        }
+        refresh();
       })();
     }
   };
@@ -191,12 +240,25 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
       await wire.start();
     },
     async send(message, sendOptions) {
+      if ('method' in message && message.method === 'notifications/resources/updated') {
+        const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
+        const uri = message.params?.uri;
+        const subscribed = typeof id === 'string' || typeof id === 'number' ? filters.get(id) : undefined;
+        // The SDK retains the original filter. A reopened URI belongs only to its current listeners.
+        if (subscribed && typeof uri === 'string' && !subscribed.has(`uri:${uri}`)) return;
+      }
       await wire.send(message, sendOptions);
       if ('method' in message && message.method === 'notifications/subscriptions/acknowledged' && source && product) {
         const id = message.params?._meta?.[SUBSCRIPTION_ID_META_KEY];
         const filter = message.params?.notifications;
         if ((typeof id === 'string' || typeof id === 'number') && filter && typeof filter === 'object' && Object.keys(filter).length > 0) {
-          filters.set(id, filter as SubscriptionFilter);
+          const honored = filter as SubscriptionFilter;
+          const subscribed = new Map<string, SubscriptionFilter>();
+          if (honored.toolsListChanged) subscribed.set('tools', { toolsListChanged: true });
+          if (honored.promptsListChanged) subscribed.set('prompts', { promptsListChanged: true });
+          if (honored.resourcesListChanged) subscribed.set('resources', { resourcesListChanged: true });
+          for (const uri of honored.resourceSubscriptions ?? []) subscribed.set(`uri:${uri}`, { resourceSubscriptions: [uri] });
+          filters.set(id, subscribed);
           refresh();
         }
       }
@@ -207,7 +269,7 @@ export function serveMcpStdio(factory: McpServerFactory, options: ServeStdioOpti
     product = await factory(context);
     source = subscriptionSources.get(product);
     if (context.era === 'legacy' && source) {
-      filters.set('legacy', { toolsListChanged: true });
+      filters.set(legacyCatalog, new Map([['tools', { toolsListChanged: true }]]));
       refresh();
     }
     return product;

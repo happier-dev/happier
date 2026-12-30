@@ -100,6 +100,27 @@ describe('selectHomeServerSettings', () => {
         expect(layout.readOnlyUnset.map((row) => row.key)).toEqual(['HAPPIER_SERVER_LOG_DIR']);
     });
 
+    it.each([
+        { state: 'empty', value: 'us-east-1', source: 'default', running: 'us-east-1', pending: false, expected: [] },
+        { state: 'clear staged', value: 'us-east-1', source: 'default', running: 'eu-west-1', pending: true, expected: ['S3_REGION'] },
+        { state: 'clear applied', value: 'us-east-1', source: 'default', running: 'us-east-1', pending: false, expected: [] },
+        { state: 'clear discarded', value: 'eu-west-1', source: 'home', running: 'eu-west-1', pending: false, expected: ['S3_REGION'] },
+    ] as const)('agrees on the Changed count and rows when a setting is $state', ({ value, source, running, pending, expected }) => {
+        const backend = 'HAPPIER_FILES_BACKEND';
+        const layout = selectHomeServerSettings(homeSettingsProjectionFixture({
+            entries: [
+                entry(backend, { type: 'enum', section: 'server', group: 'storage' }, { value: 'local' }),
+                entry('S3_REGION', {
+                    type: 'string', section: 'server', group: 'storage', appliesWhen: { key: backend, values: ['s3'] },
+                }, { value, source, apply: 'restart', applied: { value: running, pending } }),
+            ],
+        }));
+        const changed = filterHomeServerSettings(layout, { query: '', changedOnly: true });
+
+        expect(layout.changedCount).toBe(expected.length);
+        expect(changed.primary.flatMap((group) => group.entries.map(({ key }) => key))).toEqual(expected);
+    });
+
     it('counts pending and ignored from the projection, across every page, and filters to changed rows', () => {
         const layout = selectHomeServerSettings(homeSettingsProjectionFixture({
             entries: [

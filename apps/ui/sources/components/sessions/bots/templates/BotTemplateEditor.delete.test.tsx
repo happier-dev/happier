@@ -35,6 +35,7 @@ afterEach(async () => { await home?.dispose(); home = undefined; vi.restoreAllMo
 
 async function seedDraft(access: 'owner' | 'view' | 'team', options: Readonly<{
     releasedVersion?: string;
+    refuse?: Readonly<{ error: string; reason: string }>;
     readSource?: () => Response;
 }> = {}) {
     const draftId = 'ed10c191-207e-4076-99e9-8db2f392ae51';
@@ -46,6 +47,11 @@ async function seedDraft(access: 'owner' | 'view' | 'team', options: Readonly<{
         serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
         handleRequest: async (path, init) => {
             if (path === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (options.refuse && path === `/v1/artifacts/${draftId}`) return Response.json(options.refuse, { status: 409 });
+            if (options.refuse && path === '/v1/artifacts/read' && init?.method === 'POST') {
+                return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId =>
+                    ({ artifactId, ok: false, ...options.refuse!, status: 409, retryable: false }));
+            }
             if (teamDraft && path === `/v1/artifacts/${draftId}`) return Response.json(teamDraft);
             if (teamDraft && path === '/v1/artifacts/read' && init?.method === 'POST') {
                 return createArtifactReadBatchHttpResponse(JSON.parse(String(init.body)), artifactId =>
@@ -180,6 +186,17 @@ describe("the owner's template page", () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Template unavailable'));
         expect(screen.findByTestId('bot-template-editor:more')).toBeNull();
         await screen.unmount();
+    });
+});
+
+describe('a template this Account can\'t open', () => {
+    it('says that an Account without end-to-end encryption needs it, and offers no Retry', async () => {
+        const draftId = await seedDraft('view', { refuse: { error: 'recipient_key_unavailable', reason: 'plain_account' } });
+        const screen = await renderScreen(<BotTemplateEditor artifactId={draftId} serverId={home!.home.id} presentation="page" />);
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('need an encrypted Account'));
+            expect(screen.getTextContent()).not.toContain('Retry');
+        } finally { await screen.unmount(); }
     });
 });
 

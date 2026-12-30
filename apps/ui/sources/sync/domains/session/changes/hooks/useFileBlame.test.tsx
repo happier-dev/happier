@@ -137,6 +137,15 @@ describe('useFileBlame', () => {
         ]);
     });
 
+    it('reports the Machine refusal for an unsupported saved file without inventing blame', async () => {
+        blame.mockResolvedValue({ success: false, errorCode: 'unsupported_path', error: 'File is not UTF-8' });
+        const hook = await renderHook(useFileBlame, { initialProps: input });
+
+        expect(hook.getCurrent()).toMatchObject({
+            errorCode: 'unsupported_path', error: 'File is not UTF-8', noHistory: false, runs: [],
+        });
+    });
+
     it('ignores a prior hash response and asks again for the displayed saved bytes', async () => {
         const pending = createDeferred<ScmBlameFileResponse>();
         blame.mockReturnValueOnce(pending.promise);

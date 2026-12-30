@@ -143,6 +143,8 @@ export type NavigationListRowProps = Readonly<{
   mark?: ReactNode;
   /** A quiet value at the row's end (a count). */
   detail?: string;
+  /** A quiet fact under the title, for words that would take the name's width at the row's end (a status, a version). */
+  description?: string;
   /** The row the page currently shows: the plane's selected chip. */
   selected?: boolean;
   /** The row's own state, as a glyph at its end; its words join the row's accessible name. */
@@ -202,7 +204,7 @@ function NavigationListText(props: Readonly<{
 }
 
 function NavigationListScroller(props: Readonly<{ style: HappierStyleProp; children: ReactNode }>): ReactElement {
-  return <ScrollView style={props.style as never}>{props.children}</ScrollView>;
+  return <ScrollView style={props.style as never} keyboardShouldPersistTaps="handled">{props.children}</ScrollView>;
 }
 
 function NavigationListSearchField(props: Readonly<{
@@ -410,9 +412,10 @@ function NavigationListRow(props: NavigationListRowProps): ReactElement {
       // described column row's, rather than the dense pointer column's (lab dbBrowse/tablesp).
       rowRole={pushes ? 'catalogRow' : 'item'}
       title={title}
-      titleNumberOfLines={1}
+      titleNumberOfLines={pushes && props.description !== undefined ? 2 : 1}
       icon={props.icon !== undefined ? <Icon name={props.icon} tone="secondary" /> : props.mark}
       detail={props.detail}
+      {...(props.description === undefined ? {} : { subtitle: props.description, subtitleNumberOfLines: 1 })}
       {...(status !== undefined ? { accessory: <Icon name={status.name} size="small" tone={status.tone} /> }
         : pushes ? { accessory: <HappierChevron direction="right" color={theme.colors.secondaryText} size={resolveHappierIconSize('small')}
           {...(props.testID === undefined ? {} : { testID: `${props.testID}-chevron` })} /> }

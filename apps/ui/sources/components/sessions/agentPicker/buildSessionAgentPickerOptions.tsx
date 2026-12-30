@@ -29,7 +29,7 @@ export type SessionAgentPickerOptionPresentation = Readonly<{
      * The rail group the row belongs to ("Not on devbox yet"), when the surface groups rows by where
      * the agent can run. Groups keep their `rank` order; rows without one lead.
      */
-    section?: Readonly<{ id: string; label: string; rank: number }>;
+    section?: Readonly<{ id: string; label?: string; rank: number }>;
     /** A state mark in the row's indicator slot (not installed, needs sign-in), drawn when the row is not the selection. */
     statusMarker?: React.ReactNode;
     /** The status mark's own operation (install from the download glyph). */
@@ -68,7 +68,8 @@ type BuildSessionAgentPickerOptionsParams = Readonly<{
         serverId: string | null;
         current: boolean;
     }>;
-    resolvePresentation: (entry: ResolvedBackendCatalogEntry) => SessionAgentPickerOptionPresentation;
+    machineAgentScope?: string;
+    resolvePresentation: (entry: ResolvedBackendCatalogEntry) => SessionAgentPickerOptionPresentation | null;
     resolveRailAction?: (context: SessionAgentPickerOptionContext) => AgentInputChipPickerOptionRailAction | undefined;
     resolveBehavior: (context: SessionAgentPickerOptionContext) => SessionAgentPickerOptionBehavior;
 }>;
@@ -93,9 +94,8 @@ export function resolveSessionAgentPickerOptionIcon(
  *
  * This is the single option/detail composition behind every Agent picker surface:
  * New Session, the in-session composer picker, and fork/source-context authoring.
- * Favorites lead, then catalog order inside each rail group, with rows still waiting for their place last.
- * A row's availability changes only how it looks, never where it sits: a Machine going offline while the
- * picker is open must not slide another Agent under the pointer.
+ * Favorites lead, then catalog order inside each rail group. A mounted Machine picker retains the row order
+ * it has already displayed.
  */
 const PENDING_PLACEMENT_SECTION_ID = 'placementPending';
 
@@ -116,6 +116,7 @@ export function buildSessionAgentPickerOptions(
 
     for (const entry of sortedEntries) {
         const presentation = params.resolvePresentation(entry);
+        if (!presentation) continue;
         const context: SessionAgentPickerOptionContext = {
             entry,
             presentation,
@@ -129,6 +130,7 @@ export function buildSessionAgentPickerOptions(
             accessibilityLabel: presentation.accessibilityLabel,
             disabled: presentation.disabled,
             muted: presentation.muted,
+            ...(params.machineAgentScope ? { machineAgentScope: params.machineAgentScope } : {}),
             ...(presentation.section ? { sectionId: presentation.section.id, sectionLabel: presentation.section.label } : {}),
             ...(presentation.placementPending ? { placementPending: true as const, sectionId: PENDING_PLACEMENT_SECTION_ID } : {}),
             ...(presentation.statusMarker ? { statusMarker: presentation.statusMarker } : {}),

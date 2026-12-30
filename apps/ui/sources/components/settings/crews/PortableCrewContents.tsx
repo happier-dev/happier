@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
+import type { PortableCrewOmittedRoleRowV1, PortableCrewV1 } from '@happier-dev/protocol/artifacts/portableCrewV1';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
@@ -30,10 +30,10 @@ export function crewCopyRosterNames(copy: PortableCrewV1): string {
 }
 
 /** A copy carries its own Roles and presets, named by their place in it. Its rows read those, never the Account's. */
-function useCrewCopyRoster(copy: PortableCrewV1) {
+function useCrewCopyRoster(copy: PortableCrewV1, loadInventory = true) {
     const roles = React.useMemo(() => readCrewCopyRoles(copy), [copy]);
     const rows = React.useMemo(() => projectCrewRows(copy.crew), [copy]);
-    const markId = useCrewMarkIds(roles, copy.presets);
+    const markId = useCrewMarkIds(roles, copy.presets, { loadInventory });
     return { roles, rows, agentIdForRow: (row: CrewRowV1, starters: readonly CrewRowV1[]) =>
         markId(buildCrewRosterMarkV1(row), starters.map(buildCrewRosterMarkV1), copy.crew.lead === undefined) };
 }
@@ -42,7 +42,8 @@ function useCrewCopyRoster(copy: PortableCrewV1) {
 export function CrewCopyMark({ copy, size, presentation }: Readonly<{
     copy: PortableCrewV1; size: number; presentation?: 'slot' | 'stack';
 }>) {
-    const { rows, agentIdForRow } = useCrewCopyRoster(copy);
+    // The preview glyph uses known Agents. The opened Crew owns its inventory demand.
+    const { rows, agentIdForRow } = useCrewCopyRoster(copy, false);
     return <CrewMark icon={copy.crew.icon} size={size} presentation={presentation}
         agentIds={rows.ordered.map(({ row }) => agentIdForRow(row, crewRowStarters(rows, row)))} />;
 }
@@ -58,8 +59,9 @@ export function crewCopyCounts({ crew }: PortableCrewV1): string[] {
  * What a Crew copy holds before it is anyone's: who is in it, what it works best with, and what is copied along.
  * Browse, the Store listing and the publish sheet all show this one reading of the same portable copy.
  */
-export function PortableCrewContents({ copy, scope, hints = true, testID }: Readonly<{
+export function PortableCrewContents({ copy, omittedRoleRows, scope, hints = true, testID }: Readonly<{
     copy: PortableCrewV1;
+    omittedRoleRows?: readonly PortableCrewOmittedRoleRowV1[];
     /** The reader's Account, to say which accounts the Crew works best with are already connected. */
     scope: ServerAccountScope | null;
     /** What happens when the reader saves their own. Off for the author, whose copy is leaving. */
@@ -68,9 +70,21 @@ export function PortableCrewContents({ copy, scope, hints = true, testID }: Read
 }>) {
     const { roles, agentIdForRow } = useCrewCopyRoster(copy);
     const { needs } = copy.crew;
+    const roster = React.useMemo(() => {
+        if (!omittedRoleRows?.length) return copy.crew;
+        let { lead } = copy.crew;
+        const members = [...copy.crew.members];
+        let inserted = 0;
+        for (const { beforeIndex, isLead, row } of omittedRoleRows) {
+            const unavailable = { ...row, label: t('roles.rail.unavailableRole') };
+            if (isLead) lead = unavailable;
+            else members.splice(beforeIndex - Number(copy.crew.lead !== undefined) + inserted++, 0, unavailable);
+        }
+        return { ...copy.crew, lead, members };
+    }, [copy.crew, omittedRoleRows]);
     return <>
         <ItemGroup title={t('crews.whoIsIn')}>
-            <CrewRosterList crew={copy.crew} testID={testID} agentIdForRow={agentIdForRow}
+            <CrewRosterList crew={roster} testID={testID} agentIdForRow={agentIdForRow}
                 titleOf={row => crewRowTitle(row, roles.find(entry => entry.roleId === row.roleId))} />
         </ItemGroup>
         {needs ? <CrewSetupNeeds needs={needs} scope={scope} testID={`${testID}.needs`}

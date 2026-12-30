@@ -2,6 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 
 import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1 } from '../../artifacts/artifactKindV1.js';
+import { readExactZipFilesV1, writeZipEntriesV1 } from '../../archives/zipEntriesV1.js';
 import { decodeBase64, encodeBase64 } from '../../crypto/base64.js';
 import {
   PluginUiArtifactFileV1Schema,
@@ -39,7 +40,7 @@ export type PluginUiArtifactArchiveHeaderV1 =
 export const PluginUiArtifactArchiveFileV1Schema = z.strictObject({
   relativePath: PluginUiArtifactRelativePathV1Schema,
   /** Canonical base64 bytes inside the one generic Artifact body. */
-  bytesBase64: z.string().check(z.minLength(1)),
+  bytesBase64: z.string(),
 });
 export type PluginUiArtifactArchiveFileV1 =
   z.infer<typeof PluginUiArtifactArchiveFileV1Schema>;
@@ -51,9 +52,34 @@ export const PluginUiArtifactArchiveBodyV1Schema = z.strictObject({
 export type PluginUiArtifactArchiveBodyV1 =
   z.infer<typeof PluginUiArtifactArchiveBodyV1Schema>;
 
+// Only the logical body changes. The classified Artifact header and the
+// surrounding Account stored-content envelope keep their original versions.
+const PluginUiArtifactArchiveZipBodyV2Schema = z.strictObject({
+  v: z.literal(2),
+  zipBase64: z.string(),
+});
+
 export type PluginUiArtifactArchiveOpenedV1 = Readonly<{
   artifactGraph: PluginUiArtifactsManifestEntryV2;
   files: ReadonlyMap<string, Uint8Array>;
+}>;
+
+type ArchiveSource = Readonly<{
+  pluginId: string;
+  artifactGraph: unknown;
+  files: readonly Readonly<{ relativePath: string; bytes: Uint8Array }>[];
+}>;
+
+type ArchiveOpenInput = Readonly<{
+  pluginId: string;
+  expectedArtifactDigest: string;
+  header: unknown;
+  body: unknown;
+}>;
+
+export type PreparedPluginUiArtifactArchive = Readonly<{
+  header: PluginUiArtifactArchiveHeaderV1;
+  encodeBody(options?: Readonly<{ compression?: 'zip'; signal?: AbortSignal }>): Promise<string>;
 }>;
 
 function copyBytes(bytes: Uint8Array): Uint8Array {
@@ -119,22 +145,7 @@ function verifyFiles(input: Readonly<{
   }).ok;
 }
 
-/**
- * Builds the strict logical archive before it is handed to the generic
- * Artifact plain/E2EE envelope owner. It never allocates a file row, object
- * store, upload session, or a second digest authority.
- */
-export function createPluginUiArtifactArchiveV1(input: Readonly<{
-  pluginId: string;
-  artifactGraph: unknown;
-  files: readonly Readonly<{
-    relativePath: string;
-    bytes: Uint8Array;
-  }>[];
-}>): Readonly<{
-  header: PluginUiArtifactArchiveHeaderV1;
-  body: PluginUiArtifactArchiveBodyV1;
-}> | null {
+function verifyArchiveSource(input: ArchiveSource) {
   const graph = PluginUiArtifactsManifestEntryV2Schema.safeParse(input.artifactGraph);
   if (!graph.success) return null;
   const pluginId = String(input.pluginId ?? '').trim();
@@ -166,14 +177,50 @@ export function createPluginUiArtifactArchiveV1(input: Readonly<{
     title: null,
     artifactGraph: graph.data,
   });
-  const body = PluginUiArtifactArchiveBodyV1Schema.parse({
+  return { header, files };
+}
+
+function createArchiveBodyV1(archive: PluginUiArtifactArchiveOpenedV1): PluginUiArtifactArchiveBodyV1 {
+  return PluginUiArtifactArchiveBodyV1Schema.parse({
     v: PLUGIN_UI_ARTIFACT_ARCHIVE_VERSION_V1,
-    files: graph.data.files.map((declared) => ({
+    files: archive.artifactGraph.files.map((declared) => ({
       relativePath: declared.relativePath,
-      bytesBase64: encodeBase64(files.get(declared.relativePath)!, 'base64'),
+      bytesBase64: encodeBase64(archive.files.get(declared.relativePath)!, 'base64'),
     })),
   });
-  return Object.freeze({ header, body });
+}
+
+/** Builds the original strict logical archive for existing writers. */
+export function createPluginUiArtifactArchiveV1(input: ArchiveSource): Readonly<{
+  header: PluginUiArtifactArchiveHeaderV1;
+  body: PluginUiArtifactArchiveBodyV1;
+}> | null {
+  const archive = verifyArchiveSource(input);
+  return archive && Object.freeze({
+    header: archive.header,
+    body: createArchiveBodyV1({ artifactGraph: archive.header.artifactGraph, files: archive.files }),
+  });
+}
+
+/** Snapshots an exact archive so the Account envelope owner can decide its encoding. */
+export function preparePluginUiArtifactArchive(input: ArchiveSource): PreparedPluginUiArtifactArchive | null {
+  const archive = verifyArchiveSource(input);
+  if (!archive) return null;
+  const { header, files } = archive;
+  return Object.freeze({
+    header,
+    async encodeBody(options) {
+      if (options?.compression !== 'zip' || header.artifactGraph.tier !== 'hostedWeb') {
+        return JSON.stringify(createArchiveBodyV1({ artifactGraph: header.artifactGraph, files }));
+      }
+      const entries = header.artifactGraph.files.map(declared => ({
+        path: declared.relativePath,
+        bytes: files.get(declared.relativePath)!,
+      }));
+      const zip = await writeZipEntriesV1(entries, { compression: 'deflate', signal: options.signal });
+      return JSON.stringify(PluginUiArtifactArchiveZipBodyV2Schema.parse({ v: 2, zipBase64: encodeBase64(zip, 'base64') }));
+    },
+  });
 }
 
 /** The generic Artifact body remains its incumbent JSON string payload. */
@@ -198,24 +245,12 @@ export function decodePluginUiArtifactArchiveBodyV1(
  * Opens only a full, exact archive. The caller must still keep Account scope
  * current; this codec owns neither transport nor byte-source selection.
  */
-export function openPluginUiArtifactArchiveV1(input: Readonly<{
-  pluginId: string;
-  expectedArtifactDigest: string;
-  header: unknown;
-  body: unknown;
-}>): PluginUiArtifactArchiveOpenedV1 | null {
-  const header = createStoredReadSchema(PluginUiArtifactArchiveHeaderV1Schema).safeParse(input.header);
+export function openPluginUiArtifactArchiveV1(input: ArchiveOpenInput): PluginUiArtifactArchiveOpenedV1 | null {
+  const identity = readArchiveIdentity(input);
   const body = typeof input.body === 'string'
     ? decodePluginUiArtifactArchiveBodyV1(input.body)
     : createStoredReadSchema(PluginUiArtifactArchiveBodyV1Schema).safeParse(input.body).data;
-  const expectedArtifactDigest = PluginUiArtifactDigestV1Schema.safeParse(
-    input.expectedArtifactDigest,
-  );
-  const pluginId = String(input.pluginId ?? '').trim();
-  if (!header.success || !body || !expectedArtifactDigest.success || !pluginId) {
-    return null;
-  }
-  if (header.data.artifactGraph.digest !== expectedArtifactDigest.data) return null;
+  if (!identity || !body) return null;
 
   const files = new Map<string, Uint8Array>();
   for (const file of body.files) {
@@ -224,16 +259,54 @@ export function openPluginUiArtifactArchiveV1(input: Readonly<{
     if (!bytes) return null;
     files.set(file.relativePath, copyBytes(bytes));
   }
-  if (!verifyFiles({
+  return openVerifiedArchive(identity, files);
+}
+
+function readArchiveIdentity(input: ArchiveOpenInput) {
+  const header = createStoredReadSchema(PluginUiArtifactArchiveHeaderV1Schema).safeParse(input.header);
+  const expectedArtifactDigest = PluginUiArtifactDigestV1Schema.safeParse(
+    input.expectedArtifactDigest,
+  );
+  const pluginId = String(input.pluginId ?? '').trim();
+  if (!header.success || !expectedArtifactDigest.success || !pluginId) {
+    return null;
+  }
+  if (header.data.artifactGraph.digest !== expectedArtifactDigest.data) return null;
+  return {
     pluginId,
     expectedArtifactDigest: expectedArtifactDigest.data,
     artifactGraph: header.data.artifactGraph,
-    files,
-  })) {
+  };
+}
+
+function openVerifiedArchive(identity: NonNullable<ReturnType<typeof readArchiveIdentity>>, files: ReadonlyMap<string, Uint8Array>): PluginUiArtifactArchiveOpenedV1 | null {
+  if (!verifyFiles({ ...identity, files })) return null;
+  return Object.freeze({ artifactGraph: identity.artifactGraph, files });
+}
+
+/** Opens either logical body. Migration to plaintext can restore the original encoding. */
+export async function openPluginUiArtifactArchive(input: ArchiveOpenInput & Readonly<{ signal?: AbortSignal }>): Promise<
+  (PluginUiArtifactArchiveOpenedV1 & Readonly<{ encodeBodyV1?: () => string }>) | null
+> {
+  try {
+    const body: unknown = typeof input.body === 'string' ? JSON.parse(input.body) : input.body;
+    const compressed = PluginUiArtifactArchiveZipBodyV2Schema.safeParse(body);
+    if (!compressed.success) return openPluginUiArtifactArchiveV1({ ...input, body });
+
+    const identity = readArchiveIdentity(input);
+    if (identity?.artifactGraph.tier !== 'hostedWeb') return null;
+    const zip = decodeCanonicalBase64(compressed.data.zipBase64);
+    if (!zip) return null;
+    const files = await readExactZipFilesV1(zip, identity.artifactGraph.files.map(file => ({
+      path: file.relativePath,
+      byteSize: file.byteSize,
+    })), input.signal);
+    const archive = files && openVerifiedArchive(identity, files);
+    return archive && Object.freeze({
+      ...archive,
+      encodeBodyV1: () => JSON.stringify(createArchiveBodyV1(archive)),
+    });
+  } catch {
     return null;
   }
-  return Object.freeze({
-    artifactGraph: header.data.artifactGraph,
-    files,
-  });
 }

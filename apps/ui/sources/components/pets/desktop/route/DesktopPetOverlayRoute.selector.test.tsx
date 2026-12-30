@@ -1416,7 +1416,7 @@ describe('DesktopPetOverlayRoute selectors', () => {
         vi.stubGlobal('matchMedia', (query: string) => ({
             matches: query === '(pointer: coarse)' || query === '(hover: none)',
         }));
-        onTestFinished(() => vi.unstubAllGlobals());
+        onTestFinished(() => { vi.unstubAllGlobals(); });
         sessionsState.current = [createSessionFixture({ id: 'session-touch', active: true, pendingCount: 1 })];
         const screen = await renderScreen(<DesktopPetOverlayRoute />);
         const replyId = 'desktop-pet-overlay-tray-reply-action-session-touch';

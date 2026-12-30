@@ -1,3 +1,4 @@
+import type { PluginWebhookBrokerSealedContentV2 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import { StoredPluginWebhookDeliveryContentV1Schema, serializePluginWebhookDeliveryContentV1, type PluginWebhookDeliveryContentV1, type StoredPluginWebhookDeliveryContentV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -66,7 +67,7 @@ export function validatePluginWebhookStoredEnvelopeForAccountCurrentnessV1(
 /** Seal one delivery to the recipient the Account's write policy admits (`readAccountSealRecipientInTx`). */
 export async function createPluginWebhookStoredEnvelopeV1(params: Readonly<{
     recipient: AccountSealRecipient;
-    content: PluginWebhookDeliveryContentV1;
+    content: PluginWebhookDeliveryContentV1 | PluginWebhookBrokerSealedContentV2;
 }>): Promise<PluginWebhookStoredEnvelopeResultV1> {
     const { recipient, content } = params;
     if (recipient.kind === "unavailable") {
@@ -74,10 +75,13 @@ export async function createPluginWebhookStoredEnvelopeV1(params: Readonly<{
     }
     let envelope: StoredPluginWebhookDeliveryContentV1;
     if (recipient.kind === "plain") {
+        if (content.v !== 1) throw new TypeError("Broker Workflow delivery requires an encrypted Account");
         envelope = { t: "plain", v: content };
     } else {
         const sealed = await sealContentForAccountRecipient({
-            recipient, purpose: "webhook-delivery", plaintext: serializePluginWebhookDeliveryContentV1(content),
+            recipient, purpose: "webhook-delivery",
+            plaintext: content.v === 1 ? serializePluginWebhookDeliveryContentV1(content)
+                : new TextEncoder().encode(createCanonicalJsonSigningInput(content)),
         });
         envelope = { t: recipient.kind === "legacy" ? "encrypted" : "encrypted-other", c: encodeBase64(sealed, "base64") };
     }

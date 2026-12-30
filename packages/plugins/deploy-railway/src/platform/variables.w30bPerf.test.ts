@@ -38,6 +38,7 @@ describe('W30-B Railway variables-sync Pass 3 cost contract', () => {
     let activeMutations = 0;
     let peakMutations = 0;
     let readCount = 0;
+    let statusReads = 0;
 
     const http = createPluginHttpFixture({
       async request(req) {
@@ -54,6 +55,10 @@ describe('W30-B Railway variables-sync Pass 3 cost contract', () => {
           if (body.query.includes('environmentPatchCommit')) {
             return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data: { environmentPatchCommit: 'patch-1' } })) };
           }
+        }
+        if (body.query.includes('workflowStatus')) {
+          statusReads += 1;
+          return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ data: { workflowStatus: { status: 'Complete' } } })) };
         }
         readCount += 1;
         const nodes = readCount === 1
@@ -95,6 +100,8 @@ describe('W30-B Railway variables-sync Pass 3 cost contract', () => {
       });
       // Upsert and removal target disjoint keys and must run concurrently (peakMutations === 2), not serially (peakMutations === 1).
       expect(peakMutations).toBe(2);
+      expect(statusReads).toBe(1);
+      expect(readCount).toBe(2);
     } finally {
       await kit.dispose();
     }

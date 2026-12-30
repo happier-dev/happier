@@ -6,7 +6,7 @@
   "channels.telegram.setup.transport": "Receber mensagens",
   "channels.telegram.setup.transport.poll": "O Happier verifica regularmente",
   "channels.telegram.setup.transport.webhooks": "O Telegram as envia",
-  "channels.telegram.setup.transport.description": "Se o Telegram as envia, uma mensagem pode acordar um computador em repouso. Isso funciona com um chat privado, que você vincula depois com um código. A verificação regular também funciona com grupos, mas as mensagens não acordam o computador.",
+  "channels.telegram.setup.transport.wakeDescription": "Se o Telegram as envia, uma mensagem pode acordar um computador em repouso, e o bot atende um único chat privado, grupo ou tópico. Com a verificação regular ele pode atender vários, mas as mensagens esperam até o computador estar ligado.",
   "channels.telegram.setup.statusNoticeToken": "Token do bot do Telegram",
   "channels.telegram.setup.statusNoticeToken.placeholder": "Cole o token do @BotFather",
   "channels.telegram.remediation.title": "Remover webhook do Telegram",

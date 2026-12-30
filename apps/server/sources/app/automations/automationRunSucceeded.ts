@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND } from '@happier-dev/protocol/automations/automationApiV3';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
 import type { WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
@@ -14,6 +15,7 @@ import { settleCloudGrowthOccurrenceUsageInTx } from './automationCloudGrowthUsa
 import { occupiesAutomationRuleSlot } from "./automationRunClaimEligibility";
 import { automationRunItemSelect } from "./automationPersistenceSelect";
 import { emitHostedPresetWake } from './automationScheduleWake';
+import { readAutomationRunPresetPlacement } from './automationRunPresetPlacement';
 import { decodeAutomationRunCause, projectAutomationOriginRun } from "./automationRunCauseCodec";
 import {
     advanceAutomationScheduleCursorAfterTerminalRunTx,
@@ -26,6 +28,7 @@ import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workf
 import { projectAutomationRunState } from './automationTypes';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { workflowTriggerAdmissionSlotWhere } from '@/app/workflows/workflowTriggerAdmission';
+import { discardSettledWorkflowRunStartMaterialInTx } from '@/app/workflows/pressedWorkflowRunAdmission';
 
 type AutomationTerminalState = "succeeded" | "failed" | "cancelled" | "outcome_uncertain" | "skipped";
 
@@ -82,6 +85,10 @@ export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     const run = await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
         runId: params.runId, previousState: params.previousState, state, now: params.now,
         eventPayload: { errorCode: params.errorCode } });
+    // Direct Workflow Runs have no Automation terminal effects.
+    if (run === null && params.settleWorkflowCustody) {
+        await discardSettledWorkflowRunStartMaterialInTx(params.tx, [params.runId]);
+    }
     // Only a Workflow has the page this news opens.
     if (params.tellPerson && run && run.workflowCustodyState !== null) {
         afterTx(params.tx, () => { void submitRunAlert({ accountId: params.accountId, runId: params.runId, updateKind: 'failed' }); });
@@ -117,6 +124,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     state: AutomationTerminalState;
     now: Date;
     eventPayload?: Readonly<Record<string, unknown>>;
+    socialPublicationUsage?: 'used' | 'unused' | 'pending_broker';
     prepareWorkflowReplyHandoff?: boolean;
     transitionCause?: Parameters<typeof emitAutomationRunTransition>[0]["transitionCause"];
     prefetchedRun?: AutomationRunItem | null;
@@ -138,13 +146,19 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         || run.state !== params.state
     ) return null;
 
+    if (run.workflowCustodyState === 'settled') {
+        await discardSettledWorkflowRunStartMaterialInTx(params.tx, [run.id]);
+    }
     await discardUnstartedWorkflowAdmissionsTx(params.tx, [run]);
 
     if (run.cloudJobKind === 'gsc_sync' || run.cloudJobKind === 'social_publish' || run.cloudJobKind === 'seo_crawl') {
-        const used = params.state === 'succeeded' || (run.cloudJobKind === 'social_publish'
-            && params.state === 'outcome_uncertain'
-            && (run.errorCode === 'social_partial' || run.errorCode === 'social_outcome_unknown'));
-        await settleCloudGrowthOccurrenceUsageInTx(params.tx, run.id, run.accountId, used);
+        const socialUsage = params.socialPublicationUsage;
+        const used = socialUsage === undefined
+            ? params.state === 'succeeded' || (run.cloudJobKind === 'social_publish' && params.state === 'outcome_uncertain'
+                && (run.errorCode === 'social_partial' || run.errorCode === 'social_outcome_unknown'))
+            : socialUsage === 'used';
+        await settleCloudGrowthOccurrenceUsageInTx(params.tx, run.id, run.accountId, used,
+            socialUsage === 'pending_broker' ? 'stopped_social' : 'terminal');
     }
 
     if (decodeAutomationRunCause(run).kind === "conversation") {
@@ -213,6 +227,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
             payload: params.eventPayload ?? null,
         },
     });
+    if (run.cloudJobKind === DEPLOYMENT_VERSION_EFFECT_CLOUD_JOB_KIND) return run;
     await advanceAutomationScheduleCursorAfterTerminalRunTx({
         tx: params.tx,
         run: run as AutomationRunItem,
@@ -241,7 +256,9 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
         await publishQueuedAutomationRuleMachineWakesInTx(params.tx, { accountId: params.accountId, automationId: run.automationId, cursor });
     }
     afterTx(params.tx, () => {
-        if (previousState === 'queued') emitHostedPresetWake({ kind: 'run-stopped', runId: params.runId });
+        if (previousState === 'queued' || readAutomationRunPresetPlacement(run)?.brokerRentalEndsAt !== undefined) {
+            emitHostedPresetWake({ kind: 'run-stopped', runId: params.runId });
+        }
         emitAutomationRunTransition({
             accountId: params.accountId,
             run: run as AutomationRunItem,

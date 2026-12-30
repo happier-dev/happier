@@ -12,7 +12,7 @@ import { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture 
 import { createPlainSessionWithDisplayRecordFixture } from '@/dev/testkit/fixtures/sessionDisplayFixtures';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
+import { captureUiUsageQueryAccountContext, decodeUsageQueryResource, getUsageQueryResourceStore, invalidateUsageQueryResources, readUiUsageHistory } from '@/sync/api/account/usageQueryResource';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -382,7 +382,7 @@ it('publishes cold 600-Session evidence by source phase and re-admits incomplete
   } finally { messagesGate.resolve(); lastMessageGate.resolve(); await reading.promise; release(); }
 }, 180_000);
 
-it('shares opened E2EE pages across mounted Overview and Coach consumers and unchanged refreshes', async () => {
+it('shares explicitly opened E2EE pages across mounted Overview and Coach consumers and unchanged refreshes', async () => {
   const secret = new Uint8Array(32).fill(4);
   const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-a' })).toString('base64url')}.signature`,
     secret: encodeBase64(secret, 'base64url') };
@@ -393,7 +393,7 @@ it('shares opened E2EE pages across mounted Overview and Coach consumers and unc
   const envelope = encodeBase64(await author.encryptEncryptionKey(standaloneKey, { suite: 'legacy', purpose: 'session' }), 'base64');
   const rows = new Map(await Promise.all(ids.map(async id => {
     const cipher = author.getSessionEncryption(id)!;
-    const base = createPlainSessionCurrentProjectionRecordFixture({ id, seq: 2, createdAt: 1, updatedAt: 900 });
+    const base = createPlainSessionCurrentProjectionRecordFixture({ id, seq: 2, active: false, createdAt: 1, updatedAt: 900 });
     if (base.ownerMetadata?.t !== 'plain' || typeof base.metadata !== 'string') throw new Error('Expected plain author fixture');
     return [id, { ...base, encryptionMode: 'e2ee' as const, dataEncryptionKey: id === 'legacy-owner' ? null : envelope,
       metadata: await cipher.encryptRaw(JSON.parse(base.metadata)),
@@ -464,6 +464,8 @@ it('shares opened E2EE pages across mounted Overview and Coach consumers and unc
       await flushHookEffects({ cycles: 2 });
       return overview?.slice?.pending === false && coach?.slice?.pending === false;
     }, { timeout: 120_000 }).toBe(true);
+    expect(reads()).toBe(0);
+    await act(async () => { await readUiUsageHistory(captured, { query: coach!.slice!.shownQuery }); });
     const initialReads = reads();
     await act(async () => { await coach!.refresh(); await overview!.refresh(); });
     expect(reads(), 'unchanged encrypted pages must be reused by every consumer').toBe(initialReads);

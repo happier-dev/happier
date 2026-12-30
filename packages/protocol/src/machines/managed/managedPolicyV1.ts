@@ -34,6 +34,7 @@ export const ManagedControllerWorkspaceCliReportOutputV1Schema = lazyZodSchema((
 export const ManagedMachinePolicyChangeHintV1Schema = lazyZodSchema(() => z.strictObject({
   managedMachinePolicy: z.literal(true),
   machineId: z.optional(z.string().check(z.minLength(1))),
+  wakeMachineIds: z.optional(z.array(z.string().check(z.minLength(1)))),
   presetAcquisition: z.optional(z.literal(true)),
 }));
 export type ManagedMachinePolicyChangeHintV1 = z.infer<typeof ManagedMachinePolicyChangeHintV1Schema>;
@@ -86,9 +87,19 @@ export const ManagedPolicyCensusInputV1Schema = lazyZodSchema(() => z.strictObje
   target: z.optional(ManagedTargetRequesterV1Schema),
 }).check(z.refine(input => (!input.target || input.managedId !== undefined)
   && (!input.managedIds || !(input.managedId || input.target || input.includeNativeCredentialBindings)))));
+// Optional response projection so either side can be upgraded independently.
+export const MANAGED_PENDING_ACQUISITIONS_HEADER_V1 = 'x-happier-managed-pending-acquisitions';
+export const ManagedPendingAcquisitionWakeV1Schema = lazyZodSchema(() => z.strictObject({
+  homeId: z.string().check(z.minLength(1)),
+  managedId: z.string().check(z.minLength(1)),
+  controller: ManagedControllerV1Schema,
+  expectedIntentRevision: z.int().check(z.gte(0)),
+}));
+export type ManagedPendingAcquisitionWakeV1 = z.infer<typeof ManagedPendingAcquisitionWakeV1Schema>;
 export const ManagedPolicyCensusOutputV1Schema = lazyZodSchema(() => z.strictObject({
   machines: z.array(ManagedMachineV1Schema), targets: z.array(ManagedWakeTargetV1Schema),
   presetAcquisitions: z.optional(z.array(ManagedPresetAcquisitionWakeV1Schema)),
+  pendingAcquisitions: z.optional(z.array(ManagedPendingAcquisitionWakeV1Schema)),
   targetAdmitted: z.optional(z.boolean()),
   /** Home has proven a requester-bound, distinct retained native resource at this admission. */
   targetRepositoryCacheSafe: z.optional(z.boolean()),

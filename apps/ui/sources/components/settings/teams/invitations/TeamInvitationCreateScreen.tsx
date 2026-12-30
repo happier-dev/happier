@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { readTeamInvitationSeatPurchaseV1 } from '@happier-dev/protocol/teams';
 import type {
     SessionHistoryAccessV1,
     TeamInvitationAdmissibleRoleV1,
@@ -10,7 +11,9 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
+import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { useTeamInvitations } from '@/hooks/teams/useTeamInvitations';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { supportsHostedCheckout } from '@/sync/domains/purchases/purchaseFlow';
 import { randomUUID } from '@/platform/randomUUID';
 import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
@@ -22,7 +25,7 @@ import {
 import { getPreferredLanguage, t } from '@/text';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { homeAdministrationEmailPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { homeAdministrationEmailPath, homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 
 import type { TeamSectionContext } from '../teamSectionContext';
 import { askAdministratorsText } from '../collection/teamsCreateGuidanceText';
@@ -43,6 +46,7 @@ import {
     teamInvitationSheetChrome,
     type TeamInvitationDelivery,
 } from './TeamInvitationSheet';
+import { homeHasNoAddressForInvitations } from './teamInvitationPresentation';
 
 /**
  * The one invitation form: delivery, role, history access and the confined bearer, drawn as a one-step flow sheet
@@ -70,7 +74,8 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     const ownsSeats = useTeamMemberSeatShown(context) && context.team.capabilities.manageOwners;
     const seatsRead = useTeamPlanRead(context, readTeamSeats, ownsSeats);
     const seatCost = seatsRead.value && seatsRead.value.paidSeats > 0 ? readTeamSeatCost(seatsRead.value, getPreferredLanguage()) : null;
-    const seatPrice = seatCost && !seatCost.renewsAgain ? seatCost.monthlyIncrease : null;
+    const purchaseShown = seatsRead.value ? readTeamInvitationSeatPurchaseV1(seatsRead.value) : undefined;
+    const seatPrice = seatCost && purchaseShown ? seatCost.monthlyRate : null;
     const approveSeat = role !== 'guest' && seatPrice !== null;
     const readingSeatPrice = ownsSeats && role !== 'guest' && seatsRead.loading && !seatsRead.value;
     const [submitting, setSubmitting] = React.useState(false);
@@ -84,8 +89,10 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
      */
     const [issued, setIssued] = React.useState<TeamInvitationCreateResultV1 | null>(null);
     const isIssued = issued !== null;
-    const error = failure ? teamMutationFailureLabel(failure) : null;
-    const canBuySeats = failure?.code === 'team_seats_required'
+    const seatsRequired = failure?.code === 'team_seats_required';
+    const guestLimitReached = seatsRequired && role === 'guest' && (seatsRead.value?.paidSeats ?? 0) > 0;
+    const error = guestLimitReached ? t('teams.seats.guestCapacity') : failure ? teamMutationFailureLabel(failure) : null;
+    const canBuySeats = seatsRequired && seatsRead.value?.checkoutAvailable === true
         && context.team.capabilities.manageOwners && context.canMutate && supportsHostedCheckout();
     const signInRecovery = !isIssued && failure && error
         ? teamSignInFailureAction(failure, context.address, (href) => router.push(href), 'team-invite-refusal')
@@ -117,6 +124,9 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
      * sheet say that rather than offering a link to share or to reissue.
      */
     const linkUnavailable = linkDelivery === 'unavailable';
+    useServerProfilesGeneration();
+    const home = getServerProfileById(context.scope.serverId);
+    const noPublicAddress = linkUnavailable || (home !== null && homeHasNoAddressForInvitations(home));
     /**
      * The Home's answer outranks a stale local selection. If mail stops being
      * possible while this sheet is open, the sheet falls back to the link rather
@@ -170,7 +180,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
     };
     React.useEffect(() => {
         requestKey.current = randomUUID();
-    }, [delivery, email, role, historyAccess, approveSeat]);
+    }, [delivery, email, role, historyAccess, approveSeat, purchaseShown]);
 
     const historyChoiceAvailable = context.team.admission.historyChoice[role] === 'choice';
     const trimmedEmail = email.trim();
@@ -193,6 +203,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                 historyAccess: historyChoiceAvailable ? historyAccess : 'from_membership',
                 recipientEmail: effectiveDelivery === 'email' ? trimmedEmail : null,
                 approveSeat,
+                purchaseShown,
                 requestKey: requestKey.current,
                 // An explicit UI approval keeps this exact call pending rather
                 // than handing custody to anything durable, so the button stays
@@ -218,7 +229,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
         // never relabelled as a mail-delivery problem, and an answer that was
         // lost says so rather than claiming no invitation exists.
         setFailure(outcome.failure);
-    }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail, approveSeat]);
+    }, [context, role, historyAccess, historyChoiceAvailable, effectiveDelivery, trimmedEmail, approveSeat, purchaseShown]);
 
     const reissueIssuedInvitation = React.useCallback(async () => {
         if (!issued || deliveryRetryInFlightRef.current) return;
@@ -286,7 +297,7 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                 : !linkUnavailable
                 ? t('teams.invitations.linkNotice', { role: teamRoleLabel(role) })
                 : null}
-            status={checkout.failure ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle') : error)}
+            status={checkout.feedback?.message ?? (checkout.awaitingPayment ? t('planSurface.checkoutPendingTitle') : error)}
             onCancel={props.onDone}
             busy={submitting}
             secondary={checkout.awaitingPayment ? (
@@ -360,6 +371,13 @@ export const TeamInvitationForm = React.memo(function TeamInvitationForm(props: 
                     ask: ownsHome ? null : askAdministratorsText(fixer.administratorNames ?? []),
                 } : { kind: 'none' }}
             linkUnavailable={linkUnavailable}
+            noPublicAddress={noPublicAddress ? {
+                setUp: ownsHome ? {
+                    label: t('homeGovernance.overviewPage.setUpReach'),
+                    onPress: () => router.push(homeAdministrationReachPath(context.scope.serverId)),
+                } : null,
+                ask: ownsHome ? null : askAdministratorsText(fixer.administratorNames ?? []),
+            } : null}
             delivery={delivery}
             onDelivery={setDelivery}
             address={email}

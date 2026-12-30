@@ -83,6 +83,36 @@ for (const [platform, arch, rustTarget, dylib] of [
   }
 });
 
+test('what was built from the same sources is taken, also for a capture of the checkout, and anything else is compiled', async t => {
+  const { root } = await createTempFixture(t, { prefix: 'happier-addon-reuse-' });
+  const checkout = join(root, 'checkout/packages/iroh-native'), capture = join(root, 'capture/packages/iroh-native');
+  const write = async (path, text) => { await mkdir(dirname(path), { recursive: true }); await writeFile(path, text); };
+  for (const packageDir of [checkout, capture]) await write(join(packageDir, 'rust/happier-session-holder/src/main.rs'), 'one');
+  let compiled = 0;
+  const build = async (packageDir, options = {}) => {
+    const before = compiled;
+    const cargoTargetDir = join(root, 'cargo');
+    const artifact = await buildNodeAddon({ packageDir, cargoTargetDir, offline: true, platform: 'linux', arch: 'x64', ...options,
+      runCommand: async (_command, args) => {
+        compiled += 1;
+        await write(join(cargoTargetDir, args[args.indexOf('--target') + 1], 'release',
+          args.includes('--bin') ? 'happier-session-holder' : 'libhappier_iroh_node.so'), `built ${compiled}`);
+      } });
+    return [compiled - before, await readFile(artifact, 'utf8')];
+  };
+  assert.deepEqual(await build(checkout), [4, 'built 1']);
+  await write(join(checkout, 'rust/target/release/made-by-cargo'), '');
+  assert.deepEqual(await build(checkout), [0, 'built 1']);
+  const runtime = { artifactDir: join(root, 'runtime'), env: { ...process.env, HAPPIER_WORKSPACE_CAPTURE_SOURCE_REPO_DIR: join(root, 'checkout') } };
+  assert.deepEqual(await build(capture, runtime), [0, 'built 1']);
+  await access(join(root, 'runtime', resolveSessionTargetHolderArtifactName('arm64')));
+  // Not the bytes that were built, or not from these sources.
+  await write(join(checkout, 'native', resolveArtifactName('linux', 'x64')), 'other bytes');
+  assert.deepEqual(await build(capture, runtime), [1, 'built 5']);
+  await write(join(capture, 'rust/happier-session-holder/src/main.rs'), 'two');
+  assert.deepEqual(await build(capture, runtime), [4, 'built 6']);
+});
+
 test('a Cargo failure never publishes an addon', async t => {
   const { root } = await createTempFixture(t, { prefix: 'happier-addon-refusal-' });
   const failure = new Error('Cargo refused the source');

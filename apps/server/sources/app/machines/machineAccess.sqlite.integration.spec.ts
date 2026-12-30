@@ -51,7 +51,8 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_CONFIGURE_ACTION_ID_V1, DATABASE_CAPTURE_ENDPOINTS_LIST_ACTION_ID_V1,
     DATABASE_CAPTURE_LOGS_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1, DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1,
     DATABASE_CAPTURE_STATUS_ACTION_ID_V1, DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
-import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { SESSION_AGENT_TRANSITION_ACTION_IDS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { PROJECT_DEFINITION_ACTION_IDS, PROJECT_DEFINITION_ACTION_RPC_METHODS_V1 } from '@happier-dev/protocol/actions/projectDefinitionActionIdsV1';
 import { DEPLOYMENT_ACTION_IDS_V1, DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isStoredDeploymentExecutionActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
@@ -267,7 +268,7 @@ describe('Machine current access (real SQLite)', () => {
             principal: { kind: 'team', teamId: team.id }, level: 'view', accessClass: 'full' }))).toMatchObject({ kind: 'saved' });
         const start = { machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1 } as const;
         const admitReviewedWorkflow = (actorAccountId: string, custodianAccountId = owner.id) => inTx(tx =>
-            access.resolveMachineAdmissionInTx(tx, { ...start, actorAccountId, requesterStart: { kind: 'workflow_review', custodianAccountId } }));
+            access.resolveMachineAdmissionInTx(tx, { ...start, actorAccountId, requesterStart: { kind: 'workflow_review', custodianAccountId, effectiveAccessClass: 'full' } }));
         expect(await admitReviewedWorkflow(classical.id))
             .toEqual({ kind: 'denied', code: 'pq_account_foreign_machine', accountUpgradeRequired: true });
         // The reviewed Run brings only its own key, so the member's Account content stays closed there.
@@ -277,12 +278,49 @@ describe('Machine current access (real SQLite)', () => {
         const refused = { kind: 'denied', code: 'pq_account_foreign_machine' };
         expect(await access.resolveMachineAdmission({ ...start, actorAccountId: postQuantum.accountId })).toEqual(refused);
         expect(await admitReviewedWorkflow(postQuantum.accountId, classical.id)).toEqual(refused);
-        // A Restricted share gives no Full place, reviewed or not.
+        // A review for a Full placement cannot admit a start after the share changes.
         await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
-        expect(await admitReviewedWorkflow(postQuantum.accountId)).toEqual(refused);
+        expect(await admitReviewedWorkflow(postQuantum.accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
     });
 
-    it('admits an encrypted member’s schedule on a Full computer, and keeps every other kept or unsigned start refused', async () => {
+    it.each(['plain', 'e2ee'] as const)('places a %s guest’s reviewed Workflow on a Full computer according to their grant', async mode => {
+        const { owner, machine } = await fixture();
+        const guestId = mode === 'e2ee' ? (await createRotatedE2eeAccount({ seed: 126 })).accountId : (await account()).id;
+        await makeShareEligibleForTest(owner.id, guestId);
+        const principal = { kind: 'account', accountId: guestId } as const;
+        const share = (accessClass: 'full' | 'restricted') => inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id, principal, level: 'view', accessClass,
+        }));
+        const admit = (actorAccountId: string, effectiveAccessClass: 'full' | 'restricted') => inTx(tx =>
+            access.resolveMachineAdmissionInTx(tx, { actorAccountId, machineId: machine.id, actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+                requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id, effectiveAccessClass } }));
+        expect(await share('restricted')).toMatchObject({ kind: 'saved' });
+        expect(await admit(guestId, 'restricted')).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id,
+            requesterStart: { placement: 'scoped', effectiveAccessClass: 'restricted' } });
+        expect(await share('full')).toMatchObject({ kind: 'saved' });
+        expect(await admit(guestId, 'full')).toMatchObject({ kind: 'admitted', requesterStart: { placement: 'full' } });
+        expect(await admit(owner.id, 'full')).not.toHaveProperty('requesterStart');
+        await db.machineGrant.deleteMany({ where: { machineId: machine.id } });
+        expect(await admit(guestId, 'restricted')).toEqual({ kind: 'denied', code: 'access_denied' });
+    });
+
+    it('admits reviewed combined Setup in Full placement for a guest with Full access and Manage', async () => {
+        const { owner, machine } = await fixture();
+        const guest = await createRotatedE2eeAccount({ seed: 127 });
+        await makeShareEligibleForTest(owner.id, guest.accountId);
+        expect(await inTx(tx => access.setMachineAccessGrantInTx(tx, {
+            actorAccountId: owner.id, machineId: machine.id, principal: { kind: 'account', accountId: guest.accountId },
+            level: 'admin', accessClass: 'full',
+        }))).toMatchObject({ kind: 'saved' });
+
+        expect(await inTx(tx => access.resolveMachineAdmissionInTx(tx, {
+            actorAccountId: guest.accountId, machineId: machine.id, actionId: MACHINE_SETUP_APPLY_ACTION_ID_V1,
+            requesterStart: { kind: 'workflow_review', custodianAccountId: owner.id, effectiveAccessClass: 'full' },
+        }))).toMatchObject({ kind: 'admitted', custodianAccountId: owner.id,
+            requesterStart: { placement: 'full', effectiveAccessClass: 'full' } });
+    });
+
+    it('projects Full and Restricted guest schedule access while refusing unsigned Session starts', async () => {
         const { owner, machine } = await fixture();
         await db.machine.update({ where: { id: machine.id }, data: { active: true } });
         const outsider = await createRotatedE2eeAccount({ seed: 121 });
@@ -309,8 +347,16 @@ describe('Machine current access (real SQLite)', () => {
         }
         await db.machineGrant.updateMany({ where: { machineId: machine.id, teamId: team.id }, data: { accessClass: 'restricted' } });
         expect(await keep(guest.accountId)).toEqual(refused);
-        // The saved schedule's page says that their access ended.
-        expect(await due(guest.accountId)).toEqual({ kind: 'denied', code: 'access_denied' });
+        expect(await due(guest.accountId)).toMatchObject({
+            kind: 'admitted', custodianAccountId: owner.id, effectiveAccessClass: 'restricted',
+        });
+        const batch = await inTx(tx => access.resolveMachineAdmissionsInTx(tx, {
+            actorAccountId: guest.accountId, machineIds: [machine.id], purpose: 'workflow',
+            requesterStart: { kind: 'kept_workflow' },
+        }));
+        expect(batch.get(machine.id)).toMatchObject({
+            kind: 'admitted', custodianAccountId: owner.id, effectiveAccessClass: 'restricted',
+        });
     });
 
     it('resolves Machine access and admission without reaching the SQLite writer', async () => {
@@ -509,13 +555,13 @@ describe('Machine current access (real SQLite)', () => {
         expect(await admit(outsider.id), actionId).toMatchObject({ kind: 'denied', code: 'access_denied' });
     });
 
-    it('admits a granted requester to read native models through signed Action ingress', async () => {
+    it.each([AGENT_MODELS_LIST_ACTION_ID_V1, ...SESSION_AGENT_TRANSITION_ACTION_IDS])('admits a granted requester to run signed Action %s', async actionId => {
         const { owner, machine } = await fixture();
         const requester = await account();
         const outsider = await account();
         await db.machine.update({ where: { id: machine.id }, data: { active: true } });
         await grant(owner.id, machine.id, requester.id, 'view');
-        const input = { actionId: AGENT_MODELS_LIST_ACTION_ID_V1, machineId: machine.id,
+        const input = { actionId, machineId: machine.id,
             carrier: 'select' as const, callerAuthority: 'present_user' as const };
         expect(await inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             ...input, actorAccountId: requester.id,
@@ -1120,6 +1166,27 @@ describe('Machine current access (real SQLite)', () => {
             actionId: 'localServices.actions.copyUrl' })).toMatchObject({ kind: 'admitted', role: 'use' });
     });
 
+    it.each([false, true])('settles shared Machine access before availability (active=%s)', async active => {
+        const { owner, machine, key } = await fixture('e2ee');
+        const pending = await account('e2ee');
+        const userWithoutManage = await account('e2ee');
+        await grant(owner.id, machine.id, pending.id);
+        await grant(owner.id, machine.id, userWithoutManage.id);
+        await db.machineKeyEnvelope.create({ data: {
+            machineId: machine.id, recipientAccountId: userWithoutManage.id,
+            encryptedDataKey: new Uint8Array(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy',
+                dataKey: key, recipientPublicKey: userWithoutManage.keys.publicKey, randomBytes: tweetnacl.randomBytes })),
+            machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(machine.dataEncryptionKey!),
+            recipientContentPublicKeyFingerprint: computeContentPublicKeyFingerprint(userWithoutManage.keys.publicKey),
+        } });
+        await db.machine.update({ where: { id: machine.id }, data: { active, operationProtocolCapabilities: {} } });
+        const target = { machineId: machine.id, requireOnline: true };
+        expect.soft(await access.resolveMachineAdmission({ ...target, actorAccountId: pending.id,
+            rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_FILES_SEARCH })).toEqual({ kind: 'denied', code: 'recipient_key_pending' });
+        expect(await access.resolveMachineAdmission({ ...target, actorAccountId: userWithoutManage.id,
+            rpcMethod: RPC_METHODS.MACHINES_REACHABILITY_INSPECT })).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
+    });
+
     it('admits requester-scoped sync reads while distinguishing a daemon upgrade requirement', async () => {
         const f = await fixture();
         const requester = await account();
@@ -1396,9 +1463,18 @@ describe('Machine current access (real SQLite)', () => {
         for (const level of ['view', 'admin'] as const) {
             await grant(f.owner.id, f.machine.id, requester.id, level);
             for (const vector of vectors) {
-                expect(await call(requester.id, vector), vector.method).toHaveBeenCalledWith(expect.objectContaining({
-                    ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN,
-                }));
+                const reply = await call(requester.id, vector);
+                if (level === 'view' && vector.method === RPC_METHODS.BASH) {
+                    expect(reply, vector.method).toHaveBeenCalledWith(expect.objectContaining({
+                        ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN, effectAttempted: false,
+                        failureCause: expect.objectContaining({ errorCode: 'access_denied' }),
+                    }));
+                } else {
+                    expect(reply, vector.method).toHaveBeenCalledWith(expect.objectContaining({
+                        ok: false, errorCode: 'target_unavailable', effectAttempted: false,
+                        machineAvailabilityDiagnostic: capabilitiesUnconfirmed.diagnostic,
+                    }));
+                }
                 expect(emitWithAck, vector.method).not.toHaveBeenCalled();
             }
             for (const actionId of ['session.spawn_new', 'session.open']) {
@@ -1782,7 +1858,6 @@ describe('Machine current access (real SQLite)', () => {
         const requester = await account();
         const actor = { actorAccountId: requester.id, machineId: f.machine.id };
         const machineMethods = [RPC_METHODS.BASH, RPC_METHODS.MACHINES_SERVICE_EXEC, RPC_METHODS.MACHINES_SERVICE_CONTROL,
-            RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
             RPC_METHODS.MACHINES_REBOOT, RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_REACHABILITY_CONFIGURE,
             RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET,
             RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove'];
@@ -1791,7 +1866,10 @@ describe('Machine current access (real SQLite)', () => {
             expect(await access.resolveMachineAdmission({ ...actor, rpcMethod }), rpcMethod)
                 .toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         }
-        for (const actionId of ['projects.script.run', 'projects.compute.exec', 'session.spawn_new', 'session.open']) {
+        expect(await access.resolveMachineAdmission({ ...actor, rpcMethod: RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED }))
+            .toMatchObject({ kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role: 'use' });
+        for (const actionId of ['projects.script.run', 'projects.compute.exec', 'session.spawn_new', 'session.open',
+            'localServices.actions.terminateDetected']) {
             expect(await access.resolveMachineAdmission({ ...actor, actionId }), actionId).toMatchObject({
                 kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role: 'use',
             });

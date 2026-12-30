@@ -203,7 +203,7 @@ describe('transcript markers', () => {
     const facts = projectTranscriptTurnEnds([
       { turnId: 'running', status: 'in_progress', startedAt: 10_000, updatedAt: 10_000,
         transcriptAnchors: { startSeqInclusive: 7 } },
-      { turnId: 'stopped', status: 'failed', startedAt: 5_000, updatedAt: 9_000, terminalAt: 9_000,
+      { turnId: 'failed', status: 'failed', startedAt: 5_000, updatedAt: 9_000, terminalAt: 9_000,
         transcriptAnchors: { startSeqInclusive: 4, finalAssistantMessageSeq: 6 } },
       { turnId: 'completed', status: 'completed', startedAt: 0, updatedAt: 3_000, terminalAt: 3_000,
         transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 3 } },
@@ -213,9 +213,20 @@ describe('transcript markers', () => {
       ({ turnId, startSeq, endSeq, nextTurnStartSeq, outcome, durationMs, endedAtMs }))).toEqual([
       { turnId: 'completed', startSeq: 1, endSeq: 3, nextTurnStartSeq: 4,
         outcome: 'worked', durationMs: 3_000, endedAtMs: 3_000 },
-      { turnId: 'stopped', startSeq: 4, endSeq: 6, nextTurnStartSeq: 7,
-        outcome: 'stopped', durationMs: 4_000, endedAtMs: 9_000 },
+      { turnId: 'failed', startSeq: 4, endSeq: 6, nextTurnStartSeq: 7,
+        outcome: 'failed', durationMs: 4_000, endedAtMs: 9_000 },
     ]);
+  });
+
+  it('calls a turn that ended at a usage limit limited, not failed, and keeps its line', () => {
+    const { rows, getMessageById } = rowsFor([user(1), agent(2)]);
+    const turnEnds = projectTranscriptTurnEnds([
+      { turnId: 'limited', status: 'failed', startedAt: 0, updatedAt: 14_000, terminalAt: 14_000,
+        transcriptAnchors: { startSeqInclusive: 1, endSeqInclusive: 2 },
+        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit', code: 'usage_limit', occurredAt: 14_000 } },
+    ]);
+    expect(insertTranscriptMarkers({ items: rows, sessionId: 's1', getMessageById, viewerScope: null, newDividerAfterSeq: null, turnEnds }).at(-1))
+      .toMatchObject({ marker: { type: 'turn-end', outcome: 'limited', durationMs: 14_000 } });
   });
 
   it('ends a stopped turn before the prompt that interrupted it, though its end was recorded after that prompt', () => {
@@ -404,7 +415,7 @@ describe('transcript markers', () => {
       turnEnds.map((fact) => [fact.turnId, fact.outcome, fact.durationMs]),
     ).toEqual([
       ['turn-1', 'worked', 72_000],
-      ['turn-2', 'stopped', 40_000],
+      ['turn-2', 'failed', 40_000],
       ['turn-4', 'worked', 400],
     ]);
 
@@ -580,7 +591,7 @@ describe('transcript markers', () => {
     expect(shape(marked)).toEqual(['m1', 'm2', 'm3', 'tool-group-header', 'tool-group-footer', 'transcript-marker:turn-end:turn-1',
       'm5', 'm6', 'transcript-marker:turn-end:turn-2', 'm7']);
     expect(marked.filter((row) => row.kind === 'transcript-marker').map((row) => row.kind === 'transcript-marker' ? row.marker : null))
-      .toEqual([{ type: 'turn-end', outcome: 'stopped', durationMs: 6_000, joinsChanges: false },
+      .toEqual([{ type: 'turn-end', outcome: 'failed', durationMs: 6_000, joinsChanges: false },
         { type: 'turn-end', outcome: 'worked', durationMs: 9_000, joinsChanges: false }]);
   });
 

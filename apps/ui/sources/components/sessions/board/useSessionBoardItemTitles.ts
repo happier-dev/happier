@@ -1,18 +1,15 @@
 import * as React from 'react';
 
 import { readWidgetDescriptor, resolveWidgetInstanceTitle } from '@/components/widgets/widgetCatalog';
-import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerCredentialAccountScopeBindings } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import {
-    observeSessionSurfaceItem,
     readRetainedSessionSurfaceItem,
     type SessionSurfaceItemBinding,
 } from '@/sync/domains/session/board/observeSessionSurfaceItem';
+import { observeAddressedSessionSurfaceItem } from '@/sync/domains/session/board/observeAddressedSessionSurfaceItem';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
-import type { SessionSystemRecordObservationBase } from '@/sync/domains/sessionSystemRecords/observation';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { resolveSessionBoardItemMark, resolveSessionBoardItemTitle } from './sessionBoardItemPresentation';
 
@@ -56,37 +53,6 @@ export function readSessionBoardItemTabPresentation(address: Omit<SessionBoardIt
     return readBindingPresentation(readRetainedBinding(address));
 }
 
-function observeItem(
-    address: SessionBoardItemTitleAddress,
-    account: ServerCredentialAccountScopeBinding,
-    onChange: (binding: SessionSurfaceItemBinding) => void,
-): () => void {
-    const session = normalizeSessionAddress(address.serverId, address.sessionId);
-    if (!session) return () => undefined;
-    let stopped = false;
-    let release: (() => void) | undefined;
-    const start = (runtime: Omit<SessionSystemRecordObservationBase, 'session'>) => {
-        if (stopped || !account.isCurrent() || runtime.repository.scope.accountId !== account.accountId) return;
-        release = observeSessionSurfaceItem({
-            session, itemId: address.itemId, onChange,
-            repository: runtime.repository,
-            readCapabilities: runtime.readCapabilities,
-            readContentContext: runtime.readContentContext,
-            isCurrent: () => !stopped && runtime.isCurrent(),
-        });
-    };
-    const sync = getSyncSingleton();
-    const retained = sync.readSessionSystemRecordObservation(session);
-    if (retained) start(retained);
-    else fireAndForget(sync.withSessionSystemRecordRuntime(session, async runtime => start({
-        repository: runtime.repository,
-        readCapabilities: () => runtime.readSession()?.access?.capabilities ?? null,
-        readContentContext: runtime.readContentContext,
-        isCurrent: runtime.isCurrent,
-    })), { tag: 'SessionBoard.itemTitle' });
-    return () => { stopped = true; release?.(); };
-}
-
 /**
  * The live titles of Board items open as their own destinations (tabs), in address order. Each demanded item is
  * one exact record read shared with the Board's own repository, never a Board inventory, so a restored background
@@ -114,9 +80,14 @@ export function useSessionBoardItemTabPresentations(addresses: readonly SessionB
                 for (const entry of entries) {
                     const { address, account } = entry;
                     if (!address.demanded || !account?.isCurrent()) continue;
-                    disposals.push(observeItem(address, account, (binding) => { entry.observed = binding; listener(); }));
-                    const retirement = account.onRetire(listener);
-                    disposals.push(() => retirement.dispose());
+                    const session = normalizeSessionAddress(address.serverId, address.sessionId);
+                    if (!session) continue;
+                    const stop = observeAddressedSessionSurfaceItem({
+                        session, itemId: address.itemId, account,
+                        onChange: binding => { entry.observed = binding; listener(); },
+                    });
+                    const retirement = account.onRetire(() => { stop(); listener(); });
+                    disposals.push(() => { retirement.dispose(); stop(); });
                 }
                 return () => { for (const dispose of disposals) dispose(); };
             },

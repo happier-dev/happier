@@ -125,7 +125,7 @@ describe('shouldOpenFullCompanionAfterShow', () => {
 
     it('lets a fitting cold rail measure in place before choosing the full destination', () => {
         const geometry: Omit<SessionCompanionPlacementInput, 'preference'> = {
-            paneLayout: { arrangement: 'session', mainHidden: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
+            paneLayout: { arrangement: 'session', mainHidden: false, mainCanHide: false, mainDrawerOpen: false, effectiveDetailsOpen: false, detailsAvailable: true,
                 containerWidthPx: 1920, containerHeightPx: 900, mainRegionHeightPx: 800,
                 mainRegionWidthPx: 1330, multiPaneEnabled: true, deviceType: 'tablet',
                 layout: { main: 'docked', kind: 'single', right: 'hidden', details: 'hidden' }, bottomPresentation: 'docked' },

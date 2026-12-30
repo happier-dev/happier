@@ -21,7 +21,6 @@ import { readSessionNavigationCursor } from '@/sync/domains/session/navigation/s
 import { readSessionMruOrder } from '@/sync/domains/session/navigation/recentSessions';
 import {
     buildServerScopedSessionKey,
-    moveSessionMruEntryToFront,
     type SessionNavigationDirection,
 } from '@/sync/domains/session/navigation/sessionNavigationOrder';
 import {
@@ -39,6 +38,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import {
     buildSessionSwitcherAddressIndex,
+    normalizeSessionSwitcherMru,
     readFirstSessionSwitcherLanding,
     readSessionSwitcherRows,
     type SessionSwitcherRow,
@@ -124,28 +124,7 @@ export function useSessionSwitcher(params: Readonly<{ sessionId: string | null; 
             ...(currentAddress ? [currentAddress] : []),
         ]);
         const mru = readSessionMruOrder();
-        // Fast O(|mru|) normalization against canonical keys; fall back to full knownSessionEntries scan only if a legacy key misses.
-        let needsLegacyMruResolution = false;
-        const fastMru: string[] = [];
-        const seenMru = new Set<string>();
-        for (let i = 0; i < mru.length; i += 1) {
-            const rawKey = typeof mru[i] === "string" ? mru[i]!.trim() : "";
-            if (!rawKey) continue;
-            const address = addressByKey.get(rawKey);
-            if (!address) {
-                needsLegacyMruResolution = true;
-                break;
-            }
-            if (!seenMru.has(rawKey)) {
-                seenMru.add(rawKey);
-                if (isSessionVisible(address)) fastMru.push(rawKey);
-            }
-        }
-        const normalizedMru = needsLegacyMruResolution
-            ? moveSessionMruEntryToFront({ order: mru, activeSessionKey: null, maxEntries: mru.length,
-                knownSessionEntries: Array.from(addressByKey, ([sessionKey, address], index) => ({ index, sessionKey, ...address })) })
-                .filter(key => { const address = addressByKey.get(key); return !address || isSessionVisible(address); })
-            : fastMru;
+        const normalizedMru = normalizeSessionSwitcherMru(mru, addressByKey, isSessionVisible);
         const pool = resolveSessionSwitcherRecentPool({ currentKey, mruSessionKeys: normalizedMru, openTabs });
         const listSessionKeys = cursorEntries.map((entry) => entry.sessionKey);
         return { state, scope, up, side, isSessionVisible, currentKey, listSessionKeys, pool, addressByKey, tabsById, tabsSynced: openTabs.length >= 2 } as const;

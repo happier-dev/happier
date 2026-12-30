@@ -121,7 +121,11 @@ function createRecordStoreDouble(params: Readonly<{
         records.set(
           input.agentId,
           input.identity
-            ? { identity: input.identity, departureSeqInclusive: input.departureSeqInclusive }
+            ? {
+                identity: input.identity,
+                departureSeqInclusive: input.departureSeqInclusive,
+                ...(input.codexBackendMode ? { codexBackendMode: input.codexBackendMode } : {}),
+              }
             : null,
         );
       }),
@@ -399,6 +403,35 @@ describe('runSessionAgentTransition — native return (sections 6.5, 7.3 step 1)
       expect(sealed.connectedServiceMaterializationIdentityV1).not.toEqual(materializationIdentity);
       expect(readCommittedDivider(harness)).not.toHaveProperty('returningAgentLastSeenSeqInclusive');
     }
+  });
+
+  it('restores only the backend mode with the exact returning Codex conversation', async () => {
+    const descriptor = {
+      v: 1, agentId: 'codex',
+      agent: { backendMode: 'appServer', homePath: '/departing-machine/codex', appServerEndpoint: 'http://127.0.0.1:4123' },
+    };
+    const departure = createSourceHarness({
+      ...CODEX_SOURCE_METADATA,
+      runtimeDescriptorV1: descriptor,
+    });
+    const { store } = createRecordStoreDouble({ calls: departure.calls });
+    departure.deps.localAgentNativeResumeRecordStore = store;
+    const switched = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS, request: returnToClaude, deps: departure.deps,
+    });
+    expect(switched.type).toBe('accepted');
+
+    const returning = createSourceHarness(readSealedTargetMetadata(departure));
+    returning.deps.localAgentNativeResumeRecordStore = store;
+    const returned = await runSessionAgentTransition({
+      credentials: TEST_CREDENTIALS,
+      request: buildTransitionRequest(),
+      deps: returning.deps,
+    });
+    expect(returned.type).toBe('accepted');
+    const targetMetadata = readSealedTargetMetadata(returning);
+    expect(targetMetadata).toMatchObject({ flavor: 'codex', codexSessionId: CODEX_SOURCE_METADATA.codexSessionId });
+    expect(targetMetadata.runtimeDescriptorV1).toEqual({ v: 1, agentId: 'codex', agent: { backendMode: 'appServer' } });
   });
 
   it('restores the target’s recorded id into the committed current view', async () => {

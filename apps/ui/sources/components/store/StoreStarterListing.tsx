@@ -1,4 +1,5 @@
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
+import { isStorePublisherVerified } from './catalog/storeCommunityFacts';
 import * as React from 'react';
 import type { MarketplaceCatalogReferenceV1 } from '@happier-dev/protocol/marketplace';
 import type { RegistryItemV1 } from '@happier-dev/protocol/registries';
@@ -33,7 +34,8 @@ export function StoreStarterListing({ reference, children }: Readonly<{
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         catalog: { itemKey: item => item.summary.itemId },
         renderDetail: item => <><CapabilityDetailHeader title={item.summary.title} purpose={item.summary.description}
-            details={<StoreVerifiedBadge publisher={item.summary.publisher} testID="store.listing.verified" />}
+            details={isStorePublisherVerified(item.summary.publisher)
+                ? storePublisherLine(item.summary.publisher, item.summary.publisher?.name ?? '', 'store.listing.verified') : null}
             mark={<StoreItemMark facts={{ kind: 'starter', title: item.summary.title }} size={40} />}
             facts={{ extra: [storeKindWord('starter')] }} testID="store.starter.header" /><CapabilityAddDetailAction /></>,
         detailFooter: item => ({ primary: { label: t('capabilities.store.add'), onPress: async () => {

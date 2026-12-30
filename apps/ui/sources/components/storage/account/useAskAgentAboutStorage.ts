@@ -33,7 +33,6 @@ export function useAskAgentAboutStorage(): (
       scope: lifetime.scope,
       machines,
       recentMachinePaths,
-      preferredMachineId: recentMachinePaths[0]?.machineId,
     });
     const machine = machines.find((item) => item.id === machineId);
     const directory = resolveAbsolutePath('~', machine?.metadata?.homeDir);

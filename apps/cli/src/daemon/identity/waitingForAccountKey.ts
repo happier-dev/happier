@@ -35,9 +35,10 @@ export function neededAccountKey(result: SpawnSessionResult): boolean {
   const noRecipientKey: AccountRecipientKeyUnavailableError['code'] = 'recipient_key_unavailable';
   if (detail?.kind === 'launch_error') {
     const refused = detail.profileRefusal?.reason;
-    // No key repairs a profile that was changed or that does not fit this start.
+    // A changed, incompatible or missing program path needs the person's correction.
     return detail.code === noRecipientKey
-      || refused !== undefined && refused !== 'profile_changed' && refused !== 'profile_target_incompatible';
+      || refused !== undefined && refused !== 'profile_changed' && refused !== 'profile_target_incompatible'
+        && refused !== 'profile_program_path_missing';
   }
   return detail?.kind === 'provider_error' && detail.providerError.sourceProfileId !== undefined
     && detail.providerError.savedSecretReason === 'reference_unavailable';

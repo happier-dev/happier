@@ -31,12 +31,13 @@ function describeCheckout(checkout: DesignCheckoutChrome): string {
 }
 
 /** The band's badge beside the title: which repository folder this Work is. */
-export function DesignCheckoutIdentity({ checkout }: { checkout: DesignCheckoutChrome }) {
+export function DesignCheckoutIdentity({ checkout, machineOnly }: { checkout: DesignCheckoutChrome; machineOnly?: boolean }) {
   const description = describeCheckout(checkout);
   return <span className="dce-checkout-identity" role="note" aria-label={say('plugins.design.ui.inRepository', 'In repository: {description}', { description })} title={description}>
     <DesignIcon name="repo" size={14} />
-    {checkout.projectName ? <b>{checkout.projectName}</b> : null}
-    <code>/{folderOf(checkout.ref.path)}</code>
+    {!machineOnly && checkout.projectName ? <b>{checkout.projectName}</b> : null}
+    {!machineOnly ? <code>/{folderOf(checkout.ref.path)}</code> : null}
+    {checkout.machineName ? <span>{checkout.machineName}</span> : null}
   </span>;
 }
 

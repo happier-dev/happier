@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import {
     AutomationEventTestResultV1Schema,
@@ -20,10 +21,45 @@ import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction'
 import type { WorkflowRetainedEventDraftRef } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { formatWorkflowSummaryStepName } from '../presentation/workflowSummaryLine';
+import { projectWorkflowSentenceEndLines, projectWorkflowSentenceLines } from '../sentence/workflowSentenceLines';
+import type { WorkflowRoleDefinition } from '../run/WorkflowRunRoles';
 
 const styles = StyleSheet.create((theme) => ({
     testResult: { color: theme.colors.text.primary },
+    preview: { gap: 6 },
+    previewHeading: { color: theme.colors.text.secondary },
 }));
+
+type WorkflowTriggerPreview = Readonly<{
+    checks: readonly string[];
+    lines: readonly Readonly<{ depth: number; text: string }>[];
+}>;
+
+function describeTriggerPreview(definition: WorkflowRoleDefinition): WorkflowTriggerPreview {
+    const sentence = [
+        ...projectWorkflowSentenceLines(definition.blocks, definition),
+        ...projectWorkflowSentenceEndLines(definition, definition).flatMap(end => end.lines),
+    ];
+    const checks: string[] = [];
+    const lines = sentence.map(line => ({
+        depth: line.depth,
+        text: line.parts.map(part => {
+            if (part.kind === 'word') {
+                if (part.guard !== undefined) checks.push(part.guard);
+                return part.text;
+            }
+            if (part.kind === 'condition') {
+                checks.push(part.sentence);
+                return [part.word, part.sentence].join(' ');
+            }
+            const step = formatWorkflowSummaryStepName(part.block);
+            if (part.block.kind === 'step' && part.block.decisionMode) checks.push(step);
+            return [part.word, step].filter(Boolean).join(' ');
+        }).join(' '),
+    })).filter(line => line.text.length > 0);
+    return { checks, lines };
+}
 
 type TriggerFacts = NonNullable<AutomationEventTestInputV1['trigger']>;
 type ObservationFacts = AutomationEventTestInputV1['observation'];
@@ -42,7 +78,8 @@ export function TriggerEventDiagnostic(props: Readonly<{
     | (Readonly<{ trigger: TriggerFacts | null }> & (
         | Readonly<{ kind: 'sample'; sample: ObservationFacts['payload'] }>
         | Readonly<{ kind: 'evidence'; evidence: ObservationFacts }>
-        | Readonly<{ kind: 'retained'; retainedEvent: WorkflowRetainedEventDraftRef }>
+        | Readonly<{ kind: 'retained'; retainedEvent: WorkflowRetainedEventDraftRef;
+            readPreviewDefinition?: () => WorkflowRoleDefinition | undefined }>
     )))) {
     const savedSample = props.kind === 'savedSample';
     const sample = props.kind === 'sample' || savedSample;
@@ -58,6 +95,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
         result: AutomationEventTestResultV1['result'] | 'filterRejected';
         field?: string;
         fileSummary?: string;
+        preview?: WorkflowTriggerPreview;
     }> | null>(null);
     const current = React.useRef({ trigger, addressedLifetime, observationSource, disabled: props.disabled });
     current.current = { trigger, addressedLifetime, observationSource, disabled: props.disabled };
@@ -79,6 +117,7 @@ export function TriggerEventDiagnostic(props: Readonly<{
         try {
             if (props.kind === 'retained' && trigger) {
                 const ref = props.retainedEvent;
+                const definition = props.readPreviewDefinition?.();
                 const { detail, privateContent } = await sync.getAutomationRunDetailInspection(ref.automationId, ref.runId, {
                     accountLifetime: lifetime, eventOnly: true,
                 });
@@ -96,7 +135,8 @@ export function TriggerEventDiagnostic(props: Readonly<{
                     && payload !== null && typeof payload === 'object' && !Array.isArray(payload)
                     && typeof payload.relativePath === 'string' && typeof payload.sizeBytes === 'number'
                     ? `${payload.relativePath} · ${formatAppDataBytes(payload.sizeBytes, { kind: 'storage' })}` : undefined;
-                setTested({ trigger, observationSource, lifetime, result: match.matched ? 'matched' : 'filterRejected', field, fileSummary });
+                setTested({ trigger, observationSource, lifetime, result: match.matched ? 'matched' : 'filterRejected', field,
+                    fileSummary, preview: definition ? describeTriggerPreview(definition) : undefined });
                 return;
             }
             let testedTrigger = trigger;
@@ -135,15 +175,29 @@ export function TriggerEventDiagnostic(props: Readonly<{
         }
     }
 
+    const result = tested && tested.trigger === trigger && tested.observationSource === observationSource
+        && tested.lifetime.isCurrent() && (addressedLifetime === undefined || tested.lifetime === addressedLifetime) ? tested : null;
     return <>
         <Item testID={props.testID} title={t(props.kind === 'retained' ? 'workflows.triggers.activity.testRetainedFilter'
             : sample ? 'workflows.triggers.activity.testSample' : 'workflows.triggers.activity.test')}
             subtitle={sample ? t('workflows.triggers.activity.testSampleDescription') : undefined}
             disabled={(!savedSample && !trigger) || props.disabled || testing} loading={testing} onPress={test} showChevron={false} />
-        {tested && tested.trigger === trigger && tested.observationSource === observationSource && tested.lifetime.isCurrent()
-            && (addressedLifetime === undefined || tested.lifetime === addressedLifetime)
-            ? <Text testID={`${props.testID}-result`} accessibilityLiveRegion="polite" style={styles.testResult}>
-                {[t(`workflows.triggers.activity.${tested.result}`), tested.field, tested.fileSummary].filter(Boolean).join(' · ')}
+        {result ? <Text testID={`${props.testID}-result`} accessibilityLiveRegion="polite" style={styles.testResult}>
+            {[t(`workflows.triggers.activity.${result.result}`), result.field, result.fileSummary].filter(Boolean).join(' · ')}
+        </Text> : null}
+        {result?.preview ? <View testID={`${props.testID}-preview`} style={styles.preview}>
+            {result.result === 'filterRejected' ? <Text style={styles.previewHeading}>
+                {t('workflows.triggers.activity.previewIfMatched')}
             </Text> : null}
+            <Text variant="body" emphasis="semiBold">{t('workflows.triggers.activity.previewDecide')}</Text>
+            <Text style={styles.testResult}>
+                {result.preview.checks.length > 0 ? result.preview.checks.join(' · ') : t('workflows.triggers.activity.previewNoChecks')}
+            </Text>
+            {result.preview.lines.length > 0 ? <>
+                <Text variant="body" emphasis="semiBold">{t('workflows.triggers.activity.previewThen')}</Text>
+                {result.preview.lines.map((line, index) => <Text key={index}
+                    style={[styles.testResult, { marginStart: line.depth * 12 }]}>{line.text}</Text>)}
+            </> : null}
+        </View> : null}
     </>;
 }

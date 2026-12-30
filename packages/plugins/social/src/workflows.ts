@@ -220,6 +220,7 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     signal: AbortSignal;
     readPage(cursor: string | undefined): Promise<LearningPage>;
     readMetrics(account: QualifiedConnectedAccountRef, postId: string): Promise<string[]>;
+    onPublication?(row: SavedPostValue, recordedPartCount: number): void;
     /** Site visits by saved post, including unavailable measurements. */
     readSiteVisits(rows: readonly SavedPostValue[]): Promise<ReadonlyMap<string, SiteVisits>>;
 }>) {
@@ -243,7 +244,10 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
             if (typeof outcome.publishedAt !== 'number' || outcome.publishedAt < min || outcome.publishedAt > max) continue;
             selected.push(value);
             const posts = recordedPosts(outcome);
-            if (posts.length > 0) eligibleVisitRecords++;
+            if (posts.length > 0) {
+                eligibleVisitRecords++;
+                effects.onPublication?.(value, posts.length);
+            }
             for (const [partIndex, post] of posts.entries()) {
                 // Provider metrics are per part. Website attribution belongs to the saved record.
                 const visitRecordId = partIndex === 0 ? value.id : null;
@@ -281,14 +285,15 @@ export async function readWeeklyLearningDocument(request: ReturnType<typeof lear
     };
 }
 
-/** The takeaways as this Account's Machine reads them; `selected` receives each saved post they cover. */
+/** The takeaways as this Account's Machine reads them; `onPublication` receives each record with confirmed parts. */
 export function readAccountLearning(request: ReturnType<typeof learningInput.parse>, context: PluginInvocationContext,
-    selected?: (post: SavedPostValue) => void) {
+    onPublication?: (row: SavedPostValue, recordedPartCount: number) => void) {
     const { invokedAtMs, signal } = context;
     return readWeeklyLearningDocument(request, { invokedAtMs, signal,
         readPage: cursor => readScheduledPostHistoryPage(cursor, context),
         readMetrics: (account, postId) => feedbackMetrics(account, postId, context),
-        readSiteVisits: rows => { rows.forEach(row => selected?.(row)); return readMachinePostSiteVisits(rows, context); },
+        ...(onPublication === undefined ? {} : { onPublication }),
+        readSiteVisits: rows => readMachinePostSiteVisits(rows, context),
     });
 }
 

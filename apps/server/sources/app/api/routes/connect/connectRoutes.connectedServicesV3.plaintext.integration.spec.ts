@@ -132,8 +132,13 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
         await db.account.deleteMany().catch(() => {});
     });
 
-    it("stores and returns a plaintext credential envelope for plaintext accounts (server sealed at rest)", async () => {
+    it.each([
+        { url: 'https://own.example.test', status: 200 },
+        { url: 'https://api.happier.dev', status: 503 },
+        { url: 'https://api-alpha.happier.dev', status: 503 },
+    ])("handles a plaintext credential envelope on $url", async ({ url, status }) => {
         harness.resetEnv({
+            HAPPIER_CANONICAL_SERVER_URL: url,
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: "plain",
             HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST: "server_sealed",
@@ -179,7 +184,12 @@ describe("connectRoutes (connected services v3) plaintext credential endpoints (
                 expectedCredentialRevision: null,
             },
         });
-        expect(register.statusCode).toBe(200);
+        expect(register.statusCode).toBe(status);
+        if (status === 503) {
+            expect(register.json()).toEqual({ error: 'broker_operation_unavailable' });
+            await expect(db.serviceAccountToken.count({ where: { accountId: user.id } })).resolves.toBe(0);
+            return;
+        }
         expect(register.json()).toEqual(expect.objectContaining({ success: true, credentialRevision: expect.any(String) }));
 
         const getOne = await app.inject({

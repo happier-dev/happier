@@ -14,7 +14,8 @@ import { happierHomeDirsMatch } from '@/daemon/ownership/happierHomeDirComparabl
 import { type DaemonServiceCliRuntime, type DaemonServiceListEntry } from '@/daemon/service/paths';
 import type { DaemonServiceMode } from '@/daemon/service/plan';
 import { commandExistsInPath } from '@/daemon/service/commandExistsInPath';
-import { readBackgroundServiceActivity, type BackgroundServiceActivity } from '@/daemon/service/readBackgroundServiceHealth';
+import { readBackgroundServiceActivity } from '@/daemon/service/readBackgroundServiceHealth';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function resolveDiscoveryModes(platform: DaemonServiceCliRuntime['platform']): readonly DaemonServiceMode[] {
   return platform === 'linux' ? ['user', 'system'] : ['user'];
@@ -126,13 +127,6 @@ function resolveDefaultFollowingRelayMatchFromSettings(
   return activeRelayKeys.length === 0 || activeRelayKeys.includes(currentRelayKey);
 }
 
-async function resolveDefaultFollowingRelayMatch(
-  runtime: DaemonServiceCliRuntime,
-): Promise<boolean> {
-  const settings = await readSettings().catch(() => null);
-  return resolveDefaultFollowingRelayMatchFromSettings(normalizeSettingsSnapshot(settings), runtime);
-}
-
 function resolveInstalledServiceHomeDir(entry: InstalledDaemonServiceEntry): string | null {
   const discoveredHomeDir = String(entry.happierHomeDir ?? '').trim();
   if (discoveredHomeDir) {
@@ -144,25 +138,6 @@ function resolveInstalledServiceHomeDir(entry: InstalledDaemonServiceEntry): str
   });
 }
 
-async function resolveDefaultFollowingRelayMatchForInstalledService(
-  entry: InstalledDaemonServiceEntry,
-  runtime: DaemonServiceCliRuntime,
-): Promise<boolean> {
-  const serviceHomeDir = resolveInstalledServiceHomeDir(entry);
-  if (!happierHomeDirsMatch(serviceHomeDir, runtime.happierHomeDir, runtime.platform)) return false;
-
-  const serviceSettings = readSettingsSnapshotForHomeDir(serviceHomeDir);
-  if (!serviceSettings) {
-    return await resolveDefaultFollowingRelayMatch(runtime);
-  }
-
-  return resolveDefaultFollowingRelayMatchFromSettings(serviceSettings, runtime);
-}
-
-function isPinnedServiceForRelay(entry: DaemonServiceListEntry, activeServerId: string): boolean {
-  return entry.targetMode === 'pinned' && (entry.activeServerId ?? entry.serverId) === activeServerId;
-}
-
 export async function resolveInstalledDaemonServiceInventoryForCurrentRelay(
   runtime: DaemonServiceCliRuntime,
   deadlineMs?: number,
@@ -172,13 +147,16 @@ export async function resolveInstalledDaemonServiceInventoryForCurrentRelay(
   );
   const matchingEntries: InstalledDaemonServiceEntry[] = [];
   for (const entry of entries.flat()) {
-    if (entry.targetMode !== 'default-following') {
-      if (isPinnedServiceForRelay(entry, runtime.activeServerId)) {
-        matchingEntries.push(entry);
-      }
-      continue;
-    }
-    if (await resolveDefaultFollowingRelayMatchForInstalledService(entry, runtime)) {
+    const serviceHomeDir = resolveInstalledServiceHomeDir(entry);
+    if (!happierHomeDirsMatch(serviceHomeDir, runtime.happierHomeDir, runtime.platform)) continue;
+
+    const servesSelectedRelay = entry.targetMode === 'pinned'
+      ? (entry.activeServerId ?? entry.serverId) === runtime.activeServerId
+      : resolveDefaultFollowingRelayMatchFromSettings(
+        readSettingsSnapshotForHomeDir(serviceHomeDir) ?? normalizeSettingsSnapshot(await readSettings().catch(() => null)),
+        runtime,
+      );
+    if (servesSelectedRelay) {
       matchingEntries.push(entry);
     }
   }
@@ -222,8 +200,8 @@ export function renderDaemonInstalledServiceConflict(params: Readonly<{
           : 'restart a manual relay runtime';
   const serviceCommand =
     params.action === 'daemon-restart'
-      ? 'Use `happier service restart` to switch the installed background service to this installation.'
-      : 'Use `happier service start` to start the installed background service instead of starting a new relay runtime.';
+      ? `Use \`${readCliToolName()} service restart\` to switch the installed background service to this installation.`
+      : `Use \`${readCliToolName()} service start\` to start the installed background service instead of starting a new relay runtime.`;
   const serviceSummary = renderDaemonServiceInventory(params.services);
   return {
     title: 'A background service is already installed for this relay.',
@@ -259,44 +237,22 @@ export async function evaluateDaemonStartupServiceConflict(params: Readonly<{
 }
 
 /**
- * The pinned services of this Happier home that serve `serverId`. A daemon's lock is per Happier
- * home and server, so such a service is that server's owner (R10 D3): the default-following service
- * yields the server to it rather than compete for the lock. Only a pinned service its manager is
- * running or starting counts (RV3-C3): a stopped one serves nobody, so the default service serves
- * the server as before. `unknown` (the manager could not be asked) still counts, so a failed read
- * never starts a competing daemon.
+ * The default-following service yields to pins serving this Home. A stopped pin leaves the Home
+ * available. An unreadable manager state still counts to avoid competing with its pin.
  */
-export function selectPinnedServicesServingServer(params: Readonly<{
-  services: readonly DaemonServiceListEntry[];
-  runtime: DaemonServiceCliRuntime;
-  readActivity?: (service: DaemonServiceListEntry) => BackgroundServiceActivity;
-  deadlineMs?: number;
-}>): readonly DaemonServiceListEntry[] {
-  const readActivity = params.readActivity ?? ((service: DaemonServiceListEntry) => readBackgroundServiceActivity({
-    platform: service.platform,
-    uid: params.runtime.uid,
-    label: service.label,
-    mode: service.mode ?? null,
-    deadlineMs: params.deadlineMs,
-  }));
-  return params.services.filter((service) => (
-    isPinnedServiceForRelay(service, params.runtime.activeServerId)
-    && hasInstalledBackgroundServiceConflictForCurrentInstallation({ services: [service], runtime: params.runtime })
-    && readActivity(service) !== 'inactive'
-  ));
-}
-
-/** The pinned services the default-following service stands by for (none for any other service). */
 export async function resolveDefaultFollowingStandBy(
   runtime: DaemonServiceCliRuntime,
   deadlineMs?: number,
 ): Promise<readonly DaemonServiceListEntry[]> {
   if (runtime.targetMode !== 'default-following') return [];
-  return selectPinnedServicesServingServer({
-    services: await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime, deadlineMs),
-    runtime,
+  const services = await resolveInstalledDaemonServiceInventoryForCurrentRelay(runtime, deadlineMs);
+  return services.filter((service) => service.targetMode === 'pinned' && readBackgroundServiceActivity({
+    platform: service.platform,
+    uid: runtime.uid,
+    label: service.label,
+    mode: service.mode ?? null,
     deadlineMs,
-  });
+  }) !== 'inactive');
 }
 
 /**
@@ -328,18 +284,7 @@ export function renderDefaultFollowingServiceStandingBy(params: Readonly<{
     title: `Relay ${params.serverId} has its own background service, so the default background service stands by.`,
     lines: [
       ...params.services.map((service) => `  ${describeDaemonServiceInventoryEntry(service)}`),
-      'The default background service follows the next relay you select with `happier server use <relay>`.',
+      `The default background service follows the next relay you select with \`${readCliToolName()} server use <relay>\`.`,
     ],
   };
-}
-
-export function hasInstalledBackgroundServiceConflictForCurrentInstallation(params: Readonly<{
-  services: readonly DaemonServiceListEntry[];
-  runtime: DaemonServiceCliRuntime;
-}>): boolean {
-  return params.services.some((service) => happierHomeDirsMatch(
-    service.happierHomeDir ?? readInstalledDaemonServiceHomeDir({ platform: params.runtime.platform, path: service.path }),
-    params.runtime.happierHomeDir,
-    params.runtime.platform,
-  ));
 }

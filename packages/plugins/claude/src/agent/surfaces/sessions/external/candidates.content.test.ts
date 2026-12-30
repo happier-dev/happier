@@ -521,7 +521,7 @@ describe('Claude candidate conversation search', () => {
         expect(cursor).toBeNull();
         expect(found.sort()).toEqual(['alpha', 'beta', 'gamma']);
     });
-    it('finishes the main frontier before a single bounded changed-file pass despite visited and unrelated appends', async () => {
+    it.each([false, true])('finishes the changed-file pass and retains earlier decode gaps (damaged=%s)', async (damaged) => {
         const params = await corpus();
         const directory = join(params.source.configDir, 'projects', 'project');
         let nowMs = Date.now() + 1000;
@@ -532,6 +532,11 @@ describe('Claude candidate conversation search', () => {
             await writeFile(path, JSON.stringify({ type: 'user', uuid: id, parentUuid: null,
                 message: { role: 'user', content: id === 'unrelated' ? 'ordinary' : 'changed frontier needle' } }) + '\n');
             await utimes(path, new Date(t0 - age), new Date(t0 - age));
+        }
+        if (damaged) {
+            const path = join(directory, 'damaged.jsonl');
+            await writeFile(path, '{"type":"assistant","message":invalid,"text":"changed frontier needle"}\n');
+            await utimes(path, new Date(t0 - 1), new Date(t0 - 1));
         }
         const request = { ...params, searchTerm: 'changed frontier needle', limit: 1 };
         const first = await listClaudeExternalSessionCandidates(request);
@@ -545,9 +550,11 @@ describe('Claude candidate conversation search', () => {
         const hits = [...first.candidates];
         let cursor = first.nextCursor;
         let changedPassStarted = false;
+        let coverage = first.contentCoverage;
         for (let page = 0; cursor && page < 10; page += 1) {
             const next = await listClaudeExternalSessionCandidates({ ...request, cursor });
             hits.push(...next.candidates);
+            coverage = next.contentCoverage;
             if (next.candidates.some(row => row.remoteSessionId === 'b')) {
                 changedPassStarted = true;
                 // Writing an already visited file again after T1 must not loop.
@@ -559,6 +566,7 @@ describe('Claude candidate conversation search', () => {
         }
         expect(changedPassStarted).toBe(true);
         expect(cursor).toBeNull();
+        expect(coverage).toBe(damaged ? 'partial' : 'complete');
         expect(hits.map(row => row.remoteSessionId)).toEqual(['a', 'c', 'a', 'b']);
     });
     it.each([false, true])('continues native rows with one unfinished transcript while an unvisited file changes (changed suffix=%s)', async (changeSuffix) => {

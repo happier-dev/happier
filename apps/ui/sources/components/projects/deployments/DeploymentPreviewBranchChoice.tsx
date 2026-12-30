@@ -50,6 +50,7 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const candidates = React.useMemo(() => state.status === 'ready'
     ? previewBranchTargets(state.declarations, props.detail) : [], [state, props.detail]);
   const [open, setOpen] = React.useState(false);
+  const [ownershipOpen, setOwnershipOpen] = React.useState(false);
   const data = props.detail.content?.previewTemplate?.data ?? [];
   const selected = data.find((entry): entry is ManagedSelection => entry.kind === 'managed');
   const selectedLinkId = selected?.dataTargetLinkId ?? null;
@@ -72,10 +73,10 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const selectedId = read?.targetLinkId ?? selectedLinkId;
   // Read completion uses the current template, even if another setting changed while the provider answered.
   const stageSelection = useEventCallback((targetLinkId: string, parent: PreviewParent,
-    previous: ManagedSelection | undefined = selected, choice?: NameChoice) => {
+    previous: ManagedSelection | undefined = selected, choice?: NameChoice, ownership?: ManagedSelection['ownership']) => {
     const sameLink = previous?.dataTargetLinkId === targetLinkId ? previous : undefined;
     const same = sameLink && sameParent(sameLink.parentBranchRef, parent.parentBranchRef) ? sameLink : undefined;
-    const selection = previewDataRow(parent, { targetLinkId, ownership: sameLink?.ownership ?? 'happierManaged',
+    const selection = previewDataRow(parent, { targetLinkId, ownership: ownership ?? sameLink?.ownership ?? 'happierManaged',
       ...(same?.database ? { database: same.database } : {}), ...(same?.role ? { role: same.role } : {}),
       ...(choice ? { [choice.field]: choice.value } : {}) });
     setRead({ kind: 'ready', targetLinkId, parent, selection });
@@ -126,6 +127,8 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
   const showNames = !parentGone && (ready ? target !== undefined : !savedLinkRemoved);
   const hasAlternativeParent = targets.some(entry => entry.targetLink.id !== selectedId);
   const loading = state.status === 'loading' || choices?.kind === 'loading' || read?.kind === 'loading';
+  const ownershipSelection = ready?.selection ?? selected;
+  const providerOwnsBranch = ownershipSelection?.ownership === 'providerNative';
   return <>
     <DropdownMenu testID={`${props.testID}.parent`} open={open} onOpenChange={setOpen}
       items={targets.map(entry => ({ id: entry.targetLink.id, title: entry.title,
@@ -134,13 +137,30 @@ export function DeploymentPreviewBranchChoice(props: Readonly<{
         if (entry) void readBranches(entry); }}
       // The row says what the choice does; the field holds the parent, and reads in place so nothing moves while it loads.
       itemTrigger={{ title: t('projects.deployments.settingsSections.previewsDataParent'),
-        subtitle: t(savedLinkRemoved ? 'projects.deployments.settingsSections.previewsDataBranchUnavailable'
-          : 'projects.deployments.settingsSections.previewsDataParentBody'), showSelectedSubtitle: false,
+        subtitle: savedLinkRemoved ? t('projects.deployments.settingsSections.previewsDataBranchUnavailable')
+          : providerOwnsBranch ? undefined : t('projects.deployments.settingsSections.previewsDataParentBody'),
+        showSelectedSubtitle: false,
         detailFormatter: () => loading ? t('common.loading')
           : read?.kind === 'ready' ? `${target?.title ?? ''} · ${read.parent.title}`
             : target && selected && selected.dataTargetLinkId === target.targetLink.id && selected.parentBranchRef.displayName
               ? `${target.title} · ${selected.parentBranchRef.displayName}` : target?.title ?? null,
         itemProps: { accessoryLayout: 'adaptive', disabled: props.saving || state.status !== 'ready' || loading } }} />
+    {showNames && target?.providerNativePreview && ownershipSelection ? (
+      <DropdownMenu testID={`${props.testID}.ownership`} open={ownershipOpen} onOpenChange={setOwnershipOpen}
+        items={[
+          { id: 'happierManaged', title: t('projects.deployments.settingsSections.previewsDataOwnerHappier') },
+          { id: 'providerNative', title: t('projects.deployments.settingsSections.previewsDataOwnerProvider') },
+        ]} selectedId={ownershipSelection.ownership}
+        onSelect={id => {
+          setOwnershipOpen(false);
+          if (id !== 'happierManaged' && id !== 'providerNative' || id === ownershipSelection.ownership) return;
+          if (ready) stageSelection(ready.targetLinkId, ready.parent, ready.selection, undefined, id);
+          else props.onSave(placePreviewDataRow(data, selected, { ...ownershipSelection, ownership: id }));
+        }}
+        itemTrigger={{ title: t('projects.deployments.settingsSections.previewsDataOwner'),
+          subtitle: providerOwnsBranch ? t('projects.deployments.settingsSections.previewsDataOwnerProviderBody') : undefined,
+          itemProps: { accessoryLayout: 'adaptive', disabled: props.saving || loading, subtitleLines: 0 } }} />
+    ) : null}
     {showNames && (['database', 'role'] as const).map(field => {
       const options = (field === 'database' ? ready?.parent.databases : ready?.parent.roles) ?? [];
       const value = (ready ? ready.selection[field] : selected?.[field]) ?? null;

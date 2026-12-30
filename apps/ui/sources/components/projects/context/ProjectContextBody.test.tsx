@@ -1,10 +1,11 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { flushHookEffects, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
+import { createDeferred, flushHookEffects, renderScreen, standardCleanup, teamSummaryFixture } from '@/dev/testkit';
 import { installPromptStacksCommonModuleMocks } from '@/components/settings/prompts/stacks/promptStacksScreenTestHelpers';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PROJECT_SOURCES_READ_BATCH_PATH_V1, ProjectSourcesUpdateInputV1Schema, type ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ArtifactAccessGrantsListResponseV1Schema, type ArtifactAccessGrantRowV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -244,6 +245,74 @@ describe('ProjectContextBody', () => {
         expect(sourceReads.every(request => request.serverId === serverId)).toBe(true);
     });
 
+    it.each(['leaving Context', 'switching Projects in place'] as const)('keeps a completed detach in its original Project without offering Undo after %s', async (navigation) => {
+        const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+        retirePresentationNotice();
+        const serverUrl = 'https://project-detach.test';
+        const serverId = await homes.addHome({ name: 'Project detach', serverUrl, accountId: scope.accountId });
+        const capturedScope = { serverId, accountId: scope.accountId };
+        const settings = { ...settingsDefaults, actionsSettingsV1: { v: 1 as const, actions: {},
+            approvalWaivedSurfaces: { 'projects.context.update': ['ui' as const] } } };
+        storage.setState({ settings, settingsScope: capturedScope, profileScope: capturedScope });
+        homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 8 } });
+        publishAppliedActiveServerSnapshot({ serverId, serverUrl, generation: 2 });
+        const projectA = { ...workspaceRef, serverId };
+        const projectB = { ...projectA, id: 'wr_2', rootPath: '/repo/other', projectKey: 'other' };
+        const memory = entry('memory-entry', 'memory-1');
+        const otherGuide = entry('other-guide', 'guide-1');
+        const organizations = ([[projectA, memory], [projectB, otherGuide]] as const).map(([project, document]) => ({
+            key: { kind: 'project-organization' as const, serverId, projectKey: project.projectKey },
+            revision: 1,
+            value: { promptStack: [document] },
+        }));
+        const rows = new Map(organizations.map(({ key, revision, value }): [string, ProjectAccountRowV1] =>
+            [key.projectKey, { key, revision, content: { t: 'plain', v: { key, value } } }]));
+        storage.getState().activateProjectAccountRowsScope(capturedScope);
+        storage.getState().applyProjectAccountRowsForScope(capturedScope, {
+            scope: capturedScope, status: 'ready', coverage: 'complete', workspaceRefs: [projectA, projectB],
+            relationships: [], revisionsByPhysicalKey: {}, organizations,
+        });
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: input => {
+            const { key } = ProjectAccountRowReadRequestV1Schema.parse(input);
+            expect(key.kind).toBe('project-organization');
+            return key.kind === 'project-organization' ? { body: { status: 'present', row: rows.get(key.projectKey) } } : undefined;
+        } });
+        const detachReply = createDeferred<void>(caseSignal);
+        homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
+            const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations;
+            if (!mutation || mutation.key.kind !== 'project-organization') throw new Error('Expected a Project organization mutation');
+            const row = { key: mutation.key, revision: 2, content: mutation.content };
+            rows.set(row.key.projectKey, row);
+            return { body: { status: 'updated', rows: [row], cursor: row.revision },
+                ...(row.key.projectKey === projectA.projectKey ? { respondAfter: detachReply.promise } : {}) };
+        } });
+        const screen = await renderScreen(<ProjectContextBody workspaceRef={projectA} />);
+        await screen.pressByTestIdAsync('project-context.memory.detach');
+        await settled(() => expect(rows.get(projectA.projectKey)?.revision).toBe(2));
+        expect(screen.findByTestId('project-context.memory.detach')).toBeTruthy();
+
+        let otherScreen = screen;
+        if (navigation === 'leaving Context') {
+            await screen.unmount();
+            otherScreen = await renderScreen(<ProjectContextBody workspaceRef={projectB} />);
+        } else {
+            await screen.update(<ProjectContextBody workspaceRef={projectB} />);
+        }
+        expect(otherScreen.findByTestId('project-context.personal.other-guide')).toBeTruthy();
+        await act(async () => { detachReply.resolve(); });
+        await settled(() => expect(storage.getState().projectAccountRows?.organizations.find(
+            ({ key }) => key.projectKey === projectA.projectKey,
+        )?.value.promptStack).toEqual([]));
+        const notices = readPresentationNotices().filter(notice => notice.undo);
+        await act(async () => { for (const notice of notices) notice.undo?.run(); });
+        await flushHookEffects();
+        expect(rows.get(projectB.projectKey)?.revision).toBe(1);
+        expect(notices).toEqual([]);
+        await otherScreen.update(<ProjectContextBody workspaceRef={projectA} />);
+        expect(otherScreen.findByTestId('project-context.memory.detach')).toBeNull();
+        expect(otherScreen.findByTestId('project-context.memory.remember')).toBeTruthy();
+    });
+
     describe('attached document audience through the real Source and Artifact Actions', () => {
         async function attachOwnedDocument(options: Readonly<{
             grants?: ArtifactAccessGrantRowV1[];
@@ -251,12 +320,14 @@ describe('ProjectContextBody', () => {
             rosterUnavailable?: boolean;
             headerOnly?: boolean;
             asTeammate?: boolean;
+            personal?: boolean;
+            attached?: ProjectSourceV1['attachments'];
         }>) {
             const serverId = await homes.addHome({ name: 'Project audience', serverUrl: 'https://project-audience.test',
                 accountId: scope.accountId, teamsEnabled: true });
             const capturedScope = { serverId, accountId: scope.accountId };
             const settings = { ...settingsDefaults, actionsSettingsV1: { v: 1 as const, actions: {},
-                approvalWaivedSurfaces: { 'projects.sources.update': ['ui' as const] } } };
+                approvalWaivedSurfaces: { 'projects.sources.update': ['ui' as const], 'projects.context.update': ['ui' as const] } } };
             storage.setState({ settings, settingsScope: capturedScope, profileScope: capturedScope });
             homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: settings }, version: 8 } });
             publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://project-audience.test', generation: 2 });
@@ -267,13 +338,23 @@ describe('ProjectContextBody', () => {
                 repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
                     repository: { nameWithOwner: 'happier/repo', visibility: 'private' }, protocol: 'https' },
                 audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }], owner: { kind: 'account', accountId: scope.accountId }, createdByAccountId: scope.accountId,
-                attachments: [] };
+                attachments: options.attached ?? [] };
             homes.answer(serverId, '/v1/projects/sources', { body: { ok: true, sources: [source], coverage: { complete: true, nextCursor: null } } });
             homes.answer(serverId, '/v1/projects/sources/audience-source', { select: (input, request) => {
                 if (request.init?.method === 'PATCH') {
                     const patch = ProjectSourcesUpdateInputV1Schema.parse(input).patch;
                     if (patch.attachment?.kind === 'attach') source = { ...source, revision: source.revision + 1,
                         attachments: [...(source.attachments ?? []), patch.attachment.attachment] };
+                    const { attachment } = patch;
+                    if (attachment?.kind === 'detach' && attachment.purpose === 'context') source = { ...source, revision: source.revision + 1,
+                        attachments: (source.attachments ?? []).filter(row => row.purpose !== 'context' || row.entry.id !== attachment.attachmentId) };
+                    if (attachment?.kind === 'reorder') {
+                        const isRow = (id: string | null) => (row: NonNullable<ProjectSourceV1['attachments']>[number]) => row.purpose === 'context' && row.entry.id === id;
+                        const rest = (source.attachments ?? []).filter(row => !isRow(attachment.attachmentId)(row));
+                        const at = rest.findIndex(isRow(attachment.beforeId));
+                        source = { ...source, revision: source.revision + 1, attachments: [...rest.slice(0, at),
+                            ...(source.attachments ?? []).filter(isRow(attachment.attachmentId)), ...rest.slice(at)] };
+                    }
                 }
                 return { body: { ok: true, source, canManage: !options.asTeammate } };
             } });
@@ -291,6 +372,22 @@ describe('ProjectContextBody', () => {
             homes.answer(serverId, '/v1/artifacts/audience-doc/access/grants', options.rosterUnavailable
                 ? { status: 403, body: { error: 'artifact_access_forbidden' } } : { body: roster });
             const target = { ...workspaceRef, serverId, source: { sourceId: source.id, revision: 1 } };
+            if (options.personal) {
+                const key = { kind: 'project-organization' as const, serverId, projectKey: target.projectKey };
+                const value = { promptStack: [entry('first', 'audience-doc'), entry('second', 'audience-doc')] };
+                let row: ProjectAccountRowV1 = { key, revision: 1, content: { t: 'plain', v: { key, value } } };
+                homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { select: () => ({ body: { status: 'present', row } }) });
+                homes.answer(serverId, `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`, { select: input => {
+                    const mutation = ProjectAccountRowMutationRequestV1Schema.parse(input).mutations[0]!;
+                    row = { key, revision: row.revision + 1, content: mutation.content };
+                    return { body: { status: 'updated', rows: [row], cursor: row.revision } };
+                } });
+                storage.getState().activateProjectAccountRowsScope(capturedScope);
+                storage.getState().applyProjectAccountRowsForScope(capturedScope, { scope: capturedScope, status: 'ready',
+                    coverage: 'complete', workspaceRefs: [{ ...workspaceRef, serverId }], relationships: [], revisionsByPhysicalKey: {},
+                    organizations: [{ key, revision: 1, value }] });
+                return { screen: await renderScreen(<ProjectContextBody workspaceRef={{ ...workspaceRef, serverId }} />), serverId };
+            }
             if (options.asTeammate) {
                 storage.getState().activateProjectAccountRowsScope(capturedScope);
                 storage.getState().applyProjectAccountRowsForScope(capturedScope, { scope: capturedScope, status: 'ready',
@@ -339,6 +436,46 @@ describe('ProjectContextBody', () => {
         it('offers sharing for a confirmed private owned Doc whose picker catalog had only its header', async () => {
             const { screen } = await attachOwnedDocument({ headerOnly: true });
             await settled(() => expect(screen.findByTestId('project-context.shareOffer')).toBeTruthy());
+        });
+
+        it('takes a readable document out at once and Undo puts it back where it was, while an unreadable one is asked about', async () => {
+            const { screen, serverId } = await attachOwnedDocument({ attached: [{ purpose: 'context', entry: entry('gone', 'gone-doc') }] });
+            const { Modal } = await import('@/modal');
+            const { PromptStackEntryRow } = await import('@/components/settings/prompts/stacks/PromptStackEntryRow');
+            const { readPresentationNotices } = await import('@/components/sessions/presentation/presentationNotices');
+            const rows = () => screen.findAllByType(PromptStackEntryRow).map(row => row.props);
+            const guide = rows()[1]!.entry;
+            await screen.pressByTestIdAsync('project-context.shared.add');
+            await act(async () => { screen.findByType(PromptStackDocumentMenu).props.onPick({ kind: 'doc', artifactId: 'audience-doc', serverId }, 'API style guide'); });
+            await settled(() => expect(rows().map(row => Boolean(row.unavailable))).toEqual([true, false, false]));
+            const [gone, , last] = rows().map(row => row.entry);
+            vi.mocked(Modal.confirm).mockReset().mockResolvedValue(false);
+
+            await act(async () => { rows()[1]!.onRemove!(); });
+            await settled(() => expect(rows().map(row => row.entry)).toEqual([gone, last]));
+            expect(Modal.confirm).not.toHaveBeenCalled();
+            await settled(() => expect(readPresentationNotices().some(notice => notice.undo)).toBe(true));
+            const undo = readPresentationNotices().find(notice => notice.undo)?.undo;
+            await act(async () => { undo?.run(); });
+            await settled(() => expect(rows().map(row => row.entry)).toEqual([gone, guide, last]));
+
+            await act(async () => { rows()[0]!.onRemove!(); });
+            await settled(() => expect(Modal.confirm).toHaveBeenCalledOnce());
+            expect(rows()).toHaveLength(3);
+        });
+
+        it('puts a document of the viewer’s own layer back where it was with Undo', async () => {
+            const { screen } = await attachOwnedDocument({ personal: true });
+            const { PromptStackEntryRow } = await import('@/components/settings/prompts/stacks/PromptStackEntryRow');
+            const { readPresentationNotices, retirePresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
+            retirePresentationNotice();
+            const rows = () => screen.findAllByType(PromptStackEntryRow).map(row => row.props);
+            await settled(() => expect(rows().map(row => Boolean(row.onOpen))).toEqual([true, true]));
+            await act(async () => { rows()[0]!.onRemove!(); });
+            await settled(() => expect(rows().map(row => row.entry.id)).toEqual(['second']));
+            await settled(() => expect(readPresentationNotices().some(notice => notice.undo)).toBe(true));
+            await act(async () => { readPresentationNotices().find(notice => notice.undo)?.undo?.run(); });
+            await settled(() => expect(rows().map(row => row.entry.id)).toEqual(['first', 'second']));
         });
 
         it.each(['grant wake', 'credential replacement'] as const)('offers sharing for a confirmed private owned Doc until %s', async invalidation => {

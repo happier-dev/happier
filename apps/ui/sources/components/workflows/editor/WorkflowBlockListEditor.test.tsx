@@ -505,13 +505,13 @@ it('authors a step\'s own failure handling and retries in Step options, never a 
     await reset.unmount();
     // An Agent step can repeat what it did: its retries stay off until the author allows them, in their own control.
     const off = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    expect(off.findByTestId('workflow-editor-inspector-retry')).toBeNull();
+    expect(off.findByTestId('workflow-editor-inspector-retry.increment')).toBeNull();
     await off.pressByTestIdAsync('workflow-editor-inspector-retry-allow');
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 2, allowSideEffects: true } });
     await off.unmount();
     // Changing the number keeps the consent the author gave; it never grants it.
     const retry = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
-    await act(async () => retry.changeTextByTestId('workflow-editor-inspector-retry', '3'));
+    await retry.pressByTestIdAsync('workflow-editor-inspector-retry.increment');
     expect(updated.blocks[1]).toMatchObject({ retry: { maxAttempts: 3, allowSideEffects: true } });
     await retry.unmount();
     const turnedOff = await renderStepOptions(harness, { draft: updated, blockId: 'next', onChange: (next) => { updated = next; } });
@@ -969,6 +969,20 @@ it('reads a compound condition as one compact sentence, and leaves an empty Othe
     expect(textOf(summary)).toContain('workflows.page.inspector.conditionMore:');
     expect(screen.findByTestId('workflow-editor-if-gate-summary-arms')).toBeNull();
     expect(screen.getTextContent()).not.toContain('workflows.editor.otherwise');
+});
+
+it('reads a named If\u2019s condition whole where its branch starts, and keeps an ordinary lane name to one line', async () => {
+    const harness = await loadHarness();
+    const screen = await renderList(harness, {
+        draft: buildDraft(harness, [
+            { kind: 'if', id: 'gate', name: 'If the second opinion disagrees',
+                when: { kind: 'exists', value: { kind: 'input', name: 'goal' } }, then: [],
+                otherwise: [{ kind: 'step', id: 'go', document: { text: 'Go', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] },
+        ]),
+        presentation: { editable: false },
+    });
+    expect(screen.findHostByTestId('workflow-editor-if-gate-then-label')!.props.numberOfLines).toBeUndefined();
+    expect(screen.findHostByTestId('workflow-editor-if-gate-otherwise-label')!.props.numberOfLines).toBe(1);
 });
 
 it('names a conditional container separately from its ordinal', async () => {
@@ -2103,8 +2117,8 @@ describe('document anatomy (DESIGN-4)', () => {
                 () => expect(harness.getWorkflowBlockList(draft, lists[kind])).toEqual([]));
             await screen.update(buildListElement(harness, options()));
             const add = `workflow-editor-add-${kind}`;
-            const lane = screen.findAllByType(harness.WorkflowBlockListEditor)
-                .find(node => node.props.list.kind === kind && (kind !== 'parallelBranch' || node.props.list.branchId === 'edited'));
+            const lane = screen.findAllHostsByTestId(`workflow-editor-list-${kind}`)
+                .find(node => node.findAll(child => child.props.testID === 'workflow-editor-step-other-step-actions').length === 0);
             const trigger = lane?.findAll(node => node.props.testID === add && typeof node.props.onPress === 'function').at(-1);
             const { pressTestInstanceAsync } = await import('@/dev/testkit');
             await pressTestInstanceAsync(trigger, add);
@@ -2288,6 +2302,19 @@ describe('document anatomy (DESIGN-4)', () => {
         expect(selected.findByTestId('workflow-editor-first-selected')).toBeNull();
     });
 
+    it('shows readable inline labels in a resting prompt and keeps the following line', async () => {
+        const harness = await loadHarness();
+        const first = step('first', 'Find the cause');
+        const second = step('second', 'Review');
+        const draft = buildDraft(harness, [first, { ...second, document: {
+            ...second.document,
+            text: 'ECHO Prior result: [Check (JavaScript)](happier-ref:workflowInput:0)\nContinue.',
+        } }]);
+        const screen = await renderList(harness, { draft, editingBlockId: 'first' });
+        expect(screen.findHostByTestId('workflow-editor-step-second-summary-text')?.props.children)
+            .toBe('ECHO Prior result: Check (JavaScript)\nContinue.');
+    });
+
     it('edits a text Action field as words with values inside, and Insert puts a value in them (owner 2026-11-15)', async () => {
         const harness = await loadHarness();
         const { WorkflowValuePicker } = await import('./WorkflowValuePicker');
@@ -2340,6 +2367,21 @@ describe('document anatomy (DESIGN-4)', () => {
         let column = marker?.parent ?? null;
         while (column !== null && NativeStyleSheet.flatten(column.props.style)?.minWidth === undefined) column = column.parent;
         expect(NativeStyleSheet.flatten(column?.props.style)?.flexDirection).toBe('row');
+    });
+
+    it('opens an authored Goal revision comparison with its localized name', async () => {
+        const harness = await loadHarness();
+        const draft = buildDraft(harness, [{
+            kind: 'if', id: 'same-goal',
+            when: { kind: 'compare', operator: 'eq', left: { kind: 'session_context_field', field: 'goal.currentRevision' },
+                right: { kind: 'literal', value: 'revision-at-admission' } },
+            then: [step('continue', 'Continue')], otherwise: [],
+        }]);
+        const screen = await renderList(harness, { draft });
+        const text = screen.getTextContent();
+        expect(text).toContain('workflows.input.goalRevision');
+        expect(text).not.toContain('goal.currentRevision');
+        expect(text).not.toContain('workflows.input.goalTokenBudget');
     });
 
     it('reads a guarded comparison and a stop condition as sentences, not their guards (DESIGN-5 M4)', async () => {

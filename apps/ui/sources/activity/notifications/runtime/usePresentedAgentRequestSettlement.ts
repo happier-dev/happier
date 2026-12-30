@@ -74,9 +74,15 @@ export function usePresentedAgentRequestSettlement(): () => void {
             const session = storage.getState().sessions[sessionId];
             if (!session?.serverId || !areServerProfileIdentifiersEquivalent(session.serverId, scope.serverId)) return null;
             const completed = readSessionPresentationCompletedRequests(session)?.[requestId];
-            const turnId = completed && typeof completed === 'object' ? Reflect.get(completed, 'turnId') : null;
-            if (typeof turnId !== 'string' || !turnId || session.agentState?.requests?.[requestId]?.turnId === turnId) return null;
-            return { ...scope, sessionId, requestId, kind, turnId };
+            if (!completed || typeof completed !== 'object') return null;
+            const turnId = Reflect.get(completed, 'turnId');
+            const createdAt = Reflect.get(completed, 'createdAt');
+            if (typeof turnId !== 'string' || !turnId) return null;
+            const pending = session.agentState?.requests?.[requestId];
+            if (pending?.turnId === turnId
+                && (notice.requestCreatedAt === undefined || pending.createdAt === createdAt)) return null;
+            return { ...scope, sessionId, requestId, kind, turnId,
+                ...(notice.requestCreatedAt !== undefined && typeof createdAt === 'number' ? { requestCreatedAt: createdAt } : {}) };
         }, syncPresentedSessionSubscription);
         const requestSweep = () => {
             dirty = true;

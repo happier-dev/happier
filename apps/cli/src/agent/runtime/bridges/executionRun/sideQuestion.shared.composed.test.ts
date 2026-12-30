@@ -52,17 +52,19 @@ const capabilities = createCapabilitiesService({ capabilities: [executionRunsCap
 it.each([
   { computer: 'their own computer', custodian: 'asker', summarize: false },
   { computer: 'their own computer, encrypted', custodian: 'asker', summarize: false, encrypted: true },
+  { computer: 'their own computer, encrypted Account and plain Session', custodian: 'asker', summarize: false, encryptedAsker: true },
   { computer: 'their own computer, through a Team', custodian: 'asker', summarize: false, encrypted: true, throughTeam: true },
   { computer: 'a computer they may use', custodian: 'other', summarize: false },
   { computer: 'a computer they may use', custodian: 'other', summarize: true },
-] satisfies ReadonlyArray<{ computer: string; custodian: 'asker' | 'other'; summarize: boolean; encrypted?: true; throughTeam?: true }>)('answers a question about another person’s Session on $computer, outside that Session (summary $summarize)', async ({ custodian, summarize, encrypted, throughTeam }) => {
+] satisfies ReadonlyArray<{ computer: string; custodian: 'asker' | 'other'; summarize: boolean; encrypted?: true; encryptedAsker?: true; throughTeam?: true }>)('answers a question about another person’s Session on $computer, outside that Session (summary $summarize)', async ({ custodian, summarize, encrypted, encryptedAsker, throughTeam }) => {
   // The Session's key is sealed to the asker's Account; only a computer that holds their keys opens it.
   const accountKey = new Uint8Array(32).fill(8);
   const sessionKey = new Uint8Array(32).fill(3);
   const seal = (value: unknown) => encodeBase64(encryptWithDataKey(value, sessionKey), 'base64');
-  const askerCredentials = { token: askerToken, encryption: encrypted
+  const askerUsesE2ee = encrypted || encryptedAsker;
+  const askerCredentials = { token: askerToken, encryption: askerUsesE2ee
     ? { type: 'dataKey' as const, publicKey: tweetnacl.box.keyPair.fromSecretKey(accountKey).publicKey, machineKey: accountKey } : null };
-  const accountEncryptionMode = encrypted ? 'e2ee' as const : 'plain' as const;
+  const accountEncryptionMode = askerUsesE2ee ? 'e2ee' as const : 'plain' as const;
   const reads: Array<{ path: string; authorization: string | undefined }> = [];
   const observations: unknown[] = [];
   const rows: SessionMessageV1[] = [2, 1].map(seq => {
@@ -80,11 +82,12 @@ it.each([
     } } } : {}),
     replayTranscript: { guestToken: askerToken, rows, observeRead: (path, authorization) => reads.push({ path, authorization }),
       ...(throughTeam ? { throughTeam } : {}),
-      ...(encrypted ? { guestEncrypted: { settings: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      ...(askerUsesE2ee ? { guestEncrypted: { settings: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
         kind: 'account_settings', material: { type: 'dataKey', machineKey: accountKey }, payload: {}, randomBytes: tweetnacl.randomBytes }),
-        row: { metadata: seal({ path: '/their/repo', host: 'their.test' }),
-        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
-          recipientPublicKey: askerCredentials.encryption!.publicKey, randomBytes: tweetnacl.randomBytes }), 'base64') } } } : {}) },
+        ...(encrypted ? { row: { metadata: seal({ path: '/their/repo', host: 'their.test' }),
+          dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey: sessionKey,
+            recipientPublicKey: askerCredentials.encryption!.publicKey, randomBytes: tweetnacl.randomBytes }), 'base64') } } : {}),
+      } } : {}) },
     observeTranscriptObservation: payload => observations.push(payload),
     run: async fixture => {
       const installed = fixture.requesterWorkAttributionV1;
@@ -212,7 +215,7 @@ it.each([
         expect(await fixture.bridge?.listPublic?.() ?? []).toEqual([]);
         const own = await actions.execute('execution.run.get', { sessionId: null, runId }, asPerson(askerId));
         if (!own.ok) throw new Error(JSON.stringify(own));
-        expect(JSON.stringify(ExecutionRunGetResponseSchema.parse(own.result).latestToolResult)).toContain('It fixes the login.');
+        expect(ExecutionRunGetResponseSchema.parse(own.result).latestToolResult).toBe('It fixes the login.');
         expect(await actions.execute('execution.run.get', { sessionId: null, runId }, asPerson(otherId)))
           .toMatchObject({ ok: false, errorCode: 'execution_run_not_found' });
         // The computer's owner doesn't find it among its Runs either.

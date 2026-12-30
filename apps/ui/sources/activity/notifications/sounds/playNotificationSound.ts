@@ -1,9 +1,9 @@
-import { isPushNotificationBundledSoundId } from '@happier-dev/protocol/push/pushNotificationActions';
+import { isPushNotificationBundledSoundId, PUSH_NOTIFICATION_SOUND_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { playNotificationAudio } from './notificationSoundAudio';
 import { BUNDLED_NOTIFICATION_SOUND_ASSETS, notificationSoundLibrary } from './notificationSoundLibrary';
 import type { NotificationCue } from './notificationCue';
 
-let playing = false;
+let activePlayback: AbortController | null = null;
 let autoplayBlocked = false;
 const autoplayListeners = new Set<() => void>();
 
@@ -19,24 +19,37 @@ function setAutoplayBlocked(blocked: boolean): void {
     for (const listener of autoplayListeners) listener();
 }
 
-/** Both notification delivery and picker preview use the same one-at-a-time player. */
-export async function playNotificationSound({ id, fallbackSoundId, volume }: NotificationCue): Promise<boolean> {
-    if (playing || volume <= 0) return false;
-    playing = true;
+/** Explicit previews replace playback; notifications still skip while the player is busy. */
+export async function playNotificationSound(
+    { id, fallbackSoundId, volume }: NotificationCue,
+    trigger: 'delivery' | 'preview' = 'delivery',
+): Promise<boolean> {
+    if (trigger === 'preview') {
+        activePlayback?.abort();
+        activePlayback = null;
+        if (id === PUSH_NOTIFICATION_SOUND_IDS.none || id === PUSH_NOTIFICATION_SOUND_IDS.systemDefault) return false;
+    }
+    if (activePlayback || volume <= 0) return false;
+    const playback = new AbortController();
+    activePlayback = playback;
+    const { signal } = playback;
     try {
         const bytes = isPushNotificationBundledSoundId(id) ? BUNDLED_NOTIFICATION_SOUND_ASSETS[id]()
             : (await notificationSoundLibrary.get(id).catch(() => undefined))?.bytes;
+        if (signal.aborted) return false;
         const source = bytes ?? (fallbackSoundId ? BUNDLED_NOTIFICATION_SOUND_ASSETS[fallbackSoundId]() : undefined);
         if (source === undefined) return false;
-        await playNotificationAudio(source, volume);
+        await playNotificationAudio(source, volume, signal);
+        if (signal.aborted) return false;
         setAutoplayBlocked(false);
         return true;
     } catch (error) {
+        if (signal.aborted) return false;
         if (typeof document !== 'undefined' && error instanceof Error && error.name === 'NotAllowedError') {
             setAutoplayBlocked(true);
         }
         throw error;
     } finally {
-        playing = false;
+        if (activePlayback === playback) activePlayback = null;
     }
 }

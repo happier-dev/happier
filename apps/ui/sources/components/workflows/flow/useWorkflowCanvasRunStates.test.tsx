@@ -8,12 +8,23 @@ import {
 import {
   createWorkflowDefinitionFixture,
   createWorkflowInvocationIndexFixture,
+  createWorkflowRunListStorageFixture,
+  createWorkflowRunSummaryFixture,
 } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import type { WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+  WorkflowProgressEnvelopeV1Schema,
+  type WorkflowInvocationLifecycleV1,
+  type WorkflowProgressEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowProgressV1';
+import {
+  sealWorkflowProgressStoredEnvelopeV1,
+  serializeWorkflowStoredContentEnvelopeV1,
+} from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 // Home HTTP is the one replaced boundary: the Run's invocation index and its bodies both cross it.
 vi.mock('react-native', async () =>
@@ -35,6 +46,8 @@ const { publishHomeAccountChange } =
   await import('@/sync/runtime/orchestration/homeAccountChange');
 const { useWorkflowCanvasRunStates } =
   await import('./useWorkflowCanvasRunStates');
+const { listWorkflowFlowNotTakenNodeIds, projectWorkflowFlow } = await import('./workflowFlowProjection');
+const { useWorkflowEditorRun } = await import('../editor/useWorkflowEditorRun');
 const { useWorkflowRunStepOutput } =
   await import('../editor/useWorkflowTestRunPresentation');
 const { useWorkflowRunInvocationHistory } =
@@ -167,6 +180,110 @@ describe('canvas run status', () => {
       ),
     ).toEqual([]);
     await hook.unmount();
+  });
+
+  it('places the recorded branches of an If inside an If and an If inside a loop', async () => {
+    const code = (id: string): WorkflowBlock => ({ kind: 'code', id, code: 'return null;', input: [] });
+    const nestedDefinition = createWorkflowDefinitionFixture({
+      blocks: [{
+        kind: 'if', id: 'outside',
+        when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
+        then: [{
+          kind: 'if', id: 'inside',
+          when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: false }, right: { kind: 'literal', value: true } },
+          then: [code('inner-untaken')], otherwise: [code('inner-taken')],
+        }],
+        otherwise: [code('outer-untaken')],
+      }, {
+        kind: 'loop', id: 'repeat', repetition: { kind: 'count', count: { kind: 'literal', value: 1 } },
+        body: [{
+          kind: 'if', id: 'in-loop',
+          when: { kind: 'compare', operator: 'eq', left: { kind: 'literal', value: true }, right: { kind: 'literal', value: true } },
+          then: [code('loop-taken')], otherwise: [code('loop-untaken')],
+        }],
+      }],
+    });
+    const run = createWorkflowRunSummaryFixture({
+      id: 'run-1', ownerAccountId: 'canvas-owner', origin: { kind: 'direct' }, state: 'succeeded',
+    });
+    const snapshot = await createWorkflowRunListStorageFixture({ runs: [run], definition: nestedDefinition });
+    const keyCensus = snapshot.keyCensusByRunId[run.id];
+    const loopScope = [{ kind: 'iteration', blockId: 'repeat', index: 0 }] as const;
+    const entries: readonly (readonly [
+      id: string, parentRecordId: string | null, memberOrdinal: string, blockKind: WorkflowProgressEnvelopeV1['blockKind'],
+      blockId: string, scope?: WorkflowProgressEnvelopeV1['invocationPath']['scope'],
+      selected?: 'then' | 'otherwise',
+    ])[] = [
+      ['root', null, '0', 'root', '$root'],
+      ['outer', 'root', '0', 'if', 'outside', [], 'then'],
+      ['inner', 'outer', '0', 'if', 'inside', [], 'otherwise'],
+      ['nested-code', 'inner', '0', 'code', 'inner-taken'],
+      ['loop', 'root', '1', 'loop', 'repeat'],
+      ['round', 'loop', '0', 'loop', 'repeat', [...loopScope]],
+      ['loop-if', 'round', '0', 'if', 'in-loop', [...loopScope], 'then'],
+      ['loop-code', 'loop-if', '0', 'code', 'loop-taken', [...loopScope]],
+    ];
+    const rows = entries.map(([id, parentRecordId, memberOrdinal, blockKind, blockId, scope = [], selected], sequence) => {
+      const index = createWorkflowInvocationIndexFixture({
+        id, runId: run.id, parentRecordId, memberOrdinal, sequence: String(sequence), lifecycle: 'completed',
+      });
+      const progress = WorkflowProgressEnvelopeV1Schema.parse({
+        kind: 'happier.workflow-progress.v1', blockKind, attempt: index.attempt, logicalInvocationRecordId: id,
+        invocationPath: { blockId, scope },
+        ...(id === 'round' ? { frame: { ownerBlockId: blockId, source: { kind: 'iteration', index: '0' } } } : {}),
+        ...(selected === undefined ? {} : { container: { kind: 'if', selected, nextBlockOrdinal: '1' } }),
+      });
+      const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: run.ownerAccountId, runId: run.id,
+          recordId: id, sequence: index.sequence, parentRecordId, memberOrdinal, attempt: index.attempt },
+        progress,
+      }));
+      return { index, envelope };
+    });
+    home.answer(serverId, route, {
+      select: (raw) => {
+        const input = raw as { operation?: string; progressEnvelopes?: boolean };
+        if (input.operation === 'get') return { body: { run, keyCensus,
+          acceptedEnvelope: snapshot.acceptedEnvelopesByRunId[run.id], checkpointEnvelope: null, resultEnvelope: null } };
+        if (input.operation !== 'invocations.list') return { status: 404, body: { error: 'not_found' } };
+        return { body: { invocations: rows.map(({ index }) => index), parentRevision: run.revision,
+          ...(input.progressEnvelopes === true ? { keyCensus,
+            progressEnvelopesByInvocationId: Object.fromEntries(rows.map(({ index, envelope }) => [index.id, envelope])),
+          } : {}),
+        } };
+      },
+    });
+
+    const hook = await renderHook(() => {
+      const { detail, history, lifetime } = useWorkflowEditorRun(run.id, undefined, { canvasShown: true });
+      const states = useWorkflowCanvasRunStates({
+        runId: run.id, definition: detail?.definition ?? null, scope: lifetime?.scope,
+      });
+      return { detail, history, states };
+    });
+    const projection = projectWorkflowFlow(nestedDefinition);
+    try {
+      await waitForHomeGovernance(() => {
+        const { detail, history, states } = hook.getCurrent()!;
+        expect(detail?.run.id).toBe(run.id);
+        expect(history.failure).toBeNull();
+        expect(states?.get('outside')?.[0]?.lifecycle).toBe('completed');
+        expect(states?.get('inner-taken')?.[0]).toMatchObject({ invocationId: 'nested-code', lifecycle: 'completed' });
+        expect(states?.get('loop-taken')?.[0]).toMatchObject({ invocationId: 'loop-code', lifecycle: 'completed' });
+        expect(states?.get('inside')?.[0]?.selectedBranch).toBe('otherwise');
+        expect(states?.get('in-loop')?.[0]?.selectedBranch).toBe('then');
+        const notTaken = listWorkflowFlowNotTakenNodeIds(projection, states);
+        for (const id of ['outer-untaken', 'inner-untaken', 'loop-untaken']) {
+          expect(states?.has(id)).toBe(false);
+          expect(notTaken.has(id)).toBe(true);
+        }
+        expect(notTaken.has('inner-taken')).toBe(false);
+        expect(notTaken.has('loop-taken')).toBe(false);
+      });
+    } finally {
+      await hook.unmount();
+    }
   });
 
   it('reads nothing without an inspected Run', async () => {

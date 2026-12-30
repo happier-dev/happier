@@ -102,7 +102,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
     actionProtocolVersions: z.optional(z.tuple([z.literal(3)])),
     quotaProtocolVersions: z.optional(z.tuple([z.literal(4)])),
   })),
-  homeSearch: z.optional(HomeSearchCapabilitiesSchema),
+  homeSearch: z.catch(z.optional(HomeSearchCapabilitiesSchema), undefined),
   // Credential residency is a discovery fact. Feature policy still owns admission.
   mediaSources: z.catch(z.optional(z.object({
     klipyConfigured: z.optional(z.boolean()),
@@ -119,8 +119,8 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   encryption: z._default(z.optional(EncryptionCapabilitiesSchema), DEFAULT_ENCRYPTION_CAPABILITIES),
   server: z._default(z.optional(ServerCapabilitiesSchema), DEFAULT_SERVER_CAPABILITIES),
   retention: z.optional(ServerRetentionCapabilitiesSchema),
-  usageAnalytics: z.optional(ServerUsageAnalyticsCapabilitiesSchema),
-  fileStorage: z.optional(FileStorageCapabilitySchema),
+  usageAnalytics: z.catch(z.optional(ServerUsageAnalyticsCapabilitiesSchema), undefined),
+  fileStorage: z.catch(z.optional(FileStorageCapabilitySchema), undefined),
   serverIdentity: z._default(z.optional(ServerIdentityCapabilitiesSchema), DEFAULT_SERVER_IDENTITY_CAPABILITIES),
   serverRelease: z.optional(ServerReleaseCapabilitiesSchema),
   guestCli: z.catch(z.optional(GuestCliIdentityV1Schema), undefined),
@@ -132,6 +132,7 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
       connectedAccountAuthentication: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       scmComparisonIndexPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       scmStatusSnapshotPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
+      filesystemDirectoryPaging: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       guardActivityViewerDay: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       poolSelectionBatch: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
       poolSessionPlacement: z.catch(z.optional(MachineOperationProtocolCapabilityV1Schema), undefined),
@@ -167,7 +168,10 @@ export const CapabilitiesSchema = lazyZodSchema(() => z.object({
   teams: z.optional(TeamCredentialCapabilitiesSchema),
   liveActivities: z._default(z.optional(z
     .object({
-      remoteUpdates: z._default(z.optional(LiveActivityRemoteUpdateCapabilityDiagnosticsSchema), DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS),
+      remoteUpdates: z.catch(
+        z._default(z.optional(LiveActivityRemoteUpdateCapabilityDiagnosticsSchema), DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS),
+        DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS,
+      ),
     })), { remoteUpdates: DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS }),
 }));
 

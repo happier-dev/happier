@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 
 import { createActionExecutor, FeaturesResponseSchema, type ActionExecuteResult, type ActionExecutorDeps, type ActionId } from '@happier-dev/protocol';
 import { DaemonBrowserRecordingStartResultV1Schema, DaemonBrowserRecordingStopResultV1Schema } from '@happier-dev/protocol/browser/recording/v1';
+import { MACHINE_LIVE_STREAM_AVCC_ENVELOPE_TAGS_V1 as avccTags } from '@happier-dev/protocol/machines/peer/mediation/stream/codecsV1';
 import { resolveBrowserRecordingCaptureProfile } from '@happier-dev/protocol/browser/recording/captureProfiles';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as persistence from '@/persistence';
@@ -17,6 +18,11 @@ import { createDaemonControlApp } from '../../controlServer';
 import { createSurfaceInputControl } from '../../surfaces/inputControl';
 import { createDaemonRuntimeActionExecutor } from '../../runtimeActionExecutor';
 import { createCliBrowserRuntimeActionExecutor } from '../actions/controlTransport';
+import { createBrowserAutomationCdpAdapter } from '../automation/adapters/cdp';
+import { createBrowserAutomationRoutes } from '../automation/routes';
+import type { MachineLiveStreamCaptureStartInput } from '../../peer/mediation/stream/captureAdapter';
+import { createMachineLiveStreamCaptureRegistry } from '../../peer/mediation/stream/captureRegistry';
+import { createBrowserAutomationDaemonService } from '../automation/service';
 import { createBrowserCdpScreencastProducer } from '../capture/cdpScreencast';
 import type { BrowserSidecarCdpEventSubscriber } from '../sidecar/controlAdapter';
 import { createBrowserRecordingCdpScreencastTransport } from './adapters/cdpScreencastTransport';
@@ -30,6 +36,11 @@ import { mp4HeaderFixture, writeH264EncoderProbeFixture } from '@/daemon/recordi
 vi.mock('node:child_process', async importOriginal => {
   const { stubH264EncoderProbe } = await import('@/daemon/recording/h264Encoder.testkit');
   return stubH264EncoderProbe(await importOriginal<typeof import('node:child_process')>());
+});
+
+vi.mock('node:fs/promises', async importOriginal => {
+    const actual = await importOriginal<typeof import('node:fs/promises')>();
+    return { ...actual, rm: vi.fn(actual.rm) };
 });
 
 const runFfmpeg = promisify(execFile);
@@ -48,7 +59,7 @@ afterEach(() => { vi.restoreAllMocks(); });
 // applies backpressure; the real recording owners persist and read the resulting file.
 async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean; encoderFails?: boolean; encoderAbrupt?: boolean;
     encoderAvailable?: () => boolean; realEncoder?: boolean; capableEncoder?: string; encodedBytes?: number;
-    nativeViewCapture?: boolean; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
+    nativeViewCapture?: boolean; automationChapters?: boolean; avccCapture?: boolean; beforeCaptureStop?: () => Promise<void>; beforeCommitAttachment?: () => Promise<void> } = {}) {
     const directory = await mkdtemp(join(tmpdir(), 'happier-managed-recording-'));
     const binary = options.realEncoder || options.missingEncoder ? null
         : options.capableEncoder ?? await writeH264EncoderProbeFixture(directory);
@@ -56,8 +67,44 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
     let now = 1_000;
     const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
     const commands: string[] = [];
-    const control = createSurfaceInputControl();
-    const resolveInputControl = () => control;
+    const automation = createBrowserAutomationDaemonService({ now: () => now,
+        adapter: createBrowserAutomationCdpAdapter({ transport: {
+            ownsView: () => true,
+            dispatchControlCommand: async command => ({ v: 1, commandId: command.commandId, status: 'dispatched',
+                adapterKind: 'chromiumSidecar', events: [] }),
+            dispatchInputCommand: async () => ({ ok: true }),
+            dispatchPageQuery: async ({ actionKind }) => {
+                if (actionKind !== 'getInteractionState') now += 20;
+                if (actionKind === 'waitFor') return { ok: false, errorCode: 'timed_out' };
+                return actionKind === 'queryElements' ? { ok: false, errorCode: 'selector_not_found' } : { ok: true, data: {} };
+            },
+        } }),
+    });
+    const automationRoutes = createBrowserAutomationRoutes({ service: automation });
+    const chapterDelivered = vi.fn<(chapterId: string) => void>();
+    const liveStreamCaptureRegistry = options.avccCapture ? createMachineLiveStreamCaptureRegistry() : undefined;
+    let liveCapture: MachineLiveStreamCaptureStartInput | undefined;
+    liveStreamCaptureRegistry?.register({
+        sourceId: 'fixture-avcc', streamFamily: 'browser.streamed',
+        capabilities: { v: 1, sourceId: 'fixture-avcc', sourceKind: 'screen', supportedCodecs: ['h264.avcc'],
+            inputMode: 'none', sidebands: [], health: { status: 'available' } },
+        adapter: { start: async input => {
+            liveCapture = input;
+            return { ok: true, session: { stop: () => {} } };
+        } },
+    });
+    let avccSequence = 0;
+    const avccFrame = (payload: Buffer, payloadKind: 'image_keyframe' | 'image_delta') => {
+        if (!liveCapture) throw new Error('AVCC capture is unavailable.');
+        return liveCapture.offerFrame({
+            v: 1, streamId: liveCapture.streamId, sequence: ++avccSequence, timestampMs: now,
+            codecId: 'h264.avcc', payloadKind, payloadEncoding: 'binary_base64',
+            payloadBase64: payload.toString('base64'), payloadSizeBytes: payload.length,
+        });
+    };
+    const resolveInputControl = options.automationChapters ? automation.getInputControl : () => control;
+    const control = options.automationChapters ? automation.getInputControl({ browserSessionId: 'session', viewId: 'view' })
+        : createSurfaceInputControl();
     const encoded: Buffer[] = [];
     let sequence = 0;
     const frame = (bytes = Buffer.alloc(256 * 1024, 1)) => {
@@ -80,6 +127,12 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
     const producer = createBrowserCdpScreencastProducer({ nowMs: () => now, contextCapture, resolveInputControl });
     const recording = createBrowserRecordingDaemonRuntime({ workingDirectory: directory, now: () => now,
         resolveInputControl,
+        subscribeActionChapters: options.automationChapters
+            ? (view, listener) => automation.subscribeActionChapters(view, entry => {
+                chapterDelivered(entry.chapter.chapterId);
+                listener(entry);
+            }) : undefined,
+        liveStreamCaptureRegistry,
         commitAttachment: async ({ meta }) => {
             // The transcript transport serializes metadata before acknowledging custody.
             attachments.push(JSON.parse(JSON.stringify(meta)));
@@ -116,7 +169,7 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
             },
             }),
         }),
-        resolveStartContext: resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: false,
+        resolveStartContext: resolveBrowserRecordingStartContext({ hasLiveStreamCaptureRegistry: Boolean(liveStreamCaptureRegistry),
             hasNativeViewCapture: options.nativeViewCapture === true, hasCdpScreencast: true }),
     });
     const runtimeActionExecute = createDaemonRuntimeActionExecutor({ env: { NODE_ENV: 'test' },
@@ -148,8 +201,19 @@ async function setup(options: { startupFrame?: boolean; missingEncoder?: boolean
         return readFile(join(directory, media.path));
     };
     const closePage = () => producer.closeView({ browserSessionId: 'session', viewId: 'view' }).catch(() => undefined);
-    return { execute, frame, closePage, commands, directory, encoded, control, attachments, readAttachedMedia, setNow: (value: number) => { now = value; },
-        dispose: async () => { await recording.stop(); await producer.dispose(); await app.close(); await rm(directory, { recursive: true, force: true }); } };
+    return { execute, automation, automationRoutes, chapterDelivered, recording, avccFrame, frame, closePage, commands,
+        directory, encoded, control, attachments, readAttachedMedia,
+        setNow: (value: number) => { now = value; },
+        dispose: async () => {
+            try { await recording.stop(); }
+            finally {
+                automation.dispose();
+                await producer.dispose();
+                await app.close();
+                await rm(directory, { recursive: true, force: true });
+            }
+        },
+    };
 }
 
 const start = { browserSessionId: 'session', viewId: 'view', profileId: 'profile', targetKind: 'externalUrl',
@@ -164,7 +228,169 @@ async function startRecording(runtime: Awaited<ReturnType<typeof setup>>) {
     return 'browser_recording_view_0_1000';
 }
 
+function automate(runtime: Awaited<ReturnType<typeof setup>>, automationRequestId: string,
+    actionKind: 'snapshot' | 'queryElements' | 'getInteractionState' | 'waitFor' = 'snapshot', viewId = 'view') {
+    return runtime.automation.execute({ v: 1, browserSessionId: 'session', viewId,
+        navigationGeneration: 0, automationRequestId, requestedBy: 'agent', requesterRef: { kind: 'agent', id: 'tester' },
+        actionKind, payload: actionKind === 'queryElements' || actionKind === 'waitFor' ? { locator: '#missing' } : {}, timeoutMs: 5_000 });
+}
+
 describe('managed recording Action → private daemon IPC → capture → Session media', () => {
+    it('keeps three same-view action chapters on the capture clock and in reopened Session media', async () => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const recordingId = await startRecording(runtime);
+            runtime.setNow(1_100);
+            await expect(automate(runtime, 'before-first-frame')).resolves.toMatchObject({ status: 'succeeded' });
+            runtime.setNow(1_250);
+            runtime.frame();
+            runtime.setNow(1_400);
+            await expect(automate(runtime, 'missing-button', 'queryElements')).resolves.toMatchObject({
+                status: 'failed', errorCode: 'selector_not_found',
+            });
+            await expect(automate(runtime, 'other-view', 'snapshot', 'second')).resolves.toMatchObject({
+                status: 'succeeded',
+            });
+            runtime.setNow(1_600);
+            await expect(automate(runtime, 'after-dropped-frames')).resolves.toMatchObject({ status: 'succeeded' });
+            const [beforeFrame, missingButton, afterFrames] = runtime.automation
+                .getTimeline({ browserSessionId: 'session', viewId: 'view' }).entries;
+            runtime.setNow(1_800);
+            const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
+            expect(stored.actionChapters).toMatchObject([
+                { chapterId: beforeFrame?.timelineEntryId, actionKind: 'snapshot',
+                    startOffsetMs: 100, endOffsetMs: 120, status: 'succeeded', requesterClass: 'agent' },
+                { chapterId: missingButton?.timelineEntryId, actionKind: 'queryElements',
+                    startOffsetMs: 400, endOffsetMs: 420, status: 'failed', requesterClass: 'agent' },
+                { chapterId: afterFrames?.timelineEntryId, actionKind: 'snapshot',
+                    startOffsetMs: 600, endOffsetMs: 620, status: 'succeeded', requesterClass: 'agent' },
+            ]);
+            expect(await runtime.execute('browser.recording.listForView', { browserSessionId: 'session', viewId: 'view' }))
+                .toMatchObject({ ok: true, result: [stored] });
+            const reopened = parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia;
+            expect(reopened).toMatchObject([{ id: stored.mediaRef.mediaId, browserRecording: { actionChapters: stored.actionChapters } }]);
+        } finally { await runtime.dispose(); }
+    });
+
+    it('saves Browser event IDs and dispatcher Action IDs without URL paths or click labels', async () => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const startedAtMs = Date.now();
+            runtime.setNow(startedAtMs);
+            const recordingId = await startRecording(runtime);
+            runtime.frame();
+            const view = { browserSessionId: 'session', viewId: 'view' };
+            const request = { ...view, v: 1, navigationGeneration: 0, requestedBy: 'agent',
+                requesterRef: { kind: 'agent', id: 'tester' }, timeoutMs: 5_000 } as const;
+            const pathSecret = 'reset-code-bluebird';
+            const labelSecret = 'Temporary password redkite';
+            const url = `https://example.test/reset/${pathSecret}`;
+            runtime.setNow(startedAtMs + 100);
+            await expect(runtime.automationRoutes.dispatch('browser.automation.navigate', {
+                ...request, automationRequestId: 'navigate', actionKind: 'navigate', payload: { url },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            runtime.setNow(startedAtMs + 200);
+            await expect(runtime.automation.execute({ ...request, automationRequestId: 'click', actionKind: 'click',
+                payload: { locator: '#submit', targetLabel: labelSecret },
+            })).resolves.toMatchObject({ status: 'succeeded' });
+            const entries = runtime.automation.getTimeline(view).entries;
+            expect(entries).toMatchObject([
+                { automationRequestId: 'navigate', targetSummary: { url } },
+                { automationRequestId: 'click', targetSummary: { targetLabel: labelSecret } },
+            ]);
+            runtime.setNow(startedAtMs + 500);
+            const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
+            const saved = parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia?.[0]
+                ?.browserRecording?.actionChapters;
+            expect(saved).toEqual(stored.actionChapters);
+            expect(saved).toMatchObject([
+                { chapterId: entries[0]?.timelineEntryId, actionId: 'browser.automation.navigate' },
+                { chapterId: entries[1]?.timelineEntryId },
+            ]);
+            expect.soft(JSON.stringify(saved)).not.toContain(pathSecret);
+            expect.soft(JSON.stringify(saved)).not.toContain(labelSecret);
+            expect.soft(saved?.[0]).not.toHaveProperty('targetSummary');
+            expect.soft(saved?.[1]).not.toHaveProperty('targetSummary');
+            expect.soft(saved?.[1]).not.toHaveProperty('actionId');
+        } finally { await runtime.dispose(); }
+    });
+
+    it('saves the recording when an action during it times out', async () => {
+        const runtime = await setup({ automationChapters: true });
+        try {
+            const recordingId = await startRecording(runtime);
+            runtime.frame();
+            await expect(automate(runtime, 'slow', 'waitFor')).resolves.toMatchObject({ status: 'timed_out' });
+            runtime.setNow(1_500);
+            const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
+            expect(stored.actionChapters).toMatchObject([{ actionKind: 'waitFor', status: 'failed', reason: 'timed_out' }]);
+        } finally { await runtime.dispose(); }
+    });
+
+    it('drops disjoint AVCC chapters and clips overlaps to the first and last muxed pictures', async () => {
+        const runtime = await setup({ automationChapters: true, avccCapture: true });
+        try {
+            const recordingId = start.recordingId;
+            expect(await runtime.execute('browser.recording.start', {
+                ...start, targetKind: 'streamedBrowser', adapterKind: 'streamedBrowserSurface', captureKind: 'streamFrameCapture',
+                captureSource: { kind: 'machineLiveStream', streamFamily: 'browser.streamed', sourceId: 'fixture-avcc' },
+            })).toMatchObject({ ok: true, result: { status: 'started' } });
+            const keyframe = Buffer.from([0, 0, 0, 2, avccTags.description, 0x01, 0, 0, 0, 2, avccTags.keyframe, 0x65]);
+            const delta = Buffer.from([0, 0, 0, 2, avccTags.delta, 0x41]);
+            runtime.setNow(1_100);
+            expect(runtime.avccFrame(delta, 'image_delta')).toMatchObject({ ok: true });
+            await automate(runtime, 'before-picture');
+            runtime.setNow(1_290);
+            await automate(runtime, 'overlaps-first-picture');
+            runtime.setNow(1_300);
+            expect(runtime.avccFrame(keyframe, 'image_keyframe')).toMatchObject({ ok: true });
+            runtime.setNow(1_990);
+            await automate(runtime, 'overlaps-last-picture');
+            runtime.setNow(2_000);
+            expect(runtime.avccFrame(keyframe, 'image_keyframe')).toMatchObject({ ok: true });
+            runtime.setNow(2_100);
+            await automate(runtime, 'after-picture');
+            const [, firstOverlap, lastOverlap] = runtime.automation
+                .getTimeline({ browserSessionId: 'session', viewId: 'view' }).entries;
+            runtime.setNow(2_300);
+            const stored = recordingResult(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }));
+            expect(stored.frameCount).toBe(2);
+            expect(stored.actionChapters).toMatchObject([
+                { chapterId: firstOverlap?.timelineEntryId, startOffsetMs: 0, endOffsetMs: 10 },
+                { chapterId: lastOverlap?.timelineEntryId, startOffsetMs: 690, endOffsetMs: 700 },
+            ]);
+        } finally { await runtime.dispose(); }
+    });
+
+    it('retires chapter delivery as soon as discard wins even when output removal fails', async () => {
+        const runtime = await setup({ automationChapters: true });
+        const entered = createDeferred<void>();
+        const release = createDeferred<void>();
+        const removalFailure = new Error('fixture output removal failed');
+        try {
+            const recordingId = await startRecording(runtime);
+            await expect(automate(runtime, 'before-discard')).resolves.toMatchObject({ status: 'succeeded' });
+            expect(runtime.chapterDelivered).toHaveBeenCalledTimes(1);
+            vi.mocked(rm).mockImplementationOnce(async () => {
+                entered.resolve();
+                await release.promise;
+                throw removalFailure;
+            });
+            const discarded = runtime.recording.service.cancelRecording({ recordingId, reason: 'user_canceled' })
+                .catch((error: unknown) => error);
+            await entered.promise;
+            await expect(automate(runtime, 'during-discard')).resolves.toMatchObject({ status: 'succeeded' });
+            expect.soft(runtime.chapterDelivered).toHaveBeenCalledTimes(1);
+            release.resolve();
+            expect(await discarded).toBe(removalFailure);
+            await expect(automate(runtime, 'after-discard-failure')).resolves.toMatchObject({ status: 'succeeded' });
+            expect.soft(runtime.chapterDelivered).toHaveBeenCalledTimes(1);
+        } finally {
+            release.resolve();
+            await runtime.dispose().catch((error: unknown) => { if (error !== removalFailure) throw error; });
+        }
+    });
+
     it.each([false, true])('carries MP4 through Agent Start and settles abrupt=%s before Session-media success', async encoderAbrupt => {
         const binaryDirectory = await mkdtemp(join(tmpdir(), 'happier-h264-capability-'));
         const binary = await writeH264EncoderProbeFixture(binaryDirectory);
@@ -226,17 +452,29 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
 
     it('keeps the clip and frees the view when the page closes while it records', async () => {
         let pageGone = false;
-        const runtime = await setup({ beforeCaptureStop: async () => { if (pageGone) throw new Error('Target closed'); } });
+        const runtime = await setup({ automationChapters: true,
+            beforeCaptureStop: async () => { if (pageGone) throw new Error('Target closed'); } });
         try {
             const recordingId = await startRecording(runtime);
             runtime.frame();
+            const view = { browserSessionId: 'session', viewId: 'view' };
+            const chapterCount = runtime.automation.getTimeline(view).maxEntries + 1;
+            await automate(runtime, 'action-0');
+            const firstChapterId = runtime.automation.getTimeline(view).entries[0]?.timelineEntryId;
+            for (let action = 1; action < chapterCount; action++) await automate(runtime, `action-${action}`);
+            const remainingEntries = runtime.automation.getTimeline(view).entries;
+            expect(remainingEntries[0]?.automationRequestId).toBe('action-1');
             pageGone = true;
             await runtime.closePage();
             await vi.waitFor(async () => expect(await runtime.execute('browser.recording.status', { recordingId }))
                 .toMatchObject({ ok: true, result: { status: 'finalized', outcomeReason: 'session_closed', frameCount: 1 } }));
             expect(runtime.encoded).toHaveLength(1);
-            expect(runtime.attachments.flatMap(meta => parseSessionMediaMessageMeta(meta.happier)?.inlineMedia ?? []))
-                .toMatchObject([{ mediaKind: 'video', browserRecording: { outcomeReason: 'session_closed' } }]);
+            const media = runtime.attachments.flatMap(meta => parseSessionMediaMessageMeta(meta.happier)?.inlineMedia ?? []);
+            expect(media).toMatchObject([{ mediaKind: 'video', browserRecording: { outcomeReason: 'session_closed' } }]);
+            const chapters = media[0]?.browserRecording?.actionChapters;
+            expect(chapters).toHaveLength(chapterCount);
+            expect(chapters?.[0]?.chapterId).toBe(firstChapterId);
+            expect(chapters?.at(-1)?.chapterId).toBe(remainingEntries.at(-1)?.timelineEntryId);
             // The person's own Stop, sent a moment too late, gets that same clip.
             expect(await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 }))
                 .toMatchObject({ ok: true, result: { status: 'finalized' } });
@@ -263,8 +501,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
         const release = createDeferred<void>();
         const boundary = async () => { entered.resolve(); await release.promise; };
         const runtime = await setup(phase === 'captureStop'
-            ? { beforeCaptureStop: boundary }
-            : { beforeCommitAttachment: boundary });
+            ? { automationChapters: true, beforeCaptureStop: boundary }
+            : { automationChapters: true, beforeCommitAttachment: boundary });
         try {
             const recordingId = await startRecording(runtime);
             runtime.frame(Buffer.alloc(256 * 1024, 1));
@@ -272,6 +510,8 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
             runtime.setNow(2_000);
             const stopping = runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 });
             await entered.promise;
+            await expect(automate(runtime, 'during-stop', 'getInteractionState')).resolves.toMatchObject({ status: 'succeeded' });
+            expect(runtime.chapterDelivered).not.toHaveBeenCalled();
             let drained = false;
             const hold = runtime.control.beginConfidentialityHold().then(() => { drained = true; });
             runtime.frame(Buffer.alloc(256 * 1024, 9));
@@ -299,24 +539,32 @@ describe('managed recording Action → private daemon IPC → capture → Sessio
     });
 
     it('keeps the public prefix as a successful privacy-stopped recording before confidential delivery', async () => {
-        const runtime = await setup();
+        const runtime = await setup({ automationChapters: true });
         try {
             const recordingId = await startRecording(runtime);
             runtime.frame(Buffer.alloc(256 * 1024, 1));
             await new Promise<void>(resolve => setImmediate(resolve));
+            await expect(automate(runtime, 'public-action')).resolves.toMatchObject({ status: 'succeeded' });
+            const publicEventId = runtime.automation.getTimeline({ browserSessionId: 'session', viewId: 'view' })
+                .entries[0]?.timelineEntryId;
             runtime.setNow(2_000);
             const hold = runtime.control.beginConfidentialityHold();
             runtime.frame(Buffer.alloc(256 * 1024, 9));
             await hold;
             runtime.frame(Buffer.alloc(256 * 1024, 9));
+            await expect(runtime.automation.execute({ v: 1, browserSessionId: 'session', viewId: 'view',
+                navigationGeneration: 0, automationRequestId: 'private-action', requestedBy: 'user',
+                requesterRef: { kind: 'user', id: 'human' }, actionKind: 'getInteractionState', payload: {} }))
+                .resolves.toMatchObject({ status: 'succeeded' });
 
             const stopped = await runtime.execute('browser.recording.stop', { recordingId, navigationGenerationEnd: 0 });
             expect(stopped).toMatchObject({ ok: true, result: { status: 'finalized', recording: {
                 outcomeReason: 'policy_revoked', frameCount: 1, mediaRef: { mediaKind: 'video' },
             } } });
             const stored = recordingResult(stopped);
-            expect(parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia).toEqual([
-                expect.objectContaining({ browserRecording: { outcomeReason: 'policy_revoked' } }),
+            expect(stored.actionChapters.map(chapter => chapter.chapterId)).toEqual([publicEventId]);
+            expect(parseSessionMediaMessageMeta(runtime.attachments[0]?.happier)?.inlineMedia).toMatchObject([
+                { browserRecording: { outcomeReason: 'policy_revoked', actionChapters: stored.actionChapters } },
             ]);
             expect(runtime.encoded[0]?.subarray(mp4HeaderFixture.length)).toEqual(Buffer.alloc(48, 1));
             expect(await runtime.readAttachedMedia(stored.mediaRef.mediaId)).toEqual(runtime.encoded[0]);

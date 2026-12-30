@@ -83,7 +83,7 @@ type SkillAddDetailProps = Readonly<{
   }>;
 
 export type SkillAddDetailPlaces = Pick<ReturnType<typeof useSkillPlaces>,
-  'machines' | 'workspaceRefs' | 'agentIds' | 'placeMachines' | 'projects' | 'agentTakes'>;
+  'machines' | 'workspaceRefs' | 'agentIds' | 'placeMachines' | 'projects'>;
 
 export function SkillAddDetailBody(props: SkillAddDetailProps) {
   const places = useSkillPlaces();
@@ -159,7 +159,6 @@ export function SkillAddDetailView(props: SkillAddDetailProps & Readonly<{ place
           machines: places.placeMachines,
           projects: places.projects,
         }}
-        agentTakes={places.agentTakes}
         onChange={draftReach.onChange}
       />
       {installs === null && props.reading === true ? (

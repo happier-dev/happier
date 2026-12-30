@@ -7,10 +7,14 @@ import { inboxItemViewV1, normalizeAccountNoticeArtifactV1, projectOpenUsageNoti
 import type { AccountNoticeArtifactHeaderV1, OwnedNoticeArtifactAdmissionV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { hasOpenApprovalInboxCandidate, readOpenApprovalInboxAdmission, readOpenApprovalInboxEntry, listOpenApprovalInboxArtifactHydrationRequests,
-    readListedOpenApproval, type ListedOpenApproval, type OpenApprovalInboxEntry } from './approvalArtifactAdmission';
+    isFailedApprovalReceiptCandidate, readFailedApprovalReceiptPlace, readListedOpenApproval, type ListedOpenApproval, type OpenApprovalInboxEntry } from './approvalArtifactAdmission';
 import { readAccountNoticeArtifactAdmission, readAccountNoticeListHeader, isOpenAccountNotice, isUnreadAccountNotice,
     type AccountNoticeArtifact } from './usageNoticeArtifacts';
+import type { ActionOperationProjection } from '../actionOperations/actionOperationSelectors';
+import type { ServerAccountScope } from '../scope/serverAccountScope';
+import { readExpectedHealthOperation } from './projectExpectedHealthNotice';
 import type { DecryptedArtifact } from './artifactTypes';
+import { retainShallow } from '../state/structuralSharing';
 import { deleteInboxTree, getInboxTree, inboxTreeArray, inboxTreeSize, setInboxTree, type InboxTree } from './inboxArtifactTree';
 
 const approvalKinds: readonly string[] = Object.values(APPROVAL_ARTIFACT_KINDS_V1);
@@ -32,6 +36,8 @@ export type InboxArtifactEntry = Readonly<{
     indexedOpenApproval: boolean;
     /** The open request as list surfaces present it, from header facts, whether or not its body is read. */
     listedApproval: ListedOpenApproval | null;
+    /** An approved step that failed: listed, or `unread` until its body says that no Run's own row tells it. */
+    failedReceipt: 'listed' | 'unread' | null;
     complete: boolean;
 }>;
 
@@ -58,12 +64,14 @@ export function readInboxArtifactEntry(artifact: DecryptedArtifact): InboxArtifa
         ? readAccountNoticeListHeader(artifact, artifact.ownerAccountId) : null);
     const usageNotice = notice && projectOpenUsageNoticeHeaderV1(notice.header) ? notice : null;
     const complete = isInboxArtifactAdmissionComplete(artifact, artifact.ownerAccountId, noticeAdmission);
-    if (complete && !openApproval && !notice) return null; // Settled receipts have no Inbox consumer.
+    const receiptPlace = isFailedApprovalReceiptCandidate(artifact) ? readFailedApprovalReceiptPlace(artifact) : undefined;
+    const failedReceipt = receiptPlace === 'own_row' ? 'listed' : receiptPlace === null ? 'unread' : null;
+    if (complete && !openApproval && !notice && !failedReceipt) return null; // Other settled receipts have no Inbox consumer.
     const indexedOpenApproval = !openApproval && isIndexedOpenApproval(artifact);
     return { artifact, openApproval, noticeFamily,
         notice, noticeCountHeader, usageNotice,
         indexedOpenApproval, listedApproval: openApproval || indexedOpenApproval ? readListedOpenApproval(artifact, openApproval) : null,
-        complete };
+        failedReceipt, complete };
 }
 
 export type InboxArtifactOrderChange = Readonly<{ previous?: InboxArtifactEntry; next?: InboxArtifactEntry }>;
@@ -87,6 +95,8 @@ type NoticeItems = Readonly<{
 type OrderState = Readonly<{
     entries: EntryTree<InboxArtifactEntry>;
     approvals: EntryTree<DecryptedArtifact>;
+    failedReceipts: EntryTree<DecryptedArtifact>;
+    unreadReceipts: EntryTree<DecryptedArtifact>;
     notices: InboxTree<string, NoticeItems>;
     incomplete: number;
     indexedApprovals: number;
@@ -94,7 +104,7 @@ type OrderState = Readonly<{
 
 const EMPTY_NOTICES: NoticeItems = { all: null, open: null, usage: null, unread: 0, needsYou: 0,
     reminders: null, needsYouReminders: null, unreadSignIns: null, incomplete: 0, indexed: 0 };
-const EMPTY_ORDER: OrderState = { entries: null, approvals: null, notices: null, incomplete: 0, indexedApprovals: 0 };
+const EMPTY_ORDER: OrderState = { entries: null, approvals: null, failedReceipts: null, unreadReceipts: null, notices: null, incomplete: 0, indexedApprovals: 0 };
 const ORDER_STATE = Symbol('Inbox admitted order');
 // A weak admission key preserves equal-time position across body revisions without scanning ties.
 // Keys belong to admitted entries; the immutable trees retain their own key for each old snapshot.
@@ -126,6 +136,8 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
     const entries = patch(state.entries, entry);
     // Listed approvals: body-admitted, or open by the header index with the body not read yet.
     const approvals = entry.listedApproval ? patch(state.approvals, entry.artifact) : state.approvals;
+    const failedReceipts = entry.failedReceipt === 'listed' ? patch(state.failedReceipts, entry.artifact) : state.failedReceipts;
+    const unreadReceipts = entry.failedReceipt === 'unread' ? patch(state.unreadReceipts, entry.artifact) : state.unreadReceipts;
     const owner = entry.artifact.ownerAccountId;
     const ownerIncomplete = entry.noticeFamily && owner !== undefined && !entry.complete;
     // An indexed open approval is counted from its header; only a presenting consumer awaits its body.
@@ -163,7 +175,7 @@ function patchEntry(state: OrderState, entry: InboxArtifactEntry, key: EntryKey,
         notices = !next.all && next.incomplete === 0 ? deleteInboxTree(notices, owner, compareOwners)
             : setInboxTree(notices, owner, next, compareOwners);
     }
-    return { entries, approvals, notices, incomplete, indexedApprovals };
+    return { entries, approvals, failedReceipts, unreadReceipts, notices, incomplete, indexedApprovals };
 }
 
 /**
@@ -190,16 +202,17 @@ export function patchInboxArtifactOrder(order: readonly InboxArtifactEntry[],
 
 /**
  * How many of these rows the Inbox count includes, by the same rule as `projectInboxArtifactItems().count`:
- * every listed open request, plus the Account's own unread notices, without the one about this device's own sign-in.
+ * every listed open request and undismissed failed receipt, plus the Account's own unread notices, without the one
+ * about this device's own sign-in.
  */
 export function countInboxArtifactRows(artifacts: readonly DecryptedArtifact[], accountId: string | null | undefined,
-    ownSignInId?: string | null): number {
+    ownSignInId?: string | null, dismissedReceipts: DismissedReceipts = NONE_DISMISSED): number {
     let count = 0;
     const nowMs = Date.now();
     for (const artifact of artifacts) {
         const entry = readInboxArtifactEntry(artifact);
         if (!entry) continue;
-        if (entry.listedApproval) count += 1;
+        if (entry.listedApproval || (entry.failedReceipt === 'listed' && dismissedReceipts[artifact.id] === undefined)) count += 1;
         else if (entry.noticeCountHeader && accountId && entry.artifact.ownerAccountId === accountId && isUnreadAccountNotice(entry.noticeCountHeader)
             && (!ownSignInId || entry.noticeCountHeader.signInId !== ownSignInId)
             && readAccountNoticeReminderV1(entry.noticeCountHeader, nowMs)?.state !== 'scheduled') count += 1;
@@ -207,10 +220,18 @@ export function countInboxArtifactRows(artifacts: readonly DecryptedArtifact[], 
     return count;
 }
 
+/** The failed receipts this device put away, by Artifact id; the approval's own dismissal owner keeps them. */
+type DismissedReceipts = Readonly<Record<string, number>>;
+const NONE_DISMISSED: DismissedReceipts = Object.freeze({});
+
 export type InboxArtifactItems = Readonly<{
     artifacts: readonly DecryptedArtifact[];
     /** Listed open requests (header index), newest first; a read body that disagrees removes its row. */
     openApprovals: readonly DecryptedArtifact[];
+    /** Approved steps that failed and were not put away, newest first (`InboxArtifactEntry.failedReceipt`). */
+    failedReceipts: readonly DecryptedArtifact[];
+    /** Failed steps, not put away, whose body still has to say whether a Run's own row tells them. */
+    unreadReceipts: readonly DecryptedArtifact[];
     accountNotices: readonly AccountNoticeArtifact[];
     openAccountNotices: readonly AccountNoticeArtifact[];
     openUsageNotices: readonly AccountNoticeArtifact[];
@@ -226,11 +247,13 @@ export type InboxArtifactItems = Readonly<{
 }>;
 
 /**
- * Reads ingress-maintained projections. Counts and completeness need no retained-row visit;
- * indexed list views build only the rows a consumer reads and preserve unchanged list identity.
+ * Reads ingress-maintained projections. Expected downtime adjusts attention from admitted headers.
+ * Indexed list views build only the rows a consumer reads and preserve unchanged list identity.
  */
 export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], accountId: string | null | undefined,
-    previous?: InboxArtifactItems | null, ownSignInId?: string | null): InboxArtifactItems {
+    previous?: InboxArtifactItems | null, ownSignInId?: string | null,
+    health?: Readonly<{ scope: ServerAccountScope; operations: readonly ActionOperationProjection[] }>,
+    dismissedReceipts: DismissedReceipts = NONE_DISMISSED): InboxArtifactItems {
     const state = stateOf(order);
     const owner = accountId === undefined || accountId === null ? EMPTY_NOTICES
         : getInboxTree(state.notices, accountId, compareOwners) ?? EMPTY_NOTICES;
@@ -240,11 +263,28 @@ export function projectInboxArtifactItems(order: readonly InboxArtifactEntry[], 
     const needsYouReminder = readNoticeReminderBoundary(notices.needsYouReminders, nowMs);
     const ownSignIn = ownSignInId ? getInboxTree(notices.unreadSignIns, ownSignInId, compareOwners) : undefined;
     const ownSignInCounted = ownSignIn && readAccountNoticeReminderV1(ownSignIn, nowMs)?.state !== 'scheduled' ? 1 : 0;
+    const noticeNeedsYou = notices.needsYou - needsYouReminder.scheduledUnread;
+    let expectedDowntime = 0;
+    if (health?.operations.length && noticeNeedsYou > 0) {
+        // Read the admitted headers, including notices whose bodies were never fetched.
+        for (const { artifact, noticeCountHeader: header } of order) {
+            if (artifact.ownerAccountId === accountId && header && isUnreadAccountNotice(header)
+                && inboxItemViewV1(header.type) === 'needs_you' && readAccountNoticeReminderV1(header, nowMs)?.state !== 'scheduled'
+                && readExpectedHealthOperation(header, health.operations, health.scope)) expectedDowntime++;
+        }
+    }
+    const withoutDismissed = (tree: OrderState['failedReceipts'], published: readonly DecryptedArtifact[] | undefined) => {
+        const receipts = inboxTreeArray(tree);
+        return receipts.some(artifact => dismissedReceipts[artifact.id] !== undefined)
+            ? retainShallow(published, receipts.filter(artifact => dismissedReceipts[artifact.id] === undefined)) : receipts;
+    };
+    const failedReceipts = withoutDismissed(state.failedReceipts, previous?.failedReceipts);
     const next: InboxArtifactItems = { artifacts: inboxTreeArray(state.entries, artifactOf),
-        openApprovals: inboxTreeArray(state.approvals), accountNotices: inboxTreeArray(notices.all),
+        openApprovals: inboxTreeArray(state.approvals), failedReceipts,
+        unreadReceipts: withoutDismissed(state.unreadReceipts, previous?.unreadReceipts), accountNotices: inboxTreeArray(notices.all),
         openAccountNotices: inboxTreeArray(notices.open), openUsageNotices: inboxTreeArray(notices.usage),
-        count: inboxTreeSize(state.approvals) + notices.unread - reminder.scheduledUnread - ownSignInCounted,
-        needsYouCount: inboxTreeSize(state.approvals) + notices.needsYou - needsYouReminder.scheduledUnread,
+        count: inboxTreeSize(state.approvals) + failedReceipts.length + notices.unread - reminder.scheduledUnread - ownSignInCounted,
+        needsYouCount: inboxTreeSize(state.approvals) + noticeNeedsYou - expectedDowntime,
         nextBoundaryMs: reminder.nextBoundaryMs,
         complete: state.incomplete === 0 && owner.incomplete === owner.indexed,
         unreadNoticeBodies: owner.indexed, unreadApprovalBodies: state.indexedApprovals };
@@ -287,7 +327,9 @@ export function listInboxArtifactBodyHydrationRequests(artifacts: readonly Decry
     serverId: string | null | undefined, accountId: string | null | undefined,
     options: Readonly<{ approvalBodies: boolean; includeHydrated?: boolean; includeDismissedNotices?: boolean }> = { approvalBodies: true }): readonly InboxArtifactHydrationRequest[] {
     const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-    const requests = new Map(options.approvalBodies ? listOpenApprovalInboxArtifactHydrationRequests(artifacts, serverId, options.includeHydrated)
+    const requests = new Map(options.approvalBodies ? listOpenApprovalInboxArtifactHydrationRequests(artifacts, serverId, options.includeHydrated,
+        artifact => hasOpenApprovalInboxCandidate(artifact)
+            || isFailedApprovalReceiptCandidate(artifact) && readFailedApprovalReceiptPlace(artifact) === null)
         .map(request => [request.artifactId, request]) : []);
     if (serverId && accountId) for (const artifact of artifacts) {
         const status = artifact.header?.status;

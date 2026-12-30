@@ -87,6 +87,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   needsGit: (params: { platform: string }) => string;
   needsGitBody: string;
   repositoryAccessUnobservable: (params: { platform: string }) => string;
+  repositoryAccessUnobservableBody: (params: { platform: string }) => string;
   repositoryRequired: string;
   repositoryRequiredBody: string;
   grant: string;
@@ -131,8 +132,7 @@ export type DeploymentPlatformLinkCopy = Readonly<{
     withdrawBody: string;
     invalidPackage: string;
     nativeOnly: string;
-    grantConsent?: string;
-    grantEnrollmentRefused: (params: { project: string }) => string;
+    savedSecretConsent: string;
     branchDiffers: (params: { branch: string; checkedBranch: string }) => string;
     grantPinUnavailable?: string;
     signerUnavailable: string;
@@ -154,6 +154,16 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   homeTokenSaveFailed: string;
   homeTokensFailed: string;
   onPlatformBodyHome: string;
+  /** An Environment without a Machine on a Home whose Broker doesn't take this platform. */
+  needsMachine: (params: { platform: string }) => string;
+  /** Variables of an Environment without a Machine that this device, Account or Home can't send. */
+  variablesNeedMachine: string;
+  variablesNeedMachineBody: (params: { platform: string }) => string;
+  variablesNeedPhoneOrMachine: string;
+  variablesNeedPhoneOrMachineBody: (params: { platform: string }) => string;
+  /** The Environment got a Machine after the platform was linked with a key the Home or its key service keeps. */
+  variablesNeedRelink: (params: { platform: string }) => string;
+  variablesNeedRelinkBody: (params: { platform: string }) => string;
   /** A hosted grant Link's withdrawal from any signed-in device (Permissions → Platform access). */
   grantWithdraw: string;
   grantWithdrawBody: (params: { platform: string }) => string;
@@ -178,18 +188,17 @@ export const deploymentPlatformLinkTranslations = {
       enroll: "Enroll token",
       rotate: "Rotate token",
       withdraw: "Withdraw token",
-      withdrawBody: "The broker will stop accepting new checks with this token.",
+      withdrawBody: "The private service will stop accepting new checks with this token.",
       invalidPackage: "This enrollment package does not match this project and account.",
-      nativeOnly: "Link this Vercel project from the Happier app on your phone or tablet. This browser can’t sign for the private Vercel enrollment.",
-      grantConsent: "This link lets permitted people and agents deploy the reviewed branch from this Environment. The private broker stores the token.",
-      grantEnrollmentRefused: ({ project }) => `${project} is linked. Access setup is incomplete.`,
+      nativeOnly: "Link this Vercel project from the Happier app on your phone or computer. This browser can’t sign for the private Vercel enrollment.",
+      savedSecretConsent: "Saving adds this token to Saved Secrets. Only the private service can use it for deployments.",
       branchDiffers: ({ branch, checkedBranch }) => `Vercel deploys ${checkedBranch}, but this Environment uses ${branch}. Choose the same branch in both, then check again.`,
-      grantPinUnavailable: "This app is missing the private broker key for this Home.",
+      grantPinUnavailable: "This app is missing the private service’s key for this Home.",
       signerUnavailable: "This device cannot sign for this enrollment. Check the account, project source, and package with your operator.",
       alreadyLinked: "This Vercel project is already linked.",
       uncertain: "We couldn’t confirm the result. You can ask for the same result without starting another check.",
       readResult: "Read the same result",
-      enrolled: "Token saved in the private broker",
+      enrolled: "Token saved in the private service",
       withdrawn: "Token withdrawn",
       storageFailed: "This device couldn’t save the latest enrollment package.",
       target: ({ repository, project, account }) => `${repository} · ${project} · ${account}`,
@@ -274,6 +283,7 @@ export const deploymentPlatformLinkTranslations = {
     needsGit: ({ platform }) => `${platform} can’t see your repository yet`,
     needsGitBody: 'Give it access, then check again.',
     repositoryAccessUnobservable: ({ platform }) => `Can’t verify ${platform} repository access before Create`,
+    repositoryAccessUnobservableBody: ({ platform }) => `${platform} shows Git access after the Pages project exists. You can give access now or continue with Create.`,
     repositoryRequired: 'This Source needs a repository',
     repositoryRequiredBody: 'Connect a repository to this Source, then check again.',
     grant: 'Give access',
@@ -317,6 +327,13 @@ export const deploymentPlatformLinkTranslations = {
     homeTokenSaveFailed: 'Couldn’t save this token',
     homeTokensFailed: 'Couldn’t read your saved tokens',
     onPlatformBodyHome: 'Pick the token, then a project that already exists.',
+    needsMachine: ({ platform }) => `On this Home, ${platform} deploys from one of your Machines. Choose the Machine in this environment’s settings.`,
+    variablesNeedMachine: 'Changing these variables needs a machine',
+    variablesNeedMachineBody: ({ platform }) => `Without one, Happier can’t send them to ${platform} from here. After you choose a machine, link ${platform} again; Happier can’t deploy until you do.`,
+    variablesNeedPhoneOrMachine: 'Change these variables in the Happier app, or choose a machine',
+    variablesNeedPhoneOrMachineBody: ({ platform }) => `This app can’t send them to ${platform}, but the Happier app on your phone or computer can. If you choose a machine instead, link ${platform} again afterwards; Happier can’t deploy until you do.`,
+    variablesNeedRelink: ({ platform }) => `Link ${platform} again to change these variables`,
+    variablesNeedRelinkBody: ({ platform }) => `This environment has a machine now, but ${platform} was linked without one. Unlink it, then link it again. Your app keeps running on ${platform}, and linking sends your saved variables.`,
     grantWithdraw: 'Withdraw access',
     grantWithdrawBody: ({ platform }) => `Turns off this ${platform} access on every device, including one you lost. Deploys stop until you connect ${platform} again.`,
     grantWithdrawFailed: 'Couldn’t withdraw access',

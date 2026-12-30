@@ -86,6 +86,20 @@ describe('makePathBrowseInputBehavior', () => {
             expect(behavior.getDynamicSectionSeed!('a\\b')).toBe('a\\');
         });
 
+        it.each([String.raw`\\server\share`, '//server/share'])('browses the pasted share root %s', (input) => {
+            expect(behavior.getDynamicSectionSeed!(input)).toBe(String.raw`\\server\share` + '\\');
+            expect(behavior.getFilterQueryFromInput!(input)).toBe('');
+            expect(behavior.onBackUp!(input)).toBeNull();
+            expect(behavior.shouldSuppressAutocomplete!(input)).toBe(true);
+        });
+
+        it('keeps auto-mode double-slash POSIX paths as name searches', () => {
+            const auto = makePathBrowseInputBehavior();
+            expect(auto.getDynamicSectionSeed!('//server/share')).toBe('//server/');
+            expect(auto.getFilterQueryFromInput!('//server/share')).toBe('share');
+            expect(auto.onBackUp!('//server/share')).toBe('//server/');
+        });
+
         it('onBackUp walks up one Windows segment regardless of trailing separator', () => {
             expect(behavior.onBackUp!('C:\\Users\\Leeroy')).toBe('C:\\Users\\');
             expect(behavior.onBackUp!('C:\\Users\\Leeroy\\')).toBe('C:\\Users\\');

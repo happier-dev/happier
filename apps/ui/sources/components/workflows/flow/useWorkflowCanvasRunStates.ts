@@ -1,9 +1,11 @@
 import * as React from 'react';
+import type { WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
 import {
   createWorkflowInvocationStructureProjector,
   projectWorkflowFlowRunStates,
+  readCurrentWorkflowInvocationProgress,
 } from '@/components/workflows/run/workflowInvocationStructure';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
@@ -15,8 +17,8 @@ import type { WorkflowFlowNodeRunState } from './workflowFlowProjection';
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 
 /**
- * The inspected Run's state on each canvas tile, from the bodyless invocation index alone: N status
- * updates read N index pages and open no invocation body. Placement is the Run screen's structure owner.
+ * The inspected Run's state on each canvas tile. Placement uses the same structure owner as the Run
+ * screen, with current opened progress where available to resolve the selected sides of conditionals.
  */
 export function useWorkflowCanvasRunStates(
   input: Readonly<{
@@ -56,8 +58,13 @@ export function useWorkflowCanvasRunStates(
       return undefined;
     }
     const invocations = Object.values(facts);
-    const structure = projectStructure({ invocations });
-    const next = projectWorkflowFlowRunStates({ invocations, structure });
+    const progressByInvocationId = new Map<string, WorkflowProgressEnvelopeV1>();
+    for (const invocation of invocations) {
+      const progress = readCurrentWorkflowInvocationProgress(invocation, invocation.opened);
+      if (progress) progressByInvocationId.set(invocation.id, progress);
+    }
+    const structure = projectStructure({ invocations, progressByInvocationId });
+    const next = projectWorkflowFlowRunStates({ invocations, structure, progressByInvocationId });
     const previous = previousRef.current;
     if (previous === undefined) {
       previousRef.current = next;

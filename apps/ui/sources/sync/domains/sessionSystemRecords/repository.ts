@@ -1,10 +1,12 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { SessionSystemRecordStored, SessionSystemRecordStoredPageResponse } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { linearBackoffDelay } from '@/utils/timing/time';
 import {
     createSessionSystemRecordTransport,
+    isTransientSessionSystemRecordFailure,
     type HostSessionSystemRecordAddress,
     type HostSessionSystemRecordListQuery,
     type SessionSystemRecordFetchResult,
@@ -37,6 +39,7 @@ type Entry = {
     listeners: Set<() => void>;
     pending?: Promise<void>;
     controller?: AbortController;
+    ownerLifetime?: ServerAccountScopeLifetime;
     invalidatedWhileLoading: boolean;
     /** Consecutive transient failures of this query; reset by any answer. */
     transientFailures: number;
@@ -63,7 +66,8 @@ function listSelectorKey(namespace: HostSessionSystemRecordListQuery['namespace'
 }
 
 function retainRecord(previous: SessionSystemRecordStored | undefined, next: SessionSystemRecordStored) {
-    return previous?.id === next.id && previous.revision === next.revision ? previous : next;
+    return previous?.id === next.id && previous.revision === next.revision
+        && previous.contentWrittenByViewer === next.contentWrittenByViewer ? previous : next;
 }
 function retainValue(previous: RecordValue | null, next: RecordValue): RecordValue {
     if ('source' in next) return previous && 'source' in previous && (previous === next || sameStrictJsonValue(previous, next, { omitUndefinedObjectMembers: true })) ? previous : next;
@@ -73,14 +77,6 @@ function retainValue(previous: RecordValue | null, next: RecordValue): RecordVal
     const records = next.records.map((record) => retainRecord(byId.get(record.id), record));
     if (records.length === previous.records.length && records.every((record, index) => record === previous.records[index]) && next.nextCursor === previous.nextCursor && next.hasNext === previous.hasNext) return previous;
     return { ...next, records };
-}
-
-/**
- * A connection failure or retryable server answer. Neither proves the retained
- * record gone, nor the Home unreachable. Definite adapter refusals never retry.
- */
-function isTransientFailure(result: FetchError): boolean {
-    return result.status === 'offline' || (result.status === 'server_error' && result.retryable);
 }
 
 export type SessionSystemRecordRepositoryOptions = SessionSystemRecordTransportOptions & Readonly<{
@@ -177,6 +173,12 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
         clearTimeout(entry.retryTimer);
         entry.retryTimer = undefined;
     }
+    function abortRefresh(entry: Entry) {
+        entry.controller?.abort();
+        entry.controller = undefined;
+        entry.pending = undefined;
+        entry.invalidatedWhileLoading = false;
+    }
     function scheduleRetry(entry: Entry): boolean {
         const backoff = options.retryBackoff;
         if (!backoff || retired || entry.listeners.size === 0 || entry.retryTimer !== undefined) return false;
@@ -189,7 +191,7 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
     }
     function refresh(session: SessionAddress, query: SessionSystemRecordQuery): Promise<void> {
         const entry = lookup(session, query, true);
-        if (!entry) return Promise.resolve();
+        if (!entry || entry.ownerLifetime?.isCurrent() === false) return Promise.resolve();
         if (entry.pending) return entry.pending;
         clearRetry(entry);
         publish(entry, { ...entry.snapshot, loading: entry.snapshot.data === null ? 'initial' : 'refreshing' });
@@ -199,11 +201,11 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
             : query.type === 'legacy_workflow' ? readLegacyWorkflowSystemRecord(options, session, query.localId, controller.signal)
                 : transport.list(session, query, controller.signal);
         entry.pending = operation.then((result) => {
-            if (retired || controller.signal.aborted || entry.controller !== controller) return;
+            if (retired || controller.signal.aborted || entry.controller !== controller || entry.ownerLifetime?.isCurrent() === false) return;
             if (result.status === 'ok') {
                 entry.transientFailures = 0;
                 publish(entry, { data: retainObservedValue(entry, result.value), loading: 'idle', freshness: entry.invalidatedWhileLoading ? 'stale' : 'fresh', reachability: 'reachable', lastError: null });
-            } else if (isTransientFailure(result)) {
+            } else if (isTransientSessionSystemRecordFailure(result)) {
                 // A failed read never proves absence. The last record stays, its freshness is
                 // whatever invalidation made it (a failure does not stale it), and reachability
                 // is not demoted: no request answered "unreachable", one simply did not finish.
@@ -235,21 +237,25 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
         return entry.pending;
     }
     function invalidateEntry(entry: Entry, force = false) {
-        if (force && entry.pending) {
-            entry.controller?.abort();
-            entry.controller = undefined;
-            entry.pending = undefined;
-        }
+        if (force && entry.pending) abortRefresh(entry);
         entry.invalidatedWhileLoading = Boolean(entry.pending);
         if (entry.snapshot.freshness !== 'stale') publish(entry, { ...entry.snapshot, freshness: 'stale' });
         if (entry.listeners.size > 0 && !entry.pending) void refresh(entry.session, entry.query);
     }
-    function invalidate(session: SessionAddress, addresses?: readonly HostSessionSystemRecordAddress[], options?: Readonly<{ force?: boolean }>) {
+    function invalidate(session: SessionAddress, addresses?: readonly HostSessionSystemRecordAddress[], options?: Readonly<{
+        force?: boolean;
+        namespace?: HostSessionSystemRecordAddress['namespace'];
+    }>) {
         if (retired || !isScopeHome(session)) return;
         const retained = sessions.get(session.sessionId);
         if (!retained) return;
         if (!addresses) {
-            for (const entry of retained.queries.values()) invalidateEntry(entry, options?.force);
+            for (const entry of retained.queries.values()) {
+                const { query } = entry;
+                const namespace = query.type === 'read' ? query.address.namespace
+                    : query.type === 'legacy_workflow' ? 'activity' : query.namespace;
+                if (options?.namespace === undefined || options.namespace === namespace) invalidateEntry(entry, options?.force);
+            }
             return;
         }
         const affected = new Set<Entry>();
@@ -312,17 +318,33 @@ export function createSessionSystemRecordRepository(options: SessionSystemRecord
             if (retired || !isScopeHome(session)) {
                 return forbidden as SessionSystemRecordRepositoryEntry<SessionSystemRecordQueryValue<Q>>;
             }
-            return (lookup(session, query, false)?.snapshot ?? empty) as SessionSystemRecordRepositoryEntry<SessionSystemRecordQueryValue<Q>>;
+            const entry = lookup(session, query, false);
+            return (entry?.ownerLifetime?.isCurrent() === false ? empty : entry?.snapshot ?? empty) as SessionSystemRecordRepositoryEntry<SessionSystemRecordQueryValue<Q>>;
         },
         refresh,
-        subscribe(session: SessionAddress, query: SessionSystemRecordQuery, listener: () => void) {
+        subscribe(session: SessionAddress, query: SessionSystemRecordQuery, listener: () => void, options?: Readonly<{
+            cancelOnUnsubscribe?: boolean;
+            /** A focused presentation keeps its cached answer within the lifetime that admitted it. */
+            ownerLifetime?: ServerAccountScopeLifetime | null;
+        }>) {
             const entry = lookup(session, query, true);
-            if (!entry) return () => undefined;
+            if (!entry || options?.ownerLifetime?.isCurrent() === false) return () => undefined;
+            if (options?.ownerLifetime !== undefined && entry.ownerLifetime !== (options.ownerLifetime ?? undefined)) {
+                abortRefresh(entry);
+                clearRetry(entry);
+                entry.transientFailures = 0;
+                entry.ownerLifetime = options.ownerLifetime ?? undefined;
+                publish(entry, empty);
+            }
             entry.listeners.add(listener);
             if (entry.snapshot.freshness === 'stale') void refresh(session, query);
             return () => {
-                entry.listeners.delete(listener);
-                if (entry.listeners.size === 0) clearRetry(entry);
+                if (!entry.listeners.delete(listener) || entry.listeners.size > 0) return;
+                clearRetry(entry);
+                if (options?.cancelOnUnsubscribe) {
+                    abortRefresh(entry);
+                    if (entry.snapshot.loading !== 'idle') publish(entry, { ...entry.snapshot, loading: 'idle' });
+                }
             };
         },
         invalidate,

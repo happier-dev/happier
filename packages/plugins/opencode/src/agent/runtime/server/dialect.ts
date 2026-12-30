@@ -1,9 +1,13 @@
+import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ManagedServiceHttpHealthAlternative, ManagedServiceHttpHealthResponse } from '@happier-dev/plugin-sdk/managed-services';
+
+import { readWorkspacePathSpellingV1 } from '@happier-dev/plugin-sdk/fs';
 
 import { asRecord, normalizeString, readNonBlankOpaqueIdentifier } from './openCodeParsing.js';
 import { normalizeOpenCodeV2Event } from './openCodeV2EventAdapter.js';
+import type { OpenCodeV2FormProjection } from './openCodeV2Forms.js';
 import { OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '../../auth/services/requestAuth/env.js';
-import type { OpenCodeGlobalEvent, OpenCodeRuntimeFetch } from './openCodeServerClient.js';
+import type { OpenCodeGlobalEvent, OpenCodeRuntimeFetch, OpenCodeRuntimeFetchResponse } from './openCodeServerClient.js';
 
 /**
  * Which OpenCode HTTP surface a reachable server speaks.
@@ -279,36 +283,112 @@ type OpenCodeHealthProbe = Readonly<{
   body: unknown;
 }>;
 
+type ReadOpenCodeHealth = (path: string) => Promise<Pick<OpenCodeRuntimeFetchResponse, 'ok' | 'status' | 'json'>>;
+
 function isOpenCodeRouteAbsent(status: number | null): boolean {
   return status === 404 || status === 405;
 }
 
 async function probeOpenCodeHealth(
-  fetch: OpenCodeRuntimeFetch,
+  read: ReadOpenCodeHealth,
   path: string,
 ): Promise<OpenCodeHealthProbe> {
   try {
-    const response = await fetch({
-      url: path,
-      method: 'GET',
-      headers: { 'content-type': 'application/json' },
-      timeoutMs: OPEN_CODE_DIALECT_PROBE_TIMEOUT_MS,
-    });
+    const response = await read(path);
     if (!response.ok) return { probe: { path, status: response.status }, body: null };
-    // A body that is not JSON — a proxy error page, say — is simply not an
-    // answer to this question, and reaches the same safe result as a refusal.
-    return { probe: { path, status: response.status }, body: await response.json().catch(() => null) };
+    try {
+      return { probe: { path, status: response.status }, body: await response.json() };
+    } catch (error) {
+      return { probe: { path, status: response.status, ...(path === OPEN_CODE_V2_HEALTH_PATH ? { error } : {}) }, body: null };
+    }
   } catch (error) {
     return { probe: { path, status: null, error }, body: null };
   }
 }
 
+async function probeOpenCodeServerDialect(read: ReadOpenCodeHealth, releasedFirst: boolean): Promise<Readonly<{
+  dialect: OpenCodeServerDialect | null;
+  probe: OpenCodeHealthProbe['probe'];
+  outage?: Error | null;
+  error?: unknown;
+}>> {
+  const readInfo = async () => {
+    const info = await probeOpenCodeHealth(read, OPEN_CODE_V2_INFO_PATH);
+    return { ...info, dialect: readsOpenCodeV2ServerInfo(info.body) ? 'v2' as const : null };
+  };
+
+  const released = releasedFirst ? await readInfo() : null;
+  if (released?.dialect) return { dialect: released.dialect, probe: released.probe };
+
+  const legacy = await probeOpenCodeHealth(read, OPEN_CODE_V1_HEALTH_PATH);
+  if (readsOpenCodeHealthyMarker(legacy.body)) return { dialect: 'v1', probe: legacy.probe };
+
+  const legacyAbsent = isOpenCodeRouteAbsent(legacy.probe.status);
+  if (released && !legacyAbsent) {
+    const error = released.probe.error ?? legacy.probe.error;
+    // Neither generation answered HTTP. Keep actual HTTP refusals on their own path.
+    const unavailable = isOpenCodeHealthRequestUnavailable(released.probe)
+      && isOpenCodeHealthRequestUnavailable(legacy.probe);
+    return {
+      dialect: null,
+      probe: legacy.probe,
+      outage: unavailable ? createOpenCodeServerOutage(error) : null,
+      error,
+    };
+  }
+
+  const preview = await probeOpenCodeHealth(read, OPEN_CODE_V2_HEALTH_PATH);
+  if (legacyAbsent && readsOpenCodeHealthyMarker(preview.body)) return { dialect: 'v2', probe: preview.probe };
+
+  if (!releasedFirst && isOpenCodeRouteAbsent(preview.probe.status)) {
+    const info = await readInfo();
+    if (info.dialect) return { dialect: info.dialect, probe: info.probe };
+  }
+
+  return {
+    dialect: null,
+    probe: preview.probe,
+    // A V1 server serves HTML for unknown routes, so only an absent legacy route makes this an outage.
+    outage: legacyAbsent ? readOpenCodePreviewOutage(preview.probe) : null,
+    error: released?.probe.error ?? legacy.probe.error ?? preview.probe.error,
+  };
+}
+
+function readOpenCodePreviewOutage(probe: OpenCodeHealthProbe['probe']): Error | null {
+  if (probe.status === null) return null;
+  if (probe.status < 500 && probe.error === undefined) return null;
+  return createOpenCodeServerOutage(probe.error ?? new Error(`OpenCode preview health returned HTTP ${probe.status}`));
+}
+
+function isOpenCodeHealthRequestUnavailable(probe: OpenCodeHealthProbe['probe']): boolean {
+  const { status, error } = probe;
+  return status === null && isPluginError(error)
+    && error.code === 'plugin_managed_service_unavailable'
+    && error.data.failureCause?.phase === 'managed_service.request';
+}
+
+function createOpenCodeServerOutage(cause: unknown): PluginError {
+  return new PluginError({
+    code: 'opencode_managed_server_unhealthy',
+    message: 'OpenCode managed endpoint did not identify a healthy server dialect',
+    retryable: true,
+  }, { cause });
+}
+
+/** External reads require a shaped answer before choosing session routes. */
+export async function requireOpenCodeServerDialect(read: ReadOpenCodeHealth): Promise<OpenCodeServerDialect> {
+  const result = await probeOpenCodeServerDialect(read, true);
+  if (result.dialect) return result.dialect;
+  throw result.outage
+    ?? result.error ?? new Error('OpenCode managed endpoint did not identify a healthy server dialect');
+}
+
 /**
  * Decide which dialect this session speaks to its OpenCode server.
  *
- * Explicit Stable and V2 selections are authoritative: readiness already used
- * the matching health route, and re-probing a dual-surface server would undo the
- * user's selection. Auto attach retains the official legacy-first probe order.
+ * Explicit Stable and V2 selections are authoritative on attached servers.
+ * Their first session request can report a server password refusal directly.
+ * Auto attach retains the official legacy-first probe order.
  *
  * An auto session is answered by probing in the official
  * discriminator's order (`packages/app/src/utils/server-protocol.ts`, pinned at
@@ -323,7 +403,9 @@ async function probeOpenCodeHealth(
  *    explicitly reports that the legacy route is absent. V1 can return the
  *    same preview marker after a failed legacy probe. When `/api/health` is
  *    absent, a shaped `/api/info` answer means released V2;
- * 3. anything else is V1.
+ * 3. when the legacy route is absent, an HTTP 5xx or malformed successful
+ *    preview response is an outage.
+ *    Without a decisive response or a preview outage, retain V1.
  *
  * No `pid` is required, because no pinned server emits one (see
  * `OPEN_CODE_V2_HEALTH_PATH`). Requiring it made step 2 unreachable and left
@@ -342,22 +424,14 @@ export async function detectOpenCodeServerDialect(params: Readonly<{
   if (params.requested !== 'auto') {
     return { dialect: params.requested, requested: params.requested, probe: null };
   }
-  const legacy = await probeOpenCodeHealth(params.fetch, OPEN_CODE_V1_HEALTH_PATH);
-  if (readsOpenCodeHealthyMarker(legacy.body)) {
-    return { dialect: 'v1', requested: params.requested, probe: legacy.probe };
-  }
-  const current = await probeOpenCodeHealth(params.fetch, OPEN_CODE_V2_HEALTH_PATH);
-  if (isOpenCodeRouteAbsent(current.probe.status)) {
-    const info = await probeOpenCodeHealth(params.fetch, OPEN_CODE_V2_INFO_PATH);
-    if (readsOpenCodeV2ServerInfo(info.body)) {
-      return { dialect: 'v2', requested: params.requested, probe: info.probe };
-    }
-  }
-  return {
-    dialect: isOpenCodeRouteAbsent(legacy.probe.status) && readsOpenCodeHealthyMarker(current.body) ? 'v2' : 'v1',
-    requested: params.requested,
-    probe: current.probe,
-  };
+  const result = await probeOpenCodeServerDialect((path) => params.fetch({
+    url: path,
+    method: 'GET',
+    headers: { 'content-type': 'application/json' },
+    timeoutMs: OPEN_CODE_DIALECT_PROBE_TIMEOUT_MS,
+  }), false);
+  if (result.outage) throw result.outage;
+  return { dialect: result.dialect ?? 'v1', requested: params.requested, probe: result.probe };
 }
 
 /**
@@ -374,6 +448,7 @@ export async function detectOpenCodeServerDialect(params: Readonly<{
 export function normalizeOpenCodeV2InstanceEvent(
   rawEvent: unknown,
   directory: string | null,
+  onFormProjection?: (projection: OpenCodeV2FormProjection) => void,
 ): OpenCodeGlobalEvent | null {
   const record = asRecord(rawEvent);
   const type = normalizeString(record?.type);
@@ -384,9 +459,10 @@ export function normalizeOpenCodeV2InstanceEvent(
   // An event without a location (the `server.connected` boundary, and any
   // instance-wide notice) stays addressed to every subscriber, exactly as the
   // V1 directory-scoped stream delivered it.
-  const eventDirectory = normalizeString(asRecord(record?.location)?.directory);
+  const eventDirectory = readWorkspacePathSpellingV1(asRecord(record?.location)?.directory);
   if (directory && eventDirectory && eventDirectory !== directory) return null;
 
   const normalized = normalizeOpenCodeV2Event(type, record?.data);
+  if (normalized.formProjection) onFormProjection?.(normalized.formProjection);
   return { type: normalized.type, properties: normalized.properties };
 }

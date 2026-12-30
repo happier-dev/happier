@@ -3,7 +3,7 @@ import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@h
 
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { DesignSystemV1Schema } from '../artifacts/designSystemV1.js';
-import { collectDesignLayerSubtree, DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { collectDesignLayerSubtree, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { describeDesignUpdateChanges } from './designUpdateChanges.js';
 
 describe('Store update changes', () => {
@@ -90,6 +90,26 @@ describe('Store update changes', () => {
             expect.objectContaining({ id: `frame:home/removed/${price}`, kind: 'removed', editedToo: false }),
             expect.objectContaining({ title: 'Details', kind: 'removed', editedToo: false }),
         ]));
+    });
+
+    it('flags a saved layer deletion when the upstream update adds a style to that layer', () => {
+        const layerTree = importDesignHtml('<section><aside>Banner</aside><p>Body</p></section>');
+        const bannerId = Object.entries(layerTree.nodes).find(([, layer]) => layer.kind === 'element' && layer.tag === 'aside')![0];
+        const base = DesignWorkV1Schema.parse({
+            v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['home'],
+            nodes: { home: { kind: 'frame', title: 'Home', children: [] } },
+            frames: { home: { frameId: 'home', frameRevision: 1, layerTree, stylesheet: '', styles: {} } },
+            viewports: [], themeModes: [], assets: [],
+        });
+        const saved = editDesignWorkLayers(base, 'home', [{ op: 'delete', nodeId: bannerId }], 2).work;
+        const upstream = editDesignWorkLayers(base, 'home', [{ op: 'set_styles', nodeId: bannerId, styles: { color: 'red' } }], 2).work;
+        const change = { id: `frame:home/changed/${bannerId}`, kind: 'changed' };
+        expect(describeDesignUpdateChanges({ base, saved: base, upstream })).toContainEqual(
+            expect.objectContaining({ ...change, editedToo: false }),
+        );
+        expect(describeDesignUpdateChanges({ base, saved, upstream })).toContainEqual(
+            expect.objectContaining({ ...change, editedToo: true }),
+        );
     });
 
     it('projects System library order and local block changes lost by a removal', () => {

@@ -123,4 +123,15 @@ describe('buildHappierCliInstallAndRunPowershellCommand', () => {
             '& ([ScriptBlock]::Create((irm https://happier.dev/install.ps1))) -Channel preview -Run setup --relay-url https://relay.example.test --skip-providers --yes',
         );
     });
+
+    it('gives the prompt its own sign-in method back, also when the download fails', () => {
+        // Assigning `$null` to an `$env:` variable removes it, so a method that was absent is absent again.
+        expect(buildHappierCliInstallAndRunPowershellCommand(
+            { appVariant: 'production' }, { action: 'setup', args: ['--yes'], signInMethod: 'web' },
+        )).toBe(
+            '$happierAuthMethod=$env:HAPPIER_AUTH_METHOD; '
+            + "try { $env:HAPPIER_AUTH_METHOD='web'; & ([ScriptBlock]::Create((irm https://happier.dev/install.ps1))) -Run setup --yes } "
+            + 'finally { $env:HAPPIER_AUTH_METHOD=$happierAuthMethod }',
+        );
+    });
 });

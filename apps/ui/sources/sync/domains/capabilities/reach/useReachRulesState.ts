@@ -124,6 +124,7 @@ export function createReachRulesController(source: ReachRulesSource, execute: Ex
         : Promise.resolve<ReachRulesWriteResult>({ ok: false, message: 'nothing_to_undo' });
     return { change, undoLast, getSnapshot: () => snapshot, getUndoChange: () => state.undo,
         subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
+        isActive: () => state.active,
         activate() { state.active = true; },
         retire() { state.active = false; if (state.pending.length) state.publishOptimistic?.(null); },
         updateSource(next: ReachRulesSource, nextExecute = latestExecute) {
@@ -143,11 +144,12 @@ export function useReachRulesState(source: ReachRulesSource, execute: ExecuteRea
     publishOptimistic?: (rules: ReachRulesV1 | null) => void) {
     const controller = React.useMemo(() => createReachRulesController(source, execute, publishOptimistic), [source.key]);
     React.useLayoutEffect(() => { controller.updateSource(source, execute); });
-    React.useEffect(() => {
+    React.useLayoutEffect(() => {
         controller.activate();
         return () => controller.retire();
     }, [controller]);
     const snapshot = React.useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
     return { rules: source.valueAvailable ? snapshot.rules : source.rules, revision: snapshot.revision,
-        status: source.status, valueAvailable: source.valueAvailable, change: controller.change, undoLast: controller.undoLast };
+        status: source.status, valueAvailable: source.valueAvailable, isActive: controller.isActive,
+        change: controller.change, undoLast: controller.undoLast };
 }

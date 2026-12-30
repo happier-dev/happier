@@ -15,6 +15,9 @@ export type RelayRuntimeStatusData = Readonly<{
         | Readonly<{ kind: 'generic' }>
         | null;
     anonymousSignupEnabled: boolean | null;
+    personalHomeBootstrap?: 'install-with-signup';
+    /** Null when no update is unfinished; `previous` is null when it can only be finished. */
+    unfinishedUpdate: Readonly<{ previous: Readonly<{ version: string; dataFrom: string }> | null }> | null;
     service: Readonly<{
         active: boolean | null;
         enabled: boolean | null;
@@ -45,6 +48,16 @@ function readLoopbackHttpOrigin(value: unknown): string | null {
     } catch {
         return null;
     }
+}
+
+function readUnfinishedUpdate(value: unknown): RelayRuntimeStatusData['unfinishedUpdate'] {
+    if (!value || typeof value !== 'object') return null;
+    const previous = (value as Record<string, unknown>).previous as Record<string, unknown> | null | undefined;
+    return {
+        previous: typeof previous?.version === 'string' && typeof previous.dataFrom === 'string'
+            ? { version: previous.version, dataFrom: previous.dataFrom }
+            : null,
+    };
 }
 
 /** Canonical strict decoder for relay-runtime task results consumed by every host. */
@@ -109,6 +122,8 @@ export function readRelayRuntimeStatusData(
         anonymousSignupEnabled: typeof data?.anonymousSignupEnabled === 'boolean'
             ? data.anonymousSignupEnabled
             : null,
+        ...(data?.personalHomeBootstrap === 'install-with-signup' ? { personalHomeBootstrap: data.personalHomeBootstrap } : {}),
+        unfinishedUpdate: readUnfinishedUpdate(data?.unfinishedUpdate),
         service: {
             active: typeof serviceRecord.active === 'boolean' ? serviceRecord.active : null,
             enabled: typeof serviceRecord.enabled === 'boolean' ? serviceRecord.enabled : null,

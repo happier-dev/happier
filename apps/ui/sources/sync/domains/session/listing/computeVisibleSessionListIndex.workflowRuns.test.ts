@@ -299,7 +299,35 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
         const band = rows.slice(headerIndex + 1, nextHeader < 0 ? undefined : nextHeader);
         expect(band.map(row => row.type === 'workflow_run' ? `run:${row.runId}` : row.type === 'session' ? `session:${row.sessionId}` : 'h'))
             .toEqual(['run:manual', 'session:step']);
+        const folded = filterCollapsedSessionListItems(band, {});
+        expect(folded).toEqual([
+            expect.objectContaining({ type: 'workflow_run', runId: 'manual', reportsCollapsed: true, reportsCount: 1 }),
+        ]);
+        expect(folded[0]).not.toMatchObject({ reportsNeedYou: expect.any(Number) });
         expect(rows[headerIndex]).toMatchObject({ eligibleCount: band.length });
+    });
+
+    it.each(['user_action_required', 'permission_required'] as const)('carries a folded step request on its Run (%s)', reason => {
+        const viewer = createSessionViewerFixture({ attention: {
+            needsAttention: true, reasons: [reason], primary: reason, presentation: 'full',
+        } });
+        const rows = computeVisibleSessionListIndex({
+            source: [source[0], source[2]], hideInactiveSessions: false, pinnedSessionKeysV1: [], sessionListGroupOrderV1: {},
+            nowMs: 100,
+            resolveSessionRow: (serverId, sessionId) => ({
+                ...resolveSessionRow(serverId, sessionId), viewer,
+                hasPendingUserActionRequests: reason === 'user_action_required',
+                hasPendingPermissionRequests: reason === 'permission_required',
+                pendingRequestObservedAt: 100,
+                currentRequestRef: { kind: reason === 'permission_required' ? 'permission' : 'question', requestId: 'request', turnId: 'turn' },
+            }),
+            sessionListAttentionPlacementV1: 'inPlace', attentionPlacement: { mode: 'global' },
+            presentation: { enabled: false, presentation: 'grouped' },
+            workflowRuns: [{ serverId: 'home', summary: { ...summary('manual', 'user'), state: 'running' } }],
+        })!;
+        expect(filterCollapsedSessionListItems(rows, {}).filter(row => row.type !== 'header')).toEqual([
+            expect.objectContaining({ type: 'workflow_run', runId: 'manual', reportsCollapsed: true, reportsNeedYou: 1 }),
+        ]);
     });
 
     it('keeps existing project order and appends new Run groups in first-seen order', () => {
@@ -688,6 +716,8 @@ describe('computeVisibleSessionListIndex workflow Runs', () => {
     it('keeps nested step Sessions in Runs-only and includes all starters when the selection is empty', () => {
         const rows = compute(['runs']).filter((item) => item.type !== 'header');
         expect(rows.map((item) => item.type === 'session' ? item.sessionId : item.runId)).toEqual(['manual', 'step', 'needs-you']);
+        expect(filterCollapsedSessionListItems(rows, {}).map(item => item.type === 'workflow_run' ? item.runId : null))
+            .toEqual(['manual', 'needs-you']);
         const unfiltered = compute(['runs'], []).filter((item) => item.type !== 'header');
         expect(unfiltered.map((item) => item.type === 'session' ? item.sessionId : item.runId))
             .toEqual(['manual', 'step', 'quiet-trigger', 'needs-you']);

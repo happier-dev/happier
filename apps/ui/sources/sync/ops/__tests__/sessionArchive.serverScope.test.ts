@@ -32,6 +32,22 @@ describe('sessionArchiveWithServerScope', () => {
     ]);
   });
 
+  it('presents the permission refusal from the Home for Archive and Unarchive', async () => {
+    realArchiveBoundary.resetRequests();
+    const owner = await realArchiveBoundary.addHome('https://denied-archive.example', 'denied-archive');
+    const { sessionArchiveWithServerScope, sessionUnarchiveWithServerScope } = await import('../sessions');
+    const { t } = await import('@/text');
+    realArchiveBoundary.setHttpResponder(async input => /^\/v2\/sessions\/denied\/(archive|unarchive)$/u.test(new URL(String(input)).pathname)
+      ? Response.json({ error: 'Forbidden' }, { status: 403 }) : null);
+    for (const mutate of [sessionArchiveWithServerScope, sessionUnarchiveWithServerScope]) {
+      await expect.soft(mutate('denied', { serverId: owner.id })).resolves.toEqual({
+        success: false,
+        code: 'access_denied',
+        message: t('errors.permissionDenied'),
+      });
+    }
+  });
+
   it('surfaces a session-active conflict immediately without repeating the archive', async () => {
     realArchiveBoundary.resetRequests();
     const owner = await realArchiveBoundary.addHome('https://conflict-archive.example', 'conflict-archive');

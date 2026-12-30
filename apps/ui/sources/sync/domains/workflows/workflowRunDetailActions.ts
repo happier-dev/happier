@@ -1,7 +1,9 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WorkflowInvocationCompleteReviewRequestV1Schema, WorkflowInvocationCompleteReviewResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListRequestV1Schema, WorkflowInvocationListResultV1Schema, WorkflowInvocationPublishDraftRequestV1Schema, WorkflowInvocationPublishDraftResultV1Schema, WorkflowInvocationRetryResultV1Schema, WorkflowRunControlResultV1Schema, WorkflowRunDeleteResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunGetRequestV1Schema, type WorkflowInvocationCompleteReviewRequestV1, type WorkflowInvocationCompleteReviewResultV1, type WorkflowInvocationGetResultV1, type WorkflowInvocationListResultV1, type WorkflowInvocationPublishDraftRequestV1, type WorkflowInvocationPublishDraftResultV1, type WorkflowInvocationRetryResultV1, type WorkflowRunControlResultV1, type WorkflowRunDeleteResultV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
-import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
-import type { WorkflowInvocationLifecycleV1, WorkflowInvocationRetryInputV1, WorkflowResumeInputV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WORKFLOW_RUN_EDIT_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { WorkflowRunEditRequestV1Schema, WorkflowRunEditResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { workflowRunPresentedFailureAt, type WorkflowInvocationLifecycleV1, type WorkflowInvocationRetryInputV1, type WorkflowResumeInputV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 import { callWorkflowAction, type WorkflowActionExecute } from './callWorkflowAction';
 
@@ -22,6 +24,9 @@ import { WorkflowRunReadStateSetRequestV1Schema, WorkflowRunReadStateSetResultV1
  * parsed through the canonical result schemas, so a partially migrated server
  * fails closed instead of seeding the store with a guessed row.
  */
+
+const readWorkflowInvocationListResult = answerReader(WorkflowInvocationListResultV1Schema);
+const readWorkflowInvocationGetResult = answerReader(WorkflowInvocationGetResultV1Schema);
 
 type ActionExecute = WorkflowActionExecute;
 type WorkflowRunActionContext = Omit<ActionExecutorContext, 'surface' | 'signal'>;
@@ -57,7 +62,11 @@ export interface WorkflowRunDetailActions {
      * the authorized client's own Account-content step, never the server's.
      */
     readonly getInvocation: (input: Readonly<{ runId: string; invocationId: string }>, signal?: AbortSignal, context?: WorkflowRunActionContext) => Promise<WorkflowInvocationGetResultV1>;
+    readonly editRunCapacity: (input: ReturnType<typeof WorkflowRunEditRequestV1Schema.parse>, signal?: AbortSignal)
+        => Promise<ReturnType<typeof WorkflowRunEditResultV1Schema.parse>>;
     readonly pauseRun: (input: RevisionInput, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
+    /** Pauses what runs now: a Run that only moved on since it was read is asked once more. */
+    readonly pauseCurrentRun: (input: RevisionInput, isCurrent: () => boolean) => Promise<WorkflowRunControlResultV1>;
     readonly resumeRun: (input: WorkflowResumeInputV1, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
     readonly restoreWorkspace: (input: WorkflowResumeInputV1, machineId: string, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
     readonly cancelRun: (input: RevisionInput, signal?: AbortSignal) => Promise<WorkflowRunControlResultV1>;
@@ -66,6 +75,13 @@ export interface WorkflowRunDetailActions {
     readonly completeReview: (input: WorkflowInvocationCompleteReviewRequestV1, signal?: AbortSignal) => Promise<WorkflowInvocationCompleteReviewResultV1>;
     readonly publishDraft: (input: WorkflowInvocationPublishDraftRequestV1, signal?: AbortSignal) => Promise<WorkflowInvocationPublishDraftResultV1>;
     readonly deleteRun: (input: RevisionInput, signal?: AbortSignal, onTransportIssued?: () => void) => Promise<WorkflowRunDeleteResultV1>;
+}
+
+export function readWorkflowRunFailureSeenInput(summary: WorkflowRunSummaryV1 | null | undefined, accountId: string | null | undefined):
+    Parameters<WorkflowRunDetailActions['markFailureSeen']>[0] | null {
+    if (!summary?.failureUnseen || summary.ownerAccountId !== accountId) return null;
+    const failedAt = workflowRunPresentedFailureAt(summary);
+    return failedAt ? { runId: summary.id, revision: summary.revision, failedAt } : null;
 }
 
 export function createWorkflowRunDetailActions(dependencies: Readonly<{
@@ -96,14 +112,35 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
         call('workflow.run.cancel', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal);
 
     const getRun: WorkflowRunDetailActions['getRun'] = (runId, signal, options, context) =>
-        call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true }),
+        call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options, includeTriggerEventValues: true, includeDisplayMetadata: true }),
             (value) => dependencies.execute === undefined
                 ? value as WorkflowRunGetResultV1
                 : WorkflowRunGetResultV1Schema.parse(value),
             signal, context);
 
+    const pauseRun: WorkflowRunDetailActions['pauseRun'] = (input, signal) =>
+        call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal);
+
+    /** One more try at the newest revision, while the person may still edit the Run and it still offers the control. */
+    const controlCurrentRun = async (
+        control: (input: RevisionInput) => Promise<WorkflowRunControlResultV1>,
+        input: RevisionInput,
+        isCurrent: () => boolean,
+        stillOffered: (run: WorkflowRunGetResultV1['run']) => boolean = () => true,
+    ): Promise<WorkflowRunControlResultV1> => {
+        try { return await control(input); }
+        catch (error) {
+            if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !isCurrent()) throw error;
+            const latest = await getRun(input.runId, undefined, { includeUsage: false });
+            if (!isCurrent() || !latest.callerAccess.canEdit || !stillOffered(latest.run)) throw error;
+            return await control({ runId: input.runId, expectedRevision: latest.run.revision });
+        }
+    };
+
     return {
         getRun,
+        editRunCapacity: (input, signal) => call(WORKFLOW_RUN_EDIT_ACTION_ID_V1, WorkflowRunEditRequestV1Schema.parse(input),
+            value => WorkflowRunEditResultV1Schema.parse(value), signal),
         markFailureSeen: (input, signal) =>
             call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
                 value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),
@@ -129,7 +166,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                 // protocol trust boundary; parse again only for injected executors.
                 (value) => dependencies.execute === undefined
                     ? value as WorkflowInvocationListResultV1
-                    : WorkflowInvocationListResultV1Schema.parse(value),
+                    : readWorkflowInvocationListResult.parse(value),
                 signal,
             ),
 
@@ -137,11 +174,11 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
             call('workflow.run.invocations.get', input,
                 (value) => dependencies.execute === undefined
                     ? value as WorkflowInvocationGetResultV1
-                    : WorkflowInvocationGetResultV1Schema.parse(value),
+                    : readWorkflowInvocationGetResult.parse(value),
                 signal, context),
 
-        pauseRun: (input, signal) =>
-            call('workflow.run.pause', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),
+        pauseRun,
+        pauseCurrentRun: (input, isCurrent) => controlCurrentRun(pauseRun, input, isCurrent, run => run.availability.pause),
         resumeRun: (input, signal) =>
             call('workflow.run.resume', input, (value) => WorkflowRunControlResultV1Schema.parse(value), signal),
         restoreWorkspace: (input, machineId, signal) =>
@@ -153,15 +190,7 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
                 { externalActionTarget: { kind: 'machine', machineId } },
             ),
         cancelRun,
-        cancelCurrentRun: async (input, isCurrent) => {
-            try { return await cancelRun(input); }
-            catch (error) {
-                if (!(error instanceof WorkflowActionError) || error.code !== 'currentness_conflict' || !isCurrent()) throw error;
-                const latest = await getRun(input.runId, undefined, { includeUsage: false });
-                if (!isCurrent() || !latest.callerAccess.canEdit) throw error;
-                return await cancelRun({ runId: input.runId, expectedRevision: latest.run.revision });
-            }
-        },
+        cancelCurrentRun: (input, isCurrent) => controlCurrentRun(cancelRun, input, isCurrent),
         retryInvocation: (input, signal) =>
             call('workflow.run.invocations.retry', input, (value) => WorkflowInvocationRetryResultV1Schema.parse(value), signal),
         completeReview: (input, signal) =>

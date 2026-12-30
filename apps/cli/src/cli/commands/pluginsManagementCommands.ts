@@ -317,7 +317,8 @@ async function printPluginLogsResult(
   result: MachinePluginInvocationLogReadResult,
 ): Promise<void> {
   if (result.kind === 'unavailable') {
-    await printPluginLogsFailure(args, result.code, 'The selected daemon could not provide plugin logs.');
+    const message = 'The selected daemon could not provide plugin logs.';
+    await printPluginLogsFailure(args, result.code, wantsJson(args) ? message : `${message} (${result.code})`);
     return;
   }
   if (wantsJson(args)) {

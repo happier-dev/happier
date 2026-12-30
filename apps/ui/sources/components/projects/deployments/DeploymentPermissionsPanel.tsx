@@ -46,7 +46,7 @@ import { DeploymentDeployerFields } from './DeploymentDeployerFields';
 import { ENVIRONMENT_APPROVAL_AUDIENCE, environmentApprovalScopes } from './environmentAgentApproval';
 import { DeploymentPlatformAccess } from './DeploymentPlatformAccess';
 import { useDeploymentPlatformTargetTitles } from './DeploymentPlatformTargetSheet';
-import { useDeploymentAccountSetting } from './useDeploymentAccountDefaults';
+import { useScopedAccountSettingObservation } from '@/sync/ops/account/useScopedAccountSettingObservation';
 import { useDeploymentTargetLinkChoices } from './useDeploymentTargetLinkChoices';
 import { useDeploymentChangePress } from './deploymentActionOutcome';
 import { DeployOutcomeBanner } from './DeploymentEnvironmentDetail';
@@ -107,6 +107,11 @@ export const DeploymentPermissionsPanel = React.memo(
     });
     const buildsOn = buildMachineId && builderOwnerId && builderOwnerId === runtimeLink?.createdByAccountId
       ? props.machineName(buildMachineId) : null;
+    const router = useRouter();
+    const canShareController = useServerScopedMachine(environment.serverId, controllerMachineId, canManageMachine);
+    const computer = controller && runtimeLink?.targetKind === 'ownServer' ? { name: controller.name,
+      onShare: canShareController ? () => router.push(machinePageHref({ door: 'rail',
+        target: { machineId: controller.id, serverId: environment.serverId }, tab: { id: 'security', page: 'sharing' } }) as never) : null } : null;
     // Picking "Chosen people" before anyone is chosen opens the list locally; the first pick saves both.
     const [choosing, setChoosing] = React.useState(false);
     const mode: DeployerMode = choosing ? 'chosen' : environment.deployerMode;
@@ -159,6 +164,7 @@ export const DeploymentPermissionsPanel = React.memo(
             owner={environment.owner}
             editable={editing !== null}
             buildsOn={buildsOn}
+            computer={computer}
             disabled={change.running}
             onModeChange={(deployerMode) => { void chooseMode(deployerMode); }}
             onChangePrincipals={writePrincipals}
@@ -237,7 +243,7 @@ function EnvironmentApprovals(props: Readonly<{
   // A Home this device has not opened yet holds no settings here: its Account's own reader answers, and until it does
   // no row claims a choice.
   const { settings: accountSettings } = useScopedAccountSettingsValues(props.accountScope, ['actionsSettingsV1'], { requireAccepted: true });
-  const read = useDeploymentAccountSetting(accountSettings === null ? props.accountLifetime ?? null : null, 'actionsSettingsV1');
+  const read = useScopedAccountSettingObservation(accountSettings === null ? props.accountLifetime ?? null : null, 'actionsSettingsV1');
   const rawSettings = accountSettings?.actionsSettingsV1 ?? read.value;
   const settings = React.useMemo(() => normalizeActionsSettings(rawSettings), [rawSettings]);
   const known = rawSettings !== null;
@@ -246,6 +252,7 @@ function EnvironmentApprovals(props: Readonly<{
   const prefix = 'project-deployments.environment.permissions.approvals';
   const rows = React.useMemo(() => ENVIRONMENT_APPROVAL_ACTION_IDS.map((actionId) => {
     const state = resolveActionSettingsTargetControlState({ settings, scope, approvalScope, actionId, targetId: AUDIENCE });
+    const approvalWaivable = state.kind === 'approval' && state.approvalWaivable;
     const value: ActionScopedApprovalMode = state.kind === 'approval' && (state.value === 'ask_first' || state.value === 'allowed')
       ? state.value : 'default';
     return {
@@ -253,7 +260,8 @@ function EnvironmentApprovals(props: Readonly<{
       label: approvalLabel(actionId),
       value,
       // An Action that always asks (irreversible) has no choice to offer here.
-      fixed: !admitted || state.kind === 'approval' && !state.approvalWaivable,
+      fixed: !admitted || state.kind === 'approval' && !approvalWaivable,
+      approvalWaivable,
       notice: state.kind === 'approval' && value === 'allowed' ? state.approvalLooseningNotice : undefined,
     };
   }), [scope, settings, approvalScope, admitted]);
@@ -284,6 +292,7 @@ function EnvironmentApprovals(props: Readonly<{
           subtitle={row.label.hint}
           value={row.fixed ? 'ask_first' : row.value}
           disabled={row.fixed}
+          approvalWaivable={row.approvalWaivable}
           onChange={(mode) => { void executeActionPolicyWrite(execute, { actionId: row.actionId, audience: AUDIENCE, scope, mode }); }}
         />
       ))}

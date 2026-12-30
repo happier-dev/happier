@@ -47,7 +47,7 @@ function EnabledVoiceBriefButton({ block }: Readonly<{ block?: boolean }>) {
     const setup = voice.primaryAction === 'setup' && voice.primaryActionLabel
         ? { label: voice.primaryActionLabel, onPress: openSetup }
         : voice.primaryAction === 'recover' && voice.primaryActionLabel
-            ? { label: voice.live ? voice.primaryActionLabel : t('voicePresence.setUp'), onPress: () => { void voice.onPrimaryAction(); } }
+            ? { label: voice.live || voice.runningElsewhere ? voice.primaryActionLabel : t('voicePresence.setUp'), onPress: () => { void voice.onPrimaryAction(); } }
         : undefined;
     return <VoiceBriefButtonView onOpen={request} block={block} disabled={!setup && !ready} setup={setup} />;
 }

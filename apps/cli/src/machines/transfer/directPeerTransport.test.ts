@@ -285,6 +285,31 @@ describe('direct peer machine transfer', () => {
     }
   });
 
+  it('checks the authenticated endpoint of an early carrier when opening its prepared export', async () => {
+    const lifecycle = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
+    try {
+      const { grantId, ...actor } = carrierAdmission;
+      const expectedRemoteEndpointId = 'a'.repeat(64);
+      const signal = new AbortController().signal;
+      const prepare = (endpointId: string) => lifecycle.resolveFiniteTransferApplicationTarget(grantId, signal, actor, endpointId);
+      const targets = await Promise.all(['b'.repeat(64), expectedRemoteEndpointId, 'b'.repeat(64), expectedRemoteEndpointId]
+        .map(prepare));
+      const payloadSource = createBufferTransferPayloadSource(Buffer.from('prepared export'));
+      const published = await lifecycle.publishTransferWhenReady({
+        transferId: 'bundle', payloadSource, finiteCarrierGrantId: grantId, expectedRemoteEndpointId,
+        onDemandScope: { allowTransferId: id => id === 'seed-file', resolvePayloadSourceOnOpen: async () => payloadSource },
+      });
+      const { recipientPublicKeyBase64: recipient } = await createFiniteTransferRecipient();
+      const transfers = ['bundle', 'bundle', 'seed-file', 'seed-file'];
+      const responses = await Promise.all(targets.map((target, index) => requestAdmittedDirectPeer(target, {
+        path: buildDirectPeerOpenUrl(transfers[index]!), token: published.transferToken, recipient,
+      })));
+      expect(responses.map(response => response.statusCode)).toEqual([401, 200, 401, 200]);
+    } finally {
+      await lifecycle.stop();
+    }
+  });
+
   it.each(['default', 'explicit-zero'] as const)('keeps two daemon publications independently reachable with %s port allocation', async mode => {
     // Exercise real OS listeners and the daemon's config → lifecycle → advertised endpoint path.
     if (mode === 'explicit-zero') process.env.HAPPIER_MACHINE_TRANSFER_DIRECT_PEER_BIND_PORT = '0';

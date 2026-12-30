@@ -54,7 +54,7 @@ function getAsOfDateTimeFormatter(
   }
   let formatter: Intl.DateTimeFormat | null;
   try {
-    formatter = new DateTimeFormatCtor(locale === undefined ? [] : [locale], options);
+    formatter = new DateTimeFormatCtor(locale === undefined ? [] : [locale], { ...options, timeZone: 'UTC' });
   } catch {
     formatter = null;
   }
@@ -69,9 +69,11 @@ function getAsOfDateTimeFormatter(
 export function formatHappierAsOfTime(at: number, now: number = Date.now(), locale?: string): string {
   const read = new Date(at);
   const today = new Date(now);
+  // Project the current local clock into UTC so cached formatters never capture the host time zone.
+  const localClock = read.getTime() - read.getTimezoneOffset() * 60_000;
   const timeFormatter = getAsOfDateTimeFormatter(asOfTimeFormatters, locale, HAPPIER_CLOCK_TIME_FORMAT);
   const time = timeFormatter
-    ? timeFormatter.format(read)
+    ? timeFormatter.format(localClock)
     : read.toLocaleTimeString(locale === undefined ? [] : [locale], HAPPIER_CLOCK_TIME_FORMAT);
   const sameDay = read.getFullYear() === today.getFullYear()
     && read.getMonth() === today.getMonth()
@@ -80,7 +82,7 @@ export function formatHappierAsOfTime(at: number, now: number = Date.now(), loca
   const dateFormat = read.getFullYear() === today.getFullYear() ? AS_OF_DAY_MONTH_FORMAT : AS_OF_DAY_MONTH_YEAR_FORMAT;
   const dateFormatter = getAsOfDateTimeFormatter(asOfDateFormatters, locale, dateFormat);
   const date = dateFormatter
-    ? dateFormatter.format(read)
+    ? dateFormatter.format(localClock)
     : read.toLocaleDateString(locale === undefined ? [] : [locale], dateFormat);
   return `${date}, ${time}`;
 }

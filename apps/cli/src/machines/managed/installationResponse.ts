@@ -1,5 +1,5 @@
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
-import { callSocketRpc } from '@happier-dev/sync-client';
+import { callSocketRpc } from '@happier-dev/sync-client/rpc/callSocketRpc';
 import { approveManagedMachineEnrollment, respondToManagedInstallation } from '@happier-dev/protocol/machines/managed/installationResponse';
 import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedInstallationPromptSnapshot } from '@happier-dev/protocol/machines/managed/installationPrompt';

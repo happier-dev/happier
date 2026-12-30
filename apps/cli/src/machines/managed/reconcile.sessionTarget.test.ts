@@ -1,4 +1,4 @@
-import { installationRecipientFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationRecipientAnswerFixture, installationRecipientFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { logger } from '@/ui/logger';
 import * as persistence from '@/persistence';
 import { encodeStoredCredentials } from '@/persistence';
@@ -8,7 +8,7 @@ import { MANAGED_EXEC_ACTION_ID_V1 } from '@happier-dev/protocol/machines/manage
 import axios from '@/api/client/credentialAxios';
 import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedMachinePresetContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { digestManagedControllerPresetContentV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { digestManagedControllerPresetContentV1, ManagedControllerSubmitInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { MachineProvisionerNativeExecResultV1 } from '@happier-dev/plugin-sdk/machine-provisioners';
@@ -74,10 +74,6 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { configuration } from '@/configuration';
 import { AccountProfileSchema } from '@happier-dev/protocol';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
-import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
-import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
-import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import type { ActionExecutorContext, JsonValue } from '@happier-dev/protocol';
 import { ManagedMachineControllerError } from './controllerErrors';
@@ -200,8 +196,7 @@ exit 91
 
 describe('Session-target authority for managed provider channel roles', () => {
     it.each(['manager', 'member', 'same-cli', 'default', 'configuration-changed', 'codec-only',
-        'latest-configuration-changed', 'optin-removed', 'deferred-approval', 'latest-already-rebuilt',
-        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale',
+        'cloud-same-cli', 'cloud-new-cli', 'cloud-stale', 'update-overlap', 'startup-rebuild',
         'lima-first-use', 'lima-ready', 'lima-missing-base', 'lima-stale', 'lima-off', 'lima-failed', 'lima-shutdown',
         'lima-no-manage', 'lima-revision-drift', 'lume-missing-base', 'lume-ambiguous-clone', 'declared-background'] as const)(
       'selects prepared or cold launch through first acquisition (%s)', async scenario => {
@@ -210,17 +205,19 @@ describe('Session-target authority for managed provider channel roles', () => {
             const lima = scenario.startsWith('lima-');
             const lume = scenario.startsWith('lume-');
             const background = lima || scenario === 'declared-background';
-            const nativeFixtureAcquires = background || lume;
+            const overlap = scenario === 'update-overlap';
+            const startup = scenario === 'startup-rebuild';
+            const nativeFixtureAcquires = background || lume || overlap;
             const detaches = scenario === 'lima-first-use';
             const allowIdentityRead = createDeferred();
-            const schedules = background && scenario !== 'lima-ready' && scenario !== 'lima-off';
+            const schedules = startup || overlap || background && scenario !== 'lima-ready' && scenario !== 'lima-off';
             const homeRefusesPrepare = scenario === 'lima-no-manage' || scenario === 'lima-revision-drift';
             const shutdown = new AbortController();
             const prepareStarted = createDeferred();
             const releasePrepare = createDeferred();
             const prepareFinished = createDeferred();
             let observedPrepareAbort = false;
-            const warn = background ? vi.spyOn(logger, 'warnLocalFile') : undefined;
+            const warn = schedules ? vi.spyOn(logger, 'warnLocalFile') : undefined;
             if (warn) onTestFinished(() => { warn.mockRestore(); });
             onTestFinished(() => { shutdown.abort(); allowIdentityRead.resolve(); releasePrepare.resolve(); });
             const guest = { target: { os: 'linux', arch: 'x64' }, remoteHomeDir: '/opt/happier' } as const;
@@ -306,7 +303,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 await installableGuestCliPayload();
                 const localPayloadRoot = process.env.HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT!;
                 vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA', JSON.stringify({ root: localPayloadRoot, identity: 'a'.repeat(64) }));
-                const currentCli = nativeFixtureAcquires || scenario === 'same-cli' || scenario.endsWith('-image');
+                const currentCli = nativeFixtureAcquires && !overlap || scenario === 'same-cli' || scenario.endsWith('-image');
                 builtCliIdentity = `home-payload:${(currentCli ? 'a' : 'b').repeat(64)}`;
             }
             const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', tokenEpoch: 0,
@@ -323,32 +320,21 @@ describe('Session-target authority for managed provider channel roles', () => {
                 ...(!background || scenario === 'lima-ready' || scenario === 'lima-missing-base' || scenario === 'lima-stale' || scenario === 'lima-off' ? { prepared: { operationId: 'original-build', status: 'ready', artifact: retainedArtifact, cliBinaryPath: '/prepared/happier',
                     binding: createManagedMachinePresetPreparationBindingV1({ content: { launch: scenario === 'configuration-changed' || scenario === 'cloud-stale' || scenario === 'lima-stale'
                         ? { ...launch, choices: { name: 'other-configuration' } } : launch }, credentialConfigurations: [],
-                        machineId: 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
+                        machineId: startup || overlap ? machine.controller!.machineId : 'prepare-host', cliIdentity: builtCliIdentity }) } } : {}) }) };
+            const concurrentRows = new Map<string, typeof row>();
             let current = row;
             let submittedContent: typeof content | undefined;
-            let presetContent = scenario === 'latest-configuration-changed'
-                ? { ...content, v: { ...content.v, launch: { ...launch, choices: { name: 'later-configuration' } } } }
-                : scenario === 'optin-removed'
-                    ? { ...content, v: { ...content.v, preparation: { enabled: true, whenHappierUpdates: 'update-at-start' as const } } }
-                    : content;
-            let presetRevision = scenario === 'latest-configuration-changed' || scenario === 'optin-removed'
-                || scenario === 'latest-already-rebuilt' ? 2 : 1;
+            const submittedWarmStarts: unknown[] = [];
+            let presetContent = content;
+            let presetRevision = 1;
             let prepareCalls = 0;
             const prepareAdmissions: number[] = [];
+            const preparedPresetIds: string[] = [];
             let presetReads = 0;
-            let approvalReads = 0;
-            let recordedApproval: ReturnType<typeof StoredApprovalRequestSchema.parse> | undefined;
-            const progress: unknown[] = [];
-            if (scenario === 'latest-already-rebuilt') {
-                retainedArtifact = artifact('new-image');
-                const prepared = content.v.prepared;
-                if (!prepared) throw new Error('Expected the prepared artifact fixture');
-                presetContent = { ...content, v: { ...content.v, prepared: { ...prepared,
-                    artifact: retainedArtifact, binding: createManagedMachinePresetPreparationBindingV1({ content: { launch },
-                        credentialConfigurations: [], machineId: 'prepare-host', cliIdentity: `home-payload:${'a'.repeat(64)}` }) } } };
-            }
             const operations = createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
-                resolveAccountId: async () => 'owner', generateOperationId: () => 'new-image-operation' });
+                resolveAccountId: async () => 'owner', generateOperationId: () => startup ? `startup-image-${prepareCalls}` : 'new-image-operation' });
+            const installationKeys = nacl.sign.keyPair();
+            const installationId = machine.controller!.installationId;
             const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
                 const path = new URL(String(url)).pathname;
                 if (path.endsWith('/presets/get')) { presetReads++; return { status: 200, data: { kind: 'found', preset: {
@@ -364,10 +350,13 @@ describe('Session-target authority for managed provider channel roles', () => {
                     const { expectedRevision } = envelope.input as { expectedRevision: number };
                     prepareAdmissions.push(expectedRevision);
                     if (scenario === 'lima-revision-drift') presetRevision++;
-                    if (scenario === 'member' || scenario === 'lima-no-manage' || expectedRevision !== presetRevision) {
+                    if (scenario === 'member' || scenario === 'lima-no-manage'
+                        || startup && (envelope.input as { id: string }).id === 'team-read-only'
+                        || expectedRevision !== (startup ? 1 : presetRevision)) {
                         return { status: 403, data: { error: 'credential_scope_denied' } };
                     }
-                    return { status: 200, data: { v: 1, token: 'fresh-prepare-root', binding: { accountId: 'owner', custodianAccountId: 'owner',
+                    return { status: 200, data: { v: 1, token: 'fresh-prepare-root-' + envelope.requestId,
+                        installationRecipient: installationRecipientAnswerFixture(installationKeys, installationId), binding: { accountId: 'owner', custodianAccountId: 'owner',
                         authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: homeId,
                         ...machine.controller, actionId: 'machines.presets.prepare', requestId: envelope.requestId,
                         target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
@@ -376,6 +365,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                 if (path === '/v1/actions/machines.presets.prepare') {
                     prepareCalls++;
                     const request = body as { envelope: { requestId: string; input: unknown }; executionAuthorization?: unknown };
+                    preparedPresetIds.push((request.envelope.input as { id: string }).id);
                     const build = async (operation: Pick<ActionExecutorContext, 'operationAcceptance' | 'operationOwnerUpdate'>) => {
                         const accepted = { status: 'accepted' as const, operationId: operation.operationAcceptance!.operationId,
                             machineId: machine.controller!.machineId };
@@ -405,7 +395,7 @@ describe('Session-target authority for managed provider channel roles', () => {
                     };
                     const result = await operations.observeExecution({ actionId: 'machines.presets.prepare', input: request.envelope.input,
                         actionRequestId: request.envelope.requestId, execute: async operation => {
-                            if (!lima) return await build(operation);
+                            if (!lima && !startup && !overlap) return await build(operation);
                             const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(request.executionAuthorization);
                             const executor = createActionExecutor({
                                 actionAutomations: createActionAutomationPortV1({ accountId: authorization.binding.accountId,
@@ -423,23 +413,23 @@ describe('Session-target authority for managed provider channel roles', () => {
                                 actionsSettings: normalizeActionsSettingsV1({ v: 1 }),
                             });
                         } });
-                    if (scenario === 'deferred-approval') {
-                        // Home's recorded Artifact is the persistence boundary. The real observer
-                        // consumes the exact child origin and its recorded ordinary execution.
-                        recordedApproval = StoredApprovalRequestSchema.parse({ v: 2, status: 'executed', createdAtMs: 1, updatedAtMs: 2,
-                            decision: { kind: 'approve', decidedAtMs: 2 },
-                            createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId: 'machines.presets.prepare',
-                            actionArgs: request.envelope.input, summary: 'Build a prepared image; charges may apply.',
-                            approval: { flow: 'deferred', result: 'required' },
-                            executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
-                                serverId: configuration.activeServerId, serverIdentityId: homeId, accountId: 'owner',
-                                machineId: machine.controller!.machineId, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId },
-                            execution: { executedAtMs: 2, ok: true, result: result.ok ? result.result : null } });
-                        return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId,
-                            execution: { ok: true, result: { kind: 'approval_request_created', artifactId: 'prepare-approval',
-                                actionId: 'machines.presets.prepare' } } } };
-                    }
                     return { status: 200, data: { v: 1, actionId: 'machines.presets.prepare', requestId: request.envelope.requestId, execution: result } };
+                }
+                if (overlap && typeof body === 'object' && body !== null && 'managedId' in body) {
+                    const id = String(body.managedId);
+                    const started = concurrentRows.get(id);
+                    if (started) {
+                        if (path.endsWith('/submit')) {
+                            const { presetContent: submittedPreset } = ManagedControllerSubmitInputV1Schema.parse(body);
+                            if (submittedPreset?.t !== 'plain') throw new Error('Expected plain preset content in the warm Start submission');
+                            submittedWarmStarts.push(ManagedMachinePresetContentV1Schema.parse(submittedPreset.v).preparationExecution);
+                            const submitted = { ...started, allocation: 'may-exist' as const };
+                            concurrentRows.set(id, submitted);
+                            return { status: 200, data: { submitted: true, machine: submitted } };
+                        }
+                        if (path.endsWith('/report')) concurrentRows.set(id, { ...started, allocation: 'bound' });
+                        return { status: 200, data: { machine: concurrentRows.get(id) } };
+                    }
                 }
                 if (nativeFixtureAcquires && path.endsWith('/report')) {
                     const { result, presetContent: reportedContent } = body as { result: { kind: string }; presetContent: typeof content };
@@ -470,16 +460,8 @@ describe('Session-target authority for managed provider channel roles', () => {
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ settingsVersion: 0 }) };
                 if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
                 if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
-                if (path === '/v1/artifacts/prepare-approval' && recordedApproval) {
-                    approvalReads++;
-                    return { status: 200, data: { id: 'prepare-approval', ownerAccountId: 'owner', access: 'owner',
-                        encryptionMode: 'plain', publicAudience: 'none',
-                        header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(recordedApproval)),
-                        body: encodePlainArtifactStoredContent({ body: JSON.stringify(recordedApproval) }),
-                        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 } };
-                }
                 const publication = { id: machine.controller!.machineId, kind: 'persistent', active: true, revokedAt: null,
-                    replacedByMachineId: null, installationId: machine.controller!.installationId, installationPublicKey: Buffer.from(nacl.sign.keyPair().publicKey).toString('base64'),
+                    replacedByMachineId: null, installationId, ...machineRowKeysFixture(installationKeys, installationId),
                     storageMode: 'plain', access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
                 return { status: 200, data: path === '/v1/machines' ? [publication] : { machine: publication } };
             });
@@ -501,13 +483,12 @@ describe('Session-target authority for managed provider channel roles', () => {
                 target: { kind: 'machine', machineId: machine.controller!.machineId } } });
             const base = { authorization: source, serverId: configuration.activeServerId,
                 serverIdentityId: homeId, serverHttpBaseUrl: h.input.serverUrl, isCurrent: async () => true };
-            const installationKeys = nacl.sign.keyPair();
             const parentInvocation = { surface: 'cli', authority: 'present_user', caller: { kind: 'host' },
                 sessionCreationDefaults: { context: {}, authoredChoices: {} } } as const;
             const requester = detaches ? await prepareRequesterAccountActionContext({ ...base,
                 authorization: sealExternalActionRequesterAccountContextV1({ authorization: source,
                     credentials: encodeStoredCredentials(credentials), purpose: { kind: 'external_action' }, invocation: parentInvocation,
-                    ...installationRecipientFixture(installationKeys), randomBytes: nacl.randomBytes }),
+                    ...installationRecipientFixture(installationKeys, installationId), randomBytes: nacl.randomBytes }),
                 purpose: { kind: 'external_action' }, ownCredentials: credentials, ...machine.controller!,
                 installationPrivateKey: installationKeys.secretKey, isRetainedCustodyCurrent: async () => true,
                 createExecutor: () => createActionExecutor({}),
@@ -515,15 +496,12 @@ describe('Session-target authority for managed provider channel roles', () => {
             if (!requester) throw new Error('Expected admitted starter custody');
             onTestFinished(() => requester.dispose());
             const requesterAuthorization = requester.authorization;
-            const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+            const input = { ...h.input, token, credentials, preparationShutdownSignal: shutdown.signal, externalActionMachineRequestPrivateKey: installationKeys.secretKey,
                 waitForActionOperationCompletion: operations.runner.waitForCompletion,
                 ...(detaches ? { guestCliFetch: (async (url, init) => {
                     await allowIdentityRead.promise;
                     return await fetch(url, init);
-                }) satisfies typeof fetch } : {}),
-                ...(scenario === 'deferred-approval' ? { observeRecordedApprovalExecution: createCliActionExecutorHarness({ token, credentials,
-                    sessionId: '', mode: 'plain', ctx: null, serverId: configuration.activeServerId,
-                    serverHttpBaseUrl: h.input.serverUrl }).observeRecordedApprovalExecution } : {}) };
+                }) satisfies typeof fetch } : {}) };
             const hydrator = createManagedPresetHydrator(input);
             const acquisitionCustody: { requester?: ReturnType<typeof readRequesterAccountActionContext> } = {};
             const executor = createActionExecutor({
@@ -531,31 +509,96 @@ describe('Session-target authority for managed provider channel roles', () => {
                 actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
                     seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
                 managedMachineAction: async ({ context }) => {
-                    const opened = await hydrator.open(row, { content: background ? presetContent : content, recipients: [] });
-                    const options = { requestId: 'first-use', acquisitionMode: 'resource-bound' as const, freshSession: background, context, signal: context.signal };
+                    const selectedRow = concurrentRows.get(context.actionRequestId!) ?? row;
+                    const opened = await hydrator.open(selectedRow, { content: background ? presetContent : content, recipients: [] });
+                    const options = { requestId: context.actionRequestId!, acquisitionMode: 'resource-bound' as const, freshSession: background, context, signal: context.signal };
                     if (context.operationAcceptance) {
                         acquisitionCustody.requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
                     }
                     await reconcileManagedMachine({ input, options, hydrator, machine: opened, action: 'machines.managed.acquire',
                         client: createManagedMachineControllerClient(input, options, 'machines.managed.acquire', hydrator) });
-                } });
-                    return nativeFixtureAcquires ? { managedId: row.id } : {};
-            const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation']) => {
+                    return nativeFixtureAcquires ? { managedId: selectedRow.id } : {};
+                },
+            });
+            const acquire = async (runActionOperation?: ActionExecutorContext['runActionOperation'], requestId = 'first-use') => {
+                const requestEnvelope = overlap ? { ...originalActionEnvelope, requestId } : originalActionEnvelope;
+                let authorization = scenario === 'codec-only' ? source : requesterAuthorization;
+                if (overlap) {
+                    concurrentRows.set(requestId, { ...row, id: requestId });
+                    const admitted = await admitRequesterAccountActionContext({ ...base, credentials,
+                        authorization: { ...source, binding: { ...source.binding, requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(requestEnvelope) } } });
+                    if (!admitted) throw new Error('Expected the start’s own requester custody');
+                    onTestFinished(() => admitted.dispose());
+                    authorization = admitted.authorization;
+                }
                 current = row;
                 submittedContent = undefined;
                 return executor.execute('machines.managed.acquire', acquisition, {
-                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'first-use',
-                runtimeAccountId: 'owner', externalActionExecutionAuthorization: scenario === 'codec-only' ? source : requesterAuthorization,
+                surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: requestId,
+                runtimeAccountId: 'owner', externalActionExecutionAuthorization: authorization,
+                operationOwnerUpdate: { update() {} },
                 ...(detaches ? { sessionCreationDefaults: parentInvocation.sessionCreationDefaults } : {}),
                 signal: new AbortController().signal,
-                externalActionTarget: source.binding.target, originalActionEnvelope,
+                externalActionTarget: source.binding.target, originalActionEnvelope: requestEnvelope,
                 actionsSettings: normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { 'machines.managed.acquire': ['cli'] } }),
-                operationOwnerUpdate: { update(value) { progress.push(value.progress); } },
                 ...(runActionOperation ? { runActionOperation } : {}) });
             };
             const originalOpened = await hydrator.open(row, { content, recipients: [] });
             const acquisitionOperations = detaches ? createHostActionOperationRuntime({ machineId: machine.controller!.machineId,
                 resolveAccountId: async () => 'owner', generateOperationId: () => 'cold-acquisition' }) : undefined;
+            if (startup) {
+                const { rebuildManagedPresetsAfterUpdate } = await import('./presetPreparationRebuild');
+                const preset = { id: 'one', homeId, revision: 1, owner: { kind: 'account' as const, accountId: 'owner' },
+                    contentEncryptionMode: 'plain' as const, controller: machine.controller, content, recipients: [] };
+                const rebuilding = rebuildManagedPresetsAfterUpdate({
+                    credentials, accountId: 'owner', installationId: machine.controller.installationId, homeId,
+                    machineId: machine.controller.machineId, serverId: configuration.activeServerId, serverUrl: input.serverUrl,
+                    signal: shutdown.signal, readMachine: async () => null, waitForCompletion: operations.runner.waitForCompletion,
+                    list: async () => ({ kind: 'listed', presets: [
+                        preset,
+                        { ...preset, id: 'archived', archivedAt: 1 },
+                        { ...preset, id: 'at-start', content: { ...content, v: {
+                            ...content.v, preparation: { enabled: true, whenHappierUpdates: 'update-at-start' },
+                        } } },
+                        { ...preset, id: 'disabled', content: { ...content, v: { ...content.v, preparation: { enabled: false } } } },
+                        { ...preset, id: 'team-read-only', owner: { kind: 'team' as const, teamId: 'team' } },
+                        { ...preset, id: 'two' },
+                    ] }),
+                });
+                await Promise.race([prepareStarted.promise, rebuilding.then(() => {
+                    throw new Error('Online builder settled without starting Prepare: ' + JSON.stringify({ prepareAdmissions, warnings: warn?.mock.calls }));
+                })]);
+                try {
+                    expect(preparedPresetIds).toEqual(['one']);
+                    expect(acquired).toHaveLength(0);
+                } finally {
+                    releasePrepare.resolve();
+                }
+                await rebuilding;
+                expect(preparedPresetIds).toEqual(['one', 'two']);
+                expect(prepareAdmissions).toHaveLength(3);
+                expect(warn?.mock.calls.filter(([, details]) =>
+                    (details as { presetId?: string } | undefined)?.presetId === 'team-read-only')).toEqual([]);
+                return;
+            }
+            if (overlap) {
+                const starts = Promise.all([acquire(undefined, 'first-use-one'), acquire(undefined, 'first-use-two')]);
+                try {
+                    await vi.waitFor(() => expect(acquired).toHaveLength(2), { timeout: 8000 });
+                    await vi.waitFor(() => expect(prepareCalls, JSON.stringify(warn?.mock.calls)).toBe(1));
+                    await prepareStarted.promise;
+                    const outcomes = await starts;
+                    expect(outcomes.every(start => start.ok), JSON.stringify(outcomes)).toBe(true);
+                    expect(acquired).toEqual(['old-image', 'old-image'].map(name => expect.objectContaining({ launch: { name } })));
+                    expect(submittedWarmStarts).toEqual([1, 2].map(() => expect.objectContaining({ updateCli: true })));
+                    expect(prepareCalls).toBe(1);
+                } finally {
+                    releasePrepare.resolve();
+                }
+                await prepareFinished.promise;
+                return;
+            }
             const result = await acquire(acquisitionOperations?.runActionOperation);
             expect(preparationInspectCalls).toBe(0);
             if (detaches) {
@@ -625,24 +668,16 @@ describe('Session-target authority for managed provider channel roles', () => {
                 return;
             }
             expect(acquired, JSON.stringify(result)).toHaveLength(1);
-            expect(prepareCalls).toBe(scenario === 'manager' || scenario === 'deferred-approval' ? 1 : 0);
-            expect(prepareAdmissions).toEqual(
-                ['manager', 'member', 'latest-configuration-changed', 'optin-removed', 'deferred-approval',
-                    'latest-already-rebuilt'].includes(scenario) ? [1] : []);
-            expect(presetReads).toBe(scenario === 'manager' || scenario === 'deferred-approval' ? 1 : 0);
-            // A refused rebuild leaves the admitted artifact and the deferred CLI update in use.
-            expect(acquired).toMatchObject([{ managedId: row.id, launch: { name: scenario === 'manager'
-                || scenario === 'deferred-approval' ? 'new-image'
-                : scenario === 'configuration-changed' || scenario === 'cloud-stale' ? 'local' : 'old-image' } }]);
-            expect(approvalReads).toBe(scenario === 'deferred-approval' ? 1 : 0);
-            if (scenario === 'deferred-approval') expect(progress).toContainEqual({ phase: 'waiting_for_approval',
-                label: 'Waiting for approval', approval: { kind: 'approval_request_created', artifactId: 'prepare-approval',
-                    actionId: 'machines.presets.prepare' } });
+            expect(prepareCalls).toBe(0);
+            expect(prepareAdmissions).toHaveLength(0);
+            expect(presetReads).toBe(0);
+            expect(acquired).toMatchObject([{ managedId: row.id, launch: {
+                name: scenario === 'configuration-changed' || scenario === 'cloud-stale' ? 'local' : 'old-image',
+            } }]);
             expect(hydrator.readPresetDefinition(originalOpened)?.name).toBe('Admitted name');
             expect(hydrator.readPresetDefinition(originalOpened)?.preparationExecution?.updateCli).toBe(
-                scenario === 'member' || scenario === 'default' || scenario === 'codec-only'
-                    || scenario === 'latest-configuration-changed' || scenario === 'optin-removed'
-                    || scenario === 'latest-already-rebuilt' || scenario === 'cloud-new-cli' ? true : undefined);
+                scenario === 'manager' || scenario === 'member' || scenario === 'default'
+                    || scenario === 'codec-only' || scenario === 'cloud-new-cli' ? true : undefined);
         });
     });
     it.each([false, true])('uses the author digest for a cold source without preparation guest metadata (Prepare %s)', async enabled => {

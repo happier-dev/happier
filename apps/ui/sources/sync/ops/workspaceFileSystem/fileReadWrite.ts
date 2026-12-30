@@ -14,12 +14,13 @@ import {
     callAdmittedFilesystemTransferActionRpc,
 } from '@/sync/domains/transfers/runtime/transferRuntime';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
+import { resolveMachineRpcAvailabilityFailure } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 
 import { projectWorkspaceFileSystemRoute, type WorkspaceFileSystemTarget } from './workspaceTarget';
 import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { runTransferFinalizeRecovery } from '@/components/transfers/recovery/runTransferFinalizeRecovery';
 import { t } from '@/text';
-import { isTransferFinalizeRecoveryFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { isTransferFinalizeRecoveryFailure, type TransferFinalizeRecoveryContinuation } from '@/sync/domains/transfers/runtime/transferRuntime';
 import type { WorkspaceFileUploadFinalizeResponse } from '@/sync/domains/transfers/runtime/transferRuntime/families/workspaceFileTransfers';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
@@ -144,14 +145,17 @@ export async function workspaceReadFile(
             }
             const read = await downloadDaemonWorkspaceFileToBase64({ ...route, serverId: context.serverId,
                 ...(target.kind === 'managed' ? { workspace: target.workspace } : {}),
-                path, maxBytes: wholeFile ? undefined : maxBytes, signal: context.signal,
+                path, maxBytes: wholeFile ? undefined : maxBytes, knownSizeBytes: sizeBytes, signal: context.signal,
                 callAdmittedAction: bindAdmittedWorkspaceTransfer(target, context),
             });
             return read.ok ? { success: true, content: read.contentBase64 }
                 : { success: false, error: read.error, ...(read.errorCode ? { errorCode: read.errorCode } : {}) };
         } } : {}),
     });
-    if (!result.ok) return projectWorkspaceFileSystemActionFailure(result);
+    if (!result.ok) {
+        const availability = resolveMachineRpcAvailabilityFailure(result);
+        return availability ? { success: false, ...availability } : projectWorkspaceFileSystemActionFailure(result);
+    }
 
     const response = FilesystemReadFileOutputSchema.safeParse(result.result);
     if (!response.success) {
@@ -204,7 +208,8 @@ export async function workspaceWriteFile(
     content: string | Uint8Array,
     expectedHash?: string | null,
     options?: Readonly<{ signal?: AbortSignal | null; accountId?: string | null;
-        onApprovalPending?: (registration: ActionApprovalContinuation) => void }>,
+        onApprovalPending?: (registration: ActionApprovalContinuation) => void;
+        onFinalizeRecovery?: (recovery: TransferFinalizeRecoveryContinuation<WorkspaceFileUploadFinalizeResponse>) => void }>,
 ): Promise<WorkspaceWriteFileResponse> {
     options?.signal?.throwIfAborted();
     const route = projectWorkspaceFileSystemRoute(target);
@@ -248,7 +253,9 @@ export async function workspaceWriteFile(
                 signal: context.signal,
             });
 
-            if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(upload)) {
+            if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(upload) && options?.onFinalizeRecovery) {
+                options.onFinalizeRecovery(upload.recovery);
+            } else if (isTransferFinalizeRecoveryFailure<WorkspaceFileUploadFinalizeResponse>(upload)) {
                 const recoveryResult = await runTransferFinalizeRecovery({
                     recovery: upload.recovery,
                     signal: recoveryObservation.signal,
@@ -270,11 +277,12 @@ export async function workspaceWriteFile(
             }
 
             if (upload.success !== true) {
+                const details = 'details' in upload ? upload.details : undefined;
                 return {
                     success: false,
-                    error: upload.details?.reason === 'upload_size_limit' ? describeUploadFailure('tooLarge', '', upload.details) : upload.error,
+                    error: details?.reason === 'upload_size_limit' ? describeUploadFailure('tooLarge', '', details) : upload.error,
                     ...(upload.errorCode ? { errorCode: upload.errorCode } : {}),
-                    ...(upload.details ? { details: upload.details } : {}),
+                    ...(details ? { details } : {}),
                 };
             }
 

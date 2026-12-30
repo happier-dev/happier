@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
-import { createServiceHealthNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { createAccountNoticeArtifactFixture, createServiceHealthNoticeArtifactFixture, createUsageNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
 import { readAccountNoticeArtifactHeader } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -25,8 +25,18 @@ afterEach(async () => {
 });
 
 describe('private notice dismissal through the Account Action front door', () => {
-    it.each(['plain', 'e2ee'] as const)('dismisses exact %s notice revisions without fabricating recovery', async mode => {
-        account = await createSecretSettingsTestHarness({ mode, settings: settingsParse({}) });
+    it.each(['plain', 'e2ee'] as const)('dismisses exact %s notice revisions and restores unresolved notices without fabricating recovery', async mode => {
+        const noticeId = '22222222-2222-4222-8222-222222222222';
+        let writeFromAnotherClient: (() => Promise<void>) | undefined;
+        account = await createSecretSettingsTestHarness({ mode, settings: settingsParse({}),
+            handleRequest: async (path, init) => {
+                if (path === `/v1/artifacts/${noticeId}` && init?.method === 'POST' && writeFromAnotherClient) {
+                    const write = writeFromAnotherClient;
+                    writeFromAnotherClient = undefined;
+                    await write();
+                }
+            },
+        });
         const home = account;
         const owner = await captureLazyActionAccountContext(home.scope.serverId);
         try {
@@ -62,6 +72,40 @@ describe('private notice dismissal through the Account Action front door', () =>
             const settled = await owner.fetchArtifact(recovery.id, { fresh: true });
             expect(settled && readAccountNoticeArtifactHeader(settled, home.scope.accountId))
                 .toMatchObject({ status: 'dismissed', healthPhase: 'recovered', resolved: true });
+            const notice = createAccountNoticeArtifactFixture({ id: noticeId });
+            await owner.createArtifactDocument({ artifactId: notice.id, header: notice.header, body: notice.body ?? '' });
+            const beforeDismiss = await owner.fetchArtifact(notice.id, { fresh: true });
+            if (!beforeDismiss) throw new Error('Missing created private notice');
+            const dismiss = await execute('inbox.notice.dismiss', {
+                artifactId: notice.id, operation: 'dismiss',
+                expectedRevision: { headerVersion: beforeDismiss.headerVersion, bodyVersion: beforeDismiss.bodyVersion },
+            }, context);
+            const dismissed = await owner.fetchArtifact(notice.id, { fresh: true });
+            expect(dismiss).toMatchObject({ ok: true, result: { status: 'dismissed',
+                revision: { headerVersion: dismissed?.headerVersion, bodyVersion: dismissed?.bodyVersion } } });
+            if (!dismiss.ok || !dismiss.result || typeof dismiss.result !== 'object' || !('revision' in dismiss.result)) throw new Error('Missing dismissal revision');
+            expect(await execute('inbox.notice.dismiss', {
+                artifactId: notice.id, operation: 'undo', expectedRevision: dismiss.result.revision,
+            }, context)).toMatchObject({ ok: true, result: { status: 'restored' } });
+            const restored = await owner.fetchArtifact(notice.id, { fresh: true });
+            expect(restored).toMatchObject({ rawHeader: { status: 'open', resolved: false }, body: notice.body });
+            if (!restored) throw new Error('Missing restored private notice');
+            expect(await execute('inbox.notice.dismiss', {
+                artifactId: notice.id, operation: 'dismiss',
+                expectedRevision: { headerVersion: restored.headerVersion, bodyVersion: restored.bodyVersion },
+            }, context)).toMatchObject({ ok: true, result: { status: 'dismissed' } });
+            const displayedDismissal = await owner.fetchArtifact(notice.id, { fresh: true });
+            if (!displayedDismissal) throw new Error('Missing displayed dismissal');
+            writeFromAnotherClient = async () => {
+                await owner.updateArtifact(notice.id,
+                    { ...notice.header, status: 'dismissed', title: 'Updated evidence' }, notice.body ?? '', displayedDismissal);
+            };
+            expect(await execute('inbox.notice.dismiss', {
+                artifactId: notice.id, operation: 'undo',
+                expectedRevision: { headerVersion: displayedDismissal.headerVersion, bodyVersion: displayedDismissal.bodyVersion },
+            }, context)).toMatchObject({ ok: false, errorCode: 'version_mismatch' });
+            expect(await owner.fetchArtifact(notice.id, { fresh: true }))
+                .toMatchObject({ rawHeader: { status: 'dismissed', title: 'Updated evidence' }, body: notice.body });
         } finally { owner.dispose(); }
     });
 });

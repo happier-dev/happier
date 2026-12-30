@@ -121,22 +121,6 @@ export async function findWizardEnvironment(
   return null;
 }
 
-/**
- * Deploy an app's "Use <Environment>" (R6 D9): the Environment that already deploys the chosen resource, read once at the
- * press for what its own Deploy needs (its controller and, for a repository, the branch it deploys).
- */
-export async function readWizardEnvironmentDeploy(
-  lifetime: ServerAccountScopeLifetime,
-  environment: Readonly<{ projectSourceId: string; environmentId: string }>,
-  options?: Readonly<{ signal?: AbortSignal }>,
-): Promise<Readonly<{ controllerMachineId: string | null; ref: string | null; name: string; revision: number }>> {
-  const { environment: header, content } = await readWizardEnvironment(lifetime, environment, options);
-  if (content === null) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
-  const { definition, name } = content;
-  return { controllerMachineId: header.controllerMachineId,
-    ref: definition.kind === 'repository' ? definition.ref : null, name, revision: header.revision };
-}
-
 /** The Environment as it is saved now: what a change to it is made against. */
 export async function readWizardEnvironment(
   lifetime: ServerAccountScopeLifetime,

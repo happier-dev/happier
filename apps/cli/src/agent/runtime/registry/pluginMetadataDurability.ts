@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
+
 import { SessionStateUsageLimitRecoveryValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
+import { SessionWorkStateV1Schema as SessionStateWorkStateValueSchema, type SessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 
 import {
     createRegisteredSessionStateFieldMutation,
@@ -7,6 +9,16 @@ import {
 } from '@/api/session/client/transport/mutations/sessionClientDurableMutationTypes';
 import { resolveRegisteredSessionStateFieldDeliveryClass } from '@/agent/runtime/state/registeredFieldDurability';
 import { deterministicStringify } from '@/utils/deterministicJson';
+
+export function fingerprintGoalConditionFields(workState: SessionWorkStateV1 | null): string | undefined {
+    const goals = (workState?.items ?? [])
+        .filter(item => item.kind === 'goal'
+            && (item.conditions !== undefined || item.conditionAnswers !== undefined || item.conditionHistory !== undefined))
+        .map(({ id, revision, conditions, conditionAnswers, conditionHistory }) =>
+            ({ id, revision, conditions, conditionAnswers, conditionHistory }));
+    if (goals.length === 0) return undefined;
+    return createHash('sha256').update(deterministicStringify(goals)).digest('hex');
+}
 
 type DurableRegisteredMetadataSpec = Readonly<{
     metadataKey: string;
@@ -96,12 +108,19 @@ export function splitDurableRegisteredSessionStateMetadata(params: Readonly<{
                         ? null
                         : spec.parse(currentValue);
                     if (!areJsonEquivalent(parsedCandidate, parsedCurrent)) {
+                        const previousFingerprint = spec.fieldId === 'runtime.workState' && params.source === 'daemon'
+                            ? fingerprintGoalConditionFields(SessionStateWorkStateValueSchema.safeParse(parsedCurrent).data ?? null)
+                            : undefined;
                         mutations.push(createRegisteredSessionStateFieldMutation({
                             sessionId: params.sessionId,
                             fieldId: spec.fieldId,
                             deliveryClass,
                             source: params.source,
-                            op: { kind: 'set', value: parsedCandidate },
+                            op: {
+                                kind: 'set',
+                                value: parsedCandidate,
+                                ...(previousFingerprint === undefined ? {} : { previousFingerprint }),
+                            },
                         }));
                     }
                 }

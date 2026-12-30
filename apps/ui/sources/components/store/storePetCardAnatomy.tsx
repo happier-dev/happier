@@ -1,5 +1,5 @@
 import { storeVerificationLabel } from './catalog/storeCommunityFacts';
-import { StoreVerifiedBadge } from './catalog/StoreVerifiedBadge';
+import { storePublisherLine } from './catalog/StoreVerifiedBadge';
 import * as React from 'react';
 import { View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -28,8 +28,7 @@ export function useStorePetCardAnatomy(): CollectionAnatomy<StorePetCardView> {
     (): CollectionAnatomy<StorePetCardView> => ({
       glyph: () => null,
       title: (card) => card.name,
-      where: (card) => card.byline,
-      titleMeta: card => <StoreVerifiedBadge publisher={card.publisher} testID={`store.verified.${card.key}`} />,
+      where: (card) => storePublisherLine(card.publisher, card.byline, `store.verified.${card.key}`),
       reason: (card) => card.summary,
       preview: (card) => <StorePetCardPreview art={card.art} />,
       accessibilityLabel: (card) =>

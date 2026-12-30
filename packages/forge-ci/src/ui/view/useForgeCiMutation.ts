@@ -52,12 +52,14 @@ export function useForgeCiMutationV1(
     async <K extends ForgeCiMutationOperationV1>(
       operation: K,
       input: ForgeCiActionInputByOperationV1[K],
+      onStarted?: () => void,
     ) => {
       const adapter = ci.adapter;
       if (!adapter || inFlight.current) return;
       inFlight.current = true;
       setState((previous) => ({ pending: operation, last: previous.last }));
       try {
+        onStarted?.();
         const call = adapter[operation] as (
           value: ForgeCiActionInputByOperationV1[K],
         ) => Promise<ForgeCiMutationResultV1>;

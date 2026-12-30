@@ -12,6 +12,7 @@ import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentat
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionMessagesFixture } from '@/dev/testkit/fixtures/transcriptFixtures';
 import { getStorage } from '@/sync/domains/state/storageStore';
+import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 
 const SESSION_ID = 'dev-transcript-turn-end';
 const T0 = 1_763_546_280_000;
@@ -20,9 +21,18 @@ const T0 = 1_763_546_280_000;
  * The real session transcript (ChatList over a local read-only history) in the ideas-1118-shell scene 2 states:
  * a turn that changed nothing ("Worked for 2m 05s" alone), the "New" divider at the read cursor, and a turn whose
  * line sits above its changes card ("Worked for 1m 12s"). `?stopped=1` ends the second turn cancelled, with no changes card, so its line is the last row.
+ * `?changed=interface|server` stores it as this Home's own Session, so the footer offers to try or review those changes.
  * `?cutOff=1` ends it with its Session's process: a half answer and the notice below it.
  */
-function createMessages(withChanges: boolean, cutOff: boolean): readonly Message[] {
+const INTERFACE_FILES = [
+  'components/filters/SaveFilterDialog.tsx', 'components/filters/SavedFilters.tsx', 'components/filters/FilterMenu.tsx',
+  'components/sidebar/Sidebar.tsx', 'components/filters/FiltersDrawer.tsx', 'styles/filters.css',
+];
+const SERVER_FILES = ['server/savedFilters.ts', 'server/routes/filters.ts', 'db/savedFilters.sql'];
+
+export type SpecimenChangedFiles = 'interface' | 'server';
+
+function createMessages(withChanges: boolean, cutOff: boolean, changed: SpecimenChangedFiles | null): readonly Message[] {
   const persistedId = (id: string) => `devturnend${id}`;
   const user = (seq: number, text: string): Message => ({
     kind: 'user-text',
@@ -83,7 +93,7 @@ function createMessages(withChanges: boolean, cutOff: boolean): readonly Message
           turnStatus: 'completed',
           seqRange: { startSeqInclusive: 3, endSeqInclusive: 5 },
         },
-        files: [
+        files: changed ? [...(changed === 'interface' ? INTERFACE_FILES : []), ...SERVER_FILES].map(path => file(path, 38, 4)) : [
           file(
             'apps/ui/sources/sync/ops/sessionDrafts/sessionDraftRepository.ts',
             96,
@@ -147,13 +157,16 @@ function publishToSessionStore(messages: readonly Message[]) {
 }
 
 export function TranscriptTurnEndSpecimen(
-  props: Readonly<{ stopped: boolean; cutOff: boolean }>,
+  props: Readonly<{ stopped: boolean; cutOff: boolean; changed?: SpecimenChangedFiles | null }>,
 ) {
-  const [messages] = React.useState(() => createMessages(!props.stopped && !props.cutOff, props.cutOff));
+  const changed = props.changed ?? null;
+  const serverId = useActiveServerAccountScopeLifetime()?.scope.serverId;
+  const [messages] = React.useState(() => createMessages(!props.stopped && !props.cutOff, props.cutOff, changed));
   const [session] = React.useState(() =>
     createSessionFixture({
       id: SESSION_ID,
       seq: 5,
+      ...(changed ? { serverId, latestTurnId: 'turn-2' } : {}),
       createdAt: T0,
       updatedAt: T0 + 6 * 60_000,
       // The person had read through the first reply when they came back.
@@ -183,6 +196,7 @@ export function TranscriptTurnEndSpecimen(
             startedAt: T0 + 180_000,
             updatedAt: T0 + 180_000 + (props.stopped ? 40_000 : 72_000),
             terminalAt: T0 + 180_000 + (props.stopped ? 40_000 : 72_000),
+            ...(changed ? { automationLifecycleFacts: { changedFiles: true } } : {}),
             // A lost host leaves its Turn's prompts, never where the answer ended.
             transcriptAnchors: props.cutOff ? { startUserMessageSeq: 3, userMessageSeqs: [3] } : {
               startSeqInclusive: 3,
@@ -211,16 +225,25 @@ export function TranscriptTurnEndSpecimen(
   // The transcript reads the read cursor from the stored Session, as for an app Session: store it first.
   const [stored, setStored] = React.useState(false);
   React.useLayoutEffect(() => {
-    publishToSessionStore(messages);
-    getStorage().setState((state) => ({ sessions: { ...state.sessions, [SESSION_ID]: session } }));
+    const storeSession = () => {
+      publishToSessionStore(messages);
+      getStorage().setState((state) => ({ sessions: { ...state.sessions, [SESSION_ID]: session } }));
+    };
+    storeSession();
+    // The Home doesn't know this Session, so its Session list drops the Session and its messages again.
+    const keep = getStorage().subscribe((state) => {
+      if (!state.sessions[SESSION_ID] && !state.sessionMessages[SESSION_ID]) storeSession();
+    });
     setStored(true);
-    return () =>
+    return () => {
+      keep();
       getStorage().setState((state) => {
         const { [SESSION_ID]: _removed, ...sessionMessages } =
           state.sessionMessages;
         const { [SESSION_ID]: _session, ...sessions } = state.sessions;
         return { sessionMessages, sessions };
       });
+    };
   }, [messages, session]);
   return (
     <View style={styles.container} testID="dev-transcript-turn-end">

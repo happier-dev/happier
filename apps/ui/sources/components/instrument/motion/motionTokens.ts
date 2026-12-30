@@ -49,12 +49,12 @@ export const INSTRUMENT_STAGGER = {
 
 /**
  * Resolve the entrance delay for the nth staggered sibling, capped so a long
- * list never accumulates an unbounded wait.
+ * list never accumulates an unbounded wait. A group may set its own step.
  */
-export function staggerDelayForIndex(index: number): number {
+export function staggerDelayForIndex(index: number, stepMs: number = INSTRUMENT_STAGGER.stepMs): number {
     if (!Number.isFinite(index) || index <= 0) return 0;
     const capped = Math.min(Math.floor(index), INSTRUMENT_STAGGER.maxItems - 1);
-    return capped * INSTRUMENT_STAGGER.stepMs;
+    return capped * stepMs;
 }
 
 /**

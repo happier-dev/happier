@@ -123,36 +123,38 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       const settings = readServiceCheckSettings(seed, checkId);
       const shown = serviceCheckShownDefinition(row.definitionFacts, checkId);
       const definition = shown.kind === 'available' ? shown.definition : null;
-      const saved = home ? { triggerId: home.triggerId, name: definition?.targetLabel ?? row.native.name }
-        : seed && settings ? { triggerId: seed.triggerId, name: settings.address ?? serviceCheckTitle(definition,
-          row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined, settings.label).title } : null;
-      if (!saved) {
+      const triggerId = home?.triggerId ?? (settings ? seed?.triggerId : undefined);
+      if (!triggerId) {
         void Modal.alert(t(`${k}.deleteCheck`), t(`${k}.checkEditSourceUnreachable`));
         return;
       }
+      const { title } = serviceCheckTitle(definition,
+        row.definitionFacts.kind === 'available' ? row.definitionFacts.environmentNames : undefined);
+      const address = settings?.address ?? definition?.targetLabel;
+      const subject = address && address !== title ? `${title}\n${address}` : title;
       const confirmDelete = (body: string) => Modal.confirm(t(`${k}.deleteCheck`), body, { confirmText: t('common.delete'), destructive: true });
       if (home || settings?.sourceCheckCount === 1) {
         // The computer's source that waited for this check goes with it, unless it holds more.
         const source = placementSeed?.placement === 'home' ? placementSeed.machineSource : undefined;
-        const waiting = source?.cameFrom && !source.enabled && source.config.checks.length <= 1 && !source.config.alerts ? source.triggerId : null;
+        const waiting = source?.waitsForThisCheck && !source.config.alerts ? source.triggerId : null;
         // An observation-only Automation with no other trigger can be withdrawn as a whole.
         const withdrawAutomation = row.native.observationOnly
-          && row.native.triggers.every(trigger => trigger.id === saved.triggerId || trigger.id === waiting);
+          && row.native.triggers.every(trigger => trigger.id === triggerId || trigger.id === waiting);
         const confirmed = await confirmDelete(
-          !withdrawAutomation && row.native.workflowDefinitionId ? `${saved.name}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : saved.name);
+          !withdrawAutomation && row.native.workflowDefinitionId ? `${subject}\n\n${t(`${h}.deleteKeepsWorkflow`)}` : subject);
         if (!confirmed || !lifetime.isCurrent()) return;
         if (withdrawAutomation) {
           await removeWorkflowTrigger({ automationId: row.automationId }, { accountLifetime: lifetime, confirmed: true });
         } else {
-          for (const triggerId of waiting === null ? [saved.triggerId] : [waiting, saved.triggerId]) {
-            await removeWorkflowTrigger({ automationId: row.automationId, triggerId }, { accountLifetime: lifetime });
+          for (const id of waiting === null ? [triggerId] : [waiting, triggerId]) {
+            await removeWorkflowTrigger({ automationId: row.automationId, triggerId: id }, { accountLifetime: lifetime });
           }
         }
       } else {
         const machineId = sharedCheckWatcherMachineId(row);
-        if (!machineId || !settings || !await confirmDelete(saved.name) || !lifetime.isCurrent()) return;
+        if (!machineId || !settings || !await confirmDelete(subject) || !lifetime.isCurrent()) return;
         const outcome = await removeCheckFromSharedHealthSource(lifetime, {
-          automationId: row.automationId, triggerId: saved.triggerId, checkId: settings.run.check.checkId, machineId,
+          automationId: row.automationId, triggerId, checkId: settings.run.check.checkId, machineId,
         });
         if (outcome.status !== 'removed') return;
       }

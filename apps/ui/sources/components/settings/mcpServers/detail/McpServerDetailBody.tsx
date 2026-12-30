@@ -33,6 +33,7 @@ import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFo
 
 import {
   mcpServerMachineStatuses,
+  mcpServerTestForCurrentSignIn,
   mcpServerStatus,
   type McpSavedSecretAvailability,
   type McpServerMachineFact,
@@ -80,6 +81,7 @@ export function useMcpServerDetail(
   agentIds: readonly string[];
   agentTakes: ReturnType<typeof useMcpAgentTakes>;
   names: ReturnType<typeof useWhereItsOnNames>['names'];
+  agentCatalogScope: NonNullable<React.ComponentProps<typeof WhereItsOnControl>['agentCatalogScope']>;
   onMachines: readonly (McpServerMachineFact & Readonly<{ lastSeenAt: number | null }>)[];
   tests: ReturnType<typeof useMcpServerMachineTests>;
   tools: ReturnType<typeof useMcpServerTools>;
@@ -98,7 +100,7 @@ export function useMcpServerDetail(
   const projection = useReachProjection('mcp_server', serverId);
   const { machines, scope, placeMachines: machineNames, agentIds } = useReachMachines();
   const agentTakes = useMcpAgentTakes(machines);
-  const tests = useMcpServerMachineTests(serverId, server);
+  const heldTests = useMcpServerMachineTests(serverId, server);
   const updateExecution = useMountedActionExecution(scope);
   const reloadCatalog = React.useCallback(() => scope ? refreshMcpServerCatalog(scope) : Promise.resolve(), [scope]);
   const update = useMcpServerUpdate({ server, catalogRevision, execution: updateExecution,
@@ -115,16 +117,10 @@ export function useMcpServerDetail(
   );
   const tools = useMcpServerTools(serverId, catalogRevision, agentIds);
   const snapshot = tools.list?.snapshot ?? server.toolsSnapshot;
-  const latestSnapshotMachineTest = snapshot && tests.results[snapshot.machineId];
-  const lastSuccessfulTools = server.transport !== 'stdio' && snapshot && latestSnapshotMachineTest?.ok === false
-    ? formatLastSuccessfulTools(snapshot.tools.length)
-    : undefined;
-  const { names, projects } = useWhereItsOnNames({
-    agentIds,
-    machines: machineNames,
-    machineId: tools.list?.perAgent.machineId ?? null,
-    serverId: scope?.serverId ?? null,
-  });
+  const toolMachineId = tools.list?.perAgent.machineId ?? null;
+  const catalogServerId = scope?.serverId ?? null;
+  const agentCatalogScope = React.useMemo(() => ({ machineId: toolMachineId, serverId: catalogServerId }), [toolMachineId, catalogServerId]);
+  const { names, projects } = useWhereItsOnNames({ agentIds, machines: machineNames, ...agentCatalogScope });
 
   // The machines where it is on (any Agent there takes it), with presence and last-seen.
   const onMachines = React.useMemo((): readonly (McpServerMachineFact &
@@ -157,10 +153,23 @@ export function useMcpServerDetail(
   }, [reach.status, reach.rules, names, onMachines.length]);
 
   const signIn = useMcpServerSignIn(server, placeMachines, { authenticationRequired:
-    Object.values(tests.results).some(result => result?.ok === false && result.errorCode === 'mcp_sign_in_required'),
+    Object.values(heldTests.results).some(result => result?.ok === false && result.errorCode === 'mcp_sign_in_required'),
   });
+  const signInFact = signIn.fact;
+  const signedIn = signInFact?.state === 'connected';
   const startSignIn = signIn.start;
-  const runTest = tests.run;
+  const run = heldTests.run;
+  const runTest = React.useCallback((machineIds: readonly string[]) => run(machineIds, signedIn), [run, signedIn]);
+  const tests = React.useMemo(() => {
+    if (signInFact?.state !== 'connected') return heldTests;
+    const results = Object.fromEntries(Object.entries(heldTests.results)
+      .map(([machineId, test]) => [machineId, mcpServerTestForCurrentSignIn(test, signInFact)] as const));
+    return { ...heldTests, results };
+  }, [heldTests, signInFact]);
+  const latestSnapshotMachineTest = snapshot && tests.results[snapshot.machineId];
+  const lastSuccessfulTools = server.transport !== 'stdio' && snapshot && latestSnapshotMachineTest?.ok === false
+    ? formatLastSuccessfulTools(snapshot.tools.length)
+    : undefined;
   const { afterAdd } = useLocalSearchParams<{ afterAdd?: string }>();
   const administration = useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.mcpServers,
     { enabled: afterAdd === '1' && server.origin?.kind === 'registry', rows: 'selected' });
@@ -193,13 +202,13 @@ export function useMcpServerDetail(
   const statusInput = React.useMemo(
     () => ({
       entry: server,
-      signIn: signIn.fact,
+      signIn: signInFact,
       tests: tests.results,
       machines: onMachines,
       savedSecretCatalog,
       fixes,
     }),
-    [fixes, onMachines, savedSecretCatalog, server, signIn.fact, tests.results],
+    [fixes, onMachines, savedSecretCatalog, server, signInFact, tests.results],
   );
   const statuses = React.useMemo(
     () => mcpServerStatus(statusInput),
@@ -223,6 +232,7 @@ export function useMcpServerDetail(
     agentIds,
     agentTakes,
     names,
+    agentCatalogScope,
     onMachines,
     tests,
     tools,
@@ -350,6 +360,7 @@ export function McpServerWhereAndTools(
         valueAvailable={detail.reach.valueAvailable}
         projection={detail.folderScopeLabel ? undefined : detail.reach.status === 'ready' ? detail.projection : null}
         places={places}
+        agentCatalogScope={detail.agentCatalogScope}
         agentTakes={detail.agentTakes}
         onChange={detail.reach.change}
         onUndo={onUndo}
@@ -470,12 +481,12 @@ export function McpServerMachinesAndDetails(
           : detail.onMachines.some(machine => machine.online === null) ? t('common.unknown') : undefined}
         emptyLabel={detail.folderScopeLabel ?? t('capabilities.mcp.detail.onNowhere')}
         defaultExpanded={rows.length > 0 && rows.length <= 6}
-        sectionAction={{
+        sectionAction={rows.length > 0 ? {
           label: t('capabilities.mcp.detail.test'),
           icon: 'play',
           busy: running,
           onPress: detail.testMachines,
-        }}
+        } : undefined}
       />
       {hasDetails ? (
         <ItemGroup header="none">

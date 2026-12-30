@@ -61,7 +61,7 @@ const fields = [
 ] as const;
 const editFields = [
   { path: 'operations', title: 'Mark operations', widget: 'json', required: false },
-  { path: 'reset', title: 'Restore original', widget: 'boolean', required: false },
+  { path: 'reset', title: 'Remove every mark and restore the original picture', widget: 'boolean', required: false },
 ] as const;
 function createMediaAnnotationActionSpecs() {
   const markChangeKinds = ['mark.add', 'mark.update'] as const;

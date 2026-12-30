@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 
 import { hideCaptureWindow, presentCaptureWindow, readCaptureWindowPlacement, type CaptureWindowPosition } from '@/desktop/capture/captureWindowHost';
-import { createPersistentUiState, UiStatePersistenceError } from '@/sync/domains/state/persistentUiState';
+import { createPersistentUiState } from '@/sync/domains/state/persistentUiState';
 import type { CaptureRect } from './resolveCaptureWindowFrame';
 
 const positionSchema = z.catch(z.nullable(z.object({ x: z.number(), y: z.number() })), null);
@@ -15,11 +15,7 @@ export function createCaptureWindowPlacement() {
         // Tauri positions land on physical pixels; fractional logical coordinates are not a drag.
         if (Math.round(position.x * position.scale) === Math.round(expected.x * position.scale)
             && Math.round(position.y * position.scale) === Math.round(expected.y * position.scale)) return;
-        try { positionState.set('centred', { x: position.x, y: position.y }); }
-        catch (error) {
-            if (!(error instanceof UiStatePersistenceError)) throw error;
-            console.warn('[capture-window] Window position could not be remembered.');
-        }
+        positionState.set('centred', { x: position.x, y: position.y });
     };
     return {
         remembered: positionState.read('centred') ?? null,

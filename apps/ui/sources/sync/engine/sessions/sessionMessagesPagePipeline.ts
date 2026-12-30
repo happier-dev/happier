@@ -5,7 +5,7 @@ import type { DecryptOptions } from '@/sync/encryption/encryptor';
 import type { OnOpenedToolOutput } from '@/sync/encryption/sessionEncryption';
 import { createSessionEncryptionUnavailableError } from '@/sync/encryption/sessionEncryptionUnavailableError';
 import { applyTranscriptAccountActorMetadata, qualifyTranscriptAccountActor } from "@happier-dev/session-core/messages";
-import { publishSessionMessagePageReactions, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
+import { registerSessionMessageReactionPage, publishSessionMessagePageReactions, type SessionMessageReactionPage, type SessionReactionEncryption } from '@/sync/api/session/sessionMessageReactions';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
@@ -13,14 +13,16 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isLegacyMemoryArtifactTranscriptRow } from './legacyMemoryArtifactTranscriptRows';
 import {
+    readStoredSessionAdmittedRawRecordSync,
     readStoredSessionMessage,
-    readStoredSessionRawRecordSync,
 } from '@/sync/runtime/readStoredSessionContent';
 import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
     createRawMessageNormalizationSequenceState,
+    normalizeAdmittedRawMessageInSequence,
     normalizeRawMessageInSequence,
+    type AdmittedRawRecord,
     type NormalizedMessage,
     type RawRecord,
 } from "@happier-dev/session-core/raw";
@@ -49,6 +51,7 @@ export type DecryptedSessionMessage = Readonly<{
     localId: string | null;
     messageRole?: SessionMessageRole | null;
     content: unknown | null;
+    admittedRawRecord?: AdmittedRawRecord;
     createdAt: number;
 }>;
 
@@ -94,6 +97,8 @@ export type SessionMessagesPagePipelineResult = Readonly<{
     appliedSeqs: readonly number[];
     rawSeqs: readonly number[];
     normalizedMessages: readonly NormalizedMessage[];
+    /** Rows whose stored content failed raw-record admission before normalization. */
+    unopenedMessageIds?: ReadonlySet<string>;
     skippedMissingSession: boolean;
     skippedSuperseded?: boolean;
 }>;
@@ -426,11 +431,12 @@ function skippedSupersededResult(direction: MessagePageDirection): SessionMessag
     return { ...skippedMissingSessionResult(direction), skippedMissingSession: false, skippedSuperseded: true };
 }
 
-export async function runSessionMessagesPagePipeline(params: {
+type SessionMessagesPagePipelineParams = {
     sessionId: string;
     purpose: MessagePagePurpose;
     page: SessionMessagesPageRequest;
     prefetchedPage?: SessionMessagesPageV1;
+    prefetchedReactionOrder?: number;
     lifecyclePolicy: LifecyclePolicy;
     getSessionEncryption: (sessionId: string) => SessionMessagesEncryption | null;
     isSessionKnown?: (sessionId: string) => boolean;
@@ -448,7 +454,23 @@ export async function runSessionMessagesPagePipeline(params: {
     onMessagesPage?: (page: SessionMessagesPageV1) => void;
     onNormalizedMessages?: (messages: NormalizedMessage[]) => void;
     log: { log: (message: string) => void };
-} & SessionMessagesPageOptions): Promise<SessionMessagesPagePipelineResult> {
+} & SessionMessagesPageOptions;
+
+export async function runSessionMessagesPagePipeline(params: SessionMessagesPagePipelineParams): Promise<SessionMessagesPagePipelineResult> {
+    const reactionPage = params.reactionLifetime
+        ? registerSessionMessageReactionPage(params.reactionLifetime, params.sessionId, params.prefetchedReactionOrder)
+        : undefined;
+    try {
+        return await applySessionMessagesPage(params, reactionPage);
+    } finally {
+        reactionPage?.release();
+    }
+}
+
+async function applySessionMessagesPage(
+    params: SessionMessagesPagePipelineParams,
+    reactionPage: SessionMessageReactionPage | undefined,
+): Promise<SessionMessagesPagePipelineResult> {
     if (params.isSessionKnown?.(params.sessionId) === false) {
         writeSyncDebugLog(params.log, `💬 session message page: Session ${params.sessionId} is not known on this server; skipping page fetch`);
         return skippedMissingSessionResult(params.page.direction);
@@ -551,6 +573,7 @@ export async function runSessionMessagesPagePipeline(params: {
     }
 
     const normalizedMessages: NormalizedMessage[] = [];
+    let unopenedMessageIds: Set<string> | undefined;
     const lifecycleEvents: TaskLifecycleEvent[] = [];
     const appliedRowCurrentness: Array<Readonly<{ messageId: string; updatedAt: number; localId: string | null; record: RawRecord | null }>> = [];
     const normalizationState = createRawMessageNormalizationSequenceState();
@@ -587,11 +610,17 @@ export async function runSessionMessagesPagePipeline(params: {
                 if (inputMessage && currentUpdatedAt === inputUpdatedAt) metadataOnlyRows.push(inputMessage);
                 continue;
             }
-            // Plain-mode rows were already validated by `readStoredSessionMessage -> readStoredSessionRawRecordSync`.
-            const rawRecord: RawRecord | null = isPlainAlreadyAdmitted
-                ? (decrypted.content as RawRecord | null)
-                : readStoredSessionRawRecordSync(decrypted.content);
+            // Plain-mode rows were already validated by `readStoredSessionMessage -> readStoredSessionAdmittedRawRecordSync`.
+            const admittedRawRecord = isPlainAlreadyAdmitted
+                ? (decrypted.admittedRawRecord && decrypted.content === decrypted.admittedRawRecord.record
+                    ? decrypted.admittedRawRecord
+                    : null)
+                : readStoredSessionAdmittedRawRecordSync(decrypted.content);
+            const rawRecord: RawRecord | null = admittedRawRecord
+                ? admittedRawRecord.record
+                : (isPlainAlreadyAdmitted ? (decrypted.content as RawRecord | null) : null);
             if (rawRecord === null) {
+                (unopenedMessageIds ??= new Set()).add(decrypted.id);
                 continue;
             }
             if (isLegacyMemoryArtifactTranscriptRow({ localId: decrypted.localId, content: rawRecord })) {
@@ -608,15 +637,25 @@ export async function runSessionMessagesPagePipeline(params: {
                     lifecycleEvents.push(lifecycleEvent);
                 }
             }
-            const normalized = normalizeRawMessageInSequence({
-                id: decrypted.id,
-                agentId,
-                localId: decrypted.localId,
-                createdAt: decrypted.createdAt,
-                raw: rawRecord,
-                seq: decrypted.seq ?? undefined,
-                messageRole: decrypted.messageRole ?? undefined,
-            }, normalizationState);
+            const normalized = admittedRawRecord
+                ? normalizeAdmittedRawMessageInSequence({
+                    id: decrypted.id,
+                    agentId,
+                    localId: decrypted.localId,
+                    createdAt: decrypted.createdAt,
+                    admitted: admittedRawRecord,
+                    seq: decrypted.seq ?? undefined,
+                    messageRole: decrypted.messageRole ?? undefined,
+                }, normalizationState)
+                : normalizeRawMessageInSequence({
+                    id: decrypted.id,
+                    agentId,
+                    localId: decrypted.localId,
+                    createdAt: decrypted.createdAt,
+                    raw: rawRecord,
+                    seq: decrypted.seq ?? undefined,
+                    messageRole: decrypted.messageRole ?? undefined,
+                }, normalizationState);
             if (normalized) {
                 applyTranscriptObservationMetadata(normalized, inputMessage);
                 if (normalized.role === 'agent' && normalized.content[0]?.type === 'tool-result' && inputUpdatedAt !== undefined) {
@@ -723,7 +762,7 @@ export async function runSessionMessagesPagePipeline(params: {
         const reactionEncryption = encryption && typeof (encryption as Partial<SessionReactionEncryption>).openMessageReaction === 'function'
             ? (encryption as unknown as SessionReactionEncryption)
             : null;
-        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption);
+        void publishSessionMessagePageReactions(params.reactionLifetime, params.sessionId, data.messages, reactionEncryption, reactionPage);
     }
 
     const appliedMessageIds: string[] = new Array(normalizedMessages.length);
@@ -750,6 +789,7 @@ export async function runSessionMessagesPagePipeline(params: {
         appliedSeqs,
         rawSeqs,
         normalizedMessages,
+        ...(unopenedMessageIds ? { unopenedMessageIds } : {}),
         skippedMissingSession: false,
     };
 }

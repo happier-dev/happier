@@ -69,8 +69,9 @@ vi.mock('@/components/ui/text/Text', async () => {
 
 vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
 
-vi.mock('@/components/tools/catalog', () => ({
-    knownTools: {},
+vi.mock('@/components/tools/catalog', async (importOriginal) => ({
+    // A waiting plan is read through its real entry; every other tool stays unknown here.
+    knownTools: { ExitPlanMode: (await importOriginal<typeof import('@/components/tools/catalog')>()).knownTools.ExitPlanMode },
 }));
 
 vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
@@ -138,7 +139,8 @@ async function renderToolTimelineRow(overrides: Record<string, unknown> = {}, re
             tool={tool}
             metadata={null}
             {...Object.fromEntries(Object.entries(overrides).filter(([key]) => key !== 'tool'))}
-        />, createTestSessionTranscriptSource({ navigate: readOnly ? null : pushSpy, loadSidechain: readOnly ? null : (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
+        />, createTestSessionTranscriptSource({ navigate: readOnly ? null : pushSpy, actions: readOnly ? null : {} as never,
+            interaction: { canSendMessages: !readOnly, canApprovePermissions: !readOnly }, loadSidechain: readOnly ? null : (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
 }
 
 function findHeaderTitleFontSize(screen: Awaited<ReturnType<typeof renderToolTimelineRow>>) {
@@ -261,7 +263,7 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(ensureSidechainMessagesLoadedMock).not.toHaveBeenCalled();
     });
 
-    it('auto-expands and shows waiting-for-response status for pending questions', async () => {
+    it('auto-expands pending questions without a second header status', async () => {
         const screen = await renderToolTimelineRow({
             tool: {
                 name: 'AskUserQuestion',
@@ -279,7 +281,7 @@ describe('ToolTimelineRow (tap action)', () => {
 
         expect(screen.findByTestId('tool-timeline-body')).not.toBeNull();
         expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
-        expect(screen.getTextContent()).toContain('status.waitingForYourResponse');
+        expect(screen.getTextContent()).not.toContain('session.transcriptNavigation.waitingForYou');
         expect(screen.getTextContent()).not.toContain('status.actionRequired');
     });
 
@@ -300,7 +302,42 @@ describe('ToolTimelineRow (tap action)', () => {
         });
 
         expect(screen.getTextContent()).toContain('status.actionRequired');
-        expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
+        expect(screen.getTextContent()).not.toContain('session.transcriptNavigation.waitingForYou');
+    });
+
+    it.each(['approved', 'denied', 'canceled'] as const)('leaves an answered or ended plan (%s) to its own card, without a row above it', async status => {
+        const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
+            name: 'ExitPlanMode', state: 'error', input: { plan: 'Check phones' }, result: 'Permission denied',
+            permission: { id: 'perm-plan-1', status },
+        } });
+        expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
+        expect(screen.findByTestId('tool-timeline-row')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('errors.permissionDenied');
+    });
+
+    // The person reads and answers a plan in the conversation, however little the row shows of other calls.
+    it.each(['default', 'title'] as const)('shows a waiting plan whole, as one card without a row above or a pointer below (detail: %s)', async detail => {
+        settings = { ...settings, permissionPromptSurface: 'composer', toolViewDetailLevelDefault: detail };
+        const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
+            name: 'ExitPlanMode', state: 'running', completedAt: null, input: { plan: 'Check phones' },
+            permission: { id: 'perm-plan-1', status: 'pending', kind: 'permission' },
+        } });
+        expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
+        expect(screen.findByTestId('tool-timeline-row')).toBeNull();
+        expect(screen.findByTestId('permission-pending-pointer')).toBeNull();
+    });
+
+    // A phone draws tool rows at their title; a started plan still shows itself and the way to its Tasks.
+    it.each([390, 1440])('shows a started plan without a press at %i wide', async width => {
+        const { Dimensions } = await import('react-native');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        settings = { ...settings, toolViewDetailLevelDefault: 'default' };
+        try {
+            const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
+                name: 'ExitPlanMode', input: { plan: 'Check phones' }, permission: { id: 'perm-plan-1', status: 'approved' },
+            } });
+            expect(screen.findAllByType('SpecificToolView' as any).map(view => view.props.detailLevel)).toEqual(['summary']);
+        } finally { window.mockRestore(); }
     });
 
     it('shows a header error indicator only for failed tool rows', async () => {

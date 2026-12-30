@@ -114,7 +114,7 @@ async function evaluateFromDatabaseInTx(
     const resource = needsActorGroupLookup
         ? await tx.teamCredentialResource.findUnique({ where: { id: input.resourceId }, select: { teamId: true } })
         : null;
-    const currentGroupIds = input.currentGroupIds ?? (resource
+    const currentGroupIds = input.currentGroupIds ?? (resource?.teamId != null
         ? await resolveEffectiveTeamGroupIdsForAccountInTx(tx, {
             teamId: resource.teamId,
             accountId: input.actorAccountId,

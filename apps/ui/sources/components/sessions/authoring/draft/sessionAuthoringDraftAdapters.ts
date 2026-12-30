@@ -5,7 +5,7 @@ import { SessionAuthoringValueV1Schema } from '@happier-dev/protocol/sessions/au
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { projectDiscussionModelParticipantLaunchV1 } from '@happier-dev/protocol/discussions/participants';
 import type { ExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
-import { SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { SessionPromptStackV1IngressSchema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { readSessionInstructionsAuthoringDraft } from '@/sync/domains/state/sessionInstructionsDraft';
 import {
     hasConnectedServicesBindingsInAgentOptionState,
@@ -397,7 +397,7 @@ export function buildNewSessionAuthoringDraft(params: NewSessionAuthoringDraftPa
         ...(params.memoryEnabled === undefined ? {} : { memoryEnabled: params.memoryEnabled }),
         ...(params.isolationOverride === undefined ? {} : { isolationOverride: params.isolationOverride }),
         ...(params.sessionPlacement === undefined ? {} : { sessionPlacement: params.sessionPlacement }),
-        ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1Schema.parse(params.promptStack) }),
+        ...(params.promptStack === undefined ? {} : { promptStack: SessionPromptStackV1IngressSchema.parse(params.promptStack) }),
         ...(params.instructionsDraft === undefined ? {} : { instructionsDraft: readSessionInstructionsAuthoringDraft(params.instructionsDraft) }),
         executionTarget: SessionAuthoringValueV1Schema.shape.executionTarget.parse(params.executionTarget ?? null),
         ...(params.temporaryComputerActivationRef !== undefined
@@ -1470,7 +1470,7 @@ export function selectsHomeCloudSession(params: HomeCloudPlacementInput & Readon
 }
 
 export function buildHomeCloudSessionSpawnFromAuthoringDraft(
-    params: SessionSpawnNewInputFromAuthoringParams,
+    params: SessionSpawnNewInputFromAuthoringParams & Readonly<{ hasInitialPictures?: boolean }>,
 ): (Omit<SessionSpawnNewHomeActionInputV2, 'initialTriggers'> & Pick<SessionAuthoringDraft, 'initialTriggers'>) | null {
     const { draft } = params;
     const {
@@ -1489,7 +1489,8 @@ export function buildHomeCloudSessionSpawnFromAuthoringDraft(
     }
     const input = SessionSpawnNewHomeActionInputV2Schema.safeParse({
         sessionPlacement: { kind: 'home' },
-        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey, initialInput,
+        directory, agentTarget, configuration, permissionMode, connectedServices, title, creationKey,
+        initialInput: initialInput ?? (params.hasInitialPictures ? { text: '' } : undefined),
         ...(organizationPlacement.folderId || organizationPlacement.tagIds.length ? { organizationPlacement: {
             sectionId: organizationPlacement.folderId, tagIds: organizationPlacement.tagIds,
         } } : {}),

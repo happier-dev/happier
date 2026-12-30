@@ -64,6 +64,8 @@ export type TeamSectionContext = Readonly<{
     settleLeave: (outcome: Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; message: string | null }>) => void;
 }>;
 
+export type TeamSectionAccountContext = Pick<TeamSectionContext, 'scope' | 'address' | 'requestApproval' | 'approvalPending'>;
+
 /**
  * The meta line under a Team sub-page's title: which Team it is about (unless the title already
  * names it) and which Home holds it. `TeamSection`'s own header and a page that draws its own

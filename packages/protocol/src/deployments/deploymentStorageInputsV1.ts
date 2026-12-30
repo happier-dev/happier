@@ -1,12 +1,14 @@
 // Storage transports are Protocol-owned to preserve its dependency direction.
 import { z } from '../zodRuntimePolicy.js';
+import { BrokerJobV1Schema } from '../broker/brokerJobV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { DeploymentBindingsPreparedInputV1Schema, DeploymentEnvironmentUpdateInputV1Schema,
     DeploymentEnvironmentUpdatePatchV1BaseSchema, deploymentEnvironmentPrivateContentPatchFieldsV1 } from './deploymentActionsV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
 import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
 import { MachineSecretGrantV1Schema } from './machineSecretGrantV1.js';
-import { DeploymentBindingSavedSecretRevisionsV1Schema } from './deploymentBindingPatchV1.js';
+import { DeploymentTargetVariablesSyncInputV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { DeploymentBindingsPatchInputV1Schema, DeploymentBindingSavedSecretRevisionsV1Schema } from './deploymentBindingPatchV1.js';
 import { DeploymentTelemetryFunnelPatchV1Schema, DeploymentTelemetryTokenHashV1Schema } from './deploymentTelemetryV1.js';
 
 /** Private prepared installation envelopes accompany the single public binding intent. */
@@ -46,3 +48,28 @@ export const DeploymentEnvironmentUpdateStorageInputV1Schema = lazyZodSchema(() 
         && input.authoredInputDigest === undefined && input.preparedBindings === undefined),
 { message: 'A hosted funnel update changes only the funnel.' })));
 export type DeploymentEnvironmentUpdateStorageInputV1 = z.infer<typeof DeploymentEnvironmentUpdateStorageInputV1Schema>;
+
+const hostedVariableTarget = {
+    serverId: DeploymentIdentifierV1Schema, environmentId: DeploymentIdentifierV1Schema,
+    targetLinkId: DeploymentIdentifierV1Schema,
+};
+const hostedVariableWrite = {
+    ...hostedVariableTarget, expectedRevision: DeploymentRevisionV1Schema, expectedTargetLinkRevision: DeploymentRevisionV1Schema,
+    actionOperationId: DeploymentIdentifierV1Schema,
+};
+
+/** The signed-in Account prepares only the selected Git platform's variable operands. */
+export const DeploymentHostedBindingsSetStorageInputV1Schema = lazyZodSchema(() => z.union([
+    z.strictObject({
+        ...hostedVariableWrite, providerVariables: DeploymentBindingsPatchInputV1Schema.shape.providerVariables,
+        variables: DeploymentTargetVariablesSyncInputV1Schema.shape.set,
+        referencedSavedSecretRevisions: DeploymentBindingSavedSecretRevisionsV1Schema,
+        variableSecrets: z.array(z.strictObject({ ref: DeploymentIdentifierV1Schema, resourceRevision: DeploymentRevisionV1Schema, value: z.string() })),
+    }),
+    z.strictObject({ ...hostedVariableWrite, broker: z.literal(true), brokerJob: z.optional(BrokerJobV1Schema) }),
+]));
+export type DeploymentHostedBindingsSetStorageInputV1 = z.infer<typeof DeploymentHostedBindingsSetStorageInputV1Schema>;
+
+export const DeploymentHostedBrokerVariablesReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+    ...hostedVariableTarget, brokerJob: BrokerJobV1Schema,
+}));

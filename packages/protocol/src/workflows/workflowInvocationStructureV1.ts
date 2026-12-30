@@ -1,6 +1,6 @@
 import type { WorkflowLexicalScope } from './workflowReferenceV1.js';
 import type { WorkflowBlock, WorkflowDefinitionV1, WorkflowLeafV1 } from './workflowV1.js';
-import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1 } from './workflowV1.js';
+import { workflowDefinitionInvocationBlocksV1, workflowGroupInvocationBlocksV1, workflowRootHandlerStartV1 } from './workflowV1.js';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1 } from './workflowProgressV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -17,10 +17,29 @@ export type WorkflowScopeFrameV1 = {
   item?: Readonly<{ value: JsonValue; index: number; position: number; count: number }>;
 };
 
+export function readWorkflowSequenceMemberV1(
+  blocks: readonly WorkflowBlock[],
+  memberOrdinal: string | number,
+  offset = 0,
+): WorkflowBlock | undefined {
+  return blocks[Number(memberOrdinal) + offset];
+}
+
 export type WorkflowInvocationBindingRowV1 = Readonly<{
   index: WorkflowRunInvocationIndexV1;
   progress: WorkflowProgressEnvelopeV1;
 }>;
+/** A seed's parent links describe its source Run's structure. The stored index keeps the physical producer. */
+export function projectWorkflowSeedInvocationBindingV1(
+  fact: NonNullable<WorkflowRunExecutionSeedV1['source']>['facts'][number],
+  seededFromRunId: string,
+): WorkflowInvocationBindingRowV1 {
+  return {
+    index: { ...fact.index, runId: seededFromRunId },
+    progress: { ...fact.progress, kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: fact.index.id },
+  };
+}
+
 export type WorkflowInvocationBindingParamsV1 = Readonly<{
   definition: WorkflowDefinitionV1;
   frozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>>;
@@ -151,7 +170,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
       continue;
     }
     if (bodyOwner) return undefined;
-    const block = frame.blocks[Number(index.memberOrdinal)];
+    const block = readWorkflowSequenceMemberV1(frame.blocks, index.memberOrdinal);
     if (!block || block.kind !== progress.blockKind || block.id !== progress.invocationPath.blockId) return undefined;
     if (position === ancestry.length - 1) return params.includeStructuralFrames
       || block.kind === 'step' || block.kind === 'action' || block.kind === 'wait' || block.kind === 'workflow' || block.kind === 'code' || block.kind === 'finish'
@@ -159,7 +178,7 @@ export async function resolveWorkflowInvocationStructureV1(params: WorkflowInvoc
           rootConversationOwnerRecordId: rootConversationOwner.index.id, rootConversationOwnerWorkspace: rootConversationOwner.progress.workspace, inputs } : undefined;
     const next = ancestry[position + 1]!;
     const handler = 'onFailure' in block ? block.onFailure?.steps : undefined;
-    if (handler?.[Number(next.index.memberOrdinal)]?.id === next.progress.invocationPath.blockId
+    if (handler && readWorkflowSequenceMemberV1(handler, next.index.memberOrdinal)?.id === next.progress.invocationPath.blockId
       && sameStrictJsonValue(progress.invocationPath.scope, next.progress.invocationPath.scope)) {
       frame = { parent: frame, structuralKey: params.keyOfInvocation(ancestry[position]!),
         blocks: handler, scope: progress.invocationPath.scope, ...(frame.item ? { item: frame.item } : {}) };
@@ -213,6 +232,7 @@ export type WorkflowAuthoredOccurrenceV1 = Readonly<{
   parent: Address;
   ordinal: string;
   parallelFrame?: boolean;
+  inCleanup: boolean;
 }>;
 
 export function compareWorkflowAuthoredOccurrenceOrderV1(left: readonly number[], right: readonly number[]): WorkflowAuthoredOccurrencePositionV1 {
@@ -223,16 +243,23 @@ export function compareWorkflowAuthoredOccurrenceOrderV1(left: readonly number[]
   return left.length === right.length ? 'selected' : left.length < right.length ? 'enclosing' : 'inside';
 }
 
+export function compareWorkflowAuthoredOccurrencesV1(
+  left: WorkflowAuthoredOccurrenceV1,
+  right: WorkflowAuthoredOccurrenceV1,
+): WorkflowAuthoredOccurrencePositionV1 {
+  return compareWorkflowAuthoredOccurrenceOrderV1(left.order, right.order);
+}
+
 /** Parallel siblings have no causal order. A replay reuses only siblings that completed. */
 export function compareWorkflowReplayOccurrenceV1(input: Readonly<{
   path: Address;
-  order: readonly number[];
+  occurrence: WorkflowAuthoredOccurrenceV1;
   cut: Address;
-  cutOrder: readonly number[];
+  cutOccurrence: WorkflowAuthoredOccurrenceV1;
   locate: (path: Address) => WorkflowAuthoredOccurrenceV1 | undefined;
   wasFrameCompleted: (frame: Address) => boolean;
 }>): WorkflowAuthoredOccurrencePositionV1 {
-  const { path, cut, order, cutOrder, locate, wasFrameCompleted } = input;
+  const { path, cut, occurrence, cutOccurrence, locate, wasFrameCompleted } = input;
   for (let depth = 0; depth < Math.min(path.scope.length, cut.scope.length); depth += 1) {
     const marker = path.scope[depth]!;
     const selected = cut.scope[depth]!;
@@ -243,7 +270,7 @@ export function compareWorkflowReplayOccurrenceV1(input: Readonly<{
     }
     break;
   }
-  return compareWorkflowAuthoredOccurrenceOrderV1(order, cutOrder);
+  return compareWorkflowAuthoredOccurrencesV1(occurrence, cutOccurrence);
 }
 
 /** Failure handlers run only after a new destination failure. They cannot be selected as the cut. */
@@ -285,26 +312,30 @@ export function createWorkflowAuthoredOccurrenceLocatorV1(
       : marker.kind === 'iteration' ? [marker.kind, marker.blockId, marker.index] : [marker.kind, marker.blockId]));
     if (scopes.has(key)) return scopes.get(key);
     const entries = new Map<string, WorkflowAuthoredOccurrenceV1>();
-    const visit = (blocks: readonly WorkflowBlock[], ownerDefinition: WorkflowDefinitionV1, prefix: readonly number[], parent: Address) => {
-      blocks.forEach((block, ordinal) => {
+    const visit = (blocks: readonly WorkflowBlock[], ownerDefinition: WorkflowDefinitionV1, prefix: readonly number[], parent: Address,
+      inheritedCleanup: boolean, cleanupStart = blocks.length) => {
+      for (let ordinal = 0; ordinal < blocks.length; ordinal++) {
+        const block = readWorkflowSequenceMemberV1(blocks, ordinal)!;
         const order = [...prefix, ordinal];
-        entries.set(block.id, { block, definition: ownerDefinition, order, parent, ordinal: String(ordinal) });
+        const inCleanup = inheritedCleanup || ordinal >= cleanupStart || block.runWhen === 'always';
+        entries.set(block.id, { block, definition: ownerDefinition, order, parent, ordinal: String(ordinal), inCleanup });
         const nestedParent = { blockId: block.id, scope };
         if (block.kind === 'if') {
-          visit(block.then, ownerDefinition, [...order, 0], nestedParent);
-          visit(block.otherwise, ownerDefinition, [...order, 1], nestedParent);
+          visit(block.then, ownerDefinition, [...order, 0], nestedParent, inCleanup);
+          visit(block.otherwise, ownerDefinition, [...order, 1], nestedParent, inCleanup);
         } else if (block.kind === 'group') {
-          visit(workflowGroupInvocationBlocksV1(block), ownerDefinition, [...order, 0], nestedParent);
+          visit(workflowGroupInvocationBlocksV1(block), ownerDefinition, [...order, 0], nestedParent, inCleanup, block.body.length);
         }
         if ('onFailure' in block && block.onFailure?.steps) {
-          visit(block.onFailure.steps, ownerDefinition, [...order, 2], nestedParent);
+          visit(block.onFailure.steps, ownerDefinition, [...order, 2], nestedParent, inCleanup);
         }
-      });
+      }
     };
     let frame: ScopeIndex['frame'];
     const marker = scope.at(-1);
     if (!marker) {
-      visit(workflowDefinitionInvocationBlocksV1(definition), definition, [], rootPath);
+      visit(workflowDefinitionInvocationBlocksV1(definition), definition, [], rootPath, false,
+        workflowRootHandlerStartV1(definition, 'alwaysAtEnd'));
     } else {
       const parentScope = scope.slice(0, -1);
       const owner = indexScope(parentScope)?.entries.get(marker.blockId);
@@ -317,19 +348,20 @@ export function createWorkflowAuthoredOccurrenceLocatorV1(
       const framePath = { blockId: block.id, scope };
       if (marker.kind === 'workflow' && block.kind === 'workflow') {
         const child = children[block.workflowRef];
-        if (child) visit(workflowDefinitionInvocationBlocksV1(child), child, [...owner.order, 0], ownerPath);
+        if (child) visit(workflowDefinitionInvocationBlocksV1(child), child, [...owner.order, 0], ownerPath, owner.inCleanup,
+          workflowRootHandlerStartV1(child, 'alwaysAtEnd'));
       } else if (marker.kind === 'iteration' && block.kind === 'loop') {
         const order = [...owner.order, marker.index];
         frame = { ...owner, block, order, parent: ownerPath, ordinal: String(marker.index),
           parallelFrame: block.repetition.kind === 'items' && block.repetition.execution === 'parallel' };
         visit(block.repetition.kind === 'evaluate' ? [...block.body, block.repetition.evaluator] : block.body,
-          owner.definition, order, framePath);
+          owner.definition, order, framePath, owner.inCleanup);
       } else if (marker.kind === 'branch' && block.kind === 'parallel') {
         const branch = block.branches.findIndex(branch => branch.id === marker.branchId);
         if (branch >= 0) {
           const order = [...owner.order, branch];
           frame = { ...owner, block, order, parent: ownerPath, ordinal: String(branch), parallelFrame: true };
-          visit(block.branches[branch]!.blocks, owner.definition, order, framePath);
+          visit(block.branches[branch]!.blocks, owner.definition, order, framePath, owner.inCleanup);
         }
       }
     }

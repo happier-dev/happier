@@ -1,24 +1,31 @@
+import { AccountScopedWritePolicyChangedResponseSchema } from '../account/encryptionMode.js';
+import { encodeBase64 } from '../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_V1_BYTES } from '../crypto/encryptedDataKeyEnvelopeV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
-import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
+import { retainStoredFields } from '../json/retainStoredFields.js';
+import { AccountRecipientKeyUnavailableError, prepareOwedResourceRecipientKeysV1, refreshOwnResourceKeyCopyV1, requireOwnAccountSealRecipientV1, sealResourceRecipientKeyEnvelopesV1, runResourceRecipientKeyPreparationV1, type VerifyResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import type { PrincipalRefV1 } from '../teams/principal.js';
 import type { ResourceAccessLevelV1 } from '../teams/resourceGrantAccessV1.js';
 import { TodoItemV1StoredSchema, type TodoItemV1, type TodoSessionLinkJsonPortV1 } from './todoSessionLinkV1.js';
 import {
-  buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
+  TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1, TASK_RESOURCE_DELETE_SUFFIX_V1, buildTaskAddressKeyV1, TaskResourceV1Schema, TaskResourcesListResponseV1Schema, TaskResourceDeleteResponseV1Schema, TaskAccessGrantsListResponseV1Schema,
   TaskAccessGrantMutationResponseV1Schema, TaskAccessRecipientCensusResponseV1Schema,
+  TaskPlanBatchSuccessV1Schema, TaskPlanBatchFailureV1Schema,
+  type TaskPlanBatchRequestV1, type TaskPlanBatchSuccessV1,
   TaskRecipientKeyEnvelopeCommitResponseV1Schema, TaskResourceErrorResponseV1Schema, TaskOwedRecipientCensusPageV1Schema,
   type TaskResourceV1, type TaskResourceAddressV1, type TaskAccessGrantSetRequestV1, type TaskResourceContentV1, type TaskResourceSelectionV1,
-  type TaskResourcePromotionV1, type TaskAccessRecipientCensusResponseV1,
+  type TaskResourceAskEventV1, type TaskResourcePromotionV1, type TaskAccessRecipientCensusResponseV1,
 } from './taskResourceV1.js';
 
 export class TaskResourceClientErrorV1 extends Error {
-  constructor(readonly code: string, readonly outcome: 'refused' | 'failed' | 'uncertain' = 'refused') { super(code); this.name = 'TaskResourceClientError'; }
+  constructor(readonly code: string, readonly outcome: 'refused' | 'failed' | 'uncertain' = 'refused', readonly key?: string) { super(code); this.name = 'TaskResourceClientError'; }
 }
 /** HTTP and platform crypto are the only adapters; task semantics remain in the Todo owner. */
 export type TaskResourceClientOptionsV1 = Readonly<{
   accountId: string;
+  /** This invocation's admitted sign-in has no local content key. Only the exact read can report presence using a Home row. */
+  contentKeyWithheld?: boolean;
   admitPlainItem?: (own: boolean) => void;
   readHomeId?: () => string | null | undefined | Promise<string | null | undefined>;
   requireCurrent: () => void;
@@ -37,10 +44,18 @@ export type TaskResourceClientOptionsV1 = Readonly<{
 }>;
 /** Whom the person chose for each Task, by its address key. The Home's list alone never gives anybody a key. */
 export type TaskRecipientAdmissionsV1 = (taskAddressKey: string) => ItemRecipientAdmissionV1;
-export type OpenedTaskResourceV1 = Readonly<{ resource: TaskResourceV1; todo: TodoItemV1; dataKey: Uint8Array | null }>;
+export type OpenedTaskResourceV1 = Readonly<{
+  resource: TaskResourceV1;
+  todo: TodoItemV1;
+  /** Admitted storage content carried through writes. Views use todo. */
+  storedTodo: unknown;
+  dataKey: Uint8Array | null;
+}>;
 function fail(code: string): never { throw new TaskResourceClientErrorV1(code); }
 export async function openTaskResourceContentV1(resource: TaskResourceV1,
-  options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'admitPlainItem' | 'crypto' | 'requireCurrent'>): Promise<OpenedTaskResourceV1> {
+  options: Pick<TaskResourceClientOptionsV1, 'accountId' | 'admitPlainItem' | 'crypto' | 'requireCurrent'>,
+  contentKeyWithheld = false,
+): Promise<OpenedTaskResourceV1> {
   let value: unknown;
   let dataKey: Uint8Array | null = null;
   if (resource.encryptionMode === 'plain') {
@@ -51,18 +66,20 @@ export async function openTaskResourceContentV1(resource: TaskResourceV1,
     if (resource.content.t !== 'encrypted') fail('task_encryption_mode_mismatch');
     if ('k' in resource.content) {
       if (!resource.encryptedDataKey) fail('recipient_key_pending');
+      if (contentKeyWithheld) fail(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
       dataKey = await options.crypto.openKey(resource.encryptedDataKey);
-      if (!dataKey || dataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) fail('resource_encryption_material_unavailable');
+      if (!dataKey || dataKey.length !== ENCRYPTED_DATA_KEY_V1_BYTES) fail(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
       value = await options.crypto.open(resource.content.c, dataKey);
     } else {
       if (resource.ownerAccountId !== options.accountId || resource.encryptedDataKey !== null) fail('task_encryption_mode_mismatch');
+      if (contentKeyWithheld) fail(TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1);
       value = (await options.crypto.openAccount(resource.content.c)).value;
     }
   }
   options.requireCurrent();
   const parsed = TodoItemV1StoredSchema.safeParse(value);
   if (!parsed.success || parsed.data.id !== resource.taskId) fail('task_content_invalid');
-  return { resource, todo: parsed.data, dataKey };
+  return { resource, todo: parsed.data, storedTodo: value, dataKey };
 }
 export async function sealTaskResourceContentV1(current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>, value: TodoItemV1,
   crypto: TaskResourceClientOptionsV1['crypto']): Promise<TaskResourceContentV1> {
@@ -73,16 +90,28 @@ export async function sealTaskResourceContentV1(current: Pick<OpenedTaskResource
 export function bindTaskResourcePathV1(address: TaskResourceAddressV1): string {
   return `/v1/tasks/${encodeURIComponent(address.ownerAccountId)}/${encodeURIComponent(address.taskId)}`;
 }
-function isUnknownRoute(status: number, body: unknown): boolean {
-  return status === 404 && body !== null && typeof body === 'object' && 'statusCode' in body && body.statusCode === 404
-    && 'error' in body && body.error === 'Not Found' && 'message' in body && typeof body.message === 'string'
-    && body.message.startsWith('Route ') && body.message.endsWith(' not found');
+function isUnknownRoute(status: number, body: unknown, method: string, path: string): boolean {
+  if (status !== 404) return false;
+  const detail = readRecord(body);
+  return (detail.error === 'Not found' && detail.method === method && detail.path === path)
+    || (detail.statusCode === 404 && detail.error === 'Not Found' && typeof detail.message === 'string'
+      && detail.message.startsWith('Route ') && detail.message.endsWith(' not found'));
+}
+
+/** Derive delivery from committed content operands, never from a caller-authored notice. */
+export function projectTaskResourceAskEventV1(previous: TodoItemV1['ask'], next: TodoItemV1['ask']): TaskResourceAskEventV1 | undefined {
+  if (!next) return previous && !previous.answer ? { kind: 'taken_back', accountId: previous.to } : undefined;
+  if (!previous || next.to !== previous.to || next.by !== previous.by || next.at !== previous.at) {
+    return next.answer ? undefined : { kind: 'asked', accountId: next.to };
+  }
+  if (!previous.answer && next.answer) return { kind: next.answer, accountId: next.by };
+  return undefined;
 }
 
 export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1) {
   const request = async (method: 'GET' | 'PUT' | 'POST' | 'DELETE', path: string, body?: unknown) => {
     options.requireCurrent();
-    const mutating = method === 'PUT' || method === 'DELETE' || path.endsWith('/recipients/commit');
+    const mutating = method === 'PUT' || method === 'DELETE' || path.endsWith('/recipients/commit') || path === '/v1/tasks/batch';
     let response: Awaited<ReturnType<TaskResourceClientOptionsV1['request']>>;
     try { response = await options.request({ method, path, ...(body === undefined ? {} : { body }) }); }
     catch (error) {
@@ -90,19 +119,35 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       throw new TaskResourceClientErrorV1(code, mutating ? 'uncertain' : 'failed');
     }
     options.requireCurrent();
-    if (isUnknownRoute(response.status, response.body)) fail('task_resource_unsupported');
+    if (isUnknownRoute(response.status, response.body, method, path)) fail('task_resource_unsupported');
     if (response.status < 200 || response.status >= 300) {
-      const refusal = TaskResourceErrorResponseV1Schema.safeParse(response.body);
-      if (refusal.success) fail(refusal.data.error);
+      const refusal = (path === '/v1/tasks/batch' ? TaskPlanBatchFailureV1Schema : TaskResourceErrorResponseV1Schema).safeParse(response.body);
+      if (refusal.success) throw new TaskResourceClientErrorV1(refusal.data.error, 'refused',
+        'key' in refusal.data && typeof refusal.data.key === 'string' ? refusal.data.key : undefined);
+      const policy = AccountScopedWritePolicyChangedResponseSchema.safeParse(response.body);
+      if (policy.success) fail(policy.data.error);
       throw new TaskResourceClientErrorV1('task_storage_unavailable', mutating ? 'uncertain' : 'failed');
     }
     return response.body;
   };
   const open = (resource: TaskResourceV1) => openTaskResourceContentV1(resource, options);
-  const read = async (address: TaskResourceAddressV1) => {
+  const readResource = async (address: TaskResourceAddressV1) => {
     const resource = TaskResourceV1Schema.parse(await request('GET', bindTaskResourcePathV1(address)));
     if (resource.ownerAccountId !== address.ownerAccountId || resource.taskId !== address.taskId) fail('task_content_invalid');
-    return open(resource);
+    return resource;
+  };
+  const read = async (address: TaskResourceAddressV1) => open(await readResource(address));
+  const readExact = async (address: TaskResourceAddressV1) => {
+    const resource = await readResource(address);
+    try {
+      const task = await openTaskResourceContentV1(resource, options, options.contentKeyWithheld);
+      return { kind: 'opened' as const, task };
+    } catch (error) {
+      if (!options.contentKeyWithheld || resource.encryptionMode !== 'e2ee' || !(error instanceof TaskResourceClientErrorV1)
+        || error.code !== TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1) throw error;
+      options.requireCurrent();
+      return { kind: 'present_content_withheld' as const, address, reason: TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 };
+    }
   };
   const list = async (filter?: Readonly<{ ownerAccountId?: string; selection?: TaskResourceSelectionV1 }>) => {
     const selection = filter?.selection;
@@ -122,7 +167,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       else {
         const resource = resources[index]!;
         const code = readRecord(outcome.reason).code;
-        const reason = code === 'resource_encryption_material_unavailable' ? code : 'task_content_invalid';
+        const reason = code === TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 ? code : 'task_content_invalid';
         unavailableTasks.push({ ownerAccountId: resource.ownerAccountId, taskId: resource.taskId,
           error: 'task_content_unavailable', reason });
       }
@@ -131,8 +176,10 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   const save = async (current: OpenedTaskResourceV1, todo: TodoItemV1, expectedVersion = current.resource.version) => {
     const { resource, dataKey } = current;
-    const content = await sealTaskResourceContentV1(current, todo, options.crypto);
-    const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content });
+    const storedTodo = retainStoredFields(current.storedTodo, current.todo, todo);
+    const content = await sealTaskResourceContentV1(current, storedTodo, options.crypto);
+    const ask = projectTaskResourceAskEventV1(current.todo.ask, todo.ask);
+    const write = () => request('PUT', bindTaskResourcePathV1(resource), { expectedVersion, content, ...(ask ? { ask } : {}) });
     const result = TaskResourceV1Schema.parse(await write().catch(async error => {
       // The Home refuses, before writing, an owner whose stored key wrap predates their recovery key. Refresh it, then write once.
       if (!dataKey || resource.access !== 'owner' || !(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_content_unavailable') throw error;
@@ -143,7 +190,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       return await write();
     }));
     if (result.ownerAccountId !== resource.ownerAccountId || result.taskId !== resource.taskId) fail('task_content_invalid');
-    return { resource: result, todo, dataKey };
+    return { resource: result, todo, storedTodo, dataKey };
   };
   const grants = async (address: TaskResourceAddressV1) => TaskAccessGrantsListResponseV1Schema.parse(await request('GET', `${bindTaskResourcePathV1(address)}/grants`));
   const census = async (address: TaskResourceAddressV1, principal?: PrincipalRefV1) => {
@@ -152,7 +199,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return result;
   };
   const prepareRecipientKeys = async (input: Pick<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0],
-    'dataKey' | 'recipients' | 'admits' | 'replaceExisting'>) => {
+    'dataKey' | 'recipients' | 'admits' | 'replaceExisting' | 'verifyRecipient'>) => {
     const homeId = await options.readHomeId?.();
     try {
       return await sealResourceRecipientKeyEnvelopesV1({ ...input, homeId: homeId ?? undefined,
@@ -165,11 +212,11 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
   };
   /** Opening a Task checks that its content carries this Task's id, so the key that opened it is this Task's key. */
   const prepareOpened = (current: Pick<OpenedTaskResourceV1, 'resource' | 'dataKey'>, admits: ItemRecipientAdmissionV1,
-    readCensus = () => census(current.resource)) => runResourceRecipientKeyPreparationV1({
+    readCensus = () => census(current.resource), verifyRecipient?: VerifyResourceRecipientV1) => runResourceRecipientKeyPreparationV1({
     purpose: 'task',
     dataKey: current.dataKey, openedDataEncryptionKey: current.resource.encryptedDataKey,
     randomBytes: options.crypto.randomBytes, readCensus,
-    validateIdentity: () => {}, signal: options.signal, prepare: input => prepareRecipientKeys({ ...input, admits }),
+    validateIdentity: () => {}, signal: options.signal, prepare: input => prepareRecipientKeys({ ...input, admits, verifyRecipient }),
     dataKeyChangedError: () => new TaskResourceClientErrorV1('task_data_key_changed'),
     commit: async body => TaskRecipientKeyEnvelopeCommitResponseV1Schema.parse(await request('POST', `${bindTaskResourcePathV1(current.resource)}/recipients/commit`, body)),
   });
@@ -195,7 +242,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     share?: Readonly<{ principal: PrincipalRefV1; admits: ItemRecipientAdmissionV1 }>): Promise<{
     promotion: TaskResourcePromotionV1; dataKey: Uint8Array;
   }> => {
-    const { resource, todo } = current;
+    const { resource, storedTodo } = current;
     if (resource.ownerAccountId !== options.accountId || resource.access !== 'owner') fail('task_access_forbidden');
     if (resource.encryptionMode !== 'e2ee' || current.dataKey) fail('task_encryption_mode_mismatch');
     const prospective = await census(resource, share?.principal);
@@ -205,7 +252,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         admits: accountId => accountId === options.accountId || share?.admits(accountId) === true });
       const ownerKeyEnvelope = prepared.find(item => item.recipientAccountId === resource.ownerAccountId);
       if (!ownerKeyEnvelope) fail('recipient_key_unavailable');
-      const c = await options.crypto.seal(todo, dataKey);
+      const c = await options.crypto.seal(storedTodo, dataKey);
       options.requireCurrent();
       return { dataKey, promotion: {
         expectedVersion: resource.version, content: { t: 'encrypted', k: 'task', c }, ownerKeyEnvelope,
@@ -228,9 +275,10 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     }
     TaskAccessGrantMutationResponseV1Schema.parse(await request('PUT', `${bindTaskResourcePathV1(address)}/grants`, body));
     try {
-      // Existing resource keys need envelopes for newly admitted direct/collective recipients.
-      if (current.dataKey) await prepareOpened(current, admits);
-      return await read(address);
+      // Open the Task after the grant write so delivery uses the owner copy stored at that point.
+      const shared = await read(address);
+      if (current.dataKey) await prepareOpened(shared, admits);
+      return shared;
     } catch (error) {
       throw new TaskResourceClientErrorV1(error instanceof TaskResourceClientErrorV1 ? error.code : 'task_storage_unavailable', 'uncertain');
     }
@@ -254,7 +302,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
     return prepareOwedResourceRecipientKeysV1({ signal: options.signal,
       readOwedPage: async cursor => TaskOwedRecipientCensusPageV1Schema.parse(await request('GET',
         cursor === null ? '/v1/tasks/recipients/owed' : `/v1/tasks/recipients/owed?cursor=${encodeURIComponent(cursor)}`)),
-      prepare: async owed => {
+      prepare: async (owed, verifyRecipient) => {
         if (owed.ownerAccountId !== options.accountId) return;
         const isOwner = (recipient: typeof owed.recipients[number]) => recipient.recipientAccountId === owed.ownerAccountId;
         const refreshesOwner = owed.recipients.some(isOwner);
@@ -264,7 +312,7 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
         let current: OpenedTaskResourceV1 | null = null;
         try {
           current = await read({ ownerAccountId: owed.ownerAccountId, taskId: owed.taskId });
-          if (delivers) await prepareOpened(current, admits, async () => owed);
+          if (delivers) await prepareOpened(current, admits, async () => owed, verifyRecipient);
         } catch (error) {
           current?.dataKey?.fill(0);
           options.signal?.throwIfAborted();
@@ -282,12 +330,48 @@ export function createTaskResourceClientV1(options: TaskResourceClientOptionsV1)
       },
     });
   };
-  const remove = async (address: TaskResourceAddressV1) => {
-    const result = TaskResourceDeleteResponseV1Schema.safeParse(await request('DELETE', bindTaskResourcePathV1(address)));
+  const remove = async (current: OpenedTaskResourceV1, changes: readonly {
+    current: OpenedTaskResourceV1; todo: TodoItemV1;
+  }[]) => {
+    const sealed = await Promise.all(changes.map(async ({ current: child, todo }) => {
+      const storedTodo = retainStoredFields(child.storedTodo, child.todo, todo);
+      return {
+        taskId: child.resource.taskId,
+        expectedVersion: child.resource.version,
+        content: await sealTaskResourceContentV1(child, storedTodo, options.crypto),
+      };
+    }));
+    const result = TaskResourceDeleteResponseV1Schema.safeParse(await request(
+      'DELETE', bindTaskResourcePathV1(current.resource) + TASK_RESOURCE_DELETE_SUFFIX_V1,
+      { expectedVersion: current.resource.version, changes: sealed },
+    ));
     if (!result.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
     return result.data;
   };
-  return { read, list, save, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
+  const savePlanBatch = async ({ root, writes, index, checks, removals }: Readonly<{
+    root: OpenedTaskResourceV1;
+    writes: readonly { todo: TodoItemV1; current?: OpenedTaskResourceV1 }[];
+    index: { value: unknown; version: number };
+    checks: NonNullable<TaskPlanBatchRequestV1['checks']>;
+    removals: TaskPlanBatchRequestV1['removals'];
+  }>): Promise<TaskPlanBatchSuccessV1> => {
+    const sealOwn = (value: unknown) => root.resource.encryptionMode === 'plain' ? { t: 'plain' as const, v: value }
+      : options.crypto.sealAccount(value).then(c => ({ t: 'encrypted' as const, c }));
+    const body: TaskPlanBatchRequestV1 = {
+      writes: await Promise.all(writes.map(async ({ todo, current }) => ({
+        taskId: todo.id, expectedVersion: current?.resource.version ?? -1,
+        content: current ? await sealTaskResourceContentV1(current, retainStoredFields(current.storedTodo, current.todo, todo), options.crypto)
+          : await sealOwn(todo),
+      }))),
+      index: { expectedVersion: index.version,
+        value: encodeBase64(new TextEncoder().encode(JSON.stringify(await sealOwn(index.value)))) },
+      checks, removals,
+    };
+    const response = TaskPlanBatchSuccessV1Schema.safeParse(await request('POST', '/v1/tasks/batch', body));
+    if (!response.success) throw new TaskResourceClientErrorV1('task_receipt_incomplete', 'uncertain');
+    return response.data;
+  };
+  return { read, readExact, list, save, savePlanBatch, remove, grants, census, share, unshare, prepareOwed, preparePromotion,
     prepare: async (address: TaskResourceAddressV1, admissions: TaskRecipientAdmissionsV1) =>
       prepareOpened(await read(address), admissions(buildTaskAddressKeyV1(address))) };
 }
@@ -303,7 +387,8 @@ export function createTaskResourceSessionLinkPortV1(client: TaskResourceClientV1
       try {
         current = await client.read(address);
         personalStorage = personal?.accountId === address.ownerAccountId && !current.dataKey;
-        return { value: current.todo, version: current.resource.version };
+        // A personal write bypasses resource save, so its CAS loop needs the admitted storage value.
+        return { value: personalStorage ? current.storedTodo : current.todo, version: current.resource.version };
       }
       catch (error) {
         if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported' || personal?.accountId !== address.ownerAccountId) throw error;

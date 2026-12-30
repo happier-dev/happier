@@ -26,14 +26,20 @@ export function resolveCodingSessionTaskGuidance(args: Readonly<{
   return args.happierTasksToolAvailable ? 'happier_tasks' : undefined;
 }
 
+function readCodingProviderBehavior(agentId: string | null | undefined) {
+  const id = typeof agentId === 'string' ? agentId.trim() : '';
+  return id ? readCurrentAgentDefinition(id)?.catalog?.codingPromptBehavior : undefined;
+}
+
+export function readCodingProviderNativeQuestionTool(agentId: string | null | undefined): 'AskUserQuestion' | undefined {
+  return readCodingProviderBehavior(agentId)?.nativeQuestionTool;
+}
+
 export function resolveCodingProviderBehaviorBlocks(args: Readonly<{
   agentId: string | null | undefined;
   disableTodos?: boolean;
 }>): PromptBlockV1[] {
-  const agentId = typeof args.agentId === 'string' ? args.agentId.trim() : '';
-  if (!agentId) return [];
-
-  const blocks = readCurrentAgentDefinition(agentId)?.catalog?.codingPromptBehavior?.blocks;
+  const blocks = readCodingProviderBehavior(args.agentId)?.blocks;
   if (!blocks) return [];
 
   return blocks.flatMap((block) => {

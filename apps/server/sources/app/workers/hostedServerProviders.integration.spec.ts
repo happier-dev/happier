@@ -4,8 +4,12 @@ import { materializeWorkflowAcceptedSnapshotFixture } from '@/testkit/workflowAc
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowOperationProblemCopyV1, WorkflowOperationErrorCodeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
+import { createAutomation, runAutomationNow } from '@/app/automations/automationCrudService';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { readAutomationRunClaimExclusionsInTx } from '@/app/automations/automationRunClaimEligibility';
 import { Prisma } from '@prisma/client';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns';
 import { EventEmitter, once } from 'node:events';
@@ -21,6 +25,7 @@ import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/mach
 import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcquireResultV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_HOME_CREATION_PATH_V1 } from '@happier-dev/protocol/machines/managed/homeCreationV1';
+import { POOL_KEEP_READY_MET } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { encodePlainMachineStoredContent, formatSharedSavedSecretRefV1, type PluginJsonValueV2 } from '@happier-dev/protocol';
 import { ACCOUNT_ID, HETZNER_PLUGIN_ID } from '@happier-dev/plugins-machine-hetzner';
@@ -912,8 +917,11 @@ it.each([
         await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
         expect(ssh.steps).toEqual(steps);
         expect(web.creates()).toBe(1);
+        const notices = await db.artifact.findMany({ where: { accountId: preset.account.id, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }) } });
+        expect(notices).toHaveLength(errorCode === 'ssh_host_key_changed' ? 1 : 0);
     } finally { await worker.stop(); await ssh.close(); }
 }, 90_000);
+
 
 it.each([
     { kind: 'unused', afterMs: 60_000, effect: 'stop' },
@@ -1060,10 +1068,11 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
         return answer!;
     };
     const agentStart = { directory: { kind: 'path', path: '/root/work' }, initialInput: { text: 'Tidy the README' } };
-    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string; run?: string; poolId?: string }> = {}) => {
+    const press = async (options: Readonly<{ requestId?: string; start?: boolean; reuse?: true; token?: string; run?: string; poolId?: string; keepReady?: true }> = {}) => {
         const requestId = options.requestId ?? randomUUID();
         const input = { selection: { kind: 'preset', homeId, id: presetId, revision, ...(options.poolId ? { poolId: options.poolId } : {}) },
-            ...(options.reuse ? { reuse: options.reuse } : {}) };
+            ...(options.reuse ? { reuse: options.reuse } : {}),
+            ...(options.keepReady ? { keepReady: options.keepReady } : {}) };
         const continuationPresent = options.start !== false;
         const start = options.run ? { workflowRun: { runId: options.run, metadata: { title: 'Nightly tidy' }, source: { kind: 'saved', definitionId: 'nightly-tidy', revision: { headerVersion: 1, bodyVersion: 1 } } } } : agentStart;
         const originalActionEnvelope = { v: 1 as const, requestId, input: { ...input, ...(continuationPresent ? { agentStart: start } : {}) } };
@@ -1086,6 +1095,276 @@ async function openPress(opened?: Awaited<ReturnType<typeof openServerJourney>>)
     return { ...journey, account, person, signIn, post, press, joined, agentStart,
         shown: async (managedId: string) => (await post(person, managedMachineActionEndpointPathV1('machines.managed.get'), { homeId, managedId })).body };
 }
+
+it.each([1, 5])('fills Keep ready to %i on first need and replaces a deleted computer', async target => {
+    const { person, preset, post, press, joined, web, ssh, startWorker } = await openPress();
+    onTestFinished(() => ssh.close());
+    const poolId = randomUUID();
+    const name = plainPrivateLabel('Build Pool');
+    const member = { presetId: preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 6 };
+    const pool = await post(person, '/v1/machines/pools/create', { poolId, name, members: [member] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+    const worker = startWorker();
+    try {
+        await worker.settled();
+        const changed = await post(person, '/v1/machines/pools/update', {
+            poolId, name, expectedRevision: pool.body.pool.revision, members: [{ ...member, keepReadyMachines: target }],
+        });
+        expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+        await worker.settled();
+        expect(web.creates()).toBe(0);
+        let counts = 0;
+        const stopObserving = observeSqliteRequests({ before: ({ model, action, args }) => {
+            // Prisma emits delegate count requests as aggregate operations.
+            if (model === 'ManagedMachine' && action === 'aggregate' && (args as { where?: { machinePoolId?: string } })?.where?.machinePoolId === poolId) counts += 1;
+        } });
+        let managedId: string;
+        try {
+            const first = await press({ poolId, start: false });
+            expect(first.status, JSON.stringify(first.body)).toBe(200);
+            const guest = await joined(first.body.machine.id);
+            managedId = guest.managedId;
+            expect((await guest.ask({ requestId: first.requestId })).status).toBe(200);
+            await worker.settled();
+        } finally { stopObserving(); }
+        expect(web.creates()).toBe(target);
+        // Initial admission and one pool count per successful creation, including the one that reaches the target.
+        expect(counts).toBe(1 + target);
+        const current = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+        await admitManagedControl({ actorAccountId: preset.account.id, custodianAccountId: preset.account.id, input: {
+            action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId, intent: 'delete', when: 'now', expectedRevision: current.intentRevision, reviewedDependencies: true } } });
+        await worker.settled();
+        expect(web.creates()).toBe(target + 1);
+        expect(web.servers.size).toBe(target);
+    } finally { await worker.stop(); }
+}, 90_000);
+
+async function openKeepReadyPool(keepReadyMachines: number, maximumMachines = 6) {
+    const journey = await openPress();
+    onTestFinished(() => journey.ssh.close());
+    const poolId = randomUUID();
+    const name = plainPrivateLabel('Build Pool');
+    const member = { presetId: journey.preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines, keepReadyMachines };
+    const pool = await journey.post(journey.person, '/v1/machines/pools/create', { poolId, name, members: [member] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+    return { ...journey, poolId, name, member, pool };
+}
+
+it.each(['setup fails', 'provider refuses'] as const)('does not try a failed fill again while the first computer awaits its first report: %s', async kind => {
+    const { poolId, press, ssh, web, request, onError } = await openKeepReadyPool(3);
+    let refusedCreates = 0;
+    let firstId: number | undefined;
+    ssh.state.onCommand = (step, id) => {
+        firstId ??= id;
+        if (id === firstId && step === 'service') return { status: 0, stdout: JSON.stringify({ ok: true }) };
+        if (kind === 'setup fails' && id !== firstId && step === 'useradd') return { status: 1, stdout: 'dedicated_identity_unsupported\n' };
+    };
+    const worker = startHostedPresetWorker({ serverRole: 'all', redisEnabled: false, onError, fallbackPollMs: 50, fetch: async (url, init) => {
+        const path = new URL(url instanceof Request ? url.url : url).pathname;
+        if (kind === 'provider refuses' && init?.method === 'POST' && path === '/v1/servers' && web.creates() >= 1) {
+            refusedCreates++;
+            return Response.json({ error: { code: 'resource_limit_exceeded', message: 'server limit reached' } }, { status: 403 });
+        }
+        return await request(url, init);
+    } });
+    const tries = () => web.creates() - 1 + refusedCreates;
+    try {
+        const first = await press({ poolId, start: false });
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        await vi.waitFor(() => { expect(tries()).toBeGreaterThan(0); }, { timeout: 20_000 });
+        const message = kind === 'setup fails' ? 'dedicated_identity_unsupported' : 'credential_unavailable';
+        await vi.waitFor(() => {
+            expect(onError.mock.calls.map(([error]) => `${error?.code} ${error}`).join(' ')).toContain(message);
+        }, { timeout: 20_000 });
+        const readFirst = () => db.managedMachine.findUniqueOrThrow({
+            where: { id: first.body.machine.id }, include: { enrolledMachine: true },
+        });
+        expect((await readFirst()).enrolledMachine?.daemonStateVersion).toBe(0);
+        // General looks keep resuming a computer that has yet to report. Revisit it after the refusal settles.
+        await new Promise(resolve => setTimeout(resolve, 12_000));
+        for (let look = 0; look < 4; look++) {
+            worker.wake();
+            await new Promise(resolve => setTimeout(resolve, 1_500));
+        }
+        expect((await readFirst()).enrolledMachine?.daemonStateVersion).toBe(0);
+        expect(tries()).toBe(1);
+    } finally { await worker.stop(); }
+}, 90_000);
+
+it('keeps the raised target when Save asks after the Home has filled its last place', async () => {
+    const { poolId, person, post, press, member, name, pool, joined, ssh, web, startWorker } = await openKeepReadyPool(3);
+    const held = Promise.withResolvers<void>();
+    const serverIds: number[] = [];
+    ssh.state.onCommand = async (step, serverId) => {
+        if (!serverIds.includes(serverId)) serverIds.push(serverId);
+        if (serverIds.indexOf(serverId) === 2 && step === 'installation-public-key') await held.promise;
+    };
+    const worker = startWorker();
+    try {
+        const first = await press({ poolId, start: false, keepReady: true });
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        const guest = await joined(first.body.machine.id);
+        expect((await guest.ask({ requestId: first.requestId })).status).toBe(200);
+        await vi.waitFor(() => expect(web.creates()).toBe(3), { timeout: 30_000 });
+
+        const saved = await post(person, '/v1/machines/pools/update', {
+            poolId, name, expectedRevision: pool.body.pool.revision, members: [{ ...member, keepReadyMachines: 4 }],
+        });
+        expect(saved.status, JSON.stringify(saved.body)).toBe(200);
+        expect(saved.body.pool.members[0].machines.length).toBeLessThan(3);
+
+        held.resolve();
+        await worker.settled();
+        expect(web.creates()).toBe(4);
+
+        // Save asked while the projection was short. Its request can arrive after the Home reaches four.
+        expect(await press({ poolId, start: false, keepReady: true })).toMatchObject({
+            status: 409, body: { code: POOL_KEEP_READY_MET },
+        });
+        await worker.settled();
+        expect(web.creates()).toBe(4);
+        expect(web.servers.size).toBe(4);
+    } finally { held.resolve(); await worker.stop(); }
+}, 90_000);
+
+it('uses the lowered Keep ready target after in-flight provisioning', async () => {
+    const { person, preset, post, press, web, ssh, startWorker } = await openPress();
+    onTestFinished(() => ssh.close());
+    const poolId = randomUUID();
+    const name = plainPrivateLabel('Build Pool');
+    const member = { presetId: preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 5 };
+    const pool = await post(person, '/v1/machines/pools/create', { poolId, name, members: [{ ...member, keepReadyMachines: 5 }] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+    let release!: () => void;
+    const provisioning = new Promise<void>(resolve => { release = resolve; });
+    ssh.state.onCommand = async step => { if (step === 'installation-public-key') await provisioning; };
+    const worker = startWorker();
+    try {
+        const first = await press({ poolId, start: false });
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        await vi.waitFor(() => { expect(web.creates()).toBe(1); }, { timeout: 20_000 });
+        const changed = await post(person, '/v1/machines/pools/update', {
+            poolId, name, expectedRevision: pool.body.pool.revision, members: [{ ...member, keepReadyMachines: 1 }],
+        });
+        expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+        release();
+        await worker.settled();
+        expect(web.creates()).toBe(1);
+    } finally { release(); await worker.stop(); }
+}, 60_000);
+
+async function queuePoolWorkflow(accountId: string, poolId: string) {
+    const automation = await createAutomation({ accountId, input: {
+        automationId: randomUUID(), name: 'On the Pool', enabled: true, assignments: [], triggers: [],
+        executionRecipe: { ...createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '~', prompt: 'Check' }),
+            poolTarget: { homeId, poolId } },
+    } });
+    const run = await runAutomationNow({ accountId, automationId: automation.id, idempotencyKey: randomUUID(),
+        io: { in: () => ({ fetchSockets: async () => [] }) } });
+    return run!.id;
+}
+
+it.each(['accepted work', 'a queued Workflow', 'accepted work after provider loss'])('fills Keep ready when %s needs a sleeping Pool computer', async need => {
+    const { person, preset, post, press, joined, placed, web, ssh, startWorker } = await openPress();
+    onTestFinished(() => ssh.close());
+    const poolId = randomUUID();
+    const name = plainPrivateLabel('Build Pool');
+    const member = { presetId: preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 5, keepReadyMachines: 1 };
+    const pool = await post(person, '/v1/machines/pools/create', { poolId, name, members: [member] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+    const worker = startWorker();
+    try {
+        const first = await press({ poolId, start: false });
+        expect(first.status, JSON.stringify(first.body)).toBe(200);
+        const guest = await joined(first.body.machine.id);
+        expect((await guest.ask({ requestId: first.requestId })).status).toBe(200);
+        await worker.settled();
+        const accountId = preset.account.id;
+        const { id, intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { id: guest.managedId } });
+        const addWork = await openWorkForServer(accountId, guest.machineId);
+        await admitManagedControl({ actorAccountId: accountId, custodianAccountId: accountId, input: {
+            action: 'machines.managed.power.set', requestId: randomUUID(),
+            input: { homeId, managedId: id, intent: 'suspend', when: 'now', expectedRevision: intentRevision } } });
+        const [firstServer] = web.servers.keys();
+        const power = () => web.servers.get(firstServer!)?.power;
+        await vi.waitFor(() => { expect(power()).toBe('off'); }, { timeout: 10_000 });
+        await worker.settled();
+        await db.machine.update({ where: { id: guest.machineId }, data: { active: false } });
+        const changed = await post(person, '/v1/machines/pools/update', {
+            poolId, name, expectedRevision: pool.body.pool.revision, members: [{ ...member, keepReadyMachines: 3 }],
+        });
+        expect(changed.status, JSON.stringify(changed.body)).toBe(200);
+        await worker.settled();
+        expect(web.creates()).toBe(1);
+
+        const gone = need === 'accepted work after provider loss';
+        if (gone) web.servers.delete(firstServer!);
+        if (need === 'a queued Workflow') {
+            expect(await placed(await queuePoolWorkflow(accountId, poolId))).toBe(guest.machineId);
+        } else {
+            await addWork('result');
+            emitHostedPresetWake({ kind: 'machine', machineId: guest.machineId, acceptedWork: true });
+        }
+        if (gone) {
+            await vi.waitFor(async () => {
+                expect((await db.managedMachine.findUniqueOrThrow({ where: { id } })).allocation).toBe('confirmed-absent');
+            }, { timeout: 10_000 });
+        } else {
+            await vi.waitFor(() => { expect(power()).toBe('on'); }, { timeout: 10_000 });
+        }
+        await worker.settled();
+        expect(web.creates()).toBe(gone ? 4 : 3);
+        expect(web.servers.size).toBe(3);
+    } finally { await worker.stop(); }
+}, 90_000);
+
+it('fills Keep ready when the first queued Workflow needs a new Pool computer', async () => {
+    const { person, preset, post, placed, web, ssh, startWorker } = await openPress();
+    onTestFinished(() => ssh.close());
+    const poolId = randomUUID();
+    const pool = await post(person, '/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Build Pool'), members: [{
+        presetId: preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 5, keepReadyMachines: 3,
+    }] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+    const worker = startWorker();
+    try {
+        const accountId = preset.account.id;
+        const machineId = await placed(await queuePoolWorkflow(accountId, poolId));
+        await worker.settled();
+        expect(web.creates()).toBe(3);
+
+        const { id, intentRevision } = await db.managedMachine.findUniqueOrThrow({ where: { enrolledMachineId: machineId } });
+        await admitManagedControl({ actorAccountId: accountId, custodianAccountId: accountId, input: {
+            action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: id, intent: 'delete', when: 'now', expectedRevision: intentRevision, reviewedDependencies: true } } });
+        await worker.settled();
+        expect(web.creates()).toBe(4);
+        expect(web.servers.size).toBe(3);
+    } finally { await worker.stop(); }
+}, 90_000);
+
+it('stays at Keep ready two after two parallel needs on one Account', async () => {
+    const { person, preset, post, press, joined, web, ssh, startWorker } = await openPress();
+    onTestFinished(() => ssh.close());
+    const poolId = randomUUID();
+    const pool = await post(person, '/v1/machines/pools/create', { poolId, name: plainPrivateLabel('Build Pool'), members: [{
+        presetId: preset.presetId, priorityTier: 0, enabled: true, sessionsPerMachine: 1, maximumMachines: 5, keepReadyMachines: 2,
+    }] });
+    expect(pool.status, JSON.stringify(pool.body)).toBe(200);
+    const needs = await Promise.all([press({ poolId, start: false }), press({ poolId, start: false })]);
+    for (const need of needs) expect(need.status, JSON.stringify(need.body)).toBe(200);
+    const worker = startWorker();
+    try {
+        for (const need of needs) {
+            const guest = await joined(need.body.machine.id);
+            expect((await guest.ask({ requestId: need.requestId })).status).toBe(200);
+        }
+        await worker.settled();
+        expect(web.creates()).toBe(2);
+        expect(new Set(needs.map(need => need.body.machine.id)).size).toBe(2);
+    } finally { await worker.stop(); }
+}, 90_000);
 
 it('carries a missing Home sign-in address to the person and the Workflow without creating a server', async () => {
     delete process.env.HAPPIER_CANONICAL_SERVER_URL;
@@ -1681,6 +1960,49 @@ it('goes on with the same computer when the Home restarts in between, and a comp
         expect(web.creates()).toBe(1);
         expect(await computers()).toHaveLength(1);
     } finally { await worker.stop(); await ssh.close(); }
+}, 90_000);
+
+it('keeps an existing SSH server without delivering sign-in when Broker custody cannot be verified', async () => {
+    const { web, ssh, startWorker, account, press, computers, shown } = await openPress();
+    let interrupted = false;
+    let release = () => {};
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    ssh.state.onCommand = async step => {
+        if (step === 'installation-public-key') {
+            interrupted = true;
+            await blocked;
+        }
+    };
+    let worker = startWorker();
+    try {
+        expect((await press({ start: false })).status).toBe(200);
+        await vi.waitFor(() => { expect(interrupted).toBe(true); }, { timeout: 20_000 });
+        await worker.stop();
+        const [computer] = await computers();
+        expect(web.servers.size).toBe(1);
+        expect(ssh.steps).not.toContain('enroll-remote');
+        const priorSshSteps = [...ssh.steps];
+
+        vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://broker.example.test');
+        ssh.state.onCommand = undefined;
+        worker = startWorker();
+        worker.wake();
+        await vi.waitFor(async () => {
+            expect((await shown(computer!.id)).machine.homeCreation).toEqual({ errorCode: 'broker_ssh_custody_unverified' });
+        }, { timeout: 15_000 });
+        await worker.settled();
+        expect(ssh.steps).toEqual(priorSshSteps);
+        expect(web.calls.filter(call => call.startsWith('DELETE '))).toEqual([]);
+        expect(web.servers.size).toBe(1);
+        expect(web.creates()).toBe(1);
+
+        const [retained] = await computers();
+        await admitManagedControl({ actorAccountId: account.id, custodianAccountId: account.id, input: {
+            action: 'machines.managed.delete', requestId: randomUUID(),
+            input: { homeId, managedId: retained!.id, intent: 'delete', when: 'now', expectedRevision: retained!.intentRevision, reviewedDependencies: true },
+        } });
+        await vi.waitFor(() => { expect(web.servers.size).toBe(0); }, { timeout: 20_000 });
+    } finally { release(); await worker.stop(); await ssh.close(); vi.unstubAllEnvs(); }
 }, 90_000);
 
 it.each(['cancel', 'delete'] as const)('removes the server and never hands out the Start after the person asked for %s', async action => {

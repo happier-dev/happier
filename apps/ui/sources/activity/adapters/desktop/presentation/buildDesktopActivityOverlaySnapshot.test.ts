@@ -146,7 +146,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const scope = { serverId: 'server-1', accountId: 'account-1' };
         const summary = createWorkflowRunSummaryFixture({
             id: 'private-run', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
-            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Private step' },
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', attempt: '0', label: 'Private step' },
         });
         const source = { ...createOverlaySource({ sessions: [] }), nonSession: { scope,
             workflowRuns: [{ id: summary.id, updatedAt: 950, metadata: null, summary }] } };
@@ -157,6 +157,10 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             snapshot: buildDesktopActivityOverlaySnapshot({ source, sourceOverview: overview, activityPolicy: policy, desktopPolicy }) });
         const widget = buildActivitySurfaceSnapshot({ sessions: [], overview, policy });
 
+        expect(overview.items?.[0]).toMatchObject({ scope, openTarget: {
+            kind: 'workflow_run', serverId: scope.serverId, id: summary.id,
+            invocationId: summary.heldStep?.invocationId, invocationAttempt: '0',
+        } });
         expect(notch.visible).toBe(true);
         // The notch only adds where each item reads among its Session rows (none here: after every row).
         expect(notch.expanded.items).toEqual(widget.items?.map(item => ({ ...item, beforeRowKey: null })));
@@ -166,7 +170,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(JSON.stringify(widget.items)).not.toContain('Private step');
 
         const nextSummary = createWorkflowRunSummaryFixture({ ...summary,
-            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', label: 'Another step' },
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', attempt: '1', label: 'Another step' },
         });
         const nextOverview = buildActivityOverviewFromSource({ source: { ...source, nonSession: { scope,
             workflowRuns: [{ id: nextSummary.id, updatedAt: 960, metadata: null, summary: nextSummary }] } }, nowMs: 1_010 });
@@ -881,8 +885,14 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
                                     questions: [
                                         {
                                             question: 'Which deployment target?',
+                                            picture: { artifactId: 'private-question-image', bodyVersion: 4, description: 'Confidential deployment diagram' },
+                                            page: { artifactId: 'private-question-page', bodyVersion: 1, description: 'Confidential deployment controls' },
                                             options: [
-                                                { label: 'Production', description: 'Deploy to production' },
+                                                {
+                                                    label: 'Production',
+                                                    description: 'Deploy to production',
+                                                    picture: { artifactId: 'private-choice-image', bodyVersion: 1, description: 'Confidential production screenshot' },
+                                                },
                                                 { label: 'Staging', description: 'Deploy to staging' },
                                             ],
                                             multiSelect: false,
@@ -953,6 +963,13 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
             }),
         ]);
         expect(snapshot.defaultTarget).toBe('open-session:session-permission?serverId=server-1');
+        const preview = JSON.stringify(snapshot);
+        expect(preview).not.toContain('private-question-image');
+        expect(preview).not.toContain('private-question-page');
+        expect(preview).not.toContain('private-choice-image');
+        expect(preview).not.toContain('Confidential deployment diagram');
+        expect(preview).not.toContain('Confidential deployment controls');
+        expect(preview).not.toContain('Confidential production screenshot');
     });
 
     it.each([
@@ -1307,6 +1324,7 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         expect(snapshot.completionStates).toEqual([
             expect.objectContaining({
                 sessionId: 'session-ready',
+                completedAtMs: 990,
                 serverId: 'server-1',
                 title: 'Ready session',
                 summary: expect.any(String),

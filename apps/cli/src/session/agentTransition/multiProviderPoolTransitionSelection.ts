@@ -2,7 +2,7 @@ import { areSameAgentRoutingIdentity } from '@happier-dev/agents/runtime/identit
 import { readAcpConfigOptionIntentFromMetadata, resolveSessionModelSelectionFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
-import { MultiProviderPoolPinV1Schema, type MultiProviderPoolModelV1, type MultiProviderPoolPinV1, type MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
+import { matchMultiProviderPoolModelRow, MultiProviderPoolPinV1Schema, type MultiProviderPoolModelV1, type MultiProviderPoolPinV1, type MultiProviderPoolV1 } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import { resolveConnectedServicesLaunchAuth } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
@@ -13,28 +13,6 @@ function poolModelAgentId(model: MultiProviderPoolModelV1): string {
   return model.agentTarget.definitionId
     ? formatLegacyConfiguredAcpAgentId(model.agentTarget.definitionId)
     : buildQualifiedPluginContributionKey(model.agentTarget.identity);
-}
-
-export function matchMultiProviderPoolModelRow(
-  pool: MultiProviderPoolV1,
-  legIndex: number,
-  matchesModel: (model: MultiProviderPoolModelV1) => boolean,
-  readEffort: (optionId: string) => unknown,
-): MultiProviderPoolV1['models'][number] | undefined {
-  let withoutEffort: MultiProviderPoolV1['models'][number] | undefined;
-  let unmatchedEffort = false;
-  for (const row of pool.models) {
-    const model = row[legIndex];
-    if (!model || !matchesModel(model)) continue;
-    if (!model.effort) {
-      withoutEffort ??= row;
-      continue;
-    }
-    const value = readEffort(model.effort.optionId);
-    if (value === model.effort.valueId) return row;
-    unmatchedEffort ||= value != null;
-  }
-  return unmatchedEffort ? undefined : withoutEffort;
 }
 
 type PinnedSelection = Readonly<{

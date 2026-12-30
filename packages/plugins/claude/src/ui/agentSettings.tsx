@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import { Button, Item, ItemGroup, List, Select, Stack, Text, TextField, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import { PluginAgentSettingsLaunchInputV1Schema, type PluginAgentSettingsLaunchInputV1 } from '@happier-dev/plugin-sdk/ui';
@@ -56,7 +58,7 @@ function ClaudeAgentSettings(context: RenderContext): React.ReactElement | null 
   const [custom, setCustom] = React.useState(false);
   const [draft, setDraft] = React.useState('');
   const [busy, setBusy] = React.useState(false);
-  const [writeError, setWriteError] = React.useState(false);
+  const [writeError, setWriteError] = React.useState<string | null>(null);
   const [machinesExpanded, setMachinesExpanded] = React.useState(false);
   if (!parsed.success) return <ItemGroup title={tr('title', 'Local session history')}><Item title={tr('unknown', 'Status unavailable')} /></ItemGroup>;
   const input = parsed.data;
@@ -72,17 +74,24 @@ function ClaudeAgentSettings(context: RenderContext): React.ReactElement | null 
     const revision = input.account.revision;
     if (disabled || revision === null || sameRetentionPolicy(next, policy)) return;
     setBusy(true);
-    setWriteError(false);
+    setWriteError(null);
     try {
       context.signal.throwIfAborted();
-      const result = PluginSettingsAdministrationActionOutputV1Schema.parse(await context.hostApi.executeAction('plugins.settings.set', {
+      const response = await context.hostApi.executeAction('plugins.settings.set', {
         pluginId: context.plugin.id, scope: { kind: 'account' }, target: { kind: 'account' },
         localId: CLAUDE_SESSION_RETENTION_SETTING_ID, value: next, expectedRevision: revision,
-      }, { signal: context.signal }));
+      }, { signal: context.signal });
+      context.signal.throwIfAborted();
+      if (isPluginActionApprovalRequestCreated(response)) return;
+      const result = PluginSettingsAdministrationActionOutputV1Schema.parse(response);
       if (!result.ok || result.kind !== 'plugins.settings.set') throw new Error('retention_write_failed');
       setCustom(false);
-    } catch {
-      if (!context.signal.aborted) setWriteError(true);
+    } catch (error) {
+      if (!context.signal.aborted) {
+        const code = isPluginError(error) ? error.code : 'retention_write_failed';
+        setWriteError(code);
+        if (code === 'plugin_settings_revision_conflict') setCustom(false);
+      }
     } finally {
       if (!context.signal.aborted) setBusy(false);
     }
@@ -111,7 +120,11 @@ function ClaudeAgentSettings(context: RenderContext): React.ReactElement | null 
       <Button testID="claude-session-retention-custom-apply" title={tr('confirmAction', 'Apply retention')}
         disabled={disabled || !validCustom} busy={busy} onPress={() => customPolicy.success ? apply(customPolicy.data) : undefined} />
     </Stack> : null}
-    {writeError || input.account.error ? <Text>{tr('writeFailed', 'Could not save retention. Check your connection and try again.')}</Text> : null}
+    {writeError === 'plugin_settings_revision_conflict'
+      ? <Text>{tr('accountRevisionConflict', 'Your Account minimum changed. Review the current value before saving again.')}</Text>
+      : writeError || input.account.error
+        ? <Text>{tr('accountWriteFailed', 'Could not save your Account minimum. Try again.')}</Text>
+        : null}
     <Item testID="claude-session-retention-machines" title={tr('machines', 'Machine status')}
       detail={String(input.machines.length)} expanded={machinesExpanded} accessibilityExpanded={machinesExpanded}
       onPress={() => setMachinesExpanded(value => !value)}

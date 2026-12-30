@@ -34,10 +34,11 @@ export type PluginCatalogState = Readonly<{
         refreshDiscover: () => void;
     }> | null;
     discoverEntries: PluginMarketplaceDiscoverPage['entries'];
-    discoverNextCursor: string | null;
+    discoverHasNextPage: boolean;
     discoverSources: readonly Readonly<{ id: string; title: string; kind: PluginMarketplaceCatalogSourceKind }>[];
     discoverSourceStatuses: PluginMarketplaceDiscoverPage['sources'];
     discoverSourceFailures: ReturnType<typeof useRegistryItems>['sourceFailures'];
+    resolveDiscoverRetry: (sourceId: string | null) => ReturnType<typeof useRegistryItems>['sourceFailures'][number]['onRetry'] | undefined;
     discoverDiagnostics: PluginMarketplaceDiscoverPage['diagnostics'];
     discoverNonInstallable: PluginMarketplaceDiscoverPage['nonInstallable'];
     discoverSearchText: string;
@@ -106,7 +107,7 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
         && selected.item.summary.sourceId === listing.sourceId && selected.item.summary.itemId === itemId
         && (!version || selected.item.summary.version === version) && (!pluginId || ('listing' in selected.item.payload ? selected.item.payload.listing.pluginId : selected.item.summary.itemId) === pluginId)
         ? selected.item : null;
-    const unresolvedListing = !!listing && !sources.loading && itemId === undefined;
+    const unresolvedListing = !!listing && !sources.loading && (!source || itemId === undefined);
     const selectedSummary = React.useMemo(() => selectedItem && source && !('packageContent' in source) && selectedItem.payload.kind === 'plugin'
         ? 'listing' in selectedItem.payload && !selectedItem.summary.pluginListing ? registryPluginSummaryV1(source, selectedItem.payload.listing) : selectedItem.summary
         : null, [selectedItem, source]);
@@ -146,10 +147,12 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     const openDiscoverListing = React.useCallback((selection: PluginListingRouteParams) => {
         setSourceId(selection.sourceId); request({ text: '', sourceId: selection.sourceId, listing: selection });
     }, [request]);
-    const loadMoreDiscover = React.useCallback(() => {
-        if (primaryListing || !browse.hasNextPage || browse.loading || loadingMore) return;
-        setLoadingMore(true);
-        void browse.nextPage().catch((error: unknown) => {
+    const discoverHasNextPage = !primaryListing && browse.hasNextPage;
+    const runDiscoverPaging = React.useCallback(async (load: () => Promise<void>) => {
+        setPagingError(null);
+        try {
+            await load();
+        } catch (error) {
             if (!execution.isCurrent()) return;
             setPagingError(error instanceof RegistryActionFailure ? error.message : t('settingsPlugins.discover.diagnostic.recovery'));
             if (error instanceof RegistryActionFailure) alertActionFailure({ reason: error.presentation.reason,
@@ -157,8 +160,18 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
                 context: Object.fromEntries(error.presentation.technicalDetails.filter(line => line.key !== 'code' && line.key !== 'requestId')
                     .map(line => [line.key, line.value])),
             });
-        }).finally(() => { if (execution.isCurrent()) setLoadingMore(false); });
-    }, [primaryListing, browse.hasNextPage, browse.loading, browse.nextPage, loadingMore, execution.isCurrent]);
+        }
+    }, [execution.isCurrent]);
+    const discoverSourceFailures = React.useMemo(() => browse.sourceFailures.map(failure => ({
+        ...failure, onRetry: () => runDiscoverPaging(failure.onRetry),
+    })), [browse.sourceFailures, runDiscoverPaging]);
+    const resolveDiscoverRetry = React.useCallback((id: string | null) =>
+        discoverSourceFailures.find(failure => failure.sourceId === id)?.onRetry, [discoverSourceFailures]);
+    const loadMoreDiscover = React.useCallback(() => {
+        if (!discoverHasNextPage || browse.loading || loadingMore) return;
+        setLoadingMore(true);
+        void runDiscoverPaging(browse.nextPage).finally(() => { if (execution.isCurrent()) setLoadingMore(false); });
+    }, [discoverHasNextPage, browse.loading, browse.nextPage, loadingMore, runDiscoverPaging, execution.isCurrent]);
     React.useEffect(() => {
         setSearchText(''); setSourceId(params.initialSourceId ?? null); setRequested(null); setPagingError(null); setLoadingMore(false);
     }, [accountKey, params.initialSourceId]);
@@ -182,9 +195,9 @@ export function usePluginCatalogWithSources(params: PluginCatalogParams, sources
     return { execution, accountKey, current, selectedItem, unresolvedListing: !!primaryListing && unresolvedListing, resolveInstallEntry,
         paneListing: params.paneSelection ? { current: listingCurrent, discoverEntries: paneEntries,
             loadingDiscover: enabled && listingLoading, discoverError: listingError, unresolvedListing, refreshDiscover: selected.refresh } : null,
-        discoverEntries: page.entries, discoverNextCursor: page.nextCursor, discoverSources,
+        discoverEntries: page.entries, discoverHasNextPage, discoverSources,
         discoverSourceStatuses: page.sources, discoverDiagnostics: page.diagnostics, discoverNonInstallable: page.nonInstallable,
-        discoverSourceFailures: browse.sourceFailures,
+        discoverSourceFailures, resolveDiscoverRetry,
         discoverSearchText: searchText, setDiscoverSearchText: setSearchText, selectedDiscoverSourceId: sourceId,
         discoverResultsSearchText: desired && !browse.stale ? desired.text.trim() : null,
         discoverStale: !primaryListing && (browse.stale || !params.query && desired !== null

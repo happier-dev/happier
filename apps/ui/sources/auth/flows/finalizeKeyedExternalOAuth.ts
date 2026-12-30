@@ -22,6 +22,7 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
     provisioningFinalize?: Readonly<{
         request: ServerResponseRequest;
         endpoint: UnansweredKeySignInEndpoint;
+        onIssued?: () => void;
         onUnconfirmed: (secret: Uint8Array) => Promise<void>;
     }>;
     ownsCustody: () => Promise<boolean>;
@@ -66,28 +67,37 @@ export async function finalizeKeyedExternalOAuth(input: Readonly<{
 
         let issued = false;
         let refused = false;
+        /** What the person gets when the Home has no Account for this key. */
+        let withoutAccount: () => Response;
         try {
-            return await provisioning.request(path, postInit(payload), {
+            const answer = await provisioning.request(path, postInit(payload), {
                 includeAuth: false, retry: 'none',
                 onIssued: () => {
                     input.signal?.throwIfAborted();
                     issued = true;
+                    provisioning.onIssued?.();
                 },
             }, async (response) => {
                 refused = !response.ok;
                 return await bufferResponse(response);
             });
+            // This sign-in works once: used up, it can mean the browser sent the request twice and the first one made the Account.
+            const refusal: unknown = answer.status === 400 ? await answer.clone().json().catch(() => null) : null;
+            const used = typeof refusal === 'object' && refusal !== null && 'error' in refusal
+                && (refusal.error === 'invalid-pending' || refusal.error === 'invalid-signature');
+            if (!used) return answer;
+            withoutAccount = () => answer;
         } catch (error) {
             if (!issued || refused || !isTransientConnectivityError(error)) throw error;
-            const token = await signInWithUnansweredKey({
-                ...provisioning.endpoint, confirmAlternateAddress: false,
-            }, input.secret).catch(async () => {
-                await provisioning.onUnconfirmed(input.secret).catch(() => {});
-                return null;
-            });
-            if (!token) throw error;
-            return Response.json({ success: true, accountCreated: true, token });
+            withoutAccount = () => { throw error; };
         }
+        const token = await signInWithUnansweredKey({
+            ...provisioning.endpoint, confirmAlternateAddress: false,
+        }, input.secret).catch(async () => {
+            await provisioning.onUnconfirmed(input.secret).catch(() => {});
+            return null;
+        });
+        return token ? Response.json({ success: true, accountCreated: true, token }) : withoutAccount();
     };
     if (input.bootstrapping) return await redeem('ed25519');
     const { result } = await discoverAccountProofSuite({

@@ -105,6 +105,15 @@ export function resolvePublicReleaseSourceRef(channel, requestedSourceRef = 'aut
 }
 
 /**
+ * The alpha is released from its channel branch, or from a candidate branch cut from it: that keeps
+ * one commit still for its proof while the channel branch moves on.
+ * @param {string} branch
+ */
+export function isAlphaSourceBranch(branch) {
+  return branch === resolvePublicReleaseSourceRef('alpha') || /^candidate\/[A-Za-z0-9][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*$/u.test(branch);
+}
+
+/**
  * @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel
  */
 export function resolveEmbeddedPolicyForChannel(channel) {

@@ -24,6 +24,12 @@ import { SessionListQueryResponseV1Schema, SessionRuntimeManagedSubtreeSnapshotR
 import { SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
     type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
+import type { ResourceDataKeyHistory } from '@/api/encryption/resourceDataKey';
+import type {
+    ResolveSessionTransportContextResult,
+    TranscriptTransportResult,
+    resolveSessionTransportContext,
+} from '@/session/services/resolveSessionTransportContext';
 import type { AcpRuntimeSessionClient } from '@/agent/acp/sessionClient';
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
@@ -38,6 +44,26 @@ import type {
 import { createTestMetadata } from './sessionMetadata';
 import { UNKNOWN_PENDING_QUEUE_STATE } from '@/api/session/pendingQueueState';
 import { readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
+
+type TransportRequest = Parameters<typeof resolveSessionTransportContext>[0];
+type TranscriptRequest = Omit<TransportRequest, 'usage'> & { usage: 'transcript-read' };
+type UseTranscript<T> = (result: TranscriptTransportResult, history: ResourceDataKeyHistory | undefined) => Promise<T>;
+
+export function createSessionTransportResolverFixture(
+    resolve: () => Promise<ResolveSessionTransportContextResult>,
+): typeof resolveSessionTransportContext {
+    function fixture<T>(request: TranscriptRequest, use: UseTranscript<T>): Promise<T>;
+    function fixture(request: TranscriptRequest): Promise<TranscriptTransportResult>;
+    function fixture(request: TransportRequest): Promise<ResolveSessionTransportContextResult>;
+    async function fixture<T>(
+        _request: TransportRequest | TranscriptRequest,
+        use?: UseTranscript<T>,
+    ): Promise<ResolveSessionTransportContextResult | T> {
+        const result = await resolve();
+        return use ? use(result, undefined) : result;
+    }
+    return fixture;
+}
 
 type RecordLike = Record<string, unknown>;
 export type SessionRecordFixture = V2SessionRecord;
@@ -228,6 +254,8 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         getServerBinding: () => serverBinding,
         getServerFeaturesSnapshot: () => null,
         getServerIdentityId: () => readServerIdentityIdFromFeaturesSnapshot(options?.overrides?.getServerFeaturesSnapshot?.()),
+        getExecutionHomeIdentity: (): string | undefined => fixture.getServerIdentityId() ?? undefined,
+        waitForExecutionHomeAfterDisconnect: async () => {},
         bindMcpRequestAuthPort(port: Parameters<ApiSessionClient['bindMcpRequestAuthPort']>[0]) {
             mcpRequestAuth = port;
         },

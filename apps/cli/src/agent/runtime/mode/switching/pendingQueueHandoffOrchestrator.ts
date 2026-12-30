@@ -6,7 +6,7 @@ import type {
   TerminalPendingHandoffStateV1,
   TerminalTurnState,
   TerminalTurnTerminalState,
-} from '@/agent/runtime/terminal/_types';
+} from '../../terminal/_types';
 
 export type PendingQueueHandoffMode = 'remote' | 'terminal';
 export type PendingQueueHandoffTopology = 'exclusive' | 'shared';

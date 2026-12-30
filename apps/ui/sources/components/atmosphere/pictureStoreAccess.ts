@@ -1,5 +1,6 @@
 import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import type { PictureInfo, PictureRecord, PictureSubscription } from './pictureStore.types';
+import { pictureSourceMatches } from './ensureBuiltinPicture';
+import type { BuiltinPicture, PictureInfo, PictureRecord, PictureSubscription } from './pictureStore.types';
 
 /** Exact-id reads and mutation invalidation share the device-local resource owner. */
 export function createPictureStoreAccess<Record extends PictureRecord>(read: (localId: string) => Promise<Record | undefined>) {
@@ -9,9 +10,17 @@ export function createPictureStoreAccess<Record extends PictureRecord>(read: (lo
     const kinds = { user: new Set<() => void>(), builtin: new Set<() => void>() };
     const kindRevisions = { user: 0, builtin: 0 };
     let revision = 0;
-    function get(localId: string, thumbnailLocalId?: string): Promise<Record | undefined> {
+    function get(localId: string, thumbnailLocalId?: string, expectedSource?: BuiltinPicture['src']): Promise<Record | undefined> {
         // Full cache hits keep one read; concurrent misses share both exact-id reads.
-        if (thumbnailLocalId) return get(localId).then(record => record ?? get(thumbnailLocalId));
+        if (thumbnailLocalId) {
+            const matches = (record: Record | undefined) => record !== undefined
+                && (!expectedSource || pictureSourceMatches(record.source, expectedSource));
+            return get(localId).then(async (record) => {
+                if (matches(record)) return record;
+                const thumbnail = await get(thumbnailLocalId);
+                return matches(thumbnail) ? thumbnail : undefined;
+            });
+        }
         const previous = pending.get(localId);
         if (previous) return previous;
         const reading = read(localId).finally(() => {

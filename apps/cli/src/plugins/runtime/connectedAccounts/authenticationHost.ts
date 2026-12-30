@@ -25,6 +25,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountSettingsConnectedAccountSecrets, createQualifiedConnectedAccountDaemonPersistence, readHomePublicOAuthClient,
     readHomeWebappUrl } from '@/daemon/connectedServices/qualifiedConnectedAccountDaemonPersistence';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
+import { readSelectedConnectedAccountSecrets } from '@/daemon/connectedServices/readSelectedConnectedAccountSecrets';
 import { createQualifiedConnectedAccountAttemptTransactionAdapters } from '@/daemon/connectedServices/qualifiedConnectedAccountAttemptTransactionAdapters';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -128,18 +129,12 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                 && connectedAccountSourceCustodyV1Equal(identity.sourceCustody, selected.sourceCustody),
         });
         const attempts = createConnectedAccountAuthenticationAttemptOwner({
-            createAttemptId: randomUUID, createAccountId: randomUUID, createSavedSecretResourceId: randomUUID,
+            createAttemptId: randomUUID, createAccountId: randomUUID,
+            createSavedSecretResourceId: persistence.attempts.createSavedSecretResourceId,
             now: Date.now, accounts: persistence.attempts.accounts, configuration,
             ...(readHomeFeatures ? { readHomeWebappUrl: async () => readHomeWebappUrl(await readHomeFeatures()) } : {}),
-            async readSelectedSecrets(selections, signal) {
-                const secrets = persistence.configuration.secrets;
-                await secrets.admit?.(Object.values(selections).map(selection => selection.ref), { signal });
-                return Object.fromEntries(await Promise.all(Object.entries(selections).map(async ([fieldId, selection]) => {
-                    const value = await secrets.read(selection.ref, { signal });
-                    if (value === null) throw new Error('connected_account_credential_secret_unavailable');
-                    return [fieldId, value];
-                })));
-            },
+            readSelectedSecrets: (selections, signal) =>
+                readSelectedConnectedAccountSecrets(persistence.configuration.secrets, selections, signal),
             runtime: {
                 async admit(request) {
                     const descriptor = selected.descriptor.authentication.modes.find(mode => mode.id === request.modeId);
@@ -313,9 +308,8 @@ export function createCredentialedConnectedAccountAuthenticationHost(input: Read
                 if (command.operation === 'testConnection') {
                     try {
                         const declared = input.contributions.describe(command.account.service);
-                        const credential = await persistence.attempts.accounts.readExact(command.account);
                         const placement = resolveCredentialedConnectedAccountAuthenticationPlacement(
-                            declared?.descriptor.authentication, machineId, credential?.authenticationModeId, 'testConnection');
+                            declared?.descriptor.authentication, machineId, undefined, 'testConnection');
                         if (placement.kind !== 'account') return machineId
                             ? options.native(machineId, command) : unavailable('connected_account_authentication_mode_unavailable');
                         const selected = await select(command.account.service);

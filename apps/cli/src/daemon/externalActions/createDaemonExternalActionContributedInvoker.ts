@@ -20,7 +20,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { hasRequestPluginCollectionApproval, readRequesterAccountActionContext, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
 import { projectAutomationInvocationCaller, withWorkflowStepAdmissionWitness,
@@ -190,7 +190,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         ...(signal ? { signal } : {}) });
     } finally { await disposePreparedRequester(prepared); }
   };
-  const createDecision = (preview: Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['initialRead']) => createTargetActionApprovalDecision({
+  type ReplayArgs = Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0];
+  const createDecision = (preview: ReplayArgs['initialRead'], readWorkflowInvocation: ReplayArgs['readWorkflowInvocation']) => createTargetActionApprovalDecision({
     read: async (artifactId, initialRead) => {
       if (!initialRead) return targetActionApprovals.targetActionApprovalsGet({ artifactId });
       const retained = StoredTargetActionApprovalRequestV1Schema.safeParse(initialRead.request);
@@ -199,6 +200,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
     update: args => targetActionApprovals.targetActionApprovalsUpdate({ ...args, initialRead: preview }),
     now,
     hasLiveInvocation: artifactId => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId) > 0,
+    hasDecisionCollectionContinuation: hasRequestPluginCollectionApproval,
     isRequesterSourceCurrent,
     executeApproved: async ({ artifactId, request, context, signal, persist, nextTimestamp }) => {
       let approved = request;
@@ -434,6 +436,11 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             const replayContext: Omit<ActionExecutorContext, 'hostReviewedChild'> & {
               hostReviewedChild?: ActionExecutorContext['hostReviewedChild'];
             } = { authority: origin.authority, runtimeAccountId: origin.accountId,
+              ...(origin.caller.kind === 'workflowRun'
+                ? { executionRunWorkflowRunId: origin.caller.runId, actionRequestId: origin.requestId,
+                    ...(origin.workflowInvocationRecordId === undefined ? {} : { workflowSessionInput: {
+                      purpose: 'invocation' as const, runId: origin.caller.runId, invocationRecordId: origin.workflowInvocationRecordId,
+                    } }) } : {}),
               ...workflowRequester?.context,
               ...workflowStepSecrets,
               recordOperationCredentialUse,
@@ -497,6 +504,9 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
                 ...(approvedBy ? { approvedBy } : {}),
               }),
               approvalContext: { ...approvalContext,
+                ...(readWorkflowInvocation && (origin.caller.kind === 'workflowRun'
+                  || approvalContext.externalActionExecutionAuthorization?.binding.workflowActionOrigin)
+                  ? { readWorkflowInvocation: reference => readWorkflowInvocation(reference, approvalContext) } : {}),
                 ...(input.createFileDownloadPublisher ? { prepareFileDownload: input.createFileDownloadPublisher(approvalContext) } : {}),
               },
               approvalExecutionOrigin: origin,
@@ -553,7 +563,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       }
     },
   });
-  return args => createDecision(args.initialRead)(args);
+  return args => createDecision(args.initialRead, args.readWorkflowInvocation)(args);
 }
 
 /**

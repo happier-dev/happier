@@ -31,11 +31,15 @@ export function selectConsoleStatements(text: string, selection: ConsoleSelectio
 export type ConsoleParameterSlot = DatabaseStatementParameterSlotV1 & Readonly<{ defaultInput: ConsoleParameterInput }>;
 
 export function readConsoleStatementLayout(text: string, engine: string): readonly DatabaseConsoleStatementV1[] {
+    return tryReadConsoleStatementLayout(text, engine) ?? [];
+}
+
+export function tryReadConsoleStatementLayout(text: string, engine: string): readonly DatabaseConsoleStatementV1[] | undefined {
     try {
         return databaseConsoleStatementsV1(text, engine);
     } catch (error) {
         // Draft SQL may be incomplete. Run still uses its ordinary execution and error path.
-        if (error instanceof DatabaseStatementError || error instanceof PostgresqlInputError) return [];
+        if (error instanceof DatabaseStatementError || error instanceof PostgresqlInputError) return undefined;
         throw error;
     }
 }

@@ -6,11 +6,11 @@ import type { WorkspaceDisplayEllipsizeMode } from '@/sync/domains/workspaces/wo
 import type { WorkspacePathDisplayModeV1 } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { readDisplayMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
-import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
-import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { hasSameMachineDisplayNameSource, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
+import { encodeSessionPairKey, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { readSessionListProjectHeaderMachineId } from './sessionListProjectHeaderViewModels';
-import { machineCollectionValues, findMachineInCollection, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
+import { machineCollectionValues, type MachineCollection } from '@/sync/domains/machines/identity/machineCollection';
 import { normalizeMachineHost } from '@happier-dev/protocol/machines/host/normalizeMachineHost';
 import { resolveSessionMachineId } from '@/sync/domains/session/external/resolveSessionMachineId';
 import { readSessionAppearanceWorkspaceKey } from '@/sync/domains/session/organization/appearanceWorkspaceKey';
@@ -19,7 +19,18 @@ import { areSessionAppearanceColorsEqual, type SessionAppearanceColor } from '@/
 type WorkspaceColorsByServerId = Readonly<Record<string, Readonly<Record<string, SessionAppearanceColor>>>>;
 
 type ReachabilityMachineDisplay = Readonly<Pick<MachineDisplayRenderable, 'id' | 'metadata' | 'replacedByMachineId'>
-    & Partial<Pick<MachineDisplayRenderable, 'availability' | 'active' | 'revokedAt'>>>;
+    & Partial<Pick<MachineDisplayRenderable, 'availability' | 'active' | 'revokedAt' | 'access' | 'managedMachineRef'>>>;
+
+type MachineInventories = Readonly<{
+    machinesById: MachineCollection<ReachabilityMachineDisplay>;
+    machinesByServerId?: Readonly<Record<string, MachineCollection<ReachabilityMachineDisplay>>>;
+    flatMachineServerId?: string;
+}>;
+
+type CachedMachineInventory = Readonly<{
+    machines: ReadonlyMap<string, ReachabilityMachineDisplay>;
+    labels: ReadonlyMap<string, string>;
+}>;
 
 type ReachableSessionDisplay = Readonly<{
     appearanceColor: SessionAppearanceColor | null;
@@ -41,6 +52,7 @@ type SessionListReachabilitySummaryCacheEntry = Readonly<{
     item: Extract<SessionListIndexItem, { type: 'session' }>;
     position: number;
     machineIds: ReadonlySet<string>;
+    machineScope: string;
     host: string;
     renderable: SessionListReachabilityRenderable | null;
     row: SessionDisplayRow;
@@ -54,12 +66,14 @@ export type SessionListReachabilitySummaryCache = {
     entriesByKey: Map<string, SessionListReachabilitySummaryCacheEntry>;
     previousRows: readonly SessionDisplayRow[];
     previousSummary: SessionListReachabilitySummary | null;
-    machinesById: Map<string, ReachabilityMachineDisplay>;
+    machineInventories: Map<string, CachedMachineInventory>;
     rowKeysByMachineId: Map<string, Set<string>>;
     rowKeysByHost: Map<string, Set<string>>;
     machineKeyCounts: Map<string, number>;
     headerMachineIds: Set<string>;
     listItems?: ReadonlyArray<SessionListIndexItem>;
+    flatMachineServerId?: string;
+    scopedMachineInventories?: boolean;
     workspaceRefs?: ReadonlyArray<WorkspaceRefV1>;
     workspacePathDisplayModeV1?: WorkspacePathDisplayModeV1 | null;
     renderablesByKey?: ReadonlyMap<string, SessionListReachabilityRenderable>;
@@ -83,7 +97,7 @@ export function createSessionListReachabilitySummaryCache(): SessionListReachabi
         entriesByKey: new Map<string, SessionListReachabilitySummaryCacheEntry>(),
         previousRows: [],
         previousSummary: null,
-        machinesById: new Map(), rowKeysByMachineId: new Map(), rowKeysByHost: new Map(),
+        machineInventories: new Map(), rowKeysByMachineId: new Map(), rowKeysByHost: new Map(),
         machineKeyCounts: new Map(), headerMachineIds: new Set(),
     };
 }
@@ -114,7 +128,7 @@ function resolveRowCacheKey(item: Extract<SessionListIndexItem, { type: 'session
 function buildSessionDisplayRow(input: Readonly<{
     appearanceColor: SessionAppearanceColor | null;
     item: Extract<SessionListIndexItem, { type: 'session' }>;
-    machinesById: MachineCollection<ReachabilityMachineDisplay>;
+    machineLabels?: ReadonlyMap<string, string>;
     renderable: SessionListReachabilityRenderable | null;
     sessionId: string;
     workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
@@ -128,10 +142,8 @@ function buildSessionDisplayRow(input: Readonly<{
         metadata,
     });
     const machineId = machineTarget?.machineId ?? (String(metadata?.machineId ?? '').trim() || null);
-    const machineLabel = machineId
-        ? getMachineDisplayName(findMachineInCollection(input.machinesById, machineId))
-            ?? String(metadata?.host ?? '').trim()
-        : String(metadata?.host ?? '').trim();
+    const machineLabel = (machineId ? input.machineLabels?.get(machineId) : undefined)
+        ?? String(metadata?.host ?? '').trim();
     const workspaceDisplay = resolveSessionWorkspaceDisplayPresentation({
         serverId: input.item.serverId,
         metadata,
@@ -168,6 +180,10 @@ function sameMachineDisplayInput(left: ReachabilityMachineDisplay | undefined, r
         && left.metadata?.host === right.metadata?.host && left.metadata?.homeDir === right.metadata?.homeDir);
 }
 
+function machineDependencyKey(scope: string, value: string): string {
+    return value ? encodeSessionPairKey(scope, value) : '';
+}
+
 function indexRow(index: Map<string, Set<string>>, dependency: string, rowKey: string, add: boolean): void {
     if (!dependency) return;
     const rows = index.get(dependency) ?? new Set<string>();
@@ -175,11 +191,10 @@ function indexRow(index: Map<string, Set<string>>, dependency: string, rowKey: s
     if (rows.size) index.set(dependency, rows); else index.delete(dependency);
 }
 
-function buildSessionDisplayRows(input: Readonly<{
+function buildSessionDisplayRows(input: MachineInventories & Readonly<{
     workspaceColorsByServerId?: WorkspaceColorsByServerId;
     cache?: SessionListReachabilitySummaryCache;
     listItems: ReadonlyArray<SessionListIndexItem>;
-    machinesById: MachineCollection<ReachabilityMachineDisplay>;
     workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
     workspacePathDisplayModeV1?: WorkspacePathDisplayModeV1 | null;
     resolveSessionRenderable: (item: Extract<SessionListIndexItem, { type: 'session' }>) => SessionListReachabilityRenderable | null;
@@ -187,31 +202,65 @@ function buildSessionDisplayRows(input: Readonly<{
 }>): readonly SessionDisplayRow[] {
     const cache = input.cache ?? createSessionListReachabilitySummaryCache();
     const structuralChange = cache.listItems !== input.listItems || cache.workspaceRefs !== input.workspaceRefs
-        || cache.workspacePathDisplayModeV1 !== input.workspacePathDisplayModeV1;
+        || cache.workspacePathDisplayModeV1 !== input.workspacePathDisplayModeV1
+        || cache.flatMachineServerId !== input.flatMachineServerId
+        || cache.scopedMachineInventories !== Boolean(input.machinesByServerId);
     const dirty = new Set<string>();
-    const invalidateMachine = (id: string) => {
-        for (const key of cache.rowKeysByMachineId.get(id) ?? []) dirty.add(key);
+    const scopeByServerId = new Map<string, string>();
+    const readScope = (rawServerId: string | null | undefined): string => {
+        const serverId = rawServerId?.trim() ?? '';
+        if (!serverId || !input.machinesByServerId) return '';
+        let scope = scopeByServerId.get(serverId);
+        if (scope === undefined) {
+            scope = input.flatMachineServerId && areServerProfileIdentifiersEquivalent(serverId, input.flatMachineServerId)
+                ? '' : serverId;
+            scopeByServerId.set(serverId, scope);
+        }
+        return scope;
     };
-    const invalidateHost = (machine?: ReachabilityMachineDisplay) => {
-        for (const key of cache.rowKeysByHost.get(normalizeMachineHost(machine?.metadata?.host)) ?? []) dirty.add(key);
+    const inventories: Readonly<Record<string, MachineCollection<ReachabilityMachineDisplay>>> = {
+        ...input.machinesByServerId,
+        '': input.machinesById,
     };
-    const removedMachineIds = new Set(cache.machinesById.keys());
-    for (const machine of machineCollectionValues(input.machinesById)) {
-        removedMachineIds.delete(machine.id);
-        const previous = cache.machinesById.get(machine.id);
-        if (!sameMachineDisplayInput(previous, machine)) {
-            invalidateMachine(machine.id);
-            if (!previous || previous.revokedAt !== machine.revokedAt
-                || previous.replacedByMachineId !== machine.replacedByMachineId
-                || previous.metadata?.host !== machine.metadata?.host || previous.metadata?.homeDir !== machine.metadata?.homeDir) {
-                invalidateHost(previous); invalidateHost(machine);
+    for (const scope of new Set([...Object.keys(inventories), ...cache.machineInventories.keys()])) {
+        const previous = cache.machineInventories.get(scope);
+        const collection = inventories[scope];
+        const machines = new Map(machineCollectionValues(collection).map(machine => [machine.id, machine]));
+        let labelsChanged = machines.size !== previous?.machines.size;
+        const invalidateMachine = (id: string) => {
+            for (const rowKey of cache.rowKeysByMachineId.get(machineDependencyKey(scope, id)) ?? []) dirty.add(rowKey);
+        };
+        const invalidateHost = (machine?: ReachabilityMachineDisplay) => {
+            const key = machineDependencyKey(scope, normalizeMachineHost(machine?.metadata?.host));
+            for (const rowKey of cache.rowKeysByHost.get(key) ?? []) dirty.add(rowKey);
+        };
+        for (const [id, machine] of machines) {
+            const before = previous?.machines.get(id);
+            if (before === machine) continue;
+            if (!before || !hasSameMachineDisplayNameSource(before, machine)) labelsChanged = true;
+            if (sameMachineDisplayInput(before, machine)) continue;
+            invalidateMachine(id);
+            if (!before || before.revokedAt !== machine.revokedAt
+                || before.replacedByMachineId !== machine.replacedByMachineId
+                || before.metadata?.host !== machine.metadata?.host || before.metadata?.homeDir !== machine.metadata?.homeDir) {
+                invalidateHost(before);
+                invalidateHost(machine);
             }
         }
-        cache.machinesById.set(machine.id, machine);
-    }
-    for (const id of removedMachineIds) {
-        invalidateMachine(id); invalidateHost(cache.machinesById.get(id));
-        cache.machinesById.delete(id);
+        for (const [id, before] of previous?.machines ?? []) {
+            if (machines.has(id)) continue;
+            labelsChanged = true;
+            invalidateMachine(id);
+            invalidateHost(before);
+        }
+        const labels = labelsChanged || !previous ? resolveMachineDisplayNames([...machines.values()]) : previous.labels;
+        if (labels !== previous?.labels) {
+            for (const [id, label] of labels) {
+                if (previous?.labels.get(id) !== label) invalidateMachine(id);
+            }
+        }
+        if (collection) cache.machineInventories.set(scope, { machines, labels });
+        else cache.machineInventories.delete(scope);
     }
     let rows: SessionDisplayRow[] | readonly SessionDisplayRow[] = cache.previousRows;
     const itemsByKey = new Map<string, Extract<SessionListIndexItem, { type: 'session' }>>();
@@ -256,14 +305,16 @@ function buildSessionDisplayRows(input: Readonly<{
         const sessionId = item.sessionId.trim();
         const renderable = input.renderablesByKey ? input.renderablesByKey.get(rowCacheKey) ?? null : input.resolveSessionRenderable(item);
         const appearanceColor = readColor(item);
+        const machineScope = readScope(item.serverId);
+        const inventory = cache.machineInventories.get(machineScope);
         // Layout/order changes consume existing displays; they do not change
         // target, label or workspace inputs. Keep simultaneous Machine edits dirty.
-        const retainedRow = cached && !invalidatedByMachine.has(rowCacheKey)
+        const retainedRow = cached && !invalidatedByMachine.has(rowCacheKey) && cached.machineScope === machineScope
             && cached.renderable === renderable
             && cached.workspaceRefs === input.workspaceRefs
             && cached.workspacePathDisplayModeV1 === input.workspacePathDisplayModeV1
             ? cached.row
-            : buildSessionDisplayRow({ ...input, item, sessionId, renderable, appearanceColor });
+            : buildSessionDisplayRow({ ...input, item, sessionId, renderable, appearanceColor, machineLabels: inventory?.labels });
         const nextRow = areSessionAppearanceColorsEqual(retainedRow.display.appearanceColor, appearanceColor) ? retainedRow
             : { ...retainedRow, display: { ...retainedRow.display, appearanceColor } };
         const previous = cached?.row;
@@ -283,8 +334,8 @@ function buildSessionDisplayRows(input: Readonly<{
         if (rows === cache.previousRows && row !== previous) rows = [...rows];
         if (rows !== cache.previousRows) (rows as SessionDisplayRow[])[rowPosition] = row;
         if (cached && !structuralChange) {
-            for (const id of cached.machineIds) indexRow(cache.rowKeysByMachineId, id, rowCacheKey, false);
-            indexRow(cache.rowKeysByHost, cached.host, rowCacheKey, false);
+            for (const id of cached.machineIds) indexRow(cache.rowKeysByMachineId, machineDependencyKey(cached.machineScope, id), rowCacheKey, false);
+            indexRow(cache.rowKeysByHost, machineDependencyKey(cached.machineScope, cached.host), rowCacheKey, false);
         }
         // Dependency tracking observes the canonical target's inputs/result; it does
         // not choose a target or a replacement. Host fallback/locality rows also track
@@ -294,16 +345,18 @@ function buildSessionDisplayRows(input: Readonly<{
             let id = seed;
             while (id && !machineIds.has(id)) {
                 machineIds.add(id);
-                id = findMachineInCollection(input.machinesById, id)?.replacedByMachineId ?? null;
+                id = inventory?.machines.get(id)?.replacedByMachineId ?? null;
             }
         }
         const host = normalizeMachineHost(renderable?.metadata?.host);
-        for (const id of machineIds) indexRow(cache.rowKeysByMachineId, id, rowCacheKey, true);
-        indexRow(cache.rowKeysByHost, host, rowCacheKey, true);
-        cache.entriesByKey.set(rowCacheKey, { item, position: rowPosition, machineIds, host, renderable, row,
+        for (const id of machineIds) indexRow(cache.rowKeysByMachineId, machineDependencyKey(machineScope, id), rowCacheKey, true);
+        indexRow(cache.rowKeysByHost, machineDependencyKey(machineScope, host), rowCacheKey, true);
+        cache.entriesByKey.set(rowCacheKey, { item, position: rowPosition, machineIds, machineScope, host, renderable, row,
             serverId: item.serverId, sessionId, workspacePathDisplayModeV1: input.workspacePathDisplayModeV1, workspaceRefs: input.workspaceRefs });
     }
     cache.listItems = input.listItems; cache.workspaceRefs = input.workspaceRefs;
+    cache.flatMachineServerId = input.flatMachineServerId;
+    cache.scopedMachineInventories = Boolean(input.machinesByServerId);
     cache.workspacePathDisplayModeV1 = input.workspacePathDisplayModeV1;
     cache.renderablesByKey = input.renderablesByKey;
     cache.workspaceColorsByServerId = input.workspaceColorsByServerId;
@@ -352,10 +405,9 @@ function buildSummaryFromDisplayRows(rows: readonly SessionDisplayRow[], hasMult
     };
 }
 
-export function buildSessionListReachabilitySummary(input: Readonly<{
+export function buildSessionListReachabilitySummary(input: MachineInventories & Readonly<{
     workspaceColorsByServerId?: WorkspaceColorsByServerId;
     listItems: ReadonlyArray<SessionListIndexItem>;
-    machinesById: MachineCollection<ReachabilityMachineDisplay>;
     workspaceRefs: ReadonlyArray<WorkspaceRefV1>;
     workspacePathDisplayModeV1?: WorkspacePathDisplayModeV1 | null;
     resolveSessionRenderable: (item: Extract<SessionListIndexItem, { type: 'session' }>) => SessionListReachabilityRenderable | null;

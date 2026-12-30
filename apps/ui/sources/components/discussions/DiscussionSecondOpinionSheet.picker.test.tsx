@@ -1,5 +1,7 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { t } from '@/text';
+import { SessionCockpitChromeRegistryProvider, useReportSessionCockpitPageFloatingCover } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -17,6 +19,7 @@ import { publishMachineActivityForTest } from '@/dev/testkit/harness/machinePres
 import { ListOptionPressable } from '@/components/ui/lists/listOptionSetPosition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { DetailsStartSheetHost } from '@/components/appShell/panes/panePresentation';
 import { useAppPaneScope, type AppPaneScopeApi } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -82,7 +85,7 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean } = {}) {
+  sourceText?: string; selectedQuote?: string; selectedQuoteFormat?: 'markdown'; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
@@ -134,7 +137,9 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
     setActive = updateActive;
     const pane = useAppPaneScope(sourcePaneScopeId);
     const open = useOpenDiscussionSecondOpinion(sourcePaneScopeId);
-    React.useEffect(() => { open({ source, sourceText, intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
+    React.useEffect(() => { open({ source, sourceText: options.selectedQuote ?? sourceText,
+      selectionFormat: options.selectedQuote === undefined ? undefined : options.selectedQuoteFormat ?? 'code',
+      intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
     const tab = pane.scopeState?.details.tabs.find(tab => tab.kind === 'secondOpinion'
       || (options.resultAndMarkers && tab.kind === 'discussion'));
     if (!tab) return null;
@@ -146,7 +151,9 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
   }
   function NoPane() {
     const open = useOpenDiscussionSecondOpinion(sourcePaneScopeId);
-    React.useEffect(() => { open({ source, sourceText, intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
+    React.useEffect(() => { open({ source, sourceText: options.selectedQuote ?? sourceText,
+      selectionFormat: options.selectedQuote === undefined ? undefined : options.selectedQuoteFormat ?? 'code',
+      intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
     return null;
   }
   const content = <><SourcePaneProbe scopeId={sourcePaneScopeId} />{options.sheet
@@ -156,16 +163,23 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
       <DiscussionSourceMarkers source={{ ...source.message, messageId: 'unselected-answer' }} navigate={markerNavigation} />
       <Pane />
     </SessionDiscussionSourceLinksProvider> : <Pane />}</>;
+  let publishCover: ((height: number) => void) | undefined;
+  function CoverPublisher() {
+    publishCover = useReportSessionCockpitPageFloatingCover(true);
+    return null;
+  }
   const screen = options.approvalReview
     ? await (await import('@/dev/testkit/harness/mountedCurrentUiContext')).renderMountedCurrentUiContext(<ModalProvider>{content}</ModalProvider>)
-    : await renderScreen(<AppPaneProvider>{content}</AppPaneProvider>);
+    : await renderScreen(<AppPaneProvider>{options.pageCover
+      ? <SessionCockpitChromeRegistryProvider><CoverPublisher />{content}</SessionCockpitChromeRegistryProvider>
+      : content}</AppPaneProvider>);
   // The start has chosen its first suitable one and read what that one may see; each case begins from the person's own choice.
   if (!options.sharedWorkflow && options.sharingEnabled !== false && options.intent !== 'discuss' && options.suggestion !== 'pending') {
     await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
     const { requests } = boundary.http;
     for (let index = requests.length - 1; index >= 0; index -= 1) if (requests[index]!.path.split('?')[0] === previewPath) requests.splice(index, 1);
   }
-  return { screen, serverId, previewPath, markerNavigation, setActive: (active: boolean) => setActive(active), commits: () => commits };
+  return { screen, serverId, previewPath, markerNavigation, publishCover, setActive: (active: boolean) => setActive(active), commits: () => commits };
 }
 
 it('mounts the real Start form inside a wide transcript host without a Details renderer', async () => {
@@ -177,6 +191,31 @@ it('mounts the real Start form inside a wide transcript host without a Details r
   expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
   await act(async () => Modal.hideAll());
   expect(screen.findByTestId('contextual-start-composer')).toBeNull();
+  await screen.unmount();
+});
+
+it('lifts Start discussion above a published Side Chat cover and returns it when the cover clears', async () => {
+  const { screen, publishCover } = await mount({ pane: true, intent: 'discuss', pageCover: true });
+  const actionId = 'second-opinion.ask';
+  await vi.waitFor(() => expect(screen.findByTestId(actionId)?.props.disabled).toBe(false));
+
+  // Measure the in-flow space below the action within the form, regardless of which wrapper reserves it.
+  function roomBelowAction(): number {
+    let room = 0;
+    for (let node = screen.findHostByTestId(actionId)?.parent; node; node = node.parent) {
+      if (typeof node.type !== 'string') continue;
+      const style = StyleSheet.flatten(node.props.style);
+      room += style?.paddingBottom ?? style?.paddingVertical ?? style?.padding ?? 0;
+      if (node.props.testID === 'second-opinion.sheet') return room;
+    }
+    throw new Error('Start discussion is outside its form');
+  }
+
+  const uncovered = roomBelowAction();
+  await act(async () => publishCover!(56));
+  expect(roomBelowAction() - uncovered).toBe(56);
+  await act(async () => publishCover!(0));
+  expect(roomBelowAction()).toBe(uncovered);
   await screen.unmount();
 });
 
@@ -389,6 +428,44 @@ it('quotes the answer as the person read it, without its Markdown syntax', async
   await screen.unmount();
 });
 
+const mixedQuote = 'Selected prose.\n\n```\n  alder\n    birch\n```';
+
+it('renders mixed transcript quotes as prose and indented code in the start sheet', async () => {
+  const { screen } = await mount({ sheet: true, intent: 'discuss', selectedQuote: mixedQuote, selectedQuoteFormat: 'markdown' });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Selected prose.'));
+    const text = screen.getTextContent();
+    expect(text).not.toContain('```');
+    const code = screen.findHostByTestId('markdown-code-block-scroll');
+    for (const line of ['  alder', '    birch']) {
+      expect(code?.findAll(node => typeof node.type === 'string' && node.children.includes(line)).length).toBeGreaterThan(0);
+    }
+  } finally { await screen.unmount(); }
+});
+
+it('preserves selected code in the quote and anchors it to the committed answer', async () => {
+  const selectedQuote = '  **alder**,\n    `birch`,';
+  const { screen, serverId } = await mount({ sheet: true, intent: 'discuss', selectedQuote });
+  answerDiscussionThreadForTests(boundary.http, serverId, { accountId: boundary.accountId(serverId),
+    loseCreate: false, loseFirstRejoin: false });
+  expect(screen.findByType(CodeBlockView).props.code).toBe(selectedQuote);
+  await act(async () => screen.changeTextByTestId('second-opinion.question', 'Please discuss these lines.'));
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  await screen.pressByTestIdAsync('second-opinion.ask');
+  const creates = await vi.waitFor(() => {
+    const requests = boundary.http.requestsFor('/v1/discussions').filter(request => request.input !== null);
+    expect(requests).toHaveLength(1);
+    return requests;
+  });
+  expect(creates[0]?.input).toMatchObject({
+    anchor: { kind: 'session', sessionId: 'source-session', messageId: 'committed-answer' },
+    firstMessage: { content: { t: 'plain', v: { parts: [
+      { t: 'text', text: '```\n' + selectedQuote + '\n```' }, { t: 'text', text: 'Please discuss these lines.' },
+    ] } } },
+  });
+  await screen.unmount();
+});
+
 it('replaces its start destination immediately with the accepted Discussion and publishes one source message', async () => {
   await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
   const directory = `/work/${'nested-review-source/'.repeat(96)}`;
@@ -573,6 +650,38 @@ it.each(['approve', 'reject'] as const)('settles opinion Ask %s in place without
       expect(thread.messages).toHaveLength(0);
     }
     expect(boundary.http.artifacts(serverId).list()).toEqual([]);
+  } finally { approval.dispose(); await screen.unmount(); }
+});
+
+it('asks a reviewer about the selected lines after returning to the draft and approving the start', async () => {
+  const selectedQuote = '  **alder**,\n    `birch`,';
+  const sourceText = 'Unselected introduction.\n\n```\n' + selectedQuote + '\n```\n\nUnselected ending.';
+  const { screen, serverId, setActive } = await mount({ pane: true, intent: 'discuss', selectedQuote,
+    sourceText, resultAndMarkers: true, approvalReview: true });
+  const accountId = boundary.accountId(serverId);
+  const thread = answerDiscussionThreadForTests(boundary.http, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+  boundary.http.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { body: {
+    discussionId: 'committed-thread', ownerAccountId: accountId, access: 'owner', grants: [], changed: true,
+  } });
+  const approval = inPlaceApproval();
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    await act(async () => screen.changeTextByTestId('second-opinion.question', 'Please discuss these lines.'));
+    await act(async () => setActive(false));
+    await act(async () => setActive(true));
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+    await boundary.http.requireUiApproval(serverId, 'discussion.second_opinion.start');
+    act(() => screen.pressByTestId('second-opinion.ask'));
+    const answer = await approval.review(screen);
+    expect(thread.messages).toHaveLength(0);
+    answer(true);
+    await waitForHomeGovernance(() => expect(thread.messages).toHaveLength(2));
+    expect(thread.stored()?.discussion.anchor).toMatchObject({ kind: 'session', sessionId: 'source-session', messageId: 'committed-answer' });
+    expect(thread.messages[0]?.content).toMatchObject({
+      t: 'plain', v: { parts: [{ t: 'text', text: '```\n' + selectedQuote + '\n```' }] },
+    });
+    expect(thread.messages[1]?.replyTarget).toEqual({ kind: 'message', messageId: thread.messages[0]?.id });
   } finally { approval.dispose(); await screen.unmount(); }
 });
 
@@ -824,7 +933,7 @@ it('adds an agent in place on this Session\'s Machine and folder, keeps its row 
   }) }, participantSlotId: expect.any(String) }]);
   await screen.pressByTestIdAsync('second-opinion.change-model');
   expect(screen.findByType(SessionServerStartDraftRecipeEditor).props.seed.existingDraft).toMatchObject({ title: 'Migration reviewer' });
-  await screen.pressByTestIdAsync('participant-recipe-cancel');
+  await screen.pressByTestIdAsync('participant-recipe.cancel');
   expect(boundary.http.requestsFor(previewPath)).toHaveLength(1);
   expect(screen.getTextContent()).toContain('Migration reviewer');
   expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
@@ -1164,8 +1273,9 @@ it('uses newly available sharing on the same mounted sheet without losing questi
   await screen.unmount();
 });
 
-it('lets a retained Discuss draft preview, create and retry with the same identities after sharing changes', async () => {
-  const { screen, serverId, previewPath } = await mount({ sharingEnabled: false, intent: 'discuss' });
+it('retries a retained mixed quote with the same identities after sharing changes', async () => {
+  const { screen, serverId, previewPath } = await mount({ sharingEnabled: false, intent: 'discuss',
+    selectedQuote: mixedQuote, selectedQuoteFormat: 'markdown' });
   const thread = answerDiscussionThreadForTests(boundary.http, serverId, { accountId: boundary.accountId(serverId),
     loseCreate: true, loseFirstRejoin: false });
   await expectDiagnostic(screen, 'failed', 'unsupported_action');
@@ -1174,7 +1284,7 @@ it('lets a retained Discuss draft preview, create and retry with the same identi
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('second-opinion.ask');
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.failed')).not.toBeNull());
-  expect(thread.stored()?.firstMessage.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The source answer.' }] } });
+  expect(thread.stored()?.firstMessage.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: mixedQuote }] } });
   const creates = () => boundary.http.requestsFor('/v1/discussions').filter(request => request.input != null)
     .map(request => DiscussionCreateRequestV1Schema.parse(request.input));
   const original = creates()[0]!;
@@ -1184,8 +1294,7 @@ it('lets a retained Discuss draft preview, create and retry with the same identi
   await screen.pressByTestIdAsync('second-opinion.ask');
   await vi.waitFor(() => expect(sourcePane.scopeState?.details.tabs.map(tab => tab.kind)).toEqual(['discussion']));
   expect(creates()).toHaveLength(2);
-  expect(creates().every(request => request.creationLocalId === original.creationLocalId
-    && request.firstMessage.localId === original.firstMessage.localId)).toBe(true);
+  expect(creates()[1]).toMatchObject({ creationLocalId: original.creationLocalId, firstMessage: original.firstMessage });
   expect(thread.messages).toHaveLength(1);
   expect(sourcePane.scopeState?.details.tabs).toEqual([expect.objectContaining({
     resource: { kind: 'discussion', target: { kind: 'discussion', address: { serverId, sessionId: 'source-session' },

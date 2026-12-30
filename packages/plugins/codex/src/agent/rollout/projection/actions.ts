@@ -1,3 +1,4 @@
+import { stripCodexCitationMarkers } from '../../assistantText.js';
 import {
     canonicalizeCodexRolloutToolName,
     normalizeCodexRolloutToolInput,
@@ -407,10 +408,10 @@ export function projectCodexRolloutRecord(
         // assistant turn. Pre-frontier rollouts record both; the semantic
         // tracker drops the duplicate so either era publishes the turn once.
         if (payloadType === 'agent_message') {
-            const message = readCodexMessageContentText(payload.message ?? payload.content);
-            return message
-                ? { disposition: 'known', actions: [{ type: 'assistant-text', text: message }] }
-                : { disposition: 'unsupported', actions: [] };
+            const nativeText = readCodexMessageContentText(payload.message ?? payload.content);
+            if (!nativeText) return { disposition: 'unsupported', actions: [] };
+            const text = stripCodexCitationMarkers(nativeText);
+            return { disposition: 'known', actions: text ? [{ type: 'assistant-text', text }] : [] };
         }
 
         if (CODEX_KNOWN_NON_TRANSCRIPT_EVENT_MSG_TYPES.has(payloadType)) {
@@ -477,7 +478,8 @@ export function projectCodexRolloutRecord(
         }
 
         if (role !== 'assistant') return { disposition: 'unsupported', actions: [] };
-        return { disposition: 'known', actions: [{ type: 'assistant-text', text: content }] };
+        const text = stripCodexCitationMarkers(content);
+        return { disposition: 'known', actions: text ? [{ type: 'assistant-text', text }] : [] };
     }
 
     if (payloadType === 'function_call') {

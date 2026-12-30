@@ -1,6 +1,7 @@
 import { prepareLegacyNotificationChannelCatalogV1, type NotificationChannelSigningSecretPreparationV1 }
     from '@happier-dev/protocol/account/settings/notificationChannelCatalogV1';
 import { AccountSettingsV2GetResponseSchema, AccountSettingsV2HistoryDetailResponseSchema, AccountSettingsV2HistoryListResponseSchema,
+    ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH, AccountSettingsV2HistoryMutationBatchRequestSchema,
     AccountSettingsV2HistoryMutationRequestSchema, type AccountSettingsHistorySavedSecretTransferV1,
     type AccountSettingsV2HistoryMutationBatchRequest } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
@@ -335,6 +336,13 @@ const HISTORY_SNAPSHOT_PATH = /^\/v2\/account\/settings\/history\/(\d+)(\/mutate
 /** Reads each snapshot once per pass chain: inherited details first, and a mutated row is never served from memory. */
 function withHandedSnapshots(ports: ReturnType<typeof createHistoryCapturePorts>, fetched: HistoryNormalizationPass['fetched']) {
     return { ...ports, request: async (path: string, input: Parameters<typeof ports.request>[1]) => {
+        if (path === ACCOUNT_SETTINGS_V2_HISTORY_MUTATE_BATCH_PATH) {
+            const batch = AccountSettingsV2HistoryMutationBatchRequestSchema.safeParse(input.body);
+            if (batch.success) for (const { version } of batch.data.mutations) {
+                fetched.delete(`/v2/account/settings/history/${version}`);
+            }
+            return ports.request(path, input);
+        }
         const snapshot = HISTORY_SNAPSHOT_PATH.exec(path);
         if (!snapshot) return ports.request(path, input);
         const detailPath = `/v2/account/settings/history/${snapshot[1]}`;

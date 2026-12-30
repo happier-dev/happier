@@ -55,7 +55,7 @@ ${chalk.bold('Usage:')}
   happier auth security connect-certificate|replace-certificate|disconnect-certificate [--yes] [--json]   Manage the Account certificate
   happier auth password enroll|change|remove [--json]   Approve and finish in the signed-in Happier app Inbox
   happier auth email login --email <email> --password <password> [--invitation-token <token>] [--yes] [--json]
-  happier auth email provision --email <email> [--mode plain|e2ee --password <password> --verification-token <token>] [--yes] [--json]
+  happier auth email provision --email <email> [--password <password> --verification-token <token> [--mode plain|e2ee]] [--yes] [--json]   Without --mode, asks when the Home allows both kinds of account; without a terminal, uses the kind the Home recommends
   happier auth email connect [--json]   Request password enrollment in the App Inbox
   happier auth email verify-request --email <email> [--json]
   happier auth email reset-request --email <email> [--json]

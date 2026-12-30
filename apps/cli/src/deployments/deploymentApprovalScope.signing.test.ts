@@ -111,7 +111,9 @@ it('reuses the CLI Environment GET admitted for immediate dispatch and reads a n
     // The Account then retires before immediate dispatch releases the data.
     remainingAdmissions = 2;
     environmentGet.mockClear();
-    await expect(executor.execute(actionId, address, context)).resolves.toMatchObject(retiredAccount);
+    await expect(executor.execute(actionId, address, context)).resolves.toMatchObject({
+        ok: false, errorCode: retiredAccount.errorCode,
+    });
     expect(environmentGet).toHaveBeenCalledTimes(1);
 });
 

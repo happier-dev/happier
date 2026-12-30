@@ -33,6 +33,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type SessionTranscriptNavigationPaneProps = Readonly<{
     sessionId: string;
+    serverId?: string | null;
     /**
      * Reveals the transcript before the jump lands. Hosts that replace the transcript with
      * this pane (the mobile right-panel route, a separate screen from the transcript) pass
@@ -68,8 +69,8 @@ function selectSessionStartFacts(session: Session | null) {
 }
 
 /** "Session started … · Claude on MacBook Pro": who ran it and where, when both are known. */
-function useSessionStart(sessionId: string, machineName: string | null): TranscriptNavigationSessionStart | null {
-    const { hasSession, createdAt, agentId } = useSessionSelector(sessionId, null, useShallow(selectSessionStartFacts));
+function useSessionStart(sessionId: string, serverId: string | undefined, machineName: string | null): TranscriptNavigationSessionStart | null {
+    const { hasSession, createdAt, agentId } = useSessionSelector(sessionId, serverId, useShallow(selectSessionStartFacts));
     const agentLabel = React.useMemo(() => {
         const core = agentId ? getAgentCore(agentId) : null;
         return core ? formatAgentLikeIdForDisplay(core.id) : null;
@@ -95,7 +96,7 @@ export const SessionTranscriptNavigationPane = React.memo((props: SessionTranscr
     const presented = useLayoutPresentationActive();
     return (
         <React.Activity mode={presented ? 'visible' : 'hidden'}>
-            <AppSessionTranscriptSourceProvider key={props.sessionId} sessionId={props.sessionId}>
+            <AppSessionTranscriptSourceProvider key={props.sessionId} sessionId={props.sessionId} serverId={props.serverId}>
                 <SessionTranscriptNavigationPaneContent {...props} />
             </AppSessionTranscriptSourceProvider>
         </React.Activity>
@@ -148,8 +149,9 @@ function SessionTranscriptNavigationPaneContent(props: SessionTranscriptNavigati
     } = useSessionTranscriptNavigationEntries(sessionId);
     const activeEntryId = useTranscriptNavigationCurrentAnchorId(sessionId);
     const visibleEntryIds = useTranscriptNavigationVisibleAnchorIds(sessionId);
-    const machineName = useSessionMachineName(sessionId);
-    const sessionStart = useSessionStart(sessionId, machineName);
+    const serverId = source.serverId ?? undefined;
+    const machineName = useSessionMachineName(sessionId, serverId);
+    const sessionStart = useSessionStart(sessionId, serverId, machineName);
     const [loadingEarlier, setLoadingEarlier] = React.useState(false);
 
     const handleEntryPress = React.useCallback((entry: TranscriptNavigationEntry): TranscriptNavigationEntryPressResult => {

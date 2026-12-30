@@ -5,7 +5,7 @@ import { StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isUn
 import { buildActionExecuteResultFromRecordedApprovalExecution, createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, REQUESTER_READMISSION_REQUIRED_REASON_V1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { hasOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
-import { isReviewAgentRunActionIdV1, SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveBoundSessionSecretRequestTarget } from '@happier-dev/protocol/actions/executor/sessionSecretRequestTarget';
 import { decideApprovalRequestTransition, settleApprovalRequestReplayInputs } from '@happier-dev/protocol/approvals/approvalRequestTransition';
 import { isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
@@ -13,7 +13,7 @@ import { normalizeActionsSettingsV1, type ActionsSettingsV1 } from '@happier-dev
 import { isDiscussionInviteActionIdV1 } from '@happier-dev/protocol/discussions/actionIds';
 import { isActionEnabledWithSessionMemory, resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
 import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
@@ -100,13 +100,15 @@ export function createCliActionExecutorHarness(
     /** Host prompt/notification for an actual wait; decisions still use approval.request.decide. */
     onApprovalRequested?: CliApprovalRequestedHandler;
     observeHostActionExecution?: ActionExecutorDeps['observeActionExecution'];
+    /** Runs already hosted by the daemon use its Browser owner in-process. */
+    browserRuntimeActionExecute?: ActionExecutorDeps['runtimeActionExecute'];
   }>,
   overrides?: Partial<ActionExecutorDeps>,
 ): Readonly<{
   deps: ActionExecutorDeps;
   /** Current-process Account Actions consume the same host context as built-in Actions. */
   resolveContext(context?: ActionExecutorContext, actionId?: string): ActionExecutorContext;
-  executor: Omit<ReturnType<typeof createActionExecutor>, 'executeAdmittedClientAction'>;
+  executor: Omit<ReturnType<typeof createActionExecutor>, 'executeAdmittedClientAction' | 'requestRequesterAppSessionStart'>;
   observeRecordedApprovalExecution(args: RecordedApprovalExecutionObservationArgs): Promise<ActionExecuteResult>;
 }> {
   const coordinator = getSharedBlockingApprovalCoordinator();
@@ -155,25 +157,26 @@ export function createCliActionExecutorHarness(
       && ctx.actionCaller.discussionModelReservation !== undefined && ctx.actionsSettings != null;
   const isActionEnabled: NonNullable<ActionExecutorDeps['isActionEnabled']> = id =>
     isActionEnabledWithSessionMemory(id, params.sessionMemoryEnabled);
-  const requiresOriginalCliFiniteAdmission = (id: string, ctx: ActionExecutorContext) =>
+  const requiresOriginalCliFiniteAdmission = (id: ActionId, ctx: ActionExecutorContext, input: unknown) =>
     Object.hasOwn(PROJECT_FINITE_ACTION_RPC_METHODS_V1, id)
       && params.credentials && !params.projectAction && !overrides?.projectAction && !params.machineActionDirectTargetTransport
       && (!params.actionsSettingsProvider || params.actionsSettingsProvider.getAccountSettings)
       && ctx.surface === 'cli' && !ctx.externalActionCredential && !ctx.externalActionExecutionAuthorization
-      && !ctx.rpcSessionAuthorization && (!ctx.actionCaller || ctx.actionCaller.kind === 'host');
+      && !ctx.rpcSessionAuthorization && (!ctx.actionCaller || ctx.actionCaller.kind === 'host')
+      && resolveActionExecutionPlacementForInput(getActionSpec(id), input, ctx.actionCaller, ctx.surface) === 'machine';
   // The canonical applier combines retained invitation restrictions after the current profile.
   const readActionsSettings = readHostActionsSettings;
   // Original CLI finite admission defers Ask to the receiving signed Machine root; projectAction
   // refuses a host-only Ask that the Account cannot preserve before anything is sent.
-  const readApprovalOwner = (id: string, ctx: ActionExecutorContext) =>
-    requiresOriginalCliFiniteAdmission(id, ctx) ? 'receiver' as const : 'local' as const;
+  const readApprovalOwner: NonNullable<ActionExecutorDeps['readApprovalOwner']> = (id, ctx, input) =>
+    requiresOriginalCliFiniteAdmission(id, ctx, input) ? 'receiver' : 'local';
   const rawDeps: MutableActionExecutorDeps = {
     ...baseDepsForRuntime,
     ...(params.onApprovalRequested?.presentPreparedWorkflowStart ? {
       presentUserActionConfirmation: params.onApprovalRequested.presentPreparedWorkflowStart,
     } : {}),
     projectAction: async args => {
-      if (requiresOriginalCliFiniteAdmission(args.actionId, args.context)
+      if (requiresOriginalCliFiniteAdmission(args.actionId, args.context, args.input)
         && isUnpreservableOriginalCliApproval(args.actionId, args.input, args.context,
           readHostActionsSettings(args.context), originationSettingsProvider)) {
         return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };
@@ -265,6 +268,7 @@ export function createCliActionExecutorHarness(
       // Browser and Computer use this host's authenticated daemon IPC. Every other
       // runtime family addresses its Machine through the canonical Machine transport deps.
       const family = resolveRuntimeActionExecutionFamily(args.actionId);
+      if (family === 'browser' && params.browserRuntimeActionExecute) return await params.browserRuntimeActionExecute(args);
       if (family !== 'browser' && family !== 'computer'
         && baseDepsForRuntime.runtimeActionExecute) return await baseDepsForRuntime.runtimeActionExecute(args);
       const { createCliBrowserRuntimeActionExecutor } = await import('@/daemon/browser/actions/controlTransport');
@@ -392,7 +396,11 @@ export function createCliActionExecutorHarness(
       // Token-only requesters cannot seal an Ask on this Machine.
       throw requesterSignInRequiredForApproval();
     }
-    const store = createCliApprovalsArtifactStore({
+    const retained = params.requesterSessionBootstrap;
+    const store = retained?.readOwnApprovalStore && retained.credentials.token === requester.credentials.token
+      && retained.attribution.accountId === binding.accountId && retained.attribution.installationId === binding.installationId
+      ? params.decisionApprovalStore : undefined;
+    const scopedStore = store ?? createCliApprovalsArtifactStore({
       credentials: requester.credentials, serverId: params.serverId,
       serverIdentityId: requester.authorization.binding.serverIdentityId,
       serverHttpBaseUrl: requester.serverHttpBaseUrl,
@@ -401,11 +409,11 @@ export function createCliActionExecutorHarness(
       ...(mode ? { getAccountEncryptionMode: async () => mode } : {}),
     });
     return {
-      ...store,
-      approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsCreate(args)),
-      approvalsReadContinuation: (args: Parameters<typeof store.approvalsReadContinuation>[0]) =>
-        runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsReadContinuation(args)),
-      approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => store.approvalsUpdate(args)),
+      ...scopedStore,
+      approvalsCreate: (args: ApprovalCreateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => scopedStore.approvalsCreate(args)),
+      approvalsReadContinuation: (args: Parameters<typeof scopedStore.approvalsReadContinuation>[0]) =>
+        runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => scopedStore.approvalsReadContinuation(args)),
+      approvalsUpdate: (args: ApprovalUpdateArgs) => runWithServerHttpBaseUrl(requester.serverHttpBaseUrl, () => scopedStore.approvalsUpdate(args)),
     };
   };
   const signedApprovalStoreForRequest = (args: ApprovalCreateArgs | ApprovalUpdateArgs) => {
@@ -549,15 +557,6 @@ export function createCliActionExecutorHarness(
     actionId?: string) => {
     const accountSettings = !context?.externalActionExecutionAuthorization && context?.surface !== 'rpc'
       ? originationSettingsProvider.getAccountSettings?.() : null;
-    // An encrypted guest's settings aren't on this computer. Their choice about costs is then unknown, and the Review asks.
-    const requester = actionId && isReviewAgentRunActionIdV1(actionId)
-      ? readRequesterAccountActionContext(context?.externalActionExecutionAuthorization) : undefined;
-    const paidAutomaticWorkV1 = actionId && isReviewAgentRunActionIdV1(actionId)
-      ? context?.externalActionExecutionAuthorization
-        ? requester?.accountSettingsContext ? requester.savedSecretOperationContext.readSnapshot()?.settings.paidAutomaticWorkV1 : undefined
-        : !context?.runtimeAccountId || context.runtimeAccountId === runtimeAccountId
-          ? accountSettings?.paidAutomaticWorkV1 : undefined
-      : undefined;
     const receivingRequesterDecision = actionId === 'approval.request.decide' && context?.requesterApprovalDecision;
     return {
       ...(context ?? {}),
@@ -570,7 +569,6 @@ export function createCliActionExecutorHarness(
       // A received Action already represents another origin. Do not recheck the
       // controller's Account preference, including on same-Account reception.
       ...(accountSettings ? { managedMachineCreationEnabled: accountSettings.managedMachineCreationEnabled } : {}),
-      ...(paidAutomaticWorkV1 === undefined ? {} : { paidAutomaticWorkV1 }),
       ...(params.serverId ? { serverId: params.serverId } : {}),
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       ...(params.actionsSettingsProvider && !readExternalActionRequesterPolicy(actionId, context)

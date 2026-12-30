@@ -141,11 +141,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "antigravity",
-    "localControl": {
-      "attachStrategy": "terminal_host",
-      "supported": true,
-      "topology": "exclusive"
-    },
     "promptSlashCommandsRunAnywhere": [
       "add-dir",
       "agents",
@@ -616,6 +611,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "supported",
       "sessionRollback": {
         "conversation": "unsupported"
+      },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
       },
       "usageLimitRecovery": {
         "checkNow": "unsupported"
@@ -1718,11 +1717,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "codebuddy",
-    "localControl": {
-      "attachStrategy": "terminal_host",
-      "supported": true,
-      "topology": "exclusive"
-    },
     "media": {
       "acceptsImageInput": "experimental",
       "emitsSessionMedia": "supported",
@@ -2380,6 +2374,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionRollback": {
         "conversation": "unsupported"
       },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
+      },
       "usageLimitRecovery": {
         "activeOnly": true,
         "checkNow": "supported"
@@ -2795,11 +2793,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "devin",
-    "localControl": {
-      "attachStrategy": "terminal_host",
-      "supported": true,
-      "topology": "exclusive"
-    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "devinSessionId"
@@ -2975,11 +2968,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "droid",
-    "localControl": {
-      "attachStrategy": "terminal_host",
-      "supported": true,
-      "topology": "exclusive"
-    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "droidSessionId"
@@ -3131,11 +3119,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "fx",
-    "localControl": {
-      "attachStrategy": "terminal_host",
-      "supported": true,
-      "topology": "exclusive"
-    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "fxSessionId"
@@ -3318,6 +3301,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "unsupported",
       "sessionRollback": {
         "conversation": "unsupported"
+      },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
       },
       "usageLimitRecovery": {
         "checkNow": "unsupported"
@@ -3566,6 +3553,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "sessionListing": "unsupported",
       "sessionRollback": {
         "conversation": "supported"
+      },
+      "stopScope": {
+        "backgroundCommands": "ends",
+        "smallHelpers": "ends"
       }
     },
     "sessionStorage": {
@@ -3870,11 +3861,6 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "vendorStateTransfer": "unsupported"
     },
     "id": "kimi",
-    "localControl": {
-      "attachStrategy": "terminal_host",
-      "supported": true,
-      "topology": "exclusive"
-    },
     "resume": {
       "vendorResume": "supported",
       "vendorResumeIdField": "kimiSessionId"

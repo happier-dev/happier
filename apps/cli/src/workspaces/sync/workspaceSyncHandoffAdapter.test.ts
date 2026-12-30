@@ -999,6 +999,7 @@ function copyInput(selection: 'all_files' | 'future_selection'): unknown {
 function managedSync(overrides: Partial<ManagedWorkspaceSync> = {}): ManagedWorkspaceSync {
   const copyStatus: WorkspaceSyncStatusV1 = { ...relationshipStatus, relationshipId: 'handoff-copy', mode: 'copy_once' };
   return {
+    notifySourceSeedCopyStarted: vi.fn(),
     holdsLinkRoots: () => false,
     resolveLocalResolutionEndpoint: vi.fn(async () => null),
     borrowSourceRootForCopy: vi.fn(async () => null),

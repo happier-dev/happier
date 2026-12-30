@@ -64,7 +64,7 @@ function numberField(value: unknown): number | undefined {
     return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
-function headersField(value: unknown): Record<string, string | readonly string[]> | undefined {
+export function headersField(value: unknown): Record<string, string | readonly string[]> | undefined {
     const headers = record(value);
     if (!headers) return undefined;
     const out: Record<string, string | readonly string[]> = {};
@@ -272,13 +272,6 @@ export function createSidecarCdpDiagnosticsEventSource(
     const now = input.now ?? (() => Date.now());
     const handle = input.pageHandle;
 
-    function pageTarget(): BrowserSidecarCdpPageHandle {
-        return {
-            targetId: handle.targetId,
-            ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
-        };
-    }
-
     function isForBoundSession(notification: BrowserSidecarCdpEventNotification): boolean {
         if (!handle.sessionId) return true;
         return notification.sessionId === handle.sessionId;
@@ -303,7 +296,7 @@ export function createSidecarCdpDiagnosticsEventSource(
             const probeStorage = async (): Promise<StorageProbeOutcome> => {
                 try {
                     // Read names only. Values and cookies never enter this metadata collector.
-                    const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(), method: 'Runtime.evaluate',
+                    const result = record(await input.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
                         params: { expression: `['localStorage','sessionStorage'].map(storageType => {
                             try { const storage = window[storageType];
                                 return { storageType, keys: Array.from({ length: storage.length }, (_, i) => storage.key(i)) }; }
@@ -353,7 +346,7 @@ export function createSidecarCdpDiagnosticsEventSource(
             };
             const probeTitle = async (): Promise<TitleProbeOutcome> => {
                 try {
-                    const result = record(await input.transport.dispatchPageCommand({ ...pageTarget(),
+                    const result = record(await input.transport.dispatchPageCommand({ ...handle,
                         method: 'Runtime.evaluate', params: { expression: 'document.title', returnByValue: true } }));
                     return { ok: true, title: record(result?.result)?.value };
                 } catch (error) {
@@ -404,7 +397,7 @@ export function createSidecarCdpDiagnosticsEventSource(
                 const domainOutcomes = await Promise.all(domainEntries.map(async ([method]) => {
                     if (stopped) return { ok: false as const, skipped: true as const };
                     try {
-                        await input.transport.dispatchPageCommand({ ...pageTarget(), method });
+                        await input.transport.dispatchPageCommand({ ...handle, method });
                         return { ok: true as const };
                     } catch (error) {
                         return { ok: false as const, skipped: false as const, error };

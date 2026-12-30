@@ -21,12 +21,15 @@ import { ACTION_INVOKE_ACTION_ID_V1, isCustomerReferralActionId, MACHINE_LIST_AC
 import { bindCallerInput } from "@happier-dev/protocol/actions/executor/callerInput";
 import { ACTION_EXECUTE_TOOL_NAME, actionExecuteToolInputSchema } from "@happier-dev/protocol/actions/actionInvokeInput";
 import {
+    evaluateApiTokenActionDiscoveryV1,
     findActionSpec,
     getActionSpec,
     listActionSpecMcpToolBindings,
+    listDefaultDirectMcpToolActionIds,
     resolveActionExecutionPlacementForInput,
 } from "@happier-dev/protocol/actions/actionSpecs";
-import { canMachineRunHomeActionV1, isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
+import { isActionDirectToolExposedOn, isActionDiscoverableOnToolSurface } from "@happier-dev/protocol/actions/actionToolExposure";
+import { canMachineRunHomeActionV1, isHomeClearInputActionSpecV1, isHomeDomainActionIdV1, isHomeDomainActionInputV1 } from "@happier-dev/protocol/actions/homeDomainActionFamily";
 import { isSignedRootActionSpec } from "@happier-dev/protocol/actions/actionSpecNormalization";
 import { zodSchemaToJsonSchemaObject } from "@happier-dev/protocol/actions/actionInputJsonSchema";
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteFailure } from "@happier-dev/protocol/actions/actionExecutionResult";
@@ -44,7 +47,7 @@ import {
     isManagedRetainedControlInvocation,
     ManagedMachineActionInputSchemasV1,
 } from "@happier-dev/protocol/machines/managed/actionsV1";
-import { evaluateApiTokenGrantV1, hasApiTokenEncryptedContentConsentV1, isApiTokenSessionListOpenOnAnyMachineV1, readApiTokenGrantAvailabilityV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
+import { evaluateApiTokenGrantV1, isActionWithheldFromApiTokensV1, hasApiTokenEncryptedContentConsentV1, hasApiTokenGrantLimitsV1, isApiTokenSessionListOpenOnAnyMachineV1, readApiTokenActionNamedTargetsV1, readApiTokenGrantAvailabilityV1, type ApiTokenGrantV1 } from "@happier-dev/protocol/auth/apiTokenGrant";
 import { MCP_EVENTS_EXTENSION_ID, SUPPORTED_MCP_PROTOCOL_VERSIONS } from "@happier-dev/protocol/mcp/protocol2026V1";
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from "@happier-dev/protocol/server/http/requestBodyBoundsV1";
 import { WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from "@happier-dev/protocol/workflows/workflowWorkspaceV1";
@@ -59,13 +62,13 @@ import { findOwnOnlineExternalActionMachineId } from "@/app/machines/machineStat
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { db } from "@/storage/db";
 
-import { admitHeadlessAction, readHeadlessActionAccountState, type HeadlessActionAccountState } from "../actions/headlessActionAdmission";
+import { admitHeadlessAction, readHeadlessActionAccountState, readHeadlessActionToolSettings, type HeadlessActionAccountState } from "../actions/headlessActionAdmission";
 import { executeHomeAccountRead, resolveHomeAccountRead } from "../actions/executeHomeAccountRead";
 import { readExternalActionRequestPrincipal } from "../actions/requestPrincipal";
 import {
     formatRemoteMcpWwwAuthenticateHeader,
     isMcpOAuthResourceAllowedForHome,
-    MCP_OAUTH_DEFAULT_SCOPE,
+    hasHomeMcpOAuthScope,
     registerRemoteMcpOAuthRoutes,
     resolveRemoteMcpPublicBaseUrl,
     type RegisterRemoteMcpOAuthRoutesDependencies,
@@ -133,6 +136,7 @@ function isStandaloneRemoteMcpSpecEligible(spec: ReturnType<typeof getActionSpec
         // still comes from the public Action catalog in readExternalActionRequestPrincipal.
         && (spec.surfaces.api === true || isCustomerReferralActionId(spec.id))
         && spec.surfaces.mcp === true
+        && !isActionWithheldFromApiTokensV1(spec.id)
     );
 }
 
@@ -298,6 +302,32 @@ function getStandaloneRemoteMcpCatalog(publicOnly: boolean): RemoteMcpToolsListC
     return catalog;
 }
 
+async function listAccountRemoteMcpTools(
+    accountId: string,
+    publicOnly: boolean,
+    params: Record<string, unknown>,
+    grant?: ApiTokenGrantV1,
+) {
+    const settings = await readHeadlessActionToolSettings(accountId);
+    const defaults = listDefaultDirectMcpToolActionIds("mcp");
+    const unavailable = grant !== undefined && readApiTokenGrantAvailabilityV1(grant) !== undefined;
+    const limited = grant !== undefined && hasApiTokenGrantLimitsV1(grant);
+    return listRemoteMcpTools(getStandaloneRemoteMcpCatalog(publicOnly), params, (tool, searching) => {
+        if (unavailable) return false;
+        if (tool.name === ACTION_EXECUTE_TOOL_NAME) return true;
+        const actionId = getRawMcpBindingIndex().get(tool.name);
+        if (!actionId) return false;
+        if (!searching && !defaults.includes(actionId)
+            && settings?.actions[actionId]?.toolExposureModes?.mcp !== "direct") return false;
+        const spec = getActionSpec(actionId);
+        if (!(searching ? isActionDiscoverableOnToolSurface : isActionDirectToolExposedOn)(spec, "mcp", { settings })) {
+            return false;
+        }
+        if (!limited) return true;
+        return evaluateApiTokenActionDiscoveryV1({ grant, actionId, surface: "mcp" }).ok;
+    });
+}
+
 async function resolveRemoteMcpActionTarget(
     actionId: ActionId,
     args: unknown,
@@ -399,7 +429,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     accountState?: HeadlessActionAccountState;
     dispatch: ExternalActionDaemonDispatcher | undefined;
     signal: AbortSignal;
-}>) {
+}>): Promise<ReturnType<typeof formatMcpToolSuccess> | ReturnType<typeof formatMcpToolError>> {
     const { app, request, actionId, args, machineId: requestedMachineId, generic, dispatch, signal } = params;
 
     const principal = readExternalActionRequestPrincipal(request, actionId);
@@ -475,7 +505,14 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     const tryHome = accountPlaced && ownMachineId === undefined;
     const homeAccountRead = tryHome ? accountRead : undefined;
     const target = ownMachineId !== undefined ? { kind: "machine" as const, machineId: ownMachineId } : inputTarget;
+    const followsOwnMachineReadSettings = tryHome && grant !== undefined && consented
+        && !hasApiTokenGrantLimitsV1(grant) && target === undefined
+        && (homeAccountRead?.checksSettingsOnOwnMachine === true
+            || (homeDomain && spec.safety === "safe" && spec.sideEffectClass === "read"
+                && isHomeClearInputActionSpecV1(spec, parsedInput.data)))
+        && readApiTokenActionNamedTargetsV1(actionId, parsedInput.data).length === 0;
     const ownMachineRequired = consented ? OWN_MACHINE_REQUIRED : undefined;
+    const canRetryHomeDomainOnMachine = () => generic === true && homeDomain && canMachineRunHomeActionV1(spec);
     const e2eeMachineRequired = () => formatMcpToolError("e2ee_machine_required", {
         ...ownMachineRequired,
         ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
@@ -496,6 +533,14 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
     }
 
+    // The person's own Machine can follow their saved Action choices or open encrypted content.
+    let ownMachineSelection: ReturnType<typeof findOwnMachineId> | undefined;
+    const runOnOwnMachine = async (state: HeadlessActionAccountState) => {
+        const machineId = consented && (homeDomain || followsOwnMachineReadSettings)
+            && canMachineRunHomeActionV1(spec) && target === undefined
+            ? await (ownMachineSelection ??= findOwnMachineId()) : null;
+        return machineId ? await executeRemoteMcpToolCall({ ...params, machineId, accountState: state }) : null;
+    };
     const admission = await admitHeadlessAction({ actionId, actionInput: parsedInput.data, principal, surface: "mcp",
         ...(receiverOwned ? { approvalOwner: "receiver" } : {}),
         ...(accountState !== undefined ? { accountState } : {}),
@@ -503,13 +548,11 @@ async function executeRemoteMcpToolCall(params: Readonly<{
     if (!admission.ok) {
         if (admission.errorCode === "approval_required") {
             if (admission.encryptionMode !== "plain") {
-                // Home answers this Action itself but can't ask about it. The person's own Machine can.
-                const askingMachineId = consented && homeDomain && canMachineRunHomeActionV1(spec) && target === undefined
-                    ? await findOwnMachineId() : null;
-                if (askingMachineId) return await executeRemoteMcpToolCall({ ...params, machineId: askingMachineId, accountState: admission.accountState });
+                const asked = await runOnOwnMachine(admission.accountState);
+                if (asked) return asked;
                 return formatMcpToolError("e2ee_machine_required", {
                     ...OWN_CONFIRMATION_REQUIRED,
-                    ...(machineSelectable && target === undefined ? { retryWith: "machineId" } : {}),
+                    ...(target === undefined && (machineSelectable || canRetryHomeDomainOnMachine()) ? { retryWith: "machineId" } : {}),
                 });
             }
             const nowMs = Date.now();
@@ -566,6 +609,11 @@ async function executeRemoteMcpToolCall(params: Readonly<{
                 ? { message: API_TOKEN_PRESENT_USER_REFUSAL } : undefined);
     }
 
+    if (followsOwnMachineReadSettings && admission.accountState.encryptedSettings === "stored") {
+        const machineAnswer = await runOnOwnMachine(admission.accountState);
+        if (machineAnswer) return machineAnswer;
+    }
+
     // Native Home handlers own their credential and content admission.
     // Carry the exact admitted input into execution rather than raw args.
     const admittedInput = parsedInput.data;
@@ -579,7 +627,12 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         );
         if (result) {
             if (result.ok) return formatMcpToolSuccess(result.result);
-            return formatMcpActionFailure(result);
+            return result.errorCode === "e2ee_machine_required"
+                ? await runOnOwnMachine(admission.accountState) ?? formatMcpToolError(result.errorCode, {
+                    ...ownMachineRequired,
+                    ...(canRetryHomeDomainOnMachine() ? { retryWith: "machineId" } : {}),
+                })
+                : formatMcpActionFailure(result);
         }
     }
     if (homeAccountRead) {
@@ -649,6 +702,7 @@ async function executeRemoteMcpToolCall(params: Readonly<{
         }
         return formatMcpToolError(mappedCode, {
             ...(mappedCode === "e2ee_machine_required" ? ownMachineRequired : {}),
+            ...(mappedCode === "machine_offline" ? { message: "Bring one of your allowed computers online and try again." } : {}),
             ...(mappedCode === "target_required" && machineSelectable ? { retryWith: "machineId" } : {}),
             ...(result.credentialScopeDiagnostic
                 ? { credentialScopeDiagnostic: result.credentialScopeDiagnostic }
@@ -718,9 +772,11 @@ export function registerRemoteMcpRoutes(
         events.attach(mcpServer, request);
         const { server } = mcpServer;
         server.setRequestHandler("tools/list", { params: ToolsListParamsSchema }, async (params) => {
-            const listed = await listRemoteMcpTools(getStandaloneRemoteMcpCatalog(
-                !request || request.apiTokenPrincipal !== undefined,
-            ), params);
+            if (!request) {
+                throw new ProtocolError(ProtocolErrorCode.InternalError, "Missing authenticated MCP request");
+            }
+            const principal = request.apiTokenPrincipal;
+            const listed = await listAccountRemoteMcpTools(request.userId, principal !== undefined, params, principal?.grant);
             if (!listed.ok) {
                 throw new ProtocolError(ProtocolErrorCode.InvalidParams, listed.message);
             }
@@ -760,11 +816,9 @@ export function registerRemoteMcpRoutes(
         });
         return mcpServer;
     }, { maxRequestBodySize: SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 });
-    // The first complete tool list takes several seconds to build and an assistant may give up after five.
-    // Build it while somebody is still looking at the consent page.
-    const prepareToolList = () => {
-        const catalog = getStandaloneRemoteMcpCatalog(true);
-        void catalog.materializeTools(catalog.tools, false).catch((err: unknown) => {
+    // Consent has the Account's settings. The person chooses the token's grant on that page.
+    const prepareToolList = (accountId: string) => {
+        void listAccountRemoteMcpTools(accountId, true, {}).catch((err: unknown) => {
             app.log.warn({ err }, "Remote MCP tool list could not be prepared");
         });
     };
@@ -851,7 +905,7 @@ export function registerRemoteMcpRoutes(
                     request,
                     dependencies.oauth?.resolvePublicBaseUrl,
                 );
-                const hasRequiredScope = oauthBinding.scope.split(/\s+/u).includes(MCP_OAUTH_DEFAULT_SCOPE);
+                const hasRequiredScope = hasHomeMcpOAuthScope(oauthBinding.scope);
                 if (!isMcpOAuthResourceAllowedForHome(oauthBinding.resource, publicBaseUrl) || !hasRequiredScope) {
                     return reply
                         .code(403)

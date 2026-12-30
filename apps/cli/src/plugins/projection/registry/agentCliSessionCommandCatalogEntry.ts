@@ -34,7 +34,6 @@ function readString(value: unknown): string | null {
 
 type ResolvedAgentCliSessionCommandDeclaration = Readonly<{
     sessionRuntimeId: string;
-    deprecatedAliasAgentId?: string;
     accountSettingsAgentId: string;
     implicitResumeDelegation?: Readonly<{ resumeFlags: readonly string[] }>;
     directoryFlags?: readonly string[];
@@ -52,9 +51,6 @@ function resolveAgentCliSessionCommandDeclaration(
 ): ResolvedAgentCliSessionCommandDeclaration {
     return Object.freeze({
         sessionRuntimeId: declaration?.sessionRuntimeId ?? agentId,
-        ...(declaration?.deprecatedAliasAgentId
-            ? { deprecatedAliasAgentId: declaration.deprecatedAliasAgentId }
-            : {}),
         accountSettingsAgentId: declaration?.accountSettingsAgentId ?? agentId,
         ...(declaration?.implicitResumeDelegation
             ? { implicitResumeDelegation: declaration.implicitResumeDelegation }
@@ -85,7 +81,7 @@ export function normalizeAgentCliSessionCommandOptions(
     }
     if (value.ok === false) {
         const errorMessage = readString(value.errorMessage) ?? 'Agent CLI session command rejected the request.';
-        throw new Error(errorMessage);
+        throw Object.assign(new Error(errorMessage), { code: 'invalid_arguments' });
     }
     if (value.ok !== true || !isRecord(value.options)) {
         throw new Error('Agent CLI session command returned an invalid result.');
@@ -122,21 +118,12 @@ export function projectAgentCliSessionCommandCatalogEntry(params: Readonly<{
     );
     const isCurrent = params.isCurrent ?? (() => true);
     const resolveSessionRuntimePreferences: NonNullable<ResolvedCatalogEntry['resolveSessionRuntimePreferences']> | null = cliSessionCommand.buildSessionOptions
-        ? async (input: SessionRuntimePreferencesInput) => {
+        ? async (input: SessionRuntimePreferencesInput, admittedPluginSettings) => {
             if (!isCurrent()) return {};
-            if (!params.resolvePluginSettings) {
-                const result = normalizeAgentCliSessionCommandOptions(
-                    await cliSessionCommand.buildSessionOptions!({
-                        ...input,
-                        pluginSettings: Object.freeze({}),
-                    }),
-                );
-                return isCurrent() ? result : {};
-            }
             const result = normalizeAgentCliSessionCommandOptions(
                 await cliSessionCommand.buildSessionOptions!({
                     ...input,
-                    pluginSettings: await params.resolvePluginSettings() ?? Object.freeze({}),
+                    pluginSettings: admittedPluginSettings ?? await params.resolvePluginSettings?.() ?? Object.freeze({}),
                 }),
             );
             return isCurrent() ? result : {};
@@ -187,6 +174,9 @@ export function createCliSessionCommandHandler(
                 });
                 if (!isCurrent()) return;
                 if (decision.kind === 'delegate') {
+                    if (context.rootPrompt) {
+                        throw new Error('--prompt starts a new Session. Use happier resume to return to this Session and send a message.');
+                    }
                     const handleResumeCommand = deps.handleResumeCommand
                         ?? (await import('@/cli/commands/resume')).handleResumeCommand;
                     await handleResumeCommand([decision.sessionId], {
@@ -206,11 +196,6 @@ export function createCliSessionCommandHandler(
                 backendIdForSessionRuntime: cliSessionCommand.sessionRuntimeId,
                 runtimeAuthorityAgentId: identity.runtimeAuthorityAgentId,
                 isExplicitCliSubcommand: context.args[0] === identity.cliSubcommand,
-                ...(cliSessionCommand.deprecatedAliasAgentId
-                    ? {
-                        agentIdForDeprecatedAliases: cliSessionCommand.deprecatedAliasAgentId as Parameters<typeof runBackendSessionCliCommand>[0]['agentIdForDeprecatedAliases'],
-                    }
-                    : {}),
                 ...(cliSessionCommand.accountSettingsAgentId
                     ? {
                         agentIdForAccountSettings: cliSessionCommand.accountSettingsAgentId as Parameters<typeof runBackendSessionCliCommand>[0]['agentIdForAccountSettings'],

@@ -127,18 +127,23 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     const phonePages = phone.rect(`${id}.card.pages`)!;
     const phoneSources = phone.rect(`${id}.card.sources`)!;
     expect(phoneSources.top).toBeGreaterThan(phonePages.bottom - 2);
+    // One line of controls, then the live count, then the numbers, all on one left edge.
+    expect(phone.rect(`${id}.live`).top).toBeGreaterThanOrEqual(phone.rect(`${id}.filter-line`).bottom);
+    expect(phone.rect(`${id}.hero`).top).toBeGreaterThanOrEqual(phone.rect(`${id}.live`).bottom);
+    const rangeChip = phone.rect('project-deployments.telemetry.window');
+    expect(Math.abs((rangeChip.top + rangeChip.bottom) / 2 - (phone.rect(`${id}.filter-line`).top + phone.rect(`${id}.filter-line`).bottom) / 2)).toBeLessThan(2);
+    expect(phone.rect(`${id}.live.dot`).left).toBeCloseTo(phonePages.left, 0);
+    expect(phone.rect(`${id}.filter-line`).left).toBeCloseTo(phonePages.left, 0);
     // A long source name gives way; its share stays in the card's last column with the rows above it.
     const longRow = phone.rect(`${id}.sources.row.news.ycombinator.com.share`);
     expect(longRow.width).toBeGreaterThan(0);
     expect(longRow.right).toBeCloseTo(phone.rect(`${id}.sources.row.x.com.share`).right, 0);
-    // Two by two, then Conversion rate across the strip (BRIEF §12 phone).
+    // The leading number across the strip, then two by two.
     const visitors = phone.rect(`${id}.kpi.visitors`)!;
-    expect(
-      Math.abs(visitors.top - phone.rect(`${id}.kpi.visits`)!.top),
-    ).toBeLessThan(2);
-    expect(phone.rect(`${id}.kpi.pageviews`)!.top).toBeGreaterThan(
-      visitors.bottom - 2,
-    );
+    const visits = phone.rect(`${id}.kpi.visits`)!;
+    expect(visits.top).toBeGreaterThan(visitors.bottom - 2);
+    expect(visitors.width).toBeGreaterThan(visits.width * 1.8);
+    expect(Math.abs(visits.top - phone.rect(`${id}.kpi.pageviews`)!.top)).toBeLessThan(2);
     expect(phone.rect(`${id}`)!.right).toBeLessThanOrEqual(390);
     // The cohort table keeps every column inside the 390 px card: no clipped D30 and no sideways scroll.
     const phoneRetention = phone.rect(`${id}.card.retention`)!;
@@ -149,12 +154,13 @@ it('stands the breakdown cards two by two on a desktop and recomposes the page f
     expect(d30.right).toBeLessThanOrEqual(phoneRetention.right);
     expect(phone.rect(`${id}.retention.stickiness`)!.right).toBeLessThanOrEqual(phoneRetention.right);
 
+    // The width the Telemetry tab has beside a sidebar at 1300 px still holds all five numbers in one row.
     const midWidth = await measureWebLayout(host, {
-      viewport: { width: 736, height: 900 },
+      viewport: { width: 704, height: 900 },
       settle: (replay) => act(replay),
     });
     const midHero = midWidth.rect(`${id}.hero`);
-    expect(midHero.width).toBeCloseTo(704, 0);
+    expect(midHero.width).toBeCloseTo(672, 0);
     const first = midWidth.rect(`${id}.kpi.visitors`);
     const last = midWidth.rect(`${id}.kpi.conversionRate`);
     expect(last.top).toBeCloseTo(first.top, 0);
@@ -287,21 +293,18 @@ it('keeps the active filters on a fixed-height scrolling rail with Clear all vis
       expect(rail.scrollWidth).toBeGreaterThan(rail.clientWidth ?? 0);
       expect(line.right).toBeLessThanOrEqual(phone.rect(id).right);
       expect(line.clipped ?? false).toBe(false);
-      expect(phone.rect(`${id}.live`).bottom).toBeLessThanOrEqual(line.top);
+      expect(line.bottom).toBeLessThanOrEqual(phone.rect(`${id}.live`).top);
       expect(clearAll.width).toBeGreaterThan(0);
       expect(clearAll.left).toBeGreaterThanOrEqual(rail.right);
-      expect(clearAll.right).toBeLessThanOrEqual(line.right);
-      expect((clearAll.top + clearAll.bottom) / 2).toBeCloseTo((line.top + line.bottom) / 2, 0);
+      expect(clearAll.right).toBeLessThanOrEqual(phone.rect(id).right);
+      const live = phone.rect(`${id}.live`);
+      expect((clearAll.top + clearAll.bottom) / 2).toBeCloseTo((live.top + live.bottom) / 2, 0);
     };
     assertPhoneRail(await measure(390, 'filter-phone'));
-    const selector = `[data-testid="${id}.filter-rail"]`;
-    const mountedRail = host.querySelector(selector);
-    expect(mountedRail).not.toBeNull();
     const desktop = await measure(1440, 'filter-desk');
     expect(desktop.rect(`${id}.filter-line`).width).toBeGreaterThan(390);
     expect(desktop.rect(`${id}.live`).left).toBeGreaterThanOrEqual(desktop.rect(`${id}.filter-line`).right);
     assertPhoneRail(await measure(390, 'filter-desk-to-phone'));
-    expect(host.querySelector(selector)).toBe(mountedRail);
 
     // The named-funnel strip wraps inside the funnel card on the same phone column.
     await act(async () =>

@@ -145,6 +145,8 @@ export type UsageContributionProviderAttribution = Pick<UsageAnalyticsContributi
 export interface ScopedUsageContribution extends ScopedUsageEventRow {
     tokens: UsageAnalyticsTokens;
     contributingEventIds: readonly string[];
+    /** The input event that produced a synthetic contribution ID. */
+    originEventId?: string;
     /** Its tokens or cost only settle messages that this Session already counted. */
     repeatsCountedUsage?: true;
     coverageReasons?: readonly UsageAccountingCoverageReason[];
@@ -261,7 +263,9 @@ function compareChronologically(left: ScopedUsageReplayOrderRow, right: ScopedUs
     return left.id.localeCompare(right.id);
 }
 
-export function orderRuntimeObservations<Row extends ScopedUsageReplayOrderRow>(rows: readonly Row[]): Row[] {
+export function orderRuntimeObservations<Row extends ScopedUsageReplayOrderRow>(
+    rows: readonly Row[], reordered?: (row: Row, position: Row) => void,
+): Row[] {
     const count = rows.length;
     if (count <= 1) return [...rows];
 
@@ -346,16 +350,22 @@ export function orderRuntimeObservations<Row extends ScopedUsageReplayOrderRow>(
         }
         if (streams) for (const stream of streams.values()) {
             stream.rows.sort((left, right) => left.sequence - right.sequence || compareChronologically(left.row, right.row));
-            stream.slots.forEach((slot, index) => { ordered[slot] = stream.rows[index]!.row; });
+            stream.slots.forEach((slot, index) => {
+                const row = stream.rows[index]!.row;
+                const position = ordered[slot]!;
+                if (row !== position) reordered?.(row, position);
+                ordered[slot] = row;
+            });
         }
         start = end;
     }
     return ordered;
 }
 
-function rankRuntimeObservations(rows: readonly ScopedUsageReplayOrderRow[]): Map<string, number> {
+function rankRuntimeObservations<Row extends ScopedUsageReplayOrderRow>(rows: readonly Row[],
+    reordered?: (row: Row, position: Row) => void): Map<string, number> {
     const ranks = new Map<string, number>();
-    const ordered = orderRuntimeObservations(rows);
+    const ordered = orderRuntimeObservations(rows, reordered);
     for (let index = 0; index < ordered.length; index++) ranks.set(ordered[index]!.id, index);
     return ranks;
 }
@@ -560,6 +570,9 @@ export function* resolveScopedUsageContributionsSteps(
     replayContext?: ScopedUsageReplayContext,
     shouldYield: () => boolean = () => true,
     sessionMembership?: UsageSessionMembership,
+    counted?: {
+        reordered: (row: ScopedUsageEventRow, position: ScopedUsageEventRow) => void;
+    },
 ): Generator<void, ResolvedScopedUsageContributions, void> {
     // Explicit replay admission selects event IDs before opening their bodies.
     const admitRow = (row: ScopedUsageEventRow): ScopedUsageEventRow =>
@@ -588,7 +601,7 @@ export function* resolveScopedUsageContributionsSteps(
             if (shouldYield()) yield;
         }
         eligibleRows = admitted;
-        ranks = rankRuntimeObservations(eligibleRows);
+        ranks = rankRuntimeObservations(eligibleRows, counted?.reordered);
     }
     const groups = new Map<string, ScopedUsageEventRow[]>();
     for (const row of eligibleRows) {
@@ -630,7 +643,7 @@ export function* resolveScopedUsageContributionsSteps(
         const isReleased = (row: ScopedUsageEventRow) => row.source === 'legacy_usage_report' && row.sessionId !== null;
         const report = group.find(isReleased);
         const others = report ? group.filter(row => !isReleased(row)) : group;
-        const modern = others.length ? yield* foldScopedUsageContributionsSteps(others, ranks, shouldYield, sessionMembership) : undefined;
+        const modern = others.length ? yield* foldScopedUsageContributionsSteps(others, ranks, shouldYield, sessionMembership, counted !== undefined) : undefined;
         if (modern?.reconciledEvidenceIds) {
             reconciledEvidenceIds ??= new Set();
             for (const id of modern.reconciledEvidenceIds) reconciledEvidenceIds.add(id);

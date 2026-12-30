@@ -6,8 +6,10 @@ import type { PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managed
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 
 export type PreparedConnectedAccountModelRestart = Readonly<{
-  purpose: PreparedManagedPurposeLaunch;
+  purpose?: PreparedManagedPurposeLaunch;
+  provider?: import('@/providers/lifecycle/prepareLaunch').PreparedProviderLaunch;
   modelSelection: SessionModelSelection;
+  accountAdmission?: import('@/session/agentTransition/failedFirstLaunch').TransitionConnectedServiceAdmission;
   reasoningEffort?: string;
   retain(): () => Promise<void>;
 }>;
@@ -19,7 +21,7 @@ type Attempt<TCompletion, TPreparedProviderRestart> = Readonly<{
   timeoutMs: number | null | undefined;
   transientSpawnOptions: SpawnSessionOptions | undefined;
   preparedProviderRestart?: TPreparedProviderRestart;
-  beforeReplacementLaunch?: () => Promise<boolean>;
+  beforeReplacementLaunch?: SpawnSessionOptions['beforeSessionRunnerLaunch'];
   settle: (completion: TCompletion) => void;
   takeTransientSpawnOptions: () => SpawnSessionOptions | undefined;
   transferToPid: (pid: number) => void;
@@ -57,7 +59,7 @@ export function createVersionRuntimeRefreshAttemptHandoff<TCompletion, TPrepared
     tracked: TrackedSession;
     transientSpawnOptions?: SpawnSessionOptions;
     preparedProviderRestart?: TPreparedProviderRestart;
-    beforeReplacementLaunch?: () => Promise<boolean>;
+    beforeReplacementLaunch?: SpawnSessionOptions['beforeSessionRunnerLaunch'];
     /**
      * `null` delegates completion exclusively to the canonical respawn owner.
      * Omit this field to inherit the containing owner's completion policy.
@@ -168,7 +170,7 @@ export function createVersionRuntimeRefreshAttemptHandoff<TCompletion, TPrepared
       if (!isDeepStrictEqual(attempt.transientSpawnOptions, input.transientSpawnOptions)) return null;
       return attempt.promise;
     },
-    readBeforeReplacementLaunch: (sessionId: string, pid: number, tracked: TrackedSession): (() => Promise<boolean>) | undefined => {
+    readBeforeReplacementLaunch: (sessionId: string, pid: number, tracked: TrackedSession): SpawnSessionOptions['beforeSessionRunnerLaunch'] => {
       const attempt = attemptsBySessionAndPid.get(key(sessionId, pid));
       return attempt?.tracked === tracked ? attempt.beforeReplacementLaunch : undefined;
     },

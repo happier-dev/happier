@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Text } from '@/components/ui/text/Text';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { t } from '@/text';
 
 export type TodoChecklistItemStatus =
@@ -22,10 +23,13 @@ export type TodoChecklistItem = Readonly<{
     status: TodoChecklistItemStatus;
     selected?: boolean;
     testID?: string;
+    onMakeTask?: () => void;
+    /** The Task is being made: the press is taken, and a second one would make a second Task. */
+    makingTask?: boolean;
 }>;
 
 function isCompletedStatus(status: TodoChecklistItemStatus): boolean {
-    return status === 'complete' || status === 'completed' || status === 'cancelled';
+    return status === 'complete' || status === 'completed';
 }
 
 function isActiveStatus(status: TodoChecklistItemStatus): boolean {
@@ -38,6 +42,7 @@ export function TodoChecklist(props: Readonly<{
     numberOfLines?: number;
     surface?: 'inset' | 'plain';
     size?: 'compact' | 'default';
+    makeTaskLabel?: string;
 }>) {
     const { theme } = useUnistyles();
     const maxItems = props.maxItems ?? props.items.length;
@@ -58,18 +63,22 @@ export function TodoChecklist(props: Readonly<{
         ]}>
             {shown.map((item, index) => {
                 const completed = isCompletedStatus(item.status);
+                const cancelled = item.status === 'cancelled';
                 const active = item.selected === true || isActiveStatus(item.status);
+                const makeTask = item.onMakeTask && props.makeTaskLabel
+                    ? { onPress: item.onMakeTask, label: props.makeTaskLabel, disabled: item.makingTask === true } : null;
                 return (
                     <View
                         key={item.id ?? `todo-${index}`}
                         testID={item.testID}
                         accessibilityState={{ checked: completed, selected: active }}
-                        style={styles.item}
+                        style={[styles.item, makeTask && styles.itemWithAction]}
                     >
                         <Text
                             numberOfLines={props.numberOfLines ?? 2}
                             style={[
                                 styles.itemText,
+                                makeTask && styles.itemTextWithAction,
                                 size === 'compact' && styles.compactItemText,
                                 { color: theme.colors.text.secondary },
                                 completed && {
@@ -82,8 +91,11 @@ export function TodoChecklist(props: Readonly<{
                                 },
                             ]}
                         >
-                            {`${completed ? '☑' : '☐'} ${item.title}`}
+                            {cancelled
+                                ? `× ${item.title} · ${t('status.canceled')}`
+                                : `${completed ? '☑' : '☐'} ${item.title}`}
                         </Text>
+                        {makeTask && <TextLinkButton {...makeTask} size="meta" testID={item.testID && `${item.testID}-make-task`} />}
                     </View>
                 );
             })}
@@ -109,6 +121,15 @@ const styles = StyleSheet.create(() => ({
     },
     itemText: {
         fontSize: 14,
+    },
+    itemWithAction: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+    },
+    itemTextWithAction: {
+        flex: 1,
+        minWidth: 0,
     },
     compactItemText: {
         fontSize: 13,

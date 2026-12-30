@@ -47,6 +47,8 @@ export const StartedCrewRowV1Schema = lazyZodSchema(() => z.strictObject({
   rowId: SessionRoleIdV1Schema,
   title: SessionRoleIdV1Schema,
   job: z.string(),
+  /** Present when this row was selected directly from a saved Crew. */
+  crewName: z.optional(SessionRoleIdV1Schema),
   instructions: z.optional(z.string()),
 }));
 export type StartedCrewRowV1 = z.infer<typeof StartedCrewRowV1Schema>;

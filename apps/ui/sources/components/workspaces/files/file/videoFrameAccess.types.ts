@@ -20,6 +20,8 @@ export type MediaPlayerPlayback = Readonly<{
     play: () => void;
     pause: () => void;
     readTime: () => number;
+    /** 1 is the recording's own speed. It lasts until this player leaves. */
+    setRate: (rate: number) => void;
     subscribe: (listener: (playing: boolean) => void) => () => void;
 }>;
 

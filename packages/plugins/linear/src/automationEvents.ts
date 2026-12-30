@@ -1,5 +1,5 @@
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/plugin-sdk/connected-accounts';
-import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString,
+import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, TriageEntryRefV1Schema,
   type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 
 import { LINEAR_PLUGIN_ID } from './contracts.js';
@@ -62,7 +62,10 @@ export const LINEAR_ISSUE_ASSIGNED_TITLE = { key: 'plugins.linear.text.linearIss
 export const LINEAR_AUTOMATION_EVENT_CATALOG = Object.freeze([
   { kind: 'issueAssigned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.issueAssigned,
     title: LINEAR_ISSUE_ASSIGNED_TITLE, description: { key: 'plugins.linear.text.anIssueWasAssignedToTheConfigured', fallback: 'An issue was assigned to the configured Linear user.' },
-    payloadSchema: { type: 'object', additionalProperties: false, properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor },
+    payloadSchema: { type: 'object', additionalProperties: false,
+      properties: { issue: LINEAR_WEBHOOK_ISSUE_JSON_SCHEMA, actor, reviewTarget: defineProtocolObject({
+        entryRef: TriageEntryRefV1Schema, assignment: defineProtocolLiteral(true),
+      }, { policy: 'closed' }).jsonSchema },
       required: ['issue', 'actor'] } satisfies PluginJsonSchema },
   { kind: 'commentMentioned' as const, localId: LINEAR_AUTOMATION_EVENT_IDS.commentMentioned,
     title: { key: 'plugins.linear.text.linearCommentMentioned', fallback: 'Linear comment mentioned' }, description: { key: 'plugins.linear.text.aCommentContainsTheConfiguredMentionPhrase', fallback: 'A comment contains the configured mention phrase.' },

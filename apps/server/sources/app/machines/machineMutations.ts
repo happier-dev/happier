@@ -234,7 +234,7 @@ export async function bindMachineRegistrationCredentialInTx(
     tx: Tx,
     machine: MachineTerminalBinding,
     credential: MachineRegistrationCredential,
-): Promise<void> {
+): Promise<boolean> {
     if (credential.legacySignIn && credential.legacyPairingId
         && !await linkLegacyPairingToMachineInTx(tx, { accountId: machine.accountId, machineId: machine.id, pairingId: credential.legacyPairingId })) {
         throw new MachineRegistrationReplacementError(403, MACHINE_REGISTRATION_SIGN_IN_REQUIRED);
@@ -249,11 +249,11 @@ export async function bindMachineRegistrationCredentialInTx(
     )) {
         throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
     }
-    if (!signInId || signInId === previousSignInId) return;
+    if (!signInId || signInId === previousSignInId) return false;
     const bound = await tx.machine.findUnique({ where: { signInId }, select: { id: true } });
     if (bound) {
         if (explicitlyRePairing) throw new MachineRegistrationReplacementError(409, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE);
-        return;
+        return false;
     }
     if (previousSignInId) {
         // A retained terminal binding has no row to delete. Leave it available to Remove. Once the Account ended
@@ -269,6 +269,7 @@ export async function bindMachineRegistrationCredentialInTx(
         data: { signInId, installationKeyIsPredecessor: false, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
         select: { id: true },
     });
+    return true;
 }
 
 export async function createMachineWithInstallationIdentityInTx(
@@ -551,6 +552,13 @@ export async function revokeMachineInTx(
                 },
                 data: { active: false, revokedAt, contentRootUpgradeV1: getActivePrismaRuntime().DbNull },
             }).then(decodeMachineStoredContent);
+            const withdrawn = await fencedTx.machineRepairCredential.deleteMany({ where: { machineId: params.machineId } });
+            const { deleteManagedRepairHomeMonitorInTx } = await import('@/app/workers/homeMonitorPlacement');
+            await deleteManagedRepairHomeMonitorInTx(fencedTx, params.accountId, params.machineId);
+            if (withdrawn.count > 0) {
+                const { eraseManagedRepairReturnsInTx } = await import('./machineAutomaticRestart');
+                await eraseManagedRepairReturnsInTx(fencedTx, params.accountId, [params.machineId]);
+            }
             await endMachineUsageLimitWaitsInTx(fencedTx, params.machineId);
             const deleted = await fencedTx.accessKey.deleteMany({
                 where: {

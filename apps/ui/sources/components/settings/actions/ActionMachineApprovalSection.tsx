@@ -42,10 +42,11 @@ export const ActionMachineApprovalSection = React.memo(function ActionMachineApp
     const rows = React.useMemo(() => choices.rows.map((choice) => {
         const scope = { kind: 'machine', machineId: choice.machineId } as const;
         const state = resolveActionSettingsTargetControlState({ settings, scope, actionId, targetId: AUDIENCE });
-        const value: ActionScopedApprovalMode = state.kind === 'approval' && (state.value === 'ask_first' || state.value === 'allowed')
+        const approvalWaivable = state.kind === 'approval' && state.approvalWaivable;
+        const value: ActionScopedApprovalMode = state.kind === 'approval' && (state.value === 'ask_first' || (state.value === 'allowed' && approvalWaivable))
             ? state.value : 'default';
         // A Machine the inventory no longer lists keeps only an explicit removal.
-        return { choice, scope, value,
+        return { choice, scope, value, approvalWaivable,
             // An inherited Allowed is warned about once, by the setting above; a row warns for its own Allowed.
             notice: state.kind === 'approval' && value === 'allowed' ? state.approvalLooseningNotice : undefined };
     }), [actionId, choices.rows, settings]);
@@ -90,6 +91,7 @@ export const ActionMachineApprovalSection = React.memo(function ActionMachineApp
                     title={row.choice.name ?? row.choice.machineId}
                     icon={<MachineChoiceIcon />}
                     value={row.value}
+                    approvalWaivable={row.approvalWaivable}
                     disabled={props.disabled}
                     onChange={(mode) => handleChange(row.scope, mode)}
                 />

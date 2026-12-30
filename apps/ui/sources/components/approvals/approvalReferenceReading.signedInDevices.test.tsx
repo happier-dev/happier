@@ -48,13 +48,13 @@ async function review(answer: HomeAnswer, signInId = 'asked-device') {
 
 it.each([
     ['its name', () => listed(device('asked-device', { label: 'Spare phone' }), device('other', { label: 'Chrome' })),
-        () => 'Spare phone'],
+        (): string => 'Spare phone'],
     ['the day it signed in when it has no name', () => listed(device('asked-device', {}), device('other', { label: 'Chrome' })),
-        () => `A device you signed in on ${day()}`],
+        (): string => `A device you signed in on ${day()}`],
     ['its name and day when another device has the same name', () => listed(device('asked-device', { label: 'Chrome' }), device('other', { label: 'Chrome' })),
-        () => `Chrome · Signed in ${day()}`],
+        (): string => `Chrome · Signed in ${day()}`],
     ['that it is the device in hand', () => listed(device('asked-device', { label: 'Safari', current: true })),
-        () => 'Safari, the device you’re using now'],
+        (): string => 'Safari, the device you’re using now'],
 ] as const)('names the device a sign-out request is about by %s', async (_case, answer, expected) => {
     const { screen, title, review: reviewed, request } = await review(answer());
     await vi.waitFor(() => {

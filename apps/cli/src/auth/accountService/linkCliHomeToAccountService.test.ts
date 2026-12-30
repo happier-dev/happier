@@ -1,4 +1,7 @@
-import type { CliAccountServiceRestrictedCredential } from './cliAccountServiceSession';
+import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { createServer } from 'node:http';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
@@ -24,10 +27,12 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encry
 import { openEncryptedDataKeyEnvelopeV1, readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { PrivateLabelStoredV1Schema, openPrivateLabelV1, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
 import { CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
+import type { CliAccountServiceRestrictedCredential, CliAccountServiceSessionOwner } from './cliAccountServiceSession';
 import { linkCliHomeToAccountService, unlinkCliHomeFromAccountService } from './linkCliHomeToAccountService';
 
 const controller = vi.hoisted(() => ({ current: null as AbortController | null }));
@@ -35,6 +40,7 @@ const homeTransportFixture = vi.hoisted(() => ({ origin: 'https://home.example.t
 const closeRuntimeMock = vi.hoisted(() => vi.fn(async () => {}));
 const fetchServerFeaturesSnapshotMock = vi.hoisted(() => vi.fn());
 const readStoredCredentialsForServerIdMock = vi.hoisted(() => vi.fn(async (_serverId: string) => ({ token: 'home-token' })));
+const sessionFixture = vi.hoisted(() => ({ reopened: null as CliAccountServiceSessionOwner | null }));
 const readSelectionMock = vi.hoisted(() => vi.fn(async () => ({
   endpoint: 'https://accounts.example.test',
   serverIdentityId: 'srv_account_service',
@@ -42,8 +48,7 @@ const readSelectionMock = vi.hoisted(() => vi.fn(async () => ({
 })));
 const readCredentialMock = vi.hoisted(() => vi.fn(async (): Promise<CliAccountServiceRestrictedCredential | null> =>
   ({ token: 'account-service-token' })));
-const replaceCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
-const rejectCredentialMock = vi.hoisted(() => vi.fn(async () => {}));
+const settleCredentialRefreshMock = vi.hoisted(() => vi.fn(async () => true));
 
 const descriptor = {
   v: 1 as const,
@@ -88,12 +93,12 @@ vi.mock('@/server/serverProfiles', () => ({
     homeConnectionDescriptorAuthority: 'exact',
   }),
 }));
-vi.mock('./cliAccountServiceSession', () => ({
-  createCliAccountServiceSessionOwner: () => ({
+vi.mock('./cliAccountServiceSession', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./cliAccountServiceSession')>(),
+  createCliAccountServiceSessionOwner: () => sessionFixture.reopened ?? ({
     readSelection: readSelectionMock,
     readCredential: readCredentialMock,
-    replaceCredential: replaceCredentialMock,
-    rejectCredential: rejectCredentialMock,
+    settleCredentialRefresh: settleCredentialRefreshMock,
   }),
 }));
 
@@ -126,6 +131,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
             },
           },
           serverIdentity: { serverIdentityId: 'srv_account_service' },
+          server: { canonicalServerUrl: 'https://accounts.example.test' },
         },
       },
     });
@@ -135,10 +141,11 @@ describe('linkCliHomeToAccountService production adapter', () => {
     vi.unstubAllGlobals();
   });
 
-  it('links a Home when the Directory credential is refused on authenticated features', async () => {
+  it('reopens a completed locked sign-in for status and Home linking through public features', async () => {
     const issuerId = 'srv_account_service';
     const issuerSubject = 'account-1';
     const serviceBearer = 'Bearer account-service-token';
+    const { createCliAccountServiceSessionOwner } = await vi.importActual<typeof import('./cliAccountServiceSession')>('./cliAccountServiceSession');
     const { fetchServerFeaturesSnapshot } = await vi.importActual<typeof import('@/features/serverFeaturesClient')>('@/features/serverFeaturesClient');
     fetchServerFeaturesSnapshotMock.mockImplementationOnce(fetchServerFeaturesSnapshot);
     // Both participants listen over HTTP for this case. The real feature client chooses the projection.
@@ -159,7 +166,11 @@ describe('linkCliHomeToAccountService production adapter', () => {
     census.get('/v1/features/authenticated', async (_request: FastifyRequest, reply: FastifyReply) => reply.code(403).send({ error: 'forbidden' }));
     census.get('/v1/features', async (request: FastifyRequest, reply: FastifyReply) => {
       if (request.headers.authorization) return reply.code(403).send({ error: 'forbidden' });
-      return FeaturesResponseSchema.parse({ features: {}, capabilities: {
+      return FeaturesResponseSchema.parse({
+        features: {},
+        accountServicePresentation: { v: 1, displayName: 'Company sign-in' },
+        capabilities: {
+        server: { canonicalServerUrl: request.protocol + '://' + request.host },
         accountDirectory: { version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
           homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) } },
         serverIdentity: { serverIdentityId: issuerId },
@@ -183,13 +194,42 @@ describe('linkCliHomeToAccountService production adapter', () => {
     });
     census.get(ACCOUNT_DIRECTORY_HOMES_HTTP_PATH_V1, { preHandler: authenticateService },
       async () => ({ v: 1, homes: published ? [published] : [], preferredHomeServerIdentityId: null }));
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-locked-account-service-'));
     try {
       const [serviceOrigin, homeOrigin] = await Promise.all([
         census.listen({ host: '127.0.0.1', port: 0 }), home.listen({ host: '127.0.0.1', port: 0 }),
       ]);
       homeTransportFixture.origin = homeOrigin;
-      const selection = { endpoint: serviceOrigin, canonicalServerUrl: serviceOrigin, serverIdentityId: issuerId };
-      readSelectionMock.mockResolvedValueOnce(selection);
+      const selection = {
+        endpoint: serviceOrigin, canonicalServerUrl: serviceOrigin, serverIdentityId: issuerId,
+        advertisedMethods: { keyLoginAvailable: true, oauthProviderIds: [], preferredProvisionProviderId: null },
+      };
+      const saved = { ...selection, endpoint: 'https://other.example.test', canonicalServerUrl: 'https://other.example.test', serverIdentityId: 'srv_other' };
+      const unlocked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy: { status: 'absent' } });
+      await unlocked.selectService(saved);
+      await unlocked.replaceCredential({ service: saved, credential: { token: 'other-sign-in' } });
+      const organizationPolicy = parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 1, organization: 'Company', accountService: { url: serviceOrigin, locked: true },
+      }));
+      const locked = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+      await locked.selectService(selection);
+      await expect(locked.authenticate({
+        service: selection, timeoutMs: 1000, acquireCredential: async () => ({ token: 'account-service-token' }),
+      })).resolves.toMatchObject({ kind: 'authenticated' });
+      sessionFixture.reopened = createCliAccountServiceSessionOwner({ happyHomeDir, organizationPolicy });
+
+      const cliRoot = resolve(import.meta.dirname, '../../..');
+      const status = await new Promise<{ code: string | number; stdout: string }>((complete) => {
+        execFile(process.execPath, [
+          '--conditions=happier-source', '--import', resolve(cliRoot, '../../packages/cli-common/registerSourceRuntime.mjs'),
+          join(cliRoot, 'src/index.ts'), 'auth', 'service', 'status',
+        ], {
+          cwd: cliRoot,
+          env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HAPPIER_HOME_DIR: happyHomeDir, HAPPIER_LOG_LEVEL: 'warn' },
+        }, (error, stdout) => complete({ code: error?.code ?? (error ? 'interrupted' : 0), stdout }));
+      });
+      expect(status.code, 'status succeeds in a fresh CLI process').toBe(0);
+      expect(status.stdout.includes('Selected sign-in service: Company sign-in'), 'status verifies the locked service').toBe(true);
       const authorization = { authorization: serviceBearer };
       expect((await fetch(serviceOrigin + '/v1/features')).status).toBe(200);
       expect((await fetch(serviceOrigin + '/v1/features/authenticated', { headers: authorization })).status).toBe(403);
@@ -202,9 +242,11 @@ describe('linkCliHomeToAccountService production adapter', () => {
       expect(directory.status).toBe(200);
       expect(z.looseObject({ homes: z.array(z.unknown()) }).parse(await directory.json()).homes).toEqual([expect.objectContaining({ connectionDescriptor: descriptor })]);
     } finally {
-      await home.close();
+      sessionFixture.reopened = null;
+      await Promise.all([home.close(), rm(happyHomeDir, { recursive: true, force: true })]);
     }
-  });
+  // Starting the CLI from source takes about a minute on a busy machine.
+  }, 120_000);
 
   it.each([200, 302, 307])('settles an authenticated unlink (%s) without forwarding its bearer or body', async (status) => {
     let secondHopRequests = 0;
@@ -257,7 +299,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
   it('finishes Account Service publication when abort flips during the successful Home PUT', async () => {
     const requests: Array<{
       url: string;
-      signal: AbortSignal | null | undefined;
+      signal: RequestInit['signal'];
       authorization: string | null;
       body: unknown;
     }> = [];
@@ -371,7 +413,8 @@ describe('linkCliHomeToAccountService production adapter', () => {
     await expect(linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false }))
       .resolves.toEqual({ kind: 'linked', homeServerIdentityId: descriptor.homeServerIdentityId });
     expect(seen).toContain('https://accounts.example.test/v1/auth/refresh-credential');
-    expect(replaceCredentialMock).toHaveBeenCalledWith({
+    expect(settleCredentialRefreshMock).toHaveBeenCalledWith({
+      previous: { token: oldToken, refreshCredential: 'old-refresh-credential' },
       service: expect.objectContaining({ serverIdentityId: 'srv_account_service' }),
       credential: { token: newToken, refreshCredential: 'new-refresh-credential' },
     });
@@ -397,7 +440,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
     await expect(linkCliHomeToAccountService({ homeServerIdentityId: descriptor.homeServerIdentityId, relink: false }))
       .resolves.toEqual({ kind: 'failed' });
     expect(requests).not.toHaveBeenCalled();
-    expect(rejectCredentialMock).not.toHaveBeenCalled();
+    expect(settleCredentialRefreshMock).not.toHaveBeenCalled();
   });
 
   it('seals the Home name for the Account census before publishing its Directory row', async () => {
@@ -590,6 +633,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
       expectedAccountServiceSelection: {
         endpoint: 'https://accounts.example.test',
         serverIdentityId: 'srv_account_service',
+        canonicalServerUrl: 'https://accounts.example.test',
       },
     })).resolves.toEqual({ kind: 'failed' });
 

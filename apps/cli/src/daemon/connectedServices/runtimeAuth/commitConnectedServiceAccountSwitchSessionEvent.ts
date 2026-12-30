@@ -1,3 +1,4 @@
+import { DeferredGuestConnectedAccountRefusalSchema, type DeferredGuestConnectedAccountRefusal } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
@@ -19,6 +20,7 @@ type ConnectedServiceRuntimeSwitchSessionEvent = Readonly<{
 
 type ConnectedServiceRuntimeSwitchDeferralSessionEvent = Readonly<{
   type: 'connected_service_account_switch_deferred';
+  occurrenceId: string;
   policy: 'defer_until_turn_boundary' | 'defer_until_idle';
   awaitingBoundary: boolean;
   timeoutMs: number;
@@ -26,12 +28,14 @@ type ConnectedServiceRuntimeSwitchDeferralSessionEvent = Readonly<{
 
 type ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent = Readonly<{
   type: 'connected_service_account_switch_deferral_completed';
+  occurrenceId: string;
   policy: 'defer_until_turn_boundary' | 'defer_until_idle';
   reason: 'completed_at_boundary' | 'aborted_after_timeout' | 'switch_cancelled' | 'session_terminated' | 'daemon_shutdown';
 }>;
 
 type ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent = Readonly<{
   type: 'connected_service_account_switch_deferral_superseded';
+  occurrenceId: string;
   policy?: 'defer_until_turn_boundary' | 'defer_until_idle';
 }>;
 
@@ -58,6 +62,7 @@ type ConnectedServiceRuntimeSwitchAttemptSessionEvent = Readonly<{
   sessionAdoptedGeneration?: number;
   partialState: 'metadata_may_reference_new_binding' | 'runtime_auth_applied' | 'runtime_auth_partially_applied' | null;
   verificationByServiceId?: Readonly<Record<string, ConnectedServiceRuntimeSwitchAttemptVerification>>;
+  guestSelectionRefusal?: DeferredGuestConnectedAccountRefusal;
 }>;
 
 type ConnectedServiceRuntimeStateSharingDegradedSessionEvent = Readonly<{
@@ -144,7 +149,7 @@ function parseDeferralPolicy(value: unknown): 'defer_until_turn_boundary' | 'def
 
 function parseRuntimeSwitchDeferralEvent(value: unknown): ConnectedServiceRuntimeSwitchDeferralSessionEvent | null {
   const record = asRecord(value);
-  if (!record || record.type !== 'connected_service_account_switch_deferred') return null;
+  if (!record || record.type !== 'connected_service_account_switch_deferred' || typeof record.occurrenceId !== 'string') return null;
   const policy = parseDeferralPolicy(record.policy);
   if (!policy || typeof record.awaitingBoundary !== 'boolean') return null;
   const timeoutMs = typeof record.timeoutMs === 'number' && Number.isFinite(record.timeoutMs)
@@ -152,6 +157,7 @@ function parseRuntimeSwitchDeferralEvent(value: unknown): ConnectedServiceRuntim
     : 0;
   return {
     type: 'connected_service_account_switch_deferred',
+    occurrenceId: record.occurrenceId,
     policy,
     awaitingBoundary: record.awaitingBoundary,
     timeoutMs,
@@ -160,7 +166,7 @@ function parseRuntimeSwitchDeferralEvent(value: unknown): ConnectedServiceRuntim
 
 function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent | null {
   const record = asRecord(value);
-  if (!record || record.type !== 'connected_service_account_switch_deferral_completed') return null;
+  if (!record || record.type !== 'connected_service_account_switch_deferral_completed' || typeof record.occurrenceId !== 'string') return null;
   const policy = parseDeferralPolicy(record.policy);
   const reason =
     record.reason === 'completed_at_boundary'
@@ -173,6 +179,7 @@ function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedSer
   if (!policy || !reason) return null;
   return {
     type: 'connected_service_account_switch_deferral_completed',
+    occurrenceId: record.occurrenceId,
     policy,
     reason,
   };
@@ -180,10 +187,11 @@ function parseRuntimeSwitchDeferralCompletionEvent(value: unknown): ConnectedSer
 
 function parseRuntimeSwitchDeferralSupersededEvent(value: unknown): ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent | null {
   const record = asRecord(value);
-  if (!record || record.type !== 'connected_service_account_switch_deferral_superseded') return null;
+  if (!record || record.type !== 'connected_service_account_switch_deferral_superseded' || typeof record.occurrenceId !== 'string') return null;
   const policy = parseDeferralPolicy(record.policy);
   return {
     type: 'connected_service_account_switch_deferral_superseded',
+    occurrenceId: record.occurrenceId,
     ...(policy ? { policy } : {}),
   };
 }
@@ -276,6 +284,7 @@ function parseRuntimeSwitchAttemptEvent(value: unknown): ConnectedServiceRuntime
       ? record.partialState
       : null;
   const verificationByServiceId = parseRuntimeSwitchAttemptVerificationByServiceId(record.verificationByServiceId);
+  const guestSelectionRefusal = DeferredGuestConnectedAccountRefusalSchema.safeParse(record.guestSelectionRefusal);
   const attemptedContinuityMode = parseAttemptedContinuityMode(record.attemptedContinuityMode);
   const outcome = parseSwitchAttemptOutcome(record.outcome);
   const outcomeAction = parseSwitchAttemptOutcomeAction(record.outcomeAction);
@@ -305,6 +314,7 @@ function parseRuntimeSwitchAttemptEvent(value: unknown): ConnectedServiceRuntime
     ...(sessionAdoptedGeneration === undefined ? {} : { sessionAdoptedGeneration }),
     partialState,
     ...(verificationByServiceId ? { verificationByServiceId } : {}),
+    ...(guestSelectionRefusal.success ? { guestSelectionRefusal: guestSelectionRefusal.data } : {}),
   };
 }
 
@@ -353,31 +363,6 @@ function mapSwitchReason(reason: string): TranscriptSwitchReason | null {
   }
 }
 
-function buildSwitchDeferralEventId(deferral: ConnectedServiceRuntimeSwitchDeferralSessionEvent): string {
-  return buildAgentEventLocalId('connected-service-account-switch-deferral', [
-    deferral.policy,
-    deferral.awaitingBoundary ? 'awaiting-boundary' : 'awaiting-idle',
-    deferral.timeoutMs,
-  ]);
-}
-
-function buildSwitchDeferralCompletionEventId(
-  deferralCompletion: ConnectedServiceRuntimeSwitchDeferralCompletionSessionEvent,
-): string {
-  return buildAgentEventLocalId('connected-service-account-switch-deferral-completed', [
-    deferralCompletion.policy,
-    deferralCompletion.reason,
-  ]);
-}
-
-function buildSwitchDeferralSupersededEventId(
-  superseded: ConnectedServiceRuntimeSwitchDeferralSupersededSessionEvent,
-): string {
-  return buildAgentEventLocalId('connected-service-account-switch-deferral-superseded', [
-    superseded.policy ?? 'unknown',
-  ]);
-}
-
 function buildSwitchAttemptEventId(attempt: ConnectedServiceRuntimeSwitchAttemptSessionEvent): string {
   return buildAgentEventLocalId('connected-service-account-switch-attempt', [
     attempt.ok ? 'ok' : 'failed',
@@ -387,6 +372,7 @@ function buildSwitchAttemptEventId(attempt: ConnectedServiceRuntimeSwitchAttempt
     attempt.outcome ?? 'unknown',
     attempt.outcomeAction ?? 'unknown',
     attempt.errorCode ?? 'none',
+    ...(attempt.guestSelectionRefusal ? [String(attempt.guestSelectionRefusal.selectionUpdatedAt)] : []),
   ]);
 }
 
@@ -446,7 +432,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
 }>): Promise<void> {
   const deferral = parseRuntimeSwitchDeferralEvent(params.event);
   if (deferral) {
-    const eventId = buildSwitchDeferralEventId(deferral);
+    const eventId = buildAgentEventLocalId('connected-service-account-switch-deferral', [deferral.occurrenceId]);
     await commitConnectedServiceLifecycleEvent({
       mutationCustody: params.mutationCustody,
       sessionId: params.sessionId,
@@ -463,7 +449,10 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
 
   const deferralCompletion = parseRuntimeSwitchDeferralCompletionEvent(params.event);
   if (deferralCompletion) {
-    const eventId = buildSwitchDeferralCompletionEventId(deferralCompletion);
+    const eventId = buildAgentEventLocalId('connected-service-account-switch-deferral-completed', [
+      deferralCompletion.occurrenceId,
+      deferralCompletion.reason,
+    ]);
     await commitConnectedServiceLifecycleEvent({
       mutationCustody: params.mutationCustody,
       sessionId: params.sessionId,
@@ -479,7 +468,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
 
   const superseded = parseRuntimeSwitchDeferralSupersededEvent(params.event);
   if (superseded) {
-    const eventId = buildSwitchDeferralSupersededEventId(superseded);
+    const eventId = buildAgentEventLocalId('connected-service-account-switch-deferral-superseded', [superseded.occurrenceId]);
     await commitConnectedServiceLifecycleEvent({
       mutationCustody: params.mutationCustody,
       sessionId: params.sessionId,
@@ -523,6 +512,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
         ...(attempt.sessionAdoptedGeneration === undefined ? {} : { sessionAdoptedGeneration: attempt.sessionAdoptedGeneration }),
         ...(attempt.partialState ? { partialState: attempt.partialState } : {}),
         ...(attempt.verificationByServiceId ? { verificationByServiceId: attempt.verificationByServiceId } : {}),
+        ...(attempt.guestSelectionRefusal ? { guestSelectionRefusal: attempt.guestSelectionRefusal } : {}),
       },
     });
     return;

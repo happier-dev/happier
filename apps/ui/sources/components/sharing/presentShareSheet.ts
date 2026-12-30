@@ -10,7 +10,7 @@ export type ShareSheetAnchor = PopoverAnchor;
 
 /**
  * How every share sheet opens, decided once: on desktop and tablet the card hangs from the Share control
- * that opened it as an anchored popover (below it, staying in the window); on a phone it is a bottom sheet.
+ * that opened it as an anchored popover with a small arrow to that control (below it, staying in the window); on a phone it is a bottom sheet.
  * Without an anchor it stays a centred card. Each thing's sheet supplies only its body, title and subtitle.
  * A sheet hung from its control is as tall as what it holds: it grows downward in place as suggestions appear and
  * keeps the tallest height it has shown, so narrowing a search never pulls it out from under the pointer. A centred
@@ -26,15 +26,17 @@ export function presentShareSheet<C extends CustomModalComponentType<any>>(param
     testID: string;
     anchor?: ShareSheetAnchor;
     fit?: 'content';
+    onDismissRequest?: CustomModalShowConfig<C>['onDismissRequest'];
 }>): string {
     const chrome = createAnchoredSheetChrome(params);
     return Modal.show({
         component: params.component,
         props: params.props,
         // A share sheet is a dialog's width (the lab's 452 popover): the add field, a roster row and its level fit it.
-        chrome: { ...chrome, dimensions: { ...chrome.dimensions, width: HAPPIER_PAGE_METRICS.dialogWidthPx.default },
+        chrome: { ...chrome, anchorRole: 'pointing', dimensions: { ...chrome.dimensions, width: HAPPIER_PAGE_METRICS.dialogWidthPx.default },
             scrollHost: params.fit === 'content' ? 'bounded' : 'body-unless-anchored' },
         closeOnBackdrop: true,
+        onDismissRequest: params.onDismissRequest,
     } as CustomModalShowConfig<C>);
 }
 

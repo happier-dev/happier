@@ -15,9 +15,12 @@ import { NewSessionComposerCard } from '@/components/sessions/new/components/New
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { NewSessionWebDismissal } from '@/components/sessions/new/components/NewSessionWebDismissal';
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
+import { AllBotsAction } from '@/components/sessions/bots/draft/AllBotsAction';
+import { BotDraftFootLine } from '@/components/sessions/bots/draft/BotDraftFootLine';
+import { botDraftCardNotice } from '@/components/sessions/bots/draft/BotDraftNeedsStrip';
 import type { NewSessionBotCreationModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { NewSessionLaunchSurface } from '@/components/sessions/new/components/NewSessionLaunchSurface';
-import { useNewSessionScreenModel, type NewSessionStatusTrailingActions } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
+import { useNewSessionScreenModel, type NewSessionStatusTrailingActions, type NewSessionPageOwnedDelete } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
 import { useNewSessionDraftPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { NewSessionDraftIntro } from '@/components/sessions/new/components/NewSessionDraftIntro';
@@ -39,7 +42,6 @@ import { useNewSessionPanelPropsForCreationProfile } from '@/components/sessions
 import { useResolveNewSessionOrdinaryEntryRoute } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
 import { isNewSessionDraftLaunchOperationInCustody } from '@/components/sessions/new/modules/newSessionDraftLaunchCustody';
 import { NewSessionDraftComposerActions } from '@/components/sessions/drafts/NewSessionDraftComposerActions';
-import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
 import { buildSessionDraftSyncStatusBadge } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
 import {
     SessionDraftConflictResolution,
@@ -97,6 +99,7 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    pageOwnedDelete?: NewSessionPageOwnedDelete;
     onStartAnother?: () => void;
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
@@ -108,7 +111,7 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     // A host that fixes part of the creation (the embed's new chat) narrows this same composer.
     const creationProfile = useNewSessionHostCreationProfile();
     const simpleProps = model.variant === 'simple' ? model.simpleProps : null;
-    const inputPlaceholder = props.inputPlaceholder;
+    const inputPlaceholder = model.taskInputPlaceholder ?? props.inputPlaceholder;
     // An embedding page's placeholder rides the composer's own input; the props keep their identity. A Bot draft
     // keeps its own identity (name, face, picker) wherever it opens, embedded or on its route.
     const botCreation = model.botCreation;
@@ -117,11 +120,9 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
     const resolvedSimplePanelProps = React.useMemo(
         () => {
             if (!simpleProps) return null;
-            if (isEmbeddedPresentation) {
-                const panelProps = inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
-                return withDraftIntroPresentation(withBotDraftPresentation(panelProps, botCreation), intro);
-            }
-            return withBotDraftPresentation(simpleProps, botCreation);
+            const panelProps = inputPlaceholder ? { ...simpleProps, inputPlaceholder } : simpleProps;
+            const presentedProps = withBotDraftPresentation(panelProps, botCreation);
+            return isEmbeddedPresentation ? withDraftIntroPresentation(presentedProps, intro) : presentedProps;
         },
         [botCreation, inputPlaceholder, intro, isEmbeddedPresentation, simpleProps],
     );
@@ -167,7 +168,10 @@ const NewSessionScreenInner = React.memo(function NewSessionScreenInner(props: R
                         profiles={profiles}
                         agent={agent}
                         machine={machine}
-                        footer={footer}
+                        footer={withDraftIntroPresentation(
+                            inputPlaceholder ? { ...footer, inputPlaceholder } : footer,
+                            intro,
+                        )}
                     />,
                 )}
             </React.Suspense>
@@ -185,10 +189,19 @@ function withBotDraftPresentation(
     botCreation: NewSessionBotCreationModel | undefined,
 ): React.ComponentProps<typeof NewSessionSimplePanel> {
     if (!botCreation) return panelProps;
+    const cardNotice = botDraftCardNotice(botCreation);
     return {
         ...panelProps,
         inputPlaceholder: t('bots.create.placeholder'),
-        renderComposerHeader: (actions) => <NewBotDraftHeader botCreation={botCreation} actions={actions} />,
+        renderComposerHeader: (actions) => <NewBotDraftHeader botCreation={botCreation} actions={<><AllBotsAction />{actions}</>} />,
+        ...(botCreation.template ? { firstMessageRequiresSession: true } : {}),
+        ...(cardNotice ? { composerCardNotice: cardNotice } : {}),
+        ...(botCreation.template || botCreation.instructions ? {
+            composerBottomContent: <>
+                <BotDraftFootLine instructions={botCreation.instructions} template={botCreation.template} />
+                {panelProps.composerBottomContent}
+            </>,
+        } : {}),
     };
 }
 
@@ -225,6 +238,7 @@ function NewSessionContent(props: Readonly<{
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    pageOwnedDelete?: NewSessionPageOwnedDelete;
     onStartAnother?: () => void;
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
@@ -259,7 +273,7 @@ function NewSessionContent(props: Readonly<{
         }
     }, [shouldHideActivity]);
     const renderStatusTrailingActions = React.useMemo(() => (
-        floatingComposer || hostActions
+        embeddedHost?.pageOwned ? undefined : floatingComposer || hostActions
             ? (state: Parameters<NewSessionStatusTrailingActions>[0]) => (
                 <>
                     {renderDraftActions?.(state)}
@@ -270,7 +284,7 @@ function NewSessionContent(props: Readonly<{
                 </>
             )
             : renderDraftActions
-    ), [floatingComposer, hostActions, renderDraftActions]);
+    ), [embeddedHost?.pageOwned, floatingComposer, hostActions, renderDraftActions]);
 
     const body = props.presentation === 'screen' ? (
         <AtmosphereSurfaceFrame surface="new-session" showLook={!floatingComposer}>
@@ -472,21 +486,25 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
     // Pressing Start another is asking to write the next one. After a Send, the next draft takes the keyboard only
     // when the composer's pin keeps it across sends, as a Session's composer does.
     const startAnother = useEventCallback(() => openAnother(true));
-    const startAnotherAfterSend = useEventCallback(() => openAnother(keepFocusAfterSend));
+    const closePageOwned = useNewSessionEmbeddedHost()?.onClosePageOwned;
+    const startAnotherAfterSend = useEventCallback(() => {
+        if (!closePageOwned) return openAnother(keepFocusAfterSend);
+        // A field that belongs to a page has done its work: the page itself shows the Session that started.
+        launchHandOffRef.current?.();
+        closePageOwned();
+    });
     React.useEffect(() => {
         if (!focusNextDraftRef.current) return;
         focusNextDraftRef.current = false;
         return focusNewSessionComposerWhenPresented(draftIdentity.draftId);
     }, [draftIdentity.draftId]);
     const deleteDraft = useEventCallback(async (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => {
-        const deleted = await deleteNewSessionDraft({
-            execute: draftAction.execute,
-            draftId: draftIdentity.draftId,
-        });
+        const deleted = await draftAction.deleteDraft();
         if (!deleted || !draftScope || !draftAction.isCurrent()) return;
         clearOrdinaryNewSessionDraftIdExact(draftScope, draftIdentity.draftId);
         if (committedDraftIdRef.current === draftIdentity.draftId) {
-            openDraft(resolveOrdinaryEntry({ forceFresh: true }));
+            if (closePageOwned) closePageOwned();
+            else openDraft(resolveOrdinaryEntry({ forceFresh: true }));
         }
     });
 
@@ -495,7 +513,8 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         () => buildSessionDraftSyncStatusBadge(exactDraft?.badgeStatus ?? null),
         [exactDraft?.badgeStatus],
     );
-    const authoringOriginValue = exactDraft?.authoringOrigin;
+    const hostExplainsDraft = useNewSessionEmbeddedHost()?.explainsDraft === true;
+    const authoringOriginValue = hostExplainsDraft ? undefined : exactDraft?.authoringOrigin;
     const authoringOriginCacheRef = React.useRef<{ value: unknown; key: string | null }>({ value: undefined, key: null });
     let authoringOriginKey: string | null;
     if (authoringOriginValue === undefined) {
@@ -568,6 +587,10 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
             : undefined
     ), [deleteDraft, launchInCustody, showDraftActions, startAnother]);
 
+    const pageOwnedDelete = React.useMemo(() => closePageOwned && showDraftActions
+        ? { disabled: launchInCustody, run: deleteDraft } : undefined,
+    [closePageOwned, deleteDraft, launchInCustody, showDraftActions]);
+
     return (
         <NewSessionContent
             // The model and its Composer custody are initialized for one exact draft.
@@ -580,6 +603,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
             draftId={draftIdentity.draftId}
             draftOrigin={draftIdentity.draftOrigin}
             statusBadges={statusBadges}
+            pageOwnedDelete={pageOwnedDelete}
             renderStatusTrailingActions={renderStatusTrailingActions}
             onStartAnother={startAnotherAfterSend}
             launchHandOffRef={launchHandOffRef}

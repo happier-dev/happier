@@ -41,7 +41,7 @@ import type { NewSessionCapabilitiesDraft } from './useSessionCapabilitiesPopove
 
 export type Detail = Pick<SessionCapabilitiesModelInput, 'rules' | 'mcpProjectScope' | 'mcpStatus' | 'pendingMcpSignIn' | 'skillStatus' | 'names' | 'context' | 'nativeSkills' | 'cost'>;
 export type SheetTarget = Readonly<{ sessionId?: string; metadata?: unknown; draft?: Pick<NewSessionCapabilitiesDraft, 'machineId' | 'directory' | 'agentId' | 'projectKey'> }>;
-export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk'>;
+export type ModelInput = Pick<SessionCapabilitiesModelInput, 'view' | 'selection' | 'state' | 'readOnly' | 'change' | 'applyState' | 'bulk' | 'accountPreview'>;
 const EMPTY_NOTICES: readonly SessionCapabilityNoticeV1[] = Object.freeze([]);
 const EMPTY_MACHINE_IDS: readonly string[] = Object.freeze([]);
 const GRANTS_STORAGE_SCOPE = Object.freeze({ profile: true as const, profileScope: true as const });
@@ -259,8 +259,9 @@ export function useSessionCapabilitiesDetail(
     libraryFactsKey,
   ]);
   const { names, workspaceRefs } = useSkillPlaces(scope?.serverId ?? serverId);
+  const accountOnly = modelInput.accountPreview !== undefined;
   const context = React.useMemo(() => {
-    if (!machineId || !scope) return undefined;
+    if (accountOnly || !machineId || !scope) return undefined;
     const candidatePath = target.draft?.directory ?? metadata?.path ?? '';
     const directory = metadata ? resolveSessionWorkspaceRootForMachine({ metadata, machineId, candidatePath }).machinePath : candidatePath;
     const project = resolveSessionProjectKeyV1(metadata ?? {}, scope.serverId, workspaceRefs,
@@ -270,8 +271,8 @@ export function useSessionCapabilitiesDetail(
     const projectKey = project.kind === 'resolved' ? project.projectKey.projectKey : null;
     return { machineId, machinePlatform: modelInput.view && 'machinePlatform' in modelInput.view ? modelInput.view.machinePlatform : machine?.platform ?? null,
       directory: directory || null, projectKey, agentId };
-  }, [machineId, target.draft?.directory, target.draft?.projectKey, metadata, scope, workspaceRefs, modelInput.view, machine?.platform, agentId]);
-  const sharedNativeSource = modelInput.bulk?.sharedNativeSource !== false;
+  }, [accountOnly, machineId, target.draft?.directory, target.draft?.projectKey, metadata, scope, workspaceRefs, modelInput.view, machine?.platform, agentId]);
+  const sharedNativeSource = !accountOnly && modelInput.bulk?.sharedNativeSource !== false;
   const ids = React.useMemo(
     () => kind !== 'mcp' && machineId && sharedNativeSource ? [machineId] : EMPTY_MACHINE_IDS,
     [kind, machineId, sharedNativeSource],

@@ -1720,8 +1720,10 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
         const codes: unknown[] = [];
         const frames: number[] = [];
         const requests: Record<string, unknown>[] = [];
+        const rejectedPages: Array<{ digest: string; offset: number }> = [];
+        const sectionEnds = new Map<string, number>();
         network.setRpcAckResponder(async request => {
-            const payload = request.payload as Record<string, unknown>;
+            const payload = request.payload as Record<string, unknown> & { sectionRead?: { digest: string; offset: number } };
             requests.push(payload);
             // Exercise the daemon's real transport error serialization as well
             // as the UI socket codec, admission, hydration and loader.
@@ -1743,10 +1745,18 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
                         RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, payload);
                 }
             }
-            if (payload.sectionRead && !DaemonProjectionSectionBodyResponseSchema.safeParse(reply).success) {
-                codes.push(reply && typeof reply === 'object' && 'errorCode' in reply ? reply.errorCode : undefined);
-                if (scenario === 'cancelled') abort.abort();
-                if (scenario === 'retired') account.retire();
+            if (payload.sectionRead) {
+                const page = DaemonProjectionSectionBodyResponseSchema.safeParse(reply);
+                if (page.success) {
+                    if (page.data.nextOffset === null) {
+                        sectionEnds.set(page.data.digest, page.data.offset + page.data.chunk.length);
+                    }
+                } else {
+                    codes.push(reply && typeof reply === 'object' && 'errorCode' in reply ? reply.errorCode : undefined);
+                    rejectedPages.push(payload.sectionRead);
+                    if (scenario === 'cancelled') abort.abort();
+                    if (scenario === 'retired') account.retire();
+                }
             }
             return { ok: true, result: reply };
         });
@@ -1760,7 +1770,14 @@ describe('loadDaemonMergedProjectionCacheEntry', () => {
             }
             const result = await loadDaemonMergedProjectionCacheEntry({ ...params, reuseFreshReady: scenario === 'held-upgrade' });
             if (scenario === 'in-progress') {
-                expect(codes).toEqual([]);
+                // Speculative parallel stretches can start past EOF since
+                // the manifest estimates bytes but offsets count characters.
+                expect(codes.every(code => code === 'plugin_projection_section_stale')).toBe(true);
+                for (const { digest, offset } of rejectedPages) {
+                    const end = sectionEnds.get(digest);
+                    expect(end, digest).toBeDefined();
+                    expect(offset, digest).toBeGreaterThanOrEqual(end!);
+                }
                 expect(manifests).toHaveLength(1);
                 expect(result).toMatchObject({ kind: 'ready', inputs: { pluginProjectionV2: { generation: 41 } } });
                 if (result?.kind !== 'ready') throw new Error('Expected the advertised complete projection');

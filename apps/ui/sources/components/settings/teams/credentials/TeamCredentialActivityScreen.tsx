@@ -58,14 +58,14 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
     const { context, resourceId } = props;
     const readFailureAction = useTeamReadFailureAction(context.address);
     const view = useTeamCredentialResourceView({ context, resourceId, includeRecipient: false, failureTestIDPrefix: 'team-credential-activity-resource' });
-    // The Home admits the administrative history only to a viewer who
-    // administers resources, so a member's screen asks for nothing at all
-    // rather than opening a request it knows will be refused.
     const managesResources = view.viewer?.manageCredentials === true;
+    // The Home authorizes retained history when the live resource is absent.
+    const readingRetainedActivity = view.resolved && view.resource === null && !view.refusal;
+    const activityEnabled = view.featureEnabled && (managesResources || readingRetainedActivity);
     const activity = useTeamCredentialActivity({
         scope: context.scope,
         resourceId,
-        enabled: view.featureEnabled && view.resource !== null && managesResources,
+        enabled: activityEnabled,
     });
     const activityFailure = activity.error;
     let activityRefusal: ReturnType<typeof presentCredentialReadFailure> | null = null;
@@ -101,7 +101,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
     const openedActivityDisplayNames = useOpenedPrivateLabels({
         scope: context.scope,
         requests: activityLabelRequests,
-        enabled: view.featureEnabled && managesResources,
+        enabled: activityEnabled,
     });
 
     const newestCredentialEvent = activity.rows.findIndex((event) => !isExternalKeyActivity(event));
@@ -122,11 +122,9 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
         </ItemGroup>
     ) : null;
 
-    if (!view.featureEnabled || (view.resolved && view.resource === null && !view.refusal)) {
+    if (!view.featureEnabled) {
         return (
-            <ItemGroup description={view.featureEnabled
-                ? t('teams.credentials.detail.notFound')
-                : t('teams.credentials.unavailable')}>
+            <ItemGroup description={t('teams.credentials.unavailable')}>
                 <Item
                     testID="team-credential-activity-unavailable"
                     title={t('teams.errors.notFound')}
@@ -136,7 +134,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
         );
     }
 
-    if (view.resolved && !managesResources && !view.refusal) {
+    if (view.resource !== null && !managesResources && !view.refusal) {
         return (
             <ItemGroup description={t('teams.credentials.forbidden')}>
                 <Item
@@ -148,7 +146,7 @@ const CredentialActivity = React.memo(function CredentialActivity(props: Readonl
         );
     }
 
-    if (view.resource === null) {
+    if (view.resource === null && !readingRetainedActivity) {
         if (refusalLine) return refusalLine;
         return (
             <ItemGroup>

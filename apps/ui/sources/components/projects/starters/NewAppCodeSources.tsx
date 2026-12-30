@@ -327,7 +327,7 @@ export function NewAppCodeSources(
             address.resolveAsTyped(text);
           }}
           onSubmitEditing={() => {
-            if (query.trim()) void address.resolve(query.trim());
+            if (isRepositoryAddressCandidate(query)) void address.resolve(query.trim());
           }}
           // The lab's sentence on wide; a phone's field holds the short one whole (QA #34, 320).
           placeholder={t(props.columns === 1 ? 'newApp.codeSearchPlaceholderShort' : 'newApp.codeSearchPlaceholder')}
@@ -339,6 +339,7 @@ export function NewAppCodeSources(
         {refusal ? (
           <ProjectSourceAddressRefusalRow
             testID="newApp.code.address.refusal"
+            scope={props.scope}
             resolution={address.resolution}
             reason={refusal}
             machineName={() => askedMachine ?? ''}

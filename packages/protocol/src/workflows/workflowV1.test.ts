@@ -56,7 +56,38 @@ function codesOf(result: ReturnType<typeof validateWorkflowDefinition>): string[
   return result.issues.map((issue) => issue.code);
 }
 
+it('refuses turn purpose supplied in an authored Workflow step', () => {
+  const definition = { version: 1, inputs: [], defaults: { agentTarget: CLAUDE_AGENT_TARGET },
+    blocks: [textStep('fix', 'Apply changes', { turnPurpose: 'improve_fix' })] };
+  expect(validateWorkflowDefinition(definition)).toMatchObject({ valid: false });
+});
+
 describe('Workflow failure and cleanup documents', () => {
+  it('preserves pull request publication choices through authored YAML and normalized execution', async () => {
+    const pullRequests = { status: false, comment: 'always' } as const;
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, purpose: 'suite', pullRequests, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
+    } };
+    const yaml = await serializeWorkflowDocumentYamlV1(document);
+    expect(await parseWorkflowDocumentYamlIngressV1(yaml)).toEqual({ ok: true, document });
+    expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
+    expect(createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition)).toEqual(document.definition);
+    expect(normalizeWorkflowIngress(document.definition)).toMatchObject({ kind: 'parsed', definition: { pullRequests } });
+  });
+
+  it('keeps an explicit automatic repair opt-out in the repository file and stored suite', async () => {
+    const document = { kind: 'happier.workflow', version: 1, definition: {
+      version: 1, purpose: 'suite', automaticLocatorRepair: false, inputs: [], defaults: {},
+      blocks: [{ kind: 'wait', id: 'check', document: { text: 'Check', references: [], attachments: [] } }],
+    } };
+    expect(await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1(document)))
+      .toEqual({ ok: true, document });
+    expect(parseWorkflowDocumentJsonV1(serializeWorkflowDocumentJsonV1(document))).toEqual(document);
+    const stored = createStoredReadSchema(WorkflowDefinitionSchema).parse(document.definition);
+    expect(normalizeWorkflowIngress(stored)).toEqual({ kind: 'parsed', definition: document.definition });
+  });
+
   it('round-trips explicit handlers in JSON and YAML and refuses a finally alias', async () => {
     const wait = (id: string) => ({
       kind: 'wait', id, document: { text: id, references: [], attachments: [] },
@@ -166,6 +197,18 @@ describe('workflow definition normalization', () => {
     }
     expect(WorkflowBlockSchema.safeParse({ kind: 'action', id: 'host', actionId: 'machines.command.run',
       input: { command: { kind: 'list', items: [{ kind: 'literal', value: 'echo hello' }] } } }).success).toBe(false);
+  });
+  it('allows only a whole declared ordinary string Run input as shell syntax', () => {
+    const command = { kind: 'input', name: 'measure' };
+    const definition = { defaults: {}, inputs: [{ name: 'measure', valueType: 'string', required: true }],
+      blocks: [{ kind: 'action', id: 'measure', actionId: 'machines.command.run', input: { command } }] };
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    expect(validateWorkflowDefinition({ ...definition, inputs: [{ ...definition.inputs[0], valueType: 'json' }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, inputs: [{ ...definition.inputs[0], default: 'bench' }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, blocks: [{ ...definition.blocks[0],
+      input: { command: { ...command, path: ['shell'] } } }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, blocks: [{ ...definition.blocks[0],
+      input: { command: { kind: 'event', path: ['command'] } } }] }).valid).toBe(false);
   });
   it('admits inputless fresh Session creation while refusing reused conversations and hidden input', () => {
     const definition = { defaults: { agentTarget: CLAUDE_AGENT_TARGET, conversation: { kind: 'fresh' } },
@@ -998,7 +1041,7 @@ describe('workflow reference scopes', () => {
     expect(codesOf(outside)).toContain('invalid_reference_scope');
   });
 
-  it('keeps trailing-count producers inside the nearest loop and types counts as numbers', () => {
+  it('validates trailing counts of current and previous iterations as numbers within their loop', () => {
     const count = {
       kind: 'loop_trailing_count', producer: { blockId: 'check', scope: { kind: 'current' } },
       path: ['verdict'], equals: 'no_progress',
@@ -1022,8 +1065,12 @@ describe('workflow reference scopes', () => {
     expect(codesOf(build({
       ...count, producer: { blockId: 'outer-check', scope: { kind: 'outer', levels: 1 } },
     }, { kind: 'literal', value: 2 }))).toContain('invalid_reference_scope');
-    expect(codesOf(build({
+    const previous = {
       ...count, producer: { blockId: 'check', scope: { kind: 'previous_iteration', loopBlockId: 'inner-loop' } },
+    };
+    expect(build(previous, { kind: 'literal', value: 2 }).issues).toEqual([]);
+    expect(codesOf(build({
+      ...previous, producer: { ...previous.producer, scope: { kind: 'previous_iteration', loopBlockId: 'missing-loop' } },
     }, { kind: 'literal', value: 2 }))).toContain('invalid_reference_scope');
   });
 

@@ -9,11 +9,14 @@ import { presentConnectSheet } from '@/components/settings/connectedServices/set
 import { useWaitingMachine } from '@/components/settings/machines/managed/useWaitingMachine';
 import { SHARE_SHEET_HOST } from '@/components/sharing/shareSheetHost';
 import { SavedSecretReferenceChoice } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
-import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { readCurrentProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
 import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { t } from '@/text';
+import { createNativeArtifactCoverPresenter } from '../hostedWeb/NativeArtifactCoverList';
+import { ChannelWake } from './ChannelWake';
+import { ChannelEmailConsent } from './ChannelEmailConsent';
 import { PluginInlineActionControl } from './MountedPluginActionControls';
 import {
     createPluginUiPrivatePresentationHost,
@@ -54,9 +57,18 @@ export function createMountedPluginUiPresentationHost(
     const host = createPluginUiPrivatePresentationHost(brand, options);
     const automations = options?.automations;
     const actionControls = options?.actionControls;
+    const lifetime = automations?.accountLifetime;
     return Object.freeze({
         ...host,
         shareSheet: SHARE_SHEET_HOST,
+        ...(lifetime ? {
+            artifactCovers: createNativeArtifactCoverPresenter(lifetime),
+            renderChannelWake: (input: Parameters<NonNullable<PluginUiPresentationHost['renderChannelWake']>>[0]) =>
+                <React.Fragment key={serverAccountScopedResourceKey(lifetime.scope, input.sourceInstanceId)}>
+                    {input.email ? <ChannelEmailConsent scope={lifetime.scope} endpoint={input.email} registerEmailSave={input.registerEmailSave} /> : null}
+                    <ChannelWake {...input} lifetime={lifetime} />
+                </React.Fragment>,
+        } : {}),
         renderSavedSecretChoiceList(input: SavedSecretChoiceListProps) {
             return <PluginUiPrivateSavedSecretChoice {...input} scope={automations?.accountLifetime?.scope ?? null} />;
         },

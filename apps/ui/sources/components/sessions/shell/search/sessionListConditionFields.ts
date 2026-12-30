@@ -21,6 +21,9 @@ import {
 import { SESSION_WORK_STATUS_FILTERS_V1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { SessionListScopeV1 } from '@happier-dev/protocol/sessions/listing/query';
 
+import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+
 import { readSessionListFilterAgentLabel } from './useSessionListFilterLocalOptions';
 
 import {
@@ -284,6 +287,9 @@ export function buildSessionListConditionBindings(
     bindings: { fields, ...(input.evaluator ? { evaluator: input.evaluator } : {}) },
     addableFieldIds: addable,
     formatValue: (field, value) => {
+      if (field.id === 'homeServerIds' && typeof value === 'string') {
+        return resolveHomeDisplayLabel(getServerProfileById(value), value);
+      }
       if (field.id === 'agents' && typeof value === 'string') return readSessionListFilterAgentLabel(value);
       if (field.id === 'audiences')
         return (

@@ -31,6 +31,9 @@ import { SessionViewerSourceAccountScopeProvider } from '@/components/sessions/v
 import { ComputerScreenViewer } from '@/components/computer/ComputerScreenViewer';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { LegendList, type LegendListRef } from '@legendapp/list/react-native';
+import { SessionOpenDestinationSchema } from '@happier-dev/protocol/actions/sessionOpenDestination';
+import { resolveSessionOpenDestinationRoute } from '@/sync/ops/actions/sessionOpenDestinationRoute';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { AtmosphereLayer } from '@/components/atmosphere/AtmosphereLayer';
 import { atmosphereStageStore } from '@/components/atmosphere/atmosphereStage';
@@ -40,7 +43,7 @@ import { GlassRuntimeEnvironmentProvider, GlassAtmosphereBehindSetterProvider } 
 import type { GlassMaterialEnvironment } from '@/components/ui/glass/glassMaterial';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { hrefForDestinationRef, resolveCompactAppDestinations } from '@/components/appShell/destinations/compactAppDestinationCatalog';
+import { hrefForDestinationRef, resolveCompactAppDestinations, resolveDestinationRefFromHref } from '@/components/appShell/destinations/compactAppDestinationCatalog';
 import { createWorkspaceNavigationAdapter } from '@/components/appShell/workspace/workspaceNavigationAdapter';
 import { createWorkspaceEmptyTab, createWorkspaceState, reduceWorkspaceState } from '@/components/appShell/workspace/workspaceState';
 import { useAppPaneScope } from '@/components/appShell/panes/hooks/useAppPaneScope';
@@ -239,6 +242,42 @@ describe('SessionDestinationBody launch', () => {
                 method: init?.method ?? 'GET', headers: new Headers(init?.headers),
                 body: init?.body ? JSON.parse(String(init.body)) : undefined, signal: init?.signal,
             }) ?? null;
+        });
+    });
+});
+
+describe('Session Work destination', () => {
+    it.each(['classic', 'cockpit'] as const)('opens the existing Work surface in %s', async experience => {
+        await withSessionFixture(async serverId => {
+            viewport.width = experience === 'cockpit' ? 390 : 1440;
+            viewport.followNavigation = true;
+            storage.setState({
+                isDataReady: true,
+                settings: { ...storage.getState().settings, mobileWorkspaceExperienceV1: experience },
+            });
+            const destination = SessionOpenDestinationSchema.parse({ kind: 'work' });
+            const route = resolveSessionOpenDestinationRoute(destination);
+            if (!route) throw new Error('Expected a Session route for Work');
+            const href = buildScopedSessionRouteHref({ sessionId: 'focused', serverId, ...route });
+            const location = new URL(href, 'https://shell.test');
+            expect(location.pathname).toBe('/session/focused');
+            const catalog = resolveCompactAppDestinations({
+                builtins: { externalSessions: false, inbox: false, workflows: false, friends: false },
+                pages: [],
+            });
+            const ref = resolveDestinationRefFromHref(catalog, href);
+            if (!ref) throw new Error('Expected the existing Session destination');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={credentials}><AppPaneProvider>
+                <DestinationInstanceHost tabId="focused" ref={ref} pathname={location.pathname} focused visible phone={experience === 'cockpit'}
+                    navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+                    <SessionDestinationBody />
+                </DestinationInstanceHost>
+            </AppPaneProvider></InjectedAuthProvider>);
+            try {
+                await vi.waitFor(() => expect(screen.findAllHostsByTestId('session-work-scroll')).toHaveLength(1));
+            } finally {
+                await screen.unmount();
+            }
         });
     });
 });

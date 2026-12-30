@@ -22,7 +22,7 @@ import type { ConnectedPurposeCatalogV1 } from '@happier-dev/protocol/connect/co
 import { machineCapabilitiesInvoke } from '@/sync/ops/capabilities';
 import { resolveAccountVoiceCredentialSourceSelection, resolveSelectedVoiceCredentialRawGrants } from '@/voice/credentials/accountVoiceCredential';
 import { inspectRawCredentialAuthorizationReadiness } from '@/voice/credentials/rawCredentialAuthorizationClient';
-import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
+import { parseLocalVoiceSttSettings, parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice, resolveLocalVoiceDaemonSpeechModels } from '@/voice/local/localVoiceSettings';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import { projectVoiceProviderAgentRealtimePassiveSetup, readVoiceProviderConnectedServicesBinding, readVoiceProviderPassiveRealtimeSetupResult, type VoiceProviderAgentRealtimePassiveSetup } from './passiveSetup';
 import { projectVoiceDictationRuntimeSettings } from '@/voice/dictation/voiceDictationRuntimeSettings';
@@ -49,7 +49,6 @@ import { readDeviceSpeechRecognitionAvailability } from '@/voice/input/deviceSpe
 import { readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { DaemonVoiceInferenceClient } from '@/voice/runtime/daemonInference/DaemonVoiceInferenceClient';
-import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 import { resolveDaemonSpeechPcmCaptureAvailability } from '@/voice/runtime/daemonInference/resolveDaemonSpeechPcmCaptureAvailability';
 import { readPassiveBrowserWebSpeechCapability } from './browserWebSpeechCapability';
 import { resolveVoiceProviderAvailability } from './resolveVoiceProviderAvailability';
@@ -150,12 +149,14 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
     const localAdapter = resolveLocalVoiceAdapterSettingsFromVoice(dictation?.settings.voice ?? voice);
     const localConfig = localAdapter.config;
     const stt = parseLocalVoiceSttSettings(localConfig.stt);
-    const tts = parseLocalVoiceTtsSettings(localConfig.tts);
     const localSelected = voice.providerId === 'local_conversation';
-    const requireStt = dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected) && stt.provider === 'local_neural'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: stt.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
-    const requireTts = purpose === 'conversation' && localSelected && tts.provider === 'local_neural'
-        && resolveLocalNeuralExecutionPolicy({ requestedExecution: tts.localNeural.execution, platformOs: platform }).preferredExecution === 'daemon';
+    const modelsForSpeech = resolveLocalVoiceDaemonSpeechModels(dictation?.settings.voice ?? voice, {
+        recognition: dictation?.source !== 'hosted' && (purpose === 'dictation' || localSelected),
+        synthesis: purpose === 'conversation' && localSelected,
+        capturePurpose: purpose,
+        platformOs: platform,
+    });
+    const { requireStt, requireTts, selectedSttPackId, selectedTtsPackId, sttLanguageUnavailable } = modelsForSpeech;
     const [hostedEnabled, daemonFeatureEnabled, accountGroupsEnabled] = await Promise.all([
         context.isFeatureEnabled?.('voice.happierVoice') ?? false,
         context.isFeatureEnabled?.('voice.daemonInference') ?? false, context.isFeatureEnabled?.('connectedServices.accountGroups') ?? false,
@@ -176,10 +177,10 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         (async () => {
             let models: readonly DaemonVoiceInferenceModelStatus[] = [];
             let modelError: Parameters<typeof resolveVoiceDaemonModelAvailabilityFromCatalogState>[0]['errorCode'] = null;
-            if ((requireStt || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
+            if (((requireStt && selectedSttPackId) || requireTts) && machine.machineId && daemonFeatureEnabled && input.isCurrent()) {
                 try {
-                    const packIds = [requireStt ? stt.localNeural.assetId ?? getDefaultModelPackId('stt_sherpa') : null,
-                        requireTts ? tts.localNeural.assetId ?? getDefaultModelPackId('tts_sherpa') : null]
+                    const packIds = [requireStt ? selectedSttPackId : null,
+                        requireTts ? selectedTtsPackId ?? getDefaultModelPackId('tts_sherpa') : null]
                         .filter((id): id is string => Boolean(id));
                     models = await captureDaemonVoiceModelCatalogObservation(machine.machineId).read({
                         client: new DaemonVoiceInferenceClient(), packIds, requireNewObservation: true, isCurrent: input.isCurrent, signal: context.signal,
@@ -199,7 +200,7 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         context.services?.readConnectedAccountPurposes?.(context.signal),
     ]);
     const modelAvailability = resolveVoiceDaemonModelAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-        statuses: models, selectedSttPackId: stt.localNeural.assetId, selectedTtsPackId: tts.localNeural.assetId, requireStt, requireTts });
+        statuses: models, ...modelsForSpeech });
     const selectedMachine = machine.machineId ? resolveMachineForActiveServerFromState(state, machine.machineId, { serverId }) : null;
     const localAvailability = resolveVoiceProviderLocalAvailability({ serverFeatures, daemonFeatureEnabled,
         daemonFeatureAvailability, platformOs: platform,
@@ -207,9 +208,10 @@ export async function inspectVoiceSettingsSemanticReadiness(input: Readonly<{
         daemonModelState: modelAvailability.modelState, daemonRuntimeState: modelAvailability.runtimeState,
         daemonSpeech: {
             stt: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-                statuses: models, kind: 'stt_sherpa', selectedPackId: stt.localNeural.assetId }),
+                statuses: models, kind: 'stt_sherpa', selectedPackId: selectedSttPackId,
+                languageUnavailable: sttLanguageUnavailable }),
             tts: resolveVoiceDaemonModelKindAvailabilityFromCatalogState({ loading: false, errorCode: modelError,
-                statuses: models, kind: 'tts_sherpa', selectedPackId: tts.localNeural.assetId }),
+                statuses: models, kind: 'tts_sherpa', selectedPackId: selectedTtsPackId }),
         },
         daemonPcmCapture: resolveDaemonSpeechPcmCaptureAvailability(), daemonDirectRouteAvailability: resolveVoiceDaemonDirectRouteAvailability({
             serverId, machineId: machine.machineId, serverFeatures, credentials,

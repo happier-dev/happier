@@ -81,6 +81,7 @@ vi.mock('@/configuration', () => ({ configuration: {
   settingsFile: `${homeDirectory}/settings.json`,
   happyHomeDir: homeDirectory,
   buildDefaultProfile: {},
+  readHomeClientCertificateForUrl: () => undefined,
   organizationPolicy: { status: 'absent' },
 } }));
 
@@ -429,11 +430,14 @@ describe('approval settlement through the real CLI Artifact store', () => {
           if (outcome === 'materialization_failed') throw new Error('Credential unavailable');
           return { kind: 'environment', env: { PERSONAL_TOKEN: 'private-personal-material' } };
         },
-        materializeTeamDirect: async ({ account, captureAdmittedResource }) => {
-          materialized.push(account.accountId);
-          captureAdmittedResource?.({ teamId: 'release-team', displayName: 'Team release account', resourceRevision: 7 });
-          return { kind: 'environment', env: { TEAM_TOKEN: 'private-team-material' } };
-        },
+        openTeamDirect: async ({ account }) => ({
+          sourceVersion: 'team-release-version',
+          async materialize({ captureAdmittedResource }) {
+            materialized.push(account.accountId);
+            captureAdmittedResource?.({ teamId: 'release-team', displayName: 'Team release account', resourceRevision: 7 });
+            return { kind: 'environment', env: { TEAM_TOKEN: 'private-team-material' } };
+          },
+        }),
         projectTargetAccounts: async () => { throw new Error('No credential listing is requested'); },
         assertTargetAccountMaterializable: async () => { throw new Error('No listed-account selection is requested'); },
       });

@@ -22,7 +22,9 @@ export function readAccountCertificateIdentityReview(value: unknown): AccountCer
     return { kind: value.kind, intent: value.intent, displayName: value.displayName };
 }
 
-const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
+const failure = (errorCode: string, gatewayUrl?: string) => ({
+    ok: false as const, errorCode, error: errorCode, ...(gatewayUrl ? { details: { gatewayUrl } } : {}),
+});
 
 /** One captured Account invocation owns the preview through review and claim. */
 export function createAccountCertificateIdentityPort(account: LazyActionAccountContext) {
@@ -44,7 +46,7 @@ export function createAccountCertificateIdentityPort(account: LazyActionAccountC
         if (!parsed.success) return false;
         const evidence = await begin(parsed.data.intent, context.signal);
         if (evidence.kind === 'cancelled') return false;
-        if (evidence.kind === 'failed') throw createActionExecuteFailureError(failure(evidence.reason));
+        if (evidence.kind === 'failed') throw createActionExecuteFailureError(failure(evidence.reason, evidence.gatewayUrl));
 
         const preview: AccountCertificateIdentityReview = {
             kind: 'account_certificate_identity', intent: evidence.intent, displayName: evidence.displayName,
@@ -67,7 +69,9 @@ export function createAccountCertificateIdentityPort(account: LazyActionAccountC
             return failure('identity_changed');
         }
         const evidence = prepared?.evidence ?? await begin(input.intent, signal);
-        if (evidence.kind !== 'confirm') return failure(evidence.kind === 'failed' ? evidence.reason : 'approval_canceled');
+        if (evidence.kind !== 'confirm') {
+            return evidence.kind === 'failed' ? failure(evidence.reason, evidence.gatewayUrl) : failure('approval_canceled');
+        }
         try {
             const result = await evidence.confirm(signal);
             if (result.kind === 'connected') return { connected: true };

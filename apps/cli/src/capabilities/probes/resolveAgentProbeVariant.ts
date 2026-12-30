@@ -7,7 +7,7 @@ import type { BackendTargetRefV1 } from '@happier-dev/protocol';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 
 import { resolveConfiguredAcpProbeCacheVariant } from './configuredAcpProbeCacheVariant';
-import type { PreflightSessionControlsProbeKind } from './preflightSessionControlsProbeAdapterTypes';
+import type { PreflightSessionControlsProbeKind, PreflightSessionControlsProbeParams } from './preflightSessionControlsProbeAdapterTypes';
 
 export async function resolveAgentProbeVariant(params: Readonly<{
   agentId: CatalogAgentLookupId;
@@ -21,7 +21,7 @@ export async function resolveAgentProbeVariant(params: Readonly<{
   acpCatalogSnapshot?: AcpCatalogSnapshotV1;
   pluginSettings?: AgentCliSessionCommandPluginSettingsV1;
   env?: NodeJS.ProcessEnv;
-}>): Promise<string> {
+}> & Pick<PreflightSessionControlsProbeParams, 'homeServerIds' | 'configOptionOverrides'>): Promise<string> {
   const configuredAcpVariant = await resolveConfiguredAcpProbeCacheVariant({
     agentId: params.agentId,
     backendTarget: params.backendTarget,
@@ -32,15 +32,18 @@ export async function resolveAgentProbeVariant(params: Readonly<{
   const probeKind = params.probeKind ?? 'models';
   const resolveEntryVariant = (entry: AgentCatalogEntry | null) => {
     const resolveVariant = entry?.resolveSessionControlsProbeVariant ?? entry?.resolveModelsProbeVariant;
-    return resolveVariant?.({
+    const input = {
       backendTarget: params.backendTarget,
       runtimeDescriptorV1: params.runtimeDescriptorV1,
       runtimeKindOverride: params.runtimeKindOverride,
+      homeServerIds: params.homeServerIds,
+      configOptionOverrides: params.configOptionOverrides,
       probeKind,
       accountSettings: params.accountSettings ?? null,
       pluginSettings: params.pluginSettings,
       env: params.env,
-    }) ?? null;
+    };
+    return resolveVariant?.(input) ?? null;
   };
   const entryVariant = configuredAcpVariant ?? (params.catalogEntry === undefined
     ? await readCurrentCatalogHook(params.agentId, resolveEntryVariant)

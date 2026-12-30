@@ -221,7 +221,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     }
     expect(fixture.leaseReleases()).toBe(1);
   });
-  it('admits source and worker-labelled applications from the same source without a broker Agent', async () => {
+  it.each(['team', null])('admits source and worker-labelled applications without a broker Agent (scope %s)', async (teamId) => {
     const fixture = await sourceFixture(machineId, false, false);
     const observed = await fixture.models.readSourceModelCatalogs({ machineId, source: fixture.source });
     const labelled = await fixture.models.readSourceModelCatalogs({ machineId, source: fixture.source, application });
@@ -230,7 +230,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     expect(labelled.catalogs).toHaveLength(1);
     expect(labelled.catalogs[0]!.sourceRevision).toBe(observed.catalogs[0]!.sourceRevision);
     expect(labelled.catalogs[0]!.rows.map(row => row.descriptor)).toEqual(observed.catalogs[0]!.rows.map(row => row.descriptor));
-    const input = { machineId, teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source,
+    const input = { machineId, teamId, resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source,
       modelId: 'gpt-5.1', sourceRevision: labelled.catalogs[0]!.sourceRevision, application };
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility(input)).toEqual({ status: 'eligible' });
     expect(await fixture.models.resolveTeamCredentialBrokerEligibility({ ...input, modelId: 'other-model' }))
@@ -319,10 +319,10 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     for (const use of [list, infer, test]) await use().catch(error => expect(error).not.toMatchObject({ code: 'share_again_required' }));
     expect(readSourceModelCatalogs).toHaveBeenCalledTimes(3);
   });
-  it('uses the route source for resource Test even when the broker has no registered Agent', async () => {
+  it.each(['team', null])('uses the route source for resource Test without a broker Agent (scope %s)', async (teamId) => {
     const fixture = await sourceFixture(machineId, false, false);
     const candidate = await fixture.models.resolveTeamCredentialResourceTestCandidate({ machineId,
-      teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
+      teamId, resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
     expect(candidate).toMatchObject({ status: 'success', application: {
       implementationIdentity: application.implementationIdentity, protocol: 'openai-responses',
     }, request: { route: 'responses' } });
@@ -332,7 +332,7 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
       [connectionId]: [{ id: 'model-z', addedAt: 1 }, { id: 'model-a', addedAt: 1 }],
     } }));
     const ordered = await fixture.models.resolveTeamCredentialResourceTestCandidate({ machineId,
-      teamId: 'team', resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
+      teamId, resourceId: 'resource', expectedResourceRevision: 1, source: fixture.source });
     if (ordered.status !== 'success') throw new Error(ordered.reason);
     expect(JSON.parse(Buffer.from(ordered.request.bodyBase64, 'base64').toString('utf8')))
       .toMatchObject({ model: 'model-a', input: 'Reply with OK.', max_output_tokens: 16 });

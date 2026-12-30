@@ -3,34 +3,20 @@ import { INJECTED_REACT_CONTEXT_RUNTIME } from './react.js';
 import { INJECTED_AUTOMATION_DIALOG_RUNTIME } from './dialogs.js';
 import { isBrowserAutomationMutatingActionKind } from '@happier-dev/protocol/browser/automation/v1';
 import { normalizeBrowserActiveTargetRect, readBrowserActiveTargetLabel } from '@happier-dev/protocol/browser/events/activeTarget';
-import { normalizeBrowserAutomationLocator, parseLocator, readBrowserElementName, readBrowserElementRole, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
-import { synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
+import { browserContextSensitiveElementPredicate } from '@happier-dev/protocol/browser/context/privacy';
+import { browserCaptureElements } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
+import { addBrowserSensitiveTextForms, collectBrowserSensitiveFieldValues } from '@happier-dev/protocol/browser/context/textMasking';
+import { BROWSER_ELEMENT_POSITION_RUNTIME, BROWSER_ELEMENT_REFERENCE_RUNTIME, BROWSER_LOCATOR_READERS_RUNTIME, safeBrowserElementReference, isBrowserElementDisabled, normalizeBrowserAutomationLocator, parseLocator, prepareBrowserFieldValue, resolveBrowserLocatorElements, resolveBrowserPointerTarget } from '@happier-dev/protocol/browser/automation/locators';
+import { synthesizeBrowserCheckMatcher, synthesizeBrowserCheckPrivacyPredicate, synthesizeBrowserWaitMatcher } from '@happier-dev/protocol/browser/automation/waitFor';
 
 const ELEMENT_DESCRIPTION_RUNTIME = `
-  function selectorPathFor(node) {
-    var parts = [];
-    var current = node;
-    while (current && current.nodeType === 1 && parts.length < 8) {
-      var tagName = String(current.tagName || '').toLowerCase();
-      if (!tagName) break;
-      var index = 1;
-      var sibling = current;
-      while ((sibling = sibling.previousElementSibling)) {
-        if (String(sibling.tagName || '').toLowerCase() === tagName) index += 1;
-      }
-      parts.unshift(tagName + ':nth-of-type(' + index + ')');
-      if (tagName === 'html') break;
-      current = current.parentElement;
-    }
-    return parts.join(' > ');
-  }
+  ${BROWSER_ELEMENT_POSITION_RUNTIME}
 
   function accessibleNameFor(node) {
     try {
-      var raw = node.getAttribute('aria-label')
+      var raw = readName(node)
         || node.getAttribute('alt')
         || node.getAttribute('title')
-        || node.textContent
         || '';
       return String(raw).replace(/\\s+/g, ' ').trim();
     } catch (_error) {
@@ -54,13 +40,65 @@ const ELEMENT_DESCRIPTION_RUNTIME = `
 
   ${INJECTED_REACT_CONTEXT_RUNTIME}
 
-  function describePickedElement(node) {
+  function describeElement(node) {
     var accessibleName = accessibleNameFor(node);
     return {
-      selectorPath: selectorPathFor(node),
       rect: rectFor(node),
       ...(accessibleName ? { accessibleName: accessibleName } : {}),
       ...componentContextFor(node)
+    };
+  }
+
+  function previewPickedElement(node) {
+    const position = selectorPathFor(node, { maxDepth: 8 });
+    return { ...describeElement(node), ...(position ? { selectorPath: 'read-only=' + position } : {}) };
+  }
+
+`;
+
+const PICKED_ELEMENT_REFERENCE_RUNTIME = `
+  ${BROWSER_ELEMENT_REFERENCE_RUNTIME}
+  const safeBrowserElementReference = ${safeBrowserElementReference.toString()};
+  const parseLocator = ${parseLocator.toString()};
+  const isSensitiveElement = ${browserContextSensitiveElementPredicate};
+  const browserCaptureElements = ${browserCaptureElements.toString()};
+  const addBrowserSensitiveTextForms = ${addBrowserSensitiveTextForms.toString()};
+  const collectBrowserSensitiveFieldValues = ${collectBrowserSensitiveFieldValues.toString()};
+
+  function describePickedElement(node, includeSiblings = false) {
+    const description = describeElement(node);
+    const nodes = document.querySelectorAll('*');
+    const [reference] = collectBrowserElementReferences(node, nodes);
+    const values = new Set();
+    collectBrowserSensitiveFieldValues(
+      browserCaptureElements(document, nodes), isSensitiveElement, addBrowserSensitiveTextForms, values
+    );
+    const protectedValues = [...values];
+    const isSafe = value => !protectedValues.some(protectedValue => value.includes(protectedValue));
+    const selectorPath = safeBrowserElementReference(reference, isSafe);
+    if (description.accessibleName && !isSafe(description.accessibleName)) delete description.accessibleName;
+    const picked = { ...description, ...(selectorPath ? { selectorPath } : {}) };
+    if (!includeSiblings) return picked;
+
+    function readSibling(sibling) {
+      if (!sibling) return null;
+      const [reference] = collectBrowserElementReferences(sibling, nodes);
+      const selectorPath = safeBrowserElementReference(reference, isSafe);
+      if (!selectorPath || parseLocator(selectorPath).strategy === 'read-only') return null;
+      return {
+        selectorPath,
+        tag: sibling.tagName.toLowerCase(),
+        role: reference.role,
+        ...(reference.name ? { accessibleName: reference.name } : {}),
+      };
+    }
+
+    return {
+      ...picked,
+      tag: node.tagName.toLowerCase(),
+      ...(reference.role && isSafe(reference.role) ? { role: reference.role } : {}),
+      previous: readSibling(node.previousElementSibling),
+      next: readSibling(node.nextElementSibling),
     };
   }
 `;
@@ -68,17 +106,28 @@ const ELEMENT_DESCRIPTION_RUNTIME = `
 /** Describes the exact DOM node supplied as `this` by CDP Runtime.callFunctionOn. */
 export function buildBrowserElementDescriptionFunction(): string {
   return `function () { ${ELEMENT_DESCRIPTION_RUNTIME}
+    ${PICKED_ELEMENT_REFERENCE_RUNTIME}
     return describePickedElement(this);
   }`;
 }
 
 /** Same element description as the interactive picker, without installing an overlay or listeners. */
-export function buildBrowserElementAtPointExpression(point: Readonly<{ x: number; y: number }>): string {
+export function buildBrowserElementAtPointExpression(
+  point: Readonly<{ x: number; y: number }>, preview = false, includeSiblings = false,
+): string {
   return `(function () { ${ELEMENT_DESCRIPTION_RUNTIME}
+    ${preview ? BROWSER_LOCATOR_READERS_RUNTIME : PICKED_ELEMENT_REFERENCE_RUNTIME}
     var node = document.elementFromPoint(${JSON.stringify(point.x)}, ${JSON.stringify(point.y)});
-    return node ? describePickedElement(node) : null;
+    return node ? ${preview ? 'previewPickedElement(node)' : `describePickedElement(node, ${includeSiblings})`} : null;
   })()`;
 }
+
+const renderedTargetHandlers: ReadonlySet<string> = new Set([
+  'handleAutomationClick',
+  'handleAutomationType',
+  'handleAutomationFocus',
+  'handleAutomationPress',
+]);
 
 export const INJECTED_ELEMENTS_RUNTIME = `
   ${ELEMENT_DESCRIPTION_RUNTIME}
@@ -126,6 +175,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
         ...(selected && selected.selectorPath ? { selectorPath: selected.selectorPath } : {}),
         ...(selected && selected.rect ? { rect: selected.rect } : {}),
         ...(selected && selected.accessibleName ? { accessibleName: selected.accessibleName } : {}),
+        ...(selected && selected.tag ? { tag: selected.tag } : {}),
+        ...(selected && selected.role ? { role: selected.role } : {}),
+        ...(selected && selected.previous !== undefined ? { previous: selected.previous, next: selected.next } : {}),
         ...(selected && selected.componentName ? { componentName: selected.componentName } : {}),
         ...(selected && selected.sourceLocation ? { sourceLocation: selected.sourceLocation } : {}),
         ...(errorCode ? { errorCode: errorCode } : {})
@@ -166,10 +218,11 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     activePicker = null;
   }
 
-  function selectedElementPayload(node) {
+  function selectedElementPayload(node, includeSiblings) {
+    ${PICKED_ELEMENT_REFERENCE_RUNTIME}
     return {
       backendNodeRef: backendNodeRefFor(node),
-      ...describePickedElement(node)
+      ...describePickedElement(node, includeSiblings)
     };
   }
 
@@ -180,7 +233,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
     if (request.point) {
       var node = document.elementFromPoint(request.point.x, request.point.y);
-      postElementPickerResult(request, node ? 'selected' : 'cancelled', node ? selectedElementPayload(node) : undefined);
+      const selected = node ? (request.preview === true ? previewPickedElement(node)
+        : selectedElementPayload(node, request.includeSiblings === true)) : undefined;
+      postElementPickerResult(request, node ? 'selected' : 'cancelled', selected);
       return;
     }
     teardownElementPicker();
@@ -195,7 +250,9 @@ export const INJECTED_ELEMENTS_RUNTIME = `
       event.preventDefault();
       event.stopPropagation();
       var selected = selectedElementPayload(event.target);
-      emitPickerState(request, 'selected', selected);
+      // Diagnostic metadata keeps the structural position. The result carries the page identity.
+      const position = selectorPathFor(event.target, { maxDepth: 8 });
+      emitPickerState(request, 'selected', { ...selected, selectorPath: position ? 'read-only=' + position : undefined });
       postElementPickerResult(request, 'selected', selected);
       teardownElementPicker();
     }
@@ -307,19 +364,29 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   var parseLocator = ${parseLocator.toString()};
+  var prepareBrowserFieldValue = ${prepareBrowserFieldValue.toString()};
   var normalizeBrowserAutomationLocator = ${normalizeBrowserAutomationLocator.toString()};
-  var readBrowserElementName = ${readBrowserElementName.toString()};
-  var readBrowserElementRole = ${readBrowserElementRole.toString()};
+  var isBrowserElementDisabled = ${isBrowserElementDisabled.toString()};
+  ${BROWSER_LOCATOR_READERS_RUNTIME}
   var resolveBrowserLocatorElements = ${resolveBrowserLocatorElements.toString()};
   var resolveBrowserPointerTarget = ${resolveBrowserPointerTarget.toString()};
 
-  function queryAutomationElements(payload) {
-    var locator = normalizeBrowserAutomationLocator(payload || {});
-    return locator ? resolveBrowserLocatorElements(locator, document, readBrowserElementName, readBrowserElementRole) : [];
+  function locatorElements(locator, allowReadOnly) {
+    return locator ? resolveBrowserLocatorElements(locator, document, readName, readRole, newContextReader(), allowReadOnly) : [];
   }
 
-  function firstAutomationElement(payload) {
-    return queryAutomationElements(payload)[0];
+  function queryAutomationElements(payload) {
+    return locatorElements(normalizeBrowserAutomationLocator(payload || {}), true);
+  }
+
+  function automationEditTarget(payload, allowHidden, legacyFirstMatch) {
+    return resolveAutomationTarget(normalizeBrowserAutomationLocator(payload || {}), allowHidden, legacyFirstMatch);
+  }
+
+  function resolveAutomationTarget(locator, allowHidden, legacyFirstMatch) {
+    return resolveBrowserPointerTarget(locatorElements(locator), function (element) {
+      return window.getComputedStyle(element).visibility;
+    }, allowHidden, locator, legacyFirstMatch);
   }
 
   // Returns whether the event actually reached the page. The construction/dispatch failure used to
@@ -346,22 +413,29 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function setAutomationValue(node, value, append) {
-    var nextText = String(value || '');
+  function setAutomationValue(node, value, append, prepared, locateReplacement) {
+    var readValue = function (element) {
+      return String(('value' in element ? element.value : element.textContent) || '');
+    };
+    var nextText = prepared ? prepared.value : (append ? readValue(node) : '') + value;
+    var matched = false;
     try {
-      if ('value' in node) {
-        var currentValue = append ? String(node.value || '') : '';
-        node.value = currentValue + nextText;
-      } else {
-        node.textContent = append ? String(node.textContent || '') + nextText : nextText;
-      }
-      // The assignment alone is not a successful 'type': a framework-controlled field only learns
-      // about it from these two events, so a refused dispatch is a failed verb, not a partial one.
+      if (prepared) prepared.set.call(node, nextText);
+      else if ('value' in node) node.value = nextText;
+      else node.textContent = nextText;
+      matched = true;
+      // The DOM may normalize the value. Verify what it accepted after the page handles the events.
+      var expected = prepared ? prepared.value : readValue(node);
       var notified = dispatchAutomationEvent(node, 'input');
       notified = dispatchAutomationEvent(node, 'change') && notified;
-      return notified;
+      if (!notified) return { errorCode: 'runtime_unavailable', matched: matched };
+      var target = node.isConnected ? { element: node } : locateReplacement();
+      var current = target.element;
+      var errorCode = target.errorCode || (current && (!prepared || isNativeTextField(current)) && readValue(current) === expected
+        ? null : 'field_value_rejected');
+      return { errorCode: errorCode, matched: matched };
     } catch (_error) {
-      return false;
+      return { errorCode: 'runtime_unavailable', matched: matched };
     }
   }
 
@@ -386,10 +460,6 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   function handleAutomationClick(command, startedAt, node) {
-    if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
     try {
       if (typeof node.focus === 'function') node.focus();
       var dispatched = dispatchAutomationEvent(node, 'mousedown');
@@ -408,20 +478,38 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function handleAutomationType(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
-    if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
+  function isNativeTextField(node) {
+    return node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement;
+  }
+
+  function handleAutomationType(command, startedAt, node) {
     var payload = command.payload || {};
     var text = typeof payload.text === 'string' ? payload.text : String(payload.value || '');
-    var append = command.commandName !== 'setValue' && payload.append !== false;
+    var directEdit = command.commandName === 'setValue';
+    var append = !directEdit && payload.append !== false;
     try {
-      if (typeof node.focus === 'function') node.focus();
-      if (!setAutomationValue(node, text, append)) {
-        postAutomationResult(command, startedAt, false, {}, 'runtime_unavailable');
+      if (isBrowserElementDisabled(node) || node.readOnly || node.tagName.toLowerCase() === 'select' || (directEdit && !isNativeTextField(node))) {
+        postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
         return;
+      }
+      var prepared = null;
+      if (isNativeTextField(node)) {
+        var prototype = node instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        prepared = prepareBrowserFieldValue(node, (append ? node.value : '') + text, prototype);
+        if (!prepared) {
+          postAutomationResult(command, startedAt, false, {}, 'field_value_rejected');
+          return;
+        }
+      }
+      if (!directEdit || node.value !== prepared.value) {
+        if (typeof node.focus === 'function') node.focus();
+        var result = setAutomationValue(node, text, append, prepared, function () {
+          return automationEditTarget(payload, directEdit);
+        });
+        if (result.errorCode) {
+          postAutomationResult(command, startedAt, false, { matched: result.matched }, result.errorCode);
+          return;
+        }
       }
       postAutomationResult(command, startedAt, true, {
         matched: true,
@@ -459,9 +547,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationUpload(command, startedAt) {
     var payload = command.payload || {};
-    var node = firstAutomationElement(payload);
+    var target = automationEditTarget(payload, true, true);
+    var node = target.element;
     if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+      postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;
     }
     if (String(node.tagName || '').toLowerCase() !== 'input' || String(node.type || '') !== 'file') {
@@ -534,10 +623,12 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function handleAutomationDrag(command, startedAt) {
     var payload = command.payload || {};
-    var source = queryAutomationElements({ locator: payload.from || payload.locator || payload.source })[0];
-    var target = queryAutomationElements({ locator: payload.to || payload.target || payload.destination })[0];
+    var from = automationEditTarget({ locator: payload.from || payload.locator || payload.source }, true);
+    var to = automationEditTarget({ locator: payload.to || payload.target || payload.destination }, true);
+    var source = from.element;
+    var target = to.element;
     if (!source || !target) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+      postAutomationResult(command, startedAt, false, {}, from.errorCode || to.errorCode);
       return;
     }
     if (typeof DataTransfer !== 'function') {
@@ -569,9 +660,10 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   // command router had no case for them, so each one round-tripped to 'unsupported_action' at the
   // engine. Found by the UB-1 matrix pass; these are the missing halves of that promise.
   function handleAutomationHover(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
+    var target = automationEditTarget(command.payload || {}, true);
+    var node = target.element;
     if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
+      postAutomationResult(command, startedAt, false, {}, target.errorCode);
       return;
     }
     try {
@@ -590,23 +682,17 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function handleAutomationFocus(command, startedAt) {
-    var node = firstAutomationElement(command.payload || {});
-    if (!node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
+  function handleAutomationFocus(command, startedAt, node) {
     try {
       if (typeof node.focus !== 'function') {
         postAutomationResult(command, startedAt, false, {}, 'unsupported_action');
         return;
       }
       node.focus();
-      // Deliberately NOT fail-closed on this one, unlike click/hover/drag/type/upload above:
-      // 'node.focus()' is the whole effect and the engine fires its own focus event as a result,
-      // so the synthetic one is a belt-and-braces duplicate. Failing the verb because a redundant
-      // event was refused would report a false negative for a focus that did happen.
-      dispatchAutomationEvent(node, 'focus');
+      // An unfocused document can update activeElement without emitting focus.
+      if (typeof document.hasFocus === 'function' && document.hasFocus() === false) {
+        dispatchAutomationEvent(node, 'focus');
+      }
       postAutomationResult(command, startedAt, true, {
         matched: true,
         element: summarizeAutomationElement(node)
@@ -639,7 +725,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
   }
 
-  function handleAutomationPress(command, startedAt) {
+  function handleAutomationPress(command, startedAt, node) {
     var payload = command.payload || {};
     var key = String(payload.key || '');
     if (!key) {
@@ -648,11 +734,6 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     }
     // A locator is optional: with none, the key goes to whatever currently holds focus, which is
     // how a caller follows 'type' with Enter.
-    var node = payload.locator || payload.selector ? firstAutomationElement(payload) : null;
-    if ((payload.locator || payload.selector) && !node) {
-      postAutomationResult(command, startedAt, false, {}, 'selector_not_found');
-      return;
-    }
     if (node && typeof node.focus === 'function') {
       try { node.focus(); } catch (_error) { /* page may refuse focus */ }
     }
@@ -673,7 +754,13 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     var payload = command.payload || {};
     var deltaX = Number(payload.deltaX || 0);
     var deltaY = Number(payload.deltaY || payload.y || 0);
-    var node = firstAutomationElement(payload);
+    var locator = normalizeBrowserAutomationLocator(payload);
+    var target = locator ? resolveAutomationTarget(locator, true) : null;
+    if (target && target.errorCode) {
+      postAutomationResult(command, startedAt, false, {}, target.errorCode);
+      return;
+    }
+    var node = target?.element;
     try {
       if (node && typeof node.scrollBy === 'function') {
         node.scrollBy(deltaX, deltaY);
@@ -694,12 +781,17 @@ export const INJECTED_ELEMENTS_RUNTIME = `
   }
 
   var matchAutomationWait = ${synthesizeBrowserWaitMatcher()};
+  var readAutomationCheck = ${synthesizeBrowserCheckMatcher()};
+  var isSensitiveCheckElement = ${synthesizeBrowserCheckPrivacyPredicate()};
 
   function handleAutomationWaitFor(command, startedAt) {
     var payload = command.payload || {};
     var pollMs = Math.max(25, Math.min(Number(payload.pollMs || 100), 1000));
     // The containing Action chooses expiry. Poll cadence is not another operation budget.
     var expiresAt = typeof payload.deadlineMs === 'number' ? payload.deadlineMs : undefined;
+    var expectation = command.commandName === 'check' ? payload.expect : undefined;
+    var locator = normalizeBrowserAutomationLocator(payload);
+    var lastCheck;
     var settled = false;
     var pending = { commandId: command.commandId, cancel: function () { finish(false, 'user_canceled'); } };
     automationTimers.push(pending);
@@ -717,13 +809,40 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     function check() {
       if (settled) return;
       if (expiresAt !== undefined && now() >= expiresAt) {
-        finish(false, 'timed_out');
+        if (lastCheck) finish(true, undefined, { check: lastCheck });
+        else finish(false, 'timed_out');
         return;
       }
-      var match = matchAutomationWait(firstAutomationElement(payload), payload.condition);
-      if (match) {
-        finish(true, undefined, match.present ? { matched: true } : match);
-        return;
+      if (expectation) {
+        var observation = readAutomationCheck(expectation, expectation.kind === 'url'
+          ? { url: sanitizeUrl(window.location.href) }
+          : {
+            elements: queryAutomationElements(payload),
+            resolveTarget: resolveBrowserPointerTarget,
+            readVisibility: function (element) { return window.getComputedStyle(element).visibility; },
+            isSensitive: isSensitiveCheckElement,
+          });
+        if (observation.errorCode) {
+          finish(false, observation.errorCode);
+          return;
+        }
+        lastCheck = observation.check;
+        if (lastCheck.met || expiresAt === undefined) {
+          finish(true, undefined, observation);
+          return;
+        }
+      } else {
+        var match = matchAutomationWait({
+          locator: locator,
+          elements: locatorElements(locator, true),
+          resolveTarget: resolveBrowserPointerTarget,
+          readVisibility: function (element) { return window.getComputedStyle(element).visibility; },
+        }, payload.condition);
+        if (match) {
+          if (match.errorCode) finish(false, match.errorCode);
+          else finish(true, undefined, match.present ? { matched: true } : match);
+          return;
+        }
       }
       timerId = setTimeout(function () {
         timerId = null;
@@ -748,10 +867,14 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     try {
       if (${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ action }) => isBrowserAutomationMutatingActionKind(action)).map(({ action }) => action))}.indexOf(message.commandName) !== -1) {
         var payload = message.payload || {};
-        var pointer = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => handler === 'handleAutomationClick').map(({ action }) => action))}.indexOf(message.commandName) !== -1;
-        var node = pointer ? resolveBrowserPointerTarget(queryAutomationElements(payload), function (element) {
-          return window.getComputedStyle(element).visibility;
-        })?.element : firstAutomationElement(payload);
+        var visibleTarget = ${JSON.stringify(INJECTED_PAGE_AUTOMATION_ACTIONS.filter(({ handler }) => renderedTargetHandlers.has(handler)).map(({ action }) => action))}.indexOf(message.commandName) !== -1;
+        var target = visibleTarget ? automationEditTarget(payload, message.commandName === 'setValue') : null;
+        if (target && target.errorCode
+            && (target.errorCode === 'selector_ambiguous' || message.commandName !== 'press' || payload.locator || payload.selector)) {
+          postAutomationResult(message, startedAt, false, {}, target.errorCode);
+          return;
+        }
+        var node = target?.element;
         var rect = node && rectFor(node);
         var activeTarget = rect && (${normalizeBrowserActiveTargetRect.toString()})(rect, { width: window.innerWidth, height: window.innerHeight });
         var targetLabel = node && (${readBrowserActiveTargetLabel.toString()})(node, 512);
@@ -766,7 +889,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
 
   function routeAutomationCommand(message, startedAt, node) {
     switch (message.commandName) {
-      ${INJECTED_PAGE_AUTOMATION_ACTIONS.map(({ action, handler }) => `case '${action}': ${handler}(message, startedAt${handler === 'handleAutomationClick' ? ', node' : ''}); break;`).join('\n      ')}
+      ${INJECTED_PAGE_AUTOMATION_ACTIONS.map(({ action, handler }) => `case '${action}': ${handler}(message, startedAt${renderedTargetHandlers.has(handler) ? ', node' : ''}); break;`).join('\n      ')}
       // Retained guest command alias; public admission uses queryElements.
       case 'locatorQuery':
         handleAutomationQuery(message, startedAt);

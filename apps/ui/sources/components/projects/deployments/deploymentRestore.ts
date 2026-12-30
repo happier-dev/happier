@@ -3,12 +3,12 @@ import { DeploymentRestorePreparationV1Schema, type DeploymentBackupSourceV1, ty
 import { DeploymentNativeSnapshotOfferV1Schema, DeploymentNativeSnapshotUnavailableV1Schema, type DeploymentNativeSnapshotOfferV1, type DeploymentNativeSnapshotUnavailableV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBackupRestoreResultV1 } from '@happier-dev/protocol';
 import type { DeploymentBackupInventoryResultV1, DeploymentPostgresBackupScopeV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
-import type { DeploymentBackupHistoryResult } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
+import type { DeploymentBackupHistoryResultV1 } from '@happier-dev/protocol/deployments/deploymentBackupHistoryV1';
 import type { DeploymentPreviewDataSelectionV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import type { DeploymentEnvironmentReadDetailV1, DeploymentReadControllerV1, DeploymentReadDemandV1 } from '@happier-dev/deployments';
 import type { BackupDestinationContributionV1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import type { DeploymentTemplateDataV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTemplates';
-import { deploymentDataTargetOperands, isDeploymentBackupInSavedPlaceV1, isDeploymentReadDemandActiveV1 } from '@happier-dev/deployments';
+import { deploymentDataTargetOperands, canOpenRecordedDeploymentBackupV1, isDeploymentReadDemandActiveV1 } from '@happier-dev/deployments';
 import { deploymentReceiptAtMs } from './deploymentPresentation';
 import { isPrivateServiceExport } from './privateServiceExportFacts';
 
@@ -31,10 +31,6 @@ export type DeploymentRetainedBackup = Readonly<{
   versionLabel: string | null;
 }>;
 
-/**
- * The sheet's view of the retained-backup summary the receipt read owner projects. Restore opens the copy with the
- * Environment's current backup credentials, so a copy made before the backups moved to another place isn't offered.
- */
 export function retainedBackupFromSummary(
   summary: DeploymentRetainedBackupSummary,
   versionLabel: string | null,
@@ -42,7 +38,7 @@ export function retainedBackupFromSummary(
 ): DeploymentRetainedBackup | null {
   const { capture } = summary;
   if (capture.source.kind !== 'dump') return null;
-  if (!isDeploymentBackupInSavedPlaceV1(capture.configuration, saved)) return null;
+  if (!canOpenRecordedDeploymentBackupV1(capture.configuration, saved)) return null;
   const takenAtMs = Date.parse(capture.source.snapshot.time);
   if (!Number.isFinite(takenAtMs)) return null;
   return {
@@ -115,8 +111,14 @@ export function deploymentRestoreDatabaseUploadDestination(
   service: string,
   engine: DeploymentTemplateDataV1['engine'] | undefined,
   retainedBackup: DeploymentRetainedBackup | null,
+  logicalBackup?: DeploymentTemplateDataV1['logicalBackup'],
 ) {
   if (engine === 'mysql' || engine === 'mariadb' || engine === 'mongo') return null;
+  if (engine === 'sqlite') {
+    return logicalBackup?.adapter === 'sqlite-v1' && logicalBackup.path
+      ? { kind: 'database' as const, service, databasePath: logicalBackup.path }
+      : null;
+  }
   return { kind: 'database' as const, service,
     ...(retainedBackup?.service === service ? { database: retainedBackup.database } : {}) };
 }
@@ -188,7 +190,8 @@ export function deploymentBackupCaptureChoices(input: DeploymentRestoreChoiceInp
     const verification = entry.verification.kind === 'verified' ? entry.verification : null;
     const run = verification?.backupOperationId;
     const capture = verification?.capture;
-    const copyFrom = !capture && run && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
+    // The copy a restore kept is only the way back from that restore, so nothing new starts from it.
+    const copyFrom = !capture && run && !verification?.fromRestore && input.deploymentId && entry.source?.kind === 'dump' && asked(entry.source.sourceId) ? {
       environmentId: input.target.environmentId, targetLinkId: input.target.targetLinkId,
       deploymentId: input.deploymentId, snapshotId, backupOperationId: run,
     } : null;
@@ -246,7 +249,9 @@ export async function loadDeploymentRestoreChoices(input: DeploymentRestoreChoic
       for (const header of page.value.items) {
         if (signal.aborted) break;
         if (header.targetLinkId !== input.target.targetLinkId || header.operation === 'teardown') continue;
-        const lastAtMs = deploymentReceiptAtMs(header);
+        // A restore can publish its completed safety copy and lose the computer before settling.
+        const lastAtMs = header.operation === 'rollback' && header.settledAtMs === undefined
+          ? Infinity : deploymentReceiptAtMs(header);
         if (!Array.from(unknown.values()).some(time => time >= header.requestedAtMs && time <= lastAtMs)) continue;
         const lease = controller.acquireReceipt(input.target.environmentId, header.id, demand);
         release = () => { lease.release(); history.release(); };
@@ -305,7 +310,7 @@ export function deploymentCopyLatestBackupServices(source: Pick<DeploymentEnviro
 }
 
 /** Opens Restore; the caller passes the last successful backup it already shows, and whether earlier settings made others. */
-export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null, madeEarlier?: boolean) => void;
+export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResultV1['lastSuccessfulBackup'] | null, madeEarlier?: boolean) => void;
 
 /**
  * The last successful backup the page already holds from history, as a restore choice before the inventory answers.
@@ -313,7 +318,7 @@ export type DeploymentRestoreOpen = (lastBackup: DeploymentBackupHistoryResult['
  * decides where it restores, and only the inventory names it).
  */
 export function deploymentLastBackupChoice(input: Readonly<{
-  lastBackup: DeploymentBackupHistoryResult['lastSuccessfulBackup'] | null;
+  lastBackup: DeploymentBackupHistoryResultV1['lastSuccessfulBackup'] | null;
   configRevision: number;
   target: NonNullable<ReturnType<typeof deploymentDataTargetOperands>>;
   deploymentId: string;

@@ -11,6 +11,7 @@ import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plu
 import { createMachineFixture, createSessionFixture, flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
+import type { BrowserControlState } from '@/sync/domains/browser/control';
 import type { BrowserLaunchpadRow } from '@/sync/domains/browser/targets';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiSurfacePlacementProjection } from '@/sync/domains/plugins/ui/projection';
 import type { DetailsSurfaceRenderInputV1 } from '@/components/appShell/panes/details/surfaces';
@@ -130,7 +131,7 @@ describe('SessionDetailsPanel browser product mount', () => {
         expect((await sync.ensureSessionVisibleForMessageRoute('s1', {
             serverId: runtime.serverId, forceRefresh: true, hydrateMessages: false,
         })).kind).toBe('available');
-        const input = await renderInput(createWorkspaceGalleryDetailsTab({ kind: 'gallery', path: 'media/screenshots' }));
+        const input = await renderInput({ ...createWorkspaceGalleryDetailsTab({ kind: 'gallery', path: 'media/screenshots' }), isPinned: true, isPreview: false });
         const renderer = (await renderers({ scopeId })).find(candidate => candidate.id === 'session-gallery')!;
         let destination: ReturnType<typeof useAppPaneScope> | undefined;
         function GalleryDestination() {
@@ -191,6 +192,39 @@ describe('SessionDetailsPanel browser product mount', () => {
         expect(runtime.pane.scopeState?.details.tabs.find(tab => tab.key === 'file:sibling.txt')).toBeDefined();
         expect(retained.getPortalSnapshot()).toHaveLength(0);
         expect(screen.findAllByType(BrowserShell)).toHaveLength(0);
+    });
+    it('selects the retained Browser tab when its view receives a focus Action', async () => {
+        const { SessionDetailsPanel } = await import('./SessionDetailsPanel');
+        const { BrowserShell } = await import('@/components/browser/BrowserShell');
+        const { createBrowserViewDetailsTab } = await import('@/components/browser/surfaces/browserSurfaceDetailsTabModel');
+        const { createDefaultRuntimeActionExecutor } = await import('@/sync/ops/actions/defaultRuntimeActionExecutor');
+        const browser = createBrowserViewDetailsTab({ scope: 'sessionDetails', target: {
+            kind: 'externalUrl', targetId: 'focus-browser', url: 'https://browser.example.test/focus',
+        } });
+        const sibling = createWorkspaceFileDetailsTab('sibling.txt');
+        const screen = await renderScreen(<runtime.Wrapper>
+            <SessionDetailsPanel sessionId="s1" routeServerId={runtime.serverId} scopeId="session:s1" />
+        </runtime.Wrapper>);
+        await act(async () => { runtime.pane.openDetailsTab(browser, { intent: 'pinned' }); });
+        await flushHookEffects();
+        const shell = screen.findByType(BrowserShell);
+        const state: BrowserControlState = shell.props.state;
+        const view = Object.values(state.viewsById)[0];
+        expect(view).toBeDefined();
+        const { browserSessionId, viewId } = view!;
+
+        await act(async () => { runtime.pane.openDetailsTab(sibling, { intent: 'pinned' }); });
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe(sibling.key);
+        expect(screen.findByType(BrowserShell)).toBe(shell);
+        const execute = createDefaultRuntimeActionExecutor();
+        let result: unknown;
+        await act(async () => {
+            result = await execute({ actionId: 'browser.view.focus',
+                input: { kind: 'focusView', commandId: 'focus-browser', browserSessionId, viewId }, context: {} });
+        });
+        expect(result).toMatchObject({ status: 'dispatched', commandId: 'focus-browser' });
+        expect(runtime.pane.scopeState?.details.activeTabKey).toBe(browser.key);
+        expect(screen.findByType(BrowserShell)).toBe(shell);
     });
     it('mounts a populated Details destination without subscribing to unrendered peer diagnostics', async () => {
         storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
@@ -427,7 +461,7 @@ describe('SessionDetailsPanel browser product mount', () => {
         expect(readMounted()?.callerHostedHtmlRuntime?.admittedHostMethods).not.toEqual(expect.arrayContaining(['readResource', 'watchResource']));
         await expect(controller.handleRequest({
             requestId: 'offline-resource', method: 'readResource', payload: { resource: { pluginId: 'acme.review', localId: 'status' } },
-        })).rejects.toThrow('plugin_resource_not_found');
+        })).resolves.toEqual({ code: 'unavailable', diagnostics: ['plugin_resource_not_found'] });
         controller.dispose();
         const session = storage.getState().sessions.s1;
         const access = session.access;

@@ -43,6 +43,7 @@ function usesNativeKeyboardController(platform: KeyboardAvoidancePlatform): bool
 }
 
 export function resolveKeyboardAwareScreenDefaults({
+    mode,
     platform,
     keyboardVerticalOffset,
 }: KeyboardAwareScreenDefaultsInput): KeyboardAwareScreenDefaults {
@@ -56,7 +57,9 @@ export function resolveKeyboardAwareScreenDefaults({
     }
 
     return {
-        behavior: platform === 'android' ? 'height' : 'padding',
+        // Modal frames already fill the window. Padding keeps that bound when Android
+        // rotates with the keyboard open, when height can retain the portrait measurement.
+        behavior: platform === 'android' && mode !== 'centeredModal' ? 'height' : 'padding',
         enabled: true,
         keyboardVerticalOffset: normalizeOffset(keyboardVerticalOffset),
         useKeyboardController: true,

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/actions/projectDefinitionActionFamily';
 import { findMachineAgentInventoryItemForTargetV1, MachinesAgentsListOutputSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
@@ -16,7 +16,7 @@ import { formatMcpToolWireNameV1, ResolvedMcpToolIdentityV1Schema } from '@happi
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import { startPluginHostedMcpLoopbackServer } from '../../../../apps/cli/src/mcp/hosted/startPluginHostedMcpLoopbackServer';
-import { connectUiActionClient, connectUiPersonActionClient, connectUiSignedInActionClient } from '@happier-tests/ui-action-client';
+import { connectUiActionClient, connectUiPersonActionClient, connectUiSignedInActionClient, installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { createTestTerminalAuth } from '../../src/testkit/auth';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import {
@@ -31,7 +31,11 @@ import {
 } from '../../src/testkit/connectedServicesRecovery';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, fakeClaudeFixturePath, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { decryptStoredSessionPayload, openSessionForRead } from '../../../../apps/cli/src/session/transport/encryption/sessionEncryptionContext';
+import { writeOpenCodeResponsesBoundary } from '../../src/testkit/openCodeNativeBoundary';
 import { fetchAllMessages, fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchChanges, fetchCursor } from '../../src/testkit/changes';
+import { reloadConfiguration } from '../../../../apps/cli/src/configuration';
+import { readRetainedExecutionRunRecord } from '../../../../apps/cli/src/daemon/executionRunRegistry.testkit';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { waitForDaemonMachineIds } from '../../src/testkit/providers/scenarios/runtimeHelpers';
 import { createRunDirs } from '../../src/testkit/runDir';
@@ -48,6 +52,7 @@ import { fetchJson } from '../../src/testkit/http';
 import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { ExecutionRunGetResponseSchema, ExecutionRunListResponseSchema, ExecutionRunStartResponseSchema, ExecutionRunWaitResultSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { DaemonExecutionRunListResponseSchema } from '@happier-dev/protocol/daemon/executionRuns';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -474,8 +479,11 @@ describe('ordinary native turn control', () => {
   });
 });
 
-it('reads and waits for an attached Run after its Session host exits on SQLite', async () => {
-  const testDir = run.testDir('attached-run-session-host-loss');
+it.each([
+  { name: 'reads and waits for an attached Run after its Session host exits', recoverFinished: false },
+  { name: 'wakes the Session and delivers explicit recovery once to its finished Run', recoverFinished: true },
+])('$name on SQLite', async ({ recoverFinished }) => {
+  const testDir = run.testDir(recoverFinished ? 'attached-run-recovery-wakes-session' : 'attached-run-session-host-loss');
   const project = await startProjectDaemonFixture({
     testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction',
     observeActionRequests: true, advertiseRequestObservationEndpoint: true,
@@ -484,15 +492,33 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
   try {
     const account = await project.createAccount('attached-run-host-loss-owner');
     await project.claimHomeOwner(account);
-    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
+    const modelId = 'fixture/recovery';
+    const initialPrompt = 'Reply ready in the retained Run.';
+    const summary = 'Recovered Delegate fixture result.';
+    const agentId = recoverFinished ? 'opencode' : 'claude';
+    const agentTargetKey = 'agent:happier.agent.opencode/opencode';
+    let nativeEnv: Record<string, string>;
+    if (recoverFinished) {
+      await writeOpenCodeResponsesBoundary(testDir, {
+        keepConversations: true, stopOpenRequest: true,
+        nativeReply: { modelId, text: JSON.stringify({ summary, deliverables: [{ id: 'fixture', title: 'Fixture result' }] }) },
+      });
+      nativeEnv = { HAPPIER_OPENCODE_BACKEND_MODE: 'server',
+        HAPPIER_OPENCODE_PATH: resolve(testDir, process.platform === 'win32' ? 'opencode.cmd' : 'opencode') };
+    } else {
+      const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
+      nativeEnv = { HAPPIER_CLAUDE_PATH: native.executablePath };
+    }
     const machine = await project.enrollDaemon(account, { env: {
-      HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
+      ...nativeEnv, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
     } });
     const execute = await project.resolveSessionControlExecute(account, machine);
     const launched = await execute('session.spawn_new', {
       executionTarget: machine.target,
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${agentId}`, localId: agentId } },
       directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+      ...(recoverFinished ? { modelSelection: { v: 2, updatedAt: Date.now(),
+        ref: { source: 'native', agentTargetKey, modelId } } } : {}),
     });
     if (!launched.ok) throw new Error(`Session launch refused (${launched.errorCode})`);
     const creation = SessionSpawnNewActionResultV1Schema.parse(launched.result);
@@ -500,19 +526,36 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
     const { sessionId } = creation;
     const localInputId = randomUUID();
     const started = await execute('execution.run.start', {
-      sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-      modelSelection: null, connectedServices: null, permissionMode: 'read_only',
-      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
-      localInputId, instructions: 'Reply ready in the retained Run.',
+      sessionId, intent: recoverFinished ? 'delegate' : 'agent', backendTarget: { kind: 'builtInAgent', agentId },
+      ...(recoverFinished ? { modelId, connectedServices: 'native' } : { modelSelection: null, connectedServices: null }),
+      permissionMode: 'read_only', retentionPolicy: 'resumable',
+      runClass: recoverFinished ? 'bounded' : 'long_lived', ioMode: 'request_response',
+      localInputId, instructions: initialPrompt,
     });
     if (!started.ok) throw new Error(`Attached Run launch refused (${started.errorCode})`);
     const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
     const address = { sessionId, runId };
-    const observed = await execute('execution.run.get', { ...address, waitForInputId: localInputId });
-    if (!observed.ok) throw new Error(`Live attached Run read refused (${observed.errorCode})`);
-    expect(ExecutionRunGetResponseSchema.parse(observed.result).run).toMatchObject({
-      runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } },
-    });
+    if (recoverFinished) {
+      const completed = await execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 110 });
+      if (!completed.ok) throw new Error(`Attached Delegate wait refused (${completed.errorCode})`);
+      expect(ExecutionRunWaitResultSchema.parse(completed.result)).toMatchObject({
+        ok: true, status: 'succeeded', result: { run: { runId, runClass: 'bounded' } },
+      });
+      await waitFor(async () => {
+        const state = await execute('execution.run.get', address);
+        if (!state.ok) throw new Error(`Attached Delegate read refused (${state.errorCode})`);
+        const { run } = ExecutionRunGetResponseSchema.parse(state.result);
+        if (run.lifecycle?.state === 'recovering') return false;
+        expect(run).toMatchObject({ status: 'succeeded', lifecycle: { state: 'recoverable_with_input' } });
+        return true;
+      }, { timeoutMs: 60_000, failFast: true, context: 'the finished Delegate has released its provider' });
+    } else {
+      const observed = await execute('execution.run.get', { ...address, waitForInputId: localInputId });
+      if (!observed.ok) throw new Error(`Live attached Run read refused (${observed.errorCode})`);
+      expect(ExecutionRunGetResponseSchema.parse(observed.result).run).toMatchObject({
+        runId, status: 'running', inputTurns: { last: { state: 'completed', inputIds: [localInputId] } },
+      });
+    }
     const tracked = await daemonControlPostJson<{ children: Array<{ happySessionId: string; pid: number }> }>({
       port: machine.daemon.state.httpPort, controlToken: machine.daemon.state.controlToken, path: '/list', body: {},
     });
@@ -526,6 +569,45 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
       { context: 'reopening the same Session after its host exits' });
     const reopened = await readSession();
     expect(reopened).toMatchObject({ id: sessionId, active: false });
+    if (recoverFinished) {
+      const { execute: cli } = await account.actionsFromAccountCli();
+      const localId = randomUUID();
+      const message = 'Reply in the recovered Run, ' + randomUUID();
+      const input = {
+        sessionId, localId, recipient: { kind: 'execution_run', runId }, message,
+        reply: 'wait', timeoutSeconds: 110,
+      };
+      expect(await cli('session.message.send', input)).toMatchObject({
+        ok: true, result: { status: 'rejected', failureCause: { errorCode: 'execution_run_input_required' } },
+      });
+      expect(await readSession()).toMatchObject({ active: false });
+
+      const result = await cli('session.message.send', { ...input, requestedAction: { v: 2, kind: 'recover_execution_run' } });
+      if (!result.ok) throw new Error(`Recovery reply refused (${result.errorCode})`);
+      const audit = await readFile(resolve(testDir, 'native-opencode-stop.log'), 'utf8');
+      const requests = audit.trim().split('\n').map(line => object(JSON.parse(line))).filter(event => event.event === 'prompt');
+      const initial = requests.find(event => typeof event.text === 'string' && event.text.includes(initialPrompt));
+      expect(initial?.sessionId).toEqual(expect.any(String));
+      const deliveries = requests.filter(event => typeof event.text === 'string' && event.text.includes(message));
+      expect(deliveries).toEqual([expect.objectContaining({ sessionId: initial?.sessionId })]);
+      const reply = SessionMessageSendResultV1Schema.parse(result.result);
+      if (reply.status !== 'replied' || reply.outcome.kind !== 'answer') {
+        throw new Error(`No inline recovery answer: ${JSON.stringify(reply)}`);
+      }
+      expect(reply.localId).toBe(localId);
+      expect(reply.outcome).toMatchObject({ messageRef: { messageId: expect.any(String) } });
+      expect(await readSession()).toMatchObject({ active: true });
+      const readBack = await cli('execution.run.get', address);
+      if (!readBack.ok) throw new Error(`Recovered Run read refused (${readBack.errorCode})`);
+      const { run } = ExecutionRunGetResponseSchema.parse(readBack.result);
+      expect(run).toMatchObject({
+        runId, status: 'succeeded', inputTurns: { last: { state: 'completed', inputIds: [localId] } },
+      });
+      const answer = run.inputTurns?.last?.result;
+      if (answer?.kind !== 'text') throw new Error('Recovered Run answer text unavailable');
+      expect(JSON.parse(answer.value)).toMatchObject({ runId, status: 'succeeded', summary });
+      return;
+    }
     const [get, wait] = await Promise.all([
       execute('execution.run.get', address),
       execute('execution.run.wait', { ...address, condition: 'terminal', timeoutSeconds: 30 }),
@@ -579,6 +661,208 @@ it('reads and waits for an attached Run after its Session host exits on SQLite',
   } finally {
     await project.stop();
   }
+});
+
+it('removes finished attached Runs when their Session is deleted on Home', async () => {
+  const testDir = run.testDir('attached-run-session-deletion');
+  const project = await startProjectDaemonFixture({ testDir, dbProvider: 'sqlite', personActionSurface: 'coreAction' });
+  try {
+    const account = await project.createAccount('attached-run-deletion-owner');
+    await project.claimHomeOwner(account);
+    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
+    const machine = await project.enrollDaemon(account, { env: {
+      HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
+    } });
+    const execute = await project.resolveSessionControlExecute(account, machine);
+    const launched = await execute('session.spawn_new', {
+      executionTarget: machine.target,
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+      directory: { kind: 'path', path: machine.workspaceDir }, terminal: { mode: 'plain' },
+    });
+    if (!launched.ok) throw new Error(`Session launch refused (${launched.errorCode})`);
+    const creation = SessionSpawnNewActionResultV1Schema.parse(launched.result);
+    if (creation.type !== 'success') throw new Error(`Session launch did not settle (${creation.type})`);
+    const { sessionId } = creation;
+    const started = await execute('execution.run.start', {
+      sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      modelSelection: null, connectedServices: null, permissionMode: 'read_only',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+      localInputId: randomUUID(), instructions: 'Reply ready in the finished Run.',
+    });
+    if (!started.ok) throw new Error(`Attached Run launch refused (${started.errorCode})`);
+    const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+    const terminal = await execute('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 30 });
+    expect(terminal).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+
+    const readRuns = async () => {
+      const listed = await execute('machines.runs.list', machine.target);
+      if (!listed.ok) throw new Error(`Machine Run inventory refused (${listed.errorCode})`);
+      return DaemonExecutionRunListResponseSchema.parse(listed.result).runs;
+    };
+    expect(await readRuns()).toEqual(expect.arrayContaining([expect.objectContaining({ runId, happySessionId: sessionId })]));
+    const { executeReviewed } = await account.actionsFromEnrolledCli(machine);
+    expect(await executeReviewed('session.delete', { sessionId })).toMatchObject({ ok: true, result: { success: true } });
+    expect(await execute('session.status.get', { sessionId })).toMatchObject({ ok: false, errorCode: 'session_not_found' });
+    await waitFor(async () => !(await readRuns()).some(row => row.runId === runId),
+      { timeoutMs: 15_000, context: 'Home deletion removes the finished Run from Machine history' });
+  } finally {
+    await project.stop();
+  }
+});
+
+it.each(['owner', 'guest'] as const)('removes a guest’s finished Run when the %s deletes their Session', async sessionOwnedBy => {
+  onTestFinished(installPersonFirstUseAnswerBoundary());
+  const testDir = run.testDir(`shared-computer-run-deletion-${sessionOwnedBy}`);
+  const project = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal', personActionSurface: 'coreAction',
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+    },
+  });
+  try {
+    const owner = await project.createAccount('shared-computer-owner', { encryptionMode: 'plain' });
+    const guest = await project.createAccount('shared-computer-guest', { encryptionMode: 'plain' });
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
+    const guestId = readAccountIdFromToken(guest.credentials.token);
+    if (!ownerId || !guestId || guestId === ownerId) throw new Error('Distinct Accounts required');
+    const baseUrl = project.server.baseUrl;
+    await setUsername(baseUrl, owner.auth.token, 'run_delete_owner');
+    await setUsername(baseUrl, guest.auth.token, 'run_delete_guest');
+    await addFriend(baseUrl, owner.auth.token, guestId);
+    await addFriend(baseUrl, guest.auth.token, ownerId);
+    const native = await createIsolatedFakeClaudeControlShim({ testDir, captureEnvironmentKeys: [], logFullStdin: false });
+    const machine = await project.enrollDaemon(owner, { env: {
+      HAPPIER_CLAUDE_PATH: native.executablePath, HAPPIER_DAEMON_SESSION_RESPAWN_ENABLED: '0',
+    } });
+    expect(await owner.executeAsPerson('machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: guestId },
+    })).toMatchObject({ ok: true, result: { kind: 'saved' } });
+    const sessionOwner = sessionOwnedBy === 'owner' ? owner : guest;
+    const { sessionId } = await project.assertKnownGoodSessionControl(sessionOwner, machine);
+    if (sessionOwnedBy === 'owner') {
+      expect(await owner.executeAsPerson('session.access.grant.set', {
+        sessionId, subject: { kind: 'account', accountId: guestId }, accessLevel: 'edit', canApprovePermissions: false,
+      })).toMatchObject({ ok: true, result: { changed: true } });
+    }
+    const guestSessionRunOptions = sessionOwnedBy === 'guest'
+      ? { modelSelection: null, connectedServices: null, localInputId: randomUUID() } : {};
+    const runContext = sessionOwnedBy === 'guest' ? { executionRunTargetMachineId: machine.target.machineId } : {};
+    const runId = await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+      const session = await openSession(sessionId);
+      try {
+        const started = await execute('execution.run.start', {
+          sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+          instructions: 'Reply ready in the guest’s Run.', ...guestSessionRunOptions,
+        }, runContext);
+        if (!started.ok) throw new Error(`Guest Run launch refused: ${JSON.stringify(started)}`);
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        const terminal = await execute('execution.run.wait', { sessionId, runId, condition: 'terminal', timeoutSeconds: 30 }, runContext);
+        expect(terminal).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+        return runId;
+      } finally { session.close(); }
+    });
+    const readRun = async () => {
+      const home = process.env.HAPPIER_HOME_DIR;
+      const variant = process.env.HAPPIER_VARIANT;
+      try {
+        process.env.HAPPIER_HOME_DIR = machine.homeDir;
+        process.env.HAPPIER_VARIANT = 'dev';
+        reloadConfiguration();
+        return await readRetainedExecutionRunRecord(runId);
+      } finally {
+        if (home === undefined) delete process.env.HAPPIER_HOME_DIR;
+        else process.env.HAPPIER_HOME_DIR = home;
+        if (variant === undefined) delete process.env.HAPPIER_VARIANT;
+        else process.env.HAPPIER_VARIANT = variant;
+        reloadConfiguration();
+      }
+    };
+    const retained = await readRun();
+    expect(retained?.state).toMatchObject({ runId, sessionId, status: 'succeeded' });
+    if (sessionOwnedBy === 'owner') {
+      expect(retained?.state.personStarterAccountId).toBe(guestId);
+    } else {
+      expect(retained?.requesterWorkAttributionV1?.accountId ?? retained?.state.admittedAccountId
+        ?? retained?.state.personStarterAccountId).toBe(guestId);
+    }
+
+    const { cursor } = await fetchCursor(baseUrl, owner.auth.token);
+    if (sessionOwnedBy === 'owner') {
+      const { executeReviewed } = await owner.actionsFromEnrolledCli(machine);
+      expect(await executeReviewed('session.delete', { sessionId })).toMatchObject({ ok: true, result: { success: true } });
+    } else {
+      await guest.withPersonActionClient(async execute => {
+        expect(await execute('session.stop', { sessionId })).toMatchObject({ ok: true });
+        await waitFor(async () => !(await fetchSessionV2(baseUrl, guest.auth.token, sessionId)).active,
+          { context: 'the guest’s Session has stopped' });
+        expect(await execute('session.delete', { sessionId })).toMatchObject({ ok: true, result: { success: true } });
+      });
+    }
+    expect(await sessionOwner.executeAsPerson('session.status.get', { sessionId }))
+      .toMatchObject({ ok: false, errorCode: 'session_not_found' });
+
+    const installedAccountFeed = await fetchChanges(baseUrl, owner.auth.token, { after: cursor });
+    expect(installedAccountFeed.changes, 'deletion is delivered on the installed Account’s feed')
+      .toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'session', entityId: sessionId,
+        hint: expect.objectContaining({ lifecycle: 'deleted' }) })]));
+    await waitFor(async () => await readRun() === null,
+      { timeoutMs: 15_000, context: 'the Machine clears the guest’s retained Run after deletion' });
+  } finally { await project.stop(); }
+});
+
+it('starts and follows up an attached Run from the App using only a Session share', async () => {
+  const testDir = run.testDir('colleague-run-session-share');
+  const project = await startProjectDaemonFixture({
+    testDir, dbProvider: 'sqlite', daemonAuthentication: 'existing-terminal',
+    serverEnv: {
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: 'plain',
+    },
+  });
+  try {
+    const owner = await project.createAccount('colleague-run-owner', { encryptionMode: 'plain' });
+    const colleague = await project.createAccount('colleague-run-editor', { encryptionMode: 'plain' });
+    const ownerId = readAccountIdFromToken(owner.credentials.token);
+    const colleagueId = readAccountIdFromToken(colleague.credentials.token);
+    if (!ownerId || !colleagueId || ownerId === colleagueId) throw new Error('Distinct Accounts required');
+    const baseUrl = project.server.baseUrl;
+    await setUsername(baseUrl, owner.auth.token, 'colleague_run_owner');
+    await setUsername(baseUrl, colleague.auth.token, 'colleague_run_editor');
+    await addFriend(baseUrl, owner.auth.token, colleagueId);
+    await addFriend(baseUrl, colleague.auth.token, ownerId);
+    const vendor = await createIsolatedFakeClaudeControlShim({
+      testDir, scenario: 'echo-user-text', captureEnvironmentKeys: [], logFullStdin: true,
+    });
+    const machine = await project.enrollDaemon(owner, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+    const { sessionId } = await project.assertKnownGoodSessionControl(owner, machine);
+    const subject = { kind: 'account', accountId: colleagueId };
+    expect(await owner.withPersonActionClient(execute => execute('session.access.grant.set', {
+      sessionId, subject, accessLevel: 'edit', canApprovePermissions: false,
+    }), { surface: 'coreAction' })).toMatchObject({ ok: true });
+    const machines = await fetchJson<unknown>(`${baseUrl}/v1/machines`, {
+      headers: { authorization: `Bearer ${colleague.auth.token}` },
+    });
+    expect(machines).toMatchObject({ status: 200, data: [] });
+    expect(await fetchSessionV2(baseUrl, colleague.auth.token, sessionId)).toMatchObject({ id: sessionId, active: true });
+
+    await colleague.withPersonActionClient(async (execute, compose, openSession) => {
+      const session = await openSession(sessionId);
+      try {
+        const started = await execute('execution.run.start', {
+          sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived',
+          ioMode: 'request_response', instructions: 'Reply when this attached Run is ready.',
+        });
+        if (!started.ok) throw new Error(`Colleague App Start refused: ${JSON.stringify(started)}`);
+        const { runId } = ExecutionRunStartResponseSchema.parse(started.result);
+        const followUp = `The colleague follows up in the attached Run ${randomUUID()}`;
+        await compose(sessionId, followUp, undefined, { kind: 'execution_run', runId });
+        await waitForFakeClaudeUserText(vendor.logPath, prompt => prompt.includes(followUp));
+      } finally { session.close(); }
+    }, { surface: 'coreAction' });
+  } finally { await project.stop(); }
 });
 
 it('claims approved ordinary plugin input and stores its reply under the same Account', async () => {

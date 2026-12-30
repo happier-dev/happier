@@ -11,9 +11,9 @@ export const html = ({ id, more }) => `<div class="ow sc__two">${head({ id, more
 export function mount(el) {
   const command = el.querySelector('.ow__c span'), facts = [...el.querySelectorAll('.ow__t li')], result = el.querySelector('.ow__d'), buttons = [...el.querySelectorAll('.eng button')]; let at = 0, was = 0;
   const pick = (i) => { at = i; press(buttons, i); set(result.firstElementChild, PLACES[i][2]); set(facts[2], PLACES[i][3] ?? CONNECTED); };
-  const scene = timeline({ el, len: 11, still: 9, frame(t) {
-    if (t < was && was > 10) pick((at + 1) % PLACES.length); was = t; typed(command, PLACES[at][1], (t - 0.4) / 1.6); result.style.opacity = ease((t - 4.6) / 0.5);
-    facts.forEach((x, i) => { const v = ease((t - 2.5 - i * 0.6) / 0.4); x.style.opacity = v; x.style.transform = `translateX(${((1 - v) * -8).toFixed(1)}px)`; });
+  const scene = timeline({ el, len: 9, still: 7, frame(t) {
+    if (t < was && was > 8) pick((at + 1) % PLACES.length); was = t; typed(command, PLACES[at][1], (t + 0.2) / 1.3); result.style.opacity = ease((t - 3) / 0.5);
+    facts.forEach((x, i) => { const v = ease((t - 1.3 - i * 0.45) / 0.4); x.style.opacity = v; x.style.transform = `translateX(${((1 - v) * -8).toFixed(1)}px)`; });
   } });
   buttons.forEach((b, i) => { b.onclick = () => { pick(i); if (!STILL) { was = 0; scene.t = 0; } scene.redraw(); }; });
 }

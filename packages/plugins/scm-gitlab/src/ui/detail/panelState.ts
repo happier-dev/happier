@@ -41,7 +41,7 @@ export type GitlabPagedEventV1<TRow> = TriagePagedPanelEventV1<
   TRow,
   TriageSourceFailureV1,
   GitlabDetailIncompleteReasonV1
->;
+> | Readonly<{ kind: 'updateRows'; update: (rows: readonly TRow[]) => readonly TRow[] }>;
 
 export function gitlabPagedInitialState<TRow>(): GitlabPagedStateV1<TRow> {
   return triagePagedPanelInitialState<TRow, TriageSourceFailureV1, GitlabDetailIncompleteReasonV1>();
@@ -51,6 +51,10 @@ export function gitlabPagedReducer<TRow>(
   state: GitlabPagedStateV1<TRow>,
   event: GitlabPagedEventV1<TRow>,
 ): GitlabPagedStateV1<TRow> {
+  if (event.kind === 'updateRows') {
+    const rows = event.update(state.rows);
+    return rows === state.rows ? state : { ...state, rows };
+  }
   return triagePagedPanelReducer<TRow, TriageSourceFailureV1, GitlabDetailIncompleteReasonV1>(
     state,
     event,

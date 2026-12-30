@@ -1,15 +1,16 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
+import { readBundledHostedWebArtifactPolicy } from '@/sync/domains/plugins/availability/bundledAppExactArtifactSource';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
+import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1, type ArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { decodeBase64 } from '@/encryption/base64';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { requireOwnAccountSealRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { getRandomBytes } from '@/platform/cryptoRandom';
-import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { needsPairingContentRelink, type AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
 import { randomUUID } from '@/platform/randomUUID';
 import { fetchAccountEncryptionCurrentness, fetchAccountEncryptionIdentity } from '@/sync/api/account/apiAccountEncryptionMode';
@@ -68,9 +69,9 @@ import {
     type PackageAssetArchiveDescriptorV1,
 } from '@happier-dev/protocol/plugins/availability';
 import {
-    createPluginUiArtifactArchiveV1,
-    encodePluginUiArtifactArchiveBodyV1,
-    openPluginUiArtifactArchiveV1,
+    openPluginUiArtifactArchive,
+    preparePluginUiArtifactArchive,
+    type PreparedPluginUiArtifactArchive,
     type PluginUiArtifactArchiveOpenedV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -268,7 +269,7 @@ function archiveMatchesLink(input: Readonly<{
 }
 
 function archiveMatchesPublishSlot(input: Readonly<{
-    archive: NonNullable<ReturnType<typeof createPluginUiArtifactArchiveV1>>;
+    archive: PreparedPluginUiArtifactArchive;
     slot: PluginAvailabilityUiArtifactPublishActionInputV1['slot'];
 }>): boolean {
     const graph = input.archive.header.artifactGraph;
@@ -324,17 +325,10 @@ async function resolveCurrentE2eeArtifactEnvelopeKeySealer(input: Readonly<{
         // Both archive kinds are sealed for the same purpose.
         const purpose = resolveArtifactDataKeyPurposeV1(PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1);
         return {
-            encryptDataEncryptionKey: async dataKey => {
-                if (input.sealAsOwner) {
-                    try {
-                        return await encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose });
-                    } catch (error) {
-                        if (!(error instanceof PairingContentRelinkRequiredError)) throw error;
-                    }
-                }
-                return decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose,
-                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64');
-            },
+            encryptDataEncryptionKey: input.sealAsOwner
+                ? dataKey => encryption.sealOwnResourceDataKey(dataKey, { custody: 'content-root', purpose })
+                : async dataKey => decodeBase64((await sealAccountRecipientDataKey({ dataKey, purpose,
+                    randomBytes: getRandomBytes, recipient })).encryptedDataKey, 'base64'),
             expectedOwnerContentPublicKeyFingerprint: recipient.recipient.bindingFingerprint,
         };
     } catch {
@@ -367,7 +361,7 @@ function defaultDependencies(): ActivePluginAccountHostedArtifactReaderDependenc
                     : {}),
                 ...(authority.context.encryption
                     ? {
-                        decryptDataEncryptionKey: (value: string, dataKeyPurpose: ArtifactDataKeyPurposeV1) =>
+                        decryptDataEncryptionKey: (value: string, dataKeyPurpose: Parameters<AccountArtifactEnvelopeKeyOpener>[1]) =>
                             authority.context.encryption!.decryptEncryptionKey(value, { ...scope, workClass: 'interactive', dataKeyPurpose }),
                     }
                     : {}),
@@ -571,13 +565,24 @@ export function createActivePluginAccountHostedArtifactReader(
             if (!envelope) return unavailable('artifact_envelope_unavailable');
             if (accountCurrentness.mode === 'e2ee' && envelope.authoredBy !== 'account') return unavailable(SAVED_CONTENT_AUTHORSHIP_REQUIRED);
             const archive = typeof envelope.body.body === 'string'
-                ? openPluginUiArtifactArchiveV1({
+                ? await openPluginUiArtifactArchive({
                     pluginId: request.data.release.pluginId,
                     expectedArtifactDigest: parsed.data.link.artifactDigest,
                     header: envelope.header,
                     body: envelope.body.body,
+                    signal: controller.signal,
                 })
                 : null;
+            const currentnessAfterArchive = readCurrentnessCode({
+                requestedLifetime: input.accountLifetime,
+                capturedLifetime,
+                serverSnapshot,
+                getServerSnapshot: dependencies.getServerSnapshot,
+            });
+            if (currentnessAfterArchive) return unavailable(currentnessAfterArchive);
+            if (controller.signal.aborted) {
+                return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
+            }
             if (!archive || !archiveMatchesLink({ archive, link: parsed.data.link })) {
                 return unavailable('artifact_archive_invalid');
             }
@@ -634,10 +639,10 @@ export function createActivePluginAccountHostedArtifactPublisher(
             return unavailable('server_generation_changed');
         }
 
-        let archive: Readonly<{
+        let archive: PreparedPluginUiArtifactArchive | Readonly<{
             header: Parameters<typeof createAccountArtifactStoredEnvelope>[0]['header'];
             body: string;
-            packageDescriptor?: PackageAssetArchiveDescriptorV1;
+            packageDescriptor: PackageAssetArchiveDescriptorV1;
         }>;
         try {
             if ('archive' in input) {
@@ -650,7 +655,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 }
                 archive = { header, body: encodePackageAssetArchiveBodyV1(body), packageDescriptor: descriptor };
             } else {
-                const created = createPluginUiArtifactArchiveV1({
+                const created = preparePluginUiArtifactArchive({
                     pluginId: input.release.pluginId,
                     artifactGraph: input.artifactGraph,
                     files: input.files,
@@ -661,7 +666,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 ) {
                     return unavailable('source_archive_invalid');
                 }
-                archive = { header: created.header, body: encodePluginUiArtifactArchiveBodyV1(created.body) };
+                archive = created;
             }
         } catch {
             return unavailable('source_archive_invalid');
@@ -727,6 +732,11 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
             }
 
+            if (accountCurrentness.mode === 'e2ee' && !('archive' in input)
+                && needsPairingContentRelink(authority.credentials ?? null)) {
+                return unavailable(PAIRING_CONTENT_RELINK_REQUIRED);
+            }
+
             const keySealer = accountCurrentness.mode === 'e2ee'
                 ? await resolveCurrentE2eeArtifactEnvelopeKeySealer({
                     authority,
@@ -750,10 +760,30 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 return unavailable('account_encryption_material_unavailable');
             }
 
+            let body: string;
+            if ('encodeBody' in archive) {
+                const graph = archive.header.artifactGraph;
+                const policy = accountCurrentness.mode === 'e2ee' && graph.tier === 'hostedWeb'
+                    ? await readBundledHostedWebArtifactPolicy(input.release.pluginId).catch(() => null)
+                    : null;
+                const appPinned = policy?.status === 'appPinned' && policy.artifacts.some(candidate => (
+                    candidate.pinToApp === true && candidate.artifactId === graph.artifactId && candidate.digest === graph.digest
+                ));
+                try {
+                    controller.signal.throwIfAborted();
+                    body = await archive.encodeBody({ ...(appPinned ? { compression: 'zip' } : {}), signal: controller.signal });
+                } catch {
+                    return unavailable(controller.signal.aborted
+                        ? (input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed')
+                        : 'source_archive_invalid');
+                }
+            } else {
+                body = archive.body;
+            }
             const envelope = await createAccountArtifactStoredEnvelope({
                 mode: accountCurrentness.mode,
                 header: archive.header,
-                body: { body: archive.body },
+                body: { body },
                 ...(keySealer ? { encryptDataEncryptionKey: keySealer.encryptDataEncryptionKey } : {}),
             });
             const currentnessAfterEnvelope = readCurrentnessCode({
@@ -828,6 +858,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                     link.release.pluginId !== request.data.release.pluginId
                     || link.release.version !== request.data.release.version
                     || (outcome === 'created' && link.artifactId !== request.data.artifactId)
+                    || !('packageDescriptor' in archive)
                     || JSON.stringify(normalizePackageAssetArchiveDescriptorV1(link.descriptor))
                         !== JSON.stringify(archive.packageDescriptor)
                 ) {

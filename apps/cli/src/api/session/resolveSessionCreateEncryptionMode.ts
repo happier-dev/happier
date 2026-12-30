@@ -1,6 +1,12 @@
+import {
+  readResourceBirthRecipientStateV1,
+  requireAccountSealCurrentnessProofV1,
+} from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol';
 import { admitAccountWritePolicy, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
+import type { StoredCredentials } from '@/persistence';
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import {
   AccountEncryptionCurrentnessUnavailableError,
@@ -32,21 +38,26 @@ export type SessionCreateEncryptionModeResolution =
     }>;
 
 export async function resolveSessionCreateEncryptionMode(params: Readonly<{
-  token: string;
+  credentials: StoredCredentials;
   serverBaseUrl: string;
   accountEncryptionCurrentness?: AccountEncryptionCurrentnessResponse;
+  serverFeaturesSnapshot?: Extract<CliServerFeaturesSnapshot, { status: 'ready' }>;
+  acceptedOfflineAccountMode?: AccountEncryptionCurrentnessResponse['mode'];
   signal?: AbortSignal;
 }>): Promise<SessionCreateEncryptionModeResolution> {
   params.signal?.throwIfAborted();
+  const readCurrentness = () => fetchAccountEncryptionCurrentness({
+    token: params.credentials.token, credentials: params.credentials, serverBaseUrl: params.serverBaseUrl,
+    ...(params.signal ? { signal: params.signal } : {}),
+  });
   // Both observations belong to this creation preflight, but neither consumes
   // the other. Join their lifetimes before deciding the mode or exposing failure.
   const [featuresResult, accountResult] = await Promise.allSettled([
-    fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl,
+    params.serverFeaturesSnapshot ?? fetchServerFeaturesSnapshot({ serverUrl: params.serverBaseUrl,
       ...(params.signal ? { signal: params.signal } : {}) }),
     params.accountEncryptionCurrentness
       ? Promise.resolve(params.accountEncryptionCurrentness)
-      : fetchAccountEncryptionCurrentness({ token: params.token, serverBaseUrl: params.serverBaseUrl,
-        ...(params.signal ? { signal: params.signal } : {}) }),
+      : readCurrentness(),
   ]);
   params.signal?.throwIfAborted();
   if (featuresResult.status === 'rejected') throw featuresResult.reason;
@@ -63,13 +74,40 @@ export async function resolveSessionCreateEncryptionMode(params: Readonly<{
       ? featuresSnapshot.features.capabilities.encryption.storagePolicy
       : 'required_e2ee';
 
-  const accountEncryptionCurrentness = accountResult.value;
-  const desiredSessionEncryptionMode = storagePolicy === 'plaintext_only'
-    ? 'plain'
-    : storagePolicy === 'optional'
-      ? accountEncryptionCurrentness.mode
-      : 'e2ee';
+  let accountEncryptionCurrentness = accountResult.value;
+  const desiredSessionEncryptionMode = params.acceptedOfflineAccountMode
+    ?? (storagePolicy === 'plaintext_only' ? 'plain' : storagePolicy === 'optional' ? accountEncryptionCurrentness.mode : 'e2ee');
+  // A plain Account observation has already passed admission. The Home's separate
+  // storage policy can also request plain even when the Account reports E2EE.
+  if (desiredSessionEncryptionMode === 'plain' && accountEncryptionCurrentness.mode !== 'plain') {
+    await admitCliReportedAccountMode(desiredSessionEncryptionMode, params.credentials);
+    params.signal?.throwIfAborted();
+  }
   assertSessionEncryptionModeAllowedByEffectiveClientRequirement(desiredSessionEncryptionMode);
+  // A push announces enrollment without its signed proof. Read the full witness
+  // with the same bearer before preparing a local birth under that Account key.
+  if (params.accountEncryptionCurrentness && desiredSessionEncryptionMode === 'e2ee'
+    && accountEncryptionCurrentness.mode === 'e2ee'
+    && readResourceBirthRecipientStateV1(accountEncryptionCurrentness) === 'current'
+    && !accountEncryptionCurrentness.rotatedContentKeyFingerprint
+    && !accountEncryptionCurrentness.signedXWingRecipient
+    && accountEncryptionCurrentness.recipientEnvelopeReadiness?.status !== 'unavailable') {
+    try {
+      accountEncryptionCurrentness = await readCurrentness();
+    } catch (error) {
+      params.signal?.throwIfAborted();
+      if (error instanceof AccountEncryptionCurrentnessUnavailableError) {
+        return { status: 'currentness_unavailable', error };
+      }
+      throw error;
+    }
+    params.signal?.throwIfAborted();
+    // An announced current key cannot be replaced with a predecessor birth.
+    // Rotated births prove possession with their pinned local content root.
+    if (accountEncryptionCurrentness.mode !== 'e2ee' || !accountEncryptionCurrentness.rotatedContentKeyFingerprint) {
+      requireAccountSealCurrentnessProofV1(accountEncryptionCurrentness);
+    }
+  }
   return {
     status: 'resolved',
     desiredSessionEncryptionMode,

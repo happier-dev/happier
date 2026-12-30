@@ -57,6 +57,9 @@ export type StackedSeriesChartProps = Readonly<{
   strokeWidth?: number;
   plotInset?: number;
   scaleGutter?: number;
+  /** `leading`: the `scaleTicks` read from a gutter before the plot. The room after it is then `plotEndRoom`, and the grid runs on through it. */
+  scaleSide?: 'trailing' | 'leading';
+  plotEndRoom?: number;
   scaleTicks?: readonly Readonly<{ value: number; label: string }>[];
   minimumMaximum?: number;
   /** A fixed value scale for line and area forms; it must hold every value drawn (a labelled zoom, a mirrored rate scale). */
@@ -186,6 +189,8 @@ export type StackedSeriesPlot = Readonly<{
   format: (value: number) => string;
   /** The chart's selected bucket (keyboard focus or a press), where a lens reads without a pointer. */
   selectedBucketId: string | null;
+  /** The values the plot shows and where each stands on it, so an overlay never repeats the scale. */
+  scale: Readonly<{ min: number; max: number; yAt: (value: number) => number }>;
   rightScale?: Readonly<{ min: number; max: number; yAt: (value: number) => number }>;
 }>;
 
@@ -501,9 +506,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const topInset = props.showPeakValue ? 32 * text.drawn.scale : scaleInset;
   // A second unit's scale takes the trailing gutter; the primary scale then reads from a leading gutter of the same
   // width, so its numbers stand beside the plot rather than under the series they measure.
-  const leadingGutter = props.showScaleValues && !props.pending && props.series.some((entry) => entry.axis === 'right')
-    ? scaleGutter : 0;
-  const plotWidth = Math.max(0, width - scaleGutter - leadingGutter);
+  const hasRightAxis = props.series.some(entry => entry.axis === 'right');
+  const rightOnly = hasRightAxis && props.series.every(entry => entry.axis === 'right');
+  const scaleLeads = props.scaleSide === 'leading';
+  const leadingGutter = scaleLeads || (props.showScaleValues && !props.pending && hasRightAxis && !rightOnly) ? scaleGutter : 0;
+  const trailingGutter = scaleLeads ? props.plotEndRoom ?? 0 : scaleGutter;
+  const plotWidth = Math.max(0, width - trailingGutter - leadingGutter);
   const geometry = useMemo(() => resolveHappierSeriesGeometry(props.series, {
     width: plotWidth, height: Math.max(1, height - inset * 2 - markHeadroom), variant: props.variant,
     normalized: props.normalized, fitLine: props.fitLine, minimumMaximum: props.minimumMaximum, domain: props.domain,
@@ -609,10 +617,12 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const automaticTicks = props.mirrored ? [geometry.max, 0, geometry.min]
     : roundStep !== null ? [0, roundStep, Math.min(geometry.max, 2 * roundStep)]
       : [geometry.min, geometry.min / 2 + geometry.max / 2, geometry.max];
+  const rightScale = showScaleValues ? geometry.rightScale : undefined;
+  const rightTicks = rightScale ? [rightScale.min, rightScale.min / 2 + rightScale.max / 2, rightScale.max] : [];
   const gridTicks = props.scaleTicks?.map(tick => scaleTickY(tick.value)) ?? (showScaleValues
-    ? automaticTicks.map(value => scaleTickY(value))
+    ? rightOnly ? rightTicks.map(value => scaleTickY(value, 'right')) : automaticTicks.map(value => scaleTickY(value))
     : [0, 0.5, 1].map(fraction => fraction * (height - 1)));
-  const scaleLabels = showScaleValues ? automaticTicks.map(value => {
+  const scaleLabels = showScaleValues && !rightOnly ? automaticTicks.map(value => {
     const y = scaleTickY(value);
     return referenceLabelY !== null && Math.abs(y - (plotTop + referenceLabelY)) < scaleLabelClearance ? null : { y, label: format(value) };
   }) : [];
@@ -620,11 +630,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   const scaleLabelTop = (y: number) => topInset + y - scaleLabelLine / 2;
   // A second unit reads on the trailing edge, in its own scale; the primary scale then reads from the leading edge so
   // each number stands beside the side it measures.
-  const rightScale = showScaleValues ? geometry.rightScale : undefined;
-  const rightScaleLabels = rightScale
-    ? [rightScale.min, rightScale.min / 2 + rightScale.max / 2, rightScale.max].map(value => ({ y: scaleTickY(value, 'right'), label: format(value) }))
-      .filter((tick, index, all) => index === 0 || tick.label !== all[0]!.label)
-    : [];
+  const rightScaleLabels = rightTicks.map(value => ({ y: scaleTickY(value, 'right'), label: format(value) }))
+    .filter((tick, index, all) => index === 0 || tick.label !== all[0]!.label);
   const pairedScaleEnds = props.mirrored && geometry.min < 0 && geometry.max > 0;
   const shading = new Map((props.bucketShading ?? []).map(entry => [entry.bucketId, entry]));
   const barRanges = props.variant === 'bar' ? (props.barRanges ?? []).filter(range => {
@@ -976,7 +983,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       }
     }
     let hasDrawnAfter = false;
-    if (before !== null && before <= value.value) {
+    if (before !== null) {
       for (let i = bucketIndex + 1; i < geometry.buckets.length; i += 1) {
         if ((geometry.buckets[i]?.values[seriesIndex]?.value ?? null) !== null) {
           hasDrawnAfter = true;
@@ -985,7 +992,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       }
     }
     const risingEnd = before !== null && before <= value.value && !hasDrawnAfter;
-    return [{ mark, x, y, risingEnd, color: value.color ?? color(seriesIndex) }];
+    // A line that falls into its last point comes from above-left: the free room is under the dot.
+    const fallingEnd = before !== null && before > value.value && !hasDrawnAfter;
+    return [{ mark, x, y, risingEnd, fallingEnd, color: value.color ?? color(seriesIndex) }];
   }) : [];
   // A line's datum is a point: keyboard focus rings that point, never the thin hit column around it (C93-8).
   const ringedPoints = ringsPoint && ringedId !== null && plotWidth > 0 ? (() => {
@@ -1017,13 +1026,15 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         x1={Math.min(plotWidth - 4, Math.max(4, x))} x2={Math.min(plotWidth - 4, Math.max(4, x))} y1={Math.max(4, y)} y2={height}
         stroke={props.theme.colors.danger} strokeWidth={1} />)}
     </Svg>
-    {placedMarks.map(({ mark, x, y, risingEnd }) => {
+    {placedMarks.map(({ mark, x, y, risingEnd, fallingEnd }) => {
       const inkPx = Math.min(markLabelPx, mark.label.length * markCharPx);
+      const below = y - 6 - markLinePx < 0 || (fallingEnd && y + 6 + markLinePx <= height);
+      // A fall down to the axis leaves no line of room there: the label stands beside the dot, on the plot's floor.
+      const besidePx = fallingEnd && !below && x - 10 >= inkPx ? 10 : 0;
       // A rising end's label ends at its dot whenever its own ink fits to the left, a phone's narrow plot included:
       // judged by the 160 px box it fell back to centred and the projection ran through "now" (C93-12).
-      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
-      const below = y - 6 - markLinePx < 0;
-      const top = below ? y + 6 : y - 6 - markLinePx;
+      const preferred = x > plotWidth * 2 / 3 || (risingEnd && x >= inkPx) || besidePx > 0 ? 'right' : x < plotWidth / 3 ? 'left' : 'center';
+      const top = besidePx ? height - markLinePx : below ? y + 6 : y - 6 - markLinePx;
       const onSameLine = markLabelInk.filter((other) => top < other.bottom && top + markLinePx > other.top);
       const inkOf = (side: 'left' | 'right' | 'center', anchor: number) => {
         const start = side === 'right' ? anchor - inkPx : side === 'left' ? anchor
@@ -1035,8 +1046,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         return ink.start >= 0 && ink.end <= plotWidth
           && !onSameLine.some((other) => ink.start < other.end && ink.end > other.start);
       };
-      let align = clear(preferred, x) ? preferred : (['left', 'right', 'center'] as const).find((side) => clear(side, x));
-      let anchor = x;
+      let align = clear(preferred, x - besidePx) ? preferred : (['left', 'right', 'center'] as const).find((side) => clear(side, x));
+      let anchor = align === preferred ? x - besidePx : x;
       if (!align) {
         // Neighboring points at an edge can leave every dot-anchored label position occupied. Keep the labels on
         // their original lines and leave a gap past the occupied ink. The glyph-width estimate is approximate.
@@ -1060,7 +1071,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
         testID={props.testID ? `${props.testID}-mark-${mark.seriesId}-${mark.bucketId}` : undefined}
         style={{ ...text.captionStrong, ...(mark.tone === 'danger' ? { color: props.theme.colors.danger } : null),
           position: 'absolute', left, width: markLabelPx, textAlign: align,
-          ...(below ? { top: y + 6 } : { bottom: height - y + 6 }) }} tabularNumbers>{mark.label}</HappierText>;
+          ...(besidePx ? { bottom: 0 } : below ? { top: y + 6 } : { bottom: height - y + 6 }) }} tabularNumbers>{mark.label}</HappierText>;
     })}
   </View> : null;
   const ink = props.liveMotion ? <LiveInk motion={props.liveMotion} reducedMotion={reducedMotion || props.variant === 'bar'}
@@ -1068,7 +1079,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
     {pathInk}{thresholdInk}{areaGapInk}
   </LiveInk> : <>{pathInk}{thresholdInk}{areaGapInk}</>;
   // A framed plot takes its frame's width. It still stops short of the scale gutter, as its axis and grid do.
-  const plot = <View style={{ ...(props.renderFrame ? { marginRight: scaleGutter } : { width: plotWidth }), height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
+  const plot = <View style={{ ...(props.renderFrame ? { marginRight: trailingGutter } : { width: plotWidth }), height, marginTop: topInset, position: 'relative', borderBottomWidth: inline || showGrid ? 0 : 1, borderBottomColor: props.theme.colors.divider }}>
     {props.variant === 'bar' ? null : <View pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants" style={{ position: 'absolute', width: '100%', height }}>
       {props.renderInk ? props.renderInk(ink, reducedMotion) : ink}
       {markInk}
@@ -1093,7 +1104,9 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
               : props.barMotion.change && drawn.current ? { durationMs: HAPPIER_MOTION_V1.baseMs, delayMs: 0 } : null}>
           {bucket.values.map((entry, seriesIndex) => {
             if (entry.value === null) return null;
-            const extent = Math.max(props.barMinHeight ?? (seriesIndex === stubIndex ? HAPPIER_DATA_METRICS.barStubPx : 0), Math.abs(geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - geometry.yAt(entry.upper, props.series[seriesIndex]?.axis)));
+            const minimumExtent = entry.value === 0 && seriesIndex !== stubIndex ? 0
+              : props.barMinHeight ?? (seriesIndex === stubIndex ? HAPPIER_DATA_METRICS.barStubPx : 0);
+            const extent = Math.max(minimumExtent, Math.abs(geometry.yAt(entry.lower, props.series[seriesIndex]?.axis) - geometry.yAt(entry.upper, props.series[seriesIndex]?.axis)));
             // Stacked segments part on a paper seam, as stacked areas do; the base segment sits on the axis.
             const seam = props.series.length > 1 && seriesIndex > 0 && entry.lower !== 0 && extent > HAPPIER_DATA_METRICS.barSeamPx * 2 ? HAPPIER_DATA_METRICS.barSeamPx : 0;
             const barHeight = extent - seam;
@@ -1114,7 +1127,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
                   ...(inset ? { ...insetBar, overflow: 'hidden' } : null) }}>
                 <Svg width="100%" height={barHeight}>
                   {Array.from({ length: dots }, (_, dot) => <Circle key={dot} cx="50%" cy={barHeight - radius - dot * 6}
-                    r={radius} fill={current && props.series.length === 1 ? seriesAccent : ink} />)}
+                    r={radius} fill={!current ? props.theme.colors.secondaryText : props.series.length === 1 ? seriesAccent : ink} />)}
                 </Svg>
               </View>;
             }
@@ -1159,6 +1172,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       {props.renderPlotOverlay({ width: plotWidth, height, buckets: plotBuckets, centers: geometry.plotOrder.map(({ index, x }) => props.variant === 'bar'
         ? (props.barLeadingInset ?? 0) + index * (barSlotWidth + barGap) + barSlotWidth / 2 : x),
         seriesColors: props.series.map((_, index) => color(index)), format, selectedBucketId: selectedId,
+        scale: { min: geometry.min, max: geometry.max, yAt: value => plotTop + geometry.yAt(value) },
         ...(geometry.rightScale ? { rightScale: { ...geometry.rightScale, yAt: value => plotTop + geometry.yAt(value, 'right') } } : {}) })}
     </View> : null}
   </View>;
@@ -1187,7 +1201,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
   // A bar's tick lives in its bar's slot; a line or area has no slots, so its tick sits at the bucket's own x.
   const axis = props.variant === 'bar'
     ? <View testID={props.testID ? `${props.testID}-axis` : undefined}
-      style={{ flexDirection: 'row', gap: barGap, paddingLeft: props.barLeadingInset, paddingRight: (props.barLeadingInset ?? 0) + scaleGutter, marginTop: axisTop }}>
+      style={{ flexDirection: 'row', gap: barGap, paddingLeft: props.barLeadingInset, paddingRight: (props.barLeadingInset ?? 0) + trailingGutter, marginTop: axisTop }}>
       {geometry.buckets.map((bucket, index) => {
         const tick = axisTickByBucket.get(index);
         const slot = props.barSlotWidth ? { width: props.barSlotWidth } : { flex: 1, minWidth: 0 };
@@ -1270,7 +1284,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       accessibilityLabel={props.label} style={{ height: Math.max(1, props.fitHeight! - toggleLinePx) }}>{exactValues}</HappierScrollArea> : <>
     {props.showAnnotations ? geometry.buckets.filter((bucket) => bucket.annotation).map((bucket) => <HappierText key={bucket.id} style={{ ...text.caption, marginBottom: HAPPIER_SERIES_ANNOTATION_GAP_PX }}>{bucket.label}{` · ${bucket.annotation}`}</HappierText>) : null}
     <View style={{ position: 'relative' }}>
-      {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: scaleGutter, top: topInset, height }}>
+      {showGrid && !props.pending ? <View pointerEvents="none" style={{ position: 'absolute', left: leadingGutter, right: scaleLeads ? 0 : scaleGutter, top: topInset, height }}>
         {gridTicks.map((top, index) => <View key={index} style={{ position: 'absolute', left: 0, right: 0, top, borderTopWidth: 1, borderTopColor: props.theme.colors.divider, opacity: 0.55 }} />)}
       </View> : null}
       {leadingGutter > 0
@@ -1296,7 +1310,7 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
       })}
       {rightScaleLabels.map((tick, index) => <HappierText key={`right-${index}`} testID={props.testID ? `${props.testID}-right-scale-${index}` : undefined}
         style={{ ...text.caption, position: 'absolute', right: 4, top: scaleLabelTop(tick.y) }} tabularNumbers>{tick.label}</HappierText>)}
-      {props.scaleTicks?.map((tick) => <HappierText key={tick.value} style={{ ...text.caption, position: 'absolute', right: 0, top: scaleLabelTop(scaleTickY(tick.value)) }} tabularNumbers>{tick.label}</HappierText>)}
+      {props.scaleTicks?.map((tick) => <HappierText key={tick.value} style={{ ...text.caption, position: 'absolute', ...(scaleLeads ? { left: 0, width: leadingGutter - 6, textAlign: 'right' } : { right: 0 }), top: scaleLabelTop(scaleTickY(tick.value)) }} tabularNumbers>{tick.label}</HappierText>)}
     </View>
     {selected && (props.showReadout ?? !inline) ? <View testID={props.testID ? `${props.testID}-readout` : undefined} accessibilityLiveRegion="polite">
       <HappierText style={text.captionStrong}>{selected.label}{selected.annotation ? ` · ${selected.annotation}` : ''}</HappierText>
@@ -1318,7 +1332,8 @@ export function StackedSeriesChart(props: StackedSeriesChartProps) {
             {entry.fillPattern === 'hatch' ? <HatchSwatch ink={props.theme.colors.surface} /> : null}
           </View>
           {props.leads?.[entry.id] ?? null}
-          <HappierText style={chosen ? text.captionStrong : text.caption}>{entry.label}{entry.detail ? ` · ${entry.detail}` : ''}</HappierText>
+          <HappierText style={chosen ? text.captionStrong : text.caption}>{entry.label}{entry.detail
+            ? <>{'\u00a0'}<HappierText tabularNumbers style={text.captionStrong}>{entry.detail}</HappierText></> : null}</HappierText>
         </>;
         const row = { flexDirection: 'row' as const, alignItems: 'center' as const, gap: HAPPIER_DATA_METRICS.axisGapPx };
         const pressLabel = props.seriesPressLabel ? props.seriesPressLabel(entry, chosen) : entry.label;

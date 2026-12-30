@@ -54,10 +54,11 @@ async function fixture(approvalRequired = false, invalidReply = false) {
   reloadConfiguration();
   onTestFinished(async () => { env.restore(); reloadConfiguration(); await removeTempDir(homeDir); });
   const profile = await seedTestServerProfile({ id: serverId, homeId: identity, serverUrl: base });
+  const invocationHome = { serverId: profile.id, serverApiUrl: base };
   const actionsSettingsV1 = { v: 1 as const, approvalWaivedSurfaces: approvalRequired ? {} : {
     'skills.machine.install': ['cli' as const], 'skills.machine.uninstall': ['cli' as const],
   } };
-  runWithServerHttpBaseUrl(base, () => setActiveAccountSettingsSnapshot({ source: 'network',
+  runWithServerHttpBaseUrl(invocationHome, () => setActiveAccountSettingsSnapshot({ source: 'network',
     settings: accountSettingsParse({ actionsSettingsV1 }), rawSettings: { actionsSettingsV1 }, settingsVersion: 7,
     loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) }));
   const artifacts: Array<Readonly<{ id: string; header: string; body: string; dataEncryptionKey: string;
@@ -153,7 +154,7 @@ async function fixture(approvalRequired = false, invalidReply = false) {
       readCredentialsForServerIdFn: async () => credentials,
       getServerProfileFn: async () => profile,
       createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
-        actionsSettingsProvider: createActionSettingsProvider({ scopeKey: runWithServerHttpBaseUrl(base, () => resolveAccountSettingsScopeKey(credentials)) }),
+        actionsSettingsProvider: createActionSettingsProvider({ scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKey(credentials)) }),
       }),
     },
   });

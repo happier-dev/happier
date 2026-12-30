@@ -256,6 +256,23 @@ describe('Using the most widget', () => {
     expect(screen.findByTestId('widget.asOf')).not.toBeNull();
   });
 
+  it.each([
+    ['Using the most', MachineTopConsumersWidget, 'widget.total'],
+    ['Left behind', MachineLeftBehindWidget, 'widget.count'],
+  ] as const)('%s dates retained figures when the machine disappears from the roster', async (_name, Body, figureId) => {
+    const { screen, serverId } = await mount({ Body });
+    await vi.waitFor(() => expect(screen.findByTestId(figureId)).not.toBeNull());
+    expect(screen.findByTestId('widget.asOf')).toBeNull();
+
+    await act(async () => {
+      await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, []);
+    });
+
+    expect(screen.findByTestId(figureId)).not.toBeNull();
+    expect(screen.findByTestId('widget.offline')).toBeNull();
+    expect(screen.findByTestId('widget.asOf')).not.toBeNull();
+  });
+
   it('counts admitted native container memory in Services without offering raw Stop', async () => {
     const answer = createProcessesAnswer();
     const owner = answer.owners[0];

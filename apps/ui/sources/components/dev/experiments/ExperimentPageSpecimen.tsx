@@ -1,0 +1,121 @@
+import * as React from 'react';
+import { View } from 'react-native';
+
+import { ExperimentMessageBox } from '@/components/experiments/ExperimentMessageField';
+import { describeExperimentTime } from '@/components/experiments/experimentCopy';
+import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
+import { ExperimentMovedNote, type ExperimentRoundBefore } from '@/components/experiments/ExperimentMovedNote';
+import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
+import { t } from '@/text';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
+import type { ExperimentMeasure, ExperimentTry, ExperimentView } from '@/components/experiments/experimentView';
+
+const seconds = (value: number) => `${value.toFixed(1)} s`;
+const measure: ExperimentMeasure = {
+    lowerIsBetter: true, target: 2, targetIncluded: false, aim: 0.3, format: seconds, formatBare: (value) => value.toFixed(1), formatSpelled: (value) => `${value.toFixed(1)} seconds`,
+    formatChange: (from, to) => `${to < from ? '−' : '+'}${Math.abs(from - to).toFixed(1)} s`, formatTarget: (value) => `under ${value} s`,
+};
+const around = (value: number, label: 'before' | 'with' | 'again') => ({ label, value, values: [-0.1, 0, 0.1, 0, 0.1].map((offset) => Number((value + offset).toFixed(1))) });
+const tried = (order: number, name: string, change: string, base: ExperimentTry | null, value: number | null, rest: Partial<ExperimentTry> & Pick<ExperimentTry, 'outcome'>): ExperimentTry => ({
+    id: `try-${order}`, order, name, change, baseId: base?.id ?? null, value, cost: '€0.42', duration: '23 min',
+    readings: value === null ? [] : [around(base?.value ?? 3.4, 'before'), around(value, 'with'), ...(rest.outcome === 'kept' ? [around(value, 'again')] : [])], mustStay: value === null ? [] : stays(), revision: `a1b2c3${order}`, ...(rest.outcome === 'kept' ? { improved: true } : {}), ...rest,
+});
+const stays = (broke?: string) => [
+    { id: 'pay', name: 'Paying with a card works', state: broke ? 'broke' as const : 'held' as const, ...(broke ? { detail: broke } : {}) },
+    { id: 'tests', name: 'All 214 tests pass', state: 'held' as const },
+    { id: 'write', name: 'Customers can still write to you', state: 'held' as const },
+];
+const pictures = tried(1, 'Send smaller pictures', 'The photos were 2,400 pixels wide. A phone needs 800.', null, 3, { outcome: 'kept', lesson: 'Pictures were half of what the page loads. There’s less to win there now.' });
+const reviews = tried(2, 'Load the reviews later', 'They’re far down. They can come a moment later.', pictures, 2.8, { outcome: 'kept', lesson: 'What nobody sees at first can wait.' });
+const prices = tried(3, 'Show the page before the prices', 'The page didn’t wait for the prices any more.', reviews, 2, { outcome: 'broke', reason: 'Paying doesn’t work any more',
+    mustStay: stays('Two of five test payments were refused. The amount was still empty when the customer pressed Pay.'), lesson: 'Waiting for the prices costs 0.8 seconds. That’s where the big step is, but not like this.' });
+const cache = tried(4, 'Keep pictures longer', 'It helps only somebody who comes back.', reviews, 2.8, { outcome: 'tie', lesson: 'Most customers see a product once.' });
+const memory = tried(5, 'Answer from the shop’s own memory', 'Reading it back took longer than asking again.', reviews, 3.1, { outcome: 'worse', lesson: 'Asking for the product is quick. Putting the page together is what takes long.' });
+const ready = tried(6, 'Make every page in advance', 'The shop put each page together while the customer waited. Now it makes all 340 when something changes, prices included.', reviews, 2, { outcome: 'kept', begunDifferently: true, lesson: 'Making the page was most of the waiting.' });
+// Its reason is the Run's own message, not a word of the App, so it stays English in every language.
+const script = tried(7, 'Build the page with another script', 'The build stopped before the page was there.', ready, null, { outcome: 'unmeasured', reason: 'It didn’t build' });
+const code = tried(8, 'Load only this page’s code', 'It loaded the whole shop, with checkout and account.', ready, 1.8, { outcome: 'kept', lesson: 'Two thirds of the code was for other pages.' });
+const reviewsHere = tried(1, reviews.name, reviews.change!, null, 2.2, { outcome: 'kept', lesson: reviews.lesson!, readings: [around(2.6, 'before'), around(2.2, 'with'), around(2.2, 'again')] });
+
+const base = { title: 'Product page under 2 seconds', measure, before: { value: 3.4, readings: [3.3, 3.4, 3.5, 3.4, 3.6] }, maxTries: 12, reached: false, paused: false, end: null, confirmed: null } as const;
+const SCENES: Readonly<Record<string, ExperimentView>> = {
+    running: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, spending: '€2.04 of €6',
+        current: { id: 'try-6', order: 6, name: ready.name, change: ready.change, baseId: null, begunDifferently: true, stage: 'measuring', readingsDone: 2, readingsTotal: 5, readings: [around(2.8, 'before'), { label: 'with', value: 2, values: [2, 2.1] }] } },
+    ended: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, code], bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€3.61 of €6' },
+    asking: { ...base, tries: [pictures, reviews], bestId: reviews.id, asksAfterId: reviews.id, spending: '€0.84 of €6', current: null },
+    unresolved: { ...base, tries: [pictures, reviews, { ...prices, outcome: 'unresolved', reason: t('experiments.rounds.unresolvedName', { name: 'Paying with a card works' }), mustStay: [{ id: 'pay', name: 'Paying with a card works', state: 'unknown' }, ...stays().slice(1)] }], bestId: reviews.id, asksAfterId: prices.id, spending: '€1.26 of €6', current: null },
+    limit: { ...base, tries: [pictures, reviews, prices, cache, memory], bestId: reviews.id, current: null, end: 'tries', confirmed: 'held', maxTries: 5, spending: '€3.16 of €6' },
+    fell: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, value: 2.4, outcome: 'not_confirmed', lesson: 'The copy it was measured on still had the pictures from the try before.',
+        readings: [around(2, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] }], bestId: ready.id, current: null, end: 'tries', confirmed: 'did_not_hold', spending: '€3.61 of €6' },
+    first: { ...base, tries: [], bestId: null, spending: '€0.10 of €6', current: { id: 'try-1', order: 1, name: pictures.name, change: pictures.change, baseId: null, stage: 'making', readingsDone: 0, readingsTotal: 5, readings: [] } },
+    nothing: { ...base, tries: [{ ...cache, order: 1, value: 3.4, baseId: null, readings: [around(3.4, 'before'), around(3.4, 'with')] }, { ...memory, order: 2, value: 3.7, baseId: null, readings: [around(3.4, 'before'), around(3.7, 'with')] }], bestId: null, current: null, end: 'nothing_better', spending: '€0.84 of €6' },
+    compared: { ...base, title: 'Which way to load the product page', compared: true, maxTries: null, current: null, reached: true, end: 'reached', confirmed: 'held', spending: '€1.26 of €6', bestId: 'try-2', tries: [
+        { ...pictures, order: 1, id: 'try-1', baseId: null, outcome: 'worse',
+            mustStay: [...stays().slice(0, 2), { id: 'look', name: 'The page looks the same', state: 'unknown', detail: 'Two photos look a little softer than before.' }] },
+        { ...ready, order: 2, id: 'try-2', baseId: null, outcome: 'kept', value: 1.9, begunDifferently: false, readings: [around(3.4, 'before'), around(1.9, 'with'), around(1.9, 'again')] },
+        { ...cache, order: 3, id: 'try-3', baseId: null, value: 3.6, outcome: 'worse' },
+    ] },
+    kept_fell: { ...base, title: 'Product page under 2 seconds', compared: true, maxTries: null, current: null, end: 'nothing_better', confirmed: 'did_not_hold', spending: '€0.84 of €6', bestId: 'try-1', tries: [
+        { ...ready, order: 1, id: 'try-1', baseId: null, outcome: 'kept', improved: true, begunDifferently: false, readings: [around(3.4, 'before'), around(2, 'with')] },
+        { ...code, order: 2, id: 'try-2', baseId: null, value: 2.4, outcome: 'not_confirmed', readings: [around(3.4, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] },
+    ] },
+    kept_anyway: { ...base, title: 'Product page under 2 seconds', compared: true, chosen: true, maxTries: null, current: null, end: 'nothing_better', confirmed: 'did_not_hold', spending: '€0.84 of €6', bestId: 'try-2', tries: [
+        { ...ready, order: 1, id: 'try-1', baseId: null, outcome: 'kept', improved: true, begunDifferently: false, readings: [around(3.4, 'before'), around(2, 'with')] },
+        { ...code, order: 2, id: 'try-2', baseId: null, value: 2.4, outcome: 'not_confirmed', readings: [around(3.4, 'before'), around(1.8, 'with'), { label: 'again', value: 2.4, values: [2.3, 2.4, 2.4, 2.5, 2.7] }] },
+    ] },
+    chosen: { ...base, compared: true, chosen: true, maxTries: null, current: null, end: 'nothing_better', confirmed: 'held', spending: '€0.84 of €6', bestId: 'try-2', tries: [
+        { ...ready, order: 1, id: 'try-1', baseId: null, outcome: 'worse', improved: true, begunDifferently: false, readings: [around(3.4, 'before'), around(2, 'with')] },
+        { ...pictures, order: 2, id: 'try-2', baseId: null, outcome: 'kept', readings: [around(3.4, 'before'), around(3, 'with'), around(3, 'again')] },
+    ] },
+    again: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, readings: [around(2, 'before'), around(1.8, 'with'), { label: 'again', value: 1.8, values: [1.8, 1.9] }] }],
+        bestId: code.id, current: null, reached: true, confirmed: 'not_known', spending: '€3.40 of €6' },
+    unanswered: { ...base, tries: [pictures, reviews, prices, cache, memory, ready, script, { ...code, reason: t('experiments.endNotKnown'), readings: [around(2, 'before'), around(1.8, 'with')] }],
+        bestId: code.id, current: null, reached: true, end: 'reached', confirmed: 'not_known', spending: '€3.61 of €6' },
+    moved: { ...base, before: { value: 2.6, readings: [2.5, 2.6, 2.7, 2.6, 2.6] }, moved: { value: 2.6, sameAsToday: false }, tries: [reviewsHere], bestId: reviewsHere.id, spending: '€0.42 of €6',
+        current: { id: 'try-2', order: 2, name: cache.name, change: cache.change, baseId: reviewsHere.id, stage: 'making', readingsDone: 0, readingsTotal: 5, readings: [] } },
+    get moved_same() { return this.moved; },
+    get moved_start() { return { ...this.moved!, moved: { value: 2.6, sameAsToday: true } }; },
+    moved_unmeasured: { ...base, tries: [], bestId: null, current: null, end: 'failed', moved: { value: null, reason: t('workflows.problem.committedRevisionUnavailable'), sameAsToday: false } },
+    get source() { return { ...this.compared!, tries: this.compared!.tries.map((item) => ({ ...item, id: `compare-trials:${item.order}` })), bestId: 'compare-trials:2' }; },
+    measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
+};
+
+export const EXPERIMENT_SCENES = SCENES;
+
+/** What the round before kept, for the scenes on another computer. */
+const ROUND_BEFORE: Readonly<Record<string, ExperimentRoundBefore>> = { moved: { kept: { value: 1.9 } }, moved_same: { kept: { value: 2.6 } }, moved_start: { kept: null }, moved_unmeasured: { kept: { value: 1.9 } } };
+
+/** `?scene=source`: what it compares was measured by a Run this Account can't open. Asking for it brings the Home's own refusal. */
+const measured = (index: number) => ({ runId: 'cmexperimentsource0000000', invocationRecordId: `measured-${index}`, invocationAttempt: '0' });
+const SOURCE_EXPERIMENT: ExperimentRun = {
+    mode: 'compare', runId: 'this-experiment', machineId: 'this-computer', state: 'succeeded', baselineReadings: [], keptVersion: { status: 'none' },
+    attempts: [1, 2, 3].map((index) => ({
+        scope: { blockId: 'compare-trials', index }, state: 'completed', usageCoverage: 'complete',
+        readings: [{ source: { invocation: measured(index), revision: 'a'.repeat(40), environment: 'shop', runner: 'shop' },
+            reading: { kind: 'value', measure: 'load', subject: 'product page', unit: 's', period: { from: 100, to: 200 }, value: 2, coverage: 'complete' } }],
+        conditions: [{ id: 'pay', address: measured(index), result: { status: 'met', evidence: [{ kind: 'invocation', invocation: { ...measured(index), ...(index === 3 ? { runId: 'cmexperimentcheck00000000' } : {}) } }] } }],
+    })),
+};
+
+/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|source|moved|moved_same|moved_start|moved_unmeasured`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
+    const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
+    const view = React.useMemo((): ExperimentView => {
+        const name = <T extends { order: number; name: string }>(item: T): T => ({ ...item, name: props.names?.[item.order - 1] ?? item.name });
+        return { ...scene, tries: scene.tries.map(name), current: scene.current && name(scene.current), paused: props.paused === true };
+    }, [props.names, props.paused, scene]);
+    const ended = view.end !== null;
+    const [accountLifetime] = React.useState(() => props.scene === 'source' ? captureActiveServerAccountScopeLifetime() : null);
+    const [answer, setAnswer] = React.useState<ExperimentAnswer | null>(null);
+    const [words, setWords] = React.useState('');
+    return (
+        <ExperimentPage view={view} tryEvidence={accountLifetime ? { experiment: SOURCE_EXPERIMENT, accountLifetime } : undefined} steps={<View />} onOpenExperiments={() => {}} onBack={() => {}} initialOpenId={props.open}
+            messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
+            note={view.moved ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
+            question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
+            onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
+            initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}
+            {...(ended ? {} : { onPause: () => {}, onResume: () => {}, onStop: () => {} })} />
+    );
+}

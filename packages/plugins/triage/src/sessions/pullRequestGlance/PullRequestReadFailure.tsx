@@ -16,6 +16,7 @@ export function PullRequestReadFailure(props: Readonly<{
   const readError = pending === 'idle' ? error : undefined;
   const unavailable = value?.kind === 'unavailable' ? value : undefined;
   if (readError === undefined && unavailable === undefined) return null;
+  const retryable = readError === undefined ? unavailable?.failure.class === 'transient' : readError.retryable !== false;
   const codes = readError === undefined ? [unavailable?.failure.code]
     : [readError.code, ...(readError.diagnostics ?? [])];
   const requestId = readError === undefined ? unavailable?.failure.requestId : readPluginErrorRequestIdV1(readError);
@@ -31,10 +32,10 @@ export function PullRequestReadFailure(props: Readonly<{
         description: text('plugins.triage.prGlance.sessionUnavailable',
           'This session’s linked pull requests can’t be read right now. Links and watching are unchanged.'),
       } : {})}
-      {...(readError === undefined || readError.retryable === false ? {} : {
+      {...(retryable ? {
         onRetry: props.refresh,
         retryLabel: text('plugins.triage.prGlance.retry', 'Try again'),
-      })}
+      } : {})}
     />
     <PullRequestFailureDetails codes={codes} requestId={requestId} />
   </Stack>;

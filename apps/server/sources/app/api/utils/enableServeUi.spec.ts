@@ -327,6 +327,31 @@ describe('enableServeUi (mountRoot)', () => {
     });
   });
 
+  it.each([true, false])('serves the Office launcher as a dedicated document with mountRoot=%s', async mountRoot => {
+    await withTempDir('happier-ui-office-launch-csp-', async dir => {
+      await writeFile(join(dir, 'index.html'), '<html>app</html>');
+      const pathname = '/document-editor-start.html';
+      const launcher = '<html><script>window.launcher = true;</script></html>';
+      const hash = createHash('sha256').update('window.launcher = true;').digest('base64');
+      await writeFile(join(dir, pathname.slice(1)), launcher);
+      await withApp(async app => {
+        enableServeUi(app, { dir, prefix: '/ui', mountRoot, required: false });
+        const response = await app.inject({ method: 'GET', url: pathname + '?guest=1' });
+        expect(response.statusCode).toBe(200);
+        expect(response.body).toBe(launcher);
+        expect(response.headers['content-security-policy']).toBe(
+          `default-src 'none'; script-src 'sha256-${hash}'; form-action https:; frame-ancestors 'self'; base-uri 'none'`,
+        );
+        expect(response.headers['content-security-policy-report-only']).toBeUndefined();
+        if (!mountRoot) {
+          await rm(join(dir, pathname.slice(1)));
+          const missing = await app.inject({ method: 'GET', url: '/ui' + pathname });
+          expect(missing.statusCode).toBe(404);
+        }
+      });
+    });
+  });
+
   it('serves an opaque no-store deployment identity and stays silent when it is absent', async () => {
     await withTempDir('happier-ui-deployment-', async (dir) => {
       await writeFile(join(dir, 'index.html'), '<!doctype html><html><body>ok</body></html>\n', 'utf-8');
@@ -498,7 +523,7 @@ describe('enableServeUi (mountRoot)', () => {
     // routing and HTTP transport all use their real owners.
     const { exportWebPayloadToArtifactPayloadDir }: {
       exportWebPayloadToArtifactPayloadDir(options: {
-        uiDir: string; payloadDir: string; env: NodeJS.ProcessEnv;
+        uiDir: string; payloadDir: string; env: Record<string, string | undefined>;
         expoExecImpl(options: { args: string[] }): Promise<void>;
       }): Promise<string>;
     } = await import(new URL('../../../../../stack/scripts/build/build_web_artifact.mjs', import.meta.url).href);

@@ -1,3 +1,4 @@
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/plugin-sdk/scm';
 import { sameScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
 import type { ForgeCiAnnotationV1, ForgeCiArtifactV1, ForgeCiJobV1, ForgeCiRunV1, ForgeCiSelectionV1, ForgeCiStateV1, ForgeCiStepV1, ForgeCiWorkflowV1 } from '@happier-dev/triage-protocol/ci/v1';
@@ -145,10 +146,17 @@ export function mapGithubAnnotation(value: unknown, job: ForgeCiJobV1, checkRunI
   if (typeof raw.message !== 'string' || !['notice', 'warning', 'failure'].includes(String(raw.annotation_level))) throw new RangeError('Invalid annotation');
   const positive = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
   const range = positive(raw.start_line) && positive(raw.end_line) && raw.end_line >= raw.start_line;
-  return { id: `${checkRunId}:${String(raw.path ?? '')}:${String(raw.start_line ?? '')}:${String(raw.end_line ?? '')}:${raw.annotation_level}:${raw.message}`,
+  const annotation: Omit<ForgeCiAnnotationV1, 'id'> = {
     job: job.ref, checkRunId, level: raw.annotation_level === 'failure' ? 'error' : raw.annotation_level as 'notice' | 'warning',
     message: raw.message, ...(typeof raw.title === 'string' ? { title: raw.title } : {}), ...(typeof raw.path === 'string' ? { path: raw.path } : {}),
     ...(range ? { startLine: raw.start_line as number, endLine: raw.end_line as number } : {}),
     ...(range && raw.start_line === raw.end_line && positive(raw.start_column) && positive(raw.end_column) && raw.end_column >= raw.start_column ? { startColumn: raw.start_column, endColumn: raw.end_column } : {}),
     ...(typeof raw.raw_details === 'string' ? { details: raw.raw_details } : {}) };
+  // Hash the projected tuple so long annotation text never enlarges the row key. This mapper also runs in the browser.
+  const id = computeSha256HexDigest(JSON.stringify([
+    checkRunId, annotation.path, annotation.startLine, annotation.endLine,
+    annotation.startColumn, annotation.endColumn, annotation.level,
+    annotation.message, annotation.title, annotation.details,
+  ]));
+  return { id, ...annotation };
 }

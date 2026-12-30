@@ -122,9 +122,19 @@ export function parseLocalAccountSettings(input: unknown): LocalAccountSettings 
         ? input as Record<string, unknown>
         : {};
     const definitions = LOCAL_ACCOUNT_SETTING_DEFINITIONS;
+    const lastUsedAgent = parseLocalSetting(definitions.lastUsedAgent, record.lastUsedAgent);
+    let lastUsedBackendTarget = parseLocalSetting(definitions.lastUsedBackendTarget, record.lastUsedBackendTarget);
+    if (record.lastUsedBackendTarget == null && lastUsedAgent !== null) {
+        // Some released caches stored only the slug. Keep an exact configured target when
+        // Protocol maps the released built-in identity to a current Registry definition.
+        const retainedTarget = normalizeLastUsedBackendTarget({ kind: 'builtInAgent', agentId: lastUsedAgent }, true);
+        if (retainedTarget?.kind === 'agent' && retainedTarget.definitionId !== undefined) {
+            lastUsedBackendTarget = retainedTarget;
+        }
+    }
     const parsed = {
-        lastUsedAgent: parseLocalSetting(definitions.lastUsedAgent, record.lastUsedAgent),
-        lastUsedBackendTarget: parseLocalSetting(definitions.lastUsedBackendTarget, record.lastUsedBackendTarget),
+        lastUsedAgent,
+        lastUsedBackendTarget,
         serverSelectionGroups: parseLocalSetting(definitions.serverSelectionGroups, record.serverSelectionGroups),
         serverSelectionActiveTargetKind: parseLocalSetting(definitions.serverSelectionActiveTargetKind, record.serverSelectionActiveTargetKind),
         serverSelectionActiveTargetId: parseLocalSetting(definitions.serverSelectionActiveTargetId, record.serverSelectionActiveTargetId),

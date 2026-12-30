@@ -210,6 +210,7 @@ export function BrowserDetailsSurface(props: Readonly<{
      */
     onOpenNewTab?: () => void;
     onCloseTab?: () => void;
+    onFocusTab?: React.ComponentProps<typeof BrowserSurfaceHost>['onFocusTab'];
     productModels?: BrowserSurfaceProductModels;
     browserFeatureDecision?: FeatureDecision | null;
     desktopWebViewAvailability?: DesktopWebViewNativeAvailability | null;
@@ -253,8 +254,8 @@ export function BrowserDetailsSurface(props: Readonly<{
         pluginUiProjection: props.pluginUiProjection,
         nowMs: props.nowMs,
     });
-    const surfaceSessionId = readOptionalString(props.resource.browserSessionId)
-        ?? createBrowserSurfaceSessionId(['slot', props.presentationSlotId]);
+    const addressedBrowserSessionId = readOptionalString(props.resource.browserSessionId);
+    const surfaceSessionId = addressedBrowserSessionId ?? createBrowserSurfaceSessionId(['slot', props.presentationSlotId]);
     const borrowedAccountLifetime = useSessionViewerSourceAccountLifetime();
     const accountId = (props.pluginAccountLifetime ?? borrowedAccountLifetime ?? captureActiveServerAccountScopeLifetime())?.scope.accountId;
     const browserSessionId = bindBrowserSurfaceSessionIdToAccountV1(surfaceSessionId, accountId);
@@ -293,6 +294,7 @@ export function BrowserDetailsSurface(props: Readonly<{
         machineId: props.machineId,
         serverId: props.serverId,
         sessionId: props.sessionId ?? props.pluginBrowserActionSessionId,
+        browserSessionId: addressedBrowserSessionId ? browserSessionId : undefined,
         initialTarget: engineOverride === 'userBrowser' ? 'userBrowser' : 'managed',
     });
     const resolvedTargetSwitcher = props.targetSwitcher !== undefined ? props.targetSwitcher : liveTargetSwitcher;
@@ -377,6 +379,7 @@ export function BrowserDetailsSurface(props: Readonly<{
             onOpenTarget={props.onOpenTarget}
             onOpenNewTab={props.onOpenNewTab}
             onCloseTab={props.onCloseTab}
+            onFocusTab={props.onFocusTab}
             browserFeatureDecision={browserFeatureDecision}
             desktopWebViewAvailability={desktopWebViewAvailability}
             allowExternalUrlBrowsing={props.allowExternalUrlBrowsing}
@@ -441,6 +444,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     currentUrl: viewResource!.currentUrl,
                     engineOverride: viewResource!.engineOverride,
                 };
+            const { focusTab } = input.callbacks;
             const handleViewTargetChange = (viewResource || launchpadResource) && input.callbacks.replaceTab
                 ? (change: BrowserDetailsSurfaceViewTargetChange) => {
                     input.callbacks.replaceTab?.(
@@ -516,6 +520,7 @@ export function createBrowserViewDetailsSurfaceRenderer(
                     onOpenNewTab={options.onOpenNewTab}
                     // A view-closed receipt removes the Details tab through its workspace owner.
                     onCloseTab={input.callbacks.closeTab ? () => input.callbacks.closeTab?.(input.tab.key) : undefined}
+                    onFocusTab={focusTab && (() => focusTab(input.tab.key))}
                     onViewTargetChange={handleViewTargetChange}
                     onViewStateChange={handleViewStateChange}
                     targetSwitcher={options.targetSwitcher}

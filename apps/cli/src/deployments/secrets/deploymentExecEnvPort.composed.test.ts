@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse, unexpectedDockerLogInspect } from '@/daemon/local/services/launch/dockerLogBoundary.testkit';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -786,10 +787,8 @@ process.stdout.write(JSON.stringify(args.includes('--variables')
             // Only native Docker output is substituted; the original grant,
             // attachment, detached lease and native page reader stay real.
             const read = () => readNativeComposeLogsForHost({ containerIds: ['a'.repeat(64)],
-                environment: true, redactionLease, async run(_args, _signal, capture) {
-                    capture?.output?.onChunk('stdout', Buffer.from(capture.output.redaction.redact(diagnostic)));
-                    return { exitCode: 0 };
-                },
+                environment: true, redactionLease, run: unexpectedDockerLogInspect,
+                open: fakeDockerLogResponse(() => [['stdout', diagnostic]]),
             }, { kind: 'read', maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES });
             try {
                 expect(await read()).toMatchObject({ kind: 'page', page: { text: 'raw [REDACTED] PORT=3000' } });

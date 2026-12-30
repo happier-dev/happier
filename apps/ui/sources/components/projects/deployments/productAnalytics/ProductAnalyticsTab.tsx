@@ -19,7 +19,7 @@ import { telemetryCaptureFailure } from '../telemetryCaptureReads';
 import type { ProductBreakdownSegment } from './ProductBreakdownCard';
 import type { ProductEventsEndpoint } from './ProductEventsSnippet';
 import type { ProductFunnelStatus } from './ProductFunnelCard';
-import { ProductAnalyticsView } from './ProductAnalyticsView';
+import { ProductAnalyticsView, type ProductAnalyticsMenu, type ProductAnalyticsRange } from './ProductAnalyticsView';
 import { ProductDeploymentDiff } from './ProductDeploymentDiff';
 import { readProductFilterRouteParam } from './productAnalyticsModel';
 import type {
@@ -50,11 +50,12 @@ import {
   readProductMarkers,
   readProductPropertyChoices,
   type ReadProductPropertyChoices,
-  readProductReleaseNames,
+  readProductReleaseChoices,
   readProductRetention,
   saveProductFunnel,
 } from './productAnalyticsReads';
 import { useProductAnalyticsRead } from './useProductAnalyticsRead';
+import { useProductTestFields } from './useProductTestFields';
 
 async function deliverProductExportFile(fileName: string, content: string, mimeType: string): Promise<NativeCacheFileShareResult['status']> {
   if (Platform.OS === 'web') {
@@ -124,6 +125,8 @@ export function ProductAnalyticsTab(
     endpoint: ProductEventsEndpoint;
     canEditFunnel: boolean;
     onReloadEnvironment?: () => void;
+    range?: ProductAnalyticsRange;
+    menu?: ProductAnalyticsMenu;
   }>,
 ) {
   const language = usePreferredLanguage();
@@ -133,6 +136,7 @@ export function ProductAnalyticsTab(
   const [receiptFailure, setReceiptFailure] = React.useState<string | null>(null);
   const filterParam = useDestinationParamsSelector(selectProductFilters);
   const filters = React.useMemo(() => readProductFilterRouteParam(filterParam), [filterParam]);
+  const testFields = useProductTestFields(lifetime ?? null, projectSourceId ?? null, environmentId ?? null, filters, active);
   const { push, setParams } = useRouter();
   const setFilters = React.useCallback((next: readonly ProductFilter[]) => {
     setParams({ productFilters: next.length ? JSON.stringify(next) : undefined });
@@ -285,13 +289,15 @@ export function ProductAnalyticsTab(
       : { kind: 'failed', code: retentionResult.failure.code };
   }, [retentionResult, retentionSelection]);
   const onRetentionRetry = React.useCallback(() => setRetentionAttempt((value) => value + 1), []);
+  const comparesPrevious = Boolean(read?.data.kpis.some(({ id, previous }) => id === 'visitors' && previous !== null && previous > 0));
   const readBreakdown = React.useCallback((segment: ProductBreakdownSegment, signal: AbortSignal, retry?: boolean, offset?: number) =>
     read ? readProductBreakdown(reads, read.query, segment, read.visitors, signal,
-      retry || offset ? undefined : read.initialBreakdowns, offset) : null,
-  [reads, read]);
+      retry || offset ? undefined : read.initialBreakdowns, offset, comparesPrevious) : null,
+  [comparesPrevious, reads, read]);
   const releaseSelection = read?.query;
-  const readReleaseNames = React.useCallback((signal: AbortSignal) =>
-    releaseSelection ? readProductReleaseNames(reads, releaseSelection, signal) : Promise.resolve([]),
+  const readReleaseChoices = React.useMemo(() => releaseSelection
+    ? (offset: number, signal: AbortSignal) => readProductReleaseChoices(reads, releaseSelection, offset, signal)
+    : undefined,
   [reads, releaseSelection]);
   const readPropertyChoices = React.useCallback<ReadProductPropertyChoices>((key, offset, signal) =>
     releaseSelection
@@ -421,7 +427,8 @@ export function ProductAnalyticsTab(
       previous: { ...bucket.previous, conversionRate: previousConversionAt.get(bucket.at) ?? null },
     }));
   }, [read, funnel, windowMs]);
-  const liveNow = hasHostedUpdates ? hostedLive : live?.value ?? null;
+  // Nobody updates the count while its panel is closed, so a closed panel says no count.
+  const liveNow = hasHostedUpdates ? (liveOpen ? hostedLive : null) : live?.value ?? null;
   const observedUntil = offlineSince ?? (read && failure ? read.query.now : null);
   // One page object per real change: a Live now tick replaces only `live`, so the view's other inputs keep identity.
   const data = React.useMemo<ProductAnalyticsData | null>(() => read && kpis && trend
@@ -431,6 +438,7 @@ export function ProductAnalyticsTab(
   return (
     <ProductAnalyticsView
       data={data}
+      testFields={testFields}
       refreshing={presentedRefreshKey !== undefined && overviewPending}
       failure={failure}
       onRetry={props.watchFailure?.retry ?? (() => setAttempt((value) => value + 1))}
@@ -447,7 +455,7 @@ export function ProductAnalyticsTab(
       renderCommitDiff={renderCommitDiff}
       readBreakdown={active ? readBreakdown : undefined}
       readEventNames={active ? readEventNames : undefined}
-      readReleaseNames={active ? readReleaseNames : undefined}
+      readReleaseChoices={active ? readReleaseChoices : undefined}
       readPropertyChoices={active ? readPropertyChoices : undefined}
       selection={selection}
       onLiveOpenChange={liveReference || hasHostedUpdates ? setLiveOpen : undefined}
@@ -466,6 +474,8 @@ export function ProductAnalyticsTab(
       retention={retentionState}
       onRetentionRetry={onRetentionRetry}
       endpoint={props.endpoint}
+      range={props.range}
+      menu={props.menu}
     />
   );
 }

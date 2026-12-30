@@ -95,6 +95,7 @@ async function sessionOriginRunIdTx(tx: Tx, source: Readonly<{
 }
 
 type CauseGraph = Readonly<{
+    originRunAccountId: string | null;
     visitedRunIds: ReadonlySet<string>;
     triggerIdByRunId: ReadonlyMap<string, string>;
     parentByRunId: ReadonlyMap<string, string | null>;
@@ -106,6 +107,7 @@ export type PreloadedAutomationRunCauseRow = Readonly<{ id: string }>
 
 const automationRunCauseGraphSelect = {
     id: true,
+    accountId: true,
     originKind: true,
     triggerId: true,
     causeKind: true,
@@ -120,6 +122,7 @@ const automationRunCauseGraphSelect = {
 
 type CauseGraphRow = Readonly<{
     id: string;
+    accountId?: string;
     originKind: string;
     triggerId: string | null;
     causeKind: string | null;
@@ -276,6 +279,7 @@ async function fetchCauseGraphSubtreeCteTx(
             )
             SELECT
                 r.${id("id")} AS ${id("id")},
+                r.${id("accountId")} AS ${id("accountId")},
                 r.${id("originKind")} AS ${id("originKind")},
                 r.${id("triggerId")} AS ${id("triggerId")},
                 r.${id("causeKind")} AS ${id("causeKind")},
@@ -494,7 +498,10 @@ async function readAutomationRunCauseGraphTx(
         frontier = [...nextFrontier];
     }
 
-    return { visitedRunIds, triggerIdByRunId, parentByRunId, sessionLifecycleEvents };
+    const originRunAccountId = initialRunIds.length === 1
+        ? knownRowsById.get(initialRunIds[0]!)?.accountId ?? null
+        : null;
+    return { originRunAccountId, visitedRunIds, triggerIdByRunId, parentByRunId, sessionLifecycleEvents };
 }
 
 /**
@@ -506,6 +513,7 @@ export async function readAutomationRunCauseChainTx(
     tx: Tx,
     originRunIds: string | null | readonly string[],
 ): Promise<Readonly<{
+    originRunAccountId: string | null;
     triggerIds: ReadonlySet<string>;
     runIds: ReadonlySet<string>;
     sessionLifecycleEvents: ReadonlySet<AutomationSessionLifecycleEvent>;
@@ -515,9 +523,12 @@ export async function readAutomationRunCauseChainTx(
         : typeof originRunIds === "string"
             ? [originRunIds]
             : originRunIds;
-    if (roots.length === 0) return { triggerIds: new Set(), runIds: new Set(), sessionLifecycleEvents: new Set() };
+    if (roots.length === 0) {
+        return { originRunAccountId: null, triggerIds: new Set(), runIds: new Set(), sessionLifecycleEvents: new Set() };
+    }
     const graph = await readAutomationRunCauseGraphTx(tx, roots);
     return {
+        originRunAccountId: graph.originRunAccountId,
         triggerIds: new Set(graph.triggerIdByRunId.values()),
         runIds: graph.visitedRunIds,
         sessionLifecycleEvents: graph.sessionLifecycleEvents,

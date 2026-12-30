@@ -16,7 +16,8 @@ import { createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtur
 import { buildSessionSpaceMembershipMenu } from '@/components/sessions/organization/sessionSpaceMembershipMenu';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 
-import { SESSION_ATTENTION_REMINDER_MENU_ID } from './sessionAttentionReminderAction';
+import { SESSION_ATTENTION_REMINDER_MENU_ID } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
+import { buildLaterMenuItem } from '@/components/reminders/laterMenu/buildLaterMenuItem';
 import { buildSessionRowMoreMenuItems } from './buildSessionRowActionMenuItems';
 import { SESSION_ROW_ACTION_OPEN_ID, SESSION_ROW_ACTION_SELECT_ID } from './sessionRowActionMenuTypes';
 
@@ -63,6 +64,14 @@ function makeViewOnlySession(overrides?: Partial<SessionListRenderableSession>):
             deleteSession: false,
         }),
     };
+}
+
+function reminderFor(target: ReturnType<typeof createSessionActionTarget>, options: Partial<Parameters<typeof buildLaterMenuItem>[0]> = {}) {
+    const current = options.current ?? null;
+    const { canSchedule, canClear } = target.reminderAction;
+    return canSchedule || canClear && current ? buildLaterMenuItem({
+        wording: 'remind', nowMs: 1_000_000, current, presets: [], canSchedule, canClear: canClear && current !== null, ...options,
+    }) : undefined;
 }
 
 describe('buildSessionRowMoreMenuItems', () => {
@@ -115,7 +124,7 @@ describe('buildSessionRowMoreMenuItems', () => {
             isPinned: false,
         });
 
-        const items = buildSessionRowMoreMenuItems({ target, iconColor: 'test-icon-color', surface: 'botsRoster', canMoveToFolder: true });
+        const items = buildSessionRowMoreMenuItems({ target, iconColor: 'test-icon-color', surface: 'botsRoster', canMoveToFolder: true, reminderMenu: reminderFor(target) });
 
         expect(items.map((item) => item.id)).toEqual([
             SESSION_ROW_ACTION_OPEN_ID,
@@ -156,6 +165,7 @@ describe('buildSessionRowMoreMenuItems', () => {
                 { id: SESSION_ROW_ACTION_SELECT_ID, title: 'Select', icon: React.createElement('Icon') },
             ],
             canMoveToFolder: true,
+            reminderMenu: reminderFor(target),
         });
 
         expect(items.map((item) => item.id)).toEqual([
@@ -210,7 +220,7 @@ describe('buildSessionRowMoreMenuItems', () => {
             iconColor: 'test-icon-color',
             canMoveToFolder: false,
             leadingItems: [{ id: 'session.fork', title: 'Fork session' }],
-            reminderPresets: [{ rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 840 } }],
+            reminderMenu: reminderFor(target, { presets: [{ rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 840 } }] }),
         });
 
         expect(items.map((item) => item.id)).toEqual([
@@ -249,6 +259,7 @@ describe('buildSessionRowMoreMenuItems', () => {
             target,
             iconColor: 'test-icon-color',
             canMoveToFolder: false,
+            reminderMenu: reminderFor(target),
         }).map((item) => item.id);
 
         expect(ids).toContain('attention-reminder');
@@ -268,12 +279,10 @@ describe('buildSessionRowMoreMenuItems', () => {
             iconColor: 'test-icon-color',
         }).some((item) => item.id === 'attention-reminder')).toBe(false);
 
-        const reminder = buildSessionRowMoreMenuItems({
-            target,
-            iconColor: 'test-icon-color',
-            reminder: { state: 'scheduled', remindAt: 2_000_000 },
-            reminderNowMs: 1_000_000,
-        }).find((item) => item.id === 'attention-reminder');
+        const reminder = reminderFor(target, {
+            current: { state: 'scheduled', remindAt: 2_000_000 },
+            nowMs: 1_000_000,
+        });
 
         expect(reminder?.submenu?.items.map((item) => item.id)).toEqual([
             'attention-reminder:current',
@@ -288,13 +297,11 @@ describe('buildSessionRowMoreMenuItems', () => {
         });
         const nowMs = new Date(2026, 8, 8, 14, 30).getTime();
         const remindAt = new Date(2026, 8, 9, 14, 0).getTime();
-        const reminder = buildSessionRowMoreMenuItems({
-            target,
-            iconColor: 'test-icon-color',
-            reminder: { state: 'scheduled', remindAt },
-            reminderNowMs: nowMs,
-            reminderPresets: [{ rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 840 } }],
-        }).find((item) => item.id === 'attention-reminder');
+        const reminder = reminderFor(target, {
+            current: { state: 'scheduled', remindAt },
+            nowMs: nowMs,
+            presets: [{ rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 840 } }],
+        });
 
         expect(reminder?.title).toContain('·');
         expect(reminder?.submenu?.items.find((item) => item.id === 'attention-reminder:preset:relative_day:1:840')?.checked).toBe(true);
@@ -306,14 +313,35 @@ describe('buildSessionRowMoreMenuItems', () => {
             session: makeSession(), serverId: 'server_1', currentUserId: 'user_1', isConnected: true,
             attentionStandingEnabled: false,
         });
-        const reminder = buildSessionRowMoreMenuItems({
-            target,
-            iconColor: 'test-icon-color',
-            reminder: { state: 'due', remindAt: 900 },
-            reminderNowMs: 1_000,
-        }).find((item) => item.id === 'attention-reminder');
+        const reminder = reminderFor(target, {
+            current: { state: 'due', remindAt: 900 },
+            nowMs: 1_000,
+        });
 
         expect(reminder?.title).toBe('Reminder due');
+    });
+
+    it('offers the quiet wording, the common choices, and the quiet removal for Follow', () => {
+        const reminder = buildLaterMenuItem({
+            wording: 'quiet', nowMs: 1_000_000, current: { state: 'scheduled', remindAt: 4_600_000 },
+            presets: [{ rule: { kind: 'relative_day', daysAhead: 1, minuteOfDay: 840 }, label: 'Saved time' }],
+            canSchedule: true, canClear: true,
+        });
+        expect(reminder.title).toBe('Tell me if it stays quiet');
+        expect(reminder.submenu.items.map(item => item.title)).toEqual([
+            '1 hour', '3 hours', 'Until tomorrow morning', 'Until next week', 'Saved time', 'Choose date and time…', 'Don’t tell me',
+        ]);
+        expect(reminder.submenu.items[0]?.checked).toBe(true);
+    });
+
+    it('names each time of Later by its part of the day and its clock', () => {
+        const clock = (hour: number) => new Date(2026, 11, 30, hour).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        const titles = (hour: number) => buildLaterMenuItem({
+            wording: 'later', nowMs: new Date(2026, 11, 30, hour).getTime(), current: null, presets: [], canSchedule: true, canClear: false,
+        }).submenu.items.slice(0, 4).map(item => item.title);
+        expect(titles(11)).toEqual([`This afternoon at ${clock(12)}`, `This afternoon at ${clock(14)}`, `Tomorrow at ${clock(9)}`, `On Monday at ${clock(9)}`]);
+        // Three hours from late evening are tomorrow already.
+        expect(titles(22).slice(0, 2)).toEqual([`This evening at ${clock(23)}`, `Tomorrow at ${clock(1)}`]);
     });
 
     it('inserts an exact selected timestamp when no preset matches', () => {
@@ -321,9 +349,8 @@ describe('buildSessionRowMoreMenuItems', () => {
             session: makeSession(), serverId: 'server_1', currentUserId: 'user_1', isConnected: true,
             attentionStandingEnabled: true, attentionStanding: false,
         });
-        const reminder = buildSessionRowMoreMenuItems({
-            target, iconColor: 'test-icon-color', reminder: { state: 'scheduled', remindAt: 2_000_000 }, reminderNowMs: 1_000_000,
-        }).find((item) => item.id === 'attention-reminder');
+        const reminder = reminderFor(target, { current: { state: 'scheduled', remindAt: 2_000_000 }, nowMs: 1_000_000,
+        });
 
         expect(reminder?.submenu?.items[0]).toEqual(expect.objectContaining({ id: 'attention-reminder:current', checked: true }));
     });

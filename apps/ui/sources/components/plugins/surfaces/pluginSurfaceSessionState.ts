@@ -1,3 +1,5 @@
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
+import { readPendingRequestMachineReachability } from '@/sync/domains/session/pending/readPendingRequestMachineReachability';
 import {
     PluginUiDisposeHostResourceRequestV1Schema,
     PluginUiReadSessionRequestV1Schema,
@@ -131,13 +133,13 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const identity = catalog?.identity ?? (catalog?.isBuiltIn && isBundledAgentId(catalog.agentId)
         ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[catalog.agentId] : null);
     // The App's own status also says how its rows draw the word; a plugin gets the published fields only.
-    const { state: workState, bucket, tone, attentionType, word, glyph } = resolveWorkStatusTone({
-        kind: 'session',
-        facts: sessionWorkStatusFactsFromStatus(session, status),
-    });
+    const statusFacts = sessionWorkStatusFactsFromStatus(session, status);
+    const { state: workState, bucket, tone, attentionType, word, glyph } = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
     const workStatus: PluginUiSessionStateV1['workStatus'] = { state: workState, bucket, tone, attentionType, word, ...(glyph ? { glyph } : {}) };
     const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
-    const questionPending = derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests;
+    const machineReachability = readPendingRequestMachineReachability(storage.getState(), session, accountScope?.serverId, accountScope);
+    const asking = withRequestsHeldByAwayMachine(session, machineReachability === 'unreachable');
+    const questionPending = derivePendingRequestFlagsFromSession(asking).hasPendingUserActionRequests;
     const finishedRuns = accountScope
         ? readRunningExecutionRunRosterSnapshot({ serverId: accountScope.serverId, sessionId: session.id }).finishedRuns
         : undefined;
@@ -146,7 +148,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
         : terminalSocketRunIds;
     const requests = new Map<string, ProjectedPendingPermission>();
     const pendingPermissions: PluginUiSessionStateV1['pendingPermissions'][number][] = [];
-    for (const pending of listSessionPendingPermissions(session, accountScope)) {
+    for (const pending of listSessionPendingPermissions(session, accountScope, undefined, machineReachability)) {
         // Like the shared answers, an Agent's own choices are offered only to a viewer who may give them, in the App's words.
         const offered = pending.canApprove ? pending.nativeChoices : undefined;
         const labels = offered ? presentNativePermissionChoiceLabels(offered.choices) : [];
@@ -198,6 +200,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
             ...(terminalRunIds?.size ? { terminalRunIds: [...terminalRunIds] } : {}),
         } }),
         ...(explicitStop && !('status' in explicitStop) ? { hasExplicitStopHold: true } : {}),
+        ...(statusFacts.settled ? { settled: true } : {}),
         operational: awareness.operational.primary,
         workStatus,
         ...(awareness.workspace ? { workspace: awareness.workspace } : {}),
@@ -512,6 +515,7 @@ export function createPluginSurfaceSessionHandlers(input: Readonly<{
         try {
             const outcome = await answerSessionPermission({
                 requestId,
+                requestCreatedAt: parsed.data.requestCreatedAt,
                 ...(pending.turnId ? { turnId: pending.turnId } : {}),
                 ...(nativeChoice ? { nativeChoice } : {
                     ...(pending.source ? { source: pending.source } : {}),

@@ -2,6 +2,7 @@ import { printDoctorHelp } from './doctorHelp';
 
 import type { CommandContext } from '@/cli/commandRegistry';
 import { writeJsonStdout } from '@/cli/output/jsonEnvelope';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 
 
@@ -53,7 +54,7 @@ export async function handleDoctorCliCommand(context: CommandContext): Promise<v
     for (const row of processes.answer.leftBehind) console.log(`PID ${row.pid}: ${row.name}`);
     const { isInteractiveTerminal } = await import('@/terminal/prompts/promptInput');
     if (!isInteractiveTerminal()) {
-      console.log('Use an interactive terminal to review this cleanup, or invoke happier machines processes clean-up with the confirmed refs.');
+      console.log(`Use an interactive terminal to review this cleanup, or invoke ${readCliToolName()} machines processes clean-up with the confirmed refs.`);
       return;
     }
     const { promptConfirmYesNo } = await import('@/terminal/prompts/promptConfirmYesNo');

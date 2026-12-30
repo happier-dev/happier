@@ -496,10 +496,14 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         const cursor = attachedPage?.nextCursor;
         if (cursor) setAttempt(current => ({ revision: current.revision + 1, cursor, identity }));
     }, [attachedPage, identity]);
+    const retryPage = React.useCallback(() => {
+        setAttempt(current => ({ ...current, revision: current.revision + 1 }));
+    }, []);
     return { sets: currentSets, focused, attachedPage,
         healthSources: healthSnapshot?.identity === identity && lifetime?.isCurrent() ? healthSnapshot.sources : EMPTY_HEALTH_SOURCES,
         failure: unavailableAccount ? unavailableAccount.failure : state.identity === identity && status === 'failed' ? state.failure : undefined,
         pullRequestLinks: sessionContext?.identity === identity && lifetime?.isCurrent() ? sessionContext.pullRequestLinks : undefined,
-        loadMore, status: request === null ? 'ready' as const : status, retry,
+        loadMore, status: request === null ? 'ready' as const : status,
+        retry: !unavailableAccount && status === 'failed' && attempt.identity === identity && attempt.cursor ? retryPage : retry,
         retryable: unavailableAccount === undefined || unavailableAccount.retry !== undefined, acknowledge, readCurrentSets };
 }

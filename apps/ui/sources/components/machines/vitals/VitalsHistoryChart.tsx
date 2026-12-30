@@ -76,6 +76,7 @@ export const VitalsHistoryChart = React.memo(function VitalsHistoryChart(
   // A host short of room (a Wide or Medium Metric widget) draws the mean alone: one line needs no key.
   const chartMaximum = room.chartMaximum;
   const spark = room.chart === 'spark';
+  const { half } = room;
   const shownSeries = React.useMemo(
     () => chartMaximum ? props.series : props.series.filter((entry) => entry.overlay !== true),
     [chartMaximum, props.series],
@@ -98,15 +99,15 @@ export const VitalsHistoryChart = React.memo(function VitalsHistoryChart(
     points.length > 1 ? points[points.length - 2]!.t : props.timeline.end;
   // The shared chart grows its scale's room and its label rows with the text; the readings are fitted to the same plot.
   const textScale = useResolvedUiTextScale();
-  const scaleGutter = spark ? 0 : resolveVitalsScaleGutterPx(props.scaleTicks);
+  const scaleGutter = spark || half ? 0 : resolveVitalsScaleGutterPx(props.scaleTicks);
   const plotWidth = Math.max(0, width - scaleGutter * textScale);
   const stepPx =
     (plotWidth * Math.max(0, props.timeline.end - previous)) /
     Math.max(1, props.timeline.end - props.timeline.start);
-  const keyed = shownSeries.some((entry) => entry.overlay === true);
+  const keyed = !half && shownSeries.some((entry) => entry.overlay === true);
   // A spark is the bare line: the scale and the axis stay with the plot.
   const chromePx = spark ? 0 : (AXIS_ROW_PX + (keyed ? KEY_ROW_PX : 0)) * textScale;
-  const floorPx = spark ? SPARK_PLOT_PX : HAPPIER_DATA_METRICS.plotHeightPx;
+  const floorPx = spark ? SPARK_PLOT_PX : half ? HALF_PLOT_PX : HAPPIER_DATA_METRICS.plotHeightPx;
   // A filling chart takes the box its tile leaves it; the box holds no content of its own, so it never grows from what it draws.
   const plotPx = room.fill && boxHeight > 0 ? Math.max(floorPx, boxHeight - chromePx) : floorPx;
   const fresh = props.freshness === 'live';
@@ -133,7 +134,7 @@ export const VitalsHistoryChart = React.memo(function VitalsHistoryChart(
             plotInset={HAPPIER_DATA_METRICS.lineStrokePx}
             domain={props.domain}
             scaleGutter={scaleGutter}
-            {...(spark ? {} : { scaleTicks: props.scaleTicks })}
+            {...(spark || half ? {} : { scaleTicks: props.scaleTicks })}
             // The two ends also name the range in the chart's image, a spark's included.
             axisTicks={props.axis}
             showAxis={!spark}
@@ -177,6 +178,8 @@ function titleVitalsPoint(bucket: HappierSeriesBucket): string {
 
 /** A spark's plot: the bare line a Small widget keeps beneath its figure (lab `rw` M). */
 const SPARK_PLOT_PX = 32;
+/** The plot of a tile half a phone wide (lab b1 at 390). */
+const HALF_PLOT_PX = 40;
 
 /**
  * A filling chart's box takes the tile's leftover room and holds no content of its own: the ink sits over it,

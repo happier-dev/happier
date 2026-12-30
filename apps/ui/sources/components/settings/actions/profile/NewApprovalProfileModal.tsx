@@ -49,7 +49,7 @@ export function showNewApprovalProfile(props: NewApprovalProfileProps): void {
         component: NewApprovalProfileModal,
         props,
         chrome: { kind: 'card', header: 'question', title: t(props.selection ? 'approvalProfilePage.saveAsTitle' : 'approvalProfilePage.createTitle'), phonePresentation: 'sheet',
-            scrollHost: 'bounded', bodyScroll: 'auto', testID: 'approval-profile-create' },
+            scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' }, testID: 'approval-profile-create' },
         closeOnBackdrop: false,
     });
 }

@@ -15,6 +15,7 @@ vi.mock('react-native', async () => {
 
 const { View } = await import('react-native');
 const { PhoneAskSheet } = await import('./PhoneAskSheet');
+const { PhoneAskSheetFrame } = await import('./PhoneAskSheetFrame');
 const { PhoneAskSheetProvider, usePhoneAskSheetState, usePhoneAskSheet } =
   await import('./phoneAskSheetState');
 const { useAskSessionReveal } =
@@ -74,6 +75,22 @@ function FilePageAsk(
 }
 
 describe('PhoneAskSheet', () => {
+  it('reserves the full docked frame, including space for the keyboard and bottom chrome', async () => {
+    const reportDockedHeight = vi.fn();
+    const screen = await renderScreen(
+      <PhoneAskSheetFrame raised={false} docked onDockedHeightChange={reportDockedHeight}>
+        <View />
+      </PhoneAskSheetFrame>,
+    );
+    try {
+      const dock = screen.tree.findAllByProps({ testID: 'phone-office-composer' })[0]!;
+      await act(async () => dock.props.onLayout?.({ nativeEvent: { layout: { height: 236 } } }));
+      expect(reportDockedHeight).toHaveBeenLastCalledWith(236);
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('turns the one Session composer slot into the Ask sheet in place, collapses on Send, and never remounts it', async () => {
     contentNodes.clear();
     const focus = vi.fn();

@@ -78,6 +78,11 @@ export function useRelativeTime(timestamp: number): string {
     return formatRelativeTime(timestamp, useRelativeLabelClockMs(timestamp, readRelativeTimeShortRefreshAtMs));
 }
 
+/** How long something runs, read again once a minute. */
+export function useElapsedMs(startedAtMs: number): number {
+    return Math.max(0, useRelativeLabelClockMs(startedAtMs, readRelativeTimeShortRefreshAtMs) - startedAtMs);
+}
+
 /** Compact, localized age with the same deadline as the full feed label. */
 export function useCompactRelativeTime(timestamp: number): string {
     return formatRelativeTimeShort(timestamp, useRelativeLabelClockMs(timestamp, readRelativeTimeShortRefreshAtMs));

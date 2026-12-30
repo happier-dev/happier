@@ -18,14 +18,14 @@ import {
 import { publishSessionCurrentViewUpdates } from "@/app/session/metadata/publishSessionCurrentViewUpdates";
 import { publishSessionReadyProjectionUpdate } from "@/app/session/ready/publishSessionReadyProjectionUpdate";
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
-import { UsageSessionTimingV1Schema, UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageSessionWriteTimingV1Schema, UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { type Fastify } from "../../types";
 
 const dividerSchema = z.strictObject({
     localId: z.string().check(z.minLength(1)),
     content: SessionStoredMessageContentSchema,
-    usageTimingV1: z.optional(z.nullable(UsageTimingBoundsV1Schema)),
+    usageTimingV1: UsageWriteTimingBoundsV1Schema,
 });
 
 async function publishDividerWrite(
@@ -96,7 +96,7 @@ export function registerSessionAgentTransitionRoute(
             metadataCiphertext: z.string().check(z.minLength(1)),
             expectedAgentStateVersion: z.number().check(z.int(), z.minimum(0)),
             agentStateCiphertext: z.null(),
-            usageTimingV1: z.optional(UsageSessionTimingV1Schema),
+            usageTimingV1: UsageSessionWriteTimingV1Schema,
         }),
         z.strictObject({
             kind: z.literal("envelope_tuple_v1"),
@@ -311,6 +311,10 @@ export function registerSessionAgentTransitionRoute(
         },
     }, async (request, reply) => {
         const { sessionId } = request.params;
+        const signedRuntime = request.restrictedMachineSessionAdmission;
+        if (signedRuntime?.kind === "runtime-call" && signedRuntime.machineId !== request.body.publisher.machineId) {
+            return reply.code(403).send({ error: "session_publisher_authority_lost" });
+        }
         const written = await appendSessionTransitionDivider({
             actorUserId: request.userId,
             sessionId,

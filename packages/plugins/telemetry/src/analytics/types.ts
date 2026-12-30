@@ -2,6 +2,8 @@ import type { AnalyticsBreakdownDimensionV1, AnalyticsEventV1, AnalyticsFilterV1
     TELEMETRY_ANALYTICS_SCHEMAS_V1 } from '@happier-dev/database-protocol';
 import type { AnalyticsVisitMetrics } from './visits.js';
 import type { BotTrafficQuery, BotTrafficRow } from './botTraffic.js';
+import type { VersionComparisonQuery, VersionComparisonResultV1 } from './versionComparison.js';
+import type { VersionBreakdownQuery, VersionWayQuery } from './versionComparisonQuery.js';
 import type { WebVitalsQuery, WebVitalsRow } from './webVitals.js';
 
 export type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsFunnelStepV1 };
@@ -20,11 +22,23 @@ export type AnalyticsWindow = Readonly<{
     signal?: AbortSignal;
 }>;
 
+/** The cohort consists of visitors whose first observed pageview has a complete goal window. */
+export type GoalRateQuery = Pick<AnalyticsWindow, 'partition' | 'since' | 'until' | 'signal'> & Readonly<{
+    goal: AnalyticsFunnelStepV1;
+    withinMs: number;
+    readAt: number;
+}>;
+
 /** A referral read, optionally attributing tagged publications to the goal events their visitors reached. */
 export type ReferralQuery = AnalyticsWindow & Readonly<{
     attribution?: ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1['referralChannels']['input']['parse']>['attribution'];
 }>;
 export type Page = Readonly<{ limit: number; offset?: number }>;
+export type AnalyticsCatalogNamesInput = AnalyticsWindow & Page & { kind: 'names' } & Pick<
+    ReturnType<typeof TELEMETRY_ANALYTICS_SCHEMAS_V1.names.input.parse>, 'arrivalHistory' | 'pageEventObservations'
+>;
+export type AnalyticsPageEventObservation = NonNullable<AnalyticsCatalogNames['pageEventObservations']>[number];
+export type AnalyticsCatalogNames = Result<'names'>;
 
 export type AnalyticsExportInput = AnalyticsWindow & Page & { format?: 'json' | 'ndjson' };
 export type AnalyticsExportEvent = Extract<Result<'export'>, { format: 'json' }>['events'][number];
@@ -38,6 +52,7 @@ export function projectAnalyticsExport(input: AnalyticsExportInput, events: Anal
 
 export type OverviewBreakdownKind = 'device' | 'service' | 'path' | 'referrer' | 'event' | 'browser';
 
+type VersionDetailResult = Exclude<Result<'versionComparison'>, VersionComparisonResultV1>;
 export interface AnalyticsStore {
     exportEvents(input: AnalyticsExportInput): Promise<Result<'export'>>;
     deleteActor(partition: string, actorId: string): Promise<Result<'deleteActor'>>;
@@ -62,14 +77,18 @@ export interface AnalyticsStore {
         Partial<Record<OverviewBreakdownKind, Result<'breakdown'>>>
     >;
     queryRetention(input: AnalyticsWindow & { dayOffsets?: readonly number[] }): Promise<Result<'retention'>>;
-    queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number }): Promise<
+    queryVersionComparison(input: VersionComparisonQuery): Promise<VersionComparisonResultV1>;
+    queryVersionBreakdown(input: VersionBreakdownQuery): Promise<VersionDetailResult>;
+    queryVersionWay(input: VersionWayQuery): Promise<VersionDetailResult>;
+    queryGoalRate(input: GoalRateQuery): Promise<Result<'goalRate'>>;
+    queryFunnel(input: AnalyticsWindow & { steps: readonly AnalyticsFunnelStepV1[]; bucketMs?: number; rollingWindowDays?: 7 }): Promise<
         Pick<Result<'funnelRead'>, 'steps'> & {
             medianSecondsToConvert: number | null;
-            conversionBuckets?: { at: number; conversionFromStart: number }[];
+            conversionBuckets?: { at: number; conversionFromStart: number; sampleCount?: number }[];
         }
     >;
     queryLive(input: { partition: string; until: number; signal?: AbortSignal }): Promise<Result<'live'>>;
-    listCatalog(input: AnalyticsWindow & Page & { kind: 'names' }): Promise<Result<'names'>>;
+    listCatalog(input: AnalyticsCatalogNamesInput): Promise<AnalyticsCatalogNames>;
     listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<Result<'properties'>>;
     lastSampleAt(partition: string): Promise<number | null>;
     listPartitions(prefix: string): Promise<readonly string[]>;

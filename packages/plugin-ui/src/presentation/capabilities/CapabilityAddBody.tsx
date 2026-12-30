@@ -1244,9 +1244,10 @@ function AddDetail<Item>(
       >
         {narrow && secondary !== null ? (
           // A phone keeps the primary and its quieter second way in on one row (lab ssc store-detail phone: Use │ Like).
-          <View style={[styles.row, { gap: space.s8 }]} testID={`${props.testID}:detail-action-row`}>
-            <View style={styles.slot}>{primary}</View>
-            {secondary}
+          // Labels too long for one row each get their own line; neither is cut.
+          <View style={[styles.row, styles.wrap, { gap: space.s8 }]} testID={`${props.testID}:detail-action-row`}>
+            <View style={styles.primarySlot}>{primary}</View>
+            <View style={styles.secondarySlot}>{secondary}</View>
           </View>
         ) : (
           <>
@@ -1319,6 +1320,9 @@ const styles = StyleSheet.create({
   stretch: { alignSelf: 'stretch' },
   slot: { flex: 1, minWidth: 0 },
   wrap: { flexWrap: 'wrap' },
+  // On a shared row the primary takes practically all the room left; on a line of its own each fills it.
+  primarySlot: { flexGrow: 1000, flexShrink: 1, flexBasis: 'auto', maxWidth: '100%' },
+  secondarySlot: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto', maxWidth: '100%' },
   // Its own text width as the basis: beside the actions when that fits, otherwise the wrap puts it on the next line.
   noteBeside: { flexGrow: 1, flexShrink: 1, flexBasis: 'auto' },
   noteBeneath: { flexBasis: '100%' },

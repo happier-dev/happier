@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+
 import type { Message, ToolCallMessage } from "@happier-dev/session-core/messages";
 import type { MessageMeta } from "@happier-dev/session-core/messages";
 
@@ -1469,6 +1471,19 @@ describe('deriveAutoRecipientFromFocusedToolTranscript', () => {
         });
         expect(auto?.kind).toBe('execution_run');
         expect((auto as any)?.runId).toBe('run_1');
+    });
+
+    it('does not reply to a finished Run from its still-open tool card', () => {
+        const card = createToolMessage({
+            id: 'open-card', name: 'SubAgentRun', state: 'running', input: { runId: 'run_finished' },
+        });
+        const session = createSessionFixture();
+        expect(deriveAutoRecipientFromFocusedToolTranscript({
+            session: { ...session, metadata: { ...session.metadata!, flavor: 'claude' } },
+            tool: card.tool,
+            messages: [card],
+            activeExecutionRuns: [{ runId: 'run_finished', status: 'succeeded' }],
+        })).toBeNull();
     });
 
     it('returns null for focused SubAgentRun tool when execution-run control is disabled for the current session runtime', () => {

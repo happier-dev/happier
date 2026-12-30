@@ -1,7 +1,9 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import { readPressFocusReturnTarget, type FocusReturnTarget } from '@/keyboard/focusReturn';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -12,6 +14,7 @@ import type { EditorDecoration, Rect, TextEditorHandle } from '@/components/ui/c
 import { FloatingOverlay } from '@/components/ui/overlays/FloatingOverlay';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Popover } from '@/components/ui/popover';
+import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewPopover';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { resolveSessionTurnNumber } from '@/components/sessions/files/review/sessionTurnNumber';
@@ -380,6 +383,13 @@ function createOpenRunStore(): OpenRunStore {
   };
 }
 
+type BlameRowAnchor = React.RefObject<View | null>;
+type BlameRunTarget = Readonly<{
+  runId: string;
+  anchorRef?: BlameRowAnchor;
+  editorRect?: Rect | null;
+}>;
+
 const BlameCell = React.memo(function BlameCell({
   line,
   width,
@@ -389,6 +399,7 @@ const BlameCell = React.memo(function BlameCell({
   openRunStore,
   nowMs,
   onPress,
+  onHover,
   registerAnchor,
 }: Readonly<{
   line: BlameLine | null;
@@ -398,11 +409,17 @@ const BlameCell = React.memo(function BlameCell({
   recency: number;
   openRunStore: OpenRunStore;
   nowMs: number;
-  onPress: (run: FileBlameRun) => void;
-  registerAnchor: (runId: string, node: View | null) => void;
+  onPress: (target: BlameRunTarget, event?: unknown) => void;
+  onHover: ((target: BlameRunTarget, hovered: boolean) => void) | undefined;
+  registerAnchor: (runId: string, anchor: BlameRowAnchor | null) => void;
 }>) {
   const { theme } = useUnistyles();
   const runId = line?.run.id ?? null;
+  const anchorRef = React.useRef<View>(null);
+  const registerStartAnchor = React.useCallback((node: View | null) => {
+    anchorRef.current = node;
+    if (runId !== null) registerAnchor(runId, node ? anchorRef : null);
+  }, [registerAnchor, runId]);
   const active = React.useSyncExternalStore(
     openRunStore.subscribe,
     () => runId !== null && openRunStore.get() === runId,
@@ -411,10 +428,12 @@ const BlameCell = React.memo(function BlameCell({
   const frame = { width, flex: 1, flexDirection: 'row' as const };
   if (!line) return <View style={frame} />;
   const { run, start } = line;
+  const rowAnchor = start || onHover ? anchorRef : undefined;
   const age = start && !compact ? runAge(run, nowMs) : null;
   return (
     <View
-      ref={start ? (node) => registerAnchor(run.id, node) : undefined}
+      ref={start ? registerStartAnchor : rowAnchor}
+      collapsable={onHover ? false : undefined}
       style={[
         frame,
         start && line.index > 0
@@ -423,8 +442,11 @@ const BlameCell = React.memo(function BlameCell({
       ]}
     >
       <HappierPressable
-        onPress={() => onPress(run)}
+        onPress={(event) => onPress({ runId: run.id, anchorRef: rowAnchor }, event)}
+        onHoverChange={onHover ? (hovered) => onHover({ runId: run.id, anchorRef }, hovered) : undefined}
         accessibilityRole="button"
+        hasPopup="dialog"
+        expanded={active}
         tabIndex={start ? 0 : -1}
         accessibilityLabel={`${run.label}, ${lineRangeLabel(run)}`}
         testID={start ? `blame-run:${run.startLine}` : undefined}
@@ -567,19 +589,48 @@ export function useFileBlameRegion(
     refreshContent: input.refreshContent,
   });
   const [nowMs] = React.useState(() => Date.now());
-  const [openRunId, setOpenRunId] = React.useState<string | null>(null);
+  const active = input.enabled && input.readBlame && blame.runs.length > 0;
+  const canHover = Platform.OS === 'web' && !input.compact;
+  const {
+    mode,
+    target,
+    open: openOnPurpose,
+    close,
+    triggerHoverProps,
+    panelHoverProps,
+    popoverLayer,
+  } = useHoverPreviewPopover<BlameRunTarget>({ enabled: canHover && active && input.active !== false });
+  const openRunId = target?.runId ?? null;
+  const focusReturnRef = React.useRef<FocusReturnTarget>(null);
+  const [anchors] = React.useState(() => new Map<string, BlameRowAnchor>());
+  const openRun = useEventCallback((next: BlameRunTarget, event?: unknown) => {
+    if (mode === 'open' && openRunId === next.runId) {
+      close();
+      return;
+    }
+    focusReturnRef.current = event ? readPressFocusReturnTarget(event) : null;
+    openOnPurpose({ ...next, anchorRef: next.anchorRef ?? anchors.get(next.runId) });
+  });
+  const hoverRun = useEventCallback((next: BlameRunTarget, hovered: boolean) => {
+    if (mode === 'open') return;
+    const handlers = triggerHoverProps(next);
+    if (hovered) {
+      focusReturnRef.current = null;
+      handlers?.onPointerEnter();
+    } else {
+      handlers?.onPointerLeave();
+    }
+  });
   const [openRunStore] = React.useState(createOpenRunStore);
   React.useLayoutEffect(() => {
     openRunStore.set(openRunId);
   }, [openRunId, openRunStore]);
-  const [anchors] = React.useState(() => ({ current: new Map<string, View>() }));
-  const anchorRef = React.useRef<View | null>(null);
   const registerAnchor = React.useCallback(
-    (runId: string, node: View | null) => {
-      if (node) anchors.current.set(runId, node);
-      else anchors.current.delete(runId);
+    (runId: string, anchor: BlameRowAnchor | null) => {
+      if (anchor) anchors.set(runId, anchor);
+      else anchors.delete(runId);
     },
-    [],
+    [anchors],
   );
   const ages = React.useMemo(
     () =>
@@ -611,14 +662,6 @@ export function useFileBlameRegion(
       ),
     );
   }, [blame.runs, input.compact, nowMs, theme.space.s6, theme.space.s8]);
-  // In Edit the run has no cell to hang from; the card opens at the run's first line in the editor.
-  const [editorAnchor, setEditorAnchor] = React.useState<Rect | null>(null);
-  const openRun = React.useCallback((run: FileBlameRun, lineRect: Rect | null = null) => {
-    anchorRef.current = anchors.current.get(run.id) ?? null;
-    setEditorAnchor(lineRect);
-    setOpenRunId((current) => (current === run.id ? null : run.id));
-  }, []);
-  const active = input.enabled && input.readBlame && blame.runs.length > 0;
   const editorDecorations = React.useMemo<readonly EditorDecoration[]>(() => active ? blame.runs.map((run) => ({
     layer: 'blame', id: `blame:${run.id}`, startLine: run.startLine, lineCount: run.lineCount, runId: run.id,
     tone: recencyOpacity(run, ages) >= RECENT_RUN_OPACITY ? 'recent' : 'older',
@@ -634,7 +677,8 @@ export function useFileBlameRegion(
     return input.editor.onDecorationPress((layer, decoration) => {
       if (layer !== 'blame' || !('runId' in decoration)) return;
       const run = blame.runs.find((entry) => entry.id === decoration.runId);
-      if (run) openRun(run, input.editor?.getLineRect?.(run.startLine) ?? null);
+      // Edit uses the editor's range marker in place of a rendered blame row.
+      if (run) openRun({ runId: run.id, editorRect: input.editor?.getLineRect?.(run.startLine) });
     });
   }, [active, input.editor, blame.runs, openRun]);
   const renderLeadingLane = React.useMemo(
@@ -652,6 +696,7 @@ export function useFileBlameRegion(
                 recency={entry ? recencyOpacity(entry.run, ages) : 0}
                 openRunStore={openRunStore}
                 onPress={openRun}
+                onHover={canHover ? hoverRun : undefined}
                 registerAnchor={registerAnchor}
               />
             );
@@ -661,6 +706,8 @@ export function useFileBlameRegion(
       active,
       agentId,
       ages,
+      canHover,
+      hoverRun,
       input.compact,
       blame.runs,
       nowMs,
@@ -675,21 +722,25 @@ export function useFileBlameRegion(
     ? blame.runs.findIndex((run) => run.id === openRunId)
     : -1;
   const open = openIndex >= 0 ? blame.runs[openIndex]! : null;
-  const close = React.useCallback(() => setOpenRunId(null), []);
-  // A run open from Edit hangs from its line there; stepping keeps that line's place.
-  const editorRect = editorAnchor && input.editor ? editorAnchor : null;
+  const editorRect = input.editor ? target?.editorRect : null;
   const step = (delta: number) => {
     const next = blame.runs[openIndex + delta];
     if (next) {
-      anchorRef.current = anchors.current.get(next.id) ?? anchorRef.current;
-      if (editorRect) setEditorAnchor(input.editor?.getLineRect?.(next.startLine) ?? editorRect);
-      setOpenRunId(next.id);
+      openOnPurpose({
+        runId: next.id,
+        anchorRef: anchors.get(next.id) ?? target?.anchorRef,
+        editorRect: editorRect ? input.editor?.getLineRect?.(next.startLine) ?? editorRect : null,
+      });
     }
   };
   const card = open ? (
     <Popover
       open
-      anchorRef={anchorRef}
+      anchorRef={target?.anchorRef}
+      focusReturnRef={focusReturnRef}
+      autoFocusOnOpen={mode === 'open' && focusReturnRef.current !== null}
+      dismissWhenAnchorHidden={mode === 'preview'}
+      layer={popoverLayer}
       anchor={editorRect ? { kind: 'rect', rect: { left: editorRect.x, top: editorRect.y, width: Math.max(1, editorRect.width), height: Math.max(1, editorRect.height) }, coordinateSpace: 'window' } : undefined}
       onRequestClose={close}
       placement="bottom"
@@ -704,8 +755,8 @@ export function useFileBlameRegion(
         sizeToContent: true,
       }}
     >
-      {({ maxHeight, presentation }) => (
-        <FloatingOverlay maxHeight={maxHeight}>
+      {({ maxHeight, presentation }) => {
+        const panel = <FloatingOverlay maxHeight={maxHeight}>
           <BlameCard
             run={open}
             inSession={input.sessionAddress !== null}
@@ -765,11 +816,13 @@ export function useFileBlameRegion(
               />
             </View>
           ) : null}
-        </FloatingOverlay>
-      )}
+        </FloatingOverlay>;
+        return canHover ? <View {...(mode === 'preview' ? panelHoverProps : null)}>{panel}</View> : panel;
+      }}
     </Popover>
   ) : null;
   const sessionRuns = blame.runs.filter((run) => run.kind === 'session');
+  const turnCount = new Set(sessionRuns.map((run) => run.turn.turnId)).size;
   const note: FileBlameRegion['note'] =
     !input.enabled || !input.readBlame
       ? null
@@ -778,10 +831,12 @@ export function useFileBlameRegion(
             tone: 'info',
             text:
               sessionRuns.length === blame.runs.length && sessionRuns[0]
-                ? t('files.blame.newFileByTurn', {
-                    agent: sessionRuns[0].turn.agentLabel,
-                    turn: sessionRuns[0].turn.label,
-                  })
+                ? turnCount > 1
+                  ? t('files.blame.newFileByTurns', { agent: sessionRuns[0].turn.agentLabel, count: turnCount })
+                  : t('files.blame.newFileByTurn', {
+                      agent: sessionRuns[0].turn.agentLabel,
+                      turn: sessionRuns[0].turn.label,
+                    })
                 : t('files.blame.noHistory'),
           }
         : blame.error

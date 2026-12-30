@@ -12,7 +12,7 @@ import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountS
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { t } from '@/text';
 import { schedulePushTokenReconciliation } from '@/sync/engine/account/syncAccount';
-import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { supportsDesktopNotificationPermission } from '@/activity/notifications/channels/tauriNotificationPlugin';
 import { readAccountAttentionDeliveryPolicy } from '@happier-dev/protocol/account/settings/accountSettings';
 import { DEFAULT_LIVE_ACTIVITY_REMOTE_UPDATE_CAPABILITY_DIAGNOSTICS, type LiveActivityRemoteUpdateCapabilityDiagnostics } from '@happier-dev/protocol/activity/live/remoteUpdateCapabilities';
 import { findBuiltinNotificationChannel } from '@happier-dev/protocol/actions/settings/prepareAccountNotificationChannelAction';
@@ -193,7 +193,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
         schedulePushTokenReconciliation();
         if (!enabled) return;
         // Enabling push here is the user's demonstrated intent, so it is the right moment to ask
-        // the OS — framed in-app first. Registration itself never prompts, so without this the
+        // the OS, with no question of our own before it. Registration itself never prompts, so without this the
         // setting could be on while the OS permission was never requested.
         await executeNotificationAction('notifications.push.permission.request', {});
     }, [updateBuiltin, executeNotificationAction]);
@@ -252,7 +252,7 @@ export const NotificationsSettingsView = React.memo(function NotificationsSettin
                     message={t('secrets.catalog.approvalPending')}
                     onOpenApproval={() => router.pushRetainingCurrent(`/inbox/approvals/${encodeURIComponent(approval.approvalId!)}?serverId=${encodeURIComponent(scope.serverId)}`)} />
             ) : null}
-            {isDesktopHost() ? (
+            {supportsDesktopNotificationPermission() ? (
                 <NotificationDesktopPermissionSection />
             ) : null}
             <NotificationPushSection

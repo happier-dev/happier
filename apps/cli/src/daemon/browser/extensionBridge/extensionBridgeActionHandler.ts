@@ -20,6 +20,7 @@ import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessi
 import { browserCommandScope, type BrowserCommandScope } from '../control/types';
 import type { BrowserDaemonFeatureGate } from '../featureGate';
 import {
+  admitExtensionAttachment,
   redactExtensionBridgeCapturePayload,
   type ExtensionBridgeControlAdapter,
 } from './extensionBridgeBrokerAdapter';
@@ -58,7 +59,7 @@ export type BrowserBridgeActionHandler = Readonly<{
 export type CreateExtensionBridgeActionHandlerInput = Readonly<{
   bridge: ExtensionCdpControlTransport;
   custodianAccountId?: string;
-  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'> & Partial<Pick<ExtensionBridgeControlAdapter, 'bindAttachedTab'>>;
+  adapter?: Pick<ExtensionBridgeControlAdapter, 'listViews'>;
   hostExecutablePath?: string;
   defaultExtensionIds?: readonly string[];
   installHost?: typeof installNativeHostManifests;
@@ -244,6 +245,7 @@ export function createExtensionBridgeActionHandler(
             ...(options.homeDir ? { homeDir: options.homeDir } : {}),
             ...(options.platform ? { platform: options.platform } : {}),
           });
+          options.bridge.notifyNativeHostChanged();
           return {
             status: 'installed',
             writtenPaths: installed.written.length > 0
@@ -266,6 +268,7 @@ export function createExtensionBridgeActionHandler(
         }
         try {
           const { removed } = await uninstallNativeHostManifests({ homeDir: options.homeDir, platform: options.platform });
+          options.bridge.notifyNativeHostChanged();
           return { status: 'removed', removedPaths: removed.map((target) => target.manifestPath) };
         } catch (error) {
           return {
@@ -286,11 +289,15 @@ export function createExtensionBridgeActionHandler(
           };
         }
         try {
-          const policy = await readSessionPolicy(scope, input.browserSessionId);
-          const policyDecision = evaluateUserBrowserExtensionPolicyV1(policy?.userBrowserExtension, 'attach');
-          if (!policyDecision.allowed) {
-            return { status: 'failed', errorCode: 'permission_denied', message: policyDecision.message };
+          let policy: AdmittedSessionBrowserPolicyV1 | null | undefined;
+          const admission = await admitExtensionAttachment(options.featureGate, async () => {
+            policy = await readSessionPolicy(scope, input.browserSessionId);
+            return policy?.userBrowserExtension;
+          });
+          if (!('policy' in admission)) {
+            return { ok: false, errorCode: admission.errorCode, error: admission.error } satisfies ActionExecuteFailure;
           }
+          if (!admission.allowed) return { status: 'failed', errorCode: 'permission_denied', message: admission.message };
           const handle = await options.bridge.attachTab({
             ...scope,
             ...(policy ? { sessionBrowserPolicy: policy } : {}),
@@ -300,26 +307,20 @@ export function createExtensionBridgeActionHandler(
             ...(input.viewId ? { viewId: input.viewId } : {}),
             ...(input.sessionLabel ? { sessionLabel: input.sessionLabel } : {}),
           });
-          options.adapter?.bindAttachedTab?.({
-            browserSessionId: input.browserSessionId,
-            ...(input.viewId ? { viewId: input.viewId } : {}),
-            targetId: handle.targetId,
-            ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
-            ...(handle.attachmentId ? { attachmentId: handle.attachmentId } : {}),
-          });
           return {
             status: 'attached',
             targetId: handle.targetId,
             ...(handle.sessionId ? { sessionId: handle.sessionId } : {}),
-            mine: false as const,
+            mine: handle.mine,
           };
         } catch (error) {
           if (error instanceof ExtensionBridgeTransportError) {
+            const bridgeCode = error.code === 'group_exit' ? 'debugger_detached' : error.code;
             const errorCode =
-              error.code === 'permission_denied' || error.code === 'user_revoked'
-                || error.code === 'debugger_detached' || error.code === 'url_scheme_blocked'
-                || error.code === 'tab_not_found'
-                ? error.code
+              bridgeCode === 'permission_denied' || bridgeCode === 'user_revoked'
+                || bridgeCode === 'debugger_detached' || bridgeCode === 'url_scheme_blocked'
+                || bridgeCode === 'tab_not_found'
+                ? bridgeCode
                 : 'adapter_unavailable';
             return {
               status: 'failed',

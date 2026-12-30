@@ -436,10 +436,12 @@ function harness(options: Readonly<{
     loadSnapshot,
     updateProviderSettings,
     collectDnsEvidence,
-    collectDnsEvidenceForConnections: async ({ connectionIds, ...request }) => new Map(
-      await Promise.all(connectionIds.map(async connectionId => [
-        connectionId, await collectDnsEvidence({ ...request, connectionId }),
-      ] as const)),
+    collectDnsEvidenceForConnections: async ({ connectionIds, onConnectionResolved, ...request }) => new Map(
+      await Promise.all(connectionIds.map(async connectionId => {
+        const evidence = await collectDnsEvidence({ ...request, connectionId });
+        onConnectionResolved(connectionId, { evidence });
+        return [connectionId, evidence] as const;
+      })),
     ),
     resolveConnection: request => resolveProviderConnectionForMachine({
       ...request,
@@ -2155,17 +2157,54 @@ describe('provider connection service', () => {
     expect(result.status === 'success' ? result.discoveryCandidates : []).toHaveLength(257);
   });
 
-  it('connects an IPv6 listener using the declared paths for Ollama endpoints', async () => {
+  it('connects an IPv6 listener while unrelated installation advice is pending', async () => {
     const { OLLAMA_PROVIDER_CONTRIBUTION } = await import('@happier-dev/plugins-ollama');
     const machineId = 'machine-a';
     const pluginId = 'happier.provider.ollama';
     const ollamaKey = `${pluginId}/ollama`;
-    const h = harness({ dnsEvidence: new Map([
-      ['http://127.0.0.1:11434/', ['127.0.0.1']],
-      ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
-      ['http://[::1]:11434/', ['::1']],
-      ['http://[::1]:11434/v1', ['::1']],
-    ]) });
+    const lookupStarted = Promise.withResolvers<void>();
+    const releaseLookup = Promise.withResolvers<void>();
+    const connectReadInstallation = Promise.withResolvers<'Connect waited for unrelated installation advice'>();
+    const describeController = new AbortController();
+    let holdInstallation = false;
+    const reader = createProviderLocalInstallationReader({
+      resolveSystemTool: async () => {
+        if (holdInstallation) {
+          lookupStarted.resolve();
+          await releaseLookup.promise;
+        }
+        return { ok: true, command: 'local-server', args: [], source: 'system' };
+      },
+      runSystemTool: vi.fn(),
+    });
+    const h = harness({
+      localInstallations: (request) => {
+        if (holdInstallation && request.signal !== describeController.signal) {
+          connectReadInstallation.resolve('Connect waited for unrelated installation advice');
+        }
+        return reader.read(request);
+      },
+      dnsEvidence: new Map([
+        ['http://127.0.0.1:11434/', ['127.0.0.1']],
+        ['http://127.0.0.1:11434/v1', ['127.0.0.1']],
+        ['http://[::1]:11434/', ['::1']],
+        ['http://[::1]:11434/v1', ['::1']],
+      ]),
+    });
+    const unrelated = localContribution();
+    const discovery = unrelated.definition.discovery;
+    if (!discovery) throw new Error('Expected local discovery');
+    h.providersByContributionKey.set(contributionKey, {
+      ...unrelated,
+      definition: ProviderContributionV1Schema.parse({
+        ...unrelated.definition,
+        discovery: {
+          ...discovery,
+          listener: { ...discovery.listener, defaultPorts: [1234] },
+          installedCheck: { lookupNames: ['local-server'] },
+        },
+      }),
+    });
     h.providersByContributionKey.set(ollamaKey, {
       provenance: 'first_party', source: { kind: 'bundled' }, pluginId,
       identity: { pluginId, localId: 'ollama' }, definition: ProviderContributionV1Schema.parse(OLLAMA_PROVIDER_CONTRIBUTION),
@@ -2180,19 +2219,41 @@ describe('provider connection service', () => {
 
     const rpc = createProviderConnectionRpcAdapter(h.service);
     const described = await rpc.describeConnections({ machineId });
-    const candidate = described.status === 'success' ? described.discoveryCandidates[0] : undefined;
+    const candidate = described.status === 'success'
+      ? described.discoveryCandidates.find((entry) => entry.contributionKey === ollamaKey)
+      : undefined;
     if (!candidate?.candidateId) throw new Error('Expected a detected listener');
-    const result = await rpc.mutateConnection({
-      action: 'enableDetected', machineId, candidateId: candidate.candidateId,
-      displayName: null, savedSecretId: null,
+
+    holdInstallation = true;
+    const pendingDescription = rpc.describeConnections({ machineId }, describeController.signal);
+    let connecting: ReturnType<typeof rpc.mutateConnection> | undefined;
+    try {
+      await Promise.race([
+        lookupStarted.promise,
+        pendingDescription.then(() => { throw new Error('Describe settled before starting the installation lookup'); }),
+      ]);
+      connecting = rpc.mutateConnection({
+        action: 'enableDetected', machineId, candidateId: candidate.candidateId,
+        displayName: null, savedSecretId: null,
+      });
+      const result = await Promise.race([connecting, connectReadInstallation.promise]);
+      expect(result).toMatchObject({ status: 'success', connection: { authorized: true } });
+      const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
+      expect(settings.connections[0]?.endpointOverridesByMachineId?.[machineId]).toEqual([
+        { endpointTemplateId: 'ollama-native', baseUrl: 'http://[::1]:11434/' },
+        { endpointTemplateId: 'ollama-openai-chat', baseUrl: 'http://[::1]:11434/v1' },
+        { endpointTemplateId: 'ollama-openai-responses', baseUrl: 'http://[::1]:11434/v1' },
+      ]);
+    } finally {
+      releaseLookup.resolve();
+      await Promise.all([pendingDescription, connecting]);
+    }
+    await expect(pendingDescription).resolves.toMatchObject({
+      status: 'success',
+      discoveryCandidates: [candidate],
+      localInstallationsStatus: 'complete',
+      localInstallations: [{ contributionKey, status: 'installed_not_running' }],
     });
-    expect(result).toMatchObject({ status: 'success', connection: { authorized: true } });
-    const settings = readRetainedProviderSettingsFixture(h.getRaw()).settings;
-    expect(settings.connections[0]?.endpointOverridesByMachineId?.[machineId]).toEqual([
-      { endpointTemplateId: 'ollama-native', baseUrl: 'http://[::1]:11434/' },
-      { endpointTemplateId: 'ollama-openai-chat', baseUrl: 'http://[::1]:11434/v1' },
-      { endpointTemplateId: 'ollama-openai-responses', baseUrl: 'http://[::1]:11434/v1' },
-    ]);
   });
 
   it('atomically creates, machine-overrides, and grants a revalidated detected listener', async () => {

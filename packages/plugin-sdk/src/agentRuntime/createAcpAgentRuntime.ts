@@ -46,15 +46,28 @@ type OpenCloudSession = (
   descriptor: NonNullable<AgentSessionOpenRequest['runtimeDescriptorV1']>,
 ) => AgentSessionRuntime | Promise<AgentSessionRuntime>;
 
+/** Releases after a failure: a release that fails too is logged and never replaces that failure. */
+async function releaseAfterFailure(context: AcpConversationContext, release?: () => void | Promise<void>): Promise<void> {
+  try { await release?.(); } catch { context.services.logger.warn('Could not release what the failed conversation had prepared'); }
+}
+
 /** ACP handles are frozen and answer through live getters, so members are added without reading the others. */
-function composeLaunched<Runtime extends AcpConversationRuntime>(runtime: Runtime, launch: AgentAcpConversationLaunch): Runtime {
+function composeLaunched<Runtime extends AcpConversationRuntime>(
+  runtime: Runtime,
+  launch: AgentAcpConversationLaunch,
+  context: AcpConversationContext,
+): Runtime {
   const { overrides, dispose } = launch;
   if (!overrides && !dispose) return runtime;
   return Object.create(Object.getPrototypeOf(runtime), {
     ...Object.getOwnPropertyDescriptors(runtime),
     ...(overrides ? Object.getOwnPropertyDescriptors(overrides(runtime)) : {}),
     ...(dispose ? { dispose: { enumerable: true, async value(reason?: AgentSessionDisposeReason) {
-      try { await runtime.dispose(reason); } finally { await dispose(); }
+      try { await runtime.dispose(reason); } catch (error) {
+        await releaseAfterFailure(context, dispose);
+        throw error;
+      }
+      await dispose();
     } } } : {}),
   });
 }
@@ -73,10 +86,13 @@ export function createAcpConversationOpener(
     open: (request: Request, options: AgentAcpRuntimeOptions) => Promise<Runtime>,
   ): Promise<Runtime> {
     const launch = await prepare(request, context);
+    let opened: Runtime | undefined;
     try {
-      return composeLaunched(await open({ ...request, ...launch.request }, launch.options), launch);
+      opened = await open({ ...request, ...launch.request }, launch.options);
+      return composeLaunched(opened, launch, context);
     } catch (error) {
-      try { await launch.dispose?.(); } catch { context.services.logger.warn('Could not release what the refused start had prepared'); }
+      await releaseAfterFailure(context, () => opened?.dispose());
+      await releaseAfterFailure(context, launch.dispose);
       throw launch.projectOpenError ? launch.projectOpenError(error) : error;
     }
   }

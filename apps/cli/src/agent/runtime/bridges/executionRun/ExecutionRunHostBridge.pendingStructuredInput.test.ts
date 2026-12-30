@@ -16,7 +16,7 @@ const TEST_BACKEND_ID = `${'test'}.${'agent'}` as never;
 describe('ExecutionRunHostBridge retained structured input', () => {
     it('uses incumbent catalogs and resolvers with the exact Pending input identity', async () => {
         const runtimeLifetime = new AbortController();
-        const delivered = vi.fn(async (_runtimeId: string, _input: { text: string }) => ({ status: 'admitted' as const }));
+        const delivered = vi.fn(async (_runtimeId: string, _input: { text: string; structuredInput?: unknown }) => ({ status: 'admitted' as const }));
         const controller = {
             kind: 'backend',
             controllerOccurrenceId: 'pending-structured-occurrence-1',
@@ -86,6 +86,20 @@ describe('ExecutionRunHostBridge retained structured input', () => {
                             end: 17,
                         },
                     ],
+                    browserContext: {
+                        contexts: [{
+                            v: 1, contextId: 'screenshot', sourceViewId: 'browser', sourceAdapterKind: 'chromiumSidecar',
+                            fidelity: 'cdp', capturedAtMs: 1, navigationGeneration: 2, lifecycleState: 'available',
+                            redactionLevel: 'metadataOnly', kind: 'browserScreenshot',
+                            media: { mediaId: 'capture', mediaKind: 'image', width: 1, height: 1, sizeBytes: 68,
+                                file: { sessionId: 'session-1', storage: 'session', path: '.happier/uploads/artifacts/session-1/capture/screen.png',
+                                    sha256: '0'.repeat(64), mimeType: 'image/png' } },
+                        }],
+                        attachments: [{
+                            v: 1, attachmentId: 'browser-attachment', contextId: 'screenshot', sourceViewId: 'browser',
+                            capturedNavigationGeneration: 2, currentNavigationGeneration: 2, state: 'available',
+                        }],
+                    },
                     composerAttachments: [{
                         v: 1,
                         instanceId: 'review-comment-1',
@@ -146,6 +160,7 @@ describe('ExecutionRunHostBridge retained structured input', () => {
                             observeProviderInputSettlement: async () => true,
                             readHomeConnection: () => 1,
                             waitForHomeConnection: async () => {},
+                            runPendingInputWithAdmission: async (signal, operation) => signal.aborted ? undefined : await operation(),
                             releaseUndeliveredInput: () => {},
                             readDurableProviderInputAcceptanceV1: async () => 'unknown' as const,
                             dispose: () => undefined,
@@ -179,6 +194,9 @@ describe('ExecutionRunHostBridge retained structured input', () => {
         const prompt = delivered.mock.lastCall?.[1].text ?? '';
         expect(prompt.split('Retained standalone review evidence')).toHaveLength(2);
         expect(prompt).toContain('Current attachment context.');
+        expect(delivered.mock.lastCall?.[1].structuredInput).toMatchObject({
+            imageInputs: [expect.objectContaining({ id: 'browser-media:capture', kind: 'localImage' })],
+        });
         expect(release).not.toBeNull();
         expect(consume).not.toBeNull();
         expect(materializeCalls).toBeGreaterThan(0);

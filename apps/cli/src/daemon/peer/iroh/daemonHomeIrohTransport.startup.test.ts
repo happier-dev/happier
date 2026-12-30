@@ -326,7 +326,7 @@ describe('daemon saved sign-in route', () => {
     }
   });
 
-  it.each(['different Home', 'missing', 'expired', 'rejected'] as const)(
+  it.each(['different Home', 'offline'] as const)(
     'uses Iroh when bare startup finds the announced route down and the saved route fails with %s',
     async failure => {
       const address = failure === 'different Home' ? saved : 'https://saved.example.test';
@@ -335,7 +335,7 @@ describe('daemon saved sign-in route', () => {
         if (String(url) === announced + '/v1/features') return new Response('', { status: 503 });
         if (String(url) === address + '/v1/features') {
           if (failure === 'different Home') return features('srv_wrong');
-          throw new HomeClientCertificateUnavailableError(failure);
+          throw new TypeError('Connection refused');
         }
         expect(String(url)).toBe(nativeOrigin + '/v1/features');
         return features();
@@ -352,9 +352,10 @@ describe('daemon saved sign-in route', () => {
       });
       try {
         expect(transport.carrier).toBe('iroh');
-        expect(fetchBoundary.mock.calls.slice(0, 2).map(([url]) => url)).toEqual([
-          announced + '/v1/features', address + '/v1/features',
-        ]);
+        const candidates = failure === 'different Home' ? [announced, address] : [address, announced];
+        expect(fetchBoundary.mock.calls.slice(0, 2).map(([url]) => url)).toEqual(
+          candidates.map(origin => origin + '/v1/features'),
+        );
         expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([nativeOrigin + '/v1/auth/ping']);
       } finally {
         await transport.release();
@@ -363,10 +364,114 @@ describe('daemon saved sign-in route', () => {
   );
 
   it.each([
-    { route: 'bare with announced HTTPS available', named: false, announcedUp: true, carrier: 'standard' },
-    { route: 'bare with announced HTTPS unavailable', named: false, announcedUp: false, carrier: 'iroh' },
-    { route: 'explicitly named', named: true, announcedUp: true, carrier: null },
-  ] as const)('handles a missing saved certificate at startup ($route)', async ({ named, announcedUp, carrier }) => {
+    ['expired', new HomeClientCertificateUnavailableError('expired')],
+    ['key mismatch', new HomeClientCertificateUnavailableError('key_mismatch')],
+    ['rejected', new HomeClientCertificateUnavailableError('rejected')],
+  ] as const)('reports a protected saved gateway failure at bare startup (%s) and retries there', async (_label, refusal) => {
+    const address = 'https://saved.example.test';
+    await signInAt(address, true);
+    const observeUnavailable = vi.fn();
+    const fetchBoundary = vi.fn<typeof fetch>(async url => {
+      if (String(url) === address + '/v1/features' && !observeUnavailable.mock.calls.length) throw refusal;
+      return features();
+    });
+    vi.stubGlobal('fetch', fetchBoundary);
+    axiosGet.mockResolvedValue({ status: 200 });
+    const ensureHomeTunnel = vi.fn(async () => ({
+      runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+      homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+      isConnectionActive: async () => true, release: async () => {},
+    }));
+    const transport = await prepareDaemonHomeIrohTransport({
+      token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+      runtime: { ensureHomeTunnel }, observeUnavailable,
+    });
+    try {
+      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+        failure: expect.objectContaining({ code: refusal.code, reason: refusal.reason }),
+      }));
+      expect(transport.carrier).toBe('standard');
+      expect(fetchBoundary.mock.calls.map(([url]) => url)).toEqual([
+        address + '/v1/features', address + '/v1/features',
+      ]);
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([address + '/v1/auth/ping']);
+    } finally {
+      await transport.release();
+    }
+  });
+
+  it.each([400, 401, 403, 'different Home'] as const)(
+    'stays at the configured saved HTTPS address on bare startup refusal (%s)',
+    async reply => {
+      const fixture = await createEphemeralTlsServerFixture();
+      onTestFinished(fixture.cleanup);
+      const originalCAs = getCACertificates('default');
+      const [key, cert, ca] = await Promise.all([
+        readFile(fixture.privateKeyPath),
+        readFile(fixture.leafCertificatePath),
+        readFile(fixture.caCertificatePath, 'utf8'),
+      ]);
+      setDefaultCACertificates([...originalCAs, ca]);
+      onTestFinished(() => setDefaultCACertificates(originalCAs));
+      const savedRequests: string[] = [];
+      const listener = createHttpsServer({ key, cert }, (request, response) => {
+        savedRequests.push(request.url ?? '');
+        if (typeof reply === 'number') {
+          response.writeHead(reply, { 'content-type': 'text/plain' }).end('Gateway refusal');
+        } else {
+          response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+            features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_wrong' } },
+          }));
+        }
+      });
+      await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+      onTestFinished(() => new Promise<void>((resolve, reject) => {
+        listener.close(error => error ? reject(error) : resolve());
+        listener.closeAllConnections();
+      }));
+      const bound = listener.address();
+      if (!bound || typeof bound === 'string') throw new Error('Expected the saved HTTPS listener');
+      const address = `https://127.0.0.1:${bound.port}`;
+      await signInAt(address, true, {
+        origin: address, certificatePath: fixture.leafCertificatePath, keyPath: fixture.privateKeyPath,
+      });
+      const fetchBoundary = vi.fn<typeof fetch>(async url => String(url) === announced + '/v1/features'
+        ? new Response('', { status: 503 }) : features());
+      vi.stubGlobal('fetch', fetchBoundary);
+      axiosGet.mockResolvedValue({ status: 200 });
+      const ensureHomeTunnel = vi.fn(async () => ({
+        runtimeOrigin: nativeOrigin, observedPath: 'direct' as const,
+        homeServerIdentityId: 'srv_expected', endpointId: 'a'.repeat(64), status: 'ready' as const,
+        isConnectionActive: async () => true, release: async () => {},
+      }));
+      const cancellation = new AbortController();
+      const observeUnavailable = vi.fn<NonNullable<Parameters<typeof prepareDaemonHomeIrohTransport>[0]['observeUnavailable']>>((readiness) => {
+        if (readiness.status === 'server_unreachable' && readiness.failure?.code === 'home_readiness_refused') cancellation.abort();
+      });
+      const startup = prepareDaemonHomeIrohTransport({
+        token, applicationCarrierEligibility: 'automatic', profile: await resolveCurrentDaemonHomeProfile(),
+        runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
+      });
+      void startup.then(transport => { onTestFinished(transport.release); }, () => {});
+      if (typeof reply === 'number') {
+        await expect(startup).rejects.toThrow('Home transport is released');
+        expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+          failure: expect.objectContaining({ code: 'home_readiness_refused', status: reply, retryable: true }),
+        }));
+      } else {
+        await expect(startup).rejects.toMatchObject({
+          probe: { status: 'auth_failed', reasonCode: 'home_identity_mismatch' },
+        });
+      }
+      expect(savedRequests).toEqual(['/v1/features']);
+      expect(fetchBoundary).not.toHaveBeenCalled();
+      expect(ensureHomeTunnel).not.toHaveBeenCalled();
+      expect(axiosGet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([false, true])('stays at a saved HTTPS address with missing files on startup (explicit: %s)', async named => {
     const address = 'https://saved.example.test';
     await signInAt(address, true, {
       origin: address, certificatePath: join(homeDir, 'missing.crt'), keyPath: join(homeDir, 'missing.key'),
@@ -375,10 +480,7 @@ describe('daemon saved sign-in route', () => {
       await applyEphemeralServerSelectionFromPrefixArgs(['--server-url', address, 'daemon', 'start-sync']);
     }
 
-    const fetchBoundary = vi.fn<typeof fetch>(async url => {
-      if (String(url) === announced + '/v1/features' && !announcedUp) return new Response('', { status: 503 });
-      return features();
-    });
+    const fetchBoundary = vi.fn<typeof fetch>(async () => features());
     vi.stubGlobal('fetch', fetchBoundary);
     axiosGet.mockResolvedValue({ status: 200 });
     const ensureHomeTunnel = vi.fn(async () => ({
@@ -393,30 +495,13 @@ describe('daemon saved sign-in route', () => {
       runtime: { ensureHomeTunnel }, signal: cancellation.signal, observeUnavailable,
     });
 
-    if (named) {
-      await expect(starting).rejects.toThrow('Home transport is released');
-      expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
-        failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
-      }));
-      expect(fetchBoundary).not.toHaveBeenCalled();
-      expect(ensureHomeTunnel).not.toHaveBeenCalled();
-      expect(axiosGet).not.toHaveBeenCalled();
-      return;
-    }
-
-    const transport = await starting;
-    try {
-      expect(transport.carrier).toBe(carrier);
-      expect(observeUnavailable).not.toHaveBeenCalled();
-      expect(fetchBoundary.mock.calls[0]?.[0]).toBe(announced + '/v1/features');
-      if (announcedUp) expect(ensureHomeTunnel).not.toHaveBeenCalled();
-      else expect(ensureHomeTunnel).toHaveBeenCalledOnce();
-      expect(axiosGet.mock.calls.map(([url]) => url)).toEqual([
-        (announcedUp ? announced : nativeOrigin) + '/v1/auth/ping',
-      ]);
-    } finally {
-      await transport.release();
-    }
+    await expect(starting.then(running => running.release())).rejects.toThrow('Home transport is released');
+    expect(observeUnavailable).toHaveBeenCalledWith(expect.objectContaining({
+      failure: { code: 'client_certificate_unavailable', reason: 'missing', retryable: true },
+    }));
+    expect(fetchBoundary.mock.calls.length).toBe(0);
+    expect(ensureHomeTunnel.mock.calls.length).toBe(0);
+    expect(axiosGet.mock.calls.length).toBe(0);
   });
 
   it('waits for named HTTPS certificate files at startup even when the announced address and peer are available', async () => {
@@ -795,7 +880,7 @@ describe('daemon Home startup verification', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     axiosGet.mockResolvedValue({ status: 200 });
-    const warnings = vi.spyOn(logger, 'warn');
+    const warnings = vi.spyOn(logger, 'warnLocalFile');
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('Unexpected daemon exit'); });
     let dials = 0;
     const ok = (result: unknown) => JSON.stringify({ ok: true, result });
@@ -963,6 +1048,53 @@ describe('daemon Home startup verification', () => {
     expect(axiosGet).not.toHaveBeenCalled();
     expect(publish).not.toHaveBeenCalled();
   });
+
+  it.each([2_000, 5_000, 9_000])(
+    'settles startup with the accepted sign-in after two Home reads at %i ms each',
+    async delayMs => {
+      vi.useFakeTimers();
+      const exactProfile = { ...profile, homeConnectionDescriptorAuthority: 'exact' as const };
+      const answer = async <T>(value: T): Promise<T> => {
+        await new Promise<void>(resolve => setTimeout(resolve, delayMs));
+        return value;
+      };
+      vi.stubGlobal('fetch', vi.fn(async () => await answer(features())));
+      axiosGet.mockImplementation(async () => await answer({ status: 200 }));
+
+      const started = Date.now();
+      const preparation = prepareDaemonHomeIrohTransport({
+        runtime: null, profile: exactProfile, token: 'home-token',
+        readProfile: async () => exactProfile, publishRuntimeOrigin: () => () => undefined,
+      });
+      await vi.advanceTimersByTimeAsync(delayMs * 2);
+      const transport = await preparation;
+      try {
+        let startupElapsedMs: number | undefined;
+        const startup = transport.verifyAuthenticated('home-token', { reuseStartupVerification: true })
+          .then(result => {
+            startupElapsedMs = Date.now() - started;
+            return result;
+          });
+        await vi.advanceTimersByTimeAsync(delayMs * 2);
+        await expect(startup).resolves.toEqual({ status: 'ready' });
+        expect(startupElapsedMs).toBe(delayMs * 2);
+
+        let renewedElapsedMs: number | undefined;
+        const beforeRenewedVerification = Date.now();
+        const renewed = transport.verifyAuthenticated('renewed-token', { reuseStartupVerification: true })
+          .then(result => {
+            renewedElapsedMs = Date.now() - beforeRenewedVerification;
+            return result;
+          });
+        await vi.advanceTimersByTimeAsync(delayMs * 2);
+        await expect(renewed).resolves.toEqual({ status: 'ready' });
+        expect(renewedElapsedMs).toBe(delayMs * 2);
+        expect(axiosGet.mock.lastCall?.[1].headers.Authorization).toBe('Bearer renewed-token');
+      } finally {
+        await transport.release();
+      }
+    },
+  );
 
   it('retries transient authenticated verification after preparing a pre-auth transport', async () => {
     vi.useFakeTimers();

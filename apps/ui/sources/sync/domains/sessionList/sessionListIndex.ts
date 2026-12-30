@@ -17,6 +17,25 @@ import { areSessionListRowParentContextsEqual, type SessionListRowParentContextF
 import { buildSessionListIndexEntityId, buildSessionListIndexNodeId, type SessionListOccurrenceRole } from './sessionListIndexIdentity';
 export { buildSessionListIndexEntityId, buildSessionListIndexNodeId, isSessionListShortcutOccurrence, type SessionListOccurrenceRole } from './sessionListIndexIdentity';
 
+type SessionListReportBranch = Readonly<{
+    /**
+     * Level under a lead in the same list group (the `manager` tree, ORC §3.8): 1 for a direct
+     * report drawn under its lead. Absent for a row drawn at its own level.
+     */
+    reportsDepth?: number;
+    /** The admitted parent occurrence that owns this row's placement. */
+    reportsParentNodeId?: string;
+    /** First / last report of its lead in this list: the ends of the lead's guide line (a lone report is both). */
+    reportsFirst?: true;
+    reportsLast?: true;
+    /** Presentation default from the admitted parent identity; local disclosure wins. */
+    reportsDefaultCollapsed?: true;
+    /** The row leads reports nested under it in this list, so it carries their disclosure. */
+    reportsParent?: true;
+    /** Its nested reports are folded away (local choice, else the presentation default). */
+    reportsCollapsed?: true;
+}>;
+
 export type SessionListIndexItem =
     | Readonly<{
         type: 'header';
@@ -56,7 +75,7 @@ export type SessionListIndexItem =
             }
         >;
     }>
-    | Readonly<{
+    | (Readonly<{
         type: 'session';
         sessionId: string;
         projectKey?: QualifiedProjectKeyV1;
@@ -84,24 +103,8 @@ export type SessionListIndexItem =
         serverName?: string;
         folderId?: string | null;
         folderDepth?: number;
-        /**
-         * Level under a lead in the same list group (the `manager` tree, ORC §3.8): 1 for a direct
-         * report drawn under its lead. Absent for a row drawn at its own level.
-         */
-        reportsDepth?: number;
-        /** The admitted parent occurrence that owns this row's placement. */
-        reportsParentNodeId?: string;
-        /** First / last report of its lead in this list: the ends of the lead's guide line (a lone report is both). */
-        reportsFirst?: true;
-        reportsLast?: true;
         /** Admitted facts of the visible Session lead; never the child's execution workspace. */
         reportsParentContext?: SessionListRowParentContextFacts;
-        /** Presentation default from the admitted parent identity; local disclosure wins. */
-        reportsDefaultCollapsed?: true;
-        /** The row leads reports nested under it in this list, so it carries their disclosure. */
-        reportsParent?: true;
-        /** Its nested reports are folded away (local choice, else the presentation default). */
-        reportsCollapsed?: true;
         workspace?: SessionFolderWorkspaceRefV1;
         /**
          * Host-derived provenance for a contextual session-list search row.
@@ -110,8 +113,8 @@ export type SessionListIndexItem =
          */
         contextualSearchReasons?: readonly SessionListContextualSearchReason[];
         contextualSearchSourceMachineId?: string | null;
-    }>
-    | Readonly<{
+    }> & SessionListReportBranch)
+    | (Readonly<{
         type: 'workflow_run';
         runId: string;
         serverId: string;
@@ -121,12 +124,11 @@ export type SessionListIndexItem =
         section?: 'active' | 'inactive';
         folderId?: string | null;
         folderDepth?: number;
-        reportsDepth?: number;
-        reportsParentNodeId?: string;
-        reportsFirst?: true;
-        reportsLast?: true;
+        reportsCount?: number;
+        /** Nested step Sessions with an actionable question or approval the Run has not surfaced itself. */
+        reportsNeedYou?: number;
         workspace?: SessionFolderWorkspaceRefV1;
-    }>;
+    }> & SessionListReportBranch);
 
 export type SessionListContextualSearchReason =
     | 'transcript'
@@ -205,6 +207,16 @@ function areOptionalStringArraysEqual(
     return true;
 }
 
+function areSessionListReportBranchesEqual(previous: SessionListReportBranch, next: SessionListReportBranch): boolean {
+    return (previous.reportsDepth ?? 0) === (next.reportsDepth ?? 0)
+        && previous.reportsParentNodeId === next.reportsParentNodeId
+        && (previous.reportsFirst === true) === (next.reportsFirst === true)
+        && (previous.reportsLast === true) === (next.reportsLast === true)
+        && (previous.reportsParent === true) === (next.reportsParent === true)
+        && (previous.reportsDefaultCollapsed === true) === (next.reportsDefaultCollapsed === true)
+        && (previous.reportsCollapsed === true) === (next.reportsCollapsed === true);
+}
+
 export function areSessionListIndexItemsEqual(
     previous: SessionListIndexItem | null | undefined,
     next: SessionListIndexItem | null | undefined,
@@ -219,10 +231,8 @@ export function areSessionListIndexItemsEqual(
             && previous.serverName === next.serverName && previous.groupKey === next.groupKey
             && previous.groupKind === next.groupKind && previous.section === next.section
             && previous.folderId === next.folderId && previous.folderDepth === next.folderDepth
-            && (previous.reportsDepth ?? 0) === (next.reportsDepth ?? 0)
-            && previous.reportsParentNodeId === next.reportsParentNodeId
-            && (previous.reportsFirst === true) === (next.reportsFirst === true)
-            && (previous.reportsLast === true) === (next.reportsLast === true)
+            && areSessionListReportBranchesEqual(previous, next)
+            && previous.reportsCount === next.reportsCount && previous.reportsNeedYou === next.reportsNeedYou
             && areWorkspaceRefsEqual(previous.workspace, next.workspace);
     }
 
@@ -246,13 +256,8 @@ export function areSessionListIndexItemsEqual(
             && previous.serverName === next.serverName
             && (previous.folderId ?? null) === (next.folderId ?? null)
             && (previous.folderDepth ?? null) === (next.folderDepth ?? null)
-            && (previous.reportsDepth ?? 0) === (next.reportsDepth ?? 0)
-            && previous.reportsParentNodeId === next.reportsParentNodeId
-            && (previous.reportsFirst === true) === (next.reportsFirst === true)
-            && (previous.reportsLast === true) === (next.reportsLast === true)
-            && (previous.reportsParent === true) === (next.reportsParent === true)
+            && areSessionListReportBranchesEqual(previous, next)
             && areSessionListRowParentContextsEqual(previous.reportsParentContext, next.reportsParentContext)
-            && (previous.reportsCollapsed === true) === (next.reportsCollapsed === true)
             && (previous.contextualSearchSourceMachineId ?? null) === (next.contextualSearchSourceMachineId ?? null)
             && areOptionalStringArraysEqual(previous.contextualSearchReasons, next.contextualSearchReasons)
             && previous.projectKey?.serverId === next.projectKey?.serverId

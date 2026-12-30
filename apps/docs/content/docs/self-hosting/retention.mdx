@@ -57,6 +57,9 @@ The session rule does not prune individual messages inside an otherwise-kept ses
 sidechain transcript policy can remove old subagent and other sidechain transcripts while preserving
 the session's main transcript.
 
+A helper can stay listed after its messages are cleared by the history retention policy. Its details
+show an empty conversation, which can also happen if the helper never saved messages.
+
 ## How sidechain transcript retention works
 
 Set a shorter sidechain policy when users should retain old main sessions but do not need every old
@@ -68,11 +71,12 @@ HAPPIER_SERVER_RETENTION__SESSION_SIDECHAIN_MESSAGES__DAYS=7
 ```
 
 Before each deletion, the server checks that the newest stored message is older than the cutoff. A
-sidechain with a newer message keeps all of its remaining messages. A sidechain that fits within both
-10,000 messages and the full sweep limit is deleted in one transaction. If such a sidechain exceeds
-the remaining budget, it waits for the next sweep. Sidechains larger than 10,000 messages or the full
-sweep limit are deleted oldest first in transactions of up to 10,000 messages and may take multiple
-sweeps. Main transcript messages, whose `sidechainId` is empty, are never selected by this rule.
+sidechain with a newer message keeps all of its remaining messages. If an expired sidechain fits
+within the full sweep limit, cleanup starts only when the current sweep has enough budget left to
+remove it. Otherwise, it waits untouched for a later sweep. Cleanup removes the oldest messages
+first in separate transactions of up to 10,000 messages each, or 5,000 on MySQL. A sidechain that
+exceeds the full sweep limit takes multiple sweeps. Readers can see the remaining messages between
+transactions or until cleanup resumes after a restart. This rule leaves the main transcript alone.
 
 ## How tool output retention works
 
@@ -99,9 +103,10 @@ Reviews default to `keep_forever`. To expire completed Review history, configure
 `HAPPIER_SERVER_RETENTION__REVIEWS__MODE=delete_older_than` and
 `HAPPIER_SERVER_RETENTION__REVIEWS__DAYS` policy and enable operator retention.
 
-Only Reviews with a terminal `finishedAt` older than the configured cutoff are eligible. Unfinished
-Reviews remain available. Deletion uses the Artifact lifecycle, removes the associated Review graph,
-and publishes the removal to its recipients. Expiring a linked execution run leaves the Review intact.
+The same cutoff applies to completed Reviews owned by Accounts and Teams. Preview counts Reviews
+whose latest round finished before that cutoff. Unfinished Reviews and Reviews with a reopened round
+remain available. Deletion uses the Artifact lifecycle, removes the associated Review graph, and
+publishes the removal to its readers. Expiring a linked execution run leaves the Review intact.
 
 ## Default behavior
 

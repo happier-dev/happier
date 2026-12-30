@@ -1,4 +1,6 @@
 type Agent = Readonly<{ agent: string }>;
+/** Without a known Agent the sentence stands on its own noun, never on a word in the name's place. */
+type MaybeAgent = Readonly<{ agent?: string }>;
 type Requester = Readonly<{ requester: string }>;
 type Name = Readonly<{ name: string }>;
 
@@ -22,9 +24,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'Its machine isn’t responding',
       machineMissing: 'It has no machine',
       machineChecking: 'Checking its machine',
-      agentSignIn: ({ agent }: Agent) => `${agent} needs sign-in`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} isn’t installed on its machine`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'The Agent'} needs sign-in`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'The Agent'} isn’t installed on its machine`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} can’t run on its machine`,
       agentUnknown: ({ agent }: Agent) => `${agent} hasn’t been checked yet`,
@@ -85,9 +87,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'La seva màquina no respon',
       machineMissing: 'No té cap màquina',
       machineChecking: 'S’està comprovant la seva màquina',
-      agentSignIn: ({ agent }: Agent) => `Cal iniciar la sessió a ${agent}`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} no està instal·lat a la seva màquina`,
+      agentSignIn: ({ agent }: MaybeAgent) => `Cal iniciar la sessió a ${agent ?? 'l’agent'}`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'L’agent'} no està instal·lat a la seva màquina`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} no pot funcionar a la seva màquina`,
       agentUnknown: ({ agent }: Agent) => `${agent} encara no s’ha comprovat`,
@@ -148,9 +150,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'Sein Rechner antwortet nicht',
       machineMissing: 'Es hat keinen Rechner',
       machineChecking: 'Sein Rechner wird geprüft',
-      agentSignIn: ({ agent }: Agent) => `${agent} braucht eine Anmeldung`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} ist auf seinem Rechner nicht installiert`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'Der Agent'} braucht eine Anmeldung`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'Der Agent'} ist auf seinem Rechner nicht installiert`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} läuft nicht auf seinem Rechner`,
       agentUnknown: ({ agent }: Agent) => `${agent} wurde noch nicht geprüft`,
@@ -211,9 +213,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'Su máquina no responde',
       machineMissing: 'No tiene máquina',
       machineChecking: 'Comprobando su máquina',
-      agentSignIn: ({ agent }: Agent) => `${agent} necesita iniciar sesión`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} no está instalado en su máquina`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'El agente'} necesita iniciar sesión`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'El agente'} no está instalado en su máquina`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} no puede ejecutarse en su máquina`,
       agentUnknown: ({ agent }: Agent) => `${agent} aún no se ha comprobado`,
@@ -274,9 +276,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'Sa machine ne répond pas',
       machineMissing: 'Il n’a pas de machine',
       machineChecking: 'Vérification de sa machine',
-      agentSignIn: ({ agent }: Agent) => `${agent} doit se connecter`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} n’est pas installé sur sa machine`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'L’agent'} doit se connecter`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'L’agent'} n’est pas installé sur sa machine`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} ne peut pas tourner sur sa machine`,
       agentUnknown: ({ agent }: Agent) => `${agent} n’a pas encore été vérifié`,
@@ -337,9 +339,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'La sua macchina non risponde',
       machineMissing: 'Non ha una macchina',
       machineChecking: 'Verifica della sua macchina',
-      agentSignIn: ({ agent }: Agent) => `${agent} richiede l’accesso`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} non è installato sulla sua macchina`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'L’agente'} richiede l’accesso`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'L’agente'} non è installato sulla sua macchina`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} non può funzionare sulla sua macchina`,
       agentUnknown: ({ agent }: Agent) =>
@@ -402,9 +404,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'マシンが応答しません',
       machineMissing: 'マシンがありません',
       machineChecking: 'マシンを確認中',
-      agentSignIn: ({ agent }: Agent) => `${agent} のサインインが必要です`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} がマシンにインストールされていません`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'エージェント'} のサインインが必要です`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'エージェント'} がマシンにインストールされていません`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} はこのマシンで実行できません`,
       agentUnknown: ({ agent }: Agent) => `${agent} はまだ確認されていません`,
@@ -465,9 +467,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'Jego maszyna nie odpowiada',
       machineMissing: 'Nie ma maszyny',
       machineChecking: 'Sprawdzanie jego maszyny',
-      agentSignIn: ({ agent }: Agent) => `${agent} wymaga zalogowania`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} nie jest zainstalowany na jego maszynie`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'Agent'} wymaga zalogowania`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'Agent'} nie jest zainstalowany na jego maszynie`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} nie działa na jego maszynie`,
       agentUnknown: ({ agent }: Agent) =>
@@ -529,9 +531,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'A máquina não responde',
       machineMissing: 'Não tem máquina',
       machineChecking: 'A verificar a máquina',
-      agentSignIn: ({ agent }: Agent) => `${agent} precisa de iniciar sessão`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} não está instalado na máquina`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'O agente'} precisa de iniciar sessão`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'O agente'} não está instalado na máquina`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} não pode ser executado na máquina`,
       agentUnknown: ({ agent }: Agent) => `${agent} ainda não foi verificado`,
@@ -592,9 +594,9 @@ export const sessionReadinessCopy = {
       machineNotResponding: 'Его машина не отвечает',
       machineMissing: 'У него нет машины',
       machineChecking: 'Проверка его машины',
-      agentSignIn: ({ agent }: Agent) => `${agent}: нужен вход`,
-      agentNotInstalled: ({ agent }: Agent) =>
-        `${agent} не установлен на его машине`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? 'Агент'}: нужен вход`,
+      agentNotInstalled: ({ agent }: MaybeAgent) =>
+        `${agent ?? 'Агент'} не установлен на его машине`,
       agentUnsupported: ({ agent }: Agent) =>
         `${agent} не может работать на его машине`,
       agentUnknown: ({ agent }: Agent) => `${agent} ещё не проверен`,
@@ -655,8 +657,8 @@ export const sessionReadinessCopy = {
       machineNotResponding: '它的机器没有响应',
       machineMissing: '它没有机器',
       machineChecking: '正在检查它的机器',
-      agentSignIn: ({ agent }: Agent) => `${agent} 需要登录`,
-      agentNotInstalled: ({ agent }: Agent) => `${agent} 未安装在它的机器上`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? '智能体'} 需要登录`,
+      agentNotInstalled: ({ agent }: MaybeAgent) => `${agent ?? '智能体'} 未安装在它的机器上`,
       agentUnsupported: ({ agent }: Agent) => `${agent} 无法在它的机器上运行`,
       agentUnknown: ({ agent }: Agent) => `${agent} 尚未检查`,
       invocation: '你不能向它提问',
@@ -716,8 +718,8 @@ export const sessionReadinessCopy = {
       machineNotResponding: '它的機器沒有回應',
       machineMissing: '它沒有機器',
       machineChecking: '正在檢查它的機器',
-      agentSignIn: ({ agent }: Agent) => `${agent} 需要登入`,
-      agentNotInstalled: ({ agent }: Agent) => `${agent} 未安裝在它的機器上`,
+      agentSignIn: ({ agent }: MaybeAgent) => `${agent ?? '代理'} 需要登入`,
+      agentNotInstalled: ({ agent }: MaybeAgent) => `${agent ?? '代理'} 未安裝在它的機器上`,
       agentUnsupported: ({ agent }: Agent) => `${agent} 無法在它的機器上執行`,
       agentUnknown: ({ agent }: Agent) => `${agent} 尚未檢查`,
       invocation: '你不能向它提問',

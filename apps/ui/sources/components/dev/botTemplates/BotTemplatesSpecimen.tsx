@@ -8,10 +8,12 @@ import { buildAccountPetCreateRequestV1 } from '@happier-dev/protocol/pets/impor
 import { resolveBuiltInPetPackage } from '@/components/pets/builtIns/builtInPetRegistry';
 import { SharedBotPetOffer } from '@/components/sessions/bots/SharedBotPetOffer';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { useSpecimenBotTemplateExecution } from './useSpecimenBotTemplateExecution';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { BotTemplateDraftCard } from '@/components/sessions/bots/templates/BotTemplateDraftCard';
 import { BotTemplateEditorBody } from '@/components/sessions/bots/templates/BotTemplateEditor';
+import { openSpecimenBotDraft } from '@/components/dev/sessions/openSpecimenBotDraft';
 import { BotTemplateRecipientBody } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
 import { BotTemplateRecipientInfo } from '@/components/sessions/bots/templates/BotTemplateRecipientInfo';
 import { BotTemplateUpdateForm } from '@/components/sessions/bots/templates/BotTemplateUpdateReview';
@@ -217,7 +219,7 @@ const REFUSALS: readonly BotTemplateOpenRefusal[] = ['not_found', 'no_access', '
 
 /** `refusal` renders the refused open (deleted, no longer shared, Plain recipient) instead of the release. */
 function PreviewFrame(props: Readonly<{ serverId: string; refusal?: BotTemplateOpenRefusal; pet?: BotTemplateContentV1['pet'] }>) {
-  const execution = useMountedActionExecution(props.serverId);
+  const execution = useSpecimenBotTemplateExecution();
   const source = React.useMemo(
     () =>
       ({
@@ -240,6 +242,7 @@ function PreviewFrame(props: Readonly<{ serverId: string; refusal?: BotTemplateO
   return (
     <BotTemplateRecipientBody
       reader={reader}
+      onMakeOwn={openSpecimenBotDraft}
       source={source}
       serverId={props.serverId}
     />

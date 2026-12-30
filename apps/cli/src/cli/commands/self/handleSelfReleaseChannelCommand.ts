@@ -59,12 +59,18 @@ async function readManagedReleaseChannelStatus(): Promise<Readonly<{
     if (!defaultShimTarget) {
       return false;
     }
-    if (!existsSync(defaultShimTarget.shimPath) || !existsSync(defaultShimTarget.binaryPath)) {
+    const { resolvedBinaryPath } = resolveInstalledFirstPartyComponentPaths({
+      componentId: 'happier-cli',
+      channel: defaultEntry.releaseChannel,
+      processEnv: process.env,
+    });
+    const binaryPath = resolvedBinaryPath ?? defaultShimTarget.binaryPath;
+    if (!existsSync(defaultShimTarget.shimPath) || !existsSync(binaryPath)) {
       return false;
     }
     return areManagedShimAndBinaryAligned({
       shimPath: defaultShimTarget.shimPath,
-      binaryPath: defaultShimTarget.binaryPath,
+      binaryPath,
       platform: process.platform,
     });
   })();

@@ -593,7 +593,7 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         );
     });
 
-    it('rejects an unsupported remote Voice target before the active direct transport', async () => {
+    it('rejects an unsupported Voice target on a second Home even when the Session ID is on the active Home', async () => {
         const session = createSession({
             metadata: {
                 machineId: 'm1',
@@ -605,11 +605,13 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         });
         const { port, enqueuePendingMessage, sendMessage } = createPort();
         Object.assign(port, {
-            isSessionTargetRemoteToActiveServer: () => true,
+            // An unscoped lookup of this Session ID resolves to the active Home.
+            isSessionTargetRemoteToActiveServer: (_id: string, home?: string) => home === 'server-2',
         });
 
         await expect(submitSessionUserMessage(port, {
             ...submitOptions(session),
+            serverId: 'server-2',
             explicitMode: 'server_pending',
             forceImmediate: true,
             hostAdmissionOrigin: 'voice',

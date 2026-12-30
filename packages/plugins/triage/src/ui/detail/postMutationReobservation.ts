@@ -1,5 +1,6 @@
 import { PluginError, type JsonValue, type PluginCancellationOptions, type PluginEphemeralSharedScope } from '@happier-dev/plugin-sdk';
 
+import { triageExactReadContentWithheldError } from '../../sourceResourceFailure.js';
 import type { CorpusQualifiedObservationV1 } from '../../corpus/fold/qualify.js';
 import {
   foldTriagePostMutationObservation,
@@ -47,12 +48,14 @@ export async function reobserveTriagePostMutationRow(
     sourceInstanceRowId?: string;
     /** The source declares a directory for this kind: the opened detail asks for it in this one read. */
     includeTaskFieldChoices?: boolean;
+    /** A link's title and state. It is not the opened entry's answer, so its caller neither shares nor publishes it. */
+    summaryOnly?: true;
     onReadFailure?: (error: unknown) => void;
     onExactRead?: (read: TriageExactEntryReadV1, observation: CorpusQualifiedObservationV1) => void;
     publishObservation?: (observation: CorpusQualifiedObservationV1, keepViewerFacts?: boolean) => TriageListRowV1 | null;
   }>,
 ): Promise<TriageListRowV1 | null> {
-  const { keepViewerFacts, includeTaskFieldChoices, onReadFailure, onExactRead, publishObservation, sharedScope, linkedRowLifetime, sourceInstanceRowId, ...cancellation } = options;
+  const { summaryOnly, keepViewerFacts, includeTaskFieldChoices, onReadFailure, onExactRead, publishObservation, sharedScope, linkedRowLifetime, sourceInstanceRowId, ...cancellation } = options;
   const signal = linkedRowLifetime ?? cancellation.signal;
   const previous = 'observations' in row ? row : null;
   const prior = previous?.observations.find(
@@ -74,6 +77,7 @@ export async function reobserveTriagePostMutationRow(
         ...(sourceInstanceRowId === undefined ? {} : { sourceInstanceRowId }),
         ...(onExactRead === undefined && linkedRowLifetime === undefined ? {} : { includeTaskFields: true, ...(includeTaskFieldChoices === true ? { includeTaskFieldChoices: true } : {}) }),
         ...(lastKnownLocator === undefined ? {} : { lastKnownLocator }),
+        ...(summaryOnly === undefined ? {} : { summaryOnly }),
       },
       options,
     ));
@@ -108,6 +112,10 @@ export async function reobserveTriagePostMutationRow(
     }
   } catch (error) {
     onReadFailure?.(error);
+    return null;
+  }
+  if (result.kind === 'present_content_withheld') {
+    onReadFailure?.(triageExactReadContentWithheldError(result.reason));
     return null;
   }
   if (result.kind !== 'observed' || result.observation.outcome.kind === 'unresolved') {

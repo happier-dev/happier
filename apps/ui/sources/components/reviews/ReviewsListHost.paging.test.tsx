@@ -131,7 +131,7 @@ describe('mounted encrypted Review candidate paging', () => {
             await reportCollectionLayout(screen, 'reviews:list');
             await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Needle in captured changes'));
             expect(requests.map(query => query.cursor ?? null)).toEqual([null, 'next', 'retiring']);
-            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50 });
+            const key = reviewListKey({ serverId, accountId: 'alice' }, { limit: 50, includeRoundEvidence: true });
             const retained = getReviewListSnapshot(key);
             expect(retained.items?.map(row => row.reviewId)).toEqual(['earlier', 'matching']);
             expect(retained.cursor).toBe('retiring');

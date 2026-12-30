@@ -144,6 +144,7 @@ export type WorkspaceRepositoryTreeBrowserViewProps = Readonly<{
     folderPage?: Readonly<{
         path: string;
         onOpenFolder: (path: string) => void;
+        width?: number | null;
         renderRowMetadata?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['renderRowMetadata'];
         renderRowSubtitle?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['renderRowSubtitle'];
         onNodesChange?: React.ComponentProps<typeof WorkspaceRepositoryTreeList>['onNodesChange'];
@@ -295,8 +296,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
 
     const folderPage = props.folderPage ?? null;
     const folderPageNavigation = React.useMemo(
-        () => (folderPage ? { onOpenFolder: folderPage.onOpenFolder } : null),
-        [folderPage?.onOpenFolder],
+        () => (folderPage ? { onOpenFolder: folderPage.onOpenFolder, width: folderPage.width } : null),
+        [folderPage?.onOpenFolder, folderPage?.width],
     );
     const showSearchBar = props.showSearchBar !== false && !folderPage;
     const webFileInputRef = React.useRef<HTMLInputElement | null>(null);
@@ -311,13 +312,14 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         if (!isSafeWorkspaceRelativePath(path)) return;
         setSearchQuery('');
         setShowChangedOnly(false);
+        if (isDirectory) setView('list');
         revealPath(path, { focus: true });
         const current = expandedPathsRef.current;
         const ancestors = computeExpandedPathsForReveal({ expandedPaths: current, fullPath: path });
         const next = isDirectory && !ancestors.includes(path) ? [...ancestors, path] : ancestors;
         if (props.onExpandedPathsChange) props.onExpandedPathsChange(next);
         else storage.getState().setWorkspaceRepositoryTreeExpandedPaths(workspaceScope, next);
-    }, [workspaceScope, props.onExpandedPathsChange, setSearchQuery, revealPath, setShowChangedOnly]);
+    }, [workspaceScope, props.onExpandedPathsChange, setSearchQuery, revealPath, setShowChangedOnly, setView]);
 
     React.useEffect(() => {
         if (props.revealRequest) handleRevealPath(props.revealRequest.path);
@@ -714,8 +716,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
     const openFolderBeside = React.useMemo(() => openGalleryFolderBeside ? (path: string, event?: unknown) => {
         openGalleryFolderBeside(path, event);
         // The folder now has the big view; the pane goes back to its list with that folder in view (lab SG2e).
-        setView('list');
         if (path) handleRevealPath(path, true);
+        else setView('list');
     } : null, [handleRevealPath, openGalleryFolderBeside, setView]);
     const openGalleryMediaBeside = galleryHost?.openMediaBeside ?? null;
     const openMediaBeside = React.useMemo(() => openGalleryMediaBeside ? (event?: unknown) => {
@@ -724,8 +726,8 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
         setView('list');
     } : null, [openGalleryMediaBeside, setView]);
     const showFolderAsList = React.useCallback((path: string) => {
-        setView('list');
         if (path) handleRevealPath(path, true);
+        else setView('list');
     }, [handleRevealPath, setView]);
     const changeChangedOnly = React.useCallback((next: boolean) => {
         if (view === 'media') setView('list');
@@ -893,6 +895,7 @@ export const WorkspaceRepositoryTreeBrowserView = React.memo((props: WorkspaceRe
                     onOpenFile={handleTreeOpenFile}
                     onOpenFilePinned={handleTreeOpenFilePinned}
                     scmSnapshot={effectiveScmSnapshot}
+                    reviewChanges={!widget && !props.folderPage && !props.onRequestClose}
                     pathMapping={pathMapping}
                     repositoryFileNavigation={repositoryFileNavigation}
                     webFileDropEnabled={transferActionsAvailable && Platform.OS === 'web'}

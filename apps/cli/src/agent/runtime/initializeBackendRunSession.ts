@@ -220,6 +220,8 @@ export async function initializeBackendRunSession(
       ...(sessionCreationOutcome ? { sessionCreationOutcome } : {}),
       ...(requireDaemonAck ? { requireDaemonAck: true } : {}),
     })
+    // The daemon must know this Session's current runner before it can restore a Run's wait.
+    void reportPromise.then(() => session.restoreAttachedExecutionRunWaits?.()).catch(() => {})
     if (mode === 'background') {
       void reportPromise.catch(() => {})
       return Promise.resolve()
@@ -336,18 +338,21 @@ export async function initializeBackendRunSession(
   recordStartupPhase('runner_ownership')
   const createBaseSessionForAttachFn = deps.createBaseSessionForAttachFn
     ?? (await import('@/agent/runtime/createBaseSessionForAttach')).createBaseSessionForAttach
+  const pendingBirth = opts.sessionClientOptions?.sessionBirth;
   const baseSession = await createBaseSessionForAttachFn({
     existingSessionId,
     metadata: opts.metadata,
     state: opts.state,
+    ...(pendingBirth ? { pendingBirth: true } : {}),
     ...(opts.sessionAttachFilePath ? { sessionAttachFilePath: opts.sessionAttachFilePath } : {}),
     ...(opts.sessionAttachSecret ? { sessionAttachSecret: opts.sessionAttachSecret } : {}),
   })
   throwIfAborted()
   recordStartupPhase('attach_material')
+  const deferOwnerStartupMetadata = opts.deferOwnerStartupMetadata || pendingBirth !== undefined;
   const attachMetadataIdentityPolicy = opts.attachMetadataIdentityPolicy
     ?? readSessionAttachMetadataIdentityPolicyFromEnv()
-    ?? (baseSession.sessionCreationOutcome?.disposition === 'created' ? 'replace_with_runtime_identity' : null)
+    ?? (pendingBirth || baseSession.sessionCreationOutcome?.disposition === 'created' ? 'replace_with_runtime_identity' : null)
   // The client binds its RPC workspace at construction, before the stored
   // metadata is reconciled. Carry the prepared launch path when the saved
   // path is only a placeholder or this attach already replaced the workspace.
@@ -379,7 +384,7 @@ export async function initializeBackendRunSession(
     let daemonReportMetadata = opts.metadata
     let publishOwnerStartupMetadata: (() => Promise<void>) | undefined
     try {
-      snapshot = await session.ensureMetadataSnapshot({ timeoutMs: 30_000 })
+      snapshot = pendingBirth ? baseSession.metadata : await session.ensureMetadataSnapshot({ timeoutMs: 30_000 })
     } catch (error) {
       throwIfAborted()
       snapshotError = error
@@ -411,7 +416,7 @@ export async function initializeBackendRunSession(
         if (preservesRetainedTerminal) delete startupMetadata.terminal
       }
       const startupNowMs = nowFn()
-      const preparedStackSkills = opts.credentials?.token ? await prepareSessionStackSkillMigration(snapshot,
+      const preparedStackSkills = !pendingBirth && opts.credentials?.token ? await prepareSessionStackSkillMigration(snapshot,
         { credentials: opts.credentials, signal: opts.signal }) : undefined
       const stackSkillMigration = preparedStackSkills?.status === 'ready' ? preparedStackSkills.migration : undefined
       const startupSelectionMetadata = stackSkillMigration ? mergeSessionMetadataForStartup({
@@ -458,7 +463,7 @@ export async function initializeBackendRunSession(
           })
         },
       })
-      if (!opts.deferOwnerStartupMetadata) await publishOwnerStartupMetadata?.()
+      if (!deferOwnerStartupMetadata) await publishOwnerStartupMetadata?.()
       throwIfAborted()
       await opts.onAttachMetadataSnapshotReady?.(snapshot, session)
       throwIfAborted()
@@ -498,7 +503,7 @@ export async function initializeBackendRunSession(
             })
           },
         })
-        if (!opts.deferOwnerStartupMetadata) await publishOwnerStartupMetadata()
+        if (!deferOwnerStartupMetadata) await publishOwnerStartupMetadata()
       }
     }
 
@@ -515,8 +520,8 @@ export async function initializeBackendRunSession(
       session,
       reconnectionHandle: null,
       reportedSessionId: existingSessionId,
-      attachedToExistingSession: baseSession.sessionCreationOutcome?.disposition !== 'created',
-      ...(opts.deferOwnerStartupMetadata && publishOwnerStartupMetadata
+      attachedToExistingSession: !pendingBirth && baseSession.sessionCreationOutcome?.disposition !== 'created',
+      ...(deferOwnerStartupMetadata && publishOwnerStartupMetadata
         ? { publishDeferredOwnerStartupMetadata: publishOwnerStartupMetadata }
         : {}),
     }

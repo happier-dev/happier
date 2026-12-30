@@ -10,6 +10,10 @@ describe('discussionFailureLabel', () => {
         expect(discussionFailureLabel('discussion_not_found')).toBe(t('session.collaboration.discussion.unavailable'));
     });
 
+    it.each(['endpoint_offline', 'server_unreachable', 'transport_unavailable'])('says the Home can’t be reached for %s', code => {
+        expect(discussionFailureLabel(code)).toBe(t('session.collaboration.discussion.offline'));
+    });
+
     it('presents an access refusal as permission denied', () => {
         expect(discussionFailureLabel('discussion_access_forbidden')).toBe(t('errors.permissionDenied'));
     });

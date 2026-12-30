@@ -28,6 +28,7 @@ export function incompleteDescription(
 /** The source and dispatch owners' exact codes stay behind the shared disclosure. */
 export function GithubReadFailureDetails({ failures }: Readonly<{ failures: readonly (GithubReadFailureV1 | null)[] }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const requestIds = new Set(failures.flatMap(failure => failure?.requestId === undefined ? [] : [failure.requestId]));
   const lines = failures.flatMap(failure => failure === null ? [] : [{
     key: failure.code,
     label: text('plugins.github.ui.readFailure.code', 'Code'),
@@ -37,16 +38,15 @@ export function GithubReadFailureDetails({ failures }: Readonly<{ failures: read
     key: `${failure.code}:detail`,
     label: text('plugins.github.ui.readFailure.detail', 'Reason'),
     value: failure.detail,
-  }]), ...(failure.requestId === undefined ? [] : [{
-    key: `${failure.code}:requestId`,
-    label: text('plugins.github.ui.readFailure.requestId', 'Request ID'),
-    value: failure.requestId,
   }])]);
-  return <TechnicalDetailsDisclosure
-    title={text('plugins.github.ui.parity.details', 'Details')}
-    lines={lines.filter((line, index) => lines.findIndex(other => other.value === line.value) === index)
-      .map((line, index) => ({ ...line, key: `${index}:${line.key}` }))}
-  />;
+  const distinctLines = lines.filter((line, index) => lines.findIndex(other => other.value === line.value) === index)
+    .map((line, index) => ({ ...line, key: `${index}:${line.key}` }));
+  if (requestIds.size > 0) distinctLines.push({
+    key: 'requestIds',
+    label: text('plugins.github.ui.readFailure.requestId', 'Request ID'),
+    value: [...requestIds].join('\n'),
+  });
+  return <TechnicalDetailsDisclosure title={text('plugins.github.ui.parity.details', 'Details')} lines={distinctLines} />;
 }
 
 export function isRetryableGithubReadFailure(failure: GithubReadFailureV1 | null): boolean {

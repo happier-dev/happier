@@ -1,3 +1,5 @@
+import { createServer as createHttpServer } from 'node:http';
+import { createServer, type AddressInfo } from 'node:net';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -5,6 +7,10 @@ import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/account
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ManagedResourceDependencyV1Schema } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import type { StoredCredentials } from '@/persistence';
+import { readConfirmedAccountErasureConsentV1 } from '@happier-dev/protocol/auth/accountErasureReviewBindingV1';
+import { createCliActionApprovalPresenter } from '@/cli/actions/createCliActionApprovalPresenter';
+import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
+import { ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS } from '@/settings/accountSettings/accountSettingsRequestTimeout';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliAccountLifecycleAction } from './accountLifecycle';
 import { createCliTerminalClientActionExecutor } from './terminalClientActions';
@@ -21,16 +27,20 @@ async function home(reply: (attempt: number) => Readonly<{ status: number; body:
   machines: unknown[] = [], preview: unknown = { sharedEnvironments: [], managedResources: [], erasureBlocked: false }) {
   const app = Fastify();
   const bodies: unknown[] = [];
+  const previewQueries: unknown[] = [];
   app.get('/v1/account/profile', async () => profile);
   app.get('/v1/machines', async () => machines);
-  app.get(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, async () => preview);
+  app.get(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, async request => {
+    previewQueries.push(request.query);
+    return preview;
+  });
   app.post(ACCOUNT_ERASURE_HTTP_PATH_V1, async (request, response) => {
     bodies.push(request.body);
     const next = reply(bodies.length);
     return await response.code(next.status).send(next.body);
   });
   const restore = installAxiosFastifyAdapter({ app, origin: 'https://home.test' });
-  return { bodies, close: async () => { restore(); await app.close(); } };
+  return { bodies, previewQueries, close: async () => { restore(); await app.close(); } };
 }
 
 describe('CLI Account self-deletion', () => {
@@ -56,6 +66,72 @@ describe('CLI Account self-deletion', () => {
       .resolves.toEqual({ ok: true, result: { status: 'deleted', unconfirmedExternalSteps: [] } });
     expect(server.bodies).toEqual([{ confirmation: 'DELETE' }]);
     expect(retireLocalSignIn).toHaveBeenCalledOnce();
+  });
+
+  it('reports an unknown outcome once if Home accepts deletion and never replies', async () => {
+    const attempts: string[] = [];
+    const listener = createHttpServer((request, response) => {
+      if (request.method === 'POST' && request.url === ACCOUNT_ERASURE_HTTP_PATH_V1) {
+        request.resume();
+        request.on('end', () => attempts.push('delete'));
+        return;
+      }
+      response.setHeader('content-type', 'application/json');
+      const body = request.url?.startsWith(ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1)
+        ? { sharedEnvironments: [], managedResources: [], erasureBlocked: false }
+        : request.url === '/v1/machines' ? [] : { id: 'owner' };
+      response.end(JSON.stringify(body));
+    });
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    closers.push(() => new Promise<void>(resolve => {
+      listener.close(() => resolve());
+      listener.closeAllConnections();
+    }));
+    const { port } = listener.address() as AddressInfo;
+    const retireLocalSignIn = vi.fn(async () => undefined);
+    const action = createCliAccountLifecycleAction({
+      credentials: terminalCredentials(), serverId: 'home', serverHttpBaseUrl: () => `http://127.0.0.1:${port}`, retireLocalSignIn,
+    });
+    const signal = AbortSignal.timeout(ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS * 2);
+    await expect(action({ actionId: 'account.delete', input: { serverId: 'home', accountId: 'owner' }, context: { ...terminal, signal } }))
+      .resolves.toEqual({ ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown' });
+    expect(attempts).toEqual(['delete']);
+    expect(signal.aborted).toBe(false);
+    expect(retireLocalSignIn).not.toHaveBeenCalled();
+  }, ACCOUNT_SETTINGS_REQUEST_TIMEOUT_MS * 3);
+
+  it('names the unreadable Team item before approval and sends the reviewed ID on deletion', async () => {
+    const { serverId, server, action } = await setup({ preview: {
+      sharedEnvironments: [], managedResources: [], erasureBlocked: false,
+      teamEnvironmentsLosingContent: [{ artifactId: 'private-settings', teamName: 'Operations' }],
+    } });
+    const output = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const args = { serverId, accountId: 'owner' };
+    const deps = createAccountServerActionDeps({ token: tokenFor('owner'), serverId, serverHttpBaseUrl: 'https://home.test' });
+    const review = await deps.readAccountErasureReview!({ accountId: args.accountId, context: { ...terminal, runtimeAccountId: 'owner' } });
+    if (!review || 'ok' in review) throw new Error(`The Home preview could not be opened: ${JSON.stringify(review)}`);
+    const { sharedEnvironmentDetails, ...erasureBinding } = review;
+    const preview = { accountErasure: erasureBinding, accountErasureSharedEnvironmentDetails: sharedEnvironmentDetails };
+    const present = createCliActionApprovalPresenter({ actionId: 'account.delete', json: false, envelopeKind: 'actions', approve: true });
+    await present('approval', new AbortController().signal, async () => {
+      expect(output.mock.calls.flat().join('\n')).toContain('Operations · private-settings');
+      expect(server.bodies).toEqual([]);
+      return await action({ actionId: 'account.delete', input: args, context: { ...terminal,
+        accountErasureConsent: readConfirmedAccountErasureConsentV1(preview),
+      } });
+    }, async () => preview);
+    expect(server.previewQueries[0]).toMatchObject({ teamContentItems: 'v1' });
+    expect(server.bodies).toEqual([{ confirmation: 'DELETE', reviewedTeamArtifactIds: ['private-settings'] }]);
+  });
+
+  it('says that the Home is unreachable when it cannot read what the deletion would affect', async () => {
+    const listener = createServer();
+    await new Promise<void>(resolve => listener.listen(0, '127.0.0.1', resolve));
+    const { port } = listener.address() as AddressInfo;
+    await new Promise<void>(resolve => listener.close(() => resolve()));
+    const deps = createAccountServerActionDeps({ token: tokenFor('owner'), serverId: 'home', serverHttpBaseUrl: `http://127.0.0.1:${port}` });
+    await expect(deps.readAccountErasureReview!({ accountId: 'owner', context: { ...terminal, runtimeAccountId: 'owner' } }))
+      .resolves.toEqual({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' });
   });
 
   it('still erases when a connected OAuth provider cannot be reached and returns manual-revoke guidance', async () => {
@@ -141,6 +217,26 @@ describe('CLI Account self-deletion', () => {
     });
     await expect(action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal }))
       .resolves.toEqual({ ok: true, result: { status: 'deleted_cleanup_pending', unconfirmedExternalSteps: ['billing'] } });
+  });
+
+  it.each([
+    { failure: 'refused before it was sent', code: 'ECONNREFUSED', expected: { ok: false, errorCode: 'server_unreachable', effectAttempted: false } },
+    { failure: 'lost after it was sent', code: 'ECONNRESET', expected: { ok: false, errorCode: 'outcome_unknown' } },
+  ])('tells a deletion the Home never got from one it may have carried out ($failure)', async ({ code, expected }) => {
+    const { serverId, retireLocalSignIn, action } = await setup();
+    const { default: axios } = await import('axios');
+    const answer = axios.defaults.adapter as (config: { method?: string }) => Promise<never>;
+    axios.defaults.adapter = (async (config: { method?: string }) => {
+      if (config.method === 'post') throw new axios.AxiosError('connection failed', code);
+      return await answer(config);
+    }) as never;
+    try {
+      const result = await action({ actionId: 'account.delete', input: { serverId, accountId: 'owner' }, context: terminal });
+      expect(result).toMatchObject(expected);
+      expect(retireLocalSignIn).not.toHaveBeenCalled();
+    } finally {
+      axios.defaults.adapter = answer as never;
+    }
   });
 
   it('reports retained local sign-in after a confirmed deletion as cleanup pending', async () => {

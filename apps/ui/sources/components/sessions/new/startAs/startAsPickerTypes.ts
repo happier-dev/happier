@@ -1,6 +1,8 @@
 import type * as React from 'react';
 import type { CrewArtifactV1 } from '@happier-dev/protocol/sessions';
+import type { SessionStartProvenanceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 
+import type { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
 import type { AgentInputChoiceMark } from '@/components/sessions/agentInput/components/AgentInputContentPopover';
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -22,13 +24,29 @@ export type StartAsFact = Readonly<{
     id: string;
     label: string;
     value: string;
+    /** The whole value where the line shows its short name (a folder's path), as the value's help text. */
+    full?: string;
+    /** Where the value comes from, in words; absent when nothing recorded it. */
+    source?: string;
     glyph?: React.ReactNode;
+}>;
+
+/** The folder a start works in, as its owner holds it; the lines show its Project's name. */
+export type StartAsFolder = Readonly<{ path: string; homeDir?: string; machineId: string | null }>;
+
+/** What the composer starts with now and where each value comes from, as the start's own owner decides it. */
+export type NewSessionStartSetup = Readonly<{
+    agent: string | null;
+    model: string | null;
+    permission: string;
+    provenance: SessionStartProvenanceV1 | null;
 }>;
 
 /** What the details pane (phone: the details step) shows for one row, under the shared header. */
 export type StartAsDetails = Readonly<{
     description?: string;
-    sections: ReadonlyArray<Readonly<{ id: string; title: string; content: React.ReactNode }>>;
+    /** Without a title the content brings its own. */
+    sections: ReadonlyArray<Readonly<{ id: string; title?: string; content: React.ReactNode }>>;
     /** The facts this row sets itself; the composer's own facts with the same ids are not repeated under it. */
     setsFactIds?: ReadonlyArray<string>;
 }>;
@@ -47,7 +65,11 @@ export type StartAsRow = Readonly<{
     summary: string;
     mark: React.ReactNode;
     /** Listed, dimmed and not choosable; `reason` is the typed cause in words. `pending`: not known yet, so no warning. */
-    unavailable?: Readonly<{ reason: string; pending?: boolean }>;
+    unavailable?: Readonly<{
+        reason: string;
+        pending?: boolean;
+        settingsLink?: Readonly<{ label: string; href: ReturnType<typeof resolveProjectRoutePathForSurface> }>;
+    }>;
     /** Choosing leaves the picker open, because the choice brings its own option (a Crew's "Keep running as a Bot"). */
     keepsOpen?: boolean;
     details: StartAsDetails;
@@ -58,6 +80,13 @@ export type StartAsRow = Readonly<{
     /** Extra words that should find this row ("Scout, Builder and Reviewer"). */
     searchText?: string;
 }>;
+
+/**
+ * A way of working beside what a Session can start as: it only fills in the message, so it is no `StartAsKind`, is never
+ * the chosen row, and the pickers for delegation, reviews and discussions never list it.
+ */
+export type WayOfWorkingRow = Omit<StartAsRow, 'kind'> & Readonly<{ kind: 'way'; useLabel: string }>;
+export type StartAsListRow = StartAsRow | WayOfWorkingRow;
 
 /** One owner's rows as it can give them now. A failing source keeps its own section with one line and Retry. */
 export type StartAsSource =
@@ -76,7 +105,7 @@ export type StartAsSection = Readonly<{
     description?: string;
     /** Leads the list, above Recent, and keeps its rows: they are not listed again below (a Project's own picks). */
     leads?: boolean;
-    source: StartAsSource;
+    source: StartAsSource | Readonly<{ status: 'ready'; rows: ReadonlyArray<WayOfWorkingRow>; empty?: undefined }>;
 }>;
 
 export type NewSessionRoleSelection = Readonly<{
@@ -97,9 +126,10 @@ export type NewSessionCrewSelection = Readonly<{
     selectedCrewFailed: boolean;
     retrySelectedCrew: () => void;
     /** The Project's winning Start as default and attached Crews, from its one captured read. */
-    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; hint?: string; unavailable: boolean }>; crewIds: readonly string[] }> | null;
+    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; hint?: string; unavailable: boolean }>; crewIds: readonly string[];
+        settingsHref?: ReturnType<typeof resolveProjectRoutePathForSurface> }> | null;
 }>;
 
-export function startAsChoiceKey(choice: StartAsChoice): string {
+export function startAsChoiceKey(choice: Readonly<{ kind: StartAsListRow['kind']; id: string }>): string {
     return `${choice.kind}:${choice.id}`;
 }

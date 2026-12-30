@@ -76,6 +76,7 @@ export function FieldValue(
   props: Readonly<{
     value: string;
     names?: readonly string[];
+    namesDisclosure?: boolean;
     note?: string | null;
     code?: boolean;
     /** An identifier that keeps one line and ellipsizes; its exact value is shown where the caller keeps it whole. */
@@ -86,19 +87,22 @@ export function FieldValue(
     copyValue?: string;
   }>,
 ) {
-  const [allNames, setAllNames] = React.useState(false);
+  const [namesView, setNamesView] = React.useState<'closed' | 'preview' | 'all'>(props.namesDisclosure ? 'closed' : 'preview');
   const names = props.names ?? [];
   // One more than the handful shows whole: "+1 more" would hide nothing worth a press.
-  const collapsed = !allNames && names.length > FIELD_NAMES_SHOWN + 1;
+  const collapsed = namesView !== 'all' && names.length > FIELD_NAMES_SHOWN + 1;
   return (
     <View style={styles.value}>
-      {names.length ? (
+      {names.length && props.namesDisclosure ? <TextLinkButton label={props.value} expanded={namesView !== 'closed'}
+        trailingIcon={namesView === 'closed' ? 'caret-down' : 'caret-up'}
+        onPress={() => setNamesView(view => view === 'closed' ? 'preview' : 'closed')} /> : null}
+      {names.length ? namesView === 'closed' ? null : (
         <View style={styles.names}>
           {(collapsed ? names.slice(0, FIELD_NAMES_SHOWN) : names).map((name) => (
             <InlineCode key={name}>{name}</InlineCode>
           ))}
           {collapsed ? <TextLinkButton size="meta" label={t('tools.common.more', { count: names.length - FIELD_NAMES_SHOWN })}
-            onPress={() => setAllNames(true)} /> : null}
+            onPress={() => setNamesView('all')} /> : null}
         </View>
       ) : props.mark ? (
         <View style={styles.markedValue}>

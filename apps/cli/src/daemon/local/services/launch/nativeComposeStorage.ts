@@ -22,6 +22,42 @@ function mountTarget(value: string): string {
     return posix.normalize(value).replace(/\/+$/u, '') || '/';
 }
 
+function readEffectiveMounts(definition: Readonly<Record<string, unknown>>, image: Readonly<Record<string, unknown>> | undefined) {
+    const mounts = new Map<string, Readonly<Record<string, unknown>>>();
+    for (const mount of Array.isArray(definition.volumes) ? definition.volumes : []) {
+        if (record(mount) && typeof mount.target === 'string') mounts.set(mountTarget(mount.target), mount);
+    }
+    // These native mounts mask an image VOLUME at the same destination.
+    for (const target of Array.isArray(definition.tmpfs) ? definition.tmpfs : []) {
+        if (typeof target === 'string') mounts.set(mountTarget(target.split(':')[0]), { type: 'tmpfs' });
+    }
+    for (const kind of ['configs', 'secrets'] as const) {
+        for (const mount of Array.isArray(definition[kind]) ? definition[kind] : []) {
+            const source = typeof mount === 'string' ? mount : record(mount) && typeof mount.source === 'string' ? mount.source : undefined;
+            let target = record(mount) && typeof mount.target === 'string' ? mount.target
+                : source ? kind === 'secrets' ? `/run/secrets/${source}` : `/${source}` : undefined;
+            // Compose long-syntax secrets also accept a filename relative
+            // to /run/secrets; explicit absolute targets keep their path.
+            if (kind === 'secrets' && target && !posix.isAbsolute(target)) target = posix.join('/run/secrets', target);
+            if (target) mounts.set(mountTarget(target), { type: kind, read_only: true });
+        }
+    }
+    const config = image && record(image.config) ? image.config : undefined;
+    for (const target of Object.keys(config && record(config.Volumes) ? config.Volumes : {})) {
+        const normalized = mountTarget(target);
+        if (!mounts.has(normalized)) mounts.set(normalized, { type: 'volume' });
+    }
+    return mounts;
+}
+
+function isWritableMount(mount: Readonly<Record<string, unknown>>): boolean {
+    return mount.type !== 'tmpfs' && mount.type !== 'configs' && mount.type !== 'secrets' && mount.read_only !== true;
+}
+
+export function hasNativeComposeWritableVolume(definition: Readonly<Record<string, unknown>>, image?: Readonly<Record<string, unknown>>): boolean {
+    return [...readEffectiveMounts(definition, image).values()].some(isWritableMount);
+}
+
 /** Admission consumes native Compose's effective mounts and the image owner's
  * proven CONFIG bytes. Container read_only never makes image volumes read-only. */
 export async function inspectNativeComposeStorage(input: Readonly<{
@@ -46,33 +82,10 @@ export async function inspectNativeComposeStorage(input: Readonly<{
         if (!record(definition)) continue;
         const deploy = record(definition.deploy) ? definition.deploy : undefined;
         const replicas = typeof definition.scale === 'number' ? definition.scale : typeof deploy?.replicas === 'number' ? deploy.replicas : 1;
-        const mounts = new Map<string, Readonly<Record<string, unknown>>>();
-        for (const mount of Array.isArray(definition.volumes) ? definition.volumes : []) {
-            if (record(mount) && typeof mount.target === 'string') mounts.set(mountTarget(mount.target), mount);
-        }
-        // These native mounts mask an image VOLUME at the same destination.
-        for (const target of Array.isArray(definition.tmpfs) ? definition.tmpfs : []) {
-            if (typeof target === 'string') mounts.set(mountTarget(target.split(':')[0]), { type: 'tmpfs' });
-        }
-        for (const kind of ['configs', 'secrets'] as const) {
-            for (const mount of Array.isArray(definition[kind]) ? definition[kind] : []) {
-                const source = typeof mount === 'string' ? mount : record(mount) && typeof mount.source === 'string' ? mount.source : undefined;
-                let target = record(mount) && typeof mount.target === 'string' ? mount.target
-                    : source ? kind === 'secrets' ? `/run/secrets/${source}` : `/${source}` : undefined;
-                // Compose long-syntax secrets also accept a filename relative
-                // to /run/secrets; explicit absolute targets keep their path.
-                if (kind === 'secrets' && target && !posix.isAbsolute(target)) target = posix.join('/run/secrets', target);
-                if (target) mounts.set(mountTarget(target), { type: kind, read_only: true });
-            }
-        }
         const image = input.imageConfigs?.get(service);
-        const config = image && record(image.config) ? image.config : undefined;
         if (input.imageConfigs && !image) throw new PluginError({ code: 'native_failed', message: 'Image storage metadata is unavailable',
             details: { reason: 'deployment_image_identity_unavailable' } });
-        for (const target of Object.keys(config && record(config.Volumes) ? config.Volumes : {})) {
-            const normalized = mountTarget(target);
-            if (!mounts.has(normalized)) mounts.set(normalized, { type: 'volume' });
-        }
+        const mounts = readEffectiveMounts(definition, image);
         const previewData = input.imageConfigs ? input.previewData : undefined;
         for (const data of previewData?.volumes.filter(volume => volume.service === service) ?? []) {
             const mount = mounts.get(mountTarget(data.target));
@@ -90,7 +103,7 @@ export async function inspectNativeComposeStorage(input: Readonly<{
             }
         }
         for (const [target, mount] of mounts) {
-            const writable = mount.type !== 'tmpfs' && mount.type !== 'configs' && mount.type !== 'secrets' && mount.read_only !== true;
+            const writable = isWritableMount(mount);
             if (writable && input.requireStateless) throw new PluginError({ code: 'native_failed', message: 'Start-first requires stateless services',
                 details: { reason: 'deployment_start_first_unavailable' } });
             if (!input.imageConfigs) continue;

@@ -930,7 +930,7 @@ const GroupDetail = React.memo(function GroupDetail(props: Readonly<{
                 ));
             }
 
-            if (nativeRosterReady && candidates.status === 'ready' && eligibleCandidates.length === 0) {
+            if (nativeRosterReady && candidates.status === 'ready' && !candidates.hasMore && eligibleCandidates.length === 0) {
                 add('candidates-empty', () => (
                     <ItemGroup title={t('teams.members.personLabel')}>
                                 <Item

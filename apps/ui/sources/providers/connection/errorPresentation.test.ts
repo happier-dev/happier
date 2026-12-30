@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { APPROVAL_NOT_SUPPORTED_REASONS_V1, createActionExecuteFailureError, createApprovalNotSupportedFailureV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1, createSavedSecretProviderErrorV1, providerErrorFromRpcFailure, ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
 
+import { getTranslationValue } from '@/text';
+
 import { presentProviderError, presentProviderRecoveryAction } from './errorPresentation';
 
 describe('provider error presentation', () => {
@@ -77,7 +79,7 @@ describe('provider error presentation', () => {
         const withheld = { phase: 'requester.settings', errorCode: 'requester_account_material_unavailable', errorClass: 'Error',
             httpStatus: null, nativeErrorReason: REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 };
         expect(presentProviderError({ ...createProviderErrorV1('agent_error'), failureCause: withheld }).descriptionKey)
-            .toBe('settingsProviders.errors.ownComputerNeededDescription');
+            .toBe('settingsProviders.errors.encryptedProviderOnSharedMachine');
     });
 
     it('classifies stale Account grants separately from stale Machine grants', () => {
@@ -211,6 +213,25 @@ describe('provider error presentation', () => {
         }));
     });
 
+    it('names the gateway computer that is offline and offers Retry', () => {
+        const error = {
+            v: 1, code: 'provider_gateway_machine_offline', retryable: true, action: 'retry',
+            connectionId: 'pc_work', machineId: 'gateway-computer',
+        };
+        const present = presentProviderError(error);
+        expect({
+            title: getTranslationValue(present.titleKey, 'en'),
+            description: getTranslationValue(present.descriptionKey, 'en'),
+            action: present.action,
+            context: present.context,
+        }).toEqual({
+            title: "The gateway's computer is offline",
+            description: "This gateway runs on another computer, and that one is offline. Start it, or choose another computer in the gateway's settings.",
+            action: 'retry',
+            context: { connectionId: 'pc_work', machineId: 'gateway-computer' },
+        });
+    });
+
     it('presents materialization failures as connection review rather than restart continuity', () => {
         expect(presentProviderError('provider_materialization_failed')).toEqual(expect.objectContaining({
             titleKey: 'settingsProviders.errors.materializationFailedTitle',
@@ -255,7 +276,7 @@ describe('provider error presentation', () => {
     });
 
     it.each([
-        ['machine_offline', 'settingsProviders.errors.machineOfflineTitle', 'settingsProviders.errors.machineOfflineDescription', 'retry'],
+        ['machine_offline', 'settingsProviders.errors.machineOfflineTitle', 'errors.machineNotAnswering', 'retry'],
         ['agent_unavailable', 'settingsProviders.errors.machineUnavailableTitle', 'settingsProviders.errors.machineUnavailableDescription', 'review_connection'],
         ['agent_timeout', 'settingsProviders.errors.machineTimeoutTitle', 'settingsProviders.errors.machineTimeoutDescription', 'retry'],
         ['agent_error', 'settingsProviders.errors.genericTitle', 'settingsProviders.errors.genericDescription', 'review_connection'],

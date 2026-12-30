@@ -23,6 +23,7 @@ import { WidgetRemovalFocusProvider } from '../widgetRemovalFocus';
 import { readWidgetDescriptor, type WidgetCandidate } from '../widgetCatalog';
 import type { WidgetAreaPort } from './useWidgetAreaLayout';
 import { WidgetArea } from './WidgetArea';
+import { Modal } from '@/modal';
 
 vi.mock('react-native', async () => {
     const actual = await vi.importActual<typeof import('react-native-web')>('react-native-web');
@@ -96,6 +97,48 @@ it('moves focus from a removed card to the next one, then the previous one, then
     await vi.waitFor(async () => { await act(async () => {}); expect(focused()).toBe('area.widget.first.menuTrigger'); });
     await chooseRemove('area.widget.first.menuTrigger', 'remove');
     await vi.waitFor(async () => { await act(async () => {}); expect(focused()).toBe('area.add'); });
+});
+
+it('preserves the Host explanation when it refuses a rename and a removal', async () => {
+    const surface = { serverId, accountId: 'viewer', owner: { kind: 'corePage' as const, pageId: 'usage', area: 'main' } };
+    const placement = instance('first');
+    const renameReason = 'The owner is editing this name. Ask them to finish first.';
+    const removeReason = 'This card must remain while the report is open.';
+    const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    const execute = vi.fn<WidgetAreaPort['execute']>(async operation => {
+        if (operation.actionId === 'widgets.item.rename') return { ok: false, errorCode: 'host_refused', error: renameReason };
+        if (operation.actionId === 'widgets.item.remove') return { ok: false, errorCode: 'host_refused', error: removeReason };
+        return { ok: true, result: { surface, items: [{ kind: 'widget', instance: placement }], instances: [{ instance: placement }], canEdit: true } };
+    });
+    const port: WidgetAreaPort = { surface, execute };
+    const Wrapper = await createMountedCurrentUiContextWrapper();
+    await act(async () => root.render(<Wrapper><CorePluginUiPresentationScope>
+        <WidgetArea port={port} context={{}} geometry="grid" title="Widgets" surfaceName="Usage" testID="area" />
+    </CorePluginUiPresentationScope></Wrapper>));
+
+    const trigger = 'area.widget.first.menuTrigger';
+    await chooseRemove(trigger, 'rename');
+    const field = byId('area.widget.first-title-input') as HTMLInputElement;
+    expect(field).not.toBeNull();
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Renamed');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+        field.focus();
+        byId(trigger)!.focus();
+    });
+    await vi.waitFor(() => expect(execute.mock.calls.map(([operation]) => operation)).toContainEqual(
+        expect.objectContaining({ actionId: 'widgets.item.rename', instanceId: 'first', displayName: 'Renamed' }),
+    ));
+    await vi.waitFor(() => expect(alert).toHaveBeenCalled());
+    expect.soft(alert.mock.calls.at(-1)?.[1]).toBe(renameReason);
+
+    await chooseRemove(trigger, 'remove');
+    expect(execute.mock.calls.some(([operation]) => operation.actionId === 'widgets.item.remove')).toBe(true);
+    await vi.waitFor(() => expect(byId(trigger)).not.toBeNull());
+    expect.soft(container.textContent).toContain(removeReason);
+    expect(byId(trigger)).not.toBeNull();
 });
 
 it('follows the same rule from a Home card, and leaves focus with a person who has moved on', async () => {

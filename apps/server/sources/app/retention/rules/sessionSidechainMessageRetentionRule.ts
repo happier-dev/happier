@@ -113,14 +113,14 @@ async function findFirstSidechainAfter(cursor: SidechainRetentionCursor | null, 
 function planSidechainPortion(
     count: number,
     remainingDeletes: number,
-    wholeLimit: number,
+    sweepLimit: number,
     portionLimit: number,
     alreadyPortioned: boolean,
 ) {
-    const mustFitWhole = !alreadyPortioned && count <= wholeLimit;
-    const deleted = mustFitWhole && count > remainingDeletes
+    const mustDefer = !alreadyPortioned && count <= sweepLimit && count > remainingDeletes;
+    const deleted = mustDefer
         ? 0
-        : Math.min(count, remainingDeletes, mustFitWhole ? wholeLimit : portionLimit);
+        : Math.min(count, remainingDeletes, portionLimit);
     return { deleted, remaining: count - deleted };
 }
 
@@ -142,13 +142,13 @@ async function retainSidechainPortion(params: {
     cutoff: Date;
     dryRun: boolean;
     remainingDeletes: number;
-    wholeLimit: number;
+    sweepLimit: number;
     portionLimit: number;
     alreadyPortioned: boolean;
     mysql: boolean;
     sessionWhere?: Prisma.SessionWhereInput;
 }): Promise<Readonly<{ deleted: number; remaining: number }>> {
-    const { candidate, cutoff, dryRun, remainingDeletes, wholeLimit, portionLimit, alreadyPortioned, mysql, sessionWhere } = params;
+    const { candidate, cutoff, dryRun, remainingDeletes, sweepLimit, portionLimit, alreadyPortioned, mysql, sessionWhere } = params;
     const retain = async (tx: Tx) => {
         // The transcript writer takes this same lock before inserting. Once we
         // hold it, eligibility and all deletion statements share one decision.
@@ -163,7 +163,7 @@ async function retainSidechainPortion(params: {
         // suffix follows this portion. Preview keeps the exact snapshot count.
         const count = await tx.sessionMessage.count({
             where: { ...candidate, ...(sessionWhere ? { session: sessionWhere } : {}) },
-            take: !dryRun && mysql ? (alreadyPortioned ? portionLimit : Math.max(wholeLimit, portionLimit)) + 1 : undefined,
+            take: !dryRun && mysql ? (alreadyPortioned ? portionLimit : Math.max(sweepLimit, portionLimit)) + 1 : undefined,
         });
         if (count === 0) return { deleted: 0, remaining: 0 };
 
@@ -180,7 +180,7 @@ async function retainSidechainPortion(params: {
             select: { id: true },
         })) return { deleted: 0, remaining: 0 };
 
-        const portion = planSidechainPortion(count, remainingDeletes, wholeLimit, portionLimit, alreadyPortioned);
+        const portion = planSidechainPortion(count, remainingDeletes, sweepLimit, portionLimit, alreadyPortioned);
         if (!dryRun && portion.deleted > 0) {
             const rows = await tx.sessionMessage.findMany({
                 where: candidate,
@@ -224,7 +224,6 @@ export async function runSessionSidechainMessageRetentionRule(params: {
 }> {
     const batchSize = positiveIntOrDefault(params.batchSize, 1);
     const sweepLimit = positiveIntOrDefault(params.maxDeletesPerRulePerRun, batchSize);
-    const wholeLimit = Math.min(sweepLimit, MAX_SIDECHAIN_DELETES_PER_TRANSACTION);
     const mysql = getDbProviderFromEnv(process.env, 'postgres') === 'mysql';
     const portionLimit = mysql ? MAX_MYSQL_SIDECHAIN_DELETES_PER_PORTION : MAX_SIDECHAIN_DELETES_PER_TRANSACTION;
     const remainingDeletes = params.remainingDeletes ?? sweepLimit;
@@ -266,7 +265,7 @@ export async function runSessionSidechainMessageRetentionRule(params: {
             candidate,
             cutoff: params.cutoff,
             dryRun: params.dryRun,
-            wholeLimit,
+            sweepLimit,
             portionLimit,
             mysql,
             sessionWhere: params.sessionWhere,
@@ -288,7 +287,7 @@ export async function runSessionSidechainMessageRetentionRule(params: {
             // Preview keeps the first read snapshot's count. Live deletion takes
             // the writer's lock again so a fresh append can preserve the remainder.
             portion = params.dryRun
-                ? planSidechainPortion(portion.remaining, budget, wholeLimit, portionLimit, true)
+                ? planSidechainPortion(portion.remaining, budget, sweepLimit, portionLimit, true)
                 : await retainSidechainPortion({ ...portionParams, remainingDeletes: budget, alreadyPortioned: true });
         }
         lastCompletedCursor = candidate;

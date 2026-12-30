@@ -21,8 +21,13 @@ export function resolveFilePageAttributionText(input: Readonly<{
     requesterName: string | null;
     updatedAt: number | null;
     nowMs: number;
+    savedInEditor?: boolean;
 }>): Readonly<{ key: 'justNow' | 'age'; text: string }> | null {
     if (input.updatedAt === null || !Number.isFinite(input.updatedAt)) return null;
+    if (input.savedInEditor) {
+        return input.nowMs - input.updatedAt < JUST_NOW_MS ? { key: 'justNow', text: t('files.pane.page.connectedEditorSavedJustNow') }
+            : { key: 'age', text: t('files.pane.page.connectedEditorSavedAge', { age: formatRelativeTimeShort(input.updatedAt, input.nowMs) }) };
+    }
     const { agentName: agent, requesterName: person } = input;
     if (input.nowMs - input.updatedAt < JUST_NOW_MS) {
         return { key: 'justNow', text: agent === null ? t('files.pane.page.updatedJustNow')
@@ -42,6 +47,8 @@ export const FilePageAttributionFact = React.memo(function FilePageAttributionFa
     agentName: string | null;
     requesterName: string | null;
     updatedAt: number | null;
+    /** The person saved it in the document editor they connected. */
+    savedInEditor?: boolean;
     writing?: Readonly<{ agentName: string; line: number | null }> | null;
     /** The fact follows others on the line: it brings its own " · ". */
     separated?: boolean;
@@ -56,16 +63,17 @@ export const FilePageAttributionFact = React.memo(function FilePageAttributionFa
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, updatedAt !== null && !props.writing);
     const resolved = props.writing ? { key: 'writing', text: [t('files.agentWritingThisFile', { agent: props.writing.agentName }),
         props.writing.line === null ? null : t('files.blame.line', { line: props.writing.line })].filter(Boolean).join(' · ') }
-        : resolveFilePageAttributionText({ agentName: props.agentName, requesterName: props.requesterName, updatedAt, nowMs });
+        : resolveFilePageAttributionText({ agentName: props.agentName, requesterName: props.requesterName, updatedAt, nowMs, savedInEditor: props.savedInEditor });
     if (!resolved) return null;
     const textStyle = DETAILS_TAB_HEADER_METRICS[phone ? 'phone' : 'pane'].meta;
-    const fresh = resolved.key === 'justNow';
+    // An agent's write lands while the person reads, so it stands out; their own save is one fact among the others.
+    const fresh = resolved.key === 'justNow' && !props.savedInEditor;
     return (
         <View style={styles.row}>
-            {/* Joins the facts before it the way the facts line joins its own: one dot, never inside the fade. */}
+            {/* Joins the facts before it: the line's own gap, one dot, never inside the fade. */}
             {props.separated ? (
                 <Text style={[textStyle, styles.separator, { color: theme.colors.text.secondary }]}
-                    accessibilityElementsHidden importantForAccessibility="no">{' · '}</Text>
+                    accessibilityElementsHidden importantForAccessibility="no">{'·\u00A0'}</Text>
             ) : null}
             <WordCrossFade wordKey={resolved.key}>
                 <Text testID={props.testID ?? (props.writing ? 'file-page-writing' : 'file-page-attribution')} numberOfLines={1}

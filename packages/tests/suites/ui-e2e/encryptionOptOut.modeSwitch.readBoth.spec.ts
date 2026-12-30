@@ -31,14 +31,15 @@ async function toggleAccountEncryptionMode(params: Readonly<{
   uiBaseUrl: string;
   expectedMode: 'plain' | 'e2ee';
 }>): Promise<AccountMigrationRequest> {
-  await params.page.goto(`${params.uiBaseUrl}/settings/account`, { waitUntil: 'domcontentloaded' });
+  await params.page.goto(`${params.uiBaseUrl}/settings/account/security`, { waitUntil: 'domcontentloaded' });
   await expect(params.page.getByTestId('settings-account-encryption-mode-switch')).toHaveCount(1, { timeout: 120_000 });
   const migrateOk = params.page.waitForResponse(
     (resp) =>
       new URL(resp.url()).pathname === '/v1/account/encryption/migrate' && resp.request().method() === 'POST' && resp.status() === 200,
     { timeout: 60_000 },
   );
-  await params.page.getByTestId('settings-account-encryption-mode-switch').click();
+  await params.page.getByTestId('settings-account-encryption-mode').click();
+  await params.page.getByTestId('actions.confirmation-review.decision-approve').click();
   const migrateResp = await migrateOk;
   const migrationRequest = migrateResp.request().postDataJSON() as AccountMigrationRequest;
   const migrateJson = (await migrateResp.json()) as { success?: unknown; mode?: unknown };

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { ConversationObservationV1Schema } from '@happier-dev/channels-protocol/v1';
+import { postConversationDiscussionInput } from '../../../../../packages/plugins/channels/src/discussionInput';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -77,6 +80,39 @@ describe('resolveApprovalRequestTitle', () => {
             content: { v: 1, parts: [{ t: 'text', text: 'Ordinary authored message' }] } } });
         expect(ordinary.title).toBe('Post a discussion message');
     });
+    it('distinguishes two Channel senders when reviewing their saved requests in the same Discussion', async () => {
+        const titles = [];
+        for (const [index, label] of ['First sender', 'Second sender'].entries()) {
+            const observation = ConversationObservationV1Schema.parse({
+                v: 1, occurrenceId: 'message-' + index, occurredAt: 1, transport: { kind: 'poll' },
+                endpoint: { kind: 'direct', audience: 'direct', id: 'private-route' },
+                actor: { principalId: 'private-sender-' + index, label, kind: 'human', isIntegrationSelf: false },
+                message: { id: 'message-' + index, revision: '1', text: 'Private incoming body',
+                    addressingEvidence: 'none', contentProvenance: 'original', providerTimestamp: 1 },
+            });
+            const submitted: { actionId: string; actionArgs: unknown }[] = [];
+            // The Channel submits through the host boundary. Review the submitted operands.
+            const context = {
+                signal: new AbortController().signal,
+                services: { actions: { execute: async (actionId: string, actionArgs: unknown) => {
+                    submitted.push({ actionId, actionArgs });
+                    return {};
+                } } },
+            } as PluginInvocationContext;
+            await postConversationDiscussionInput({
+                discussionId: 'private-discussion', localId: 'delivery-' + index, providerPluginId: 'example.mail',
+                observation, conversationDisplayName: 'Billing thread', attachments: [],
+            }, context);
+            expect(submitted).toHaveLength(1);
+            const title = resolveApprovalRequestTitle({ ...submitted[0]!, storedTitle: 'Post a discussion message' }).title;
+            expect(title).toContain(label);
+            expect(title).toContain('Billing thread');
+            expect(title).not.toMatch(/private-route|private-sender|Private incoming body/);
+            titles.push(title);
+        }
+        expect(new Set(titles).size).toBe(2);
+    });
+
     it('says whether a Provider request turns it on or off', () => {
         const spec = getActionSpec('providers.connections.enabled.set');
         const titleFor = (enabled: boolean) => resolveApprovalRequestTitle({ actionId: spec.id, subject: 'OpenRouter', storedTitle: spec.title,

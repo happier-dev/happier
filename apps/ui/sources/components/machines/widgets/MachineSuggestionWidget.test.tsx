@@ -259,12 +259,12 @@ const calls = (method: string) =>
     .map(([call]) => call)
     .filter((call) => call.method === method);
 
-function putArtifact(request: ApprovalRequestV2, id = 'approval-1', createdAt = Date.now() - 12 * 60_000) {
+function putArtifact(request: ApprovalRequestV2, id = 'approval-1', createdAt = Date.now() - 12 * 60_000, headerOnly = false) {
   storage.setState({ isDataReady: true });
   storage.getState().applyArtifacts([{
     id,
     header: buildApprovalRequestArtifactHeaderV1(request),
-    body: JSON.stringify(request),
+    body: headerOnly ? undefined : JSON.stringify(request),
     title: null,
     headerVersion: 1,
     bodyVersion: 1,
@@ -348,6 +348,94 @@ describe('MachineSuggestionWidget', () => {
     storage.setState(initialState, true);
     webLocks?.restore();
     webLocks = undefined;
+  });
+
+  it('loads open proposal bodies from Home and shows the newer proposal without opening Inbox', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const active = getActiveServerSnapshot();
+    const credentials = await TokenStorage.getCredentialsForServerUrl(active.serverUrl, { serverId: active.serverId });
+    assert(credentials);
+    await restoreConnectionToActiveServer(credentials);
+
+    const older = proposal();
+    const newer = signed({
+      ...older,
+      summary: 'Review the newer cleanup',
+      executionOriginV1: { ...older.executionOriginV1, requestId: 'request-newer' },
+      actionArgs: { ...proposalArgs, items: proposalArgs.items.slice(1, 2) },
+    });
+    const project = home.artifacts(homeId);
+    await seed(older, 'approval-older');
+    await seed(newer, 'approval-newer');
+    const oldRow = project.read('approval-older');
+    const newRow = project.read('approval-newer');
+    assert(oldRow && newRow);
+    project.replaceStoredRow({ ...oldRow, createdAt: 1 });
+    project.replaceStoredRow({ ...newRow, createdAt: 2 });
+    putArtifact(older, 'approval-older', 1, true);
+    putArtifact(newer, 'approval-newer', 2, true);
+    expect(Object.keys(storage.getState().artifactListedOpenApprovals)).toEqual(['approval-older', 'approval-newer']);
+    expect(storage.getState().artifactOpenApprovalEntries).toEqual({});
+
+    let releaseRead: () => void = () => {};
+    const held = new Promise<void>(resolve => { releaseRead = resolve; });
+    home.answer(homeId, 'POST /v1/artifacts/read', {
+      select: async (_input, { init }) => {
+        const response = await project.handle('/v1/artifacts/read', init);
+        assert(response);
+        return { body: await response.json(), status: response.status, respondAfter: held };
+      },
+    });
+
+    const screen = await render('full', null);
+    try {
+      await vi.waitFor(() => expect(home.requests.some(request => request.serverId === homeId
+        && request.method === 'POST' && request.path === '/v1/artifacts/read'
+        && expect.objectContaining({ artifactIds: ['approval-newer', 'approval-older'] }).asymmetricMatch(request.input))).toBe(true));
+      expect(screen.findByTestId('widget.loading')).toBeTruthy();
+      expect(screen.findByTestId('widget.empty')).toBeNull();
+      releaseRead();
+      await vi.waitFor(() => expect(screen.findByTestId('widget.row.node-modules')).toBeTruthy());
+      expect(screen.findByTestId('widget.row.wt-merged')).toBeNull();
+      expect(Object.keys(storage.getState().artifactOpenApprovalEntries).sort()).toEqual(['approval-newer', 'approval-older']);
+    } finally {
+      releaseRead();
+      await screen.unmount();
+    }
+  });
+
+  it('says a proposal could not be loaded and shows it after Retry', async () => {
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const active = getActiveServerSnapshot();
+    const credentials = await TokenStorage.getCredentialsForServerUrl(active.serverUrl, { serverId: active.serverId });
+    assert(credentials);
+    await restoreConnectionToActiveServer(credentials);
+    const request = proposal();
+    await seed(request);
+    putArtifact(request, 'approval-1', 1, true);
+    const project = home.artifacts(homeId);
+    let refused = true;
+    home.answer(homeId, 'POST /v1/artifacts/read', {
+      select: async (_input, { init }) => {
+        if (refused) return { status: 403, body: { error: 'refused' } };
+        const response = await project.handle('/v1/artifacts/read', init);
+        assert(response);
+        return { body: await response.json(), status: response.status };
+      },
+    });
+
+    const screen = await render('full', null);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.error')).toBeTruthy());
+    expect(screen.findByTestId('widget.empty')).toBeNull();
+    refused = false;
+    await screen.pressByTestIdAsync('widget.error-action');
+    await vi.waitFor(() => expect(screen.findByTestId('widget.row.node-modules')).toBeTruthy());
+    expect(screen.findByTestId('widget.error')).toBeNull();
+    await screen.unmount();
   });
 
   it('shows only Review and Not now where the items are not all visible (Small)', async () => {

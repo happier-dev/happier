@@ -1,12 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema,
+import { getUsageAnalyticsQueryRequestKey, UsageAnalyticsQueryBatchRequestSchema, UsageAnalyticsQueryRequestSchema, UsageEventIngestRequestSchema,
     type UsageAnalyticsQueryRequest } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { collectUsageAnalyticsBatchDelivery, projectUsageAnalyticsBatchDelivery } from '@happier-dev/protocol/usage/usageAnalyticsBatchDelivery';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
-import { db, initDbPostgres, shutdownDbClient } from '@/storage/db';
-import { inReadSnapshot } from '@/storage/inTx';
-import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { db } from '@/storage/db';
+import { deleteOwnedSession } from '@/app/session/delete/deleteOwnedSession';
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { seedCountedUsageEvents, seedCountedUsageReport } from '@/app/usage/counted/usageCount.testkit';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
+import { inReadSnapshot, inTx } from '@/storage/inTx';
+import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { recordLegacyUsageReport, recordUsageEvent, deleteNativeUsageHistory } from '../usageWriteService';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { usageRetentionBoundaryScope } from '../usageRetentionBoundary';
@@ -32,7 +36,9 @@ async function deliver(capture: Awaited<ReturnType<typeof captureUsageAnalyticsB
 }
 
 async function read(accountId: string, query: UsageAnalyticsQueryRequest) {
-    return deliver(await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, accountId, [query])), query);
+    const sessions = new Set([getUsageAnalyticsQueryRequestKey(query)]);
+    const capture = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, accountId, [query], undefined, undefined, sessions));
+    return deliver(capture, query);
 }
 
 function expectSameWire(actual: string, expected: string) {
@@ -75,6 +81,7 @@ async function writeRuntime(accountId: string, sessionId: string, at: number, to
         metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } } });
     const result = await recordUsageEvent(accountId, request);
     expect(result).toMatchObject({ ok: true });
+    await settleUsageCount(accountId);
     return result;
 }
 
@@ -83,12 +90,15 @@ async function seed() {
     const sessions = await Promise.all([0, 1].map(() => db.session.create({ data: {
         accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}',
     } })));
-    const add = (sessionId: string, at: number, total: number) => db.usageEvent.create({ data: {
-        accountId: account.id, sessionId, externalKey: randomUUID(), observedAt: new Date(at),
-        agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
-        inputTokens: total, totalTokens: total, reportedCostUsd: 0, estimatedCostUsd: 0,
-        metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
-    } });
+    const add = async (sessionId: string, at: number, total: number) => {
+        await seedCountedUsageEvents({ data: {
+            accountId: account.id, sessionId, externalKey: randomUUID(), observedAt: new Date(at),
+            agentId: 'codex', source: 'runtime', scope: 'turn_delta', isCumulative: false,
+            inputTokens: total, totalTokens: total, reportedCostUsd: 0, estimatedCostUsd: 0,
+            metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
+        } });
+        await settleUsageCount(account.id);
+    };
     await add(sessions[0]!.id, startMs + day, 3);
     await add(sessions[0]!.id, startMs + 2 * day, 5);
     await add(sessions[1]!.id, startMs + 3 * day, 7);
@@ -96,20 +106,9 @@ async function seed() {
 }
 
 describe('compact Usage activity delivery', () => {
-    let harness: Pick<LightSqliteHarness, 'resetEnv' | 'resetDbTables' | 'close'>;
+    let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
-        if (process.env.HAPPIER_DB_PROVIDER === 'postgres'
-            && process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL
-            && process.env.DATABASE_URL === process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL) {
-            // The caller supplies an isolated disposable PostgreSQL database, never the development stack.
-            initDbPostgres();
-            await db.$connect();
-            harness = { resetEnv: () => process.env, resetDbTables: async operations => {
-                for (const operation of operations) await operation();
-            }, close: shutdownDbClient };
-            return;
-        }
-        harness = await createLightSqliteHarness({ tempDirPrefix: 'happier-activity-summary-', initAuth: false });
+        harness = await createDatabaseIntegrationHarness({ tempDirPrefix: 'happier-activity-summary-', initAuth: false });
     }, 120_000);
     afterAll(async () => { await harness?.close(); });
     afterEach(async () => {
@@ -122,10 +121,11 @@ describe('compact Usage activity delivery', () => {
 
     it('conserves mixed reported totals and parts-only floors through repeated reads', async () => {
         const { account, sessions } = await seed();
-        await db.usageEvent.create({ data: { accountId: account.id, sessionId: sessions[0]!.id,
+        await seedCountedUsageEvents({ data: { accountId: account.id, sessionId: sessions[0]!.id,
             externalKey: randomUUID(), observedAt: new Date(startMs + 4 * day), agentId: 'codex',
             source: 'runtime', scope: 'turn_delta', isCumulative: false, inputTokens: 100, outputTokens: 50,
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } } } });
+        await settleUsageCount(account.id);
         const query = compactQuery();
         const cold = await read(account.id, query);
         const warm = await read(account.id, query);
@@ -135,7 +135,7 @@ describe('compact Usage activity delivery', () => {
         expect(result.value.totals.tokens.total).toBe(15);
         expect(resolveUsageMeasuredTokens(result.value.totals.tokens)).toEqual({ total: 165, fromParts: true });
         expect(result.value.summary?.execution).toMatchObject({ totalTokens: 165, tokensFromParts: true });
-        expect(result.value.sessionIds).toEqual(sessions.map(session => session.id));
+        expect(result.value.sessionIds?.toSorted()).toEqual(sessions.map(session => session.id).sort());
         expect(result.value.summary?.accountingCalendar?.value.periodSummary.totals)
             .toMatchObject({ tokens: 165, tokensFromParts: true });
     });
@@ -150,6 +150,7 @@ describe('compact Usage activity delivery', () => {
             cost: { reportedUsd: null, estimatedUsd: null, invoiceUsd: null, currency: 'USD' },
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } } });
         expect(await recordUsageEvent(account.id, unknown)).toMatchObject({ ok: true });
+        await settleUsageCount(account.id);
         const cold = await read(account.id, query);
         expect(total(cold)).toBeNull();
         const warm = await read(account.id, query);
@@ -163,7 +164,7 @@ describe('compact Usage activity delivery', () => {
         expectSameWire((await read(account.id, query)).serialized, mixed.serialized);
     });
 
-    it('preserves complete subject history as the exact end shrinks and expands again', async () => {
+    it('uses the first instant of the counted quarter when a range edge cuts through it', async () => {
         const { account, sessions, add } = await seed();
         await add(sessions[0]!.id, startMs + 2 * day + 1, 11);
         const wide = compactQuery();
@@ -171,7 +172,8 @@ describe('compact Usage activity delivery', () => {
         expect(total(expected)).toBe(26);
         const narrow = compactQuery({ startMs, endMs: startMs + 2 * day + 1 });
         const narrowed = await read(account.id, narrow);
-        expect(total(narrowed)).toBe(8);
+        // Both day-two observations count at their quarter row's first instant.
+        expect(total(narrowed)).toBe(19);
         const expanded = await read(account.id, wide);
         expectSameWire(expanded.serialized, expected.serialized);
     });
@@ -180,8 +182,13 @@ describe('compact Usage activity delivery', () => {
         const { account, sessions } = await seed();
         const query = compactQuery();
         await read(account.id, query);
-        await db.usageEvent.deleteMany({ where: { accountId: account.id, sessionId: sessions[0]!.id,
-            observedAt: { gte: new Date(startMs + 2 * day) } } });
+        await inTx(async tx => {
+            const where = { accountId: account.id, sessionId: sessions[0]!.id, observedAt: { gte: new Date(startMs + 2 * day) } };
+            const rows = await tx.usageEvent.findMany({ where });
+            await tx.usageEvent.deleteMany({ where });
+            await noteUsageWritten(tx, account.id, rows);
+        });
+        await settleUsageCount(account.id);
         const removed = await read(account.id, query);
         expect(total(removed)).toBe(10);
         const policy = readRetentionPolicyFromEnv({});
@@ -194,8 +201,10 @@ describe('compact Usage activity delivery', () => {
             select: { scope: true },
         });
         expect(remaining).toEqual([{ scope: usageRetentionBoundaryScope }]);
+        await settleUsageCount(account.id);
         expect(total(await read(account.id, query))).toBe(7);
-        await db.session.delete({ where: { id: sessions[1]!.id } });
+        await deleteOwnedSession({ sessionId: sessions[1]!.id, ownerAccountId: account.id, reason: 'user_request' });
+        await settleUsageCount(account.id);
         expect(await db.usageEvent.count({ where: { accountId: account.id, sessionId: null } })).toBe(1);
         const detached = await read(account.id, query);
         expect(total(detached)).toBe(7);
@@ -225,12 +234,14 @@ describe('compact Usage activity delivery', () => {
             source: 'codex-native', accounting: { status: 'partial', historyComplete: false, inferenceKey: 'shared' } });
         const first = await recordUsageEvent(account.id, native);
         expect(first).toMatchObject({ ok: true });
+        await settleUsageCount(account.id);
         const query = compactQuery();
         expect(total(await read(account.id, query))).toBe(26);
         expect(await recordUsageEvent(account.id, { ...native, tokens: { ...native.tokens, input: 19, total: 19 },
             cost: { ...native.cost, reportedUsd: 0.5 }, accounting: { ...native.accounting!, status: 'available' } })).toEqual(first);
         expect(await deleteNativeUsageHistory(account.id, { machineId: machine.id, sourceRootKey: subject.sourceRootKey }))
             .toEqual({ ok: true, deletedEventCount: 1 });
+        await settleUsageCount(account.id);
         expect(total(await read(account.id, query))).toBe(26);
     });
 
@@ -238,22 +249,25 @@ describe('compact Usage activity delivery', () => {
         const { account } = await seed();
         const baseline = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
-        await db.usageEvent.createMany({ data: [100, 120].map((amount, index) => ({
+        await seedCountedUsageEvents({ data: [100, 120].map((amount, index) => ({
             accountId: account.id, sessionId: baseline.id, observedAt: new Date(startMs + (index ? 1 : -1) * day),
             agentId: 'codex', modelId: index ? 'new-model' : 'old-model', source: 'runtime',
             scope: 'session_cumulative', isCumulative: true, inputTokens: amount, totalTokens: amount,
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } },
         })) });
+        await settleUsageCount(account.id);
         const query = compactQuery({ startMs, endMs: Date.now() + day });
         expect(total(await read(account.id, query))).toBe(35);
         const legacy = await db.session.create({ data: { accountId: account.id, tag: randomUUID(),
             encryptionMode: 'plain', metadata: '{}' } });
-        await db.usageReport.create({ data: { accountId: account.id, sessionId: legacy.id, key: 'retained-counter',
+        await seedCountedUsageReport({ data: { accountId: account.id, sessionId: legacy.id, key: 'retained-counter',
             data: { tokens: { total: 100, input: 100 }, cost: { total: 1 } },
             createdAt: new Date(startMs + day), updatedAt: new Date(startMs + 2 * day) } });
+        await settleUsageCount(account.id);
         expect(total(await read(account.id, query))).toBe(135);
         expect(await recordLegacyUsageReport({ accountId: account.id, sessionId: legacy.id, key: 'retained-counter',
             tokens: { total: 120, input: 120 }, cost: { total: 1.2 } })).toMatchObject({ ok: true, changed: true });
+        await settleUsageCount(account.id);
         expect(total(await read(account.id, query))).toBe(155);
         await writeRuntime(account.id, legacy.id, startMs + 3 * day, 23);
         expect(total(await read(account.id, query))).toBe(155);
@@ -272,12 +286,14 @@ describe('compact Usage activity delivery', () => {
         });
         const first = await recordUsageEvent(account.id, request(4, startMs + 4 * day + 1));
         expect(first).toMatchObject({ ok: true });
+        await settleUsageCount(account.id);
         const query = compactQuery();
         const before = await read(account.id, query);
         expect(total(before)).toBe(18);
         const replay = await recordUsageEvent(account.id, request(2, startMs + 4 * day - 1));
         if (!first.ok || !replay.ok) throw new Error('Expected accepted runtime usage');
         expect(replay.event).toEqual(first.event);
+        await settleUsageCount(account.id);
         const corrected = await read(account.id, query);
         expect(corrected.serialized === before.serialized).toBe(false);
         expect(total(corrected)).toBe(18);
@@ -287,20 +303,30 @@ describe('compact Usage activity delivery', () => {
         const { account, sessions } = await seed();
         const query = compactQuery();
         const original = await read(account.id, query);
-        const excluded = await Promise.all(TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.map((source, index) =>
-            db.usageEvent.create({ data: { accountId: account.id, sessionId: sessions[0]!.id,
-                observedAt: new Date(startMs + (4 + index) * day), agentId: 'codex', source, scope: 'turn_delta',
-                requestCount: 1, inputTokens: 900, totalTokens: 900 } })));
+        const excluded = await seedCountedUsageEvents({ data: TEAM_CREDENTIAL_ONLY_USAGE_SOURCES.map((source, index) => ({
+            accountId: account.id, sessionId: sessions[0]!.id, observedAt: new Date(startMs + (4 + index) * day),
+            agentId: 'codex', source, scope: 'turn_delta', requestCount: 1, inputTokens: 900, totalTokens: 900,
+        })) });
+        await settleUsageCount(account.id);
+        const changeSource = async (source: string) => {
+            await inTx(async tx => {
+                const where = { id: excluded[0]!.id };
+                const before = await tx.usageEvent.findUniqueOrThrow({ where });
+                const after = await tx.usageEvent.update({ where, data: { source } });
+                await noteUsageWritten(tx, account.id, [before, after]);
+            });
+            await settleUsageCount(account.id);
+        };
         const ignored = await read(account.id, query);
         expectSameWire(ignored.serialized, original.serialized);
         await db.usageEvent.updateMany({ where: { accountId: account.id, id: { in: excluded.map(row => row.id) } },
             data: { inputTokens: 1000, totalTokens: 1000, requestCount: 2 } });
         const changedAdmission = await read(account.id, query);
         expectSameWire(changedAdmission.serialized, original.serialized);
-        await db.usageEvent.update({ where: { id: excluded[0]!.id }, data: { source: 'runtime' } });
+        await changeSource('runtime');
         const personal = await read(account.id, query);
         expect(total(personal)).toBe(1015);
-        await db.usageEvent.update({ where: { id: excluded[0]!.id }, data: { source: TEAM_CREDENTIAL_ONLY_USAGE_SOURCES[0] } });
+        await changeSource(TEAM_CREDENTIAL_ONLY_USAGE_SOURCES[0]);
         const excludedAgain = await read(account.id, query);
         expectSameWire(excludedAgain.serialized, original.serialized);
     });
@@ -321,8 +347,10 @@ describe('compact Usage activity delivery', () => {
         const second = await recordUsageEvent(account.id, request(1, 120, 'epoch-A'));
         expect(second).toMatchObject({ ok: true });
         const query = compactQuery();
+        await settleUsageCount(account.id);
         expect(total(await read(account.id, query))).toBe(135);
         expect(await recordUsageEvent(account.id, request(1, 120, 'epoch-B'))).toEqual(second);
+        await settleUsageCount(account.id);
         const corrected = await read(account.id, query);
         expect(total(corrected)).toBe(235);
     });

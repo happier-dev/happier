@@ -18,6 +18,7 @@ import {
     reopenReviewComment,
     replyToReviewComment,
     subscribeReviewRunComments,
+    undoReviewRunFindingDecision,
     type ReviewRunCommentsSnapshot,
     type ReviewRunCommentsTarget,
     type ReviewFindingBulkDecisionResult,
@@ -30,6 +31,7 @@ export type ReviewCommentsModel = ReviewRunCommentsSnapshot & Readonly<{
     refresh: () => Promise<void>;
     loadMore: () => Promise<void>;
     decide: (commentId: string, decision: ReviewTriageStatus) => Promise<boolean>;
+    undoDecision: (commentId: string, expectedServerRevision: number) => Promise<boolean>;
     decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => Promise<ReviewFindingBulkDecisionResult>;
     reply: (commentId: string, body: string, clientMutationId?: string) => Promise<void>;
     reopen: (commentId: string) => Promise<void>;
@@ -40,6 +42,7 @@ const EMPTY_REVIEW_COMMENTS_MODEL: ReviewCommentsModel = Object.freeze({
     refresh: () => Promise.resolve(),
     loadMore: () => Promise.resolve(),
     decide: () => Promise.resolve(false),
+    undoDecision: () => Promise.resolve(false),
     decideMany: (commentIds: readonly string[]) => Promise.resolve({ updated: [], failed: commentIds }),
     reply: () => Promise.reject(new Error('review_comment_reference_unavailable')),
     reopen: () => Promise.reject(new Error('review_comment_reference_unavailable')),
@@ -61,6 +64,8 @@ function useReviewCommentTargets(params: Readonly<{
         refresh: () => loadReviewRunComments({ ...target, execute }),
         loadMore: () => loadMoreReviewRunComments({ ...target, execute }),
         decide: (commentId: string, decision: ReviewTriageStatus) => decideReviewRunFinding({ ...target, execute, commentId, decision }),
+        undoDecision: (commentId: string, expectedServerRevision: number) =>
+            undoReviewRunFindingDecision({ ...target, execute, commentId, expectedServerRevision }),
         decideMany: (commentIds: readonly string[], decision: ReviewTriageStatus) => decideReviewRunFindings({ ...target, execute, commentIds, decision }),
         reply: (commentId: string, body: string, clientMutationId?: string) => replyToReviewComment({ ...target, execute, commentId, body, clientMutationId }),
         reopen: (commentId: string) => reopenReviewComment({ ...target, execute, commentId }),

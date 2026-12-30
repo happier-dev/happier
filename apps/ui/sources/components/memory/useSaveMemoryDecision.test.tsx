@@ -4,6 +4,8 @@ import { MemoryDocBodyV1Schema } from '@happier-dev/protocol/prompts/library/mem
 import { createMemoryDecisionHomeFixture } from '@/dev/testkit/harness/memoryDecisionHomeFixture';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { act, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
+import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storage';
 
 installDisconnectedServerSocketBoundary();
 const { useSaveMemoryDecision } = await import('./useSaveMemoryDecision');
@@ -11,6 +13,39 @@ afterEach(standardCleanup);
 
 
 describe('decision sheet data through the real Action and Home boundary', () => {
+  it('can save to a Session that is only a list row, never opened here', async () => {
+    const f = await createMemoryDecisionHomeFixture();
+    const row = createSessionListRenderableSessionFixture({ id: 'listed-only', metadataVersion: 7 });
+    storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [f.serverId]: { 'listed-only': row } } }));
+    const seedFor = (sessionId: string) => ({ seed: { text: 'Send on Thursday.', reason: 'People read it then.', sourceMessageRef: {
+      kind: 'session' as const, session: { serverId: f.serverId, sessionId }, messageId: 'answered' } }, onSaved: vi.fn() });
+    const hook = await renderHook(() => ({ listed: useSaveMemoryDecision(seedFor('listed-only')), unknown: useSaveMemoryDecision(seedFor('unknown')) }));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent().listed.canSave).toBe(true));
+      expect(hook.getCurrent().unknown.canSave).toBe(false);
+    } finally { await hook.unmount(); await f.home.dispose(); }
+  });
+
+  it('says that the Session’s memory is off, and saves once another place is chosen', async () => {
+    const f = await createMemoryDecisionHomeFixture();
+    f.session.metadata = { ...f.session.metadata!, work: { memoryEnabled: false } };
+    storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [f.serverId]: {
+      'source-session': createSessionListRenderableSessionFixture({ id: 'source-session', metadataVersion: 1 }) } } }));
+    const onSaved = vi.fn();
+    const hook = await renderHook(() => useSaveMemoryDecision({ seed: { text: 'Send on Thursday.', reason: 'People read it then.', sourceMessageRef: {
+      kind: 'session', session: { serverId: f.serverId, sessionId: 'source-session' }, messageId: 'committed-source' } }, onSaved }));
+    try {
+      await vi.waitFor(() => expect(hook.getCurrent().canSave).toBe(true));
+      await act(async () => { await hook.getCurrent().save(); });
+      expect(hook.getCurrent()).toMatchObject({ notice: 'sessionMemoryOff', text: 'Send on Thursday.', reason: 'People read it then.' });
+      await act(async () => { await hook.getCurrent().refreshTargets(); });
+      await act(async () => { hook.getCurrent().selectTarget({ scope: 'account' }); });
+      expect(hook.getCurrent().notice).toBe(null);
+      await act(async () => { await hook.getCurrent().save(); });
+      expect(onSaved).toHaveBeenCalledOnce();
+    } finally { await hook.unmount(); await f.home.dispose(); }
+  });
+
   it('keeps the target census partial when an attached document cannot be admitted', async () => {
     const f = await createMemoryDecisionHomeFixture();
     f.resolveUnknownSourceAsReadOnly();

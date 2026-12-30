@@ -1,11 +1,13 @@
 import type { WorkflowDefinitionV1, WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { mergeWorkflowResultProvenanceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowCoordinator, workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorStore } from './coordinator';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import type { WorkflowJsonValue } from './input';
 import { shouldPublishWorkflowSharedConversation } from './workflowConversation';
 import { materializeWorkflowContainerResult } from './workflowContainerResult';
@@ -24,7 +26,8 @@ export function withoutWorkflowStepRole(definition: WorkflowDefinitionV1, blockI
 
 /** Unit fixtures enter the real coordinator with the same frozen fields as production admission. */
 export function createTestWorkflowCoordinator(deps: Parameters<typeof createWorkflowCoordinator>[0],
-  roleSelection?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['roleSelection']) {
+  roleSelection?: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['roleSelection'],
+  contributedActions: readonly ActionDefinitionV1[] = []) {
   const coordinator = createWorkflowCoordinator(deps);
   return { ...coordinator, run: async (input: Omit<CoordinatorRunInput, FrozenCoordinatorFields>
     & Partial<Pick<CoordinatorRunInput, FrozenCoordinatorFields>>) => {
@@ -41,8 +44,9 @@ export function createTestWorkflowCoordinator(deps: Parameters<typeof createWork
         authorization: input.authorization },
       admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true,
         readActionContract: async (id) => {
-          const spec = getActionSpec(ActionIdSchema.parse(id));
-          return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(spec));
+          const definition = contributedActions.find(action => action.id === id)
+            ?? actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)));
+          return freezeWorkflowActionContractV1(definition);
         } } });
     if (!accepted.ok) throw new Error(`workflow_fixture_not_materialized:${JSON.stringify(accepted.error)}`);
     return coordinator.run({ ...accepted.snapshot, ...input,
@@ -148,8 +152,12 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         lifecycle: record.lifecycle, createdAt: timestamp, updatedAt: timestamp },
         progress: { kind: 'happier.workflow-progress.v1', invocationPath: record.path, blockKind,
           attempt: String(record.attempt), logicalInvocationRecordId: record.logicalInvocationRecordId ?? record.recordId,
+          ...(record.answerRecording ? { answerRecording: record.answerRecording } : {}),
           ...(record.execution ? { execution: record.execution } : {}),
+          ...(record.workspace ? { workspace: record.workspace } : {}),
+          ...(record.input ? { input: StrictJsonValueSchema.parse(record.input) } : {}),
           ...(record.result !== undefined ? { result: record.result } : {}),
+          ...(record.reading === undefined ? {} : { reading: record.reading }),
           ...(record.reason === undefined ? {} : { reason: { code: record.reason,
             ...(record.reasonMessage === undefined ? {} : { message: record.reasonMessage }),
             ...(record.failureCause === undefined ? {} : { failureCause: record.failureCause }) } }),
@@ -214,7 +222,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         } });
       }
     },
-    commitFact: async ({ key, lifecycle, result, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance, alertConditionStates }) => {
+    commitFact: async ({ key, lifecycle, result, reading, replyOutcome, usage, reason, reasonMessage, reasonDetails, failureCause, runtimeIssueV1, validationIssues, review, execution, sharedConversationInvocationRecordId, observationDeadline, input, discussionReplyTo, resultContract, workspace, container, containerResult, resultProvenance, alertConditionStates, answerRecording }) => {
       const existing = records.get(key);
       if (!existing) throw new Error('workflow_invocation_intent_missing');
       if (existing.lifecycle === 'completed' || existing.lifecycle === 'failed'
@@ -222,6 +230,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         || existing.lifecycle === 'outcome_uncertain') {
         if (existing.lifecycle !== lifecycle
           || !sameOptionalJson(existing.result, result)
+          || JSON.stringify(existing.reading) !== JSON.stringify(reading)
           || JSON.stringify(existing.usage) !== JSON.stringify(usage)) {
           throw new Error('workflow_invocation_fact_conflict');
         }
@@ -229,8 +238,10 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
       }
       const committed = { ...existing, lifecycle, contentRevision: String(BigInt(existing.contentRevision ?? '0') + 1n),
         ...(resultProvenance ? { resultProvenance: mergeWorkflowResultProvenanceV1(existing.resultProvenance, resultProvenance) } : {}),
+        ...(answerRecording ? { answerRecording } : {}),
         ...(alertConditionStates ? { alertConditionStates: { ...existing.alertConditionStates, ...alertConditionStates } } : {}),
-        ...(review ? { review } : {}), ...(result === undefined ? {} : { result }), ...(usage === undefined ? {} : { usage }), ...(reason ? { reason } : {}), ...(execution ? { execution } : {}), ...(sharedConversationInvocationRecordId ? { sharedConversationInvocationRecordId: { ...existing.sharedConversationInvocationRecordId, ...sharedConversationInvocationRecordId } } : {}), ...(observationDeadline ? { observationDeadline } : {}), ...(input ? { input } : {}), ...(workspace ? { workspace: { ...existing.workspace, ...workspace } } : {}), ...(container ? { container } : {}), ...(containerResult ? { containerResult } : {}) };
+        ...(review ? { review } : {}), ...(result === undefined ? {} : { result }),
+        ...(reading === undefined ? {} : { reading }), ...(usage === undefined ? {} : { usage }), ...(reason ? { reason } : {}), ...(execution ? { execution } : {}), ...(sharedConversationInvocationRecordId ? { sharedConversationInvocationRecordId: { ...existing.sharedConversationInvocationRecordId, ...sharedConversationInvocationRecordId } } : {}), ...(observationDeadline ? { observationDeadline } : {}), ...(input ? { input } : {}), ...(workspace ? { workspace: { ...existing.workspace, ...workspace } } : {}), ...(container ? { container } : {}), ...(containerResult ? { containerResult } : {}) };
       const withContract = resultContract === undefined ? committed : { ...committed, resultContract };
       const withMessage = { ...withContract, ...(reasonMessage === undefined ? {} : { reasonMessage }),
         ...(discussionReplyTo ? { discussionReplyTo } : {}),

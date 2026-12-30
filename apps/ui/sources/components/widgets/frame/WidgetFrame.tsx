@@ -47,6 +47,7 @@ import { Typography } from '@/constants/Typography';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
+import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { isWidgetResourceQuietRefresh, WidgetFrameResourceActivityContext } from './widgetFrameResourceActivity';
@@ -150,6 +151,11 @@ export type WidgetFrameProps = Readonly<{
     pageSection?: boolean;
     /** A card its host measured as narrow (a Board in a side pane): its header makes room for the title as a phone's does. */
     narrow?: boolean;
+    /**
+     * "Tell me when…" beside the ⋯, for a widget whose number can be read again. It appears with the pointer or the
+     * keyboard and stays, quietly, once a check exists. A finger can't hover: there the ⋯ menu's first line opens it.
+     */
+    bell?: WidgetFrameBell;
     /** The widget's controls at the end of the header: its ⋯ menu. */
     menu?: React.ReactNode;
     /**
@@ -461,12 +467,13 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // A single-line source preserves the suffix that tells near-identical names apart. A stacked phone source
     // uses the frame's full-width two-line measure; a title keeps its tail ellipsis.
     const pageSection = props.pageSection === true;
+    const home = props.placement === 'home' && !pageSection;
     const renderText = React.useCallback<HappierWidgetFrameTextRender>((input) => input.role !== 'title' && (input.numberOfLines ?? 1) === 1 && input.text.includes(' · ') ? (
         <MiddleEllipsisText testID={input.testID} style={styles.source} value={input.text} />
     ) : (
-        <Text testID={input.testID} style={input.role !== 'title' ? styles.source : input.frameStyle === 'plain' && !pageSection ? styles.sectionLabel : styles.title}
+        <Text testID={input.testID} style={input.role !== 'title' ? styles.source : home ? styles.homeTitle : input.frameStyle === 'plain' && !pageSection ? styles.sectionLabel : styles.title}
             numberOfLines={input.numberOfLines ?? 1} accessibilityRole={input.role === 'title' ? 'header' : undefined} aria-level={input.role === 'title' ? input.headingLevel ?? 2 : undefined}>{input.text}</Text>
-    ), [styles.sectionLabel, styles.source, styles.title, pageSection]);
+    ), [styles.homeTitle, styles.sectionLabel, styles.source, styles.title, home, pageSection]);
     // A bound source's glyph from the app's icon family: the pin it is set by, or the link it follows.
     const renderSourceGlyph = React.useCallback((binding: HappierWidgetFrameSourceBinding) => (
         <Icon name={binding === 'pin' ? 'push-pin' : 'link'} size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
@@ -537,14 +544,19 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     const menu = props.menu ? <ItemRowActionsOverflowLabelContext.Provider value={nameOptions}>
         {props.menu}
     </ItemRowActionsOverflowLabelContext.Provider> : props.menu;
-    const controls = props.grip ? <View style={styles.chrome}>{menu}{props.grip}</View> : menu;
+    const hoverCapable = useHoverCapablePrimaryPointer();
+    const [engagement] = React.useState(createPlainControlsEngagement);
+    const bell = props.bell && (props.bell.active || hoverCapable) ? props.bell : null;
+    const bellControl = bell ? <WidgetFrameBellControl bell={bell} engagement={engagement} testID={props.testID} /> : null;
+    // A bell with a check stays while the other controls rest, so it stands before them in the header's own flow.
+    const restingBell = bell && !bell.active ? bellControl : null;
+    const controls = props.grip || restingBell ? <View style={styles.chrome}>{restingBell}{menu}{props.grip}</View> : menu;
     // A plain widget is a section of its column (lab crows B): with a mouse or trackpad its controls rest out of
     // sight and appear while the pointer is over it or focus is inside it. A finger cannot hover, so on touch they
     // stay shown; a card always shows them.
-    const hoverCapable = useHoverCapablePrimaryPointer();
     const revealOnHover = props.frameStyle === 'plain' && !props.controlsStayShown && hoverCapable && Boolean(props.menu || props.grip);
-    const overlayControls = revealOnHover && !props.accessory;
-    const [engagement] = React.useState(createPlainControlsEngagement);
+    const leadingAccessory = bell?.active ? <>{props.accessory}{bellControl}</> : props.accessory;
+    const overlayControls = revealOnHover && !leadingAccessory;
     // One element topology for every style: switching Card and Plain never remounts the menu that made the switch.
     const plainControls = controls
         ? <PlainControls engagement={engagement} revealOnHover={revealOnHover} testID={props.testID}>{controls}</PlainControls>
@@ -552,8 +564,8 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // Resting out of sight, the controls take no room in the header: they stand over its end, so the meta (a count,
     // "7 needs you") ends on the content edge where the rows' trailing words end. Shown, they keep that place and the
     // meta steps aside by their width (owner 2026-11-11).
-    const accessory = props.accessory
-        ? <View style={styles.chrome}>{props.accessory}{plainControls}</View>
+    const accessory = leadingAccessory
+        ? <View style={styles.chrome}>{leadingAccessory}{plainControls}</View>
         : plainControls ?? controls;
     const shiftedMeta = overlayControls && meta ? <PlainMetaShift engagement={engagement} testID={props.testID}>{meta}</PlainMetaShift> : meta;
     const compactMeta = headerAction === null ? refreshingMark : meta;
@@ -743,6 +755,23 @@ const PlainMetaShift = React.memo(function PlainMetaShift(props: Readonly<{
         style={{ paddingLeft: reserve, transform: [{ translateX: shift }] }}>{props.children}</View>;
 });
 
+export type WidgetFrameBell = Readonly<{
+    label: string;
+    /** What it does, under its line in a menu; the bell itself carries only its label. */
+    hint?: string;
+    /** This widget has a check: the bell stays and opens it. */
+    active: boolean;
+    onPress: () => void;
+}>;
+
+function WidgetFrameBellControl(props: Readonly<{ bell: WidgetFrameBell; engagement: PlainControlsEngagement; testID: string }>) {
+    const { bell } = props;
+    const engaged = React.useSyncExternalStore(props.engagement.subscribe, props.engagement.read, props.engagement.read);
+    return <View style={bell.active || engaged ? null : PLAIN_CONTROLS_AT_REST}>
+        <IconButton testID={`${props.testID}.bell`} iconName="bell" variant="plain" size={28} accessibilityLabel={bell.label} tooltip={bell.label} onPress={bell.onPress} />
+    </View>;
+}
+
 const PlainControls = React.memo(function PlainControls(props: Readonly<{
     engagement: PlainControlsEngagement;
     /** A plain widget under a hover-capable pointer; otherwise the controls are always shown. */
@@ -849,6 +878,12 @@ const stylesheet = StyleSheet.create((theme) => {
             ...Typography.default('semiBold'),
             ...happierPageTextMetrics('sectionTitle'),
             color: theme.colors.text.primary,
+        },
+        // Home's cards lead with their figure: the name over it is quiet (lab first-open final).
+        homeTitle: {
+            ...Typography.default('medium'),
+            ...happierPageTextMetrics('meta'),
+            color: theme.colors.text.secondary,
         },
         // A plain widget's title is the section label over its rows (lab crows B), on every surface.
         sectionLabel: {

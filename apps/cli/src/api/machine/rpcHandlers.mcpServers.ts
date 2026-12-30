@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { isHomeDirPath, resolveCanonicalAbsolutePath } from '@/utils/path/expandHomeDirPath';
+import { resolveAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonMcpServersDetectRequestSchema, DaemonMcpServersTestRequestSchema } from '@happier-dev/protocol/mcp/servers/daemonRpcV1';
@@ -48,7 +49,7 @@ import { resolveSessionTransportContext } from '@/session/services/resolveSessio
 import { tryDecryptSessionOwnerMetadataView, readSessionOwnerLocality } from '@/session/transport/encryption/sessionEncryptionContext';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
-import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
+import { resolveSessionCapabilityPreviewAgentId } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import type { RpcHandlerManager } from '../rpc/RpcHandlerManager';
 import type { RpcHandler, RpcHandlerContext } from '../rpc/types';
 import type { IssueMcpTestRequestAuth, McpTestRequestAuthAttachment } from '@/daemon/connectedServices/requestAuth/createDaemonMcpRequestAuthForTest';
@@ -59,7 +60,6 @@ import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mc
 import { applyAttachedPluginMcpTransport } from '@/mcp/runtime/applyAttachedPluginMcpTransport';
 import { prepareRequesterMcpTestOperation, type RequesterMcpTestOperation } from '@/mcp/servers/prepareRequesterMcpTestOperation';
 import type { MachineMcpEventConnector } from '@/mcp/events/connectMachineMcpEventServer';
-import { discoverMcpEventsForTest } from '@/mcp/events/mcpTestEventDiscovery';
 import { logger } from '@/ui/logger';
 import { createMcpClientSep3415Transport, mcpServerAdvertisesEventsExtension } from '@/mcp/events/sep3415EventObserver';
 import { reportRequesterMaterialCleanupFailure } from '@/daemon/connectedServices/purposeBindings/requesterOperationMaterial';
@@ -125,7 +125,9 @@ async function probeMcpRemoteServerTools(params: Readonly<{
     const transportProtocolVersion = (client.transport as { protocolVersion?: string } | undefined)?.protocolVersion;
     const eventDiscovery = !params.discoverEvents ? undefined : !mcpServerAdvertisesEventsExtension(client)
       ? { events: { v: 1 as const, configUpdatedAt: 0, descriptors: [] } }
-      : await discoverMcpEventsForTest({ transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal });
+      : await (await import('@/mcp/events/mcpTestEventDiscovery')).discoverMcpEventsForTest({
+          transport: createMcpClientSep3415Transport(client, outputRedaction), signal: params.signal,
+        });
     await client.close().catch(() => undefined);
     client = undefined;
     params.signal?.throwIfAborted();
@@ -701,7 +703,7 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
           if (directory && isHomeDirPath(directory)) {
             directory = resolveCanonicalAbsolutePath(directory, { env: depsEnv })?.path ?? null;
           }
-          let agentId = parsed.data.agentId;
+          let agentAddress = parsed.data.agentId;
           let capabilitySelection = parsed.data.capabilitySelection ?? (parsed.data.selection ? { mcp: parsed.data.selection } : null);
           if (parsed.data.sessionId) {
             if (!session?.ok || session.sessionId !== parsed.data.sessionId) throw new Error('session_unavailable');
@@ -712,8 +714,9 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             }
             metadata = opened;
             directory = typeof opened.path === 'string' ? opened.path : null;
-            const target = resolveBackendTargetFromSessionMetadata(opened);
-            if (target?.kind === 'backend') agentId = target.backendId;
+            const sessionAgentId = resolveSessionCapabilityPreviewAgentId(opened);
+            if (!sessionAgentId) throw new Error('session_unavailable');
+            agentAddress = sessionAgentId;
             sessionRunning = session.rawSession.active === true;
             capabilitySelection = readSessionCapabilitySelectionFromMetadataV1(opened);
           }
@@ -734,7 +737,6 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             readAvailablePluginSkillItemsV1(() => readAccountPluginSkills({ credentials, settings: operationContext.readSnapshot()?.settings,
               serverHttpBaseUrl: operationContext.serverHttpBaseUrl, signal: context?.signal, availableOnly: true,
               isCurrent: () => operationContext.isCurrent() }), context?.signal),
-            detectProviderMcpServersImpl({ directory, providers: [agentId], env: depsEnv, signal: context?.signal, assertCurrent }),
             resolveFirstPartySkillFeatures({ serverUrl: operationContext.serverHttpBaseUrl, env: depsEnv,
               settings: operationContext.readSnapshot()?.settings, signal: context?.signal }),
           ]);
@@ -742,13 +744,14 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
             const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
             try {
               await assertCurrent();
-              const { mcpServers, pluginEnablementById, catalogEntriesById } = lease.registry.contributes;
+              const { mcpServers, pluginEnablementById, catalogEntriesById, agentDefinitionsById } = lease.registry.contributes;
+              const agentId = resolveAgentRoutingId(agentAddress, agentDefinitionsById.values()) ?? agentAddress;
               const pluginIds = new Set(mcpServers?.map(entry => entry.pluginId));
               const scopesByPluginId = [...pluginIds].flatMap(pluginId => {
                 const fact = pluginId ? pluginEnablementById?.[pluginId] : undefined;
                 return pluginId && fact?.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : [];
               });
-              const refusals = await resolveSessionPluginProjectAdmissionV1({
+              const mcpPluginItemsRead = resolveSessionPluginProjectAdmissionV1({
                 scopesByPluginId,
                 async readAcceptedProjectKey() {
                   try {
@@ -759,9 +762,12 @@ export function registerMachineMcpServersRpcHandlers(params: Readonly<{
                     throw error;
                   }
                 },
-              });
-              const mcpPluginItems = await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? [];
-              const [ruleCatalog, inventory, pluginSkills, detected, featureEnabled] = await sideReads;
+              }).then(async refusals => await lease.registry.projectMcpServerItems?.(accountMcpSettings, refusals) ?? []);
+              const [mcpPluginItems, [ruleCatalog, inventory, pluginSkills, featureEnabled], detected] = await Promise.all([
+                mcpPluginItemsRead,
+                sideReads,
+                detectProviderMcpServersImpl({ directory, providers: [agentId], env: depsEnv, signal: context?.signal, assertCurrent }),
+              ]);
               await assertCurrent();
               const rules = readPromptLibraryCatalogRecordV1({ ...ruleCatalog, key: 'skill-rules' });
               if (rules.status !== 'ready' || rules.record.key !== 'skill-rules') throw new Error('skill_rules_unavailable');

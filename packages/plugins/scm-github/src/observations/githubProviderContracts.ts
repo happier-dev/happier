@@ -1,4 +1,4 @@
-import { ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema, type ConnectedAccountActionFormSelectionV1, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
+import { ConnectedAccountActionFormOwnOrTeamSelectionV1Schema, ConnectedAccountActionFormSelectionV1Schema, QualifiedConnectedAccountRefSchema, type ConnectedAccountActionFormSelectionV1, type ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/plugin-sdk/events';
 import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import { GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../connectedAccounts/service.js';
@@ -48,7 +48,7 @@ function defineGithubRepositorySourceConfig<T>(credentialRef: ProtocolComposable
 
 /** Preview publication has the same personal credential contract as its Triage binding. */
 export const GithubPreviewPublicationSourceConfigV1Schema = defineGithubRepositorySourceConfig(QualifiedConnectedAccountRefSchema);
-export const GithubAutomationRepositorySourceConfigV1Schema = defineGithubRepositorySourceConfig(ConnectedAccountActionFormSelectionV1Schema);
+export const GithubAutomationRepositorySourceConfigV1Schema = defineGithubRepositorySourceConfig(ConnectedAccountActionFormOwnOrTeamSelectionV1Schema);
 /** Known media locations for cooperative network disclosure, not a redirect allowlist. */
 export const GITHUB_PRIVATE_MEDIA_HOST_SUFFIXES_V1 = Object.freeze([
   'actions.githubusercontent.com', 'blob.core.windows.net', 'release-assets.githubusercontent.com',
@@ -75,11 +75,22 @@ export type GithubAutomationRepositoryEventSourceConfigV1 = Readonly<{
   }>;
 }>;
 
-/** Exact placement retained by the Automation definition, never a plugin setting. */
-export const GithubDeploymentMonitoringSelectionV1Schema = defineProtocolObject({
-  monitoringMachineId: defineProtocolString({ minLength: 1, pattern: '^\\S(?:.*\\S)?$' }),
+const monitoringMachineId = defineProtocolString({ minLength: 1, pattern: '^\\S(?:.*\\S)?$' });
+const deploymentDeliveryFields = {
   deliveryMode: defineProtocolUnion([defineProtocolLiteral('automatic'), defineProtocolLiteral('webhook'), defineProtocolLiteral('polling')]).optional(),
   pollingIntervalMs: defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER }).optional(),
+};
+
+/** Exact placement retained by the Automation definition, never a plugin setting. */
+export const GithubDeploymentMonitoringSelectionV1Schema = defineProtocolObject({
+  monitoringMachineId,
+  ...deploymentDeliveryFields,
+}, { policy: 'closed' });
+
+/** Setup can collect delivery before the editor has supplied the monitoring Machine. */
+export const GithubDeploymentMonitoringSetupSelectionV1Schema = defineProtocolObject({
+  monitoringMachineId: monitoringMachineId.optional(),
+  ...deploymentDeliveryFields,
 }, { policy: 'closed' });
 export function parseGithubDeploymentMonitoringSelection(value: unknown): NonNullable<GithubAutomationRepositoryEventSourceConfigV1['deploymentReview']> {
   const parsed = GithubDeploymentMonitoringSelectionV1Schema.safeParse(value);

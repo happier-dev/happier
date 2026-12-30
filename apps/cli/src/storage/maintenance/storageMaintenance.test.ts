@@ -14,6 +14,9 @@ import { createLogRetentionOwner, storageLogRoots } from '@/utils/logs/logRetent
 import { createTrashStore, resolveTrashOsUserId } from '../trash/trashStore';
 import { createStorageMaintenance } from './storageMaintenance';
 import { createStorageService } from '../storageService';
+import { createLocalHistoryService } from '../agentSessions/localHistoryService';
+import type { LocalHistorySource } from '../agentSessions/inventory';
+import type { StorageOperationActor } from '../storageService';
 import { readStoragePathIdentity, removeStoragePath } from '../trash/removeStoragePath';
 import { createDaemonStorageVitalsBindings } from '@/daemon/resources/createDaemonStorageVitalsBindings';
 import { createMachineResourceSummary } from '@/daemon/resources/machineResourceSummary';
@@ -27,10 +30,17 @@ import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/r
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import { createStoragePolicyFixture } from '../storagePolicy.testkit';
 
+const tagIndex = vi.hoisted(() => ({ available: true }));
+vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>();
+  return { ...actual, lookupSessionsByTags: async () => tagIndex.available
+    ? { state: 'available' as const, sessions: [] } : { state: 'unavailable' as const } };
+});
+
 // The Node timer module is the external clock boundary; use Vitest's same fake clock.
-const clockBoundary = vi.hoisted(() => ({ onArm: undefined as (() => void) | undefined }));
+const clockBoundary = vi.hoisted(() => ({ onArm: undefined as ((delay?: number) => void) | undefined }));
 vi.mock('node:timers', () => ({ setTimeout: (callback: () => void, delay?: number) => {
-  const timer = globalThis.setTimeout(callback, delay); clockBoundary.onArm?.(); return timer;
+  const timer = globalThis.setTimeout(callback, delay); clockBoundary.onArm?.(delay); return timer;
 },
   clearTimeout: (handle: ReturnType<typeof globalThis.setTimeout>) => globalThis.clearTimeout(handle) }));
 vi.mock('node:fs/promises', async importOriginal => {
@@ -49,7 +59,8 @@ let scratch: string;
 let serial = 0;
 const size = { allocatedBytes: 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: false, atLeast: false };
 
-async function fixture(withRecording = false, readIdle?: () => boolean | Promise<boolean>) {
+async function fixture(withRecording = false, readIdle?: () => boolean | Promise<boolean>,
+    runAgentSessionCleanup?: (periods: Readonly<Record<string, { olderThanDays: number }>>, beforeEffect: () => Promise<void>) => Promise<number>) {
   const home = join(scratch, `home-${serial++}`); await fs.mkdir(home);
   const logDir = join(home, 'logs'); await fs.mkdir(logDir);
   let policy = MachineStoragePolicyV1Schema.parse({});
@@ -79,7 +90,7 @@ async function fixture(withRecording = false, readIdle?: () => boolean | Promise
     env: { HAPPIER_CRASHED_SESSION_LOG_KEEP_COUNT: '1' }, onError: error => errors.push(error) });
   const maintenance = createStorageMaintenance({ readPolicy, subscribePolicy: listener => resourcesPolicy.subscribeKey('storage', listener), subscribeVolumes: subscribe(volumeListeners),
     isIdle: () => readIdle ? readIdle() : idle, subscribeIdle: subscribe(idleListeners), isOnPower: () => power, subscribePower: subscribe(idleListeners),
-    getTrashStore: async () => store, logs, recordings, runScheduledScan: async () => { scans++; return true; }, activityLog,
+    getTrashStore: async () => store, logs, recordings, runAgentSessionCleanup, runScheduledScan: async () => { scans++; return true; }, activityLog,
     actorAccountId: 'custodian', onError: error => errors.push(error) });
   async function writeLog(name: string, ageDays: number, dir = logDir) {
     await fs.mkdir(dir, { recursive: true }); const path = join(dir, name); await fs.writeFile(path, Buffer.alloc(4096, 7));
@@ -210,6 +221,143 @@ describe('one due-time storage maintenance owner with real retained files', () =
     } finally { on.dispose(); }
   });
 
+  it('runs enabled Agent history cleanup once at startup and skips later edges and an off start', async () => {
+    const run = vi.fn(async () => 0);
+    const off = await fixture(false, undefined, run);
+    const on = await fixture(false, undefined, run);
+    try {
+      await off.maintenance.start();
+      expect(run).not.toHaveBeenCalled();
+      await on.setPolicy({ agentSessionCleanup: { pi: { olderThanDays: 30 } } });
+      await on.maintenance.start();
+      expect(run).toHaveBeenCalledExactlyOnceWith({ pi: { olderThanDays: 30 } }, expect.any(Function));
+      on.setIdlePower(true, true);
+      await on.maintenance.requestPass();
+      on.setIdlePower(false, false);
+      await on.maintenance.requestPass();
+      expect(run).toHaveBeenCalledTimes(1);
+    } finally { off.maintenance.stop(); on.maintenance.stop(); }
+  });
+
+  it('previews fixture logs, moves the first batch immediately, and walks once on restart', async () => {
+    const f = await fixture();
+    const directory = join(scratch, `pi-history-${serial++}`);
+    await fs.mkdir(directory);
+    const old = new Date(Date.now() - 70 * day);
+    async function write(id: string) {
+      const path = join(directory, id);
+      await fs.writeFile(path, 'fixture Agent transcript');
+      await fs.utimes(path, old, old);
+      return path;
+    }
+    const first = await write('first.jsonl');
+    const retained = await write('retained.jsonl');
+    const readLog = async (id: string) => {
+      const path = join(directory, id);
+      const stat = await fs.stat(path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return null;
+        throw error;
+      });
+      return { remoteSessionId: id, exists: stat !== null, paths: [path], mtimeMs: stat?.mtimeMs ?? null,
+        sizeBytes: stat?.size ?? null, subagentTranscripts: null };
+    };
+    const externalSource = { kind: 'piAgentDir' as const, agentDir: directory };
+    const source: LocalHistorySource = { key: { agentId: 'pi', sourceKey: 'fixture' }, storage: 'files', label: 'Pi',
+      async listMetadata() {
+        return Promise.all((await fs.readdir(directory)).map(async id => {
+          const log = await readLog(id);
+          return { remoteSessionId: id, updatedAtMs: Math.floor(log.mtimeMs ?? 0),
+            logFacts: { primaryPath: log.paths[0], sizeBytes: log.sizeBytes ?? 0 } };
+        }));
+      },
+      describe: locators => Promise.all(locators.map(({ remoteSessionId }) => readLog(remoteSessionId))),
+      annotation: { agentId: 'pi', source: externalSource, sourceKeyOwner: { sourceKey: 'fixture', resolveSourceKey: () => 'fixture' },
+        credentials: { token: 'fixture', encryption: null }, machineId: 'machine' },
+    };
+    const walks = () => vi.mocked(fs.readdir).mock.calls.filter(([path]) => path === directory).length;
+    const target = { machineId: 'machine', agentId: 'pi' };
+    const actor: StorageOperationActor = { accountId: 'custodian', custodianAccountId: 'custodian', kind: 'person',
+      assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+    let volumeRefreshUnavailable = false;
+    function service() {
+      const history = createLocalHistoryService({ machineId: 'machine', activeServerDir: f.home,
+        discover: async () => [source], now: Date.now, publishKeptDueAtMs() {} });
+      return createStorageService({ machineId: 'machine', homeDir: f.home, activityLog: f.activityLog,
+        resourcesPolicy: f.resourcesPolicy, custodianAccountId: actor.accountId, localHistory: async () => history,
+        catalog: { happyHomeDir: f.home, activeServerDir: f.home, tempRoot: join(f.home, 'absent-temp'),
+          readProjects: () => ({ status: 'ready', projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [retained] }) },
+        refreshVolumes: async () => {
+          if (volumeRefreshUnavailable) throw Object.assign(new Error('Fixture volume refresh unavailable'), { code: 'EIO' });
+        },
+        readVolumes: () => [{ id: 'fixture', label: 'Fixture', mount: scratch, totalBytes: 1_000_000, availableBytes: 500_000 }],
+        maintenance: { subscribeVolumes: f.subscribeVolumes, isIdle: f.isIdle, subscribeIdle: f.subscribeIdle,
+          isOnPower: f.isOnPower, subscribePower: f.subscribeIdle, logs: f.logs, recordings: f.recordings,
+          activityLog: f.activityLog, actorAccountId: 'custodian', onError: error => f.errors.push(error) } });
+    }
+    let running = service();
+    try {
+      await running.initialize();
+      const legacy = await running.localHistoryStatus({ machineId: 'machine' });
+      expect(legacy.sources[0]).not.toHaveProperty('cleanup');
+      const status = await running.localHistoryStatus({ machineId: 'machine', includeCleanupCapabilities: true });
+      expect(status.sources[0]).toMatchObject({ bulkRemove: { allowed: true }, cleanup: { allowed: true }, olderThanDays: null });
+      expect(walks()).toBe(0);
+      tagIndex.available = false;
+      await expect(running.localHistoryCleanupPreview({ ...target, olderThanDays: 30 }, { actor }))
+        .resolves.toEqual({ count: 0, bytes: 0, annotationsIncomplete: true });
+      expect(await fs.readFile(first, 'utf8')).toBe('fixture Agent transcript');
+      tagIndex.available = true;
+      const preview = await running.localHistoryCleanupPreview({ ...target, olderThanDays: 30 }, { actor });
+      expect(preview).toMatchObject({ count: 1, bytes: expect.any(Number) });
+      expect(preview.bytes).toBeGreaterThan(0);
+      expect(walks()).toBe(2);
+      if (!('reviewedBatch' in preview)) throw new Error('Expected a reviewed batch');
+
+      const enable = { ...target, olderThanDays: 30, expectedCurrentDays: null, reviewedBatch: preview.reviewedBatch };
+      const saved = join(scratch, `saved-agent-log-${serial++}`);
+      await fs.rename(first, saved);
+      const replacement = await write('replacement.jsonl');
+      await expect(running.localHistoryCleanupSet(enable, { actor }))
+        .rejects.toMatchObject({ code: 'local_history_batch_changed' });
+      await expect(fs.stat(replacement)).resolves.toBeDefined();
+      await fs.rm(replacement);
+      await fs.rename(saved, first);
+      const enabled = await running.localHistoryCleanupSet(enable, { actor });
+      expect(enabled.applied?.outcomes).toMatchObject([{ status: 'moved' }]);
+      await expect(fs.stat(first)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(running.localHistoryCleanupSet({ ...target, olderThanDays: 45, expectedCurrentDays: 30 }, { actor }))
+        .resolves.toEqual({ olderThanDays: 45, applied: null });
+      expect(walks()).toBe(4);
+      running.dispose();
+      const next = await write('next.jsonl');
+      running = service();
+      await running.initialize();
+      expect(f.errors).toEqual([]);
+      expect(walks()).toBe(5);
+      await expect(fs.stat(next)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(await fs.readFile(retained, 'utf8')).toBe('fixture Agent transcript');
+      expect((await f.activityLog.list({ range: 'today' })).entries)
+        .toContainEqual(expect.objectContaining({ kind: 'housekeeping', subject: expect.objectContaining({ agentSessions: 1 }) }));
+      await expect(running.localHistoryCleanupSet({ ...target, olderThanDays: null }, { actor }))
+        .resolves.toEqual({ olderThanDays: null, applied: null });
+      f.setIdlePower(true, true);
+      expect(walks()).toBe(5);
+
+      const afterOptOut = await write('after-opt-out.jsonl');
+      const retryPreview = await running.localHistoryCleanupPreview({ ...target, olderThanDays: 30 }, { actor });
+      if (!('reviewedBatch' in retryPreview)) throw new Error('Expected a reviewed batch');
+      expect(retryPreview.count).toBe(1);
+      volumeRefreshUnavailable = true;
+      const result = await running.localHistoryCleanupSet({
+        ...target, olderThanDays: 30, expectedCurrentDays: null, reviewedBatch: retryPreview.reviewedBatch,
+      }, { actor });
+      expect(await fs.readFile(afterOptOut, 'utf8')).toBe('fixture Agent transcript');
+      const published = await running.localHistoryStatus({ machineId: 'machine', includeCleanupCapabilities: true });
+      expect(result).toEqual({ olderThanDays: 30, applied: null, applicationFailure: { errorCode: 'EIO' } });
+      expect(published.sources[0]?.olderThanDays).toBe(30);
+    } finally { running.dispose(); tagIndex.available = true; }
+  });
+
   it('does no Storage invalidation, catalog, sizing or maintenance work for unrelated policy changes', async () => {
     const f = await fixture();
     const cache = join(f.home, 'cache'); await fs.mkdir(cache); await fs.writeFile(join(cache, 'bytes'), Buffer.alloc(8192));
@@ -331,7 +479,7 @@ describe('one due-time storage maintenance owner with real retained files', () =
         await expect(service.summary({ actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         await expect(service.itemsCheck([{ itemId: item.itemId, path: item.path }], { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         const items = reviewed.items.map(item => ({ ref: item.ref, expect: item.expect, claimedVerdict: item.verdict }));
-        await expect(service.trashMove({ machineId: 'machine', items }, { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
+        await expect(service.trashMove({ items }, { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         await expect(service.deleteNow({ machineId: 'machine', items }, { actor })).rejects.toMatchObject({ code: 'policy_unavailable' });
         await expect(service.trashRestore({ machineId: 'machine', entryIds: [retained.entryId] }, { actor })).resolves.toMatchObject({
           outcomes: [{ entryId: retained.entryId, status: 'failed', reason: { code: 'policy_unavailable' } }],
@@ -581,7 +729,8 @@ describe('one due-time storage maintenance owner with real retained files', () =
       expect(after.find(state => 'volumeId' in state.target && state.target.volumeId === 'volume-1')).toBeDefined();
       // A later due pass is held again, then policy-off retires pending admission.
       secondComplete = createDeferred(); blocked = createDeferred<'blocked' | 'second_native'>(); powerChecked = createDeferred(); idle = true; closeMakesBusy = true;
-      const rearmed = createDeferred<void>(); clockBoundary.onArm = () => rearmed.resolve();
+      // The pass that just scanned still arms next week's date; wait for the new time.
+      const rearmed = createDeferred<void>(); clockBoundary.onArm = delay => { if (delay !== undefined && delay <= 60_000) rearmed.resolve(); };
       await f.setPolicy({ scheduledScan: schedule() }); await rearmed.promise; clockBoundary.onArm = undefined;
       await vi.advanceTimersByTimeAsync(60_000);
       expect(await blocked.promise).toBe('blocked');
@@ -710,6 +859,67 @@ describe('one due-time storage maintenance owner with real retained files', () =
     expect(housekeeping[0].freedBytes).toBeGreaterThan(0); expect(f.automatic).toEqual([]);
     await f.maintenance.requestPass(); expect((await f.activityLog.list({ range: 'today' })).entries.filter(row => row.kind === 'housekeeping')).toHaveLength(1);
     expect(f.errors).toEqual([]); f.maintenance.stop(); expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('rearms Trash when its deadline crosses during reconciliation without a change edge', async () => {
+    const f = await fixture();
+    await f.setPolicy({ trashEmptyAfterDays: 1, logRetentionDays: null });
+    const path = join(f.home, 'crossing-deadline');
+    await fs.writeFile(path, 'disposable test file');
+    const entry = await (await f.store.prepare({ path, title: 'Crossing deadline', batchId: 'maintenance', size,
+      movedBy: { accountId: 'custodian', kind: 'person' } })).commit();
+    vi.setSystemTime(entry.movedAt + day - 1);
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const readDir = vi.mocked(fs.readdir);
+    const implementation = readDir.getMockImplementation() ?? actual.readdir;
+    readDir.mockImplementation(async (...args) => {
+      if (args[0] === join(f.home, 'trash')) {
+        entered.resolve();
+        await resume.promise;
+      }
+      return implementation(...args);
+    });
+    try {
+      const starting = f.maintenance.start();
+      await entered.promise;
+      vi.setSystemTime(entry.movedAt + day);
+      resume.resolve();
+      await starting;
+      expect(vi.getTimerCount()).toBe(1);
+      const emptied = createDeferred<void>();
+      const release = f.store.subscribe(() => emptied.resolve());
+      try {
+        await vi.advanceTimersByTimeAsync(1);
+        await emptied.promise;
+        expect(await f.store.list()).toEqual([]);
+      } finally { release(); }
+    } finally { readDir.mockImplementation(implementation); f.maintenance.stop(); }
+  });
+
+  it('sets the requested weekly scan time on the selected date across spring-forward', async () => {
+    vi.stubEnv('TZ', 'Europe/Amsterdam');
+    try {
+      const springSunday = Date.parse('2026-03-29T00:00:00Z');
+      expect(new Date(springSunday).getTimezoneOffset()).toBe(-60);
+      expect(new Date(springSunday + day).getTimezoneOffset()).toBe(-120);
+      for (const { now, weekday, due } of [
+        { now: springSunday, weekday: 1, due: '2026-03-30T00:30:00Z' },
+        { now: springSunday + 3 * 3_600_000, weekday: 0, due: '2026-04-05T00:30:00Z' },
+      ]) {
+        vi.setSystemTime(now);
+        const f = await fixture();
+        await f.setPolicy({ logRetentionDays: null, wholeDiskEnabled: true,
+          scheduledScan: { weekday, time: '02:30', onlyOnPower: true } });
+        const delays: (number | undefined)[] = [];
+        clockBoundary.onArm = delay => delays.push(delay);
+        try {
+          await f.maintenance.start();
+          expect.soft(delays).toEqual([Date.parse(due) - now]);
+        } finally { clockBoundary.onArm = undefined; f.maintenance.stop(); }
+      }
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('rearms existing Never Trash on a policy edge, then empties at the new deadline', async () => {

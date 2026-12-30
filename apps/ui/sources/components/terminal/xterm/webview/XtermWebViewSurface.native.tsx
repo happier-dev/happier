@@ -1,3 +1,4 @@
+import { terminalArrowSequence, type TerminalArrowDirection, type TerminalKeyModifiers } from '../../embedded/keys/terminalKeyInput';
 import * as React from 'react';
 import { View } from 'react-native';
 import { WebView } from 'react-native-webview';
@@ -22,6 +23,7 @@ import type { FindEngine, EmbeddedTerminalWriteOptions } from '../../embedded/em
 import { resolveXtermFindColors } from '../findColors';
 import { createWebViewFindEngine } from './findBridge';
 import { useEmbeddedFindKeyboard } from '@/keyboard/KeyboardShortcutProvider';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { NativeHardwareKeyboardEventLike } from '@/keyboard/runtime';
 
 const XTERM_WEBVIEW_BOOT_RETRY_LIMIT = 1;
@@ -41,6 +43,7 @@ export type XtermWebViewSurfaceHandle = Readonly<{
     writeBytes: (input: XtermWriteBytesInput) => boolean | Readonly<{ status: 'queued' }>;
     clear: () => void;
     focus: () => void;
+    sendArrow: (direction: TerminalArrowDirection, modifiers: TerminalKeyModifiers) => void;
 }>;
 
 export type XtermWebViewRejectedWrite = Readonly<Pick<XtermWriteCompleteEvent,
@@ -48,7 +51,7 @@ export type XtermWebViewRejectedWrite = Readonly<Pick<XtermWriteCompleteEvent,
 >>;
 
 export type XtermWebViewRendererFailure = Readonly<{
-    type: 'boot-retry-exhausted';
+    type: 'boot-retry-exhausted' | 'ready-page-lost';
     code: string;
     rejectedWrites: readonly XtermWebViewRejectedWrite[];
 }>;
@@ -58,6 +61,7 @@ export type XtermWebViewSurfaceProps = Readonly<{
     onInput: (data: string) => void;
     onPaste?: (data: string) => void | Promise<unknown>;
     onCopySelection?: (text: string) => void;
+    onSelectionChange?: (text: string) => void;
     onLink?: (url: string) => void;
     onResize: (cols: number, rows: number) => void;
     onReady: (cols: number, rows: number) => void;
@@ -83,10 +87,10 @@ function readTerminalSizePayload(value: unknown): TerminalSizePayload | null {
     return { cols, rows };
 }
 
-function readStringPayloadField(value: unknown, key: string): string | null {
+function readStringPayloadField(value: unknown, key: string, allowEmpty = false): string | null {
     if (!value || typeof value !== 'object') return null;
     const field = (value as Record<string, unknown>)[key];
-    return typeof field === 'string' && field.length > 0 ? field : null;
+    return typeof field === 'string' && (allowEmpty || field.length > 0) ? field : null;
 }
 
 function readBootErrorCode(value: unknown): string {
@@ -136,41 +140,29 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
         const maxChunkBytes = typeof props.bridgeMaxChunkBytes === 'number' ? props.bridgeMaxChunkBytes : 64_000;
         const maxPendingWriteBytes = props.maxPendingWriteBytes ?? DEFAULT_XTERM_WEBVIEW_MAX_PENDING_WRITE_BYTES;
         const allowCdnFallback = typeof __DEV__ === 'boolean' ? __DEV__ : true;
-        const readOnlyRef = React.useRef(props.readOnly === true);
-        readOnlyRef.current = props.readOnly === true;
-
-        const html = React.useMemo(
-            () =>
-                buildXtermWebViewHtml({
-                    theme: {
-                        backgroundColor: theme.colors.surface.base,
-                        textColor: theme.colors.text.primary,
-                        cursorColor: theme.colors.text.primary,
-                        selectionBackgroundColor: theme.colors.surface.selected,
-                        isDark: Boolean(theme.dark),
-                        findColors: resolveXtermFindColors(theme.colors.find, theme.colors.surface.base),
-                    },
-                    fontSizePx: Math.max(8, Math.round(props.fontSize)),
-                    // State changes travel over the bridge; rebuilding HTML discards retained output.
-                    // A real HTML rebuild/recovery still starts with the current state.
-                    readOnly: readOnlyRef.current,
-                    lineHeightPx: Math.max(10, Math.round(props.lineHeightPx)),
-                    maxChunkBytes,
-                    allowCdnFallback,
-                    interactionContract: buildTerminalRendererInteractionContract('xterm-webview'),
-                }),
-            [
-                allowCdnFallback,
-                maxChunkBytes,
-                props.fontSize,
-                props.lineHeightPx,
-                theme.colors.surface.base,
-                theme.colors.surface.selected,
-                theme.colors.text.primary,
-                theme.dark,
-                theme.colors.find,
-            ],
-        );
+        const notifyRendererFailure = useEventCallback((failure: XtermWebViewRendererFailure) => props.onRendererFailure?.(failure));
+        const appearance = React.useMemo(() => ({
+            theme: {
+                backgroundColor: theme.colors.surface.base,
+                textColor: theme.colors.text.primary,
+                cursorColor: theme.colors.text.primary,
+                selectionBackgroundColor: theme.colors.surface.selected,
+                isDark: Boolean(theme.dark),
+                findColors: resolveXtermFindColors(theme.colors.find, theme.colors.surface.base),
+            },
+            fontSizePx: Math.max(8, Math.round(props.fontSize)),
+            lineHeightPx: Math.max(10, Math.round(props.lineHeightPx)),
+        }), [props.fontSize, props.lineHeightPx, theme.colors.surface.base, theme.colors.surface.selected,
+            theme.colors.text.primary, theme.dark, theme.colors.find]);
+        const bootOptions = React.useRef({ ...appearance, readOnly: props.readOnly === true });
+        bootOptions.current = { ...appearance, readOnly: props.readOnly === true };
+        // Changing the HTML source replaces the guest. Apply live appearance over the bridge.
+        const html = React.useMemo(() => buildXtermWebViewHtml({
+            ...bootOptions.current,
+            maxChunkBytes,
+            allowCdnFallback,
+            interactionContract: buildTerminalRendererInteractionContract('xterm-webview'),
+        }), [allowCdnFallback, maxChunkBytes, reloadNonce]);
 
         const webViewSource = React.useMemo(() => ({ html }), [html]);
         const containerStyle = React.useMemo(
@@ -206,7 +198,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             bootFailureReportedRef.current = false;
             clearLiveWriteBatch();
             clearBootReadyTimeout();
-        }, [clearBootReadyTimeout, clearLiveWriteBatch, html]);
+        }, [allowCdnFallback, clearBootReadyTimeout, clearLiveWriteBatch, maxChunkBytes]);
 
         React.useLayoutEffect(() => {
             activeWebViewGenerationRef.current = reloadNonce;
@@ -310,7 +302,7 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             return true;
         }, [flushLiveWriteBatch, maxPendingWriteBytes, postEnvelope]);
 
-        const rejectPendingWritesAfterBootFailure = React.useCallback((code: string) => {
+        const reportRendererFailure = React.useCallback((type: XtermWebViewRendererFailure['type'], code: string) => {
             if (bootFailureReportedRef.current) {
                 return;
             }
@@ -326,30 +318,32 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             pendingEnvelopeRef.current = [];
             pendingWriteBytesRef.current = 0;
             clearLiveWriteBatch();
-            props.onRendererFailure?.({
-                type: 'boot-retry-exhausted',
+            notifyRendererFailure({
+                type,
                 code,
                 rejectedWrites,
             });
-        }, [clearLiveWriteBatch, props.onRendererFailure]);
+        }, [clearLiveWriteBatch, notifyRendererFailure]);
 
         const handleWebViewBootFailure = React.useCallback((webViewGeneration: number, code: string) => {
             if (!mountedRef.current || webViewGeneration !== activeWebViewGenerationRef.current || bootFailureReportedRef.current) {
                 return;
             }
+            const wasReady = readyRef.current;
             readyRef.current = false;
             onFindEngineRef.current?.(null);
             findBridge.retire();
             clearBootReadyTimeout();
-            if (bootRetryCountRef.current < XTERM_WEBVIEW_BOOT_RETRY_LIMIT) {
+            if (!wasReady && bootRetryCountRef.current < XTERM_WEBVIEW_BOOT_RETRY_LIMIT) {
                 bootRetryCountRef.current += 1;
                 setReloadNonce((value) => value + 1);
                 return;
             }
-            rejectPendingWritesAfterBootFailure(code);
-        }, [clearBootReadyTimeout, findBridge, rejectPendingWritesAfterBootFailure]);
+            reportRendererFailure(wasReady ? 'ready-page-lost' : 'boot-retry-exhausted', code);
+        }, [clearBootReadyTimeout, findBridge, reportRendererFailure]);
 
         React.useEffect(() => {
+            if (readyRef.current) return;
             const timeout = setTimeout(() => {
                 handleWebViewBootFailure(reloadNonce, XTERM_WEBVIEW_READY_TIMEOUT_CODE);
             }, XTERM_WEBVIEW_BOOT_READY_TIMEOUT_MS);
@@ -411,6 +405,13 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                     if (!readyRef.current) return;
                     postEnvelope({ v: 1, type: 'focus', payload: {} });
                 },
+                sendArrow: (direction, modifiers) => {
+                    if (!readyRef.current) return;
+                    postEnvelope({ v: 1, type: 'arrow', payload: {
+                        normal: terminalArrowSequence(direction, modifiers),
+                        application: terminalArrowSequence(direction, modifiers, true),
+                    } });
+                },
             }),
             [clearLiveWriteBatch, enqueueEnvelope, enqueueLiveTextWrite, postEnvelope, requestNativeFocus, findBridge],
         );
@@ -420,37 +421,20 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
             postEnvelope({ v: 1, type: 'setReadOnly', payload: { readOnly: props.readOnly === true } });
         }, [postEnvelope, props.readOnly]);
 
-        React.useEffect(() => {
-            if (!readyRef.current) return;
-            postEnvelope({
-                v: 1,
-                type: 'setTheme',
-                payload: {
-                    backgroundColor: theme.colors.surface.base,
-                    textColor: theme.colors.text.primary,
-                    cursorColor: theme.colors.text.primary,
-                    selectionBackgroundColor: theme.colors.surface.selected,
-                    isDark: Boolean(theme.dark),
-                    findColors: resolveXtermFindColors(theme.colors.find, theme.colors.surface.base),
-                },
-            });
+        const applyAppearance = React.useCallback(() => {
+            postEnvelope({ v: 1, type: 'setTheme', payload: appearance.theme });
             postEnvelope({
                 v: 1,
                 type: 'setFontSize',
                 payload: {
-                    fontSizePx: Math.max(8, Math.round(props.fontSize)),
+                    fontSizePx: appearance.fontSizePx,
                     lineHeight: Math.max(1, Math.min(2.5, props.lineHeightPx / Math.max(1, props.fontSize))),
                 },
             });
-        }, [
-            postEnvelope,
-            props.fontSize,
-            props.lineHeightPx,
-            theme.colors.surface.base,
-            theme.colors.surface.selected,
-            theme.colors.text.primary,
-            theme.dark,
-        ]);
+        }, [appearance, postEnvelope, props.fontSize, props.lineHeightPx]);
+        React.useEffect(() => {
+            if (readyRef.current) applyAppearance();
+        }, [applyAppearance]);
 
         const onMessageRef = React.useRef<(event: { nativeEvent: { data: string } }) => void>(() => {});
         onMessageRef.current = (event) => {
@@ -482,31 +466,13 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 if (!payload) return;
                 clearBootReadyTimeout();
                 readyRef.current = true;
+                props.onSelectionChange?.('');
                 onFindEngineRef.current?.(findBridge.engine);
                 postEnvelope({ v: 1, type: 'find.keybindings', payload: { signatures: findKeyboard.signatures } });
                 requestNativeFocus();
                 props.onReady(payload.cols, payload.rows);
                 postEnvelope({ v: 1, type: 'setReadOnly', payload: { readOnly: props.readOnly === true } });
-                postEnvelope({
-                    v: 1,
-                    type: 'setTheme',
-                    payload: {
-                        backgroundColor: theme.colors.surface.base,
-                        textColor: theme.colors.text.primary,
-                        cursorColor: theme.colors.text.primary,
-                        selectionBackgroundColor: theme.colors.surface.selected,
-                        isDark: Boolean(theme.dark),
-                        findColors: resolveXtermFindColors(theme.colors.find, theme.colors.surface.base),
-                    },
-                });
-                postEnvelope({
-                    v: 1,
-                    type: 'setFontSize',
-                    payload: {
-                        fontSizePx: Math.max(8, Math.round(props.fontSize)),
-                        lineHeight: Math.max(1, Math.min(2.5, props.lineHeightPx / Math.max(1, props.fontSize))),
-                    },
-                });
+                applyAppearance();
                 flushPendingWrite();
                 return;
             }
@@ -529,6 +495,12 @@ export const XtermWebViewSurface = React.forwardRef<XtermWebViewSurfaceHandle, X
                 const data = readStringPayloadField(decoded.payload, 'text');
                 if (!data) return;
                 void props.onPaste?.(data);
+                return;
+            }
+
+            if (decoded.type === 'selection') {
+                const text = readStringPayloadField(decoded.payload, 'text', true);
+                if (text !== null) props.onSelectionChange?.(text);
                 return;
             }
 

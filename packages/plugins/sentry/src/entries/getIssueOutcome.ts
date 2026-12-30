@@ -20,6 +20,7 @@
 import { SENTRY_FAILURE_CODES, type SentryFailureV1 } from '../sentryContracts.js';
 import type { SentryApiClientV1, SentryApiOutcomeV1 } from '../api/sentryApiClient.js';
 import { classifySentryFailure } from '../api/sentryFailure.js';
+import { decodeSentryResponse } from '../api/sentryResponse.js';
 import { readSentryAssignee } from '../detail/assignment.js';
 import { projectIssueOverview, type SentryIssueOverviewProjectionV1 } from '../detail/detailReads.js';
 import { buildSentryIssueUrl } from '../api/sentryRoutes.js';
@@ -82,23 +83,11 @@ export function resolveSentryGetOutcome(input: SentryGetOutcomeInputV1): SentryG
   if (input.outcome.kind === 'failed') return unresolved(input.outcome.failure);
 
   const { response } = input.outcome;
-  if (response.status !== 200) {
-    return unresolved(classifySentryFailure({
-      kind: 'status',
-      operation: 'issue',
-      nowMs: input.nowMs,
-      response,
-    }));
-  }
-
-  let body: unknown;
-  try {
-    body = JSON.parse(response.bodyText);
-  } catch {
-    return unresolved(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }));
-  }
+  const decoded = decodeSentryResponse(response, 'issue', input.nowMs);
+  if (!decoded.ok) return unresolved(decoded.failure);
+  const { body } = decoded;
   if (!isRecord(body)) {
-    return unresolved(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }));
+    return unresolved(classifySentryFailure({ kind: 'unparseable', operation: 'issue', response }));
   }
 
   // One owner performs this comparison for every issue response this source
@@ -106,7 +95,7 @@ export function resolveSentryGetOutcome(input: SentryGetOutcomeInputV1): SentryG
   // that reports `merged`.
   const identity = admitSentryIssueResponseIdentity(body, input.requestedEntryId);
   if (identity.kind === 'unreadable') {
-    return unresolved(classifySentryFailure({ kind: 'unparseable', operation: 'issue' }));
+    return unresolved(classifySentryFailure({ kind: 'unparseable', operation: 'issue', response }));
   }
   if (identity.kind === 'superseded') {
     // The successor scope is derived from the exact invoked instance. It is

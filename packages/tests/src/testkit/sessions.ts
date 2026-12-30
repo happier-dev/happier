@@ -210,7 +210,8 @@ export async function patchSessionMetadataEnvelopeTupleV1(params: Readonly<{
     || res.data?.success !== true
     || res.data?.metadataLayoutVersion !== 1
   ) {
-    throw new Error(`Failed to patch Session metadata envelope tuple (status=${res.status})`);
+    const reason = res.data?.code ?? res.data?.error;
+    throw new Error(`Failed to patch Session metadata envelope tuple (status=${res.status}${typeof reason === 'string' ? `, ${reason}` : ''})`);
   }
 }
 

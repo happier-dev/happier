@@ -83,7 +83,8 @@ async function home(options: Readonly<{ bindings?: readonly EnvironmentSecretBin
     const detail = createDeploymentEnvironmentDetailV1();
     const environment = { ...detail.environment, serverId: homeId, buildMachineId: options.buildMachineId,
         ...(options.environmentId ? { id: options.environmentId } : {}),
-        ...(options.team ? { owner: { kind: 'team' as const, teamId: 'team' } } : {}) };
+        owner: options.team ? { kind: 'team' as const, teamId: 'team' } : { kind: 'account' as const, accountId: me.accountId },
+        createdByAccountId: me.accountId };
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const content = { ...detail.content, bindings: options.bindings ?? [],
         ...(options.backup ? { backup: options.backup } : {}),

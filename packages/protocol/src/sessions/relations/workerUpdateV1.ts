@@ -6,20 +6,40 @@ import { EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH, ExecutionRunCompletionV1Sc
 import { ExecutionRunResumeHandleSchema } from '../../execution/runs/startRequest.js';
 import { ExecutionRunTerminalStatusSchema } from '../../execution/runs/waitForTerminal.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { defineProtocolNumber, defineProtocolObject, defineProtocolString } from '../../plugins/actions/protocolComposableSchema.js';
 import {
   WorkflowInvocationRecordIdSchema,
   WorkflowRunIdV1Schema,
 } from '../../workflows/workflowIdsV1.js';
 import { WorkflowRunStateV1Schema } from '../../workflows/workflowRunStateV1.js';
+import { ReturnedCheckV1Schema } from '../../artifacts/artifactReturnedV1.js';
 import { ExecutionRunIdSchema, SessionIdSchema } from '../idsV1.js';
 import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
-import type { FollowEventKindV1 } from '../follow/sessionFollowPolicyV1.js';
+import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
+import { SessionSourceRequestIdentityFieldsV1 } from '../follow/sessionFollowSourceOccurrenceV1.js';
+import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
 
 export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from './classifyWorkerUpdateEventV1.js';
 
 const WorkerUpdateSessionIdV1Schema = asProtocolZod<string, string>(SessionIdSchema);
-const ArtifactReferenceId = z.string().check(z.minLength(1));
+const ArtifactReferenceId = defineProtocolString({ minLength: 1 });
+const ArtifactBodyVersion = defineProtocolNumber({ integer: true, minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+export const WorkerKeptArtifactAddressV1ProtocolSchema = defineProtocolObject({
+  artifactId: ArtifactReferenceId,
+  bodyVersion: ArtifactBodyVersion,
+}, { policy: 'closed' });
+export const WorkerKeptArtifactAddressV1Schema = asProtocolZod(WorkerKeptArtifactAddressV1ProtocolSchema);
+export type WorkerKeptArtifactAddressV1 = z.infer<typeof WorkerKeptArtifactAddressV1Schema>;
+/** What the host adds when it keeps a listed file. `title` is the worker's own name for the thing. */
+const KeptDeliverableFields = {
+  bodyVersion: z.optional(asProtocolZod(ArtifactBodyVersion)),
+  title: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  mime: z.optional(z.string().check(z.minLength(1))),
+  sourcePath: z.optional(z.string().check(z.minLength(1))),
+};
+/** What the worker checked on this one thing. */
+const DeliverableChecks = z.optional(z.array(ReturnedCheckV1Schema));
 const WorkerReportNote = z.optional(z.string().check(z.maxLength(EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** Paths are portable workspace-relative wire paths, not arbitrary machine paths. */
@@ -30,12 +50,15 @@ export const WorkerDeliverableReferenceV1Schema = lazyZodSchema(() => z.discrimi
     path: z.string().check(z.minLength(1), z.refine(path => !path.includes('\0') && !path.includes('\\')
       && !path.startsWith('~') && !/^[a-zA-Z]:/.test(path)
       && path.split('/').every(part => part !== '' && part !== '.' && part !== '..'))),
+    title: KeptDeliverableFields.title,
+    checks: DeliverableChecks,
+    /** Set by the host when the file could not be kept: the owner's own code. The path is then all there is. */
+    notKept: z.optional(z.strictObject({ code: z.string().check(z.minLength(1)) })),
   }),
   // The containing report supplies the Home. A ref cannot select a foreign Account.
-  z.strictObject({ kind: z.literal('artifact'), artifactId: ArtifactReferenceId }),
-  z.strictObject({ kind: z.literal('screenshot'), artifactId: ArtifactReferenceId }),
-  z.strictObject({ kind: z.literal('check_outcome'), name: z.string().check(z.trim(), z.minLength(1)),
-    outcome: z.enum(['passed', 'failed', 'skipped']) }),
+  z.strictObject({ kind: z.literal('artifact'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields, checks: DeliverableChecks }),
+  z.strictObject({ kind: z.literal('screenshot'), artifactId: asProtocolZod(ArtifactReferenceId), ...KeptDeliverableFields }),
+  z.strictObject({ kind: z.literal('check_outcome'), ...ReturnedCheckV1Schema.shape }),
   z.strictObject({ kind: z.literal('pull_request'), url: BrowserHttpUrlV1Schema }),
   z.strictObject({ kind: z.literal('preview_url'), url: BrowserHttpUrlV1Schema }),
 ]));
@@ -43,14 +66,17 @@ export type WorkerDeliverableReferenceV1 = z.infer<typeof WorkerDeliverableRefer
 export function workerDeliverablesBelongToSessionV1(deliverables: readonly WorkerDeliverableReferenceV1[] | undefined, sessionId: string | null | undefined): boolean {
   return !deliverables?.some(ref => ref.kind === 'workspace_file' && ref.sessionId !== sessionId);
 }
-const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => JSON.stringify(refs).length <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
+/** What the worker wrote. The address the host adds must never push an admitted report over its bound. */
+const measureWorkerDeliverablesV1 = (refs: readonly WorkerDeliverableReferenceV1[]): number => JSON.stringify(refs,
+  (key, value) => key === 'bodyVersion' || key === 'mime' || key === 'sourcePath' || key === 'notKept' ? undefined : value).length;
+const WorkerDeliverablesV1Schema = lazyZodSchema(() => z.array(WorkerDeliverableReferenceV1Schema).check(z.refine(refs => measureWorkerDeliverablesV1(refs) <= EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH)));
 
 /** References share the existing result budget; no second retained payload. */
 export function workerDeliverableResultMaxLengthV1(
   deliverables?: readonly WorkerDeliverableReferenceV1[],
   notes?: Readonly<{ deviations?: string; nextStep?: string }>,
 ): number {
-  const deliverableLength = deliverables?.length ? JSON.stringify(deliverables).length : 0;
+  const deliverableLength = deliverables?.length ? measureWorkerDeliverablesV1(deliverables) : 0;
   return EXECUTION_RUN_COMPLETION_SUMMARY_MAX_LENGTH - deliverableLength
     - (notes?.deviations?.length ?? 0) - (notes?.nextStep?.length ?? 0);
 }
@@ -60,18 +86,47 @@ export function refineWorkerDeliverableResultV1(report: Readonly<{ summary?: str
     context.addIssue({ code: "custom", path: ['summary'], message: 'Worker report exceeds the completion result bound' });
   }
 }
-export const SessionUpdatePostInputV1Schema = lazyZodSchema(() => z.strictObject({
+export const WorkerDirectionOccurrenceV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('question_answer'), ...SessionSourceRequestIdentityFieldsV1 }),
+  z.strictObject({ kind: z.literal('steer'), localId: PendingLocalIdSchema }),
+]));
+export type WorkerDirectionOccurrenceV1 = z.infer<typeof WorkerDirectionOccurrenceV1Schema>;
+
+/** An occurrence addressed to the lead of the reporting Session when the host admitted its update. */
+const WorkerDirectionReportV1Schema = lazyZodSchema(() => z.strictObject({
+  leadSessionId: WorkerUpdateSessionIdV1Schema,
+  occurrence: WorkerDirectionOccurrenceV1Schema,
+}));
+
+const WorkerReportContentFields = () => ({
   summary: ExecutionRunCompletionV1Schema.shape.summary._zod.def.innerType,
   deliverables: z.optional(WorkerDeliverablesV1Schema),
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
+});
+export const SessionUpdatePostInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkerReportContentFields(),
+  reportsOccurrence: z.optional(WorkerDirectionOccurrenceV1Schema),
 }).check(z.superRefine(refineWorkerDeliverableResultV1)));
+/** Host-stamped report fields stored under the worker's existing transcript event. */
+export const SessionWorkerReportV1Schema = lazyZodSchema(() => z.strictObject({
+  ...WorkerReportContentFields(),
+  directionReport: z.optional(WorkerDirectionReportV1Schema),
+}));
+export type SessionWorkerReportV1 = z.infer<typeof SessionWorkerReportV1Schema>;
 export type SessionUpdatePostInputV1 = z.infer<typeof SessionUpdatePostInputV1Schema>;
 export const SessionUpdatePostOutputV1Schema = lazyZodSchema(() => z.strictObject({
   sessionId: WorkerUpdateSessionIdV1Schema,
   localId: z.string().check(z.minLength(1)),
   persisted: z.literal(true),
+  /** Immediate agent feedback. The transcript's kept-file reference still carries only the code. */
+  filesNotKept: z.optional(z.array(z.strictObject({
+    path: z.string().check(z.minLength(1)),
+    code: z.string().check(z.minLength(1)),
+    message: z.optional(z.string()),
+  }))),
 }));
+export type SessionUpdatePostOutputV1 = z.infer<typeof SessionUpdatePostOutputV1Schema>;
 
 /** Epoch 1: the envelope and every nested identity/engine object are closed. */
 export const WorkerUpdateTranscriptPointerV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
@@ -93,9 +148,19 @@ export const WorkerUpdateTranscriptPointerV1Schema = lazyZodSchema(() => z.discr
 ]));
 export type WorkerUpdateTranscriptPointerV1 = z.infer<typeof WorkerUpdateTranscriptPointerV1Schema>;
 
+/** Authored command content and elapsed times observed by the active helper's host. */
+export const WorkerQuietFactsV1Schema = lazyZodSchema(() => z.strictObject({
+  elapsedMs: z.number().check(z.int(), z.nonnegative()),
+  command: z.optional(z.strictObject({
+    name: z.string().check(z.minLength(1)),
+    elapsedMs: z.number().check(z.int(), z.nonnegative()),
+  })),
+}));
+export type WorkerQuietFactsV1 = z.infer<typeof WorkerQuietFactsV1Schema>;
+
 const WorkerUpdateFieldsV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
-  wake: z.enum(['finished', 'needs_you', 'stalled', 'published']),
+  wake: z.enum(['finished', 'needs_you', 'stalled', 'published', 'quiet']),
   engine: z.optional(z.strictObject({
     agentId: z.string().check(z.minLength(1)),
     modelId: z.optional(z.string().check(z.minLength(1))),
@@ -104,6 +169,7 @@ const WorkerUpdateFieldsV1Schema = lazyZodSchema(() => z.strictObject({
   // Native final messages remain complete until the receiving host fits its
   // optional context against the active Provider's actual allowance.
   result: z.optional(z.string()),
+  quietV1: z.optional(WorkerQuietFactsV1Schema),
   deliverables: z.optional(WorkerDeliverablesV1Schema),
   deviations: WorkerReportNote,
   nextStep: WorkerReportNote,
@@ -117,12 +183,13 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
   z.extend(WorkerUpdateFieldsV1Schema, {
     workerKind: z.literal('session'),
     workerId: WorkerUpdateSessionIdV1Schema,
-    ownerState: z.enum(['settled', 'failed', 'cancelled', 'needs_input', 'stalled', 'published']),
+    ownerState: z.enum(['settled', 'failed', 'cancelled', 'needs_input', 'stalled', 'published', 'running']),
+    directionReport: z.optional(WorkerDirectionReportV1Schema),
   }),
   z.extend(WorkerUpdateFieldsV1Schema, {
     workerKind: z.literal('execution_run'),
     workerId: ExecutionRunIdSchema,
-    ownerState: ExecutionRunTerminalStatusSchema,
+    ownerState: z.union([ExecutionRunTerminalStatusSchema, z.literal('running')]),
     executionRunOutcome: z.optional(z.strictObject({
       error: z.optional(z.strictObject({
         code: z.string().check(z.minLength(1)),
@@ -137,6 +204,17 @@ export const WorkerUpdateV1Schema = lazyZodSchema(() => z.discriminatedUnion('wo
     ownerState: WorkflowRunStateV1Schema,
   }),
 ]).check(z.superRefine((update, context) => {
+  const isQuiet = update.workerKind !== 'workflow_run' && update.ownerState === 'running';
+  if ((update.wake === 'quiet') !== isQuiet || (isQuiet && update.workerKind === 'execution_run'
+    && update.executionRunOutcome !== undefined)) {
+    context.addIssue({ code: 'custom', path: ['wake'], message: 'A quiet update describes an active helper' });
+  }
+  if (update.quietV1 && !isQuiet) {
+    context.addIssue({ code: 'custom', path: ['quietV1'], message: 'Quiet facts belong to an active helper' });
+  }
+  if (update.workerKind === 'session' && update.directionReport && update.ownerState !== 'published') {
+    context.addIssue({ code: 'custom', path: ['directionReport'], message: 'A direction report belongs to an explicit worker update' });
+  }
   const sourceSessionId = update.workerKind === 'session' ? update.workerId
     : update.transcriptPointer?.kind === 'execution_run' ? update.transcriptPointer.sessionId : null;
   if (!workerDeliverablesBelongToSessionV1(update.deliverables, sourceSessionId)) {
@@ -156,14 +234,14 @@ export type WorkerUpdateV1 = z.infer<typeof WorkerUpdateV1Schema>;
 export function composeExecutionRunWorkerUpdateHeadlineV1(
   status: Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>['ownerState'],
 ): string {
-  return `Background run ${status}`;
+  return status === 'running' ? 'Background run is quiet' : `Background run ${status}`;
 }
 
 /** One terminal Run projection for retained parent reports and content-free Follow outcomes. */
 export function composeExecutionRunWorkerUpdateV1(input: Readonly<{
   runId: string;
   sessionId: string;
-  status: Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>['ownerState'];
+  status: z.infer<typeof ExecutionRunTerminalStatusSchema>;
   canInspect: boolean;
 }> & Partial<Pick<Extract<WorkerUpdateV1, { workerKind: 'execution_run' }>,
   'result' | 'deliverables' | 'deviations' | 'nextStep' | 'truncated' | 'engine' | 'runtimeIssueV1' | 'executionRunOutcome'>>): WorkerUpdateV1 {
@@ -199,6 +277,7 @@ export function composeSessionWorkerUpdateHeadlineV1(update: Readonly<
     case 'failed': return 'Failed';
     case 'cancelled': return 'Stopped';
     case 'stalled': return 'Stalled';
+    case 'running': return 'Helper is quiet';
     case 'published': return 'Published an update';
     case 'needs_input': return 'Needs you';
     case 'settled': return 'Finished its turn';
@@ -206,8 +285,9 @@ export function composeSessionWorkerUpdateHeadlineV1(update: Readonly<
 }
 
 /** Transitional scheduling projection. Outcome and policy readers use the classifier above. */
-export function resolveWorkerUpdateWakeV1(event: FollowEventKindV1): WorkerUpdateV1['wake'] {
+export function resolveWorkerUpdateWakeV1(event: FollowEventV1['kind']): WorkerUpdateV1['wake'] {
   if (event === 'needs_you' || event === 'failed_or_stopped') return 'needs_you';
   if (event === 'stalled') return 'stalled';
+  if (event === 'helper_quiet') return 'quiet';
   return event === 'update_posted' ? 'published' : 'finished';
 }

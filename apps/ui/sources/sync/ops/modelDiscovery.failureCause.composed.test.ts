@@ -1,10 +1,11 @@
+import { createElement } from 'react';
 import { afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AgentConfigOptionsProbeObservationSchema, AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema } from '@happier-dev/protocol/capabilities';
-import { SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { projectSessionRuntimeFailureCause, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { installNewSessionPreflightHarness } from '@/dev/testkit/harness/newSessionPreflightHarness';
-import { flushHookEffects, renderHook } from '@/dev/testkit';
+import { flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 
 const preflight = await installNewSessionPreflightHarness(async () => { throw new Error('Missing test response'); });
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
@@ -30,12 +31,111 @@ beforeEach(async () => {
 afterAll(() => preflight.dispose());
 
 describe('New Session inventory failure diagnostics', () => {
-    it('says that the agent stopped before it could list models', async () => {
-        const stopped = SessionRuntimeFailureCauseV1Schema.parse({
-            phase: 'client_start', failureReason: 'unknown', code: 'plugin_managed_service_establishment_failed',
-            actionCause: { phase: 'managed_service.health', errorClass: 'Error',
+    it.each([
+        { scenario: 'a certificate failure', reason: 'Cannot verify the computer certificate.', typed: false, retainRows: false },
+        { scenario: 'no detail', reason: undefined, typed: false, retainRows: false },
+        { scenario: 'a typed failure with retained rows and long detail', reason: `Cannot verify the computer certificate.
+Authorization: Bearer fixture-private-value
+${'More certificate details. '.repeat(60)}End of diagnostic.`,
+            typed: true, retainRows: true },
+    ])('carries OpenCode catalog diagnostics through the real probe for $scenario', async ({
+        reason, typed, retainRows,
+    }) => {
+        const { OPENCODE_PREFLIGHT_SESSION_CONTROLS } = await import('../../../../../packages/plugins/opencode/src/agent/preflight/models');
+        const stopped = typed ? projectSessionRuntimeFailureCause({
+            code: 'plugin_managed_service_establishment_failed',
+            failureCause: { phase: 'managed_service.health', errorClass: 'Error',
                 errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
+            details: { establishmentFailure: { cause: 'process_exited', exitCode: 1 } },
+        }, 'client_start', 'capabilities.preflight.models') : undefined;
+        let failed = !retainRows;
+        const unexpected = async () => { throw new Error('Expected only the OpenCode ACP host boundary'); };
+        preflight.setCapabilityResponder(async () => {
+            const output = await OPENCODE_PREFLIGHT_SESSION_CONTROLS.probeModels({
+                cwd: '/repo', accountSettings: null, configOptionOverrides: { opencodeBackendMode: 'acp' },
+                environment: {}, signal: new AbortController().signal,
+                runDeclaredSystemToolCommand: unexpected, resolveDeclaredSystemTool: unexpected,
+                probeDeclaredAcpCatalogs: unexpected, withDeclaredManagedService: unexpected,
+                withDeclaredJsonRpcClient: unexpected,
+                probeDeclaredAcpSessionControls: async () => ({
+                    models: failed ? null : availableModels, modes: null, configOptions: null,
+                    ...(failed ? { refreshError: true, refreshErrorMessage: reason, failureCause: stopped } : {}),
+                }),
+            });
+            return { ok: true, result: AgentModelsProbeObservationSchema.parse({
+                supportsFreeform: false,
+                ...(Array.isArray(output) ? { source: 'dynamic', availableModels: output } : output),
+            }) };
         });
+        const mounted = await renderHook(() => useNewSessionPreflightModelsState({
+            backendTarget: { kind: 'backend', backendId: 'opencode' }, selectedMachineId: 'machine-1',
+            capabilityServerId: preflight.serverId, cwd: '/repo',
+        }));
+        try {
+            if (retainRows) {
+                await waitForHomeGovernance(() => {
+                    expect(mounted.getCurrent().preflightModels?.availableModels).toMatchObject(availableModels);
+                });
+                failed = true;
+                await act(async () => { mounted.getCurrent().probe.onRefresh?.(); });
+            }
+            await waitForHomeGovernance(() => {
+                expect(mounted.getCurrent().probe.failed).toBe(true);
+            });
+            const { probe, preflightModels } = mounted.getCurrent();
+            expect(probe.diagnosticDetail).toBe(reason?.replace(
+                'Authorization: Bearer fixture-private-value', 'authorization: bearer [REDACTED]',
+            ));
+            expect(probe.refreshErrorMessage).toBe(typed ? 'OpenCode stopped before it was ready (exit code 1).' : undefined);
+            expect(probe.onRefresh).toBeTypeOf('function');
+            if (retainRows) expect(preflightModels?.availableModels).toMatchObject(availableModels);
+        } finally { await mounted.unmount(); }
+    });
+
+    it('shows a managed OpenCode V2 model request failure from the daemon in the picker details', async () => {
+        const { OptionPickerOverlay } = await import('@/components/sessions/pickers/OptionPickerOverlay');
+        const detail = 'OpenCode server request failed: 503 Service Unavailable';
+        // Daemon response after the managed V2 model read fails, without a typed startup cause.
+        preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
+            agentId: 'opencode', source: 'unavailable', availableModels: [], supportsFreeform: true,
+            refreshError: true, cacheable: false, refreshErrorMessage: detail,
+        }) }));
+
+        function Picker() {
+            const { probe } = useNewSessionPreflightModelsState({
+                backendTarget: { kind: 'backend', backendId: 'opencode' }, selectedMachineId: 'machine-1',
+                capabilityServerId: preflight.serverId, cwd: '/repo',
+            });
+            return createElement(OptionPickerOverlay, {
+                title: 'Model', options: [], selectedValue: 'default', emptyText: '', canEnterCustomValue: false,
+                probe, onSelect: () => {},
+            });
+        }
+
+        const screen = await renderScreen(createElement(Picker));
+        try {
+            await waitForHomeGovernance(() => {
+                expect(screen.getTextContent()).toContain(t('agentInput.model.unavailable'));
+            });
+            expect(screen.getTextContent()).not.toContain(detail);
+            await screen.pressByTestIdAsync('model-picker-overlay-probe-failure-details-toggle');
+            expect(screen.getTextContent()).toContain(detail);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        { exitCode: 1, title: 'OpenCode stopped before it was ready (exit code 1).' },
+        { exitCode: undefined, title: 'OpenCode stopped before it was ready.' },
+    ])('explains OpenCode startup failure when its exit code is $exitCode', async ({ exitCode, title }) => {
+        // OpenCode 1.19.6 exiting before readiness while its listen port was occupied.
+        const output = 'Error: Unexpected error';
+        const stopped = projectSessionRuntimeFailureCause({
+            code: 'plugin_managed_service_establishment_failed',
+            failureCause: { phase: 'managed_service.health', errorClass: 'Error',
+                errorCode: 'plugin_managed_server_process_exited', httpStatus: null },
+            details: { establishmentFailure: { cause: 'process_exited',
+                ...(exitCode === undefined ? {} : { exitCode }), lastStderrLine: output } },
+        }, 'client_start', 'capabilities.preflight.models');
         preflight.setCapabilityResponder(async () => ({ ok: true, result: AgentModelsProbeObservationSchema.parse({
             source: 'unavailable', availableModels: [], supportsFreeform: false, refreshError: true, failureCause: stopped,
         }) }));
@@ -46,9 +146,11 @@ describe('New Session inventory failure diagnostics', () => {
         try {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
-                expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: stopped });
+                expect(mounted.getCurrent().probe).toMatchObject({
+                    failed: true, failureCause: { providerErrorMessage: output },
+                });
             });
-            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('localServices.actions.failure.namedStartFailed', { service: 'OpenCode' }));
+            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(title);
         } finally { await mounted.unmount(); }
     });
 
@@ -73,7 +175,7 @@ describe('New Session inventory failure diagnostics', () => {
         } finally { await mounted.unmount(); }
     });
 
-    it('presents the missing native CLI guidance and reason from a model observation', async () => {
+    it.each([null, 'work-program'])('presents the missing native CLI reason with Preset %s', async (profileId) => {
         const missingCli = SessionRuntimeFailureCauseV1Schema.parse({
             phase: 'client_start', failureReason: 'unknown', code: SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING,
         });
@@ -83,13 +185,19 @@ describe('New Session inventory failure diagnostics', () => {
         const mounted = await renderHook(() => useNewSessionPreflightModelsState({
             backendTarget: { kind: 'backend', backendId: 'codex' }, selectedMachineId: 'machine-1',
             capabilityServerId: preflight.serverId, cwd: '/repo',
+            probeContext: profileId ? { capabilityParams: { profileId } } : null,
         }));
         try {
             await waitForHomeGovernance(async () => {
                 await flushHookEffects();
                 expect(mounted.getCurrent().probe).toMatchObject({ failed: true, failureCause: missingCli });
             });
-            expect(mounted.getCurrent().probe.refreshErrorMessage).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+            const message = mounted.getCurrent().probe.refreshErrorMessage;
+            if (profileId) {
+                expect(message).toContain(SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING);
+            } else {
+                expect(message).toBe(t('settingsAgents.detailPage.installTitle', { agent: 'Codex' }));
+            }
         } finally { await mounted.unmount(); }
     });
 

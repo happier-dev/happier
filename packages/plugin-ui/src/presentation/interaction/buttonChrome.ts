@@ -1,5 +1,6 @@
 import type { HappierUiTheme } from '../../environment/types.js';
 import { Platform } from 'react-native';
+import { HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE } from '../../environment/interactiveTarget.js';
 import type { HappierPortableStyle } from '../portableTypes.js';
 import { happierRaisedEdgeStyle, settleHappierRaisedEdge, type HappierRaisedEdge } from '../layout/raisedEdge.js';
 import { happierFocusRingStyle } from './focusVisible.js';
@@ -41,9 +42,10 @@ export type HappierButtonChromeVariant = 'primary' | 'secondary' | 'plain' | 'de
  * the settings lab's `.btn`). `small` is an action inside the content — a row's peek, a card, a section — drawn
  * at the lab's small control (`.btn.sm`). Neither is sized by a touch target, on any
  * platform: under a finger the shared pressable reaches the target with its hit area, past the drawn
- * button (DESIGN.md → touch targets are hit areas, not drawn sizes).
+ * button (DESIGN.md → touch targets are hit areas, not drawn sizes). `sheet` is the one exception: the actions at the
+ * foot of a phone's bottom sheet, drawn as tall as a finger, as the App's own sheets draw them.
  */
-export type HappierButtonChromeSize = 'normal' | 'small';
+export type HappierButtonChromeSize = 'normal' | 'small' | 'sheet';
 
 /** The dense control height (settings lab `.btn.sm`). */
 export const HAPPIER_SMALL_BUTTON_HEIGHT = HAPPIER_PAGE_METRICS.smallControlHeightPx;
@@ -115,7 +117,8 @@ export function resolveHappierButtonChrome(input: Readonly<{
     gradient,
     disabledOpacity: receded === null ? HAPPIER_BUTTON_DISABLED_OPACITY : 1,
     style: {
-      minHeight: small ? HAPPIER_SMALL_BUTTON_HEIGHT : HAPPIER_PAGE_METRICS.controlHeightPx,
+      minHeight: small ? HAPPIER_SMALL_BUTTON_HEIGHT
+        : input.size === 'sheet' ? HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE : HAPPIER_PAGE_METRICS.controlHeightPx,
       flexDirection: 'row',
       alignItems: 'center',
       justifyContent: 'center',

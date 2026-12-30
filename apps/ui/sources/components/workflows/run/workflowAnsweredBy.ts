@@ -1,5 +1,6 @@
 import type { WorkflowReviewResultSourceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
 import { t } from '@/text';
 import { useWorkflowSourcePeople } from '../useWorkflowSourcePeople';
@@ -23,9 +24,12 @@ export function resolveAnsweredByLabel(input: Readonly<{
     return name ? t('workflows.run.answeredBy', { name }) : t('workflows.run.answeredByPerson');
 }
 
-export function useAnsweredByLabel(resultSource: WorkflowReviewResultSourceV1 | undefined): string | null {
+export function useAnsweredByLabel(
+    resultSource: WorkflowReviewResultSourceV1 | undefined,
+    lifetime?: ServerAccountScopeLifetime | null,
+): string | null {
     const accountId = resultSource?.kind === 'human' ? resultSource.accountId : undefined;
-    const people = useWorkflowSourcePeople(accountId ? [{ kind: 'person', accountId }] : []);
+    const people = useWorkflowSourcePeople(accountId ? [{ kind: 'person', accountId }] : [], lifetime);
     const viewerAccountId = people.viewerAccountId;
     const profile = people.profiles.get(accountId ?? '')?.profile;
     if (accountId && accountId !== viewerAccountId && people.status === 'loading') return null;

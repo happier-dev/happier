@@ -414,8 +414,9 @@ async function initializeVoiceAgentHandleWithAccount(
     const replaySummaryRunner =
         replayStrategy === 'summary_plus_recent' ? ((settings as any)?.sessionReplaySummaryRunnerV1 ?? null) : null;
     const resolveReplaySeedRequest = (): VoiceAgentStartParams['replay'] => {
+        // A conversation made for this call has no words of its own to read back.
         const replaySeedConversationSessionId = readVoiceAgentMachineSwitch(sessionId)?.replaySourceConversationSessionId
-            ?? daemonConversationSessionId;
+            ?? (carrierPreparation?.newlyCreated ? null : daemonConversationSessionId);
         if (
             !shouldIncludeReplaySeed
             || !isGlobalVoiceAgent

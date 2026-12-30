@@ -1655,7 +1655,9 @@ describe.skipIf(process.platform !== 'linux')('Session-less Project SCM placemen
             v: 1, actions: {}, approvalWaivedSurfaces: { 'projects.prepare': ['rpc'] } }) }) }) });
     void pending.catch(() => undefined);
     await prepared.resumeCleanupReview();
-    expect(await pending).toMatchObject({ ok: true, result: { success: true } });
+    expect(await pending).toMatchObject({ ok: true, result: { success: true, removedWorkspace: {
+      serverId: f.home, workspaceId: workspace.id, machineId: f.machineId, rootPath: worktree,
+    } } });
     expect(await originalFs.readFile(marker, 'utf8')).toBe('cleanup');
     await expect(originalFs.access(worktree)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect.poll(() => removals.length).toBe(1);

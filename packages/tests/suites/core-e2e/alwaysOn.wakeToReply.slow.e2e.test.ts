@@ -9,7 +9,9 @@ import { afterAll, beforeAll, expect, it, onTestFailed } from 'vitest';
 import { connectUiActionClient, readUiTargetedPluginProjection } from '@happier-tests/ui-action-client';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1,
   ConversationBindingCreateResultV1Schema, ConversationBindingResolveResultV1Schema,
-  ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema } from '@happier-dev/channels-protocol/v1';
+  ConversationBindingReadResultV1Schema, ConversationBindingUpdateResultV1Schema,
+  ConversationConnectionCreateResultV1Schema, ConversationConnectionListResultV1Schema,
+  ConversationPairingCreateResultV1Schema, ConversationPairingFinalizeResultV1Schema, ConversationPairingReadResultV1Schema } from '@happier-dev/channels-protocol/v1';
 import { HAPPIER_CLOUD_TERMS_VERSION } from '@happier-dev/protocol/auth/hostedTermsAcceptance';
 import { homeDomainActionTransportV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { createManagedMachinePresetPreparationBindingV1 } from '@happier-dev/cli-common/machines/managed/presetPreparation';
@@ -20,7 +22,9 @@ import { SLACK_APP_WEBHOOK_CONTRIBUTION_V1, SLACK_HOME_APP_INSTALLATION_V1 } fro
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
 import { PluginWebhookActionHttpPathsV1, PluginWebhookEndpointEnsureResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { openWorkflowFinalResultStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
+import { TELEGRAM_BOT_CONNECTED_ACCOUNT_ID, TELEGRAM_CHANNEL_PLUGIN_ID } from '../../../plugins/channel-telegram/src/constants';
 import { buildConversationConnectionWebhookEndpointEnsureInput } from '../../../plugins/channels/src/connectionWebhookEndpoint';
+import { readTelegramPairingLink } from '../../../plugins/channels/src/pairingLink';
 import { CONTRIBUTION, reference } from '../../../plugins/machine-e2b/src/machine/schemas';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { decodeStoredCredentials } from '../../../../apps/cli/src/persistence';
@@ -43,6 +47,30 @@ type HomeCall = <T>(path: string, method?: string, body?: unknown, headers?: Rec
 
 const slackApp = { id: 'A123ABC456', team: 'T123', sender: 'U123', bot: 'U234', channel: 'C123',
   route: 'wh_route_joined_wake', signingSecret: randomUUID() };
+const telegram = { chatId: -100200, topic: 31, senderId: 77, botId: 123, username: 'HappierWakeBot',
+  token: '123:joined-wake-fixture' };
+let telegramWebhook: { url: string; secret_token: string } | undefined;
+
+function telegramUpdate(input: Readonly<{ updateId: number; sender: number; topic: number; text: string; pairing?: boolean }>) {
+  const name = `@${telegram.username}`;
+  return { update_id: input.updateId, message: {
+    message_id: input.updateId, date: Math.floor(Date.now() / 1000),
+    from: { id: input.sender, is_bot: false, first_name: 'Sender' },
+    chat: { id: telegram.chatId, type: 'supergroup', title: 'Group', is_forum: true },
+    is_topic_message: true, message_thread_id: input.topic,
+    text: input.pairing ? `/start${name} ${input.text}` : `${name} ${input.text}`,
+    entities: [{ type: input.pairing ? 'bot_command' : 'mention', offset: 0,
+      length: input.pairing ? `/start${name}`.length : name.length }],
+  } };
+}
+
+function postTelegram(update: ReturnType<typeof telegramUpdate>) {
+  if (!telegramWebhook) throw new Error('Telegram webhook was not registered');
+  return fetch(server.baseUrl + new URL(telegramWebhook.url).pathname, { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-telegram-bot-api-secret-token': telegramWebhook.secret_token },
+    body: JSON.stringify(update) });
+}
+
 
 // One Home serves every journey. Building it is this file's preparation, not part of what a person waits for.
 let scratch: Awaited<ReturnType<typeof createTempDirHandle>>;
@@ -65,6 +93,20 @@ beforeAll(async () => {
   cleanups.push(() => setDefaultCACertificates(previousCas));
   chat = await startChannelTransportBoundary({ testDir: scratch.path, connected() {},
     respond(request) {
+      if (request.host === 'api.telegram.org') {
+        switch (request.path) {
+          case `/bot${telegram.token}/getMe`:
+            return { ok: true, result: { id: telegram.botId, is_bot: true, first_name: 'Happier', username: telegram.username } };
+          case `/bot${telegram.token}/getWebhookInfo`:
+            return { ok: true, result: { url: telegramWebhook?.url ?? '', pending_update_count: 0 } };
+          case `/bot${telegram.token}/setWebhook`:
+            telegramWebhook = JSON.parse(request.body);
+            return { ok: true, result: true };
+          case `/bot${telegram.token}/sendMessage`:
+            return { ok: true, result: { message_id: 902 } };
+          default: throw new Error(`Unexpected Telegram operation ${request.method} ${request.path}`);
+        }
+      }
       const url = new URL(request.path, 'https://slack.com');
       switch (url.pathname) {
         case '/api/auth.test': return { ok: true, team_id: slackApp.team, user_id: slackApp.bot, bot_id: 'B123', user: 'wake-bot' };
@@ -106,30 +148,37 @@ beforeAll(async () => {
 }, 2_700_000);
 afterAll(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); }, 120_000);
 
-async function prepareSlackBinding(input: Readonly<{
+async function prepareChatBinding(input: Readonly<{
+  channel: 'slack' | 'telegram';
   person: TestSigningAuth; accountId: string; homeId: string; homeDir: string; machineId: string;
   automationId: string; call: HomeCall; db: DatabaseSync; checkpoint: (step: string) => void;
 }>) {
   const { person, accountId, homeId, homeDir, machineId, automationId, call, db, checkpoint } = input;
-  checkpoint('registering the Slack installation');
-  await call(SLACK_HOME_APP_INSTALLATION_V1.installPath, 'POST', {});
-  const route = db.prepare('SELECT id FROM PluginWebhookRoute WHERE opaqueRouteId = ?').get(slackApp.route);
-  if (typeof route?.id !== 'string') throw new Error('Home did not configure its signed Slack route');
-  // Begin with an approved Slack installation. The Home consumes this proof during real endpoint creation.
-  const installationAuthorizationRef = randomUUID();
-  db.prepare('INSERT INTO RepeatKey (key, value, expiresAt) VALUES (?, ?, ?)').run(
-    `plugin_webhook_installation:${installationAuthorizationRef}`,
-    JSON.stringify({ accountId, routeId: route.id, providerInstallationId: slackProviderInstallationIdV1(slackApp.team, slackApp.id),
-      installerUserId: slackApp.sender }),
-    Date.now() + 600_000,
-  );
-  const { account } = SLACK_HOME_APP_INSTALLATION_V1;
-  const ref = { service: { pluginId: SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId, localId: account.localId }, accountId: randomUUID() };
+  let installationAuthorizationRef: string | undefined;
+  if (input.channel === 'slack') {
+    checkpoint('registering the Slack installation');
+    await call(SLACK_HOME_APP_INSTALLATION_V1.installPath, 'POST', {});
+    const route = db.prepare('SELECT id FROM PluginWebhookRoute WHERE opaqueRouteId = ?').get(slackApp.route);
+    if (typeof route?.id !== 'string') throw new Error('Home did not configure its signed Slack route');
+    // Begin with an approved Slack installation. The Home consumes this proof during real endpoint creation.
+    installationAuthorizationRef = randomUUID();
+    db.prepare('INSERT INTO RepeatKey (key, value, expiresAt) VALUES (?, ?, ?)').run(
+      `plugin_webhook_installation:${installationAuthorizationRef}`,
+      JSON.stringify({ accountId, routeId: route.id, providerInstallationId: slackProviderInstallationIdV1(slackApp.team, slackApp.id),
+        installerUserId: slackApp.sender }),
+      Date.now() + 600_000,
+    );
+  }
+  const account = input.channel === 'slack' ? SLACK_HOME_APP_INSTALLATION_V1.account : {
+    localId: TELEGRAM_BOT_CONNECTED_ACCOUNT_ID, modeId: 'bot-token', tokenFieldId: 'token',
+  };
+  const pluginId = input.channel === 'slack' ? SLACK_APP_WEBHOOK_CONTRIBUTION_V1.pluginId : TELEGRAM_CHANNEL_PLUGIN_ID;
+  const ref = { service: { pluginId, localId: account.localId }, accountId: randomUUID() };
   await call('/v4/connect/qualified/credential', 'POST', {
     ref, authenticationModeId: account.modeId, expectedCredentialRevision: null, metadata: {},
     directExportContract: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1,
     content: sealQualifiedConnectedAccountContentEnvelope({ accountMode: 'plain', kind: 'credential', randomBytes,
-      payload: { v: 1, values: { [account.tokenFieldId]: 'xoxb-joined-wake-fixture' } } }),
+      payload: { v: 1, values: { [account.tokenFieldId]: input.channel === 'slack' ? 'xoxb-joined-wake-fixture' : telegram.token } } }),
   });
 
   checkpoint('reading the cloud Machine enrollment');
@@ -147,7 +196,7 @@ async function prepareSlackBinding(input: Readonly<{
     serverId: ui.serverId, serverIdentityId: homeId, actionRequestId: randomUUID(),
     externalActionTarget: { kind: 'machine' as const, machineId, project: { machineId, directory: '/tmp' } } });
   try {
-    checkpoint('reading the cloud Machine Slack setup projection');
+    checkpoint(`reading the cloud Machine ${input.channel} setup projection`);
     await waitFor(() => ui.isMachineActive(machineId), { timeoutMs: 60_000, context: 'UI observes the cloud Machine' });
     let selection: unknown;
     await waitFor(async () => {
@@ -164,7 +213,7 @@ async function prepareSlackBinding(input: Readonly<{
           sourceCustody: operation.contributor.sourceCustody },
       });
       return true;
-    }, { timeoutMs: 60_000, context: 'The cloud Machine publishes Slack setup for Channels' });
+    }, { timeoutMs: 60_000, context: 'The cloud Machine publishes provider setup for Channels' });
     async function invoke(localId: string, actionInput: unknown) {
       checkpoint(`running the Channel setup Action ${localId}`);
       const response = await executor.execute('action.invoke',
@@ -175,31 +224,84 @@ async function prepareSlackBinding(input: Readonly<{
     }
     const actions = CONVERSATION_MANAGEMENT_ACTION_IDS_V1;
     const create = { providerSelection: selection, providerSetupInput: { credentialRef: ref, transport: 'durablePush' },
-      credentialRef: ref, selectedTransport: 'durablePush', installationAuthorizationRef };
+      credentialRef: ref, selectedTransport: 'durablePush',
+      ...(installationAuthorizationRef === undefined ? {} : { installationAuthorizationRef }) };
     const draft = ConversationConnectionCreateResultV1Schema.parse(await invoke(actions.connectionCreate, create));
-    if (draft.kind !== 'endpointRequired') throw new Error(`Slack connection setup returned ${draft.kind}`);
-    checkpoint('creating the Slack webhook endpoint');
+    if (draft.kind !== 'endpointRequired') throw new Error(`Channel connection setup returned ${draft.kind}`);
+    checkpoint('creating the webhook endpoint');
     const ensured = PluginWebhookEndpointEnsureResultV1Schema.parse(await call(
       PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.ensure'], 'POST',
       buildConversationConnectionWebhookEndpointEnsureInput(draft)));
-    const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(actions.connectionCreate,
-      { ...create, endpointContinuation: { connectionId: draft.connectionId, webhookEndpointId: ensured.webhookEndpointId } }));
-    if (connection.kind !== 'created') throw new Error(`Slack connection continuation returned ${connection.kind}`);
+    if (input.channel === 'telegram' && !ensured.oneTimeGeneratedSecret) {
+      throw new Error('Home did not generate a Telegram webhook secret');
+    }
+    const connection = ConversationConnectionCreateResultV1Schema.parse(await invoke(actions.connectionCreate, {
+      ...create,
+      endpointContinuation: {
+        connectionId: draft.connectionId,
+        webhookEndpointId: ensured.webhookEndpointId,
+        ...(ensured.oneTimeGeneratedSecret === undefined ? {} : { registrationSecret: ensured.oneTimeGeneratedSecret }),
+      },
+    }));
+    if (connection.kind !== 'created') throw new Error(`Channel connection continuation returned ${connection.kind}`);
     const connections = ConversationConnectionListResultV1Schema.parse(await invoke(actions.connectionList, {}));
     const current = connections.connections.find(item => item.connectionId === connection.connectionId);
-    if (!current) throw new Error('Slack connection missing from the Account list');
-    const resolved = ConversationBindingResolveResultV1Schema.parse(await invoke(actions.bindingResolve,
-      { kind: 'endpoint', connectionId: current.connectionId, expectedConnectionRevision: current.revision, query: slackApp.channel }));
-    if (resolved.kind !== 'endpointCandidates' || resolved.candidates.length !== 1) throw new Error('Slack channel did not resolve uniquely');
-    const { id, kind, audience } = resolved.candidates[0]!;
-    const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(actions.bindingCreate, {
-      connectionId: current.connectionId, expectedConnectionRevision: current.revision,
-      endpointSelection: { query: slackApp.channel, selected: { id, kind, audience } },
-      principalSelection: { query: slackApp.sender, selected: [{ id: `slack:${slackApp.team}:user:${slackApp.sender}`, kind: 'human' }] },
-      target: { kind: 'automation', automationId, policy: { resultDelivery: 'finalResult' } },
-      inputMode: 'allAllowedMessages', enabled: true,
-    }));
-    expect(binding.kind).toBe('created');
+    if (!current) throw new Error('Channel connection missing from the Account list');
+    const target = { kind: 'automation', automationId, policy: { resultDelivery: 'finalResult' } };
+    if (input.channel === 'telegram') {
+      const challenge = ConversationPairingCreateResultV1Schema.parse(await invoke(actions.connectionPairingCreate, {
+        connectionId: current.connectionId, expectedConnectionRevision: current.revision, pairingRequestId: randomUUID(), target,
+      }));
+      if (challenge.kind !== 'created' || !challenge.webhookPairing) throw new Error('Telegram did not offer webhook pairing');
+      const update = (pairing: object) => call(PluginWebhookActionHttpPathsV1['plugin.webhook.endpoint.routingPolicy.update'],
+        'POST', { webhookEndpointId: ensured.webhookEndpointId, pairing });
+      const { codeDigest } = challenge.webhookPairing;
+      const botUsername = readTelegramPairingLink(challenge.deepLinkUrl)?.botUsername;
+      expect(botUsername).toBe(telegram.username);
+      await update({ kind: 'offerCode', codeDigest, botUsername, expiresAtMs: challenge.expiresAt });
+      checkpoint('sending the Telegram pairing command from the topic');
+      const proof = await postTelegram(telegramUpdate({
+        updateId: 900, pairing: true, sender: telegram.senderId, topic: telegram.topic, text: challenge.manualToken,
+      }));
+      expect(proof.status, await proof.text()).toBe(202);
+      const request = { connectionId: current.connectionId, generationId: challenge.generationId };
+      let proposalId: string | undefined;
+      checkpoint('waiting for the topic pairing proposal');
+      await waitFor(async () => {
+        const observed = ConversationPairingReadResultV1Schema.parse(await invoke(actions.connectionPairingRead,
+          { ...request, challengeId: challenge.challengeId }));
+        if (observed.kind !== 'ready') return false;
+        const proposal = observed.pairing.proposals.find(item => item.challengeId === challenge.challengeId);
+        if (!proposal) return false;
+        expect(proposal.proofEndpoint).toMatchObject({ kind: 'thread', id: `${telegram.chatId}:${telegram.topic}` });
+        expect(proposal.principalId).toBe(String(telegram.senderId));
+        await update({ kind: 'confirm', endpointId: proposal.proofEndpoint.id, senderId: proposal.principalId });
+        proposalId = proposal.proposalId;
+        return true;
+      }, { timeoutMs: 60_000, context: 'Telegram pairing proof reaches the real daemon' });
+      if (!proposalId) throw new Error('Telegram proof did not produce a proposal');
+      const binding = ConversationPairingFinalizeResultV1Schema.parse(await invoke(actions.connectionPairingFinalize,
+        { ...request, proposalId, finalizeIdempotencyKey: proposalId }));
+      if (binding.kind !== 'created') throw new Error(`Telegram pairing returned ${binding.kind}`);
+      const read = ConversationBindingReadResultV1Schema.parse(await invoke(actions.bindingRead, { bindingId: binding.binding.id }));
+      if (read.kind !== 'ready') throw new Error(`Telegram binding read returned ${read.kind}`);
+      const enabled = ConversationBindingUpdateResultV1Schema.parse(await invoke(actions.bindingSetEnabled,
+        { bindingId: binding.binding.id, expectedRevision: read.revision, enabled: true }));
+      expect(enabled.kind).toBe('updated');
+    } else {
+      const resolved = ConversationBindingResolveResultV1Schema.parse(await invoke(actions.bindingResolve,
+        { kind: 'endpoint', connectionId: current.connectionId, expectedConnectionRevision: current.revision, query: slackApp.channel }));
+      if (resolved.kind !== 'endpointCandidates' || resolved.candidates.length !== 1) throw new Error('Slack channel did not resolve uniquely');
+      const { id, kind, audience } = resolved.candidates[0]!;
+      const binding = ConversationBindingCreateResultV1Schema.parse(await invoke(actions.bindingCreate, {
+        connectionId: current.connectionId, expectedConnectionRevision: current.revision,
+        endpointSelection: { query: slackApp.channel, selected: { id, kind, audience } },
+        principalSelection: { query: slackApp.sender, selected: [{ id: `slack:${slackApp.team}:user:${slackApp.sender}`, kind: 'human' }] },
+        target,
+        inputMode: 'allAllowedMessages', enabled: true,
+      }));
+      expect(binding.kind).toBe('created');
+    }
     checkpoint('stopping the bound cloud Machine');
     const inventory = ManagedListOutputV1Schema.parse(await call(managedMachineActionEndpointPathV1('machines.managed.list'), 'POST',
       { homeId, enrolledMachineId: machineId }));
@@ -216,8 +318,9 @@ async function prepareSlackBinding(input: Readonly<{
   }
 }
 
-it.each(['a prepared template with a signed chat wake and reply', 'an ordinary template', 'an ordinary template with its own setup script'] as const)('brings back the Agent\'s answer from a plain Account\'s new cloud computer made from %s', async template => {
-  const prepared = template === 'a prepared template with a signed chat wake and reply';
+it.each(['a prepared template with a signed chat wake and reply', 'a prepared template with a Telegram topic wake and reply', 'an ordinary template', 'an ordinary template with its own setup script'] as const)('brings back the Agent\'s answer from a plain Account\'s new cloud computer made from %s', async template => {
+  const telegramTopic = template === 'a prepared template with a Telegram topic wake and reply';
+  const prepared = telegramTopic || template === 'a prepared template with a signed chat wake and reply';
   let step = 'setting up the scheduled Run';
   const checkpoint = (next: string) => { step = next; };
   if (prepared) onTestFailed(() => { console.error(`Joined wake checkpoint: ${step}`); });
@@ -329,29 +432,42 @@ it.each(['a prepared template with a signed chat wake and reply', 'an ordinary t
   if (prepared) {
     if (!first.claimedByMachineId) throw new Error('Scheduled Run did not identify its cloud computer');
     const db = new DatabaseSync(join(server.dataDir, 'happier-server-light.sqlite'));
+    let joinedEndpointId: string | undefined;
     try {
-      const { webhookEndpointId, pathname } = await prepareSlackBinding({ person, accountId, homeId, automationId,
+      const { webhookEndpointId, pathname } = await prepareChatBinding({ channel: telegramTopic ? 'telegram' : 'slack', person, accountId, homeId, automationId,
         homeDir: provider.homes()[createdBefore]!, machineId: first.claimedByMachineId, call, db, checkpoint });
+      joinedEndpointId = webhookEndpointId;
       checkpoint('waiting for the provider to pause the Machine');
       await waitUntilPaused();
       const resumesBefore = provider.resumeRequests.length;
-      const replies = () => chat.requests().filter(request => request.method === 'POST' && request.path === '/api/chat.postMessage');
+      const replies = () => chat.requests().filter(request => request.method === 'POST' && (telegramTopic
+        ? request.path === `/bot${telegram.token}/sendMessage` && JSON.parse(request.body).reply_parameters?.message_id === 901
+        : request.path === '/api/chat.postMessage'));
       expect(replies()).toHaveLength(0);
-      const deliveries = () => db.prepare(`
+      const allDeliveries = () => db.prepare(`
         SELECT id, state, attemptCount, targetMachineId, terminalDisposition, revision
         FROM PluginWebhookDelivery WHERE endpointId = ?
       `).all(webhookEndpointId);
-      expect(deliveries()).toEqual([]);
+      const pairingDeliveryIds = new Set(allDeliveries().map(delivery => delivery.id));
+      expect(pairingDeliveryIds.size).toBe(telegramTopic ? 1 : 0);
+      const deliveries = () => allDeliveries().filter(delivery => !pairingDeliveryIds.has(delivery.id));
       const thread = (Date.now() / 1_000).toFixed(6);
       const body = JSON.stringify({ type: 'event_callback', api_app_id: slackApp.id, team_id: slackApp.team,
         event_id: randomUUID(), event: { type: 'message', channel: slackApp.channel, channel_type: 'channel',
           user: slackApp.sender, ts: thread, text: 'Run the morning check' } });
       const timestamp = String(Math.floor(Date.now() / 1_000));
-      const post = () => fetch(server.baseUrl + pathname, { method: 'POST', body, headers: {
+      const telegramEvent = telegramUpdate({ updateId: 901, sender: telegram.senderId, topic: telegram.topic, text: 'Run the morning check' });
+      if (telegramTopic) {
+        expect((await postTelegram(telegramUpdate({ updateId: 903, sender: 88, topic: telegram.topic, text: 'Refused sender' }))).status).toBe(202);
+        expect((await postTelegram(telegramUpdate({ updateId: 904, sender: telegram.senderId, topic: 99, text: 'Refused topic' }))).status).toBe(202);
+        expect(deliveries()).toEqual([]);
+        expect(provider.resumeRequests).toHaveLength(resumesBefore);
+      }
+      const post = () => telegramTopic ? postTelegram(telegramEvent) : fetch(server.baseUrl + pathname, { method: 'POST', body, headers: {
         'content-type': 'application/json', 'x-slack-request-timestamp': timestamp,
         'x-slack-signature': `v0=${createHmac('sha256', slackApp.signingSecret).update(`v0:${timestamp}:${body}`).digest('hex')}`,
       } });
-      checkpoint('sending the signed Slack delivery');
+      checkpoint('sending the authenticated chat delivery');
       const admitted = await post();
       expect(admitted.status, await admitted.text()).toBe(202);
       checkpoint('waiting for the chat-triggered Run');
@@ -364,15 +480,15 @@ it.each(['a prepared template with a signed chat wake and reply', 'an ordinary t
       const result = openWorkflowFinalResultStoredEnvelopeV1({ mode: 'plain',
         binding: { v: 1, purpose: 'final_result', accountId, runId: second.id },
         envelope: parseWorkflowStoredContentEnvelopeV1(resultEnvelope) });
-      if (result.kind !== 'available' || result.content.result.kind !== 'text') throw new Error('Slack Run did not retain a text result');
+      if (result.kind !== 'available' || result.content.result.kind !== 'text') throw new Error('Chat Run did not retain a text result');
       expect(result.content.result.value).toContain('FAKE_CLAUDE_OK_');
-      checkpoint('waiting for the Slack reply and delivery settlement');
+      checkpoint('waiting for the chat reply and delivery settlement');
       await waitFor(() => replies().length >= 1 && deliveries()[0]?.state === 'succeeded',
-        { timeoutMs: 60_000, context: 'The signed delivery settles and Slack receives the reply' });
+        { timeoutMs: 60_000, context: 'The signed delivery settles and the chat receives the reply' });
       const settled = deliveries();
       expect(settled).toEqual([expect.objectContaining({ state: 'succeeded', attemptCount: 1,
         targetMachineId: first.claimedByMachineId, terminalDisposition: 'accepted' })]);
-      checkpoint('replaying the signed Slack delivery');
+      checkpoint('replaying the authenticated chat delivery');
       const replay = await post();
       expect(replay.status, await replay.text()).toBe(202);
       expect(deliveries()).toEqual(settled);
@@ -380,8 +496,19 @@ it.each(['a prepared template with a signed chat wake and reply', 'an ordinary t
       expect(runs.map(run => run.id).sort()).toEqual([first.id, second.id].sort());
       expect(provider.resumeRequests.slice(resumesBefore)).toEqual([provider.created[createdBefore]]);
       expect(replies().map(request => JSON.parse(request.body))).toEqual([
-        expect.objectContaining({ channel: slackApp.channel, thread_ts: thread, text: result.content.result.value }),
+        expect.objectContaining(telegramTopic
+          ? { chat_id: String(telegram.chatId), message_thread_id: telegram.topic, reply_parameters: { message_id: 901 }, text: result.content.result.value }
+          : { channel: slackApp.channel, thread_ts: thread, text: result.content.result.value }),
       ]);
+    } catch (error) {
+      if (joinedEndpointId !== undefined) {
+        const outcomes = db.prepare(`
+          SELECT state, attemptCount, terminalDisposition, lastErrorCode
+          FROM PluginWebhookDelivery WHERE endpointId = ?
+        `).all(joinedEndpointId);
+        console.error('Joined wake webhook outcomes:', outcomes);
+      }
+      throw error;
     } finally {
       db.close();
     }

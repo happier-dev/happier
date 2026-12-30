@@ -23,10 +23,13 @@ import { withRealForegroundAdmissionFixture } from './foregroundAdmission.testki
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { bindRawSpawnStartCorrespondence } from '@/session/shared/sessionCreationCorrespondence';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { resolveSessionMessageModel } from '@/session/services/resolveSessionMessageModel';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { bootstrapAccountSettingsContext, resetInMemoryAccountSettingsContextForTests } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
+import { resolveAccountProfileForSessionStart } from '@/settings/profiles/resolveProfileForAgent';
 import { readStoredCredentials } from '@/persistence';
 import { ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
@@ -128,6 +131,26 @@ function launchMemberCli() {
 afterEach(() => vi.restoreAllMocks());
 
 describe('foreground admission composed real Provider authorization seam', () => {
+  it.each([undefined, 'default'] as const)('names the Agent in a raw terminal birth before the runner starts (permission mode: %s)', async permissionMode => {
+    await withRealForegroundAdmissionFixture({ runtimeOptions: { pluginIds: ['happier.agent.claude'] } }, async fixture => {
+      const admission = await fixture.prepare({
+        agentId: 'claude',
+        backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' },
+        sessionBirth: {},
+        permissionMode,
+      });
+      if (!admission.ok) throw new Error(JSON.stringify(admission.error));
+      const { startRecipe } = admission.prepared;
+      const sessionCreationCorrespondence = startRecipe ? bindRawSpawnStartCorrespondence({
+        execution: { machineId: 'machine-1', directory: { kind: 'path', path: fixture.directory } },
+        recipe: startRecipe,
+      }) : undefined;
+      const metadata = buildCommittedLaunchMetadata({ directory: fixture.directory, options: { sessionCreationCorrespondence } });
+
+      expect(resolveAgentIdFromSessionMetadata(metadata)).toBe('claude');
+    });
+  });
+
   it.each([
     { agentId: 'ohMyPi', pluginId: 'happier.agent.ohmypi' },
     { agentId: 'pi', pluginId: 'happier.agent.pi' },
@@ -243,8 +266,16 @@ describe('foreground admission composed real Provider authorization seam', () =>
         ...row,
         definition: { kind: 'inline', profile: {
           ...row.definition.profile, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
+          compatibilityByTargetKey: { [fixture.agentTargetKey]: false },
         } },
       }), 2);
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      await expect(resolveAccountProfileForSessionStart({
+        credentials, query: 'Profile', backendTarget: fixture.request().backendTarget,
+        accountSettingsContext: await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' }),
+      })).rejects.toThrow('is not compatible');
+
       const { normalizeSessionCreateSpawnRequest } = await import('@/cli/commands/session/create/normalizeSessionCreateSpawnRequest');
       const authored = await normalizeSessionCreateSpawnRequest({
         directory: fixture.home, profileId: 'Profile', backendTargetKey: null, modelId: 'chosen-model',
@@ -262,18 +293,47 @@ describe('foreground admission composed real Provider authorization seam', () =>
     });
   });
 
-  it('preserves the selected Profile refusal in runner and terminal output', async () => {
+  it.each(['unchanged', 'changed', 'deleted'] as const)('admits only an unchanged terminal Preset on a cold daemon (%s)', async (change) => {
     await withForegroundProviderFixture({}, async fixture => {
-      const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(
-        await fixture.prepare({ profileId: 'missing-profile' }),
-      );
+      const credentials = await readStoredCredentials();
+      if (!credentials) throw new Error('Foreground fixture credentials unavailable');
+      const bootstrap = () => bootstrapAccountSettingsContext({ credentials, mode: 'blocking', refresh: 'force',
+        honorAccountSettingsModeEnv: false });
+      const { profile, accountSettingsContext } = await resolveAccountProfileForSessionStart({
+        credentials, query: 'Profile', accountSettingsContext: await bootstrap(),
+      });
+      const { scopeKey, settingsVersion } = accountSettingsContext;
+      expect(profile.profileRecordRevision).toBe(1);
+      expect(scopeKey).toBe(fixture.scopeKey);
+      if (change !== 'unchanged') {
+        const id = change === 'deleted' ? 'replacement-profile' : profile.id;
+        fixture.publishProfileRecord(ProfileRecordV1Schema.parse({ v: 1, id, enabled: true,
+          definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id, name: 'Updated Profile',
+            createdAt: 1, updatedAt: 2 } }, promptStack: [], secretBindings: {},
+        }), 2);
+      }
+
+      // The CLI and daemon do not share their in-memory Account snapshots.
+      resetInMemoryAccountSettingsContextForTests();
+      await bootstrap();
+      expect(getActiveAccountSettingsSnapshot()).toMatchObject({ scopeKey, settingsVersion });
+      expect(getActiveAccountSettingsSnapshot()?.profileCatalog).toBeUndefined();
+
+      const result = await fixture.prepare({ profileId: profile.id, profileRecordRevision: profile.profileRecordRevision,
+        accountSettingsScopeKey: scopeKey ?? undefined, accountSettingsVersion: settingsVersion, selection: undefined });
+      if (result.ok) await result.prepared.cleanup();
+      if (change === 'unchanged') {
+        expect(result).toMatchObject({ ok: true, prepared: { startRecipe: { profileId: profile.id } } });
+        return;
+      }
+      const response = ForegroundAgentRuntimeAdmissionResponseV1Schema.parse(result);
       expect(response).toMatchObject({ ok: false, error: {
-        code: 'provider_agent_runtime_unsupported',
-        failureCause: { phase: 'foreground.profile_selection' },
+        code: 'profile_launch_unavailable',
+        profileRefusal: { profileId: profile.id, reason: change === 'changed' ? 'profile_changed' : 'profile_resume_unavailable' },
       } });
-      if (response.ok || !('v' in response.error)) throw new Error('Expected a Provider refusal');
-      expect(createForegroundAdmissionError(response.error).message).toContain('foreground.profile_selection');
-      expect(presentProviderCliRefusal(response.error).join('\n')).toContain('foreground.profile_selection');
+      if (response.ok) throw new Error('Expected a Preset refusal');
+      expect(createForegroundAdmissionError(response.error).message).toContain(change === 'changed'
+        ? `Preset '${profile.id}' changed after selection` : `Preset '${profile.id}' is not present`);
     });
   });
 
@@ -673,6 +733,7 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       const { type: _type, ...expected } = buildProviderSpawnErrorResult(createProviderErrorV1('provider_secret_missing', {
         sourceProfileId: 'profile-1', savedSecretReason: 'reference_forbidden',
+        missingPresetSecret: { requirementName: 'PROFILE_SECRET' },
       }));
       try {
         if (hasReceipt) {

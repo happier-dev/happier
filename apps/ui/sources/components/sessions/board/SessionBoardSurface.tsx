@@ -65,6 +65,8 @@ import { resolveSessionBoardAnchoredPointerDrop, type SessionBoardItemRect } fro
 import { useWidgetFrameSurfaceDefault } from '@/components/widgets/frame/useWidgetFrameStyle';
 import type { WidgetFrameStyle } from '@/components/widgets/frame/WidgetFrame';
 import { resolveWidgetFrameStyle } from '@/components/widgets/frame/widgetFrameStyle';
+import { isLivePage } from './kept/useKeepPageMenu';
+import { PageSnapshotCard } from './PageSnapshotCard';
 import { SessionWidgetHost, type SessionWidgetDensity } from './SessionWidgetHost';
 import type { SessionVisualNetworkChoice } from './sessionBoardVisualNetwork';
 import { useSessionBoardArrivals } from './useSessionBoardArrivals';
@@ -221,6 +223,7 @@ export type SessionBoardSurfaceProps = Readonly<{
      * but no mutation controls. Only the visible placement may act.
      */
     retained?: boolean;
+    editorOwnerId?: string;
     onOpenBoardDetails?: () => void;
     /** Host-local navigation; durable Board state remains owned by the shell controller. */
     onOpenItemHere?: (itemId: string) => void;
@@ -604,6 +607,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         snapshot && snapshot.layoutState.kind === 'ready' && !snapshot.incomplete ? [...snapshot.itemsById.keys()] : null,
     );
     const continuity = useMountedSessionBoardContinuity();
+    const presentationPositions = continuity?.presentationPositions;
     const heightBounds = props.heightBounds ?? DEFAULT_HEIGHT_BOUNDS;
     const [gridWidth, setGridWidth] = React.useState(0);
     const windowHeight = useWindowDimensions().height;
@@ -793,25 +797,31 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
         setGridWidth((current) => (current === width ? current : width));
     }, [recordSectionOrigin]);
     const capturePresentationPosition = React.useCallback((offset: number) => {
-        continuity?.presentationPositions.write(presentationKey, captureSessionBoardPresentationPosition({
+        presentationPositions?.write(presentationKey, captureSessionBoardPresentationPosition({
             orderedItemIds: orderedPresentationItemIds.current,
             itemRects: placementRects.current,
             contentStartY: gridContentY.current,
             scrollOffset: offset,
         }));
-    }, [continuity, presentationKey]);
-    const restorePresentationPosition = React.useCallback(() => {
-        const position = continuity?.presentationPositions.read(presentationKey);
-        if (!position) return;
+    }, [presentationPositions, presentationKey]);
+    const restorePresentationPosition = React.useCallback((enteringView = false) => {
+        if (!presentationPositions) return;
+        const position = presentationPositions.read(presentationKey);
+        if (!position && !enteringView) return;
         scrollRef.current?.scrollTo({
-            y: resolveSessionBoardPresentationOffset({
+            y: position ? resolveSessionBoardPresentationOffset({
                 position,
                 itemRects: placementRects.current,
                 contentStartY: gridContentY.current,
-            }),
+            }) : 0,
             animated: false,
         });
-    }, [continuity, presentationKey]);
+    }, [presentationPositions, presentationKey]);
+    // Equal-height views reuse the scroll host without a content-size event.
+    const focusedItemId = props.focusedItemId ?? null;
+    React.useLayoutEffect(() => {
+        if (!focusedItemId) restorePresentationPosition(true);
+    }, [focusedItemId, restorePresentationPosition]);
 
     // The sidebar monitor and the phone Board speak through the one pane header (lab B/Bp): who sees
     // the Board and how much is on it, then the likeliest next step — Open board from the read-only
@@ -940,6 +950,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const visibleRecovered = props.host === 'mobileCockpit'
         ? filterSessionBoardItemIds({ orderedItemIds: recovered, itemsById: snapshot.itemsById, query: mobileQuery })
         : recovered;
+    // One widget needs no search; a search that is on stays reachable.
+    const searchable = placements.length + recovered.length > 1 || mobileQuery !== '';
     orderedPresentationItemIds.current = visiblePlacementIds;
 
     /**
@@ -1073,6 +1085,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 && controller.snapshot.views.some(view => view.id === activeView.id && view.placements.some(placement => placement.itemId === itemId)),
             get title() { return displayTitleOf(); },
             getItem: () => ({ kind: 'session-board-item', scope: dragScope.scope, address: dragAddress, viewId: activeView.id, itemId }),
+            keyboardViewTargetId: viewStripDrag.targetId,
             keyboardDestination: (intent, selected, destinations) => {
                 const live = controller.snapshot;
                 const sourceView = live?.views.find(view => view.id === activeView.id);
@@ -1089,6 +1102,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 const selectedView = value.success ? value.data.viewId : activeView.id;
                 const viewId = views[views.findIndex(view => view.id === selectedView) + (intent === 'in' ? 1 : -1)]?.id;
                 return destinations.find(destination => {
+                    if (destination.targetId !== viewStripDrag.targetId) return false;
                     const target = SessionBoardViewDestinationSchema.safeParse(destination.destination);
                     return target.success && target.data.viewId === viewId;
                 }) ?? null;
@@ -1206,7 +1220,9 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                 {...(mutationControls && placed && controller.offers('item.unpin', itemId)
                     ? { onUnpin: () => { void controller.run({ kind: 'item.unpin', itemId }); } }
                     : {})}
-                {...(mutationControls && supportsEdit ? { onEdit: () => { void controller.run({ kind: 'item.edit', itemId }); } } : {})}
+                {...(mutationControls && supportsEdit ? { onEdit: () => { void controller.run({
+                    kind: 'item.edit', itemId, ...(props.editorOwnerId ? { editorOwnerId: props.editorOwnerId } : {}),
+                }); } } : {})}
                 {...(mutationControls && controller.offers('item.rename', itemId)
                     ? { onRename: async (title: string) => {
                         const result = await runAcknowledgedWidgetSetupCommand(() => controller.run({ kind: 'item.rename', itemId, title }), t('widgetAdd.saveFailed'));
@@ -1266,9 +1282,9 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
 
     // The expanded item route: still inside Details, with a compact back
     // affordance and no modal or nested navigator of its own.
-    const focusedItemId = props.focusedItemId ?? null;
     if (focusedItemId) {
         const focusedItem = resolveSessionBoardReferenceProjection(snapshot, focusedItemId);
+        const livePage = focusedItem.state.kind === 'ready' && isLivePage(focusedItem.state.item);
         return (
             <View style={styles.root} testID={`${testID}-focused`}>
                 {props.header}
@@ -1298,6 +1314,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                                 <View testID={`${testID}-focused-editor`}>{props.editor}</View>
                             ) : null}
                             {renderItem(focusedItemId, 'full', true, focusedItem)}
+                            {livePage && props.serverId ? <PageSnapshotCard serverId={props.serverId} sessionId={props.sessionId}
+                                itemId={focusedItemId} revision={focusedItem.revision} /> : null}
                         </View>
                     </BoardItemArrival>
                 </ScrollView>
@@ -1408,7 +1426,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                     }}
                 >
                     {/* The sidebar's Open board lives in the pane header, not in a body row. */}
-                    {props.host === 'mobileCockpit' && !boardEmpty ? (
+                    {props.host === 'mobileCockpit' && !boardEmpty && searchable ? (
                         <CompactSearchField
                             testID={`${testID}-search`}
                             placement="page"

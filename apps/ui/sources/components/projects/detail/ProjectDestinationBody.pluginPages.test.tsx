@@ -7,7 +7,7 @@ import { PluginAccountAvailabilityIntentReadResponseV1Schema, PluginPortableRele
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { createDeferred, createMachineFixture, renderScreen } from '@/dev/testkit';
+import { createDeferred, createMachineFixture, createMachineMetadataFixture, renderScreen } from '@/dev/testkit';
 import { createScmCapabilities, ScmWorkingSnapshotSchema } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
@@ -17,6 +17,7 @@ import { projectLastActiveRootPathState, projectLastActiveWorktreeIdState } from
 import { replacePersistentUiStateForTest } from '@/dev/testkit/harness/persistentUiState';
 import { resolveProjectSelectionPreferenceKeys } from '@/sync/domains/settings/projectSelectionPersistence';
 import { installSessionDetailsPanelNonRnModuleMocks } from '@/components/sessions/panes/sessionDetailsPanelNonRnModuleMocks';
+import { allResultsRoute } from '@/components/results/allResultsRoute';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 
 const viewport = vi.hoisted(() => ({ width: 1440 }));
@@ -109,6 +110,11 @@ it('keeps the addressed checkout in the Project header, Overview, and both detac
     const availableOn = menuActions?.find(action => action.id === 'availableOn');
     expect(availableOn).toBeDefined();
     await act(async () => { availableOn?.onSelect(); });
+    // Every result of this Project is one press away, whether or not Overview shows a widget that lists some.
+    const push = vi.spyOn(navigation, 'push').mockImplementation(() => {});
+    await act(async () => { menuActions?.find(action => action.id === 'allResults')?.onSelect(); });
+    expect(push.mock.calls.map(([href]) => href)).toEqual([allResultsRoute({ workspaceRefId: checkout.id, serverId })]);
+    push.mockRestore();
     const address = { kind: 'paneTab' as const, serverId, accountId: 'other-account', layoutId: 'layout', scopeId };
     // The Project shows another checkout; its Changes and Stash keep it in their own window.
     const { persistProjectSelectionUiState } = await import('@/sync/domains/state/projectSelectionUiState');
@@ -204,7 +210,11 @@ describe('external Project page through the real destination host', () => {
                 ? reply.promise : defaultRpc(request));
         }
         storage.getState().applyMachines(requiresDiscovery
-            ? [createMachineFixture({ id: workspaceRef.machineId, active: !machineOffline, activeAt: machineOffline ? 1 : Date.now() })] : [],
+            ? [
+                createMachineFixture({ id: workspaceRef.machineId, active: !machineOffline, activeAt: machineOffline ? 1 : Date.now(),
+                    metadata: createMachineMetadataFixture({ displayName: 'North laptop' }) }),
+                createMachineFixture({ id: 'sibling-machine', metadata: createMachineMetadataFixture({ displayName: 'Blue workstation' }) }),
+            ] : [],
             true, { sourceServerId: runtime.serverId });
         // This journey opens only the page. Tablet's optional, initially open Git
         // companion has its own checkout workload and is not part of page discovery.
@@ -335,6 +345,8 @@ describe('external Project page through the real destination host', () => {
         expect(screen.findHostByTestId('plugin-page-execution.current')).toBeNull();
         expect(contexts.at(-1)?.surface.target).toMatchObject({ kind: 'project', projectKey: workspaceRef.projectKey,
             checkout: { id: worktree === 'feature' ? featureRef.id : workspaceRef.id, serverId: runtime.serverId, machineId: workspaceRef.machineId } });
+        expect(contexts.at(-1)?.surface.target).toMatchObject(requiresDiscovery ? { checkoutMachineName: 'North laptop' } : {});
+        if (!requiresDiscovery) expect(contexts.at(-1)?.surface.target).not.toHaveProperty('checkoutMachineName');
         expect(contexts.at(-1)?.subPath).toBe('runs/42');
         expect(contexts[0]?.surface.target).toMatchObject({ checkout: { rootPath: expectedRootPath } });
         if (width === 390) {

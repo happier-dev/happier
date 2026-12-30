@@ -1,3 +1,7 @@
+import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
+import { DeploymentReceiptHistoryV1Schema } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentActivityCursorV1Schema } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
+import { readDeploymentActivityPageV1 } from '../projection/deploymentActivityPage.js';
 import type { DeploymentCollectionQueryV1, DeploymentHistoryQueryV1 } from './deploymentReadControllerTypes.js';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptDetailV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1, DeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/contracts/v1';
@@ -10,6 +14,7 @@ import { createDeploymentReadPageLease } from './deploymentReadPageLease.js';
 import { createDeploymentRetainedHistoryLease } from './deploymentRetainedHistoryLease.js';
 import { createDeploymentReadFactLeaseV1 } from './deploymentReadFactLease.js';
 import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
+import { projectDeploymentVersionChangesV1, type DeploymentVersionChangesPageV1 } from '../projection/deploymentVersionViews.js';
 import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, projectOpenedDeploymentHistoryEntryV1 } from '../projection/deploymentReceiptFacts.js';
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -20,7 +25,7 @@ import { reconcileDeploymentEnvironmentHealthObservationV1, retainDeploymentEnvi
 import type {
     DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadFailureV1,
     DeploymentReadLeaseV1, DeploymentReadResultV1, DeploymentReadScopeV1,
-    DeploymentReadSnapshotV1, DeploymentReadTransportV1, DeploymentHistoryPageV1,
+    DeploymentReadSnapshotV1, DeploymentReadTransportV1, DeploymentHistoryPageV1, DeploymentEnvironmentHistoryPageV1,
     DeploymentEnvironmentReadDetailV1, DeploymentEnvironmentReadCollectionV1, DeploymentReceiptReadDetailV1,
     DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1,
     DeploymentDomainReadPageV1, DeploymentAccountDomainReadPageV1, DeploymentDataServiceReadPageV1,
@@ -29,7 +34,7 @@ import type {
 
 type Resource = Readonly<{
     key: string | symbol;
-    kind: 'activity' | 'collection' | 'titles' | 'environment' | 'history' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
+    kind: 'activity' | 'changes' | 'collection' | 'titles' | 'environment' | 'history' | 'environmentHistory' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage' | 'versionComparison';
     environmentId?: string;
     environmentIds?: ReadonlySet<string>;
     previewScopeKey?: string;
@@ -386,7 +391,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     ...collectionHealthFields(health?.healthAggregate, health?.healthFeed?.leadingCause) };
             }) };
         }
-        if (entry.resource.kind === 'collection' || entry.resource.kind === 'history' || entry.resource.kind === 'domains' || entry.resource.kind === 'domainPage' || entry.resource.kind === 'dataServicePage') {
+        if (entry.resource.kind === 'collection' || entry.resource.kind === 'history' || entry.resource.kind === 'environmentHistory'
+            || entry.resource.kind === 'domains' || entry.resource.kind === 'domainPage' || entry.resource.kind === 'dataServicePage') {
             const { nextCursor, ...facts } = value as { nextCursor: string | null };
             // Even an equal page refresh replaces request state without publishing it.
             entry.nextCursor = nextCursor;
@@ -424,7 +430,10 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
         }
         const abort = new AbortController();
         entry.abort = abort;
-        if (entry.projection.getSnapshot().value === null) entry.projection.publish({ status: 'loading', value: null, failure: null });
+        const previous = entry.projection.getSnapshot().value;
+        if (previous === null || entry.resource.kind === 'versionComparison') {
+            entry.projection.publish({ status: 'loading', value: previous, failure: null });
+        }
         const request = startRead(entry, abort);
         entry.request = request;
         return request;
@@ -497,7 +506,11 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
             return;
         }
         const status = entry.projection.getSnapshot().status;
-        if (status === 'idle' || (!wasActive && (entry.dirty || status !== 'ready'))) void refresh(entry);
+        // Computers retain restore results independently of Home invalidations. Returning to History
+        // revalidates the visible page through the same demand owner while retaining its admitted rows.
+        if (status === 'idle' || (!wasActive && (entry.dirty || status !== 'ready' || entry.resource.kind === 'environmentHistory' || entry.resource.kind === 'versionComparison'))) {
+            void refresh(entry);
+        }
     }
     function acquire<T>(resource: Resource, initialDemand: DeploymentReadDemandV1, consumeHealth: boolean | string = false): DeploymentReadLeaseV1<T> {
         let entry = entries.get(resource.key);
@@ -854,8 +867,90 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 admit: value => value,
             }, demand);
         },
+        acquireChanges(demand) {
+            return acquire({ key: 'changes', kind: 'changes',
+                read: async signal => {
+                    const { projectSourceId } = scope;
+                    if (projectSourceId === undefined || !transport.listVersionRows) return { ok: false,
+                        failure: withActionFailureDiagnostic({ code: 'deployment_unavailable', retryable: false },
+                            { phase: 'deployment.read.changes', causeKind: 'client_required' }) };
+                    const result = await transport.listVersionRows({ ...scope, projectSourceId }, { signal });
+                    if (!result.ok) return result;
+                    const { items, drafts = [], closedEnvironmentIds = [], askableVersionsByEnvironment, coverage } = result.value;
+                    return { ok: true, value: { items: projectDeploymentVersionChangesV1(projectSourceId, items), drafts, closedEnvironmentIds,
+                        ...(askableVersionsByEnvironment ? { askableVersionsByEnvironment } : {}), coverage } };
+                },
+                admit: value => value,
+            }, demand);
+        },
+        getChangesSnapshot() {
+            if (retired) return retiredSnapshot;
+            return (entries.get('changes')?.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentVersionChangesPageV1> | undefined) ?? null;
+        },
+        refreshChanges() {
+            const entry = entries.get('changes');
+            if (!entry || retired) return Promise.resolve();
+            entry.dirty = true;
+            return refresh(entry, true);
+        },
         acquireHistory(environmentId, query, demand) {
             return createDeploymentReadPageLease(historyPages(environmentId, query, demand));
+        },
+        acquireVersionComparison(environmentId, source, comparison, read, demand) {
+            return acquire({
+                key: JSON.stringify(['versionComparison', environmentId, source, comparison]),
+                kind: 'versionComparison',
+                environmentId,
+                read: signal => read(comparison, signal),
+                admit: value => value,
+            }, demand);
+        },
+        acquireEnvironmentHistory(environment, filters, machineIds, readOperations, demand) {
+            const environmentId = environment.id;
+            const key = (cursor: string | undefined) => JSON.stringify(['environmentHistory', environmentId,
+                filters.state, filters.actorAccountId, filters.operation, machineIds, cursor]);
+            const unwrap = <T>(result: DeploymentReadResultV1<T>): T => {
+                if (!result.ok) throw Object.assign(new Error(result.failure.code), result.failure);
+                return result.value;
+            };
+            return createDeploymentReadPageLease<DeploymentEnvironmentHistoryPageV1>({ initialCursor: undefined, demand,
+                nextCursor: cursor => entries.get(key(cursor))?.nextCursor ?? null,
+                acquire: (cursor, pageDemand) => acquire<DeploymentEnvironmentHistoryPageV1>({
+                    key: key(cursor), kind: 'environmentHistory', environmentId, previousPage: cursor !== undefined,
+                    async read(signal) {
+                        const operations = readOperations(signal);
+                        const page = await readDeploymentActivityPageV1({ scope, machineIds, signal,
+                            query: { environmentId, actorAccountId: filters.actorAccountId,
+                                limit: ARTIFACT_LIST_PAGE_MAX_ITEMS_V1,
+                                ...(cursor === undefined ? {} : { cursor: DeploymentActivityCursorV1Schema.parse(JSON.parse(cursor)) }) },
+                            history: { ...filters, readOperation: operations.readOperation },
+                            owners: {
+                                listEnvironments: async () => ({ items: [environment], nextCursor: null }),
+                                listReceipts: async (id, receiptCursor, receiptFilters) => {
+                                    const page = DeploymentReceiptHistoryV1Schema.parse(unwrap(await transport.listHistory(
+                                        scope, id, { ...receiptFilters, cursor: receiptCursor }, { signal })));
+                                    if (!page.items.every(receipt => receipt.environmentId === id)) throw new Error('Foreign receipt');
+                                    return { ...page, coverage: page.coverage ?? 'complete' };
+                                },
+                                readReceiptHeader: async (id, deploymentId) => {
+                                    const result = await transport.readReceiptHeader?.(scope, id, deploymentId, { signal });
+                                    return !result || (!result.ok && result.failure.code === 'deployment_unavailable') ? null : unwrap(result);
+                                },
+                                listOperations: operations.listOperations,
+                                // The exact Environment path supplies its already-opened receipts.
+                                listReceiptHeadersBatch: async () => [],
+                                openReceipts: async receipts => ({ items: receipts }),
+                            },
+                        });
+                        const environmentFailure = page.unavailableSources.find(source => source.kind === 'environment');
+                        if (environmentFailure?.code === 'deployment_access_denied') return { ok: false,
+                            failure: { code: environmentFailure.code, retryable: false } };
+                        const { nextCursor, ...value } = page;
+                        return { ok: true, value: { ...value, nextCursor: nextCursor === null ? null : JSON.stringify(nextCursor) } };
+                    },
+                    admit: value => value,
+                }, pageDemand),
+            });
         },
         acquireRetainedHistory(environmentId, demand) {
             return createDeploymentRetainedHistoryLease(historyPages(environmentId, attemptsOnly, demand));
@@ -910,6 +1005,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 // Only pages containing that Environment need the header refresh,
                 // and an active receipt lease supplies progress for that exact row.
                 const affected = hints.some(hint => resource.kind === 'activity' ? hint.activityChanged === true
+                    : resource.kind === 'changes' ? hint.activityChanged === true || hint.deploymentId === undefined
                     : hint.activityChanged === true ? false : resource.kind === 'domainPage' || resource.kind === 'dataServicePage'
                         ? hint.deploymentId === undefined && (resource.environmentId === undefined || resource.environmentId === hint.environmentId)
                         : resource.kind === 'titles' ? hint.deploymentId === undefined && resource.environmentIds!.has(hint.environmentId)
@@ -920,7 +1016,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                             || (!isTrackedActiveReceipt(hint, collection)
                                 && collection.items.some(row => row.environment.id === hint.environmentId))
                     : resource.environmentId === hint.environmentId && (hint.deploymentId === undefined
-                        ? resource.kind === 'environment' || resource.kind === 'domains'
+                        ? resource.kind === 'environment' || resource.kind === 'domains' || resource.kind === 'environmentHistory'
+                        : resource.kind === 'environmentHistory' ? true
                         : resource.kind === 'history' ? historyNeedsReceiptRefresh(entry, hint.environmentId, hint.deploymentId, hint.revision)
                             : resource.kind === 'receipt' && resource.deploymentId === hint.deploymentId
                                 && receiptReadNeedsRefresh(entry, hint.revision)));

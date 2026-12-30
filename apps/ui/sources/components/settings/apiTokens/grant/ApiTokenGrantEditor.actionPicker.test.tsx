@@ -73,13 +73,32 @@ async function mountGrant(initialGrant: ApiTokenGrantV1) {
     };
 }
 
+it('removes one missing Session without clearing the other saved target', async () => {
+    const saved: ApiTokenGrantV1 = {
+        ...API_TOKEN_FULL_GRANT_V1,
+        targets: { sessions: ['deleted-session', 'other-session'], machines: [] },
+    };
+    let grant = saved;
+    function Host() {
+        const [value, setValue] = React.useState(saved);
+        return <ApiTokenGrantPickerBody picker="targets" name="Zed" value={value}
+            onChange={(next) => { grant = next; setValue(next); }} onPickerChange={() => {}} />;
+    }
+    const screen = await renderScreen(<Host />);
+    expect(screen.getTextContent()).toContain(t('settings.session'));
+    await screen.pressByTestIdAsync('api-token-grant-session:deleted-session');
+    expect(screen.findByTestId('api-token-grant-session:deleted-session')).toBeNull();
+    expect(screen.findByTestId('api-token-grant-session:other-session')).toBeTruthy();
+    expect(grant.targets?.sessions).toEqual(['other-session']);
+});
+
 describe('choosing a token’s Actions', () => {
     const custom: ApiTokenGrantV1 = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [] } };
     const oauth = { resource: 'https://home.example.test/mcp', scope: 'mcp' };
 
     it('offers an unselected MCP-only Action in consent and saved assistant access, with API keys excluded', async () => {
         const id = MANAGED_SESSION_HOOKS_ACTION_ID_V1;
-        const consent = await renderScreen(<ApiTokenGrantPickerBody picker="actionList" audience="mcp"
+        const consent = await renderScreen(<ApiTokenGrantPickerBody picker="actionList" name="Zed" audience="mcp"
             value={custom} onChange={() => {}} onPickerChange={() => {}} />);
         await act(async () => { consent.findByTestId(`${PICKER}.search`)!.props.onChangeText(id); });
         expect(consent.findByTestId(row(id))).toBeTruthy();

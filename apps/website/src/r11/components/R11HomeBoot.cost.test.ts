@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build, loadConfigFromFile } from 'vite';
 import { expect, it } from 'vitest';
@@ -48,5 +49,5 @@ it('loads the headline and the page in one Home boot wave, and each scene only w
     expect(bootWaves).toEqual([modules]);
     const boot = [...parents].filter(file => staticModules(file).some(id => id.endsWith('/r11/pages/home.js')));
     expect(boot.flatMap(file => staticModules(file)).filter(id => id.includes('/r11/home/scenes/'))).toEqual([]);
-    expect(chunks.filter(chunk => chunk.facadeModuleId?.includes('/r11/home/scenes/'))).toHaveLength(20);
+    expect(chunks.filter(chunk => chunk.facadeModuleId?.includes('/r11/home/scenes/'))).toHaveLength(readdirSync('src/r11/home/scenes').filter(file => file.endsWith('.js')).length);
 }, 60_000); // builds the whole Home entry

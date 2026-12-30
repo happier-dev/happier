@@ -214,6 +214,29 @@ describe('SessionResponsibilitySection', () => {
             { sessionId: 'session-1', responsibleAccountId: 'account-alice' },
         ]);
     });
+    it('refreshes the searched candidate page after the chosen person becomes unavailable', async () => {
+        editableSession();
+        candidateResponse.mockResolvedValueOnce(candidatePage('Alice', 'alice', 'account-alice'))
+            .mockResolvedValueOnce(candidatePage())
+            .mockImplementation(async (input) => {
+                const { query, cursor } = SessionResponsibilityCandidatesRequestSchema.parse(input);
+                if (query !== 'bo') return candidatePage('Alice', 'alice', 'account-alice');
+                if (cursor === 'filtered-next') return candidatePage('Boris', 'boris', 'account-boris');
+                return candidatePage('Bonnie', 'bonnie', 'account-bonnie', 'filtered-next');
+            });
+        mutationResponse.mockResolvedValue(deny(409, SESSION_RESPONSIBILITY_ASSIGNEE_UNAVAILABLE_V1));
+        const screen = await renderPicker();
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Alice'));
+        await act(async () => { screen.changeTextByTestId('session-responsibility-picker.list:header:input', 'bo'); });
+        await waitForHomeGovernance(() => expect(screen.findByTestId(BOB_OPTION)).not.toBeNull());
+        await screen.pressByTestIdAsync(BOB_OPTION);
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Bonnie'));
+
+        await screen.pressByTestIdAsync('session-responsibility-picker.list:pagination:more');
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Boris'));
+        expect(screen.getTextContent()).not.toContain('Alice');
+    });
+
     it('announces a committed responsibility change and never the value already on screen', async () => {
         editableSession();
         await renderSection();

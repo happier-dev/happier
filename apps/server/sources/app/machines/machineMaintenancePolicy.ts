@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import {
+    admitMachineMaintenanceJobV1,
     DEFAULT_MACHINE_MAINTENANCE_POLICY_V1,
     evaluateMaintenanceWindowV1,
     MachineMaintenancePolicyV1Schema,
@@ -14,10 +15,34 @@ import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { resolveEffectiveMachineRoleInTx } from '@/app/machines/machineAccess';
 import type { Tx } from '@/storage/inTx';
 
-function parseStoredMaintenancePolicy(raw: unknown): MachineMaintenancePolicyV1 {
+export function parseStoredMaintenancePolicy(raw: unknown): MachineMaintenancePolicyV1 {
     if (raw === null || raw === undefined) return DEFAULT_MACHINE_MAINTENANCE_POLICY_V1;
     const parsed = MachineMaintenancePolicyV1Schema.safeParse(raw);
     return parsed.success ? parsed.data : DEFAULT_MACHINE_MAINTENANCE_POLICY_V1;
+}
+
+// Existing clients decode grants with a strict schema. The repair client opts into its new grant.
+export function projectMachineMaintenancePolicyForClient(policy: MachineMaintenancePolicyV1, includeServiceRestart: boolean): MachineMaintenancePolicyV1 {
+    if (includeServiceRestart || policy.grants.serviceRestart === undefined) return policy;
+    const { serviceRestart: _serviceRestart, ...grants } = policy.grants;
+    return { ...policy, grants };
+}
+
+export function readManagedRepairWindow(machine: Readonly<{
+    maintenancePolicyV1: unknown;
+    repairServiceOccurrence?: string | null;
+    repairRebootOccurrence?: string | null;
+}>, job: 'service' | 'reboot', atMs: number, automatic: boolean) {
+    const consumed = job === 'service' ? machine.repairServiceOccurrence : machine.repairRebootOccurrence;
+    const result = admitMachineMaintenanceJobV1({
+        policy: parseStoredMaintenancePolicy(machine.maintenancePolicyV1),
+        job: job === 'service' ? 'serviceRestart' : job,
+        atMs, approved: automatic ? undefined : true,
+    });
+    if (result.admitted && consumed && consumed >= result.occurrenceStartDate) {
+        return { ...result, admitted: false as const, reason: 'occurrence_already_consumed' as const };
+    }
+    return result;
 }
 
 export type StoredMachineMaintenanceWindowEvaluationV1 = Readonly<{
@@ -126,6 +151,42 @@ export async function setMachineMaintenancePolicyInTx(
     };
 }
 
+export type ManagedRepairClaimResult =
+    | Readonly<{ ok: true }>
+    | Readonly<{ ok: false; error: 'machine_unavailable' | 'occurrence_already_consumed' }>;
+
+/**
+ * Caller supplies the occurrence from the canonical maintenance window evaluator, after admission.
+ * Keep these claims on Machine so withdrawing and re-enrolling cannot repeat an effect.
+ */
+export async function claimManagedRepairOccurrenceInTx(tx: Tx, input: Readonly<{
+    machineId: string;
+    installationId: string;
+    job: 'service' | 'reboot';
+    occurrenceStartDate: string;
+}>): Promise<ManagedRepairClaimResult> {
+    const field = input.job === 'reboot' ? 'repairRebootOccurrence' : 'repairServiceOccurrence';
+    const target = { id: input.machineId, installationId: input.installationId, revokedAt: null, replacedByMachineId: null };
+    const claimed = await tx.machine.updateMany({
+        where: {
+            ...target,
+            OR: [{ [field]: null }, { [field]: { lt: input.occurrenceStartDate } }],
+        },
+        data: { [field]: input.occurrenceStartDate },
+    });
+    if (claimed.count === 1) return { ok: true };
+    const available = await tx.machine.count({ where: target });
+    return { ok: false, error: available ? 'occurrence_already_consumed' : 'machine_unavailable' };
+}
+
+/** Only the matching native reboot receipt may release its claim, in the same transaction. */
+export async function releaseUnsentMachineRebootInTx(tx: Tx, source: Readonly<{ machineId: string; installationId: string }>): Promise<void> {
+    await tx.machine.updateMany({
+        where: { id: source.machineId, installationId: source.installationId, repairRebootOccurrence: { not: null } },
+        data: { repairRebootOccurrence: null },
+    });
+}
+
 /** Clears persisted maintenance policies for all Machines owned by an Account during erasure. */
 export async function eraseMachineMaintenancePoliciesForAccountInTx(
     tx: Tx,
@@ -133,6 +194,6 @@ export async function eraseMachineMaintenancePoliciesForAccountInTx(
 ): Promise<void> {
     await tx.machine.updateMany({
         where: { accountId },
-        data: { maintenancePolicyV1: getActivePrismaRuntime().DbNull },
+        data: { maintenancePolicyV1: getActivePrismaRuntime().DbNull, repairServiceOccurrence: null, repairRebootOccurrence: null },
     });
 }

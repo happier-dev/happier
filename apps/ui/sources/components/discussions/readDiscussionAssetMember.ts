@@ -19,6 +19,7 @@ import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExe
 import { runtimeFetch } from '@/utils/system/runtimeFetch';
 import { createUiRegistryHttpV1 } from '@/registries/registryHttpV1';
 import { APP_HAPPIER_COMMUNITY_SOURCE } from '@/registries/appRegistrySources';
+import { readRegistryFailureStatus } from '@/registries/describeRegistrySourceStatus';
 import { captureActionAccountTransport, captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 async function readPrivatePack(scope: ServerAccountScope, packId: string, version: string, signal?: AbortSignal) {
@@ -66,7 +67,12 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
                 const actionId = 'registries.items.read';
                 const read = await scopedHomeActionExecutor(scope)(actionId, { kind: 'asset', sourceId: publication.sourceId,
                     itemId: publication.itemId, version: publication.version }, { surface: 'ui', authority: 'present_user', signal });
-                if (!read.ok || signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
+                if (signal?.aborted || !transport.accountLifetime.isCurrent()) return null;
+                if (!read.ok) {
+                    const status = readRegistryFailureStatus(read.details, read.errorCode);
+                    if (status?.state === 'unreachable') throw new RegistryFetchErrorV1(status);
+                    return null;
+                }
                 const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(read.result);
                 return item.payload.kind === 'asset' ? readRegistryAssetMemberBytesV1(item.payload, reference) : null;
             }
@@ -85,6 +91,7 @@ async function readPublicMember(scope: ServerAccountScope, reference: RegistryAs
             // Existing short slugs address the message's own Home.
             response = await transport.request(path, { signal }, { includeAuth: false });
         }
+        if (response.status === 503) throw new RegistryFetchErrorV1({ state: 'unreachable' });
         if (!response.ok) return null;
         const mediaType = RegistryAssetMediaTypeV1Schema.safeParse(response.headers.get('content-type')?.split(';', 1)[0]);
         if (!mediaType.success) return null;

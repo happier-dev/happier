@@ -33,6 +33,7 @@ export type ConnectedServicesRuntimeBindingsV1Like = Readonly<{
 
 export type ConnectedServiceRuntimeTargetInput = Readonly<{
   agentLaunchMaterials?: AgentLaunchMaterialization | null;
+  agentLaunchTarget?: AgentLaunchMaterializationTarget;
   pid: number;
   agentId?: CatalogAgentId | string | null;
   sessionId?: string | null;

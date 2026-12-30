@@ -4,7 +4,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding, type InFlightSteerController, type SteerConfigDelta } from './bindModeQueue';
 import { withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { nativePendingVerifiedPresentOwner } from '@/api/types';
+import { nativePendingVerifiedPresentWriter } from '@/api/types';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { createUnsettledReplaySeedRetirement } from '../replaySeed/unsettledReplaySeedRetirement';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -202,7 +202,8 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(reportPromptEffectMayHaveOccurred).not.toHaveBeenCalled();
     expect(queue.size()).toBe(0);
     expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
-      localIds: ['invalid-steer'], failure: { code: expect.any(String), retryable: kind !== 'missing_skill' },
+      // This Session has no attachment resolver for its whole life, so trying again can't help.
+      localIds: ['invalid-steer'], failure: { code: expect.any(String), retryable: kind === 'private_reference' },
     }));
     expect(session.getMetadataSnapshot().replaySeedV1.seedText).toBe('SEED');
     expect(session.getMetadataSnapshot().replaySeedV1.dispatchedToLocalId).toBeUndefined();
@@ -234,6 +235,55 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     expect(queue.size()).toBe(1);
     const next = await queue.waitForMessagesAndGetAsString();
     expect(next?.message.structuredInput?.mentions).toHaveLength(1);
+  });
+
+  it('keeps the queued opener identity when the prompt loop takes the next input', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+    });
+
+    emitUserMessage({
+      content: { text: 'open' }, localId: 'opening-input', meta: {},
+      pendingProviderAction: 'send', pendingRequestedAction: { v: 1, kind: 'enqueue' },
+    });
+
+    expect((await queue.waitForMessagesAndGetAsString())?.message)
+      .toMatchObject({ localId: 'opening-input', opensPendingDrain: true });
+  });
+
+  it('hands waiting inputs to a live turn in order and returns one offered after that turn ends', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    const openingTurn = new AbortController();
+    const nativeAdmissions: string[] = [];
+    const rejectPromptBeforeProvider = vi.fn();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+      inFlightSteer: {
+        isTurnInFlight: () => true, supportsInFlightSteer: () => true,
+        steerText: async (_text, meta) => { if (meta?.localId) nativeAdmissions.push(meta.localId); },
+        registerProviderAcceptedEffect: () => undefined,
+        rejectPromptBeforeProvider,
+      },
+    });
+    const offer = (localId: string) => emitUserMessage({
+      content: { text: localId }, localId, meta: {}, pendingProviderAction: 'steer',
+      pendingRequestedAction: { v: 1, kind: 'enqueue' }, pendingTogetherTurnSignal: openingTurn.signal,
+    });
+    offer('second');
+    offer('third');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nativeAdmissions).toEqual(['second', 'third']);
+    openingTurn.abort();
+    offer('missed-turn');
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(nativeAdmissions).toEqual(['second', 'third']);
+    expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(expect.objectContaining({
+      reason: 'conditional_steer_unavailable', localIds: ['missed-turn'],
+    }));
+    expect(queue.size()).toBe(0);
   });
 
   it('keeps session role instructions out of the steer context slot', async () => {
@@ -798,7 +848,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
   it('hands the present owner proof on with the owner\'s own steer and with no other', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue } = createQueue();
-    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentOwner]?: true }>) => {});
+    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentWriter]?: 'owner' | 'editor' }>) => {});
     registerPermissionModeMessageQueueBinding({
       session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
       inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
@@ -808,12 +858,25 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     const meta = { happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' },
       permission: { admittedPermissionCeiling: 'default' } } };
 
-    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentOwner]: true });
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentWriter]: 'owner' });
     emitUserMessage({ content: { text: 'theirs' }, localId: 'guest', meta });
     await vi.waitFor(() => expect(steerText).toHaveBeenCalledTimes(2));
 
-    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentOwner]]))
-      .toEqual([['owner', true], ['guest', undefined]]);
+    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentWriter]]))
+      .toEqual([['owner', 'owner'], ['guest', undefined]]);
+  });
+
+  it('queues the present owner proof with a materialized input that has no causal permission metadata', async () => {
+    const { session, emitUserMessage } = createSessionHarness();
+    const { queue } = createQueue();
+    registerPermissionModeMessageQueueBinding({
+      session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
+    });
+
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', [nativePendingVerifiedPresentWriter]: 'owner' });
+    const input = await queue.waitForMessagesAndGetAsString();
+    expect(input?.message.localId).toBe('owner');
+    expect(input?.message[nativePendingVerifiedPresentWriter]).toBe('owner');
   });
 
   it('steers a completion-only structured message as its tagged notification text', async () => {
@@ -1918,7 +1981,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     });
   });
 
-  it('keeps native slash first, preserves provenance, and leaves replay seed for ordinary input', async () => {
+  it('steers exact native command text and leaves replay seed for ordinary input', async () => {
     const { session, emitUserMessage, setMetadataSnapshot } = createSessionHarness();
     const { queue, spyPush } = createQueue();
     setMetadataSnapshot({ replaySeedV1: {
@@ -1933,10 +1996,12 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
         steerText, registerProviderAcceptedEffect: () => undefined,
       },
     });
-    emitUserMessage({ content: { text: '/project check' }, localId: 'native-steer', meta: {} });
+    emitUserMessage({ content: { text: '/project check' }, localId: 'native-steer', meta: {
+      happierProvenanceV1: { v: 1, kind: 'automation', automationId: 'automation-1', runId: 'run-1' },
+    } });
     await vi.waitFor(() => expect(steerText).toHaveBeenCalled());
     const text = steerText.mock.calls[0]?.[0];
-    expect(text).toBe(['/project check', LEGACY_UNKNOWN_INPUT_CONTEXT].join('\n\n'));
+    expect(text).toBe('/project check');
     expect(session.getMetadataSnapshot()?.replaySeedV1?.seedText).toBe('SEED');
     expect(session.getMetadataSnapshot()?.replaySeedV1?.dispatchedToLocalId).toBeUndefined();
     expect(spyPush).not.toHaveBeenCalled();

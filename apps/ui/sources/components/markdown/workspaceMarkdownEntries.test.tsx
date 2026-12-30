@@ -153,6 +153,30 @@ describe('workspace Markdown entry points', () => {
         await screen.unmount();
     });
 
+    it('reloads a README image replaced at the same path and opens the updated bytes in the gallery', async () => {
+        const { CodeReadmeCard } = await import('@/components/projects/files/code/CodeReadmeCard');
+        const { ModalProvider } = await import('@/modal');
+        const view = (revision: number) => <ModalProvider>
+            <CodeReadmeCard scope={fixture.scope} path="docs/README.md" reloadToken={revision} />
+        </ModalProvider>;
+        const screen = await renderScreen(view(1));
+        try {
+            await waitForImage(screen, 2);
+            const bytes = () => screen.findAllByType('NativeImage').map(node => fs.files.get(node.props.source.uri));
+            expect(bytes()).toContainEqual([97, 98, 99]);
+
+            transfer.setPayload(new Uint8Array([100, 101, 102]));
+            await screen.update(view(2));
+            await vi.waitFor(() => expect(bytes()).toEqual([[100, 101, 102], [100, 101, 102]]));
+            await act(async () => screen.findAllByTestId('markdown-image-open')[0]!.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('media-stage-image')).toBeTruthy());
+            expect(bytes().every(image => image?.join() === '100,101,102')).toBe(true);
+            expect(transfer.prepares).toHaveLength(4);
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each(['file', 'readme'] as const)('%s opens relative links in its own workspace at the referenced line', async entry => {
         const { FileContentPanel } = await import('@/components/workspaces/files/file/FileContentPanel');
         const { CodeReadmeCard } = await import('@/components/projects/files/code/CodeReadmeCard');
@@ -215,6 +239,33 @@ describe('workspace Markdown entry points', () => {
         } finally {
             external.mockRestore();
             unregister();
+            await screen.unmount();
+        }
+    });
+
+    it('opens the same workspace file reference in an expanded table', async () => {
+        const { MarkdownView } = await import('./MarkdownView');
+        const { ModalProvider } = await import('@/modal');
+        const onLinkPress = vi.fn(() => true);
+        const path = 'CHAPTER.md';
+        const markdown = ['| Guide |', '| --- |', '| [Setup](' + path + ') |'].join('\n');
+        const screen = await renderScreen(<ModalProvider>
+            <MarkdownView markdown={markdown} workspaceFileLinks onLinkPress={onLinkPress} />
+        </ModalProvider>);
+        const readLink = () => screen.findAllByType('Text').filter(node =>
+            node.props.accessibilityRole === 'link' && node.props.children === 'Setup',
+        );
+        try {
+            await act(async () => readLink()[0]!.props.onPress());
+            expect(onLinkPress).toHaveBeenLastCalledWith(path);
+            onLinkPress.mockClear();
+
+            await act(async () => screen.findByTestId('markdown-table-open')!.props.onPress());
+            await vi.waitFor(() => expect(screen.findByTestId('markdown-table-viewer-scroll-y')).toBeTruthy());
+            expect(readLink()).toHaveLength(2);
+            await act(async () => readLink()[1]!.props.onPress());
+            expect(onLinkPress).toHaveBeenLastCalledWith(path);
+        } finally {
             await screen.unmount();
         }
     });

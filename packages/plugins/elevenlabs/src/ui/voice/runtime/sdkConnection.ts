@@ -69,6 +69,7 @@ export function createElevenLabsSdkConnection(input: Readonly<{
   }> }>) => VoiceRealtimeConnection;
   handle: ElevenLabsConversationHandle;
   startConfig: unknown;
+  resolveStartConfig?: () => unknown;
   initialMuted?: boolean | (() => boolean);
   duckGain: number;
   onSessionIdentity?(conversationId: string): void;
@@ -245,7 +246,7 @@ export function createElevenLabsSdkConnection(input: Readonly<{
         );
         let sessionId: string | null;
         try {
-          sessionId = await handle.startSession(input.startConfig);
+          sessionId = await handle.startSession(input.resolveStartConfig?.() ?? input.startConfig);
         } catch (error) {
           // The pinned SDK reports unsupported WebRTC with an untyped startup error.
           if (error instanceof Error && error.message.endsWith('browser extensions are disabling webRTC.')) {

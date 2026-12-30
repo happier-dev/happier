@@ -123,13 +123,13 @@ function resolveCredentialOptions(input: AgentProviderBindingMaterializeInput): 
     if (input.binding.runtimeCredentialTransport !== null) {
       throw new Error('OpenCode provider binding credential does not match its selected transport');
     }
-    // `@ai-sdk/openai` renders `Authorization: Bearer <apiKey>` unconditionally,
-    // so there is no Responses configuration that genuinely sends no
-    // authorization. The manifest narrows no-auth support to Chat Completions;
-    // this refuses before launch rather than fabricating a placeholder bearer
-    // that contradicts the selected credential-free Provider.
-    if (input.binding.endpoint.protocol !== 'openai-chat') {
+    if (!isSupportedProtocol(input.binding.endpoint.protocol)) {
       throw new Error('OpenCode cannot drive this wire protocol without a credential');
+    }
+    // The Responses driver requires a bearer value. Keep the placeholder in
+    // this provider's options, which also specify its configured base URL.
+    if (input.binding.endpoint.protocol === 'openai-responses') {
+      return { secretValue: null, apiKey: 'happier-keyless' };
     }
     return { secretValue: null };
   }
@@ -206,6 +206,13 @@ function buildOwnedEnvironment(configContent: string, credential: ReturnType<typ
   }));
 }
 
+// Native config substitutes environment and file references before reading Provider data.
+export function assertOpenCodeProviderConfigLiteral(values: readonly unknown[]): void {
+  if (/\{(?:env|file):[^}]*\}/u.test(JSON.stringify(values))) {
+    throw new Error('OpenCode Provider data cannot contain native config substitutions');
+  }
+}
+
 async function materializeOpenCodeProviderBindingV1(
   input: AgentProviderBindingMaterializeInput,
 ): Promise<ProviderBindingMaterialization> {
@@ -221,10 +228,8 @@ async function materializeOpenCodeProviderBindingV1(
     const body = buildProviderThinkingControlBody(model.thinkingControl, protocol, value);
     return body ? [[value, protocol === 'openai-responses' ? { extraBody: body } : body]] : [];
   });
-  // Native config expands environment/file references before consuming model
-  // and header strings. Provider catalog data is literal, not native config.
   // Only this adapter may author the credential reference below.
-  const literalData = JSON.stringify([
+  assertOpenCodeProviderConfigLiteral([
     model.id,
     model.name,
     effortValues,
@@ -232,9 +237,6 @@ async function materializeOpenCodeProviderBindingV1(
     input.binding.endpoint.publicHeaders,
     input.binding.modelSettings?.requestRouting,
   ]);
-  if (/\{(?:env|file):[^}]*\}/u.test(literalData)) {
-    throw new Error('OpenCode Provider data cannot contain native config substitutions');
-  }
   const credential = resolveCredentialOptions(input);
   const credentialHeaders = credential.headers ?? {};
   if (Object.keys(input.binding.endpoint.publicHeaders).some((name) => {

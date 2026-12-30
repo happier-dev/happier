@@ -74,8 +74,20 @@ listing uses saved organization unless explicit folder/tag overrides are supplie
 and requires a resolved filter; tags match ANY. A host must still apply its own
 per-user visibility rules to the results. On an encrypted Account,
 `embed.createSession` works for an Embed whose owner signed its rules; an older one
-returns `client_required` and needs a new Embed. `embed.listSessions` always returns
-`client_required` there, so the host keeps the ids of the Sessions it starts.
+returns `client_required` and needs a new Embed. For `embed.listSessions`, Home
+applies the organization filters and paging to Sessions the parent key can still
+read and for which it has received a Session key. The SDK opens the titles in
+that page. A visitor credential can open only its own Session and cannot list.
+
+An encrypted listing page costs two requests, the parent's own rules and the list,
+and one exact Session read per returned ID, up to 50 at the default page size and up
+to 200 at the maximum. The first page can also need a credential bootstrap. A pinned
+Session comes once, at its own place, so a page never exceeds its limit. An empty
+page can still have a next one. The exact reads share
+Home's default limit of 600 per minute per network address. If an exact read is
+rate-limited or the SDK can't open its key or title metadata, that row carries
+only its ID. The page keeps its continuation. A missing Session, refused read,
+or pending Session key leaves no row.
 
 ## Frame and bridge boundary
 
@@ -156,19 +168,26 @@ record names the Session being delivered. A Session without that binding can
 still be selected by its Session ID. Switching through plaintext drops the
 binding and keeps the rest of the owner record.
 
-An Embed key made before the owner replaced their recovery key keeps the Session
-keys it already received. Its settings page asks for a new key to receive any
-further delivery. Changing an Embed's targets needs the App or a computer that
-holds the Account's keys. Other clients receive `embed_session_binding_required`.
+Replacing the Account recovery key withdraws each Embed key and its visitor
+credentials in the same transaction. The saved Embed settings remain visible to
+the owner. Visitors see the existing unavailable state until the host updates its
+key. In the Embed settings, choose **Create a new key** to issue a fresh key for
+the saved setup. Keep the existing snippets, update `HAPPIER_EMBED_KEY` on the
+host backend, and reload that backend. The old key cannot make new requests.
+Keys and content already delivered cannot be recalled.
 
-The frame generates an X25519 pair in memory. The backend SDK opens the Session
-key with the Embed's recipient and seals it to the frame's public key in the
-105-byte `EncryptedDataKeyEnvelopeV1`. The host page ordinarily transports that
-opaque envelope without reading the key.
+Changing an Embed's targets needs the App or a computer that holds the Account's
+keys. Other clients receive `embed_session_binding_required`.
 
-On a Plain Account the child grant controls whether the frame offers the model
-and permission selectors. On an encrypted Account the selectors stay in Happier,
-where the owner can read the Session's metadata.
+The frame generates an X-Wing key pair in memory and sends its public key to the
+host. The backend SDK opens the Session key with the Embed's recipient, then seals
+the Session key and any child-token proof secret to the frame's public key. Both
+use the X-Wing form of `EncryptedDataKeyEnvelopeV1`. The host page ordinarily
+transports these opaque envelopes without opening them.
+
+The child grant controls whether the frame offers the model and permission
+selectors. For an encrypted Account, the frame uses the Session's resolved
+composer options when they are available.
 
 The credential-serving backend and active host-page code are trusted. The backend
 can open the Sessions delivered to its Embed. The credential endpoint accepts

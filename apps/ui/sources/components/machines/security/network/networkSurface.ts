@@ -38,11 +38,12 @@ export function describeMachineNetworkResultWarning(
   result: MachineReachabilityConfigureResultV1,
   providerTitle: MachineNetworkProviderTitle = resolveMachineNetworkProviderTitle,
 ): string | null {
-  const { credentialCleanupPath, unavailableProviders } = readMachineReachabilityResultWarnings(result);
+  const { credentialCleanupPath, unavailableProviders, publicationUnavailable } = readMachineReachabilityResultWarnings(result);
   const providers = unavailableProviders.map(provider => providerTitle(provider)
     ?? ('kind' in provider ? provider.id : buildQualifiedPluginContributionKey(provider)));
   return [
     credentialCleanupPath && t('machineDetailPage.network.credentialCleanup', { path: credentialCleanupPath }),
+    publicationUnavailable && t('machineDetailPage.network.publicationUnavailable'),
     providers.length ? t('machineDetailPage.network.providersUnread', { providers: providers.join(', ') }) : null,
   ].filter(Boolean).join(' ') || null;
 }

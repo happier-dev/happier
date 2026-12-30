@@ -15,8 +15,6 @@ import { CapacityBar } from '@happier-dev/plugin-ui/presentation';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { MachineVitalsHistoryGetInputV1Schema, MachineVitalsWatchInputV1Schema } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
-import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import type { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { MachineGuardPolicyV1Schema } from '@happier-dev/protocol/machines/guard/guardPolicyV1';
 import type { MachineGuardEpisodeV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
@@ -66,7 +64,7 @@ afterEach(() => {
     boundary.push.mockReset();
 });
 
-it('demands the inotify observation only while More from is open and keeps ordinary Overview live', async () => {
+it('shows More from open from the ordinary Overview reading and never starts the file-watch count', async () => {
     const serverId = 'srv_vitals_more';
     await home.addHome({ name: 'Vitals More Home', serverUrl: vitalsMoreHomeUrl, serverIdentityId: serverId,
         accountId: 'owner', currentAccount: true });
@@ -79,7 +77,6 @@ it('demands the inotify observation only while More from is open and keeps ordin
         limits: { files: { used: 20, max: 100 } },
     };
     const watches: { view: string; signal?: AbortSignal }[] = [];
-    let sentEstimate = false;
     boundary.rpc.mockImplementation(async ({ method, payload, signal, onDispatched }: Parameters<typeof machineRpcWithServerScope>[0]) => {
         // Model a daemon that serves the finite watch but does not support the live relay.
         if (method === RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT) {
@@ -89,11 +86,6 @@ it('demands the inotify observation only while More from is open and keeps ordin
             const { view } = MachineVitalsWatchInputV1Schema.parse(payload);
             watches.push({ view, signal });
             onDispatched?.();
-            if (view === 'overview_details' && !sentEstimate) {
-                sentEstimate = true;
-                return { changed: true, samples: [{ ...sample, sampledAt: sample.sampledAt + 2_000,
-                    limits: { ...sample.limits, inotify: { used: 128, max: 128 } } }] };
-            }
             return await new Promise(resolve => {
                 const onAbort = () => resolve({ changed: false });
                 if (signal?.aborted) onAbort();
@@ -119,20 +111,10 @@ it('demands the inotify observation only while More from is open and keeps ordin
     const screen = await renderScreen(<MachineVitalsOverview serverId={serverId} machine={machine} machineName="Vitals Machine" online />);
     try {
         await waitForHomeGovernance(() => expect(watches.at(-1)).toMatchObject({ view: 'overview', signal: { aborted: false } }));
-        expect(watches.some(watch => watch.view === 'overview_details')).toBe(false);
-        expect(screen.findByTestId('machine-vitals-more')).toBeNull();
-        expect(screen.findByTestId('machine-vitals-more-toggle')).not.toBeNull();
+        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-limits')?.props.accessibilityLabel).toContain('20'));
         await waitForHomeGovernance(() => expect(boundary.rpc.mock.calls.filter(([rpc]) =>
             rpc.method === RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)).toHaveLength(1));
-        await screen.pressByTestIdAsync('machine-vitals-more-toggle');
-        await waitForHomeGovernance(() => expect(watches.at(-1)?.view).toBe('overview_details'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-limits')?.props.accessibilityLabel).toContain('≈128'));
-        const detailWatch = watches.at(-1)!;
-        expect(detailWatch.signal?.aborted).toBe(false);
-        await screen.pressByTestIdAsync('machine-vitals-more-toggle');
-        expect(detailWatch.signal?.aborted).toBe(true);
-        await waitForHomeGovernance(() => expect(watches.at(-1)).toMatchObject({ view: 'overview', signal: { aborted: false } }));
-        expect(screen.findByTestId('machine-vitals-more')).toBeNull();
+        expect(watches.every(watch => watch.view === 'overview')).toBe(true);
         expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
         const storageCalls = boundary.rpc.mock.calls.map(([rpc]) => rpc.method).filter(method => method.startsWith('daemon.storage.'));
         expect(storageCalls).toEqual([RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET]);
@@ -191,6 +173,8 @@ it('keeps three changing process and storage publications at their leaves while 
         machineName="Publication Machine" online onOpenProcesses={() => {}} />);
     expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
     expect(vitals).toHaveBeenCalled();
+    // The CPU tile names what works hardest, from the owners "Using the most" already reads.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-cpu-busiest')).not.toBeNull());
     const counts: Record<string, Record<string, number>> = {};
     for (const family of ['vitals', 'processes', 'storage']) {
         vitals.mockClear(); alerts.mockClear(); processes.mockClear(); disk.mockClear();
@@ -245,53 +229,6 @@ it('says the alert state in the vitals sheet foot and opens Alerts from its Edit
     await screen.pressByTestIdAsync('machine-vitals-alerts-edit');
     expect(JSON.stringify(boundary.push.mock.lastCall?.[0])).toContain('alerts');
     await screen.unmount();
-});
-
-it('offers Review processes and then enables Memory Guard through the open Vitals policy', async () => {
-    const serverId = 'srv_vitals_guard_policy';
-    const profileId = await home.addHome({ name: 'Guard policy Home', serverUrl: 'https://vitals-guard-policy.test',
-        serverIdentityId: serverId, accountId: 'owner', currentAccount: true });
-    home.answer(profileId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
-    const policy = MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: false } } });
-    const enabled = MachineResourcesPolicyV1Schema.parse({ ...policy, guard: { ...policy.guard,
-        memoryGuard: { ...policy.guard.memoryGuard, enabled: true } } });
-    const at = Date.now();
-    const attention = { level: 'needs_you' as const, reasons: [{ key: 'memory', level: 'needs_you' as const, since: at - 60_000,
-        metric: 'memory' as const, kind: 'memory_pressure' as const, pressure: 'critical' as const, swapping: false }] };
-    const machine = createMachineFixture({ id: 'memory-pressure', active: true, activeAt: at, storageMode: 'plain', isShared: false,
-        access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
-        metadata: { ...createMachineFixture().metadata!, resourcesPolicyV1: policy },
-        daemonState: { resources: { v: 1, vitals: { state: 'reporting' },
-            host: { logicalCores: 4, memoryTotalBytes: 100, bootedAt: at - 1_000_000 }, attention } } });
-    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
-    boundary.rpc.mockImplementation(async ({ method }: { method: string }) => {
-        if (method === RPC_METHODS.MACHINES_RESOURCES_POLICY_SET) return { status: 'applied', policy: enabled, revision: machine.metadataVersion + 1 };
-        if (method.includes('vitals') && !method.includes('summaries') && !method.includes('watch') && !method.includes('history')) return {
-            state: 'reporting', sample: { v: 1, sampledAt: at, intervalMs: 2_000, cpu: { reported: true, busyPct: 12 },
-                memory: { reported: true, totalBytes: 100, availableBytes: 10, usedBytes: 90, pressure: { level: 'critical', source: 'psi' } },
-                disk: { reported: false, reason: 'unavailable' }, network: { reported: false, reason: 'unavailable' } },
-            series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] }, attention,
-        };
-        return new Promise(() => {});
-    });
-    const key = { serverId, machineId: machine.id, expectedAccountId: 'owner', view: 'overview' as const };
-    await machineResourceStore.read(key);
-    expect(machineResourceStore.getState(key).status).toBe('ready');
-    const screen = await renderScreen(<MachineVitalsOverview serverId={serverId} machine={machine} machineName="Pressured Machine" online />);
-    try {
-        expect(screen.findByTestId('machine-vitals-sheet')).not.toBeNull();
-        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-step-turn_on_guard')).not.toBeNull());
-        await screen.pressByTestIdAsync('machine-vitals-step-review_processes');
-        expect(boundary.push.mock.lastCall?.[0]).toContain('sort=memory');
-        await screen.pressByTestIdAsync('machine-vitals-step-turn_on_guard');
-        await waitForHomeGovernance(() => expect(boundary.rpc).toHaveBeenCalledWith(expect.objectContaining({
-            method: RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, serverId, machineId: machine.id,
-            payload: expect.objectContaining({ patch: { guard: { memoryGuard: { enabled: true } } } }),
-        })));
-        await waitForHomeGovernance(() => expect(screen.findByTestId('machine-vitals-step-turn_on_guard')).toBeNull());
-        expect(screen.findByTestId('machine-vitals-step-review_processes')).not.toBeNull();
-    } finally { await screen.unmount(); }
 });
 
 async function observeGuardMemoryReturn() {

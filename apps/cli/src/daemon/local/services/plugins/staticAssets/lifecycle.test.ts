@@ -169,6 +169,26 @@ describe('hosted-web static asset lifecycle', () => {
         expect(listLocalServicePreviewResources(registry)).toEqual([]);
     });
 
+    it('checks and holds one copy of a page for all Sessions that show it', async () => {
+        const verifyArtifact = vi.fn(() => ({ ok: true as const }));
+        const lifecycle = createHostedWebStaticAssetLifecycle({
+            registerPreview: () => undefined,
+            unregisterPreview: () => undefined,
+            verifyArtifact,
+        });
+        const sessions = ['session-1', 'session-2', 'session-3'].map((sessionId) => contribution({ sessionId }));
+        try {
+            await lifecycle.sync(sessions.slice(0, 2));
+            const { active } = await lifecycle.sync(sessions.slice(1));
+
+            expect(verifyArtifact).toHaveBeenCalledOnce();
+            expect(active.map(({ sessionId }) => sessionId).sort()).toEqual(['session-2', 'session-3']);
+            for (const { baseUrl } of active) {
+                expect(await (await fetch(`${baseUrl}/assets/index.js`)).text()).toBe('globalThis.previewLoaded = true;');
+            }
+        } finally { await lifecycle.stop(); }
+    });
+
     it('keeps hosted-web static preview identities isolated across sessions for the same plugin surface', async () => {
         const registry = createLocalServicePreviewRegistry();
         const lifecycle = createHostedWebStaticAssetLifecycle({

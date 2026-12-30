@@ -41,6 +41,7 @@ import { PageContentColumn } from '@/components/ui/lists/PageContentColumn';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollectionScope';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SurfaceAsOfLabel } from '@/components/ui/surfaces/SurfaceAsOfLabel';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -67,7 +68,7 @@ import { useMachineSummaryFreshnessFacts } from '@/components/machines/summary/M
 import { formatMachineBytes, resolveMachineCoreCount } from '@/components/machines/vitals/machineVitalsPresentation';
 import { useMachineSummarySettingValue } from '@/components/machines/summary/useMachineSummarySetting';
 import type { MachineSummaryMetric, MachineSummaryStyle } from '@/components/machines/summary/machineSummaryStripModel';
-import { resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
+import { hasMachineSummaryColumnReading, resolveMachineAttentionWordColor } from '@/components/machines/summary/machineSummaryStripModel';
 import { UPDATES_ROUTE } from '@/components/updates/updatesRoute';
 import { readMachineUpdateFacts, readMachineUpdateWord } from '@/components/machines/updates/machineFleetUpdates';
 import { useMachineField, useServerScopedMachineRecordSelection } from '@/sync/store/hooks';
@@ -404,7 +405,7 @@ function AllMachinesIndexBody() {
     const demandKeys = React.useMemo(() => items.flatMap(item => item.online && item.kind === 'machine'
         ? [{ serverId: item.serverId, machineId: item.machineId }] : []), [items]);
     const anyOnline = demandKeys.length > 0;
-    const shownMetrics = anyOnline ? summarySetting.metrics : NO_METRICS;
+    const shownMetrics = view === 'grid' || anyOnline ? summarySetting.metrics : NO_METRICS;
     const anatomy = useMachineIndexAnatomy(view, summarySetting.style, shownMetrics, anyOnline);
     // The header says how current those summaries are; a page that shows none has nothing live to speak for.
     const freshnessKeys = holding || summarySetting.metrics.length === 0 ? NO_MACHINE_KEYS : demandKeys;
@@ -459,13 +460,14 @@ function AllMachinesIndexBody() {
     // dashboard (plan 60 AGW-19), a sheetless section whose cards keep the table's edges (lab `rw` D) and do not repeat
     // what Needs you says; a fleet with no machine has nothing to bind it to.
     const fleetFirst = React.useMemo(() => presetMachineKey(items.find(item => item.kind === 'machine')), [items]);
+    const fleetThisComputer = React.useMemo(() => presetMachineKey(items.find(item => item.thisComputer)), [items]);
     const fleetOnline = React.useMemo(() => demandKeys.map(({ serverId, machineId }) => JSON.stringify([serverId, machineId])).join('\n'), [demandKeys]);
     const fleetPresenceLoaded = viewModel.visibleMachineGroups.every(group => group.status === 'idle');
     const fleet = React.useMemo(() => {
         const onlineKeys = fleetOnline ? fleetOnline.split('\n') : [];
         return { firstOnline: parsePresetMachineKey(onlineKeys[0] ?? null), first: parsePresetMachineKey(fleetFirst),
-            onlineKeys, presenceLoaded: fleetPresenceLoaded };
-    }, [fleetFirst, fleetOnline, fleetPresenceLoaded]);
+            thisComputer: parsePresetMachineKey(fleetThisComputer), onlineKeys, presenceLoaded: fleetPresenceLoaded };
+    }, [fleetFirst, fleetOnline, fleetPresenceLoaded, fleetThisComputer]);
     // Where no machine list stands beside the page (a phone), the collection's configuration (Defaults, the archive,
     // pools, presets) follows the machines it governs, before the person's widgets (lab m-defaults Ap).
     const hasMachines = items.length > 0;
@@ -651,7 +653,12 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         const description = (item: MachineIndexItem) => item.reason
             ?? (item.attentionReason ? describeMachineAttentionWord(item.attentionReason) : item.presence);
         return {
-        glyph: (item) => <MachineIndexMark item={item} />,
+        glyph: (item, layout) => {
+            const mark = <MachineIndexMark item={item} />;
+            // A fitted cell can be empty until its first reading. The row's mark has an extent from first layout.
+            const hasMetricColumn = view === 'list' && metrics.some(metric => layout?.shownColumnKeys?.has(metric));
+            return hasMetricColumn ? <MachineIndexMeter item={item} enabled>{mark}</MachineIndexMeter> : mark;
+        },
         title: (item) => item.titleParts.name,
         titleSuffix: (item) => item.titleParts.hint ? `· ${item.titleParts.hint}` : null,
         titleSuffixOnTitleLine: (item) => item.titleParts.hint !== null,
@@ -666,8 +673,8 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
         ...(view === 'grid' ? {} : { byline: (item: MachineIndexItem, layout?: Readonly<{ fieldColumns: boolean }>) => {
             if (!layout?.fieldColumns) return <MachineIndexListLine item={item} columns={metrics.length > 0} />;
             if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
-            const line = describeMachineIndexFacts(item);
-            return line ? <Text testID={`machines.index.facts.${item.key}`} numberOfLines={1} style={stylesheet.quiet}>{line}</Text> : null;
+            const line = item.pairingRequired ? item.reason : describeMachineIndexFacts(item);
+            return line ? <Text testID={`machines.index.facts.${item.key}`} numberOfLines={item.pairingRequired ? 2 : 1} style={stylesheet.quiet}>{line}</Text> : null;
         } }),
         // Where the field columns are gone (a phone), CPU, Memory and Disk stand as the row's end column, each a figure
         // over a short meter, named once on each group heading (the popover's columns; INVENTORY Q4, lab a2).
@@ -717,7 +724,8 @@ function useMachineIndexAnatomy(view: MachinesIndexView, style: MachineSummarySt
                 } } : {}),
             },
         } : {}),
-        accessibilityLabel: (item) => [item.title, describeCloudMoney(item), describeWhere(item), item.facts, view === 'grid' ? description(item) : item.presence,
+        accessibilityLabel: (item) => [item.title, describeCloudMoney(item), describeWhere(item), item.facts,
+            view === 'grid' || item.pairingRequired ? description(item) : item.presence,
             item.enrollmentRecovery ? t('machineDetailPage.recovery.enrollmentRequired') : null].filter(Boolean).join(', '),
         testID: (item) => `machines.index.row.${item.key}`,
         columnTitles: { title: t('allMachines.columnMachine') },
@@ -742,7 +750,7 @@ const MachineIndexListLine = React.memo(function MachineIndexListLine(props: Rea
     if (item.enrollmentRecovery) return <MachineEnrollmentRecoveryLine />;
     const quiet = item.reason ?? (item.online ? null : item.presence);
     const money = describeCloudMoney(item);
-    if (quiet !== null) return <Text numberOfLines={1} style={stylesheet.quiet}>{[quiet, money].filter(Boolean).join(' · ')}</Text>;
+    if (quiet !== null) return <Text numberOfLines={item.pairingRequired ? 2 : 1} style={stylesheet.quiet}>{[quiet, money].filter(Boolean).join(' · ')}</Text>;
     if (!attention) return <MachineWorkCell item={item} money={money} />;
     return <MachineIndexMeter item={item} enabled={!props.columns}>
         <MachineListRowSummaryContent publishedHeadline={attention} testID={`machines.index.strip.${item.key}`} serverId={item.serverId}
@@ -834,7 +842,7 @@ function singleMetricList(metric: MachineSummaryMetric): readonly MachineSummary
     return cached;
 }
 
-/** The table, phone line and card anchor live demand to their actual metric band. */
+/** Anchor live demand to the measured part of the row or card that presents resources. */
 const MachineIndexMeter = React.memo(function MachineIndexMeter(props: Readonly<{ item: MachineIndexItem; enabled: boolean; fill?: boolean; children: React.ReactNode }>) {
     const ref = React.useRef<View>(null);
     const { serverId, machineId } = machineKeyOf(props.item);
@@ -869,7 +877,7 @@ const MachineMetricCell = React.memo(function MachineMetricCell(props: Readonly<
         : quiet !== null ? (props.first ? <Text numberOfLines={2} style={stylesheet.quiet}>{quiet}</Text> : null)
         : <MachineSummaryStrip testID={`machines.index.metric.${props.item.key}.${props.metric}`}
             availability={availability} style={props.style} metrics={singleMetricList(props.metric)} layout="cells" />;
-    return props.first ? <MachineIndexMeter item={props.item} enabled>{content}</MachineIndexMeter> : content;
+    return content;
 });
 
 /** Where it runs, or whose it is: "macOS", "Ben's machine". */
@@ -950,8 +958,25 @@ const MachineIndexCard = React.memo(function MachineIndexCard(props: Readonly<{
     const availability = useSharedMachineResourceSummary(item.key, machineKeyOf(item));
     // A machine that does not report says why where its tiles stand: update your own, ask the owner of a shared one.
     const notReported = item.online && availability?.kind === 'not_reported';
-    // A machine that is not online has no readings: its line says why, and its band stays empty (not three bare labels).
-    const tiles = props.metrics.length === 0 ? undefined : !item.online ? <View /> : notReported ? (
+    const diskMetrics = singleMetricList('disk');
+    const heldSummary = !item.online && props.metrics.includes('disk') && availability?.kind === 'reporting'
+        ? availability.summary : null;
+    const heldDisk = heldSummary && hasMachineSummaryColumnReading(heldSummary, diskMetrics) ? (
+        <>
+            <View style={stylesheet.heldCardMetrics}>
+                {props.metrics.map(metric => (
+                    <View key={metric} style={stylesheet.heldCardMetric}>
+                        <Text numberOfLines={1} style={stylesheet.quiet}>{machineSummaryMetricTitle(metric)}</Text>
+                        {metric === 'disk'
+                            ? <MachineSummaryStrip availability={availability} style="numbers" metrics={diskMetrics} layout="cells" />
+                            : <Text style={stylesheet.quiet}>—</Text>}
+                    </View>
+                ))}
+            </View>
+            <SurfaceAsOfLabel at={heldSummary.sampledAt} />
+        </>
+    ) : <View />;
+    const tiles = props.metrics.length === 0 ? undefined : !item.online ? heldDisk : notReported ? (
         <Text numberOfLines={2} style={stylesheet.cardQuiet}>
             {item.ownerName ? t('machineSummary.askOwnerToUpdate', { owner: item.ownerName }) : t('machineSummary.updateToSee', { machine: item.title })}
         </Text>
@@ -1016,6 +1041,14 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     cardStatusLead: {
         ...Typography.variant('meta', 'semiBold'),
+    },
+    heldCardMetrics: {
+        flexDirection: 'row',
+        gap: theme.space.s12,
+    },
+    heldCardMetric: {
+        flexShrink: 1,
+        minWidth: 0,
     },
     cardQuiet: {
         ...Typography.variant('meta'),

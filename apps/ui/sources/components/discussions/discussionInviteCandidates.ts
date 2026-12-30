@@ -22,6 +22,8 @@ export type DiscussionInviteCandidate =
         label: string | null;
         /** Recipient-safe identity from the ordinary Session inventory; never another participant kind. */
         bot: boolean;
+        /** Somebody else's Session, which this person may write to. */
+        borrowed?: boolean;
         /** Whether the existing Session title owner can read this exact Home's title. */
         titleReadable: boolean;
         /** Agent and Machine/workspace identity from the shared Session display owner. */
@@ -50,7 +52,7 @@ export type DiscussionInviteCandidate =
 export type DiscussionInviteCandidatesInput = Readonly<{
     scope: ServerAccountScope;
     people: readonly SessionAccessCandidateRowModel[];
-    sessions: readonly Readonly<{ address: SessionAddress; label: string | null; titleReadable: boolean; bot?: boolean; contextLabel?: string | null; agentId?: string | null; machineId?: string | null; lastActivityAt?: number | null;
+    sessions: readonly Readonly<{ address: SessionAddress; label: string | null; titleReadable: boolean; bot?: boolean; borrowed?: boolean; contextLabel?: string | null; agentId?: string | null; machineId?: string | null; lastActivityAt?: number | null;
         access: Pick<SessionEffectiveAccessV1, 'capabilities'> | null;
         readiness?: SessionReadinessV1 | null; repair?: SessionReadinessRepairV1 | null }>[];
     modelOptions: readonly ExecutableParticipantPickerOption[];
@@ -73,6 +75,7 @@ export function buildDiscussionInviteCandidates(
     for (const row of input.sessions) {
         candidates.push({ kind: 'session',
             selection: { kind: 'session', session: row.address }, label: row.label, titleReadable: row.titleReadable, bot: row.bot === true,
+            ...(row.borrowed ? { borrowed: true } : {}),
             contextLabel: row.contextLabel ?? null, agentId: row.agentId ?? null, machineId: row.machineId ?? null,
             lastActivityAt: row.lastActivityAt ?? null,
             availability: { kind: 'existing_session' }, readiness: row.readiness ?? null, repair: row.repair ?? null });
@@ -109,7 +112,7 @@ function sameCandidate(before: DiscussionInviteCandidate, next: DiscussionInvite
         && before.selection.session.serverId === next.selection.session.serverId
         && before.selection.session.sessionId === next.selection.session.sessionId
         && before.label === next.label && before.titleReadable === next.titleReadable
-        && before.bot === next.bot
+        && before.bot === next.bot && before.borrowed === next.borrowed
         && before.contextLabel === next.contextLabel && before.agentId === next.agentId
         && before.machineId === next.machineId && before.lastActivityAt === next.lastActivityAt
         && before.readiness === next.readiness && before.repair === next.repair;

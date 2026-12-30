@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { withSavedSecretOwnerKeys } from '@/api/encryption/resourceDataKey';
 import { createPersonalSavedSecretActionExecuteV1, createSavedSecretVaultLinkDraftV1, resolvePersonalSavedSecretStorageV1, selectSavedSecretSourceForVerification, selectSavedSecretVaultLinkFieldsV1, type PersonalSavedSecretActionPortV1, type SavedSecretVaultQueryV1, type SavedSecretVaultTargetV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { personalSavedSecretResourceMutationActionIdV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import { formatSharedSavedSecretRefV1, projectSavedSecretUsedByV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -111,28 +111,34 @@ async function prepareOwnedSavedSecretResourceUpdate(owner: OwnedSavedSecretOper
     resolvedStorage?: CliAccountContentStorageContext): Promise<Readonly<{ update: SharedSavedSecretUpdateInputV1; convertingToE2ee: boolean }>> {
     const { accountId, assertCurrent } = owner;
     const storage = resolvedStorage ?? await resolveCliAccountContentStorageContext({ credentials: input.credentials, signal: input.signal });
-    const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
-        resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
-        resourceDataKey: resource.resourceDataKey, nextName: input.nextName, nextValue: input.nextValue, nextSource: input.nextSource,
-        toMode: input.toMode, refuseStorage: input.refuseStorage });
-    if (!prepared) refusal('secret_unavailable');
-    const { content, mode: nextMode } = prepared;
-    const convertingToE2ee = nextMode === 'e2ee' && resource.encryptionMode === 'plain';
-    const conversion = convertingToE2ee
-        ? await (await import('./hydrateSavedSecretCatalog')).prepareSavedSecretResourceCreateForOperation({
-            credentials: input.credentials, accountId, accountMode: nextMode, resourceId: resource.resourceId,
-            displayName: content.name, kind: content.kind, content, signal: input.signal,
-        }) : null;
-    const storedContent = conversion?.storedContent ?? (nextMode === 'plain'
-        ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content })
-        : sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee', content,
-            resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes }));
-    await assertCurrent();
-    return { convertingToE2ee, update: {
-        resourceId: input.resourceId, expectedRevision: resource.revision, displayName: content.name, kind: content.kind, storedContent,
-        ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
-        ...(conversion ? { keyEnvelopes: conversion.keyEnvelopes } : {}),
-    } };
+    return await withSavedSecretOwnerKeys(input.credentials, async (ownerKeys, readOwnerKeysForId) => {
+        const proofKeys = storage.mode === 'e2ee' ? await readOwnerKeysForId(resource.resourceId) : [];
+        const prepared = prepareSavedSecretResourceUpdateContentV1({ resourceId: resource.resourceId,
+            resourceMode: resource.encryptionMode, accountMode: storage.mode, storedContent: resource.storedContent,
+            resourceDataKey: resource.resourceDataKey, ownerKeys: proofKeys,
+            replacement: resource.displayName ? { name: resource.displayName, kind: resource.kind } : undefined,
+            nextName: input.nextName, nextValue: input.nextValue, nextSource: input.nextSource,
+            toMode: input.toMode, refuseStorage: input.refuseStorage });
+        if (!prepared) refusal('secret_unavailable');
+        const { content, mode: nextMode } = prepared;
+        const convertingToE2ee = nextMode === 'e2ee' && resource.encryptionMode === 'plain';
+        const conversion = convertingToE2ee
+            ? await (await import('./hydrateSavedSecretCatalog')).prepareSavedSecretResourceCreateForOperation({
+                credentials: input.credentials, accountId, accountMode: nextMode, resourceId: resource.resourceId,
+                displayName: content.name, kind: content.kind, content, signal: input.signal,
+            }) : null;
+        const storedContent = conversion?.storedContent ?? (nextMode === 'plain'
+            ? sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'plain', content, ownerKeys })
+            : sealSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: 'e2ee', content,
+                resourceDataKey: resource.resourceDataKey!, randomBytes: getRandomBytes, ownerKeys }));
+        await assertCurrent();
+        return { convertingToE2ee, update: {
+            resourceId: input.resourceId, expectedRevision: resource.revision, kind: content.kind, storedContent,
+            ...(nextMode === 'plain' ? { displayName: content.name } : {}),
+            ...(prepared.toMode === undefined ? {} : { toMode: prepared.toMode }),
+            ...(conversion ? { keyEnvelopes: conversion.keyEnvelopes } : {}),
+        } };
+    });
 }
 async function updateOwnedSavedSecretResource(owner: OwnedSavedSecretOperation, resource: SavedSecretCatalogResourceInputV1, input: OwnedSavedSecretUpdateForOperationInput & Readonly<{
     executeMutation: NonNullable<OwnedSavedSecretUpdateForOperationInput['executeMutation']>;
@@ -166,6 +172,16 @@ export function updateOwnedSavedSecretResourceForOperation(input: OwnedSavedSecr
         }),
     }));
 }
+export function prepareSavedSecretGrantRecipientsForOperation(input: CliOwnedSavedSecretOperationParams & Readonly<{
+    resourceId: string; revision: number; signal?: AbortSignal;
+}>): Promise<SavedSecretRecipientPreparation> {
+    return withOwnedSavedSecretOperation(input, input.signal, async ({ scopeKey, assertCurrent }) => {
+        const { repairSavedSecretResourceEnvelopesForOperation } = await import('./repairSavedSecretResourceEnvelopes');
+        return repairSavedSecretResourceEnvelopesForOperation({ ...input, expectedScopeKey: scopeKey,
+            expectedRevision: input.revision, assertCurrent });
+    });
+}
+
 /** Held Connected Account keys: each update commits with the credential write that carries it. */
 export function prepareOwnedSavedSecretCredentialRotationsForOperation(input: CliOwnedSavedSecretOperationParams & Readonly<{
     secrets: readonly Readonly<{ resourceId: string; value: string }>[]; signal?: AbortSignal;
@@ -355,12 +371,15 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const reader = materializer();
                 return resources.flatMap((resource): Awaited<ReturnType<PersonalSavedSecretActionPortV1['list']>> => {
                     if (resource.ownerAccountId !== accountId || resource.relationship === 'recipient') return [];
-                    if (!resource.displayName) return [{ secretId: resource.resourceId, name: null }];
-                    const opened = resource.storedContent?.storage?.kind === 'external'
+                    const opened = resource.encryptionMode === 'e2ee' || resource.storedContent?.storage?.kind === 'external'
                         ? reader.resolveContent(formatSharedSavedSecretRefV1(resource.resourceId)) : null;
+                    const name = resource.encryptionMode === 'e2ee'
+                        ? (opened?.status === 'ready' ? opened.content.name : null)
+                        : resource.displayName;
+                    if (!name) return [{ secretId: resource.resourceId, name: null }];
                     const source = opened?.status === 'ready' && opened.content.v === 2 && opened.content.source.kind === 'external'
                         ? opened.content.source : undefined;
-                    return [{ secretId: resource.resourceId, name: resource.displayName, kind: resource.kind, revision: resource.revision,
+                    return [{ secretId: resource.resourceId, name, kind: resource.kind, revision: resource.revision,
                         ...(source ? { source } : {}) }];
                 });
             },
@@ -398,7 +417,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, signal: context.signal });
                 const { prepareSavedSecretResourceCreateForOperation } = await import('./hydrateSavedSecretCatalog');
                 const resources = await Promise.all(drafts.map(draft => prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
-                    accountMode: storage.mode, resourceId: randomUUID(), displayName: draft.name, kind: draft.kind, source: draft.source, signal: context.signal })));
+                    accountMode: storage.mode, displayName: draft.name, kind: draft.kind, source: draft.source, signal: context.signal })));
                 const [first, ...additionalSavedSecretResources] = resources;
                 SharedSavedSecretPromoteOutputV1Schema.parse(await mutate({ ...first,
                     additionalSavedSecretResources, nextSettings: null, profileMutations: [],
@@ -439,20 +458,19 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
                 const { prepareSavedSecretResourceCreateForOperation } = await import('./hydrateSavedSecretCatalog');
                 const storage = await resolveCliAccountContentStorageContext({ credentials: params.credentials, signal: context.signal });
                 await assertCurrent();
-                const secretId = randomUUID();
                 const storedSource = args.storeIn ? await store(args.storeIn, args.name, args.value!) : undefined;
                 const source = storedSource ?? args.source;
                 try {
                     const request = await prepareSavedSecretResourceCreateForOperation({ credentials: params.credentials, accountId,
-                        accountMode: storage.mode, resourceId: secretId, displayName: args.name,
+                        accountMode: storage.mode, displayName: args.name,
                         kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey', value: source ? undefined : args.value, source, signal: context.signal });
-                    SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
+                    const receipt = SharedSavedSecretMutationOutputV1Schema.parse(await mutate(request));
+                    return { secretId: receipt.resourceId, secretRef: formatSharedSavedSecretRefV1(receipt.resourceId) };
                 } catch (error) {
                     if (!storedSource) throw error;
                     const { normalizeActionExecutorThrownError } = await import('@happier-dev/protocol/actions/executor/resultProjection');
                     refusal(normalizeActionExecutorThrownError(error).errorCode, { storedSource });
                 }
-                return { secretId, secretRef: formatSharedSavedSecretRefV1(secretId) };
             },
             update: async args => {
                 let resource = await findOwned(args.secretId, args.expectedUpdatedAt);

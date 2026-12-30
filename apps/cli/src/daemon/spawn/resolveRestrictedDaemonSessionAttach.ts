@@ -1,5 +1,6 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { resolveSessionAutoResumeAdmissionV1, SESSION_EXPLICIT_STOP_METADATA_KEY } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
@@ -32,6 +33,8 @@ type RestrictedDaemonSessionRead = Readonly<{
   sessionKeyDigest: string | undefined;
   signal?: AbortSignal;
   reportHomeReadFailure?: true;
+  /** A caller that already opened this installation's registration may reuse it. */
+  confirmedInstallation?: NonNullable<Awaited<ReturnType<typeof readConfirmedRestrictedMachineInstallation>>>;
   onRefusal?: (stage: string, httpStatus?: number) => void;
 }>;
 
@@ -47,9 +50,9 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
   const { machineId, installationId, serverIdentityId: homeId } = binding;
   const path = `/v2/sessions/${encodeURIComponent(sessionId)}`;
   const recipientPromise = binding.accountEncryptionMode === 'e2ee'
-    ? readConfirmedRestrictedMachineInstallation({
+    ? (input.confirmedInstallation ? Promise.resolve(input.confirmedInstallation) : readConfirmedRestrictedMachineInstallation({
         scope: { v: 1, homeId, machineId, installationId }, token, serverId: authority.projection.serverId,
-      }).then(
+      })).then(
         value => ({ ok: true as const, value }),
         error => ({ ok: false as const, error }),
       )
@@ -117,6 +120,7 @@ export async function openKeptScopedSession(kept: StoppedScopedSession,
 export type OwnSessionHere = Readonly<{
   material: Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }>;
   stoppedByPerson: boolean;
+  directory: string;
   directoryKind?: 'path' | 'managed';
   readProjectWorkspace: () => Promise<Readonly<{
     resolution: SessionProjectKeyResolutionV1<StartProjectV1['rows']['workspaceRefs'][number]>;
@@ -144,20 +148,27 @@ export async function openOwnSessionHere(input: Readonly<{
   const opened = (await openKeptScopedSession(kept, home, signal))?.opened;
   if (opened?.material.mode !== 'e2ee') return undefined;
   return { material: opened.material, stoppedByPerson: kept.personStoppedAt !== undefined,
-    directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
+    directory: kept.respawn.directory, directoryKind: kept.respawn.directoryKind, readProjectWorkspace: async () => {
     const { directory, directoryKind } = kept.respawn;
-    const project = runsFor.startValues?.project === true
-      ? (await (await import('./readScopedSessionStartProject')).readScopedSessionStartProject(home, sessionId, runsFor, signal)).project
-      : undefined;
-    const placement = { path: directory, machineId: runsFor.attribution.machineId,
-      ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}) };
-    const rows = project?.rows ?? { workspaceRefs: [] };
-    return { rows, resolution: resolveSessionProjectKeyV1(placement, runsFor.homeServerIdentityId, rows.workspaceRefs) };
+    const { readScopedSessionStartProject } = await import('./readScopedSessionStartProject');
+    const { startProjectMissing } = await import('./readRestrictedDaemonSessionEnvironment');
+    const scoped = await readScopedSessionStartProject(home, sessionId, runsFor, signal).catch(error => {
+      if (!runsFor.startValues?.project && error instanceof Error && 'code' in error && error.code === startProjectMissing.code) return null;
+      throw error;
+    });
+    const selected = scoped?.projectWorkspaceRef;
+    const placement = selected ? { workspaceId: selected.id } : {
+      path: directory, machineId: runsFor.attribution.machineId,
+      ...(directoryKind === 'managed' ? { sessionDirectoryV1: { v: 1, kind: 'managed' } } : {}),
+    };
+    const rows = scoped?.project.rows ?? { workspaceRefs: [] };
+    return { rows, resolution: resolveSessionProjectKeyV1(placement, selected?.serverId ?? runsFor.homeServerIdentityId, rows.workspaceRefs) };
   } };
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */
-export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string; localPersonStopAt?: number;
+export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaemonSessionRead & Readonly<{ waitingMessageId?: string; requestedAt?: number; localPersonStopAt?: number;
+  readWaitingPersonModel?: boolean;
   /** The Agent goes on from this Session's messages: it has no conversation of its own here yet. */
   goesOnFromRecap?: Pick<Parameters<typeof buildScopedMoveRecap>[0], 'directory' | 'recap'>;
 }>) {
@@ -169,19 +180,24 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
     if (!crypto.ok) return null;
     const { authority, sessionId, token, signal } = input;
     const signRuntimeCall = () => authority.authorizeRequest({ method: 'GET', path: bindRestrictedSessionSocketSigningPathV1(sessionId) }, signal);
-    const attach: Awaited<ReturnType<typeof buildExistingSessionAttachContext>>
-      & Readonly<{ replaySeedV1?: NonNullable<Awaited<ReturnType<typeof buildScopedMoveRecap>>> }> = await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
+    const attach = await buildExistingSessionAttachContext({ rawSession, credentials: null, restrictedRuntimeAdmission: true,
       ...(crypto.mode === 'plain' ? { accountEncryptionMode: 'plain' as const } : { sessionCrypto: crypto.ctx }) });
     const metadata = attach.ok ? attach.attachPayload.snapshot?.metadata : undefined;
+    let personModelSelection: SessionModelSelection | undefined;
     if (input.waitingMessageId !== undefined && attach.ok) {
+      const readModel = input.readWaitingPersonModel && attach.attachPayload.snapshot?.acceptedTeamCredentialBinding === null;
       const controlMetadata = attach.ownerMetadata?.runtime ?? metadata;
       const { localPersonStopAt } = input;
       let personMessageAt: number | undefined;
-      if (crypto.mode === 'e2ee' || localPersonStopAt !== undefined || controlMetadata?.[SESSION_EXPLICIT_STOP_METADATA_KEY] !== undefined) {
-        const { waitingMessageId: localId } = input;
+      if (readModel || crypto.mode === 'e2ee' || localPersonStopAt !== undefined || controlMetadata?.[SESSION_EXPLICIT_STOP_METADATA_KEY] !== undefined) {
+        const { waitingMessageId: localId, requestedAt } = input;
+        const activation = rawSession.pendingActivationAuthorization;
+        const forWaitingStart = activation?.status === 'waiting' && activation.requestId === localId && activation.requestedAt === requestedAt;
         const proof = await signRuntimeCall();
         const waiting = proof && await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => opensWaitingSessionMessage({
-          crypto, token, sessionId, localId, signal, resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) })).catch(error => {
+          crypto, token, sessionId, localId, signal, ...(forWaitingStart ? { activationRequestId: localId } : {}),
+          readModel,
+          resolveAuthorizationHeaders: () => ({ ...proof, Authorization: `Bearer ${token}` }) })).catch(error => {
           signal?.throwIfAborted();
           if (!classifyServerEndpointError(error).retryable) throw error;
           return { transportUnavailable: true as const };
@@ -189,17 +205,26 @@ export async function resolveRestrictedDaemonSessionAttach(input: RestrictedDaem
         if (waiting && 'transportUnavailable' in waiting) return { ok: false as const, transportUnavailable: true as const };
         if (crypto.mode === 'e2ee' && !waiting) return { ok: false as const, unopenedMessage: true as const };
         personMessageAt = waiting?.personMessageAt;
+        personModelSelection = waiting?.personModelSelection;
+        if (forWaitingStart && personMessageAt !== undefined && requestedAt !== undefined && personMessageAt > requestedAt) {
+          personMessageAt = undefined;
+        }
       }
       const admission = resolveSessionAutoResumeAdmissionV1({ metadata: controlMetadata, archivedAt: rawSession.archivedAt,
         machineAvailable: true, authorityAvailable: controlMetadata != null, personMessageAt, localPersonStopAt });
       if (admission !== 'eligible') return { ok: false as const, resumeRefusal: admission };
     }
-    if (!input.goesOnFromRecap || !attach.ok || !metadata) return attach;
+    if (!attach.ok) return attach;
+    const attached: typeof attach & Readonly<{
+      personModelSelection?: SessionModelSelection;
+      replaySeedV1?: NonNullable<Awaited<ReturnType<typeof buildScopedMoveRecap>>>;
+    }> = { ...attach, ...(personModelSelection ? { personModelSelection } : {}) };
+    if (!input.goesOnFromRecap || !metadata) return attached;
     const proof = await signRuntimeCall();
     if (!proof) return null;
     const replaySeedV1 = await runWithServerHttpBaseUrl(authority.projection.serverHttpBaseUrl, () => buildScopedMoveRecap({ ...input.goesOnFromRecap!,
       sessionId, token, headers: { ...proof, Authorization: `Bearer ${token}` }, session: { rawSession, metadata, crypto } }));
-    return { ...attach, ...(replaySeedV1 ? { replaySeedV1 } : {}) };
+    return { ...attached, ...(replaySeedV1 ? { replaySeedV1 } : {}) };
   } catch (error) {
     if (error instanceof SessionMoveRecapUnavailableError) throw error;
     input.signal?.throwIfAborted();

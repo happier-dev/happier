@@ -1,4 +1,5 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { buildConfiguredAcpAgentSelectionV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { createHash } from 'node:crypto';
 import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -6,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeBase64, encodeBase64 } from '@/api/encryption';
 import {
   createPlainSessionOwnerMetadataEnvelopeV1,
+  nameSessionInOwnerMetadataV1,
   sealEncryptedDataKeyEnvelopeV1,
   sealSessionOwnerMetadataEnvelopeV1,
   type SessionOwnerMetadataV1,
@@ -85,6 +87,29 @@ describe('resolveExistingSessionAttachContext', () => {
       sessionId: 'sess_plain_blocked',
       credentials: null,
     })).resolves.toEqual({ ok: false, reason: 'clientE2eeRequired' });
+  });
+
+  it('refuses a plain detail that conflicts with the sealed Session owner record', async () => {
+    const sessionId = 'sess_owner_binding';
+    const machineKey = new Uint8Array(32).fill(11);
+    const credentials: Credentials = { token: 't', encryption: {
+      type: 'dataKey', machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+    } };
+    const ownerMetadata = sealSessionOwnerMetadataEnvelopeV1({
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+      material: { type: 'dataKey', machineKey },
+      ownerMetadata: { v: 1, workspace: { path: '/tmp/owner' },
+        ...nameSessionInOwnerMetadataV1(sessionId, new Uint8Array(32).fill(4)) },
+      randomBytes: deterministicRandomBytesFactory(),
+    });
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, dataEncryptionKey: null, share: null,
+      metadata: JSON.stringify({ v: 1, agentPresentation: { agentId: 'codex' } }), ownerMetadata,
+    }));
+
+    await expect(resolveExistingSessionAttachContext({ token: 't', sessionId, credentials }))
+      .resolves.toMatchObject({ ok: false, modeRefusal: { code: 'account_mode_downgrade_unverified' } });
+    expect(vi.mocked(fetchSessionByIdCompat)).toHaveBeenCalledTimes(1);
   });
 
   it('returns a missing-session-id failure (and does not fetch) when sessionId is blank', async () => {
@@ -684,6 +709,94 @@ describe('resolveExistingSessionAttachContext', () => {
     });
   });
 
+  describe('configured ACP native resume', () => {
+    const released = {
+      flavor: 'acp:review-bot',
+      path: '/tmp',
+      acpConfiguredBackendV1: { v: 1 as const, updatedAt: 1, backendId: 'review-bot', title: 'Review Bot' },
+      customAcpSessionId: 'released-native-conversation',
+    };
+    const { customAcpSessionId: _releasedId, ...withoutReleasedId } = released;
+    const currentDescriptor = buildConfiguredAcpAgentSelectionV1('review-bot').runtimeDescriptorV1;
+    const current = {
+      ...withoutReleasedId,
+      flavor: currentDescriptor.agentId,
+      runtimeDescriptorV1: currentDescriptor,
+      nativeResumeIdentityV1: { v: 1, vendorResumeId: 'current-native-conversation' },
+    };
+
+    function stageAttach(metadata: object, layout?: 'owner') {
+      accountMode = 'plain';
+      const sessionId = 'configured-acp-session';
+      const ownerMetadata = layout === 'owner' ? {
+        v: 1 as const,
+        workspace: { path: released.path, flavor: released.flavor },
+        nativeSession: { nativeResumeIdentityV1: { v: 1 as const, vendorResumeId: released.customAcpSessionId } },
+        runtime: { acpConfiguredBackendV1: released.acpConfiguredBackendV1 },
+      } : undefined;
+      const response = createSessionRecordFixture({
+        id: sessionId,
+        encryptionMode: 'plain',
+        dataEncryptionKey: null,
+        metadata: JSON.stringify(ownerMetadata ? { v: 1 } : metadata),
+        ...(ownerMetadata ? { metadataLayoutVersion: 1, ownerMetadata: createPlainSessionOwnerMetadataEnvelopeV1(ownerMetadata) } : {}),
+      });
+      return () => {
+        vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(response);
+        return resolveExistingSessionAttachContext({ token: 't', sessionId, credentials: { token: 't', encryption: null } });
+      };
+    }
+
+    it.each([undefined, 'owner'] as const)('opens the same released conversation twice (layout: %s)', async (layout) => {
+      const open = stageAttach(released, layout);
+      const first = await open();
+      expect(first).toMatchObject({
+        ok: true,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'review-bot' },
+        vendorResumeId: released.customAcpSessionId,
+      });
+      expect(await open()).toEqual(first);
+    });
+
+    it.each([
+      ['missing', { ...released, acpConfiguredBackendV1: undefined }, 'configuredAcpResumeDefinitionMissing'],
+      ['conflicting', { ...released, flavor: 'acp:different-bot' }, 'configuredAcpResumeDefinitionConflict'],
+    ] as const)('refuses a released conversation with %s definition metadata', async (_label, metadata, reason) => {
+      await expect(stageAttach(metadata)()).resolves.toEqual({ ok: false, reason });
+    });
+
+    it('opens a 0.2.29 Goose Session with its original native id and the ACP Registry target', async () => {
+      const open = stageAttach({
+        path: '/work',
+        host: 'machine',
+        flavor: 'goose',
+        acpTransportV1: { v: 1, provider: 'goose' },
+        gooseSessionId: '20261229_7',
+      });
+      const first = await open();
+      expect(first).toMatchObject({
+        ok: true,
+        backendTarget: { kind: 'configuredAcpBackend', backendId: 'registry-f6f3c5c8f04a-goose' },
+        vendorResumeId: '20261229_7',
+      });
+      expect(await open()).toEqual(first);
+    });
+
+    it('keeps the descriptor and native id written by 0.3', async () => {
+      await expect(stageAttach(current)()).resolves.toMatchObject({
+        ok: true,
+        metadata: current,
+        vendorResumeId: current.nativeResumeIdentityV1.vendorResumeId,
+      });
+    });
+
+    it('does not recover a 0.3 native id without exact runtime attribution', async () => {
+      await expect(stageAttach({ ...current, runtimeDescriptorV1: undefined })()).resolves.toMatchObject({
+        ok: true, vendorResumeId: null,
+      });
+    });
+  });
+
   it('returns a v2 e2ee attach payload with an opened DEK and vendorResumeId for encrypted sessions', async () => {
     const seed = new Uint8Array(32).fill(11);
     const compatSecretKey = createHash('sha512').update(seed).digest().subarray(0, 32);
@@ -779,6 +892,22 @@ describe('resolveExistingSessionAttachContext', () => {
     expect(Array.from(opened)).toEqual(Array.from(dataKey));
     expect(out.attachPayload.encryptionVariant).toBe('dataKey');
     expect(vi.mocked(fetchSessionByIdCompat)).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValueOnce(createSessionRecordFixture({
+      id: 'sess_e2ee',
+      encryptionMode: 'plain',
+      dataEncryptionKey: null,
+      metadata: JSON.stringify({ path: '/tmp/e2ee', codexSessionId: 'vendor-e2ee-1' }),
+    }));
+    await expect(resolveExistingSessionAttachContext({
+      token: 't',
+      sessionId: 'sess_e2ee',
+      credentials,
+      admittedE2ee: out.attachPayload.encryptionMode === 'e2ee',
+    })).resolves.toMatchObject({
+      ok: false,
+      modeRefusal: { code: 'account_mode_downgrade_unverified' },
+    });
   });
 
   it('returns a missing-credentials failure when an encrypted session needs a DEK but credentials are unavailable', async () => {

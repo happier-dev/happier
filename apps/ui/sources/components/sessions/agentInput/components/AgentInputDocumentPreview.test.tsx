@@ -14,7 +14,7 @@ vi.mock('expo-image', () => ({
     React.createElement('Image', props, null),
 }));
 
-const { Text } = await import('react-native');
+const { ScrollView, Text } = await import('react-native');
 const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { getStorage } = await import('@/sync/domains/state/storageStore');
 const { localSettingsDefaults } = await import('@/sync/domains/settings/localSettings');
@@ -104,6 +104,15 @@ describe('AgentInputDocumentPreview plugin presentation', () => {
     expect(moved.findHostByTestId('chip-host-options')).not.toBeNull();
     expect(moved.findHostByTestId('chip-acme-refresh')).toBeNull();
     await moved.unmount();
+  });
+
+  it('puts trailing controls inside the horizontal rail when the host uses scroll', async () => {
+    const chips = ['first', 'second', 'last'].map(key => contributedChip(key, () => {}));
+    const { render } = renderPreview({ extraActionChips: chips, hostActionBarLayout: 'scroll' });
+    const screen = await render();
+    const rail = screen.findAllByType(ScrollView).find(node => node.props.horizontal === true);
+    expect(rail?.findAll(node => node.props.testID === 'chip-last').length).toBeGreaterThan(0);
+    await screen.unmount();
   });
 
   it('opens the live row for a chip whose popover only the live composer can anchor, performing it once', async () => {

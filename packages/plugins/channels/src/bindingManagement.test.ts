@@ -6,7 +6,7 @@ import * as management from './management.js';
 import type { PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import { withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
-import { ConversationBindingUpdateInputV1Schema } from '@happier-dev/channels-protocol/v1';
+import { CONVERSATION_MANAGEMENT_ACTION_IDS_V1, ConversationBindingUpdateInputV1Schema } from '@happier-dev/channels-protocol/v1';
 import { CHANNELS_PLUGIN, PLUGIN_MANIFEST } from './manifest.js';
 import {
   createCurrentConversationConnectionFixture,
@@ -510,6 +510,30 @@ function context(
 }
 
 describe('Channels target-persisting binding management', () => {
+  it('updates an enabled binding through the contributed Action using retained senders', async () => {
+    const target = {
+      ...sessionTarget,
+      policy: { ...sessionTarget.policy, approvals: { kind: 'enabled', maximumScope: 'request', principalIds: ['person-2'] } },
+    };
+    const collection = createCollection([connectionRow(), bindingRow(target, 5, {
+      enabled: true, allowedPrincipalIds: ['person-1', 'person-2'],
+    })]);
+    const invocation = context(collection, vi.fn(async () => { throw new Error('Unexpected provider call'); }));
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: invocation.services });
+    const caller = { surface: 'ui', sessionId: 'session-1' } as const;
+    const update = (expectedRevision: number, revokedPrincipalIds: string[]) => kit.invokeAction(
+      CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate, { bindingId: 'binding-1', expectedRevision, revokedPrincipalIds }, caller,
+    );
+    try {
+      await expect(update(5, ['person-2'])).resolves.toMatchObject({ kind: 'updated', revision: 6 });
+      await expect(update(6, ['person-3'])).rejects.toMatchObject({ code: 'channels_binding_update_principal_not_allowed' });
+      await expect(update(6, ['person-1'])).rejects.toMatchObject({ code: 'channels_binding_update_audience_would_be_empty' });
+      expect(collection.rows.get('binding-1')).toMatchObject({
+        revision: 6, value: { payload: { enabled: true, allowedPrincipalIds: ['person-1'], target: sessionTarget } },
+      });
+    } finally { await kit.dispose(); }
+  });
+
   it.each(['agent', 'mcp'] as const)('returns the association witness through the contributed Action to a %s caller', async (surface) => {
     const collection = createCollection([bindingRow(automationTarget)]);
     expect(PLUGIN_MANIFEST.contributes?.actions?.find((entry) => entry.id === 'binding/read-v1')?.surfaces).toContain(surface);

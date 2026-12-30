@@ -16,7 +16,6 @@ const OUT = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke=
 const GITHUB = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.34 1.09 2.91.83.09-.65.35-1.09.63-1.34-2.22-.25-4.55-1.11-4.55-4.94 0-1.09.39-1.98 1.03-2.68-.1-.25-.45-1.27.1-2.64 0 0 .84-.27 2.75 1.02a9.6 9.6 0 0 1 5 0c1.91-1.29 2.75-1.02 2.75-1.02.55 1.37.2 2.39.1 2.64.64.7 1.03 1.59 1.03 2.68 0 3.84-2.34 4.68-4.57 4.93.36.31.68.92.68 1.85v2.74c0 .27.18.58.69.48A10 10 0 0 0 12 2Z"/></svg>';
 const ARROW = '<svg class="arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>';
 const PIN = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11Z"/><circle cx="12" cy="10" r="2.3"/></svg>';
-const CROSS = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
 const PLUS = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>';
 
 /** The log under "Changes to Happier Cloud limits": its entries newest first, or the one honest line while there are none. */
@@ -32,7 +31,10 @@ export function limitLogHTML(changes: readonly LimitChange[], copy: typeof OPEN_
         </div>`).join('')}</div>`;
 }
 
-/** "Where the money goes", drawn only once a finance month is published; it starts empty and pages/open.js fills it. */
+/** The place for the figures, empty until engines/money-sheet.js fills it. */
+export const moneyPlaceHTML = (copy: typeof OPEN_COPY = OPEN_COPY) => `<div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>`;
+
+/** "Where the money goes", drawn only once a finance month is published. */
 function moneySectionHTML(copy: typeof OPEN_COPY): string {
   return `  <section class="s" id="money" data-sky="warm" aria-labelledby="mo-h"><div class="page">
     <div class="mo-head" data-quiet>
@@ -41,7 +43,7 @@ function moneySectionHTML(copy: typeof OPEN_COPY): string {
         <p class="lede" data-money-line>${esc(copy.costsAndIncomeInUs)}</p>
       </div>
     </div>
-    <div data-money><div class="sheet mempty"><canvas data-cover="0" data-size="148" aria-hidden="true"></canvas><div><p>${esc(copy.theFirstMonthlyNumbersGo)}</p><small>${esc(copy.untilThenThisPlanetStays)}</small></div></div></div>
+    ${moneyPlaceHTML(copy)}
   </div></section>
 
 `;
@@ -75,18 +77,6 @@ export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 
       ['cloud', esc(copy.happierCloudStaysFreeTo), esc(copy.endToEndEncryptedSync)],
       ['key', esc(copy.endToEndEncryptedBy), esc(copy.yourCodeStaysOnYour)],
     ];
-
-
-    // What we won't do. Plan 06's ledger lists three; the lab's round 10 draws six, and every one is already a promise on this page.
-    const NEVER = [
-      esc(copy.putAFeatureBehindA),
-      esc(copy.changeALimitWithoutDays),
-      esc(copy.takeACutOfYour),
-      esc(copy.chargeForExport),
-      esc(copy.shipASeparateEnterpriseEdition),
-      esc(copy.showAdsOrSellYour),
-    ];
-
 
     return `
   <section class="ohero" data-sky="ember" aria-labelledby="o-h">
@@ -167,12 +157,7 @@ export function renderOpen(copy: typeof OPEN_COPY = OPEN_COPY, locale: Locale = 
     <p class="funding__note">${esc(copy.allPaidPlansAreMonthly)}</p>
   </div></section>
 
-${financesPublished ? moneySectionHTML(copy) : ''}  <section class="s" id="never" data-sky="rose" aria-labelledby="ne-h"><div class="page">
-    <div class="head" data-quiet><h2 class="h2" id="ne-h">${esc(copy.whatWeWonTDo)} <span class="soft">${esc(copy.todayOrLater)}</span></h2></div>
-    <ul class="never">${NEVER.map((t, i) => `<li data-reveal style="--i:${i % 2}">${CROSS}<span>${t}</span></li>`).join('')}</ul>
-  </div></section>
-
-  <section class="s" id="limits" data-sky="calm" aria-labelledby="li-h"><div class="page">
+${financesPublished ? moneySectionHTML(copy) : ''}  <section class="s" id="limits" data-sky="calm" aria-labelledby="li-h"><div class="page">
     <div class="read">
       <div class="read__head" data-quiet>
         <h2 class="h2" id="li-h">${esc(copy.changesToHappierCloudLimits)}</h2>

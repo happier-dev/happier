@@ -3,11 +3,12 @@
  * DESIGN.md into a previewed system (`import`), and a Project's system flows (`project/<flow>`). Each composes for
  * the host's current appearance and unmounts when the page's signal aborts or the page leaves the view.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import {
   computeSha256HexDigest,
+  isPluginError,
   isRecord,
 } from '@happier-dev/plugin-sdk';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
@@ -18,7 +19,7 @@ import { usePublishCurrentUiContext } from '@happier-dev/plugin-ui';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
 import { prepareDesignImportedWork } from '../../artifacts/designWorkCreation.js';
-import { DesignAssetImportPicker } from '../DesignAssetImportPicker.js';
+import { DesignAssetImportPicker, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
 import { createDesignSystemArtifact, createHostedDesignWork } from '../designArtifactWrites.js';
 import { importDesignFigmaFile } from '../designFigmaImport.js';
 import type { DesignEvidenceV1 } from '../../sources/designEvidenceV1.js';
@@ -31,12 +32,13 @@ import {
   readDesignSystemDocument,
   type DesignArtifactBinary,
 } from '../designArtifactReads.js';
+import { DesignSystemComments } from './DesignSystemComments.js';
 import { failureText, type PresentDesignFailure } from '../designMessages.js';
 import { DesignStoreUpdate, type DesignStoreUpdatePresentation } from '../DesignStoreUpdate.js';
 import type {
   DesignProjectSystemFlow,
   DesignStudioProject,
-  PublishedDesignSystemScope,
+  DesignStudioProposal, PublishedDesignSystemScope,
 } from '../designStudioRoutes.js';
 import { DesignCheckoutPicker, type DesignCheckoutChoice } from './DesignCheckoutPicker.js';
 import { DesignSoulPreview, type DesignSystemOwnerChoice } from './DesignSoulPreview.js';
@@ -50,11 +52,13 @@ import {
 import {
   designMarkdownSections,
 } from './designSystemsModel.js';
-import { ProjectDesignSystemFlow } from './ProjectDesignSystemFlow.js';
+import { ProjectDesignSystemFlow, type ProjectDesignSystemFlowProps } from './ProjectDesignSystemFlow.js';
 import { say } from '../designText.js';
+import type { DesignArtifactFolderHost } from '../designArtifactFolder.js';
 
 type StudioViewBase = Readonly<{
   executeAction: ExecuteDesignAction;
+  folderHost?: DesignArtifactFolderHost;
   signal: AbortSignal;
   appearance: DesignAppearanceSource;
   presentFailure?: PresentDesignFailure;
@@ -63,12 +67,12 @@ type StudioViewBase = Readonly<{
 
 function Waiting({
   phone,
-  error,
+  failure,
   label,
   onBack,
 }: Readonly<{
   phone: boolean;
-  error?: string;
+  failure?: Readonly<{ text: string; retry?: () => void }>;
   label: string;
   onBack(): void;
 }>) {
@@ -78,7 +82,10 @@ function Waiting({
         <button type="button" className="dce-btn ghost" onClick={onBack}>
           {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
-        <p role={error ? 'alert' : 'status'}>{error ?? label}</p>
+        <p role={failure ? 'alert' : 'status'}>{failure?.text ?? label}</p>
+        {failure?.retry && <button type="button" className="dce-btn secondary" onClick={failure.retry}>
+          {say('plugins.design.ui.tryAgain2', 'Try again')}
+        </button>}
       </div>
     </Shell>
   );
@@ -86,6 +93,10 @@ function Waiting({
 
 type SavedSystemActions = Readonly<{
   signedInLink?: boolean;
+  commentPresentation: ComponentProps<typeof DesignSystemComments>['presentation'];
+  commentFocus?: DesignStudioProposal;
+  watchDiscussion?: ComponentProps<typeof DesignSystemComments>['watchDiscussion'];
+  watchDiscussions?: ComponentProps<typeof DesignSystemComments>['watchDiscussions'];
   onShare?(): Promise<unknown>;
   onDuplicate?(source: { title: string; revision: ArtifactRevisionV1 }, signal: AbortSignal): Promise<void>;
   serverId: string;
@@ -107,6 +118,10 @@ function SavedSystem({
   onBack,
   onShare,
   signedInLink,
+  commentPresentation,
+  commentFocus,
+  watchDiscussion,
+  watchDiscussions,
   onDuplicate,
   serverId,
   currentUiContextHost,
@@ -127,29 +142,37 @@ function SavedSystem({
     revision: ArtifactRevisionV1;
     document: Awaited<ReturnType<typeof readDesignSystemDocument>>;
   }>();
-  const [error, setError] = useState<string>();
+  const [commentOpen, setCommentOpen] = useState(Boolean(commentFocus));
+  const [focus, setFocus] = useState(commentFocus);
+  const [failure, setFailure] = useState<ComponentProps<typeof Waiting>['failure']>();
   useEffect(() => {
-    void readDesignSystemDocument(
-      executeAction,
-      binary,
-      artifactId,
-      { includeAssets: true, ...scope },
-      { signal },
-    )
-      .then(document => {
+    const lifetime = new AbortController();
+    const readSignal = AbortSignal.any([signal, lifetime.signal]);
+    async function read() {
+      if (readSignal.aborted) return;
+      setFailure(undefined);
+      try {
+        const document = await readDesignSystemDocument(
+          executeAction, binary, artifactId, { includeAssets: true, ...scope }, { signal: readSignal },
+        );
         const { title, access, revision } = document;
-        if (!signal.aborted)
+        if (!readSignal.aborted)
           setOpened({ title, owned: access === 'owner', readOnly: access === 'view', revision, document });
-      })
-      .catch(async (reason) => {
-        const text = await failureText(reason, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), presentFailure, signal);
-        if (!signal.aborted) setError(text);
-      });
+      } catch (reason) {
+        if (readSignal.aborted) return;
+        const text = await failureText(reason, say('plugins.design.ui.theDesignSystemCouldNot', 'The design system could not be opened.'), presentFailure, readSignal);
+        const code = isPluginError(reason) ? reason.code : undefined;
+        const permanent = code === 'not_found' || code === 'artifact_not_found' || code === 'artifact_access_forbidden';
+        if (!readSignal.aborted) setFailure(permanent ? { text } : { text, retry: () => { void read(); } });
+      }
+    }
+    void read();
+    return () => lifetime.abort();
   }, [artifactId, binary, executeAction, presentFailure, scope, signal]);
   const title = opened?.title.trim();
   usePublishCurrentUiContext(currentUiContextHost, useMemo(() => title
     ? { entity: { kind: 'design-system', label: title, reference: { serverId, artifactId } } } : null, [artifactId, serverId, title]));
-  if (!opened) return <Waiting phone={phone} label={say('plugins.design.ui.loadingDesignSystem', 'Loading design system…')} onBack={onBack} {...(error ? { error } : {})} />;
+  if (!opened) return <Waiting phone={phone} label={say('plugins.design.ui.loadingDesignSystem', 'Loading design system…')} onBack={onBack} failure={failure} />;
   const copy = opened.document.storeCopy;
   const preview = (storeUpdate?: DesignStoreUpdatePresentation) => (
       <SavedDesignSystemPreview
@@ -163,6 +186,7 @@ function SavedSystem({
         initialTab={systemTab}
         onBack={onBack}
         {...storeUpdate}
+        {...(!scope ? { onComment: () => setCommentOpen(true) } : {})}
         {...(opened.owned && onShare ? { onShare } : {})}
         {...((signedInLink || opened.readOnly) && onDuplicate ? { onDuplicate: () => onDuplicate(opened, signal) } : {})}
       />
@@ -176,6 +200,19 @@ function SavedSystem({
         onReplaced={onStoreReplace} onCopy={onStoreCopy}>
         {preview}
       </DesignStoreUpdate> : preview()}
+      {commentOpen ? <DesignSystemComments
+        presentation={commentPresentation}
+        focus={focus}
+        watchDiscussion={watchDiscussion}
+        watchDiscussions={watchDiscussions}
+        where={title || say('plugins.design.ui.designSystem', 'Design system')}
+        target={{ v: 1, ref: { artifactId, serverId }, baseRevision: opened.revision }}
+        itemEncryptionMode={opened.document.storageMode}
+        executeAction={executeAction}
+        signal={signal}
+        presentFailure={presentFailure}
+        onClose={() => { setCommentOpen(false); setFocus(undefined); }}
+      /> : null}
     </Shell>
   );
 }
@@ -197,10 +234,11 @@ function ImportDesign({
   presentFailure,
   appearance,
   ownership,
+  folderHost,
   serverId,
   onBack,
   onSaved,
-}: StudioViewBase & Readonly<{ serverId: string; ownership?: DesignSystemOwnerChoice; onSaved(artifactId: string): void }>) {
+}: StudioViewBase & Readonly<{ serverId: string; ownership?: DesignSystemOwnerChoice; onSaved(artifactId: string, folderId?: string): void | Promise<void> }>) {
   const { phone, mode } = useDesignAppearance(appearance);
   const file = useRef<HTMLInputElement>(null);
   const [choosingCheckout, setChoosingCheckout] = useState(false);
@@ -257,9 +295,10 @@ function ImportDesign({
           saveLabel={say('plugins.design.ui.saveDesignSystem', 'Save design system')}
           onBack={() => setImported(undefined)}
           ownership={ownership}
-          onSave={async (outcome, owner) => {
+          folderHost={folderHost}
+          onSave={async (outcome, owner, folderId) => {
             const created = await createDesignSystemArtifact(executeAction, imported.title, outcome.result.system, signal, owner);
-            onSaved(created.artifactId);
+            await onSaved(created.artifactId, folderId);
           }}
         />
       </Shell>
@@ -405,12 +444,14 @@ function ImportAssets({
   projectKey,
   projectSourceId,
   onBack,
+  onOpenPack,
   onImported,
 }: StudioViewBase &
   Readonly<{
     binary?: Pick<HostedWebArtifactBinaryClient, 'withStagedUpload'>;
     projectKey?: string;
     projectSourceId?: string;
+    onOpenPack: OpenDesignAssetPack;
     onImported(artifactId: string): void;
   }>) {
   const { phone } = useDesignAppearance(appearance);
@@ -421,7 +462,7 @@ function ImportAssets({
           {say('plugins.design.ui.backToDesign', 'Back to Design')}
         </button>
         <h1>{say('plugins.design.ui.importAssets', 'Import assets')}</h1>
-        <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onImport={async ({ title, items }) => {
+        <DesignAssetImportPicker signal={signal} defaultMode="keep-original" executeAction={executeAction} presentFailure={presentFailure} onOpenPack={onOpenPack} onImport={async ({ title, items }) => {
           if (!binary) throw new Error(say('plugins.design.ui.artifactTransferIsUnavailableOn', 'Artifact transfer is unavailable on this surface.'));
           const { work, media } = prepareDesignImportedWork(title, items.map(item => item.prepared));
           const created = await createHostedDesignWork(binary, executeAction, { title, projectKey, projectSourceId, work, media }, signal);
@@ -446,9 +487,9 @@ function ProjectFlow({
     registryHost?: DesignRegistryHost;
     initialRepoEvidence?: DesignEvidenceV1;
     ownership?: DesignSystemOwnerChoice;
-    onSaved(artifactId: string): void;
+    onSaved(artifactId: string, folderId?: string): void | Promise<void>;
     onLeave(): void;
-  }>) {
+  }> & Pick<ProjectDesignSystemFlowProps, 'onAttached'>) {
   const { phone, mode } = useDesignAppearance(appearance);
   return <ProjectDesignSystemFlow {...props} phone={phone} mode={mode} />;
 }
@@ -467,7 +508,7 @@ export type DesignStudioView =
       serverId: string;
       ownership?: DesignSystemOwnerChoice;
       onBack(): void;
-      onSaved(artifactId: string): void;
+      onSaved(artifactId: string, folderId?: string): void | Promise<void>;
     }>
   | Readonly<{
       kind: 'import-figma';
@@ -482,6 +523,7 @@ export type DesignStudioView =
       projectKey?: string;
       projectSourceId?: string;
       onBack(): void;
+      onOpenPack: OpenDesignAssetPack;
       onImported(artifactId: string): void;
     }>
   | Readonly<{
@@ -491,9 +533,9 @@ export type DesignStudioView =
       flow: DesignProjectSystemFlow;
       initialRepoEvidence?: DesignEvidenceV1;
       ownership?: DesignSystemOwnerChoice;
-      onSaved(artifactId: string): void;
+      onSaved(artifactId: string, folderId?: string): void | Promise<void>;
       onLeave(): void;
-    }>;
+    }> & Pick<ProjectDesignSystemFlowProps, 'onAttached'>;
 
 export function mountDesignStudioView(
   input: Readonly<{
@@ -503,6 +545,7 @@ export function mountDesignStudioView(
     appearance: DesignAppearanceSource;
     presentFailure?: PresentDesignFailure;
     registryHost?: DesignRegistryHost;
+    folderHost?: DesignArtifactFolderHost;
     view: DesignStudioView;
   }>,
 ): () => void {

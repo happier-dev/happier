@@ -514,6 +514,7 @@ describe('AgentInput (action menu popover props)', () => {
         const onStorageChange = vi.fn();
         const storageChip = createTranscriptStorageActionChip({
             transcriptStorage: 'persisted',
+            directUnavailable: null,
             onStorageChange,
         });
 
@@ -946,7 +947,7 @@ describe('AgentInput (action menu popover props)', () => {
             expect(row).toBeDefined();
             act(() => row?.onHover?.());
             act(() => row?.onPress?.());
-            act(() => vi.advanceTimersByTime(310));
+            act(() => { vi.advanceTimersByTime(310); });
             expect(screen.findByTestId('machine-content')).toBeNull();
             expect(screen.findByTestId('new-session-automation')).toBeTruthy();
             expect(screen.findByTestId('agent-input-action-menu-button')?.props.accessibilityState?.expanded).toBe(true);

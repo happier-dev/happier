@@ -1,0 +1,80 @@
+import * as React from 'react';
+import { useUnistyles } from 'react-native-unistyles';
+import type { TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
+
+import { useDiscussionParticipantProfiles } from '@/components/discussions/useDiscussionParticipantProfiles';
+import { showSessionShareSheet } from '@/components/sessions/collaboration/showSessionShareSheet';
+import { Avatar } from '@/components/ui/avatar/Avatar';
+import { Icon } from '@/components/ui/icons/Icon';
+import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
+import { resolveAccountActorAvatar, resolveAccountActorName } from '@/sync/domains/account/accountActorPresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { t } from '@/text';
+
+import { presentSharePrincipal } from '../sharePrincipalPresentation';
+import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
+import { FormerTaskSession } from './FormerTaskSession';
+import type { TaskFollower } from './TaskFollowing';
+import { TaskPersonView, type TaskPersonAnswer } from './TaskPersonView';
+import { useFormerTaskSessions } from './useFormerTaskSessions';
+import { useTaskPersonTop } from './useTaskPersonTop';
+import type { VisibleTaskRecipient, VisibleTaskRecipientLeftOut } from './useVisibleTaskJoin';
+
+const openSharing = (target: SessionAddress) => { showSessionShareSheet({ target, focusTarget: 'access' }); };
+
+/** A Task given to a person, as its page's first thing. Any other Task shows only `otherwise`. */
+export function TaskPersonTop(props: TaskPersonTopProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime }>) {
+    const { accountLifetime, ...task } = props;
+    const { scope } = task.taskRef;
+    const { person, agents, agentId, take, decline, write, openWork, worker, audience, audienceFailed, sharing, leave, stopSharing, shareAgain } = useTaskPersonTop(task);
+    const { theme } = useUnistyles();
+    const navigateToSession = useNavigateToSession();
+    // Kept here, because the Task was read before they stopped working on it.
+    const [leftSessionId, setLeftSessionId] = React.useState<string>();
+    const other = person?.accountId;
+    const accountIds = React.useMemo(() => other ? [other, scope.accountId] : [], [other, scope.accountId]);
+    const { accounts } = useDiscussionParticipantProfiles({ scope, roster: null, accountIds, enabled: other !== undefined, accountLifetime });
+    const formerWorkers = useFormerTaskSessions({ taskRef: task.taskRef, linkedSessionIds: props.linkedSessionIds, claimSessionId: props.claim?.sessionId });
+    const formerIds = [...new Set([props.releasedClaim?.sessionId, leftSessionId, ...formerWorkers])].flatMap(id => id === undefined || id === props.claim?.sessionId ? [] : [id]);
+    const former = formerIds.length === 0 ? null : formerIds.map(sessionId => <FormerTaskSession key={sessionId} {...sharing} sessionId={sessionId}
+        onSharing={() => openSharing({ serverId: scope.serverId, sessionId })} />);
+    // Whoever can only view the Task by now can't answer: for them it is an ordinary page.
+    if (!person || (person.kind === 'asked' && !props.canEdit)) return <>
+        {props.otherwise}
+        {former}
+    </>;
+    const face = (accountId: string, size: number) =>
+        <Avatar {...resolveAccountActorAvatar({ serverId: scope.serverId, accountId }, accounts.get(accountId) ?? null, scope)} size={size} />;
+    const answer = async (input: TaskPersonAnswer) => {
+        const result = await (input.kind === 'take' ? take(input) : decline(input));
+        return 'status' in result && result.status === 'applied';
+    };
+    const follower = ({ principal, name }: Pick<VisibleTaskRecipient, 'principal' | 'name'>, shared: boolean, cannot?: string): TaskFollower => {
+        const { key, displayName } = presentSharePrincipal({ ref: principal, name });
+        return principal.kind === 'account' ? { key, name: displayName, face: face(principal.accountId, 28), shared, cannot }
+            : { key, name: displayName, face: <Icon name="users" size={28} color={theme.colors.text.secondary} />, shared, cannot, collective: true };
+    };
+    const cannotFollow = ({ reason, principal }: VisibleTaskRecipientLeftOut) => reason === 'not_shared' ? t('sessionWork.cameBack.person.notShared')
+        : t(principal.kind === 'account' ? 'sessionWork.cameBack.person.notShareable' : 'sessionWork.cameBack.person.teamNeedsMore');
+    const followersOf = ({ recipients, leftOut }: Readonly<{ recipients: readonly VisibleTaskRecipient[]; leftOut: readonly VisibleTaskRecipientLeftOut[] }>) => [
+        ...recipients.map(recipient => follower(recipient, true, shareRecipientReadinessLabels(recipient.readiness, false).join(' · ') || undefined)),
+        ...leftOut.map(row => follower(row, false, cannotFollow(row))),
+    ];
+    return <TaskPersonView person={person} name={resolveAccountActorName(accounts.get(person.accountId) ?? { profile: null }, false)}
+        serverId={scope.serverId} face={size => face(person.accountId, size)} viewerFace={size => face(scope.accountId, size)}
+        agents={agents} agentId={agentId} onAnswer={answer} onWrite={write} onFoot={props.onFoot}
+        title={props.title} open={openWork} followersOf={followersOf}
+        work={{
+            worker, followers: audience && followersOf(audience), followersUnread: audienceFailed, sharedWithOthers: audience?.sharedWithOthers === true, losesView: audience?.losesView ?? [], onSharing: openSharing,
+            onStopSharing: async named => (await stopSharing(named)).kind === 'stopped',
+            onShareAgain: async () => (await shareAgain()).kind === 'shared',
+            onOpen: session => void navigateToSession(session.sessionId, { serverId: session.serverId }),
+            onLeave: async () => {
+                const left = (await leave()).kind === 'left';
+                if (left) setLeftSessionId(props.claim?.sessionId);
+                return left;
+            },
+        }}
+        completion={props.completion} otherwise={props.otherwise} former={former} />;
+}

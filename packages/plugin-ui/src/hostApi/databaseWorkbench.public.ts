@@ -3,7 +3,6 @@ import type {
   DatabaseDescriptorV1,
   DatabaseTargetV1,
   DatabaseTargetsListInputV1,
-  DatabaseWorktreeTargetV1,
 } from '@happier-dev/plugin-sdk/database';
 import type { PluginUiNewSessionPlacementV1 } from '@happier-dev/protocol/plugins/ui';
 import type { ReactNode } from 'react';
@@ -21,8 +20,10 @@ type EnvironmentAccessPolicy =Extract<DatabaseAccessReadResultV1, { setBy: 'envi
 export type HostDatabaseWorkbench = Readonly<{
   /** The addressed Window's same-page Back location, whether or not its chrome draws a Back control. */
   readBackLocation?: () => string | undefined;
+  /** The computer the host selected to serve the addressed page. */
+  pageMachineId?: string;
   /** The SQLite file selected in this same-realm Workspace Files mount. */
-  openableSqliteTarget?: DatabaseWorktreeTargetV1;
+  openableSqliteTarget?: Extract<DatabaseTargetV1, { kind: 'worktree' | 'session_file' }>;
   /**
    * The Services Start Action for the stopped dev server a worktree database comes from (the same Action an agent
    * calls). The database page shows it when the database refuses with `database_service_stopped`.

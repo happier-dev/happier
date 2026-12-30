@@ -12,8 +12,9 @@ import { newSessionBackgroundLaunches, readRouteSessionId, useNewSessionBackgrou
 import { useNewSessionEmbeddedHostState } from './useNewSessionEmbeddedHostState';
 import { holdNewSessionPickerReturn } from './newSessionPickerReturns';
 import { requestHomeNewSessionComposerFocus } from './newSessionComposerFocus';
-import { useNewSessionEmbeddedHost, type NewSessionEmbeddedHost, type NewSessionHostParams } from './newSessionHost';
+import { useNewSessionEmbeddedHost, type NewSessionEmbeddedHost, type NewSessionHostDraftEntry, type NewSessionHostParams } from './newSessionHost';
 import { omitNewSessionPromptLinkParams, readNewSessionPromptLinkOffer, readNewSessionRouteParams } from '@/components/appShell/workspace/promptLinkParams';
+import { PageOwnedNewSessionPathContext } from './pageOwnedNewSessionPath';
 import { createDeferredMount } from '@/boot/createDeferredMount';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
@@ -54,7 +55,7 @@ export type NewSessionShellHost = Readonly<{
      * from outside a page pane keep the page's main column even when a control supplied a focus origin.
      */
     origin: unknown;
-    open: (params?: NewSessionHostParams, forceFresh?: boolean, origin?: unknown) => void;
+    open: (params?: NewSessionHostParams, forceFresh?: boolean, origin?: unknown, pageOwned?: true) => void;
     close: () => void;
     collapse: () => void;
     returnToHost: (draftId: string, patch: Readonly<Record<string, unknown>>) => boolean;
@@ -68,10 +69,10 @@ const DockPillShownContext = React.createContext(false);
 const isDraftRoute = (pathname: string) => pathname === '/new' || pathname.startsWith('/new/');
 // The imperative seed/Action adapters share the mounted shell's entry owner.
 // This is one UI entry port, retired with its provider, never a draft or focus registry.
-let shellEntry: ((href: Href, origin?: unknown) => boolean) | null = null;
+let shellEntry: ((href: Href, origin?: unknown, pageOwned?: true) => boolean) | null = null;
 
-export function interceptNewSessionEntry(href: Href, origin?: unknown): boolean {
-    return shellEntry?.(href, origin) ?? false;
+export function interceptNewSessionEntry(href: Href, origin?: unknown, pageOwned?: true): boolean {
+    return shellEntry?.(href, origin, pageOwned) ?? false;
 }
 
 function entryParams(href: Href): Readonly<Record<string, unknown>> | null {
@@ -88,11 +89,12 @@ function entryParams(href: Href): Readonly<Record<string, unknown>> | null {
 
 export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const mode = useSetting('newSessionPresentationModeV1');
+    const startWithWizard = useSetting('useEnhancedSessionWizard');
     const scope = useActiveServerAccountScope();
     const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : '';
     const [openedScopeKey, setOpenedScopeKey] = React.useState<string | null>(null);
     const [visible, setVisible] = React.useState(false);
-    const enabled = mode === 'docked';
+    const enabled = mode === 'docked' && !startWithWizard;
     const composerMounted = enabled && openedScopeKey === scopeKey;
     const retained = composerMounted && visible;
     const { host: embeddedHost, replaceParams, markDemanded } = useNewSessionEmbeddedHostState(undefined, {
@@ -109,10 +111,12 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const pathnameRef = React.useRef(pathname);
     pathnameRef.current = pathname;
     const [screen, setScreen] = React.useState<string | null>(null);
+    const [pageOwnerPath, setPageOwnerPath] = React.useState<string | null>(null);
     const claimScreen = React.useCallback(() => setScreen(pathnameRef.current), []);
     const isMobileLayout = useIsMobileLayoutWidth();
     const close = React.useCallback(() => {
         setVisible(false);
+        setPageOwnerPath(null);
         setCollapsed(false);
         setLeaving(false);
         newSessionBackgroundLaunches.dismiss();
@@ -133,7 +137,7 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         newSessionBackgroundLaunches.dismiss();
         collapse();
     }, [collapse, startedSessionShown]);
-    const open = React.useCallback((params?: Readonly<Record<string, unknown>>, forceFresh = false, opener?: unknown) => {
+    const open = React.useCallback((params?: Readonly<Record<string, unknown>>, forceFresh = false, opener?: unknown, pageOwned?: true) => {
         const parsed = readNewSessionRouteParams(params ?? {});
         const seededParams = Object.keys(parsed).length > 0 ? parsed : undefined;
         // Only the focused, presented Home registers its field. Seeded and explicit fresh entries own the dock.
@@ -150,6 +154,7 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
                 const entry = seededParams ? { ...retainedDraft, ...(promptLink ? omitNewSessionPromptLinkParams(seededParams) : seededParams) }
                     : { draftId: ordinary!.draftId, draftOrigin: ordinary!.draftOrigin };
                 replaceParams({ ...(scope ? { draftServerId: scope.serverId, draftAccountId: scope.accountId } : {}), ...entry }, promptLink);
+                setPageOwnerPath(pageOwned ? pathnameRef.current : null);
             }
             markDemanded();
             setOpenedScopeKey(scopeKey);
@@ -172,14 +177,20 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         setCollapsed(false);
         return true;
     }, []);
+    const openDraft = React.useCallback((entry: NewSessionHostDraftEntry) => {
+        embeddedHost.openDraft(entry);
+        setPageOwnerPath(null);
+    }, [embeddedHost.openDraft]);
     const onHandedOff = React.useCallback((destination: Href, outcome?: Readonly<{ opened: boolean }>) => {
         embeddedHost.onHandedOff(destination);
+        setPageOwnerPath(null);
         if (outcome?.opened) collapse();
         else if (typeof destination === 'string') newSessionBackgroundLaunches.presented(destination);
     }, [collapse, embeddedHost.onHandedOff]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({ ...embeddedHost,
-        kind: 'docked', createdSessionPresentation: 'inPlace', onHandedOff,
-    }), [embeddedHost, onHandedOff]);
+        kind: 'docked', createdSessionPresentation: 'inPlace', openDraft, onHandedOff,
+        ...(pageOwnerPath === null ? {} : { pageOwned: true }),
+    }), [embeddedHost, openDraft, onHandedOff, pageOwnerPath]);
     // The docked /new entry is a redirect. Seat its composer on the page the redirect reveals.
     const enteringFromRoute = retained && screen === '/new';
     const onItsScreen = screen === pathname || enteringFromRoute;
@@ -197,11 +208,11 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     }, [scopeKey, close]);
     // Provider retirement also retires the only imperative entry port.
     React.useLayoutEffect(() => {
-        const entry = (href: Href, opener?: unknown) => {
+        const entry = (href: Href, opener?: unknown, pageOwned?: true) => {
             if (!enabled) return false;
             const params = entryParams(href);
             if (params === null) return false;
-            open(params, false, opener);
+            open(params, false, opener, pageOwned);
             return true;
         };
         shellEntry = entry;
@@ -211,7 +222,11 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         {scope ? <DeferredNewSessionLaunchRecovery scope={scope} /> : null}
         <DockInteractiveContext.Provider value={interactive}>
             <DockOwnsComposerCommandsContext.Provider value={interactive && onItsScreen}>
-                <DockPillShownContext.Provider value={shown && collapsed && !isMobileLayout}>{props.children}</DockPillShownContext.Provider>
+                <DockPillShownContext.Provider value={shown && collapsed && !isMobileLayout}>
+                    <PageOwnedNewSessionPathContext.Provider value={interactive ? pageOwnerPath : null}>
+                        {props.children}
+                    </PageOwnedNewSessionPathContext.Provider>
+                </DockPillShownContext.Provider>
             </DockOwnsComposerCommandsContext.Provider>
         </DockInteractiveContext.Provider>
     </ShellHostContext.Provider>;

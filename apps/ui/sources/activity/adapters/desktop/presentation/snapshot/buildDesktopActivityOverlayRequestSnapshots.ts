@@ -1,3 +1,4 @@
+import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { t } from '@/text';
 import type { AgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { projectLocalActivityAskFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
@@ -17,7 +18,7 @@ import { getDiffStats } from '@/components/ui/code/model/diff/calculateDiff';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
-import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isTranscriptPendingRequestAnswerable } from '@/utils/sessions/deriveTranscriptInteraction';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 
@@ -133,17 +134,19 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
         if (candidate.session.viewer?.attention.presentation === 'status_only'
             || !isSessionAwarenessContentReadableV1(candidate.awareness.encryption)) continue;
         const sessionId = candidate.sessionId;
+        const { session, requestMachineReachability } = candidate;
+        const machineAway = requestMachineReachability === 'unreachable';
+        const interaction = { ...session, active: candidate.presentationSource?.lifecycle.active ?? session.active };
         const serverId = candidate.address?.serverId
             ?? candidate.serverId
             ?? (typeof candidate.session.serverId === 'string' ? candidate.session.serverId.trim() || null : null);
 
-        for (const request of candidate.presentationSource ? listSessionListPresentationPermissionRequests(candidate.presentationSource)
-            : 'agentState' in candidate.session ? listPendingPermissionRequestsFromSession(candidate.session) : []) {
+        for (const request of candidate.presentationSource ? listSessionListPresentationPermissionRequests(candidate.presentationSource, undefined, machineAway)
+            : 'agentState' in candidate.session ? listPendingPermissionRequestsFromSession(withRequestsHeldByAwayMachine(candidate.session, machineAway)) : []) {
             const semantic = ceiling === 'include_preview' ? readActivityRequestSemanticSummary(request) : undefined;
             const summary = semantic ? formatPermissionRequestDisplaySummary({
                 toolName: request.tool, toolInput: request.arguments, toolLabel: semantic.toolLabel,
             }) : null;
-            const session = candidate.session;
             const metadata = candidate.presentationSource
                 ? readSessionListPresentationOwnerMetadata(candidate.presentationSource)
                 : readSessionOwnerMetadataView(session);
@@ -152,7 +155,7 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
                 agentId: resolveAgentIdForPermissionUi({ metadata, flavor, toolName: request.tool }),
                 metadata, accountScope: serverId ? params.audienceScopes?.get(serverId) ?? null : undefined,
             });
-            const canApprove = deriveTranscriptInteractionFromSession({ access: session.access, active: session.active }).canApprovePermissions;
+            const canApprove = isTranscriptPendingRequestAnswerable(interaction, request, requestMachineReachability);
             const askFacts = projectLocalActivityAskFacts({ sinceMs: request.createdAt, semanticSummary: semantic }, ceiling, canApprove);
 
             permissionRequests.push({
@@ -187,10 +190,11 @@ export function buildDesktopActivityOverlayRequestSnapshots(params: Readonly<{
             });
         }
 
-        for (const request of candidate.presentationSource ? listSessionListPresentationUserActionRequests(candidate.presentationSource)
-            : 'agentState' in candidate.session ? listPendingUserActionRequestsFromSession(candidate.session) : []) {
+        for (const request of candidate.presentationSource ? listSessionListPresentationUserActionRequests(candidate.presentationSource, undefined, machineAway)
+            : 'agentState' in candidate.session ? listPendingUserActionRequestsFromSession(withRequestsHeldByAwayMachine(candidate.session, machineAway)) : []) {
             const semantic = ceiling === 'include_preview' ? readActivityRequestSemanticSummary(request) : undefined;
-            const directOptions = semantic ? buildAskUserQuestionDirectOptions(request, semantic) : [];
+            const directOptions = semantic && (!machineAway || isTranscriptPendingRequestAnswerable(interaction, request, requestMachineReachability))
+                ? buildAskUserQuestionDirectOptions(request, semantic) : [];
 
             userQuestions.push({
                 kind: 'user_question',

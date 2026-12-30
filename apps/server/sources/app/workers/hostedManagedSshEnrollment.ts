@@ -23,10 +23,10 @@ type SshTaskInput = Parameters<SshTask>[0];
  */
 export async function openHostedManagedSsh(input: Readonly<{
     carrier: SshTaskInput['carrier'];
-    identities: readonly Readonly<{ trustedHostKey: string; privateKey: string }>[];
+    identities: readonly Readonly<{ trustedHostKey: string; privateKey: string; publicKey?: string }>[];
     channel: PublicReleaseRingLabel;
     signal: AbortSignal;
-    homeFetchImpl?: typeof fetch;
+    homeFetchImpl?: Parameters<typeof createOpenSshRemoteCliTransport>[0]['homeFetchImpl'];
 }>) {
     const { carrier, channel, signal } = input;
     const scan = buildSshKeyscanInvocation({ host: carrier.address, port: carrier.port, keyType: 'ed25519' });
@@ -65,7 +65,7 @@ export async function openHostedManagedSsh(input: Readonly<{
                     timeoutMs: request.timeoutMs, onStdoutChunk: request.onStdoutChunk,
                 }),
             });
-        return { ssh, transport, createExecutor, close };
+        return { ssh, transport, createExecutor, close, publicKey: identity.publicKey };
     } catch (error) {
         await close();
         throw error;

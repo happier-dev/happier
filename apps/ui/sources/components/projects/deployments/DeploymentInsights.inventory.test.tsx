@@ -10,7 +10,7 @@ import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollecti
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 
-vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
+vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true, memoizeItems: true }));
 
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -115,22 +115,27 @@ describe('Deployment Insights inventory', () => {
                     ? items : items.map(({ insights: _insights, ...environment }) => environment),
             },
         }) });
-        const screen = await renderScreenWithHappierUi(
+        const surface = (subPath: string) => (
             <PluginSurfaceFocusEligibilityProvider active>
-                <DeploymentInsights lifetime={account.accountLifetime} placement="column" subPath="" columnVisible open={open} />
+                <DeploymentInsights lifetime={account.accountLifetime} placement="column" subPath={subPath} columnVisible open={open} />
                 <DeploymentInsights lifetime={account.accountLifetime} placement="page" subPath="" columnVisible open={open} />
-            </PluginSurfaceFocusEligibilityProvider>,
+            </PluginSurfaceFocusEligibilityProvider>
         );
+        const screen = await renderScreenWithHappierUi(surface(''));
         try {
             await waitForHomeGovernance(() => expect(open).toHaveBeenCalledWith('environment/site/measured/product'));
             const row = (id: string) => screen.findByTestId(`telemetry-insights.environment.${id}`);
             await waitForHomeGovernance(() => expect(row('measured')).not.toBeNull());
-            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*12 events.*4 pageviews/));
-            expect(row('zero')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Preview.*0 events.*0 pageviews/));
+            expect(row('measured')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Production.*Events: 12.*Pageviews: 4/));
+            expect(row('zero')?.props.accessibilityLabel).toEqual(expect.stringMatching(/Preview.*Events: 0.*Pageviews: 0/));
             // Home knows nothing about what a computer keeps; the row must not call it unavailable.
             for (const id of ['measured', 'zero', 'unavailable']) expect(row(id)?.props.accessibilityLabel).not.toMatch(/unavailable|No regression/);
             await screen.pressByTestIdAsync('telemetry-insights.environment.zero');
             expect(open).toHaveBeenLastCalledWith('environment/site/zero/product');
+            expect(screen.findByTestId('telemetry-insights.lens.flags')).toBeNull();
+            await screen.update(surface('environment/site/zero/flags'));
+            expect(screen.findByTestId('telemetry-insights.lens.flags')).not.toBeNull();
+            expect(screen.findByTestId('telemetry-insights.lens.tests')).not.toBeNull();
             expect(homes.requests.filter(request => request.path.split('?')[0] === inventoryPath)).toHaveLength(1);
         } finally {
             await screen.unmount();

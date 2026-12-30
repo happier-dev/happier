@@ -1,3 +1,5 @@
+import { noteUsageWritten } from '@/app/usage/counted/noteUsageWritten';
+import { usageCountEventIdentitySelect } from '@/app/usage/counted/usageCountedSubject';
 import { nativeUsageCoverageKind } from '@/app/usage/nativeUsageSourceCoverage';
 import { refreshTeamCredentialUsageCountersInTx } from '@/app/teams/credentials/teamCredentialUsageCounters';
 import { resolveEffectiveRetentionDomains } from '@/app/retention/config/retentionPolicyState';
@@ -14,8 +16,7 @@ import { USAGE_SUM_KEY_PREFIX } from '@/app/usage/usageSum';
 import { readUsageRetentionAffectedSinceMs, usageRetentionBoundaryScope } from '@/app/usage/usageRetentionBoundary';
 
 const retentionRowSelect = {
-    id: true, accountId: true, sessionId: true, teamCredentialResourceId: true, observedAt: true, createdAt: true,
-    agentId: true, machineId: true, scope: true, isCumulative: true, metadata: true,
+    ...usageCountEventIdentitySelect, accountId: true, observedAt: true, createdAt: true, scope: true, isCumulative: true,
 } as const;
 
 function retentionBoundary(row: Parameters<typeof toScopedUsageEvidenceRow>[0] & {
@@ -133,6 +134,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
                     const boundaries = new Map<string, { row: typeof rows[number]; metadata: NonNullable<ReturnType<typeof retentionBoundary>>;
                         affectedSinceMs: number | null }>();
                     const updates: BoundaryUpdate[] = [];
+                    const updatedRows = new Map<string, typeof rows[number]>();
                     const removed = new Map(rows.map(row => [row.id, row]));
                     for (const row of rows) {
                         if (row.teamCredentialResourceId && (!row.isCumulative || row.sessionId === null)) continue;
@@ -163,6 +165,7 @@ export function createUsageEventRetentionRule(): RetentionRule {
                                 boundaries.delete(prior.subjectKey);
                                 if (!dryRun && priorStart !== next.affectedSinceMs) {
                                     updates.push({ id: previous.id, metadata: boundaryMetadata(prior, next.affectedSinceMs) });
+                                    updatedRows.set(previous.id, previous);
                                 }
                             }
                         }
@@ -180,12 +183,18 @@ export function createUsageEventRetentionRule(): RetentionRule {
                     for (const { row, metadata, affectedSinceMs } of boundaries.values()) {
                         updates.push({ id: row.id, metadata: boundaryMetadata(metadata, affectedSinceMs),
                             previouslyTeamAttributed: row.teamCredentialResourceId !== null });
+                        updatedRows.set(row.id, row);
                         removed.delete(row.id);
                     }
                     await writeBoundaries(tx, accountId, updates);
                     const result = await tx.usageEvent.deleteMany({
                         where: { accountId, id: { in: [...removed.keys()] }, observedAt: { lt: cutoff } },
                     });
+                    await noteUsageWritten(tx, accountId, [...removed.values(), ...updates.flatMap(({ id, metadata }) => {
+                        const row = updatedRows.get(id)!;
+                        return [row, { ...row, metadata, teamCredentialResourceId: null, teamCredentialActorAccountId: null,
+                            teamCredentialExternalApiKeyId: null, teamCredentialSourceCredentialId: null }];
+                    })]);
                     if (result.count > 0 || boundaries.size > 0) await refreshTeamCredentialUsageCountersInTx(tx, {
                         changedObservedAts: rows.map(row => row.observedAt),
                         resourceIds: rows.flatMap(row => row.teamCredentialResourceId ? [row.teamCredentialResourceId] : []),

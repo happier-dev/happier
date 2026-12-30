@@ -362,7 +362,7 @@ it('adds an owned Workflow webhook through signed CLI, native Agent MCP and exte
       clientInfo: { name: 'qa-team4-row34-webhook-action-parity', version: '1' } });
     expect(initialized.protocolVersion).toBe(protocol);
     await mcpRpc(undefined, 'notifications/initialized', {});
-    const { tools } = await mcpRpc(2, 'tools/list', {});
+    const { tools } = await mcpRpc(2, 'tools/list', { query: toolName });
     assert(Array.isArray(tools));
     const named = tools.find(tool => object(tool).name === toolName);
     assert(named, 'Named Workflow add Action is advertised');

@@ -9,7 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { AiLaunchProfileV1Schema } from '@happier-dev/protocol/profiles/read';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
-import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { readSessionWorkspaceWritesPolicyV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { projectRequesterRolesV1, readRequesterRoleSourcesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { RoleArtifactV1Schema } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -18,12 +18,13 @@ import { PendingRequestedActionV1Schema } from '@happier-dev/protocol/sessions/p
 import { MACHINE_ACCESS_LOSS_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { SessionRunnerRespawnDescriptorV1 } from '@/daemon/processSupervision/sessionRunnerRespawnDescriptor';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { createReplayMessagesPage } from '@/session/replay/replayMessagesFixture.testkit';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -43,6 +44,7 @@ describe('reopening a stopped Session of another person', () => {
   let started: SpawnSessionOptions[];
   /** What this Machine told the Home about a start that failed. */
   let reported: unknown[];
+  let reportedDetails: unknown[];
   /** The Sessions whose waiting start this Machine gave back to the Home as its own answer. */
   let refusedStarts: string[];
 
@@ -51,6 +53,7 @@ describe('reopening a stopped Session of another person', () => {
     reportAnswer = { status: 200, body: { didFail: true } };
     started = [];
     reported = [];
+    reportedDetails = [];
     refusedStarts = [];
     agentAnsweredAt = undefined;
     pending = [];
@@ -60,10 +63,12 @@ describe('reopening a stopped Session of another person', () => {
       const chunks: Buffer[] = [];
       request.on('data', chunk => chunks.push(chunk));
       request.on('end', () => {
-        const { pathname } = new URL(request.url ?? '', 'http://home.test');
+        const { pathname, searchParams } = new URL(request.url ?? '', 'http://home.test');
         asked.push(pathname);
         if (pathname === `/v2/sessions/${sessionId}/pending/activation/fail`) {
           reported.push(decodeExternalActionHttpBodyV1(JSON.parse(Buffer.concat(chunks).toString('utf8')))?.body);
+          const failureDetails = searchParams.get('failureDetails');
+          if (failureDetails) reportedDetails.push(JSON.parse(failureDetails));
           response.writeHead(reportAnswer.status, { 'content-type': 'application/json' });
           response.end(JSON.stringify(reportAnswer.body));
           return;
@@ -90,9 +95,9 @@ describe('reopening a stopped Session of another person', () => {
   /** Two runners of the Session ended: one is settled, the other left its marker behind. A third may still be there. */
   async function stopGuestSession({ exiting = false, place = {}, movedAtSeq, copies = false, role, startValues, sealsSignIn = false, admittedMachineRole }: { admittedMachineRole?: 'use' | 'manage'; exiting?: boolean; movedAtSeq?: number; copies?: boolean;
     role?: ScopedSessionRequester['role']; startValues?: ScopedSessionRequester['startValues']; sealsSignIn?: boolean; place?: Partial<SessionRunnerRespawnDescriptorV1> } = {}) {
-    const { readOrCreateInstallationIdentitySync } = await import('@/daemon/identity/store');
+    const { readOrCreateInstallationIdentity } = await import('@/daemon/identity/store');
     const { removeSessionMarker, writeSessionMarker } = await import('@/daemon/sessionRegistry');
-    const { installationId } = readOrCreateInstallationIdentitySync();
+    const { installationId } = await readOrCreateInstallationIdentity();
     const attribution = { serverId: 'home', accountId: 'guest', machineId: 'machine', installationId };
     const { readCurrentProcessIdentity } = await import('@/daemon/processIdentity');
     const present = exiting ? [(await readCurrentProcessIdentity())!] : [];
@@ -297,6 +302,21 @@ describe('reopening a stopped Session of another person', () => {
     expect(JSON.stringify(started[0]?.initialSessionRolesV1)).toContain('own-role-text');
   });
 
+  it.each([false, true])('reopens without a Role created after the start (carried sign-in: %s)', async withSignIn => {
+    const roles = projectRequesterRolesV1({ overrides: { status: 'ready', overrides: {} },
+      inventory: { status: 'ready', diagnostics: [], entries: [] } });
+    const { installationId } = await stopGuestSession({ place: { permissionMode: 'default' },
+      role: { roleId: 'made-later', overrides: {}, notes: '', sessionRoles: {} },
+      ...(withSignIn ? { startValues: { roles } } : {}) });
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5,
+      admittedTarget: { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId } } });
+    await (await machine()).reconnect();
+    expect(started).toHaveLength(1);
+    const [launch] = started;
+    expect(launch?.initialSessionRolesV1?.roleId).toBeUndefined();
+    expect(readSessionWorkspaceWritesPolicyV1(buildCommittedLaunchMetadata({ options: launch! }))).toBeUndefined();
+  });
+
   it.each([false, true])('keeps the admitted Approval Profile when a stopped guest Session wakes without a new client start (carried sign-in: %s)', async sealsSignIn => {
     const approvalProfile = { id: 'guest-approvals', name: 'Guest approvals',
       actions: { 'notifications.notify_me': { enabled: false } } };
@@ -388,6 +408,19 @@ describe('reopening a stopped Session of another person', () => {
     expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(expected ? [expected] : []);
   });
 
+  it('reopens for input returned before dispatch when its runner ended', async () => {
+    await stopGuestSession();
+    answer = () => detail({});
+    pending = [
+      { ...waitingRow('possibly-dispatched', 10, { status: 'blocked' }),
+        deliveryStatus: { status: 'blocked', reason: 'delivery_outcome_uncertain' } },
+      { ...waitingRow('returned-before-dispatch', 20, { status: 'blocked' }),
+        deliveryStatus: { status: 'blocked', reason: 'host_retired_before_dispatch' } },
+    ];
+    await (await machine()).ended();
+    expect(started.map(options => options.scopedSessionReopen?.waitingMessageId)).toEqual(['returned-before-dispatch']);
+  });
+
   it.each([
     ['held until the usage limit resets', { v: 1, kind: 'reset_start', reset: { recordId: 'paug_v1_guest-usage', meterId: 'window',
       source: { ref: { service: { pluginId: 'example.usage', localId: 'quota' }, accountId: 'account' }, bindingKind: 'account' },
@@ -439,6 +472,16 @@ describe('reopening a stopped Session of another person', () => {
     // Named exactly, so that the Home leaves a newer request alone.
     expect(reported).toEqual([{ requestId: 'waiting-message', requestedAt: 5, failureCode: 'runtime_start_failed' }]);
     expect(await readKeptText()).toContain(typedPresetValue);
+  });
+
+  it('settles the exact Home request when reopening is refused because the person stopped the Session', async () => {
+    const { installationId } = await stopGuestSession();
+    const target = { homeId: 'home', accountId: 'guest', sessionId, machineId: 'machine', installationId };
+    answer = () => detail({ pendingActivationAuthorization: { status: 'waiting', requestId: 'waiting-message', requestedAt: 5, admittedTarget: target } });
+    await (await machine(projectSpawnValidationFailure('held_by_person'))).hint(target);
+    expect(reported).toEqual([{ requestId: 'waiting-message', requestedAt: 5, failureCode: 'runtime_start_failed' }]);
+    expect(reportedDetails).toEqual([{ reason: 'ineligible', spawnErrorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+      runtimeReason: 'held_by_person' }]);
   });
 
   it.each([

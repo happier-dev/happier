@@ -1,3 +1,5 @@
+import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { resolveProviderPermissionForHappierAction } from '@/agent/tools/happierTools/resolveHappierActionForMcpToolName';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -31,6 +33,8 @@ import { createDaemonControlApp } from '../../controlServer';
 import { accountSettingsParse, ActionIdSchema, FeaturesResponseSchema } from '@happier-dev/protocol';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { DaemonBrowserViewListResponseV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { MACHINE_RPC_TIMEOUT_ERROR_CODE, RpcError } from '@happier-dev/protocol/rpcErrors';
+import { createDeferred } from '@/testkit/async/deferred';
 
 type BrowserDaemonRuntimeActionExecutorModule = Readonly<{
   createBrowserDaemonRuntimeActionExecutor?: (input: Readonly<{
@@ -88,6 +92,71 @@ it('fails the Agent screenshot Action when its own Session has no page with that
     { browserSessionId: 'owning_session', viewId: 'missing_page' },
     { surface: 'agent', authority: 'account_automation', defaultSessionId: 'owning_session', bypassApprovals: true },
   )).toMatchObject({ ok: false, errorCode: 'runtime_action_disabled' });
+});
+
+it.each([
+  { surface: 'cli', wholePage: false, errorCode: 'user_canceled' },
+  { surface: 'agent', wholePage: true, errorCode: 'user_canceled' },
+  { surface: 'ui', wholePage: true, errorCode: 'timed_out' },
+] as const)('settles $surface screenshot capture as $errorCode and keeps the original tab geometry', async ({ surface, wholePage, errorCode }) => {
+  const started = createDeferred<void>();
+  const controller = new AbortController();
+  const original = { width: 713, height: 300, x: 12, y: 120 };
+  let geometry = { ...original };
+  let focusEmulated = false;
+  let captureDeadline: number | undefined;
+  const deadlineAtMs = errorCode === 'timed_out' ? Date.now() + 60_000 : undefined;
+  const context = createBrowserContextRoutes({
+    ownerAccountId: 'owner',
+    resolveGate: () => ({ featureEnabled: true, policyAllowed: true, runtimeAvailable: true }),
+    source: createCdpBrowserContextSource({
+      resolveView: () => ({ targetId: 'target', sessionId: 'cdp_session' }),
+      screenshotMediaWriter: { write: async () => { throw new Error('Canceled screenshots must not be written'); } },
+      transport: { async dispatchPageCommand({ method, params, signal, deadlineMs }) {
+        if (method === 'DOMSnapshot.captureSnapshot') return snapshotReadBoundaryFixture({ method, params });
+        if (method === 'Emulation.setFocusEmulationEnabled') {
+          focusEmulated = params?.enabled === true;
+          return {};
+        }
+        if (method === 'Runtime.evaluate') {
+          const expression = String(params?.expression);
+          if (expression.includes('innerWidth')) {
+            return { result: { value: { ...geometry, documentHeight: 900, timeOrigin: 1, hidden: true } } };
+          }
+          const position = /\}\)\((\d+), (\d+)\)/u.exec(expression);
+          if (position) {
+            geometry = { ...geometry, x: Number(position[1]), y: Number(position[2]) };
+            return { result: { value: true } };
+          }
+        }
+        if (method === 'Page.getLayoutMetrics') return { cssContentSize: { x: 0, y: 0, width: 713, height: 900 } };
+        if (method === 'Page.captureScreenshot') {
+          captureDeadline = deadlineMs;
+          if (!signal) throw new Error('The caller lifetime did not reach CDP');
+          const waiting = new Promise<never>((_, reject) => signal.addEventListener('abort', () => {
+            reject(new DOMException('CDP request aborted', 'AbortError'));
+          }, { once: true }));
+          started.resolve();
+          return waiting;
+        }
+        throw new Error(`Unexpected CDP command ${method}`);
+      } },
+    }),
+  });
+  const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+    runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({ context, featureGate: allowAllBrowserGate() }),
+  }));
+  const options = { surface, authority: 'account_automation' as const, defaultSessionId: 'owning_session',
+    bypassApprovals: true, signal: controller.signal, deadlineAtMs };
+  const pending = executor.execute('browser.context.captureScreenshot',
+    { browserSessionId: 'owning_session', viewId: 'view', wholePage }, options);
+  await Promise.race([started.promise, pending.then(result => { throw new Error(`Action settled before capture: ${JSON.stringify(result)}`); })]);
+  if (wholePage) expect(geometry).toMatchObject({ x: 0, y: 0 });
+  controller.abort(deadlineAtMs === undefined ? undefined : new RpcError('RPC request timed out', MACHINE_RPC_TIMEOUT_ERROR_CODE));
+  await expect.soft(pending).resolves.toMatchObject({ ok: false, errorCode, failureCause: { errorCode } });
+  expect(captureDeadline).toBe(deadlineAtMs);
+  expect(geometry).toEqual(original);
+  expect(focusEmulated).toBe(false);
 });
 
 type ActionContext = RpcActionExecutorContext;
@@ -243,8 +312,6 @@ it.each([
     expect(await executor.execute('browser.automation.navigate', {
       ...automationRequest('navigate', { url: 'https://example.test/second' }), navigationGeneration: path.navigationGeneration,
     }, { ...context, bypassApprovals: true })).toMatchObject({ ok: true, result: { status: 'succeeded' } });
-    path.notify({ method: 'Page.frameNavigated', sessionId: 'session_1',
-      params: { frame: { id: 'frame', loaderId: 'second', url: 'https://example.test/second' } } });
     const listed = await executor.execute('browser.view.list', { browserSessionId: browserAutomationView.browserSessionId }, context);
     if (!listed.ok) throw new Error(JSON.stringify(listed));
     const observed = DaemonBrowserViewListResponseV1Schema.parse(listed.result).views[0]!.events
@@ -265,11 +332,12 @@ it.each([
   } finally { path.service.dispose(); path.control.dispose(); }
 });
 
-async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate()) {
+async function createRealAutomationPath(name: string, featureGate: BrowserDaemonFeatureGate = allowAllBrowserGate(),
+  beforePageCommand?: (method: string) => Promise<void>) {
   const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
   const listeners = new Set<BrowserSidecarCdpEventSubscriber>();
   const element = { id: 'submit', nodeType: 1, tagName: 'BUTTON', textContent: name, children: [], parentElement: null,
-    getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
+    matches: (selector: string) => selector !== ':disabled', closest: () => null, getAttribute: () => null, getBoundingClientRect: () => ({ left: 20, top: 14, width: 40, height: 20 }),
     getClientRects: () => [{ left: 20, top: 14, width: 40, height: 20 }], scrollIntoView: () => {}, focus: () => { document.activeElement = element; } };
   const document = { activeElement: null as object | null, body: { innerText: 'Welcome back' }, querySelectorAll: (selector: string) => selector.startsWith('#') && selector !== '#submit' ? [] : [element], querySelector: (selector: string) => selector === '#submit' ? element : null };
   // Chromium's page realm and screenshot persistence are the only mocked system boundaries.
@@ -277,15 +345,21 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
     subscribeCdpEvents: (listener: BrowserSidecarCdpEventSubscriber) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
     dispatchPageCommand: async (input: { method: string; params?: Record<string, unknown> }) => {
       calls.push(input);
+      await beforePageCommand?.(input.method);
       const snapshotRead = snapshotReadBoundaryFixture(input);
       if (snapshotRead !== undefined) return snapshotRead;
       if (input.method === 'Runtime.evaluate') {
-        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', `return ${String(input.params?.expression)};`)(document, { CSS: true }, { escape: String }, () => ({ visibility: 'visible' }));
+        const value: unknown = Function('document', 'window', 'CSS', 'getComputedStyle', 'Element', `return ${String(input.params?.expression)};`)(document, { CSS: { escape: String } }, { escape: String }, () => ({ visibility: 'visible' }), class {});
         return { result: { type: typeof value, value } };
       }
       if (input.method === 'Page.getNavigationHistory') return { currentIndex: 0, entries: [{ id: 1, url: 'https://example.test/welcome', title: 'Welcome' }] };
       if (input.method === 'Accessibility.getFullAXTree') return { nodes: [{ nodeId: 'node_1', ignored: false, role: { type: 'role', value: 'button' }, name: { type: 'computedString', value: name } }] };
       if (input.method === 'Page.captureScreenshot') return { data: 'AQID' };
+      if (input.method === 'Page.navigate') {
+        // Chromium reports the new document: only then is the page there.
+        for (const listener of listeners) listener({ method: 'Page.frameNavigated', sessionId: 'session_1',
+          params: { frame: { id: 'frame', loaderId: `navigation_${calls.length}`, url: input.params?.url } } });
+      }
       return {};
     } };
   const control = createBrowserSidecarCdpControlAdapter({ browserSessionId: browserAutomationView.browserSessionId, sidecarId: 'sidecar', transport: boundary });
@@ -302,6 +376,81 @@ async function createRealAutomationPath(name: string, featureGate: BrowserDaemon
 }
 
 describe('daemon browser runtime action executor', () => {
+  it('carries busy and human takeover to the Agent before any browser input is sent', async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let holdLocatorResolution = false;
+    const path = await createRealAutomationPath('Submit', allowAllBrowserGate(), async method => {
+      if (method !== 'Runtime.evaluate' || !holdLocatorResolution) return;
+      entered.resolve();
+      await release.promise;
+    });
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({ runtimeActionExecute: path.execute }));
+    const context = { surface: 'agent', authority: 'account_automation', bypassApprovals: true } as const;
+    const request = { ...automationRequest('click', { selector: '#submit' }), navigationGeneration: path.navigationGeneration };
+    holdLocatorResolution = true;
+    const pending = executor.execute('browser.automation.click', request, context);
+    try {
+      await Promise.race([entered.promise, pending.then(result => { throw new Error(JSON.stringify(result)); })]);
+      expect(await executor.execute('browser.automation.click', { ...request, automationRequestId: 'concurrent-click' }, context))
+        .toMatchObject({ ok: true, result: { status: 'failed', errorCode: 'automation_busy' } });
+
+      const takeover = path.service.recordHumanInput({ ...browserAutomationView, authority: 'present_user' });
+      release.resolve();
+      expect(await takeover).toEqual({ ok: true, completion: 'stopped' });
+      expect(await pending).toMatchObject({ ok: true, result: {
+        status: 'canceled', errorCode: 'human_interrupted', resultSummary: { completion: 'stopped' },
+      } });
+      expect(path.calls.filter(call => call.method.startsWith('Input.'))).toEqual([]);
+    } finally {
+      release.resolve();
+      await pending;
+      path.service.dispose();
+      path.control.dispose();
+    }
+  });
+
+  it('lets a Try it Run Session use its guest view on the custodian’s Machine', async () => {
+    const path = await createRealAutomationPath('Submit');
+    try {
+      const sessionId = browserAutomationView.browserSessionId;
+      const guest = sessionOf(admittedAs('use').machineAdmission);
+      const reviewVerification = { reviewId: 'review', verify: true as const, tryIt: {
+        browserSessionId: sessionId, viewIds: [browserAutomationView.viewId], origin: 'https://example.test',
+      } };
+      const witness = { causalPermissionAuthority: {
+        kind: 'admittedSessionInputV1' as const, admittedPermissionCeiling: 'read-only' as const, reviewVerification,
+      } };
+      const actionId = 'browser.automation.navigate';
+      const url = 'https://example.test/guest';
+      const owned = { ...automationRequest('navigate', { url }), navigationGeneration: path.navigationGeneration };
+      const foreign = { ...owned, browserSessionId: 'custodian-session' };
+      const offer = (input: unknown) => resolveProviderPermissionForHappierAction({
+        toolName: 'mcp__happier__action_execute', input: { actionId, input }, permissionMode: 'read-only',
+        callerSession: { sessionId, serverId: 'home' }, callerIsSession: false, reviewVerification,
+      });
+      expect(offer(owned)).toMatchObject({ decision: 'approved' });
+      expect(offer(foreign)).toMatchObject({ decision: 'denied', reasonCode: 'permission_exceeds_ceiling' });
+      const ingress = createHappierActionIngressExecutor({
+        callerSession: { sessionId, serverId: 'home' }, callerIsSession: false,
+        readPermission: () => ({ mode: 'read-only', witness }),
+        executor: { execute: async (id, input) => {
+          if (id !== actionId) throw new Error('Expected the navigation action');
+          return {
+            ok: true, result: await path.execute(runtimeArgs({ actionId: id, input,
+              context: { ...guest, defaultSessionId: sessionId, authority: 'account_automation' } })),
+          };
+        } },
+      });
+      expect(await ingress.execute(actionId, foreign)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(await ingress.execute(actionId, owned)).toMatchObject({ ok: true, result: { status: 'succeeded' } });
+      expect(path.calls).toContainEqual(expect.objectContaining({ method: 'Page.navigate', params: { url } }));
+    } finally {
+      path.service.dispose();
+      path.control.dispose();
+    }
+  });
+
   it.each(['extracted', 'stopped'] as const)('retires the capture page when its operation is %s', async (outcome) => {
     const nativePages = new Set<string>();
     let nextTarget = 0;
@@ -319,7 +468,7 @@ describe('daemon browser runtime action executor', () => {
         },
         async dispatchPageCommand({ method, params }) {
           if (method === 'Page.getFrameTree') {
-            return { frameTree: { frame: { id: 'main', url: 'https://example.test' } } };
+            return { frameTree: { frame: { id: 'main', loaderId: 'document', url: 'https://example.test' } } };
           }
           if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') {
             return { result: { value: 'complete' } };
@@ -549,7 +698,7 @@ describe('daemon browser runtime action executor', () => {
       actionId: 'browser.context.capturePage',
       input,
     }))).resolves.toEqual({ v: 1, kind: 'browserPageReference', contextId: 'context_1' });
-    expect(dispatch).toHaveBeenCalledWith('browser.context.capturePage', input);
+    expect(dispatch).toHaveBeenCalledWith('browser.context.capturePage', input, { signal: undefined });
   });
 
   it('returns rich snapshot selectors through the real browser automation action path', async () => {
@@ -900,7 +1049,9 @@ describe('daemon browser runtime action executor', () => {
 
   it('still dispatches each family when the gate is enabled and a route owner is present', async () => {
     const realMod = await import('./runtimeActionExecutor');
-    const dispatchCommand = vi.fn<BrowserDaemonControlRoutes['dispatchCommand']>();
+    const dispatchCommand = vi.fn<BrowserDaemonControlRoutes['dispatchCommand']>(async command => ({
+      v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [],
+    }));
     const contextDispatch = vi.fn<BrowserContextRoutes['dispatch']>();
     const automationDispatch = vi.fn<BrowserAutomationRoutes['dispatch']>();
     const recordingAttach = vi.fn(async () => ({ ok: true as const, attachmentId: 'attachment_x' }));

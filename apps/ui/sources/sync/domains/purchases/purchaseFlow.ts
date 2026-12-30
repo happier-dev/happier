@@ -42,7 +42,7 @@ import type { StorePriceChanged } from './types';
  * The native store uses the same reference as its Home's hosted checkout.
  */
 
-export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed' | 'payment_failed' | 'plan_change_unconfirmed' | 'plan_ending';
+export type CheckoutOpenResult = 'opened' | 'unavailable' | 'failed' | 'store_subscription_active' | 'polar_subscription_active' | 'plan_capacity_reached' | 'store_price_changed' | 'payment_failed' | 'plan_change_unconfirmed' | 'plan_ending' | 'plan_changed';
 type PurchaseOpenResult =
     | CheckoutOpenResult
     | StorePriceChanged
@@ -586,8 +586,8 @@ async function settlePurchaseReference({ billingReference, appUserId, shouldCont
     if (!shouldContinue()) return {};
     try {
         if (billingReference === 'account') {
-            const checkoutReceipt = await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
-            return checkoutReceipt ? { checkoutReceipt } : {};
+            const result = await postBillingRefresh(transport?.request, transport?.signal, checkoutId === undefined ? undefined : { checkoutId });
+            return result?.checkoutReceipt ? { checkoutReceipt: result.checkoutReceipt } : {};
         }
         if (checkoutId !== undefined) return {};
         const code = appUserId ?? (await fetchAccountSupporter(transport?.signal, transport?.request)).record?.code;

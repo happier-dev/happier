@@ -26,6 +26,7 @@ export type GitlabStatePresentation = 'active' | 'resolved' | 'closed' | 'unknow
 
 export type GitlabStateProjection = Readonly<{
   presentation: GitlabStatePresentation;
+  completionReason?: 'completed';
   /** GitLab's own label for the state, bounded. */
   nativeLabel: string;
 }>;
@@ -103,6 +104,7 @@ export type GitlabActor = Readonly<{
 export type GitlabEntrySnapshot = Readonly<{
   title: string;
   state: GitlabStateProjection;
+  completedAtMs?: number;
   /** GitLab `updated_at`, parsed. Display and change evidence only. */
   sourceUpdatedAtMs: number | null;
   /**

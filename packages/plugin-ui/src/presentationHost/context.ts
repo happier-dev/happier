@@ -9,11 +9,13 @@ import type { ToggleProps } from '../components/Form.js';
 import type { FormProps } from '../components/Form.js';
 import type { PropertyListProps } from '../components/PropertyList.js';
 import { createContext, createElement, useContext, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
+import type { ArtifactCoverPresenter } from './artifactCoverPresentation.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
 import type { PluginUiActionControl, PluginUiActionControlPresentation, PluginUiActionFailureV1, PluginUiHostApi, PluginUiTargetedContributionSurfaceV1 } from '@happier-dev/plugin-sdk/ui';
 import type { ResourceAccessGrantRowV1 } from '@happier-dev/protocol/teams';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { NavigationListDestination } from '../components/NavigationList.js';
 import type { ItemProps } from '../components/List.js';
 import type { HappierUiPalette, HappierUiTypography } from '../environment/types.js';
@@ -38,8 +40,10 @@ import type { HappierStoredImageHost } from '../presentation/content/StoredImage
 import type { DragSourceProps, DropTargetProps } from '../components/EntityDragDrop.js';
 import type { EntityFlatReorderListProps } from '../components/EntityFlatReorderList.js';
 import type { PluginUiWidgetAreaPortV1 } from '../hostApi/widgetArea.public.js';
+import type { HostTaskOwnWork } from '../hostApi/taskOwnWork.public.js';
 import type { HostTaskShareSheet } from '../hostApi/taskShareSheet.public.js';
 import type { HostPeopleDirectory, HostPeopleDirectoryRequest } from '../hostApi/peopleDirectory.public.js';
+import type { HostChangedFilesDisplay } from '../hostApi/changedFilesDisplay.public.js';
 import type { HostDatabaseWorkbench } from '../hostApi/databaseWorkbench.public.js';
 import type { DeploymentInsightsPresentation } from '../hostApi/deploymentInsights.public.js';
 import type { SetupBlockGridProps, SetupBlockTileProps } from '../components/Setup.js';
@@ -305,6 +309,13 @@ export type PluginUiHomeChannelApps = Readonly<{
  * as `Markdown` and `CodeBlock`; they never receive Happier's renderer objects,
  * navigation roots, or modal/portal infrastructure.
  */
+type PluginUiChannelEmailEndpoint = Readonly<{
+  endpointId: string;
+  mailbox: string;
+  receivingAddress: string;
+  credentialRef: QualifiedConnectedAccountRef;
+}>;
+
 export type PluginUiPresentationHost = Readonly<{
   /** Same-realm checkout events for the mounted Project's repository catalog. */
   subscribeProjectRepositoryCatalog?(
@@ -344,8 +355,21 @@ export type PluginUiPresentationHost = Readonly<{
   runPress?(event: unknown, invoke: () => unknown): unknown;
   /** Same-realm presentation capability; task reads and grants remain with the incumbent ShareSheet. */
   taskShareSheet?: HostTaskShareSheet;
+  /** Same-realm way into the person's own private composer; the Task gets only the note they write. */
+  taskOwnWork?: HostTaskOwnWork;
   /** Same-realm hook: a Machine this content waits for, in the app's words; null once it answers or is unknown. */
   useWaitingMachine?(machine: PluginUiMachineTarget): PluginUiWaitingMachine | null;
+  artifactCovers?: ArtifactCoverPresenter;
+  /** Renders the Home’s wake steps for the opened connection. */
+  renderChannelWake?(input: Readonly<{
+    sourceInstanceId: string;
+    channelTitle: string;
+    waiting: PluginUiWaitingMachine | null;
+    waitingBanner: ReactElement | null;
+    wakeFailureBanner: ReactElement | null;
+    email?: PluginUiChannelEmailEndpoint;
+    registerEmailSave?: (renew: (saved: PluginUiChannelEmailEndpoint) => Promise<void>) => () => void;
+  }>): ReactElement;
   /** Same-realm hook: a role this content needs on a Machine that doesn't run it; null once it does or is unknown. */
   useMachineRoleOff?(machine: PluginUiMachineTarget, roleId: string): PluginUiMachineRoleOff | null;
   /** Same-realm hook: the channel apps this Home runs, and adding one to the person's workspace. */
@@ -353,6 +377,8 @@ export type PluginUiPresentationHost = Readonly<{
   usePluginSettingsLink?(): Readonly<{ title: string; onPress: () => void }>;
   /** Same-realm hook: the app retains source acquisition, Action lifetime and per-path observation. */
   useScmFileViewed?(params: ScmFileViewedRequest, executeAction?: PluginUiHostApi['executeAction']): ScmFileViewedSource | null;
+  /** Same-realm hook: the list | tree choice, folders and tree row lead of the app's own change lists. */
+  useChangedFilesDisplay?(): HostChangedFilesDisplay;
   /** Existing Account preference, read through the host's Setting owner. */
   useScmIncludeCoAuthoredBy?(): boolean;
   /** Same-realm hook: the app's collaboration people directory (the share sheet's), read only while demanded. */
@@ -500,6 +526,9 @@ export type PluginUiPresentationHost = Readonly<{
    * Keys, decryption, audience and admission stay with the Discussions owner.
    */
   renderAnchoredDiscussionThread?(input: Omit<import('../components/AnchoredDiscussionThread.js').AnchoredDiscussionThreadProps, 'fallback'>): ReactNode;
+  renderTaskPersonTop?(input: import('../components/TaskPersonTop.js').TaskPersonTopProps): ReactNode;
+  /** The first readable question a Session waits with, answered through the Session's own card and grants. */
+  renderSessionQuestion?(input: import('../components/SessionQuestion.js').SessionQuestionProps): ReactNode;
   /** One incumbent checklist owns selection, disclosure and log-body presentation. */
   renderPlanChecklistCard?(input: Omit<PlanChecklistCardProps, 'fallback'>): ReactNode;
   renderPageAsideColumns?(input: Omit<PageAsideColumnsProps, 'fallback'>): ReactNode;
@@ -648,7 +677,7 @@ export type PluginUiPresentationHost = Readonly<{
   /** Shared Review runner rows; admission and the selected model/account controls stay with their owners. */
   renderReviewRunnerPicker?(input: ReviewRunnerPickerProps): ReactNode;
   /** Open the host's shared changes and walkthrough for an admitted Review. */
-  renderReviewRoundChanges?(input: Readonly<{ reviewId: string; roundOrdinal: number; observedHead?: string }>): ReactNode;
+  renderReviewRoundChanges?(input: Readonly<{ reviewId: string; roundOrdinal?: number; observedHead?: string }>): ReactNode;
   /**
    * An admitted Review's findings through the host's one Review findings owner (the Review page's rows, decisions,
    * questions and paging), pinned to a round when given. Absent where the host cannot read Reviews: the caller keeps
@@ -803,7 +832,7 @@ export type PluginUiPresentationHost = Readonly<{
    * Render one person's mark through the host's avatar owner (the same generated mark and monogram
    * Happier draws for people), sized in points. Absent, the public `Avatar` draws a plain monogram.
    */
-  renderAvatar?(input: Readonly<{ name: string; size: number; supporter?: boolean; testID?: string }>): ReactNode;
+  renderAvatar?(input: Readonly<{ name: string; accountId?: string; size: number; supporter?: boolean; testID?: string }>): ReactNode;
   /** Whether the mounted Account's Home presents Supporter rings. */
   supporterRingsEnabled?: boolean;
 }>;
@@ -849,6 +878,15 @@ export function useProjectFolderAudienceGroupNames(
 ): ReadonlyMap<string, string | null> {
   const host = useOptionalPluginUiPresentationHost();
   return host?.useProjectFolderAudienceGroupNames?.(grants) ?? EMPTY_PROJECT_FOLDER_GROUP_NAMES;
+}
+
+export function useOptionalArtifactCoverPresenter(): ArtifactCoverPresenter | undefined {
+  return useOptionalPluginUiPresentationHost()?.artifactCovers;
+}
+
+/** Returns the mounted host’s renderer for a channel wake. */
+export function useChannelWakeRenderer(): PluginUiPresentationHost['renderChannelWake'] {
+  return useOptionalPluginUiPresentationHost()?.renderChannelWake;
 }
 
 /** The Machine this content waits for, while it is off. `null` asks nothing; a host without the reader says nothing. */

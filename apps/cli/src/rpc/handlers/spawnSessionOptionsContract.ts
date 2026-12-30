@@ -1,3 +1,4 @@
+import { SessionStartProvenanceV1Schema } from '@happier-dev/protocol/sessions/creation/sessionStartProvenanceV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { ApprovalProfileIdV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { z } from 'zod/mini';
@@ -13,6 +14,7 @@ import { SessionAuthoringCheckoutCreationDraftV1Schema } from '@happier-dev/prot
 import { SessionCreationTagV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionInitialAccessDraftV1Schema } from '@happier-dev/protocol/sessions/access/sessionInitialAccessDraftV1';
 import { SessionInitialTriggerAdmissionV1Schema } from '@happier-dev/protocol/sessions/creation/sessionInitialTriggerAdmissionV1';
+import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionCreateOriginFieldsV1Schema, refineSessionCreateOriginFieldsV1 } from '@happier-dev/protocol/sessions/creation/sessionCreateOriginV1';
 import { SessionAttachMetadataIdentityPolicySchema } from '@happier-dev/protocol/sessions/attach/metadataIdentityPolicy';
@@ -21,7 +23,7 @@ import { SessionModelSelectionV1Schema } from '@happier-dev/protocol/providers/m
 import { SessionModelSelectionSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { SessionManagerV1Schema } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { SessionIdentityAdditionsV1Schema } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
-import { SessionPromptStackV1Schema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
+import { SessionPromptStackV1IngressSchema } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { SessionInitialGoalRequestV1Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
@@ -212,22 +214,25 @@ const SpawnDaemonSessionRequestCompatSchema = lazyZodSchema(() => (<I extends z.
   placementOrigin: z.optional(MachinePoolSelectionOriginV1Schema),
   managedTargetPlacement: z.optional(SessionManagedTargetPlacementV1Schema),
   initialTitle: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  startProvenance: z.optional(asHostProtocolZod(SessionStartProvenanceV1Schema)),
   authoringOrigin: z.optional(asHostProtocolZod(PluginUiNewSessionSeedOriginV1Schema)),
   identity: z.optional(asHostProtocolZod(SessionIdentityAdditionsV1Schema)),
   memoryEnabled: z.optional(z.boolean()),
   approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
   approvalProfileTeamOrGroupDerived: z.optional(z.boolean()),
-  promptStack: z.optional(asHostProtocolZod(SessionPromptStackV1Schema)),
+  promptStack: z.optional(asHostProtocolZod(SessionPromptStackV1IngressSchema)),
   initialAccess: z.optional(SessionInitialAccessDraftV1Schema),
   initialTriggers: z.optional(z.array(asHostProtocolZod(SessionInitialTriggerAdmissionV1Schema))),
   preparedFinalSessionId: z.optional(asHostProtocolZod(SessionIdSchema)),
   manager: z.optional(SessionManagerV1Schema),
+  tellLeadWhenQuietAfterMs: z.optional(z.nullable(z.number().check(z.int(), z.positive()))),
   initialSessionRolesV1: z.optional(asHostProtocolZod(SessionRolesV1Schema)),
   primaryTeamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
   teamCredentialBindings: z.optional(SessionTeamCredentialBindingIntentsV1Schema),
   accountSettingsVersionHint: z.optional(z.number().check(z.int(), z.minimum(0))),
   sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   existingSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  sessionEncryptionMode: SessionResumeRequestV1Schema.shape.sessionEncryptionMode,
   initialTranscriptAfterSeq: z.optional(z.number().check(z.int(), z.minimum(0))),
   initialGoal: z.optional(SessionInitialGoalRequestV1Schema),
   executionAuthorization: z.optional(SpawnSessionExecutionAuthorizationSchema),
@@ -300,6 +305,11 @@ export const SpawnDaemonSessionRequestSchema = lazyZodSchema(() => z.pipe(SpawnD
   }
   if (request.manager !== undefined && (request.existingSessionId || request.type === 'resume-session')) {
     ctx.issues.push({ code: "custom", path: ['manager'], message: 'The lead relation requires fresh Session creation', input: ctx.value });
+    return z.NEVER;
+  }
+  if (request.tellLeadWhenQuietAfterMs !== undefined && (!freshCreation || !request.manager)) {
+    ctx.issues.push({ code: 'custom', path: ['tellLeadWhenQuietAfterMs'],
+      message: 'A quiet interval requires a managed Session birth', input: ctx.value });
     return z.NEVER;
   }
   if (request.authoringOrigin !== undefined && (request.existingSessionId || request.type === 'resume-session')) {
@@ -435,6 +445,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'placementOrigin',
   'managedTargetPlacement',
   'initialTitle',
+  'startProvenance',
   'authoringOrigin',
   'identity',
   'memoryEnabled',
@@ -445,6 +456,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'initialTriggers',
   'preparedFinalSessionId',
   'manager',
+  'tellLeadWhenQuietAfterMs',
   'initialSessionRolesV1',
   'primaryTeamId',
   'teamCredentialBindings',
@@ -487,6 +499,7 @@ const SPAWN_SESSION_OPTION_KEYS = [
   'connectedServiceMaterializationIdentityV1',
   'capabilitySelection',
   'transcriptStorage',
+  'sessionEncryptionMode',
 ] as const satisfies readonly (keyof SpawnSessionOptions)[];
 
 type SpawnSessionOptionKey = (typeof SPAWN_SESSION_OPTION_KEYS)[number];

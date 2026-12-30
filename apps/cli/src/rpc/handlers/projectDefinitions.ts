@@ -194,7 +194,7 @@ export function createProjectDefinitionAction(params: Readonly<{
       catch (error) { return failure(error instanceof Error && 'code' in error && typeof error.code === 'string'
         ? error.code : 'project_setup_review_unavailable'); }
     }
-    const selection = selectProjectDefinitionRead(definition, detection, request.read, observation?.effectiveDefinition);
+    const selection = selectProjectDefinitionRead(root, definition, detection, request.read, observation?.effectiveDefinition);
     const facts = selection.candidateEntries.length > 0 || selection.commandManifest || selection.includeTools || selection.includeExecutionInputs
       ? await phase('execution_facts', () => inspectProjectDefinitionExecutionFacts({ root,
       detection: { ...selection.detection, entries: request.read?.kind === 'detail' ? selection.entries : detection.entries },

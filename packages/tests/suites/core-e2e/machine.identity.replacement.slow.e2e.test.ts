@@ -6,30 +6,32 @@ import { join } from 'node:path';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
-import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { connectUiActionClient } from '@happier-tests/ui-action-client';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
-import { decodeStoredCredentials, type Settings } from '../../../../apps/cli/src/persistence';
+import type { Settings } from '../../../../apps/cli/src/persistence';
+import { fetchAccountSealEncryptionCurrentness } from '../../../../apps/cli/src/api/client/accountEncryptionCurrentness';
+import { openResourceDataKeyEnvelope, requireOwnAccountSelfBirthRoot } from '../../../../apps/cli/src/api/encryption/resourceDataKey';
 import { ApiClient } from '../../../../apps/cli/src/api/api';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { buildInstallationProofForMachine } from '../../../../apps/cli/src/daemon/identity/proof';
 
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
-import { createTestAuth } from '../../src/testkit/auth';
+import { createTestAccountRecoveryAuth, createTestAuth, createTestTerminalAuth } from '../../src/testkit/auth';
 import {
   createMachineScopedSocketCollector,
   type SocketCollector,
 } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
-import { startTestDaemon } from '../../src/testkit/daemon/daemon';
 import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemon';
 import { fetchJson } from '../../src/testkit/http';
 import { createIsolatedFakeClaudeControlShim, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import {
+  buildMachineInstallationProof,
   createMachineInstallationIdentityFixture,
+  type MachineInstallationIdentityFixture,
   fetchMachineIdentity,
   registerMachineIdentity,
   replaceMachineManually,
@@ -44,14 +46,32 @@ async function connectMachineSocket(params: Readonly<{
   baseUrl: string;
   token: string;
   machineId: string;
+  installation: MachineInstallationIdentityFixture;
 }>): Promise<SocketCollector> {
-  const socket = createMachineScopedSocketCollector(params.baseUrl, params.token, params.machineId);
-  socket.connect();
-  await waitFor(() => socket.isConnected(), {
-    timeoutMs: 20_000,
-    context: `machine ${params.machineId} socket connected for manual replacement`,
+  const { installation } = params;
+  const socket = createMachineScopedSocketCollector(params.baseUrl, params.token, params.machineId, {
+    ownership: {
+      installationId: installation.installationId,
+      installationPublicKey: installation.publicKeyBase64,
+      installationProof: buildMachineInstallationProof({
+        installationId: installation.installationId,
+        machineId: params.machineId,
+        privateKeyBase64: installation.privateKeyBase64,
+        accountId: readAccountIdFromToken(params.token),
+      }),
+    },
   });
-  return socket;
+  try {
+    socket.connect();
+    await waitFor(() => socket.isConnected(), {
+      timeoutMs: 20_000,
+      context: `machine ${params.machineId} socket connected for manual replacement`,
+    });
+    return socket;
+  } catch (error) {
+    socket.close();
+    throw error;
+  }
 }
 
 async function expectReplacementState(params: Readonly<{
@@ -82,15 +102,12 @@ describe('core e2e: machine installation identity replacement', () => {
 
   // The composed fixture control uses lifecycle-owned phase budgets; this
   // journey likewise includes enrollment, daemon restart and an Agent turn.
-  it('JOURNEYS-A.J7 keeps retained Session control working after real registration rotates a revoked Machine identity', async () => {
+  it('JOURNEYS-A.J7 retains a Session through restart and regains Machine control after re-pairing', async () => {
     const testDir = run.testDir('machine-replacement-retained-session-control');
     const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
-    let daemon: Awaited<ReturnType<typeof startTestDaemon>> | undefined;
     let ui: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
     try {
-      // A key-challenge terminal credential can still reach the Machine registration route after removal.
-      // The paired-credential sign-out journey covers the earlier auth refusal separately.
       fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
         serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl } });
       const account = await fixture.createAccount('rotation-owner');
@@ -102,9 +119,10 @@ describe('core e2e: machine installation identity replacement', () => {
       const invocationId = randomUUID();
       const vendor = await createIsolatedFakeClaudeControlShim({ testDir: directory, invocationId,
         captureEnvironmentKeys: [], logFullStdin: true });
-      const enrolled = await fixture.enrollDaemon(account, { env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+      const enrolled = await fixture.enrollDaemon(account, { preserveRuntimeOnRestart: true, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
       const { homeDir, workspaceDir } = enrolled;
       await writeFile(join(workspaceDir, 'rotation-sentinel.txt'), 'retained Session control');
+      const session = await fixture.assertKnownGoodSessionControl(account, enrolled);
       const assertSessionControl = async (machineId: string, phase: string) => {
         const control = await ui!.executeConfirmed('daemon.filesystem.listDirectory', { rootPath: workspaceDir, path: '.' }, {
           surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: ui!.serverId,
@@ -112,11 +130,8 @@ describe('core e2e: machine installation identity replacement', () => {
         });
         expect(control, `${phase}: ${JSON.stringify(control)}`).toMatchObject({ ok: true, result: { success: true,
           entries: expect.arrayContaining([expect.objectContaining({ name: 'rotation-sentinel.txt' })]) } });
-        const session = await fixture!.assertKnownGoodSessionControl(account, {
-          target: { serverId: fixture!.serverId, machineId }, workspaceDir,
-        });
         const message = `Machine rotation journey ${phase} ${invocationId}`;
-        const sent = await account.execute('session.message.send', { sessionId: session.sessionId, message });
+        const sent = await account.executeAsPerson('session.message.send', { sessionId: session.sessionId, message });
         expect(sent, `${phase}: ${JSON.stringify(sent)}`).toMatchObject({ ok: true });
         expect(await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId })).toContain(message);
       };
@@ -130,19 +145,21 @@ describe('core e2e: machine installation identity replacement', () => {
         const row = MachinePublishedRowV1Schema.parse(response.data.machine);
         expect(row.storageMode).toBe('e2ee');
         expect(typeof row.dataEncryptionKey).toBe('string');
-        const key = openEncryptedDataKeyEnvelopeV1({
-          envelope: Buffer.from(row.dataEncryptionKey!, 'base64'),
-          recipientSecretKeyOrSeed: account.auth.accountMachineKey,
+        const key = await openResourceDataKeyEnvelope({
+          credentials: account.credentials,
+          dataEncryptionKey: row.dataEncryptionKey!,
+          purpose: 'machine',
         });
-        expect(key).not.toBeNull();
-        expect(key).not.toEqual(account.auth.accountMachineKey);
-        expect(key).not.toEqual(account.auth.accountSigningSeed);
+        if (!key) throw new Error('Published Machine envelope could not be opened');
+        expect(Buffer.from(key).equals(account.auth.accountMachineKey)).toBe(false);
+        expect(Buffer.from(key).equals(account.auth.accountSigningSeed)).toBe(false);
         return { key, envelope: row.dataEncryptionKey };
       };
       const firstKey = await readPublishedKey(enrolled.target.machineId);
       await assertSessionControl(enrolled.target.machineId, 'before rotation');
-      await enrolled.restart();
-      expect(await readPublishedKey(enrolled.target.machineId)).toEqual(firstKey);
+      await enrolled.restart('graceful');
+      const restarted = await readPublishedKey(enrolled.target.machineId);
+      expect(restarted.envelope === firstKey.envelope && Buffer.from(restarted.key).equals(firstKey.key)).toBe(true);
       await assertSessionControl(enrolled.target.machineId, 'after same-identity restart');
       // Leave no incumbent before exercising revoked-identity startup recovery.
       await enrolled.daemon.stop();
@@ -151,55 +168,111 @@ describe('core e2e: machine installation identity replacement', () => {
         method: 'POST', headers: { Authorization: `Bearer ${account.auth.token}` },
       });
       expect(revoked.status).toBe(200);
-      // With no incumbent, startDaemon creates Session control before its real
-      // registration loop encounters machine_revoked and rotates the persisted id.
-      daemon = await startTestDaemon({ testDir: directory, happyHomeDir: homeDir, requireMachineControlReady: true, env: {
-        ...process.env, CI: '1', HAPPIER_VARIANT: 'dev', HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: fixture.server.baseUrl, HAPPIER_WEBAPP_URL: fixture.server.baseUrl,
-        HAPPIER_CLAUDE_PATH: vendor.executablePath, HAPPIER_CLAUDE_CONFIG_DIR: join(homeDir, '.claude'),
-        HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1', HAPPIER_E2E_PROVIDER_SKIP_CLI_SHARED_DEPS_BUILD: '1',
-        NODE_OPTIONS: fixture.sourceOptions,
-      } });
-      let machineId: string | null = null;
-      await waitFor(async () => {
-        const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(join(homeDir, 'servers'), paired.serverId));
-        machineId = registration ? resolveRegisteredMachineId(registration, readAccountIdFromToken(account.credentials.token)) : null;
-        return machineId !== null && machineId !== paired.machineId && ui!.isMachineControlReady(machineId);
-      }, { timeoutMs: 60_000, context: 'rotated Machine persisted and control published' });
-      if (!machineId) throw new Error('Registration did not publish its recovered Machine identity');
-      await assertSessionControl(machineId, 'after rotation');
-      const replacementKey = await readPublishedKey(machineId);
-      expect(replacementKey.key).not.toEqual(firstKey.key);
+      const pairedHome = await enrollProjectDaemonHome({
+        homeDir, testDir: join(directory, 'repair-sign-in'), serverUrl: fixture.actionServerApiUrl,
+        serverId: fixture.serverId, sourceOptions: fixture.sourceOptions, account,
+      });
+      expect(pairedHome.machineId).not.toBe(paired.machineId);
+      const replacementKey = await readPublishedKey(pairedHome.machineId);
+      expect(Buffer.from(replacementKey.key).equals(firstKey.key)).toBe(false);
+      const repaired = await fixture.enrollDaemon(account, { workspaceDir, pairedHome,
+        env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+      await ui.close();
+      ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: account.uiCredentials });
+      const control = await ui.executeConfirmed('daemon.filesystem.listDirectory', { rootPath: workspaceDir, path: '.' }, {
+        surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: ui.serverId,
+        externalActionTarget: { kind: 'machine', machineId: repaired.target.machineId },
+      });
+      if (!control.ok) {
+        throw new Error(`Re-paired Machine control refused (${control.errorCode})`);
+      }
+      expect(control.result).toMatchObject({ success: true,
+        entries: expect.arrayContaining([expect.objectContaining({ name: 'rotation-sentinel.txt' })]) });
+      const resumed = await account.executeAsPerson('session.open', { sessionId: session.sessionId, intent: 'resume' });
+      expect(resumed).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+      const replacementSession = await fixture.assertKnownGoodSessionControl(account, repaired);
+      expect(replacementSession.sessionId).not.toBe(session.sessionId);
     } finally {
       try { await ui?.close(); } finally {
-        try { await daemon?.stop(); } finally {
-          try { await fixture?.stop(); } finally { await postgres.stop(); }
-        }
+        try { await fixture?.stop(); } finally { await postgres.stop(); }
       }
     }
   });
 
-  it('JOURNEYS-A.J8 adopts a different published winning key and recovers a lost registration acknowledgement', async () => {
+  it('JOURNEYS-A.J8 recovers a committed registration after its acknowledgement is lost on daemon restart', async () => {
     const testDir = run.testDir('machine-registration-lost-ack');
     const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
     let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
+    let dropNextRegistration = false;
+    let committedRegistrationLost = false;
+    let retryCommitted = false;
+    try {
+      fixture = await startTeamSetupFFixture({
+        testDir, dbProvider: 'postgres', advertiseRequestObservationEndpoint: true,
+        serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_HOME_IROH_MODE: 'disabled' },
+        beforeForwardResponse(request) {
+          if (request.method !== 'POST' || request.path !== '/v1/machines' || request.statusCode !== 200) return;
+          if (dropNextRegistration) {
+            dropNextRegistration = false;
+            committedRegistrationLost = true;
+            fixture!.requestProxy!.dropConnections();
+          } else if (committedRegistrationLost) {
+            retryCommitted = true;
+          }
+        },
+      });
+      const account = await fixture.createAccount('registration-owner');
+      const enrolled = await fixture.enrollDaemon(account);
+      const { machineId } = enrolled.target;
+      const readEnvelope = async () => {
+        const response = await fetchJson<{ machine: unknown }>(`${fixture!.server.baseUrl}/v1/machines/${machineId}`, {
+          headers: { Authorization: `Bearer ${account.auth.token}` },
+        });
+        expect(response.status).toBe(200);
+        return MachinePublishedRowV1Schema.parse(response.data.machine).dataEncryptionKey;
+      };
+      const publishedEnvelope = await readEnvelope();
+      expect(typeof publishedEnvelope).toBe('string');
+      await writeFile(join(enrolled.workspaceDir, 'registration-sentinel.txt'), 'published key retained');
+      dropNextRegistration = true;
+      await enrolled.restart();
+      expect(committedRegistrationLost).toBe(true);
+      expect(retryCommitted).toBe(true);
+      expect(await readEnvelope() === publishedEnvelope).toBe(true);
+      const input = { rootPath: enrolled.workspaceDir, path: '.' };
+      const externalActionTarget = { kind: 'machine' as const, machineId };
+      const cli = await account.actionsFromEnrolledCli(enrolled);
+      const cliResult = await cli.execute('daemon.filesystem.listDirectory', input, { externalActionTarget });
+      const uiResult = await account.executeAsPerson('daemon.filesystem.listDirectory', input, { externalActionTarget });
+      for (const result of [cliResult, uiResult]) {
+        expect(result).toMatchObject({ ok: true, result: { success: true,
+          entries: expect.arrayContaining([expect.objectContaining({ name: 'registration-sentinel.txt' })]) } });
+      }
+    } finally {
+      try { await fixture?.stop(); } finally { await postgres.stop(); }
+    }
+  });
+
+  it('JOURNEYS-A.J8 accepts the registration winner at sign-in and replaces its unconfirmed key before serving control', async () => {
+    const testDir = run.testDir('machine-registration-winning-key');
+    const postgres = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+    let fixture: Awaited<ReturnType<typeof startTeamSetupFFixture>> | undefined;
     let ui: Awaited<ReturnType<typeof connectUiActionClient>> | undefined;
-    let loseAcknowledgement = false;
-    let acknowledgementLost = false;
-    let acknowledgementRecovered = false;
-    let publishCompetingRegistration: (() => Promise<void>) | undefined;
-    let verifyProposedKey: ((envelope: string) => void) | undefined;
+    let publishCompetingRegistration: ((token: string) => Promise<void>) | undefined;
+    let verifyProposedKey: ((envelope: string) => Promise<void>) | undefined;
     let winningEnvelope: string | null | undefined;
     let competingProposalObserved = false;
     try {
-      fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres', guestReachableHome: true,
+      fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres', advertiseRequestObservationEndpoint: true,
         serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_HOME_IROH_MODE: 'disabled' },
         captureRequestBody: request => request.method === 'POST' && request.path === '/v1/machines',
         async beforeHttpRequest(request) {
           if (request.method !== 'POST' || request.path !== '/v1/machines' || !publishCompetingRegistration) return;
           const publish = publishCompetingRegistration;
           publishCompetingRegistration = undefined;
-          await publish();
+          const auth = request.headers.authorization;
+          if (typeof auth !== 'string' || !auth.startsWith('Bearer ')) throw new Error('Registration omitted its Terminal SignIn');
+          await publish(auth.slice(7));
         },
         async beforeForwardResponse(request) {
           if (request.method === 'POST' && request.path === '/v1/machines' && winningEnvelope !== undefined
@@ -213,49 +286,40 @@ describe('core e2e: machine installation identity replacement', () => {
             if (typeof proposal.dataEncryptionKey !== 'string' || !verifyProposedKey) {
               throw new Error('Actual daemon registration did not supply a verifiable recipient envelope');
             }
-            verifyProposedKey(proposal.dataEncryptionKey);
+            await verifyProposedKey(proposal.dataEncryptionKey);
             competingProposalObserved = true;
           }
-          if (!loseAcknowledgement || request.method !== 'POST' || request.path !== '/v1/machines'
-            || request.statusCode !== 200) return;
-          if (acknowledgementLost) {
-            acknowledgementRecovered = true;
-            return;
-          }
-          acknowledgementLost = true;
-          throw new Error('MK-R2 intentionally lost the committed registration acknowledgement');
         },
       });
       const account = await fixture.createAccount('registration-owner');
       const homeDir = join(testDir, account.name, 'home');
-      verifyProposedKey = envelope => {
-        if (typeof winningEnvelope !== 'string') throw new Error('Competing registrar did not publish its envelope');
-        const open = (value: string) => openEncryptedDataKeyEnvelopeV1({
-          envelope: Buffer.from(value, 'base64'), recipientSecretKeyOrSeed: account.auth.accountMachineKey,
-        });
-        const proposedKey = open(envelope);
-        const publishedKey = open(winningEnvelope);
-        expect(proposedKey).not.toBeNull();
-        expect(publishedKey).not.toBeNull();
-        expect(proposedKey).not.toEqual(publishedKey);
+      verifyProposedKey = async envelope => {
+        if (typeof winningEnvelope !== 'string') throw new Error('Competing registrar omitted its envelope');
+        const open = (dataEncryptionKey: string) => openResourceDataKeyEnvelope({ credentials: account.credentials, dataEncryptionKey, purpose: 'machine' });
+        const [proposed, published] = await Promise.all([open(envelope), open(winningEnvelope)]);
+        if (!proposed || !published || Buffer.from(proposed).equals(published)) {
+          throw new Error('The competing registration must publish a distinct usable Machine key');
+        }
       };
       // Hold the real first CLI registration at HTTP ingress after its absent
       // read. Another registrar for the same installation then wins with a
       // different random key; neither registrar's crypto is mocked.
-      publishCompetingRegistration = async () => {
+      publishCompetingRegistration = async token => {
         const settings = JSON.parse(await readFile(join(homeDir, 'settings.json'), 'utf8')) as Settings;
         if (!settings.activeServerId) throw new Error('First registrar did not persist its active Home');
         const registration = await readStoredMachineRegistration(resolveMachineRegistrationPath(join(homeDir, 'servers'), settings.activeServerId));
         const machineId = registration ? resolveRegisteredMachineId(registration, readAccountIdFromToken(account.auth.token)) : null;
         if (!machineId) throw new Error('First registrar did not persist its Machine identity');
-        const credentials = decodeStoredCredentials(account.uiCredentials);
-        if (!credentials?.encryption || credentials.encryption.type !== 'dataKey') {
-          throw new Error('Registration fixture omitted its Account recipient key');
+        if (readAccountIdFromToken(token) !== readAccountIdFromToken(account.credentials.token)) {
+          throw new Error('Registration SignIn did not belong to the test Account');
         }
+        const credentials = { ...account.credentials, token };
+        const currentness = await fetchAccountSealEncryptionCurrentness({ token, serverBaseUrl: fixture!.server.baseUrl });
+        const { recipient } = await requireOwnAccountSelfBirthRoot({ credentials, currentness, homeId: fixture!.serverId });
         const identity = MachineInstallationIdentityV1Schema.parse(JSON.parse(
           await readFile(join(homeDir, 'installation-identity.json'), 'utf8')));
         const api = await ApiClient.create(credentials);
-        const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(credentials.encryption.publicKey);
+        const contentPublicKeyFingerprint = computeContentPublicKeyFingerprint(recipient.publicKey);
         await runWithServerHttpBaseUrl(fixture!.server.baseUrl, () => api.getOrCreateMachine({
           machineId,
           metadata: { host: 'registration-winner', platform: process.platform,
@@ -263,7 +327,10 @@ describe('core e2e: machine installation identity replacement', () => {
           registrationIdentity: buildInstallationProofForMachine({ identity, machineId,
             token: credentials.token,
             contentPublicKeyFingerprint }),
-        }));
+        })).catch((error: unknown) => {
+          const status = (error as { response?: { status?: number } } | undefined)?.response?.status;
+          throw new Error(`Competing registrar failed before forwarding the real registration (status ${status ?? 'unavailable'})`);
+        });
         const published = await fetchJson<{ machine: unknown }>(`${fixture!.server.baseUrl}/v1/machines/${machineId}`, {
           headers: { Authorization: `Bearer ${account.auth.token}` },
         });
@@ -278,9 +345,31 @@ describe('core e2e: machine installation identity replacement', () => {
         serverId: fixture.serverId,
         sourceOptions: fixture.sourceOptions,
         account,
+      }).catch(error => {
+        const failed = fixture!.requestProxy!.entries().find(request =>
+          request.method === 'POST' && request.path === '/v1/machines' && request.statusCode === 502);
+        if (!failed) throw error;
+        const phase = failed.error?.match(/^Competing registrar failed before forwarding the real registration [(]status ([0-9]{3}|unavailable)[)]$/u)?.[0];
+        throw new Error(phase ?? 'Registration fixture hook aborted before the competing proposal completed');
       });
-      const enrolled = await fixture.enrollDaemon(account, { pairedHome });
       expect(competingProposalObserved).toBe(true);
+      const readKey = async (dataEncryptionKey: string | null | undefined) => {
+        if (typeof dataEncryptionKey !== 'string') throw new Error('Machine read omitted the Account envelope');
+        const key = await openResourceDataKeyEnvelope({ credentials: account.credentials, dataEncryptionKey, purpose: 'machine' });
+        if (!key) throw new Error('Machine read envelope could not be opened');
+        return Buffer.from(key);
+      };
+      const winningKey = await readKey(winningEnvelope);
+      const readEnvelope = async () => {
+        const response = await fetchJson<{ machine: unknown }>(`${fixture!.server.baseUrl}/v1/machines/${pairedHome.machineId}`, {
+          headers: { Authorization: `Bearer ${account.auth.token}` },
+        });
+        expect(response.status).toBe(200);
+        return MachinePublishedRowV1Schema.parse(response.data.machine).dataEncryptionKey;
+      };
+      expect((await readKey(await readEnvelope())).equals(winningKey), 'Machine key after terminal login').toBe(true);
+      const enrolled = await fixture.enrollDaemon(account, { pairedHome });
+      expect((await readKey(await readEnvelope())).equals(winningKey), 'Unconfirmed Machine key after daemon start').toBe(false);
       ui = await connectUiActionClient({ serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
         credentials: account.uiCredentials });
       await waitFor(() => ui!.isAccountReady(), { timeoutMs: 60_000, context: 'registration Account ready' });
@@ -297,22 +386,6 @@ describe('core e2e: machine installation identity replacement', () => {
             entries: expect.arrayContaining([expect.objectContaining({ name: 'registration-sentinel.txt' })]) } });
         }
       };
-      await assertMachineControl();
-      const readEnvelope = async () => {
-        const response = await fetchJson<{ machine: unknown }>(`${fixture!.server.baseUrl}/v1/machines/${enrolled.target.machineId}`, {
-          headers: { Authorization: `Bearer ${account.auth.token}` },
-        });
-        expect(response.status).toBe(200);
-        return MachinePublishedRowV1Schema.parse(response.data.machine).dataEncryptionKey;
-      };
-      const publishedEnvelope = await readEnvelope();
-      expect(typeof publishedEnvelope).toBe('string');
-      expect(publishedEnvelope).toBe(winningEnvelope);
-      loseAcknowledgement = true;
-      await enrolled.restart();
-      expect(acknowledgementLost).toBe(true);
-      expect(acknowledgementRecovered).toBe(true);
-      expect(await readEnvelope()).toBe(publishedEnvelope);
       await assertMachineControl();
     } finally {
       try { await ui?.close(); } finally {
@@ -376,9 +449,10 @@ describe('core e2e: machine installation identity replacement', () => {
       contentPublicKeyFingerprint: contentKeyspaceA,
     });
     expect(firstRegistration.status).toBe(200);
+    const secondSignIn = await createTestTerminalAuth(server.baseUrl, auth);
     const secondRegistration = await registerMachineIdentity({
       baseUrl: server.baseUrl,
-      token: auth.token,
+      token: secondSignIn.token,
       machineId: secondMachineId,
       installation,
       contentPublicKeyFingerprint: contentKeyspaceA,
@@ -438,9 +512,10 @@ describe('core e2e: machine installation identity replacement', () => {
         machineId: legacyMachineId,
       });
       expect(legacyRegistration.status).toBe(200);
+      const currentSignIn = await createTestTerminalAuth(server.baseUrl, auth);
       const currentRegistration = await registerMachineIdentity({
         baseUrl: server.baseUrl,
-        token: auth.token,
+        token: currentSignIn.token,
         machineId: currentMachineId,
         installation,
         contentPublicKeyFingerprint: contentKeyspaceA,
@@ -448,13 +523,15 @@ describe('core e2e: machine installation identity replacement', () => {
       expect(currentRegistration.status).toBe(200);
       currentMachineSocket = await connectMachineSocket({
         baseUrl: server.baseUrl,
-        token: auth.token,
+        token: currentSignIn.token,
         machineId: currentMachineId,
+        installation,
       });
 
+      const person = await createTestAccountRecoveryAuth(server.baseUrl, auth);
       const replacement = await replaceMachineManually({
         baseUrl: server.baseUrl,
-        token: auth.token,
+        token: person.token,
         oldMachineId: legacyMachineId,
         replacementMachineId: currentMachineId,
         reason: 'user-confirmed-same-installation',
@@ -472,7 +549,7 @@ describe('core e2e: machine installation identity replacement', () => {
 
       const undo = await undoMachineReplacement({
         baseUrl: server.baseUrl,
-        token: auth.token,
+        token: person.token,
         oldMachineId: legacyMachineId,
       });
       expect(undo.status).toBe(200);

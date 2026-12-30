@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DiscussionDocEditProposalContentV1Schema, DiscussionMessageContentV1Schema, DiscussionProducerV1Schema } from '@happier-dev/protocol/discussions/content';
+import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussions/actions';
 import { makeRegistryAssetMessageReferenceV1 } from '@happier-dev/protocol/registries';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 
@@ -9,7 +10,7 @@ import {
 } from '@/sync/domains/session/agentActivity';
 import type { SessionSubagent } from '@/sync/domains/session/subagents/types';
 
-import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
+import { answeredWithoutLaterDiscussionMessages, buildDiscussionTimelineItems, projectDiscussionWorkflowRounds, placeDiscussionCrewInvitations, placeDiscussionMadeTasks, placeDiscussionRequesterApprovals, projectDiscussionMessageReferences, projectDiscussionMessageLabels, readDiscussionMessagePreview, resolveDiscussionMessageAuthorLabel, resolveDiscussionMessageSpeakerLabel, resolveDiscussionMessageSpeakerKind, resolveDiscussionOutwardReply, resolveDiscussionReplyAttributionLine, resolveDiscussionReplyOutcome, resolveDiscussionWorkflowAttribution, readDiscussionWorkflowResultDetail, resolveDiscussionReplyPresentation, startsDiscussionMessageGroup } from '@/components/discussions/discussionTimelineProjection';
 import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
@@ -220,6 +221,22 @@ describe('resolveDiscussionMessageSpeakerLabel', () => {
             workflowRun: (runId) => runId === 'run-release' ? 'Release review' : null,
         })).toBe('Release review');
     });
+
+    it('names the person who posted a Task result to a reader who cannot see its Session', () => {
+        const message = { ...person, producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'private-session', runId: 'run-agent' },
+            content: DiscussionMessageContentV1Schema.parse({ v: 1, parts: [
+                { t: 'triage_entry', entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task-1', 'owner') } },
+                { t: 'text', text: 'Find the reason' }, { t: 'text', text: '\n\nIt is the delivery price.' }] }) };
+        const labels = { session: () => null, workflowRun: () => null };
+        expect(resolveDiscussionMessageSpeakerLabel(message, labels)).toBe('QA owner');
+        expect(resolveDiscussionMessageSpeakerLabel(message, { ...labels, session: () => 'Sales check' })).toBe('Sales check');
+        // Its head and every reply to it name the same speaker: the agent, not the Session named like the Task.
+        const seen = { ...labels, session: () => 'Sales check', agent: () => 'Claude' };
+        expect(resolveDiscussionMessageSpeakerLabel(message, seen)).toBe('Claude');
+        expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, seen)).toBe('Sales check');
+        expect(resolveDiscussionMessageSpeakerLabel({ ...message, content: { v: 1, parts: [{ t: 'text', text: 'Yes.' }] } }, labels))
+            .toBe('Session participant');
+    });
 });
 
 describe('public link guest', () => {
@@ -354,6 +371,15 @@ describe('resolveDiscussionReplyAttributionLine', () => {
         expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, question('viewer'))).toBeNull();
         expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, { ...question('viewer'), content: null })).not.toBeNull();
         expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, undefined, question('bob'))).not.toBeNull();
+    });
+
+    it('never says a person asked what an Agent wrote and the person only approved', () => {
+        const asked = { producerV1: { v: 1 as const, kind: 'agent' as const, sessionId: 'planner' }, authorAccountId: 'viewer', content: { v: 1 as const, parts: [] } };
+        const labels = { session: (sessionId: string) => sessionId === 'planner' ? 'Plan the release' : null };
+        // The quoted question names the Session above the answer.
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, labels, asked)).toBeNull();
+        expect(resolveDiscussionReplyAttributionLine(reply('viewer', null), viewer, labels, { ...asked, content: null }))
+            .toBe(t('session.collaboration.discussion.attribution.askedBy', { requester: 'Plan the release' }));
     });
 });
 
@@ -850,3 +876,31 @@ it.each(['workflow', 'agent'] as const)('groups a completed %s debate round arou
     expect(final.map(item => item.kind)).toEqual(['human_message', 'participant_reply', 'human_message']);
     expect(final[1]).toBe(first[2]);
  });
+
+it('places a made Task below the last message it knew, preserving a page with no eligible anchor', () => {
+    const discussion = { serverId: 'home', discussionId: 'discussion' };
+    const messages = [20, 40, 60].map((createdAt, index): DiscussionOpenedMessageV1 => {
+        const id = `message-${index + 1}`;
+        return { id, discussionId: discussion.discussionId, localId: id, seq: index + 1, createdAt,
+            authorAccountId: 'alice', accountActor: null, producerV1: null, mentionedAccountIds: [],
+            content: { v: 1, parts: [{ t: 'text', text: 'Discussion message' }] },
+            messageRef: { kind: 'discussion', messageId: id, discussion } };
+    });
+    const items = messages.map(message => ({ kind: 'human_message' as const, message }));
+    const task = { entry: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('task') },
+        title: 'Made here', createdAt: 50 };
+    const older = { ...task, createdAt: 10 };
+    expect(placeDiscussionMadeTasks(items, [older])).toBe(items);
+    expect(placeDiscussionMadeTasks(items, [])).toBe(items);
+    expect(placeDiscussionMadeTasks(items, [older, task])).toEqual([items[0], items[1], { kind: 'made_task', task }, items[2]]);
+});
+
+it('puts a joint invitation under the message that was there before it, and one before every message first', () => {
+    const items = [1, 2].map(seq => ({ kind: 'human_message' as const, message: { id: `m${seq}`, seq, createdAt: seq * 10 } as DiscussionOpenedMessageV1 }));
+    const invitation = (id: string, afterMessageSeq: number | null) => ({ id, createdAt: 0, afterMessageSeq, inviterAccountId: 'alice', crewId: null, pendingCount: 1,
+        members: [{ name: id, answers: true }] });
+    const placed = placeDiscussionCrewInvitations(items, [invitation('first', null), invitation('between', 1)]);
+    expect(placed.map(item => item.kind === 'crew_invitation' ? item.invitation.id : item.kind === 'human_message' ? item.message.id : null))
+        .toEqual(['first', 'm1', 'between', 'm2']);
+    expect(placeDiscussionCrewInvitations(items, [])).toBe(items);
+});

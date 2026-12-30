@@ -79,9 +79,13 @@ vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
     formatMCPSubtitle: () => null,
 }));
 
-vi.mock('@/components/tools/renderers/core/_registry', () => ({
-    getToolViewComponent: () => null,
-}));
+vi.mock('@/components/tools/renderers/core/_registry', () => {
+    const EmptyToolView = () => null;
+    return {
+        getToolViewComponent: (_toolName: string, options?: { includeUnknownFallback: boolean }) =>
+            options?.includeUnknownFallback === false ? null : EmptyToolView,
+    };
+});
 
 vi.mock('@/components/tools/shell/presentation/ToolSectionView', async (importOriginal) => {
     const { installToolSectionViewModuleMock } = await import('@/dev/testkit/mocks/toolSectionView');
@@ -457,35 +461,33 @@ describe('ToolTimelineRow (permission pending)', () => {
         expect(screen.findAllByType('ApprovalPromptCard' as any)).toHaveLength(0);
     });
 
-    it('folds a permission answered elsewhere to one line that says Answering below only while the tray holds it, also on a Next landing', async () => {
+    it('says on its own line that a permission answered in the composer waits for the person, also on a Next landing', async () => {
         settings = { ...settings, permissionPromptSurface: 'composer' };
         const { setPendingNavigationLanding, clearPendingNavigationState } = await import('@/activity/source/pendingNavigationRuntime');
-        const { useHoldInComposerTray } = await import('../permissions/composerTrayHolds');
         const tool: any = {
             id: 'tool-landed', name: 'Bash', state: 'running', input: { command: 'pwd' }, createdAt: 1, startedAt: 1,
             completedAt: null, description: 'pwd', result: null,
             permission: { id: 'perm-landed', kind: 'command', status: 'pending' },
         };
-        function Tray(props: { requestIds: readonly string[] }) { useHoldInComposerTray('s1', props.requestIds); return null; }
-        const render = (trayHolds: readonly string[] | null) => renderWithSessionTranscriptSource(
-            <>
-                {trayHolds ? <Tray requestIds={trayHolds} /> : null}
-                <ToolTimelineRow tool={tool} metadata={null} sessionId="s1" serverId="home" messageId="m-landed"
-                    interaction={{ canSendMessages: true, canApprovePermissions: true }} />
-            </>,
-            createTestSessionTranscriptSource({ serverId: 'home', loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
+        const render = (canApprovePermissions = true) => renderWithSessionTranscriptSource(
+            <ToolTimelineRow tool={tool} metadata={null} sessionId="s1" serverId="home" messageId="m-landed"
+                interaction={{ canSendMessages: true, canApprovePermissions }} />,
+            createTestSessionTranscriptSource({ serverId: 'home', actions: {} as never,
+                interaction: { canSendMessages: true, canApprovePermissions }, loadSidechain: (sidechainId) => ensureSidechainMessagesLoadedMock('s1', sidechainId) }));
         const pointer = (screen: Awaited<ReturnType<typeof render>>) => {
             expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(0);
-            return screen.findByTestId('permission-pending-pointer')?.props.accessibilityLabel;
+            // One line: the words stand in the header's own status slot, and the amber dot in the icon's place.
+            const words = screen.findByTestId('tool-timeline-row-status-slot')?.findAll(node => node.props.testID === 'permission-pending-pointer' && node.props.accessibilityLabel)[0];
+            return { says: words?.props.accessibilityLabel, dot: screen.findByTestId('pending-prompt-dot') !== null };
         };
         try {
-            // No tray, or a tray holding another request: the answer is not right below.
-            expect(pointer(await render(null))).toBe('status.waitingForYourResponse');
-            expect(pointer(await render(['perm-other']))).toBe('status.waitingForYourResponse');
-            expect(pointer(await render(['perm-landed']))).toBe('tools.askUserQuestion.answeringBelow');
-            // A Next landing reveals the call; the tray keeps the one set of buttons.
+            const waits = { says: 'session.transcriptNavigation.waitingForYou', dot: true };
+            expect(pointer(await render())).toEqual(waits);
+            // Nothing waits for someone who can't answer it.
+            expect(pointer(await render(false))).toEqual({ says: 'session.sharing.permissionApprovalsDisabledTitle', dot: false });
+            // A Next landing reveals the call; the composer keeps the one set of buttons.
             setPendingNavigationLanding({ serverId: 'home', sessionId: 's1' }, 'perm-landed', 'pending', 'transcript');
-            expect(pointer(await render(['perm-landed']))).toBe('tools.askUserQuestion.answeringBelow');
+            expect(pointer(await render())).toEqual(waits);
         } finally { clearPendingNavigationState(); }
     });
 
@@ -559,6 +561,34 @@ describe('ToolTimelineRow (permission pending)', () => {
         const outcome = screen.tree.root.findAll(node => node.props.testID === 'tool-timeline-row-permission-blocked'
             && typeof node.props.tone === 'string')[0];
         expect(outcome?.props.tone).toBe('quiet');
+    });
+
+    it.each([
+        ['plan_write_refused', 'errors.planWriteRefused'],
+        ['read_only_write_refused', 'errors.readOnlyWriteRefused'],
+    ])('renders the stored %s refusal in the activity feed', async (reason, label) => {
+        const { AgentStateSchema } = await import('@happier-dev/session-core/state');
+        const { createReducer, reducer } = await import('@happier-dev/session-core/reducer');
+        const agentState = AgentStateSchema.parse({
+            completedRequests: {
+                'refused-write': {
+                    tool: 'Write', arguments: { file_path: 'draft.txt', content: 'Draft' },
+                    createdAt: 1, completedAt: 2, status: 'denied', decision: 'denied', reason,
+                },
+            },
+        });
+        const row = reducer(createReducer(), [], agentState, [], { mainHistoryStartLoaded: true })
+            .messages.find(message => message.kind === 'tool-call');
+        if (row?.kind !== 'tool-call') throw new Error('Expected the stored tool refusal');
+
+        const screen = await renderWithSessionTranscriptSource(
+            <ToolTimelineRow tool={row.tool} metadata={null} sessionId="s1" messageId={row.id}
+                interaction={{ canSendMessages: true, canApprovePermissions: true }} />,
+            createTestSessionTranscriptSource(),
+        );
+
+        expect(screen.getTextContent()).toContain(label);
+        expect(screen.findByTestId('tool-timeline-row-permission-blocked')?.props.accessibilityLabel).toBe(label);
     });
 
     it('renders a visible and accessible denied status in an activity-feed row', async () => {

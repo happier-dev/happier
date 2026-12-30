@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { buildLogIndexV1 } from '@happier-dev/forge-ci/runtime';
-import type { WorkflowMachineCommandOutputV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
+import type { MachineServiceCommandOutcomeV1 } from '@happier-dev/protocol/local/services/serviceExecV1';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { NativeLogLines, isNativeLogBlank } from '@/components/machines/services/MachineServiceLogs';
@@ -76,7 +76,7 @@ export function ServiceCommandSheet(
   const target = React.useMemo((): ServiceCommandTarget => member === null ? props.target : { ...props.target, service: member },
     [member, props.target]);
   const where = member ?? props.serviceName;
-  const { state, run, approvalPending, openApproval } = useServiceCommand({
+  const { state, run, approvalPending, openApproval, stop, canStop, stopping } = useServiceCommand({
     serverId: props.serverId,
     machineId: props.machineId,
     target,
@@ -89,30 +89,26 @@ export function ServiceCommandSheet(
   const ran = state.kind !== 'idle';
   const onClose = props.onClose;
   const press = React.useCallback(() => {
-    if (argv) void run(argv);
-  }, [argv, run]);
+    if (!running && argv) void run(argv);
+  }, [argv, run, running]);
 
   const footer = (
     <MachineSetupReviewFooter
       onCancel={() => onClose?.()}
       cancelLabel={ran ? t('common.close') : undefined}
       cancelTestID="service-command.close"
-      note={t('machineServices.command.note')}
-      primary={
-        running && approvalPending
-          ? undefined
-          : {
-              label: t(
-                ran
-                  ? 'machineServices.command.runAgain'
-                  : 'machineServices.command.run',
-              ),
-              testID: 'service-command.run',
-              loading: running,
-              disabled: running || argv === null,
-onPress: press,
-            }
-      }
+      note={t(running && !approvalPending ? 'machineServices.command.continuesInActivity' : 'machineServices.command.note')}
+      primary={running ? (approvalPending ? undefined : {
+        label: t(stopping ? 'machineServices.state.stopping' : 'inbox.actionOperations.cancel.stop'),
+        testID: 'service-command.run',
+        disabled: !canStop || stopping || Boolean(stop.pendingApproval),
+        onPress: stop.requestStop,
+      }) : {
+        label: t(ran ? 'machineServices.command.runAgain' : 'machineServices.command.run'),
+        testID: 'service-command.run',
+        disabled: argv === null,
+        onPress: press,
+      }}
     />
   );
   const chrome = React.useMemo(
@@ -175,6 +171,9 @@ onPress: press,
           <ServiceMemberChoice services={services} value={member} disabled={running} onChange={setChosen} />
         )}
       </ItemGroup>
+      {running && stop.failureReason ? (
+        <SurfaceStateCard testID="service-command.stop-failed" kind="warning" size="line" title={stop.failureReason} />
+      ) : null}
       <ServiceCommandResult
         state={state}
         serviceName={where}
@@ -276,7 +275,7 @@ function ServiceCommandResult(
     );
   }
   const finished = state.kind === 'finished' ? state : state.previous;
-  const failedExit = state.kind === 'finished' && state.output.exitCode !== 0;
+  const failedExit = state.kind === 'finished' && !state.stopped && state.output.exitCode !== 0;
   const tone = failedExit ? theme.colors.state.warning.foreground : theme.colors.text.secondary;
   return (
     <ItemGroup
@@ -285,12 +284,12 @@ function ServiceCommandResult(
       surface="none"
       action={
         <View style={styles.meta}>
-          {state.kind === 'finished' ? (
+          {state.kind === 'finished' && !state.stopped ? (
             <Icon name={failedExit ? 'warning-circle' : 'check-circle'} size={ICON_SIZE.xs} color={tone} />
           ) : null}
           <Text variant="meta" testID="service-command.status" style={{ color: failedExit ? theme.colors.state.warning.textForeground : theme.colors.text.secondary }}>
             {state.kind === 'finished'
-              ? t('machineServices.command.finished', {
+              ? state.stopped ? t('machineServices.state.stopped') : t('machineServices.command.finished', {
                   seconds: (state.durationMs / 1000).toFixed(1),
                   code: String(state.output.exitCode),
                 })
@@ -300,7 +299,7 @@ function ServiceCommandResult(
       }
     >
       {finished ? (
-        <CommandOutput output={finished.output} />
+        'stdout' in finished.output ? <CommandOutput output={finished.output} /> : null
       ) : (
         <SurfaceStateCard
           testID="service-command.waiting"
@@ -314,7 +313,7 @@ function ServiceCommandResult(
 }
 
 function CommandOutput(
-  props: Readonly<{ output: WorkflowMachineCommandOutputV1 }>,
+  props: Readonly<{ output: Extract<MachineServiceCommandOutcomeV1, { stdout: string }> }>,
 ) {
   const { theme } = useUnistyles();
   const { output } = props;
@@ -340,13 +339,16 @@ function CommandOutput(
     output.stdoutTruncated === true || output.stderrTruncated === true;
   return (
     <View style={styles.output}>
-      <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
-        {t(
-          truncated
-            ? 'machineServices.command.redactedTruncated'
-            : 'machineServices.command.redacted',
-        )}
-      </Text>
+      {output.secretMasking ? (
+        <Text variant="meta" style={{ color: theme.colors.state.warning.textForeground }}>
+          {t('machineServices.logs.maskingIncomplete')}
+        </Text>
+      ) : null}
+      {truncated ? (
+        <Text variant="meta" style={{ color: theme.colors.text.secondary }}>
+          {t('machineServices.command.redactedTruncated')}
+        </Text>
+      ) : null}
       {isNativeLogBlank(lines) ? (
         <SurfaceStateCard
           testID="service-command.empty"

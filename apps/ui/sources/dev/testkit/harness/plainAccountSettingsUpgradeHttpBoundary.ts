@@ -65,15 +65,16 @@ export function createPlainAccountSettingsUpgradeHttpBoundary(options: Readonly<
     return {
         handle,
         removeResource(resourceId: string): void { resources.delete(resourceId); },
-        writeFixtureResource(resourceId: string, name: string, value: string): void {
+        writeFixtureResource(resourceId: string, name: string, value: string, sharedBy?: string): void {
             const previous = resources.get(resourceId);
             const content = { v: 1 as const, name, kind: 'apiKey' as const, value };
             const written = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{
                 resourceId, encryptionMode: 'plain', recipientEnvelope: null,
                 storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain', content }),
-                entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource', relationship: 'owner',
-                    ownerAccountId: options.accountId, name, kind: 'apiKey', revision: (previous?.entry.revision ?? 0) + 1,
-                    materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+                entry: { ref: formatSharedSavedSecretRefV1(resourceId), source: 'shared_resource',
+                    relationship: sharedBy ? 'recipient' : 'owner', ownerAccountId: sharedBy ?? options.accountId,
+                    name, kind: 'apiKey', revision: (previous?.entry.revision ?? 0) + 1, materialStatus: 'ready',
+                    capabilities: { use: true, rename: !sharedBy, rotate: !sharedBy, manageAccess: !sharedBy, delete: !sharedBy },
                 },
             }] }).resources[0];
             if (!written || !('resourceId' in written)) throw new Error('Voice Home fixture did not store its Saved Secret');

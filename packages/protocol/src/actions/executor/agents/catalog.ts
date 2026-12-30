@@ -35,7 +35,7 @@ export async function dispatchAgentsCatalog(inv: Pick<CoreInvocation, 'actionId'
             ...((data.machineId) ? { machineId: String(data.machineId) } : {}),
             ...(data.sessionCreateOnly === true ? { sessionCreateOnly: true } : {}),
             ...(typeof data.cloudTargetKey === 'string' ? { cloudTargetKey: data.cloudTargetKey } : {}),
-          }, ctx);
+          }, ctx, true);
           return completeActionResult(res);
         }
 

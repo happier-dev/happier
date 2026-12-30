@@ -16,6 +16,7 @@ const os = require('node:os');
 const fs = require('node:fs');
 const readline = require('node:readline');
 const { createHash, randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { resolveClaudeProjectId } = require('../testkit/claudeProjectId.cjs');
 const {
@@ -100,7 +101,10 @@ const scenario = process.env.HAPPIER_E2E_FAKE_CLAUDE_SCENARIO || process.env.HAP
 const echoesAndDrivesSessionMcp = scenario === 'echo-user-text-with-session-mcp';
 const drivesSessionMcp = scenario === 'session-mcp-tool' || echoesAndDrivesSessionMcp;
 const hostedAskTool = scenario === 'permission-prompt-mcp' ? process.env.HAPPIER_E2E_FAKE_CLAUDE_ASK_TOOL : undefined;
-const mcpConfigs = parseMcpConfigs(argv, drivesSessionMcp || Boolean(hostedAskTool));
+const usesPrivateMcpConfig = drivesSessionMcp || Boolean(hostedAskTool)
+  || scenario === 'organise-offer' || scenario === 'delegate-evidence-json';
+const recordsMcpServerNames = process.env.HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES === '1';
+const mcpConfigs = parseMcpConfigs(argv, usesPrivateMcpConfig || recordsMcpServerNames);
 const mergedMcpServers = mergeMcpServers(mcpConfigs);
 
 const outputFormat = findArgValue(argv, '--output-format');
@@ -114,14 +118,26 @@ const hasPrint = argv.includes('--print');
 // started + the replayed row, same uuid) and its result names it in user_message_uuids.
 const replayUserMessages = argv.includes('--replay-user-messages');
 const mode = isSdkStreamJson ? 'sdk' : 'local';
+
+// Synthetic Work Loop plans emitted only when the test asks this stand-in for Tasks.
+function workLoopPlanTasks(prompt, planSource) {
+  if (!prompt.includes('AAW_E2E_PLAN_TASKS')) return {};
+  return {
+    tasks: [
+      { id: 'prepare', title: `Prepare the ${planSource} rollout` },
+      { id: 'verify', title: `Verify the ${planSource} rollout`, blockedBy: ['prepare'] },
+      { id: 'document', title: `Document the ${planSource} rollout` },
+    ],
+  };
+}
 const runtimeContinuityReleaseFile =
   process.env.HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE || '';
 
-async function waitForRuntimeContinuityReleaseFile() {
-  if (!runtimeContinuityReleaseFile) {
+async function waitForRuntimeContinuityReleaseFile(releaseFile = runtimeContinuityReleaseFile) {
+  if (!releaseFile) {
     throw new Error('HAPPIER_E2E_FAKE_CLAUDE_RUNTIME_CONTINUITY_RELEASE_FILE is required');
   }
-  while (!fs.existsSync(runtimeContinuityReleaseFile)) {
+  while (!fs.existsSync(releaseFile)) {
     await new Promise((resolveWait) => setTimeout(resolveWait, 10));
   }
 }
@@ -204,14 +220,17 @@ safeAppendJsonl(logPath, {
   invocationId,
   mode,
   scenario,
+  ...(scenario === 'daemon-runtime-continuity' ? { sessionId } : {}),
   pid: process.pid,
   ts: Date.now(),
   cwd: process.cwd(),
   // The MCP driver reads its Session transport in the vendor process. Keep
   // launch arguments and any advertised relay configuration out of its log.
-  argv: drivesSessionMcp || hostedAskTool ? [] : argv,
+  argv: usesPrivateMcpConfig ? [] : argv,
   claudeConfigDir: resolveClaudeConfigDir(),
-  ...(drivesSessionMcp || hostedAskTool ? {} : { mcpConfigs, mergedMcpServers }),
+  // A file-backed configuration can contain credentials. The invocation observer only needs its server names.
+  ...(recordsMcpServerNames ? { mcpServerNames: Object.keys(mergedMcpServers) }
+    : usesPrivateMcpConfig ? {} : { mcpConfigs, mergedMcpServers }),
   // The fake vendor uses the Session-issued MCP transport, never a synthetic admission.
   sessionMcpContextFile: process.env.HAPPIER_SESSION_MCP_CONTEXT_FILE,
   environmentAttestation: captureEnvironmentAttestation(),
@@ -262,7 +281,7 @@ async function callApprovedManagedTool(wireName, input) {
 }
 
 /** Calls Happier's own tools, or those of another tool server the Session was started with. */
-async function callSessionMcpTool({ id: commandId, server = 'happier', name, arguments: args }) {
+async function callSessionMcpTool({ id: commandId, server = 'happier', name, arguments: args, metadata }) {
   const observation = { type: 'session_mcp_tool_outcome', invocationId, commandId, ts: Date.now() };
   let phase = 'relay_config';
   let client;
@@ -278,8 +297,9 @@ async function callSessionMcpTool({ id: commandId, server = 'happier', name, arg
     await client.connect(new StdioClientTransport({ command: relay.command, args: relay.args ?? [],
       env: relay.env ?? {}, stderr: 'ignore' }));
     phase = 'tool_call';
-    const result = await client.callTool({ name, arguments: args });
+    const result = await client.callTool({ name, arguments: args, ...(metadata ? { _meta: metadata } : {}) });
     safeAppendJsonl(logPath, { ...observation, result });
+    return result;
   } catch (error) {
     safeAppendJsonl(logPath, { ...observation, failure: { phase,
       ...(typeof error?.code === 'number' ? { code: error.code } : {}) } });
@@ -383,10 +403,10 @@ async function runSdkStreamUntilEof() {
   let stagedTriageCurrentUiCommand = null;
   let turnUserMessageUuids = [];
 
-  function emitSdk(obj) {
+  function emitSdk(obj, { persist = true } = {}) {
     process.stdout.write(`${JSON.stringify(obj)}\n`);
     // Claude's partial SDK packets are live-only. The assembled assistant message is durable.
-    if (obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
+    if (persist && obj?.type !== 'stream_event') safeAppendTranscriptJsonl(obj);
     safeAppendJsonl(logPath, {
       type: 'sdk_stdout',
       invocationId,
@@ -495,13 +515,31 @@ async function runSdkStreamUntilEof() {
       mcp_servers: mcpServers,
       model: sdkModel,
       permissionMode: 'default',
-      slash_commands: ['/help'],
+      slash_commands: scenario === 'echo-user-text' ? ['/help', 'goal'] : ['/help'],
       output_style: 'default',
       skills: [],
       plugins: [],
       uuid: randomUUID(),
       session_id: sessionId,
     };
+  }
+
+  async function callRecordedSessionMcpTool(tool) {
+    const outcome = await callSessionMcpTool(tool);
+    if (outcome) {
+      const toolUseId = `toolu_${randomUUID()}`;
+      const name = `mcp__${tool.server ?? 'happier'}__${tool.name}`;
+      const assistant = createAssistantMessage([
+        { type: 'tool_use', id: toolUseId, name, input: tool.arguments ?? {} },
+      ]);
+      assistant.message.id = toolUseId;
+      assistant.message.stop_reason = 'tool_use';
+      emitSdk(assistant);
+      emitSdk(createUserMessage([{
+        type: 'tool_result', tool_use_id: toolUseId, content: outcome.content, is_error: outcome.isError === true,
+      }]));
+    }
+    return outcome;
   }
 
   function createAssistantMessage(content) {
@@ -534,6 +572,95 @@ async function runSdkStreamUntilEof() {
       session_id: sessionId,
       message: { role: 'user', content },
     };
+  }
+
+  async function executeRecordedSessionAction(request, { native = false } = {}) {
+    const toolUseId = randomUUID();
+    const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
+      name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
+    proposal.message.stop_reason = 'tool_use';
+    emitSdk(proposal);
+    let result;
+    if (native) {
+      const { SESSION_MCP_ACTION_REQUEST_ID_META_KEY } = await importSessionMcpSource('mcp/runtime/sessionMcpLocalContext.ts');
+      const outcome = await callSessionMcpTool({ id: request.requestId, name: 'action_execute',
+        arguments: { actionId: request.actionId, input: request.input },
+        metadata: request.actionRequestId ? { [SESSION_MCP_ACTION_REQUEST_ID_META_KEY]: request.actionRequestId } : undefined,
+      });
+      if (!outcome) throw new Error(`The advertised Happier relay did not answer ${request.requestId}`);
+      const { tsImport } = require('tsx/esm/api');
+      const { parseMcpActionExecuteResult } = await tsImport(path.join(__dirname, '../testkit/externalMcp.ts'), {
+        parentURL: pathToFileURL(__filename).href,
+      });
+      result = parseMcpActionExecuteResult(outcome);
+    } else {
+      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
+      result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
+    }
+    safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
+      requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
+    emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+      content: JSON.stringify(result), is_error: !result.ok }]));
+    return result;
+  }
+
+  const offerReports = new Set();
+  let winterPageRunId;
+  async function answerOfferPrompt(prompt) {
+    const request = /Prepare the (spring|autumn|winter) offer\./u.exec(prompt);
+    const retry = prompt.includes('Retry only the autumn pictures.');
+    const winterQuiet = winterPageRunId && Array.from(
+      prompt.matchAll(/<worker_update>\r?\n([\s\S]*?)\r?\n<\/worker_update>/gu), ([, update]) => update,
+    ).some(update => {
+      const lines = update.split(/\r?\n/u);
+      return lines.includes('worker_kind="execution_run"')
+        && lines.includes(`worker_id=${JSON.stringify(winterPageRunId)}`) && lines.includes('wake="quiet"');
+    });
+    const reports = [...prompt.matchAll(/(SPRING|AUTUMN|WINTER)_(SALE_PAGE|PICTURES)_REPORT/gu)];
+    let reply;
+    if (reports.length) {
+      for (const [report] of reports) offerReports.add(report);
+      const season = reports[0][1].toLowerCase();
+      const key = season.toUpperCase();
+      reply = offerReports.has(`${key}_SALE_PAGE_REPORT`) && offerReports.has(`${key}_PICTURES_REPORT`)
+        ? `Combined ${season} answer: sale page verified; pictures ready for existing customers.`
+        : `The ${season} sale page report is in. The pictures are still in progress.`;
+    } else if (request || retry || winterQuiet) {
+      const season = retry ? 'autumn' : request?.[1] ?? 'winter';
+      if (request && !retry) {
+        const page = await executeRecordedSessionAction({
+          requestId: `${season}-sale-page`, actionId: 'subagents.delegate.start',
+          input: { backendTargetKeys: ['agent:claude'], instructions: `Check the ${season} offer sale page.`,
+            permissionMode: 'default', retentionPolicy: 'resumable', notifyParentOnCompletion: true },
+        }, { native: true });
+        if (season === 'winter') {
+          winterPageRunId = page.ok ? page.result?.results?.[0]?.result?.runId : undefined;
+          emitSdk(createResultSuccess());
+          return true;
+        }
+      }
+      if (winterQuiet) winterPageRunId = undefined;
+      const target = season === 'autumn' && !retry
+        ? { kind: 'agent', identity: { pluginId: 'local.offer-illustrator', localId: 'illustrator' } }
+        : { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+      const instructions = `Recommend the ${season} offer pictures.`
+        + (winterQuiet ? ' Return winter-pictures.md.' : '');
+      const pictures = await executeRecordedSessionAction({
+        requestId: retry ? 'autumn-pictures-retry' : `${season}-pictures`, actionId: 'execution.run.start',
+        input: { backendTarget: target, intent: 'delegate', instructions,
+          permissionMode: 'default', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+          notifyParentOnCompletion: true },
+      }, { native: true });
+      reply = pictures.ok ? 'The helpers are working.'
+        : `The ${season} pictures could not start (${pictures.errorCode}). The sale page check continued.`;
+    } else if (prompt.includes('What is two plus two?')) {
+      reply = 'Four.';
+    } else {
+      return false;
+    }
+    emitSdk(createAssistantMessage([{ type: 'text', text: reply }]));
+    emitSdk(createResultSuccess());
+    return true;
   }
 
   function createResultSuccess() {
@@ -719,13 +846,31 @@ async function runSdkStreamUntilEof() {
       emitSdk(createSystemInitMessage());
     }
 
+    const timestamp = new Date().toISOString();
+    const goalObjective = scenario === 'echo-user-text' && !promptBlocked
+      ? /^\/goal[ \t]+(.+)$/u.exec(submittedPrompt)?.[1]?.trim()
+      : undefined;
+    const goalSet = Boolean(goalObjective && goalObjective !== 'clear');
+    if (goalSet) {
+      // Claude Code 2.1.358 saves the Set sentinel and its child command before the SDK replay.
+      const parentUuid = randomUUID();
+      const transcriptFields = { sessionId, timestamp, cwd: process.cwd(), isSidechain: false };
+      safeAppendTranscriptJsonl({
+        ...transcriptFields, type: 'attachment', uuid: parentUuid,
+        attachment: { type: 'goal_status', met: false, sentinel: true, condition: goalObjective },
+      });
+      safeAppendTranscriptJsonl({
+        ...transcriptFields, type: 'user', uuid: submittedUuid ?? randomUUID(), parentUuid,
+        message: { role: 'user', content: `<command-name>/goal</command-name>\n            <command-message>goal</command-message>\n            <command-args>${goalObjective}</command-args>` },
+      });
+    }
     if (replayUserMessages && submittedUuid) {
       emitSdk({ type: 'user', message: msg.message, parent_tool_use_id: null, session_id: sessionId, uuid: submittedUuid,
-        timestamp: new Date().toISOString(), cwd: process.cwd(), isReplay: true });
-    } else {
+        timestamp, cwd: process.cwd(), isReplay: true }, { persist: !goalSet });
+    } else if (!goalSet) {
       // The real CLI persists every accepted prompt as a transcript user row, replayed or not.
       safeAppendTranscriptJsonl({ type: 'user', message: msg.message, parent_tool_use_id: null, session_id: sessionId,
-        uuid: submittedUuid ?? randomUUID(), timestamp: new Date().toISOString(), cwd: process.cwd() });
+        uuid: submittedUuid ?? randomUUID(), timestamp, cwd: process.cwd() });
     }
     if (promptBlocked) {
       // Assumed shape: a hook that returns continue:false stops this prompt before generation; the turn still settles.
@@ -745,9 +890,24 @@ async function runSdkStreamUntilEof() {
 
     const sessionTool = drivesSessionMcp ? readSessionMcpToolCommand(submittedPrompt) : undefined;
     if (sessionTool) {
-      await callSessionMcpTool(sessionTool);
+      await callRecordedSessionMcpTool(sessionTool);
       emitSdk(createResultSuccess());
       continue;
+    }
+
+    const ledgerTryIt = drivesSessionMcp && process.env.HAPPIER_E2E_FAKE_CLAUDE_LEDGER_TRY_IT;
+    if (ledgerTryIt && submittedPrompt?.includes("Try only these targets in this Session's Browser:")) {
+      try {
+        const { tryLedger } = require('./ledgerTryItClaude.cjs');
+        const address = JSON.parse(fs.readFileSync(ledgerTryIt, 'utf8'));
+        const reply = await tryLedger({ prompt: submittedPrompt, address, callSessionMcpTool: callRecordedSessionMcpTool });
+        emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify(reply) }]));
+        emitSdk(createResultSuccess());
+        continue;
+      } catch (error) {
+        safeAppendJsonl(logPath, { type: 'ledger_try_it_failure', error: error.message });
+        throw error;
+      }
     }
 
     const repair = drivesSessionMcp && process.env.HAPPIER_E2E_FAKE_CLAUDE_REPAIR
@@ -865,6 +1025,21 @@ async function runSdkStreamUntilEof() {
       }
     }
 
+    if (scenario === 'auth-refused-while-stale-key') {
+      const refused = !/^sk-ant-synthetic-renewed-/u.test(process.env.ANTHROPIC_API_KEY ?? '');
+      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
+      if (refused) {
+        const text = 'API Error: 401 Invalid API key.';
+        emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), error: 'authentication_failed',
+          api_error_type: 'authentication_error', api_error_status: 401 });
+        emitSdk({ ...createResultSuccess(), is_error: true, api_error_status: 401, result: text });
+      } else {
+        emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(submittedPrompt) }]));
+        emitSdk(createResultSuccess());
+      }
+      continue;
+    }
+
     // Refuses the sign-in it was started with; a renewed one is accepted.
     if (scenario === 'auth-refused-while-stale-token') {
       // The real CLI names the organization of its sign-in after the first message and is refused about two seconds
@@ -958,28 +1133,111 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
+    if (scenario === 'work-loop-question' && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate: Ask two questions.')) {
+      await waitForRuntimeContinuityReleaseFile();
+      const questions = ['Which route should the worker take?', 'Which route should the worker use for the return?'];
+      const makePrompt = (question, toolUseId) => {
+        const input = { questions: [{
+          question, header: 'Route', multiSelect: false,
+          options: [{ label: 'Direct', description: 'Use the direct route' }, { label: 'Scenic', description: 'Use the scenic route' }],
+        }] };
+        const request = createCanUseToolControlRequest('AskUserQuestion', input);
+        request.request.tool_use_id = toolUseId;
+        return { question, toolUseId, input, request };
+      };
+      const prompts = questions.map((question, index) => makePrompt(question, `tool_work_loop_question_${turn}_${index}`));
+      const observeChoice = async (prompt, type) => {
+        const { question, request, toolUseId } = prompt;
+        const response = await stdinReader.awaitControlResponse(request.request_id);
+        const behavior = response?.response?.behavior;
+        const answer = response?.response?.updatedInput?.answers?.[question];
+        safeAppendJsonl(logPath, { type, invocationId, question, behavior, answer });
+        emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+          content: behavior === 'allow' && answer ? `Selected route: ${answer}` : 'Question declined',
+          is_error: behavior !== 'allow' }]));
+        return prompt;
+      };
+      const choices = prompts.map(prompt => observeChoice(prompt, 'work_loop_delegate_choice'));
+      const firstChoice = Promise.race(choices);
+      const toolUse = ({ toolUseId, input }) => ({ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input });
+      emitSdk(createRuntimeDescriptorMessage());
+      emitSdk(createRuntimeCapabilitiesMessage());
+      emitSdk(createAssistantMessage(prompts.map(toolUse)));
+      for (const { request } of prompts) emitSdk(request);
+      await Promise.all(choices);
+      if (submittedPrompt.includes('Re-ask after the two replies.')) {
+        const answered = await firstChoice;
+        const repeated = makePrompt(answered.question, answered.toolUseId);
+        const repeatedChoice = observeChoice(repeated, 'work_loop_delegate_reasked_choice');
+        emitSdk(createAssistantMessage([toolUse(repeated)]));
+        emitSdk(repeated.request);
+        await repeatedChoice;
+      }
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        summary: 'WALK_WORKER_RETURN',
+        deliverables: [{ id: 'route', title: 'Route selected' }],
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    const quietWorker = scenario === 'settings-quiet-helper' && sessionActionIndex < 0
+      && /WALK worker (preset|project|fixed|freed)/u.exec(submittedPrompt)?.[1];
+    if (quietWorker) {
+      if (quietWorker === 'preset' || quietWorker === 'fixed') {
+        await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${quietWorker}.progress`);
+        const progress = createAssistantMessage([{ type: 'text', text: 'WALK_HELPER_PROGRESS' }]);
+        progress.message.id += '-progress';
+        emitSdk(progress);
+      }
+      await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${quietWorker}.finish`);
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        summary: 'WALK_HELPER_FINISHED', deliverables: [],
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    const offerPage = scenario === 'organise-offer' && /Check the (spring|autumn|winter) offer sale page\./u.exec(submittedPrompt);
+    const offerPictures = scenario === 'organise-offer' && /Recommend the (spring|autumn|winter) offer pictures\./u.exec(submittedPrompt);
+    if (scenario === 'organise-offer' && !offerPage && !offerPictures && await answerOfferPrompt(submittedPrompt)) continue;
+    const winterWorker = offerPage?.[1] === 'winter' ? 'sale-page' : offerPictures?.[1] === 'winter' ? 'pictures' : null;
+    if (offerPictures && !winterWorker) await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.${offerPictures[1]}`);
     const reportDelegateEvidence = scenario === 'delegate-evidence-json'
       && sessionActionIndex < 0 && submittedPrompt.includes('Work Loop delegate:');
     const reviewQuestion = scenario === 'review-json' && submittedPrompt.includes('Review fixture question:');
-    const continueAfterQuestion = reportDelegateEvidence || reviewQuestion;
+    const continueAfterQuestion = reportDelegateEvidence || reviewQuestion || Boolean(winterWorker);
     if ((scenario === 'work-loop-question' && submittedPrompt.includes('Work Loop Run question:')) || continueAfterQuestion) {
-      const toolUseId = `tool_question_${turn}`;
+      if (winterWorker === 'sale-page') await waitForRuntimeContinuityReleaseFile();
+      if (winterWorker === 'pictures') await waitForRuntimeContinuityReleaseFile(`${runtimeContinuityReleaseFile}.winter-pictures`);
+      if (winterWorker === 'sale-page') {
+        // Material provider progress re-arms quiet before the outstanding question pauses it.
+        emitSdk(createAssistantMessage([{ type: 'text', text: 'WINTER_SALE_PAGE_PROGRESS' }]));
+      }
+      const toolUseId = winterWorker ? `tool_question_${winterWorker}_${turn}` : `tool_question_${turn}`;
       const input = { questions: [{
-        question: 'Which path should the worker take?', header: 'Path', multiSelect: false,
+        question: winterWorker ? `Which path should the ${winterWorker} helper take?` : 'Which path should the worker take?',
+        header: 'Path', multiSelect: false,
         options: [{ label: 'Direct', description: 'Use the direct path' }, { label: 'Scenic', description: 'Use the scenic path' }],
       }] };
       const request = createCanUseToolControlRequest('AskUserQuestion', input);
+      if (winterWorker) request.request.tool_use_id = toolUseId;
       const answer = stdinReader.awaitControlResponse(request.request_id);
       emitSdk(createRuntimeDescriptorMessage());
       emitSdk(createRuntimeCapabilitiesMessage());
       emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolUseId, name: 'AskUserQuestion', input }]));
       emitSdk(request);
       const response = await answer;
+      const selectedPath = response?.response?.updatedInput?.answers?.[input.questions[0].question];
       const accepted = response?.response?.behavior === 'allow'
-        && response.response.updatedInput?.answers?.[input.questions[0].question] === 'Direct';
+        && selectedPath === (winterWorker === 'pictures' ? 'Scenic' : 'Direct');
       safeAppendJsonl(logPath, { type: 'work_loop_question_answer', invocationId,
         outcome: response?.response?.behavior ?? response?.subtype ?? 'closed',
-        accepted });
+        accepted, ...(winterWorker ? { winterWorker } : {}) });
+      if (winterWorker) {
+        emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
+          content: accepted ? `Selected path: ${selectedPath}` : 'Question declined', is_error: !accepted }]));
+      }
       if (!continueAfterQuestion || !accepted) {
         emitSdk(createAssistantMessage([{ type: 'text', text: 'The Run question settled.' }]));
         emitSdk(createResultSuccess());
@@ -991,7 +1249,7 @@ async function runSdkStreamUntilEof() {
       emitSdk(createRuntimeDescriptorMessage());
       emitSdk(createRuntimeCapabilitiesMessage());
       const toolUseId = 'tool_plan_review';
-      const input = { plan: 'Use the existing test fixture.' };
+      const input = { plan: 'Use the existing test fixture.', ...workLoopPlanTasks(submittedPrompt, 'native plan') };
       emitSdk(createAssistantMessage([{ type: 'tool_use', id: toolUseId, name: 'ExitPlanMode', input }]));
       const request = createCanUseToolControlRequest('ExitPlanMode', input);
       request.request.tool_use_id = toolUseId;
@@ -1260,81 +1518,6 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    if (scenario === 'taskoutput-sidechain') {
-      const agentId = `agent_${turn}`;
-      const taskToolUseId = `tool_task_${turn}`;
-      const taskOutputToolUseId = `tool_taskoutput_${turn}`;
-
-      const assistant = createAssistantMessage([
-        {
-          type: 'tool_use',
-          id: taskToolUseId,
-          name: 'Task',
-          input: {
-            description: `fake task ${turn}`,
-            prompt: `do side work ${turn}`,
-            subagent_type: 'general',
-            run_in_background: true,
-          },
-        },
-        {
-          type: 'tool_use',
-          id: taskOutputToolUseId,
-          name: 'TaskOutput',
-          input: { task_id: agentId, block: true, timeout: 2000 },
-        },
-      ]);
-
-      const taskToolResult = createUserMessage([
-        { type: 'tool_result', tool_use_id: taskToolUseId, content: `agentId: ${agentId}` },
-      ]);
-
-      const jsonl = [
-        // Prompt root (string content) should be filtered out by Happier to avoid duplicate synthetic roots.
-        {
-          type: 'user',
-          uuid: `u_prompt_${turn}`,
-          parentUuid: null,
-          timestamp: new Date().toISOString(),
-          sessionId,
-          userType: 'external',
-          cwd: process.cwd(),
-          version: '0.0.0',
-          gitBranch: 'main',
-          isSidechain: true,
-          agentId,
-          message: { role: 'user', content: `do side work ${turn}` },
-        },
-        {
-          type: 'assistant',
-          uuid: `u_assistant_${turn}`,
-          parentUuid: null,
-          timestamp: new Date().toISOString(),
-          sessionId,
-          userType: 'external',
-          cwd: process.cwd(),
-          version: '0.0.0',
-          gitBranch: 'main',
-          isSidechain: true,
-          agentId,
-          message: { role: 'assistant', content: [{ type: 'text', text: `FAKE_TASKOUTPUT_SIDECHAIN_OK_${turn}` }] },
-        },
-      ]
-        .map((l) => JSON.stringify(l))
-        .join('\n')
-        .concat('\n');
-
-      const taskOutputToolResult = createUserMessage([
-        { type: 'tool_result', tool_use_id: taskOutputToolUseId, content: jsonl },
-      ]);
-
-      emitSdk(assistant);
-      emitSdk(taskToolResult);
-      emitSdk(taskOutputToolResult);
-      emitSdk(createResultSuccess());
-      continue;
-    }
-
     if (scenario === 'scm-summary-json') {
       const refs = [...new Set(promptText.match(/\bc\d+\b/g) ?? [])];
       emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
@@ -1347,7 +1530,28 @@ async function runSdkStreamUntilEof() {
       continue;
     }
 
-    if (scenario === 'review-json') {
+    if (scenario === 'incident-workflow' && promptText.includes('Implement the requested work in this new worktree')) {
+      const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
+      const branch = git('branch', '--show-current');
+      if (!branch || branch === 'main') throw new Error('Incident fix requires a feature worktree');
+      fs.appendFileSync('README.md', '\nHandle the expired checkout before charging the customer.\n');
+      git('add', 'README.md');
+      git('commit', '-m', 'Fix expired checkout');
+      emitSdk(createAssistantMessage([{ type: 'text', text: JSON.stringify({
+        ready: true, branch, title: 'Fix expired checkout', body: 'Reject an expired checkout before charging.',
+      }) }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if (scenario === 'incident-workflow' && !promptText.includes('Challenge this incident investigation')) {
+      emitSdk(createAssistantMessage([{ type: 'text', text:
+        'An expired checkout reaches the payment handler. Reproduce with an expired cart and check that no charge is made.' }]));
+      emitSdk(createResultSuccess());
+      continue;
+    }
+
+    if ((scenario === 'review-json' && sessionActionIndex < 0) || scenario === 'incident-workflow') {
       if (promptText.includes('Question for the guest conversation:')) {
         emitSdk(createAssistantMessage([{ type: 'text', text: fakeClaudeEchoResponseText(promptText) }]));
         emitSdk(createResultSuccess());
@@ -1396,6 +1600,7 @@ async function runSdkStreamUntilEof() {
           type: 'text',
           text: JSON.stringify({
             summary: `FAKE_PLAN_SUMMARY_${turn}`,
+            ...workLoopPlanTasks(submittedPrompt, 'planning Run'),
             sections: [{ title: 'Phase 1', items: ['Do the thing', 'Verify'] }],
             risks: ['Fake risk'],
             milestones: [{ title: 'M1', details: 'Fake milestone' }],
@@ -1414,34 +1619,47 @@ async function runSdkStreamUntilEof() {
     if (sessionActionIndex >= 0) {
       // The fixture command is one JSON line. Native dispatch can append live-work context.
       const commandLine = promptText.slice(sessionActionIndex + sessionActionMarker.length).split('\n', 1)[0];
-      const request = JSON.parse(commandLine);
-      const toolUseId = randomUUID();
-      const proposal = createAssistantMessage([{ type: 'tool_use', id: toolUseId,
-        name: 'mcp__happier__action_execute', input: { actionId: request.actionId, input: request.input } }]);
-      proposal.message.stop_reason = 'tool_use';
-      // Native model readback comes from the causing assistant packet. A tool
-      // cannot precede that packet, as it did in this fixture's first MCP turn.
-      emitSdk(proposal);
-      const { executeSessionMcpAction } = await importSessionMcpSource('cli/commands/toolsSessionMcp.ts');
-      const result = await executeSessionMcpAction(request.actionId, request.input, { actionRequestId: request.actionRequestId });
-      safeAppendJsonl(logPath, { type: 'session_mcp_action_result', invocationId,
-        requestId: request.requestId, result, pid: process.pid, ts: Date.now() });
-      emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolUseId,
-        content: JSON.stringify(result), is_error: !result.ok }]));
+      await executeRecordedSessionAction(JSON.parse(commandLine));
       emitSdk(createAssistantMessage([{ type: 'text', text: `FAKE_CLAUDE_OK_${turn}` }]));
       emitSdk(createResultSuccess());
       continue;
     }
 
-    if (scenario === 'delegate-json' || reportDelegateEvidence) {
+    if (scenario === 'delegate-json' || reportDelegateEvidence || offerPage || offerPictures) {
+      const offer = offerPage || offerPictures;
+      let publishedFile;
+      if (reportDelegateEvidence && submittedPrompt.includes('AAW_RUN_FILE_SESSION=')) {
+        const sourcePath = 'return.md';
+        const published = await executeRecordedSessionAction({
+          requestId: 'work-loop-delegate-file', actionId: 'artifact.publish_from_file',
+          input: { path: sourcePath },
+        }, { native: true });
+        if (!published.ok) throw new Error(`Delegate file publication failed: ${published.errorCode}`);
+        const { artifactId, revision } = published.result;
+        publishedFile = { kind: 'artifact', artifactId, bodyVersion: revision.bodyVersion, sourcePath };
+      }
+      const winterPicturesPath = winterWorker === 'pictures' && submittedPrompt.includes('Return winter-pictures.md.')
+        ? 'winter-pictures.md'
+        : undefined;
+      if (winterPicturesPath) fs.writeFileSync(winterPicturesPath, 'Winter pictures\nCafé window and wool coat\n');
       const assistant = createAssistantMessage([
         {
           type: 'text',
           text: JSON.stringify({
-            summary: `FAKE_DELEGATE_SUMMARY_${turn}`,
-            deliverables: [{ id: `d_${turn}_1`, title: 'Fake deliverable', details: 'Fake details' }],
+            summary: offer ? `${offer[1].toUpperCase()}_${offerPage ? 'SALE_PAGE' : 'PICTURES'}_REPORT` : `FAKE_DELEGATE_SUMMARY_${turn}`,
+            deliverables: winterPicturesPath
+              ? [{ id: 'winter-pictures', title: 'Winter offer pictures' }]
+              : [{ id: `d_${turn}_1`, title: 'Fake deliverable', details: 'Fake details' }],
+            ...(winterPicturesPath
+              ? { evidence: [{ kind: 'workspace_file', path: winterPicturesPath, title: 'Winter offer pictures' }] }
+              : offerPage && !winterWorker ? { evidence: [{ kind: 'workspace_file', path: 'offer-evidence.md' }] } : {}),
             ...(reportDelegateEvidence ? {
-              evidence: [{ kind: 'check_outcome', name: 'worker verification', outcome: 'passed' }],
+              evidence: [
+                { kind: 'check_outcome', name: 'worker verification', outcome: 'passed' },
+                ...(submittedPrompt.includes('Return return.md.') && submittedPrompt.includes('workspace_file')
+                  ? [{ kind: 'workspace_file', path: 'return.md' }] : []),
+                ...(publishedFile ? [publishedFile] : []),
+              ],
             } : {}),
           }),
         },
@@ -1818,7 +2036,12 @@ async function runSdkStreamUntilEof() {
     }
 
     const reply = `FAKE_CLAUDE_OK_${turn}`;
-    const replyText = continuityScenario ? `${reply} ${fakeClaudeEchoResponseText(promptText)}` : reply;
+    let replyText = continuityScenario ? `${reply} ${fakeClaudeEchoResponseText(promptText)}` : reply;
+    if (scenario === 'terminal-resume') {
+      // The fixture uses single-line prompts. Happier can prepend context before the message.
+      const input = submittedPrompt.trimEnd().split('\n').at(-1);
+      if (input) replyText = `${reply} ${fakeClaudeEchoResponseText(input)}`;
+    }
     const assistant = createAssistantMessage([{ type: 'text', text: replyText }]);
 
     emitSdk(assistant);

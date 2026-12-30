@@ -2,9 +2,6 @@ import * as React from 'react';
 import { resolveHomeCloudBundledAgentId } from '@happier-dev/agents/runtime/identity/routing';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Item } from '@/components/ui/lists/Item';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { t } from '@/text';
 import { useConnectedAccountTestConnection } from './useConnectedAccountTestConnection';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
@@ -24,6 +21,7 @@ import { QualifiedAccountProviderUsage } from './QualifiedAccountProviderUsage';
 import { ConnectedAccountUsageReadsRows } from '../consent/ConnectedAccountUsageReadsRows';
 import { projectConnectedAccountSubscriptionFacts, resolveConnectedAccountAccessMode } from '../model/resolveConnectedAccountAccessMode';
 import { useHomeCloudConsent } from './useHomeCloudConsent';
+import { HomeCloudConsentControl } from './HomeCloudConsentControl';
 
 /**
  * The live account detail (lab `csvc` D1/D2): the presentational view with its identity through the one
@@ -96,31 +94,17 @@ export const QualifiedAccountDetail = React.memo(function QualifiedAccountDetail
                     />
                     <ConnectedAccountUsageReadsRows account={props.account} serverId={props.serverId} />
                     {cloudEligible && cloud.execution.binding && ((cloud.mode.status === 'ready' && !cloud.encrypted) || cloudGranted || cloud.allowAgain || cloudReadFailed) ? (
-                        <ItemGroup>
-                            <Item
-                                testID="qualified-account-detail:home-cloud-consent"
-                                title={t('connectedServicesSettings.homeCloudConsentTitle')}
-                                subtitle={cloudReadFailed || cloud.snapshot?.ambiguous ? t('common.unavailable')
+                        <HomeCloudConsentControl cloud={cloud} testID="qualified-account-detail:home-cloud-consent"
+                            approvalTestID="connected-account-cloud-approval-pending"
+                            subtitle={cloud.snapshot?.broker ? cloudGranted
+                                        ? t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })
+                                        : t('connectedServicesSettings.homeCloudConsentBrokerDisclosure', { home: cloud.home, vendor: props.serviceLabel })
                                     : cloudGranted ? cloud.encrypted
                                         ? t('connectedServicesSettings.homeCloudConsentEncryptedGranted', { home: cloud.home, vendor: props.serviceLabel })
                                         : t('connectedServicesSettings.homeCloudConsentGranted', { home: cloud.home })
                                         : cloud.allowAgain ? t('connectedServicesSettings.homeCloudConsentAllowAgain', { home: cloud.home })
                                         : t('connectedServicesSettings.homeCloudConsentDisclosure', { home: cloud.home })}
-                                mode="info"
-                                showChevron={false}
-                                rightElement={cloudReadFailed ? (
-                                    <RoundButton size="small" display="secondary" title={t('common.retry')}
-                                        onPress={cloud.mode.status === 'unavailable' ? cloud.mode.retry : cloud.retry} />
-                                ) : cloud.canGrant || cloud.canWithdraw ? (
-                                    <RoundButton testID={`qualified-account-detail:home-cloud-consent:${cloudGranted ? 'withdraw' : 'allow'}`}
-                                        size="small" display="secondary" loading={cloud.pending} disabled={cloud.pending}
-                                        title={t(cloudGranted ? 'connectedServicesSettings.homeCloudConsentWithdraw' : 'connectedServicesSettings.homeCloudConsentAllow')}
-                                        onPress={() => { void cloud.change(cloudGranted ? 'withdraw' : 'grant'); }} />
-                                ) : undefined}
-                                rightElementOutsidePressable
-                            />
-                            <ConnectedAccountActionApprovalNotice execution={cloud.execution} testID="connected-account-cloud-approval-pending" />
-                        </ItemGroup>
+                        />
                     ) : null}
                     {!signedOut && props.providerUsageProfile && props.serverId ? (
                         <QualifiedAccountProviderUsage profile={props.providerUsageProfile} machineId={props.machineId ?? null}

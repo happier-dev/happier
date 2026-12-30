@@ -79,7 +79,7 @@ import { useDaemonMergedProjectionInputs } from '@/agents/backendCatalog/useDaem
 import { PROVIDER_DECLARATION_CONTEXT_SECTIONS } from '@/providers/catalog/accountProviderDeclarations';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useFavoriteModelPresentations } from '@/sync/domains/state/favoriteModelPresentationUiState';
-import { useConnectedAccountModelSourceTitle } from '@/components/sessions/modelPicker/useGatewaySlotTitle';
+import { connectedAccountModelTargetKey, useConnectedAccountModelSourceTitle } from '@/components/sessions/modelPicker/useGatewaySlotTitle';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
 const EMPTY_PROVIDER_GROUPS: readonly SessionModelProjectionGroup[] = [];
@@ -313,7 +313,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         favoriteSelections: providerFavoriteRefs,
         favoriteConnectedAccountModels: connectedFavoriteModels,
     });
-    const providerGroups = providersFeatureEnabled ? providerProjection.data?.groups ?? EMPTY_PROVIDER_GROUPS : EMPTY_PROVIDER_GROUPS;
+    const providerGroups = providersFeatureEnabled ? providerProjection.shownData?.groups ?? EMPTY_PROVIDER_GROUPS : EMPTY_PROVIDER_GROUPS;
     const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
         providerGroups, props.capabilityServerId, favoriteTargets,
     );
@@ -963,7 +963,8 @@ function FavoriteModelsPresentation(props: NewSessionFavoriteModelsDetailProps &
                             ))}
                             {projectionFailures.map(({ snapshot, failure }) => (
                                 <ProviderErrorItems
-                                    key={`${snapshot.entry.backendTargetKey}:${failure.connectionId}`}
+                                    key={`${snapshot.entry.backendTargetKey}:${failure.error.connectedAccountTarget
+                                        ? connectedAccountModelTargetKey(failure.error.connectedAccountTarget) : failure.connectionId}`}
                                     error={failure.error}
                                     retry={snapshot.retryProjection}
                                 />

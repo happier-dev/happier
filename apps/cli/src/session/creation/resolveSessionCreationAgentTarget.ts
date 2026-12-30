@@ -2,6 +2,7 @@ import { createPluginEnablementUnavailableError, describeUnavailableAgentPlugin 
 import type { ActionExecutorContext, AgentExecutionTargetV1, AgentToolsDelivery, BackendTargetRefV2, SessionExecutionTargetV1 } from '@happier-dev/protocol';
 import { AgentExecutionTargetV1Schema, listAgentExecutionTargetsV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
+import type { AgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { readAgentConnectedAccountServiceKeysV1 } from '@happier-dev/protocol/teams/credentials/teamCredentialModelCatalogV1';
 
@@ -39,6 +40,7 @@ export function resolveSessionCreationAgentTarget(
 ): Readonly<{
   agentId: string;
   nativeSandboxAvailable: boolean;
+  sessionModeDescriptor?: AgentSessionModeDescriptor;
   backendTarget: BackendTargetRefV2;
 }> | null {
   const selectedTarget = AgentExecutionTargetV1Schema.safeParse(agentTarget);
@@ -59,8 +61,10 @@ export function resolveSessionCreationAgentTarget(
     return null;
   }
 
+  const sessionModeDescriptor = agentContribution.richDefinition?.definition.sessionModeDescriptor;
   return {
     agentId: agentContribution.id,
+    ...(sessionModeDescriptor ? { sessionModeDescriptor } : {}),
     nativeSandboxAvailable: readAgentNativeSandboxCapabilities(agentContribution.richDefinition?.definition)?.off === true,
     backendTarget: projectResolvedAgentBackendTarget(selectedTarget.data, agentContribution.id),
   };
@@ -115,7 +119,9 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
   const declaration = agentId ? projection.agentsById[agentId] : undefined;
   if (!declaration) return null;
   const projectedConnectedAccounts = declaration.connectedAccounts ?? [];
-  return { agentId: declaration.id, backendTarget: projectResolvedAgentBackendTarget(agentTarget, declaration.id),
+  return { agentId: declaration.id,
+    ...(declaration.sessionModeDescriptor ? { sessionModeDescriptor: declaration.sessionModeDescriptor } : {}),
+    backendTarget: projectResolvedAgentBackendTarget(agentTarget, declaration.id),
     nativeSandboxAvailable: declaration.capabilities?.nativeSandbox?.off === true,
     toolDelivery: declaration.capabilities?.tools?.delivery ?? 'unsupported',
     connectedAccountServiceIds: readAgentConnectedAccountServiceKeysV1(projectedConnectedAccounts), projectedConnectedAccounts };

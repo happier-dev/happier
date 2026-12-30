@@ -129,7 +129,7 @@ describe('PersonalHomeSetupSurface', () => {
         expect(text).not.toContain(tLoose('common.loading'));
     });
 
-    it('exposes retry/details for failure without a competing progress checklist', async () => {
+    it('exposes retry/details for failure', async () => {
         const failed: PersonalHomeBootstrapSnapshot = {
             ...snapshot,
             phase: 'blocked',
@@ -141,6 +141,34 @@ describe('PersonalHomeSetupSurface', () => {
         );
         expect(screen.findByTestId('personal-home-bootstrap-retry')).not.toBeNull();
         expect(screen.findByTestId('personal-home-bootstrap-details')).not.toBeNull();
+    });
+
+    it('lists every step with where it stands, keeps the finished ones and marks the one setup failed at', async () => {
+        const progressMilestones = { runtimeHealthy: true, identityVerified: true, authenticated: false, signupClosed: false };
+        const title = (key: string) => tLoose(`personalHome.bootstrap.steps.${key}`) as string;
+        const row = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => (
+            screen.findByTestId(`personal-home-bootstrap-steps-row-${id}`)
+        );
+        const statusOf = (screen: Awaited<ReturnType<typeof renderScreen>>, id: string) => (
+            row(screen, id)!.findAll((node) => [tLoose('common.done'), tLoose('common.running'), tLoose('common.error')]
+                .includes(node.props.children)).at(-1)?.props.children ?? null
+        );
+        const screen = await renderScreen(<PersonalHomeSetupSurface snapshot={{ ...snapshot, progressMilestones }} />);
+        for (const key of ['runtimeHealthy', 'identityVerified', 'authenticated', 'signupClosed', 'daemonReady']) {
+            expect(screen.getTextContent()).toContain(title(key));
+        }
+        expect(statusOf(screen, 'identity-verified')).toBe(tLoose('common.done'));
+        expect(statusOf(screen, 'authenticated')).toBe(tLoose('common.running'));
+        expect(statusOf(screen, 'signup-closed')).toBeNull();
+
+        await screen.update(<PersonalHomeSetupSurface
+            snapshot={{ ...snapshot, progressMilestones, phase: 'blocked', action: 'retry', detail: { code: 'auth', message: 'no token', retryable: true } }}
+            onRetry={() => {}}
+        />);
+        expect(statusOf(screen, 'runtime-healthy')).toBe(tLoose('common.done'));
+        expect(statusOf(screen, 'authenticated')).toBe(tLoose('common.error'));
+        expect(screen.findAllHostsByTestId('personal-home-bootstrap-retry')).toHaveLength(1);
+        expect(screen.findAllHostsByTestId('personal-home-bootstrap-details')).toHaveLength(1);
     });
 
     // U10: a failure Retry cannot fix (offline runtime install, unhealthy runtime) must not trap the
@@ -248,6 +276,7 @@ describe('PersonalHomeSetupSurface', () => {
         expect(screen.findByTestId('personal-home-bootstrap-title')?.props.children).not.toBe(tLoose('personalHome.bootstrap.title'));
         expect(screen.findByTestId('personal-home-bootstrap-failure')).toBeNull();
         expect(screen.findByTestId('personal-home-bootstrap-progress')).toBeNull();
+        expect(screen.findByTestId('personal-home-bootstrap-steps')).toBeNull();
         expect(screen.root.findAllByType(CapacityRing)).toHaveLength(0);
         expect(screen.findByTestId('personal-home-bootstrap-details')).toBeNull();
         expect(screen.getTextContent()).not.toContain('existing_runtime');

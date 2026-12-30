@@ -57,6 +57,8 @@ describe('canCancelPersonalHomeOperationProgress', () => {
         };
 
         expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'remote.cli.install', relocation)).toBe(true);
+        expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'ssh.payload.transfer', relocation)).toBe(true);
+        expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'relay.runtime.install', relocation)).toBe(true);
         expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'personal_home.preflight', relocation)).toBe(true);
         expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'personal_home.staging_destination', relocation)).toBe(true);
         expect(canCancelPersonalHomeOperationProgress('remote.ssh.manageHost.v1', 'personal_home.quarantining_source', relocation)).toBe(true);

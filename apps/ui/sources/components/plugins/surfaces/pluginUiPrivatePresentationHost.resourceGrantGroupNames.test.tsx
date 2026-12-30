@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sealPrivateLabelV1, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
@@ -57,14 +58,18 @@ it('opens native Project Group audience names through the admitted Account and w
         page = await createPluginUiTestkit({
             identity: { instanceId: 'project-group-names', mountNonce: 'project-group-mount' },
             authorPlugin: { id: 'happier.design', version: '0.0.0' },
-            surface: context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={host}>
-                {renderProject(context)}
-            </PluginUiHostPresentationScope>,
+            surface: context => {
+                const project = renderProject(context);
+                if (project !== null && !React.isValidElement(project)) throw new Error('Expected a React project surface');
+                return <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={host}>
+                    {project}
+                </PluginUiHostPresentationScope>;
+            },
             surfaceContext: createSurfaceContextFixture({ target, accountScope: lifetime.scope, colorScheme: 'light' }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter(),
             handlers: {
                 // The external mounted Host Action transport supplies the server's already-authorized summary.
-                executeAction: ({ action }) => {
+                executeAction: ({ action }): JsonValue => {
                     const id = typeof action === 'string' ? action : action.localId;
                     calls.push(id);
                     if (id === SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.list) return { folders: [{

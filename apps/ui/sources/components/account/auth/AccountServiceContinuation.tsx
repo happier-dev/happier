@@ -35,6 +35,8 @@ import { usePublishCurrentUiContext } from '@/components/appShell/currentUiConte
 import type { CurrentUiContextAccountHomeContinuationCommand, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import type { AccountHomeContinuationInputV1 } from '@happier-dev/protocol/actions';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
+import { invalidateAllServerReachabilitySupervisors } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 
 type HomeContinuationStep = Omit<Extract<AccountHomeContinuationInputV1, { operation: 'choose' }>, 'commandId'>
     | Omit<Exclude<AccountHomeContinuationInputV1, { operation: 'choose' }>, 'commandId'>;
@@ -138,9 +140,12 @@ export function AccountServiceContinuation(props: Readonly<{
     }, []);
     const paired = material ? async (value: Parameters<typeof supplyAccountServiceHomeMaterial>[2]) => {
         const result = await supplyAccountServiceHomeMaterial(props.input, material, value);
-        setRecoveryView('key');
-        setPairingLink(null);
-        await props.onResult(result);
+        try {
+            await props.onResult(result);
+        } finally {
+            setPairingLink(null);
+            setRecoveryView('key');
+        }
     } : undefined;
 
     const expired = failure?.code.source === 'home' && failure.code.code === 'expired';
@@ -267,6 +272,13 @@ export function AccountServiceContinuation(props: Readonly<{
         failure?.recovery, canOpenEnrolledHome, homeName, serviceDisplayName]);
     usePublishCurrentUiContext(enrichment);
     const requestStep = (step: HomeContinuationStep) => run('account-home-bootstrap', () => performStep(step));
+    // The Home's last known state is only renewed at its next scheduled try, up to a minute later, and an attempt is
+    // refused on it: each press asks the Home again. An attempt that is still running goes on with that answer, so
+    // presses never add a second one; the card stays pressable and says it is trying.
+    const pressRetry = () => {
+        fireAndForget(invalidateAllServerReachabilitySupervisors(), { tag: 'AccountServiceContinuation.retry.reachability' });
+        fireAndForget(requestStep({ operation: 'retry' }), { tag: 'AccountServiceContinuation.retry' });
+    };
     const refresh: SurfaceStateAction = { label: t('common.refresh'), onPress: () => requestStep({ operation: 'refresh' }) };
     const backAction: SurfaceStateAction = { label: t('common.back'), onPress: back };
 
@@ -294,6 +306,8 @@ export function AccountServiceContinuation(props: Readonly<{
     } else if (material) {
         content = <View>
             <SecretKeyEntryForm description={t('welcome.accountKeyDescription', { service: homeName })}
+                initialError={material.reason === 'invalid_material'
+                    ? describeAccountPostAuthResultReason(material, { signInToHome: false, homeName }) : undefined}
                 submitTitle={t('welcome.accountKeySubmit')} onBack={() => { void back(); }}
                 secondaryAction={{ label: scanOrPaste.label, onPress: () => { void scanOrPaste.onPress(); } }}
                 onSubmit={async ({ secret, locator }) => {
@@ -351,7 +365,7 @@ export function AccountServiceContinuation(props: Readonly<{
                 if (result) await props.onResult(result);
             }) }, backAction]
             : restartable ? [{ label: t('settingsAccount.accountServiceOAuth.actions.startAgain'), onPress: refresh.onPress }]
-            : canRetry ? [{ label: t('common.retry'), onPress: () => requestStep({ operation: 'retry' }) }]
+            : canRetry ? [{ label: t('common.retry'), onPress: pressRetry }]
             : failure?.recovery === 'reauthenticate_account' && props.onReauthenticate
                 ? [{ label: t('common.continue'), onPress: () => run('reauthenticate', () => props.onReauthenticate!(props.input)) }]
             : failure?.recovery === 'relink_home' ? [{ label: t('settingsAccount.accountServiceLinkThisHome'), onPress: () => requestStep({ operation: 'relink' }) }]
@@ -379,6 +393,7 @@ export function AccountServiceContinuation(props: Readonly<{
             {...(props.result.kind === 'approval_required'
                 ? { detail: `${homeName} · ${formatEnrollmentExpiry(props.result.expiresAtMs)}` }
                 : {})}
+            {...(canRetry && busy ? { live: { text: t('status.tryingAgain'), busy: true } } : {})}
             accessibilitySemantics={failure ? 'alert' : 'status'}
             action={action}
             {...(secondaryAction ? { secondaryAction } : {})} />

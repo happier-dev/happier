@@ -141,12 +141,14 @@ execution Action. Use the [host Action reference](/plugins/api/host-actions)
 for exact input, approval and surface contracts. A run wait timing out means
 observation ended, not that the run failed or stopped.
 
-In matching 0.3 development components, recover a failed resumable bounded run
+In matching 0.3 development components, recover a resumable bounded Run
 with `session.message.send`: select its exact Run recipient, supply a fresh
 `localId` and message, and set
 `requestedAction: { v: 2, kind: 'recover_execution_run' }`. Ordinary input does
 not resume failed work. Recovery keeps the retained native conversation; a
-missing checkpoint is refused. An older daemon returns
+missing checkpoint is refused. Accepted recovery input can wake an idle
+Session. An explicit Session Stop holds the wake, and archived Sessions reject
+recovery input. An older daemon returns
 `session_input_target_update_required` for this operation. Waiting observes
 the new input's completed turn, rather than treating recovery admission as
 completion.

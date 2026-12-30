@@ -1,5 +1,7 @@
 import { isAbsolute, join, relative, sep } from 'node:path';
 
+import { ScmCommitOidSchema } from '@happier-dev/plugin-sdk/scm';
+
 import {
     createScmWorkspaceIntegrationWorkspaceTransferEntry,
     createScmWorkspaceIntegrationWorkspaceTransferResult,
@@ -72,12 +74,12 @@ async function readPortableBundleHeadRevision(input: Readonly<{
     const advertisedHeads = output
         .trim()
         .split(/\r?\n/u)
-        .map((line) => /^([0-9a-f]{40})\s+HEAD$/iu.exec(line.trim()))
-        .filter((match): match is RegExpExecArray => match !== null);
+        .map((line) => /^(\S+)\s+HEAD$/u.exec(line.trim())?.[1]?.toLowerCase())
+        .filter((oid): oid is string => ScmCommitOidSchema.safeParse(oid).success);
     if (advertisedHeads.length !== 1) {
         throw selectionUnavailable('Portable Git bundle does not advertise exactly one usable HEAD revision');
     }
-    return advertisedHeads[0]![1]!.toLowerCase();
+    return advertisedHeads[0]!;
 }
 
 export async function preparePortableGitWorkspaceTransfer(
@@ -189,8 +191,9 @@ export async function materializePortableGitWorkspaceBundle(input: Readonly<{
     }
 
     const bundlePath = join(input.targetPath, metadata.portableBundle.relativePath);
+    const objectFormat = headRevision.length === 64 ? 'sha256' : 'sha1';
     try {
-        await runGitOrThrow(input.targetPath, ['init', '--quiet']);
+        await runGitOrThrow(input.targetPath, ['init', '--quiet', `--object-format=${objectFormat}`]);
         await runGitOrThrow(input.targetPath, [
             'fetch',
             '--no-tags',

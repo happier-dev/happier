@@ -1,15 +1,28 @@
+import { PLAN_WRITE_REFUSED_REASON_V1, READ_ONLY_WRITE_REFUSED_REASON_V1 } from '@happier-dev/protocol/sessions/permissions/v1';
 import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { ToolCall } from "@happier-dev/session-core/messages";
 import type { Metadata } from '@happier-dev/session-core/state';
 
 import { formatToolPermissionDecisionLabel } from '@/components/approvals/approvalStatusLabel';
+import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { t } from '@/text';
 import type { TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+
+export function resolveToolWriteRefusalMessage(reason: string | null | undefined, compact = false): string | null {
+    switch (reason) {
+        case PLAN_WRITE_REFUSED_REASON_V1:
+            return compact ? t('errors.planWriteRefused') : t('errors.planWriteRefusedDetails');
+        case READ_ONLY_WRITE_REFUSED_REASON_V1:
+            return compact ? t('errors.readOnlyWriteRefused') : t('errors.readOnlyWriteRefusedDetails');
+    }
+    return null;
+}
 
 export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     tool: ToolCall;
     metadata: Metadata | null;
+    compact?: boolean;
     permissionDisabledReason?: TranscriptPermissionDisabledReason;
     /**
      * The Agent that produced this row, when the transcript has divider
@@ -21,9 +34,13 @@ export function resolveToolPermissionTerminalErrorMessage(params: Readonly<{
     historicalAgentId?: string | null;
 }>): string | null {
     const permission = params.tool.permission;
+    const planAnswer = permission?.status === 'denied' ? readOfferedPlanAnswer(params.tool) : null;
+    if (planAnswer) return planAnswer.label;
     const decision = formatToolPermissionDecisionLabel(permission);
     if (decision) return decision;
     if (permission?.status !== 'denied') return null;
+    const writeRefusalMessage = resolveToolWriteRefusalMessage(permission.reason, params.compact);
+    if (writeRefusalMessage) return writeRefusalMessage;
     const canBlameReadOnlyMode = (() => {
         if (params.metadata?.permissionMode !== 'read-only') return false;
         const agentId = params.historicalAgentId ?? resolveAgentIdFromSessionMetadata(params.metadata);

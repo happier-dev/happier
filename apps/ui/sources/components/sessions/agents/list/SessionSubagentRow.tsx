@@ -1,12 +1,21 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { HappierWorkRowShell } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_WORK_PANE_METRICS, HappierWorkRowShell } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useSessionSubagentMenu } from '@/components/sessions/agents/actions/useSessionSubagentMenu';
 import { SessionAgentActivitySummary } from '@/components/sessions/agents/presentation/SessionAgentActivitySummary';
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
+import { presentExecutionRunCompletionNotice } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { canChooseWorkItem } from '@/components/sessions/work/workBoardEntries';
+import { WorkRowChoice } from '@/components/sessions/work/WorkRowChoice';
+import { WorkRowEnd } from '@/components/sessions/work/WorkRowEnd';
+import { WorkRowPieces } from '@/components/sessions/work/WorkRowPieces';
+import { describeWorkStopState, useWorkStopView, WorkStopLine } from '@/components/sessions/work/WorkStopLine';
+import { readSelectedWorkStopTarget } from '@/components/sessions/work/selectedWorkStop';
+import type { WorkItem } from '@/components/sessions/work/workProjection';
+import { useWorkStops } from '@/components/sessions/work/workStops';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
@@ -25,8 +34,8 @@ import { Typography } from '@/constants/Typography';
 const stylesheet = StyleSheet.create((theme) => ({
     activity: {
         marginTop: 3,
-        // Aligned under the title: past the 30px mark and its 10px gap.
-        marginLeft: theme.space.s40,
+        // Aligned under the title.
+        marginLeft: HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx - HAPPIER_WORK_PANE_METRICS.rowInsetPx,
         color: theme.colors.text.tertiary,
         ...Typography.variant('meta'),
     },
@@ -51,7 +60,8 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     expanded?: boolean;
     selected?: boolean;
     onOpenFull: (() => void) | null;
-    onOpenAdvanced: (() => void) | null;
+    /** The row's place in Work, where it can be stopped and chosen with others. */
+    workItem?: WorkItem;
 }>) => {
     const styles = stylesheet;
     const workTheme = useWorkTheme();
@@ -63,56 +73,78 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         [entry, originLabel, sessionAgentId, subagent],
     );
     const unloaded = entry.detailState === 'unloaded';
-    const onPress = unloaded
+    const open = unloaded
         ? entry.runId === null ? undefined : props.readParentRunPress?.(entry.runId)
         : props.onPress;
+    const { workItem } = props;
+    const { lead, stop } = useWorkStops();
+    const stopTarget = lead && workItem ? readSelectedWorkStopTarget(workItem, lead) : null;
+    const stopView = useWorkStopView(workItem);
     const level = props.level ?? (entry.kind === 'subagent' && entry.runId !== null && entry.parentId !== null ? 1 : 0);
     const testID = `session-subagent-row:${subagent.id}`;
-    const { anchorRef, gestures, menu } = useSessionSubagentMenu({
+    const { anchorRef, gestures, menu, actions } = useSessionSubagentMenu({
         sessionId: props.sessionId,
         serverId: props.serverId,
         subagent,
-        onOpenFull: unloaded ? onPress ?? null : props.onOpenFull,
-        onOpenAdvanced: props.onOpenAdvanced,
+        onOpenFull: unloaded ? open ?? null : props.onOpenFull,
+        onStop: stopTarget ? () => stop([stopTarget]) : undefined,
     });
 
-    const body = (
+    const notice = presentExecutionRunCompletionNotice(subagent.outputLimit);
+    const preview = subagent.outputLimit?.text
+        ?? (notice || presentation.phase === 'live' ? props.activityPreview : null);
+    const body = (checked: boolean) => (
         <>
             <SessionAgentActivitySummary
                 testID={`session-subagent-summary:${subagent.id}`}
                 presentation={presentation}
+                mark={checked ? <View /> : undefined}
                 showTime
+                trailingState={stopView ? describeWorkStopState(stopView) : undefined}
             />
-            {presentation.phase === 'live' && props.activityPreview ? (
+            {preview ? (
                 <Text
                     testID={`session-subagent-activity:${subagent.id}`}
                     numberOfLines={1}
                     style={styles.activity}
                 >
-                    {props.activityPreview}
+                    {preview}
+                </Text>
+            ) : null}
+            {notice ? (
+                <Text testID={`session-subagent-notice:${subagent.id}`} style={styles.activity}>
+                    {notice}
                 </Text>
             ) : null}
         </>
     );
 
     // A summary may outlive its Run's roster entry.
-    if (!onPress) return <Item testID={testID} title={body} density="compact" treeIndentPx={level * 24} />;
+    if (!open) return <Item testID={testID} title={body(false)} density="compact" treeIndentPx={level * 24} />;
 
-    return (<>
+    const row = (choice: Readonly<{ shown: boolean; chosen: boolean; choose: (() => void) | undefined }> | null) => (
         <HappierWorkRowShell
             // The shared pressable publishes its actual RN View through the portable focus boundary.
             controlRef={(instance) => { anchorRef.current = instance as View | null; }}
             testID={testID}
             accessibilityLabel={presentation.accessibilityLabel}
-            selected={unloaded ? undefined : props.selected ?? props.expanded}
+            selected={choice?.chosen ? true : unloaded ? undefined : props.selected ?? props.expanded}
+            trailingAccessory={workItem ? <WorkRowEnd item={workItem} name={presentation.title} onOpen={open}
+                actions={actions.items.filter(action => action.id !== 'stop').map(action => ({ ...action, onSelect: () => actions.select(action.id) }))} /> : undefined}
             expanded={unloaded ? undefined : props.expanded}
             level={level}
-            onPress={onPress}
+            onPress={choice?.choose ?? open}
             {...gestures}
             theme={workTheme}
         >
-            {body}
+            {body(choice?.shown === true)}
         </HappierWorkRowShell>
+    );
+    return (<>
+        {workItem ? <WorkRowChoice itemKey={workItem.key} name={presentation.title} canChoose={canChooseWorkItem(workItem)}
+            inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx + level * 24}>{row}</WorkRowChoice> : row(null)}
+        {workItem ? <WorkRowPieces itemKey={workItem.key} /> : null}
+        {workItem ? <WorkStopLine item={workItem} name={presentation.title} view={stopView} /> : null}
         {menu}
     </>);
 });

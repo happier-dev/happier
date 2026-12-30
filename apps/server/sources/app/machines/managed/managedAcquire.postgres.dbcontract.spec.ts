@@ -25,7 +25,8 @@ import { observeLazyPrismaQuery } from '@/app/changes/accountPublicationContenti
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
 import { admitManagedControl, reportManagedAcquire, reportManagedIntent, submitManagedAcquire, submitManagedIntent } from './managedMutations';
 
-type DaemonAcquireRequest = Exclude<Parameters<typeof admitManagedAcquire>[0], { hostedPreset: true }>;
+type DaemonAcquireRequest = Exclude<Parameters<typeof admitManagedAcquire>[0],
+    { hostedPreset: true } | { homeCreation: { keepReady: true } }>;
 
 async function characterizeUsageContentAdmission(request: DaemonAcquireRequest) {
     const supplied = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;

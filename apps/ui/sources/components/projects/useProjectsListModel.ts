@@ -283,6 +283,14 @@ export function useProjectsListModel() {
         return true;
     }, [activeServer.serverId, projectOrganizations]);
 
+    /** "Already a project · Open" while adding one: picking it adds it to the list like any other folder, then opens it. */
+    const addExistingProject = React.useCallback((existingRef: WorkspaceRefV1) => {
+        const waiting = [...groups.hiddenProjectGroups, ...groups.unlistedProjectGroups].find(group =>
+            group.items.some(item => item.id === existingRef.id && item.serverId === existingRef.serverId));
+        if (waiting) void setProjectHidden(waiting.projectKey, false);
+        void openProject(existingRef.id, { workspaceAddress: workspaceAddressFromRefV2(existingRef) });
+    }, [groups.hiddenProjectGroups, groups.unlistedProjectGroups, openProject, setProjectHidden]);
+
     const addProjectToMachine = React.useCallback(async (machineId: string) => {
         const serverId = String(activeServer.serverId ?? '').trim();
         if (!serverId) return;
@@ -297,16 +305,14 @@ export function useProjectsListModel() {
             selectionMode: 'directory',
             // The picker names the Machine and lets the person browse another; the folder comes back with it.
             allowMachineChange: true,
-            onOpenExistingProject: (existingRef) => {
-                void openProject(existingRef.id, { workspaceAddress: workspaceAddressFromRefV2(existingRef) });
-            },
+            onOpenExistingProject: addExistingProject,
         });
         if (!selected || !lifetime.isCurrent()) return;
         await seedAndOpenProjectDraft({ lifetime, selection: { serverId, machineId: selected.machineId, source: { kind: 'folder', path: selected.path },
             materialization: { kind: 'attach' } }, navigate: navigateToOpen });
-    }, [activeServer.serverId, machinesById, navigateToOpen, openProject]);
+    }, [activeServer.serverId, addExistingProject, machinesById, navigateToOpen]);
 
-    const addProjectFromRemoteWorkspace = useAddProjectFromRemoteWorkspace();
+    const addProjectFromRemoteWorkspace = useAddProjectFromRemoteWorkspace(addExistingProject);
     const addRemote = React.useMemo(() => {
         const serverId = String(activeServer.serverId ?? '').trim();
         return serverId ? { serverId, onAdd: addProjectFromRemoteWorkspace } : null;

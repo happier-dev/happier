@@ -511,6 +511,9 @@ pub struct EndpointConfig {
     /// key store; a browser endpoint always supplies `key_seed`.
     #[cfg(not(target_arch = "wasm32"))]
     pub key_path: Option<PathBuf>,
+    /// Best-effort port for both direct IP transports when first binding.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub preferred_udp_port: Option<u16>,
     /// Native-host supplied installation identity. Mobile platform adapters
     /// keep this seed in Keychain/Keystore-backed storage and inject it only
     /// at the C/JNI boundary; it is never part of the JS API or descriptors.
@@ -549,6 +552,8 @@ impl Default for EndpointConfig {
         Self {
             #[cfg(not(target_arch = "wasm32"))]
             key_path: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            preferred_udp_port: None,
             key_seed: None,
             relay_policy: RelayPolicy::Automatic,
             relay_urls: Vec::new(),
@@ -648,27 +653,48 @@ impl IrohEndpoint {
             RelaySelection::Disabled => iroh::RelayMode::Disabled,
             RelaySelection::Custom(urls) => iroh::RelayMode::custom(urls.iter().cloned()),
         };
-        // `mut` is used by the native fixture/TLS builder branches below.
-        #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
-        let mut builder = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-            .secret_key(secret_key)
-            // Inbound advertisement is owned by the target's inbound role: the
-            // native dispatcher's two ALPNs, or nothing at all in a browser
-            // that has no acceptor to serve them.
-            .alpns(inbound_alpns(TARGET_INBOUND_ALPN_ROLE))
-            .relay_mode(relay_mode)
-            .transport_config(config.caps.transport_config()?);
-        // The browser target has no IP transports to clear: iroh's wasm build
-        // is relay-only by construction, which is exactly what the fixture
-        // flag forces on native.
+        let transport_config = config.caps.transport_config()?;
+        let make_builder = || {
+            iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+                .secret_key(secret_key.clone())
+                // Browser endpoints have no inbound acceptor.
+                .alpns(inbound_alpns(TARGET_INBOUND_ALPN_ROLE))
+                .relay_mode(relay_mode.clone())
+                .transport_config(transport_config.clone())
+        };
+        #[cfg(target_arch = "wasm32")]
+        let bound = make_builder().bind().await;
         #[cfg(not(target_arch = "wasm32"))]
-        if config.disable_ip_transports {
-            builder = builder.clear_ip_transports();
-        }
-        let inner = builder
-            .bind()
-            .await
-            .map_err(|_| IrohError::TransportClosed)?;
+        let bound = if config.disable_ip_transports {
+            make_builder().clear_ip_transports().bind().await
+        } else if let Some(port) = config.preferred_udp_port.filter(|port| *port != 0) {
+            // Match Iroh's default: require IPv4 and use IPv6 when available.
+            let fixed = make_builder()
+                .bind_addr((std::net::Ipv4Addr::UNSPECIFIED, port))
+                .and_then(|builder| {
+                    builder.bind_addr_with_opts(
+                        (std::net::Ipv6Addr::UNSPECIFIED, port),
+                        iroh::endpoint::BindOpts::default().set_is_required(false),
+                    )
+                })
+                .map_err(|_| IrohError::TransportClosed)?;
+            match fixed.bind().await {
+                Ok(endpoint) => Ok(endpoint),
+                Err(_) => {
+                    let fallback = make_builder().bind().await;
+                    if fallback.is_ok() {
+                        let _ = writeln!(
+                            std::io::stderr(),
+                            "Home Iroh could not bind UDP port {port}; using automatically assigned UDP ports. Devices with saved direct addresses may need a refresh."
+                        );
+                    }
+                    fallback
+                }
+            }
+        } else {
+            make_builder().bind().await
+        };
+        let inner = bound.map_err(|_| IrohError::TransportClosed)?;
         #[cfg(not(target_arch = "wasm32"))]
         let dispatcher = Arc::new(DispatcherState::new());
         #[cfg(not(target_arch = "wasm32"))]
@@ -924,7 +950,6 @@ async fn dispatch_handshake(
             // Handshake failure: nothing was admitted.
             return;
         };
-        log_negotiated_key_exchange(&connection);
         slot.counters
             .connections_active
             .fetch_add(1, Ordering::Relaxed);
@@ -948,19 +973,6 @@ async fn dispatch_handshake(
         }
     })
     .await;
-}
-
-/// Reports the authenticated native peer's TLS group on the existing diagnostic stream.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn log_negotiated_key_exchange(connection: &iroh::endpoint::Connection) {
-    let group = connection
-        .handshake_data()
-        .and_then(|data| data.downcast::<noq::crypto::rustls::HandshakeData>().ok())
-        .and_then(|data| data.negotiated_key_exchange_group);
-    match group {
-        Some(group) => eprintln!("[happier-iroh] TLS negotiated key-exchange group: {group:?}"),
-        None => eprintln!("[happier-iroh] TLS negotiated key-exchange group: unknown"),
-    }
 }
 
 /// Awaits an admitted connection's first bidirectional application stream

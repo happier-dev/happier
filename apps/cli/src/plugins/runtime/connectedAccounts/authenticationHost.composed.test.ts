@@ -162,10 +162,12 @@ it.each(['native-import', 'device'] as const)('tests a saved Muse subscription w
             } });
             await ensureCliActionPolicySettings(fixture.credentials, origin);
             const executor = createCliActionExecutorFromCredentials({ credentials: fixture.credentials, serverHttpBaseUrl: origin, pluginActionExecutionOwner: 'current_process' });
+            const readsBeforeTest = fixture.credentialReads;
             const tested = await executor.execute('connectedServices.accounts.testConnection', { account }, { surface: 'cli', actionRequestId: randomUUID() });
             if (!tested.ok) throw new Error(`Connection test refused: ${tested.errorCode}`);
             expect(tested).toMatchObject({ ok: true, result: { status: 'ok' } });
             expect(fixture.machineRequests).toBe(0);
+            expect(fixture.credentialReads - readsBeforeTest).toBe(1);
             expect(fixture.directCredentialWrites).toBe(1);
             const configuration = await executor.execute('connectedServices.configuration.get', { target: { kind: 'account', account } },
                 { surface: 'cli', actionRequestId: randomUUID() });
@@ -263,6 +265,17 @@ it('continues a refused manual Account attempt in a fresh host', async () => {
                 .toMatchObject({ status: 'connected', attemptId: begun.attemptId, account: { service: fixture.service } });
             expect(fixture.promotedResourceCount).toBe(1);
             if (completed.status !== 'connected') throw new Error('Expected connected fixture account');
+            const selectedRef = fixture.promotedResourceRefs[0];
+            if (!selectedRef) throw new Error('Expected the saved resource from the first sign-in');
+            const next = await resumed.authenticationCommand(undefined,
+                { operation: 'beginConnect', service: fixture.service, modeId: 'manual' }, { native });
+            if (next.status !== 'awaitingManual') throw new Error('Expected another manual attempt');
+            const readsBeforeSelection = fixture.materialReads;
+            expect(await resumed.authenticationCommand(undefined, {
+                operation: 'submitManual', attemptId: next.attemptId, fields: {},
+                selectedSecrets: { token: { ref: selectedRef, resourceRevision: 1 } },
+            }, { native })).toMatchObject({ status: 'connected' });
+            expect(fixture.materialReads - readsBeforeSelection).toBe(1);
             for (const machineId of [undefined, 'selected-machine']) {
                 expect(await resumed.controlCommand(machineId, { operation: 'testConnection', account: completed.account }, { native }))
                     .toMatchObject({ status: 'connectionTested', result: { status: 'unsupported',

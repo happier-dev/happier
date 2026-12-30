@@ -2,7 +2,7 @@
 // setup and tests) as one JSON line in HAPPIER_UI_VITEST_DURATIONS_OUTPUT.
 // Small O_APPEND writes keep concurrent shard processes' lines intact.
 import fs from 'node:fs';
-import { vitestDurationKey } from './vitestUnitDurations.mjs';
+import { vitestDurationKey } from '../../../scripts/testing/vitestFileDurations.mjs';
 
 export default class VitestFileDurationReporter {
   onTestModuleEnd(testModule) {

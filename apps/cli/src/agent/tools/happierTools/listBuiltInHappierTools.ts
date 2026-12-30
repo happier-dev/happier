@@ -13,7 +13,7 @@ import { getActionRequiredServerFeatureId } from '@happier-dev/protocol/actions/
 import { SESSION_RUN_PROMPT_READ_ACTION_IDS_V1, SessionRunPromptReadActionIdV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { ActionId, ActionsSettingsV1, FeatureId, SessionRunPromptReadActionIdV1 } from '@happier-dev/protocol';
 import type { HappierBuiltInToolDefinition } from './types';
-import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { describeActionForVoiceTool, getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 export type BuiltInHappierToolsSurface = import('./actionToolCatalog').HappierBuiltInToolSurface;
 
@@ -79,8 +79,9 @@ export function listBuiltInHappierTools(params?: HappierToolAdmissionParams) {
   if (params?.surface !== 'voice') return admitted;
   return admitted.map(tool => {
     if (!tool.actionId || tool.toolId) return tool;
-    const inputSchema = getActionSpec(tool.actionId as ActionId).surfaceBindings?.voice?.inputSchema;
-    return inputSchema ? { ...tool, inputSchema } : tool;
+    const spec = getActionSpec(tool.actionId as ActionId);
+    const inputSchema = spec.surfaceBindings?.voice?.inputSchema;
+    return inputSchema ? { ...tool, inputSchema, description: describeActionForVoiceTool(spec) } : tool;
   });
 }
 

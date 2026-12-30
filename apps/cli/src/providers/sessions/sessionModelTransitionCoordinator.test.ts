@@ -6,6 +6,12 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { registerPermissionModeMessageQueueBinding } from '@/agent/runtime/permissions/bindModeQueue';
+import { combinePermissionModeQueuedPrompts, type PermissionModeQueuedPrompt, type PermissionModeQueuedPromptMode } from '@/agent/runtime/permissions/queuedPrompt';
+import type { UserMessage } from '@/api/types';
+import { buildTrustedHostSessionInputAdmissionV1, SessionInputAdmissionReceiptV1Schema, settleSessionInputRequestV1, withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
+import { createConnectedServiceSwitchDeferralQueue } from '@/daemon/connectedServices/sessionAuthSwitch/connectedServiceSwitchDeferralQueue';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { createAgentRuntimeDaemonServiceAuthorityFixture } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthority.testkit';
 import { publishAgentRuntimeDaemonServiceAuthority } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
@@ -297,6 +303,9 @@ function deferred<T>() {
 
 function createHarness(params?: Readonly<{
   publishIntent?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['publishIntent'];
+  requestProviderRefresh?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['requestProviderRefresh'];
+  fencePromptAdmission?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['fencePromptAdmission'];
+  clearPromptAdmission?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['clearPromptAdmission'];
   ownerScope?: typeof modelMutationScope;
   authorize?: Parameters<typeof createSessionModelTransitionCoordinator>[0]['authorize'];
   initial?: ProviderBoundModelRef;
@@ -367,12 +376,13 @@ function createHarness(params?: Readonly<{
     checkCurrentPublisherAuthority:
       params?.checkCurrentPublisherAuthority ?? (async () => true),
     authorize,
+    requestProviderRefresh: params?.requestProviderRefresh,
     publishIntent,
     applyRuntime,
     publishActive,
     revokeActiveSelectionProof,
-    fencePromptAdmission: fence,
-    clearPromptAdmission: unfence,
+    fencePromptAdmission: params?.fencePromptAdmission ?? fence,
+    clearPromptAdmission: params?.clearPromptAdmission ?? unfence,
     transferPromptAdmission,
     ...(params?.readRuntimeModelId || params?.authoritativeRuntimeReadback
       ? {
@@ -926,8 +936,17 @@ describe('createSessionModelTransitionCoordinator', () => {
         service: { pluginId: 'account.test', localId: 'subscription' }, groupId: 'alpha',
       },
     };
-    const initialTarget = { ...authorized(selection), connectedAccountSelection: ref, connectedAccountBinding };
-    const harness = createHarness({ initialTarget });
+    const initialTarget = {
+      ...authorized(selection),
+      connectedAccountSelection: ref,
+      connectedAccountBinding,
+      runtimeBindingBasis: managedRuntimeBindingBasis(ProviderConnectionIdSchema.parse('pc_gateway'), [purpose.purpose]),
+    };
+    const harness = createHarness({
+      initialTarget,
+      requestProviderRefresh: async ({ connectedAccountBinding: requested }) =>
+        requested?.target.kind === 'group' && requested.target.groupId === 'alpha' ? 'accepted' : 'unchanged',
+    });
     try {
       const currentChoice = { source: 'command' as const, connectedAccountBinding };
       await expect(harness.coordinator.submit(ref, currentChoice)).resolves.toMatchObject({ ok: true, status: 'already_active' });
@@ -1497,6 +1516,102 @@ describe('createSessionModelTransitionCoordinator', () => {
       expect(dispatch).toHaveBeenCalledOnce();
       expect(harness.publishIntent).not.toHaveBeenCalled();
     } finally { await harness.coordinator.dispose(); }
+  });
+
+  it.each([['another shared account', 'resource-2', 'model'], ['another model of the same account', 'resource-1', 'other-model']] as const)(
+    'sends a message that names no model on %s chosen while the Direct Team model runs', async (_name, resourceId, modelId) => {
+    const selection = native('model');
+    let appliedTeam: TeamCredentialProviderModelSelectionV1 = { kind: 'team_credential_provider_model', resourceId: 'resource-1',
+      teamId: 'team-1', expectedResourceRevision: 0, deliveryMode: 'direct', ...{ agentTargetKey: selection.agentTargetKey, modelId: selection.modelId } };
+    const chosen = { source: 'team_resource' as const, resourceId, teamId: 'team-1', expectedResourceRevision: 0,
+      deliveryMode: 'direct' as const, agentTargetKey: selection.agentTargetKey, modelId };
+    const initialTarget = { ...authorized(selection), readAppliedTeamCredentialModel: () => appliedTeam };
+    const authorize = createSessionModelTransitionAuthorizer({ sessionId: 'session-1', machineId: 'machine-1',
+      agentId: 'claude', agentTargetKey: selection.agentTargetKey, nativeModelApplyPolicy: 'live',
+      readActiveTarget: () => harness.coordinator.readActiveTarget() });
+    const harness = createHarness({ initialTarget, authorize,
+      readModelSelectionIntent: () => SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42, ref: chosen }) });
+    let answeredBy: unknown = null;
+    try {
+      const requested = harness.coordinator.readArmedSelection();
+      if (!requested) throw new Error('Expected the chosen Team model to wait for the next message');
+      const result = await harness.coordinator.submit(requested, { source: 'prompt',
+        restartRuntime: { required: false, run: async () => { appliedTeam = { ...appliedTeam, resourceId, modelId }; } },
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal,
+          dispatch: async () => { answeredBy = harness.coordinator.readActiveTarget().readAppliedTeamCredentialModel?.(); } }); },
+      });
+      expect(result).toMatchObject({ ok: true });
+      expect(answeredBy).toMatchObject({ resourceId, modelId });
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  const sharedOff = { source: 'team_resource' as const, resourceId: 'off', teamId: 'team-1', expectedResourceRevision: 0,
+    deliveryMode: 'direct' as const, agentTargetKey: native('off-model').agentTargetKey, modelId: 'off-model' };
+  const sharedOn = { ...sharedOff, resourceId: 'on', modelId: 'on-model' };
+  const brokered = { deliveryMode: 'brokered' as const };
+  it.each<readonly [string, SessionModelRef, SessionModelRef]>([
+    ['a Direct Team account to another', sharedOff, sharedOn],
+    ['a brokered Team account to another', { ...sharedOff, ...brokered }, { ...sharedOn, ...brokered }],
+    ['a Team account to an own one', sharedOff, provider('pc_on', 'on-model')],
+    ['an own account to a Direct Team one', provider('pc_off', 'off-model'), sharedOn],
+    ['an own account to a brokered Team one', provider('pc_off', 'off-model'), { ...sharedOn, ...brokered }],
+  ])('delivers a refused message once and first after a change from %s', async (_name, refused, chosen) => {
+    const project = (ref: SessionModelRef): ProviderBoundModelRef => ({ agentTargetKey: ref.agentTargetKey, modelId: ref.modelId,
+      providerConnectionId: 'providerConnectionId' in ref ? ref.providerConnectionId : null });
+    let opened = refused;
+    let saved: SessionModelRef = refused;
+    const readTeam = (): TeamCredentialProviderModelSelectionV1 | null => {
+      if (!('source' in opened) || opened.source !== 'team_resource') return null;
+      const { source: _source, ...route } = opened;
+      return { kind: 'team_credential_provider_model', ...route };
+    };
+    const harness = createHarness({
+      initialTarget: { ...authorized(project(refused), 'restart_session'), readAppliedTeamCredentialModel: readTeam },
+      authorize: async next => authorized(next, 'restart_session'),
+      readModelSelectionIntent: () => 'source' in saved ? { v: 2, updatedAt: 42, ref: saved } : { v: 1, updatedAt: 42, ref: saved },
+      publishIntent: async selection => { saved = selection; return { accepted: true, updatedAt: 43 }; },
+    });
+    const { coordinator } = harness;
+    const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(mode => JSON.stringify(mode), { batcher: combinePermissionModeQueuedPrompts });
+    let receive: (message: UserMessage) => boolean | void = () => { throw new Error('The queue is not bound'); };
+    registerPermissionModeMessageQueueBinding({ agentTargetKey: refused.agentTargetKey, queue,
+      session: { sessionId: 'session-1', onUserMessage: handler => { receive = handler; }, updateMetadata: () => undefined },
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
+      inFlightSteer: { readActiveModelSelection: coordinator.readEffectiveModelSelection, readArmedModelSelection: coordinator.readArmedSelection,
+        isTurnInFlight: () => false, supportsInFlightSteer: () => false, steerText: async () => undefined, registerProviderAcceptedEffect: () => undefined } });
+    const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse({ v: 1, issuer: 'authenticatedAccount', actorAccountId: 'owner', sessionRelationship: 'owner' });
+    const authority = settleSessionInputRequestV1({ request: buildTrustedHostSessionInputAdmissionV1('ui').request,
+      currentSessionPermissionCeiling: 'default', inputAdmissionReceipt });
+    const arrive = (localId: string, model: SessionModelRef | null, again: boolean) => receive({ role: 'user', content: { type: 'text', text: localId },
+      localId, inputAdmissionReceipt, ...(again ? { sentAgainAfterRefusal: true } : {}),
+      meta: withSessionInputAuthorityV1(model ? withSessionMessageModelSelectionV1({}, SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 42,
+        ref: 'source' in model ? model : { ...model, source: 'account_provider_connection' } })) : {}, authority) });
+    const delivered: Array<readonly [readonly string[] | undefined, string]> = [];
+    const run = async () => {
+      const next = await queue.waitForMessagesAndGetAsString();
+      const dispatch = async () => {
+        if (opened.modelId === 'off-model') throw new Error('The model source refused the message');
+        delivered.push([next?.message.localIds, opened.modelId]);
+      };
+      const requested = next?.mode.modelSelection ?? coordinator.readArmedSelection();
+      if (!requested) return await dispatch();
+      const result = await coordinator.submit(requested, { source: 'prompt', restartRuntime: { required: false, run: async () => { opened = requested; } },
+        runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch }); } });
+      if (!result.ok) throw new Error(`Refused: ${result.status}`);
+    };
+    try {
+      arrive('first', refused, false);
+      await expect(run()).rejects.toThrow('The model source refused the message');
+      if ('source' in chosen) saved = chosen;
+      else expect(await coordinator.submit(chosen, { source: 'command' })).toMatchObject({ ok: true, status: 'armed' });
+      arrive('first', refused, true);
+      arrive('second', null, false);
+      await run();
+      await run();
+      expect(delivered).toEqual([[['first'], 'on-model'], [['second'], 'on-model']]);
+      expect(queue.size()).toBe(0);
+    } finally { await coordinator.dispose(); }
   });
 
   it.each([false, true])('compares the startup Team metadata echo with its opened source (changed: %s)', async changed => {
@@ -2555,6 +2670,91 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(published).toMatchObject({ reason: result.reason });
   });
 
+  it('inherits the Provider model in consecutive Runs after reopening Pi for the completion message', async () => {
+    const { composeProviderBindingMaterialization } = await import('../spawn/compose');
+    const { createPiSessionModelsSource } = await import('../../../../../packages/plugins/pi/src/agent/runtime/modelsSource');
+    const { PI_PROVIDER_ID, PI_PROVIDER_MODELS_FILE } = await import('../../../../../packages/plugins/pi/src/agent/providerBinding');
+    const agentTargetKey = 'agent:happier.agent.pi/pi';
+    const selection = { ...provider('pc_work', 'provider-model'), agentTargetKey };
+    const initial = authorized({ ...native('native-model'), agentTargetKey });
+    const planned = authorized(selection, 'restart_session');
+    const basis: ProviderRuntimeBindingBasisV1 = {
+      ...planned.runtimeBindingBasis!,
+      agentTargetKey,
+      prepared: { v: 1, materialization: 'configFile' },
+      agentSupport: { ...planned.runtimeBindingBasis!.agentSupport, materialization: 'configFile', applyPolicy: 'restart_session' },
+    };
+    const metadata: SessionProviderBindingMetadataV1 = {
+      ...planned.sessionBindingMetadata!, materialization: 'configFile', runtimeBindingBasis: basis,
+    };
+    let observe!: (modelId: string | null) => void;
+    let running: string | null = initial.selection.modelId;
+    const harness = createHarness({
+      initialTarget: initial,
+      authorize: async next => {
+        if (next.providerConnectionId === null) return initial;
+        return { ...planned, providerBinding: null, sessionBindingMetadata: null, runtimeBindingBasis: null };
+      },
+      readRuntimeModelId: () => running,
+      subscribeRuntimeModelChanges: listener => { observe = listener; return () => {}; },
+    });
+    const materializationBaseDir = await mkdtemp(join(tmpdir(), 'happier-pi-provider-reopen-'));
+    const openProviderRuntime = async () => {
+      running = null;
+      observe(running);
+      const { launchMaterialization } = await composeProviderBindingMaterialization({
+        materializationBaseDir,
+        materialization: { v: 1, kind: 'configFile', env: [], files: [{ relativePath: PI_PROVIDER_MODELS_FILE, utf8: '{}' }] },
+      });
+      const opened = {
+        ...planned, sessionBindingMetadata: metadata, runtimeBindingBasis: basis,
+        providerBinding: projectAgentSessionProviderBindingV1({ metadata, materialization: launchMaterialization }),
+      };
+      await harness.coordinator.admitReplacementTarget(opened);
+      const models = createPiSessionModelsSource({
+        providerConnectionId: selection.providerConnectionId!,
+        providerModelId: selection.modelId,
+        readState: async () => ({ model: { provider: PI_PROVIDER_ID, id: selection.modelId } }),
+        onError: error => { throw error; },
+      });
+      const subscription = models.subscribe(snapshot => {
+        running = snapshot.currentModelId ?? null;
+        observe(running);
+      });
+      try { await models.refresh(); }
+      finally { subscription.dispose(); models.dispose(); }
+      return opened;
+    };
+    const startRun = async () => {
+      await harness.coordinator.reconcileRuntimeModel();
+      return await harness.coordinator.readChildStartTarget({ waitForReady: true });
+    };
+    const message = vi.fn(async () => {});
+    try {
+      harness.coordinator.markStartupSettled();
+      const sent = await harness.coordinator.submit(selection, {
+        source: 'prompt',
+        restartRuntime: { required: true, run: async () => { await openProviderRuntime(); } },
+        runWithActiveSelection: async transfer => { await transfer({
+          abortSignal: new AbortController().signal, dispatch: message,
+        }); },
+      });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true });
+      expect(message).toHaveBeenCalledOnce();
+      const firstRun = await startRun();
+      expect(firstRun, JSON.stringify(firstRun)).toMatchObject({ status: 'applied', target: { selection } });
+      if (firstRun.status !== 'applied') throw new Error('Expected the first Run to inherit the Provider');
+      // The Run completion is a new parent turn, which opens a fresh native runtime.
+      const reopened = await openProviderRuntime();
+      expect(reopened.providerBinding.materialization).not.toEqual(firstRun.target.providerBinding?.materialization);
+      const secondRun = await startRun();
+      expect(secondRun, JSON.stringify(secondRun)).toMatchObject({ status: 'applied', target: reopened });
+    } finally {
+      await harness.coordinator.dispose();
+      await rm(materializationBaseDir, { recursive: true, force: true });
+    }
+  });
+
   it('publishes an admitted same-selection replacement target before making it active', async () => {
     const initial = authorized(provider('pc_work', 'old'));
     const successor = {
@@ -2796,6 +2996,23 @@ describe('createSessionModelTransitionCoordinator', () => {
     });
   });
 
+  it('launches the terminal after the closed runtime cleared its model', async () => {
+    let reportModel: ((modelId?: string | null) => void) | undefined;
+    const harness = createHarness({
+      readRuntimeModelId: () => null,
+      subscribeRuntimeModelChanges: (handler) => {
+        reportModel = handler;
+        return () => undefined;
+      },
+    });
+    reportModel?.(null);
+
+    await expect(harness.coordinator.runWithStableActiveTarget(
+      async (target) => target.selection,
+    )).resolves.toEqual({ status: 'completed', value: provider('pc_work', 'old') });
+    await harness.coordinator.dispose();
+  });
+
   it('releases a queued transition when a stable active-target effect fails', async () => {
     const harness = createHarness();
     const effectStarted = deferred<void>();
@@ -2885,6 +3102,147 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.unfence).not.toHaveBeenCalled();
     expect(harness.transferPromptAdmission).not.toHaveBeenCalled();
     expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { terminal: 'assistant_message_end', outcome: 'restart' },
+    { terminal: 'turn_cancelled', outcome: 'restart' },
+    { terminal: 'assistant_message_end', outcome: 'withdrawal' },
+    { terminal: 'assistant_message_end', outcome: 'refusal' },
+  ] as const)(
+    'holds the next input for a cold model choice until $terminal ($outcome)',
+    async ({ terminal, outcome }) => {
+      const sessionId = 'session-1';
+      const deferrals = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
+      const messages = new MessageQueue2<{ id: string }, string>(() => 'mode');
+      const session = { waitForMetadataUpdate: () => new Promise<boolean>(() => {}) };
+      const input = createSessionProviderInputConsumer({ messageQueue: messages, session });
+      const scope = { serviceId: 'host-runtime', groupId: 'model-transition' };
+      const firstQueued = deferred<void>();
+      const latestQueued = deferred<void>();
+      const restartAttempts: string[] = [];
+      const harness = createHarness({
+        initial: native('old'),
+        fencePromptAdmission: async (epochId, enforcement) => {
+          await input.enforceProviderInputAdmission(
+            { ...scope, epochId, kind: 'action_required', reason: 'generation_pending' }, enforcement,
+          );
+        },
+        clearPromptAdmission: async epochId => { await input.clearProviderInputAdmission({ ...scope, epochId }); },
+        requestProviderRefresh: async ({ selection }, signal) => {
+          const result = deferrals.requestSwitch({
+            sessionId, policy: 'defer_until_turn_boundary', source: 'manual',
+            requestIdentity: selection.modelId, target: { kind: 'model', ref: selection }, signal,
+            runSwitch: async (switchSignal, acknowledgeBoundary) => {
+              const foreground = switchSignal ? input.observeForegroundInputBoundary(switchSignal) : null;
+              acknowledgeBoundary?.();
+              await foreground;
+              restartAttempts.push(selection.modelId);
+              if (outcome === 'refusal') {
+                throw new Error('restart_already_running');
+              }
+            },
+          });
+          (selection.modelId === 'first' ? firstQueued : latestQueued).resolve();
+          await result;
+          return 'accepted';
+        },
+      });
+      const wait = new AbortController();
+      try {
+        messages.pushImmediate('the first message', { id: 'mode' });
+        await expect(input.waitForNextInput({ abortSignal: wait.signal })).resolves.toMatchObject({
+          message: 'the first message',
+        });
+        deferrals.recordTurnLifecycleEvent({ sessionId, event: 'task_started' });
+        const first = harness.coordinator.submit(provider('pc_gateway', 'first'), { source: 'command' });
+        await firstQueued.promise;
+        const latest = harness.coordinator.submit(
+          outcome === 'withdrawal' ? native('old') : provider('pc_gateway', 'latest'),
+          { source: 'command' },
+        );
+        if (outcome === 'withdrawal') await latest;
+        else await latestQueued.promise;
+        messages.pushImmediate('the next message', { id: 'mode' });
+        if (outcome !== 'withdrawal') {
+          expect(input.readProviderInputAdmission()).toMatchObject({ kind: 'action_required' });
+        }
+        expect(restartAttempts).toEqual([]);
+
+        if (terminal === 'turn_cancelled') deferrals.recordForegroundStop(sessionId);
+        await deferrals.recordTurnLifecycleEvent({ sessionId, event: terminal });
+        expect(restartAttempts).toEqual([]);
+        input.releaseInputBatch();
+        const nextOnOldRunner = input.waitForNextInput({ abortSignal: wait.signal });
+        await expect(first).resolves.toMatchObject({ ok: false, status: 'superseded' });
+
+        if (outcome === 'restart') {
+          await expect(latest).resolves.toMatchObject({ ok: true, status: 'armed' });
+          expect(restartAttempts).toEqual(['latest']);
+          wait.abort();
+          await expect(nextOnOldRunner).resolves.toBeNull();
+          const replacement = createSessionProviderInputConsumer({ messageQueue: messages, session });
+          await expect(replacement.waitForNextInput({ abortSignal: new AbortController().signal }))
+            .resolves.toMatchObject({ message: 'the next message' });
+        } else {
+          await expect(latest).resolves.toMatchObject(outcome === 'withdrawal'
+            ? { ok: true, status: 'already_active' }
+            : { ok: false, reason: 'restart_already_running' });
+          expect(restartAttempts).toEqual(outcome === 'withdrawal' ? [] : ['latest']);
+          await expect(nextOnOldRunner).resolves.toMatchObject({ message: 'the next message' });
+        }
+      } finally {
+        wait.abort();
+        input.releaseInputBatch();
+        await deferrals.cancelSession(sessionId, 'session_terminated');
+        await harness.coordinator.dispose();
+      }
+    },
+  );
+
+  it('keeps the newest person choice while a planned runner refresh is preparing', async () => {
+    const preparing = deferred<void>();
+    const finishPreparation = deferred<void>();
+    const signaled: string[] = [];
+    const harness = createHarness({
+      initial: native('old'),
+      requestProviderRefresh: async ({ selection }, signal) => {
+        if (selection.modelId === 'first') {
+          preparing.resolve();
+          await finishPreparation.promise;
+        }
+        signal?.throwIfAborted();
+        signaled.push(selection.modelId);
+        return 'accepted';
+      },
+    });
+
+    try {
+      const first = harness.coordinator.submit(provider('pc_gateway', 'first'), { source: 'command' });
+      await preparing.promise;
+      const latest = harness.coordinator.submit(provider('pc_gateway', 'latest'), { source: 'command' });
+      finishPreparation.resolve();
+      const results = await Promise.all([first, latest]);
+      expect(results).toMatchObject([{ ok: false, status: 'superseded' }, { ok: true, status: 'armed' }]);
+      expect(signaled).toEqual(['latest']);
+    } finally {
+      finishPreparation.resolve();
+      await harness.coordinator.dispose();
+    }
+  });
+
+  it('applies a model on the opened external connection without cold-start admission', async () => {
+    const harness = createHarness({
+      requestProviderRefresh: async () => { throw new Error('The cold-start prerequisite is unavailable'); },
+    });
+    try {
+      const next = provider('pc_work', 'next');
+      await expect(harness.coordinator.submit(next, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'applied', activeSelection: next });
+      expect(harness.readCurrent()).toEqual(next);
+    } finally {
+      await harness.coordinator.dispose();
+    }
   });
 
   it('does not start a runtime effect when superseded before the immediate effect check', async () => {
@@ -4151,6 +4509,99 @@ describe('createSessionModelTransitionCoordinator', () => {
     expect(harness.applyRuntime).not.toHaveBeenCalled();
     expect(harness.fence).not.toHaveBeenCalled();
     expect(harness.publishActive).not.toHaveBeenCalled();
+  });
+
+  it('keeps sending on the open Provider when choosing it again over an armed Provider', async () => {
+    const active = provider('pc_work', 'opened-model');
+    const connectionId = ProviderConnectionIdSchema.parse('pc_work');
+    const basis = runtimeBindingBasis(connectionId, 'https://provider.example/v1', 'restart_session');
+    const initialTarget = {
+      ...authorized(active),
+      providerBinding: runtimeBinding(connectionId, active.modelId, basis),
+      sessionBindingMetadata: { ...providerBindingMetadata(connectionId, active.modelId), runtimeBindingBasis: basis },
+      runtimeBindingBasis: basis,
+    } satisfies AuthorizedSessionModelTransitionTarget;
+    let saved: SessionModelRef = active;
+    const harness = createHarness({
+      initialTarget,
+      readModelSelectionIntent: () => 'source' in saved ? { v: 2, updatedAt: 1, ref: saved } : { v: 1, updatedAt: 1, ref: saved },
+      publishIntent: async selection => {
+        saved = selection;
+        return { accepted: true, updatedAt: 1 };
+      },
+    });
+    harness.authorize.mockImplementation(createSessionModelTransitionAuthorizer({
+      sessionId: 'session-model-cancellation', machineId: 'machine-a', agentId: 'pi',
+      agentTargetKey: active.agentTargetKey, nativeModelApplyPolicy: 'restart_session',
+      readActiveTarget: harness.coordinator.readActiveTarget,
+      authorizeProviderTarget: async () => {
+        throw new Error('provider_connection_invalid');
+      },
+    }));
+    try {
+      const other = provider('pc_other', 'armed-model');
+      await expect(harness.coordinator.submit(other, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: other });
+      await expect(harness.coordinator.submit(active, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
+      expect(harness.coordinator.readArmedSelection()).toBeNull();
+
+      const dispatch = vi.fn(async () => {});
+      await expect(harness.coordinator.submit(active, {
+        source: 'prompt',
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch });
+        },
+      })).resolves.toMatchObject({ ok: true, status: 'already_active', activeSelection: active });
+      expect(dispatch).toHaveBeenCalledOnce();
+      expect(harness.applyRuntime).not.toHaveBeenCalled();
+    } finally { await harness.coordinator.dispose(); }
+  });
+
+  it('sends an explicit prompt on A when it overtakes the cancellation of armed B', async () => {
+    const active = provider('pc_work', 'opened-model');
+    const armed = provider('pc_other', 'armed-model');
+    const activeTarget = authorized(active, 'restart_session');
+    const enteredIntentWrite = deferred<void>();
+    const releaseIntentWrite = deferred<void>();
+    let saved = active;
+    const harness = createHarness({
+      initialTarget: activeTarget,
+      readModelSelectionIntent: () => ({ v: 1, updatedAt: 1, ref: saved }),
+      authorize: async selection => selection.providerConnectionId === active.providerConnectionId ? activeTarget : authorized(selection, 'restart_session'),
+      publishIntent: async selection => {
+        if (selection.modelId === active.modelId && saved.providerConnectionId === armed.providerConnectionId) {
+          enteredIntentWrite.resolve();
+          await releaseIntentWrite.promise;
+        }
+        if ('source' in selection) throw new Error('Expected Account Provider selection');
+        saved = selection;
+        return { accepted: true, updatedAt: 1 };
+      },
+    });
+    try {
+      await expect(harness.coordinator.submit(armed, { source: 'command' }))
+        .resolves.toMatchObject({ ok: true, status: 'armed', requestedSelection: armed });
+      const cancel = harness.coordinator.submit(active, { source: 'command' });
+      await enteredIntentWrite.promise;
+      const delivered: ProviderBoundModelRef[] = [];
+      const prompt = harness.coordinator.submit(active, {
+        source: 'prompt',
+        restartRuntime: { required: false, run: async () => {} },
+        runWithActiveSelection: async transfer => {
+          await transfer({ abortSignal: new AbortController().signal, dispatch: async () => {
+            delivered.push(harness.readCurrent());
+          } });
+        },
+      });
+      releaseIntentWrite.resolve();
+      await cancel;
+      await expect(prompt).resolves.toMatchObject({ ok: true, activeSelection: active });
+      expect(delivered).toEqual([active]);
+    } finally {
+      releaseIntentWrite.resolve();
+      await harness.coordinator.dispose();
+    }
   });
 
   it('un-arms a pending route through the same intent owner without applying a runtime change', async () => {

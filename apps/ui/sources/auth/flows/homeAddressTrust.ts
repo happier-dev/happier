@@ -3,7 +3,8 @@ import type { KeyChallengeV2Audience } from '@happier-dev/protocol/auth/keyChall
 
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { Modal } from '@/modal';
-import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { isSelectedHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { getServerProfileById, resolveLinkOnlyHomeDescriptor, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
 /**
@@ -50,7 +51,8 @@ export async function confirmAlternateIssuedHomeAddress(params: Readonly<{
     if (await hasCompletedAuthenticationWithHome(params.expected.serverIdentityId)) return true;
     return await Modal.confirm(
         t('errors.homeAddressMismatchTitle'),
-        t('errors.homeAddressMismatchBody', {
+        // Only a Home met for the first time gets here, so nothing is said to have changed.
+        t('errors.homeFirstContactAddressBody', {
             claimed: params.issued.origin,
             reached: params.expected.origin,
         }),
@@ -58,15 +60,22 @@ export async function confirmAlternateIssuedHomeAddress(params: Readonly<{
     );
 }
 
-/** A link supplies an address, but the person supplies permission to send secrets over plain HTTP. */
-export async function confirmLinkedHomeHttpAddress(address: string, signal?: AbortSignal): Promise<boolean> {
+/**
+ * Before a link leads a saved Home, and the sign-in kept for it, to a plain HTTP address this device doesn't use for it.
+ * A Home known only from an earlier link follows the new one without a question while no sign-in is kept for it.
+ * The question itself says the address is not encrypted; a page says it only when nobody was asked.
+ */
+export async function confirmLinkedHomeHttpAddress(profile: ServerProfile, address: string, signal?: AbortSignal): Promise<'not_asked' | 'accepted' | 'declined'> {
     signal?.throwIfAborted();
-    if (!isPrivateHttpHomeApplicationUrl(address)) return true;
+    if (!isPrivateHttpHomeApplicationUrl(address) || isSelectedHomeConnectionAddress(profile, address)) return 'not_asked';
+    if (resolveLinkOnlyHomeDescriptor(profile) && !await TokenStorage.getCredentialsForServerUrl(profile.serverUrl, {
+        serverId: profile.serverIdentityId ?? profile.id, storageReadFailure: 'surface',
+    })) return 'not_asked';
     const accepted = await Modal.confirm(
         t('errors.homeAddressMismatchTitle'),
         `${address}\n\n${t('errors.privateHomeHttpNotice')}`,
         { confirmText: t('common.continue'), cancelText: t('common.cancel'), signal },
     );
     signal?.throwIfAborted();
-    return Boolean(accepted);
+    return accepted ? 'accepted' : 'declined';
 }

@@ -3,8 +3,9 @@ import * as ripgrep from '@/integrations/ripgrep/index';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { runWithWorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createHash } from 'node:crypto';
+import * as filesystemSync from 'node:fs';
 import * as filesystem from 'node:fs/promises';
-import { access, chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
@@ -34,7 +35,7 @@ import { registerAccountHomeHttp, registerPlainArtifactRoutes } from '@/session/
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { adoptServerProfileHomeConnectionDescriptor, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -56,7 +57,7 @@ const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('h
 
 /** The direct test transport supplies verified Home ingress, not a new IO owner. */
 async function admittedPersonFacts(actionId: string, input: unknown, accountId = 'account', machineId = 'machine', home?: string) {
-  const installationId = readOrCreateInstallationIdentitySync().installationId;
+  const installationId = (await readOrCreateInstallationIdentity()).installationId;
   const existingHome = await resolveServerProfileHomeIdentityId(configuration.activeServerId);
   const serverIdentityId = home ?? existingHome ?? 'srv_replace_owner_fixture';
   if (!existingHome) await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: configuration.activeServerId,
@@ -451,9 +452,9 @@ describe('registered workspace replace transport', () => {
     await writeFile(join(root, 'a.txt'), original);
     await writeFile(join(root, 'b.txt'), original);
     const controller = new AbortController();
-    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    const renameBoundary = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, destination) => {
-      await actual.rename(source, destination);
+    const { renameSync } = filesystemSync;
+    const renameBoundary = vi.spyOn(filesystemSync, 'renameSync').mockImplementation((source, destination) => {
+      renameSync(source, destination);
       if (destination === join(root, 'renamed.txt')) controller.abort();
     });
     const edits = [{ range: { start: { line: 0, character: 0 }, end: { line: 0, character: 3 } }, text: 'new' }];
@@ -489,14 +490,18 @@ describe('registered workspace replace transport', () => {
       receivingCustody: testAccountActionCustody,
       currentServerId: f.serverId, executor, resolveTarget: async () => ({ kind: 'machine', machineId: 'machine' }),
     } });
-    const { rename: renameFile } = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
-    let cancellation: unknown;
-    // Cancel after the first actual publication, not during temporary staging:
-    // a cancellation before publication must now leave that file unchanged.
-    const renameBoundary = vi.spyOn(filesystem, 'rename').mockImplementation(async (source, path) => {
-      await renameFile(source, path);
-      if (!cancellation && typeof path === 'string' && path === join(root, 'a.txt'))
-        cancellation = await runtime.handlers.cancel({ operationId: 'replace-operation' });
+    const { renameSync } = filesystemSync;
+    let cancellation: ReturnType<typeof runtime.handlers.cancel> | undefined;
+    // Stop after publication of the first file. Hold a later file read until Stop reaches the operation.
+    const renameBoundary = vi.spyOn(filesystemSync, 'renameSync').mockImplementation((source, path) => {
+      renameSync(source, path);
+      if (!cancellation && path === join(root, 'a.txt'))
+        cancellation = runtime.handlers.cancel({ operationId: 'replace-operation' });
+    });
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    const readBoundary = vi.spyOn(filesystem, 'readFile').mockImplementation(async (...args: Parameters<typeof filesystem.readFile>) => {
+      await cancellation;
+      return actual.readFile(...args);
     });
     try {
       expect(await executor.execute('workspace.files.replace.preview', { machineId: 'machine', rootPath: root, ...matcher },
@@ -515,7 +520,7 @@ describe('registered workspace replace transport', () => {
         actionRequestId: 'replace-request', externalActionTarget: { kind: 'machine', machineId: 'machine' } });
       expect(accepted).toEqual({ ok: true, result: { operation: { operationId: 'replace-operation' } } });
       const terminal = await runtime.handlers.getV2({ operationId: 'replace-operation', waitForTerminal: true });
-      expect(cancellation).toEqual({ kind: 'requested' });
+      expect(await cancellation).toEqual({ kind: 'requested' });
       expect(terminal).toMatchObject({ kind: 'found', operation: { state: 'succeeded', result: {
         ok: true, results: [{ path: 'a.txt', status: 'replaced' }], cancelled: ['b.txt'],
       } } });
@@ -525,6 +530,7 @@ describe('registered workspace replace transport', () => {
       expect(await readFile(join(root, 'a.txt'))).toEqual(Buffer.from('\uFEFFnew\r\n'));
       expect(await readFile(join(root, 'b.txt'))).toEqual(bytes);
       renameBoundary.mockRestore();
+      readBoundary.mockRestore();
       expect(await apply({ kind: 'restore', files: result.results.map(file => ({ path: file.path,
         expectedHash: file.hash, edits: file.edits })) })).toMatchObject({ results: [{ status: 'restored' }] });
       expect(await readFile(join(root, 'a.txt'))).toEqual(bytes);
@@ -582,7 +588,7 @@ describe('registered workspace replace transport', () => {
           throw new Error('Missing approval Artifact body');
         return StoredApprovalRequestSchema.parse(JSON.parse(storedBody.body));
       };
-      readOrCreateInstallationIdentitySync();
+      await readOrCreateInstallationIdentity();
       const client = new ApiMachineClient(token, { id: machineId, encryptionKey: new Uint8Array(32).fill(7),
         encryptionVariant: 'legacy', metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
       const resolveCurrentMachineExecutionOriginContext = createCurrentMachineExecutionOriginContextResolver({
@@ -842,6 +848,55 @@ describe('registered workspace replace transport', () => {
     ] }] })).toMatchObject({ results: [{ status: 'changed', reason: 'expected_file_absent' }, { status: 'skipped', reason: 'edit_set_aborted' }] });
     expect(await readFile(join(root, 'renamed.ts'), 'utf8')).toBe('user destination');
     expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
+  });
+
+  it('refuses a semantic rename onto a link whose target is missing before any importer changes', async () => {
+    await writeFile(join(root, 'a.ts'), 'export const value = 1;\n');
+    await writeFile(join(root, 'b.ts'), "import './a';\n");
+    await symlink('generated-later.ts', join(root, 'renamed.ts'));
+    expect(await apply({ kind: 'editSet', files: [
+      { path: 'b.ts', expectedHash: hash(Buffer.from("import './a';\n")), edits: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: 'renamed' }] },
+      { path: 'a.ts', expectedHash: hash(Buffer.from('export const value = 1;\n')), edits: [], renameTo: 'renamed.ts' },
+    ] })).toMatchObject({ results: [{ status: 'skipped', reason: 'edit_set_aborted' }, { status: 'changed', reason: 'expected_file_absent' }] });
+    expect(await readlink(join(root, 'renamed.ts'))).toBe('generated-later.ts');
+    expect(await readFile(join(root, 'a.ts'), 'utf8')).toBe('export const value = 1;\n');
+    expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './a';\n");
+  });
+
+  it.skipIf(process.platform === 'win32')('previews and replaces in the folder whose name ends in a space, not in its sibling', async () => {
+    const chosen = join(root, 'project ');
+    const sibling = join(root, 'project');
+    for (const [folder, text] of [[chosen, 'old chosen'], [sibling, 'old sibling']] as const) {
+      await mkdir(folder);
+      await writeFile(join(folder, 'a.txt'), text);
+    }
+    expect(await preview({ rootPath: chosen })).toMatchObject({ ok: true, files: [{ path: 'a.txt', hash: hash(Buffer.from('old chosen')) }] });
+    const replace = (text: string) => applyWorkspaceFileReplace({ rootPath: chosen, operation: { kind: 'replace', matcher,
+      files: [{ path: 'a.txt', expectedHash: hash(Buffer.from(text)), excludedMatches: [] }] } }, root, { kind: 'osUser' });
+    expect(await replace('old sibling')).toMatchObject({ results: [{ status: 'changed' }] });
+    expect(await readFile(join(sibling, 'a.txt'), 'utf8')).toBe('old sibling');
+    expect(await replace('old chosen')).toMatchObject({ results: [{ status: 'replaced' }] });
+    expect(await readFile(join(chosen, 'a.txt'), 'utf8')).toBe('new chosen');
+    expect(await readFile(join(sibling, 'a.txt'), 'utf8')).toBe('old sibling');
+  });
+
+  it('renames a file nobody may write and still updates its importer', async () => {
+    const source = 'export const value = 1;\n';
+    const importer = "import './a';\n";
+    await writeFile(join(root, 'a.ts'), source, { mode: 0o444 });
+    await writeFile(join(root, 'b.ts'), importer);
+    const result = await applyWorkspaceFileReplace({ rootPath: root, operation: { kind: 'editSet', files: [
+      { path: 'a.ts', expectedHash: hash(Buffer.from(source)), edits: [], renameTo: 'renamed.ts' },
+      { path: 'b.ts', expectedHash: hash(Buffer.from(importer)), edits: [
+        { range: { start: { line: 0, character: 10 }, end: { line: 0, character: 11 } }, text: 'renamed' },
+      ] },
+    ] } }, root, { kind: 'osUser' });
+    expect(result).toEqual({ ok: true, results: [
+      { path: 'a.ts', status: 'replaced', hash: hash(Buffer.from(source)), edits: [], renameTo: 'renamed.ts' },
+      expect.objectContaining({ path: 'b.ts', status: 'replaced' }),
+    ] });
+    expect(await readFile(join(root, 'b.ts'), 'utf8')).toBe("import './renamed';\n");
   });
 
   it('maps an agent write during staging to changed through the real guarded writer', async () => {

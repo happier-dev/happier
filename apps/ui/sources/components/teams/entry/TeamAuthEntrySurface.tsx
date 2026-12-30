@@ -1,5 +1,7 @@
 import * as React from 'react';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
+import { isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { teamAcceptedSignInNames, type TeamSignInNameSource } from '@/components/teams/entry/teamSignInRequirement';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
@@ -275,7 +277,7 @@ function admissionFailureTitle(failure: HomeDomainFailure): string {
         case 'unreachable':
             return t('teams.join.offlineTitle');
         case 'unknown':
-            return t('common.error');
+            return t('errors.serverError');
         case 'unsupported':
         case 'invalid':
             return t('teams.join.updateRequiredTitle');
@@ -1003,14 +1005,16 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                             ? describeHomeAuthenticationAction({
                                 execution,
                                 providerName: action.presentation.displayName,
+                                providerPresentation: action.presentation,
                             })
                             : null;
-                        const iconName = asIconName(action.presentation.iconHint)
-                            ?? presentation?.iconName;
+                        const iconName = execution?.kind === 'oauth'
+                            ? presentation?.iconName
+                            : asIconName(action.presentation.iconHint) ?? presentation?.iconName;
                         /*
                          * A Home publishes sign-in and sign-up as separate actions of
                          * one native method. The shared presentation owner names each
-                         * journey ("New here?", "Use a key", "Create account"), so the
+                         * journey ("New here?", "Recovery key", "Create account"), so the
                          * page never shows one method twice under one label. External
                          * providers keep the Team wording: the same provider card
                          * both signs in and creates the Account.
@@ -1056,16 +1060,24 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 </>}
             </WelcomeActionList>
         );
+        // Under an invitation's centred facts line the notices are centred too.
+        const headerNoticeStyle = [styles.guidance, offeredInvitation ? styles.offerNotice : null];
         const signInServiceNotice = signInServiceName ? (
             <Text
                 testID="team-auth-entry-sign-in-service-origin"
-                style={styles.guidance}
+                style={headerNoticeStyle}
             >
                 {t(accountServiceUnreachable
                     ? 'teams.entry.signInServiceUnavailableOrigin'
                     : 'teams.entry.signInServiceOrigin', { service: signInServiceName })}
             </Text>
         ) : null;
+        const targetProfile = resolvedTarget ? getServerProfileById(resolvedTarget.serverId) : null;
+        const headerNotice = <>
+            {signInServiceNotice}
+            {targetProfile && isPrivateHttpHomeApplicationUrl(resolveHomeConnectionAddress(targetProfile))
+                ? <Text style={headerNoticeStyle}>{t('errors.privateHomeHttpNotice')}</Text> : null}
+        </>;
         // An admission answer replaces the offer or the ready body; the identity header stays.
         const retryAdmission = () => runAction('team-auth-entry-admission-retry', () => acceptInvitation(projection));
         const admissionStateCard = admissionTerminal && admissionTerminalPresentation ? (
@@ -1103,11 +1115,13 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 reason={admissionState.failure.kind === 'unreachable'
                     ? t('teams.join.offlineBody')
                     : undefined}
-                action={(admissionState.failure.retryable
-                    || admissionState.failure.kind === 'outcome_unknown') ? {
+                action={{
                     label: t('teams.join.retry'),
-                    onPress: retryAdmission,
-                } : undefined}
+                    // The Home may have consumed this invitation before its answer was lost.
+                    onPress: admissionState.failure.kind === 'outcome_unknown' || admissionState.failure.kind === 'unknown'
+                        ? retry
+                        : retryAdmission,
+                }}
                 accessibilitySemantics="status"
             />
         ) : admissionState.kind === 'approval_refused' ? (
@@ -1151,7 +1165,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 testID="team-auth-entry-ready"
                 previewState={offeredInvitation}
                 homeLabel={homeDisplayName ?? t('common.homeProductName')}
-                headerNotice={signInServiceNotice}
+                headerNotice={headerNotice}
                 status={admissionStateCard}
                 signedIn={Boolean(accountScope)}
                 accountLine={accountLabel}
@@ -1180,7 +1194,7 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                                 })}
                             </Text>
                         )}
-                        {signInServiceNotice}
+                        {headerNotice}
                         {accountLabel ? (
                             <Text
                                 testID="team-auth-entry-account-label"
@@ -1282,14 +1296,14 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 title={named?.title ?? (updateRequired
                     ? t('teams.join.updateRequiredTitle')
                     : isOffline
-                        ? t('common.error')
+                        ? t('teams.errors.loadFailed')
                         : isIncompatible
                             ? t('teams.unavailable.title')
                             : t('teams.errors.notFound'))}
-                subtitle={named?.body ?? (isOffline ? t('teams.errors.loadFailed') : undefined)}
-                onBack={props.onBack}
+                subtitle={named?.body ?? undefined}
+                onBack={() => router.replace('/')}
                 primary={retryableTerminal ? { testID: `${testID}-action`, label: t('common.retry'), onPress: retry } : undefined}
-                leave={{ testID: `${testID}-secondary-action`, onPress: () => router.replace('/') }}
+                leave={{ testID: `${testID}-secondary-action` }}
             />
         );
     }
@@ -1372,5 +1386,9 @@ const styles = StyleSheet.create((theme) => ({
         fontSize: 14,
         lineHeight: 20,
         color: theme.colors.text.secondary,
+    },
+    offerNotice: {
+        marginTop: theme.space.s8,
+        textAlign: 'center',
     },
 }));

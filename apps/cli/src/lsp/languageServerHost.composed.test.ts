@@ -5,6 +5,8 @@ import { watch } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { PLUGIN_MANIFEST as typeScriptPluginManifest } from '@happier-dev/plugins-lang-typescript/manifest';
+import { PluginManagedDependencyContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/managedDependencies';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { DaemonLspQueryRequestSchema, DaemonLspQueryResponseSchema, DaemonLspSyncResponseSchema, DaemonLspWatchResponseSchema } from '@happier-dev/protocol/machines/languageIntelligence';
 import { DEFAULT_MACHINE_TUNNEL_SERVER_ROUTED_MAX_RAW_PAYLOAD_BYTES } from '@happier-dev/protocol/features/payload/capabilities/machineTunnelCapabilities';
@@ -674,8 +676,13 @@ describe('language intelligence composed host', () => {
             }
         });
     });
-    it.skipIf(process.env.HAPPIER_NATIVE_LSP_SMOKE !== '1')('runs native TypeScript 7.0.2 semantic rename, importer move, quick fix and guarded Undo', async () => {
-        expect(JSON.parse(await readFile(resolve('../../node_modules/@typescript/typescript-linux-x64/package.json'), 'utf8'))).toMatchObject({ version: '7.0.2' });
+    it.skipIf(process.env.HAPPIER_NATIVE_LSP_SMOKE !== '1')('runs native TypeScript semantic rename, importer move, quick fix and guarded Undo', async () => {
+        const declaration = typeScriptPluginManifest.contributes.managedDependencies?.find(entry => entry.id === 'typescript-native');
+        const dependency = PluginManagedDependencyContributionV2Schema.parse(declaration);
+        const archive = dependency.sources.find(source => source.kind === 'pinnedArchive');
+        if (archive?.kind !== 'pinnedArchive') throw new Error('The TypeScript language server has no pinned archive');
+        expect(JSON.parse(await readFile(resolve('../../node_modules/@typescript/typescript-linux-x64/package.json'), 'utf8')))
+            .toMatchObject({ version: archive.version });
         await withTempDir('happier-native-lsp-semantic-', async rootPath => {
             const source = 'export const greet = () => "hello";\n';
             const importer = 'import { greet } from "./a";\nexport const value = greet();\n';
@@ -1427,6 +1434,40 @@ describe('language intelligence composed host', () => {
                     expect(Object.hasOwn(watch.diagnostics, path)).toBe(true);
                     expect(watch.diagnostics[path]).toMatchObject({ 'fixture/server0': { state: 'ready', items: [{ path, message: 'broken' }] } });
                 }
+            } finally { await f.host.dispose(); }
+        });
+    });
+    it.each([2, 40])('reads one closed file for %i references returned by each of two servers', async count => {
+        await withTempDir('happier-lsp-closed-references-', async rootPath => {
+            const closedPath = join(rootPath, 'closed.ts');
+            const editorPath = join(rootPath, 'a.ts');
+            const outsidePath = join(rootPath, '..', 'outside.ts');
+            const lines = Array.from({ length: count }, (_, line) => `const value${line} = ${line};`);
+            const rangeAt = (line: number) => ({ start: { line, character: 0 }, end: { line, character: 1 } });
+            await writeFile(closedPath, lines.join('\n'));
+            await writeFile(editorPath, 'on disk');
+            const referenceLocations = [
+                ...lines.map((_, line) => ({ uri: pathToFileURL(closedPath).href, range: rangeAt(line) })),
+                { uri: pathToFileURL(editorPath).href, range: rangeAt(0) },
+                { uri: pathToFileURL(outsidePath).href, range: rangeAt(0) },
+            ];
+            const f = await fixture(rootPath, 2, { referenceLocations });
+            try {
+                expect(await f.open('a.ts', 'in the editor', 1, true)).toMatchObject({ status: 'ok' });
+                const openCalls = vi.mocked(fsPromises.open).mock.calls;
+                const start = openCalls.length;
+                const result = DaemonLspQueryResponseSchema.parse(await f.query('references', 'a.ts', { position: { line: 0, character: 0 } }));
+                expect(result).toMatchObject({ status: 'ok', kind: 'references', hasMore: false });
+                if (result.status !== 'ok' || result.kind !== 'references') throw new Error('Expected references');
+                expect(result.locations).toEqual([
+                    ...lines.map((lineText, line) => ({ serverId: 'fixture/server0', path: 'closed.ts', range: rangeAt(line), lineText })),
+                    { serverId: 'fixture/server0', path: 'a.ts', range: rangeAt(0), lineText: 'in the editor' },
+                ]);
+                expect((await f.messages()).filter(message => message.method === 'textDocument/references')).toHaveLength(2);
+                const referenceFileOpens = openCalls.slice(start).map(([path]) => path)
+                    .filter(path => path === closedPath || path === editorPath || path === outsidePath);
+                expect(referenceFileOpens).toHaveLength(1);
+                expect(referenceFileOpens[0]).toBe(closedPath);
             } finally { await f.host.dispose(); }
         });
     });

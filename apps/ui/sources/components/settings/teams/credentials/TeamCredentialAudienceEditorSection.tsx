@@ -35,6 +35,7 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     busy: boolean;
     automationScopesDisabled: boolean;
     nameOfRef: React.Ref<(key: string) => string | undefined>;
+    accountIdOfRef: React.Ref<(membershipId: string) => string | undefined>;
     onRequestDraftChange: (nextDraft: TeamCredentialResourceDraft) => void;
 }>) {
     const { context, resource, draft, busy, onRequestDraftChange } = props;
@@ -52,11 +53,13 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
     }, [accountId, resourceId, revision, serverId, teamId]);
     const [expanded, setExpanded] = React.useState<string | null>(null);
     const [pickedNames, setPickedNames] = React.useState<ReadonlyMap<string, string>>(() => new Map());
+    const [pickedAccounts, setPickedAccounts] = React.useState<ReadonlyMap<string, string>>(() => new Map());
     const targetKey = `${context.scope.serverId}:${context.scope.accountId}:${context.address.teamId}:${resource.id}`;
 
     React.useEffect(() => {
         setExpanded(null);
         setPickedNames(new Map());
+        setPickedAccounts(new Map());
     }, [targetKey]);
 
     const groups = useTeamGroups({
@@ -71,6 +74,9 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
         filter: 'all',
         enabled: true,
     });
+    React.useImperativeHandle(props.accountIdOfRef, () => membershipId =>
+        pickedAccounts.get(membershipId) ?? members.rows.find(row => row.id === membershipId)?.accountId,
+    [members.rows, pickedAccounts]);
     const groupDisplayNames = useTeamGroupDisplayNames({ scope: context.scope, groups: groups.rows });
     const lockedGroup = useLockedTeamGroup(context.scope, groups.rows);
     const nameOf = React.useCallback((key: string) => {
@@ -291,6 +297,9 @@ export const TeamCredentialAudienceEditorSection = React.memo(function TeamCrede
                     excludedMemberIds={selectedMemberIds}
                     disabled={busy || modes.length === 0 || draft.deliveryPolicy.preferredAllowedModes.includes('vendor-native')}
                     onChoose={(principal) => {
+                        if (principal.kind === 'member') {
+                            setPickedAccounts(accounts => new Map(accounts).set(principal.id, principal.accountId));
+                        }
                         setPickedNames((names) => new Map(names).set(`${principal.kind}:${principal.id}`, principal.name));
                         requestAudienceChange(principal.kind === 'group'
                             ? { ...draft.audience, groups: withAudienceEntry(draft.audience.groups, principal.id, [...draft.deliveryPolicy.preferredAllowedModes]) }

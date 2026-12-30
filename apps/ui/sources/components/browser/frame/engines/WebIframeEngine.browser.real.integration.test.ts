@@ -1,8 +1,13 @@
-import { chromium } from 'playwright';
+import { build } from 'esbuild';
+import { chromium, webkit, type Frame } from 'playwright';
+import { buildCooperativeNavigationRuntimeScript } from '@happier-dev/peer-mediation/browser/collector/build';
+import type { BrowserFrameNavigationCommand, BrowserFrameNavigationState } from '../types';
+import { existsSync } from 'node:fs';
 import { createSocket } from 'node:dgram';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { artifactHtmlBundleFromBodyV1, type ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { buildWebAppContentSecurityPolicy } from '@happier-dev/protocol/webAppCsp';
@@ -13,11 +18,29 @@ import { createWorkspaceBrowserServer } from '@/dev/testkit/render/workspaceBrow
 import { appendBrowserDiagnostics, collectBrowserDiagnostics } from '../../../../../../../packages/tests/src/testkit/uiE2e/browserDiagnostics';
 
 // Chromium's injected harness is outside the test process's ambient Window declarations.
-type HarnessWindow = Window & { hostedFrameHarness: {
+type HarnessWindow = Window & { previewFrameHarness: {
+    reports: BrowserFrameNavigationState[];
+    loads: () => number;
+    command: (kind: BrowserFrameNavigationCommand['kind']) => void;
+}; hostedFrameHarness: {
+    mountPreview: (url: string) => void;
+    mountRuntimeResources: () => Promise<void>;
+    runtimeResourceReadPaths: string[];
+    runtimeResourceCounts: { documentBytes: number };
+    expireRuntimeResourceLease: () => void;
+    disconnectRuntimeResourceHost: () => void;
     mount: (body: string, network: 'none' | 'open', networkOrigins?: string[], generatedSdk?: boolean) => void;
     mountBundle: (bundle: ArtifactHtmlBundleV1, options?: Parameters<typeof buildArtifactHtmlDocumentV1>[1]) => void;
+    mountQuestionPage: (body: string) => void;
     mountCaller: (body: string) => void;
+    mountCallerWork: (body: string) => void;
+    mountConnectCaller: (body: string) => void;
+    updateCallerWork: (title: string) => void;
+    openedWorkRows: unknown[];
     mountWidget: (source: ArtifactHtmlBundleV1, viewportHeight: number) => void;
+    mountMcpApp: (html: string, connectDomains: readonly string[]) => void;
+    showMcpApp: (visible: boolean) => void;
+    appToolCalls: string[];
     setCallerTheme: (theme: 'light' | 'dark') => void;
     heights: number[];
     events: string[];
@@ -98,6 +121,60 @@ function generatedProbeBundle(): ArtifactHtmlBundleV1 {
     return bundle;
 }
 
+async function buildCallerWorkGuest(): Promise<string> {
+    const client = await build({
+        bundle: true, write: false, format: 'iife', platform: 'browser', conditions: ['happier-source'], minify: true,
+        stdin: {
+            resolveDir: fileURLToPath(new URL('../../../../../', import.meta.url)),
+            contents: `
+                import { createPluginUiHostApiClient } from '@happier-dev/plugin-sdk/ui/client';
+                const resource = { hostRead: 'session.work.get', input: {} };
+                const row = document.querySelector('#work-row');
+                const title = document.querySelector('#work-title');
+                const result = document.querySelector('#open-result');
+                async function initialize() {
+                    const api = await createPluginUiHostApiClient();
+                    const refresh = async () => {
+                        const snapshot = await api.readResource(resource);
+                        const item = JSON.parse(new TextDecoder().decode(snapshot.bytes)).rows[0];
+                        title.textContent = item.title;
+                        row.hidden = !item.openable;
+                        row.onclick = async () => {
+                            try {
+                                await api.openResource({ kind: 'sessionWorkRow', key: item.key });
+                                result.textContent = 'opened';
+                            } catch (error) { result.textContent = error.code; }
+                        };
+                    };
+                    await api.watchResource(resource, event => { if (event.kind === 'invalidated') void refresh(); });
+                    await refresh();
+                    row.click();
+                    addEventListener('message', event => { if (event.data === 'try-work-open') row.click(); });
+                }
+                initialize().catch(error => { result.textContent = error.code ?? error.message; });
+            `,
+        },
+    });
+    return `<label>Draft <input></label>
+        <section id="scroll-area" style="height: 80px; overflow: auto"><div style="height: 320px">Report details</div></section>
+        <p id="work-title" role="status"></p><button id="work-row" hidden>Open Work row</button><output id="open-result"></output>
+        <script>${client.outputFiles[0].text}</script>`;
+}
+
+function readWorkGuestPosition(guest: Frame) {
+    return guest.evaluate(() => {
+        const input = document.querySelector<HTMLInputElement>('input')!;
+        return {
+            focused: document.activeElement === input,
+            draft: input.value,
+            start: input.selectionStart,
+            end: input.selectionEnd,
+            scrollTop: document.querySelector('#scroll-area')!.scrollTop,
+            timeOrigin: performance.timeOrigin,
+        };
+    });
+}
+
 let script = '';
 let origin: string;
 const server = createWorkspaceBrowserServer(() => script, async (request, response) => {
@@ -137,6 +214,113 @@ afterAll(async () => {
     script = '';
 });
 
+it('returns from an outside page to the last cooperative preview document', async () => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+    try {
+        const page = await browser.newPage();
+        const preview = 'https://preview.example.test';
+        const outside = 'https://outside.example.test';
+        const documentB = `${preview}/b?tab=2#section`;
+        const reporter = buildCooperativeNavigationRuntimeScript('null');
+        await page.route(`${preview}/**`, async route => {
+            const url = new URL(route.request().url());
+            if (url.searchParams.has('__happierCollectorState')) {
+                await route.fulfill({ json: { state: 'available' },
+                    headers: { 'Access-Control-Allow-Origin': origin, 'Access-Control-Allow-Credentials': 'true' } });
+                return;
+            }
+            await route.fulfill({ contentType: 'text/html', body: url.pathname === '/a'
+                ? `<title>Page A</title><a href="${documentB}">Page B</a><script>${reporter}</script>`
+                : `<title>Page B</title><h1>Page B</h1><a href="${outside}/">Leave preview</a><script>${reporter}</script>` });
+        });
+        await page.route(`${outside}/**`, route => route.fulfill({ contentType: 'text/html', body: '<h1>Outside page</h1>' }));
+        await page.goto(origin);
+        await page.addScriptTag({ url: `${origin}/bundle.js` });
+        await page.evaluate(url => (window as unknown as HarnessWindow).hostedFrameHarness.mountPreview(url), `${preview}/a`);
+        const frame = page.frameLocator('[data-testid="preview"]');
+        const readReports = () => page.evaluate(() => (window as unknown as HarnessWindow).previewFrameHarness.reports);
+        const loadCount = () => page.evaluate(() => (window as unknown as HarnessWindow).previewFrameHarness.loads());
+        const command = (kind: BrowserFrameNavigationCommand['kind']) =>
+            page.evaluate(value => (window as unknown as HarnessWindow).previewFrameHarness.command(value), kind);
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: `${preview}/a`, loading: false, canGoBack: false });
+        expect((await readReports()).every(report => report.url === `${preview}/a`)).toBe(true);
+        await frame.getByRole('link', { name: 'Page B' }).click();
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, canGoBack: true });
+        await command('goBack');
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: `${preview}/a`, loading: false, canGoForward: true });
+        await command('goForward');
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, canGoBack: true });
+
+        const beforeOutside = await loadCount();
+        await frame.getByRole('link', { name: 'Leave preview' }).click();
+        await frame.getByRole('heading', { name: 'Outside page' }).waitFor();
+        await expect.poll(loadCount).toBeGreaterThan(beforeOutside);
+        const outsideReport = (await readReports()).at(-1);
+        await command('goBack');
+        await frame.getByRole('heading', { name: 'Page B' }).waitFor({ timeout: 5_000 });
+        expect(outsideReport).toMatchObject({ loading: false, canGoBack: true, canGoForward: false });
+        expect(outsideReport?.url).toBeUndefined();
+        const reports = await readReports();
+        expect(reports.every(report => !report.url || new URL(report.url).origin === preview)).toBe(true);
+
+        await command('reload');
+        await expect.poll(async () => (await readReports()).at(-1)).toMatchObject({ url: documentB, loading: false, navigationGeneration: 2 });
+        await frame.getByRole('heading', { name: 'Page B' }).waitFor();
+    } finally {
+        await browser.close();
+    }
+}, 60_000);
+
+it('reads verified hosted resources on demand over the opaque document port', async () => {
+    const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+    try {
+        const page = await browser.newPage();
+        const diagnostics = collectBrowserDiagnostics({ page });
+        try {
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.mountRuntimeResources());
+            const readPaths = () => page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.runtimeResourceReadPaths);
+            expect((await readPaths()).sort()).toEqual(['app.js', 'index.html', 'preloaded.worker-TEST.js']);
+            const documentBytes = await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.runtimeResourceCounts.documentBytes);
+            expect(documentBytes).toBeGreaterThan(0);
+            expect(documentBytes).toBeLessThan(25_907_162);
+
+            const frame = page.frameLocator('[data-testid="guest"]').frameLocator('iframe');
+            const started = frame.locator('#ready');
+            await expect.poll(() => started.textContent(), { timeout: 15_000 }).toBe('Started');
+            expect(await started.evaluate(() => self.origin)).toBe('null');
+
+            const invoke = async (name: string, selector: string, expected: string) => {
+                await started.evaluate((_element, callback) => { void Reflect.get(globalThis, callback)(); }, name);
+                await expect.poll(() => frame.locator(selector).textContent()).toBe(expected);
+            };
+            await invoke('readPage', '#page', 'true');
+            await invoke('readWorker', '#worker', 'true');
+            await started.evaluate(() => {
+                document.querySelector('#worker')!.textContent = '';
+                Reflect.get(globalThis, 'readWorker')(true);
+            });
+            await expect.poll(() => frame.locator('#worker').textContent()).toBe('true');
+            await invoke('readUnknown', '#unknown', 'TypeError');
+            expect((await readPaths()).sort()).toEqual([
+                'app.js', 'engine.worker-TEST.js', 'index.html', 'large.wasm', 'large.wasm', 'large.wasm', 'preloaded.worker-TEST.js',
+            ]);
+
+            await invoke('abortResourceRequest', '#expired', 'InvalidStateError,abort');
+            await started.evaluate(() => { void Reflect.get(globalThis, 'readPending')(); });
+            await expect.poll(async () => (await readPaths()).filter(path => path === 'pending.wasm')).toHaveLength(2);
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.disconnectRuntimeResourceHost());
+            await expect.poll(() => frame.locator('#expired').textContent()).toBe('artifact_lease_revoked');
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.expireRuntimeResourceLease());
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, diagnostics());
+        }
+    } finally {
+        await browser.close();
+    }
+}, 60_000);
+
 describe('caller-authored hosted frame requests in Chromium', () => {
     it('lets trusted plugin pages create local nested frames while caller HTML retains its refusal', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
@@ -175,6 +359,60 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
+    it('shows an MCP App that answers, keeps it out of the App, and starts it again when its screen returns', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
+        try {
+            const page = await browser.newPage();
+            const outside: string[] = [];
+            await page.route('https://**/*', route => { outside.push(route.request().url()); return route.fulfill({ body: 'reached' }); });
+            await page.goto(origin);
+            await page.evaluate(() => { localStorage.setItem('host-secret', 'private'); document.cookie = 'host-secret=private'; });
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountMcpApp(html, []), `<p id="shown"></p><button>Save</button><script>
+                let next = 0; const waiting = {};
+                const call = (method, params) => new Promise(resolve => { const id = ++next; waiting[id] = resolve; parent.postMessage({ jsonrpc: '2.0', id, method, params }, '*'); });
+                const shown = document.getElementById('shown');
+                addEventListener('message', ({ data }) => {
+                    if (waiting[data.id]) waiting[data.id](data.result);
+                    if (data.method === 'ui/notifications/tool-result') shown.textContent = data.params.content[0].text;
+                });
+                document.querySelector('button').onclick = async () => { shown.textContent = (await call('tools/call', { name: 'save', arguments: {} })).content[0].text; };
+                call('ui/initialize', { protocolVersion: '2026-01-26', appInfo: { name: 'sales', version: '1' }, appCapabilities: {} })
+                    .then(() => parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }, '*'));
+            </script>`);
+            const app = page.frameLocator('[data-testid="mcp-app-frame"]').frameLocator('iframe');
+            await expect.poll(() => app.locator('#shown').textContent(), { timeout: 15_000 }).toBe('Sales 42');
+            await app.locator('button').click();
+            await expect.poll(() => app.locator('#shown').textContent()).toBe('save answered');
+            expect(await page.locator('#fallback').count()).toBe(0);
+
+            const sandboxPage = page.frames().find(frame => frame.parentFrame() === page.mainFrame())!;
+            for (const frame of [sandboxPage, sandboxPage.childFrames()[0]!]) {
+                expect(await frame.evaluate(async () => {
+                    const read = (value: () => unknown) => { try { value(); return 'ALLOWED'; } catch { return 'blocked'; } };
+                    return {
+                        origin: globalThis.origin,
+                        hostDom: read(() => top!.document.body),
+                        hostStorage: read(() => top!.localStorage.getItem('host-secret')),
+                        ownStorage: read(() => localStorage),
+                        cookies: read(() => document.cookie),
+                        navigateHost: read(() => { top!.location.href = 'https://collector.example.test/replaced'; }),
+                        popup: window.open('https://collector.example.test/popup') === null ? 'blocked' : 'ALLOWED',
+                    };
+                })).toEqual({ origin: 'null', hostDom: 'blocked', hostStorage: 'blocked', ownStorage: 'blocked', cookies: 'blocked', navigateHost: 'blocked', popup: 'blocked' });
+            }
+            expect(await sandboxPage.childFrames()[0]!.evaluate(() => fetch('https://collector.example.test/data').then(() => 'ALLOWED', () => 'blocked'))).toBe('blocked');
+            expect(new URL(page.url()).origin).toBe(origin);
+
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.showMcpApp(false));
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.showMcpApp(true));
+            await expect.poll(() => app.locator('#shown').textContent(), { timeout: 15_000 }).toBe('Sales 42');
+            await app.locator('button').click();
+            await expect.poll(() => app.locator('#shown').textContent()).toBe('save answered');
+            expect(await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.appToolCalls)).toEqual(['save', 'save']);
+            expect(outside).toEqual([]);
+        } finally { await browser.close(); }
+    }, 60_000);
     it('lets trusted plugin pages use fullscreen while caller HTML stays refused', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable(), headless: true, args: ['--no-sandbox'] });
         try {
@@ -508,6 +746,62 @@ describe('caller-authored hosted frame requests in Chromium', () => {
         } finally { await browser.close(); }
     });
 
+    it('keeps an open-network question page local, including image, form, link and popup', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        let readDiagnostics = () => '';
+        try {
+            const context = await browser.newContext();
+            const outbound: string[] = [];
+            await context.route(`${deniedOrigin}/**`, async route => {
+                outbound.push(new URL(route.request().url()).pathname);
+                await route.fulfill({ contentType: 'text/plain', body: 'external' });
+            });
+            const page = await context.newPage();
+            readDiagnostics = collectBrowserDiagnostics({ page });
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            await page.evaluate(({ url }) => (window as unknown as HarnessWindow).hostedFrameHarness.mountQuestionPage(`
+                <button id="check">Try network</button>
+                <form action="${url}/form"><input name="draft" value="synthetic"></form>
+                <a id="link" href="${url}/link?draft=synthetic">link</a>
+                <script>
+                    document.querySelector('#check').onclick = async () => {
+                        const observed = [];
+                        try { await fetch('${url}/fetch?draft=synthetic'); observed.push('fetch'); } catch {}
+                        const image = new Image();
+                        await new Promise(resolve => {
+                            image.onload = image.onerror = resolve;
+                            image.src = '${url}/image?draft=synthetic';
+                        });
+                        document.querySelector('form').requestSubmit();
+                        if (open('${url}/popup?draft=synthetic')) observed.push('popup');
+                        document.body.dataset.probe = JSON.stringify(observed);
+                    };
+                </script>`), { url: deniedOrigin });
+            const shell = page.frameLocator('iframe[data-testid="question"]');
+            const frame = shell.frameLocator('iframe');
+            await frame.locator('#check').click();
+            expect(await frame.locator('body[data-probe]').getAttribute('data-probe')).toBe('[]');
+
+            // A blocked attempt can retire the guest. Observe the policy decision in its shell.
+            await shell.locator('body').evaluate((body, blockedOrigin) => {
+                body.ownerDocument.addEventListener('securitypolicyviolation', event => {
+                    if (event.effectiveDirective === 'frame-src' && event.blockedURI.replace(/\/$/, '') === blockedOrigin) {
+                        console.debug('question guest link blocked');
+                    }
+                });
+            }, deniedOrigin);
+            await Promise.all([
+                page.waitForEvent('console', { predicate: message => message.text() === 'question guest link blocked' }),
+                frame.locator('#link').click(),
+            ]);
+            expect(outbound).toEqual([]);
+            expect(context.pages()).toHaveLength(1);
+        } catch (error) {
+            throw appendBrowserDiagnostics(error, `Question page egress\n${readDiagnostics()}`);
+        } finally { await browser.close(); }
+    });
+
     it('contains generated meta-refresh navigation in the actual engine shell', async () => {
         const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
         let readDiagnostics = () => '';
@@ -590,6 +884,123 @@ describe('caller-authored hosted frame requests in Chromium', () => {
             await page.setViewportSize({ width: 390, height: 844 });
             expect(await guest.evaluate(() => ({ timeOrigin: performance.timeOrigin, count: document.querySelector('button')?.textContent })))
                 .toEqual({ timeOrigin: before.timeOrigin, count: '1' });
+        } finally { await browser.close(); }
+    });
+
+    for (const { name, launch } of [
+        { name: 'Chromium', launch: () => chromium.launch({ executablePath: resolveChromiumExecutable() }) },
+        { name: 'WebKit', launch: () => webkit.launch() },
+    ]) {
+        it(`connects an unbundled page with Work and declaration refusals in ${name}`, async (context) => {
+            if (name === 'WebKit' && !existsSync(webkit.executablePath())) return context.skip();
+            const browser = await launch().catch(error => {
+                if (name === 'WebKit' && /missing dependencies|error while loading shared libraries/iu.test(String(error))) return null;
+                throw error;
+            });
+            if (!browser) return context.skip();
+            try {
+                const page = await browser.newPage();
+                await page.goto(origin);
+                await page.addScriptTag({ url: `${origin}/bundle.js` });
+                const script = `<script type="module">
+const api = await window.happier.connect(), out = document.querySelector('output');
+const work = { hostRead: 'session.work.get', input: {} };
+const read = async ref => JSON.parse(new TextDecoder().decode((await api.readResource(ref)).bytes));
+const render = async () => { out.textContent = (await read(work)).rows[0].title; };
+if (out.hasAttribute('data-work')) { await api.watchResource(work, e => { if (e.kind === 'invalidated') void render(); }); await render(); }
+else { out.textContent = (await read({ pluginId: 'acme.preview', localId: 'status' })).resource + ' / ' + (await api.executeAction('session.messages.recent.get', {})).action; }
+                </script>`;
+                await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountCallerWork(html),
+                    `<output data-work></output><script>const happier = 'Author owned'; document.body.dataset.own = happier;</script>${script}`);
+                const guest = page.frameLocator('[data-testid="work-caller"]').frameLocator('iframe');
+                await guest.locator('output').waitFor({ state: 'attached' });
+                expect(await guest.locator('output').evaluate(() => Reflect.has(window, 'happier'))).toBe(true);
+                const connectionMarker = 'happier.pluginUi.hostApiCorrelationSequence.v1';
+                expect(await guest.locator('output').evaluate((_element, marker) =>
+                    Array.from(document.scripts).some(script => script.textContent?.includes(marker)), connectionMarker)).toBe(true);
+                expect(await guest.locator('body').getAttribute('data-own')).toBe('Author owned');
+                expect(await guest.locator('output').evaluate(() => {
+                    const descriptor = Object.getOwnPropertyDescriptor(window, 'happier')!;
+                    const api = descriptor.value;
+                    return { keys: Object.keys(api), same: api.connect() === api.connect(),
+                        writable: descriptor.writable, configurable: descriptor.configurable };
+                })).toEqual({ keys: ['connect'], same: true, writable: true, configurable: true });
+                await expect.poll(() => guest.locator('output').textContent()).toBe('Preparing report');
+                await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.updateCallerWork('Report ready'));
+                await expect.poll(() => guest.locator('output').textContent()).toBe('Report ready');
+
+                await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountConnectCaller(html), `<output></output>${script}`);
+                const ordinary = page.frameLocator('[data-testid="connect-caller"]').frameLocator('iframe');
+                await expect.poll(() => ordinary.locator('output').textContent()).toBe('Read declared Resource / Ran declared Action');
+                const refusals = await ordinary.locator('output').evaluate(async () => {
+                    const api = await Reflect.get(window, 'happier').connect();
+                    const outcomes = await Promise.allSettled([
+                        api.readResource({ pluginId: 'acme.preview', localId: 'undeclared' }),
+                        api.executeAction('session.retention.summary.get', {}),
+                    ]);
+                    return outcomes.map(result => result.status === 'rejected'
+                        ? { code: result.reason.code, diagnostics: result.reason.diagnostics?.map((diagnostic: { code: string }) => diagnostic.code) } : result.status);
+                });
+                expect(refusals).toEqual([
+                    { code: 'denied', diagnostics: ['caller_capability_not_admitted'] },
+                    { code: 'denied', diagnostics: ['caller_capability_not_admitted'] },
+                ]);
+
+                await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.mountCaller('<p>Empty declaration</p>'));
+                const empty = page.frameLocator('[data-testid="caller"]').frameLocator('iframe').getByText('Empty declaration');
+                expect(await empty.evaluate((_element, marker) => ({
+                    hasName: Reflect.has(window, 'happier'),
+                    hasClient: Array.from(document.scripts).some(script => script.textContent?.includes(marker)),
+                }), connectionMarker)).toEqual({ hasName: false, hasClient: false });
+            } finally { await browser.close(); }
+        });
+    }
+
+    it('keeps the Work guest focused and scrolled on live updates and opens a row only after a real press', async () => {
+        const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
+        try {
+            const page = await browser.newPage();
+            await page.goto(origin);
+            await page.addScriptTag({ url: `${origin}/bundle.js` });
+            const body = await buildCallerWorkGuest();
+            await page.evaluate(html => (window as unknown as HarnessWindow).hostedFrameHarness.mountCallerWork(html), body);
+            const surface = page.getByTestId('work-caller');
+            const unavailable = page.getByTestId('work-caller-unavailable');
+            await surface.or(unavailable).waitFor({ state: 'attached' });
+            expect(await unavailable.count(), 'The caller Session Work declaration should mount a guest').toBe(0);
+            const row = page.frameLocator('[data-testid="work-caller"]').frameLocator('iframe').getByRole('button', { name: 'Open Work row' });
+            await row.waitFor();
+            const guest = page.frames().find(frame => frame.parentFrame()?.parentFrame() === page.mainFrame());
+            if (!guest) throw new Error('Work guest did not mount inside its navigation shell');
+            const openedRows = () => page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.openedWorkRows);
+            await expect.poll(() => guest.locator('#open-result').textContent()).toBe('denied');
+            expect(await openedRows()).toEqual([]);
+            expect(await guest.locator('#work-title').textContent()).toBe('Preparing report');
+            // The independently bundled SDK and the App-supplied client use the same live document.
+            expect(await guest.evaluate(async () => {
+                const api = await Reflect.get(window, 'happier').connect();
+                const work = await api.readResource({ hostRead: 'session.work.get', input: {} });
+                return JSON.parse(new TextDecoder().decode(work.bytes)).rows[0].title;
+            })).toBe('Preparing report');
+
+            const draft = guest.getByRole('textbox', { name: 'Draft' });
+            await draft.fill('unfinished draft');
+            await draft.evaluate((input: HTMLInputElement) => input.setSelectionRange(2, 8));
+            await guest.locator('#scroll-area').evaluate(element => { element.scrollTop = 73; });
+            const before = await readWorkGuestPosition(guest);
+            expect(before).toMatchObject({ focused: true, draft: 'unfinished draft', start: 2, end: 8, scrollTop: 73 });
+            await page.evaluate(() => (window as unknown as HarnessWindow).hostedFrameHarness.updateCallerWork('Report ready'));
+            await expect.poll(() => guest.locator('#work-title').textContent()).toBe('Report ready');
+            expect(await readWorkGuestPosition(guest)).toEqual(before);
+
+            await row.click();
+            await expect.poll(() => guest.locator('#open-result').textContent()).toBe('opened');
+            expect(await openedRows()).toEqual([{ kind: 'session', sessionId: 'browser-work-report' }]);
+
+            await page.getByRole('button', { name: 'Park Work' }).click();
+            await page.getByRole('button', { name: 'App control' }).click();
+            await expect.poll(() => guest.locator('#open-result').textContent()).toMatch(/^(denied|unavailable)$/);
+            expect(await openedRows()).toEqual([{ kind: 'session', sessionId: 'browser-work-report' }]);
         } finally { await browser.close(); }
     });
 

@@ -3,7 +3,7 @@ import { VERIFY_SAVED_SECRET_SOURCE_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import { PluginSecretSourceVerifyResultV1Schema } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { readSavedSecretCatalogInContext, readSavedSecretCatalogMetadataInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalogInContext, readSavedSecretCatalogLabelsInContext, readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { homeDomainActionFailureFromDomainFailure, homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
 import { createSavedSecretResource, updateSavedSecretResourceInContext, deleteSavedSecretResource,
     type SavedSecretAdmittedMutationExecute } from './savedSecretResourceOperations';
@@ -40,7 +40,7 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
         };
         const read = async (secretId?: string) => {
             const catalog = secretId === undefined
-                ? await readSavedSecretCatalogMetadataInContext(account, context.signal)
+                ? await readSavedSecretCatalogLabelsInContext(account, context.signal)
                 : await readSavedSecretCatalogInContext(account, context.signal, { resourceId: secretId });
             account.assertCurrent();
             if (!catalog.ok) throw createActionExecuteFailureError(homeDomainActionFailureFromDomainFailure(actionId, catalog.failure));
@@ -73,11 +73,14 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
             list: async secretId => {
                 const secrets = await Promise.all((await read(secretId)).map(async entry => {
                     const ref = parseSavedSecretRefV1(entry.ref);
-                    if (ref.kind !== 'shared_resource' || !entry.name || !entry.kind || entry.revision === null) return null;
-                    const opened = entry.storage?.kind === 'external'
+                    if (ref.kind !== 'shared_resource') return null;
+                    if (!entry.kind || entry.revision === null) return { secretId: ref.resourceId, name: null };
+                    const opened = (secretId !== undefined && entry.encryptionMode === 'e2ee') || entry.storage?.kind === 'external'
                         ? await readSavedSecretContentsInContext(account, [entry.ref], context.signal, { expectedRevision: entry.revision }) : null;
                     const content = opened?.ok ? opened.contents.get(entry.ref)?.content : undefined;
-                    return { secretId: ref.resourceId, name: entry.name, kind: entry.kind, revision: entry.revision,
+                    const name = content?.name ?? (secretId !== undefined && entry.encryptionMode === 'e2ee' ? null : entry.name);
+                    if (name === null) return { secretId: ref.resourceId, name };
+                    return { secretId: ref.resourceId, name, kind: entry.kind, revision: entry.revision,
                         ...(content?.v === 2 && content.source.kind === 'external' ? { source: content.source } : {}) };
                 }));
                 return secrets.filter(secret => secret !== null);
@@ -108,7 +111,16 @@ export function createUiPersonalSavedSecretActionExecute(account: LazyActionAcco
                 const result = await createSavedSecretResource({ scope, name: args.name, kind: source?.kind === 'passkey' ? 'other' : args.kind ?? 'apiKey',
                     ...(source ? { source } : { value: args.value }), signal: context.signal,
                     accountGrants: [], teamGrants: [], groupGrants: [], executeAdmittedMutation });
-                if (!result.ok) refusal(result.failure?.code ?? result.reason, storedSource ? { storedSource } : result.failure?.context);
+                if (!result.ok) {
+                    const failure = result.failure?.actionFailure;
+                    if (failure?.errorCode === 'recipient_key_unavailable') {
+                        throw createActionExecuteFailureError({
+                            ...failure,
+                            ...(storedSource ? { details: { ...result.failure?.context, storedSource } } : {}),
+                        });
+                    }
+                    refusal(result.failure?.code ?? result.reason, storedSource ? { storedSource } : result.failure?.context);
+                }
                 const ref = parseSavedSecretRefV1(result.resourceRef);
                 if (ref.kind !== 'shared_resource') refusal('invalid_resource_reference');
                 return { secretId: ref.resourceId, secretRef: result.resourceRef };

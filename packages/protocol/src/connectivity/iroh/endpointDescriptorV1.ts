@@ -18,6 +18,9 @@ import { isValidIpv4Address, isValidIpv6Address } from '../ipAddressLiteral.js';
  */
 
 export const IROH_ENDPOINT_DESCRIPTOR_VERSION_V1 = 1 as const;
+export const MACHINE_ENDPOINT_PROOF_REQUIRED = 'machine_endpoint_proof_required' as const;
+export const MACHINE_ENDPOINT_PROOF_REQUIRED_MESSAGE =
+  'Update Happier on that computer or sign in there again. If it is Restricted, add it again.';
 
 export const IROH_DESCRIPTOR_MAX_URL_UTF8_BYTES = 512;
 export const IROH_DESCRIPTOR_MAX_RELAY_URLS = 64;

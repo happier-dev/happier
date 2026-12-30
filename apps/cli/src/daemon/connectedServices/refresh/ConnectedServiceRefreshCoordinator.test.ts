@@ -17,7 +17,7 @@ import {
   openQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
 import { parseQualifiedConnectedAccountCredentialPlaintextV1, projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
-import { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountCredentialHealthPatchV4Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialMutationSuccessV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, QualifiedConnectedAccountRefreshLeaseResponseV4Schema, isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type {
   ConnectedServiceCredentialRevisionV1,
   QualifiedConnectedAccountCredentialSnapshotV4,
@@ -34,9 +34,6 @@ import type { materializeConnectedServicesForSpawn } from '../materialize/materi
 import { logger } from '@/ui/logger';
 import { buildConnectedServiceCredentialRecord } from '@happier-dev/protocol';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
-import {
-  computeClaudeSubscriptionAccessTokenFingerprint,
-} from '@happier-dev/plugins-claude/agent/auth/services/cloud/refreshBridge';
 import { resolveConnectedServiceMaterializedRootDir } from '../materialize/resolveConnectedServiceMaterializedRootDir';
 import { resolveConnectedServiceGroupHomeDir } from '../homes/resolveConnectedServiceHomeDir';
 import {
@@ -62,7 +59,13 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { ConnectedServiceAuthGroupSwitchCoordinator, InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { readConnectedServiceRuntimeAuthFailureSourceBinding } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
-import { handleConnectedServiceRuntimeAuthFailureForSession } from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import {
+  authorizeConnectedServiceRuntimeAuthFailureSource,
+  handleConnectedServiceRuntimeAuthFailureForSession,
+} from '../runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
+import { RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
+import { resolveRuntimeAuthFailureSourceProfile } from '../runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
+import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { computeConnectedServiceAccessTokenFingerprint } from './credentialFreshness/tokenFingerprint';
 import { createRpcCallError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { applyConnectedServiceRefreshToSessions } from '@/daemon/startup/connectedServiceRefreshSessionNotifications';
@@ -1017,631 +1020,6 @@ describe('ConnectedServiceRefreshCoordinator', () => {
     }));
     const codexHome = join(activeServerDir, 'daemon', 'connected-services', 'homes', 'openai-codex', 'work', 'codex', 'codex-home');
     await expect(readFile(join(codexHome, 'auth.json'), 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
-  });
-
-  it('force-refreshes Codex ChatGPT bridge credentials without a finite expiry', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
-
-    const now = 1_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: null,
-      oauth: {
-        accessToken: 'old-access',
-        refreshToken: 'old-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-
-    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-    let sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      kind: 'connected_service_credential',
-      material: { type: 'legacy', secret: credentials.encryption.secret },
-      payload: record,
-      randomBytes: (length) => randomBytes(length),
-    });
-
-    const api = {
-      getConnectedServiceCredentialSealed: vi.fn(async () => ({
-        credentialRevision,
-        sealed: { format: 'account_scoped_v1', ciphertext: sealedCiphertext },
-        metadata: { kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: null },
-      })),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialSealed: vi.fn(async (params: { sealed: { ciphertext: string } }) => {
-        sealedCiphertext = params.sealed.ciphertext;
-        credentialRevision = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
-      }),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        access_token: 'bridge-new-access',
-        refresh_token: 'bridge-new-refresh',
-        id_token: 'bridge-new-id',
-        expires_in: 3600,
-      }),
-    }));
-    installGlobalFetchMock(fetchMock);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'codex-refresh-attempt-force',
-      selection: {
-        kind: 'profile',
-        serviceId: 'openai-codex',
-        profileId: 'work',
-      },
-      chatgptPlanType: 'plus',
-      forceRefresh: true,
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    })).resolves.toEqual({
-      accessToken: 'bridge-new-access',
-      chatgptAccountId: 'acct',
-      chatgptPlanType: 'plus',
-      credentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1',
-    });
-
-    expect(fetchMock).toHaveBeenCalled();
-    expect(api.registerConnectedServiceCredentialSealed).toHaveBeenCalledTimes(1);
-  });
-
-  it('settles a delayed bridge refresh once and lets an admitted retry adopt its authoritative result', async () => {
-    vi.useFakeTimers();
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const now = 1_000_000;
-    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-    let record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: null,
-      oauth: {
-        accessToken: 'old-access',
-        refreshToken: 'old-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        credentialRevision,
-        content: { t: 'plain' as const, v: record },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async (params: { content: { v: typeof record } }) => {
-        record = params.content.v;
-        credentialRevision = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
-      }),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    let markProviderStarted!: () => void;
-    const providerStarted = new Promise<void>((resolve) => { markProviderStarted = resolve; });
-    const fetchMock = vi.fn(async () => {
-      markProviderStarted();
-      await new Promise<void>((resolve) => setTimeout(resolve, 10_001));
-      return {
-        ok: true,
-        json: async () => ({
-          access_token: 'one-authoritative-access',
-          refresh_token: 'one-authoritative-refresh',
-          expires_in: 3600,
-        }),
-      };
-    });
-    installGlobalFetchMock(fetchMock);
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-    const request = {
-      refreshAttemptId: 'codex-refresh-attempt-delayed',
-      selection: { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work' },
-      chatgptPlanType: 'plus',
-      forceRefresh: true,
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' as const,
-    };
-
-    const admitted = coordinator.refreshOpenAiCodexChatGptTokensForBridge(request);
-    await providerStarted;
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const retryWhileAdmitted = coordinator.refreshOpenAiCodexChatGptTokensForBridge(request);
-    await vi.advanceTimersByTimeAsync(10_001);
-    const expected = {
-      accessToken: 'one-authoritative-access',
-      chatgptAccountId: 'acct',
-      chatgptPlanType: 'plus',
-      credentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1',
-    };
-    await expect(admitted).resolves.toEqual(expected);
-    await expect(retryWhileAdmitted).resolves.toEqual(expected);
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request)).resolves.toEqual(expected);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(api.acquireConnectedServiceRefreshLease).toHaveBeenCalledTimes(1);
-    expect(api.registerConnectedServiceCredentialPlain).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
-  });
-
-  it('retains settled refresh attempt receipts across more than 256 account bindings', async () => {
-    const credentials: Credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } };
-    const now = 1_000_000;
-    const revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async ({ profileId }: { profileId: string }) => ({
-        credentialRevision: revision,
-        content: { t: 'plain' as const, v: buildConnectedServiceCredentialRecord({
-          now, serviceId: 'openai-codex', profileId, kind: 'oauth', expiresAt: null,
-          oauth: { accessToken: 'old-access', refreshToken: 'old-refresh', idToken: null,
-            scope: null, tokenType: null, providerAccountId: profileId, providerEmail: null },
-        }) },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    const fetchMock = vi.fn(async (): Promise<never> => { throw new Error('provider offline'); });
-    installGlobalFetchMock(fetchMock);
-    const coordinator = createRefreshCoordinator({ api, credentials, machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active', baseDir: '/tmp/happier-base', refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000, now: () => now });
-    const request = (index: number) => ({ refreshAttemptId: `attempt-${index}`,
-      selection: { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: `work-${index}` },
-      chatgptPlanType: null, forceRefresh: true, expectedCredentialRevision: revision });
-    for (let index = 0; index < 260; index += 1) {
-      await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request(index)))
-        .rejects.toThrow('connected_service_credential_refresh_unavailable');
-    }
-    const requestsBeforeReplay = fetchMock.mock.calls.length;
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(request(0)))
-      .rejects.toThrow('connected_service_credential_refresh_unavailable');
-    expect(fetchMock.mock.calls.length).toBe(requestsBeforeReplay);
-  });
-
-  it('allows a new refresh attempt to retry the same credential revision after the prior attempt rejects', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const now = 1_000_000;
-    let credentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-    let record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: null,
-      oauth: {
-        accessToken: 'old-access',
-        refreshToken: 'old-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        credentialRevision,
-        content: { t: 'plain' as const, v: record },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async (params: { content: { v: typeof record } }) => {
-        record = params.content.v;
-        credentialRevision = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
-      }),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    const fetchMock = vi.fn()
-      .mockRejectedValueOnce(new Error('temporary provider outage'))
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          access_token: 'retried-access',
-          refresh_token: 'retried-refresh',
-          expires_in: 3600,
-        }),
-      });
-    installGlobalFetchMock(fetchMock);
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-    const request = {
-      selection: { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work' },
-      chatgptPlanType: 'plus',
-      forceRefresh: true,
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' as ConnectedServiceCredentialRevisionV1,
-    };
-
-    const first = coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      ...request,
-      refreshAttemptId: 'attempt-a',
-    });
-    await expect(first).rejects.toThrow('connected_service_credential_refresh_unavailable');
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      ...request,
-      refreshAttemptId: 'attempt-a',
-    })).rejects.toThrow('connected_service_credential_refresh_unavailable');
-
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      ...request,
-      refreshAttemptId: 'attempt-b',
-    })).resolves.toMatchObject({ accessToken: 'retried-access' });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-  });
-
-  it('rejects a stale old-revision attempt without waiting for or evicting a newer pending attempt', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const now = 1_000_000;
-    let credentialRevision = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
-    let record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: null,
-      oauth: {
-        accessToken: 'rev3-access', refreshToken: 'rev3-refresh', idToken: 'fixture-id',
-        scope: null, tokenType: null, providerAccountId: 'acct', providerEmail: null,
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        credentialRevision,
-        content: { t: 'plain' as const, v: record },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async (params: { content: { v: typeof record } }) => {
-        record = params.content.v;
-        credentialRevision = 'csr_23456789ABCDEFGHJKMNPQRSTV';
-      }),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    let releaseProvider!: () => void;
-    const providerRelease = new Promise<void>((resolve) => { releaseProvider = resolve; });
-    const fetchMock = vi.fn(async () => {
-      await providerRelease;
-      return {
-        ok: true,
-        json: async () => ({ access_token: 'rev4-access', refresh_token: 'rev4-refresh', expires_in: 3600 }),
-      };
-    });
-    installGlobalFetchMock(fetchMock);
-    const coordinator = createRefreshCoordinator({
-      api, credentials, machineIdProvider: () => 'machine-1', activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base', refreshWindowMs: 60_000, refreshLeaseMs: 30_000, now: () => now,
-    });
-    const selection = { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work' };
-    const current = coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'rev3-attempt', selection, chatgptPlanType: 'plus', forceRefresh: true,
-      expectedCredentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1',
-    });
-    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
-    const stale = coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'rev1-attempt', selection, chatgptPlanType: 'plus', forceRefresh: true,
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    });
-
-    await expect(Promise.race([
-      stale.then(() => 'resolved', () => 'rejected'),
-      new Promise<'still_pending'>((resolve) => setTimeout(() => resolve('still_pending'), 20)),
-    ])).resolves.toBe('rejected');
-    releaseProvider();
-    await expect(current).resolves.toMatchObject({ accessToken: 'rev4-access' });
-    await expect(stale).rejects.toThrow('connected_service_credential_revision_mismatch');
-    expect(fetchMock).toHaveBeenCalledOnce();
-  });
-
-  it('keeps a newer fulfilled settlement adoptable after a stale old-revision replay', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const now = 1_000_000;
-    let credentialRevision = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
-    let record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex', profileId: 'work', kind: 'oauth', expiresAt: null,
-      oauth: {
-        accessToken: 'rev3-access', refreshToken: 'rev3-refresh', idToken: 'fixture-id',
-        scope: null, tokenType: null, providerAccountId: 'acct', providerEmail: null,
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        credentialRevision,
-        content: { t: 'plain' as const, v: record },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async (params: { content: { v: typeof record } }) => {
-        record = params.content.v;
-        credentialRevision = 'csr_23456789ABCDEFGHJKMNPQRSTV';
-      }),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({ access_token: 'rev4-access', refresh_token: 'rev4-refresh', expires_in: 3600 }),
-    }));
-    installGlobalFetchMock(fetchMock);
-    const coordinator = createRefreshCoordinator({
-      api, credentials, machineIdProvider: () => 'machine-1', activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base', refreshWindowMs: 60_000, refreshLeaseMs: 30_000, now: () => now,
-    });
-    const selection = { kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work' };
-    const currentRequest = {
-      refreshAttemptId: 'rev3-attempt', selection, chatgptPlanType: 'plus', forceRefresh: true,
-      expectedCredentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1' as ConnectedServiceCredentialRevisionV1,
-    };
-    const authoritative = await coordinator.refreshOpenAiCodexChatGptTokensForBridge(currentRequest);
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'rev1-attempt', selection, chatgptPlanType: 'plus', forceRefresh: true,
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    })).rejects.toThrow('connected_service_credential_revision_mismatch');
-
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge(currentRequest)).resolves.toEqual(authoritative);
-    expect(fetchMock).toHaveBeenCalledOnce();
-    expect(api.acquireConnectedServiceRefreshLease).toHaveBeenCalledOnce();
-    expect(api.registerConnectedServiceCredentialPlain).toHaveBeenCalledOnce();
-  });
-
-  it('adopts a fresh stored Codex access token when a forced retry names a different failed token', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const now = 1_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: now + 3_600_000,
-      oauth: {
-        accessToken: 'store-already-rotated-access',
-        refreshToken: 'current-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-        content: { t: 'plain' as const, v: record },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async () => {}),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'codex-refresh-attempt-adopt',
-      selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'work' },
-      chatgptPlanType: 'plus',
-      forceRefresh: true,
-      failingAccessTokenFingerprint: 'sha256:03235bf9',
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    })).resolves.toEqual({
-      accessToken: 'store-already-rotated-access',
-      chatgptAccountId: 'acct',
-      chatgptPlanType: 'plus',
-      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    });
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-  });
-
-  it('rejects a delayed Codex refresh callback authorized by a stale same-profile credential revision', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    const now = 1_000_000;
-    const currentCredentialRevision = 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1';
-    const staleCredentialRevision = 'csr_0123456789ABCDEFGHJKMNPQRS';
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      expiresAt: now + 3_600_000,
-      oauth: {
-        accessToken: 'current-rev3-access',
-        refreshToken: 'current-rev3-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({
-        credentialRevision: currentCredentialRevision,
-        content: { t: 'plain' as const, v: record },
-      })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(),
-      registerConnectedServiceCredentialPlain: vi.fn(),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    await expect(coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'codex-refresh-attempt-stale',
-      selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'work' },
-      chatgptPlanType: 'plus',
-      forceRefresh: true,
-      expectedCredentialRevision: staleCredentialRevision,
-      failingAccessTokenFingerprint: 'sha256:failed',
-    })).rejects.toThrow('connected_service_credential_revision_mismatch');
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-    expect(api.registerConnectedServiceCredentialPlain).not.toHaveBeenCalled();
-  });
-
-  it('F6: returns the current Codex access token WITHOUT a rotation when not forced and the token is still valid', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) },
-    };
-    if (credentials.encryption.type !== 'legacy') throw new Error('fixture');
-
-    const now = 1_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'openai-codex',
-      profileId: 'work',
-      kind: 'oauth',
-      // Far from expiry (well outside the refresh window) so a non-forced refresh is not needed.
-      expiresAt: now + 3_600_000,
-      oauth: {
-        accessToken: 'current-valid-access',
-        refreshToken: 'current-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'acct',
-        providerEmail: null,
-      },
-    });
-
-    const sealedCiphertext = sealAccountScopedBlobCiphertext({
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      kind: 'connected_service_credential',
-      material: { type: 'legacy', secret: credentials.encryption.secret },
-      payload: record,
-      randomBytes: (length) => randomBytes(length),
-    });
-
-    const api = {
-      getConnectedServiceCredentialSealed: vi.fn(async () => ({
-        credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-        sealed: { format: 'account_scoped_v1', ciphertext: sealedCiphertext },
-        metadata: { kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: now + 3_600_000 },
-      })),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialSealed: vi.fn(async () => {}),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-1',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    const result = await coordinator.refreshOpenAiCodexChatGptTokensForBridge({
-      refreshAttemptId: 'codex-refresh-attempt-current',
-      selection: { kind: 'profile', serviceId: 'openai-codex', profileId: 'work' },
-      chatgptPlanType: 'plus',
-      forceRefresh: false,
-      expectedCredentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    });
-
-    expect(result).toEqual({
-      accessToken: 'current-valid-access',
-      chatgptAccountId: 'acct',
-      chatgptPlanType: 'plus',
-      credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
-    });
-    // No provider call, no lease, no rotation when the current token is still valid.
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-    expect(api.registerConnectedServiceCredentialSealed).not.toHaveBeenCalled();
   });
 
   it('fails closed before plaintext credential access when the Account-mode authority is unavailable', async () => {
@@ -4907,7 +4285,7 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         materializationKey: `session-${authorityState}-purpose-authority`,
       });
 
-      await coordinator.handleExternalCredentialUpdate({
+      const delivery = coordinator.handleExternalCredentialUpdate({
         serviceId: 'openai-codex',
         profileId: 'work',
         credentialPresence: {
@@ -4917,14 +4295,18 @@ describe('ConnectedServiceRefreshCoordinator', () => {
         executionAuthority: 'fresh_user_action',
       });
 
-      expect(resolveQualifiedPurposeBindingSnapshot).toHaveBeenCalledOnce();
       if (authorityState === 'valid') {
+        await delivery;
         expect(materializer).toHaveBeenCalledOnce();
         expect(onAuthUpdated).toHaveBeenCalledOnce();
       } else {
+        await expect(delivery).rejects.toMatchObject({
+          diagnostic: { providerErrorCode: 'connected_service_qualified_purpose_authority_unavailable' },
+        });
         expect(materializer).not.toHaveBeenCalled();
         expect(onAuthUpdated).not.toHaveBeenCalled();
       }
+      expect(resolveQualifiedPurposeBindingSnapshot).toHaveBeenCalledOnce();
     },
   );
 
@@ -5069,332 +4451,6 @@ describe('ConnectedServiceRefreshCoordinator', () => {
   });
 });
 
-describe('ConnectedServiceRefreshCoordinator Claude subscription bridge', () => {
-  it('returns a setup-token credential as-is without refreshing (access-only, no rotation)', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) },
-    };
-    const now = 2_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'claude-subscription',
-      profileId: 'setup',
-      kind: 'token',
-      token: { token: 'sk-ant-oat01-setup-secret', providerAccountId: 'anthropic-acct', providerEmail: null },
-    });
-
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: record } })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-claude-setup',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    await expect(coordinator.refreshClaudeSubscriptionTokensForBridge({
-      selection: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'setup' },
-      expectedCredentialRevision: 'csr_ZYXWVUTSRQPONMLKJHGFEDCBA1',
-    })).rejects.toThrow('connected_service_credential_revision_mismatch');
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    const result = await coordinator.refreshClaudeSubscriptionTokensForBridge({
-      selection: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'setup' },
-      expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
-    });
-
-    expect(result).toEqual({
-      accessToken: 'sk-ant-oat01-setup-secret',
-      anthropicAccountId: 'anthropic-acct',
-      expiresAt: null,
-    });
-    // Setup-tokens are non-rotating: no refresh request is made.
-    expect(fetchMock).not.toHaveBeenCalled();
-    // Access-only response carries no refresh token.
-    expect(result).not.toHaveProperty('refreshToken');
-  });
-
-  it('refreshes an OAuth credential and returns the rotated access token only (refresh stays in the store)', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
-    };
-    const now = 2_000_000;
-    let record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'claude-subscription',
-      profileId: 'oauth',
-      kind: 'oauth',
-      expiresAt: now + 1_000,
-      oauth: {
-        accessToken: 'old-claude-access',
-        refreshToken: 'old-claude-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'claude-acct',
-        providerEmail: null,
-      },
-    });
-
-    const fetchMock = vi.fn(async () => ({
-      ok: true,
-      json: async () => ({
-        access_token: 'rotated-claude-access',
-        refresh_token: 'rotated-claude-refresh',
-        expires_in: 3600,
-      }),
-    }));
-    installGlobalFetchMock(fetchMock);
-
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: record } })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async (params: { content: { v: typeof record } }) => {
-        record = params.content.v;
-      }),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-claude-oauth',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    const result = await coordinator.refreshClaudeSubscriptionTokensForBridge({
-      selection: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'oauth' },
-      expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
-    });
-
-    expect(result.accessToken).toBe('rotated-claude-access');
-    expect(result.anthropicAccountId).toBe('claude-acct');
-    // No refresh token in the bridge response.
-    expect(result).not.toHaveProperty('refreshToken');
-    expect(JSON.stringify(result)).not.toContain('rotated-claude-refresh');
-    expect(JSON.stringify(result)).not.toContain('old-claude-refresh');
-    // The rotated refresh token is persisted in the store (never returned).
-    expect(api.registerConnectedServiceCredentialPlain).toHaveBeenCalledTimes(1);
-    expect(record.oauth?.refreshToken).toBe('rotated-claude-refresh');
-  });
-
-  it('adopts a fresh stored Claude OAuth access token before forced bridge rotation when the failed token differs', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
-    };
-    const now = 2_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'claude-subscription',
-      profileId: 'oauth',
-      kind: 'oauth',
-      expiresAt: now + 3_600_000,
-      oauth: {
-        accessToken: 'store-already-rotated-access',
-        refreshToken: 'store-current-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'claude-acct',
-        providerEmail: null,
-      },
-    });
-
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: record } })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async () => {}),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-claude-oauth',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    const failingAccessTokenFingerprint = computeClaudeSubscriptionAccessTokenFingerprint('old-failed-access');
-    const result = await coordinator.refreshClaudeSubscriptionTokensForBridge({
-      selection: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'oauth' },
-      expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
-      forceRefresh: true,
-      shouldAdoptCurrentAccessToken: (accessToken) =>
-        computeClaudeSubscriptionAccessTokenFingerprint(accessToken) !== failingAccessTokenFingerprint,
-    });
-
-    expect(result.accessToken).toBe('store-already-rotated-access');
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-    expect(api.registerConnectedServiceCredentialPlain).not.toHaveBeenCalled();
-  });
-
-  // Invariant guard (CLOSE-18 adopt-fresh-first): pins the BEHAVIOR, not a file path — a forced
-  // reactive refresh whose store token differs from the failing token must ADOPT the store token
-  // (no rotation, no refresh-token burn) even when that store token sits INSIDE the refresh-expiry
-  // window. If a future migration drops adopt-fresh-first or re-over-gates it on the expiry window,
-  // this test fails.
-  it('INVARIANT: adopts a near-expiry (within refresh window) fresh Claude OAuth token before forced bridge rotation when the failed token differs', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
-    };
-    const now = 2_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'claude-subscription',
-      profileId: 'oauth',
-      kind: 'oauth',
-      // Inside the 60s refresh window (near expiry) but NOT past expiry: the store already rotated
-      // to this token, so a concurrent 401 retry must adopt it instead of burning the refresh token.
-      expiresAt: now + 30_000,
-      oauth: {
-        accessToken: 'store-already-rotated-access',
-        refreshToken: 'store-current-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'claude-acct',
-        providerEmail: null,
-      },
-    });
-
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: record } })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async () => {}),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-claude-oauth',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    const failingAccessTokenFingerprint = computeClaudeSubscriptionAccessTokenFingerprint('old-failed-access');
-    const result = await coordinator.refreshClaudeSubscriptionTokensForBridge({
-      selection: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'oauth' },
-      expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
-      forceRefresh: true,
-      shouldAdoptCurrentAccessToken: (accessToken) =>
-        computeClaudeSubscriptionAccessTokenFingerprint(accessToken) !== failingAccessTokenFingerprint,
-    });
-
-    expect(result.accessToken).toBe('store-already-rotated-access');
-    // Adopted, not rotated: no provider call, no lease, no re-persist — the refresh token is preserved.
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-    expect(api.registerConnectedServiceCredentialPlain).not.toHaveBeenCalled();
-  });
-
-  it('F6: returns the current Claude OAuth access token WITHOUT a rotation when not forced and the token is still valid', async () => {
-    const credentials: Credentials = {
-      token: 'happy-token',
-      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(8) },
-    };
-    const now = 2_000_000;
-    const record = buildConnectedServiceCredentialRecord({
-      now,
-      serviceId: 'claude-subscription',
-      profileId: 'oauth',
-      kind: 'oauth',
-      // Far from expiry so a non-forced refresh returns the current token without rotating.
-      expiresAt: now + 3_600_000,
-      oauth: {
-        accessToken: 'current-valid-claude-access',
-        refreshToken: 'current-claude-refresh',
-        idToken: 'fixture-id',
-        scope: null,
-        tokenType: null,
-        providerAccountId: 'claude-acct',
-        providerEmail: null,
-      },
-    });
-
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch);
-
-    const api = {
-      getAccountEncryptionMode: vi.fn(async () => 'plain'),
-      getConnectedServiceCredentialPlain: vi.fn(async () => ({ content: { t: 'plain' as const, v: record } })),
-      getConnectedServiceCredentialSealed: vi.fn(async () => null),
-      acquireConnectedServiceRefreshLease: vi.fn(async () => ({ acquired: true, leaseUntil: now + 60_000 })),
-      registerConnectedServiceCredentialPlain: vi.fn(async () => {}),
-    } as unknown as ApiClient;
-    completeCredentialAuthorityBoundaryFixture(api);
-
-    const coordinator = createRefreshCoordinator({
-      api,
-      credentials,
-      machineIdProvider: () => 'machine-claude-oauth',
-      activeServerDir: '/tmp/happier-active',
-      baseDir: '/tmp/happier-base',
-      refreshWindowMs: 60_000,
-      refreshLeaseMs: 30_000,
-      now: () => now,
-    });
-
-    const result = await coordinator.refreshClaudeSubscriptionTokensForBridge({
-      selection: { kind: 'profile', serviceId: 'claude-subscription', profileId: 'oauth' },
-      expectedCredentialRevision: 'csr_abcdefghijklmnopqrstuv',
-      forceRefresh: false,
-    });
-
-    expect(result.accessToken).toBe('current-valid-claude-access');
-    expect(result.anthropicAccountId).toBe('claude-acct');
-    expect(result.expiresAt).toBe(now + 3_600_000);
-    // No provider call, no lease, no rotation when the current token is still valid.
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(api.acquireConnectedServiceRefreshLease).not.toHaveBeenCalled();
-    expect(api.registerConnectedServiceCredentialPlain).not.toHaveBeenCalled();
-    // No refresh token in the bridge response.
-    expect(result).not.toHaveProperty('refreshToken');
-    expect(JSON.stringify(result)).not.toContain('current-claude-refresh');
-  });
-});
-
 describe('ConnectedServiceRefreshCoordinator refused credentials reported by running Sessions', () => {
   const serviceId = 'claude-subscription' as const;
   const qualifiedServiceId = 'happier.agent.claude/claude-subscription' as const;
@@ -5402,8 +4458,9 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
 
   async function createRefusedSessions(options: Readonly<{ vendorSignedOut?: boolean; renewedForSeconds?: number;
     expiresInSeconds?: number; handOut?: (sessionId: string) => Promise<void>;
-    sessionIds?: readonly string[]; apply?: (sessionId: string) => Promise<void> }> = {}) {
-    const now = 1_000_000;
+    sessionIds?: readonly string[]; apply?: (sessionId: string) => Promise<void>;
+    daemonReportIntake?: boolean; exactLiveSource?: boolean; switchOnReauth?: boolean }> = {}) {
+    let now = 1_000_000;
     const credentials: Credentials = { token: 'happy-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(9) } };
     let revisionNumber = 1;
     const revision = () => `csr_${String(revisionNumber).padStart(22, '0')}` as ConnectedServiceCredentialRevisionV1;
@@ -5413,7 +4470,9 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
         scope: 'user:inference user:profile user:sessions:claude_code', tokenType: 'Bearer',
         providerAccountId: 'acct', providerEmail: null },
     });
-    const updateHealth = vi.fn(async () => {});
+    const updateHealth = vi.fn(async ({ health }: { health: QualifiedConnectedAccountCredentialSnapshotV4['health'] }) => {
+      qualifiedCredentialBoundaryHealth.set(api, health);
+    });
     const checkedAccounts: string[] = [];
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),
@@ -5499,40 +4558,157 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
     }
 
     // Home owns the pool row; the switch owner above it stays real.
-    const commitSwitch = vi.fn(async () => { throw new Error('unexpected pool switch'); });
+    const loadState = async () => ({
+      serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: pool.active, generation: pool.generation,
+      runtimeStateRevision: 0, credentialRevision: revision(),
+      policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' as const },
+      members: ['member-a', 'member-b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
+      memberStatesByProfileId: new Map(),
+    });
+    const commitSwitch = vi.fn(async ({ toProfileId }: { toProfileId: string }) => {
+      if (!options.switchOnReauth) throw new Error('unexpected pool switch');
+      pool = { active: toProfileId, generation: pool.generation + 1 };
+      return await loadState();
+    });
     const recordObservedFailureState = vi.fn(async () => {});
     const switchCoordinator = new ConnectedServiceAuthGroupSwitchCoordinator({
       leases: new InMemoryConnectedServiceAuthGroupSwitchLeaseRegistry(), nowMs: () => now,
-      loadState: async () => ({ serviceId: qualifiedServiceId, groupId: 'pool', activeProfileId: 'member-a', generation: 4, runtimeStateRevision: 0,
-        policy: { ...DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, autoSwitch: true, strategy: 'priority' },
-        members: ['member-a', 'member-b'].map((profileId, priority) => ({ profileId, priority, enabled: true, createdAtMs: 1 })),
-        memberStatesByProfileId: new Map() }),
-      commitSwitch, recordObservedFailureState, applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
+      loadState, commitSwitch, recordObservedFailureState, applyGeneration: async () => ({ ok: true, mode: 'hot_apply' }),
     });
     const registeredSource = async ({ sessionId }: Readonly<{ sessionId: string }>) =>
       readConnectedServiceRuntimeAuthFailureSourceBinding(registry.getBySessionId(sessionId)!, qualifiedServiceId);
+    const source = {
+      getChildren: () => sessions,
+      resolveRegisteredRuntimeAuthFailureSource: registeredSource,
+      resolveCurrentRuntimeAuthFailureSource: options.exactLiveSource === false ? async () => null : registeredSource,
+      resolveProviderQualifiedRuntimeAuthFailureSource: ({ classification }: Pick<Parameters<typeof resolveRuntimeAuthFailureSourceProfile>[0], 'classification'>) =>
+        resolveRuntimeAuthFailureSourceProfile({
+          classification,
+          getGroupMembers: async () => (await readGroup()).members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
+            .map(member => ({ profileId: member.connectedAccountId })),
+          resolveProviderAccountIdentity: async profileId => ({ providerAccountId: profileId, providerOrganizationId: `${profileId}-org` }),
+        }),
+    };
+    const scheduler = options.daemonReportIntake ? new RuntimeAuthRecoveryScheduler({
+      nowMs: () => now,
+      recover: async () => { throw new Error('Expected the report to settle in-band'); },
+    }) : undefined;
+    const continued: Array<{ sessionId: string; profileId: string | null; revision: string | null }> = [];
     const app = createDaemonControlApp({ getChildren: () => sessions, machineId: 'machine', controlToken: 'token',
       stopSession: async () => ({ status: 'not_found' }),
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       requestShutdown: () => {}, onHappySessionWebhook: () => {},
-      handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({ ...input,
-        getChildren: () => sessions, switchCoordinator: options.vendorSignedOut ? null : switchCoordinator,
-        resolveRegisteredRuntimeAuthFailureSource: registeredSource, resolveCurrentRuntimeAuthFailureSource: registeredSource,
+      ...(scheduler ? {
+        runtimeAuthRecoveryScheduler: scheduler,
+        authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({ ...source, ...input }),
+      } : {}),
+      handleConnectedServiceRuntimeAuthFailure: input => handleConnectedServiceRuntimeAuthFailureForSession({ ...source, ...input,
+        switchCoordinator: !options.vendorSignedOut || options.switchOnReauth ? switchCoordinator : null,
         refreshConnectedServiceCredentialForRuntimeAuthFailure: refresh =>
-          coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...refresh, serviceId }) }) });
-    const reportRefusal = async (sessionId: string, known: Readonly<{
-      expectedCredentialRevision?: string; failingAccessTokenFingerprint?: string;
-    }>) => {
+          coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...refresh, serviceId }),
+        continueAfterRuntimeAuthSwitch: async continuation => {
+          continued.push({ sessionId: continuation.sessionId, profileId: continuation.activeProfileId,
+            revision: heldRevision(continuation.sessionId) });
+        },
+      }),
+    });
+    if (scheduler) app.addHook('onClose', async () => { scheduler.dispose(); });
+    const reportRefusal = async (sessionId: string, known: Partial<NonNullable<Parameters<typeof handleConnectedServiceRuntimeAuthFailureForSession>[0]['classification']>>, reportId?: string) => {
       const response = await app.inject({ method: 'POST', url: '/connected-service-runtime-auth/failure',
-        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, classification: { kind: 'auth_expired',
+        headers: { 'x-happier-daemon-token': 'token' }, payload: { sessionId, reportId, classification: { kind: 'auth_expired',
           serviceId: qualifiedServiceId, groupId: 'pool', profileId: 'member-a', groupGeneration: 4, resetsAtMs: null,
           planType: null, rateLimits: null, source: 'structured_provider_error', ...known } } });
       return response.json();
     };
     return { coordinator, registry, checkedAccounts, app, renewals, updatedSessions, commitSwitch, recordObservedFailureState, updateHealth, heldRevision,
-      reportRefusal, revision, movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; }, acknowledge: () => { acknowledges = true; }, renew: () =>
+      reportRefusal, revision, continued, scheduler, readGroup, now: () => now, advance: (ms: number) => { now += ms; },
+      movePool: (active: string) => { pool = { active, generation: pool.generation + 1 }; }, acknowledge: () => { acknowledges = true; }, renew: () =>
         coordinator.refreshConnectedServiceCredentialForSpawnPreflight({ ...memberA, force: true }) };
   }
+
+  function refusalFingerprint(occurredAt: number, agentTurnId: string): string {
+    return buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error',
+      source: 'auth_error', agentId: 'claude', agentTurnId, occurredAt,
+    });
+  }
+
+  it.each([
+    { evidence: 'issued revision', delayMs: 0 },
+    { evidence: 'issued revision', delayMs: 3 * 60_000 },
+    { evidence: 'reported organization', delayMs: 3 * 60_000 },
+  ])('continues a late Claude refusal with $evidence after $delayMs ms on the stored sign-in', async ({ evidence, delayMs }) => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false });
+    try {
+      const old = h.revision();
+      const fingerprint = refusalFingerprint(h.now(), 'late-turn');
+      const late = evidence === 'issued revision'
+        ? { expectedCredentialRevision: old, runtimeIssueFingerprint: fingerprint }
+        : { profileId: null, groupGeneration: null, providerReportedOrganizationId: 'member-a-org', runtimeIssueFingerprint: fingerprint };
+      h.advance(1);
+      h.acknowledge();
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old }, 'first-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      const renewed = h.revision();
+      expect(renewed).not.toBe(old);
+      expect(h.heldRevision('session-2')).toBe(renewed);
+
+      h.advance(delayMs);
+      const response = await h.reportRefusal('session-2', late, 'late-refusal');
+      expect.soft(response).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(await h.reportRefusal('session-2', late, 'late-refusal')).toEqual(response);
+      expect.soft(h.continued).toEqual(['session-1', 'session-2'].map(sessionId => ({ sessionId, profileId: 'member-a', revision: renewed })));
+      expect.soft(h.scheduler?.read('session-2')).toMatchObject({ status: 'resumed_awaiting_proof' });
+      expect(h.renewals).toHaveBeenCalledOnce();
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+      expect(h.recordObservedFailureState).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
+  it('keeps an old report superseded when the provider supplies an exact current binding', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true });
+    try {
+      const old = h.revision();
+      h.acknowledge();
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: old }, 'first-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(h.heldRevision('session-2')).toBe(h.revision());
+      const late = await h.reportRefusal('session-2', { expectedCredentialRevision: old }, 'late-refusal');
+      expect(late).toMatchObject({ ok: true, result: { status: 'recovery_superseded' } });
+      expect(h.continued.map(({ sessionId }) => sessionId)).toEqual(['session-1']);
+      expect(h.renewals).toHaveBeenCalledOnce();
+    } finally { await h.app.close(); }
+  });
+
+  it('renews again when an organization refusal is observed after the stored renewal', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false });
+    try {
+      h.acknowledge();
+      const first = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() }, 'first-refusal');
+      expect(first).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      const renewed = h.revision();
+      h.advance(1);
+      const response = await h.reportRefusal('session-2', {
+        profileId: null, groupGeneration: null, providerReportedOrganizationId: 'member-a-org',
+        runtimeIssueFingerprint: refusalFingerprint(h.now(), 'current-turn'),
+      }, 'current-refusal');
+      expect(response).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
+      expect(h.revision()).not.toBe(renewed);
+      expect(h.continued.at(-1)).toEqual({ sessionId: 'session-2', profileId: 'member-a', revision: h.revision() });
+      expect(h.renewals).toHaveBeenCalledTimes(2);
+      expect(h.commitSwitch).not.toHaveBeenCalled();
+    } finally { await h.app.close(); }
+  });
+
+  it('moves to the next pool account when renewal of the currently refused sign-in fails', async () => {
+    const h = await createRefusedSessions({ daemonReportIntake: true, exactLiveSource: false, vendorSignedOut: true, switchOnReauth: true });
+    try {
+      const response = await h.reportRefusal('session-1', { expectedCredentialRevision: h.revision() }, 'current-refusal');
+      expect(response).toMatchObject({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched', activeProfileId: 'member-b' } } });
+      expect((await h.readGroup()).activeConnectedAccountId).toBe('member-b');
+      expect(h.renewals).toHaveBeenCalledOnce();
+    } finally { await h.app.close(); }
+  });
 
   it.each([
     { evidence: 'credential revision', known: (old: string) => ({ expectedCredentialRevision: old }) },
@@ -5691,11 +4867,12 @@ describe('ConnectedServiceRefreshCoordinator refused credentials reported by run
       const old = h.revision();
       await h.renew();
       h.acknowledge();
-      const [, start] = await Promise.all([
+      const [recovery, start] = await Promise.all([
         h.coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure({ ...memberA, sessionId: 'session-1',
-          refusedCredential: { credentialRevision: old } }),
+          refusedCredential: { credentialRevision: old, accessTokenFingerprint: computeConnectedServiceAccessTokenFingerprint('access-1') } }),
         h.coordinator.refreshConnectedServiceCredentialForSpawnPreflight(memberA),
       ]);
+      expect(recovery.credential?.oauth?.accessToken).toBe('access-2');
       expect(h.renewals).toHaveBeenCalledTimes(2);
       expect(start.credential?.oauth?.accessToken).toBe('access-3');
     } finally { await h.app.close(); }

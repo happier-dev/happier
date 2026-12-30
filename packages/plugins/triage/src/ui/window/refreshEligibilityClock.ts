@@ -54,9 +54,10 @@ export function useTriageRefreshEligibilityNowV1(
     // At least one millisecond, so a deadline that is still ahead by less than
     // a tick cannot spin: the block is active only while `nextEligibleAtMs` is
     // strictly greater than now, so the next observation always makes progress.
+    // The timer delay is signed 32-bit. Re-arm for the same deadline after a long arm.
     const wake = setTimeout(
       () => { setObservedExpiries((count) => count + 1); },
-      Math.max(1, deadlineMs - Date.now()),
+      Math.min(2_147_483_647, Math.max(1, deadlineMs - Date.now())),
     );
     return () => { clearTimeout(wake); };
   }, [active, deadlineMs, observedExpiries]);

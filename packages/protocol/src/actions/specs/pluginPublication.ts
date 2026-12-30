@@ -79,7 +79,6 @@ export type PluginPublishStatusActionInput = z.infer<typeof PluginPublishStatusA
 export const PLUGIN_PUBLICATION_GITHUB_PLUGIN_ID = 'happier.scm.forge.github';
 export const PLUGIN_PUBLICATION_BOT_TEMPLATE_CHILD_ROLE = 'bot-template-release';
 export const PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES = {
-  'scm.hostingRepository.describePublishTargets': 'github-repository-describe',
   'scm.hostingRepository.publish': 'github-repository-publish',
   'scm.commit.create': 'github-source-commit',
   'scm.remote.push': 'github-source-push',
@@ -98,9 +97,6 @@ export function pluginPublicationReviewedChildren(input: unknown): HostReviewedC
       releasedAtMs: botTemplate.release.releasedAtMs } });
   if (!github) return children;
   if (github.createRepository && projectRoot) {
-    children.push({ action: 'scm.hostingRepository.describePublishTargets', role: PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES['scm.hostingRepository.describePublishTargets'],
-      input: projectNativeJsonValueForTransport({ cwd: projectRoot, providerKind: 'github',
-        ...(github.createRepository.providerId ? { providerId: github.createRepository.providerId } : {}) }) });
     children.push({ action: 'scm.hostingRepository.publish', role: PLUGIN_PUBLICATION_GITHUB_CHILD_ROLES['scm.hostingRepository.publish'],
       input: projectNativeJsonValueForTransport({ ...github.createRepository, cwd: projectRoot, pushCurrentBranch: false }) });
   }

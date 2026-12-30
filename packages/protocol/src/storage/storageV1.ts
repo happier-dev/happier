@@ -151,6 +151,8 @@ export const StorageItemV1Schema = lazyZodSchema(() => z.strictObject({
   verdict: z.enum(['safe', 'caution', 'keep', 'forbidden', 'check']), reason: StorageReasonV1Schema,
   collectable: z.boolean(), loses: z.optional(z.array(StorageReasonV1Schema)),
   retainedFor: z.optional(z.literal('former_access')),
+  // Null denotes a detached checkout. Omission means there is no known checkout branch.
+  worktreeBranch: z.optional(z.nullable(z.string().check(z.minLength(1)))),
 }));
 export type StorageItemV1 = z.infer<typeof StorageItemV1Schema>;
 export const PileSummaryV1Schema = lazyZodSchema(() => z.object({

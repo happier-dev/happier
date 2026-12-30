@@ -80,8 +80,6 @@ export function useBugReportComposerModel(input: Readonly<{
   setDiagnosticsKinds: (value: string[]) => void;
   pastedCliDoctorSnapshotJson: string;
   setPastedCliDoctorSnapshotJson: (value: string) => void;
-  acceptedPrivacyNotice: boolean;
-  setAcceptedPrivacyNotice: (value: boolean) => void;
   submitting: boolean;
   existingIssueNumber: number | null;
   setExistingIssueNumber: (value: number | null) => void;

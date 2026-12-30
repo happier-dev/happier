@@ -36,6 +36,7 @@ import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invoc
 import { MachineEffectInternalRequestSchema } from '@/machines/setup/effectInternalProtocol';
 import { prepareDedicatedDaemonBootstrap } from './dedicatedDaemonBootstrap';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
 import { projectDeploymentException } from '@/deployments/deploymentFailure';
 
 const execFileAsync = promisify(execFile);
@@ -950,9 +951,10 @@ describe('runManagedMachineEnrollment', () => {
     expect(commands[0]).toContain('uname -s; uname -m;');
   });
   it('uses the ordinary Maritime sandbox home when enrollment configures native boot', async () => {
+    const unavailable = createUnavailablePluginServices();
     const kit = await createPluginTestkit({ manifest: MARITIME.manifest, module: MARITIME, services: {
-      connectedAccounts: { materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }) },
-      http: { request: async request => ({
+      connectedAccounts: { ...unavailable.connectedAccounts, materialize: async () => ({ kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' } }) },
+      http: { ...unavailable.http, request: async request => ({
         status: 200, finalUrl: request.url, headers: {},
         body: new TextEncoder().encode(JSON.stringify({ id: 'guest', name: 'happier-ordinary-user', state: 'running',
           forEndUser: true, dataPlaneUrl: 'https://api-guest.sb.mtm.sh/v1', secret: 'sandbox-token' })),

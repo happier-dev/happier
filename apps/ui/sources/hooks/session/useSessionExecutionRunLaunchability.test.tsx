@@ -156,11 +156,14 @@ describe('useSessionExecutionRunLaunchability', () => {
         externalSessionRuntimeSpy.mockImplementation(() => ({ takeoverRequired: false, status: { runnerActive: true } }));
     });
 
-    it.each([true, false])('tells a person the Session is shared with that only its owner starts agents here (active: %s)', async (active) => {
+    it.each([false, true])('uses the Session input grant for the shared launcher (Can edit: %s)', async (submitAgentInput) => {
         const { useSessionExecutionRunLaunchability } = await import('./useSessionExecutionRunLaunchability');
-        const shared = createSessionFixture({ id: 'session-1', active, serverId: 'server-explicit', accessLevel: 'edit', metadata: null });
+        const shared = createSessionFixture({
+            id: 'session-1', active: true, serverId: 'server-explicit', accessLevel: submitAgentInput ? 'edit' : 'view', metadata: null,
+        });
         const hook = await renderHook(() => useSessionExecutionRunLaunchability('session-1', shared));
-        expect(hook.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: false, launchUnavailableReason: 'sharedSession' });
+        expect(hook.getCurrent()).toMatchObject({ canShowExecutionRunLauncher: submitAgentInput,
+            launchUnavailableReason: submitAgentInput ? null : 'sharedSession' });
         await hook.unmount();
     });
 

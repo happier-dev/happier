@@ -1,3 +1,4 @@
+import { forgetClosedTabScroll, forgetPageScroll } from '@/components/ui/lists/pageScrollMemory';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { CompactAppDestination, DestinationRef } from '../destinations/compactAppDestinationCatalog';
 import { hrefForDestinationRef, resolveDestinationRefFromHref } from '../destinations/compactAppDestinationCatalog';
@@ -54,6 +55,7 @@ export type WorkspaceUrlTransport = Readonly<{
     traverse?: (direction: -1 | 1) => void;
     /** The browser retains entry positions across reloads; native transports use the local history. */
     canTraverse?: (direction: -1 | 1) => boolean | undefined;
+    hasRetainedDetailsBack?: () => boolean;
 }>;
 
 /** The Projects list's open: the Project at its overview with only its checkout selection. */
@@ -157,7 +159,7 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     let state = reduceWorkspaceState(before, { type: 'promoteTab', tabId });
     const copy = createWorkspaceNavigationAdapter({ ...input, getState: () => state,
         dispatch: action => { state = reduceWorkspaceState(state, action); },
-        transport: { commit: () => {} }, onChange: () => {}, prepareOpen: undefined });
+        transport: { commit: () => {} }, onChange: () => {}, prepareOpen: undefined }, false);
     const moved = move({ ...copy, openHref: (href, options, ...rest) => copy.openHref(href, { ...options, onOpened: undefined }, ...rest) }, () => state);
     if (moved === false) return 'unavailable';
     const kept = state.tabs[tabId];
@@ -174,7 +176,19 @@ export function workspaceMoveTabOutcome(input: WorkspaceNavigationAdapterInput, 
     return 'departed';
 }
 
-export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapterInput) {
+export function createWorkspaceNavigationAdapter(owner: WorkspaceNavigationAdapterInput, rememberPageScroll = true) {
+    const input = rememberPageScroll ? {
+        ...owner,
+        dispatch: (action: WorkspaceAction) => {
+            const before = owner.getState();
+            owner.dispatch(action);
+            forgetClosedTabScroll(before, owner.getState());
+        },
+    } : owner;
+    const forgetFreshTarget = (before: WorkspaceState, { tabId, target }: WorkspaceNavigationEntry) => {
+        const previous = before.tabs[tabId]?.target;
+        if (rememberPageScroll && (!previous || !sameDestinationRef(previous, target))) forgetPageScroll(tabId, target);
+    };
     let history = createWorkspaceNavigationHistory();
     let sectionPathname: string | null = null;
     const resolveOpenTarget = (href: string): DestinationRef | null => {
@@ -370,9 +384,11 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
         canReturnToRetained(tabId: string): boolean {
             const current = history.entries[history.index];
             const preceding = history.entries[history.index - 1];
-            return this.canGoBack && current?.tabId === tabId && focusedEntry().tabId === tabId
-                && preceding !== undefined && current.retainedFromTabId === preceding.tabId
-                && input.getState().tabs[preceding.tabId] !== undefined;
+            if (!this.canGoBack || current?.tabId !== tabId || focusedEntry().tabId !== tabId) return false;
+            if (preceding) {
+                return current.retainedFromTabId === preceding.tabId && input.getState().tabs[preceding.tabId] !== undefined;
+            }
+            return current.target.kind === 'sessionDetails' && input.transport.hasRetainedDetailsBack?.() === true;
         },
         findOpenHref(href: string): WorkspaceOpenDestination | null {
             const target = resolveOpenTarget(href);
@@ -422,7 +438,9 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             }
             // The navigator is already mounting this URL; adopt it rather than
             // dispatching a replacement before its route is registered.
-            this.openHref(href, { replace: true }, false);
+            // An addressed draft must have its own preview rather than retargeting a saved tab.
+            const retainSourceTab = target !== null && isWorkflowDraftDestination(target) && !state.tabs[focused.tabId].preview;
+            this.openHref(href, { replace: true, retainSourceTab }, false);
         },
         openTemporaryPage(href: string, openerTabId: string, stage?: (tabId: string) => boolean): (() => boolean) | null {
             const opener = focusedEntry();
@@ -564,6 +582,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
                 }
             }
             const opened = focusedEntry();
+            forgetFreshTarget(state, opened);
             finishOpen?.(opened);
             if (backTarget) {
                 const backPath = hrefForDestinationRef(input.getCatalog(), backTarget);
@@ -571,7 +590,10 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
                     ...opened, target: backTarget, sectionPathname: backPath.split(/[?#]/, 1)[0]!,
                 });
             }
-            const retainedFromTabId = options.retainedFromTabId ?? (options.retainOverlaySource ? sourceTab?.id : undefined);
+            const retainsSessionDetailsSource = options.retainSourceTab && !options.replace && target.kind === 'sessionDetails'
+                && sourceTab !== undefined && sameSessionIdentity(sourceTab.target, target);
+            const retainedFromTabId = options.retainedFromTabId
+                ?? (options.retainOverlaySource || retainsSessionDetailsSource ? sourceTab?.id : undefined);
             visit(options.replace, projectUrl, true, options.section ? 'select' : undefined,
                 history.entries[history.index]?.tabId === retainedFromTabId ? retainedFromTabId : undefined,
                 'open');
@@ -600,6 +622,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             input.dispatch({ type: 'reopenTab', tabId: entry.tab.id,
                 ...(singleton?.type === 'activateTab' ? { reuseTabId: singleton.tabId } : {}),
             });
+            forgetFreshTarget(state, focusedEntry());
             visit();
             return true;
         },
@@ -622,6 +645,7 @@ export function createWorkspaceNavigationAdapter(input: WorkspaceNavigationAdapt
             const target = { ...tab.target, params };
             if (sameDestinationRef(target, tab.target)) return;
             input.dispatch({ type: 'setTarget', tabId, target });
+            if (rememberPageScroll && historyMode === 'push') forgetPageScroll(tabId, target);
             if (focusedEntry().tabId === tabId) {
                 const current = history.entries[history.index];
                 const replace = historyMode !== 'push';

@@ -26,6 +26,7 @@ export const PETS_SETTINGS = defineSettingsPage({
                 desktopOverlayEnabled: {},
                 desktopOverlayDeviceOverride: {},
                 desktopOverlayResetPosition: {
+                    host: settingsHosts.tauriDesktop,
                     operation: {
                         kind: 'invoke', requiresHumanInteraction: false, requiresApproval: false,
                         invoke: async () => {

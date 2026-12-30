@@ -43,6 +43,10 @@ export function discoveredReferralPostLimit(attribution: NonNullable<ReferralQue
     return { maximumPosts: TELEMETRY_ANALYTICS_SCHEMAS_V1.referralChannels.maximumAttributionPosts(attribution.goalEvents) };
 }
 
+export function resolveReferralPostWindows({ attribution, since }: ReferralQuery) {
+    return attribution?.postWindows?.map(post => ({ postKey: post.postKey, since: post.since ?? since }));
+}
+
 export function projectReferralAttribution(input: ReferralQuery & { attribution: NonNullable<ReferralQuery['attribution']> },
     rows: readonly ReferralAttributionRow[]): ReturnType<typeof result.parse> {
     const channelRows: ReferralChannelRow[] = [];
@@ -63,7 +67,9 @@ export function projectReferralAttribution(input: ReferralQuery & { attribution:
         }
     }
     const goalEvents = [...new Set(input.attribution.goalEvents)];
-    const postKeys = input.attribution.postKeys ? [...new Set(input.attribution.postKeys)] : [...byPost.keys()].sort();
+    const { postWindows, postKeys: requestedKeys } = input.attribution;
+    const postKeys = postWindows?.map(window => window.postKey)
+        ?? (requestedKeys ? [...new Set(requestedKeys)] : [...byPost.keys()].sort());
     return { ...projectReferralChannels(channelRows), attribution: {
         since: input.since, until: input.until, observedEntries,
         ...(lastEntryAt === undefined ? {} : { lastEntryAt }),
@@ -77,7 +83,7 @@ export function projectReferralAttribution(input: ReferralQuery & { attribution:
 }
 
 export function referralAttributionSql(source: string, distinctActors: string,
-    selection: { predicate: string } | { maximumPosts: number }) {
+    selection: { predicate: string; timed?: true; join?: string } | { maximumPosts: number }) {
     // Every tagged landing starts a new attribution segment for its consented actor. An
     // unselected post still starts a segment, so an earlier selected post cannot claim its goals.
     const selectedPost = 'predicate' in selection ? selection.predicate : "attributedKey != ''";
@@ -87,12 +93,15 @@ export function referralAttributionSql(source: string, distinctActors: string,
         ) AS segment FROM normalized
     ), attributed AS (
         SELECT *, CASE WHEN name = '${pageview}' THEN landingKey WHEN actor != '' THEN
-            MAX(landingKey) OVER (PARTITION BY actor, segment) ELSE '' END AS attributedKey
+            MAX(landingKey) OVER (PARTITION BY actor, segment) ELSE '' END AS attributedKey${'timed' in selection ? `,
+            MAX(CASE WHEN name = '${pageview}' AND landingKey != '' THEN observedAt END)
+                OVER (PARTITION BY actor, segment) AS landingAt` : ''}
         FROM numbered
     ), observations AS (
         SELECT kind, CASE WHEN kind = 'channel' THEN ${referralChannelSql} ELSE '' END AS channel,
             CASE WHEN kind = 'post' THEN attributedKey ELSE '' END AS postKey, name AS event, actor, observedAt
         FROM attributed CROSS JOIN (SELECT 'channel' AS kind UNION ALL SELECT 'post' AS kind) AS projection
+        ${('join' in selection && selection.join) || ''}
         WHERE (kind = 'channel' AND name = '${pageview}') OR (kind = 'post' AND (${selectedPost}))
     ), grouped AS (
         SELECT kind, channel, postKey, event, COUNT(*) AS entries, ${distinctActors} AS actors,

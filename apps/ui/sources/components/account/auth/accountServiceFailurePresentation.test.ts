@@ -9,7 +9,33 @@ vi.mock('@/text', async () => {
 import { ServerFetchReadTimeoutError } from '@/sync/http/client';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
-import { describeAccountPostAuthResultReason, describeSignInError } from './accountServiceFailurePresentation';
+import { AccountDirectoryRequestError, AccountDirectoryResponseError } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import {
+    describeAccountDirectoryMutationFailure,
+    describeAccountHomeUnlinkFailure,
+    describeAccountPostAuthResultReason,
+    describeSignInError,
+} from './accountServiceFailurePresentation';
+
+it('keeps the transport cause when the Account Service write gets no reply', () => {
+    expect(describeAccountDirectoryMutationFailure(new ServerFetchReadTimeoutError(), 'remove'))
+        .toBe('errors.scmOutcomeUnknown');
+});
+
+it('keeps a bare HTTP permission refusal on an Account Service write', () => {
+    expect(describeAccountDirectoryMutationFailure(new AccountDirectoryRequestError(403), 'set_preferred'))
+        .toBe('errors.permissionDenied');
+});
+
+it('preserves the unconfirmed outcome when the Home unlink request gets no reply', () => {
+    expect(describeAccountHomeUnlinkFailure({ kind: 'failed', error: new ServerFetchReadTimeoutError() }, 'Home B'))
+        .toBe('errors.scmOutcomeUnknown');
+});
+
+it('preserves the unconfirmed outcome when the Home sends an invalid unlink reply', () => {
+    const error = new AccountDirectoryResponseError('home_directory_link_delete');
+    expect(describeAccountHomeUnlinkFailure({ kind: 'failed', error }, 'Home B')).toBe('errors.scmOutcomeUnknown');
+});
 
 function failure(overrides: Partial<Extract<AccountPostAuthResult, { kind: 'failure' }>>): AccountPostAuthResult {
     return {

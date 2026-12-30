@@ -11,24 +11,13 @@ import { t } from '@/text';
 import { formatTriggerSetSummary } from '../triggers/formatTriggerSummary';
 import { resolveTriggerEventGroup } from '../triggers/triggerEventGroups';
 import type { useAccountWorkflowEditor } from '../triggers/AccountTriggersSection';
-import { isWorkflowLibraryTriggerSetOff, type WorkflowLibraryRecordRow } from './workflowLibraryCollection';
+import type { WorkflowLibraryRecordRow } from './workflowLibraryCollection';
 
 export type AccountWorkflowLibraryRow = Extract<
   WorkflowLibraryRecordRow,
   Readonly<{ accountTrigger: unknown }>
 >;
 type AccountWorkflowEditor = ReturnType<typeof useAccountWorkflowEditor>;
-
-/** Turned off as a whole: the set, or every trigger it has. */
-export function isAccountWorkflowOff(row: AccountWorkflowLibraryRow): boolean {
-  return isWorkflowLibraryTriggerSetOff(row.accountTrigger);
-}
-
-export function isAccountWorkflowReviewRequired(
-  row: AccountWorkflowLibraryRow,
-): boolean {
-  return row.accountTrigger.legacy?.lockedReason === 'review_required';
-}
 
 /**
  * Where an Account Workflow's settings hang from, for any Library row anatomy: the row's own frame.

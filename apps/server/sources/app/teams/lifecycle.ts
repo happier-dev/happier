@@ -1,3 +1,4 @@
+import { endTeamBrokerPermissionsInTx } from './credentials/privateBrokerRecipient';
 import { teamHasStandingProviderComputersInTx } from '@/app/sandboxes/homeComputeProviderStorage';
 import { readScopedTeamProjectSourcePresenceInTx } from '@/app/projects/sources/projectSourceQuery';
 import { acquireTeamMutationAccountAdmissionInTx, withTeamSessionAccessEffectsInTx } from "./memberships/sessionAccessEffects";
@@ -381,6 +382,7 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
             });
             if (!qualification.ok) return denied(qualification.error);
         }
+        await endTeamBrokerPermissionsInTx(tx, input.teamId, input.actorAccountId);
         return { ok: true, team: await projectForActorInTx(tx, viewer.team, input.actorAccountId, input.authentication) };
     }
     if (!viewer.capabilities.archiveTeam) return denied("team_forbidden");
@@ -410,6 +412,7 @@ export async function archiveTeamInTx(tx: Tx, input: ArchiveTeamInput): Promise<
             select: TEAM_PROJECTION_SELECT,
         });
         await advanceBrokerJobRevisionsForTeamInTx(tx, input.teamId);
+        await endTeamBrokerPermissionsInTx(tx, input.teamId, input.actorAccountId);
         await revokeActiveTeamInvitationsForTeamInTx(tx, { teamId: input.teamId, now });
         await publishTeamChangedInTx(tx, { teamId: input.teamId });
 
@@ -501,9 +504,10 @@ export async function projectForActorInTx(
     team: TeamRecord,
     actorAccountId: string,
     authentication?: TeamOperationAuthenticationContext,
+    includeManagedDefaultsRevision?: true,
 ): Promise<TeamSummaryV1> {
     const context = await resolveTeamActorContextForTeamInTx(tx, { team, actorAccountId });
-    return (await projectQualifiedTeamContextsInTx(tx, actorAccountId, [context], authentication)).get(team.id)!.team;
+    return (await projectQualifiedTeamContextsInTx(tx, actorAccountId, [context], authentication, includeManagedDefaultsRevision)).get(team.id)!.team;
 }
 
 async function projectQualifiedTeamContextsInTx(
@@ -511,6 +515,7 @@ async function projectQualifiedTeamContextsInTx(
     actorAccountId: string,
     contexts: readonly TeamActorContext[],
     authentication?: TeamOperationAuthenticationContext,
+    includeManagedDefaultsRevision?: true,
 ) {
     const projections = new Map<string, Readonly<{
         qualification: { ok: true } | { ok: false; error: "team_authentication_required" | "team_authentication_unavailable" };
@@ -558,6 +563,7 @@ async function projectQualifiedTeamContextsInTx(
                 ownerRequired: context.ownerRequired,
                 homeAuthority: context.homeAuthority,
                 homeDefaults: homePolicy.sessionDefaults ?? null,
+                includeManagedDefaultsRevision,
             }),
         });
     }
@@ -574,12 +580,13 @@ export async function readTeamSummariesForActorInTx(
         teamIds: readonly string[];
         actorAccountId: string;
         authentication?: TeamOperationAuthenticationContext;
+        includeManagedDefaultsRevision?: true;
     }>,
 ): Promise<ReadonlyMap<string, TeamSummaryReadResult>> {
     const teamIds = [...new Set(input.teamIds)];
     const contexts = await resolveTeamActorContextsInTx(tx, { actorAccountId: input.actorAccountId, teamIds });
     const visible = [...contexts.values()].filter(context => toTeamViewer(context) !== null);
-    const projected = await projectQualifiedTeamContextsInTx(tx, input.actorAccountId, visible, input.authentication);
+    const projected = await projectQualifiedTeamContextsInTx(tx, input.actorAccountId, visible, input.authentication, input.includeManagedDefaultsRevision);
     const results = new Map<string, TeamSummaryReadResult>();
     for (const teamId of teamIds) {
         const entry = projected.get(teamId);
@@ -601,7 +608,12 @@ export async function readTeamSummaryForActorInTx(
         teamId: string;
         actorAccountId: string;
         authentication?: TeamOperationAuthenticationContext;
+        includeManagedDefaultsRevision?: true;
     }>,
-): Promise<TeamSummaryReadResult> {
-    return (await readTeamSummariesForActorInTx(tx, { ...input, teamIds: [input.teamId] })).get(input.teamId)!;
+): Promise<TeamLifecycleResult<TeamSummaryReadError | "team_forbidden">> {
+    const result = (await readTeamSummariesForActorInTx(tx, { ...input, teamIds: [input.teamId] })).get(input.teamId)!;
+    if (result.ok && input.includeManagedDefaultsRevision && result.team.policy.managedDefaultsGroupReadScope === undefined) {
+        return denied("team_forbidden");
+    }
+    return result;
 }

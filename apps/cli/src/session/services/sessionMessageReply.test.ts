@@ -3,19 +3,31 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import type { SessionPendingEnqueueByMachineRequestV1, SessionPendingExecutionRunEnqueueByMachineRequestV2 } from '@happier-dev/protocol';
 import { buildCausalSessionInputAdmissionV1 } from './sessionInputAdmissionIdentity';
-import { readSessionInputRequest, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildProtectedSessionInputTextRecordV1, buildTrustedHostSessionInputAdmissionV1, readSessionInputRequest, settleSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { deriveSessionInputActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import { sealSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { UserMessageSchema } from '@/api/types';
 import { deriveSessionMessageReplyReturnLocalIdV1, type SessionMessageReplyProgressV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
-import { projectSessionMessageReplyOutcome, readSessionMessageReplyCapability, recoverSessionMessageRepliesForMachine } from './sessionMessageReply';
+import { projectSessionMessageReplyOutcome, readSessionMessageReplyCapability, recoverSessionMessageRepliesForMachine,
+  type DiscussionReplyReturnPublisher } from './sessionMessageReply';
 
 afterEach(() => vi.restoreAllMocks());
+
+function readPlainReplySource(url: string, sessionId: string) {
+  if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+  } };
+  if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+    id: sessionId, active: false, encryptionMode: 'plain',
+  }) } };
+  return null;
+}
 
 it('settles a refused Discussion publication once without replacing its native outcome', async () => {
   const discussion = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'participant' };
   let progress: SessionMessageReplyProgressV1 = { v: 1, mode: 'return', disposition: 'return_pending',
     acceptedTurnId: 'turn', discussion, outcome: { kind: 'pass' } };
-  vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: url.includes('/session-message-replies/pending')
+  vi.spyOn(axios, 'get').mockImplementation(async url => readPlainReplySource(url, 'participant') ?? ({ status: 200, data: url.includes('/session-message-replies/pending')
     ? { v: 1, entries: progress.disposition === 'return_pending' ? [{ requestSessionId: 'participant', requestLocalId: 'original', progress }] : [], nextAfter: null }
     : { v: 1, status: 'available', progress } }));
   const settlements: unknown[] = [];
@@ -44,7 +56,7 @@ it('retains private approval custody and does not republish it for repeated reco
   const discussion = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'participant' };
   const progress = { v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', discussion,
     outcome: { kind: 'pass' }, returnPublication: { kind: 'approval_pending', artifactId: 'approval' } };
-  vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: url.includes('/session-message-replies/pending')
+  vi.spyOn(axios, 'get').mockImplementation(async url => readPlainReplySource(url, 'participant') ?? ({ status: 200, data: url.includes('/session-message-replies/pending')
     ? { v: 1, entries: [{ requestSessionId: 'participant', requestLocalId: 'original', progress }], nextAfter: null }
     : { v: 1, status: 'available', progress } }));
   let publications = 0;
@@ -62,7 +74,7 @@ it('retries a retained transient return only when the transport state advances',
   const discussion = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'participant' };
   let progress: SessionMessageReplyProgressV1 = { v: 1, mode: 'return', disposition: 'return_pending', acceptedTurnId: 'turn', discussion, outcome: { kind: 'pass' } };
   const failure = { code: 'discussions_unavailable' as const, phase: 'session_transport' as const, retryable: true };
-  vi.spyOn(axios, 'get').mockImplementation(async url => ({ status: 200, data: url.includes('/session-message-replies/pending')
+  vi.spyOn(axios, 'get').mockImplementation(async url => readPlainReplySource(url, 'participant') ?? ({ status: 200, data: url.includes('/session-message-replies/pending')
     ? { v: 1, entries: [{ requestSessionId: 'participant', requestLocalId: 'original', progress }], nextAfter: null }
     : { v: 1, status: 'available', progress } }));
   vi.spyOn(axios, 'post').mockImplementation(async () => {
@@ -110,6 +122,8 @@ it('recovers a human-origin return through the original reply owner without a so
     if (url.endsWith(`/v2/sessions/${destinationId}`)) return { status: 200, data: { session: createSessionRecordFixture({
       id: destinationId, encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'machine-source' }),
     }) } };
+    const source = readPlainReplySource(url, requestSessionId);
+    if (source) return source;
     throw new Error(`unexpected_human_return_read:${url}`);
   });
   const sent: unknown[] = [];
@@ -142,6 +156,8 @@ it.each(['pass', 'failed', 'cancelled', 'terminal_no_result'] as const)('returns
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     if (url.includes('/session-message-replies/pending')) return { status: 200, data: { v: 1,
       entries: [{ requestSessionId, requestLocalId: 'original', progress }], nextAfter: null } };
+    const source = readPlainReplySource(url, requestSessionId);
+    if (source) return source;
     throw new Error(`unexpected_discussion_return_read:${url}`);
   });
   const { recoverSessionMessageRepliesForMachine } = await import('./sessionMessageReply');
@@ -325,6 +341,8 @@ it('recovers the original pending return after a lost receipt without a second a
     if (url.includes(`/v2/sessions/${sourceSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
       id: sourceSessionId, encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'machine-source', path: '/repo' }),
     }) } };
+    const source = readPlainReplySource(url, requestSessionId);
+    if (source) return source;
     throw new Error(`unexpected_recovery_read:${url}`);
   });
   const { recoverSessionMessageRepliesForMachine } = await import('./sessionMessageReply');
@@ -373,6 +391,8 @@ it('uses admitted native return custody and stops before admission after local M
       return { status: 200, data: { session: createSessionRecordFixture({ id: sourceSessionId,
         encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'machine-source', path: '/repo' }) }) } };
     }
+    const source = readPlainReplySource(url, requestSessionId);
+    if (source) return source;
     throw new Error(`unexpected_native_recovery_read:${url}`);
   });
   const { recoverSessionMessageRepliesForMachine } = await import('./sessionMessageReply');
@@ -429,6 +449,8 @@ it('rechecks installed custody before waking an inactive requester after Pending
       id: sourceSessionId, encryptionMode: 'plain', active: false, metadata: JSON.stringify({ machineId: 'source-machine',
         path: '/repo', claudeSessionId: 'native', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } }),
     }) } };
+    const source = readPlainReplySource(url, requestSessionId);
+    if (source) return source;
     throw new Error(`unexpected_resume_recovery_read:${url}`);
   });
   const { recoverSessionMessageRepliesForMachine } = await import('./sessionMessageReply');
@@ -470,4 +492,73 @@ it('keeps pre-provider cancellation in original input identity without inventing
     outcome: 'cancelled', message: 'The requested work was cancelled.', mode: 'wait',
     machineAdmissionTransport: async request => { admitted.push(request.localId); return { status: 'accepted', localId: request.localId }; } });
   expect(admitted).toEqual([deriveSessionMessageReplyReturnLocalIdV1({ sessionId: requestSessionId, localId: 'cancelled-before-provider' })]);
+});
+
+it.each([
+  { name: 'missing destination', address: 'missing', retained: false, outcome: { kind: 'pass' } },
+  { name: 'different destination', address: 'different', retained: false, outcome: { kind: 'pass' } },
+  { name: 'matching destination', address: 'matching', retained: false, outcome: { kind: 'pass' } },
+  { name: 'withdrawn Pending original', address: 'matching', retained: true, outcome: { kind: 'cancelled' } },
+  { name: 'refused execution Run original', address: 'matching', retained: true, outcome: { kind: 'failed' } },
+  { name: 'externally linked provider-accepted original', address: 'matching', retained: true, outcome: { kind: 'pass' } },
+] as const)('recovers a sealed Discussion return only to the original destination ($name)', async ({ address, retained, outcome }) => {
+  const requestSessionId = 'c' + '9'.repeat(24);
+  const localId = 'original';
+  const key = new Uint8Array(32).fill(7);
+  const discussion = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: requestSessionId };
+  const host = buildTrustedHostSessionInputAdmissionV1('ui');
+  const content = sealSessionStoredContent({
+    mode: 'e2ee', ctx: { encryptionKey: key, encryptionVariant: 'legacy' },
+    payload: buildProtectedSessionInputTextRecordV1({ text: 'Original request', admission: {
+      ...host, request: address !== 'missing'
+        ? { ...host.request, producer: 'sessionAction', replyIntent: { mode: 'return' },
+          discussionAddressing: address === 'matching' ? discussion : { ...discussion, messageId: 'original-question' } }
+        : host.request,
+    } }),
+  });
+  const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+    if (url.endsWith('/session-message-replies/pending')) return { status: 200, data: { v: 1, nextAfter: null, entries: [{
+      requestSessionId, requestLocalId: localId, progress: { v: 1, mode: 'return', disposition: 'return_pending',
+        discussion, outcome },
+    }] } };
+    if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+      mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+    } };
+    if (url.endsWith(`/v2/sessions/${requestSessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+      id: requestSessionId, encryptionMode: 'e2ee', active: false, dataEncryptionKey: null,
+    }) } };
+    if (url.endsWith(`/messages/by-local-id/${localId}`)) {
+      const params = config?.params;
+      const includesRetainedInput = typeof params === 'object' && params !== null
+        && 'include' in params && params.include === 'retainedInput';
+      if (retained && !includesRetainedInput) {
+        throw new axios.AxiosError('Message not found', undefined, undefined, undefined, {
+          status: 404, data: { error: 'Message not found' },
+        } as ConstructorParameters<typeof axios.AxiosError>[4]);
+      }
+      return { status: 200, data: {
+        message: { id: 'original-message', localId, seq: retained ? 0 : 1, content, createdAt: 1, updatedAt: 1 },
+      } };
+    }
+    if (url.endsWith('/pending')) return { status: 200, data: { pending: [] } };
+    throw new Error(`Unexpected Home read ${url}`);
+  });
+  const publishDiscussionReply = vi.fn<DiscussionReplyReturnPublisher>(async publication => {
+    if (!('message' in publication)) throw new Error('Expected a Session reply');
+    return { v: 1, ok: true, value: { messageSeq: 3, message: {
+      id: 'answer', discussionId: publication.discussion.discussionId, localId: 'reply', seq: 3,
+      authorAccountId: 'account', accountActor: { v: 1, accountId: 'account', profile: null }, producerV1: null,
+      content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: publication.message }] } },
+      mentionedAccountIds: [], createdAt: 2,
+    } } };
+  });
+  await recoverSessionMessageRepliesForMachine({
+    credentials: { token: 'token', encryption: { type: 'legacy', secret: key } }, machineId: 'machine', serverId: 'home',
+    signal: new AbortController().signal, isCurrent: async () => true, publishDiscussionReply,
+    machineAdmissionTransport: async () => { throw new Error('unexpected Session return'); },
+    markReturned: async () => { throw new Error('unexpected Session ACK'); },
+  });
+  if (address === 'matching') expect(publishDiscussionReply).toHaveBeenCalledWith(expect.objectContaining({ discussion, outcome }), expect.anything());
+  else expect(publishDiscussionReply).not.toHaveBeenCalled();
+  if (retained) expect(get.mock.calls.map(([url]) => url)).not.toContainEqual(expect.stringMatching(/\/v2\/sessions\/[^/]+\/pending$/));
 });

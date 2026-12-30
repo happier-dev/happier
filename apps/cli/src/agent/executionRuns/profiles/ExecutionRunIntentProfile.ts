@@ -105,6 +105,11 @@ export type ExecutionRunProfileBoundedCompleteResult = Readonly<{
   updatedIntentInput?: unknown;
 }>;
 
+type ExecutionRunProfileTerminalResult = Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> & Readonly<{
+  /** The profile recovered usable output from an interrupted turn. */
+  status?: 'succeeded';
+}>;
+
 export type ExecutionRunProfileTurnCompleteParams = ExecutionRunProfileBoundedCompleteParams & Readonly<{
   turnId: string;
   inputIds?: readonly string[];
@@ -187,7 +192,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   /** This one-shot Run takes further messages while it works. A profile without it keeps its one answer. */
   permitsBoundedFollowUp?: (start: ExecutionRunProfileStartParams) => boolean;
   /** The prompt for such a message, when the answer to it must keep the profile's result form. */
-  buildFollowUpPrompt?: (message: string) => string;
+  buildFollowUpPrompt?: (message: string, start: Readonly<{ sessionId: string | null }>) => string;
   buildPrompt: (params: ExecutionRunProfileStartParams) => string;
   /** Optional native response shaping; the ordinary prompt/repair contract still applies. */
   buildNativeOutputSchema?: (params: Pick<ExecutionRunProfileStartParams, 'intentInput'>) =>
@@ -209,8 +214,7 @@ export type ExecutionRunIntentProfile = Readonly<{
   onTerminal?: (params: Readonly<{ start: ExecutionRunProfileStartParams; status: 'failed' | 'cancelled' | 'timeout';
     finishedAtMs: number; rawText?: string; structuredMeta?: ExecutionRunStructuredMeta;
     diagnostic?: ExecutionRunProfileDiagnostic }>) =>
-    Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null |
-    Promise<Pick<ExecutionRunProfileBoundedCompleteResult, 'toolResultOutput' | 'structuredMeta'> | null>;
+    ExecutionRunProfileTerminalResult | null | Promise<ExecutionRunProfileTerminalResult | null>;
   /** Valid structured output from a retained turn. Ordinary prose returns null. */
   onTurnComplete?: (params: ExecutionRunProfileTurnCompleteParams) =>
     ExecutionRunProfileBoundedCompleteResult | null | Promise<ExecutionRunProfileBoundedCompleteResult | null>;

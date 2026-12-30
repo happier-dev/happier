@@ -7,7 +7,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-/** The pages that offer or explain Happier Voice while the production Home runs it, with the words they are indexed by. */
+/** The pages that present or explain Happier Voice, with the words they are indexed by. */
 async function pages(voiceLive: boolean): Promise<Record<string, string>> {
   vi.stubGlobal('__HAPPIER_PUBLIC_PLANS__', { ...catalog.config, baseLimits: catalog.free.limits,
     voiceFeatures: { voice: { happierVoice: { enabled: voiceLive } } } });
@@ -34,26 +34,13 @@ async function pages(voiceLive: boolean): Promise<Record<string, string>> {
   };
 }
 
-it('names Happier Voice nowhere while the production Home does not run it, and the pages still read whole', async () => {
-  const off = await pages(false);
-  expect(Object.keys(off).filter(page => /happier voice|hosted (voice|bridge|minutes)|prepaid/i.test(off[page]!))).toEqual([]);
+it.each([false, true])('presents Happier Voice on every Voice page, whether or not the production Home runs it today (%s)', async (voiceLive) => {
+  const shown = await pages(voiceLive);
+  expect(Object.keys(shown).filter(page => !/happier voice/i.test(shown[page]!))).toEqual([]);
+  expect(shown.home).toContain('Always-On and hosted voice');
 
-  for (const page of ['home', 'voice', 'voiceControl', 'voiceColleague']) {
-    expect(off[page], page).toMatch(/your own (coding )?agents?/i);
-    expect(off[page], page).toMatch(/your own keys?/i);
-    expect(off[page], page).toMatch(/local models?/i);
-  }
-
-  // The engine tabs start with the first engine left, and count what is there.
-  expect([...off.voice!.matchAll(/id="vpipe-t-([^"]+)"[^>]*aria-selected="(\w+)"/g)].map(([, id, on]) => [id, on]))
-    .toEqual([['pipeline', 'true'], ['realtime', 'false']]);
-  expect(off.voice).not.toMatch(/three ways to run|all three/i);
-  expect(off.voiceColleague).not.toMatch(/three ways to run|other two/i);
-});
-
-it('offers Happier Voice on the same pages while the production Home runs it', async () => {
-  const on = await pages(true);
-  expect(Object.keys(on).filter(page => !/happier voice/i.test(on[page]!))).toEqual([]);
-  expect(on.voice).toContain('vpipe-t-happier');
-  expect(on.home).toContain('Always-On and hosted voice');
+  // Every way to run it stays on offer beside it, and the page opens on the reader's own setup.
+  expect([...shown.voice!.matchAll(/id="vpipe-t-([^"]+)"[^>]*aria-selected="(\w+)"/g)].map(([, id, on]) => [id, on]))
+    .toEqual([['happier', 'false'], ['pipeline', 'true'], ['realtime', 'false']]);
+  expect(Object.keys(shown).filter(page => /happier voice[^.]*(coming|soon)/i.test(shown[page]!))).toEqual([]);
 });

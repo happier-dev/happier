@@ -39,7 +39,7 @@ const IDLE = ['╭─────╮', '│ >   │', '╰─────╯', '
 const ACCEPT = ['╭─────╮', '│ >   │', '╰─────╯', '  ⏵⏵ accept edits on (shift+tab to cycle)'].join('\n');
 const MODEL_OK = ['Set model to Sonnet 4.6 and saved as your default', '╭─────╮', '│ >   │', '╰─────╯'].join('\n');
 const EFFORT_OK = ['Set reasoning effort to high', '╭─────╮', '│ >   │', '╰─────╯'].join('\n');
-const GENERATING = ['● working', '✶ Forging… (10s · esc to interrupt)', '  ⏸ manual'].join('\n');
+const GENERATING = ['● working', '✶ Forging… (10s · esc to interrupt)', '╭─────╮', '│ >   │', '╰─────╯', '  ⏸ manual'].join('\n');
 
 describe('createClaudeUnifiedTuiControlController — ordering and aggregation', () => {
   it('applies model → effort → permission mode in order and lets the prompt proceed', async () => {
@@ -97,7 +97,7 @@ describe('createClaudeUnifiedTuiControlController — ordering and aggregation',
   });
 
   it('applies metadata-only mode changes through the generating-safe mode-cycle window', async () => {
-    const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', '  ⏵⏵ accept edits on (shift+tab to cycle)'].join('\n');
+    const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', ACCEPT].join('\n');
     const port = createFakeControlPort({ captures: [GENERATING, GEN_ACCEPT] });
     const controller = await controllerFor(port);
 
@@ -421,8 +421,8 @@ describe('createClaudeUnifiedTuiControlController — stuck-overlay escalation a
     expect(resolved.changes[0].effective).toBe('medium');
   });
 
-  it('skips a control whose requested value already matches the verified config (no TUI bytes)', async () => {
-    const port = createFakeControlPort({ captures: [IDLE] });
+  it('skips verified effort and checks the screen for the already-selected permission mode', async () => {
+    const port = createFakeControlPort({ captures: [ACCEPT] });
     const controller = await controllerFor(port);
     controller.reconcileAfterProviderPromptSubmit({ reasoningEffort: 'medium', permissionMode: 'acceptEdits' });
 
@@ -439,7 +439,7 @@ describe('createClaudeUnifiedTuiControlController — stuck-overlay escalation a
     ]);
     expect(port.sentLiteral).toHaveLength(0);
     expect(port.sentKeys).toHaveLength(0);
-    expect(port.captureCount()).toBe(0);
+    expect(port.captureCount()).toBe(1);
   });
 });
 
@@ -546,7 +546,7 @@ describe('createClaudeUnifiedTuiControlController — type-time own-text registr
 });
 
 describe('createClaudeUnifiedTuiControlController — applyPermissionModeInFlight (lane Q)', () => {
-  const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', '  ⏵⏵ accept edits on (shift+tab to cycle)'].join('\n');
+  const GEN_ACCEPT = ['● working', '✶ Forging… (12s · esc to interrupt)', ACCEPT].join('\n');
   const GEN_TRUST_PROMPT = [
     '✶ Forging… (10s · esc to interrupt)',
     'Do you trust the files in this folder?',

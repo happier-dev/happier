@@ -175,7 +175,7 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     const controller = createSherpaStreamingSttController({ getSettings: () => getSettings(language) });
     await controller.start({ capturePurpose, micSession, sink });
 
-    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'runtime_unavailable' }));
+    expect(sink.onError).toHaveBeenCalledWith(expect.objectContaining({ reason: 'model_incompatible' }));
     expect(micSession.ensureActive).not.toHaveBeenCalled();
     expect(sherpaStreamingCreate).not.toHaveBeenCalled();
     expect(captureHarness.nativeModule.start).not.toHaveBeenCalled();
@@ -573,13 +573,20 @@ describe('SherpaStreamingSttController (native shared capture)', () => {
     });
   });
 
-  it('keeps a finalized empty utterance a successful empty transcript', async () => {
-    // Silence is not a failure: the job finalized, it simply had nothing to say.
+  it('keeps a blank endpoint and final empty after a revisable partial', async () => {
+    sherpaStreamingPushFrame
+      .mockResolvedValueOnce({ text: 'Yes', isEndpoint: false })
+      .mockResolvedValueOnce({ text: '', isEndpoint: true });
     sherpaStreamingFinish.mockResolvedValueOnce({ status: 'finalized', text: '' });
+    const sink = createSink();
+    const onEndpointSignal = vi.fn();
     const { createSherpaStreamingSttController } = await import('./SherpaStreamingSttController');
-    const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings() });
-    await controller.start({ micSession: createMicSession(), sink: createSink() });
-
+    const controller = createSherpaStreamingSttController({ getSettings: () => localNeuralSettings(), onEndpointSignal });
+    await controller.start({ micSession: createMicSession(), sink });
+    await emitAudioFrame();
+    await emitAudioFrame();
+    expect(sink.onPartial).toHaveBeenCalledWith('Yes');
+    expect(onEndpointSignal).not.toHaveBeenCalled();
     await expect(controller.stop()).resolves.toEqual({ finalText: '' });
   });
 

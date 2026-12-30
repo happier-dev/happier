@@ -32,6 +32,7 @@ export function renderSessionTerminalMark(mark: SessionTerminalMark, sizePx: num
 /* ── + ▾ · New terminal ───────────────────────────────────────────────────── */
 
 export type SessionTerminalNewMenuInput = Readonly<{
+    canOpenNewShell?: boolean;
     folder: string | null;
     machineName: string | null;
     shellShortcut?: string;
@@ -46,7 +47,8 @@ export type SessionTerminalNewMenuInput = Readonly<{
 }>;
 
 export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuInput, glyph: Glyph, agentMark: (agentId: string) => React.ReactNode): DropdownMenuItem[] {
-    const items: DropdownMenuItem[] = [{
+    const items: DropdownMenuItem[] = [];
+    if (input.canOpenNewShell !== false) items.push({
         id: 'shell',
         testID: 'terminal-new-menu-shell',
         category: t('terminalWorkspace.jump.thisSession'),
@@ -54,7 +56,7 @@ export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuIn
         ...(input.machineName && input.folder ? { subtitle: t('terminalWorkspace.placeOnMachine', { cwd: input.folder, machine: input.machineName }) } : {}),
         icon: glyph('terminal'),
         ...(input.shellShortcut ? { shortcut: input.shellShortcut } : {}),
-    }];
+    });
     if (input.agent) {
         items.push({
             id: 'agent',
@@ -117,6 +119,7 @@ export type SessionTerminalTabMenuInput = Readonly<{
     terminalId: string;
     mounted: Readonly<{ copySelection: boolean; paste: boolean; clear: boolean; restart: boolean; find?: boolean }>;
     canSplit: boolean;
+    canRestart: boolean;
     canOpenInDetails: boolean;
     splitShortcut?: string;
     hasOtherTabs: boolean;
@@ -138,15 +141,17 @@ export function buildSessionTerminalTabMenuItems(input: SessionTerminalTabMenuIn
     if (input.canOpenInDetails) {
         items.push({ id: 'openInDetails', testID: 'terminal-tab-menu-details', title: t('terminalWorkspace.tabMenu.openInDetails'), subtitle: t('terminalWorkspace.tabMenu.openInDetailsHint'), icon: glyph('sidebar-right-open') });
     }
-    items.push(
-        { id: 'copySelection', testID: 'terminal-tab-menu-copy', title: t('terminalWorkspace.tabMenu.copySelection'), icon: glyph('copy'), disabled: !input.mounted.copySelection },
-    );
+    if (input.mounted.copySelection) {
+        items.push({ id: 'copySelection', testID: 'terminal-tab-menu-copy', title: t('terminalWorkspace.tabMenu.copySelection'), icon: glyph('copy') });
+    }
     if (!borrowed) {
         items.push(
             { id: 'paste', testID: 'terminal-tab-menu-paste', title: t('terminalWorkspace.tabMenu.paste'), icon: glyph('clipboard'), disabled: !input.mounted.paste },
             { id: 'clear', testID: 'terminal-tab-menu-clear', title: t('terminalWorkspace.tabMenu.clear'), icon: glyph('trash'), disabled: !input.mounted.clear },
-            { id: 'restart', testID: 'terminal-tab-menu-restart', title: t('terminalWorkspace.tabMenu.restart'), subtitle: t('terminalWorkspace.tabMenu.restartHint', { title: member?.title ?? input.tab.title }), icon: glyph('arrow-clockwise'), disabled: !input.mounted.restart },
         );
+    }
+    if (input.canRestart) {
+        items.push({ id: 'restart', testID: 'terminal-tab-menu-restart', title: t('terminalWorkspace.tabMenu.restart'), subtitle: t('terminalWorkspace.tabMenu.restartHint', { title: member?.title ?? input.tab.title }), icon: glyph('arrow-clockwise'), disabled: !input.mounted.restart });
     }
     items.push(borrowed
         ? { id: 'close', testID: 'terminal-tab-menu-close', title: t('terminalWorkspace.tabMenu.closeView'), subtitle: t('terminalWorkspace.tabMenu.closeViewHint'), icon: glyph('x') }

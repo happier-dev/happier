@@ -50,8 +50,9 @@ export interface SettingsDomainSlice {
     applySettings: (settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
     activateSettingsScope: (scope: AccountSettingsScope, legacyScopes?: readonly AccountSettingsScope[]) => Promise<void>;
     clearSettingsScope: () => void;
-    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status']) => void;
-    applySettingsLocal: (settings: Partial<Settings>) => void;
+    /** Returns false if this device could not store them. */
+    applySettingsForScope: (scope: AccountSettingsScope, settings: Settings, version: number, remoteAlertPolicyStatus?: PushTokensRemoteAlertProjectionV2['accountRemoteAlerts']['status'], pendingSettings?: Partial<Settings>) => boolean;
+    applySettingsLocal: (settings: Partial<Settings>, pendingOnDevice?: boolean, pendingSettings?: Partial<Settings>) => void;
     applyLocalSettings: (settings: Partial<LocalSettings>, options?: { source?: SettingsAnalyticsSource; persist?: boolean }) => void;
 }
 
@@ -75,7 +76,7 @@ export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<Ses
      * cache miss. Written only by `deleteSession`. See `SessionsDomain` for the full note.
      */
     /** Session id → the Home whose carrier was retired, or `true` when no Home was addressed. */
-    deletedSessionIds: Record<string, string | true>;
+    deletedSessionIds: SessionsDomain['deletedSessionIds'];
     sessionListRenderableDelta: SessionListRenderableDelta;
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
     ordinarySessionListMembershipByServerId: Readonly<Record<string, readonly string[] | undefined>>;

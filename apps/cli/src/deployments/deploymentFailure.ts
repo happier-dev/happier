@@ -21,6 +21,7 @@ import { DeploymentFailureRecoveryV1Schema, DeploymentImageResolutionFailureV1Sc
 import { readDeploymentBackupMaintenanceFailureEvidenceV1 } from '@happier-dev/deployments/contracts/v1';
 import { DeploymentBuildSupportV1Schema, DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
+import { AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { MachineCarrierError } from '@/daemon/peer/iroh/machineCarrier';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { ManagedMachineControllerError, readManagedNativeFailureDetails } from '@/machines/managed/controllerErrors';
@@ -140,6 +141,9 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
     const validation = readDeploymentOutputValidation(result);
     const recovery = DeploymentFailureRecoveryV1Schema.safeParse(result.details).data
         ?? (result.errorCode === 'provider_request_failed' ? DeploymentFailureRecoveryV1Schema.safeParse(authorDetails).data : undefined);
+    const savedContentKind = result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED && isRecord(result.details)
+        ? DeploymentFailureRecoveryV1Schema.shape.savedContentKind.safeParse(result.details.savedContentKind).data
+        : undefined;
     const rawNativeCompose = recovery?.nativeCompose
         ?? (isRecord(result.details) ? DeploymentNativeComposeFailureV1Schema.safeParse(result.details.nativeCompose).data : undefined);
     const nativeCompose = rawNativeCompose ? stripDeploymentNativeComposeStderrTail(rawNativeCompose) : undefined;
@@ -147,6 +151,7 @@ export function projectDeploymentReceiptFailure(result: ActionExecuteFailure,
         phase: phase.success ? phase.data : fallbackPhase,
         ...recovery,
         ...(nativeCompose ? { nativeCompose } : {}),
+        ...(savedContentKind ? { savedContentKind } : {}),
         ...(validation ? { validation } : {}),
         ...(sourceAdmission.success ? { sourceAdmission: sourceAdmission.data } : {}),
         failureCause: result.failureCause ?? normalizeActionExecutorThrownError(result, `deployment.${fallbackPhase}`).failureCause,
@@ -263,8 +268,11 @@ function readAuthoredDeploymentFailure(errorCode: string, error: unknown, phase:
         ?? (!isPluginError(error) && normalized?.errorCode === errorCode ? normalizedDetails : undefined);
     const authoredRecovery = isRecord(normalizedDetails) && normalizedDetails.name === 'PluginError'
         && PluginDiagnosticRemediationV1Schema.safeParse(normalizedDetails.remediation).success;
+    const ownerChangeRemedy = errorCode === 'source_unavailable'
+        && normalized?.error === AUTOMATIC_DEPLOYMENT_ENVIRONMENT_OWNER_CHANGED_MESSAGE_V1;
     const failure: ActionExecuteFailure = { ...(normalized?.errorCode === errorCode ? normalizedMetadata : {}),
-        ok: false, errorCode, error: normalized?.errorCode === errorCode && (authoredRecovery || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
+        ok: false, errorCode, error: normalized?.errorCode === errorCode
+            && (authoredRecovery || ownerChangeRemedy || errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED)
             ? normalized.error : errorCode,
         ...(retainedDetails === undefined ? {} : { details: retainedDetails }),
         ...(cause === undefined ? {} : { failureCause: cause }) };

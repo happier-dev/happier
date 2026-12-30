@@ -9,7 +9,7 @@ const refuse = (errorCode: string, error = errorCode): ActionExecuteFailure => (
 
 /**
  * A guest's Review request carries the key of the one Discussion it writes to. The opened request decides which one that
- * is: a start names it; a new round names its Run, and only this computer's own sealed record of that Run says which
+ * is: a start names it; a continuation names its Run, and this computer's own sealed record of that Run says which
  * Discussion it reviews. The Home's answer is never asked.
  */
 export async function readReviewRunKeyRefusal(actionId: string, input: unknown,
@@ -21,7 +21,7 @@ export async function readReviewRunKeyRefusal(actionId: string, input: unknown,
   const request = readReviewRunRequestV1(actionId, input);
   const key = requester.reviewRunKey;
   if (!request) return key ? refuse('review_key_mismatch') : null;
-  if (!key) return refuse('requester_account_material_unavailable');
+  if (!key) return request.kind === 'follow_up' ? null : refuse('requester_account_material_unavailable');
   if (request.kind === 'start') return request.discussionId === key.discussionId ? null : refuse('review_key_mismatch');
   const { readRetainedExecutionRunRecord } = await import('@/daemon/executionRunRegistry');
   const run = request.runId ? await readRetainedExecutionRunRecord(request.runId).catch(() => null) : null;

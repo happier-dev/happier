@@ -7,6 +7,7 @@ import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { decodeBase64 } from '@/api/encryption';
 import { createCapabilitiesService } from '@/capabilities/service';
 import { executionRunsCapability } from '@/capabilities/registry/toolExecutionRuns';
@@ -33,7 +34,10 @@ vi.mock('@/session/transport/rpc/sessionRpc', async importOriginal => ({
 const requirement = { detachedScope: true, startAndWait: false, exactInputResults: true,
   runScopedAgentBindings: false, secretReferenceOverlay: false };
 
-async function fixture(actionId: 'scm.diffSummary.generate' | 'session.delete' = 'scm.diffSummary.generate') {
+async function fixture(
+  actionId: 'scm.diffSummary.generate' | 'session.delete' = 'scm.diffSummary.generate',
+  readSession?: CliExecutionRunHost['resolveTransportForSession'],
+) {
   const home = await createProjectSessionRuntimeFixture({ serverId: 'session-home', serverUrl: 'https://session-home.test' });
   const target = { kind: 'machine', machineId: 'machine' } as const;
   const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: randomUUID(), target, input: {} });
@@ -65,9 +69,10 @@ async function fixture(actionId: 'scm.diffSummary.generate' | 'session.delete' =
   const unreachable = () => { throw new Error('An admitted exact target must not be reselected'); };
   const host: CliExecutionRunHost = { ...createCliMachineActionTransport(params),
     sessionRpcAuthority: createSessionRpcAuthority(params),
-    resolveTransportForSession: unreachable, readCurrentMachineControlIdentity: unreachable,
+    resolveTransportForSession: readSession ?? unreachable, readCurrentMachineControlIdentity: unreachable,
     readTransportSessionOwnerMetadata: unreachable, resumeInactiveSessionTransport: unreachable,
     readApprovalProfile: async () => { throw new Error('This preflight chooses no approval profile'); },
+    readReviewRecord: unreachable,
     normalizeStringValue: value => typeof value === 'string' && value.trim() ? value.trim() : null,
     isExecutionRunActionAbort: (error, signal) => Boolean(signal?.aborted || error instanceof Error && error.name === 'AbortError'),
     executionRunActionFailure: (code, _message, details) => ({ ok: false, errorCode: code, error: code,
@@ -80,6 +85,40 @@ async function fixture(actionId: 'scm.diffSummary.generate' | 'session.delete' =
 
 describe('signed exact Execution Run preflight', () => {
   afterEach(() => { callSessionRpc.mockReset(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+  it.each(['plain', 'e2ee'] as const)('describes the admitted computer for a guest’s attached Review with %s encryption', async accountEncryptionMode => {
+    // The guest owns the Session. Home hides it from the computer's installed Account.
+    const readSession = vi.fn<CliExecutionRunHost['resolveTransportForSession']>(async () => ({ ok: false, code: 'session_not_found' }));
+    const { deps, options, invoke, params } = await fixture(undefined, readSession);
+    const sessionId = 'guest-session';
+    const { serverId } = options;
+    const isCurrent = async () => true;
+    // Substitute the authorization already opened by the receiving daemon's ingress.
+    const authorization = retainVerifiedExternalActionRequester({ isCurrent, authorization: {
+      ...ExternalActionExecutionAuthorizationV1Schema.parse({ ...options.externalActionExecutionAuthorization, binding: {
+        ...options.externalActionExecutionAuthorization.binding,
+        actionId: 'review.start', accountId: 'guest', custodianAccountId: 'requester', accountEncryptionMode,
+        ...(accountEncryptionMode === 'e2ee' ? { restrictedReviewStartCodec: true } : {}),
+      } }),
+      requesterHttpProjection: { accountId: 'guest', accountEncryptionMode, admittedSessionId: sessionId,
+        serverId, serverIdentityId: serverId, serverHttpBaseUrl: params.serverHttpBaseUrl!, isCurrent,
+        createRequestHeaders: async () => ({ authorization: 'Bearer fixture-scoped-token' }) },
+    } });
+    const machineAdmission = { actorAccountId: 'guest', custodianAccountId: 'requester', machineId: 'machine',
+      installationId: authorization.binding.installationId, role: 'manage', encryptionMode: accountEncryptionMode } as const;
+    const attachedRequirement = { detachedScope: false, startAndWait: false, exactInputResults: false,
+      runScopedAgentBindings: true, secretReferenceOverlay: false };
+    const attached = { authority: 'present_user', serverId, externalActionExecutionAuthorization: authorization,
+      externalActionTarget: { kind: 'session', sessionId }, runtimeAccountContext: {
+        surface: 'rpc', authority: 'present_user', serverId, machineAdmission, verifyMachineAdmissionCurrent: isCurrent,
+      } } as const;
+    await expect(deps.executionRunCheckProtocolV2?.(sessionId, attachedRequirement, attached))
+      .resolves.toEqual({ ok: true, exactMachineId: 'machine' });
+    expect(readSession).not.toHaveBeenCalled();
+    await expect(deps.executionRunCheckProtocolV2?.('another-session', attachedRequirement, attached))
+      .resolves.toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable' });
+    expect(invoke).toHaveBeenCalledOnce();
+  });
 
   it('keeps signed Session deletion on the admitted Machine when the Session view omits placement', async () => {
     const { params, options } = await fixture('session.delete');
@@ -118,7 +157,7 @@ describe('signed exact Execution Run preflight', () => {
     if (!homeRead) throw new Error('Fixture Home adapter is unavailable');
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       const path = new URL(String(url)).pathname;
-      if (path === '/v1/account/encryption/currentness') return { status: 200, ...await accountCurrentness() };
+      if (path === '/v1/account/encryption/currentness') return accountCurrentness();
       if (path === `/v2/sessions/${sessionId}`) {
         return { status: 200, data: { session: createSessionRecordFixture({ id: sessionId, active: false, encryptionMode: 'e2ee' }) } };
       }
@@ -133,7 +172,7 @@ describe('signed exact Execution Run preflight', () => {
       // The daemon supplies its retained Session custody, which carries a Session key only.
       openRequesterSessionHere: async id => id === sessionId ? {
         material: { mode: 'e2ee', dataEncryptionKey: new Uint8Array(32).fill(44) }, stoppedByPerson: true,
-        directoryKind: 'managed' as const,
+        directory: '/managed', directoryKind: 'managed' as const,
         readProjectWorkspace: async () => { throw new Error('Deletion should not read a Project'); },
       } : undefined,
     };

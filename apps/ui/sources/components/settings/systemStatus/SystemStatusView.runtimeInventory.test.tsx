@@ -362,6 +362,20 @@ describe('SystemStatusView runtime inventory', () => {
         expect(text).toContain('MULTIPLE_HAPPIER_INSTALLATIONS_ON_PATH');
     });
 
+    it('shows the reason the Doctor snapshot could not be read', async () => {
+        machineCollectBugReportDiagnosticsMock.mockResolvedValue({
+            capturedAt: '2026-02-23T00:00:00.000Z',
+            daemon: null,
+            backgroundService: null,
+            doctorSnapshot: { invalid: true },
+        });
+        const screen = await renderStatus();
+
+        await checkDaemons(screen);
+
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('errors.invalidFormat'));
+    });
+
     it('lists online machines and keeps the offline ones behind one quiet row, without speaking for machines nobody checked', async () => {
         const online = state.createMachine('Studio');
         const retired = { ...state.createMachine('Retired devbox'), id: 'machine-2', activeAt: 1 };

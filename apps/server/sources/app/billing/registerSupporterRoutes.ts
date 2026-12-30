@@ -1,3 +1,4 @@
+import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import {
     AccountSupporterPutRequestV1Schema,
     AccountSupporterResponseV1Schema,
@@ -6,6 +7,9 @@ import {
 } from "@happier-dev/protocol";
 import { z } from "zod/mini";
 import {
+    SUPPORTERS_WALL_URL, SUPPORTER_CREDITS_PATH_V1, SUPPORTER_PROFILE_PATH_V1, projectSupporterCreditsResult,
+    SupporterCreditsResultV1Schema, SupporterCreditsUnavailableV1Schema, SupportersWallV1Schema,
+    SupporterProfileActionInputV1Schema, SupporterProfileActionRefusalV1Schema, SupporterProfileUpdateResultV1Schema,
     SUPPORTER_RING_PATH_V1, SupporterRingSetInputV1Schema, SupporterRingSetRefusalV1Schema, SupporterRingSetResultV1Schema,
 } from "@happier-dev/protocol/plans/supporterV1";
 
@@ -17,11 +21,12 @@ import { createServerFeatureGatedRouteApp } from "@/app/features/catalog/serverF
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { markAccountChangedForPlanInTx, writeAccountPlanStateInTx } from "@/app/plans/accountPlanState";
 import { CONTRIBUTOR_PASS_SELECT, toContributorPass } from "@/app/supporter/contributorRecords";
-import { readSupporterLookupRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile } from "@/app/supporter/supporterPerks";
+import { accountSupporterProfilePatchSchema, readSupporterLookupRecord, SUPPORTER_PROFILE_SELECT, toSupporterProfile, writeProvenSupporterProfile } from "@/app/supporter/supporterPerks";
 import { registerSupporterWalletRoutes } from "@/app/supporter/wallet/registerSupporterWalletRoutes";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 
+import { BILLING_PROVIDER_REQUEST_TIMEOUT_MS } from "./billingProviderRequestTimeout";
 import {
     hasAccountSupporterPerksInTx, shouldClearSupporterRingAfterGrantLossInTx, SUPPORTER_RECORD_SELECT,
     toSupporterFactsV1, writeAccountSupporterRecordInTx,
@@ -31,9 +36,84 @@ import {
  * Supporter identity routes (plan 03 M9, M10). Proof rule: a session for the Account's own record,
  * or the random code in a request body (never a URL, since request URLs are logged).
  */
-export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billingConfigured: boolean }>): void {
+export function registerSupporterRoutes(app: Fastify, params: Readonly<{ billingConfigured: boolean; fetchImpl?: typeof fetch }>): void {
     const gated = createServerFeatureGatedRouteApp(app, "supporter");
     registerSupporterWalletRoutes(gated);
+    const fetchImpl = params.fetchImpl ?? fetch;
+
+    // Credits are public on every Home. Fetch the published projection without forwarding credentials.
+    app.get(SUPPORTER_CREDITS_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { response: { 200: SupporterCreditsResultV1Schema, 502: SupporterCreditsUnavailableV1Schema } },
+    }, async (_request, reply) => {
+        try {
+            const response = await fetchImpl(SUPPORTERS_WALL_URL, {
+                redirect: 'error', signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS),
+            });
+            if (response.ok) return reply.send(projectSupporterCreditsResult(SupportersWallV1Schema.parse(await response.json())));
+        } catch {
+            // An unavailable or malformed feed must not be reported as an empty wall.
+        }
+        return reply.code(502).send({ error: 'supporter_credits_unavailable' });
+    });
+
+    const readOwnProfile = (accountId: string) => db.supporterRecord.findUnique({
+        where: { accountId },
+        select: { code: true, ...SUPPORTER_PROFILE_SELECT },
+    });
+    const requestCloud = (path: '/v1/supporter/lookup' | '/v1/supporter/profile', method: 'POST' | 'PATCH', body: unknown) =>
+        fetchImpl(`${HAPPIER_CLOUD_ORIGIN}${path}`, { method, redirect: 'error',
+            headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+            signal: AbortSignal.timeout(BILLING_PROVIDER_REQUEST_TIMEOUT_MS) });
+
+    gated.get(SUPPORTER_PROFILE_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { response: { 200: SupporterProfileActionInputV1Schema, 404: SupporterProfileActionRefusalV1Schema, 502: SupporterProfileActionRefusalV1Schema } },
+    }, async (request, reply) => {
+        const own = await readOwnProfile(request.userId);
+        if (!own) return reply.code(404).send({ error: 'not_a_supporter' });
+        let profile: Readonly<{ publicName?: string | null; publicLink?: string | null; githubLogin?: string | null }> = own;
+        if (!params.billingConfigured) {
+            try {
+                const response = await requestCloud('/v1/supporter/lookup', 'POST', { code: own.code });
+                if (response.status === 404) return reply.code(404).send({ error: 'not_a_supporter' });
+                if (!response.ok) return reply.code(502).send({ error: 'supporter_profile_unavailable' });
+                profile = SupporterLookupResponseV1Schema.parse(await response.json());
+            } catch {
+                return reply.code(502).send({ error: 'supporter_profile_unavailable' });
+            }
+        }
+        return reply.send({ publicName: profile.publicName ?? null, publicLink: profile.publicLink ?? null, label: Boolean(profile.githubLogin) });
+    });
+
+    gated.patch(SUPPORTER_PROFILE_PATH_V1, {
+        preHandler: app.authenticate,
+        schema: { body: accountSupporterProfilePatchSchema, response: {
+            200: SupporterProfileUpdateResultV1Schema, 404: SupporterProfileActionRefusalV1Schema,
+            409: SupporterProfileActionRefusalV1Schema, 502: SupporterProfileActionRefusalV1Schema,
+        } },
+    }, async (request, reply) => {
+        const { label, ...profile } = request.body as z.infer<typeof accountSupporterProfilePatchSchema>;
+        const patch = { ...profile, ...(label === false ? { githubLogin: null } : {}) };
+        if (params.billingConfigured) {
+            const settled = await writeProvenSupporterProfile({ kind: 'account', accountId: request.userId }, patch, label === true);
+            if (settled === 'not_a_supporter') return reply.code(404).send({ error: settled });
+            if (settled === 'github_link_required') return reply.code(409).send({ error: settled });
+            return reply.send({ ok: true });
+        }
+        const own = await readOwnProfile(request.userId);
+        if (!own) return reply.code(404).send({ error: 'not_a_supporter' });
+        if (label === true) return reply.code(409).send({ error: 'github_link_required' });
+        try {
+            const response = await requestCloud('/v1/supporter/profile', 'PATCH', { ...patch, code: own.code });
+            if (response.status === 404) return reply.code(404).send({ error: 'not_a_supporter' });
+            if (response.ok) return reply.send({ ok: true });
+            if (response.status < 500) return reply.code(502).send({ error: 'supporter_profile_unavailable' });
+        } catch {
+            // A lost upstream response leaves its effect uncertain.
+        }
+        return reply.code(502).send({ error: 'outcome_unknown' });
+    });
 
     // The session's own record, with its code (the app carries it to another server). Not an Action.
     gated.get("/v1/account/supporter", {

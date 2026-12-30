@@ -143,7 +143,7 @@ export const ThemeActionOutputSchemas = {
   [THEME_ACTION_IDS.list]: z.strictObject({ themes: z.array(ThemeLibraryEntrySchema),
     devices: z.optional(z.array(SocketRpcAnsweringClientCandidateV1Schema)) }),
   [THEME_ACTION_IDS.get]: z.strictObject({ entry: ThemeLibraryEntrySchema, document: z.optional(ThemeProfileDocumentSchema),
-    guide: z.optional(z.string()), coverage: z.optional(ThemeCssDetailedCoverageSchema),
+    revision: z.optional(ArtifactRevisionV1Schema), guide: z.optional(z.string()), coverage: z.optional(ThemeCssDetailedCoverageSchema),
     surfaceMap: z.optional(z.array(ThemeSurfacePaintDescriptorSchema)) }),
   [THEME_ACTION_IDS.tryOn]: z.strictObject({ previewRef: identifier, coverage: ThemeCssCoverageSchema,
     compatibility: ThemePresentationCompatibilitySchema }),

@@ -33,6 +33,7 @@ export type TerminalStreamExitFrame = Readonly<{
     byteOffset: number;
     exitCode: number | null;
     signal: number | null;
+    detached?: true;
 }>;
 
 export type TerminalStreamFrame =

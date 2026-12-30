@@ -40,6 +40,8 @@ import { oauthProviderIconName } from '@/components/account/auth/homeAuthenticat
 import { teamAuthenticationPath } from '@/components/settings/teams/teamsRoutes';
 import { useServerFeaturesRuntimeSnapshot } from '@/sync/domains/features/featureDecisionRuntime';
 import { identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
+import { readHomeTransportFailure } from '@/sync/http/client';
+import { NonRetryableServerResponseError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 
 type ProviderIdentityItemsProps = Readonly<{
     profile: Pick<Profile, 'linkedProviders' | 'linkedIdentityManagementV1'>;
@@ -93,6 +95,14 @@ type ProviderCatalogSnapshot = Readonly<{
 }>;
 
 function mapIdentityErrorToMessage(error: unknown, providerDisplayName: string): string {
+    if (error instanceof RetryableServerResponseError || error instanceof NonRetryableServerResponseError) {
+        if (error.status === 408) return t('errors.connectionTimeout');
+        if (error.status === 429) return t('identityAdministration.errorRateLimited');
+        if (error.status >= 500) return t('errors.serverError');
+    }
+    const transportFailure = readHomeTransportFailure(error);
+    if (transportFailure === 'read_timeout') return t('errors.connectionTimeout');
+    if (transportFailure !== null) return t('errors.networkError');
     if (!(error instanceof HappyError)) return t('errors.operationFailed');
     const code = error.code ?? error.message;
     switch (code) {
@@ -116,14 +126,14 @@ async function openProviderConnectUrl(params: {
 }): Promise<boolean> {
     if (!isSafeExternalAuthUrl(params.url)) {
         await TokenStorage.clearPendingExternalConnect();
-        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+        await Modal.alert(t('common.error'), t('settingsProviders.links.failedToOpen'));
         return false;
     }
 
     const supported = await Linking.canOpenURL(params.url);
     if (!supported) {
         await TokenStorage.clearPendingExternalConnect();
-        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+        await Modal.alert(t('common.error'), t('settingsProviders.links.failedToOpen'));
         return false;
     }
 
@@ -132,7 +142,7 @@ async function openProviderConnectUrl(params: {
         return true;
     } catch {
         await TokenStorage.clearPendingExternalConnect();
-        await Modal.alert(t('common.error'), t('errors.operationFailed'));
+        await Modal.alert(t('common.error'), t('settingsProviders.links.failedToOpen'));
         return false;
     }
 }

@@ -30,6 +30,11 @@ describe('generic upload request admission', () => {
       return await handler(input, context);
     };
     try {
+      const maxBytes = configuration.filesUploadMaxFileBytes;
+      expect(await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
+        { t: 'deployment_restore_upload_v1', environmentId: 'environment', sizeBytes: maxBytes + 1 }))
+        .toMatchObject({ success: false, errorCode: 'request_too_large',
+          details: { reason: 'upload_size_limit', maxBytes } });
       const bytes = Buffer.from('PGDMPfinite-custom-archive');
       const init = await invoke(RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT,
         { t: 'deployment_restore_upload_v1', environmentId: 'environment', sizeBytes: bytes.length });

@@ -38,7 +38,7 @@ export type PluginUiResourceClient = Readonly<{
   readResource: (resource: PluginUiResourceReference,
     options?: Parameters<PluginUiHostApi['readResource']>[1] & Readonly<{
       /** Host-private progress is admitted by this read's existing entry and lifetime. */
-      onProgress?: (value: ResourceContent) => void;
+      onProgress?: (value: ResourceContent, freshness?: PluginUiResourceSnapshot['freshness']) => void;
       /** Host-private, retained presentation of this read's terminal failure. */
       onFailureContent?: (value: ResourceContent) => void;
     }>) => ReturnType<PluginUiHostApi['readResource']>;
@@ -661,7 +661,7 @@ export function createPluginUiResourceStore(input: Readonly<{
   }
 
   function admitContent(entry: MutableEntry, value: ResourceContent, pending: PluginUiResourceSnapshot['pending'],
-    source: 'read' | 'pages'): void {
+    source: 'read' | 'pages', freshness: PluginUiResourceSnapshot['freshness'] = 'fresh'): void {
     const previous = entry.snapshot;
     // Reuse the producer's reconciled identity or the wire byte digest.
     // An unchanged Resource keeps its reference and avoids a rerender.
@@ -690,7 +690,7 @@ export function createPluginUiResourceStore(input: Readonly<{
     publish(entry, {
       value: unchanged ? previous.value : value,
       ...(contentIdentity(value) === undefined ? { digest: value.digest } : {}),
-      freshness: 'fresh',
+      freshness,
       pending,
       ...heldWatchRefusal(previous),
       subscription: previous.subscription,
@@ -750,14 +750,15 @@ export function createPluginUiResourceStore(input: Readonly<{
     }
     const controller = new AbortController();
     entry.readController = controller;
-    const admitValue = (value: ResourceContent, pending: PluginUiResourceSnapshot['pending']): void => {
+    const admitValue = (value: ResourceContent, pending: PluginUiResourceSnapshot['pending'],
+      freshness?: PluginUiResourceSnapshot['freshness']): void => {
       if (!isEntryCurrent(entry) || controller.signal.aborted || entry.readController !== controller) return;
-      admitContent(entry, value, pending, 'read');
+      admitContent(entry, value, pending, 'read', freshness);
     };
     let failureContent: ResourceContent | undefined;
     void input.client.readResource(entry.resource, { signal: controller.signal,
       ...(options?.fresh ? { fresh: options.fresh } : {}),
-      onProgress: value => admitValue(value, requestedPending),
+      onProgress: (value, freshness) => admitValue(value, requestedPending, freshness),
       onFailureContent: value => { failureContent = value; },
     }).then(
       (value) => {

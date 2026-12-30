@@ -57,6 +57,7 @@ import { useTriageCurrentUiContextPublication } from '../ui/currentContextPublic
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../actions/mountedUiProtocol.js';
 import { planTriageListContinuationV1 } from '../ui/list/continuation.js';
 import { TriageSourceMark } from '../ui/list/sourceMark.js';
+import { ActionFailureDetails } from '../ui/ActionFailureDetails.js';
 import { readTriageListFailureLine } from '../ui/shell/windowState.js';
 
 /**
@@ -130,6 +131,7 @@ export function TriagePickerHead(props: Readonly<{
                 disabled={requestTriagePickerRefresh(props.view).status !== 'invoke'}
                 busy={props.view.refresh.kind === 'running'} onPress={props.onRefresh} />
         </Row>
+        {props.view.firstRefreshError === undefined ? null : <ActionFailureDetails {...props.view.firstRefreshError} />}
         {props.children}
     </Stack>;
 }
@@ -617,6 +619,7 @@ const PICKER_STATE_COPY: Readonly<Record<
 >> = Object.freeze({
     configureSources: { key: 'plugins.triage.picker.noSources.title', fallback: 'No sources are configured' },
     refreshing: { key: 'plugins.triage.surface.refreshing', fallback: 'Refreshing' },
+    refreshFailed: { key: 'plugins.triage.surface.listFailed', fallback: 'The list could not be read' },
     neverSynchronized: { key: 'plugins.triage.picker.notSynchronized', fallback: 'Not synchronized yet' },
     stale: { key: 'plugins.triage.surface.lastKnown', fallback: 'Showing the last known list' },
     sourcesUnavailable: { key: 'plugins.triage.picker.sourcesUnavailable', fallback: 'No source could be read' },

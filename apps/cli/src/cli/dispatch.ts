@@ -4,6 +4,7 @@ import {
   commandRegistry,
   ensureMergedAgentCommandRegistryLoaded,
   findCommandDispatchDescriptor,
+  findBundledAgentCommandForRunningDaemon,
   isAgentCliCommandRoot,
   loadAdmittedRunnerAgentCommandCatalog,
   resolveAdmittedActionCliCommand,
@@ -15,6 +16,7 @@ import {
   isStaticCommandSurfaceProviderPlaceholder,
   isTmuxAllowedCommand,
 } from '@/cli/commandSurfaceManifest';
+import { staticCommandDescriptors } from '@/cli/commandDescriptors';
 import { readStartedByArg } from '@/cli/readStartedByArg';
 import { HAPPIER_AGENT_RUNTIME_RUNNER_BOOTSTRAP_FILE_ENV_KEY } from '@/agent/runtime/session/process/agentRuntimeRunnerEnvironment';
 import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
@@ -27,7 +29,9 @@ import { takeCliApiTokenEnvironment } from '@/auth/cliApiTokenEnvironment';
 import type { EphemeralResolvedServerSelection } from '@/server/serverSelection';
 import { argvBeforeOptionTerminator, isHomeSelectionFlag, readFlagValue } from '@/cli/commands/shared/argvFlags';
 import { readCliInvocationOptionArgs } from './invocationOptionArgs';
-import { isFamilyHelpRequest, isTopLevelHelpRequest } from './processArgs';
+import { isFamilyHelpRequest, isPlainTerminalCommand, isRootPromptFlag, isTopLevelHelpRequest } from './processArgs';
+import { resolveReleasedRegistryAgentCommand } from './releasedRegistryAgentCommand';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function isCredentialFreeInvocation(args: readonly string[]): boolean {
   if (isTopLevelVersionRequest(args) || args[0] === 'completion') return true;
@@ -217,7 +221,7 @@ async function applyGlobalInvocationOptions(
 }
 
 // Command-agnostic flags a caller may write before the command they belong to.
-const LEADING_COMMAND_FLAGS: ReadonlySet<string> = new Set(['--json']);
+const LEADING_COMMAND_FLAGS: ReadonlySet<string> = new Set(['--json', '--tmux']);
 const LEADING_COMMAND_VALUE_FLAGS: ReadonlySet<string> = new Set(['--server-id', '--machine-id', '--request-id']);
 
 function isCommandRoot(word: string | undefined): boolean {
@@ -247,23 +251,27 @@ function hoistLeadingCommandFlags(args: string[]): string[] {
 }
 
 /**
- * The default Agent launch starts a long-lived Session runner. It runs only for an
- * interactive terminal or an explicit `--started-by`/hosted Session start; a JSON
- * request or a script that names no command is refused instead (nl3, 2026-11-18:
+ * The default Agent launch starts a long-lived Session runner. A terminal, an explicit
+ * first message or runner role, or a hosted Session can start it. Refuse an unqualified
+ * JSON request or script that names no command (nl3, 2026-11-18:
  * `--json auth status` and `info --json` stayed alive for hours as Session runners).
  */
 async function refuseImplicitAgentLaunch(args: readonly string[], command: string | undefined): Promise<void> {
   const word = command && !command.startsWith('-') ? command : null;
   const suggestedCommand = word ? resolveUnknownCommandSuggestion(word) : null;
   const message = word
-    ? `${buildUnknownCommandMessage(word, suggestedCommand)} To start a Session from a script, name the Agent (for example \`happier claude\`) or pass \`--started-by terminal\`.`
-    : 'No command was given. Put options after the command, for example `happier auth status --json`.';
+    ? `${buildUnknownCommandMessage(word, suggestedCommand)} To start a Session from a script, name the Agent (for example \`${readCliToolName()} claude\`) or pass \`--started-by terminal\`.`
+    : `No command was given. Put options after the command, for example \`${readCliToolName()} auth status --json\`.`;
+  await reportUnavailableCommand(args, { code: 'unknown_command', command: command ?? null, ...(suggestedCommand ? { suggestedCommand } : {}) }, message);
+}
+
+async function reportUnavailableCommand(
+  args: readonly string[],
+  error: Readonly<{ code: string; command: string | null; suggestedCommand?: string }>,
+  message: string,
+): Promise<void> {
   if (wantsJson(args)) {
-    await printJsonEnvelope({
-      ok: false,
-      kind: 'cli_dispatch',
-      error: { code: 'unknown_command', command: command ?? null, message, ...(suggestedCommand ? { suggestedCommand } : {}) },
-    }, { exitCode: 1 });
+    await printJsonEnvelope({ ok: false, kind: 'cli_dispatch', error: { ...error, message } }, { exitCode: 1 });
     return;
   }
   console.error(errorFrame(message));
@@ -273,12 +281,12 @@ async function refuseImplicitAgentLaunch(args: readonly string[], command: strin
 async function launchCommandInTmux(
   args: string[],
   command: string | undefined,
-  pluginCommandPath?: readonly string[],
+  options: Readonly<{ pluginCommandPath?: readonly string[]; rootPrompt?: boolean }> = {},
 ): Promise<void> {
   const json = wantsJson(readCliInvocationOptionArgs(args));
   try {
     const { startHappyHeadlessInTmux } = await import('@/integrations/tmux/startHeadlessSession');
-    await startHappyHeadlessInTmux(args, { ...(json ? { output: 'silent' } : {}), pluginCommandPath });
+    await startHappyHeadlessInTmux(args, { ...options, ...(json ? { output: 'silent' } : {}) });
     if (json) {
       await printJsonEnvelope({
         ok: true,
@@ -365,6 +373,22 @@ export async function dispatchCli(params: Readonly<{
     const { runWithRunnerHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
     return await runWithRunnerHomeTransport(() => dispatchSelectedCli(params), params.signal);
   }
+  const ownsHomeConnection = params.args[0] ? staticCommandDescriptors[params.args[0]]?.ownsHomeConnection : undefined;
+  if (!isPrimaryRunner && !isCredentialFreeInvocation(params.args) && !isTopLevelHelpRequest(params.args)
+    && ownsHomeConnection !== true && !ownsHomeConnection?.includes(params.args[1] ?? '')) {
+    const { configuration } = await import('@/configuration');
+    if (configuration.apiServerUrl.startsWith('http://')) {
+      const { runWithTypedCommandHomeTransport } = await import('@/api/connection/runWithRunnerHomeTransport');
+      return await runWithTypedCommandHomeTransport(() => dispatchSelectedCli(params),
+        { signal: params.signal, waitingLine: !wantsJson(readCliInvocationOptionArgs(params.args)) });
+    }
+    const endHomeWaits = (await import('@/api/client/silentHomeWait')).waitOnceForSilentHomes();
+    try {
+      return await dispatchSelectedCli(params);
+    } finally {
+      endHomeWaits();
+    }
+  }
   return await dispatchSelectedCli(params);
 }
 
@@ -381,6 +405,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   const buildCommandContext = async (
     contextArgs: string[],
     startsSession: boolean,
+    rootPrompt?: CommandContext['rootPrompt'],
   ): Promise<CommandContext> => {
     await reportOrganizationPolicyDiagnostic(!startsSession);
     return ({
@@ -397,6 +422,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
       : {}),
     ...(scopedEnvironment ? { scopedEnvironment } : {}),
     ...(sessionStart ? { sessionStart } : {}),
+    ...(rootPrompt ? { rootPrompt } : {}),
     });
   };
 
@@ -435,12 +461,36 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     return;
   }
 
+  const daemonAgentCommand = !commandDescriptor && subcommand
+    && process.stdin.isTTY && process.stdout.isTTY && !sessionStart && !scopedEnvironment
+    && !params.explicitServerSelection && !invocationEnv.HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE
+    && !(await import('@/auth/cliApiToken')).resolveCliApiToken(invocationEnv)
+    && (args.length === 1 || (
+      process.stderr.isTTY && isPlainTerminalCommand(args)
+      && (await import('./providerSessionArgPartition')).areForegroundSessionOptions(args.slice(1))
+      && invocationEnv[(await import('@/session/runtime/control/sessionControlEnvironment')).TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY] === undefined
+    ))
+    ? await findBundledAgentCommandForRunningDaemon(subcommand)
+    : null;
+  if (daemonAgentCommand) commandDescriptor = daemonAgentCommand;
+
   if (subcommand && (!commandDescriptor || runnerBootstrapFilePath)) {
     standaloneAgentCatalog = runnerBootstrapFilePath
       ? await loadAdmittedRunnerAgentCommandCatalog(runnerBootstrapFilePath)
-      : await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
+      : await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand, signal });
     mergedCommandRegistryForSubcommand = true;
     commandDescriptor = findCommandDispatchDescriptor(subcommand);
+  }
+
+  let rootPrompt: CommandContext['rootPrompt'];
+  if (!commandDescriptor && subcommand?.startsWith('-') && globalOptionArgs.some(isRootPromptFlag)) {
+    const { readRootPrompt } = await import('./providerSessionArgPartition');
+    try {
+      rootPrompt = readRootPrompt(args, globalOptionArgs);
+    } catch (error) {
+      await reportInvalidGlobalArguments(globalOptionArgs, error);
+      return;
+    }
   }
 
   // Log the resolved command name only. An unresolved first argument may be a prompt.
@@ -460,6 +510,16 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
   const isHelpOrVersionRequest = globalOptionArgs.includes('-h') || globalOptionArgs.includes('--help') || globalOptionArgs.includes('-v') || globalOptionArgs.includes('--version');
   const isRunningInTmux = terminalRuntime?.mode === 'tmux' || Boolean(invocationEnv.TMUX?.trim());
 
+  if (rootPrompt && isHelpOrVersionRequest) {
+    if (globalOptionArgs.includes('--version') || globalOptionArgs.includes('-v')) printCliVersion();
+    else await (await import('./rootHelp')).printRootHelp();
+    return;
+  }
+  if (rootPrompt && readStartedByArg(globalOptionArgs).value === 'daemon') {
+    await reportInvalidGlobalArguments(globalOptionArgs, '--prompt is for a terminal launch. Use --started-by terminal.');
+    return;
+  }
+
   // Headless tmux launcher (CLI flow)
   if (globalOptionArgs.includes('--tmux')) {
     // If user is asking for help/version, don't start a session.
@@ -471,7 +531,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
         await rejectTmuxInvocation(args, '--tmux can only be used when starting a session.');
         return;
       }
-      await launchCommandInTmux(args, subcommand);
+      await launchCommandInTmux(args, rootPrompt ? undefined : subcommand, { rootPrompt: Boolean(rootPrompt) });
       return;
     }
   }
@@ -480,7 +540,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     return;
   }
   if (pluginTmux?.mode === 'required' && !isRunningInTmux && !isHelpOrVersionRequest) {
-    await launchCommandInTmux(args, subcommand, pluginTmux.path);
+    await launchCommandInTmux(args, subcommand, { pluginCommandPath: pluginTmux.path });
     return;
   }
 
@@ -603,15 +663,26 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
 
     let commandHandler = commandDescriptor?.handler ?? (subcommand ? commandRegistry[subcommand] : undefined);
     if (!commandHandler && subcommand && !mergedCommandRegistryForSubcommand) {
-      standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand });
+      standaloneAgentCatalog = await ensureMergedAgentCommandRegistryLoaded({ commandRoot: subcommand, signal });
       commandDescriptor = findCommandDispatchDescriptor(subcommand);
       commandHandler = commandDescriptor?.handler ?? commandRegistry[subcommand];
     }
     if (commandHandler) {
       await commandHandler(await buildCommandContext(
         args,
-        subcommand === 'resume' || (subcommand !== undefined && isAgentCliCommandRoot(subcommand)),
+        daemonAgentCommand !== null || subcommand === 'resume' || (subcommand !== undefined && isAgentCliCommandRoot(subcommand)),
       ));
+      return;
+    }
+    const refusal = standaloneAgentCatalog && 'foregroundCredentialRefusal' in standaloneAgentCatalog
+      ? standaloneAgentCatalog.foregroundCredentialRefusal : undefined;
+    if (refusal && !isHelpOrVersionRequest) {
+      const { formatHomeSignInAgain } = await import('@/auth/formatHomeSignInAgain');
+      const { CLI_API_TOKEN_ENV } = await import('@/auth/cliApiTokenEnvironment');
+      await reportUnavailableCommand(globalOptionArgs, { code: 'plugin_account_census_failed', command: subcommand ?? null },
+        refusal === 'api_token'
+          ? `Home refused the API token. Replace the token, unset ${CLI_API_TOKEN_ENV}, or omit --api-token.`
+          : formatHomeSignInAgain(readCliToolName()));
       return;
     }
     if (subcommand && await failClosedReservedRootCommand(args, subcommand)) {
@@ -620,7 +691,39 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     const interactiveTerminal = Boolean(process.stdin.isTTY && process.stdout.isTTY);
     const isSingleUnknownWord = args.length === 1 && subcommand !== undefined
       && !subcommand.startsWith('-') && /^\S+$/u.test(subcommand.trim());
-    if (!isHelpOrVersionRequest && (wantsJson(globalOptionArgs)
+    // An installed Agent can be withheld, for example while the Home can't be reached. That isn't an unknown command.
+    const withheldAgent = subcommand ? standaloneAgentCatalog?.unavailableAgentPluginsByBackendId?.[subcommand] : undefined;
+    if (withheldAgent && !isHelpOrVersionRequest) {
+      const { describeUnavailableAgentPlugin } = await import('@/plugins/projection/registry/builtIn/enablement');
+      await reportUnavailableCommand(globalOptionArgs, { code: withheldAgent.code, command: subcommand! },
+        describeUnavailableAgentPlugin(withheldAgent, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
+      return;
+    }
+    const releasedAgent = await resolveReleasedRegistryAgentCommand(subcommand, signal);
+    if (releasedAgent?.kind === 'add') {
+      await reportUnavailableCommand(globalOptionArgs, { code: 'agent_not_added', command: subcommand ?? null },
+        `Add Goose with \`${readCliToolName()} agents add ${releasedAgent.selector}\`.`);
+      return;
+    }
+    if (releasedAgent?.kind === 'catalog-unavailable') {
+      await reportUnavailableCommand(globalOptionArgs, { code: 'ACP_CATALOG_UNAVAILABLE', command: subcommand ?? null },
+        `Configured ACP catalog is unavailable: ${releasedAgent.reason}`);
+      return;
+    }
+    if (releasedAgent?.kind === 'launch') {
+      applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
+      const { handleConfiguredAcpCatalogCliCommand } = await import('@/agent/acp/catalog/configured/handleCatalogCliCommand');
+      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(
+        ['--backend', releasedAgent.definitionId, ...args.slice(1)], true,
+      ));
+      return;
+    }
+    if (rootPrompt && wantsJson(globalOptionArgs)) {
+      await reportInvalidGlobalArguments(globalOptionArgs,
+        `For a JSON result, use ${readCliToolName()} session create --prompt "<text>" --json.`);
+      return;
+    }
+    if (!rootPrompt && !isHelpOrVersionRequest && (wantsJson(globalOptionArgs)
       || ((isSingleUnknownWord || !interactiveTerminal) && !readStartedByArg(globalOptionArgs).present && !sessionStart))) {
       await refuseImplicitAgentLaunch(globalOptionArgs, subcommand);
       return;
@@ -629,7 +732,12 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     const [{ requireCatalogEntry }, { DEFAULT_CATALOG_AGENT_ID }, { partitionProviderSessionArgs }] = await Promise.all([
       import('@/agent/catalog/registry'), import('@/agent/catalog/ids'), import('@/cli/providerSessionArgPartition'),
     ]);
-    const parsed = partitionProviderSessionArgs({ args, providerSubcommand: null });
+    const parsed = partitionProviderSessionArgs({ args, providerSubcommand: null, rootPrompt });
+    if (rootPrompt && parsed.existingSessionId) {
+      await reportInvalidGlobalArguments(globalOptionArgs,
+        '--prompt starts a new Session. Use happier resume to return to this Session and send a message.');
+      return;
+    }
     const prepared = parsed.profileQuery && !isHelpOrVersionRequest
       ? await (await import('@/cli/profileSessionStart')).prepareProfileSessionStart({
           profileQuery: parsed.profileQuery, startedBy: parsed.startedBy, refreshRequested: parsed.refreshSettings,
@@ -646,14 +754,14 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     applyDaemonAutostartEnvForInvocation({ args: [...globalOptionArgs], env: invocationEnv });
     if (target?.kind === 'agent' && target.definitionId !== undefined) {
       const { handleConfiguredAcpCatalogCliCommand } = await import('@/agent/acp/catalog/configured/handleCatalogCliCommand');
-      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(['--backend', target.definitionId, ...args], true));
+      await handleConfiguredAcpCatalogCliCommand(await buildCommandContext(['--backend', target.definitionId, ...args], true, rootPrompt));
       return;
     }
     if (!entry.getCliCommandHandler) {
       throw new Error(`Agent '${selectedAgentId}' has no CLI command handler registered`);
     }
     const handler = await entry.getCliCommandHandler();
-    await handler(await buildCommandContext(args, true));
+    await handler(await buildCommandContext(args, true, rootPrompt));
   } finally {
     disposeCommandSignal?.();
   }

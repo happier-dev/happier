@@ -17,7 +17,9 @@ import {
     type PluginHostedWebSandboxPolicy,
 } from '@/components/plugins/hostedWeb/sandbox';
 import { validatePluginHostedWebBridgeMessage } from '@/components/plugins/hostedWeb/bridge';
+import type { HostedHtmlVisualSnapshotResponseHandler } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { useHostedHtmlDocument } from '@/components/plugins/hostedWeb/useHostedHtmlDocument';
+import { replyToHostedArtifactResourceRequest, type HostedArtifactRuntimeResources } from '@/components/plugins/hostedWeb/replyToHostedArtifactResourceRequest';
 import { BrowserFrameLoading } from '../frame/BrowserFrameLoading';
 
 import { BrowserViewFrame } from '../frame/BrowserViewFrame.web';
@@ -27,6 +29,7 @@ import {
 } from './HostedPluginTargetSecurity';
 import type {
     BrowserDiagnosticsEngineBridgeConfig,
+    BrowserFrameHostMessageAttachment,
     BrowserFrameMessageReceipt,
     BrowserFrameNavigationCommand,
     WebIframeSource,
@@ -40,14 +43,9 @@ export type HostedPluginBridgeConfig = Readonly<{
             envelope: PluginHostedWebBridgeEnvelopeV1,
             receipt: BrowserFrameMessageReceipt,
         ) => void | PluginHostedWebBridgeResponseEnvelopeV1 | Promise<PluginHostedWebBridgeResponseEnvelopeV1 | void>;
-    /**
-     * EU-8: lend the bridge owner this frame's host->frame delivery primitive
-     * for as long as the frame is mounted. Absent means the surface has no push
-     * channel, which the bridge owner reads as "do not advertise a
-     * subscription".
-     */
-    attachHostMessages?: (send: (message: unknown) => void) => () => void;
-}>;
+    onVisualSnapshotResponse?: HostedHtmlVisualSnapshotResponseHandler;
+    canReadArtifactResources?: () => boolean;
+}> & Partial<BrowserFrameHostMessageAttachment>;
 
 /** The embedding document's own origin, or nothing when it cannot be read. */
 function resolveHostDocumentOrigin(): readonly string[] {
@@ -70,6 +68,7 @@ export function HostedPluginTarget(props: Readonly<{
     bootstrapConfig?: PluginHostedWebBridgeBootstrapConfigV1;
     /** Only selected, verified generated Artifact bundles use the nonce profile. */
     generatedArtifact?: boolean;
+    runtimeResources?: HostedArtifactRuntimeResources;
     sandbox?: PluginHostedWebSandboxPolicy;
     security?: PluginHostedWebSecurityPolicyV1;
     testID: string;
@@ -94,13 +93,19 @@ export function HostedPluginTarget(props: Readonly<{
     const sandbox = props.sandbox ?? DEFAULT_HOSTED_PLUGIN_SANDBOX;
     const security = props.security ?? DEFAULT_HOSTED_PLUGIN_SECURITY;
     const opaqueArtifactFrame = props.opaqueArtifactFrame === true || props.bundle !== undefined;
+    const inert = props.bundle?.inert === true;
+    const bridge = inert ? undefined : props.bridge;
+    const generatedArtifact = !inert && props.generatedArtifact;
+    const runtimeResources = generatedArtifact && opaqueArtifactFrame ? props.runtimeResources : undefined;
     // Never fall back to caller HTML's broader profile if a generated mount
     // lacks the host-owned identity needed to authorize its bootstrap.
-    const document = useHostedHtmlDocument(props.generatedArtifact && !props.bootstrapConfig
-        ? null : props.bundle ?? null, props.bootstrapConfig, {
-        networkOrigins: props.networkOrigins, network: props.network, externalHttpLinks: props.externalHttpLinks,
-        generatedArtifactNonce: props.generatedArtifact ? props.bootstrapConfig?.identity.mountNonce : undefined,
-        pluginAuthored: props.pluginAuthored,
+    const document = useHostedHtmlDocument(generatedArtifact && !props.bootstrapConfig
+        ? null : props.bundle ?? null, inert ? undefined : props.bootstrapConfig, {
+        networkOrigins: props.networkOrigins, network: props.network, externalHttpLinks: !inert && props.externalHttpLinks,
+        generatedArtifactNonce: generatedArtifact ? props.bootstrapConfig?.identity.mountNonce : undefined,
+        pluginAuthored: !inert && props.pluginAuthored,
+        deferredResources: runtimeResources?.deferredResources,
+        visualSnapshotCapture: bridge?.onVisualSnapshotResponse !== undefined,
     });
     const onErrorRef = React.useRef(props.onError);
     onErrorRef.current = props.onError;
@@ -116,7 +121,6 @@ export function HostedPluginTarget(props: Readonly<{
         setArtifactFrameRevoked(false);
     }, [opaqueArtifactFrame, props.navigationKey, props.url, props.bundle]);
     const webMessageBridge = React.useMemo(() => {
-        const bridge = props.bridge;
         if (!bridge) return undefined;
         return {
             // An opaque sandbox has no addressable guest origin. The caller
@@ -127,20 +131,25 @@ export function HostedPluginTarget(props: Readonly<{
             ...(opaqueArtifactFrame ? { exactDocumentChannel: true } : {}),
             ...(bridge.attachHostMessages ? { attachHostMessages: bridge.attachHostMessages } : {}),
             onMessage: (event: MessageEvent, receipt: BrowserFrameMessageReceipt) => {
-            const result = validatePluginHostedWebBridgeMessage({
-                message: event.data,
-                origin: event.origin,
-                expectedOrigin: opaqueArtifactFrame ? 'null' : bridge.expectedOrigin,
-                identity: bridge.identity,
-                allowedMessageKinds: bridge.allowedMessageKinds,
-            });
-            if (result.ok) {
-                return bridge.onMessage(result.envelope, receipt);
-            }
-            return undefined;
+                const expectedOrigin = opaqueArtifactFrame ? 'null' : bridge.expectedOrigin;
+                if (receipt.viaDocumentPort && event.origin === expectedOrigin && bridge.onVisualSnapshotResponse?.(event.data)) return;
+                if (runtimeResources && event.origin === expectedOrigin
+                    && replyToHostedArtifactResourceRequest(event.data, receipt, (path) => (
+                        bridge.canReadArtifactResources?.()
+                            ? runtimeResources.readResource(path)
+                            : Promise.resolve({ kind: 'unavailable', code: 'hosted_web_bootstrap_required' })
+                    ))) return;
+                const result = validatePluginHostedWebBridgeMessage({
+                    message: event.data,
+                    origin: event.origin,
+                    expectedOrigin,
+                    identity: bridge.identity,
+                    allowedMessageKinds: bridge.allowedMessageKinds,
+                });
+                return result.ok ? bridge.onMessage(result.envelope, receipt) : undefined;
             },
         };
-    }, [opaqueArtifactFrame, props.bridge]);
+    }, [opaqueArtifactFrame, bridge, runtimeResources]);
 
     const handleUnexpectedNavigation = React.useCallback(() => {
         if (!opaqueArtifactFrame) return;
@@ -172,7 +181,7 @@ export function HostedPluginTarget(props: Readonly<{
     // URL admission already established https or loopback. Its addressable
     // origin is required for exact-origin bridge delivery (EU-8).
     const resolvedSandbox = props.bundle !== undefined
-        ? DEFAULT_HOSTED_PLUGIN_SANDBOX
+        ? { ...DEFAULT_HOSTED_PLUGIN_SANDBOX, scripts: !inert }
         : { ...sandbox, sameOrigin: true };
 
     return (
@@ -194,7 +203,7 @@ export function HostedPluginTarget(props: Readonly<{
                         popups: false,
                         topNavigation: false,
                     }
-                    : resolvedSandbox, props.bundle !== undefined && props.pluginAuthored),
+                    : resolvedSandbox, !inert && props.bundle !== undefined && props.pluginAuthored),
                 testID: props.testID,
                 navigationKey: props.navigationKey,
                 navigationCommand: props.navigationCommand,
@@ -208,7 +217,7 @@ export function HostedPluginTarget(props: Readonly<{
                     : {}),
                 onLoad: props.onLoad,
                 onError: props.onError,
-                diagnostics: props.diagnostics,
+                diagnostics: inert ? undefined : props.diagnostics,
                 webMessageBridge,
             }}
         />

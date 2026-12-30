@@ -1,6 +1,7 @@
 import { RPC_INTERNAL_METHOD_FAMILIES } from '../../../../rpc/methodDescriptors.js';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1 } from '../../../../rpc/methods.js';
-import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
+import { MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../../../../actions/specs/machineVitalsActionIdsV1.js';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '../../../../actions/actionIds.js';
 import { SESSION_WORKSPACE_RETURN_ACTION_IDS_V1, SESSION_WORKSPACE_RETURN_WRITE_SCOPED_ACTION_IDS_V1,
   SESSION_WORKSPACE_RETURN_CAPTURE_ACTION_ID_V1 } from '../../../../actions/sessionWorkspaceReturnActionIdsV1.js';
 import { readSessionActionChildCreationRpcEffectV1 } from '../../../../sessions/creation/sessionCreationActionIdsV1.js';
@@ -12,7 +13,7 @@ import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from
 import { ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_TASK_RESPOND_ACTION_ID_V1, PROJECT_EXECUTION_OUTPUT_COPY_ACTION_ID_V1,
   PROJECT_EXECUTION_OUTPUT_READ_ACTION_ID_V1 } from '../../../../actions/operations/actionIdsV1.js';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '../../../../rpc/methods.js';
-import { isSignedSideQuestionSessionRpc, readSignedSessionRpcActionIdV1, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
+import { readSignedSideQuestionSessionRpcActionId, readSignedSessionRpcActionIdV1, resolveSocketRpcSessionAuthorization } from '../../../../rpc/socketSessionAuthorization.js';
 import { MachineLiveStreamRelayCapsV1Schema, type MachineLiveStreamRelayCaps } from '../stream/v1.js';
 import { MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1, resolveMachineRpcGovernance, type MachineRpcGovernanceClassification } from './governanceV1.js';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD } from '../../../managed/actionIdsV1.js';
@@ -423,6 +424,7 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_STATUS, 'Daemon-local public-preview status read returns server-derived exposure state through an explicit machine/session/preview-bound snapshot without mutating exposure state.', 'use', 'readTranscript'),
   directEphemeral(RPC_METHODS.DAEMON_LOCAL_SERVICES_PUBLIC_PREVIEW_COPY_URL, 'Daemon-local public-preview copy URL reads an already-active known public exposure URL without creating or inferring exposure state.', 'use', 'readTranscript'),
   directEphemeral(RPC_METHODS.DAEMON_BROWSER_CONTROL_DISPATCH, 'Daemon-local browser control command dispatch (human-owner navigate/reload/stop/close/setTarget on a daemon-authoritative view) routed to the shared control broker with typed validation and no durable server mutation or cross-device fanout.', 'use'),
+  directEphemeral(RPC_METHODS.DAEMON_BROWSER_PAGE_PICTURE, 'Returns a private page picture from the managed Machine Browser with no durable server mutation or cross-device fanout.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE, 'Daemon-local present-user computer Action dispatch (target list/select, look, stop, hand back, privacy pane) to the computer owner with typed validation and no server persistence or cross-device fanout. Manage grants sight and control of the Machine desktop.', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.DAEMON_COMPUTER_PERSONAL_ACTION_EXECUTE, 'Present-user Computer controls confined by the computer owner to the authenticated requester personal desktop. Use never grants the custodian display.', 'use', undefined, true),
   directEphemeral(RPC_METHODS.DAEMON_MACHINE_LIVE_STREAM_SOURCE_ADMIT, 'The installed source owner admits the authenticated viewer to an exact source occurrence before grant minting.', 'use', undefined, true),
@@ -724,7 +726,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   actionSpecServerRequired(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS["localServices.actions.restartManaged"], 'auth',
     'Local service control requires its admitted Action and exact Machine authority before the daemon-local service owner accepts the effect.', "localServices.actions.restartManaged", 'use', undefined, true),
   actionSpecServerRequired(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS["localServices.actions.terminateDetected"], 'auth',
-    'Local service control requires its admitted Action and exact Machine authority before the daemon-local service owner accepts the effect.', "localServices.actions.terminateDetected", 'manage')
+    'Local service control requires its admitted Action and exact Machine authority before the daemon-local service owner accepts the effect.', "localServices.actions.terminateDetected", 'use')
 ],
   actionSpecServerRequired(RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, 'auth', 'Source-host materialization is the same admitted Project Open effect under the incumbent Sync controller custody; target acceptance remains at Open.', 'projects.open', 'custodian_only', undefined, true) satisfies MachineRpcRoutePolicyV1,
   serverRequired(RPC_METHODS.DAEMON_MACHINE_ACCESS_LOSS, 'auth', 'Machine access-loss cleanup is a server-origin notification to the current custodian installation; the body subject is never caller authority and this method has no direct or peer route.', 'custodian_only'),
@@ -835,6 +837,7 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   serverRequired(RPC_METHODS.SESSION_AGENT_TRANSITION, 'durable_session_write', 'Same-Session Agent transition stops the exact source runtime, commits a sealed current view, appends a transcript divider, and re-admits one input; it depends on server-authoritative session write access and stays server-routed.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(RPC_METHODS.SESSION_CONTINUATION_INSPECT, 'ambiguous', 'Live continuation eligibility reads decrypted owner Session metadata and grants no authority; it stays on the authenticated server route because its answer depends on server-authoritative session access.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH, 'ambiguous', 'The ordered Agent-picker continuation projection shares one decrypted owner Session read across its targets; it grants no authority and stays on the authenticated server route for the same reason as the single-target compatibility operation.', 'use', SERVER_REQUIRED_SCOPE),
+  serverRequired(RPC_METHODS.SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS, 'ambiguous', 'Released clients use this compatibility route for configured targets, with the same Session read authority as the ordinary batch.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(RPC_METHODS.SESSION_AGENT_TRANSITION_BRIEF_PREVIEW, 'ambiguous', 'Rebuilding the handoff a transcript divider stands for reads decrypted owner Session metadata and transcript rows and grants no authority; it is classified with the continuation READ it mirrors, not with the transition mutation it describes, and stays server-routed because its answer depends on server-authoritative session access.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART, 'durable_session_write', 'Per-session runner restart depends on server-authoritative session write access and stays server-routed.', 'use', SERVER_REQUIRED_SCOPE),
   serverRequired(RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND, 'durable_session_write', 'Confirmed background-work Session runner restart depends on server-authoritative session write access and stays server-routed.', 'use', SERVER_REQUIRED_SCOPE),
@@ -882,8 +885,12 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET_IF_CURRENT, 'durable_session_write',
+    'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET_V2, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, 'durable_session_write',
+    'Update Session Goal conditions under the current Session owner’s authorization.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_GOAL_CLEAR, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, 'durable_session_write',
@@ -925,6 +932,10 @@ export const MACHINE_RPC_ROUTE_POLICIES = Object.freeze([
   serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_GET, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_SET, 'durable_session_write',
+    'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS, 'durable_session_write',
+    'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
+  serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_SET_IF_CURRENT, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
   serverRequired(SESSION_RPC_METHODS.SESSION_GOAL_CLEAR, 'durable_session_write',
     'Session and execution-run lifecycle/state methods remain server-required; detached Runs use exact Machine admission while attached Runs retain Session authority.', 'use'),
@@ -1263,6 +1274,12 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
   binding?: ExternalActionExecutionAuthorizationV1['binding'],
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
   reviewedChild?: ReviewedActionChildHttpProofV1): string | null {
+  if (method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET) {
+    return binding?.actionId === MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1
+      && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
+      ? binding.actionId : null;
+  }
   if (isSessionUsageLimitResetCreditRpcMethodV1(method)) {
     // Older signed grants may predate custodian-only admission. Match the retained owner identity.
     return binding?.actionId === SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1.consumeResetCredit
@@ -1301,10 +1318,10 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
         return null;
     }
   }
-  if (isSignedSideQuestionSessionRpc(method)) {
-    const actionId = resolveSocketRpcSessionAuthorization(method)?.actionId;
-    return binding?.actionId === actionId && binding?.target.kind === 'machine' && binding.target.machineId === binding.machineId
-      ? actionId ?? null : null;
+  const sideQuestionActionId = readSignedSideQuestionSessionRpcActionId(resolveSocketRpcSessionAuthorization(method));
+  if (sideQuestionActionId) {
+    return binding?.actionId === sideQuestionActionId && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+      ? sideQuestionActionId : null;
   }
   if (binding && method === readSessionOperationGetRpcMethodV1(binding.actionId, binding.sessionActionOrigin)) {
     return binding.actionId;
@@ -1479,13 +1496,13 @@ export function resolveMachineRpcExternalActionEffectV1(method: string,
     return binding.actionId;
   }
   if (method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT) {
-    // The receiving fresh-spawn Action already admitted this exact requester
-    // and Machine. Keep its private directory preparation on that local hop;
-    // materializing preparation and raw spawn retain their separate policies.
-    return binding?.actionId === 'session.spawn_new' && binding.target.kind === 'machine'
-      && binding.target.machineId === binding.machineId
-      && (!selectedTarget || selectedTarget.machineId === binding.machineId && selectedTarget.installationId === binding.installationId)
-      ? binding.actionId : null;
+    if (!binding || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+      || (selectedTarget && (selectedTarget.machineId !== binding.machineId || selectedTarget.installationId !== binding.installationId))) return null;
+    // The native Start and the plugin's host-reviewed Start child spend the
+    // admission for this installation when checking the directory.
+    const reviewedPluginStart = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.contributedActionId !== undefined
+      && reviewedChild?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && reviewedChild.role === 'actions.execute';
+    return binding.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 || reviewedPluginStart ? SESSION_SPAWN_NEW_ACTION_ID_V1 : null;
   }
   if (method === RPC_METHODS.APPROVAL_REQUEST_DECIDE || method === RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED) {
     // This is the fresh reviewer's decision authority, not the Artifact's

@@ -12,9 +12,10 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { buildRedirectUrl, resolveOauthStateAttemptTtlMsFromEnv } from "./oauthExternalConfig";
 import type { TeamOAuthAdmissionSeed } from "./teamAdmissionStartBinding";
 import { resolveOAuthSecurityBinding } from "./oauthSecurityBinding";
+import { startBrokerOAuthBrowserAttempt } from "./brokerSignInBrowserAttempt";
 import { AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR } from "./oauthExternalErrors";
 
-type OAuthAuthorizeProvider = Pick<OAuthFlowProvider, "resolveScope" | "resolveAuthorizeUrl" | "callbackProviderId" | "connectionBinding">;
+type OAuthAuthorizeProvider = Pick<OAuthFlowProvider, "resolveScope" | "resolveAuthorizeUrl" | "callbackProviderId" | "connectionBinding" | "brokerSignIn">;
 
 type ExternalAuthorizeFlowParams =
     | Readonly<{
@@ -100,6 +101,7 @@ export type ExternalAuthorizeAttempt = Readonly<{ url: string; attemptId: string
 
 export async function createExternalAuthorizeAttempt(
     params: ExternalAuthorizeFlowParams,
+    signal?: AbortSignal,
 ): Promise<ExternalAuthorizeAttempt | null> {
     const ttlMs = resolveOauthStateAttemptTtlMsFromEnv(params.env);
     const attemptExpiresAt = params.flow === "auth" && params.attemptExpiresAt
@@ -135,9 +137,23 @@ export async function createExternalAuthorizeAttempt(
         })) throw new Error(AUTH_PROVIDER_CONFIGURATION_CHANGED_ERROR);
     }
 
+    const broker = params.provider.brokerSignIn;
+    let brokerAttempt: Awaited<ReturnType<typeof startBrokerOAuthBrowserAttempt>> | undefined;
     let sid = "";
     for (let i = 0; i < 3; i++) {
         sid = randomKeyNaked(24);
+        if (broker) {
+            let state: string;
+            try {
+                state = await createHomeOAuthStateToken(params, sid);
+            } catch (error) {
+                if (isOAuthStateUnavailableError(error)) return null;
+                throw error;
+            }
+            brokerAttempt = await startBrokerOAuthBrowserAttempt({
+                broker, sid, state, signal: signal ?? new AbortController().signal,
+            });
+        }
         const desktopScheme = params.flow === "auth" ? params.desktopCallbackScheme : undefined;
         const webAppOAuthReturnUrl = desktopScheme
             ? buildRedirectUrl(`${desktopScheme}://oauth/${encodeURIComponent(params.providerId)}`, { desktopAttemptId: sid })
@@ -174,6 +190,7 @@ export async function createExternalAuthorizeAttempt(
                                     purpose: params.purpose ?? null,
                                 },
                             }),
+                        ...(brokerAttempt ? { brokerSignIn: brokerAttempt.brokerSignIn } : {}),
                         pkceCodeVerifier,
                         nonce,
                         ...(params.flow === "auth" && params.purpose === "account_directory"
@@ -209,41 +226,16 @@ export async function createExternalAuthorizeAttempt(
             break;
         } catch {
             sid = "";
+            if (broker) break;
         }
     }
     if (!sid) return null;
+    if (brokerAttempt) return { url: brokerAttempt.url, attemptId: sid };
     const repeatKeyId = oauthStateAttemptKey(sid);
 
     let state: string;
     try {
-        state = params.flow === "auth"
-            ? await auth.createOauthStateToken({
-                  flow: "auth",
-                  provider: params.provider.callbackProviderId ?? params.providerId,
-                  sid,
-                  publicKey: params.publicKeyHex,
-                  proofHash: params.proofHash,
-                  ...(params.purpose ? {
-                      purpose: params.purpose,
-                      userId: params.userId,
-                      requestDigest: params.requestDigest,
-                      endpointUrl: params.endpointUrl,
-                      endpointServerIdentityId:
-                          params.endpointServerIdentityId,
-                      canonicalServerUrl: params.canonicalServerUrl,
-                  } : {}),
-              })
-            : await auth.createOauthStateToken({
-                  flow: "connect",
-                  provider: params.provider.callbackProviderId ?? params.providerId,
-                  sid,
-                  ...(params.purpose === "supporter_github" || params.purpose === "supporter_discord"
-                      ? { purpose: params.purpose }
-                      : {
-                          userId: params.userId,
-                          ...(params.purpose === "github_app_installation_verification" ? { purpose: params.purpose } : {}),
-                      }),
-              });
+        state = await createHomeOAuthStateToken(params, sid);
     } catch (error) {
         if (isOAuthStateUnavailableError(error)) {
             await db.repeatKey.delete({ where: { key: repeatKeyId } }).catch(() => undefined);
@@ -264,7 +256,40 @@ export async function createExternalAuthorizeAttempt(
     return { url, attemptId: sid };
 }
 
-export async function createExternalAuthorizeUrl(params: ExternalAuthorizeFlowParams): Promise<string | null> {
-    const attempt = await createExternalAuthorizeAttempt(params);
+function createHomeOAuthStateToken(params: ExternalAuthorizeFlowParams, sid: string): Promise<string> {
+    return params.flow === "auth"
+        ? auth.createOauthStateToken({
+              flow: "auth",
+              provider: params.provider.callbackProviderId ?? params.providerId,
+              sid,
+              publicKey: params.publicKeyHex,
+              proofHash: params.proofHash,
+              ...(params.purpose ? {
+                  purpose: params.purpose,
+                  userId: params.userId,
+                  requestDigest: params.requestDigest,
+                  endpointUrl: params.endpointUrl,
+                  endpointServerIdentityId: params.endpointServerIdentityId,
+                  canonicalServerUrl: params.canonicalServerUrl,
+              } : {}),
+          })
+        : auth.createOauthStateToken({
+              flow: "connect",
+              provider: params.provider.callbackProviderId ?? params.providerId,
+              sid,
+              ...(params.purpose === "supporter_github" || params.purpose === "supporter_discord"
+                  ? { purpose: params.purpose }
+                  : {
+                      userId: params.userId,
+                      ...(params.purpose === "github_app_installation_verification" ? { purpose: params.purpose } : {}),
+                  }),
+          });
+}
+
+export async function createExternalAuthorizeUrl(
+    params: ExternalAuthorizeFlowParams,
+    signal?: AbortSignal,
+): Promise<string | null> {
+    const attempt = await createExternalAuthorizeAttempt(params, signal);
     return attempt?.url ?? null;
 }

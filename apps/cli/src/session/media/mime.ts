@@ -1,5 +1,6 @@
 import { open } from 'node:fs/promises';
-import type { SESSION_MEDIA_IMAGE_MIME_TYPES_V1, SESSION_MEDIA_VIDEO_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
+import { SESSION_MEDIA_IMAGE_SIGNATURE_BYTES_V1, sniffSessionMediaImageMimeTypeV1,
+  type SESSION_MEDIA_IMAGE_MIME_TYPES_V1, type SESSION_MEDIA_VIDEO_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 
 export type SupportedSessionMediaImageMimeType = typeof SESSION_MEDIA_IMAGE_MIME_TYPES_V1[number];
 
@@ -8,9 +9,6 @@ export type SupportedSessionMediaVideoMimeType = typeof SESSION_MEDIA_VIDEO_MIME
 export type SupportedSessionMediaMimeType =
   | SupportedSessionMediaImageMimeType
   | SupportedSessionMediaVideoMimeType;
-
-// WebP's bytes 8..11 are the longest signature inspected by the shared sniffer.
-const IMAGE_SIGNATURE_BYTES = 12;
 
 const IMAGE_EXTENSIONS_BY_MIME: Record<SupportedSessionMediaImageMimeType, string> = {
   'image/png': '.png',
@@ -83,40 +81,13 @@ export function inferSessionMediaMimeTypeFromName(name: string): SupportedSessio
   return mimeType && isSessionMediaImageMimeType(mimeType) ? mimeType : null;
 }
 
-export function sniffSessionMediaMimeType(bytes: Uint8Array): SupportedSessionMediaMimeType | null {
-  if (
-    bytes.length >= 8
-    && bytes[0] === 0x89
-    && bytes[1] === 0x50
-    && bytes[2] === 0x4e
-    && bytes[3] === 0x47
-    && bytes[4] === 0x0d
-    && bytes[5] === 0x0a
-    && bytes[6] === 0x1a
-    && bytes[7] === 0x0a
-  ) {
-    return 'image/png';
-  }
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg';
-  }
-  if (bytes.length >= 6) {
-    const header = Buffer.from(bytes.subarray(0, 6)).toString('ascii');
-    if (header === 'GIF87a' || header === 'GIF89a') return 'image/gif';
-  }
-  if (bytes.length >= IMAGE_SIGNATURE_BYTES) {
-    const riff = Buffer.from(bytes.subarray(0, 4)).toString('ascii');
-    const webp = Buffer.from(bytes.subarray(8, 12)).toString('ascii');
-    if (riff === 'RIFF' && webp === 'WEBP') return 'image/webp';
-  }
-  return null;
-}
+export const sniffSessionMediaMimeType = sniffSessionMediaImageMimeTypeV1;
 
 /** A staged upload can declare a name without an extension; bytes determine its image kind. */
 export async function sniffSessionMediaMimeTypeFromFile(filePath: string): Promise<SupportedSessionMediaMimeType | null> {
   const file = await open(filePath, 'r');
   try {
-    const header = Buffer.alloc(IMAGE_SIGNATURE_BYTES);
+    const header = Buffer.alloc(SESSION_MEDIA_IMAGE_SIGNATURE_BYTES_V1);
     const { bytesRead } = await file.read(header, 0, header.length, 0);
     return sniffSessionMediaMimeType(header.subarray(0, bytesRead));
   } finally {

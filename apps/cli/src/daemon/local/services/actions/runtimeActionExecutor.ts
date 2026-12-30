@@ -2,13 +2,13 @@ import { createLocalServiceLauncherSnapshotReader } from '../launch/snapshotRead
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
+import { LocalServiceInventorySessionProgramsInputV1Schema, parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, LocalServicePreviewServiceTargetV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
-import { LocalServiceInventoryCountResponseV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySessionProgramsResultV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { ProjectServiceRelocateInputV1Schema, type ProjectServiceRelocateInputV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -26,7 +26,7 @@ import type { LocalServicePreviewRoutes } from '../preview/routes';
 import { LocalServicePublicPreviewCreateRefusal, type LocalServicePublicPreviewRoutes } from '../public/routes';
 
 export type LocalServicesRuntimeActionRoutes = Readonly<{
-    inventoryRoutes?: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'> & Partial<Pick<LocalServiceInventoryRoutes, 'getSummary'>>;
+    inventoryRoutes?: Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'> & Partial<Pick<LocalServiceInventoryRoutes, 'getSummary' | 'watchSessionProgramSummary'>>;
     launcherRoutes?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves'>>;
     previewRoutes?: Pick<LocalServicePreviewRoutes, 'getSnapshot'> & Partial<Pick<LocalServicePreviewRoutes, 'openOrCreate' | 'revoke'>>;
     actionRoutes?: Pick<LocalServiceActionRoutes, 'execute'> & Partial<Pick<LocalServiceActionRoutes, 'prepareRestart'>>;
@@ -255,6 +255,16 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
 
         if (args.actionId === 'localServices.inventory.list') {
             const routes = input.routes.inventoryRoutes;
+            const sessionPrograms = LocalServiceInventorySessionProgramsInputV1Schema.safeParse(parsed.input);
+            if (sessionPrograms.success) {
+                if (!routes?.watchSessionProgramSummary) return disabledResult('local_services_inventory_routes_unavailable');
+                const result = await routes.watchSessionProgramSummary({
+                    sessionId: sessionPrograms.data.sessionId, includePrograms: true,
+                    signal: args.context.signal ?? input.ingress?.signal,
+                }, input.ingress);
+                if (!result.changed) return { ok: false, errorCode: 'request_cancelled', error: 'request_cancelled' };
+                return LocalServiceInventorySessionProgramsResultV1Schema.parse({ summary: result.snapshot });
+            }
             if (routes && parsed.input && typeof parsed.input === 'object' && 'projection' in parsed.input && parsed.input.projection === 'count') {
                 return LocalServiceInventoryCountResponseV1Schema.parse({ summary: await routes.getSummary?.(input.ingress) ?? { v: 1, state: 'unknown' } });
             }

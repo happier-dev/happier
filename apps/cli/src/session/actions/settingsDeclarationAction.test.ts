@@ -130,7 +130,8 @@ describe('headless settings conditional writes', () => {
                 surface: 'agent', authority: 'account_automation', serverId, defaultSessionId: sessionId, runtimeAccountId, actionCaller,
                 actionRequestAttributionV1: ActionRequestAttributionV1Schema.parse({ requestRef: 'admitted-turn',
                     requester: { serverId, accountId: requester }, persona: { serverId, sessionId }, origin: null }),
-                bypassApprovals: true, approvedActionReplay: { artifactId: 'approval', origin: { surface: 'agent', caller: agentCaller } },
+                bypassApprovals: true, approvedActionReplay: { artifactId: 'approval',
+                    origin: { surface: 'agent', authority: 'account_automation', caller: agentCaller } },
                 presentUserApproval: { artifactId: 'approval', actionId, requestId: 'request', inputDigest: 'digest',
                     requestSurface: 'agent', decidingAccountId: approver },
             });

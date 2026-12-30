@@ -44,8 +44,9 @@ import type { SimulatedEngine, VendorPrompt, WithSimulatedEngine } from './types
 
 type AcpPromptRecording = readonly (
   | { update: object }
-  | { permission: Readonly<{ toolCall: object; options: readonly object[] }> }
+  | { permission: Readonly<{ toolCall: object; options: readonly object[] }>; expectedOptionId?: string }
   | { stopReason: string }
+  | { error: { code: number; message: string; data?: object } }
 )[];
 
 type AcpModelCatalog = Readonly<{
@@ -64,6 +65,7 @@ type AcpWire = Readonly<{
   resetEffortOnModelChange?: true;
   models?: 'metadata' | 'suffix';
   recordedModelCatalog?: AcpModelCatalog;
+  recordedLaunchModel?: (env: Readonly<Record<string, string | undefined>>) => string | undefined;
   journal?: 'gemini' | 'kimi';
   /** The vendor's own modes. A conversation opens in the first. */
   modes?: readonly [string, ...string[]];
@@ -71,12 +73,22 @@ type AcpWire = Readonly<{
   emptyReplyFails?: true;
   /** Takes the first message without any sign of it. */
   quietStart?: true;
+  muteSessionOpen?: true;
   systemCodexAcp?: true;
   /** The person configured this Agent with their own executable. */
   configured?: true;
   recordLaunchArguments?: true;
+  kimiVersion?: string;
   recordLaunchEnvironmentKeys?: readonly string[];
   recordPrompt?: (env: Readonly<Record<string, string | undefined>>, mode: string | undefined, text: string) => AcpPromptRecording;
+}>;
+
+type HeldLoad = Readonly<{
+  method: string;
+  sessionId: string;
+  update(update: object): Promise<void>;
+  finish(): void;
+  exit(): void;
 }>;
 
 type Message = Readonly<{ id?: number | string; method?: string; params?: any; result?: any;
@@ -86,11 +98,17 @@ type Message = Readonly<{ id?: number | string; method?: string; params?: any; r
 const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: AcpWire = {}) => (
   run: (engine: SimulatedEngine & {
     readLaunchEnvironment(): Readonly<Record<string, string>>;
+    readGeminiLaunchHome(): string | undefined;
     readLaunchArguments(): readonly string[][];
+    readOpenMcpNames(): readonly string[][];
     vendor: {
       emitStdout(line: string): void;
+      readRestoredPlanMode(): string | undefined;
       loseConversation(): void;
+      exitProgram(): void;
+      holdNextLoad(): Promise<HeldLoad>;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
+      supportsFormElicitation: boolean;
     };
     writePreflightExecutable(name: string): string;
   }) => Promise<void>,
@@ -100,6 +118,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   withTempDir(`happier-engine-${agentId}-`, async cwd => {
     const prompts: VendorPrompt[] = [];
     const steers: string[] = [];
+    const openMcpNames: string[][] = [];
     const effortOption = wire.effortOption ?? 'effort';
     const promptText = (blocks: readonly { type: string; text?: string }[]) =>
       blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('');
@@ -108,15 +127,29 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let refusal: { code: number; message: string; data?: object } | null = null;
     let conversationLost = false;
     let fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }> = {};
+    let supportsFormElicitation = false;
     let answerLost = false;
     let messageRefusal: string | null = null;
     let conversations = 0;
     let launchEnv: Readonly<Record<string, string | undefined>> = {};
     let live: { socket: Socket; sessionId: string; promptId: Message['id']; correlationId: string; turnId: number } | null = null;
     const answers = new Map<Message['id'], { socket: Socket; resolve(result: Message['result']): void; reject(error: Error): void }>();
+    let heldLoad: ((load: HeldLoad) => void) | undefined;
+    let restoredPlanMode: string | undefined;
     let recordedApproval: Promise<void> | undefined;
-    let recordedStop: (() => void) | undefined;
+    let recordedStop: (() => Promise<void>) | undefined;
     const write = (socket: Socket, message: object) => { socket.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`); };
+    const flush = async (socket: Socket) => {
+      const id = `flush-${++calls}`;
+      const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
+        reject(error) {
+          if ('code' in error && error.code === RequestError.methodNotFound('_fixture/flush').code) resolve();
+          else reject(error);
+        },
+      }));
+      write(socket, { id, method: '_fixture/flush', params: {} });
+      await flushed;
+    };
     const readLive = () => { if (!live) throw new Error('The vendor has no running turn'); return live; };
     const home = join(cwd, 'home');
     mkdirSync(home);
@@ -147,11 +180,11 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           const id = `recorded-permission-${++calls}`;
           const answer = new Promise<Message['result']>((resolve, reject) => answers.set(id, { socket, resolve, reject }));
           write(socket, { id, method: 'session/request_permission', params: { sessionId, ...frame.permission } });
-          if ((await answer.catch(() => undefined))?.outcome?.optionId !== 'once') return;
+          if ((await answer.catch(() => undefined))?.outcome?.optionId !== (frame.expectedOptionId ?? 'once')) return;
         } else if ('update' in frame) {
           update(frame.update);
         } else {
-          endTurn({ result: { stopReason: frame.stopReason } });
+          endTurn('error' in frame ? frame : { result: { stopReason: frame.stopReason } });
         }
       }
     }
@@ -189,7 +222,10 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const geminiChat = (sessionId: string) => geminiLaunchHome
         ? join(geminiLaunchHome, '.gemini', 'tmp', 'workspace', 'chats', `session-${sessionId}.jsonl`)
         : undefined;
-      const catalog = wire.recordedModelCatalog;
+      const launchModel = wire.recordedLaunchModel?.(launchEnv);
+      const catalog: AcpModelCatalog | undefined = wire.recordedModelCatalog ?? (launchModel
+        ? { currentModelId: launchModel, models: [{ id: launchModel, name: launchModel }] }
+        : undefined);
       const modelChoices = catalog?.models.map(({ id, name }) => ({ value: id, name }))
         ?? ['default-model', 'chosen-model'].map(value => ({ value, name: value }));
       const models = modelChoices.map(({ value }) => value);
@@ -204,6 +240,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       if (catalog) resetRecordedEffort();
       const nativeModel = () => `${choices.model}-${choices.effort}`;
       let mode = replayModes?.[0];
+      let prePlanMode: string | undefined;
       const describe = () => ({
         ...(replayModes ? { modes: { currentModeId: mode, availableModes: replayModes.map(id => ({ id, name: id })) } } : {}),
         ...(wire.models === 'suffix' ? { configOptions: [
@@ -230,24 +267,43 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             const pending = answers.get(id);
             answers.delete(id);
             if (error) pending?.reject(Object.assign(new Error(error.message), { code: error.code, data: error.data }));
-            else pending?.resolve(result);
+            else {
+              if (agentId === 'qwen' && mode === 'plan' && result?.outcome?.optionId === 'restore_previous') {
+                restoredPlanMode = mode = prePlanMode ?? 'default';
+                update({ sessionUpdate: 'current_mode_update', currentModeId: mode });
+              }
+              pending?.resolve(result);
+            }
             continue;
           }
           if (method === 'initialize') {
             fsCapabilities = params.clientCapabilities?.fs ?? {};
+            supportsFormElicitation = params.clientCapabilities?.elicitation?.form != null;
             write(socket, { id, result: { protocolVersion: 1,
-              ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: '2.4.1' } } : {}),
+              ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: wire.kimiVersion ?? '2.4.1' } } : {}),
               agentCapabilities: { loadSession: true,
                 ...(wire.steering === 'kiro' ? { _meta: { kiro: { extensionMethods: ['_session/steer'] } } } : {}),
                 ...(wire.steering === 'fx' ? { _meta: { fx: { steering: true } } } : {}) },
               authMethods: wire.authMethod ? [{ id: wire.authMethod, name: 'Local sign-in' }] : [],
               ...(wire.steering === 'injected' ? { _meta: { steering: { supported: true } } } : {}),
             } });
+          } else if (method === 'thread/read' && agentId === 'codex') {
+            // Codex has a saved rollout only after ACP has dispatched a turn.
+            if (prompts.some(prompt => prompt.conversation === params.threadId)) {
+              write(socket, { id, result: { thread: { id: params.threadId } } });
+            } else {
+              write(socket, { id, error: { code: -32600, message: `thread not found: ${params.threadId}` } });
+            }
           } else if (method === 'authenticate' && params.methodId === wire.authMethod) write(socket, { id, result: {} });
           else if (method === 'session/new' && refusal !== null) write(socket, { id, error: refusal });
+          else if (method === 'fixture/qwen_launch' && replayModes?.includes(params.mode)) mode = params.mode;
           else if (method === 'fixture/gemini_home' && wire.journal === 'gemini') {
             geminiLaunchHome = typeof params.home === 'string' ? params.home : undefined;
           } else if (method === 'session/new') {
+            if (wire.muteSessionOpen) {
+              openMcpNames.push(params.mcpServers.map((server: { name: string }) => server.name));
+              continue;
+            }
             const sessionId = newSession(params.cwd);
             const file = geminiChat(sessionId);
             if (file) {
@@ -264,8 +320,25 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             if (wire.journal === 'gemini' && (!file || !existsSync(file))) {
               write(socket, { id, error: { code: -32000, message: 'Gemini native conversation is missing' } });
             } else {
-              resumed = params.sessionId;
-              write(socket, { id, result: describe() });
+              const sessionId: string = params.sessionId;
+              const finish = () => {
+                resumed = sessionId;
+                write(socket, { id, result: describe() });
+              };
+              if (heldLoad) {
+                const resolve = heldLoad;
+                heldLoad = undefined;
+                resolve({
+                  method, sessionId, finish,
+                  async update(update) {
+                    write(socket, { method: 'session/update', params: { sessionId, update } });
+                    await flush(socket);
+                  },
+                  exit: () => { socket.end(); },
+                });
+              } else {
+                finish();
+              }
             }
           }
           else if (method === 'session/set_config_option' && ['model', effortOption].includes(params.configId)) {
@@ -289,6 +362,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             write(socket, { id, result: describe() });
           }
           else if (method === 'session/set_mode' && replayModes?.includes(params.modeId)) {
+            if (agentId === 'qwen' && mode !== 'plan' && params.modeId === 'plan') prePlanMode = mode;
             mode = params.modeId;
             write(socket, { id, result: {} });
           }
@@ -323,12 +397,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             prompts.push({ text,
               model: choices.model!, effort: choices.effort ?? null, conversation: params.sessionId, resumed, ...(mode ? { mode } : {}) });
             if (answerLost) { answerLost = false; live = null; socket.destroy(); return; }
+            if (wire.quietStart && turnId === 0) continue;
+            if (wire.journal === 'kimi') journal(params.sessionId, { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } });
             if (wire.recordPrompt) {
               void replayPrompt(wire.recordPrompt(launchEnv, mode, text));
               continue;
             }
-            if (wire.quietStart && turnId === 0) continue;
-            if (wire.journal === 'kimi') journal(params.sessionId, { type: 'turn.prompt', agentId: 'main', turnId, origin: { kind: 'user' } });
             if (wire.emptyReplyFails || wire.journal === 'kimi' || wire.steering === 'prompt') {
               update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: promptText(params.prompt) } });
             }
@@ -336,29 +410,19 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               content: { type: 'text', text: 'Working on it.' } });
           } else if (method === 'session/cancel' && live?.socket === socket) {
             stops += 1;
-            if (recordedStop) {
-              const replayStop = recordedStop;
-              recordedStop = undefined;
-              replayStop();
-              continue;
-            }
+            const replayStop = recordedStop;
+            recordedStop = undefined;
             if (holdCancelledReply) {
               const { promptId } = live;
               live = null;
               holdCancelledReply(async () => {
-                write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
-                // The response to this request confirms the client has read the preceding reply.
-                const id = `flush-${promptId}`;
-                const flushed = new Promise<void>((resolve, reject) => answers.set(id, { socket, resolve,
-                  reject(error) {
-                    // ACP acknowledges the barrier by rejecting the unknown fixture method.
-                    if ('code' in error && error.code === RequestError.methodNotFound('_fixture/flush').code) resolve();
-                    else reject(error);
-                  },
-                }));
-                write(socket, { id, method: '_fixture/flush', params: {} });
-                await flushed;
+                if (replayStop) await replayStop();
+                else write(socket, { id: promptId, result: { stopReason: 'cancelled' } });
+                // Confirm the client read the cancelled prompt's reply.
+                await flush(socket);
               });
+            } else if (replayStop) {
+              void replayStop();
             } else {
               endTurn({ result: { stopReason: 'cancelled' } });
             }
@@ -374,6 +438,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     const relay = writeAcpTestAgentScript({ dir: cwd, fileName: 'relay.cjs', source: `
       if (process.argv.includes('--help')) { console.log('--acp'); process.exit(0); }
       if (process.argv.includes('--version')) { console.log('99.0.0'); process.exit(0); }
+      if (process.argv[2] === 'features' && process.argv[3] === 'list') process.exit(0);
       if (${wire.recordLaunchArguments === true}) {
         require('node:fs').appendFileSync(${JSON.stringify(launchArgumentsPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');
       }
@@ -385,6 +450,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       const socket = require('node:net').connect(${port}, '127.0.0.1');
       if (${wire.journal === 'gemini'}) {
         socket.write(JSON.stringify({ jsonrpc: '2.0', method: 'fixture/gemini_home', params: { home: process.env.GEMINI_CLI_HOME } }) + '\\n');
+      }
+      if (${agentId === 'qwen'}) {
+        const flag = process.argv.indexOf('--approval-mode');
+        if (flag >= 0) socket.write(JSON.stringify({
+          jsonrpc: '2.0', method: 'fixture/qwen_launch', params: { mode: process.argv[flag + 1] },
+        }) + '\\n');
       }
       process.stdin.pipe(socket);
       require('node:readline').createInterface({ input: socket }).on('line', line => line.startsWith('log ')
@@ -419,7 +490,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         }
         return { command: process.execPath, args: [relay] };
       },
-      authorizeLaunch: async () => { throw new Error('Only the relay is launched'); },
+      async authorizeLaunch(request: Parameters<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeLaunch']>[0]) {
+        if (agentId !== 'codex' || request.executable.kind !== 'systemTool' || request.executable.id !== 'codex-cli') {
+          throw new Error('Only the relay is launched');
+        }
+        return { command: process.execPath, args: [relay, ...(request.args ?? [])], cwd,
+          env: { ...env, ...request.env }, release: () => undefined };
+      },
       authorizeResolvedAgentNativeLaunch: async (launch: Parameters<NonNullable<Parameters<typeof createStableRunnerPluginExecService>[0]['authorizeResolvedAgentNativeLaunch']>>[0]) => {
         launchEnv = launch.env ?? {};
         return {
@@ -481,6 +558,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         readLaunchEnvironment() {
           return JSON.parse(readFileSync(launchEnvironmentPath, 'utf8')) as Record<string, string>;
         },
+        readGeminiLaunchHome: () => launchEnv.GEMINI_CLI_HOME,
+        readOpenMcpNames: () => openMcpNames,
         readLaunchArguments() {
           if (!existsSync(launchArgumentsPath)) return [];
           return readFileSync(launchArgumentsPath, 'utf8').trim().split('\n').map(line => JSON.parse(line) as string[]);
@@ -495,6 +574,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         readLiveRelayClients: () => sockets.size,
         model: wire.recordedModelCatalog?.currentModelId ?? 'chosen-model', effort: wire.recordedModelCatalog ? null : 'low', effortOption, vendor: {
           emitStdout(line) { readLive().socket.write(line + '\n'); },
+          exitProgram() { readLive().socket.end(); },
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
           acp: {
             notify(method, update, childSessionId) {
@@ -542,9 +622,14 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             return askPermission({ title: 'Edit', kind: 'edit', locations: [{ path }],
               content: [{ type: 'diff', path, oldText, newText }] });
           },
+          readRestoredPlanMode: () => restoredPlanMode,
           refuseStart(message, code = -32603, data) { refusal = { code, message, ...(data === undefined ? {} : { data }) }; },
           loseConversation() { conversationLost = true; },
+          holdNextLoad() {
+            return new Promise<HeldLoad>(resolve => { heldLoad = resolve; });
+          },
           get fsCapabilities() { return fsCapabilities; },
+          get supportsFormElicitation() { return supportsFormElicitation; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
           async refusePlan(message) {
@@ -593,7 +678,8 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
                   });
                   void recordedApproval.catch(() => undefined);
                 } else if (!frame.method && frame.result && (frame.id === undefined || frame.id === promptId)) {
-                  endTurn({ result: frame.result });
+                  if (live?.socket === socket && live.promptId === promptId) endTurn({ result: frame.result });
+                  else write(socket, { id: promptId, result: frame.result });
                   continue;
                 }
                 write(socket, frame);
@@ -614,10 +700,13 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
   });
 
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
+export const withMutedGeminiSessionOpen = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini', muteSessionOpen: true });
 const kiloModes = ['code', 'ask', 'debug', 'orchestrator', 'plan'] as const;
 export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes });
-export const withRecordedKiloEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
-  acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, recordPrompt });
+export const withRecordedKiloEngine = (
+  recordPrompt: NonNullable<AcpWire['recordPrompt']>,
+  recordedLaunchModel?: AcpWire['recordedLaunchModel'],
+) => acpEngine('kilo', createKiloAgentRuntime, { modes: kiloModes, recordPrompt, recordedLaunchModel });
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
 export const withQuietCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true, quietStart: true });
 const copilotWire = { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true } satisfies AcpWire;
@@ -627,8 +716,13 @@ export const withRecordedCopilotEngine = (recordPrompt: NonNullable<AcpWire['rec
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
+export const withKimiPlanEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default', 'plan'], kimiVersion: '2.9.1' });
+export const withRecordedKimiEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
+  acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], recordPrompt });
 export const withQuietKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'], quietStart: true });
 export const withQwenEngine = acpEngine('qwen', createQwenAgentRuntime);
+export const withRecordedQwenEngine = (recordPrompt: NonNullable<AcpWire['recordPrompt']>) =>
+  acpEngine('qwen', createQwenAgentRuntime, { recordPrompt });
 export const withKiroEngine = acpEngine('kiro', createKiroAgentRuntime, { steering: 'kiro' });
 export const withAuggieEngine = acpEngine('auggie', createAuggieAgentRuntime);
 export const withCodeBuddyEngine = acpEngine('codebuddy', createCodeBuddyAgentRuntime);

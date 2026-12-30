@@ -19,6 +19,7 @@ import { AutomationOccurrenceKeyV1Schema } from '../automations/automationOccurr
 import { ProjectSourceOwnerV1Schema, projectSourceCreateFieldsV1 } from '../projects/sources/projectSourceIdentityV1.js';
 import { WorkspaceManifestRelativePathSchema } from '../workspaces/manifestSchema.js';
 import { DeploymentFolderReviewRevisionV1Schema } from './deploymentFolderReviewRevisionV1.js';
+import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentTextV1Schema } from './deploymentTextV1.js';
 
 /** Source syntax only; native Compose remains the effective model and merge owner. */
@@ -122,10 +123,35 @@ export const DeploymentStoredDefinitionV1Schema = lazyZodSchema(() => z.strictOb
     kind: z.literal('stored'), contentRevision: revision, composeDigest: DeploymentDigestV1Schema,
     document: z.string().check(z.minLength(1)), publicFiles: z.optional(DeploymentComposePublicFilesV1Schema), ...DeploymentComposeSelectorsV1Schema.shape,
 }));
-export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.strictObject({
+const DeploymentComposeFileSelectionV1Schema = lazyZodSchema(() => z.strictObject({
     path: ScmRepositoryContainedSubdirV1Schema, ...DeploymentComposeSelectorsV1Schema.shape,
 }));
+const fixedCopiesPerComputer = z.number().check(z.int(), z.minimum(1));
+const automaticCopiesPerComputer = z.strictObject({
+    least: fixedCopiesPerComputer,
+    most: fixedCopiesPerComputer,
+    targetCpu: z.number().check(z.int(), z.minimum(1), z.maximum(100)),
+}).check(z.refine(({ least, most }) => least <= most, { path: ['most'], message: 'Maximum must be at least the minimum.' }));
+export const DeploymentCopiesPerComputerV1Schema = z.union([fixedCopiesPerComputer, automaticCopiesPerComputer]);
+export type DeploymentCopiesPerComputerV1 = z.infer<typeof DeploymentCopiesPerComputerV1Schema>;
+export const DEPLOYMENT_COMPOSE_AUTOMATIC_COPIES_EXTENSION_V1 = 'x-happier-copies';
+
+export function resolveDeploymentCopiesPerComputerV1(preference: DeploymentCopiesPerComputerV1, running: number): number {
+    return typeof preference === 'number' ? preference : Math.min(preference.most, Math.max(preference.least, running));
+}
+export const DeploymentServiceCopiesPerComputerV1Schema = lazyZodSchema(() => z.array(z.strictObject({
+    service: DeploymentTextV1Schema,
+    copies: DeploymentCopiesPerComputerV1Schema,
+})).check(z.refine(entries => new Set(entries.map(entry => entry.service)).size === entries.length, {
+    message: 'Set one copy count per Compose service.',
+})));
+export type DeploymentServiceCopiesPerComputerV1 = z.infer<typeof DeploymentServiceCopiesPerComputerV1Schema>;
+export const DeploymentRepositoryComposeV1Schema = lazyZodSchema(() => z.extend(DeploymentComposeFileSelectionV1Schema, {
+    /** Environment preferences for a repository file Happier does not edit. */
+    copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
+}));
 export const DeploymentRailpackOverridesV1Schema = lazyZodSchema(() => z.strictObject({
+    copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
     root: z.optional(ScmRepositoryContainedSubdirV1Schema),
     framework: z.optional(z.string().check(z.regex(/^[a-z][a-z0-9_-]*$/u))),
     start: z.optional(DeploymentTextV1Schema),
@@ -160,14 +186,31 @@ export function projectDeploymentRepositoryBuildSelectionV1(
 const deploymentFolderSelectionV1 = {
     workspaceId: id,
     includeEnvFiles: z.optional(z.literal(true)),
-    compose: z.optional(DeploymentRepositoryComposeV1Schema),
+    compose: z.optional(DeploymentComposeFileSelectionV1Schema),
 };
 export const DeploymentFolderDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('folder'), ...deploymentFolderSelectionV1,
 }));
 export const DeploymentFolderDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('folder'), ...deploymentFolderSelectionV1,
+    copiesPerComputer: z.optional(DeploymentServiceCopiesPerComputerV1Schema),
 }));
+type SavedCopiesDefinition = z.infer<typeof DeploymentStoredDefinitionV1Schema>
+    | DeploymentRepositoryDefinitionV1 | z.infer<typeof DeploymentFolderDefinitionV1Schema>;
+/** Read the explicit Environment preferences; the effective Compose model supplies the other defaults. */
+export async function readDeploymentSavedServiceCopiesV1(definition: SavedCopiesDefinition): Promise<DeploymentServiceCopiesPerComputerV1> {
+    if (definition.kind === 'folder') return definition.copiesPerComputer ?? [];
+    if (definition.kind === 'repository') return definition.compose?.copiesPerComputer ?? definition.railpack?.copiesPerComputer ?? [];
+    const source = await parseDeploymentComposeSourceV1(definition.document);
+    return Object.entries(readRecord(source.services) ?? {}).flatMap<DeploymentServiceCopiesPerComputerV1[number]>(([service, value]) => {
+        const configuration = readRecord(value);
+        const automatic = automaticCopiesPerComputer.safeParse(configuration?.[DEPLOYMENT_COMPOSE_AUTOMATIC_COPIES_EXTENSION_V1]);
+        if (automatic.success) return [{ service, copies: automatic.data }];
+        const copies = fixedCopiesPerComputer.safeParse(configuration?.scale ?? readRecord(configuration?.deploy)?.replicas);
+        return copies.success ? [{ service, copies: copies.data }] : [];
+    });
+}
+
 /** A new Environment and a changed one author their repository the same way. */
 export const DeploymentRepositoryDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),
@@ -217,18 +260,15 @@ export const DeploymentFolderSourceIntentV1Schema = lazyZodSchema(() => z.extend
 export const DeploymentPlatformSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
     DeploymentRepositorySourceIntentV1Schema,
     DeploymentStoredDefinitionV1Schema,
+    DeploymentFolderSourceIntentV1Schema,
 ]));
 
 export const DeploymentGitIntegrationSourceIntentV1Schema = lazyZodSchema(() => z.union([
-    DeploymentPlatformSourceIntentV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
+    DeploymentRepositorySourceIntentV1Schema, DeploymentStoredDefinitionV1Schema, DeploymentHostedRepositorySourceIntentV1Schema,
 ]));
 
 /** One exact source contract for the receipt, approval and protected pending transport. */
-export const DeploymentSourceIntentV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
-    DeploymentRepositorySourceIntentV1Schema,
-    DeploymentStoredDefinitionV1Schema,
-    DeploymentFolderSourceIntentV1Schema,
-]));
+export const DeploymentSourceIntentV1Schema = DeploymentPlatformSourceIntentV1Schema;
 export type DeploymentSourceIntentV1 = z.infer<typeof DeploymentSourceIntentV1Schema>;
 export const DeploymentSourceIntentV1ProtocolSchema = projectZodProtocolSchema(DeploymentSourceIntentV1Schema);
 /**

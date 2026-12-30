@@ -19,8 +19,9 @@ export async function configureProjectCapture(
     { project, enabled }: Readonly<{ project: CaptureProjectScope; enabled: boolean }>,
     accountStorage: PluginAccountStorageScope | undefined,
     stopProjectCapture: (project: CaptureProjectScope) => Promise<void>,
+    onPreferenceChanged?: (project: CaptureProjectScope) => void,
 ) {
-    await configureCapturePreference(accountStorage, project, enabled);
+    if (await configureCapturePreference(accountStorage, project, enabled)) onPreferenceChanged?.(project);
     if (!enabled) await stopProjectCapture(project);
     return { enabled };
 }

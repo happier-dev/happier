@@ -324,10 +324,10 @@ describe('core e2e: session handoff via server-routed transfer', () => {
             context: 'user-scoped socket connected for server-routed handoff e2e',
         });
 
-        const sourceMachineRpc = e2eeAuth && 'token' in sourceSeed
+        const sourceMachineRpc = e2eeAuth && 'token' in sourceSeed && typeof sourceSeed.token === 'string'
             ? createTestAccountMachineRpcClient({ auth: e2eeAuth, token: sourceSeed.token, serverUrl: server.baseUrl })
             : createMachineRpcClient(ui, { mode: 'plain' });
-        const targetMachineRpc = e2eeAuth && 'token' in targetSeed
+        const targetMachineRpc = e2eeAuth && 'token' in targetSeed && typeof targetSeed.token === 'string'
             ? createTestAccountMachineRpcClient({ auth: e2eeAuth, token: targetSeed.token, serverUrl: server.baseUrl })
             : createMachineRpcClient(ui, { mode: 'plain' });
 

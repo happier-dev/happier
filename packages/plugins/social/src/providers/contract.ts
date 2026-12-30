@@ -70,6 +70,7 @@ export type PublicationAttempt = {
 export type PublicationOptions = Omit<PublicationAttempt, 'checkpoint'> & {
     signal?: AbortSignal;
     checkpoint?(container: Container, posts: readonly Post[]): Promise<void>;
+    onPost?(posts: readonly Post[]): Promise<void>;
 };
 export type Adapter = {
     info: Identity & { provider: Provider; constraints: Constraints };

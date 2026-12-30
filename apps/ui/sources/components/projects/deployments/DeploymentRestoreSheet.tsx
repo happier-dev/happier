@@ -15,6 +15,7 @@ import {
 import { Switch } from '@/components/ui/forms/Switch';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { uploadDeploymentRestoreSource } from '@/sync/domains/transfers/uploadDeploymentRestoreSource';
+import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
 import { MachineProvisionerSnapshotResultV1Schema } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { formatProviderPrice, sourceName } from '@/components/ui/presentation/providerCostPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -64,7 +65,7 @@ export type DeploymentRestoreSheetInput = Readonly<{
   uploadTarget?: Readonly<{
     scope: Readonly<{ serverId: string; accountId: string }>;
     operands: Omit<DeploymentRestoreOperands, 'source' | 'destination'>;
-    destinations: readonly (Readonly<{ kind: 'database'; service: string; database?: string }> | Readonly<{ kind: 'volume'; service: string; volume: string }>)[];
+    destinations: readonly (Readonly<{ kind: 'database'; service: string; database?: string; databasePath?: string }> | Readonly<{ kind: 'volume'; service: string; volume: string }>)[];
   }>;
   /**
    * One step through the restore Action; the sheet is its designed confirmation. The request id identifies
@@ -76,8 +77,8 @@ export type DeploymentRestoreSheetInput = Readonly<{
   ) => Promise<DeploymentBackupRestoreResultV1>;
   /** A held approval continues on the page's one approval handle. */
   onApproval: (artifactId: string) => void;
-  /** Existing destinations for registry and backup settings. */
-  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup') => void;
+  /** Existing destinations for registry and backup settings, the logs and Deploy. */
+  onOpenRecovery?: (destination: 'registryCredentials' | 'backupSetup' | 'logs' | 'deploy') => void;
   onRestoreInCopy?: (service: string, snapshotId?: string) => (() => void) | null;
   onOpenServiceLogs?: (service: string) => void;
   /**
@@ -110,7 +111,8 @@ type Step =
   | Readonly<{ kind: 'check' }>
   | Readonly<{ kind: 'prepared'; preparation: DeploymentRestorePreparation; input: Extract<DeploymentUiRestoreInput, { mode: 'prepare' }> }>
   | Readonly<{ kind: 'settled'; result: Settled }>;
-type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure }>;
+type RestoreUploadFailure = Extract<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>>, { success: false }>;
+type Refusal = Readonly<{ code: string; stale: boolean; failure?: ActionExecuteFailure; uploadFailure?: RestoreUploadFailure }>;
 type RestoreStep = DeploymentRestoreStepV1;
 
 const STEP_ORDER: readonly RestoreStep['id'][] = ['safety', 'stop', 'restore', 'start', 'health'];
@@ -185,15 +187,16 @@ function DeploymentRestoreSheet(
 ) {
   const [step, setStep] = React.useState<Step>({ kind: props.loadChoices ? 'choose' : 'check' });
   const [target, setTarget] = React.useState<Readonly<{ backup: DeploymentRetainedBackup; operands: DeploymentRestoreOperands;
-    source?: DeploymentBackupSourceV1 }> | null>(
+    source?: DeploymentBackupSourceV1; keptByRestore?: boolean }> | null>(
     props.backup && props.operands ? { backup: props.backup, operands: props.operands } : null);
   const freshRestore = target?.operands.destination?.kind === 'freshDatabase';
   const uploadTarget = props.uploadTarget ?? null;
   const [uploadDestinationIndex, setUploadDestinationIndex] = React.useState(0);
   const uploadDestination = uploadTarget?.destinations[uploadDestinationIndex];
   const [uploadDatabase, setUploadDatabase] = React.useState(uploadDestination?.kind === 'database' ? uploadDestination.database ?? '' : '');
-  const [uploaded, setUploaded] = React.useState<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>> | null>(null);
-  const database = uploadDatabase.trim();
+  const [uploaded, setUploaded] = React.useState<Extract<Awaited<ReturnType<typeof uploadDeploymentRestoreSource>>, { success: true }>['source'] | null>(null);
+  const databasePath = uploadDestination?.kind === 'database' ? uploadDestination.databasePath : undefined;
+  const database = databasePath ?? uploadDatabase.trim();
   const destinationForUpload = uploadDestination?.kind === 'volume' ? uploadDestination
     : uploadDestination && database ? { kind: 'database' as const, service: uploadDestination.service, database } : null;
   const checkOperands = target?.operands ?? (uploaded && uploadTarget && destinationForUpload
@@ -293,9 +296,14 @@ function DeploymentRestoreSheet(
       const selected = await (await import('expo-document-picker')).getDocumentAsync({ copyToCacheDirectory: true, multiple: false });
       if (controller.signal.aborted || selected.canceled || !selected.assets[0]) return;
       const file = selected.assets[0];
-      const source = await uploadDeploymentRestoreSource({ ...uploadTarget.scope, ...uploadTarget.operands, signal: controller.signal,
+      const result = await uploadDeploymentRestoreSource({ ...uploadTarget.scope, ...uploadTarget.operands, signal: controller.signal,
         file: file.file ? { kind: 'web', file: file.file } : { kind: 'native', uri: file.uri, sizeBytes: file.size } });
-      setUploaded(source); setStep({ kind: 'check' });
+      if (controller.signal.aborted) return;
+      if (!result.success) {
+        setRefusal({ code: 'restore_upload_unavailable', stale: false, uploadFailure: result });
+        return;
+      }
+      setUploaded(result.source); setStep({ kind: 'check' });
     } catch { if (!controller.signal.aborted) setRefusal({ code: 'restore_upload_unavailable', stale: false }); }
     finally { uploadController.current = null; setBusy(false); }
   };
@@ -313,7 +321,8 @@ function DeploymentRestoreSheet(
           }} />
       )) : null}
       {uploadDestination?.kind === 'database' ? <Item title={t('projects.deployments.restoreDatabase')}
-        subtitle={uploadDestination.service} accessoryLayout="adaptive" rightElement={<FieldTextInput testID="project-deployments.restore.uploadDatabase"
+        subtitle={databasePath ?? uploadDestination.service} accessoryLayout="adaptive"
+        rightElement={databasePath ? undefined : <FieldTextInput testID="project-deployments.restore.uploadDatabase"
           value={uploadDatabase} onChangeText={setUploadDatabase} editable={!busy}
           placeholder={t('projects.deployments.settingsSections.restoreExtended.uploadDatabasePlaceholder')}
           accessibilityLabel={t('projects.deployments.restoreDatabase')} autoCapitalize="none" />} /> : null}
@@ -322,7 +331,10 @@ function DeploymentRestoreSheet(
         onPress={() => { void pickUpload(); }} />
       {busy && uploadController.current ? <SurfaceStateCard testID="project-deployments.restore.uploading" kind="loading" size="line" title={t('projects.deployments.settingsSections.restoreExtended.uploading')} /> : null}
       {refusal?.code === 'restore_upload_unavailable' ? <SurfaceStateCard testID="project-deployments.restore.uploadFailed" kind="error" size="line"
-        title={t('projects.deployments.restoreRefused')} diagnosticCode={refusal.code} /> : null}
+        title={t('projects.deployments.restoreRefused')}
+        reason={refusal.uploadFailure?.details?.reason === 'upload_size_limit'
+          ? describeUploadFailure('tooLarge', props.machine, refusal.uploadFailure.details) : undefined}
+        diagnosticCode={refusal.uploadFailure?.errorCode ?? refusal.code} /> : null}
       {uploaded ? <Item testID="project-deployments.restore.uploaded" title={t('projects.deployments.settingsSections.restoreExtended.uploaded')} mode="info" /> : null}
     </ItemGroup>
   ) : null;
@@ -452,23 +464,23 @@ function DeploymentRestoreSheet(
     </ItemGroup>
   ) : null;
 
-  const openableRecovery = (failure: ActionExecuteFailure | null | undefined) => {
+  const openableRecovery = (failure: ActionExecuteFailure | null | undefined, backupVaultRead = false) => {
     if (!failure) return null;
     const databaseDown = failure.errorCode === 'restore_destination_not_running';
     const service = databaseDown ? target?.backup?.service : undefined;
-    const restoreInCopy = service ? props.onRestoreInCopy?.(service, target?.backup?.restoreBackupId) : null;
-    const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy) }, undefined,
+    const restoreInCopy = service && !target?.keptByRestore ? props.onRestoreInCopy?.(service, target?.backup?.restoreBackupId) : null;
+    const recovery = readDeploymentRefusalRecovery(failure.errorCode, failure.details, { restoreInCopy: Boolean(restoreInCopy), backupVaultRead }, undefined,
       { failureCause: failure.failureCause, machine: props.machine });
     if (!recovery) return null;
     const { destination, label } = recovery.nextAction;
     const { onOpenRecovery, onOpenServiceLogs } = props;
     const open = destination === 'restoreInCopy' ? restoreInCopy
-      : (destination === 'registryCredentials' || destination === 'backupSetup') && onOpenRecovery
+      : (destination === 'registryCredentials' || destination === 'backupSetup' || destination === 'deploy') && onOpenRecovery
         ? () => onOpenRecovery(destination)
         : destination === 'logs' && service && onOpenServiceLogs
           ? () => onOpenServiceLogs(service) : null;
-    if (destination !== 'registryCredentials' && destination !== 'backupSetup'
-      && !databaseDown) return null;
+    if (destination !== 'registryCredentials' && destination !== 'backupSetup' && destination !== 'deploy'
+      && destination !== 'databaseRecovery' && !databaseDown) return null;
     return { remedy: recovery.remedy, action: open
       ? { label, onPress: () => { onClose(); open(); } } : undefined };
   };
@@ -479,7 +491,8 @@ function DeploymentRestoreSheet(
   }, 'deployment', deploymentActionRefusalRemedy(refusal.code)) : null;
   if (step.kind === 'choose') {
     const loadFailure = choices.status === 'failed' ? choices.failure : null;
-    const loadRecovery = openableRecovery(loadFailure);
+    const loadRecovery = openableRecovery(loadFailure, true);
+    const loadFailurePresentation = loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment') : null;
     const { onOpenRecovery } = props;
     const elsewhereRecovery = readDeploymentRefusalRecovery('backup_destination_changed');
     const availableChoices = choices.status === 'ready' ? choices.choices
@@ -493,8 +506,9 @@ function DeploymentRestoreSheet(
             {choices.status === 'failed' ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.failed" size="line" kind="error"
                 title={t('projects.deployments.restoreChooseFailed')}
-                reason={loadRecovery?.remedy ?? (loadFailure ? presentActionFailureOutcome(loadFailure, 'deployment').reason ?? undefined : undefined)}
+                reason={loadRecovery?.remedy ?? loadFailurePresentation?.reason ?? undefined}
                 diagnosticCode={loadFailure?.errorCode}
+                diagnosticDetail={loadFailurePresentation?.technicalDetails.map(line => `${line.label}: ${line.value}`).join('\n')}
                 action={loadRecovery?.action ?? { label: t('common.retry'), onPress: () => setChoicesGeneration((value) => value + 1) }} />
             ) : choices.status === 'ready' && availableChoices.length === 0 ? (
               <SurfaceStateCard testID="project-deployments.restore.choices.empty" size="line" kind="empty"
@@ -520,7 +534,7 @@ function DeploymentRestoreSheet(
                   title={formatAsOfTime(choice.takenAtMs)}
                   subtitle={chosen ? description : t('projects.deployments.restorePointNotYet', { kind: label })}
                   disabled={!chosen}
-                  {...(chosen ? { onPress: () => { setTarget({ ...chosen, source }); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
+                  {...(chosen ? { onPress: () => { setTarget({ ...chosen, source, keptByRestore: choice.kind === 'beforeRestore' }); setStep({ kind: 'check' }); } } : { mode: 'info' as const })}
                 />
               );
             })}
@@ -553,7 +567,13 @@ function DeploymentRestoreSheet(
       ? [freshTarget?.success ? t('projects.deployments.settingsSections.restoreExtended.freshVerifiedTarget', { target: freshTarget.data.targetName }) : '',
         t('projects.deployments.settingsSections.restoreExtended.freshConnections')].filter(Boolean).join(' ')
       : guidance.reason ?? t(integrityUnavailable ? 'projects.deployments.restoreIntegrityUnavailable' : 'projects.deployments.restoreCodeUnchanged');
-    const replacedCopy = restored && isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
+    // A finished restore names the data it replaced, an undone one the restored data it left.
+    const replacedCopy = isRecord(evidence?.replacedCopy) ? evidence.replacedCopy.name : undefined;
+    const undoneCopy = !restored && typeof replacedCopy === 'string' ? replacedCopy : undefined;
+    const [notStarted] = guidance.notStarted;
+    const { onOpenRecovery, onOpenServiceLogs } = props;
+    const openLogs = !notStarted ? undefined : onOpenServiceLogs ? () => onOpenServiceLogs(notStarted)
+      : onOpenRecovery ? () => onOpenRecovery('logs') : undefined;
     const earlierCopies = restored && isRecord(evidence?.earlierCopies) ? evidence.earlierCopies : null;
     const earlierFailure = ActionFailureCauseV1Schema.safeParse(earlierCopies?.failureCause);
     const earlierFailureCode = earlierFailure.success ? earlierFailure.data.errorCode ?? earlierFailure.data.phase : undefined;
@@ -575,7 +595,8 @@ function DeploymentRestoreSheet(
         : result.kind === 'outcome_unknown' ? freshRestore ? 'projects.deployments.settingsSections.restoreExtended.freshUnknown'
           : 'projects.deployments.restoreUnknown'
         : 'projects.deployments.restoreRecoveryRequired');
-    const technicalDetails = failure ? [...guidance.details, ...failure.technicalDetails.map(line => `${line.label}: ${line.value}`)] : undefined;
+    const technicalDetails = failure ? [...guidance.details, ...(undoneCopy ? [undoneCopy] : []),
+      ...failure.technicalDetails.map(line => `${line.label}: ${line.value}`)] : undefined;
     return (
       <ListPresentationProvider value="page" pageInsets="contained">
         <View testID="project-deployments.restore" style={deploymentSheetStyles.body}>
@@ -585,7 +606,7 @@ function DeploymentRestoreSheet(
               title={guidance.title ?? title}
               description={guidance.reason
                 ?? (result.kind === 'notActivated' && failure?.reason === fallbackReason ? undefined : failure?.reason ?? undefined)}
-              points={guidance.points}
+              points={undoneCopy ? [...(guidance.points ?? []), [t('projects.deployments.restoreUndoneKept')]] : guidance.points}
               details={technicalDetails}
               tone="danger"
               announce="alert"
@@ -596,15 +617,20 @@ function DeploymentRestoreSheet(
               testID={testID}
               size="details"
               layout="inline"
-              kind={restored && !guidance.points && !earlierFailure.success ? 'success' : 'warning'}
-              title={title}
+              kind={restored && !guidance.points && !notStarted && !earlierFailure.success ? 'success' : 'warning'}
+              title={guidance.title ?? title}
               reason={[failure?.reason ?? fallbackReason, ...(guidance.points?.flat() ?? []),
-                replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
+                undoneCopy ? t('projects.deployments.restoreUndoneKept') : '',
+                restored && replacedCopy ? t('projects.deployments.restoreReplacedKept') : '',
                 earlierCopies ? t('projects.deployments.restoreEarlierKept') : ''].filter(Boolean).join(' ')}
               // The card opens its details only beside a code.
-              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored'
+              diagnosticCode={guidance.details.length > 0 ? 'access_not_restored' : notStarted ? 'service_not_steady'
                 : earlierFailureCode ?? (restored || superseded ? undefined : code)}
               diagnosticDetail={technicalDetails?.join('\n') ?? ([...guidance.details, ...copyDetails].join('\n') || undefined)}
+              // A plain success has no details to open.
+              note={copyDetails.length > 0 && !guidance.points && !notStarted && !earlierFailureCode ? copyDetails.join('\n') : undefined}
+              action={openLogs ? { label: t('deploymentRecovery.action.service_not_stopped'),
+                onPress: () => { onClose(); openLogs(); } } : undefined}
             />
           )}
           {restoredExclusions ? <Text>{restoredExclusions}</Text> : null}
@@ -660,7 +686,8 @@ function DeploymentRestoreSheet(
           diagnosticCode={snapshotOutcome?.success && snapshotOutcome.data.kind !== 'confirmed' ? snapshotOutcome.data.code : refusal?.code} /> : null}
         {stepRows}
         {refusal && !snapshotStopped && refusal.code !== 'restore_upload_unavailable' ? (
-          <SurfaceStateCard
+          // Among the sheet's own rows, like a list that can't be read, so it starts on their edge.
+          <ItemGroup header="none"><SurfaceStateCard
             testID="project-deployments.restore.refused"
             size="line"
             kind="error"
@@ -676,7 +703,7 @@ function DeploymentRestoreSheet(
             diagnosticCode={refusal.code}
             diagnosticDetail={refusal.failure ? refusalPresentation?.technicalDetails
               .map(line => `${line.label}: ${line.value}`).join('\n') : undefined}
-          />
+          /></ItemGroup>
         ) : null}
         {setChrome ? null : footer}
       </View>

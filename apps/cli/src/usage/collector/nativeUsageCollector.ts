@@ -516,7 +516,7 @@ export function createNativeUsageCollector(input: NativeUsageCollectorDependenci
                 failure ??= cause;
                 if (code === 'invalid-params' && isUnknownToHome(batch[offset]?.request)) {
                     // The next record has the same shape, so offering it would only repeat the refusal.
-                    failure = cause;
+                    failure = 'native_ingest_home_update_required';
                     life.unknownToHome = refusedRows;
                     stopped = true;
                     break;

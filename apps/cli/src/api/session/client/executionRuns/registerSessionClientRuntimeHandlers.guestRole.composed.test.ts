@@ -49,7 +49,7 @@ async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
         const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
         const staged: unknown[] = [];
         const metadata = createTestMetadata({ path: directory, machineId, flavor: 'codex' });
-        const settings = accountSettingsParse({});
+        const settings = accountSettingsParse(runningTurn ? { workDepthLimit: 4 } : {});
         const startRoles = RequesterRolesV1Schema.parse(JSON.parse(JSON.stringify(projectRequesterRolesV1({ overrides,
             inventory: { status: 'ready', diagnostics: [], entries: [{ roleId: 'own-scout', shared: false, viewOnly: false, migratedFromV0_2: false,
                 role: RoleArtifactV1Schema.parse({ ...BUILT_IN_ROLES_V1.scout, name: 'Own Scout' }) },

@@ -1,7 +1,10 @@
 import * as React from 'react';
+import type { SessionId } from '@happier-dev/plugin-sdk/sessions';
 import type { TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
 import {
   Button,
+  Icon,
+  IconButton,
   List,
   type IconName,
   Row,
@@ -21,10 +24,14 @@ import {
 } from '../../settings/actions.js';
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageNewSessionFailureV1 } from '../header/newSessionSeedCommand.js';
+import { describeTriageEntrySessionPhaseV1 } from '../header/sessionStartOutcome.js';
+import { useTriagePluralCount } from '../pluralCount.js';
+import { useLinkedSessionOpen } from '../detail/useLinkedSessionOpen.js';
 import type { TriageBulkSessionDestinationV1 } from './bulkSessionPlan.js';
-import { summarizeTriageBulkSettlementV1 } from './bulkSessionOutcome.js';
+import { TRIAGE_BULK_UNAVAILABLE_COPY_V1, TRIAGE_TASK_TAKEN_FIRST_COPY_V1, isTriageTakeOverV1, readTriageOnlyStartedSessionV1, summarizeTriageBulkSettlementV1, wasTriageTaskTakenFirstV1, type TriageBulkSettlementSummaryV1 } from './bulkSessionOutcome.js';
 import type {
   TriageBulkSessionsPhaseV1,
+  TriageBulkSettledPhaseV1,
   TriageBulkUnavailableReasonV1,
 } from './useBulkEntrySessions.js';
 import { canRetryTriageBulkSessionsForSelectionV1, isTriageBulkSessionsPhaseRunningV1 } from './useBulkEntrySessions.js';
@@ -85,6 +92,8 @@ export type TriageBulkActionBarPropsV1 = Readonly<{
   selectedActionId: string | null;
   retryable: boolean;
   onRetry: () => void;
+  /** The one Ready row this bar's result belongs to: a start that made nothing is taken again from here. */
+  takeAgain?: Readonly<{ key: string; onPress: () => void }>;
   onCancel: () => void;
   /** Clears the shared selection and retires any settled bulk result. */
   onDismiss: () => void;
@@ -105,13 +114,14 @@ const DESTINATIONS: readonly Readonly<{
     destination: 'oneSessionForAllEntries',
     labelKey: 'plugins.triage.surface.bulk.oneSession',
     fallback: 'One session for all',
-    glyph: 'send',
+    // A phone shows the icons alone, so the two starts must differ in them.
+    glyph: 'chat',
   },
   {
     destination: 'oneSessionPerEntry',
     labelKey: 'plugins.triage.surface.bulk.sessionPerEntry',
     fallback: 'A session each',
-    glyph: 'send',
+    glyph: 'conversations',
   },
   {
     destination: 'attachAllToNewSession',
@@ -221,8 +231,13 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
     (candidate) => candidate.reason !== null,
   )?.reason ?? null;
 
-  if (!snapshot.isSelectionMode) return null;
+  // A Take that is over leaves no row chosen: its result stays readable alone, and is no news for a later selection.
+  const takeOver = props.takeAgain !== undefined && isTriageTakeOverV1(props.phase);
+  if (!snapshot.isSelectionMode) return takeOver ? <TriageBulkPhaseStatus phase={props.phase} onClose={props.onDismiss} /> : null;
   const busy = isTriageBulkSessionsPhaseRunningV1(props.phase);
+  const retry = canRetryTriageBulkSessionsForSelectionV1(props, snapshot.selectedKeys) ? props.onRetry
+    : props.takeAgain !== undefined && snapshot.selectedKeys.size === 1 && snapshot.selectedKeys.has(props.takeAgain.key)
+      && startedNothing(props.phase) ? props.takeAgain.onPress : null;
 
   return (
     <Stack gap="small">
@@ -263,22 +278,41 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
       {action === undefined ? <Status tone="warning"
         labelKey="plugins.triage.surface.bulk.noApplicableActions"
         label="None of your configured actions can run on the entries you selected." /> : null}
-      <Row gap="small" align="center">
-        {props.phase.kind === 'idle' && unavailableDestinationReason !== null
-          ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} />
-          : <TriageBulkPhaseStatus phase={props.phase} />}
-        {!canRetryTriageBulkSessionsForSelectionV1(props, snapshot.selectedKeys) ? null : (
+      <Row gap="small" align="center" wrap>
+        {props.phase.kind !== 'idle' && !takeOver ? <TriageBulkPhaseStatus phase={props.phase} />
+          // What the action can't do is said once the person chose it, or when it leaves no way to start at all.
+          : unavailableDestinationReason !== null && (props.selectedActionId === action?.actionId || destinations.every(({ reason }) => reason !== null))
+            ? <TriageBulkUnavailableStatus reason={unavailableDestinationReason} /> : null}
+        {retry === null ? null : (
           <Button
             titleKey="plugins.triage.surface.bulk.retry"
             title="Try again"
             variant="secondary"
             size="small"
-            onPress={props.onRetry}
+            onPress={retry}
           />
         )}
       </Row>
     </Stack>
   );
+}
+
+/** A start that was refused before any Session existed: the same Task can simply be taken again. */
+function startedNothing(phase: TriageBulkSessionsPhaseV1): boolean {
+  if (phase.kind === 'unavailable') return phase.reason !== 'handoffOutcomeUnknown';
+  return phase.kind === 'settled' && phase.results.length > 0
+    && phase.results.every(result => result.status === 'settled' && result.outcome.start.type === 'creationFailed');
+}
+
+/** The counts that say something, in one line: a zero is never news. */
+export function useTriageBulkCounts(): (counts: Partial<TriageBulkSettlementSummaryV1>) => string {
+  const plural = useTriagePluralCount();
+  return ({ opened = 0, unknown = 0, notStarted = 0, left = 0 }) => [
+    opened === 0 ? null : plural('surface.bulk.settled.started', opened, { one: '{count} started', other: '{count} started' }),
+    unknown === 0 ? null : plural('surface.bulk.settled.unconfirmed', unknown, { one: '{count} unconfirmed', other: '{count} unconfirmed' }),
+    notStarted === 0 ? null : plural('surface.bulk.settled.notStarted', notStarted, { one: '{count} not started', other: '{count} not started' }),
+    left === 0 ? null : plural('surface.bulk.settled.unusable', left, { one: '{count} could not be used', other: '{count} could not be used' }),
+  ].filter(part => part !== null).join(', ');
 }
 
 /**
@@ -292,8 +326,11 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
  */
 function TriageBulkPhaseStatus(props: Readonly<{
   phase: TriageBulkSessionsPhaseV1;
+  /** Puts away a result that stands alone, without a selection to clear. */
+  onClose?: () => void;
 }>): React.ReactElement | null {
   const text = usePluginTranslation();
+  const counts = useTriageBulkCounts();
   const phase = props.phase;
   if (phase.kind === 'idle') return null;
   if (phase.kind === 'resolving' || phase.kind === 'choosing') {
@@ -335,31 +372,92 @@ function TriageBulkPhaseStatus(props: Readonly<{
         {seeded}
         <Status
           tone="warning"
-          label={text(
-            'plugins.triage.surface.bulk.settled',
-            '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
-            { opened: '0', unknown: '0', notStarted: '0', left: String(refused) },
-          )}
+          label={counts({ left: refused })}
         />
       </Stack>
     );
   }
+  if (phase.kind === 'settled' && phase.results.some(result => result.status === 'settled' && wasTriageTaskTakenFirstV1(result.outcome.start))) {
+    const taken = <Status tone="warning" labelKey={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.key}
+      label={TRIAGE_TASK_TAKEN_FIRST_COPY_V1.fallback} />;
+    return props.onClose === undefined ? taken
+      : <Row gap="small" align="center"><Stack style={RESULT_TEXT_STYLE_V1}>{taken}</Stack><CloseResultButton onClose={props.onClose} /></Row>;
+  }
+  const started = readTriageOnlyStartedSessionV1(phase);
+  if (started !== null) return <TriageStartedSessionNotice {...started} {...(props.onClose === undefined ? {} : { onClose: props.onClose })} />;
   if (phase.kind === 'settled') {
-    const { opened, unknown, notStarted, left } = summarizeTriageBulkSettlementV1({
+    const summary = summarizeTriageBulkSettlementV1({
       results: phase.results,
       unavailableCount: phase.unavailableKeys.length,
       refusalCount: phase.refusals.length,
     });
-    const label = text(
-      'plugins.triage.surface.bulk.settled',
-      '{opened} started, {unknown} unconfirmed, {notStarted} not started, {left} could not be used',
-      { opened: String(opened), unknown: String(unknown), notStarted: String(notStarted), left: String(left) },
+    const settlement = <TriageBulkSettlementLine phase={phase} summary={summary} counts={counts(summary)} />;
+    if (phase.retryRefusal === undefined) return settlement;
+    return (
+      <Stack gap="xsmall">
+        {settlement}
+        {phase.retryRefusal === 'catalogUnavailable'
+          ? <Status tone="warning" labelKey="plugins.triage.surface.actions.startUnavailable"
+              label="Happier cannot reach your account right now, so this action cannot start. Try again in a moment." />
+          : <Status tone="warning" labelKey="plugins.triage.surface.session.handoffUnavailable.configuredActionUnavailable"
+              label="This configured action is no longer available." />}
+      </Stack>
     );
-    return phase.failure === undefined
-      ? <Status tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'} label={label} />
-      : <TriageBulkFailureLine label={label} failure={phase.failure} />;
   }
   return <TriageBulkUnavailableStatus reason={phase.reason} failure={phase.failure} />;
+}
+
+function CloseResultButton({ onClose }: Readonly<{ onClose: () => void }>) {
+  const text = usePluginTranslation();
+  return <IconButton icon={<Icon name="close" tone="secondary" />}
+    accessibilityLabel={text('plugins.triage.surface.close', 'Close')} onPress={onClose} />;
+}
+
+/** What a press started, in the words Happier uses after a start from the entry's own page, with the way to it. */
+function TriageStartedSessionNotice({ sessionId, title, onClose }: Readonly<{ sessionId: SessionId; title: string; onClose?: () => void }>) {
+  const text = usePluginTranslation();
+  const { busySessionId, open } = useLinkedSessionOpen();
+  return <Status tone="success" presentation="singleLineNotice"
+    label={text('plugins.triage.surface.bulk.settled.startedTitled', 'Started · {title}', { title })}
+    action={<Row gap="xsmall" align="center">
+      <Button titleKey="plugins.triage.surface.peek.open" title="Open" variant="plain" size="small"
+        disabled={busySessionId !== null} onPress={() => { void open(sessionId); }} />
+      {onClose === undefined ? null : <CloseResultButton onClose={onClose} />}
+    </Row>} />;
+}
+
+/**
+ * One start that made no Session is a sentence, the same one a single press gives. Several are counted. Either way the
+ * refusal's reason stands beside it in the host's words, and its codes stay behind Details.
+ */
+function TriageBulkSettlementLine({ phase, summary, counts }: Readonly<{
+  phase: TriageBulkSettledPhaseV1;
+  summary: TriageBulkSettlementSummaryV1;
+  counts: string;
+}>) {
+  const text = usePluginTranslation();
+  const { opened, unknown, notStarted, left } = summary;
+  const only = phase.results.length === 1 && opened === 0 && left === 0 ? phase.results[0] : undefined;
+  const refused = only === undefined ? phase.results.find(result => {
+    if (result.status !== 'settled') return false;
+    const { start } = result.outcome;
+    return start.type === 'creationFailed' || (start.type === 'workspacePreparationFailed' && start.failure !== undefined);
+  }) : undefined;
+  // A start the person stopped has no failure to explain: its count says it.
+  const described = only?.status === 'settled' ? only
+    : only === undefined && refused?.status === 'settled' ? refused : undefined;
+  const notice = described !== undefined
+    ? describeTriageEntrySessionPhaseV1({ kind: 'settled', result: described.outcome.start })
+    : only?.status === 'unknownOutcome' ? describeTriageEntrySessionPhaseV1({ kind: 'unavailable', reason: 'startOutcomeUnknown' })
+      : only !== undefined && phase.failure !== undefined ? describeTriageEntrySessionPhaseV1({ kind: 'unavailable', reason: 'dispatch' }) : null;
+  const sentence = only === undefined || notice === null ? null : text(notice.labelKey, notice.label);
+  const failure = notice?.failure ?? phase.failure;
+  const label = sentence ?? counts;
+  if (failure === undefined) {
+    return <Status tone={unknown > 0 || left > 0 || notStarted > 0 ? 'warning' : 'secondary'} label={label} />;
+  }
+  return <ActionFailureDetails code={notice?.failureCode ?? failure.codes[0]} details={notice?.failureDetails} requestId={failure.requestId}
+    inline={{ fallback: label, diagnostics: failure.codes, withReason: reason => sentence === null ? `${label}: ${reason}` : `${sentence} ${reason}` }} />;
 }
 
 function TriageBulkUnavailableStatus(props: Readonly<{
@@ -367,91 +465,16 @@ function TriageBulkUnavailableStatus(props: Readonly<{
   failure?: TriageNewSessionFailureV1;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const copy = UNAVAILABLE_COPY[props.reason];
+  const copy = TRIAGE_BULK_UNAVAILABLE_COPY_V1[props.reason];
   return props.failure === undefined
     ? <Status tone="warning" labelKey={copy.key} label={copy.fallback} />
     : <TriageBulkFailureLine label={text(copy.key, copy.fallback)} failure={props.failure} />;
 }
 
 function TriageBulkFailureLine({ label, failure }: Readonly<{ label: string; failure: TriageNewSessionFailureV1 }>) {
-  return <ActionFailureDetails requestId={failure.requestId} inline={{ fallback: label, diagnostics: failure.codes }} />;
+  return <ActionFailureDetails code={failure.codes[0]} requestId={failure.requestId}
+    inline={{ fallback: label, diagnostics: failure.codes, withReason: reason => `${label} ${reason}` }} />;
 }
 
-/**
- * Why nothing was started, in the reader's own language.
- *
- * The keys are literals in a table rather than a template built from the
- * reason, because the catalog's own completeness check reads the SOURCE for
- * key literals: a computed key is invisible to it, ships undefined in every
- * locale, and renders English to everyone with nothing failing.
- */
-const UNAVAILABLE_COPY: Readonly<Record<
-  TriageBulkUnavailableReasonV1,
-  Readonly<{ key: string; fallback: string }>
->> = Object.freeze({
-  handoffOutcomeUnknown: {
-    key: 'plugins.triage.surface.session.handoffOutcomeUnknown',
-    fallback: 'Happier could not confirm this action’s outcome. Check your Sessions for any work already started.',
-  },
-  newSessionUnsupported: {
-    key: 'plugins.triage.surface.bulk.newSessionUnsupported',
-    fallback: 'This screen cannot open the New Session surface, so nothing was started.',
-  },
-  newSessionUnavailable: {
-    key: 'plugins.triage.surface.bulk.newSessionUnavailable',
-    fallback: 'The New Session surface did not settle on something a session can be started from.',
-  },
-  checkoutRequiresNewSessionAuthoring: {
-    key: 'plugins.triage.surface.bulk.checkoutRequiresNewSessionAuthoring',
-    fallback: 'This action needs a new checkout. Use Attach to New Session so you can choose where to create it.',
-  },
-  sharedPlacementIncompatible: {
-    key: 'plugins.triage.surface.bulk.sharedPlacementIncompatible',
-    fallback: 'Each pull request needs its own review workspace.',
-  },
-  preparedWorkspaceUnsupported: {
-    key: 'plugins.triage.surface.bulk.preparedWorkspaceUnsupported',
-    fallback: 'This action needs a review workspace prepared by the source, so nothing was started.',
-  },
-  reviewStartUnsupported: {
-    key: 'plugins.triage.surface.bulk.reviewStartUnsupported',
-    fallback: 'A formal code review cannot be started in bulk from here, so nothing was started.',
-  },
-  // The four reference refusals. A bulk press resolves the action's profile and
-  // prompt ONCE for the whole selection, so a broken reference stops everything
-  // before a single Session exists — which is the point of resolving first.
-  profileMissing: {
-    key: 'plugins.triage.surface.bulk.profileMissing',
-    fallback: 'This action\u2019s preset no longer exists, so nothing was started. Pick another one in Configure actions.',
-  },
-  profileUnavailable: {
-    key: 'plugins.triage.surface.bulk.profileUnavailable',
-    fallback: 'Happier could not read your presets, so nothing was started. Try again in a moment.',
-  },
-  promptMissing: {
-    key: 'plugins.triage.surface.bulk.promptMissing',
-    fallback: 'This action\u2019s prompt no longer exists in your Prompt Library, so nothing was started. Pick another one in Configure actions.',
-  },
-  promptInvalid: {
-    key: 'plugins.triage.surface.bulk.promptInvalid',
-    fallback: 'This action\u2019s prompt resolved to no content, so nothing was started. Edit the prompt before trying again.',
-  },
-  instructionMissing: {
-    key: 'plugins.triage.surface.bulk.instructionMissing',
-    fallback: 'This action needs an instruction before it can start work. Choose a Prompt Library entry in Configure actions.',
-  },
-  promptUnavailable: {
-    key: 'plugins.triage.surface.bulk.promptUnavailable',
-    fallback: 'Happier could not read this action\u2019s prompt, so nothing was started. Try again in a moment.',
-  },
-  dispatch: {
-    key: 'plugins.triage.surface.bulk.dispatch',
-    fallback: 'Nothing was started: this screen could not reach the sessions it asked for.',
-  },
-  noEntriesAvailable: {
-    key: 'plugins.triage.surface.bulk.noEntriesAvailable',
-    fallback: 'None of the selected entries can be started right now, so nothing was started.',
-  },
-});
-
+const RESULT_TEXT_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 const BULK_PROGRESS_STYLE_V1 = Object.freeze({ minWidth: 160, flex: 1 });

@@ -20,6 +20,7 @@ import { changesRoutes } from "@/app/api/routes/changes/changesRoutes";
 import { ACCOUNT_STORED_CONTENT_SESSION_ACCESS_WITNESS_PROTOCOL_VERSION, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from "@happier-dev/protocol/crypto/accountScopedCipher";
+import { settleUsageCount } from "@/app/usage/counted/usageCount";
 import { recordLegacyUsageReport } from "@/app/usage/usageWriteService";
 
 describe("SQLite read snapshots", () => {
@@ -139,6 +140,7 @@ describe("SQLite read snapshots", () => {
         expect((await recordLegacyUsageReport({ accountId: account.id, sessionId: session.id, key: "snapshot-usage",
             tokens: { total: 5, input: 2, output: 3 }, cost: { total: 0 },
         })).ok).toBe(true);
+        await settleUsageCount(account.id, [session.id]);
         await db.accountChange.create({ data: {
             accountId: account.id, cursor: 1, kind: "session", entityId: session.id, sessionId: session.id,
             hint: { pendingCount: 0, pendingVersion: 1 },

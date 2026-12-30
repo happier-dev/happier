@@ -118,7 +118,7 @@ describe('MachineCliGlyphs', () => {
             platform: { supported: true }, install: { available: false, mode: 'manual', sizeBytes: null, guideUrl: null }, dependencies: [],
         };
         machineAgentInventoryStore.publish(serverAccountScopedResourceKey(scope, 'machine-agents', machine.id), {
-            status: 'ready', items: [item, { ...item, agentId: 'custom-acp', title: 'Custom ACP Agent' }], lastCheckedAt: 12,
+            status: 'ready', items: [item, { ...item, agentId: 'unbranded-fixture', title: 'Unbranded Agent' }], lastCheckedAt: 12,
         });
         const tree = await renderScreen(React.createElement(MachineCliGlyphs, {
             machineId: machine.id, serverId: server.id, isOnline: true, autoDetect: false,

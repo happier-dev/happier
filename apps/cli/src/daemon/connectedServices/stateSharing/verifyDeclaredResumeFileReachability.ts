@@ -9,7 +9,7 @@ import type {
 import {
   parseSessionIdFromFileName,
   readSessionIdFromFileHead,
-} from '@happier-dev/plugin-sdk/sessions/file-stores';
+} from '@happier-dev/plugin-sdk/sessions/file-stores/identity';
 
 import type { ConnectedServiceStateSharingDescriptor } from '@/agent/catalog/types';
 import type { VerifyResumeReachableResult } from '../verifyResumeReachableTypes';

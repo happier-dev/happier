@@ -51,6 +51,16 @@ export type CaddyRoute = {
     terminal?: boolean;
 };
 
+function readCaddyDialAddress(dial: string): { host: string; port: number } | undefined {
+    // URL normalizes away port 80. Caddy dials carry the explicit port.
+    const portText = /^[^/?#\\@\s]+:(\d+)$/.exec(dial)?.[1];
+    if (!portText) return;
+    const port = Number(portText);
+    if (port < 1 || port > 65535) return;
+    try { return { host: new URL(`http://${dial}`).hostname, port }; }
+    catch { return; }
+}
+
 /** Only collector routes retain private relays. Ordinary Domain upstreams
  * are never rebound by the receiver on daemon startup. */
 export function readCaddyTelemetryCollectorBridges(configuration: unknown): readonly Readonly<{
@@ -68,11 +78,8 @@ export function readCaddyTelemetryCollectorBridges(configuration: unknown): read
             if (object(marker) && typeof marker.happierTelemetryCollectorNetwork === 'string' && object(proxy) && Array.isArray(proxy.upstreams)) {
                 for (const upstream of proxy.upstreams) {
                     if (!object(upstream) || typeof upstream.dial !== 'string') continue;
-                    try {
-                        const address = new URL(`http://${upstream.dial}`);
-                        if (address.port && address.pathname === '/' && !address.username && !address.password)
-                            result.push({ networkId: marker.happierTelemetryCollectorNetwork, host: address.hostname, port: Number(address.port) });
-                    } catch { /* Native malformed upstreams stay unavailable to the Domain owner. */ }
+                    const address = readCaddyDialAddress(upstream.dial);
+                    if (address) result.push({ networkId: marker.happierTelemetryCollectorNetwork, ...address });
                 }
             }
         }
@@ -200,8 +207,7 @@ export function materializeCaddyDomainRemovalV1(input: CaddyDomainRouteRemovalIn
     if (dials === undefined) return;
     let replicaContainerPort = input.domain.target.containerPort;
     if (local && input.domain.target.kind === 'telemetry') {
-        try { replicaContainerPort = Number(new URL(`http://${dials[0]}`).port) || undefined; }
-        catch { return; }
+        replicaContainerPort = dials[0] === undefined ? undefined : readCaddyDialAddress(dials[0])?.port;
         if (!replicaContainerPort) return;
     }
     const suffix = `:${replicaContainerPort}`;
@@ -238,6 +244,25 @@ export function materializeCaddyDomainReplicaSetV1(observed: CaddyDomainObserved
         observed.fallbackRoute !== undefined);
 }
 
+function caddyReplicaBalancing(addresses: readonly string[], local: boolean) {
+    return { selection_policy: { policy: 'round_robin' as const }, retries: local ? Math.max(0, addresses.length - 1) : 0 };
+}
+
+/** Reuse the installed Domain proxy without reading its authentication or TLS artifacts. */
+export function materializeCaddyLocalReplicaProxy(installed: Record<string, unknown>, known: ReadonlySet<string>,
+    wanted: readonly string[]): Record<string, unknown> | undefined {
+    if (installed.handler !== 'reverse_proxy' || !Array.isArray(installed.upstreams) || !wanted.length) return;
+    const addresses = installed.upstreams.map(upstream => upstream && typeof upstream.dial === 'string'
+        ? readCaddyDialAddress(upstream.dial) : undefined);
+    const port = addresses[0]?.port;
+    if (port === undefined || !addresses.some(address => address && known.has(address.host))) return;
+    if (addresses.some(address => !address || !known.has(address.host) || address.port !== port)) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'route_conflict', error: 'route_conflict' });
+    }
+    const dials = wanted.map(name => `${name}:${port}`);
+    return { ...installed, upstreams: dials.map(dial => ({ dial })), load_balancing: caddyReplicaBalancing(dials, true) };
+}
+
 function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowed: boolean): CaddyDomainRouteMaterial {
     const { domain, domainId, listener } = input;
     const redirectTo = listener === 'public' && domain.target.redirectTo !== undefined
@@ -270,10 +295,7 @@ function renderCaddyDomainRoute(input: CaddyDomainRenderInput, privatePeerAllowe
             handler: 'reverse_proxy',
             upstreams: addresses.map((dial) => ({ dial })),
             transport: { protocol: 'http' },
-            load_balancing: {
-                selection_policy: { policy: 'round_robin' },
-                retries: role === 'local' ? Math.max(0, addresses.length - 1) : 0,
-            },
+            load_balancing: caddyReplicaBalancing(addresses, role === 'local'),
             ...(activeHealth ? { health_checks: { active: {
                 uri: activeHealth.path,
                 expect_status: activeHealth.expectStatus,

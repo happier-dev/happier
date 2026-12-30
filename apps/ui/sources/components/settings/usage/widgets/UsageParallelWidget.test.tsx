@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createMountedCurrentUiContextWrapper, renderMountedCurrentUiContext } from '@/dev/testkit/harness/mountedCurrentUiContext';
-import { IntervalTimeline } from '@happier-dev/plugin-ui/presentation';
+import { IntervalTimeline, UsageDayHorizon, UsageLaterHorizon } from '@happier-dev/plugin-ui/presentation';
 import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationDefinitionDetailSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { normalizeUsageQuery, resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsagePageAggregation } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
@@ -20,6 +20,7 @@ import {
   buildWidgetSurfaceArtifactHeaderV1,
   buildWidgetSurfaceArtifactIdV1,
   createUsageWidgetPresets,
+  getWidgetSizeFootprintV1,
   flattenWidgetLayoutWidgetsV1,
   WidgetAreaLayoutV1Schema,
   WidgetAreaPresetV1Schema,
@@ -29,6 +30,7 @@ import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/ac
 import { formatUsageClockMinutes } from './usageHowYouWorkPresentation';
 import { AUTOMATION_TEMPLATE_V02_PLAIN } from '../../../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 
+import { t } from '@/text';
 import { UsageWidgetPage } from '../UsageWidgetPage';
 import { UsageWidgetBody } from './UsageWidgetBody';
 
@@ -41,6 +43,10 @@ vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).
   pathname: '/settings/usage',
   segments: ['(app)', 'settings', 'usage'],
 }).module);
+
+/** A Home card of this size: the footprint it declares and the body room it is given. */
+const cardRoom = (size: 'small' | 'wide' | 'medium' | 'full' | 'tall' | 'large', width: number, height: number) => ({
+  size, footprint: getWidgetSizeFootprintV1('home', size)!, geometry: { width, height }, bodyAllowance: height });
 
 afterEach(async () => {
   standardCleanup();
@@ -222,16 +228,16 @@ it('names cold saved-Day runs through one scoped display read for only the drawn
   const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
   const body = <UsageParallelWidget id="usage_parallel" serverId={serverId} testID="cold-timeline"
     presentation={{ style: 'timeline', day }} query={query} slice={slice} model={{ refresh: async () => {} }} />;
-  const renderPlacement = (rows: number | null) =>
-    <WidgetFrameBodyRowsContext.Provider value={rows}>{body}</WidgetFrameBodyRowsContext.Provider>;
-  const screen = await renderMountedCurrentUiContext(renderPlacement(6));
-  const marks = (): React.ComponentProps<typeof IntervalTimeline>['intervals'] => screen.findAllByType(IntervalTimeline)
-    .find(node => node.props.testID === 'cold-timeline.lanes')!.props.intervals;
-  const runs = () => marks().map(({ id, label }) => ({ id, label }));
+  const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+  const renderPlacement = (room: ReturnType<typeof cardRoom>) => <WidgetPresentationProvider value={room}>
+    <WidgetFrameBodyRowsContext.Provider value={6}>{body}</WidgetFrameBodyRowsContext.Provider>
+  </WidgetPresentationProvider>;
+  const screen = await renderMountedCurrentUiContext(renderPlacement(cardRoom('small', 477, 96)));
+  const rows = () => screen.findByType(UsageDayHorizon).props.rows as React.ComponentProps<typeof UsageDayHorizon>['rows'];
   const reads = () => homes.httpRequests.filter(request => request.path === '/v2/sessions/read-batch');
   const expectNames = (shown: typeof facts) => {
     for (const fact of shown) {
-      expect(runs().find(run => run.id === `${fact.workId}:busy:0`)?.label).toBe(names.get(fact.evidenceId));
+      expect(rows().find(row => row.id === fact.evidenceId)?.name).toBe(names.get(fact.evidenceId));
     }
   };
   const expectDisplayRead = (input: unknown, shown: typeof facts) => {
@@ -240,14 +246,13 @@ it('names cold saved-Day runs through one scoped display read for only the drawn
     expect((input as { sessionIds: readonly string[] }).sessionIds).toHaveLength(shown.length);
   };
   try {
-    const drawn = facts.filter(fact => marks().some(mark => mark.id === `${fact.workId}:busy:0`));
-    expect(drawn.length).toBeGreaterThan(0);
-    expect(drawn.length).toBeLessThan(facts.length);
+    // A short card draws the latest Sessions and names only those.
+    const drawn = facts.slice(-7);
     await waitForHomeGovernance(() => expectNames(drawn));
     expect(reads()).toHaveLength(1);
     expectDisplayRead(reads()[0]!.body, drawn);
 
-    await screen.update(renderPlacement(null));
+    await screen.update(renderPlacement(cardRoom('full', 1000, 232)));
     const remaining = facts.filter(fact => !drawn.includes(fact));
     await waitForHomeGovernance(() => expectNames(remaining));
     expect(reads()).toHaveLength(2);
@@ -405,7 +410,7 @@ it('shows the same later Automation page in Today and the Usage page and removes
   }
 });
 
-it('keeps Later today beside the day on a busy wide card and folds it under the day on a narrow one, however busy (Today b, U7b D-8)', async () => {
+it('keeps Later today beside the day on a wide card however busy the day is, and leaves a narrow card to the day (Today b)', async () => {
   const minute = 60_000;
   const dayStart = Date.UTC(2026, 11, 12);
   const now = dayStart + 12 * 60 * minute;
@@ -443,52 +448,68 @@ it('keeps Later today beside the day on a busy wide card and folds it under the 
     const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
     return await renderMountedCurrentUiContext(<WidgetFrameBodyCaptionContext.Provider value={caption => { captions.push(caption); }}>
       <WidgetFrameBodyRowsContext.Provider value={6}>
-        <WidgetPresentationProvider value={{ size: 'full', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
-          geometry: { width, height: 320 } }}>
+        <WidgetPresentationProvider value={cardRoom(width > 600 ? 'full' : 'medium', width, 232)}>
           <UsageParallelWidget id="usage_parallel" serverId={lifetime.scope.serverId} testID="today" presentation={{ style: 'timeline' }}
             query={query} slice={slice} model={{ refresh: async () => {} }} />
         </WidgetPresentationProvider>
       </WidgetFrameBodyRowsContext.Provider>
     </WidgetFrameBodyCaptionContext.Provider>);
   };
-  const marks = (screen: Awaited<ReturnType<typeof card>>) => screen.findAllByType(IntervalTimeline)
-    .find(node => node.props.testID === 'today.laterToday.marks');
-  // Sixteen runs fill the card: the bars keep their rows and Later today stays beside them, to the right of now.
+  const laterRuns = (screen: Awaited<ReturnType<typeof card>>) => screen.findAllByType(UsageLaterHorizon)[0]?.props.runs as readonly { at: number }[] | undefined;
   const busy = await card(16, 900);
   try {
-    await vi.waitFor(() => expect(marks(busy)?.props.intervals.length).toBeGreaterThan(0));
-    expect(busy.findHostByTestId('today.overflow')).not.toBeNull();
-    expect(marks(busy)?.props.domain.start).toBe(12 * 60);
+    // Soonest first, on the Usage clock.
+    await vi.waitFor(() => expect(laterRuns(busy)?.map(run => run.at)).toEqual(later.map((_, index) => 12 + (index + 1) * 25 / 60)));
+    expect(busy.findByType(UsageDayHorizon).props.rows).toHaveLength(16);
+    expect(busy.findByType(UsageDayHorizon).props.width + busy.findByType(UsageLaterHorizon).props.width).toBe(900);
     // The card is titled Today, so its caption does not say it again.
     expect(captions.filter(Boolean)).toEqual([]);
   } finally { await busy.unmount(); }
   // Before the first run of the day, what is scheduled still stands beside the empty scene.
   const quiet = await card(0, 900);
   try {
-    await vi.waitFor(() => expect(marks(quiet)?.props.intervals.length).toBeGreaterThan(0));
+    await vi.waitFor(() => expect(laterRuns(quiet)).toHaveLength(later.length));
     expect(quiet.findHostByTestId('today.nothingRan')).not.toBeNull();
   } finally { await quiet.unmount(); }
-  const toggle = 'today.laterToday.overflow.toggle';
-  const expectNarrowFold = async (screen: Awaited<ReturnType<typeof card>>) => {
-    expect(screen.findHostByTestId(toggle), 'Later today has a mounted overflow disclosure').not.toBeNull();
-    const shown = marks(screen)?.props.intervals.length ?? 0;
-    expect(shown).toBeLessThan(later.length);
-    await screen.pressByTestIdAsync(toggle);
-    expect(marks(screen)?.props.intervals).toHaveLength(later.length);
-    await screen.pressByTestIdAsync(toggle);
-    expect(marks(screen)?.props.intervals.length ?? 0).toBe(shown);
-  };
-  // The wide cases above settled the same Account schedule before these narrow consumers mount.
   const narrow = await card(2, 420);
   try {
-    await expectNarrowFold(narrow);
-    expect(narrow.findHostByTestId('today.lanes')).not.toBeNull();
+    expect(narrow.findByType(UsageDayHorizon).props.width).toBe(420);
+    expect(laterRuns(narrow)).toBeUndefined();
   } finally { await narrow.unmount(); }
-  const busyNarrow = await card(16, 420);
-  try {
-    await expectNarrowFold(busyNarrow);
-    expect(busyNarrow.findHostByTestId('today.overflow')).not.toBeNull();
-  } finally { await busyNarrow.unmount(); }
+});
+
+it('reads no schedule for a card too narrow to draw it', async () => {
+  const minute = 60_000;
+  const dayStart = Date.UTC(2026, 11, 12);
+  const now = dayStart + 12 * 60 * minute;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  await account.restore({ serverIdentityId: 'srv_today_narrow', machines: [], httpAnswers: {
+    'POST /v3/automations/query': { select: async () => ({ body: { automations: [], nextCursor: null } }) },
+  } });
+  const { UsageParallelWidget } = await import('./UsageParallelWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const query = normalizeUsageQuery({ period: { startMs: dayStart, endMs: dayStart + 24 * 60 * minute }, timeZoneOffsetMinutes: 0 });
+  const howYouWork = resolveUsageHowYouWork({ period: { startMs: dayStart, endMs: dayStart + 24 * 60 * minute }, timeZoneOffsetMinutes: 0, nowMs: now,
+    detail: { status: 'available', facts: [{ workId: JSON.stringify(['s0', 't']), evidenceId: 's0-t', agentId: 'claude', machineId: 'machine',
+      kind: 'busy' as const, startMs: dayStart + 9 * 60 * minute, endMs: dayStart + 10 * 60 * minute }] } });
+  const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
+  const card = async (width: number) => await renderMountedCurrentUiContext(<WidgetFrameBodyRowsContext.Provider value={6}>
+    <WidgetPresentationProvider value={cardRoom(width > 600 ? 'full' : 'medium', width, 232)}>
+      <UsageParallelWidget id="usage_parallel" serverId={lifetime.scope.serverId} testID="today" presentation={{ style: 'timeline' }}
+        query={query} slice={slice} model={{ refresh: async () => {} }} />
+    </WidgetPresentationProvider>
+  </WidgetFrameBodyRowsContext.Provider>);
+  const scheduleReads = () => account.home.requestsFor(`/v3/automations/query?${AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY}=1`).length;
+  const narrow = await card(420);
+  await flushHookEffects({ cycles: 5 });
+  expect(narrow.findByType(UsageDayHorizon).props.width).toBe(420);
+  expect(scheduleReads()).toBe(0);
+  await narrow.unmount();
+  const wide = await card(900);
+  await vi.waitFor(() => expect(scheduleReads()).toBeGreaterThan(0));
+  await wide.unmount();
 });
 
 it('gives the day the whole card when nothing is scheduled, with no empty column beside it', async () => {
@@ -510,20 +531,12 @@ it('gives the day the whole card when nothing is scheduled, with no empty column
       startMs: dayStart + 9 * 60 * minute, endMs: dayStart + 10 * 60 * minute }] } });
   const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
   const screen = await renderScreen(<WidgetFrameBodyRowsContext.Provider value={6}>
-    <WidgetPresentationProvider value={{ size: 'full', footprint: { columns: 2, columnSpan: 2, rowSpan: 2, width: 'full', height: 'regular' },
-      geometry: { width: 900, height: 320 } }}>
+    <WidgetPresentationProvider value={cardRoom('full', 900, 232)}>
       <UsageParallelWidget id="usage_parallel" serverId={lifetime.scope.serverId} testID="today" presentation={{ style: 'timeline' }}
         query={query} slice={slice} model={{ refresh: async () => {} }} />
     </WidgetPresentationProvider>
   </WidgetFrameBodyRowsContext.Provider>);
-  await vi.waitFor(() => expect(screen.findHostByTestId('today.laterToday.coverage')).toBeNull());
-  // The row the day stands in: every column in it draws something, so no share of the card is left blank.
-  let row = screen.findHostByTestId('today.lanes')!.parent!;
-  while (typeof row.type !== 'string' || row.props.style?.flexDirection !== 'row') row = row.parent!;
-  const draws = (node: typeof row) => node.findAll(child => child !== node && typeof child.type === 'string').length > 0;
-  const columns = row.findAll(node => typeof node.type === 'string' && node !== row && typeof node.props.style?.flex === 'number', { deep: false });
-  expect(columns.length).toBeGreaterThan(0);
-  expect(columns.filter(column => !draws(column))).toEqual([]);
+  await vi.waitFor(() => expect(screen.findByType(UsageDayHorizon).props.width).toBe(900));
   await screen.unmount();
 });
 
@@ -569,4 +582,54 @@ it('says a quiet day as the empty scene, and a failed read as the failure with i
   const unreadable = await card(slice({ status: 'available', value: accounting(3) }));
   expect(unreadable.findHostByTestId('today.empty')).not.toBeNull();
   await unreadable.unmount();
+});
+
+it('says who works now from the Activity owner, draws the running turn to now, and says nothing about work it cannot see', async () => {
+  const minute = 60_000;
+  const dayStart = Date.UTC(2026, 11, 12);
+  const now = dayStart + 12 * 60 * minute;
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  const { serverId } = await account.restore({ serverIdentityId: 'srv_today_working', machines: [], httpAnswers: {
+    'POST /v3/automations/query': { select: async () => ({ body: { automations: [], nextCursor: null } }) },
+  } });
+  const { UsageParallelWidget } = await import('./UsageParallelWidget');
+  const { WidgetFrameBodyRowsContext } = await import('@/components/widgets/frame/widgetFrameBody');
+  const { WidgetPresentationProvider } = await import('@happier-dev/plugin-ui');
+  const { storage } = await import('@/sync/domains/state/storageStore');
+  const { createSessionFixture } = await import('@/dev/testkit');
+  const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+  // 'fresh' works on its first turn, which has no record yet.
+  const publish = (thinking: boolean, seq: number) => act(async () => {
+    storage.getState().applyServerScopedSessionListRows(serverId, ['running', 'fresh'].map(id => buildSessionListRenderableFromSession(createSessionFixture({
+      id, serverId, seq, active: true, presence: 'online', thinking, thinkingAt: now - 1_000, activeAt: now - 1_000, updatedAt: now - 1_000,
+      latestTurnStatus: thinking ? 'in_progress' : 'completed', latestTurnStatusObservedAt: thinking ? now - 30 * minute : now,
+    }))), { source: 'ordinary', mode: 'append' });
+  });
+  const period = { startMs: dayStart, endMs: now };
+  const query = normalizeUsageQuery({ period, timeZoneOffsetMinutes: 0 });
+  const busy = (id: string, from: number, to: number | null) => ({ workId: JSON.stringify([id, `t${from}`]), evidenceId: `${id}-${from}`, agentId: 'claude',
+    machineId: 'machine', kind: 'busy' as const, startMs: dayStart + from * minute, endMs: to === null ? null : dayStart + to * minute });
+  const howYouWork = resolveUsageHowYouWork({ period, timeZoneOffsetMinutes: 0, nowMs: now, detail: { status: 'available', facts: [
+    busy('done', 540, 600), busy('done', 610, null), busy('running', 570, 580)] } });
+  const slice = { ...resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!, howYouWork };
+  await publish(true, 1);
+  const screen = await renderMountedCurrentUiContext(<WidgetPresentationProvider value={cardRoom('tall', 477, 540)}>
+    <WidgetFrameBodyRowsContext.Provider value={12}>
+      <UsageParallelWidget id="usage_parallel" serverId={serverId} testID="today" presentation={{ style: 'timeline' }}
+        query={query} slice={slice} model={{ refresh: async () => {} }} />
+    </WidgetFrameBodyRowsContext.Provider>
+  </WidgetPresentationProvider>);
+  try {
+    const rows = () => screen.findByType(UsageDayHorizon).props.rows as React.ComponentProps<typeof UsageDayHorizon>['rows'];
+    const working = t('usage.board.howYouWork.workingNowCount', { count: 2 });
+    expect(rows()).toMatchObject([{ id: 'done', live: false, spans: [{ from: 9, to: 10 }] },
+      { id: 'running', live: true, spans: [{ from: 9.5 }, { from: 11.5, to: 12 }] }]);
+    expect(screen.getTextContent()).toContain(working);
+    // Work that runs now never hides the missing end of another Session.
+    expect(screen.findHostByTestId('today.unknownEnds')).not.toBeNull();
+    expect(screen.findHostByTestId('today.session.running')).not.toBeNull();
+    await publish(false, 2);
+    expect(rows().find(row => row.id === 'running')).toMatchObject({ live: false, spans: [{ from: 9.5 }] });
+    expect(screen.getTextContent()).not.toContain(working);
+  } finally { await screen.unmount(); }
 });

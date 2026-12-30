@@ -30,6 +30,8 @@ Open **Pending messages** from the session view indicator. For each queued messa
 - **Remove:** delete the pending message so it will not run.
 - **Send now:** send the message immediately. While the agent is working, the button reads **Send now (interrupt)**: it stops the current turn first. If the message is already on its way when you confirm, Happier tells you the agent was not interrupted and offers **Stop**. A message the agent refused goes out in the permission mode the session has now, with its files. Someone you share the session with still gets no more than you allow them, whoever sends their message again.
 
+When a message couldn't be sent, the reason and the step that helps stand under it, such as **Send again**, **Choose model**, or **Review connection**. Every other action is behind **…** beside it. Messages with the same reason say it once. During a usage limit, the card above the composer says it for all of them.
+
 ### Discarded messages
 
 Messages can move to **Discarded messages** when a session switches from remote to local control and the queue must not run automatically. From **Discarded messages**, you can **Re-queue**, **Remove**, or **Send now**.
@@ -45,6 +47,8 @@ Open **Settings → Sessions → Composer and sending**. Under **While the agent
 Happier uses Pending when a message needs to wait, including when the session is offline, resuming, or the agent is still getting ready. With **Steer**, a message may appear in Pending briefly. To override the setting for one message, long-press or right-click the send button and choose **Steer now**, **Queue**, or **Interrupt**, depending on what the session supports.
 
 In 0.3 development builds, choosing **Steer now** in a remote Claude session moves running commands and helpers to the background so Claude can read your message immediately. Claude reports when that work finishes. The default **Steer** setting leaves it in the foreground and Claude reads the message at the next tool boundary.
+
+In 0.3 development builds, use **Settings → Composer → Pending queue → Several waiting messages** to choose **Together**. Messages from the same person go into one turn when model and permissions match. If the Agent can't take them while it works, they go in one at a time. The first message that cannot join waits for its own turn.
 
 ### Automatic resume after sending
 
@@ -77,13 +81,15 @@ Unattended offline activation also requires matching server and target-machine d
   The behaviors in this section are in the unreleased 0.3 development checkout and are not yet released contracts.
 </Callout>
 
-If **Stop** interrupts a turn before the Agent reads a message, the message stays in **Pending messages** for you to resend or remove. Later messages can proceed while that message is held.
+If **Stop** interrupts a turn before the Agent reads a message, the message stays in **Pending messages** for you to resend or remove. Later messages can proceed while that message is held. If Codex cannot confirm whether it read a steered message before **Stop**, that message stays marked as uncertain for you to review while later messages proceed.
 
 On desktop web, hold **Ctrl** or **Cmd** on macOS while clicking **Remove** on a pending or discarded message to skip its confirmation. **Send now** never asks. Happier asks you to acknowledge the shortcut once on each device.
 
 ### Offline composer activation and Follow notices
 
 For a resumable inactive Happier session, the composer stays available even while its machine or daemon is offline. The session still shows **offline**, and sending saves the message in Pending. A banner above the composer distinguishes four states—waiting for the offline machine/daemon to return, waiting for a reachable daemon to start the session, kept queued without a start request, or a terminal start failure needing an explicit retry—and offers **Retry**, **Resume**, or **Process when online**, plus **Keep queued** and **Auto-resume options**. If the session is already starting when you choose **Keep queued**, Happier stops it again. Your message stays queued until you resume the session. A terminal failure is not retried automatically on reconnect.
+
+In 0.3 development builds, pressing **Send** in the App can wake a stopped rental when you rented the machine. Channel messages, messages accepted into Pending through the API, and scheduled Runs wait until the renter wakes it.
 
 Queued Follow updates appear as grouped source notices (with a **needs you** update taking precedence, while blocked or failed updates stay separate). Quiet Follow context waits for the next real input rather than being consumed merely by resuming an idle session.
 

@@ -17,6 +17,7 @@ import { createPresentUserSessionAccessAuthentication } from "@/app/session/acce
 import { deriveSessionSystemRecordAddressKeys } from "./sessionSystemRecordAddressKeys";
 import { inTx } from "@/storage/inTx";
 import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { runSessionSystemRecordFinalContractBackfill } from "./sessionSystemRecordBackfillExecution";
 import { runSessionSystemRecordBackfillOperator } from "./sessionSystemRecordBackfillOperator";
 import { backfillSessionSystemRecordAddressesPage } from "./backfillSessionSystemRecordAddresses";
 import {
@@ -835,6 +836,21 @@ describe("SessionSystemRecord CONTRACT on SQLite", () => {
         expect(names).toContain("SessionSystemRecord_account_namespace_kind_updated_idx");
         expect(names).not.toContain("SessionSystemRecord_accountId_sessionId_namespace_localId_key");
         expect(names).not.toContain("SessionSystemRecord_account_kind_updated_idx");
+    });
+
+    it("finishes the backfill of an upgrade that takes longer than five minutes", async () => {
+        let now = Date.now();
+        const clock = vi.spyOn(Date, "now").mockImplementation(() => now += 6 * 60_000);
+        try {
+            const result = await runSessionSystemRecordFinalContractBackfill({
+                provider: "sqlite",
+                databaseUrl: process.env.DATABASE_URL,
+            });
+            expect(result.outcome).toBe("drained");
+            expect(result.audit.processed).toBe(await db.sessionSystemRecord.count());
+        } finally {
+            clock.mockRestore();
+        }
     });
 
     it("reads a canonical stored host row whose local id predates the author-v1 bound", async () => {

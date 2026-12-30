@@ -1,3 +1,4 @@
+import { readPressedWorkflowStepRecordId } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { configuration } from '@/configuration';
@@ -11,17 +12,24 @@ import { isHeldWorkflowStepSession } from './heldWorkflowStepSession';
 
 /** A cold computer has no sign-in that opens the person's Sessions, only the one Run it was enrolled for. */
 export function isEnrolledRunCredentials(credentials: StoredCredentials): boolean {
-  return credentials.heldWorkflowRun !== undefined && readRestrictedMachineCredentialScope(credentials.token) !== undefined;
+  return credentials.pressedWorkflowRun !== undefined
+    || credentials.heldWorkflowRun !== undefined && readRestrictedMachineCredentialScope(credentials.token) !== undefined;
 }
 
-type StepSession = Readonly<{ credentials: StoredCredentials; sessionId: string }>;
+type StepSession = Readonly<{ credentials: StoredCredentials; sessionId: string; creationKey?: string }>;
 
 /** What this cold computer kept of the Session that a step of its Run started here; null for every other Session. */
-async function readEnrolledStepStart({ credentials: { heldWorkflowRun }, sessionId }: StepSession): Promise<StoppedScopedSession | null> {
-  const kept = heldWorkflowRun ? await readKeptScopedSession(sessionId) : null;
+async function readEnrolledStepStart({ credentials: { heldWorkflowRun, pressedWorkflowRun }, sessionId, creationKey }: StepSession): Promise<StoppedScopedSession | null> {
+  const kept = await readKeptScopedSession(sessionId);
   const binding = kept?.scopedSessionRequester.start?.binding;
-  return heldWorkflowRun && binding?.enrolledWorkflowRunStep?.runId === heldWorkflowRun.runId
-    && isHeldWorkflowStepSession(heldWorkflowRun, sessionId, binding.requestId) ? kept : null;
+  const step = binding?.enrolledWorkflowRunStep;
+  if (!binding || !step || creationKey !== undefined && step.creationKey !== creationKey) return null;
+  if (pressedWorkflowRun && (step.pressed !== true || binding.accountId !== pressedWorkflowRun.requesterAccountId
+    || step.runId !== pressedWorkflowRun.runId)) return null;
+  if (heldWorkflowRun) {
+    return step.runId === heldWorkflowRun.runId && isHeldWorkflowStepSession(heldWorkflowRun, sessionId, step.creationKey) ? kept : null;
+  }
+  return pressedWorkflowRun && binding.accountEncryptionMode === 'plain' ? kept : null;
 }
 
 /** Signs this computer's Home calls for one step Session with the start the Home signed for that step. */
@@ -57,6 +65,8 @@ export async function openEnrolledStepSession(input: StepSession): Promise<Enrol
   const start = kept?.scopedSessionRequester.start;
   if (!kept || !start) return { ok: false as const, reason: 'machine_mismatch' as const };
   const unavailable = { ok: false as const, reason: 'session_unavailable' as const };
+  const step = start.binding.enrolledWorkflowRunStep;
+  if (!step || !readPressedWorkflowStepRecordId(step.runId, step.creationKey)) return unavailable;
   const signed = await signStepSessionCalls(input, kept);
   if (!signed) return unavailable;
   const { openRestrictedDaemonSession } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');

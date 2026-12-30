@@ -10,6 +10,10 @@ test proves the disposable-daemon path described by that command. None of
 those results proves that a client mounted a UI or completed an unrelated user
 flow.
 
+When an author diagnostic identifies a file inside your project, its source
+location is relative to the project root. Follow that location to the file and,
+when available, the line and column.
+
 ## Plugin errors
 
 Use `PluginError` for a stable failure that callers can handle by code. Catch
@@ -90,7 +94,9 @@ by the same guard; do not depend on an internal transport-error class.
    already-installed plugin whose files may have been moved, replaced, or
    removed on disk, run `hdev plugins doctor --installed [<pluginId>]`
    instead: it inspects the committed immutable generation and reports
-   structural and loadability facts with repair guidance.
+   structural and loadability facts with repair guidance. The generation
+   remains available to Doctor after **Forget Trust**. Running the plugin
+   requires trust again.
 4. Use `hdev plugins dev` or `hdev plugins reload` for the
    daemon-owned candidate result. A rejected candidate leaves the last accepted
    process-local occurrence serving for this daemon lifetime. It does not

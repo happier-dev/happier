@@ -21,6 +21,7 @@ import {
   resolveVoiceSettingsRouteFocus,
 } from '@/voice/settings/voiceSettingsRouteFocus';
 import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
+import type { VoiceRoleReadiness } from '@/voice/registry/readiness';
 import { useVoiceSettingsReadinessInputs } from '@/voice/settings/useVoiceSettingsReadinessInputs';
 import { useVoiceProviderSettingsRecovery } from '@/voice/settings/panels/realtime/VoiceProviderSettingsActions';
 
@@ -46,9 +47,9 @@ export function VoiceConversationsSettingsScreen() {
   );
   const [voice, setVoice] = useVoiceSettingsMutable();
   const recoverProviderSettings = useVoiceProviderSettingsRecovery(voice);
-  const focusRecovery = React.useCallback((action: Parameters<typeof resolveVoiceSettingsRecoveryTarget>[0]) => {
+  const focusRecovery = React.useCallback((action: VoiceRoleReadiness['recoveryAction'], role?: VoiceRoleReadiness['role']) => {
     if (recoverProviderSettings(action)) return;
-    const target = resolveVoiceSettingsRecoveryTarget(action, voice.providerId);
+    const target = resolveVoiceSettingsRecoveryTarget(action, voice.providerId, role);
     if (typeof target === 'string') router.push(target);
     // A target on this page focuses it in place; another page (the Voice machine lives in Advanced) is pushed.
     else if (target && target.pathname !== SETTINGS_ROUTES.voiceConversations) router.push(target);
@@ -113,13 +114,13 @@ export function VoiceConversationsSettingsScreen() {
             />
           </View>
           {/* An External Realtime service that runs through a machine names it in place (lab v12: no header chip). */}
-          <VoiceExecutionMachineSection voice={voice} setVoice={setVoice} intent="conversations" presentation="inline" />
+          <VoiceExecutionMachineSection voice={voice} intent="conversations" presentation="inline" />
           {/* VI-LIFE: what Start does belongs to every Voice that keeps a conversation, not to Your own stack only. */}
           <VoiceConversationStartSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           {/* Lab C1/C2: Language follows the service (and a realtime service's own fields), before Hear. */}
           <VoiceConversationLanguageSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
           <VoiceDuringConversationSection voice={voice} setVoice={setVoice} />
-          <VoiceVisualSettingsSection voice={voice} setVoice={setVoice} popoverBoundaryRef={popoverBoundaryRef} />
+          <VoiceVisualSettingsSection voice={voice} popoverBoundaryRef={popoverBoundaryRef} />
         </ItemList>
       </DaemonVoiceModelCatalogProvider>
     </View>

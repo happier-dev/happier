@@ -77,6 +77,7 @@ export const ToolCallsGroupView = React.memo((props: ToolCallsGroupViewProps) =>
         transcriptSessionCommon.messageDisplay.sessionThinkingInlineChrome,
         transcriptSessionCommon.messageDisplay.sessionThinkingInlinePresentation,
         transcriptSessionCommon.messageDisplay.transcriptMessageTimestampDisplayMode,
+        transcriptSessionCommon.messageDisplay.transcriptMessagePinActionEnabled,
         transcriptSessionCommon.messageDisplay.transcriptStreamingMarkdownRenderingEnabled,
         transcriptSessionCommon.messageDisplay.transcriptStreamingPartialOutputEnabled,
         transcriptSessionCommon.messageDisplay.transcriptStreamingSettleDelayMs,
@@ -167,6 +168,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
     const resolveToolRouteMessageId = React.useCallback((message: ToolCallMessage) => {
         return resolveTranscriptToolRouteMessageId(message, { reducerState });
     }, [reducerState]);
+    const pinActionEnabled = props.messageDisplayCommon.transcriptMessagePinActionEnabled;
     const renderToolPinAction = React.useCallback((message: ToolCallMessage, nestedMessageId: string | undefined) => (
         resolveToolRowPinAction({
             sessionId: props.sessionId,
@@ -174,11 +176,12 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
             transcriptBlockIndex: message.transcriptBlockIndex ?? null,
             routeMessageId: nestedMessageId ?? null,
             pins: props.messagePins,
+            pinActionEnabled,
             readOnlyContext: isReadOnlyTranscriptPermissionReason(props.interaction.permissionDisabledReason),
             onTogglePin: props.onToggleToolPin,
             testID: `transcript-tool-call-pin:${message.id}`,
         })
-    ), [props.interaction.permissionDisabledReason, props.messagePins, props.onToggleToolPin, props.sessionId]);
+    ), [pinActionEnabled, props.interaction.permissionDisabledReason, props.messagePins, props.onToggleToolPin, props.sessionId]);
 
     return (
         <View
@@ -198,6 +201,7 @@ export const ToolCallsGroupViewWithSessionCommon = React.memo((props: ToolCallsG
                 expanded={expanded}
                 onToggleExpanded={onToggleExpanded}
                 showToolCalls={props.toolChromeCommon.showToolCalls}
+                hasVisibleTools={showBody}
                 runLine={runLine}
             />
 

@@ -93,6 +93,14 @@ describe('the Automatic or Ask of a key that can deploy', () => {
         expect(isApiTokenGrantDraftSendable(changed)).toBe(true);
     });
 
+    it('recognizes a saved Automatic grant after Ask and back to Automatic', () => {
+        const saved = { deployApproval: 'automatic' as const, ...API_TOKEN_FULL_GRANT_V1,
+            actions: automatic.actions, targets: automatic.targets };
+        const ask = setApiTokenGrantDeployApproval(saved, 'ask');
+        expect(areApiTokenGrantsEqual(saved, ask)).toBe(false);
+        expect(areApiTokenGrantsEqual(saved, setApiTokenGrantDeployApproval(ask, 'automatic'))).toBe(true);
+    });
+
     it('stays when the key gets more Actions, and ends with the deploy itself', () => {
         const ask = setApiTokenGrantDeployApproval(automatic, 'ask');
         expect(ask.deployApproval).toBeUndefined();

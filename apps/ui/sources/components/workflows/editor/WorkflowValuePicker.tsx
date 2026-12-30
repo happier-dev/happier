@@ -4,7 +4,7 @@ import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { WorkflowResultPathSchema, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -28,8 +28,25 @@ const FIXED_VALUE = '$fixed';
 
 /** One field-path parser for input and result bindings, including the workflow's final result. */
 function parseWorkflowFieldPath(value: string): (string | number)[] {
-    return value.trim().length === 0 ? []
+    const text = value.trim();
+    // An explicit path array can quote numeric and dotted object keys.
+    if (text.startsWith('[')) {
+        try {
+            const path = WorkflowResultPathSchema.safeParse(JSON.parse(text));
+            if (path.success) return path.data;
+        } catch {
+            // Keep legacy dotted entry available while typing a path.
+        }
+    }
+    return text.length === 0 ? []
         : value.split('.').filter(Boolean).map(part => /^(0|[1-9][0-9]*)$/u.test(part) ? Number(part) : part);
+}
+
+function formatWorkflowFieldPath(path: readonly (string | number)[]): string {
+    const dotted = path.join('.');
+    const parsed = parseWorkflowFieldPath(dotted);
+    return parsed.length === path.length && parsed.every((part, index) => part === path[index])
+        ? dotted : JSON.stringify(path);
 }
 
 export function WorkflowReferenceRawPathInput<Reference extends Extract<WorkflowValueReference, { kind: 'result' | 'input' }>>(props: Readonly<{
@@ -40,7 +57,7 @@ export function WorkflowReferenceRawPathInput<Reference extends Extract<Workflow
 }>): React.ReactElement {
     const sourceIdentity = props.reference.kind === 'result' ? props.reference.producer : props.reference.name;
     const source = JSON.stringify([sourceIdentity, props.reference.path ?? []]);
-    const pathText = (props.reference.path ?? []).join('.');
+    const pathText = formatWorkflowFieldPath(props.reference.path ?? []);
     const [buffer, setBuffer] = React.useState({ source, value: pathText });
     React.useEffect(() => {
         setBuffer(current => current.source === source ? current : { source, value: pathText });
@@ -74,6 +91,7 @@ export function WorkflowValuePicker(props: Readonly<{
     draft: WorkflowEditorDraft;
     consumerBlockId: WorkflowReferenceConsumerTarget;
     continuation?: boolean;
+    allowStructuredTriggerEvent?: boolean;
     /** `null`: nothing is chosen yet. */
     reference: WorkflowValueReference | null;
     label: string;
@@ -94,14 +112,16 @@ export function WorkflowValuePicker(props: Readonly<{
     const triggerSetupNote = useWorkflowTriggerSetupNote();
     const [open, setOpen] = React.useState(false);
     const [pathOpen, setPathOpen] = React.useState(false);
-    const { draft, consumerBlockId, continuation, reference, fixedOnly, resultOnly } = props;
+    const { draft, consumerBlockId, continuation, reference, fixedOnly, resultOnly, allowStructuredTriggerEvent } = props;
     const options = React.useMemo(() => fixedOnly === true ? [] : listWorkflowConditionValueOptions(draft, consumerBlockId,
-        continuation === true ? { continuation: true } : undefined, valueContext)
-        .filter(option => resultOnly !== true || option.reference.kind === 'result'), [consumerBlockId, continuation, draft, fixedOnly, resultOnly, valueContext]);
+        continuation === true ? { continuation: true } : undefined,
+        allowStructuredTriggerEvent === true ? { ...valueContext, allowStructuredTriggerEvent } : valueContext)
+        .filter(option => resultOnly !== true || option.reference.kind === 'result'),
+    [allowStructuredTriggerEvent, consumerBlockId, continuation, draft, fixedOnly, resultOnly, valueContext]);
     const fixed = reference?.kind === 'literal' && props.onChooseFixedValue !== undefined;
     const selectedId = reference === null ? null : fixed ? FIXED_VALUE : JSON.stringify(reference);
     const label = reference === null ? t('workflows.condition.chooseValue')
-        : fixed ? t('workflows.condition.fixedValue') : formatWorkflowValueReference(draft, reference);
+        : fixed ? t('workflows.condition.fixedValue') : formatWorkflowValueReference({ ...draft, triggerEvents: valueContext?.triggerEvents }, reference);
     const token = reference !== null && !fixed;
     const pathReference = reference !== null && (reference.kind === 'result' || reference.kind === 'input')
         && (pathOpen || (reference.path?.length ?? 0) > 0 || (reference.kind === 'input' && draft.inputs.find((input) => input.name === reference.name)?.valueType === 'json'))

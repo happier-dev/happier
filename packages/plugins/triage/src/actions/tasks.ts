@@ -6,11 +6,11 @@ import type { TriageDataActionContext, TriageDataActionHandler } from './dataCon
 import { throwIfAborted } from '@happier-dev/plugin-sdk/async';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema, isInternalTaskReferenceV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, TriageTaskWriteResultV1Schema, isInternalTaskReferenceV1, type TriageTaskWriteResultV1 } from '@happier-dev/triage-protocol/v1';
 import { bindCorpusCollections } from '../corpus/collections/bindCorpusCollections.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
 import { configuredSourceInstanceIsOwnedBy, findConfiguredSourceInstanceRow } from '../corpus/configuration/administerConfiguredSourceInstance.js';
-import { renderSourceQualifiedId } from '../corpus/identity/components.js';
+import { renderSourceQualifiedId, sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { qualifySourceObservation } from '../corpus/fold/qualify.js';
 import { TRIAGE_SOURCES_CONTRIBUTION_POINT_REF_V1 } from '../targetedContributions.js';
 import { requireTriageAccountStorage } from '../requiredAccountStorage.js';
@@ -25,7 +25,7 @@ import type {
 } from './tasksProtocol.js';
 import { TRIAGE_LINK_ENTRY_TO_SESSION_ACTION_LOCAL_ID_V1, TriageLinkEntryToSessionActionResultV1Schema } from './sessionLinksProtocol.js';
 import { TRIAGE_TASKS_SET_ORIGIN_ERROR_ACTION_LOCAL_ID_V1, TriageSetTaskOriginErrorResultV1Schema } from './taskOriginProtocol.js';
-import { triageTaskWriteInvocationFailureV1 } from './taskWriteFailure.js';
+import { triageTaskLinkInvocationFailureV1, triageTaskWriteInvocationFailureV1 } from './taskWriteFailure.js';
 
 type TaskWriteRequest =
     | Readonly<{ role: 'create'; input: TriageCreateTaskActionInputV1 }>
@@ -85,7 +85,8 @@ async function writeTask(request: TaskWriteRequest, context: TriageDataActionCon
         }
         if (request.role !== 'transition') {
             const fields = request.role === 'create' ? kind.taskCapabilities?.createFields : kind.taskCapabilities?.editFields;
-            if (Object.keys(request.input.fields).some((field) => !fields?.some((supported) => supported === field))) {
+            if (Object.keys(request.input.fields).some((field) => !fields?.some((supported) => supported === field)
+                || field === 'discussion' && !sameTriageSourceIdentity(address.source, INTERNAL_TASK_SOURCE_V1))) {
                 return { kind: 'refused', reason: 'unsupportedField' };
             }
         }
@@ -168,13 +169,13 @@ export function createTriageCreateTaskActionHandler(): TriageDataActionHandler<T
         if (creation.kind !== 'applied' || input.linkSession === undefined && input.originError === undefined && input.originReview === undefined) return creation;
         const entryRef = { source: input.source, ...creation.observation.localRef };
         const attemptLink = async (link: () => Promise<'linked' | 'failed' | 'unknown'>): Promise<{
-            status: 'linked' | 'failed' | 'unknown'; failure?: ReturnType<typeof triageTaskWriteInvocationFailureV1>;
+            status: 'linked' | 'failed' | 'unknown'; failure?: ReturnType<typeof triageTaskLinkInvocationFailureV1>;
         }> => {
             if (context.signal.aborted) return { status: 'failed' as const };
             try {
                 return { status: await link() };
             } catch (error) {
-                const failure = triageTaskWriteInvocationFailureV1(error);
+                const failure = triageTaskLinkInvocationFailureV1(error);
                 return { status: failure.kind === 'refused' ? 'failed' as const : 'unknown' as const, failure };
             }
         };
@@ -234,7 +235,7 @@ export function createTriageTransitionTaskActionHandler(): TriageDataActionHandl
 }
 
 export const deleteTriageTask: TriageDataActionHandler<TriageDeleteTaskActionInputV1, TriageDeleteTaskActionResultV1> =
-    async ({ v: _version, ...address }, context) => {
-        const result = await context.services.actions.execute('tasks.internal.delete', address, { signal: context.signal });
+    async ({ v: _version, ...request }, context) => {
+        const result = await context.services.actions.execute('tasks.internal.delete', request, { signal: context.signal });
         return isPluginActionApprovalRequestCreated(result) ? { status: 'refused', reason: 'approvalRequired' } : result;
     };

@@ -1,8 +1,12 @@
+import { registerDeploymentVersionRoutes } from './deploymentVersionRoutes';
+import { registerDeploymentVersionAnswerRoutes } from './deploymentVersionAnswerRoutes';
 import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
 import { DeploymentEnvironmentCreateAdmissionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentEnvironmentCreateV1';
 import { z } from 'zod/mini';
+import { readHostedDeploymentBuildLogs } from '@/app/deployments/hostedDeploymentBuildLogs';
+import { readHostedDeploymentVariables, setHostedDeploymentVariables } from '@/app/deployments/hostedDeploymentVariables';
 import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { isDeploymentApprovalMetadataPreparationActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
@@ -20,15 +24,15 @@ import {
     DeploymentTelemetryAssignmentsInputV1Schema, DeploymentTelemetryAssignmentsV1Schema,
     DEPLOYMENT_RECEIPTS_READ_BATCH_HTTP_PATH_V1, DeploymentReceiptReadBatchInputV1Schema, DeploymentReceiptReadBatchResultV1Schema,
 } from '@happier-dev/protocol';
-import { DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+import { DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1, DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1, DeploymentDeployStorageInputV1Schema, DeploymentRollbackStorageInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
     DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentEnvironmentTemplateSetInputV1Schema, DeploymentEnvironmentBackupSetInputV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
+import { DeploymentHostedBrokerVariablesReadInputV1Schema, DeploymentHostedBindingsSetStorageInputV1Schema, DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentStorageInputsV1';
 import { DEPLOYMENT_HOSTED_TELEMETRY_SET_HTTP_PATH_V1, DeploymentHostedTelemetrySetStorageInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { MachineDeploymentReferencesInputV1Schema, MachineDeploymentReferencesPageV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
-import { createDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
+import { createDeploymentEnvironment, updateDeploymentEnvironmentInTx,
     setDeploymentEnvironmentBindingsInTx, setDeploymentEnvironmentTemplateInTx, setDeploymentEnvironmentBackupInTx, setDeploymentHostedTelemetryInTx,
     DeploymentEnvironmentCreationError, deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { linkDeploymentTargetInTx } from '@/app/deployments/deploymentTargetLinkService';
@@ -39,15 +43,16 @@ import { DEPLOYMENT_CANCEL_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_AC
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readBrokerHostedDeploymentTarget, readHostedDeploymentTarget } from '@/app/deployments/hostedDeploymentTargetCheck';
 import { readHostedNativePreviewsForRepository } from '@/app/deployments/hostedDeploymentFindPreview';
-import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentTargetHostedCheckInputV1Schema,
+import { DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, DeploymentHostedTargetReadV1Schema,
     DEPLOYMENT_BROKER_CREDENTIAL_HTTP_PATH_V1, DeploymentBrokerCredentialResultV1Schema,
     DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema, SignedPrivateBrokerOperationV1Schema,
-    DeploymentTargetHostedOptionsInputV1Schema, DeploymentTargetHostedOptionsResultV1Schema,
+    DeploymentTargetHostedOptionsResultV1Schema,
     DeploymentTargetCheckResultV1Schema, DEPLOYMENT_STOP_ACCEPTED_HEADER_V1, DeploymentEnvironmentListHttpResultV1Schema,
     DeploymentEnvironmentListWithArtifactsInputV1Schema, DeploymentEnvironmentListWithArtifactsResultV1Schema,
     DeploymentEnvironmentGetWithArtifactsInputV1Schema, DeploymentEnvironmentGetWithArtifactsResultV1Schema,
     selectDeploymentEnvironmentListPreviewHeadsV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentStageLogsReadInputV1Schema } from '@happier-dev/protocol/deployments/deploymentReadsV1';
+import { DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_LOGS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { readArtifactHeadersForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { sealDeploymentPreviewArtifactRead } from '@/app/deployments/deploymentPreviewArtifactAdmission';
@@ -56,7 +61,7 @@ import { DeploymentTelemetryAssignmentConflictError } from '@/app/deployments/de
 import { cancelDeploymentPendingInTx, cancelDeploymentPendingOperationInTx } from '@/app/deployments/deploymentPendingService';
 import { promoteDeploymentInTx } from '@/app/deployments/deploymentPromotionService';
 import { readDeploymentExecutionBindingFromRequest, readDeploymentExecutionEffectFromRequest } from '@/app/deployments/deploymentAcceptedExecution';
-import { readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
+import { projectHostedDeploymentBrokerEntryInTx, readDeploymentEnvironmentInTx, readDeploymentReceiptInTx, readDeploymentEnvironmentAccessInTx, readDeploymentApprovalEnvironmentInTx,
     readDeploymentEnvironmentControllerInTx,
     listDeploymentEnvironmentsInTx, listDeploymentReceiptsInTx, readDeploymentReceiptsBatchInTx, readDeploymentMachineReferencesInTx, readDeploymentTelemetryAssignmentsInTx } from '@/app/deployments/deploymentReadService';
 import type { Fastify } from '../../types';
@@ -69,6 +74,7 @@ import { isPresentUserAuthTokenKind, PRESENT_USER_REQUIRED_ERROR } from '../../u
 import { deploymentLinkValidationFailure } from './deploymentValidation';
 import { PluginInstallationPublisherProofError, verifyPluginInstallationPublisherHeader } from '@/app/plugins/installations/publisherProof';
 import { deploymentFailure } from '@/app/deployments/deploymentAdmission';
+import { isSharedMachineServiceWatchRoot } from '@/app/api/socket/machineServiceWatchAccess';
 import { DeploymentBrokerGrantCloseV1Schema, SignedDeploymentBrokerGrantMutationV1Schema } from '@happier-dev/protocol/deployments/deploymentBrokerGrantV1';
 import { DEPLOYMENT_BROKER_PRIVATE_CREDENTIAL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { admitHostedDeploymentGrantMutationInTx } from '@/app/deployments/deploymentHostedOperation';
@@ -87,13 +93,15 @@ function responses<T extends z.ZodMiniType>(schema: T) {
 }
 function status(result: { ok: boolean; error?: string }) {
     return result.ok ? 200 : result.error === 'deployment_unavailable' || result.error === 'account_not_found' || result.error === 'team_not_found' ? 404
-        : result.error === 'deployment_access_denied' || result.error === 'broker_signer_unavailable' || result.error === 'hosted_analytics_not_included' ? 403
+        : result.error === 'deployment_access_denied' || result.error === 'broker_signer_unavailable'
+            || result.error === 'broker_credential_owner_required' || result.error === 'hosted_analytics_not_included' ? 403
         : result.error === 'deployment_conflict' || result.error === 'deployment_cancel_too_late' || result.error === 'telemetry_bearer_in_use'
             || result.error === 'deployment_in_progress' || result.error === 'deployment_preview_not_enrolled'
             || result.error === 'deployment_content_unavailable' || result.error === 'deployment_teardown_required'
             || result.error === 'managed_server_limit' ? 409
         : result.error === 'machine_unavailable' || result.error === 'plan_config_unavailable' || result.error === 'broker_operation_unavailable'
-            || result.error === 'hosted_analytics_not_configured' ? 503
+            || result.error === 'hosted_analytics_not_configured' || result.error === 'analytics_store_unavailable'
+            || result.error === 'hosted_analytics_writes_pending' ? 503
         : result.error === 'hosted_analytics_events_limit' ? 429
         : result.error === 'quota_exceeded' || result.error === 'hosted_ingress_events_limit' ? 413 : 400;
 }
@@ -110,9 +118,11 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     'admitInsightsPageInTx' | 'readInsightsPage'>): void {
     registerDeploymentAppEnrollmentRoute(app);
     registerDeploymentDomainRoutes(app);
+    registerDeploymentVersionRoutes(app, status);
+    registerDeploymentVersionAnswerRoutes(app);
     app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true,
-        schema: { body: z.union([DeploymentTargetHostedCheckInputV1Schema, DeploymentTargetHostedOptionsInputV1Schema,
+        schema: { body: z.union([DeploymentHostedTargetReadV1Schema,
             DeploymentBrokerInspectionInputV1Schema, DeploymentBrokerOptionsInputV1Schema]),
             response: {
                 200: z.union([DeploymentTargetCheckResultV1Schema, DeploymentTargetHostedOptionsResultV1Schema]),
@@ -136,8 +146,10 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             if ('kind' in result || 'options' in result) return reply.code(200).send(result);
             const { errorCode: code, automationNotices, ...failure } = result;
             return reply.code(code === 'deployment_unavailable' || code === 'target_unavailable' ? 404
-                : code === 'resource_changed' || code === 'deployment_content_unavailable' || code === 'broker_operation_outcome_uncertain' ? 409
-                : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed' || code === 'broker_signer_unavailable' ? 403
+                : code === 'resource_changed' || code === 'deployment_content_unavailable' || code === 'broker_operation_outcome_uncertain'
+                    || code === 'deployment_conflict' ? 409
+                : code === 'deployment_access_denied' || code === 'resource_not_found' || code === 'hosted_worker_use_not_allowed'
+                    || code === 'broker_signer_unavailable' || code === 'broker_credential_owner_required' ? 403
                 : 400).send({ ...failure, errorCode: code, ...(automationNotices ? { automationNotices: [...automationNotices] } : {}) });
         } finally {
             reply.raw.off('close', abort);
@@ -291,8 +303,20 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         schema: { body: DeploymentEnvironmentAccessInputV1Schema, response: responses(DeploymentEnvironmentAccessResultV1Schema) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inReadSnapshot(tx => readDeploymentEnvironmentAccessInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)));
+        const watch = request.body.bindServiceWatch ? readDeploymentExecutionBindingFromRequest(request) : null;
+        if (request.body.bindServiceWatch && (!watch || !isSharedMachineServiceWatchRoot(watch) || request.body.includeTelemetryRoute))
+            return reply.code(403).send(deploymentFailure('deployment_access_denied'));
+        const { result, scope } = await inReadSnapshot(async tx => {
+            const scope: { environmentId: string; projectSourceId: string }[] = [];
+            const result = await readDeploymentEnvironmentAccessInTx(tx, request.userId, request.body,
+                readTeamOperationAuthenticationFromRequest(request), watch
+                    ? (environmentId, projectSourceId) => scope.push({ environmentId, projectSourceId }) : undefined);
+            return { result, scope };
+        });
+        if (watch && result.ok && !await app.bindMachineServiceWatchAccess?.(watch, scope)) {
+            const failure = deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.access.watch', causeKind: 'binding_missing' });
+            return reply.code(status(failure)).send(failure);
+        }
         return reply.code(status(result)).send(result);
     });
     // A scoped CI token needs this one content-free routing read before it seals
@@ -358,15 +382,56 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(result)).send(result);
     });
+    app.post(DEPLOYMENT_HOSTED_BUILD_LOG_READ_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: receiptParams, body: DeploymentStageLogsReadInputV1Schema,
+            response: responses(z.union([outputs[DEPLOYMENT_LOGS_READ_ACTION_ID_V1], ActionExecuteFailureSchema])) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId
+            || request.params.deploymentId !== request.body.deploymentId) return reply.code(400).send(invalid);
+        const result = await readHostedDeploymentBuildLogs(request.userId, readTeamOperationAuthenticationFromRequest(request),
+            request.body, request.id, createRequestAbortSignal(reply));
+        return reply.code(status(result)).send(result);
+    });
+    app.get(DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
+        schema: { params: targetParams, querystring: z.strictObject({
+            serverId: inputs['deployments.observation.get'].shape.serverId, variables: z.literal('true'),
+        }), response: responses(outputs['deployments.observation.get']) },
+    }, async (request, reply) => {
+        if (request.validationError) return reply.code(400).send(invalid);
+        const result = await readHostedDeploymentVariables(request.userId, readTeamOperationAuthenticationFromRequest(request), {
+            ...request.params, serverId: request.query.serverId,
+        }, createRequestAbortSignal(reply));
+        return reply.code(status(result)).send(result);
+    });
+    app.post(DEPLOYMENT_HOSTED_VARIABLES_READ_HTTP_TRANSPORT_V1.path, {
+        preHandler: app.authenticate, attachValidation: true,
+        schema: { params: targetParams, body: DeploymentHostedBrokerVariablesReadInputV1Schema,
+            response: responses(outputs['deployments.observation.get']) },
+    }, async (request, reply) => {
+        if (request.validationError || request.params.environmentId !== request.body.environmentId
+            || request.params.targetLinkId !== request.body.targetLinkId) return reply.code(400).send(invalid);
+        const result = await readHostedDeploymentVariables(request.userId, readTeamOperationAuthenticationFromRequest(request),
+            request.body, createRequestAbortSignal(reply));
+        return reply.code(status(result)).send(result);
+    });
     app.post('/v1/deployments/environments/:environmentId/bindings', {
         preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
-        schema: { params: environmentParams, body: DeploymentBindingsSetStorageInputV1Schema,
+        schema: { params: environmentParams, body: z.union([DeploymentBindingsSetStorageInputV1Schema, DeploymentHostedBindingsSetStorageInputV1Schema]),
             response: responses(outputs['deployments.bindings.set']) },
     }, async (request, reply) => {
         if (request.validationError || request.params.environmentId !== request.body.environmentId) return reply.code(400).send(invalid);
+        const authentication = readTeamOperationAuthenticationFromRequest(request);
+        const input = request.body;
+        if ('variables' in input || 'broker' in input) {
+            // A disconnected App can reopen the consumed operation after the Home finishes it.
+            const result = await setHostedDeploymentVariables(request.userId, authentication, input);
+            return reply.code(status(result)).send(result);
+        }
         // The Environment lock and revision CAS serialize this write, independently of Account publication.
-        const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request), readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
+        const result = await inTx(tx => setDeploymentEnvironmentBindingsInTx(tx, request.userId, input,
+            authentication, readDeploymentExecutionBindingFromRequest(request) ?? undefined), {
                 isolationLevel: deploymentWriteIsolationLevel(),
             }).catch(projectTelemetryAssignmentConflict);
         return reply.code(status(result)).send(result);
@@ -395,11 +460,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         schema: { body: DeploymentEnvironmentCreateAdmissionInputV1Schema, response: responses(outputs['deployments.environments.create']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
-        const result = await inTx(tx => createDeploymentEnvironmentInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)), {
-                // PostgreSQL intent locks preserve repeat-key exclusion without a stale Account snapshot.
-                isolationLevel: deploymentWriteIsolationLevel(),
-            }).catch((error: unknown) => {
+        const result = await createDeploymentEnvironment(request.userId, request.body,
+            readTeamOperationAuthenticationFromRequest(request)).catch((error: unknown) => {
                 if (error instanceof DeploymentEnvironmentCreationError) return error.failure;
                 throw error;
             });
@@ -411,6 +473,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             includeDeleted: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeTotal: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeNativePreviewAvailability: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            includeNativePreviewCandidates: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeArtifacts: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             dataTargetLinks: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             environmentIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
@@ -470,17 +533,18 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             return { ...page, previewArtifactReadAdmissions: [...refs.values()].map(ref => sealDeploymentPreviewArtifactRead(binding, ref)) };
         });
         if (result.ok && previewSignal && !previewSignal.aborted && input.previewRepository && input.findPreview) {
-            const nativePreviews = await readHostedNativePreviewsForRepository({
+            const preview = await readHostedNativePreviewsForRepository({
                 serverId: input.serverId,
                 ...(input.projectSourceId ? { projectSourceId: input.projectSourceId } : {}),
                 repository: input.previewRepository,
                 findPreview: input.findPreview,
+                includeNativePreviewCandidates: input.includeNativePreviewCandidates,
                 requesterAccountId: request.userId,
                 requestId: request.id,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
                 signal: previewSignal,
             });
-            return reply.code(200).send({ ...result, nativePreviews: [...nativePreviews] });
+            return reply.code(200).send({ ...result, ...preview });
         }
         return reply.code(status(result)).send(result);
     });
@@ -488,6 +552,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         schema: { params: environmentParams, querystring: z.pipe(z.looseObject({
             includeRetainedTargetLinkCleanup: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
             includeArtifacts: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
+            includeHostedBrokerEntry: z.optional(z.pipe(z.literal('true'), z.transform(() => true as const))),
         }), z.union([z.omit(DeploymentEnvironmentGetWithArtifactsInputV1Schema, { environmentId: true }),
             z.omit(DeploymentApprovalEnvironmentInputV1Schema, { environmentId: true })])),
             response: responses(z.union([outputs['deployments.environments.get'],
@@ -495,9 +560,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(deploymentLinkValidationFailure(
             'target_link.environment_read', request.validationError.validation, inputs['deployments.environments.get'].shape));
-        const { includeArtifacts, ...query } = 'includeArtifacts' in request.query
-            ? request.query
-            : { includeArtifacts: undefined, ...request.query };
+        const { includeArtifacts, includeHostedBrokerEntry, ...query } = 'projection' in request.query
+            ? { includeArtifacts: undefined, includeHostedBrokerEntry: undefined, ...request.query } : request.query;
         if (includeArtifacts && (!isPresentUserAuthTokenKind(request.authTokenKind)
             || request.externalActionExecutionAuthorized)) {
             return reply.code(403).send({ error: PRESENT_USER_REQUIRED_ERROR });
@@ -513,7 +577,7 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
         }
         const result = await inReadSnapshot(tx => readDeploymentEnvironmentInTx(tx, request.userId, input,
             readTeamOperationAuthenticationFromRequest(request), request.externalActionAcceptedDeploymentRead,
-            request.externalActionRegistryAppUpdateRead, includeArtifacts));
+            request.externalActionRegistryAppUpdateRead, includeArtifacts, includeHostedBrokerEntry));
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/targets', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,
@@ -523,8 +587,16 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
             'target_link.associate', request.validationError ? request.validationError.validation
                 : [{ instancePath: '/environmentId', keyword: 'path_mismatch' }],
             { ...DeploymentTargetLinkInputV1Schema.shape, ...DeploymentHostedTargetLinkInputV1Schema.shape }));
-        const result = await inTx(tx => linkDeploymentTargetInTx(tx, request.userId, request.body,
-            readTeamOperationAuthenticationFromRequest(request)), { isolationLevel: deploymentWriteIsolationLevel() });
+        const result = await inTx(async tx => {
+            const authentication = readTeamOperationAuthenticationFromRequest(request);
+            if (!('hostedProvider' in request.body)) return linkDeploymentTargetInTx(tx, request.userId, request.body, authentication);
+            const { includeHostedBrokerEntry, ...input } = request.body;
+            const linked = await linkDeploymentTargetInTx(tx, request.userId, input, authentication);
+            if (!linked.ok || !includeHostedBrokerEntry || request.externalActionExecutionAuthorized) return linked;
+            const hostedBrokerEntry = await projectHostedDeploymentBrokerEntryInTx(tx, request.userId, authentication,
+                input.hostedProvider.v.credentialPrincipal);
+            return hostedBrokerEntry ? { ...linked, hostedBrokerEntry } : linked;
+        }, { isolationLevel: deploymentWriteIsolationLevel() });
         return reply.code(status(result)).send(result);
     });
     app.post('/v1/deployments/environments/:environmentId/deploy', { preHandler: [app.authenticate, deploymentNewWorkFeatureGate], config: { allowApiToken: true }, attachValidation: true,

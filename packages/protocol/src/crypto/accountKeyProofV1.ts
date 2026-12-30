@@ -2,6 +2,7 @@ import tweetnacl from 'tweetnacl';
 
 import {
     createRequesterAccountKeyProofV1,
+    createScopedWorkProofsV1,
     RequesterAccountKeyProofV1Schema,
     type AccountProofKeysV1,
     type RequesterAccountKeyProofV1,
@@ -26,6 +27,14 @@ export function verifyRequesterAccountKeyProofV1(input: Readonly<{
     return 'contentRoot' in expected
         ? 'contentRoot' in proof && matchesAccountKeyProofV1(proof.contentRoot, expected.contentRoot)
         : 'contentKey' in proof && matchesAccountKeyProofV1(proof.contentKey, expected.contentKey);
+}
+
+export type ScopedWorkProofV1 = Readonly<{ request: unknown; proofs: readonly string[] }>;
+
+export function verifyScopedWorkProofsV1(input: ScopedWorkProofV1 & Readonly<{ key: Uint8Array }>): boolean {
+    if (!input.proofs.length) return false;
+    const [expected] = createScopedWorkProofsV1(input.request, [input.key]);
+    return expected !== undefined && input.proofs.some(proof => matchesAccountKeyProofV1(proof, expected));
 }
 
 export function readProvenMachineRpcAccountRequestV1(target: Readonly<{ machineId: string; method: string }>, input: unknown): Readonly<{

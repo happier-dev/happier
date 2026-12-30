@@ -15,6 +15,7 @@ import tweetnacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
 import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
 import { createDeploymentCandidatePublicationV1 } from '../deployments/deploymentCandidatePublicationV1.js';
+import { DeploymentReviewV1Schema, type DeploymentReviewV1 } from '../deployments/deploymentReviewV1.js';
 
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
   return createActionExecutor({
@@ -1098,6 +1099,7 @@ describe('createActionExecutor execution interception', () => {
     requestKey: string;
     onFailure: 'refuse' | 'ask';
     waitResult: { state: 'succeeded' } | { state: 'failed'; errorCode: string };
+    readReview?: () => DeploymentReviewV1;
   }>) {
     const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
     const compactInput = {
@@ -1175,7 +1177,7 @@ describe('createActionExecutor execution interception', () => {
       isApprovalExecutionOriginCurrent: async () => true,
       prepareDeploymentAction: async ({ input }) => ({
         input: 'contentArtifactId' in input ? input : fullInput,
-        preview,
+        preview: params.readReview?.() ?? preview,
       }),
       deploymentAction,
     });
@@ -1213,7 +1215,7 @@ describe('createActionExecutor execution interception', () => {
       port.dispose();
       throw new Error(`Expected carried review refusal, got: ${JSON.stringify(refusal)}`);
     }
-    const details = refusal.details as { reviewDigest: string; review: { actionArgs: unknown } };
+    const details = refusal.details as { reviewDigest: string; review: { actionArgs: unknown; preview: unknown } };
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
       v: 1,
       token: 'home-verified-root',
@@ -1267,8 +1269,68 @@ describe('createActionExecutor execution interception', () => {
         reviewedDeploymentInput: details.review.actionArgs as ActionExecutorContext['presentUserConfirmation'] extends { reviewedDeploymentInput?: infer R } ? R : never,
       },
     };
-    return { actionId, compactInput, fullInput, port, state, deploymentAction, executor, context };
+    return { actionId, compactInput, fullInput, port, state, deploymentAction, executor, context, carriedReview: details };
   }
+
+  it.each([
+    { name: 'unchanged fleet', fleet: true, change: 'none', deploys: true },
+    { name: 'first fleet receiver capacity', fleet: true, change: 'capacity', deploys: true },
+    { name: 'second fleet receiver capacity', fleet: true, change: 'secondCapacity', deploys: true },
+    { name: 'single receiver with a separate builder', fleet: false, change: 'capacity', deploys: true },
+    { name: 'archive size read with the confirmed candidate', fleet: true, change: 'archive', deploys: true },
+    { name: 'source revision', fleet: true, change: 'source', deploys: false },
+    { name: 'reviewed receiver order', fleet: true, change: 'order', deploys: false },
+  ])('binds consequences of an App-confirmed deployment: $name', async ({ fleet, change, deploys }) => {
+    const reviewMachine = (machineId: string) => ({
+      machineId,
+      inspection: 'complete' as const,
+      services: [],
+      risks: [],
+      environment: { id: 'staging', name: 'Staging' },
+      revision: { kind: 'repository' as const, sha: 'a'.repeat(40) },
+      buildSupport: { status: 'notObserved' as const, requestedPlatforms: ['linux/amd64'] },
+      target: { engine: 'native' as const, requiresAwakeComputerAndDockerDesktop: false, domains: 'notDetermined' as const },
+      receivingImageStagingDisk: { stagingFreeBytes: 4_000_000, archiveBytes: null as number | null },
+    });
+    const first = reviewMachine('receiver-a');
+    const second = reviewMachine('receiver-b');
+    const aggregate = (machines: readonly (typeof first)[]) => DeploymentReviewV1Schema.parse({
+      ...machines[0],
+      runtimeMachines: machines.map(review => ({ machineId: review.machineId, review })),
+    });
+    const firstReview = aggregate(fleet ? [first, second] : [first]);
+    let review = firstReview;
+    const fixture = await createReviewedDeployBeforeWaitFixture({
+      requestId: 'deploy-confirmed-receiving-capacity',
+      requestKey: 'deploy-confirmed-receiving-capacity',
+      onFailure: 'refuse',
+      waitResult: { state: 'succeeded' },
+      readReview: () => review,
+    });
+    try {
+      expect(fixture.carriedReview.review.preview).toMatchObject({ deploymentReview: firstReview });
+      if (change === 'capacity') first.receivingImageStagingDisk.stagingFreeBytes = 3_900_000;
+      if (change === 'secondCapacity') second.receivingImageStagingDisk.stagingFreeBytes = 3_900_000;
+      if (change === 'archive') first.receivingImageStagingDisk.archiveBytes = 2_000_000;
+      if (change === 'source') first.revision.sha = 'b'.repeat(40);
+      review = aggregate(!fleet ? [first] : change === 'order' ? [second, first] : [first, second]);
+      const result = await fixture.executor.execute(fixture.actionId, fixture.compactInput, fixture.context);
+      const comparison = JSON.stringify({ approvedDigest: fixture.carriedReview.reviewDigest, result });
+      if (deploys) {
+        expect(result, comparison).toMatchObject({ ok: true, result: { deploymentId: 'dep-reviewed', state: 'succeeded' } });
+        expect(fixture.deploymentAction).toHaveBeenCalledOnce();
+      } else {
+        expect(result, comparison).toMatchObject({
+          ok: false,
+          errorCode: 'action_interactive_review_required',
+          details: { review: { preview: { deploymentReview: review } } },
+        });
+        expect(fixture.deploymentAction).not.toHaveBeenCalled();
+      }
+    } finally {
+      fixture.port.dispose();
+    }
+  });
 
   it('resumes a UI-confirmed reviewed deployment after a before-wait check passes and keeps its pinned candidate', async () => {
     const fixture = await createReviewedDeployBeforeWaitFixture({

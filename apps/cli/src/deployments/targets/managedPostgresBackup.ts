@@ -744,7 +744,7 @@ export function createManagedPostgresBackupPortForHost(host: Pick<DeploymentTarg
                                 installationId: installation.installationId,
                                 installationXWingSeed: resolvedSeed,
                                 bindings: requireOpenedDeploymentEnvironmentForHost(environment).content.bindings,
-                                grants: repositoryAdmission.grants,
+                                grants: repositoryAdmission.grants, requiredGrantAnchor: repositoryAdmission.requiredGrantAnchor,
                                 assertCurrent: async () => {
                                     nativeSignal.throwIfAborted();
                                     await repositoryAdmission.assertCurrent();

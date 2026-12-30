@@ -21,7 +21,7 @@ export function useSkillsFirstRun(items: readonly SkillListItemV1[]) {
   const execution = useMountedActionExecution(scope);
   const decidedAt = usePersistentUiStateValue(capabilityDismissalState, 'skillsFirstRunDecidedAt') ?? null;
   const selection = React.useMemo(() => buildSkillsFirstRunSelection(items), [items]);
-  const selectFirstVisit = React.useCallback((catalog: PromptLibraryCatalogValueSnapshot<'skill-rules'>) => catalog.status === 'ready' && catalog.value
+  const selectFirstVisit = React.useCallback((catalog: PromptLibraryCatalogValueSnapshot<'skill-rules'>) => catalog.value
     ? resolveSkillsFirstVisit(items, { rules: catalog.value.rules, decidedAt }) : null,
   [items, decidedAt]);
   const firstVisit = usePromptLibraryCatalogSelection('skill-rules', useShallow(selectFirstVisit), scope);

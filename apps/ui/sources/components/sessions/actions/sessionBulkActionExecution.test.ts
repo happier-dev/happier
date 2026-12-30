@@ -220,7 +220,7 @@ describe('executeSessionBulkAction', () => {
             if (entry.sessionId === 's2') {
                 throw new Error('stop exploded');
             }
-            return { success: true };
+            return { success: true, stopped: true };
         });
 
         const result = await executeSessionBulkAction({
@@ -244,23 +244,46 @@ describe('executeSessionBulkAction', () => {
         ]);
     });
 
-    it('counts a stop the Session already accepted as done, and explains a refusal like the single stop does', async () => {
+    it('keeps accepted and unconfirmed Session stops distinct from observed termination and refusal', async () => {
         const result = await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.stop },
-            targets: [
-                target({ key: 'server-a:s1', sessionId: 's1', active: true }),
-                target({ key: 'server-a:s2', sessionId: 's2', active: true }),
-            ],
+            targets: ['settling', 'refused', 'unconfirmed', 'no-exit-proof', 'no-home-proof', 'ended', 'ended-hold-failed'].map(sessionId =>
+                target({ key: sessionId, sessionId, active: true })),
             context: {
-                stopSession: async (entry) => entry.sessionId === 's1'
-                    ? { success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive' }
-                    : { success: false, code: 'session_stop_control_unavailable', message: 'session_stop_control_unavailable', recovery: 'retry_when_runtime_available' },
+                stopSession: async (entry) => {
+                    switch (entry.sessionId) {
+                        case 'settling': return { success: false, code: 'session_stop_requested', recovery: 'wait_for_inactive' };
+                        case 'refused': return { success: false, code: 'session_stop_control_unavailable',
+                            message: 'session_stop_control_unavailable', recovery: 'retry_when_runtime_available' };
+                        case 'unconfirmed': return { success: false, code: 'action_outcome_unknown' };
+                        case 'no-exit-proof': return { success: false, stopped: false, stopOutcome: {
+                            status: 'physical_stop_unconfirmed', reason: 'daemon_stop_requested',
+                        } };
+                        case 'no-home-proof': return { success: false, stopped: false, stopOutcome: {
+                            status: 'stopped_projection_unconfirmed', reason: 'relay_inactive_not_observed',
+                        } };
+                        case 'ended-hold-failed': return { success: false, stopped: true, holdFailure: 'metadata_privacy_upgrade_required' };
+                        default: return { success: true, stopped: true };
+                    }
+                },
             },
         });
 
-        expect(result.succeeded.map((entry) => entry.target.sessionId)).toEqual(['s1']);
-        expect(result.failed.map((entry) => [entry.target.sessionId, entry.reasonCode, entry.reason])).toEqual([
-            ['s2', 'session_stop_control_unavailable', t('sessionInfo.stopSessionControlUnavailable')],
+        expect(result.results.map((entry) => [entry.target.sessionId, entry.status, entry.reasonCode])).toEqual([
+            ['settling', 'pending', 'session_stop_requested'],
+            ['refused', 'failed', 'session_stop_control_unavailable'],
+            ['unconfirmed', 'unconfirmed', 'action_outcome_unknown'],
+            ['no-exit-proof', 'unconfirmed', 'physical_stop_unconfirmed'],
+            ['no-home-proof', 'unconfirmed', 'stopped_projection_unconfirmed'],
+            ['ended', 'succeeded', undefined],
+            ['ended-hold-failed', 'succeeded', 'metadata_privacy_upgrade_required'],
+        ]);
+        expect(result.succeeded.map((entry) => entry.target.sessionId)).toEqual(['ended', 'ended-hold-failed']);
+        expect(buildSessionBulkActionResultSummary(result)).toMatchObject({
+            kind: 'partial', targetCount: 7, succeededCount: 2, failedCount: 1, pendingCount: 1, unconfirmedCount: 3,
+        });
+        expect(result.failed.map((entry) => [entry.target.sessionId, entry.reason])).toEqual([
+            ['refused', t('sessionInfo.stopSessionControlUnavailable')],
         ]);
     });
 
@@ -272,7 +295,7 @@ describe('executeSessionBulkAction', () => {
         const result = await executeSessionBulkAction({
             action: { id: SESSION_BULK_ACTION_IDS.stop },
             targets: [temporary, ordinary],
-            context: { stopSession: async () => ({ success: true }) },
+            context: { stopSession: async () => ({ success: true, stopped: true }) },
         });
 
         expect(result.succeeded.map(entry => entry.target.sessionId)).toEqual(['temporary']);

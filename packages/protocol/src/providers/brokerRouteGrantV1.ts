@@ -93,7 +93,7 @@ const providerBrokerRouteGrantCommonV1 = {
   aud: z.literal(PROVIDER_BROKER_ROUTE_AUDIENCE_V1),
   issuedAt: z.number().check(z.int(), z.nonnegative()),
   expiresAt: z.number().check(z.int(), z.positive()),
-  teamId: IdentitySchema,
+  teamId: z.nullable(IdentitySchema),
   resourceId: IdentitySchema,
   initiator: z.strictObject({ accountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
   target: z.strictObject({ custodianAccountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
@@ -557,7 +557,7 @@ export const ProviderBrokerActionOpenRequestV3Schema = lazyZodSchema(() => z.str
 export const ProviderBrokerActionRouteGrantPayloadV3Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(3), grantId: IdentitySchema, aud: z.literal(PROVIDER_BROKER_ACTION_ROUTE_AUDIENCE_V3),
   issuedAt: z.number().check(z.int(), z.nonnegative()), expiresAt: z.number().check(z.int(), z.positive()),
-  teamId: IdentitySchema, resourceId: IdentitySchema, source: TeamCredentialSourceBindingV1Schema,
+  teamId: z.nullable(IdentitySchema), resourceId: IdentitySchema, source: TeamCredentialSourceBindingV1Schema,
   consumer: TeamCredentialActionOperationConsumerV1Schema,
   inputDigest: IdentitySchema,
   declaration: z.strictObject({ version: z.string().check(z.trim(), z.minLength(1)), manifestDigestSha256: PluginUiArtifactDigestV1Schema }),
@@ -565,7 +565,9 @@ export const ProviderBrokerActionRouteGrantPayloadV3Schema = lazyZodSchema(() =>
   target: z.strictObject({ custodianAccountId: IdentitySchema, machineId: IdentitySchema, endpointId: IrohEndpointIdV1Schema }),
 }).check(z.superRefine((payload, context) => {
   if (payload.expiresAt <= payload.issuedAt) context.addIssue({ code: 'custom', path: ['expiresAt'], message: 'Expiry must follow issue time' });
-  if (payload.initiator.accountId === payload.target.custodianAccountId) context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct' });
+  if (payload.teamId === null && payload.initiator.accountId === payload.target.custodianAccountId) {
+    context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Accounts must be distinct for personal shares' });
+  }
   if ((payload.initiator.machineId === payload.target.machineId) !== (payload.initiator.endpointId === payload.target.endpointId)) {
     context.addIssue({ code: 'custom', path: ['target'], message: 'Broker Machine and endpoint identities must agree' });
   }

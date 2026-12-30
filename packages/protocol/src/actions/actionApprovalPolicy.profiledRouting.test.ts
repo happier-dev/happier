@@ -5,6 +5,10 @@ import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveActionApprovalRouting } from './actionApprovalPolicy.js';
+import { approvalArtifactBodyMatchesHeaderV1, buildApprovalRequestArtifactHeaderV1 } from '../approvals/approvalArtifactHeaderV1.js';
+import { settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
+import { projectSettledApprovalExecution } from './executor/approvalResults.js';
+import { describeApprovalRequestFields } from './actionApprovalPresentation.js';
 import { normalizeActionsSettingsV1, setScopedActionApprovalPreference } from './actionSettings.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ACTION_IDS, type ActionId } from './actionIds.js';
@@ -234,21 +238,39 @@ describe('profile and admitted target inputs at the approval router', () => {
 
   it('knows every field an Action input can choose an approval profile with', () => {
     const names = new Set<string>();
-    const collect = (value: unknown): void => {
-      if (Array.isArray(value)) return value.forEach(collect);
+    const retainedFields = new Set(['approvalProfiles', 'machineApprovalProfiles', 'memberApprovalProfileSource']);
+    const collect = (id: ActionId, value: unknown, path = ''): void => {
+      if (Array.isArray(value)) return value.forEach(arm => collect(id, arm, path));
       if (!value || typeof value !== 'object') return;
       for (const [key, entry] of Object.entries(value)) {
-        if (key === 'properties') for (const name of Object.keys(entry as object)) if (/approval_?profile/iu.test(name)) names.add(name);
-        collect(entry);
+        if (key === 'properties') {
+          for (const [name, field] of Object.entries(entry as object)) {
+            const fieldPath = path ? `${path}.${name}` : name;
+            if (/approval_?profile/iu.test(name)) {
+              // Home accepts the retained plain start snapshot only from the verified
+              // present Account. Track these values at their exact retained paths.
+              names.add(id === 'session.spawn_new' && retainedFields.has(name) && fieldPath.startsWith('partA.')
+                ? `${id}:${fieldPath}` : name);
+            }
+            collect(id, field, fieldPath);
+          }
+        } else {
+          collect(id, entry, path);
+        }
       }
     };
-    for (const id of ACTION_IDS) collect(z.toJSONSchema(getActionSpec(id).inputSchema, { unrepresentable: 'any', io: 'input' }));
+    for (const id of ACTION_IDS) collect(id, z.toJSONSchema(getActionSpec(id).inputSchema, { unrepresentable: 'any', io: 'input' }));
     expect([...names].sort()).toEqual([
       ...Object.values(APPROVAL_PROFILE_CHOICE_FIELDS_V1),
       // A trigger edit reports its choice as `changesProfile`, and echoes what it was shown.
       'approvalProfileChoice', 'approvalProfileChosen',
       // An API token's own rules, not a choice for work an input starts.
       'approvalProfile', 'approvalProfileUnavailable', 'approvalProfileUpdating',
+      'session.spawn_new:partA.approvalProfiles',
+      'session.spawn_new:partA.definition.armedWorkflow.actionChoices.machineApprovalProfiles',
+      'session.spawn_new:partA.definition.armedWorkflow.approvalProfiles',
+      'session.spawn_new:partA.launchFacts.actionChoices.machineApprovalProfiles',
+      'session.spawn_new:partA.signIns.managedDefaults.memberApprovalProfileSource',
     ].sort());
   }, 60_000);
 
@@ -342,6 +364,95 @@ describe('profile and admitted target inputs at the approval router', () => {
     saved = null;
     expect(await update(defaults({ approvalProfileId: 'permissive' }, 'absent'))).toBe('held:person:0');
     expect(await update(defaults({ modelByAgentTargetKey: {} }, 'absent'))).toBe('ran:1');
+  });
+
+  it.each([
+    ['projects.sources.update', { permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'yolo' } }, 'yolo'],
+    ['projects.organization.update', { permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'yolo' } }, 'yolo'],
+    ['projects.sources.update', { startAsPresetId: 'auto-edit' }, 'auto-edit'],
+    ['projects.organization.update', { startAsPresetId: 'auto-edit' }, 'auto-edit'],
+    ['projects.sources.update', null, null],
+    ['projects.organization.update', null, null],
+  ] as const)('shows changed Project defaults for %s before and after settlement (%j)', async (actionId, change, reviewedValue) => {
+    const source = { id: 'source', name: 'Repository', revision: 1, owner: { kind: 'account' as const, accountId: 'owner' },
+      createdByAccountId: 'owner', audience: [], attachments: [] };
+    const row = { revision: 1, defaults: { startAsPresetId: 'read-first',
+      permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'read-only' as const } } };
+    const privateText = 'personal-crew-sentinel';
+    const defaults = change === null ? null : { ...row.defaults, ...change,
+      preferredLocalCheckout: 'own_worktree' as const, subagentsCrewId: privateText };
+    const requests: ApprovalRequestV2[] = [];
+    const writes: unknown[] = [];
+    const currentSource = { ok: true as const, canManage: true, canManageSessionDefaults: true, source, sessionDefaults: row };
+    const executor = createActionExecutor({
+      readActionsSettings: () => normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } }),
+      approvalsCreate: async ({ request }) => { requests.push(ApprovalRequestV2Schema.parse(request)); return { artifactId: 'request' }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      projectSourcesRead: async () => currentSource,
+      projectSourcesUpdate: async input => { writes.push(input); return currentSource; },
+      projectsSessionDefaultsGet: async () => ({ context: { memberDefaults: null, teamDefaults: null, groupDefaults: [] } as never,
+        personalDefaultsRow: row, sourceDefaultsRow: null, source: null, canManageSource: false, repairRequired: false }),
+      projectsOrganizationUpdate: async input => { writes.push(input); return { ok: true, sessionDefaults: row }; },
+    });
+    const sessionDefaults = { expectedRevision: 1, defaults };
+    const input = actionId === 'projects.sources.update'
+      ? { serverId: 'home', sourceId: source.id, expectedRevision: 1, patch: { sessionDefaults, name: privateText } }
+      : { projectRef: { serverId: 'home', projectKey: 'project' }, expectedRevision: 1, sessionDefaults };
+    const result = await executor.execute(actionId, input, { ...context, serverId: 'home', serverIdentityId: 'home',
+      runtimeAccountId: 'owner', expectedAccountId: 'owner' });
+
+    expect(writes, result.ok ? undefined : result.errorCode).toHaveLength(0);
+    expect(requests).toHaveLength(1);
+    const request = requests[0]!;
+    expect(request.deciderRequirement).toBe('person');
+    const visibleFacts = (review: ReturnType<typeof describeApprovalRequestFields>) => review.rows.flatMap(row =>
+      row.kind === 'value' && !row.technical ? [row, ...(row.entries ?? []).filter(entry => !entry.technical)] : []);
+    const expectedFact = change === null
+      ? expect.objectContaining({ value: 'null', valueFormat: 'clear' })
+      : expect.objectContaining('startAsPresetId' in change
+        ? { reference: { kind: 'launchProfile', id: reviewedValue } } : { value: reviewedValue });
+    const waiting = describeApprovalRequestFields(request);
+    expect(waiting.unrepresentable).toBeNull();
+    expect(visibleFacts(waiting)).toContainEqual(expectedFact);
+    const checkoutFact = expect.objectContaining({ value: 'own_worktree' });
+    if (change !== null) expect(visibleFacts(waiting)).toContainEqual(checkoutFact);
+    if (change !== null) expect(JSON.stringify(request.actionArgs)).toContain(privateText);
+    if (actionId === 'projects.sources.update') {
+      expect(visibleFacts(waiting)).toContainEqual(expect.objectContaining({ value: privateText }));
+    }
+
+    const decidedAtMs = request.updatedAtMs;
+    const approved: ApprovalRequestV2 = { ...request, status: 'approved', decision: { kind: 'approve', decidedAtMs } };
+    const receipt = { request: approved, actionId, executedAtMs: decidedAtMs, dispatchEffectAttempted: true };
+    const savedDefaults = { revision: 2, defaults };
+    const savedResult = actionId === 'projects.sources.update'
+      ? { ...currentSource, source: { ...source, name: privateText, revision: 2 }, sessionDefaults: savedDefaults }
+      : { ok: true as const, sessionDefaults: savedDefaults };
+    const success = projectSettledApprovalExecution({ ...receipt, exec: { ok: true, result: savedResult } });
+    expect(success.exec).toEqual({ ok: true, result: savedResult });
+    const executed = success.request;
+    const rejected: ApprovalRequestV2 = { ...settleApprovalRequestReplayInputs(request), status: 'rejected',
+      decision: { kind: 'reject', decidedAtMs } };
+    const canceled: ApprovalRequestV2 = { ...settleApprovalRequestReplayInputs(request), status: 'canceled' };
+    const failed = projectSettledApprovalExecution({ ...receipt, exec: {
+      ok: false, errorCode: 'permission_denied', error: 'permission_denied',
+    } }).request;
+    expect([executed.status, rejected.status, canceled.status, failed.status]).toEqual(['executed', 'rejected', 'canceled', 'failed']);
+    for (const settled of [executed, rejected, canceled, failed]) {
+      const header = buildApprovalRequestArtifactHeaderV1(settled);
+      const body = JSON.stringify(settled);
+      const read = approvalArtifactBodyMatchesHeaderV1(header, body);
+      expect(read?.family).toBe('built_in');
+      if (read?.family !== 'built_in') throw new Error('Expected the settled built-in approval body');
+      const { actionArgs, preview, decision } = read.request;
+      expect.soft(JSON.stringify({ actionArgs, preview, narrowedInput: decision?.narrowedInput }), settled.status)
+        .not.toContain(privateText);
+      if (settled.status === 'executed') {
+        expect.soft(read.request.execution?.result).toEqual(savedResult);
+      }
+      expect.soft(visibleFacts(describeApprovalRequestFields(read.request)), settled.status).toContainEqual(expectedFact);
+      if (change !== null) expect.soft(visibleFacts(describeApprovalRequestFields(read.request)), settled.status).toContainEqual(checkoutFact);
+    }
   });
 
   it('allows an admitted no-approval target to waive the default but preserves the person\'s scoped Ask', () => {
@@ -741,6 +852,12 @@ describe('profile and admitted target inputs at the approval router', () => {
     };
     it.each<AnswerCase>([
       { name: 'the stock structured answer without a profile', approvals: 0 },
+      { name: 'another question of the same Session', input: { ...answer, requestId: 'req-2' }, approvals: 1 },
+      { name: 'the same question without its turn, in the Session of the context',
+        input: { requestId: answer.requestId, answers: answer.answers }, context: { defaultSessionId: 'sess-1' }, approvals: 0 },
+      { name: 'the same question under another turn', input: { ...answer, turnId: 'turn-2' }, approvals: 1 },
+      { name: 'another question from a Run by hand', input: { ...answer, requestId: 'req-2' },
+        context: { actionCaller: { ...triggerCaller, automation: { ...triggerCaller.automation, cause: { kind: 'manual' } }, invokedByOwner: true } }, approvals: 0 },
       { name: 'a rejection', input: { ...approve, decision: 'reject' }, approvals: 0 },
       { name: 'a request to revise', input: { ...approve, decision: 'request_changes', reason: 'Revise the suggestion' }, approvals: 0 },
       { name: 'approval even with structured choices', input: { ...answer, decision: 'approve' }, approvals: 1 },

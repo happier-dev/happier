@@ -287,8 +287,9 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
         });
     });
 
-    it('prints JSON when daemon start is blocked by an installed background service', async () => {
+    it('blocks daemon start --json only in the data directory that owns the installed pin', async () => {
         await withTempDir('happier-daemon-start-json-service-installed-', async (homeDir) => {
+            const otherHomeDir = join(homeDir, 'other-home');
             envScope.patch({
                 HAPPIER_HOME_DIR: homeDir,
                 HAPPIER_ACTIVE_SERVER_ID: 'cloud',
@@ -309,7 +310,7 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
             reloadConfiguration();
 
             const runtime = resolveDaemonServiceCliRuntimeFromEnv({ processEnv: process.env });
-            const paths = resolveDaemonServicePaths(runtime);
+            const paths = resolveDaemonServicePaths({ ...runtime, targetMode: 'pinned', instanceId: 'office' });
             mkdirSync(dirname(paths.installedPath), { recursive: true });
             writeFileSync(
                 paths.installedPath,
@@ -318,7 +319,8 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
                     execStart: ['/Users/tester/.happier/cli/current/happier', 'daemon', 'start-sync'],
                     env: {
                         HAPPIER_DAEMON_STARTUP_SOURCE: 'background-service',
-                        HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following',
+                        HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'pinned',
+                        HAPPIER_ACTIVE_SERVER_ID: 'cloud',
                         HAPPIER_HOME_DIR: homeDir,
                         HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
                     },
@@ -327,32 +329,30 @@ describe('handleDaemonCliCommand ownership conflicts', () => {
                 'utf-8',
             );
 
-            const output = captureStdoutJsonOutput<{
-                ok: boolean;
-                error: string;
-                message: string;
-            }>();
-            const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+            vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
                 throw new Error(`exit:${code ?? ''}`);
             }) as never);
-            try {
-                await expect(
-                    handleDaemonCliCommand({
+            const startDaemon = async (exitCode: number) => {
+                const output = captureStdoutJsonOutput<unknown>();
+                try {
+                    await expect(handleDaemonCliCommand({
                         args: ['daemon', 'start', '--json'],
                         rawArgv: ['node', 'happier', 'daemon', 'start', '--json'],
                         terminalRuntime: null,
-                    }),
-                ).rejects.toThrow(/exit:1/);
-            } finally {
-                exitSpy.mockRestore();
-            }
-
-            expect(output.json()).toEqual(expect.objectContaining({
+                    })).rejects.toThrow(`exit:${exitCode}`);
+                    return output.json();
+                } finally {
+                    output.restore();
+                }
+            };
+            expect(await startDaemon(1)).toMatchObject({
                 ok: false,
                 error: 'installed_background_service_conflict',
-                message: expect.stringContaining('background service'),
-            }));
-            output.restore();
+            });
+
+            envScope.patch({ HAPPIER_HOME_DIR: otherHomeDir, HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR: otherHomeDir });
+            reloadConfiguration();
+            expect(await startDaemon(0)).toMatchObject({ ok: true, status: 'started', relayId: 'cloud' });
         });
     });
 });

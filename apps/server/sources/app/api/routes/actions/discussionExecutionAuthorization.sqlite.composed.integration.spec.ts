@@ -354,7 +354,7 @@ describe('signed Account Discussion HTTP admission', () => {
             expect.soft(refused).toMatchObject({ isError: true, value: { errorCode: 'target_not_local' } });
             expect.soft(refused.value).not.toHaveProperty('messages');
 
-            const discovered = await rpc('tools/list');
+            const discovered = await rpc('tools/list', { query: namedTool });
             expect(discovered.statusCode).toBe(200);
             const catalog = z.object({ result: z.object({ tools: z.array(z.object({
                 name: z.string(), inputSchema: z.unknown(),
@@ -444,6 +444,31 @@ describe('signed Account Discussion HTTP admission', () => {
             await f.app.close();
             await scoped.app.close();
         }
+    });
+
+    it('reads and saves Discussion settings through the signed CLI transport', async () => {
+        const f = await fixture(undefined, [], false);
+        try {
+            const created = await createDiscussion({ actorAccountId: f.account.id,
+                authentication: createPresentUserSessionAccessAuthentication(), request: buildDiscussionMutationRequestBodyV1({
+                    kind: 'create', creationLocalId: randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Settings' } },
+                    firstMessage: { localId: randomUUID(), content: { t: 'plain', v: content }, authoredContent: content, mentionedAccountIds: [] },
+                }) });
+            if (!created.ok) throw new Error(created.error);
+            const discussionId = created.value.discussion.id;
+            const serverId = await getOrCreateServerIdentityId();
+            const deps = createDiscussionActionDeps({ credentials: { token: f.presentUserToken, encryption: null }, serverId,
+                serverHttpBaseUrl: await f.app.listen({ port: 0, host: '127.0.0.1' }), serverIdentityId: serverId,
+                externalActionMachineInstallationId: f.machine.installationId!, externalActionMachineRequestPrivateKey: f.keyPair.secretKey });
+            const settings = { coordination: { autonomousCheckIn: { afterTurns: 9 } } };
+            for (const [actionId, input] of [['discussion.settings.set', { discussionId, settings }],
+                ['discussion.settings.get', { discussionId }]] as const) {
+                const authorization = await f.mint(actionId, input, true);
+                expect(await deps.discussionAction!({ actionId, input, context: { serverId, surface: 'cli', authority: 'present_user',
+                    externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target } }))
+                    .toMatchObject({ discussionId, settings });
+            }
+        } finally { await f.app.close(); }
     });
 
     it('executes candidate reads through the signed CLI transport and existing directory owners', async () => {
@@ -812,18 +837,19 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
-    it('creates only the reserved model Session using the original root and selected receiver body proof', async () => {
-        const f = await fixture();
-        const { body, proof, machineAdmission, sourceExecution, ref, send } = await createSignedDiscussionModelBirthFixture(f);
+    it.each(['Person', 'Session', 'Encrypted Session'] as const)('creates only the reserved model Session using the original root and receiver proof (%s)', async caller => {
+        const f = await fixture(undefined, [], false, undefined, { sessionDetail: true });
         try {
+            const { body, proof, machineAdmission, sourceExecution, ref, send, sourceSession } =
+                await createSignedDiscussionModelBirthFixture(f, caller !== 'Person', caller === 'Encrypted Session');
             expect((await send(body)).statusCode).toBe(401);
             for (const tampered of [
                 { ...body, tag: 'unreviewed-session', creationAuthorizationProof: proof },
-                { ...body, creationAuthorizationProof: { ...proof, machineAdmission: { ...machineAdmission, machineId: f.machine.id } } },
+                { ...body, creationAuthorizationProof: { ...proof, machineAdmission: { ...machineAdmission, machineId: randomUUID() } } },
                 { ...body, creationAuthorizationProof: { ...proof, sourceExecution: { ...sourceExecution, requestId: randomUUID() } } },
                 { ...body, discussionParticipant: { ...ref, participantSlotId: 'other-slot' }, creationAuthorizationProof: proof },
             ]) expect([400, 401]).toContain((await send(tampered)).statusCode);
-            expect(await db.session.count({ where: { accountId: f.account.id } })).toBe(0);
+            expect(await db.session.count({ where: { accountId: f.account.id } })).toBe(sourceSession ? 1 : 0);
             const response = await send({ ...body, creationAuthorizationProof: proof });
             expect(response.statusCode, response.body).toBe(200);
             expect(response.json()).toMatchObject({ created: true });
@@ -832,6 +858,10 @@ describe('signed Account Discussion HTTP admission', () => {
             expect(await db.session.findUniqueOrThrow({ where: { id: row.sessionId! } })).toMatchObject({
                 accountId: f.account.id, originKind: 'discussion', originDiscussionId: ref.discussionId,
                 originDiscussionParticipantSlotId: ref.participantSlotId });
+            const reopen = await f.app.inject({ method: 'GET', url: `/v2/sessions/${row.sessionId}`,
+                headers: { authorization: `Bearer ${f.presentUserToken}`, 'x-happier-account-stored-content-protocol': '2' } });
+            expect(reopen.statusCode, reopen.body).toBe(200);
+            expect(reopen.json()).toMatchObject({ session: { id: row.sessionId, origin: { kind: 'discussion', discussionParticipant: ref } } });
             await db.discussionParticipant.update({ where: { discussionId_participantSlotId: ref }, data: { removedAt: new Date() } });
             expect((await send({ ...body, creationAuthorizationProof: proof })).statusCode).toBe(401);
         } finally { await f.app.close(); }

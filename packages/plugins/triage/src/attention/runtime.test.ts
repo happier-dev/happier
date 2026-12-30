@@ -219,7 +219,8 @@ describe('attention parallel fan-out', () => {
     const gates = new Map<string, ReturnType<typeof createDeferred>>();
     const startedTitles: string[] = [];
     const settledTitles: string[] = [];
-    const distinctStarted = createDeferred();
+    const queue = createDeferred();
+    const queueStarted = createDeferred();
     const kit = await createPluginTestkit({ manifest: TRIAGE_PLUGIN.manifest, module: TRIAGE_PLUGIN });
     const refA = { ...fixture.getInput.localRef, entryId: 'entry-a' };
     const refB = { ...fixture.getInput.localRef, entryId: 'entry-b' };
@@ -235,35 +236,41 @@ describe('attention parallel fan-out', () => {
           observeForSelf: () => ({
             readCurrent: async () => ({
               contributions: [{
-                descriptor: fixture.descriptor,
+                descriptor: { ...fixture.descriptor, kinds: fixture.descriptor.kinds.map(kind => ({ ...kind, task: true })) },
                 contributor: {
                   pluginId: fixture.configuredInstance.instance.source.pluginId,
                   contributionId: fixture.configuredInstance.instance.source.localId,
                 },
-                operations: { readAttention: { role: 'readAttention' } },
+                operations: { readAttention: { role: 'readAttention' }, scan: { role: 'scan' } },
               }],
             }),
             dispose() {},
           }),
         },
         actions: {
-          executeAdmittedTargetedOperation: async () => ({
-            kind: 'page',
-            items: [
-              { localRef: refA, reason: 'reviewRequested', type: 'decision', title: 'A-open', resolved: false },
-              { localRef: refB, reason: 'reviewRequested', type: 'decision', title: 'B-open', resolved: false },
-              { localRef: refC, reason: 'reviewRequested', type: 'decision', title: 'C-open', resolved: false },
-              { localRef: refA, reason: 'reviewRequested', type: 'decision', title: 'A-resolved', resolved: true },
-            ],
-            nextPage: false,
-          }),
+          executeAdmittedTargetedOperation: async (operation: { role: string }) => {
+            if (operation.role === 'scan') {
+              queueStarted.resolve();
+              await queue.promise;
+              return { kind: 'complete', observations: [], evidence: { kind: 'walkFinished' } };
+            }
+            return {
+              kind: 'page',
+              items: [
+                { localRef: refA, reason: 'reviewRequested', type: 'decision', title: 'A-open', resolved: false },
+                { localRef: refB, reason: 'reviewRequested', type: 'decision', title: 'B-open', resolved: false },
+                { localRef: refC, reason: 'reviewRequested', type: 'decision', title: 'C-resolved', resolved: true },
+                { localRef: refA, reason: 'reviewRequested', type: 'decision', title: 'A-resolved', resolved: true },
+              ],
+              nextPage: false,
+            };
+          },
         },
         notifications: {
           send: async (notice: Notice) => {
             startedTitles.push(notice.title);
             const gate = createDeferred();
             gates.set(notice.title, gate);
-            if (notice.title === 'C-open') distinctStarted.resolve();
             await gate.promise;
             settledTitles.push(notice.title);
             return { deliveries: [], replayed: false };
@@ -276,22 +283,27 @@ describe('attention parallel fan-out', () => {
     if (!runner) throw new Error('Missing real attention registration');
     const running = runner(context);
     try {
-      await distinctStarted.promise;
+      await queueStarted.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(startedTitles).toEqual(['C-resolved']);
+      queue.resolve();
+      await new Promise<void>(resolve => setImmediate(resolve));
       // Distinct entries A, B, C must all start concurrently before any settles,
       // while the second transition for A waits for A-open to settle.
-      expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open']);
-      gates.get('C-open')!.resolve();
+      expect(startedTitles).toEqual(['C-resolved', 'A-open', 'B-open']);
+      gates.get('C-resolved')!.resolve();
       gates.get('B-open')!.resolve();
       for (let i = 0; i < 10; i++) await Promise.resolve();
-      expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open']);
+      expect(startedTitles).toEqual(['C-resolved', 'A-open', 'B-open']);
       gates.get('A-open')!.resolve();
       for (let i = 0; i < 10; i++) await Promise.resolve();
-      expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open', 'A-resolved']);
+      expect(startedTitles).toEqual(['C-resolved', 'A-open', 'B-open', 'A-resolved']);
       gates.get('A-resolved')!.resolve();
       for (let i = 0; i < 10; i++) await Promise.resolve();
-      expect(settledTitles).toEqual(['C-open', 'B-open', 'A-open', 'A-resolved']);
+      expect(settledTitles).toEqual(['C-resolved', 'B-open', 'A-open', 'A-resolved']);
     } finally {
       controller.abort();
+      queue.resolve();
       for (const gate of gates.values()) gate.resolve();
       await running;
       await kit.dispose();

@@ -69,6 +69,7 @@ async function createDirectReceipt(seed: Seed, sourceArtifactId: string) {
         id: runId, accountId: seed.requester.id, linkedAccountId: seed.requester.id,
         originKind: 'direct', causeKind: null, state: 'succeeded', workflowCustodyState: 'settled',
         sourceArtifactId, visibleTeamId: seed.team.id, workflowAcceptedSnapshotEnvelope: acceptedEnvelope,
+        repositoryWorkflowLookupKey: 'a'.repeat(64),
         scheduledAt: at, dueAt: at, finishedAt: at,
         assignments: { create: { machineId: seed.machine.id, priority: 0 } },
     }, select: { id: true } });
@@ -131,9 +132,10 @@ export function describeErasedRequesterReceipts(read: () => Awaited<ReturnType<t
 
     it('deletes the erased person’s own and unfinished Runs and lists only the kept receipts', async () => {
         const { seed, directTeam, directPersonal, scheduledTeam, scheduledPersonal, unfinishedTeam } = read();
-        const rows = await db.automationRun.findMany({ where: { accountId: seed.requester.id }, select: { id: true, automationId: true } });
+        const rows = await db.automationRun.findMany({ where: { accountId: seed.requester.id }, select: { id: true, automationId: true, repositoryWorkflowLookupKey: true } });
         expect(rows.map(row => row.id).sort()).toEqual([directTeam.runId, scheduledTeam.runId].sort());
-        expect(rows.every(row => row.automationId === null)).toBe(true);
+        expect(rows.map(({ automationId, repositoryWorkflowLookupKey }) => ({ automationId, repositoryWorkflowLookupKey })))
+            .toEqual(rows.map(() => ({ automationId: null, repositoryWorkflowLookupKey: null })));
         expect(await db.automation.count({ where: { accountId: seed.requester.id } })).toBe(0);
         for (const { runId } of [directPersonal, scheduledPersonal, unfinishedTeam]) {
             await expect(getWorkflowRun({ accountId: seed.survivor.id, runId })).rejects.toMatchObject({ code: 'run_not_found' });
@@ -163,7 +165,7 @@ export function describeErasedRequesterReceipts(read: () => Awaited<ReturnType<t
     it('expires a kept receipt only under the Home’s own retention limit', async () => {
         const { seed } = read();
         const sweep = (automationRuns: RetentionPolicy['domains']['automationRuns']) => {
-            const policy = readRetentionPolicyFromEnv({});
+            const policy = readRetentionPolicyFromEnv({ NODE_ENV: "test" });
             return createAutomationRunRetentionRule().run({ now: new Date('2027-06-01T00:00:00.000Z'), dryRun: false, batchSize: 100,
                 maxDeletesPerRulePerRun: 100, policy: { ...policy, enabled: true, domains: { ...policy.domains, automationRuns } } });
         };

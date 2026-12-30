@@ -171,15 +171,15 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
         const cacheEntry = readDynamicConfigOptionsProbeCache(cacheKey);
         setFailure({ reason: cacheEntry?.reason, errorCode: cacheEntry?.errorCode, retryable: cacheEntry?.retryable,
             requestDisposition: cacheEntry?.requestDisposition, failureCause: cacheEntry?.failureCause });
-        const cached = cacheEntry?.kind === 'success' ? cacheEntry.value : null;
+        const cached = cacheEntry?.value ?? null;
         const scopeStable = lastScopeKeyRef.current !== null && lastScopeKeyRef.current === probeScopeKey;
         lastScopeKeyRef.current = probeScopeKey;
         lastCacheKeyRef.current = cacheKey;
         if (cached) {
             setConfigOptions(cached);
-            setModelConfigOptionId(cacheEntry?.kind === 'success' ? cacheEntry.modelConfigOptionId : undefined);
+            setModelConfigOptionId(cacheEntry?.modelConfigOptionId);
             configOptionsRef.current = cached;
-            setUnavailable(cacheEntry?.kind === 'success' && cacheEntry.unavailable === true);
+            setUnavailable(cacheEntry?.unavailable === true);
             const cachedUpdatedAt = cacheEntry?.updatedAt ?? null;
             setRefreshedAt(cachedUpdatedAt);
             refreshedAtRef.current = cachedUpdatedAt;
@@ -327,16 +327,16 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
             }
 
             if (cached) {
-                const cachedUnavailable = cacheEntry?.kind === 'success' && cacheEntry.unavailable === true;
+                const cachedUnavailable = cacheEntry?.unavailable === true;
                 if (cachedUnavailable) {
                     writeDynamicConfigOptionsProbeCacheUnavailable(cacheKey, commitNowMs, probeFailure);
                 } else if (probeFailure) {
                     writeDynamicConfigOptionsProbeCacheError(cacheKey, commitNowMs, probeFailure);
                 } else {
-                    writeDynamicConfigOptionsProbeCacheSuccess(cacheKey, cached, commitNowMs, cacheEntry?.kind === 'success' ? cacheEntry.modelConfigOptionId : undefined);
+                    writeDynamicConfigOptionsProbeCacheSuccess(cacheKey, cached, commitNowMs, cacheEntry?.modelConfigOptionId);
                 }
                 setConfigOptions(cached);
-                setModelConfigOptionId(cacheEntry?.kind === 'success' ? cacheEntry.modelConfigOptionId : undefined);
+                setModelConfigOptionId(cacheEntry?.modelConfigOptionId);
                 setUnavailable(cachedUnavailable);
                 setRefreshedAt(commitNowMs);
                 setProbePhase('idle');
@@ -376,9 +376,8 @@ export function useNewSessionPreflightConfigOptionsState(params: Readonly<{
     // Match the model observation owner: a render for a different request must
     // not lend the previous draft's catalog authority before effects adopt it.
     const hasCurrentIdentity = lastCacheKeyRef.current === cacheKey;
-    const retainedEntry = !hasCurrentIdentity && cacheKey && params.enabled !== false
+    const retainedCatalog = !hasCurrentIdentity && cacheKey && params.enabled !== false
         ? readDynamicConfigOptionsProbeCache(cacheKey) : null;
-    const retainedCatalog = retainedEntry?.kind === 'success' ? retainedEntry : null;
 
     const probe = React.useMemo(() => ({
         phase: probePhase,

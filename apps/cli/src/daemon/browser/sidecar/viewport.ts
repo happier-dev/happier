@@ -48,7 +48,7 @@ export function createBrowserViewportOwner(context: BrowserSidecarContextCapture
             const key = browserViewKey(view);
             viewers.set(key, { width: viewport.width, height: viewport.height, deviceScaleFactor: viewport.deviceScaleFactor });
             const emulation = emulations.get(key);
-            if (emulation?.kind === 'preset') return;
+            if (emulation && emulation.kind !== 'fitViewer') return;
             const previous = applied.get(key);
             if (previous?.width === viewport.width && previous.height === viewport.height
                 && previous.deviceScaleFactor === viewport.deviceScaleFactor) return;
@@ -88,7 +88,9 @@ export function createBrowserViewportOwner(context: BrowserSidecarContextCapture
             }
             await context.transport.dispatchPageCommand({ ...handle, ...scope,
                 method: 'Emulation.setTouchEmulationEnabled', params: preset?.touch ? { enabled: true, maxTouchPoints: 5 } : { enabled: false } });
-            const viewport = preset ?? viewers.get(key);
+            const viewport = emulation.kind === 'custom'
+                ? { width: emulation.width, height: emulation.height, deviceScaleFactor: 1 }
+                : preset ?? viewers.get(key);
             if (viewport) await apply(view, viewport, emulation, scope);
             else {
                 await context.transport.dispatchPageCommand({ ...handle, ...scope, method: 'Emulation.clearDeviceMetricsOverride' });

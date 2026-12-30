@@ -18,25 +18,43 @@ import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } f
 type Person = Readonly<{ credentials: StoredCredentials }>;
 
 /** Only a terminal the person signed in to speaks for them there; a Session doesn't follow a paired one. */
-const speaksForPerson = ({ credentials }: Person) => !!credentials.encryption
-  && readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: false })?.provenance.authority === 'present_user';
+const speaksForPerson = ({ credentials }: Person) =>
+  readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: false })?.provenance.authority === 'present_user';
 
-/** The person's own record of their running encrypted Session; nobody else can open it. */
-function readOwnRunning({ credentials }: Person, rawSession: ResolvedSessionTransportTarget['rawSession']) {
-  if (!rawSession.active || rawSession.encryptionMode === 'plain') return null;
-  const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: 'e2ee' });
+/** The person's own record of their running Session. */
+function readOwnRunning({ credentials }: Person, rawSession: ResolvedSessionTransportTarget['rawSession'], quotaOnly = false) {
+  if (!rawSession.active) return null;
+  const plain = rawSession.encryptionMode === 'plain';
+  if (plain ? !quotaOnly || rawSession.effectiveAccess?.level !== 'owner' : !credentials.encryption) return null;
+  const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession, accountEncryptionMode: plain ? 'plain' : 'e2ee' });
   return metadata && typeof metadata.machineId === 'string' ? { metadata, machineId: metadata.machineId } : null;
 }
 
-async function tell({ credentials }: Person, target: ResolvedSessionTransportTarget,
-  { metadata, machineId }: NonNullable<ReturnType<typeof readOwnRunning>>): Promise<void> {
-  if (target.mode !== 'e2ee' || !await isAnotherPersonsMachine({ credentials, machineId })) return;
+async function readSavedChoices({ credentials }: Person) {
   const { raw, version } = await readAccountSettingsV2Raw({ credentials });
-  const mode = resolvePermissionIntentFromSessionMetadata(metadata);
-  await callSessionRpc({ token: credentials.token, sessionId: target.sessionId, mode: target.mode, ctx: target.ctx,
+  const settings = accountSettingsParse(raw);
+  return { actionChoices: projectRequesterActionChoicesV1(settings.actionsSettingsV1, version),
+    automaticUsageLimitWait: settings.usageLimitRecoverySettingsV1.mode === 'auto_wait' };
+}
+
+async function tell(person: Person, session: string | ResolvedSessionTransportTarget,
+  readChoices: () => ReturnType<typeof readSavedChoices>, choice?: 'quotaWait' | 'permissionMode'): Promise<void> {
+  const { credentials } = person;
+  const target = typeof session !== 'string' ? session
+    : await resolveSessionTransportContext({ reason: 'session-action', idOrPrefix: session, ...person });
+  const running = target.ok ? readOwnRunning(person, target.rawSession, choice !== 'permissionMode') : null;
+  if (!target.ok || !running || !await isAnotherPersonsMachine({ credentials, machineId: running.machineId,
+    ...(target.mode === 'plain' ? { sessionStart: 'scoped' } : {}) })) return;
+  const quotaOnly = choice === 'quotaWait' || target.mode === 'plain';
+  const { metadata } = running;
+  const mode = quotaOnly ? undefined : resolvePermissionIntentFromSessionMetadata(metadata);
+  if (!mode && choice === 'permissionMode') return;
+  const choices = choice === 'permissionMode' ? undefined : await readChoices();
+  const encryption = target.mode === 'plain' ? { mode: 'plain' as const } : { mode: target.mode, ctx: target.ctx };
+  await callSessionRpc({ token: credentials.token, sessionId: target.sessionId, ...encryption,
     method: SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1,
     request: { v: 1, sessionId: target.sessionId, ...(mode ? { permissionMode: { mode: mode.intent, updatedAt: mode.updatedAt } } : {}),
-      actionChoices: projectRequesterActionChoicesV1(accountSettingsParse(raw).actionsSettingsV1, version) } satisfies SessionPersonChoicesV1 });
+      ...(quotaOnly ? { automaticUsageLimitWait: choices?.automaticUsageLimitWait } : choices) } satisfies SessionPersonChoicesV1 });
 }
 
 /** The choice itself is saved. A computer that can't be reached now learns it with the person's next message. */
@@ -47,32 +65,32 @@ const notTold = (error: unknown) => logger.debug('[session] A Session on another
  * mode, nor which Actions they switched off or want to be asked about, so their own terminal tells their Session there.
  * Callers don't wait for it: a slow Home or computer never holds up the answer to what the person did.
  */
-export async function tellSessionElsewhere(person: Person, session: string | ResolvedSessionTransportTarget): Promise<void> {
+export async function tellSessionElsewhere(person: Person, session: string | ResolvedSessionTransportTarget,
+  choice?: 'permissionMode'): Promise<void> {
   if (!speaksForPerson(person)) return;
-  try {
-    const target = typeof session !== 'string' ? session
-      : await resolveSessionTransportContext({ reason: 'session-action', idOrPrefix: session, ...person });
-    const running = target.ok ? readOwnRunning(person, target.rawSession) : null;
-    if (target.ok && running) await tell(person, target, running);
-  } catch (error) { notTold(error); }
+  await tell(person, session, () => readSavedChoices(person), choice).catch(notTold);
 }
 
-/** One running Session on each computer brings the Off and Ask choices there. */
-export async function tellActionChoicesElsewhere(person: Person): Promise<void> {
+/** Action choices follow once per computer; a changed quota wait preference follows each scoped guest Session. */
+export async function tellActionChoicesElsewhere(person: Person, choice?: 'quotaWait'): Promise<void> {
   if (!speaksForPerson(person)) return;
   try {
-    const byComputer = new Map<string, string>();
+    const computers = new Set<string>();
+    const sessions = new Set<string>();
     let cursor: string | undefined;
     do {
       const page = await fetchSessionsQueryPage({ token: person.credentials.token,
         query: { v: 1, storage: 'active', includeInactive: false, scope: 'all_accessible', attention: 'any', audiences: { include: [], exclude: [] },
           tagIds: { include: [], exclude: [] }, includeAttention: false, ...(cursor ? { cursor } : {}) } });
       for (const session of page.sessions) {
-        const running = readOwnRunning(person, session);
-        if (running && !byComputer.has(running.machineId)) byComputer.set(running.machineId, session.id);
+        const running = readOwnRunning(person, session, choice === 'quotaWait');
+        if (!running || (choice !== 'quotaWait' && computers.has(running.machineId))) continue;
+        sessions.add(session.id);
+        computers.add(running.machineId);
       }
       cursor = page.hasNext ? page.nextCursor ?? undefined : undefined;
     } while (cursor);
-    await Promise.all([...byComputer.values()].map(async sessionId => tellSessionElsewhere(person, sessionId)));
+    let choices: ReturnType<typeof readSavedChoices> | undefined;
+    await Promise.all([...sessions].map(sessionId => tell(person, sessionId, () => choices ??= readSavedChoices(person), choice).catch(notTold)));
   } catch (error) { notTold(error); }
 }

@@ -143,6 +143,10 @@ function hasChangedStructuralFacet(filters: SessionListViewFilters, defaults: Se
         );
 }
 
+export function hasSessionListHomeSelectionGap(presentation: SessionListQueryPresentation | undefined): boolean {
+    return presentation?.kind === 'partial' && presentation.unavailableHomes.some(home => home.reason === 'not_selected');
+}
+
 function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     presentation: SessionListQueryPresentation;
     visibleSessionCount: number;
@@ -165,6 +169,14 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
     if (input.presentation.kind === 'refreshing') {
         return { mode: 'status', titleKey: 'sessionsList.queryUpdatingTitle', descriptionKey: null, action: null };
     }
+    if (hasSessionListHomeSelectionGap(input.presentation)) {
+        return {
+            mode: hasRows ? 'status' : 'empty',
+            titleKey: 'sessionsList.queryIncompleteTitle',
+            descriptionKey: 'sessionsList.queryHomesNotSelectedDescription',
+            action: null,
+        };
+    }
     const recoverablePartial = input.presentation.kind === 'partial'
         && input.presentation.unavailableHomes.some(home => home.reason === 'offline' || home.reason === 'error');
     if (!hasRows && input.libraryTab && (input.presentation.kind === 'error' || recoverablePartial)) {
@@ -184,8 +196,7 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
             titleKey: recoverable ? 'sessionsList.querySomeHomesUnavailableTitle'
                 : !hasRows && filtered ? 'sessionsList.queryNoMatchesLoadedTitle' : 'sessionsList.queryIncompleteTitle',
             descriptionKey: recoverable ? 'sessionsList.querySomeHomesUnavailableDescription'
-                : unsupported ? 'sessionsList.queryHomesNeedUpdateDescription'
-                    : input.presentation.unavailableHomes.length > 0 ? 'sessionsList.queryHomesNotSelectedDescription' : null,
+                : unsupported ? 'sessionsList.queryHomesNeedUpdateDescription' : null,
             action: recoverable ? 'retry' : !hasRows && filtered ? 'clear_filters' : null,
         };
     }
@@ -250,7 +261,9 @@ function resolveSessionListViewEmptyStateForSessions(input: Readonly<{
             mode: 'empty',
             titleKey: 'sessionsList.queryAttentionEmptyTitle',
             descriptionKey: 'sessionsList.queryScopeEmptyDescription',
-            action: 'clear_filters',
+            action: input.filters.attention === input.defaults.attention && input.filters.scope === input.defaults.scope
+                ? null
+                : 'clear_filters',
         };
     }
     if (!input.includeInactive && input.hasHiddenInactiveSessions) {

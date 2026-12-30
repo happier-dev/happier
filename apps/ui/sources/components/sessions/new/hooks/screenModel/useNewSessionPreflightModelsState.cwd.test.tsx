@@ -8,6 +8,7 @@ import { flushHookEffects, renderHook, renderScreen } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { NEW_SESSION_MODEL_PROBE_TIMEOUT_MS } from '@/components/sessions/new/modules/newSessionCapabilityProbeTimeoutMs';
 import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AgentModelsProbeObservationSchema } from '@happier-dev/protocol/capabilities/agentProbeObservation';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
@@ -60,6 +61,28 @@ describe('useNewSessionPreflightModelsState', () => {
       method: 'probeModels',
       params: expect.objectContaining({ cwd: '/repo' }),
     });
+  });
+
+  it.each([
+    ['agent_startup_transport_failed', 'managed_service.health', 'plugin_managed_server_process_exited',
+      'SQLiteError: table account_state already exists', 'OpenCode stopped before it was ready.'],
+    [undefined, 'capabilities.preflight.models', 'plugin_exec_system_tool_unavailable',
+      'No runnable executable for opencode-cli-v2 was found on this machine.',
+      'No runnable executable for opencode-cli-v2 was found on this machine.'],
+  ])('explains a failed OpenCode model list (%s)', async (code, phase, errorCode, reason, headline) => {
+    const observation = AgentModelsProbeObservationSchema.parse({
+      source: 'unavailable', availableModels: [], supportsFreeform: true, refreshError: true,
+      failureCause: { ...(code ? { code } : {}), phase: 'client_start', failureReason: 'unknown', providerErrorCode: errorCode,
+        providerErrorMessage: reason, actionCause: { phase, errorClass: 'Error', errorCode, httpStatus: null } },
+    });
+    capabilityRpc.mockResolvedValueOnce({ ok: true, result: observation } as never);
+    const hook = await renderHook(() => useNewSessionPreflightModelsState({
+      backendTarget: { kind: 'backend', backendId: 'opencode' },
+      selectedMachineId: 'machine-1', capabilityServerId: preflight.serverId, cwd: '/repo',
+    }));
+    try {
+      await waitForHomeGovernance(() => expect(hook.getCurrent().probe.refreshErrorMessage).toBe(headline));
+    } finally { await hook.unmount(); }
   });
 
   it('probes a caller-named externally installed Agent under its own id', async () => {

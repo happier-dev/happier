@@ -91,6 +91,27 @@ function cataloguedNewSessionAuthoring(
 }
 
 describe('newSessionDraftRepositoryAdapter', () => {
+    it('reopens the template address and choices from the synchronized document alone', async () => {
+        const draftId = '00000000-0000-4000-8000-000000001194';
+        const address = { kind: 'newSession', draftId } as const;
+        const botTemplate = { source: { kind: 'artifact' as const, serverId: scope.serverId, artifactId: 'garden' },
+            version: '1.0.0', instructions: 'Grow mint',
+            setup: { pet: false, software: [], accounts: [], mcpServers: [] } };
+        const selection = {
+            executionTarget: { kind: 'machine' as const, target: { serverId: scope.serverId, machineId: 'machine-b' } },
+            agentTarget: { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+            permissionMode: 'safe-yolo' as const,
+        };
+        writeNewSessionDraftToRepository({ scope, draftId, draft: authoringDraft({ ...selection, botTemplate }) });
+        writeNewSessionDraft({ scope, draftId, patch: { text: 'Start on Tuesday' }, materializationIntent: 'userEdit' });
+        writeSessionDraftLocalSupplement({ scope, address, patch: { newSessionLocalState: null } });
+        await flushSessionDraft({ scope, address });
+        resetSessionDraftRepositoryForTests();
+        expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+            ...selection, input: 'Start on Tuesday', botTemplate,
+        });
+    });
+
     it('reopens the selected workspace after switching from a managed directory', async () => {
         const draftId = '00000000-0000-4000-8000-000000001083';
         const address = { kind: 'newSession', draftId } as const;

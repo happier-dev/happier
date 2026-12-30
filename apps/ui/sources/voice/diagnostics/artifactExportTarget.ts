@@ -7,7 +7,7 @@ const MAX_BUFFERED_WEB_EXPORT_BYTES = 128 * 1024 * 1024;
 
 export type VoiceDiagnosticArtifactExportTarget = Readonly<{
   destination: BulkTransferFileDestination;
-  complete(name: string): Promise<void>;
+  complete(name: string): Promise<'completed' | 'cancelled'>;
   cleanup(): Promise<void>;
 }>;
 
@@ -50,6 +50,7 @@ export async function createVoiceDiagnosticArtifactExportTarget(input: Readonly<
           anchor.click();
           setTimeout(() => anchor.remove(), 0);
           setTimeout(() => URL.revokeObjectURL(url), 1_000);
+          return 'completed';
         },
         cleanup,
       },
@@ -68,8 +69,10 @@ export async function createVoiceDiagnosticArtifactExportTarget(input: Readonly<
       destination: sink,
       complete: async (name) => {
         const result = await shareNativeCacheFile({ fileUri: sink.fileUri, name: name || input.name });
+        if (result.status === 'canceled') return 'cancelled';
         if (result.status !== 'shared') throw new Error('voice_diagnostics_share_unavailable');
         retainCacheFile = result.retainCacheFile;
+        return 'completed';
       },
       cleanup: async () => { if (!retainCacheFile) await sink.cleanup(); },
     },

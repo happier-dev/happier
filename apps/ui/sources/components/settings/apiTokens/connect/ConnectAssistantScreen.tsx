@@ -108,7 +108,7 @@ export const ConnectAssistantScreen = React.memo(function ConnectAssistantScreen
                 />
             ) : (
                 <PinnedBand pinned={pin.pinned} onLayout={pin.onLayout}>
-                    <AddressField labels={labels} address={address} />
+                    <AddressField labels={labels} address={address} noticeFollows={reachNotice !== null} />
                 </PinnedBand>
             )}
 
@@ -134,6 +134,7 @@ export const ConnectAssistantScreen = React.memo(function ConnectAssistantScreen
                         scope={scope}
                         address={address}
                         outOfReach={recipe.hosted && outOfReach}
+                        unavailable={failure !== null}
                         onCreateToken={create}
                     />
                 ))}
@@ -156,7 +157,12 @@ export const ConnectAssistantScreen = React.memo(function ConnectAssistantScreen
     );
 });
 
-const AddressField = React.memo(function AddressField(props: Readonly<{ labels: HomeLabels; address: string | null }>) {
+const AddressField = React.memo(function AddressField(props: Readonly<{
+    labels: HomeLabels;
+    address: string | null;
+    /** Who can't use the address is said right under it, in place of the hint to paste it anywhere. */
+    noticeFollows: boolean;
+}>) {
     const { theme } = useUnistyles();
     const fieldTheme = usePluginUiTheme(theme);
     return (
@@ -166,7 +172,7 @@ const AddressField = React.memo(function AddressField(props: Readonly<{ labels: 
             label={t('connectAssistant.address')}
             hint={props.address === null
                 ? t('connectAssistant.addressReading', props.labels)
-                : t('connectAssistant.addressHint', props.labels)}
+                : props.noticeFollows ? undefined : t('connectAssistant.addressHint', props.labels)}
         >
             <CopyValueField
                 testID="connect-assistant.address.field"
@@ -229,6 +235,8 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: -theme.space.s12,
     },
     bandContent: {
+        // The label and field stand on the page title's own text edge.
+        paddingHorizontal: theme.space.s4,
         paddingBottom: theme.space.s12,
         borderBottomWidth: StyleSheet.hairlineWidth,
     },
@@ -236,7 +244,7 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         columnGap: theme.space.s4,
-        marginTop: theme.space.s16,
+        paddingHorizontal: theme.space.s4,
     },
     footnoteText: {
         ...Typography.variant('meta'),

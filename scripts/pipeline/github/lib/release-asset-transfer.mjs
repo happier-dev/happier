@@ -1,5 +1,10 @@
 // @ts-check
 
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, openSync } from 'node:fs';
+import { text } from 'node:stream/consumers';
+
 /** @typedef {{ retries: number; retryDelayMs: number; maxRetryDelayMs?: number; timeoutMs: number }} ReleaseAssetTransferPolicy */
 
 /** @param {string} name @param {number} defaultValue */
@@ -93,4 +98,44 @@ export async function downloadReleaseAssetWithRetry({ name, policy = resolveRele
 /** @param {unknown} error */
 export function isAlreadyUploadedReleaseAssetError(error) {
   return /already exists/i.test(formatExecError(error));
+}
+
+/**
+ * Run one gh transfer without blocking the others. With a destination, its output replaces that file.
+ * @param {string[]} args
+ * @param {{ env?: Record<string, string>; timeoutMs: number; destination?: string }} options
+ */
+export async function runReleaseAssetTransfer(args, { env, timeoutMs, destination }) {
+  const output = destination === undefined ? 'ignore' : openSync(destination, 'w');
+  try {
+    const child = spawn('gh', args, { env: { ...process.env, ...env }, stdio: ['ignore', output, 'pipe'], timeout: timeoutMs });
+    const [stderr, [code, signal]] = await Promise.all([
+      text(/** @type {import('node:stream').Readable} */ (child.stderr)),
+      once(child, 'close'),
+    ]);
+    if (code !== 0) {
+      // The timeout ends the child with SIGTERM; the retry owner knows a timeout as ETIMEDOUT.
+      const reason = signal === 'SIGTERM' ? 'ETIMEDOUT' : 'failed';
+      throw new Error(`gh ${args.join(' ')} ${reason}\n${stderr}`);
+    }
+  } finally {
+    if (typeof output === 'number') closeSync(output);
+  }
+}
+
+/**
+ * Transfer up to four assets at once. Started transfers settle before a failure
+ * ends the batch, so nothing still writes while the caller cleans up.
+ * @template T
+ * @param {Iterable<T>} assets
+ * @param {(asset: T) => Promise<void>} transfer
+ */
+export async function transferReleaseAssets(assets, transfer) {
+  const pending = [...assets];
+  while (pending.length > 0) {
+    const results = await Promise.allSettled(pending.splice(0, 4).map((asset) => transfer(asset)));
+    for (const result of results) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+  }
 }

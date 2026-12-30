@@ -1,3 +1,4 @@
+import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { PluginUiJsonValueV1Schema, PluginUiUpdateEntityDragDropResultV1Schema, type PluginUiJsonValueV1, type PluginUiEntityDragDropStateV1 } from '@happier-dev/protocol/plugins/ui';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropRuntime';
@@ -7,6 +8,45 @@ import { createHostedEntityDragDropHandlers } from './hostedEntityDragDrop';
 import { createPluginSurfaceHostApi } from '../surfaces/createPluginSurfaceHostApi';
 
 describe('hosted entity coordinates and mount retirement', () => {
+    it('sends a mounted selection to the composer chooser and leaves it available after cancel', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        const source = {
+            descriptor: { id: 'selection', title: 'Selection', platforms: ['web' as const],
+                client: { artifactId: 'ui', exportName: 'activate' }, referenceSchema: { type: 'string' as const } },
+            describe: (reference: PluginUiJsonValueV1) => ({ title: String(reference) }),
+            isCurrent: () => true,
+        };
+        const binding = createPluginEntityDragDropBinding({
+            runtime, pluginId: 'acme.office', mountKey: 'iframe', scope, isCurrent: () => true,
+            readSource: () => source, readTarget: () => null, executeAction: async () => ({ status: 'applied' }),
+        });
+        const titles: string[] = [];
+        const hosted = createHostedEntityDragDropHandlers({
+            binding, isCurrent: () => true, readSessionItem: () => null,
+            mentionInComposer: async (sourceId: string) => {
+                titles.push(runtime.describeSource(sourceId)!.title);
+                return titles.length === 1 ? null : { status: 'applied' as const };
+            },
+        });
+        const surface = { pluginId: 'acme.office', contributionId: 'viewer', surfaceId: 'iframe', placement: 'sessionPane' as const,
+            platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+        const api = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: hosted.handlers });
+        const send = (payload: PluginUiJsonValueV1) => api.handleRequest({
+            version: 1, requestId: 'mention', surface, method: 'updateEntityDragDrop', payload,
+        });
+        expect(await send({ kind: 'mountSource', mountId: 'selected', sourceId: 'selection', reference: 'Prices, B6' }))
+            .toEqual({ accepted: true });
+        const mention = { kind: 'mentionInComposer', mountId: 'selected' };
+        expect(await send(mention)).toEqual({ accepted: true, outcome: null });
+        expect(await send(mention)).toEqual({ accepted: true, outcome: { status: 'applied' } });
+        expect(titles).toEqual(['Prices, B6', 'Prices, B6']);
+        await send({ kind: 'unmount', mountId: 'selected' });
+        expect(await send(mention)).toEqual({ accepted: false });
+        hosted.dispose();
+        binding.dispose();
+    });
+
     it('projects mounted source admission, pending settlement and retirement through the existing watch', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };
@@ -41,6 +81,13 @@ describe('hosted entity coordinates and mount retirement', () => {
         expect(PluginUiJsonValueV1Schema.safeParse(destinations).success).toBe(true);
         expect(PluginUiUpdateEntityDragDropResultV1Schema.parse(destinations).description).toEqual({ title: 'Issue', subtitle: 'Board' });
         expect(runtime.describeSource(binding.runtimeMountId('source'))?.renderMark).toBe(renderMark);
+        // An App place carries its own mark, which a hosted page can't receive.
+        const composer = runtime.registerTarget({ id: 'composer', scope, acceptedKinds: descriptor.acceptedKinds, getBounds: () => null,
+            listDestinations: () => [{ destination: null, label: 'Mention in composer', place: 'Checkout figures', icon: createElement('mark') }],
+            resolve: target.resolve, execute: async () => ({ status: 'applied' }) });
+        const withComposer = PluginUiUpdateEntityDragDropResultV1Schema.parse(await readDestinations()).destinations;
+        expect(withComposer?.find(place => place.targetId === 'composer')).toMatchObject({ label: 'Mention in composer', group: 'Checkout figures' });
+        composer();
         description = { title: 'Issue', renderMark };
         expect(PluginUiUpdateEntityDragDropResultV1Schema.parse(await readDestinations()).description).toEqual({ title: 'Issue' });
         description = null;

@@ -36,7 +36,10 @@ export const SESSION_HELP_LINES = {
   create: SESSION_CREATE_HELP,
   preflight: 'happier session preflight --machine-id <machine-id> --path <path> --agent <agent-id> [--json]',
   history: 'happier session history <session-id-or-prefix-or-tag> [--server-id <serverId>] [--machine-id <machineId>] ([--tail N|--limit N] [--format compact|raw] [--raw] [--include-meta] [--include-structured-payload] [--json] | --follow [--jsonl])',
-  reviewStart: 'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> --instructions <text> [--json]',
+  reviewStart: [
+    'happier session review start <session-id-or-prefix-or-tag> --engines <id1,id2> --instructions <text> [--json]',
+    'happier session review start <session-id-or-prefix-or-tag> --qa --app <url> --testers <json> --target-size <preset> --instructions <text> [--json]',
+  ].join('\n'),
   planStart: 'happier session plan start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--machine-id <machineId>] [--json]',
   delegateStart: 'happier session delegate start <session-id-or-prefix-or-tag> [<instructions>|--instructions <text>] (--backends <id1,id2>|--agent <agent>|--role <role-id>) [--machine-id <machineId>] [--json]',
   voiceAgentStart: 'happier session voice-agent start <session-id-or-prefix-or-tag> --backends <id1,id2> --instructions <text> [--machine-id <machineId>] [--json]',

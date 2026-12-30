@@ -72,6 +72,16 @@ describe("the Session's name in the Agent's shell", () => {
 });
 
 describe('buildCodexAppServerConfigOverrides', () => {
+    it('disables native helper tools when the host forbids workspace writes', () => {
+        expect(buildCodexAppServerConfigOverrides({}, { workspaceWrites: 'deny' }).processConfig).toMatchObject({
+            'features.multi_agent': false,
+            'features.multi_agent_v2.enabled': true,
+            'features.multi_agent_v2.disable_native_tools': true,
+        });
+        expect(buildCodexAppServerConfigOverrides({}, { workspaceWrites: 'allow' }).processConfig)
+            .not.toHaveProperty(['features.multi_agent']);
+    });
+
     it('uses the shared auto-approval catalog for the Code Mode bridge tools', () => {
         const overrides = listOverrides({ happier: { command: 'happier-mcp' } });
         const toolNames = ['tools_search', 'tools_describe', 'tools_call'];

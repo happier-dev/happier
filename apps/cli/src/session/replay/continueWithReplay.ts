@@ -9,7 +9,7 @@ import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHos
 import { createSpawnedSession } from '@/session/services/createSpawnedSession';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
-import type { BackendTargetRefV2Input } from '@happier-dev/protocol';
+import type { BackendTargetRefV2Input, SessionSpawnSourceContextV1 } from '@happier-dev/protocol';
 import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { isAuthenticationError } from '@/api/client/httpStatusError';
 import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
@@ -124,14 +124,17 @@ export async function continueSessionWithReplay(
     const replayStrategy =
         (replay.strategy ?? 'recent_messages') === 'summary_plus_recent' ? 'summary_plus_recent' : 'recent_messages';
 
+    const sourceContext: SessionSpawnSourceContextV1 = {
+        v: 1,
+        kind: 'session_replay',
+        sourceSessionId: replay.previousSessionId,
+        forkPoint: { type: 'latest' },
+        continuation: true,
+    };
     const recipeResult = await buildReplaySeededSpawnRecipe({
         credentials,
         cwd: directory,
-        source: {
-            sourceSessionId: replay.previousSessionId,
-            forkPoint: { type: 'latest' },
-            continuation: true,
-        },
+        source: sourceContext,
         agentHintAgentId: resolvedBackend.agentHintAgentId,
         strategy: replayStrategy,
         recentMessagesCount: replay.recentMessagesCount ?? 250,
@@ -210,6 +213,7 @@ export async function continueSessionWithReplay(
                 ? { permissionModeUpdatedAt: normalizedPermissionModeUpdatedAt }
                 : {}),
             ...(modelSelection ? { modelSelection } : {}),
+            sourceContext,
             replaySeededCreation: {
                 tag: birth?.sessionCreationTag ?? replaySpawnNonce,
                 flavor: resolvedBackend.replayFlavor,

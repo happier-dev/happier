@@ -140,6 +140,70 @@ jobs:
         TMPDIR: ${{ runner.temp }}
       run: node scripts/pipeline/run.mjs smoke-cli
 
+    - name: Daemon integration against the installed CLI
+      env:
+        HAPPIER_INSTALL_SCOPE: cli
+        HAPPIER_CLI_TEST_SKIP_BUILD: "1"
+        HAPPIER_CLI_DAEMON_SPAWN_STOP_STRESS_INTEGRATION: "1"
+        HAPPIER_E2E_PROVIDER_USE_SERVER_SOURCE_ENTRYPOINT: "1"
+        HAPPIER_E2E_PROVIDER_SKIP_SERVER_SHARED_DEPS_BUILD: "1"
+        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: optional
+        HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: plain
+        HAPPIER_NO_BROWSER_OPEN: "1"
+      run: |
+        set -euo pipefail
+        shopt -s nullglob
+        installs=("$RUNNER_TEMP"/happier-cli-smoke-prefix-*/lib/node_modules/@happier-dev/cli)
+        if [ "${#installs[@]}" -ne 1 ]; then
+          echo "Expected exactly one installed CLI from the pipeline smoke"
+          exit 1
+        fi
+        export HAPPIER_CLI_TEST_INSTALLED_PACKAGE_ROOT="${installs[0]}"
+        export HAPPIER_CLI_SUBPROCESS_ENTRYPOINT="${installs[0]}/package-dist/index.mjs"
+        test -f "$HAPPIER_CLI_SUBPROCESS_ENTRYPOINT"
+
+        export TMPDIR="$(mktemp -d "$RUNNER_TEMP/happier-installed-daemon.XXXXXXXX")"
+        trap 'rm -rf -- "$TMPDIR"' EXIT
+        export HAPPIER_E2E_PROCESS_LEASES_DIR="$TMPDIR/process-leases"
+        export HAPPIER_E2E_SERVER_LIGHT_TEMPLATE_CACHE_DIR="$TMPDIR/sqlite-template"
+
+        node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs --input-type=module <<'NODE'
+        import { spawn } from 'node:child_process';
+        import { randomBytes } from 'node:crypto';
+        import { once } from 'node:events';
+        import { join } from 'node:path';
+        import { prepareNativeCustody } from './apps/cli/scripts/prepareNativeCustody.ts';
+        import { startServerLight } from './packages/tests/src/testkit/process/serverLight.ts';
+
+        await prepareNativeCustody(join(process.cwd(), 'apps/cli'), undefined, { sessionTargets: false });
+        const server = await startServerLight({
+          testDir: join(process.env.TMPDIR, 'server'),
+          dbProvider: 'sqlite',
+          extraEnv: { HANDY_MASTER_SECRET: randomBytes(32).toString('hex') },
+        });
+        try {
+          const env = {
+            ...process.env,
+            HAPPIER_DAEMON_TEST_SERVER_URL: server.baseUrl,
+            HAPPIER_SERVER_URL: server.baseUrl,
+            HAPPIER_WEBAPP_URL: server.baseUrl,
+          };
+          for (const [config, test] of [
+            ['vitest.integration.config.ts', 'src/daemon/daemon.integration.test.ts'],
+            ['vitest.slow.config.ts', 'src/daemon/daemon.spawnStop.stress.slow.test.ts'],
+          ]) {
+            const child = spawn('pnpm', ['--dir', 'apps/cli', 'exec', 'vitest', 'run', '--config', config, test], {
+              env, stdio: 'inherit',
+            });
+            const [code, signal] = await once(child, 'exit');
+            if (code !== 0) process.exitCode = Number.isInteger(code) ? code : 1;
+            if (signal) console.error(`${test} exited on ${signal}`);
+          }
+        } finally {
+          await server.stop();
+        }
+        NODE
+
     - name: Keep the package for Windows
       if: ${{ !cancelled() }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -238,7 +302,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2022, macos-15]
+        # GitHub often has no arm64 Mac free and then cancels the job; these tests don't depend on the chip.
+        os: [windows-2022, macos-15-intel]
     runs-on: ${{ matrix.os }}
 
     steps:

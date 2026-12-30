@@ -1,3 +1,4 @@
+import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedMachineSignInOccurrencesV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { managedMachineActionEndpointPathV1, ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachinePresetAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -90,6 +91,7 @@ export function createEmptyAccountBootstrapHttpResponse(path: string, init?: Req
         if (pathname === '/v1/tasks') return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: [] }));
         if (pathname === '/v1/kv') return Response.json({ items: [] } satisfies KvListResponse);
         if (pathname === '/v1/machines') return Response.json([] satisfies FetchedMachineRow[]);
+        if (pathname === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) return Response.json(ManagedMachineSignInOccurrencesV1Schema.parse({ occurrences: [] }));
         if (pathname === '/v3/automations') return Response.json(AutomationDefinitionListResponseSchema.parse({ automations: [], nextCursor: null }));
         if (pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
         if (pathname === '/v1/feed') return Response.json(FeedResponseSchema.parse({ items: [], hasMore: false }));

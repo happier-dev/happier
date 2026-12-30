@@ -1,15 +1,16 @@
-import type { WorkflowStoreUpdateCheckResultV1, WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
+import { WORKFLOW_STORE_SETUP_ROOT_CONFLICT_V1, type WorkflowStoreSetupV1, type WorkflowStoreUpdateCheckResultV1, type WorkflowStoreVersionInputV1 } from '../../workflows/workflowStoreActionsV1.js';
 import { classifyStoreCopyReadFailureV1, evaluateStoreCopyUpdateV1, hashRegistryCopyContentV1, readStoreArtifactCopyLineageV1, storeCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import type { RegistryCopyLineageV1, StoreCopyUpdateUpstreamV1 } from '../../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1, type RegistryUpstreamCheckV1 } from '../../registries/registryUpstreamV1.js';
 import { buildStoreWorkflowCopyMetadataV1, hashStoreWorkflowMemberV1, materializeRegistryWorkflowV1, readStoreWorkflowPromptCandidatesV1 } from '../../registries/registryWorkflowPublicationV1.js';
+import { readRegistryWorkflowSetupV1 } from '../../registries/registryWorkflowSetupV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../../registries/registryActionIdsV1.js';
 import type { RegistryItemPointerV1 } from '../../registries/registryContentRefV1.js';
 import type { RegistryWorkflowPublicationV1 } from '../../registries/registryWorkflowPublicationV1.js';
 import type { WorkflowArtifactRevisionV1 } from '../../workflows/workflowDefinitionV1.js';
 import { assertRevisionMatches } from './workflowDefinitions.js';
-import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
+import type { WorkflowDefinitionCreateRequestV1, WorkflowDefinitionCreateResultV1, WorkflowDefinitionUpdateRequestV1, WorkflowStoreApplyResultV1Schema, WorkflowDefinitionUpdateResultV1, WorkflowDefinitionGetResultV1 } from '../../workflows/actionsV1.js';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowStepSelectionV1 } from '../../workflows/workflowV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readWorkflowBundleMembers } from './workflowStoreBundle.js';
@@ -36,20 +37,22 @@ export type WorkflowStorePorts = Readonly<{
   updateWorkflowDefinition: (input: Omit<WorkflowDefinitionUpdateRequestV1, 'definition'> & { definition: WorkflowDefinitionV1; signal?: AbortSignal }) => Promise<WorkflowDefinitionUpdateResultV1>;
   deleteWorkflowDefinition: (input: { definitionId: string }) => Promise<void>;
   newId: () => string;
+  allocateLibraryArtifactId?: () => Promise<string>;
 }>;
 type StoreCopyUpdateCheckResult = WorkflowStoreUpdateCheckResultV1;
 
-type StoreCopyWorkflowUpdateResult =
-  | Readonly<{ kind: 'separate'; definitionId: string; version: string }>
-  | Readonly<{ kind: 'needs_choice'; update: StoreCopyUpdateCheckResult }>
-  | Readonly<{ kind: 'replaced'; definitionId: string; version: string; receipt: WorkflowDefinitionUpdateResultV1 }>;
+type StoreCopyWorkflowUpdateResult = z.infer<typeof WorkflowStoreApplyResultV1Schema>;
 
-/** Only this invocation's new members can be removed, and only while no root can reference them. */
-async function withStoreWorkflowCopyCleanup<T>(ports: WorkflowStorePorts, source: RegistryItemPointerV1, copy: (
+type StoreWorkflowCopyWriter<T> = (
   createMember: WorkflowStorePorts['createWorkflowDefinition'],
   writeRoot: <R>(write: () => Promise<R>) => Promise<R>,
   createPrompt: (prompt: StorePromptMember, artifactId: string) => Promise<void>,
-) => Promise<T>): Promise<T> {
+) => Promise<T>;
+
+/** Only this invocation's new members can be removed, and only while no root can reference them. */
+async function withStoreWorkflowCopyCleanup<T>(
+  ports: WorkflowStorePorts, source: RegistryItemPointerV1, copy: StoreWorkflowCopyWriter<T>,
+): Promise<T> {
   const pendingCreates: Promise<unknown>[] = [];
   const created: { subject: { definitionId: string } | { artifactId: string }; remove: () => Promise<void> }[] = [];
   let rootWriteStarted = false;
@@ -282,10 +285,11 @@ export async function readStoreCopyWorkflowVersion(input: WorkflowStoreVersionIn
   const localResult = await local;
   if (!localResult.ok) throw localResult.error;
   const { members: localMembers, prompts: localPrompts } = localResult.bundle;
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key,
-    localMembers.get(member.key)?.definitionId ?? input.ports.newId()]));
+  const idsByMember = new Map(await Promise.all((publication.members ?? []).map(async member => [member.key,
+    localMembers.get(member.key)?.definitionId ?? await newLibraryId(input.ports)] as const)));
   const currentPrompts = new Map((publication.prompts ?? []).map(({ key, title, markdown }) => [key, { title, markdown }]));
-  const idsByPrompt = new Map([...currentPrompts.keys()].map(key => [key, localPrompts.get(key)?.artifactId ?? input.ports.newId()]));
+  const idsByPrompt = new Map(await Promise.all([...currentPrompts.keys()].map(async key =>
+    [key, localPrompts.get(key)?.artifactId ?? await newLibraryId(input.ports)] as const)));
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
   const currentMembers = new Map(bundle.members.map(member => [member.key, member]));
@@ -351,6 +355,7 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   expectedRevision: WorkflowArtifactRevisionV1;
   latestVersion: string;
   mode: 'replace_unedited' | 'replace_confirmed' | 'copy_separate';
+  setup?: WorkflowStoreSetupV1;
   ports: WorkflowStorePorts;
   signal?: AbortSignal;
 }>): Promise<StoreCopyWorkflowUpdateResult> {
@@ -360,103 +365,148 @@ export async function applyStoreCopyWorkflowUpdate(input: Readonly<{
   const lineage = saved.metadata.storeCopy?.lineage;
   if (!lineage) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'The saved Workflow is not a Store copy.' });
   const nextSource = requireStoreWorkflowNextSource(lineage, input.latestVersion);
-  if (input.mode === 'copy_separate') {
-    const definitionId = await adoptStoreWorkflow(nextSource, input.ports, saved.definition);
-    return { kind: 'separate', definitionId, version: input.latestVersion };
-  }
+  const separate = input.mode === 'copy_separate';
+  const { setup, ports, signal } = input;
   const readCopyFacts = async () => ({
     currentContentHash: hashRegistryCopyContentV1(saved.definition),
     memberContentChanged: await workflowBundleMemberContentChanged({ ...input, definition: saved.definition, lineage }),
   });
-  const local = input.mode === 'replace_unedited' || input.latestVersion === lineage.source.version ? await readCopyFacts() : null;
-  if (local) {
-    const status = evaluateStoreCopyUpdateV1({ lineage, ...local, upstream: { kind: 'available', latestVersion: input.latestVersion } });
-    if (status.state !== 'update_available') return { kind: 'needs_choice',
-      update: { ...status, ...(local.memberContentChanged ? { memberContentChanged: true } : {}) } };
+  if (!separate) {
+    const local = input.mode === 'replace_unedited' || input.latestVersion === lineage.source.version ? await readCopyFacts() : null;
+    if (local) {
+      const status = evaluateStoreCopyUpdateV1({ lineage, ...local, upstream: { kind: 'available', latestVersion: input.latestVersion } });
+      if (status.state !== 'update_available') return { kind: 'needs_choice',
+        update: { ...status, ...(local.memberContentChanged ? { memberContentChanged: true } : {}) } };
+    }
+    const { observation, upstream } = await readWorkflowStoreUpdateOffer(input.ports, lineage.source);
+    if (!isRegistryVersionUpdateV1(observation, input.latestVersion)) return { kind: 'needs_choice',
+      update: evaluateStoreCopyUpdateV1({ lineage, ...(local ?? await readCopyFacts()), upstream }) };
   }
-  const { observation, upstream } = await readWorkflowStoreUpdateOffer(input.ports, lineage.source);
-  if (!isRegistryVersionUpdateV1(observation, input.latestVersion)) return { kind: 'needs_choice',
-    update: evaluateStoreCopyUpdateV1({ lineage, ...(local ?? await readCopyFacts()), upstream }) };
 
-  const read = await readStoreCopyWorkflowPublication({ ...input, source: nextSource });
-  const publication = read.publication;
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, input.ports.newId()]));
-  const idsByPrompt = new Map(publication.prompts?.map(prompt => [prompt.key, input.ports.newId()]));
+  const { title, publication } = await readStoreCopyWorkflowPublication({ ...input, source: nextSource });
+  if (separate && setup?.definitionId === input.definitionId) throw new Error('invalid_payload');
+  const retainedDefinitionId = separate ? undefined : input.definitionId;
+  const prepared = await prepareStoreWorkflowCopy({ publication, ports, setup, retainedDefinitionId });
+  const definition = setup?.definition ?? keepRecipientAgent(prepared.bundle.definition, saved.definition);
+  const readiness = readRegistryWorkflowSetupV1({ ...publication, definition });
+  if (readiness === 'unavailable' || (readiness === 'draft' && setup)) throw new Error('invalid_payload');
+  const storeCopy = buildStoreWorkflowCopyMetadataV1({
+    source: nextSource, definition: prepared.bundle.definition, automations: prepared.bundle.automations,
+  });
+  const { definitionId } = prepared;
+  if (readiness === 'draft') {
+    return { kind: 'needs_setup', source: nextSource, storeCopy, setup: {
+      definitionId, definition, title: separate ? title : saved.metadata.title,
+      ...(!separate && saved.metadata.description !== undefined ? { description: saved.metadata.description } : {}),
+      memberIds: Object.fromEntries(prepared.idsByMember), promptIds: Object.fromEntries(prepared.idsByPrompt),
+    } };
+  }
+  const { description: savedDescription, ...savedMetadata } = saved.metadata;
+  const description = setup ? setup.description : separate ? undefined : savedDescription;
+  const metadata = {
+    ...(separate ? { title } : savedMetadata),
+    ...(setup ? { title: setup.title } : {}),
+    ...(description === undefined ? {} : { description }),
+    storeCopy,
+  };
+  return writePreparedStoreWorkflowCopy<StoreCopyWorkflowUpdateResult>(ports, nextSource, prepared, setup, separate, async writeRoot => {
+    const provenance = { definitionId, definition, intendedTriggers: [], metadata, ...(signal ? { signal } : {}) };
+    if (separate) {
+      const receipt = await writeRoot(() => ports.createWorkflowDefinition(provenance));
+      return { kind: 'separate', definitionId, version: input.latestVersion, ...(setup ? { receipt } : {}) };
+    }
+    const receipt = await writeRoot(() => ports.updateWorkflowDefinition({ ...provenance, expectedRevision: saved.revision }));
+    return { kind: 'replaced', definitionId, version: input.latestVersion, receipt };
+  }, signal);
+}
+
+async function newLibraryId(ports: WorkflowStorePorts): Promise<string> {
+  return ports.allocateLibraryArtifactId?.() ?? ports.newId();
+}
+
+async function prepareStoreWorkflowCopy(input: Readonly<{
+  publication: RegistryWorkflowPublicationV1;
+  ports: WorkflowStorePorts;
+  setup?: WorkflowStoreSetupV1;
+  retainedDefinitionId?: string;
+}>) {
+  const { publication, ports, setup, retainedDefinitionId } = input;
+  const members = publication.members ?? [];
+  const prompts = publication.prompts ?? [];
+  const idsByMember = setup ? new Map(Object.entries(setup.memberIds)) : new Map(await Promise.all(members.map(async member =>
+    [member.key, await newLibraryId(ports)] as const)));
+  const idsByPrompt = setup ? new Map(Object.entries(setup.promptIds)) : new Map(await Promise.all(prompts.map(async prompt =>
+    [prompt.key, await newLibraryId(ports)] as const)));
+  const definitionId = retainedDefinitionId ?? setup?.definitionId ?? await newLibraryId(ports);
+  if (setup && (setup.definitionId !== definitionId || idsByMember.size !== members.length || idsByPrompt.size !== prompts.length
+      || members.some(member => !idsByMember.has(member.key)) || prompts.some(prompt => !idsByPrompt.has(prompt.key))
+      || new Set([definitionId, ...idsByMember.values(), ...idsByPrompt.values()]).size !== 1 + members.length + prompts.length)) {
+    throw new Error('invalid_payload');
+  }
   const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
   if (!bundle) throw new Error('invalid_payload');
-  const definition = keepRecipientAgent(bundle.definition, saved.definition);
+  return { definitionId, bundle, prompts, idsByMember, idsByPrompt };
+}
 
-  return withStoreWorkflowCopyCleanup(input.ports, nextSource, async (createMember, writeRoot, createPrompt) => {
+function writePreparedStoreWorkflowCopy<T>(
+  ports: WorkflowStorePorts, source: RegistryItemPointerV1,
+  prepared: Awaited<ReturnType<typeof prepareStoreWorkflowCopy>>,
+  setup: WorkflowStoreSetupV1 | undefined,
+  createRoot: boolean,
+  write: (writeRoot: Parameters<StoreWorkflowCopyWriter<T>>[1]) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { bundle, prompts, idsByMember, idsByPrompt } = prepared;
+  const copy: StoreWorkflowCopyWriter<T> = async (createMember, writeRoot, createPrompt) => {
     await Promise.all([
-      ...(publication.prompts ?? []).map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
-      ...bundle.members.map(member =>
-        createMember({
-          definitionId: idsByMember.get(member.key)!,
-          definition: member.definition,
-
-          intendedTriggers: [],
-          metadata: {
-            title: member.title,
-            storeCopy: buildStoreWorkflowCopyMetadataV1({ source: nextSource, definition: member.definition,
-              automations: bundle.automations, member }),
-          },
-          ...(input.signal ? { signal: input.signal } : {}),
-        }),
-      ),
+      ...prompts.map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
+      ...bundle.members.map(member => createMember({
+        definitionId: idsByMember.get(member.key)!,
+        definition: member.definition,
+        intendedTriggers: [],
+        metadata: { title: member.title,
+          storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: member.definition, automations: bundle.automations, member }) },
+        ...(signal ? { signal } : {}),
+      })),
     ]);
+    return write(writeRoot);
+  };
 
-    const receipt = await writeRoot(() => input.ports.updateWorkflowDefinition({
-      definitionId: input.definitionId,
-      expectedRevision: saved.revision,
-      definition,
-
-      intendedTriggers: [],
-      metadata: {
-        ...saved.metadata,
-        storeCopy: buildStoreWorkflowCopyMetadataV1({ source: nextSource, definition: bundle.definition, automations: bundle.automations }),
-      },
-      ...(input.signal ? { signal: input.signal } : {}),
-    }));
-
-    return { kind: 'replaced', definitionId: input.definitionId, version: input.latestVersion, receipt };
+  if (!setup) return withStoreWorkflowCopyCleanup(ports, source, copy);
+  // The editor retains the supplied setup IDs until it receives a receipt.
+  return copy(ports.createWorkflowDefinition, createRoot ? async writeRoot => {
+    try {
+      return await writeRoot();
+    } catch (error) {
+      const failure = readActionFailureEnvelope(error);
+      if (failure?.errorCode !== 'currentness_conflict') throw error;
+      // Only a conflict from writing the root can be recovered as an editor update.
+      throw createActionExecuteFailureError({ ...failure,
+        details: { ...(isRecord(failure.details) ? failure.details : {}), reason: WORKFLOW_STORE_SETUP_ROOT_CONFLICT_V1 } });
+    }
+  } : writeRoot => writeRoot(), async (prompt, artifactId) => {
+    await ports.createPrompt(prompt, artifactId, source);
   });
 }
 
 export async function adoptStoreWorkflow(
   source: RegistryItemPointerV1,
   ports: WorkflowStorePorts,
-  /** The copy this one follows, when the person takes a newer version beside it. */
-  previous?: WorkflowDefinitionV1,
-): Promise<string> {
-  const actionId = REGISTRY_ITEMS_READ_ACTION_ID_V1;
-  const result = await ports.executeRegistry(actionId, { kind: 'workflow', ...source });
-  if (!result.ok) throw createActionExecuteFailureError(result);
-  const { item } = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[actionId].parse(result.result);
-  const publication = item.payload;
-  if (publication.kind !== 'workflow' || !('format' in publication) || publication.version !== source.version) {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'listing_unavailable', error: 'The pinned Store Workflow is unavailable.' });
-  }
-  const idsByMember = new Map((publication.members ?? []).map(member => [member.key, ports.newId()]));
-  const idsByPrompt = new Map(publication.prompts?.map(prompt => [prompt.key, ports.newId()]));
-  const bundle = materializeRegistryWorkflowV1(publication, idsByMember, idsByPrompt);
-  if (!bundle) throw new Error('invalid_payload');
+  setup?: WorkflowStoreSetupV1,
+): Promise<WorkflowDefinitionCreateResultV1> {
+  const { title, publication } = await readStoreCopyWorkflowPublication({ source, ports });
+  if (readRegistryWorkflowSetupV1(publication) === 'unavailable') throw new Error('invalid_payload');
+  const prepared = await prepareStoreWorkflowCopy({ publication, ports, setup });
+  const { bundle, definitionId } = prepared;
+  const definition = setup?.definition ?? bundle.definition;
+  if (!validateWorkflowDefinition(definition).valid) throw new Error('invalid_payload');
 
-  return withStoreWorkflowCopyCleanup(ports, source, async (createMember, writeRoot, createPrompt) => {
-    const save = (create: WorkflowStorePorts['createWorkflowDefinition'], definitionId: string, title: string, published: WorkflowDefinitionV1, member?: { key: string; title: string }, definition = published) =>
-      create({
-        definitionId, definition, intendedTriggers: [],
-        metadata: {
-          title,
-          storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: published, automations: bundle.automations, member }),
-        },
-      });
-
-    await Promise.all([
-      ...(publication.prompts ?? []).map(prompt => createPrompt(prompt, idsByPrompt.get(prompt.key)!)),
-      ...bundle.members.map(member => save(createMember, idsByMember.get(member.key)!, member.title, member.definition, member)),
-    ]);
-    const { definitionId } = await writeRoot(() => save(ports.createWorkflowDefinition, ports.newId(), item.summary.title, bundle.definition,
-      undefined, previous && keepRecipientAgent(bundle.definition, previous)));
-    return definitionId;
-  });
+  return writePreparedStoreWorkflowCopy(ports, source, prepared, setup, true, writeRoot => writeRoot(() => ports.createWorkflowDefinition({
+    definitionId, definition, intendedTriggers: [],
+    metadata: {
+      title: setup?.title ?? title,
+      ...(setup?.description === undefined ? {} : { description: setup.description }),
+      storeCopy: buildStoreWorkflowCopyMetadataV1({ source, definition: bundle.definition, automations: bundle.automations }),
+    },
+  })));
 }

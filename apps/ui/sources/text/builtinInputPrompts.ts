@@ -13,6 +13,12 @@ const BUILTIN_PROMPT_KEYS = {
   'Which checkout?': 'widgetAdd.prompts.checkout',
   'Which machine?': 'widgetAdd.prompts.machine',
   'Which check?': 'projects.deployments.monitoring.widgetWhichCheck',
+  'Which question?': 'actionPresentation.fieldLabels.Which question?',
+  'Instead of answering': 'actionPresentation.fieldLabels.Instead of answering',
+  'Which request?': 'actionPresentation.fieldLabels.Which request?',
+  'Which turn?': 'actionPresentation.fieldLabels.Which turn?',
+  'When was it asked?': 'actionPresentation.fieldLabels.When was it asked?',
+  'One of the agent’s own answers': 'actionPresentation.fieldLabels.One of the agent’s own answers',
 } as const satisfies Record<string, TranslationKeyNoParams>;
 
 /**
@@ -30,6 +36,7 @@ const BUILTIN_LABEL_KEYS = {
   'Member grants': 'teams.credentials.audience.membersSection',
   'Broker placement': 'teams.credentials.detail.brokerLabel',
   'Usage limits': 'teams.credentials.limits.title',
+  'Automatic fix rounds': 'workflows.builtins.reviewAndConverge.inputs.automaticFixRounds',
   'Your delivery default': 'workflows.triggers.then.deliveryDefault',
   'Allow one-time Home rendering': 'workflows.bi.digestDisclosure',
   Period: 'usage.board.page.periodLabel',
@@ -82,6 +89,7 @@ const BUILTIN_LABEL_KEYS = {
   Automatic: 'usage.board.page.costBasisAuto',
   Default: 'common.default',
   Reported: 'usage.board.page.costBasisReported',
+  Report: 'workflows.run.report.title',
   Estimated: 'usage.board.page.costBasisEstimated',
   Session: 'widgetAdd.inputLabels.session',
   'Start with the microphone off': 'widgetAdd.inputLabels.startMicrophoneOff',
@@ -138,6 +146,9 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Created at ms": "actionPresentation.fieldLabels.Created at",
   "Profile": "roles.settings.launchProfileTitle",
   "Target machine": "settingsAgents.targetMachineTitle",
+  "Destination machine": "sessionHandoff.targetApproval.destinationMachineLabel",
+  "Destination folder": "settingsSession.handoff.targetBootstrap.title",
+  "Folder setup": "workspaceSync.addMachine.folderSetup",
   "Updated at ms": "actionPresentation.fieldLabels.Updated at",
   "Workflow trigger set": "actionPresentation.fieldLabels.Saved Workflow trigger set",
   "Answers its workers’ questions": "settingsCoordination.answersWorkerQuestions",
@@ -157,6 +168,10 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Where to keep it": "sessionCoordinator.make.keepTitle",
   "Account id": "settingsAccount.accountIdLabel",
   "Action": "approvals.fieldAction",
+  "Allow": "notifications.actions.allow",
+  "Approve": "approvals.approve",
+  "Reject": "tools.exitPlanMode.reject",
+  "Request changes": "tools.exitPlanMode.requestChanges",
   "Action approval": "approvals.title",
   "Actions": "common.actions",
   "Active": "common.active",
@@ -449,6 +464,7 @@ const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> 
   "Sites": "browserShell.loginImport.sitesTitle",
   "Switch account now": "session.usageLimitRecovery.actions.switchAccountNow",
   "Tool": "tools.common.unknownToolTitle",
+  "Transcript": "settings.transcript",
   "Workflow": "sessionsList.sectionIcons.workflow",
 };
 
@@ -517,7 +533,8 @@ export function localizeBuiltinInputHints(hints: InputHints): InputHints {
         : {
             options: field.options.map((option) => ({
               ...option,
-              label: localized(BUILTIN_LABEL_KEYS, option.label),
+              label: Object.hasOwn(BUILTIN_LABEL_KEYS, option.label) ? localized(BUILTIN_LABEL_KEYS, option.label)
+                : localizeBuiltinInputFieldTitle(option.label),
             })),
           }),
     })),

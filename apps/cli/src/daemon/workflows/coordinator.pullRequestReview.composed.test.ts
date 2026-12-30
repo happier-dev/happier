@@ -46,7 +46,7 @@ import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { PLUGIN_MANIFEST as GITHUB_MANIFEST } from '../../../../../packages/plugins/scm-github/src/manifest';
 import { activate as activateGithub, activateAccount as activateGithubAccount } from '../../../../../packages/plugins/scm-github/src/activate';
 import { GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../../../packages/plugins/scm-github/src/triage/contribution';
-import { GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
+import { GITHUB_FIXTURE_REPOSITORY_ID, GITHUB_REPOSITORY_RESPONSE } from '../../../../../packages/plugins/scm-github/src/triage/__fixtures__/githubResponses';
 import { CONFIGURED_ACCOUNT, configuredInstance, json, PULL_REQUEST_PATH, PULL_REQUEST_REF, pullRequestBody,
   REPOSITORY_KEY, REPOSITORY_PATH } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubMutation.test-support';
 import { createStubGithubTransport, readRecordedJsonBody } from '../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support';
@@ -797,7 +797,10 @@ describe('PR review automation through the workflow coordinator', () => {
     const h = await createPrWorkflow();
     const catalog = await h.admitted('event-pr', expected.association, TESTKIT_OBSERVED_REVISION.headSha, 17, 'opened', false, undefined, false, true);
     expect(catalog.authoredDefinition).toEqual(preManualPrEvent.recipe);
-    expect(catalog.triggerEventValues).toEqual(expected.eventOperands);
+    const baseRepositoryId = String(capturedRepositoryPullRequestEvent.payload.pull_request.base.repo.id);
+    expect(catalog.triggerEventValues).toEqual(expected.eventOperands.map(operand =>
+      operand.path.length === 1 && operand.path[0] === 'pullRequest' && typeof operand.value === 'object' && operand.value !== null
+        ? { ...operand, value: { ...operand.value, baseRepositoryId } } : operand));
     const declarations = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST).contributes.actions;
     const prepareId = `${PLUGIN_MANIFEST.id}/actions/${TRIAGE_PREPARE_PULL_REQUEST_REVIEW_ACTION_LOCAL_ID_V1}`;
     expect(catalog.materializedLeaves).toMatchObject(preManualPrEvent.leaves.map(leaf => {
@@ -822,7 +825,11 @@ describe('PR review automation through the workflow coordinator', () => {
       expect(compileActionInputJsonSchema(schema)(preManualPrEvent.prepareOperand)).toBe(true);
     }
     const outcome = await h.coordinator.run(catalog);
-    expect(h.preparations).toEqual(expected.association === 'internal' ? [preManualPrEvent.prepareOperand] : []);
+    const currentPrepareOperand = {
+      ...preManualPrEvent.prepareOperand,
+      ruleOccurrence: { ...preManualPrEvent.prepareOperand.ruleOccurrence, baseRepositoryId },
+    };
+    expect(h.preparations).toEqual(expected.association === 'internal' ? [currentPrepareOperand] : []);
     expect({
       state: outcome.state, sourceEvents: h.source.events,
       reviews: h.reviews.map(raw => {
@@ -969,7 +976,9 @@ describe('PR review automation through the workflow coordinator', () => {
       }),
       respond: request => {
         const path = new URL(request.url).pathname;
-        if (request.method === 'GET' && path === REPOSITORY_PATH) return json(GITHUB_REPOSITORY_RESPONSE);
+        if (request.method === 'GET' && (path === REPOSITORY_PATH || path === `/repositories/${GITHUB_FIXTURE_REPOSITORY_ID}`)) {
+          return json(GITHUB_REPOSITORY_RESPONSE);
+        }
         if (request.method === 'GET' && path === PULL_REQUEST_PATH) return json(pullRequestBody(observed));
         if (request.method === 'POST' && path === `${PULL_REQUEST_PATH}/reviews`) {
           const body = readRecordedJsonBody(request) as { commit_id: string; body: string };

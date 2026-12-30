@@ -74,7 +74,7 @@ export function createExecutionRunTranscriptProjection<TRest extends unknown[], 
         // Native SDKs reserve this content-free echo fact before transport acceptance.
         requiresAcceptedInput: !(body.type === 'output' && body.data.type === 'progress'
           && body.data.marker === 'source_fact_consumed' && body.data.reason === 'host_prompt_echo'),
-        write: () => enqueue(provider, { ...body, sidechainId: args.sidechainId }, ...rest),
+        write: () => enqueue(provider, { ...body, sidechainId: body.sidechainId ?? args.sidechainId }, ...rest),
       });
     },
   });
@@ -199,7 +199,14 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     provider: args.parentProvider,
     sidechainId: args.sidechainId,
     makeId: () => randomUUID(),
+    keepSessionScopedCallsOnTurnEnd: args.runs.get(args.runId)?.runClass === 'long_lived',
   });
+  args.ctrl.settleToolTranscript = reason => {
+    // Let accepted events already in the host queue reach the forwarder. Retirement does not wait on Home.
+    args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, async () => {
+      forwarder.settleUnansweredTools(reason);
+    });
+  };
   let permissionCapability: ExecutionRunPermissionCapability = args.ctrl.backend.permissionCapability ?? 'static';
   let outputTurnEpoch = args.ctrl.turnEpoch;
   let assistantOutput = createAssistantTurnOutput();
@@ -350,6 +357,12 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       void args.writeActivityMarker(args.runId, args.getNowMs());
     }
 
+    if (msg.type === 'status' && msg.reviewProgress && args.runs.get(args.runId)?.intent === 'review') {
+      args.ctrl.reviewProgress = msg.reviewProgress;
+      // The update is live. There is no change to the retained Run record.
+      args.onPublicStateUpdated?.(args.runId, { alreadyRetained: true });
+    }
+
     if (msg.type === 'permission-request') {
       const run = args.runs.get(args.runId) ?? null;
       if (!run) return;
@@ -458,13 +471,16 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
     if (
       args.ctrl.streamWriter
       && (
-        msg.type === 'tool-call'
-        || msg.type === 'tool-result'
+        ((msg.type === 'tool-call' || msg.type === 'tool-result') && msg.sidechainId === undefined)
         || msg.type === 'fs-edit'
         || msg.type === 'terminal-output'
       )
     ) {
-      args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
+      const flush = args.ctrl.streamWriter.flushAll({ reason: 'tool-call-boundary', retainNamedForTurnEnd: true });
+      // Commit pending narration before the tool call takes its place in the transcript.
+      if (msg.type === 'tool-call') {
+        args.ctrl.pendingHostBarrier = appendExecutionRunControllerHostBarrier(args.ctrl, flush);
+      }
       completedStreamPrefix = args.ctrl.sidechainStreamBuffer;
     }
 
@@ -543,7 +559,8 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
           happierExecutionRunInputTurnV1: projectExecutionRunInputTurn(inputTurn) } : {}),
       } : undefined;
       const finishedMessageId = typeof msg.fullText === 'string' ? msg.messageId : undefined;
-      const streamOptions = { sidechainId: args.sidechainId, sourceMessageId: msg.messageId };
+      const streamOptions = { sidechainId: args.sidechainId, sourceMessageId: msg.messageId,
+        streamMessageId: msg.streamMessageId };
       // Progress remains visible when this profile reserves its answer row for structured completion.
       if (nextStreamText === null && currentIsCommentary) {
         const options = streamOptions;

@@ -15,6 +15,7 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1, computeAccountRecoveryHistoryDigestV1
 import { sealAccountRecoveryHistoryV1 } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 
+import { buildEmbedParentGrantV1 } from '@happier-dev/protocol/embed/buildEmbedParentGrantV1';
 import { ACCOUNT_API_TOKENS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { reloadConfiguration } from '@/configuration';
@@ -389,6 +390,15 @@ describe('trusted auth api-tokens commands', () => {
     let currentnessReads = 0;
     const tokenId = '12345678-1234-4234-8234-123456789abc';
     const unavailableTokenId = '22345678-1234-4234-8234-123456789abc';
+    const embedTokenId = '32345678-1234-4234-8234-123456789abc';
+    const embedConfig = {
+      v: 1 as const, ui: { attachments: true }, newChat: null,
+      organization: { folderId: null, tagIds: [] }, style: null,
+    };
+    const embedGrant = buildEmbedParentGrantV1({
+      send: false, approve: false, changeModel: false, models: null, permissionModes: null,
+      sites: ['https://embed.example.test'], targets: { sessions: ['existing-session'], machines: [] }, create: null,
+    }, embedConfig);
     const baseSummary = {
       ...TOKEN_SCOPE_FIELDS,
       label: readPlainLabel('build'),
@@ -414,7 +424,20 @@ describe('trusted auth api-tokens commands', () => {
             },
             displayPrefix: 'hap_v1_22345678',
             hasUnattendedTeamAccess: true,
+            hasEncryptionAccess: true,
+            embedSessionRecipient: { publicKey: encodeBase64(new Uint8Array(1216).fill(1), 'base64url') },
             grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['session.transcript.get'] } },
+          },
+          {
+            ...baseSummary,
+            tokenId: embedTokenId,
+            label: readPlainLabel('Embed'),
+            displayPrefix: 'hap_v1_32345678',
+            hasUnattendedTeamAccess: false,
+            hasEncryptionAccess: true,
+            embedSessionRecipient: { publicKey: encodeBase64(new Uint8Array(1216).fill(2), 'base64url') },
+            embedConfig,
+            grant: embedGrant,
           },
         ],
       };
@@ -448,7 +471,12 @@ describe('trusted auth api-tokens commands', () => {
           expect(result.data.tokens).toMatchObject([
             { tokenId, label: 'build', hasUnattendedTeamAccess: false },
             { tokenId: unavailableTokenId, label: null, hasUnattendedTeamAccess: true },
+            { tokenId: embedTokenId, label: 'Embed', embedConfig, grant: embedGrant },
           ]);
+        } else if (command[0] === 'revoke') {
+          expect(result.data).toEqual({ revoked: true });
+        } else {
+          expect(result.data).toEqual({ revokedCount: 1 });
         }
       }
       output.lines.length = 0;
@@ -456,7 +484,12 @@ describe('trusted auth api-tokens commands', () => {
       expect(output.text()).toContain('Access');
       expect(output.text()).toContain('Full access');
       expect(output.text()).toContain('Limited');
-      expect(output.text().split('\n').find((line) => line.includes(unavailableTokenId))).toMatch(/label unavailable/i);
+      const limitedLine = output.text().split('\n').find((line) => line.includes(unavailableTokenId));
+      expect(limitedLine).toMatch(/label unavailable/i);
+      // A limited token has a key of its own, not the Account's.
+      expect(limitedLine).toContain('content of its own sessions');
+      const embedLine = output.text().split('\n').find((line) => line.includes(embedTokenId));
+      expect(embedLine).toContain('content of allowed sessions');
       env.patch({ HAPPIER_TOKEN: `hap_v1_${tokenId}_${'A'.repeat(43)}` });
       for (const command of [['create', '--label', 'denied'], ['list'], ['revoke', tokenId], ['revoke-all']]) {
         output.lines.length = 0;

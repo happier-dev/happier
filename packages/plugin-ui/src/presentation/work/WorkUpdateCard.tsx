@@ -1,5 +1,5 @@
-import { memo, type ReactNode } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Fragment, memo, type ReactNode } from 'react';
+import { Platform, StyleSheet, View } from 'react-native';
 
 import type { HappierPortableStyle } from '../portableTypes.js';
 import {
@@ -264,33 +264,43 @@ export const HappierWorkUpdateDetailTable = memo(function HappierWorkUpdateDetai
   const theme = useHappierWorkTheme(props.theme);
   const { Text } = resolveHappierWorkHost(props.host);
   const prefix = props.testID ?? 'work-update-detail';
+  const cells = props.rows.map(row => ({
+    id: row.id,
+    label: (
+      <View key={row.id} style={styles.tableCell}>
+        {row.icon ?? null}
+        <Text role="rowState" numberOfLines={1} style={{ color: theme.colors.secondaryText }}>{row.label}</Text>
+      </View>
+    ),
+    value: (
+      <View key={row.id} style={styles.tableCell} testID={`${prefix}:${row.id}`}>
+        <View style={{ flexShrink: 1, minWidth: 0 }}>
+          <Text role="rowState" numberOfLines={1} style={{ color: theme.colors.secondaryText }}>
+            {typeof row.value === 'string' ? <Text role="rowState" style={{ color: theme.colors.text }}>{row.value}</Text> : null}
+            {typeof row.value === 'string' && row.note ? `${FACT_SEPARATOR}${row.note}` : null}
+          </Text>
+          {typeof row.value === 'string' ? null : row.value}
+        </View>
+        {typeof row.value !== 'string' && row.note ? (
+          <Text role="rowState" numberOfLines={1} style={{ color: theme.colors.secondaryText, flexShrink: 1 }}>{row.note}</Text>
+        ) : null}
+        {row.trailing ? <View style={{ marginLeft: 'auto', flexShrink: 0 }}>{row.trailing}</View> : null}
+      </View>
+    ),
+  }));
+  if (Platform.OS === 'web') {
+    // The grid sizes one shared label column while the DOM reads each fact in row order.
+    return (
+      <div data-testid={props.testID} style={{ display: 'grid', gridTemplateColumns: 'max-content minmax(0, 1fr)',
+        columnGap: HAPPIER_PAGE_METRICS.rowContentGapPx, rowGap: HAPPIER_PAGE_METRICS.rowCompactGapPx, minWidth: 0 }}>
+        {cells.map(({ id, label, value }) => <Fragment key={id}>{label}{value}</Fragment>)}
+      </div>
+    );
+  }
   return (
     <View style={styles.table} testID={props.testID}>
-      <View style={styles.tableLabels}>
-        {props.rows.map((row) => (
-          <View key={row.id} style={styles.tableCell}>
-            {row.icon ?? null}
-            <Text role="rowState" numberOfLines={1} style={{ color: theme.colors.secondaryText }}>{row.label}</Text>
-          </View>
-        ))}
-      </View>
-      <View style={styles.tableValues}>
-        {props.rows.map((row) => (
-          <View key={row.id} style={styles.tableCell} testID={`${prefix}:${row.id}`}>
-            <View style={{ flexShrink: 1, minWidth: 0 }}>
-              <Text role="rowState" numberOfLines={1} style={{ color: theme.colors.secondaryText }}>
-                {typeof row.value === 'string' ? <Text role="rowState" style={{ color: theme.colors.text }}>{row.value}</Text> : null}
-                {typeof row.value === 'string' && row.note ? `${FACT_SEPARATOR}${row.note}` : null}
-              </Text>
-              {typeof row.value === 'string' ? null : row.value}
-            </View>
-            {typeof row.value !== 'string' && row.note ? (
-              <Text role="rowState" numberOfLines={1} style={{ color: theme.colors.secondaryText, flexShrink: 1 }}>{row.note}</Text>
-            ) : null}
-            {row.trailing ? <View style={{ marginLeft: 'auto', flexShrink: 0 }}>{row.trailing}</View> : null}
-          </View>
-        ))}
-      </View>
+      <View style={styles.tableLabels}>{cells.map(cell => cell.label)}</View>
+      <View style={styles.tableValues}>{cells.map(cell => cell.value)}</View>
     </View>
   );
 });

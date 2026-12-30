@@ -90,14 +90,14 @@ const ROW_AGENT_PRIORITY: readonly SessionStateV1['workStatus']['bucket'][] = ['
  * It reuses the story rail's sentence owner, so a row and its detail never word the same Session differently.
  */
 export function readTriageEntryAgentStatusV1(states: readonly TriageAgentStateV1[]): TriageAgentStatusV1 | null {
+  const state = readTriageEntryAgentStateV1(states);
+  return state === undefined ? null : describeTriageAgentStatusV1(state);
+}
+
+export function readTriageEntryAgentStateV1<T extends TriageAgentStateV1>(states: readonly T[]): T | undefined {
   for (const bucket of ROW_AGENT_PRIORITY) {
     const match = states.find((state) => state.workStatus.bucket === bucket);
-    const described = match === undefined ? null : describeTriageAgentStatusV1(match);
-    if (described !== null) return described;
+    if (match !== undefined && describeTriageAgentStatusV1(match) !== null) return match;
   }
-  for (const state of states) {
-    const described = describeTriageAgentStatusV1(state);
-    if (described !== null) return described;
-  }
-  return null;
+  return states.find(state => describeTriageAgentStatusV1(state) !== null);
 }

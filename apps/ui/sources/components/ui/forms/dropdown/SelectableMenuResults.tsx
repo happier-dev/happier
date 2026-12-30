@@ -59,6 +59,7 @@ const INTERACTIVE_DESCENDANT_SELECTOR = [
     '[role="button"]',
     '[role="link"]',
     '[role="checkbox"]',
+    '[role="radio"]',
 ].join(',');
 
 const useBrowserLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect;
@@ -1007,6 +1008,7 @@ export const SelectableMenuResults = React.forwardRef<SelectableMenuResultsHandl
                                 presentation="menu"
                                 selected={isSelected}
                                 disabled={item.disabled}
+                                disabledReason={item.disabledReason}
                                 left={item.left ?? left}
                                 leftGap={item.leftGap}
                                 right={trailingOf(item)}

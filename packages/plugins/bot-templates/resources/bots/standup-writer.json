@@ -134,6 +134,18 @@
       "request": "Draft today’s standup.",
       "reply": "Yesterday: shipped the reconnect retry. Today: review #2481 and run smoke checks. Blocked: the signing job needs an owner. The Slack draft is ready for review."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "What is blocking us?",
+          "reply": "Two things. The signing job has had no owner since Tuesday, and #2478 waits for a review. The rest moved yesterday. I put both at the top of the draft."
+        },
+        {
+          "request": "Make it shorter.",
+          "reply": "“Reconnect retry shipped. Reviewing #2481 today. The signing job needs an owner.” That’s three sentences for the whole day. I send it when you say so."
+        }
+      ]
+    },
     "firstTask": "Write today’s standup from yesterday’s work."
   }
 }

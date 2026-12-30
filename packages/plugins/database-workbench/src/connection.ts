@@ -13,6 +13,8 @@ import { databaseConsoleStatementsV1, DatabaseStatementError } from '@happier-de
 import { builtinDatabaseCapabilities } from './capabilities.js';
 import { nativeStatementParameters } from './statementParameters.js';
 
+const databaseUnreachableCodes = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EHOSTUNREACH', 'ENETUNREACH']);
+
 export type DatabaseWorkbenchConnection = DatabaseEngineConnectionV1 & Readonly<{ databaseName?: string; engineVersion?: string }>;
 
 /** Private demand input. Saved definitions count actual parameters, which can skip SQLite bind indices. */
@@ -75,6 +77,21 @@ function selectDatabaseConnection(address: string | URL, databaseEngines?: Datab
     return { engine: connection.engine, capabilities: builtinDatabaseCapabilities(connection.engine), contributed: false, connection } as const;
 }
 
+// Names for the Connect recovery shown when an optional engine plugin is missing.
+const optionalEnginePluginNames: ReadonlyMap<string, string> = new Map([
+    ['duckdb', 'DuckDB'], ['clickhouse', 'ClickHouse'], ['bigquery', 'BigQuery'],
+]);
+
+function missingDatabaseEngine(connectionString: string): PluginError {
+    const scheme = databaseConnectionScheme(connectionString);
+    const enginePluginName = optionalEnginePluginNames.get(scheme);
+    return new PluginError({ code: 'plugin_service_unavailable', ...(enginePluginName ? {
+        message: `In Settings → Plugins, install or re-enable the ${enginePluginName} plugin on this computer.`,
+        details: { enginePluginName },
+        remediation: { kind: 'openSettings', path: `/settings/plugins/happier.database.${scheme}` },
+    } : {}) });
+}
+
 type DatabaseConnectionDescriptor = Readonly<{
     engine: DatabaseEngineIdV1; capabilities: readonly DatabaseCapabilityV1[];
     endpointLabel?: string; databaseName?: string;
@@ -100,7 +117,7 @@ export function findDatabaseConnectionDescriptor(connectionString: string | URL,
 /** No driver load or connection open is needed to select a contributed scheme. */
 export function describeDatabaseConnection(connectionString: string, databaseEngines?: DatabaseEnginesServiceV1): DatabaseConnectionDescriptor {
     const descriptor = findDatabaseConnectionDescriptor(connectionString, databaseEngines);
-    if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    if (!descriptor) throw missingDatabaseEngine(connectionString);
     return descriptor;
 }
 
@@ -138,7 +155,7 @@ export async function openDatabaseConnection(input: Readonly<{
         : undefined;
     const connectionString = bound?.connectionString ?? input.connectionString;
     const descriptor = selectDatabaseConnection(connectionString, bound ? undefined : input.databaseEngines);
-    if (!descriptor) throw new PluginError({ code: 'plugin_service_unavailable' });
+    if (!descriptor) throw missingDatabaseEngine(connectionString);
     await admitComputerUse(descriptor, connectionString, input.databaseEngines);
     if (descriptor.contributed) return descriptor.service.open(descriptor.engine, {
         connectionString, access: input.access, signal: input.signal, verify: input.verify,
@@ -164,14 +181,19 @@ export async function openDatabaseConnection(input: Readonly<{
     } catch (error) {
         if (isPluginError(error)) throw error;
         input.signal?.throwIfAborted();
-        if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ECONNREFUSED') {
+        const nativeErrorCode = typeof error === 'object' && error !== null && 'code' in error
+            && typeof error.code === 'string' ? error.code : undefined;
+        // pg reports an EOF during startup without a native error code.
+        const postgresqlStartupClosed = engine === 'postgresql' && nativeErrorCode === undefined
+            && error instanceof Error && error.message === 'Connection terminated unexpectedly';
+        if (postgresqlStartupClosed || (nativeErrorCode && databaseUnreachableCodes.has(nativeErrorCode))) {
             const code = 'database_target_unavailable';
             throw new PluginError({
                 code,
                 message: 'Happier couldn’t reach the database from this Machine. Check that the database is running and reachable, then try again.',
                 failureCause: {
                     phase: 'database.connection.open', errorClass: 'Error', errorCode: code,
-                    httpStatus: null, nativeErrorCode: error.code,
+                    httpStatus: null, ...(nativeErrorCode === undefined ? {} : { nativeErrorCode }),
                 },
             });
         }

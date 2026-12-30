@@ -6,13 +6,14 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierProgress } from '@happier-dev/plugin-ui/presentation';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { SessionHandoffProgressCheckpointSchema, SessionHandoffActionResultV1Schema, type SessionHandoffActionResultV1 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
-import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE, SessionHandoffCancellationDetailsV1Schema, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
+import { SESSION_HANDOFF_PROGRESS_FULL_TIMELINE, SESSION_HANDOFF_PROGRESS_FULL_TIMELINE_WITH_SOURCE_SCAN, SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE, SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE, SessionHandoffCancellationDetailsV1Schema, resolveSessionHandoffProgressTimeline, type SessionHandoffProgressCheckpoint, type SessionHandoffStatus } from '@happier-dev/protocol/sessions/control/handoff/handoffStatus';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { HandoffWorkspaceOutcomeV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { WORKSPACE_FILE_UNSUPPORTED } from '@happier-dev/protocol/workspaces/manifestSchema';
+import { MACHINE_ENDPOINT_PROOF_REQUIRED } from '@happier-dev/protocol/connectivity/iroh/endpointDescriptorV1';
 
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -623,6 +624,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
         || requestFailure?.recovery?.kind === 'session_handoff_source_stopped'
         || (operationFailed && operation?.error?.handoffRecovery?.kind === 'session_handoff_source_stopped');
     const operationFailureCode = operationFailed || requestFailure ? requestFailure?.errorCode ?? operation?.error?.errorCode : null;
+    const transferStartedBeforeUpdate = operationFailureCode === SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE
+        || (effectiveStatus?.status === 'failed' && effectiveStatus.failure?.code === SESSION_HANDOFF_TRANSFER_STARTED_BEFORE_UPDATE_CODE);
     // The Session itself says where it is now. Once that changed, what failed is only its start there.
     const sessionMachineName = useSessionMachineName(sourceSessionId ?? '', serverId);
     const movedTo = isFailureState && changedPlace && !isActionOutcomeUnknownErrorCodeV1(operationFailureCode)
@@ -632,8 +635,9 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const canOpenSource = Boolean((movedTo || hasStoppedSource) && sourceSessionId && serverId);
     const sourceResumeAvailable = useSessionResumeRequestAvailable(sourceSessionId ?? '', canOpenSource ? serverId : null);
     const router = useRouter();
-    const handoffResume = operation ? projectActionOperationHandoffResume(operation) : null;
-    const isAwaitingUserResume = Boolean(handoffResume) || effectiveStatus?.status === 'awaiting_user_resume';
+    const handoffResume = operation && !transferStartedBeforeUpdate ? projectActionOperationHandoffResume(operation) : null;
+    const isAwaitingUserResume = !transferStartedBeforeUpdate
+        && (Boolean(handoffResume) || effectiveStatus?.status === 'awaiting_user_resume');
     const currentDetailLabel =
         effectiveStatus?.progress?.current?.relativePath
         ?? effectiveStatus?.progress?.current?.phaseDetail
@@ -686,12 +690,15 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
             ? t(sourceCleanupWarning && !outcomeLabel ? 'sessionHandoff.failure.moved' : 'sessionHandoff.progress.completedMessage')
             : movedTo
             ? [resumeFailureMessage, t('sessionHandoff.failure.movedNotStarted')].filter(Boolean).join(' ')
+            : transferStartedBeforeUpdate
+            ? t('sessionHandoff.failure.transferStartedBeforeUpdate')
             : hasStoppedSource && (operationFailureCode === SESSION_HANDOFF_SOURCE_EXPORT_FAILURE_CODE
                 || operationFailureCode === WORKSPACE_FILE_UNSUPPORTED)
             ? [operationFailureCode === WORKSPACE_FILE_UNSUPPORTED ? failurePresentation?.message : undefined,
                 t('sessionHandoff.recovery.messageAfterSourceExportFailure')].filter(Boolean).join(' ')
             : isAwaitingRecovery
-            ? [resumeFailureMessage, t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
+            ? [resumeFailureMessage, operationFailureCode === MACHINE_ENDPOINT_PROOF_REQUIRED ? failurePresentation?.message : undefined,
+                t('sessionHandoff.recovery.messageAfterSourceStop')].filter(Boolean).join(' ')
             : isAwaitingUserResume
                 ? t('externalSessions.operationStatusNeedsResume')
                 : isFailureState
@@ -764,7 +771,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     }, [resume]);
     // A committed workspace outcome is itself a terminal reading, so the footer
     // must offer Done rather than a cancel control the daemon can no longer honor.
-    const operationTerminal = Boolean(requestFailure || requestCancelled || movedUnanswered || isCompleted || operation?.state === 'succeeded'
+    const operationTerminal = Boolean(transferStartedBeforeUpdate || requestFailure || requestCancelled || movedUnanswered || isCompleted || operation?.state === 'succeeded'
         || operation?.state === 'failed'
         || operation?.state === 'cancelled'
         || outcomeLabel);

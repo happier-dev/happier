@@ -222,6 +222,15 @@ function readTranscriptObservation(
     });
   }
 
+  if (kind === 'local_compaction_failed') {
+    if (typeof payload.text !== 'string') return null;
+    return mapClaudeTranscriptEventToTerminalLifecycleObservation({
+      agentId: CLAUDE_UNIFIED_TERMINAL_PROVIDER_ID,
+      kind,
+      text: payload.text,
+    });
+  }
+
   if (kind === 'compact_boundary') {
     const agentEventId = readClaudeCompactBoundaryEventId({
       payload,

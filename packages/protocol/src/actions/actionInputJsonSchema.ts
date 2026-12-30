@@ -113,6 +113,14 @@ function projectPortableSchemaKeywords(value: unknown): void {
     delete node.format;
     delete node.contentEncoding;
   }
+  // Draft-07 requires at least one entry in tuple-form items. With no
+  // positional entries the additional-items policy applies to every item.
+  if (Array.isArray(node.items) && node.items.length === 0) {
+    if (isJsonSchemaObject(node.additionalItems)) node.items = node.additionalItems;
+    else delete node.items;
+    if (node.additionalItems === false) node.maxItems = 0;
+    delete node.additionalItems;
+  }
   if (Array.isArray(node.type)) {
     // Zod 4.6 compacts unions after its override callback. Keep the existing
     // single-type Plugin vocabulary without changing the union's semantics.

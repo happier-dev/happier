@@ -391,6 +391,7 @@ function createActionFormConnectedAccountManifest(input: Readonly<{
     pluginOnly?: boolean;
     useOnly?: boolean;
     acceptsTeamResource?: boolean;
+    teamSharesOnly?: true;
     eventSource?: boolean;
 }> = {}) {
     const primaryAccess = {
@@ -412,11 +413,13 @@ function createActionFormConnectedAccountManifest(input: Readonly<{
         },
     };
     const credentialSchema = input.acceptsTeamResource
-        ? connectedAccountActionFormSelectionV1JsonSchema()
+        ? connectedAccountActionFormSelectionV1JsonSchema(input.teamSharesOnly ? { teamSharesOnly: true } : undefined)
         : QualifiedConnectedAccountRefJsonSchema;
     const credentialMapping = { path: 'credentialRef', purpose: primaryAccess.id };
-    const sourceConfigSchema = { type: 'object' as const, properties: { credentialRef: credentialSchema },
+    const actionInputSchema = { type: 'object' as const, properties: { credentialRef: credentialSchema },
         required: ['credentialRef'], additionalProperties: false };
+    const sourceConfigSchema = { ...actionInputSchema,
+        properties: { credentialRef: connectedAccountActionFormSelectionV1JsonSchema({ teamSharesOnly: true }) } };
     return normalizePluginManifestV2(createPluginManifestV2Fixture({
         id: 'acme.action-form',
         hostAccess: {
@@ -447,7 +450,7 @@ function createActionFormConnectedAccountManifest(input: Readonly<{
                 execution: { target: 'daemon' },
                 hostAccess: [primaryAccess.id, ...(input.secondSelect ? [secondAccess.id] : [])],
                 connectedAccountPurposeBindings: [credentialMapping],
-                inputSchema: sourceConfigSchema,
+                inputSchema: actionInputSchema,
                 ...(input.eventSource ? { resultSchema: createPluginEventAutomationSetupResultV1JsonSchema(1, sourceConfigSchema) } : {}),
                 inputHints: {
                     fields: [{
@@ -565,7 +568,8 @@ function createActionFormTargetInvocationRuntime(input: Readonly<{
     };
 }
 
-type ActionFormOptionsResolve = DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
+type ActionFormOptionsReader = DaemonConnectedAccountPurposeBindingRuntime['listActionFormConnectedAccountOptions'];
+type ActionFormOptionsResolve = (input: Parameters<ActionFormOptionsReader>[0]) => ReturnType<ActionFormOptionsReader>;
 const ACTION_FORM_OCCURRENCE_ID = createPluginRuntimeOccurrenceId('acme.action-form');
 
 async function registerActionFormOptionsHandler(input: Readonly<{
@@ -587,7 +591,13 @@ async function registerActionFormOptionsHandler(input: Readonly<{
         ),
         resolveGeneration: input.resolveGeneration,
         resolveConnectedAccountPurposeBindingRuntime: () => ({
-            listActionFormConnectedAccountOptions: input.listActionFormConnectedAccountOptions,
+            async listActionFormConnectedAccountOptions(request) {
+                const options = await input.listActionFormConnectedAccountOptions(request);
+                return options.flatMap(option => {
+                    const eligible = request.selectOption(option);
+                    return eligible === null ? [] : [eligible];
+                });
+            },
         }),
     });
     const handler = handlers.get(RPC_METHODS.DAEMON_PLUGIN_ACTION_FORM_CONNECTED_ACCOUNT_OPTIONS_RESOLVE);
@@ -765,10 +775,11 @@ describe('daemon contribution registry projection rpc handler', () => {
             },
             serviceRefs: [{ pluginId: 'acme.action-form', localId: 'account' }],
             signal: expect.any(AbortSignal),
+            selectOption: expect.any(Function),
         });
     });
 
-    it.each(['personal only', 'finite Team Action', 'Team Event source'] as const)('offers only usable Connected Accounts for a %s declaration', async (declaration) => {
+    it.each(['own account only', 'finite Action', 'finite Team-only Action', 'Team Event source'] as const)('offers only usable Connected Accounts for a %s declaration', async (declaration) => {
         const personal = {
             value: { service: { pluginId: 'acme.action-form', localId: 'account' }, accountId: 'account-1' },
             label: 'Personal GitHub',
@@ -779,20 +790,27 @@ describe('daemon contribution registry projection rpc handler', () => {
         } as const;
         const direct = { value: { teamId: 'team-1', selection: { source: 'team_resource', resourceId: 'resource-2',
             deliveryMode: 'direct', disclosedMember: personal.value } }, label: 'Direct Team GitHub' } as const;
-        const acceptsTeamResource = declaration !== 'personal only';
+        const accountShare = { value: { ...team.value, teamId: null },
+            label: 'Personally shared GitHub', sourceOwnerDisplayName: 'Ada' } as const;
+        const directAccountShare = { value: { ...direct.value, teamId: null }, label: 'Direct personal share' } as const;
+        const acceptsTeamResource = declaration !== 'own account only';
         const eventSource = declaration === 'Team Event source';
+        const teamSharesOnly = declaration === 'finite Team-only Action';
         const handler = await registerActionFormOptionsHandler({
-            manifest: createActionFormConnectedAccountManifest({ acceptsTeamResource, eventSource }),
+            manifest: createActionFormConnectedAccountManifest({ acceptsTeamResource, eventSource,
+                ...(teamSharesOnly ? { teamSharesOnly: true } : {}) }),
             resolveGeneration: async () => 7,
             targetActionInvocations: createActionFormTargetInvocationRuntime(),
-            listActionFormConnectedAccountOptions: async () => [personal, team, direct],
+            listActionFormConnectedAccountOptions: async () => [personal, team, direct, accountShare, directAccountShare],
         });
 
         await expect(handler({
             machineId: 'machine-1', expectedOccurrenceId: ACTION_FORM_OCCURRENCE_ID,
             qualifiedActionId: 'acme.action-form/run', fieldPath: 'credentialRef',
         })).resolves.toEqual({ ok: true, options: [personal, ...(acceptsTeamResource ? [team] : []),
-            ...(declaration === 'finite Team Action' ? [direct] : [])], service: { pluginId: 'acme.action-form', localId: 'account' } });
+            ...(acceptsTeamResource && !eventSource ? [direct] : []),
+            ...(declaration === 'finite Action' ? [accountShare, directAccountShare] : [])],
+            service: { pluginId: 'acme.action-form', localId: 'account' } });
     });
 
     it('uses the target Action occurrence rather than the aggregate projection generation for Action-form Connected Account options', async () => {
@@ -845,6 +863,7 @@ describe('daemon contribution registry projection rpc handler', () => {
             },
             serviceRefs: [{ pluginId: 'acme.action-form', localId: 'account' }],
             signal: expect.any(AbortSignal),
+            selectOption: expect.any(Function),
         });
         expect(targetActionInvocations.invoke).not.toHaveBeenCalled();
     });

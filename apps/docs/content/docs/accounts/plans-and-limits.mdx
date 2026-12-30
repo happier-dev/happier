@@ -11,7 +11,7 @@ On Happier Cloud, the plan affects how long an inactive Session stays in cloud h
 
 The Happier Cloud plan with Always-On includes 25 standalone checks. A Machine enrolled as a Managed Server includes its own daemon and service checks separately. If you end its enrollment, those checks count toward the standalone allowance and stay on.
 
-For hosted Apps, the monthly analytics allowance counts every event your page sends. Page views by known bots that run your page's script count too. They appear on the site's Growth page and never as visitors.
+For hosted Apps, stored analytics events count toward the monthly allowance. An event with an unconfirmed outcome can also hold a unit. If a new event would exceed the allowance, your Home checks pending events it can locate for that period and releases units for confirmed failed writes. Page views by known bots that run your page's script count too. They appear on the site's Growth page and never as visitors.
 
 A Home can also limit how many agents work at once and how many Machines stay connected. When all agent places are taken, the refused message stays in the Session with **Stop an agent…**: stop one of the listed Sessions and your message is sent again. When all Machine places are taken, the new computer is not connected. Its terminal names the limit; if you connected it from the App over SSH, the App also offers **Free a place…**. Remove a Machine or mark it as replaced, then try again.
 

@@ -772,10 +772,11 @@ describe('visible session-list retained attention through real state', () => {
         } finally { await hook.unmount(); }
     });
 
-    it('shows a pending approval from everywhere in the mounted Failed Space', async () => {
+    it('shows a pending approval from everywhere in hosted and standalone Failed Spaces', async () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const { SessionsListPaneContent } = await import('@/components/sessions/shell/SessionsListPaneContent');
-        const { SessionsListViewWithFilterController } = await import('@/components/sessions/shell/SessionsList');
+        const { SessionsList, SessionsListViewWithFilterController } = await import('@/components/sessions/shell/SessionsList');
+        const { buildSessionListIndexNodeId } = await import('@/sync/domains/sessionList/sessionListIndex');
         const { selectCollectionSpace } = await import('@/sync/domains/session/listing/sessionListSpaces');
         const pending = createSessionFixture({ id: 'outside-approval', serverId, owner: 'u1', seq: 1,
             viewer: currentViewer(1, 1, null, 1), pendingPermissionRequestCount: 1,
@@ -810,10 +811,21 @@ describe('visible session-list retained attention through real state', () => {
             expect(screen.root.findByType(SessionsListViewWithFilterController).props.filterController.includeNeedsYouEverywhere).toBe(true);
             expect(ids()).toContain(pending.id);
             expect(pane().filterResult).toMatchObject({ matchedCount: 0, attentionSupplementCount: 1 });
+            await screen.update(<InjectedAuthProvider credentials={account!.credentials}>
+                <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider>
+                    <SessionsList pathname="/session/recent" />
+                </CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+            </InjectedAuthProvider>);
+            const rowIds = (['needsYou', 'base'] as const).map(occurrenceRole =>
+                `session-list-item-${buildSessionListIndexNodeId({ type: 'session', serverId, sessionId: pending.id, occurrenceRole })}`);
+            const approvalRows = () => screen.root.findAll(node => typeof node.type === 'string' && rowIds.includes(node.props.testID));
+            await flushHookEffects({ cycles: 4, turns: 3 });
+            expect(screen.root.findByType(SessionsListViewWithFilterController).props.filterController.includeNeedsYouEverywhere).toBe(true);
+            expect(approvalRows().length).toBeGreaterThan(0);
             await act(async () => storage.getState().applySettingsLocal({ collectionSpacesV1: { v: 1,
                 spaces: [{ ...space, includeNeedsYouEverywhere: false }] } }));
             await flushHookEffects();
-            expect(ids()).not.toContain(pending.id);
+            expect(approvalRows()).toHaveLength(0);
         } finally { await screen.unmount(); }
     });
 

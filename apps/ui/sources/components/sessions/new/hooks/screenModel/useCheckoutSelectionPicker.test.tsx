@@ -6,6 +6,7 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import type { ScmWorkingSnapshot } from '@/sync/domains/state/storageTypes';
 import { installNewSessionScreenModelCommonModuleMocks } from '../newSessionScreenModelTestHelpers';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { resolveNewSessionCheckoutChipModel } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { NEW_SESSION_WORKTREE_STALE_THRESHOLD_MS } from './_constants';
 
@@ -165,4 +166,28 @@ it('updates a rendered clean worktree at its strict stale-status deadline', asyn
         await screen.unmount();
         await hook.unmount();
     }
+});
+
+it('shows the selected linked worktree after refreshing its inventory', async () => {
+    const snapshot = makeSnapshot();
+    const selectedPath = '/repo/other';
+    const hook = await renderHook((refreshed: boolean) => {
+        const repoScmSnapshot = refreshed ? { ...snapshot, repo: { ...snapshot.repo,
+            worktrees: snapshot.repo.worktrees?.map(worktree => ({ ...worktree, isCurrent: !worktree.isMain })),
+        } } : snapshot;
+        return useCheckoutSelectionPicker({
+            repoScmSnapshot, selectedPath, selectedMachineId: 'picker-machine', onSelectCheckoutPath: vi.fn(),
+            checkoutChipModel: resolveNewSessionCheckoutChipModel({ selectedPath, checkoutCreationDraft: null,
+                repoSnapshot: repoScmSnapshot }),
+        });
+    }, { initialProps: false });
+    const linkedId = hook.getCurrent()!.selectedOptionId;
+    const readOptions = () => hook.getCurrent()!.rootStep.sections
+        .flatMap(section => section.kind === 'static' ? section.options : []);
+    expect(readOptions().find(option => option.id === linkedId)?.subtitle).toBe('/repo/other');
+    await hook.rerender(true);
+    expect(hook.getCurrent()?.selectedOptionId).toBe(linkedId);
+    expect(readOptions().filter(option => option.id === linkedId)).toHaveLength(1);
+    expect(readOptions().filter(option => option.id === 'current_path')).toHaveLength(1);
+    await hook.unmount();
 });

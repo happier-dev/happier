@@ -3,8 +3,8 @@ import axios from '@/api/client/credentialAxios';
 import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
-import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationV3RunListResponseSchema,
-  type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_HOSTED_WORKFLOW_SITE_QUERY, AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema, AutomationTriggerPatchRequestSchema, AutomationV3RunListResponseSchema,
+  type AutomationTriggerPatchRequest, type AutomationTriggerEventDeclarationsRequest } from '@happier-dev/protocol/automations/automationApiV3';
 import { isUnsupportedAutomationRunNowBodyV1, type AutomationRunNowBodyV1, type AutomationRunNowSocialTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
@@ -53,8 +53,9 @@ function automationHttpError(status: number, body: unknown) {
   if (code === 'automation_disabled' || code === 'automation_not_found') return createHttpStatusError(status, message, code);
   const semanticFailure = code ? normalizeWorkflowActionThrownError(Object.assign(new Error(message), { code })) : null;
   if (semanticFailure && (semanticFailure.errorCode !== 'storage_unavailable' || code === 'storage_unavailable')) {
-    // Keep the validated refusal for the Action diagnostic alongside the HTTP status.
-    return Object.assign(createHttpStatusError(status, message, semanticFailure.errorCode), {
+    // Let the Workflow presenter explain a conflict while keeping its typed HTTP evidence.
+    const semanticMessage = semanticFailure.errorCode === 'currentness_conflict' ? semanticFailure.errorCode : message;
+    return Object.assign(createHttpStatusError(status, semanticMessage, semanticFailure.errorCode), {
       cause: semanticFailure,
       ...('details' in semanticFailure ? { details: semanticFailure.details } : {}),
     });
@@ -164,6 +165,7 @@ export async function runAutomationNowReceipt(params: Readonly<{
   automationId: string;
   idempotencyKey?: string | null;
   scheduledSocialPostId?: AutomationRunNowSocialTarget['scheduledSocialPostId'];
+  scheduledSocialDraftRevision?: AutomationRunNowSocialTarget['scheduledSocialDraftRevision'];
   privateProvisionPress?: AutomationRunNowBodyV1['privateProvisionPress'];
   authorization?: ExternalActionExecutionAuthorizationV1;
   requiresRequesterCustody?: boolean;
@@ -173,11 +175,13 @@ export async function runAutomationNowReceipt(params: Readonly<{
   signal?: AbortSignal;
 }>): Promise<AutomationV3RunMutationResponse> {
   const path = `/v3/automations/${encodeURIComponent(params.automationId)}/run-now`;
-  const { scheduledSocialPostId, privateProvisionPress } = params;
-  const body = scheduledSocialPostId === undefined && privateProvisionPress === undefined ? undefined : {
-    ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
-    ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),
-  };
+  const { scheduledSocialPostId, scheduledSocialDraftRevision, privateProvisionPress } = params;
+  const body = scheduledSocialPostId === undefined && scheduledSocialDraftRevision === undefined && privateProvisionPress === undefined
+    ? undefined : {
+        ...(scheduledSocialPostId === undefined ? {} : { scheduledSocialPostId }),
+        ...(scheduledSocialDraftRevision === undefined ? {} : { scheduledSocialDraftRevision }),
+        ...(privateProvisionPress === undefined ? {} : { privateProvisionPress }),
+    };
   const root = params.authorization?.binding;
   const requester = params.authorization?.requesterHttpProjection;
   // The host stamp admits this child. Home checks the saved Social target under the requester's Account.
@@ -188,7 +192,8 @@ export async function runAutomationNowReceipt(params: Readonly<{
       root.actionId !== WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID
       || (root.automationId !== undefined && root.automationId !== params.automationId)
       || root.idempotencyKey !== (params.idempotencyKey ?? undefined)
-      || root.scheduledSocialPostId !== scheduledSocialPostId))) {
+      || root.scheduledSocialPostId !== scheduledSocialPostId
+      || root.scheduledSocialDraftRevision !== scheduledSocialDraftRevision))) {
     throw Object.assign(new Error('credential_scope_denied'), { code: 'credential_scope_denied' });
   }
   const headers = root && requester ? await requester.createRequestHeaders({
@@ -233,10 +238,11 @@ export async function runAutomationNowReceipt(params: Readonly<{
 async function requestAutomationDefinition(params: Readonly<{
   token: string; method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'; automationId?: string; body?: unknown; signal?: AbortSignal;
   hostedWorkflowSite?: true;
+  triggerPatch?: true;
 }>): Promise<unknown | null> {
   const response = await axios.request({
     method: params.method,
-    url: `${resolveServerHttpBaseUrl()}/v3/automations${params.automationId ? `/${encodeURIComponent(params.automationId)}` : ''}${params.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`,
+    url: `${resolveServerHttpBaseUrl()}/v3/automations${params.automationId ? `/${encodeURIComponent(params.automationId)}` : ''}${params.triggerPatch ? '/triggers' : ''}${params.hostedWorkflowSite ? hostedWorkflowSiteQuery : ''}`,
     headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${params.token}`,
       ...(params.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
     ...(params.body === undefined ? {} : { data: params.body }), timeout: AUTOMATION_HTTP_TIMEOUT_MS, validateStatus: () => true,
@@ -267,6 +273,13 @@ export async function updateAutomationDefinition(params: Readonly<{ token: strin
   const body = AutomationDefinitionPatchRequestSchema.parse(params.input);
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
     signal: params.signal, method: 'PATCH', body }), raw => AutomationDefinitionDetailSchema.parse(raw));
+}
+export async function updateAutomationSchedulePolicy(params: Readonly<{ token: string; automationId: string;
+  input: AutomationTriggerPatchRequest; signal?: AbortSignal;
+}>): Promise<AutomationDefinitionDetail> {
+  const body = AutomationTriggerPatchRequestSchema.parse(params.input);
+  return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,
+    signal: params.signal, method: 'PATCH', triggerPatch: true, body }), raw => AutomationDefinitionDetailSchema.parse(raw));
 }
 export async function reconcileAutomationDefinition(params: Readonly<{ token: string; automationId: string; input: AutomationDefinitionReconcileRequest; signal?: AbortSignal; hostedWorkflowSite?: true }>): Promise<AutomationDefinitionDetail> {
   return parseMutationReceipt(await requestAutomationDefinition({ token: params.token, automationId: params.automationId,

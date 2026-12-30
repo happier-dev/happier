@@ -2,6 +2,7 @@ import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
   SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_ACTION_IDS_V1, WORKFLOW_READ_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
+import { isProjectWorkerExecutionActionIdV1 } from './projectActionIdsV1.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { findActionSpec } from './actionSpecs.js';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from './workflowTriggerActionIds.js';
@@ -168,16 +169,17 @@ export function isAgentStartActionV1(actionId: string): boolean {
 }
 
 /**
- * The commands that start a computer when the person presses them themselves: a terminal, a Run, resuming a stopped Session or
- * answering a request that waits there. A new Session counts as a message. Only opening a Session never gets here: `session.open` needs the computer for a resume alone.
+ * A person's own terminal, Run, Project script or compute command, Session resume or answer to a waiting request can start a computer.
+ * A new Session counts as a message. The `session.open` Action needs the computer only on resume.
  */
 export function isManagedWakeOwnPressActionId(actionId: string): boolean {
-  return isMachineTerminalOpenOrRestartActionIdV1(actionId) || actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+  return isMachineTerminalOpenOrRestartActionIdV1(actionId) || isProjectWorkerExecutionActionIdV1(actionId)
+    || actionId === WORKFLOW_RUN_START_ACTION_ID_V1
     || actionId === SESSION_OPEN_ACTION_ID_V1 || actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1
     || isAgentStartActionV1(actionId) && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
 
-/** The commands whose start another person's managing computer carries out under its own Account, as Home decides: a terminal, a Run, a resumed or a new Session, or an answered request. */
+/** A controller carries out these starts and new Session starts under its installed Account when the requester has Use. Home decides the start. */
 export function isManagedWakeStartedForRequesterActionId(actionId: string): boolean {
   return isManagedWakeOwnPressActionId(actionId) || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
 }

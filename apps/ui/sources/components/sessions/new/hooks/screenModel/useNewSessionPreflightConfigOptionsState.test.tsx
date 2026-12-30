@@ -323,7 +323,7 @@ describe('useNewSessionPreflightConfigOptionsState', () => {
             return null;
         }
 
-        const root = (await renderScreen(React.createElement(Harness))).tree;
+        const initialRoot = (await renderScreen(React.createElement(Harness))).tree;
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(readLatest().unavailable).toBe(true);
@@ -334,7 +334,18 @@ describe('useNewSessionPreflightConfigOptionsState', () => {
         expect(readLatest().unavailable).toBe(true);
 
         await act(async () => {
-            await vi.advanceTimersByTimeAsync(DYNAMIC_CONFIG_OPTIONS_PROBE_ERROR_BACKOFF_MS + 1);
+            await vi.advanceTimersByTimeAsync(DYNAMIC_CONFIG_OPTIONS_PROBE_ERROR_BACKOFF_MS / 2);
+        });
+
+        await act(async () => initialRoot.unmount());
+        const root = (await renderScreen(React.createElement(Harness))).tree;
+        expect(readLatest().unavailable).toBe(true);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(DYNAMIC_CONFIG_OPTIONS_PROBE_ERROR_BACKOFF_MS / 2 - 1);
+        });
+        expect(capabilityRpc).toHaveBeenCalledTimes(1);
+        await act(async () => {
+            await vi.advanceTimersByTimeAsync(1);
         });
 
         await waitForHomeGovernance(async () => {

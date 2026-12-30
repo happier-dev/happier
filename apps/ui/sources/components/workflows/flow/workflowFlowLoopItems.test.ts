@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowProgressEnvelopeV1Schema, type WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+
+import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import { projectWorkflowFlow, type WorkflowFlowNodeRunState } from './workflowFlowProjection';
-import { resolveWorkflowFlowLoopScope, type WorkflowFlowLoopItemStatus } from './workflowFlowLoopItems';
+import { projectWorkflowRunItems, resolveWorkflowFlowLoopScope, type WorkflowFlowLoopItemStatus } from './workflowFlowLoopItems';
 
 function step(id: string) {
     return { kind: 'step' as const, id, document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
@@ -120,5 +123,73 @@ describe('resolveWorkflowFlowLoopScope', () => {
         const scope = resolve(new Map([['fix', [before]]]));
         expect(scope.runStates.get('fix')).toEqual([before]);
         expect(scope.loops.size).toBe(0);
+    });
+});
+
+describe('projectWorkflowRunItems', () => {
+    function row(id: string, parentRecordId: string | null, memberOrdinal: string, lifecycle: Lifecycle, attempt = '0') {
+        return createWorkflowInvocationIndexFixture({ id, parentRecordId, memberOrdinal, lifecycle, attempt });
+    }
+
+    const root = row('root', null, '0', 'running');
+    const listStep = row('list', root.id, '0', 'completed');
+    const repeated = row('loop', root.id, '1', 'running');
+    const failed = row('item-7', repeated.id, '7', 'failed');
+    const canceled = row('item-9', repeated.id, '9', 'cancelled');
+    const failedStep = row('exact-failure', failed.id, '0', 'failed');
+    const retry = row('exact-retry', failed.id, '0', 'running', '1');
+
+    function open(index: ReturnType<typeof row>, fields: Omit<WorkflowProgressEnvelopeV1, 'kind' | 'attempt' | 'logicalInvocationRecordId'>) {
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            attempt: index.attempt, logicalInvocationRecordId: index.id, ...fields });
+        return [index.id, { index, progress }] as const;
+    }
+
+    function itemScope(index: number) {
+        return [{ kind: 'iteration' as const, blockId: 'issues', index }];
+    }
+
+    const loopPage = [
+        open(repeated, { blockKind: 'loop', invocationPath: { blockId: 'issues', scope: [] }, container: {
+            kind: 'loop', mode: 'items', source: { kind: 'result', recordId: listStep.id, path: [] },
+            nextMemberIndex: '10', nextBodyBlockOrdinal: '0', itemCount: '240',
+        } }),
+        open(failed, { blockKind: 'loop', invocationPath: { blockId: 'issues', scope: itemScope(7) },
+            frame: { ownerBlockId: 'issues', source: { kind: 'item', index: '7', displayLabel: 'Safe item title' } } }),
+        open(canceled, { blockKind: 'loop', invocationPath: { blockId: 'issues', scope: itemScope(9) },
+            frame: { ownerBlockId: 'issues', source: { kind: 'item', index: '9' } } }),
+    ];
+    const failurePage = open(failedStep, { blockKind: 'step', invocationPath: { blockId: 'fix', scope: itemScope(7) },
+        execution: { kind: 'session_ready', sessionId: 'failed-worker' } });
+    const retryPage = open(retry, { blockKind: 'step', invocationPath: { blockId: 'fix', scope: itemScope(7) },
+        previousAttemptRecordId: failedStep.id,
+        execution: { kind: 'session_ready', sessionId: 'retry-worker' } });
+
+    it('uses the recorded total, leaves unread items unknown and opens the exact current step', () => {
+        const beforeRetry = [root, listStep, repeated, failed, canceled, failedStep];
+        const groups = projectWorkflowRunItems({ invocations: beforeRetry,
+            invocationEvidenceById: new Map([...loopPage, failurePage]), canInspectExecution: true });
+        expect(groups).toEqual([expect.objectContaining({ total: 240, unknownCount: 238, completedCount: 0, items: [
+            expect.objectContaining({ index: 7, path: { blockId: 'issues', scope: itemScope(7) }, label: 'Safe item title',
+                lifecycle: 'failed', invocationId: 'exact-failure', workerRefs: [{ kind: 'session', sessionId: 'failed-worker' }] }),
+            expect.objectContaining({ index: 9, lifecycle: 'cancelled', label: null }),
+        ] })]);
+
+        const afterRetry = [...beforeRetry, retry];
+        const afterEvidence = new Map([...loopPage, failurePage, retryPage]);
+        expect(projectWorkflowRunItems({ invocations: afterRetry, invocationEvidenceById: afterEvidence,
+            canInspectExecution: true })[0]?.items[0]).toMatchObject({ invocationId: 'exact-retry', workerRefs: [{ kind: 'session', sessionId: 'retry-worker' }] });
+        expect(projectWorkflowRunItems({ invocations: afterRetry, invocationEvidenceById: afterEvidence,
+            canInspectExecution: false })[0]?.items[0]?.workerRefs).toEqual([]);
+        const revisedFrame = { ...failed, contentRevision: '1' };
+        expect(projectWorkflowRunItems({ invocations: [root, listStep, repeated, revisedFrame, canceled, failedStep, retry],
+            invocationEvidenceById: afterEvidence, canInspectExecution: true })[0]).toMatchObject({
+            total: 240, unknownCount: 239, items: [expect.objectContaining({ index: 9 })],
+        });
+    });
+
+    it('does not make Items for a Run with no recorded item loop', () => {
+        expect(projectWorkflowRunItems({ invocations: [root, listStep], invocationEvidenceById: new Map(),
+            canInspectExecution: true })).toEqual([]);
     });
 });

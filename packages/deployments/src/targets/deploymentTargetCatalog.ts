@@ -7,7 +7,8 @@ import { buildQualifiedPluginContributionKey, qualifyPluginContributionReference
 import { resolvePluginActionConnectedAccountUseRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { resolveDeploymentTargetPlansTextV1, type DeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
-import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/v2';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { DeploymentTargetLinkProviderContentV1Schema, type DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { DeploySuggestionCatalogV1, DeploySuggestionTargetPortRowV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
@@ -32,6 +33,22 @@ export function readPlatformResourceName(content: Partial<DeploymentTargetLinkPr
 /** A name acknowledged by the provider for a resource Happier created. */
 export function readCreatedPlatformResourceName(provider: DeploymentTargetLinkProviderContentV1 | undefined): string | null {
   return provider?.providerResourceOrigin === 'created' ? readPlatformResourceName(provider) : null;
+}
+
+/** Project the provider's acknowledged database identity and its presentation into link content. */
+export function readManagedDataLinkProviderContentV1(credentialPrincipal: unknown, value: unknown, requestedName?: unknown) {
+    if (!isRecord(value) || value.status === 'outcome_unknown' || value.status === 'unavailable' || value.status === 'adoption_required') return null;
+    const name = typeof value.serviceName === 'string' && value.serviceName ? value.serviceName
+        : typeof requestedName === 'string' && requestedName ? requestedName : undefined;
+    const parsed = DeploymentTargetLinkProviderContentV1Schema.safeParse({ credentialPrincipal,
+        providerIdentity: value.providerIdentity, providerEnvironment: value.providerEnvironment,
+        ...(value.providerResourceOrigin === undefined ? {} : { providerResourceOrigin: value.providerResourceOrigin }),
+        ...(name ? { preparedNative: { projectName: name } } : {}),
+        ...(typeof value.engine === 'string' ? { data: { engine: value.engine,
+            ...(typeof value.engineVersion === 'number' || typeof value.engineVersion === 'string' ? { version: String(value.engineVersion) }
+                : typeof value.version === 'string' ? { version: value.version } : {}),
+            ...(value.providerConsole === undefined ? {} : { providerConsole: value.providerConsole }) } } : {}) });
+    return parsed.success ? parsed.data : null;
 }
 
 /** The consumed S0 daemon contribution. Role references use the public Action front door. */
@@ -70,6 +87,9 @@ function normalizeTarget(entry: DeploymentTargetDeclarationV1): DeploymentTarget
     if (entry.definition.role === 'data') {
         if (entry.definition.dataV1?.branches?.previewChoices) {
             roles.branches = Object.assign(roles.branches ?? {}, { previewChoices: true });
+        }
+        if (entry.definition.dataV1?.branches?.providerNativePreview) {
+            roles.branches = Object.assign(roles.branches ?? {}, { providerNativePreview: true });
         }
         if (entry.definition.dataV1?.connectionSecret?.previewSaveDuringBranchCreate) {
             roles.connectionSecret = Object.assign(roles.connectionSecret ?? {}, { previewSaveDuringBranchCreate: true });

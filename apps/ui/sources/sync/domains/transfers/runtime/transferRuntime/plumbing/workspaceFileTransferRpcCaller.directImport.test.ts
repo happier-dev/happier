@@ -41,8 +41,9 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/guardedMachineRpc', () => 
     }),
 }));
 
-vi.mock('../routing/resolvePreferScopedMachineRpc', () => ({
-    resolvePreferScopedMachineRpc: vi.fn(async () => true),
+// The Home's feature answer never arrives in this file.
+vi.mock('@/sync/api/capabilities/getReadyServerFeatures', () => ({
+    getReadyServerFeatures: () => new Promise(() => {}),
 }));
 
 vi.mock('@/utils/system/runtimeFetch', () => {
@@ -147,6 +148,15 @@ describe('workspaceFileTransferRpcCaller direct import', () => {
             }),
         ]);
         expect(state.fetchCalls).toHaveLength(0);
+    });
+
+    it('sends the first request without waiting for the features of the Home', async () => {
+        state.machineRpcCalls = [];
+        const { createWorkspaceFileTransferRpcCaller } = await import('../families/workspaceFileTransferRpcCaller');
+        const caller = createWorkspaceFileTransferRpcCaller({ machineId: 'machine-1', serverId: 'server-1' });
+        void caller.call({ machineMethod: RPC_METHODS.STAT_FILE, request: { path: 'nested/file.txt' } });
+        await Promise.resolve();
+        expect(state.machineRpcCalls).toEqual([expect.objectContaining({ preferScoped: true })]);
     });
 
     it('returns a fail-closed transfer error when the guarded machine RPC throws', async () => {

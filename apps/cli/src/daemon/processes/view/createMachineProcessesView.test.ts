@@ -260,6 +260,10 @@ it('checks left-behind display facts from the authorized row without disclosing 
             row: { ref, name: 'watcher', command: 'watcher', level: 'left_behind' } })));
         expect(MachineProcessesGetResultV1Schema.parse(await view.get({ machineId: 'machine', ref: refs[0]! },
             { accountId: 'owner', custodianAccountId: 'owner' })).row).toMatchObject({ name: 'watcher', command: 'watcher' });
+        // The kill confirmation shows why it's this owner's from the check itself.
+        const single = MachineProcessesCheckResultV1Schema.parse(await view.check({ machineId: 'machine', refs: [refs[0]!] },
+            { accountId: 'owner', custodianAccountId: 'owner' })).checks[0]!;
+        expect(single.row).toMatchObject({ evidence: expect.arrayContaining([expect.objectContaining({ state: 'met' })]) });
         expect((await view.check({ machineId: 'machine', refs }, { accountId: 'foreign', custodianAccountId: 'owner' })).checks)
             .toEqual(refs.map(ref => ({ ref, present: false, identityEqual: false })));
         const child = native.rows.get(300)!;

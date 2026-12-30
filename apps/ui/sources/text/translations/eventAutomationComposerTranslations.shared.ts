@@ -2,6 +2,9 @@
 
 export const english = {
     eventAutomationComposer: {
+        existingTasks: ({ count }: { count: number }) => count === 1 ? `1 existing Task` : `${count} existing Tasks`,
+        openMatchingTasks: 'Open in Tasks',
+        alsoWorkOnThese: 'Include already labelled Tasks',
         payloadSample: 'Sample payload',
         technicalDetails: 'Technical details',
         addFilterClause: 'Filter',
@@ -51,6 +54,7 @@ export const english = {
             attention: 'Needs attention',
         },
         sourceStatusCode: {
+            deploymentControllerChanged: 'The Environment’s computer changed. The event’s author must choose the new computer in Edit Event and save.',
             credentialMissing: 'Credential required',
             credentialRevoked: 'Credential revoked',
             rateLimited: 'Rate limited',

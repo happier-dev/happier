@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAccountUsageRoutes';
 import { registerPrivateLabelRecipientCensusRoute } from '@/app/api/routes/account/registerPrivateLabelRecipientCensusRoute';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { settleUsageCount } from '@/app/usage/counted/usageCount';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
@@ -139,6 +140,7 @@ describe('names of shared Team usage', () => {
             const response = await request('POST', '/v2/usage-events', person, event);
             expect(response.statusCode, response.body).toBe(200);
         }
+        await settleUsageCount(person.id);
         return { projectKey, inProject: inProject.id, alone: alone.id };
     }
 

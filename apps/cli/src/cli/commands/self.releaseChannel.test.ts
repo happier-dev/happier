@@ -11,6 +11,7 @@ import {
     promoteVersionedPayload,
     readDefaultManagedReleaseChannel,
     resolveDesiredShimTargets,
+    resolveInstalledFirstPartyComponentPaths,
     writeDefaultManagedReleaseChannel,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { reloadConfiguration } from '@/configuration';
@@ -68,6 +69,8 @@ describe('happier self release-channel', () => {
                 expect.objectContaining({ path: otherShim, source: 'pathBinary' }),
             ]);
             output.logs.length = 0;
+            const { currentPath } = resolveInstalledFirstPartyComponentPaths({ componentId: 'happier-cli', channel: 'publicdev' });
+            await rm(currentPath);
             await handleSelfCliCommand({
                 args: ['self', 'release-channel', 'status', '--json'],
                 rawArgv: ['happier', 'self', 'release-channel', 'status', '--json'],

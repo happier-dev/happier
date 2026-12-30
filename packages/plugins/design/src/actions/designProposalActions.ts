@@ -1,18 +1,49 @@
 import { isPluginActionApprovalRequestCreated, parsePluginHostActionInvocation, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
-import { isRecord } from '@happier-dev/plugin-sdk';
+import { defineComposerAttachment, isRecord } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { CanvasEditDecisionInputV1Schema, CanvasEditProposeInputV1Schema,
     prepareCanvasDiscussionMutationV1, type PrepareCanvasEditCandidateV1 } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
-import type { z } from 'zod/v4';
+import { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
 import { conflict, decodeDesignWorkContent, defineDesignAccountAction, designActionJsonSchema, openDesignArtifactRef } from './designActions.js';
-import { groupDesignProposalOperations } from './designCommentActions.js';
+import { groupDesignProposalOperations, startsDesignDiscussion } from './designCommentActions.js';
 import { DesignProposalCreateInputSchema, DesignProposalCreateResultSchema } from './designProposalContracts.js';
 import { DESIGN_PACKAGE_MIME_V1 } from '../artifacts/designPackageV1.js';
-import type { DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
+import { DesignImprovementRoundIdentitySchema, type DesignImprovementRoundIdentity } from '../ui/designDisplayedRevision.js';
+import { designId } from '../artifacts/designMarkup.js';
 import { DesignLayerEditV1Schema, DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
+
+const refinementSelection = z.strictObject({
+    frameId: designId,
+    target: CanvasEditProposeInputV1Schema.shape.target,
+    selection: z.array(designId).min(1),
+    parentMessageRef: CanvasEditProposeInputV1Schema.shape.parentMessageRef,
+    round: DesignImprovementRoundIdentitySchema.optional(),
+    guidance: z.string().min(1),
+});
+
+export const DESIGN_REFINEMENT_ATTACHMENT = defineComposerAttachment({
+    title: { key: 'plugins.design.text.designSelection', fallback: 'Design selection' },
+    icon: 'preview',
+    cardinality: 'one',
+    display: { kind: 'badge' },
+    value: {
+        parse: value => refinementSelection.parse(value),
+        safeParse: value => refinementSelection.safeParse(value),
+        jsonSchema: designActionJsonSchema(refinementSelection),
+    },
+    runtime: {
+        async resolveForDispatch({ attachments }) {
+            return {
+                attachments: attachments.map(({ instanceId, value }) => ({
+                    instanceId, status: 'ready' as const, context: JSON.stringify(value),
+                })),
+            };
+        },
+    },
+});
 
 export async function proposeCanvasEdit(input: z.infer<typeof CanvasEditProposeInputV1Schema>,
     context: PluginAccountActionContext, summary?: { designName?: string; round?: DesignImprovementRoundIdentity }) {
@@ -63,9 +94,9 @@ async function decideCanvasEdit(input: z.infer<typeof CanvasEditDecisionInputV1S
 export const designProposalActions = {
     [ids.proposalsDecide]: {
         ...defineDesignAccountAction(ids.proposalsDecide, { key: 'plugins.design.actions.proposals.decide', fallback: 'Decide a Design proposal' }, CanvasEditDecisionInputV1Schema, true, decideCanvasEdit,
-            { invokingUi: true, surfaces: ['ui', 'plugin'], personOnly: true }),
-        // The open review shows the change, and its Accept or Decline is the decision. Every other caller is asked.
-        confirmationWhen: { presentUserUi: false },
+            { invokingUi: true, surfaces: ['ui', 'plugin', 'cli'], personOnly: true }),
+        // An open review and a signed person’s CLI command already express the decision.
+        confirmationWhen: { presentUserUi: false, cli: false },
         confirmVerb: { key: 'plugins.design.text.decide', fallback: 'Decide' },
         confirmation: { title: { key: 'plugins.design.text.decideThisProposalQuestion', fallback: 'Decide this proposal?' }, body: { key: 'plugins.design.text.acceptAppliesTheProposedSceneOperationsDecline', fallback: 'Accept applies the proposed scene operations. Decline closes the proposal.' }, confirmLabel: { key: 'plugins.design.text.decide', fallback: 'Decide' } },
     },
@@ -78,7 +109,7 @@ export const designProposalActions = {
                 // Record the current Artifact revision because the proposal author only knows the design's body version.
                 const target = { ...input.target, baseRevision: artifact.revision };
                 return proposeCanvasEdit({ ...input, target }, context, { designName, round });
-            }, { invokingUi: true,
+            }, { invokingUi: true, changesAccount: startsDesignDiscussion,
                 description: 'Propose a change to a Design for a person to accept or decline. Read the Design work first for its revision, frame and layer ids. '
                     + 'The words of a heading or button are their own text layer inside it: set_text needs that layer’s id, set_styles the id of the box around it and CSS names like font-size.' }),
         confirmation: { title: { key: 'plugins.design.text.shareThisProposalQuestion', fallback: 'Share this proposal?' }, body: { key: 'plugins.design.text.reviewersCanChooseWhetherToApplyIt', fallback: 'Reviewers can choose whether to apply it.' }, confirmLabel: { key: 'plugins.design.text.propose', fallback: 'Propose' },

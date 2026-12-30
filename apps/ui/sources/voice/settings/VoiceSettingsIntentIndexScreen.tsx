@@ -108,6 +108,7 @@ export function VoiceSettingsIntentIndexScreen() {
   const machine = { machineId: executionMachine.selectedMachineId, machineLabel: executionMachine.machineLabel, reachableMachineId: executionMachine.machineId };
   const serviceTitle = conversations.serviceTiles.find((tile) => tile.selected)?.title ?? null;
   const conversationsPipeline = buildVoiceConversationsPipeline({
+    credentialSourceKind: conversations.selectedProviderRow?.credentialSourceKind,
     voice,
     serviceTitle,
     readiness: conversations.selectedProviderReadiness ?? null,

@@ -1,9 +1,9 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentBackupMaintenanceFailureEvidenceV1, type DeploymentBackupTestResultV1 } from '@happier-dev/deployments/contracts/v1';
-import { RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1, readResticBackupSummaryV1, readResticRepositoryConfigV1, readResticRepositoryInitializationV1 } from './manifestV1.js';
+import { RESTIC_REPOSITORY_PASSWORD_INCORRECT_EXIT_CODE_V1, readResticBackupSummaryV1, readResticRepositoryConfigV1, readResticRepositoryInitializationV1, isResticVaultCredentialFailureV1 } from './manifestV1.js';
 import { buildResticRequestV1, type ResticAccessV1, type ResticCommandV1 } from './resticExecutor.js';
 import type { DeploymentBackupNativeResultV1 } from '../actions/backups.js';
-import { backupOperationFailureV1, executeBackupOperationStepV1, type DeploymentBackupReadInputV1 } from './verificationV1.js';
+import { backupOperationFailureV1, executeBackupOperationStepV1, readBackupNativeFailureEvidenceV1, type DeploymentBackupReadInputV1 } from './verificationV1.js';
 
 /** Prove write/read/delete through the admitted native owner. Probe snapshots never enter backup inventory. */
 export async function testDeploymentBackupDestinationV1(input: DeploymentBackupReadInputV1 & Readonly<{
@@ -50,7 +50,11 @@ async function executeRepositoryRequestV1(input: DeploymentBackupReadInputV1, co
     if (input.signal.aborted) return repositoryUncertainV1(input.signal);
     const result = await input.execute(buildResticRequestV1({ environmentId: input.environmentId, access: input.access, command }));
     if (input.signal.aborted || result.kind === 'outcome_unknown') return repositoryUncertainV1(input.signal);
-    return result.exitCode === 0 ? result : repositoryNativeFailureV1(result.exitCode);
+    if (result.exitCode === 0) return result;
+    if (isResticVaultCredentialFailureV1(result.exitCode, input.destinationRef)) {
+        return backupOperationFailureV1('backup_vault_recovery_required', 'repository', { ...readBackupNativeFailureEvidenceV1(result) });
+    }
+    return repositoryNativeFailureV1(result.exitCode);
 }
 
 /** Confirm that the admitted read-only access decrypts this restic repository. */

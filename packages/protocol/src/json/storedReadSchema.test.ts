@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod/mini';
 import * as m from 'zod/mini';
-import { createStoredReadSchema, defineStoredReadProjection } from './storedReadSchema.js';
+import { answerReader, createStoredReadSchema, defineStoredReadProjection, exactAnswerPart, optionalAnswerSection } from './storedReadSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { createPluginJsonSchemaZodValueAdapter } from '../plugins/actions/jsonSchemaValidation.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
@@ -313,4 +313,96 @@ it('projects deferred Mini and Core readers with their concrete reference identi
     }
     expect(createStoredReadSchema(recursive).parse({ value: 'a', next: { value: 'b', extra: true } }))
         .toEqual({ value: 'a', next: { value: 'b' } });
+});
+
+describe('answers of a newer Home', () => {
+    it('leaves an unknown field of a closed part out and keeps what open objects carry', () => {
+        const answer = z.looseObject({ row: z.strictObject({ id: z.string(), viewer: z.optional(z.strictObject({ unread: z.boolean() })) }) });
+        const read = answerReader(answer);
+        expect(read.parse({ row: { id: 'a', viewer: { unread: true, later: 1 }, later: 2 }, undeclared: 3 }))
+            .toEqual({ row: { id: 'a', viewer: { unread: true } }, undeclared: 3 });
+        expect(answer.safeParse({ row: { id: 'a', later: 2 } }).success).toBe(false);
+        expect(createStoredReadSchema(answer).parse({ row: { id: 'a' }, undeclared: 3 })).toEqual({ row: { id: 'a' } });
+    });
+
+    it('keeps a known field that only a later closed member declares', () => {
+        const read = answerReader(z.array(z.union([
+            z.strictObject({ status: z.literal('ok') }), z.strictObject({ status: z.literal('ok'), until: z.number() }),
+        ])));
+        expect(read.parse([{ status: 'ok', until: 5 }, { status: 'ok', later: 1 }])).toEqual([{ status: 'ok', until: 5 }, { status: 'ok' }]);
+    });
+
+    it('never reads an unreadable full form as a smaller one', () => {
+        const read = answerReader(z.union([
+            z.strictObject({ status: z.literal('accepted'), id: z.string() }),
+            z.strictObject({ status: z.literal('accepted'), id: z.string(), failure: z.enum(['expired']) }),
+            z.strictObject({ status: z.literal('refused'), reason: z.string() }),
+        ]));
+        const accepted = { status: 'accepted', id: 'm1' };
+        expect(read.parse({ ...accepted, later: 1 })).toEqual(accepted);
+        expect(read.parse({ ...accepted, failure: 'expired', later: 1 })).toEqual({ ...accepted, failure: 'expired' });
+        expect(read.safeParse({ ...accepted, failure: 'newer word' }).success).toBe(false);
+        // A form with another tag is no fuller version of this one: its field name is free here.
+        expect(read.parse({ ...accepted, reason: 'later' })).toEqual(accepted);
+    });
+
+    it('compares the forms of a nested union with the fuller forms beside it', () => {
+        const id = z.string();
+        const read = answerReader(z.union([
+            z.discriminatedUnion('status', [
+                z.discriminatedUnion('status', [
+                    z.strictObject({ status: z.literal('accepted'), id }), z.strictObject({ status: z.literal('expired'), id }),
+                ]),
+                z.strictObject({ status: z.literal('refused'), id }),
+            ]),
+            z.strictObject({ status: z.enum(['accepted', 'repeated']), id, failure: z.enum(['expired']) }),
+            z.strictObject({ status: z.literal('replied'), id, text: z.string() }),
+        ]));
+        const accepted = { status: 'accepted', id: 'm1' };
+        expect(read.parse({ ...accepted, later: 1 })).toEqual(accepted);
+        expect(read.parse({ ...accepted, failure: 'expired', later: 1 })).toEqual({ ...accepted, failure: 'expired' });
+        expect(read.safeParse({ ...accepted, failure: 'newer word' }).success).toBe(false);
+        // 'repeated' and 'replied' are different answers, so the name of the other's field is free here.
+        expect(read.parse({ status: 'repeated', id: 'm1', failure: 'expired', text: 'later' }))
+            .toEqual({ status: 'repeated', id: 'm1', failure: 'expired' });
+    });
+
+    it('reads exact parts inside objects, unions and lazy schemas', () => {
+        const proof = () => z.strictObject({ sessionId: z.string() });
+        const known = { sessionId: 's1' };
+        const unknown = { ...known, later: true };
+        const union = z.discriminatedUnion('status', [
+            z.strictObject({ status: z.literal('available'), proof: exactAnswerPart(proof()) }),
+            z.strictObject({ status: z.literal('unavailable') }),
+        ]);
+        const cases = [
+            [exactAnswerPart(proof()), known, unknown],
+            [union, { status: 'available', proof: known }, { status: 'available', proof: unknown }],
+            [z.lazy(() => exactAnswerPart(proof())), known, unknown],
+            [exactAnswerPart(lazyZodSchema(proof)), known, unknown],
+        ] as const;
+        for (const [part, allowed, refused] of cases) {
+            const read = answerReader(z.strictObject({ part }));
+            expect(read.parse({ part: allowed, later: true })).toEqual({ part: allowed });
+            expect(read.safeParse({ part: refused, later: true }).success).toBe(false);
+        }
+    });
+
+    it('parses a known frame once and retains the original result', () => {
+        let parses = 0;
+        const frame = z.strictObject({ revision: z.number() }).check(z.check(() => { parses += 1; }));
+        const read = answerReader(frame);
+        for (let revision = 0; revision < 100; revision += 1) {
+            expect(read.parse({ revision })).toEqual({ revision });
+        }
+        expect(parses).toBe(100);
+    });
+
+    it('refuses an unknown word, except in a part that only presents', () => {
+        const access = z.strictObject({ level: z.enum(['view', 'edit']) });
+        const read = answerReader(z.strictObject({ access: z.optional(access), badge: optionalAnswerSection(access) }));
+        expect(read.safeParse({ access: { level: 'supervised' } }).success).toBe(false);
+        expect(read.parse({ access: { level: 'view' }, badge: { level: 'supervised' } })).toEqual({ access: { level: 'view' } });
+        expect(read.parse({ badge: { level: 'edit', later: 1 } })).toEqual({ badge: { level: 'edit' } });
+    });
 });

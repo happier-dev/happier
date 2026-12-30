@@ -1,14 +1,14 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex } from '@noble/hashes/utils.js';
+import { builtInAcpRegistrySourceUrlV1 } from './registrySourceIdentityV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isCatalogWebUrlV1 } from '../marketplace/catalogWebUrlV1.js';
 import { normalizeRegistrySourceUrlV1 } from './registrySourceUrlV1.js';
 import { RegistryPackageContentSourceV1Schema } from './registryPackageContentSourceV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { DeploymentTemplateV1 } from '../plugins/contributions/deploymentTemplates.js';
-import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } from '../marketplace/catalogSourceIdentityV1.js';
+import { normalizeMarketplaceSourceUrlV1 } from '../marketplace/catalogWebUrlV1.js';
 
 import {
   COMMUNITY_ARTIFACT_KINDS_V1, LEGACY_CATALOG_KINDS_V1, REGISTRY_FORMAT_KINDS_V1, RegistryFormatV1Schema,
@@ -101,11 +101,7 @@ export const RegistrySourcesReadEnvelopeV1Schema=lazyZodSchema(()=>z.object({v:z
   disabledSourceIds:z.optional(z.array(z.string().check(z.minLength(1))))}));
 
 export { normalizeRegistrySourceUrlV1 } from './registrySourceUrlV1.js';
-export function deriveRegistrySourceIdV1(url: string, format?: RegistryFormatV1): string {
-  const normalized = normalizeRegistrySourceUrlV1(url);
-  const identity = format === 'design-md' ? `${format}:${normalized}` : normalized;
-  return `registry:${bytesToHex(sha256(new TextEncoder().encode(identity))).slice(0, 12)}`;
-}
+export { deriveRegistrySourceIdV1, deriveAcpRegistryDefinitionId, readBuiltInAcpRegistryDefinitionIdV1 } from './registrySourceIdentityV1.js';
 /** One address holds one source, except that a repository's Design Systems are a source of their own. */
 export function isRegistrySourceAtV1(source: Pick<RegistrySourceV1, 'url' | 'format'>, url: string, design: boolean): boolean {
   return (source.format === 'design-md') === design && (source.url === url
@@ -231,6 +227,12 @@ const BUILT_IN_APP_TEMPLATE_CATALOGS_V1: readonly Readonly<{
   },
 ];
 
+export const BUILT_IN_ACP_REGISTRY_SOURCE_V1 = {
+  id: 'builtin:acp-registry', title: 'ACP Registry', format: 'acp-registry', kinds: ['agent'],
+  url: builtInAcpRegistrySourceUrlV1, enabled: true,
+  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+} satisfies RegistryRemoteSourceDescriptorV1;
+
 export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescriptorV1[] = [{
   id: HAPPIER_PICKS_SOURCE_ID, title: DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, format: 'happier-catalog', kinds: [...LEGACY_CATALOG_KINDS_V1],
   url: DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
@@ -244,11 +246,7 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescript
 }, {
   id: 'builtin:mcp-registry', title: 'MCP Registry', format: 'mcp-registry', kinds: ['mcpServer'],
   url: 'https://registry.modelcontextprotocol.io', enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
-  id: 'builtin:acp-registry', title: 'ACP Registry', format: 'acp-registry', kinds: ['agent'],
-  url: 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', enabled: true,
-  addedAt: 0, origin: { kind: 'built_in' }, removable: false,
-}, {
+}, BUILT_IN_ACP_REGISTRY_SOURCE_V1, {
   id: COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, title: 'Community npm', format: 'happier-npm', kinds: ['plugin', 'agent'],
   url: `${PUBLIC_NPM_REGISTRY_ORIGIN_V1}/-/v1/search`, enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
@@ -268,6 +266,9 @@ export const BUILT_IN_REGISTRY_SOURCES_V1: readonly RegistryRemoteSourceDescript
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }, {
   id: 'builtin:petdex', title: 'petdex.dev', format: 'petdex', kinds: ['pet'], url: 'https://petdex.dev',
+  enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
+}, {
+  id: 'builtin:openpets', title: 'OpenPets', format: 'codex-pets', kinds: ['pet'], url: 'https://openpets.sh',
   enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false,
 }];
 

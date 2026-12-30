@@ -1,3 +1,5 @@
+import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
+import { expectedDeploymentContentOwner } from '../../deploymentContentOwner';
 import { isDeepStrictEqual } from 'node:util';
 import { homedir } from 'node:os';
 import { mapWithConcurrency } from '@/utils/async/mapWithConcurrency';
@@ -18,10 +20,10 @@ import { projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deploy
 import type { ActionExecutorContext, DeploymentDomainChildRpcV1, DeploymentDomainDiscoverChildRpcV1 } from '@happier-dev/protocol';
 import type { DeploymentDomainDnsChildRpcV1, DeploymentDomainReviewChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import { isDeploymentDomainAddActionIdV1, isDeploymentDomainRemoveActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { createActionExecuteFailureError, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, SAVED_CONTENT_AUTHORSHIP_REQUIRED, readActionFailureCauseV1, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentTargetLinkForHost } from '../../readTargetLinkForHost';
 import { environmentSecretBindingIdentityV1, type DeploymentEnvironmentDetailV1, type EnvironmentSecretBindingV1 } from '@happier-dev/deployments/contracts/v1';
-import { readDeploymentDomainArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import { readDeploymentDomainContentForHost, type OpenedDomainArtifact } from '../../readDomainForHost';
 import { readDeploymentEnvironmentContentForHost } from '../../readEnvironmentForHost';
 import { readDeploymentMachineForHost } from '../../readDeploymentMachineForHost';
 import { readInstallationIdentityIfExistsSync, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
@@ -38,6 +40,7 @@ import { readNativeCaddyHostListeners, readNativeDefaultRouteAddress } from '@/m
 import { readNativeCaddyDnsReadiness, nativeCaddyDnsResult } from '@/machines/reachability/nativeCaddyDnsReadiness';
 import { readNativeCaddyCertificateRenewal } from '@/machines/reachability/nativeCaddyCertificateRenewal';
 import { readNativeComposeLogsForHost } from '@/daemon/local/services/launch/nativeComposeLogs';
+import { openNativeDockerStream } from '@/daemon/local/services/launch/nativeDockerStream';
 import { MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES } from '@/plugins/runtime/invocation/services/managedServiceNativeLogBudget';
 import { createNativeCaddyRoutes } from '@/machines/reachability/nativeCaddyRoutes';
 import type { StoredCredentials } from '@/persistence';
@@ -118,10 +121,10 @@ const serviceUnavailable = (job: Exclude<DomainJob, DeploymentDomainDnsChildRpcV
  * Caddy writer as Domain activation. No replica/route inventory lives here. */
 export function createOwnServerStartFirstRoutesForHost(host: Readonly<{
     credentials: StoredCredentials; serverId: string; serverHttpBaseUrl: string; machineId: string;
-    open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+    open(id: string, context: ActionExecutorContext): Promise<OpenedDomainArtifact | null>;
     list: Parameters<typeof readDomainCaddyStartFirstLegs>[0]['list'];
     openMany?(ids: readonly string[], context: ActionExecutorContext):
-        Promise<readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[]>;
+        Promise<readonly PromiseSettledResult<OpenedDomainArtifact | null>[]>;
 }>): NonNullable<OwnServerDeploymentTargetHostInput['readStartFirstRoutes']> {
     return async (request, input) => {
         const identity = readInstallationIdentityIfExistsSync();
@@ -188,7 +191,7 @@ export function createOwnServerDomainNative(host: Readonly<{
     captureNativeSetup?(): DomainNativeSetupForHost;
     ensureServiceObservations?: import('@/plugins/runtime/invocation/services/environmentServiceRecovery').EnsureEnvironmentServices;
     acquirePluginRuntimeRegistryLease?(): Promise<PluginRuntimeRegistryLease>;
-    open(id: string, context: ActionExecutorContext): Promise<DeploymentArtifactDocumentV1 | null>;
+    open(id: string, context: ActionExecutorContext, expectedOwner?: ArtifactOwnerV1): Promise<OpenedDomainArtifact | null>;
     readEnvironment: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readEnvironment'];
     readReceipt: import('./ownServerDeploymentTarget').OwnServerDeploymentTargetHostInput['readReceipt'];
 }>) {
@@ -217,8 +220,10 @@ export function createOwnServerDomainNative(host: Readonly<{
             }),
             async readRecentLogs(containerId: string): Promise<Readonly<{ text: string; truncated: boolean }> | null> {
                 const result = await readNativeComposeLogsForHost({ containerIds: [containerId],
-                    run: (args, nativeSignal, capture) => io.run({ command: profile.command, args, cwd: profile.cwd,
-                        env: profile.env, signal: nativeSignal ?? signal, ...capture }),
+                    open: nativeSignal => openNativeDockerStream({ command: profile.command, args: [], cwd: profile.cwd,
+                        env: profile.env, release() {} }, profile.prefix, ['system', 'dial-stdio'], nativeSignal ?? signal),
+                    run: (args, nativeSignal) => io.run({ command: profile.command, args, cwd: profile.cwd,
+                        env: profile.env, signal: nativeSignal ?? signal }),
                 }, { kind: 'read', signal, maxBytes: MANAGED_SERVICE_NATIVE_LOG_PAGE_BYTES });
                 return result.kind === 'page' ? result.page : null;
             },
@@ -235,27 +240,39 @@ export function createOwnServerDomainNative(host: Readonly<{
             && job.capture.environmentContent && job.capture.targetLinkContent && job.topology
             ? { domainRef: job.capture.content, environmentRef: job.capture.environmentContent, linkRef: job.capture.targetLinkContent }
             : undefined;
-        let prefetched: readonly PromiseSettledResult<DeploymentArtifactDocumentV1 | null>[] | undefined;
+        const discoveryEnvironment = job.kind === 'domainDiscover' || reviewing
+            ? await host.readEnvironment({ environmentId: job.input.environmentId, targetLinkId: job.input.targetLinkId,
+                targetLinkScope: 'selected', context }) : undefined;
+        const environmentOwner = discoveryEnvironment?.environment.owner ?? (job.kind === 'domain' ? job.environmentOwner : undefined);
+        const expectedOwner = expectedDeploymentContentOwner(context, environmentOwner);
+        let prefetched: readonly PromiseSettledResult<OpenedDomainArtifact | null>[] | undefined;
         if (domainWorkloadRefs) {
             prefetched = await mapWithConcurrency([
                 domainWorkloadRefs.domainRef.contentArtifactId,
                 domainWorkloadRefs.environmentRef.contentArtifactId,
                 domainWorkloadRefs.linkRef.contentArtifactId,
-            ], 4, id => host.open(id, context).then(
+            ], 4, id => host.open(id, context, expectedOwner).then(
                 value => ({ status: 'fulfilled' as const, value }),
                 reason => ({ status: 'rejected' as const, reason }),
             ));
         }
-        const unwrapSettled = (result: PromiseSettledResult<DeploymentArtifactDocumentV1 | null>): DeploymentArtifactDocumentV1 | null => {
+        const unwrapSettled = (result: PromiseSettledResult<OpenedDomainArtifact | null>): OpenedDomainArtifact | null => {
             if (result.status === 'rejected') throw result.reason;
             return result.value;
         };
+        const capturedEnvironment = prefetched ? unwrapSettled(prefetched[1]!) : null;
+        const retainedEnvironment = domainWorkloadRefs ? readDeploymentEnvironmentContentForHost({
+            ...domainWorkloadRefs.environmentRef, environmentId: job.input.environmentId, owner: environmentOwner,
+        }, capturedEnvironment, context) : undefined;
+        if (retainedEnvironment && !retainedEnvironment.ok)
+            return refuse(retainedEnvironment.error, undefined, retainedEnvironment.failureCause);
         const opened = (job.kind === 'domainDns' || reviewing) && 'content' in job.input
             ? { ok: true as const, content: job.input.content } : await (async () => {
             const reference = job.kind === 'domain' ? job.capture.content : job.input;
             if (!('contentArtifactId' in reference)) return refuse('invalid_action_transport_input');
-            const document = prefetched ? unwrapSettled(prefetched[0]!) : await host.open(reference.contentArtifactId, context);
-            return readDeploymentDomainArtifactV1(reference, document);
+            const document = prefetched ? unwrapSettled(prefetched[0]!) : await host.open(reference.contentArtifactId, context, expectedOwner);
+            return readDeploymentDomainContentForHost(reference, document, context, { id: job.input.environmentId, owner: environmentOwner },
+                { actionId: job.actionId, ...(job.kind === 'domain' ? { placement: job.capture } : {}) });
         })();
         if (!opened.ok) return refuse(opened.error, undefined, opened.failureCause);
         if (opened.content.hostname === null && job.kind !== 'domainDns') return refuse('target_mismatch');
@@ -264,11 +281,12 @@ export function createOwnServerDomainNative(host: Readonly<{
             ? job.topology?.machines.find(machine => machine.machineId === host.machineId
                 && machine.installationId === identity.installationId)?.telemetryApp : undefined;
         let environmentContent: DeploymentEnvironmentDetailV1['content'] | undefined;
+        const plainContent = discoveryEnvironment?.plainContent
+            ?? (capturedEnvironment?.encryptionMode === 'plain' ? true : undefined);
         let namedTunnel = false;
         let members: Array<{ machineId: string; installationId: string; state: 'active' }> = [];
         if (job.kind === 'domainDiscover' || reviewing) {
-            const environment = await host.readEnvironment({ environmentId: job.input.environmentId,
-                targetLinkId: job.input.targetLinkId, targetLinkScope: 'selected', context });
+            const environment = discoveryEnvironment!;
             const link = environment.targetLinks.find(item => item.targetLink.id === job.input.targetLinkId)?.targetLink;
             if (!link || link.targetKind !== 'ownServer') return refuse('target_mismatch');
             environmentContent = environment.content;
@@ -283,16 +301,11 @@ export function createOwnServerDomainNative(host: Readonly<{
         } else if (job.kind === 'domain' && !withoutWorkload) {
             // Accepted work consumes its exact admitted private inputs, never a
             // fresh Source ACL, mutable head reference or target membership.
-            const { environmentContent: environmentRef, targetLinkContent: linkRef } = job.capture;
-            if (!environmentRef || !linkRef || !job.topology) return refuse('target_mismatch');
-            const environment = readDeploymentEnvironmentContentForHost({ ...environmentRef, environmentId: job.input.environmentId },
-                prefetched ? unwrapSettled(prefetched[1]!) : await host.open(environmentRef.contentArtifactId, context), context);
-            if (!environment.ok) return refuse(environment.error, undefined, environment.failureCause);
-            const link = readDeploymentTargetLinkForHost(linkRef,
-                prefetched ? unwrapSettled(prefetched[2]!) : await host.open(linkRef.contentArtifactId, context), context,
-                { id: job.input.environmentId });
+            if (!domainWorkloadRefs || !prefetched || !retainedEnvironment || !job.topology) return refuse('target_mismatch');
+            const link = readDeploymentTargetLinkForHost(domainWorkloadRefs.linkRef, unwrapSettled(prefetched[2]!), context,
+                { id: job.input.environmentId, owner: environmentOwner });
             if (!link.ok) return refuse(link.error, undefined, link.failureCause);
-            environmentContent = environment.content;
+            environmentContent = retainedEnvironment.content;
             members = job.topology.members.map(member => ({ ...member, state: 'active' }));
         }
         if (environmentContent) {
@@ -455,7 +468,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             // A named Tunnel Add applies connector setup on each active member
             // even when its existing Caddy needs no changes.
             const needsNativeSetup = needsCaddySetup || reviewing && namedTunnel && !!member;
-            return { identity, signal, environmentContent, members, domain, docker, run, caddy, needsNativeSetup, privatePlacementRefusal, readRecentLogs,
+            return { identity, signal, environmentContent, plainContent, members, domain, docker, run, caddy, needsNativeSetup, privatePlacementRefusal, readRecentLogs,
                 get topology() { return DeploymentDomainMachineTopologyV1Schema.parse({ machineId: host.machineId,
                     installationId: identity.installationId, dockerEngineId: docker.engineId, privateNetworks, caddy, replicas,
                     ...(telemetryBridge ? { telemetryBridge } : {}), ...(telemetryApp ? { telemetryApp } : {}),
@@ -660,7 +673,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     isNeeded: async () => (await observeNativeCaddyIdlePorts({}, { run: acquired.run, signal })).size > 0 });
                 return code ? { ...removed, nativeCleanupWarnings: [{ machineId: host.machineId, code }] } : removed;
             }
-            const environmentContent = acquired.environmentContent;
+            const { environmentContent, plainContent } = acquired;
             if (!environmentContent) return refuse('target_mismatch');
             if (environmentContent.ingress?.kind === 'cloudflareTunnel' && !connector) return refuse('required_fact_unavailable',
                 { requiredFact: 'cloudflareConnector' });
@@ -712,7 +725,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                     const admission = await readEnvironmentDomainSecretLaunchAdmissionForHost({
                         credentials: host.installedCredentials ?? host.credentials, serverId: host.serverId,
                         serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId, installationId: identity.installationId,
-                        environmentId: job.input.environmentId, environment: { content: environmentContent }, targetLinkId: job.capture.placement.targetLinkId,
+                        environmentId: job.input.environmentId, environment: { content: environmentContent, ...(plainContent ? { plainContent } : {}) }, targetLinkId: job.capture.placement.targetLinkId,
                         context, signal, materialization: { kind: 'domain', domainId: job.input.domainId,
                             expectedDomainRevision: job.expectedDomainRevision, actionOperationId: job.actionOperationId!, capture: job.capture, use } });
                     let seed: Uint8Array | undefined;
@@ -721,7 +734,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                         seed = await readOrCreateInstallationXWingSeed(identity);
                         material = await prepareEnvironmentSecretBindingsForLaunch({ environmentId: job.input.environmentId,
                             machineId: host.machineId, installationId: identity.installationId, installationXWingSeed: seed,
-                            use, bindings: environmentContent.bindings, grants: admission.grants,
+                            use, bindings: environmentContent.bindings, grants: admission.grants, requiredGrantAnchor: admission.requiredGrantAnchor,
                             assertCurrent: admission.assertCurrent });
                         return material.operationalValues.get(environmentSecretBindingIdentityV1(use)) ?? refuse('secret_missing');
                     } finally { seed?.fill(0); material?.dispose(); await admission.release?.(); }
@@ -766,6 +779,7 @@ export function createOwnServerDomainNative(host: Readonly<{
                 : job.kind === 'domainReview' ? await review(job, context) : await execute(job, context); }
         catch (error) {
             const projected = projectDeploymentException(error, { signal: context.signal, phase: 'deployment.domain.native_execution' });
+            if (projected.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED) return projected;
             const failureCause = error instanceof Error && 'failureCause' in error && error.failureCause !== undefined
                 ? readActionFailureCauseV1(error.failureCause) : undefined;
             return { ...failure(job, projected.errorCode,

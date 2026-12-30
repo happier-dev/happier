@@ -239,6 +239,7 @@ jobs:
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
           fetch-depth: 0
+          filter: blob:none
       - name: Setup Node
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
@@ -1557,6 +1558,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           fetch-depth: 0
+          filter: blob:none
           persist-credentials: false
 
       - name: Setup Node

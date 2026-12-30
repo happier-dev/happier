@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -23,6 +23,9 @@ import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTI
   projectDeploymentPreparationAdmissionV1, createDeploymentCandidatePublicationV1, deriveWorkspaceSyncRelationshipId,
   projectExternalActionDeploymentNativeEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { bindRequesterSessionCredentialScope, sameStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -34,9 +37,14 @@ import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/i
 import { buildDiscussionModelSessionCreationProofPayloadV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { DiscussionSecondOpinionStartInputV1Schema, readDiscussionSecondOpinionModelChildV1 } from '@happier-dev/protocol/discussions/secondOpinionActions';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as requesterAccountOwner from './requesterAccountActionProjection';
+import { readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceRecipient } from './requesterAccountActionContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createActionOperationRunner } from '../actionOperations/actionOperationRunner';
@@ -45,7 +53,10 @@ import { createHostActionOperationRuntime } from '../actionOperations/createHost
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { projectExternalActionRequesterInvocationV1, openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, openExternalActionRequesterAccountContextV1, openRestrictedProjectCopyReceiverV1,
+  openRestrictedProjectCopySourceV1, prepareInstallationSealer, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import * as installationStore from '@/daemon/identity/store';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
@@ -69,7 +80,7 @@ import { executeExternalAction } from '@/daemon/externalActions/executeExternalA
 import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionRequestEnvelopeSchema, parseExternalActionDaemonDispatchResultV1,
   projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
-import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
+import { ACTION_API_SERVER_ORIGIN, SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandler } from '@/api/rpc/types';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER } from '@happier-dev/protocol/actions/externalActionApi';
@@ -590,12 +601,17 @@ describe('admitted requester Action projection', () => {
     }
   });
 
-  it('opens the immutable opinion root and proves the creator-bound current model slot for public spawn and read-only preflight', async () => {
+  it.each(['model', 'preset'] as const)('starts an approved %s reviewer from its reserved slot on the selected machine', async choice => {
     const launch = { executionTarget: { serverId: 'home-profile', machineId: 'model-machine' },
       directory: { kind: 'path', path: '/reviewed' },
-      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } } as const;
+      agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+      modelSelection: { v: 1, ref: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_work', modelId: 'review-model' }, updatedAt: 1 },
+      ...(choice === 'preset' ? { profileId: 'review-preset' } : {}) } as const;
     const source = { kind: 'session', message: { kind: 'session', session: { serverId: 'home-profile', sessionId: 'source-session' }, messageId: 'answer' } } as const;
-    const reviewer = { selection: { kind: 'model', launch }, participantSlotId: 'reviewed-slot' } as const;
+    const selection = choice === 'model' ? { kind: 'model', launch } as const
+      : { kind: 'agent', choice: { kind: 'preset', presetId: 'review-preset', presetName: 'Review' },
+        placement: { executionTarget: launch.executionTarget, directory: launch.directory } } as const;
+    const reviewer = { selection, participantSlotId: 'reviewed-slot' } as const;
     const input = { intent: 'ask', source, title: 'Review', question: 'Check this', reviewers: [reviewer],
       retry: { creationLocalId: 'opinion-create', quoteLocalId: 'opinion-quote', questionLocalId: 'opinion-question' },
       confirmedPreview: { source, sourceAudienceAccountIds: ['bob'], sourceContentReady: true,
@@ -618,9 +634,18 @@ describe('admitted requester Action projection', () => {
       latestMessage: { id: 'quote', localId: 'opinion-quote', seq: 1, authorAccountId: null, accountActor: null, producerV1: null, createdAt: 1 },
       messageSeq: 1, lastReadSeq: 0, unreadCount: 0, unreadMentionCount: 0, recentAuthorAccountIds: [], archivedAt,
       capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } });
-    // HTTP and current installed custody are the boundaries; original-envelope
-    // opening, strict child derivation and the retained Account owner stay real.
+    const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
+    const sourceKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(52));
+    const credentials = { token: 'bob-private', encryption: null };
+    vi.spyOn(persistence, 'readSignedInHomeIdentityId').mockImplementation(id => id === 'home-profile' ? 'stable-home' : null);
+    vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, activeServerId: 'home-profile',
+      servers: { 'home-profile': { id: 'home-profile', name: 'Home', serverUrl: 'https://requester-home.test', webappUrl: 'https://requester-home.test', createdAt: 1, updatedAt: 1 } } });
+    // Home supplies the reserved slot and the selected Machine's transport keys.
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/machines/model-machine')) return { status: 200, data: { machine: {
+        id: 'model-machine', kind: 'persistent', installationId: 'model-installation',
+        storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, ...machineRowKeysFixture(keys, 'model-installation'),
+      } } };
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'bob' } };
       if (url.endsWith('/v2/account/settings')) return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
       if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
@@ -633,8 +658,23 @@ describe('admitted requester Action projection', () => {
           answerPolicy: 'when_addressed', launch: { ...launch, permissionMode: 'read-only', directory: { kind: 'path', path: slotPath } } }] } };
       throw new Error(`Unexpected opinion custody HTTP ${url}`);
     });
+    let nativeAdmissionProofs = 0;
+    let withdrawAfterNativeAdmission = false;
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+      if (String(url).endsWith(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)) {
+        expect(body).toEqual({ machineId: 'model-machine' });
+        return { status: 200, data: { token: 'bob-model-machine-sign-in' } };
+      }
+      if (String(url).endsWith('/v1/machines/model-machine/admission/verify')) {
+        nativeAdmissionProofs += 1;
+        const admitted = current;
+        if (withdrawAfterNativeAdmission) current = false;
+        return { status: 200, data: { v: 1, ok: admitted } };
+      }
+      throw new Error(`Unexpected native opinion admission ${url}`);
+    });
     const admit = () => requesterAccountOwner.admitRequesterAccountActionContext({ authorization: root,
-      credentials: { token: 'bob-private', encryption: null }, serverId: 'home-profile', serverIdentityId: 'stable-home',
+      credentials, serverId: 'home-profile', serverIdentityId: 'stable-home',
       serverHttpBaseUrl: 'https://requester-home.test', isCurrent: async () => current });
     const admitted = await admit();
     if (!admitted) throw new Error('Missing opinion requester custody');
@@ -645,12 +685,67 @@ describe('admitted requester Action projection', () => {
       isReviewedSessionActionCreationChild({ authorization: admitted.authorization, envelope: original,
         machineId: 'model-machine', actionId: 'session.spawn_new', params, method });
     try {
+      const preparedTarget = { ok: true, directory: launch.directory.path, directoryKind: 'path', directoryCreationRequired: false, checkout: null } as const;
+      const birth = { type: 'success', sessionId: 'reviewer-session', executionTarget: launch.executionTarget, disposition: 'created',
+        organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } } as const;
+      let spawnReply: unknown = birth;
+      const requests: SocketRpcRequestPayload[] = [];
+      const preflightMethod = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+      channel.server.on('connection', socket => {
+        socket.on(SOCKET_RPC_EVENTS.CALL, (payload: SocketRpcRequestPayload, ack: (value: unknown) => void) => {
+          requests.push(payload);
+          if (payload.method === `model-machine:${preflightMethod}`) ack({ ok: true, result: preparedTarget });
+          else if (payload.method === `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`) ack({ ok: true, result: spawnReply });
+          else ack({ ok: false, error: 'Unexpected reviewer request' });
+        });
+      });
+      const actionCaller = { kind: 'session', sessionId: 'source-session', starterDepth: 0, turnDepth: 0 } as const;
+      const context = { surface: 'agent', authority: 'present_user', actionCaller, defaultSessionMachineId: 'source-machine',
+        externalActionExecutionAuthorization: admitted.authorization, externalActionTarget: root.binding.target,
+        originalActionEnvelope: envelope } as const;
+      const deps = createCliActionDeps({ credentials, token: credentials.token, sessionId: 'source-session', mode: 'plain', ctx: null,
+        serverId: 'home-profile', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://requester-home.test',
+        externalActionMachineInstallationId: 'source-installation', externalActionMachineRequestPrivateKey: sourceKeys.secretKey });
+      const diagnostics = vi.spyOn(logger, 'infoFile');
+      const preflight = await deps.sessionSpawnNewDirectoryApprovalPreflight!({ input: SessionSpawnNewInputV2Schema.parse(launch), context });
+      const refusal = diagnostics.mock.calls.find(([message]) => message === '[MachineRPC] exact target refused')?.[1];
+      expect(preflight, JSON.stringify({ refusal, preflight, methods: requests.map(request => request.method) })).toMatchObject({ type: 'not_required', preparedTarget });
+      if (preflight.type !== 'not_required') throw new Error('Expected the prepared reviewer folder');
+      const preflightRequest = requests[0]?.params;
+      expect(preflightRequest).toEqual({ directory: launch.directory, prepareAgentIsolationMember: true });
+      const derivesPreflight = (machineId: string, value: unknown, rootInput: unknown = input) =>
+        readDiscussionSecondOpinionModelChildV1(rootInput, machineId, value, preflightMethod);
+      expect(derivesPreflight('model-machine', preflightRequest)).not.toBeNull();
+      expect(derivesPreflight('another-machine', preflightRequest)).toBeNull();
+      expect(derivesPreflight('model-machine', { directory: launch.directory })).toBeNull();
+      expect(derivesPreflight('model-machine', { directory: { kind: 'path', path: '/unreviewed' }, prepareAgentIsolationMember: true })).toBeNull();
+      const sessionCreationTag = deriveSessionCreationTagV1({ callerCreationNamespace: JSON.stringify(['discussion-participant', 'created-opinion']),
+        creationKey: spawn.creationKey });
+      expect(derivesPreflight('model-machine', { directory: launch.directory, prepareAgentIsolationMember: true, sessionCreationTag })).toBeNull();
+      const checkoutReviewer = { ...reviewer, selection: { kind: 'model', launch: { ...launch,
+        checkoutCreationDraft: { kind: 'git_worktree', displayName: 'review', baseRef: 'main' } } } };
+      const checkoutInput = DiscussionSecondOpinionStartInputV1Schema.parse({ ...input, reviewers: [checkoutReviewer],
+        confirmedPreview: { ...input.confirmedPreview, reviewers: [{ ...input.confirmedPreview.reviewers[0], ...checkoutReviewer }] } });
+      expect(derivesPreflight('model-machine', preflightRequest, checkoutInput)).toBeNull();
+
+      const admittedInput = SessionSpawnNewInputV2Schema.parse(spawn);
+      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: SessionCreationKeyV1Schema.parse(spawn.creationKey), sessionCreationTag, admittedInput, actionCaller,
+        context: { ...context, sessionCreationPreparedTarget: preflight.preparedTarget } })).resolves.toEqual(birth);
+      expect(requests.map(request => request.method)).toEqual([
+        `model-machine:${preflightMethod}`, `model-machine:${RPC_METHODS.SESSION_SPAWN_NEW}`,
+      ]);
+      // The other computer doesn't know this computer's name for the Home, so the Home's own identity is sent.
+      expect(requests[1]?.params).toEqual({ ...spawn, executionTarget: { ...spawn.executionTarget, serverId: 'stable-home' } });
+
+      const failureCause = { phase: 'dispatch', errorClass: 'Error', errorCode: null, httpStatus: null };
+      spawnReply = { ok: false, errorCode: 'action_failed', error: 'action_failed', failureCause };
+      await expect(deps.sessionSpawnNew!({ ...admittedInput, creationKey: SessionCreationKeyV1Schema.parse(spawn.creationKey), sessionCreationTag, admittedInput, actionCaller,
+        context: { ...context, sessionCreationPreparedTarget: preflight.preparedTarget } })).resolves.toEqual(spawnReply);
+
       expect(await verify()).toBe(true);
-      expect(await verify({ directory: launch.directory }, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toBe(true);
       expect(await verify({ ...spawn, initialInput: { text: 'unreviewed work' } })).toBe(false);
       expect(await verify({ ...spawn, creationKey: 'another-slot' })).toBe(false);
       expect(await verify({ ...spawn, permissionMode: 'yolo' })).toBe(false);
-      expect(await verify({ directory: { kind: 'path', path: '/unreviewed' } }, RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT)).toBe(false);
       expect(await verify(spawn, RPC_METHODS.SPAWN_HAPPY_SESSION)).toBe(false);
       expect(await verify(spawn, RPC_METHODS.SESSION_SPAWN_NEW, { ...envelope, requestId: 'another-root' })).toBe(false);
       creationLocalId = 'unrelated-opinion'; expect(await verify()).toBe(false); creationLocalId = input.retry.creationLocalId;
@@ -663,21 +758,9 @@ describe('admitted requester Action projection', () => {
       const [{ RpcHandlerManager }, machineAdmission] = await Promise.all([
         import('@/api/rpc/RpcHandlerManager'), import('@/api/machine/machineRpcAuthorization'),
       ]);
-      const keys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(51));
       const installation = { version: 1 as const, installationId: 'model-installation', createdAt: 1,
         publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
       vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(installation);
-      let nativeAdmissionProofs = 0;
-      let withdrawAfterNativeAdmission = false;
-      vi.spyOn(axios, 'post').mockImplementation(async url => {
-        if (String(url).endsWith('/v1/machines/model-machine/admission/verify')) {
-          nativeAdmissionProofs += 1;
-          const admitted = current;
-          if (withdrawAfterNativeAdmission) current = false;
-          return { status: 200, data: { v: 1, ok: admitted } };
-        }
-        throw new Error(`Unexpected native opinion admission ${url}`);
-      });
       const nativeDiagnostics: unknown[] = [];
       const rpc = new RpcHandlerManager({ scopePrefix: 'model-machine', localMachineId: 'model-machine',
         encryptionMode: 'plain', logger: (_message, detail) => { nativeDiagnostics.push(detail); }, authorizeRequest: request => machineAdmission.authorizeMachineRpcRequest(request, {
@@ -1017,7 +1100,7 @@ describe('admitted requester Action projection', () => {
       const runtime = `http://127.0.0.1:${runtimeAddress.port}`;
       Object.assign(configuration, { happyHomeDir: home, installationIdentityFile: join(home, 'installation-identity.json'),
         serverUrl: canonical, apiServerUrl: canonical });
-      const installation = installationStore.readOrCreateInstallationIdentitySync();
+      const installation = await installationStore.readOrCreateInstallationIdentity();
       release = publishServerHttpRuntimeOrigin(runtime, 'iroh');
       const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
       const authentication = { kind: 'account', tokenEpoch: 0 } as const;
@@ -1772,6 +1855,98 @@ describe('admitted requester Action projection', () => {
     expect(await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ ...input,
       verifyWorkspaceSyncPrepareCurrent: undefined })).toBeNull();
   });
+
+  it.each(['plain', 'e2ee'] as const)('opens a restricted %s Project Copy only under the guest’s installed SOURCE authority', async mode => {
+    const guest = 'copy-guest';
+    const home = 'stable-home';
+    const controller = { machineId: 'copy-source', installationId: 'copy-source-installation' };
+    const receiver = { machineId: 'copy-receiver', installationId: 'copy-receiver-installation' };
+    const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const receiverKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(64));
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+      installationId: controller.installationId, createdAt: 1, publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
+      privateKey: Buffer.from(controllerKeys.secretKey).toString('base64url') });
+    const receivingInstallation = { ...receiver, ...installationRecipientAnswerFixture(receiverKeys, receiver.installationId) };
+    const sourceRow = { id: 'copy-source-ref', serverId: home, machineId: controller.machineId, rootPath: '/guest/source', createdAtMs: 1 };
+    const targetRow = { id: 'copy-target-ref', serverId: home, machineId: receiver.machineId, rootPath: '/guest/target', createdAtMs: 1 };
+    const rows = { workspaceRefs: [sourceRow, targetRow] };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const request = {
+      serverId: home, machineId: receiver.machineId,
+      source: { kind: 'workspace' as const, workspaceId: sourceRow.id,
+        checkout: { serverId: home, workspaceId: sourceRow.id, machineId: sourceRow.machineId, rootPath: sourceRow.rootPath } },
+      materialization: { kind: 'sync' as const, targetPath: targetRow.rootPath,
+        workspaceAction: { kind: 'copy_once' as const, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } },
+    };
+    const requestId = 'restricted-project-copy';
+    const target = { kind: 'machine', machineId: receiver.machineId } as const;
+    const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, input: request, target });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-copy', binding: {
+      ...receiver, accountId: guest, custodianAccountId: 'receiver-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: mode, serverIdentityId: home, actionId: 'projects.open', requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), restrictedTarget: true, target,
+      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId), sourceWorkspaceRefId: sourceRow.id,
+        source: { ...controller, actorAccountId: guest, custodianAccountId: guest, role: 'manage', encryptionMode: mode } },
+    } });
+    const encryptedCredentials: StoredCredentials = { token: fixtureAccountToken(guest), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(65) } };
+    const sourceRecipient = { ...controller, ...installationRecipientFixture(controllerKeys, controller.installationId) };
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
+      ...installationRecipientFixture(receiverKeys, receiver.installationId), randomBytes: nacl.randomBytes,
+      restrictedProjectCopy: { request, rows, receivingInstallation, source: sourceRecipient },
+      ...(mode === 'e2ee' ? { accountProofKeys: resolveAccountProofKeys(encryptedCredentials),
+        transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) } } : {}),
+    });
+    const receiving = openRestrictedProjectCopyReceiverV1({ ...receiver, serverIdentityId: home, authorization: sealed,
+      installationXWing: installationXWingFixture(receiverKeys.secretKey) });
+    if (!receiving) throw new Error('Expected the receiver to recover the forwarded source box');
+    const authorization = { ...sealed, requesterAccountContext: receiving.source };
+    const purpose = { kind: 'workspace_sync_prepare', controller, request } as const;
+    const input: Parameters<typeof requesterAccountOwner.prepareInstalledRequesterAccountActionContext>[0] = {
+      authorization, purpose, machineId: controller.machineId, receivingAdmission: { custodianAccountId: guest, role: 'manage' },
+      ownCredentials: mode === 'e2ee' ? encryptedCredentials : { token: fixtureAccountToken(guest), encryption: null },
+      serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+      // This callback represents the RPC Manager's already Home-verified admission.
+      verifyWorkspaceSyncPrepareCurrent: async () => true,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: controller.machineId, serverIdentityId: home }),
+      createExecutor: () => { throw new Error('A restricted source cannot acquire an Account executor'); },
+    };
+    const prepare = requesterAccountOwner.prepareInstalledRequesterAccountActionContext;
+    const prepared = await prepare(input);
+    try {
+      expect(readRequesterWorkspaceSyncRows(prepared?.authorization)).toEqual(rows);
+      expect(readRestrictedProjectCopySourceRecipient(prepared?.authorization)).toEqual(receivingInstallation);
+      expect(requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization)).toBeNull();
+    } finally { await prepared?.dispose(); }
+
+    if (mode === 'plain') {
+      await expect(prepare({ ...input, ownCredentials: encryptedCredentials })).rejects.toMatchObject({
+        code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, cause: { errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED },
+      });
+      await expect(prepare({ ...input, ownCredentials: { token: fixtureAccountToken('another-account'), encryption: null } }))
+        .rejects.toMatchObject({ errorCode: 'target_not_local', effectAttempted: false });
+      await expect(prepare({ ...input, verifyWorkspaceSyncPrepareCurrent: async () => false })).resolves.toBeNull();
+      return;
+    }
+
+    // The sender requires proof. Seal the raw SOURCE form to exercise how the CLI handles proof missing or made for a different key.
+    const opened = openRestrictedProjectCopySourceV1({ ...controller, serverIdentityId: home, authorization, request,
+      installationXWing: installationXWingFixture(controllerKeys.secretKey) });
+    if (!opened?.provenRequest.proof) throw new Error('Expected proof from the real restricted sender');
+    const context = new TextEncoder().encode(createCanonicalJsonSigningInput(root));
+    const sealAtSource = prepareInstallationSealer({ ...sourceRecipient, randomBytes: nacl.randomBytes });
+    const sourcePlaintext = { v: 1, authorization: root, purpose, restrictedCopySource: { rows, receivingInstallation } };
+    const missingProof = sealAtSource(sourcePlaintext, context);
+    const exchangedInstallation = { ...receiver,
+      ...installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(66)), receiver.installationId) };
+    const exchangedKey = sealAtSource({ ...sourcePlaintext, restrictedCopySource: { rows, receivingInstallation: exchangedInstallation,
+      accountKeyProof: opened.provenRequest.proof } }, context);
+    for (const requesterAccountContext of [missingProof, exchangedKey]) {
+      await expect(prepare({ ...input, authorization: { ...authorization, requesterAccountContext } })).rejects.toMatchObject({
+        errorCode: ACCOUNT_KEY_PROOF_REQUIRED, effectAttempted: false,
+      });
+    }
+  });
+
   it.each([
     ['plain', 'observed_account_encryption_currentness'], ['plain', 'local_abort_signal'],
     ['e2ee', 'observed_account_encryption_currentness'], ['e2ee', 'local_abort_signal'],
@@ -1850,7 +2025,7 @@ describe('admitted requester Action projection', () => {
     } finally { await prepared.dispose(); }
   });
 
-  it.each(['guest', 'later'] as const)('opens a guest Run key at its installation when Home names the %s key', async named => {
+  it.each(['guest', 'later'] as const)('accepts repeated delivery of a keyless Workflow start when Home names the %s key', async named => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createWorkflowRequesterCustody, acquireWorkflowRequesterCredentials } = await import('@/daemon/workflows/requesterCustody');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
@@ -1924,6 +2099,7 @@ describe('admitted requester Action projection', () => {
         return acquired;
       };
       await custody.retain({ scopeId: runId, machineId: 'machine' });
+      await custody.retain({ scopeId: runId, machineId: 'machine' });
       await custody.retain({ scopeId: 'saved-trigger', machineId: 'machine', automationId: 'automation' });
       expect((await acquire(runId))?.credentials.heldWorkflowRun).toEqual({ runId, birth: workflowRunBirth });
       expect((await acquire('saved-trigger'))?.credentials.token).toBe(token);
@@ -1947,7 +2123,15 @@ describe('admitted requester Action projection', () => {
     { name: 'a new round whose record names the guest’s other Discussion', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-y' }, refused: 'review_key_mismatch' },
     { name: 'a new round of somebody else’s Run', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-other' }, refused: 'review_record_unavailable' },
     { name: 'a new round without a record', actionId: 'review.new_round', input: { sessionId: 'session', runId: 'run-gone' }, refused: 'review_record_unavailable' },
-  ] satisfies { name: string; actionId?: 'review.new_round'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
+    { name: 'a follow-up to its own finding', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-x', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: null },
+    { name: 'a follow-up carrying a key for another Discussion', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-y', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: 'review_key_mismatch' },
+    { name: 'a follow-up to somebody else’s finding', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-other', actionId: 'review.follow_up', input: { findingIds: ['finding'], messageMarkdown: 'Why?' } }, refused: 'review_record_unavailable' },
+    { name: 'a general follow-up without a key', actionId: 'execution.run.action',
+      input: { sessionId: 'session', runId: 'run-x', actionId: 'review.follow_up', input: { findingIds: [], messageMarkdown: 'Why?' } }, keyless: true, refused: null },
+  ] satisfies { name: string; actionId?: 'review.new_round' | 'execution.run.action'; input: unknown; keyless?: boolean; refused: string | null }[])('lets an encrypted guest’s Discussion key serve only the Review it was sent for ($name)', async ({ actionId = 'execution.run.start' as const, input, keyless, refused }) => {
     const { createArtifactOwnerRecipientFixture } = await import('@/api/artifacts/accountArtifactStore.testkit');
     const { createXWingDraft11Recipient, loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
     const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
@@ -1977,7 +2161,7 @@ describe('admitted requester Action projection', () => {
       accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
       serverIdentityId: homeId, machineId: 'machine', installationId: 'installation', actionId, requestId: 'review',
       target: { kind: 'machine', machineId: 'machine' }, requestEnvelopeDigest: 'a'.repeat(43), admittedMachineRole: 'use',
-      fullRequesterStart: true,
+      ...(actionId !== 'execution.run.action' ? { fullRequesterStart: true } : {}),
     } });
     const reviewDataKey = new Uint8Array(32).fill(46);
     const reviewRunKey = { discussionId: 'discussion-x', reviewDataKey: encodeBase64(reviewDataKey), dataEncryptionKey: encodeBase64(

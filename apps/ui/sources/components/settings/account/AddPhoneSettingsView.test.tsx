@@ -167,10 +167,10 @@ async function focusHome(options: Parameters<typeof saveHome>[0] = {}) {
     });
 }
 
-async function renderAuthenticated(element: React.ReactNode) {
+async function renderAuthenticated(element: React.ReactNode, scopedRequest = request) {
     if (!connection) throw new Error('Add Phone fixture Account was not restored');
     // The same external port also serves Homes saved after the focused Account was restored.
-    setRuntimeFetch(request);
+    setRuntimeFetch(scopedRequest);
     return renderScreen(<AuthProvider initialCredentials={connection.credentials}>{element}</AuthProvider>);
 }
 
@@ -294,6 +294,32 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('homeSetup.waitingForPhone')).toBe(true);
     });
 
+    it('gives a dense QR two pixels per module when the phone pairing panel has room', async () => {
+        const serverUrl = 'https://dense-phone.example.test';
+        const relayUrls = Array.from({ length: 13 }, (_, index) => `https://relay-${index}.example.test/${'a'.repeat(43)}`);
+        await focusHome({ descriptor: {
+            v: 1, revision: 1, homeServerIdentityId: 'srv_' + 'b'.repeat(32), canonicalServerUrl: serverUrl,
+            endpoints: [{ kind: 'https', url: serverUrl }, {
+                kind: 'iroh', endpointId: 'a'.repeat(64), relayUrls, directAddresses: ['192.0.2.10:443', '[2001:db8:0:1:0:0:0:2]:443'],
+            }],
+            machineRelayUrls: relayUrls,
+        } });
+        const screen = await renderPhone();
+        const code = () => screen.findByTestId('add-phone-qr')?.findAll(node => typeof node.props.data === 'string')[0];
+        const link = code()?.props.data;
+        expect(typeof link).toBe('string');
+        const { createQRMatrix } = await import('@/components/qr/qrMatrix');
+        const matrix = createQRMatrix(link, code()?.props.errorCorrectionLevel);
+        expect(matrix.size).toBeGreaterThan(145);
+
+        const card = screen.findByTestId('add-phone-code-card');
+        await act(async () => card?.props.onLayout?.({ nativeEvent: { layout: { width: 400 } } }));
+        expect(Math.floor(code()?.props.size / matrix.size)).toBeGreaterThanOrEqual(2);
+        await act(async () => card?.props.onLayout?.({ nativeEvent: { layout: { width: 256 } } }));
+        expect(code()?.props.size).toBeLessThan(256);
+        expect(code()?.props.data === link).toBe(true);
+    });
+
     it('pairs against the selected saved Home without changing the focused Home', async () => {
         const background = await saveHome({ name: 'Home B' });
         const screen = await renderPhone();
@@ -339,6 +365,33 @@ describe('AddPhoneSettingsView', () => {
         expect(screen.getTextContent().includes('homeSetup.codeExpiredTitle')).toBe(true);
         expect(screen.findByTestId('add-phone-generate')?.props.disabled).toBe(false);
         expect(requestsFor('/v1/auth/pairing/start').length).toBe(1);
+    });
+
+    it('announces code generation and cancels an unanswered Home feature read when the page closes', async () => {
+        let featureRead: AbortSignal | undefined;
+        const response = createDeferred<Response>();
+        const screen = await renderAuthenticated(<AddPhoneSettingsView />, async (input, init) => {
+            const url = new URL(input instanceof Request ? input.url : String(input));
+            if (url.pathname !== '/v1/features/authenticated') return request(input, init);
+            if (!init?.signal) throw new Error('Expected the Home read to have a transport signal');
+            featureRead = init.signal;
+            const onAbort = () => response.reject(new DOMException('Aborted', 'AbortError'));
+            init.signal.addEventListener('abort', onAbort, { once: true });
+            try {
+                return await response.promise;
+            } finally {
+                init.signal.removeEventListener('abort', onAbort);
+            }
+        });
+        try {
+            await vi.waitFor(() => expect(featureRead).toBeDefined());
+            expect(screen.getTextContent()).toContain('homeSetup.makingCode');
+            expect(requestsFor('/v1/auth/pairing/start')).toHaveLength(0);
+            await screen.unmount();
+            await vi.waitFor(() => expect(featureRead?.aborted).toBe(true));
+        } finally {
+            response.resolve(Response.json(featureReplies.get(new URL(focusedHome.serverUrl).origin)));
+        }
     });
 
     it('makes the next code when the current one runs out while the page stays open', async () => {

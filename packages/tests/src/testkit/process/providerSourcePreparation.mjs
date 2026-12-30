@@ -35,11 +35,11 @@ export function resolveServerSourceModeDefaults(env) {
 }
 
 /**
- * Core-slow runs the CLI and server from source (P03 2026-12-14 r328): a
+ * The core journeys run the CLI and server from source: a
  * strict dist build of the whole workspace closure took ~50 minutes per fresh
  * checkout. The strict build stays an explicit opt-in: any variable a run sets
  * (for example `=0`), under either prefix, is kept. Returns only the defaults to add.
  */
-export function resolveCoreSlowSourceModeDefaults(env) {
+export function resolveCoreSourceModeDefaults(env) {
   return sourceDefaults(env, [...SERVER_SOURCE_MODE, 'USE_CLI_SOURCE_ENTRYPOINT', 'SKIP_CLI_SHARED_DEPS_BUILD']);
 }

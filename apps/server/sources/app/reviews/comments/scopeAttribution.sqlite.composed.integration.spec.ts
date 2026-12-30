@@ -14,7 +14,7 @@ import { createReviewRecordPortV1 } from '@happier-dev/protocol/reviews/reviewAr
 import { ReviewCommentGetResponseV1Schema, ReviewCommentTransitionResponseV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { buildReviewTriageTransitionRequestV1 } from '@happier-dev/protocol/reviews/comments/triageTransition';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
-import { ReviewWorkflowHistoryResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
+import { REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1, ReviewWorkflowHistoryResponseV1Schema } from '@happier-dev/protocol/reviews/reviewListV1';
 import type { AgentExecutionRunEvent, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import { createClawpatchExecutionRunFactory } from '../../../../../../packages/plugins/review-slices/src/agent/reviews/execution';
 import { createClawpatchProcessFixture } from '../../../../../../packages/plugins/review-slices/src/agent/reviews/run.testkit';
@@ -582,7 +582,7 @@ it('preserves the actual human dismissal and revision through native Stop and a 
     await createTrustedMachineInstallation({ accountId: account.id, machineId, installationId, keyPair });
     const native = await createClawpatchProcessFixture();
     await writeFile(join(native.directory, 'slice-a.ts'), 'one();\ntwo();\nthree();\nlost write\nfive();\nsix();\n');
-    const context = { agent: { id: 'clawpatch' }, signal: native.controller.signal,
+    const context = { agent: { id: 'clawpatch' }, signal: native.controller.signal, requesterAccount: { accountId: account.id },
         services: { exec: native.exec, fs: native.fs } } as unknown as AgentExecutionRunRuntimeContextV1;
     const request: AgentExecutionRunOpenRequest = { kind: 'create', runId: randomUUID(), cwd: native.directory,
         profile: { pluginId: 'happier.review.clawpatch', localId: 'review' }, input: { text: 'Find lost writes', structuredInput: {
@@ -672,6 +672,50 @@ it('preserves the actual human dismissal and revision through native Stop and a 
             expect(projectReviewRunTriage([final])).toEqual({ findings: [{ id: 'clawpatch-1', status: 'reject', comment: 'Inspected and rejected by the person.' }] });
             expect(JSON.parse(await readFile(join(native.state, 'findings', 'one.json'), 'utf8'))).toMatchObject({ status: 'open' });
             expect((await records.read(reviewId))?.rounds.map(round => round.state)).toEqual(['completed', 'cancelled', 'completed']);
+
+            const { act } = await import('react-test-renderer');
+            const { useReviewComments } = await import('../../../../../ui/sources/components/sessions/reviews/findings/useReviewRunComments');
+            const { makeShareEligibleForTest } = await import('@/testkit/shareEligibility.testkit');
+            const { inTx } = await import('@/storage/inTx');
+            const { setArtifactAccessGrantInTx } = await import('@/app/artifacts/artifactAccessService');
+            const home = createHomeHubArtifactHttpBoundary(account.id);
+            const fixture = await createSessionFilesViewFixture({ serverUrl: origin, accountId: account.id, credentials: { token },
+                serverIdentityId: await getOrCreateServerIdentityId(), machine: null, request: (url, init) => {
+                    const path = new URL(String(url)).pathname;
+                    if (path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption'))
+                        return fetch(url, init);
+                    return home.request(url, init);
+                } });
+            let model!: ReturnType<typeof useReviewComments>;
+            function Client() {
+                model = useReviewComments({ reviewId, scope: { serverId: fixture.scope.serverId, accountId: account.id }, enabled: true });
+                return null;
+            }
+            const screen = await fixture.render(React.createElement(Client));
+            try {
+                const shown = () => model.comments.find(comment => comment.id === finding.id);
+                await vi.waitFor(() => expect(shown()).toMatchObject(decisionOf(human)));
+                expect(typeof model.undoDecision).toBe('function');
+                await act(async () => { expect(await model.undoDecision(finding.id, human.serverRevision)).toBe(true); });
+                const undone = await read();
+                expect(undone).toMatchObject({ state: 'open', reviewTriageStatus: 'needs_refinement', serverRevision: human.serverRevision + 1 });
+                await act(async () => { expect(await model.decide(finding.id, 'accept')).toBe(true); });
+                const ownNewChoice = await read();
+                const editor = await db.account.create({ data: { encryptionMode: 'plain' } });
+                await makeShareEligibleForTest(account.id, [editor.id]);
+                expect(await inTx(tx => setArtifactAccessGrantInTx(tx, { actorAccountId: account.id, artifactId: reviewId,
+                    principal: { kind: 'account', accountId: editor.id }, accessLevel: 'edit' }))).toMatchObject({ ok: true });
+                const editorToken = await createAccountTokenForTests(editor.id, { kind: 'account', authority: 'present_user' });
+                const edit = createCliReviewCommentActionExecutorFromCredentials({ credentials: { token: editorToken, encryption: null } });
+                const edited = ReviewCommentTransitionResponseV1Schema.parse(await edit('reviews.comments.transition',
+                    buildReviewTriageTransitionRequestV1({ comment: ownNewChoice, decision: 'defer', clientMutationId: randomUUID() }))).comment;
+                expect(edited.transitions.at(-1)).toMatchObject({ transitionedBy: { kind: 'user', userId: editor.id }, reviewTriageStatus: 'defer' });
+                await act(async () => { await model.refresh(); });
+                expect(shown()).toMatchObject(decisionOf(edited));
+                expect(await model.undoDecision(finding.id, ownNewChoice.serverRevision)).toBe(false);
+                expect(await model.undoDecision(finding.id, edited.serverRevision)).toBe(false);
+                expect(await read()).toEqual(edited);
+            } finally { await screen.unmount(); standardCleanup(); await fixture.dispose(); }
         });
     }, { authentication: 'real' });
 });
@@ -1174,6 +1218,7 @@ it('carries an actual Session start through Reviews, a human decision and a cold
     const { ReviewFindingsMessageCard } = await import('../../../../../ui/sources/components/sessions/reviews/messages/ReviewFindingsMessageCard');
     const { AppSessionTranscriptSourceProvider } = await import('../../../../../ui/sources/components/sessions/transcript/source/appSessionTranscriptSource');
     const { ReviewSummary } = await import('../../../../../ui/sources/components/reviews/summary/ReviewSummary');
+    const { ReviewDetailHost } = await import('../../../../../ui/sources/components/reviews/detail/ReviewDetailHost');
     const { ReviewSummaryHost } = await import('../../../../../ui/sources/components/reviews/summary/ReviewSummaryHost');
     const { reviewListKey, retireReviewList, getReviewListSnapshot } = await import('../../../../../ui/sources/sync/store/domains/reviews/list');
     const { reviewDetailKey, retireReviewDetail, getReviewDetailSnapshot } = await import('../../../../../ui/sources/sync/store/domains/reviews/detail');
@@ -1234,19 +1279,23 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                     privateKeyBase64Url: Buffer.from(keyPair.secretKey).toString('base64url') }) });
             const comments = createReviewRunCommentService({ cwd: harness.baseDir,
                 scope: { workspace: { machineId, path: harness.baseDir } }, execute, reviewRecords: records });
-            const completion = ReviewProfile.onBoundedComplete({ start: run, finishedAtMs: Date.now(),
-                rawText: JSON.stringify({ reviewOutcome: 'complete', summary: 'Connection cleanup needs a decision.', findings: [{
-                    id: 'cleanup', title: 'Reconnect retains a closed subscription', severity: 'high', category: 'correctness',
-                    summary: 'Release the subscription before reconnecting.', filePath: 'connection.ts', startLine: 8,
-                }] }) });
-            expect(completion.status).toBe('succeeded');
-            const runs = new Map([[run.runId, run]]);
-            expect(await finishExecutionRun({ runId: run.runId,
-                next: { status: 'succeeded', summary: completion.summary, finishedAtMs: Date.now() },
-                toolResult: { output: completion.toolResultOutput, meta: completion.toolResultMeta }, structuredMeta: completion.structuredMeta,
-                runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
-                enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map(), reviewComments: comments })).toBe(true);
-            const completed = runs.get(run.runId)!;
+            const original = {
+                id: 'cleanup', title: 'Reconnect retains a closed subscription', severity: 'high', category: 'correctness',
+                summary: 'Release the subscription before reconnecting.', filePath: 'connection.ts', startLine: 8,
+            };
+            const publish = async (startedRun: ExecutionRunState, findings: Array<typeof original & { earlierFindingId?: string }>) => {
+                const completion = ReviewProfile.onBoundedComplete({ start: startedRun, finishedAtMs: Date.now(),
+                    rawText: JSON.stringify({ reviewOutcome: 'complete', summary: 'Connection cleanup needs a decision.', findings }) });
+                expect(completion.status).toBe('succeeded');
+                const runs = new Map([[startedRun.runId, startedRun]]);
+                expect(await finishExecutionRun({ runId: startedRun.runId,
+                    next: { status: 'succeeded', summary: completion.summary, finishedAtMs: Date.now() },
+                    toolResult: { output: completion.toolResultOutput, meta: completion.toolResultMeta }, structuredMeta: completion.structuredMeta,
+                    runs, controllers: new Map(), budgetRegistry: null, parentProvider: 'claude', sendAcp: async () => {},
+                    enqueueMarkerWrite: async (_id, write) => { await write(); }, terminalMarkerWritePromises: new Map(), reviewComments: comments })).toBe(true);
+                return runs.get(startedRun.runId)!;
+            };
+            const completed = await publish(run, [original]);
             const published = ReviewFindingsV2Schema.parse(completed.structuredMeta?.payload);
             const finding = published.findings[0]!;
             expect(finding.comment).toMatchObject({ reviewId: binding.reviewId });
@@ -1261,10 +1310,13 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                         return { run: projectExecutionRunPublicState(completed), reviewFindings: published };
                     return undefined;
                 }, request: createSessionReadBatchFetchBoundary(async (url, init) => {
-                    const path = new URL(String(url)).pathname;
+                    const { pathname: path, searchParams } = new URL(String(url));
                     if (path.startsWith('/v1/reviews/') || path.startsWith('/v1/artifacts') || path.startsWith('/v1/account/encryption')) {
                         reads.push(path);
-                        if (path === '/v1/reviews/list') listInputs.push(ReviewListRequestV1Schema.parse(JSON.parse(String(init?.body))));
+                        if (path === '/v1/reviews/list') listInputs.push(ReviewListRequestV1Schema.parse({
+                            ...JSON.parse(String(init?.body)),
+                            ...(searchParams.get(REVIEW_LIST_ROUND_EVIDENCE_QUERY_V1) === 'true' ? { includeRoundEvidence: true } : {}),
+                        }));
                         return fetch(url, init);
                     }
                     if (path === `/v2/sessions/${sessionId}`) return Response.json({ session: createPlainV2SessionRecordFixture({
@@ -1304,6 +1356,9 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                 expect(saved.transitions.at(-1)).toMatchObject({ transitionedBy: { kind: 'user', userId: account.id }, reviewTriageStatus: 'reject' });
                 const scope = { serverId: fixture.scope.serverId, accountId: account.id };
                 const listKey = reviewListKey(scope, listInputs.at(-1)!);
+                expect(getReviewListSnapshot(listKey).items).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ reviewId: binding.reviewId }),
+                ]));
                 await fixture.dispose(); standardCleanup(); resetReviewRunCommentsForTests();
                 retireReviewList(listKey); retireReviewDetail(reviewDetailKey(scope, binding.reviewId));
                 expect(getReviewListSnapshot(listKey).items).toBeNull();
@@ -1331,6 +1386,58 @@ it('carries an actual Session start through Reviews, a human decision and a cold
                 } finally { await card.unmount(); }
                 expect(ReviewCommentGetResponseV1Schema.parse(await execute('reviews.comments.get', {
                     reviewId: binding.reviewId, commentId })).comment).toEqual(saved);
+
+                const next = await prepareReviewRoundV1({
+                    reviewInput: ReviewStartInputSchema.parse({ scope: 'repository', cwd: harness.baseDir,
+                        instructions: 'Review connection cleanup again.', reviewers: [{ kind: 'engine', engineId: 'codex' }] }),
+                    reviewRound: binding, previousRoundContext: {},
+                }, { reviewRecords: records, startedAt: Date.now(),
+                    captureComparison: async () => { throw new Error('A repository review does not capture an SCM comparison'); },
+                    listComments: input => execute('reviews.comments.list', input) });
+                const earlier = next.earlierFindings?.find(row => row.title === original.title);
+                if (!earlier) throw new Error('The reviewer did not receive the earlier finding');
+                const secondRunId = randomUUID();
+                const second = await publish({
+                    ...run, runId: secondRunId, callId: secondRunId, sidechainId: secondRunId,
+                    intentInput: { ...(run.intentInput as Record<string, unknown>), reviewRound: next.reviewRound },
+                }, [
+                    { ...original, id: 'reconnect-cleanup', title: 'A closed subscription survives reconnect',
+                        summary: 'Unsubscribe before scheduling the replacement connection.', earlierFindingId: earlier.id },
+                    { ...original, id: 'retry', title: 'A connection never retries', summary: 'Retry the transient failure.',
+                        filePath: 'retry.ts' },
+                ]);
+                const nextFindings = ReviewFindingsV2Schema.parse(second.structuredMeta?.payload).findings;
+                expect(nextFindings.find(row => row.id === 'reconnect-cleanup')?.comment?.id).toBe(commentId);
+                const nextId = nextFindings.find(row => row.id === 'retry')?.comment?.id;
+                if (!nextId) throw new Error('The second reviewer did not publish its finding');
+
+                retireReviewDetail(reviewDetailKey(scope, binding.reviewId));
+                resetReviewRunCommentsForTests();
+                const history = await fixture.render(React.createElement(ReviewDetailHost, {
+                    reviewId: binding.reviewId, serverId: fixture.scope.serverId,
+                }));
+                try {
+                    const roundSelected = (ordinal: number) =>
+                        history.findHostByTestId(`review-detail:round:${ordinal}`)?.props.accessibilityState?.checked;
+                    await vi.waitFor(() => {
+                        expect(roundSelected(2)).toBe(true);
+                        expect(history.findHostByTestId(`review-finding:${nextId}`)).not.toBeNull();
+                    });
+                    await history.pressByTestIdAsync(`review-finding-toggle:${commentId}`);
+                    await vi.waitFor(() => expect(
+                        history.findHostByTestId(`review-finding-triage:${commentId}:reject`)?.props.accessibilityState?.checked,
+                    ).toBe(true));
+                    expect(history.getTextContent()).toContain('Unsubscribe before scheduling the replacement connection.');
+                    await history.pressByTestIdAsync('review-detail:round:1');
+                    await vi.waitFor(() => expect(roundSelected(1)).toBe(true));
+                    expect(history.findHostByTestId(`review-finding:${commentId}`)).not.toBeNull();
+                    expect(history.findHostByTestId(`review-finding:${nextId}`), 'Only the second round reported this finding').toBeNull();
+                    if (!history.findHostByTestId(`review-finding-triage:${commentId}:reject`)) {
+                        await history.pressByTestIdAsync(`review-finding-toggle:${commentId}`);
+                    }
+                    expect(history.findHostByTestId(`review-finding-triage:${commentId}:reject`)?.props.accessibilityState?.checked).toBe(true);
+                    expect(history.getTextContent()).not.toContain('Unsubscribe before scheduling the replacement connection.');
+                } finally { await history.unmount(); }
             } finally { standardCleanup(); await fixture.dispose(); }
         });
     }, { authentication: 'real' });

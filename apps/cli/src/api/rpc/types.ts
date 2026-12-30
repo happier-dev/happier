@@ -2,6 +2,7 @@
  * Common RPC types and interfaces for both session and machine clients
  */
 
+import type { SocketRpcContent } from '@happier-dev/sync-client';
 import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -35,20 +36,22 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     ActionExecutorContext,
     'surface' | 'authority' | 'callerPermissionMode' | 'causalPermissionAuthority' | 'workspaceWrites' | 'callerInputConstraints' | 'actionRequestId' | 'actionCaller'
     | 'externalActionExecutionAuthorization' | 'approvalOrigin' | 'approvedActionReplay' | 'presentUserConfirmation' | 'mountedSelectedActionInput'
-    | 'presentUserApproval' | 'actionRequestAttributionV1' | 'handoffTargetReplacementApproval'
-    | 'originalActionEnvelope' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'serverId'
+    | 'presentUserApproval' | 'actionRequestAttributionV1' | 'handoffTargetReplacementApproval' | 'continueHandoffRecap'
+    | 'originalActionEnvelope' | 'signExternalActionApprovalInput' | 'externalActionTarget' | 'runtimeAccountId' | 'runtimeRunId' | 'serverId'
     | 'agentStartContext' | 'startedCrewRunRow' | 'startedCrewRunRole' | 'agentStartWorkDepth' | 'agentStartWorkspaceWrites' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'sessionAgentSpawnPolicyV1' | 'actionAutomationPort'
     | 'authenticatedLocalRootCustody' | 'admittedHostWorkflowRequester' | 'hostReviewedChild' | 'admittedPresetSecretBindingsV1'
-    | 'reviewVerification' | 'bypassApprovals' | 'admittedWorkflowStepStart' | 'workflowRoleReferences'
+    | 'reviewVerification' | 'bypassApprovals' | 'admittedWorkflowStepStart' | 'workflowRoleReferences' | 'executionRunLaunchOrigin'
 >> & {
     /** Admitted headless Resume invocation, retained only through the in-process native launcher. */
     resumeActionContext?: ActionExecutorContext;
     /** A Home-admitted person starting a Run through the peer-admitted local Session channel. */
-    admittedSessionRunStarter?: Readonly<{ sessionId: string; accountId: string }>;
+    admittedSessionRunStarter?: Readonly<{ sessionId: string; accountId: string; useSessionSelection?: true }>;
     /** Native requester already qualified for this attached Workflow Start by the local daemon. */
     admittedWorkflowRunNativeRequester?: import('@/agent/runtime/session/process/executionRunSnapshotProtocol').ExecutionRunNativeRequesterIdentity | null;
     /** Exact common-issuer child retained by an in-process execution-run handoff. */
     reviewedChildActionContext?: ActionExecutorContext;
+    /** Reviewed answer bound to one Session and response by the peer-admitted daemon. */
+    reviewedQuestionAnswerDigest?: string;
     /** Exact Workflow invocation store, admitted only by an in-process host. */
     executionRunPermissionRequestStore?: unknown;
     executionRunWorkflowObservationSink?: unknown;
@@ -72,6 +75,7 @@ export type RpcLocalActionContext = Readonly<Partial<Pick<
     setupAutostart?: import('@/workspaces/projectSetup/projectSetupAutostart').ProjectSetupAutostartContext;
     /** Captured Account Environment read; never serialized or accepted from a Process DTO. */
     processEnvironmentRead?: (target: Readonly<{ serverId: string; environmentId: string }>) => Promise<boolean>;
+    serviceHistoryEnvironmentRead?: (environmentIds: readonly string[]) => Promise<ReadonlySet<string>>;
     /** Home-resolved access to the exact Session supplying this SCM workspace. */
     scmSessionWorkspace?: Readonly<{ sessionId: string; access: 'edit' | 'owner' }>;
     /** The accepted Review capture's exact location, retained only across a local SCM invocation. */
@@ -123,10 +127,14 @@ export type RpcHandlerContext = Readonly<{
     reportSessionEffect?: (effect: Readonly<{ sessionId: string; actionId: string }>) => void;
     /** Exact present-person decision admitted by the installed Session transport owner. */
     requesterApprovalDecision?: ActionExecutorContext['requesterApprovalDecision'];
+    /** Native executor bound to the retained Session sign-in by authenticated Home ingress. */
+    requesterApprovalExecutor?: import('@/rpc/handlers/_actionDispatchAdapter').RpcActionExecutor;
     signal: AbortSignal;
     /** The issuing App's live Handoff request: it commits the captured endpoint pair and returns the settled selection. */
     settleHandoffWorkspaceEndpoints?: (handback: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsHandbackV1)
         => Promise<import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').SessionHandoffWorkspaceEndpointsSettledV1>;
+    bindActionContinuation?: (content: SocketRpcContent) => (value: unknown) => Promise<unknown>;
+    sendHandoffRecapFrame?: (frame: unknown) => Promise<unknown>;
     /** Host receipt time, so a domain budget includes request admission/decryption. */
     requestStartedAtMs?: number;
     /** Full receipt-anchored work deadline; operation owners govern terminal reply waiting. */
@@ -168,6 +176,7 @@ export type RpcHandlerContext = Readonly<{
     sendHostResourceWatchFrame?: (frame: unknown) => Promise<unknown>;
     sendAgentInstallJobUpdate?: (update: import('@happier-dev/protocol/daemon/agent-install-jobs').AgentInstallJobUpdate) => Promise<unknown>;
     sendModelInventoryUpdate?: (update: import('@happier-dev/protocol/daemon/voiceInference').DaemonInferenceModelInventoryUpdate) => Promise<unknown>;
+    sendProviderReadUpdate?: (value: unknown) => Promise<void>;
     sendPoolSelectionResult?: (result: import('@happier-dev/protocol/connect/connectedServicePoolSelection').ConnectedServicePoolSelectionBatchResultV1) => Promise<unknown>;
     followHostResource?: Pick<Parameters<import('@/plugins/runtime/invocation/services/uiResourceWatch').PluginUiResourceWatchOwner['followHost']>[0],
         'onOpen' | 'onEvent'>;
@@ -228,6 +237,10 @@ export type RpcHandlerMap = Map<string, RpcHandler>;
 
 export type RpcRequest = SocketRpcRequestPayload;
 
+/** Held with the Run start methods while a computer replaces its Session runner. */
+export const EXECUTION_RUN_PENDING_INPUT_ADMISSION = "execution-run-pending-input";
+export const SESSION_PENDING_INPUT_ADMISSION = "session-pending-input";
+
 /** Host-private labels, never arbitrary error text or a transported field. */
 export const RPC_ADMISSION_PREDICATES = [
     'machine_admission', 'machine_target', 'machine_home', 'machine_actor', 'machine_role',
@@ -268,19 +281,22 @@ type RpcHandlerCommonConfig = {
     scopeKind?: 'session';
     /** Actual local runtime Machine, independently of Session metadata. */
     localMachineId?: string | null;
-    /** Opens only the owner Session's existing codec after live Home admission. */
+    /** Opens the owner Session's existing codec and any retained execution context after live Home admission. */
     resolveSessionDecisionContext?: (input: Readonly<{
         authorization: import('@happier-dev/protocol/socketRpc').SocketRpcSessionPermissionRespondAuthorizationContext;
         signal: AbortSignal;
     }>) => Promise<Readonly<{
         content: import('@happier-dev/sync-client').SocketRpcContent;
         isCurrent: () => Promise<boolean>;
-    }> | null>;
+        executor?: RpcHandlerContext['requesterApprovalExecutor'];
+        release?: () => Promise<void>;
+    }> | Readonly<{ errorCode: 'session_not_running' }> | null>;
     /** Select the existing Session key once for this Home-admitted Browser call. */
     resolveSessionBrowserContent?: (input: Readonly<{
         authorization: import('@happier-dev/protocol/socketRpc').SocketRpcSessionBrowserAuthorizationContext;
         signal: AbortSignal;
-    }>) => Promise<import('@/api/machine/machineStoredContent').MachineContentCodec | null>;
+    }>) => Promise<import('@/api/machine/machineStoredContent').MachineContentCodec
+        | Readonly<{ errorCode: 'session_not_running' }> | null>;
     authorizeRequest?: (request: Readonly<{
         method: string;
         params: unknown;

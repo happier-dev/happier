@@ -4,6 +4,7 @@ import {
   resolvePartialDownloadRemoveRow,
 } from '@/voice/settings/panels/modelPack/modelPackTransferRows';
 import * as React from 'react';
+import { resolveLocalVoiceDaemonSttPackId, resolveLocalVoiceSttRequestedPackId } from '@/voice/local/localVoiceSettings';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { useVoiceSttPurpose, useVoiceSttSettingRefs } from '@/voice/settings/useVoiceSttSettingRefs';
 
@@ -31,6 +32,7 @@ export function LocalNeuralSttSettings(props: {
   popoverBoundaryRef?: React.RefObject<any> | null;
   daemonRouteDiagnosticReason?: VoiceDaemonRouteDiagnosticReason | null;
   hideLanguage?: boolean;
+  recognitionLanguage?: string | null;
   onInstalledChange?: (packId: string, installed: boolean | null) => void;
 }) {
   const settings = useVoiceSttSettingRefs();
@@ -44,7 +46,12 @@ export function LocalNeuralSttSettings(props: {
   const usesDaemonExecution = executionPolicy.preferredExecution === 'daemon';
   const packOptions = purpose === 'dictation' ? getSherpaSttPackOptions({ streamingOnly: !usesDaemonExecution })
     : getConversationSttPackOptions(executionPolicy.preferredExecution);
-  const effectivePackId = props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
+  const effectivePackId = usesDaemonExecution
+    ? resolveLocalVoiceSttRequestedPackId(props.cfg.localNeural.assetId)
+    : props.cfg.localNeural.assetId ?? packOptions[0]?.id ?? null;
+  const daemonPackId = usesDaemonExecution
+    ? resolveLocalVoiceDaemonSttPackId(effectivePackId, props.recognitionLanguage ?? null)
+    : null;
 
   const setLocalNeural = (patch: Partial<VoiceLocalSttSettings['localNeural']>) => {
     props.setCfg({
@@ -55,12 +62,12 @@ export function LocalNeuralSttSettings(props: {
   };
 
   React.useEffect(() => {
-    if (props.cfg.provider !== 'local_neural') return;
+    if (usesDaemonExecution || props.cfg.provider !== 'local_neural') return;
     if (props.cfg.localNeural.assetId) return;
     if (!effectivePackId) return;
     setLocalNeural({ assetId: effectivePackId });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectivePackId, props.cfg.localNeural.assetId, props.cfg.provider]);
+  }, [effectivePackId, props.cfg.localNeural.assetId, props.cfg.provider, usesDaemonExecution]);
 
   const { modelStatus, downloadProgress: progress, installed, installSummary, updateCheckedRemote,
     prepareModel, cancelPrepare, clearAssets, checkForUpdates } = useLocalNeuralModelPackState({
@@ -117,13 +124,13 @@ export function LocalNeuralSttSettings(props: {
       />
       </SettingAnchor>
 
-      {usesDaemonExecution ? (
+      {usesDaemonExecution ? (daemonPackId && (
         <SelectedDaemonModelPackRow
-          packId={effectivePackId}
+          packId={daemonPackId}
           kind="stt_sherpa"
           setting={settings.sttPrepareModel}
         />
-      ) : (
+      )) : (
         <>
           <SettingAnchor setting={settings.sttPrepareModel}>
           <Item

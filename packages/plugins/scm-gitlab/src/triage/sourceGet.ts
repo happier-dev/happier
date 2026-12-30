@@ -35,7 +35,8 @@ import {
 } from './admission.js';
 import { GITLAB_TRIAGE_KIND_IDS } from './contribution.js';
 import { buildGitlabComparisonSource } from './detail/comparison.js';
-import { readGitlabComparisonEndpoints } from './mapping/mergeRequestHead.js';
+import { findPinnedGitlabDiffVersion } from './detail/diffVersions.js';
+import { isGitlabCommitOid, readGitlabComparisonEndpoints } from './mapping/mergeRequestHead.js';
 import { readGitlabProjectIdWithinOrigin } from './identity.js';
 import {
   requestGitlabJson,
@@ -195,7 +196,8 @@ async function executeGitlabTriageEntry(
     subscribed: entry.viewer.involvement.includes('subscribed'),
   });
 
-  const projected = projectGitlabPresentObservation({ ...entry, viewer: { involvement } });
+  const observed = projectGitlabPresentObservation({ ...entry, viewer: { involvement } });
+  const projected = { ...observed, viewer: { ...observed.viewer, accountName: `@${viewer.viewer.username}` } };
   const number = Number(entry.identity.entryId);
   if (kindId !== 'merge-request' || !Number.isSafeInteger(number) || number < 1) return projected;
   const scope = projected.repository;
@@ -207,6 +209,16 @@ async function executeGitlabTriageEntry(
     } },
   };
   const endpoints = readGitlabComparisonEndpoints(item.response.body);
+  const comparisonHeadSha = input.get.comparisonHeadSha;
+  if (comparisonHeadSha !== undefined && isGitlabCommitOid(comparisonHeadSha) && comparisonHeadSha !== endpoints?.headOid) {
+    const retained = await findPinnedGitlabDiffVersion({ origin, kindId, iid, repositoryKey: entry.locator.repositoryKey },
+      { headOid: comparisonHeadSha }, dependencies);
+    if (!retained.ok) return unresolved(localRef, projectGitlabSourceFailure(retained.failure), input.requestId);
+    if (retained.value !== null) {
+      const { baseOid, headOid } = retained.value;
+      return { ...exact, comparisonRevision: { baseSha: baseOid, headSha: headOid, nativeRevision: headOid } };
+    }
+  }
   if (endpoints === null) return exact;
   return { ...exact, comparisonSource: buildGitlabComparisonSource({ instance: input.get.instance, localRef, origin,
     repositoryKey: entry.locator.repositoryKey, routingToken: entry.locator.routingToken, number, revision: endpoints }) };

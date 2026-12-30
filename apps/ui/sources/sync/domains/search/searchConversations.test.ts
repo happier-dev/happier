@@ -127,6 +127,46 @@ describe('conversation search fan-out', () => {
             expect(reads('fresh-session')).toBe(1);
         } finally { peer.resolve(); await pending; }
     });
+    it('does not hydrate Home Session inventory for a Machine-filtered standard scan', async () => {
+        const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        homes.answer(input.serverId, '/v2/sessions/archived', { status: 403, body: { error: 'Forbidden' } });
+        list.mockResolvedValue({ ok: true, candidates: [{ remoteSessionId: 'native-match', updatedAtMs: 1,
+            match: { snippet: 'quartz', sourceItemId: 'message', messageIndex: 0 } }], contentCoverage: 'complete' });
+        const result = await searchConversationsForAccount({ query: input.query, machineIds: ['one'],
+            mode: 'standard', providers: { homeSessions: true, daemonEnabled: true }, accountLifetime,
+            retryUnreachableMachines: true, source: { agentId: 'acme.archive', sourceKey: 'archive',
+                source: { kind: 'archive' }, contentSearch: true } });
+        expect(result.machines).toMatchObject([{ machineId: 'one', status: 'ok' }]);
+        expect(result.hits).toMatchObject([{ machineId: 'one', mode: 'standard', candidate: { remoteSessionId: 'native-match' } }]);
+        expect(homes.requests.some(request => new URL(request.path, request.serverUrl).pathname === '/v2/sessions/archived')).toBe(false);
+    });
+
+    it('filters indexed Home matches to the selected Machine and explicitly eligible Sessions', async () => {
+        const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const sessions = [['selected', 'one'], ['excluded-by-query', 'one'], ['other-machine', 'two']].map(([id, machineId]) =>
+            createPlainSessionWithDisplayRecordFixture({ id, seq: 2, metadata: { path: '/repo', host: machineId, machineId } }));
+        for (const session of sessions) homes.answer(input.serverId, `/v2/sessions/${session.id}`, { body: { session } });
+        homes.answer(input.serverId, '/v2/sessions', { body: { sessions, nextCursor: null, hasNext: false } });
+        for (const path of ['/v2/sessions/active', '/v2/sessions/archived']) {
+            homes.answer(input.serverId, path, { body: { sessions: [], nextCursor: null, hasNext: false } });
+        }
+        homes.answer(input.serverId, 'POST /v1/home/search', { body: {
+            v: 1, ok: true, hits: sessions.map(session => hit(session.id, 10)),
+        } });
+
+        const result = await searchConversationsForAccount({
+            query: { ...input.query, eligibleSessionIds: ['selected', 'other-machine'] }, machineIds: ['one'],
+            mode: 'indexed', providers: { homeSessions: true, daemonEnabled: false }, accountLifetime,
+        });
+        expect(result).toMatchObject({ homeStatus: 'ok', hits: [{ machineId: null, hit: { sessionId: 'selected' } }] });
+        expect(homes.requests.find(request => request.path === '/v1/home/search')?.input)
+            .toMatchObject({ eligibleSessionIds: ['selected'] });
+    });
+
     it('publishes native-only hits without a Session visibility request', async () => {
         const { searchConversationsForAccount } = await import('@/sync/ops/searchConversations');
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');

@@ -26,8 +26,20 @@ describe('saved Review publication when its Run is unreadable', () => {
             summary: 'Owners can delete another account’s documents.', filePath: 'access.ts', startLine: 4,
             comment: { id: 'comment-1' },
         }] });
-        // A comment does not retain the original finding category. Do not invent one.
+        // Legacy comments can omit the structured finding.
         expect(output.findings[0]).not.toHaveProperty('category');
+    });
+
+    it('restores a category and suggested change from the comment when reopening without the Run', () => {
+        const finding = { id: 'authorization', title: 'Authorization is too broad', severity: 'high',
+            summary: 'Owners can delete another account’s documents.', category: 'security',
+            suggestion: 'Check the document owner.',
+            patch: '@@ -4 +4 @@\n-deleteDocument(id);\n+deleteOwnedDocument(id, accountId);' };
+        const materialized = ReviewCommentV1Schema.parse({ ...comment, finding });
+        const output = resolveReviewRunOutput({ recorded, comments: { status: 'loaded', comments: [materialized] } });
+        expect(output.findings).toEqual([expect.objectContaining({
+            id: finding.id, category: finding.category, suggestion: finding.suggestion, patch: finding.patch,
+        })]);
     });
 
     it.each(['failed', 'loading', 'idle'] as const)('keeps a %s inventory unknown instead of partial or clean', (status) => {

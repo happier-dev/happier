@@ -52,7 +52,7 @@ describe('media stage annotation mode', () => {
     const committed: string[] = [];
     const picture = (title: string, original: () => Promise<typeof late>): MediaStageItem => ({ kind: 'image', title,
       source: { enabled: true, source: { kind: 'uri', uri: `blob:${title}` } },
-      edit: { original, commit: async ({ source }) => { committed.push(`${title} <- ${source.uri}`); return { ok: true }; }, revert: async () => ({ ok: true }) } });
+      edit: { original, commit: async ({ source }) => { committed.push(`${title} <- ${source.uri}`); return { ok: true, status: 'replaced' }; }, revert: async () => ({ ok: true, status: 'reverted' }) } });
     const first = picture('first', () => new Promise(resolve => { arrive = resolve; }));
     const second = picture('second', async () => ({ ...late, uri: 'blob:second-original' }));
     let item = first;

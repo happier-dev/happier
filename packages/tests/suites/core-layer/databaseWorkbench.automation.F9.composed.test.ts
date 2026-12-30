@@ -1,7 +1,11 @@
+import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 
+import { ACTION_EXECUTE_TOOL_NAME } from '@happier-dev/protocol/actions/actionInvokeInput';
+import { ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1, AccountApiTokensCreateActionOutputV1Schema } from '@happier-dev/protocol/auth/accountApiTokens';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { AutomationEventAdmitHttpResultV1Schema } from '@happier-dev/protocol/automations/automationActionSpecsV1';
-import { AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
+import { AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1, AutomationEventActionHttpPathsV1 } from '@happier-dev/protocol/automations/event';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { projectAutomationDatabaseFindingSubjectV1 } from '@happier-dev/protocol/automations/automationSubjectV1';
 import { PluginEventAutomationSetupResultV1Schema } from '@happier-dev/protocol/automations/event-setup-result';
@@ -14,6 +18,9 @@ import {
 } from '@happier-dev/plugin-sdk/database';
 import { DATABASE_FINDING_EVENT_REF, DATABASE_FINDING_SETUP_LOCAL_ID } from '../../../plugins/database-workbench/src/insights/events';
 import { startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
+import { readJson, withEncryptedMint, withExternalPatMcpClient } from '../../src/testkit/databaseWorkbenchCallers';
+import { parseMcpActionExecuteResult } from '../../src/testkit/externalMcp';
+import { connect } from '../../../sdk/src/index';
 import { fetchJson } from '../../src/testkit/http';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
@@ -28,9 +35,11 @@ const workflowSettlement = { timeoutMs: 90_000, intervalMs: 100, failFast: true 
 // Environment identity. Setup/schema failures cannot count as behavior RED.
 it('P4-F9-known-good-observation-run', async () => {
   const admitPath = AutomationEventActionHttpPathsV1['automation.event.admit'];
+  let tokenPublicationHttp: { operation: 'list' | 'admit'; status: number | null }[] | undefined;
   let replayNextObservation = false;
   const replayedRunIds: string[] = [];
-  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir: run.testDir('dbw-automation-f9'),
+  const testDir = run.testDir('dbw-automation-f9');
+  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir,
     serverEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
     daemonEnv: { HAPPIER_FEATURE_AUTOMATIONS__ENABLED: '1' },
     // Finite native work reaches the Home advertised in its signed connection
@@ -38,6 +47,9 @@ it('P4-F9-known-good-observation-run', async () => {
     guestReachableHome: { host: '127.0.0.1' },
     captureRequestBody: request => replayNextObservation && request.path === admitPath,
     async beforeForwardResponse(request): Promise<void> {
+      if (request.path === AUTOMATION_EVENT_STORED_DEFINITIONS_READ_HTTP_PATH_V1 || request.path === admitPath) {
+        tokenPublicationHttp?.push({ operation: request.path === admitPath ? 'admit' : 'list', status: request.statusCode });
+      }
       if (!replayNextObservation || request.path !== admitPath || request.statusCode !== 200) return;
       replayNextObservation = false;
       const authorization = request.headers.authorization;
@@ -166,13 +178,95 @@ it('P4-F9-known-good-observation-run', async () => {
     const secondRun = (await readRuns()).find(row => row.id !== firstRun.id);
     expect(replayNextObservation, 'The real Home ingress must see the duplicate delivery').toBe(false);
     expect(replayedRunIds, 'A duplicate delivery must rejoin the identical Workflow Run').toEqual([secondRun?.id]);
+
+    const endpoint = fixture.actionServerApiUrl;
+    const machineTarget = { kind: 'machine', machineId: fixture.machine.target.machineId } as const;
+    async function withToken(use: (credential: string) => Promise<void>, actionId?: typeof DATABASE_TARGETS_FORGET_ACTION_ID_V1) {
+      const grant = actionId ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] } } : API_TOKEN_FULL_GRANT_V1;
+      await withEncryptedMint(fixture, fixture.owner, async ({ tokenId, label, access, formatCredential }) => {
+        const { token } = AccountApiTokensCreateActionOutputV1Schema.parse(await readJson(
+          endpoint, fixture.owner.auth.token, ACCOUNT_API_TOKENS_CREATE_HTTP_PATH_V1,
+          { tokenId, label, grant, encryption: { access } },
+        ));
+        await use(formatCredential(token));
+      }, actionId ? { grant, machineId: machineTarget.machineId } : undefined);
+    }
+    await withToken(async credential => {
+      const sdk = connect({ endpoint, token: credential });
+      try {
+        await expect(sdk.actions.invoke(DATABASE_STATS_READ_ACTION_ID_V1, statsInput, { target: machineTarget }))
+          .rejects.toMatchObject({ code: 'credential_scope_denied' });
+      } finally {
+        await sdk.close();
+      }
+    }, DATABASE_TARGETS_FORGET_ACTION_ID_V1);
+    expect(await readRuns()).toHaveLength(2);
+    async function expectTokenRun(carrier: string, read: () => Promise<unknown>) {
+      const previousIds = new Set((await readRuns()).map(row => row.id));
+      let addedStates: string[] = [];
+      let statementRows: number | undefined;
+      const startedAt = Date.now();
+      tokenPublicationHttp = [];
+      try {
+        const result = DatabaseOperationResultV1Schema.parse(await read());
+        expect(result).toMatchObject({
+          ok: true, operation: 'stats.read', observation: { status: 'available', group: 'statements' },
+        });
+        if (result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
+            && result.observation.group === 'statements') statementRows = result.observation.data.length;
+        await waitFor(async () => {
+          const added = (await readRuns()).filter(row => !previousIds.has(row.id));
+          addedStates = added.map(row => row.state);
+          expect(added.length).toBeLessThanOrEqual(1);
+          return added.length === 1 && added[0]?.state === 'succeeded';
+        }, { ...workflowSettlement, context: `One personal-token ${carrier} finding read completes one Workflow Run` });
+      } catch (error) {
+        const logPath = fixture.machine.daemon.state.daemonLogPath;
+        const daemonLog = logPath && await readFile(logPath, 'utf8').catch(() => undefined);
+        const publicationWarnings = (daemonLog || '').split('\n').flatMap(line => {
+          if (!line.includes('Database finding observation was not emitted')) return [];
+          try {
+            const record = JSON.parse(line);
+            if (record.message !== 'Database finding observation was not emitted' || record.occurredAtMs < startedAt) return [];
+            const code = record.fields?.code;
+            return [{ message: 'Database finding observation was not emitted',
+              code: typeof code === 'string' && /^(?:automation_event_[a-z_]+|plugin_[a-z_]+|action_failed|credential_scope_denied|admissionUnavailable|temporarilyUnavailable)$/.test(code)
+                ? code : 'other' }];
+          } catch { return []; }
+        });
+        console.error('F9 personal-token publication', { carrier, addedRunCount: addedStates.length, addedStates,
+          statementRows, http: tokenPublicationHttp, daemonLogAvailable: Boolean(daemonLog), publicationWarnings });
+        throw error;
+      } finally {
+        tokenPublicationHttp = undefined;
+      }
+    }
+    // A saved connection reads protected Account data, so it requires a full token with encryption access.
+    await withToken(async credential => {
+      const sdk = connect({ endpoint, token: credential });
+      try {
+        await expectTokenRun('SDK', () => sdk.actions.invoke(DATABASE_STATS_READ_ACTION_ID_V1, statsInput, { target: machineTarget }));
+      } finally {
+        await sdk.close();
+      }
+      await withExternalPatMcpClient({ testDir, endpoint, sourceOptions: fixture.sourceOptions, token: credential }, async client => {
+        await expectTokenRun('external MCP', async () => {
+          const result = parseMcpActionExecuteResult(await client.callTool({
+            name: ACTION_EXECUTE_TOOL_NAME,
+            arguments: { actionId: DATABASE_STATS_READ_ACTION_ID_V1, input: statsInput, machineId: machineTarget.machineId },
+          }));
+          if (!result.ok) throw new Error(`External MCP finding read refused (${result.errorCode})`);
+          return result.result;
+        });
+      });
+    });
     // Withdraw the real source prerequisite while the same matching trigger is
     // still armed. Unavailable observations must neither match nor look empty.
     await fixture.postgres.sql('dbw_selected', 'DROP EXTENSION pg_stat_statements');
     try {
       expect(await readSource()).toMatchObject({ ok: true, operation: 'stats.read',
         observation: { status: 'unavailable', group: 'statements', reason: 'extension_missing' } });
-      expect(await readRuns()).toHaveLength(2);
+      expect(await readRuns()).toHaveLength(4);
     } finally {
       await fixture.postgres.sql('dbw_selected', 'CREATE EXTENSION pg_stat_statements');
     }
@@ -185,16 +279,16 @@ it('P4-F9-known-good-observation-run', async () => {
     if (!threshold.ok) throw new Error(`Threshold update refused (${threshold.errorCode})`);
     const thresholdSet = WorkflowActionOutputSchemasV1['workflow.trigger.update'].parse(threshold.result);
     await observe();
-    expect(await readRuns(), 'A completed nonmatching observation must not launch a Run').toHaveLength(2);
+    expect(await readRuns(), 'A completed nonmatching observation must not launch a Run').toHaveLength(4);
     const disabled = await fixture.owner.executeReviewed('workflow.trigger.update', {
       automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: thresholdSet.set.revision,
       // Restore the matching condition while disarming, so a broken enabled
-      // decision would launch a third Run and cannot hide behind the threshold.
+      // decision would launch another Run and cannot hide behind the threshold.
       patch: { enabled: false, trigger: { ...eventSource, filter: matchingFilter } },
     });
     expect(disabled.ok, JSON.stringify(disabled)).toBe(true);
     await observe();
-    expect(await readRuns()).toHaveLength(2);
+    expect(await readRuns()).toHaveLength(4);
 
     // A second trigger matches the original source, but its Worker reads a
     // distinct target that was available when authored and is now withdrawn.
@@ -246,4 +340,4 @@ it('P4-F9-known-good-observation-run', async () => {
   } finally {
     await fixture.stop();
   }
-});
+}, 1_200_000);

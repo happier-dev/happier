@@ -5,7 +5,8 @@ import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/work
 // The real English words, so the sections read as a guest reads them.
 vi.mock('@/text', async () => await import('@/components/artifacts/publicViewerText'));
 
-import { projectWorkflowPreview, type WorkflowStepDetailSection } from './workflowStepDetails';
+import { BUILT_IN_ROLE_IDS_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { projectWorkflowPreview, summarizeWorkflowPreview, type WorkflowStepDetailSection } from './workflowStepDetails';
 
 const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
 const definition = WorkflowDefinitionV1Schema.parse({
@@ -51,6 +52,13 @@ describe('projectWorkflowPreview', () => {
         expect(details('gate').ordinal).toBeNull();
     });
 
+    it('tells an unnamed step apart by what it asks for, as its card does', () => {
+        const say = (id: string, text: string) => ({ kind: 'step', id, document: { text, references: [], attachments: [] }, input: [] });
+        const { details: steps } = projectWorkflowPreview(WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+            blocks: [say('notes', 'Write the notes'), say('publish', 'Publish the release')] }));
+        expect([...steps.values()].map(step => step.title)).toEqual(['Write the notes', 'Publish the release']);
+    });
+
     it('says who runs an agent step and with what', () => {
         expect(section('draft', 'runs')?.rows).toEqual([
             { label: 'Agent', value: 'Claude' },
@@ -60,6 +68,19 @@ describe('projectWorkflowPreview', () => {
             { label: 'Permissions', value: 'Read-only' },
             { label: 'Runs in', value: 'A session' },
         ]);
+    });
+
+    it('names every built-in role in words the public page carries', () => {
+        const { details: steps } = projectWorkflowPreview(WorkflowDefinitionV1Schema.parse({
+            version: 1, inputs: [], defaults: {},
+            blocks: BUILT_IN_ROLE_IDS_V1.map(roleId => ({
+                kind: 'step', id: roleId, name: roleId, document: { text: 'Go.', references: [], attachments: [] }, input: [],
+                execution: { roleId },
+            })),
+        }));
+        const names = BUILT_IN_ROLE_IDS_V1.map(roleId => steps.get(roleId)?.sections.find(entry => entry.id === 'runs')?.rows?.[0]?.value);
+        expect(names).toHaveLength(BUILT_IN_ROLE_IDS_V1.length);
+        for (const name of names) expect(name).toMatch(/^[A-Z][a-z]+(?: [a-z]+)*$/);
     });
 
     it('shows the prompt with its references as names and copies it whole', () => {
@@ -76,6 +97,14 @@ describe('projectWorkflowPreview', () => {
             rows: [{ label: 'Ship' }, { label: 'Change', value: 'Needs a note' }], note: 'Anyone who can act on the run can choose.',
         });
         expect(section('approve', 'when')?.rows?.[0]?.label).toContain('If ');
+    });
+
+    it('counts a Wait that only its date ends as no approval, and names it for what it is', () => {
+        const pause = { kind: 'wait', id: 'pause', dateOnly: true, waitEndsAt: '2035-02-04T09:00:00.000Z', document: { text: 'Show both for a week', references: [], attachments: [] } };
+        const timed = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { agentTarget: claude }, blocks: [pause] });
+        expect(projectWorkflowPreview(timed).details.get('pause')?.kindLabel).toBe('Wait until a date');
+        expect(summarizeWorkflowPreview(timed).join(' ')).not.toMatch(/approval/);
+        expect(summarizeWorkflowPreview(definition).join(' ')).toMatch(/1 approval/);
     });
 
     it('names the Event a value comes from in the words the public page carries', () => {
@@ -97,21 +126,29 @@ describe('projectWorkflowPreview', () => {
         ]);
     });
 
-    it('reads each block a fixed number of times however long the Workflow is', () => {
+    it('resolves a chain of producer labels with work proportional to the Workflow length', () => {
         // Every block read is counted; a reader of N steps must cost N, not N × N.
         const reads = (count: number) => {
             let total = 0;
             const parsed = WorkflowDefinitionV1Schema.parse({
                 version: 1, inputs: [], defaults: { agentTarget: claude },
-                blocks: Array.from({ length: count }, (_, index) => ({
-                    kind: 'step', id: `s${index}`, name: `Step ${index}`,
-                    document: { text: 'Do it', references: [], attachments: [] }, input: [],
-                })),
+                blocks: [{
+                    kind: 'group', id: 'group',
+                    body: [{ kind: 'step', id: 'nested', name: 'Nested producer',
+                        document: { text: 'Produce', references: [], attachments: [] }, input: [] }],
+                }, ...Array.from({ length: count }, (_, index) => ({
+                    kind: 'action', id: `s${index}`, actionId: 'artifact.create',
+                    input: { title: { kind: 'result', producer: {
+                        blockId: index === 0 ? 'nested' : `s${index - 1}`, scope: { kind: 'current' },
+                    }, path: ['title'] } },
+                }))],
             });
             const counted = { ...parsed, blocks: parsed.blocks.map(block => new Proxy(block, {
                 get: (target, key, receiver) => { total += 1; return Reflect.get(target, key, receiver); },
             })) };
-            projectWorkflowPreview(counted);
+            const { details } = projectWorkflowPreview(counted);
+            expect(details.get('s0')?.sections.find(({ id }) => id === 'inputs')?.rows?.[0]?.value)
+                .toBe('Nested producer · Title');
             return total;
         };
         expect(reads(400) / reads(100)).toBeLessThan(6);

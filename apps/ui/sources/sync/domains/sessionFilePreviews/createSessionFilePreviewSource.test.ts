@@ -138,7 +138,9 @@ describe('createSessionFilePreviewSource', () => {
         }
     });
 
-    it('applies session-image marks through the Action, real download and shared draft append without mutating the transcript', async () => {
+    it.each(['web', 'ios'] as const)('appends one annotated copy and returns its receipt (%s)', async (platform) => {
+        Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+        if (platform === 'ios') vi.stubGlobal('__TAURI_INTERNALS__', undefined);
         harness = await createWorkspaceFileDownloadHarness({ name: 'source.png', bytes: new Uint8Array([1, 2, 3, 4]) });
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl('https://workspace-download.example.test', { serverId: harness.scope.serverId });
@@ -178,6 +180,18 @@ describe('createSessionFilePreviewSource', () => {
         const canvas = installImageAnnotationCanvasBoundary();
         vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:annotation-source');
         const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+        const failedDeletes: string[] = [];
+        const deleteFile = nativeFiles.current!.deleteFile;
+        const remove = deleteFile.getMockImplementation();
+        if (platform === 'ios') {
+            deleteFile.mockImplementation((uri) => {
+                if (/happier-session-file-previews.*source\.png$/.test(uri)) {
+                    failedDeletes.push(uri);
+                    throw new Error('Cache file could not be removed');
+                }
+                remove?.(uri);
+            });
+        }
         try {
             expect(storage.getState().profileScope).toEqual(scope);
             expect(storage.getState().sessions['annotation-source']?.access?.capabilities.readTranscript).toBe(true);
@@ -192,10 +206,14 @@ describe('createSessionFilePreviewSource', () => {
             }, { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
             expect(storage.getState().profileScope).toEqual(scope);
             expect(storage.getState().sessionMessages['annotation-source']).toBe(transcript);
-            expect(harness.rpcRequests.length, 'The admitted source must reach the real download boundary').toBeGreaterThan(0);
-            expect(revoke, 'The temporary original is disposed after copy').toHaveBeenCalledWith('blob:annotation-source');
-            expect(outcome).toEqual({ ok: true, result: { status: 'appended', imageNumber: 1 } });
+            expect(harness.rpcRequests.length, JSON.stringify(outcome)).toBeGreaterThan(0);
+            if (platform === 'web') {
+                expect(revoke).toHaveBeenCalledWith('blob:annotation-source');
+            } else {
+                expect(failedDeletes).toEqual([expect.stringMatching(/happier-session-file-previews.*source\.png$/)]);
+            }
             expect(readSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(destination))).toHaveLength(1);
+            expect(outcome).toEqual({ ok: true, result: { status: 'appended', imageNumber: 1 } });
             expect(storage.getState().sessionMessages['annotation-source']).toBe(transcript);
             expect(canvas.encodeCount()).toBe(1);
             const requests = harness.rpcRequests.length;
@@ -205,7 +223,11 @@ describe('createSessionFilePreviewSource', () => {
                 .toEqual({ ok: true, result: { status: 'unavailable', reason: 'annotation.targetUnavailable' } });
             expect(harness.rpcRequests).toHaveLength(requests);
             expect(canvas.encodeCount()).toBe(1);
-        } finally { clearSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(destination)); storage.setState(originalState, true); }
+        } finally {
+            if (remove) deleteFile.mockImplementation(remove);
+            clearSessionAttachmentDrafts(resolveSessionAttachmentDraftScope(destination));
+            storage.setState(originalState, true);
+        }
     });
 
     it('keeps cold workspace download preparation alive beyond the byte-request deadline', async () => {

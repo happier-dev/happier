@@ -104,7 +104,7 @@ export function createRequesterSessionStopEffect(params: Readonly<{
       invokeMachineRpc: request => {
         // requestSessionStop produced this exact normalized Stop operand.
         const operand = request.request as Readonly<{ sessionId: string }>;
-        return request.machineId === params.machineId
+        return request.machineId === params.machineId && !requester.authorization.binding.sessionStopAdmission
           ? stopPhysical(operand.sessionId, context)
           : callMachineRpc(request);
       },

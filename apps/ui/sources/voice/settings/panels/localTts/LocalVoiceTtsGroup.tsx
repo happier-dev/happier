@@ -23,7 +23,7 @@ import { IconButton } from '@/components/ui/buttons/IconButton';
 import { SettingAnchor } from '@/components/settings/shell/SettingRow';
 import { VOICE_CONVERSATIONS_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 import { useVoiceSettingsSearchPrerequisite } from '@/voice/settings/VoiceSettingsSearchPrerequisite';
-import { getVoiceContributedSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
+import { getVoiceSpeechStageSettingRefs, useVoiceContributedSettingsDeclarations } from '@/voice/settings/useVoiceContributedSettingRefs';
 import { resolveLocalNeuralExecutionPolicy } from '@/voice/runtime/daemonInference/daemonVoiceInferencePolicy';
 
 const LOCAL_NEURAL_TTS_SETTINGS = Object.entries(VOICE_CONVERSATIONS_SETTINGS.settings)
@@ -109,7 +109,7 @@ export function LocalVoiceTtsGroup(props: {
       )}
 
       {providerSpecs.filter((spec) => spec.id !== providerSpec?.id).map((spec) => (
-        searchPrerequisite({ settings: [...(spec.id === props.otherSpeechProviderId ? [] : getVoiceContributedSettingRefs(declarations, spec.id)),
+        searchPrerequisite({ settings: [...getVoiceSpeechStageSettingRefs(declarations, spec.id, props.cfgTts.provider, props.otherSpeechProviderId),
             ...(spec.id === 'local_neural' ? LOCAL_NEURAL_TTS_SETTINGS : [])], reason: t('settingsVoice.pages.search.select', { choice: spec.title, control: t('settingsVoice.pages.conversations.voiceEngineTitle') }) })
       ))}
 

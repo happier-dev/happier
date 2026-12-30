@@ -20,6 +20,7 @@ import { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture,
     createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
+import { stubBrowserEventWindowForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { storage } from '@/sync/domains/state/storage';
 import { settingsParse } from '@/sync/domains/settings/settings';
@@ -70,7 +71,13 @@ import { getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeature
 
 // Native presentation and Socket.IO are external boundaries; Account, Settings,
 // selection, query lifecycle, hydration and store owners below remain real.
-vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
+const viewport = vi.hoisted(() => ({ width: 1440, height: 900, fontScale: 1, scale: 1 }));
+vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    useWindowDimensions: () => viewport,
+}));
+// The test renderer has no measured viewport for the recycler's web cells (including the column header).
+vi.mock('@legendapp/list/react-native', async () =>
+    (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
@@ -81,6 +88,116 @@ vi.mock('socket.io-client', async importOriginal =>
 afterEach(() => { standardCleanup(); clearSessionListViewFilterRetentionForTests(); });
 
 describe('saved Session spaces through the mounted query transport', () => {
+    it.each([
+        { width: 1440, saved: true, alsoMissing: false },
+        { width: 390, saved: true, alsoMissing: false },
+        { width: 1440, saved: false, alsoMissing: false },
+        { width: 390, saved: false, alsoMissing: false },
+        { width: 1440, saved: true, alsoMissing: true },
+    ])('names the Home left out of the list ($width px, saved Space $saved, deleted Home $alsoMissing)', async ({ width, saved, alsoMissing }) => {
+        const boundary = await createSessionListQuerySourceHarness();
+        const [home, peer] = boundary.serverIds as [string, string, ...string[]];
+        const { SessionsListViewWithFilterController } = await import('../SessionsList');
+        const { SESSION_LIST_SURFACE_OWNER_PHONE_ROOT, SESSION_LIST_SURFACE_OWNER_SIDEBAR } = await import('../surface/sessionListSurfaceOwnership');
+        const { PhoneTabNavRowProvider } = await import('@/components/navigation/shell/phoneTabNavRow');
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        const { InboxSummaryProvider } = await import('@/hooks/inbox/useInboxSummary');
+        const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
+        const { CommandPaletteProvider } = await import('@/components/appShell/commandPalette/CommandPaletteProvider');
+        const { CollectionShellColumnScope } = await import('@/components/ui/lists/collection/CollectionList');
+        const phone = width === 390;
+        viewport.width = width;
+        stubBrowserEventWindowForTests(boundary.origin(home));
+        try {
+            const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
+            await prepareSessionDraftPersistenceStorage();
+            await boundary.http.selectHomes([home, peer]);
+            const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true,
+                filteredListing: { enabled: true, membershipSelectorVersion: 1 } } } });
+            for (const id of [home, peer]) {
+                for (const path of ['/v1/features', '/v1/features/authenticated']) boundary.http.answer(id, path, { body: features });
+                await getServerFeaturesSnapshot({ serverId: id, force: true });
+            }
+            boundary.http.answer(home, '/v2/sessions/query', { body: createSessionListSourceFixture({
+                sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false,
+            }) });
+            const filter = normalizeSessionListFilterV1({
+                homeServerIds: alsoMissing ? [peer, 'deleted-home'] : [peer], show: ['sessions'], scope: 'all_accessible',
+            });
+            const settings = settingsParse({ ...storage.getState().settings, collectionSpacesV1: { v: 1, spaces: [{
+                entityKind: 'sessionWork', id: 'birch', name: 'Birch Space', icon: { kind: 'icon', name: 'list' },
+                filter, includeNeedsYouEverywhere: false, membership: { mode: 'filter_or_manual', tags: [] },
+            }] } });
+            boundary.http.answer(home, '/v2/account/settings', { body: AccountSettingsV2GetResponseSchema.parse({
+                content: { t: 'plain', v: settings }, version: 2,
+            }) });
+            storage.setState({ settings, settingsVersion: 2, settingsScope: { serverId: home, accountId: boundary.accountId(home) } });
+
+            let controller!: ReturnType<typeof useSessionListViewFilterController>;
+            let navigation!: ReturnType<typeof useSessionListSpaceNavigation>;
+            function CurrentList() {
+                controller = useSessionListViewFilterController('active', undefined, undefined, { holdSpaceQuery: phone ? undefined : false });
+                navigation = useSessionListSpaceNavigation(controller);
+                return <SessionsListViewWithFilterController corpusStorage="active" filterController={controller}
+                    pathname="/" surfaceOwnership={{ ownerKey: phone ? SESSION_LIST_SURFACE_OWNER_PHONE_ROOT : SESSION_LIST_SURFACE_OWNER_SIDEBAR }} />;
+            }
+            const currentList = <CurrentList />;
+            const screen = await renderScreen(
+                <InjectedAuthProvider credentials={await TokenStorage.getCredentials()}>
+                    <InboxSummaryProvider><AppPaneProvider><CommandPaletteProvider><CollectionShellColumnScope>
+                        {phone ? <PhoneTabNavRowProvider leading={null} trailing={null}>{currentList}</PhoneTabNavRowProvider> : currentList}
+                    </CollectionShellColumnScope></CommandPaletteProvider></AppPaneProvider></InboxSummaryProvider>
+                </InjectedAuthProvider>,
+            );
+            try {
+                await waitForSessionListQueryState(() => expect(controller.spacesReady).toBe(true));
+                const peerQueries = () => boundary.queryRequests.filter(request => request.serverId === peer);
+                await act(async () => {
+                    if (saved) expect(navigation.selectSpace('birch')).toBe(true);
+                    else controller.updateFilters(current => ({ ...current, homeServerIds: [peer], show: ['sessions'] }));
+                });
+                await waitForSessionListQueryState(() => {
+                    if (saved) {
+                        expect(controller.selectedSpaceId).toBe('birch');
+                        expect(controller.spaceMembership?.filter.homeServerIds).toEqual([peer]);
+                    }
+                    expect(controller.filters.homeServerIds).toEqual([peer]);
+                    expect(peerQueries().length).toBeGreaterThan(0);
+                });
+                if (alsoMissing) expect(screen.findByTestId('session-list-space-missing-homes')).not.toBeNull();
+                const queryCount = peerQueries().length;
+                await act(async () => boundary.http.selectHomes([home]));
+                await waitForSessionListQueryState(() => {
+                    expect(controller.contextDefaultFilters.homeServerIds).toEqual([home]);
+                    expect(screen.findByTestId('session-list-query-empty-title') !== null, screen.getTextContent()).toBe(true);
+                });
+                const notice = screen.findByTestId('session-list-query-empty-state') ?? screen.findByTestId('session-list-query-status');
+                const token = screen.findHostByTestId('session-list-filter-token:homeServerIds:value');
+                const noticeText = notice ? screen.getTextContent(notice) : '';
+                const tokenLabel = token?.props.accessibilityLabel;
+                expect.soft(noticeText).toContain('sessionsList.queryHomesNotSelectedDescription');
+                expect.soft(noticeText).toContain('Query Home 1');
+                expect.soft(noticeText).not.toContain('sessionsList.queryNoMatches');
+                expect.soft(tokenLabel).toBe('sessionsList.conditionHome: Query Home 1');
+                expect.soft(screen.findByTestId('session-list-query-action:clear_filters')).toBeNull();
+                expect.soft(screen.findByTestId('session-list-space-missing-homes')).toBeNull();
+                expect(peerQueries()).toHaveLength(queryCount);
+                await act(async () => boundary.http.selectHomes([home, peer]));
+                await waitForSessionListQueryState(() => {
+                    expect(controller.contextDefaultFilters.homeServerIds).toEqual([home, peer]);
+                    expect(controller.pagingHomes?.some(candidate => candidate.serverId === peer && candidate.mounted !== false)).toBe(true);
+                    expect(screen.getTextContent()).not.toContain('sessionsList.queryHomesNotSelectedDescription');
+                    if (alsoMissing) expect(screen.findByTestId('session-list-space-missing-homes')).not.toBeNull();
+                });
+            } finally { await screen.unmount(); }
+        } finally {
+            viewport.width = 1440;
+            resetSessionListPaneRetentionForTests();
+            vi.unstubAllGlobals();
+            await boundary.dispose();
+        }
+    });
+
     it.each(['inactive member', 'empty saved Space'] as const)('uses scoped evidence for an empty active-only query (%s)', async (scenario) => {
         const boundary = await createSessionListQuerySourceHarness();
         const home = boundary.serverIds[0]!;
@@ -838,6 +955,42 @@ describe('saved Session spaces through the mounted query transport', () => {
             await screen.unmount();
         } finally { standardCleanup(); await boundary.dispose(); }
     });
+    it('settles an open Agent picker when its Home answers with no Sessions', async () => {
+        const boundary = await createSessionListQuerySourceHarness();
+        const home = boundary.serverIds[0]!;
+        try {
+            await boundary.http.selectHomes([home]);
+            const publishObservation = (phase: 'loading' | 'ready') => {
+                const state = storage.getState();
+                const cache = state.concurrentSessionListCacheByServerId ?? {};
+                storage.setState({ concurrentSessionListCacheByServerId: {
+                    ...cache,
+                    [home]: { ...cache[home], serverName: 'Home', listObservation: {
+                        phase, lastSuccessAt: phase === 'ready' ? Date.now() : null,
+                    } },
+                } });
+            };
+            publishObservation('loading');
+            function MountedFilters() {
+                const controller = useSessionListViewFilterController();
+                const ids = React.useMemo(() => controller.homeOptions.map(option => option.serverId), [controller.homeOptions]);
+                const options = useSessionListFilterEditorOptions(ids, controller.filters.homeServerIds);
+                return <SessionListFilterProbe {...options} {...controller} homes={controller.homeOptions}
+                    labels={buildSessionListFilterEditorLabels()} disableTransitions />;
+            }
+            const screen = await renderScreen(<MountedFilters />);
+            try {
+                await presentValues('agents');
+                const loading = () => menuProperty('agents')?.submenu?.items
+                    .some(item => item.id === 'collection-filter:loading:agents') ?? false;
+                expect(loading()).toBe(true);
+                await act(async () => publishObservation('ready'));
+                expect(loading()).toBe(false);
+                expect(menuProperty('agents')?.submenu).toMatchObject({ items: [], emptyLabel: expect.any(String) });
+            } finally { await screen.unmount(); }
+        } finally { standardCleanup(); await boundary.dispose(); }
+    });
+
     it('switches Source over an already loaded legacy corpus without a list request', async () => {
         const boundary = await createSessionListQuerySourceHarness();
         const home = boundary.serverIds[0]!;

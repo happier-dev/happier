@@ -1,6 +1,7 @@
 import * as React from 'react';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { parseApproveRemoteProvisioningPromptData, parseSshPasswordPromptData, parseSshTrustPromptData, type ReplaceRemoteBackgroundServicesPromptData, type SshTrustPromptData } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
+import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
+import { PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND, parseApproveRemoteProvisioningPromptData, parseSshPasswordPromptData, parseSshTrustPromptData, type ReplaceRemoteBackgroundServicesPromptData, type SshTrustPromptData } from '@happier-dev/protocol/system/tasks/promptPayloadContracts';
 import type { SystemTaskResult, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import { ManagedMachineBootstrapEstablishPromptV1Schema, type ManagedMachineBootstrapEstablishPromptV1 } from '@happier-dev/protocol/actions/operations/v1';
 
@@ -138,6 +139,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
     publicRelayUrl?: string;
     serviceMode?: 'user' | 'none';
     intent?: 'machineSetup' | 'personalHome.create';
+    signInInvokingApp?: boolean;
 }>) {
     const runner = options.runner ?? getSystemTasksRunner();
     const [localTaskId, setLocalTaskId] = React.useState<string | null>(null);
@@ -153,6 +155,22 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
     const rawSnapshot = useSystemTaskSnapshot(runner, activeTaskId);
     const activeTaskSnapshot = React.useMemo(() => normalizeRemoteSnapshot(rawSnapshot), [rawSnapshot]);
     const prompt = React.useMemo(() => resolveRemoteSshBootstrapPrompt(rawSnapshot), [rawSnapshot]);
+    const appSignInPrompt = React.useMemo(() => {
+        if (options.intent !== 'personalHome.create' || rawSnapshot?.cancelRequested || rawSnapshot?.status === 'canceled') return null;
+        const latest = readLatestSystemTaskPrompt(rawSnapshot);
+        return latest?.kind === PERSONAL_HOME_APP_SIGN_IN_PROMPT_KIND ? latest : null;
+    }, [options.intent, rawSnapshot]);
+    const appSignInDescriptor = React.useMemo(() => {
+        const parsed = HomeConnectionDescriptorV1Schema.safeParse(appSignInPrompt?.data.descriptor);
+        return parsed.success ? parsed.data : null;
+    }, [appSignInPrompt?.data.descriptor]);
+    const appSignInApproved = React.useMemo(() => {
+        const result = rawSnapshot?.result;
+        const data = result?.ok ? result.data : null;
+        const home = data && typeof data === 'object' && 'personalHome' in data ? data.personalHome : null;
+        const approval = home && typeof home === 'object' && 'appSignIn' in home ? home.appSignIn : null;
+        return approval != null && typeof approval === 'object' && 'kind' in approval && approval.kind === 'approved';
+    }, [rawSnapshot?.result]);
 
     const startWithResolution = React.useCallback(async (
         params: RemoteSshBootstrapFormState,
@@ -170,7 +188,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         } finally {
             setIsStarting(false);
         }
-    }, [options.homeTarget, options.intent, options.publicRelayUrl, options.relayUrl, options.serviceMode, options.webappUrl, runner, setActiveTaskId]);
+    }, [options.homeTarget, options.intent, options.publicRelayUrl, options.relayUrl, options.serviceMode, options.signInInvokingApp, options.webappUrl, runner, setActiveTaskId]);
 
     const start = React.useCallback(async (params: RemoteSshBootstrapFormState, startSpec?: (spec: SystemTaskSpec) => Promise<string>) => {
         return await startWithResolution(params, promptResolution, startSpec);
@@ -190,7 +208,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         setPromptResolution(continued.resolution);
         setActiveTaskId(continued.taskId);
         return continued.taskId;
-    }, [activeTaskId, options.homeTarget, options.intent, options.publicRelayUrl, options.relayUrl, options.serviceMode, options.webappUrl, prompt, promptResolution, rawSnapshot, runner, setActiveTaskId]);
+    }, [activeTaskId, options.homeTarget, options.intent, options.publicRelayUrl, options.relayUrl, options.serviceMode, options.signInInvokingApp, options.webappUrl, prompt, promptResolution, rawSnapshot, runner, setActiveTaskId]);
 
     const answerPasswordPrompt = React.useCallback(async (params: RemoteSshBootstrapFormState) => {
         if (!prompt || prompt.kind !== 'ssh.password') {
@@ -201,7 +219,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         }
 
         latestPasswordDraftRef.current = '';
-        const password = String(params.sshPassword ?? '').trim();
+        const password = params.sshPassword ?? '';
         if (!password) {
             throw new Error('SSH password is required.');
         }
@@ -241,7 +259,7 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         if (!activeTaskId || answeredPasswordPromptTaskIdRef.current === activeTaskId) {
             return;
         }
-        const password = latestPasswordDraftRef.current.trim();
+        const password = latestPasswordDraftRef.current;
         if (!password) {
             return;
         }
@@ -263,6 +281,8 @@ export function useRemoteSshBootstrapTask(options: Readonly<{
         activeTaskId,
         activeTaskSnapshot,
         adoptTask: setActiveTaskId,
+        appSignInApproved,
+        appSignInPrompt: appSignInPrompt ? { descriptor: appSignInDescriptor, awaitingInput: rawSnapshot?.awaitingInput === true } : null,
         cancel,
         declinePrompt,
         completedMachineId,

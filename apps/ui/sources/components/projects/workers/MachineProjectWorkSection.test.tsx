@@ -125,6 +125,7 @@ async function setup(
     machineId?: string;
     machineName?: string;
     holdPolicyRead?: boolean;
+    pauseOnFirstPolicyWrite?: boolean;
     /** The Machine page above already says the Machine is offline. */
     announced?: boolean;
     deferMachineDiscovery?: boolean;
@@ -288,6 +289,13 @@ async function setup(
   ) => {
     if (event !== 'machine-update-metadata')
       throw new Error(`Unexpected socket event ${event}`);
+    if (options.pauseOnFirstPolicyWrite && version === 4) {
+      metadata = { ...metadata, finitePolicyV1: { v: 1, accepting: false, runAtMost: null } };
+      version += 1;
+    }
+    if (request.expectedVersion !== version) {
+      return { result: 'version-mismatch', version, metadata: encodePlainMachineStoredContent(metadata) };
+    }
     metadata = decodePlainMachineStoredContent(request.metadata) as Record<
       string,
       unknown
@@ -1264,6 +1272,23 @@ describe('Machine › Work from your projects through the Machine policy Actions
     await act(async () => { select().props.onSelect('none'); });
     await vi.waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1]).toMatchObject({ finitePolicyV1: { accepting: true, runAtMost: null } });
+  });
+
+  it('keeps a concurrent pause when retrying a Run at most edit after conflict', async () => {
+    const { screen, sent } = await setup({ pauseOnFirstPolicyWrite: true });
+    const select = () => screen.findAllByTestId('work.capacity.select')[0]!;
+    const accepting = () => screen.findAllByTestId('work.accepting.switch')[0]!;
+    expect(accepting().props.value).toBe(true);
+    await act(async () => { select().props.onSelect('2'); });
+
+    await vi.waitFor(() => expect(screen.findByTestId('work.draft.retry')).toBeTruthy());
+    expect(accepting().props.value).toBe(false);
+    expect(sent).toHaveLength(0);
+    await screen.pressByTestIdAsync('work.draft.retry');
+
+    await vi.waitFor(() => expect(select().props.value).toBe('2'));
+    expect(sent[0]).toMatchObject({ finitePolicyV1: { accepting: false, runAtMost: 2 } });
+    expect(accepting().props.value).toBe(false);
   });
 
   it('refuses a non-positive custom Run at most without writing, and No limit clears the ceiling', async () => {

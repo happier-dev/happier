@@ -1,28 +1,40 @@
 import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import type { BrowserShellContextState } from '@/components/browser/BrowserShell';
-import { readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeUploadFailure } from '@/components/transfers/describeUploadFailure';
+import { classifyTransferFailure } from '@/sync/domains/transfers/runtime/transferRuntime';
+import { readRuntimeActionDisabledReason, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { alertActionFailure, readSafeFailureDetails } from '@/utils/errors/alertActionFailure';
 
 /** Browser capture failures retain their codes without revealing page or transport content. */
 export const alertBrowserContextUnavailable: NonNullable<BrowserShellContextState['onAttachUnavailable']> = (reason) => {
-    const message = t('browserContext.composer.contextUnavailable');
-    if (!('ok' in reason)) {
-        alertActionFailure({ reason: message, code: reason.reasonCode, context: { lifecycleState: reason.lifecycleState } });
+    const fallback = t('browserContext.composer.contextUnavailable');
+    const failure = 'ok' in reason ? reason : reason.failure;
+    if (!failure && !('ok' in reason)) {
+        alertActionFailure({ reason: fallback, code: reason.reasonCode, context: { lifecycleState: reason.lifecycleState } });
         return;
     }
-    const cause = reason.failureCause === undefined ? null : readActionFailureCauseV1(reason.failureCause);
-    const runtimeRefusal = readRuntimeActionDisabledReason(reason);
-    const code = runtimeRefusal?.family === 'browser' && typeof reason.error === 'string'
-        ? reason.error
-        : reason.errorCode ?? null;
+    if (!failure) return;
+    const cause = failure.failureCause === undefined ? null : readActionFailureCauseV1(failure.failureCause);
+    const runtimeRefusal = readRuntimeActionDisabledReason(failure);
+    const code = runtimeRefusal?.family === 'browser' && typeof failure.error === 'string'
+        ? failure.error
+        : failure.errorCode ?? null;
+    const details = readSafeFailureDetails(failure.details);
+    const message = details.reason === 'attachment_upload'
+        ? resolveActionExecutionFailureMessage(failure, describeUploadFailure(
+            code === RPC_ERROR_CODES.METHOD_NOT_AVAILABLE ? 'sessionUnavailable' : classifyTransferFailure(failure),
+            t('common.machine'),
+        ), { closedCodesOnly: true })
+        : fallback;
     alertActionFailure({
         reason: message,
         code,
-        requestId: reason.requestId,
+        requestId: failure.requestId,
         context: {
-            ...readSafeFailureDetails(reason.details),
+            ...details,
             ...(cause ? {
                 phase: cause.phase,
                 errorClass: cause.errorClass,

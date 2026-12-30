@@ -69,7 +69,16 @@ export const openAiCodexConnectedAccountRuntime: ConnectedAccountRuntime = {
           }
           if (input.fields.source === 'happier-profile') {
             if (context.attempt.kind === 'reconnect') return importSelectedProfile(context, signal);
-            const field = await profiles.selectionField(signal);
+            const field = await profiles.selectionField(signal, async (file, signal) => {
+              try {
+                await readCodexMaterializedAuthCredentials(file, signal);
+                return true;
+              } catch (error) {
+                signal.throwIfAborted();
+                if (error instanceof CodexNativeImportError) return false;
+                throw error;
+              }
+            });
             if (field) return { status: 'configurationRequired', fields: [field] };
             return { status: 'unavailable', diagnostic: {
               code: 'openai_codex_import_profiles_unavailable', severity: 'error',

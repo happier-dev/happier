@@ -1,23 +1,31 @@
+import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { InboxWorkItem } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildDeploymentInsightsHref, deploymentInsightsPath } from '@/components/projects/deployments/deploymentInsightsNavigation';
 import { buildDeploymentEnvironmentHref, buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHomeServerId';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
-import { createMachineExecutionRunRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, readWorkflowInvocationId } from '@/sync/domains/workflows/workflowRunRoute';
+import { createMachineExecutionRunRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunUpdateRoute, readWorkflowInvocationAttempt, readWorkflowInvocationId, readWorkflowReviewOverviewIntent } from '@/sync/domains/workflows/workflowRunRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import type { AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
-import { homeAdministrationCommunityReportPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
-import { teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
+import { homeAdministrationCommunityReportPath, homeAdministrationComputePath, homeAdministrationComputeProviderPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
+import { teamComputePath, teamComputeProviderPath, teamUsagePath, teamUsageSharingPath } from '@/components/settings/teams/teamsRoutes';
 import type { InboxItemView } from './inboxItemProjection';
 import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewTriageRouteV1 } from '@happier-dev/triage-protocol';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
+import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
+
+export function inboxViewHref(view: InboxItemView): `/inbox?view=${InboxItemView}` {
+    return `/inbox?view=${view}`;
+}
 
 /** The selected Inbox view travels with its destination, including phone Back. */
 export function readInboxView(raw: string | string[] | undefined): InboxItemView | null {
@@ -36,8 +44,10 @@ export function readInboxView(raw: string | string[] | undefined): InboxItemView
 export type InboxItemFocus = Readonly<{ serverId: string; id: string } & (
     | { kind: 'session'; jumpSeq?: number }
     | { kind: 'approval' | 'notice' }
+    /** One computer or signed-out account that holds up several Sessions, by its cause key. */
+    | { kind: 'cause' }
     | { kind: 'managed_machine' }
-    | { kind: 'workflow_run'; invocationId?: string }
+    | { kind: 'workflow_run'; invocationId?: string; invocationAttempt?: string; reviewOverview?: true }
     | { kind: 'execution_run'; sessionId: string; machineId?: never }
     | { kind: 'execution_run'; machineId: string; sessionId?: never }
     | { kind: 'automation_run'; automationId: string }
@@ -66,17 +76,27 @@ export const INBOX_ITEM_DETAIL_REGISTRY = {
             : context?.discussionAnchor?.kind === 'task' ? buildPluginAppPageRoutePath(buildTriageEntryPageV1(context.discussionAnchor.entry))
             : buildDiscussionRouteHref({ target: {
                 kind: 'discussion', address: { serverId: focus.serverId }, discussionId: focus.id, messageId: focus.messageId,
-            } }) },
+            }, ...(context?.discussionAnchor?.kind === 'canvas'
+                && areServerProfileIdentifiersEquivalent(context.discussionAnchor.canvas.ref.serverId, focus.serverId)
+                    ? { canvasArtifactId: context.discussionAnchor.canvas.ref.artifactId } : {}) }) },
     session: { prefix: 'session:', detail: 'session', openLabel: 'inbox.work.groups.openSession',
         route: (focus: InboxItemFocus) => createActivitySurfaceSessionRoute(focus.id, focus.serverId,
             focus.kind === 'session' && readInboxJumpSeq(focus.jumpSeq) !== null ? { jumpSeq: String(focus.jumpSeq) } : undefined) },
     workflow_run: { prefix: 'run:', detail: 'workflow_run', openLabel: 'inbox.work.groups.openRun',
-        route: (focus: InboxItemFocus) => focus.kind === 'workflow_run' && focus.invocationId
-            ? createWorkflowInvocationRoute(focus.id, focus.invocationId, focus.serverId) : createWorkflowRunRoute(focus.id, focus.serverId) },
+        route: (focus: InboxItemFocus) => {
+            if (focus.kind === 'workflow_run') {
+                if (focus.invocationId) return createWorkflowInvocationRoute(focus.id, focus.invocationId, focus.serverId, focus.invocationAttempt);
+                if (focus.reviewOverview) return createWorkflowRunUpdateRoute({ runId: focus.id, updateKind: 'review_required' }, focus.serverId);
+            }
+            return createWorkflowRunRoute(focus.id, focus.serverId);
+        } },
     approval: { prefix: 'approval:', detail: 'approval', openLabel: 'inbox.work.detail.openApproval',
         route: (focus: InboxItemFocus) => `/inbox/approvals/${encodeURIComponent(focus.id)}${focus.serverId ? `?serverId=${encodeURIComponent(focus.serverId)}` : ''}` },
     notice: { prefix: 'notice:', detail: 'notice', openLabel: 'common.open',
         route: (focus: InboxItemFocus, context?: InboxItemDetailContext) => resolveInboxNoticePageRoute(focus.id, context?.notice, focus.serverId) },
+    // It stands for its Sessions and has no page elsewhere: a phone pushes the same detail the wide pane shows.
+    cause: { prefix: 'cause:', detail: 'cause', openLabel: 'common.open',
+        route: (focus: InboxItemFocus) => `/inbox?item=${encodeURIComponent(`cause:${encodeURIComponent(focus.serverId)}:${encodeURIComponent(focus.id)}`)}` },
     automation_run: { prefix: 'automation:', detail: 'page', openLabel: 'inbox.work.groups.openRun',
         route: (focus: InboxItemFocus) => focus.kind === 'automation_run'
             ? createWorkflowRunRoute({ kind: 'occurrence', automationId: focus.automationId, runId: focus.id }, focus.serverId) : '/inbox' },
@@ -115,9 +135,50 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         && notice.source.topic === 'community_index_report' && notice.communityIndexReportId && serverId) {
         return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
     }
+    const source = notice?.kind === 'account_notice.v1' ? notice.source : undefined;
+    if (source?.kind === 'host' && source.topic === 'task_ask') {
+        return buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1,
+            ...internalTaskLocalRefV1(source.task.taskId, source.task.ownerAccountId) }));
+    }
+    if (source?.kind === 'host' && source.topic === 'notify_me' && source.open) {
+        return createNotifyMeOpenRoute(source.open, serverId);
+    }
+    if (serverId && source?.kind === 'host' && source.topic === 'managed_computer') {
+        if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {
+            const target = source.target;
+            const computeServerId = resolveServerProfileScopeIdForIdentifier(target.serverId) || serverId;
+            const providerId = 'providerId' in target ? target.providerId : undefined;
+            if (target.teamId) {
+                const address = { serverId: computeServerId, teamId: target.teamId };
+                return providerId ? teamComputeProviderPath(address, providerId) : teamComputePath(address);
+            }
+            return source.cause === 'unmatched_provider_resource' || !providerId ? homeAdministrationComputePath(computeServerId)
+                : homeAdministrationComputeProviderPath(computeServerId, providerId);
+        }
+        if (source.cause === 'stopped_files_delete' && source.teamId) {
+            return teamUsagePath({ serverId, teamId: source.teamId });
+        }
+        const target = source.cause === 'provider_sign_in' ? source.reconnect : source.target;
+        switch (target.kind) {
+            case 'machine': return machinePageHref({ door: 'rail', target: { machineId: target.id, serverId } });
+            case 'managed_machine': return INBOX_ITEM_DETAIL_REGISTRY.managed_machine.route({ kind: target.kind, id: target.id, serverId });
+        }
+    }
     if (notice?.kind === 'account_notice.v1' && notice.homeCheck) return buildServiceCheckHref({ ...notice.homeCheck, serverId });
     const budget = notice?.kind === 'account_notice.v1' ? notice.teamUsageBudget : undefined;
     if (budget && serverId) return (budget.about === 'self' ? teamUsageSharingPath : teamUsagePath)({ serverId, teamId: budget.teamId });
+    const page = notice?.kind === 'account_notice.v1' ? notice.page : undefined;
+    if (source?.kind === 'host' && page && 'kind' in page
+        && (page.page === 'deployment_version_result' || page.page === 'deployment_version_question')
+        && page.page === source.topic && serverId
+        && areServerProfileIdentifiersEquivalent(serverId, page.environment.serverId)) {
+        const { environment, versionKey } = page;
+        const address = { id: environment.environmentId, projectSourceId: environment.projectSourceId };
+        const target = page.page === 'deployment_version_result'
+            ? deploymentInsightsPath(address, 'tests', versionKey, page.round)
+            : deploymentInsightsPath(address, 'flags', versionKey);
+        return buildDeploymentInsightsHref({ ...environment, serverId }, target);
+    }
     const deploymentId = readInboxNoticeDeploymentId(notice);
     if (deploymentId && notice?.kind === 'account_notice.v1' && notice.page && 'kind' in notice.page && notice.page.page === 'environment') {
         return buildDeploymentEnvironmentHref({ ...notice.page.environment, deploymentId });
@@ -146,8 +207,21 @@ export function resolveInboxNoticeSubjectRoute(notice?: Pick<AccountNoticeArtifa
     if (notice?.kind !== 'account_notice.v1' || notice.source.kind !== 'host' || !notice.page || !('kind' in notice.page)) return null;
     const page = notice.page;
     if (page.page === 'environment') return buildDeploymentEnvironmentHref(page.environment);
+    if (page.page !== 'machine_service') return null;
     return machinePageHref({ door: 'rail', target: { machineId: page.machine.machineId, serverId: page.machine.serverId },
         tab: { id: 'services', page: 'service', service: page.service.serviceId } });
+}
+
+export function resolveInboxWorkflowRunFocus(
+    serverId: string,
+    runId: string,
+    hold: WorkflowRunSummaryV1['heldStep'],
+    heldCount?: WorkflowRunSummaryV1['heldCount'],
+): InboxItemFocus {
+    if (heldCount !== undefined && heldCount > 1) return { kind: 'workflow_run', serverId, id: runId, reviewOverview: true };
+    if (hold?.kind === 'child_session_permission') return { kind: 'session', serverId, id: hold.sessionId };
+    return { kind: 'workflow_run', serverId, id: runId,
+        ...(hold ? { invocationId: hold.invocationId, invocationAttempt: hold.attempt } : {}) };
 }
 
 export function createInboxItemRoute(focus: InboxItemFocus, view?: InboxItemView) {
@@ -155,6 +229,8 @@ export function createInboxItemRoute(focus: InboxItemFocus, view?: InboxItemView
         item: focus.kind === 'notice' ? inboxNoticeFocusKeyV1(focus.serverId, focus.id)
             : `${INBOX_ITEM_DETAIL_REGISTRY[focus.kind].prefix}${encodeURIComponent(focus.serverId)}:${encodeURIComponent(focus.id)}${focus.kind === 'automation_run' ? `:${encodeURIComponent(focus.automationId)}` : focus.kind === 'discussion' ? `:${encodeURIComponent(focus.messageId)}` : focus.kind === 'execution_run' ? focus.machineId !== undefined ? `:machine:${encodeURIComponent(focus.machineId)}` : `:${encodeURIComponent(focus.sessionId)}` : ''}`,
         ...(focus.kind === 'workflow_run' && focus.invocationId ? { invocationId: focus.invocationId } : {}),
+        ...(focus.kind === 'workflow_run' && focus.invocationAttempt !== undefined ? { invocationAttempt: focus.invocationAttempt } : {}),
+        ...(focus.kind === 'workflow_run' && focus.reviewOverview ? { review: 'overview' } : {}),
         ...(focus.kind === 'session' && readInboxJumpSeq(focus.jumpSeq) !== null ? { jumpSeq: String(focus.jumpSeq) } : {}),
         ...(view ? { view } : {}),
     } } as const;
@@ -171,7 +247,7 @@ function readInboxJumpSeq(raw: number | string | string[] | undefined): number |
     return Number.isSafeInteger(seq) && seq > 0 ? seq : null;
 }
 
-export function readInboxItemFocus(raw: string | string[] | undefined, rawInvocationId?: string | string[], rawJumpSeq?: string | string[]): InboxItemFocus | null {
+export function readInboxItemFocus(raw: string | string[] | undefined, rawInvocationId?: string | string[], rawJumpSeq?: string | string[], rawInvocationAttempt?: string | string[], rawReview?: string | string[]): InboxItemFocus | null {
     const value = Array.isArray(raw) ? raw[0] : raw;
     if (!value) return null;
     for (const kind of Object.keys(INBOX_ITEM_DETAIL_REGISTRY) as InboxItemFocus['kind'][]) {
@@ -201,8 +277,13 @@ export function readInboxItemFocus(raw: string | string[] | undefined, rawInvoca
                 return sessionId ? { kind, serverId, id, sessionId } : null;
             }
             const invocationId = kind === 'workflow_run' ? readWorkflowInvocationId(rawInvocationId) : null;
+            const invocationAttempt = invocationId ? readWorkflowInvocationAttempt(rawInvocationAttempt) : undefined;
+            if (invocationAttempt === null) return null;
+            const reviewOverview = kind === 'workflow_run' && !invocationId && readWorkflowReviewOverviewIntent({ review: rawReview });
             const jumpSeq = kind === 'session' ? readInboxJumpSeq(rawJumpSeq) : null;
-            return { kind, serverId, id, ...(invocationId ? { invocationId } : {}), ...(jumpSeq === null ? {} : { jumpSeq }) };
+            return { kind, serverId, id, ...(invocationId ? { invocationId } : {}),
+                ...(invocationAttempt === undefined ? {} : { invocationAttempt }), ...(reviewOverview ? { reviewOverview: true } : {}),
+                ...(jumpSeq === null ? {} : { jumpSeq }) };
         } catch { return null; }
     }
     return null;

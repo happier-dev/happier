@@ -4,8 +4,10 @@ import { readDeploymentTargetLinkSelectionConflictV1 } from '@happier-dev/protoc
 import { admitHostedDeploymentCredentialPinInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import type { DeploymentHostedTargetLinkInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { requiresPrivateBrokerDeploymentCustodyV1 } from '@happier-dev/protocol/deployments/vercelDeploymentIdentityV1';
+import { brokerFailure } from './privateBroker/runPrivateBrokerOperation';
 import { readDeploymentCredentialCustody } from './privateBroker/submitPrivateBrokerOperation';
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
+import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { selectUnlinkedRuntimePredecessorV1 } from '@happier-dev/protocol/deployments/targetLinkInput';
 import type { DeploymentTargetLinkHeaderV1, DeploymentTargetLinkInputV1 } from '@happier-dev/protocol';
 import type { Prisma } from '@prisma/client';
@@ -394,6 +396,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
     if (!('hostedProvider' in input) && !hasDeploymentArtifactContentV1(input)) return deploymentFailure('deployment_content_unavailable');
     const authored = 'hostedProvider' in input ? input : null;
+    const targetClaim = authored?.hostedProvider.v.targetClaim;
     if (loaded.row.controllerMachineId && authored) return deploymentFailure('unsupported_action');
     if (!loaded.row.controllerMachineId) {
         if (!isHostedDeploymentOwner(loaded.admission.owner, actorAccountId)) return deploymentFailure('deployment_access_denied');
@@ -409,8 +412,13 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             const privateCustody = requiresPrivateBrokerDeploymentCustodyV1(plugin.contribution.pluginId, input.targetKind);
             const available = isPrivateBrokerCredentialResourceId(credential.resourceId)
                 ? privateCustody
-                : (!privateCustody || readDeploymentCredentialCustody() === 'home') && await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential);
+                : await admitHostedDeploymentCredentialPinInTx(tx, actorAccountId, credential, authentication);
             if (!available) return deploymentFailure('deployment_access_denied');
+            if (typeof available !== 'boolean' && 'error' in available) return brokerFailure(available.error);
+            if (typeof available !== 'boolean' && available.custody === 'home'
+                && privateCustody && readDeploymentCredentialCustody() !== 'home') {
+                return deploymentFailure('deployment_access_denied');
+            }
         }
     }
     const contentFailure = !preparation?.creatingEnvironment && loaded.row.controllerMachineId && 'contentArtifactId' in input
@@ -421,7 +429,9 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     const standaloneRepeat = preparation?.creatingEnvironment ? null : {
         now: await readTransactionDatabaseTime(tx),
         key: `deployments.targets.link:${actorAccountId}:${input.environmentId}:${input.requestKey}`,
-        digest: deploymentIntentDigest(input),
+        // A repeated press signs the same target again, and every signature differs.
+        digest: deploymentIntentDigest(targetClaim && authored ? { ...authored, hostedProvider: { ...authored.hostedProvider,
+            v: { ...authored.hostedProvider.v, targetClaim: undefined } } } : input),
     };
     if (standaloneRepeat) {
         const repeated = await fetchRepeatKey(tx, standaloneRepeat.key, standaloneRepeat.now);
@@ -496,6 +506,7 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
         : null;
     const predecessorForLineage = previous ?? unlinkedPredecessor;
     const predecessorArtifactId = predecessorForLineage?.contentArtifactId;
+    const retainsRuntimePlacement = retainsOwnServer && previous.machines.length > 0;
     const content = 'hostedProvider' in input
         ? await createHostedDeploymentStoredContentInTx(tx, actorAccountId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
             input.hostedProvider.v, input.title ?? input.targetId, input.environmentId)
@@ -505,15 +516,16 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
             ...content, revision: { increment: 1 },
         } })
         : await tx.deploymentTargetLink.create({ data: {
+        ...(targetClaim ? { id: deriveDeploymentTargetLinkIdV1(input.environmentId, input.requestKey) } : {}),
         environmentId: input.environmentId, role: input.role,
         ...(plugin ? { sourceKind: 'plugin', pluginId: plugin.contribution.pluginId, contributionLocalId: plugin.contribution.localId,
             machineId: input.machineId, installationId: input.installationId }
             : { sourceKind: 'host', hostTargetId: input.targetId }),
         targetKind: plugin ? input.targetKind! : 'ownServer',
-        state: retainsOwnServer ? previous.state : input.provisioned ? 'provisioned' : 'configured',
+        state: retainsRuntimePlacement ? previous.state : input.provisioned ? 'provisioned' : 'configured',
         createdByAccountId: actorAccountId, ...content,
         ...(predecessorForLineage ? { predecessorTargetLinkId: predecessorForLineage.id,
-            ...(retainsOwnServer && previous ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
+            ...(retainsRuntimePlacement ? { activeDeploymentId: previous.activeDeploymentId } : {}) } : {}),
         machines: { create: input.machines.map((machine, position) => ({ ...machine, position,
             state: previous?.machines.find(member => member.machineId === machine.machineId && member.installationId === machine.installationId)?.state ?? 'joining' })) },
     } });

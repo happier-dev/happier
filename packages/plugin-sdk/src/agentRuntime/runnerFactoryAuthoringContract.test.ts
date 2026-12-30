@@ -120,6 +120,7 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
     expectTypeOf<keyof AgentProviderCliAttachDeclarationV1>().toEqualTypeOf<
       | 'resolveTarget'
       | 'cliVersionArgs'
+      | 'nonSecretLaunchEnvironmentKeys'
       | 'managedServiceAccess'
       | 'commandToolIds'
       | 'resolveCommandToolId'
@@ -199,12 +200,12 @@ const emptyRuntime = undefined as never; /* @sdk-negative-type-case-end */
       'command' | 'parseOutput' | 'fallback' | 'commandToolIds' | 'resolveCommandToolId'
     >();
     expectTypeOf<keyof AgentPreflightSessionControlsCommandV1>().toEqualTypeOf<
-      'toolId' | 'executable' | 'args' | 'environment' | 'stdin' | 'prepareCommand' | 'environmentKeys' | 'environmentExcludeKeys' | 'ci'
+      'toolId' | 'executable' | 'args' | 'environment' | 'jsonRpcFraming' | 'stdin' | 'prepareCommand' | 'environmentKeys' | 'environmentExcludeKeys' | 'ci'
     >();
     expectTypeOf<AgentPreflightSessionControlsCommandV1>()
       .not.toHaveProperty('timeoutMs');
     expectTypeOf<keyof AgentPreflightSessionControlsProbeInputV1>().toEqualTypeOf<
-      'accountSettings' | 'environment' | 'nonblankEnvironment' | 'matchesEnvironment' | 'pluginSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride' | 'configOptionOverrides'
+      'accountSettings' | 'environment' | 'nonblankEnvironment' | 'matchesEnvironment' | 'pluginSettings' | 'runtimeDescriptorV1' | 'runtimeKindOverride' | 'configOptionOverrides' | 'homeServerIds'
     >();
     expectTypeOf<AgentPreflightSessionControlsProbeContextV1>()
       .not.toHaveProperty('exec');

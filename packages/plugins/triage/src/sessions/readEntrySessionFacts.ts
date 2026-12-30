@@ -1,5 +1,5 @@
 import type { PluginUiHostApi, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
-import type { TriageEntryRefV1, TriageEntryLocatorV1 } from '@happier-dev/triage-protocol/v1';
+import { isInternalTaskReferenceV1, type TriageEntryRefV1, type TriageEntryLocatorV1 } from '@happier-dev/triage-protocol/v1';
 import { buildTriageEntryAttachmentPresentation } from '../composer/mutationPlan.js';
 import { triageEntryRowKey } from '../projection/listWindow.js';
 import { TriageReadEntryDetailResultV1Schema, TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDetailProtocol.js';
@@ -9,9 +9,10 @@ import type { TriageAdmittedSourceV1 } from '../actions/listEntries.js';
 import { renderSourceQualifiedId } from '../corpus/identity/components.js';
 import type { TriageBulkSelectedEntryV1 } from '../ui/list/bulkSelectionEntries.js';
 import type { TriageBulkEntrySelectionV1 } from '../ui/list/bulkSessionPlan.js';
-import type { TriageHandoffStartInputV1 } from '../actions/configuredActionRunProtocol.js';
+import type { TriageStartEntrySessionInputV1 } from '../actions/entrySessionProtocol.js';
 import type { TriageReviewWorkspacePreparationV1 } from '../ui/header/newSessionDestination.js';
 import type { TriagePrepareReviewWorkspaceOperationV1 } from './entrySessionWorkspace.js';
+import { triageExactReadContentWithheldError } from '../sourceResourceFailure.js';
 import { projectTriageEntrySessionLinkDisplay } from './entrySessionLinks.js';
 import { observedReviewWorkspacePreparationFor } from './entrySessionWorkspace.js';
 
@@ -37,7 +38,7 @@ function sourceFacts(contributions: TriageEntrySessionSourceFactsV1, entryRef: T
 /** Reproject only facts already carried by this press; this never authorizes a fresh provider effect. */
 export function readTriageRetainedEntrySessionFactsV1(
     selected: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }>,
-    inputs: readonly (Pick<TriageHandoffStartInputV1, 'destination'> & Partial<Pick<TriageHandoffStartInputV1, 'entryRef' | 'display' | 'delivery'>>)[],
+    inputs: readonly (Pick<TriageStartEntrySessionInputV1, 'destination'> & Partial<Pick<TriageStartEntrySessionInputV1, 'entryRef' | 'display' | 'delivery'>>)[],
     contributions: TriageEntrySessionSourceFactsV1 | null,
 ): (TriageBulkSelectedEntryV1 & Pick<TriageBulkEntrySelectionV1, 'workflowSubject'>) | null {
     const key = triageEntryRowKey(selected.entryRef);
@@ -88,6 +89,7 @@ export async function readTriageEntrySessionFactsV1(
     ]);
     if (signal.aborted) return null;
     const observed = TriageReobserveEntryResultV1Schema.parse(rawObserved);
+    if (observed.kind === 'present_content_withheld') throw triageExactReadContentWithheldError(observed.reason);
     if (observed.kind !== 'observed' || observed.observation.outcome.kind !== 'present') return null;
     const detail = TriageReadEntryDetailResultV1Schema.parse(rawDetail);
     if (detail.kind !== 'read') return null;
@@ -100,8 +102,10 @@ export async function readTriageEntrySessionFactsV1(
         key: triageEntryRowKey(selected.entryRef), entryRef: selected.entryRef,
         sourceInstance: { source: selected.entryRef.source, sourceInstanceId: selected.sourceInstanceId },
         display: projectTriageEntrySessionLinkDisplay(present),
-        presentation: buildTriageEntryAttachmentPresentation({ title: present.snapshot.title, scopeLabel: present.snapshot.scopeLabel }),
+        presentation: buildTriageEntryAttachmentPresentation({ entryRef: selected.entryRef, title: present.snapshot.title, scopeLabel: present.snapshot.scopeLabel }),
         lastKnownLocator: present.locator,
+        ...(isInternalTaskReferenceV1(selected.entryRef) && present.snapshot.version !== undefined
+            ? { taskVersion: present.snapshot.version } : {}),
         linkedSessionIds: detail.linkedSessions.map((link) => link.sessionId),
         ...(observed.investigationDefaults === undefined ? {} : { investigationDefaults: observed.investigationDefaults }),
         workflowSubject: facts.workflowSubject,

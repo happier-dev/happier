@@ -46,6 +46,8 @@ export type HappierDisclosureToggleProps = Readonly<{
    * label in the secondary ink (f-d1 "More build settings").
    */
   size?: 'meta' | 'body';
+  /** `strong`: the word that opens a form's own options, in the text ink and semibold before its quiet summary. */
+  labelEmphasis?: 'quiet' | 'strong';
   /** What the closed disclosure holds, quiet after the label ("app folder, framework · as found"). */
   summary?: string;
   /** Absent, the environment theme's focus ink. */
@@ -94,7 +96,7 @@ export function HappierDisclosureToggle(props: HappierDisclosureToggleProps) {
           style={{
             flexDirection: 'row',
             alignItems: 'center',
-            gap: HAPPIER_SPACE_STEPS.s4,
+            gap: props.labelEmphasis === 'strong' ? HAPPIER_SPACE_STEPS.s8 : HAPPIER_SPACE_STEPS.s4,
             borderRadius: HAPPIER_RADIUS_V1.sm,
             ...(focusColor
               ? happierFocusRingStyle({
@@ -106,7 +108,8 @@ export function HappierDisclosureToggle(props: HappierDisclosureToggleProps) {
         >
           {props.caret}
           {props.renderLabel?.(props.label) ?? (
-            <HappierText accessible={false} variant={props.size === 'body' ? 'body' : 'meta'} tone="secondary">
+            <HappierText accessible={false} variant={props.size === 'body' ? 'body' : 'meta'}
+              {...(props.labelEmphasis === 'strong' ? { tone: 'neutral' as const, emphasis: 'semiBold' as const } : { tone: 'secondary' as const })}>
               {props.label}
             </HappierText>
           )}

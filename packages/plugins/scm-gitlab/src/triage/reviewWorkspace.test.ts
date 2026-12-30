@@ -1,4 +1,5 @@
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import { GITLAB_SCM_HOSTING_PROVIDER_ID } from '../adapter.js';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import {
   TriagePrepareReviewWorkspaceInputV1Schema,
@@ -17,6 +18,7 @@ import {
 import {
   createStubGitlabTransport,
   gitlabTestConfiguredInstance,
+  GITLAB_TEST_ACCOUNT,
   GITLAB_TEST_COLLISION_SCOPE,
   type RecordedGitlabRequest,
   type StubGitlabResponse,
@@ -322,6 +324,7 @@ describe('GitLab prepared review workspace', () => {
       {
         cwd: '/workspaces/selected-repository',
         displayName: 'feature/from-fork',
+        connectedAccount: { providerId: GITLAB_SCM_HOSTING_PROVIDER_ID, account: GITLAB_TEST_ACCOUNT },
         sourceTip: {
           repository: {
             kind: 'gitlab',

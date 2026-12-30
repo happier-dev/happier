@@ -1,9 +1,9 @@
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { RPC_ERROR_CODES, RPC_METHODS, type WorkspaceStatFileRequestV1, type WorkspaceStatFileRequestV2 } from '@happier-dev/protocol/rpc';
 import type { FilesystemEffectFailureDetailsV1 } from '@happier-dev/protocol/actions/filesystemActionFamily';
 
 import { userRequestLeaseOwner } from '@/sync/runtime/connectivity/userRequestLease';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
-import { selectTransferEnvelopeFormat } from '@happier-dev/transfers';
 
 import { uploadBulkPayloadFromFileViaMachineCarrier } from '../plumbing/uploadBulkPayloadFromFileViaMachineCarrier';
 import type { TransferFinalizeRecoveryFailure } from '../plumbing/directTransferFinalizeRecovery';
@@ -163,6 +163,7 @@ export async function uploadDaemonWorkspaceFileFromReader(params: Readonly<{
 }
 
 async function downloadWorkspaceFileToDestination(params: Readonly<{
+    accountScope?: ServerAccountScope;
     machineId: string;
     serverId?: string | null;
     rootPath: string;
@@ -192,12 +193,11 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         ...(params.confinedToWorkingDirectory ? { confinedToWorkingDirectory: true } : {}),
     } as const;
 
-    const envelopeFormat = params.preparedExport ? selectTransferEnvelopeFormat() : undefined;
     if (params.preparedExport && params.signal?.aborted) {
         return await downloadBulkPayloadViaDirectExportToDestination({
             machineId: params.machineId, serverId: params.serverId, request: directExportRequest,
             preparedExport: params.preparedExport, releasePreparedExport: true,
-            destination: params.destination, signal: params.signal, envelopeFormat,
+            destination: params.destination, signal: params.signal,
         });
     }
     if (params.signal?.aborted) {
@@ -209,7 +209,7 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
         let captured: Awaited<ReturnType<typeof captureFilesystemTransferAccountScope>>;
         let machineRoute: Awaited<ReturnType<typeof resolveMachineCarrierRoute>>;
         try {
-            captured = account = capturedAccount ?? await captureFilesystemTransferAccountScope(params.serverId, params.signal);
+            captured = account = capturedAccount ?? await captureFilesystemTransferAccountScope(params.serverId, params.signal, params.accountScope);
             captured.assertCurrent();
             machineRoute = await resolveMachineCarrierRoute(params.machineId, captured.serverId);
             captured.assertCurrent();
@@ -235,7 +235,6 @@ async function downloadWorkspaceFileToDestination(params: Readonly<{
             request: directExportRequest,
             destination: params.destination,
             ...(params.preparedExport ? { preparedExport: params.preparedExport, releasePreparedExport: true } : {}),
-            envelopeFormat,
             callAdmittedAction: params.callAdmittedAction,
             onInit: params.onInit ?? null,
             signal: captured.signal,
@@ -274,6 +273,7 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     agentRootPath?: string | null;
     path: string;
     maxBytes?: number;
+    knownSizeBytes?: number | null;
     workspace?: WorkspaceStatFileRequestV2['workspace'];
     signal?: AbortSignal | null;
     callAdmittedAction?: Parameters<typeof downloadBulkPayloadViaDirectExportToDestination>[0]['callAdmittedAction'];
@@ -283,33 +283,37 @@ export async function downloadDaemonWorkspaceFileToBase64(params: Readonly<{
     try {
     account = await captureFilesystemTransferAccountScope(params.serverId, params.signal);
     account.assertCurrent();
-    const statClient = createWorkspaceFileTransferRpcCaller({
-        machineId: params.machineId,
-        serverId: account.serverId,
-        accountId: account.accountId,
-    });
     const absolutePath = resolveAbsoluteWorkspacePath({ rootPath: params.rootPath, agentRootPath: params.agentRootPath, requestPath: params.path });
-    const stat = await statClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
-        request: params.workspace ? { workspace: params.workspace, file: { path: absolutePath } }
-            : { rootPath: params.rootPath, path: absolutePath },
-        machineMethod: RPC_METHODS.STAT_FILE,
-        signal: account.signal,
-    });
-    account.assertCurrent();
-    if (stat.success !== true) {
-        return { ok: false, error: stat.error, ...(stat.errorCode ? { errorCode: stat.errorCode } : {}) };
-    }
-    if (!stat.exists) {
-        return { ok: false, error: 'File does not exist', errorCode: 'file_not_found' };
-    }
-    if (stat.kind && stat.kind !== 'file') {
-        return { ok: false, error: 'Path is not a file', errorCode: 'not_a_file' };
-    }
-    if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
-        return { ok: false, error: 'Unable to resolve file size', errorCode: 'file_size_unavailable' };
+    let sizeBytes = params.knownSizeBytes;
+    if (typeof sizeBytes !== 'number' || !Number.isFinite(sizeBytes) || sizeBytes < 0) {
+        const statClient = createWorkspaceFileTransferRpcCaller({
+            machineId: params.machineId,
+            serverId: account.serverId,
+            accountId: account.accountId,
+        });
+        const stat = await statClient.call<WorkspaceStatFileResponse, WorkspaceStatFileRequest>({
+            request: params.workspace ? { workspace: params.workspace, file: { path: absolutePath } }
+                : { rootPath: params.rootPath, path: absolutePath },
+            machineMethod: RPC_METHODS.STAT_FILE,
+            signal: account.signal,
+        });
+        account.assertCurrent();
+        if (stat.success !== true) {
+            return { ok: false, error: stat.error, ...(stat.errorCode ? { errorCode: stat.errorCode } : {}) };
+        }
+        if (!stat.exists) {
+            return { ok: false, error: 'File does not exist', errorCode: 'file_not_found' };
+        }
+        if (stat.kind && stat.kind !== 'file') {
+            return { ok: false, error: 'Path is not a file', errorCode: 'not_a_file' };
+        }
+        if (typeof stat.sizeBytes !== 'number' || !Number.isFinite(stat.sizeBytes) || stat.sizeBytes < 0) {
+            return { ok: false, error: 'Unable to resolve file size', errorCode: 'file_size_unavailable' };
+        }
+        sizeBytes = stat.sizeBytes;
     }
 
-    const fileSizeBytes = Math.floor(stat.sizeBytes);
+    const fileSizeBytes = Math.floor(sizeBytes);
     if (params.maxBytes !== undefined && fileSizeBytes > params.maxBytes) {
         return {
             ok: false,

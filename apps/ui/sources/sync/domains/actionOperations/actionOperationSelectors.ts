@@ -1,5 +1,5 @@
 import { isMachineSetupCombinedActionIdV1, isMachineSetupOperationActionIdV1, MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { readActionOperationInterventionV1, readActionOperationTaskQuestionV1, type ActionOperationSudoQuestionV1,
     type ActionOperationTaskQuestionV1 } from '@happier-dev/protocol/actions/operations/taskQuestionV1';
@@ -811,11 +811,15 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         isAnsweredByLaterSuccess(operation.snapshot)
         && (readWorkItemSuccesses(state).get(readActionOperationWorkItemKey(operation)) ?? 0) > (operation.snapshot.settledAt ?? operation.snapshot.createdAt);
 
+    const isWorkflowOwnedRunFailure = (snapshot: ActionOperationSnapshotV1): boolean =>
+        snapshot.state === 'failed' && snapshot.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && snapshot.originRunId !== undefined;
+
     const selectInbox = (state: ActionOperationStoreSnapshot): readonly InboxActionOperationEntry[] => {
         if (state === previousInboxState) return previousInbox;
         // selectAll orders settled operations newest first, so a work item's first failure is its latest attempt.
         const failuresByWorkItem = new Map<string, ActionOperationProjection[]>();
         const next = selectAll(state).flatMap((operation): readonly InboxActionOperationEntry[] => {
+            if (isWorkflowOwnedRunFailure(operation.snapshot)) return [];
             if (operation.snapshot.state === 'failed' && isUnseen(state, operation)) {
                 if (isSettledByLaterSuccess(state, operation)) return [];
                 const key = readActionOperationWorkItemKey(operation);
@@ -904,6 +908,7 @@ export function createActionOperationSelectors(): ActionOperationSelectors {
         for (const [key, operation] of state.operationsByKey) {
             if (!shouldIncludeOperation(state, key, operation)) continue;
             const snapshot = operation.snapshot;
+            if (isWorkflowOwnedRunFailure(snapshot)) continue;
             if (snapshot.state === 'failed' && isUnseen(state, operation, key)) {
                 if (!isSettledByLaterSuccess(state, operation)) failedWorkItems.add(readActionOperationWorkItemKey(operation));
             } else if (

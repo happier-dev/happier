@@ -2,6 +2,7 @@ import { Platform } from 'react-native';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SettingOperationContext, SettingOperationResult } from '@/components/settings/catalog/settingDeclarations';
 import { storage } from '@/sync/domains/state/storage';
+import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readLocalConversationVoiceSettings, readLocalDirectVoiceSettings, readVoiceProviderSettingsConfig } from '@/sync/domains/settings/voiceSettings';
 import { BundledSpeechDaemonClient } from '@/voice/credentials/bundledSpeechClient';
 import { resolveVoiceExecutionMachineId } from './executionMachine';
@@ -46,7 +47,13 @@ export async function invokeVoiceCatalogSettingsOperation(entry: VoiceProviderRe
         };
         if (!current()) return { status: 'cancelled' };
         const client = entry.kind === 'voice.speech-engine.v1'
-            ? { fetchVoiceCatalog: (signal?: AbortSignal | null) => new BundledSpeechDaemonClient().fetchCatalog(entry, 'voices', signal, machineId) }
+            ? { async fetchVoiceCatalog(signal?: AbortSignal | null) {
+                const prepared = machineId ? await getSyncSingleton().prepareAccountSettingsForDaemonSpawn() : null;
+                if (!current()) return [];
+                return await new BundledSpeechDaemonClient().fetchCatalog(
+                    entry, 'voices', signal, machineId, undefined, prepared?.accountSettingsVersionHint,
+                );
+            } }
             : createVoiceSettingsCatalogClient(entry.providerId, () => {
                 const voice = captured.voice;
                 const envelope = voice.providers[entry.providerId];

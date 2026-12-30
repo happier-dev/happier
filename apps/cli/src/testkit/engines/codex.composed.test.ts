@@ -1,20 +1,23 @@
 import axios from 'axios';
 import { copyFile, mkdir, symlink } from 'node:fs/promises';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
-import { ExecutionRunCancelTurnResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { ExecutionRunCancelTurnResponseSchema, ExecutionRunGetResponseSchema, ExecutionRunStopResponseSchema } from '@happier-dev/protocol';
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
+import { applyReducedMessages } from '@happier-dev/session-core';
+import type { Message } from '@happier-dev/session-core/messages';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
-import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
+import { normalizeToolCallForRendering, resolveToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import { extractCanonicalDiffFiles, readTurnChangeToolMetadataFromToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionSubagentCustodyMutationRequestV1Schema } from '@happier-dev/protocol/sessions/subagents/durableCustodyV1';
 import type { AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 
 import type { AgentMessage } from '@/agent/core/AgentMessage';
+import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
 import { resolveConnectedServiceNativeHomeTargetRoot } from '@/daemon/connectedServices/materialize/resolveConnectedServiceNativeHomeTarget';
 
 import { readTranscriptSessionMediaMeta } from '../../../../ui/sources/components/sessions/transcript/structured/happierMetaEnvelope';
-import { resolveToolStatusIndicatorKind } from '../../../../ui/sources/components/tools/shell/presentation/resolveToolStatusIndicatorKind';
 import { installVitestRnShim } from '../../../../ui/sources/dev/vitestRnShim';
 
 import { AGENT_STATE_SHARING_DESCRIPTOR as codexStateSharing } from '../../../../../packages/plugins/codex/src/agent/definition';
@@ -23,18 +26,17 @@ import childApprovalRecording from './recordings/codex-child-approval.json';
 import stopRecording from './recordings/codex-stop.conversation.json';
 import commandRelayRecording from './recordings/codex-command-relay.json';
 import scriptRefusalRecording from './recordings/codex-script-refusal.json';
+import terminalTurnRecording from './recordings/codex-terminal-turn.json';
 import recording from './recordings/codex.json';
+import planRecording from './recordings/codex-plan.conversation.json';
 import { describeEngine } from './engineContract';
 import { createRunParentSession, openSession, startRun, withLostSecondSendResponse, withRuntimeObserver } from './host';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 import { readRetainedExecutionRunRecord } from '@/daemon/executionRunRegistry';
-
-// Isolate only the OS-user startup lock of the Codex client.
-vi.mock('node:os', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return { ...actual, userInfo: () => ({ ...actual.userInfo(), homedir: process.env.TMPDIR || actual.userInfo().homedir }) };
-});
+import type { CompiledActionCliCommand } from '@/cli/actions/compiledCommands';
+import { EXECUTION_RUN_GET_PRESENTATION } from '@/cli/commands/session/run/executionRunPresentation';
+import { observeWorkflowDetachedExecutionRunInput } from '@/daemon/workflows/stepExecution';
 
 // The replay uses the App's presentation models without a native runtime.
 vi.mock('expo-updates', async () => (
@@ -51,12 +53,80 @@ vi.mock('react-native-typography', async () => (
 ).createReactNativeTypographyMock());
 
 installVitestRnShim();
-const { presentExecutionRunFailureSummary } = await import('../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation');
+const { presentExecutionRunFailure, presentExecutionRunFailureSummary, presentSessionRuntimeIssue } = await import('../../../../ui/sources/components/sessions/presentation/sessionRuntimeIssuePresentation');
+const { resolveSessionStartFailureNotice } = await import('../../../../ui/sources/components/sessions/startFailure/sessionStartFailureNotice');
 const { prepareTranscriptMessageBody } = await import('../../../../ui/sources/components/sessions/transcript/messageDisplayText');
 const { buildChatListItems } = await import('../../../../ui/sources/components/sessions/chatListItems');
 const { resolveToolCallsGroupSummary } = await import('../../../../ui/sources/components/sessions/transcript/toolCalls/resolveToolCallsGroupPresentation');
 
 describeEngine('Codex', withCodexEngine, recording);
+
+it('passes Codex configuration overrides to the app server in order beside the first message', () => {
+  const launches: (readonly string[])[] = [];
+  return withCodexEngine(async engine => {
+    const nativeArgs = ['--config', 'project_doc_max_bytes=4000', '-c', 'project_doc_max_bytes=5000'];
+    const session = await openSession({ ...engine, nativeArgs }, 'Revise the draft.');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([
+        expect.stringMatching(/Revise the draft\.$/u),
+      ]));
+      const args = launches.find(argv => argv.includes('project_doc_max_bytes=4000')) ?? [];
+      expect(args.filter(arg => arg.startsWith('project_doc_max_bytes='))).toEqual([
+        'project_doc_max_bytes=4000',
+        'project_doc_max_bytes=5000',
+      ]);
+      await engine.vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    observer: {
+      recordLaunch({ argv }) { launches.push(argv); },
+      recordAppServerRequest() {},
+    },
+  });
+});
+
+
+it('delivers messages sent during native compaction once and in order', () => withCodexEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Before compaction');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    await session.send('/compact');
+    await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/compact/start')).toHaveLength(1));
+    const threadId = '$conversation';
+    const turnId = 'compact-turn';
+    const item = { type: 'contextCompaction', id: 'compact-item' };
+    await engine.vendor.replay!([
+      { method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } },
+      { method: 'item/started', params: { threadId, turnId, item } },
+    ]);
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({ kind: 'context-compaction', phase: 'started' })));
+    await session.send('First after compaction');
+    await session.send('Second after compaction');
+    await vi.waitFor(() => {
+      expect(session.readRefusals()).toEqual([]);
+      expect(engine.vendor.prompts).toHaveLength(1);
+    });
+    await engine.vendor.replay!([
+      { method: 'item/completed', params: { threadId, turnId, item } },
+      { method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } },
+    ]);
+    await vi.waitFor(() => expect({
+      prompts: engine.vendor.prompts.map(prompt => prompt.text), refusals: session.readRefusals(),
+    }).toEqual({ prompts: [expect.stringMatching(/Before compaction$/u), expect.stringMatching(/First after compaction$/u)], refusals: [] }));
+    await engine.vendor.finishTurn();
+    await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([
+      expect.stringMatching(/Before compaction$/u), expect.stringMatching(/First after compaction$/u),
+      expect.stringMatching(/Second after compaction$/u),
+    ]));
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    expect(session.readRefusals()).toEqual([]);
+  } finally { await session.dispose(); }
+}));
 
 it.each([
   { surface: 'Session', reported: 'completed', expected: 'failed' },
@@ -152,6 +222,56 @@ it.each((['Session', 'kept Run', 'one-task Run'] as const).flatMap(surface =>
   } finally { await conversation.dispose(); }
 }));
 
+it.each(['approved', 'denied'] as const)('shows a single Script command after it was %s, live and on reopen', decision => withCodexEngine(async engine => {
+  const { input, beforeApproval: [script, command], approval, afterDenial } = scriptRefusalRecording;
+  const conversation = await openSession(engine, input);
+  const state = createReducer();
+  let projected = { messageIdsOldestFirst: [] as string[], messagesById: {} as Record<string, Message> };
+  const seen = new Set<string>();
+  const readLive = () => {
+    const { rows, agentState } = conversation.readAppTranscriptSources();
+    const next = rows.filter(row => !seen.has(row.id));
+    for (const row of next) seen.add(row.id);
+    const update = reducer(state, next, agentState, [], { mainHistoryStartLoaded: true });
+    projected = applyReducedMessages(projected, update.messages, update.removedRootMessageIds);
+    return projected.messageIdsOldestFirst.map(id => projected.messagesById[id]!);
+  };
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.replay!([script!, command!]);
+    const reply = engine.vendor.requestCommandApproval(approval);
+    await vi.waitFor(() => {
+      expect(conversation.openAsks).toBe(1);
+      expect(JSON.stringify(readLive())).toContain('"status":"pending"');
+    });
+    await conversation.answer(decision);
+    expect(await reply).toBe(decision === 'approved' ? 'accept' : 'decline');
+    const [result, scriptResult, ...rest] = afterDenial;
+    const failure = 'bwrap: No permissions to create a new namespace';
+    await engine.vendor.replay!(decision === 'denied' ? afterDenial : [
+      { ...result!, params: { ...result!.params, item: { ...result!.params.item, status: 'failed',
+        source: 'unifiedExecStartup', aggregatedOutput: failure, exitCode: 1 } } },
+      { ...scriptResult!, params: { ...scriptResult!.params, item: { ...scriptResult!.params.item,
+        output: [{ type: 'input_text', text: `Script completed\nOutput:\n${failure}` }] } } },
+      ...rest,
+    ]);
+    await conversation.outcome();
+    await vi.waitFor(() => {
+      const { rows, agentState } = conversation.readAppTranscriptSources();
+      for (const messages of [readLive(), ...[undefined, agentState].map(snapshot =>
+        reducer(createReducer(), rows, snapshot, [], { mainHistoryStartLoaded: true }).messages)]) {
+        const tools = messages.filter(message => message.kind === 'tool-call');
+        expect(tools.map(message => message.tool.name)).toEqual(['Script']);
+        expect(tools[0]?.children).toMatchObject([{ tool: { name: 'Bash', permission: { status: decision } } }]);
+        const child = tools[0]?.children[0];
+        if (child?.kind !== 'tool-call') throw new Error('Expected the Script command');
+        expect(resolveToolStatusIndicatorKind(child.tool)).toBe(decision === 'approved' ? 'error' : 'permission_blocked');
+        if (decision === 'approved') expect(JSON.stringify(tools[0]?.children)).toContain(failure);
+      }
+    });
+  } finally { await conversation.dispose(); }
+}));
+
 it.each([
   ['Session', 'approved'],
   ['Session', 'denied'],
@@ -209,8 +329,25 @@ it.each([
   } finally { await conversation.dispose(); }
 }));
 
-it.each([['Session', openSession], ['background Run', startRun]] as const)('shows a Codex guardian warning once in a %s', (_surface, start) => withCodexEngine(async engine => {
-  const conversation = await start(engine, 'First message');
+it('shows the native Codex configuration warning once in the Session', () => withCodexEngine(async engine => {
+  const session = await openSession(engine, 'First message');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const summary = "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.";
+    const warning = { method: 'configWarning', params: { summary, details: null } };
+    await engine.vendor.replay!([warning, warning]);
+    await engine.vendor.say('Ready.');
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    const notices = session.readAppTranscriptSources().rows.flatMap(row =>
+      row.role === 'event' && row.content.type === 'message' ? [row.content.message] : []);
+    expect(notices.filter(message => message === summary)).toHaveLength(1);
+  } finally { await session.dispose(); }
+}));
+
+it.each(['Session', 'attached Run'] as const)('shows a Codex guardian warning once in a %s', surface => withCodexEngine(async engine => {
+  const conversation = surface === 'Session' ? await openSession(engine, 'First message')
+    : await startRun(engine, 'First message', { attached: createRunParentSession(engine) });
   try {
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
     // The audit's guardianWarning replay uses the schema emitted by Codex 0.177.3.
@@ -231,6 +368,57 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('show
     });
   } finally { await conversation.dispose(); }
 }));
+
+describe('Detached Run results', () => {
+  let runGetCommand: CompiledActionCliCommand;
+
+  beforeAll(async () => {
+    const { findCompiledActionCliCommandAsync } = await import('@/cli/actions/compiledCommands');
+    const command = await findCompiledActionCliCommandAsync(['session', 'run', 'get']);
+    if (!command) throw new Error('Missing Run Get command');
+    runGetCommand = command;
+  });
+
+  it.each([
+    ['guardian warning', { method: 'guardianWarning', params: { threadId: '$conversation', message: 'Automatic review is off: too many denials' } }],
+    ['configuration warning', { method: 'configWarning', params: { summary: "Codex's Linux sandbox uses bubblewrap and needs access to create user namespaces.", details: null } }],
+    ['prompt-hook notice', { method: 'hook/completed', params: { threadId: '$conversation', run: {
+      eventName: 'userPromptSubmit', status: 'blocked', entries: [{ kind: 'feedback', text: 'Use the review workspace.' }],
+    } } }],
+  ] as const)('keeps a Codex %s out of every detached Run result', (_description, frame) => withCodexEngine(async engine => {
+    const run = await startRun(engine, 'First message', { workflowRunId: 'workflow-run-notice' });
+    const answer = 'Ready.';
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.say(answer);
+      await engine.vendor.replay!([frame]);
+      await engine.vendor.finishTurn();
+      expect(await run.outcome()).toMatchObject({ status: 'completed' });
+      const response = ExecutionRunGetResponseSchema.parse(await run.readAppRun());
+      const turn = response.run.inputTurns?.last;
+      expect.soft(turn?.result, 'Run answer').toEqual({ kind: 'text', value: answer });
+      expect.soft(response.latestToolResult, 'Run Get result').toBe(answer);
+      expect.soft(await observeWorkflowDetachedExecutionRunInput({
+        runId: response.run.runId, localInputId: 'input-1', get: () => run.readAppRun(),
+      }), 'Workflow step output').toEqual({ kind: 'completed', result: answer });
+
+      const chunks: string[] = [];
+      const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk, callback) => {
+        chunks.push(String(chunk));
+        if (typeof callback === 'function') callback(null);
+        return true;
+      }) as typeof process.stdout.write);
+      try {
+        await EXECUTION_RUN_GET_PRESENTATION.presentSuccess!(response, {
+          command: runGetCommand, json: true, input: { sessionId: null, runId: response.run.runId }, callerInput: {},
+        });
+      } finally { stdout.mockRestore(); }
+      expect.soft(JSON.parse(chunks.join('')).data, 'terminal Run Get').toMatchObject({
+        run: { inputTurns: { last: { result: { kind: 'text', value: answer } } } }, latestToolResult: answer,
+      });
+    } finally { await run.dispose(); }
+  }));
+});
 
 it.each(['Session', 'Run'] as const)('shows failed Codex tool rows and settled changes in a %s', surface => withCodexEngine(async engine => {
   const isSession = surface === 'Session';
@@ -325,6 +513,78 @@ it('keeps a native command open after the answer', async () => withCodexEngine(a
     ]));
   } finally { await conversation.dispose(); }
 }));
+
+describe.each([
+  ['Session', openSession, 'cancelled'],
+  ['background Run', startRun, 'failed'],
+] as const)('early Codex Stop for a %s', (_surface, start, disconnectedOutcome) => {
+  const openBeforeNativeStart = async (engine: Parameters<Parameters<typeof withCodexEngine>[0]>[0]) => {
+    const started = Promise.withResolvers<void>();
+    engine.vendor.holdNextTurnStarted(started.promise);
+    const acknowledged = Promise.withResolvers<void>();
+    const conversation = await start(withRuntimeObserver(engine, event => {
+      if (event.kind === 'turn-agent-id-observed') acknowledged.resolve();
+    }), 'First message');
+    await acknowledged.promise;
+    await vi.waitFor(() => expect(conversation.working).toBe(true));
+    return { conversation, startNativeTurn: started.resolve };
+  };
+
+  it.each([1, 2])('sends one native interrupt after %i Stop request(s) and keeps the next message queued until the terminal receipt', async stopCount => {
+    await withCodexEngine(async engine => {
+      const { conversation, startNativeTurn } = await openBeforeNativeStart(engine);
+      try {
+        engine.vendor.holdInterruptTerminal();
+        const stops = Promise.all(Array.from({ length: stopCount }, () => conversation.stop()));
+        void stops.catch(() => undefined);
+        const next = conversation.sendWhileBusy('Next message', 'wait for turn');
+        void next.catch(() => undefined);
+        // Let the hosts dispatch Stop while the vendor still reports the thread as idle.
+        await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
+        expect(engine.vendor.stops).toBe(0);
+        startNativeTurn();
+
+        // This request follows the successful interrupt reply. The terminal receipt is still held.
+        await vi.waitFor(() => expect(engine.vendor.permissionRequests('thread/backgroundTerminals/clean')).toHaveLength(1));
+        expect(engine.vendor.stops).toBe(1);
+        expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([expect.stringContaining('First message')]);
+        expect(conversation.working).toBe(true);
+        engine.vendor.finishInterruptedTurn();
+        await stops;
+        await next;
+        await vi.waitFor(() => expect(engine.vendor.prompts.map(prompt => prompt.text)).toEqual([
+          expect.stringContaining('First message'),
+          expect.stringContaining('Next message'),
+        ]));
+        expect(engine.vendor.stops).toBe(1);
+        await engine.vendor.say('The next answer');
+        await engine.vendor.finishTurn();
+        await vi.waitFor(() => expect(conversation.shown()).toContain('The next answer'));
+      } finally {
+        startNativeTurn();
+        await conversation.dispose();
+      }
+    });
+  });
+
+  it('settles Stop when the vendor connection ends before the turn starts', async () => {
+    await withCodexEngine(async engine => {
+      const { conversation, startNativeTurn } = await openBeforeNativeStart(engine);
+      try {
+        const stop = conversation.stop();
+        void stop.catch(() => undefined);
+        await new Promise<void>(resolve => setImmediate(() => setImmediate(resolve)));
+        engine.vendor.endConnection();
+        await stop;
+        expect((await conversation.outcome()).status).toBe(disconnectedOutcome);
+        expect(engine.vendor.stops).toBe(0);
+      } finally {
+        startNativeTurn();
+        await conversation.dispose();
+      }
+    });
+  });
+});
 
 it.each([['Session', openSession], ['background Run', startRun]] as const)(
   'settles Stop for a %s when Codex has already finished without a terminal receipt', async (_surface, start) => {
@@ -569,6 +829,78 @@ it('answers Codex question choices through the Session without treating answer l
 describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => {
   const parent = { threadId: '$conversation', turnId: '$turn' };
 
+  it.each(surface === 'Run' ? [false, true] : [false])('stops running helpers and can answer another message (attached: %s)', attached => withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const events: AgentSessionRuntimeEvent[] = [];
+    const observed = withRuntimeObserver(engine, event => { events.push(event); });
+    const conversation = surface === 'Session'
+      ? await openSession(observed, 'First message')
+      : await startRun(observed, 'First message', attached ? { attached: createRunParentSession(observed) } : {});
+    const custody = surface === 'Session' ? installChildCustodyHttpBoundary() : undefined;
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      // Codex 0.177.3 reports subAgentActivity and a separate turn for each helper.
+      const launchChild = async (threadId: string, turnId: string, interruptible: boolean) => {
+        const request = vendor.openChildModelRequest(threadId, turnId, interruptible);
+        await vendor.replay!([
+          { method: 'item/started', params: { ...parent, item: { id: threadId, type: 'subAgentActivity',
+            kind: 'started', agentThreadId: threadId, agentPath: '/root/helper' } } },
+          { method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } },
+        ]);
+        return request;
+      };
+      const stopped = await launchChild('running-child', 'running-turn', true);
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(1));
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(stopped.aborted()).toBe(false);
+
+      await conversation.send('Message to stop');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+      const refused = await launchChild('refused-child', 'refused-turn', false);
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-call' && event.toolName === 'SubAgent')).toHaveLength(2));
+      await conversation.stop();
+      expect(await conversation.outcome()).toEqual({ status: 'cancelled', reason: '' });
+      await vi.waitFor(() => expect(stopped.aborted()).toBe(true));
+      expect(refused.receivedInterrupt()).toBe(true);
+      expect(refused.aborted()).toBe(false);
+      // The helper can acknowledge Stop after the foreground turn has settled.
+      stopped.settle();
+      await vi.waitFor(() => expect(events.filter(event => event.kind === 'tool-result'
+        && (event.toolCallId === JSON.stringify(['running-child', 'running-turn'])
+          || event.toolCallId === JSON.stringify(['refused-child', 'refused-turn'])))).toEqual([
+        expect.objectContaining({ kind: 'tool-result', output: expect.objectContaining({ threadId: 'running-child', status: 'interrupted' }) }),
+      ]));
+      // A standalone Run has no Session transcript in which to materialize tool cards.
+      if (surface === 'Session' || attached) await vi.waitFor(() => {
+        const { rows, agentState, sidechainId } = conversation.readAppTranscriptSources();
+        const state = createReducer();
+        const { messages } = reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+        const cards = sidechainId ? projectSidechainMessages(state, sidechainId) : messages;
+        const statuses = cards.flatMap(card => card.kind === 'tool-call'
+          ? [{ id: card.tool.id, status: resolveToolStatusIndicatorKind(card.tool) }] : []);
+        const callId = (threadId: string, turnId: string) => {
+          const id = JSON.stringify([threadId, turnId]);
+          return sidechainId ? namespaceSidechainCallId({ sidechainId, toolCallId: id }) : id;
+        };
+        expect(statuses).toContainEqual({ id: callId('running-child', 'running-turn'), status: 'stopped' });
+        expect(statuses).toContainEqual({ id: callId('refused-child', 'refused-turn'), status: 'running' });
+      });
+      if (custody) await vi.waitFor(() => expect(custody.writes).toContainEqual(expect.objectContaining({ status: 'aborted' })));
+      await vi.waitFor(() => expect(conversation.working).toBe(false));
+      await conversation.send('Message after Stop');
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(3));
+      expect(vendor.prompts[2]?.conversation).toBe(vendor.prompts[0]?.conversation);
+      await vendor.say('Answer after Stop');
+      await vendor.finishTurn();
+      expect(await conversation.outcome()).toEqual({ status: 'completed', reason: '' });
+      expect(conversation.shown()).toContain('Answer after Stop');
+    } finally {
+      custody?.restore();
+      await conversation.dispose();
+    }
+  }));
+
   it('shows an activity-only child and sends the person’s approval back to Codex', async () => {
     await withCodexEngine(async engine => {
       const { vendor } = engine;
@@ -638,6 +970,61 @@ describe.each(['Session', 'Run'] as const)('Codex children in a %s', surface => 
     });
   });
 });
+
+it.each(['one-time completion', 'kept Run Stop', 'runtime exit'] as const)(
+  'settles a pending helper card in an attached Run after %s',
+  ending => withCodexEngine(async engine => {
+    const { vendor } = engine;
+    const run = await startRun(engine, 'Start a helper', {
+      attached: createRunParentSession(engine),
+      ...(ending === 'one-time completion' ? { bounded: true, delegatedByParent: true, notifyParentOnCompletion: false } : {}),
+    });
+    try {
+      await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+      await vendor.say('Starting a helper.');
+      vendor.openChildModelRequest('pending-child', 'pending-turn', false);
+      await vendor.replay!([
+        { method: 'item/started', params: { threadId: '$conversation', turnId: '$turn',
+          item: { id: 'pending-child', type: 'subAgentActivity', kind: 'started',
+            agentThreadId: 'pending-child', agentPath: '/root/helper' } } },
+        { method: 'turn/started', params: { threadId: 'pending-child', turn: { id: 'pending-turn', status: 'inProgress' } } },
+      ]);
+      const readHelper = () => {
+        const { rows, agentState, sidechainId } = run.readAppTranscriptSources();
+        expect(sidechainId).toBeDefined();
+        const state = createReducer();
+        reducer(state, rows, agentState, [], { mainHistoryStartLoaded: true });
+        const callId = namespaceSidechainCallId({
+          sidechainId: sidechainId!, toolCallId: JSON.stringify(['pending-child', 'pending-turn']),
+        });
+        const card = projectSidechainMessages(state, sidechainId!).find(message =>
+          message.kind === 'tool-call' && message.tool.id === callId);
+        return card?.kind === 'tool-call' ? card.tool : undefined;
+      };
+      await vi.waitFor(() => expect(readHelper()?.state).toBe('running'));
+
+      const summary = 'The foreground work is finished.';
+      if (ending === 'one-time completion') await vendor.say(`${summary}\n\n${JSON.stringify({ summary, deliverables: [] })}`);
+      await vendor.finishTurn();
+      if (ending === 'one-time completion') {
+        await run.waitForRunTerminal();
+        expect(run.readRun()?.status).toBe('succeeded');
+      } else {
+        expect(await run.outcome()).toMatchObject({ status: 'completed' });
+        expect(readHelper()?.state).toBe('running');
+        if (ending === 'kept Run Stop') {
+          expect(await run.stopAppRun()).toMatchObject({ ok: true, status: 'cancelled' });
+        } else {
+          vendor.endConnection();
+          await vi.waitFor(() => expect(run.readRun()?.lifecycle?.state).toBe('recoverable'));
+        }
+      }
+      await vi.waitFor(() => expect(readHelper()?.state).toBe('error'));
+    } finally {
+      await run.dispose();
+    }
+  }),
+);
 
 it('finishes a Session-attached Codex Run when durable child publication is unavailable', async () => {
   await withCodexEngine(async engine => {
@@ -911,6 +1298,107 @@ it.each(['Session', 'Run'] as const)('shows a failed Codex image tool with its r
   } finally { await conversation.dispose(); }
 }));
 
+it.each([
+  // Codex has no socket of its own on Windows.
+  ...(process.platform === 'win32' ? [] : [['its own socket', undefined] as const]),
+  ['standard input and output, as on Windows', 1024 * 1024],
+] as const)('shows the cleaned native launch refusal when Codex exits before startup over %s', (_route, stdioMaxFrameBytes) => withCodexEngine(async engine => {
+  const run = await startRun(engine, 'First message');
+  try {
+    expect((await run.outcome()).status).toBe('failed');
+    const error = run.readRun()?.error;
+    expect(error?.runtimeIssueV1?.failureCause?.providerErrorMessage)
+      .toContain('refusing to launch: no account has room under the 95% threshold');
+    const message = presentExecutionRunFailureSummary(error)?.summary;
+    expect(message).toContain('refusing to launch: no account has room under the 95% threshold');
+    expect(message).toMatch(/\[REDACTED_(?:LOCAL_)?PATH\]/);
+    expect(message).not.toContain('private-config.toml');
+    expect(message).not.toContain('fake-starter-secret');
+  } finally { await run.dispose(); }
+}, undefined, stdioMaxFrameBytes, false, { nativeProcessResult: {
+  termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
+  stdout: new Uint8Array(), stdoutTruncated: false, stderrTruncated: false,
+  stderr: new TextEncoder().encode('refusing to launch: no account has room under the 95% threshold, usage limit reached, resets at 2027-01-01T10:00:00Z (/home/person/private-config.toml); Bearer fake-starter-secret'),
+} }));
+
+it.each([
+  ['invalid TOML', '1:16: unclosed array, expected `]`'],
+  ['an unknown approval policy', '1:19: unknown variant `w25_unknown`, expected one of `untrusted`, `on-failure`, `on-request`, `granular`, `never`'],
+] as const)('shows Codex’s configuration refusal for %s in the Session', (_case, diagnostic) => withCodexEngine(async engine => {
+  const error = await openSession(engine, 'First message').then(async session => {
+    await session.dispose();
+    throw new Error('Codex unexpectedly opened the Session');
+  }, (refusal: unknown) => refusal);
+  const issue = classifyPrimarySessionRuntimeIssue({
+    cause: 'session_error', error, provider: 'codex', startupPhase: 'client_start',
+  });
+  expect(issue).toMatchObject({
+    code: 'agent_startup_rpc_rejected', failureCause: { phase: 'thread_open', providerErrorCode: -32600 },
+  });
+  const published = projectRuntimeIssueForServer(issue);
+  const notice = resolveSessionStartFailureNotice({ issue: published, sessionActive: false });
+  expect(notice?.message).toContain('failed to load configuration');
+  expect(readNativeFailureReason(issue, published)?.line).toContain('failed to load configuration');
+  expect(JSON.stringify({ issue, published })).not.toMatch(/config[.]toml|fixture-private|w25_unknown|unclosed array|expected one of/);
+  expect(engine.vendor.prompts).toHaveLength(0);
+}, undefined, undefined, false, {
+  nativeVersion: '0.180.0',
+  threadStartFailure: { code: -32600, message: `failed to load configuration: /home/fixture-private/config.toml:${diagnostic}` },
+}));
+
+// Codex rust-v0.180.0's thread/start wraps the fatal Session startup error in JSON-RPC -32603.
+it.each([
+  ['Session', 'happier', "Happier's tools"],
+  ['Run', 'happier', "Happier's tools"],
+  ['Session', 'reports', 'the reports tool server'],
+  ['Run', 'reports', 'the reports tool server'],
+  ['Run', 'sk-fixture-private', 'a required tool server'],
+] as const)('explains why a %s could not start when required MCP server %s failed', (surface, server, tools) => {
+  const vendorMessage = 'error creating thread: Fatal error: Failed to initialize session: '
+    + `required MCP servers failed to initialize: ${server}: Mcp error: -32603: Internal server error`;
+  const headline = `Codex couldn't connect to ${tools}, so it didn't start. Try again.`;
+  const diagnostic = vendorMessage.replace('session: required', 'session: [REDACTED]')
+    .replace('sk-fixture-private', '[REDACTED]');
+  return withCodexEngine(async engine => {
+    if (surface === 'Session') {
+      const error = await openSession(engine, 'First message').then(async session => {
+        await session.dispose();
+        throw new Error('Codex unexpectedly opened the Session');
+      }, (refusal: unknown) => refusal);
+      const issue = classifyPrimarySessionRuntimeIssue({
+        cause: 'session_error', error, provider: 'codex', startupPhase: 'client_start',
+      });
+      const published = projectRuntimeIssueForServer(issue);
+      expect(published.failureCause).toMatchObject({ phase: 'thread_open', providerErrorCode: -32603 });
+      expect(published.failureCause).not.toHaveProperty('providerErrorMessage');
+      const detail = readNativeFailureReason(issue, published)?.line;
+      expect.soft(detail).toBe(diagnostic);
+      expect.soft(resolveSessionStartFailureNotice({ issue: published, sessionActive: false })?.message).toBe(headline);
+      expect(presentSessionRuntimeIssue(published, { failureText: detail }).technicalLines)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ value: detail })]));
+    } else {
+      const run = await startRun(engine, 'First message');
+      try {
+        expect((await run.outcome()).status).toBe('failed');
+        const error = run.readRun()?.error;
+        expect(error?.runtimeIssueV1?.failureCause).toMatchObject({
+          phase: 'thread_open', providerErrorCode: -32603,
+          providerErrorMessage: diagnostic,
+        });
+        expect.soft(presentExecutionRunFailureSummary(error)?.summary).toBe(headline);
+        expect.soft(presentExecutionRunFailure(error)?.message).toBe(headline);
+        expect(run.shown()).not.toContain('sk-fixture-private');
+        expect(presentSessionRuntimeIssue(error?.runtimeIssueV1).technicalLines)
+          .toEqual(expect.arrayContaining([expect.objectContaining({ value: diagnostic })]));
+      } finally { await run.dispose(); }
+    }
+    expect(engine.vendor.prompts).toHaveLength(0);
+  }, undefined, undefined, false, {
+    nativeVersion: '0.180.0',
+    threadStartFailure: { code: -32603, message: vendorMessage },
+  });
+});
+
 it('keeps the typed start refusal on the failed background Run, which the App reads instead of the text', async () => {
   await withCodexEngine(async engine => {
     engine.vendor.refuseStart('Your plan does not include this model. Bearer fake-vendor-secret-token');
@@ -925,6 +1413,35 @@ it('keeps the typed start refusal on the failed background Run, which the App re
     } finally { await conversation.dispose(); }
   });
 });
+
+it('omits split native citation markers from streaming and reopened answers', () => withCodexEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  let session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Find a reference');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const threadId = '$conversation';
+    const turnId = '$turn';
+    const itemId = 'web-answer';
+    const answer = 'Found it. The literal citeturn0search0 stays.';
+    const chunks = ['Found it.\uE200ci', 'te\uE202turn0search0\uE202turn0search3\uE201 The literal citeturn0search0 stays.'];
+    const displayedDeltas = () => events.flatMap(event => event.kind === 'message-delta' && event.channel === 'assistant'
+      ? [event.text] : []).join('');
+    for (const delta of chunks) {
+      await engine.vendor.replay!([{ method: 'item/agentMessage/delta', params: { threadId, turnId, itemId, delta } }]);
+    }
+    await vi.waitFor(() => expect(displayedDeltas()).toBe(answer));
+    await engine.vendor.replay!([{ method: 'item/completed', params: {
+      threadId, turnId, item: { id: itemId, type: 'agentMessage', text: chunks.join('') },
+    } }]);
+    await engine.vendor.finishTurn();
+    expect((await session.outcome()).status).toBe('completed');
+    session = await session.reopen(null);
+    const messages = session.readAppTranscriptSources().rows.flatMap(row => row.role === 'agent'
+      ? row.content.flatMap(content => content.type === 'text' ? [content.text] : []) : []);
+    expect(messages).toContain(answer);
+    expect(messages.join('')).not.toContain('\uE200');
+  } finally { await session.dispose(); }
+}));
 
 describe('Codex approval reviewer requests', () => {
   // Codex was recorded choosing its own reviewer when none was named with these scalar policies.
@@ -1181,3 +1698,346 @@ it('continues the same Session after Stop releases an uncertain delivery', async
     }
   });
 });
+
+// Codex's own terminal needs that socket too.
+it.skipIf(process.platform === 'win32')('shows a Codex terminal prompt and its reply once, from idle through reopening', () => withCodexEngine(async engine => {
+  const session = await openSession(engine, 'CDXTERM APP control');
+  let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
+  const transcript = (conversation: typeof session) => conversation.readAppTranscriptSources().rows.flatMap(row =>
+    row.role === 'user' ? [{ role: 'user', text: row.content.text }]
+      : row.role === 'agent' ? row.content.flatMap(item => item.type === 'text' ? [{ role: 'assistant', text: item.text }] : [])
+        : []);
+  const appTurn = [
+    { role: 'user', text: 'CDXTERM APP control' },
+    { role: 'assistant', text: 'CDXTERM APP answer' },
+  ];
+  try {
+    const appClientId = await vi.waitFor(() => {
+      const id = engine.vendor.permissionRequests('turn/start')[0]?.clientUserMessageId;
+      expect(typeof id).toBe('string');
+      return String(id);
+    });
+    // Codex 0.177.3 sends the same structured user-item lifecycle to both sockets.
+    // A Happier submission uses the local id from this Session's actual request.
+    await engine.vendor.replay!(terminalTurnRecording.app.map(frame => {
+      if (frame.params.item?.type !== 'userMessage') return frame;
+      return { ...frame, params: { ...frame.params, item: { ...frame.params.item, clientId: appClientId } } };
+    }));
+    expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
+    expect(transcript(session)).toEqual(appTurn);
+
+    await session.openTerminal();
+    expect(session.working).toBe(false);
+    await engine.vendor.replay!(terminalTurnRecording.terminal);
+    expect(await session.outcome()).toEqual({ status: 'completed', reason: '' });
+    const expected = [...appTurn, { role: 'user', text: 'CDXTERM terminal prompt' },
+      { role: 'assistant', text: 'CDXTERM terminal answer' }];
+    expect.soft(transcript(session)).toEqual(expected);
+
+    reopened = await session.reopen(null);
+    expect(transcript(reopened)).toEqual(expected);
+  } finally {
+    await (reopened ?? session).dispose();
+  }
+}));
+
+it.skipIf(process.platform === 'win32')('reports only a turn that text typed in the Codex terminal started', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Start from the App');
+  const terminal = terminalTurnRecording.terminal;
+  const [start, rawUser, userItem] = terminal;
+  const completed = terminal.at(-1)!;
+  const nativeTurnId = userItem!.params.turnId;
+  const selfStartedTurnId = 'codex-self-started';
+  const typedTurns = () => events.flatMap(event => event.kind === 'turn-progress' && event.typedInTerminal ? [event.agentTurnId] : []);
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const appInput = vendor.permissionRequests('turn/start')[0]!;
+    await vendor.replay!(nativeUserEcho(appInput, 'app-user-item'));
+    await vendor.say('App control answer');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(typedTurns()).toEqual([]);
+    await session.openTerminal();
+
+    await vendor.replay!([
+      { ...start!, params: { ...start!.params, turn: { ...start!.params.turn, id: selfStartedTurnId, rootTurnId: selfStartedTurnId } } },
+      // Text typed into a turn that is already working did not start it.
+      { method: 'rawResponseItem/completed', params: { threadId: '$conversation', turnId: selfStartedTurnId,
+        item: { type: 'function_call', name: 'update_plan', arguments: '{}', call_id: 'self-started-plan' } } },
+      { ...userItem!, params: { ...userItem!.params, turnId: selfStartedTurnId,
+        item: { ...userItem!.params.item, id: 'typed-later', clientId: 'typed-later' } } },
+      { ...completed, params: { ...completed.params, turn: { ...completed.params.turn, id: selfStartedTurnId, rootTurnId: selfStartedTurnId } } },
+    ]);
+    await session.outcome();
+    expect(typedTurns()).toEqual([]);
+
+    await vendor.replay!([start!, rawUser!, userItem!]);
+    await vendor.replay!(terminal.slice(3));
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(typedTurns()).toEqual([nativeTurnId]);
+  } finally { await session.dispose(); }
+}));
+
+function userRows(conversation: Awaited<ReturnType<typeof openSession>>) {
+  return conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'user' ? [row.content.text] : []);
+}
+
+function nativeUserEcho(request: Record<string, unknown>, itemId: string) {
+  const params = {
+    threadId: '$conversation', turnId: request.expectedTurnId ?? '$turn',
+    item: { id: itemId, type: 'userMessage', clientId: request.clientUserMessageId, content: request.input },
+  };
+  return [{ method: 'item/started', params }, { method: 'item/completed', params }];
+}
+
+it('keeps App steers single when the native item follows the reply or the turn end', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'First App input');
+  const delayedReply = Promise.withResolvers<void>();
+  const lateReply = Promise.withResolvers<void>();
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const replySent = vendor.deferNextSteerEcho();
+    await session.sendWhileBusy('Add from the App', 'add to turn');
+    await replySent;
+    const firstSteer = vendor.permissionRequests('turn/steer')[0]!;
+    expect(firstSteer.clientUserMessageId).toBe('input-2');
+    await vendor.replay!(nativeUserEcho(firstSteer, 'accepted-steer'));
+    await vendor.say('Saw the App input');
+
+    const withheldReplySent = vendor.deferNextSteerEcho(delayedReply.promise);
+    await session.sendWhileBusy('Steer with a delayed reply', 'steer now');
+    const deliveredSteer = await vi.waitFor(() => {
+      const steers = vendor.permissionRequests('turn/steer');
+      expect(steers).toHaveLength(2);
+      return steers[1]!;
+    });
+    expect(deliveredSteer.clientUserMessageId).toBe('input-3');
+    await vendor.replay!(nativeUserEcho(deliveredSteer, 'steer-before-reply'));
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'input-accepted', inputIds: ['input-3'], delivery: expect.objectContaining({ kind: 'steer' }),
+    })));
+    delayedReply.resolve();
+    await withheldReplySent;
+
+    const lateReplySent = vendor.deferNextSteerEcho(lateReply.promise);
+    await session.sendWhileBusy('Steer from the App', 'steer now');
+    const secondSteer = await vi.waitFor(() => {
+      const steers = vendor.permissionRequests('turn/steer');
+      expect(steers).toHaveLength(3);
+      return steers[2]!;
+    });
+    expect(secondSteer.clientUserMessageId).toBe('input-4');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    lateReply.resolve();
+    await lateReplySent;
+    await vi.waitFor(() => expect(session.readRefusals()).toEqual(['delivery_outcome_uncertain']));
+    await vendor.replay!(nativeUserEcho(secondSteer, 'late-steer'));
+    // A reply on the new turn drains the earlier items through the same stream.
+    await session.send('Continue after the late item');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    await vendor.say('Done');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(userRows(session)).toEqual([
+      'First App input', 'Add from the App', 'Steer with a delayed reply', 'Steer from the App',
+      'Continue after the late item',
+    ]);
+  } finally {
+    delayedReply.resolve();
+    lateReply.resolve();
+    await session.dispose();
+  }
+}));
+
+it.skipIf(process.platform === 'win32')('keeps the first App input single after a fresh Session runtime resumes Codex', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const session = await openSession(engine, 'Before reopening');
+  let reopened: Awaited<ReturnType<typeof session.reopen>> | undefined;
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const replySent = vendor.deferNextSteerEcho();
+    await session.sendWhileBusy('Steer before reconnecting', 'add to turn');
+    await replySent;
+    const oldSteer = vendor.permissionRequests('turn/steer')[0]!;
+    expect(oldSteer.clientUserMessageId).toBe('input-2');
+
+    reopened = await session.reopen(null);
+    await reopened.openTerminal();
+    expect(vendor.permissionRequests('thread/resume').at(-1)?.threadId).toBe(vendor.prompts[0]?.conversation);
+    // Recorded on a new socket: Codex resumes an in-progress turn, then
+    // publishes the old socket's already-acknowledged input as a live item.
+    await vendor.replay!(nativeUserEcho(oldSteer, 'steer-from-previous-runtime'));
+    await vendor.say('Answered the earlier steer');
+    await vendor.finishTurn();
+    expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
+
+    await reopened.send('First from the App after reopening');
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(2));
+    expect(vendor.prompts[1]?.resumed).toBe(vendor.prompts[0]?.conversation);
+    const firstAfterResume = vendor.permissionRequests('turn/start')[1]!;
+    expect(firstAfterResume.clientUserMessageId).toBe('input-3');
+    await vendor.replay!(nativeUserEcho(firstAfterResume, 'first-app-input-after-resume'));
+    await vendor.say('Answered after reopening');
+    await vendor.finishTurn();
+    expect(await reopened.outcome()).toMatchObject({ status: 'completed' });
+    expect(userRows(reopened)).toEqual([
+      'Before reopening', 'Steer before reconnecting', 'First from the App after reopening',
+    ]);
+  } finally {
+    await (reopened ?? session).dispose();
+  }
+}));
+
+it.each([
+  ['background Run', {}],
+  ['review Run', { bounded: true, review: true }],
+] as const)('does not publish the originating App input again in a %s', (_surface, options) => withCodexEngine(async engine => {
+  const events: AgentSessionRuntimeEvent[] = [];
+  const input = 'Check this project';
+  const run = await startRun(withRuntimeObserver(engine, event => events.push(event)), input, options);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const request = engine.vendor.permissionRequests('turn/start')[0]!;
+    expect(request.clientUserMessageId).toBe('input-1');
+    await engine.vendor.replay!(nativeUserEcho(request, 'run-app-input'));
+    await engine.vendor.say('The review is complete.');
+    await engine.vendor.finishTurn();
+    await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+      kind: 'message-delta', channel: 'assistant', text: 'The review is complete.',
+    })));
+    expect(events.filter(event => event.kind === 'transcript-message-committed' && event.role === 'user')).toEqual([]);
+  } finally {
+    await run.dispose();
+  }
+}));
+
+const nativeCodexThreadModel = 'gpt-5.5';
+const nativeCodexThread = { threadStartModel: nativeCodexThreadModel, threadResumeModel: nativeCodexThreadModel };
+
+it.each([
+  ['native catalog', true, {}],
+  ['refused catalog', false, { collaborationModeListFailure: { code: -32600, message: 'collaborationMode/list requires experimentalApi capability' } }],
+  ['unsupported method', false, { collaborationModeListFailure: { code: -32601, message: 'Method not found' } }],
+  ['no Default in the catalog', false, { collaborationModeListResponse: { data: [{ name: 'Plan', mode: 'plan', model: null, reasoning_effort: 'medium' }] } }],
+] as const)('continues a reopened ordinary Codex Session with its native settings (%s)', (_description, offersDefault, catalogue) => withCodexEngine(async engine => {
+  let session = await openSession({ ...engine, model: '', effort: null, acpSessionModeId: 'default' }, 'First question in Default');
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    const nativeThread = engine.vendor.prompts[0]?.conversation;
+
+    session = await session.reopen('Continue in Default');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2));
+    expect(engine.vendor.prompts.at(-1)).toMatchObject({ text: expect.stringContaining('Continue in Default'), conversation: nativeThread, resumed: nativeThread });
+    const turn = engine.vendor.permissionRequests('turn/start').at(-1);
+    expect(turn?.model).toBe(nativeCodexThreadModel);
+    if (!offersDefault) {
+      expect(turn?.collaborationMode).toBeUndefined();
+    } else if (turn?.collaborationMode !== undefined) {
+      expect(turn.collaborationMode).toMatchObject({ mode: 'default', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } });
+    }
+    if (turn?.effort !== undefined) expect(turn.effort).toBe('low');
+    await engine.vendor.say('The native thread answered.');
+    await engine.vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(session.shown()).toContain('The native thread answered.');
+  } finally { await session.dispose(); }
+}, undefined, undefined, false, { ...nativeCodexThread, configuredModel: nativeCodexThreadModel, ...catalogue }));
+
+it.each([
+  { reopen: false, loseCatalog: false },
+  { reopen: true, loseCatalog: false },
+  { reopen: false, loseCatalog: true },
+  { reopen: true, loseCatalog: true },
+])('offers native Codex modes and leaves Plan on the next turn (reopen: $reopen, catalog unavailable: $loseCatalog)', ({ reopen, loseCatalog }) => {
+  let catalogUnavailable = false;
+  return withCodexEngine(async engine => {
+    let session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace', undefined, undefined, undefined, 'yolo');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+
+      const readModes = () => session.readMetadata()?.sessionModesV2;
+      await vi.waitFor(() => expect(readModes()).toMatchObject({
+        currentModeId: 'default',
+        availableModes: [{ id: 'plan', name: 'Plan' }, { id: 'default', name: 'Default' }],
+      }));
+
+      await session.chooseMode('plan');
+      await session.send(planRecording.input);
+      // Entering and leaving Plan each restart Codex.
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        collaborationMode: { mode: 'plan', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
+      }), { timeout: 5_000 });
+      await engine.vendor.replay!(planRecording.steps[0]!.frames.filter(frame =>
+        frame.method.startsWith('item/plan/') || ('item' in frame.params && frame.params.item?.type === 'plan')));
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      expect(session.shown()).toContain('Inspect the sample and report the result.');
+      expect(readModes()?.currentModeId).toBe('plan');
+
+      const nativeThread = engine.vendor.prompts.at(-1)?.conversation;
+      expect(engine.vendor.prompts.at(-1)?.readOnlyWorkspace).toBe(true);
+      expect(engine.vendor.permissionRequests('thread/resume').at(-1)?.config).toMatchObject({
+        'features.multi_agent': false, 'features.multi_agent_v2.disable_native_tools': true,
+      });
+
+      catalogUnavailable = loseCatalog;
+      if (reopen) session = await session.reopen(null);
+      await session.chooseMode('default');
+      await session.send('Continue in Default');
+      await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
+        threadId: nativeThread,
+        model: nativeCodexThreadModel,
+        collaborationMode: { mode: 'default', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
+      }), { timeout: 5_000 });
+      if (reopen) expect(engine.vendor.prompts.at(-1)?.resumed).toBe(nativeThread);
+      expect(engine.vendor.prompts.at(-1)?.readOnlyWorkspace).toBe(false);
+      expect(engine.vendor.permissionRequests('thread/start')).toHaveLength(1);
+      expect(engine.vendor.permissionRequests('thread/resume')).toHaveLength(reopen ? 3 : 2);
+      expect(engine.vendor.permissionRequests('thread/resume').at(-1)?.config).not.toHaveProperty(['features.multi_agent_v2.disable_native_tools']);
+      await engine.vendor.finishTurn();
+      expect(await session.outcome()).toMatchObject({ status: 'completed' });
+      expect(readModes()?.currentModeId).toBe('default');
+    } finally { await session.dispose(); }
+  }, undefined, undefined, false, {
+    ...nativeCodexThread,
+    reportResumedCollaborationMode: true,
+    get collaborationModeListFailure() {
+      return catalogUnavailable ? { code: -32601, message: 'Method not found' } : undefined;
+    },
+  });
+});
+
+it.each([
+  ['read-only', 'on'], ['read-only', 'off'], ['plan', 'on'], ['plan', 'off'],
+] as const)('decides Codex shell requests in %s with native sandbox %s', (mode, nativeSandbox) => withCodexEngine(async engine => {
+  const sessions = engine.runtime.sessions;
+  if (!sessions) throw new Error('Expected the Codex App Server Session runtime');
+  const session = await openSession({
+    ...engine,
+    ...(mode === 'plan' ? { acpSessionModeId: 'plan' } : {}),
+    runtime: { ...engine.runtime, sessions: { ...sessions, open(request, context) {
+      if (!request.configuration) throw new Error('Expected the host Session configuration');
+      return sessions.open({ ...request, configuration: { ...request.configuration, nativeSandbox } }, context);
+    } } },
+  }, 'Inspect the workspace', undefined, undefined, undefined, mode === 'plan' ? 'default' : mode);
+  try {
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
+    const [thread] = engine.vendor.permissionRequests('thread/start');
+    const sandbox = nativeSandbox === 'off' ? 'danger-full-access' : mode === 'read-only' ? ':read-only' : 'workspace-write';
+    expect(thread?.permissions ?? thread?.sandbox).toBe(sandbox);
+    const read = engine.vendor.askForTool({ name: 'Bash', input: { command: 'ls' } });
+    await expect(read).resolves.toBe('allowed');
+    const write = engine.vendor.askForTool({ name: 'Bash', input: { command: 'touch sample' } });
+    await expect(write).resolves.toBe('refused');
+    expect(session.asked).toBe(0);
+  } finally { await session.dispose(); }
+}));

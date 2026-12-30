@@ -39,13 +39,7 @@ export function AgentsIndex() {
             <PageHeader
                 eyebrow={PAGE_PROSE.agentsIndex.p7}
                 title={PAGE_PROSE.agentsIndex.p8}
-                standfirst={
-                    <>
-                        Explore {AGENTS.length} detailed agent guides, with more shipped integrations
-                        listed below. They run on your own computers, with your own subscriptions and
-                        API keys, in one open-source app for phone, browser and desktop.
-                    </>
-                }
+                standfirst={rich(PAGE_PROSE.agentsIndex.p14, undefined, { length: AGENTS.length })}
             />
 
             <Prose data-section="agents-intro">

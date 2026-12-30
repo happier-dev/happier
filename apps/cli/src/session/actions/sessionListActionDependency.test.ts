@@ -76,6 +76,17 @@ describe('session.list Action dependency for a current-Session principal', () =>
     }));
   });
 
+  it('names the Home that did not answer, whichever of the list’s reads failed first', async () => {
+    const { AccountEncryptionCurrentnessUnavailableError } = await import('@/api/client/accountEncryptionCurrentness');
+    const { SavedHttpHomeUnavailableError } = await import('@/api/client/savedHttpHomeAnswer');
+    const unreachable = new SavedHttpHomeUnavailableError({ status: 'server_unreachable', errorMessage: 'Home identity probe failed: timeout' });
+    listSessions.mockRejectedValue(new AccountEncryptionCurrentnessUnavailableError(undefined, undefined, { cause: unreachable }));
+    const { createSessionListActionDeps } = await import('./sessionListActionDependency');
+    const { sessionList } = createSessionListActionDeps({ credentials, serverId: 'home-a' });
+
+    await expect(sessionList({ context: { surface: 'cli', serverId: 'home-a' } as never })).rejects.toBe(unreachable);
+  });
+
   it('keeps the restricted runtime reader on the same query admission as the full-credential owner', async () => {
     fetchSessionById.mockResolvedValue(createSessionRecordFixture({
       id: 'runner-session',

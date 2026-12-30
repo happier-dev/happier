@@ -169,6 +169,7 @@ export function serializePersonalHomeRestorableConfigurationV1(configuration: Pe
 
 export function personalHomeRestorableConfigurationEnvOverrides(
   configuration: PersonalHomeRestorableConfigurationV1,
+  options: Readonly<{ preserveRestoredHomeSettingsOverrides?: boolean }> = {},
 ): Readonly<Record<string, string>> {
   const validated = parsePersonalHomeRestorableConfigurationV1(configuration);
   return Object.freeze({
@@ -177,11 +178,14 @@ export function personalHomeRestorableConfigurationEnvOverrides(
     }),
     [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.encryptionStoragePolicy]: validated.encryptionStoragePolicy,
     [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.defaultAccountMode]: validated.defaultAccountMode,
-    [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.plainAccountSettingsAtRest]: validated.plainAccountSettingsAtRest,
-    [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.plainAccountCredentialsAtRest]: validated.plainAccountCredentialsAtRest,
-    [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.plainAccountArtifactsAtRest]: validated.plainAccountArtifactsAtRest,
+    // Update rollback already put back the previous server.env, including the absence of an override.
+    ...(options.preserveRestoredHomeSettingsOverrides ? {} : {
+      [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.plainAccountSettingsAtRest]: validated.plainAccountSettingsAtRest,
+      [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.plainAccountCredentialsAtRest]: validated.plainAccountCredentialsAtRest,
+      [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.plainAccountArtifactsAtRest]: validated.plainAccountArtifactsAtRest,
+      [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.homeDeviceApprovalRequired]: validated.homeDeviceApprovalRequired ? '1' : '0',
+    }),
     [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.anonymousSignupPhase]: '0',
-    [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.homeDeviceApprovalRequired]: validated.homeDeviceApprovalRequired ? '1' : '0',
     ...(validated.irohRelayPolicy ? {
       [PERSONAL_HOME_RESTORABLE_CONFIGURATION_ENV_KEYS.irohRelayPolicy]: validated.irohRelayPolicy,
     } : {}),

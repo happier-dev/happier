@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
+import { LiveStreamInputLayer } from '@/components/stream/LiveStreamInputLayer';
 import { RemoteViewerControlBar } from '@/components/stream/RemoteViewerControlBar';
 
 // Frame measurement is an OS image boundary absent from the host renderer.
@@ -53,6 +54,88 @@ function watchedRuntime(viewport = { width: 1280, height: 800, deviceScaleFactor
   };
 }
 
+it('draws a controlling mouse viewer’s destination inside the picture and hides it on exit or a phone', async () => {
+  const view = (size: 'details' | 'phone', destination: string | null) => {
+    const runtime = watchedRuntime();
+    const input = { ...runtime.input!, viewerInput: { controlling: true, controlEpoch: 1 }, hoveredLink: destination };
+    return <SurfaceStateSizeProvider size={size}>
+      <BrowserStreamedTarget runtime={{ ...runtime, input }} agentName="Agent" testID="hover" />
+    </SurfaceStateSizeProvider>;
+  };
+  const screen = await renderScreen(view('details', null));
+  try {
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 500 } } }));
+    expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerEnter?.({ nativeEvent: { pointerType: 'mouse' } }));
+    await screen.update(view('details', 'https://hover.test/next'));
+    expect(screen.findByTestId('hover-hovered-link')).not.toBeNull();
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerLeave?.());
+    expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+    await act(async () => screen.findHostByTestId('hover-live')!.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }));
+    await screen.update(view('phone', 'https://hover.test/next'));
+    expect(screen.findByTestId('hover-hovered-link')).toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it.each([false, true])('picks a press from the displayed page while scroll still reaches Chrome (controlling=%s)', async controlling => {
+  const runtime = watchedRuntime();
+  const pointer = vi.fn();
+  const pick = Object.assign(vi.fn(), { writing: false, pointer });
+  const send = vi.fn();
+  const sendInput = vi.fn();
+  const view = (editing: boolean) => <BrowserStreamedTarget
+    agentName="Agent" testID="edit-press" onPagePress={editing ? pick : undefined}
+    runtime={{ ...runtime, input: { ...runtime.input!, send, sendInput, viewerInput: { controlling, controlEpoch: 1 } } }}
+  />;
+  const screen = await renderScreen(view(true));
+  try {
+    await act(async () => screen.findHostByTestId('edit-press-live')!.props.onLayout({ nativeEvent: { layout: { width: 800, height: 500 } } }));
+    await act(async () => screen.findHostByTestId('edit-press-live')!.props.onPointerLeave());
+    await act(async () => screen.findHostByTestId('edit-press-live')!.props.onPointerEnter({ nativeEvent: { pointerType: 'mouse' } }));
+    expect(pointer.mock.calls).toEqual([[false], [true]]);
+    const press = async () => act(async () => {
+      const input = screen.findHostByTestId('edit-press-input-capture')!;
+      input.props.onFocus();
+      input.props.onResponderStart({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 1 } });
+      input.props.onResponderRelease({ nativeEvent: { locationX: 200, locationY: 250, timestamp: 2 } });
+    });
+    send.mockClear();
+    sendInput.mockClear();
+    await press();
+    await vi.waitFor(() => expect(pick).toHaveBeenCalled());
+    const layerBefore = screen.root.findByType(LiveStreamInputLayer);
+    for (const key of ['Enter', ' ', 'a']) await act(async () => {
+      screen.findHostByTestId('edit-press-input-capture')!.props.onKeyDown({ key, preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect([layerBefore.props.onClipboardShortcut, layerBefore.props.onFileDrop]).toEqual([undefined, undefined]);
+    expect(pick.mock.calls).toEqual([[{ x: 320, y: 400 }]]);
+    expect(send).not.toHaveBeenCalled();
+    expect(sendInput).not.toHaveBeenCalled();
+
+    const layer = screen.root.findByType(LiveStreamInputLayer);
+    await act(async () => layer.props.onGesture({ eventId: 'wheel', action: {
+      kind: 'wheel', point: { x: 0.25, y: 0.5 }, deltaX: 0, deltaY: 42, orientation: 'portrait', viewport: layer.props.viewport!, content: layer.props.content!,
+    } }));
+    expect(sendInput.mock.calls.concat(send.mock.calls).map(([input]) => input))
+      .toEqual([expect.objectContaining({ kind: 'wheel', deltaY: 42 })]);
+    send.mockClear();
+    sendInput.mockClear();
+
+    pick.writing = true;
+    await screen.update(view(true));
+    await act(async () => {
+      screen.findHostByTestId('edit-press-input-capture')!.props.onKeyDown({ key: 'Enter', preventDefault: vi.fn(), stopPropagation: vi.fn() });
+    });
+    expect(sendInput.mock.calls.concat(send.mock.calls).map(([input]) => input))
+      .toEqual([expect.objectContaining({ kind: 'key', key: 'Enter' })]);
+
+    await screen.update(view(false));
+    await press();
+    expect(pick).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(sendInput.mock.calls.length + send.mock.calls.length).toBeGreaterThan(0));
+  } finally { await screen.unmount(); }
+});
+
 describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
   const end = { end: 'tabClosed' as const, title: 'Tab closed in Chrome', detail: 'Reopen it to continue' };
 
@@ -76,6 +159,18 @@ describe('BrowserStreamedTarget of a Chrome tab that ended', () => {
     expect(screen.findByTestId('stream-control-ring')).toBeNull();
     await screen.unmount();
   });
+});
+
+it('asks the person to resume a stopped Session before using its Browser', async () => {
+  const screen = await renderScreen(<BrowserStreamedTarget agentName="Agent" testID="stream" runtime={{
+    machineName: 'NLDW4',
+    playerState: null,
+    discoveryFailure: { ok: false, errorCode: 'session_not_running', error: 'Session is not running' },
+  }} />);
+  try {
+    expect(screen.findByTestId('stream-unavailable')).not.toBeNull();
+    expect(screen.getTextContent()).toMatch(/Resume (?:the Session|it)/i);
+  } finally { await screen.unmount(); }
 });
 
 describe('BrowserStreamedTarget page placement', () => {
@@ -122,7 +217,7 @@ describe('BrowserStreamedTarget page placement', () => {
       const click = async (x: number, y: number) => act(async () => {
         const input = screen.findHostByTestId('resize-input-capture')!;
         input.props.onFocus();
-        input.props.onResponderGrant({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
+        input.props.onResponderStart({ nativeEvent: { locationX: x, locationY: y, timestamp: 1 } });
         input.props.onResponderRelease({ nativeEvent: { locationX: x, locationY: y, timestamp: 2 } });
       });
       const tap = expect.objectContaining({ kind: 'tap', x: 0.25, y: 0.5 });
@@ -180,6 +275,28 @@ describe('BrowserStreamedTarget page placement', () => {
       });
     });
     expect(rects.filter(Boolean).at(-1)).toMatchObject({ x: 104, y: 130, width: 390, height: 500 });
+  });
+
+  it('takes the page once when the page editor opens, and leaves it to a viewer who takes it later', async () => {
+    const runtime = watchedRuntime();
+    const sendInput = vi.fn();
+    const watched = (controlEpoch: number, controlling: boolean): BrowserStreamedSurfaceRuntime => ({ ...runtime, input: { ...runtime.input!,
+      viewerInput: { controlling, controlEpoch } as NonNullable<NonNullable<BrowserStreamedSurfaceRuntime['input']>['viewerInput']>, sendInput } });
+    const page = (takesPage: boolean, next: BrowserStreamedSurfaceRuntime) => <BrowserStreamedTarget runtime={next} humanInControl agentName="Agent" takesPage={takesPage} testID="stream" />;
+    const screen = await renderScreen(page(false, watched(0, false)));
+    await act(async () => {
+      screen.findHostByTestId('stream-live')?.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 770, height: 660 } } });
+    });
+    expect(sendInput).not.toHaveBeenCalled();
+    await screen.update(page(true, watched(0, false)));
+    expect(sendInput.mock.calls).toEqual([[expect.objectContaining({ kind: 'viewport', width: 770, height: 660 })]]);
+    await screen.update(page(true, watched(1, true)));
+    // The editor around the page already says whose it is.
+    expect(screen.findByTestId('stream-control-ring')).toBeNull();
+    sendInput.mockClear();
+    await screen.update(page(true, watched(2, false)));
+    expect(sendInput).not.toHaveBeenCalled();
+    await screen.unmount();
   });
 
   it('sizes a controlled page to the whole stage under the finger\'s floating control bar', async () => {

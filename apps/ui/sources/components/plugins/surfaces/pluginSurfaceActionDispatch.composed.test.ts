@@ -140,6 +140,11 @@ const daemonRpc = vi.hoisted(() => vi.fn());
 // O-OPS browser placement is covered by the public Account composition suite;
 // these local execution/admission cases retain the desktop native HTTP host.
 const accountBrowserRelay = vi.hoisted(() => ({ enabled: false }));
+// The Studio mounts into a real browser document here, where the App's test alias for `react-native` can't render.
+// Its shared value field is React Native Web in the product and plays no part in these saves.
+vi.mock('@happier-dev/plugin-ui/components', async importOriginal => ({
+    ...await importOriginal<typeof import('@happier-dev/plugin-ui/components')>(), HappierValueField: () => null,
+}));
 vi.mock('@/utils/platform/tauri/transferFetch', () => ({
     resolveTauriRuntimeFetch: async () => accountBrowserRelay.enabled ? null
         : (input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init),
@@ -150,7 +155,7 @@ const openerMediaPicker = vi.hoisted(() => ({ getDocumentAsync: vi.fn(async () =
 vi.mock('expo-document-picker', () => openerMediaPicker);
 const newSessionNavigation = vi.hoisted(() => vi.fn());
 const nestedActionConfirmation = vi.hoisted(() => ({
-    onShow: null as null | ((confirm: () => void, cancel: () => void) => void),
+    onShow: null as null | ((confirm: () => void, cancel: () => void, dialog: string) => void),
 }));
 
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/sessionOpsNetworkBoundary'))
@@ -253,11 +258,8 @@ afterEach(async () => {
 });
 afterAll(async () => { await network.dispose(); });
 
-it.each([
-    { pendingCapabilityRead: 1, retire: true },
-    { pendingCapabilityRead: 2, retire: true },
-    { pendingCapabilityRead: 1, retire: false },
-])('admits the OS media picker only for a current bound opener (capability $pendingCapabilityRead, retire $retire)', async ({ pendingCapabilityRead, retire }) => {
+it.each([{ retire: true }, { retire: false }])(
+    'admits the OS media picker only for a current bound opener (retire $retire)', async ({ retire }) => {
     const home = rpcHomes.get('server-client-action')!;
     const scope = { serverId: home.id, accountId: home.accountId };
     const ref = { kind: 'discussion', discussionId: 'retiring-media-opener' } as const;
@@ -289,18 +291,15 @@ it.each([
     const api = createPluginSurfaceHostApi({ surfaceContext: surface, handlers });
     let finishCapability!: () => void;
     const capabilityReply = new Promise<void>(resolve => { finishCapability = resolve; });
-    let capabilitiesRead = 0;
     daemonRpc.mockImplementation(async (request: { method: string }) => {
         if (request.method !== RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1) throw new Error('Unexpected media RPC');
-        capabilitiesRead += 1;
-        if (capabilitiesRead === pendingCapabilityRead) await capabilityReply;
+        await capabilityReply;
         return { success: true, available: true, capability: 'composer.mediaContent.v1' };
     });
     openerMediaPicker.getDocumentAsync.mockClear();
     const pending = api.handleRequest({ version: 1, requestId: 'retiring-media', surface,
         method: 'pickComposerMedia', payload: { ref, request: { attachmentLocalId: 'image', kinds: ['image'] } } });
-    await network.waitForRpcRequest((request, all) => request.method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1
-        && all.filter(value => value.method === request.method).length === pendingCapabilityRead);
+    await network.waitForRpcRequest(request => request.method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_CAPABILITY_GET_V1);
     if (retire) unregister();
     finishCapability();
     expect(await pending).toMatchObject({ code: 'unavailable' });
@@ -337,7 +336,7 @@ vi.mock('@/modal', async () => {
         show: vi.fn((config: { props: { onConfirm?(): void; onCancel?(): void; onAnswer?(confirmed: boolean): void } }) => {
             const confirm = config.props.onConfirm ?? (() => config.props.onAnswer?.(true));
             const cancel = config.props.onCancel ?? (() => config.props.onAnswer?.(false));
-            if (nestedActionConfirmation.onShow) nestedActionConfirmation.onShow(confirm, cancel);
+            if (nestedActionConfirmation.onShow) nestedActionConfirmation.onShow(confirm, cancel, JSON.stringify(config));
             else queueMicrotask(cancel);
             return 'nested-action-confirmation';
         }) as never,
@@ -538,15 +537,16 @@ function publishClientActionAvailabilityFixture(
     manifest: Extract<ReturnType<typeof ingestPluginManifestV2>, { ok: true }>['manifest'],
     enabled = true,
     uiSlots: import('@happier-dev/protocol/plugins/availability').PluginReleaseFactsV1['uiSlots'] = [],
+    collectionContracts: import('@happier-dev/protocol/plugins/availability').PluginReleaseFactsV1['collectionContracts'] = [],
 ): void {
     const pluginIds = canMergePluginAccountAvailabilityRows(scope) ? [manifest.id] : undefined;
     replacePluginAccountAvailabilityProjection({ scope, pluginIds, snapshot: {
         availabilityCursor: 1, snapshots: [], materializations: [], intentReads: [{ pluginId: manifest.id, response: {
             availabilityCursor: 1, hostingCapability: { enabled: false }, packageAssets: [], uiArtifacts: [],
             intent: { pluginId: manifest.id, desiredVersion: manifest.version, enabled, offlineUiHosting: 'disabled',
-                writableCollections: [], revision: 'one' },
+                writableCollections: [...collectionContracts], revision: 'one' },
             release: { ref: { pluginId: manifest.id, version: manifest.version }, archiveDigestSha256: `sha256:${'a'.repeat(64)}`,
-                normalizedManifest: manifest, collectionContracts: [], uiSlots,
+                normalizedManifest: manifest, collectionContracts, uiSlots,
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'b'.repeat(64)}`, resources: [] } },
         } }],
     } });
@@ -872,7 +872,8 @@ function resolveDaemonTargetAction(
     };
 }
 
-it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Machine Action to Account Tasks', 'unavailable', 'already settled', 'published before subscription', 'cancelled while cold'] as const)(
+it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Machine Action to Account Tasks',
+    'independent Machine Artifact to Account Tasks', 'unavailable', 'already settled', 'published before subscription', 'cancelled while cold'] as const)(
     'settles Tasks draft custody through the client Action and destination (%s)', async mode => {
         const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-triage/manifest');
         const { activate } = await import('@happier-dev/plugins-triage/happier-plugin-ui/triage-mounted-ui-action-native');
@@ -895,13 +896,16 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
         if (!registered) throw new Error('Expected the Tasks handler');
         const handler = vi.fn(registered as PluginClientActionHandler);
         const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(rpcHomes.get('server-client-action')!.id));
-        const accountDestination = mode === 'Machine Action to Account Tasks';
+        const accountDestination = mode === 'Machine Action to Account Tasks'
+            || mode === 'independent Machine Artifact to Account Tasks';
+        const accountArtifact = mode === 'independent Machine Artifact to Account Tasks'
+            ? { ...CLIENT_ACTION_ARTIFACT_GRAPH, digest: `sha256:${'c'.repeat(64)}` as const } : CLIENT_ACTION_ARTIFACT_GRAPH;
         const pinned = mode === 'pinned Machine mount';
         const machineProjection = pinned || accountDestination;
         const uiSlots = accountDestination ? [{
             contributionId: declaration.id, tier: 'reactNative' as const, platform: 'web' as const,
-            artifactId: CLIENT_ACTION_ARTIFACT_GRAPH.artifactId, artifactDigest: CLIENT_ACTION_ARTIFACT_GRAPH.digest,
-            hostUiApiRange: CLIENT_ACTION_ARTIFACT_GRAPH.hostUiApiRange, artifactGraph: CLIENT_ACTION_ARTIFACT_GRAPH,
+            artifactId: accountArtifact.artifactId, artifactDigest: accountArtifact.digest,
+            hostUiApiRange: accountArtifact.hostUiApiRange, artifactGraph: accountArtifact,
         }] : [];
         // Use the release owner's custody for Account client projections.
         publishClientActionAvailabilityFixture(lifetime.scope, manifest);
@@ -954,7 +958,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
         expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
         let publication = activation;
         const dispatch = (expectedOccurrence = pinned ? activation.action.occurrenceId : undefined) => dispatchPluginSurfaceAction({
-            action: identity, input: { originReview: { reviewId: 'cold-review', findingIds: ['selected-finding'] } },
+            action: identity, input: { title: 'Finding from Review', originReview: { reviewId: 'cold-review', findingIds: ['selected-finding'] } },
             signal: memory.signal, invocationSurface: 'ui', clientAction: { openSurface: open },
             actionAccountLifetime: lifetime, pluginUiProjection: publication.projection,
             resolveContributedAction: candidate => resolveExactClientAction(publication.action)(candidate),
@@ -1036,6 +1040,7 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
             const mounted = await renderScreen(React.createElement(Tasks, { account: lifetime }));
             try {
                 expect(mounted.getTextContent()).toContain('Where does it belong?');
+                expect(mounted.getTextContent()).toContain('From Review');
                 if (accountDestination) expect(mounted.getTextContent()).not.toContain('This task draft is no longer available');
             } finally {
                 await mounted.unmount();
@@ -1048,6 +1053,8 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
                 const isolated = await renderScreen(React.createElement(Tasks, { account: other }));
                 try {
                     expect(isolated.getTextContent()).toContain('This task draft is no longer available');
+                    expect(isolated.getTextContent()).not.toContain('From Review');
+                    expect(isolated.findAll(node => node.props.testID === 'triage-shell-list-region').length).toBeGreaterThan(0);
                 } finally {
                     await isolated.unmount();
                 }
@@ -1059,6 +1066,215 @@ it.each(['cold', 'cold with projection replacement', 'pinned Machine mount', 'Ma
         }
         expect(waits).toBe(machineProjection || mode === 'already settled' ? 0 : 1);
         expect(releases).toBe(waits);
+    },
+);
+
+it.each([
+    ['A read-only login', 'confirm', 'collection_contract_inconsistent'],
+    ['My own login', 'confirm', 'account_mode_mismatch'],
+    ['Stop sharing', 'confirm', 'collection_contract_inconsistent'],
+    ['Stop sharing', 'own computer', 'collection_contract_inconsistent'],
+    ['A read-only login', 'changed input', 'approval_stale'],
+    ['A read-only login', 'decline', 'plugin_action_current_intent_rejected'],
+    ['A read-only login', 'bare press', 'approval_canceled'],
+] as const)(
+    'settles a guest Workbench press through the Account action path: %s (%s)',
+    async (choice, decision, errorCode) => {
+        const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/database-workbench/src/manifest');
+        const { activate } = await import('../../../../../../packages/plugins/database-workbench/src/accountRuntime');
+        const ids = await import('../../../../../../packages/plugins/database-workbench/src/actionIdsDatabaseConnections');
+        const { WORKBENCH_PAGE_VIEW_ID } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/views');
+        const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+        const { createMachineMetadataFixture, createPlainMachineRowFixture, createPlainSharedMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+        const { createMountedPluginUiPresentationHost } = await import('./mountedPluginUiPresentationHost');
+        const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+        const { Action } = await import('@happier-dev/plugin-ui');
+        const { databaseConnections, DatabaseConnectionV1Schema } = await import('../../../../../../packages/plugins/database-workbench/src/connectionRecords');
+        const { ONE_TIME_CONNECTION_AGENT_ACCESS } = await import('../../../../../../packages/plugins/database-workbench/src/targetIdentity');
+        const { normalizePluginAccountCollectionContractV1, PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1 } = await import('@happier-dev/protocol/plugins/data/collectionsV1');
+        const { encodePluginCollectionLogicalValueV1 } = await import('@happier-dev/protocol/plugins/data/collectionLogicalCodecV1');
+        const { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 } = await import('@happier-dev/protocol/plugins/data/collectionSharingV1');
+        const { sealOwnResourceDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+        const { deriveAccountContentRootV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { recordAccountStoredContentServerRequirements } = await import('@/sync/http/accountStoredContentCompatibility');
+        const { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION } = await import('@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1');
+        const secret = new Uint8Array(32).fill(18);
+        const accountId = 'test-account';
+        const serverIdentityId = 'srv_pressshare_guest';
+        const machineId = 'pressshare-guest-machine';
+        const home = await network.addHome('https://pressshare-guest.test', accountId, {
+            serverIdentityId, encryptionMode: 'e2ee',
+            credentials: { token: createAccountTokenForTests(accountId, { currentAccount: true }),
+                secret: Buffer.from(secret).toString('base64url') },
+        });
+        const compatibility = { v: 1, minimumProtocolVersion: 2,
+            currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION.protocolVersion,
+            declarationTransport: 'http-header-and-socket-auth-v1' } as const;
+        const features = createRootLayoutFeaturesResponse({ capabilities: {
+            serverIdentity: { serverIdentityId }, accountStoredContentCompatibility: compatibility,
+        } });
+        const readFeatures = (path: string) => path === '/v1/features' || path === '/v1/features/authenticated' ? Response.json(features) : null;
+        network.setHttpResponder(async (url, init) => {
+            const path = new URL(String(url)).pathname;
+            return readFeatures(path) ?? createEmptyAccountBootstrapHttpResponse(path, init);
+        });
+        onTestFinished(() => recordAccountStoredContentServerRequirements({ serverUrl: home.serverUrl, requirements: undefined }));
+        await setActiveServer({ serverId: home.id });
+        const account = await captureLazyActionAccountContext(home.id);
+        const lifetime = account.accountLifetime;
+        onTestFinished(account.dispose);
+        const machine = decision === 'own computer'
+            ? createPlainMachineRowFixture({ id: machineId, accountId })
+            : createPlainSharedMachineRowFixture({ id: machineId, custodianAccountId: 'pressshare-custodian', role: 'use' });
+        await publishMachineInventoryForTest(lifetime.scope, [{ ...machine, metadata: createMachineMetadataFixture({ displayName: 'Owner laptop' }) }]);
+
+        const pluginId = PLUGIN_MANIFEST.id;
+        const localId = choice === 'A read-only login' ? ids.DATABASE_CONNECTION_SHARE_READ_ONLY_IN_APP_ACTION_LOCAL_ID_V1
+            : choice === 'My own login' ? ids.DATABASE_CONNECTION_SHARE_LOGIN_IN_APP_ACTION_LOCAL_ID_V1
+                : ids.DATABASE_CONNECTION_UNSHARE_IN_APP_ACTION_LOCAL_ID_V1;
+        const target = { ownerAccountId: accountId, connectionId: 'guest-connection' };
+        const audience = { teamGrants: ['pressshare-team'] };
+        const input: PluginUiJsonValueV1 = choice === 'A read-only login' ? { target, machineId, audience }
+            : choice === 'My own login' ? { target, id: ids.DATABASE_CONNECTION_SHARED_SECRET_ID, purpose: ids.DATABASE_CONNECTION_SHARED_SECRET_PURPOSE, audience }
+                : { target, machineId };
+
+        const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!normalized.ok) throw new Error('Expected the Workbench manifest');
+        const contribution = normalized.manifest.contributes.accountCollections.find(row => row.id === databaseConnections.id);
+        if (!contribution) throw new Error('Expected the Workbench connection Collection');
+        const contract = normalizePluginAccountCollectionContractV1({ pluginId, contribution });
+        const collectionRef = { pluginId, collectionId: contract.collectionId, schemaVersion: contract.schemaVersion,
+            contractDigest: contract.contractDigest };
+        publishClientActionAvailabilityFixture(lifetime.scope, normalized.manifest, true, [], [collectionRef]);
+        onTestFinished(() => clearPluginAccountAvailabilityProjection(lifetime.scope));
+        const selected = readPluginAccountAvailability(lifetime.scope).readCurrentAccountExecution(pluginId);
+        if (selected.kind !== 'available') throw new Error('Expected Workbench Account execution');
+        const artifactGraph = PluginUiArtifactsManifestEntryV2Schema.parse({
+            ...CLIENT_ACTION_ARTIFACT_GRAPH, artifactId: 'database-account-runtime', executable: { exports: ['activate'] },
+            entry: 'react-native/database-account-runtime/entry.cjs.bundle',
+            files: CLIENT_ACTION_ARTIFACT_GRAPH.files.map(file => ({ ...file, relativePath: 'react-native/database-account-runtime/entry.cjs.bundle' })),
+        });
+        const runtime = createClientActionActivation({ pluginId, localId, accountPlacement: true, personOnly: true,
+            accountLifetime: lifetime, accountManifest: PLUGIN_MANIFEST, artifactGraph,
+            occurrenceId: selected.custodyId, accountActivate: activate, accountSourceCustody: selected.sourceCustody });
+        onTestFinished(() => runtime.composition.unload());
+        expect((await runtime.composition.reconcile([runtime.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
+        onTestFinished(publishCommittedAppShellPluginUiProjection(() => runtime.projection));
+        const resourceId = 'pressshare-personal-login';
+        const ref = formatSharedSavedSecretRefV1(resourceId);
+        const value = DatabaseConnectionV1Schema.parse({ ...target, label: 'Guest database', engine: 'postgres',
+            placement: 'machine', originScope: { kind: 'machine', ...lifetime.scope },
+            originMachine: { machineId, installationId: machine.installationId }, savedSecretRef: ref,
+            agentAccess: ONE_TIME_CONNECTION_AGENT_ACCESS });
+        const rowKey = new Uint8Array(32).fill(25);
+        const encoded = encodePluginCollectionLogicalValueV1({ writePolicy: null, contract,
+            isValidLogicalValue: candidate => DatabaseConnectionV1Schema.safeParse(candidate).success, value,
+            encryptionMode: 'e2ee', material: { type: 'legacy', secret }, resourceDataKey: rowKey, ownerAccountId: accountId,
+            randomBytes: length => new Uint8Array(length).fill(31) });
+        if (encoded.status !== 'encoded') throw new Error(encoded.reason);
+        const encryptedDataKey = Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey: rowKey,
+            contentRoot: deriveAccountContentRootV2(secret), randomBytes: length => new Uint8Array(length).fill(37) })).toString('base64');
+        const collectionReads: string[] = [];
+        const secretReads: string[] = [];
+        if (choice === 'My own login') {
+            const { applyTeamProjection, resetTeamsSnapshotsForTests } = await import('@/sync/store/teams/teamsSnapshots');
+            const { teamSummaryFixture } = await import('@/dev/testkit/fixtures/teamFixtures');
+            const teamId = audience.teamGrants[0]!;
+            applyTeamProjection({ scope: lifetime.scope, address: { serverId: lifetime.scope.serverId, teamId },
+                team: teamSummaryFixture({ id: teamId, name: 'Design team' }), observedAt: Date.now() });
+            onTestFinished(resetTeamsSnapshotsForTests);
+        }
+        network.setHttpResponder(async (url, init) => {
+            const route = new URL(String(url));
+            if (route.pathname === PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1) {
+                return Response.json({ access: 'writable', contract });
+            }
+            if (route.pathname === '/v1/session-access/principals/resolve') {
+                // A Team this App already shows needs no answer from here: the question opens all the same.
+                if (choice === 'My own login') return await new Promise<never>(() => {});
+                return Response.json({ v: 1, principals: [{ kind: 'team', teamId: audience.teamGrants[0], name: 'Design team' }] });
+            }
+            if (route.pathname === '/v1/plugins/data/get') {
+                collectionReads.push(String(init?.body));
+                if (choice !== 'My own login') {
+                    return Response.json({ error: 'collection_contract_inconsistent' }, { status: 409 });
+                }
+                return Response.json({ row: { rowId: target.connectionId, revision: 1,
+                    content: encoded.content, projection: encoded.projection, encryptedDataKey }, absenceEpoch: 0 });
+            }
+            if (route.pathname === PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1.grants) {
+                return Response.json({ pluginId, collectionId: contract.collectionId, ownerAccountId: accountId, rowId: target.connectionId, access: 'owner', grants: [] });
+            }
+            if (route.pathname === '/v1/account/saved-secrets/resources/materials') {
+                const id = route.searchParams.get('resourceId') ?? route.searchParams.get('resourceIds') ?? '';
+                secretReads.push(id);
+                if (id !== resourceId) return Response.json({ error: 'account_mode_mismatch' }, { status: 409 });
+                return Response.json({ resources: [{
+                    resourceId, encryptionMode: 'plain', recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { v: 1, name: 'Guest database login', kind: 'other',
+                        value: 'postgresql://writer:synthetic@database.test/guest' } },
+                    entry: { ref, source: 'shared_resource', relationship: 'owner', ownerAccountId: accountId, encryptionMode: 'plain',
+                        name: 'Guest database login', kind: 'other', revision: 1, materialStatus: 'ready',
+                        audience: { accounts: [], teams: [], groups: [] },
+                        capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
+                }] });
+            }
+            return readFeatures(route.pathname) ?? createEmptyAccountBootstrapHttpResponse(route.pathname, init);
+        });
+        const executionOrigin = { serverIdentityId,
+            materializationRef: { pluginId, machineId, materializationId: 'pressshare-mounted-page' } };
+        const resolveContributedAction = createPluginUiProjectedActionResolver(runtime.projection.actionsById);
+        const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
+            pluginId, contributionId: WORKBENCH_PAGE_VIEW_ID, surfaceId: 'guest-workbench',
+            placement: 'appSurface', platform: 'web', channel: 'internal', rendererKind: 'reactNative',
+            machineId, serverId: home.id, occurrenceId: 'pressshare-mounted-page', executionOrigin,
+            accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
+            pluginUiProjection: runtime.projection, resolveContributedAction,
+            actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
+        } }));
+        const controller = hook.getCurrent();
+        if (!controller.actionControls) throw new Error('Expected the mounted Workbench controls');
+        const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'e2ee', accountScope: lifetime.scope,
+            mount: { kind: 'destination', destination: { pluginId, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+        const facade = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
+            requestIdPrefix: 'pressshare', installedMethods: controller.hostApi.admissionMethods, handleRequest: controller.hostApi.handleRequest });
+        onTestFinished(facade.retire);
+        const onSettled = vi.fn();
+        const confirm = vi.fn((approve: () => void, cancel: () => void, _dialog: string) =>
+            decision === 'decline' ? cancel() : approve());
+        nestedActionConfirmation.onShow = confirm;
+        onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+        const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
+            presentationHost: createMountedPluginUiPresentationHost(undefined, { actionControls: controller.actionControls }),
+        }, React.createElement(Action.Control, { action: { pluginId, localId }, title: choice,
+            reviewedInput: decision === 'bare press' ? undefined : decision === 'changed input'
+                ? { ...input, target: { ...target, connectionId: 'earlier-connection' } } : input,
+            controller: { prepare: () => ({ input }), onSettled } })));
+        await vi.waitFor(() => expect(controller.actionControls!.getSnapshot()).toHaveLength(1));
+        recordAccountStoredContentServerRequirements({ serverUrl: home.serverUrl, requirements: compatibility });
+        await screen.pressByTestIdAsync(`plugin-surface-action-control:${controller.actionControls.getSnapshot()[0]!.id}`);
+        await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+        const wasAdmitted = decision === 'confirm' || decision === 'own computer';
+        expect(onSettled.mock.calls[0]?.[0]).toMatchObject({ ok: false, errorCode });
+        expect(confirm).toHaveBeenCalledTimes(decision === 'confirm' || decision === 'decline' ? 1 : 0);
+        if (decision === 'confirm') {
+            const dialog = confirm.mock.calls[0]![2];
+            if (choice !== 'Stop sharing') expect(dialog).toContain('Team: Design team');
+            if (choice !== 'My own login') expect(dialog).toContain('Computer: Owner laptop');
+            for (const id of [audience.teamGrants[0]!, machineId]) expect(dialog).not.toContain(id);
+        }
+        expect(collectionReads).toEqual(wasAdmitted ? [expect.stringContaining(target.connectionId)] : []);
+        if (choice === 'My own login') {
+            // Reviewed sharing looks up its own candidate before it opens the person's private login.
+            expect(secretReads).toHaveLength(1);
+            expect(secretReads[0]).not.toBe(resourceId);
+        } else {
+            expect(secretReads).toEqual([]);
+        }
     },
 );
 
@@ -1408,6 +1624,213 @@ it('presents the checkout Ask from a confirmed mounted Start while its signed re
     }
 });
 
+
+it('names the other daemon Action and its visible input on a shared computer page', async () => {
+    const { createPluginSurfaceActionControls } = await import('./pluginSurfaceActionControls');
+    const home = rpcHomes.get('server-client-action')!;
+    const lifetime = clientAccountLifetime(home.id);
+    const identity = { pluginId: 'example.preview', localId: 'refresh-index' };
+    const action = PluginProjectedActionV2Schema.parse({
+        ...resolveDaemonTargetAction(identity),
+        title: 'Refresh workspace index',
+        dangerLevel: 'writesLocal',
+        secretInputPaths: ['token'],
+        confirmation: { title: 'Review index refresh', inputFields: [{ path: 'workspace', title: 'Workspace' }, { path: 'token', title: 'Token' }] },
+    });
+    const describeDialog = vi.fn<(dialog: string) => void>();
+    nestedActionConfirmation.onShow = (_confirm, cancel, dialog) => {
+        describeDialog(dialog);
+        queueMicrotask(cancel);
+    };
+    onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+    const confirmed = vi.fn();
+    const controls = createPluginSurfaceActionControls({
+        pluginId: identity.pluginId, surfaceId: 'guest-workspace-index',
+        hostAction: { execute: Object.assign(vi.fn(), { confirmed }),
+            context: { serverId: home.id, runtimeAccountId: lifetime.scope.accountId } },
+        resolveContributedAction: resolveExactClientAction(action),
+        readMountedActionMachineId: () => 'teammate-computer',
+        accountLifetime: lifetime, projectionScope: lifetime.scope,
+        signal: new AbortController().signal, isPageFromOwnComputer: () => false,
+        isCurrent: lifetime.isCurrent, captureCurrentBinding: () => lifetime.isCurrent,
+    });
+    onTestFinished(controls.dispose);
+
+    const result = await controls.commit({
+        action: identity,
+        prepare: () => ({ input: { workspace: 'frontend', token: 'private-index-token' } }),
+        onSettled: execution => execution,
+    }, undefined);
+
+    expect(result).toMatchObject({ ok: false, errorCode: 'approval_canceled' });
+    expect(confirmed).not.toHaveBeenCalled();
+    expect(describeDialog).toHaveBeenCalledTimes(1);
+    const dialog = describeDialog.mock.calls[0]![0];
+    expect(JSON.parse(dialog)).toMatchObject({
+        props: { preview: { actionArgs: { input: { workspace: 'frontend' } },
+            contributedAction: { title: 'Refresh workspace index', fields: [{ path: 'workspace', title: 'Workspace' }] } } },
+    });
+    expect(dialog).not.toContain('private-index-token');
+});
+
+it.each([
+    { operation: 'edits', guest: true, decision: 'approve', questions: 1 },
+    { operation: 'edits', guest: true, decision: 'decline', questions: 1 },
+    { operation: 'edits', guest: true, decision: 'changed', questions: 0 },
+    { operation: 'edits', guest: false, decision: 'approve', questions: 0 },
+    { operation: 'write', guest: true, decision: 'approve', questions: 1 },
+    { operation: 'write', guest: true, decision: 'decline', questions: 1 },
+    { operation: 'write', guest: false, decision: 'approve', questions: 0 },
+    { operation: 'read', guest: true, decision: 'approve', questions: 0 },
+] as const)('settles a mounted Database $operation press (guest=$guest, $decision)', async ({ operation, guest, decision, questions }) => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../packages/plugins/database-workbench/src/manifest');
+    const { WORKBENCH_PAGE_VIEW_ID } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/views');
+    const { DATABASE_EDITS_APPLY_ACTION_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1,
+        DatabaseEditsApplyInputV1Schema, DatabaseStatementRunInputV1Schema } = await import('@happier-dev/plugin-sdk/database');
+    const { databaseActionLocalIdV1 } = await import('@happier-dev/plugin-sdk/actions');
+    const { ActionInvokeInputSchema } = await import('@happier-dev/protocol/actions/actionInvokeInput');
+    const { computeActionInputApprovalDigestV1 } = await import('@happier-dev/protocol/actions/decisionAuthority');
+    const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+    const { createHydratedPlainMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    const { publishCommittedAppShellPluginUiProjection } = await import('@/components/appShell/plugins/committedPluginUiProjection');
+    const { createMountedPluginUiPresentationHost } = await import('./mountedPluginUiPresentationHost');
+    const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+    const { Action } = await import('@happier-dev/plugin-ui');
+
+    const home = rpcHomes.get('server-client-action')!;
+    const lifetime = clientAccountLifetime(home.id);
+    const machineId = 'workbench-database-machine';
+    const installationId = 'workbench-database-installation';
+    const occurrenceId = 'workbench-database-current';
+    const pluginId = PLUGIN_MANIFEST.id;
+    const localId = databaseActionLocalIdV1(operation === 'edits' ? DATABASE_EDITS_APPLY_ACTION_ID_V1 : DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const identity = { pluginId, localId };
+    const qualifiedId = buildQualifiedPluginContributionKey(identity);
+    const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === localId)!;
+    const origin = clientActionExecutionOrigin(pluginId);
+    const executionOrigin = { ...origin, materializationRef: { ...origin.materializationRef, machineId } };
+    const target = { kind: 'managed_deployment', environment: { serverId: 'srv_client_action',
+        environmentId: 'billing-environment', projectSourceId: 'billing-project' }, targetLinkId: 'billing-database',
+        contribution: { pluginId: 'happier.deploy.railway-data', contributionId: 'postgresql' },
+        platformProjectId: 'billing', branchId: 'staging', database: 'billing_db' } as const;
+    const relation = { schema: 'public', name: 'invoice_items' };
+    const sql = 'UPDATE invoice_items SET paid = true';
+    const input = operation === 'edits'
+        ? DatabaseEditsApplyInputV1Schema.parse({ operation: 'edits.apply', target, relation,
+            changes: [{ kind: 'insert', values: [{ column: 'paid', value: { kind: 'default' } }] }] })
+        : DatabaseStatementRunInputV1Schema.parse(operation === 'write'
+            ? { operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [{ sql, parameters: [] }] }
+            : { operation: 'statement.run', target, mode: 'read', statement: { sql: 'SELECT 1', parameters: [] } });
+    const describeDialog = vi.fn<(dialog: string) => void>();
+    nestedActionConfirmation.onShow = (approve, cancel, dialog) => {
+        describeDialog(dialog);
+        queueMicrotask(decision === 'decline' ? cancel : approve);
+    };
+    onTestFinished(() => { nestedActionConfirmation.onShow = null; });
+    const received = vi.fn<(input: unknown, digest: string | undefined, priorQuestions: number) => void>();
+    const boundary = await createExternalActionAccountHttpBoundary({ serverUrl: home.serverUrl,
+        serverIdentityId: 'srv_client_action', accountId: lifetime.scope.accountId, machineId, installationId,
+        ...(guest ? { custodian: { accountId: 'database-owner', displayName: 'Database owner' }, sharedMachineRole: 'use' } : {}),
+        actionId: 'action.invoke', tokenEpoch: 0,
+        execute(value, context) {
+            const action = ActionInvokeInputSchema.parse(value);
+            received(action, context.invocation.presentUserConfirmation?.inputDigest, describeDialog.mock.calls.length);
+            return {};
+        },
+        failure: () => ({ errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }),
+    });
+    const previous = getStorage().getState();
+    onTestFinished(() => { accountBrowserRelay.enabled = false; getStorage().setState(previous); });
+    accountBrowserRelay.enabled = true;
+    network.setHttpResponder(async (url, init) => {
+        const request = new URL(String(url));
+        return await boundary.handle(request, init) ?? createEmptyAccountBootstrapHttpResponse(request.pathname, init);
+    });
+    await publishMachineInventoryForTest(lifetime.scope, [createHydratedPlainMachineFixture({
+        id: machineId, accountId: lifetime.scope.accountId, machine: {
+            activeAt: Date.now(), access: boundary.machine.access, installationId,
+            installationPublicKey: boundary.machine.installationPublicKey,
+        },
+    })]);
+    const daemonAction = PluginProjectedActionV2Schema.parse({
+        id: localId, pluginId, occurrenceId, available: true, title: declaration.title,
+        scopes: declaration.scopes, approvalScope: declaration.approvalScope,
+        surfaces: declaration.surfaces, execution: declaration.execution, dangerLevel: declaration.dangerLevel,
+        confirmation: declaration.confirmation, confirmationWhen: declaration.confirmationWhen, readOnly: declaration.readOnly,
+        secretInputPaths: declaration.secretInputPaths,
+    });
+    const action = { ...daemonAction, executionOrigin,
+        [PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY]: { ...CLIENT_ACTION_HOST_ORIGIN, serverId: home.id, machineId, executionOrigin } };
+    const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, actionsById: { [qualifiedId]: action },
+        installedPackagesById: { [pluginId]: PluginProjectionInstalledPackageV2Schema.parse({ id: pluginId,
+            displayName: 'Database Workbench', version: PLUGIN_MANIFEST.version, enabled: true,
+            source: { kind: 'localPath', locator: pluginId }, occurrenceId, executionOrigin }) },
+    };
+    clientActionSchemasByQualifiedId.set(qualifiedId, { inputSchema: declaration.inputSchema!, outputSchema: declaration.resultSchema! });
+    onTestFinished(() => { clientActionSchemasByQualifiedId.delete(qualifiedId); });
+    daemonRpc.mockImplementation(async request => {
+        if (request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+            return { protocolVersion: 1, projection: PluginProjectionV2Schema.parse({
+                v: 2, generation: 1, familiesById: {}, actionsById: { [qualifiedId]: daemonAction },
+            }) };
+        }
+        if (request.method === RPC_METHODS.DAEMON_PLUGIN_STRUCTURED_MESSAGE_ACTION_EXECUTE) {
+            throw new Error('Mounted Database presses require signed Action admission');
+        }
+        return answerActionSchemasRead(request);
+    });
+    onTestFinished(publishCommittedAppShellPluginUiProjection(() => projection));
+    const hook = await renderHook(() => useBoundPluginSurfaceController({ facts: {
+        pluginId, contributionId: WORKBENCH_PAGE_VIEW_ID, surfaceId: 'workbench-database-press',
+        placement: 'appSurface', platform: 'web', channel: 'internal', machineId, serverId: home.id,
+        occurrenceId, executionOrigin, accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: true,
+        actionInputSelectionFactsKey: createPluginActionInputSelectionFactsPublication().publish({ targetPluginId: pluginId }),
+        pluginUiProjection: projection, resolveContributedAction: createPluginUiProjectedActionResolver(projection.actionsById),
+    } }));
+    const controller = hook.getCurrent();
+    if (!controller.actionControls) throw new Error('Expected mounted Database controls');
+    const surface = createPluginSurfaceContextFixture({ mount: { kind: 'destination',
+        destination: { pluginId, localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } });
+    const facade = createCanonicalPluginReactNativeHostApiAdapter({ surface, requestSurface: controller.surfaceContext,
+        requestIdPrefix: 'workbench-database-press', installedMethods: controller.hostApi.admissionMethods,
+        handleRequest: controller.hostApi.handleRequest });
+    onTestFinished(facade.retire);
+    const onSettled = vi.fn();
+    const screen = await renderScreen(React.createElement(PluginUiProvider, { hostApi: facade.api, context: surface,
+        presentationHost: createMountedPluginUiPresentationHost(undefined, { actionControls: controller.actionControls }),
+    }, React.createElement(Action.Control, { action: identity, title: 'Run',
+        reviewedInput: operation === 'edits' ? decision === 'changed' ? { ...input, relation: { ...relation, name: 'other_table' } } : input : undefined,
+        controller: { prepare: () => ({ input }), onSettled },
+    })));
+    await vi.waitFor(() => expect(controller.actionControls!.getSnapshot()).toHaveLength(1));
+    await screen.pressByTestIdAsync(`plugin-surface-action-control:${controller.actionControls.getSnapshot()[0]!.id}`);
+    await vi.waitFor(() => expect(onSettled).toHaveBeenCalledOnce());
+    if (decision === 'approve') {
+        expect(onSettled.mock.calls[0]?.[0], JSON.stringify({ outcome: onSettled.mock.calls[0]?.[0], dialogs: describeDialog.mock.calls.length, requests: received.mock.calls.length })).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+        expect(received).toHaveBeenCalledOnce();
+        const [request, digest, priorQuestions] = received.mock.calls[0]!;
+        expect(request).toMatchObject({ action: identity, expectedContributorOccurrenceId: occurrenceId, input });
+        expect({ digest, priorQuestions }).toEqual({
+            digest: operation === 'edits' || guest && operation === 'write'
+                ? computeActionInputApprovalDigestV1('action.invoke', request) : undefined,
+            priorQuestions: questions,
+        });
+    } else {
+        expect(onSettled.mock.calls[0]?.[0], JSON.stringify({ outcome: onSettled.mock.calls[0]?.[0], dialogs: describeDialog.mock.calls.length, requests: received.mock.calls.length })).toMatchObject({ ok: false,
+            errorCode: decision === 'changed' ? 'approval_stale' : 'approval_canceled' });
+        expect(received).not.toHaveBeenCalled();
+    }
+    expect(describeDialog).toHaveBeenCalledTimes(questions);
+    if (questions) {
+        expect(describeDialog.mock.calls[0]![0]).toContain('billing_db');
+        expect(describeDialog.mock.calls[0]![0]).toContain(operation === 'edits' ? relation.name : sql);
+        const dialog = JSON.parse(describeDialog.mock.calls[0]![0]);
+        expect(dialog.props.preview.contributedAction.fields).toEqual(expect.arrayContaining([
+            expect.objectContaining({ path: operation === 'edits' ? 'changes.[].kind' : 'statements.[].sql' }),
+        ]));
+    }
+});
 
 it.each(['own', 'foreign', 'foreign cold', 'disabled', 'undeclared', 'enclosing-machine'] as const)(
   'settles a mounted Workbench read-only login setup through the Action front door (%s)', async mount => {
@@ -4006,7 +4429,7 @@ describe('Account Action placement through the executable dispatcher', () => {
                 context: { serverId: lifetime.scope.serverId, runtimeAccountId: lifetime.scope.accountId,
                     surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } },
                 signal: new AbortController().signal, definition: undefined,
-                executeLocal: () => client.requestMedia({ url: logUrl, media: 'binary' }),
+                executeLocal: () => client.requestMedia({ url: logUrl, media: 'json' }),
             });
             await expect(invoke()).rejects.toMatchObject({
                 code: 'target_unavailable', details: { diagnostic: { reason: 'own_reachable_machine_absent' } },
@@ -5057,6 +5480,82 @@ describe('Account Action placement through the executable dispatcher', () => {
             getStorage().setState({ machines: previous.machines, machineListByServerId: previous.machineListByServerId,
                 machineListStatusByServerId: previous.machineListStatusByServerId });
         }
+    });
+
+    it.each([
+        { action: 'tasks.internal.create', fields: { title: 'Keep my draft' } },
+        { action: 'tasks.internal.edit', fields: { title: 'Keep my edit' }, taskId: 'draft-target', expectedVersion: 1 },
+    ] as const)('reports an offline Home before $action can write', async ({ action, ...draft }) => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createPluginSurfaceActionFailureError, projectPluginActionFailure } = await import('./actionFailure');
+        const { triageTaskWriteInvocationFailureV1 } = await import('../../../../../../packages/plugins/triage/src/actions/taskWriteFailure');
+        const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
+        const { t } = await import('@/text');
+        const home = rpcHomes.get('server-client-action')!;
+        const execute = createFrontDoorActionExecute();
+        const press = () => execute.confirmed(action, draft, {
+            serverId: home.id, expectedAccountId: home.accountId, surface: 'ui', authority: 'present_user',
+        });
+        const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        network.setHttpResponder(async url => {
+            const address = new URL(String(url));
+            if (address.origin === home.serverUrl && address.pathname === '/v2/account/settings') {
+                throw new TypeError('Failed to fetch', { cause: refused });
+            }
+            return null;
+        });
+        const outcome = await press();
+        expect(outcome).toMatchObject({ ok: false, errorCode: 'server_unreachable' });
+        if (outcome.ok) throw new Error('Expected the Home connection to fail');
+        const failure = projectPluginActionFailure({ ...outcome, code: outcome.errorCode, message: outcome.error });
+        const result = triageTaskWriteInvocationFailureV1(createPluginSurfaceActionFailureError(failure));
+        expect(result).toMatchObject({ kind: 'failed', failure: { class: 'transient', code: 'server_unreachable' } });
+        if (result.kind !== 'failed') throw new Error('Expected a retryable failure before dispatch');
+        expect(presentActionExecutionFailure({ ok: false, errorCode: result.failure.code }).reason)
+            .toBe(t('settingsPlugins.targetSelection.unreachableThisHome'));
+        expect(network.httpRequests.filter(request => request.url.includes('/v1/tasks') || request.url.includes('/v1/kv'))).toEqual([]);
+
+        if (action !== 'tasks.internal.create') return;
+        const { decodeBase64StoredJsonContentEnvelope } = await import('@/sync/encryption/base64StoredJsonContent');
+        const rows = new Map<string, { key: string; version: number; value: string }>();
+        network.setHttpResponder(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === '/v1/kv/bulk') {
+                const { keys } = JSON.parse(String(init?.body)) as { keys: string[] };
+                return Response.json({ values: keys.flatMap(key => rows.get(key) ?? []) });
+            }
+            if (pathname === '/v1/kv' && init?.method === 'POST') {
+                const { mutations } = JSON.parse(String(init.body)) as import('@/sync/api/account/apiKv').KvMutateRequest;
+                const results = mutations.map(({ key, value, version }) => {
+                    expect(version).toBe(rows.get(key)?.version ?? -1);
+                    if (value === null) throw new Error('Did not expect to delete a Task');
+                    const row = { key, value, version: version + 1 };
+                    rows.set(key, row);
+                    return { key, version: row.version };
+                });
+                return Response.json({ success: true, results });
+            }
+            return createEmptyAccountBootstrapHttpResponse(pathname, init);
+        });
+        expect(await press()).toMatchObject({ ok: true, result: { status: 'applied', todo: draft.fields } });
+        const tasks = [...rows.values()].filter(row => row.key.startsWith('todo.') && row.key !== 'todo.index');
+        expect(tasks.map(row => decodeBase64StoredJsonContentEnvelope(row.value)))
+            .toEqual([expect.objectContaining({ t: 'plain', v: expect.objectContaining(draft.fields) })]);
+    });
+
+    it('names an offline Home when only the Task request finds out', async () => {
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const home = rpcHomes.get('server-client-action')!;
+        const refused = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+        network.setHttpResponder(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname.startsWith('/v1/kv') || pathname.startsWith('/v1/tasks')) throw new TypeError('Failed to fetch', { cause: refused });
+            return createEmptyAccountBootstrapHttpResponse(pathname, init);
+        });
+        expect(await createFrontDoorActionExecute().confirmed('tasks.internal.edit',
+            { fields: { title: 'Keep my edit' }, taskId: 'draft-target', expectedVersion: 1 },
+            { serverId: home.id, expectedAccountId: home.accountId, surface: 'ui', authority: 'present_user' },
+        )).toMatchObject({ ok: true, result: { status: 'failed', reason: 'server_unreachable' } });
     });
 
     it('retains the Account refusal proof through the HTTP carrier and client invocation', async () => {
@@ -6680,7 +7179,7 @@ describe('Account Action placement through the executable dispatcher', () => {
             : error instanceof Error ? error.name : typeof error;
         const pushErrors: unknown[] = [];
         const publishSnapshot = createActionOperationSnapshotPublisher({
-            resolveAccountId: async () => lifetime.scope.accountId, serverBaseUrl: home.serverUrl,
+            readAccountId: () => lifetime.scope.accountId, serverBaseUrl: home.serverUrl,
             readCredentials: async () => artifacts.credentials,
             publishContent: content => emitActionOperationSnapshotV1({ machineId: selectedMachineId, content,
                 // The socket/network boundary transports the producer's actual
@@ -8390,6 +8889,55 @@ describe('Account Action placement through the executable dispatcher', () => {
                 ok: true, result: { echoed: { name: 'from the global palette' } },
             } });
         } finally { await activation.composition.unload(); accountLifetime.retire(); }
+    });
+
+    it.each(['Undo', 'departure'] as const)('holds an admitted Job deletion through %s', async decision => {
+        const { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1: localId, TriageDeleteTaskActionInputV1Schema,
+            TriageDeleteTaskActionResultV1Schema } = await import('../../../../../../packages/plugins/triage/src/actions/tasksProtocol');
+        const { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1: pluginId } = await import('@happier-dev/triage-protocol/v1');
+        const home = rpcHomes.get('server-client-action')!;
+        const lifetime = clientAccountLifetime(resolveServerProfileScopeIdForIdentifier(home.id));
+        const mount = new AbortController();
+        const value = { v: 1 as const, taskId: 'phase', expected: { revision: 'reviewed', children: 1, released: [] } };
+        const run = vi.fn(async (_input: unknown) => ({ status: 'refused', reason: 'task_graph_changed' }));
+        const activation = createClientActionActivation({
+            pluginId, localId, accountPlacement: true, invokingUi: true, accountLifetime: lifetime,
+            dangerLevel: 'destructive', confirmation: { title: 'Delete this phase?' }, surfaces: ['ui'],
+            inputSchema: TriageDeleteTaskActionInputV1Schema.jsonSchema, outputSchema: TriageDeleteTaskActionResultV1Schema.jsonSchema,
+            accountHandler: run,
+        });
+        const onHeld = vi.fn<NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiActionExecutionOptions['onHeld']>>();
+        const ask = vi.fn(async ({ fingerprint }: { fingerprint: string }) => ({ status: 'approved' as const, fingerprint }));
+        try {
+            expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result))
+                .toEqual([{ ok: true }]);
+            const outcome = dispatchPluginSurfaceAction({
+                action: { pluginId, localId }, input: value, actionRequestId: 'delete-phase', originSurface: 'ui',
+                activeMountedUi: true, callerPageOrigin: { kind: 'account' }, callerPluginId: pluginId,
+                callerContributionLocalId: 'entry-details', callerBinding: mountedCallerBinding({ pluginId, contributionLocalId: 'entry-details' }),
+                clientAction: {}, actionAccountLifetime: lifetime, pluginUiProjection: activation.projection,
+                resolveContributedAction: resolveExactClientAction(activation.action),
+                hostAction: { execute: vi.fn(), context: { surface: 'ui', authority: 'present_user',
+                    serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
+                    runtimeAccountId: lifetime.scope.accountId, serverIdentityId: home.serverIdentityId } },
+                requestCurrentIntent: ask, onHeld, mountedDepartureSignal: mount.signal, signal: mount.signal,
+            });
+            await vi.waitFor(() => expect(onHeld).toHaveBeenCalledOnce());
+            expect(ask).toHaveBeenCalledWith(expect.objectContaining({ input: value }), { heldWithUndo: true });
+            expect(run).not.toHaveBeenCalled();
+            const [held] = onHeld.mock.calls[0]!;
+            if (decision === 'Undo') held.drop();
+            mount.abort();
+            if (decision === 'departure') {
+                held.send();
+                await expect(outcome).resolves.toMatchObject({ ok: true, result: { status: 'refused', reason: 'task_graph_changed' } });
+                expect(run).toHaveBeenCalledOnce();
+                expect(run.mock.lastCall?.[0]).toEqual(value);
+            } else {
+                await expect(outcome).resolves.toMatchObject({ ok: false });
+                expect(run).not.toHaveBeenCalled();
+            }
+        } finally { mount.abort(); await activation.composition.unload(); lifetime.retire(); }
     });
 
     it('saves a real Triage view once in the browser when the only own Machine is offline', async () => {
@@ -13913,7 +14461,7 @@ describe('plugin-surface action branch selection', () => {
             } },
             requiredReadOnly: true, readObservation: { invalidate() {}, accept },
         });
-        expect(outcome).toMatchObject({ ok: false, code: 'timeout', retryable: true });
+        expect(outcome).toMatchObject({ ok: false, code: 'plugin_ui_action_read_failed', retryable: true });
         expect(accept).not.toHaveBeenCalled();
     });
 
@@ -13939,13 +14487,19 @@ describe('plugin-surface action branch selection', () => {
                 machineId: 'machine-1',
                 execute: contributed,
             },
-        })).resolves.toEqual({
+        })).resolves.toEqual(retryable ? {
+            ok: false,
+            code: 'plugin_ui_action_read_failed',
+            reason: 'plugin_ui_action_read_failed',
+            message: expect.any(String),
+            retryable: true,
+        } : {
             ok: false,
             code: 'timeout',
             reason: 'plugin_ui_action_outcome_unknown',
             layer: 'transport',
             phase: 'settlement',
-            retryable,
+            retryable: false,
         });
         expect(contributed).toHaveBeenCalledOnce();
     });
@@ -14388,6 +14942,18 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'channels', 'connection/create-v1', 'refused', 'naming the person\'s other computer on another person\'s computer'],
         // A page whose mount doesn't say where it comes from counts as somebody else's.
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'without a known computer'],
+        // On the Office page the person picked the picture or typed the value, and Undo stands beside the result.
+        ['own_page', 'document-previews', 'office/edit', 'runs', ''],
+        ['other_plugin_page', 'document-previews', 'office/edit', 'runs', ''],
+        // Also a button that the person's own Agent put on their Board: the press on it is the person's.
+        ['board_button', 'document-previews', 'office/edit', 'runs', ''],
+        ['own_page', 'document-previews', 'office/edit', 'asks', 'with a saved Ask'],
+        ['own_page', 'document-previews', 'office/edit', 'asks', 'on a page that is not in front'],
+        ['own_page', 'document-previews', 'office/edit', 'asks', 'on another person\'s computer'],
+        ['html', 'document-previews', 'office/edit', 'asks', ''],
+        // An Agent that calls by itself, without anybody's press.
+        ['board_button_agent_caller', 'document-previews', 'office/edit', 'asks', ''],
+        ['board_button_other_person', 'document-previews', 'office/edit', 'asks', ''],
         // An agent's document also retains its caller's confirmation policy.
         ['board_button_agent_caller', 'channels', 'binding/create-v1', 'asks', ''],
         ['html', 'channels', 'binding/create-v1', 'asks', ''],
@@ -14396,6 +14962,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             : plugin === 'database-workbench' ? await import('../../../../../../packages/plugins/database-workbench/src/manifest')
             : plugin === 'social' ? await import('../../../../../../packages/plugins/social/src/manifest')
             : plugin === 'seo' ? await import('../../../../../../packages/plugins/seo/src/manifest')
+            : plugin === 'document-previews' ? await import('../../../../../../packages/plugins/document-previews/src/manifest')
             : await import('../../../../../../packages/plugins/scm-github/src/manifest');
         const { createExternalActionAccountHttpBoundary } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
         const normalized = ingestPluginManifestV2(PLUGIN_MANIFEST);
@@ -14428,6 +14995,9 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 pullRequestUrl: 'https://github.com/example/repository/pull/1', target: { triggerKind: 'prComment' } }
             : localId === 'connection/pairing-finalize-v1' ? { generationId: 'generation-1', proposalId: 'proposal-1',
                 connectionId: 'connection-1', finalizeIdempotencyKey: 'finalize-1' }
+            : localId === 'office/edit' ? { address: { v: 1, source: { kind: 'workspaceFile', workspaceId: 'workspace-1', machineId, path: 'prices.xlsx' },
+                sha256: 'a'.repeat(64), place: { format: 'xlsx', sheet: 'Prices', range: 'B6' }, label: 'Prices, B6' },
+                operations: [{ kind: 'setCells', sheet: 'Prices', cells: [{ ref: 'B6', value: 19 }] }] }
             : localId === 'connections/read-personal-secret' ? { ownerAccountId: 'owner', connectionId: 'connection-1' } : { bindingId: 'binding-1' };
 
         // The Machine is the boundary: it answers the RPC, or the Home's confirmed-Action request.
@@ -14491,12 +15061,13 @@ describe('present-user confirmation for daemon-target Actions', () => {
             press = () => controller.handleRequest({ requestId: 'document-press', method: 'executeAction', payload: { action: identity, input } });
         } else if (from.startsWith('board_button')) {
             const [{ publishCommittedAppShellPluginUiProjection }, { useSessionBoardHostActionBindings }, { createSessionBoardHostActionResolver },
-                { createSessionFixture }, { createFrontDoorActionExecute }] = await Promise.all([
+                { createSessionFixture }, { createFrontDoorActionExecute }, { SessionSurfaceItemV1Schema }] = await Promise.all([
                     import('@/components/appShell/plugins/committedPluginUiProjection'),
                     import('@/components/sessions/board/useSessionBoardHostActionBindings'),
                     import('@/components/sessions/board/sessionBoardHostActions'),
                     import('@/dev/testkit/fixtures/sessionFixtures'),
                     import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'),
+                    import('@happier-dev/protocol/sessions/board'),
                 ]);
             // The viewer owns the Board's Session, or can only edit someone else's. The viewer's choice for that audience is
             // the plugin Action's own row, as the Action settings page saves it; the generic `action.invoke` row allowing
@@ -14513,10 +15084,14 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 ? (actionId, actionInput, context) => createFrontDoorActionExecute()(actionId, actionInput,
                     { ...context, authority: 'account_automation' })
                 : undefined;
+            const guestItem = SessionSurfaceItemV1Schema.parse({ v: 1, title: 'Guest item', frame: 'card', fromAnotherPerson: true,
+                height: { mode: 'auto', fallback: 'regular' },
+                source: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Guest content' } } } });
             let button: ReturnType<ReturnType<typeof createSessionBoardHostActionResolver>> = null;
             const Button = () => {
                 const binding = useSessionBoardHostActionBindings({ serverId: home.id, sessionId: 'session-1', enabled: true,
-                    isFromAnotherPerson: () => from === 'board_button_other_person', ...(execute ? { execute } : {}) })('item-1');
+                    readItem: itemId => from === 'board_button_other_person'
+                        ? { itemId, revision: 'guest-revision', state: { kind: 'ready', item: guestItem } } : undefined, ...(execute ? { execute } : {}) })('item-1');
                 button = createSessionBoardHostActionResolver(binding)({ kind: 'action', hostAction: 'action.invoke', input: { action: identity, input } });
                 return null;
             };
@@ -14528,7 +15103,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
                 await vi.waitFor(() => { if (button!.busy) throw new Error('board_press_pending'); }, { timeout: 10_000 });
             };
         } else {
-            const requestSurface = { ...COMPOSED_SURFACE, pluginId: identity.pluginId, contributionId: 'channels-page' };
+            const pagePluginId = from === 'other_plugin_page' ? 'example.other-plugin' : identity.pluginId;
+            const requestSurface = { ...COMPOSED_SURFACE, pluginId: pagePluginId, contributionId: 'channels-page' };
             if (variant === 'with a saved Ask') {
                 const previous = getStorage().getState();
                 onTestFinished(() => { getStorage().setState(previous); });
@@ -14549,7 +15125,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
             }));
             const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
                 actionAccountLifetime: account.accountLifetime,
-                callerBinding: mountedCallerBinding({ pluginId: identity.pluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
+                callerBinding: mountedCallerBinding({ pluginId: pagePluginId, contributionLocalId: requestSurface.contributionId, machineId, materializationId }),
                 resolveContributedAction: () => action,
                 ...(variant === 'without a known computer' ? {} : { callerPageOrigin: { kind: 'machine' as const, machineId } }),
                 contributedAction: { machineId, serverId: home.id },
@@ -14729,9 +15305,14 @@ describe('present-user confirmation for daemon-target Actions', () => {
     });
 
     it.each([
-        ['a press on its active page, narrowing', true, { enabled: false }, 0],
-        ['a press on its active page, letting bots speak', true, { enabled: false, allowBotSenders: true }, 1],
-        ['a request from its page while inactive, narrowing', false, { enabled: false }, 1],
+        ['a press on its active page, narrowing', true, { revokedPrincipalIds: ['person-2'] }, 0],
+        ['a press on its active page, letting bots speak', true, { revokedPrincipalIds: ['person-2'], allowBotSenders: true }, 1],
+        ['a request from its page while inactive, narrowing', false, { revokedPrincipalIds: ['person-2'] }, 1],
+        ['a press on its active page, choosing a replacement audience', true, { audienceSelection: {
+            expectedConnectionRevision: 4,
+            endpointSelection: { query: 'room', selected: { kind: 'shared', audience: 'shared', id: 'room' } },
+            principalSelection: { query: 'person', selected: [{ id: 'person-3', kind: 'human' }] },
+        } }, 1],
     ] as const)('admits a Channels Save through the mounted host handoff (%s)', async (_label, active, change, prompts) => {
         const [{ PLUGIN_MANIFEST }, { CONVERSATION_MANAGEMENT_ACTION_IDS_V1 }] = await Promise.all([
             import('../../../../../../packages/plugins/channels/src/manifest'),
@@ -14741,8 +15322,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         if (!normalized.ok) throw new Error('Channels manifest must ingest');
         const identity = { pluginId: normalized.manifest.id, localId: CONVERSATION_MANAGEMENT_ACTION_IDS_V1.bindingUpdate };
         const declared = normalized.manifest.contributes.actions.find(entry => entry.id === identity.localId);
-        if (!declared) throw new Error('Expected the Channels binding update declaration');
-        clientActionSchemasByQualifiedId.set(`${identity.pluginId}/${identity.localId}`, { inputSchema: { type: 'object' } });
+        if (!declared?.inputSchema) throw new Error('Expected the Channels binding update input schema');
+        clientActionSchemasByQualifiedId.set(`${identity.pluginId}/${identity.localId}`, { inputSchema: declared.inputSchema });
         onTestFinished(() => { clientActionSchemasByQualifiedId.delete(`${identity.pluginId}/${identity.localId}`); });
         const resolved = PluginProjectedActionV2Schema.parse({
             ...resolveDaemonTargetAction(identity), scopes: ['global'], dangerLevel: declared.dangerLevel,
@@ -16395,6 +16976,13 @@ describe('external author Doc collaboration through physical SDK carriers', () =
                 body: source.replace(target.quote, proposalInput.after),
                 headerVersion: created.revision.headerVersion, bodyVersion: created.revision.bodyVersion + 1,
             });
+            const discussionId = comment.message.discussionId;
+            homes.answer(serverId, `GET /v1/discussions/${discussionId}/messages`, {
+                status: 503, body: { error: 'upstream_unavailable' },
+            });
+            await expect(carrier.api.executeAction('discussion.read', { discussionId, throughSeq: 2 }))
+                .rejects.toMatchObject({ code: 'plugin_ui_action_read_failed' });
+
             const cancellation = new AbortController(); cancellation.abort();
             const beforeCancellation = homes.requests.length;
             expect(await settleComposed(commentOnExternalDoc(carrier.api, { target, localId: 'cancelled',
@@ -16608,6 +17196,8 @@ describe('mounted Design browser Account placement', () => {
             await domAct(async () => send.click());
             await vi.waitFor(() => expect(outbound).toHaveBeenCalledExactlyOnceWith(null, mode === 'e2ee' ? 'encrypted' : 'plain'));
             expect(element.querySelector('.dce-thread')?.textContent).toContain('The contrast reads well.');
+            // The send settles its draft before the page closes.
+            await vi.waitFor(() => expect(element.querySelector<HTMLTextAreaElement>('.dce-thread textarea')?.readOnly).toBe(false));
         } finally {
             await domAct(async () => detach?.());
             view.abort();
@@ -16909,6 +17499,257 @@ describe('mounted Design browser Account placement', () => {
         }
     });
 
+    it.each(['Computer', 'Broker'] as const)('records a Social %s publication after the App stops waiting', async route => {
+        const [{ PLUGIN_MANIFEST, plugin }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
+            { scheduledPosts }, { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 }, { createPluginTestkit },
+            { installPortableAccountPluginReleaseForTest }] = await Promise.all([
+            import('../../../../../../packages/plugins/social/src/manifest'),
+            import('@happier-dev/plugins-social/action-ids'),
+            import('../../../../../../packages/plugins/social/src/socialAccountActions'),
+            import('../../../../../../packages/plugins/social/src/postRecords'),
+            import('@happier-dev/plugin-sdk/collections'),
+            import('@happier-dev/plugin-sdk/testing'),
+            import('@/dev/testkit/harness/portableAccountPlugin'),
+        ]);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverUrl = 'https://social-disconnect.test';
+        const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
+        await network.addHome(serverUrl, accountId, { credentials });
+        const serverId = await homes.addHome({ name: 'Social Home', serverUrl, credentials,
+            accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime = clientAccountLifetime(serverId);
+        const machineId = 'social-machine';
+        if (route === 'Computer') {
+            const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+            homes.answer(serverId, `/v1/machines/${machineId}`, {
+                body: { machine: createPlainMachineRowFixture({ id: machineId, accountId }) },
+            });
+            await publishManageMachine(lifetime.scope, machineId);
+        }
+        const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: route === 'Broker' ? 'x' : 'mastodon' }, accountId: 'publisher' };
+        const post = { id: 'public-post', url: 'https://publisher.test/@fixture/public-post' };
+        const firstPart = { text: 'Keep the receipt' };
+        const parts = route === 'Broker' ? [firstPart, { text: 'A reply to finish later' }] : [firstPart];
+        const outcome = route === 'Broker'
+            ? { status: 'partial' as const, posts: [post], failedIndex: 1, cause: { code: 'rate_limited' } }
+            : { status: 'published' as const, posts: [post] };
+        const sent = Promise.withResolvers<void>();
+        const releaseProvider = Promise.withResolvers<void>();
+        let sends = 0;
+        const publishAtProvider = async () => {
+            sends += 1;
+            sent.resolve();
+            // The provider can finish sending after the App leaves.
+            await releaseProvider.promise;
+        };
+
+        // This fixture represents the retained collection behind both hosts.
+        const { collection } = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID });
+        const put = async (value: Parameters<typeof collection.put>[0], options: Parameters<typeof collection.put>[1]) => {
+            options.signal?.throwIfAborted();
+            return collection.put(value, options);
+        };
+        type AccountStorage = Parameters<PluginAccountActionHandler>[1]['services']['storage']['account'];
+        const retainedCollection = { ...collection, put };
+        const bindCollection: AccountStorage['collection'] = definition => {
+            expect(definition.id).toBe(scheduledPosts.id);
+            // The testkit's in-memory adapter erases the admitted definition's row type.
+            return retainedCollection as unknown as import('@happier-dev/plugin-sdk/collections').PluginAccountCollectionForDefinition<typeof definition>;
+        };
+        const getBinding: Parameters<PluginAccountActionHandler>[1]['services']['connectedAccounts']['getBinding'] = async purpose => ({
+            purpose, account, service: account.service, target: { kind: 'account', displayName: 'Fixture' },
+            ...(route === 'Broker' ? { secretLocation: 'broker' as const } : {}),
+        });
+        const computer = route === 'Computer' ? await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: plugin, services: {
+            storage: { account: { collection: bindCollection } },
+            connectedAccounts: {
+                getBinding,
+                async materialize() {
+                    return { kind: 'environment', env: { HAPPIER_SOCIAL_GRANT: JSON.stringify({
+                        origin: 'https://publisher.test', token: 'access', scopes: [],
+                        identity: { id: 'publisher', handle: 'fixture', displayName: 'Fixture', profileUrl: 'https://publisher.test/@fixture' },
+                    }) } };
+                },
+            },
+            http: {
+                async request(request: import('@happier-dev/plugin-sdk/http').HttpRequest) {
+                    await publishAtProvider();
+                    return { status: 200, finalUrl: request.url, headers: {}, body: Buffer.from(JSON.stringify(post)) };
+                },
+            },
+        } as NonNullable<Parameters<typeof createPluginTestkit>[0]['services']> }) : null;
+        onTestFinished(() => computer?.dispose());
+
+        const publish = socialAccountActions[SOCIAL_ACTIONS.publish];
+        let accountWork: ReturnType<typeof publish.run> | undefined;
+        const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
+            actions: { ...socialAccountActions, [SOCIAL_ACTIONS.publish]: { ...publish, run(input, context) {
+                accountWork = publish.run(input, { ...context, services: { ...context.services,
+                    storage: { account: { ...context.services.storage.account, collection: bindCollection } },
+                    connectedAccounts: { ...context.services.connectedAccounts, getBinding },
+                    actions: { ...context.services.actions, ...(route === 'Broker' ? {
+                        cloudSocialSchedule: {
+                            async review() { throw new Error('Immediate publication requested a schedule'); },
+                            async withdraw() { throw new Error('Immediate publication withdrew a schedule'); },
+                            async publish(request) {
+                                expect(request.targets).toEqual([{ account, parts }]);
+                                await publishAtProvider();
+                                return { operationId: request.operationId, targets: [{
+                                    entryDigest: 'fixture-entry', reviewedPartsDigest: 'fixture-parts',
+                                    outcome: { ...outcome, publishedAt: context.invokedAtMs },
+                                }] };
+                            },
+                        },
+                    } : {}) },
+                } });
+                return accountWork;
+            } } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+            activate: activateAccount, accountLifetime: lifetime });
+        onTestFinished(async () => { await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset(); });
+        const identity = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publish };
+        const computerId = { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_ACTIONS.publishOnComputer };
+        const computerQualifiedId = buildQualifiedPluginContributionKey(computerId);
+        const ingested = ingestPluginManifestV2(PLUGIN_MANIFEST);
+        if (!ingested.ok) throw new Error('Expected the authored Social manifest to ingest');
+        const computerDeclaration = ingested.manifest.contributes.actions.find(action => action.id === computerId.localId);
+        if (!computerDeclaration?.inputSchema || !computerDeclaration.operation) throw new Error('Expected the observable Computer send');
+        const projectedComputer = PluginProjectedActionV2Schema.parse({ ...resolveDaemonTargetAction(computerId),
+            scopes: computerDeclaration.scopes, surfaces: computerDeclaration.surfaces, dangerLevel: computerDeclaration.dangerLevel,
+            confirmation: computerDeclaration.confirmation, confirmationWhen: computerDeclaration.confirmationWhen,
+            operation: computerDeclaration.operation,
+        });
+        clientActionSchemasByQualifiedId.set(computerQualifiedId, { inputSchema: computerDeclaration.inputSchema });
+        onTestFinished(() => { clientActionSchemasByQualifiedId.delete(computerQualifiedId); });
+        const accountProjection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveAccountAction = createPluginUiProjectedActionResolver(accountProjection?.actionsById);
+        const parent = resolveAccountAction(identity);
+        if (!parent?.available) throw new Error('Expected the installed Social publish Action');
+        const resolveContributedAction = (action: PluginContributionIdentityV1) => resolveAccountAction(action)
+            ?? (buildQualifiedPluginContributionKey(action) === computerQualifiedId ? projectedComputer : null);
+        const execute = vi.fn<PluginSurfaceContributedActionTransport>(async (_machine, request) => {
+            if (!computer) throw new Error('Broker publication reached the Computer');
+            expect(request).toMatchObject({ qualifiedActionId: computerQualifiedId, invocation: { kind: 'clientPluginAction' } });
+            const result = await computer.invokeAction(computerId.localId, PluginUiJsonValueV1Schema.parse(request.input), {
+                surface: 'plugin', signal: request.signal,
+            });
+            return { supported: true, result: { ok: true, result } };
+        });
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface, callerPageOrigin: { kind: 'account' },
+            callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: SOCIAL_POSTS_PAGE,
+                occurrenceId: parent.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
+            actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            contributedAction: { machineId, serverId, accountLifetime: lifetime, execute },
+            hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
+        });
+        const caller = new AbortController();
+        const prior = getStorage().getState();
+        getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }) } }));
+        try {
+            const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
+                destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
+            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            try {
+                const waiting = settleComposed(carrier.api.executeAction(identity, { parts }, { signal: caller.signal }));
+                expect(await Promise.race([sent.promise.then(() => 'provider started'), waiting])).toBe('provider started');
+                caller.abort();
+                expect(await waiting).toMatchObject({ settled: 'rejected' });
+                releaseProvider.resolve();
+                if (!accountWork) throw new Error('Expected the admitted Account Action to start');
+                await expect(accountWork).resolves.toEqual(outcome);
+                expect(sends).toBe(1);
+                expect(execute).toHaveBeenCalledTimes(route === 'Computer' ? 1 : 0);
+                const stored = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
+                expect(stored.rows.map(row => row.value)).toEqual([
+                    expect.objectContaining({ account, parts, outcome: expect.objectContaining(outcome) }),
+                ]);
+            } finally { caller.abort(); releaseProvider.resolve(); await carrier.dispose(); }
+        } finally {
+            await Promise.allSettled([accountWork]);
+            getStorage().setState(prior);
+            host.dispose?.();
+        }
+    });
+
+    it('passes the Broker signing service to a settled press in the active Social page', async () => {
+        const [{ PLUGIN_MANIFEST }, { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_POSTS_PAGE }, { socialAccountActions },
+            { installPortableAccountPluginReleaseForTest }, { useExecutePluginAction }, { PluginUiProvider }] = await Promise.all([
+            import('../../../../../../packages/plugins/social/src/manifest'),
+            import('@happier-dev/plugins-social/action-ids'),
+            import('../../../../../../packages/plugins/social/src/socialAccountActions'),
+            import('@/dev/testkit/harness/portableAccountPlugin'),
+            import('@happier-dev/plugin-ui'),
+            import('@happier-dev/plugin-ui/advanced'),
+        ]);
+        const homes = createHomeGovernanceHarness();
+        installHomeGovernanceBoundaries(homes);
+        await homes.reset();
+        const accountId = 'test-account';
+        const serverId = await homes.addHome({ name: 'Social Home', serverUrl: 'https://social-press.test',
+            accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime = clientAccountLifetime(serverId);
+        const previousState = getStorage().getState();
+        const localId = SOCIAL_ACTIONS.scheduledCancel;
+        const effect = vi.fn<PluginAccountActionHandler>((_input, context) => ({
+            signerAvailable: !!context.services.actions.cloudSocialSchedule,
+        }));
+        const { activateAccount } = definePlugin({ id: SOCIAL_PLUGIN_ID, version: PLUGIN_MANIFEST.version, displayName: 'Social',
+            actions: { ...socialAccountActions, [localId]: { ...socialAccountActions[localId], run: effect } } });
+        const installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST,
+            activate: activateAccount, accountLifetime: lifetime });
+        const projection = readPluginAccountAvailability(lifetime.scope).readAccountUiProjection();
+        const resolveContributedAction = createPluginUiProjectedActionResolver(projection?.actionsById);
+        const action = { pluginId: SOCIAL_PLUGIN_ID, localId };
+        const declaration = resolveContributedAction(action);
+        if (!declaration?.available) throw new Error('Expected the installed Social Account action');
+        const requestSurface = { ...COMPOSED_SURFACE, pluginId: SOCIAL_PLUGIN_ID, contributionId: SOCIAL_POSTS_PAGE };
+        const host = createPluginSurfaceActionHostApi({ surfaceContext: requestSurface,
+            callerBinding: { pluginId: SOCIAL_PLUGIN_ID, contributionLocalId: requestSurface.contributionId,
+                occurrenceId: declaration.occurrenceId, pluginVersion: PLUGIN_MANIFEST.version },
+            callerPageOrigin: { kind: 'account' }, actionAccountLifetime: lifetime, clientAction: {}, resolveContributedAction,
+            hostAction: { execute: vi.fn(), context: { serverId, runtimeAccountId: accountId, authority: 'present_user' } },
+        });
+        const asked = vi.fn((approve: () => void) => approve());
+        nestedActionConfirmation.onShow = asked;
+        try {
+            const surface = createPluginSurfaceContextFixture({ accountEncryptionMode: 'plain', mount: { kind: 'destination',
+                destination: { pluginId: SOCIAL_PLUGIN_ID, localId: SOCIAL_POSTS_PAGE }, container: 'appPage' }, target: { kind: 'app' } });
+            const carrier = await physicalHostApiCarrier('hosted-web', host, lifetime.isCurrent, 'plain', requestSurface, true, surface);
+            try {
+                const hook = await renderHook(() => useExecutePluginAction(action), {
+                    wrapper: ({ children }) => React.createElement(PluginUiProvider, { context: surface, hostApi: carrier.api }, children),
+                });
+                try {
+                    const press = async () => {
+                        await act(async () => { await hook.getCurrent().execute({ scheduledPostId: 'schedule-1' }); });
+                        return hook.getCurrent().execution;
+                    };
+                    expect(await press()).toMatchObject({ status: 'success', result: { signerAvailable: true } });
+                    expect(asked).toHaveBeenCalledTimes(0);
+                    getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                        actions: { [formatQualifiedPluginActionId(action)]: { approvalRequiredSurfaces: ['ui'] } },
+                    }) } }));
+                    expect(await press()).toMatchObject({ status: 'success', result: { signerAvailable: true } });
+                    expect(asked).toHaveBeenCalledTimes(1);
+                    getStorage().setState(state => ({ ...state, settings: { ...state.settings, actionsSettingsV1: normalizeActionsSettingsV1({ v: 1,
+                        actions: { [formatQualifiedPluginActionId(action)]: { enabled: false } },
+                    }) } }));
+                    expect(await press()).toMatchObject({ status: 'error' });
+                    expect(asked).toHaveBeenCalledTimes(1);
+                    expect(effect).toHaveBeenCalledTimes(2);
+                } finally { await hook.unmount(); }
+            } finally { await carrier.dispose(); }
+        } finally {
+            getStorage().setState(previousState);
+            nestedActionConfirmation.onShow = null;
+            host.dispose?.(); await installed.dispose(); clearPluginAccountAvailabilityProjection(); lifetime.retire(); await homes.reset();
+        }
+    });
+
     it.each(['no Machine', 'connected own Machine'] as const)(
         'creates a Work through the real Artifact owner with %s', async inventory => {
         const { plugin } = await import('../../../../../../packages/plugins/design/src/manifest');
@@ -17007,6 +17848,9 @@ it.each([
     { operation: 'image', decision: 'approve', retire: false },
     { operation: 'image', decision: 'reject', retire: false },
     { operation: 'project link', decision: 'approve', retire: false },
+    { operation: 'project link', decision: 'reject', retire: false },
+    { operation: 'project unlink', decision: 'approve', retire: false },
+    { operation: 'project unlink', decision: 'reject', retire: false },
     { operation: 'image under retired Account', decision: 'approve', retire: true },
     { operation: 'image with sibling upload', decision: 'approve', retire: false },
 ] as const)('settles the mounted Design $operation after its Artifact child decision ($decision)', async ({ operation, decision, retire }) => {
@@ -17026,7 +17870,9 @@ it.each([
     installHomeGovernanceBoundaries(homes);
     await homes.reset();
     const duplicating = operation === 'recipient duplicate';
-    const linkingProject = operation === 'project link';
+    const unlinkingProject = operation === 'project unlink';
+    const changingProject = operation === 'project link' || unlinkingProject;
+    const project = { projectKey: 'web-workspace', projectSourceId: 'web-project' };
     const sourceAccountId = duplicating ? 'owner-account' : 'test-account';
     const actorAccountId = duplicating ? 'recipient-account' : sourceAccountId;
     const serverUrl = 'https://design-approval.test';
@@ -17036,7 +17882,9 @@ it.each([
     const sourceContext = { serverId, expectedAccountId: sourceAccountId,
         authority: 'present_user' as const, surface: 'ui' as const, actionCaller: { kind: 'host' as const } };
     const work = createStarterDesignWork();
-    const initial = operation === 'create' ? null : designWorkDocument({ title: 'Existing Work', work });
+    const initial = operation === 'create' ? null : designWorkDocument({
+        title: 'Existing Work', work, ...(unlinkingProject ? project : {}),
+    });
     const sourceExecute = scopedHomeActionExecutor({ serverId, accountId: sourceAccountId });
     const seed = initial && await sourceExecute('artifact.create', { header: initial.header, body: initial.snapshot }, sourceContext);
     if (seed && !seed.ok) throw new Error(JSON.stringify(seed));
@@ -17091,7 +17939,7 @@ it.each([
     } });
     const childId = created ? 'artifact.update' : 'artifact.create';
     await homes.requireActionApproval(serverId, childId, 'plugin');
-    const localId = linkingProject ? DESIGN_ACTION_IDS.update : created ? DESIGN_ACTION_IDS.assetsAdd
+    const localId = changingProject ? DESIGN_ACTION_IDS.update : created ? DESIGN_ACTION_IDS.assetsAdd
         : duplicating ? DESIGN_ACTION_IDS.duplicate : DESIGN_ACTION_IDS.create;
     const declaration = PluginActionContributionV2Schema.parse(plugin.manifest.contributes.actions.find(action => action.id === localId));
     if (declaration.execution.target !== 'account') throw new Error('Expected the shipped Design Account Action');
@@ -17114,7 +17962,7 @@ it.each([
         });
         const [saved] = await Promise.all([runImage(value, context), sibling]);
         return saved;
-    } : linkingProject ? designActions[DESIGN_ACTION_IDS.update].run
+    } : changingProject ? designActions[DESIGN_ACTION_IDS.update].run
         : created ? runImage : duplicating ? designActions[DESIGN_ACTION_IDS.duplicate].run : designActions[DESIGN_ACTION_IDS.create].run;
     const activation = createClientActionActivation({ pluginId: DESIGN_PLUGIN_ID, pluginVersion: plugin.manifest.version, localId,
         accountPlacement: true, accountLifetime: lifetime, accountActionDeclaration: declaration,
@@ -17163,14 +18011,113 @@ it.each([
     accountBrowserRelay.enabled = true;
     try {
         expect((await activation.composition.reconcile([activation.activation])).map(attempt => attempt.result)).toEqual([{ ok: true }]);
-        const carrier = await physicalHostApiCarrier(duplicating ? 'hosted-web' : 'react-native', host, () => lifetime.isCurrent(), 'plain', requestSurface, true);
+        const carrier = await physicalHostApiCarrier(duplicating || changingProject ? 'hosted-web' : 'react-native', host, () => lifetime.isCurrent(), 'plain', requestSurface, true);
         try {
+            if (changingProject && created) {
+                const { JSDOM } = await import('jsdom');
+                const { act: domAct } = await import('react');
+                const { mountDesignEditor } = await import('../../../../../../packages/plugins/design/src/ui/mountDesignEditor');
+                const { readDesignWorkDocument } = await import('../../../../../../packages/plugins/design/src/ui/designArtifactReads');
+                const dom = new JSDOM('<main></main>', { url: 'https://studio-work.test' });
+                for (const key of ['window', 'document', 'HTMLElement', 'HTMLInputElement', 'Element', 'Node', 'ShadowRoot', 'MouseEvent', 'CustomEvent', 'DOMParser', 'HTMLImageElement', 'HTMLButtonElement', 'SVGElement', 'MutationObserver'] as const) {
+                    vi.stubGlobal(key, dom.window[key]);
+                }
+                vi.stubGlobal('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
+                vi.stubGlobal('innerWidth', 1440);
+                vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+                const element = document.querySelector<HTMLElement>('main')!;
+                const view = new AbortController();
+                const workspaceAddress = { serverId, workspaceId: 'web-checkout', machineId: 'machine', rootPath: '/work/web' };
+                const execute: Parameters<typeof mountDesignEditor>[0]['executeAction'] = (id, value, options) => {
+                    // The checkout list is a fixture at the Studio host boundary. Artifact reads and writes go through the App.
+                    if (id === 'projects.list') return Promise.resolve({ coverage: 'complete', truncated: false, items: [{
+                        serverId, rootPath: workspaceAddress.rootPath, machineId: workspaceAddress.machineId,
+                        workspaceAddress, label: 'Website', sourceId: project.projectSourceId,
+                        projectKey: { serverId, id: project.projectKey }, project: { serverId, projectKey: project.projectKey },
+                        hidden: false, pinned: false, listed: true, reachable: true, worktrees: [],
+                    }] });
+                    return carrier.api.executeAction(id, value, options);
+                };
+                const reopen = async () => {
+                    const { artifact, work } = await readDesignWorkDocument(execute, undefined, created.artifactId, {}, { signal: view.signal });
+                    return {
+                        artifactId: artifact.artifactId, revision: artifact.revision, work,
+                        title: String(artifact.header.title), canEdit: artifact.access === 'owner',
+                        projectKey: typeof artifact.header.projectKey === 'string' ? artifact.header.projectKey : undefined,
+                    };
+                };
+                const statuses: { message: string; action?: string }[] = [];
+                let detach: (() => void) | undefined;
+                const mount = async () => {
+                    const opened = await reopen();
+                    await domAct(async () => {
+                        detach = mountDesignEditor({ element, executeAction: execute, signal: view.signal,
+                            serverId, chrome: 'studio', opened, reopen,
+                            onStatus: (message, action) => statuses.push({ message, action: action?.label }),
+                        });
+                    });
+                };
+                const openPicker = async () => {
+                    await domAct(async () => element.querySelector<HTMLButtonElement>('[aria-label="Existing Work: rename or link to a Project"]')!.click());
+                    await domAct(async () => element.querySelector<HTMLButtonElement>('.dce-workrows [aria-label^="Project"]')!.click());
+                    return [...element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')];
+                };
+                const beforeWork = artifacts.read(created.artifactId)!;
+                try {
+                    await mount();
+                    const choices = await openPicker();
+                    const choice = choices.find(button => button.textContent?.includes(unlinkingProject ? 'Not linked to a Project' : 'Website'));
+                    expect(choice).toBeDefined();
+                    await domAct(async () => choice!.click());
+                    await vi.waitFor(() => expect(statuses).toContainEqual({
+                        message: 'Approve the request to finish updating the design.', action: undefined,
+                    }));
+                    expect(statuses.map(status => status.action)).not.toContain('Retry');
+                    const approvalId = await mounted.promise;
+                    const approval = ApprovalRequestV2Schema.parse(JSON.parse(artifacts.readPlainBody(approvalId)!));
+                    expect(approval).toMatchObject({ actionId: childId, status: 'open', approval: { flow: 'deferred' },
+                        executionOriginV1: { authority: 'account_automation', accountId: actorAccountId,
+                            caller: { kind: 'plugin', pluginId: DESIGN_PLUGIN_ID } },
+                    });
+                    expect(artifacts.list()).toHaveLength(before.length + 1);
+                    expect(artifacts.read(created.artifactId)).toEqual(beforeWork);
+                    await domAct(async () => { detach?.(); detach = undefined; });
+
+                    // A fresh Inbox executor has no mounted Studio waiter or binary reader.
+                    const inbox = scopedHomeActionExecutor({ ...lifetime.scope });
+                    expect(await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext))
+                        .toMatchObject({ ok: true });
+                    const afterWork = artifacts.read(created.artifactId)!;
+                    expect(afterWork).toMatchObject({
+                        headerVersion: beforeWork.headerVersion + (decision === 'approve' ? 1 : 0),
+                        bodyVersion: beforeWork.bodyVersion, body: beforeWork.body,
+                    });
+                    const linked = decision === 'approve' ? !unlinkingProject : unlinkingProject;
+                    const header = (await account.readArtifact(created.artifactId))?.rawHeader;
+                    expect(header).toMatchObject({ title: 'Existing Work' });
+                    expect(header?.projectKey).toBe(linked ? project.projectKey : undefined);
+                    expect(header?.projectSourceId).toBe(linked ? project.projectSourceId : undefined);
+                    await mount();
+                    const reopened = await openPicker();
+                    expect(reopened.find(button => button.getAttribute('aria-checked') === 'true')?.textContent)
+                        .toContain(linked ? 'Website' : 'Not linked to a Project');
+                    expect(storedAssets).toEqual([]);
+                    await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext);
+                    expect(artifacts.read(created.artifactId)).toEqual(afterWork);
+                } finally {
+                    await domAct(async () => detach?.());
+                    view.abort();
+                    dom.window.close();
+                    vi.unstubAllGlobals();
+                }
+                return;
+            }
             const png = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGO4MSXiSJ4TQ56T4pIYcwAqkQVBjz5ZkAAAAABJRU5ErkJggg==';
             if (duplicating) expect(await account.readArtifact(source!.artifactId)).toMatchObject({
                 isDecrypted: true, access: 'view', ownerAccountId: sourceAccountId,
             });
             const input = created ? { ref: { artifactId: created.artifactId, serverId }, expectedRevision: created.revision,
-                ...(linkingProject ? { projectKey: 'web-workspace', projectSourceId: 'web-project' } : { mime: 'image/png', data: png }) } : duplicating && source
+                mime: 'image/png', data: png } : duplicating && source
                 ? { ref: { artifactId: source.artifactId, serverId }, title: 'Recipient copy', destination: 'personal' }
                 : { title: 'Awaited Work', work };
             const pending = settleComposed(carrier.api.executeAction({ pluginId: DESIGN_PLUGIN_ID, localId }, input));
@@ -17184,25 +18131,6 @@ it.each([
             } });
             if (!siblingUploadHandle) expect(artifacts.list()).toHaveLength(before.length + 1);
             if (created) expect(artifacts.read(created.artifactId)?.bodyVersion).toBe(created.revision.bodyVersion);
-            if (linkingProject && created) {
-                expect(storedBefore.approval?.flow).toBe('deferred');
-                expect(await pending).toMatchObject({ settled: 'rejected', code: 'design_artifact_approval_required' });
-                // A fresh Inbox executor has no mounted Studio waiter or binary reader.
-                const inbox = scopedHomeActionExecutor({ ...lifetime.scope });
-                const beforeWork = artifacts.read(created.artifactId)!;
-                expect(await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext))
-                    .toMatchObject({ ok: true });
-                const afterWork = artifacts.read(created.artifactId)!;
-                expect(afterWork).toMatchObject({ headerVersion: beforeWork.headerVersion + 1,
-                    bodyVersion: beforeWork.bodyVersion, body: beforeWork.body });
-                expect(await account.readArtifact(created.artifactId)).toMatchObject({
-                    rawHeader: { projectKey: 'web-workspace', projectSourceId: 'web-project' },
-                });
-                expect(storedAssets).toEqual([]);
-                await inbox('approval.request.decide', { artifactId: approvalId, decision }, accountContext);
-                expect(artifacts.read(created.artifactId)).toEqual(afterWork);
-                return;
-            }
             if (retire) {
                 retireActiveServerAccountScopeLifetime();
                 expect(lifetime.isCurrent()).toBe(false);

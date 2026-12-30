@@ -8,11 +8,10 @@ import { throwIfAborted } from '../../abortSignal.js';
 
 import {
   ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1,
-  ArtifactOrganizationMutationFailureDetailsV1Schema,
+  ArtifactOrganizationMutationFailureV1,
   type ArtifactFolderMutationResultV1,
   type ArtifactFolderListResultV1,
   type ArtifactFolderReadResultV1,
-  type ArtifactOrganizationMutationFailureDetailsV1,
 } from './promptFolderActionSchemasV1.js';
 export {
   ARTIFACT_FOLDER_ACTION_INPUT_SCHEMAS_V1,
@@ -21,25 +20,17 @@ export {
   ArtifactFolderListResultV1Schema,
   ArtifactFolderReadResultV1Schema,
   ArtifactOrganizationMutationFailureDetailsV1Schema,
+  ArtifactOrganizationMutationFailureV1,
 } from './promptFolderActionSchemasV1.js';
 export type { ArtifactFolderMutationResultV1, ArtifactFolderListResultV1, ArtifactFolderReadResultV1,
   ArtifactOrganizationMutationFailureDetailsV1 } from './promptFolderActionSchemasV1.js';
 
-/** A content receipt survives failure of its independent personal organization mutation. */
-export class ArtifactOrganizationMutationFailureV1 extends Error {
-  readonly code = 'artifact_organization_failed';
-  readonly details: ArtifactOrganizationMutationFailureDetailsV1;
-  constructor(details: ArtifactOrganizationMutationFailureDetailsV1, options?: ErrorOptions) {
-    super('artifact_organization_failed', options);
-    this.name = 'ArtifactOrganizationMutationFailureV1';
-    this.details = ArtifactOrganizationMutationFailureDetailsV1Schema.parse(details);
-  }
-}
 export type ArtifactFolderHeaderV1 = Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; owned: boolean }>;
 /** Transport/currentness only: personal organization semantics remain at this owner. */
 export type ArtifactFolderActionPortV1 = Readonly<{
   serverId: string;
   matchesServerId?(serverId: string): boolean;
+  readLibraryItem?(artifactId: string, signal?: AbortSignal): Promise<import('./promptLibraryActionOperations.js').PromptLibraryStoredArtifact | null>;
   assertCurrent(): void;
   readCatalog(signal?: AbortSignal, key?: PromptLibraryCatalogKeyV1): Promise<Readonly<{ catalog: PromptLibraryCatalogSnapshotV1;
     rawSettings?: Readonly<Record<string, unknown>>; sourceSettingsVersion?: number }>>;

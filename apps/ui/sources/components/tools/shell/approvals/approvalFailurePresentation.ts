@@ -15,6 +15,11 @@ import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { SessionAccessErrorCodeV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { presentSessionAccessReason } from '@/components/sessions/access/presentSessionAccessFailure';
+import { documentShareRefusal } from '@/components/sharing/documents/documentShareRefusal';
+import { readersWithoutKeyLabel } from '@/components/discussions/discussionFailureLabel';
+import { EditionReadersWithoutKeyError, TaskReturnEditionShareError } from '@/sync/ops/discussions/taskReturnEditionShareError';
 
 /** Live errors and durable execution failures retain the same typed outcome. */
 export function isApprovalDecisionStale(error: unknown): boolean {
@@ -48,6 +53,14 @@ export function presentApprovalFailure(
     reason: string;
     code: string | null;
 }> {
+    if (error instanceof EditionReadersWithoutKeyError) return { reason: readersWithoutKeyLabel(error.names), code: null };
+    if (error instanceof TaskReturnEditionShareError) {
+        const title = error.title || t('artifacts.untitled');
+        const ownerOnly = error.failure.errorCode === 'artifact_access_forbidden';
+        return { reason: [ownerOnly ? null : documentShareRefusal(error.failure.errorCode, error.reader),
+            t(`session.collaboration.discussion.reviewedAudience.${ownerOnly ? 'documentOwnerOnly' : 'documentNotShared'}`, { title }),
+            error.opened ? t('session.collaboration.discussion.reviewedAudience.documentOpenAlready', { title }) : null].filter(Boolean).join(' '), code: null };
+    }
     if (isApprovalDecisionStale(error)) {
         // The daemon reports Home's refusal of lowered or removed access as a stale approval; its typed cause says so.
         const staleCause = typeof error === 'object' && error !== null && 'failureCause' in error ? error.failureCause : undefined;
@@ -57,6 +70,7 @@ export function presentApprovalFailure(
         const stale = ApprovalStaleFailureDetailsSchema.safeParse(typeof error === 'object' && error !== null && 'details' in error
             ? error.details : undefined);
         return { reason: t(stale.success && stale.data.reason === 'session_changed' ? 'approvals.staleSessionChanged'
+            : stale.success && stale.data.reason === 'proposal_key_evidence_unavailable' ? 'approvals.askAgentToRequestAgain'
             : stale.success && stale.data.reason === 'credential_not_current' ? 'approvals.staleCredentialNotCurrent'
             : stale.success && stale.data.reason === 'launch_profile_unrecorded' ? 'approvals.staleProfileChanged' : 'approvals.staleFailure'),
             code: null };
@@ -97,19 +111,25 @@ export function presentApprovalFailure(
     }
     // The reviewed change met a newer revision, so the executor applied nothing; its English diagnostic is not product copy.
     if (code === 'content_unavailable') return { reason: t('workflows.contentUnavailable'), code };
+    if (code === 'session_not_running') return { reason: t('approvals.resumeSessionToAnswer'), code };
     // The saved item an Ask needs is another person's, or gone. Nothing was sent.
     if (code === 'collection_unavailable') return { reason: t('plugins.database.failure.collection_unavailable'), code };
+    // Sharing a Session is refused here in the words of its Share page.
+    const accessRefusal = SessionAccessErrorCodeV1Schema.safeParse(code);
+    if (accessRefusal.success && accessRefusal.data.startsWith('session_access_')) return { reason: presentSessionAccessReason(accessRefusal.data).message, code: accessRefusal.data };
     if (code === 'machine_manage_required') return { reason: t('toolView.actionOutcome.cause.machineManageRequired'), code };
     if (code === 'workflow_check_project_required') return { reason: t('workflows.triggers.checks.projectRequired'), code };
     if (code === 'preview_changed') return { reason: t('session.collaboration.discussion.secondOpinion.previewChanged'), code };
+    // An approval draws Technical details with the code, so its sentence may point there.
+    if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
     if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
     if (code === 'database_edit_conflict') return { reason: t('approvals.databaseConflictFailure'), code };
-    // The database's own words, and that nothing changed only where the record proves it.
+    // The database's own words, with the recorded transaction outcome.
     if (typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
         && !/^[a-z][a-z0-9_]*$/.test(error.error)) {
         const notApplied = 'details' in error && readDatabaseChangeNotAppliedV1(error.details) !== undefined;
-        if (notApplied) return { reason: `${error.error}\n${t('plugins.database.console.nothingChanged')}`, code: diagnosticCode };
+        if (notApplied) return { reason: `${error.error}\n${t('plugins.database.console.transactionNotCommitted')}`, code: diagnosticCode };
         if (code === 'database_engine_error' || code === 'database_transport_error') return { reason: error.error, code };
     }
     // The approved plugin change never reached the Machine's plugin service; the code stays in Technical details.

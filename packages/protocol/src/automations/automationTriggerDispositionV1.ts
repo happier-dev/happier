@@ -1,4 +1,25 @@
+import { readInputPath } from '../inputs/inputPredicates.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { z } from '../zodRuntimePolicy.js';
+import { AutomationEventSourceInstanceIdV1Schema } from './automationEventJsonBoundsV1.js';
+import { readAdmittedEventTriageEntryV1 } from './automationSubjectV1.js';
+
+export const AutomationMissedIssueEvidenceV1Schema = lazyZodSchema(() => z.strictObject({
+    entryRef: asProtocolZod(TriageEntryRefV1Schema),
+    sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
+}));
+export type AutomationMissedIssueEvidenceV1 = z.infer<typeof AutomationMissedIssueEvidenceV1Schema>;
+
+/** Retain an issue address only when the admitted source occurrence identifies an assignment. */
+export function readAdmittedAutomationMissedIssueEvidenceV1(params: Readonly<{
+    pluginId: string; payload: unknown; sourceInstanceId: string;
+}>): AutomationMissedIssueEvidenceV1 | undefined {
+    if (readInputPath(params.payload, 'reviewTarget.assignment') !== true) return;
+    const entryRef = readAdmittedEventTriageEntryV1({ ...params, subjects: [] });
+    if (entryRef) return { entryRef, sourceInstanceId: params.sourceInstanceId };
+}
 
 export const AUTOMATION_TRIGGER_DISPOSITION_CODES_V1 = [
     'source_unavailable',

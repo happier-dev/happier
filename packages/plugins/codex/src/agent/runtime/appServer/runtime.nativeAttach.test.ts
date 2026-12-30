@@ -42,24 +42,129 @@ import { createPermissionModeQueueState } from '@/agent/runtime/createPermission
 import { createSessionModelTransitionCoordinator } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFile.js';
+import { readConnectedServiceRuntimeFailureFromDiagnostic } from '@/daemon/connectedServices/runtimeAuth/sanitizeConnectedServiceRuntimeFailureClassification';
+import { SessionRuntimeIssueV1Schema, readSessionRuntimeFailureCause } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectAgentExternalSessionSourceToCodex } from '../../surfaces/sessions/external/models.js';
 import { CodexExternalTranscriptSourceUnavailableError, pageCodexExternalSessionTranscript } from '../../surfaces/sessions/external/transcriptSource.js';
 
-// The fixture owns TMPDIR. Isolate the OS-user startup lock from live Agents,
-// while retaining the real file-lock and native socket/client behavior.
-vi.mock('node:os', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('node:os')>();
-  return {
-    ...actual,
-    userInfo: () => ({
-      ...actual.userInfo(),
-      homedir: process.env.TMPDIR || actual.userInfo().homedir,
-    }),
-  };
-});
-
 describe('native Codex attachment preparation', () => {
+  it('uses the launch environment for the native fork MCP startup timeout', async () => {
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      const session = await openConfiguredSession();
+      try {
+        expect(requests.find(({ method }) => method === 'thread/fork')?.params).toMatchObject({
+          threadId: 'source-thread',
+          config: { 'mcp_servers.happier.startup_timeout_sec': 90 },
+        });
+      } finally {
+        await session.dispose();
+      }
+    }, {
+      processEnv: { HAPPIER_CODEX_APP_SERVER_STARTUP_RPC_TIMEOUT_MS: '90000' },
+      mcpServers: { happier: { command: 'happier-mcp' } },
+      sessionFactory: {
+        open(request, context) {
+          return openCodexNativeAppServerConversation({
+            ...request,
+            kind: 'fork',
+            source: { sessionId: 'parent-session', providerSessionId: 'source-thread' },
+          }, context);
+        },
+      },
+    });
+  });
+
+  it('delivers a detached Run quota failure while the native limits endpoint is unresponsive', async () => {
+    let releaseRead!: (value: object) => void;
+    const pendingRead = new Promise<object>(resolve => { releaseRead = resolve; });
+    await withFixture(async ({ openConfiguredRun, requests, emitNotification }) => {
+      const run = await openConfiguredRun();
+      const events: AgentExecutionRunConversationEventV1[] = [];
+      run.watch(event => events.push(event));
+      try {
+        await expect(run.send({
+          inputIds: ['quota-input'],
+          input: { text: 'Reply OK.' },
+          delivery: { kind: 'newTurn', turnId: 'quota-turn' },
+        })).resolves.toMatchObject({ status: 'admitted' });
+        emitNotification('turn/completed', {
+          threadId: 'fresh-thread',
+          turn: {
+            id: 'provider-turn-1', status: 'failed',
+            error: { codexErrorInfo: 'usageLimitExceeded', message: "You've hit your usage limit." },
+          },
+        });
+        await vi.waitFor(() => expect(events.find(event => event.kind === 'turn-failed')).toMatchObject({
+          turnId: 'quota-turn',
+          diagnostic: { details: { source: 'usage_limit' } },
+        }));
+        expect(requests.some(({ method }) => method === 'account/rateLimits/read')).toBe(false);
+      } finally {
+        releaseRead({});
+        await run.dispose();
+      }
+    }, { rateLimitsRead: () => pendingRead });
+  });
+
+  it('keeps ordered CLI configuration on the local app-server socket for one Session', async () => {
+    let nextSession = 0;
+    await withFixture(async ({ openConfiguredSession, endpoints, nativeLaunches }) => {
+      const first = await openConfiguredSession();
+      try {
+        const second = await openConfiguredSession();
+        try {
+          expect(endpoints).toHaveLength(2);
+          expect(new Set(endpoints).size).toBe(2);
+          const configuredBytes = nativeLaunches.map(args => args.flatMap((flag, index) => {
+            const value = args[index + 1];
+            return flag === '-c' && value?.startsWith('project_doc_max_bytes=') ? [value] : [];
+          }));
+          expect(configuredBytes).toEqual([
+            ['project_doc_max_bytes=4000', 'project_doc_max_bytes=5000'],
+            [],
+          ]);
+        } finally {
+          await second.dispose();
+        }
+      } finally {
+        await first.dispose();
+      }
+    }, {
+      sessionFactory: {
+        open(request, context) {
+          const sessionNumber = ++nextSession;
+          const sessionId = `configured-session-${sessionNumber}`;
+          return openCodexNativeAppServerConversation({
+            ...request,
+            sessionId,
+            ...(sessionNumber === 1 ? {
+              nativeArgs: ['--config', 'project_doc_max_bytes=4000', '-c', 'project_doc_max_bytes=5000'],
+            } : {}),
+          }, { ...context, session: { ...context.session, id: sessionId } });
+        },
+      },
+    });
+  });
+
+  it('refuses CLI configuration before opening an existing daemon app-server proxy', async () => {
+    await withFixture(async ({ openConfiguredSession, requests, nativeLaunches }) => {
+      const open = openConfiguredSession('retained-thread').then(async runtime => { await runtime.dispose(); });
+      await expect(open).rejects.toMatchObject({ code: 'agent_startup_transport_failed', retryable: false });
+      expect(requests).toEqual([]);
+      expect(nativeLaunches).toEqual([]);
+    }, {
+      appServerTransport: 'daemonProxy',
+      sessionFactory: {
+        open(request, context) {
+          return openCodexNativeAppServerConversation({
+            ...request, nativeArgs: ['-c', 'project_doc_max_bytes=4000'],
+          }, context);
+        },
+      },
+    });
+  });
+
   it('reopens the linked conversation on the same server after stopping it', async () => {
     let descriptor: AgentSessionRuntime['runtimeDescriptorV1'];
     let serverClosed = false;
@@ -246,7 +351,7 @@ describe('native Codex attachment preparation', () => {
     }, { logger, nativeProxyStderr: 'PRIVATE_PROXY_STDERR /PRIVATE_SOCKET' });
   });
 
-  it('keeps native process stderr private in the warning and runner diagnostic', async () => {
+  it('shows cleaned native process stderr to the runner while keeping it out of the warning', async () => {
     const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession }) => {
       const failure: unknown = await openConfiguredSession().catch(error => error);
@@ -254,15 +359,16 @@ describe('native Codex attachment preparation', () => {
       expect(diagnostic).toMatchObject({ originalCode: 'agent_startup_transport_failed',
         reason: 'agent_startup_transport_failed', failureCause: {
           phase: 'client_start',
+          providerErrorMessage: expect.stringContaining('Could not load [REDACTED_PATH]'),
         } });
       expect(logger.warn).toHaveBeenCalledWith('Codex native startup failed', expect.objectContaining({
-        failureCause: diagnostic.failureCause,
+        failureCause: expect.objectContaining({ phase: 'client_start', code: 'agent_startup_transport_failed' }),
       }));
-      expect(diagnostic.failureCause).not.toHaveProperty('providerErrorMessage');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Could not load');
       expect(JSON.stringify([diagnostic, logger.warn.mock.calls])).not.toContain('PRIVATE_');
     }, { logger, nativeProcessResult: {
       termination: { observed: { kind: 'exit', exitCode: 1 }, requestedBy: { kind: 'none' } },
-      stdout: new Uint8Array(), stderr: new TextEncoder().encode('PRIVATE_STDERR /PRIVATE_SOCKET'),
+      stdout: new Uint8Array(), stderr: new TextEncoder().encode('Could not load /home/person/PRIVATE_CONFIG.toml: Bearer PRIVATE_TOKEN\nPRIVATE_OTHER_LINE'),
       stdoutTruncated: false, stderrTruncated: false,
     } });
   });
@@ -665,6 +771,59 @@ describe('native Codex attachment preparation', () => {
       upstream: { protocol: 'openai-responses', normalizedUrl: 'https://gateway.example.test/v1', credential: 'apiKey' },
       materialization: { v: 1, kind: 'engineConfig', engineConfig: { v: 1, modelProvider: 'ollama', config: {} } },
     } });
+  });
+
+  it.each([
+    { connection: 'connected account', bound: true, reason: 'auth_expired' },
+    { connection: 'native sign-in', bound: false, reason: 'authentication_required' },
+  ] as const)('distinguishes a 401 for a $connection', async ({ bound, reason }) => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const profileId = 'fixture-profile';
+    await withFixture(async ({ runtime, emitNotification }) => {
+      await runtime.updateConfig?.({ modelId: 'fixture-model' });
+      const session = createCodexNativeAppServerSessionRuntime(runtime, 'actual-happier-session');
+      const events: AgentSessionRuntimeEvent[] = [];
+      session.watch(event => events.push(AgentSessionRuntimeEventSchema.parse(event)));
+      const admission = await session.send({
+        inputIds: ['sign-in-input'], input: { text: 'Reply briefly' },
+        delivery: { kind: 'newTurn', turnId: 'sign-in-turn' },
+      });
+      expect(admission, JSON.stringify(admission)).toMatchObject({ status: 'admitted' });
+
+      emitNotification('turn/completed', { threadId: 'fresh-thread', turn: {
+        id: 'provider-turn-1', status: 'failed',
+        error: {
+          codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+          message: 'Missing authentication in header. Bearer PRIVATE_BODY',
+        },
+      } });
+
+      const failed = await vi.waitFor(() => {
+        const failed = events.find(event => event.kind === 'turn-failed' && event.turnId === 'sign-in-turn');
+        expect(readSessionRuntimeFailureCause(failed?.diagnostic)).toMatchObject({ failureReason: reason, httpStatus: 401 });
+        return failed;
+      });
+      const classification = readConnectedServiceRuntimeFailureFromDiagnostic(failed?.diagnostic);
+      if (bound) expect(classification).toMatchObject({ kind: 'auth_expired', serviceId, profileId, groupId: null });
+      else expect(classification).toMatchObject({ profileId: null, groupId: null });
+      await session.dispose();
+    }, bound ? {
+      processEnv: { HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON: JSON.stringify([
+        { kind: 'profile', serviceId, profileId, credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS' },
+      ]) },
+      connectedAccountService: service,
+      accountRead: () => ({ account: { type: 'chatgpt', planType: 'plus' } }),
+      runtimeAuthHost: {
+        nativeHome: { root: '/fixture', readFiles: async () => ({ 'auth.json': new TextEncoder().encode(JSON.stringify(
+          buildCodexCloudAuthFile({ accessToken: 'PRIVATE_ACCESS', idToken: null, accountId: 'fixture-account',
+            lastRefreshIso: '2026-10-26T00:00:00.000Z' }),
+        )) }) },
+        refreshRuntimeAuth: async () => ({ status: 'refreshed', result: {
+          accessToken: 'PRIVATE_ACCESS', providerAccountId: 'fixture-account',
+        } }),
+      },
+    } : {});
   });
 
   it('carries a native sign-in refusal as a failed turn without an assistant reply', async () => {
@@ -1076,6 +1235,39 @@ describe('native Codex attachment preparation', () => {
       models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } } });
   });
 
+  it('publishes the observed native Thinking value before the first Default turn', async () => {
+    let readModels: AgentSessionModelsSource['read'] | undefined;
+    await withFixture(async ({ openConfiguredSession, requests }) => {
+      const session = await openConfiguredSession();
+      try {
+        await session.prepareTerminalPresentation?.();
+        const observedEffort = readModels?.().models?.find(({ id }) => id === 'fixture-model')
+          ?.modelOptions?.find(({ id }) => id === 'reasoning_effort')?.currentValue;
+        await session.send({
+          inputIds: ['native-effort'],
+          input: { text: 'Reply OK.' },
+          delivery: { kind: 'newTurn', turnId: 'native-effort' },
+        });
+        const turn = requests.find(({ method }) => method === 'turn/start');
+        expect(turn?.params).toBeDefined();
+        expect(turn?.params).not.toHaveProperty('collaborationMode');
+        expect(turn?.params).not.toHaveProperty('effort');
+        expect(observedEffort).toBe('low');
+      } finally {
+        await session.dispose();
+      }
+    }, {
+      configuration: { mode: { value: 'default', updatedAtMs: 1 }, options: {} },
+      models: { bind(source: AgentSessionModelsSource) { readModels = source.read; return { dispose() {} }; } },
+      collaborationModeListResponse: { data: [{ name: 'Default', mode: 'default', reasoning_effort: null }] },
+      modelListResponse: { data: [{
+        id: 'fixture-model',
+        supportedReasoningEfforts: ['low', 'medium'],
+        defaultReasoningEffort: 'medium',
+      }] },
+    });
+  });
+
   it('shows a Codex warning once per different text, only for its own conversation', async () => {
     const shown: unknown[] = [];
     await withFixture(async ({ openConfiguredSession, emitNotification }) => {
@@ -1096,13 +1288,15 @@ describe('native Codex attachment preparation', () => {
     }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
   });
 
-  it.each(['Session', 'Run'])('shows a prompt hook refusal in its own %s', async surface => {
+  it.each(['Session', 'Run'])('keeps prompt hook feedback separate from the answer in its own %s', async surface => {
     const shown: unknown[] = [];
+    const runMessages: string[] = [];
+    const logger = { debug: vi.fn(), warn: vi.fn() };
     await withFixture(async ({ openConfiguredSession, openConfiguredRun, emitNotification }) => {
       const session = await (surface === 'Session' ? openConfiguredSession() : openConfiguredRun());
       const subscription = session.watch((event: AgentExecutionRunConversationEventV1 | AgentSessionRuntimeEvent) => {
         if (surface === 'Run' && event.kind === 'transcript-message-committed') {
-          shown.push({ type: 'message', message: event.text });
+          runMessages.push(event.text);
         }
       });
       try {
@@ -1125,15 +1319,25 @@ describe('native Codex attachment preparation', () => {
         } });
         emitNotification('hook/completed', { threadId: 'fresh-thread', run: { ...run, status: 'completed' } });
         emitNotification('hook/completed', { threadId: 'fresh-thread', run });
-        await vi.waitFor(() => expect(shown).toEqual([
-          { type: 'message', message: expect.stringContaining('Use the review workspace.') },
-        ]));
+        if (surface === 'Session') {
+          await vi.waitFor(() => expect(shown).toEqual([
+            { type: 'message', message: expect.stringContaining('Use the review workspace.') },
+          ]));
+        } else {
+          await vi.waitFor(() => expect(logger.warn).toHaveBeenCalledWith('Codex Run notice', {
+            message: expect.stringContaining('Use the review workspace.'),
+          }));
+          const notices = logger.warn.mock.calls.filter(([kind]) => kind === 'Codex Run notice');
+          expect(notices).toHaveLength(1);
+          expect(runMessages).toEqual([]);
+          expect(JSON.stringify(notices)).not.toMatch(/Private prompt context|fixture-private-value/);
+        }
         expect(JSON.stringify(shown)).not.toMatch(/Private prompt context|fixture-private-value/);
       } finally {
         subscription.dispose();
         await session.dispose();
       }
-    }, { publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
+    }, { logger, publishSessionEvent: async event => { shown.push(event); return { status: 'custodied' }; } });
   });
 
   it('says once that an MCP server did not start, under the name the person gave it', async () => {
@@ -1342,6 +1546,7 @@ describe('native Codex attachment preparation', () => {
               delivery: { kind: 'newTurn', turnId: 'retry-next-turn' },
             }),
           ).resolves.toMatchObject({ status: 'admitted' });
+          emitNotification('turn/started', { threadId: 'fresh-thread', turn: { id: 'provider-turn-2' } });
           retry(connectionError, { turnId: 'provider-turn-2' });
           await vi.waitFor(() => expect(progress()).toHaveLength(attempts + 3));
           expect(progress().at(-1)).toMatchObject({
@@ -1537,6 +1742,7 @@ describe('native Codex attachment preparation', () => {
           });
           expect(host.canSteerPrompt?.()).toBe(true);
           const nativeTurn = { threadId: 'fresh-thread', turnId: 'provider-turn-1' };
+          emitNotification('turn/started', { threadId: nativeTurn.threadId, turn: { id: nativeTurn.turnId } });
           const command = { type: 'commandExecution', id: 'command-in-progress', command: 'sleep 18',
             cwd: directory, commandActions: [], source: 'agent', processId: 'process-1',
             aggregatedOutput: null, exitCode: null, durationMs: null };

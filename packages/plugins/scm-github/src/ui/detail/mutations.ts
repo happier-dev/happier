@@ -49,6 +49,9 @@ import {
   GithubPullRequestThreadResolutionInputV1Schema,
   GithubPullRequestUpdateBranchInputV1Schema,
   GithubCommentEditInputV1Schema,
+  GithubCommentDeleteInputV1Schema,
+  type GithubCommentDeleteInputV1,
+  type GithubCommentDeleteTargetKindV1,
   GithubCommentCreateInputV1Schema,
   type GithubCommentCreateInputV1,
   type GithubCommentEditInputV1,
@@ -290,6 +293,14 @@ export function buildGithubCommentEditInputV1(
     target: { kind: target.kind, id: target.id },
     body,
   });
+  return parsed.success ? parsed.data : null;
+}
+
+export function buildGithubCommentDeleteInputV1(
+  input: TriageDetailSurfaceInputV1,
+  target: Readonly<{ kind: GithubCommentDeleteTargetKindV1; id: string }>,
+): GithubCommentDeleteInputV1 | null {
+  const parsed = GithubCommentDeleteInputV1Schema.safeParse({ ...mutationTargetOf(input), target });
   return parsed.success ? parsed.data : null;
 }
 

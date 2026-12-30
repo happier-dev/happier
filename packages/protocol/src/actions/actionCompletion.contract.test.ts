@@ -211,13 +211,14 @@ describe('generic Action completion seam', () => {
       .toEqual({ kind: 'failed', errorCode: 'denied', error: 'denied' });
   });
 
-  it('does not manufacture a terminal value when the observation transport cannot establish an outcome', async () => {
+  it('keeps an accepted receipt recoverable without a terminal value when its transport is unavailable', async () => {
     expect(await resumeActionCompletionV1({
       actionId: 'fixture.action', completion: freezeActionCompletionContractV1(declaration),
       state: { output: { runId: 'run-a' }, awaitedRuns: [{ key: 'a', runId: 'run-a' }] },
       resolveDeclaration: () => declaration,
-      observeRun: async () => { throw new Error('machine unavailable'); },
-    })).toEqual({ kind: 'outcome_uncertain', errorCode: 'outcome_uncertain' });
+      observeRun: async () => { throw Object.assign(new Error('machine unavailable'), { code: 'machine_unreachable' }); },
+    })).toEqual({ kind: 'observation_pending', errorCode: 'machine_unreachable',
+      observationOutput: { runId: 'run-a', pendingRunObservationCode: 'machine_unreachable' } });
   });
 
   it('keeps a partially acknowledged review launch uncertain after valid known-run completion', async () => {

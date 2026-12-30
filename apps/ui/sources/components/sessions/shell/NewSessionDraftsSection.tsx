@@ -35,6 +35,7 @@ import {
     useMachineListStatusByServerId,
 } from '@/sync/domains/state/storage';
 import {
+    captureSessionDraftDeletionSnapshot,
     ensureSessionDraftRepositoryHydratedWithScopedRuntime,
     isNewSessionDraftListed,
     type NewSessionDraftProjection,
@@ -632,10 +633,13 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
     const handleDelete = React.useCallback(async (draftId: string, scope?: ServerAccountScope) => {
         // The Action owner rechecks launch custody after its configurable review,
         // then the canonical tombstone closes any pending Runner activation.
+        // Words typed in an open composer after this press keep the draft.
+        const snapshot = captureSessionDraftDeletionSnapshot(props.scope, { kind: 'newSession', draftId });
         return deleteNewSessionDraft({
             execute: scope?.serverId === props.scope.serverId && scope.accountId === props.scope.accountId
                 ? action.execute : null,
             draftId,
+            ...(snapshot ? { newSessionDraftDeletion: { scope: props.scope, snapshot } } : {}),
         });
     }, [action.execute, props.scope]);
 

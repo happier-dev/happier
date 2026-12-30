@@ -13,11 +13,11 @@ import { sourcePluginUiBuildOptions } from '../../../../../scripts/workspaces/so
 const repo = new URL('../../../../../', import.meta.url);
 
 const members = [
-    { dir: 'seo', id: 'happier.seo', nativeRenderers: 2,
+    { dir: 'seo', id: 'happier.seo', nativeRenderers: ['seo-environment-search', 'seo-growth-column', 'seo-site-page'],
         load: () => import('../../../../../packages/plugins/seo/src/manifest') },
-    { dir: 'social', id: 'happier.social', nativeRenderers: 2,
+    { dir: 'social', id: 'happier.social', nativeRenderers: ['social-posts', 'social-settings'],
         load: () => import('../../../../../packages/plugins/social/src/manifest') },
-    { dir: 'seo-dataforseo', id: 'happier.seo.dataforseo', nativeRenderers: 0,
+    { dir: 'seo-dataforseo', id: 'happier.seo.dataforseo', nativeRenderers: [],
         load: () => import('../../../../../packages/plugins/seo-dataforseo/src/manifest') },
 ];
 
@@ -27,7 +27,9 @@ it.each(members)('discovers $id and admits its cold manifest', async ({ dir, id,
     const { PLUGIN_MANIFEST } = await load();
     const manifest = readCanonicalPluginManifest(PLUGIN_MANIFEST);
     expect(manifest?.id).toBe(id);
-    expect(manifest?.contributes.ui.renderers.filter(renderer => renderer.kind === 'reactNative')).toHaveLength(nativeRenderers);
+    expect(manifest?.contributes.ui.renderers
+        .filter(renderer => renderer.kind === 'reactNative')
+        .map(renderer => renderer.id).sort()).toEqual(nativeRenderers);
 });
 
 it.each(members)('compiles declared executable UI exports for $id', async ({ dir, id, load }) => {

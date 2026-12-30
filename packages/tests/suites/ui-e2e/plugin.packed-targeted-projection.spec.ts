@@ -536,7 +536,7 @@ async function authorAndPackFixtureProject(params: Readonly<{
     label: `author-install-${params.projectRoot.split('/').at(-1) ?? 'fixture'}`,
     args: [
       'plugins',
-      'author',
+      'dev',
       'install',
       params.projectRoot,
       '--sdk-registry',
@@ -554,7 +554,7 @@ async function authorAndPackFixtureProject(params: Readonly<{
       env: params.env,
       cliLaunchSpec: params.cliLaunchSpec,
       label: `author-${operation}-${params.projectRoot.split('/').at(-1) ?? 'fixture'}`,
-      args: ['plugins', 'author', operation, params.projectRoot, '--json'],
+      args: ['plugins', 'dev', operation, params.projectRoot, '--json'],
       timeoutMs: 300_000,
     }), `plugins_dev_${operation}`);
   }

@@ -1,16 +1,28 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ACTION_OPERATION_RPC_METHODS_V2,
+  projectActionOperationListSnapshotV1,
+  type ActionOperationSnapshotV1,
+} from '@happier-dev/protocol/actions/operations/v1';
+import { DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { storage } from '@/sync/domains/state/storageStore';
 import { readMountedCollectionFilter } from '@/dev/testkit/harness/collectionFilterDriver';
 import {
   createDeploymentReadControllerV1,
   type DeploymentHistoryQueryV1,
 } from '@happier-dev/deployments';
+import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import {
+  createDeploymentEnvironmentHeaderV1,
   createDeploymentReceiptHeaderV1,
 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import {
   act,
+  createAnsweredMachineFixture,
   renderScreen,
   standardCleanup,
   waitForTestEvent,
@@ -34,13 +46,12 @@ vi.mock(
     }).module,
 );
 // The exact controller RPC is the network boundary; its protocol reader stays real.
+const machineRpc = vi.hoisted(() => vi.fn(async (_request: { method: string; machineId: string; payload: unknown }): Promise<unknown> => {
+  throw new Error('controller_unavailable');
+}));
 vi.mock(
   '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc',
-  () => ({
-    machineRpcWithServerScope: vi.fn(async () => {
-      throw new Error('controller_unavailable');
-    }),
-  }),
+  () => ({ machineRpcWithServerScope: machineRpc }),
 );
 // Render-count probe only: the real glyph still renders; each row draws exactly one, so its renders are the row's.
 const glyphRenders = vi.hoisted(() => new Map<string, number>());
@@ -71,6 +82,7 @@ const scope = {
   accountId: 'account-owner',
   projectSourceId: 'source-app',
 };
+const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
 const shown = { mounted: true, visible: true, focused: true };
 const noReview = { pendingId: null, request: () => {}, open: () => {} };
 
@@ -88,8 +100,9 @@ function receipts(environmentId: string) {
 async function renderHistory(
   listHistory: (query: DeploymentHistoryQueryV1) => unknown,
   tab: 'history' | 'overview' = 'history',
+  lifetime?: ServerAccountScopeLifetime,
+  detail: DeploymentEnvironmentDetailV1 = createDeploymentEnvironmentDetailV1(),
 ) {
-  const detail = createDeploymentEnvironmentDetailV1();
   const controller = createDeploymentReadControllerV1({
     scope,
     transport: {
@@ -123,6 +136,7 @@ async function renderHistory(
             demand={shown}
             accountId={scope.accountId}
             serverId="home"
+            lifetime={lifetime}
             phone={false}
             deploy={null}
             review={noReview}
@@ -162,7 +176,100 @@ async function renderHistory(
   };
 }
 
+function seedViewerInventory(machines: Machine[]) {
+  const { machineListByServerId, machineListStatusByServerId } = storage.getState();
+  storage.setState({
+    machineListByServerId: { ...machineListByServerId, [scope.serverId]: machines },
+    machineListStatusByServerId: { ...machineListStatusByServerId, [scope.serverId]: 'idle' },
+  });
+  return () => storage.setState({ machineListByServerId, machineListStatusByServerId });
+}
+
 describe('Environment → History', () => {
+  it('keeps Team deployment history readable when another Account’s Computers are outside the viewer’s inventory', async () => {
+    const ownMachine = createAnsweredMachineFixture({ id: 'my-computer', activeAt: Date.now() });
+    const restoreInventory = seedViewerInventory([ownMachine]);
+    const teamEnvironment = createDeploymentEnvironmentDetailV1();
+    const [target] = teamEnvironment.targetLinks;
+    const detail = createDeploymentEnvironmentDetailV1({
+      environment: createDeploymentEnvironmentHeaderV1({
+        owner: { kind: 'team', teamId: 'team-shared' },
+        createdByAccountId: 'account-other',
+        controllerMachineId: 'their-controller',
+      }),
+      targetLinks: [{ ...target!, targetLink: { ...target!.targetLink, machines: ['their-member'],
+        members: [{ machineId: 'their-member', installationId: 'their-installation', state: 'active' }] } }],
+    });
+    machineRpc.mockClear();
+    const view = await renderHistory(() => ({ ok: true, items: receipts(detail.environment.id), nextCursor: null }), 'history', lifetime, detail);
+    try {
+      expect(await view.settle('project-deployments.receipt.row.receipt-two')).not.toBeNull();
+      expect.soft(machineRpc).not.toHaveBeenCalled();
+      expect(view.screen.findByTestId('project-deployments.environment.history.error')).toBeNull();
+    } finally { await view.screen.unmount(); view.controller.retire(); restoreInventory(); }
+  });
+
+  it('keeps Home receipts visible without a retry error when the viewer’s own Computer is offline', async () => {
+    const offline = createAnsweredMachineFixture({ id: 'machine-a', active: false, activeAt: Date.now() });
+    const restoreInventory = seedViewerInventory([offline]);
+    const { environment } = createDeploymentEnvironmentDetailV1();
+    machineRpc.mockClear();
+    const view = await renderHistory(() => ({ ok: true, items: receipts(environment.id), nextCursor: null }), 'history', lifetime);
+    try {
+      expect(await view.settle('project-deployments.receipt.row.receipt-two')).not.toBeNull();
+      expect(machineRpc).not.toHaveBeenCalled();
+      expect(view.screen.findByTestId('project-deployments.environment.history.error.retry')).toBeNull();
+      expect(view.screen.findByTestId('project-deployments.environment.history.error')).toBeNull();
+    } finally { await view.screen.unmount(); view.controller.retire(); restoreInventory(); }
+  });
+
+  it('keeps Retry for partial Home receipts even when the viewer’s Computer is offline', async () => {
+    const offline = createAnsweredMachineFixture({ id: 'machine-a', active: false, activeAt: Date.now() });
+    const restoreInventory = seedViewerInventory([offline]);
+    const { environment } = createDeploymentEnvironmentDetailV1();
+    const view = await renderHistory(() => ({
+      ok: true, items: receipts(environment.id), nextCursor: null, coverage: 'partial',
+    }), 'history', lifetime);
+    try {
+      expect(await view.settle('project-deployments.receipt.row.receipt-two')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.environment.history.error.retry')).not.toBeNull();
+    } finally { await view.screen.unmount(); view.controller.retire(); restoreInventory(); }
+  });
+
+  it('shows a completed restore from the Computer when History opens after the restore sheet is gone', async () => {
+    const { environment } = createDeploymentEnvironmentDetailV1();
+    const now = Date.now();
+    const restoreInventory = seedViewerInventory([createAnsweredMachineFixture({ id: 'machine-a', activeAt: now })]);
+    const restored: ActionOperationSnapshotV1 = {
+      version: 1, revision: 3, operationId: 'restore-completed', actionId: DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1,
+      state: 'succeeded', title: 'Restore a backup', scope: { accountId: scope.accountId, machineId: 'machine-a' },
+      domainRef: { kind: 'deploymentEnvironment', serverId: scope.serverId, environmentId: environment.id },
+      createdAt: now - 100, startedAt: now - 90, settledAt: now - 50, cancellation: 'unsupported',
+      result: { kind: 'restored', verified: true, nextAction: 'none', evidence: {} },
+    };
+    const prepared: ActionOperationSnapshotV1 = {
+      ...restored, operationId: 'restore-prepared',
+      result: { kind: 'prepared', operationId: 'restore-prepared', evidence: {} },
+    };
+    const operations = [restored, prepared];
+    machineRpc.mockImplementation(async ({ method, machineId, payload }) => {
+      if (machineId !== 'machine-a') throw new Error('controller_unavailable');
+      if (method === ACTION_OPERATION_RPC_METHODS_V2.list) {
+        return { items: operations.map(projectActionOperationListSnapshotV1), nextCursor: null };
+      }
+      if (method === ACTION_OPERATION_RPC_METHODS_V2.get) {
+        const operation = operations.find(candidate => candidate.operationId === (payload as { operationId: string }).operationId);
+        if (operation) return { kind: 'found', operation };
+      }
+      throw new Error('controller_unavailable');
+    });
+    const view = await renderHistory(() => ({ ok: true, items: receipts(environment.id), nextCursor: null }), 'history', lifetime);
+    try {
+      expect(await view.settle('project-deployments.receipt.row.receipt-two')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.history.restore.restore-completed')).not.toBeNull();
+      expect(view.screen.findByTestId('project-deployments.history.restore.restore-prepared')).toBeNull();
+    } finally { machineRpc.mockReset(); await view.screen.unmount(); view.controller.retire(); restoreInventory(); }
+  });
   it('requests only the History tab page when opened directly', async () => {
     const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
     const queries: DeploymentHistoryQueryV1[] = [];
@@ -263,6 +370,25 @@ describe('Environment → History', () => {
     try {
       expect(await settle('project-deployments.receipt.row.receipt-failed.steps')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.receipt.row.receipt-ok.steps')).toBeNull();
+    } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('a failed row says its whole reason; no line limit cuts what to do next', async () => {
+    const environmentId = createDeploymentEnvironmentDetailV1().environment.id;
+    const now = Date.now();
+    const failure = { code: 'deployment_health_check_failed', phase: 'activate' as const };
+    const receipt = { ...createDeploymentReceiptHeaderV1({ id: 'receipt-failed', environmentId, state: 'failed',
+      requestedAtMs: now - 3_000, startedAtMs: now - 2_000, settledAtMs: now - 1_000 }), title: 'fix: menu', failure };
+    const { deploymentHistoryLead } = await import('./deploymentPresentation');
+    const reason = deploymentHistoryLead(receipt, failure)!.text;
+    const { screen, controller, settle } = await renderHistory(() => ({ ok: true, items: [receipt], nextCursor: null }));
+    try {
+      const row = await settle('project-deployments.receipt.row.receipt-failed');
+      const holding = row!.findAll(node => node.children.includes(reason));
+      expect(holding.length).toBeGreaterThan(0);
+      for (let node = holding[0]!.parent; node && node !== row; node = node.parent) {
+        expect(node.props.numberOfLines ?? 0).toBe(0);
+      }
     } finally { await screen.unmount(); controller.retire(); }
   });
 

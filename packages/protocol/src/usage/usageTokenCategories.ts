@@ -1,12 +1,21 @@
 import type { UsageAccountingMetadata, UsageAnalyticsTokens, UsageObservationTokens, UsageTokenCategories } from './usageAnalyticsContracts.js';
 
 export type MeasuredUsageTokenCategories = UsageTokenCategories & Record<Exclude<keyof UsageObservationTokens, 'total'>, number>;
-type MeasuredUsageInputTokenCategories = Record<'input' | 'cacheRead' | 'cacheWrite', number>;
+export type UsageInputTokenCategories = Pick<UsageTokenCategories, 'input' | 'cacheRead' | 'cacheWrite'>;
+type MeasuredUsageInputTokenCategories = Record<keyof UsageInputTokenCategories, number>;
 
-export function hasMeasuredUsageInputTokenCategories<T extends UsageObservationTokens>(
+export function hasMeasuredUsageInputTokenCategories<T extends UsageInputTokenCategories>(
   tokens: T | null | undefined,
 ): tokens is T & MeasuredUsageInputTokenCategories {
   return tokens != null && tokens.input !== null && tokens.cacheRead !== null && tokens.cacheWrite !== null;
+}
+
+export function addCompleteUsageInputTokenCategories(left: UsageInputTokenCategories,
+  right: UsageInputTokenCategories | null | undefined): UsageInputTokenCategories {
+  if (!right) return { input: null, cacheRead: null, cacheWrite: null };
+  const add = (a: number | null, b: number | null) => a === null || b === null ? null : a + b;
+  return { input: add(left.input, right.input), cacheRead: add(left.cacheRead, right.cacheRead),
+    cacheWrite: add(left.cacheWrite, right.cacheWrite) };
 }
 
 /** A tariff needs each disjoint component; the vendor total is independent. */
@@ -36,7 +45,7 @@ export function readUsagePricingTokenCategories(contribution: Readonly<{
 }
 
 /** Zero measured parts establish no usage only without a positive reported total. */
-export function hasZeroUsageTokens(tokens: UsageObservationTokens | null | undefined): boolean {
+export function hasZeroUsageTokens(tokens: (Pick<UsageObservationTokens, 'total'> & Partial<UsageObservationTokens>) | null | undefined): boolean {
   return tokens != null && (tokens.total === null || tokens.total === 0)
     && tokens.input === 0 && tokens.output === 0 && tokens.reasoning === 0
     && tokens.cacheRead === 0 && tokens.cacheWrite === 0;
@@ -55,19 +64,19 @@ export function resolveObservedUsageTokenCategories(tokens: UsageAnalyticsTokens
   if (!hasMeasuredUsageInputTokenCategories(tokens)) return null;
   const { input, output, reasoning, cacheRead, cacheWrite, total } = tokens;
   if ((cacheRead > 0 || cacheWrite > 0) && accounting?.inputIncludesCache === undefined) return null;
-  if (reasoning !== null && reasoning > 0 && accounting?.outputIncludesReasoning === undefined) return null;
   if (accounting?.inputIncludesCache === true && cacheRead + cacheWrite > input
     || accounting?.outputIncludesReasoning === true && reasoning !== null && output !== null && reasoning > output) return null;
   const longCacheWrite = accounting?.longCacheWriteTokens ?? 0;
   if (longCacheWrite > cacheWrite) return null;
   // Without the split an output is whole only when it is declared to include reasoning. Otherwise some may be missing.
-  const disjointOutput = output === null ? null
+  const undeclaredSplit = reasoning !== null && reasoning > 0 && accounting?.outputIncludesReasoning === undefined;
+  const disjointOutput = output === null || undeclaredSplit ? null
     : reasoning === null ? accounting?.outputIncludesReasoning === true ? output : null
       : accounting?.outputIncludesReasoning === true ? Math.max(0, output - reasoning) : output;
   return {
     input: accounting?.inputIncludesCache === true ? Math.max(0, input - cacheRead - cacheWrite) : input,
     output: disjointOutput,
-    reasoning, cacheRead, cacheWrite, total,
+    reasoning: undeclaredSplit ? null : reasoning, cacheRead, cacheWrite, total,
     ...(longCacheWrite > 0 ? { longCacheWrite } : {}),
   };
 }

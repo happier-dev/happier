@@ -5,7 +5,7 @@ import { captureStaticRegistrationMethod, requireStaticRegistrationObject, type 
 type UnionKeys<T> = T extends unknown ? keyof T : never;
 const authenticationCallbacks = {
     begin: true, complete: true, poll: true, cancel: true, reconcile: true,
-} satisfies Record<Exclude<UnionKeys<ConnectedAccountAuthenticationModeRuntime<unknown>>, 'kind'>, true>;
+} satisfies Record<Exclude<UnionKeys<ConnectedAccountAuthenticationModeRuntime<unknown>>, 'kind' | 'hostedAuthorizationOrigin'>, true>;
 const establishedCallbacks = {
     refresh: true, revoke: true, status: true, quota: true, testConnection: true,
     materialize: true, enrichCredentialContext: true, prepareScopeChange: true,
@@ -23,7 +23,7 @@ function captureCallbacks(receiver: object, callbacks: Readonly<Record<string, t
     return Object.freeze(captured);
 }
 
-/** Commit captures public callbacks once while preserving each author's receiver. */
+/** Commit captures mode data and public callbacks while preserving each author's receiver. */
 export function snapshotConnectedAccountRuntime(value: unknown) {
     const receiver = requireStaticRegistrationObject(value, 'Connected Account runtime');
     const authentication = requireStaticRegistrationObject(Reflect.get(receiver, 'authentication'), 'Connected Account authentication');
@@ -38,7 +38,15 @@ export function snapshotConnectedAccountRuntime(value: unknown) {
         authentication: Object.freeze({
             modes: Object.freeze(Object.fromEntries(Object.entries(modes).map(([id, value]) => {
                 const mode = requireStaticRegistrationObject(value, `Connected Account authentication mode '${id}'`);
-                return [id, Object.freeze({ kind: Reflect.get(mode, 'kind'), ...captureCallbacks(mode, authenticationCallbacks) })];
+                const hostedAuthorizationOrigin: unknown = Reflect.get(mode, 'hostedAuthorizationOrigin');
+                if (hostedAuthorizationOrigin !== undefined && typeof hostedAuthorizationOrigin !== 'string') {
+                    throw new TypeError('Connected Account authentication mode.hostedAuthorizationOrigin must be a string');
+                }
+                return [id, Object.freeze({
+                    kind: Reflect.get(mode, 'kind'),
+                    ...(hostedAuthorizationOrigin === undefined ? {} : { hostedAuthorizationOrigin }),
+                    ...captureCallbacks(mode, authenticationCallbacks),
+                })];
             }))),
         }),
         ...(recovery === undefined ? {} : {

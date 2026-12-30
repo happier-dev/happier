@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createCdpBrowserContextSource } from './source';
+import { interactiveElementsExpression } from './snapshotEvaluators';
 import { createSurfaceInputControl } from '../../../surfaces/inputControl';
 import { createBrowserContextRoutes } from '../routes';
 import { createBrowserContextCaptureService } from '../capture';
@@ -80,16 +81,21 @@ describe('cdp browser context source', () => {
             if (method === 'Runtime.evaluate') return { result: { type: 'string', value: '#selected' } };
             if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
             if (method === 'DOM.querySelector') return { nodeId: 2 };
+            if (method === 'DOM.resolveNode') return { object: { objectId: 'selected-node' } };
+            if (method === 'Runtime.callFunctionOn') return { result: { value: { selectorPath: '#selected' } } };
             if (method === 'DOM.getBoxModel') return geometry;
-            return { node: { attributes: ['aria-label', 'Selected'] } };
+            return {};
         });
         const source = createCdpBrowserContextSource({ transport, resolveView: () => HANDLE, screenshotMediaWriter: fakeMediaWriter() });
         const capture = source.captureSelectedElement(VIEW);
         try {
             await new Promise(resolve => setImmediate(resolve));
-            expect(calls.map(call => call.method)).toEqual(['Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector', 'DOM.getBoxModel', 'DOM.describeNode']);
+            expect(calls.map(call => call.method)).toEqual([
+                'Runtime.evaluate', 'DOM.getDocument', 'DOM.querySelector', 'DOM.resolveNode', 'Runtime.callFunctionOn', 'DOM.getBoxModel',
+            ]);
         } finally { release(); }
         expect(await capture).toMatchObject({ ok: false, failure: { failureCause: { phase: 'browser.context.selected_element.geometry' } } });
+        expect(calls.at(-1)).toMatchObject({ method: 'Runtime.releaseObject', params: { objectId: 'selected-node' } });
     });
 
     it('overlaps rich reads after the initial census and waits for AX enable and the late census before publishing', async () => {
@@ -608,7 +614,7 @@ describe('cdp browser context source', () => {
         it('resolves the picker selectorPath to a rect and accessible name via CDP', async () => {
             const { transport } = fakeTransport((method, params) => {
                 if (method === 'Runtime.evaluate') {
-                    return { result: { type: 'string', value: 'body > main > button.primary' } };
+                    return { result: { type: 'string', value: 'read-only=body > main > button.primary' } };
                 }
                 if (method === 'DOM.getDocument') {
                     return { root: { nodeId: 1 } };
@@ -620,8 +626,10 @@ describe('cdp browser context source', () => {
                 if (method === 'DOM.getBoxModel') {
                     return { model: { content: [10, 20, 110, 20, 110, 60, 10, 60], width: 100, height: 40 } };
                 }
-                if (method === 'DOM.describeNode') {
-                    return { node: { nodeName: 'BUTTON', attributes: ['aria-label', 'Submit form'] } };
+                if (method === 'DOM.resolveNode') return { object: { objectId: 'picked-button' } };
+                if (method === 'Runtime.callFunctionOn') {
+                    expect(params?.objectId).toBe('picked-button');
+                    return { result: { value: { selectorPath: 'role=button[name="Submit form"][context=""]', accessibleName: 'Submit form' } } };
                 }
                 return {};
             });
@@ -634,7 +642,7 @@ describe('cdp browser context source', () => {
             const result = await source.captureSelectedElement(VIEW);
             expect(result.ok).toBe(true);
             if (!result.ok) return;
-            expect(result.selectorPath).toBe('body > main > button.primary');
+            expect(result.selectorPath).toBe('role=button[name="Submit form"][context=""]');
             expect(result.rect).toEqual({ x: 10, y: 20, width: 100, height: 40 });
             expect(result.accessibleName).toBe('Submit form');
         });
@@ -668,8 +676,8 @@ describe('cdp browser context source', () => {
             const { transport, calls } = fakeTransport((method, params) => {
                 if (method === 'DOMSnapshot.captureSnapshot') return census;
                 if (method === 'Runtime.evaluate') {
-                    if (String(params?.expression).includes('querySelectorAll(sel)')) return { result: { value: [
-                        { role: 'button', name: `Submit ${password}`, selector: '#submit', rect: { x: 0, y: 0, width: 10, height: 10 } },
+                    if (params?.expression === interactiveElementsExpression()) return { result: { value: [
+                        { role: 'button', name: `Submit ${password}`, selector: '#submit', position: 'button:nth-of-type(1)', rect: { x: 0, y: 0, width: 10, height: 10 } },
                         { role: 'button', name: 'Secret identifier', selector: `#${password}`, rect: { x: 0, y: 0, width: 10, height: 10 } },
                     ] } };
                     return { result: { type: 'string', value: `Login ${password} ${cssSecret} Welcome` } };
@@ -691,7 +699,7 @@ describe('cdp browser context source', () => {
             const result = await routes.captureSnapshot?.({ ...VIEW, contextId: 'masked' });
             expect(result).toMatchObject({ visibleText: 'Login [MASKED] [MASKED] Welcome',
                 axNodes: expect.arrayContaining([{ role: 'button', name: 'Submit' }, { role: 'textbox', name: 'Masked field' }]),
-                interactiveElements: [{ role: 'button', name: 'Submit [MASKED]', selector: '#submit', rect: { x: 0, y: 0, width: 10, height: 10 } }],
+                interactiveElements: [{ role: 'button', name: 'Submit [MASKED]', selector: 'read-only=button:nth-of-type(1)', rect: { x: 0, y: 0, width: 10, height: 10 } }],
                 interactiveElementsTruncated: true,
             });
             expect(JSON.stringify(result)).not.toContain(password);
@@ -754,7 +762,7 @@ describe('cdp browser context source', () => {
                 })));
                 if (method === 'Runtime.evaluate') {
                     const expression = String(params?.expression);
-                    if (expression.includes('querySelectorAll(sel)')) return { result: { type: 'object', value: elements } };
+                    if (expression === interactiveElementsExpression()) return { result: { type: 'object', value: elements } };
                     return { result: { type: 'string', value: expression.includes('innerText') ? visibleText : 'Page title' } };
                 }
                 if (method === 'Accessibility.getFullAXTree') return { nodes: fields.map(field => ({

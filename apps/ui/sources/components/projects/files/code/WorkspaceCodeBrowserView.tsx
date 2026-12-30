@@ -37,7 +37,8 @@ import { CodeBrowserBar } from './CodeBrowserBar';
 import { useQuickOpenFilesLauncher } from '@/components/workspaces/files/useQuickOpenEmptyState';
 import { CodeCommitStrip } from './CodeCommitStrip';
 import { CodeEntryHistoryCells } from './CodeEntryHistoryCells';
-import { CodeReadmeCard, findCodeReadmePath } from './CodeReadmeCard';
+import { findProjectReadmeEntry } from '../../widgets/projectReadmePath';
+import { CodeReadmeCard } from './CodeReadmeCard';
 import { CODE_ENTRY_HISTORY_PENDING, type CodeEntryHistoryState } from './codeEntryHistoryPresentation';
 import { useHappierTouchPrimaryPointer } from '@happier-dev/plugin-ui/environment';
 
@@ -153,7 +154,7 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
     const onVisibleEntriesChange = props.onVisibleEntriesChange;
     const onNodesChange = React.useCallback((nodes: readonly LazyDirectoryTreeNode[], directory: WorkspaceRepositoryDirectoryState) => {
         const entries = nodes.filter((node) => node.depth === 0 && (node.type === 'file' || node.type === 'directory'));
-        const readmePath = findCodeReadmePath(entries);
+        const readmePath = findProjectReadmeEntry(entries)?.path ?? null;
         const loaded = directory.loaded && !directory.loading && !directory.error;
         setEntryData(previous => previous?.key === demandKey && previous.readmePath === readmePath && previous.count === entries.length && previous.loaded === loaded ? previous : { key: demandKey, readmePath, count: entries.length, loaded });
     }, [demandKey]);
@@ -176,36 +177,39 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
         const next = Math.round(event.nativeEvent.layout.width);
         setTableWidth((previous) => (previous === next ? previous : next));
     }, []);
-    const historyColumnsWidth = tableWidth ? Math.round(tableWidth * CODE_HISTORY_COLUMNS_SHARE) : null;
     // Names win: a table too narrow for the name column beside the commit columns (a phone, the
     // Overview widget in a narrow column) stacks each row as the phone does — name, time at the end,
-    // subject under the name — instead of squeezing names to a letter.
-    const stackedRows = phone || (tableWidth !== null && tableWidth < CODE_TABLE_COLUMNS_MIN_WIDTH_PX);
+    // subject under the name — instead of squeezing names to a letter. The row's own size and date
+    // columns take their room first.
+    const isStacked = React.useCallback((sizeAndDateWidth: number) =>
+        phone || (tableWidth !== null && tableWidth - sizeAndDateWidth < CODE_TABLE_COLUMNS_MIN_WIDTH_PX), [phone, tableWidth]);
     // Not a Git checkout (or history otherwise unknowable here): the table keeps the names and drops
     // the commit columns; the strip says why once (lab p-code STATES 2).
     // A folder no commit touches says "No commits yet" once in the strip; its rows don't repeat it.
     const historyColumns = history != null && history.current.kind !== 'unavailable' && history.current.kind !== 'none';
-    const renderRowMetadata = React.useCallback((node: LazyDirectoryTreeNode) => {
+    const renderRowMetadata = React.useCallback((node: LazyDirectoryTreeNode, sizeAndDateWidth: number) => {
         const current = historyRef.current;
         if (!current || (node.type !== 'file' && node.type !== 'directory')) return null;
-        return <CodeEntryHistoryCells testID={`${testID}-history-${node.path}`} state={current.entry(node.path)} layout={stackedRows ? 'time' : 'columns'} columnsWidth={historyColumnsWidth} />;
+        return <CodeEntryHistoryCells testID={`${testID}-history-${node.path}`} state={current.entry(node.path)} layout={isStacked(sizeAndDateWidth) ? 'time' : 'columns'}
+            columnsWidth={tableWidth ? Math.round((tableWidth - sizeAndDateWidth) * CODE_HISTORY_COLUMNS_SHARE) : null} />;
         // `historyRevision` re-mints the renderer so the browser's row extraData changes with each answer.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [historyRevision, stackedRows, testID, historyColumnsWidth]);
-    const renderRowSubtitle = React.useCallback((node: LazyDirectoryTreeNode) => {
+    }, [historyRevision, isStacked, testID, tableWidth]);
+    const renderRowSubtitle = React.useCallback((node: LazyDirectoryTreeNode, sizeAndDateWidth: number) => {
         const current = historyRef.current;
-        if (!stackedRows || !current || (node.type !== 'file' && node.type !== 'directory')) return null;
+        if (!isStacked(sizeAndDateWidth) || !current || (node.type !== 'file' && node.type !== 'directory')) return null;
         return <CodeEntryHistoryCells state={current.entry(node.path)} layout="subject" />;
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [historyRevision, stackedRows]);
+    }, [historyRevision, isStacked]);
     const folderPage = React.useMemo(() => (location.kind === 'folder' ? {
         path: location.path,
         onOpenFolder: openFolder,
+        width: tableWidth,
         renderRowMetadata: historyColumns ? renderRowMetadata : null,
         renderRowSubtitle: historyColumns ? renderRowSubtitle : null,
         onNodesChange,
         onVisibleNodesChange,
-    } : null), [historyColumns, location.kind, location.path, onNodesChange, onVisibleNodesChange, openFolder, renderRowMetadata, renderRowSubtitle]);
+    } : null), [historyColumns, location.kind, location.path, onNodesChange, onVisibleNodesChange, openFolder, renderRowMetadata, renderRowSubtitle, tableWidth]);
 
     // While the Machine isn't answering, the commit it last named stays above the rows it kept (lab project-offline);
     // a strip that would only wait or say "unavailable" gives way to the page's one offline line.
@@ -223,7 +227,9 @@ export const WorkspaceCodeBrowserView = React.memo(function WorkspaceCodeBrowser
     const workspaceStopped = scm.error?.errorCode === MANAGED_POWER_REQUIRED;
     const historyFreshness = props.history === undefined && facts.stale && available && !workspaceStopped ? <SurfaceFreshnessLine
         testID={`${testID}-history-stale`} asOf={null}
-        reason={t('projects.code.historyChanged')}
+        reason={facts.status === 'unavailable'
+            ? history?.unavailableLabel ?? t('projects.code.historyUnavailable')
+            : t('projects.code.historyChanged')}
         action={{ label: t('common.retry'), onPress: refreshHistory }} /> : null;
     // A widget that has never listed this folder has no table to show beside an outage notice.
     const waitingWithNothing = widget && location.kind === 'folder' && reachability.unreachable && entryCount === null;

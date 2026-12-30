@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { act, createDeferred, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, createMachineFixture, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
 import { BrowserExtensionsListResultV1Schema, BrowserExtensionMutationResultV1Schema,
@@ -36,12 +36,13 @@ const { StoreMachineScopeContext } = await import('@/components/settings/plugins
 
 afterEach(async () => { standardCleanup(); await account.reset(); rpc.reset(); });
 
-it.each([false, true])('keeps theme updates visible when the computer refuses: %s', async (refused) => {
+it.each(['none', 'only', 'sibling'] as const)('keeps theme updates visible with this computer refusal: %s', async refusal => {
+    const refused = refusal !== 'none';
     const themeCount = refused ? 1 : 200;
-    const home = await account.restore({ currentAccount: true, serverIdentityId: refused ? 'srv_store_theme_partial_updates' : 'srv_store_theme_updates',
-        machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now(), metadata: {
+    const home = await account.restore({ currentAccount: true, serverIdentityId: `srv_store_theme_updates_${refusal}`,
+        machines: [createMachineFixture({ id: 'updates-machine', createdAt: 2, activeAt: Date.now(), metadata: {
             ...createMachineFixture().metadata!, agentInventory: { checkedAt: 1, installedAgentIds: [] },
-        } })] });
+        } }), ...(refusal === 'sibling' ? [createMachineFixture({ id: 'second-machine', createdAt: 1, activeAt: Date.now() })] : [])] });
     const scope = storage.getState().settingsScope!;
     const rows: Extract<DecryptedArtifact, { isDecrypted: true }>[] = Array.from({ length: themeCount }, (_, index) => ({
         id: `update-theme-${index}`, sourceServerId: scope.serverId, ownerAccountId: scope.accountId, access: 'owner',
@@ -77,12 +78,16 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
         return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
             execution: { ok: true, result: { status: 'ready', entries: [] } } } };
     } });
-    let checks = 0;
+    const checks: Array<{ machineId: string; kind: unknown }> = [];
     account.home.answer(home.serverId, '/v1/actions/registries.updates.check', { select: body => {
-        checks++;
         const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        if (envelope.target?.kind !== 'machine') throw new Error('Expected a Machine update carrier');
+        const { machineId } = envelope.target;
+        const { kind } = envelope.input as { kind?: string };
+        checks.push({ machineId, kind });
+        const machineRefused = refusal === 'only' || (refusal === 'sibling' && machineId === 'second-machine' && kind === 'browserExtension');
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
-            execution: refused
+            execution: machineRefused
                 ? { ok: false, errorCode: 'machine_unavailable', error: 'Computer refused the check' }
                 : { ok: true, result: { checkedAt: 10, results: [] } } } };
     } });
@@ -93,7 +98,12 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
         .find((family: { kind: string }) => family.kind === 'theme')?.result.rows).toHaveLength(themeCount));
     await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
     await screen.pressByTestIdAsync('store.updates.checkNow');
-    await vi.waitFor(() => expect(checks).toBe(1));
+    if (refusal === 'sibling') {
+        await vi.waitFor(() => expect(checks).toContainEqual({ machineId: 'second-machine', kind: 'browserExtension' }));
+        expect(checks[0]).toEqual({ machineId: 'updates-machine', kind: undefined });
+    } else {
+        await vi.waitFor(() => expect(checks).toHaveLength(1));
+    }
     await vi.waitFor(() => expect(screen.tree.findAllByType(StoreUpdateRow).length, JSON.stringify({
         themeRows: screen.findAll(node => Array.isArray(node.props.families))[0]?.props.families
             .find((family: { kind: string }) => family.kind === 'theme')?.result.rows.length,
@@ -107,8 +117,13 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
     if (refused) {
         expect(mounted).toHaveLength(1);
         const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-        expect(screen.tree.findAllByType(SurfaceStateCard).find(card => card.props.testID === 'store.updates.checkFailed')
-            ?.props.diagnosticCode).toBe('machine_unavailable');
+        await vi.waitFor(() => {
+            const notices = screen.tree.findAllByType(SurfaceStateCard).filter(card => card.props.testID === 'store.updates.checkFailed');
+            expect(notices[0]?.props.diagnosticCode).toBe(
+                refusal === 'sibling' ? 'second-machine · browserExtension · machine_unavailable' : 'machine_unavailable',
+            );
+            expect(notices).toHaveLength(1);
+        });
     } else {
         expect(mounted.length).toBeLessThan(themeCount);
     }
@@ -124,7 +139,7 @@ it.each([false, true])('keeps theme updates visible when the computer refuses: %
     await screen.unmount();
 });
 
-it('shows a copied item’s typed source refusal on the Updates warning', async () => {
+it('waits for the Home copy inventory and recovers it before checking a copied item', async () => {
     const home = await account.restore({ currentAccount: true, serverIdentityId: 'srv_store_copy_failure',
         machines: [createMachineFixture({ id: 'updates-machine', activeAt: Date.now() })] });
     const scope = storage.getState().settingsScope!;
@@ -138,23 +153,45 @@ it('shows a copied item’s typed source refusal on the Updates warning', async 
         body: JSON.stringify({ v: 1, markdown: 'Review the release.', createdAtMs: 1, updatedAtMs: 1 }),
     }, scope.accountId);
     account.home.artifacts(home.serverId).replaceStoredRow(row);
-    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => ({ body:
-        await createArtifactListHttpResponse(new URL(request.url), [row]).json(),
-    }) });
+    const stalled = createDeferred<void>();
+    let copyReads = 0;
+    let recovered = false;
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        if (url.searchParams.get('kind') === 'prompt_doc.v2' || url.searchParams.get('kinds')?.includes('prompt_doc.v2')) {
+            copyReads += 1;
+            await stalled.promise;
+            if (!recovered) return { status: 503, body: { error: 'unavailable' } };
+        }
+        return { body: await createArtifactListHttpResponse(url, [row]).json() };
+    } });
     // A Home that cannot read its source catalog yields an Action-level typed refusal.
     account.home.answer(home.serverId, 'GET /v1/account/entity-rows/prompt-library/registry-sources',
         { body: { status: 'unavailable' } });
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
         <StoreMachineScopeContext.Provider value={null}><StoreUpdatesScreen /></StoreMachineScopeContext.Provider>
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
-    await vi.waitFor(() => {
-        expect(storage.getState().artifacts[row.id]).toBeDefined();
-        expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
-    });
-    await screen.pressByTestIdAsync('store.updates.checkNow');
-    await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
-    expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`);
-    await screen.unmount();
+    try {
+        await vi.waitFor(() => expect(copyReads).toBeGreaterThan(0));
+        expect.soft(screen.findByTestId('store.updates.loading')).not.toBeNull();
+        expect.soft(screen.findByTestId('store.updates.noSources')).toBeNull();
+        expect.soft(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(true);
+        await act(async () => { stalled.resolve(); });
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed.retry')).not.toBeNull());
+        expect(screen.findByTestId('store.updates.noSources')).toBeNull();
+        recovered = true;
+        await screen.pressByTestIdAsync('store.updates.checkFailed.retry');
+        await vi.waitFor(() => {
+            expect(storage.getState().artifacts[row.id]).toBeDefined();
+            expect(screen.findByTestId('store.updates.checkFailed')).toBeNull();
+            expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false);
+        });
+        await screen.pressByTestIdAsync('store.updates.checkNow');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(`${source.sourceId} · ${t('promptLibrary.registriesStatus.invalidSource')}`));
+    } finally {
+        stalled.resolve();
+        await screen.unmount();
+    }
 });
 
 async function renderExtensionUpdate(partial = false, selectedMachine = false) {
@@ -185,17 +222,29 @@ async function renderExtensionUpdate(partial = false, selectedMachine = false) {
         return { body: { v: 1, actionId: 'browser.extensions.list', requestId: envelope.requestId,
             execution: { ok: true, result: inventory } } };
     } });
+    if (selectedMachine) {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { publishStoreUpdatesCount } = await import('./storeUpdatesSummary');
+        publishStoreUpdatesCount(captureActiveServerAccountScopeLifetime()!, 3);
+    }
+    const { storeMachineRouteParams } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+    const { machine: machineParam } = storeMachineRouteParams({ serverId: 'srv_store_updates', machineId });
+    if (machineParam === undefined) throw new Error('Expected the selected machine route parameter');
+    const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
     const screen = await renderScreen(<ModalProvider><PluginSurfaceFocusEligibilityProvider active>
-        <StoreMachineScopeContext.Provider value={selectedMachine ? { serverId: 'srv_store_updates', machineId } : undefined}>
+        {selectedMachine ? <DestinationInstanceHost tabId="updates" pathname="/plugins"
+            ref={{ kind: 'plugins', params: { view: 'updates', machine: machineParam } }}
+            focused visible navigation={navigation}>
             <StoreUpdatesScreen />
-        </StoreMachineScopeContext.Provider>
+        </DestinationInstanceHost> : <StoreUpdatesScreen />}
     </PluginSurfaceFocusEligibilityProvider></ModalProvider>);
     const rowId = `store.updates.row.${serverAccountScopedResourceKey(storage.getState().settingsScope!, 'browserExtension', machineId, 'work', extensionId)}`;
     await vi.waitFor(() => expect(screen.findHostByTestId(partial ? 'store.updates.coverage.partial' : rowId)).not.toBeNull());
     return { screen, rowId, scope, machineId, extensionId, inventory, extension, inventoryTargets };
 }
 
-it('checks only the selected Store Machine and shows its current installed extension', async () => {
+it('checks only the linked Store Machine and preserves the Home badge', async () => {
     const { screen, rowId, scope, machineId, extensionId, inventory, inventoryTargets } = await renderExtensionUpdate(false, true);
     const targets: string[] = [];
     account.home.answer(scope.serverId, '/v1/actions/registries.updates.check', { select: body => {
@@ -213,6 +262,9 @@ it('checks only the selected Store Machine and shows its current installed exten
     expect([...new Set(inventoryTargets)]).toEqual([machineId]);
     await vi.waitFor(() => expect(screen.findHostByTestId(`${rowId}.review`)).toBeNull());
     expect(screen.findHostByTestId(rowId)).not.toBeNull();
+    const { useStoreUpdatesCount } = await import('./storeUpdatesSummary');
+    const badge = await renderHook(() => useStoreUpdatesCount(storage.getState().settingsScope));
+    expect(badge.getCurrent()).toBe(3);
 });
 
 it.each([false, true])('checks Account updates past a remembered computer (online: %s)', async online => {
@@ -226,7 +278,6 @@ it.each([false, true])('checks Account updates past a remembered computer (onlin
     const settingsScope = storage.getState().settingsScope;
     if (!settingsScope) throw new Error('Expected the mounted Account settings scope');
     const { useStoreActionTarget } = await import('@/components/settings/plugins/model/useStoreMachineScope');
-    const { renderHook } = await import('@/dev/testkit');
     writeMachineAdministrationTargetPreferenceToDevice(settingsScope, MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
         { serverIdentityId: settingsScope.serverId, machineId: 'remembered' });
     const target = await renderHook(() => useStoreActionTarget(undefined, true, settingsScope));
@@ -362,7 +413,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
             kind: 'app', key: environmentId, upstream: environmentId === 'alpha' ? { state: 'current' }
                 : unrelatedFailures ? unreachable : upstream,
             ...(environmentId === 'beta' && unrelatedFailures ? { sourceTitle: 'Beta App source' } : {}),
-        })) : unrelatedFailures && !input.keys
+        })) : unrelatedFailures && !('keys' in input && input.keys)
             ? [{ kind: 'mcpServer', key: 'unrelated-mcp', upstream: unreachable, sourceTitle: 'Other MCP source' }] : [];
         return { body: { v: 1, actionId: 'registries.updates.check', requestId: envelope.requestId,
             execution: { ok: true, result: { checkedAt: 10, results } } } };
@@ -372,6 +423,7 @@ it('checks only the selected Project and keeps the last Home count in the badge'
     const copySourceUrl = 'https://copy-catalog.test/catalog.json';
     const copySourceId = deriveMarketplaceSourceId(copySourceUrl);
     let copySourceReads = 0;
+    let copySource: 'offered' | 'removed' | 'unreachable' = 'offered';
     const catalog = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources',
         value: { v: 2, sources: [{ id: copySourceId, title: 'Copy catalog', url: copySourceUrl, format: 'happier-catalog',
             kinds: ['prompt'], enabled: true, addedAt: 1 }], disabledSourceIds: [] } }] });
@@ -382,7 +434,8 @@ it('checks only the selected Project and keeps the last Home count in the badge'
         const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url);
         if (url.href === copySourceUrl) {
             copySourceReads++;
-            return Response.json({ v: 1, kind: 'happier-catalog', items: [{ summary: {
+            if (copySource === 'unreachable') return new Response('unavailable', { status: 503 });
+            return Response.json({ v: 1, kind: 'happier-catalog', items: copySource === 'removed' ? [] : [{ summary: {
                 sourceId: copySourceId, kind: 'prompt', itemId: 'sample', version: '2', title: 'Copied prompt',
             } }] });
         }
@@ -491,12 +544,37 @@ it('checks only the selected Project and keeps the last Home count in the badge'
         await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('store.updates.checkNow');
         await vi.waitFor(() => expect(updateNames()).toEqual(['beta', 'theme']));
+
+        const copyRow = `store.updates.copy.${copy.id}`;
+        const checkAgain = async () => {
+            await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+            await screen.pressByTestIdAsync('store.updates.checkNow');
+            await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        };
+        // Its source no longer has it: the copy stays on the page and in the count, without a newer version, and opens.
+        copySource = 'removed';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('capabilities.status.removed')));
+        expect(screen.findByTestId(copyRow)).not.toBeNull();
+        expect(screen.getTextContent()).not.toContain('1 → 2');
+        await vi.waitFor(expectBadge);
+        expect(screen.findByTestId('store.updates.checkFailed')).toBeNull();
+        await screen.pressByTestIdAsync(`${copyRow}.review`);
+        expect(router.push).toHaveBeenLastCalledWith(`/settings/prompts/docs/${copy.id}?serverId=${encodeURIComponent(scope.serverId)}`);
+        // An outage is not a removal.
+        copySource = 'unreachable';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.findByTestId('store.updates.checkFailed')).not.toBeNull());
+        expect(screen.findByTestId(copyRow)).toBeNull();
+        copySource = 'offered';
+        await checkAgain();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('1 → 2'));
         await screen.unmount();
     } finally {
         completeCensus.resolve();
         await pick(null);
         disposeFetch();
-        clearPluginAccountAvailabilityProjection(context.accountLifetime.scope);
+        clearPluginAccountAvailabilityProjection();
     }
 });
 

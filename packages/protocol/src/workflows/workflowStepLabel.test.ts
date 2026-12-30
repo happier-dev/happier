@@ -10,6 +10,8 @@ import { validateWorkflowDefinition } from './workflowValidationV1.js';
 import { walkWorkflowBlocks } from './workflowV1.js';
 import { buildReviewStepsWorkflowV1 } from './builtins/reviewAndConverge.js';
 import { ReviewStartInputSchema } from '../reviews/reviewStart.js';
+import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
 
 const step: WorkflowStep = {
   kind: 'step', id: 'work', document: { text: '', references: [], attachments: [] },
@@ -77,6 +79,20 @@ describe('workflow step label', () => {
     expect(formatWorkflowStepSessionTitle({ step: named, stepOrdinal: '3' })).toBe(`3 · ${name}`);
   });
 
+  it('uses the placed chip labels before shortening an unnamed prompt for a Run', () => {
+    const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, '0');
+    const token = formatInlineReferenceTokenV1({ label: 'Previous draft', ref });
+    const label = 'Review the revised release notes and compare them with the approved plan';
+    const unnamed: WorkflowStep = { ...step, document: {
+      ...step.document,
+      text: `\r\n Check ${token} and report findings\r\nUse the checklist`,
+      references: [{ kind: MENTION_KIND_V1.workflowInput, ref, token, label }],
+    }, input: [{ kind: 'result', producer: { blockId: 'draft', scope: { kind: 'current' } }, path: [] }] };
+    const title = `${`Check ${label} and report findings`.slice(0, 60)}…`;
+    expect(workflowStepPromptLabel(unnamed)).toBe(title);
+    expect(workflowDefinitionDisplayTitleV1([unnamed])).toBe(title);
+  });
+
   it('names an unnamed step Session from its prompt and ordinal instead of the project folder (FIN M3)', () => {
     const unnamed = { ...step, document: { ...step.document, text: '\n Inspect the parser\nKeep the details' } };
     expect(formatWorkflowStepSessionTitle({ step: unnamed, stepOrdinal: '1' })).toBe('1 · Inspect the parser');
@@ -91,7 +107,20 @@ describe('workflow step label', () => {
     { reviewId: 'review', roundOrdinal: 1 }, undefined, undefined, undefined, 'Fix totals · acme/reviews #1');
     const reviewer = [...walkWorkflowBlocks(definition.blocks, 'execution')].find(block => block.kind === 'step');
     if (reviewer?.kind !== 'step') throw new Error('reviewer_step_required');
-    expect(formatWorkflowStepSessionTitle({ step: reviewer, stepOrdinal: '2' })).toBe('2 · Review: Fix totals · acme/reviews #1');
+    expect(formatWorkflowStepSessionTitle({ step: reviewer, stepOrdinal: '2' })).toBe('Review: Fix totals · acme/reviews #1');
+  });
+
+  it('names tester Sessions without the number of a step nobody chose, and keeps several apart', () => {
+    const titles = (testers: readonly string[]) => {
+      const { definition } = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({ cwd: '/repo', instructions: 'Try it.', reviewers: [{ kind: 'session', session: { serverId: 'home', sessionId: 'one' } }], steps: [{ kind: 'try',
+        reviewers: testers.map(sessionId => ({ kind: 'session', session: { serverId: 'home', sessionId } })), instructions: 'Try it.',
+        tryIt: { app: { url: 'http://localhost:5173/' }, targets: [{ targetId: 'laptop', kind: 'browser' }] } }] }),
+      { reviewId: 'review', roundOrdinal: 1 });
+      return [...walkWorkflowBlocks(definition.blocks, 'execution')].flatMap(block => block.kind === 'step'
+        ? [formatWorkflowStepSessionTitle({ step: block, stepOrdinal: workflowBlockOrdinalV1(definition.blocks, block.id)! })] : []);
+    };
+    expect(titles(['one'])).toEqual(['Try the app']);
+    expect(titles(['one', 'two'])).toEqual(['Try the app · 1', 'Try the app · 2']);
   });
 
   it('labels per-item Sessions from scalar values or the canonical occurrence position', () => {

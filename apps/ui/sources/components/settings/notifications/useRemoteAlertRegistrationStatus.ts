@@ -86,9 +86,12 @@ export function useRemoteAlertRegistrationStatus(input: Readonly<{
                     } finally { account.dispose(); }
                 }
                 const projection = await runWithServerRequestAuthorityForServerAccountScope({ scope, activeRequest: serverFetch }, async (authority) => (
-                    fetchPushTokensRemoteAlertProjection({ token: authority.context.token }, (path, init) => authority.request(path, {
-                        ...init, signal: controller.signal,
-                    }))
+                    fetchPushTokensRemoteAlertProjection({ token: authority.context.token }, authority.request, {
+                        accountId: authority.scope.accountId,
+                        readTransport: authority.readTransport,
+                        signal: controller.signal,
+                        fresh: !authority.readTransport,
+                    })
                 ));
                 if (controller.signal.aborted || !lifetime.isCurrent()) return;
                 const refreshedNative = readCurrentNativeCapabilities();

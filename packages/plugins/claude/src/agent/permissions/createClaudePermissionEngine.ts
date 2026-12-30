@@ -27,9 +27,11 @@ export type ClaudePermissionEngine = Readonly<{
             signal?: AbortSignal;
             toolUseId?: string | null;
             requireExplicitApproval?: true;
+            nativeSubagentInheritsPlan?: true;
             allowSessionEditGrant?: false;
             preToolUse?: true;
-            offerSessionEditApproval?: true;
+            useNativePermissionSuggestions?: true;
+            permissionSuggestions?: readonly unknown[];
             onPermissionAbort?: () => void;
         }>,
     ): Promise<PermissionResult>;
@@ -116,7 +118,7 @@ export function resolveClaudePermissionResult(
     return {
         behavior: 'deny',
         message: result.reasonCode
-            ? describeToolPermissionRefusalV1(result.reasonCode) ?? `Permission denied (${result.reasonCode})`
+            ? describeToolPermissionRefusalV1(result.reasonCode) ?? result.rationale ?? `Permission denied (${result.reasonCode})`
             : result.nativeChoice?.feedback || result.rationale || 'Permission denied',
         ...(result.decision === 'abort' ? { interrupt: true } : {}),
     };

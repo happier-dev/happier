@@ -1,7 +1,9 @@
+import { isDiscussionTaskReturnApproval } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import * as React from 'react';
 import { readPetImportConfirmationV1 } from '@happier-dev/protocol/pets/importActionV1';
 import { ActionIdSchema, isWorkspaceSyncConflictResolveActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { isProjectSetupTrustRequestV1, PROJECT_ACTION_INPUT_SCHEMAS_V1, readProjectSetupTrustRequestOperationV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { isSessionStartApprovalAfterPersonMessage, readPluginInstallApprovalPendingReview } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveApprovalRequestApproveAdmission, resolveApprovalVisualPreview } from './approvalFieldValues';
@@ -16,6 +18,8 @@ import { isConfidentialSecretApprovalAction, readConfidentialActionInputsApprova
 import { readResourceProposalApproval } from './resourceProposal/readResourceProposalApproval';
 import { readPromptDocUpdateApproval } from './promptDocApprovalModel';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
+import { isSessionStartForOwnAnswer } from './approvalRequesterLabels';
+import { readExperimentStartApproval } from './useExperimentStartApprovalChoice';
 import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
 import { describeDeploymentBackupConfigureDecision, readDeploymentReviewApproval } from './DeploymentReviewApprovalFacts';
@@ -25,7 +29,7 @@ import { DocEditProposeResolvedInputV1Schema, type DocEditProposeResolvedInputV1
 
 /** Review reads protocol admission, executor availability and the retained setup fact used at decision time. */
 export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalRequestApproveAdmission>
-    | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalExecutorUnavailableReason;
+    | Readonly<{ status: 'unavailable'; reason: 'cannot_run'; cause: ApprovalUnavailableCause;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>
     /** The request buys a seat whose price this app may not show. */
     | Readonly<{ status: 'unavailable'; reason: 'price_not_shown'; message: string;
@@ -37,7 +41,8 @@ export type ActionApprovalReviewAdmission = ReturnType<typeof resolveApprovalReq
     | Readonly<{ status: 'unavailable'; reason: 'subject_unnamed'; message: string;
         presentation: ReturnType<typeof resolveApprovalRequestApproveAdmission>['presentation'] }>;
 
-type ApprovalExecutorUnavailableReason = Extract<ApprovalExecutor, { kind: 'unavailable' }>['reason'] | 'project_setup_review_unavailable';
+type ApprovalUnavailableCause = Extract<ApprovalExecutor, { kind: 'unavailable' }>['reason']
+    | 'project_setup_review_unavailable' | ActionOperationFailureV1['errorCode'];
 
 /** The reason every review surface shows while the request cannot run. */
 export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmission | null | undefined): string | null {
@@ -51,6 +56,7 @@ export function readApprovalCannotRunReason(admission: ActionApprovalReviewAdmis
     }
     if (admission?.status === 'unavailable' && (admission.reason === 'subject_unnamed' || admission.reason === 'price_not_shown')) return admission.message;
     if (admission?.status !== 'unavailable' || admission.reason !== 'cannot_run') return null;
+    if (admission.cause === 'project_setup_effect_changed') return t('projects.authoring.effectChanged');
     return admission.cause === 'missing_machine' ? t('approvals.cannotRunNoMachine') : t('approvals.cannotRun');
 }
 
@@ -75,6 +81,8 @@ export type ActionApprovalReview = Readonly<{
     simple: boolean;
     /** The Action's declared button word ("Delete"); null leaves each surface its own default. */
     approveVerb: string | null;
+    /** The experiment an agent proposes; Approve then opens the window that chooses how to try. */
+    experiment: ReturnType<typeof readExperimentStartApproval>;
     /** Only an Action that declares it cannot be undone; never inferred from danger or policy. */
     irreversible: boolean;
     workspaceFileSource: ReturnType<typeof readApprovalFileSource>;
@@ -96,9 +104,15 @@ function resolveReviewApproveAdmission(request: ApprovalRequest, retainedOperati
     const executor = resolveApprovalExecutor(request);
     if (executor.kind === 'unavailable') return { status: 'unavailable', reason: 'cannot_run', cause: executor.reason, presentation: admission.presentation };
     const setup = readRetainedSetupRequest(request);
-    if (setup && (!retainedOperation || retainedOperation.isUnavailableProjection
-        || !readProjectSetupTrustRequestOperationV1(setup, { kind: 'found', operation: retainedOperation.snapshot }))) {
-        return { status: 'unavailable', reason: 'cannot_run', cause: 'project_setup_review_unavailable', presentation: admission.presentation };
+    if (setup) {
+        const operation = retainedOperation && !retainedOperation.isUnavailableProjection
+            ? readProjectSetupTrustRequestOperationV1(setup, { kind: 'found', operation: retainedOperation.snapshot })
+            : null;
+        if (operation?.state === 'failed' || !operation?.setupReview) return {
+            status: 'unavailable', reason: 'cannot_run',
+            cause: operation?.error?.errorCode ?? 'project_setup_review_unavailable',
+            presentation: admission.presentation,
+        };
     }
     return subjectResolving ? { status: 'unavailable', reason: 'subject_resolving', presentation: admission.presentation } : admission;
 }
@@ -149,6 +163,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
     const docEditProposal = readApprovalDocEditProposal(request);
     const resourceProposal = readResourceProposalApproval(request);
     const visualPreview = resolveApprovalVisualPreview(request);
+    const experiment = readExperimentStartApproval(request);
     const actionId = ActionIdSchema.safeParse(request.actionId);
     const spec = actionId.success ? getActionSpec(actionId.data) : null;
     // Specialized review owns its picker, private entry, refreshed resource selection or visual.
@@ -161,7 +176,13 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || (spec?.approvalPresentation?.fullReviewInputPaths?.length ?? 0) > 0
         // Someone else's message made the Agent ask for this start: the page says so, a compact row or card can't.
         || isSessionStartApprovalAfterPersonMessage(request.actionId, request.v === 2 ? request.executionOriginV1 : undefined)
-        || Boolean(spec?.approvalNarrowing || spec?.approvalInputCustody === 'live_only'
+        // The command line shows none of it, so the App shows all of it before the answer.
+        || isSessionStartForOwnAnswer(request)
+        // A Task's result is posted only to readers the person was shown; every other Discussion draft goes as it stands.
+        // A person may change how an experiment is tried; every other Workflow start is answered as it stands too.
+        || (request.actionId === 'discussion.post' ? isDiscussionTaskReturnApproval(request)
+            : request.actionId === 'workflow.run.start' ? experiment !== null : Boolean(spec?.approvalNarrowing))
+        || Boolean(spec?.approvalInputCustody === 'live_only'
             || spec?.approvalResultCustody === 'live_only')
         || readPluginInstallApprovalPendingReview(request.preview) !== null
         // Remembering a Project's setup is a consequence the person reads on the page before deciding; a one-tap row hides it.
@@ -178,7 +199,7 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         && spec !== null && spec.inputSchema.safeParse(request.actionArgs).success && !requiresReview;
     return { admission, confidentialAction, confidential, confidentialInputs, capabilityEnable, petImport, promptDocUpdate, docEditProposal, resourceProposal,
         visualPreview, simple, workspaceFileSource: readApprovalFileSource(request),
-        approveVerb: petImport ? t('settingsPets.store.add')
+        experiment, approveVerb: experiment ? t('experiments.chooseHow') : petImport ? t('settingsPets.store.add')
             : describeDeploymentBackupConfigureDecision(request.actionId, request.actionArgs)?.approve
             ?? (spec ? readActionApprovalConfirmLabel(spec.id, request.preview) : null),
         irreversible: spec?.irreversible === true };

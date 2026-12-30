@@ -141,7 +141,8 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null;
     collapseConfiguredBackendProviderSentinels?: boolean;
     discoveredBackendIds?: readonly string[];
-}> & MergedProjectionInputs): ResolvedBackendCatalogEntry[] {
+    includeDisabled?: boolean;
+}> & MergedProjectionInputs): Array<ResolvedBackendCatalogEntry & { enabled: boolean }> {
     const entriesByTargetKey = new Map<string, ResolvedBackendCatalogEntry>();
     // The Account ACP row owns only user-configured backends. Bundled and
     // installed Agents come from their own catalog projections and remain
@@ -155,9 +156,6 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
     for (const enabledAgentIdRaw of params.enabledAgentIds) {
         const resolvedEntry = createBuiltInTargetEntry(String(enabledAgentIdRaw ?? '').trim(), params);
         if (!resolvedEntry) continue;
-        if (!isResolvedEntryEnabled(params.backendEnabledByTargetKey, resolvedEntry)) {
-            continue;
-        }
         entriesByTargetKey.set(resolvedEntry.backendTargetKey, resolvedEntry);
     }
 
@@ -173,9 +171,6 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
         const resolvedEntry = createProjectedAgentTargetEntry(agentId, params);
         if (!resolvedEntry) continue;
         if (entriesByTargetKey.has(resolvedEntry.backendTargetKey)) continue;
-        if (!isResolvedEntryEnabled(params.backendEnabledByTargetKey, resolvedEntry)) {
-            continue;
-        }
         entriesByTargetKey.set(resolvedEntry.backendTargetKey, resolvedEntry);
     }
 
@@ -193,9 +188,6 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
             mergedBackendProjectionById: params.mergedBackendProjectionById,
             mergedProviderProjectionById: params.mergedProviderProjectionById,
         });
-        if (agentCatalogEntry.enabled === false) {
-            continue;
-        }
         entriesByTargetKey.set(backendTargetKey, {
             agentCatalogEntry,
             backendTarget: canonicalTarget,
@@ -227,7 +219,10 @@ export function getResolvedBackendCatalogEntries(params: Readonly<{
         entriesByTargetKey.set(discoveredEntry.backendTargetKey, discoveredEntry);
     }
 
-    const entries = [...entriesByTargetKey.values()];
+    const entries = [...entriesByTargetKey.values()].flatMap((entry) => {
+        const enabled = isResolvedEntryEnabled(params.backendEnabledByTargetKey, entry);
+        return enabled || params.includeDisabled ? [{ ...entry, enabled }] : [];
+    });
 
     if (params.collapseConfiguredBackendProviderSentinels !== true) {
         return entries;
@@ -467,7 +462,6 @@ function collectDiscoveredTargets(params: Readonly<{
         if (params.collapsedDiscoveredBackendIds?.has(normalizedBackendId)) continue;
         const target: BackendTargetRefV2 = { kind: 'backend', backendId: normalizedBackendId };
         const key = formatBackendTargetKeyV2(target);
-        if (params.backendEnabledByTargetKey?.[key] === false) continue;
         discoveredTargetsByKey.set(key, target);
     }
 
@@ -484,7 +478,6 @@ function collectDiscoveredTargets(params: Readonly<{
             ) {
                 continue;
             }
-            if (params.backendEnabledByTargetKey?.[key] === false) continue;
             discoveredTargetsByKey.set(key, parsedTarget);
         }
     }

@@ -42,7 +42,7 @@ import { selectSyncErrorForServer } from '@/sync/runtime/connectivity/syncErrorS
 import { resolveServerScopedMachineInventoryKeys } from '@/sync/domains/machines/resolveServerScopedMachines';
 
 import { resolveHomeAdmissionConnectionSummary, resolveHomeConnectionSummary, type HomeConnectionSummary } from './resolveHomeConnectionSummary';
-import { resolveConnectionHealth } from './resolveConnectionHealth';
+import { isHomeEndpointRestarting, resolveConnectionHealth } from './resolveConnectionHealth';
 import { HomeUnreachablePane } from './HomeUnreachablePane';
 import { useHomeCertificateProblem } from './useHomeCertificateProblem';
 import { resolveHomeAdmissionFailureCopy } from './homeAdmissionFailureCopy';
@@ -78,7 +78,7 @@ function readAppliedHomeEndpointReason(): string | null {
 function readAppliedHomeEndpointStatus() {
     if (!isAppliedActiveServerRuntimeAvailable()) return readUnappliedHomeEndpoint(getAppliedActiveServerSnapshot()).status;
     const { endpointStatus, endpointReason } = storage.getState();
-    return endpointStatus === 'offline' && endpointReason === 'server_restarting' ? 'connecting' : endpointStatus;
+    return isHomeEndpointRestarting(endpointStatus, endpointReason) ? 'connecting' : endpointStatus;
 }
 
 function subscribeAppliedHomeEndpoint(listener: () => void): () => void {

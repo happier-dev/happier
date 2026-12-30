@@ -87,6 +87,7 @@ describe('SavedSecretCreateEditor', () => {
         screen.changeTextByTestId('saved-secret-create-name', 'Deploy token');
         screen.changeTextByTestId('saved-secret-create-value', '  token-value\n');
         await screen.pressByTestIdAsync('saved-secret-create-kind:token');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('secretsSettings.plainAccountSaveNotice'));
         await screen.pressByTestIdAsync('saved-secret-create-submit');
 
         expect(confirmDisclosure).not.toHaveBeenCalled();
@@ -116,11 +117,12 @@ describe('SavedSecretCreateEditor', () => {
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('approvals.conflictFailure'));
         expect(onCreated).not.toHaveBeenCalled();
         expect(screen.findByTestId('saved-secret-create-name')?.props.value).toBe('Kept name');
-        const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
-        const notice = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'saved-secret-create-failure');
-        expect(notice?.props.diagnosticDetail).toContain('resource_changed');
-        expect(notice?.props.diagnosticDetail).toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
-        expect(notice?.props.diagnosticDetail).not.toContain('synthetic-value');
+        const { Modal } = await import('@/modal');
+        await screen.pressByTestIdAsync('saved-secret-create-failure:details');
+        const details = vi.mocked(Modal.alert).mock.calls.at(-1)?.[1];
+        expect(details).toContain('resource_changed');
+        expect(details).toMatch(/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}/);
+        expect(details).not.toContain('synthetic-value');
     });
 
     it('says what the chosen people get and shares at the press with Account, Team, and Group grants', async () => {

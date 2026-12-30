@@ -68,3 +68,90 @@ diff --git a/dist/chunks/index.6pLw0FLK.js b/dist/chunks/index.6pLw0FLK.js
  		const imports = this.getCachedImports(environment, moduleGraphModule);
  		const map = moduleGraphModule.transformResult?.map;
  		const mappings = map && !("version" in map) && map.mappings === "";
+@@ -1123,6 +1125,8 @@
+ 		const { urls, ids } = cachedModule.imports;
+ 		const importedModules = await Promise.all(urls.map(async (url) => {
+ 			const id = Object.hasOwn(ids, url) ? ids[url] : urlToId(environment, url);
++			// A file that is gone may be made again while the importer is translated. Asking the module graph first would keep its name as unresolvable.
++			if (url[0] === "/" && url[1] !== "@" && !Object.hasOwn(ids, url) && !existsSync(id.replace(/[?#].*$/, ""))) return null;
+ 			const moduleNode = await environment.moduleGraph.ensureEntryFromUrl(url).catch(() => null);
+ 			if (!moduleNode || moduleNode.id !== id || url.startsWith("/@fs/") && moduleNode.file != null && !existsSync(moduleNode.file)) {
+ 				debugFs?.(`${$.red("[stale]")} ${cachedModule.id} imports ${url}, which no longer resolves to ${id}`);
+diff --git a/dist/chunks/cli-api.9v9AxcPO.js b/dist/chunks/cli-api.9v9AxcPO.js
+--- a/dist/chunks/cli-api.9v9AxcPO.js
++++ b/dist/chunks/cli-api.9v9AxcPO.js
+@@ -23,7 +23,7 @@
+ import require$$2 from 'util';
+ import { g as getDefaultExportFromCjs } from './index.Or9psEGe.js';
+ import { A as API_PATH, d as defaultBrowserPort } from './constants.DLYM6cZY.js';
+-import { i as isBuiltin, s as splitSourceMap, b as appendSourceMap } from './moduleSourceMap.Dp1WduWi.js';
++import { i as isBuiltin, s as splitSourceMap, b as appendSourceMap, markFolders, placeFolders } from './moduleSourceMap.Dp1WduWi.js';
+ import crypto, { hash, createHash } from 'node:crypto';
+ import { distDir } from '../path.js';
+ import { B as limitConcurrency, C as createTagsFilter } from './run.zBhXlcZQ.js';
+@@ -6156,12 +6156,12 @@
+ 		if (!file.startsWith(`${server.config.root}/`) && existsSync(file)) server.watcher.add(file);
+ 	}
+ 	toBase64(obj) {
+-		const json = stringify(obj);
++		const json = markFolders(stringify(obj));
+ 		return Buffer.from(json).toString("base64");
+ 	}
+ 	fromBase64(obj) {
+ 		const json = Buffer.from(obj, "base64").toString("utf-8");
+-		return parse(json);
++		return parse(placeFolders(json));
+ 	}
+ 	invalidateCachePath(environment, id) {
+ 		debugFs?.(`cache for ${id} in ${environment.name} environment is invalidated`);
+@@ -6245,7 +6245,8 @@
+ 				return value;
+ 			});
+ 			// everything in the key that does not depend on the module, as one digest
+-			environmentHash = hash("sha1", (process.env.NODE_ENV ?? "") + this.version + cacheConfig, "hex");
++			// `distDir`: a kept module names the copy of Vitest that translated it, and a package can have its own copy.
++			environmentHash = hash("sha1", (process.env.NODE_ENV ?? "") + this.version + markFolders(cacheConfig + distDir), "hex");
+ 			this.fsEnvironmentHashMap.set(environment, environmentHash);
+ 		}
+ 		// cached code imports optimized deps from `cacheDir` with `?v=<browserHash>`;
+@@ -6253,7 +6254,7 @@
+ 		const depsOptimizer = environment.depsOptimizer;
+ 		const optimizerHash = depsOptimizer ? environment.config.cacheDir + depsOptimizer.metadata.browserHash : "";
+ 		hashString += id + fileContent + environmentHash + coverageAffectsCache + optimizerHash;
+-		const cacheKey = hash("sha1", hashString, "hex");
++		const cacheKey = hash("sha1", markFolders(hashString), "hex");
+ 		const fsResultPath = join(cacheRoot, cacheKey);
+ 		debugMemory?.(`${$.yellow("[write]")} ${id} generated a cache in ${fsResultPath}`);
+ 		this.saveMemoryCache(environment, id, fsResultPath);
+diff --git a/dist/chunks/moduleSourceMap.Dp1WduWi.js b/dist/chunks/moduleSourceMap.Dp1WduWi.js
+--- a/dist/chunks/moduleSourceMap.Dp1WduWi.js
++++ b/dist/chunks/moduleSourceMap.Dp1WduWi.js
+@@ -39,10 +39,20 @@
+ // the source map is stored after the code in the files that workers read,
+ // it is JSON without line breaks, so the last marker is always this one
+ const SOURCE_MAP_SEPARATOR = "\n//# vitestSourceMap=";
++// Folders whose place does not matter to a kept module, as a JSON list: copies of a checkout in
++// different folders share one cache. A module is kept with marks and read with this run's folders.
++const cacheFolders = JSON.parse(process.env.VITEST_FS_MODULE_CACHE_FOLDERS || "[]");
++function markFolders(text) {
++	return cacheFolders.reduce((marked, folder, index) => marked.replaceAll(folder, `/@cache-folder-${index}@`), text);
++}
++function placeFolders(text) {
++	return cacheFolders.reduce((placed, folder, index) => placed.replaceAll(`/@cache-folder-${index}@`, folder), text);
++}
+ function appendSourceMap(content, sourceMap) {
+-	return `${content}${SOURCE_MAP_SEPARATOR}${sourceMap ?? ""}`;
++	return markFolders(`${content}${SOURCE_MAP_SEPARATOR}${sourceMap ?? ""}`);
+ }
+-function splitSourceMap(content) {
++function splitSourceMap(kept) {
++	const content = placeFolders(kept);
+ 	const index = content.lastIndexOf(SOURCE_MAP_SEPARATOR);
+ 	if (index === -1) return {
+ 		code: content,
+@@ -63,4 +73,4 @@
+ 	};
+ }
+ 
+-export { isBrowserExternal as a, appendSourceMap as b, isBuiltin as i, splitSourceMap as s, toBuiltin as t, withInlineSourceMap as w };
++export { markFolders, placeFolders, isBrowserExternal as a, appendSourceMap as b, isBuiltin as i, splitSourceMap as s, toBuiltin as t, withInlineSourceMap as w };

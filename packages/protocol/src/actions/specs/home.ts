@@ -1,5 +1,5 @@
 import { HOME_ACCOUNTS_DELETE_ACTION_ID_V1 } from '../accountLifecycleActionIdsV1.js';
-import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
+import { lazyActionSpecArray, type ActionSpecArrayConcat } from '../lazyActionSpecValue.js';
 import {
   HomeAccountDeleteResultV1Schema,
   HomeAccountDetailV1Schema,
@@ -107,6 +107,12 @@ import { readDefaultsPlacementApprovalReference, readDefaultsProfileApprovalRefe
 const ACCOUNT_ID_FIELD = approvalField('accountId', 'Account ID', { required: true });
 const HOME_ACCOUNT_APPROVAL = { referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path) };
 const TEAM_PROVIDER_KINDS_PATH = 'teamProviderPolicy.allowedTeamProviderKinds';
+// The form fields are also the whole approval reading (see `homeDomainActionRow`), so they name what changes.
+const PLANS_EDITOR_FIELDS = [
+  approvalField('changes', 'Changed limits', { widget: 'json', required: true }),
+  approvalField('effectiveAt', 'Starts on', { widget: 'text' }),
+  approvalField('resetAll', 'Put every plan limit back to its default', { widget: 'boolean' }),
+];
 const HOME_POLICY_FIELDS = [
   approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
   approvalField('teamCreationPolicy', 'Team creation policy'),
@@ -115,18 +121,22 @@ const HOME_POLICY_FIELDS = [
   approvalField('authenticationPolicy.permittedAccountModes', 'Permitted Account modes', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('authenticationPolicy.recommendedProvisioningMode', 'Recommended Account mode'),
   approvalField('authenticationPolicy.admission', 'Account admission'),
-  approvalField('authenticationPolicy.signInService.mode', 'Sign-in service'),
+  approvalField('authenticationPolicy.signInService.mode', 'Sign-in service', { widget: 'select', options: [{ value: 'disabled', label: 'Off' }] }),
   approvalField(TEAM_PROVIDER_KINDS_PATH, 'Allowed Team provider kinds', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('teamProviderPolicy.teamJitAllowed', 'Team JIT allowed', { widget: 'boolean' }),
   approvalField('teamProviderPolicy.approvedGitHubEnterpriseOrigins', 'Approved GitHub Enterprise origins', { widget: 'text_list', listSeparator: 'comma' }),
-  approvalField('identityNetworkPolicy.mode', 'Identity network mode'),
+  approvalField('identityNetworkPolicy.mode', 'Identity network mode', { widget: 'select', options: [
+    { value: 'public_only', label: 'Public only', labelKey: 'homeGovernance.signInProviders.privateEndpointsPublicOnlyShort' },
+    { value: 'private_allowlist', label: 'Allowlist', labelKey: 'homeGovernance.signInProviders.privateEndpointsAllowlistShort' },
+  ] }),
   approvalField('identityNetworkPolicy.hostnames', 'Allowed hostnames', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('identityNetworkPolicy.cidrs', 'Allowed CIDRs', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('identityNetworkPolicy.ports', 'Allowed ports', { widget: 'text_list', listSeparator: 'comma' }),
   approvalField('sessionDefaults', 'Home Session defaults', { widget: 'json' }),
   approvalField('authenticationPolicy.anonymousSignup', 'Anonymous sign-up', { widget: 'boolean' }),
   approvalField('authenticationPolicy.storagePolicy', 'Storage policy'),
-  approvalField('confirmWidening', 'Widening confirmed', { widget: 'boolean' }),
+  // Asked where a person opens sign-up, so a form does not offer it; a value already there stays in view.
+  approvalField('confirmWidening', 'Widening confirmed', { widget: 'boolean', visibleWhen: { op: 'truthy', path: 'confirmWidening' } }),
 ];
 
 /**
@@ -319,6 +329,7 @@ function createHomeGovernanceActionSpecs() {
       { path: 'fromDay', title: 'From day', widget: 'text', required: true },
       { path: 'toDay', title: 'To day', widget: 'text', required: true },
       { path: 'accountId', title: 'Account ID', widget: 'text' },
+      { path: 'voiceConversationId', title: 'Hosted Voice conversation ID', widget: 'text' },
     ] },
   }),
   homeDomainActionRow({
@@ -364,7 +375,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.preview', approval: { result: 'required' },
     title: 'Preview Home Plans changes', description: 'Count affected Accounts and Always-On capacity before Apply.',
-    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: [], },
+    inputHints: { description: 'Count affected Accounts and Always-On capacity before Apply.', fields: PLANS_EDITOR_FIELDS, },
     safety: 'safe', sideEffectClass: 'read',
     cliPath: ['home', 'plans', 'editor', 'preview'], path: '/v1/home/plans/editor/preview',
     inputSchema: HomePlansEditorPreviewInputV1Schema, outputSchema: HomePlansEditorPreviewV1Schema,
@@ -372,11 +383,16 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.plans.editor.apply', approval: { result: 'required' },
     title: 'Apply Home Plans changes', description: 'Set live or scheduled Home plan limits with revision safety.',
-    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: [], },
+    inputHints: { description: 'Save changes to current or scheduled Home plan limits.', fields: PLANS_EDITOR_FIELDS, },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'plans', 'editor', 'apply'], path: '/v1/home/plans/editor/apply',
     inputSchema: HomePlansEditorApplyInputV1Schema, outputSchema: HomePlansEditorReadV1Schema,
   }),
+]) satisfies readonly PreNormalizedActionSpec[];
+}
+
+function createHomeComputeActionSpecs() {
+  return Object.freeze([
   homeDomainActionRow({
     id: 'home.compute.get', approval: { result: 'required' },
     title: 'Get compute providers', description: 'Read the providers this Home makes computers with, their use this month and who may use them. Keys report presence only.',
@@ -399,7 +415,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.compute.providers.connect', approval: { result: 'required' },
     title: 'Connect a compute provider', description: 'Check a key at its provider and add the provider at the end of the start order.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key', 'configuration', 'brokerJob'),
     inputHints: { description: 'Check the key at the provider and let this Home make computers there.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('provider.pluginId', 'Provider plugin', { required: true }),
@@ -414,7 +430,7 @@ function createHomeGovernanceActionSpecs() {
   homeDomainActionRow({
     id: 'home.compute.providers.key.replace', approval: { result: 'required' },
     title: 'Replace a compute provider key', description: 'Check a new key at the provider, make sure it knows the computers already there, and use it from now on.',
-    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key'),
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('key', 'configuration', 'brokerJob'),
     inputHints: { description: 'Use a new key for this provider. It must belong to the same provider account.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
       approvalField('providerId', 'Provider ID', { required: true }),
@@ -427,6 +443,7 @@ function createHomeGovernanceActionSpecs() {
   }),
   homeDomainActionRow({
     id: 'home.compute.providers.remove', approval: { result: 'required' }, irreversible: true,
+    approvalInputCustody: 'live_only', projectObservationInput: redactObservationInputPaths('withdrawal', 'abandonment'),
     title: 'Remove a compute provider', description: 'Remove a provider that has no computers left and delete its stored key. Nothing changes at the provider.',
     inputHints: { description: 'Remove this provider and delete its stored key. Nothing changes at the provider.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
@@ -467,6 +484,11 @@ function createHomeGovernanceActionSpecs() {
     cliPath: ['home', 'compute', 'machines', 'stop'], path: '/v1/home/compute/machines/stop',
     inputSchema: HomeComputeMachineStopInputV1Schema, outputSchema: HomeComputeMachineStopResultV1Schema,
   }),
+]) satisfies readonly PreNormalizedActionSpec[];
+}
+
+function createHomeOperationsActionSpecs() {
+  return Object.freeze([
   homeDomainActionRow({
     id: HOME_BILLING_QUEUE_LIST_ACTION_ID_V1, approval: {result: 'required'},
     title: 'List Billing Queue', description: 'Review billing issues and provider recovery for Home Accounts.',
@@ -477,8 +499,8 @@ function createHomeGovernanceActionSpecs() {
   }),
   homeDomainActionRow({
     id: 'home.billing.plan.set', approval: {result: 'required'},
-    title: 'Set Billing Plan', description: 'Change one person’s plan through its payer or a Home grant.',
-    inputHints: { description: 'Change one person’s plan through its payer or a Home grant.', fields: [], },
+    title: 'Set Billing Plan', description: 'Set endsAt (null for no end) for a grant. For a paid change set effectiveAt and carry reviewedSource from home.billing.people.get: polarSubscriptionId as subscriptionId, and planId, interval (month if absent), endsAt and renews from the Polar payer in providerPlans.',
+    inputHints: { description: 'Grant a plan or change a confirmed Polar plan.', fields: [], },
     safety: 'danger', sideEffectClass: 'write', changesAccount: true,
     cliPath: ['home', 'billing', 'plan', 'set'], path: '/v1/home/billing/plan/set',
     inputSchema: HomeBillingPlanSetInputV1Schema, outputSchema: HomeBillingPlanSetResultV1Schema,
@@ -745,6 +767,7 @@ function createHomeGovernanceActionSpecs() {
     },
     inputHints: { description: 'Save the selected Home settings. Settings that require a restart apply on the next server start.', fields: [
       approvalField('expectedRevision', 'Expected revision', { widget: 'integer', required: true }),
+      approvalField('discardPendingRestart', 'Discard changes that wait for a restart', { widget: 'boolean' }),
       ...Object.values(SERVER_CONFIG_REGISTRY_BASE).filter(entry => entry.sensitivity === 'secret' && entry.editable === 'home')
         .map(entry => ({ path: `secrets.${entry.key}.replace`, title: entry.key, widget: 'secret' as const, required: true,
           visibleWhen: { op: 'and' as const, all: [
@@ -799,7 +822,12 @@ function createHomeGovernanceActionSpecs() {
     id: 'home.audit.list', returnsContent: 'none', approval: {result: 'required'},
     title: 'List Home administration activity',
     description: 'Page through this Home\'s administration events, newest first, optionally about one target.',
-    inputHints: { description: 'Page through this Home\'s administration events, newest first, optionally about one target.', fields: [], },
+    inputHints: { description: 'Page through this Home\'s administration events, newest first, optionally about one target.', fields: [
+      { path: 'targetId', title: 'Target id', widget: 'text' },
+      { path: 'billingHistory', title: 'Billing history of one Account', widget: 'boolean' },
+      { path: 'limit', title: 'Limit', widget: 'integer' },
+      { path: 'cursor', title: 'Cursor', widget: 'text' },
+    ] },
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['home', 'audit', 'list'],
@@ -856,4 +884,13 @@ function createHomeGovernanceActionSpecs() {
 ]) satisfies readonly PreNormalizedActionSpec[];
 }
 
-export const HOME_GOVERNANCE_ACTION_SPECS: ReturnType<typeof createHomeGovernanceActionSpecs> = lazyActionSpecArray(createHomeGovernanceActionSpecs);
+// Separate lists keep each one within the compiler's serialization limit (TS7056).
+export const HOME_GOVERNANCE_ACTION_SPECS: ActionSpecArrayConcat<readonly [
+  ReturnType<typeof createHomeGovernanceActionSpecs>,
+  ReturnType<typeof createHomeComputeActionSpecs>,
+  ReturnType<typeof createHomeOperationsActionSpecs>,
+]> = lazyActionSpecArray(() => Object.freeze([
+  ...createHomeGovernanceActionSpecs(),
+  ...createHomeComputeActionSpecs(),
+  ...createHomeOperationsActionSpecs(),
+] as const));

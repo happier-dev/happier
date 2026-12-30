@@ -126,6 +126,8 @@ export type UsageChartSvgLabel = Readonly<{
   halo?: string;
   /** The label's figure, straight after its words in the quieter ink. */
   figure?: string;
+  /** A figure that leads its words ("Claude **62%**", lab u3ens-A): the strong face in the text's ink. */
+  figureTone?: 'strong';
 }>;
 
 /** Axis and in-chart labels in the data caption role, so charts use the host's real face and size. */
@@ -137,16 +139,30 @@ export function useUsageChartSvgText(theme: HappierUiTheme) {
     const face = strong ? (label.size === 'body' ? text.strong : text.captionStrong) : role;
     const common = { x: label.x, y: label.y, textAnchor: label.anchor ?? 'start', fontSize: role.fontSize,
       fontFamily: face.fontFamily as string | undefined, fontWeight: (face.fontWeight as string | undefined) ?? (strong ? '600' : '400') } as const;
-    const figure = label.figure === undefined ? null : `  ${label.figure}`;
+    const strongFigure = label.figureTone === 'strong' ? (label.size === 'body' ? text.strong : text.captionStrong) : null;
+    const figure = label.figure === undefined ? null : strongFigure ? ` ${label.figure}` : `  ${label.figure}`;
+    const figureFace = strongFigure ? { fill: theme.colors.text, fontFamily: strongFigure.fontFamily as string | undefined,
+      fontWeight: (strongFigure.fontWeight as string | undefined) ?? '600' } as const : { fill: theme.colors.secondaryText };
     // A label over drawn data sits on a paper halo (a stroked copy behind it), never on the marks.
     return <G key={key}>
       {label.halo ? <SvgText {...common} fill={label.halo} stroke={label.halo} strokeWidth={3} strokeLinejoin="round">{label.text}{figure}</SvgText> : null}
       <SvgText {...common} fill={label.tone === 'muted' || label.tone === undefined ? theme.colors.mutedText : label.tone === 'secondary' ? theme.colors.secondaryText : label.tone === 'onMark' ? (label.mark ? happierInkOn(label.mark, [theme.colors.onAccent, theme.colors.text]) : theme.colors.onAccent) : theme.colors.text}>
-        {label.text}{figure === null ? null : <TSpan fill={theme.colors.secondaryText}>{figure}</TSpan>}
+        {label.text}{figure === null ? null : <TSpan {...figureFace}>{figure}</TSpan>}
       </SvgText>
     </G>;
   };
   return { styles: text, draw, fontSize: text.caption.fontSize ?? theme.typography.body.fontSize };
+}
+
+/** Room for an Agent's identity mark before its name in a drawn row: the mark and its gap (lab u3ens-A, u3how-A). */
+const ROW_MARK_PX = 16;
+export const USAGE_CHART_ROW_MARK_SLOT_PX = ROW_MARK_PX + 4;
+
+/** The rows' identity marks, over the drawing: a mark is the host's own element, never part of the chart's SVG. */
+export function UsageChartRowMarks(props: Readonly<{ rows: readonly Readonly<{ key: string; mark: ReactNode; center: number }>[] }>) {
+  return <>{props.rows.map((row) => row.mark ? <View key={row.key} pointerEvents="none" aria-hidden importantForAccessibility="no-hide-descendants"
+    style={{ position: 'absolute', left: 0, top: row.center - ROW_MARK_PX / 2, width: ROW_MARK_PX, height: ROW_MARK_PX, alignItems: 'center', justifyContent: 'center' }}>
+    {row.mark}</View> : null)}</>;
 }
 
 export type UsageChartSwatch =
@@ -227,8 +243,7 @@ type UsageChartValuesProps = Readonly<{
    */
   lead?: ReactNode;
   /**
-   * How to read the chart ("Colour is the agent that led the day"): said at the head of the exact values it opens with,
-   * never as a caption at rest. Without values to open it stays a caption, so it is never lost.
+   * How to read the chart ("Colour is the agent that led the day"): the quiet line under its key (lab `u3how`, `u3ens`).
    */
   reading?: string;
 }> & (Readonly<{ table: UsageChartValuesTable; hasRows?: never }>
@@ -244,15 +259,16 @@ export function UsageChartValues(props: UsageChartValuesProps) {
   const table = useMemo(() => typeof props.table === 'function'
     ? hasRows && (staticMarkup || open) ? props.table() : null
     : props.table, [hasRows, open, props.table, staticMarkup]);
-  if (!hasRows) return <>{props.lead}{props.reading ? <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption> : null}</>;
+  const reading = props.reading ? <View testID={props.testID ? `${props.testID}-reading` : undefined}>
+    <UsageChartCaption theme={props.theme}>{props.reading}</UsageChartCaption>
+  </View> : null;
+  if (!hasRows) return <>{props.lead}{reading}</>;
   const toggleId = props.testID ? `${props.testID}-values-toggle` : undefined;
-  const values = table === null ? null : <>
-    {props.reading ? <HappierText testID={props.testID ? `${props.testID}-reading` : undefined} style={text.caption}>{props.reading}</HappierText> : null}
-    <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
-      label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} columnsOverflow="scroll" />
-  </>;
+  const values = table === null ? null : <HappierDataTable testID={props.testID ? `${props.testID}-values` : undefined} theme={props.theme}
+    label={props.label} columns={table.columns} rows={table.rows} rowLeads={table.rowLeads} columnsOverflow="scroll" />;
   if (staticMarkup) return <View style={{ gap: HAPPIER_DATA_METRICS.blockGapPx }}>
     {props.lead}
+    {reading}
     <details>
       <summary data-testid={toggleId} aria-label={`${props.label} · ${props.labels.show}`}
         style={{ color: props.theme.colors.secondaryText, cursor: 'pointer', fontSize: text.caption.fontSize,
@@ -271,6 +287,7 @@ export function UsageChartValues(props: UsageChartValuesProps) {
       <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: KEY_ROOM_PX * text.drawn.scale, minWidth: 0 }}>{props.lead}</View>
       {toggle}
     </View> : toggle}
+    {reading}
     {open ? values : null}
   </View>;
 }

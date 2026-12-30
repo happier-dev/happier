@@ -165,7 +165,7 @@ it('requests compact Work rows and preserves allocation, money modes and local r
         } });
         const work = await accounting.read(query, undefined, true, false, 'work');
         expect(requests.map(headers => headers.get('accept'))).toEqual([
-            'application/x-ndjson; contribution-encoding=dictionary-v2; contribution-projection=work, application/x-ndjson; contribution-encoding=dictionary; contribution-projection=work',
+            'application/x-ndjson; contribution-encoding=dictionary-v2; contribution-projection=work; joined-contributions=1, application/x-ndjson; contribution-encoding=dictionary; contribution-projection=work; joined-contributions=1',
         ]);
         expect(work.contributions![0]).not.toHaveProperty('providerConnectionId');
         expect(work.contributions![0]!.sourceContext).toEqual(rich.contributions![0]!.sourceContext);

@@ -7,7 +7,6 @@ import type { CurrentAccountMachineInventoryItem } from './resolveCurrentAccount
 
 /** Classify the already-read requester inventory before disclosing or dispatching an Action. */
 export async function resolveOriginalAccountMachineTarget(input: Readonly<{
-  actionId: string;
   machineId: string;
   machines: readonly CurrentAccountMachineInventoryItem[] | undefined;
   accountId: string | null;
@@ -21,15 +20,16 @@ export async function resolveOriginalAccountMachineTarget(input: Readonly<{
   | Readonly<{ kind: 'refused'; execution: Extract<ActionExecuteResult, { ok: false }> }>
 > {
   const refuse = (errorCode: MachineAccessRefusalCode | 'machine_inventory_unavailable' | 'target_unavailable'
-    | 'requester_account_material_unavailable' | 'machine_offline', details?: Readonly<{ machineId: string }>) => ({
+    | 'requester_account_material_unavailable') => ({
     kind: 'refused' as const,
     execution: {
       ok: false as const,
       errorCode,
-      // The code stays typed; the text says what the member can do about a key the Machine doesn't have yet.
-      error: errorCode === 'recipient_key_pending' ? RECIPIENT_KEY_PENDING_MESSAGE : errorCode,
+      // The code stays typed; the text says what the member can do about missing access or a key the Machine doesn't have yet.
+      error: errorCode === 'recipient_key_pending' ? RECIPIENT_KEY_PENDING_MESSAGE
+        : errorCode === 'access_denied' ? 'You don’t have access to this computer, or it no longer exists. Ask its owner to share it with you.'
+          : errorCode,
       effectAttempted: false,
-      ...(details ? { details } : {}),
       failureCause: projectActionFailureCauseV1({ code: errorCode }, 'dispatch.machine_selection', { allowUnknownErrorCode: true }),
     },
   });
@@ -49,7 +49,6 @@ export async function resolveOriginalAccountMachineTarget(input: Readonly<{
   if (!foreign && machine.access.resourceMode !== input.accountMode) return refuse('encryption_material_unavailable');
   if (foreign && ((input.authenticationKind !== 'account' && input.authenticationKind !== 'terminal')
     || input.credentialProvenance === 'api_token') && !input.managedAdmission) return refuse('requester_account_material_unavailable');
-  // Finite/deferred Actions can retain offline targets. A new Session needs a live Machine.
-  if (input.actionId === 'session.spawn_new' && !machine.active) return refuse('machine_offline', { machineId: machine.id });
+  // Home waits for RPC registration when dispatching to this Machine.
   return { kind: 'ready', machine, foreign };
 }

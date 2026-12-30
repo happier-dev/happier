@@ -7,7 +7,7 @@ import { readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/proto
 
 import type { DecryptedMessage } from '@/sync/domains/state/storageTypes';
 import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
-import { RawRecordSchema, type RawRecord } from "@happier-dev/session-core/raw";
+import { parseAdmittedRawRecord, type AdmittedRawRecord, type RawRecord } from "@happier-dev/session-core/raw";
 
 type StoredSessionEncryptedContent = Readonly<{
     t: 'encrypted';
@@ -37,7 +37,7 @@ function isStoredSessionPlainContent(value: unknown): value is StoredSessionPlai
     );
 }
 
-function parseRawRecordCandidate(candidate: unknown): RawRecord | null {
+function parseAdmittedRawRecordCandidate(candidate: unknown): AdmittedRawRecord | null {
     // The reserved structured-presentation discriminator is Message-owned in
     // Protocol; the transport reader consumes it rather than re-deriving it,
     // so a change to the persisted profile reservation cannot diverge here.
@@ -45,8 +45,7 @@ function parseRawRecordCandidate(candidate: unknown): RawRecord | null {
         return null;
     }
 
-    const parsed = RawRecordSchema.safeParse(candidate);
-    return parsed.success ? parsed.data : null;
+    return parseAdmittedRawRecord(candidate);
 }
 
 function decodeStoredContentInput(content: unknown): unknown {
@@ -58,13 +57,18 @@ function decodeStoredContentInput(content: unknown): unknown {
     }
 }
 
-/** Synchronous raw-record admission for already-decrypted or plain stored message payloads. */
-export function readStoredSessionRawRecordSync(content: unknown): RawRecord | null {
+/** Synchronous raw-record admission returning the owner-minted admitted handle for single-pass normalization. */
+export function readStoredSessionAdmittedRawRecordSync(content: unknown): AdmittedRawRecord | null {
     const decodedContent = decodeStoredContentInput(content);
     const candidate = isStoredSessionPlainContent(decodedContent)
         ? decodedContent.v
         : decodedContent;
-    return parseRawRecordCandidate(candidate);
+    return parseAdmittedRawRecordCandidate(candidate);
+}
+
+/** Synchronous raw-record admission for already-decrypted or plain stored message payloads. */
+export function readStoredSessionRawRecordSync(content: unknown): RawRecord | null {
+    return readStoredSessionAdmittedRawRecordSync(content)?.record ?? null;
 }
 
 export async function readStoredSessionRawRecord(params: Readonly<{
@@ -83,7 +87,7 @@ export async function readStoredSessionRawRecord(params: Readonly<{
             ? await decryptEncrypted(decodedContent.c)
             : null;
 
-    return parseRawRecordCandidate(rawContent ?? decodedContent);
+    return parseAdmittedRawRecordCandidate(rawContent ?? decodedContent)?.record ?? null;
 }
 
 /**
@@ -124,7 +128,8 @@ export async function readStoredSessionMessage(params: Readonly<{
     }
 
     if (isStoredSessionPlainContent(message.content)) {
-        const content = readStoredSessionRawRecordSync(message.content);
+        const admittedRawRecord = readStoredSessionAdmittedRawRecordSync(message.content);
+        const content = admittedRawRecord?.record ?? null;
         const resolution = readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution);
         const acceptedDelivery = resolution?.kind === 'provider_accepted' && resolution.content.t === 'plain'
             ? resolution.content.v : undefined;
@@ -134,6 +139,7 @@ export async function readStoredSessionMessage(params: Readonly<{
             localId: message.localId ?? null,
             messageRole: message.messageRole ?? null,
             content,
+            ...(admittedRawRecord ? { admittedRawRecord } : {}),
             createdAt: message.createdAt,
             ...(content !== null && acceptedDelivery ? { acceptedDelivery } : {}),
         };
@@ -148,9 +154,11 @@ export async function readStoredSessionMessage(params: Readonly<{
         return null;
     }
 
+    const admittedRawRecord = readStoredSessionAdmittedRawRecordSync(decrypted.content);
     return {
         ...decrypted,
-        content: await readStoredSessionRawRecord({ content: decrypted.content }),
+        content: admittedRawRecord?.record ?? null,
+        ...(admittedRawRecord ? { admittedRawRecord } : { admittedRawRecord: undefined }),
         messageRole: decrypted.messageRole ?? message.messageRole ?? null,
     };
 }

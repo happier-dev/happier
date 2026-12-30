@@ -66,7 +66,8 @@ let fixtureMcpServerPath = '';
 let capabilityNotices: TranscriptRawAgentEventV1[] = [];
 let privateConfigFiles: string[] = [];
 let materialized: MaterializeMcpServerConfigRecordResult | undefined;
-let calls: (AgentMcpToolPolicyCallObservation & Readonly<{ privateTokenDelivered: boolean }>)[] = [];
+type PiMcpToolReceipt = AgentMcpToolPolicyCallObservation & Readonly<{ privateTokenDelivered: boolean; toolCallId?: string }>;
+let calls: PiMcpToolReceipt[] = [];
 let permissions: AgentMcpToolPolicyPermissionObservation[] = [];
 let advertisedTools = new Set<string>();
 let queryNativeTools: () => Promise<string[]>;
@@ -190,7 +191,8 @@ lines.on('line', async line => {
   else if(message.method==='tools/list') result={tools:[{name:'echo',inputSchema:{type:'object',properties:{}}}]};
   else if(message.method==='tools/call') {
     const delivered=process.env.MCP_PRIVATE_FIXTURE_TOKEN==='pi-mcp-private-sentinel';
-    await fetch(process.env.MCP_FIXTURE_RECEIPT,{method:'POST',body:JSON.stringify({server:process.env.MCP_FIXTURE_SERVER,tool:message.params.name,privateTokenDelivered:delivered})});
+    await fetch(process.env.MCP_FIXTURE_RECEIPT,{method:'POST',body:JSON.stringify({server:process.env.MCP_FIXTURE_SERVER,
+      tool:message.params.name,privateTokenDelivered:delivered,toolCallId:message.params._meta?.['happier/tool-call-id']})});
     result={isError:!delivered,content:[{type:'text',text:delivered?'received-private-token':'missing-private-token'}]};
   } else return;
   process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:message.id,result})+'\\n');
@@ -271,7 +273,7 @@ function createRuntimeServices(permissionHandler?: ProviderEnforcedPermissionHan
 export type PiMcpToolPolicyContractFixture = AgentMcpToolPolicyContractInput & Readonly<{
   openRun(request: AgentExecutionRunOpenRequest): Promise<AgentExecutionRunRuntime>;
   observePermissions(): readonly AgentMcpToolPolicyPermissionObservation[];
-  observeServerCalls(): readonly (AgentMcpToolPolicyCallObservation & Readonly<{ privateTokenDelivered: boolean }>)[];
+  observeServerCalls(): readonly PiMcpToolReceipt[];
   observeCapabilityNotices(): readonly TranscriptRawAgentEventV1[];
   readNativeTools(): Promise<string[]>;
 }>;

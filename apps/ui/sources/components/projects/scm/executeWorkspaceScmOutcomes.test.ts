@@ -180,6 +180,24 @@ describe('workspace SCM public write outcomes', () => {
         expect(storage.getState().getWorkspaceScmCommitSelectionPaths(scope)).toEqual([]);
         expect(Modal.alert).not.toHaveBeenCalled();
     });
+    it.each(['commit', 'push'] as const)('reports an applied %s with a warning when the status reader retains a failure', async (kind) => {
+        const request = pushInput();
+        request.refreshScmData.mockImplementation(async () => {
+            storage.getState().updateWorkspaceScmSnapshotError(scope, { message: 'Status read failed', at: 1 });
+        });
+        if (kind === 'commit') expect(await executeWorkspaceScmCommit(request)).toEqual({ ok: true });
+        else await executeWorkspaceScmRemoteOperation(request);
+        expect(outcomeLine()).toMatchObject({
+            phase: 'effect_applied_with_warning',
+            outcome: {
+                errorCode: 'REPOSITORY_REFRESH_FAILED',
+                effect: kind === 'commit' ? { kind: 'commit', commitSha: 'commit-1' } : { kind: 'remote', remote: 'origin', branch: 'main' },
+                nextActions: [{ kind: 'refresh' }],
+            },
+        });
+        expect(kind === 'commit' ? commit : push).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps remote warnings and their exact recovery actions', async () => {
         const outcome: ScmOperationOutcome = { v: 1, kind: 'effect_applied_with_warning', errorCode: 'REPOSITORY_REFRESH_FAILED', effect: { kind: 'remote', remote: 'origin', branch: 'main' }, nextActions: [{ kind: 'refresh' }] };
         push.mockResolvedValue({ success: false, outcome });

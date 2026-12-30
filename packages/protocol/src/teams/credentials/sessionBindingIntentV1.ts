@@ -8,15 +8,37 @@ import { z } from '../../zodRuntimePolicy.js';
 import { QualifiedConnectedAccountPurposeV1Schema } from '../../connect/connectedAccountPurposeIdentity.js';
 import { TeamCredentialRouteV1Schema, SessionTeamCredentialNativeDeliveryV1Schema } from './deliveryV1.js';
 export { SessionTeamCredentialNativeDeliveryV1Schema, type SessionTeamCredentialNativeDeliveryV1 } from './deliveryV1.js';
+import { ProviderWireProtocolSchema } from '../../providers/capabilities/v1.js';
 import { ProviderAgentTargetKeySchema, ProviderModelIdSchema, ProviderMachineIdSchema } from '../../providers/ids.js';
 import { TeamCredentialProviderApplicationV1Schema } from './providerModelCatalogV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
+import { AgentModelOptionValueIdSchema, AgentModelOptionSchema, ProviderModelDescriptorV1Schema, type ProviderModelDescriptorV1 } from '../../models/descriptor.js';
+import { isProviderThinkingSwitchValue, readProviderReasoningEffortOption } from '../../providers/catalog/reasoningEffort.js';
 
 export const SessionTeamCredentialNativeSourceV1Schema = lazyZodSchema(() => z.strictObject({
   sourceRevision: z.string().check(z.minLength(1), z.maxLength(512)),
   providerTicket: SessionTeamCredentialNativeDeliveryV1Schema.shape.providerTicket,
 }));
+
+const TeamDirectModelReasoningV1Schema = lazyZodSchema(() => z.strictObject({
+  thinkingControl: z.nonoptional(ProviderModelDescriptorV1Schema.shape.thinkingControl),
+  option: z.omit(AgentModelOptionSchema, { overridesWhenOn: true }),
+}).check(z.refine(({ option }) =>
+  readProviderReasoningEffortOption({ capabilities: { reasoningControls: 'supported' }, modelOptions: [option] }) !== null
+    && option.options?.every(choice => isProviderThinkingSwitchValue(choice.value)) === true,
+'Expected a binary reasoning option')));
+
+export type TeamDirectModelReasoningV1 = z.infer<typeof TeamDirectModelReasoningV1Schema>;
+
+/** Only the binary control for this exact catalog model travels with a Direct pick. */
+export function readTeamDirectModelReasoningV1(descriptor: ProviderModelDescriptorV1): TeamDirectModelReasoningV1 | undefined {
+  if (!descriptor.thinkingControl) return undefined;
+  const parsed = TeamDirectModelReasoningV1Schema.safeParse({
+    thinkingControl: descriptor.thinkingControl, option: readProviderReasoningEffortOption(descriptor),
+  });
+  return parsed.success ? parsed.data : undefined;
+}
 
 export const SessionTeamCredentialProviderModelSelectionV1Schema = lazyZodSchema(() => z.strictObject({
   agentTargetKey: ProviderAgentTargetKeySchema,
@@ -24,6 +46,16 @@ export const SessionTeamCredentialProviderModelSelectionV1Schema = lazyZodSchema
   application: z.optional(TeamCredentialProviderApplicationV1Schema),
   executionMachineId: z.optional(ProviderMachineIdSchema),
   nativeSource: z.optional(SessionTeamCredentialNativeSourceV1Schema),
+  reasoning: z.optional(z.nullable(TeamDirectModelReasoningV1Schema)),
+  requestedReasoningEffort: z.optional(AgentModelOptionValueIdSchema),
+  /** Home's policy decision for this binding. An authored intent cannot grant itself admission. */
+  directAdmission: z.optional(z.strictObject({
+    allowedProtocols: z.optional(z.array(ProviderWireProtocolSchema).check(z.minLength(1))),
+    reasoningEffort: z.optional(z.strictObject({
+      allowedValues: z.array(AgentModelOptionValueIdSchema).check(z.minLength(1)),
+      value: AgentModelOptionValueIdSchema,
+    }).check(z.refine(({ allowedValues, value }) => allowedValues.includes(value), 'Expected an admitted reasoning effort'))),
+  })),
 }).check(z.superRefine((selection, context) => {
   if (selection.application && selection.application.agentTargetKey !== selection.agentTargetKey) {
     context.addIssue({ code: 'custom', path: ['application'], message: 'Application must match the selected Agent target' });
@@ -76,12 +108,15 @@ export const SessionTeamCredentialBindingIntentV1Schema = lazyZodSchema(() => z.
     resourceId: z.string().check(z.minLength(1)), expectedResourceRevision: z.number().check(z.int(), z.nonnegative()),
     deliveryMode: TeamCredentialRouteV1Schema,
     /** Exact Team route for Provider-model bindings; retained inputs may omit it. */
-    teamId: z.optional(z.string().check(z.minLength(1))),
+    teamId: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     providerModelSelection: z.optional(SessionTeamCredentialProviderModelSelectionV1Schema),
     nativeDelivery: z.optional(SessionTeamCredentialNativeDeliveryV1Schema),
   }).check(z.superRefine((intent, context) => {
     if (intent.providerModelSelection && intent.slot.kind !== 'provider_model') {
       context.addIssue({ code: 'custom', path: ['providerModelSelection'], message: 'Provider selection requires the Provider-model slot' });
+    }
+    if (intent.providerModelSelection?.reasoning !== undefined && intent.deliveryMode !== 'direct') {
+      context.addIssue({ code: 'custom', path: ['providerModelSelection', 'reasoning'], message: 'Reasoning observation requires Direct delivery' });
     }
     const application = intent.providerModelSelection?.application;
     if (application && 'kind' in application && intent.deliveryMode !== 'direct') {
@@ -151,13 +186,41 @@ export function mergeSessionTeamCredentialBindingIntents(params: Readonly<{
   const explicitSlotKeys = new Set(explicit.map(({ key }) => key));
   return SessionTeamCredentialBindingIntentsV1Schema.parse([
     ...explicit.map(({ intent, key }) => {
-      if (intent.resourceId === null || intent.teamId !== undefined) return intent;
+      if (intent.resourceId === null) return intent;
+      const selection = intent.providerModelSelection;
+      const isDirectModel = intent.slot.kind === 'provider_model' && intent.deliveryMode === 'direct' && selection;
+      if (intent.teamId !== undefined && !isDirectModel) return intent;
       const matching = admitted.find(({ intent: candidate, key: admittedKey }) => admittedKey === key
         && candidate.resourceId === intent.resourceId && candidate.deliveryMode === intent.deliveryMode)?.intent;
-      return matching?.resourceId && matching.teamId ? { ...intent, teamId: matching.teamId } : intent;
+      const merged = intent.teamId === undefined && matching?.resourceId && matching.teamId !== undefined
+        ? { ...intent, teamId: matching.teamId } : intent;
+      const observed = isDirectModel ? readExactTeamDirectModelSelection(merged, matching) : undefined;
+      if (!selection || !observed) return merged;
+      const { application, executionMachineId, reasoning, requestedReasoningEffort } = observed;
+      return { ...merged, providerModelSelection: {
+        ...(application && executionMachineId ? { application, executionMachineId } : {}),
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        ...(requestedReasoningEffort !== undefined ? { requestedReasoningEffort } : {}),
+        ...selection,
+      } };
     }),
     ...admitted.filter(({ key }) => !explicitSlotKeys.has(key)).map(({ intent }) => intent),
   ]);
+}
+
+/** Carry an observation only with the same Direct model at the same share revision. */
+function readExactTeamDirectModelSelection(
+  target: SessionTeamCredentialBindingIntentV1,
+  source: SessionTeamCredentialBindingIntentV1 | null | undefined,
+): SessionTeamCredentialProviderModelSelectionV1 | undefined {
+  if (target.resourceId === null || target.slot.kind !== 'provider_model' || target.deliveryMode !== 'direct'
+    || target.teamId === undefined || source?.resourceId !== target.resourceId || source.slot.kind !== 'provider_model'
+    || source.deliveryMode !== 'direct' || source.teamId !== target.teamId
+    || source.expectedResourceRevision !== target.expectedResourceRevision) return undefined;
+  const selection = target.providerModelSelection;
+  const observed = source.providerModelSelection;
+  return selection && observed?.agentTargetKey === selection.agentTargetKey && observed.modelId === selection.modelId
+    ? observed : undefined;
 }
 
 export function encodeSessionTeamCredentialSlotKeyV1(slot: SessionTeamCredentialSlotV1): Uint8Array {
@@ -194,7 +257,7 @@ export function readTeamCredentialProviderModelSelection(
   const binding = findAssignedProviderModelCredentialBinding(input?.teamCredentialBindings);
   const legacyRef = input?.modelSelection?.ref;
   const ref = legacyRef ?? binding?.providerModelSelection;
-  if (!binding?.teamId || !ref || (legacyRef && legacyRef.providerConnectionId !== null)) return null;
+  if (binding?.teamId === undefined || !ref || (legacyRef && legacyRef.providerConnectionId !== null)) return null;
   return {
     kind: 'team_credential_provider_model', teamId: binding.teamId, resourceId: binding.resourceId,
     expectedResourceRevision: binding.expectedResourceRevision, deliveryMode: binding.deliveryMode,

@@ -9,6 +9,9 @@ import {
     type ExternalVoiceProviderSettingsDescriptor,
 } from '@/voice/settings/externalProviderSettings';
 import { resolveVoiceProviderIdForBindingScope } from '@/voice/settings/resolveVoiceProviderId';
+import { resolveLocalVoiceDaemonSpeechModels } from '@/voice/local/localVoiceSettings';
+import { resolveVoiceDaemonModelAvailabilityFromCatalogState } from '@/voice/settings/voiceProviderLocalAvailability';
+import type { DaemonVoiceModelCatalogObservationState } from '@/voice/settings/panels/modelCatalog/daemonVoiceModelCatalogObservation';
 
 export type VoiceStartRefusal = Readonly<{
     reasonKey: string;
@@ -55,7 +58,8 @@ export function resolveVoiceStartAdmission(input: Readonly<{
     registry: VoiceProviderRegistry;
     /** The session a scoped start would bind to, when the caller has one. */
     startSessionId: string | null;
-    voiceSettings: Pick<VoiceSettings, 'providerId' | 'providers'>;
+    voiceSettings: VoiceSettings;
+    daemonModelCatalog?: Pick<DaemonVoiceModelCatalogObservationState, 'statuses' | 'loading' | 'errorCode'>;
     credentialContext?: Omit<Parameters<typeof projectVoiceCredentialReadiness>[0], 'entry' | 'envelope'>;
 }>): VoiceStartAdmission {
     const providerReadyForBinding = resolveVoiceProviderIdForBindingScope(
@@ -101,6 +105,15 @@ export function resolveVoiceStartAdmission(input: Readonly<{
             credential)
         : null;
     const credentialReady = credentialRefusal === null;
+    const modelAvailability = input.providerId === 'local_conversation' && input.daemonModelCatalog
+        ? resolveVoiceDaemonModelAvailabilityFromCatalogState({
+            ...input.daemonModelCatalog,
+            ...resolveLocalVoiceDaemonSpeechModels(input.voiceSettings, { recognition: true, synthesis: true }),
+        }) : null;
+    // A cold catalog leaves Start responsible for the first runtime readiness check.
+    const modelRefusal = modelAvailability?.modelState === 'missing'
+        ? projectVoiceReadinessRequirement('realtime_conversation', input.providerId, 'model', 'missing')
+        : null;
     const refusal: VoiceStartRefusal | null = !entry
         ? { reasonKey: 'voice.readiness.provider_unselected', recoveryAction: 'open_setup' }
         : input.daemonLocalVoiceUnavailable
@@ -115,7 +128,7 @@ export function resolveVoiceStartAdmission(input: Readonly<{
                         ? { reasonKey: 'voice.readiness.settings_unknown', recoveryAction: 'open_provider_settings' }
                         : !input.globalStartAuthorized && !input.startSessionId
                             ? { reasonKey: 'commandPalette.commands.sessionRequiredBody', recoveryAction: 'open_session' }
-                            : null;
+                            : modelRefusal;
     return {
         canStart: refusal === null,
         refusal,

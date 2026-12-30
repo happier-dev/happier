@@ -3,6 +3,7 @@ import { useShellColumnVisibility, writeShellColumnVisibility } from '@/sync/dom
 import * as React from 'react';
 import { Stack, usePathname } from 'expo-router';
 import { View, Platform } from 'react-native';
+import { hapticsLight } from '@/components/ui/theme/haptics';
 import { useActiveServerAccountScope, useLocalSetting, useStorage, useAccountInventoryDemand } from '@/sync/domains/state/storage';
 import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { StorageState } from '@/sync/store/types';
@@ -327,6 +328,10 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
     const navigationColumn = !railShown && column.kind === 'none' ? SESSIONS_COLUMN : column;
     const [dragSidebarWidthPx, setDragSidebarWidthPx] = React.useState<number | null>(null);
     const [sidebarCollapseArmed, setSidebarCollapseArmed] = React.useState(false);
+    const onSidebarCollapseArmedChange = React.useCallback((armed: boolean) => {
+        setSidebarCollapseArmed(armed);
+        if (armed && Platform.OS === 'ios' && Platform.isPad) void hapticsLight();
+    }, []);
     const [sidebarOvershootPx, setSidebarOvershootPx] = React.useState(0);
 
     const stopScrollEventPropagationOnWeb = React.useCallback((event: { stopPropagation?: () => void }) => {
@@ -426,7 +431,7 @@ const DesktopSidebarChromeBridge = React.memo(function DesktopSidebarChromeBridg
             onDragWidthPx={handleSidebarWidthDrag}
             onCommitWidthPx={handleSidebarWidthCommit}
             collapse
-            onCollapseArmedChange={setSidebarCollapseArmed}
+            onCollapseArmedChange={onSidebarCollapseArmedChange}
             onCollapse={handleSidebarCollapse}
             onResetRequest={handleSidebarWidthReset}
             // The column is the navigation landmark, its resize handle included.

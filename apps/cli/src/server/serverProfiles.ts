@@ -1,5 +1,6 @@
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
-import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { isHomeApplicationTransportDowngrade, isPrivateHttpHomeApplicationUrl } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
 import { bindStoredCredentialToHomeAddress, canBindStoredCredentialToHomeAddress, clearCredentials, clearDeliberateHomeSignOut, clearServerProfileObservations, copyServerAccountChangesCursors, hasDeliberateHomeSignOut, readAccountChangesCursors, readServerProfileObservations, readSettingsWithServerProfileObservations as readSettings, readSettingsSync, readSavedHttpHomeIdentityId, readSignedInHomeIdentityId, readStoredCredentialCustodyForServerId, readStoredCredentialsForServerId, saveHttpHomeIdentityId, updateSettings, writeServerProfileLastUsedAt, type Settings } from '@/persistence';
 import { adoptMachineRegistrationIfMissing } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { describeServerSelectionRetry, deriveServerIdFromName, deriveServerIdFromUrl, isServerIdFilesystemSafe, sanitizeServerIdForFilesystem } from '@/server/serverId';
@@ -16,8 +17,11 @@ import { assertOrganizationPolicyEndpointAllowed } from '@happier-dev/protocol/o
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { readServerIdentityRecord } from '@happier-dev/cli-common/firstPartyRuntime/personalHome/layout';
 import { configuration } from '@/configuration';
+import { matchesServerProfileAddress, resolveServerProfileApiUrl } from '@/configuration/serverSelection';
+import { resolveActiveHomeHttpBaseUrl, resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HomeClientCertificateUnavailableError, parseHomeClientCertificateFiles, prepareHomeClientCertificateFiles, readHomeHttpsOrigin, type HomeClientCertificateFiles } from './homeClientCertificateFiles';
 import { isSameHomeEndpoint, isSameHomeRoute } from './homeConnectionRoute';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 function normalizeServerUrlForEnvId(url: string): string {
   return String(url ?? '').trim().replace(/\/+$/, '');
@@ -96,6 +100,7 @@ export type ServerProfile = Readonly<{
   name: string;
   serverUrl: string;
   localServerUrl?: string;
+  keptApplicationUrl?: string;
   webappUrl: string;
   createdAt: number;
   updatedAt: number;
@@ -146,13 +151,13 @@ export function formatDifferentHomeRefusal(profile: Pick<ServerProfile, 'id' | '
   const refusal = `A different Home answered for the saved entry "${profile.name}". Check that you're reaching the right Home.`;
   // Without a connection record nothing but the sign-in names the old Home. --server refuses such an entry on the local network.
   if (!profile.homeConnectionDescriptor) {
-    return `${refusal} If you replaced it, run "happier server use ${profile.id}", then "happier auth logout", and sign in again.`;
+    return `${refusal} If you replaced it, run "${readCliToolName()} server use ${profile.id}", then "${readCliToolName()} auth logout", and sign in again.`;
   }
   // `server set` also takes a plain http address on the local network, which --server-url refuses.
   const address = `--server-url ${profile.serverUrl}${profile.localServerUrl ? ` --local-server-url ${profile.localServerUrl}` : ''}`;
   // Removing the entry also deletes its sign-in, so nothing of it reaches the new Home.
-  return `${refusal} If you replaced it, run "happier server remove ${profile.id}", `
-    + `then "happier server set ${address}", and sign in again.`;
+  return `${refusal} If you replaced it, run "${readCliToolName()} server remove ${profile.id}", `
+    + `then "${readCliToolName()} server set ${address}", and sign in again.`;
 }
 
 export class ServerProfileDescriptorInvalidError extends Error {
@@ -205,9 +210,9 @@ function coerceProfile(value: any): ServerProfile | null {
     throw new ServerProfileDescriptorInvalidError(idRaw);
   }
 
-  const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(value, homeConnectionDescriptorResult.data);
+  const urls = resolveObservedServerProfileUrls(value, homeConnectionDescriptorResult.data);
 
-  if (!id || !serverUrl || !webappUrl) return null;
+  if (!id || !urls.serverUrl || !webappUrl) return null;
   const displayName = id === 'cloud'
     ? 'Happier Cloud'
     : name;
@@ -216,8 +221,7 @@ function coerceProfile(value: any): ServerProfile | null {
   return {
     id,
     name: displayName,
-    serverUrl,
-    ...(localServerUrl ? { localServerUrl } : {}),
+    ...urls,
     webappUrl,
     createdAt,
     updatedAt,
@@ -354,6 +358,25 @@ export async function isServerProfileHomeIdentityAmbiguous(homeServerIdentityId:
 export async function resolveServerProfileHomeIdentityId(profileId: string): Promise<string | null> {
   const servers = (await readSettings().catch(() => undefined))?.servers ?? {};
   return resolveSavedServerProfileHomeIdentityId(servers, profileId);
+}
+
+/** The portable Home identity and saved profile id for the current request, in preference order. */
+export async function resolveRequestHomeServerIds(): Promise<readonly string[]> {
+  const requestAddress = resolveServerHttpBaseUrl();
+  let profileId: string;
+  let servers: NonNullable<Settings['servers']>;
+  if (requestAddress === resolveActiveHomeHttpBaseUrl()) {
+    profileId = configuration.activeServerId;
+    servers = (await readSettings().catch(() => undefined))?.servers ?? {};
+  } else {
+    servers = (await readSettings()).servers ?? {};
+    const profiles = Object.values(servers).map(coerceProfile)
+      .filter(profile => profile && matchesServerProfileAddress(profile, requestAddress));
+    if (profiles.length !== 1 || !profiles[0]) return [];
+    profileId = profiles[0].id;
+  }
+  const homeId = resolveSavedServerProfileHomeIdentityId(servers, profileId);
+  return homeId ? [homeId, profileId] : [profileId];
 }
 
 /** Synchronous read of a saved profile's exact Home identity from the settings snapshot. */
@@ -529,8 +552,8 @@ export async function describeNoActiveHome(): Promise<string> {
     && isServerIdFilesystemSafe(process.env.HAPPIER_ACTIVE_SERVER_ID?.trim() ?? '');
   const instruction = describeServerSelectionRetry(hasEnvironmentSelection);
   return (await listServerProfiles()).length > 0
-    ? `No Home is active now. ${instruction} "happier server use <name>" to choose a saved one.`
-    : `No Home is set up on this computer. ${instruction} "happier setup" to choose one.`;
+    ? `No Home is active now. ${instruction} "${readCliToolName()} server use <name>" to choose a saved one.`
+    : `No Home is set up on this computer. ${instruction} "${readCliToolName()} setup" to choose one.`;
 }
 
 export function getActiveServerProfile(options: Readonly<{ required: false }>): Promise<ServerProfile | null>;
@@ -618,9 +641,18 @@ function resolveNewServerProfileBaseId(name: string, serverUrl: string): string 
   return 'cloud';
 }
 
+function keptServerUrlPreference(
+  serverUrl: string,
+  previousPublicServerUrl: string | undefined,
+  keepServerUrl?: boolean,
+): { publicServerUrl?: string } {
+  return keepServerUrl || previousPublicServerUrl === serverUrl ? { publicServerUrl: serverUrl } : {};
+}
+
 export async function addServerProfile(opts: Readonly<{
   name: string;
   serverUrl: string;
+  keepServerUrl?: boolean;
   localServerUrl?: string;
   webappUrl: string;
   use?: boolean;
@@ -650,6 +682,7 @@ export async function addServerProfile(opts: Readonly<{
       id,
       name,
       serverUrl,
+      ...keptServerUrlPreference(serverUrl, existing?.publicServerUrl, opts.keepServerUrl),
       ...(localServerUrl && localServerUrl !== serverUrl ? { localServerUrl } : {}),
       webappUrl,
       createdAt,
@@ -709,6 +742,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
   createIfMissing?: boolean;
   suggestedName?: string;
   webappUrl?: string;
+  /** The Home's advertised default for a new entry. */
+  advertisedWebappUrl?: string;
   observation: 'advisory' | 'exact';
   use?: boolean;
   /**
@@ -794,12 +829,22 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
 
     const rawExisting = servers[resolvedId];
     const existing = rawExisting ? coerceProfile(rawExisting) : null;
-    if (existing && isHomeApplicationTransportDowngrade(existing.serverUrl, descriptor.canonicalServerUrl)) {
+    const projected = existing && resolveObservedServerProfileUrls(rawExisting, descriptor);
+    const selectedUrl = projected?.localServerUrl ?? projected?.serverUrl ?? descriptor.canonicalServerUrl;
+    if (existing && (
+      isHomeApplicationTransportDowngrade(existing.localServerUrl ?? existing.serverUrl, selectedUrl)
+      || (existing.homeConnectionDescriptor
+        && isHomeApplicationTransportDowngrade(existing.homeConnectionDescriptor.canonicalServerUrl, descriptor.canonicalServerUrl))
+      || (opts.observation === 'advisory'
+        && isHomeApplicationTransportDowngrade(existing.serverUrl, descriptor.canonicalServerUrl))
+    )) {
       adoptedProfile = requireProfileProjection(rawExisting, resolvedId);
       return current;
     }
-    if (opts.use === true || (current?.activeServerId === resolvedId && existing && !urlsReferToSameServer(existing.serverUrl, incoming.canonicalServerUrl))) {
-      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', incoming.canonicalServerUrl);
+    const nextServerUrl = projected?.serverUrl ?? descriptor.canonicalServerUrl;
+    if (opts.use === true || (current?.activeServerId === resolvedId && existing
+      && !urlsReferToSameServer(existing.serverUrl, nextServerUrl))) {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', nextServerUrl);
     }
     // Another Home's revisions say nothing about this one's.
     const previous = reestablishes ? undefined : existing?.homeConnectionDescriptor;
@@ -847,6 +892,11 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
     const pairingServerUrl = opts.createIfMissing && resolvedId === configuration.activeServerId
       ? configuration.serverUrl
       : '';
+    const applicationOrigin = resolveDescriptorApplicationOrigin(descriptor);
+    const retainedApplicationOrigin = applicationOrigin
+      && isPrivateHttpHomeApplicationUrl(descriptor.canonicalServerUrl)
+      && isHomeApplicationTransportDowngrade(applicationOrigin, descriptor.canonicalServerUrl)
+      ? applicationOrigin : null;
     outcome = 'updated';
     keepsRoute = previous !== undefined && isSameHomeRoute(previous, descriptor);
     const nextProfile = {
@@ -857,8 +907,8 @@ export async function adoptServerProfileHomeConnectionDescriptor(opts: Readonly<
       } : {
         id: resolvedId,
         name: opts.suggestedName?.trim() || origin.hostname,
-        serverUrl: pairingServerUrl || descriptor.canonicalServerUrl,
-        webappUrl: requestedWebappUrl || origin.origin,
+        serverUrl: pairingServerUrl || retainedApplicationOrigin || descriptor.canonicalServerUrl,
+        webappUrl: requestedWebappUrl || opts.advertisedWebappUrl || origin.origin,
         createdAt: now,
         updatedAt: now,
       }),
@@ -947,8 +997,10 @@ export async function selectServerProfileByUrl(
 type ServerProfileUpsert = Readonly<{
   name: string;
   serverUrl: string;
+  keepServerUrl?: boolean;
   localServerUrl?: string;
   webappUrl: string;
+  preserveExistingWebappUrl?: true;
   use?: boolean;
 }>;
 
@@ -1006,6 +1058,7 @@ export async function upsertServerProfileByUrl(opts: ServerProfileUpsert): Promi
       ...profilePreferences,
       name: name || existing.name,
       serverUrl,
+      ...keptServerUrlPreference(serverUrl, servers[matchedId]?.publicServerUrl, opts.keepServerUrl),
       // Omission preserves an existing split URL. Supplying a local URL
       // equal to the canonical URL explicitly collapses that split.
       ...(opts.localServerUrl !== undefined
@@ -1015,7 +1068,7 @@ export async function upsertServerProfileByUrl(opts: ServerProfileUpsert): Promi
               : undefined,
           }
         : {}),
-      webappUrl,
+      webappUrl: opts.preserveExistingWebappUrl ? existing.webappUrl : webappUrl,
       updatedAt: now,
     }, existing);
     upsertedProfile = requireProfileProjection(nextProfile, matchedId);
@@ -1168,14 +1221,14 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
     const name = existing?.name || requestedName || id;
     const createdAt = existing?.createdAt || now;
     const canonicalUrl = existing?.homeConnectionDescriptor?.canonicalServerUrl;
-    const { publicServerUrl: _previousPublicUrl, ...savedProfile } = rawExisting;
+    const { publicServerUrl: previousPublicServerUrl, ...savedProfile } = rawExisting;
     const next = retainUnchangedProfileTimestamp({
       ...savedProfile,
       id,
       name,
       serverUrl,
-      // Preserve a selected carrier alias even when the descriptor publishes a different origin.
-      ...(canonicalUrl && canonicalUrl !== serverUrl ? { publicServerUrl: serverUrl } : {}),
+      // A named edit can select a carrier alias even when its descriptor publishes a different origin.
+      ...keptServerUrlPreference(serverUrl, previousPublicServerUrl, canonicalUrl !== undefined && canonicalUrl !== serverUrl),
       ...(opts.localServerUrl !== undefined
         ? { localServerUrl: localServerUrl && localServerUrl !== serverUrl ? localServerUrl : undefined }
         : {}),
@@ -1194,6 +1247,33 @@ export async function setServerProfileEndpointsById(opts: Readonly<{
   return withProfileUsage(updatedProfile, shouldUse ? now : undefined);
 }
 
+function resolveSavedServerProfileCertificateUrl(
+  entry: NonNullable<Settings['servers']>[string],
+  profile: ServerProfile,
+): string {
+  const saved = resolveObservedServerProfileUrls(entry, undefined);
+  const origin = profile.clientCertificate?.origin;
+  if (origin) {
+    // Files belong to the literal TLS origin they were configured for.
+    const current = [saved.localServerUrl, entry.serverUrl, profile.serverUrl]
+      .find(url => url && readHomeHttpsOrigin(url) === origin);
+    if (current) return resolveServerProfileApiUrl({ serverUrl: current });
+  }
+  return resolveServerProfileApiUrl(saved);
+}
+
+export async function readSavedServerProfileCertificateTarget(identifier: string): Promise<Readonly<{
+  serverUrl: string;
+  clientCertificate: HomeClientCertificateFiles | undefined;
+}>> {
+  const { entry, profile } = await readServerProfileEntry(identifier);
+  const savedUrl = resolveSavedServerProfileCertificateUrl(entry, profile);
+  return {
+    serverUrl: readHomeHttpsOrigin(savedUrl) ? savedUrl : resolveServerProfileApiUrl(profile),
+    clientCertificate: profile.clientCertificate,
+  };
+}
+
 export async function setServerProfileClientCertificate(opts: Readonly<{
   serverId: string;
   credential: Readonly<{ certificatePath: string; keyPath: string }> | null;
@@ -1202,19 +1282,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
   await opts.assertCurrent?.();
   const { entry, profile } = await readServerProfileEntry(opts.serverId);
   let homeUnavailable = false;
-  const { resolveServerProfileApiUrl } = await import('@/configuration/serverSelection');
-  const resolveCertificateUrl = (row: typeof entry, projected: ServerProfile): string => {
-    const saved = resolveObservedServerProfileUrls(row, undefined);
-    const origin = projected.clientCertificate?.origin;
-    if (origin) {
-      // Files belong to the literal TLS origin they were configured for.
-      const current = [saved.localServerUrl, row.serverUrl, projected.serverUrl]
-        .find(url => url && readHomeHttpsOrigin(url) === origin);
-      if (current) return resolveServerProfileApiUrl({ serverUrl: current });
-    }
-    return resolveServerProfileApiUrl(saved);
-  };
-  const targetUrl = resolveCertificateUrl(entry, profile);
+  const targetUrl = resolveSavedServerProfileCertificateUrl(entry, profile);
   const files = opts.credential ? prepareHomeClientCertificateFiles(
     targetUrl, opts.credential.certificatePath, opts.credential.keyPath,
   ) : undefined;
@@ -1244,7 +1312,7 @@ export async function setServerProfileClientCertificate(opts: Readonly<{
     if (!raw) throw Object.assign(new Error('The saved profile is no longer available.'), { code: 'invalid_arguments' });
     const saved = requireProfileProjection(raw, profile.id);
     if (files && (
-      resolveCertificateUrl(raw, saved) !== targetUrl
+      resolveSavedServerProfileCertificateUrl(raw, saved) !== targetUrl
       || saved.homeConnectionDescriptor?.homeServerIdentityId !== profile.homeConnectionDescriptor?.homeServerIdentityId
     )) throw new HomeClientCertificateUnavailableError('invalid_configuration');
     if (isDeepStrictEqual(saved.clientCertificate, files)) return current;

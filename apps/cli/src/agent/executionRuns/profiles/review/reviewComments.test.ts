@@ -1,3 +1,5 @@
+import { DocPassageRefV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
+import { locateDocPassageV1 } from '@happier-dev/protocol/artifacts/artifactPassageV1';
 import { DEFAULT_AGENT_ID } from '@happier-dev/protocol/agents/defaultAgent';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readCapturedField } from '@/testkit/http/capturedRequest';
@@ -12,7 +14,6 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import {
   REVIEW_COMMENT_PRINCIPAL_HEADER_V1,
   readBackendTargetRefV2,
-  buildBackendTargetKeyV2,
   ReviewCommentCreateRequestV1Schema,
   ReviewCommentPrincipalHeaderV1Schema,
   ReviewCommentTransitionRequestV1Schema,
@@ -23,6 +24,7 @@ import {
   deriveReviewCommentStructuralMutationV1,
   splitReviewCommentV1,
   sealReviewCommentSensitiveEnvelopeV1,
+  openReviewCommentSensitiveEnvelopeV1,
   type ReviewCommentCreateRequestV1,
   type ReviewCommentPreparedRecordV1,
   createReviewCommentPrincipalSigningInputV1,
@@ -61,7 +63,6 @@ import { createLocalScmRepositoryFixture, runScmExecutable } from '@/testkit/scm
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { buildReviewFindingsV2Payload } from '@/agent/reviews/normalize/buildReviewFindingsV2Payload';
 import { ReviewProfile } from './ReviewProfile';
-import { buildExecutionRunProfileCatalog } from '../intentRegistry';
 import { prepareReviewRoundV1 } from '@happier-dev/protocol/reviews/prepareReviewRoundV1';
 import { ReviewStartInputSchema, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import type { ReadPullRequestComparisonPage } from '@/scm/comparisons/readPullRequestComparisonPage';
@@ -190,6 +191,72 @@ afterEach(async () => {
 });
 
 describe('canonical review Run comments', () => {
+  it('reopens a Document finding with its original sentence when a later edition removes it', async () => {
+    const quote = 'The switch turns on automatically.';
+    const markdown = `In stand-by, the controller waits. ${quote} Record the result.
+
+Repeat. Repeat.`;
+    const revision = { headerVersion: 4, bodyVersion: 7 };
+    const ref = { kind: 'doc', artifactId: 'release-notes', serverId: 'home-a' };
+    const stored: ReturnType<typeof plainStoredComment>[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      const comment = commentForCreate(body);
+      stored.push(plainStoredComment(comment));
+      return { status: 200, data: { comment, replayed: false } };
+    });
+
+    await expect(service().materialize({ run: { ...run(), intentInput: {
+      reviewReviewerId: 'claude', scope: 'document',
+      subject: { kind: 'document', artifactId: ref.artifactId, bodyVersion: revision.bodyVersion },
+      reviewDocumentEdition: { ref, title: 'Release notes', markdown, revision },
+    } }, reviewedFingerprint: null, findings: [
+      { ...findings[1]!, id: 'precise', evidence: quote },
+      { ...findings[1]!, id: 'ambiguous', evidence: 'Repeat.' },
+    ] })).resolves.toMatchObject({ status: 'materialized', commentIds: ['comment-precise', 'comment-ambiguous'] });
+
+    const [precise, ambiguous] = stored.map(({ structural, sensitiveEnvelope }) => {
+      const opened = openReviewCommentSensitiveEnvelopeV1({ structural, envelope: sensitiveEnvelope, mode: 'plain' });
+      if (opened.status !== 'available') throw new Error('Review finding could not be opened');
+      return opened.comment;
+    });
+    expect(precise).toMatchObject({ anchor: { kind: 'doc_passage', passage: { ref, revision, quote } } });
+    expect(ambiguous).toMatchObject({ anchor: { kind: 'finding', findingId: 'ambiguous' } });
+    const target = DocPassageRefV1Schema.parse(precise?.anchor && 'passage' in precise.anchor ? precise.anchor.passage : undefined);
+    expect(locateDocPassageV1({ target, source: markdown, revision })).toEqual({ state: 'exact', range: target.range });
+    expect(locateDocPassageV1({ target, source: markdown.replace(quote, ''),
+      revision: { ...revision, bodyVersion: revision.bodyVersion + 1 } })).toEqual({ state: 'detached' });
+  });
+
+  it('keeps the same finding on different saved Document editions separately anchored', async () => {
+    const ref = { kind: 'doc', artifactId: 'release-notes', serverId: 'home-a' };
+    const published: ReviewCommentV1[] = [];
+    vi.mocked(axios.post).mockImplementation(async (_url, body) => {
+      const comment = commentForCreate(body);
+      published.push(comment);
+      return { status: 200, data: { comment, replayed: false } };
+    });
+
+    for (const [bodyVersion, quote] of [[7, 'Restart the controller.'], [8, 'Replace the controller.'],
+      [8, 'Replace the controller.']] as const) {
+      await expect(service().materialize({ run: { ...run(), intentInput: {
+        reviewReviewerId: 'claude', scope: 'document',
+        subject: { kind: 'document', artifactId: ref.artifactId, bodyVersion },
+        reviewDocumentEdition: {
+          ref, title: 'Release notes', markdown: quote, revision: { headerVersion: 4, bodyVersion },
+        },
+      } }, reviewedFingerprint: null, findings: [{ ...findings[1]!, evidence: quote }] }))
+        .resolves.toMatchObject({ status: 'materialized' });
+    }
+
+    expect(published).toMatchObject([
+      { anchor: { kind: 'doc_passage', passage: { revision: { bodyVersion: 7 }, quote: 'Restart the controller.' } } },
+      { anchor: { kind: 'doc_passage', passage: { revision: { bodyVersion: 8 }, quote: 'Replace the controller.' } } },
+      { anchor: { kind: 'doc_passage', passage: { revision: { bodyVersion: 8 }, quote: 'Replace the controller.' } } },
+    ]);
+    expect(published[0]?.findingIdentity).not.toEqual(published[1]?.findingIdentity);
+    expect(published[1]?.findingIdentity).toEqual(published[2]?.findingIdentity);
+  });
+
   it('publishes the saved location without attaching current workspace contents', async () => {
     vi.mocked(axios.post).mockImplementation(async (_url, body) => ({ status: 200,
       data: { comment: commentForCreate(body), replayed: false } }));
@@ -415,6 +482,47 @@ describe('canonical review Run comments', () => {
     expect(vi.mocked(axios.post).mock.calls.map(([, body]) => (body as { snapshot: unknown }).snapshot))
       .toMatchObject([{ source: 'diffSide', selectedLines: ['captured first'] }, { source: 'diffSide', selectedLines: ['captured second'] }]);
   }));
+
+  it('keeps a person’s decision when a tool rewords a uniquely keyed finding', async () => {
+    const saved: ReviewCommentV1[] = [];
+    const execute: ReviewCommentActionExecutor = Object.assign(async (actionId: string, input: unknown) => {
+      if (actionId === 'reviews.comments.list') return { items: saved, cursor: null };
+      expect(actionId).toBe('reviews.comments.reply');
+      const parent = saved.find(comment => comment.id === (input as { parentCommentId: string }).parentCommentId)!;
+      return { parent, comment: { ...parent, id: 'tool-reworded-reply', parentCommentId: parent.id } };
+    }, { createBatch: async (items: readonly { input: unknown }[]) => items.map(({ input }) => {
+      const request = ReviewCommentCreateRequestV1Schema.parse(input);
+      const existing = saved.find(comment => comment.findingIdentity === request.findingIdentity);
+      if (existing) return { ok: true as const, replayed: false, comment: existing };
+      const comment: ReviewCommentV1 = { ...commentForCreate(input), appearances: request.appearance ? [request.appearance] : [] };
+      saved.push(comment);
+      return { ok: true as const, replayed: false, comment };
+    }) });
+    const owner = createReviewRunCommentService({ cwd: root, scope: { workspace }, execute });
+    const report = async (roundOrdinal: number, entries: readonly { id: string; title: string; key?: string }[], reviewerId = 'claude') =>
+      owner.materialize({ run: { ...run(), intentInput: { reviewReviewerId: reviewerId } },
+        reviewedFingerprint: null, review: { reviewId: 'review-1', roundOrdinal },
+        findings: entries.map(({ id, title, key }) => ({ ...findings[0]!, id, title, summary: title, toolFindingKey: key })),
+      });
+    const key = 'clawpatch:settings:correctness:2f91';
+    const original = await report(1, [{ id: 'original', title: 'The first wording', key }, { id: 'legacy', title: 'Unkeyed' }]);
+    expect(original.commentIds).toEqual(['comment-original', 'comment-legacy']);
+    saved[0] = { ...saved[0]!, state: 'resolved', transitions: [{
+      transitionId: 'person-fixed', fromState: 'open', toState: 'resolved', transitionedAt: 2,
+      transitionedBy: { kind: 'user', userId: 'account-1' },
+    }] };
+    const reworded = await report(2, [{ id: 'new-words', title: 'Different words', key }, { id: 'legacy-again', title: 'Unkeyed' }]);
+    expect(reworded).toMatchObject({ status: 'materialized', comments: [
+      { comment: { id: 'comment-original', state: 'resolved' } }, { comment: { id: 'comment-legacy' } },
+    ] });
+    expect((await report(3, [{ id: 'other-reviewer', title: 'Other reviewer', key }], 'other')).commentIds)
+      .toEqual(['comment-other-reviewer']);
+    expect((await report(4, [{ id: 'duplicate-a', title: 'First occurrence', key },
+      { id: 'duplicate-b', title: 'Second occurrence', key }])).commentIds)
+      .toEqual(['comment-duplicate-a', 'comment-duplicate-b']);
+    expect((await report(5, [{ id: 'ambiguous', title: 'Ambiguous occurrence', key }])).commentIds)
+      .toEqual(['comment-ambiguous']);
+  });
 
   it('keeps a finding found again in other words when its reply or its reopening is refused, and says which words were lost', async () => {
     const saved = (id: string): ReviewCommentV1 => ({ ...commentForCreate({ workspace, runId: 'older-run', findingId: id, findingIdentity: id.repeat(64),
@@ -780,7 +888,7 @@ describe('canonical review Run comments', () => {
     expect(await installedRecords.read(reviewRound.reviewId)).toBeNull();
   }));
 
-  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'paid-unconfirmed', 'paid-consented', 'paid-shared-options', 'paid-alias-unconfirmed', 'paid-account-default', 'paid-account-override', 'paid-account-bounded'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
+  it.each(['ephemeral', 'resumable', 'saved-work', 'fresh', 'launch-failed', 'launch-cleanup-failed', 'legacy-unconfirmed', 'legacy-confirmed'] as const)('starts a new native round from the retained requester and launch selection (%s)', async mode => runWithScmAccountScope('new-native-round', async () => {
     const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'review-new-round-' });
     repositories.push(fixture.rootPath);
     const comparisonScope = mode === 'saved-work' ? {} : { sessionId: 'session-1' };
@@ -816,7 +924,7 @@ describe('canonical review Run comments', () => {
       reviewRound, reviewReviewerId: 'step-1-reviewer-1', reviewRoundSettlement: 'execution', comparisonId: first.comparison.id };
     const settled: ExecutionRunState = { ...run(), status: mode === 'saved-work' ? 'cancelled' : 'succeeded',
       requesterWorkAttributionV1: { serverId: 'home', accountId: 'new-native-round', machineId: 'machine-1', installationId: 'installation-1' },
-      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('paid-') ? 'ephemeral' : 'resumable',
+      retentionPolicy: mode === 'ephemeral' || mode === 'launch-failed' || mode === 'launch-cleanup-failed' || mode.startsWith('legacy-') ? 'ephemeral' : 'resumable',
       ...(mode === 'saved-work' ? { sessionId: null, reviewWorkPreparedCwd: fixture.rootPath } : {}),
       ...(mode === 'resumable' ? { resumeHandle: { kind: 'provider_session.v1',
         backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: 'claude' }), providerSessionId: 'original-conversation' } } : {}),
@@ -828,49 +936,30 @@ describe('canonical review Run comments', () => {
           summary: 'Prior round found missing validation.', findings, generatedAtMs: 2 }), reviewOutcome: 'partial' } } }),
       intentInput: settledIntentInput,
     };
-    const paid = mode.startsWith('paid-');
-    const explicitCostConsent = mode === 'paid-consented' || mode === 'paid-shared-options' ? true : mode === 'paid-account-override' ? false : undefined;
-    const paidAutomaticWork = mode === 'paid-account-default' || mode === 'paid-account-override'
-      ? { mode: 'unlimited' } as const
-      : mode === 'paid-account-bounded' ? { mode: 'bounded', perRunUsd: 2 } as const : { mode: 'manual' } as const;
-    const freshConsent = explicitCostConsent ?? (paidAutomaticWork.mode === 'unlimited');
-    const reviewerEngineId = mode === 'paid-alias-unconfirmed'
-      ? buildBackendTargetKeyV2(readBackendTargetRefV2(settled.backendTarget)) : 'claude';
-    const profileCatalog = buildExecutionRunProfileCatalog(paid ? [{
-      id: 'paid-review', intent: 'review', title: 'Paid reviewer', promptAsset: 'review-prompt', compatibleAgents: ['claude'],
-      defaults: { retention: 'ephemeral', runClass: 'bounded', io: 'streaming' },
-      metadata: { reviewCostConsentOption: 'acceptCharge' },
-      optionsSchema: { type: 'object', properties: { acceptCharge: { type: 'boolean', title: 'Accept estimate' } } },
-    }] : []);
-    const initial: ExecutionRunState = paid ? { ...settled, profileId: 'paid-review',
-      intentInput: { ...settledIntentInput, acceptCharge: true,
-        engines: { claude: { acceptCharge: true, effort: 'high' }, [reviewerEngineId]: { acceptCharge: true, effort: 'high' } },
-        reviewers: [{ kind: 'engine', engineId: reviewerEngineId,
-          // This reviewer's thinking level is saved for its engine, not on the reviewer itself.
-          ...(mode === 'paid-shared-options' ? {} : { options: { acceptCharge: true, effort: 'high' } }) }] } } : settled;
+    const historical = mode.startsWith('legacy-');
+    const initial: ExecutionRunState = historical ? { ...settled, profileId: 'retained-review',
+      intentInput: { ...settledIntentInput, engines: { claude: { effort: 'high' } } } } : settled;
     const started: ExecutionRunManagerStartParams[] = [];
     const result = await runWithScmAccountScope('different-live-account', () => applyExecutionRunAction({ runId: initial.runId,
-      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : explicitCostConsent === undefined ? {} : { costConsent: explicitCostConsent } },
+      params: { actionId: 'review.new_round', input: mode === 'fresh' ? { fresh: true } : historical ? { costConsent: mode === 'legacy-confirmed' } : {} },
       runs: new Map([[initial.runId, initial]]), controllers: new Map(), parentProvider: 'claude',
       voiceAgentManager: {} as import('@/agent/voice/agent/VoiceAgentManager').VoiceAgentManager,
-      profileCatalog, reviewComments: comments, readPaidAutomaticWork: async () => paidAutomaticWork, startRun: async input => { started.push(input);
+      reviewComments: comments, startRun: async input => { started.push(input);
         if (mode === 'launch-cleanup-failed') { launchRefused = true; throw Object.assign(new Error('Selected model cannot write structured output'), { code: 'model_structured_output_unsupported' }); }
         if (mode === 'launch-failed') throw Object.assign(new Error('Provider unavailable'), { code: 'execution_run_failed' });
         return { runId: 'next-run', callId: 'next-call', sidechainId: 'next-sidechain' }; },
     }));
-    if (paid) {
+    if (historical) {
       expect(result).toMatchObject({ ok: true });
-      expect(started[0]).toMatchObject({ profileId: 'paid-review' });
+      expect(started[0]).toMatchObject({ profileId: 'retained-review' });
       const profileSourceCustody = { kind: 'development', registeredRootId: '/private/review-plugin' } as const;
       const header = projectExecutionRunPublicState({ ...initial, profileSourceCustody });
-      expect(header).toMatchObject({ profileId: 'paid-review', profileSourceCustody });
+      expect(header).toMatchObject({ profileId: 'retained-review', profileSourceCustody });
       const sessionUpdate = projectExecutionRunSessionUpdateState(header);
       expect(sessionUpdate).not.toHaveProperty('profileId');
       expect(sessionUpdate).not.toHaveProperty('profileSourceCustody');
       expect(JSON.stringify(sessionUpdate)).not.toContain(profileSourceCustody.registeredRootId);
-      expect(started[0]?.intentInput).toMatchObject({ acceptCharge: freshConsent,
-        engines: { claude: { acceptCharge: freshConsent, effort: 'high' }, [reviewerEngineId]: { acceptCharge: freshConsent, effort: 'high' } },
-        reviewers: [{ options: { acceptCharge: freshConsent, effort: 'high' } }] });
+      expect(started[0]?.intentInput).toMatchObject({ engines: { claude: { effort: 'high' } } });
     }
     if (mode === 'launch-cleanup-failed') {
       expect(result).toMatchObject({ ok: false, errorCode: 'model_structured_output_unsupported' });
@@ -2292,3 +2381,32 @@ it.each([
     expect((await records.read(reviewRound.reviewId))?.rounds.map(round => round.state)).toEqual(['failed', 'running']);
   }
 }));
+
+it('opens the current Document edition when a detached native Review starts another round', async () => {
+  const subject = { kind: 'document' as const, artifactId: 'release-notes', bodyVersion: 1 };
+  const records = createInMemoryReviewRecordPortV1();
+  const { reviewRound } = await records.start({
+    reviewId: 'document-review', title: 'Release notes', subjectKind: 'document', subject,
+    sourceKind: 'direct', reviewerIds: ['step-1-reviewer-1'], startedAt: 1, initialState: 'completed',
+  });
+  const reviewComments = createReviewRunCommentService({
+    cwd: root, scope: { workspace }, execute: async () => ({ items: [], cursor: null }), reviewRecords: records,
+  });
+  const current = { ...subject, bodyVersion: 3 };
+  const edition = { ref: { kind: 'doc' as const, artifactId: subject.artifactId }, revision: { headerVersion: 1, bodyVersion: current.bodyVersion },
+    title: 'Release notes', markdown: 'Current edition.' };
+  const prepared = await reviewComments.prepareNewRound({ ...run(), sessionId: null, status: 'succeeded', intentInput: {
+    reviewRound, instructions: 'Review the clarity of the release notes.', scope: 'document', subject,
+    reviewers: [{ kind: 'engine', engineId: DEFAULT_AGENT_ID }],
+  } }, {
+    readPullRequestComparisonPage: async () => { throw new Error('Document requested SCM evidence'); },
+    readDocumentEdition: async request => {
+      expect(request).toEqual({ artifactId: subject.artifactId });
+      return { ok: true, edition, subject: current };
+    },
+  });
+  expect(prepared).toMatchObject({ reviewInput: { subject: current }, reviewDocumentEdition: edition });
+  expect((await records.read(reviewRound.reviewId))?.rounds).toMatchObject([
+    { ordinal: 1, subject }, { ordinal: 2, subject: current },
+  ]);
+});

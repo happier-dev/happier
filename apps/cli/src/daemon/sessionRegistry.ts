@@ -1,7 +1,12 @@
 import type { PermissionIntent } from '@happier-dev/agents';
+import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
+import { SessionConnectedAccountGrantRefV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { retireGoneLocalSessionRpcHost } from '@/session/transport/rpc/localSessionRpcChannel';
+import { retirePendingRunHandoversForHost } from './connectedServices/runs/pendingRunTeamAccount';
+import { ConnectedServicesBindingsIngressSchema, type ConnectedServicesBindingsV2 } from './connectedServices/parseConnectedServicesBindings';
 import { configuration } from '@/configuration';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type { SessionHeldAgentV1 } from '@/subprocess/supervision/sessionHolder';
@@ -13,12 +18,13 @@ import { dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import * as z from 'zod/mini';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { ExternalSessionsAgentIdSchema, ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
-import { SessionRolesV1Schema } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { SessionRolesV1Schema, type SessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { RestrictedSessionStartValuesV1Schema } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { ApprovalProfileIdV1Schema, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfileIdV1';
-import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { SessionTeamCredentialBindingIntentsV1Schema, replaceProviderModelCredentialBinding } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { CATALOG_AGENT_IDS } from '@/agent/catalog/ids';
 import {
   SessionRunnerRespawnDescriptorV1Schema,
@@ -51,6 +57,11 @@ import { RequesterWorkAttributionStoredReadV1Schema, RequesterWorkAttributionV1S
 import type { ConnectedServiceMaterializedStateObservationBinding } from './connectedServices/materialization/materializer';
 import { isPidPlaceholderSessionId, parseSessionTrackingKey, type SessionTrackingKey } from './sessions/sessionTrackingKey';
 import type { TrackedSession } from './types';
+
+const RetainedConversationTranscriptSchema = lazyZodSchema(() => z.strictObject({
+  agentId: ExternalSessionsAgentIdSchema,
+  source: ExternalSessionsSourceSchema,
+}));
 
 const ConnectedServiceMaterializedStateObservationBindingSchema = lazyZodSchema(() => z.strictObject({
   agentId: z.string().check(z.minLength(1)),
@@ -88,6 +99,9 @@ const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   role: z.optional(SessionRolesV1Schema),
   // Which key the person's device sealed for the Session; not the key.
   sessionKeyDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+  guestWorkKey: z.optional(z.string().check(z.base64(), z.refine(value => decodeBase64(value).length === 32))),
+  startConnectedAccounts: z.optional(z.readonly(z.array(SessionConnectedAccountGrantRefV1Schema))),
+  automaticConnectedServices: z.optional(z.readonly(z.array(ConnectedAccountServiceKeySchema))),
   // References to what the start picked. Each launch reads the values from the Session's own grants.
   picks: z.optional(z.strictObject({
     secretReferenceOverlay: z.optional(SecretReferenceOverlayV1Schema),
@@ -165,6 +179,7 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   })),
   agentRuntimeDaemonServiceSessionOpenAttestation:
     z.optional(AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema),
+  retainedConversationTranscript: z.optional(RetainedConversationTranscriptSchema),
   // Non-secret byte-retention facts for the exact live runner. Destructive
   // managed-dependency owners revalidate the marker's process identity before
   // consulting these pins; effect authority remains in the private document.
@@ -214,6 +229,7 @@ const StoppedScopedSessionSchema = lazyZodSchema(() => z.strictObject({
   memberPlacement: z.optional(RequesterWorkAttributionV1Schema),
   /** The Agent's own conversation id. */
   conversationId: z.optional(z.string().check(z.minLength(1))),
+  retainedConversationTranscript: z.optional(RetainedConversationTranscriptSchema),
   /** The person stopped it, so a message of their Agent waits for them. */
   personStoppedAt: z.optional(z.number().check(z.int(), z.nonnegative())),
 }));
@@ -251,7 +267,9 @@ function readStoppedScopedSessionFromMarker(marker: StoredDaemonSessionMarker): 
   const memberPlacement = projectSessionMemberPlacement(marker);
   return StoppedScopedSessionSchema.parse({ v: 1, sessionId: marker.happySessionId,
     scopedSessionRequester: marker.scopedSessionRequester, ...(memberPlacement ? { memberPlacement } : {}),
-    ...recovery, respawn: writeSessionRunnerRespawnDescriptorForPersistence(recovery.respawn),
+    ...recovery, ...(marker.retainedConversationTranscript && recovery.conversationId ? {
+      retainedConversationTranscript: marker.retainedConversationTranscript,
+    } : {}), respawn: writeSessionRunnerRespawnDescriptorForPersistence(recovery.respawn),
     ...(marker.personStoppedAt === undefined ? {} : { personStoppedAt: marker.personStoppedAt }) });
 }
 
@@ -265,16 +283,17 @@ async function keepStoppedSessionRecord(marker: StoredDaemonSessionMarker): Prom
   const scoped = readStoppedScopedSessionFromMarker(marker);
   const memberPlacement = projectSessionMemberPlacement(marker);
   const stopped = scoped ?? (memberPlacement && { v: 2 as const, sessionId: marker.happySessionId, memberPlacement });
+  if (!stopped && process.platform !== 'linux') return;
   const path = stoppedSessionRecordPath(marker.happySessionId);
-  if (stopped) {
-    await mkdir(dirname(path), { recursive: true });
-    await writeJsonAtomic(path, stopped);
-    return;
-  }
-  // An ordinary runner replaced the member. Keep an existing scoped start intact.
-  if (process.platform !== 'linux') return;
-  const previous = await readStoppedSessionRecordFile(path);
-  if (previous && !('scopedSessionRequester' in previous)) await unlink(path);
+  await runWithStoppedSessionMutationLock(path, async () => {
+    if (stopped) {
+      await writeJsonAtomic(path, stopped);
+      return;
+    }
+    // An ordinary runner replaced the member. Keep an existing scoped start intact.
+    const previous = await readStoppedSessionRecordFile(path);
+    if (previous && !('scopedSessionRequester' in previous)) await unlink(path);
+  });
 }
 
 async function parseStoppedSessionRecordFile(path: string): Promise<StoppedSessionRecord | null> {
@@ -298,6 +317,20 @@ async function readStoppedSessionRecordFile(path: string): Promise<StoppedSessio
 async function readStoppedScopedSessionFile(path: string): Promise<StoppedScopedSession | null> {
   const record = await readStoppedSessionRecordFile(path);
   return record && 'scopedSessionRequester' in record ? record : null;
+}
+
+/** Private native address for an admitted requester and its exact stopped Session on this installation. */
+export async function readStoppedScopedSessionTranscript(
+  target: RequesterWorkAttributionV1 & Readonly<{ sessionId: string }>,
+  openedWithSessionKey: boolean,
+) {
+  const record = await readStoppedScopedSessionFile(stoppedSessionRecordPath(target.sessionId));
+  if (!record || record.sessionId !== target.sessionId || !record.conversationId || !record.retainedConversationTranscript) return null;
+  const { attribution, homeServerIdentityId, sessionKeyDigest } = record.scopedSessionRequester;
+  if (sessionKeyDigest && !openedWithSessionKey) return null;
+  if (homeServerIdentityId !== target.serverId || attribution.accountId !== target.accountId
+      || attribution.machineId !== target.machineId || attribution.installationId !== target.installationId) return null;
+  return { ...record.retainedConversationTranscript, remoteSessionId: record.conversationId };
 }
 
 /** What this Machine keeps of each scoped Session to run it again. A runner's marker is newer than the record of an earlier one. */
@@ -338,6 +371,19 @@ export async function listKeptScopedSessionIds(): Promise<ReadonlySet<string>> {
   return new Set((await readKeptScopedSessions()).kept.keys());
 }
 
+/** Finds the kept start for an exact Workflow step whose plain Session id is assigned by Home. */
+export async function findKeptScopedWorkflowStepSession(input: Readonly<{
+  runId: string; requesterAccountId: string; creationKey: string;
+}>): Promise<StoppedScopedSession | null> {
+  const { kept } = await readKeptScopedSessions();
+  return [...kept.values()].find(record => {
+    const binding = record.scopedSessionRequester.start?.binding;
+    return binding?.accountId === input.requesterAccountId && binding.accountEncryptionMode === 'plain'
+      && binding.enrolledWorkflowRunStep?.pressed === true && binding.enrolledWorkflowRunStep.runId === input.runId
+      && binding.enrolledWorkflowRunStep.creationKey === input.creationKey;
+  }) ?? null;
+}
+
 /** What this scoped Session runs again from. Whether a runner is still there is for the start owner to find out. */
 export async function readKeptScopedSession(sessionId: string): Promise<StoppedScopedSession | null> {
   return (await readKeptScopedSessions()).kept.get(sessionId) ?? null;
@@ -357,21 +403,29 @@ export async function keepsNoScopedSession(sessionId: string): Promise<boolean> 
     && !await isRecorded();
 }
 
-/** The person of this scoped Session pressed Stop. The mark goes when the Session runs again: that runner has a marker of its own. */
-export async function keepScopedSessionStoppedByPerson(sessionId: string): Promise<void> {
+/** Records the scoped Session's wake hold until its next runner takes over. */
+export async function keepScopedSessionStoppedByPerson(sessionId: string, target?: RequesterWorkAttributionV1): Promise<boolean> {
   const personStoppedAt = Date.now();
+  const matches = (requester: StoppedScopedSession['scopedSessionRequester']) => !target
+    || matchesSessionMemberPlacement({ ...requester.attribution, serverId: requester.homeServerIdentityId }, target);
+  let marked = false;
   for (const { trackingKey, happySessionId } of await listSessionMarkers()) {
     if (happySessionId !== sessionId) continue;
     await runWithSessionMarkerMutationLock(trackingKey, async () => {
       const existing = await readSessionMarker(trackingKey);
-      if (!existing?.scopedSessionRequester || existing.happySessionId !== sessionId) return;
+      if (!existing?.scopedSessionRequester || existing.happySessionId !== sessionId || !matches(existing.scopedSessionRequester)) return;
       const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
       await writeSessionMarkerUnlocked({ ...rest, personStoppedAt });
+      marked = true;
     });
   }
   const path = stoppedSessionRecordPath(sessionId);
-  const stopped = await readStoppedScopedSessionFile(path);
-  if (stopped) await writeJsonAtomic(path, { ...stopped, personStoppedAt });
+  return runWithStoppedSessionMutationLock(path, async () => {
+    const stopped = await readStoppedScopedSessionFile(path);
+    if (!stopped || !matches(stopped.scopedSessionRequester)) return marked;
+    await writeJsonAtomic(path, { ...stopped, personStoppedAt });
+    return true;
+  });
 }
 
 /** Drops what this stopped scoped Session kept to run again: the Session is gone, or runs elsewhere now. */
@@ -387,7 +441,10 @@ export async function forgetStoppedScopedSession(sessionId: string): Promise<voi
       await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester: { attribution, homeServerIdentityId } });
     });
   }
-  await unlink(stoppedSessionRecordPath(sessionId)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+  const path = stoppedSessionRecordPath(sessionId);
+  await runWithStoppedSessionMutationLock(path, () => unlink(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+  }));
 }
 
 /** Whom a scoped Session runs for, with or without a runner; null for every other Session. */
@@ -401,7 +458,7 @@ export async function readScopedSessionRequester(sessionId: string): Promise<Sto
  * With no matching placement, undefined means no live marker; null means a live marker belongs to another requester.
  */
 export async function readRequesterSessionPlacement(sessionId: string, accountId: string, memberRequester?: RequesterWorkAttributionV1):
-  Promise<Readonly<{ requiresManagedTarget: boolean; running: boolean; ownSessionRunsAsMember?: true }> | null | undefined> {
+  Promise<Readonly<{ requiresManagedTarget: boolean; running: boolean; directory?: string; ownSessionRunsAsMember?: true }> | null | undefined> {
   const marker = await readLatestSessionMarker(sessionId);
   const stopped = marker ? null : await readStoppedScopedSessionFile(stoppedSessionRecordPath(sessionId));
   const record = marker ?? stopped;
@@ -411,7 +468,15 @@ export async function readRequesterSessionPlacement(sessionId: string, accountId
   const ownSessionRunsAsMember = !requiresManagedTarget && memberRequester
     && matchesSessionMemberPlacement(marker ? projectSessionMemberPlacement(marker) : stopped?.memberPlacement, memberRequester);
   return { requiresManagedTarget, running: marker !== undefined && !marker.hostedCommandEnded,
+    ...(record.respawn?.directory ? { directory: record.respawn.directory } : {}),
     ...(ownSessionRunsAsMember ? { ownSessionRunsAsMember: true } : {}) };
+}
+
+export async function readRunningNativeSessionShellPlacement(sessionId: string, requester: RequesterWorkAttributionV1) {
+  const marker = await readLatestSessionMarker(sessionId);
+  if (!marker?.respawn || marker.hostedCommandEnded || marker.respawn.managedTargetPlacement
+    || !matchesSessionMemberPlacement(marker.scopedSessionRequester?.attribution ?? marker.requesterWorkAttributionV1, requester)) return null;
+  return { directory: marker.respawn.directory, ownSessionRunsAsMember: matchesSessionMemberPlacement(projectSessionMemberPlacement(marker), requester) };
 }
 
 async function readLatestSessionMarker(sessionId: string): Promise<DaemonSessionMarker | undefined> {
@@ -509,6 +574,17 @@ async function readSessionMarkerLockOwnerStartTimeMs(ownerPid: number): Promise<
 }
 
 
+async function runWithStoppedSessionMutationLock<T>(path: string, task: () => Promise<T>): Promise<T> {
+  await mkdir(dirname(path), { recursive: true });
+  return await withJsonOwnerFileLock({
+    lockPath: `${path}.lock`,
+    timeoutMs: SESSION_MARKER_LOCK_TIMEOUT_MS,
+    staleAfterMs: SESSION_MARKER_LOCK_STALE_MS,
+    errorCode: 'SESSION_MARKER_MUTATION_LOCK_TIMEOUT',
+    readProcessStartedAtMs: readSessionMarkerLockOwnerStartTimeMs,
+  }, task);
+}
+
 async function runWithSessionMarkerMutationLock<T>(trackingKey: SessionTrackingKey, task: () => Promise<T>): Promise<T> {
   const previous = sessionMarkerMutationLocks.get(trackingKey) ?? Promise.resolve();
   let release!: () => void;
@@ -550,6 +626,7 @@ export type WriteSessionMarkerOptions = Readonly<{
   /** The held-Agent owner replaces the list itself; every other writer keeps it. */
   preserveHeldAgents?: boolean;
   preserveScopedSessionApprovalProfile?: boolean;
+  preserveConversationTranscript?: boolean;
   adoptCanonicalSessionIdFromPidPlaceholder?: boolean;
 }>;
 
@@ -851,6 +928,11 @@ async function writeSessionMarkerUnlocked(
     throw new Error('session_marker_requester_attribution_conflict');
   }
   const scopedSessionRequester = marker.scopedSessionRequester ?? existingScopedSessionRequester;
+  const keptTranscriptAttestation = options.preserveConversationTranscript !== false && existingScopedSessionRequester
+    && existingMarkerFromDisk?.retainedConversationTranscript && !marker.agentRuntimeDaemonServiceSessionOpenAttestation
+    ? existingMarkerFromDisk.agentRuntimeDaemonServiceSessionOpenAttestation : undefined;
+  const retainedConversationTranscript = marker.retainedConversationTranscript
+    ?? (keptTranscriptAttestation ? existingMarkerFromDisk?.retainedConversationTranscript : undefined);
   const keptApprovalProfile = existingScopedSessionRequester && options.preserveScopedSessionApprovalProfile !== false
     ? existingMarkerFromDisk?.respawn?.approvalProfile : undefined;
   const retainedLinuxLaunchUnit = existingMarkerFromDisk?.linuxLaunchUnit
@@ -885,6 +967,8 @@ async function writeSessionMarkerUnlocked(
     ...(marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit ? { linuxLaunchUnit: marker.linuxLaunchUnit ?? retainedLinuxLaunchUnit } : {}),
     ...(requesterWorkAttributionV1 ? { requesterWorkAttributionV1 } : {}),
     ...(scopedSessionRequester ? { scopedSessionRequester } : {}),
+    ...(retainedConversationTranscript ? { retainedConversationTranscript } : {}),
+    ...(keptTranscriptAttestation ? { agentRuntimeDaemonServiceSessionOpenAttestation: keptTranscriptAttestation } : {}),
     ...(existingScopedSessionRequester && marker.personStoppedAt === undefined && existingMarkerFromDisk?.personStoppedAt !== undefined
       ? { personStoppedAt: existingMarkerFromDisk.personStoppedAt } : {}),
     ...(preservedConnectedServiceRestartIntent
@@ -936,14 +1020,18 @@ async function writeSessionMarkerUnlocked(
     createdAt: marker.createdAt ?? existingMarkerFromDisk?.createdAt ?? now,
     updatedAt: now,
   });
-  await writeJsonAtomic(filePath, payload.respawn
-    ? {
-        ...payload,
-        respawn: writeSessionRunnerRespawnDescriptorForPersistence(payload.respawn),
-      }
+  const writeMarker = () => writeJsonAtomic(filePath, payload.respawn
+    ? { ...payload, respawn: writeSessionRunnerRespawnDescriptorForPersistence(payload.respawn) }
     : payload);
+  if (!payload.scopedSessionRequester || existingMarkerFromDisk?.happySessionId === payload.happySessionId) return await writeMarker();
   // The marker now stands for the running Session.
-  if (payload.scopedSessionRequester) await unlink(stoppedSessionRecordPath(payload.happySessionId)).catch(() => {});
+  const path = stoppedSessionRecordPath(payload.happySessionId);
+  await runWithStoppedSessionMutationLock(path, async () => {
+    await writeMarker();
+    await unlink(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') logger.warn('[DAEMON RUN] Could not remove stopped scoped Session record', { sessionId: payload.happySessionId });
+    });
+  });
 }
 
 export async function writeSessionMarker(
@@ -1088,6 +1176,7 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       const {
         agentRuntimeDaemonServiceAuthorityFilePath: _authorityFilePath,
         agentRuntimeDaemonServiceSessionOpenAttestation: _sessionOpenAttestation,
+        retainedConversationTranscript: _retainedConversationTranscript,
         materializedStateObservationBinding: _materializedStateObservationBinding,
         commandSecretCustody: _commandSecretCustody,
         happyHomeDir: _happyHomeDir,
@@ -1097,12 +1186,14 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       await writeSessionMarkerUnlocked(rest, {
         preserveMaterializedStateObservationBinding: false,
         preserveCommandSecretCustody: false,
+        preserveConversationTranscript: false,
       });
       return true;
     }
     const {
       agentRuntimeDaemonServiceAuthorityFilePath: _authorityFilePath,
       agentRuntimeDaemonServiceSessionOpenAttestation: _sessionOpenAttestation,
+      retainedConversationTranscript: _retainedConversationTranscript,
       runnerAgentSourceCustodyV1: _sourceCustody,
       runnerManagedDependencyRetentionV1: _retention,
       materializedStateObservationBinding: _materializedStateObservationBinding,
@@ -1116,6 +1207,7 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       preserveRunnerManagedDependencyRetention: false,
       preserveMaterializedStateObservationBinding: false,
       preserveCommandSecretCustody: false,
+      preserveConversationTranscript: false,
     });
     return true;
   });
@@ -1371,6 +1463,7 @@ async function removeSessionMarkerUnlocked(
       } finally {
         // A replacement command can already own the endpoint in the same warm host.
         if (marker?.happySessionId && marker.pid !== ownership?.replacementHostPid) {
+          retirePendingRunHandoversForHost(marker.happySessionId, marker.pid);
           await retireGoneLocalSessionRpcHost({ sessionId: marker.happySessionId, pid: marker.pid });
         }
       }
@@ -1606,14 +1699,72 @@ export async function updateSessionMarkerHeldAgents(params: Readonly<{
   });
 }
 
-export async function keepScopedSessionRespawnChoices(trackingKey: SessionTrackingKey, sessionId: string,
-  choices: Pick<SessionRunnerRespawnDescriptorV1, 'permissionMode' | 'approvalProfile'>): Promise<boolean> {
+type ScopedRespawnChoices = Pick<SessionRunnerRespawnDescriptorV1, 'permissionMode' | 'approvalProfile'>
+  & Readonly<{ connectedServices?: ConnectedServicesBindingsV2; automaticUsageLimitWait?: boolean }>;
+
+function projectScopedSessionRespawnChoices(
+  existing: Pick<StoppedScopedSession, 'respawn' | 'scopedSessionRequester'>,
+  choices: ScopedRespawnChoices,
+) {
+  const { connectedServices, automaticUsageLimitWait, ...otherChoices } = choices;
+  const respawn = { ...existing.respawn, ...otherChoices };
+  let scopedSessionRequester = existing.scopedSessionRequester;
+  if (automaticUsageLimitWait !== undefined) {
+    scopedSessionRequester = { ...scopedSessionRequester, startValues: { ...scopedSessionRequester.startValues, automaticUsageLimitWait } };
+  }
+  if (connectedServices) {
+    const current = ConnectedServicesBindingsIngressSchema.safeParse(respawn.connectedServices);
+    if (!current.success) return null;
+    const automatic = new Set(scopedSessionRequester.automaticConnectedServices);
+    for (const [serviceId, binding] of Object.entries(connectedServices.bindingsByServiceId)) {
+      if (binding.source === 'native') automatic.add(serviceId);
+      else automatic.delete(serviceId);
+    }
+    scopedSessionRequester = { ...scopedSessionRequester, automaticConnectedServices: automatic.size ? [...automatic] : undefined };
+    respawn.connectedServices = {
+      v: 2,
+      bindingsByServiceId: { ...current.data?.bindingsByServiceId, ...connectedServices.bindingsByServiceId },
+    } satisfies ConnectedServicesBindingsV2;
+  }
+  return { respawn, scopedSessionRequester };
+}
+
+export async function keepScopedSessionRespawnChoices(
+  trackingKey: SessionTrackingKey, sessionId: string, choices: ScopedRespawnChoices, expectedStoppedStartToken?: string,
+): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(trackingKey, async () => {
     const existing = await readSessionMarker(trackingKey);
     if (!existing?.scopedSessionRequester || !existing.respawn || existing.happySessionId !== sessionId) return false;
-    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
-    await writeSessionMarkerUnlocked({ ...rest, respawn: { ...existing.respawn, ...choices } },
+    if (expectedStoppedStartToken !== undefined) {
+      if (existing.scopedSessionRequester.start?.token !== expectedStoppedStartToken) return false;
+      if (!existing.hostedCommandEnded && (await verifySessionMarkerProcessLiveness(existing)).status !== 'verified_stopped') return false;
+    }
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, respawn, scopedSessionRequester, ...rest } = existing;
+    const projected = projectScopedSessionRespawnChoices({ respawn, scopedSessionRequester }, choices);
+    if (!projected) return false;
+    await writeSessionMarkerUnlocked({ ...rest, ...projected },
       { preserveScopedSessionApprovalProfile: choices.approvalProfile === undefined });
+    return true;
+  });
+}
+
+/** Keep an admitted guest's next account on the same retained start, even with no runner. */
+export async function keepStoppedScopedSessionConnectedAccount(
+  sessionId: string, requester: NonNullable<StoppedScopedSession['scopedSessionRequester']['start']>,
+  connectedServices: ConnectedServicesBindingsV2,
+): Promise<boolean> {
+  const marker = await readLatestSessionMarker(sessionId);
+  if (marker?.scopedSessionRequester?.start) {
+    // The marker can still own the next start after the runner has exited.
+    return await keepScopedSessionRespawnChoices(marker.trackingKey, sessionId, { connectedServices }, requester.token);
+  }
+  const path = stoppedSessionRecordPath(sessionId);
+  return await runWithStoppedSessionMutationLock(path, async () => {
+    const existing = await readStoppedScopedSessionFile(path);
+    if (!existing || existing.sessionId !== sessionId || existing.scopedSessionRequester.start?.token !== requester.token) return false;
+    const projected = projectScopedSessionRespawnChoices(existing, { connectedServices });
+    if (!projected) return false;
+    await writeJsonAtomic(path, { ...existing, ...projected });
     return true;
   });
 }
@@ -1630,6 +1781,8 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
   trackingKey: SessionTrackingKey;
   sessionId: string;
   spawnOptions: SpawnSessionOptions;
+  /** A scoped Session's kept pick of a shared model, when the runner opened on another one. */
+  sharedModelPick?: Parameters<typeof replaceProviderModelCredentialBinding>[1];
 }>): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
     const existing = await readSessionMarker(params.trackingKey);
@@ -1637,18 +1790,27 @@ export async function updateSessionMarkerModelBinding(params: Readonly<{
     const respawn = replaceSessionRunnerRespawnModelBinding(existing.respawn, params.spawnOptions);
     if (!respawn) return false;
     const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, ...rest } = existing;
-    await writeSessionMarkerUnlocked({ ...rest, respawn });
+    const requester = existing.scopedSessionRequester;
+    await writeSessionMarkerUnlocked({ ...rest, respawn, ...(requester?.picks?.teamCredentialBindings && params.sharedModelPick !== undefined
+      ? { scopedSessionRequester: { ...requester, picks: { ...requester.picks,
+        teamCredentialBindings: replaceProviderModelCredentialBinding(requester.picks.teamCredentialBindings, params.sharedModelPick) } } } : {}) });
     return true;
   });
 }
 
-/** Drops the Role the start of a scoped Session chose, which its running Session no longer has. */
-export async function forgetSessionMarkerRole(params: Readonly<{ trackingKey: SessionTrackingKey; sessionId: string }>): Promise<void> {
-  await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
+/** Keep the requester's live Role choice with their existing scoped start choices. */
+export async function updateSessionMarkerRole(params: Readonly<{
+  trackingKey: SessionTrackingKey;
+  sessionId: string;
+  update: (role: SessionRolesV1 | undefined) => SessionRolesV1;
+}>): Promise<SessionRolesV1 | undefined> {
+  return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
     const existing = await readSessionMarker(params.trackingKey);
-    if (!existing?.scopedSessionRequester?.role || existing.happySessionId !== params.sessionId) return;
-    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, scopedSessionRequester: { role: _role, ...scopedSessionRequester }, ...rest } = existing;
-    await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester });
+    if (!existing?.scopedSessionRequester || existing.happySessionId !== params.sessionId) return undefined;
+    const { happyHomeDir: _happyHomeDir, updatedAt: _updatedAt, scopedSessionRequester, ...rest } = existing;
+    const role = params.update(scopedSessionRequester.role);
+    await writeSessionMarkerUnlocked({ ...rest, scopedSessionRequester: { ...scopedSessionRequester, role } });
+    return role;
   });
 }
 
@@ -1724,6 +1886,7 @@ export async function updateSessionMarkerAgentRuntimeSessionOpenAttestation(
     authorityFilePath: string;
     attestation:
       AgentRuntimeDaemonServiceSessionOpenAttestationV1;
+    retainedConversationTranscript?: z.infer<typeof RetainedConversationTranscriptSchema>;
   }>,
 ): Promise<boolean> {
   return await runWithSessionMarkerMutationLock(params.trackingKey, async () => {
@@ -1736,15 +1899,22 @@ export async function updateSessionMarkerAgentRuntimeSessionOpenAttestation(
     ) {
       return false;
     }
+    const retainedConversationTranscript = existing.scopedSessionRequester && params.attestation.providerSessionId
+      ? params.retainedConversationTranscript ?? (
+        params.attestation.providerSessionId === existing.agentRuntimeDaemonServiceSessionOpenAttestation?.providerSessionId
+          ? existing.retainedConversationTranscript : undefined)
+      : undefined;
     const {
       agentRuntimeDaemonServiceSessionOpenAttestation:
         _agentRuntimeDaemonServiceSessionOpenAttestation,
+      retainedConversationTranscript: _retainedConversationTranscript,
       happyHomeDir: _happyHomeDir,
       updatedAt: _updatedAt,
       ...rest
     } = existing;
     await writeSessionMarkerUnlocked({
       ...rest,
+      ...(retainedConversationTranscript ? { retainedConversationTranscript } : {}),
       agentRuntimeDaemonServiceSessionOpenAttestation:
         AgentRuntimeDaemonServiceSessionOpenAttestationV1Schema
           .parse(params.attestation),

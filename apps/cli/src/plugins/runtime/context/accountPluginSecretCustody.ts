@@ -21,9 +21,9 @@ import { logger } from '@/ui/logger';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { AccountSettingsMutationResult } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createSavedSecretMaterializerFromSnapshotV1 } from '@/settings/secrets/savedSecretCatalog';
+import { createSavedSecretMaterializerFromSnapshotV1, savedSecretOperationAdmissionStatus } from '@/settings/secrets/savedSecretCatalog';
 import { refreshSavedSecretCatalogForOperation } from '@/settings/secrets/hydrateSavedSecretCatalog';
-import { readSavedSecretCatalogForOperation } from '@/settings/secrets/savedSecretCatalogRead';
+import { readSavedSecretCatalogForOperation, SavedSecretOperationAdmissionError } from '@/settings/secrets/savedSecretCatalogRead';
 import { createCliPersonalSavedSecretActionExecute } from '@/settings/secrets/personalSavedSecretActionHost';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -710,14 +710,16 @@ function bindAccountCustodyScope(params: AccountPluginSecretCustodyOptions): Bou
                         return Object.freeze({ value: material.read(boundSecretId), revision: admitted.revision });
                     });
                 } catch (error) {
+                    const admissionStatus = error instanceof SavedSecretOperationAdmissionError
+                        ? savedSecretOperationAdmissionStatus(error.reason) : undefined;
                     const details = isPluginError(error) ? error.details : undefined;
-                    const materialStatus = details && typeof details === 'object' && !Array.isArray(details)
-                        && 'materialStatus' in details && typeof details.materialStatus === 'string' ? details.materialStatus : undefined;
+                    const materialStatus = admissionStatus ?? (details && typeof details === 'object' && !Array.isArray(details)
+                        && 'materialStatus' in details && typeof details.materialStatus === 'string' ? details.materialStatus : undefined);
                     throw custodyError(
                         'plugin_secret_custody_unavailable',
                         'Account plugin secret material is unavailable',
                         materialStatus ? { materialStatus } : undefined,
-                        isPluginError(error) ? error.retryable : true,
+                        admissionStatus ? admissionStatus === 'temporarily_unavailable' : isPluginError(error) ? error.retryable : true,
                     );
                 }
             },

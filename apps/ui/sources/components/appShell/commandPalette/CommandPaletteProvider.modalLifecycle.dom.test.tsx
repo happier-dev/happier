@@ -380,6 +380,79 @@ it('opens a user-bound destination through Workspace while its rail placement is
     }
 });
 
+it.each([true, false])('returns from a Session opened by global Search to the Board (phone: %s)', async (phone) => {
+    const restoreLocks = installBrowserStorageLockBoundary();
+    const { createSessionFixture, createPlainSessionCurrentProjectionRecordFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+    const sessionId = 'release-session';
+    const fixture = createSessionFixture({ id: sessionId });
+    const metadata = { ...fixture.metadata!, name: 'Release notes' };
+    const wire = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, metadata });
+    const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://board-search.test',
+        serverIdentityId: 'srv_board_search', accountId: 'alice', currentAccount: true }], route: request => {
+        if (request.path === '/v2/sessions') return Response.json({ sessions: [wire], hasNext: false, nextCursor: null });
+        if (request.path === `/v2/sessions/${sessionId}`) return Response.json({ session: wire });
+        return undefined;
+    } });
+    const initial = storage.getState();
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    let disconnect: (() => Promise<unknown>) | undefined;
+    try {
+        disconnect = await homes.restoreActiveConnection();
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const scope = storage.getState().profileScope!;
+        const session = { ...fixture, serverId: scope.serverId, metadata };
+        storage.setState({ isDataReady: true, sessions: { [session.id]: session },
+            sessionListRowsByServerId: { [scope.serverId]: { [session.id]: buildSessionListRenderableFromSession(session) } } });
+        route.pathname = '/boards'; route.params = {};
+        window.history.replaceState(null, '', route.pathname);
+        const catalog = resolveCompactAppDestinations({ pages: [], builtins: {
+            externalSessions: false, inbox: false, workflows: false, friends: false } });
+        let owner!: WorkspaceNavigationContextValue;
+        function SearchFromBoard() {
+            const runtime = useUniversalSearchRuntime();
+            return <button onClick={() => runtime.open(undefined, {
+                serverId: scope.serverId, accountId: scope.accountId, sessionId: null, machineId: null, rootPath: null,
+            })}>Search</button>;
+        }
+        await act(async () => root.render(<InjectedAuthProvider credentials={null}>
+            <ModalProvider><AppPaneProvider>
+                <WorkspaceProvider enabled={!phone} phone={phone} catalog={catalog}>{workspace => {
+                    owner = workspace;
+                    return <CommandPaletteProvider><SearchFromBoard /></CommandPaletteProvider>;
+                }}</WorkspaceProvider>
+            </AppPaneProvider></ModalProvider>
+        </InjectedAuthProvider>));
+        const boardHref = '/boards/release';
+        await act(async () => { expect(owner.openHref(boardHref)).toBe(true); });
+        await vi.waitFor(() => expect(window.location.pathname).toBe(boardHref));
+        await act(async () => container.querySelector('button')!.click());
+        const host = () => document.querySelector('[data-testid="universal-search-host"]');
+        await vi.waitFor(() => expect(host()?.querySelector('input')).toBeTruthy());
+        await act(async () => {
+            const input = host()!.querySelector('input')!;
+            input.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Release notes');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        const result = () => host()?.querySelector<HTMLElement>('[data-testid^="universal-search:option:sessions:"]');
+        await vi.waitFor(() => expect(result()?.textContent).toContain('Release notes'));
+        await act(async () => result()!.click());
+        await vi.waitFor(() => expect(window.location.pathname).toBe('/session/release-session'));
+        const group = owner.state.groups[owner.state.focusedGroupId];
+        await act(async () => owner.navigationForTab(group.activeTabId).back());
+        await vi.waitFor(() => expect(window.location.pathname).toBe(boardHref));
+    } finally {
+        await act(async () => root.unmount());
+        route.pathname = '/'; route.params = {};
+        window.history.replaceState(null, '', '/');
+        container.remove();
+        try { await disconnect?.(); }
+        finally { await homes.dispose(); restoreLocks(); storage.setState(initial, true); }
+    }
+});
+
 it('keeps the canonical file opener when Search renders in the global modal outside Workspace context', async () => {
     const restoreLocks = installBrowserStorageLockBoundary();
     const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workspace-search-portal.test',

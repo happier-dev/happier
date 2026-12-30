@@ -2,8 +2,8 @@ import { parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRef
 import type { PluginProjectionV2 } from '../../daemon/contributionRegistryProjection.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 import type { PluginContributionIdentityV1 } from '../../plugins/contributionIdentity.js';
-import { matchesTeamCredentialProviderApplicationV1, projectCustomDirectTeamCredentialApplicationsV1, teamCredentialProviderApplicationKeyV1,
-  type TeamCredentialProviderApplicationQueryV1 } from './providerModelCatalogV1.js';
+import { matchesTeamCredentialProviderApplicationV1, projectCustomDirectTeamCredentialApplicationsV1, readSoleAvailableTeamCredentialProviderModelIdV1,
+  teamCredentialProviderApplicationKeyV1, type TeamCredentialProviderApplicationQueryV1 } from './providerModelCatalogV1.js';
 import type { AgentProviderRequirementsV1 } from '../../providers/compatibility/v1.js';
 import type { AccountProviderDeclarationV1 } from '../../providers/catalog/accountModelProjectionV1.js';
 import { projectAgentProviderBrokerApplications } from '../../providers/catalog/brokerApplicationProjectionV1.js';
@@ -136,6 +136,28 @@ function providerModelKey(model: TeamCredentialResourceCatalogEntryV1['providerM
   return JSON.stringify([selection.teamId, selection.resourceId, selection.expectedResourceRevision,
     selection.agentTargetKey, selection.modelId, selection.deliveryMode,
     teamCredentialProviderApplicationKeyV1(model.application), model.sourceRevision, model.nativeSource?.providerTicket]);
+}
+
+/** Select the active shared account's offered model for this start. */
+export function selectActivePoolTeamModelV1(input: Readonly<{
+  resource: TeamCredentialResourceCatalogEntryV1;
+  agentTargetKey: string;
+  modelId?: string;
+  allowDirect: boolean;
+}>) {
+  const { resource, agentTargetKey, allowDirect } = input;
+  const deliveryMode = resource.mayBroker ? 'brokered' : allowDirect && resource.mayReceiveDirect ? 'direct' : null;
+  if (!deliveryMode) return { errorCode: resource.deliveryUnavailableReason ?? 'connected_account_not_lendable' };
+  const offerings = resource.providerModels.filter(({ selection }) => selection.teamId === resource.teamId
+    && selection.resourceId === resource.id && selection.expectedResourceRevision === resource.resourceRevision
+    && selection.agentTargetKey === agentTargetKey && selection.deliveryMode === deliveryMode);
+  const modelId = input.modelId ?? readSoleAvailableTeamCredentialProviderModelIdV1(offerings, deliveryMode);
+  const offered = modelId === undefined ? undefined : offerings.find(row => row.availability === 'available'
+    && row.selection.modelId === modelId);
+  return offered ? { selection: offered.selection } : { errorCode:
+    offerings.find(row => row.selection.modelId === modelId && row.deliveryUnavailableReason)?.deliveryUnavailableReason
+    ?? resource.deliveryUnavailableReason
+    ?? (modelId === undefined ? 'team_credential_model_selection_required' : 'provider_model_not_found') };
 }
 
 /**

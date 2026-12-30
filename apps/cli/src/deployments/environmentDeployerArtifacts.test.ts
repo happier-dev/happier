@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentDeployInputV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { environmentDeployersShareIdV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
 import { createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
@@ -95,6 +96,33 @@ describe('a deployment that somebody else starts on the owner\u2019s computer', 
     it('opens no content that was saved for another Environment', async () => {
         const f = await fixture();
         await expect(f.readFor('carol', await f.saveEnvironment('environment-2'))).rejects.toMatchObject(locked);
+    });
+
+    it('opens an exact admitted copy source during Create only for its chosen deployer', async () => {
+        const f = await fixture();
+        const copy = (person: Deployer, source: string) => {
+            const root = f.admitted(person, 'e2ee', DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1).externalActionExecutionAuthorization!;
+            const context = { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({
+                ...root, binding: { ...root.binding, deploymentPreparationAdmission: {
+                    operation: 'create', mode: 'preview', source: { id: 'project-1' }, requestKey: 'copy',
+                    protection: 'nonProduction', purpose: 'standard', deployerMode: 'members',
+                    copyFrom: { environmentId, expectedRevision: 1 },
+                } },
+            }) };
+            return createEnvironmentDeployerArtifactStore({ requester: { token: f.readers[person].credentials.token, encryption: null },
+                installed: f.readers.owner.credentials, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+                context, createSourceEnvironmentId: source });
+        };
+        const source = await f.saveEnvironment();
+        const other = await f.saveEnvironment('environment-2');
+        const read = (person: Deployer, artifactId: string) => copy(person, environmentId)!.read(artifactId, {
+            prepareRecipients: false, includeSharedAudience: false, authorizationHeaders: f.authorizationHeaders(person),
+        });
+        expect(copy('carol', 'environment-2')).toBeNull();
+        await expect(read('carol', source)).resolves.toMatchObject({ body: '{"secret":"kept"}' });
+        await expect(read('carol', other)).rejects.toMatchObject(locked);
+        await expect(read('dave', source)).rejects.toMatchObject(locked);
+        expect(f.homes.carol.writes).toEqual([]);
     });
 
     it('keeps the deployment\u2019s record for its person, and opens and saves it again after a restart', async () => {

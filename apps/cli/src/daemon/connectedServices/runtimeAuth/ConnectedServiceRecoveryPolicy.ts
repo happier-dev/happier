@@ -208,10 +208,16 @@ function isSwitchableGroupSelection<TServiceIdentity>(
 }
 
 /** Model failures require changing the model, not repairing or retrying an Account. */
+export function readConnectedServiceAccountRecoveryRefusal(
+  issue: Readonly<{ kind?: unknown; quotaScope?: unknown }>,
+): 'model_recovery_required' | null {
+  return issue.quotaScope === 'model' ? 'model_recovery_required' : null;
+}
+
 export function isConnectedServiceAccountRecoveryApplicable(
   issue: Readonly<{ kind?: unknown; quotaScope?: unknown }>,
 ): boolean {
-  return issue.quotaScope !== 'model';
+  return readConnectedServiceAccountRecoveryRefusal(issue) === null;
 }
 
 export function decideConnectedServiceRecovery<TServiceIdentity = string>(
@@ -219,9 +225,8 @@ export function decideConnectedServiceRecovery<TServiceIdentity = string>(
 ): ConnectedServiceRecoveryPolicyDecision<TServiceIdentity> {
   const issue = input.issue;
   if (!issue) return { action: 'no_op', reason: 'no_issue' };
-  if (!isConnectedServiceAccountRecoveryApplicable(issue)) {
-    return { action: 'no_op', reason: 'model_recovery_required' };
-  }
+  const refusal = readConnectedServiceAccountRecoveryRefusal(issue);
+  if (refusal) return { action: 'no_op', reason: refusal };
 
   const profileId = issueProfileId(issue, input.selection);
   const groupId = issueGroupId(issue, input.selection);

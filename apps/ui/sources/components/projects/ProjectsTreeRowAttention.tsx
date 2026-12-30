@@ -56,7 +56,7 @@ function ProjectsTreeSourceSetupAttention(props: Readonly<{
  * A Source's setup run in words at its Project row's end (lab L3 Projects column: "Setting up", "Needs you"),
  * through the one inline state mark core rows use (UI refinements ruling 2026-11-15 08:57Z).
  */
-function ProjectsTreeSetupStatus(props: Readonly<{ attention: NonNullable<ProjectsTreeAttention>; testID?: string }>) {
+export function ProjectsTreeSetupStatus(props: Readonly<{ attention: NonNullable<ProjectsTreeAttention>; testID?: string }>) {
   const needsYou = props.attention === 'needs-you';
   // In words, not the column's compact dot (lab L3 projectsNeed: "Setting up", "Needs you" are the glance tier).
   // The compact dot came from commit 95849549f0c (a UI refinements choice for long Service names, not an owner

@@ -51,7 +51,7 @@ export const PAGE_PROSE = {
         p0: "Happier installs on the computer that holds your repository, starts the vendor’s own CLI there as an ordinary subprocess under your own login, and carries the conversation to your other devices end-to-end encrypted. It hosts none of these agents, and puts no model of its own in front of them.",
         p1: "What that means in practice is that you keep every agent you already pay for and stop needing a different remote for each one. Each page below covers one agent in the detail you want before installing something: the command Happier runs and what it hands that binary, how a permission choice made on a phone is expressed to that particular CLI, which sign-in flow the app can start for you, how the binary gets onto your computer, whether the session can move to the agent’s own terminal interface, and the questions people ask about running it this way.",
         p2: "Per-agent limits — which sessions can be forked, resumed, reattached or moved to another computer — live in the Happier documentation rather than here, because the documentation ships with the product and a marketing page does not.",
-        p3: "The release ships one more id than this page has cards for. Here it is, with the reason it has no page of its own.",
+        p3: "These agents ship with Happier and have no individual pages here.",
         p4: "Four more are defined and on the way. None of them is in the build you can install today, and none is counted in the {length} above.",
         p5: "Anything speaking the Agent Client Protocol can be added as a backend of your own without waiting for us. That path has no page here because what it can do is whatever your CLI implements, and writing a page about it would be writing a page about your code.",
         p6: "Install Happier on the computer that holds your code, then start any agent on this page by name — <1>happier claude</1>, <2>happier codex</2>, <3>happier opencode</3>. The agent runs there, under your own subscription or API key. Happier is the transport and the interface, not a middleman for the model call.",
@@ -62,6 +62,7 @@ export const PAGE_PROSE = {
         p11: "When one of them ships in {UPCOMING_RELEASE} it moves up into the grid and gets a page of its own.",
         p12: "Or bring your own",
         p13: "Running any of them",
+        p14: "Explore {length} detailed agent guides, with more shipped integrations listed below. They run on your own computers, with your own subscriptions and API keys, in one open-source app for phone, browser and desktop.",
     },
     alternatingFeatures: {
         p0: "Happier is the mobile-native control layer for the AI coding agents you already use. It mirrors your terminal, syncs every session, and gives you back the things a CLI can't: presence, approvals, voice, and one inbox for all of it.",
@@ -77,7 +78,7 @@ export const PAGE_PROSE = {
         p2: "Open source. Yours forever.",
     },
     codexRemotePage: {
-        p0: "Every claim in this block restates OpenAI’s published documentation, including the part where their cloud does something Happier does not do at all. None of it is hedged, because a vague concession is not a concession.",
+        p0: "OpenAI’s Remote Control connects to a computer you already use. Codex Cloud runs tasks on OpenAI’s infrastructure, and Happier 0.3 can start Codex Cloud sessions from your paired machine.",
         p1: "These are not limitations we found by testing. Each one is a requirement OpenAI publishes, and one of them applies to Happier in exactly the same way — which is said below rather than quietly left out.",
         p2: "This is filed on its own rather than as a sixth entry in the list above, because it is a different kind of statement. The five conditions are requirements: meet them and the thing works. This one is the shape of the product, and no amount of meeting requirements changes it.",
         p3: "The eight facts that decide whether either thing works where you work. Three of them go to OpenAI. Those three are why the other five are worth reading.",
@@ -218,11 +219,13 @@ export const PAGE_PROSE = {
         p0: "Create a Personal Home on this computer or a trusted SSH host. It starts in plaintext mode and can read the content it stores.",
         p1: "Self-host",
         p2: "Copy commands",
+        copy: "Copy",
+        copied: "Copied!",
         p3: "Own the stack.\nStay independent.",
-    },
-    tabbedExplorer: {
-        p0: "See it in action",
-        p1: "Every tool.\nOne interface.",
+        serverInstalled: "Server installed",
+        personalHomeCreated: "Personal Home created",
+        irohReachabilityPublished: "Iroh reachability published",
+        nextCommand: "Next: {command}",
     },
     terminalPage: {
         p0: "Codex CLI 0.131.0 or later shares its App Server session on macOS and Linux without tmux. OpenCode also shares its session. Claude Code uses a terminal host and can share control when you enable the shared terminal.",
@@ -382,20 +385,6 @@ export const SELF_HOST_STACK_NODES = [
         label: 'Your machine',
         detail: 'Claude Code, Codex, OpenCode',
     },
-] as const;
-
-/**
- * The tab strip on the feature explorer.
- *
- * `screenshot` names an entry in ./generatedImages.ts and is not copy — it is a
- * lowercase identifier, which is the shape looksTranslatable() rejects, so it
- * stays out of the catalogue without needing a rule of its own.
- */
-export const EXPLORER_TABS = [
-    { id: 'chat', label: 'Chat', screenshot: 'showcaseDesktop' },
-    { id: 'editor', label: 'Editor', screenshot: 'showcaseDesktop' },
-    { id: 'git', label: 'Git', screenshot: 'showcaseDesktop' },
-    { id: 'terminal', label: 'Terminal', screenshot: 'showcaseDesktop' },
 ] as const;
 
 /**

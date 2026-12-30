@@ -16,8 +16,9 @@ This integration is experimental in 0.3 development builds.
 Install `agy` 1.5.1 or newer: the 1.5.0 ACP server offers models other than Gemini
 only to a fixed list of editors, so Happier refuses it. Sessions using a Connected
 Account or a Gemini API key need `agy` 1.5.16 or newer, and quota and account status
-need 1.5.22 or newer; with an older CLI Happier stops before the session starts and
-asks you to run `agy update`. Happier's own checks of the CLI never start `agy`'s
+need 1.5.22 or newer. Read only, Plan, and No tools execution runs need `agy`
+1.5.30 or newer. When the CLI is too old for an operation, Happier asks you to
+run `agy update`. Happier's own checks of the CLI never start `agy`'s
 self-updater. Put `agy` on
 `PATH` or set `HAPPIER_ANTIGRAVITY_PATH` to its absolute path.
 
@@ -202,16 +203,11 @@ still run.
 In development builds, if you send a message while Antigravity is still answering, the rest
 of its answer stays in the same reply and the answer to your new message starts below it.
 
-## Terminal and existing CLI conversations
+## Existing CLI conversations
 
-The terminal surface launches the interactive `agy` CLI on the selected machine.
-Happier also observes Antigravity CLI transcripts so existing conversations show
-up as external sessions you can read.
-
-ACP sessions and `agy` CLI conversations are **separate identities**. Opening the
-terminal from a Happier ACP session starts a fresh `agy` conversation rather than
-reattaching to the ACP one, and external CLI sessions are read-only — Happier
-does not claim writer safety or takeover for them.
+Happier shows existing Antigravity CLI conversations as read-only external
+sessions. Start and follow a managed Antigravity session in Happier to send
+messages from the app.
 
 Happier shows the models and context usage reported by the active ACP runtime.
 Usage is recorded against the model Antigravity's own transcript says ran each

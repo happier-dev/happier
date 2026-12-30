@@ -1,6 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it } from 'vitest';
-import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createDeferred, renderHook, standardCleanup } from '@/dev/testkit';
 import { useBulkSessionComposer } from './useBulkSessionComposer';
 
@@ -48,6 +48,20 @@ it('sends the latest per-item intent and leaves other overrides outside the Acti
         sessionId: { selector: 'sessions', addresses: [address] }, kind: 'mcp_server', id: 'line', state: 'off',
     } });
     expect(payloads).toHaveLength(2);
+});
+
+it('counts two settings recipients across Homes when each receives both model and permission changes', async () => {
+    const addresses = ['first-home', 'second-home'].map(serverId => ({ serverId, sessionId: 'same-session' }));
+    const targets = addresses.map(address => ({ address, agentId: 'agent', machineId: 'machine' }));
+    const skippedTargets = [{ address: { serverId: 'first-home', sessionId: 'unavailable' }, reason: 'archived' }];
+    const hook = await renderHook(() => useBulkSessionComposer({ targets, skippedTargets }));
+
+    await act(async () => hook.getCurrent().setSelection({ modelSelection: null, permissionMode: 'read-only' }));
+    expect(hook.getCurrent().getPlan().stages).toMatchObject([
+        { actionId: SESSION_PERMISSION_MODE_SET_ACTION_ID_V1, targets: addresses },
+        { actionId: SESSION_MODEL_SET_ACTION_ID_V1, targets: addresses },
+    ]);
+    expect(hook.getCurrent().consequences).toMatchObject({ settingsTargets: 2, skipped: 1, messages: 0 });
 });
 
 it('includes owner-skipped targets in consequences and the submitted results', async () => {

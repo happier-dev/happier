@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import { ProviderBindingCompatibilityV1Schema } from './compatibility/v1.js';
-import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
+import { createProviderErrorV1, createSavedSecretProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import { ExternalActionHttpErrorSchema, projectExternalActionHttpError, projectExternalActionHttpFailureV1 } from '../actions/externalActionHttpError.js';
 import { ProfileRecordIdV1Schema } from '../profiles/v2/profileId.js';
 import { RPC_ERROR_CODES, RpcError } from '../rpc/errors.js';
+import { summarizeProviderRefusalV1 } from './refusalTextV1.js';
 
 describe('provider stable errors and compatibility envelopes', () => {
   it('retains the exact Connected Account target and connection context through failure normalization', () => {
@@ -143,6 +144,15 @@ describe('provider stable errors and compatibility envelopes', () => {
     expect(providerErrorFromRpcFailure(new Error('unexpected projection failure')))
       .toMatchObject({ code: 'agent_error', retryable: false, action: 'review_connection' });
   });
+  it('asks the person to retry once the offline computer is back', () => {
+    const refusal = providerErrorFromRpcFailure(new Error('Socket not connected'));
+    expect(refusal).toMatchObject({ code: 'machine_offline', retryable: true, action: 'retry' });
+    expect(summarizeProviderRefusalV1(refusal)).toEqual([
+      'This computer is offline. (machine_offline)',
+      'Try again once it’s back online.',
+    ]);
+  });
+
   it('distinguishes direct Run inheritance refusal from an unsupported credential format', () => {
     expect(ProviderErrorV1Schema.safeParse({
       v: 1, code: 'provider_run_credential_selection_required',
@@ -198,6 +208,21 @@ describe('provider stable errors and compatibility envelopes', () => {
     expect(ProviderErrorV1Schema.safeParse({ ...error, savedSecretReason: 'raw failure' }).success).toBe(false);
     expect(ProviderErrorV1Schema.safeParse({ ...createProviderErrorV1('provider_endpoint_unreachable'),
       savedSecretReason: 'reference_deleted' }).success).toBe(false);
+  });
+
+  it('carries the missing requirement for a selected Preset even when the Preset name is absent', () => {
+    const sourceProfileId = 'launch-profile';
+    const missingPresetSecret = { requirementName: 'RELEASE_TOKEN' };
+    const error = {
+      ...createSavedSecretProviderErrorV1('reference_forbidden', { sourceProfileId }),
+      missingPresetSecret,
+    };
+    expect(ProviderErrorV1Schema.parse(error)).toEqual(error);
+    expect(ProviderErrorV1Schema.safeParse({ ...error, sourceProfileId: undefined }).success).toBe(false);
+    expect(ProviderErrorV1Schema.safeParse({
+      ...createSavedSecretProviderErrorV1('reference_unavailable', { sourceProfileId }),
+      missingPresetSecret,
+    }).success).toBe(false);
   });
 
   it('keeps a temporarily unavailable Provider credential distinct from authoritative absence', () => {

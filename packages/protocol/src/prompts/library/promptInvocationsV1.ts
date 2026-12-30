@@ -41,7 +41,15 @@ export function normalizePromptInvocationTokenV1(token: string): string {
   return String(token ?? '').trim().toLowerCase();
 }
 
-export const RESERVED_PROMPT_INVOCATION_TOKENS_V1: ReadonlySet<string> = new Set(['/clear', '/compact']);
+export const GOAL_SLASH_COMMAND_TOKEN_V1 = '/goal';
+export const HAPPIER_DIAGNOSE_SLASH_COMMAND_TOKEN_V1 = '/happier-diagnose';
+export const PASSTHROUGH_SLASH_COMMAND_TOKENS_V1: ReadonlySet<string> = new Set(['/clear', '/compact']);
+
+export const RESERVED_PROMPT_INVOCATION_TOKENS_V1: ReadonlySet<string> = new Set([
+  ...PASSTHROUGH_SLASH_COMMAND_TOKENS_V1,
+  GOAL_SLASH_COMMAND_TOKEN_V1,
+  HAPPIER_DIAGNOSE_SLASH_COMMAND_TOKEN_V1,
+]);
 
 /** A session-only template requires an actually addressed session, not a draft. */
 export function isPromptInvocationAvailable(
@@ -63,7 +71,10 @@ export function validatePromptInvocationTokenV1(params: Readonly<{
   const token = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
   if (!PromptInvocationTokenV1Schema.safeParse(token).success) return { ok: false, reason: 'invalid' };
   const normalized = normalizePromptInvocationTokenV1(token);
-  if (RESERVED_PROMPT_INVOCATION_TOKENS_V1.has(normalized)) return { ok: false, reason: 'reserved' };
+  if (RESERVED_PROMPT_INVOCATION_TOKENS_V1.has(normalized)
+    && !params.entries.some(entry => entry.id === params.excludingInvocationId && normalizePromptInvocationTokenV1(entry.token) === normalized)) {
+    return { ok: false, reason: 'reserved' };
+  }
   if (params.actionTokens.some((candidate) => candidate.startsWith('/') && normalizePromptInvocationTokenV1(candidate) === normalized)) {
     return { ok: false, reason: 'actionCollision' };
   }

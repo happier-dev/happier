@@ -5,6 +5,7 @@ import { stepNumbers, type ImageMarksDocumentV1 } from '@happier-dev/protocol/se
 
 import { drawMarkGeometry } from './drawMarkSkia.native';
 import * as flattenImageNative from './flattenImage.native';
+import { clipImageRect } from './imageMarkDisclosure';
 import { cropOverlayPaths, getMarkGeometry } from './markGeometry';
 import { measureMarkText } from './markTextFont.native';
 import type { ImageAnnotationSource } from './types';
@@ -32,13 +33,14 @@ const BlurPicture = React.memo(function BlurPicture(props: Readonly<{
   sourceImage: SkImage; mark: BlurMark; source: ImageAnnotationSource; movingTransform?: MovingTransform;
 }>) {
   const { sourceImage, mark, source } = props;
-  const directImage = React.useMemo<SkImage | null>(() => {
+  const directRaster = React.useMemo(() => {
     const directRasterizer = Object.prototype.hasOwnProperty.call(flattenImageNative, 'rasterizeBlurPreviewImage')
       ? flattenImageNative.rasterizeBlurPreviewImage
       : undefined;
     if (typeof directRasterizer !== 'function') return null;
-    return directRasterizer(sourceImage, source, mark.rect, mark.size)?.image ?? null;
+    return directRasterizer(sourceImage, source, mark.rect, mark.size);
   }, [mark.rect, mark.size, source, sourceImage]);
+  const directImage = directRaster?.image ?? null;
   React.useEffect(() => () => { directImage?.dispose?.(); }, [directImage]);
   const [raster, setRaster] = React.useState<Readonly<{ mark: BlurMark; source: ImageAnnotationSource; image: SkImage | null }> | null>(null);
   React.useEffect(() => {
@@ -65,15 +67,16 @@ const BlurPicture = React.memo(function BlurPicture(props: Readonly<{
   const rasterImage = raster?.image ?? null;
   React.useEffect(() => () => { rasterImage?.dispose?.(); }, [rasterImage]);
   const image = directImage ?? (raster?.mark === mark && raster.source === source ? raster.image : null);
+  const region = React.useMemo(() => directRaster?.region ?? clipImageRect(mark.rect, source), [directRaster, mark.rect, source]);
   const picture = React.useMemo(() => image ? createPicture(canvas => {
     const paint = Skia.Paint();
     try {
       canvas.drawImageRect(image, Skia.XYWHRect(0, 0, image.width(), image.height()),
-        Skia.XYWHRect(mark.rect.x, mark.rect.y, mark.rect.width, mark.rect.height), paint);
+        Skia.XYWHRect(region.x, region.y, region.width, region.height), paint);
     } finally {
       paint.dispose?.();
     }
-  }, source) : null, [image, mark, source]);
+  }, source) : null, [image, region, source]);
   React.useEffect(() => () => { picture?.dispose?.(); }, [picture]);
   return picture ? <Group transform={props.movingTransform}><Picture picture={picture} /></Group> : null;
 });

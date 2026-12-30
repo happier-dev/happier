@@ -378,6 +378,16 @@ function createPrivatePluginEntryResolver(privateEntries, forwarderDir) {
   };
 }
 
+/**
+ * Bundled executable packages can keep a runtime-only entry beside their author entry.
+ * Packages that do not split the two retain the normal package entry.
+ */
+export function resolveBundledDaemonEntryPath(packageRoot, build, exists = existsSync, fallback) {
+  const [directory, extension] = build === 'source' ? ['src', 'ts'] : ['dist', 'js'];
+  const daemonPath = resolve(packageRoot, directory, `daemon.${extension}`);
+  return exists(daemonPath) ? daemonPath : fallback ?? resolve(packageRoot, directory, `index.${extension}`);
+}
+
 /** CLI exports/imports and the generated semantic projection are the entry
  * authority for both retained source QA and native artifact construction. */
 export async function readCliSourceEntries({ repoDir, manifest, transform,
@@ -420,7 +430,9 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
       // Declaration-only plugins still own packaged Resources and a package
       // root. A missing daemon contribution does not remove that closure.
       if (locator.daemonEntryPath) {
-        entries[`${prefix}/${pluginManifestDocument.entrypoints.daemon.replace(/^\.\//, '').replace(/\.js$/, '')}`] = entries[key];
+        const daemonSource = resolveBundledDaemonEntryPath(pluginDir, 'source', exists, entries[key]);
+        entries[`${prefix}/${pluginManifestDocument.entrypoints.daemon.replace(/^\.\//, '').replace(/\.js$/, '')}`] = daemonSource;
+        if (pluginManifest.exports['./daemon']) entries[`${prefix}/dist/daemon`] = daemonSource;
       }
       for (const [importKey, declaration] of Object.entries(pluginManifest.imports ?? {})) {
         const source = sourceExport(declaration, `${packageName}:${importKey}`);

@@ -8,6 +8,8 @@ import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/reboot
 import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_DOMAINS_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentDomainMutationResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { machineSetupSourceName } from '@/components/machines/setup/machineSetupSourceName';
+import { useMachinePresets } from '@/components/settings/machines/managed/useMachinePresets';
 import { describeMachineSetupReason } from '@/components/machines/setup/machineSetupReasonText';
 
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
@@ -38,9 +40,9 @@ import {
 } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { UpdateRow } from '@/components/updates/UpdateRow';
 import type { UpdateItem } from '@/updates/items/updateItem';
-import { useMachineUpdatesRowFacts } from '@/updates/useMachineUpdatesRowFacts';
-import { StoreUpdateRow, type StoreUpdateRowHost } from '@/components/store/updates/StoreUpdateRow';
-import type { StoreUpdateEntry } from '@/components/store/updates/storeUpdatesModel';
+import { useMachineUpdatesRowFacts, type MachineUpdatesRowFacts } from '@/updates/useMachineUpdatesRowFacts';
+import { StoreUpdateRow } from '@/components/store/updates/StoreUpdateRow';
+import type { MachineAppsAndTools } from '@/updates/buildMachineUpdateGroups';
 import { describeMachineRestartBlocked } from '@/sync/domains/machines/restartBlockedCopy';
 
 import { MachineAdminPowerSection } from './MachineAdminPowerSection';
@@ -123,6 +125,7 @@ export function MachineSecuritySection(
     onRevealHandled?: () => void;
     /** Where "Agents run as" is chosen (the Settings tab); Security links to it instead of a second control. */
     onOpenRunAs?: () => void;
+    onOpenSetup: () => void;
   }>,
 ) {
   const router = useRouter();
@@ -164,10 +167,15 @@ export function MachineSecuritySection(
       setRouteRepairPending(false);
     }
   };
-  const { happier, store } = useMachineUpdatesRowFacts({
+  const { happier, store, appsAndTools } = useMachineUpdatesRowFacts({
     serverId: props.serverId,
     machineId: props.machineId,
   });
+  const pendingPresets = appsAndTools?.group.presets;
+  const presetIds = React.useMemo(() => pendingPresets?.map(preset => preset.presetId) ?? [], [pendingPresets]);
+  const hasPendingPresets = presetIds.length > 0;
+  const presetServers = React.useMemo(() => hasPendingPresets ? [props.serverId] : [], [hasPendingPresets, props.serverId]);
+  const { presetsByServerId } = useMachinePresets(presetServers, undefined, { presetIds });
   const onSettled = React.useCallback(() => {
     void refresh();
   }, [refresh]);
@@ -276,6 +284,9 @@ export function MachineSecuritySection(
         saidAbove={props.saidAbove}
         happier={happier}
         store={store}
+        appsAndTools={appsAndTools ? {
+          ...appsAndTools, onOpenSetup: props.onOpenSetup, presetCatalog: presetsByServerId[props.serverId] ?? [],
+        } : null}
         serverId={props.serverId}
       />
     </>
@@ -296,15 +307,15 @@ export function MachineSecurityView(
     canManage?: boolean;
     /** Happier on this Machine: the Updates surface's own row for it, last in the section. */
     happier?: MachineHappierUpdate | null;
-    /** What the Store installed on this Machine (Apps, extensions, plugins…): the Store's own row, last. */
-    store?: MachineStoreUpdates | null;
+    store?: MachineUpdatesRowFacts['store'];
+    appsAndTools?: MachineAppsAndToolsRows | null;
     /** The Machine's Home, for naming what its carried review mentions. */
     serverId?: string | null;
     /** What the grade above already says: its offline card, its To fix updates and restart rows. */
     saidAbove?: MachineSecurityGradeSays;
   }>,
 ) {
-  const { updates, controls } = props;
+  const { updates, controls, store } = props;
   const { theme } = useUnistyles();
   const canManage = props.canManage ?? true;
   const machine = props.machineName;
@@ -317,7 +328,9 @@ export function MachineSecurityView(
   const showStatus = !said?.updates;
   const showRestart = controls.reboot.kind !== 'idle' || (updates.rebootNeeded === true && !said?.restart);
   const held = updates.observation?.heldPackages ?? [];
-  const hasRows = showStatus || showRestart || held.length > 0 || Boolean(props.happier) || (props.store?.items.length ?? 0) > 0;
+  const appsAndTools = props.appsAndTools;
+  const hasRows = showStatus || showRestart || held.length > 0 || Boolean(props.happier)
+    || Boolean(store?.items.length || appsAndTools?.group.items.length || appsAndTools?.group.presets.length);
   return (
     <View testID="machine-security">
       <UpdatesFreshness
@@ -407,9 +420,18 @@ export function MachineSecurityView(
             sessionsRunning={props.happier.sessionsRunning}
           />
         ) : null}
-        {props.store?.items.map((entry) => (
-          // One text column with the rows above it: the Store's row takes this section's row role, not its catalog's.
-          <StoreUpdateRow key={entry.key} entry={entry} host={props.store!.host} rowRole="item" testID={`machine-security-store-${entry.key}`} />
+        {store?.items.map(entry => (
+          <StoreUpdateRow key={entry.key} entry={entry} host={store.host} rowRole="item" testID={`machine-security-store-${entry.key}`} />
+        ))}
+        {appsAndTools?.group.items.map(item => (
+          <UpdateRow key={item.id} item={item} where={machine} presentation="screen" secondaryAction onRun={appsAndTools.onRun} />
+        ))}
+        {appsAndTools?.group.presets.map(preset => (
+          <Item key={preset.presetId} testID={`machine-security-preset-${preset.presetId}`}
+            title={machineSetupSourceName({ kind: 'accountPreset', presetId: preset.presetId }, appsAndTools.presetCatalog,
+              t('machinePresets.setup.tab.attachedPreset'))}
+            subtitle={t('machinePresets.setup.tab.newerRevision', { revision: preset.presetRevision })}
+            onPress={appsAndTools.onOpenSetup} />
         ))}
       </ItemGroup> : null}
       <UpdatesReviewHost review={controls.review}>
@@ -426,7 +448,12 @@ export type MachineHappierUpdate = Readonly<{
   sessionsRunning: boolean;
 }>;
 
-export type MachineStoreUpdates = Readonly<{ items: readonly StoreUpdateEntry[]; host: StoreUpdateRowHost }>;
+type MachineAppsAndToolsRows = Readonly<{
+  group: MachineAppsAndTools;
+  onRun: (item: UpdateItem) => void;
+  onOpenSetup: () => void;
+  presetCatalog: Parameters<typeof machineSetupSourceName>[1];
+}>;
 
 type UpdatesStatus = Readonly<{
   title: string;

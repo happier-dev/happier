@@ -11,7 +11,7 @@ import { isDesktopHost } from '@/utils/platform/desktopHost';
 export async function focusTerminalConnectHome(params: Readonly<{
     descriptor: HomeConnectionDescriptorV1;
     refreshAuth: () => Promise<void>;
-    onProfileReady: (profile: ServerProfile) => void;
+    onProfileReady: (profile: ServerProfile) => void | false;
 }>) {
     // A pairing link cannot replace an established Home's authoritative descriptor, nor lead a sign-in this device
     // already holds to another address.
@@ -23,7 +23,7 @@ export async function focusTerminalConnectHome(params: Readonly<{
     const profile = signedIn ? saved.profile : await adoptHomeProfile({
         descriptor: params.descriptor, source: 'qr', descriptorAuthority: 'advisory', preserveUserLabel: true,
     });
-    params.onProfileReady(profile);
+    if (params.onProfileReady(profile) === false) return null;
     const switched = await setActiveServerAndSwitch({
         serverId: profile.id,
         scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),

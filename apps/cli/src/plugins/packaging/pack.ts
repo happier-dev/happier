@@ -24,6 +24,7 @@ import {
 
 import { normalizeNpmPackageName } from '../distribution/npm/normalize';
 import { readBundledDaemonDependenciesFromRoot } from '../distribution/npm/bundledDaemonDependencies';
+import { readDeferredOptionalDependencies } from '../distribution/npm/deferredOptionalDependencies';
 import { readPortableNpmPackageFiles } from '../distribution/npm/packageFiles';
 import {
   createPortablePathRegistry,
@@ -41,6 +42,7 @@ import {
 } from '../distribution/archive/types';
 import { readGeneratedPluginUiArtifactsManifest } from '../install/ui/generatedArtifacts';
 import { archiveSha256IntegrityFromDigest } from '../distribution/archive/integrity';
+import type { GeneratedPluginActionContractBarrel } from '../authoring/actionContracts';
 import { PLUGIN_SDK_PACKAGE_NAME } from '../authoring/hostSdkResolution';
 import {
   cleanupPluginDaemonOutputManifest,
@@ -462,6 +464,7 @@ async function readPackPackageContract(params: Readonly<{
 async function collectSelectedFiles(params: Readonly<{
   packageRootPath: string;
   selectors: readonly string[];
+  actionContractBarrel?: GeneratedPluginActionContractBarrel;
 }>): Promise<readonly string[]> {
   const selected = new Set<string>();
   const verifiedDirs = new Set<string>();
@@ -536,6 +539,10 @@ async function collectSelectedFiles(params: Readonly<{
 
   await visitSelector('package.json');
   for (const selector of params.selectors) await visitSelector(selector);
+  const barrel = params.actionContractBarrel;
+  if (barrel && (selected.has(barrel.runtime) || selected.has(barrel.declaration)) && !selected.has(barrel.moduleScope)) {
+    await visitSelector(barrel.moduleScope);
+  }
   return Object.freeze([...selected].sort(compareCodeUnits));
 }
 
@@ -1288,13 +1295,14 @@ export async function packLocalPlugin(params: Readonly<{
     let archiveDigest: `sha256:${string}`;
     let archiveSizeBytes = 0;
     try {
+      let actionContractBarrel: GeneratedPluginActionContractBarrel | undefined;
       if (resolvedSource.authorEntryPath !== null) {
         // Pack reruns the same canonical projection against the already
         // evaluated author value so selected files cannot carry stale output;
         // this is an idempotent verification/current-output step, not a
         // second declaration producer.
         const { generatePluginActionContracts } = await import('../authoring/actionContracts');
-        await generatePluginActionContracts({
+        actionContractBarrel = await generatePluginActionContracts({
           projectRoot: resolvedSource.pluginRootPath,
           manifest: resolvedSource.manifest,
           actionContracts: resolvedSource.actionContracts,
@@ -1314,6 +1322,7 @@ export async function packLocalPlugin(params: Readonly<{
       const selectedFiles = await collectSelectedFiles({
         packageRootPath: resolvedSource.pluginRootPath,
         selectors: authorOwnedSelectors,
+        ...(actionContractBarrel ? { actionContractBarrel } : {}),
       });
       const filteredPackFiles = filterInternalPluginPackFiles({
         selectedFiles,
@@ -1359,10 +1368,12 @@ export async function packLocalPlugin(params: Readonly<{
         }
         const { bundleInstalledPackageWithRuntimeDependencies } = await import('@happier-dev/cli-common/workspaces');
         const authorRoot = resolvedSource.pluginRootPath;
+        const deferredOptionalDependencies = await readDeferredOptionalDependencies(authorRoot);
+        const omitOptionalDependencies = new Set(Object.values(deferredOptionalDependencies ?? {}).map(({ name }) => name));
         for (const [packageName, declaredSpec] of bundledDaemonDependencies) {
           params.signal?.throwIfAborted();
           bundleInstalledPackageWithRuntimeDependencies({
-            packageName, declaredSpec,
+            packageName, declaredSpec, omitOptionalDependencies,
             resolveFromPackageJsonPath: join(authorRoot, 'package.json'),
             dereferenceRootDir: authorRoot,
             destNodeModulesDir: join(stagedRoot, 'node_modules'),

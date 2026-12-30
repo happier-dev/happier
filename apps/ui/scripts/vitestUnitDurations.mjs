@@ -7,19 +7,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { loadVitestFileDurations } from '../../../scripts/testing/vitestFileDurations.mjs';
+
 const packageRoot = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 export const VITEST_UNIT_DURATIONS_PATH = path.join(packageRoot, 'vitest.unit-durations.json');
 
-/** Path key shared by the recorder and the partitioner: relative to the run's cwd, POSIX separators. */
-export function vitestDurationKey(file, cwd = process.cwd()) {
-  return path.relative(cwd, path.resolve(cwd, file)).split(path.sep).join('/');
-}
-
-/** @returns {Map<string, number>} empty when no timings have been recorded yet */
 export function loadVitestUnitDurations(file = process.env.HAPPIER_UI_VITEST_DURATIONS_FILE || VITEST_UNIT_DURATIONS_PATH) {
-  if (!fs.existsSync(file)) return new Map();
-  const { seconds } = JSON.parse(fs.readFileSync(file, 'utf8'));
-  return new Map(Object.entries(seconds ?? {}).filter(([, value]) => Number.isFinite(value) && value > 0));
+  return loadVitestFileDurations(file);
 }
 
 export function mergeVitestDurationRecords(recordFiles) {

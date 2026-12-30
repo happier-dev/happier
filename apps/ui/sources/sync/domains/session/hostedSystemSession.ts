@@ -1,3 +1,4 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import { SESSION_METADATA_LAYOUT_VERSION_V1, createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionSharedMetadataV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { SESSION_RECORD_ASSOCIATION_CONFLICT } from '@happier-dev/protocol/sessions/listing/recordHistory';
@@ -21,7 +22,7 @@ import { randomUUID } from '@/platform/randomUUID';
 import type { Encryptor } from '@/sync/encryption/encryptor';
 import { createResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { createSessionDisplayCrypto, resolveSessionOwnerContentForWrite, type SessionOwnerWriteContent } from '@/sync/encryption/sessionDisplayCrypto';
-import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
+import { admitReportedSessionMode, type AccountEncryptionIdentity } from '@happier-dev/sync-client';
 import type {
     ServerAccountRequestAuthority,
 } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
@@ -252,8 +253,15 @@ async function buildCreateBody(
     };
 }
 
-/** Existing UI Session POST owner; callers consume the server-selected create/rejoin row. */
-export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput): Promise<SessionCreateOrLoadResult> {
+/** Commits a Session birth or rejoins the same submission. */
+export function createSessionCreateOrLoad(input: SessionCreateOrLoadInput): Promise<SessionCreateOrLoadResult> {
+    return requestSessionCreateOrLoad(input);
+}
+
+async function requestSessionCreateOrLoad(
+    input: SessionCreateOrLoadInput,
+    options?: Readonly<{ allowHistoricalPlainRejoin: true }>,
+): Promise<SessionCreateOrLoadResult> {
     input.assertCurrent();
     const body = await buildCreateBody(input);
     input.assertCurrent();
@@ -300,7 +308,7 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
         if (rejection.success) throw Object.assign(new Error(rejection.data), { code: rejection.data, status: response.status });
         throw new Error(`Session create/load failed (${response.status})`);
     }
-    const parsed = V2SessionByIdResponseSchema.safeParse(responsePayload);
+    const parsed = answerReader(V2SessionByIdResponseSchema).safeParse(responsePayload);
     if (!parsed.success || parsed.data.session.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
         || parsed.data.session.ownerMetadata == null || !Object.hasOwn(parsed.data.session, 'agentState')) {
         throw new Error('Invalid Session create/load response');
@@ -308,8 +316,21 @@ export async function createSessionCreateOrLoad(input: SessionCreateOrLoadInput)
     const created = responsePayload !== null && typeof responsePayload === 'object'
         ? Reflect.get(responsePayload, 'created') : undefined;
     if (typeof created !== 'boolean') throw new Error('Invalid Session create/load disposition');
+    const { session } = parsed.data;
+    const rejoiningHostedHistory = !created && options?.allowHistoricalPlainRejoin === true;
+    const returnedMode = admitReportedSessionMode({
+        reported: session.encryptionMode ?? 'e2ee',
+        dataEncryptionKey: session.dataEncryptionKey,
+        admittedE2ee: body.encryptionMode === 'e2ee' && !rejoiningHostedHistory,
+        openedOwnerRecord: null,
+    });
+    if (created && returnedMode !== body.encryptionMode) {
+        throw new HappyError('Session stored content encryption mode mismatch', false, {
+            kind: 'server', code: 'session_content_mode_mismatch',
+        });
+    }
     // A rejoin returns the actual row's envelope; the candidate key is never a launch result.
-    return { session: parsed.data.session, disposition: created ? 'created' as const : 'rejoined' as const };
+    return { session, disposition: created ? 'created' : 'rejoined' };
 }
 
 export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsurerDeps): Readonly<{
@@ -351,12 +372,12 @@ export function createHostedSystemSessionEnsurer(deps: HostedSystemSessionEnsure
             identity, encryption: input.encryption, serverId: input.serverBasis.serverId });
         let created: SessionCreateOrLoadResult;
         try {
-            created = await createSessionCreateOrLoad({
+            created = await requestSessionCreateOrLoad({
                 ...input, accountMode: identity.mode, randomBytes: deps.randomBytes, assertCurrent,
                 ...(ownDevicesOnly ? { ownDevicesOnly: true } : {}),
                 request: (path, init) => deps.request(path, init, { expectedActiveServer: input.serverBasis }),
                 accountOwnerContent,
-            });
+            }, { allowHistoricalPlainRejoin: true });
         } catch (error) {
             // The Account can move to the current key format while this Session is prepared with the older one.
             // Home then stores nothing, so read the Account again and prepare the Session once more.

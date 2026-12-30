@@ -49,7 +49,7 @@ import { useDeploymentDomainIngressFields, type DomainIngressInspection } from '
 import { DeploymentTabState } from './DeploymentTabState';
 import { readDeploymentComposeServiceFacts } from './deploymentPreflightWarnings';
 import { useDeploymentEnvironmentDomains } from './useDeploymentReads';
-import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
+import { isDeploymentDomainAttachedV1, isDeploymentReadDemandActiveV1, projectDeploymentDomainDnsReadinessV1, projectDeploymentDomainDraftCheckV1, selectDeploymentEdgeDomainControllerV1, selectDeploymentEnvironmentIngressV1, type DeploymentDomainDnsReadinessV1 } from '@happier-dev/deployments';
 import { DeploymentDomainsList, projectDeploymentBuiltInAddresses, type DeploymentDomainRowActions, type DomainCredentialRole, type DomainItem } from './DeploymentDomainRow';
 import { isProviderDomainSettingUp } from './deploymentDomainAttention';
 import { useMachineDisplayNamesById, useMachineField } from '@/sync/store/hooks';
@@ -200,7 +200,11 @@ export function DeploymentDomainsPanel(
   const draftKey = inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains');
   const [addRequested, setAdding] = useInlineAddDraftField(draftKey, INLINE_ADD_OPEN, false);
   const adding = canAdd && addRequested;
-  const [dnsFor, setDnsFor] = React.useState<DomainItem | null>(null);
+  const [dnsDomainId, setDnsDomainId] = React.useState<string | null>(null);
+  const dnsFor = items.find(item => item.domain.id === dnsDomainId);
+  React.useEffect(() => {
+    if (dnsDomainId !== null && !dnsFor && domains.snapshot.status === 'ready') setDnsDomainId(null);
+  }, [dnsDomainId, dnsFor, domains.snapshot.status]);
   const [checkSetup, setCheckSetup] = React.useState<Readonly<{ item: DomainItem }> | null>(null);
   const refresh = domains.refresh;
   const onSettled = React.useCallback(() => {
@@ -235,6 +239,9 @@ export function DeploymentDomainsPanel(
   }, [observeSetup, observeSetupOnOpen, props.controller, props.environmentId, rowItems]);
   const change = useDeploymentChangePress(editing?.review ?? null, onSettled);
   const { running, outcome, press, cleanupWarnings } = change;
+  // Repeating a refused revision can only be refused again: the latest changes are read, and an open form keeps what was typed.
+  const banner = outcome?.kind === 'refused' && outcome.code === 'deployment_conflict'
+    ? { ...change.banner, retry: async () => { change.dismissOutcome(); onSettled(); } } : change.banner;
   const cleanupMachineIds = React.useMemo(() => cleanupWarnings.map(warning => warning.machineId), [cleanupWarnings]);
   const cleanupMachineNames = useMachineDisplayNamesById(cleanupMachineIds, { serverId: props.controller.scope.serverId });
   const content = editing?.content ?? null;
@@ -353,7 +360,7 @@ export function DeploymentDomainsPanel(
   const canBind = setBindings !== undefined && content !== null;
   const missingFor = React.useCallback((item: DomainItem) => missingCredentials(item, bound), [bound]);
   const canCheck = manage && !!editing && !!props.healthSetup;
-  const addDnsRecords = useEventCallback((item: DomainItem) => setDnsFor(item));
+  const addDnsRecords = useEventCallback((item: DomainItem) => setDnsDomainId(item.domain.id));
   const canWriteDns = manage && !!editing?.actions.createDomainDns && !!editing.actions.inspectPlatformTarget;
   const canVerify = deploy && !!editing;
   const canRemove = manage && !!editing;
@@ -365,7 +372,7 @@ export function DeploymentDomainsPanel(
   } : null, [addDnsRecords, adopt, canAdd, canBind, canCheck, canRemove, canVerify, canWriteDns, checkAgain, checkHealth, choose, configureChecks, missingFor, remove, verify]);
   // An add's outcome shows inside the open form, beside the Add domain the person pressed.
   const addOutcome = adding && change.outcomeAt === ADD_AT;
-  const dnsOutcome = dnsFor !== null && change.outcomeAt === DNS_AT;
+  const dnsOutcome = dnsFor !== undefined && change.outcomeAt === DNS_AT;
   const addAction = canAdd && !adding ? (
     <SectionActionButton
       testID="project-deployments.environment.domains.add"
@@ -416,7 +423,7 @@ export function DeploymentDomainsPanel(
       ) : null}
       {outcome && editing && !addOutcome && !dnsOutcome ? (
         <DeployOutcomeBanner
-          controller={change.banner}
+          controller={banner}
           machine={editing.machine}
           copy="domain"
         />
@@ -429,7 +436,7 @@ export function DeploymentDomainsPanel(
           busy={running}
           taken={items.flatMap(item => item.content.hostname ? [item.content.hostname] : [])}
           generatedDomains={editing.generatedDomains === true}
-          recordedIngress={content?.ingress}
+          recordedIngress={selectDeploymentEnvironmentIngressV1(props.environment, content?.ingress)}
           serverId={serverId}
           provider={editing.targetLink.provider}
           inspect={editing.actions.inspectPlatformTarget}
@@ -439,7 +446,7 @@ export function DeploymentDomainsPanel(
           routeExports={routeExports}
           credentials={setBindings !== undefined}
           notice={addOutcome && outcome ? (
-            <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainAdd" placement="inline" />
+            <DeployOutcomeBanner controller={banner} machine={editing.machine} copy="domainAdd" placement="inline" />
           ) : null}
           onCancel={() => setAdding(false)}
           checkDns={editing.actions.previewDomainDns ? async (content) => {
@@ -497,16 +504,16 @@ export function DeploymentDomainsPanel(
           inspect={editing.actions.inspectPlatformTarget}
           notice={dnsOutcome && outcome ? (
             <>
-              <DeployOutcomeBanner controller={change.banner} machine={editing.machine} copy="domainDns" placement="inline" />
+              <DeployOutcomeBanner controller={banner} machine={editing.machine} copy="domainDns" placement="inline" />
               {outcome.kind === 'refused' ? <DomainDnsRecordOutcomes details={outcome.failure?.details} /> : null}
             </>
           ) : null}
-          onCancel={() => setDnsFor(null)}
+          onCancel={() => setDnsDomainId(null)}
           onCreate={async (dns) => {
             const created = await press(async () => settleDomainDnsRecords(await editing.actions.createDomainDns!({
               environmentId: props.environmentId, expectedRevision: editing.environmentRevision, domainId: dnsFor.domain.id,
               expectedDomainRevision: dnsFor.domain.revision, dns })), DNS_AT);
-            if (created) setDnsFor(null);
+            if (created) setDnsDomainId(null);
           }}
         />
       ) : null}
@@ -648,10 +655,11 @@ function DomainAddForm(
   const assigned = chosen === 'assigned';
   const [hostname, setHostname] = useInlineAddDraftField(props.draftKey, 'hostname', '');
   const [selectedOffer, setSelectedOffer] = useInlineAddDraftField<DomainAddressChoice | null>(props.draftKey, 'selectedAddressOffer', null);
+  const resetAddress = () => { setHostname(''); setSelectedOffer(null); setCommittedHostname(''); };
   // A name typed for your own domain and a generated one never carry across choices.
   const setChoice = (next: AddressChoice) => {
     if (next === chosen) return;
-    if (generated || next === 'free' || next === 'wildcard') { setHostname(''); setSelectedOffer(null); }
+    if (generated || next === 'free' || next === 'wildcard') resetAddress();
     setChoiceDraft(next);
   };
   const [wildcardSuffix, setWildcardSuffix] = useInlineAddDraftField(props.draftKey, 'wildcardSuffix', '');
@@ -928,7 +936,10 @@ function DomainAddForm(
           {chosen === 'wildcard' ? <FieldItem label={t('projects.deployments.editors.domainWildcardSuffix')}>
             <FieldTextInput testID="project-deployments.environment.domains.add.wildcard-suffix"
               accessibilityLabel={t('projects.deployments.editors.domainWildcardSuffix')} placeholder="preview.example.com"
-              autoCapitalize="none" value={wildcardSuffix} onChangeText={setWildcardSuffix} />
+              autoCapitalize="none" value={wildcardSuffix} onChangeText={next => {
+                if (next.trim() !== suffix) resetAddress();
+                setWildcardSuffix(next);
+              }} />
           </FieldItem> : null}
           {selectedOffer && host === selectedOffer.hostname ? <SurfaceStateCard testID="project-deployments.environment.domains.add.chosen"
             size="line" kind="success" title={host}

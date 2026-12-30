@@ -68,6 +68,10 @@ export type ConnectedAccountRequestAuthRecoveryInput = Readonly<{
     resolved: ConnectedAccountRequestAuthResolvedBinding;
     failure: ConnectedAccountConsumerFailureV1;
     signal?: AbortSignal;
+    onClassifiedFailure?: (
+        classification: QualifiedConnectedServiceRuntimeFailureClassification,
+        action: ConnectedServiceRecoveryPolicyDecision<QualifiedConnectedAccountServiceRef>['action'],
+    ) => Promise<void>;
     refreshCredential: (input: Readonly<{
         account: QualifiedConnectedAccountRef;
         expectedCredentialRevision: string;
@@ -294,6 +298,10 @@ export async function applyConnectedAccountRequestAuthRecovery(
         });
     }
 
+    if (input.onClassifiedFailure) {
+        await input.onClassifiedFailure(classification, decision.action);
+        input.signal?.throwIfAborted();
+    }
     if (decision.action === 'switch_account') {
         return await applySwitch(input, classification, decision);
     }

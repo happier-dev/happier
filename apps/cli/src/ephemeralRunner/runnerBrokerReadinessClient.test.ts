@@ -169,7 +169,29 @@ describe('Runner broker readiness client', () => {
     expect(h.shutdown).toHaveBeenCalledOnce();
   });
 
-  it('closes the temporary tunnel and endpoint when the request is cancelled', async () => {
+  it.each([
+    ['available', 200],
+    ['broker_unavailable', 503],
+  ] as const)('preserves %s readiness when both closers fail', async (kind, status) => {
+    const h = harness(vi.fn<typeof fetch>(async () => status === 200
+      ? Response.json({ v: 1, binding, credentialSelectionBinding, readiness: { kind } })
+      : new Response(null, { status })));
+    h.close.mockRejectedValueOnce(new Error('tunnel close failed'));
+    h.shutdown.mockRejectedValueOnce(new Error('endpoint shutdown failed'));
+
+    await expect(checkRunnerBrokerNonInferenceReadiness({
+      createRequest: () => request,
+      target: { endpointId: request.target.endpointId },
+      happyHomeDir: '/runner-home',
+      signal: new AbortController().signal,
+      createRuntime: h.createRuntime,
+      fetchImpl: h.fetchImpl,
+    })).resolves.toEqual({ kind });
+    expect(h.close).toHaveBeenCalledOnce();
+    expect(h.shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('preserves cancellation and closes both resources when shutdown fails', async () => {
     const controller = new AbortController();
     const reason = new Error('cancelled');
     const fetchImpl = vi.fn<typeof fetch>(async () => {
@@ -177,6 +199,7 @@ describe('Runner broker readiness client', () => {
       throw reason;
     });
     const h = harness(fetchImpl);
+    h.shutdown.mockRejectedValueOnce(new Error('endpoint shutdown failed'));
     await expect(checkRunnerBrokerNonInferenceReadiness({
       createRequest: (initiatorEndpointId) => {
         expect(initiatorEndpointId).toBe(request.initiator.endpointId);

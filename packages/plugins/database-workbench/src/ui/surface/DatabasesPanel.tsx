@@ -24,6 +24,7 @@ import { useWorkbenchMountLifetime } from './mountLifetime.js';
 import { useOpenWorkbench } from './useOpenWorkbench.js';
 import { ConnectDatabaseSheet } from './DatabaseConnection.js';
 import { CatalogueReadFailure } from './CatalogueReadFailure.js';
+import { IncompleteCatalogueNotice } from './IncompleteCatalogueNotice.js';
 import { TargetDiscoveryDisclosure } from './TargetDiscoveryDisclosure.js';
 
 function usePanelCatalogue(hostApi: RenderContext['hostApi'], launch: WorkbenchLaunchInput | null) {
@@ -71,7 +72,7 @@ function targetSubtitle(
 
 function DatabaseRows(
   props: Readonly<{
-    openDatabase: (descriptor: DatabaseDescriptorV1) => void;
+    openWorkbench: (descriptor?: DatabaseDescriptorV1) => void;
     catalogue: NonNullable<ReturnType<typeof usePanelCatalogue>>;
   }>,
 ) {
@@ -84,9 +85,9 @@ function DatabaseRows(
     (target: WorkbenchTarget) => {
       // The database's root: the Overview beside the rail; on a phone the rail itself (lab tablesp).
       const descriptor = descriptors.get(target.targetKey);
-      if (descriptor) props.openDatabase(descriptor);
+      if (descriptor) props.openWorkbench(descriptor);
     },
-    [descriptors, props.openDatabase],
+    [descriptors, props.openWorkbench],
   );
   if (status === 'loading' && targets.length === 0)
     return <LoadingState layout="line" rows={1} />;
@@ -109,6 +110,7 @@ function DatabaseRows(
   return (
     <>
       {status === 'stale' ? <CatalogueReadFailure error={error} refresh={refresh} /> : null}
+      {status === 'incomplete' ? <IncompleteCatalogueNotice openCatalogue={props.openWorkbench} /> : null}
       {targets.map((target, index) => (
         <Item
           key={target.targetKey}
@@ -122,7 +124,8 @@ function DatabaseRows(
           onPress={() => open(target)}
         />
       ))}
-      <TargetDiscoveryDisclosure dotenvUnavailable={dotenvUnavailable} />
+      <TargetDiscoveryDisclosure discovery={targets.length === 0 && scope.kind === 'worktree' ? { looked, scope } : undefined}
+        dotenvUnavailable={dotenvUnavailable} />
     </>
   );
 }
@@ -135,7 +138,7 @@ function DatabasesPanel(context: RenderContext) {
   const translate = usePluginTranslation();
   const launch = readWorkbenchLaunchInput(context);
   const catalogue = usePanelCatalogue(context.hostApi, launch);
-  const { open: openDatabase, failure: openFailure } = useOpenWorkbench(context.hostApi);
+  const { open: openWorkbench, failure: openFailure } = useOpenWorkbench(context.hostApi);
   const [connecting, setConnecting] = React.useState(false);
   // Adding to the section is the section's own action, beside its title (lab dbFind-devservers), never a button in
   // its sheet: an empty section is then one quiet line on the rows' edge.
@@ -160,7 +163,7 @@ function DatabasesPanel(context: RenderContext) {
       >
         {openFailure}
         {catalogue ? (
-          <DatabaseRows openDatabase={openDatabase} catalogue={catalogue} />
+          <DatabaseRows openWorkbench={openWorkbench} catalogue={catalogue} />
         ) : (
           // The same line state as "No databases found": it sits inside the sheet with the row inset.
           <EmptyState
@@ -176,7 +179,7 @@ function DatabasesPanel(context: RenderContext) {
         <ConnectDatabaseSheet open={connecting} scope={catalogue.scope} onFileOpened={() => setConnecting(false)}
           onCancel={() => setConnecting(false)} onConnected={descriptor => {
             setConnecting(false);
-            openDatabase(descriptor);
+            openWorkbench(descriptor);
           }} />
       ) : null}
     </>

@@ -1,6 +1,6 @@
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { LOCAL_SERVICES_RUNTIME_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/specs/localServices';
-import { LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySnapshotV1Schema, projectLocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
+import { LocalServiceInventoryCountResponseV1Schema, LocalServiceInventorySessionProgramsResultV1Schema, LocalServiceInventorySnapshotV1Schema, projectLocalServiceMachineSummaryV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServiceLauncherRegisterPreviewResponseV1Schema,
   DaemonLocalServiceLauncherStartResponseV1Schema, LocalServiceLauncherSnapshotV1Schema,
   type LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -59,6 +59,15 @@ export const LOCAL_SERVICES_PRESENTATION: ActionCliPresentation = {
         const count = LocalServiceInventoryCountResponseV1Schema.safeParse(payload);
         if (count.success) {
           console.log(count.data.summary.state === 'ready' ? `Running services: ${count.data.summary.runningCount}` : `Running services: ${count.data.summary.state}`);
+          return true;
+        }
+        const scoped = LocalServiceInventorySessionProgramsResultV1Schema.safeParse(payload);
+        if (scoped.success) {
+          for (const program of scoped.data.summary.programs) {
+            const ports = program.ports.length > 0 ? ` · Ports ${program.ports.map(binding => binding.port).join(', ')}` : '';
+            console.log(`${program.label} · ${program.id}${ports}`);
+          }
+          if (scoped.data.summary.programs.length === 0) console.log('No detected services');
           return true;
         }
         const snapshot = LocalServiceInventorySnapshotV1Schema.parse(payload);

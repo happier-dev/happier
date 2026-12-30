@@ -50,20 +50,13 @@ vi.mock('@expo/vector-icons', () => ({
     Octicons: 'Octicons',
 }));
 
-vi.mock('@/components/tools/renderers/core/_registry', () => ({
-    getToolViewComponent: () => null,
-}));
-
-vi.mock('@/components/tools/catalog', () => ({
-    knownTools: {
-        ExitPlanMode: {
-            title: 'Plan proposal',
-        },
-        exit_plan_mode: {
-            title: 'Plan proposal',
-        },
-    },
-}));
+vi.mock('@/components/tools/renderers/core/_registry', () => {
+    const EmptyToolView = () => null;
+    return {
+        getToolViewComponent: (_toolName: string, options?: { includeUnknownFallback: boolean }) =>
+            options?.includeUnknownFallback === false ? null : EmptyToolView,
+    };
+});
 
 vi.mock('@/components/tools/renderers/system/MCPToolView', () => ({
     formatMCPTitle: () => 'MCP',
@@ -129,7 +122,7 @@ describe('ToolView (ExitPlanMode)', () => {
         const screen = await renderScreen(React.createElement(ToolView, { tool, metadata: null, messages: [], sessionId: 's1', messageId: 'm1',
             forcePermissionPromptsInTranscript: true }));
         expect(screen.findAllByType('PermissionFooter' as any)).toHaveLength(1);
-        expect(screen.findAllByTestId('exit-plan-approve')).toHaveLength(0);
+        expect(screen.findAllByTestId('plan-card-start')).toHaveLength(0);
     });
 
     it('renders exactly one settled native guidance entry in tool history', async () => {

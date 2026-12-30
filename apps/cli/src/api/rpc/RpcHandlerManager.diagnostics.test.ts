@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
+import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec, type SocketRpcContent } from '@happier-dev/sync-client';
 import { encrypt, decrypt, encodeBase64, decodeBase64 } from '@/api/encryption';
@@ -24,6 +25,30 @@ import { CHECKLIST_IDS } from '@/capabilities/checklistIds';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
 describe('RPC completion diagnostics', () => {
+    it('requires the encrypted Session key before dispatching a Home-admitted Agent Run start', async () => {
+        const sessionId = 'encrypted-session';
+        const method = `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`;
+        const key = new Uint8Array(32).fill(1);
+        const rpc = new RpcHandlerManager({ scopePrefix: sessionId, scopeKind: 'session', encryptionMode: 'e2ee',
+            encryptionKey: key, encryptionVariant: 'dataKey', logger: vi.fn(),
+            authorizeRequest: createSessionRpcAuthorization({ sessionId, serverUrl: 'https://home.invalid',
+                isClosed: () => false, readHomeServerIdentityId: () => null, readSessionAttachmentRequester: () => null }) });
+        const start = vi.fn(() => ({ runId: 'started' }));
+        rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_START, start);
+        const input = { sessionId, intent: 'delegate', instructions: 'Inspect the Session.' };
+        const frame = { method, actingAccountId: 'colleague', callerAuthority: 'present_user' as const,
+            authorization: { kind: 'session.write' as const, sessionId } };
+        const dispatch = (params: unknown) => rpc.handleRequest({ ...frame, params }, undefined, 'authenticated_home_socket');
+        const sealed = (encryptionKey: Uint8Array, byte: string) => socketRpcCodec.encodeParams({ mode: 'e2ee', cipher: {
+            encryptRaw: async value => encodeBase64(encrypt(encryptionKey, 'dataKey', value)),
+            decryptRaw: async value => decrypt(encryptionKey, 'dataKey', decodeBase64(value)),
+        } }, input, { method, callId: byte.repeat(32) });
+        await expect(dispatch(input)).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
+        await expect(dispatch(await sealed(new Uint8Array(32).fill(2), 'a'))).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.UPDATE_REQUIRED });
+        expect(start).not.toHaveBeenCalled();
+        await dispatch(await sealed(key, 'b'));
+        expect(start).toHaveBeenCalledExactlyOnceWith(input, expect.anything());
+    });
     it('records the Session upload-init authorization cause once without request content', async () => {
         const logger = vi.fn();
         const method = RPC_METHODS.DAEMON_TRANSFER_UPLOAD_INIT;
@@ -273,6 +298,23 @@ describe('RPC completion diagnostics', () => {
             expect(sink).toHaveBeenCalledWith('[web-latency]', expect.objectContaining({
                 phase: 'session.outbox.deliver', status: 'completed', requestId,
             }));
+        } finally { sink.mockRestore(); vi.unstubAllEnvs(); }
+    });
+
+    it.each([LOCAL_HISTORY_ACTION.status, LOCAL_HISTORY_ACTION.list])('correlates %s Storage read phases without query data', async method => {
+        vi.stubEnv('HAPPIER_WEB_LATENCY_TRACE', '1');
+        const sink = vi.spyOn(fileLogger, 'debug').mockImplementation(() => undefined);
+        const requestId = 'rpc_23b2ed82-2ef7-4e4e-af0f-f64d599a08c6';
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+        rpc.registerHandler(method, () => timeWebLatencyPhase('storage.history.census', () => ({ count: 1 })));
+        try {
+            const response = await rpc.handleRequest({ method: `machine:${method}`, requestId, params: { search: 'private-test-query' } });
+            expect(response).toEqual({ count: 1 });
+            const spans = sink.mock.calls.filter(([message]) => message === '[storage-read]');
+            expect(spans).toContainEqual(['[storage-read]', expect.objectContaining({
+                stage: 'storage.history.census', status: 'settled', requestId, elapsedMs: expect.any(Number),
+            })]);
+            expect(JSON.stringify(spans)).not.toContain('private-test-query');
         } finally { sink.mockRestore(); vi.unstubAllEnvs(); }
     });
 

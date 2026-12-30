@@ -64,6 +64,7 @@ export const english = {
         runs: 'runs, execution',
         groupFilesAndSourceControl: 'files, source control, attachments',
         sourceControl: 'git, scm, source control',
+        reviews: 'reviews, code review, explain changes, walkthrough, score, quality',
         attachments: 'attachments, uploads, files',
         groupSystem: 'system, servers, status, notifications',
         servers: 'servers, relay',

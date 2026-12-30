@@ -50,6 +50,8 @@ import { parsePersistedPersonalRunFollowOnceV1, projectPersonalRunFollowCustodyV
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isServerFeatureEnabledForHome } from '@/app/features/catalog/serverFeatureGate';
+import { scheduleSessionTurnFollowAlertInTx } from '@/app/activity/remoteAlerts/scheduleSessionTurnFollowAlert';
+import { readSessionFinishedTurnInTx, SESSION_FINISHED_TURN_SELECT } from '@/app/session/awareness/sessionManagerProjection';
 
 export type CurrentAccountVoiceExecutionRunAuthority = Readonly<{
     executionRunId: string;
@@ -603,19 +605,30 @@ export async function setAccountSessionFollow(input: Readonly<{
             if (preferences.once === null) notifyOnce = null;
             else {
                 const source = await tx.session.findUniqueOrThrow({
-                    where: { id: input.sessionId }, select: SESSION_FOLLOW_SOURCE_FRONTIER_SELECT,
+                    where: { id: input.sessionId }, select: { ...SESSION_FINISHED_TURN_SELECT, ...SESSION_FOLLOW_SOURCE_FRONTIER_SELECT },
                 });
-                if (preferences.once.kind === 'turn_finished'
-                    && (!hasSessionTranscriptPublicationLiveFacts(source)
-                        || source.latestTurnId !== preferences.once.sourceTurnId || source.latestTurnStatus !== 'in_progress')) {
-                    return { ok: false, error: 'invalid_parameters' };
-                }
                 const armed: PersistedPersonalFollowOnceV1 = { v: 1, state: 'armed', once: preferences.once,
                     baseline: readCurrentSourceSessionFollowFrontier(source) };
-                // Retrying an unchanged intent does not move its needs-you baseline.
                 const previous = parsePersistedPersonalFollowOnceV1(existing?.notifyOnce);
-                notifyOnce = previous?.state === 'armed' && JSON.stringify(previous.once) === JSON.stringify(preferences.once)
-                    ? existing!.notifyOnce : JSON.stringify(armed);
+                const sameWish = previous !== null && isDeepStrictEqual(previous.once, preferences.once);
+                // Retrying an unchanged intent does not move its needs-you baseline.
+                notifyOnce = sameWish && previous.state === 'armed' ? existing!.notifyOnce : JSON.stringify(armed);
+                if (preferences.once.kind === 'turn_finished') {
+                    const { sourceTurnId } = preferences.once;
+                    const status = source.latestTurnStatus;
+                    const event = status === 'completed' ? 'ready' : status === 'failed' || status === 'cancelled' ? status : null;
+                    if (!hasSessionTranscriptPublicationLiveFacts(source) || source.latestTurnId !== sourceTurnId
+                        || (status !== 'in_progress' && event === null)) {
+                        return { ok: false, error: 'invalid_parameters' };
+                    }
+                    if (sameWish && previous.state === 'fulfilled') notifyOnce = existing!.notifyOnce;
+                    else if (event !== null && (event !== 'ready' || await readSessionFinishedTurnInTx(tx, source, Date.now()) === sourceTurnId)) {
+                        await scheduleSessionTurnFollowAlertInTx(tx, {
+                            sessionId: input.sessionId, targetAccountIds: [input.accountId],
+                            onceOccurrence: { event, turnId: sourceTurnId, agentStateVersion: source.agentStateVersion, transcriptSeq: source.seq },
+                        });
+                    }
+                }
             }
         }
         const includeInVoice = persistentMutation ? false : existing?.includeInVoice ?? false;
@@ -759,16 +772,38 @@ export async function acceptAccountSessionFollowOnceDeliveryInTx(tx: Tx, input: 
     return consumeAccountSessionFollowOnceInTx(tx, { ...input, accepted: true });
 }
 
-/** Existing explicit mark-read/settle clears accepted convenience attention only. */
-export async function clearFulfilledAccountSessionFollowOnceInTx(tx: Tx, input: Readonly<{
-    accountId: string; sessionId: string;
-}>): Promise<boolean> {
-    const row = await tx.accountSessionFollow.findUnique({ where: { accountId_sessionId: input }, select: { notifyOnce: true } });
-    if (parsePersistedPersonalFollowOnceV1(row?.notifyOnce)?.state !== 'fulfilled') return false;
-    const result = await tx.accountSessionFollow.updateMany({ where: { ...input, notifyOnce: row!.notifyOnce }, data: { notifyOnce: null } });
-    if (result.count !== 1) return false;
-    await markSessionFollowsChangedInTx(tx, input);
-    return true;
+/** Explicit mark-read clears only the fulfilled request it observed for each Session. */
+export async function clearFulfilledAccountSessionFollowOnceBatchInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    requests: readonly Readonly<{ sessionId: string; notifyOnce: string; shownSessionSeq?: number }>[];
+}>): Promise<ReadonlySet<string>> {
+    const { accountId } = input;
+    const fulfilled = input.requests.flatMap(({ sessionId, notifyOnce, shownSessionSeq }) => {
+        const stored = parsePersistedPersonalFollowOnceV1(notifyOnce);
+        if (stored?.state !== 'fulfilled') return [];
+        const { transcriptSeq } = stored.occurrence;
+        if (shownSessionSeq !== undefined && (transcriptSeq === undefined || transcriptSeq > shownSessionSeq)) return [];
+        return [{ sessionId, notifyOnce }];
+    });
+    const cleared = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: fulfilled, bindingsPerValue: 2, fixedBindings: 1 })) {
+        const { count } = await tx.accountSessionFollow.updateMany({
+            where: { accountId, OR: [...chunk] },
+            data: { notifyOnce: null },
+        });
+        if (count === 0) continue;
+        if (count === chunk.length) {
+            for (const { sessionId } of chunk) cleared.add(sessionId);
+            continue;
+        }
+        const rows = await tx.accountSessionFollow.findMany({
+            where: { accountId, sessionId: { in: chunk.map(item => item.sessionId) }, notifyOnce: null },
+            select: { sessionId: true },
+        });
+        for (const { sessionId } of rows) if (sessionId !== null) cleared.add(sessionId);
+    }
+    if (cleared.size > 0) await markSessionFollowsChangedInTx(tx, { accountId });
+    return cleared;
 }
 
 /** Atomically replaces one Home's durable Include in Voice membership. */

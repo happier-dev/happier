@@ -1,6 +1,7 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
-import { SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
+import { SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION, SESSION_READ_BATCH_OWNER_METADATA_PROJECTION, SessionReadBatchRequestV1Schema, SessionReadBatchResponseV1Schema,
     type SessionReadBatchResponseV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE, unpackSessionOwnerMetadataBatchV1 } from '@happier-dev/protocol/sessions/read/sessionOwnerMetadataBatchV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -9,13 +10,14 @@ import type { ServerAccountRequestAuthority } from './createServerRequestWithSer
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import { createScopedBatchResolutionSingleFlight, type ScopedBatchResolutionContext } from './scopedResolutionSingleFlight';
 
-type SessionReadPart = SessionReadBatchResponseV1['results'][number];
+type SessionReadPart = SessionReadBatchResponseV1['results'][number] & Readonly<{ requestId?: string }>;
 const sessionParts = createScopedBatchResolutionSingleFlight<SessionReadPart>({ materializePhysicalChunks: true });
 
 type ActiveSessionPartsDemand = Readonly<{
     groupKey: string;
     includeSnapshot: boolean;
     ownerMetadataOnly: boolean;
+    decisionHistory: boolean;
     includeTurns: boolean;
     includeMessages: boolean;
     initialTranscript: 'main' | null;
@@ -36,6 +38,7 @@ const activeSessionPartsByScope = new Map<ActiveReadScope, Map<string, Map<strin
 function isDemandSatisfiedBy(candidate: ActiveSessionPartsDemand, demand: ActiveSessionPartsDemand): boolean {
     if (demand.includeSnapshot && !candidate.includeSnapshot) return false;
     if (demand.includeSnapshot && !demand.ownerMetadataOnly && candidate.ownerMetadataOnly) return false;
+    if (candidate.decisionHistory !== demand.decisionHistory) return false;
     if (demand.includeTurns && !candidate.includeTurns) return false;
     if (demand.initialTranscript !== null && candidate.initialTranscript !== demand.initialTranscript) return false;
     if (demand.includeMessages) {
@@ -123,6 +126,7 @@ export type SessionPartsReadOptions = Readonly<{
     includeSnapshot: boolean;
     /** A nonpublishing caller needs the admitted metadata and key tuple only. */
     ownerMetadataOnly?: true;
+    decisionHistory?: true;
     includeTurns?: boolean;
     includeMessages: boolean;
     latestMessageOnly?: true;
@@ -162,13 +166,15 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
     const transportKey = transport?.key;
     const scope = transport?.scope ?? transportKey;
     const ownerMetadataOnly = params.ownerMetadataOnly === true;
+    const decisionHistory = params.decisionHistory === true;
     const path = params.initialTranscript === 'main' ? '/v2/sessions/read-batch?initialTranscript=main'
+        : decisionHistory ? `/v2/sessions/read-batch?projection=${SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION}`
         : ownerMetadataOnly ? `/v2/sessions/read-batch?projection=${SESSION_READ_BATCH_OWNER_METADATA_PROJECTION}`
         : '/v2/sessions/read-batch';
     const frontiersKey = frontiers ? JSON.stringify([...frontiers.entries()].sort()) : null;
     const groupKey = JSON.stringify([transportKey ?? null, params.includeSnapshot, includeTurns, params.includeMessages,
         params.accessProjectionVersion ?? null, params.retry ?? null, params.underSessionId ?? null, params.initialTranscript ?? null,
-        params.latestMessageOnly ?? null, frontiers ? [...frontiers.entries()].sort() : null, ownerMetadataOnly]);
+        params.latestMessageOnly ?? null, frontiers ? [...frontiers.entries()].sort() : null, ownerMetadataOnly, decisionHistory]);
     const compatibilityKey = JSON.stringify([transportKey ?? null, params.accessProjectionVersion ?? null,
         params.retry ?? null, params.underSessionId ?? null]);
     const reservation = sessionParts.reserve(groupKey, { scope, signal: params.signal, fresh: params.fresh || !transport });
@@ -199,9 +205,10 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
             const init = { method: 'POST', headers: { 'Content-Type': 'application/json',
                 ...(ownerMetadataOnly && { Accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE }) }, body: JSON.stringify(input), signal };
             const consume = async (response: Response) => {
+                const requestId = response.headers?.get?.('x-request-id') ?? undefined;
                 if (response.ok && ownerMetadataOnly && response.headers.get('content-type') === SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE) {
                     try {
-                        return unpackSessionOwnerMetadataBatchV1(new Uint8Array(await response.arrayBuffer()), sessionIds);
+                        return { body: unpackSessionOwnerMetadataBatchV1(new Uint8Array(await response.arrayBuffer()), sessionIds), requestId };
                     } catch { throw new SessionPartsInvalidResponseError(); }
                 }
                 const payload: unknown = await response.json().catch(() => {
@@ -214,11 +221,11 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                         : response.status === 404 ? { kind: 'update_required', operation: 'session.detail', component: 'server',
                             reason: 'session_read_batch_unsupported' } : undefined);
                 }
-                const parsed = SessionReadBatchResponseV1Schema.safeParse(payload);
+                const parsed = answerReader(SessionReadBatchResponseV1Schema).safeParse(payload);
                 if (!parsed.success) throw new SessionPartsInvalidResponseError();
-                return parsed.data;
+                return { body: parsed.data, requestId };
             };
-            const body = transport
+            const { body, requestId } = transport
                 ? await transport.read(path, init, { requestOrigin: REQUEST_ORIGIN, retry: params.retry }, consume)
                 : await consume(await params.request(path, init, { requestOrigin: REQUEST_ORIGIN }));
             const expected = new Set(sessionIds);
@@ -232,7 +239,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                     || (params.includeMessages && (!params.includeSnapshot || row.detail?.status === 200) && !row.messages)) {
                     throw new SessionPartsInvalidResponseError();
                 }
-                completed.set(row.sessionId, row);
+                completed.set(row.sessionId, requestId && row.detail && row.detail.status !== 200 ? { ...row, requestId } : row);
             }
             if (expected.size) throw new SessionPartsInvalidResponseError();
             for (const [id, row] of completed) result.set(id, row);
@@ -244,6 +251,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
         groupKey,
         includeSnapshot: params.includeSnapshot,
         ownerMetadataOnly,
+        decisionHistory,
         includeTurns,
         includeMessages: params.includeMessages,
         initialTranscript: params.initialTranscript ?? null,

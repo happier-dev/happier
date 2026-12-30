@@ -24,24 +24,16 @@ const {
     resetWorkspaceSyncConflictStoreForTests,
     subscribeWorkspaceSyncConflicts,
 } = await import('./workspaceSyncConflictStore');
-const {
-    applyWorkspaceSyncEngineReadinessEvent,
-    getWorkspaceSyncEngineReadinessSnapshot,
-    resetWorkspaceSyncEngineReadinessStoreForTests,
-    subscribeWorkspaceSyncEngineReadiness,
-} = await import('./workspaceSyncEngineReadinessStore');
 
 describe('workspace sync stores all-day memory bounds', () => {
     beforeEach(async () => {
         await workspace.reset();
         listWorkspaceSyncConflicts.mockReset();
         resetWorkspaceSyncConflictStoreForTests();
-        resetWorkspaceSyncEngineReadinessStoreForTests();
     });
 
     afterEach(async () => {
         resetWorkspaceSyncConflictStoreForTests();
-        resetWorkspaceSyncEngineReadinessStoreForTests();
         await workspace.dispose();
     });
 
@@ -108,50 +100,6 @@ describe('workspace sync stores all-day memory bounds', () => {
         }
         expect(getWorkspaceSyncConflictSnapshot(newestScope).list?.conflicts[0]?.path)
             .toBe(`rel-${totalUnsubscribed - 1}/conflict.txt`);
-
-        unsubscribePinned();
-    });
-
-    it('bounds unsubscribed engine readiness entries while preserving actively subscribed machines', () => {
-        const pinnedMachine = { serverId: 'home-1', machineId: 'machine-pinned' } as const;
-        const unsubscribePinned = subscribeWorkspaceSyncEngineReadiness(pinnedMachine, () => {});
-        applyWorkspaceSyncEngineReadinessEvent(pinnedMachine, {
-            engine: { state: 'ready' },
-            carrier: { state: 'ready' },
-        });
-
-        const totalMachines = 120;
-        for (let i = 0; i < totalMachines; i += 1) {
-            applyWorkspaceSyncEngineReadinessEvent(
-                { serverId: 'home-1', machineId: `machine-${i}` },
-                { engine: { state: 'ready' }, carrier: { state: 'ready' } },
-            );
-        }
-
-        // Subscribed machine and newest machine stay retained.
-        expect(getWorkspaceSyncEngineReadinessSnapshot(pinnedMachine).phase).toBe('ready');
-        expect(getWorkspaceSyncEngineReadinessSnapshot({
-            serverId: 'home-1',
-            machineId: `machine-${totalMachines - 1}`,
-        }).phase).toBe('ready');
-
-        // Oldest unsubscribed machine was evicted back to idle.
-        expect(getWorkspaceSyncEngineReadinessSnapshot({
-            serverId: 'home-1',
-            machineId: 'machine-0',
-        }).phase).toBe('idle');
-
-        // Pure snapshot reads of 500 unknown machines must not evict recent readiness entries.
-        for (let i = 0; i < 500; i += 1) {
-            expect(getWorkspaceSyncEngineReadinessSnapshot({
-                serverId: 'home-1',
-                machineId: `unknown-${i}`,
-            }).phase).toBe('idle');
-        }
-        expect(getWorkspaceSyncEngineReadinessSnapshot({
-            serverId: 'home-1',
-            machineId: `machine-${totalMachines - 1}`,
-        }).phase).toBe('ready');
 
         unsubscribePinned();
     });

@@ -107,6 +107,49 @@ describe('routeSessionCatalogControl', () => {
     }));
   });
 
+  it.skipIf(process.platform === 'win32')('reads the catalog from the exact live and stopped workspace', async () => {
+    const { mkdtemp, mkdir, writeFile, readFile, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { createCliSessionCatalogActionDeps } = await import('./cliActionDeps');
+    const root = await mkdtemp(join(tmpdir(), 'happier-session-catalog-spelling-'));
+    try {
+      const neighbor = join(root, 'project');
+      const workspace = join(root, 'project ');
+      for (const [directory, skill] of [[neighbor, 'neighbor'], [workspace, 'exact']] as const) {
+        await mkdir(directory);
+        await writeFile(join(directory, 'skill'), skill);
+      }
+      const listSkills = async ({ cwd }: { cwd?: string | null }) => ({
+        skills: [{ name: await readFile(join(cwd ?? neighbor, 'skill'), 'utf8') }],
+      });
+      const credentials = createTokenOnlyCredentials();
+      const metadata = createMetadata();
+      const rawSession = createRawSession({ path: workspace });
+      const local = {
+        token: credentials.token, credentials, sessionId: rawSession.id, metadata,
+        currentMachineId: 'machine-local', ctx: null, mode: 'plain',
+      } as const;
+      const live = createCliSessionCatalogActionDeps(local, {
+        resolveTransportForSession: async () => ({
+          ok: true, sessionId: rawSession.id, ctx: null, mode: 'plain',
+          rawSession: { ...rawSession, active: true },
+          accountEncryptionCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null, signingKeyFingerprint: null, updatedAt: 1 },
+        }),
+        readCurrentMachineControlIdentity: async () => ({ machineId: 'machine-local', host: null, homeDir: null }),
+        readTransportSessionOwnerMetadata: () => metadata,
+        callSessionRpcForTransport: async (_transport, _method, input) => listSkills(input as { cwd?: string }),
+      });
+      expect.soft(await live.sessionSkillCatalogList?.({ sessionId: rawSession.id, cwd: workspace })).toEqual({ skills: [{ name: 'exact' }] });
+      expect.soft(await routeSessionCatalogControl({
+        ...local, rawSession, operation: 'skills', callLiveSessionRpc: async () => { throw new Error('Stopped Session'); },
+        resolveAdapter: async () => ({ listSkills }),
+      })).toEqual({ skills: [{ name: 'exact' }] });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('falls back for a thrown unavailable method and preserves typed access refusals', async () => {
     const localCatalog = { unsupported: false, skills: [{ name: 'local-skill' }] };
     const resolveAdapter = vi.fn(async () => ({ listSkills: async () => localCatalog }));

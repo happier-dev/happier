@@ -8,7 +8,7 @@ import type {
 
 import type { SettingRef } from '@/components/settings/catalog/settingDeclarations';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { SettingAnchor } from '@/components/settings/shell/SettingRow';
+import { SettingAnchor, useRequestedSettingAnchor } from '@/components/settings/shell/SettingRow';
 import {
     HomeRestartNowBanner,
     useHomeServerRelease,
@@ -54,6 +54,7 @@ import { HomeSettingFactsLine, type HomeSettingFactSegment } from './HomeSetting
 import {
     filterHomeServerSettings,
     homeSettingTitle,
+    isChangedHomeServerSetting,
     selectHomeServerSettings,
     type HomeServerSettingsGroup,
 } from './homeServerSettingsRows';
@@ -269,7 +270,7 @@ const MoreGroupDisclosure = React.memo(function MoreGroupDisclosure(props: Group
 }>) {
     const { group } = props;
     const count = group.entries.length;
-    const changed = group.entries.filter((entry) => entry.source === 'home').length;
+    const changed = group.entries.filter(isChangedHomeServerSetting).length;
     return (
         <SettingsGroupDisclosure
             testID={`home-server-settings-more:${group.id}`}
@@ -316,10 +317,15 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
     const secretDraftsRef = React.useRef(secretDrafts);
     secretDraftsRef.current = secretDrafts;
 
-    const layout = React.useMemo(() => (settings ? selectHomeServerSettings(settings) : null), [settings]);
+    const requestedAnchor = useRequestedSettingAnchor();
+    const requestedKey = React.useMemo(
+        () => requestedAnchor ? settings?.entries.find((entry) => declaredSetting(entry.key)?.anchor === requestedAnchor)?.key : undefined,
+        [settings, requestedAnchor],
+    );
+    const layout = React.useMemo(() => (settings ? selectHomeServerSettings(settings, requestedKey) : null), [settings, requestedKey]);
     const shown = React.useMemo(
-        () => (layout ? filterHomeServerSettings(layout, { query, changedOnly }) : null),
-        [layout, query, changedOnly],
+        () => (layout ? filterHomeServerSettings(layout, { query, changedOnly, requestedKey }) : null),
+        [layout, query, changedOnly, requestedKey],
     );
     // A feature's limits are set on Features; a search here leads there instead of saying there is none.
     const featureLimits = React.useMemo(
@@ -390,19 +396,23 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
     }), [commitKey, setError, write]);
 
     const discard = React.useCallback(async () => {
+        if (disabled) return;
         setDiscarding(true);
         try {
             await write({ key: null, values: {}, discardPendingRestart: true });
         } finally {
             setDiscarding(false);
         }
-    }, [write]);
+    }, [disabled, write]);
 
     // A sign-in platform key lives on Sign-in providers (AM-12); everything else is found here.
     const fixIgnored = (key: string) => {
         const platform = homeSignInPlatformForKeys([key]);
         if (platform) router.push(homeSignInPlatformHref(context.scope.serverId, platform) as never);
-        else setQuery(key);
+        else {
+            setChangedOnly(false);
+            setQuery(key);
+        }
     };
     const { reload } = home;
     if (!canView) {
@@ -493,7 +503,7 @@ const ServerSettingsPage = React.memo(function ServerSettingsPage(props: Readonl
                 executor={executor}
                 pendingCount={layout.pending.length}
                 pendingSummary={pendingSummary}
-                discard={{ onPress: () => { void discard(); }, loading: discarding }}
+                discard={{ onPress: () => { void discard(); }, loading: discarding, disabled }}
                 onRestarted={reload}
             />
 

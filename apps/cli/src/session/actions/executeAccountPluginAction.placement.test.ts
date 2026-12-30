@@ -1,3 +1,5 @@
+import { createMachineInstallationIdentityFixture } from '../../../../../packages/tests/src/testkit/machineIdentity';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import fastify from 'fastify';
@@ -6,9 +8,21 @@ import { DATABASE_PLUGIN_ID_V1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@hap
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { expect, it, vi } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
+import { prepareSourceCliPluginUiArtifacts } from '../../../scripts/prepareSourcePluginUiArtifacts.mjs';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { defineProtocolObject, defineProtocolLiteral, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { createWorkflowAccountRunActionOwner, createWorkflowActionExecutor } from '@happier-dev/protocol/actions';
+import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
+import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
+import { TaskResourceV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { bindTaskResourcePathV1 } from '@happier-dev/protocol/todos/taskResourceClientV1';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { createWorkflowRunStorageTestkit } from '@/daemon/workflows/workflowRunStorage.testkit';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../../../packages/plugins/triage/src/internalTasks/configuration';
+import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
+import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { invokeHostReviewedChildV1, readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityIntentReadActionOutputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
@@ -28,7 +42,7 @@ import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValu
 import { projectActionSpecSchemaSections } from '../../../../../packages/protocol/src/actions/actionSpecSections';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest';
 import { createCliActionExecutor } from './createCliActionExecutor';
-import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, createRegistryInputTypeDeps } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -42,21 +56,31 @@ import { projectSessionAccessCapabilitiesV1, sealEncryptedDataKeyEnvelopeV1 } fr
 import { manifest as sessionSourceManifest, sourceManifest as sessionProviderManifest } from './accountSessionMachineSource.testkit';
 import nacl from 'tweetnacl';
 import type { StoredCredentials } from '@/persistence';
-import { encodeBase64 } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
 import { prepareAccountSettingsV2Content } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRetainedAccountExecutionRuntime } from '@/plugins/runtime/accountExecutionRuntime';
 import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema } from '@happier-dev/protocol';
-import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { MachinePublishedRowV1Schema } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyRequestV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+
+beforeAll(async () => {
+    const prepared = await prepareSourceCliPluginUiArtifacts({
+        repoRoot: resolve(import.meta.dirname, '../../../../..'),
+        workspaceNames: ['plugins-triage'],
+    });
+    expect(prepared?.pluginFailures).toEqual([]);
+});
 
 it('arms an after-Action trigger for an installed Account Action from the retained CLI executor', async () => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'account-action-trigger-'));
@@ -995,6 +1019,150 @@ it('keeps a plugin caller’s requested schema section through its bound Machine
         expect(result).toMatchObject({ ok: true, result: { actionSpec: { id },
             schemaSection: { path: '/outputSchema/definitions/value', schema: { type: 'string' } } } });
     } finally { await fixture.dispose(); }
+});
+
+it.each(['plain', 'e2ee'] as const)('starts a Workflow from an unstarted Task on a selected Machine (%s)', async encryptionMode => {
+    const triage = parseQualifiedPluginActionId(PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS.reobserve);
+    if (!triage) throw new Error('Invalid Triage Action identity');
+    const accountId = 'triage-start-owner';
+    const serverId = 'srv_triage_start_home';
+    const machineId = 'triage-start-machine';
+    const taskId = 'triage-start-task';
+    const runId = '1283b2cc-47fb-4324-b19a-3053514b5002';
+    const installation = createMachineInstallationIdentityFixture();
+    const privateKey = Buffer.from(installation.privateKeyBase64, 'base64url');
+    const endpoint = 'http://triage-start.test';
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
+    const accountKeys = encryptionMode === 'e2ee' ? nacl.box.keyPair() : null;
+    const credentials: StoredCredentials = { token, encryption: accountKeys ? { type: 'dataKey',
+        machineKey: accountKeys.secretKey, publicKey: accountKeys.publicKey, contentRoot: deriveAccountContentRootV2(accountKeys.secretKey) } : null,
+        credentialProvenance: 'stored_session' };
+    const enrolled = accountKeys ? await createAccountSealCurrentnessFixture(credentials, serverId) : null;
+    const app = fastify();
+    const features = registerAccountHomeHttp(app, { accountId, serverId, encryptionMode,
+        ...(enrolled ? { contentKeyFingerprint: enrolled.contentKeyFingerprint!, sealRecipient: enrolled,
+            settingsContent: prepareAccountSettingsV2Content({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                credentials, raw: {}, envelopeKind: 'encrypted', randomBytes: nacl.randomBytes }) } : {}) });
+    await registerAuthoredAccountActionRelease(app, accountId, { encryptionMode, includeBundledPluginIds: [triage.pluginId] });
+    const task = { ownerAccountId: accountId, taskId };
+    const todo = createTodoItemV1({ id: taskId, title: 'Investigate the linked error' }, 1);
+    const taskKey = await createResourceDataKey({ credentials, mode: encryptionMode, suite: 'legacy', purpose: 'task' });
+    const row = TaskResourceV1Schema.parse({ ...task, version: 1, access: 'owner', encryptionMode,
+        encryptedDataKey: taskKey.dataEncryptionKey,
+        content: taskKey.mode === 'plain' ? { t: 'plain', v: todo }
+            : { t: 'encrypted', k: 'task', c: encodeBase64(encryptWithDataKey(todo, taskKey.dataKey)) } });
+    app.get(bindTaskResourcePathV1(task), async (request, reply) => {
+        if (request.headers.authorization === `Bearer ${token}`) return row;
+        return reply.code(401).send({ error: 'invalid_token' });
+    });
+    app.get('/v1/tasks', async (request, reply) => request.headers.authorization === `Bearer ${token}`
+        ? { tasks: [], selectionApplied: true }
+        : reply.code(401).send({ error: 'invalid_token' }));
+    app.post(bindExternalActionExecutionAuthorizationVerifyHttpPathV1('workflow.run.start'), async request => {
+        expect(ExternalActionExecutionAuthorizationVerifyRequestV1Schema.parse(request.body)).toMatchObject({
+            binding: { actionId: 'workflow.run.start', accountId, machineId, target: { kind: 'machine', machineId } },
+        });
+        return ExternalActionExecutionAuthorizationVerifyResponseV1Schema.parse({ ok: true });
+    });
+    await app.ready();
+    const restore = installAxiosFastifyAdapter({ app, origin: endpoint });
+    vi.stubGlobal('fetch', async () => Response.json(features));
+    const machine = await createAdmittedPluginRuntimeFixture({ runtimeOptions: { pluginIds: [triage.pluginId] } });
+    const channel = await createRequesterCurrentnessSocketHarness();
+    try {
+        const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+            serverId, serverIdentityId: serverId, defaultSessionMachineId: machineId, executionRunTargetMachineId: machineId,
+            actionRequestId: '91378551-ae66-4bce-b9f3-6cd3003a1578',
+            externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory: '/repo' } } } as const;
+        const signedRecipient = enrolled?.signedXWingRecipient;
+        if (enrolled && !signedRecipient) throw new Error('Expected an enrolled X-Wing recipient');
+        const recipient = signedRecipient ? projectVerifiedOtherResourceRecipientV1(signedRecipient.binding) : null;
+        const keyCensus = WorkflowRunRecipientCensusResponseV1Schema.parse({
+            runId, ownerAccountId: accountId, visibleTeamId: null, encryptionMode, access: 'owner',
+            ownerAccountCurrentness: { mode: encryptionMode, version: 1, contentKeyFingerprint: enrolled?.contentKeyFingerprint ?? null },
+            dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [],
+            ...(recipient ? { ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(recipient.publicKey),
+                bindingFingerprint: recipient.bindingFingerprint } } : {}),
+        });
+        const storage = createWorkflowRunStorageTestkit({ runId, machineId, accountId, keyCensus, origin: { kind: 'direct' } });
+        const unexpectedDefinition = async (): Promise<never> => { throw new Error('Expected an inline Workflow'); };
+        const runs = createWorkflowAccountRunActionOwner({
+            resolveAccountId: async () => accountId,
+            resolveEncryption: async signal => {
+                const encryption = await resolveAutomationWorkerAccountEncryption({ token, credentials, serverBaseUrl: endpoint, signal });
+                if (encryption.kind !== 'available') throw new Error('Expected admitted Account encryption');
+                return encryption;
+            },
+            normalizeAbsolutePath: path => path,
+            randomBytes: nacl.randomBytes,
+            definitions: { get: unexpectedDefinition },
+            resolveMaterializationContext: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+            prepareWorkspace: async ({ projectTarget: { sessionPlacement, ...project } }) => ({
+                ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory },
+                    ...(sessionPlacement === undefined ? {} : { sessionPlacement }) },
+            }),
+            storage,
+        });
+        const params = {
+            token, credentials, sessionId: 'cli-global', mode: encryptionMode, ctx: null,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint,
+            externalActionMachineRequestPrivateKey: privateKey,
+            externalActionMachineInstallationId: installation.installationId,
+            happyHomeDir: machine.happyHomeDir, pluginActionExecutionOwner: 'current_process' as const,
+            listContributedActionDefinitions: createCommittedContributedActionDefinitionLister({
+                tryAcquireRuntimeRegistryLease: () => machine.controller.tryAcquireRuntimeRegistry(),
+            }),
+            invokeContributedAction: createCommittedContributedActionInvoker({
+                acquireRuntimeRegistryLease: () => machine.controller.acquireRuntimeRegistry(),
+            }),
+            workflowAction: createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, runs,
+                definitions: { list: unexpectedDefinition, get: unexpectedDefinition, create: unexpectedDefinition,
+                    update: unexpectedDefinition, edit: unexpectedDefinition, delete: unexpectedDefinition,
+                    importDocument: unexpectedDefinition, exportDocument: unexpectedDefinition },
+            }),
+        };
+        const executor = createCliActionExecutor(params);
+        const read = await executor.execute('tasks.internal.read', task, context);
+        expect(read, JSON.stringify(read)).toMatchObject({ ok: true, result: { status: 'applied', todo: { id: taskId, state: 'unstarted' } } });
+        const instance = INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance;
+        const signed = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'workflow-start', binding: {
+            serverIdentityId: serverId, accountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 1 },
+            accountEncryptionMode: encryptionMode, machineId, installationId: installation.installationId,
+            actionId: 'workflow.run.start', requestId: context.actionRequestId, requestEnvelopeDigest: 'A'.repeat(43),
+            target: context.externalActionTarget,
+        } });
+        const requester = await prepareRequesterAccountActionContext({
+            authorization: signed, purpose: { kind: 'external_action' }, machineId, installationId: installation.installationId,
+            installationPrivateKey: privateKey, serverId, serverIdentityId: serverId, serverHttpBaseUrl: endpoint, ownCredentials: credentials,
+            resolveAuthenticatedOwnAccountId: async () => accountId, isCurrent: async () => true,
+            createExecutor: admitted => createCliActionExecutor({ ...params, credentials: admitted.credentials, token: admitted.credentials.token }),
+        });
+        if (!requester) throw new Error('Expected the Home to admit the Workflow starter');
+        try {
+            const result = await requester.executor.execute('workflow.run.start', {
+                runId, executionTarget: { kind: 'detached_run' },
+                source: { kind: 'inline', definition: { version: 1, blocks: [{ kind: 'wait', id: 'check',
+                    document: { text: 'Review the incident', references: [], attachments: [] } }] } },
+                subject: { sourceInstanceId: instance.sourceInstanceId, sourceInstanceRowId: INTERNAL_TASK_SOURCE_RECORD_V1.rowId,
+                    entryRef: { source: instance.source, ...internalTaskLocalRefV1(taskId) } },
+            }, { ...context, runtimeAccountId: accountId, externalActionExecutionAuthorization: requester.authorization,
+                signExternalActionApprovalInput: ({ actionId, input, target, requesterConfirmation, sessionTargetsV1 }) =>
+                    signExternalActionApprovalInputV1({ authorizationToken: signed.token, actionId, input, target, privateKey,
+                        ...(requesterConfirmation ? { requesterConfirmation } : {}),
+                        ...(sessionTargetsV1 ? { sessionTargetsV1 } : {}) }),
+            });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { admission: 'created', run: { id: runId, machineId } } });
+        } finally {
+            await requester.dispose();
+        }
+    } finally {
+        await channel.close();
+        vi.unstubAllGlobals();
+        restore();
+        await machine.dispose();
+        await app.close();
+        resetActiveAccountSettingsSnapshotForTests();
+    }
 });
 
 it('replays a same-Account Workflow policy approval for an Account-target contributed Action in the Account runtime without falling through to Machine dispatch', async () => {

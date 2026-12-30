@@ -1,7 +1,7 @@
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
-import { SessionViewerProjectionV1Schema, type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
+import { SessionViewerProjectionV1Schema, RemainingNativeRequestCountsV1Schema, type SessionViewerProjectionV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { isSessionPersonallyTrackedForViewerV1 } from '@happier-dev/protocol/sessions/personal/tracking';
-import type { SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
+import { isPendingRequestAnswerableV1, type SessionPersonalAttentionReasonV1 } from '@happier-dev/protocol/sessions/personal/attention';
 import {
     isSessionAccessOwner,
     type NormalizedSessionAccessProjection,
@@ -13,6 +13,32 @@ type SessionViewerTrackingInput = Readonly<{
     accessLevel?: 'view' | 'edit' | 'admin';
     access?: NormalizedSessionAccessProjection | null;
 }>;
+
+type ViewerRequestCountInput = Omit<SessionViewerTrackingInput, 'viewer'> & Readonly<{
+    viewer?: SessionViewerProjectionV1;
+}>;
+
+/** Home owns request settlement. Its aggregate becomes actionable through the same grant policy as Home attention. */
+export function readSessionViewerRemainingNativeRequestCount(
+    session: ViewerRequestCountInput | null | undefined,
+    kind: 'permission' | 'userAction' | 'sharedActionConfirmation' | 'all',
+): number | undefined {
+    const viewer = session?.viewer;
+    const counts = viewer?.remainingNativeRequestCountsV1;
+    if (!session || !viewer || !counts) return undefined;
+    const owner = isSessionAccessOwner(session.access, session.accessLevel);
+    if (!(session.access?.capabilities.readTranscript ?? owner)) return 0;
+    const responsible = viewer.relevance.reasons.includes('responsible_for_me');
+    const capabilities = {
+        canSubmitAgentInput: (session.access?.capabilities.submitAgentInput ?? owner) || responsible,
+        canApprovePermissions: (session.access?.capabilities.approveRuntimePermissions ?? owner) || responsible,
+    };
+    const approved = isPendingRequestAnswerableV1({ kind: 'permission' }, capabilities);
+    if (kind === 'permission') return approved ? counts.permission : 0;
+    if (kind === 'sharedActionConfirmation') return approved ? counts.sharedActionConfirmation : 0;
+    const userAction = isPendingRequestAnswerableV1({ kind: 'user_action' }, capabilities) ? counts.userAction : 0;
+    return kind === 'userAction' ? userAction : userAction + (approved ? counts.permission + counts.sharedActionConfirmation : 0);
+}
 
 type NormalizedSessionViewerCompatibility =
     | Readonly<{ kind: 'current'; viewer: SessionViewerProjectionV1 }>
@@ -104,7 +130,7 @@ export function isUnreadContentAttentionReason(reason: SessionPersonalAttentionR
     return UNREAD_CONTENT_ATTENTION_REASONS_V1.has(reason);
 }
 
-export function hasUnreadActivityForSessionViewer(viewer: SessionViewerProjectionV1): boolean {
+export function hasUnreadActivityForSessionViewer(viewer: Pick<SessionViewerProjectionV1, 'readState' | 'attention'>): boolean {
     return viewer.readState.state === 'tracking'
         && viewer.attention.reasons.some(isUnreadContentAttentionReason);
 }
@@ -112,8 +138,44 @@ export function hasUnreadActivityForSessionViewer(viewer: SessionViewerProjectio
 export function resolveSessionViewerProjectionUpdate(
     value: unknown,
     previous: SessionViewerProjectionV1 | undefined,
+    eventCounts?: unknown,
+    agentStateUpdate?: Readonly<{
+        agentState?: Readonly<{ version: number }> | null;
+        pendingPermissionRequestCount?: number;
+        pendingUserActionRequestCount?: number;
+    }>,
 ): SessionViewerProjectionV1 | undefined {
-    if (value === undefined) return previous;
-    const parsed = SessionViewerProjectionV1Schema.safeParse(value);
-    return parsed.success ? parsed.data : previous;
+    const parsed = value === undefined ? undefined : SessionViewerProjectionV1Schema.safeParse(value);
+    const viewer = parsed?.success ? parsed.data : previous;
+    if (!viewer) return undefined;
+    const event = eventCounts === undefined ? undefined : RemainingNativeRequestCountsV1Schema.safeParse(eventCounts);
+    const incoming = event?.success ? event.data : parsed?.success ? parsed.data.remainingNativeRequestCountsV1 : undefined;
+    const stored = previous?.remainingNativeRequestCountsV1;
+    const revision = agentStateUpdate?.agentState?.version;
+    const permission = agentStateUpdate?.pendingPermissionRequestCount;
+    const userAction = agentStateUpdate?.pendingUserActionRequestCount;
+    // A Home that supports kept answers can omit the field from a request update with no kept candidates.
+    // Older Homes have no previous projection and continue using the released attention path.
+    if (!incoming && eventCounts === undefined && stored && typeof revision === 'number' && revision > stored.agentStateVersion
+        && typeof permission === 'number' && typeof userAction === 'number') {
+        return reconcileSessionViewerRequestCounts(previous, viewer, {
+            permission, userAction, sharedActionConfirmation: stored.sharedActionConfirmation,
+            agentStateVersion: revision, pendingVersion: stored.pendingVersion,
+        });
+    }
+    return reconcileSessionViewerRequestCounts(previous, viewer, incoming);
+}
+
+/** Counts are stamped by the two Home mutations that can change them. */
+export function reconcileSessionViewerRequestCounts(
+    previous: SessionViewerProjectionV1 | undefined,
+    viewer: SessionViewerProjectionV1 | undefined,
+    incoming = viewer?.remainingNativeRequestCountsV1,
+): SessionViewerProjectionV1 | undefined {
+    if (!viewer || !incoming) return viewer;
+    const stored = previous?.remainingNativeRequestCountsV1;
+    const counts = !stored || (
+        incoming.pendingVersion >= stored.pendingVersion && incoming.agentStateVersion >= stored.agentStateVersion
+    ) ? incoming : stored;
+    return counts === viewer.remainingNativeRequestCountsV1 ? viewer : { ...viewer, remainingNativeRequestCountsV1: counts };
 }

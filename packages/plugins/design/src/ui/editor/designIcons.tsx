@@ -8,6 +8,10 @@ const PATHS = {
   hand: '<path d="M8 13V6.5a1.5 1.5 0 0 1 3 0V12M11 11V5a1.5 1.5 0 0 1 3 0v6M14 11V6.5a1.5 1.5 0 0 1 3 0V14c0 3.6-2.4 7-6.5 7-2.7 0-4.2-1.4-5.6-3.5L3.6 15a1.5 1.5 0 0 1 2.4-1.8L8 15.5"/>',
   frame: '<path d="M8 3.5v17M16 3.5v17M3.5 8h17M3.5 16h17"/>',
   text: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>',
+  textLeft: '<path d="M4 6h16M4 10h10M4 14h16M4 18h10"/>',
+  textCenter: '<path d="M4 6h16M7 10h10M4 14h16M7 18h10"/>',
+  textRight: '<path d="M4 6h16M10 10h10M4 14h16M10 18h10"/>',
+  textJustify: '<path d="M4 6h16M4 10h16M4 14h16M4 18h16"/>',
   draw: '<path d="M4 20l1-4L16 5l3 3L8 19l-4 1Z"/>',
   comment:
     '<path d="M12 20.5c-4.7 0-8.5-3.6-8.5-8s3.8-8 8.5-8 8.5 3.6 8.5 8c0 1.9-.7 3.6-1.8 5l.8 3-3.3-1.1c-1.2.7-2.7 1.1-4.2 1.1Z"/>',
@@ -35,6 +39,11 @@ const PATHS = {
   chevD: '<path d="m6 9 6 6 6-6"/>',
   chevUD: '<path d="m8 9 4-4 4 4M8 15l4 4 4-4"/>',
   eye: '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/>',
+  /** The app's own eye and note, for what stands beside words rather than on a tool. */
+  look: '<path d="M2 8s4.477-5 10-5 10 5 10 5"/><path d="M21.544 13.045c.304.426.456.64.456.955s-.152.529-.456.955C20.178 16.871 16.689 21 12 21s-8.178-4.129-9.544-6.045C2.152 14.529 2 14.315 2 14s.152-.529.456-.955C3.822 11.129 7.311 7 12 7s8.178 4.129 9.544 6.045Z"/><circle cx="12" cy="14" r="3"/>',
+  /** A comment said about a built picture, with its tail where the pin on the picture has it. */
+  said: '<path d="M12 4a8 8 0 0 1 0 16H5l1.3-2.6A8 8 0 0 1 12 4Z"/>',
+  note: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8.2h.01"/>',
   sidebar:
     '<rect x="3.5" y="5" width="17" height="14" rx="2"/><path d="M9.5 5v14"/>',
   inspector:
@@ -65,6 +74,8 @@ const PATHS = {
     '<rect x="4" y="4" width="12" height="12" rx="2"/><path d="M20 8v10a2 2 0 0 1-2 2H8"/>',
   x: '<path d="M6 6l12 12M18 6 6 18"/>',
   more: '<circle cx="5.5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="18.5" cy="12" r="1.3" fill="currentColor"/>',
+  swap: '<path d="M7 4 3 8l4 4M3 8h15M17 12l4 4-4 4M21 16H6"/>',
+  unlink: '<path d="M10 14a3.5 3.5 0 0 0 5 .3l3-3a3.5 3.5 0 0 0-5-5M14 10a3.5 3.5 0 0 0-5-.3l-3 3a3.5 3.5 0 0 0 5 5M4 4l16 16"/>',
   copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   expand: '<path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/>',
@@ -89,7 +100,10 @@ const PATHS = {
   regenerate: '<path d="M20 12a8 8 0 1 1-2.4-5.7L20 8.5"/><path d="M20 4v4.5h-4.5"/>',
   implement: '<path d="m14 6 4 4M3 21l9-9M12.5 4.5l7 7-3 3-7-7 3-3Z"/>',
   alert: '<circle cx="12" cy="12" r="8.5"/><path d="M12 8v4.5M12 16h.01"/>',
+  folder: '<path d="M3.5 7A1.5 1.5 0 0 1 5 5.5h4.2l2 2.3H19A1.5 1.5 0 0 1 20.5 9.3v7.7a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17V7Z"/>',
   repo: '<path d="M6 3.5h11a1.5 1.5 0 0 1 1.5 1.5v14.5H7.5A2 2 0 0 1 5.5 17.5V4A.5.5 0 0 1 6 3.5Z"/><path d="M5.5 17.5a2 2 0 0 1 2-2h11"/><path d="M9 7.5h6"/>',
+  bolt: '<path d="M13 3.5 5.5 13.5H12l-1 7 7.5-10H12l1-7Z"/>',
+  rocket: '<path d="M9.5 14.5 7 12c1.6-4.6 5-8 12.5-8 0 7.5-3.4 10.9-8 12.5Z"/><path d="M7.6 11H4.5l3-3.4h2.6M13 16.4v3.1l3.4-3v-2.6M7 16.5c-1.6.4-2.2 1.9-2.3 3.3 1.4 0 2.9-.6 3.3-2.3"/><circle cx="14.5" cy="9.5" r="1.2"/>',
   globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.4 3.5 5.2 3.5 8.5s-1.1 6.1-3.5 8.5c-2.4-2.4-3.5-5.2-3.5-8.5s1.1-6.1 3.5-8.5Z"/>',
   registry: '<rect x="3.5" y="4" width="7" height="7" rx="1.6"/><rect x="13.5" y="4" width="7" height="7" rx="1.6"/><rect x="3.5" y="13" width="7" height="7" rx="1.6"/><path d="M17 13.5v6M14 16.5h6"/>',
   drop: '<path d="M12 3.5v10M8 9.5l4 4 4-4"/><path d="M4 14.5v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/>',
@@ -141,6 +155,7 @@ const PATHS = {
   blend: '<circle cx="9.5" cy="12" r="6"/><circle cx="14.5" cy="12" r="6"/>',
   dash: '<path d="M4 12h3M10.5 12h3M17 12h3"/>',
   info: '<circle cx="12" cy="12" r="8.25"/><path d="M12 11v5M12 8h.01"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4l2 2"/>',
   focus: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><circle cx="12" cy="12" r="2.2"/>',
   line: '<path d="M5 19 19 5"/>',
   arrowShape: '<path d="M5 19 19 5M10 5h9v9"/>',

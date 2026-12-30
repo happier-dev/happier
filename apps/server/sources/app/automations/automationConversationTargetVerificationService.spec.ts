@@ -146,6 +146,9 @@ describe("Automation conversation target verification", () => {
                 scopeSessionId: true,
                 cloudJobKind: true,
                 targetType: true,
+                armedWorkflowGrant: true,
+                account: { select: { encryptionMode: true } },
+                assignments: { where: { enabled: true }, take: 2, select: { machineId: true } },
             },
         });
     });

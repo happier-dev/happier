@@ -128,6 +128,7 @@ export function ReviewPublicationSheetSpecimen() {
   return (
     <ReviewPublicationSheet
       forgeName="GitHub"
+      accountName="@octocat"
       testID="review-publication-sheet-specimen"
       blocked={summaryMissing ? 'summaryMissing' : null}
       onCancel={() => setOpen(false)}

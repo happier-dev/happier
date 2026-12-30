@@ -546,6 +546,9 @@ export function registerAgentSessionRealtimeVoiceRpc(input: Readonly<{
               projectProviderDiagnostic(started.diagnostic, 'agent_realtime_start_failed'),
               'Agent realtime start failed.',
               started.status,
+              started.status === 'unavailable' && started.reason
+                ? stableUnavailableReason(started.reason)
+                : undefined,
             );
           }
           if (started.status === 'busy' || started.status === 'aborted') {

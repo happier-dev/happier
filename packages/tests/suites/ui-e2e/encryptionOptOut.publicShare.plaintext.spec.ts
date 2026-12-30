@@ -1,28 +1,19 @@
 import { test, expect, type Page, type BrowserContext } from '@playwright/test';
+import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
 import { resolveUiWebBeforeAllTimeoutMs, startUiWeb, type StartedUiWeb } from '../../src/testkit/process/uiWeb';
-import { startCliAuthLoginForTerminalConnect, type StartedCliTerminalConnect } from '../../src/testkit/uiE2e/cliTerminalConnect';
 import { createAccountAndReachConnectMachineState, gotoDomContentLoadedWithRetries, normalizeLoopbackBaseUrl } from '../../src/testkit/uiE2e/pageNavigation';
 import { waitForInitialAppUi } from '../../src/testkit/uiE2e/waitForInitialAppUi';
-import { acknowledgeTerminalConnectSuccessIfPresent } from '../../src/testkit/uiE2e/acknowledgeTerminalConnectSuccessIfPresent';
-import { runCliJson } from '../../src/testkit/uiE2e/cliJson';
 import { fetchJson } from '../../src/testkit/http';
+import { createPlainSession, currentSessionContentHeaders } from '../../src/testkit/sessions';
 import { collectBrowserDiagnostics } from '../../src/testkit/uiE2e/browserDiagnostics';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
-
-async function extractPublicShareUrlFromDialog(params: Readonly<{ dialog: ReturnType<Page['getByRole']> }>): Promise<string> {
-  const locator = params.dialog.locator('text=/https?:\\/\\/[^\\s]+\\/share\\/[0-9a-f]+/i').first();
-  const raw = (await locator.innerText()).trim();
-  const match = raw.match(/https?:\/\/[^\s]+\/share\/[0-9a-f]+/i);
-  if (!match) throw new Error(`Failed to extract share URL from dialog text: ${JSON.stringify(raw)}`);
-  return match[0];
-}
 
 async function openShareInFreshContext(params: Readonly<{
   baseContext: BrowserContext;
@@ -34,7 +25,8 @@ async function openShareInFreshContext(params: Readonly<{
   const context = await browser.newContext();
   const page = await context.newPage();
   params.onPageCreated?.(page);
-  await gotoDomContentLoadedWithRetries(page, params.url, 90_000);
+  // The Home answers a link only on the link's own address.
+  await gotoDomContentLoadedWithRetries(page, params.url, 90_000, { exactOrigin: true });
   return page;
 }
 
@@ -56,42 +48,63 @@ async function readAuthTokenFromBrowserStorage(page: Page): Promise<string> {
   throw new Error('Failed to read auth token from browser storage');
 }
 
-async function postPlainAgentMarkdown(params: Readonly<{
+async function postPlainMessage(params: Readonly<{
   baseUrl: string;
   token: string;
   sessionId: string;
-  markdown: string;
-}>): Promise<void> {
-  const localId = `agent-markdown-boundary-${Date.now()}`;
-  const response = await fetchJson<{ didWrite?: unknown }>(`${params.baseUrl}/v2/sessions/${params.sessionId}/messages`, {
+  localId: string;
+  messageRole: 'user' | 'agent';
+  content: unknown;
+}>): Promise<number> {
+  const response = await fetchJson<{ didWrite?: unknown; message?: { seq?: unknown } }>(`${params.baseUrl}/v2/sessions/${params.sessionId}/messages`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${params.token}`,
       'Content-Type': 'application/json',
-      'Idempotency-Key': localId,
+      ...currentSessionContentHeaders,
+      'Idempotency-Key': params.localId,
     },
     body: JSON.stringify({
-      localId,
-      messageRole: 'agent',
-      content: {
-        t: 'plain',
-        v: {
-          role: 'agent',
-          content: {
-            type: 'output',
-            data: {
-              type: 'assistant',
-              uuid: localId,
-              message: { content: [{ type: 'text', text: params.markdown }] },
-            },
-          },
-        },
-      },
+      localId: params.localId,
+      messageRole: params.messageRole,
+      content: { t: 'plain', v: { role: params.messageRole, content: params.content } },
     }),
     timeoutMs: 20_000,
   });
-  if (response.status !== 200 || response.data?.didWrite !== true) {
-    throw new Error(`Failed to seed plaintext agent Markdown (status=${response.status})`);
+  const seq = response.data?.message?.seq;
+  if (response.status !== 200 || response.data?.didWrite !== true || typeof seq !== 'number') {
+    throw new Error(`Failed to seed plaintext ${params.messageRole} message (status=${response.status})`);
+  }
+  return seq;
+}
+
+/** A Home shares a person's message only after the turn that answered it has ended, as in a real Session. */
+async function storeCompletedTurn(params: Readonly<{
+  baseUrl: string;
+  token: string;
+  sessionId: string;
+  userSeq: number;
+  answerSeq: number;
+}>): Promise<void> {
+  const turnId = `turn-${randomUUID()}`;
+  const observedAt = Date.now();
+  const transcriptAnchors = {
+    startUserMessageSeq: params.userSeq,
+    userMessageSeqs: [params.userSeq],
+    startSeqInclusive: params.userSeq,
+    endSeqInclusive: params.answerSeq,
+    finalAssistantMessageSeq: params.answerSeq,
+  };
+  for (const step of [{ action: 'begin', observedAt }, { action: 'complete', observedAt: observedAt + 1, transcriptAnchors }]) {
+    const response = await fetchJson<{ applied?: unknown }>(`${params.baseUrl}/v1/sessions/${params.sessionId}/turns/mutations`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ v: 1, sessionId: params.sessionId, turnId, agentId: 'claude', mutationId: `mutation-${randomUUID()}`, ...step }),
+      timeoutMs: 20_000,
+    });
+    if (response.status !== 200 || response.data?.applied !== true) {
+      throw new Error(`Could not store the finished turn (${step.action}, status=${response.status})`);
+    }
   }
 }
 
@@ -99,7 +112,6 @@ test.describe('ui e2e: plaintext mode + public share', () => {
   test.describe.configure({ mode: 'serial' });
 
   const suiteDir = run.testDir('encryption-optout-public-share-suite');
-  const cliHomeDir = resolve(join(suiteDir, 'cli-home'));
 
   let server: StartedServer | null = null;
   let ui: StartedUiWeb | null = null;
@@ -117,10 +129,14 @@ test.describe('ui e2e: plaintext mode + public share', () => {
       HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS: process.env.HAPPIER_E2E_UI_WEB_SCRIPT_FETCH_TIMEOUT_MS ?? '480000',
     };
     test.setTimeout(resolveUiWebBeforeAllTimeoutMs(uiWebEnv));
-    await mkdir(cliHomeDir, { recursive: true });
+    await mkdir(suiteDir, { recursive: true });
 
+    // The App keeps every loopback address as localhost, so the Home calls itself that too.
+    const port = await reserveAvailablePort();
+    const homeUrl = `http://localhost:${port}`;
     server = await startServerLight({
       testDir: suiteDir,
+      port,
       dbProvider: 'sqlite',
       extraEnv: {
         // Keep web create-account stable (binding signature is not reliably available on web).
@@ -128,6 +144,11 @@ test.describe('ui e2e: plaintext mode + public share', () => {
         HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
         HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional',
         HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: '1',
+        // A Home makes public links only with a separate viewer address and a request limiter.
+        HAPPIER_CANONICAL_SERVER_URL: homeUrl,
+        HAPPIER_PUBLIC_SERVER_URL: homeUrl,
+        HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'localhost',
+        HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__ALLOW_TEST_RATE_LIMIT_CHECKER: '1',
       },
     });
 
@@ -135,7 +156,7 @@ test.describe('ui e2e: plaintext mode + public share', () => {
       testDir: suiteDir,
       env: {
         ...uiWebEnv,
-        EXPO_PUBLIC_HAPPY_SERVER_URL: server.baseUrl,
+        EXPO_PUBLIC_HAPPY_SERVER_URL: homeUrl,
       },
     });
 
@@ -158,49 +179,13 @@ test.describe('ui e2e: plaintext mode + public share', () => {
 
     const diagnostics = collectBrowserDiagnostics({ page });
 
-    let cliLogin: StartedCliTerminalConnect | null = null;
-    let daemon: StartedDaemon | null = null;
     let thrown: unknown = null;
     try {
       await gotoDomContentLoadedWithRetries(page, uiBaseUrl);
       await waitForInitialAppUi({ page, timeoutMs: 120_000 });
       await createAccountAndReachConnectMachineState({ page });
 
-      cliLogin = await startCliAuthLoginForTerminalConnect({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          CI: '1',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-          HAPPIER_VARIANT: 'dev',
-        },
-      });
-
-      await gotoDomContentLoadedWithRetries(page, cliLogin.connectUrl, 90_000);
-      await expect(page.getByTestId('terminal-connect-approve')).toHaveCount(1, { timeout: 60_000 });
-      await page.getByTestId('terminal-connect-approve').click();
-      await cliLogin.waitForSuccess();
-      await acknowledgeTerminalConnectSuccessIfPresent(page);
-
-      daemon = await startTestDaemon({
-        testDir,
-        happyHomeDir: cliHomeDir,
-        env: {
-          ...process.env,
-          CI: '1',
-          HAPPIER_DISABLE_CAFFEINATE: '1',
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-          HAPPIER_SERVER_URL: server.baseUrl,
-          HAPPIER_WEBAPP_URL: uiBaseUrl,
-          HAPPIER_VARIANT: 'dev',
-        },
-      });
-
-      await page.goto(`${uiBaseUrl}/settings/account`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${uiBaseUrl}/settings/account/security`, { waitUntil: 'domcontentloaded' });
       await expect(page.getByTestId('settings-account-encryption-mode-switch')).toHaveCount(1, { timeout: 120_000 });
 
       const migrateOk = page.waitForResponse(
@@ -208,7 +193,8 @@ test.describe('ui e2e: plaintext mode + public share', () => {
           new URL(resp.url()).pathname === '/v1/account/encryption/migrate' && resp.request().method() === 'POST' && resp.status() === 200,
         { timeout: 60_000 },
       );
-      await page.getByTestId('settings-account-encryption-mode-switch').click();
+      await page.getByTestId('settings-account-encryption-mode').click();
+      await page.getByTestId('actions.confirmation-review.decision-approve').click();
       const migrateResp = await migrateOk;
       const migrateJson = (await migrateResp.json()) as { success?: unknown; mode?: unknown };
       expect(migrateJson?.success).toBe(true);
@@ -217,65 +203,37 @@ test.describe('ui e2e: plaintext mode + public share', () => {
       const tag = `ui-e2e-plain-${run.runId}`;
       const message = `hello from plain ${run.runId}`;
 
-      const createEnvelope = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-create',
-        args: ['session', 'create', '--tag', tag, '--no-load-existing', '--json'],
-        timeoutMs: 120_000,
+      // `happier session create` and `send` start a real agent now. This journey is about the link, so its Session is only stored.
+      const account = { baseUrl: server.baseUrl, token: await readAuthTokenFromBrowserStorage(page) };
+      const sessionId = await createPlainSession({
+        ...account,
+        tag,
+        metadata: { path: testDir, flavor: 'claude' },
       });
-      expect(createEnvelope.ok).toBe(true);
-      expect(createEnvelope.kind).toBe('session_create');
-      const createdSessionId = (createEnvelope as any)?.data?.session?.id;
-      expect(typeof createdSessionId).toBe('string');
-      expect((createEnvelope as any)?.data?.session?.encryptionMode).toBe('plain');
-
-      const sessionId = String(createdSessionId);
       const trackingPixelUrl = `https://tracking.invalid/pixel.gif?run=${encodeURIComponent(run.runId)}`;
       const trackingPixelAlt = `tracking pixel guard ${run.runId}`;
 
-      const sendEnvelope = await runCliJson({
-        testDir,
-        cliHomeDir,
-        serverUrl: server.baseUrl,
-        webappUrl: uiBaseUrl,
-        env: {
-          ...process.env,
-          HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        },
-        label: 'session-send',
-        args: ['session', 'send', sessionId, message, '--json'],
-        timeoutMs: 120_000,
+      const userSeq = await postPlainMessage({ ...account, sessionId, localId: 'person-1', messageRole: 'user', content: { type: 'text', text: message } });
+      const text = `Agent-authored image boundary: ![${trackingPixelAlt}](${trackingPixelUrl})`;
+      const answerSeq = await postPlainMessage({
+        ...account, sessionId, localId: 'agent-1', messageRole: 'agent',
+        content: { type: 'output', data: { type: 'assistant', uuid: 'agent-1', message: { content: [{ type: 'text', text }] } } },
       });
-      expect(sendEnvelope.ok).toBe(true);
-      expect(sendEnvelope.kind).toBe('session_send');
-
-      await postPlainAgentMarkdown({
-        baseUrl: server.baseUrl,
-        token: await readAuthTokenFromBrowserStorage(page),
-        sessionId,
-        markdown: `Agent-authored image boundary: ![${trackingPixelAlt}](${trackingPixelUrl})`,
-      });
+      await storeCompletedTurn({ ...account, sessionId, userSeq, answerSeq });
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionId}`, 120_000);
-      await expect(page.getByText(message)).toHaveCount(1, { timeout: 120_000 });
+      // The Session's name is its first message, so look for it among the messages.
+      await expect(page.getByTestId('transcript-chat-list').getByText(message)).toHaveCount(1, { timeout: 120_000 });
 
       await gotoDomContentLoadedWithRetries(page, `${uiBaseUrl}/session/${sessionId}/sharing`, 120_000);
-      await expect(page.getByText('Create public link')).toHaveCount(1, { timeout: 120_000 });
-      await page.getByText('Create public link').click();
-
-      const dialog = page.getByRole('dialog');
-      await expect(dialog.getByRole('button', { name: 'Create public link' })).toHaveCount(1, { timeout: 60_000 });
-      await dialog.getByRole('button', { name: 'Create public link' }).click();
-
-      const shareUrl = await extractPublicShareUrlFromDialog({ dialog });
-      expect(shareUrl).toContain('/share/');
+      await page.getByTestId(/:session-access-public-link$/).click({ timeout: 120_000 });
+      await page.getByTestId('session-public-link-options-create').click({ timeout: 60_000 });
+      // The field hides the link's key; Copy carries the whole link.
+      await expect(page.getByTestId('session-public-link-url')).toHaveText(/\/s\//, { timeout: 60_000 });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.getByTestId('session-public-link-copy').click();
+      const shareUrl = await page.evaluate(() => navigator.clipboard.readText());
+      expect(new URL(shareUrl).pathname).toMatch(/^\/s\/[^/]+$/);
 
       const trackingPixelRequests: string[] = [];
       const sharePage = await openShareInFreshContext({
@@ -287,19 +245,17 @@ test.describe('ui e2e: plaintext mode + public share', () => {
           });
         },
       });
-      await expect(sharePage.getByText('Consent required')).toHaveCount(1, { timeout: 120_000 });
-      await sharePage.getByText('Accept and view').click();
-      await expect(sharePage.getByText('Public link (read-only)')).toHaveCount(1, { timeout: 120_000 });
-      await expect(sharePage.getByText(message)).toHaveCount(1, { timeout: 120_000 });
-      await expect(sharePage.getByText(trackingPixelAlt)).toHaveCount(1, { timeout: 120_000 });
+      // The link opens the Home's own viewer page, not the App.
+      await sharePage.getByRole('button', { name: 'Continue', exact: true }).click({ timeout: 120_000 });
+      const sharedMessages = sharePage.locator('#public-share-viewer [data-message-id]');
+      await expect(sharedMessages.getByText(message)).toHaveCount(1, { timeout: 120_000 });
+      await expect(sharedMessages.filter({ hasText: 'Agent-authored image boundary' })).toContainText(trackingPixelAlt, { timeout: 120_000 });
       expect(trackingPixelRequests).toEqual([]);
       await sharePage.context().close().catch(() => {});
     } catch (error) {
       thrown = error;
       throw error;
     } finally {
-      await daemon?.stop().catch(() => {});
-      await cliLogin?.stop().catch(() => {});
       if (thrown) {
         await testInfo.attach('browser-diagnostics.md', { body: diagnostics(), contentType: 'text/markdown' });
       }

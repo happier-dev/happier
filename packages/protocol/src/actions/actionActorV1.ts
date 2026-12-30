@@ -10,6 +10,7 @@ export const ActionRequestRequesterV1Schema = lazyZodSchema(() => z.strictObject
   serverId: SessionMessageRefV1Schema.shape.session.shape.serverId,
   accountId: SessionMessageActorAccountIdV1Schema,
 }));
+export type ActionRequestRequesterV1 = Readonly<z.infer<typeof ActionRequestRequesterV1Schema>>;
 
 /** Private historical actor references; display names remain with their existing content owners. */
 export const ActionActorV1Schema = lazyZodSchema(() => z.union([

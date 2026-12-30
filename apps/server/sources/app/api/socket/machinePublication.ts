@@ -4,6 +4,7 @@ import type { Socket } from 'socket.io';
 import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
+import type { AccountAdmissionIntent } from '@/app/encryption/accountSessionOwnerMetadataFence';
 import { resolveCurrentMachineRecipientAccountIdsInTx, lockMachinePublicationInTx } from '@/app/machines/machineAccess';
 import { isPlainMachineDataKeyMarker, decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { parseMachinePublishedDaemonStateV1, parseMachinePublishedMetadataV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -17,6 +18,7 @@ import { log } from '@/utils/logging/log';
 import * as privacyKit from 'privacy-kit';
 
 export type AcquireMachinePublicationLocksOptions = Readonly<{
+    intent?: AccountAdmissionIntent;
     /** Known custodian account for single-owner optimistic locking (1 WITH RECURSIVE instead of 2 on unshared Machines). */
     optimisticCustodianAccountId?: string;
     /** Request-local recipient hint captured from a prior attempt in the same inTx retry loop. */
@@ -43,7 +45,7 @@ export async function acquireMachinePublicationLocksInTx(
     const accountsToLock = additionalAccountIds.length === 0
         ? hintedAccountIds
         : [...hintedAccountIds, ...additionalAccountIds];
-    await acquireAccountChangePublicationLocksInTx(tx, accountsToLock, { includeSingleAccount: true });
+    await acquireAccountChangePublicationLocksInTx(tx, accountsToLock, { includeSingleAccount: true, intent: options?.intent });
     // KEY SHARE admits concurrent content publishers. Read the revision and
     // installation only after the Machine row itself excludes another writer.
     await lockMachinePublicationInTx(tx, machineId);
@@ -279,7 +281,9 @@ export async function publishMachineAliveObservation(userId: string, machineId: 
         for (const accountId of presence.recipientAccountIds) eventRouter.emitEphemeral({
             userId: accountId, payload, recipientFilter: { type: 'user-scoped-only' },
         });
-        if (presence.wasOffline) await submitMachineRemoteAlerts({ machines: [{ machineId, accountId: userId }], phase: 'recovered' });
+        if (presence.wasOffline) await submitMachineRemoteAlerts({
+            machines: [{ machineId, accountId: userId, caretakingReturn: presence.caretakingReturn }], phase: 'recovered',
+        });
     }
     if (workSummaryChanged) {
         const recipientAccountIds = presence.wasOffline ? presence.recipientAccountIds

@@ -679,7 +679,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
         expect(harness.requestsFor(path('teams.identity.workos.reconcile'))[0]?.input).toMatchObject({ connectionId: 'connection-1' });
     });
 
-    it('chooses a WorkOS connection through one named primary action, never through a draft candidate', async () => {
+    it.each([false, true])('requires explicit WorkOS selection when a draft candidate is also offered (%s)', async (hasDraft) => {
         // Choosing a candidate permanently fixes the provider namespace for
         // every future identity under this binding, so the commit is the
         // explicit "Use <name>" action, not a tap on a row.
@@ -697,7 +697,7 @@ describe('IdentityConnectionDetailScreen test return', () => {
                 connection, outcome: 'selection_required',
                 candidates: [
                     { connectionId: 'workos-connection-a', displayName: 'Acme SAML', strategy: 'saml', status: 'active' },
-                    { connectionId: 'workos-connection-b', displayName: 'Acme OIDC', strategy: 'oidc', status: 'draft' },
+                    ...(hasDraft ? [{ connectionId: 'workos-connection-b', displayName: 'Acme OIDC', strategy: 'oidc', status: 'draft' }] : []),
                 ],
         });
         const { Modal } = await import('@/modal');
@@ -710,7 +710,9 @@ describe('IdentityConnectionDetailScreen test return', () => {
         const candidate = screen.findByTestId('identity-workos-candidate:workos-connection-a');
         expect(candidate?.props.role).toBe('radio');
         expect(candidate?.props['aria-checked']).toBe(false);
-        expect(screen.findByTestId('identity-workos-candidate:workos-connection-b')?.props.disabled).toBe(true);
+        const draft = screen.findByTestId('identity-workos-candidate:workos-connection-b');
+        if (hasDraft) expect(draft?.props.disabled).toBe(true);
+        else expect(draft).toBeNull();
         // Nothing is committed until a candidate is chosen.
         expect(screen.findByTestId('team-identity-workos-use')?.props.disabled).toBe(true);
 

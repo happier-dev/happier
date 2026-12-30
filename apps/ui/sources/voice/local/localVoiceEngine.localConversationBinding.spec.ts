@@ -460,7 +460,7 @@ describe('local voice engine local conversation binding', () => {
                 if (request.method !== SESSION_RPC_METHODS.EXECUTION_RUN_STREAM_READ || asked) return incumbent(request);
                 asked = true;
                 return { streamId: 'stream-1', nextCursor: 1, done: true, events: [{ t: 'done', assistantText: '', actions: [
-                    attachVoiceAgentActionEffectId({ t: 'sendSessionMessage', args: { message: 'Run the checks.', reply: 'none' } }, 'first-request'),
+                    attachVoiceAgentActionEffectId({ t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Run the checks.', reply: 'none' } }, 'first-request'),
                 ] }] };
             });
             await localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'Run the checks.');

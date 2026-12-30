@@ -6,7 +6,7 @@ import {
 import type { ReachRulesV1 } from '@happier-dev/protocol/reach/reachRuleV1';
 import { selectMachineFleetFromRecord } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDisplayRenderable';
-import { useActiveServerAccountScope, useMachineDisplayById } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useMachineDisplayById, useMachineDisplaysByServerId } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
@@ -21,7 +21,7 @@ import { resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces
 import { resolveWorkspaceDisplayLabel } from '@/sync/domains/workspaces/workspaceLabel';
 import { workspaceScopeFromProject } from '@/sync/domains/workspaces/workspaceScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { readInstalledMachineAgentInventory } from './installedMachineAgents';
 import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
@@ -38,6 +38,7 @@ export type ReachMachineProjection = Readonly<
 >;
 const empty: readonly ReachMachineProjection[] = Object.freeze([]);
 const emptyProjects: readonly Readonly<{ projectKey: string; name: string; machineCount: number }>[] = Object.freeze([]);
+const noHomes: readonly string[] = Object.freeze([]);
 const emptyWorkspaceRefs: readonly WorkspaceRefV1[] = Object.freeze([]);
 
 /** Accepted Account Projects, from the same scoped rows and grouping owner as Projects and reach. */
@@ -113,8 +114,8 @@ type InstalledReachMachine = Omit<ReachMachine, 'name' | 'online' | 'offline' | 
  * facts, so the rest of the fleet opening or changing redraws nothing. Names are still disambiguated against the
  * whole fleet, the same names the fleet-wide read gives.
  */
-export function useReachMachines(options?: Readonly<{ machineIds?: readonly string[] }>): Readonly<{
-  scope: Readonly<{ serverId: string; accountId: string }> | null;
+export function useReachMachines(options?: Readonly<{ machineIds?: readonly string[]; scope?: ServerAccountScope }>): Readonly<{
+  scope: ServerAccountScope | null;
   machines: readonly ReachMachine[];
   placeMachines: readonly Readonly<{ machineId: string; name: string }>[];
   agentIds: readonly string[];
@@ -122,32 +123,44 @@ export function useReachMachines(options?: Readonly<{ machineIds?: readonly stri
   const onlyKey = options?.machineIds ? [...new Set(options.machineIds)].sort().join('\n') : null;
   const only = React.useMemo(() => onlyKey === null ? null : new Set(onlyKey ? onlyKey.split('\n') : []), [onlyKey]);
   const activeScope = useAccountSettingsScope();
-  const serverId = activeScope?.serverId;
-  const accountId = activeScope?.accountId;
+  const requestedScope = options?.scope ?? activeScope;
+  const serverId = requestedScope?.serverId;
+  const accountId = requestedScope?.accountId;
   const scope = React.useMemo(
     () => (serverId && accountId ? { serverId, accountId } : null),
     [serverId, accountId],
   );
   const profileScope = useActiveServerAccountScope();
   const { binding } = useServerCredentialAccountScopeBinding(serverId);
-  const admitted = Boolean(scope && profileScope && binding?.isCurrent()
-    && scope.accountId === binding.scope.accountId && scope.accountId === profileScope.accountId
-    && areServerProfileIdentifiersEquivalent(scope.serverId, binding.scope.serverId)
+  const usesActiveInventory = Boolean(scope && profileScope && scope.accountId === profileScope.accountId
     && areServerProfileIdentifiersEquivalent(scope.serverId, profileScope.serverId));
-  // Select the facts Reach reads, rather than heartbeat/version/home-directory carriers.
-  // Primitive inputs keep both subscriptions fact-local, including newly allocated
-  // but unchanged installed-Agent publications. Name disambiguation runs below,
-  // only when its actual inputs change, rather than on every root-store publication.
-  // Narrowed: the selector resolves fleet-disambiguated names itself and keeps only the requested Machines' names.
-  const displayNames = useMachineDisplayById(displays => !admitted ? [] : only
-    ? [...resolveMachineDisplayNames(readNameSources(displays))].filter(([machineId]) => only.has(machineId)).flat()
-    : readNameSources(displays).flatMap(source => [source.id, source.metadata?.displayName ?? null, source.metadata?.host ?? null,
-      source.metadata !== null, source.availability?.kind ?? null, source.managedMachineRef?.managedId ?? null]));
-  const capabilityInputs = useMachineDisplayById(displays => admitted ? [...selectMachineFleetFromRecord(displays)]
+  const admitted = Boolean(scope && binding?.isCurrent()
+    && scope.accountId === binding.scope.accountId
+    && areServerProfileIdentifiersEquivalent(scope.serverId, binding.scope.serverId)
+    && (usesActiveInventory || options?.scope));
+  const addressedServerId = admitted && !usesActiveInventory ? serverId : undefined;
+  const addressedHomes = React.useMemo(() => addressedServerId ? [addressedServerId] : noHomes, [addressedServerId]);
+  const addressedDisplays = useMachineDisplaysByServerId(addressedHomes);
+  const displays = addressedServerId ? addressedDisplays[addressedServerId] : undefined;
+  // Both inventory reads project the same facts. The active-home projection retains its field-local subscriptions.
+  const readDisplayNames = React.useCallback((rows: Readonly<Record<string, MachineDisplayRenderable>>) => only
+    ? [...resolveMachineDisplayNames(readNameSources(rows))].filter(([machineId]) => only.has(machineId)).flat()
+    : readNameSources(rows).flatMap(source => [source.id, source.metadata?.displayName ?? null, source.metadata?.host ?? null,
+      source.metadata !== null, source.availability?.kind ?? null, source.managedMachineRef?.managedId ?? null]), [only]);
+  const readCapabilityInputs = React.useCallback((rows: Readonly<Record<string, MachineDisplayRenderable>>) => [...selectMachineFleetFromRecord(rows)]
     .filter(machine => !only || only.has(machine.id)).sort((left, right) => left.id.localeCompare(right.id))
     .flatMap(machine => [machine.id, machine.metadata?.platform ?? null, machine.metadata?.arch ?? null,
       machine.metadata?.agentInventory?.installedAgentIds.length ?? null,
-      ...(machine.metadata?.agentInventory?.installedAgentIds ?? [])]) : []);
+      ...(machine.metadata?.agentInventory?.installedAgentIds ?? [])]), [only]);
+  const wantsActiveInventory = admitted && usesActiveInventory;
+  const activeNames = useMachineDisplayById(rows => wantsActiveInventory ? readDisplayNames(rows) : noHomes,
+    wantsActiveInventory ? undefined : noHomes);
+  const activeCapabilities = useMachineDisplayById(rows => wantsActiveInventory ? readCapabilityInputs(rows) : noHomes,
+    wantsActiveInventory ? undefined : noHomes);
+  const displayNames = React.useMemo(() => displays ? readDisplayNames(displays) : activeNames,
+    [activeNames, displays, readDisplayNames]);
+  const capabilityInputs = React.useMemo(() => displays ? readCapabilityInputs(displays) : activeCapabilities,
+    [activeCapabilities, displays, readCapabilityInputs]);
   const placeMachines = React.useMemo(() => {
     if (!admitted) return [];
     if (only) {

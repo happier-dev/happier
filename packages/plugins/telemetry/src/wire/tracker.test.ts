@@ -50,6 +50,34 @@ describe('PostgresWireTracker', () => {
         expect(executions.every(item => item.durationMs >= 0)).toBe(true);
     });
 
+    it('attributes a batch syntax error using PostgreSQL character positions', () => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        const first = "SELECT '😀'";
+        const sql = first + '; SELECT 2 FORM orders';
+        const position = Array.from(sql.slice(0, sql.indexOf('orders'))).length + 1;
+        tracker.frontend(frame('Q', sql + '\0'));
+        tracker.backend(Buffer.concat([frame('E', `SERROR\0C42601\0P${position}\0\0`), ready()]));
+        expect(observations).toMatchObject([
+            { kind: 'execution', rawSql: 'SELECT 2 FORM orders', statementIndex: 1, outcome: 'error' },
+        ]);
+    });
+
+    it('attributes the SELECT after an atomic SQL routine to its own completion', () => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        const routine = "CREATE FUNCTION sample() RETURNS text LANGUAGE SQL BEGIN ATOMIC RETURN 'value'; END";
+        const select = 'SELECT 7 AS value WHERE false';
+        tracker.frontend(frame('Q', `${routine}; ${select}\0`));
+        const description = Buffer.concat([int16(1), Buffer.from('value\0'),
+            int32(0), int16(0), int32(23), int16(4), int32(-1), int16(0)]);
+        tracker.backend(Buffer.concat([frame('C', 'CREATE FUNCTION\0'), frame('T', description), frame('C', 'SELECT 0\0'), ready()]));
+        expect(observations.filter(item => item.kind === 'execution')).toMatchObject([
+            { rawSql: routine, statementIndex: 0, commandTag: 'CREATE FUNCTION', outcome: 'success' },
+            { rawSql: select, statementIndex: 1, commandTag: 'SELECT 0', outcome: 'success' },
+        ]);
+    });
+
     it('resolves named portals in response order and skips failed pipeline operations until Sync', () => {
         const observations: WireObservation[] = [];
         const tracker = connected(observations);
@@ -103,6 +131,29 @@ describe('PostgresWireTracker', () => {
         tracker.frontend(Buffer.concat([frame('S'), frame('Q', 'SELECT 3\0')]));
         tracker.backend(Buffer.concat([frame('E', 'SERROR\0C23503\0\0'), ready(), frame('C', 'SELECT 1\0'), ready()]));
         expect(observations).toMatchObject([{ kind: 'execution', rawSql: 'SELECT 3', outcome: 'success' }]);
+    });
+
+    it.each(['idle', 'disconnect'] as const)('settles a rejected explicit COMMIT on %s', end => {
+        const observations: WireObservation[] = [];
+        const tracker = connected(observations);
+        tracker.frontend(frame('Q', 'BEGIN\0'));
+        tracker.backend(Buffer.concat([frame('C', 'BEGIN\0'), ready('T')]));
+        tracker.frontend(frame('Q', 'COMMIT\0'));
+        tracker.backend(frame('E', 'SERROR\0C23503\0Mforeign key violation\0\0'));
+        expect(observations).toHaveLength(2);
+        if (end === 'idle') tracker.backend(ready());
+        else tracker.close();
+        expect(observations).toMatchObject([
+            { kind: 'execution', rawSql: 'BEGIN' },
+            { kind: 'execution', rawSql: 'COMMIT', outcome: 'error', error: { code: '23503' } },
+            { kind: 'transaction', outcome: end === 'idle' ? 'rollback' : 'incomplete', executionIds: ['connection:q1', 'connection:q2'] },
+        ]);
+        if (end === 'idle') {
+            tracker.frontend(frame('Q', 'SELECT 1\0'));
+            tracker.backend(Buffer.concat([frame('C', 'SELECT 1\0'), ready()]));
+            expect(observations.at(-1)).toMatchObject({ rawSql: 'SELECT 1', outcome: 'success' });
+            expect(observations.at(-1)).not.toHaveProperty('transactionId');
+        }
     });
 
     it('records a fatal simple-query error once when PostgreSQL closes without ReadyForQuery', () => {

@@ -1,4 +1,7 @@
+import { useBotDraftComputerChoices } from '@/components/sessions/bots/draft/useBotDraftComputerChoices';
+import { useBotTemplateDraft } from '@/components/sessions/bots/templates/useBotTemplateDraft';
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
+import { putWayRequest } from '@/components/sessions/new/starters/composerStarters';
 import { SelectedCrewMark } from '@/components/sessions/new/startAs/SelectedCrewMark';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
@@ -8,7 +11,9 @@ import { Text } from '@/components/ui/text/Text';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { resolveSessionOwnerContentForWrite } from '@/sync/encryption/sessionDisplayCrypto';
 import { getConnectedAccountFavoriteModels, getV1FavoriteModelRefs } from '@/sync/domains/models/favoriteModelSelections';
+import { resourceSharerLabel } from '@/sync/domains/teams/teamCredentialSharerPresentation';
 import { presentMachineAddSheet } from '@/components/machines/add/presentMachineAddSheet';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { resolveSessionSpawnIsolationWorkKind } from '@happier-dev/protocol/actions/executor/sessionSpawn';
 import { useMachineFavorites } from '@/sync/store/settingsWriters';
 import { useModelCatalogMachineId } from '@/components/sessions/modelPicker/useModelCatalogMachineId';
@@ -19,6 +24,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { HomeCloudConsentNotice } from '@/components/sessions/new/components/HomeCloudConsentNotice';
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
+import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_SERVICES_BINDINGS_KEY, parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { createApprovalProfileComposerChip } from '@/components/approvals/createApprovalProfileComposerChip';
@@ -45,6 +51,7 @@ import { NEW_SESSION_CAPABILITY_PROBE_TIMEOUT_MS } from '@/components/sessions/n
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
+import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { useSessionCollaborationAvailabilityState } from '@/hooks/session/useSessionCollaborationAvailability';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { readPresentedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
@@ -109,10 +116,12 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { Modal } from '@/modal';
 import { admitTeamCredentialSelection } from '@/components/sessions/teamCredentials/teamCredentialSelection';
 import {
+    findCurrentTeamCredentialProviderModel,
     resourceHasAvailableTeamCredentialProviderModel,
 } from '@/components/sessions/teamCredentials/teamCredentialProviderModelCurrentness';
 import { useUsableSavedSecrets } from '@/components/secrets/useSavedSecretCatalog';
 import { readExactActiveParentTurn, type ExactTurnAutomationPrefill } from '@/components/automations/sessionLifecycle/exactTurnAutomationPrefill';
+import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
 import { type PermissionMode, type ModelMode } from '@/sync/domains/permissions/permissionTypes';
 import {
     getProfileEnvironmentVariables,
@@ -120,6 +129,7 @@ import {
     type AIBackendProfile,
 } from '@/sync/domains/profiles/profileCompatibility';
 import { getBuiltInProfile, getProfilePrimaryCli, isProfileEnabled } from '@/sync/domains/profiles/profileUtils';
+import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { DEFAULT_AGENT_ID, getAgentCore, isBundledAgentId, resolveBundledAgentIdFromContributionIdentity, type AgentId } from '@/agents/catalog/catalog';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { useEnabledAgentIds } from '@/agents/hooks/useEnabledAgentIds';
@@ -138,7 +148,8 @@ import { AGENT_SCOPED_PLUGIN_SETTINGS_SECTIONS } from '@/agents/registry/agentSc
 import { EMPTY_PLUGIN_UI_PROJECTION } from '@/sync/domains/plugins/ui/projection';
 
 import type { NewSessionDraft } from '@/sync/domains/state/persistence';
-import { NewSessionActionDefaults } from '@/components/sessions/new/components/NewSessionActionDefaults';
+import { canSaveNewSessionActionDefaults, NewSessionActionDefaults } from '@/components/sessions/new/components/NewSessionActionDefaults';
+import type { AgentInputActionMenuRow } from '@/components/sessions/agentInput/actionMenuActions';
 import { NewSessionEngineOptionDetail } from '@/components/sessions/new/components/NewSessionEngineOptionDetail';
 import { mergeOptionPickerProbes } from '@/components/sessions/pickers/mergeOptionPickerProbes';
 import { describeInheritedDefaultSource } from '@/components/settings/teams/defaults/inheritedDefaultSourceLabel';
@@ -190,10 +201,12 @@ import { useNewSessionRepoScmSnapshot } from '@/components/sessions/new/hooks/sc
 import { buildAcpConfigOptionOverridesV1, type AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { readRequesterSignIn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { MachinePoolSelectionOriginV1Schema } from '@happier-dev/protocol/machines/pools/v1';
-import { readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { isConfiguredBackendTargetV2, readBackendTargetRefV2, type BackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, sessionModelSelectionV2TeamBindingIntent } from '@happier-dev/protocol/providers/selection/v2';
+import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
+import { readTeamDirectModelReasoningV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { WindowsRemoteSessionLaunchMode } from '@happier-dev/protocol/sessions/metadata/windowsRemoteSessionLaunchMode';
 import type {
     SessionTeamCredentialBindingIntentListV1,
@@ -204,6 +217,9 @@ import { useHomeTeamCredentialModelCatalog } from '@/hooks/teams/useHomeTeamCred
 import { useManagedSessionDefaults } from '@/hooks/teams/useManagedSessionDefaults';
 import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import { projectSessionDefaultsSelectionForHome } from '@/hooks/projects/useProjectSessionDefaults';
+import { resolveProjectRoutePathForSurface } from '@/components/workspaceCockpit/project/projectCockpitState';
+import { useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
+import { selectMostRecentSourceCheckout } from '@/sync/domains/workspaces/workspaceRefs';
 import { useNewSessionProjectContext } from './useNewSessionProjectContext';
 import { buildManagedSessionDefaultsContext, resolveManagedSessionDefaults } from '@happier-dev/protocol/teams/managedDefaults';
 import { useNewSessionCapabilitiesChip } from '@/components/sessions/capabilities/useSessionCapabilitiesChip';
@@ -222,6 +238,7 @@ import { useNewSessionPromptAutomationState } from '@/components/sessions/new/ho
 import { useNewSessionSecretSelectionState } from '@/components/sessions/new/hooks/screenModel/useNewSessionSecretSelectionState';
 import { buildSecretRequirementRouteParams } from '@/components/sessions/new/navigation/newSessionRouteParams';
 import { PromptLinkComposerBanner, usePromptLinkComposerBanner, type PromptLinkTargetRow } from '@/components/sessions/composerBanners/PromptLinkComposerBanner';
+import { isRetainedRegistryAgentTarget, MissingRegistryAgentNotice } from '@/components/settings/agents/add/MissingRegistryAgentNotice';
 import { usePromptLinkProjectCheckouts } from './screenModel/usePromptLinkProjectCheckouts';
 import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
@@ -237,7 +254,6 @@ import { applyNewSessionDraftAgentIntent, useNewSessionAgentPickerEngineSelectio
 import { useNewSessionProfileSelectionPresentation } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileSelectionPresentation';
 import { BUILT_IN_SESSION_PRESETS, DEFAULT_SESSION_PRESET_ID, readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { projectSessionStartPresetV1, resolveSessionStartV1, type SessionStartRoutingV1 } from '@happier-dev/protocol/sessions/creation/resolveSessionStartV1';
-import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useRoleCatalogEntryValue, useRoleDisplayName } from '@/components/roles/catalog/useRoleCatalog';
 import { useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import { useNewSessionProfileActions } from '@/components/sessions/new/hooks/screenModel/useNewSessionProfileActions';
@@ -262,7 +278,7 @@ import { useAgentScopedPluginSettingsSnapshot } from '@/agents/registry/useAgent
 import { resolveNewSessionOperationalBackendTarget } from '@/components/sessions/new/modules/newSessionCapabilityProbeContext';
 import { buildNewSessionLaunchStatus, describeNewSessionStart } from '@/components/sessions/new/hooks/screenModel/newSessionLaunchStatusBadges';
 import { resolveNewSessionAgentSettingsRequirement, resolveNewSessionAttachmentsRequirement, resolveNewSessionCreateAdmission, resolveNewSessionCredentialDefaultsRequirement, resolveNewSessionInitialAccessRequirement, resolveNewSessionTargetRequirement } from '@/components/sessions/new/hooks/screenModel/newSessionCreateAdmission';
-import { useMachineMissing } from '@/components/sessions/access/sessionMachineAccessRemoved';
+import { useMachineMissing } from '@/sync/store/machineListing';
 import { resolveAgentLaunchBlockedReasonForNewSession } from '@/components/sessions/new/modules/newSessionAgentSelection';
 import { describeTemporaryComputerLaunchBlock, describeTemporaryComputerUnavailability } from '@/components/sessions/new/hooks/temporaryComputerCopy';
 import type { NewSessionInstructionsCreationModel, NewSessionScreenModel, PrepareManagedMachinePresetForFirstStart } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
@@ -317,6 +333,8 @@ import { useAtmosphereComposerText, useAtmosphereSendSignal } from '@/components
 import { useNewSessionActionOperationReconciliation } from '@/components/sessions/new/hooks/screenModel/useNewSessionActionOperationReconciliation';
 import { useNewSessionLaunchRecoveryProvided } from '@/components/sessions/new/navigation/newSessionEntry';
 import { resolveSessionSpawnNewOperationFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
+import { readSessionSpawnFailureTechnicalDetails } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginUiSessionPlacementCandidateV1 } from '@happier-dev/protocol/plugins/ui';
 import { useSessionPlacementCandidateRows } from '@/components/sessions/new/useSessionPlacementCandidateRows';
@@ -343,7 +361,8 @@ import type { SessionInstructionsAuthoringDraft } from '@/sync/domains/state/ses
 import { buildSessionInstructionsContextIntentV1 } from '@happier-dev/protocol/actions/sessionStateFieldActions';
 import { SessionPromptStackV1Schema, writeSessionContextIntentV1ToMetadata } from '@happier-dev/protocol/sessions/context/sessionContextV1';
 import type { PromptDocArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
-import { moveNewSessionDraftToScope, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
+import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
+import { captureSessionDraftDeletionSnapshot, moveNewSessionDraftToScope, subscribeSessionDraft } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { createApiSessionDraftsTransport } from '@/sync/api/account/apiSessionDrafts';
 import { createSessionDraftCipher } from '@/sync/encryption/sessionDraftEncryption';
 import { resolveAccountScopedStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -416,7 +435,7 @@ import {
     presentMaterializedTemporaryComputerSessionAndContinueSettlement,
     settlePersistedMaterializedTemporaryComputerSession,
 } from '@/components/sessions/new/navigation/settleMaterializedTemporaryComputerSession';
-import { resolveAgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { presentAgentSessionStartBlockLine, resolveAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
 import { useStartInstallsAgent } from '@/components/machines/agents/useStartInstallsAgent';
 import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { getMachineSentenceName, readMachineNameBesideOwner } from '@/utils/sessions/machineDisplayNames';
@@ -431,8 +450,16 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { machineFleetPageHref, machinePageHref } from '@/components/machines/page/machinePageHref';
 import type { AgentCloudControllerProps } from '@/agents/registry/agentCloudDeclarationPresentation';
 import { buildCloudEnvironmentSelection, readCloudCredential, readCloudEnvironmentCredentialRef, readCloudEnvironmentDefaults, readCloudEnvironmentFields, readCloudPayerLabel, translateAgentCloudLabel } from '@/agents/registry/agentCloudDeclarationPresentation';
-import { resolveAgentUiBehavior } from '@/agents/registry/registryUiBehavior';
+import { resolveAgentUiBehavior, resolveConfiguredAgentRuntimeKindFromUiBehavior } from '@/agents/registry/registryUiBehavior';
+import { useAgentUiSettings } from '@/agents/catalog/useAgentUiSettings';
+import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import {
+    OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE,
+    requiresExplicitCodexChatGptModel,
+} from '@happier-dev/plugins-codex/connected-account-service';
 import { AgentIcon } from '@/agents/registry/AgentIcon';
+import { getPermissionModeLabelForAgentType } from '@/sync/domains/permissions/permissionModeOptions';
+import { useNewSessionCrewStatusBadge } from '@/components/sessions/new/startAs/useNewSessionCrewStatusBadge';
 import { AgentCloudEnvironmentFields, readCloudDefaultRepository } from '../placement/AgentCloudEnvironmentFields';
 import { resolveScmRemoteWebLink } from '@happier-dev/protocol/scm/remoteWebUrl';
 
@@ -482,6 +509,7 @@ function buildNewSessionScreenAuthoringDraftSignature(draft: NewSessionDraft | n
         const screenAuthoringDraft = Object.fromEntries(
             Object.entries(draft).filter(([field]) => (
                 field !== 'actionDefault'
+                && field !== 'botTemplate'
                 && field !== 'input'
                 && field !== 'sessionName'
                 && field !== 'instructionsDraft'
@@ -490,7 +518,9 @@ function buildNewSessionScreenAuthoringDraftSignature(draft: NewSessionDraft | n
                 && field !== 'updatedAt'
             )),
         );
-        return JSON.stringify({ ...screenAuthoringDraft, actionDefault: draft.actionDefault ? {
+        return JSON.stringify({ ...screenAuthoringDraft,
+            botTemplate: draft.botTemplate && { source: draft.botTemplate.source, version: draft.botTemplate.version, revision: draft.botTemplate.revision },
+            actionDefault: draft.actionDefault ? {
             pluginId: draft.actionDefault.pluginId, configuredActionId: draft.actionDefault.configuredActionId,
         } : undefined }) ?? 'null';
     } catch {
@@ -518,6 +548,8 @@ function resolvePersistedWindowsLaunchOverrideForMachine(
 /** One frozen empty projection record, so an absent projection keeps a stable identity. */
 const EMPTY_PLUGIN_PROJECTION_RECORD = Object.freeze({}) as Readonly<Record<string, never>>;
 const EMPTY_ROUTE_SOURCES: readonly never[] = [];
+const CODEX_CHATGPT_SERVICE_KEY = buildQualifiedPluginContributionKey(OPENAI_CODEX_CONNECTED_ACCOUNT_SERVICE);
+
 const EMPTY_CATALOG_CONNECTED_SERVICES: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {} };
 const EMPTY_PLACEMENT_MACHINES: Machine[] = [];
 const EMPTY_DESTINATION_SERVER_IDS: readonly string[] = [];
@@ -571,10 +603,15 @@ export type TemporaryComputerCreatorDependencies = Readonly<{
     }> | null>;
 }>;
 
+export type NewSessionPageOwnedDelete = Readonly<{
+    disabled: boolean;
+    run: (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => Promise<void>;
+}>;
+
 export type NewSessionStatusTrailingActions = (state: Readonly<{
     isCreating: boolean;
     shouldBottomAnchor: boolean;
-    draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
+    draftAction: Readonly<{ deleteDraft: () => Promise<boolean>; isCurrent: () => boolean }>;
 }>) => React.ReactNode;
 
 export function useNewSessionScreenModel(input?: Readonly<{
@@ -593,6 +630,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     /** Draft actions beside the composer; they read this model's own launch state. */
     renderStatusTrailingActions?: NewSessionStatusTrailingActions;
+    pageOwnedDelete?: NewSessionPageOwnedDelete;
     /**
      * Explicit "Use current turn" adoption for the mounted exact-turn
      * Automation binding (New Automation route). Applied through the incumbent
@@ -660,12 +698,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const simpleNewSessionBottomPadding = 8;
     const { params: requestedRouteParams, promptLink: linkedPrompt } = useNewSessionHostEntry();
     const hostSuggestedPrompt = embeddedHost?.params.suggestedPrompt;
+    const hostSuggestedDirectory = embeddedHost?.params.suggestedDirectory;
     const releaseFailedCreationThenRef = React.useRef<(apply: () => void) => Promise<void>>(async (apply) => apply());
     const managedDraftTouchedRef = React.useRef(false);
     const markPlacementChosen = React.useCallback(() => { managedDraftTouchedRef.current = true; }, []);
     const { params: routeParams, tempSessionData } = useNewSessionTargetRequest(
         typeof hostSuggestedPrompt === 'string'
-            ? { ...requestedRouteParams, suggestedPrompt: hostSuggestedPrompt }
+            ? {
+                ...requestedRouteParams,
+                suggestedPrompt: hostSuggestedPrompt,
+                suggestedDirectory: typeof hostSuggestedDirectory === 'string' ? hostSuggestedDirectory : undefined,
+            }
             : requestedRouteParams,
         releaseFailedCreationThenRef, router.setParams, markPlacementChosen,
     );
@@ -755,8 +798,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const instructionsTitleStore = useComposerTextStore(() => instructionsDraftRef.current?.title ?? '');
     const instructionsMarkdownStore = useComposerTextStore(() => instructionsDraftRef.current?.markdown ?? '');
     const authoringExecution = useMountedActionExecution(embeddedHost?.documentActive === false ? null : draftScope);
-    const draftAction = React.useMemo(() => ({ execute: authoringExecution.execute, isCurrent: authoringExecution.isCurrent }),
-        [authoringExecution.execute, authoringExecution.isCurrent]);
     const instructionsApprovalPendingRef = React.useRef(false);
     instructionsApprovalPendingRef.current = authoringExecution.approval.approvalPending;
     // The Instructions leaf subscribes here: attaching or authoring re-renders it, never this model.
@@ -794,9 +835,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         if (draftScope) writeNewSessionInstructionsToRepository({ scope: draftScope, draftId, instructionsDraft: draft });
         publishInstructions();
     }, [draftScope, draftId, instructionsTitleStore, instructionsMarkdownStore, publishInstructions]);
-    const selectInstructionsReference = React.useCallback((ref: PromptDocArtifactRefV1 | null) => {
-        const metadata = writeSessionContextIntentV1ToMetadata({ work: { promptStack: instructionsStackRef.current ?? [] } },
-            buildSessionInstructionsContextIntentV1(ref));
+    const selectInstructionsReference = React.useCallback(async (ref: PromptDocArtifactRefV1 | null) => {
+        const intent = buildSessionInstructionsContextIntentV1(ref);
+        const metadata = writeSessionContextIntentV1ToMetadata({ work: { promptStack: instructionsStackRef.current ?? [] } }, intent);
         const promptStack = SessionPromptStackV1Schema.parse(metadata.work.promptStack);
         instructionsStackRef.current = promptStack;
         instructionsDraftRef.current = null;
@@ -917,6 +958,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const windowsLaunchSettings = React.useMemo(() => ({ sessionWindowsRemoteSessionLaunchMode }), [sessionWindowsRemoteSessionLaunchMode]);
     const availabilitySettings = React.useMemo(() => ({ ...terminalSettings, backendEnabledByTargetKey }), [backendEnabledByTargetKey, terminalSettings]);
     const activeServerSource = useNewSessionActiveServerSource();
+    const templateSource = persistedDraft?.botTemplate?.source;
     const {
         serverProfiles,
         resolvedSettingsTarget,
@@ -927,7 +969,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         showServerPickerChip,
     } = useNewSessionServerTargetState({
         settings: homeViewSelectionSettings,
-        hostTargetServerId: hostSpawnExecutor ? creationProfile?.draftScope?.serverId : embeddedHost?.targetServerId,
+        hostTargetServerId: (hostSpawnExecutor ? creationProfile?.draftScope?.serverId : embeddedHost?.targetServerId)
+            ?? (templateSource?.kind === 'artifact' ? templateSource.serverId : undefined),
         activeServerId: activeServerSource.activeServerId,
         serverProfiles: activeServerSource.serverProfiles,
         request: {
@@ -998,7 +1041,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [setStoredTeamCredentialModel, teamCredentialModelRef]);
     const externalSessionsFeatureEnabled = useFeatureEnabled('sessions.direct', { scopeKind: 'spawn', serverId: targetServerId });
     const useMachinePickerSearch = useSetting('useMachinePickerSearch');
-    const usePathPickerSearch = useSetting('usePathPickerSearch');
     const deleteAiLaunchProfile = useDeleteAiLaunchProfile();
     const lastUsedProfile = useAuthoringMemoryField('lastUsedProfile');
     const [favoriteDirectories, setFavoriteDirectories] = useSettingMutable('favoriteDirectories');
@@ -1447,6 +1489,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         directoryKind: chosenDirectoryKind,
         authoredDirectoryIntent,
         directoryIntentFixed,
+        directoryStartSource,
         setDirectoryIntent,
         setDraftSelectedPath,
         getRequestedPath,
@@ -1592,20 +1635,35 @@ export function useNewSessionScreenModel(input?: Readonly<{
         () => resolvedBackendEntries.map((entry) => entry.backendTarget),
         [resolvedBackendEntries],
     );
+    const canSelectProfile = React.useCallback((profileId: string): boolean => {
+        const profile = profileMap.get(profileId);
+        if (!profile || !isProfileEnabled(profile, profileEnabledById)) return false;
+        const preferredTarget = getProfileDefaultBackendTarget(launchProfiles.find(row => row.id === profileId) ?? profile);
+        // Keep a retained Registry choice selectable when it still needs to be added.
+        return (preferredTarget !== null && isRetainedRegistryAgentTarget(preferredTarget)
+            && isProfileCompatibleWithBackendTarget(profile, preferredTarget))
+            || resolvedBackendEntries.some(entry => entry.backendTarget && isProfileCompatibleWithResolvedBackendEntry(profile, entry));
+    }, [launchProfiles, profileEnabledById, profileMap, resolvedBackendEntries]);
     const authoredSelectedProfileId = React.useMemo(() => {
         if (selectedRoleId || selectedCrewId) return null;
         const candidate = authoredProfileId === undefined ? initialProfileAuthoringIntent.profileId : authoredProfileId;
         if (!candidate || !acpCatalogReady || !projectionCurrent) return candidate;
-        const profile = profileMap.get(candidate);
         // Only a current, complete Profile catalog can establish that a draft's selection is missing.
-        if (!profile) return profileCatalogCurrent ? null : candidate;
-        return isProfileEnabled(profile, profileEnabledById)
-            && resolvedBackendEntries.some((entry) => isProfileCompatibleWithResolvedBackendEntry(profile, entry))
-            ? candidate
-            : null;
-    }, [acpCatalogReady, authoredProfileId, initialProfileAuthoringIntent.profileId, profileEnabledById,
-        profileCatalogCurrent, profileMap, projectionCurrent, resolvedBackendEntries, selectedCrewId, selectedRoleId]);
+        if (!profileMap.has(candidate) && !profileCatalogCurrent) return candidate;
+        return canSelectProfile(candidate) ? candidate : null;
+    }, [acpCatalogReady, authoredProfileId, canSelectProfile, initialProfileAuthoringIntent.profileId,
+        profileCatalogCurrent, profileMap, projectionCurrent, selectedCrewId, selectedRoleId]);
     const selectedProfileId = authoredSelectedProfileId ?? projectPresetId;
+    const selectedProfile = React.useMemo(() => {
+        if (!selectedProfileId) {
+            return null;
+        }
+        if (profileMap.has(selectedProfileId)) {
+            const profile = profileMap.get(selectedProfileId)!;
+            return isProfileEnabled(profile, profileEnabledById) ? profile : null;
+        }
+        return null;
+    }, [profileEnabledById, selectedProfileId, profileMap]);
     const preset = React.useMemo(() => {
         if (!selectedProfileId) return undefined;
         const profile = readBuiltInSessionPreset(selectedProfileId) ?? launchProfiles.find(row => row.id === selectedProfileId);
@@ -1708,6 +1766,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const {
         backendTarget,
         authoredBackendTarget,
+        configuredTargetUnavailable,
+        targetStartSource,
         isDeviceDefault: agentIsDeviceDefault,
         awaitsDefaultAgent,
         previewStart,
@@ -1774,9 +1834,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         enabled: backgroundDetailsReady && credentialResourcesEnabled,
         agentTargetKey: selectedBackendTargetKey,
     });
-    const teamCredentialPresentation = React.useMemo(() => targetServerId ? {
+    const teamCredentialPresentation = React.useMemo<ActionExecutorContext['teamCredentialPresentation']>(() => targetServerId ? {
         serverId: targetServerId,
-        sources: teamCredentialCatalog.resources.flatMap(resource => {
+        sources: teamCredentialCatalog.resources.flatMap<NonNullable<ActionExecutorContext['teamCredentialPresentation']>['sources'][number]>(resource => {
+            if (resource.teamId === null) {
+                return resource.sourceOwnerDisplayName ? [{ teamId: null, resourceId: resource.id,
+                    teamName: resource.sourceOwnerDisplayName, accountName: '' }] : [];
+            }
             const teamName = teamCredentialCatalog.teamNameById[resource.teamId];
             return teamName ? [{ teamId: resource.teamId, resourceId: resource.id,
                 teamName, accountName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable') }] : [];
@@ -1996,6 +2060,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setAuthoredProfileId(typeof next === 'function' ? next(selectedProfileId) : next);
     }, [approvalProfileDraftKey, selectedProfileId]);
     const managedProjectRead = managedSessionDefaults.projectRead.data;
+    const editableProjectSource = managedProjectRead?.canManageSource ? launchProjectContext?.sourceRef : undefined;
+    const editableProjectCheckout = useProjectAccountRows(rows => editableProjectSource && rows
+        && areServerAccountScopesEqual(rows.scope, managedSessionDefaults.projectRead.scope)
+        ? selectMostRecentSourceCheckout(rows.workspaceRefs, editableProjectSource.sourceId, editableProjectSource.serverId)
+        : null, Boolean(editableProjectSource));
+    const projectSettingsHref = editableProjectCheckout
+        ? resolveProjectRoutePathForSurface({ workspaceRefId: editableProjectCheckout.id, serverId: editableProjectCheckout.serverId, surface: 'defaults' })
+        : undefined;
     const startAsProjectPresetId = launchProjectContext && managedProjectRead
         ? resolveManagedSessionDefaults({ ...managedProjectRead.context, agentTargetKey: '' }).startAsPresetId.value ?? null : null;
     const lockedStartAsPreset = useLockedPresetReference(accountSettingsScope,
@@ -2013,8 +2085,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     : profileCatalogStatus === 'loading' ? { label: t('common.loading'), unavailable: false }
                         : { label: t('projects.sessionDefaults.referenceUnavailable'), unavailable: true },
             crewIds: managedProjectRead.crewAttachments?.map(attachment => attachment.ref.artifactId) ?? [],
+            settingsHref: projectSettingsHref,
         };
-    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, startAsProjectPresetId]);
+    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, projectSettingsHref, startAsProjectPresetId]);
     const startAsLabel = selectedCrewId ? previewCrew?.name ?? t('crews.crew')
         : selectedRoleName ?? (!selectedProfileId ? BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID].name
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);
@@ -2062,6 +2135,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         modelSelectionForPersistence,
         modelIsManagedDefault,
         modelSource,
+        modelStartSource,
         teamCredentialModel: selectedTeamCredentialModel,
         teamCredentialModelIntent,
         teamCredentialModelRequirement,
@@ -2228,15 +2302,29 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? selectedAccountProjection
         : selectedProviderSourceProjection;
     const selectedRouteProviderSources = selectedRouteProjection.data?.groups;
+    const shownSelectedRouteProviderSources = selectedRouteProjection.shownData?.groups;
     const teamCredentialSelectionContextRef = useLatestRef({
         serverId: targetServerId ?? null,
         resources: teamCredentialCatalog.resources,
         resourceStatusByKey: teamCredentialCatalog.resourceStatusByKey,
     });
-    const teamCredentialProviderBinding = React.useMemo(() => modelSelectionForAuthoring?.v === 2
-        && modelSelectionForAuthoring.ref.source === 'team_resource'
-        ? sessionModelSelectionV2TeamBindingIntent(modelSelectionForAuthoring)
-        : undefined, [modelSelectionForAuthoring]);
+    const teamCredentialProviderBinding = React.useMemo(() => {
+        if (modelSelectionForAuthoring?.v !== 2 || modelSelectionForAuthoring.ref.source !== 'team_resource') return undefined;
+        const binding = sessionModelSelectionV2TeamBindingIntent(modelSelectionForAuthoring);
+        if (binding.resourceId === null || binding.deliveryMode !== 'direct' || !binding.providerModelSelection) return binding;
+        const ref = modelSelectionForAuthoring.ref;
+        const resource = teamCredentialCatalog.resources.find(resource => resource.teamId === ref.teamId && resource.id === ref.resourceId);
+        const row = resource && findCurrentTeamCredentialProviderModel(resource, { kind: 'team_credential_provider_model', ...ref });
+        const reasoning = row?.availability === 'available' && row.descriptor.thinkingControl
+            ? readTeamDirectModelReasoningV1(row.descriptor) ?? null
+            : undefined;
+        const requestedReasoningEffort = sessionConfigOptionOverrides?.overrides[PROVIDER_REASONING_EFFORT_OPTION_ID]?.value;
+        return { ...binding, providerModelSelection: { ...binding.providerModelSelection,
+            ...(row?.availability === 'available' && modelMachineId ? { application: row.application, executionMachineId: modelMachineId } : {}),
+            ...(reasoning !== undefined ? { reasoning } : {}),
+            ...(typeof requestedReasoningEffort === 'string' ? { requestedReasoningEffort } : {}),
+        } };
+    }, [modelSelectionForAuthoring, teamCredentialCatalog.resources, modelMachineId, sessionConfigOptionOverrides]);
     const setAcpSessionModeIdAndRemember = React.useCallback<React.Dispatch<React.SetStateAction<string | null>>>((next) => {
         const current = currentEngineSelectionRef.current.acpSessionModeId;
         const value = typeof next === 'function'
@@ -2262,7 +2350,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         rememberCurrentEngineSelection({ sessionConfigOptionOverrides });
     }, [currentEngineSelectionRef, rememberCurrentEngineSelection, setSessionConfigOptionOverrides]);
 
-    const [pathPickerSearchQuery, setPathPickerSearchQuery] = React.useState('');
     const selectedMachineHomeDir = requesterMachineHomeDir || null;
     const displayedMachineHomeDir = selectedMachine?.isShared ? selectedMachineHomeDir
         : selectedMachineDisplay?.metadata?.homeDir ?? selectedMachineHomeDir;
@@ -2271,16 +2358,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
-        shownSources: selectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
-        hiddenSources: selectedProviderSourceProjection.data?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
+        shownSources: shownSelectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
+        hiddenSources: selectedProviderSourceProjection.shownData?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
         // The chosen accounts join this read in useNewSessionConnectedServices, which owns them.
         pickerRead: {
             includeSavedConnections: true as const,
             favoriteSelections: favoriteSelectionRefs,
             ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
         },
-    } : undefined, [capabilityServerId, favoriteSelectionRefs, pickerModelSelection, selectedProviderSourceProjection.data?.hiddenSources,
-        providersFeatureEnabled, selectedBackendTargetKey, modelMachineId, selectedRouteProviderSources]);
+    } : undefined, [capabilityServerId, favoriteSelectionRefs, pickerModelSelection, selectedProviderSourceProjection.shownData?.hiddenSources,
+        providersFeatureEnabled, selectedBackendTargetKey, modelMachineId, shownSelectedRouteProviderSources]);
     const hiddenNativeModelKeys = React.useMemo(
         () => hiddenModelVisibilityKeys(
             providerSettingsForProfileIntent,
@@ -2418,6 +2505,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setBackendTarget,
         machines,
         allProfiles,
+        selectedProfile,
     });
     const refreshCliAvailabilityRef = useLatestRef(cliAvailability.refresh);
     const refreshCliAvailability = React.useCallback(() => {
@@ -2435,12 +2523,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [cliAvailabilityProbePhase, refreshCliAvailability, selectedMachineId]);
     const applyTeamCredentialPolicy = React.useCallback((resource: TeamCredentialResourceCatalogEntryV1) => {
-        if (resource.sessionUsePolicy === 'personal_allowed') return;
+        if (resource.teamId === null || resource.sessionUsePolicy === 'personal_allowed') return;
         accessDraftState.applyTeamCredentialPolicy(
             resource.teamId,
             resource.sessionUsePolicy === 'team_visibility_required',
         );
     }, [accessDraftState]);
+    const [composerPickerRequest, setComposerPickerRequest] = React.useState<NewSessionSimplePanelProps['composerPickerRequest']>();
+    const requestAccountPicker = React.useCallback((chipKey: string) => {
+        setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey });
+    }, []);
     const {
         setAgentOptionStateForCurrentAgent,
         connectedServicesAuthChip,
@@ -2460,6 +2552,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterSignInPurposes,
         readProviderIdentity,
     } = useNewSessionConnectedServicesAgentOptions({
+        requestAccountPicker,
         managedSessionDefaults: managedSessionDefaults.read.context,
         sourceSessionAccounts,
         setupConnectedAccounts: preset && 'connectedAccounts' in preset ? preset.connectedAccounts : undefined,
@@ -2473,7 +2566,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         providerSourcesPending: selectedRouteProjection.status === 'pending',
         providerSettings: providerSettingsForProfileIntent,
         providerProjection: currentProjectionInputs?.pluginProjectionV2,
-        modelRouteTeamSources: teamCredentialCatalog.resources.map(resource => ({ teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable') })),
+        modelRouteTeamSources: teamCredentialCatalog.resources.map(resource => ({
+            teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
+            sharerLabel: resource.teamId === null ? resourceSharerLabel(resource) : null,
+        })),
         staticAgentId,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         selectedMachineId,
@@ -2500,11 +2596,38 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const connectedAccountDefaultsStatus = hostBoundMachineId !== null
         ? 'ready' as const
         : discoveredConnectedAccountDefaultsStatus;
+    const chatGptBinding = connectedServicesBindingsPayload?.bindingsByServiceId[CODEX_CHATGPT_SERVICE_KEY];
+    const codexOnMachine = !cloudSelected && selectedPluginSettingsAgentId !== null
+        && areSameAgentRoutingIdentityV1(selectedPluginSettingsAgentId, 'codex');
+    const codexSettings = useAgentUiSettings({
+        agentIds: codexOnMachine ? ['codex'] : [], machineId: selectedMachineId,
+        accountScope: selectedAgentSettingsLifetime?.scope, domain: 'runtime',
+    });
+    const usesChatGptAccount = codexOnMachine && chatGptBinding?.source === 'connected'
+        && resolveConfiguredAgentRuntimeKindFromUiBehavior({
+            agentId: 'codex', settings: codexSettings, pluginSettings: effectiveAgentPluginSettings,
+            machineId: selectedMachineId, accountScope: selectedAgentSettingsLifetime?.scope,
+        }) !== 'acp';
+    const allowAutomaticModel = !requiresExplicitCodexChatGptModel({ usesChatGptAccount, hasExplicitModel: false });
+    const authoredModelId = (modelSelectionForAuthoring?.ref.modelId ?? modelMode).trim();
+    const modelSelectionRequired = !allowAutomaticModel && (!authoredModelId || authoredModelId === 'default');
     const cloudAccountDeclaration = cloudAccountPurpose === undefined ? undefined
         : connectedServicesAgent?.connectedAccounts?.find(declaration => declaration.purpose === cloudAccountPurpose);
-    const cloudAccountChoice = cloudAccountDeclaration && connectedServicesBindingsPayload?.bindingsByServiceId[
-        buildQualifiedPluginContributionKey(cloudAccountDeclaration.service)
-    ];
+    const cloudAccountServiceKey = cloudAccountDeclaration && buildQualifiedPluginContributionKey(cloudAccountDeclaration.service);
+    const cloudAccountChoice = cloudAccountServiceKey ? connectedServicesBindingsPayload?.bindingsByServiceId[cloudAccountServiceKey] : undefined;
+    const homeCloudModelScope = selectedAgentSettingsLifetime?.scope;
+    const homeCloudModelAccountId = cloudAccountChoice?.source === 'connected' && cloudAccountChoice.selection === 'profile'
+        ? cloudAccountChoice.profileId : undefined;
+    const homeCloudModels = React.useMemo(() => {
+        if (!homeCloudPurpose || !cloudModelDescriptor || !canonicalAgentTarget || !homeCloudModelScope
+            || !cloudAccountServiceKey || !homeCloudModelAccountId) return undefined;
+        return {
+            scope: homeCloudModelScope, connectedAccountId: homeCloudModelAccountId, serviceKey: cloudAccountServiceKey,
+            selection: { agentTarget: canonicalAgentTarget, connectedServices: { v: 2 as const, bindingsByServiceId: {
+                [cloudAccountServiceKey]: { source: 'connected' as const, selection: 'profile' as const, profileId: homeCloudModelAccountId },
+            } } },
+        };
+    }, [homeCloudPurpose, cloudModelDescriptor, canonicalAgentTarget, homeCloudModelScope, cloudAccountServiceKey, homeCloudModelAccountId]);
     const cloudEnvironment = cloudUi?.environment;
     const cloudProviderIdentity = cloudAccountDeclaration && cloudAccountChoice?.source === 'connected' && cloudAccountChoice.selection === 'profile'
         ? readProviderIdentity({ service: cloudAccountDeclaration.service, accountId: cloudAccountChoice.profileId }) : undefined;
@@ -2523,13 +2646,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         const selection = buildCloudEnvironmentSelection(cloudEnvironment, cloudEffectiveFields, { choiceId });
         return selection ? { kind: 'environment', selection } : undefined;
     }, [authoredCloudEnvironmentSelection, authoredCloudSelection, cloudEffectiveFields, cloudEnvironment, cloudEnvironmentId]);
-    const [composerPickerRequest, setComposerPickerRequest] = React.useState<NewSessionSimplePanelProps['composerPickerRequest']>();
     const cloudAccountPickerKey = connectedServicesAuthChip?.key;
     const openCloudAccountPicker = React.useCallback(() => {
-        if (cloudAccountPickerKey) setComposerPickerRequest({ kind: 'chip', key: randomUUID(), chipKey: cloudAccountPickerKey });
-    }, [cloudAccountPickerKey]);
+        if (cloudAccountPickerKey) requestAccountPicker(cloudAccountPickerKey);
+    }, [cloudAccountPickerKey, requestAccountPicker]);
     const modelCatalogConnectedServices = connectedServicesBindingsPayload ?? EMPTY_CATALOG_CONNECTED_SERVICES;
     const providerModelProjection = useProviderModelProjection({
+        mode: 'picker',
         enabled: providersFeatureEnabled && (modelMachineId !== null || readsAccountModelCatalog) && hostDemanded,
         // Selected-model readiness is handled by the exact source while the picker is closed.
         open: readsAccountModelCatalog ? modelSurfacePresented && useEnhancedSessionWizard && wizardModelPickerOpen : modelPickerDemanded,
@@ -2594,11 +2717,31 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamCredentialCatalog.resources,
         teamCredentialProviderBinding,
     ]);
-    const poolMaySupplyLaunchRoute = typeof multiProviderPoolId === 'string'
-        || (poolChoiceMayApply && !authoredBackendTarget && !hasExplicitBindings
-            && !teamCredentialBindings?.length && !resumeSessionId.trim()
-            && (modelSelectionForAuthoring?.v !== 2 || modelSelectionForAuthoring.ref.source === 'native')
-            && (modelSelectionForAuthoring?.v !== 1 || modelSelectionForAuthoring.ref.providerConnectionId === null));
+    const accountDefaultPoolId = poolSettings?.defaultMultiProviderPoolIdV1;
+    const configuredAgent = isConfiguredBackendTargetV2(backendTarget);
+    const authoredProviderBinding = modelSelectionForAuthoring?.v === 2
+        ? modelSelectionForAuthoring.ref.source !== 'native'
+        : modelSelectionForAuthoring?.v === 1 && modelSelectionForAuthoring.ref.providerConnectionId !== null;
+    const canUseImplicitPool = multiProviderPoolId === undefined && Boolean(accountDefaultPoolId)
+        && !authoredBackendTarget && !hasExplicitBindings && !teamCredentialBindings?.length
+        && !resumeSessionId.trim() && !authoredProviderBinding;
+    const implicitPoolId = React.useMemo(() => {
+        if (!canUseImplicitPool || !poolSettings || (configuredAgent && !canonicalAgentTarget)) return undefined;
+        const selection = resolveSessionSpawnMultiProviderPool({
+            settings: poolSettings,
+            defaultAgent: configuredAgent ? canonicalAgentTarget ?? undefined : undefined,
+            authoredModelId: modelSelectionForAuthoring?.ref.modelId,
+            authoredOptions: sessionConfigOptionOverrides?.overrides,
+            authoredProviderBinding: false,
+        });
+        return selection.kind === 'pool' ? selection.pool.id : undefined;
+    }, [canUseImplicitPool, poolSettings, configuredAgent, canonicalAgentTarget, modelSelectionForAuthoring, sessionConfigOptionOverrides]);
+    const poolMaySupplyLaunchRoute = typeof multiProviderPoolId === 'string' || implicitPoolId !== undefined;
+    const configuredAgentPoolId = configuredAgent && poolMaySupplyLaunchRoute ? multiProviderPoolId ?? implicitPoolId
+        : configuredAgent && canUseImplicitPool ? null : undefined;
+    // An Account choice that needs the selected Agent cannot start until that Agent is available.
+    const configuredTargetBlocksStart = configuredTargetUnavailable && (configuredAgentPoolId !== undefined
+        || !(poolMaySupplyLaunchRoute && !authoredBackendTarget && !isRetainedRegistryAgentTarget(backendTarget)));
     const hydratedSessionPlacement = hydratedTempAuthoringDraft?.sessionPlacement ?? hydratedPersistedContentAuthoringDraft?.sessionPlacement;
     // An Agent lists its models in the folder it starts in. A server's folder isn't on the Machine that lists them.
     const agentCatalogPath = readSelectedManagedProject({
@@ -2618,8 +2761,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         preflightModelsTargetKey,
         preflightSessionModes,
         unavailableConfiguredDefaultModel,
-        modelOptions,
+        modelOptions: offeredModelOptions,
         modelOptionsProbeState,
+        homeModelDiscovery,
         acpSessionModeOptions,
         acpSessionModeProbeState,
         acpConfigOptions,
@@ -2630,12 +2774,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         backendTarget,
         modelId: modelMode,
         runtimeDescriptorV1: cloudModelDescriptor,
+        homeCloudModels,
         cloudSession: cloudSelected ? { modeOptions: cloudModes ?? [] } : undefined,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         selectedProfileId,
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
-        selectedMachineId: modelMachineId,
+        selectedMachineId: homeCloudPurpose ? null : modelMachineId,
         capabilityServerId,
         cwd: agentCatalogPath,
         includeConfiguredDefaultModel,
@@ -2651,6 +2796,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             }))
             : null,
     });
+
+    const modelOptions = React.useMemo(() => allowAutomaticModel
+        ? offeredModelOptions : offeredModelOptions.filter(option => option.value !== 'default'),
+    [allowAutomaticModel, offeredModelOptions]);
 
     React.useEffect(() => {
         if (!teamCredentialModelRequirement.ready || connectedAccountSelected || modelIsManagedDefault || modelOptionsProbeState.phase !== 'idle' || modelOptionsProbeState.failed
@@ -2825,11 +2974,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         state: temporaryComputerDestinationProjectionState,
         rowCount: temporaryComputerDestinationRowCount,
     }), [temporaryComputerDestinationProjectionState, temporaryComputerDestinationRowCount]);
-    const renderStatusTrailingActions = input?.renderStatusTrailingActions;
-    const statusTrailingActions = React.useMemo(
-        () => renderStatusTrailingActions?.({ isCreating, shouldBottomAnchor, draftAction }),
-        [draftAction, isCreating, renderStatusTrailingActions, shouldBottomAnchor],
-    );
     // On Home or a new session the atmosphere dissolves with the send (plan R-10); typing moves nothing.
     useAtmosphereSendSignal(isCreating);
     // Home's idle resettle waits for an empty composer; the prompt store tells it without rendering this model.
@@ -2973,14 +3117,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
 
     const suggestedPrompt = routeParams.suggestedPrompt;
+    const suggestedDirectory = readWorkspacePathSpellingV1(routeParams.suggestedDirectory);
     const draftConflict = input?.draftConflict === true;
     const setEmbeddedParams = embeddedHost?.setParams;
     React.useEffect(() => {
         if (!suggestedPrompt || !setEmbeddedParams || !newSessionLayoutPresented || draftConflict || !draftScope) return;
+        if (suggestedDirectory && explicitMachineId && !directoryIntentFixed) {
+            setSelectedMachineTarget({ machineId: explicitMachineId, path: suggestedDirectory });
+            commitDirectoryIntent({ kind: 'path', path: suggestedDirectory });
+        }
         // The person chose this local suggestion. Edit the same authoring document as typing.
         setSessionPrompt(suggestedPrompt);
-        setEmbeddedParams({ suggestedPrompt: undefined });
-    }, [suggestedPrompt, setEmbeddedParams, newSessionLayoutPresented, draftConflict, draftScope, setSessionPrompt]);
+        setEmbeddedParams({ suggestedPrompt: undefined, suggestedDirectory: undefined });
+    }, [suggestedPrompt, suggestedDirectory, explicitMachineId, directoryIntentFixed, setSelectedMachineTarget,
+        commitDirectoryIntent, setEmbeddedParams, newSessionLayoutPresented, draftConflict, draftScope, setSessionPrompt]);
 
     const launchSessionModeId = cloudSelected && !cloudModes?.some(mode => mode.id === acpSessionModeId) ? null : acpSessionModeId;
     const draftActions = useSessionDraftActions(newSessionComposerDocument.ref, draftScope);
@@ -3034,6 +3184,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             includeProviderConnectedAccounts: !readsAccountModelCatalog,
             sourceBrowse: !hostCatalog && providersFeatureEnabled ? { machineId: modelMachineId, serverId: capabilityServerId } : undefined,
             nativeModels: hostCatalog?.nativeModels ?? modelOptions,
+            allowAutomatic: allowAutomaticModel,
             providerGroups: projection?.groups ?? [],
             hiddenNativeModelKeys,
             providerProjectionAuthoritative: hostCatalog !== undefined ? hostCatalog.providerProjection !== null : providerModelProjection.status === 'success',
@@ -3051,7 +3202,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             canEnterCustomNativeValue: supportsFreeformModelSelectionForSession(selectedUiAgentType, null),
             onSelect: selectCreationModel,
         };
-    }, [modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
+    }, [allowAutomaticModel, modelCatalogConnectedServices, providersFeatureEnabled, capabilityServerId, modelMachineId, readsAccountModelCatalog, creationProfile, hiddenNativeModelKeys, modelOptions,
         modelOptionsProbeState, pickerModelSelection, providerModelProjection.shownData, providerModelProjection.error,
         providerModelProjection.pendingApproval, providerModelProjection.refresh, providerModelProjection.refreshFailures, providerModelProjection.status,
         providerModelProjection.combinedProjectionRequested,
@@ -3069,7 +3220,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             nativeModels: picker?.nativeModels ?? modelOptions,
             providerGroups: creationProfile?.modelCatalog && !selectedConnectedAccount
                 // A model just chosen keeps the name its list gave it while its own source is still being read.
-                ? picker?.providerGroups ?? [] : selectedRouteProviderSources ?? providerModelProjection.shownData?.groups ?? [],
+                ? picker?.providerGroups ?? [] : shownSelectedRouteProviderSources ?? providerModelProjection.shownData?.groups ?? [],
             hiddenNativeModelKeys,
             providerProjectionAuthoritative: creationProfile?.modelCatalog && !selectedConnectedAccount
                 ? picker?.providerProjectionAuthoritative === true : selectedRouteProjection.status === 'success',
@@ -3089,7 +3240,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [creationModelPickerProps, creationProfile?.modelCatalog, hiddenNativeModelKeys,
         modelOptions, pickerModelSelection, selectedRouteProjection.data, selectedRouteProjection.status,
-        selectedBackendTargetKey, selectedConnectedAccount, selectedRouteProviderSources, providerModelProjection.shownData, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
+        selectedBackendTargetKey, selectedConnectedAccount, shownSelectedRouteProviderSources, providerModelProjection.shownData, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
         teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.resources,
         teamCredentialCatalog.teamNameById]);
 
@@ -3148,16 +3299,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const compatibleProfiles = React.useMemo(() => {
         return selectableProfiles.filter((profile) => isProfileCompatibleWithBackendTarget(profile, backendTarget));
     }, [selectableProfiles, backendTarget]);
-    const selectedProfile = React.useMemo(() => {
-        if (!selectedProfileId) {
-            return null;
-        }
-        if (profileMap.has(selectedProfileId)) {
-            const profile = profileMap.get(selectedProfileId)!;
-            return isProfileEnabled(profile, profileEnabledById) ? profile : null;
-        }
-        return null;
-    }, [profileEnabledById, selectedProfileId, profileMap]);
 
     const { chip: capabilitiesChip, skillSource: newSessionSkillSource } = useNewSessionCapabilitiesChip({
         draft: {
@@ -3366,6 +3507,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         permissionModeLock,
         allowedPermissionModes,
         permissionModeSource,
+        permissionStartSource,
         handlePermissionModeChange,
     } = useNewSessionPermissionModeState({
         persistedPermissionModeExplicit: persistedDraft?.permissionModeExplicit,
@@ -3399,6 +3541,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
         organization: managedSessionDefaults.read.context?.policyDefaults?.organization ?? null,
     }), [managedDefaultsTeamName, managedDefaultsProject?.source?.name, managedSessionDefaults.read.context?.policyDefaults?.organization]);
     const permissionModeAttribution = describeInheritedDefaultSource(permissionModeSource, inheritedSourceNames);
+    const plainCodeStart = selectedProfileId === null && selectedRoleId === null && selectedCrewId === null;
+    const sessionStartComposerSources = React.useMemo(() => plainCodeStart ? ({
+        target: targetStartSource,
+        model: modelStartSource,
+        permission: permissionStartSource,
+        directory: directoryStartSource,
+    }) : undefined, [plainCodeStart, targetStartSource, modelStartSource, permissionStartSource, directoryStartSource]);
 
     const selectProfile = React.useCallback((profileId: string) => {
         prepareSecretPromptForProfileSelection(selectedProfileId);
@@ -3561,19 +3710,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             payload: { params: { profileId: undefined } },
         } as never);
     }, [navigation]);
-
-    const canSelectProfile = React.useCallback((profileId: string): boolean => {
-        const profile = profileMap.get(profileId);
-        if (!profile) {
-            return false;
-        }
-        if (!isProfileEnabled(profile, profileEnabledById)) {
-            return false;
-        }
-        // Keep profiles selectable when they still have structural backend support,
-        // even if all compatible backends are currently logged out or undiscovered.
-        return getCompatibleProfileBackendEntries(profile).length > 0;
-    }, [getCompatibleProfileBackendEntries, profileEnabledById, profileMap]);
 
     const clearTeamCredentialModel = React.useCallback(() => { void draftActions.setModel({ kind: 'team', selection: null }); }, [draftActions.setModel]);
     const modelCatalogRefreshProbe = React.useMemo(() => mergeOptionPickerProbes([
@@ -3880,6 +4016,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         teamModels,
         selectedConnectedServices: cloudModelDescriptor ? connectedServicesBindingsPayload : modelCatalogConnectedServices,
         selectedRuntimeDescriptor: cloudModelDescriptor,
+        selectedModelDiscovery: homeModelDiscovery,
+        allowSelectedAutomaticModel: allowAutomaticModel,
     });
 
     const cloudCode: CloudCodePickerProps | undefined = managedMachineSelection || managedPlacementPreset
@@ -3905,6 +4043,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onSelectNoFolder: () => { projectFilesPlacement.selectCloudNoFolder(); selectNoFolder(); },
         } : undefined;
     const cloudUsesHome = cloudHomeSelected && homeCloudStorageAllowed;
+    const homePicturesFeatureEnabled = useFeatureEnabled(cloudUsesHome ? 'attachments.homeSessionPictures' : null,
+        { scopeKind: 'spawn', serverId: targetServerId });
+    const homePictureLimits = cloudUsesHome && homePicturesFeatureEnabled ? cloudUi?.inputPictures : undefined;
     const cloudAccountMissing = connectedAccountDefaultsStatus === 'ready' && (cloudUsesHome
         ? cloudAccountChoice?.source !== 'connected' || cloudAccountChoice.selection !== 'profile'
         : cloudAccountDeclaration !== undefined && hostBoundMachineId === null && (cloudAccountChoice ?? { source: 'native' }).source === 'native');
@@ -4052,9 +4193,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         placementCandidates: cloudSelected ? undefined : seededPlacementChoices,
         recentPaths,
         readRecentPaths,
-        usePathPickerSearch,
-        pathPickerSearchQuery,
-        setPathPickerSearchQuery,
         favoriteDirectories,
         setFavoriteDirectories,
         machineGroups: serverScopedMachineGroups,
@@ -4146,6 +4284,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         disableDraftPersistence,
         resetLaunchRequestId: onLaunchUserAttemptIdChange,
         onOperationFailure: (operation) => {
+            const context = readSessionSpawnFailureTechnicalDetails(operation.result ?? { ok: false, ...operation.error });
+            if (context.nativeErrorReason !== undefined) {
+                alertActionFailure({
+                    title: t('session.startFailure.title'),
+                    reason: resolveSessionSpawnNewOperationFailureMessage(operation, 'details'),
+                    code: operation.error?.errorCode ?? 'spawn_failed',
+                    requestId: operation.requestId, failureCause: operation.error?.failureCause, context,
+                });
+                return;
+            }
             Modal.alert(
                 t('common.error'),
                 resolveSessionSpawnNewOperationFailureMessage(operation),
@@ -4932,8 +5080,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? temporaryComputerTargetScope.accountId : null,
         exportPackage: exportTemporaryComputerPackage,
         onActiveChange: setTemporaryComputerLaunchActive,
-        // Embedded, there is no screen to leave: the page stays where it is.
-        onLeave: embeddedInHost ? () => undefined : () => safeRouterBack({ router, navigation, fallbackHref: '/' }),
+        onLeave: embeddedInHost
+            ? embeddedHost?.onLeavePendingLaunch ?? (() => undefined)
+            : () => safeRouterBack({ router, navigation, fallbackHref: '/' }),
     };
     const launchPresentation = resolveNewSessionLaunchPresentation({
         temporaryComputerLaunchActive,
@@ -5108,6 +5257,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return prepareRead(preset, error);
     });
 
+    const templateDraft = useBotTemplateDraft({
+        address: isBotDraft ? persistedDraft?.botTemplate : undefined,
+        draftId, scope: draftScope, serverId: targetServerId, machineId: selectedMachineId,
+        computer: {
+            state: selectedMachineReachability === 'unknown' ? 'checking' : selectedMachineOnline ? 'ready' : 'offline',
+            ...(selectedMachine?.metadata?.displayName ? { name: selectedMachine.metadata.displayName } : {}),
+        },
+    });
     const {
         handleCreateSession,
         launchPreparationFailure,
@@ -5115,7 +5272,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         handOffLaunchToBackground,
         providerLaunchError,
         agentLaunchRefusal,
-        startFailureLine,
+        botStartRefusal,
+        startFailureLine: actionStartFailureLine,
         profileLaunchFailure,
         retryProviderLaunch,
         useOwnAccountForThisStart,
@@ -5128,9 +5286,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         releaseFailedCreationThen,
         cancelManagedMachineCreation,
     } = useNewSessionCreateSessionAction({
+        executeBotTemplateStart: templateDraft.execute,
+        botDraftConfigurationKey: isBotDraft && persistedDraft?.botTemplate
+            ? stableJsonStringify({
+                source: persistedDraft.botTemplate.source, version: persistedDraft.botTemplate.version, revision: persistedDraft.botTemplate.revision,
+                setup: persistedDraft.botTemplate.setup, instructions: persistedDraft.botTemplate.instructions,
+            })
+            : undefined,
         teamCredentialPresentation,
         sharedModelConnection,
         managedDefaultsContext: creationDefaultsContext,
+        sessionStartComposerSources,
         managedDefaultsUnavailable: managedSessionDefaults.projectRead.data?.unavailableDefaults,
         managedDefaultsAuthoredChoices: {
             ...(placementForPersistence.placementExplicit === true && placementForPersistence.executionTarget?.kind === 'machine'
@@ -5172,8 +5338,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         pluginSettings: effectiveAgentPluginSettings,
         pluginSettingsReadiness: effectiveAgentPluginSettingsReadiness,
         selectedProfileId,
+        selectedProfileInheritsProjectDefault: selectedProfileId !== null && !authoredSelectedProfileId,
         profileMap,
-        recentMachinePaths,
         requireConnectedAccountDefaultsReady,
         onHomeCloudAccountRequired: cloudAccountMissing ? openCloudAccountPicker : undefined,
         onHomeCloudConsentRequired: showHomeCloudConsent,
@@ -5184,13 +5350,15 @@ export function useNewSessionScreenModel(input?: Readonly<{
         poolLaunchSelection: poolChoiceMayApply ? {
             hasExplicitBindings,
             suppliesLaunchRoute: poolMaySupplyLaunchRoute,
-            defaultPoolId: poolSettings?.defaultMultiProviderPoolIdV1,
+            configuredAgentPoolId,
+            defaultPoolId: accountDefaultPoolId,
             clear: () => changeMultiProviderPool(null),
             manage: poolSettingsAtActiveScope ? openMultiProviderPoolSettings : undefined,
         } : undefined,
         staticAgentId,
         runtimeCarrierAgentId: selectedRuntimeCarrierAgentId,
         backendTarget,
+        configuredTargetBlocksStart,
         spawnBackendTarget,
         executionRunsEnabled,
         permissionMode,
@@ -5255,6 +5423,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         return () => { if (launchHandOffRef.current === handOffLaunchToBackground) launchHandOffRef.current = null; };
     }, [handOffLaunchToBackground, launchHandOffRef]);
     releaseFailedCreationThenRef.current = releaseFailedCreationThen;
+    const selectedComputerOffline = selectedMachineReachability !== 'unknown' && !selectedMachineOnline && !selectedMachineStartsOnSend;
+    const botDraftOffline = isBotDraft && selectedMachineId !== null && selectedComputerOffline;
+    const botDraftStartNotice = isBotDraft && (botDraftOffline || Boolean(botStartRefusal));
+    const botStartComputers = useBotDraftComputerChoices({
+        account: newSessionLayoutPresented && newSessionRouteIsFocused && botDraftStartNotice
+            && (!persistedDraft?.botTemplate || templateDraft.requiredSoftware !== undefined) ? temporaryComputerTargetBinding ?? null : null,
+        selectedMachineId,
+        backendTargetKey: selectedBackendTargetKey,
+        agentId: selectedBackendEntry?.agentId ?? staticAgentId ?? null,
+        requiredSoftware: templateDraft.requiredSoftware,
+        use: commitExactMachineTarget,
+    });
 
     // Send needs both contracts: a published artifact for the chosen platform
     // (eligibility) and an exact, current, compatible Team credential provider
@@ -5269,7 +5449,13 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // canonical state. Picker eligibility deliberately permits signed-out executables.
     const requiresLocalAgent = !cloudSelected || cloudUi?.readiness.kind === 'native';
     const composerMachineName = selectedMachineSentenceName ?? getMachineSentenceName(selectedMachine);
-    const startInstallsAgent = useStartInstallsAgent({ agent: requiresLocalAgent ? selectedCredentialMachineAgent ?? null : null,
+    const startsPresetProgram = selectedBackendEntry
+        ? getBackendEntryPlacementAvailability(selectedBackendEntry).hasPresetProgram === true : false;
+    // A connected account's refusal is independent of the program that will use that credential.
+    const selectedAccountRefused = selectedCredentialMachineAgent?.state === 'needsSignIn'
+        && selectedCredentialMachineAgent.signIn.connectedAccountFailure !== undefined;
+    const startMachineAgent = startsPresetProgram && !selectedAccountRefused ? null : selectedCredentialMachineAgent ?? null;
+    const startInstallsAgent = useStartInstallsAgent({ agent: requiresLocalAgent && !startsPresetProgram ? startMachineAgent : null,
         machine: selectedMachine ?? null, serverId: targetServerId, accountId: temporaryComputerTargetScope?.accountId ?? null });
     const requestComposerPicker = React.useCallback((kind: 'model' | 'folder') => {
         setComposerPickerRequest({ kind, key: randomUUID() });
@@ -5280,19 +5466,19 @@ export function useNewSessionScreenModel(input?: Readonly<{
             name => readySavedSecretEnvironmentNames.includes(name),
         ) === true;
     const agentStartBlock = React.useMemo(() => requiresLocalAgent && selectedMachineId ? resolveAgentSessionStartBlockLine({
-        agent: selectedCredentialMachineAgent ?? null, startInstallsAgent, hasPresetCredential,
+        agent: startMachineAgent, startInstallsAgent, hasPresetCredential,
         machineName: composerMachineName,
         onSetUp: targetServerId === null ? undefined : (agent) => showAgentSetupSheet({
             agent, serverId: targetServerId, machineId: selectedMachineId, machineName: composerMachineName, sessionCredential,
         }),
         connectedServicesRecoveryAction,
         placeRefusal: agentPlaceRefusal ? { text: agentPlaceRefusal, onChooseAgent: () => requestComposerPicker('model') } : null,
-    }) : null, [requiresLocalAgent, selectedMachineId, selectedCredentialMachineAgent, startInstallsAgent, hasPresetCredential,
+    }) : null, [requiresLocalAgent, selectedMachineId, startMachineAgent, startInstallsAgent, hasPresetCredential,
         composerMachineName, targetServerId, sessionCredential, connectedServicesRecoveryAction,
         agentPlaceRefusal, requestComposerPicker]);
     const agentLaunchBlockedReason = resolveAgentLaunchBlockedReasonForNewSession({
         backendTarget, selectedBackendEntry, projectionPhase: daemonMergedProjection.phase,
-        acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent,
+        acpCatalog: acpCatalog?.catalog ?? null, agentLabel, selectedCredentialMachineAgent: startMachineAgent,
         machineAgentsStatus: machineAgents.status, machineAgentsFailure: machineAgents.failure,
         agentStartBlock: selectedMachineId ? agentStartBlock : undefined, startInstallsAgent,
         requiresLocalAgent,
@@ -5322,10 +5508,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         { ready: !cloudHomeSelected || homeCloudStorageAllowed, reason: t('newSession.cloudWhere.controllerRequired') },
         { ready: !cloudAccountMissing, reason: t('projects.sources.chooseAccount') },
         { ready: cloudSelected || inheritsPresetDirectory || directoryPreflight.ready,
-            reason: directoryPreflight.code === 'invalid_directory' ? t('errors.permissionDenied')
-                : directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading') },
-        { ready: (poolMaySupplyLaunchRoute && !authoredBackendTarget)
-            || backendTarget.kind !== 'backend' || !backendTarget.configuredBackendId || acpCatalogReady,
+            reason: directoryPreflight.reason
+                ?? (directoryPreflight.code ? t('newSession.requesterFoldersFailed') : t('common.loading')) },
+        { ready: !configuredTargetBlocksStart,
             reason: agentLaunchBlockedReason ?? `${t('settings.acpCatalog')} · ${t('common.unavailable')}` },
         // What follows judges the Agent on screen, which nobody chose and which may still change.
         { ready: !awaitsDefaultAgent, reason: null, awaitsAgent: true },
@@ -5356,26 +5541,41 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // user can switch back or remove the chip.
         { ready: !sourceContextState.serverMismatch, reason: t('session.sourceContext.serverMismatch') },
         { ready: !temporaryComputerLaunchActive, reason: t('newSession.startingSession') },
+        { ready: !modelSelectionRequired, reason: t('session.startFailure.modelSelectionRequired'), asksForModel: true },
     ]);
     const canCreate = createAdmission.canCreate;
     // With no computer on the Home, Send opens "Which Machine should join?"; the message stays in the composer.
     const requestMachineForSend = createAdmission.asksForMachine ? onOpenAddMachine : undefined;
     const awaitsAgent = createAdmission.awaitsAgent === true;
-    const canSend = canCreate || requestMachineForSend !== undefined || awaitsAgent;
+    const asksForModel = createAdmission.asksForModel === true;
+    const taskComposer = scopedPersistedDraft?.taskComposer === true;
+    const subscribeTaskText = React.useCallback((listener: () => void) =>
+        taskComposer ? promptStore.subscribe(listener) : () => {}, [promptStore, taskComposer]);
+    const readRequiredTaskText = React.useCallback(() => !taskComposer || promptStore.getHasText(), [promptStore, taskComposer]);
+    const hasRequiredTaskText = React.useSyncExternalStore(subscribeTaskText, readRequiredTaskText, readRequiredTaskText);
+    const canSend = hasRequiredTaskText && (canCreate || requestMachineForSend !== undefined || awaitsAgent || asksForModel);
+    const openRequiredModelPicker = React.useCallback(() => requestComposerPicker('model'), [requestComposerPicker]);
     const [heldSubmission, setHeldSubmission] = React.useState<Readonly<{ options: Parameters<typeof handleCreateSession>[0] }> | null>(null);
     const submitSession = React.useCallback<typeof handleCreateSession>(async (options) => {
         if (awaitsAgent) return setHeldSubmission({ options });
-        if (!requestMachineForSend) return handleCreateSession(options);
-        requestMachineForSend();
+        if (asksForModel) openRequiredModelPicker();
+        else if (requestMachineForSend) requestMachineForSend();
+        else return templateDraft.requestSend(
+            leaveRequiredNeedsOpen => handleCreateSession(leaveRequiredNeedsOpen ? { ...options, botTemplateLeaveNeedsOpen: leaveRequiredNeedsOpen } : options),
+            () => options?.onAfterCreatedSettled?.({ status: 'rejected' }),
+        );
         options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [awaitsAgent, handleCreateSession, requestMachineForSend]);
+    }, [asksForModel, awaitsAgent, handleCreateSession, openRequiredModelPicker, requestMachineForSend, templateDraft.requestSend]);
     React.useEffect(() => {
         // The Agent is known now: the existing creation owner consumes this press once, or the line above the card says why not.
         if (!heldSubmission || awaitsAgent || (!canCreate && createAdmission.disabledReason === null)) return;
         setHeldSubmission(null);
-        if (canCreate) void handleCreateSession(heldSubmission.options);
-        else heldSubmission.options?.onAfterCreatedSettled?.({ status: 'rejected' });
-    }, [awaitsAgent, canCreate, createAdmission.disabledReason, handleCreateSession, heldSubmission]);
+        if (canCreate) void submitSession(heldSubmission.options);
+        else {
+            if (asksForModel) openRequiredModelPicker();
+            heldSubmission.options?.onAfterCreatedSettled?.({ status: 'rejected' });
+        }
+    }, [asksForModel, awaitsAgent, canCreate, createAdmission.disabledReason, heldSubmission, openRequiredModelPicker, submitSession]);
     React.useEffect(() => {
         // Selection commits before the existing creation owner consumes this press once.
         if (!managedMachineSubmission || managedMachineSubmission.draft !== managedMachineSelection) return;
@@ -5450,7 +5650,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         router,
         promptStore,
         composerRef: newSessionComposerDocument.ref,
-        handleCreateSession,
+        handleCreateSession: submitSession,
         backendTarget: operationalBackendTarget,
         agentType: selectedUiAgentType,
         staticAgentId,
@@ -5519,6 +5719,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const automationDraftChangeKey = React.useMemo(() => stableJsonStringify(automationDraft), [automationDraft]);
 
     const {
+        flushPendingDraft,
         openProfileEdit,
         handleAddProfile,
         handleDuplicateProfile,
@@ -5542,6 +5743,79 @@ export function useNewSessionScreenModel(input?: Readonly<{
         // A computer made for this draft joins without changing what a Send asks for, yet the draft must remember it.
         draftChangeKey: `${launchIntentSignature}\u0000${automationDraftChangeKey}\u0000${placementForPersistence.selectedMachineId ?? ''}`,
     });
+
+    const deleteComposerDraft = useEventCallback(async () => {
+        if (!draftScope || !authoringExecution.isCurrent()) return false;
+        newSessionComposerDocument.flushComposerInput();
+        flushPendingDraft();
+        const snapshot = captureSessionDraftDeletionSnapshot(draftScope, { kind: 'newSession', draftId });
+        if (!snapshot) return false;
+        pauseDraftPersistence(draftScope);
+        let deleted = false;
+        try {
+            deleted = await deleteNewSessionDraft({
+                execute: authoringExecution.execute,
+                draftId,
+                newSessionDraftDeletion: { scope: draftScope, snapshot },
+            });
+            return deleted;
+        } finally {
+            if (!deleted && authoringExecution.isCurrent()) resumeDraftPersistence(draftScope);
+        }
+    });
+    const draftAction = React.useMemo(() => ({ deleteDraft: deleteComposerDraft, isCurrent: authoringExecution.isCurrent }),
+        [deleteComposerDraft, authoringExecution.isCurrent]);
+    const renderStatusTrailingActions = input?.renderStatusTrailingActions;
+    const statusTrailingActions = React.useMemo(
+        () => renderStatusTrailingActions?.({ isCreating, shouldBottomAnchor, draftAction }),
+        [draftAction, isCreating, renderStatusTrailingActions, shouldBottomAnchor],
+    );
+
+    const [pageOwnedDefaultsOpen, setPageOwnedDefaultsOpen] = React.useState(false);
+    const defaultsDisclosure = React.useMemo(() => embeddedHost?.pageOwned
+        ? { open: pageOwnedDefaultsOpen, setOpen: setPageOwnedDefaultsOpen } : undefined,
+    [embeddedHost?.pageOwned, pageOwnedDefaultsOpen]);
+    const canSavePageOwnedDefaults = canSaveNewSessionActionDefaults(persistedDraft?.actionDefault);
+    const pageOwnedDelete = input?.pageOwnedDelete;
+    const trailingActionMenuActions = React.useMemo<readonly AgentInputActionMenuRow[] | undefined>(() => {
+        if (!embeddedHost?.pageOwned) return undefined;
+        return [
+            ...(canSavePageOwnedDefaults ? [{
+                id: 'save-action-default',
+                testID: 'new-session-action-default-menu',
+                label: t('newSession.actionDefault.open'),
+                onPress: () => setPageOwnedDefaultsOpen(true),
+            }] : []),
+            ...(pageOwnedDelete ? [{
+                id: 'delete-draft',
+                testID: 'new-session-draft-delete-menu',
+                label: t('sessionDrafts.delete.action'),
+                disabled: pageOwnedDelete.disabled || isCreating,
+                onPress: () => fireAndForget(pageOwnedDelete.run(draftAction), { tag: 'NewSessionDraftComposerActions.delete' }),
+            }] : []),
+        ];
+    }, [canSavePageOwnedDefaults, draftAction, embeddedHost?.pageOwned, isCreating, pageOwnedDelete]);
+
+    const failedProgram = profileLaunchFailure?.missingProgram;
+    const failedPresetId = failedProgram ? profileLaunchFailure?.profileId : undefined;
+    const failedPreset = failedPresetId ? profiles.find(profile => profile.id === failedPresetId) : undefined;
+    // Only the Account's inline Presets carry environment values. Shared Artifact Presets carry requirements.
+    const ownsFailedPreset = Boolean(accountSettingsScope && failedPreset && !failedPreset.artifactId
+        && !failedPreset.shared && !isEmbedWindowContext());
+    const startFailureLine = React.useMemo((): AgentSessionStartBlockLine | null => {
+        if (!failedProgram || !profileLaunchFailure) return actionStartFailureLine;
+        const programVariable = ownsFailedPreset
+            ? failedPreset?.environmentVariables.filter(variable => variable.name === failedProgram.envKey).pop() : undefined;
+        const path = programVariable?.isSecret ? undefined : programVariable?.value;
+        return {
+            text: path && failedPreset
+                ? t('newSession.startPresetProgramMissing', { presetName: failedPreset.name, path }) : profileLaunchFailure.message,
+            wrapText: true,
+            ...(ownsFailedPreset ? { action: { label: t('profiles.actions.editProfile'), testID: 'new-session-start-failure-edit-preset',
+                onPress: () => openProfileEdit({ profileId: profileLaunchFailure.profileId }) }, secondaryAction: failedProgram.details }
+                : { action: failedProgram.details }),
+        };
+    }, [actionStartFailureLine, failedPreset, failedProgram, openProfileEdit, ownsFailedPreset, profileLaunchFailure]);
 
     const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
         && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
@@ -5577,9 +5851,12 @@ export function useNewSessionScreenModel(input?: Readonly<{
                     machineName: composerMachineName,
                     requesterMachine: requesterDisclosure,
                 }), wrapText: true }
-                : startFailureLine ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
+                : startFailureLine ?? (asksForModel ? {
+                    text: t('session.startFailure.modelSelectionRequired'), wrapText: true,
+                    action: { label: t('session.providerBinding.chooseModelAction'), onPress: openRequiredModelPicker },
+                } : null) ?? teamModelBlockLine ?? credentialDefaultsBlockLine ?? (teamCredentialModelRequirement.ready && !awaitsDefaultAgent ? agentStartBlock : null),
             requesterDisclosure }),
-        [isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
+        [asksForModel, openRequiredModelPicker, isCreating, heldSubmission, awaitsDefaultAgent, temporaryComputerLaunchActive, launchPresentation, startingText, managedCreationStopping, createAdmission.disabledReason, launchPreparationFailure,
             agentLaunchRefusal, startFailureLine, selectedMachineId, composerMachineName, agentStartBlock, credentialDefaultsBlockLine,
             teamCredentialModelRequirement.ready, teamCredentialModelRequirement.providerErrorCode, agentLabel, requestComposerPicker, requesterDisclosure],
     );
@@ -5620,37 +5897,37 @@ export function useNewSessionScreenModel(input?: Readonly<{
         embeddedHost?.onOpenStartedSession,
     );
     const composerConnectionStatus = React.useMemo(() => {
+        const status = botDraftOffline && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
         if (launchWaitingStatus) return launchWaitingStatus;
         if (cloudAccountMissing && cloudUi && cloudAccountPickerKey) return {
             text: t('newSession.cloudWhere.accountRequired'), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('projects.sources.chooseAccount'), onPress: openCloudAccountPicker },
         };
-        if (!connectionStatus && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
+        if (!status && !launchStatus.line && crewFolderNotice) return { text: crewFolderNotice, wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.composerBanners.promptLink.chooseFolder'), onPress: () => requestComposerPicker('folder') } };
-        if (!connectionStatus && !launchStatus.line && configuredModelMissing) return {
+        if (!status && !launchStatus.line && configuredModelMissing) return {
             text: t('newSession.modelMissingFromCatalogMessage', { model: configuredModelMissing }), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('session.providerBinding.chooseModelAction'), onPress: () => requestComposerPicker('model') } };
-        if (!connectionStatus && !launchStatus.line && selectedPoolOverfull) return {
+        if (!status && !launchStatus.line && selectedPoolOverfull) return {
             text: t('machinePools.resolvedOverfull'), wrapText: true, isPulsing: false,
             color: theme.colors.state.warning.textForeground, dotColor: theme.colors.state.warning.foreground,
             action: { label: t('sessionHandoff.failure.chooseAnotherMachine'), onPress: changeManagedMachine } };
         const needsCloudEnvironment = cloudSelected && !cloudAuthoring.ready && launchStatus.line?.kind === 'blocked'
             && launchStatus.line.text === cloudAuthoring.reason;
-        if (connectionStatus?.recovery === 'machine' || !launchStatus.line
-            || (connectionStatus && !agentLaunchRefusal && !startFailureLine && !needsCloudEnvironment)) return connectionStatus;
+        if (!launchStatus.line || (status?.recovery === 'machine' && actionStartFailureLine?.refusalSource !== 'pool')
+            || (status && !agentLaunchRefusal && !startFailureLine && !needsCloudEnvironment)) return status;
         return launchStatus.line.kind === 'blocked'
-            ? { text: launchStatus.line.text, color: theme.colors.state.warning.textForeground,
-                dotColor: theme.colors.state.warning.foreground, isPulsing: false,
-                detail: launchStatus.line.detail, wrapText: needsCloudEnvironment || launchStatus.line.wrapText,
-                action: launchStatus.line.action, secondaryAction: launchStatus.line.secondaryAction }
+            ? { ...presentAgentSessionStartBlockLine(launchStatus.line, theme.colors.state.warning),
+                wrapText: needsCloudEnvironment || launchStatus.line.wrapText }
             : { text: launchStatus.line.text, color: theme.colors.text.secondary,
                 dotColor: theme.colors.status.connecting, isPulsing: true };
-    }, [agentLaunchRefusal, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
+    }, [actionStartFailureLine, agentLaunchRefusal, botDraftOffline, startFailureLine, changeManagedMachine, cloudAccountMissing, cloudAccountPickerKey, cloudAuthoring.ready, cloudAuthoring.reason, cloudSelected, cloudUi, configuredModelMissing, connectionStatus, crewFolderNotice,
         launchStatus.line, launchWaitingStatus, openCloudAccountPicker, requestComposerPicker, selectedPoolOverfull, theme, translateCloud]);
-    const crewLeadName = previewCrew?.lead?.label ?? (startRole ? roleDisplayName(startRole) : undefined);
+    const crewStatusBadge = useNewSessionCrewStatusBadge({ crew: previewCrew, crewId: previewCrewId, serverId: targetServerId,
+        accountLifetime: roleAccountLifetime, keepRunningAsBot: selectedCrewId !== null && keepRunningAsBot === true });
     const showHomeCloudPlainBadge = cloudUsesHome && homeCloudConsentNotice === null;
     const composerStatusBadges = React.useMemo((): AgentInputStatusBadge[] => {
         const badges = [...launchStatus.badges, ...(input?.statusBadges ?? []),
@@ -5660,12 +5937,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             label: t('settingsAccount.notEndToEndEncrypted'),
             icon: tint => <Icon name="lock-open" size={ICON_SIZE.xs} color={tint} />,
         });
-        if (selectedCrewId && previewCrew) {
-            const facts = [previewCrew.name, crewLeadName, keepRunningAsBot ? t('newSession.crewStart.keepRunningAsBot') : undefined];
-            badges.push({ key: 'crew-start', placement: 'withStatus', emphasis: 'quiet', label: facts.filter(Boolean).join(' · ') });
-        }
+        if (crewStatusBadge) badges.push(crewStatusBadge);
         return badges;
-    }, [crewLeadName, input?.statusBadges, keepRunningAsBot, launchStatus.badges, previewCrew, promptLinkBanner.statusBadge, selectedCrewId, showHomeCloudPlainBadge]);
+    }, [crewStatusBadge, input?.statusBadges, launchStatus.badges, promptLinkBanner.statusBadge, showHomeCloudPlainBadge]);
 
     // Instructions before the first input (plans 60 §2, 61 I61-1) are one setup-rail chip (owner 2026-10-30):
     // a Bot draft invites them; any draft that already carries a document or retained authoring shows it,
@@ -5682,7 +5956,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         invite: isBotDraft,
         getName: sessionNameStore.getPrompt,
         bridge: instructionsChipBridge,
-    }) : null, [draftServerId, instructionsCreation, isBotDraft, sessionNameStore.getPrompt, instructionsChipBridge]);
+        written: embeddedHost?.explainsDraft === true,
+    }) : null, [draftServerId, instructionsCreation, isBotDraft, sessionNameStore.getPrompt, instructionsChipBridge, embeddedHost?.explainsDraft]);
     // "Machine default" names the profile the chosen Machine gives my Sessions there (OWNER Q4).
     const approvalProfileChip = React.useMemo(() => {
         const followsMachine = approvalProfileDecision.source === 'machine';
@@ -5695,9 +5970,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
         });
     }, [approvalProfileDecision, approvalProfileId, approvalProfiles.displayProfiles, approvalProfileMachineDefault, approvalProfiles.ready,
         approvalProfiles.selectedDescriptor, approvalProfiles.requestCatalog, changeApprovalProfile]);
+    const hostActionChips = embeddedHost?.extraActionChips;
     const composerExtraActionChips = React.useMemo(
-        () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip],
-        [agentInputExtraActionChips, instructionsChip, approvalProfileChip],
+        () => [...agentInputExtraActionChips, ...(instructionsChip ? [instructionsChip] : []), approvalProfileChip, ...(hostActionChips ?? [])],
+        [agentInputExtraActionChips, instructionsChip, approvalProfileChip, hostActionChips],
     );
     const presetEdited = React.useMemo(() => {
         if (!draftPersistenceEnabled || !preset || !('name' in preset) || typeof preset.name !== 'string' || !previewStart?.ok
@@ -5742,8 +6018,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 checkoutCreationDraft={checkoutCreationDraft} quickCreateWorktreeRef={quickCreateWorktreeRef}
                 sameFolderSelectedRef={sameFolderSelectedRef} onProjectCheckoutChange={setProjectCheckout} /> : null}
         {draftScope && hasActionDefault ? <NewSessionActionDefaults key={`action-defaults:${draftId}`} scope={draftScope} draftId={draftId}
-            getCurrentDraft={buildCurrentPersistedDraft} checkoutCreationDraft={checkoutCreationDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} /> : null}
-    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, draftId, draftScope,
+            getCurrentDraft={buildCurrentPersistedDraft} checkoutCreationDraft={checkoutCreationDraft} execute={authoringExecution.executeValue} onProfileSaved={setSelectedProfileId} disclosure={defaultsDisclosure} /> : null}
+    </>, [authoringExecution.executeValue, buildCurrentPersistedDraft, checkoutCreationDraft, cloudSelected, defaultsDisclosure, draftId, draftScope,
         hasActionDefault, input?.composerBottomContent, managedMachineSelection, managedPlacementPreset, managedSessionDefaults.projectRead, managedWake,
         presetEdited, repoScmSnapshot, requestedTranscriptStorage, transcriptStorage, saveSetupAsPreset, selectedMachine?.metadata?.platform, selectedMachineHomeDir, selectedMachineId, selectedPath,
         setSelectedProfileId, targetServerId, theme.colors.text.secondary]);
@@ -5809,8 +6085,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
         isBackendEntrySelectable, linkedEngineTargetKey, modelMode, modelOptions, navigateToProjectOpen, pathPopover,
         promptLinkCheckoutHint, pullRequestReview, requestComposerPicker, resolvedBackendEntries, selectedBackendTargetKey,
         selectedPath, setDraftModelMode, targetServerId, temporaryComputerTargetBinding]);
-    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer || homeCloudConsentNotice) ? <>
+    const composerTopContent = React.useMemo(() => (promptLinkBanner.offer || homeCloudConsentNotice || configuredTargetBlocksStart) ? <>
         {suppliedComposerTopContent}
+        {configuredTargetBlocksStart
+            ? <MissingRegistryAgentNotice backendTarget={backendTarget} scope={temporaryComputerTargetScope} />
+            : null}
         {homeCloudConsentNotice}
         {draftScope && promptLinkBanner.offer ? <PromptLinkComposerBanner
             key={promptLinkBanner.entryRevision}
@@ -5823,9 +6102,10 @@ export function useNewSessionScreenModel(input?: Readonly<{
             onDismiss={promptLinkBanner.dismiss}
             targetRows={linkedTargetRows}
         /> : null}
-    </> : suppliedComposerTopContent, [draftScope, homeCloudConsentNotice, input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref,
-        promptLinkBanner.collapsed, promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer,
-        promptLinkBanner.toggle, suppliedComposerTopContent]);
+    </> : suppliedComposerTopContent, [backendTarget, configuredTargetBlocksStart, draftScope, homeCloudConsentNotice,
+        input?.draftConflict, linkedTargetRows, newSessionComposerDocument.ref, promptLinkBanner.collapsed,
+        promptLinkBanner.dismiss, promptLinkBanner.entryRevision, promptLinkBanner.offer, promptLinkBanner.toggle,
+        suppliedComposerTopContent, temporaryComputerTargetScope]);
     const { status, openCreated, runCreated, runPending, runRejoin, dismissStatus } = newSessionAutomation;
     const automationStatus = status === null ? undefined : {
         status, onOpen: openCreated, onRunNow: () => void runCreated(), runNowPending: runPending, runNowRejoin: runRejoin, onDismiss: dismissStatus,
@@ -5834,7 +6114,50 @@ export function useNewSessionScreenModel(input?: Readonly<{
             machinePresetCollectionHref({ serverId: targetServerId, presetId: managedPresetId }) as never)) } : {}),
     };
     const savedProviderProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
+    const useWayRequest = React.useCallback((request: string) => setSessionPrompt((typed) => putWayRequest(typed, request)), [setSessionPrompt]);
+    // Only the open Start as picker calls this. The start's own owner names each source; only what was chosen here is the composer's.
+    const readStartSetup = React.useCallback(() => {
+        const target = toStartRouting(backendTarget);
+        const managed = creationDefaultsContext;
+        const chosenPlace = placementForPersistence.placementExplicit === true;
+        const localSessionPlacement = projectFilesPlacement.localSessionPlacement;
+        const start = target ? resolveSessionStartV1({
+            composer: {
+                target: authoredBackendTarget ? target : undefined,
+                modelSelection: modelSelectionForPersistence,
+                permissionMode: permissionModeExplicit ? parsePermissionIntentAlias(permissionMode) ?? undefined : undefined,
+                directory: authoredDirectoryIntent ?? undefined,
+                placement: chosenPlace && localSessionPlacement && localSessionPlacement.kind !== 'managed' ? localSessionPlacement : undefined,
+                executionTarget: chosenPlace && targetServerId && selectedMachineId ? { serverId: targetServerId, machineId: selectedMachineId } : undefined,
+            },
+            preset,
+            presetSource: preset && authoredSelectedProfileId === null
+                ? resolveManagedSessionDefaults({ ...managed, agentTargetKey: '' }).startAsPresetId.source === 'personal-project' ? 'personal-project' : 'project'
+                : undefined,
+            row: crewLeadSetup,
+            role: startRole ? { ok: true, selection: startRole } : undefined,
+            managed,
+            account: { target },
+            routingFor: key => {
+                const targetKey = readBackendTargetKeyV2(key) ?? key;
+                return routingByKey?.get(targetKey) ?? (targetKey === target.key || targetKey === selectedBackendTargetKey ? target : undefined);
+            },
+        }) : null;
+        return {
+            // A pool chooses the Agent and its model when it starts.
+            agent: poolMaySupplyLaunchRoute ? null : agentLabel,
+            model: poolMaySupplyLaunchRoute ? null : findModelOptionForEffectiveModelId(modelOptions, modelMode)?.label ?? modelMode,
+            permission: getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            // Plain Code: the sources it submits, so the Session says the same afterwards.
+            provenance: start?.ok ? { ...start.provenance, ...sessionStartComposerSources } : null,
+        };
+    }, [agentLabel, authoredBackendTarget, authoredDirectoryIntent, authoredSelectedProfileId, backendTarget, creationDefaultsContext, crewLeadSetup,
+        modelMode, modelOptions, modelSelectionForPersistence, permissionMode, permissionModeExplicit, placementForPersistence, poolMaySupplyLaunchRoute,
+        preset, projectFilesPlacement.localSessionPlacement, routingByKey, selectedBackendTargetKey, selectedMachineId, selectedUiAgentType, sessionStartComposerSources, startRole, targetServerId, toStartRouting]);
 
+    const startAsFolder = React.useMemo(() => directoryKind === 'path' && selectedPath.trim()
+        ? { path: selectedPath, homeDir: displayedMachineHomeDir ?? undefined, machineId: selectedMachineId } : null,
+    [directoryKind, displayedMachineHomeDir, selectedMachineId, selectedPath]);
     const {
         layout: wizardLayoutProps,
         useColumnLayout: wizardUseColumnLayout,
@@ -5863,8 +6186,14 @@ export function useNewSessionScreenModel(input?: Readonly<{
             setFavoriteProfileIds,
             selectedProfileId,
             startAsLabel,
+            startAsFolder,
+            // A permission the chosen setup brings is not the composer's; another choice wouldn't start with it.
+            startAsPermissionLabel: inheritedPermissionMode !== undefined && !permissionModeExplicit ? undefined
+                : getPermissionModeLabelForAgentType(selectedUiAgentType, permissionMode),
+            readStartSetup,
             roleSelection,
             crewSelection,
+            onUseRequest: useWayRequest,
             useOwnAccountForThisStart,
             openStartAs,
             closeStartAs,
@@ -5911,6 +6240,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             selectedBackendEntry,
             modelOptions,
             modelOptionsProbeState,
+            modelCatalogReadsOnOpen: homeCloudModels !== undefined,
             onModelPickerOpenChange: setWizardModelPickerOpen,
             onAgentPickerVisibilityChange: setAgentInventoryDemanded,
             modelPickerPresentation,
@@ -5937,7 +6267,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const } : {}) } : undefined,
             modelCatalogConnectedServices: readsAccountModelCatalog ? undefined : modelCatalogConnectedServices,
             modelAccountCatalog: readsAccountModelCatalog,
-            selectedProviderModelGroups: selectedRouteProviderSources,
+            selectedProviderModelGroups: shownSelectedRouteProviderSources,
             teamCredentialResources: teamCredentialCatalog.resources,
             teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
             teamNameById: teamCredentialCatalog.teamNameById,
@@ -5994,7 +6324,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
             favoriteMachines,
             selectedPath,
             recentPaths,
-            usePathPickerSearch,
             favoriteDirectories,
             setFavoriteDirectories,
         },
@@ -6044,9 +6373,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         profilesProps: wizardProfilesProps,
         serverId: targetServerId,
         machineName: selectedMachineSentenceName ?? (selectedMachineId || undefined),
-        folderLabel: directoryKind === 'path' && selectedPath.trim()
-            ? formatPathRelativeToHome(selectedPath, displayedMachineHomeDir ?? undefined, { homeLabel: t('workspacePresentation.homeFolder') })
-            : t('newSession.folder.noFolder'),
         popoverBoundaryRef,
     });
 
@@ -6089,6 +6415,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             composerPickerRequest,
             composerBottomContent,
             statusTrailingActions,
+            trailingActionMenuActions,
         },
         agent: {
             agentInputExtraActionChips: composerExtraActionChips,
@@ -6184,20 +6511,21 @@ export function useNewSessionScreenModel(input?: Readonly<{
             ? { kind: 'existing' as const, name: formatPathRelativeToHome(checkout.path, displayedMachineHomeDir ?? undefined) } : undefined;
     }, [checkoutCreationDraft, checkoutChipModel, displayedMachineHomeDir]);
 
-    return { ...buildNewSessionScreenVariantModel({
+    const taskInputPlaceholder = taskComposer ? t('newSession.taskInputPlaceholder', { agent: agentLabel }) : undefined;
+    return { sessionStartComposerSources, taskInputPlaceholder, ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             inheritedConsequence: inheritedTeamVisibility?.notice },
         spaceMembership: organizationPlacementState.spaceMembership,
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
-            sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome,
+            sharedMachine: requesterDisclosure, worktree, hostedByHome: cloudUsesHome, homePictureLimits,
             agentEnvironment: cloudSelected && cloudOutcomeLabel ? {
                 text: cloudOutcomeLabel, textOnlyReason: cloudUi?.textOnlyKey ? translateCloud(cloudUi.textOnlyKey) : undefined,
             } : undefined,
             serverId: targetServerId ?? null,
             machineName: managedMachineSelection?.selection.kind === 'one-off' && !selectedMachine
                 ? null : simplePanelProps.machineName ?? null,
-            offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false && !selectedMachineStartsOnSend,
+            offline: selectedComputerOffline && !botDraftOffline,
             startRefusal: selectedMachineStartRefusal,
             managedPresence: selectedMachineManagedPresence,
             override: isolationOverride, progress: managedMachineCreationProgress,
@@ -6211,7 +6539,18 @@ export function useNewSessionScreenModel(input?: Readonly<{
         requesterIsolation: ownIsolation,
         instructionsCreation,
         botCreation: isBotDraft
-            ? { nameStore: sessionNameStore, onSessionNameChange, face: botDraftFace, onFaceChange: onBotFaceChange }
+            ? { nameStore: sessionNameStore, onSessionNameChange, face: botDraftFace, onFaceChange: onBotFaceChange,
+                template: templateDraft.model,
+                ...(botDraftStartNotice ? { start: {
+                    computerName: composerMachineName,
+                    ...(botDraftOffline ? { offline: true as const } : {}),
+                    ...(botStartRefusal ? { refusal: botStartRefusal } : {}),
+                    computers: botStartComputers,
+                } } : {}),
+                instructions: templateDraft.instructions ?? {
+                    value: launchInstructionsDraft?.markdown ?? '',
+                    onChange: markdown => onInstructionsDraftChange({ title: getInstructionsDraft()?.title ?? '', markdown }),
+                } }
             : undefined,
         useEnhancedSessionWizard,
         popoverBoundaryRef,

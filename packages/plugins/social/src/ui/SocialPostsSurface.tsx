@@ -119,20 +119,24 @@ function ScheduledPostContext({ hostApi, row, reload, undo }: Readonly<{
     }} />;
 }
 
-/** The tab a launch names (`{ view: 'replies' }`, as the Growth column opens it); any other launch opens the Queue. */
+/** Older callers can still select a tab with launch input. */
 function launchTab(launchInput: unknown): SocialPostsTab | undefined {
   const view = launchInput && typeof launchInput === 'object' && 'view' in launchInput ? launchInput.view : undefined;
   return SOCIAL_POSTS_TABS.find(tab => tab === view);
 }
 
-export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput }) {
+export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface(function SocialPostsSurface({ hostApi, launchInput, subPath }) {
   const t = usePluginTranslation();
   const { locale, accountScope } = useSurfaceContext();
   const { active } = usePluginSurfaceActivity();
   const publicationKey = launchInput && typeof launchInput === 'object' && 'publicationKey' in launchInput
     && typeof launchInput.publicationKey === 'string' ? launchInput.publicationKey : undefined;
-  const initialTab = publicationKey ? 'published' : launchTab(launchInput);
-  const [activeTab, setActiveTab] = useState(initialTab);
+  const routeTab = SOCIAL_POSTS_TABS.find(tab => tab === subPath);
+  const canReplaceLocation = hostApi.version().methods.includes('replacePageLocation');
+  const legacyTab = publicationKey ? 'published' : launchTab(launchInput);
+  const [localSelection, setLocalSelection] = useState<{ subPath: typeof subPath; tab: SocialPostsTab }>();
+  const activeTab = !canReplaceLocation && localSelection && localSelection.subPath === subPath
+    ? localSelection.tab : routeTab ?? (subPath ? undefined : legacyTab) ?? 'queue';
   const [composerOpen, setComposerOpen] = useState(false);
   const [inbox, setInbox] = useState(INITIAL_INBOX_STATE);
   // Happier Design's Send to Social: the Composer opens with the handed-over images.
@@ -141,7 +145,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     retryFailedReads, reloadAccounts, reloadHistory } =
     useSocialData(hostApi, activeTab !== 'replies' || composerOpen || handoff !== null || inbox.needsHistory);
   const plugins = useOptionalPlugins(hostApi, accounts.length > 0 || composerOpen || handoff !== null);
-  const drafts = useSocialDrafts(hostApi, (activeTab ?? 'queue') === 'queue');
+  const drafts = useSocialDrafts(hostApi, activeTab === 'queue');
   const resolvedHandoff = handoff === null || handoff === 'preparing' || 'retry' in handoff ? null : handoff;
   const analytics = plugins?.analytics ?? 'unavailable';
   const inboxControllerRef = useRef<AbortController | null>(null);
@@ -225,17 +229,19 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const needSites = plugins?.seo === 'available' && scheduleSitesRequested;
   const [sitesRead, reloadSites] = useSocialRead(hostApi, needSites ? readSeoSites : null);
   const sites = sitesRead?.status === 'fulfilled' ? sitesRead.value : [];
-  const [homeDeliveryRequested, setHomeDeliveryRequested] = useState(false);
+  const [scheduleProjectsRequested, setScheduleProjectsRequested] = useState(false);
   const projectServerId = accountScope?.serverId;
   const readProjects = useCallback(async (host: PluginUiHostApi, signal: AbortSignal) => {
     if (!projectServerId) return EMPTY_PROJECTS;
-    const { items } = await host.executeAction('projects.list', { serverId: projectServerId }, { signal });
-    return items.flatMap(({ machineId, rootPath, workspaceAddress }) => machineId === undefined ? [] : [{
+    const { items, coverage, truncated } = await host.executeAction('projects.list', { serverId: projectServerId }, { signal });
+    const projects = items.flatMap(({ machineId, rootPath, workspaceAddress }) => machineId === undefined ? [] : [{
       machineId, directory: rootPath, workspaceRefId: workspaceAddress.workspaceId,
     }]);
+    return projects.length > 0 || (coverage === 'complete' && !truncated) ? projects : null;
   }, [projectServerId]);
-  const [projectRead] = useSocialRead(hostApi, scheduleSitesRequested && homeDeliveryRequested && projectServerId ? readProjects : null);
-  const cloudProjects = projectRead?.status === 'fulfilled' ? projectRead.value : EMPTY_PROJECTS;
+  const [projectRead, reloadProjects] = useSocialRead(hostApi, scheduleProjectsRequested && projectServerId ? readProjects : null);
+  const accountProjects = projectRead?.status === 'fulfilled' ? projectRead.value
+    : projectRead?.status === 'rejected' ? null : undefined;
   const replies = inbox.loaded ? inbox.items : undefined;
   const published = useMemo(() => projectSocialPublished({
     posts: activeTab === 'calendar' ? rows.filter(row => recordedPublicationTime(row.outcome) !== undefined) : rows,
@@ -250,7 +256,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
     return projectSocialPublished({ posts, accounts, analytics, replies: inbox.items });
   }, [accounts, analytics, inbox.items, inbox.needsHistory, inbox.publications, rows]);
-  const projects = useMemo(() => scheduleProjects(rows), [rows]);
+  const projects = useMemo(() => scheduleProjects(rows, accountProjects ?? EMPTY_PROJECTS), [rows, accountProjects]);
   function rescheduleGroup(row: HistoryRow) {
     const automationId = row.automation?.automationId;
     if (!automationId) return [row];
@@ -268,6 +274,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const composerPublish = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.publish));
   const composerPreview = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.preview));
   const composerSchedule = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.schedule));
+  const openProjectAdder = useExecutePluginAction('workspace.tabs.open');
   const slot = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.nextSlot));
   const prepare = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.mediaPrepare));
   const autoPlug = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.autoPlug));
@@ -277,8 +284,9 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const evergreen = useExecutePluginAction(socialRef(SOCIAL_ACTIONS.evergreen));
 
   async function readNextSlot(accounts: readonly HistoryRow['account'][],
-    localTime: string, excludeScheduledPostId?: string) {
+    localTime: string, notBefore?: number, excludeScheduledPostId?: string) {
     const result = await slot.execute({ targets: accounts.map(providerOperand), timeZone, preferredTimes: [localTime],
+      ...(notBefore === undefined ? {} : { notBefore }),
       ...(excludeScheduledPostId === undefined ? {} : { excludeScheduledPostId }) });
     if (result.status !== 'success') return null;
     const parsed = nextSlotResult.safeParse(result.result);
@@ -298,7 +306,6 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
   const openAgent = async (
     task: string,
     source?: Readonly<{ id: string } | { campaign: SocialCampaign }>,
-    record?: Parameters<PluginUiHostApi['openSideChat']>[0]['record'],
   ) => {
     const post = source && 'id' in source ? source : undefined;
     const campaign = source && 'campaign' in source ? source.campaign : undefined;
@@ -314,7 +321,8 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     }
     return hostApi.openSideChat({
       kind: 'seed',
-      ...(record ? { record } : {}),
+      // The post this is about, which can be another one than the post open beside the list.
+      ...(post ? { record: scheduledPostRecord(post) } : {}),
       seed: {
         prompt: `Use the social-posting skill. ${task}${post ? ` Scheduled post ID: ${post.id}.` : ''}`,
         skills: ['social-posting'],
@@ -412,9 +420,21 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     })) };
     if (!project) {
       // The Session supplies a project to the same one-Automation schedule request.
-      await openAgent(`Schedule these posts with one post-schedule call using its targets list, from this project: ${JSON.stringify({
-        ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }),
-      })}`);
+      await hostApi.openSideChat({
+        kind: 'seed',
+        seed: {
+          prompt: t('plugins.social.compose.schedulePrompt', 'Schedule these posts together from this project at the selected time.'),
+          skills: ['social-posting'],
+          currentUiContext: {
+            navigation: { area: 'social', screen: 'posts', title: t('plugins.social.compose.title', 'New post') },
+            detail: {
+              action: buildQualifiedPluginContributionKey(socialRef(SOCIAL_ACTIONS.schedule)),
+              input: { ...scheduleDraft, scheduledAt, ...(draft.siteId === undefined ? {} : { siteId: draft.siteId }) },
+            },
+            commands: [],
+          },
+        },
+      });
       return { complete: false, settled, handoff: 'session' };
     }
     const result = await composerSchedule.execute({ ...scheduleDraft, scheduledAt, project,
@@ -481,10 +501,11 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     onComposerChange={setComposerOpen}
     clock={clock}
     networkMark={renderNetworkMark}
-    {...(initialTab ? { initialTab } : {})}
+    tab={activeTab}
     {...(publicationKey ? { initialPublicationKey: publicationKey } : {})}
-    onTabChange={next => {
-      setActiveTab(next);
+    onTabChange={tab => {
+      if (canReplaceLocation) void hostApi.replacePageLocation(tab).catch(() => undefined);
+      else setLocalSelection({ subPath, tab });
     }}
     historyState={hasHistorySnapshot ? null : historyState}
     repliesPaging={{ hasMore: inbox.nextCursor !== null,
@@ -504,9 +525,12 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           return true;
         }} />;
     }}
-    onComposerClose={() => setScheduleSitesRequested(false)}
+    onComposerClose={() => {
+      setScheduleSitesRequested(false);
+      setScheduleProjectsRequested(false);
+    }}
     scheduleProjects={projects}
-    {...(projectServerId ? { cloudProjects } : {})}
+    {...(accountProjects === undefined ? {} : { accountProjects })}
     {...(sitesRead?.status === 'fulfilled' ? { cloudSites } : {})}
     {...(plugins ? { plugins } : {})}
     {...(resolvedHandoff ? { initialCompose: true, initialComposeMedia: resolvedHandoff.attached,
@@ -517,12 +541,21 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     composerContextHost={hostApi}
     composer={{
       submit: submitDraft,
+      beginSubmission: () => {
+        composerSchedule.reset();
+        composerPublish.reset();
+        composerPreview.reset();
+      },
+      ...(projectServerId ? {
+        addProject: async () => { await openProjectAdder.execute({ href: `/projects/open?serverId=${encodeURIComponent(projectServerId)}` }); },
+        reloadProjects,
+      } : {}),
       draftStore: drafts.store,
       previewLinks: previewDraft,
       nextSlot: readNextSlot,
       requestScheduledSites: () => setScheduleSitesRequested(true),
       addSite: () => hostApi.openSurface(GROWTH_SURFACE, { view: 'addSite' }),
-      requestHomeDelivery: () => setHomeDeliveryRequested(true),
+      requestScheduleProjects: () => setScheduleProjectsRequested(true),
       prepareMedia,
       previewImage: async (target, signal) => {
         const result = await hostApi.executeAction(socialRef(SOCIAL_ACTIONS.mediaPreview), target, { signal });
@@ -545,6 +578,18 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
       draftForCampaign: campaign => openAgent(`Draft a social post for my review in campaign ${JSON.stringify(campaign.tag)}${campaign.keywordListIds.length ? `, using Keyword Lists ${JSON.stringify(campaign.keywordListIds)} from Happier SEO` : ''}.`, { campaign }),
       renderMeasured: (campaign, render) => <CampaignSiteVisits key={campaign.tag} host={hostApi} campaign={campaign}>{render}</CampaignSiteVisits>,
     }}
+    composerFailure={<>
+      <Action.Failure execution={openProjectAdder.execution} />
+      {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
+        ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
+          'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />
+        : composerSchedule.execution.status === 'error' && ['growth_media_delivery_unavailable', 'growth_worker_recipient_unavailable'].includes(composerSchedule.execution.code)
+          ? <Text tone="warning" value={t('plugins.social.compose.cloud.mediaUnavailable',
+            'This Home isn’t set up to publish images and videos. Schedule from a Machine, or ask the person who runs this Home.')} />
+          : <Action.Failure execution={composerSchedule.execution} />}
+      {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
+        ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
+    </>}
     feedback={<>
       {hasHistorySnapshot ? historyState : null}
       {!accountsRead && historyReady ? <LoadingState layout="line" title={t('plugins.social.loadingAccounts', 'Reading connected accounts')} /> : null}
@@ -557,16 +602,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
         ? <ErrorState layout="line" title={t('plugins.social.settings.readFailed', 'Some Social details could not be loaded')} onRetry={reloadSites} /> : null}
       {detailLaunchFailure && <Action.Failure execution={detailLaunchFailure} />}
       {!isPluginActionConfirmationDeclined(update.execution) && <Action.Failure execution={update.execution} />}
-      {composerSchedule.execution.status === 'error' && composerSchedule.execution.code === 'growth_social_plan_required'
-        ? <Text tone="warning" value={t('plugins.social.compose.cloud.planRequired',
-          'Scheduling from Home needs a plan that includes Cloud Social posts. You can still schedule from a Machine.')} />
-        : composerSchedule.execution.status === 'error' && ['growth_media_delivery_unavailable', 'growth_worker_recipient_unavailable'].includes(composerSchedule.execution.code)
-          ? <Text tone="warning" value={t('plugins.social.compose.cloud.mediaUnavailable',
-            'This Home isn’t set up to publish images and videos. Schedule from a Machine, or ask the person who runs this Home.')} />
-          : <Action.Failure execution={composerSchedule.execution} />}
       {[publish.execution, cancel.execution, reconcile.execution, evergreen.execution, autoPlug.execution].map((execution, index) => <Action.Failure key={index} execution={execution} />)}
-      {[composerPublish.execution, composerPreview.execution, prepare.execution, slot.execution].map((execution, index) => execution.status === 'error'
-        ? <Action.Failure key={`composer:${index}`} execution={execution} /> : null)}
       {resolvedHandoff?.refused.map(({ position, reason }) => {
         const refusal = projectPluginActionRejectionV1(reason, t);
         return <Text key={`handoff:${position}`} tone="warning" testID={`social.compose.handoffRefused.${position}`}
@@ -582,7 +618,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
     </>}
     intents={{
       draftWithAgent: () => openAgent('Draft a social post for my review.'),
-      editWithAgent: post => openDetailAgent('Review and edit this scheduled post.', post, scheduledPostRecord(post)),
+      editWithAgent: post => openDetailAgent('Review and edit this scheduled post.', post),
       reschedule: post => openDetailAgent('Help me reschedule this missed post.', post),
       rescheduleAccounts: post => {
         const row = rowsById.get(post.id);
@@ -594,15 +630,15 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           });
       },
       relinkFile: post => openDetailAgent('Help me relink the missing attachment for this post.', post),
-      nextSlot: (post, localTime) => {
+      nextSlot: (post, localTime, notBefore) => {
         const row = rowsById.get(post.id);
-        return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, row.id) : Promise.resolve(null);
+        return row ? readNextSlot(rescheduleGroup(row).map(sibling => sibling.account), localTime, notBefore, row.id) : Promise.resolve(null);
       },
       saveScheduled: async (post, patch) => {
         const row = rowsById.get(post.id);
         if (!row) return false;
         if (patch.parts && findUnboundMedia(patch.parts)) {
-          await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post, scheduledPostRecord(post));
+          await openDetailAgent(`Prepare the content digest for these exact parts, then update the scheduled post for my approval: ${JSON.stringify(draftInput(patch.parts))}`, post);
           return false;
         }
         const result = await update.execute({ ...providerOperand(row.account), scheduledPostId: row.id,
@@ -611,6 +647,7 @@ export const renderSurface: ReturnType<typeof defineUiSurface> = defineUiSurface
           ...(patch.scheduledAt === undefined ? {} : { scheduledAt: patch.scheduledAt }),
         });
         if (isPluginActionConfirmationDeclined(result)) return 'approval_declined';
+        if (result.status === 'error' && result.code === 'broker_operation_unavailable') return 'not_changed';
         if (result.status === 'error' && result.code === 'scheduled_post_revision_conflict') reloadHistory();
         if (result.status !== 'success') return false;
         if (!isPluginActionApprovalRequestCreated(result.result)) reloadHistory();

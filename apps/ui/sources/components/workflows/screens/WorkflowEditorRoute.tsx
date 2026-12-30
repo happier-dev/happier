@@ -8,6 +8,7 @@ import { readTeamRouteAddress } from '@/components/settings/teams/teamRouteParam
 import { WorkflowBuiltinEditorHostScreen, WorkflowPluginEditorHostScreen } from './WorkflowCatalogEditorHostScreen';
 import { WorkflowEditorHostScreen, type WorkflowEditorSource, type WorkflowSavedEntryIntent } from './WorkflowEditorHostScreen';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
+import { WorkflowRepositoryAddressRoute } from './WorkflowRepositoryAddressRoute';
 import { readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -25,7 +26,7 @@ export function WorkflowEditorRoute(): React.ReactElement {
     const params = useLocalSearchParams<{
         id?: string | string[]; intent?: string | string[]; importJson?: string;
         reviewedRunSeedId?: string; newSessionDraftSeedId?: string; triggerWorkflowSeedId?: string;
-        definitionDraftSeedId?: string; repositoryEditorSeedId?: string; example?: string; builtin?: string;
+        definitionDraftSeedId?: string; repositoryEditorSeedId?: string; projectSourceId?: string; workflow?: string; purpose?: string; example?: string; builtin?: string;
         agentRevisionSeedId?: string; debugRunSeedId?: string;
         serverId?: string | string[]; teamId?: string | string[];
     }>();
@@ -47,6 +48,17 @@ export function WorkflowEditorRoute(): React.ReactElement {
                 : <WorkflowMissingDefinitionState testID="workflow-detail-unavailable"
                     onOpenCollection={() => openSection('/workflows', true)} />}</WorkflowsGate>;
         }
+        if (displayBinding && typeof params.projectSourceId === 'string' && (typeof params.workflow === 'string' || params.purpose === 'suite')) {
+            return <WorkflowsGate>
+                <WorkflowRepositoryAddressRoute projectSourceId={params.projectSourceId} lifetime={displayBinding}
+                    {...(typeof params.workflow === 'string' ? { workflow: params.workflow } : {})}
+                    onOpenCollection={() => openSection('/workflows', true)}>
+                    {seedId => <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+                        <LazyWorkflowRepositoryEditorRoute seedId={seedId} lifetime={displayBinding} />
+                    </React.Suspense>}
+                </WorkflowRepositoryAddressRoute>
+            </WorkflowsGate>;
+        }
         // Only opaque seed handles travel in the URL; private definition and
         // placement remain in the existing Account-scoped temporary store.
         const seed = (value: string | undefined) => typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -56,6 +68,7 @@ export function WorkflowEditorRoute(): React.ReactElement {
         const teamCreation = readTeamRouteAddress({ serverId: serverId ?? undefined, teamId: params.teamId });
         source = {
             kind: 'new',
+            ...(params.purpose === 'suite' ? { purpose: 'suite' as const } : {}),
             ...(teamCreation ? { teamCreation } : {}),
             ...(typeof params.example === 'string' ? { exampleKey: params.example } : {}),
             ...(typeof params.builtin === 'string' ? { builtinId: params.builtin } : {}),

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/invocation';
 import { AutomationTriggerDefinitionInputSchema } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -37,6 +37,30 @@ afterEach(async () => {
     for (const key of storedKeys()) getPersistenceStorage().delete(key);
 });
 
+it.each([false, true])('recovers a suite sign-in after remount (pending Run = %s)', async (pending) => {
+    const draft = deviceDraft('Checks');
+    const defaults = { browserProfileId: 'member' };
+    const stored: WorkflowDeviceDraft = {
+        ...draft,
+        snapshot: {
+            ...draft.snapshot,
+            draft: { ...draft.snapshot.draft, purpose: 'suite', defaults },
+        },
+        ...(pending ? {
+            pendingComputerRunId: 'pending-run',
+            pendingComputerRunPlace: { machineId: 'test-machine', directory: '/test' },
+            pendingComputerRunDefaults: defaults,
+        } : {}),
+    };
+    const mounted = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:suite'));
+    mounted.getCurrent().write(stored);
+    await mounted.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'saved:suite'));
+    expect(reopened.getCurrent().recovered).toMatchObject(stored);
+    await reopened.unmount();
+});
+
 it('clears the draft a first Save moved, before the editor has rendered under its saved identity', async () => {
     const editor = await renderHook((props: { sourceKey: string }) => useWorkflowDeviceDraft(lifetime, props.sourceKey), { initialProps: { sourceKey: 'new' } });
     const saving = editor.getCurrent();
@@ -63,6 +87,32 @@ it('clears the draft a first Save moved, before the editor has rendered under it
     await editor.rerender({ sourceKey: 'new' });
     expect(editor.getCurrent().recovered?.snapshot.draft.name).toBe('Different New Workflow');
     await editor.unmount();
+});
+
+it('omits nested plugin readings from a native backtest device draft', async () => {
+    const draft = deviceDraft('Backtest');
+    const token = 'example-private-depot-token';
+    const source = { kind: 'literal', value: {
+        action: { pluginId: 'example.dispatch-board', localId: 'read-series' },
+        inputs: { connection: { token }, depot: 'east' }, measure: 'dispatched', unit: 'parcels',
+        subject: 'east', granularity: 'day', rangeInput: 'window',
+    } } as const;
+    const viewRef = { kind: 'literal', value: { artifactId: 'view', revision: { headerVersion: 1, bodyVersion: 1 } } } as const;
+    const threshold = { kind: 'literal', value: 25 } as const;
+    const editor = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'backtest'));
+    editor.getCurrent().write({ ...draft, snapshot: { ...draft.snapshot, draft: { ...draft.snapshot.draft, blocks: [
+        { kind: 'action', id: 'plugin-backtest', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: { source, threshold } },
+        { kind: 'action', id: 'analytics-backtest', actionId: WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1, input: { viewRef, threshold } },
+    ] } } });
+    expect(getPersistenceStorage().getString(editor.getCurrent().key!) ?? '').not.toContain(token);
+    await editor.unmount();
+
+    const reopened = await renderHook(() => useWorkflowDeviceDraft(lifetime, 'backtest'));
+    expect(reopened.getCurrent().recovered).toMatchObject({
+        omittedPrivateValues: true,
+        snapshot: { draft: { blocks: [{ input: { threshold } }, { input: { viewRef, threshold } }] } },
+    });
+    expect(reopened.getCurrent().recovered?.snapshot.draft.blocks[0]).not.toHaveProperty('input.source');
 });
 
 it('keeps public JSON intact while omitting typed Workflow secrets', async () => {

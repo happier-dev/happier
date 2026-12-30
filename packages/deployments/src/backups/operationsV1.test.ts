@@ -1,3 +1,4 @@
+import { BACKUP_VAULT_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
 import { describe, expect, it } from 'vitest';
 import * as owners from '../index.js';
 import type { DeploymentBackupConfigurationV1, DeploymentBackupManifestV1 } from '@happier-dev/deployments/contracts/v1';
@@ -128,6 +129,17 @@ describe('selected repository backup operations', () => {
         expect(readDeploymentBackupMaintenanceFailureEvidenceV1({ details: { nativeFailure: { ...nativeFailure, argv: 'private' } } })).toBeUndefined();
     });
 
+    it('reports the recovery phrase needed when Run backup cannot open its Vault', async () => {
+        const native = boundary({ repositoryExitCode: 12 });
+        const settled: unknown[][] = [];
+        await expect(owners.runDeploymentBackupV1({
+            ...input(native), configuration: { ...configuration, destinationRef: BACKUP_VAULT_DESTINATION_REF_V1 },
+            data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'DATABASE_NAME' } }],
+            onSettled: async (...facts) => { settled.push(facts); },
+        })).rejects.toMatchObject({ code: 'backup_vault_recovery_required', step: 'repository' });
+        expect(settled).toEqual([['failed', configuration.configRevision, 'backup_vault_recovery_required']]);
+    });
+
     it('never initializes an absent repository from inventory, verification or pruning', async () => {
         for (const name of ['inventoryDeploymentBackupsV1', 'verifyDeploymentBackupV1', 'pruneDeploymentBackupsV1']) {
             const native = boundary({ repositoryExitCode: 10 });
@@ -226,6 +238,20 @@ describe('selected repository backup operations', () => {
             } } });
         const deletions = requests.filter(request => request.argv.includes('forget'));
         expect(deletions.map(request => request.argv.at(-1))).toEqual(mode === 'unknownWrite' || mode === 'cancelled' ? [] : [snapshotId]);
+    });
+
+    it('requires Vault recovery when the existing repository rejects the provisional password', async () => {
+        const requested: string[][] = [];
+        const execute: DeploymentBackupRunInputV1['execute'] = async request => {
+            requested.push([...request.argv]);
+            return { kind: 'completed', exitCode: 12, stdout: '', stdoutTruncated: false };
+        };
+        await expect(operation('testDeploymentBackupDestinationV1')({
+            ...input(boundary()), destinationRef: BACKUP_VAULT_DESTINATION_REF_V1,
+            operationId: 'probe-operation', initializeIfMissing: true, execute,
+        })).rejects.toMatchObject({ code: 'backup_vault_recovery_required', step: 'repository' });
+        expect(requested).toHaveLength(1);
+        expect(requested[0]).toContain('config');
     });
 
     it.each([

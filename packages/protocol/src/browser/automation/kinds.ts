@@ -9,6 +9,7 @@ export const BrowserAutomationReadOnlyActionKindV1Schema = lazyZodSchema(() => z
   'getDiagnosticsSummary',
   'getActionTimeline',
   'waitFor',
+  'check',
   'clipboardRead',
   'download',
   'getInteractionState',

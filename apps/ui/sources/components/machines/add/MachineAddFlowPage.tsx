@@ -5,6 +5,7 @@ import { ModalCardPageFlow, type ModalCardPageFlowSetChrome } from '@/modal/comp
 
 import { useMachineAddCreate, useReportMachineArrival } from './MachineAddForm';
 import { MachineAddFlowSheet, type MachineAddSheetPurpose } from './MachineAddFlowSheet';
+import { useMachineArrivalAction } from './MachineAddPanes';
 import type { useMachineAddFlow } from './useMachineAddFlow';
 
 type Flow = ReturnType<typeof useMachineAddFlow>;
@@ -41,6 +42,7 @@ export function MachineAddFlowPage(props: Readonly<{
         enabled: !props.onCreate && canCreate && props.openCreate === true, onUse: props.onUseManagedMachine });
     const openCreate = props.onCreate ?? openCreateSheet;
     useReportMachineArrival(flow, props.onArrived);
+    const continueWithMachine = useMachineArrivalAction(flow.arrived?.next ?? 'session', onUseMachine);
     const render = React.useCallback((setChrome: ModalCardPageFlowSetChrome) => (
         <MachineAddFlowSheet
             testID={testID}
@@ -48,10 +50,10 @@ export function MachineAddFlowPage(props: Readonly<{
             purpose={purpose}
             canCreate={canCreate}
             setChrome={setChrome}
-            onUseMachine={onUseMachine}
+            onUseMachine={continueWithMachine}
             onCreate={openCreate}
             startOnWay={startOnWay}
         />
-    ), [canCreate, flow, onUseMachine, openCreate, purpose, startOnWay, testID]);
+    ), [canCreate, continueWithMachine, flow, openCreate, purpose, startOnWay, testID]);
     return <ModalCardPageFlow testID={testID} render={render} />;
 }

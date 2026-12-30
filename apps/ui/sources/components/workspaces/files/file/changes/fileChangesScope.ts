@@ -33,14 +33,17 @@ export function resolveFileChangesScope(input: Readonly<{
     sessionId?: string | null;
     latestTurnId?: string | null;
     readOnly?: boolean;
+    implicitWorkingTree?: boolean;
 }>) {
-    const current = (input.readOnly ? null : readFileChangesScope(input.storedScope)) ?? fileChangesScopeOfComparison(input.initialChanges)
-        ?? (input.sessionId ? { kind: 'session' as const } : { kind: 'workingTree' as const });
+    const stored = input.readOnly ? null : readFileChangesScope(input.storedScope);
     const openingScope = fileChangesScopeOfComparison(input.initialChanges);
+    const hasImplicitSession = Boolean(input.sessionId) && !stored && !input.initialChanges && !input.readOnly;
+    const current = stored ?? openingScope
+        ?? { kind: input.sessionId && !(hasImplicitSession && input.implicitWorkingTree) ? 'session' as const : 'workingTree' as const };
     const selector = input.readOnly && input.initialChanges ? input.initialChanges : openingScope && areFileChangesScopesEqual(openingScope, current)
         ? input.initialChanges! : fileChangesComparisonOfScope(current);
     const turnId = current.kind === 'turn' ? current.turnId
         : openingScope?.kind === 'turn' ? openingScope.turnId : input.latestTurnId ?? null;
     const capture = current.kind !== 'workingTree' || Boolean(selector.comparisonId);
-    return { current, selector, capture, readOnly: input.readOnly === true || (current.kind === 'workingTree' && capture), turnId };
+    return { current, selector, capture, implicitSession: hasImplicitSession && current.kind === 'session', readOnly: input.readOnly === true || (current.kind === 'workingTree' && capture), turnId };
 }

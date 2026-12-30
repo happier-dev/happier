@@ -73,11 +73,16 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
     const payload = { ...await launch(['-e', 'process.stderr.write("native-startup-refused");process.exit(23)']),
       selectedMaterials: [{ relativePath: 'files/auth', contentBase64: Buffer.from('selected-secret').toString('base64') }] };
     cleanupFault.path = join(payload.runtimeHome, 'files/auth');
-    await expect(executeAgentLaunchPayload(payload, { agentHome: payload.cwd, input: new PassThrough(),
-      stdout: new PassThrough(), stderr: new PassThrough() })).rejects.toMatchObject({
-      stage: 'child_exit', exitCode: 23, stderrPreview: expect.stringContaining('native-startup-refused'),
-      cause: expect.any(AggregateError),
-    });
+    const stderr = new PassThrough();
+    const chunks: Buffer[] = [];
+    stderr.on('data', chunk => chunks.push(Buffer.from(chunk)));
+    const result = await executeAgentLaunchPayload(payload, { agentHome: payload.cwd, input: new PassThrough(),
+      stdout: new PassThrough(), stderr });
+    expect(result).toEqual({ code: 23, signal: null });
+    const output = Buffer.concat(chunks).toString();
+    expect(output).toContain('stage=child_exit exitCode=23');
+    expect(output).toContain('native-startup-refused');
+    expect(output).toContain('agent_launch_cleanup_failed');
   });
 
   it('redacts an unlabelled credential read from a selected JSON material', async () => {
@@ -99,7 +104,7 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
     expect(diagnostic).not.toContain(JSON.stringify(secret).slice(1, -1));
   });
 
-  it.each(['plain', 'JSON-escaped'] as const)('keeps a real early child exit and its redacted %s stderr tail in the launch log and out of the runtime issue', async representation => {
+  it.each(['plain', 'JSON-escaped'] as const)('retains a real early child exit and the redacted %s Agent reason', async representation => {
     const secret = 'synthetic-private\nprovider-"key"\\雪🔐';
     const payload = await launch(['-e', `
       const fs = require('node:fs');
@@ -133,11 +138,11 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
     expect(diagnostic).not.toContain(JSON.stringify(secret).slice(1, -1));
     expect(diagnostic).not.toContain('private-native-token');
     expect(Buffer.byteLength(diagnostic)).toBeLessThanOrEqual(SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH);
-    // Native paths and stderr stay in the launch log; the Session gets only the closed startup category.
     for (const failureCause of [issue?.failureCause, classified.failureCause]) {
-      expect(failureCause).toMatchObject({ phase: 'client_start', code: 'agent_startup_transport_failed' });
+      expect(failureCause).toMatchObject({ phase: 'client_start', code: 'agent_startup_transport_failed',
+        providerErrorMessage: expect.stringContaining('EACCES [REDACTED_PATH]; missing [REDACTED_PATH]; native-startup-refused [REDACTED]; Bearer [REDACTED]') });
     }
-    expect(JSON.stringify({ issue, classified })).not.toMatch(/codex-home|native-startup-refused/);
+    expect(JSON.stringify({ issue, classified })).not.toMatch(/codex-(?:sqlite-)?home|synthetic-private|private-native-token/);
     expect(JSON.stringify({ error, issue })).not.toContain(secret);
   });
 
@@ -227,7 +232,13 @@ describe.skipIf(process.platform !== 'linux')('Agent launch initiating diagnosti
       expect(cause).toMatchObject({ phase: 'client_start', code: 'agent_startup_transport_failed' });
       const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'codex', error: failure });
       expect(issue.code).toBe('agent_startup_transport_failed');
-      expect(JSON.stringify({ cause, issue })).not.toContain('native-startup-refused');
+      if (kind === 'child_exit') {
+        expect(cause.providerErrorMessage).toContain('native-startup-refused [REDACTED]');
+        expect(issue.failureCause?.providerErrorMessage).toContain('native-startup-refused [REDACTED]');
+      }
+      const issueDetails = JSON.stringify({ cause, issue });
+      expect(issueDetails).not.toContain(payload.environment.PROVIDER_API_KEY);
+      expect(issueDetails).not.toContain(payload.cwd);
     } finally {
       await supervised.dispose();
       if (kind === 'inaccessible cwd') await chmod(privateDirectory, 0o700);

@@ -13,7 +13,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { createSystemTasksRunner } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
 import { machineSetup } from '@happier-dev/cli-common';
 import type { MachineAdminAccessObservationV1, MachineRecipeStepV1 } from '@happier-dev/protocol';
-import { checkElevatedMachineSetupPlanResult, checkElevatedMachineSetupPlan, runElevatedAdminAccessTransition, runElevatedEffect, runElevatedMachineReboot, runElevatedMachineSetupIntent, prepareMachinePoweroff, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
+import { checkElevatedMachineSetupPlanResult, checkElevatedMachineSetupPlan, runElevatedAdminAccessTransition, runElevatedEffect, runElevatedMachineReboot, runElevatedMachineRepairAccess, runElevatedMachineSetupIntent, prepareMachinePoweroff, type MachineElevationSpawn, type MachineElevationDependencies } from './runElevatedEffect';
 import { buildManagedSudoersSteps } from './managedSudoers';
 import { MachineEffectInternalRequestSchema } from '../setup/effectInternalProtocol';
 import { inspectMachineReachabilityNativeFirewall } from '../reachability/inspectMachineReachabilityNativeFirewall';
@@ -99,6 +99,7 @@ it.skipIf(process.platform !== 'linux')('provisions the first member home throug
             ? `${args.at(-1)}:x:${gid}:\n` : `${args.at(-1)}:x:${uid}:${gid}::${root}:/usr/sbin/nologin\n`, stderr: '' };
         if (executable === 'getfacl') return { code: 0,
             stdout: `user::rwx\ngroup::---\nother::---\n${traversable ? `user:${uid}:--x\nmask::--x\n` : ''}`, stderr: '' };
+        if (executable === 'setfacl' && args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
         if (executable === 'setfacl') {
             expect((await lstat(memberParent)).isDirectory()).toBe(true);
             aclEffects.push(args.at(-1)!); traversable = true;
@@ -132,6 +133,7 @@ it.skipIf(process.platform !== 'linux')('returns a settled ACL repair when a lat
             return { code: 0, stdout: '', stderr: '' };
         }
         if (executable === 'getfacl') return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
+        if (executable === 'setfacl') return { code: 0, stdout: '', stderr: '' };
         throw new Error(`Unexpected native command ${executable}`);
     });
     const dependencies: MachineElevationDependencies = { installationId: 'installation', installedCli: '/managed/happier', spawn,
@@ -147,7 +149,7 @@ it.skipIf(process.platform !== 'linux')('returns a settled ACL repair when a lat
     expect(memberExists).toBe(false);
     await expect(runElevatedEffect({ machineId: 'machine-a', operationId: 'apply', effect: { kind: 'setupOperation', plans: [{ plan }] } }, dependencies))
         .resolves.toMatchObject({ outcome: 'not_applied', reasonCode: 'native_check_unavailable',
-            failure: { requiredFact: 'commandExecutable', stepId: 'plugin-code-ancestor-0',
+            failure: { requiredFact: 'commandExecutable', stepId: 'plugin-code-ancestor-0', missingPrograms: ['getfacl'],
                 remedy: 'Install the acl package on this Machine, then try again.' } });
     expect(memberExists).toBe(true);
 });
@@ -278,6 +280,16 @@ describe('one operation-scoped sudo stdin hand-off', () => {
             failure: { requiredFact: 'administratorSudoFromDaemon', remedy: expect.any(String) },
         } });
         expect((await runner.poll({ taskId, cursor: 0 })).events.some(event => event.type === 'prompt')).toBe(false);
+    });
+
+    it('reports unavailable sudo before requesting attendance for repair access', async () => {
+        const f = nativeFixture();
+        const result = await runElevatedMachineRepairAccess({ machineId: 'machine-a', operationId: 'remove-repair',
+            repair: { kind: 'remove' } }, { ...f.dependencies,
+            observe: async () => ({ ...observation, passwordlessSudoToRoot: 'unavailable' }),
+        });
+        expect(result).toMatchObject({ outcome: 'not_applied', preauthorizationIssue: { cause: 'sudo_unavailable' } });
+        expect(f.launches).toEqual([]);
     });
 
     it('authenticates both sudo hops with the one attended answer before sending the interpreter frame', async () => {

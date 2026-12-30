@@ -79,6 +79,7 @@ export async function prepareProfileProbeEnvironment(params: Readonly<{
       envOverlayRaw: overlay.envOverlayRaw,
       processEnv: params.processEnv,
       resolvedEnvironment: savedSecretEnvironment,
+      foregroundSatisfiedSecretRequirementNames: overlay.foregroundSatisfiedSecretRequirementNames,
     });
 
     return Object.freeze({

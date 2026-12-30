@@ -13,6 +13,10 @@ export type {
 export { canPublishSessionResumeIdentity, readDistinctNativeForkChildSessionId } from '../../agentRuntime/projections.js';
 export {
   AGENT_STARTUP_FAILURE_PREVIEWS,
+  GEMINI_ACP_CREDENTIALS_UNAVAILABLE,
+  GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE,
+  STEER_REQUIRES_OWN_TURN,
+  readCodexSpendLimitCode,
   estimateUsageModelCost,
   isSessionModeSelectionUnavailable,
   listHappierToolAutoApprovedNamesV1,
@@ -173,6 +177,7 @@ export type { AgentConnectedAccountRuntimeAuthAdapterResultV1 } from '../../agen
 export type { AgentConnectedAccountRuntimeAuthFailureKind } from '../../agentRuntime/projections.js';
 export { createAcpAgentRuntime, createAcpConversationOpener, requireAcpExecutionRunConversation } from '../../agentRuntime/createAcpAgentRuntime.js';
 export type { AgentAcpConversationLaunch } from '../../agentRuntime/createAcpAgentRuntime.js';
+export { requestAcpPlanReview } from '../../agentRuntime/acpPlanReview.js';
 export { createAcpSessionLoadResumeReachabilityProbe } from '../../agentRuntime/acpResumeReachability.js';
 export type { AgentConnectedAccountRuntimeAuthSelectionV1 } from '../../agentRuntime/projections.js';
 export type { AgentConnectedAccountRuntimeAuthHotApplyInputV1 } from '../../agentRuntime/projections.js';

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import type { Message } from "@happier-dev/session-core/messages";
+import { CONVERSATION_TURN_ORIGIN_META_FIELD_V1, REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1 } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { t } from '@/text';
 import { storage } from '@/sync/domains/state/storage';
@@ -36,7 +37,7 @@ function createSession(summaryText: string): Session {
   });
 }
 
-function createUserMessage(text: string): Message {
+function createUserMessage(text: string): Extract<Message, { kind: 'user-text' }> {
   return {
     kind: 'user-text',
     id: 'm1',
@@ -167,6 +168,34 @@ describe('buildVoiceInitialContext', () => {
     expect(out).toContain('## Recent Messages');
     expect(out).toContain('Recent messages in');
     expect(out).toContain('Recent context');
+  });
+
+  it('counts loaded coding messages after excluding Voice turns from the recent context', () => {
+    const targetSessionAddress = { serverId: getActiveServerSnapshot().serverId, sessionId: 's1' };
+    const codingAnswer: Message = { kind: 'agent-text', id: 'm2', localId: null, createdAt: 2, text: 'Coding answer' };
+    const voiceTurn: Message = {
+      ...createUserMessage('Voice turn'),
+      id: 'm3',
+      createdAt: 3,
+      meta: { happier: {
+        kind: 'conversation_turn.v1', payload: { v: 1 },
+        [CONVERSATION_TURN_ORIGIN_META_FIELD_V1]: REALTIME_CONVERSATION_VOICE_TURN_ORIGIN_V1,
+      } },
+    };
+    storage.setState(state => ({
+      ...state,
+      settings: { ...state.settings, voice: { ...state.settings.voice,
+        privacy: { ...state.settings.voice.privacy, recentMessagesCount: 1 },
+      } },
+      sessionMessages: { s1: { ...state.sessionMessages.s1,
+        messages: [createUserMessage('Older coding question'), codingAnswer, voiceTurn],
+      } },
+    }));
+
+    const context = buildVoiceInitialContext(VOICE_AGENT_GLOBAL_SESSION_ID, { targetSessionAddress });
+    expect(context).toContain('Coding answer');
+    expect(context).not.toContain('Older coding question');
+    expect(context).not.toContain('Voice turn');
   });
 
   it('does not let a retained live-context cache elevate initial disclosure', () => {

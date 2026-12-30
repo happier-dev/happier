@@ -11,7 +11,7 @@ import { QualifiedConnectedAccountRefSchema } from '../connect/qualifiedConnecte
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { UsageAgentCalendarSchema } from './usageAgentCalendar.js';
+import { UsageAgentCalendarSchema } from './usageAgentCalendarSchema.js';
 import { PublicProfileAccountingProjectionSchema } from '../account/publicProfileAccountingContracts.js';
 import { SessionExternalIdentityTagV1Schema } from '../sessions/control/externalIdentityTagV1.js';
 import { UsageAccountingSessionMembershipSchema } from './usageAccountingMembership.js';
@@ -42,6 +42,9 @@ export const UsageTokenCategoriesSchema = lazyZodSchema(() => z.strictObject({
   longCacheWrite: z.optional(NonNegativeNumberSchema),
 }));
 export type UsageTokenCategories = z.infer<typeof UsageTokenCategoriesSchema>;
+const UsageInputTokenCategoriesSchema = lazyZodSchema(() => z.pick(UsageTokenCategoriesSchema, {
+  input: true, cacheRead: true, cacheWrite: true,
+}));
 
 /** Additive measured presentation; the six observation fields remain raw reported facts. */
 export const UsageAnalyticsTokensSchema = lazyZodSchema(() => z.strictObject({
@@ -648,6 +651,8 @@ export type UsageAnalyticsCoverage = z.infer<typeof UsageAnalyticsCoverageSchema
 
 export const UsageAnalyticsContributionSchema = lazyZodSchema(() => z.strictObject({
   id: z.string().check(z.trim(), z.minLength(1)),
+  /** Number of counted rows in a joined Work contribution. Absent for a single row. */
+  representedCount: z.optional(z.number().check(z.int(), z.positive())),
   eventCount: z.optional(z.number().check(z.int(), z.minimum(0))),
   context: z.optional(UsageObservationContextSchema),
   observedAtMs: z.number().check(z.int(), z.minimum(0)),
@@ -711,9 +716,16 @@ export const UsageAnalyticsSummarySchema = lazyZodSchema(() => z.strictObject({
       apiEquivalentUsd: z.nullable(NonNegativeNumberSchema), pricingSources: z.array(z.string().check(z.minLength(1))) })) }),
   execution: z.strictObject({ coverage: z.enum(['complete', 'partial', 'unknown']), totalTokens: z.nullable(NonNegativeNumberSchema),
     tokensFromParts: z.optional(z.literal(true)),
+    /** Complete period input categories. A missing measurement makes its category unknown. */
+    tokenCategories: z.optional(UsageInputTokenCategoriesSchema),
+    hasUnmeasuredTokens: z.optional(z.literal(true)),
     groups: z.array(z.strictObject({ execution: UsageAnalyticsExecutionSchema, tokens: z.nullable(NonNegativeNumberSchema),
       tokensFromParts: z.optional(z.literal(true)),
-      share: z.nullable(NonNegativeNumberSchema) })) }),
+      share: z.nullable(NonNegativeNumberSchema),
+      /** Execution measured on the same grid as the query. */
+      buckets: z.optional(z.array(z.strictObject({ bucketStartMs: z.number().check(z.int(), z.nonnegative()),
+        bucketEndMs: z.number().check(z.int(), z.nonnegative()), tokens: z.nullable(NonNegativeNumberSchema),
+        tokenCategories: z.optional(UsageInputTokenCategoriesSchema) }))) })) }),
 }));
 export type UsageAnalyticsSummary = z.infer<typeof UsageAnalyticsSummarySchema>;
 

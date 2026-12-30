@@ -3,6 +3,7 @@ import { z } from '../../../zodRuntimePolicy.js';
 
 import { normalizeSimulatorDeviceResourceVisibleCapabilitiesV1, SimulatorDeviceResourceV1Schema, SimulatorPlatformV1Schema } from '../../../devices/simulator/v1.js';
 import { normalizeBackedSimulatorSidebandKindsV1 } from '../../../devices/simulator/actionBuilders.js';
+import { knownValues } from './knownValues.js';
 
 const BackedSimulatorSidebandKindsV1Schema = lazyZodSchema(() => z.pipe(z._default(z.optional(z
   .array(z.unknown())), []), z.transform((kinds) => normalizeBackedSimulatorSidebandKindsV1(kinds))));
@@ -12,8 +13,8 @@ const VisibleSimulatorDeviceResourceV1Schema = lazyZodSchema(() => z.pipe(Simula
 export const DeviceSimulatorPreviewCapabilitiesSchema = lazyZodSchema(() => z.object({
     enabled: z._default(z.optional(z.boolean()), false),
     available: z._default(z.optional(z.boolean()), false),
-    supportedPlatforms: z._default(z.optional(z.array(SimulatorPlatformV1Schema)), []),
-    availableDevices: z._default(z.optional(z.array(VisibleSimulatorDeviceResourceV1Schema)), []),
+    supportedPlatforms: z._default(z.optional(knownValues(SimulatorPlatformV1Schema)), []),
+    availableDevices: z.catch(z._default(z.optional(z.array(VisibleSimulatorDeviceResourceV1Schema)), []), []),
     captureSupported: z._default(z.optional(z.boolean()), false),
     inputSupported: z._default(z.optional(z.boolean()), false),
     sidebandKinds: BackedSimulatorSidebandKindsV1Schema,

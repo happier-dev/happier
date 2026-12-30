@@ -30,7 +30,7 @@ export type DatabaseOperationResolver = (request: Readonly<{
 }>) => Promise<Readonly<{
     descriptor: DatabaseDescriptorV1;
     connection: Pick<DatabaseWorkbenchConnection, 'execute' | 'close' | 'normalizeStatementShape'>;
-}>>;
+}> | Readonly<{ result: DatabaseOperationResultV1 }>>;
 
 /** The one per-request access decision for the request's own requester (R4); no credential or connection. */
 export type DatabaseOperationAdmission = (request: Readonly<{
@@ -70,7 +70,7 @@ export function createDatabaseRuntime(options: Readonly<{
         // The registered Action identity and its declaration are admitted by the SDK.
         const access = databaseActionOperationClass(context.contribution.qualifiedId as DatabaseActionIdV1, input);
         let result: DatabaseOperationResultV1;
-        let sourceScope: DatabaseOperationExecution['sourceScope'];
+        let sourceScope: DatabaseOperationExecution['sourceScope'] | undefined;
         let writeAudit: Readonly<Record<string, JsonValue>> | undefined;
         const oneTime = isOneTimeConnectionTarget(input.target);
         if (input.oneTimeConnection && (!oneTime || input.operation !== 'describe' || !input.subscriptionId)) {
@@ -93,25 +93,30 @@ export function createDatabaseRuntime(options: Readonly<{
                 context.services.logger.warn('Database connection cleanup failed', { code: execution.cleanupFailureCode });
             }
         } else {
-            const { descriptor, connection } = await options.resolve({ input, context, access });
-            const { serverId, machineId } = descriptor.placement;
-            sourceScope = { serverId, machineId };
-            try {
-                if (input.operation === 'describe') result = { ok: true, operation: 'describe', descriptor };
-                else result = await executeDatabaseWorkbenchOperation(descriptor, connection, input, context.signal);
-                if (access === 'write') writeAudit = projectCommittedDatabaseWrite(input, result, connection);
-            } finally {
-                try { await connection.close(); }
-                catch (error) {
-                    // Cleanup cannot replace a committed result or the original execution failure.
-                    context.services.logger.warn('Database connection cleanup failed', {
-                        code: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
-                    });
+            const resolved = await options.resolve({ input, context, access });
+            if ('result' in resolved) {
+                result = resolved.result;
+            } else {
+                const { descriptor, connection } = resolved;
+                const { serverId, machineId } = descriptor.placement;
+                sourceScope = { serverId, machineId };
+                try {
+                    if (input.operation === 'describe') result = { ok: true, operation: 'describe', descriptor };
+                    else result = await executeDatabaseWorkbenchOperation(descriptor, connection, input, context.signal);
+                    if (access === 'write') writeAudit = projectCommittedDatabaseWrite(input, result, connection);
+                } finally {
+                    try { await connection.close(); }
+                    catch (error) {
+                        // Cleanup cannot replace a committed result or the original execution failure.
+                        context.services.logger.warn('Database connection cleanup failed', {
+                            code: readUnexpectedActionErrorDiagnosticV1(error).errorCode ?? 'action_failed',
+                        });
+                    }
                 }
             }
         }
         let projectFinding: CompletedOperation['projectFinding'];
-        if (input.operation === 'stats.read' && result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
+        if (sourceScope && input.target.kind !== 'session_file' && input.operation === 'stats.read' && result.ok && result.operation === 'stats.read' && result.observation.status === 'available'
             && result.observation.group !== 'indexAdvice') {
             const stats = result.observation;
             let finding: ReturnType<typeof projectDatabaseFinding> | undefined;

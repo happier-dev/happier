@@ -8,6 +8,9 @@ import type { WorkflowResultContract } from '@happier-dev/protocol/workflows/wor
 import { installBrowserClipboardBoundary, renderScreen, standardCleanup } from '@/dev/testkit';
 import { ModalProvider } from '@/modal';
 import { t } from '@/text';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { renderDiscussionContextBlockV1, type DiscussionPromptContextEntryV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import { WorkflowReviewCard, WorkflowReviewValue, type WorkflowReviewCardProps, type WorkflowReviewDraft } from './WorkflowReviewCard';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 
@@ -84,6 +87,20 @@ async function changeText(screen: Awaited<ReturnType<typeof renderScreen>>, id: 
 }
 
 describe('WorkflowReviewCard', () => {
+    it.each([
+        { machineReachable: true, says: 'workflows.review.waitBodyUntil' },
+        { machineReachable: false, says: 'workflows.review.waitBodyUntilOffline' },
+    ])('says until when a Wait waits, also for a named one (computer reachable: $machineReachable)', async ({ machineReachable, says }) => {
+        const waitEndsAt = new Date(Date.now() + 86_400_000).toISOString();
+        const { screen } = await mount({ waitForYou: true, machineReachable,
+            waitIdentity: { title: 'Read the draft', waitingLabel: 'Waiting for you', prompt: 'Reply before the date' },
+            progress: progress({ blockKind: 'wait', result: undefined, wait: { waitEndsAt } }) });
+        const text = screen.getTextContent();
+        expect(text).toContain(says);
+        expect(text).not.toMatch(/waitBody(?!Until)/);
+        if (machineReachable) expect(text).not.toContain('waitBodyUntilOffline');
+    });
+
     it('opens the exact wait resource and requires the authored note before accepting the selected choice', async () => {
         const intent = { kind: 'pullRequest', url: 'https://forge.example/acme/repo/pull/42' } as const;
         const onOpenWaitResource = vi.fn(async () => true);
@@ -175,18 +192,65 @@ describe('WorkflowReviewCard', () => {
             expect(read.toLowerCase().includes('cursor')).toBe(false);
         }
     });
-    it('reads authored input without disclosing provider rendering or resolved context values', async () => {
-        const authored = { document: { text: 'Authored objective @source today', displayText: 'Authored objective @source today',
-            references: [{ kind: 'external.reference', ref: 'external:identity-only', token: '@source', label: 'Source reference' }], attachments: [] },
-            renderedText: 'provider-only-envelope', input: [{ privateContext: 'resolved-only-context' }] };
-        const screen = await renderScreen(<WorkflowReviewValue value={authored} contract={undefined} testIDPrefix="input" />);
-        const visible = screen.getTextContent();
-        expect(visible.includes('Authored objective')).toBe(true);
-        expect(visible.includes(authored.renderedText)).toBe(false);
-        expect(visible.includes('resolved-only-context')).toBe(false);
-        expect(visible.includes('privateContext')).toBe(false);
-        expect(visible.includes('Source reference')).toBe(true);
-        expect(visible.includes('external:identity-only')).toBe(false);
+    describe('an input that was handed to its Agent', () => {
+        // What the coordinator seals on the progress record: role, words, values with their references, result contract.
+        const chip = (index: number, label: string) => {
+            const ref = buildMentionRefForKindV1(MENTION_KIND_V1.workflowInput, String(index));
+            return { kind: MENTION_KIND_V1.workflowInput, ref, label, token: formatInlineReferenceTokenV1({ ref, label }) };
+        };
+        const given = (blockId: string, value: JsonValue, token?: string): DiscussionPromptContextEntryV1[] => [
+            { kind: 'host_reference_metadata', text: JSON.stringify({ reference: { kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path: [] },
+                ...(token ? { token } : {}), source: { runId: 'run-hidden' } }) },
+            { author: { kind: 'agent_session', displayName: `Workflow result: ${blockId}` }, text: typeof value === 'string' ? value : JSON.stringify(value) },
+        ];
+        const received = (text: string, references: readonly ReturnType<typeof chip>[], entries: DiscussionPromptContextEntryV1[], input: JsonValue[]) => ({
+            document: { text, references: [...references], attachments: [] }, input,
+            renderedText: `ROLE RULES\n\n${text}\n\n${renderDiscussionContextBlockV1(entries)}\n\nRESULT CONTRACT`,
+        });
+        const read = async (value: JsonValue) => (await renderScreen(<WorkflowReviewValue value={value} contract={undefined} testIDPrefix="input"
+            definition={{ blocks: [{ kind: 'step', id: 'notes', name: 'Collect notes', document: { text: 'x', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] }} />)).getTextContent();
+
+        it('reads a short value where its chip stood', async () => {
+            const check = chip(0, 'Check');
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', 'All 12 passed', check.token), ['All 12 passed']));
+            expect(visible).toContain('Report on All 12 passed today');
+        });
+        it('reads the whole of a longer text under its name, without the rules and metadata sent around it', async () => {
+            const check = chip(0, 'Check');
+            const long = `QA-OK <b> & "quoted"\n${'line of the check\n'.repeat(400)}LAST LINE`;
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', long, check.token), [long]));
+            expect(visible.replace(/\s+/g, ' ')).toMatch(/Report on .*Check.* today/);
+            expect(visible.match(/line of the check/g)).toHaveLength(400);
+            expect(visible).toContain('LAST LINE');
+            for (const hidden of ['ROLE RULES', 'RESULT CONTRACT', 'run-hidden', 'Workflow result', 'happier_discussion_context', 'happier-ref'])
+                expect(visible).not.toContain(hidden);
+        });
+        it('draws the table a step wrote as a table, apart from the sentence', async () => {
+            const check = chip(0, 'Check');
+            const note = '**Ready** for [review](https://example.com/list)\n\n- Invoices load\n\n| Check | Owner |\n| --- | --- |\n| Refunds | Jonas |';
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', note, check.token), [note]));
+            for (const shown of ['Ready', 'review', 'Invoices load', 'Refunds', 'Jonas']) expect(visible).toContain(shown);
+            expect(visible).not.toContain('| ---');
+        });
+        it('says that the value a chip stands for was empty', async () => {
+            const check = chip(0, 'Check');
+            const visible = await read(received(`Report on ${check.token} today`, [check], given('check', '', check.token), ['']));
+            expect(visible).toContain('workflows.page.inspector.none');
+        });
+        it('keeps the chip of a value that was left out and never shows another value in its place', async () => {
+            const skipped = chip(0, 'Optional');
+            const check = chip(1, 'Check');
+            const visible = await read(received(`${skipped.token} then ${check.token}`, [skipped, check], given('check', 'QA-OK', check.token), ['QA-OK']));
+            expect(visible.replace(/\s+/g, ' ')).toMatch(/Optional.* then QA-OK/);
+        });
+        it('reads a record by its field names under its chip, and a value the words never mention under its step', async () => {
+            const check = chip(0, 'Check');
+            const visible = await read(received(`Report on ${check.token}`, [check],
+                [...given('check', { exitCode: 0, summary: 'All passed' }, check.token), ...given('notes', 'Remember the changelog')],
+                [{ exitCode: 0, summary: 'All passed' }, 'Remember the changelog']));
+            for (const shown of ['Exit Code', 'All passed', 'Remember the changelog']) expect(visible).toContain(shown);
+            expect(visible).not.toContain('{"exitCode"');
+        });
     });
     it('reads an authored input as one document with its references as inline chips, not separate rows', async () => {
         const authored = { document: { text: 'Compare with @source before answering', references: [

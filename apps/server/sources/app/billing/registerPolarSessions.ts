@@ -37,7 +37,7 @@ import { isServerFeatureEnabledForRequest, readHomeEffectiveEnv } from "@/app/fe
 
 import { type createPolarClient, PolarChangeUnconfirmedError, PolarRequestError, readPolarConfig } from "./polarClient";
 import { readPolarCheckoutForCustomer } from "./polarCheckoutReceipt";
-import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription, switchPolarSubscriptionProduct } from "./accountPlanSubscription";
+import { cancelPolarAccountPlanSubscription, changePolarAccountPlanSubscription, estimatePolarAccountPlanSwitch, readPolarAccountPlanSubscription, switchPolarSubscriptionProduct, writePolarSubscriptionChange } from "./accountPlanSubscription";
 import { readProviderPlanCandidatesInTx } from "./providerPlanCandidates";
 import { isIdentifiedLiveBackupVaultSubscription, isPossibleActiveBackupVaultSubscription, readLiveBackupVaultTier } from "./polarProductFacts";
 import { resolvePolarSupporterProduct } from "./supporterCheckout";
@@ -288,7 +288,7 @@ export function registerPolarSessions(
                 409: z.union([
                     z.object({ error: z.literal("store_subscription_active"), store: z.enum(["app_store", "play_store"]) }),
                     z.object({ error: z.literal("polar_subscription_active") }),
-                    z.object({ error: z.literal("plan_ending") }),
+                    z.object({ error: z.enum(["plan_ending", "plan_changed"]) }),
                     PlanCapacityReachedV1Schema,
                 ]),
                 503: z.object({ error: z.enum(["provider_unavailable", "plan_change_unconfirmed"]) }),
@@ -299,7 +299,11 @@ export function registerPolarSessions(
         if (!polar) return reply.code(503).send({ error: "provider_unavailable" });
         const unavailable = () => reply.code(404).send({ error: "plan_change_unavailable" });
         const requestEnv = env ?? await readRequestHomeEnv(request);
-        const { offerId, interval = "month", renewalShown } = request.body;
+        const { offerId, interval = "month", intervalChange, renewalShown, reviewedSource, vaultSubscriptionId } = request.body;
+        const changedPlan = async (error: "plan_changed" | "plan_ending") => {
+            await reconcilePlanChange(request.userId, request);
+            return reply.code(409).send({ error });
+        };
         // Polar holds the change; a failed re-read is logged there, settled by the next one, and never reported as a failed change.
         const settled = async (status: "changed" | "unchanged", vaultChange?: "resumed" | "scheduled") => {
             await reconcilePlanChange(request.userId, request);
@@ -308,16 +312,21 @@ export function registerPolarSessions(
         if (!isServerFeatureEnabledForRequest("plans", requestEnv)) return unavailable();
         try {
             if (offerId.startsWith("backup_vault:")) {
-                if (interval !== "month") return unavailable();
+                if (interval !== "month" || intervalChange) return unavailable();
                 const vault = readVaultOffer(requestEnv, offerId);
                 if (vault.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
                 if (vault.status === "none") return unavailable();
                 const existing = await readBackupVaultSubscription(polar, request.userId, vault.config);
                 if (existing.status === "unavailable") return reply.code(503).send({ error: "provider_unavailable" });
+                if (vaultSubscriptionId !== undefined && (existing.status === "none" || existing.subscription.id !== vaultSubscriptionId)) {
+                    return await changedPlan("plan_changed");
+                }
                 if (existing.status === "none") return unavailable();
+                // Every change of an ending subscription renews it again, so nothing is written without that yes.
+                if (existing.subscription.cancel_at_period_end === true && renewalShown !== true) return await changedPlan("plan_ending");
                 if (existing.tier.id === vault.tier.id) {
                     if (existing.subscription.cancel_at_period_end !== true) return await settled("unchanged");
-                    await polar.resumeSubscription(existing.subscription.id);
+                    await writePolarSubscriptionChange(() => polar.resumeSubscription(existing.subscription.id));
                     return await settled("changed", "resumed");
                 }
                 const smaller = vault.tier.storageBytes < existing.tier.storageBytes;
@@ -334,12 +343,14 @@ export function registerPolarSessions(
             if (storeBlock?.error === "provider_unavailable") return reply.code(503).send(storeBlock);
             if (storeBlock) return reply.code(409).send(storeBlock);
             const result = await changePolarAccountPlanSubscription(polar, request.userId, config.config, productId, requestEnv,
-                { mayRenew: renewalShown === true, admitIntake: makeAccountSubscriberAdmission(env, plan.id, productId) });
+                { intervalChange, reviewedSource, mayRenew: renewalShown === true, admitIntake: makeAccountSubscriberAdmission(env, plan.id, productId) });
             switch (result.status) {
                 case "none": return unavailable();
-                case "renewal_not_agreed":
+                case "interval_review_required":
                     await reconcilePlanChange(request.userId, request);
-                    return reply.code(409).send({ error: "plan_ending" });
+                    return unavailable();
+                case "plan_changed": return await changedPlan("plan_changed");
+                case "renewal_not_agreed": return await changedPlan("plan_ending");
                 case "ambiguous": return reply.code(503).send({ error: "provider_unavailable" });
                 case "unrecognized": return reply.code(409).send({ error: "polar_subscription_active" });
                 case "capacity_reached": return reply.code(409).send({ error: "plan_capacity_reached" });
@@ -350,7 +361,10 @@ export function registerPolarSessions(
             if (!(error instanceof PolarRequestError)) throw error;
             if (error.status === 402) return reply.code(402).send({ error: "payment_failed" });
             log({ module: "billing", level: "warn" }, "Polar plan change failed");
-            if (error instanceof PolarChangeUnconfirmedError) return reply.code(503).send({ error: "plan_change_unconfirmed" });
+            if (error instanceof PolarChangeUnconfirmedError) {
+                await reconcilePlanChange(request.userId, request);
+                return reply.code(503).send({ error: "plan_change_unconfirmed" });
+            }
             return reply.code(503).send({ error: "provider_unavailable" });
         }
     });
@@ -394,6 +408,7 @@ export function registerPolarSessions(
             }
         } catch (error) {
             if (!(error instanceof PolarRequestError)) throw error;
+            if (error instanceof PolarChangeUnconfirmedError) await reconcilePlanChange(request.userId, request);
             log({ module: "billing", level: "warn" }, "Polar plan cancellation failed");
             return reply.code(503).send({ error: "provider_unavailable" });
         }

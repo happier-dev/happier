@@ -6,11 +6,12 @@ import { PLUGIN_MANIFEST as STARTERS_MANIFEST } from '@happier-dev/plugins-bot-t
 import { listBundledBotTemplates, readBundledBotTemplate } from '@happier-dev/plugins-bot-templates/catalog';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ArtifactOwnerV1Schema } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { freezeWave2StoreArtifactContentV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
-import { SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { buildLaunchProfileArtifactHeaderV1, LaunchProfileArtifactV1Schema, readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfiles/launchProfileArtifactV1';
 import { LAUNCH_PROFILE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { projectSessionSpawnStartV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
@@ -78,6 +79,7 @@ async function setup() {
     const recipientArtifactWrites: string[] = [];
     const recipientPresetWrites: string[] = [];
     let refuseCrewWrite: string | undefined;
+    let onRecipientArtifactWrite: ((request: unknown) => Promise<Response | undefined>) | undefined;
     const served = await serveActionHomes({
         homes: [{ key: 'home', serverUrl: indexOrigin, accountId: publisher, currentAccount: true }],
         async route(request) {
@@ -85,6 +87,8 @@ async function setup() {
                 && ((request.method === 'POST' && request.path === '/v1/artifacts')
                     || ['PATCH', 'PUT', 'DELETE'].includes(request.method))) {
                 recipientArtifactWrites.push(request.method);
+                const refusal = await onRecipientArtifactWrite?.(request.body);
+                if (refusal) return refusal;
                 if (refuseCrewWrite && request.method === 'POST' && request.body
                     && typeof request.body === 'object' && Reflect.get(request.body, 'id') === refuseCrewWrite) {
                     refuseCrewWrite = undefined;
@@ -141,9 +145,24 @@ async function setup() {
                 method: request.method, headers: request.headers,
                 ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
             };
-            return await catalog.handle(request.path, init)
-                ?? await artifactStores.get(request.accountId ?? '')?.handle(request.path + request.url.search, init)
+            const store = artifactStores.get(request.accountId ?? '');
+            const response = await catalog.handle(request.path, init)
+                ?? await store?.handle(request.path + request.url.search, init)
                 ?? undefined;
+            // The common boundary stores Account rows. A Team create acknowledges Team ownership instead.
+            if (request.method === 'POST' && request.path === '/v1/artifacts' && response?.ok && store
+                && request.body && typeof request.body === 'object') {
+                const owner = ArtifactOwnerV1Schema.safeParse(Reflect.get(request.body, 'owner')).data;
+                if (owner?.kind === 'team') {
+                    const row = store.read(String(Reflect.get(request.body, 'id')));
+                    if (!row) throw new Error('Artifact create did not store its row');
+                    const { ownerAccountId: _accountId, ...content } = row;
+                    const teamRow = { ...content, owner, access: 'edit' as const, canManageGrants: true, canDelete: true };
+                    store.replaceStoredRow(teamRow);
+                    return Response.json({ ...teamRow, created: Reflect.get(await response.json(), 'created') });
+                }
+            }
+            return response;
         },
     });
     dispositions.push(served.dispose);
@@ -202,7 +221,10 @@ async function setup() {
         if (!outcome.ok) throw new Error(`roles.create refused: ${outcome.errorCode}`);
         return RoleActionOutputSchemasV1['roles.create'].parse(outcome.result).roleId;
     }
-    return { served, scope, publish, execute: invoke, artifactStores, createRole, publicRequests, recipientArtifactWrites, recipientPresetWrites, refuseNextCrewWrite: (id: string) => { refuseCrewWrite = id; } };
+    return { served, scope, publish, execute: invoke, artifactStores, createRole, publicRequests, recipientArtifactWrites, recipientPresetWrites,
+        refuseNextCrewWrite: (id: string) => { refuseCrewWrite = id; },
+        onRecipientArtifactWrite: (callback: typeof onRecipientArtifactWrite) => { onRecipientArtifactWrite = callback; },
+    };
 }
 
 function crewIdFromResult(outcome: ActionExecuteResult): string {
@@ -321,17 +343,59 @@ it('opens a bundled plugin starter as a draft and saves it through the recipient
     try {
         const starter = STARTERS_MANIFEST.contributes?.crews?.find(entry => entry.id === 'release-review');
         if (!starter) throw new Error('The bundled starter is missing from its plugin contribution');
-        const draft = preparePortableCrewDraft(starter.copy, scope);
+        const draft = await preparePortableCrewDraft(starter.copy, scope);
         expect(draft.roles.find(entry => entry.roleId === draft.crew.lead?.roleId)?.role.name).toBe('Release lead');
         expect(artifactStores.get(publisher)?.list()).toEqual([]);
         const crewId = crewIdFromResult(await draft.save({ ...draft.crew, name: 'Our release reviews' }));
         expect(await execute('crews.get', { crewId })).toMatchObject({
-            ok: true, result: { crew: { name: 'Our release reviews', members: [{ label: 'Check the notes' }] } },
+            ok: true, result: { crew: { name: 'Our release reviews', members: starter?.copy.crew.members.map(({ label }) => ({ label })) } },
         });
         expect(await execute('roles.get', { roleId: draft.crew.lead?.roleId })).toMatchObject({
             ok: true, result: { role: { name: 'Release lead' } },
         });
     } finally { account.dispose(); }
+});
+
+it('writes independent Team Preset copies together and reuses successes after a refusal', async () => {
+    const fixture = await setup();
+    await fixture.served.switchAccount('home', recipient);
+    const scope = { ...fixture.scope, accountId: recipient };
+    const owner = { kind: 'team', teamId: 'release-team' } as const;
+    const presets = ['Release review', 'Release notes'].map((name, at) =>
+        LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: `preset-${at + 1}`, name, createdAt: 1, updatedAt: 1 }));
+    const draft = await preparePortableCrewDraft({ v: 1, roles: [], presets, crew: { name: 'Release',
+        members: presets.map((preset, at) => ({ rowId: `row-${at + 1}`, as: 'session' as const, label: preset.name, job: 'Help',
+            setup: { kind: 'preset' as const, presetId: preset.id, presetName: preset.name } })),
+    } }, scope);
+    let release!: () => void;
+    const held = new Promise<void>(resolve => { release = resolve; });
+    const issued: string[] = [];
+    fixture.onRecipientArtifactWrite(async body => {
+        const id = String(Reflect.get(Object(body), 'id'));
+        expect(Reflect.get(Object(body), 'owner')).toEqual(owner);
+        issued.push(id);
+        await held;
+        return id === issued[1] ? Response.json({ error: 'artifact_storage_quota_exceeded' }, { status: 413 }) : undefined;
+    });
+    const saving = draft.save(draft.crew, owner);
+    try {
+        await vi.waitFor(() => expect(issued).toHaveLength(2));
+    } finally {
+        release();
+        await saving;
+    }
+    expect(await saving).toMatchObject({ ok: false });
+    expect(fixture.artifactStores.get(recipient)?.list().map(row => row.id)).toEqual([issued[0]]);
+
+    fixture.onRecipientArtifactWrite(undefined);
+    fixture.recipientArtifactWrites.length = 0;
+    const result = await draft.save(draft.crew);
+    expect(result).toMatchObject({ ok: true, result: { crewId: expect.any(String) } });
+    expect(fixture.recipientArtifactWrites).toEqual(['POST', 'POST']);
+    const rows = fixture.artifactStores.get(recipient)?.list();
+    expect(rows?.map(row => row.owner)).toEqual([owner, owner, owner]);
+    expect(rows?.map(row => row.id)).toContain(issued[0]);
+    expect(result).toMatchObject({ result: { crewId: rows?.at(-1)?.id } });
 });
 
 it('publishes the Crew branches, private Role and Preset for another Account (Presets and Crews U3, U5, U12, F15)', async () => {
@@ -613,7 +677,7 @@ it('keeps a Store Preset in the recipient’s Start as catalog across an update'
 
     const reopened = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, recipientScope);
     try {
-        expect(await updateStoreCopy('launchProfile', later.source, copyId, reopened.accountLifetime)).toBe(copyId);
+        expect(await updateStoreCopy('launchProfile', later.source, copyId, reopened.accountLifetime, 'Launch preset')).toBe(copyId);
         const installed = await reopened.readArtifact(copyId, { fresh: true });
         expect(readStoreArtifactCopyLineageV1(installed?.rawHeader)).toMatchObject({ source: later.source });
     } finally { reopened.dispose(); }

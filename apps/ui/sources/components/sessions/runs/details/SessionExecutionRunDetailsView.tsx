@@ -1,24 +1,29 @@
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { EXECUTION_RUN_KIND_BY_INTENT } from '@happier-dev/protocol/execution/runs/startRequest';
-import type { ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import type { ExecutionRunGetRequest, ExecutionRunGetResponse, ExecutionRunPublicState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExecutionRunGetResponseSchema, isExecutionRunActive } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { isExecutionRunTerminalStatus } from '@happier-dev/protocol/execution/runs/waitForTerminal';
 import { AppShellActionOutputSchemas } from '@happier-dev/protocol/actions/appShellActionFamily';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/sessions/userMessageRpc';
 import * as React from 'react';
 import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
-import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationPageTitle } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { useUnistyles } from 'react-native-unistyles';
 
 import {
     isExecutionRunNotRunningMutationError,
     isExecutionRunMutationCancelled,
+    isExecutionRunMutationForbidden,
+    isSessionRunHostAbsentFailure,
     sessionExecutionRunGet,
 } from '@/sync/ops/sessionExecutionRuns';
+import { readRetainedRunSidechainId } from '@/sync/api/session/readRetainedRunSidechainId';
 import {
     useMessage,
     useResolvedSessionMessageRouteId,
@@ -28,12 +33,14 @@ import {
 } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import { buildSessionExecutionRunRouteHref } from '@/components/sessions/agents/navigation/buildSessionExecutionRunRouteHref';
 import { ExecutionRunSetupAnswerNotice } from '@/components/sessions/runs/ExecutionRunSetupAnswerNotice';
 import { useRunSetupWait } from '@/components/sessions/runs/useRunSetupWait';
-import { resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
+import { readExecutionRunRecoveryWaitTitle, resolveExecutionRunStatusPresentation, resolveSessionAgentActivityAttention } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import { RunWorkNotifications, type RunWorkNotificationSource } from '@/components/sessions/work/RunWorkNotifications';
 import { executionRunStopInput } from '@/components/sessions/runs/executionRunStopInput';
 import { renderExecutionRunStructuredMeta } from '@/components/sessions/runs/renderExecutionRunStructuredMeta';
+import { useExecutionRunFolder } from '@/components/sessions/runs/details/useExecutionRunFolder';
 import { SessionExecutionRunInfoCard } from '@/components/sessions/runs/details/SessionExecutionRunInfoCard';
 import { VoiceRunWatchControl } from '@/components/sessions/runs/details/VoiceRunWatchControl';
 import {
@@ -43,6 +50,7 @@ import {
 } from '@/components/sessions/runs/details/resolveDaemonExecutionRunFallback';
 import { resolveExecutionRunGetFailureLoadedState } from '@/components/sessions/runs/details/resolveExecutionRunGetFailureLoadedState';
 import { SessionMessageDetailsView } from '@/components/sessions/transcript/details/SessionMessageDetailsView';
+import { deriveReadOnlyTranscriptInteraction } from '@/components/sessions/transcript/forkContext/deriveReadOnlyTranscriptInteraction';
 import { TranscriptFailureNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { StructuredResultView } from '@/components/tools/renderers/system/StructuredResultView';
 import { WorkflowReviewValue } from '@/components/workflows/run/WorkflowReviewCard';
@@ -78,6 +86,7 @@ import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef
 import { resolveTranscriptMessageDisplayText } from '@/components/sessions/transcript/messageDisplayText';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { applyExecutionRunActivityState } from '@/sync/runtime/executionRuns/executionRunActivityState';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { subscribeExecutionRunActivity, type ExecutionRunActivityNotification } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import { getSessionDraftDocumentField } from '@/sync/ops/sessionDrafts/sessionDraftDocumentFields';
@@ -92,6 +101,12 @@ import { useSessionMachineNotShared } from '@/components/sessions/model/useSessi
 import { useSessionBrowserContextRuntimeContext } from '@/components/sessions/browser/sessionBrowserContextRuntime';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import {
+    captureServerCredentialAccountScopeLifetime,
+    readCurrentServerCredentialAccountScopeLifetime,
+    resolveServerCredentialAccountScope,
+} from '@/sync/domains/scope/serverCredentialAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAcpCatalog } from '@/sync/store/useAcpCatalog';
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { ExecutionRunPromptSource } from '@/components/tools/shell/permissions/ExecutionRunPromptSource';
@@ -118,7 +133,7 @@ import type { TranscriptNavigationEntry } from '@/components/sessions/transcript
 import { ExecutionRunStepsRow } from '@/components/sessions/runs/details/ExecutionRunStepsRow';
 import { AppSessionTranscriptSourceProvider, createAppSidechainHistoryLoader } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { SessionTranscriptSourceProvider, useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { deriveTranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { deriveTranscriptInteraction, isSessionWriteKnownDenied } from '@/utils/sessions/deriveTranscriptInteraction';
 import { requestRegisteredSessionComposerFocus } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/resolveExecutionRunBackendLabel';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -136,17 +151,66 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { useSessionRealtimeTranscriptConsumer } from '@/hooks/session/useSessionRealtimeTranscriptConsumer';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
-import { presentExecutionRunFailure, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { readSessionModelRefProviderConnectionId } from '@happier-dev/protocol/providers/selection/v2';
+import { ProviderKeyRecovery, RunProviderKeyRecoveryContext } from '@/components/sessions/presentation/ProviderKeyRecovery';
+import { readRuntimeIssueMessageMeta } from '@/components/sessions/transcript/events/runtimeIssueMessage';
+import { VisibleSessionStartFailureContext } from '@/components/sessions/startFailure/sessionStartFailureNotice';
+import { providerConnectionRouteTargetForAddress } from '@/components/settings/providers/collection/providerCollectionModel';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { formatSessionFailureLine, presentExecutionRunCompletionNotice, presentExecutionRunFailure, readExecutionRunCompletionError, readExecutionRunIdleInputTurn, readExecutionRunResultFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { confirmSessionDelete } from '@/components/sessions/actions/confirmSessionDelete';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { findLast } from '@/utils/findLast';
+import { normalizeRawMessages } from '@happier-dev/session-core/raw';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import type { TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
+import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
+
+type RunTranscriptPage = NonNullable<ExecutionRunGetResponse['transcript']>;
+
+function mergeRunTranscript(
+    previous: RunTranscriptPage | undefined,
+    page: RunTranscriptPage | undefined,
+    direction: 'latest' | 'older',
+): RunTranscriptPage | undefined {
+    if (!previous || !page) return page;
+    const newest = previous.messages.at(-1)?.seq;
+    const incomingOldest = page.messages[0]?.seq;
+    if (direction === 'latest' && newest != null && incomingOldest != null && incomingOldest > newest + 1) return page;
+    const [older, newer] = direction === 'older' ? [page, previous] : [previous, page];
+    const byId = new Map(older.messages.map(row => [row.id, row]));
+    for (const row of newer.messages) byId.set(row.id, row);
+    return retainDeep(previous, { ...older, messages: [...byId.values()].sort((a, b) => a.seq - b.seq) });
+}
+
+function DetachedRunTranscriptSource(props: Readonly<{
+    runId: string;
+    serverId: string | null;
+    loadOlder: NonNullable<SessionTranscriptSource['history']['loadOlder']>;
+    children: React.ReactNode;
+}>) {
+    const loadOlder = useEventCallback(props.loadOlder);
+    const [source] = React.useState(() => createReadOnlySessionTranscriptSource({
+        sessionId: props.runId,
+        serverId: props.serverId,
+        messages: NO_TRANSCRIPT_MESSAGES,
+        metadata: null,
+        agentState: null,
+        reducerState: null,
+        loadOlder,
+        sessionRestart: 'unavailable',
+    }));
+    return <SessionTranscriptSourceProvider source={source}>{props.children}</SessionTranscriptSourceProvider>;
+}
+
 
 type LoadState =
     | { status: 'loading' }
-    | { status: 'error'; error: string }
+    | { status: 'error'; error: string; retainedTranscript?: { sidechainId: string; hostAbsent: boolean; addressKey: string; lifetime: ServerAccountScopeLifetime } }
     /** Neither the Run's host nor the loaded transcript has it (agents lab ST "gone", audit B16). */
     | { status: 'gone' }
     | {
@@ -155,7 +219,7 @@ type LoadState =
         latestToolResult?: unknown;
         structuredMeta?: unknown;
         source: 'session_rpc' | 'transcript_fallback' | 'daemon_fallback';
-    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers' | 'usageLimitRecoveryTarget'>;
+    } & Pick<ExecutionRunGetResponse, 'permissionOffers' | 'questionOffers' | 'usageLimitRecoveryTarget' | 'transcript'>;
 
 const NO_PENDING_RUN_RESPONSES: ReadonlySet<string> = new Set();
 const NO_DISCUSSION_IDS: readonly string[] = Object.freeze([]);
@@ -283,6 +347,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const detachedMachineOffline = props.sessionId === null && presence.presenceOnline === false;
     const presented = useLayoutPresentationActive();
     useSessionRealtimeTranscriptConsumer(presented && hasQualifiedSession ? props.sessionId : null, pendingScopeServerId);
+    // An attached Run's native decisions are queued in its Session, independently of Run replies.
+    source?.useWaitingAnswersRead?.(presented && hasQualifiedSession);
     const pendingScopeResolution = useServerCredentialAccountScopeResolution(pendingScopeServerId);
     const pendingOutboxScope = pendingScopeResolution.kind === 'bound' ? pendingScopeResolution.scope : null;
     const { execute: executeAction, executeValue, isCurrent: actionScopeIsCurrent, approval, ready: actionReady } = useMountedActionExecution(pendingOutboxScope);
@@ -293,12 +359,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const respondToRunPrompt = React.useCallback(async (response: ExecutionRunPromptResponse) => {
         await executeValue(EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1, { runId: props.runId, ...response }, runOperation);
     }, [executeValue, props.runId, runOperation]);
-    const detachedPromptTarget = React.useMemo((): ExecutionRunPromptResponseTarget => ({
-        executionRunId: props.runId,
-        pendingRequestIds: NO_PENDING_RUN_RESPONSES,
-        respond: actionReady && !detachedMachineOffline ? respondToRunPrompt : undefined,
-    }), [props.runId, actionReady, detachedMachineOffline, respondToRunPrompt]);
-    const [state, setState] = React.useState<LoadState>({ status: 'loading' });
+    const [state, setRenderedState] = React.useState<LoadState>({ status: 'loading' });
+    const latestState = React.useRef(state);
+    const setState = React.useCallback((next: LoadState) => {
+        latestState.current = next;
+        setRenderedState(next);
+    }, []);
     const [daemonProcessLine, setDaemonProcessLine] = React.useState<string | null>(null);
     const [stopFailure, setStopFailure] = React.useState<Readonly<{ message: string; diagnostic: string | null }> | null>(null);
     /** The Run's machine did not confirm a stop: the whole-session fallback is on offer. */
@@ -334,6 +400,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         return next;
     }, [props.runId, sessionMessages]);
     const readTranscript = useEventCallback(() => ({ source, sessionMessagesLoaded, transcriptFallback }));
+    const readRunHome = useEventCallback(() => pendingScopeServerId);
 
     // One Run address owns the loaded tree. A load for the address already on
     // screen is a background refresh: it must not replace the loaded surface
@@ -367,7 +434,21 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
     }, [explicitServerId, hasQualifiedSession, props.runId, props.sessionId]);
 
-    const load = React.useCallback(async () => {
+    const readWorkspaceRun = React.useCallback(async (request: ExecutionRunGetRequest, signal?: AbortSignal) => {
+        try {
+            if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
+            const result = await workspaceRunExecuteAction('execution.run.get', { sessionId: null, ...request }, { ...runOperation, signal });
+            if (!result.ok) return result;
+            const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
+            return parsed.success ? { ok: true as const, ...parsed.data }
+                : { ok: false as const, error: t('runs.runDetails.failedToLoad'), errorCode: 'execution_run_invalid_response' };
+        } catch (error) {
+            return { ok: false as const, error: error instanceof Error ? error.message : t('runs.runDetails.failedToLoad'),
+                errorCode: 'execution_run_target_unavailable' };
+        }
+    }, [workspaceRunExecuteAction, runOperation]);
+
+    const load = React.useCallback(async (reason?: 'prompt' | 'settled_turn' | 'refresh') => {
         loadControllerRef.current?.abort();
         // Presence changes re-enter this same loader when the computer returns.
         if (detachedMachineOffline) return;
@@ -388,20 +469,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return;
         }
         const rpcOptions = { ...(explicitServerId ? { serverId: explicitServerId } : {}), signal: controller.signal };
-        const getRun = async (request: Readonly<{ runId: string; includeStructured: true }>) => {
-            if (props.sessionId !== null) return sessionExecutionRunGet(props.sessionId, request, rpcOptions);
-            try {
-                if (!workspaceRunExecuteAction) throw new Error(t('runs.runDetails.failedToLoad'));
-                const result = await workspaceRunExecuteAction('execution.run.get', { sessionId: null, ...request }, { ...runOperation, signal: controller.signal });
-                if (!result.ok) return result;
-                const parsed = ExecutionRunGetResponseSchema.safeParse(result.result);
-                return parsed.success ? { ok: true as const, ...parsed.data }
-                    : { ok: false as const, error: t('runs.runDetails.failedToLoad'), errorCode: 'execution_run_invalid_response' };
-            } catch (error) {
-                return { ok: false as const, error: error instanceof Error ? error.message : t('runs.runDetails.failedToLoad'),
-                    errorCode: 'execution_run_target_unavailable' };
-            }
-        };
+        const getRun = () => props.sessionId !== null
+            ? sessionExecutionRunGet(props.sessionId, { runId: props.runId, includeStructured: true }, rpcOptions)
+            : readWorkspaceRun({ runId: props.runId, includeStructured: true, transcript: {} }, controller.signal);
         if (loadedRunAddressRef.current !== runAddressKey) {
             retainedDraftAddressRef.current = null;
             loadedRunAddressRef.current = null;
@@ -417,15 +487,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setState({ status: 'loaded', ...openingTranscript, source: 'transcript_fallback' });
             return;
         }
-        const first = await getRun({ runId: props.runId, includeStructured: true });
+        const runHome = props.sessionId !== null ? readRunHome() : null;
+        // Start from the opening's credential so a late refusal cannot read as a replacement Account.
+        const transcriptScope = runHome ? readCurrentServerCredentialAccountScopeLifetime(runHome) ?? resolveServerCredentialAccountScope(runHome).then(
+            resolution => resolution.kind === 'bound' ? captureServerCredentialAccountScopeLifetime(resolution) : null,
+        ).catch(() => null) : null;
+        const first = await getRun();
         if (!isCurrentRequest()) return;
         const result =
             first.ok === false && isSessionEncryptionNotFoundError(first)
-                ? await getRun({ runId: props.runId, includeStructured: true })
+                ? await getRun()
                 : first;
         if (!isCurrentRequest()) return;
         if (result.ok === false) {
+            // A failed enrichment read leaves the current activity witness visible.
+            if (reason === 'settled_turn' && loadedRunAddressRef.current === runAddressKey) return;
             if (props.sessionId === null) {
+                if (reason === 'prompt') return;
                 // An unavailable refresh leaves the open Run and its controls in place.
                 if (retainedDraftAddressRef.current === runAddressKey || (
                     loadedRunAddressRef.current === runAddressKey && result.errorCode === 'execution_run_target_unavailable'
@@ -463,6 +541,22 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 return;
             }
             loadedRunAddressRef.current = null;
+            const error = String(result.error ?? t('runs.runDetails.failedToLoad'));
+            const hostAbsent = isSessionRunHostAbsentFailure(result.errorCode);
+            if (hostAbsent || result.errorCode === 'execution_run_not_found') {
+                const lifetime = await transcriptScope;
+                if (lifetime?.isCurrent() && isCurrentRequest()) {
+                    const sidechainId = await readRetainedRunSidechainId({
+                        scope: lifetime.scope, sessionId, runId: props.runId, signal: controller.signal,
+                        isCurrent: () => lifetime.isCurrent() && isCurrentRequest(),
+                    });
+                    if (sidechainId && lifetime.isCurrent() && isCurrentRequest()) {
+                        setState({ status: 'error', error, retainedTranscript: { sidechainId, hostAbsent, addressKey: runAddressKey, lifetime } });
+                        return;
+                    }
+                }
+                if (!isCurrentRequest()) return;
+            }
             // The host no longer has the Run and the loaded transcript does not hold it either: say
             // so, instead of a generic failure (or the endless spinner of audit B16). Only a loaded
             // transcript can vouch for that; an unloaded one is still a failure to read.
@@ -470,7 +564,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setState({ status: 'gone' });
                 return;
             }
-            setState({ status: 'error', error: String(result.error ?? t('runs.runDetails.failedToLoad')) });
+            setState({ status: 'error', error });
             return;
         }
         if (!('run' in result)) {
@@ -484,6 +578,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             setState({ status: 'error', error: t('runs.runDetails.failedToLoad') });
             return;
         }
+        const previous = latestState.current;
+        const transcript = props.sessionId === null ? mergeRunTranscript(
+            loadedRunAddressRef.current === runAddressKey && previous.status === 'loaded' ? previous.transcript : undefined,
+            result.transcript,
+            'latest',
+        ) : undefined;
         loadedRunAddressRef.current = runAddressKey;
         setDaemonProcessLine(null);
         setState({
@@ -492,10 +592,50 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             latestToolResult: result.latestToolResult,
             structuredMeta: result.structuredMeta,
             usageLimitRecoveryTarget: result.usageLimitRecoveryTarget,
+            transcript,
             ...(props.sessionId === null ? { permissionOffers: result.permissionOffers, questionOffers: result.questionOffers } : {}),
             source: 'session_rpc',
         });
-    }, [workspaceRunExecuteAction, runOperation, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readTranscript]);
+        if (reason === 'refresh' && props.sessionId !== null) {
+            const sidechainId = resolveExecutionRunTranscriptToolId(result);
+            if (sidechainId) {
+                await sync.ensureSidechainMessagesLoaded(props.sessionId, sidechainId, { refresh: true });
+            }
+        }
+        return result;
+    }, [readWorkspaceRun, explicitServerId, hasQualifiedSession, detachedMachineOffline, props.runId, props.sessionId, props.workspace?.machineId, props.workspace?.cwd, runAddressKey, session?.active, readRunHome, readTranscript, setState]);
+
+    const readOlderDetachedRun = useEventCallback(async (): Promise<TranscriptOlderPageLoadResult> => {
+        const current = latestState.current;
+        if (loadedRunAddressRef.current !== runAddressKey || current.status !== 'loaded') {
+            return { loaded: 0, hasMore: false, status: 'not_ready' };
+        }
+        const beforeSeq = current.transcript?.nextBeforeSeq;
+        if (beforeSeq == null) return { loaded: 0, hasMore: false, status: 'no_more' };
+        const result = await readWorkspaceRun({ runId: props.runId, includeLatestToolResult: false, transcript: { beforeSeq } });
+        const latest = latestState.current;
+        if (loadedRunAddressRef.current !== runAddressKey || latest.status !== 'loaded'
+            || latest.transcript?.nextBeforeSeq !== beforeSeq) {
+            return { loaded: 0, hasMore: true, status: 'not_ready' };
+        }
+        if (!result.ok || !result.transcript) return { loaded: 0, hasMore: true, status: 'retryable_error' };
+        setState({ ...latest, transcript: mergeRunTranscript(latest.transcript, result.transcript, 'older') });
+        return { loaded: result.transcript.messages.length, hasMore: result.transcript.hasMore === true,
+            status: result.transcript.messages.length > 0 ? 'loaded' : 'no_more' };
+    });
+
+    const readRunPromptOutcome = React.useCallback(async (requestId: string) => {
+        const result = await load('prompt');
+        if (!result) throw new Error(t('runs.runDetails.failedToLoad'));
+        return result.permissionOffers?.some(offer => offer.requestId === requestId)
+            || result.questionOffers?.some(offer => offer.requestId === requestId) ? 'pending' : 'settled';
+    }, [load]);
+    const detachedPromptTarget = React.useMemo((): ExecutionRunPromptResponseTarget => ({
+        executionRunId: props.runId,
+        pendingRequestIds: NO_PENDING_RUN_RESPONSES,
+        respond: actionReady && !detachedMachineOffline ? respondToRunPrompt : undefined,
+        readRequestOutcome: readRunPromptOutcome,
+    }), [props.runId, actionReady, detachedMachineOffline, respondToRunPrompt, readRunPromptOutcome]);
 
     const lastAutomaticLoad = React.useRef<{
         load: typeof load;
@@ -528,13 +668,21 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         void load();
     }, [load, observeRun, presented, reloadTranscriptFallback, sessionMessagesLoaded, source, transcriptFallback]);
+    const retryHistoryReadOnReconnect = presented && props.sessionId !== null && hasQualifiedSession
+        && state.status === 'loaded' && state.source === 'transcript_fallback';
+    React.useEffect(() => {
+        if (!pendingScopeServerId || !retryHistoryReadOnReconnect) return;
+        return subscribeHomeAccountChange(event => {
+            if (event.source === 'connected') void load();
+        }, { serverIds: [pendingScopeServerId], reconnect: { readNotCurrent: () => true } });
+    }, [load, pendingScopeServerId, retryHistoryReadOnReconnect]);
     React.useEffect(() => () => {
         lastAutomaticLoad.current = null;
         loadControllerRef.current?.abort();
     }, []);
 
     React.useImperativeHandle(ref, () => ({
-        reload: load,
+        reload: async () => { await load('refresh'); },
     }), [load]);
 
     // Activity carries state for attached Runs and an exact read hint for detached Runs.
@@ -542,16 +690,25 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const runActivityMachineId = props.workspace?.machineId;
     const onRunActivity = useEventCallback((notification: ExecutionRunActivityNotification) => {
         if (notification.runId !== null && notification.runId !== props.runId) return;
-        const attachedRun = props.sessionId !== null && state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
-            ? state : null;
+        // Compare with the last applied witness even if several pushes precede a render.
+        const current = latestState.current;
+        const attachedRun = props.sessionId !== null && current.status === 'loaded' && loadedRunAddressRef.current === runAddressKey
+            ? current : null;
         const next = attachedRun && applyExecutionRunActivityState(attachedRun, notification);
-        if (next) {
-            const waiting = Boolean(next.run.usageLimitRecovery);
-            const waitChanged = waiting !== Boolean(attachedRun?.run.usageLimitRecovery);
-            setState(waitChanged ? { ...next, usageLimitRecoveryTarget: undefined } : next);
-            // Public activity tells us the wait changed. The exact read supplies its private target.
-            if (waitChanged) {
-                if (presented) void load();
+        if (attachedRun && next) {
+            const waitChanged = Boolean(next.run.usageLimitRecovery) !== Boolean(attachedRun.run.usageLimitRecovery);
+            const previousTurns = attachedRun.run.inputTurns;
+            const turns = next.run.inputTurns;
+            const previousTurn = previousTurns?.last;
+            const turn = turns?.last;
+            const sameTurn = turn && previousTurn && turns?.occurrenceId === previousTurns?.occurrenceId
+                && turn.turnId === previousTurn.turnId && turn.state === previousTurn.state;
+            // An unchanged socket witness does not carry the already-fetched result or cause.
+            const run = sameTurn && turns ? { ...next.run, inputTurns: { ...turns, last: previousTurn } } : next.run;
+            setState({ ...next, run, ...(waitChanged ? { usageLimitRecoveryTarget: undefined } : {}) });
+            const settledTurnChanged = !sameTurn && !turns?.current && (turn?.state === 'failed' || turn?.state === 'completed');
+            if (waitChanged || settledTurnChanged) {
+                if (presented) void load(waitChanged ? undefined : 'settled_turn');
                 else lastAutomaticLoad.current = null;
             }
             return;
@@ -572,13 +729,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
     }, [hasQualifiedSession, observeRun, onRunActivity, props.sessionId, runActivityMachineId, runActivityServerId]);
 
-    const transcriptToolId = React.useMemo(() => {
-        if (state.status !== 'loaded') return null;
-        return resolveExecutionRunTranscriptToolId({
-            run: state.run,
-            latestToolResult: state.latestToolResult,
-        });
-    }, [state]);
+    const retainedTranscript = state.status === 'error' ? state.retainedTranscript : undefined;
+    const retainedSidechainId = retainedTranscript?.addressKey === runAddressKey && retainedTranscript.lifetime.isCurrent()
+        && areServerAccountScopesEqual(retainedTranscript.lifetime.scope, pendingOutboxScope) ? retainedTranscript.sidechainId : null;
+    const transcriptToolId = state.status === 'loaded' ? resolveExecutionRunTranscriptToolId(state) : retainedSidechainId;
     const transcriptToolRouteId = React.useMemo(() => buildToolCallMessageRouteId({ toolId: transcriptToolId }), [transcriptToolId]);
     const { snapshot: acpCatalog } = useAcpCatalog(pendingOutboxScope);
     const acpCatalogSnapshot = acpCatalog?.catalog.status === 'ready' && !acpCatalog.stale ? acpCatalog.catalog : undefined;
@@ -590,7 +744,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         kind: 'execution_run' as const,
         runId: props.runId,
     }), [props.runId]);
-    const targetPending = useSessionPendingMessages(props.sessionId ?? '', executionRunRecipient);
+    const targetPending = useSessionPendingMessages(props.sessionId ?? '', executionRunRecipient, pendingOutboxScope);
     const hasTargetPending = targetPending.messages.length > 0 || targetPending.discarded.length > 0;
     // The direct Run composer mounts before any transcript tool marker exists, so it composes the
     // same recipient/routing controls the tool-marker branch reaches through
@@ -616,10 +770,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     });
     const walkthroughConversation = state.status === 'loaded' && state.run.intent === 'scm_diff_summary';
     const canSendRunMessages = props.sessionId === null ? actionScopeIsCurrent() : interaction.canSendMessages;
-    // The Session's guest can read this Run, but nothing they write reaches the owner's computer.
     const machineNotShared = useSessionMachineNotShared(props.sessionId, explicitServerId ?? session?.serverId);
     const executionRunRoutingControls = useSessionAgentInputRoutingControls({
-        isReadOnly: !canSendRunMessages || machineNotShared,
+        isReadOnly: !canSendRunMessages,
         participantTargets: executionRunParticipantTargets,
         recipientState: executionRunRecipientState,
         showExecutionRunRequestedAction: !walkthroughConversation
@@ -643,9 +796,20 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     // projection and renders them through the same shared list, including the
     // pending-to-committed crossover for this exact target.
     const runSidechainMessages = useSessionSidechainMessages(props.sessionId ?? '', props.sessionId === null ? null : transcriptToolId);
-    const runTranscriptMessages = React.useMemo(() => [...resolveExecutionRunVisibleMessages({
-        runId: props.runId, messages: sessionMessages, focusedMessages: runSidechainMessages,
-    })], [props.runId, sessionMessages, runSidechainMessages]);
+    const detachedTranscript = state.status === 'loaded' ? state.transcript : undefined;
+    const detachedTranscriptRows = detachedTranscript?.messages;
+    const hasDetachedTranscript = Boolean(detachedTranscriptRows?.length || detachedTranscript?.hasMore);
+    const runTranscriptMessages = React.useMemo(() => {
+        if (props.sessionId !== null) return [...resolveExecutionRunVisibleMessages({
+            runId: props.runId, messages: sessionMessages, focusedMessages: runSidechainMessages,
+        })];
+        if (!detachedTranscriptRows?.length) return NO_TRANSCRIPT_MESSAGES;
+        const normalized = normalizeRawMessages(detachedTranscriptRows.flatMap(row => row.content.t === 'plain' ? [{
+            id: row.id, localId: row.localId, seq: row.seq, createdAt: row.createdAt,
+            messageRole: row.messageRole, sidechainId: row.sidechainId, raw: row.content.v,
+        }] : []));
+        return reducer(createReducer(), normalized).messages;
+    }, [props.runId, props.sessionId, sessionMessages, runSidechainMessages, detachedTranscriptRows]);
     // The Run can be admitted before its transcript marker is materialized. Keep
     // this brief state visible until the canonical sidechain/pending projections
     // provide content; do not infer a timer, queue, or producer-owned lifecycle.
@@ -757,7 +921,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             return null;
         }
     }, [state, structuredMeta, unfinishedAnswer]);
-    const canMutateRunViaSessionRpc = !detachedMachineOffline && state.status === 'loaded' && state.source === 'session_rpc';
+    const sessionWriteDenied = isSessionWriteKnownDenied(session);
+    const hasLiveRunRpc = !detachedMachineOffline && state.status === 'loaded' && state.source === 'session_rpc';
+    const canMutateRunViaSessionRpc = hasLiveRunRpc && !sessionWriteDenied;
+    const showStopFallback = stopUnconfirmed && !sessionWriteDenied;
     // The run's own interaction projection is the only authority here. A transcript or
     // daemon fallback has no live retained controller behind it, so it stays readable
     // and cannot paint a composer, and a bounded job never acquires one by looking
@@ -786,14 +953,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         && !walkthroughConversation && !interactionAffordances.canSend && canSendRunMessages && props.showSendComposer !== false;
     const composingResumeInput = resumeNeedsInput && resumeInputAddress === runAddressKey;
     const showResume = !machineNotShared && (interactionAffordances.canResume || resumeNeedsInput && !composingResumeInput);
-    const canSend = (interactionAffordances.canSend || composingResumeInput) && !machineNotShared;
+    const canSend = interactionAffordances.canSend || composingResumeInput && !machineNotShared;
     // What a person wrote but had not sent stays in the box when the Run finishes first, or was never theirs to write to.
     const keepSendDraft = state.status === 'loaded' && (props.sessionId === null
         ? retainedDraftAddressRef.current === runAddressKey
-        : hasAttachedDraft && !canSend && (machineNotShared || isExecutionRunTerminalStatus(state.run.status)));
+        : hasAttachedDraft && !canSend && (sessionWriteDenied || isExecutionRunTerminalStatus(state.run.status)));
     const canShowSendComposer = props.showSendComposer !== false && (canSend || keepSendDraft);
     const keptDraftRunFinished = state.status === 'loaded' && keepSendDraft && isExecutionRunTerminalStatus(state.run.status);
-    const keptDraftClosed = keptDraftRunFinished || keepSendDraft && machineNotShared;
+    const keptDraftClosed = keptDraftRunFinished;
     const composerShown = canShowSendComposer && (!structuredCard || keptDraftClosed || composingResumeInput);
     const composerSendDisabled = !canSend || keptDraftClosed;
     const runRecipientSelected = executionRunRecipientState.recipient?.kind === 'execution_run'
@@ -812,11 +979,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         });
         if (submitted) fireAndForget(submitted, { tag: 'SessionExecutionRunDetailsView.suggestedReply' });
     });
-    // Said in place of the composer, wherever the Run itself would take a message.
+    // Reopening a recoverable Run may have to wake the computer.
     const showMachineNotShared = machineNotShared && props.showSendComposer !== false
-        && (interactionAffordances.canSend || interactionAffordances.canResume || resumeNeedsInput);
+        && !canSend && (interactionAffordances.canResume || resumeNeedsInput);
     // The conversation this Run was started from (Ask Agent), named in the header and shown as the
     // body's context chip. Its source is qualified by the captured Home.
+    const runFolder = useExecutionRunFolder(state.status === 'loaded' ? state.run.workspace : undefined, session, pendingScopeServerId);
     const discussionOrigin = state.status === 'loaded' ? readRunDiscussionOrigin(state.run.launchOrigin, explicitServerId ?? session?.serverId) : null;
     const discussionOriginAddress = React.useMemo(
         () => discussionOrigin ? { serverId: discussionOrigin.serverId } : null,
@@ -862,7 +1030,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ? 'run:unavailable'
                 : `run:${props.runId}:${runStatus}`;
     const fallbackReason = state.status === 'loaded' && state.source !== 'session_rpc'
-        ? session?.active === false && (session.archivedAt ?? null) === null
+        // Only the computer is missing: sending a message would bring nothing back.
+        ? machineReachable === false
+            ? `${t('session.transcriptNavigation.machineOffline', { machine: machine.name })} · ${t('runPage.savedConversation')}`
+            : session?.active === false && (session.archivedAt ?? null) === null
             ? t('sessionPages.newRun.sessionStoppedReadOnly')
             : state.source === 'transcript_fallback'
             ? t('sessionPages.newRun.transcriptReadOnly')
@@ -892,7 +1063,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         await load();
                     } else {
                         // The machine did not confirm: offer the existing whole-session fallback.
-                        setStopUnconfirmed(props.sessionId !== null && transportIssued);
+                        setStopUnconfirmed(props.sessionId !== null && transportIssued && !isExecutionRunMutationForbidden(result));
                     }
                 } else {
                     await load();
@@ -903,7 +1074,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     message: resolveActionExecutionErrorMessage(error, t('runs.stop.failedToStopRun')),
                     diagnostic: transportIssued && error instanceof Error ? error.message : null,
                 });
-                setStopUnconfirmed(props.sessionId !== null && transportIssued);
+                setStopUnconfirmed(props.sessionId !== null && transportIssued && !isExecutionRunMutationForbidden(error));
             } finally {
                 setIsStopping(false);
             }
@@ -995,7 +1166,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const leadTitle = session ? getSessionName(session, leadServerId) : null;
     const presentation = props.presentation;
     const leadSessionId = props.sessionId;
-    const sendToSession = React.useMemo(() => (leadSessionId !== null && leadTitle && leadServerId ? {
+    const openRunHref = presentation === 'panel' && !transcriptMessage && leadSessionId !== null
+        ? buildSessionExecutionRunRouteHref({ sessionId: leadSessionId, serverId: explicitServerId, runId: props.runId })
+        : null;
+    const sendToSession = React.useMemo(() => (!sessionWriteDenied && leadSessionId !== null && leadTitle && leadServerId ? {
         sessionTitle: leadTitle,
         onSend: (resultText: string) => {
             fireAndForget(sendExecutionRunResultToSession({
@@ -1017,7 +1191,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 focusPrimaryComposer: () => requestRegisteredSessionComposerFocus({ serverId: leadServerId, sessionId: leadSessionId }),
             }), { tag: 'SessionExecutionRunDetailsView.sendToSession' });
         },
-    } : null), [actionScopeIsCurrent, executeAction, leadServerId, leadTitle, presentation, leadSessionId, router, runTitle, sendTemplate]);
+    } : null), [actionScopeIsCurrent, executeAction, leadServerId, leadTitle, presentation, leadSessionId, router, runTitle, sendTemplate, sessionWriteDenied]);
     // The one composer here answers this agent, and says so (lab `convo-C1`).
     // The composer invites a reply to who it talks to: a walkthrough conversation's recipient ("Walkthrough"),
     // else the Run's agent. Both entrances (pre-marker and tool-marker) use the same words.
@@ -1044,6 +1218,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                             runId: props.runId,
                             occurrenceId: cancellableInputTurn.occurrenceId,
                             turnId: cancellableInputTurn.turnId,
+                            ...(loadedIntent === 'side_question' ? { sideQuestion: true } : {}),
                         }, runOperation)
                         : { ok: false as const, error: t('runs.runDetails.controlFailed') }
                     : await executeAction('execution.run.ensure', { sessionId: props.sessionId, runId: props.runId, resume: true }, runOperation);
@@ -1060,13 +1235,19 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 setPendingInteraction(null);
             }
         })(), { tag: `SessionExecutionRunDetailsView.${kind}` });
-    }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, pendingInteraction,
+    }, [actionScopeIsCurrent, cancellableInputTurn, executeAction, runOperation, load, loadedIntent, pendingInteraction,
         props.runId, props.sessionId, resumeNeedsInput, runAddressKey]);
     const busyRun = targetRunTurnInFlight === true;
     const requestedRunAction = executionRunRecipientState.executionRunRequestedAction.kind;
+    const recoveringAttachedBoundedRun = props.sessionId !== null && composingResumeInput
+        && state.status === 'loaded' && state.run.runClass === 'bounded';
     const sendWithResume = promotedSideQuestion || composingResumeInput;
+    const submitDirectlyToRun = props.sessionId === null || (sendWithResume && !recoveringAttachedBoundedRun);
     const submitRunConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
-        if (props.sessionId === null ? !props.workspace : !sendWithResume) throw new Error(t('common.unavailable'));
+        if (!submitDirectlyToRun || (props.sessionId === null && !props.workspace)) throw new Error(t('common.unavailable'));
+        if ((props.sessionId === null || !composingResumeInput) && hasRawSessionAttachmentSelectionV1(submission.metaOverrides)) {
+            throw new Error(EXECUTION_RUN_RECOVERY_ATTACHMENT_REFUSAL_V1.error);
+        }
         const structuredInput = readHappierStructuredInputV1FromMeta(submission.metaOverrides);
         const requested = submission.requestedAction?.kind ?? requestedRunAction;
         const delivery = !busyRun || requested === 'enqueue'
@@ -1090,7 +1271,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         }
         submission.onOutboundHandoff();
         if (props.sessionId !== null) void load();
-    }, [actionScopeIsCurrent, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction]);
+    }, [actionScopeIsCurrent, composingResumeInput, executeAction, runOperation, load, sendWithResume, props.runId, props.sessionId, props.workspace, runAddressKey, busyRun, requestedRunAction, submitDirectlyToRun]);
     const submitScmConversationMessage = React.useCallback(async (submission: ParticipantComposerPreparedSubmission) => {
         if (state.status !== 'loaded' || state.run.intent !== 'scm_diff_summary' || !pendingOutboxScope) throw new Error(t('common.unavailable'));
         const output = ScmDiffSummaryGenerateOutputSchema.safeParse(structuredMeta?.payload ?? state.latestToolResult);
@@ -1118,10 +1299,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         void load();
     }, [actionScopeIsCurrent, browserContextRuntime?.composerContext.state, executeAction, load, pendingOutboxScope, props.runId, props.sessionId, props.workspace?.machineId, state, structuredMeta]);
     const submitRunMessage = state.status === 'loaded' && state.run.intent === 'scm_diff_summary'
-        ? submitScmConversationMessage : props.sessionId === null || sendWithResume ? submitRunConversationMessage : undefined;
+        ? submitScmConversationMessage : submitDirectlyToRun ? submitRunConversationMessage : undefined;
     const expressionAttachmentDelivery = submitRunMessage ? 'unavailable' as const : undefined;
-    const lastIdleTurn = state.status === 'loaded' && state.run.status === 'running' && !state.run.inputTurns?.current
-        ? state.run.inputTurns?.last : undefined;
+    const lastIdleTurn = state.status === 'loaded' ? readExecutionRunIdleInputTurn(state.run) : undefined;
     const failedTurn = lastIdleTurn?.state === 'failed' ? lastIdleTurn : null;
     const stoppedDetachedTurn = props.sessionId === null && lastIdleTurn?.state === 'cancelled';
     const runFailed = state.status === 'loaded' && state.run.status === 'failed';
@@ -1130,7 +1310,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
     const failedBeforeReply = runFailed && unfinishedAnswer === null && !structuredCard
         && runTranscriptMessages.every(message => message.kind === 'user-text');
     const renderMarker = transcriptMessage?.kind === 'tool-call' && !failedBeforeReply;
-    const runError = (lastIdleTurn?.state === 'completed' ? lastIdleTurn.error : failedTurn?.error)
+    const completionNotice = presentExecutionRunCompletionNotice(
+        state.status === 'loaded' ? readExecutionRunCompletionError(state.run, lastIdleTurn) : undefined,
+    );
+    const runError = failedTurn?.error
         ?? (runFailed ? state.run.error ?? markerFailure?.error ?? { code: 'execution_run_failed' } : undefined);
     const turnIssue = runError?.runtimeIssueV1;
     // With agent messages, the marker's transcript can present its own result.
@@ -1144,8 +1327,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         || (turnIssue !== undefined || runError?.refusedTool !== undefined) && typeof state.latestToolResult === 'string'
             && (state.latestToolResult === turnIssue?.sanitizedPreview || state.latestToolResult === state.run.error?.message)
     );
-    const showsConversation = props.sessionId !== null && Boolean(session) && transcriptToolId !== null && !structuredCard
-        && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
+    const showsConversation = props.sessionId === null ? hasDetachedTranscript
+        : Boolean(session) && transcriptToolId !== null && !structuredCard
+            && !renderMarker && (!failedBeforeReply || runTranscriptMessages.length > 0 || isRunSidechainHydrating);
+    const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
     const accountRecovery = turnFailure?.recovery ? <RoundButton
         testID="session-run-details-turn-failure-action" size="small" display="default" title={turnFailure.recovery}
         style={{ alignSelf: 'flex-start' }}
@@ -1154,6 +1339,36 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             router.push('/(app)/settings/connected-services');
         }}
     /> : null;
+    const ownerCanRecoverKey = props.sessionId === null ? actionScopeIsCurrent()
+        : session !== null && isSessionAccessOwner(session.access, session.accessLevel);
+    const runModel = modelRun?.resolvedSelection?.modelSelection;
+    const runConnectionId = runModel ? readSessionModelRefProviderConnectionId(runModel) : null;
+    const keyRecovery = turnFailure?.providerKeyError && ownerCanRecoverKey && runConnectionId ? <ProviderKeyRecovery
+        error={turnFailure.providerKeyError} connectionId={runConnectionId}
+        serverId={runActivityServerId ?? null}
+        machine={providerConnectionRouteTargetForAddress({
+            serverId: runActivityServerId ?? null, machineId: runActivityMachineId ?? session?.metadata?.machineId ?? null,
+        }).machine}
+        navigate={href => {
+            props.onRequestClose?.();
+            router.push(href as never);
+        }}
+    /> : null;
+    const visibleStartFailure = React.useContext(VisibleSessionStartFailureContext);
+    const recoveryMessages = showsMarkerConversation && transcriptMessage?.kind === 'tool-call' ? transcriptMessage.children
+        : showsConversation ? runTranscriptMessages : [];
+    // The marker and sidechain branches project the same agent rows. Match the Run's current issue
+    // to its committed notice; an older notice with the same error code is still history.
+    const recoveryMessage = keyRecovery && turnIssue
+        && !(visibleStartFailure?.code === turnIssue.code && visibleStartFailure.occurredAt === turnIssue.occurredAt)
+        ? findLast(recoveryMessages, message => {
+            if (message.kind !== 'agent-text' || message.isThinking) return false;
+            const issue = readRuntimeIssueMessageMeta(message.meta);
+            return issue?.code === turnIssue.code && issue.occurredAt === turnIssue.occurredAt;
+        })
+        : undefined;
+    const inlineKeyRecovery = recoveryMessage ? { messageId: recoveryMessage.id, action: keyRecovery } : null;
+    const headerKeyRecovery = inlineKeyRecovery ? null : keyRecovery;
     const sessionRecovery = showInTranscript ? {
         title: t('runPage.menu.showInTranscript'), onPress: showInTranscript,
     } : props.presentation === 'screen' && leadSessionId !== null ? {
@@ -1175,11 +1390,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         ? { kind: 'execution_run', runId: props.runId, sessionId: props.sessionId }
         : props.workspace ? { kind: 'execution_run', runId: props.runId, machineId: props.workspace.machineId } : null;
     // A walkthrough or commit-proposal Run offers its own notification beside the output it writes.
-    const notifyChoice = followSource && canMutateRunViaSessionRpc && state.status === 'loaded' && state.run.status === 'running'
+    const notifyChoice = followSource && hasLiveRunRpc && state.status === 'loaded' && state.run.status === 'running'
         && structuredMeta?.kind !== EXECUTION_RUN_KIND_BY_INTENT.scm_diff_summary
         ? <RunWorkNotifications source={followSource} serverId={explicitServerId} sheet /> : null;
     // On a phone the conversation gets the room: with the keyboard up, a choice standing above it left no line to read.
-    const showsMarkerConversation = props.sessionId !== null && Boolean(session) && !structuredCard && renderMarker;
     const notifyScrolls = deviceType === 'phone' && (showsConversation || showsMarkerConversation);
     const conversationFoot = state.status !== 'loaded' ? null : (
         <View style={{ paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s10 }}>
@@ -1206,7 +1420,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     submitPreparedMessage={props.sessionId === null || runRecipientSelected ? submitRunMessage : undefined}
                     expressionAttachmentDelivery={expressionAttachmentDelivery}
                     initialText={props.initialText}
-                    executionRunRequestedAction={executionRunRecipientState.executionRunRequestedAction}
+                    executionRunRequestedAction={recoveringAttachedBoundedRun
+                        ? { v: 2, kind: 'recover_execution_run' }
+                        : executionRunRecipientState.executionRunRequestedAction}
                     onExecutionRunRequestedActionSent={executionRunRecipientState.clearSentExecutionRunRequestedAction}
                     onExecutionRunRequestedActionRestored={executionRunRecipientState.restoreSentExecutionRunRequestedAction}
                     onDraftRetentionChange={props.sessionId === null ? onDetachedDraftRetentionChange : undefined}
@@ -1242,7 +1458,36 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             ) : null}
         </View>
     );
+    const chainTranscript = showsConversation ? (
+        <ChainTranscriptList
+            key={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
+            sessionId={props.sessionId ?? props.runId}
+            serverId={pendingScopeServerId ?? null}
+            datasetKey={props.sessionId === null ? runAddressKey : runTranscriptDatasetKey}
+            messages={runTranscriptMessages}
+            metadata={session?.metadata ?? null}
+            interaction={deriveReadOnlyTranscriptInteraction(interaction, state.status === 'error')}
+            isInitialLoadInFlight={isRunSidechainHydrating}
+            loadOlder={props.sessionId === null ? readOlderDetachedRun : loadOlderRunSidechain}
+            header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
+            pendingMessages={state.status === 'loaded' ? targetPending.messages : undefined}
+            discardedMessages={state.status === 'loaded' ? targetPending.discarded : undefined}
+            pendingRecipient={executionRunRecipient}
+            pendingRunTurnInFlight={targetRunTurnInFlight}
+            activity="run"
+            messageWrapperTestIdPrefix="session-run-details-transcript-message"
+        />
+    ) : null;
     const hasLoadedRun = state.status === 'loaded' && loadedRunAddressRef.current === runAddressKey;
+    const loadErrorCard = state.status === 'error' ? (
+        <SurfaceStateCard
+            testID="session-run-details-load-error"
+            kind="error"
+            title={t('runs.runDetails.failedToLoad')}
+            diagnosticCode={state.error === t('runs.runDetails.failedToLoad') ? null : state.error}
+            action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
+        />
+    ) : null;
     const content = detachedMachineOffline && !hasLoadedRun && state.status !== 'gone' ? (
         <SurfaceStateCard
             testID="session-run-details-offline"
@@ -1281,13 +1526,23 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         // loader, which re-enters the loading state above — no reconnect
         // subscription, retry timer or second load owner. The failure text may be
         // transport vocabulary, so it is the diagnostic behind Details.
-        <SurfaceStateCard
-            testID="session-run-details-load-error"
-            kind="error"
-            title={t('runs.runDetails.failedToLoad')}
-            diagnosticCode={state.error === t('runs.runDetails.failedToLoad') ? null : state.error}
-            action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
-        />
+        chainTranscript ? (
+            <ConversationDetailsFrame>
+                {/* The conversation is here; only the computer is missing. A line, not a failure over it. */}
+                {retainedTranscript ? (
+                    <SurfaceStateCard
+                        testID={retainedTranscript.hostAbsent ? 'session-run-details-offline' : 'session-run-details-gone'}
+                        kind="unavailable"
+                        size="line"
+                        iconName="desktop"
+                        title={retainedTranscript.hostAbsent ? t('session.machineOfflineNoticeTitle') : t('runPage.gone.title', { machine: machine.name })}
+                        reason={retainedTranscript.hostAbsent ? `${machine.name} · ${t('runPage.savedConversation')}` : t('runPage.savedConversation')}
+                        action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
+                    />
+                ) : loadErrorCard}
+                <View style={{ flex: 1, minHeight: 0 }}>{chainTranscript}</View>
+            </ConversationDetailsFrame>
+        ) : loadErrorCard
     ) : (
         <ConversationDetailsFrame composer={conversationFoot}>
                 {props.showInfoCard === false ? null : (
@@ -1303,6 +1558,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         originTitle={discussionOriginTitle}
                         machineName={machine.name}
                         machineReachable={machineReachable}
+                        folder={runFolder}
                         attention={attention}
                         setupWait={setupWait}
                         stopAction={canMutateRunViaSessionRpc && state.run.status === 'running'
@@ -1336,18 +1592,28 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     />
                 ) : null}
                 {fallbackReason ? (
-                    <Text testID="session-run-details-read-only-reason" style={{ color: theme.colors.text.secondary }}>
-                        {fallbackReason}
-                    </Text>
+                    <>
+                        <Text testID="session-run-details-read-only-reason" style={{ color: theme.colors.text.secondary }}>
+                            {fallbackReason}
+                        </Text>
+                        {state.source === 'transcript_fallback' && props.sessionId !== null && !props.sessionRemoved && session?.active !== false ? (
+                            <RoundButton
+                                testID="session-run-details-history-retry"
+                                size="small"
+                                display="secondary"
+                                style={{ alignSelf: 'flex-start' }}
+                                title={t('surfaceState.checkAgain')}
+                                onPress={() => load()}
+                            />
+                        ) : null}
+                    </>
                 ) : null}
                 {usageLimitRecovery ? (
                     <SessionUsageLimitRecoveryCard
                         testID="session-run-details-usage-limit-recovery"
                         serverId={runActivityServerId}
                         runRecoveryTarget={state.status === 'loaded' ? state.usageLimitRecoveryTarget : undefined}
-                        title={usageLimitRecovery.reason === 'capacity' ? t('session.usageLimitRecovery.overloadTitle')
-                            : usageLimitRecovery.reason === 'temporary_throttle' ? t('session.usageLimitRecovery.status.temporaryThrottle')
-                                : t('session.usageLimitRecovery.banner.waitingTitle')}
+                        title={readExecutionRunRecoveryWaitTitle(usageLimitRecovery)}
                         body={t('session.usageLimitRecovery.banner.waitingBody')}
                         quotaRetryAtMs={usageLimitRecovery.nextCheckAtMs}
                         resetAtMs={usageLimitRecovery.reason === 'usage_limit' ? usageLimitRecovery.resetAtMs : undefined}
@@ -1362,13 +1628,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         <TranscriptFailureNotice
                             text={[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                             issue={turnIssue ?? null}
-                            recovery={accountRecovery ?? (sessionRecovery ? <RoundButton
+                            recovery={headerKeyRecovery ?? accountRecovery ?? (sessionRecovery ? <RoundButton
                                 testID="session-run-details-turn-failure-action" size="small" display="secondary"
                                 style={{ alignSelf: 'flex-start' }} title={sessionRecovery.title} onPress={sessionRecovery.onPress}
                             /> : null)}
                         />
                     </View>
-                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure(runTranscriptMessages, turnFailure.message) ? <>
+                ) : turnFailure && !transcriptStatesFailure && !conversationStatesFailure(runTranscriptMessages, turnFailure.providerKeyError
+                    ? formatSessionFailureLine([turnFailure.message]) : turnFailure.message) ? <>
                     <Text testID="session-run-details-turn-failure" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
                         {[turnFailure.message, turnFailure.reset].filter(Boolean).join(' · ')}
                     </Text>
@@ -1378,7 +1645,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         lines={turnFailure.modelDetails}
                     /> : null}
                 </> : null}
-                {failedBeforeReply ? null : accountRecovery}
+                {completionNotice && !conversationStatesFailure(runTranscriptMessages, completionNotice) ? (
+                    <Text testID="session-run-details-completion-notice" accessibilityRole="alert" style={{ color: theme.colors.text.secondary }}>
+                        {completionNotice}
+                    </Text>
+                ) : null}
+                {failedBeforeReply ? null : headerKeyRecovery ?? accountRecovery}
                 {showPreMarkerState ? (
                     <View
                         testID="session-run-details-pre-marker-state"
@@ -1390,20 +1662,12 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         </Text>
                     </View>
                 ) : null}
-                {leadSessionId !== null && !transcriptMessage && transcriptToolRouteId ? (
+                {openRunHref ? (
                     <HappierPressable
                         accessibilityRole="button"
                         accessibilityLabel={t('toolView.open')}
-                        testID="session-run-details-open-tool-message"
-                        onPress={() => {
-                            navigateWithBlurOnWeb(() => {
-                                router.push(buildScopedSessionRouteHref({
-                                    sessionId: leadSessionId,
-                                    serverId: props.serverId ?? session?.serverId,
-                                    suffix: `/message/${encodeURIComponent(transcriptToolRouteId)}`,
-                                }));
-                            });
-                        }}
+                        testID="session-run-details-open-run"
+                        onPress={() => navigateWithBlurOnWeb(() => router.push(openRunHref as Href))}
                         style={{
                             alignSelf: 'flex-start',
                             paddingVertical: theme.space.s8,
@@ -1429,7 +1693,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     }}
                 />
             ) : null}
-            {props.sessionId !== null && stopUnconfirmed ? (
+            {props.sessionId !== null && showStopFallback ? (
                 <ExecutionRunStopFailedState
                     sessionId={props.sessionId}
                     serverId={explicitServerId ?? session?.serverId ?? null}
@@ -1448,9 +1712,9 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 </View>
             ) : hasStructuredResult ? stepsRow : null}
 
-            {canMutateRunViaSessionRpc && (state.run.status === 'running' || showResume) ? (
+            {(stopFailure && !showStopFallback) || (canMutateRunViaSessionRpc && (state.run.status === 'running' || showResume)) ? (
                 <View style={{ gap: theme.space.s8 }}>
-                    {stopFailure && !stopUnconfirmed ? <Text style={{ color: theme.colors.text.secondary }}>{stopFailure.message}</Text> : null}
+                    {stopFailure && !showStopFallback ? <Text style={{ color: theme.colors.text.secondary }}>{stopFailure.message}</Text> : null}
                     {interactionError ? <Text style={{ color: theme.colors.text.secondary }}>{interactionError}</Text> : null}
                     {showResume ? (
                         <HappierPressable
@@ -1542,6 +1806,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 exact-target pending rows; this view decides only whether the Run's own interaction
                 projection permits a composer. */}
             <SuggestedReplySubmitContext.Provider value={canSubmitSuggestedReply && pendingOutboxScope ? submitSuggestedReply : null}>
+            <RunProviderKeyRecoveryContext.Provider value={inlineKeyRecovery}>
             {showsMarkerConversation && props.sessionId !== null && session && transcriptMessage ? (
                 <SessionMessageDetailsView
                     sessionId={props.sessionId}
@@ -1551,28 +1816,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     bottomCleared
                     header={notifyScrolls ? notifyChoice : null}
                     recipientOverride={executionRunParticipantTargets[0]!.recipient}
+                    transcriptActivity="run"
+                    pendingRunTurnInFlight={targetRunTurnInFlight}
                 />
             ) : null}
-            {showsConversation && props.sessionId !== null && session ? (
-                // Bounded like the marker branch's transcript, so the shared list is measured
-                // identically on both paths.
+            {chainTranscript ? (
                 <View style={{ flex: 1, minHeight: 0 }}>
-                    <ChainTranscriptList
-                        key={runTranscriptDatasetKey}
-                        sessionId={props.sessionId}
-                        serverId={pendingScopeServerId ?? null}
-                        datasetKey={runTranscriptDatasetKey}
-                        messages={runTranscriptMessages}
-                        metadata={session.metadata ?? null}
-                        interaction={interaction}
-                        isInitialLoadInFlight={isRunSidechainHydrating}
-                        loadOlder={loadOlderRunSidechain}
-                        header={notifyScrolls && notifyChoice ? <View style={{ paddingBottom: theme.space.s12 }}>{notifyChoice}</View> : null}
-                        pendingMessages={targetPending.messages}
-                        discardedMessages={targetPending.discarded}
-                        pendingRecipient={executionRunRecipient}
-                        messageWrapperTestIdPrefix="session-run-details-transcript-message"
-                    />
+                    {props.sessionId === null ? (
+                        <DetachedRunTranscriptSource key={runAddressKey} runId={props.runId}
+                            serverId={pendingScopeServerId ?? null} loadOlder={readOlderDetachedRun}>
+                            {chainTranscript}
+                        </DetachedRunTranscriptSource>
+                    ) : chainTranscript}
                 </View>
             ) : props.sessionId !== null && hasTargetPending && (structuredCard || !renderMarker) ? (
                 // Before the Run resolves (no sidechain id yet), and beside a finished result: the
@@ -1581,12 +1836,14 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                     sessionId={props.sessionId}
                     serverId={pendingScopeServerId ?? null}
                     recipient={executionRunRecipient}
+                    pendingRunTurnInFlight={targetRunTurnInFlight}
                     pendingMessages={targetPending.messages}
                     discardedMessages={targetPending.discarded}
                     canOpenFiles={interaction.canOpenFiles === true}
                     canPreviewMedia={interaction.canPreviewMedia === true}
                 />
             ) : null}
+            </RunProviderKeyRecoveryContext.Provider>
             </SuggestedReplySubmitContext.Provider>
             </View>
         </ConversationDetailsFrame>

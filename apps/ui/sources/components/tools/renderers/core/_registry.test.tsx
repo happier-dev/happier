@@ -78,5 +78,6 @@ describe('toolViewRegistry', () => {
 
     it('falls back to a generic renderer for unknown tool names', () => {
         expect(getToolViewComponent('TotallyNewToolFromFutureProvider')).toBe(UnknownToolView);
+        expect(getToolViewComponent('TotallyNewToolFromFutureProvider', { includeUnknownFallback: false })).toBeNull();
     });
 });

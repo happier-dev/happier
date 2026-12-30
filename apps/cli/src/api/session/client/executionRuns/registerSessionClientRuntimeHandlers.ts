@@ -7,6 +7,7 @@ import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataAc
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
 import { registerSessionMessageReplyObservation } from '@/rpc/handlers/sessionMessageReply';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+import type { ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { projectExecutionRunSessionUpdateState } from '@/agent/runtime/bridges/executionRun/publicState';
 import type { ExecutionRunSessionUpdateState } from '@happier-dev/protocol/execution/runs/responseSchemas';
 
@@ -14,7 +15,7 @@ import { resolveAgentIdFromSessionMetadata, resolvePermissionIntentFromSessionMe
 import { parseSessionPermissionModeAlias } from '@happier-dev/protocol/sessions/metadata/permission-modes';
 import { readSessionWorkspaceWritesPolicyV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
-import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import type { SessionWorkerReportV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { AccountSettings, ActionExecutorDeps, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
@@ -22,6 +23,7 @@ import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { projectUsageLimitRecoveryMachineFailure } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
+import { controlDaemonScopedRuntimeAuthUsageLimitWait } from '@/daemon/controlClient';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { StoredCredentials } from '@/persistence';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -80,6 +82,7 @@ import { createRunnerManagedProviderRunSourceOpener } from '@/agent/runtime/sess
 import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/managed/resolvePurposeBindingSnapshot';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import {
     createRestrictedCurrentSessionListActionDependency,
@@ -165,6 +168,8 @@ export function registerSessionClientRuntimeHandlers(
         serverUrl: string;
         /** Verified restricted-runtime principal; absent for ordinary Account clients. */
         runtimePrincipalAccountId?: string;
+        /** The Session transport's proof for reading its own signed detail. */
+        sessionDetailProof?: Readonly<Record<string, string>>;
         /**
          * The Account credentials the owning composition may use for
          * Account-scoped Action policy and approval storage. A restricted
@@ -244,6 +249,7 @@ export function registerSessionClientRuntimeHandlers(
     }>,
 ): ReturnType<typeof registerSessionHandlers> & Readonly<{
     refreshDemandedMcpCatalog(signal?: AbortSignal): Promise<void>;
+    restrictedCurrentSessionList: ActionExecutorDeps['sessionList'];
     disposeExecutionRuns(reason?: ExecutionRunHostDisposeReason): Promise<void>;
 }> {
     if (params.session) {
@@ -332,6 +338,11 @@ export function registerSessionClientRuntimeHandlers(
     const sessionTransportMaterial = transcriptQueryContext.encryptionMode === 'plain'
         ? { mode: 'plain' as const }
         : { mode: 'e2ee' as const, dataEncryptionKey: transcriptQueryContext.encryptionKey };
+    const restrictedCurrentSessionList = params.sessionDetailProof ? createRestrictedCurrentSessionListActionDependency({
+        credentials: { token: params.token, encryption: null },
+        sessionId: params.sessionId, serverId: params.serverId, serverHttpBaseUrl: params.serverUrl,
+        material: sessionTransportMaterial, sessionDetailProof: params.sessionDetailProof,
+    }) : undefined;
     const parentProvider = resolveSessionClientParentProvider(params.metadata);
     const workingDirectory = params.metadataPath ?? sessionWorkingDirectory();
     const metadataMachineId = typeof (params.metadata as { machineId?: unknown })?.machineId === 'string'
@@ -576,7 +587,7 @@ export function registerSessionClientRuntimeHandlers(
         })(input);
     };
     const readCodingPromptBehavior = () => disposed ? null : params.sessionRuntimeControls?.readCodingPromptBehavior?.() ?? null;
-    const readAppliedChildSelection = async (options?: Readonly<{ waitForReady?: boolean; signal?: AbortSignal }>) => {
+    const readAppliedChildSelection = async (options?: Parameters<ExecutionRunAppliedParentSelectionReader>[0]) => {
         if (options?.waitForReady && !params.sessionRuntimeControls?.readAppliedChildSelection && !disposed) {
             await params.waitForAppliedChildSelectionReader?.(runtimeControlsLifetime.signal);
         }
@@ -606,11 +617,17 @@ export function registerSessionClientRuntimeHandlers(
             return result;
         };
     }
+    const readRetainedCrewRunStarts = async (signal?: AbortSignal) => {
+        const roles = disposed ? undefined : parentSessionForTools?.getSessionRoleContext?.();
+        return roles?.readRetainedSessionCrewRowsAsRuns?.()
+            ? await roles.readRetainedCrewRunStarts?.(signal) ?? null : undefined;
+    };
     const sessionInteractionHost = parentSessionForTools
         ? {
             session: parentSessionForTools,
             machineId: sessionMachineId,
             readOwnerAccountCredentials,
+            readRetainedCrewRunStarts,
             readCodingPromptBehavior,
             readAppliedChildSelection,
             readCurrentTurnId: () => disposed ? null : parentSessionForTools.getActiveTurnPermissionWitness?.()?.turnId,
@@ -635,6 +652,8 @@ export function registerSessionClientRuntimeHandlers(
             get resolveComposerAttachmentForDispatch() {
                 return readRuntimeCallback(() => params.sessionRuntimeControls?.resolveComposerAttachmentForDispatch);
             },
+            resolveSessionAttachment: (handle: Parameters<typeof sessionHandlersRegistration.resolveSessionAttachment>[0]) =>
+                sessionHandlersRegistration.resolveSessionAttachment(handle),
             prepareRunTeamCredentialProviderBinding: async ({ runId, agentId, selection: explicitSelection }: Readonly<{
                 runId: string;
                 agentId: string;
@@ -1061,8 +1080,9 @@ export function registerSessionClientRuntimeHandlers(
         sessionId: params.sessionId,
         getCurrentSessionMetadata: params.getSessionMetadata,
         getCurrentSessionProjectKey: () => parentSessionForTools?.getProjectKey(),
+        readCurrentSessionManagedDefaults: async () => await parentSessionForTools?.readCurrentManagedDefaults?.(),
         ...(parentSessionForTools ? {
-            postSessionUpdate: async (report: SessionUpdatePostInputV1, eventId?: string) => await parentSessionForTools.enqueueSessionEventCommitted({ type: 'worker-report', ...report }, eventId),
+            postSessionUpdate: async (report: SessionWorkerReportV1, eventId?: string) => await parentSessionForTools.enqueueSessionEventCommitted({ type: 'worker-report', ...report }, eventId),
             sessionMessageReplyPublisher: parentSessionForTools,
         } : {}),
         getCurrentSessionSkillItems: () => params.getCurrentSessionSkillItems
@@ -1110,7 +1130,13 @@ export function registerSessionClientRuntimeHandlers(
             accessPolicy: { kind: 'osUser' },
         },
     } satisfies Parameters<typeof createCliActionExecutor>[0];
-    const transcriptActionExecutor = createCliActionExecutor(sessionActionParams);
+    let transcriptExecutor: ReturnType<typeof createCliActionExecutor> | undefined;
+    const transcriptActionExecutor: RpcActionExecutor = {
+        execute: (actionId, input, context) => {
+            transcriptExecutor ??= createCliActionExecutor(sessionActionParams);
+            return transcriptExecutor.execute(actionId, input, context);
+        },
+    };
     const roleOverridesUnavailable = (reason: string) => {
         const error = Object.assign(new Error('account_role_overrides_unavailable'), {
             code: 'account_role_overrides_unavailable', reason, contextSource: 'account_lifetime',
@@ -1345,6 +1371,7 @@ export function registerSessionClientRuntimeHandlers(
             ? { createCapabilitiesApiClient: params.createCapabilitiesApiClient }
             : {}),
         getSessionMetadata: () => params.getSessionMetadata(),
+        goalConditionWriter: params.session,
         isUsageLimitRecoveryEnabled: () => resolveUsageLimitRecoveryEnabled({ serverUrl: params.serverUrl }),
         sessionRuntimeControls: params.sessionRuntimeControls ?? null,
         revalidateExplicitUserRequest: params.revalidateExplicitUserRequest,
@@ -1367,6 +1394,7 @@ export function registerSessionClientRuntimeHandlers(
             if (!rawSession) throw new Error('usage_limit_recovery_session_unavailable');
             return readLatestUsageLimitFailureIssue(rawSession);
         },
+        controlScopedRuntimeAuthUsageLimitWait: (request, signal) => controlDaemonScopedRuntimeAuthUsageLimitWait(request, { signal }),
         checkRuntimeAuthUsageLimitRecovery: async (request) => await callOwnDaemonForUsageLimit(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {
             sessionId: request.sessionId,
             ...(request.resumePromptMode !== undefined ? { resumePromptMode: request.resumePromptMode } : {}),
@@ -1442,6 +1470,7 @@ export function registerSessionClientRuntimeHandlers(
     };
 
     const executionRunHandlersRegistration = registerExecutionRunHandlers(params.rpcHandlerManager, {
+        readRetainedCrewRunStarts,
         sessionId: params.sessionId,
         resolveExecutionRunProfileCatalog: async (...input) => {
             // Explicit child selection skips applied-parent model readiness, but
@@ -1462,6 +1491,11 @@ export function registerSessionClientRuntimeHandlers(
             });
             return await resolveExecutionRunProfileCatalog(...input);
         },
+        readModelWithdrawal: async input => {
+            const { readRunnerExecutionRunModelWithdrawal } = await import('@/agent/runtime/session/process/runnerExecutionRunSnapshot');
+            return await readRunnerExecutionRunModelWithdrawal({ ...input, sessionId: params.sessionId });
+        },
+        reportArtifactSession: { ...sessionActionParams, rawSession: { machineId: sessionMachineId, path: workingDirectory } },
         readPromptCredentials: readOwnerAccountCredentials,
         resolveOwnAccountActionExecutor: async signal => {
             const roleParams = await resolveCredentialedRoleParams(signal);
@@ -1676,6 +1710,7 @@ export function registerSessionClientRuntimeHandlers(
     };
     let disposePromise: Promise<void> | null = null;
     return { refreshDemandedMcpCatalog: ownerAccountSnapshots.refreshDemandedMcpCatalog,
+        restrictedCurrentSessionList,
         readSessionAttachmentRequester: sessionHandlersRegistration.readSessionAttachmentRequester,
         resolveSessionAttachment: sessionHandlersRegistration.resolveSessionAttachment,
         disposeExecutionRuns,

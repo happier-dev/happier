@@ -6,7 +6,8 @@ export const MANAGED_AGENT_START_PHASE_V1 = 'machines.managed.agentStart';
 /** Bound Setup continues the exact admitted acquisition or its explicit Retry. */
 export const MANAGED_BOUND_SETUP_REPORT_ACTION_IDS_V1 = ['machines.managed.acquire', 'machines.managed.bootstrap.retry'] as const;
 import { RPC_METHODS } from '../../rpc/methods.js';
-import { readRecord } from '../../inputs/inputRecords.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/invokeActionIdV1.js';
+import { hasOwn, readRecord } from '../../inputs/inputRecords.js';
 import type { ExternalActionExecutionAuthorizationV1, ReviewedActionChildHttpProofV1 } from '../../actions/externalActionApi.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
 import { isSessionActionChildCreationRootV1 } from '../../sessions/creation/sessionCreationActionIdsV1.js';
@@ -81,11 +82,15 @@ export function readSessionAgentReadinessChildActionV1(
   reviewedChild: ReviewedActionChildHttpProofV1 | undefined,
   selectedTarget?: Readonly<{ machineId: string; installationId: string }>,
 ): SessionAgentReadinessActionIdV1 | null {
-  if (!binding || !isSessionAgentReadinessRootActionIdV1(binding.actionId) || !reviewedChild
-    || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
+  if (!binding || !reviewedChild || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId
     || selectedTarget && (selectedTarget.machineId !== binding.machineId || selectedTarget.installationId !== binding.installationId)) return null;
-  return Object.values(SESSION_AGENT_READINESS_CHILDREN_V1).find(child => child.action === reviewedChild.actionId
-    && child.role === reviewedChild.role)?.action ?? null;
+  const child = Object.values(SESSION_AGENT_READINESS_CHILDREN_V1).find(candidate => candidate.action === reviewedChild.actionId
+    && candidate.role === reviewedChild.role);
+  if (!child) return null;
+  // A contributed Start owns its selected Agent's read. Setup retains its ordinary admission.
+  const contributedInventory = binding.actionId === ACTION_INVOKE_ACTION_ID_V1 && binding.contributedActionId !== undefined
+    && child === SESSION_AGENT_READINESS_CHILDREN_V1.inventory;
+  return isSessionAgentReadinessRootActionIdV1(binding.actionId) || contributedInventory ? child.action : null;
 }
 
 /** These finite native leaves need invocation data, not requester Account content. */
@@ -240,10 +245,16 @@ export function managedAccountNativeReadEffectActionIdV1(rootActionId: string, r
     ? rootActionId : effectActionId;
 }
 
+/** Inventory Delete addresses a provider observation instead of a retained Machine. */
+export function hasManagedInventoryDeleteTargetV1(input: unknown): boolean {
+  return hasOwn(readRecord(input), 'providerInventory');
+}
+
 /** Deferred controls keep the same executor: its reconciler owns the idle wait. Home owns admission. */
-export function isManagedRetainedControlInvocation(actionId: string, _input: unknown): actionId is
+export function isManagedRetainedControlInvocation(actionId: string, input: unknown): actionId is
   'machines.managed.inspect' | typeof MANAGED_EXEC_ACTION_ID_V1 | typeof MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 | 'machines.managed.power.set' | 'machines.managed.delete' | 'machines.managed.resize'
   | 'machines.managed.rebuild' | typeof MANAGED_RETENTION_UPDATE_ACTION_ID_V1 | typeof MANAGED_CREATION_MUTATION_ACTION_IDS_V1[number] {
+  if (actionId === MANAGED_DELETE_ACTION_ID_V1 && hasManagedInventoryDeleteTargetV1(input)) return false;
   return actionId === 'machines.managed.inspect' || actionId === MANAGED_EXEC_ACTION_ID_V1 || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1
     || isManagedCreationMutationActionIdV1(actionId) || actionId === MANAGED_RETENTION_UPDATE_ACTION_ID_V1
     || actionId === 'machines.managed.resize' || actionId === 'machines.managed.rebuild'

@@ -76,14 +76,14 @@ export function installPromptMachineSocketBoundary() {
 
 /** Daemon fixture output uses the same pinned skill schema and Git hashes as real readers. */
 export function createPromptRegistrySkillFixture(input: Readonly<{ sourceId: string; itemId: string; title: string;
-    files: readonly Readonly<{ path: string; content: string; unixMode?: 0o644 | 0o755 }>[] }>) {
+    files: readonly Readonly<{ path: string; content: string | Uint8Array; unixMode?: 0o644 | 0o755 }>[] }>) {
     const files = input.files.map(file => ({ path: file.path, unixMode: file.unixMode ?? 0o644,
-        bytes: new TextEncoder().encode(file.content) } satisfies RegistrySkillFileBytesV1));
+        bytes: typeof file.content === 'string' ? new TextEncoder().encode(file.content) : file.content } satisfies RegistrySkillFileBytesV1));
     const commit = 'a'.repeat(40);
     const item = RegistryItemV1Schema.parse({ summary: { sourceId: input.sourceId, itemId: input.itemId, kind: 'skill',
         title: input.title, version: commit }, fetchedAt: 1, payload: { kind: 'skill', skill: {
             ref: { kind: 'gitTree', repo: 'https://github.com/fixture/skills', path: input.itemId, commit, treeSha: computeGitTreeShaV1(files) },
-            skillMarkdown: input.files.find(file => file.path === 'SKILL.md')?.content ?? '',
+            skillMarkdown: new TextDecoder().decode(files.find(file => file.path === 'SKILL.md')?.bytes),
             files: files.map(file => ({ path: file.path, unixMode: file.unixMode, size: file.bytes.length, blobSha: computeGitBlobShaV1(file.bytes) })),
         } } });
     const payload = RegistrySkillFilesPayloadV1Schema.parse(files.map(file => ({ path: file.path, unixMode: file.unixMode,

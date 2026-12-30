@@ -13,12 +13,15 @@ export type MachinePoolMutationScope = Readonly<{ sourceServerId: string; source
 export type MachinePoolReplaceScope = MachinePoolMutationScope & Readonly<{
     /** The exact list observed before this refresh started, for three-way stale-response merging. */
     baseline?: readonly MachinePoolViewV1[];
+    /** Support observed on this Home's definition list. */
+    loadLimitsSupported?: boolean;
 }>;
 export type MachinePoolsDomain = {
     machinePoolListByServerId: Record<string, MachinePoolViewV1[] | null>;
     machinePoolListStatusByServerId: Record<string, MachinePoolListStatus>;
     /** Account identity that owns each in-memory Home projection. Never render rows across a change. */
     machinePoolAccountIdByServerId: Record<string, string>;
+    machinePoolLoadLimitsSupportedByServerId: Partial<Record<string, boolean>>;
     beginMachinePoolAccountScope: (serverId: string, accountId: string) => void;
     replaceMachinePools: (pools: readonly MachinePoolViewV1[], scope: MachinePoolReplaceScope) => void;
     patchMachinePool: (pool: MachinePoolViewV1, scope: MachinePoolMutationScope) => void;
@@ -33,6 +36,8 @@ const samePoolView = (a: MachinePoolViewV1, b: MachinePoolViewV1) => (
     && a.pool.revision === b.pool.revision
     && a.pool.name === b.pool.name
     && a.pool.description === b.pool.description
+    && a.pool.maximumCpuBusyPercent === b.pool.maximumCpuBusyPercent
+    && a.pool.minimumFreeMemoryPercent === b.pool.minimumFreeMemoryPercent
     && sameStrictJsonValue(a.pool.members, b.pool.members)
     && a.availability.state === b.availability.state
     && (a.availability.state !== 'known' || (
@@ -45,6 +50,7 @@ const samePoolView = (a: MachinePoolViewV1, b: MachinePoolViewV1) => (
 export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: { set: StoreSet<S>; get: StoreGet<S> }): MachinePoolsDomain {
     return {
         machinePoolListByServerId: {}, machinePoolListStatusByServerId: {}, machinePoolAccountIdByServerId: {},
+        machinePoolLoadLimitsSupportedByServerId: {},
         beginMachinePoolAccountScope: (serverIdRaw, accountIdRaw) => set((state) => {
             const serverId = normalizeServerId(serverIdRaw);
             const accountId = normalizeAccountId(accountIdRaw);
@@ -57,7 +63,8 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
                 [serverId],
             );
             const hasUnscopedProjection = serverId in state.machinePoolListByServerId
-                || serverId in state.machinePoolListStatusByServerId;
+                || serverId in state.machinePoolListStatusByServerId
+                || serverId in state.machinePoolLoadLimitsSupportedByServerId;
             if (!currentAccountId && !hasUnscopedProjection) {
                 return { machinePoolAccountIdByServerId: nextAccounts } as Partial<S>;
             }
@@ -65,9 +72,14 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
             const nextStatuses = { ...state.machinePoolListStatusByServerId };
             delete nextPools[serverId];
             delete nextStatuses[serverId];
+            const nextSupport = { ...state.machinePoolLoadLimitsSupportedByServerId };
+            delete nextSupport[serverId];
             return {
                 machinePoolListByServerId: markChangedStorageKeys(nextPools, state.machinePoolListByServerId, [serverId]),
                 machinePoolListStatusByServerId: markChangedStorageKeys(nextStatuses, state.machinePoolListStatusByServerId, [serverId]),
+                machinePoolLoadLimitsSupportedByServerId: markChangedStorageKeys(
+                    nextSupport, state.machinePoolLoadLimitsSupportedByServerId, [serverId],
+                ),
                 machinePoolAccountIdByServerId: nextAccounts,
             } as Partial<S>;
         }),
@@ -116,9 +128,18 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
                     state.machinePoolListStatusByServerId,
                     [serverId],
                 );
+            const support = scope.loadLimitsSupported;
+            const machinePoolLoadLimitsSupportedByServerId = support === undefined
+                || support === state.machinePoolLoadLimitsSupportedByServerId[serverId]
+                ? state.machinePoolLoadLimitsSupportedByServerId
+                : markChangedStorageKeys(
+                    { ...state.machinePoolLoadLimitsSupportedByServerId, [serverId]: support },
+                    state.machinePoolLoadLimitsSupportedByServerId, [serverId],
+                );
             if (machinePoolListByServerId === state.machinePoolListByServerId
-                && machinePoolListStatusByServerId === state.machinePoolListStatusByServerId) return state;
-            return { machinePoolListByServerId, machinePoolListStatusByServerId } as Partial<S>;
+                && machinePoolListStatusByServerId === state.machinePoolListStatusByServerId
+                && machinePoolLoadLimitsSupportedByServerId === state.machinePoolLoadLimitsSupportedByServerId) return state;
+            return { machinePoolListByServerId, machinePoolListStatusByServerId, machinePoolLoadLimitsSupportedByServerId } as Partial<S>;
         }),
         patchMachinePool: (incoming, scope) => set((state) => {
             const serverId = normalizeServerId(scope.sourceServerId);
@@ -162,16 +183,22 @@ export function createMachinePoolsDomain<S extends MachinePoolsDomain>({ set }: 
         }),
         clearMachinePoolsForServer: (serverIdRaw) => set((state) => {
             const serverId = normalizeServerId(serverIdRaw);
-            if (!serverId || (!(serverId in state.machinePoolListByServerId) && !(serverId in state.machinePoolListStatusByServerId) && !(serverId in state.machinePoolAccountIdByServerId))) return state;
+            if (!serverId || (!(serverId in state.machinePoolListByServerId) && !(serverId in state.machinePoolListStatusByServerId) && !(serverId in state.machinePoolAccountIdByServerId)
+                && !(serverId in state.machinePoolLoadLimitsSupportedByServerId))) return state;
             const nextPools = { ...state.machinePoolListByServerId };
             const nextStatuses = { ...state.machinePoolListStatusByServerId };
             const nextAccounts = { ...state.machinePoolAccountIdByServerId };
             delete nextPools[serverId];
             delete nextStatuses[serverId];
+            const nextSupport = { ...state.machinePoolLoadLimitsSupportedByServerId };
+            delete nextSupport[serverId];
             delete nextAccounts[serverId];
             return {
                 machinePoolListByServerId: markChangedStorageKeys(nextPools, state.machinePoolListByServerId, [serverId]),
                 machinePoolListStatusByServerId: markChangedStorageKeys(nextStatuses, state.machinePoolListStatusByServerId, [serverId]),
+                machinePoolLoadLimitsSupportedByServerId: markChangedStorageKeys(
+                    nextSupport, state.machinePoolLoadLimitsSupportedByServerId, [serverId],
+                ),
                 machinePoolAccountIdByServerId: markChangedStorageKeys(nextAccounts, state.machinePoolAccountIdByServerId, [serverId]),
             } as Partial<S>;
         }),

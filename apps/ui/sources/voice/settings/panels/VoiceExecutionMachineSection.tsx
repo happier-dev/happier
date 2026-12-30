@@ -7,10 +7,9 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { useActiveMachineFacts } from '@/sync/store/hooks';
 import { useAccountSettingsScope } from '@/sync/store/settingsWriters';
 import { useConnectedAccountCatalog } from '@/sync/store/settings/useConnectedAccountCatalog';
-import { clearVoiceAutoTargetMachineChoice } from '@/voice/persistence/voiceAutoTargetMachineSettings';
 import { t } from '@/text';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
-import { resolveAccountVoiceCredentialSourceSelection } from '@/voice/credentials/accountVoiceCredential';
+import { resolveConversationCredentialSourceKind } from '@/voice/credentials/accountVoiceCredential';
 import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegistry';
 import { projectVoiceProviderSettings, type VoiceProviderRegistry } from '@/voice/registry/providerRegistry';
 import {
@@ -19,9 +18,9 @@ import {
 } from '@/voice/registry/readiness';
 import { resolveStoredVoiceProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { resolveVoiceConversationsMode } from '@happier-dev/protocol/voice/settings/providerSelection';
-import { applyVoiceExecutionMachineChoice } from '@/voice/settings/executionMachineChoice';
 import { useVoiceExecutionMachinePresentation } from '@/voice/credentials/useExecutionMachinePresentation';
-import { useVoiceSettingsMutable } from '@/voice/settings/useVoiceSettingsMutable';
+import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
+import { presentSettingWriteFailure } from '@/components/settings/shell/writeFailure';
 import { SettingAnchor, useSettingRevealRequested } from '@/components/settings/shell/SettingRow';
 import { VOICE_ADVANCED_SETTINGS, VOICE_CONVERSATIONS_SETTINGS, VOICE_DICTATION_SETTINGS } from '@/voice/settings/voiceSettingsDeclarations';
 
@@ -29,7 +28,6 @@ const defaultRegistry = createDefaultVoiceProviderRegistry();
 
 type VoiceExecutionMachineSectionProps = Readonly<{
   voice: VoiceSettings;
-  setVoice: (next: VoiceSettings) => void;
   popoverBoundaryRef?: React.RefObject<any> | null;
   registry?: VoiceProviderRegistry;
   intent?: 'conversations' | 'advanced';
@@ -61,28 +59,12 @@ export function VoiceExecutionMachineSection(props: VoiceExecutionMachineSection
     ? projectVoiceProviderSettings(entry, providerEnvelope)
     : null;
   let credentialSourceKind: VoiceProviderCredentialSourceKind | null = null;
-  if (
-    entry?.kind === 'voice.conversation-provider.v1'
-    && entry.declaration?.kind === 'conversation'
-    && entry.declaration.credentials
-  ) {
-    try {
-      credentialSourceKind = resolveAccountVoiceCredentialSourceSelection({
-        settings: accountSettings,
-        connectedPurposes: purposes.status === 'ready' && !purposes.stale ? purposes.value : null,
-        contribution: { pluginId: entry.pluginId, localId: entry.declaration.id },
-        credentialSlotId: entry.declaration.credentials.slot.id,
-        purpose: {
-          consumer: { pluginId: entry.pluginId, localId: entry.declaration.id },
-          purpose: entry.declaration.credentials.slot.purpose,
-        },
-        machineId: null,
-      }).selection.kind;
-    } catch {
-      // An unreadable source cannot establish a machine dependency. The
-      // canonical credential resolver retains its own fail-closed readiness.
-      credentialSourceKind = null;
-    }
+  try {
+    credentialSourceKind = resolveConversationCredentialSourceKind(
+      entry, accountSettings, purposes.status === 'ready' && !purposes.stale ? purposes.value : null,
+    );
+  } catch {
+    // The credential owner retains its fail-closed readiness.
   }
   const conversationRequiresExecutionMachine = entry && (
     settingsProjection === null || settingsProjection.status === 'ready'
@@ -117,8 +99,8 @@ type VoiceExecutionMachineSetting = typeof VOICE_CONVERSATIONS_SETTINGS.settings
  * and Dictation, "A Voice agent" in Think). It reads and writes the one Voice execution machine.
  */
 export function VoiceExecutionMachineInlineField(props: Readonly<{ setting: VoiceExecutionMachineSetting }>) {
-  const [voice, setVoice] = useVoiceSettingsMutable();
-  return <VoiceExecutionMachineControl voice={voice} setVoice={setVoice} setting={props.setting} inline />;
+  const voice = useSetting('voice');
+  return <VoiceExecutionMachineControl voice={voice} setting={props.setting} inline />;
 }
 
 function VoiceExecutionMachineControl(props: VoiceExecutionMachineSectionProps & Readonly<{
@@ -126,6 +108,7 @@ function VoiceExecutionMachineControl(props: VoiceExecutionMachineSectionProps &
   inline?: boolean;
 }>) {
   const { voice, setting } = props;
+  const writeSetting = useSettingActionWriter();
   const machines = useActiveMachineFacts();
   const settingsScope = useAccountSettingsScope();
   // Only a presented Machine control subscribes to Machine inventory and naming.
@@ -150,11 +133,15 @@ function VoiceExecutionMachineControl(props: VoiceExecutionMachineSectionProps &
     onChoose: () => selectMachine('auto'),
   };
 
-  const selectMachine = (id: string) => {
-    const machineId = String(id ?? '').trim();
+  const selectMachine = async (id: string) => {
+    const machineId = id.trim();
     if (!machineId) return;
-    if (machineId === 'auto') clearVoiceAutoTargetMachineChoice(settingsScope);
-    props.setVoice(applyVoiceExecutionMachineChoice(voice, machineId));
+    try {
+      const result = await writeSetting(setting, machineId);
+      if (!result.ok || result.result && typeof result.result === 'object' && 'ok' in result.result && result.result.ok === false) {
+        presentSettingWriteFailure(result);
+      }
+    } catch (error) { presentSettingWriteFailure(error); }
   };
   // New Session's Machine picker, with Automatic first; a fixed Machine away right now stays chosen and choosable.
   const field = (

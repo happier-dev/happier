@@ -10,15 +10,16 @@ import { buildQualifiedPluginContributionKey, qualifyPluginContributionReference
 
 import type { ResolvedAgentContribution, ResolvedInstallableContribution } from './types';
 
-/** Process grants permit alternate modes; only the selected transport requires its executable for setup. */
+/** Read the executable required for Agent setup from its runtime declaration. */
 export function resolveAgentRuntimeManagedDependencyId(
     agent: Pick<ResolvedAgentContribution, 'pluginId' | 'richDefinition'>,
 ): string | null {
     const definition = agent.richDefinition?.definition;
     const runtime = definition && 'runtime' in definition ? definition.runtime : undefined;
-    if (runtime?.kind !== 'acp' || runtime.transport.kind !== 'stdio'
-        || runtime.transport.executable.kind !== 'managedDependency') return null;
-    const reference = runtime.transport.executable.id;
+    const reference = runtime?.kind === 'custom' ? runtime.managedDependency
+        : runtime?.transport.kind === 'stdio' && runtime.transport.executable.kind === 'managedDependency'
+            ? runtime.transport.executable.id : undefined;
+    if (!reference) return null;
     if (typeof reference !== 'string') return buildQualifiedPluginContributionKey(reference);
     return agent.pluginId
         ? buildQualifiedPluginContributionKey(qualifyPluginContributionReferenceV1(reference, agent.pluginId))
@@ -61,6 +62,14 @@ type PinnedArchiveProjectionInput = ManagedDependencyProjectionInput<PinnedArchi
 
 type ManagedJavaScriptPackageSourceV2 = Extract<PluginManagedDependencyContributionV2['sources'][number], { kind: 'managedJavaScriptPackage' }>;
 
+export function projectManagedJavaScriptPackageSource(source: ManagedJavaScriptPackageSourceV2) {
+    return {
+        kind: 'managed_package' as const, packageManager: 'managed_js_runtime' as const,
+        packageName: source.packageName, version: source.version,
+        ...(source.dependencyPins === undefined ? {} : { dependencyPins: source.dependencyPins }),
+    };
+}
+
 export function projectManagedJavaScriptPackageInstallableDescriptor(
     input: ManagedDependencyProjectionInput<ManagedJavaScriptPackageSourceV2>,
 ): InstallableDependencyDescriptor | null {
@@ -69,7 +78,7 @@ export function projectManagedJavaScriptPackageInstallableDescriptor(
     return InstallableDependencyDescriptorSchema.parse({
         id: input.source.installId, key: input.source.installId, kind: 'dep', version: '1', capabilityId: input.source.installId,
         display: { name: gate.title }, description: gate.description,
-        source: { kind: 'managed_package', packageManager: 'managed_js_runtime', packageName: input.source.packageName, version: input.source.version },
+        source: projectManagedJavaScriptPackageSource(input.source),
         binary: { commands: [gate.executable], systemFirst: false, managedFallback: true },
         defaultPolicy: { autoInstallWhenNeeded: false, autoUpdateMode: 'off' },
         consent: { install: 'not_required', update: 'required' }, stability: { experimental: true, supported: true },
@@ -159,7 +168,7 @@ function resolveManagedDependencyProjectionGate(
         title,
         executable,
         // Tools shows this as the row's line: say what Happier does with it, never the plugin and dependency ids.
-        description: localizedFallback(input.definition.description) ?? 'Installed and kept up to date by Happier.',
+        description: localizedFallback(input.definition.description) ?? 'Installed by Happier.',
     };
 }
 

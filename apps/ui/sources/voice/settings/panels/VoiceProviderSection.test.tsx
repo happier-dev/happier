@@ -1,3 +1,4 @@
+import { HAPPIER_HOSTED_VOICE_PROVIDER_ID } from '@happier-dev/protocol/voice/settings/hostedConversation';
 import React from 'react';
 import { createMachineReadBatchResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { z } from 'zod/mini';
@@ -458,6 +459,30 @@ describe('VoiceProviderSection', () => {
         expect(providerChoiceDetail(row)).toContain(t('settingsVoice.pages.conversations.externalModeMachineCatalog'));
     });
 
+    it.each([
+        ['mode', null],
+        ['personaId', null],
+        ['personaId', HAPPIER_HOSTED_VOICE_PROVIDER_ID],
+    ] as const)('reveals the searched %s setting with service %s without writing', async (settingId, providerId) => {
+        const { VoiceProviderSection } = await import('./VoiceProviderSection');
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { VOICE_CONVERSATIONS_SETTINGS } = await import('@/voice/settings/voiceSettingsDeclarations');
+        const setting = VOICE_CONVERSATIONS_SETTINGS.settings[settingId].anchor;
+        accountFixture.replaceVoice({ ...accountFixture.settings.voice, providerId });
+        const setVoice = vi.fn();
+        const screen = await renderScreen(
+            <DestinationInstanceHost tabId="voice-setting-search" ref={{ kind: 'settings', params: { setting } }}
+                pathname="/settings/voice/conversations" navigation={{ push: vi.fn(), replace: vi.fn(), back: vi.fn() }} focused visible>
+                <VoiceProviderSection voice={accountFixture.settings.voice} setVoice={setVoice} happierVoiceSupported={true} platformOs="web" />
+            </DestinationInstanceHost>,
+        );
+        expect(screen.findByTestId(`setting-reveal.${setting}`)).not.toBeNull();
+        if (settingId === 'mode') expect(findModeRow(screen.tree, 'hosted')).toBeTruthy();
+        else if (providerId) expect(screen.findByTestId('settings.voice.hosted.persona')).not.toBeNull();
+        else expect(screen.findByTestId('settings.voice.searchPrerequisite')).not.toBeNull();
+        expect(setVoice).not.toHaveBeenCalled();
+    });
+
     it('says a Voice machine is needed when External Realtime has no selectable service', async () => {
         const { VoiceProviderSection } = await import('./VoiceProviderSection');
         const { replaceExternalVoiceProviderProjectionAuthority, removeExternalVoiceProviderRegistration } =
@@ -513,7 +538,7 @@ describe('VoiceProviderSection', () => {
             && node.props.testID.endsWith('.recover') && typeof node.props.onPress === 'function')[0];
         expect(recovery).toBeDefined();
         await pressTestInstanceAsync(recovery!);
-        expect(navigate).toHaveBeenCalledExactlyOnceWith('select_execution_machine');
+        expect(navigate).toHaveBeenCalledExactlyOnceWith('select_execution_machine', 'conversation_stt');
         expect(selectionKind).toBe('selected_unreachable');
         expect(setVoice).not.toHaveBeenCalled();
         expect(storage.getState().settings.voice).toBe(voice);
@@ -1739,7 +1764,7 @@ describe('VoiceProviderSection', () => {
         const recover = recoverActions(screen.tree.root)[0];
         expect(recover).toBeTruthy();
         await act(async () => { recover.props.onPress(); });
-        expect(onRecoveryAction).toHaveBeenCalledWith('open_provider_settings');
+        expect(onRecoveryAction).toHaveBeenCalledWith('open_provider_settings', 'conversation_stt');
 
         const withoutRecoveryHandler = await renderScreen(React.createElement(VoiceProviderSection, {
             voice: settingsParse({ voice: {
@@ -2334,7 +2359,10 @@ describe('VoiceProviderSection', () => {
             capabilities: { surfaces: [], sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
         } };
         const defaults = readLocalConversationVoiceSettings(accountFixture.settings.voice);
-        const voice = writeLocalConversationVoiceSettings({ ...accountFixture.settings.voice, providerId: 'local_conversation' }, {
+        const voice = writeLocalConversationVoiceSettings({
+            ...accountFixture.settings.voice, providerId: 'local_conversation',
+            ...(agentSource === 'agent' ? { executionMachine: { mode: 'fixed', machineId: 'machine-1' } } : {}),
+        }, {
             ...defaults, conversationMode: 'agent',
             agent: { ...defaults.agent, agentSource, agentId: 'claude', agentTargetKey: 'backend:claude', agentIdentity: null },
             stt: { ...defaults.stt, provider: 'device' }, tts: { ...defaults.tts, provider: 'device' },
@@ -2445,6 +2473,31 @@ describe('VoiceProviderSection', () => {
         expect(machineRequests.length).toBe(requestsBefore);
         expect(getVoiceSessionFailedAttempt('local_conversation', { ...accountFixture.scope, accountId: 'other-account' })).toBeNull();
         expect(getVoiceSessionFailedAttempt('other-provider', accountFixture.scope)).toBeNull();
+        if (agentSource === 'agent') {
+            const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+            const { useVoiceSetupBlock } = await import('../setup/VoiceSetupItem');
+            const { router } = await import('expo-router');
+            const push = vi.spyOn(router, 'push');
+            onTestFinished(() => { push.mockRestore(); });
+            function HomeSetupPanel() {
+                return useVoiceSetupBlock({ layout: 'wide' })?.renderPanel?.({ close() {} }) ?? null;
+            }
+            // The inventory is already loaded. Mount without the fixture's eager capability prime.
+            const setupScreen = await renderTestScreen(<InjectedAuthProvider credentials={accountFixture.credentials}>
+                <HomeSetupPanel />
+            </InjectedAuthProvider>, { wrapper: ({ children }) => <ModalProvider>{children}</ModalProvider> });
+            try {
+                await vi.waitFor(() => expect(setupScreen.findByTestId('voice-setup.step.readiness.recover')).not.toBeNull());
+                await pressTestInstanceAsync(setupScreen.findByTestId('voice-setup.step.readiness.recover')!);
+                expect(push).toHaveBeenLastCalledWith({
+                    pathname: '/(app)/settings/agents/[agentId]',
+                    params: expect.objectContaining({ agentId: 'claude', machineId: 'machine-1' }),
+                });
+            } finally {
+                await setupScreen.unmount();
+            }
+        }
+        expect(countDetects() - afterFirstOpen).toBe(0);
         setDetectResult('signedIn');
         await act(async () => { screen.tree.root.findByType('ColdHome').props.checkReadiness(); });
         await vi.waitFor(() => expect(screen.tree.root.findByType('ColdHome').props)

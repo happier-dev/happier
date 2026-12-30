@@ -603,6 +603,11 @@ export async function listGithubChangedFiles(
       : null,
   ]);
   if (captured !== null && !captured.ok) return unavailable(toTriageFailure(captured.failure));
+  // The reader's repository ID is an internal identity witness. Only comparison evidence crosses the Action boundary.
+  const capturedEvidence = captured?.ok ? {
+    baseOid: captured.value.baseOid, headOid: captured.value.headOid, totalFileCount: captured.value.totalFileCount,
+    title: captured.value.title, ...(captured.value.url === undefined ? {} : { url: captured.value.url }),
+  } : null;
   const locator = Object.freeze({ providerId: 'github' as const, repository: repository ?? '', number });
   if (captured?.ok && pinnedComparison !== null) {
     const pinned = pinnedComparison;
@@ -636,9 +641,9 @@ export async function listGithubChangedFiles(
   if (captured?.ok && request.comparison === 'head') {
     return Object.freeze({ kind: 'pullRequestHead', locator, headOid: captured.value.headOid });
   }
-  if (captured?.ok && previous !== undefined && (previous.baseOid !== captured.value.baseOid || previous.headOid !== captured.value.headOid || previous.totalFileCount !== captured.value.totalFileCount)) {
+  if (capturedEvidence && previous !== undefined && (previous.baseOid !== capturedEvidence.baseOid || previous.headOid !== capturedEvidence.headOid || previous.totalFileCount !== capturedEvidence.totalFileCount)) {
     return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
-      comparison: Object.freeze({ ...captured.value, locator, beforeOid: previous.beforeOid, baseOid: previous.baseOid, headOid: previous.headOid, totalFileCount: previous.totalFileCount,
+      comparison: Object.freeze({ ...capturedEvidence, locator, beforeOid: previous.beforeOid, baseOid: previous.baseOid, headOid: previous.headOid, totalFileCount: previous.totalFileCount,
         enumeratedFileCount: previous.enumeratedFileCount, freshness: 'stale', inventory: 'incomplete', content: previous.contentIncomplete ? 'incomplete' : 'complete', reasons: Object.freeze(['source_changed']) }),
     });
   }
@@ -671,7 +676,7 @@ export async function listGithubChangedFiles(
     }
   }
   if (before !== null && !before.ok) return unavailable(toTriageFailure(before.failure));
-  const endpoints = captured?.ok && before?.ok ? { ...captured.value, beforeOid: before.value } : null;
+  const endpoints = capturedEvidence && before?.ok ? { ...capturedEvidence, beforeOid: before.value } : null;
 
   if (!page.ok) {
     if (endpoints) return Object.freeze({ kind: 'changedFiles', rows: Object.freeze([]), omittedRowCount: 0, projectionTruncated: false,
@@ -787,6 +792,7 @@ export async function readGithubFeedback(
     ...(row.url !== null ? { url: row.url } : {}),
     ...(row.truncated === true ? { truncated: true as const } : {}),
     ...(row.editable === true ? { editable: true as const } : {}),
+    ...(row.deletable === true ? { deletable: true as const } : {}),
     ...(row.suggestions ? { suggestions: row.suggestions } : {}),
   });
   if (result.kind === 'all') {
@@ -1473,32 +1479,7 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   }
   const queueId = native?.queue ? projectGithubDetailIdentifierV1(native.queue.id) : null;
   const nodeId = projectGithubDetailIdentifierV1(read.facts.nodeId ?? native?.nodeId ?? '');
-  projectionTruncated ||= queueId?.truncated === true || nodeId?.truncated === true || rules?.projectionTruncated === true;
-  const strictBehind = nativeState === 'BEHIND' && rules?.upToDateRequired === true;
-  const blocked = nativeState === 'BLOCKED' || restBlocked
-    || knownBlocker || strictBehind || rules?.queueRequired === true;
-  const merge: Status['merge'] = {
-    state: superseded ? 'unknown' : structuralDraft ? 'blocked' : conflicts ? 'conflicts' : blocked ? 'blocked'
-      : stateAllowed && surface?.state !== 'unknown' && surface?.state !== 'knownIncomplete' ? 'mergeable' : 'unknown',
-    blocker: superseded ? null : structuralDraft ? 'Draft pull request' : conflicts ? 'Merge conflicts'
-      : requiredCheckBlocker ? 'Required checks have not passed' : reviewBlocker
-        ? decision === 'changes-requested' ? 'Changes requested' : 'Review required'
-        : strictBehind ? 'Branch must be up to date' : rules?.queueRequired === true ? 'Merge queue required'
-          : blocked ? 'Blocked on GitHub' : null,
-    draft: superseded ? null : read.facts.draft, nativeState,
-    conflicts: fixSnapshot.conflicts,
-    nodeId: nodeId === null || nodeId.truncated ? null : nodeId.value,
-    canMergeWithoutWaiting: native?.canMergeWithoutWaiting ?? null,
-    viewerCanUpdate: native?.viewerCanUpdate ?? null,
-    viewerCanEnableAutoMerge: native?.viewerCanEnableAutoMerge ?? null,
-    viewerCanDisableAutoMerge: native?.viewerCanDisableAutoMerge ?? null,
-    queueRequired: rules?.queueRequired ?? null,
-    upToDateRequired: rules?.upToDateRequired ?? null,
-    ...(native?.queue === null ? { queue: null } : queueId && !queueId.truncated && native?.queue
-      ? { queue: { ...native.queue, id: queueId.value, state: native.queue.state === null ? null : text(native.queue.state) || null } } : {}),
-    autoMerge: superseded ? null : read.facts.autoMerge ?? null,
-    ...(rules === null ? {} : { branchRules: rules.value }),
-  };
+  projectionTruncated ||= queueId?.truncated === true || nodeId?.truncated === true;
   const head = text(read.overview.headBranch ?? '');
   const base = text(read.overview.baseBranch ?? '');
   const observedHead = projectGithubDetailIdentifierV1(surface?.observation?.currentHeadSha ?? read.facts.headRevision ?? '');
@@ -1535,53 +1516,92 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
     && typeof repository.archived === 'boolean'
     && Object.values(repository.mergeSettings).every(value => typeof value === 'boolean')
     ? { kind: 'capabilities' as const, ...capabilities } : undefined;
-  const rows = [
-    ...checkRows.map((row) => ({ kind: 'check' as const, row })),
-    ...reviewRows.map((row) => ({ kind: 'reviewer' as const, row })),
-    ...threadRows.map((row) => ({ kind: 'thread' as const, row })),
-    ...(rules?.value.rows.map((row) => ({ kind: 'branchRule' as const, row })) ?? []),
-  ];
-  const fitted = fitActionResultSequenceV1(rows, (included, omittedCount): Status => {
-    const checks = included.flatMap((item) => item.kind === 'check' ? [item.row] : []);
-    const includedReviewers = included.flatMap((item) => item.kind === 'reviewer' ? [item.row] : []);
-    const threads = included.flatMap((item) => item.kind === 'thread' ? [item.row] : []);
-    const status: Status = {
-      kind: 'status', observedAtMs,
-      ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }),
-      ...(title === undefined ? {} : { title }),
-      ...(sourceUrl === null ? {} : { sourceUrl }),
-      checks: { state, passed: surface?.passingCount ?? null, failed: surface?.failingCount ?? null,
-        pending: surface?.runningCount ?? null,
-        total: state === 'complete' || state === 'none' ? surface?.observations.length ?? null : null,
-        rows: checks, incomplete: checkIncomplete || checks.length < checkRows.length,
-        ...(requirementsFailure === null ? {} : { failure: requirementsFailure }),
-      },
-      review: { decision: decision === 'changes-requested' ? 'changesRequested'
-        : decision === 'review-required' ? 'reviewRequired' : decision,
-        reviewers: includedReviewers, incomplete: reviewIncomplete || includedReviewers.length < reviewRows.length,
-        threads: { rows: threads,
-          incomplete: fixSnapshot.threads.incomplete || requirementsFailure !== null || threads.length < threadRows.length,
+  const { draft, autoMerge } = read.facts;
+  const fitStatus = (rules: Awaited<ReturnType<typeof readGithubBranchRulesForStatus>> | null) => {
+    const strictBehind = nativeState === 'BEHIND' && rules?.upToDateRequired === true;
+    const blocked = nativeState === 'BLOCKED' || restBlocked
+      || knownBlocker || strictBehind || rules?.queueRequired === true;
+    const merge: Status['merge'] = {
+      state: superseded ? 'unknown' : structuralDraft ? 'blocked' : conflicts ? 'conflicts' : blocked ? 'blocked'
+        : stateAllowed && surface?.state !== 'unknown' && surface?.state !== 'knownIncomplete' ? 'mergeable' : 'unknown',
+      blocker: superseded ? null : structuralDraft ? 'Draft pull request' : conflicts ? 'Merge conflicts'
+        : requiredCheckBlocker ? 'Required checks have not passed' : reviewBlocker
+          ? decision === 'changes-requested' ? 'Changes requested' : 'Review required'
+          : strictBehind ? 'Branch must be up to date' : rules?.queueRequired === true ? 'Merge queue required'
+            : blocked ? 'Blocked on GitHub' : null,
+      draft: superseded ? null : draft, nativeState,
+      conflicts: fixSnapshot.conflicts,
+      nodeId: nodeId === null || nodeId.truncated ? null : nodeId.value,
+      canMergeWithoutWaiting: native?.canMergeWithoutWaiting ?? null,
+      viewerCanUpdate: native?.viewerCanUpdate ?? null,
+      viewerCanEnableAutoMerge: native?.viewerCanEnableAutoMerge ?? null,
+      viewerCanDisableAutoMerge: native?.viewerCanDisableAutoMerge ?? null,
+      queueRequired: rules?.queueRequired ?? null,
+      upToDateRequired: rules?.upToDateRequired ?? null,
+      ...(native?.queue === null ? { queue: null } : queueId && !queueId.truncated && native?.queue
+        ? { queue: { ...native.queue, id: queueId.value, state: native.queue.state === null ? null : text(native.queue.state) || null } } : {}),
+      autoMerge: superseded ? null : autoMerge ?? null,
+    };
+    const rows = [
+      ...checkRows.map((row) => ({ kind: 'check' as const, row })),
+      ...reviewRows.map((row) => ({ kind: 'reviewer' as const, row })),
+      ...threadRows.map((row) => ({ kind: 'thread' as const, row })),
+      ...(rules?.value.rows.map((row) => ({ kind: 'branchRule' as const, row })) ?? []),
+    ];
+    return fitActionResultSequenceV1(rows, (included, omittedCount): Status => {
+      const checks = included.flatMap((item) => item.kind === 'check' ? [item.row] : []);
+      const includedReviewers = included.flatMap((item) => item.kind === 'reviewer' ? [item.row] : []);
+      const threads = included.flatMap((item) => item.kind === 'thread' ? [item.row] : []);
+      const status: Status = {
+        kind: 'status', observedAtMs,
+        ...(refreshAfterMs === undefined ? {} : { refreshAfterMs }),
+        ...(title === undefined ? {} : { title }),
+        ...(sourceUrl === null ? {} : { sourceUrl }),
+        checks: { state, passed: surface?.passingCount ?? null, failed: surface?.failingCount ?? null,
+          pending: surface?.runningCount ?? null,
+          total: state === 'complete' || state === 'none' ? surface?.observations.length ?? null : null,
+          rows: checks, incomplete: checkIncomplete || checks.length < checkRows.length,
           ...(requirementsFailure === null ? {} : { failure: requirementsFailure }),
         },
-      },
-      merge: rules === null ? merge : { ...merge, branchRules: { ...rules.value,
-        rows: included.flatMap((item) => item.kind === 'branchRule' ? [item.row] : []),
-        state: included.filter((item) => item.kind === 'branchRule').length < rules.value.rows.length ? 'incomplete' : rules.value.state,
-      } }, branch, facts: facts.facts,
-      ...(projectionTruncated || facts.dropped || omittedCount > 0 ? { projectionTruncated: true } : {}),
-    };
-    // Offers are sized with the same returned candidate. An omitted requirement
-    // makes its acknowledgement incomplete before any bypass variant is emitted.
-    if (options.instance !== undefined && !superseded && repositoryKey !== null) {
-      const operations = buildGithubPullRequestOperationsV1({
-        target: { instance: options.instance, localRef: admitted.localRef,
-          routingToken: repositoryKey },
-        state: entryState, headRevision, overview: { kindId: 'pull-request', ...overview }, capabilities, status,
-      });
-      if (operations !== undefined) return { ...status, operations };
+        review: { decision: decision === 'changes-requested' ? 'changesRequested'
+          : decision === 'review-required' ? 'reviewRequired' : decision,
+          reviewers: includedReviewers, incomplete: reviewIncomplete || includedReviewers.length < reviewRows.length,
+          threads: { rows: threads,
+            incomplete: fixSnapshot.threads.incomplete || requirementsFailure !== null || threads.length < threadRows.length,
+            ...(requirementsFailure === null ? {} : { failure: requirementsFailure }),
+          },
+        },
+        merge: rules === null ? merge : { ...merge, branchRules: { ...rules.value,
+          rows: included.flatMap((item) => item.kind === 'branchRule' ? [item.row] : []),
+          state: included.filter((item) => item.kind === 'branchRule').length < rules.value.rows.length ? 'incomplete' : rules.value.state,
+        } }, branch, facts: facts.facts,
+        ...(projectionTruncated || rules?.projectionTruncated || facts.dropped || omittedCount > 0 ? { projectionTruncated: true } : {}),
+      };
+      // Offers are sized with the same returned candidate. An omitted requirement
+      // makes its acknowledgement incomplete before any bypass variant is emitted.
+      if (options.instance !== undefined && !superseded && repositoryKey !== null) {
+        const operations = buildGithubPullRequestOperationsV1({
+          target: { instance: options.instance, localRef: admitted.localRef,
+            routingToken: repositoryKey },
+          state: entryState, headRevision, overview: { kindId: 'pull-request', ...overview }, capabilities, status,
+        });
+        if (operations !== undefined) return { ...status, operations };
+      }
+      return status;
+    }, options.projectEnvelope === undefined ? undefined : status => options.projectEnvelope!(status, sharedCapabilities, surface));
+  };
+  let fitted = fitStatus(rules);
+  // Only an offer that fits the response and would otherwise be shown needs this second read.
+  if (rules === null && fitted.result.operations?.alternatives.some((option) => option.id === 'withoutWaiting')) {
+    if (baseBranch) {
+      const outcome = await readBranchRulesSafe(baseBranch);
+      if (outcome.kind === 'unavailable') return { status: unavailable(outcome.failure) };
+      fitted = fitStatus(outcome.value);
+    } else {
+      fitted = fitStatus({ value: { state: 'unknown', rows: [] }, queueRequired: null,
+        upToDateRequired: null, projectionTruncated: false });
     }
-    return status;
-  }, options.projectEnvelope === undefined ? undefined : status => options.projectEnvelope!(status, sharedCapabilities, surface));
+  }
   return { status: TriagePullRequestStatusResultV1Schema.parse(fitted.result), surface,
     ...(sharedCapabilities === undefined ? {} : { capabilities: sharedCapabilities }) };
 }

@@ -26,7 +26,7 @@ type Drill = Readonly<{ check?: DatabaseOperationResultV1; rolledBack?: string; 
  * coordinator, the operation store and the restore Action are the real ones. */
 async function withDrills(use: (run: (drill: Drill) => Promise<Readonly<{ state: string; confirm: unknown; running: readonly string[] }>>) => Promise<void>) {
     await withTempDir('restore-drill-', async root => {
-        const identity = identityStore.readOrCreateInstallationIdentitySync(join(root, 'identity.json'));
+        const identity = await identityStore.readOrCreateInstallationIdentity(join(root, 'identity.json'));
         vi.spyOn(identityStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
         const installation = vi.spyOn(identityStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
         try {

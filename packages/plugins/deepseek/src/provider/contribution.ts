@@ -19,7 +19,7 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
         streaming: 'supported',
         toolRoundTrips: 'supported',
         statefulResponses: 'unknown',
-        reasoningControls: 'unknown',
+        reasoningControls: 'supported',
       },
     },
     {
@@ -30,7 +30,7 @@ export const DEEPSEEK_PROVIDER_CONTRIBUTION = {
         streaming: 'supported',
         toolRoundTrips: 'supported',
         statefulResponses: 'unknown',
-        reasoningControls: 'unknown',
+        reasoningControls: 'supported',
       },
     },
     {

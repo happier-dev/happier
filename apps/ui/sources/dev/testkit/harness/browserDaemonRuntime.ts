@@ -47,7 +47,7 @@ export async function loadBrowserAutomationMachineForTests(adapter: unknown) {
         recordHumanInput(view: View & Readonly<{ authority: 'present_user' }>): Promise<unknown>;
         handBack(view: View & Readonly<{ authority: 'present_user' }>): Promise<Readonly<{ ok: boolean }>>;
         /** The address field and the other toolbar commands. */
-        executeControlCommand(command: BrowserCommandV1 & View, authority: 'present_user',
+        executeControlCommand(command: BrowserCommandV1 & View, authority: 'present_user' | 'account_automation',
             dispatch: () => Promise<BrowserCommandDispatchResultV1>): Promise<Readonly<{ ok: boolean }>>;
         getStatus(view: View): BrowserAutomationControllerStateV1;
         subscribeBrowserEvents(listener: (event: BrowserEventV1) => void): () => void;

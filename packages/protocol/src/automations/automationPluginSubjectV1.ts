@@ -25,7 +25,7 @@ export function isPluginAutomationActionSubjectV1(subject: PluginAutomationSubje
   pluginId: string;
   approvalScope?: ActionDefinitionSummaryV1['approvalScope'];
 }>): boolean {
-  return action.pluginId === subject.pluginId && typeof action.approvalScope === 'object'
+  return action.pluginId === subject.pluginId && typeof action.approvalScope === 'object' && action.approvalScope.kind === 'plugin'
     && action.approvalScope.subjectKindId === subject.subjectKindId;
 }
 

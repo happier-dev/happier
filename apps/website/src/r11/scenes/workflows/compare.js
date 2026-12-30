@@ -1,5 +1,5 @@
 // Two runs of the same workflow and what each one used. Open either, or lay them side by side: what changed between them stands out.
-import { press } from '../scene.js';
+import { STILL, press, timeline } from '../scene.js';
 
 const RUNS = ['Run 218', 'Run 217'];
 /** What a run used and what it owed you, for both runs. `bad` marks a required result that is missing. */
@@ -14,5 +14,9 @@ export const html = `<div class="cp" data-v="0"><div class="cp__w"><h3 id="run-u
 
 export function mount(host) {
   const el = host.querySelector('.cp'), buttons = [...el.querySelectorAll('.cp__k button')];
-  buttons.forEach((b, i) => { b.onclick = () => { press(buttons, i); el.dataset.v = String(i); }; });
+  const show = (i) => { press(buttons, i); el.dataset.v = String(i); };
+  // One run, the other, then both beside each other, until somebody chooses.
+  let used = STILL || innerWidth < 820, /* on a phone the views differ in height, so there it waits for a press */ at = 0, due = 0.4;
+  buttons.forEach((b, i) => { b.onclick = () => { used = true; show(i); }; });
+  timeline({ el, frame(t) { if (used || t < due) return; show(at = (at + 1) % buttons.length); due = t + 3.4; } });
 }

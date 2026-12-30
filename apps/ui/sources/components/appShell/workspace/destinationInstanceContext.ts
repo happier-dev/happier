@@ -4,6 +4,7 @@ import type { useRouter } from 'expo-router';
 import { NavigationContext } from 'expo-router/build/react-navigation/native/index';
 import { useOptionalScreenFocusSignal, useOptionalScreenIsFocused } from '@/utils/navigation/useOptionalScreenIsFocused';
 import type { NativeStackNavigationOptions } from 'expo-router/build/react-navigation/native-stack/index';
+import { allSignals, useLayoutPresentationSignal } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { shallow } from 'zustand/shallow';
 
 import type { DestinationRef } from '@/components/appShell/destinations/compactAppDestinationCatalog';
@@ -38,6 +39,8 @@ export type DestinationNavigation = Pick<ReturnType<typeof useRouter>, 'push' | 
         openTemporaryPage?: OpenTemporaryWorkspacePage;
         /** Retain this pane before acquiring work that outlives its preview. */
         retainCurrent?: () => void;
+        /** Persist a preview's local tab identity when its editor has a device draft. */
+        persistDraftPreview?: () => void;
     };
 
 export type DestinationInstanceContextValue = Readonly<{
@@ -209,6 +212,25 @@ export function useDestinationFocusSignal(): DestinationFocusSignal {
 /** Visibility belongs to the same retained destination context, without loading shell composition. */
 export function useDestinationVisibility(): boolean {
     return useDestinationInstanceFacts()?.visible ?? true;
+}
+
+export function useDestinationPresentationSignal(): DestinationFocusSignal {
+    const route = React.useContext(DestinationRouteContext);
+    const screen = useOptionalScreenFocusSignal();
+    const layout = useLayoutPresentationSignal();
+    return React.useMemo(() => allSignals(layout, route ? {
+        get: () => route.getSnapshot()?.visible ?? screen.get(),
+        subscribe: (listener) => {
+            const stopRoute = route.subscribe(listener);
+            const stopScreen = screen.subscribe(listener);
+            return () => { stopScreen(); stopRoute(); };
+        },
+    } : screen), [route, screen, layout]);
+}
+
+export function useDestinationPresentation(): boolean {
+    const presentation = useDestinationPresentationSignal();
+    return React.useSyncExternalStore(presentation.subscribe, presentation.get, presentation.get);
 }
 
 const ALWAYS_VISIBLE: DestinationFocusSignal = Object.freeze({ get: () => true, subscribe: () => () => {} });

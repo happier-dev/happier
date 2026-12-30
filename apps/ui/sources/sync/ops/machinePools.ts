@@ -188,6 +188,7 @@ export async function refreshMachinePools(serverId: string): Promise<readonly Ma
                     sourceServerId: context.sourceServerId,
                     sourceAccountId: context.sourceAccountId,
                     baseline,
+                    loadLimitsSupported: result.loadLimitsSupported === true,
                 });
                 return pools;
             }, (sourceServerId) => {

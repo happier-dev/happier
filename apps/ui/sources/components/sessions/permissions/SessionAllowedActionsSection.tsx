@@ -3,6 +3,7 @@ import * as React from 'react';
 import { ActionIdSchema, allowsBrowserStepsV1, isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import {
+  actionScopedApprovalPreferenceKey,
   normalizeActionsSettingsV1,
   type ActionApprovalScopeV1,
 } from '@happier-dev/protocol/actions/actionSettings';
@@ -10,6 +11,7 @@ import { isSessionApprovalConsentEligibleV1 } from '@happier-dev/protocol/action
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
+import { useArtifactTitleProjections } from '@/components/artifacts/useArtifactTitleProjections';
 import { useEnvironmentName } from '@/components/projects/deployments/useEnvironmentName';
 import {
   ActionScopedApprovalRow,
@@ -34,6 +36,7 @@ import {
   type SessionApprovalConsentsState,
 } from '@/hooks/approvals/useSessionApprovalConsents';
 import {
+  useActiveServerAccountScope,
   useServerScopedMachineLabel,
   useSetting,
 } from '@/sync/domains/state/storage';
@@ -53,15 +56,8 @@ type SetRow = (
 type RowTarget = Readonly<{ actionId: string; scope?: ActionApprovalScopeV1 }>;
 
 function rowKey(row: RowTarget): string {
-  return JSON.stringify([
-    row.actionId,
-    row.scope?.kind ?? null,
-    row.scope?.kind === 'machine'
-      ? row.scope.machineId
-      : row.scope?.kind === 'environment'
-        ? row.scope.environmentId
-        : null,
-  ]);
+  return row.scope ? actionScopedApprovalPreferenceKey(row.actionId, row.scope)
+    : JSON.stringify([row.actionId, null, null]);
 }
 
 /** The Session Machine's contributed Actions, read from the same daemon projection Settings › Actions reads. */
@@ -321,21 +317,27 @@ const SessionAllowedActionRow = React.memo(function SessionAllowedActionRow(
       subtitle={where}
       value={props.mode}
       disabled={props.disabled}
+      approvalWaivable={isSessionApprovalConsentEligibleV1(target.actionId)}
       onChange={(mode) => onChange(target, mode)}
       showDivider={props.showDivider}
     />
   );
 });
 
-/** The name the person knows for a row's Machine or Environment (its id while the name is unknown). */
 export function useSessionConsentScopeName(serverId: string | null, scope: ActionApprovalScopeV1 | null | undefined): string | null {
     const machineLabel = useServerScopedMachineLabel(serverId, scope?.kind === 'machine' ? scope.machineId : null);
     const environment = useEnvironmentName(serverId, scope?.kind === 'environment' ? scope.environmentId : null);
+    const artifactId = scope?.kind === 'artifact' ? scope.artifactId : null;
+    const account = useActiveServerAccountScope(serverId, artifactId !== null && serverId !== null);
+    const ids = React.useMemo(() => account && artifactId ? [artifactId] : NO_ITEMS, [account, artifactId]);
+    const [artifactTitle] = useArtifactTitleProjections(account, ids);
     if (!scope) return null;
-    return scope.kind === 'machine' ? machineLabel ?? scope.machineId : environment.name ?? scope.environmentId;
+    switch (scope.kind) {
+        case 'machine': return machineLabel ?? scope.machineId;
+        case 'environment': return environment.name ?? scope.environmentId;
+        case 'artifact': return artifactTitle || t('approvals.publicLinkFields.document');
+    }
 }
-
-/** "Anywhere", or "On {Machine}" / "On {Environment}". */
 function useSessionConsentScopeLabel(serverId: string | null, scope: ActionApprovalScopeV1 | null | undefined): string {
     const name = useSessionConsentScopeName(serverId, scope);
     return name === null ? t('sessionRemotePermissionGrants.consent.anywhere')

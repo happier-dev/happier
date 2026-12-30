@@ -32,7 +32,7 @@ export function extractWorkspaceFileMentions(text: string): readonly string[] {
     const out: string[] = [];
     const seen = new Set<string>();
 
-    const pattern = /@([^\s]+)/g;
+    const pattern = /(?:^|[\s([{`])@([^\s]+)/g;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(text)) !== null) {
         const token = match[1] ?? '';

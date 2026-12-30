@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { Platform, View } from 'react-native';
+import { DEFAULT_HOME_ATMOSPHERE } from '@happier-dev/protocol/account/settings/accountSettings';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -85,6 +87,10 @@ await vi.hoisted(async () => {
 
 });
 
+// Keep real shell tail and docked panel nodes in the test renderer's tree.
+vi.mock('@/utils/web/reactDomCjs', async () =>
+    (await import('@/dev/testkit/mocks/reactDomCjs')).createReactDomCjsRendererMock());
+
 vi.mock('expo-localization', () => ({ getLocales: () => [{ languageTag: 'en-US' }] }));
 vi.mock('expo-status-bar', () => ({ setStatusBarStyle: shared.setStatusBarStyle }));
 vi.mock('expo-system-ui', () => ({ setBackgroundColorAsync: vi.fn() }));
@@ -120,6 +126,39 @@ afterEach(() => {
 });
 
 describe('Appearance settings item density', () => {
+    it('offers docked right-panel placement only where the host applies it', async () => {
+        const { AppShellMaterialFrame } = await import('@/components/navigation/shell/AppShellMaterialFrame');
+        const { PaneColumnsHost } = await import('@/components/appShell/panes/PaneColumnsHost');
+        const { LookPanel } = await import('@/components/atmosphere/look/LookPanel');
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings/appearance');
+        const previousOS = Platform.OS;
+        const previousIsPad = Object.getOwnPropertyDescriptor(Platform, 'isPad');
+        const frame = <AppShellMaterialFrame showChrome dragEnabled={false} leftOffsetPx={0} sidebarWidth={0}
+            rightPanelPlacement="shadow" titleStrip={null} rail={null} column={null} peek={null}>
+            <PaneColumnsHost rightOpen arrangement="session" rightPane={<View testID="placement-test-right" />}
+                main={<><WorkspaceRouteBody /><LookPanel editor={{ value: DEFAULT_HOME_ATMOSPHERE, update: () => {} }} /></>} />
+        </AppShellMaterialFrame>;
+        async function renderOn(OS: 'ios' | 'web') {
+            Object.assign(Platform, { OS });
+            Object.defineProperty(Platform, 'isPad', { configurable: true, value: OS === 'ios' });
+            const screen = await renderSettingsView(frame);
+            try {
+                const has = (testID: string) => screen.tree.findAll(node => node.props.testID === testID).length > 0;
+                expect(has('multi-pane-right-docked')).toBe(true);
+                return { appearance: has('settings-appearance-rightPanelPlacement:shadow'),
+                    look: has('look-right-panel-placement'), shadow: has('multi-pane-right-joined-shade') };
+            } finally { await screen.unmount(); }
+        }
+        try {
+            expect(await renderOn('ios')).toEqual({ appearance: false, look: false, shadow: false });
+            expect(await renderOn('web')).toEqual({ appearance: true, look: true, shadow: true });
+        } finally {
+            Object.assign(Platform, { OS: previousOS });
+            if (previousIsPad) Object.defineProperty(Platform, 'isPad', previousIsPad);
+            else Reflect.deleteProperty(Platform, 'isPad');
+        }
+    });
+
     it('shows every item density as a visible choice and updates the local setting', async () => {
         const mod = await import('@/app/(app)/settings/appearance');
         const screen = await renderSettingsView(React.createElement(mod.default));

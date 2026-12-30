@@ -1,10 +1,12 @@
-import { expect, it } from 'vitest';
+import axios from 'axios';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { createActionExecutor, type ActionExecuteFailure } from '@happier-dev/protocol/actions';
 import { createWorkflowAccountRunActionOwner, openWorkflowAcceptedSnapshotStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, type WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import { WorkflowActionOutputSchemasV1, WorkflowRunGetResultV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
@@ -13,6 +15,9 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
 import { DeploymentDeployInputV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTeardownNothingDeployedInputV1Schema, DeploymentTeardownRequestInputV1Schema } from '@happier-dev/protocol/deployments/deploymentTeardownRequestV1';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { buildWorkflowActionContext } from './workflowActionContext';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { createWorkflowCoordinator } from './coordinator';
 import { observeWorkflowInvocationRecoveryEvidence } from './invocationRecoveryObserver';
@@ -123,6 +128,68 @@ it.each(['machine_unavailable', 'RPC_FORBIDDEN', 'invalid_input'] as const)(
     expect(preparations).toBe(preparedBeforeReconnect + 1);
     expect(teardownDispatches).toBe(1);
   });
+
+it('records a scheduled Deploy admission refusal as a failed step', async () => {
+  const machineId = 'runner';
+  const serverId = 'srv_deployment_home';
+  const accountId = 'runner-account';
+  const environmentId = 'private-environment';
+  const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 1,
+    provenance: { v: 1, kind: 'account', authority: 'account_automation' },
+  })).toString('base64url')}.signature`;
+  const home = vi.spyOn(axios, 'request').mockImplementation(async ({ url, method }) => {
+    const path = new URL(String(url)).pathname;
+    expect(method?.toUpperCase()).toBe('GET');
+    expect(path).toBe(`/v1/deployments/environments/${environmentId}`);
+    return { status: 404, data: { ok: false, error: 'deployment_unavailable' } };
+  });
+  const reads = vi.spyOn(axios, 'get').mockImplementation(async url => {
+    const path = new URL(url).pathname;
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
+    if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
+    expect(path).toBe('/v1/account/encryption');
+    return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+  });
+  onTestFinished(() => { home.mockRestore(); reads.mockRestore(); });
+  const executor = createCliActionExecutorFromCredentials({
+    credentials: { token, encryption: null, credentialProvenance: 'stored_session' },
+    serverId, serverIdentityId: serverId, serverApiUrl: 'https://scheduled-deploy.test', machineId,
+  });
+  const store = createInMemoryWorkflowCoordinatorStore();
+  const coordinator = createTestWorkflowCoordinator({
+    store,
+    executeStep: async () => { throw new Error('No Agent step'); },
+    resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+    action: {
+      executor,
+      buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true, serverId }),
+      observeRun: async () => { throw new Error('A refused Deploy launches no Run'); },
+      observeOperation: async () => { throw new Error('A refused Deploy launches no operation'); },
+    },
+  });
+  const run = {
+    runId: randomUUID(),
+    definition: {
+      version: 1 as const, inputs: [], defaults: {},
+      blocks: [{ kind: 'action' as const, id: 'deploy', actionId: 'deployments.deploy', input: {
+        serverId: { kind: 'literal' as const, value: serverId },
+        environmentId: { kind: 'literal' as const, value: environmentId },
+        targetLinkId: { kind: 'literal' as const, value: 'selected-target' },
+      } }],
+    },
+    inputs: {},
+    automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule',
+      triggerRevision: 1, occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 } }),
+    executionTarget: { kind: 'detached_run' as const },
+    authorization: { principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const },
+  };
+  await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'interrupted', reason: 'deployment_unavailable' });
+  expect(store.list().find(row => row.blockId === 'deploy')).toMatchObject({
+    lifecycle: 'failed', reason: 'deployment_unavailable',
+  });
+  await expect(coordinator.run(run)).resolves.toMatchObject({ state: 'interrupted', reason: 'deployment_unavailable' });
+  expect(home).toHaveBeenCalledTimes(1);
+});
 
 it('settles pre-effect deployments.deploy target refusal as failed/interrupted without replay instead of outcome_uncertain', async () => {
   const machineId = 'deploy-machine';
@@ -263,6 +330,7 @@ it('settles pre-effect deployments.deploy target refusal as failed/interrupted w
 });
 
 it.each([
+  ['the connection closes before the reply', new Error('Connection closed before the Deploy reply')],
   ['missing effectAttempted', { ok: false, errorCode: 'native_failed', error: 'rate limited' } satisfies ActionExecuteFailure],
   ['effectAttempted true', { ok: false, errorCode: 'native_failed', error: 'rate limited', effectAttempted: true } satisfies ActionExecuteFailure],
   ['action_failed with effectAttempted false', { ok: false, errorCode: 'action_failed', error: 'action_failed', effectAttempted: false } satisfies ActionExecuteFailure],
@@ -302,6 +370,7 @@ it.each([
       };
     }
     deployCalls++;
+    if (failure instanceof Error) throw failure;
     return failure;
   };
   const executor = createActionExecutor({

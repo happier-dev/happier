@@ -17,7 +17,7 @@ it.each([
   ['daemon.machines.liveStream.relay.start', 'manage'],
   // O-MACH SEC 1108F O1: the no-op receipt shares openPreview's Use admission.
   ['daemon.localServices.actions.copyUrl', 'use'],
-  ['daemon.localServices.actions.terminateDetected', 'manage'],
+  ['daemon.localServices.actions.terminateDetected', 'use'],
   ['daemon.workspaceSync.flush.v1', 'use'],
   ['daemon.browser.view.watch', 'use'],
   ['daemon.workspaceSync.pause.v1', 'use'],

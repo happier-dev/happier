@@ -22,6 +22,7 @@ import {
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, type ActionsService } from '@happier-dev/plugin-sdk/actions';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import type { StorageService } from '@happier-dev/plugin-sdk/storage';
 import * as design from '@happier-dev/plugins-design/manifest';
 import { DESIGN_ACTION_IDS } from '@happier-dev/plugins-design';
 import { freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
@@ -211,6 +212,106 @@ describe('unified work Actions through CLI, HTTP, SQLite and Socket.IO', () => {
             expect((await expectWork(newer.version, 'Second layout')).bodyVersion).toBe(expectedRevision.bodyVersion + 1);
             expect((await app.inject({ url: `/v1/artifacts/${artifactId}`,
                 headers: { authorization: `Bearer ${publisherToken}` } })).statusCode).toBe(404);
+        } finally { await kit.dispose(); }
+    });
+
+    it('withdraws only the public preview of a permanently deleted stored Design', async () => {
+        const execute = (async (id: string, input: unknown) => {
+            const result = await executor.execute(ArtifactActionIdV1Schema.parse(id), input, context);
+            if (!result.ok) throw new PluginError({ code: 'test_host_action_failed', message: JSON.stringify(result) });
+            return result.result;
+        }) as ActionsService['execute'];
+        // The plugin owns the private association. Its collection transport is separate from the real
+        // CLI, authenticated HTTP, SQLite, publication and guest-read paths under test.
+        const storage = { account: { kv: { get: async () => null }, collection: () => ({
+            put: async () => ({ revision: 1 }),
+        }) } } as unknown as StorageService;
+        const kit = await createPluginTestkit({ manifest: design.manifest, module: design, services: { actions: { execute }, storage } });
+        async function publishWork(title: string) {
+            const artifactId = randomUUID();
+            const header = { kind: DESIGN_WORK_ARTIFACT_KIND_V1, title };
+            const body = JSON.stringify({
+                v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'], nodes: { frame: { kind: 'frame', title, children: [] } },
+                frames: { frame: { frameId: 'frame', frameRevision: 1, stylesheet: '', styles: {}, layerTree: { roots: [], nodes: {} } } },
+                viewports: [], themeModes: [], assets: [],
+            });
+            await expect(executor.execute('artifact.create', { artifactId, header, body }, context))
+                .resolves.toMatchObject({ ok: true, result: { artifactId } });
+            const { headerVersion, bodyVersion } = await readWireArtifact(artifactId);
+            const published = await kit.invokeAction(DESIGN_ACTION_IDS.previewPublish, {
+                ref: { serverId: origin, artifactId }, expectedRevision: { headerVersion, bodyVersion },
+            }, { accountScope: { serverId: origin, accountId }, surface: 'ui' });
+            expect(published).toMatchObject({ ref: { serverId: origin, artifactId: expect.any(String) } });
+            const { ref: { artifactId: previewId } } = published as { ref: { artifactId: string } };
+            return { artifactId, previewId };
+        }
+        async function openPublicLink(work: Awaited<ReturnType<typeof publishWork>>, namesDesign = true) {
+            const result = await executor.execute('artifact.public_link.create', {
+                artifactId: work.previewId, ...(namesDesign ? { designSourceArtifactId: work.artifactId } : {}),
+            }, context);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+            if (!result.ok) throw new Error('Expected a created public link');
+            const { publicShare } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(result.result);
+            expect(publicShare.subject).toEqual({ kind: 'artifact', id: work.previewId });
+            const url = new URL(issuedLinks.at(-1)!);
+            const prefix = '/v1/public-shares';
+            const guest = (lookupId = url.pathname.split('/').at(-1)) => app.inject({
+                url: `${prefix}/${lookupId}/content`, headers: { host: url.host },
+            });
+            const open = await guest();
+            expect(open.statusCode, open.body).toBe(200);
+            return { guest, open, shareId: publicShare.id };
+        }
+        try {
+            const deleted = await publishWork('First Design');
+            const retained = await publishWork('Second Design');
+            const rejected = await executor.execute('artifact.public_link.create', {
+                artifactId: deleted.previewId, designSourceArtifactId: retained.previewId,
+            }, context);
+            expect(rejected).toMatchObject({ ok: false });
+            expect(await readWireArtifact(deleted.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const sourceCursor = async (artifactId: string) => (await db.accountChange.findUniqueOrThrow({
+                where: { accountId_kind_entityId: { accountId, kind: 'artifact', entityId: artifactId } },
+                select: { cursor: true },
+            })).cursor;
+            const beforePublish = await sourceCursor(deleted.artifactId);
+            const deletedLink = await openPublicLink(deleted);
+            expect.soft(await sourceCursor(deleted.artifactId)).toBeGreaterThan(beforePublish);
+            expect(await readWireArtifact(deleted.artifactId)).toHaveProperty('hasOpenDesignPreviewLink', true);
+            expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const inventory = await app.inject({ url: '/v1/artifacts', headers: { authorization: `Bearer ${token}` } });
+            expect(inventory.statusCode, inventory.body).toBe(200);
+            expect(inventory.json()).toEqual(expect.arrayContaining([
+                expect.objectContaining({ id: deleted.artifactId, hasOpenDesignPreviewLink: true }),
+            ]));
+            const retainedLink = await openPublicLink(retained);
+            const beforeWithdrawal = await sourceCursor(retained.artifactId);
+            const withdrawn = await app.inject({ method: 'DELETE', url: `/v1/public-shares/${retainedLink.shareId}`,
+                headers: { authorization: `Bearer ${token}` } });
+            expect(withdrawn.statusCode, withdrawn.body).toBe(200);
+            expect.soft(await sourceCursor(retained.artifactId)).toBeGreaterThan(beforeWithdrawal);
+            expect(await readWireArtifact(retained.artifactId)).not.toHaveProperty('hasOpenDesignPreviewLink');
+            const republishedLink = await openPublicLink(retained);
+            const unknown = await deletedLink.guest(randomUUID());
+            expect(unknown.statusCode).toBe(404);
+            // The preview's own Share sheet doesn't know the Design. Its new link still belongs to it.
+            const replacementLink = await openPublicLink(deleted, false);
+            expect((await deletedLink.guest()).statusCode).toBe(404);
+
+            const { headerVersion, bodyVersion } = await readWireArtifact(deleted.artifactId);
+            const result = await executor.execute('artifact.delete', {
+                artifactId: deleted.artifactId, expectedRevision: { headerVersion, bodyVersion },
+            }, context);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+            expect(await db.artifact.findUnique({ where: { id: deleted.artifactId } })).toBeNull();
+            expect(await db.artifact.findUnique({ where: { id: deleted.previewId } })).not.toBeNull();
+            expect(await db.publicSessionShare.findUnique({ where: { id: replacementLink.shareId } })).toBeNull();
+            const removed = await deletedLink.guest();
+            expect({ status: removed.statusCode, body: removed.json() }).toEqual({ status: 404, body: unknown.json() });
+            expect((await replacementLink.guest()).statusCode).toBe(404);
+            const unaffected = await republishedLink.guest();
+            expect(unaffected.statusCode, unaffected.body).toBe(200);
+            expect(unaffected.json().content).toEqual(republishedLink.open.json().content);
         } finally { await kit.dispose(); }
     });
 

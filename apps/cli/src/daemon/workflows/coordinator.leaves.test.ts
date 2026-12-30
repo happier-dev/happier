@@ -1,5 +1,5 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
-import { describe, expect, it, onTestFinished } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
@@ -13,8 +13,9 @@ import { createInMemoryReviewRecordPortV1 } from '../../../../../packages/protoc
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends';
 import { normalizeExecutionBackendOptionValue } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { validateExecutionRunProfileResult } from '@happier-dev/protocol/execution/runs/resultContract';
-import type { WorkflowActionLeafV1, WorkflowDefinitionV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
-import { WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1,
+  type WorkflowActionLeafV1, type WorkflowDefinitionV1, type WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows';
+import { projectStoppedBranchCreation, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, workflowInvocationKey, type WorkflowCoordinatorInvocation } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/preflight';
@@ -31,6 +32,7 @@ import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/inpu
 import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { DurableWorkflowCoordinatorStore } from './production';
 import { bindWorkflowActionInputV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { ScmComparisonCaptureInputSchema } from '@happier-dev/protocol/scm/diffSummary';
 import { reviewReviewerIdForSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
@@ -100,6 +102,170 @@ const goal: WorkflowActionLeafV1 = { kind: 'action', id: 'goal', actionId: 'sess
   input: { sessionId: { kind: 'origin_session_id' }, status: { kind: 'literal', value: 'complete' } } };
 
 describe('workflow Action leaves', () => {
+  it('retains the branch named by an uncertain create receipt that settles after Stop', () => {
+    const branch = { details: { branchId: 'stopped-branch-left-behind' } };
+    expect(projectStoppedBranchCreation({
+      kind: 'action', actionId: 'action.invoke', actionRequestId: 'create-request', localInputId: 'create-input',
+      input: { input: { parentBranchRef: { providerProjectId: 'project-created-from' } } },
+    }, { kind: 'outcome_uncertain', errorCode: 'outcome_uncertain', value: branch })).toMatchObject({
+      reason: 'outcome_unknown',
+      reasonMessage: expect.stringContaining(branch.details.branchId),
+      result: branch,
+    });
+  });
+
+  it('retains the reading of a failed Action observed after an approval hold', async () => {
+    const runId = 'approved-command-failure';
+    const actionId = 'machines.command.run';
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'command', actionId,
+      report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } };
+    const scope: WorkflowCoordinatorInvocation['path']['scope'] = [];
+    const recordId = 'command-occurrence';
+    const key = workflowInvocationKey({ runId, blockId: leaf.id, scope, attempt: 0 });
+    const store = createInMemoryWorkflowCoordinatorStore();
+    await store.ensureIntent({ key, runId, recordId, acceptedAtMs: 1, blockId: leaf.id, blockKind: 'action',
+      path: { blockId: leaf.id, scope }, attempt: 0, lifecycle: 'admitting', memberOrdinal: '0' });
+    await store.commitFact({ key, lifecycle: 'waiting_for_approval', reason: 'approval_required',
+      workspace: { descriptor: workspace }, execution: { kind: 'action', actionId, actionRequestId: 'original-ask',
+        localInputId: 'original-input', input: { command: 'command' },
+        output: { kind: 'approval_request_created', actionId, artifactId: 'approval-receipt' } } });
+    const output = { exitCode: 7, stdout: '', stderr: 'failed' };
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor: createTestActionExecutor({}),
+        buildContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+        observeRun: async () => { throw new Error('Command has no awaited Run'); },
+        observeApproval: async approval => {
+          expect(approval).toMatchObject({ artifactId: 'approval-receipt', actionRequestId: 'original-ask' });
+          return { ok: false, errorCode: 'command_failed', error: 'failed', details: {
+            ...output, report: { reading: { kind: 'unavailable', reason: 'malformed_report' },
+              revision: 'sha', runner: 'worker', environment: 'test' },
+          } };
+        } } });
+    expect(await coordinator.run({ runId, inputs: {}, executionTarget, authorization,
+      materializedLeaves: [frozen(leaf)], definition: definition([leaf]) }))
+      .toMatchObject({ state: 'interrupted', reason: 'command_failed' });
+    const row = store.list().find(entry => entry.blockId === leaf.id)!;
+    expect(row.result).toEqual(output);
+    expect(row.reading).toMatchObject({ reading: { kind: 'unavailable', reason: 'malformed_report' },
+      source: { invocation: { runId, invocationRecordId: recordId, invocationAttempt: '0' } } });
+  });
+
+  it('does not send an undeclared Workflow report to a Command', async () => {
+    const output = { exitCode: 0, stdout: 'ordinary output', stderr: '' };
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'command', actionId: 'machines.command.run', input: {
+      command: { kind: 'literal', value: 'command' },
+      report: { kind: 'literal', value: { kind: 'reading' } },
+    } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const sent: unknown[] = [];
+    const executor = createTestActionExecutor({ machineCommandRun: async input => {
+      sent.push(input);
+      return output;
+    } });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+        observeRun: async () => { throw new Error('Command has no awaited Run'); } } });
+    expect(await coordinator.run({ runId: 'ordinary-command', definition: definition([leaf]), inputs: {},
+      executionTarget, authorization, originSessionId: 'origin' })).toMatchObject({ state: 'succeeded' });
+    expect(sent).toEqual([{ command: 'command' }]);
+    const row = store.list().find(entry => entry.blockId === leaf.id)!;
+    expect(row.result).toEqual(output);
+    expect(row.reading).toBeUndefined();
+  });
+
+  it('validates an undeclared Workflow Command result without splitting off a report', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'command', actionId: 'machines.command.run',
+      input: { command: { kind: 'literal', value: 'command' } } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executor = createTestActionExecutor({ machineCommandRun: async () => ({
+      exitCode: 0, stdout: 'ordinary output', stderr: '',
+      report: { reading: { kind: 'unavailable', reason: 'missing_report' }, revision: 'sha', runner: 'worker', environment: 'test' },
+    }) });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+        observeRun: async () => { throw new Error('Command has no awaited Run'); } } });
+    expect(await coordinator.run({ runId: 'unexpected-command-report', definition: definition([leaf]), inputs: {},
+      executionTarget, authorization, originSessionId: 'origin' })).toMatchObject({ state: 'interrupted', reason: 'schema_mismatch' });
+    expect(store.list().find(entry => entry.blockId === leaf.id)?.reading).toBeUndefined();
+  });
+
+  it('resolves an unrelated Action’s reading as ordinary output', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'machines', actionId: 'machines.list', input: {} };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executor = createTestActionExecutor({ machinesList: async () => ({ items: [], reading: 'catalog value' }) });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true }),
+        observeRun: async () => { throw new Error('Inventory has no awaited execution'); } } });
+    const outcome = await coordinator.run({ runId: 'ordinary-reading', inputs: {}, executionTarget, authorization,
+      materializedLeaves: [frozen(leaf)], definition: { ...definition([leaf]),
+        finalOutput: { kind: 'result', producer: { blockId: leaf.id, scope: { kind: 'current' } }, path: ['reading'] } } });
+    expect(outcome).toMatchObject({ state: 'succeeded', finalOutput: 'catalog value' });
+    expect(store.list().find(row => row.blockId === leaf.id)?.reading).toBeUndefined();
+  });
+
+  it.each([{ code: 0, report: undefined, reason: 'missing_report' },
+    { code: 7, report: { reading: { kind: 'unavailable' as const, reason: 'malformed_report' as const },
+      revision: 'sha', environment: 'test', runner: 'machine' }, reason: 'malformed_report' }])(
+    'retains a typed unavailable reading and the ordinary command result ($reason)', async ({ code, report, reason }) => {
+      const output = { exitCode: code, stdout: 'ordinary output', stderr: '' };
+      const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'command', actionId: 'machines.command.run',
+        report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } };
+      const store = createInMemoryWorkflowCoordinatorStore();
+      const executor = createTestActionExecutor({ machineCommandRun: async () => ({ ...output, ...(report ? { report } : {}) }) });
+      const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent'); },
+        resolveWorkspace: async () => ({ ok: true, workspace }),
+        action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+          externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+            project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+          observeRun: async () => { throw new Error('Command has no awaited Run'); } } });
+      const runId = `unavailable-${reason}`;
+      const outcome = await coordinator.run({ runId, inputs: {}, executionTarget, authorization, originSessionId: 'origin',
+        definition: { ...definition([leaf]), finalOutput: {
+          kind: 'result', producer: { blockId: leaf.id, scope: { kind: 'current' } }, path: ['reading'],
+        } } });
+      const row = store.list().find(entry => entry.blockId === leaf.id)!;
+      const reading = { reading: { kind: 'unavailable', reason }, source: {
+        invocation: { runId, invocationRecordId: row.recordId, invocationAttempt: '0' },
+      } };
+      expect(row).toMatchObject({ lifecycle: code === 0 ? 'completed' : 'failed', result: output, reading });
+      expect(row.result).toEqual(output);
+      if (code === 0) expect(outcome).toMatchObject({ state: 'succeeded', finalOutput: reading });
+      else expect(outcome).toMatchObject({ state: 'interrupted', reason: 'command_failed' });
+    },
+  );
+
+  it('counts exact declared readings inside a Group across two loop iterations', async () => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'measurement', actionId: 'machines.command.run',
+      report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } };
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const executor = createTestActionExecutor({ machineCommandRun: async () => ({ exitCode: 0, stdout: '', stderr: '' }) });
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async () => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+        externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+        observeRun: async () => { throw new Error('Command has no awaited Run'); } } });
+    const outcome = await coordinator.run({ runId: 'trailing-reading', inputs: {}, executionTarget, authorization,
+      originSessionId: 'origin', definition: definition([{
+        kind: 'loop', id: 'rounds', repetition: { kind: 'until', maxIterations: 3, stopWhen: {
+          kind: 'compare', operator: 'gte',
+          left: { kind: 'loop_trailing_count', producer: { blockId: 'sample', scope: { kind: 'current' } },
+            path: ['measurement', 'reading', 'reading', 'kind'], equals: 'unavailable' },
+          right: { kind: 'literal', value: 2 },
+        } }, body: [{ kind: 'group', id: 'sample', body: [leaf] }],
+      }]) });
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(store.list().filter(row => row.blockId === leaf.id)).toHaveLength(2);
+  });
+
   it('retains a missing recorded workspace as recoverable before the next Action effect', async () => {
     const runId = 'missing-action-workspace';
     const store = createInMemoryWorkflowCoordinatorStore();
@@ -242,7 +408,8 @@ describe('workflow Action leaves', () => {
       const sourceWorkspace = { serverId: homeId, workspaceId: 'workspace-a', machineId: acceptedMachineId, rootPath: directory };
       const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'finite', actionId, input: actionId === 'projects.script.run'
         ? { workspace: deferred ? { kind: 'item', field: 'value' } : { kind: 'literal', value: sourceWorkspace },
-          selection: { kind: 'literal', value: { kind: 'named', name: 'test' } } }
+          selection: { kind: 'literal', value: { kind: 'named', name: 'test' } },
+          report: { kind: 'literal', value: { kind: 'reading' } } }
         : { workspace: { kind: 'literal', value: sourceWorkspace }, executable: { kind: 'literal', value: '/bin/echo' },
           argv: { kind: 'literal', value: ['hello'] }, cwd: { kind: 'literal', value: directory } } };
       const blocks: WorkflowDefinitionV1['blocks'] = deferred ? [{ kind: 'loop', id: 'workspaces',
@@ -281,6 +448,7 @@ describe('workflow Action leaves', () => {
       });
       expect(requests).toEqual([{ method: getActionSpec(actionId).bindings?.rpcMethod,
         request: expect.objectContaining({ choice: { kind: 'primary' } }) }]);
+      expect(requests[0]).toMatchObject({ request: expect.not.objectContaining({ report: expect.anything() }) });
       const execution = store.list().find((row) => row.blockId === 'finite')?.execution;
       expect(execution).toMatchObject({ kind: 'action', input: { choice: { kind: 'primary' } } });
       if (execution?.kind !== 'action') throw new Error('Expected a durable finite Action invocation');
@@ -403,6 +571,83 @@ describe('workflow Action leaves', () => {
     expect(cleanupCalls).toBe(2);
   });
 
+  it.each([50, undefined])('settles a hanging Action and continues its Group when given a deadline (%s)', async timeoutMs => {
+    const controller = new AbortController();
+    const started = Promise.withResolvers<AbortSignal | undefined>();
+    const lateAnswer = Promise.withResolvers<{ exitCode: number; stdout: string; stderr: string }>();
+    const accountId = 'account';
+    const runId = 'action-deadline';
+    const rootRecordId = 'deadline-root';
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId: workspace.machineId,
+      origin: { kind: 'direct' }, acceptedEnvelope: 'accepted' });
+    await storage.execute({ operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: 'checkpoint',
+      rootInvocation: { id: rootRecordId, contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: rootRecordId,
+          sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+        progress: { kind: 'happier.workflow-progress.v1', invocationPath: { blockId: '$root', scope: [] },
+          blockKind: 'root', attempt: '0', logicalInvocationRecordId: rootRecordId },
+      })) } });
+    const loadStore = () => DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0, rootRecordId,
+      storage, revision: storage.run().revision,
+      encryption: { witness: { mode: 'plain', version: 1, contentKeyFingerprint: null }, runCrypto: { mode: 'plain' } },
+      checkpoint: { kind: 'happier.workflow-checkpoint.v1', rootRecordId, nextSequence: '1',
+        frontier: { nextBlockOrdinal: 0, paused: false } } });
+    const store = await loadStore();
+    const held: WorkflowActionLeafV1 = { kind: 'action', id: 'held', actionId: 'machines.command.run',
+      input: { command: { kind: 'literal', value: 'wait-for-release' } }, onFailure: { then: 'continue' },
+      ...(timeoutMs === undefined ? {} : { timeoutMs }) };
+    const cleanup: WorkflowActionLeafV1 = { kind: 'action', id: 'cleanup', actionId: 'machines.list', input: {} };
+    const next = { ...cleanup, id: 'next' };
+    const executor = createTestActionExecutor({
+      machineCommandRun: async (_input, { signal }) => {
+        started.resolve(signal);
+        return await lateAnswer.promise;
+      },
+      machinesList: async () => ({ items: [] }),
+    });
+    const coordinator = createWorkflowCoordinator({ store, rootInvocationRecordId: rootRecordId,
+      executeStep: async () => { throw new Error('Action has no Agent'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor, buildContext: async ({ signal }) => ({ surface: 'cli', authority: 'account_automation', bypassApprovals: true,
+        signal, externalActionTarget: { kind: 'machine', machineId: workspace.machineId,
+          project: { machineId: workspace.machineId, directory: workspace.directory } } }),
+        observeRun: async () => { throw new Error('Immediate Action has no awaited Runs'); } } });
+    const request = { runId, definition: definition([
+      { kind: 'group', id: 'group', body: [held], always: [cleanup] }, next,
+    ]), inputs: {}, executionTarget, authorization, materializedLeaves: [held, cleanup, next].map(frozen) };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+    const running = coordinator.run({ ...request, signal: controller.signal });
+    try {
+      const effectSignal = await Promise.race([started.promise, running.then(result => { throw new Error(JSON.stringify(result)); })]);
+      await vi.advanceTimersByTimeAsync(50);
+      expect(effectSignal?.aborted).toBe(timeoutMs !== undefined);
+      if (timeoutMs === undefined) {
+        expect(await store.listByLifecycle({ runId, lifecycles: ['admitting'] })).toEqual([
+          expect.objectContaining({ blockId: 'held' }),
+        ]);
+        controller.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
+        expect(effectSignal?.aborted).toBe(true);
+        lateAnswer.resolve({ exitCode: 0, stdout: '', stderr: '' });
+        await expect(running).resolves.toMatchObject({ state: 'cancelled' });
+      } else {
+        await expect(running).resolves.toMatchObject({ state: 'succeeded' });
+        expect(await store.listByLifecycle({ runId, lifecycles: ['completed'] })).toEqual(expect.arrayContaining([
+          expect.objectContaining({ blockId: 'cleanup' }), expect.objectContaining({ blockId: 'next' }),
+        ]));
+        lateAnswer.resolve({ exitCode: 0, stdout: 'late result', stderr: '' });
+        await vi.advanceTimersByTimeAsync(0);
+        const reopened = await loadStore();
+        expect(await reopened.listByLifecycle({ runId, lifecycles: ['failed'] })).toEqual([
+          expect.objectContaining({ blockId: 'held', reason: 'code_step_timeout' }),
+        ]);
+      }
+    } finally {
+      lateAnswer.resolve({ exitCode: 0, stdout: '', stderr: '' });
+      await running;
+      vi.useRealTimers();
+    }
+  });
+
   describe('Execution Run Action receipts', () => {
     const sessionId = 'origin';
     const start = { runId: 'native', callId: 'call', sidechainId: 'sidechain' };
@@ -416,15 +661,18 @@ describe('workflow Action leaves', () => {
       runId: start.runId, timeoutMs: 1_000, observedAtMs: 1_001, deadlineAtMs: 1_001,
     } as const;
     const succeeded = { ok: true, status: 'succeeded', result: { run: { ...run, status: 'succeeded' } } } as const;
+    const cancelled = { ok: true, status: 'cancelled', result: { run: { ...run, status: 'cancelled' } } } as const;
 
     it.each([
       { name: 'fails an Action step when the Run it started fails', wait: failed, reason: error },
       { name: 'fails a start-and-wait step when the Run is still running at the deadline', wait: timedOut,
         reason: { code: timedOut.disposition } },
+      { name: 'cancels a start-and-wait step when the Run was cancelled', wait: cancelled,
+        reason: { code: 'cancelled' }, lifecycle: 'cancelled' },
       { name: 'completes a start-and-wait step when the Run succeeds', wait: succeeded },
       { name: 'completes a step that only watches a failed Run', wait: failed, watchesOnly: true },
       { name: 'completes a step that only starts a Run' },
-    ])('$name', async ({ wait, reason, watchesOnly }) => {
+    ])('$name', async ({ wait, reason, watchesOnly, lifecycle }) => {
       const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'native',
         actionId: watchesOnly ? 'execution.run.wait' : 'execution.run.start',
         input: watchesOnly ? {
@@ -470,11 +718,11 @@ describe('workflow Action leaves', () => {
         }), observeRun: async () => { throw new Error('Action receipt already includes the wait result'); } } });
       const result = await coordinator.run({ ...accepted.snapshot, runId: 'attached-native' });
       const row = store.list().find(row => row.blockId === leaf.id);
-      expect(row?.lifecycle).toBe(reason ? 'failed' : 'completed');
+      expect(row?.lifecycle).toBe(lifecycle ?? (reason ? 'failed' : 'completed'));
       expect(row?.reason).toBe(reason?.code);
       expect(row?.reasonMessage).toBe(reason && 'message' in reason ? reason.message : undefined);
       expect(row?.result).toEqual(watchesOnly ? wait : { ...start, ...(wait ? { wait } : {}) });
-      expect(result.state).toBe(reason ? 'interrupted' : 'succeeded');
+      expect(result.state).toBe(lifecycle ?? (reason ? 'interrupted' : 'succeeded'));
     });
   });
 
@@ -597,7 +845,8 @@ describe('workflow Action leaves', () => {
       : { state: 'succeeded', completedWithFailures: true });
     expect(observed.sort()).toEqual(launchFailure ? ['run-1'] : ['run-1', 'run-2']);
     expect(store.list().find((row) => row.blockId === leaf.id))
-      .toMatchObject({ lifecycle: launchFailure ? 'outcome_uncertain' : 'failed', reason: 'invalid_action_output' });
+      .toMatchObject(launchFailure ? { lifecycle: 'outcome_uncertain', reason: 'outcome_uncertain' }
+        : { lifecycle: 'failed', reason: 'invalid_action_output' });
     expect(downstreamEffects).toBe(launchFailure ? 0 : 1);
   });
   it('never collects an uncertain native launch failure or repeats its effect on replay', async () => {
@@ -636,6 +885,51 @@ describe('workflow Action leaves', () => {
     expect(starts).toBe(1);
     expect(observations).toBe(0);
     expect(downstreamEffects).toBe(0);
+  });
+  it.each([false, true])('retries a failed helper only if the other launch proves non-creation (%s)', async unanswered => {
+    const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'plan', actionId: 'subagents.plan.start', input: {
+      target: { kind: 'literal', value: { kind: 'detached' } },
+      instructions: { kind: 'literal', value: 'Plan' },
+      backendTargetKeys: { kind: 'literal', value: ['agent:codex', 'agent:claude'] },
+    }, retry: { maxAttempts: 2, allowSideEffects: true } };
+    const starts: Array<string | undefined> = [];
+    const acceptedRuns: string[] = [];
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const coordinator = createWorkflowCoordinator({ store, executeStep: async () => { throw new Error('Unexpected Agent step'); },
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      action: { executor: createTestActionExecutor({
+        executionRunCheckProtocolV2: async () => ({ ok: true }),
+        executionRunStart: async (_target, _request, options) => {
+          const index = starts.push(options?.actionRequestId);
+          if (index === 1) {
+            return { ok: false, errorCode: 'ETIMEDOUT', error: 'Launch reply timed out',
+              ...(unanswered ? {} : { details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') }) };
+          }
+          return { runId: `helper-${index}`, callId: 'call', sidechainId: 'side' };
+        },
+      }), buildContext: async () => ({ surface: 'cli', externalActionTarget: {
+        kind: 'machine', machineId: workspace.machineId,
+        project: { machineId: workspace.machineId, directory: workspace.directory },
+      } }),
+        observeRun: async run => {
+          acceptedRuns.push(run.runId);
+          return run.runId === 'helper-2' ? { kind: 'failed', code: 'ETIMEDOUT' }
+            : { kind: 'completed', result: { summary: 'Plan' } };
+        } } });
+    const input = { runId: 'retry-plan', definition: definition([leaf]), inputs: {}, executionTarget, authorization,
+      materializedLeaves: [frozen(leaf)] };
+    const first = await coordinator.run(input);
+    if (unanswered) {
+      expect(first.state).toBe('outcome_uncertain');
+      expect((await coordinator.run(input)).state).toBe('outcome_uncertain');
+      expect(store.list().filter(row => row.blockId === leaf.id)).toMatchObject([{ lifecycle: 'outcome_uncertain' }]);
+      expect(starts).toHaveLength(2);
+      expect(acceptedRuns).toEqual(['helper-2']);
+    } else {
+      expect(first.state).toBe('succeeded');
+      expect(starts).toHaveLength(4);
+      expect(acceptedRuns).toEqual(['helper-2', 'helper-3', 'helper-4']);
+    }
   });
   it('keeps Action context preparation in flight while an independent leaf is held', async () => {
     let release!: () => void;
@@ -1153,7 +1447,8 @@ describe('workflow Action leaves', () => {
     expect(row?.usage).toEqual(usage);
   });
 
-  it('leaves a failed native repository Review eligible for Workflow recovery', async () => {
+  it.each([{ scheduled: true, state: 'failed' }, { scheduled: false, state: 'interrupted' }] as const)(
+    'keeps the exact terminal Review error with the parent Run (scheduled: $scheduled)', async ({ scheduled, state }) => {
     const leaf: WorkflowActionLeafV1 = { kind: 'action', id: 'review', actionId: 'review.start', input: {
       target: { kind: 'literal', value: { kind: 'detached' } }, instructions: { kind: 'literal', value: 'Review the repository' },
       cwd: { kind: 'literal', value: workspace.directory }, scope: { kind: 'literal', value: 'repository' },
@@ -1168,9 +1463,13 @@ describe('workflow Action leaves', () => {
       }), buildContext: async () => ({ surface: 'cli', externalActionTarget: {
         kind: 'machine', machineId: workspace.machineId, project: { machineId: workspace.machineId, directory: workspace.directory },
       } }), observeRun: async () => ({ kind: 'failed', code: 'claude_sdk_stream_error' }) } });
+    const automationCause = scheduled ? AutomationRunCauseSchema.parse({
+      kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule', triggerRevision: 1,
+      occurredAt: 1, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 1 },
+    }) : undefined;
     expect(await coordinator.run({ runId: 'hunt-native-failure', definition: definition([leaf]),
-      materializedLeaves: [frozen(leaf)], inputs: {}, executionTarget, authorization }))
-      .toMatchObject({ state: 'interrupted', reason: 'claude_sdk_stream_error' });
+      materializedLeaves: [frozen(leaf)], inputs: {}, executionTarget, authorization, automationCause }))
+      .toMatchObject({ state, reason: 'claude_sdk_stream_error' });
     expect(store.list().find(row => row.blockId === leaf.id)).toMatchObject({ lifecycle: 'failed', reason: 'claude_sdk_stream_error',
       result: { perEngineOutcome: [{ runId: 'native-hunt', outcome: 'failed', errorCode: 'claude_sdk_stream_error' }] } });
   });

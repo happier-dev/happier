@@ -201,6 +201,7 @@ export type ProjectFiniteAdmissionInput = Readonly<{
     sourceWorkspace?: ProjectCommandAttachmentV1['sourceWorkspace'];
     script?: ProjectCommandAttachmentV1['script'];
     lastCleanSyncAtMs?: ProjectCommandAttachmentV1['lastCleanSyncAtMs'];
+    packageManagerVersion?: ProjectCommandAttachmentV1['packageManagerVersion'];
     steps?: ProjectCommandAttachmentV1['steps'];
 }>;
 
@@ -214,6 +215,7 @@ export function publishProjectFiniteAdmission(input: ProjectFiniteAdmissionInput
         ...(input.sourceWorkspace ? { sourceWorkspace: input.sourceWorkspace } : {}),
         ...(input.script ? { script: input.script } : {}),
         ...(input.steps ? { steps: input.steps } : {}),
+        ...(input.packageManagerVersion ? { packageManagerVersion: input.packageManagerVersion } : {}),
         ...(input.lastCleanSyncAtMs !== undefined ? { lastCleanSyncAtMs: input.lastCleanSyncAtMs } : {}),
     };
     input.operation.operationOwnerUpdate.update({ domainRef: attachment });
@@ -280,6 +282,8 @@ export function createProjectNativeLaunchAdmission(input: Pick<ProjectSetupExecu
             requesterIdentity: input.requesterIdentity,
             assertLaunchCurrent: input.beforeNativeEffect });
     }
+    const requirements = plan.manifest?.environmentVariables ?? [];
+    const omittedNames = plan.setupHold?.requirementNames;
     return {
         status: 'ready' as const, reviewedEffectDigest: plan.reviewedEffectDigest,
         launchEnvironment: command?.kind === 'native'
@@ -296,7 +300,8 @@ export function createProjectNativeLaunchAdmission(input: Pick<ProjectSetupExecu
             lease: toolchainProduction, files: plan.toolchainReviewInputs,
         } } : {}),
         ...(input.preparation.secretEnvironment ? { secretReferences: {
-            ...input.preparation.secretEnvironment, requirements: plan.manifest?.environmentVariables ?? [],
+            ...input.preparation.secretEnvironment,
+            requirements: omittedNames ? requirements.filter(({ name }) => !omittedNames.includes(name)) : requirements,
             ...(input.preparation.environmentBindings ? { secretReferenceOverlay: input.preparation.environmentBindings } : {}),
         } } : {}),
     } satisfies HostProjectNativeLaunchAdmission;
@@ -405,9 +410,7 @@ export function projectBaseEnvironment(_input: Pick<ProjectSetupExecutionInput, 
 async function assertPreparedProjectInputsCurrent(plan: PreparedProjectSetupPlan, command?: PreparedProjectSetupCommand): Promise<void> {
     const root = plan.workspace.rootPath;
     const expected = [...(plan.toolchainInputFiles ?? []), ...plan.reviewedEffect.setupInputs,
-        ...(command?.inputFiles ?? []),
-        ...(command?.kind === 'pluginNativeReference' ? command.reviewInputs.map(fact => ({ file: fact.file,
-            digest: createHash('sha256').update(fact.content).digest('hex') })) : [])]
+        ...(command?.inputFiles ?? [])]
         .map(fact => ({ ...fact, file: relative(root, resolve(root, fact.file.replaceAll('\\', '/'))).replaceAll('\\', '/') }));
     const current = command?.kind === 'literal'
         ? await readLiteralCommandExecutedFiles(root, command.cwd, command.source.command, { files: expected.map(fact => fact.file) })
@@ -462,7 +465,9 @@ async function executePreparedProjectSetup(input: ProjectSetupExecutionInput): P
         successHomeDir: input.preparation.successHomeDir ?? configuration.happyHomeDir };
     const prepared = await prepareProjectSetup(preparation);
     if (signal.aborted) return failure('cancelled');
-    if (prepared.kind === 'refused') return failure(prepared.code);
+    if (prepared.kind === 'refused') return failure(prepared.code,
+        prepared.requirementNames ? { requirementNames: prepared.requirementNames }
+            : prepared.packageManagerVersion ? { packageManagerVersion: prepared.packageManagerVersion } : undefined);
     if (prepared.kind === 'pendingApproval') return failure(prepared.code, {
         kind: 'pendingApproval', code: prepared.code, reviewedEffectDigest: prepared.plan.reviewedEffectDigest,
         reviewedEffect: prepared.plan.reviewedEffect,

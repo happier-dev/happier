@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
+import { XWING_DRAFT11_PUBLIC_KEY_BYTES } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { createEmbed } from './embed.js';
 
 it('revokes the minted child on Session refusal without requesting the Embed Session recipient', async () => {
@@ -40,13 +40,14 @@ it('revokes the minted child on Session refusal without requesting the Embed Ses
     machineSessions: () => { throw new Error('unexpected'); },
     sessions: {} as Parameters<typeof createEmbed>[0]['sessions'],
     requireSessionId: (id) => id,
+    readSessionPage: async () => { throw new Error("unexpected list"); },
     readSession: async () => { throw refusal; },
     getEmbedSessionRecipient,
   });
   await expect(embed.createCredential({
     sessionId: 'sess-w89-1',
     expiresInSeconds: 600,
-    embedPublicKey: encodeBase64(deriveBoxPublicKeyFromSeed(new Uint8Array(32).fill(12)), 'base64url'),
+    embedPublicKey: encodeBase64(new Uint8Array(XWING_DRAFT11_PUBLIC_KEY_BYTES), 'base64url'),
   })).rejects.toBe(refusal);
 
   expect(revokeChild).toHaveBeenCalledExactlyOnceWith('tok-child');

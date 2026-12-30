@@ -32,6 +32,13 @@ export type PromptStackSystemAppendResultV1 = Readonly<{
   admittedEntries: readonly PromptStackAdmittedEntryV1[];
 }>;
 
+export type PromptStackArtifactReadRefV1 = PromptArtifactRefV1;
+type PromptStackArtifactHeaderV1 = Readonly<{
+  header: Readonly<Record<string, unknown>> | null;
+  access?: PromptLibraryStoredArtifact['access'];
+  authoredBy?: PromptLibraryStoredArtifact['authoredBy'];
+}>;
+
 export type PromptStackSystemAppendInputV1 = Readonly<{
   surface: 'coding' | 'voice';
   scope?: PromptStackScopeV1 | null;
@@ -49,12 +56,12 @@ export type PromptStackSystemAppendInputV1 = Readonly<{
   sessionEntries?: readonly PromptStackEntryV1[];
   memoryEnabled?: boolean;
   disabledInheritedEntryIds?: readonly string[];
-  readArtifact: (ref: PromptArtifactRefV1) => Promise<PromptLibraryStoredArtifact | null>;
-  readArtifactHeader?: (ref: PromptArtifactRefV1) => Promise<Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null>;
+  readArtifact: (ref: PromptStackArtifactReadRefV1) => Promise<PromptLibraryStoredArtifact | null>;
+  readArtifactHeader?: (ref: PromptArtifactRefV1) => Promise<PromptStackArtifactHeaderV1 | null>;
   /** Optional selected-header batch reader; the caller retains Home grouping and custody. */
-  readArtifactHeaders?: (refs: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<Readonly<{ header: Readonly<Record<string, unknown>> | null }> | null>[]>;
+  readArtifactHeaders?: (refs: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<PromptStackArtifactHeaderV1 | null>[]>;
   /** Optional selected-content batch reader; ordered by the supplied references. */
-  readArtifacts?: (refs: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
+  readArtifacts?: (refs: readonly PromptStackArtifactReadRefV1[]) => Promise<readonly PromiseSettledResult<PromptLibraryStoredArtifact | null>[]>;
   signal?: AbortSignal;
   nowMs?: () => number;
 }>;
@@ -141,12 +148,13 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
   }));
   const refKey = (ref: PromptArtifactRefV1) => JSON.stringify([ref.serverId ?? null, ref.artifactId]);
   const unique = [...new Map(qualified.map(({ ref }) => [refKey(ref), ref])).values()];
-  const batched = <T>(refs: readonly PromptArtifactRefV1[],
-    readBatch: ((selected: readonly PromptArtifactRefV1[]) => Promise<readonly PromiseSettledResult<T>[]>) | undefined,
-    readOne: ((ref: PromptArtifactRefV1) => Promise<T>) | undefined,
+  const batched = <T, Ref extends PromptArtifactRefV1>(refs: readonly Ref[],
+    readBatch: ((selected: readonly Ref[]) => Promise<readonly PromiseSettledResult<T>[]>) | undefined,
+    readOne: ((ref: Ref) => Promise<T>) | undefined,
+    keyOf: (ref: Ref) => string = refKey,
   ) => {
     const all = readBatch && refs.length > 0 ? Promise.resolve().then(() => readBatch(refs)) : null;
-    return new Map(refs.map((ref, index) => [refKey(ref), read(ref, async () => {
+    return new Map(refs.map((ref, index) => [keyOf(ref), read(ref, async () => {
       if (all) {
         const values = await all;
         const result = values[index];
@@ -174,19 +182,22 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
       ? { omitted: true as const, readBody: false as const }
       : { omitted: false as const, readBody: true as const };
   }));
-  const bodyRefs = new Map<string, PromptArtifactRefV1>();
-  for (const [index, { ref }] of qualified.entries()) {
+  const bodyRefs = new Map<string, PromptStackArtifactReadRefV1>();
+  for (const [index, selected] of qualified.entries()) {
     const header = headerPreparation[index];
-    if (header?.status === 'fulfilled' && header.value.readBody) bodyRefs.set(refKey(ref), ref);
+    if (header?.status === 'fulfilled' && header.value.readBody) {
+      const { ref } = selected;
+      bodyRefs.set(refKey(ref), ref);
+    }
   }
-  const bodyReads = batched([...bodyRefs.values()], args.readArtifacts, args.readArtifact);
+  const bodyReads = batched([...bodyRefs.values()], args.readArtifacts, args.readArtifact, refKey);
   // Settle every selected content read before rendering/refusing, as before.
-  const preparedReads = await Promise.allSettled(qualified.map(async ({ ref }, index) => {
+  const preparedReads = await Promise.allSettled(qualified.map(async (selected, index) => {
     const preparedHeader = headerPreparation[index]!;
     if (preparedHeader.status === 'rejected') throw preparedHeader.reason;
     if (preparedHeader.value.omitted) return { omitted: true as const };
     if (!preparedHeader.value.readBody) return { omitted: false as const, artifact: null };
-    return { omitted: false as const, artifact: await bodyReads.get(refKey(ref))! };
+    return { omitted: false as const, artifact: await bodyReads.get(refKey(selected.ref))! };
   }));
   for (const [index, { entry, layer }] of entries.entries()) {
     const ref = { ...entry.ref, ...(entry.ref.serverId === undefined && scope ? { serverId: scope.serverId } : {}) };
@@ -238,7 +249,7 @@ export async function resolvePromptStackSystemAppendBlocksV1(args: PromptStackSy
       }
       const trimmed = text.trim();
       admittedEntries.push({ ...preparing, outcome: trimmed ? 'ready' : 'valid-empty', revision: observedRevision,
-        ...(memory ? { memory } : {}) });
+            ...(memory ? { memory } : {}) });
       if (!trimmed) continue;
       const blocks = args.admittedProjectBlocks?.length && layer === 'session' ? sessionBlocks : out;
       blocks.push(memoryDocument !== null

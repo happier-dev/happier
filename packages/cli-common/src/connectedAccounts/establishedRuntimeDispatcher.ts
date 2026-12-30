@@ -192,7 +192,7 @@ async function invokeCurrentConnectedAccountCallback(
                     }), context, options);
                     // The invocation's abort fence still owns publication. The admitted debit may
                     // already have happened, so preserve its disposition for the receipt owner.
-                    if (input.signal?.aborted && result) operation.onLateResult?.(result.status);
+                    if (input.signal?.aborted && result) operation.onLateResult?.(result.status, result.clearedProviderLimitIds);
                     return result;
                 }, quotaLeafUnavailable);
             }

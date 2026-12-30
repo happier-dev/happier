@@ -1,3 +1,4 @@
+import { readActiveSharedPoolMemberV4 as readActiveSharedPoolMember } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { isQualifiedConnectedAccountProfileActiveV4, isQualifiedConnectedAccountProfileUsableV4, resolveQualifiedConnectedAccountGroupActiveAccountV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
 import { isConnectedAccountSignedOut } from './parseDisplayableCredentialHealthStatus';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -11,12 +12,13 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 
-/** The account shared by a Team that a pool runs on now, if one is active. */
-export function readActiveSharedPoolMember(group: QualifiedConnectedAccountGroupV4) {
-  const member = group.members.find(candidate => 'memberKey' in candidate && candidate.enabled
-    && candidate.memberKey === group.activeTeamCredentialMemberKey);
-  return member && 'teamCredential' in member ? member : undefined;
+/** Agent-purpose defaults persist an exact selection in a Team. */
+export function isAgentPurposeDefaultResource(resource: TeamCredentialResourceCatalogEntryV1):
+  resource is TeamCredentialResourceCatalogEntryV1 & { teamId: string } {
+  return resource.teamId !== null;
 }
+
+export { readActiveSharedPoolMember };
 
 function sameService(
   left: PluginContributionIdentityV1,

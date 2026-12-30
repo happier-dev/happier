@@ -1,3 +1,5 @@
+import { TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1 } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isPendingDeliveryProviderEffectPossibleV1, normalizePendingDeliveryStatusV1, PendingDeliveryFailureV1Schema, type PendingDeliveryFailureV1, type PendingDeliveryRecoveryV1, type PendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import { parseSessionMessageRole } from "@/app/session/messageRole/resolveSessionMessageRole";
@@ -46,6 +48,8 @@ export type PendingMessageRow = {
     localId: string;
     /** Public original only; private rule/permission witnesses stay in admission custody. */
     hostFollowInput?: SessionFollowInputV1;
+    /** Scheduling hint; the authenticated occurrence is delivered by the claim. */
+    startedWorkReturnAdmitted?: true;
     reactionWakeAdmitted?: true;
     autonomousExchangeRoot?: import('@happier-dev/protocol/sessions/messages/autonomousExchangeV1').AutonomousExchangeRootV1;
     activationHoldReason?: import('@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1').PendingActivationHoldReasonV1;
@@ -123,7 +127,9 @@ export function readPendingMessageActionAndDeliveryStatus(
     return { requestedAction, storedDeliveryStatus, deliveryStatus };
 }
 
-export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null): PendingMessageRow {
+export function mapPendingMessageRow(
+    row: PendingMessageRowRaw, accountActor: SessionMessageAccountActorV1 | null = null, isOwner = false,
+): PendingMessageRow {
     const { requestedAction, storedDeliveryStatus, deliveryStatus } = readPendingMessageActionAndDeliveryStatus(row);
     const requestedActionMalformed = requestedAction === undefined;
     const deliveryState = typeof row.deliveryState === "string" && row.deliveryState.length > 0 ? row.deliveryState : null;
@@ -133,16 +139,24 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         ? undefined
         : readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
     // A stored cause that is not the closed typed cause still reads as a failed input, without its detail.
-    const failure: PendingDeliveryFailureV1 | undefined = row.status === 'discarded' && row.discardedReason === 'resume_failed'
+    const storedFailure: PendingDeliveryFailureV1 | undefined = row.status === 'discarded' && row.discardedReason === 'resume_failed'
         ? (row.deliveryFailure == null
             ? { code: 'resume_failed' }
             : (getDeliveryFailureSchema().safeParse(row.deliveryFailure).data ?? { code: 'resume_failed' }))
         : undefined;
+    const cause = storedFailure?.errorDetail;
+    const failure: PendingDeliveryFailureV1 | undefined = !isOwner
+        && cause?.kind === 'launch_error' && cause.code === TEAM_CREDENTIAL_SHARED_RECONNECT_CODE_V1
+        ? { code: 'resume_failed' } : storedFailure;
+    const issue = 'runtimeIssueV1' in deliveryStatus ? deliveryStatus.runtimeIssueV1 : undefined;
+    const recipientIssue = projectSessionRuntimeIssueForRecipientV1(issue, isOwner);
     return {
         localId: row.localId,
         ...(failure ? { failure } : {}),
         ...(isSessionReactionWakeAdmissionV1(receipt) ? { reactionWakeAdmitted: true as const } : {}),
         ...(receipt?.admittedTarget && receipt.followDeliveryV1 ? { hostFollowInput: receipt.followDeliveryV1 } : {}),
+        ...(row.targetExecutionRunId && receipt?.issuer === 'authenticatedMachine'
+            && receipt.startedWorkReturn?.kind === 'execution_run' ? { startedWorkReturnAdmitted: true as const } : {}),
         ...(receipt?.issuer === 'authenticatedAccount' && receipt.startAskedByOwner ? { startAskedByOwner: true as const } : {}),
         ...(receipt?.verifiedPresentUser && receipt.sessionRelationship === 'owner'
             && !receipt.sentByEmbedVisitor && !receipt.callerInputConstraints ? { personMessageAt: row.createdAt.getTime() } : {}),
@@ -159,7 +173,8 @@ export function mapPendingMessageRow(row: PendingMessageRowRaw, accountActor: Se
         deliveryState,
         deliveryBlockedReason,
         recovery: projectPendingDeliveryRecovery(storedDeliveryStatus, row.replyProgress),
-        deliveryStatus,
+        deliveryStatus: 'runtimeIssueV1' in deliveryStatus && issue !== recipientIssue
+            ? { ...deliveryStatus, runtimeIssueV1: recipientIssue ?? undefined } : deliveryStatus,
         position: row.position,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

@@ -85,11 +85,14 @@ See [Notifications](/extras/notifications-setup) for setup/self-hosting notes an
 On iOS and Android, dragging an item gives a light pickup pulse and a soft tick
 when its available insertion position changes. A changed move gives a light
 confirmation after it is applied. Staying in the same position, cancelling, and
-ordinary scrolling stay quiet. Web and desktop do not vibrate.
+ordinary scrolling stay quiet. On iPad, the sidebar gives a light pulse when a
+resize crosses the fold threshold. Web and desktop do not vibrate.
 
 Turn **Haptic feedback** off under **Settings → Appearance → Motion & effects** to silence touch
 feedback for actions and reordering on this device. The preference starts on,
 is saved per device, and is independent of visual reduced-motion preferences.
+
+With **Minimal** visual effects, the Storage pile appears without sliding in.
 Devices and system settings can suppress physical feedback; the visible
 indicators and controls remain available.
 
@@ -180,6 +183,10 @@ In **System status**, a checked daemon shows a mismatch when it reports a differ
 
 A machine's page opens on what it is doing — its project work, runs and recent sessions — followed by **This machine**: **Sharing**, **Agents**, **Terminal**, **Connection**, **Tools**, **Doctor** and **Details** each open their own page with a back arrow, in either door. Old `/machine/<id>` links open the same machine through the rail door.
 
+Reopening a machine restores the last tab you visited in this app session. A link to a specific tab opens that tab directly. For example, the Vitals rings open **Overview** even if you last visited **Processes**.
+
+People with **Manage** can rename a machine from its header or **Settings** tab. Both places offer **Replace** when another machine you own is eligible.
+
 In 0.3 development builds, a managed machine's **Resize** control lets someone with **Manage** change its CPU, memory or disk without creating a replacement machine. Review the requested size, any required restart and any price the provisioner supplies before approving. Unsupported dimensions stay disabled with their reason. Lima changes require a restart and its disk can grow but cannot shrink; Docker containers can change CPU and memory live, but cannot resize their disk. Cloud provisioners without resize support explain that limitation. The result reports the size observed by the provisioner; approval alone does not mean the change succeeded.
 
 ### Resources and alerts
@@ -193,21 +200,49 @@ On a machine running Happier 0.3, its page opens with live resources while you l
 - **Disk**: every volume, the one that needs you first, with what Happier uses on it.
 - **Network**: download above, upload below, and today's totals.
 
+The **Machine Metric** widget offers **Warn above** for CPU, memory, and disk. Your saved threshold is still available when you switch back from **Network**.
+
 When a machine is short on memory, open its Vitals to **Review processes**. If you can manage the machine and its Memory Guard is off, you can also turn it on there. A disk that needs attention offers **Free up space** for that volume.
 
 Choose **1 h**, **24 h** or **7 d** of history. The machine retains seven days locally. **Using the most** lists the four things Happier started that use the most memory — a session, a terminal, a service — then **Happier in total** and **Everything else** on the machine. Select it or its count to open the **Processes** tab. Open **More from** to see the battery, GPU, thermal state and system limits the machine reports. On Linux, file watch usage is measured while this section is open. When the machine stops answering, its last figures stay with **As of** and **Retry**. Offline, the page shows what it last reported.
 
-**Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. An active disk warning can collect safe suggestions for that volume into your pile. A recovery notice opens the volume for review and leaves the pile alone. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner.
+**Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. The disk alert uses the same rule in **Alerts** and **Keeping it tidy**. Its **Custom…** editor accepts a percentage or an exact size such as `12345000000 B`. Reopening and saving the size keeps the exact byte count. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. An active disk warning can collect safe suggestions for that volume into your pile. A recovery notice opens the volume for review and leaves the pile alone. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner.
 
 On an offline machine, **Ask** can draft a question using the date and numbers from its last Vitals or Storage report. It also offers a return alert to the machine’s owner when the Home is reachable and the alert is off.
 
-On the machine's **Security** tab, **Maintenance window** sets the days, start, end and time zone in which the machine may look after itself. For **Security updates**, **Happier updates** and **Reboots**, choose **Automatic**, **Ask** or **Off**. Only **Automatic** runs without you, and only inside the window: security updates first, then a restart if the system asks for one, then Happier itself. Each runs once per window and waits while sessions or other work are running. Security updates and restarts need Happier to have administrator access without a password. You get one notification when an update fails. An authorized agent can read and change these choices too.
+On the machine's **Security** tab, **Maintenance window** sets the days, start, end and time zone in which the machine may look after itself. Choose **Once** for a window on one date only. For **Security updates**, **Happier updates** and **Reboots**, choose **Automatic**, **Ask** or **Off**. Only **Automatic** runs without you, and only inside the window: security updates first, then a restart if the system asks for one, then Happier itself. Each runs once per window and waits while sessions or other work are running. Security updates and restarts need Happier to have administrator access without a password. You get one notification when an update fails. An authorized agent can read and change these choices too.
 
 To have your Home watch a server, open the server's **Services** tab and choose your Home under **Who looks after it**. Your Home checks the server from outside, also while your own computers are off. On a Home with plans this needs Always-On; on your own Home it has no price. The updates above are still done by the server itself, inside its window.
 
 The same section lists the checks of what runs on the server. **Add a check** adds one for an app deployed there or a service it watches. **When it goes down** says whether Happier tells you, and whether an agent investigates and drafts a fix, when the server goes offline or one of its checks fails. **Edit in Automations** opens that automation, or a new one filled in for this server.
 
 When your Home looks after a server, it also turns on **Tell me when &lt;machine&gt; goes offline** for it, so you hear about a server that doesn't come back.
+
+**Repair it over SSH** is the last row of **When it goes down**. With it, your Home can start Happier's service again or reboot the server when the server stops answering. It is there for Linux servers that you can manage and that your Home looks after. Before setting it up, check that:
+
+- The server uses cgroup v2 and runs Happier as a systemd user service under a non-root account such as `ubuntu` or `happier`.
+- OpenSSH allows Ed25519 keys and uses `.ssh/authorized_keys` for the repair account. Use `AuthenticationMethods publickey`, or leave it at `any` with both password and keyboard-interactive sign-in disabled. Keep PAM enabled and use a configuration without `Match` blocks.
+
+Then turn it on:
+
+1. While the server is online, choose **Set up**. Check the address and the port, which is 22 unless you changed it. Your Home must be able to reach this address.
+2. Approve it on the server once. Happier asks for the administrator password if the server needs one.
+
+With direct Home repair, your Home gets its own SSH key for this server. The key is limited to starting Happier's service again and rebooting the server.
+
+While the row says **On**, choose **Restart Happier** or **Reboot server** at any time. A reboot asks you first, because everything that runs on the server stops until it is back. The row then says what happened and how long your Home waits for the server to come back. If it misses that deadline, the row shows the missed return until a newer repair starts, you set up the access again, or Happier confirms the server returned. If the server's identity changed, for example because you reinstalled it, your Home no longer connects until you choose **Set up again**. Setting it up again ends the old access at once, so finish it.
+
+**Turn off** deletes the key at your Home at once. If the server is online, Happier removes the access there too, which you approve once. If it is offline, run this on the server later:
+
+```bash
+sudo "$(command -v happier)" machine repair-access remove
+```
+
+After an automatic SSH repair, Inbox Updates tells you when Happier comes back or misses the return deadline.
+
+On a Home using the private Broker in the 0.3 development build, **Restart Happier** uses the Broker's SSH access. A compatible new cloud computer gets that access at first boot. If the repair row says the computer was made before the private service was turned on, make a new computer to get repair. You can keep using or delete the older computer.
+
+For a personally enrolled Linux server, choose **Set up** or **Set up again**, enter its address and port, then choose **Get install command**. Run the verified command on the server, signed in as the person who runs Happier there. It finds the running Happier service itself. If several Happier services run on that server, it asks you to add the daemon PID of the right one. Paste the last line the command prints, the server's SSH host key. Check the address and fingerprint shown in the App, then choose **Restart Happier**. If the first connection is interrupted, you can retry setup. Existing Home repair access is kept until the Broker has connected successfully.
 
 **Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
 
@@ -221,11 +256,13 @@ The **Processes** tab lists what Happier started on the machine, grouped by what
 
 The **Storage** tab shows what Happier keeps on the machine without scanning the disk: one sentence (free space, what Happier uses and about how much of it can go), a bar per disk with Happier's share, and Happier's storage by kind (worktrees, plugin and tool caches, model packs, session folders, logs and tool traces, agent homes, temporary files, recordings, Happier's Trash and its own data), each with its size and what can go. On a wide page a ring of the same kinds sits beside the rows, and **Easy to get back** lists the biggest suggestions Happier has checked on the machine. Open a volume from a Storage or Vitals widget to see its safe suggestions. **Review** on the Storage widget for Happier’s main volume can also collect its safe suggestions into the pile. The Suggestion widget shows when it cannot read the machine's resources policy. Review becomes available again once the policy can be read and there are safe suggestions. If Happier cannot check a proposed cleanup, you can still review it or choose **Check again**. Approval waits for a successful check.
 
+If the machine refuses the first storage read or its sizing request, Storage shows the access refusal. Choose **Try again** to request a fresh read.
+
 Storage uses the recorded stop time when it can match a retained session folder or workspace attachment folder to a stopped session. After the configured unused period, those folders appear under **Stopped** for review.
 
-Each kind opens its own page listing what is inside, biggest first, with why each thing can go or stays: **Safe**, **Can delete**, **Caution**, **Keep** or **Forbidden**. **Session folders** groups sessions that stopped long ago (30 days by default) above recent or running ones. **Worktrees** groups checkouts by project. It includes the main checkout and Happier-created worktrees. A clean branch with all commits pushed can be eligible for deletion even when Git has no default branch configured. Worktrees with unpushed commits appear under **Keep**, unless a squash or rebase merge already brought their changes into the default branch. Select **Check now** to see progress in that row, followed by its latest verdict or the reason the machine could not verify it. **Suggestions** groups what can be rebuilt, what is old and unused, and — after a whole-disk scan — what is outside Happier.
+Each kind opens its own page listing what is inside, biggest first, with why each thing can go or stays: **Safe**, **Can delete**, **Caution**, **Keep** or **Forbidden**. **Session folders** groups sessions that stopped long ago (30 days by default) above recent or running ones. **Worktrees** groups checkouts by project. It includes the main checkout and Happier-created worktrees. A clean branch with all commits pushed can be eligible for deletion even when Git has no default branch configured. Worktrees with unpushed commits appear under **Keep**, unless a squash or rebase merge already brought their changes into the default branch. Select **Check now** to see progress in that row, followed by its latest verdict or the reason the machine could not verify it. **Review** on the Worktrees widget shows how many Safe worktrees it will add to the pile. Open Worktrees to select Caution worktrees individually. **Suggestions** groups what can be rebuilt, what is old and unused, and — after a whole-disk scan — what is outside Happier.
 
-Ticking a row collects it into the machine's pile; the disks' bars show what clearing it would free as a hatched part, and a project header collects its Safe worktrees. **Review** starts with only **Safe** items ticked; **Caution**, **Keep** and **Check first** start unticked, and **Forbidden** items (disk roots, system locations, your home folder, Happier's install and data) have no checkbox and are refused for everyone. On Linux and macOS, a folder another program running as your user holds as its working directory is **Keep** while it is in use (Windows cannot report other programs' working directories).
+Ticking a row collects it into the machine's pile. A project header collects its Safe worktrees. The hatched part of each disk's bar shows the portion of the pile within Happier's footprint. **Review** forecasts the disk's free space after clearing the selected items, including files outside Happier. **Review** starts with only **Safe** items ticked; **Caution**, **Keep** and **Check first** start unticked, and **Forbidden** items (disk roots, system locations, your home folder, Happier's install and data) have no checkbox and are refused for everyone. On Linux and macOS, a folder another program running as your user holds as its working directory is **Keep** while it is in use (Windows cannot report other programs' working directories).
 
 **Review** checks every item again on the machine, says what goes, what it frees and what stays, and offers **Trash** (chosen first — Happier keeps its own Trash on each disk) or **Delete now** (irreversible). The Trash selection leaves out items Happier cannot restore, such as finished recordings, managed ACP installations, and some linked Git worktrees. When an item is in use by a session, the button reads **Stop the session and remove**: Happier shows what removing the item would cost before stopping the session. If the stop fails, nothing is removed. If an item was replaced or the new check finds another loss, Review pauses so you can check again. After a move, **Review** remains available while the pile contains items. When the pile is empty, the bar shows the last move with **Undo** and **Empty now**. The **Trash** page puts items back one at a time or empties them. If **Empty now** clears only some items, Happier shows what it freed and why the other items stayed. Moving to Trash, deleting now and emptying the Trash ask first by default for agents. Change that in **Settings → Actions**. Choose the whole item to remove an owner-managed session folder, model pack or recording.
 
@@ -237,13 +274,13 @@ A supported Git main checkout appears as **Keep**. Review shows what removal aff
 
 Group and range selection collect only **Safe** items. **Collect all** shows how many Safe items it will add. Select **Caution** or **Keep** items individually, including from a whole-disk scan. **Review** names what would be lost and leaves **Keep** items unticked until you choose to remove them. The desktop app remembers the view for each machine. Reopening a scanned folder uses the saved scan. Start a new scan to refresh its measurements.
 
-Collecting an item from a whole-disk scan reuses the saved sizes. If the scan only knows the item's allocated size, open **Review** to see how much space removing it would free.
+When you scan a folder, the breadcrumb starts there. Choose the first crumb to return to the start of that scan. A whole-disk scan shows the cleanup protections for recognized Happier items. For example, an Agent transcript marked **Forbidden** has no checkbox in the scan. Collecting an item from a whole-disk scan reuses the saved sizes. If the scan only knows the item's allocated size, open **Review** to see how much space removing it would free.
 
 Tapping a low-disk notification opens storage review for the affected disk, including when notification previews are hidden. **Free up space** preselects verified **Safe** items for that disk. You can deselect any of them. **Undo** restores a trashed worktree's Git registration along with its files. **Put back** waits while the protection policy is unavailable. Happier leaves protected folders out of suggestions and automatic cleanup. Custom durations must fit the setting's precision without rounding.
 
 Declining a cleanup suggestion stops agents from suggesting that item again until Happier sees that it changed. You can still find the item in **Suggestions**.
 
-You can remove a saved **Protected folders** entry for Downloads. Downloads itself keeps its built-in protection.
+You can remove a saved **Protected folders** entry for Downloads. Downloads itself keeps its built-in protection. If Happier refuses to remove a folder’s built-in protection, the folder stays listed and Storage shows why.
 
 ### Guard
 
@@ -251,7 +288,7 @@ The **Guard** tab controls which idle work Happier may stop on the machine. Slee
 
 - **Memory guard**: frees memory when the machine stays short. Choose the pressure level, how long it must last, and the wait between steps. On Windows, the system's low-memory signal or an exhausted commit limit can trigger the rule even when physical memory is still available. A live list shows the real candidates and how much each frees (idle browsers, unused dev servers, resumable idle sessions, or the empty Session host). Working or waiting sessions, plain terminals, and anything Happier did not start are never touched.
 - **Idle sessions**: stops finished sessions after a delay you choose, with a countdown in the session list. Choose **Keep running** from the phone alert, desktop banner, or session composer. The phone alert also offers **Stop**. A stopped session's transcript closes with one line saying why, when and what it freed, and your next message wakes it where it left off.
-- **Idle terminals** and **Left-behind processes**: closes idle terminals (off by default) and cleans up leftover processes after an ended session (**Off**, **Ask**, or **Automatic** after a grace period). Both appear once the machine's Happier reports them.
+- **Idle terminals** and **Left-behind processes**: closes idle terminals (off by default) and cleans up leftover processes after an ended session (**Off**, **Ask**, or **Automatic** after a grace period). Both appear once the machine's Happier reports them. In 0.3 development builds, use **Warn me before** to set an advance warning for terminals running a command. Choose **No advance warning** or use **Custom…** to enter a duration shorter than **Close after**, such as `30 s`.
 - **Memory ceiling per session**: Linux only.
 
 **Activity** lists stops and cleanups with the reason and a way back (**Resume**, **Start again**, **Reopen**, **Undo**, **Empty now**), filtered by **Stopped**, **Cleaned up** or **Needs a look** over today, 7 or 30 days. **Today** starts at midnight in the timezone of the device viewing Activity, including when you leave it open overnight. Someone you share the machine with sees the rules without changing them; an offline machine shows its last-known settings.
@@ -261,6 +298,8 @@ The **Guard** tab controls which idle work Happier may stop on the machine. Slee
 The first row of the machine list, **Overview**, compares every machine as a **List** (a table) or a **Grid** (one card per machine). The choice is remembered on this device and is also the searchable setting **All machines view**.
 
 Each online machine that reports resources can show a **Machine summary**. In the popover and both Machines lists, short meters show how much CPU, memory and disk each visible machine is using. The lists also name any resource that needs attention. In All machines, choose **Sparklines** (the default), **Bars**, **Numbers** or **Rings**. Hover or focus a meter or figure for its exact reading. Use the popover's **⋯ → Customize summary** or **Settings → Appearance → Machine summary** to choose which metrics show. The device remembers your choices. Readings update while the surface displaying them is open.
+
+The default All machines dashboard uses the machine's listed Home when it chooses a machine for the health widgets. Machines with monitoring set to **Off** are omitted from the fleet's **Live** and **Retry** status.
 
 ## Machine installables
 

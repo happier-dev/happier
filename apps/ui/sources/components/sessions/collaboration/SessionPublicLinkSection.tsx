@@ -8,12 +8,15 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { homeAdministrationReachPath } from '@/components/settings/home/governance/homeAdministrationRoutes';
 import { resolveHomeGovernanceViewState } from '@/components/settings/home/governance/homeGovernanceViewState';
 
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
+import type { ShareSheetCommit, ShareSheetFooterStatus } from '@happier-dev/plugin-ui/components';
 import { ShareSheetButton } from '@/components/sharing/sharePresentationHost';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { formatCalendarDate } from '@/utils/datetime/cachedIntlFormatters';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
-import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkChoice, PublicLinkNetworkSwitch } from '@/components/sharing/PublicLinkNetworkChoice';
 import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
@@ -37,6 +40,7 @@ import type { SharingAuthoritySession } from '@/sync/domains/social/sessionShari
 import { t } from '@/text';
 import { presentSessionAccessFailure } from '@/components/sessions/access/presentSessionAccessFailure';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { describePublicLinkAddress } from '@/components/sharing/publicLinkAddress';
 import { requestOpenExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
@@ -142,6 +146,7 @@ export function SessionPublicLinkSection(props: Readonly<{
     shareable: boolean;
     testID?: string;
     presentation?: 'card' | 'inline';
+    publishCommit?: (footer: ShareSheetCommit | ShareSheetFooterStatus | null) => void;
 }>): React.ReactElement | null {
     const { link } = props;
     if (!link.enabled) return null;
@@ -164,6 +169,7 @@ export function SessionPublicLinkSection(props: Readonly<{
         <SessionPublicLinkCard
             key={link.scopeKey}
             presentation={props.presentation}
+            publishCommit={props.publishCommit}
             testID={props.testID ?? 'session-public-link-card'}
             configurationScope={link.configurationScope}
             publicShare={link.publicShare}
@@ -199,12 +205,10 @@ export function SessionPublicLinkCard(props: Readonly<{
     publicShare: PublicLinkCardPublication | null;
     /** Local bearer URL supplied by the creating client, never a transport projection. */
     shareUrl?: string | null;
-    /** What the link reads as in its field instead of its raw address (a document's "Link to this document"). */
-    urlLabel?: string;
     description?: string;
     grantsLabel?: string;
     preparationFailure?: PublicLinkCardFailure | null;
-    networkPolicyLabel?: string;
+    networkPolicyLabel?: string | null;
     networkConsequenceStatus?: 'loading' | 'ready' | 'unavailable';
     defaultNetworkOff?: boolean;
     onPrepareNetworkConsequence?: () => Promise<unknown>;
@@ -236,6 +240,12 @@ export function SessionPublicLinkCard(props: Readonly<{
         canTurnNetworkOff: boolean;
         run: (networkOff: boolean) => void;
     }>;
+    /** How current the published copy is; `updatePreview` brings it up to date. */
+    freshness?: Readonly<{ title?: string; detail?: string; behind?: boolean; testID?: string }>;
+    /** What the people who open the link get. */
+    guestView?: React.ReactNode;
+    /** A sheet with a footer takes the first link's Create there; absent, the setup draws its own button. */
+    publishCommit?: (footer: ShareSheetCommit | ShareSheetFooterStatus | null) => void;
     /** Another operation on the issued link, drawn in the card's action row. */
     linkControl?: React.ReactNode;
     /** What the owner of this link learned about it, drawn first among the card's notices. */
@@ -356,7 +366,35 @@ export function SessionPublicLinkCard(props: Readonly<{
         copyFeedback.markCopied('public-link');
     };
 
-    const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel);
+    const { publishCommit } = props;
+    const commitsInFooter = inlineSetup && publishCommit !== undefined;
+    const createLabel = t('session.sharing.createPublicLink');
+    const setupNote = props.unpublishedNote ?? t('shareSheet.publicLink.nothingSharedYet');
+    const latestCreate = React.useRef(create);
+    latestCreate.current = create;
+    React.useLayoutEffect(() => {
+        if (!commitsInFooter || !publishCommit) return undefined;
+        publishCommit({ label: createLabel, testID: 'session-public-link-options-create', note: setupNote,
+            disabled: creationDisabled, loading: creating, onPress: () => { void latestCreate.current(); } });
+        return () => publishCommit(null);
+    }, [commitsInFooter, createLabel, creating, creationDisabled, publishCommit, setupNote]);
+    const footerStatus = props.presentation !== 'inline' || !publicShare || !active ? null
+        : publicShare.maxUses === null ? t('session.sharing.usageCountUnlimited', { used: publicShare.useCount })
+            : t('shareSheet.publicLink.usesOfMax', { used: publicShare.useCount, max: publicShare.maxUses });
+    React.useLayoutEffect(() => {
+        if (footerStatus === null || !publishCommit) return undefined;
+        publishCommit({ status: footerStatus });
+        return () => publishCommit(null);
+    }, [footerStatus, publishCommit]);
+
+    const inline = props.presentation === 'inline';
+    const openLink = () => {
+        if (shareUrl) void requestOpenExternalUrl(shareUrl, {
+            serverId: props.configurationScope?.serverId,
+            expectedAccountId: props.configurationScope?.accountId,
+        });
+    };
+    const networkChoice = describePublicLinkNetworkChoice(props.networkPolicyLabel ?? undefined);
     const previewUpdate = publicShare && !props.readOnly ? props.updatePreview : undefined;
     const renew = publicShare && !active && !props.readOnly ? props.onRenew : undefined;
     const expiryLabelText = t('session.sharing.expiresIn');
@@ -380,8 +418,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             published={published}
             loaded={props.loaded}
             configuring={(configuring || inlineSetup) && !setupBlocked}
-            shareUrl={shareUrl}
-            {...(props.urlLabel ? { urlLabel: props.urlLabel } : {})}
+            shownAddress={shareUrl ? describePublicLinkAddress(shareUrl) : null}
             title={t('session.sharing.publicLink')}
             status={published && !active ? expiredLabel : t(active ? 'session.collaboration.pane.linkOn' : 'session.collaboration.pane.linkOff')}
             hiddenLabel={t('session.collaboration.pane.linkHidden')}
@@ -392,16 +429,19 @@ export function SessionPublicLinkCard(props: Readonly<{
             consentTitle={t('session.sharing.requireConsent')}
             consentDescription={t('session.sharing.requireConsentDescription')}
             replacementNote={t('session.collaboration.pane.newLinkReplaces')}
-            unpublishedNote={props.unpublishedNote}
+            // The footer says it beside Create.
+            unpublishedNote={commitsInFooter ? undefined : props.unpublishedNote}
+            unpublishedTitle={t('shareSheet.publicLink.noneYet')}
             colors={{ border: theme.colors.border.default, inset: theme.colors.surface.inset, surface: theme.colors.surface.base,
-                text: theme.colors.text.primary, secondary: theme.colors.text.secondary, success: active ? theme.colors.state.success.textForeground : theme.colors.text.secondary }}
+                text: theme.colors.text.primary, secondary: theme.colors.text.secondary,
+                tint: theme.colors.surface.elevated, attention: theme.colors.state.warning.background, success: active ? theme.colors.state.success.textForeground : theme.colors.text.secondary }}
             typography={{ title: { ...Typography.default('semiBold'), ...ITEM_TITLE_TEXT_METRICS.compact },
                 subtitle: { ...Typography.default(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 emphasizedSubtitle: { ...Typography.default('semiBold'), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 mono: { ...Typography.mono(), ...ITEM_SUBTITLE_TEXT_METRICS.compact },
                 label: Typography.variant('label') }}
             Text={Text}
-            linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
+            linkMark={<Icon name={inline && published ? 'globe' : 'link'} size={15} color={theme.colors.text.secondary} />}
             statusMark={active ? <StatusDot color={theme.colors.state.success.foreground} size={6} /> : null}
             notices={<>{props.notice}{shownFailure ? <PublicLinkFailureNotice
                 scope={isolationBlocked && !props.preparationFailure ? props.configurationScope : undefined}
@@ -431,28 +471,31 @@ export function SessionPublicLinkCard(props: Readonly<{
                 />
             ) : null}</>}
             copyFeedback={<CopiedPill visible={copyFeedback.isCopied('public-link')} testID="session-public-link-copy-feedback" />}
-            copyControl={<><ToolbarButton
+            copyControl={<>{inline ? null : <ToolbarButton
                 testID="session-public-link-copy"
                 label={t('common.copy')}
                 icon={<Icon name="copy" size={14} color={theme.colors.text.secondary} />}
                 onPress={() => { void copy(); }}
-            /><ToolbarButton
-                testID="session-public-link-open"
-                label={t('common.open')}
-                icon={<Icon name="arrow-square-out" size={14} color={theme.colors.text.secondary} />}
-                onPress={() => {
-                    if (shareUrl) void requestOpenExternalUrl(shareUrl, {
-                        serverId: props.configurationScope?.serverId,
-                        expectedAccountId: props.configurationScope?.accountId,
-                    });
-                }}
-            /></>}
+            />}{inline ? <IconButton testID="session-public-link-open" iconName="arrow-square-out" variant="plain"
+                accessibilityLabel={t('common.open')} tooltip={t('common.open')} onPress={openLink} />
+                : <ToolbarButton
+                    testID="session-public-link-open"
+                    label={t('common.open')}
+                    icon={<Icon name="arrow-square-out" size={14} color={theme.colors.text.secondary} />}
+                    onPress={openLink}
+                />}{inline ? <ShareSheetButton testID="session-public-link-copy" label={t('common.copy')} emphasis="primary"
+                leading={<Icon name="copy" size={14} color={theme.colors.button.primary.tint} />} onPress={() => { void copy(); }} /> : null}</>}
             qr={showQr && shareUrl ? (
                 <React.Suspense fallback={<ActivitySpinner size="small" />}>
                     <LazyQRCode data={shareUrl} size={QR_SIZE_PX} />
                 </React.Suspense>
             ) : null}
-            qrControl={shareUrl ? (
+            qrControl={!shareUrl ? null : inline ? (
+                <IconButton testID="session-public-link-qr" iconName="qr-code" variant="plain" selected={showQr}
+                    accessibilityLabel={showQr ? t('session.collaboration.pane.hideQrCode') : t('session.collaboration.pane.qrCode')}
+                    tooltip={showQr ? t('session.collaboration.pane.hideQrCode') : t('session.collaboration.pane.qrCode')}
+                    onPress={() => setShowQr((current) => !current)} />
+            ) : (
                 <ToolbarButton
                     testID="session-public-link-qr"
                     label={showQr ? t('session.collaboration.pane.hideQrCode') : t('session.collaboration.pane.qrCode')}
@@ -460,20 +503,25 @@ export function SessionPublicLinkCard(props: Readonly<{
                     active={showQr}
                     onPress={() => setShowQr((current) => !current)}
                 />
-            ) : null}
-            newControl={setupBlocked || props.canReplace === false ? null : <ToolbarButton
+            )}
+            newControl={setupBlocked || props.canReplace === false ? null : inline ? <TextLinkButton testID="session-public-link-new"
+                label={t('shareSheet.publicLink.changeOptions')} disabled={mutationsDisabled} onPress={configure} /> : <ToolbarButton
                 testID="session-public-link-new"
                 label={t('session.collaboration.pane.newLink')}
                 icon={<Icon name="arrow-clockwise" size={14} color={theme.colors.text.secondary} />}
                 disabled={mutationsDisabled}
                 onPress={configure}
             />}
-            linkControl={<>
-                {previewUpdate ? <ToolbarButton testID={previewUpdate.testID} label={t('common.update')}
-                    disabled={mutationsDisabled || previewUpdate.pending} busy={previewUpdate.pending}
-                    onPress={() => previewUpdate.run(previewUpdate.canTurnNetworkOff && networkOff)} /> : null}
-                {props.linkControl}
-            </>}
+            linkControl={props.linkControl}
+            freshness={props.freshness || previewUpdate ? {
+                ...props.freshness, attention: props.freshness?.behind,
+                mark: props.freshness?.behind ? <StatusDot color={theme.colors.state.warning.foreground} size={6} /> : undefined,
+                action: previewUpdate ? <ShareSheetButton testID={previewUpdate.testID} label={t('shareSheet.publicLink.updateToLatest')}
+                    emphasis="secondary" leading={<Icon name="arrows-clockwise" size={14} color={theme.colors.text.secondary} />}
+                    disabled={mutationsDisabled || previewUpdate.pending} loading={previewUpdate.pending}
+                    onPress={() => previewUpdate.run(previewUpdate.canTurnNetworkOff && networkOff)} /> : undefined,
+            } : undefined}
+            guestView={props.guestView}
             publishedSettings={<>
                 {previewUpdate?.canTurnNetworkOff ? <Item
                     title={networkChoice.title} subtitle={networkChoice.description}
@@ -490,7 +538,8 @@ export function SessionPublicLinkCard(props: Readonly<{
             </>}
             commentsControl={comments ? <PublicLinkCommentControls idPrefix="session-public-link-options" settings={comments} disabled={busy}
                 onChange={change => setComments(current => ({ ...current, ...change }))} /> : undefined}
-            turnOffControl={<ToolbarButton
+            turnOffControl={inline ? <TextLinkButton testID="session-public-link-turn-off" tone="danger"
+                label={t('shareSheet.publicLink.turnOffLink')} disabled={mutationsDisabled} onPress={() => { void turnOff(); }} /> : <ToolbarButton
                 testID="session-public-link-turn-off"
                 label={t('session.collaboration.pane.turnOff')}
                 tone="danger"
@@ -520,7 +569,7 @@ export function SessionPublicLinkCard(props: Readonly<{
                 disabled={busy}
             />}
             networkTitle={networkChoice.title}
-            networkDescription={networkChoice.description}
+            networkDescription={props.networkPolicyLabel === null ? undefined : networkChoice.description}
             // A link whose content has no network consequence offers no switch for it.
             networkControl={props.networkConsequenceStatus === undefined ? undefined
                 : <PublicLinkNetworkSwitch networkOff={networkOff} onNetworkOffChange={setNetworkOff} disabled={busy} />}
@@ -541,9 +590,9 @@ export function SessionPublicLinkCard(props: Readonly<{
                     setNetworkOff(false);
                 }}
             />}
-            submitControl={<ShareSheetButton
+            submitControl={commitsInFooter ? null : <ShareSheetButton
                 testID="session-public-link-options-create"
-                label={published ? t('session.sharing.regeneratePublicLink') : t('session.sharing.createPublicLink')}
+                label={published ? t('session.sharing.regeneratePublicLink') : createLabel}
                 // The step's one action that commits the link is its primary, inline in a sheet or not.
                 emphasis="primary"
                 disabled={creationDisabled}

@@ -8,7 +8,7 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { selectTeamCredentialSourcesForApproval } from './teamCredentialApproval.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
-import { ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
+import { describeEditedReviewApplyChild, ReviewFindingsApplyInputV1Schema, ReviewFindingsApplyResultV1Schema } from '../../reviews/reviewApplyV1.js';
 import { reviewStartCompletion, reviewWalkthroughCompletion } from './executionRunCompletion.js';
 import { ReviewEngineIdSchema, ReviewStartInputFieldsSchema, ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import { ReviewEngineProfileSelectionSchema, ReviewEngineScopeSchema } from '../../reviews/reviewEngines.js';
@@ -24,6 +24,16 @@ import { ReviewPrepareRoundInputV1Schema, ReviewPreparedRoundV1Schema, ReviewSet
 import { MachineTargetV1Schema } from '../../machines/machineAccessV1.js';
 import { resolveReviewExecutionPlacementForInput } from '../executor/reviewEngineInventoryTarget.js';
 import { REVIEW_CREATION_AUDIENCE_PREVIEW_ACTION_ID_V1, REVIEW_PUBLICATION_PREVIEW_ACTION_ID_V1, REVIEW_ENGINES_LIST_ACTION_ID_V1, REVIEW_IMPORT_ACTION_ID_V1, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V1 } from '../actionIds.js';
+
+export const REVIEW_QA_SLASH_TOKEN_V1 = '/qa';
+
+function reviewStartUsesSavedSignIn(input: unknown): boolean {
+  const steps = readRecord(input).steps;
+  return Array.isArray(steps) && steps.some(value => {
+    const step = readRecord(value);
+    return step.kind === 'try' && typeof readRecord(readRecord(step.tryIt).signIn).profileId === 'string';
+  });
+}
 
 const ReviewImportInputSchema = lazyZodSchema(() => z.strictObject({
   engineId: ReviewEngineIdSchema,
@@ -119,8 +129,6 @@ function createReviewActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: REVIEW_NEW_ROUND_ACTION_ID_V1, executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
-    approvalPolicy: { agentDefaultForInput: input => readRecord(input).costConsent === true
-      && ('sessionId' in readRecord(input) || 'target' in readRecord(input)) },
     executionPlacements: ['account', 'session', 'machine'],
     executionPlacementForInput: resolveReviewNewRoundExecutionPlacementForInput,
     requesterAccountContentDemandForInput: input => {
@@ -214,7 +222,12 @@ function createReviewActionSpecs(): readonly [
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     // Attached Start also persists a Review in the requester's Account.
     requesterAccountContentDemandForInput: input => resolveReviewExecutionPlacementForInput(input) === 'machine' ? true : 'own-account',
-    approvalPresentation: { leadInputPaths: ['instructions'], teamCredentialSources: selectTeamCredentialSourcesForApproval },
+    approvalPolicy: { agentDefaultForInput: reviewStartUsesSavedSignIn },
+    approvalPresentation: {
+      leadInputPaths: ['instructions'],
+      teamCredentialSources: selectTeamCredentialSourcesForApproval,
+      summary: input => reviewStartUsesSavedSignIn(input) ? 'Opening your saved sign-in' : null,
+    },
     machineRuntimeDemandForInput: (input, context) => resolveExecutionRunMachineRuntimeDemand(
       resolveReviewExecutionPlacementForInput(input) === 'machine'
         || context.actionCaller?.kind === 'workflowRun' && readRecord(input).sessionId === undefined
@@ -224,7 +237,7 @@ function createReviewActionSpecs(): readonly [
     sideEffectClass: 'external', changesAccount: containsStartThatChangesAccount,
     safety: 'safe',
     placements: ['agent_input_chips', 'session_action_menu', 'command_palette', 'slash_command', 'voice_panel'],
-    slash: { tokens: ['/review', '/h.review'] },
+    slash: { tokens: ['/review', '/h.review', REVIEW_QA_SLASH_TOKEN_V1] },
     bindings: { voiceClientToolName: 'startReview', mcpToolName: 'review_start' },
     cli: { acceptsServerId: true, commands: [{ path: ['review', 'start'], visibility: 'canonical' }] },
     inputHints: {
@@ -360,12 +373,19 @@ function createReviewActionSpecs(): readonly [
   } satisfies PreNormalizedActionSpec,
   {
     id: 'review.apply', executionPlacement: 'session', approval: { result: 'optional', flow: 'deferred' },
+    hostReviewedChildren: input => {
+      const child = describeEditedReviewApplyChild(ReviewFindingsApplyInputV1Schema.parse(input));
+      return child ? [child] : [];
+    },
     executionPlacements: ['session', 'account'],
     executionPlacementForInput: input => readRecord(input).destination === undefined ? 'session' : 'account',
     title: 'Apply accepted review findings',
     sideEffectClass: 'external', changesAccount: false,
     safety: 'safe',
-    approvalPolicy: { agentDefaultForInput: input => readRecord(input).sessionId !== undefined },
+    approvalPolicy: { agentDefaultForInput: input => {
+      const apply = readRecord(input);
+      return apply.sessionId !== undefined || apply.destination === 'newSession';
+    } },
     placements: [],
     sessionTarget: { field: 'sessionId', cardinality: 'one' },
     bindings: { mcpToolName: 'review_apply', voiceClientToolName: 'review_apply' },

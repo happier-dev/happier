@@ -444,7 +444,7 @@ describe('External Sessions structural error diagnostics', () => {
             )).toEqual({
                 ok: false,
                 errorCode,
-                error: errorCode,
+                error: errorCode === 'agent_unavailable' ? code : errorCode,
                 retryable: code === 'timeout',
             });
         }

@@ -63,6 +63,11 @@ const addAction = (slug) => ALPHA_MODE
   ? `<button class="btn btn--solid" type="button" data-open-waitlist="store-add">Join 0.3 Alpha</button>`
   : `<button class="btn btn--solid" type="button" data-add-slug="${esc(slug)}">Add to Happier ${ICON.arrow}</button>
      <span class="src" role="status"></span>`;
+function engagementActions(it) {
+  if (ALPHA_MODE || !it.reportItemId) return '';
+  const button = (action, label) => `<button class="btn btn--ghost" type="button" data-add-slug="${esc(it.slug)}" data-engagement="${action}">${label}</button><span class="src" role="status"></span>`;
+  return button('like', 'Like') + (it.publisher?.accountId ? button('follow', 'Follow creator') : '');
+}
 const GLYPH = {
   stGauge: '<path d="M4.5 16a8 8 0 1 1 15 0"/><path d="m12 13 3.5-4"/><circle cx="12" cy="13.5" r="1.2"/>',
   fcGlobe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5s1.2-6.1 3.8-8.5Z"/>',
@@ -84,9 +89,10 @@ function markHTML(it, size = '') {
 let DATA, ITEMS = [], BY_SLUG = new Map();
 const MOST_USED = Symbol('most-used');
 // The browse selection is all sources, one source, or Community listings ordered by use.
-const state = { kind: 'all', source: null, q: '', active: -1, limit: 0 };
+const state = { kind: 'all', source: null, q: '', active: -1, limit: 0, verifiedOnly: false };
+const matchesVerification = (it) => !state.verifiedOnly || Boolean(verifiedLabel(it));
 const storeData = createStoreData();
-const pageCache = new Map(), opened = new Map(), searchRows = new Map();
+const pageCache = new Map(), opened = new Map(), searchResults = new Map();
 const prepareRow = (it) => ({ ...it,
   _t: norm(it.title), _p: norm(it.publisher?.name), _c: norm(`${it.category} ${KIND[it.kind].one} ${KIND[it.kind].label}`),
   _d: norm(it.description), _i: norm(it.itemId) });
@@ -172,11 +178,13 @@ async function loadMore(kind, source) {
    so a search across everything never pulls the Pets or Themes index (~800 KB and ~170 KB gzip). ── */
 const OWN_TAB = 2000;
 const searchedInAll = (kind) => countOf(kind) && countOf(kind) <= OWN_TAB;
-async function loadSearch(kind) {
-  const ids = kind === 'all' ? KINDS.map(k => k.id).filter(searchedInAll) : [kind];
-  await Promise.all(ids.map(async id => {
-    if (!countOf(id) || searchRows.has(id)) return;
-    searchRows.set(id, (await storeData.search(id)).items.map(prepareRow));
+const searchKinds = (kind) => kind === 'all' ? KINDS.map(k => k.id).filter(searchedInAll) : [kind];
+async function loadSearch(kind, { retryStatic = false, refreshCommunity = !retryStatic } = {}) {
+  await Promise.all(searchKinds(kind).map(async id => {
+    const cached = searchResults.get(id);
+    if (!countOf(id) || (retryStatic ? !cached?.staticUnavailable : cached)) return;
+    const result = await storeData.search(id, undefined, { refreshCommunity });
+    searchResults.set(id, { ...result, items: result.items.map(prepareRow) });
   }));
 }
 
@@ -186,10 +194,9 @@ function search(q, kind) {
     new RegExp('(^|[^a-z0-9])' + t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))]);
   if (!toks.length) return [];
   const out = [];
-  const rows = kind === 'all'
-    ? KINDS.filter(k => searchedInAll(k.id)).flatMap(k => searchRows.get(k.id) || previewOf(k.id))
-    : searchRows.get(kind) || previewOf(kind);
+  const rows = searchKinds(kind).flatMap(id => searchResults.get(id)?.items || previewOf(id));
   for (const it of rows) {
+    if (!matchesVerification(it)) continue;
     let score = 0;
     for (const [t, word] of toks) {
       const s = it._t.startsWith(t) ? 12 : word.test(it._t) ? 9 : it._t.includes(t) ? 7
@@ -283,14 +290,14 @@ function boundHTML(k, { searched = false } = {}) {
 }
 
 function discoverHTML() {
-  const stops = tourStops();
+  const stops = state.verifiedOnly ? [] : tourStops();
   const used = new Set(stops.map((s) => s.slug));
   let html = stops.length ? tourHTML(stops) : '';
   let i = 1;
-  html += `<section class="sec" data-reveal style="--i:${i++}" aria-labelledby="h-jobs">${secHead('Browse by job', { id: 'h-jobs', desc: 'Start from what you want done. Each job gathers the apps, tools and skills that do it.' })}
+  if (!state.verifiedOnly) html += `<section class="sec" data-reveal style="--i:${i++}" aria-labelledby="h-jobs">${secHead('Browse by job', { id: 'h-jobs', desc: 'Start from what you want done. Each job gathers the apps, tools and skills that do it.' })}
     <div class="sec__body jobs">${DATA.jobs.map(jobCardHTML).join('')}</div></section>`;
   for (const k of KINDS) {
-    const all = previewOf(k.id);
+    const all = previewOf(k.id).filter(matchesVerification);
     if (!all.length) continue; // a kind this snapshot does not list yet has its own page (kindHTML), not an empty shelf
     const list = all.filter((it) => !used.has(it.slug));
     const shown = list.length <= SHELF + 2 ? list : list.slice(0, SHELF);
@@ -299,7 +306,7 @@ function discoverHTML() {
       ${secHead(k.label, { id: `h-${k.id}`, desc: esc(k.desc), all: { kind: k.id, n: countOf(k.id) } })}
       <div class="sec__body">${boundHTML(k)}${rowsHTML(shown)}</div></section>`;
   }
-  return html;
+  return html || '<p class="src" role="status">No verified creators in Discover. Choose a category to browse more listings.</p>';
 }
 
 function jobCardHTML(j) {
@@ -319,7 +326,7 @@ function jobCardHTML(j) {
 function emptyKindHTML(k) {
   return `<section class="sec">${secHead(k.label, { desc: esc(k.desc) })}
     <div class="sec__body quiet"><span class="quiet__word">In the app</span>
-    <div><p>${esc(k.inApp || k.desc)} This page lists public catalogs only, so there is nothing to add here yet.</p>
+    <div><p>${esc(k.inApp || k.desc)}${DATA.communityUnavailable ? '' : ' This page lists public catalogs only, so there is nothing to add here yet.'}</p>
     <p class="quiet__act"><button class="btn btn--ghost" type="button" data-open-waitlist="store-${esc(k.id)}">Join 0.3 Alpha</button></p></div></div></section>`;
 }
 
@@ -337,9 +344,9 @@ function sourcesHTML(k) {
   }
   out.push(boundHTML(k));
   // A community source the app also checks for this kind, with nothing published yet: its listings appear on the next refresh.
-  const quiet = quietSources(k.id);
+  const quiet = quietSources(k.id).filter((id) => !DATA.sources[id].error && !(DATA.communityUnavailable && DATA.sources[id].format === 'happier-catalog'));
   if (quiet.some((id) => DATA.sources[id].format !== 'happier-catalog')) {
-    out.push(`<p class="src">${and(quiet.map(sourceLink))} list no ${esc(lowerLabel(k))} yet. Theirs appear here once they publish.</p>`);
+    out.push(`<p class="src">${and(quiet.map(sourceLink))} ${quiet.length === 1 ? 'lists' : 'list'} no ${esc(lowerLabel(k))} yet. Theirs appear here once they publish.</p>`);
   }
   for (const id of staleSources(k.id)) {
     const d = DATA.sources[id].lastGoodAt?.slice(0, 10);
@@ -354,12 +361,15 @@ function kindHTML(kindId) {
   if (!countOf(kindId)) return emptyKindHTML(k);
   const v = viewOf(kindId, state.source);
   // Until the first page arrives, the shelf rows Discover already holds stand in (the page starts with the same rows).
-  const rows = v.rows.length ? v.rows : previewOf(kindId).filter((it) => !state.source || it.sourceId === state.source);
+  const loaded = v.rows.length ? v.rows : previewOf(kindId).filter((it) => !state.source || it.sourceId === state.source);
+  const rows = loaded.filter(matchesVerification);
+  const count = state.verifiedOnly ? plural(rows.length, 'verified listing shown', 'verified listings shown')
+    : v.more ? `Showing ${fmtN(v.rows.length)} of ${fmtN(v.total)}` : `Showing all ${fmtN(v.total)}`;
   const foot = failed.has(v.key)
     ? `<div class="more"><span class="more__n">This page didn’t load.</span><button class="btn btn--ghost" type="button" data-more>Try again</button></div>`
-    : v.n ? `<div class="more"><span class="more__n" role="status">${v.more ? `Showing ${fmtN(v.rows.length)} of ${fmtN(v.total)}` : `Showing all ${fmtN(v.total)}`}</span>${v.more ? `<button class="btn btn--ghost" type="button" data-more>Show more</button>` : ''}</div>` : '';
+    : v.n ? `<div class="more"><span class="more__n" role="status">${count}</span>${v.more ? `<button class="btn btn--ghost" type="button" data-more>Show more</button>` : ''}</div>` : '';
   return `<section class="sec">${secHead(k.label, { desc: esc(k.desc) })}
-    <div class="sec__body">${sourcesHTML(k)}${rows.length ? rowsHTML(rows) : '<div class="rows" aria-hidden="true"><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>'}${foot}</div></section>`;
+    <div class="sec__body">${sourcesHTML(k)}${rows.length ? rowsHTML(rows) : v.n ? '' : '<div class="rows" aria-hidden="true"><div class="sk"></div><div class="sk"></div><div class="sk"></div><div class="sk"></div></div>'}${foot}</div></section>`;
 }
 
 const GROUP = 6; // rows per kind when a search spans every kind; the kind's own tab shows the rest
@@ -386,11 +396,29 @@ const view = $('[data-view]');
 const input = $('#q');
 const searchBox = $('[data-search]');
 const kindsEl = $('[data-kinds]');
+kindsEl.insertAdjacentHTML('afterend',
+  '<div class="srcs"><button type="button" aria-pressed="false" data-verified-only>Verified creators</button></div>');
+const verifiedOnlyButton = $('[data-verified-only]');
+verifiedOnlyButton.addEventListener('click', () => {
+  state.verifiedOnly = !state.verifiedOnly;
+  verifiedOnlyButton.setAttribute('aria-pressed', String(state.verifiedOnly));
+  if (DATA) render();
+});
 let firstPaint = true;
+
+// An outage keeps what was loaded; the person sees it and can ask again.
+function storeOutageHTML(q) {
+  const searches = q ? searchKinds(state.kind).map(id => searchResults.get(id)) : [];
+  const communityUnavailable = DATA.communityUnavailable || searches.some(result => result?.communityUnavailable);
+  if (!communityUnavailable && !searches.some(result => result?.staticUnavailable)) return '';
+  const kept = DATA.sources[HAPPIER_COMMUNITY_SOURCE_ID] ? 'listings may be out of date' : 'listings are missing here';
+  const notice = communityUnavailable ? `Happier Community can’t be reached right now, so its ${kept}. ` : 'Some listings couldn’t be loaded. ';
+  return `<p class="src" role="status">${notice}<button class="linkbtn" type="button" data-retry-community${communityUnavailable ? '' : ' data-retry-static'}>Try again</button></p>`;
+}
 
 function render() {
   const q = state.q.trim();
-  view.innerHTML = q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind);
+  view.innerHTML = storeOutageHTML(q) + (q ? resultsHTML(q, state.kind) : state.kind === 'all' ? discoverHTML() : kindHTML(state.kind));
   view.setAttribute('aria-busy', 'false');
   view.setAttribute('role', q ? 'listbox' : 'region');
   view.setAttribute('aria-label', q ? 'Results' : 'Store');
@@ -475,13 +503,13 @@ function setQuery(q) {
   }
 }
 
-function refreshRows() {
+function refreshRows(searchOptions) {
   if (!DATA) return;
   const { kind, q, source } = state;
   const request = q.trim()
-    ? loadSearch(kind)
+    ? loadSearch(kind, searchOptions)
     : kind !== 'all' && countOf(kind) && !viewOf(kind, source).n ? showMore() : null;
-  request?.then(() => {
+  return request?.then(() => {
     if (state.kind === kind && state.q === q && state.source === source) render();
   }).catch(() => {});
 }
@@ -491,7 +519,7 @@ async function showMore() {
   const { kind, source } = state;
   if (moreBusy || kind === 'all') return;
   const data = DATA;
-  const key = viewOf(kind, source).key, before = viewOf(kind, source).rows.length;
+  const key = viewOf(kind, source).key, before = rowsInView().length;
   const btn = view.querySelector('[data-more]'), hadFocus = btn && document.activeElement === btn;
   moreBusy = true; btn?.setAttribute('aria-busy', 'true'); if (btn) btn.textContent = 'Loading…';
   try { await loadMore(kind, source); failed.delete(key); } catch { failed.add(key); }
@@ -556,7 +584,7 @@ document.addEventListener('click', (e) => {
     storeData.detail(slug).then(item => {
       if (!item || location.hash !== hash) return;
       if (item.status) showListingRefusal(item, slug, hash.startsWith('#page-'));
-      else openAdd(item, t);
+      else openAdd(item, t, t.dataset.engagement);
     }).catch(() => {
       if (location.hash === hash && t.isConnected) status.textContent = listingRefreshFailure;
     });
@@ -623,6 +651,26 @@ const sheetSteps = $('[data-sheet-steps]');
 let sheetArt = null;
 let previewDispose = null;
 const clearCommunityPreview = () => { previewDispose?.(); previewDispose = null; };
+function listingStage(it) {
+  if (it.kind !== 'workflow' || !it.workflowPreview?.length) {
+    return `<div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div>`;
+  }
+  const children = new Map();
+  for (const step of it.workflowPreview) {
+    const siblings = children.get(step.parentNodeId);
+    if (siblings) siblings.push(step);
+    else children.set(step.parentNodeId, [step]);
+  }
+  const steps = (parent, attributes = '') => {
+    const nodes = children.get(parent);
+    if (!nodes) return '';
+    children.delete(parent);
+    return `<ol${attributes}>${nodes.map(node =>
+      `<li><span>${esc(node.label)}</span>${steps(node.nodeId)}</li>`).join('')}</ol>`;
+  };
+  return steps(null, ' class="workflow-poster" data-workflow-poster aria-label="Workflow steps"');
+}
+
 function mountLiveCommunityPreview(container, it, page) {
   clearCommunityPreview();
   if (!container || !it?.slug?.startsWith('item-community-')) return;
@@ -795,7 +843,7 @@ function itemHTML(it) {
   const step = (x, dir) => x ? `<a class="icon-btn" href="#${x.slug}" aria-label="${dir === 'prev' ? 'Previous' : 'Next'}: ${esc(x.title)}" title="${esc(x.title)}">${ICON[dir === 'prev' ? 'left' : 'right']}</a>` : `<span class="icon-btn" aria-disabled="true" style="opacity:.3">${ICON[dir === 'prev' ? 'left' : 'right']}</span>`;
   sheetSteps.innerHTML = step(prev, 'prev') + step(next, 'next');
   return `<div class="ls">
-    <div class="ls__stage" data-sheet-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
+    <div class="ls__stage" data-sheet-stage>${listingStage(it)}</div>
     <div class="id ls__id">
       <span class="id__kicker">${esc(k.one)} · ${esc(it.category)}</span>
       <h2 class="id__name" id="sheet-title" tabindex="-1">${esc(it.title)}</h2>
@@ -804,6 +852,7 @@ function itemHTML(it) {
     <p class="ls__lede">${esc(headline)}</p>
     <div class="ls__act">
       ${addAction(it.slug)}
+      ${engagementActions(it)}
       ${site ? `<a class="btn btn--ghost" href="${site}" target="_blank" rel="noopener">${esc(shortUrl(site).split('/')[0])} ${ICON.out}</a>` : ''}
     </div>
     ${strip.length ? `<dl class="ls__strip" style="--n:${strip.length}">${strip.map(([a, b]) => `<div><dt>${esc(a)}</dt><dd>${esc(b)}</dd></div>`).join('')}</dl>` : ''}
@@ -976,16 +1025,28 @@ function isBrowseRoute(hash) {
   return !route || route === 'store' || KINDS.some((kind) => storeKindAnchor(kind.id) === route);
 }
 
-async function refreshCommunityBrowse(hash) {
+async function refreshCommunityBrowse(hash, { retryStatic = false } = {}) {
   const data = await storeData.index();
   if (location.hash !== hash) return;
-  applyStoreData(data);
-  searchRows.clear();
-  updateKindCounts();
+  if (DATA && data.communityUnavailable) DATA = { ...DATA, communityUnavailable: true };
+  else {
+    applyStoreData(data);
+    searchResults.clear();
+    updateKindCounts();
+  }
   input.placeholder = innerWidth < 560 ? `Search ${fmtN(DATA.total)} listings` : `Search ${fmtN(DATA.total)} apps, MCP servers, skills, agents…`;
   render();
-  refreshRows();
+  await refreshRows({ retryStatic: retryStatic && data.communityUnavailable, refreshCommunity: false });
 }
+
+view.addEventListener('click', async (e) => {
+  const button = e.target.closest('[data-retry-community]');
+  if (!button || button.getAttribute('aria-busy')) return;
+  button.setAttribute('aria-busy', 'true'); button.textContent = 'Trying…';
+  if (button.hasAttribute('data-retry-static')) await refreshRows({ retryStatic: true });
+  else await refreshCommunityBrowse(location.hash, { retryStatic: true }).catch(render);
+  (view.querySelector('[data-retry-community]') ?? kindsEl.querySelector('[aria-pressed="true"]'))?.focus({ preventScroll: true });
+});
 
 addEventListener('hashchange', (e) => {
   const to = new URL(e.newURL).hash;
@@ -1116,12 +1177,13 @@ function pageHTML(it) {
         <p class="lp__sub"><span>${esc(k.one)} by ${publisherByline(it, 'an unstated publisher')}</span>${verified ? `<span class="v">${ICON.check}${esc(verified)}</span>` : ''}${n ? `<span class="mono tnum">${fmtN(i + 1)} of ${fmtN(n)}</span>` : ''}</p>
         <div class="lp__actions">
           ${addAction(it.slug)}
+          ${engagementActions(it)}
           ${site ? `<a class="btn btn--ghost" href="${site}" target="_blank" rel="noopener">${esc(shortUrl(site).split('/')[0])} ${ICON.out}</a>` : ''}
         </div>
       </div>
       ${step(next, 'next')}
     </header>
-    <div class="lp__stage card-surface" data-stage><div class="lp__float">${markHTML(it, 'mark--xl').replace(' loading="lazy"', '')}</div></div>
+    <div class="lp__stage card-surface" data-stage>${listingStage(it)}</div>
     ${listingBody(it, { lede: headline })}
     ${listingReport(it)}`;
 }
@@ -1148,11 +1210,18 @@ const custom = (it) => `${ring}://${addPath(it)}`;
 // installed app; without it the same link shows the listing in the web app). Desktop browsers have no such link, so the
 // desktop opens the app's own scheme directly and, when nothing takes over the window, says so and offers the download.
 const onPhone = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Macintosh/.test(navigator.userAgent));
-function addHTML(it) {
+function addHTML(it, engagement) {
   const phone = onPhone();
+  const heading = {
+    like: `Like ${esc(it.title)} in Happier`,
+    follow: 'Follow the creator in Happier',
+  }[engagement] || `Add ${esc(it.title)} to Happier`;
+  const lede = engagement
+    ? `Open ${esc(it.title)} in Happier to ${engagement === 'like' ? 'like this listing' : 'follow its creator'} with your Account.`
+    : `This opens Happier with ${esc(it.title)} ready to review. Nothing is installed until you confirm it in the app.`;
   return `<button class="icon-btn add__close" type="button" aria-label="Close" data-add-close>${ICON.close}</button>
-    <div class="add__body"><div class="add__head">${markHTML(it)}<h2 id="add-title">Add ${esc(it.title)} to Happier</h2></div>
-    <p class="add__lede">This opens Happier with ${esc(it.title)} ready to review. Nothing is installed until you confirm it in the app.</p>
+    <div class="add__body"><div class="add__head">${markHTML(it)}<h2 id="add-title">${heading}</h2></div>
+    <p class="add__lede">${lede}</p>
     ${phone
       ? `<a class="btn btn--solid add__primary" href="${universal(it)}">Open in Happier ${ICON.out}</a>
     <p class="add__hint">Opens the Happier app if it is installed on this phone; otherwise the listing opens in the web app. <button class="linkbtn" type="button" data-copy="${esc(universal(it))}"><span class="label">Copy link</span></button></p>`
@@ -1163,15 +1232,15 @@ function addHTML(it) {
       <div class="qr" data-qr aria-hidden="true"></div>
       <div><h3>Continue on your phone</h3><p>Scan with the camera. The link opens Happier on your phone if it is installed.</p></div>
     </div>`}
-    ${it.cli ? `<div class="add__part"><h3>From a terminal</h3>
+    ${!engagement && it.cli ? `<div class="add__part"><h3>From a terminal</h3>
       <p>${it.kind === 'skill' ? 'Lists what the repository holds before you add anything.' : 'Adds the server with the Happier CLI.'}</p>
       <div class="cmd"><span>${esc(it.cli)}</span><button type="button" data-copy="${esc(it.cli)}" aria-label="Copy command"><span class="label">Copy</span></button></div></div>` : ''}
     </div>`;
 }
-function openAdd(it, from) {
+function openAdd(it, from, engagement) {
   if (!it) return;
   addReturn = from || document.activeElement;
-  addCard.innerHTML = addHTML(it);
+  addCard.innerHTML = addHTML(it, engagement);
   addCard.dataset.slug = it.slug;
   add.setAttribute('data-open', '');
   armCopy(addCard);

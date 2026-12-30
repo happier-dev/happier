@@ -3,7 +3,8 @@ import type { ActionSessionReferenceResolution } from '@happier-dev/protocol/act
 import { storage } from '@/sync/domains/state/storage';
 
 import { acquireAdmittedSessionReferenceCorpusOptions } from './admittedSessionReferenceCorpus';
-import { resolveVoiceSessionReference } from './sessionReference';
+import { normalizeVoiceSessionLookupTitle, resolveVoiceSessionReference } from './sessionReference';
+import { readVoiceSessionTitlePage } from './sessionList';
 import type { VoiceSessionCorpusOptions } from './voiceSessionRows';
 
 function normalizeId(value: unknown): string {
@@ -25,8 +26,7 @@ type VoiceActionSessionReferenceInput = Readonly<{
 
 /**
  * Adapts one explicitly supplied, authorized selected-Home corpus to the
- * canonical Voice reference resolver. It never fetches, paginates, reads focus,
- * or promotes retained rows to completeness.
+ * canonical Voice reference resolver. Lookup uses only the supplied corpus.
  */
 export async function resolveVoiceActionSessionReference(
   input: VoiceActionSessionReferenceInput,
@@ -68,12 +68,19 @@ export async function resolveVoiceActionSessionReferenceFromAdmittedCorpus(
 ): Promise<ActionSessionReferenceResolution> {
   const state = storage.getState();
   const serverId = normalizeId(input.serverId);
-  if (serverId && normalizeId(input.sessionId)) {
+  const sessionId = normalizeId(input.sessionId);
+  if (serverId && sessionId) {
     const exact = await resolveVoiceActionSessionReference(input, {
-      state, options: { coverage: 'incomplete', addresses: [] },
+      state, options: { coverage: 'incomplete', addresses: [{ serverId, sessionId }] },
     });
     if (exact.kind !== 'incomplete') return exact;
   }
   const options = await acquireAdmittedSessionReferenceCorpusOptions(state, { serverId, signal: input.signal });
-  return await resolveVoiceActionSessionReference(input, options ? { state: storage.getState(), options } : null);
+  const refreshedState = storage.getState();
+  const resolution = await resolveVoiceActionSessionReference(input, options ? { state: refreshedState, options } : null);
+  if (resolution.kind !== 'none' || options?.coverage !== 'complete' || !normalizeVoiceSessionLookupTitle(input.sessionTitle)) {
+    return resolution;
+  }
+  const sessions = readVoiceSessionTitlePage(storage.getState(), options);
+  return sessions.length > 0 ? { ...resolution, sessions } : resolution;
 }

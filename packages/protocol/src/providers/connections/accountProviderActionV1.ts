@@ -4,6 +4,7 @@ import { isPresentUserHostInvocation } from '../../actions/invocationAuthority.j
 import { projectProviderBindingCompatibilityForConnectionV1, resolveProviderBindingDeclarationCompatibilityV1 } from '../compatibility/resolve.js';
 import type { AgentProviderRequirementsV1 } from '../compatibility/v1.js';
 import { projectAccountProviderConnectionModelsV1, projectAccountProviderModelsV1, readAccountProviderConnectionCatalogV1, type AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
+import type { CapabilitySupport } from '../capabilities/v1.js';
 export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjectionV1.js';
 import { resolveProviderConnectedAccountDeclarationsV1, resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1, type ProviderUsageSourceV1 } from '../contributions/v1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionKey.js';
@@ -197,15 +198,24 @@ export type ProviderMachineNotAskedV1 = Readonly<{ machineId: string; cause: Non
 
 /** What the person said about this connection for one Machine. The Machine itself still decides at the start. */
 function readMachineGrantState(settings: Pick<ProviderSettingsV1, 'machineGrants'>, connection: ProviderConnectionV1,
-  source: ReturnType<typeof sourceFor>, { machineId, cause }: ProviderMachineNotAskedV1) {
+  source: ReturnType<typeof sourceFor>, { machineId, cause }: Readonly<{ machineId: string; cause?: ProviderMachineNotAskedV1['cause'] }>) {
   // A gateway runs on the person's connected accounts. Without their sign-in there it can't start, so the refusal stands.
   if (connection.deployment.kind === 'managedLocal') {
-    return { state: 'absent', error: createProviderErrorV1('agent_error', { connectionId: connection.id, machineId, failureCause: cause }) } as const;
+    return { state: 'absent', error: createProviderErrorV1(cause ? 'agent_error' : 'provider_not_enabled_on_machine',
+      { connectionId: connection.id, machineId, ...(cause ? { failureCause: cause } : {}) }) } as const;
   }
   const grant = settings.machineGrants.find(candidate => candidate.connectionId === connection.id && candidate.machineId === machineId);
   if (grant && source && machineGrantCovers(connection, source, grant)) return { state: 'valid', error: null } as const;
   return { state: grant ? 'stale' : 'absent', error: createProviderErrorV1(grant ? 'provider_machine_grant_stale' : 'provider_not_enabled_on_machine',
     { connectionId: connection.id, machineId }) } as const;
+}
+
+/** API-key starts cannot ask for consent. They consume the requester's current grant for this Machine. */
+export function readProviderMachineStartGrantErrorV1(input: Readonly<{
+  settings: Pick<ProviderSettingsV1, 'machineGrants'>; connection: ProviderConnectionV1;
+  definitions: readonly AccountProviderDeclarationV1[]; machineId: string;
+}>) {
+  return readMachineGrantState(input.settings, input.connection, sourceFor(input.connection, input.definitions), input).error;
 }
 
 /** One Machine has no "off" of its own while the consent for all Machines covers its address; mirrors the Machine's own choice of scope. */
@@ -288,8 +298,10 @@ export function findAccountProviderConnectionForAgentV1(input: Readonly<{
 }
 
 function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: ProviderConnectionV1,
-  accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol):
-  Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string } | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
+  accountGrant: ProviderAccountGrantV1 | undefined, protocol: ProviderWireProtocol, modelId?: string):
+  Readonly<{ kind: 'ready'; baseUrl: string; savedSecretId: string;
+    model?: Readonly<{ name: string; connectionName: string; imageInput?: CapabilitySupport }> }
+    | { kind: 'declined'; code: ProviderErrorCodeV1 }> {
   if (connection.source.kind !== 'custom' || connection.deployment.kind !== 'external') {
     return { kind: 'declined', code: 'provider_connection_invalid' };
   }
@@ -314,17 +326,22 @@ function resolveCustomBearer(catalog: ProviderConnectionsCatalogV1, connection: 
   }
   const slots = readOwnRecordValue(catalog.secretBindingsByConnectionId, connection.id);
   const savedSecretId = readOwnRecordValue(slots?.account, credential.slotId);
-  return savedSecretId ? { kind: 'ready', baseUrl: endpoint.baseUrl, savedSecretId }
-    : { kind: 'declined', code: 'provider_secret_missing' };
+  if (!savedSecretId) return { kind: 'declined', code: 'provider_secret_missing' };
+  const model = modelId === undefined ? undefined
+    : readAccountProviderConnectionCatalogV1({ catalog, connection, source: template }).rows
+      .find(row => row.descriptor.id === modelId)?.descriptor;
+  return { kind: 'ready', baseUrl: endpoint.baseUrl, savedSecretId, ...(model ? {
+    model: { name: model.name, connectionName: connection.displayName, imageInput: model.capabilities?.imageInput },
+  } : {}) };
 }
 
 /** Projects the admitted endpoint and its own Account credential reference for a direct custom runtime. */
 export function resolveAccountCustomProviderBearerV1(catalog: ProviderConnectionsCatalogV1,
-  connectionId: string, protocol: ProviderWireProtocol): ReturnType<typeof resolveCustomBearer> {
+  connectionId: string, protocol: ProviderWireProtocol, modelId?: string): ReturnType<typeof resolveCustomBearer> {
   const connection = catalog.connections.find(candidate => candidate.id === connectionId);
   if (!connection) return { kind: 'declined', code: 'provider_connection_not_found' };
   const accountGrant = catalog.accountGrants.find(grant => grant.connectionId === connectionId);
-  return resolveCustomBearer(catalog, connection, accountGrant, protocol);
+  return resolveCustomBearer(catalog, connection, accountGrant, protocol, modelId);
 }
 
 /** Display the direct custom connections that pass the same admission used at Start. */
@@ -336,7 +353,10 @@ export function listAccountCustomProviderBearerConnectionsV1(catalog: ProviderCo
 
 export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1, connection: ProviderConnectionV1,
   definitions: readonly AccountProviderDeclarationV1[],
-  options: Readonly<{ declarationsStatus?: 'loading' | 'ready' | 'unavailable';
+  options: Readonly<{
+    agents?: readonly Readonly<{ agentTargetKey: string; name?: string; requirements: AgentProviderRequirementsV1 }>[];
+    compatibilityMachineId?: string;
+    declarationsStatus?: 'loading' | 'ready' | 'unavailable';
     /** Another person's Machine this view is for. Consent for all Machines doesn't cover it. */
     notAsked?: ProviderMachineNotAskedV1 | undefined }> = {}): DaemonProviderConnectionViewV1 {
   const source = sourceFor(connection, definitions);
@@ -362,6 +382,21 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
   const catalogProbeAvailable = source !== null && connection.deployment.kind === 'external'
     && accountCatalogProbeCandidates(readProviderConnectionSourceFactsV1(source.definition).catalogProbes, endpoints)
       .some(({ probe }) => !probe.supplemental);
+  const compatibilityMachineId = options.compatibilityMachineId ?? options.notAsked?.machineId;
+  const compatibility = source && connection.deployment.kind === 'external' && options.agents?.length
+    ? options.agents.flatMap(({ agentTargetKey, name, requirements }) => {
+        if (!name) return [];
+        const { definition } = source;
+        const isBound = (slotId: string) => (compatibilityMachineId
+          ? resolveSavedSecretSlotBindingIdV1(bindings, compatibilityMachineId, slotId)
+          : readSavedSecretSlotBindingIdAtScopeV1(bindings, null, slotId)) !== null;
+        const { result } = resolveProviderBindingDeclarationCompatibilityV1({ agentTargetKey, agent: requirements,
+          endpoints: compatibilityEndpoints(connection, definition, compatibilityMachineId), credential,
+          runtimeCredentialConfigured: credential?.required === false && isBound(credential.slotId),
+          hasRuntimeCredentialCompanions: transport => (transport.additionalCredentials ?? []).every(extra => isBound(extra.slotId)),
+          ...('compatibilityOverrides' in definition ? { compatibilityOverrides: definition.compatibilityOverrides } : {}) });
+        return [{ agentTargetKey, agentName: name, ...projectProviderBindingCompatibilityForConnectionV1(result) }];
+      }) : [];
   return DaemonProviderConnectionViewV1Schema.parse({ connectionId: connection.id,
     contributionKey: connection.source.kind === 'contribution' ? connection.source.contributionKey : null,
     provenance: source?.provenance ?? 'external', displayName: connection.displayName,
@@ -369,7 +404,7 @@ export function describeAccountProviderConnectionV1(settings: ProviderSettingsV1
     ...(contribution?.websiteUrl ? { websiteUrl: contribution.websiteUrl } : {}), role: connection.role,
     displayNameMode: connection.displayNameMode, sourceStatus,
     probeCapability: catalogProbeAvailable ? 'catalog' : contribution?.discovery?.availabilityProbe ? 'availability' : 'none',
-    manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility: [],
+    manualModelPolicy: source?.definition.catalog.manualModelPolicy ?? 'catalog-only', compatibility,
     grants: { accountEnabled: accountState === 'valid', accountState,
       // A consent for a former address or place counts no more. Without the declaration nobody can tell.
       enabledMachineIds: settings.machineGrants.filter(grant => grant.connectionId === connection.id
@@ -806,9 +841,27 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
           mutation = false;
           const agent = await host.readAgentProviderRequirements?.(request.input.agentTargetKey) ?? null;
           const { sourceConnectionId } = request.input;
-          const observeSavedCatalogs = agent && readingInApp && request.input.observeSavedCatalogs;
+          const machineAccess = notAsked && new Map<ProviderConnectionV1['id'], ProviderErrorV1 | null>();
+          if (notAsked && machineAccess) {
+            for (const connection of settings.connections) {
+              const source = sourceFor(connection, definitions);
+              const { error } = readMachineGrantState(settings, connection, source, notAsked);
+              const credential = source?.definition.credential;
+              machineAccess.set(connection.id, error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(
+                readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id), notAsked.machineId, credential.slotId) === null
+                ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null));
+            }
+          }
+          // Public observations use the Account's consent. A machine-only endpoint stays with that machine.
+          const observeSavedCatalogs = agent && readingInApp && (request.input.observeSavedCatalogs
+            || (notAsked && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')));
           const observations = observeSavedCatalogs
-            ? await Promise.all(settings.connections.filter(connection => !sourceConnectionId || connection.id === sourceConnectionId)
+            ? await Promise.all((notAsked && machineAccess ? settings.connections.filter(connection => {
+              const slots = readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id);
+              return !machineAccess.get(connection.id)
+                && !readOwnRecordValue(connection.endpointOverridesByMachineId, notAsked.machineId)?.length
+                && !readOwnRecordValue(slots?.byMachineId, notAsked.machineId);
+            }) : settings.connections).filter(connection => !sourceConnectionId || connection.id === sourceConnectionId)
               .flatMap(connection => {
                 const source = sourceFor(connection, definitions);
                 return source && 'probes' in source.definition.catalog
@@ -824,14 +877,15 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
             result.status === 'error' ? [{ connectionId, error: result.error }] : []);
           const projection = projectAccountProviderModelsV1({ catalog: captured.catalog, definitions, agent, request: request.input,
             ...(observeSavedCatalogs ? { observedCatalogs } : {}),
-            ...(notAsked ? { machine: { machineId: notAsked.machineId, readError: (connection: ProviderConnectionV1) => {
-              const source = sourceFor(connection, definitions);
-              const { error } = readMachineGrantState(settings, connection, source, notAsked);
-              const credential = source?.definition.credential;
-              return error ?? (credential?.required && resolveSavedSecretSlotBindingIdV1(readOwnRecordValue(settings.secretBindingsByConnectionId, connection.id),
-                notAsked.machineId, credential.slotId) === null
-                ? createProviderErrorV1('provider_secret_missing', { connectionId: connection.id, machineId: notAsked.machineId }) : null);
-            } } } : {}) });
+            ...(notAsked && machineAccess ? { machine: { machineId: notAsked.machineId,
+              readError: connection => machineAccess.get(connection.id) ?? null } } : {}) });
+          // The picker drops sources without selectable rows. Carry their machine refusal in the
+          // same channel as other source failures so the person can still open the existing recovery.
+          if (machineAccess && !sourceConnectionId && (request.input.mode === undefined || request.input.mode === 'picker')) {
+            for (const [connectionId, error] of machineAccess) {
+              if (error?.code === 'provider_not_enabled_on_machine') refreshFailures.push({ connectionId, error });
+            }
+          }
           output = projection.status === 'success' && refreshFailures.length > 0 ? { ...projection, refreshFailures } : projection;
           break;
         }

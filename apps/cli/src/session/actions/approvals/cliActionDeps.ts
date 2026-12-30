@@ -1,7 +1,7 @@
 import { parseActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CliActionDepsParams } from '../cliActionDeps/types';
 import type { logger } from '@/ui/logger';
-import { ManagedDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { isManagedRetainedControlInvocation, ManagedDeleteInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -43,7 +43,7 @@ export function createCliApprovalActionDeps(
       }).catch(() => undefined);
     } } : {}),
 buildApprovalPreview: async ({ actionId, input, context, defaultPreview, machineReferences, preparedPluginInstallReview }) => {
-      if (actionId === 'machines.managed.delete') {
+      if (actionId === 'machines.managed.delete' && isManagedRetainedControlInvocation(actionId, input)) {
         const references = machineReferences ?? await managedMachineReferences({ input: ManagedDeleteInputV1Schema.parse(input),
           context, signal: context.signal });
         return { ...defaultPreview, machineReferences: references };

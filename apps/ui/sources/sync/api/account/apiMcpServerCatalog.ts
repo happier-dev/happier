@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -86,7 +87,8 @@ export async function fetchMcpServerCatalogRowV1(input: Readonly<{
         const response = await input.request(MCP_SERVER_CATALOG_ROWS_ROUTE_V1, { method: 'GET', signal: input.signal });
         input.assertCurrent?.();
         if (!response.ok) throw new McpServerCatalogOperationError(response.status === 401 ? 'unauthorized'
-            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+            await homeDomainReadResponseError(response, 'MCP catalog migration census is unavailable'));
         const result = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
         input.assertCurrent?.();
         return result;
@@ -117,7 +119,8 @@ export async function fetchMcpServerCatalogRowV1(input: Readonly<{
                 writeConditionalHttpCache(scope, cacheKey, null);
             }
             throw new McpServerCatalogOperationError(response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+                await homeDomainReadResponseError(response, 'MCP catalog migration census is unavailable'));
         }
         const parsed = McpServerCatalogRowReadResponseV1Schema.parse(await response.json());
         if (isRequestCurrent()) {

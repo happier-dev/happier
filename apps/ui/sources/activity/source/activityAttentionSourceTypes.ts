@@ -17,6 +17,8 @@ import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
 import type { InboxExecutionRun } from '@/components/inbox/inboxItems';
 
+import type { ActivityRequestMachineReachability } from './activityRequestMachineReachability';
+
 export type ActivityNonSessionSource = Readonly<{
     scope: ServerAccountScope;
     workflowRuns?: readonly ActivityWorkflowRunRow[];
@@ -30,6 +32,7 @@ export type ActivityReceiverRuleEvaluationByServerId = Readonly<Record<string, S
 export type ActivityAttentionSource = Readonly<{
     nonSession?: ActivityNonSessionSource;
     openedWork?: readonly ActivityNonSessionSource[];
+    requestMachineReachability?: ActivityRequestMachineReachability;
     audienceScopes?: ReadonlyMap<string, ServerAccountScope>;
     audiencePresentationsBySessionKey?: ReadonlyMap<string, SessionAudiencePresentation | null>;
     isDataReady: boolean;

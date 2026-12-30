@@ -48,7 +48,7 @@ import {
   type ServiceCheckListFacts,
   serviceCheckEnabled,
 } from './serviceCheckPresentation';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers } from './useServiceCheckOfflineObservers';
 
 const m = 'projects.deployments.monitoring' as const;
 const NO_CHECKS: readonly ManagedConfiguredCheckRow[] = [];
@@ -90,7 +90,7 @@ function AllChecksWidget({ checks, scope, testID }: Readonly<{
   scope: Parameters<typeof useAccountConfiguredChecks>[0];
   testID: string;
 }>) {
-  const offline = useServiceCheckOfflineObservers(checks.rows, scope);
+  const offline = useServiceCheckIdleObservers(checks.rows, scope);
   return <AllChecksWidgetView rows={checks.rows} coverage={checks.coverage} continuation={checks.continuation}
     scope={scope} offline={offline} testID={testID} />;
 }
@@ -209,12 +209,12 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   useWidgetFrameBodyCaption([facts.kind, props.environmentName].filter(Boolean).join(' · ') || null);
   const presented = useLayoutPresentationActive();
   const watched = React.useMemo(() => presented ? [props.row] : NO_CHECKS, [presented, props.row]);
-  const offline = useServiceCheckOfflineObservers(watched, props.row.scope);
+  const offline = useServiceCheckIdleObservers(watched, props.row.scope);
   const stale = serviceCheckStale(props.row, offline);
   const enabled = serviceCheckEnabled(props.row);
   const tone = enabled && !stale ? serviceCheckStatusTone(facts.status) : null;
   const stateWord = !enabled ? t('projects.deployments.services.paused')
-    : stale ? checkStaleStateLabel(facts) ?? serviceCheckStatusWord('notChecked')
+    : stale ? checkStaleStateLabel(facts)
       : tone !== null || facts.status === 'unknown' || facts.status === 'notChecked' ? serviceCheckStatusWord(facts.status) : null;
   const meta = React.useMemo(() => stateWord === null ? null : tone
     ? <CorePluginUiPresentationScope><Status tone={tone} label={stateWord} presentation="inline" /></CorePluginUiPresentationScope>
@@ -232,7 +232,7 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   return (
     <ServiceCheckGlance testID={props.testID} cells={facts.status === 'loading' ? 'loading' : cells} partialLead={facts.recent.partialLead}
       readings={facts.status === 'loading' ? 'loading' : facts.readings} limit={facts.limit}
-      until={facts.recent.bars.at(-1)?.observedAt ?? null} stale={stale}
+      until={facts.recent.bars.at(-1)?.observedAt ?? null} stale={stale} historical={!enabled || stale}
       metric={{ value: facts.valueText ?? '—', ...(facts.valueLabel ? { unit: facts.valueLabel } : {}),
         ...(caption ? { caption } : {}), ...(tone && caption ? { tone } : {}) }} />
   );
@@ -259,6 +259,7 @@ function ServiceCheckGlance(props: Readonly<{
   until: number | null;
   partialLead: boolean;
   stale?: boolean;
+  historical?: boolean;
 }>) {
   const { theme } = useUnistyles();
   const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
@@ -299,7 +300,7 @@ function ServiceCheckGlance(props: Readonly<{
           {...(plotHeight === undefined ? {} : { plotHeight })}
           {...(props.until === null ? {} : { until: props.until })}
           startLabel={readings[0] ? formatShortRelativeTime(readings[0].at) : ''}
-          endLabel={readings.length === 0 ? '' : props.stale
+          endLabel={readings.length === 0 ? '' : props.historical
             ? (props.until === null ? '' : formatShortRelativeTime(props.until))
             : t('homeWidgets.latestRunsNow')} />
       </CorePluginUiPresentationScope>

@@ -171,6 +171,7 @@ function sameSnapshotIdentity(
 function assertOAuthSnapshotAdvance(
   current: ConnectedAccountOAuthTransactionSnapshot,
   next: ConnectedAccountOAuthTransactionSnapshot,
+  callbackConsumed: boolean,
 ): void {
   const phaseRank: Readonly<
     Record<ConnectedAccountOAuthTransactionSnapshot['phase'], number>
@@ -184,12 +185,31 @@ function assertOAuthSnapshotAdvance(
   // The provider may also stage discovered configuration during completion.
   const configurationAdvanced = current.phase === 'configurationRequired'
     || next.configurationFields !== undefined;
+  // A verified first sign-in can select an existing account when it prepares
+  // settlement. The callback and any already prepared settlement stay single-use.
+  const prepared = next.preparedSettlement;
+  const account = next.account;
+  const bindsReconnect = callbackConsumed && current.intent === 'connect' && current.account === undefined
+    && current.preparedSettlement === undefined && current.expectedCredentialRevision === null
+    && next.phase === 'outcomeUnknown' && next.intent === 'reconnect' && account !== undefined
+    && prepared?.intent === 'reconnect' && prepared.accountId === account.accountId
+    && sameService(account.service, current.service) && sameService(prepared.service, current.service)
+    && next.expectedCredentialRevision !== null && prepared.expectedCredentialRevision === next.expectedCredentialRevision
+    && prepared.expectedCredentialConfigurationRevision === next.expectedCredentialConfigurationRevision
+    && prepared.expectedConfigurationRevision === next.expectedConfigurationRevision;
+  const basis = bindsReconnect ? {
+    ...current,
+    intent: next.intent,
+    account,
+    expectedCredentialRevision: next.expectedCredentialRevision,
+    expectedCredentialConfigurationRevision: next.expectedCredentialConfigurationRevision,
+  } : current;
   if (
-    !sameSnapshotIdentity(configurationAdvanced ? {
-      ...current,
+    !sameSnapshotIdentity(configurationAdvanced || bindsReconnect ? {
+      ...basis,
       expectedConfigurationRevision: next.expectedConfigurationRevision,
       stagedAccountConfigurationContent: next.stagedAccountConfigurationContent,
-    } : current, next)
+    } : basis, next)
     || phaseRank[next.phase] < phaseRank[current.phase]
     || (
       current.authorizationUrl !== undefined
@@ -364,7 +384,7 @@ export function createConnectedAccountAttemptTransactionAdapters(
             throw new ConnectedAccountAttemptTransactionApiError('connected_account_attempt_transaction_conflict');
           }
         }
-        assertOAuthSnapshotAdvance(payload.snapshot, snapshot);
+        assertOAuthSnapshotAdvance(payload.snapshot, snapshot, payload.consumed);
         const nextPayload = OAuthPayloadSchema.parse({
           ...payload,
           version: 2,
@@ -375,7 +395,9 @@ export function createConnectedAccountAttemptTransactionAdapters(
           attemptId: snapshot.attemptId,
           expectedRevision: record.revision,
           content: await seal(nextPayload),
-          scope: scopeFor(snapshot, record.scope),
+          // Home addresses the sign-in by its original intent. The sealed
+          // settlement carries the selected account and its revision fence.
+          scope: { ...scopeFor(snapshot, record.scope), intent: record.scope.intent },
           expiresAtMs: Math.min(
             record.expiresAtMs,
             snapshot.expiresAtMs ?? record.expiresAtMs,

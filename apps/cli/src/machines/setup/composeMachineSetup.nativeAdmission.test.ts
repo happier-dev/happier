@@ -121,7 +121,7 @@ describe('native Setup reviewed child admission', () => {
     const dispatch = createMachineSetupApplyDispatcher({ readDeps: () => deps,
       native: async () => 'this computer', compose: async () => 'a Run of its own' });
     const answered = (answeredRunId: string): ActionExecutorContext => ({ ...context, approvedActionReplay: { artifactId: 'answered-question',
-      origin: { surface: 'agent', caller: { ...caller, runId: answeredRunId } } } });
+      origin: { authority: 'account_automation', surface: 'agent', caller: { ...caller, runId: answeredRunId } } } });
     expect(await dispatch({ input, context: answered(runId) })).toBe('this computer');
     // Without this step's own answer, Setup still reviews it in a Run of its own.
     expect(await dispatch({ input, context })).toBe('a Run of its own');
@@ -186,7 +186,7 @@ describe('native Setup reviewed child admission', () => {
     try {
       const result = await executor.execute(actionId, input, { surface: 'agent', authority: 'account_automation', serverId: 'fixture-home',
         serverIdentityId: 'srv_home', runtimeAccountId: 'alice', actionRequestId: requestId, executionRunWorkflowRunId: runId, actionCaller: caller,
-        bypassApprovals: true, approvedActionReplay: { artifactId: 'answered-question', origin: { surface: 'agent', caller, accountId: 'alice' } } });
+        bypassApprovals: true, approvedActionReplay: { artifactId: 'answered-question', origin: { authority: 'account_automation', surface: 'agent', caller, accountId: 'alice' } } });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
       expect(delivered).toEqual([{ runId, requestId, reviewedChild: { actionId, role: actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, input) } }]);
       const receipt = ActionOperationAcceptedResultSchema.parse(z.looseObject({ result: z.unknown() }).parse(result).result);

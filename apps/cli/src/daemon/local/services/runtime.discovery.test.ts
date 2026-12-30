@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
+import { DaemonLocalServiceLauncherSnapshotResponseV1Schema, LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import type { LocalServiceLauncherSnapshotV1 } from '@happier-dev/protocol';
 
 import { createLocalServicesDaemonRuntime } from './runtime';
@@ -425,6 +425,39 @@ describe('Services declaration discovery demand', () => {
         } finally { cancellation.abort(); otherCancellation.abort(); await Promise.all([watch, otherWatch]); await runtime.stop(); await rm(root, { recursive: true, force: true }); }
     });
 
+    it('wakes a parked Workspace launcher watch when only its port declaration changes', async () => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-port-watch-')));
+        await mkdir(join(root, '.happier'));
+        const path = join(root, '.happier/project.json');
+        const writePorts = (slots: number) => writeFile(path, JSON.stringify({ version: 1, worktreePorts: { enabled: true, slots } }));
+        await writePorts(1);
+        const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine', startLoop: false,
+            inventoryEnabled: () => true, workspaceFacts: () => declaredWorkspaces([root]),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }) });
+        const cancellation = new AbortController();
+        let watch: Promise<unknown> | undefined;
+        try {
+            const baseline = await runtime.launcherRoutes.getSnapshot({ workspaceRoot: root });
+            expect(baseline.worktreePorts?.declaredSlots).toBe(1);
+            let result: Awaited<ReturnType<typeof runtime.inventoryRoutes.watchLauncherSnapshot>> | undefined;
+            watch = runtime.inventoryRoutes.watchLauncherSnapshot({
+                targets: baseline.targets, worktreePorts: baseline.worktreePorts, signal: cancellation.signal,
+                launcherScopes: [{ workspaceRoot: root }],
+                readSnapshot: () => runtime.launcherRoutes.getSnapshot({ workspaceRoot: root, discovery: 'cached' }),
+            }).then(value => { result = value; });
+            await vi.waitFor(() => expect(observations.attachments.has(root)).toBe(true));
+            await writePorts(2);
+            await vi.waitFor(() => expect(result).toMatchObject({ changed: true, snapshot: {
+                targets: baseline.targets, worktreePorts: { declaredSlots: 2 },
+            } }));
+        } finally {
+            cancellation.abort();
+            await watch;
+            await runtime.stop();
+            await rm(root, { recursive: true, force: true });
+        }
+    });
+
     it('shares a canonical attachment across logical aliases and admits every alias before publishing', async () => {
         const base = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-alias-')));
         const root = join(base, 'actual');
@@ -529,6 +562,61 @@ describe('Services declaration discovery demand', () => {
             await writeScript('preview');
             await vi.waitFor(async () => expect(await readScripts()).toEqual(['recreated:preview']));
         } finally { cancellation.abort(); await mounted; await runtime.stop(); await rm(root, { recursive: true, force: true }); }
+    });
+
+    it('pushes a recreated symlink target after the launcher renews its watch with an empty list', async () => {
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-services-renewed-alias-')));
+        const hidden = join(root, 'node_modules', 'templates');
+        const target = join(hidden, 'source.json');
+        await mkdir(hidden, { recursive: true });
+        const writeScript = (name: string) => writeFile(target, JSON.stringify({
+            name: 'recreated', packageManager: 'npm@10', scripts: { [name]: 'serve' },
+        }));
+        await writeScript('dev');
+        await symlink(join('node_modules', 'templates', 'source.json'), join(root, 'package.json'), 'file');
+        const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine', startLoop: false, inventoryEnabled: () => true,
+            workspaceFacts: () => declaredWorkspaces([root]),
+            scan: async () => ({ listeners: [], processes: new Map(), workspaces: [], diagnostics: [] }) });
+        const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger() {} });
+        registerDaemonLocalServicesMachineRpcHandlers(rpc, { machineId: 'machine', localServicesLauncher: runtime.launcherRoutes,
+            localServicesInventory: runtime.inventoryRoutes });
+        const cancellation = new AbortController();
+        const request = { scope: 'workspace', workspaceRoot: root } as const;
+        const read = () => rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT, { machineId: 'machine', ...request });
+        const watch = (targets: LocalServiceLauncherSnapshotV1['targets']) =>
+            rpc.invokeLocal(RPC_METHODS.DAEMON_LOCAL_SERVICES_INVENTORY_WATCH, {
+                machineId: 'machine', launcherProjection: { request, targets },
+            }, { signal: cancellation.signal });
+        let pending: Promise<unknown> | undefined;
+        try {
+            const initial = await read();
+            expect(initial).toMatchObject({ protocolVersion: 1, snapshot: { targets: [expect.objectContaining({
+                sourceClass: expect.objectContaining({ scriptName: 'dev' }),
+            })] } });
+            const { snapshot: { targets } } = DaemonLocalServiceLauncherSnapshotResponseV1Schema.parse(initial);
+            pending = watch(targets);
+            await vi.waitFor(() => expect(observations.attachments.has(hidden)).toBe(true));
+            await rename(target, join(hidden, 'removed.json'));
+            await expect(pending).resolves.toMatchObject({ protocolVersion: 1, changed: true, snapshot: { targets: [] } });
+            await vi.waitFor(() => expect(observations.attachments.has(hidden)).toBe(false));
+
+            const previousReads = observations.directories.filter(path => path === root).length;
+            let restored: unknown;
+            pending = watch([]).then(result => { restored = result; });
+            await vi.waitFor(() => expect(observations.directories.filter(path => path === root).length).toBeGreaterThan(previousReads));
+            await writeScript('preview');
+            await vi.waitFor(() => expect(restored).toMatchObject({ protocolVersion: 1, changed: true, snapshot: {
+                targets: [expect.objectContaining({ sourceClass: expect.objectContaining({ scriptName: 'preview' }) })],
+            } }));
+            await expect(read()).resolves.toMatchObject({ snapshot: {
+                targets: [expect.objectContaining({ sourceClass: expect.objectContaining({ scriptName: 'preview' }) })],
+            } });
+        } finally {
+            cancellation.abort();
+            await Promise.allSettled([pending]);
+            await runtime.stop();
+            await rm(root, { recursive: true, force: true });
+        }
     });
 
     it('retires a held declaration read with the last viewer and reconciles for a new viewer', async () => {

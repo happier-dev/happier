@@ -1188,7 +1188,6 @@ describe('plugin UI projection normalization', () => {
             placement: {
                 id: 'sessionInfoSectionPlacement:acme.preview:overview',
                 pluginId: 'acme.preview',
-                occurrenceId: PREVIEW_OCCURRENCE_ID,
                 contributionKind: 'surfacePlacement',
                 descriptorId: 'overview',
                 binding: sessionInfoBinding,
@@ -1213,6 +1212,7 @@ describe('plugin UI projection normalization', () => {
                 actions: [{ pluginId: 'acme.preview', localId: 'open-preview' }],
                 renderer: expect.objectContaining({ contributionId: 'overview' }),
                 placement: expect.objectContaining({
+                    occurrenceId: PREVIEW_OCCURRENCE_ID,
                     binding: expect.objectContaining({
                         kind: 'inline',
                         role: 'sessionInfoSection',

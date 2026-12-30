@@ -16,6 +16,17 @@ export function isSideChatOpenPresented(result: SideChatOpenResult | Readonly<{ 
     return result.status === 'applied' || result.reason === 'route_claim_refused';
 }
 
+/**
+ * Whether the window an open left on screen is still pinned to another record than the one the caller asked for.
+ * What belongs to the caller's record must not go into that chat's composer before an explicit reclaim.
+ */
+export function isSideChatPinnedToOtherRecord(
+    chats: readonly SideChat[], sessionId: string, record: CurrentUiContextRecordRef,
+): boolean {
+    const pin = chats.find(chat => chat.address.sessionId === sessionId)?.recordRef;
+    return pin !== undefined && (pin.kind !== record.kind || pin.id !== record.id);
+}
+
 export function isSideChatBodyVisible(chat: SideChat, pageTookSeat: boolean): boolean {
     return !chat.collapsed && !pageTookSeat;
 }
@@ -172,11 +183,11 @@ export function createSideChatPresentation(
 
     function show(chat: SideChat) {
         const others = desktop ? chats.filter(entry => entry.address.sessionId !== chat.address.sessionId) : EMPTY_CHATS;
-        update([
-            ...others.map(entry => !chat.collapsed && chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
-                ? { ...entry, collapsed: true } : entry),
-            chat,
-        ]);
+        const next = others.map(entry => !chat.collapsed && chat.placement === 'docked' && entry.placement === 'docked' && !entry.collapsed
+            ? { ...entry, collapsed: true } : entry);
+        const above = next.findIndex(entry => entry.zOrder > chat.zOrder);
+        next.splice(above < 0 ? next.length : above, 0, chat);
+        update(next);
     }
 
     const presentation = {
@@ -281,9 +292,11 @@ export function createSideChatPresentation(
         async openExisting(target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined, request: Readonly<{
             isCurrent: () => boolean;
             resolve: (target: SessionAddress) => Promise<string | null>;
-            claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult>;
+            /** A null claim opens the transcript without claiming its private route. */
+            claim: (target: SessionAddress, recordRef: CurrentUiContextRecordRef | undefined) => Promise<SideChatRouteClaimResult | null>;
             /** The record the resolved Session was saved with, for a window that opens without one named. */
             readSavedRecord?: (target: SessionAddress) => CurrentUiContextRecordRef | undefined;
+            readCurrentRouteClaim?: (target: SessionAddress) => SideChatRouteClaimResult | undefined;
         }>): Promise<SideChatOpenResult> {
             if (!request.isCurrent() || target.serverId !== serverId || !target.sessionId.trim()) {
                 return { status: 'unavailable', reason: 'side_chat_target_unavailable' };
@@ -293,15 +306,15 @@ export function createSideChatPresentation(
                 const refusal = await request.resolve(target);
                 if (refusal !== null) return { status: 'unavailable', reason: refusal };
             }
-            let result: SideChatRouteClaimResult = existing?.routeClaim ?? { status: 'applied' };
-            if (!existing || recordRef) {
-                if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
-                result = await request.claim(target, recordRef);
-            }
+            if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
+            const claim = !existing || recordRef
+                ? await request.claim(target, recordRef)
+                : request.readCurrentRouteClaim?.(target) ?? existing.routeClaim ?? { status: 'applied' as const };
+            const result = claim ?? { status: 'applied' as const };
             if (!request.isCurrent()) return { status: 'unavailable', reason: 'side_chat_scope_retired' };
             // A resolved transcript with an occupied route still offers explicit reclaim in its window.
             if (isSideChatOpenPresented(result)) {
-                const acceptedPin = result.status === 'applied' ? recordRef : undefined;
+                const acceptedPin = claim?.status === 'applied' ? recordRef : undefined;
                 const savedPin = request.readSavedRecord ? request.readSavedRecord(target) ?? null : undefined;
                 presentation.open(target, acceptedPin ?? savedPin, undefined, result);
             }

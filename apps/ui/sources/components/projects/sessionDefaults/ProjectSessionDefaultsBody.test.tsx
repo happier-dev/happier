@@ -9,7 +9,11 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import {
+    PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
+} from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
+import { ProjectSourcesUpdateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -75,6 +79,16 @@ const view = {
 };
 
 describe('Project session defaults', () => {
+    it('offers no Retry for a Project on a Home this App does not know', async () => {
+        const account = await createSecretSettingsTestHarness();
+        onTestFinished(() => account.dispose());
+        const screen = await renderScreen(<ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+            serverId: 'srv_unadopted_project_home', machineId: 'computer', rootPath: '/work/web', createdAtMs: 1 }} />);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sessionDefaults.loadFailed')));
+        expect(screen.findByTestId('project-session-defaults.failed-retry')).toBeNull();
+    });
+
     it('shows readable shared defaults while a failed Personal read can be retried', async () => {
         let personalAvailable = false;
         const accountId = 'account-defaults-partial';
@@ -109,6 +123,113 @@ describe('Project session defaults', () => {
         expect(screen.findByTestId('project-session-defaults.partial-retry')).toBeNull();
     });
 
+    it('saves distinct quiet-report choices through each Project tab and rereads them on reopen', async () => {
+        const id = 'coordinationHelperQuietReport';
+        const defaults = (afterMinutes: number | null): ProjectSessionDefaultsV1 => ({ settings: { [id]: { afterMinutes } } });
+        const accountId = 'account-project-quiet';
+        const source = { id: 'source-web', revision: 3, name: 'Storefront',
+            owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId } as const;
+        let sourceRevision = source.revision as number;
+        let personalRevision = 2;
+        let personal = defaults(15);
+        let shared = defaults(20);
+        const personalWrites = vi.fn();
+        const sharedWrites = vi.fn();
+        const personalReads = vi.fn();
+        const sharedReads = vi.fn();
+        const sourceResponse = () => Response.json({
+            ok: true, source: { ...source, revision: sourceRevision }, canManage: true, canManageSessionDefaults: true,
+            sessionDefaults: { revision: sourceRevision, defaults: shared },
+        });
+        const account = await createSecretSettingsTestHarness({ accountId, rawSettings: {}, handleRequest: async (path, init) => {
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (key.kind !== 'project-session-defaults' || key.projectKey !== 'web') return Response.json({ status: 'absent' });
+                personalReads();
+                return Response.json({ status: 'present', row: { key, revision: personalRevision,
+                    content: { t: 'plain', v: { key, value: personal } } } });
+            }
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) {
+                const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body))).mutations;
+                if (!mutation || mutation.key.kind !== 'project-session-defaults' || mutation.key.projectKey !== 'web'
+                    || mutation.content?.t !== 'plain') throw new Error('Expected the personal Project defaults mutation');
+                expect(mutation.expectedRevision).toBe(personalRevision);
+                personal = ProjectSessionDefaultsV1Schema.parse(mutation.content.v.value);
+                personalWrites(personal);
+                personalRevision += 1;
+                return Response.json({ status: 'updated', rows: [{ key: mutation.key, revision: personalRevision, content: mutation.content }],
+                    cursor: personalRevision });
+            }
+            if (path === '/v1/projects/sources/source-web' && init?.method === 'PATCH') {
+                const input = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
+                expect(input.expectedRevision).toBe(sourceRevision);
+                expect(input.patch.sessionDefaults?.expectedRevision).toBe(sourceRevision);
+                shared = ProjectSessionDefaultsV1Schema.parse(input.patch.sessionDefaults?.defaults);
+                sharedWrites(shared);
+                sourceRevision += 1;
+                return sourceResponse();
+            }
+            if (path.startsWith('/v1/projects/sources/source-web?')) {
+                sharedReads();
+                return sourceResponse();
+            }
+            if (path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            return null;
+        } });
+        onTestFinished(() => account.dispose());
+
+        const page = <ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+            serverId: account.scope.serverId, machineId: 'computer', rootPath: '/work/web', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision } }} />;
+        const row = 'project-session-defaults.editor-helperQuiet';
+        const afterMinutes = (count: number) => t('leveledSettings.quiet.after', { count });
+        const showShared = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            screen.pressByTestIdAsync('project-session-defaults.scope:project');
+        const choose = async (screen: Awaited<ReturnType<typeof renderScreen>>, option: string) => {
+            await screen.pressByTestIdAsync(row);
+            await vi.waitFor(() => expect(screen.findByTestId(`${row}:${option}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${row}:${option}`);
+        };
+
+        const screen = await renderScreen(page);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(15)));
+        await choose(screen, '5');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(5)));
+        expect(personalWrites).toHaveBeenCalledExactlyOnceWith(defaults(5));
+        expect(sharedWrites).not.toHaveBeenCalled();
+        // The row calls the Project what the page's title does, not what its shared source is called.
+        expect(screen.getTextContent()).toContain(t('leveledSettings.source.yoursOnlyIn', { project: 'web' }));
+        await screen.pressByTestIdAsync(`${row}.source`);
+        // The sheets lie down once their width is known.
+        const sheets = screen.findByTestId(`${row}.sheets`);
+        await act(async () => { sheets?.props.onLayout?.({ nativeEvent: { layout: { width: 664, height: 150, x: 0, y: 0 } } }); });
+        expect(screen.getTextContent()).toContain(t('leveledSettings.place.youIn', { project: 'web' }));
+        expect(screen.getTextContent()).toContain(t('leveledSettings.why.mineOnlyInProject', { project: 'web' }));
+
+        await showShared(screen);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(20)));
+        await choose(screen, 'never');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('leveledSettings.quiet.never')));
+        expect(sharedWrites).toHaveBeenCalledExactlyOnceWith(defaults(null));
+        expect(personalWrites).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        personalReads.mockClear();
+        sharedReads.mockClear();
+        const reopened = await renderScreen(page);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(afterMinutes(5)));
+        expect(personalReads).toHaveBeenCalled();
+        expect(sharedReads).toHaveBeenCalled();
+        await showShared(reopened);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('leveledSettings.quiet.never')));
+        await reopened.pressByTestIdAsync('project-session-defaults.scope:me');
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(afterMinutes(5)));
+        await choose(reopened, 'back');
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('leveledSettings.quiet.never')));
+        expect(personalWrites.mock.calls).toEqual([[defaults(5)], [{ settings: {} }]]);
+        expect(sharedWrites).toHaveBeenCalledTimes(1);
+    });
+
     it('keeps Start as and Subagents visible for a shared Project reader without offering a write', async () => {
         const save = vi.fn(async () => {});
         const screen = await renderScreen(<ProjectSessionDefaultsView {...view} scope="project" defaults={{}}
@@ -119,6 +240,21 @@ describe('Project session defaults', () => {
         expect(screen.findByTestId('project-session-defaults.subagents.readOnly')).not.toBeNull();
         expect(screen.findByTestId('project-session-defaults.crews.attach')).toBeNull();
         expect(save).not.toHaveBeenCalled();
+    });
+
+    it('calls the Project by its page title in every line, not by its shared source', async () => {
+        const named = { ...view, projectName: 'web', editable: true, save: async () => {}, data: ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data,
+            source: { ...data.source, name: 'Storefront' },
+            context: { projectDefaults: { startAsPresetId: 'builtin:work', placement: { kind: 'machine', target: { serverId: 'home', machineId: 'computer' } } } },
+            crewAttachments: [{ purpose: 'crew', ref: { kind: 'crew', artifactId: 'crew-web' } }] }) };
+        const mine = await renderScreen(<ProjectSessionDefaultsView {...named} scope="me" defaults={{}} />);
+        expect(mine.getTextContent()).toContain(t('projects.sessionDefaults.inheritedFrom', { source: 'web' }));
+        expect(mine.getTextContent()).not.toContain('Storefront');
+        await mine.unmount();
+        const shared = await renderScreen(<ProjectSessionDefaultsView {...named} scope="project" defaults={{ startAsPresetId: 'builtin:work', subagentsCrewId: 'web' }} />);
+        expect(shared.getTextContent()).toContain(t('projects.sessionDefaults.startAsSet', { project: 'web' }));
+        expect(shared.getTextContent()).toContain(t('projects.sessionDefaults.subagentsSet', { project: 'web' }));
+        expect(shared.getTextContent()).not.toContain('Storefront');
     });
 
     it('can clear a personal Start as override while preserving the personal Subagents choice', async () => {
@@ -198,6 +334,8 @@ describe('Project session defaults', () => {
     const teamData = ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data, source: { ...data.source, owner: team },
         canManageSource: true, teamName: 'Slipway crew' });
     const notice = t('projects.sessionDefaults.notFromTeam', { team: 'Slipway crew' });
+    const sharedPersonalData = ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data, canManageSource: true,
+        sourceAudience: [{ principal: team, level: 'view' }] });
 
     it('says when a Team’s default preset is not the Team’s, and uses the copy the person makes for it', async () => {
         const account = await createSecretSettingsTestHarness();
@@ -229,6 +367,16 @@ describe('Project session defaults', () => {
         expect(created.owner).toEqual(team);
         expect(created.profile.id).not.toBe(profile.id);
         expect(save).toHaveBeenCalledWith({ startAsPresetId: created.profile.id });
+        await screen.unmount();
+        save.mockClear();
+        execute.mockClear();
+
+        const personal = await renderScreen(<ProjectSessionDefaultsView {...view} data={sharedPersonalData} scope="project" editable
+            accountScope={account.scope} defaults={{ startAsPresetId: profile.id }} save={save} />);
+        await vi.waitFor(() => expect(personal.findByTestId('project-session-defaults.startAs.sharedAudience')).not.toBeNull());
+        expect(personal.findByTestId('project-session-defaults.startAs.notFromTeam-action')).toBeNull();
+        expect(execute.mock.calls.filter(([id]) => id === 'launch_profiles.create')).toEqual([]);
+        expect(save).not.toHaveBeenCalled();
     });
 
     it('says the same of a Crew that is not the Team’s, and nothing of the Team’s own', async () => {
@@ -254,14 +402,26 @@ describe('Project session defaults', () => {
             accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={save} />);
         await vi.waitFor(() => expect(personal.getTextContent()).toContain('Web crew'));
         expect(personal.findByTestId('project-session-defaults.subagents.notFromTeam')).toBeNull();
+        expect(personal.findByTestId('project-session-defaults.subagents.sharedAudience')).toBeNull();
+        await personal.unmount();
+        save.mockClear();
+        execute.mockClear();
+
+        const sharedPersonal = await renderScreen(<ProjectSessionDefaultsView {...view} data={sharedPersonalData} scope="project" editable
+            accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={save} />);
+        await vi.waitFor(() => expect(sharedPersonal.findByTestId('project-session-defaults.subagents.sharedAudience')).not.toBeNull());
+        expect(sharedPersonal.findByTestId('project-session-defaults.subagents.notFromTeam-action')).toBeNull();
+        expect(execute.mock.calls.filter(([id]) => id === 'crews.create')).toEqual([]);
+        expect(save).not.toHaveBeenCalled();
     });
 
-    it('says nothing of a person’s own Crew that is shared with the whole Team, which every member can open', async () => {
+    it.each([teamData, sharedPersonalData])('says nothing of a Crew shared with the project’s Team audience (%o)', async projectData => {
         const accountScope = await signedInHomeWithWebCrew([team.teamId]);
-        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={teamData} scope="project" editable
+        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={projectData} scope="project" editable
             accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={async () => {}} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Web crew'));
         expect(screen.findByTestId('project-session-defaults.subagents.notFromTeam')).toBeNull();
+        expect(screen.findByTestId('project-session-defaults.subagents.sharedAudience')).toBeNull();
     });
 
     it('offers an editor the way in when no Crew is attached', async () => {

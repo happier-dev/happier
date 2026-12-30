@@ -1,3 +1,5 @@
+import { HAPPIER_CLOUD_TERMS_VERSION } from "@happier-dev/protocol/auth/hostedTermsAcceptance";
+import { signExternalOAuthFinalize } from "./testkit/externalOAuthFinalizeProof";
 import Fastify from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -317,6 +319,72 @@ describe("connectRoutes (GitHub callback) external auth flow (integration)", () 
         expect(accounts.length).toBe(0);
 
         await app.close();
+    });
+
+    it.each([
+        { url: "https://home.example.test", retainsToken: true },
+        { url: "https://api.happier.dev", retainsToken: false },
+        { url: "https://api-alpha.happier.dev", retainsToken: false },
+    ])("signs in with GitHub at $url (retains access token: $retainsToken)", async ({ url, retainsToken }) => {
+        applyGithubExternalAuthCallbackEnv(harness, {
+            HAPPIER_CANONICAL_SERVER_URL: url,
+            GITHUB_STORE_ACCESS_TOKEN: "true",
+        });
+        const kp = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(1));
+        const publicKey = privacyKit.encodeBase64(new Uint8Array(kp.publicKey));
+        vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+            if (url === "https://github.com/login/oauth/access_token") {
+                return Response.json({ access_token: "synthetic-github-access-token" });
+            }
+            if (url === "https://api.github.com/user") {
+                return Response.json({ id: 123, login: "octocat", name: "Octo Cat" });
+            }
+            throw new Error(`Unexpected fetch: ${url}`);
+        }));
+
+        const app = createTestApp();
+        connectRoutes(app);
+        await app.ready();
+        try {
+            const paramsRes = await app.inject({
+                method: "GET",
+                url: `/v1/auth/external/github/params?publicKey=${encodeURIComponent(publicKey)}`,
+            });
+            expect(paramsRes.statusCode).toBe(200);
+            const state = new URL(paramsRes.json().url).searchParams.get("state");
+            expect(state).toBeTruthy();
+            const callbackRes = await app.inject({
+                method: "GET",
+                url: `/v1/oauth/github/callback?code=synthetic-code&state=${encodeURIComponent(state!)}`,
+            });
+            expect(callbackRes.statusCode).toBe(302);
+            const pending = new URL(callbackRes.headers.location!).searchParams.get("pending");
+            expect(pending).toBeTruthy();
+            const pendingRow = await db.repeatKey.findUniqueOrThrow({ where: { key: pending! } });
+
+            const finalizeRes = await app.inject({
+                method: "POST",
+                url: "/v1/auth/external/github/finalize",
+                payload: {
+                    pending,
+                    termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
+                    ...(await signExternalOAuthFinalize({ providerId: "github", pending: pending!, signingKeyPair: kp })),
+                },
+            });
+            expect(finalizeRes.statusCode).toBe(200);
+            expect(finalizeRes.json()).toMatchObject({ success: true, token: expect.any(String) });
+            const authenticated = await auth.verifyToken(finalizeRes.json().token);
+            const identity = await db.accountIdentity.findFirstOrThrow({
+                where: { provider: "github" },
+                select: { accountId: true, providerUserId: true, providerLogin: true, token: true },
+            });
+            expect(authenticated?.userId).toBe(identity.accountId);
+            expect(identity).toMatchObject({ providerUserId: "123", providerLogin: "octocat" });
+            expect.soft(Boolean(identity.token)).toBe(retainsToken);
+            expect.soft(Boolean(JSON.parse(pendingRow.value).accessTokenEnc)).toBe(retainsToken);
+        } finally {
+            await app.close();
+        }
     });
 
     it.each([

@@ -11,7 +11,7 @@ import { installMachinesSettingsCommonModuleMocks } from '@/components/settings/
 import { createSystemTaskRunner } from '@/components/systemTasks/createSystemTaskRunner';
 import type { SystemTaskRunner } from '@/components/systemTasks/types';
 import type { PreparedPersonalHomeRelocationTask } from './PersonalHomeRuntimeControlSection';
-import type { SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
+import type { SystemTaskJsonObject, SystemTaskSpec } from '@happier-dev/protocol/system/tasks/spec';
 import type { RelayRuntimeStatusData } from './relayRuntimeStatus';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -215,6 +215,7 @@ function createScriptedRunnerHarness() {
         purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
         anonymousSignupEnabled: false,
         service: { active: true, enabled: true },
+        unfinishedUpdate: null,
     };
     let nextTaskNumber = 1;
     const startMock = vi.fn(async (spec: unknown) => {
@@ -313,8 +314,8 @@ function createScriptedRunnerHarness() {
         emitRelocationPrompt,
         specByKind,
         taskIdByKind,
-        setStatusResultData: (value: typeof statusResultData) => {
-            statusResultData = value;
+        setStatusResultData: (value: Omit<RelayRuntimeStatusData, 'unfinishedUpdate'> & Partial<Pick<RelayRuntimeStatusData, 'unfinishedUpdate'>>) => {
+            statusResultData = { unfinishedUpdate: null, ...value };
         },
         hasListener: (taskId: string) => listeners.has(taskId),
     };
@@ -364,7 +365,7 @@ const BACKUP_RESULT_DATA = {
 
 async function resolveInitialInspectionWith(
     harness: ReturnType<typeof createScriptedRunnerHarness>,
-    inspection: typeof INSPECT_RESULT_DATA & Record<string, unknown>,
+    inspection: SystemTaskJsonObject,
 ): Promise<void> {
     const taskId = harness.taskIdByKind('relay.runtime.personal_home.inspect.v1');
     if (!taskId) throw new Error('inspect task was not started');
@@ -656,6 +657,52 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await screen.pressByTestIdAsync('settings.localRelayRuntime.installOrUpdate');
         await waitForStartedKindCount(harness, kind, 2);
         expect(screen.findByTestId(errorRow)).toBeNull();
+    });
+
+    it('offers both ways on after an update that did not finish, and names what going back loses before it runs', async () => {
+        const harness = createScriptedRunnerHarness();
+        const stopped = {
+            channel: 'stable', mode: 'user', installed: true, dataPresent: true, version: '0.3.7',
+            relayUrl: 'http://127.0.0.1:43123', healthy: false,
+            purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+            anonymousSignupEnabled: false, service: { active: false, enabled: false },
+        } as const;
+        harness.setStatusResultData({
+            ...stopped, unfinishedUpdate: { previous: { version: '0.3.6', dataFrom: '2026-12-28T10:00:00.000Z' } },
+        });
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
+        const goBack = 'settings.localRelayRuntime.goBack';
+        const kind = 'relay.runtime.installOrUpdate.v1';
+        await vi.waitFor(() => expect(screen.findByTestId(goBack)).not.toBeNull());
+        expect(screen.findByTestId('settings.localRelayRuntime.installOrUpdate')?.props.subtitle)
+            .toBeTruthy();
+
+        confirmRef().mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync(goBack);
+        expect(confirmRef().mock.calls.at(-1)?.[0]).toContain('0.3.6');
+        expect(confirmRef().mock.calls.at(-1)?.[1]).toContain('2026');
+        expect(harness.startedSpecs.filter((spec) => spec.kind === kind)).toHaveLength(0);
+
+        confirmRef().mockResolvedValueOnce(true);
+        await screen.pressByTestIdAsync(goBack);
+        await waitForStartedKindCount(harness, kind, 1);
+        expect(harness.specByKind(kind)?.params).toMatchObject({ goBackToPreviousVersion: true });
+    });
+
+    it('offers only another try when the Home keeps no version to go back to', async () => {
+        const harness = createScriptedRunnerHarness();
+        harness.setStatusResultData({
+            channel: 'stable', mode: 'user', installed: true, dataPresent: true, version: '0.3.7',
+            relayUrl: 'http://127.0.0.1:43123', healthy: false,
+            purpose: { kind: 'personal-home', canonicalServerUrl: 'http://127.0.0.1:43123' },
+            anonymousSignupEnabled: false, service: { active: false, enabled: false }, unfinishedUpdate: { previous: null },
+        });
+        const screen = await renderScreen(React.createElement(PersonalHomeRuntimeControlSection, { runner: harness.runner }));
+        await settleInitialInspection(harness);
+        await vi.waitFor(() => expect(screen.findByTestId('settings.localRelayRuntime.installOrUpdate')?.props.subtitle)
+            .toBeTruthy());
+        expect(screen.findByTestId('settings.localRelayRuntime.goBack')).toBeNull();
     });
 
     it('starts a Home that does not answer on opening, and keeps the cause beside Install or update', async () => {
@@ -1112,7 +1159,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'finalization_available', affectedTargets: ['/data/home', '/data/home.rollback'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         const recovery = screen.findByTestId('settings.personalHomeRuntime.recoverRestore');
         expect(recovery?.props.subtitle).toContain('cleanup');
@@ -1127,7 +1174,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'ambiguous', affectedTargets: ['/data/home', '/data/home.rollback'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         expect(screen.findByTestId('settings.personalHomeRuntime.recoverRestore')).toBeNull();
         expect(screen.findByTestId('settings.personalHomeRuntime.finalizeRestore')).toBeNull();
@@ -1143,7 +1190,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'rollback_available', phase: 'prepared', affectedTargets: ['/data/home.restore-stage'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
         expect(harness.specByKind('relay.runtime.personal_home.restore.v1')?.params).toMatchObject({ action: 'recover' });
@@ -1156,7 +1203,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         await resolveInitialInspectionWith(harness, {
             ...INSPECT_RESULT_DATA,
             restoreRecovery: { status: 'rollback_available', phase: 'promoting', affectedTargets: ['/data/home'] },
-        } as typeof INSPECT_RESULT_DATA);
+        });
 
         await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRestore');
         expect(confirmRef()).toHaveBeenCalledTimes(1);
@@ -1964,7 +2011,7 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
         expect(confirmRef()).toHaveBeenCalledTimes(1);
     });
 
-    it('derives the two authority-safe recovery actions from durable inspection facts after reopening settings', async () => {
+    it.each([false, true])('returns to the original Home with cleanup remaining: %s', async (cleanupRemains) => {
         const harness = createScriptedRunnerHarness();
         const prepareRecovery = vi.fn(async (recovery: Readonly<{
             operationId: string;
@@ -2011,6 +2058,56 @@ describe('PersonalHomeRuntimeControlSection Personal Home operations', () => {
             recoveryAction: 'return_to_source',
         });
         expect(confirmRef()).not.toHaveBeenCalled();
+
+        const returnTaskId = harness.taskIdByKind('remote.ssh.manageHost.v1')!;
+        await renderer.act(async () => {
+            harness.resolveResult(returnTaskId, true, {
+                action: 'personalHome.relocate',
+                personalHome: {
+                    status: 'returned',
+                    ...(cleanupRemains ? { destinationTransferCleanupNeedsAttention: true } : {}),
+                    operationId: 'relocation-1',
+                    destinationMachineId: 'managed-host-1',
+                    sourceDescriptorRevision: 1,
+                    publishedDescriptor: {
+                        v: 1, revision: 1, homeServerIdentityId: 'home-identity-1',
+                        canonicalServerUrl: 'https://source.example.test',
+                        endpoints: [{ kind: 'https', url: 'https://source.example.test' }],
+                    },
+                },
+            });
+        });
+        if (!cleanupRemains) {
+            expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocation')).toBeNull();
+            expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocationReturn')).toBeNull();
+            return;
+        }
+
+        expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocation')).toBeTruthy();
+        const initialInspectionId = harness.taskIdByKind('relay.runtime.personal_home.inspect.v1');
+        const cleanupInspectionId = harness.startedTaskIds.find((taskId) =>
+            taskId !== initialInspectionId && taskId.endsWith('relay.runtime.personal_home.inspect.v1'));
+        if (!cleanupInspectionId) throw new Error('cleanup inspection was not started');
+        await renderer.act(async () => {
+            harness.resolveResult(cleanupInspectionId, true, {
+                ...INSPECT_RESULT_DATA,
+                relocationRecovery: {
+                    status: 'recovery_available',
+                    operationId: 'relocation-1',
+                    destinationMachineId: 'managed-host-1',
+                    sourceDescriptorRevision: 1,
+                    primaryAction: 'finish_move',
+                },
+            });
+        });
+        expect(screen.findByTestId('settings.personalHomeRuntime.recoverRelocationReturn')).toBeNull();
+        await screen.pressByTestIdAsync('settings.personalHomeRuntime.recoverRelocation');
+        expect(prepareRecovery).toHaveBeenLastCalledWith({
+            operationId: 'relocation-1',
+            destinationMachineId: 'managed-host-1',
+            sourceDescriptorRevision: 1,
+            recoveryAction: 'finish_move',
+        });
     });
 
     it('offers only Finish Moving once the durable facts no longer carry a safe return action', async () => {

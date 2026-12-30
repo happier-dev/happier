@@ -58,6 +58,7 @@ vi.mock('@/components/sessions/board/SessionBoardControllerProvider', () => ({
 // derivation runs on top of these incumbent-owner facts.
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
     useAppPaneScope: () => ({ scopeId: 'session:s1', scopeState: null }),
+    useOptionalDetailsTabOpener: () => null,
 }));
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScopeLayout', () => ({
     useOptionalAppPaneScopeLayout: () => ({
@@ -86,6 +87,7 @@ const storedPreference = { value: undefined as unknown };
 const mutate = vi.fn();
 vi.mock('@/sync/domains/state/storage', async (importOriginal) => ({
     ...(await importOriginal<Record<string, unknown>>()),
+    useAccountSettingsScope: () => null,
     useSessionCompanionPreferenceSlot: () => ({
         stored: storedPreference.value,
         storageKey: JSON.stringify(['server-a', 'account-a', 'session-1']),
@@ -124,9 +126,9 @@ function HeaderProbe(): React.ReactElement {
         <PaneHeader
             testID="probe-header"
             size="large"
-            title="Companion"
+            title="Overview"
             line={published?.line ?? null}
-            actions={<PaneHeaderActions published={published} title="Companion" testID="probe-header" />}
+            actions={<PaneHeaderActions published={published} title="Overview" testID="probe-header" />}
         />
     );
 }
@@ -204,12 +206,12 @@ describe('SessionCompanionScreen (mounted, mobile Cockpit)', () => {
         expect(renderer.findByTestId('session-companion-content')).not.toBeNull();
         expect(renderer.findByTestId('session-companion-content-summary')).not.toBeNull();
         // The cockpit's large title is the one heading (session-tabs lab Cp): no uppercase eyebrow of
-        // its own, and the live line says where it lives and how much it holds.
+        // its own, and the live line says where it lives; it never counts widgets.
         expect(renderer.findAllByTestId('session-companion-screen-heading')).toHaveLength(0);
         expect(renderer.findByTestId('probe-header.subtitle')).toBeTruthy();
         const headerText = renderer.getTextContent();
         expect(headerText).toContain('sessionBoard.companion.pane.besideChat');
-        expect(headerText).toContain('sessionBoard.companion.pane.itemCount');
+        expect(headerText).not.toContain('sessionBoard.companion.pane.itemCount');
         expect(renderer.findByTestId('session-companion-content-item-builtin:session_summary')).not.toBeNull();
     });
 

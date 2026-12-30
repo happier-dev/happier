@@ -66,7 +66,7 @@ export function assembleExternalMcpServer(params: Readonly<{
   onClose?: () => Promise<void>;
 }>): Readonly<{ mcp: McpServer; toolNames: string[] }> {
   const toolSurface = 'mcp' as const;
-  const actionsSettings = params.actionsSettingsProvider.getActionsSettings();
+  const { getActionsSettings } = params.actionsSettingsProvider;
   const isServerFeatureAvailable = createMcpActionEnablementCoreWithServerFeatureAvailability({
     actionSettingsProvider: params.actionsSettingsProvider,
     surface: toolSurface,
@@ -96,7 +96,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     executor: params.executor,
     isActionEnabled,
     surface: toolSurface,
-    actionsSettings,
+    getActionsSettings,
     pluginToolCatalog: params.pluginToolCatalog,
     defaultSessionMachineId: params.machineId,
     defaultSessionWorkspace: params.defaultSessionWorkspace,
@@ -121,7 +121,7 @@ export function assembleExternalMcpServer(params: Readonly<{
     sessionId: 'cli-global',
     sessionWorkspace: params.defaultSessionWorkspace,
     surface: toolSurface,
-    actionsSettings,
+    getActionsSettings,
     pluginToolCatalog: params.pluginToolCatalog,
     resolveSessionId: (toolArgs, actionId) => {
       const explicitSessionId = readSessionIdFromToolArgs(toolArgs);
@@ -139,7 +139,9 @@ export function assembleExternalMcpServer(params: Readonly<{
         }
         return sessionId;
       }
-      return explicitSessionId ?? params.getDefaultSessionAddress()?.sessionId ?? 'cli-global';
+      const sessionId = explicitSessionId ?? params.getDefaultSessionAddress()?.sessionId;
+      // A prompt for a named Review can use the signed-in Account when the server was started without a Session.
+      return sessionId ?? (actionId === 'review.apply' && !params.usesApiToken ? params.reviewCommentSessionId : 'cli-global');
     },
     deps: {
       changeTitle: createChangeTitleToolHandler({

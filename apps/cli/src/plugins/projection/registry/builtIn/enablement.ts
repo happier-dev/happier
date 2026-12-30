@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { configuration } from '@/configuration';
 import { describeHomeCertificateActionFailure } from '@/server/homeClientCertificateFiles';
 
-const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = 'Account plugin availability could not be checked. Try again in a moment.';
+const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = "Couldn't check your plugins with your Home. Make sure it is running and reachable, then try again.";
 export const ORGANIZATION_BLOCKED_PLUGIN_MESSAGE = 'Your organization blocks this plugin on this computer.';
 
 /** What a person reads when an Agent's plugin is not in use; each entry point words only the switched-off case. */

@@ -78,6 +78,50 @@ it('reads authored surface operands through Account Resource custody while the M
     } finally { store.dispose(); unpublish(); await fixture.dispose(); }
 });
 
+it('reads an Account Resource without a computer although the plugin also declares a Resource of the computer', async () => {
+    const { parsePluginManifest } = await import('@happier-dev/plugin-sdk/manifest');
+    const { installPortableAccountPluginReleaseForTest } = await import('@/dev/testkit/harness/portableAccountPlugin');
+    const { readPluginUiAccountExecutableOrigin } = await import('@/sync/domains/plugins/ui/projectionOrigins');
+    const { createBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
+    const accountId = 'mixed-resources-account';
+    const http = createHomeHubArtifactHttpBoundary(accountId);
+    connection = await restoreServerAccountForTest({ serverUrl: 'http://mixed-resources.test', accountId, request: http.request });
+    const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+    const pluginId = 'example.mixed-resources';
+    const execution = { target: 'account', account: { artifactId: 'mixed-resources', exportName: 'activate' } };
+    const parsed = parsePluginManifest({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'Mixed Resources',
+        runtime: { apiVersion: 1 }, contributes: {
+            actions: [{ id: 'add-site', title: 'Add site', scopes: ['global'], surfaces: ['plugin'], execution, dangerLevel: 'safe' }],
+            resources: [
+            { id: 'site-list', source: 'dynamic', scope: 'global', kind: 'config', contentType: 'application/json', execution },
+            { id: 'history', source: 'dynamic', scope: 'global', kind: 'config', contentType: 'application/json' },
+        ] } });
+    if (!parsed.ok) throw new Error('Expected admitted mixed Resource fixture');
+    const fixture = await installPortableAccountPluginReleaseForTest({ manifest: parsed.manifest, accountLifetime, publishProjection: true,
+        activate(api) {
+            api.actions.register('add-site', async () => null);
+            api.resources.registerDynamicResource('site-list', { read: () => JSON.stringify({ items: ['garden'] }),
+                observe() { return { dispose() {} }; } });
+        } });
+    const declaration = fixture.projection.resourcesById[`${pluginId}/site-list`]!;
+    const accountExecutionOrigin = readPluginUiAccountExecutableOrigin(declaration)!;
+    const controller = createBoundPluginSurfaceController({ facts: {
+        pluginId, contributionId: 'environment-search', surfaceId: 'environment-search', placement: 'deploymentEnvironmentSurface', platform: 'web',
+        channel: 'internal', machineId: null, serverId: accountLifetime.scope.serverId, accountLifetime,
+        occurrenceId: declaration.occurrenceId, accountExecutionOrigin, pluginUiProjection: fixture.projection,
+        interactionEnabled: true, daemonInteractionEnabled: false,
+    } });
+    try {
+        const store = controller.resourceStore!;
+        expect(store.requiresMachine?.('site-list')).toBe(false);
+        const { value, error } = await store.getEntry('site-list').refresh();
+        expect(error).toBeUndefined();
+        expect(JSON.parse(new TextDecoder().decode(value!.bytes))).toEqual({ items: ['garden'] });
+        expect(store.requiresMachine?.('history')).toBe(true);
+        expect((await store.getEntry('history').refresh()).error?.code).toBe('plugin_resource_transport_unavailable');
+    } finally { controller.dispose(); await fixture.dispose(); }
+});
+
 it.each(['mounted', 'unmounted'] as const)('preserves the mounted Machine through Session admission for a %s Account Resource nested daemon read without sharing it with a Machine-less demand', async presentation => {
     // The outer Account executable runs in native UI; its child retains explicit daemon placement.
     installNativeRuntimeFetchBoundaryForTest();

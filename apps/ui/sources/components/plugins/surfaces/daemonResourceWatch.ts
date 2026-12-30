@@ -68,7 +68,7 @@ type WatchOpenResult =
     | Readonly<{ ok: true; digest?: PluginSurfaceResourceDigest; initialContent?: PluginUiResourceContentV1;
         initialActionResult?: PluginUiJsonValueV1 }>
     | Readonly<{ ok: false; terminal: boolean; reason: string; diagnostic?: string; staleOccurrence?: true;
-        metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'details'> }>;
+        metadata?: Pick<PluginUiHostApiErrorPayloadV1, 'layer' | 'phase' | 'details' | 'message' | 'remediation'> }>;
 
 /**
  * A reconnect wait belongs to the watch lifetime just like its long poll. The
@@ -208,7 +208,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                     || classifyMachinePluginUiResourceRefusal(outcome.result.code) === 'denied',
                 reason: outcome.result.code,
                 ...(outcome.result.reason === 'stale_occurrence' ? { staleOccurrence: true as const } : {}),
-                ...(outcome.recovery ? { metadata: { details: outcome.recovery } } : {}),
+                metadata: outcome.failure ?? (outcome.recovery ? { details: outcome.recovery } : undefined),
             };
         }
         if (readAuthority || actionRead) return { ok: true };
@@ -441,7 +441,7 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     const changed = opened && current.data !== watch.lastDigest;
                                     watch.lastDigest = current.data;
                                     if (changed) {
-                                        watch.deliver(followsTrend && initialContent?.digest === current.data
+                                        watch.deliver(initialContent?.digest === current.data
                                             ? { version: 1, subscriptionId: watch.subscriptionId, kind: 'pages', pages: [initialContent] }
                                             : invalidatedEvent(watch.subscriptionId, current.data));
                                     }
@@ -459,8 +459,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                                     // Only an observed Action read is told this, and it never follows a stream.
                                     if (event.kind === 'readInvalidated') return;
                                     if (!admitted) {
-                                        // The rolling trend supplies the current bytes on every admitted stream.
-                                        if ((!opened || followsTrend) && acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
+                                        // Baseline producers supply current bytes at each admission, including a reconnect.
+                                        if (acceptsBaseline && event.kind === 'pages' && event.pages.length === 1) {
                                             initialContent = event.pages[0];
                                         }
                                         return;
@@ -494,7 +494,8 @@ export function createContextualResourceWatchOwner(input: Readonly<{
                             || outcome.supported && !outcome.result.ok && outcome.result.reason !== 'unavailable';
                         const details = outcome.supported ? outcome.recovery : undefined;
                         if (!opened) {
-                            resolve({ ok: false, terminal, reason: code, ...(details ? { metadata: { details } } : {}) });
+                            const metadata = outcome.supported ? outcome.failure ?? (details ? { details } : undefined) : undefined;
+                            resolve({ ok: false, terminal, reason: code, metadata });
                             break;
                         }
                         if (!transportEnded) {

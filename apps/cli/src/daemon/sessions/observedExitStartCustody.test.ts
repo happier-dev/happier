@@ -163,4 +163,60 @@ describe('observed exit across local admission and Home turn start', () => {
             }
         });
     });
+
+    it('ends a turn whose start the dead host had saved but not sent, also after the next host sends it', async () => {
+        await withConfiguredDaemonTestHome({ prefix: 'observed-exit-unsent-start-' }, async () => {
+            const sessionId = 'observed-exit-unsent-session';
+            const turnId = 'native-turn-incarnation-2';
+            const turns = new Map<string, string>();
+            const receipts = new Map<string, string>();
+            const requests: string[] = [];
+            const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+                const mutation = SessionTurnMutationV1Schema.parse(body);
+                if (mutation.action !== 'begin' && mutation.action !== 'fail') throw new Error('Unexpected turn change');
+                requests.push(mutation.action);
+                // Home answers a repeated change from its receipt, and never reopens an ended turn.
+                const current = turns.get(turnId);
+                const decision = receipts.get(mutation.mutationId) ?? (mutation.action === 'begin'
+                    ? current === 'failed' ? 'stale-terminal' : 'applied'
+                    : current === 'in_progress' ? 'applied' : 'missing-turn');
+                if (decision === 'applied' && !receipts.has(mutation.mutationId)) {
+                    turns.set(turnId, mutation.action === 'begin' ? 'in_progress' : 'failed');
+                }
+                receipts.set(mutation.mutationId, decision);
+                return { status: 200, data: { success: true, applied: decision === 'applied',
+                    receipt: SessionTurnMutationReceiptV1Schema.parse({
+                        v: 1, sessionId, mutationId: mutation.mutationId, action: mutation.action,
+                        turnId, observedAt: mutation.observedAt, decision, appliedAt: 300,
+                    }),
+                } };
+            });
+            const createRuntime = () => createRuntimeSessionClientDurableMutationOutbox({
+                token: 'token', sessionId, initiallyActive: false,
+                getSocket: () => null, requestReconnect: () => undefined,
+            });
+            const killed = createRuntime();
+            const daemon = createDaemonSessionClientDurableMutationOutbox({
+                token: 'token', sessionId, getSocket: () => null, requestReconnect: () => undefined,
+            });
+            let next: ReturnType<typeof createRuntime> | undefined;
+            try {
+                await killed.enqueueSessionTurnMutation({ v: 1, sessionId, mutationId: 'begin-unsent', action: 'begin', turnId, observedAt: 100 });
+                await stageObservedExit({
+                    trackedSession: { pid: process.pid, happySessionId: sessionId, activeTurnId: turnId },
+                    hostLost: true, observedAt: 200,
+                    enqueueExactTurnEnd: mutation => daemon.enqueueExactTurnEnd(mutation),
+                    releaseMarkerEvidence: async () => undefined,
+                });
+                await daemon.flush('flush');
+                next = createRuntime();
+                await next.activateDelivery();
+                expect(turns.get(turnId)).toBe('failed');
+                expect(requests).toEqual(['begin', 'fail', 'begin']);
+            } finally {
+                await Promise.all([killed.close(), daemon.close(), next?.close()]);
+                post.mockRestore();
+            }
+        });
+    });
 });

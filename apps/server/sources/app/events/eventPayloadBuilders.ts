@@ -1,3 +1,4 @@
+import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import type { SessionRuntimeScheduledWake } from '@happier-dev/protocol/sessions/runtime/activity/sessionRuntimeActivity';
 import type { HomeSessionLifecycleReason } from '@happier-dev/protocol/sessions/metadata/sessionDisplaySchemasV1';
 import { ExternalSessionStorageStateV1Schema } from '@happier-dev/protocol/sessions/external/operationV1';
@@ -20,6 +21,7 @@ import { type SessionMessageDeliveryResolutionV1, type SessionMessageNotDelivere
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { issueSessionMessageActionReference } from "@/app/session/sessionMessageActionLookup";
 import { applySessionTranscriptPublicationCeiling } from "@/app/session/sessionTranscriptPublicationPolicy";
 import { projectSessionInputAdmissionReceipt } from "@/app/session/messages/sessionInputAdmission";
 import { projectSessionFollowWakeBatchDelivery } from "@/app/session/follow/projectSessionFollowWakeBatchDelivery";
@@ -73,7 +75,7 @@ type UpdateMessagePayloadOptions = Readonly<{
 
 type SerializedUpdateMessage = SessionMessageV1 & { localId: string | null; updatedAt: number };
 
-function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: UpdateMessagePayloadOptions): SerializedUpdateMessage {
+function serializeUpdateMessage(sessionId: string, message: UpdateMessagePayloadInput, options?: UpdateMessagePayloadOptions): SerializedUpdateMessage {
     const serialized: Record<string, unknown> = {
         id: message.id,
         seq: message.seq,
@@ -95,6 +97,10 @@ function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: Up
     if (options?.attentionImpact) serialized.attentionImpact = options.attentionImpact;
     serialized.createdAt = message.createdAt.getTime();
     serialized.updatedAt = message.updatedAt.getTime();
+    const messageActionReference = issueSessionMessageActionReference({
+        sessionId, messageId: message.id, updatedAt: message.updatedAt,
+    });
+    if (messageActionReference) serialized.messageActionReference = messageActionReference;
     if (message.sourceCreatedAt) serialized.sourceCreatedAt = message.sourceCreatedAt.getTime();
     if (message.sourceUpdatedAt) serialized.sourceUpdatedAt = message.sourceUpdatedAt.getTime();
     if (message.transcriptObservationProvenance) {
@@ -220,7 +226,7 @@ export function buildNewMessageUpdate(
             sid: sessionId,
             // Compatibility: some clients use `id` for sessionId.
             id: sessionId,
-            message: serializeUpdateMessage(message, options),
+            message: serializeUpdateMessage(sessionId, message, options),
         },
         createdAt: Date.now()
     };
@@ -242,7 +248,7 @@ export function buildMessageUpdatedUpdate(
             sid: sessionId,
             // Compatibility: some clients use `id` for sessionId.
             id: sessionId,
-            message: serializeUpdateMessage(message, options),
+            message: serializeUpdateMessage(sessionId, message, options),
             ...(options?.append ? { append: options.append } : {}),
         },
         createdAt: Date.now()
@@ -276,12 +282,14 @@ export function buildUpdateSessionUpdate(
     agentState?: { value: string | null; version: number },
     projection?: {
         viewer?: SessionViewerProjectionV1;
+        remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         active?: boolean;
         activeAt?: number;
         lastViewedSessionSeq?: number;
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
         newAgentRequests?: readonly SessionNewAgentRequestV1[];
+        newAgentRequestCreatedAtById?: Readonly<Record<string, number>>;
         pendingRequestObservedAt?: number | null;
         latestReadyEventSeq?: number | null;
         latestReadyEventAt?: number | null;
@@ -310,6 +318,7 @@ export function buildUpdateSessionUpdate(
     }
     const body: Record<string, unknown> = { t: 'update-session' };
     if (projection?.viewer) body.viewer = projection.viewer;
+    if (projection?.remainingNativeRequestCountsV1) body.remainingNativeRequestCountsV1 = projection.remainingNativeRequestCountsV1;
     body.id = sessionId;
     // Compatibility: some clients use `sid` for sessionId.
     body.sid = sessionId;
@@ -327,7 +336,10 @@ export function buildUpdateSessionUpdate(
         if (typeof projection.pendingUserActionRequestCount === 'number') {
             body.pendingUserActionRequestCount = projection.pendingUserActionRequestCount;
         }
-        if (agentState && projection.newAgentRequests?.length) body.newAgentRequests = projection.newAgentRequests;
+        if (agentState && projection.newAgentRequests?.length) {
+            body.newAgentRequests = projection.newAgentRequests;
+            if (projection.newAgentRequestCreatedAtById) body.newAgentRequestCreatedAtById = projection.newAgentRequestCreatedAtById;
+        }
         if (typeof projection.pendingRequestObservedAt === 'number' || projection.pendingRequestObservedAt === null) {
             body.pendingRequestObservedAt = projection.pendingRequestObservedAt;
         }
@@ -440,6 +452,7 @@ export function buildPendingChangedUpdate(
     data: {
         sessionId: string;
         pendingVersion: number;
+        remainingNativeRequestCountsV1?: RemainingNativeRequestCountsV1;
         pendingCount: number;
         pendingBlockedCount?: number;
         recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
@@ -472,6 +485,7 @@ export function buildPendingChangedUpdate(
     if (typeof data.pendingBlockedCount === "number") body.pendingBlockedCount = data.pendingBlockedCount;
     if (typeof data.pendingFromOthersCount === "number") body.pendingFromOthersCount = data.pendingFromOthersCount;
     if (data.recipient) body.recipient = data.recipient;
+    if (data.remainingNativeRequestCountsV1) body.remainingNativeRequestCountsV1 = data.remainingNativeRequestCountsV1;
     if (data.pendingExecutionRunIds?.length) body.pendingExecutionRunIds = [...data.pendingExecutionRunIds];
     if (typeof data.hasPendingResetStartDemand === "boolean") body.hasPendingResetStartDemand = data.hasPendingResetStartDemand;
     if (typeof data.changedByAccountId === "string") body.changedByAccountId = data.changedByAccountId;
@@ -652,6 +666,7 @@ export function buildUpdateMachineUpdate(
     extra?: {
         managedMachineRef?: ManagedMachineRefV1 | null;
         managedInputRuntime?: ManagedMachineInputRuntimeV1 | null;
+        rentalWakeOwnerAccountId?: string | null;
         devcontainerChild?: DevcontainerChildProjectionV1 | null;
         dataEncryptionKey?: string | null;
         keyBasis?: MachineKeyBasisV1;
@@ -719,8 +734,8 @@ export function buildUsageEphemeral(
     };
 }
 
-export function buildTeamCredentialUsageChangedEphemeral(resourceId: string, teamId: string): EphemeralPayload {
-    return { type: 'team-credential-usage-changed', resourceId, teamId };
+export function buildTeamCredentialUsageChangedEphemeral(resourceId: string, teamId: string | null): EphemeralPayload {
+    return { type: 'team-credential-usage-changed', resourceId, ...(teamId === null ? {} : { teamId }) };
 }
 
 export function buildMachineStatusEphemeral(machineId: string, online: boolean): EphemeralPayload {

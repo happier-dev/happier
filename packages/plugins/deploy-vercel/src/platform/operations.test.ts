@@ -11,6 +11,7 @@ import * as provider from './operations.js';
 const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'example/app' };
 const project = { id: 'prj_exact', accountId: 'team_exact', name: 'example-app',
   link: { type: 'github', org: 'example', repo: 'app', repoId: 123 }, additiveVendorField: true };
+const serving = { ...project, targets: { production: { id: 'dpl_exact', aliasAssigned: true } } };
 const gitAccess = { gitAccount: { provider: 'github', namespaceId: 456 },
   repos: [{ id: 123, provider: 'github', namespace: 'example', slug: 'app', defaultBranch: 'main' }] };
 const environment = { kind: 'native', selection: { kind: 'production' } } as const;
@@ -40,21 +41,22 @@ function boundary(responses: readonly { status?: number; body?: unknown; failure
 
 describe('Vercel internal platform producer', () => {
   it.each(['production', undefined])('publishes the assigned production alias when Vercel reports target %s', async target => {
-    const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY', target, url: 'app-exact.vercel.app',
+    const deployment = { id: 'dpl_exact', readyState: 'READY', target, url: 'app-exact.vercel.app',
       aliasAssigned: true, aliasError: null, alias: ['app.vercel.app', 'app-exact.vercel.app', 'custom.example.test',
-        'app.vercel.app.evil.test', 'person@app.vercel.app', 'app.vercel.app/path'] } }]);
+        'app.vercel.app.evil.test', 'person@app.vercel.app', 'app.vercel.app/path'] };
+    const h = boundary([{ body: deployment }, { body: { ...project, targets: { production: deployment } } }]);
     const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context);
     expect(DeploymentTargetRoleResultV1Schema.parse(result)).toMatchObject({
       urls: ['https://app.vercel.app'], builtInUrls: ['https://app.vercel.app'] });
-    expect(h.requests).toHaveLength(1);
+    expect(h.requests).toHaveLength(2);
   });
 
   it.each([
     { aliasState: { aliasAssigned: true, aliasError: { code: 'assignment_failed' } }, state: 'failed' },
-    { aliasState: {}, state: 'succeeded' },
+    { aliasState: {}, state: 'running' },
   ])('reports Production as $state without publishing unconfirmed aliases', async ({ aliasState, state }) => {
     const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY', target: 'production', url: 'app-exact.vercel.app',
-      alias: ['app.vercel.app'], ...aliasState } }]);
+      alias: ['app.vercel.app'], ...aliasState } }, ...(state === 'running' ? [{ body: project }] : [])]);
     const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context);
     expect(result).toMatchObject({ state, providerDeploymentId: 'dpl_exact' });
     expect(result).not.toHaveProperty('builtInUrls');
@@ -65,7 +67,9 @@ describe('Vercel internal platform producer', () => {
     const deployment = { id: 'dpl_exact', readyState: 'READY', target: 'production', url: 'app-exact.vercel.app' };
     const h = boundary([
       { body: { ...deployment, aliasAssigned: false, aliasError: null, alias: [] } },
+      { body: project },
       { body: { ...deployment, aliasAssigned: 1001, aliasError: null, alias: ['app.vercel.app'] } },
+      { body: serving },
     ]);
     const input = { ...selection, providerDeploymentId: deployment.id };
     const pending = await provider.observeVercelDeployment(input, h.context);
@@ -117,23 +121,25 @@ describe('Vercel internal platform producer', () => {
   });
 
   it('sends the reviewed immutable SHA once and keeps accepted deployment pending', async () => {
-    const h = boundary([{ body: project }, { body: gitAccess }, { body: { id: 'dpl_exact', readyState: 'QUEUED', url: 'example.vercel.app' } }]);
+    const h = boundary([{ body: project }, { body: gitAccess }, { body: project }, { body: { id: 'dpl_exact', readyState: 'QUEUED', url: 'example.vercel.app' } }]);
     const prepared = await provider.prepareVercelProject(selection, h.context);
     if ('code' in prepared) throw new Error('Expected project preparation');
     const result = await provider.deployVercelCommit({ ...prepared, sourceIntent: source }, h.context);
     expect(DeploymentTargetRoleResultV1Schema.parse(result)).toEqual({ v: 1, state: 'queued',
       providerDeploymentId: 'dpl_exact', observedAtMs: 1000 });
-    expect(JSON.parse(new TextDecoder().decode(h.requests[2].body))).toEqual({ name: project.name,
+    expect(JSON.parse(new TextDecoder().decode(h.requests[3].body))).toEqual({ name: project.name,
       project: project.id, target: 'production', gitSource: { type: 'github', repoId: '123', ref: source.sha, sha: source.sha } });
-    expect(h.requests.map(r => r.method)).toEqual(['GET', 'GET', 'POST']);
+    expect(h.requests.map(r => r.method)).toEqual(['GET', 'GET', 'GET', 'POST']);
   });
 
   it.each([['INITIALIZING', 'running'], ['BUILDING', 'running'], ['READY', 'succeeded'], ['ERROR', 'failed'], ['BLOCKED', 'failed'], ['CANCELED', 'cancelled']])(
     'observes exact retained deployment %s as %s without a write or retry', async (readyState, state) => {
-      const h = boundary([{ body: { id: 'dpl_exact', projectId: project.id, readyState } }]);
+      const h = boundary([{ body: { id: 'dpl_exact', projectId: project.id, readyState } },
+        ...(readyState === 'READY' ? [{ body: serving }] : [])]);
       const result = await provider.observeVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context);
       expect(DeploymentTargetRoleResultV1Schema.parse(result)).toMatchObject({ state, providerDeploymentId: 'dpl_exact' });
-      expect(h.requests.map(r => r.url)).toEqual(['https://api.vercel.com/v13/deployments/dpl_exact?teamId=team_exact']);
+      expect(h.requests.map(r => r.url)).toEqual(['https://api.vercel.com/v13/deployments/dpl_exact?teamId=team_exact',
+        ...(readyState === 'READY' ? ['https://api.vercel.com/v9/projects/prj_exact?teamId=team_exact&rollbackInfo=true'] : [])]);
     });
 
   it.each([
@@ -148,20 +154,49 @@ describe('Vercel internal platform producer', () => {
   });
 
   it('does not replay an ambiguous create and cannot invent an id for recovery', async () => {
-    const h = boundary([{ failure: true }]);
+    const h = boundary([{ body: project }, { failure: true }]);
     expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))
       .toMatchObject({ v: 1, code: 'outcome_unknown', phase: 'send', retryable: false });
-    expect(h.requests.map(r => r.method)).toEqual(['POST']);
+    expect(h.requests.map(r => r.method)).toEqual(['GET', 'POST']);
     expect(await provider.observeVercelDeployment(selection, h.context))
       .toMatchObject({ code: 'outcome_unknown', retryable: false });
-    expect(h.requests).toHaveLength(1);
+    expect(h.requests).toHaveLength(2);
+  });
+
+  it('ends as a plain failure when the traffic read before the create gets no answer', async () => {
+    const h = boundary([{ failure: true }]);
+    expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))
+      .toMatchObject({ v: 1, code: 'deployment_unavailable', phase: 'source' });
+    expect(h.requests.map(r => r.method)).toEqual(['GET']);
+  });
+
+  it('keeps an accepted finished build pending when its address cannot be read yet', async () => {
+    const deploymentId = 'dpl_new_after_rename';
+    const renamed = { ...project, name: 'renamed-app' };
+    const h = boundary([{ body: renamed }, { body: gitAccess }, { body: renamed },
+      { body: { id: deploymentId, projectId: project.id, readyState: 'READY', target: 'production', url: 'app-exact.vercel.app' } },
+      { status: 502, body: {} },
+      { body: { id: deploymentId, projectId: project.id, readyState: 'READY', target: 'production', aliasAssigned: true, alias: ['app.vercel.app'] } },
+      { body: { ...renamed, targets: { production: { id: deploymentId, aliasAssigned: true } } } }]);
+    const prepared = await provider.prepareVercelProject(selection, h.context);
+    if ('code' in prepared) throw new Error('Expected renamed project preparation');
+    const accepted = DeploymentTargetRoleResultV1Schema.parse(await provider.deployVercelCommit({ ...prepared, sourceIntent: source }, h.context));
+    expect(accepted).toMatchObject({ state: 'running', providerDeploymentId: deploymentId });
+    expect(accepted).not.toHaveProperty('urls');
+    expect(await provider.observeVercelDeployment({ ...prepared, providerDeploymentId: accepted.providerDeploymentId }, h.context))
+      .toMatchObject({ state: 'succeeded', providerDeploymentId: deploymentId, urls: ['https://app.vercel.app'] });
+    const writes = h.requests.filter(request => request.method === 'POST');
+    expect(writes).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(writes[0].body))).toMatchObject({ name: renamed.name, project: project.id });
   });
 
   it('settles a structured create 503 by exact observation once the deployment id is known', async () => {
     const h = boundary([
+      { body: project },
       { status: 503, body: { error: { code: 'service_unavailable' } } },
       { body: { id: 'dpl_exact', projectId: project.id, readyState: 'READY', target: 'production',
         aliasAssigned: true, alias: ['app.vercel.app'] } },
+      { body: serving },
     ]);
     const input = { ...preparation, sourceIntent: source };
     await expect(provider.deployVercelCommit(input, h.context)).resolves.toMatchObject({
@@ -172,29 +207,29 @@ describe('Vercel internal platform producer', () => {
       state: 'succeeded', providerDeploymentId: 'dpl_exact',
     });
     expect(h.requests.map(request => [request.method, new URL(request.url).pathname])).toEqual([
-      ['POST', '/v13/deployments'], ['GET', '/v13/deployments/dpl_exact'],
+      ['GET', '/v9/projects/prj_exact'], ['POST', '/v13/deployments'], ['GET', '/v13/deployments/dpl_exact'], ['GET', '/v9/projects/prj_exact'],
     ]);
   });
 
   it('recovers an already retained deployment by observation instead of another deploy', async () => {
-    const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY' } }]);
+    const h = boundary([{ body: { id: 'dpl_exact', readyState: 'READY' } }, { body: serving }]);
     expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source, providerDeploymentId: 'dpl_exact' }, h.context))
       .toMatchObject({ state: 'succeeded', providerDeploymentId: 'dpl_exact' });
-    expect(h.requests.map(r => r.method)).toEqual(['GET']);
+    expect(h.requests.map(r => r.method)).toEqual(['GET', 'GET']);
   });
 
   it('cancels exact in-progress work and reconciles a terminal-400 with one exact read', async () => {
     const h = boundary([{ status: 400, body: { error: { message: 'private vendor error' } } },
-      { body: { id: 'dpl_exact', readyState: 'READY' } }]);
+      { body: { id: 'dpl_exact', readyState: 'READY' } }, { body: serving }]);
     expect(await provider.cancelVercelDeployment({ ...selection, providerDeploymentId: 'dpl_exact' }, h.context))
       .toMatchObject({ state: 'succeeded' });
     expect(h.requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([
-      ['PATCH', '/v12/deployments/dpl_exact/cancel'], ['GET', '/v13/deployments/dpl_exact'],
+      ['PATCH', '/v12/deployments/dpl_exact/cancel'], ['GET', '/v13/deployments/dpl_exact'], ['GET', '/v9/projects/prj_exact'],
     ]);
   });
 
   it('keeps malformed successful writes unknown and read failures typed without echoing payloads', async () => {
-    const h = boundary([{ body: { id: 'dpl_exact', readyState: 'NEW_VENDOR_STATE', secret: 'private' } }]);
+    const h = boundary([{ body: project }, { body: { id: 'dpl_exact', readyState: 'NEW_VENDOR_STATE', secret: 'private' } }]);
     expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))
       .toEqual({ v: 1, state: 'outcome_unknown', providerDeploymentId: 'dpl_exact', observedAtMs: 1000 });
     const denied = boundary([{ status: 403, body: { error: { message: 'private' } } }]);
@@ -205,10 +240,10 @@ describe('Vercel internal platform producer', () => {
 
   it('keeps a missing-id write unknown without replaying it', async () => {
     for (const response of [{ body: { readyState: 'QUEUED' } }]) {
-      const h = boundary([response]);
+      const h = boundary([{ body: project }, response]);
       expect(await provider.deployVercelCommit({ ...preparation, sourceIntent: source }, h.context))
         .toEqual({ v: 1, code: 'outcome_unknown', phase: 'send', retryable: false });
-      expect(h.requests.map(r => r.method)).toEqual(['POST']);
+      expect(h.requests.map(r => r.method)).toEqual(['GET', 'POST']);
     }
   });
 
@@ -899,4 +934,52 @@ describe('Vercel findPreview role (PF-02)', () => {
       });
     } finally { await kit.dispose(); }
   });
+});
+
+
+it('creates an owned Preview at the exact reviewed branch and commit', async () => {
+  const branch = 'topic/pr-one';
+  const h = boundary([
+    { body: { deployments: [{ uid: 'dpl_production', target: 'production' }] } },
+    { body: { id: 'dpl_owned', readyState: 'QUEUED' } },
+  ]);
+  const input = {
+    ...preparation,
+    providerIdentity: { ...identity, providerEnvironment: 'preview:"topic/pr-one"' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: branch } } as const,
+    gitBranch: 'main', environmentId: 'environment:pr-one', managedPreviewEnvironmentId: 'environment:pr-one', sourceIntent: source,
+  };
+  expect(await provider.deployVercelCommit(input, h.context)).toMatchObject({
+    state: 'queued', providerDeploymentId: 'dpl_owned',
+  });
+  const request = h.requests.find(request => request.method === 'POST');
+  expect(JSON.parse(new TextDecoder().decode(request?.body))).toEqual({
+    name: project.name, project: project.id,
+    gitSource: { type: 'github', repoId: '123', ref: branch, sha: source.sha },
+    meta: { happierPreviewEnvironmentId: 'environment:pr-one' },
+  });
+});
+
+it('refuses managed Preview with a missing exact branch before making any Vercel request', async () => {
+  const h = boundary([]);
+  const input = {
+    ...preparation,
+    providerIdentity: { ...identity, providerEnvironment: 'preview' },
+    providerEnvironment: { kind: 'native', selection: { kind: 'preview' } } as const,
+    gitBranch: 'topic/pr-one', environmentId: 'environment:pr-one', managedPreviewEnvironmentId: 'environment:pr-one', sourceIntent: source,
+  };
+  await expect(provider.deployVercelCommit(input, h.context)).rejects.toMatchObject({ code: 'unsupported_action' });
+  expect(h.requests).toEqual([]);
+});
+
+it('finds the native run when a managed run has the same PR number and SHA', async () => {
+  const meta = { githubPrId: '42', githubCommitSha: source.sha };
+  const h = boundary([{ body: { deployments: [
+    { uid: 'dpl_owned', target: 'preview', url: 'owned.vercel.app', meta: { ...meta, happierPreviewEnvironmentId: 'environment' } },
+    { uid: 'dpl_native', target: 'preview', url: 'native.vercel.app', meta },
+  ], pagination: { count: 2, next: null, prev: null } } }]);
+  expect(await provider.findVercelPreviewDeployment({
+    providerIdentity: { ...identity, providerEnvironment: 'preview' }, repository,
+    pullRequestNumber: 42, headSha: source.sha, headBranch: 'topic/pr-one',
+  }, h.context)).toMatchObject({ kind: 'matched', providerDeploymentId: 'dpl_native' });
 });

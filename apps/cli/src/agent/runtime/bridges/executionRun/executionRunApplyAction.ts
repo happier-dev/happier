@@ -2,10 +2,6 @@ import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 
 import type { SessionInputCausalPermissionAuthorityV1 } from '@happier-dev/protocol';
-import { buildBackendTargetKeyV2, readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { AccountSettings } from '@happier-dev/protocol/account/settings/accountSettings';
-import { refreshReviewNewRoundCostConsentV1, resolveReviewCostConsentDefaultV1, type ReviewEngineListItem } from '@happier-dev/protocol/reviews/reviewEngines';
-import { readReviewProfileCostConsent } from '@/agent/executionRuns/profiles/review/costConsent';
 import { ReviewFollowUpInputSchema } from '@happier-dev/protocol/reviews/reviewFollowUp';
 import { ReviewNativeNewRoundInputV1Schema, resolveReviewRunContinuityV1 } from '@happier-dev/protocol/reviews/reviewRoundActionsV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, isReviewRunStartActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
@@ -16,14 +12,11 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import { readReviewEngineRunSelectionV1 } from '@happier-dev/protocol/actions/executor/review/engineRunSelection';
 import { changeReviewReviewersV1, reviewReviewerIdForSelectionV1, ReviewStartInputSchema } from '@happier-dev/protocol/reviews/reviewStart';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import {
   resolveExecutionRunIntentProfile,
   resolveExecutionRunIntentProfileFromCatalog,
-  resolveExecutionRunProfileContributionDescriptor,
-  resolveExecutionRunProfileSelectionForAgent,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
 import { VoiceAgentError, type VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -71,7 +64,6 @@ type ApplyExecutionRunActionArgs = Readonly<{
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   effectiveCallerPermissionMode?: string;
   reviewComments?: ReviewRunCommentService;
-  readPaidAutomaticWork?: () => Promise<AccountSettings['paidAutomaticWorkV1'] | undefined>;
   reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
   reviewRoundCustody?: import('./executionRunTypes').ExecutionRunReviewRoundCustody;
   promoteRun?: (runId: string) => Promise<ExecutionRunActionResult>;
@@ -152,20 +144,14 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     if (newRound && !newRound.success) {
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid new-round input' };
     }
-    const continuity = resolveReviewRunContinuityV1(current, newRound?.success
-      // Another Agent or model never continues what the previous one held.
-      ? { kind: 'new_round', fresh: newRound.data.fresh || newRound.data.reviewer !== undefined } : { kind: 'follow_up' });
-    if (!continuity.ok) return continuity;
-    const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
-    const retainedStartContext = {
-      ...(run.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: run.requesterWorkAttributionV1 } : {}),
-      ...(run.admittedAccountId !== undefined ? { admittedAccountId: run.admittedAccountId } : {}),
-      ...(run.admittedWithoutAccount ? { admittedWithoutAccount: run.admittedWithoutAccount } : {}),
-      // Follow-up turns consume the live admission of the Run they continue.
-      ...(run.installedReviewCustody ? { installedReviewCustody: run.installedReviewCustody } : {}),
-      ...(run.requesterReviewPorts ? { requesterReviewPorts: run.requesterReviewPorts } : {}),
-      ...(run.roleId ? { roleId: run.roleId } : {}),
+    const reviewCustody = {
+      requesterWorkAttributionV1: run.requesterWorkAttributionV1,
+      admittedAccountId: run.admittedAccountId,
+      admittedWithoutAccount: run.admittedWithoutAccount,
+      installedReviewCustody: run.installedReviewCustody,
+      ...args.reviewRoundCustody,
     };
+    const retainedStartContext = { ...reviewCustody, ...(run.roleId ? { roleId: run.roleId } : {}) };
 
     if (newRound?.success) {
       const { reviewer } = newRound.data;
@@ -173,62 +159,47 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
       const changedTarget = selection && resolveExecutionRunRuntimeBackendTarget(selection.backendTarget);
       const changedSelection = selection && changedTarget ? { ...selection, backendTarget: changedTarget } : undefined;
       if (reviewer && !changedSelection) return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid reviewer' };
-      let paidSelection: ReviewEngineListItem | undefined;
-      try {
-        // The changed reviewer brings its own answer to what it costs.
-        const selected = args.profileCatalog && !reviewer ? resolveExecutionRunProfileSelectionForAgent(args.profileCatalog, {
-          intent: 'review', agentId: run.backendId, profileId: run.profileId, profileSourceCustody: run.profileSourceCustody,
-        }) : null;
-        const profile = selected && args.profileCatalog ? resolveExecutionRunProfileContributionDescriptor(args.profileCatalog, selected.profileId) : null;
-        const costConsent = readReviewProfileCostConsent(profile);
-        if (costConsent) paidSelection = {
-          engineId: run.backendId, value: buildBackendTargetKeyV2(readBackendTargetRefV2(run.backendTarget)),
-          label: profile ? resolvePluginLocalizedStringV2Text(profile.title) : run.backendId, enabled: true,
-          capabilities: { structuredNarration: false }, costConsent, ...(selected ? { profileId: selected.profileId } : {}),
-        };
-      } catch (error) {
-        return projectActionFailure(error, args.runId, 'invalid_input');
-      }
       if (!args.reviewComments) return { ok: false, errorCode: 'review_record_unavailable', error: 'Review records are unavailable' };
-      const consent = newRound.data.costConsent ?? (paidSelection
-        ? resolveReviewCostConsentDefaultV1(undefined, await args.readPaidAutomaticWork?.()) : undefined);
       const changedInput = reviewer && { ...changeReviewReviewersV1(ReviewStartInputSchema.parse(run.intentInput),
         { [reviewReviewerIdForSelectionV1(0)]: reviewer }),
         engineId: reviewer.engineId, engines: { [reviewer.engineId]: reviewer.options ?? {} } };
-      const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...args.reviewRoundCustody };
+      const round = { ...run, ...(changedInput ? { intentInput: changedInput } : {}), requesterReviewPorts: undefined, ...reviewCustody };
       let preparedReview: Awaited<ReturnType<ReviewRunCommentService['prepareNewRound']>>;
-      try { preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope); }
+      try {
+        preparedReview = await args.reviewComments.prepareNewRound(round, args.reviewRoundCapture, newRound.data.scope, newRound.data.subject);
+      }
       catch (error) {
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
-      const { reviewInput, linkRun, ...prepared } = preparedReview;
+      const { reviewInput, linkRun, reviewDocumentEdition, ...prepared } = preparedReview;
+      const changedDocumentEdition = reviewInput.subject?.bodyVersion
+        !== ReviewStartInputSchema.safeParse(run.intentInput).data?.subject?.bodyVersion;
+      const freshReview = newRound.data.fresh || changedDocumentEdition;
+      const continuity = resolveReviewRunContinuityV1(current,
+        { kind: 'new_round', fresh: freshReview || reviewer !== undefined });
+      const continueRetained = continuity.ok && continuity.continuity === 'continues' && !continuity.savedWork;
       let started: ExecutionRunStartResult;
       try {
-        const { reviewRetryFromRunId: _previousRetry, savedReviewDocument: _savedReviewDocument, ...roundInput } = paidSelection
-          ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, consent)
-          : readRecord(round.intentInput);
+        const { reviewRetryFromRunId: _previousRetry, savedReviewDocument: _savedReviewDocument, ...roundInput } = readRecord(round.intentInput);
         const retained = resolveRetainedExecutionRunStartOptions(run);
         const retainedStart = changedSelection ? readRetainedReviewLaunch(retained) : retained;
         const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
         const previousRoundContext = {
           reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
-          reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
+          reviewFindings: freshReview ? null : readRetainedReviewFindings(run),
         };
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
-          requesterWorkAttributionV1: round.requesterWorkAttributionV1,
-          admittedAccountId: round.admittedAccountId,
-          admittedWithoutAccount: round.admittedWithoutAccount,
-          installedReviewCustody: round.installedReviewCustody,
-          requesterReviewPorts: round.requesterReviewPorts,
           sessionId: run.sessionId, intent: 'review', backendTarget: run.backendTarget,
           ...changedSelection,
           ...(reviewer?.profileId ? { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody } : {}),
-          instructions: run.instructions,
+          instructions: reviewDocumentEdition ? reviewInput.instructions : run.instructions,
           ...(newRound.data.scope === 'new_commits' && prepared.scmReviewScope
             ? { preparedReviewScmScope: prepared.scmReviewScope } : {}),
           intentInput: { ...roundInput,
+            ...(reviewInput.subject ? { subject: reviewInput.subject } : {}),
+            ...(reviewDocumentEdition ? { reviewDocumentEdition } : {}),
             ...prepared, previousRoundContext, reviewRoundSettlement: 'execution',
-            ...(continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },
+            ...(continuity.ok && continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },
           ...(run.runtimeSettings?.accountSettings ? { accountSettings: run.runtimeSettings.accountSettings } : {}),
           ...(run.display ? { display: run.display } : {}),
           permissionMode: args.effectiveCallerPermissionMode ?? run.permissionMode,
@@ -259,6 +230,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
     }
 
+    const continuity = resolveReviewRunContinuityV1(current, { kind: 'follow_up' });
+    if (!continuity.ok) return continuity;
     const parsed = ReviewFollowUpInputSchema.safeParse(args.params.input ?? {});
     if (!parsed.success) {
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid follow-up input' };

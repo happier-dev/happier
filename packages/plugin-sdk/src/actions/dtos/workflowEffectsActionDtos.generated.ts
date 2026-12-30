@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_1bbd536cf0d74114, ActionDtoShape_c9f8601db71091ee } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_62efae6434020b26, ActionDtoShape_e3e65bde973ff927 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowEffectsActionInputById = {
     readonly "webhooks.call": {
@@ -14,6 +14,9 @@ export type WorkflowEffectsActionInputById = {
         stdin?: unknown;
         env?: Record<string, string> | undefined;
         successExitCodes?: number[] | undefined;
+        report?: undefined | {
+            kind: 'reading';
+        };
     };
     readonly "workflow.discussion.round.project": {
         collections: string[];
@@ -28,15 +31,22 @@ export type WorkflowEffectsActionResultById = {
         status: number;
         body: string;
     };
-    readonly "machines.command.run": ActionDtoShape_1bbd536cf0d74114;
+    readonly "machines.command.run": {
+        exitCode: number;
+        stdout: string;
+        stderr: string;
+        report?: ActionDtoShape_62efae6434020b26;
+        stdoutTruncated?: boolean | undefined;
+        stderrTruncated?: boolean | undefined;
+    };
     readonly "workflow.discussion.round.project": {
         allPassed: boolean;
         hasNext: boolean;
-        nextParticipants: (ActionDtoShape_c9f8601db71091ee)[];
+        nextParticipants: (ActionDtoShape_e3e65bde973ff927)[];
         outcomeReferences: {
             runId: string;
             invocationRecordId: string;
-            participant: ActionDtoShape_c9f8601db71091ee;
+            participant: ActionDtoShape_e3e65bde973ff927;
             kind: 'answer' | 'cancelled' | 'declined' | 'failed' | 'pass' | 'terminal_no_result';
             executionSessionId?: string | undefined;
             result?: JsonValue | undefined;

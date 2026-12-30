@@ -1,5 +1,8 @@
+import { ActionSessionFanoutResultV1Schema } from '@happier-dev/protocol/actions/sessionTargetV1';
+import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
@@ -7,11 +10,12 @@ import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol/session
 
 import { presentApprovalFailure } from '@/components/tools/shell/approvals/useApprovalDecisionHandler';
 import { readOpenSessionStopHoldFailure, tryShowSessionStopDaemonUnavailable, type SessionStopRetryPresentation } from '@/components/sessions/sessionStopArchiveFlow';
+import { getHomeSessionPictureFailureLabelKey, sessionInputFailureLabelKeys } from '@/components/sessions/pending/sessionInputFailureLabel';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { readRestartResultBodyKey } from '@/components/sessions/sessionRunner/staleSessionRunnerNoticePresentation';
 import { SESSION_INPUT_PENDING_QUEUE_SUPPORT_UNKNOWN_ERROR_CODE } from '@/sync/domains/session/input/types';
 import { describeActionExecutionPrerequisite, isHomeUnreachableFailureCode, isMachineStartRequiredFailureCause, resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { resolveMachineAccessWithdrawalCopy, resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { readRpcErrorCode } from '@/sync/runtime/rpcErrors';
 import { t } from '@/text';
 import { alertActionFailure, readSafeFailureDetails, type ActionFailureContext } from '@/utils/errors/alertActionFailure';
@@ -24,9 +28,16 @@ import { getErrorMessage } from '@/utils/errors/getErrorMessage';
  */
 
 /** A refused Send is no approval: missing access keeps the app's shared sentence, not the one about a decided Ask. */
-function presentComposerFailure(error: unknown, message: string, fallback: string): ReturnType<typeof presentApprovalFailure> {
+function presentComposerFailure(error: unknown, message: string, fallback: string, homePicture = false): ReturnType<typeof presentApprovalFailure> {
     if (typeof error === 'object' && error !== null) {
         const code = 'errorCode' in error ? error.errorCode : 'code' in error ? error.code : null;
+        if (code === 'session_access_forbidden') {
+            return { reason: t(sessionInputFailureLabelKeys[code]), code };
+        }
+        if (homePicture && typeof code === 'string') {
+            const pictureLabel = getHomeSessionPictureFailureLabelKey(code);
+            if (pictureLabel) return { reason: t(pictureLabel), code };
+        }
         if (code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING) {
             return { reason: presentSessionStartupFailureCause(code) ?? message, code };
         }
@@ -56,10 +67,12 @@ function showComposerSendFailure(error: Readonly<{
     // The person declined their own confirmation: the Send did not run and nothing failed.
     if (isActionApprovalDeclinedErrorCode(code)) return;
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
-    // The Home answers for a computer it no longer shows this person without saying why. That computer ran their
-    // Session and has left their list, so its access was withdrawn.
-    const withdrawal = resolveMachineAccessWithdrawalCopy(cause.success ? cause.data.errorCode
-        : session?.sessionMachineMissing && MACHINE_REFUSAL_CODES.has(code) ? 'access_removed' : null);
+    // A refusal from a computer that ran this Session and has since left the person's list means access was withdrawn.
+    const machineRefused = MACHINE_REFUSAL_CODES.has(code)
+        && (!cause.success || (cause.data.phase === 'rpc.admission.machine' && cause.data.errorCode === 'access_denied'));
+    const withdrawal = resolveMachineAccessWithdrawalCopy(
+        session?.sessionMachineMissing && machineRefused ? 'access_removed' : cause.data?.errorCode,
+    );
     const asleep = cause.success && isMachineStartRequiredFailureCause(cause.data);
     const details = readSafeFailureDetails(error.details);
     const retry = code === 'session_input_target_unavailable' && details.retryable === true ? session?.retrySend : undefined;
@@ -83,7 +96,8 @@ export function isComposerHomeUnreachable(failure: unknown): boolean {
 }
 
 /** A thrown Send or Action failure; the HappyError keeps the Action's `errorCode` and `details`. */
-export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryPresentation, session?: ComposerSessionMachine): void {
+export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryPresentation,
+    session?: ComposerSessionMachine, homePicture = false): void {
     if (stopRetry && error instanceof HappyError && tryShowSessionStopDaemonUnavailable(error, stopRetry)) return;
     const cause = error instanceof HappyError ? error.failureCause : undefined;
     if (error instanceof HappyError && cause?.phase === SESSION_TURN_CANCEL_ACTION_ID_V1
@@ -99,19 +113,57 @@ export function alertComposerError(error: unknown, stopRetry?: SessionStopRetryP
     }
     const fallback = getErrorMessage(error) || t('errors.failedToSendMessage');
     const message = resolveActionExecutionErrorMessage(error, fallback, { closedCodesOnly: true });
-    const { reason, code } = presentComposerFailure(error, message, t('common.requestFailed'));
+    const { reason, code } = presentComposerFailure(error, message, t('common.requestFailed'), homePicture);
     showComposerSendFailure(error instanceof HappyError ? error : {}, reason, code ?? readRpcErrorCode(error) ?? null, session);
+}
+
+function readNamedMachineRefusal(code: string | null, details: unknown): string | null {
+    if (code !== 'target_unavailable' || typeof details !== 'object' || details === null
+        || !('machineDisplayName' in details) || typeof details.machineDisplayName !== 'string') return null;
+    return resolveMachineTargetUnavailableReasonCopy(details, details.machineDisplayName);
 }
 
 /** A settled Action or Session submit refusal, with the producer's typed cause. */
 export function alertComposerActionResultFailure(result: unknown, session?: ComposerSessionMachine,
-    alert?: Parameters<typeof alertActionFailure>[1]): void {
+    alert?: Parameters<typeof alertActionFailure>[1], homePicture = false): void {
     const record = typeof result === 'object' && result !== null ? result as Readonly<Record<string, unknown>> : {};
     const fallback = t('common.requestFailed');
+    if (record.ok === true) {
+        const fanout = ActionSessionFanoutResultV1Schema.safeParse(record.result).data;
+        const reasons = new Set<string>();
+        let representative: ActionExecuteFailure | undefined;
+        const entries: readonly ActionExecuteResult[] = fanout?.results.map(row => row.result) ?? [{ ok: true, result: record.result }];
+        for (const entry of entries) {
+            const admission = entry.ok ? readSessionComposerMessageAdmission(entry.result) : null;
+            if (admission?.kind === 'accepted') continue;
+            const failure: ActionExecuteFailure = !entry.ok ? entry : {
+                ok: false, errorCode: admission?.code ?? 'action_failed', error: admission?.code ?? 'action_failed',
+                ...(admission?.receipt?.status === 'rejected' ? {
+                    failureCause: admission.receipt.failureCause, details: admission.receipt.details,
+                } : {}),
+            };
+            if (isActionApprovalDeclinedErrorCode(failure.errorCode)) continue;
+            const namedReason = readNamedMachineRefusal(failure.errorCode, failure.details);
+            const message = resolveActionExecutionFailureMessage(failure, fallback) ?? fallback;
+            reasons.add(namedReason ?? presentComposerFailure(failure, message, fallback).reason);
+            if (!representative || namedReason) representative = failure;
+        }
+        if (representative) {
+            showComposerSendFailure(representative, [...reasons].join('\n'), representative.errorCode, session, alert);
+        } else {
+            alertActionFailure({ reason: t('common.unavailable'), code: null }, alert);
+        }
+        return;
+    }
+    const namedReason = readNamedMachineRefusal(typeof record.errorCode === 'string' ? record.errorCode : null, record.details);
+    if (namedReason) {
+        showComposerSendFailure(record, namedReason, 'target_unavailable', session, alert);
+        return;
+    }
     const message = record.type === 'send_failed' || record.type === 'rejected'
         ? resolveActionExecutionErrorMessage(record, fallback, { closedCodesOnly: true })
         : resolveActionExecutionFailureMessage(result, fallback) ?? fallback;
-    const { reason, code } = presentComposerFailure(record, message, fallback);
+    const { reason, code } = presentComposerFailure(record, message, fallback, homePicture);
     showComposerSendFailure(record, reason, code, session, alert);
 }
 
@@ -132,16 +184,29 @@ export function alertComposerRuntimeStatusUnavailable(): void {
     alertActionFailure({ reason: t('session.staleRunner.banner.unavailableBody'), code: 'runner_status_unavailable' });
 }
 
-export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null, nativeReason?: string): void {
+export function tryAlertComposerTurnStopTransportFailure(error: unknown): boolean {
+    if (!(error instanceof HappyError)) return false;
+    if (isActionOutcomeUnknownErrorCodeV1(error.code)) {
+        alertComposerTurnStopFailure(error, null);
+        return true;
+    }
+    if (error.code !== RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE && !isHomeUnreachableFailureCode(error.code)) return false;
+    alertComposerTurnStopFailure(error, null,
+        t('session.abortFailed.homeUnreachable'));
+    return true;
+}
+
+export function alertComposerTurnStopFailure(error: HappyError, stopSession: (() => void) | null, reasonOverride?: string): void {
     const unreachable = t('session.abortFailed.unreachable');
     const cause = ActionFailureCauseV1Schema.safeParse(error.failureCause);
     const withdrawal = cause.success ? resolveMachineAccessWithdrawalCopy(cause.data.errorCode) : null;
-    const reason = withdrawal ?? nativeReason ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
+    const reason = withdrawal ?? reasonOverride ?? resolveActionExecutionErrorMessage(error, t('common.requestFailed'), {
         closedCodesOnly: true,
         targetUnavailableMessage: unreachable,
     });
     alertActionFailure({
-        title: t('session.abortFailed.title'),
+        title: t(isActionOutcomeUnknownErrorCodeV1(error.code) ? 'toolView.pending.unknownTitle' : 'session.abortFailed.title'),
+        outcomeUnknownReason: t('session.abortFailed.unconfirmed'),
         reason: stopSession ? t('session.abortFailed.stopInstead', { reason }) : reason,
         code: error.code ?? null,
         requestId: error.requestId,

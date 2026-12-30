@@ -85,16 +85,19 @@ describe.each(['Processes', 'page', 'section'] as const)('a collection that clos
             <ListPresentationProvider value="page">
               {place === 'section' ? <ItemGroup title="Using the most">{body}</ItemGroup>
                 : place === 'page' ? body : (
+                  <>
+                  <ItemGroup title="Activity" surface="none"><View /></ItemGroup>
                   <ItemGroup header="none" surface="none">
                     <HappierColumnEdgeContext.Provider value={HAPPIER_PAGE_METRICS.sheetInsetPx}>{body}</HappierColumnEdgeContext.Provider>
                   </ItemGroup>
+                  </>
                 )}
             </ListPresentationProvider>
           </HappierPageSectionDefaultSurfaceContext.Provider>
         </View>,
       ));
       try {
-        const layout = await measureWebLayout(host, { viewport: { width, height: 900 }, texts: ['Memory', 'Started by Happier', 'Happier', 'Happier in total'],
+        const layout = await measureWebLayout(host, { viewport: { width, height: 900 }, texts: ['Memory', 'Started by Happier', 'Happier', 'Happier in total', 'Activity'],
           settle: (replay) => act(replay) });
         const end = layout.rect('figure-a').right;
         expect.soft(layout.rect('figure-b').right, 'the row with the control').toBeCloseTo(end, 0);
@@ -108,6 +111,12 @@ describe.each(['Processes', 'page', 'section'] as const)('a collection that clos
         const note = layout.rect('rest-title');
         expect.soft(note.top - rest.top, 'air above a two-line total').toBeGreaterThanOrEqual(6);
         expect.soft(rest.bottom - note.bottom, 'air below a two-line total').toBeGreaterThanOrEqual(6);
+        // Laid flat inside a section that already drew the page's edge, the table's text stands on the page's text edge
+        // like the section title over it, not a row inset further in.
+        if (place === 'Processes' && surface === 'flat') {
+          expect.soft(layout.textRects('Started by Happier')[0]!.left, 'the table on the page text edge')
+            .toBeCloseTo(layout.textRects('Activity')[0]!.left, 0);
+        }
       } finally {
         await act(async () => root.unmount());
         host.remove();

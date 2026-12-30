@@ -8,6 +8,7 @@ import { fail } from '@happier-dev/cli-common/output';
 import { resolveShellBridgeActionSurfaceV1 as resolveToolsCommandSurface } from '@/cli/actions/shellBridgeActionSurface';
 import type { callSessionMcpToolByTarget } from './toolsSessionMcp';
 import { hasSessionMcpContext, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { invalidCommandArguments } from './shared/argvFlags';
 
 type ActionExecutionResultModule = typeof import('@happier-dev/protocol/actions/actionExecutionResult');
 type ActionIdsModule = typeof import('@happier-dev/protocol/actions/actionIds');
@@ -254,7 +255,12 @@ export async function handleToolsCommand(args: string[], overrides?: Partial<Too
       const source = requireFlagValue(args, '--source');
       const toolName = requireFlagValue(args, '--tool');
       const argsJson = requireFlagValue(args, '--args-json');
-      const parsedArgs = JSON.parse(argsJson);
+      let parsedArgs: unknown;
+      try {
+        parsedArgs = JSON.parse(argsJson);
+      } catch {
+        throw invalidCommandArguments(TOOLS_USAGE, 'Invalid JSON for --args-json.');
+      }
       let qualifiedAction = false;
       if (source === 'happier') {
         const [{ ActionIdSchema }, { parseQualifiedPluginActionId }] = await Promise.all([

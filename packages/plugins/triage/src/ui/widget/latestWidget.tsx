@@ -37,7 +37,8 @@ import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 }
 import { TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey, triageFacetScopeKeyV1 } from '../../projection/listWindow.js';
 import { projectTriageSourceDescriptorsV1, projectTriageSourceWorkflowSubjectV1 } from '../detail/sourceSurface.js';
 import { readTriageRowBylinePlaceV1, readTriageRowMarkV1, readTriageTaskDueV1, useTriageListAnatomyV1 } from '../list/rows.js';
-import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
+import { readTriageTaskBlockerLabelV1 } from '../list/taskColumns.js';
+import { openTriageLinkedEntry, TRIAGE_MY_TASKS_ROUTE_LENS_V1 } from '../navigation/openLinkedEntry.js';
 import { projectTriageEntryDisplay } from '../window/entryDisplay.js';
 import { projectTriageListWindow } from '../window/mountedWindow.js';
 import { useTriageListWindow } from '../window/useTriageListWindow.js';
@@ -46,7 +47,6 @@ import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.j
 import { useTriageListSessionActivitySourcesV1 } from '../list/useListSessionActivitySources.js';
 import { planTriageListItemsV1, triageReviewGroupAxis, type TriageListItemV1 } from '../list/sections.js';
 import { planTriageTaskViewInventoryV1 } from '../list/viewInventory.js';
-import { TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../navigation/location.js';
 import { readTriageHostOutageV1, readTriageListFailureNotice, resolveTriageListShellState } from '../shell/windowState.js';
 import { readTriageListEmptyScene, readTriageListEmptyState, readTriageListEmptyStateKeys } from '../shell/emptyState.js';
 import { TRIAGE_DISPLAY_NAME } from '../../displayName.js';
@@ -404,10 +404,11 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
         // PRs & Issues.
         const snapshot = row.content?.outcome.snapshot;
         const category = snapshot === undefined ? null : triageTaskStatusCategoryV1(snapshot.state);
-        const blocked = (snapshot?.relations?.blockedBy?.length ?? 0) > 0;
+        const blocker = readTriageTaskBlockerLabelV1(text, snapshot?.taskReadiness, null,
+          { taskId: row.entryRef.entryId, working: category === 'started' });
         const due = readTriageTaskDueV1(snapshot?.dueDate, category, surfaceContext.locale, Date.now(), text);
         const loud = due !== null && due.tone !== null ? { detail: due.label, detailTone: due.tone }
-          : blocked ? { detail: text('plugins.triage.tasks.progress.blocked', 'Blocked') } : null;
+          : blocker === null ? null : { detail: blocker };
         return (
           <Item
             key={display.key}
@@ -420,7 +421,7 @@ export function TriageLatestWidget({ tasksOnly = false, launchInput }: Readonly<
             {...(loud === null ? {} : { ...loud, detailNumberOfLines: 1 })}
             density="compact"
             onPress={() => { void openTriageLinkedEntry(hostApi, row.entryRef, undefined,
-              { ...TRIAGE_ROUTE_DEFAULT_LENS_V1, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' } }).then(result => {
+              TRIAGE_MY_TASKS_ROUTE_LENS_V1).then(result => {
                 if (result.kind === 'refused' && result.reason === 'unavailable') return presentTriageMountedUiActionFailure(hostApi, result.error, text);
               }); }}
           />

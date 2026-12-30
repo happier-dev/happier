@@ -177,7 +177,7 @@ describe('revoking a public link after its Service lifetime ended', () => {
     }
   });
 
-  it('reports the audit refusal after withdrawal and returns 404 for the ended link', async () => {
+  it('confirms withdrawal and disconnects viewers when recording the audit fails', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-revoke-audit-'));
     const auditPath = join(dir, 'audit.jsonl');
     const { app, runtime, share, revoke } = await createHome(auditPath);
@@ -185,9 +185,16 @@ describe('revoking a public link after its Service lifetime ended', () => {
       const link = share('preview_audit_unavailable');
       await rm(auditPath);
       await mkdir(auditPath); // The audit filesystem becomes unwritable after sharing.
-      const refused = await revoke('owner', link);
-      expect.soft(refused.statusCode).toBe(503);
-      expect.soft(refused.json()).toEqual({ error: 'public_preview_unavailable', reasonCode: 'audit_sink_unavailable' });
+      const closedViewers: string[] = [];
+      runtime.retainConnection(link.exposureId, () => { closedViewers.push('first'); });
+      runtime.retainConnection(link.exposureId, () => { closedViewers.push('second'); });
+      const withdrawn = await revoke('owner', link);
+      expect(closedViewers).toEqual(['first', 'second']);
+      expect.soft(withdrawn.statusCode).toBe(200);
+      expect.soft(withdrawn.json()).toMatchObject({
+        ok: true,
+        snapshot: { exposures: [{ exposureId: link.exposureId, state: 'revoked' }] },
+      });
       expect(runtime.resolveExposure(link.exposureId)).toBeNull();
       const absent = await revoke('owner', link);
       expect(absent.statusCode).toBe(404);

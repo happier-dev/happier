@@ -14,9 +14,12 @@ import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncrypti
 import { readOrCreateInstallationIdentity } from '@/daemon/identity/store';
 import { WorkflowRunSignInsV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import type { TrackedSession } from '@/daemon/types';
+import { readBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { createExecutionRunConnectedServicesRunnerIdentityCapture } from './runnerIdentity';
 import { withPendingRunTeamAccount } from './pendingRunTeamAccount';
+import { keepSignInsForSessionRuns } from '../sessionGrants/lentConnectedAccounts';
 import { deriveExecutionRunIdFromActionRequestId } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { RunTeamConnectedAccountV1Schema } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -55,7 +58,7 @@ describe("the Team account a guest's start brought for a Run in their Session", 
       externalActionAccountId: 'owner', trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]), isCurrent: () => true,
       getApiMachineForSessions: () => null })({ runnerPid: 4242, runId, selectedDirectTeamAccount: true });
     if (!identity || !('identity' in identity)) throw new Error('The Run was not captured');
-    const answer = identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
+    const answer = await identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
       source: 'team_resource', deliveryMode: 'direct', resourceId: 'shared', disclosedMember } } });
     return answer?.ok === true && answer.runTeamCredentials?.length === 1;
   }
@@ -137,7 +140,7 @@ it('reopens a resting detached Run with the replacement controller occurrence', 
           ? { occurrenceId: occurrence, isCurrent: () => current } : null,
     }) as unknown as ApiMachineClient,
   });
-  const request = { runnerPid: process.pid, runId: checkpoint.runId, requesterHome: true };
+  const request: Parameters<typeof capture>[0] = { runnerPid: process.pid, runId: checkpoint.runId, requesterHome: true };
   expect(await capture(request)).toBeNull();
   expect(await capture({ ...request, controllerOccurrenceId: 'earlier-controller' })).toBeNull();
   const identity = await capture({ ...request, controllerOccurrenceId: 'resuming-controller' });
@@ -186,8 +189,38 @@ it.each([
   const read = (profileId: string) => identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
     'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId } } });
   if (!lends) return expect(identity.lentConnectedAccounts).toBeUndefined();
-  expect(read('own')).toMatchObject({ ok: true });
-  expect(read('of-the-owner')).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+  expect(await read('own')).toMatchObject({ ok: true });
+  expect(await read('of-the-owner')).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+});
+
+it("uses the owner’s lent accounts for their scoped Run and refuses their other stored accounts", async () => {
+  const installation = await readOrCreateInstallationIdentity();
+  const attribution = { ...run("running").requesterWorkAttributionV1!, installationId: installation.installationId };
+  await retainExecutionRunState({ ...run("running"), requesterWorkAttributionV1: attribution });
+  const service = { pluginId: "happier.agent.codex", localId: "openai-codex" };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
+    account: { service, accountId: "lent-account" },
+    content: { kind: "connectedService", authenticationModeId: "oauth", credentialRevision: `csr_${"a".repeat(22)}`,
+      payload: { v: 1, values: { accessToken: "lent-fixture-token" } } },
+  }] });
+  let active = true;
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: attribution.machineId,
+    serverId: attribution.serverId, externalActionAccountId: attribution.accountId, trackedSessionsByKey: new Map(),
+    isCurrent: () => true,
+    // This adapter represents the live controller port on the Machine API.
+    getApiMachineForSessions: () => ({ captureExecutionRunRequester: async () => ({
+      attribution, runSignIns: signIns, isCurrent: () => active,
+    }) }) as unknown as ApiMachineClient });
+  const request = { runnerPid: process.pid, runId: "run-b" };
+  const identity = await capture(request);
+  if (!identity || !("identity" in identity)) throw new Error("The scoped Run was not captured");
+  const read = (profileId: string) => identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+    "happier.agent.codex/openai-codex": { source: "connected", selection: "profile", profileId },
+  } });
+  expect(await read("lent-account")).toMatchObject({ ok: true });
+  expect(await read("stored-account")).toMatchObject({ ok: false, code: "connected_account_not_lent" });
+  active = false;
+  await expect(capture(request)).resolves.toBeNull();
 });
 
 it.each([
@@ -208,8 +241,75 @@ it.each([
   if (!identity || !('identity' in identity)) throw new Error('The Run was not captured');
   expect(identity.parentSessionId).toBe('session');
   // Without a reader of lent accounts the name is looked up among the Session's, here the owner's.
-  const answer = identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+  const answer = await identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
     'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'of-the-owner' } } });
   if (ownersAccounts) expect(answer).toBeUndefined();
   else expect(answer).toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+});
+
+
+it.each([
+  { installedAccountId: undefined, ownMachine: undefined },
+  { installedAccountId: 'computer-owner', ownMachine: false },
+])('captures the Session sign-in with placement against installed Account $installedAccountId', async ({ installedAccountId, ownMachine }) => {
+  const attribution = { ...run('running').requesterWorkAttributionV1!, accountId: 'session-owner' };
+  const tracked = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242, processStartTimeMs: 1,
+    startedBy: 'daemon' as const, happySessionId: 'session',
+    scopedSessionRequester: { attribution, homeServerIdentityId: 'home' } };
+  const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
+  const signIns = WorkflowRunSignInsV1Schema.parse({ defaultsByAgentTargetKey: {}, accounts: [{
+    account: { service, accountId: 'subscription' },
+    content: { kind: 'connectedService', authenticationModeId: 'setup-token', credentialRevision: `csr_${'a'.repeat(22)}`,
+      payload: { v: 1, values: { token: 'synthetic-lent-sign-in' } } },
+  }] });
+  keepSignInsForSessionRuns(tracked, attribution.accountId, signIns);
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+    externalActionAccountId: installedAccountId, trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+    isCurrent: () => true, getApiMachineForSessions: () => null });
+  const identity = await capture({ runnerPid: 4242, expectedParentSessionId: 'session' });
+  if (!identity || !('identity' in identity)) throw new Error('The Session runner was not captured');
+  expect(await identity.lentConnectedAccounts?.({ v: 2, bindingsByServiceId: {
+    'happier.agent.claude/claude-subscription': { source: 'connected', selection: 'profile', profileId: 'subscription' },
+  } })).toMatchObject({ ok: true });
+  expect(identity.lentAccountsOwnMachine).toBe(ownMachine);
+});
+
+it("reopens only the helper Agent's named loan and respects withdrawal", async () => {
+  const running = run('running');
+  const target = readBackendTargetKeyV2(running.backendTarget)!;
+  const serviceId = 'happier.agent.codex/openai-codex';
+  const account = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'guest-default' };
+  const selection = (profileId: string) => ({ v: 2 as const, bindingsByServiceId: {
+    [serviceId]: { source: 'connected' as const, selection: 'profile' as const, profileId },
+  } });
+  const granted = {
+    account,
+    content: { kind: 'connectedService' as const, authenticationModeId: 'oauth',
+      credentialRevision: `csr_${'a'.repeat(22)}`, payload: { v: 1 as const, values: { accessToken: 'lent-fixture' } } },
+  };
+  const requester = { attribution: running.requesterWorkAttributionV1!, homeServerIdentityId: 'home',
+    guestWorkKey: 'work-key', startValues: { defaultsByAgentTargetKey: { [target]: selection(account.accountId) } } };
+  const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: 4242, sessionRunnerPid: 4242,
+    processStartTimeMs: 1, startedBy: 'daemon', happySessionId: 'session', scopedSessionRequester: requester,
+    lentConnectedAccounts: new Map() };
+  await retainExecutionRunState({ ...running, sessionId: 'session' });
+  let withdrawn = false;
+  const readHelperGrants = vi.fn(async () => withdrawn ? { connectedAccountMissing: true as const }
+    : { grants: { environment: {}, teamCredentials: [], connectedServices: new Map([[serviceId, granted]]) },
+      authorization: undefined as never, requester: undefined as never });
+  const capture = createExecutionRunConnectedServicesRunnerIdentityCapture({ machineId: 'machine', serverId: 'home',
+    externalActionAccountId: 'computer-owner', trackedSessionsByKey: new Map([[tracked.trackingKey, tracked]]),
+    isCurrent: () => true, getApiMachineForSessions: () => null, readHelperGrants });
+  const identity = await capture({ runnerPid: 4242, runId: running.runId });
+  if (!identity || !('identity' in identity) || !identity.lentConnectedAccounts) throw new Error('The loan reader was not captured');
+  await expect(identity.lentConnectedAccounts(selection(account.accountId))).resolves.toMatchObject({ ok: true, accounts: new Map([[serviceId, granted]]) });
+  const credential = { kind: 'connectedService', ...account };
+  expect(readHelperGrants).toHaveBeenLastCalledWith('session', { ...requester, startConnectedAccounts: [credential] }, [
+    { serviceId, credential },
+  ]);
+  await expect(identity.lentConnectedAccounts(selection('account-named-by-the-computer')))
+    .resolves.toMatchObject({ ok: false, code: 'connected_account_not_lent' });
+  expect(readHelperGrants).toHaveBeenCalledOnce();
+  withdrawn = true;
+  await expect(identity.lentConnectedAccounts(selection(account.accountId))).rejects.toMatchObject({ code: 'credential_unavailable' });
 });

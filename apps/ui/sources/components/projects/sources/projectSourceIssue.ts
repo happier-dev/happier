@@ -12,25 +12,32 @@ const moveContinuityMessages = {
   deployment_content_unavailable: 'projects.sources.moveDocumentsUnavailable',
 } satisfies Record<ProjectSourceMoveContinuityFailureV1 | 'deployment_conflict' | 'deployment_content_unavailable', Parameters<typeof t>[0]>;
 
+export function presentProjectSourceReadIssue(issue: string | null, homeName: string) {
+  return presentProjectSourceIssue(issue, homeName, undefined, undefined, t('projects.sources.readFailed'));
+}
+
 /** What a Source's issue tells the person (its page banner, and Deploy an app when saving a pasted repository). */
 export function presentProjectSourceIssue(
   issue: string | null,
   homeName: string,
   moveFailure?: ActionExecuteFailure,
   moveDocumentRecipients?: readonly (string | null)[],
+  /** What failed when the issue names no cause of its own; a read passes its own sentence. */
+  failedTitle: string = t('projects.sources.saveFailed'),
 ): Readonly<{
   title: string;
   description?: string;
   details?: readonly string[];
   tone: 'warning' | 'neutral' | 'danger';
 }> | null {
+  const awaitingSignIn = moveDocumentRecipients?.length ? t('projects.sources.moveDocumentsAwaitingSignIn', {
+    names: joinList(moveDocumentRecipients.map(name => name ?? t('teams.entry.unnamedAccount'))),
+  }) : undefined;
   switch (issue) {
     case null:
       return null;
     case 'move_documents_awaiting_sign_in':
-      return moveDocumentRecipients?.length ? { tone: 'neutral', title: t('projects.sources.moveDocumentsAwaitingSignIn', {
-        names: joinList(moveDocumentRecipients.map(name => name ?? t('teams.entry.unnamedAccount'))),
-      }) } : null;
+      return awaitingSignIn ? { tone: 'neutral', title: awaitingSignIn } : null;
     case 'move_partial':
     case 'move_failed': {
       const title = issue === 'move_partial' ? t('projects.sources.moveIncomplete') : t('projects.sources.moveFailed');
@@ -39,7 +46,8 @@ export function presentProjectSourceIssue(
       const description = continuityMessage ? t(continuityMessage) : moveFailure.errorCode === 'recipient_encryption_incompatible'
         ? t('projects.sources.moveReview.encryptedComputers')
         : resolveActionExecutionFailureMessage(moveFailure, title, { closedCodesOnly: true });
-      return { title, ...(description && description !== title ? { description } : {}), details: [moveFailure.errorCode], tone: 'warning' };
+      const reasons = [description === title ? undefined : description, awaitingSignIn].filter(Boolean).join(' ');
+      return { title, ...(reasons ? { description: reasons } : {}), details: [moveFailure.errorCode], tone: 'warning' };
     }
     case 'source_unavailable':
       return {
@@ -74,6 +82,6 @@ export function presentProjectSourceIssue(
     case 'source_conflict':
       return null;
     default:
-      return { title: t('projects.sources.saveFailed'), tone: 'warning' };
+      return { title: failedTitle, tone: 'warning' };
   }
 }

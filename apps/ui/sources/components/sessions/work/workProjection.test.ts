@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SessionWorkflowRunHeadlineV1Schema, type SessionWorkflowRunHeadlineV1 } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
+import { SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY, buildUsageLimitIssueFingerprint, type SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -21,6 +23,8 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import { projectSessionWorkMap } from './workMapProducer';
 import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { describeWorkStopScope, readSelectedWorkStopTarget } from './selectedWorkStop';
+import { projectSelectedWorkChanges } from './selectedWorkChanges';
 
 import {
     groupWorkByState,
@@ -43,21 +47,35 @@ const needsYouFacts = readSessionWorkStatusFacts(createSessionListRenderableSess
 const settledFacts = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({ active: true,
     activeAt: fixtureNow, latestTurnStatus: 'completed', latestTurnStatusObservedAt: fixtureNow }), fixtureNow);
 
-it('projects a rate-limited report as Waiting only while its known reset is in the future', () => {
+it('shows a real wait through its reset and first refused probe, and a stopped helper if the wait belongs to another failure', () => {
     const resetAtMs = fixtureNow + 60_000;
-    const session = createSessionListRenderableSessionFixture({
-        active: true, activeAt: fixtureNow, latestTurnStatus: 'failed', latestTurnStatusObservedAt: fixtureNow,
-        lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit',
-            source: 'usage_limit', occurredAt: fixtureNow, usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' } },
-    });
-    const projectAt = (now: number) => projectWork(input({ reportSessions: [
-        report({ sessionId: 'child', managerSessionId: 'lead', statusFacts: readSessionWorkStatusFacts(session, now) }),
-    ] }));
-    const waiting = projectAt(fixtureNow);
-    expect(groupWorkByState(waiting).working).toMatchObject([
-        { key: 'session:child', status: { state: 'waiting' }, waitingUntilMs: resetAtMs },
+    const nextCheckAtMs = resetAtMs + 30_000;
+    const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit',
+        source: 'usage_limit', occurredAt: fixtureNow, usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'unknown', recoverability: 'wait' } };
+    const recovery: SessionUsageLimitRecoveryV1 = { v: 1, issueFingerprint: buildUsageLimitIssueFingerprint(issue),
+        status: 'waiting', armedAtMs: fixtureNow, resetAtMs, nextCheckAtMs, attemptCount: 1, maxAttempts: 4,
+        resumePromptMode: 'standard', lastProbeError: 'no_eligible_member', selectedAuth: { kind: 'native' } };
+    const projectAt = (now: number, wait?: SessionUsageLimitRecoveryV1) => {
+        const session = createSessionListRenderableSessionFixture({ active: true, presence: 'online',
+            activeAt: fixtureNow, latestTurnStatus: 'failed', latestTurnStatusObservedAt: fixtureNow,
+            lastRuntimeIssue: issue, metadata: { path: '/work', host: 'local',
+                ...(wait ? { [SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY]: wait } : {}) },
+        });
+        return projectWork(input({ reportSessions: [
+            report({ sessionId: 'child', managerSessionId: 'lead', statusFacts: readSessionWorkStatusFacts(session, now) }),
+        ] }));
+    };
+    expect(projectAt(fixtureNow).sessions[0]).toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
+    expect(groupWorkByState(projectAt(resetAtMs, recovery)).working).toMatchObject([
+        { key: 'session:child', status: { state: 'waiting' }, usageLimit: { state: 'waiting', resetAtMs, nextCheckAtMs, lastProbeError: 'no_eligible_member' } },
     ]);
-    expect(projectAt(resetAtMs).sessions[0]?.waitingUntilMs).toBeUndefined();
+    expect(projectAt(resetAtMs, { ...recovery, resetAtMs: null, nextCheckAtMs: null }).sessions[0]).toMatchObject({
+        status: { state: 'waiting' }, usageLimit: { state: 'waiting', resetAtMs: null, nextCheckAtMs: null },
+    });
+    expect(projectAt(fixtureNow, { ...recovery, issueFingerprint: buildUsageLimitIssueFingerprint({ ...issue, occurredAt: fixtureNow - 1 }) })
+        .sessions[0]).toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
+    expect(projectAt(fixtureNow, { ...recovery, status: 'paused', nextCheckAtMs: null }).sessions[0])
+        .toMatchObject({ status: { state: 'usage_limited' }, usageLimit: { state: 'stopped' } });
 });
 
 function report(overrides: Partial<WorkReportSessionSource> & Pick<WorkReportSessionSource, 'sessionId' | 'managerSessionId'>): WorkReportSessionSource {
@@ -122,6 +140,134 @@ function input(overrides: Partial<WorkProjectionInput>): WorkProjectionInput {
 }
 
 describe('projectWork', () => {
+    it('selects one message destination for several pieces at the same worker', () => {
+        const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
+        const runId = 'running';
+        const pieces = [
+            { key: 'first', workerKeys: ['session:helper'] },
+            { key: 'second', workerKeys: ['session:helper'] },
+            { key: 'not started', workerKeys: [] },
+        ];
+        const source = input({
+            serverId: lead.serverId,
+            accountId: lead.expectedAccountId,
+            reportSessions: [report({ sessionId: 'helper', managerSessionId: 'lead', canStop: true })],
+            agentEntries: [agentEntry({ id: 'listed', kind: 'execution_run', runId, status: 'running' })],
+            runStops: new Map([[runId, {}]]),
+            canSendAgentMessages: true,
+            readAgentTakesMessages: () => true,
+        });
+        const projection = projectWork(source);
+        const workers = [...projection.sessions, ...projection.backgroundRuns];
+        const selection = new Set([...pieces.map(({ key }) => key), 'agent:listed']);
+        const selected = projectSelectedWorkChanges({ lead, workers, pieces, selection });
+        expect(selected.sessionTargets).toEqual([{ serverId: 'home', sessionId: 'helper' }]);
+        expect(selected.runMessageTargets).toEqual([{ serverId: 'home', sessionId: 'lead', runId }]);
+        expect(selected.stopTargets.map(target => target.key)).toEqual(['session:helper', 'agent:listed']);
+        expect(selected.selectedWorkerKeys).toEqual(['session:helper', 'agent:listed']);
+        expect(selected.workSelection).toEqual({
+            targetsByRow: [[selected.sessionTargets[0]], [selected.sessionTargets[0]], [], [selected.runMessageTargets[0]]],
+            stopApplies: 3,
+        });
+        const reader = projectWork({ ...source, canSendAgentMessages: false, runStops: undefined }, projection);
+        expect(projectSelectedWorkChanges({ lead, workers: reader.backgroundRuns, pieces: [], selection }).runMessageTargets).toEqual([]);
+        expect(projectSelectedWorkChanges({ lead: { ...lead, expectedAccountId: 'viewer' }, workers, pieces: [], selection }).runMessageTargets).toEqual([]);
+    });
+
+    it('offers Stop only on exact current addresses backed by the Work owners', () => {
+        const lead = { sessionId: 'lead', serverId: 'home', expectedAccountId: 'writer' };
+        const runId = 'running';
+        const source = input({
+            serverId: lead.serverId,
+            accountId: lead.expectedAccountId,
+            reportSessions: [
+                report({ sessionId: 'active-report', managerSessionId: 'lead', canStop: true }),
+                report({ sessionId: 'stopped-report', managerSessionId: 'lead' }),
+            ],
+            agentEntries: [
+                agentEntry({ id: 'listed', kind: 'execution_run', runId, status: 'running' }),
+                agentEntry({ id: 'unaddressed', kind: 'execution_run', runId: 'observed', status: 'running' }),
+                agentEntry({ id: 'native', kind: 'subagent', status: 'running' }),
+            ],
+            runStops: new Map([[runId, {}]]),
+            managedRuns: [{ ...managed('workflow', 'running'), canEdit: true }],
+        });
+        const before = projectWork(source);
+        const reads = (projection: typeof before, scope = lead) => [
+            ...projection.sessions, ...projection.workflows, ...projection.backgroundRuns, ...projection.agents,
+        ].map(item => readSelectedWorkStopTarget(item, scope));
+        expect(reads(before)).toEqual([
+            { key: 'session:active-report', kind: 'session', serverId: 'home', expectedAccountId: 'writer', sessionId: 'active-report' },
+            null,
+            { key: 'run:workflow', kind: 'workflow_run', serverId: 'home', expectedAccountId: 'writer', runId: 'workflow',
+                expectedRevision: source.managedRuns[0]?.run.revision },
+            { key: 'agent:listed', kind: 'background_run', serverId: 'home', expectedAccountId: 'writer', sessionId: 'lead', runId },
+            null,
+            null,
+        ]);
+        expect(reads(before, { ...lead, sessionId: 'other-lead' })).toEqual(Array(6).fill(null));
+        expect(reads(before, { ...lead, serverId: 'other-home' })).toEqual(Array(6).fill(null));
+        const viewer = projectWork({
+            ...source,
+            runStops: undefined,
+            managedRuns: source.managedRuns.map(run => ({ ...run, canEdit: false })),
+            reportSessions: source.reportSessions.map(session => ({ ...session, canStop: false })),
+        }, before);
+        expect(reads(viewer)).toEqual(Array(6).fill(null));
+    });
+
+    it('keeps declared Stop effects separate from the independent workers it can see below each report', () => {
+        const projection = projectWork(input({
+            sessionId: 'lead', serverId: 'home', accountId: 'writer',
+            reportSessions: [
+                report({ sessionId: 'report', managerSessionId: 'lead', canStop: true, stopEffects: { smallHelpers: 'continues' } }),
+                report({ sessionId: 'descendant', managerSessionId: 'report', canStop: true }),
+                report({ sessionId: 'other-report', managerSessionId: 'lead', canStop: true }),
+            ],
+        }));
+        const bySession = new Map(projection.sessions.map(item => [item.key, describeWorkStopScope(item)]));
+        expect(bySession.get('session:report')).toEqual({
+            smallHelpers: { effect: 'continues' }, backgroundCommands: { effect: 'unknown' }, sessionsBelow: 1, runsBelow: 0,
+        });
+        expect(bySession.get('session:other-report')).toEqual({
+            smallHelpers: { effect: 'unknown' }, backgroundCommands: { effect: 'unknown' }, sessionsBelow: 0, runsBelow: 0,
+        });
+    });
+
+    it('shows the named Workflow boundary alongside work that will continue', () => {
+        const runId = 'repository-sweep';
+        const run = createWorkflowRunSummaryFixture({ id: runId, revision: 7 });
+        const reportSessions = [
+            report({ sessionId: 'running-step', managerSessionId: 'lead', workflowRunId: runId }),
+            report({ sessionId: 'outside-helper', managerSessionId: 'lead' }),
+        ];
+        const agentEntries = [
+            agentEntry({ id: 'outside-scout', kind: 'subagent', status: 'running' }),
+            agentEntry({ id: 'waiting-scout', kind: 'subagent', status: 'queued' }),
+            agentEntry({ id: 'retained-scout', kind: 'execution_run', status: 'running', isActive: false }),
+            agentEntry({ id: 'observed-run', kind: 'workflow_run', status: 'running' }),
+        ];
+        const read = (summaries: readonly WorkManagedRunSource[], previous?: ReturnType<typeof projectWork>) =>
+            projectWork(input({ managedRuns: summaries, reportSessions, agentEntries }), previous);
+        const source = { run, title: 'Repository sweep', word: 'Running', canEdit: true };
+        const before = read([source]);
+        expect(before.workflows[0]).toMatchObject({ title: source.title, workflowPause: {
+            action: 'pause', runId, expectedRevision: 7, workingWithinCount: 1, workingBesideCount: 2,
+        } });
+        expect(before.workflows[1]?.workflowPause).toBeUndefined();
+        expect(read([{ ...source, run: { ...run } }], before)).toBe(before);
+
+        const paused = read([{ ...source, run: { ...run, state: 'paused', revision: 8,
+            availability: { ...run.availability, pause: false, resumeBoundary: true } } }], before);
+        expect(paused.workflows[0]?.workflowPause).toMatchObject({
+            action: 'resume', runId, expectedRevision: 8, workingWithinCount: 1, workingBesideCount: 2,
+        });
+        expect(paused.sessions).toBe(before.sessions);
+        expect(paused.agents).toBe(before.agents);
+        expect(paused.workflows[1]).toBe(before.workflows[1]);
+        expect(read([{ ...source, canEdit: false }], before).workflows[0]?.workflowPause).toBeUndefined();
+    });
+
     it('says what each report is doing and who it reports to, never the lead\'s own machine (lab convo-W8full)', () => {
         const projection = projectWork(input({
             describeReportsTo: (lead) => `reports to ${lead}`,
@@ -407,6 +553,62 @@ describe('projectWork', () => {
         expect(resolveWorkTitleTailStarts(['Same name', 'Same name'])).toEqual([null, null]);
     });
 
+    it('computes work title tail starts in O(N log N) with exact UTF-16 parity on duplicates, prefixes, and non-ASCII', () => {
+        const reference = (titles: readonly string[]): readonly (number | null)[] =>
+            titles.map((title, index) => {
+                let shared = 0;
+                for (let other = 0; other < titles.length; other += 1) {
+                    if (other === index) continue;
+                    const candidate = titles[other]!;
+                    const limit = Math.min(title.length, candidate.length);
+                    let length = 0;
+                    while (length < limit && title[length] === candidate[length]) length += 1;
+                    if (length > shared) shared = length;
+                }
+                if (shared === 0 || shared >= title.length) return null;
+                const differingWordStart = title.lastIndexOf(' ', shared) + 1;
+                if (differingWordStart < 2) return null;
+                const tailStart = title.lastIndexOf(' ', differingWordStart - 2) + 1;
+                return tailStart > 0 ? tailStart : null;
+            });
+
+        const tricky = [
+            'Deploy staging stack beta',
+            'Café 🚀 release build alpha',
+            'Deploy staging',
+            'Same prefix item A',
+            '日本語 テスト ケース B',
+            'Same prefix item A',
+            'Deploy staging stack alpha',
+            'Café 🚀 release build beta',
+            'Café 🚀 release',
+            '日本語 テスト ケース A',
+            'Same prefix item B',
+            'Unrelated task',
+            '',
+        ];
+        expect(resolveWorkTitleTailStarts(tricky)).toEqual(reference(tricky));
+        expect(resolveWorkTitleTailStarts([])).toEqual([]);
+        expect(resolveWorkTitleTailStarts(['Single item title'])).toEqual([null]);
+
+        const countElementReads = (size: number) => {
+            const raw = Array.from({ length: size }, (_, i) => `Nightly deploy pipeline worker ${String(i).padStart(3, '0')}`);
+            let elementReads = 0;
+            const tracked = new Proxy(raw, {
+                get(target, prop, receiver) {
+                    if (typeof prop === 'string' && /^\d+$/u.test(prop)) elementReads += 1;
+                    return Reflect.get(target, prop, receiver);
+                },
+            });
+            const result = resolveWorkTitleTailStarts(tracked);
+            expect(result).toEqual(reference(raw));
+            return elementReads / size;
+        };
+
+        // Quadratic pairwise scans read O(N) elements per title; linear/sorted-neighbor stays O(1) reads per title.
+        expect(countElementReads(25)).toBe(countElementReads(4));
+    });
+
     it('holds Working\'s place while runs arrive only when nothing else is shown, so known rows never jump up', () => {
         const withReports = projectWork(input({ reportSessions: [report({ sessionId: 'child', managerSessionId: 'lead' })] }));
         const loading = resolveWorkReadPresentation({
@@ -637,7 +839,7 @@ describe('projectWork', () => {
 
         expect(projection.backgroundRuns.map((item) => item.key)).toEqual(['agent:run:scout', 'agent:run:second']);
         expect(projection.agents.map((item) => item.key)).toEqual(['agent:task:1']);
-        expect(projection.summary).toEqual({ outstanding: 3, needsYou: 1, stalled: 0, sessions: 2, runs: 2 });
+        expect(projection.summary).toEqual({ outstanding: 3, needsYou: 1, questions: 1, stalled: 0, sessions: 2, runs: 2 });
     });
 
     it('reports nothing outstanding when every report has settled', () => {
@@ -675,14 +877,16 @@ describe('projectWork', () => {
         // runs, then the agents working inside the session; the row's mark and subtitle carry the kind.
         expect(groups.needsYou.map((item) => item.key)).toEqual(['session:checkout', 'agent:run:ask']);
         // Working is only what is still going; the group is titled with that bucket's word, so an idle or
-        // offline row there would read as working. They wait in Recent with their own word and tone.
+        // offline row there would read as working. They wait in Recent with their own word and tone. A paused
+        // Workflow has not ended, so it stays where its row lets it go on.
         expect(groups.working.map((item) => item.key)).toEqual([
             'agent:run:delegate',
+            'run:paused-run',
             'run:live-run',
             'agent:team:writer',
         ]);
         expect(groups.recent.map((item) => item.key)).toEqual([
-            'session:done', 'session:quiet', 'session:gone', 'agent:run:x', 'run:paused-run',
+            'session:gone', 'session:done', 'session:quiet', 'agent:run:x',
         ]);
         expect(Object.keys(groups)).toEqual(['needsYou', 'working', 'recent', 'archived']);
     });

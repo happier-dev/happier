@@ -10,6 +10,7 @@ import { isPluginError, PluginError } from '../errors.js';
 import { buildQualifiedPluginContributionKey } from '../identity.js';
 import { isRecord } from '../sessions/fileStores/records.js';
 import type { AgentSessionInputFilesService, AgentSessionRuntimeContext } from './context.js';
+import { readAgentInputImageReferences } from './verifiedInputImages.js';
 import { publishAgentSessionInputCustody } from './projections.js';
 import { buildAgentProviderLimitDiagnostic, buildAgentResumeStateMissingDiagnostic } from './providerFailureDiagnostic.js';
 import type {
@@ -88,6 +89,12 @@ function readPromptHttpRefusal(error: unknown, options?: { paymentRequiredIsUsag
   };
 }
 
+/** An existing vendor task can disappear before the next prompt. */
+function readMissingTaskForPrompt(error: unknown): PluginDiagnosticData | undefined {
+  if (!isPluginError(error) || readCloudHttpDetails(error).status !== 404) return undefined;
+  return buildAgentResumeStateMissingDiagnostic({ providerErrorCode: error.code });
+}
+
 /** What a failed read says about the turn or retrying the vendor. */
 function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData, taskMayBePending: boolean | undefined) {
   if (!isPluginError(error) || readPluginFetchTransportFailure(error)) return { reason: 'connection_failed' } as const;
@@ -95,6 +102,11 @@ function readCloudVendorFailure(error: unknown, diagnostic: PluginDiagnosticData
   if (status === 404 && !taskMayBePending) return { code: 'cloud_task_gone' } as const;
   if (status === 403) return { code: 'cloud_task_not_allowed' } as const;
   if (status === 401 || diagnostic.code === 'provider_endpoint_auth_required') return { reason: 'authentication_required', retryAfterMs: null } as const;
+  if (diagnostic.code === 'credential_unavailable' || diagnostic.code === 'cloud_credential_missing'
+    || diagnostic.code === 'credential_snapshot_unavailable') {
+    // Acquisition stopped locally. Keep following on the normal gap without imposing a vendor pause.
+    return { reason: 'authentication_required', retryAfterMs: 0 } as const;
+  }
   if (typeof status !== 'number' || (status !== 429 && status < 500)) return undefined;
   const { retryAfterMs } = parseRetryAfterHeader(retryAfter, { nowMs: Date.now() });
   if (status === 429) return { reason: 'rate_limited', retryAfterMs } as const;
@@ -252,9 +264,10 @@ export function createCloudTurnRuntime(
 
   function readTurnRefusal(input: AgentSessionSendRequest, signal: AbortSignal, invalidInput: PluginDiagnosticData): PluginDiagnosticData | undefined {
     const structured = input.input.structuredInput;
-    const suppliesImages = imageInput !== undefined && structured && typeof structured === 'object' && 'imageInputs' in structured;
+    const images = imageInput && readAgentInputImageReferences(structured);
+    const suppliesImages = Boolean(images?.length);
     if (signal.aborted || input.delivery.kind === 'steer' || (structured !== undefined && !suppliesImages)
-      || input.input.outputSchema !== undefined || !input.input.text.trim()) {
+      || input.input.outputSchema !== undefined || (!suppliesImages && !input.input.text.trim())) {
       return invalidInput;
     }
 
@@ -325,5 +338,5 @@ export function createCloudTurnRuntime(
   } satisfies Pick<AgentSessionRuntime, 'nativeGoalControlsSupported' | 'inFlightSteerSupported' | 'skillsDelivered'
     | 'functionToolsDelivered' | 'explicitTurnCancellationSupported' | 'runtimeCapabilities' | 'updateConfiguration' | 'watch' | 'dispose'>;
 
-  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, describeCloudTaskAccountMismatch, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
+  return { runtime, stamp, emit, signalFor, reject, leaveRefusedAccount, readingAnswered, readingFailed, describeCloudTaskAccountMismatch, readMissingTaskForPrompt, readTurnRefusal, readUnsentPrompt, readPromptHttpRefusal, readFixedConfigurationRefusal };
 }

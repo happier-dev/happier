@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -16,6 +17,24 @@ vi.mock('expo-router', async () => {
 });
 
 describe('ImageWell without a picture', () => {
+    it('draws new SVG text after the previous SVG failed to decode', async () => {
+        const bytes = new Uint8Array();
+        const render = (svgText: string) => <InjectedAuthProvider credentials={null}>
+            <ImageWell testID="well" kind="svg" title="drawing.svg" alphaCapable layout="inline" svgText={svgText}
+                source={{ enabled: true, source: { kind: 'bytes', bytes, name: 'drawing.svg' }, mimeType: 'image/svg+xml', sizeBytes: bytes.length }} />
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(render('<svg width="20" height="10"><script/></svg>'));
+        try {
+            await act(async () => {
+                screen.findHostByTestId('well')?.props.onLayout({ nativeEvent: { layout: { width: 200, height: 100 } } });
+            });
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('Retry'));
+            await screen.update(render('<svg width="24" height="16"><circle cx="8" cy="8" r="4"/></svg>'));
+            await vi.waitFor(() => expect(screen.findHostByTestId('well-picture')).toBeTruthy());
+            expect(screen.getTextContent()).not.toContain('Retry');
+        } finally { await screen.unmount(); }
+    });
+
     it('says an over-budget image is too large and offers no retry', async () => {
         const bytes = new Uint8Array(4096);
         const screen = await renderScreen(<InjectedAuthProvider credentials={null}>

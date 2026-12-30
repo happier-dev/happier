@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import tweetnacl from 'tweetnacl';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createConnectedAccountPurposeMaterializer } from '@happier-dev/cli-common/connectedAccounts';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -10,7 +10,10 @@ import { createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { CONVERSATION_CORE_PLUGIN_ID_V1, CONVERSATION_MANAGEMENT_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/channelManagementActionIdsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
-import { deriveBoxPublicKeyFromEd25519PublicKey, sealBoxBundle } from '@happier-dev/protocol/crypto/boxBundle';
+import { sealXWingBoxV1 } from '@happier-dev/protocol/crypto/xWingBoxV1';
+import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
+import * as installationStore from '@/daemon/identity/store';
+import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { GITHUB_CHANNEL_ACTION_IDS, GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID, GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1 } from '@happier-dev/protocol/identity/githubApps';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '@happier-dev/protocol/plugins/contributions/webhooks';
@@ -38,10 +41,12 @@ import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/scm-github/src/
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE } from '../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts';
 import { readGitHubChannelRepositoryCredential } from './githubChannelRepositoryCredential';
 
-function machine() {
+async function machine() {
     const pair = tweetnacl.sign.keyPair();
+    const recipient = await machineSecretGrantTestKeys(pair.secretKey.subarray(0, 32));
     return {
         pair,
+        recipientPublicKey: recipient.xWingPublicKey,
         installation: {
             machineId: 'owner-daemon',
             identity: {
@@ -55,7 +60,10 @@ function machine() {
 
 describe('GitHub Channel repository credential transport', () => {
     it('sets up the App bot through the native purpose owner and drops its own polled comment', async () => {
-        const owner = machine();
+        const owner = await machine();
+        const kem = await loadXWingDraft11();
+        const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        onTestFinished(() => storedSeed.mockRestore());
         const service = GITHUB_CONNECTED_ACCOUNT_SERVICE;
         const account = { service, accountId: 'selected-app' };
         const selection = { installationId: 'registered-fixture', repositoryId: 77 };
@@ -100,8 +108,9 @@ describe('GitHub Channel repository credential transport', () => {
             const parts: Buffer[] = [];
             for await (const part of request) parts.push(Buffer.from(part));
             homes.push([request.url, request.headers.authorization, JSON.parse(Buffer.concat(parts).toString('utf8'))]);
-            const sealedCredential = sealBoxBundle({ plaintext: new TextEncoder().encode(JSON.stringify(credential)),
-                recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(owner.pair.publicKey), randomBytes });
+            const sealedCredential = sealXWingBoxV1({ plaintext: new TextEncoder().encode(JSON.stringify(credential)),
+                recipientPublicKey: owner.recipientPublicKey, kem, randomBytes,
+                purpose: 'team-credential', context: new TextEncoder().encode(GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1) });
             response.writeHead(200, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ ok: true, sealedCredential: Buffer.from(sealedCredential).toString('base64') }));
         });
@@ -117,14 +126,14 @@ describe('GitHub Channel repository credential transport', () => {
                 created_at: '2026-08-10T12:00:01Z', updated_at: '2026-08-10T12:00:01Z', user,
                 issue_url: 'https://api.github.com/repos/acme/widgets/issues/1' });
             const botComment = comment(1, { id: 230, login: 'acme[bot]', type: 'Bot' });
-            if (request.method === 'POST' && pathname === '/repos/acme/widgets/issues/1/comments') {
+            if (request.method === 'POST' && pathname === '/repositories/77/issues/1/comments') {
                 postedComments.push(JSON.parse(new TextDecoder().decode(request.body)));
                 return { status: 201, headers: {}, finalUrl: request.url, body: new TextEncoder().encode(JSON.stringify(botComment)) };
             }
             const value = pathname === '/repos/acme/widgets' ? { id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' } }
                 : pathname === '/users/acme%5Bbot%5D' ? { id: 230, login: 'acme[bot]', type: 'Bot' }
-                    : pathname === '/repos/acme/widgets/issues/1' ? { id: 5, number: 1, title: 'Issue' }
-                        : pathname === '/repos/acme/widgets/issues/comments' ? [...(postedComments.length ? [botComment] : []),
+                    : pathname === '/repositories/77/issues/1' ? { id: 5, number: 1, title: 'Issue' }
+                        : pathname === '/repositories/77/issues/comments' ? [...(postedComments.length ? [botComment] : []),
                             ...(includeHuman ? [comment(2, { id: 231, login: 'member', type: 'User' })] : [])] : undefined;
             if (value === undefined) throw new Error(`Unexpected GitHub request ${pathname}`);
             return { status: 200, headers: {}, finalUrl: request.url, body: new TextEncoder().encode(JSON.stringify(value)) };
@@ -187,8 +196,11 @@ describe('GitHub Channel repository credential transport', () => {
     });
 
     it('sends the signed admitted requester and opens only the selected daemon’s envelope', async () => {
-        const owner = machine();
-        const other = machine();
+        const owner = await machine();
+        const kem = await loadXWingDraft11();
+        const storedSeed = vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
+        onTestFinished(() => storedSeed.mockRestore());
+        const other = await machine();
         const selection = { installationId: 'registered-installation', repositoryId: 77 };
         const materialization = {
             pluginId: GITHUB_APP_WEBHOOK_CONTRIBUTION_V1.pluginId, machineId: owner.installation.machineId,
@@ -204,7 +216,7 @@ describe('GitHub Channel repository credential transport', () => {
         const bodies: unknown[] = [];
         const proofs: boolean[] = [];
         const routes: unknown[] = [];
-        let recipientPublicKey = owner.pair.publicKey;
+        let recipientPublicKey = owner.recipientPublicKey;
         const server = createServer(async (request, response) => {
             routes.push([request.url, request.headers.authorization]);
             const parts: Buffer[] = [];
@@ -224,10 +236,10 @@ describe('GitHub Channel repository credential transport', () => {
                 response.end(JSON.stringify({ ok: false, code: 'team_seat_required' }));
                 return;
             }
-            const sealedCredential = sealBoxBundle({
+            const sealedCredential = sealXWingBoxV1({
                 plaintext: new TextEncoder().encode(JSON.stringify(credential)),
-                recipientPublicKey: deriveBoxPublicKeyFromEd25519PublicKey(recipientPublicKey),
-                randomBytes,
+                recipientPublicKey, kem, randomBytes,
+                purpose: 'team-credential', context: new TextEncoder().encode(GITHUB_CHANNEL_REPOSITORY_CREDENTIAL_PATH_V1),
             });
             response.writeHead(200, { 'content-type': 'application/json' });
             response.end(JSON.stringify({ ok: true, sealedCredential: Buffer.from(sealedCredential).toString('base64') }));
@@ -242,7 +254,7 @@ describe('GitHub Channel repository credential transport', () => {
                 signal: AbortSignal.timeout(5_000),
             };
             await expect(readGitHubChannelRepositoryCredential(inputs)).resolves.toEqual({ ok: true, credential });
-            recipientPublicKey = other.pair.publicKey;
+            recipientPublicKey = other.recipientPublicKey;
             await expect(readGitHubChannelRepositoryCredential(inputs)).resolves.toEqual({ ok: false, code: 'publisher_unavailable' });
             await expect(readGitHubChannelRepositoryCredential({ ...inputs, selection: { ...selection, repositoryId: 78 } }))
                 .resolves.toEqual({ ok: false, code: 'team_seat_required' });

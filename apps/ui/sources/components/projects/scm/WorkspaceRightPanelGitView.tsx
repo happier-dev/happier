@@ -270,11 +270,7 @@ export const WorkspaceRightPanelGitView = React.memo((props: WorkspaceRightPanel
         const lockResult = await runWorkspaceScmMutation({
             state: storage.getState(), scope, cwd: scope.rootPath, ...input,
             setScmOperationBusy, setScmOperationStatus,
-            refreshAfterMutation: async () => {
-                await refresh();
-                const error = storage.getState().getWorkspaceScmSnapshotError(scope);
-                if (error) throw new Error(error.message);
-            },
+            refreshAfterMutation: refresh,
         });
         if (!lockResult.started) {
             trackBlockedScmOperation({

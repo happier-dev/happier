@@ -11,6 +11,7 @@ import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/
 
 import {
   flushHookEffects,
+  pressTestInstanceAsync,
   installBrowserClipboardBoundary,
   invokeTestInstanceHandler,
   renderScreen,
@@ -50,6 +51,8 @@ import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { resolveWorkflowFlowScopedNodeId } from '@/components/workflows/flow/workflowFlowProjection';
+// The app entry registers the actual Sync engine before a step opens its transcript.
+import '@/sync/syncEngine';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { getActiveServerAccountScope, selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import {
@@ -724,6 +727,17 @@ describe('WorkflowRunContent', () => {
     else expect(line?.props.children).toBe(`cloudComputers.staysOnForRun:${JSON.stringify(said)}`);
   });
 
+  it('offers to end the computer a failed Run left behind, and only says so once it is being deleted', async () => {
+    const end = vi.fn();
+    const run = createWorkflowRunSummaryFixture({ state: 'failed' });
+    const screen = await renderContent({ run, failedStartComputer: { line: 'Nightly may still cost money', action: { label: 'Delete the computer', onPress: end } } });
+    await screen.pressByTestIdAsync('workflow-run-computer-left-end');
+    expect(end).toHaveBeenCalledOnce();
+    const ending = await renderContent({ run, failedStartComputer: { line: 'Nightly is being deleted' } });
+    expect(ending.findByTestId('workflow-run-computer-left')).not.toBeNull();
+    expect(ending.findByTestId('workflow-run-computer-left-end')).toBeNull();
+  });
+
   it('no longer says it once the Run was told to stop', async () => {
     const screen = await renderContent({ run: createWorkflowRunSummaryFixture({ state: 'paused' }), cancelRequested: true,
       ownComputerHours: { kind: 'home', size: 'small' } });
@@ -842,26 +856,28 @@ describe('WorkflowRunContent', () => {
     const screen = await renderContent({
       ...overrides,
       publicationRequests: [
-        { artifactId: 'first', href: '/inbox/approvals/first?serverId=home' },
-        { artifactId: 'second', href: '/inbox/approvals/second?serverId=home' },
+        { artifactId: 'first', serverId: 'home' },
+        { artifactId: 'second', serverId: 'home' },
       ],
       onOpenPublicationRequest: open,
     });
     expect(screen.getTextContent()).toContain('approvals.waitingForYou');
     await screen.pressByTestIdAsync('workflow-run-publication-request-second.open');
-    // Navigation only: it names exactly the pressed request and offers no way to decide it from the Run.
     expect(open).toHaveBeenCalledTimes(1);
-    expect(open).toHaveBeenCalledWith('/inbox/approvals/second?serverId=home');
+    expect(open).toHaveBeenCalledWith({ artifactId: 'second', serverId: 'home' });
   });
-  it('shows no publication request control when the Run has none to open', async () => {
-    const screen = await renderContent({ publicationRequests: [], onOpenPublicationRequest: vi.fn() });
+  it.each([
+    { publicationRequests: [], onOpenPublicationRequest: vi.fn() },
+    { publicationRequests: [{ artifactId: 'first', serverId: 'home' }], onOpenPublicationRequest: undefined },
+  ])('shows no publication request control without a request or an opener (%#)', async (props) => {
+    const screen = await renderContent(props);
     expect(screen.getTextContent()).not.toContain('inbox.work.detail.openApproval');
     expect(screen.findByTestId('workflow-run-publication-request-first')).toBeNull();
   });
   it.each([1440, 390])('opens the exact held step request after loading at width %s', async (width) => {
     viewport.window = { width, height: 900 };
     const invocation = createWorkflowInvocationIndexFixture({ id: 'held', lifecycle: 'waiting_for_approval' });
-    const request = { artifactId: 'invitation', href: '/inbox/approvals/invitation?serverId=home' as const };
+    const request = { artifactId: 'invitation', serverId: 'home' };
     const progress = WorkflowProgressEnvelopeV1Schema.parse({
       ...openedLeafProgress(invocation.id).get(invocation.id),
       execution: { kind: 'action', actionId: 'discussion.invite', actionRequestId: 'request-1', localInputId: 'input-1', input: {},
@@ -887,7 +903,7 @@ describe('WorkflowRunContent', () => {
     } else {
       await screen.pressByTestIdAsync('workflow-run-needs-you-dock-review');
     }
-    expect(open).toHaveBeenCalledExactlyOnceWith(request.href);
+    expect(open).toHaveBeenCalledExactlyOnceWith(request);
   });
   it.each([1200, 390])(
     'places source actions in the phone menu and on the wide tab row at width %s',
@@ -1215,12 +1231,17 @@ describe('WorkflowRunContent', () => {
         continueFreshAgent: { kind: 'available' }, restoreWorkspace: notPrepared,
       } as never,
     };
+    const stop = (screen: Awaited<ReturnType<typeof renderContent>>) => screen.findAllByType(ToolbarButton)
+      .find(button => button.props.testID === 'workflow-run-cancel');
     const offered = await renderContent({ ...open, onRetryFreshAgent: vi.fn() });
     expect(offered.findByTestId('workflow-run-retry-fresh')).toBeTruthy();
     expect(offered.findByTestId('workflow-run-failure-next')).toBeNull();
+    // The card's choices lead, so the header's Stop doesn't compete with them.
+    expect(stop(offered)?.props.tone).toBeUndefined();
     // The same attempt with no way to act on the choice has nothing to offer: the Run's Stop is still the way on.
     const notOffered = await renderContent(open);
     expect(notOffered.findByTestId('workflow-run-failure-next')?.props.children).toBe('workflows.recovery.nextStop');
+    expect(stop(notOffered)?.props.tone).toBe('primary');
   });
 
   it('says when recovery choices appear on the Run page while its Machine is away, once beside an open failure', async () => {
@@ -2414,6 +2435,33 @@ describe('WorkflowRunContent', () => {
     ).toBeNull();
   });
 
+  it('names the answering Session when reopening Steps for a dynamically selected participant', async () => {
+    const participant = { kind: 'input', name: 'reviewer' } as const;
+    const definition = createWorkflowDefinitionFixture({
+      inputs: [{ name: 'reviewer', valueType: 'json', required: true }],
+      blocks: [{ kind: 'step', id: 'review', execution: { participant }, document: { text: 'Review', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } }],
+    });
+    const root = createWorkflowInvocationIndexFixture({ id: 'root', lifecycle: 'completed' });
+    const answer = createWorkflowInvocationIndexFixture({ id: 'answer', parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+    const materializedLeaves = [WorkflowMaterializedLeafV1Schema.parse({
+      sourceKey: '$root', blockId: 'review', kind: 'step', selection: {}, authoredWorkspace: { kind: 'inherit' },
+      executionTarget: { kind: 'detached_run' }, participantBindings: { reference: participant, selections: [] },
+    })];
+    const progress = WorkflowProgressEnvelopeV1Schema.parse({
+      kind: 'happier.workflow-progress.v1', blockKind: 'step', attempt: answer.attempt, logicalInvocationRecordId: answer.id,
+      invocationPath: { blockId: 'review', scope: [] },
+      execution: { kind: 'session', sessionId: 'answering-session', localInputId: 'review-input' },
+    });
+    const screen = await renderContent({ view: 'flow', definition, materializedLeaves, invocations: [root, answer],
+      selectedInvocationId: answer.id, invocationProgressById: new Map([[answer.id, progress]]),
+      sessionDisplayLabelsById: new Map([['answering-session', 'Release reviewer']]) });
+    try {
+      await screen.updateContent({ view: 'steps' });
+      expect(screen.findByTestId('workflow-run-steps-step-review-card-title')?.props.children).toBe('Release reviewer');
+    } finally { await screen.unmount(); }
+  });
+
   it('scopes nested Steps to the selected occurrence of a repeated Workflow call', async () => {
     const workflowRef = 'builtin:child-review';
     const definition = createWorkflowDefinitionFixture({ blocks: [{
@@ -2838,6 +2886,51 @@ describe('WorkflowRunContent', () => {
         await act(async () => store.setState({ sessions: prior }));
       }
     };
+
+    it('pages to the next and previous hold from the phone header after Discuss', async () => {
+      viewport.window = { width: 390, height: 844 };
+      await withSession('owner', async () => {
+        const onSelectInvocation = vi.fn();
+        const holds = ['first-hold', 'next-hold'] as const;
+        const contentRevision = '0';
+        const progress = new Map(holds.map(id => [id, {
+          ...sessionProgress('review-session'), logicalInvocationRecordId: id,
+        }]));
+        const renderReviewCard = (id: typeof holds[number]) => (onDiscuss?: () => void) => (
+          <WorkflowReviewCard progress={progress.get(id)!} contract={{ kind: 'text' }}
+            waitForYou={false} contentRevision={contentRevision} draft={undefined}
+            onChangeDraft={() => {}} onComplete={async () => {}} onDiscuss={onDiscuss} lifecycle="waiting_for_review" />
+        );
+        const screen = await renderContent({
+          active: true,
+          invocationPage: true,
+          run: createWorkflowRunSummaryFixture({ state: 'waiting_for_review', attentionRequired: true }),
+          selectedInvocationId: holds[0],
+          selectedInvocationProgress: progress.get(holds[0]),
+          invocationProgressById: progress,
+          invocations: holds.map(id => createWorkflowInvocationIndexFixture({ id, parentRecordId: 'root', lifecycle: 'waiting_for_review', contentRevision })),
+          onSelectInvocation,
+          renderReviewCard: renderReviewCard(holds[0]),
+        });
+        const pressHeaderPager = async (direction: 'next' | 'previous') => {
+          expect(screen.visibleModals()).toHaveLength(1);
+          await screen.pressByTestIdAsync('workflow-review-discuss');
+          expect(screen.visibleModals()).toEqual([]);
+          const header = screen.findByTestId('workflow-run-selected-header');
+          expect(header).not.toBeNull();
+          const testID = `workflow-run-${direction}-hold`;
+          const button = header?.findAll(node => node.props.testID === testID && typeof node.props.onPress === 'function').at(-1);
+          await pressTestInstanceAsync(button, testID);
+        };
+        await pressHeaderPager('next');
+        expect(onSelectInvocation).toHaveBeenLastCalledWith(holds[1]);
+        await screen.update(<WorkflowRunContent {...screen.contentProps}
+          selectedInvocationId={holds[1]} selectedInvocationProgress={progress.get(holds[1])}
+          renderReviewCard={renderReviewCard(holds[1])} />);
+        await pressHeaderPager('previous');
+        expect(onSelectInvocation).toHaveBeenLastCalledWith(holds[0]);
+      });
+    });
 
     it('keeps a wide held result and its conversation available together through Discuss and back', async () => {
       await withSession('owner', async () => {
@@ -3879,6 +3972,44 @@ describe('WorkflowRunContent', () => {
     expect(screen.getTextContent()).toContain('150');
   });
 
+  it('shows what a finished Action step was given beside its result, without confidential values', async () => {
+    const progress = (execution: Readonly<{ actionId: string; input: Record<string, unknown> }>) => ({
+      kind: 'happier.workflow-progress.v1',
+      invocationPath: { blockId: 'analyze', scope: [] },
+      blockKind: 'action',
+      attempt: '0',
+      logicalInvocationRecordId: 'inv-1',
+      execution: { kind: 'action', actionRequestId: 'request-1', localInputId: 'input-1', ...execution },
+      result: null,
+    }) as never;
+    const screen = await renderContent({
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'completed' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: progress({ actionId: 'notifications.notify_me',
+        input: { message: 'Two issues remain' } }),
+    });
+    expect(screen.findByTestId('workflow-run-invocation-input')).not.toBeNull();
+    expect(screen.findByTestId('workflow-run-invocation-result')).not.toBeNull();
+    expect(screen.getTextContent()).toContain('Two issues remain');
+
+    const plugin = await renderContent({
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'completed' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: progress({ actionId: 'happier.design/actions/work/list',
+        input: { projectKey: 'Launch page' } }),
+    });
+    expect(plugin.getTextContent()).toContain('Launch page');
+
+    const confidential = await renderContent({
+      invocations: [createWorkflowInvocationIndexFixture({ id: 'inv-1', lifecycle: 'completed' })],
+      selectedInvocationId: 'inv-1',
+      selectedInvocationProgress: progress({ actionId: 'secrets.create',
+        input: { name: 'Deploy key', value: 'private-value' } }),
+    });
+    expect(confidential.getTextContent()).toContain('Deploy key');
+    expect(confidential.getTextContent()).not.toContain('private-value');
+  });
+
   it('leads a stopped step with one recovery card and reads its authored input as words (DESIGN-17 R1)', async () => {
     const screen = await renderContent({
       run: createWorkflowRunSummaryFixture({ state: 'interrupted' }),
@@ -4173,6 +4304,21 @@ describe('WorkflowRunContent', () => {
       expect(statuses.sort()).toEqual(expectedStatuses);
     } finally {
       await rendered.unmount();
+    }
+  });
+
+  it('names the Preset in the Run headline when no step was admitted', async () => {
+    const errorCode = 'saved_content_authorship_required';
+    const screen = await renderContent({
+      run: createWorkflowRunSummaryFixture({ state: 'failed', errorCode }),
+      firstFailedInvocationResolution: 'resolved',
+      failureCause: { phase: 'machines.managed.acquire', errorClass: 'Error', errorCode, httpStatus: null,
+        details: { savedContentKind: 'preset' } },
+    });
+    try {
+      expect(screen.findByTestId('workflow-run-failure-reason')?.props.children).toContain('errors.presetAuthorshipRequired');
+    } finally {
+      await screen.unmount();
     }
   });
 
@@ -6891,20 +7037,24 @@ describe('WorkflowRunContent Report card (Plan D UD4)', () => {
     ...overrides,
   });
 
-  it('reads a finished Debate as its rounds, each with its summary and answers', async () => {
+  it.each([1, 2])('reads a finished Debate with %i rounds, each with its summary and answers', async (roundCount) => {
+    const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
+    await loadSyncSingletonForTests();
     const round = (text: string, digest: Record<string, Record<string, string>> | null) => ({ context: { throughSeq: 1 }, speakers: [], digest, outcomes: { allPassed: false, hasNext: true,
       nextParticipants: [], outcomeReferences: [{ runId: 'run-1', invocationRecordId: `answer-${text}`, kind: 'answer', result: text,
         participant: { kind: 'session', session: { serverId: 'server-1', sessionId: 'one' } } }] } });
     const screen = await finished({
       definition: createWorkflowDefinitionFixture({ ...reportDefinition(), blocks: [{ kind: 'wait', id: 'notes',
         document: { text: 'Rounds', references: [], attachments: [] } }] }),
-      result: [round('First view.', { 'choose-digest-author': { 'default-digest': 'They disagree.' } }), round('Second view.', null)],
+      result: [round('First view.', { 'choose-digest-author': { 'default-digest': 'They disagree.' } }), round('Second view.', null)].slice(0, roundCount),
     });
-    expect(screen.findByTestId('workflow-run-report-fields-round-1-answer-0')).not.toBeNull();
+    const answerId = roundCount === 1 ? 'workflow-run-report-fields-answer-0' : 'workflow-run-report-fields-round-1-answer-0';
+    expect(screen.findByTestId(answerId)).not.toBeNull();
     const text = screen.getTextContent();
     expect(text.indexOf('They disagree.')).toBeGreaterThan(-1);
     expect(text.indexOf('First view.')).toBeGreaterThan(text.indexOf('They disagree.'));
-    expect(text.indexOf('Second view.')).toBeGreaterThan(text.indexOf('First view.'));
+    if (roundCount === 2) expect(text.indexOf('Second view.')).toBeGreaterThan(text.indexOf('First view.'));
+    else expect(screen.findByTestId('workflow-run-report-fields-round-2-answer-0')).toBeNull();
     expect(text).not.toContain('Through Seq');
     await screen.unmount();
   });

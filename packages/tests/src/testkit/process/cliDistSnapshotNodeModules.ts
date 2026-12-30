@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -18,6 +19,7 @@ import { sanitizeBundledPackageJson } from '@happier-dev/cli-common/workspaces';
 type CopyMissingEntryOptions = {
   mergeExistingDirectoryContents?: boolean;
   pruneNestedNodeModules?: boolean;
+  includeEntry?: (sourcePath: string) => boolean;
 };
 
 function isTransientSyncDirName(name: string): boolean {
@@ -109,6 +111,7 @@ function copyMissingEntry(destPath: string, sourcePath: string, options: CopyMis
   const mergeExistingDirectoryContents = options.mergeExistingDirectoryContents ?? true;
   const pruneNestedNodeModules = options.pruneNestedNodeModules ?? false;
   if (isTransientSyncDirName(basename(sourcePath))) return;
+  if (options.includeEntry && !options.includeEntry(sourcePath)) return;
   if (writesThroughSymlinkedNodeModulesPath(destPath)) return;
 
   if (existsSync(destPath)) {
@@ -135,7 +138,12 @@ function copyMissingEntry(destPath: string, sourcePath: string, options: CopyMis
   }
 
   try {
-    cpSync(sourcePath, destPath, { recursive: true, dereference: true, preserveTimestamps: true });
+    cpSync(sourcePath, destPath, {
+      recursive: true,
+      dereference: true,
+      preserveTimestamps: true,
+      filter: options.includeEntry,
+    });
   } catch {
     // Best-effort only. Callers must tolerate missing links in constrained environments.
   }
@@ -188,6 +196,31 @@ function listNodeModulesEntries(nodeModulesDir: string): Dirent[] {
 
 function listScopedPackageEntries(scopeDir: string): Dirent[] {
   return listNodeModulesEntries(scopeDir).filter((entry) => !entry.name.startsWith('.'));
+}
+
+function forEachFirstPartyCopyPackage(
+  sourceScopeDir: string,
+  visit: (name: string, sourcePath: string, includeEntry: (sourcePath: string) => boolean) => void,
+): void {
+  const packages = new Map(listScopedPackageEntries(sourceScopeDir)
+    .map(({ name }) => [name, resolve(sourceScopeDir, name)]));
+  // Seed with direct CLI dependencies so their versions win. Discover any
+  // transitive workspace links while walking each package, then copy them beside
+  // it where Node's normal parent lookup can resolve them.
+  for (const [name, linkedPath] of packages) {
+    const packagePath = existsSync(linkedPath) ? realpathSync(linkedPath) : linkedPath;
+    visit(name, packagePath, (sourcePath) => {
+      const scopeDir = dirname(sourcePath);
+      if (sourcePath === packagePath
+        || basename(scopeDir) !== '@happier-dev'
+        || basename(dirname(scopeDir)) !== 'node_modules'
+        || !isSymbolicLinkEntry(sourcePath)) return true;
+
+      const dependencyName = basename(sourcePath);
+      if (!packages.has(dependencyName) && existsSync(sourcePath)) packages.set(dependencyName, sourcePath);
+      return false;
+    });
+  }
 }
 
 type RuntimeDependencyCollectionOptions = {
@@ -415,13 +448,9 @@ function ensureWorkspacePackageDistTrees(snapshotNodeModulesDir: string, rootDir
   }
 }
 
-function ensureWorkspacePackageRuntimeDependencyTrees(snapshotNodeModulesDir: string, rootDir: string): void {
+function ensureWorkspacePackageRuntimeDependencyFallbacksForOverlay(snapshotNodeModulesDir: string, rootDir: string): void {
   for (const { packageJsonPath, scopePackageName } of collectWorkspacePackageInfos(rootDir)) {
-    const sourceNodeModulesDir = resolve(rootDir, 'apps', 'cli', 'node_modules', '@happier-dev', scopePackageName, 'node_modules');
     const snapshotPackageNodeModulesDir = resolve(snapshotNodeModulesDir, '@happier-dev', scopePackageName, 'node_modules');
-    if (existsSync(sourceNodeModulesDir)) {
-      ensureCopiedDirectory(snapshotPackageNodeModulesDir, sourceNodeModulesDir);
-    }
     ensureWorkspacePackageRuntimeDependencyFallbacks(snapshotPackageNodeModulesDir, rootDir, packageJsonPath);
   }
 }
@@ -647,14 +676,18 @@ export function ensureCliDistSnapshotNodeModules(params: {
 
   if (existsSync(cliNodeModulesDir)) {
     mkdirSync(snapshotNodeModulesDir, { recursive: true });
-    ensureCopiedDirectory(
-      resolve(snapshotNodeModulesDir, '@happier-dev'),
-      resolve(cliNodeModulesDir, '@happier-dev'),
-    );
+    const sourceScopeDir = resolve(cliNodeModulesDir, '@happier-dev');
+    const snapshotScopeDir = resolve(snapshotNodeModulesDir, '@happier-dev');
+    if (existsSync(sourceScopeDir)) {
+      mkdirSync(snapshotScopeDir, { recursive: true });
+      forEachFirstPartyCopyPackage(sourceScopeDir, (name, sourcePath, includeEntry) => {
+        ensureCopiedDirectory(resolve(snapshotScopeDir, name), sourcePath, { includeEntry });
+      });
+    }
     if (firstPartyClosureMode === 'workspace-overlay') {
       ensureWorkspacePackageSurfaces(snapshotNodeModulesDir, params.rootDir);
       ensureWorkspacePackageDistTrees(snapshotNodeModulesDir, params.rootDir);
-      ensureWorkspacePackageRuntimeDependencyTrees(snapshotNodeModulesDir, params.rootDir);
+      ensureWorkspacePackageRuntimeDependencyFallbacksForOverlay(snapshotNodeModulesDir, params.rootDir);
       ensureCopiedNodeModulesEntries(cliNodeModulesDir, snapshotNodeModulesDir, new Set(['@happier-dev']));
     }
     if (firstPartyClosureMode === 'bundled-only') {
@@ -680,7 +713,8 @@ export function ensureCliDistSnapshotNodeModules(params: {
   }
 }
 
-function isCopiedTreeSubset(sourcePath: string, destPath: string): boolean {
+function isCopiedTreeSubset(sourcePath: string, destPath: string, includeEntry: (sourcePath: string) => boolean): boolean {
+  if (!includeEntry(sourcePath)) return true;
   let sourceStats;
   let destStats;
   try {
@@ -695,7 +729,7 @@ function isCopiedTreeSubset(sourcePath: string, destPath: string): boolean {
 
   for (const entry of listNodeModulesEntries(sourcePath)) {
     if (isIgnoredCopiedPackageEntry(sourcePath, entry.name)) continue;
-    if (!isCopiedTreeSubset(resolve(sourcePath, entry.name), resolve(destPath, entry.name))) {
+    if (!isCopiedTreeSubset(resolve(sourcePath, entry.name), resolve(destPath, entry.name), includeEntry)) {
       return false;
     }
   }
@@ -711,11 +745,11 @@ export function hasCliDistSnapshotFirstPartyCopyClosure(params: {
   if (!isDirectoryEntry(sourceScopeDir) || !isDirectoryEntry(snapshotScopeDir)) return false;
   if (isSymbolicLinkEntry(snapshotScopeDir)) return false;
 
-  for (const entry of listScopedPackageEntries(sourceScopeDir)) {
-    const sourcePackageDir = resolve(sourceScopeDir, entry.name);
-    const snapshotPackageDir = resolve(snapshotScopeDir, entry.name);
-    if (isSymbolicLinkEntry(snapshotPackageDir)) return false;
-    if (!isCopiedTreeSubset(sourcePackageDir, snapshotPackageDir)) return false;
-  }
-  return true;
+  let complete = true;
+  forEachFirstPartyCopyPackage(sourceScopeDir, (name, sourcePath, includeEntry) => {
+    const snapshotPackageDir = resolve(snapshotScopeDir, name);
+    complete &&= !isSymbolicLinkEntry(snapshotPackageDir)
+      && isCopiedTreeSubset(sourcePath, snapshotPackageDir, includeEntry);
+  });
+  return complete;
 }

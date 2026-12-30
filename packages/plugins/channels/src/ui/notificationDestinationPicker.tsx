@@ -35,6 +35,8 @@ function ConnectionDestinations(props: Readonly<{
   const [refusal, setRefusal] = React.useState<ProviderSelectionRefusal | null>(null);
   const pending = action.execution.status === 'pending';
   const search = async (connection: ChannelsConnection) => {
+    // Another connection's places must not stay choosable under this one.
+    if (connection.connectionId !== chosen?.connectionId) action.reset();
     setChosen(connection);
     setRefusal(null);
     try {

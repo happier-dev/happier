@@ -7,7 +7,9 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import nacl from 'tweetnacl';
-import { createSocketTransportAdapter } from '@happier-dev/sync-client';
+import { createSocketTransportAdapter, markRpcRequestDisposition } from '@happier-dev/sync-client';
+import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
+import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, ExecutionRunPublicStateSchema, FeaturesResponseSchema, createActionExecutor, deriveSessionCreationTagV1, deriveAccountMachineKeyFromRecoverySecret,
   sealEncryptedDataKeyEnvelopeV1, SessionPendingEnqueueByMachineRequestV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol';
@@ -498,7 +500,7 @@ describe('target Session input authoring through HTTP', () => {
         expect(await execute('signed-cli-retry-2', changedAction)).toMatchObject({
           ok: true, result: { status: 'rejected', code: 'session_input_idempotency_conflict' },
         });
-        expect(admitted.map(({ requestedAction }) => requestedAction.kind)).toEqual(['steer_if_active', 'send_now', 'send_now']);
+        expect(admitted.map(({ requestedAction }) => requestedAction.kind)).toEqual(['steer_if_active', 'steer_if_active', 'send_now']);
         return;
       }
       expect(result, JSON.stringify(result)).toMatchObject(assertedCause
@@ -829,7 +831,14 @@ describe('target Session input authoring through HTTP', () => {
     }
   });
 
-  it.each(['plain', 'e2ee'] as const)('reads the exact answer after native completion without a busy edge (%s)', async mode => {
+  it.each([
+    { mode: 'plain', losesResumeAcknowledgement: false },
+    { mode: 'e2ee', losesResumeAcknowledgement: false },
+    { mode: 'plain', losesResumeAcknowledgement: true },
+  ] as const)('reads the exact answer after native completion ($mode, lost Resume acknowledgement: $losesResumeAcknowledgement)', async ({ mode, losesResumeAcknowledgement }) => {
+    const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop',
+      executionAuthority: 'present_user', requestId: 'stop-a', requestedAtMs: 1794322917000 });
+    if (hold.kind !== 'hold') throw new Error('Expected an explicit person Stop');
     const ctx = { encryptionKey: credentials.encryption.secret, encryptionVariant: 'legacy' as const };
     const content = (value: unknown) => SessionMessageContentSchema.parse(mode === 'plain'
       ? { t: 'plain', v: value }
@@ -861,10 +870,14 @@ describe('target Session input authoring through HTTP', () => {
         return { status: 200, data: { messages: [assistant], hasMore: false } };
       }
       if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
-        id: sessionId, active: true, encryptionMode: mode, share: null, dataEncryptionKey: null,
+        id: sessionId, active: !losesResumeAcknowledgement || completed, encryptionMode: mode, share: null, dataEncryptionKey: null,
         latestTurnStatus: 'completed', latestTurnStatusObservedAt: 1794322921749,
         pendingCount: 0, pendingPermissionRequestCount: 0, pendingUserActionRequestCount: 0,
-        metadata: mode === 'plain' ? '{}' : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
+        metadata: mode === 'plain' ? JSON.stringify(losesResumeAcknowledgement ? {
+          machineId: 'machine-a', path: '/repo', claudeSessionId: 'native-1',
+          runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
+          sessionExplicitStopV1: hold.stop,
+        } : {}) : encryptSessionPayload({ ctx, payload: { machineId: 'machine-a' } }),
       }) } };
       return read(url);
     });
@@ -889,7 +902,12 @@ describe('target Session input authoring through HTTP', () => {
       return { status: 'accepted' as const, localId: admitted.localId };
     });
     const deps = createCliActionDeps({ token: credentials.token, credentials: senderCredentials, sessionId,
-      ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx, machineAdmissionTransport }) });
+      ...(mode === 'plain' ? { mode: 'plain' as const, ctx: null } : { mode: 'e2ee' as const, ctx, machineAdmissionTransport }),
+      ...(losesResumeAcknowledgement ? { machineActionDirectTargetTransport: { machineId: 'machine-a', invoke: async () => {
+        expect(http.post.mock.calls.some(([url]) => String(url).endsWith('/pending'))).toBe(true);
+        throw markRpcRequestDisposition(new RpcError('socket has been disconnected', RPC_ERROR_CODES.OUTCOME_UNKNOWN), 'outcomeUnknown');
+      } } } : {}),
+    });
     const pending = createActionExecutor({
       readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings,
         approvalWaivedSurfaces: { 'session.message.send': Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces } }),

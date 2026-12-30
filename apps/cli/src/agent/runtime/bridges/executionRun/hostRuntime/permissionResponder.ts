@@ -31,6 +31,7 @@ export function withExecutionRunPermissionResponder(
     readInteraction: () => runtime.interaction,
     readCancelActiveTurn: () => runtime.cancelActiveTurn?.bind(runtime),
     readExecuteAction: () => runtime.executeAction?.bind(runtime),
+    readVoiceImageDestination: () => runtime.voiceImageDestination,
     readToolNormalizationSource: () => runtime.toolNormalizationSource,
     readStopOwnedProcesses: () => runtime.stopOwnedProcesses?.bind(runtime),
     readResumeSupport: (opts) => runtime.readResumeSupport(opts),

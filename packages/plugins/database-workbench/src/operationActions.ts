@@ -4,6 +4,8 @@ import type { PluginActionDefinition } from '@happier-dev/plugin-sdk/actions';
 import { defineProtocolArray, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
 import { DatabaseStatementReadSavedQueryInputV1Schema, type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
 
+import { savedQueryInputField } from './savedCatalogue.js';
+
 export type DatabaseActionOperationInputV1 = database.DatabaseOperationInputV1 | DatabaseStatementReadSavedQueryInputV1;
 
 const closed = { policy: 'closed' } as const;
@@ -50,22 +52,31 @@ const readWriteOptions = [
     { value: 'read', label: consoleCopy('read', 'Read') },
     { value: 'write', label: consoleCopy('write', 'Write') },
 ];
+const noTransactionStatements = { op: 'not', predicate: { op: 'truthy', path: 'statements' } } as const;
 const sqlField: InputField = {
     path: 'statement.sql', title: 'SQL', widget: 'textarea', required: true,
     // The full Action also accepts a saved-query reference and explicit transaction operands.
-    visibleWhen: { op: 'not', predicate: { op: 'truthy', path: 'statements' } },
+    visibleWhen: noTransactionStatements,
 };
 const hiddenOperand = (path: string): InputField => ({
     path, title: path, widget: 'json',
     visibleWhen: { op: 'and', all: [{ op: 'truthy', path }, { op: 'not', predicate: { op: 'truthy', path } }] },
 });
 const hiddenConnectionOperands = [hiddenOperand('oneTimeConnection'), hiddenOperand('subscriptionId')];
+const savedQuerySelected = { op: 'truthy', path: 'savedQuery' } as const;
+const typedRun = { op: 'not', predicate: savedQuerySelected } as const;
 const runInputHints = { fields: [
-    { path: 'mode', title: consoleCopy('mode', 'Mode'), widget: 'select', required: true, options: readWriteOptions },
-    sqlField, hiddenOperand('statement.parameters'),
+    { ...savedQueryInputField, visibleWhen: { op: 'not', predicate: { op: 'or', any: [
+        { op: 'truthy', path: 'statement' }, { op: 'truthy', path: 'statements' },
+    ] } } },
+    { path: 'mode', title: consoleCopy('mode', 'Mode'), widget: 'select', required: true, options: readWriteOptions, visibleWhen: typedRun },
+    { path: 'parameters', title: { key: 'plugins.database.savedQuery.parameters', fallback: 'Parameters' }, widget: 'json',
+        visibleWhen: savedQuerySelected },
+    { path: 'target', title: { key: 'plugins.database.section.title', fallback: 'Databases' }, widget: 'json', visibleWhen: typedRun },
+    { ...sqlField, visibleWhen: { op: 'and', all: [typedRun, noTransactionStatements] } }, hiddenOperand('statement.parameters'),
     // Schema-derived fields would otherwise expose the operands of programmatic callers.
     ...hiddenConnectionOperands, hiddenOperand('demand'), hiddenOperand('pricing'), hiddenOperand('range'),
-    hiddenOperand('statements'), hiddenOperand('savedQuery'), hiddenOperand('parameters'),
+    hiddenOperand('statements'),
 ] } satisfies NonNullable<PluginActionDefinition['inputHints']>;
 const explainInputHints = { fields: [
     { path: 'mode', title: consoleCopy('mode', 'Mode'), widget: 'select', required: true, options: [

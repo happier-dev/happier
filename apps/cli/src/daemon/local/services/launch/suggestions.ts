@@ -7,9 +7,10 @@ import type {
 import { LOCAL_SERVICE_LAUNCH_TARGET_TITLE_MAX_LENGTH, LOCAL_SERVICE_LAUNCH_TARGET_COMMAND_PREVIEW_MAX_LENGTH } from '@happier-dev/protocol/local/services/launcher/v1';
 import { isLocalServiceInventoryTargetV1 } from '@happier-dev/protocol/local/services/inventory/v1';
 
-import type { LocalServiceLauncherRunTarget } from './runTargets';
+import { PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX, type LocalServiceLauncherRunTarget } from './runTargets';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import { isWorkspacePathWithin } from '../inventory/provenance';
+import { resolveLocalServicePreviewDialHost } from '../inventory/endpoint';
 import { resolveLocalServiceActionEligibility } from '../actions/policy';
 import { buildLocalServicePreviewBrowserTarget, selectLocalServicePreviewForInventoryEntry } from '../preview/registry';
 
@@ -213,9 +214,9 @@ function targetFromInventoryEntry(
     // Every viewer resolves the resource through the same private-preview access owner.
     const browserTarget = preview ? preview.browserTarget ?? buildLocalServicePreviewBrowserTarget(preview) : undefined;
 
-    const actions: LocalServiceLaunchTargetActionV1[] = preview
-        ? ['open_preview', 'register_preview']
-        : ['register_preview'];
+    const actions: LocalServiceLaunchTargetActionV1[] = [];
+    if (preview) actions.push('open_preview');
+    if (resolveLocalServicePreviewDialHost(entry)) actions.push('register_preview');
     if (resolveLocalServiceActionEligibility({
         action: 'terminate_detected',
         target: { kind: 'inventory_entry', entry },
@@ -265,7 +266,7 @@ function targetFromRunTarget(target: LocalServiceLauncherRunTarget, machineId: s
             serviceState: 'stopped', actions: [] };
     }
     return {
-        id: `package:${target.id}`,
+        id: `${PACKAGE_RUN_TARGET_LAUNCHER_ID_PREFIX}${target.id}`,
         source: 'package_script',
         sourceClass: {
             kind: 'package_script',
@@ -276,7 +277,7 @@ function targetFromRunTarget(target: LocalServiceLauncherRunTarget, machineId: s
         },
         machineId,
         cwd: target.cwd,
-        title: `${target.packageName}:${target.scriptName}`,
+        title: formatLocalServiceLauncherTitle(`${target.packageName}:${target.scriptName}`),
         subtitle: target.cwd,
         kind: 'package_script',
         commandPreview: `${target.packageManager} run ${target.scriptName}`,
@@ -312,8 +313,8 @@ export function buildLocalServiceLauncherSnapshot(
     const runTargets = input.runTargets.filter(target => matchesWorkspaceScope(target.cwd, scopePaths));
     const previews = [...input.previewResources].sort((a, b) => a.previewId.localeCompare(b.previewId));
     const inventoryEntries = [...input.inventoryEntries]
-        .filter(isLocalServiceInventoryTargetV1)
         .filter((entry) => localServiceInventoryEntryMatchesWorkspaceScope(entry, scopePaths))
+        .filter((entry) => isLocalServiceInventoryTargetV1(entry, { inWorkspaceScope: !!scopePaths?.length }))
         .sort((a, b) => a.port - b.port || a.id.localeCompare(b.id));
     const terminalUrlCandidates = [...(input.terminalUrlCandidates ?? [])].sort((a, b) => a.sourceId.localeCompare(b.sourceId));
     const workspaceFileAssetCandidates = [...(input.workspaceFileAssetCandidates ?? [])].sort((a, b) => a.assetRef.localeCompare(b.assetRef));

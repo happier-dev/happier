@@ -205,6 +205,11 @@ final class GhosttySurfaceView: ExpoView, UITextInput, UITextInputTraits {
     bridge.clear()
   }
 
+  func sendArrow(_ direction: String, ctrl: Bool, alt: Bool) -> Bool {
+    guard diagnostic.isAvailable, !surfaceId.isEmpty else { return false }
+    return ensureBridge().sendArrow(direction, ctrl: ctrl, alt: alt)
+  }
+
   func copySelection() -> [String: Any] {
     if diagnostic.isAvailable {
       return ensureBridge().copySelection()

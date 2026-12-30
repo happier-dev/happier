@@ -37,6 +37,7 @@ import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected
 import type { ConnectedServiceQuotaRecoveryCreditsV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import type { ProviderAccountUsagePaceReading } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
+import { readUsagePaceReading } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
 import { resolveConnectedAccountAccessMode } from '@/components/settings/connectedServices/model/resolveConnectedAccountAccessMode';
 
 import {
@@ -463,14 +464,7 @@ export function useConnectedServiceQuotaSummaries(options?: Readonly<{
                 continue;
             }
 
-            const recordId = usageRecordIdsByKey[entry.key];
-            const observedAtMs = snapshot.evidence?.observedAtMs;
-            const paceReading: ProviderAccountUsagePaceReading | undefined = recordId && observedAtMs !== undefined
-                && snapshot.state === 'loaded_data' && !errorsByKey[entry.key] ? {
-                    recordId, fetchedAtMs: snapshot.fetchedAt, observedAtMs, state: snapshot.state, staleAfterMs: snapshot.staleAfterMs,
-                    confidence: snapshot.confidence === 'exact' ? 'confirmed' : 'estimated',
-                    meters: snapshot.meters, planLabel: snapshot.planLabel, subscription: snapshot.subscription,
-                } : undefined;
+            const paceReading = readUsagePaceReading(snapshot, usageRecordIdsByKey[entry.key], Boolean(errorsByKey[entry.key]));
             next.push({
                 key: entry.key,
                 ...summaryService,

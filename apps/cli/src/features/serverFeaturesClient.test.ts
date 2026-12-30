@@ -415,6 +415,24 @@ describe('fetchServerFeaturesSnapshot', () => {
     expect(fetchMock).toHaveBeenCalledOnce();
   });
 
+  it('keeps a redirected certificate page as an ordinary HTTP error', async () => {
+    const fetchImpl = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(new Response(null, {
+        status: 302,
+        headers: { location: 'https://other.example.test/features' },
+      }))
+      .mockResolvedValueOnce(new Response('<p>No required SSL certificate was sent</p>', {
+        status: 400,
+        headers: { 'content-type': 'text/html' },
+      }));
+
+    await expect(observeServerFeaturesSnapshot({
+      serverUrl: 'https://server.example.test',
+      readHomeRefusal: 'with_missing_client_certificate',
+      fetchImpl,
+    })).resolves.toEqual({ status: 'error', reason: 'response_status', httpStatus: 400 });
+  });
+
   it('keeps the HTTP status when an authenticated refusal body is interrupted', async () => {
     const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(interruptedJsonResponse(403));
 

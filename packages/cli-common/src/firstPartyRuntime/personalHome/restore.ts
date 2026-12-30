@@ -42,8 +42,10 @@ export type PersonalHomeRestoreHooks = Readonly<{
   sqliteMaintenance?: (databasePath: string) => Promise<PersonalHomeSqliteMaintenance>;
   runMigrations?: (databasePath: string, manifest: PersonalHomeRestoreResult['manifest']) => Promise<void>;
   prepareConfiguration?: (configuration: PersonalHomeRestorableConfigurationV1) => Promise<Readonly<{ rollbackArtifact: string; apply(): Promise<void>; rollback(): Promise<void> }>>;
-  createRecoveryArchiveBeforeMutation?: () => Promise<Readonly<{ archive: PersonalHomeBackupResult; wasRunning: boolean }>>;
-  requireRecoveryArchiveBeforeMutation?: boolean;
+  prepareOccupiedDestination?: () => Promise<Readonly<{
+    homeServerIdentityId: string;
+    createRecoveryArchive: () => Promise<Readonly<{ archive: PersonalHomeBackupResult; wasRunning: boolean }>>;
+  }>>;
   readDataCountsFromDatabase?: (databasePath: string) => Promise<Readonly<{ accountCount: number; sessionCount: number }>>;
   requireDataCountVerification?: boolean;
   inspectConfigurationStorage?: (configuration: PersonalHomeRestorableConfigurationV1) => Promise<Readonly<{ targetPath: string; incomingBytes: number; rollbackBytes: number }>>;
@@ -60,11 +62,38 @@ export type PersonalHomeRestoreFinalizationResult = Readonly<{ outcome: 'none' |
 
 const journalPathFor = (layout: PersonalHomeRuntimeLayout): string => join(layout.dataDir, '.operations', 'restore-journal.json');
 const protectPersonalHomeRestorePath = createPersonalHomePathProtection();
-const exists = async (path: string): Promise<boolean> => lstat(path).then(() => true).catch((error: NodeJS.ErrnoException) => {
-  if (error.code === 'ENOENT') return false;
+const lstatIfPresent = (path: string) => lstat(path).catch((error: NodeJS.ErrnoException) => {
+  if (error.code === 'ENOENT') return null;
   throw error;
 });
-export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> { for (const path of [layout.databasePath, layout.publicFilesDir, layout.privateFilesDir, layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) if (await exists(path)) return true; return false; }
+const exists = async (path: string): Promise<boolean> => (await lstatIfPresent(path)) !== null;
+export async function hasMeaningfulPersonalHomeData(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  return await exists(layout.databasePath) || await hasPersonalHomeSecrets(layout) || await hasStoredPersonalHomeFiles(layout);
+}
+
+async function hasPersonalHomeSecrets(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  for (const path of [layout.masterSecretPath, layout.storageKeyringPath, layout.authKeyringPath]) {
+    if (await exists(path)) return true;
+  }
+  return false;
+}
+
+async function hasStoredPersonalHomeFiles(layout: PersonalHomeRuntimeLayout): Promise<boolean> {
+  // The installer creates empty file directories before it initializes a Home.
+  for (const path of [layout.publicFilesDir, layout.privateFilesDir]) {
+    const entry = await lstatIfPresent(path);
+    if (!entry) continue;
+    if (!entry.isDirectory()) return true;
+    try {
+      if ((await readdir(path)).length > 0) return true;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'EACCES' || code === 'EPERM') return true;
+      throw error;
+    }
+  }
+  return false;
+}
 
 /** Runtime installation creates data files and a secret before the first Account exists. */
 export async function hasInitializedPersonalHome(
@@ -73,12 +102,42 @@ export async function hasInitializedPersonalHome(
 ): Promise<boolean> {
   if (!(await hasMeaningfulPersonalHomeData(layout))) return false;
   if (!readDataCounts) return true;
-  const database = await lstat(layout.databasePath).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+  const database = await lstatIfPresent(layout.databasePath);
   if (database === null) return true;
+  return hasPersonalHomeAccounts(layout.databasePath, readDataCounts);
+}
+
+async function hasPersonalHomeAccounts(
+  databasePath: string,
+  readDataCounts: (databasePath: string) => Promise<Readonly<{ accountCount: number }>>,
+): Promise<boolean> {
   // A damaged database still holds somebody's data.
-  const counts = await readDataCounts(layout.databasePath).catch(() => null);
+  const counts = await readDataCounts(databasePath).catch(() => null);
   return counts === null || counts.accountCount > 0;
 }
+
+/** An installed runtime can be empty, but stored files always require overwrite consent. */
+export async function hasPersonalHomeRestoreDestinationData(
+  layout: PersonalHomeRuntimeLayout,
+  readDataCounts?: (databasePath: string) => Promise<Readonly<{ accountCount: number }>>,
+): Promise<boolean> {
+  if (await hasStoredPersonalHomeFiles(layout)) return true;
+  const database = await lstatIfPresent(layout.databasePath);
+  if (!database) return hasPersonalHomeSecrets(layout);
+  return !database.isFile() || !readDataCounts || await hasPersonalHomeAccounts(layout.databasePath, readDataCounts);
+}
+
+/** First install may continue an existing database only before account, identity, and file creation. */
+export async function hasUninitializedPersonalHomeDatabase(
+  layout: PersonalHomeRuntimeLayout,
+  readInitialization: (databasePath: string) => Promise<Readonly<{ accountCount: number; identityPresent: boolean }>>,
+): Promise<boolean> {
+  const database = await lstatIfPresent(layout.databasePath).catch(() => null);
+  if (!database?.isFile() || await hasStoredPersonalHomeFiles(layout)) return false;
+  const initialization = await readInitialization(layout.databasePath).catch(() => null);
+  return initialization?.accountCount === 0 && !initialization.identityPresent;
+}
+
 function assertPlausiblePersonalHomeDataCounts(counts: Readonly<{ accountCount: number; sessionCount: number }>): void {
   if (!Number.isSafeInteger(counts.accountCount) || counts.accountCount < 1) {
     throw new PersonalHomeRestoreError('restore_failed', 'Restored Personal Home account count is not plausible.');
@@ -513,10 +572,12 @@ export async function restorePersonalHomeBackupWithLease(params: Readonly<{ layo
 async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: PersonalHomeRuntimeLayout; archivePath: string; operationLeaseHeld: true } & PersonalHomeRestoreHooks>): Promise<PersonalHomeRestoreResult> {
   const journalPath = journalPathFor(params.layout); if (await exists(journalPath)) throw new PersonalHomeRestoreError('recovery_required', 'A previous Personal Home restore requires explicit recovery.');
   const manifest = await verifyPersonalHomeArchiveSnapshot(params.archivePath);
-  if (params.expectedHomeServerIdentityId && params.expectedHomeServerIdentityId !== manifest.homeServerIdentityId) throw new PersonalHomeRestoreError('identity_mismatch', 'Personal Home identity does not match restore target');
   if (!params.isSchemaSupported || !(await params.isSchemaSupported(manifest.schemaVersion))) throw new PersonalHomeRestoreError('schema_unsupported', 'Personal Home backup schema is not supported by this runtime');
-  const destinationHasData = await hasMeaningfulPersonalHomeData(params.layout);
-  if (destinationHasData && params.confirmOverwrite !== true) throw new PersonalHomeRestoreError('destination_not_empty', 'Destination Personal Home contains data; explicit overwrite confirmation is required');
+  const destinationHasData = await hasPersonalHomeRestoreDestinationData(params.layout, params.readDataCountsFromDatabase);
+  if (destinationHasData && params.confirmOverwrite !== true) throw new PersonalHomeRestoreError('destination_not_empty', 'Destination Personal Home contains data that the restore replaces; explicit overwrite confirmation (confirmOverwrite: true) is required');
+  const occupiedDestination = destinationHasData ? await params.prepareOccupiedDestination?.() : undefined;
+  const expectedHomeServerIdentityId = occupiedDestination?.homeServerIdentityId ?? params.expectedHomeServerIdentityId;
+  if (expectedHomeServerIdentityId && expectedHomeServerIdentityId !== manifest.homeServerIdentityId) throw new PersonalHomeRestoreError('identity_mismatch', 'Personal Home identity does not match restore target');
   const readCapacity = params.readFilesystemCapacity ?? defaultReadFilesystemCapacity;
   const stageCapacity = await readCapacity(dirname(params.layout.dataDir));
   const stagedBytes = manifest.entries.reduce((total, entry) => total + entry.size, 0);
@@ -567,12 +628,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
     const configurationStorage = await params.inspectConfigurationStorage(configuration);
     await assertRestoreTargetFilesystemCapacity(params.layout, manifest, stageCapacity.deviceId, configurationStorage, readCapacity);
     params.checkCancelledBeforeMutation?.();
-    const recoveryPreparation = destinationHasData && params.requireRecoveryArchiveBeforeMutation === true
-      ? await params.createRecoveryArchiveBeforeMutation?.()
-      : undefined;
-    if (destinationHasData && params.requireRecoveryArchiveBeforeMutation === true && !recoveryPreparation) {
-      throw new PersonalHomeRestoreError('restore_failed', 'A verified pre-restore recovery archive is required before replacing Personal Home data.');
-    }
+    const recoveryPreparation = await occupiedDestination?.createRecoveryArchive();
     const recoveryArchive = recoveryPreparation?.archive;
     const wasRunning = recoveryPreparation?.wasRunning ?? await params.isHomeRunning?.() ?? false;
     const restartPreviousHome = async (): Promise<void> => {
@@ -586,7 +642,7 @@ async function restorePersonalHomeBackupFromSnapshot(params: Readonly<{ layout: 
     try {
       if ((!params.isHomeRunning || await params.isHomeRunning()) && params.stopHome) await params.stopHome();
       if (params.isHomeRunning && await params.isHomeRunning()) throw new PersonalHomeRestoreError('restore_failed', 'Personal Home did not stop; restore was not promoted.');
-      if (destinationHasData && await exists(params.layout.databasePath)) { const active = await params.sqliteMaintenance(params.layout.databasePath); try { await assertStablePersonalHomeSqliteSnapshot({ databasePath: params.layout.databasePath, ...active, checkSidecars: false }); } finally { await active.close(); } await assertPersonalHomeSqliteSidecarsStable(params.layout.databasePath); }
+      if (await exists(params.layout.databasePath)) { const active = await params.sqliteMaintenance(params.layout.databasePath); try { await assertStablePersonalHomeSqliteSnapshot({ databasePath: params.layout.databasePath, ...active, checkSidecars: false }); } finally { await active.close(); } await assertPersonalHomeSqliteSidecarsStable(params.layout.databasePath); }
       const promotionPreparation = await preparePersonalHomeRestorePromotionSources({
         entries: targetEntries(params.layout, stage, id),
         operationId: id,

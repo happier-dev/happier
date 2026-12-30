@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
@@ -21,6 +21,26 @@ afterEach(async () => {
 });
 
 describe('createPluginExecSystemToolResolver', () => {
+    it.skipIf(process.platform === 'win32')('runs the executable symlink after a PATH directory named gh', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-system-grant-path-'));
+        temporaryRoots.add(root);
+        await mkdir(join(root, 'first', 'gh'), { recursive: true });
+        await mkdir(join(root, 'second'));
+        const binary = join(root, 'fixture');
+        await writeFile(binary, '#!/bin/sh\nprintf signed-in\n', { mode: 0o755 });
+        await symlink(binary, join(root, 'second', 'gh'));
+        const env = { PATH: [join(root, 'first'), join(root, 'second')].join(delimiter) };
+        const resolver = createPluginExecSystemToolResolver({
+            definitions: [{ toolId: 'gh', displayName: 'GitHub CLI', lookupNames: ['gh'] }],
+            baseEnv: env,
+            registerGrant() {},
+        });
+
+        const grant = await resolver.resolve({ toolId: 'gh', purpose: 'Read sign-in status' });
+        const status = spawnSync(grant.launch.executablePath, ['auth', 'status'], { env, encoding: 'utf8' });
+        expect(status.stdout).toBe('signed-in');
+    });
+
     it.skipIf(process.platform === 'win32')('preserves an unset Session PATH through lookup instead of reinheriting the host PATH', async () => {
         const root = await mkdtemp(join(tmpdir(), 'happier-system-tool-unset-path-'));
         temporaryRoots.add(root);

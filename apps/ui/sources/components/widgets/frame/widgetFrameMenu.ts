@@ -141,11 +141,17 @@ export function buildWidgetMoveActions(input: Readonly<{
     ];
 }
 
+/** The frame's bell as a menu's first line, where a finger can't bring it up by hovering. */
+export function buildWidgetBellActions(bell: Readonly<{ label: string; hint?: string; onPress: () => void }> | undefined): ItemAction[] {
+    return bell ? [{ id: 'tellMeWhen', title: bell.label, ...(bell.hint ? { subtitle: bell.hint } : {}), icon: 'bell' as const, onPress: bell.onPress }] : [];
+}
+
 /**
  * A configured copy's own entries in its ⋯ (lab `dashboards` dbind E), the same on every personal
  * surface: Edit inputs… repeating the current binding, then Rename.
  */
 export function buildWidgetInstanceActions(input: Readonly<{
+    bell?: Parameters<typeof buildWidgetBellActions>[0];
     editInputs?: Readonly<{ onPress: () => void; binding: string | null }> | undefined;
     onRename?: (() => void) | undefined;
     onMention?: (() => void) | undefined;
@@ -153,6 +159,7 @@ export function buildWidgetInstanceActions(input: Readonly<{
     onNetwork?: (() => void) | undefined;
 }>): ItemAction[] {
     return [
+        ...buildWidgetBellActions(input.bell),
         ...(input.onMention ? [{ id: 'mentionInComposer', title: t('entityDragDrop.composer.mentionInComposer'), icon: 'at' as const, onPress: input.onMention }] : []),
         ...(input.editInputs ? [{
             id: 'editInputs',

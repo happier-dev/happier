@@ -25,7 +25,11 @@ export function DeploymentMigrationSettings(props: Readonly<{
   const policy = props.detail.content?.ownServer;
   const editing = props.editing;
   const change = useDeploymentChangePress(editing?.review ?? null, editing?.onChanged ?? noop);
-  const [editingCommand, setEditingCommand] = React.useState(false);
+  // What the open editor began from: a save must not put this draft over a newer revision.
+  const [opened, setOpened] = React.useState<Readonly<{
+    environment: DeploymentEnvironmentReadDetailV1['environment']; policy: Policy }> | null>(null);
+  const editingCommand = opened !== null;
+  const [reviewed, setReviewed] = React.useState<typeof change.outcome>(null);
   const [service, setService] = React.useState(policy?.migration?.service ?? '');
   const [argv, setArgv] = React.useState(policy?.migration?.argv.join('\n') ?? '');
   const [pending, setPending] = React.useState(policy?.migration?.pendingCheck?.argv.join('\n') ?? '');
@@ -35,26 +39,31 @@ export function DeploymentMigrationSettings(props: Readonly<{
   const open = () => {
     setService(policy.migration?.service ?? ''); setArgv(policy.migration?.argv.join('\n') ?? '');
     setPending(policy.migration?.pendingCheck?.argv.join('\n') ?? '');
-    setBackup(policy.backupBeforeMigration !== false); setRecovery(policy.migrationFailurePolicy ?? 'ask'); setEditingCommand(true);
+    setBackup(policy.backupBeforeMigration !== false); setRecovery(policy.migrationFailurePolicy ?? 'ask');
+    setOpened({ environment: props.detail.environment, policy });
   };
-  const saved = policy.migration;
+  const base = opened?.policy ?? policy;
+  const saved = base.migration;
   const argvUnchanged = saved !== undefined && argv === saved.argv.join('\n');
   const pendingUnchanged = pending === (saved?.pendingCheck?.argv.join('\n') ?? '');
   const commandUnchanged = service === saved?.service && argvUnchanged && pendingUnchanged;
   const pendingCheck = pendingUnchanged ? saved?.pendingCheck : pending ? { argv: pending.split('\n') } : undefined;
-  const candidate = OwnServerEnvironmentConfigurationV1Schema.safeParse({ ...policy,
+  const candidate = OwnServerEnvironmentConfigurationV1Schema.safeParse({ ...base,
     migration: { service, argv: argvUnchanged ? saved.argv : argv.split('\n'), ...(pendingCheck ? { pendingCheck } : {}) },
     backupBeforeMigration: backup, migrationFailurePolicy: recovery });
   const save = () => {
-    if (!editing || !candidate.success) return;
-    const recoveryChanged = recovery !== (policy.migrationFailurePolicy ?? 'ask');
-    const recoveryOnly = recoveryChanged && commandUnchanged && backup === (policy.backupBeforeMigration !== false);
-    void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: {
+    if (!editing || !opened || !candidate.success) return;
+    const recoveryChanged = recovery !== (base.migrationFailurePolicy ?? 'ask');
+    const recoveryOnly = recoveryChanged && commandUnchanged && backup === (base.backupBeforeMigration !== false);
+    void change.press(() => editing.actions.updateEnvironment(opened.environment, { ownServer: {
       ...(commandUnchanged ? {} : { migration: candidate.data.migration }),
       ...(recoveryOnly ? {} : { backupBeforeMigration: backup }),
       ...(recoveryChanged ? { migrationFailurePolicy: recovery } : {}),
-    } })).then(success => { if (success) setEditingCommand(false); });
+    } })).then(success => { if (success) setOpened(null); });
   };
+  // Repeating a refused revision can only be refused again: reviewing the latest changes leaves the draft and reads them.
+  const banner = change.outcome?.kind === 'refused' && change.outcome.code === 'deployment_conflict'
+    ? { ...change.banner, retry: async () => { setReviewed(change.outcome); setOpened(null); editing?.onChanged(); } } : change.banner;
   return <><ItemGroup testID={id} title={t('projects.deployments.settingsSections.migrationTitle')}
     description={t('projects.deployments.settingsSections.migrationBody')}
     action={editing && !editingCommand ? <SectionActionButton testID={`${id}.edit`}
@@ -95,11 +104,11 @@ export function DeploymentMigrationSettings(props: Readonly<{
       {policy.migration && editing ? <Item testID={`${id}.remove`} title={t('common.remove')} disabled={change.running}
         onPress={() => { void change.press(() => editing.actions.updateEnvironment(props.detail.environment, { ownServer: { migration: null } })); }} /> : null}
     </>}
-    {change.outcome && editing ? <DeployOutcomeBanner controller={change.banner}
+    {change.outcome && change.outcome !== reviewed && editing ? <DeployOutcomeBanner controller={banner}
       machine={props.controllerMachineName} copy="setting" /> : null}
   </ItemGroup>
   {/* A form of sheet rows ends after its sheet: its one primary, then a quiet Cancel (R2-D15 ruling). */}
   {editing && editingCommand ? <ItemGroup surface="none"><InlineFormActions saveLabel={t('common.save')} cancelLabel={t('common.cancel')}
     onSave={save} saveDisabled={change.running || !candidate.success} saving={change.running}
-    onCancel={() => setEditingCommand(false)} saveTestID={`${id}.save`} cancelTestID={`${id}.cancel`} /></ItemGroup> : null}</>;
+    onCancel={() => setOpened(null)} saveTestID={`${id}.save`} cancelTestID={`${id}.cancel`} /></ItemGroup> : null}</>;
 }

@@ -1,5 +1,6 @@
 import * as React from 'react';
-import { useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { OPENAI_CONNECTED_ACCOUNT_SERVICE } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
@@ -43,14 +44,14 @@ function AssistantMark(props: Readonly<{ id: AssistantRecipe['id'] }>) {
     }
 }
 
-function recipeSummary(id: AssistantRecipe['id']): string {
-    switch (id) {
+function recipeSummary(recipe: AssistantRecipe): string {
+    switch (recipe.id) {
         case 'claude': return t('connectAssistant.summary.claude');
         case 'chatgpt': return t('connectAssistant.summary.chatgpt');
         case 'grokBot': return t('connectAssistant.summary.grokBotOAuth');
         case 'cursor': return t('connectAssistant.summary.cursorOAuth');
         case 'codex':
-        case 'claudeCode': return t('connectAssistant.summary.terminal');
+        case 'claudeCode': return t('connectAssistant.summary.terminal', { app: recipe.name });
         case 'other': return t('connectAssistant.summary.other');
     }
 }
@@ -66,6 +67,8 @@ export const AssistantRecipeRow = React.memo(function AssistantRecipeRow(props: 
     address: string | null;
     /** This assistant calls from outside and the address can't be reached from there. */
     outOfReach: boolean;
+    /** The address could not be read, so no assistant can be connected until a retry reads it. */
+    unavailable?: boolean;
     showDivider?: boolean;
     onCreateToken: () => void;
 }>) {
@@ -75,21 +78,22 @@ export const AssistantRecipeRow = React.memo(function AssistantRecipeRow(props: 
     return (
         <ExpandableItem
             testID={`${testID}.row`}
-            expanded={expanded}
+            expanded={expanded && !props.unavailable}
             onExpandedChange={setExpanded}
             showDivider={props.showDivider}
             header={({ headerProps }) => (
                 <Item
                     {...headerProps}
                     testID={testID}
+                    disabled={props.unavailable}
                     icon={<AssistantMark id={recipe.id} />}
                     title={recipe.name ?? t('connectAssistant.otherName')}
-                    subtitle={props.outOfReach ? t('connectAssistant.reach.needsPublic') : recipeSummary(recipe.id)}
+                    subtitle={props.outOfReach ? t('connectAssistant.reach.needsPublic') : recipeSummary(recipe)}
                     subtitleLines={0}
                 />
             )}
         >
-            {expanded ? <AssistantRecipeSteps {...props} testID={testID} /> : null}
+            {expanded && !props.unavailable ? <AssistantRecipeSteps {...props} testID={testID} /> : null}
         </ExpandableItem>
     );
 });
@@ -124,7 +128,7 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
         state: props.outOfReach ? 'upcoming' : 'current',
         title: t('connectAssistant.step.createToken'),
         detail: t('connectAssistant.step.createTokenBody', { app }),
-        body: (
+        action: (
             <RoundButton testID={`${testID}.create-token`} size="small" display="secondary"
                 title={t('settingsApiTokens.create.button')} disabled={props.outOfReach} onPress={props.onCreateToken} />
         ),
@@ -146,15 +150,14 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
             case 'claude':
                 return [
                     { key: 'open', state: first, title: t('connectAssistant.step.openClaude'), detail: t('connectAssistant.step.openClaudeBody'),
-                        body: handoff(t('connectAssistant.step.openClaude'), value => open(claudeConnectUrl(value))) },
+                        action: handoff(t('connectAssistant.step.openClaude'), value => open(claudeConnectUrl(value))) },
                     { key: 'add', title: t('connectAssistant.step.addClaude'), detail: t('connectAssistant.step.addClaudeBody') },
-                    approve(recipe.name),
                     { key: 'try', title: t('connectAssistant.step.tryIt'), detail: t('connectAssistant.step.tryItBody') },
                 ];
             case 'chatgpt':
                 return [
                     { key: 'copy', state: first, title: t('connectAssistant.step.copyChatgpt'), detail: t('connectAssistant.step.copyChatgptBody'),
-                        body: handoff(t('connectAssistant.step.copyAndOpen'), value => copyThenOpen(value, CHATGPT_CONNECT_URL)) },
+                        action: handoff(t('connectAssistant.step.copyAndOpen'), value => copyThenOpen(value, CHATGPT_CONNECT_URL)) },
                     { key: 'add', title: t('connectAssistant.step.addChatgpt'), detail: t('connectAssistant.step.addChatgptBody') },
                     approve(recipe.name),
                 ];
@@ -184,7 +187,7 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
             case 'other':
                 return [{
                     key: 'paste', state: first, title: t('connectAssistant.step.pasteAddress'), detail: t('connectAssistant.step.pasteAddressBody'),
-                    body: <RoundButton testID={`${testID}.create-token`} size="small" display="secondary"
+                    action: <RoundButton testID={`${testID}.create-token`} size="small" display="secondary"
                         title={t('settingsApiTokens.create.button')} onPress={props.onCreateToken} />,
                 }];
         }
@@ -200,7 +203,7 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
         return [{
             ...token,
             detail: recipe.id === 'cursor' ? t('connectAssistant.step.addCursorBody') : t('connectAssistant.step.addTerminalBody', { app: recipe.name }),
-            body: <>{token.body}{commandBlock(setup.code, setup.language, 'token-setup')}</>,
+            body: commandBlock(setup.code, setup.language, 'token-setup'),
         }];
     })() : null;
 
@@ -208,15 +211,17 @@ function AssistantRecipeSteps(props: React.ComponentProps<typeof AssistantRecipe
         <SectionContentRow showDivider={false} continuesRow leading={<RecipeGutter />}>
             <SetupSteps steps={steps} testID={`${testID}.steps`} />
             {offersToken ? (
-                <TextLinkButton
-                    testID={`${testID}.token-fallback`}
-                    label={t('connectAssistant.step.useTokenInstead')}
-                    size="body"
-                    expanded={tokenExpanded}
-                    onPress={() => setTokenExpanded(value => !value)}
-                />
+                <View style={styles.tokenFallback}>
+                    <TextLinkButton
+                        testID={`${testID}.token-fallback`}
+                        label={t('connectAssistant.step.useTokenInstead')}
+                        size="body"
+                        expanded={tokenExpanded}
+                        onPress={() => setTokenExpanded(value => !value)}
+                    />
+                    {tokenSteps ? <SetupSteps steps={tokenSteps} plain /> : null}
+                </View>
             ) : null}
-            {tokenSteps ? <SetupSteps steps={tokenSteps} plain /> : null}
         </SectionContentRow>
     );
 }
@@ -230,3 +235,10 @@ function HandoffGlyph() {
     const { theme } = useUnistyles();
     return <Icon name="arrow-square-out" size={ICON_SIZE.xs} color={theme.colors.text.primary} />;
 }
+
+const styles = StyleSheet.create((theme) => ({
+    tokenFallback: {
+        marginTop: theme.space.s12,
+        gap: theme.space.s12,
+    },
+}));

@@ -37,6 +37,7 @@ export type PrivateServiceExportRepositoryUpdate = Readonly<{
 
 export type PrivateServiceExportAuthoringResult = Readonly<{
   patch: ReturnType<typeof DeploymentEnvironmentContentPatchV1Schema.parse>;
+  authoredExport: ServiceExport;
   repositoryUpdate?: PrivateServiceExportRepositoryUpdate;
 }>;
 
@@ -154,21 +155,20 @@ function privateServiceExportPatch(definition: StoredDefinition, document: strin
   return patch;
 }
 
-function appendPrivateServiceExport(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection): ServiceExport[] {
+function appendPrivateServiceExport(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection) {
   const { reach } = selection;
   const serviceExports = (content.ownServer?.serviceExports ?? []).filter(entry => entry.key !== selection.key).map(privateExport);
   const shared = { key: selection.key, service: selection.service, containerPort: selection.containerPort, scheme: selection.scheme };
   if (serviceExports.some(entry => entry.service === shared.service && entry.containerPort === shared.containerPort
     && (reach.kind === 'happierNetwork' ? entry.exposure !== 'loopback'
       : entry.exposure !== 'privateNetwork' || entry.privateNetwork !== reach.privateNetwork))) return invalid();
-  serviceExports.push(reach.kind === 'happierNetwork'
+  const authoredExport: ServiceExport = reach.kind === 'happierNetwork'
     ? { ...shared, exposure: 'loopback', transport: { kind: 'iroh' } }
-    : { ...shared, exposure: 'privateNetwork', privateNetwork: reach.privateNetwork });
-  return serviceExports;
+    : { ...shared, exposure: 'privateNetwork', privateNetwork: reach.privateNetwork };
+  return { serviceExports: [...serviceExports, authoredExport], authoredExport };
 }
 
-/** Author the two existing Environment update content operands together. */
-export function buildPrivateServiceExportPatch(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection) {
+function buildStoredPrivateServiceExportAuthoring(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection) {
   const definition = storedDefinition(content);
   const { hostPort, reach } = selection;
   if (hostPort === undefined && reach.kind === 'privateNetwork') return invalid();
@@ -191,8 +191,21 @@ export function buildPrivateServiceExportPatch(content: DeploymentEnvironmentCon
     host_ip: reach.kind === 'happierNetwork' ? '127.0.0.1' : reach.hostAddress,
     protocol: 'tcp',
   }]);
-  const serviceExports = appendPrivateServiceExport(content, selection);
-  return privateServiceExportPatch(definition, storedComposeDocumentText(document), serviceExports);
+  const { serviceExports, authoredExport } = appendPrivateServiceExport(content, selection);
+  const patch = privateServiceExportPatch(definition, storedComposeDocumentText(document), serviceExports);
+  return { patch, authoredExport };
+}
+
+/** Author the two existing Environment update content operands together. */
+export function buildPrivateServiceExportPatch(content: DeploymentEnvironmentContentV1, selection: PrivateServiceExportSelection) {
+  return buildStoredPrivateServiceExportAuthoring(content, selection).patch;
+}
+
+function nextPrivateServiceExportKey(content: DeploymentEnvironmentContentV1, preferredKey: string): string {
+  const keys = new Set(content.ownServer?.serviceExports?.map(entry => entry.key));
+  let key = preferredKey;
+  for (let suffix = 2; keys.has(key); suffix += 1) key = `${preferredKey}-${suffix}`;
+  return key;
 }
 
 /**
@@ -203,10 +216,11 @@ export function buildPrivateServiceExportPatch(content: DeploymentEnvironmentCon
  */
 export function buildPrivateServiceExportAuthoring(
   content: DeploymentEnvironmentContentV1,
-  selection: PrivateServiceExportSelection,
+  request: Omit<PrivateServiceExportSelection, 'key'> & { key?: string },
 ): PrivateServiceExportAuthoringResult {
+  const selection = { ...request, key: request.key ?? nextPrivateServiceExportKey(content, request.service) };
   if (content.definition.kind === 'stored') {
-    return { patch: buildPrivateServiceExportPatch(content, selection) };
+    return buildStoredPrivateServiceExportAuthoring(content, selection);
   }
   if (content.definition.kind !== 'repository') {
     throw Object.assign(new Error('needs_repository'), { code: 'needs_repository' });
@@ -214,10 +228,11 @@ export function buildPrivateServiceExportAuthoring(
   const { hostPort, reach } = selection;
   if (hostPort === undefined && reach.kind === 'privateNetwork') return invalid();
   if (hostPort !== undefined) DeploymentServiceExportV1Schema.shape.containerPort.parse(hostPort);
-  const serviceExports = appendPrivateServiceExport(content, selection);
+  const { serviceExports, authoredExport } = appendPrivateServiceExport(content, selection);
   const patch = DeploymentEnvironmentContentPatchV1Schema.parse({ ownServer: { serviceExports } });
   return {
     patch,
+    authoredExport,
     repositoryUpdate: {
       ref: content.definition.ref,
       composePath: content.definition.compose?.path ?? 'compose.yaml',

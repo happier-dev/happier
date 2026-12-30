@@ -435,6 +435,7 @@ describe('HomeAuthenticationFlow', () => {
             />
         </AuthProvider></StepMotionStage>);
 
+        expect(screen.findByTestId(testId)?.findAllByType(Icon).map(icon => icon.props.name)).toContain(iconHint);
         await screen.pressByTestIdAsync(testId);
         if (host === 'tauri') {
             const start = boundary.request.mock.calls.find(([url]) => String(url).includes(`/external/${providerId}/params`));
@@ -471,7 +472,8 @@ describe('HomeAuthenticationFlow', () => {
         const serverUrl = 'https://home.example.test';
         const actions = ([
             ['provision', 'keyed'], ['provision', 'keyless'], ['login', 'keyless'],
-        ] as const).map(([action, mode]) => actionFromEntry({ kind: 'authenticate', methodId: 'github', action, mode, origin: 'home' }));
+        ] as const).map(([action, mode]) => actionFromEntry({ kind: 'authenticate', methodId: 'github', action, mode, origin: 'home',
+            presentation: { displayName: 'GitHub' } }));
         const screen = await renderScreen(<StepMotionStage><AuthProvider initialCredentials={null}>
             <HomeAuthenticationFlow
                 target={{ kind: 'descriptor', authority: 'account_directory', descriptor: {
@@ -495,12 +497,22 @@ describe('HomeAuthenticationFlow', () => {
         expect(boundary.openURL).toHaveBeenCalledExactlyOnceWith('https://github.example.test/authorize');
     });
 
-    it('runs native Team mTLS through the shared executor and persists its admission continuation', async () => {
+    it.each(['login', 'connect'] as const)('starts native Team certificate %s and lets the person cancel', async action => {
         boundary.platformOS = 'ios';
+        const connect = action === 'connect';
+        const credentials = connect ? { token: 'existing-account-token', secret: 'recovered-key' } : null;
+        const serverUrl = 'https://home.example.test';
+        const serverId = 'srv_home';
+        if (credentials) expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, credentials)).toBe(true);
         boundary.request.mockImplementation(async () => Response.json({
-            startUrl: '/v1/auth/mtls/start?request=exact-team', admissionReference: 'r'.repeat(43),
+            startUrl: '/v1/auth/mtls/start?request=exact-team',
+            ...(connect ? {} : { admissionReference: 'r'.repeat(43) }),
         }));
-        const screen = await renderScreen(<AuthProvider initialCredentials={null}>
+        const selectedAction = connect
+            ? actionFromEntry({ kind: 'authenticate', methodId: 'mtls', action: 'connect', mode: 'keyed', origin: 'home',
+                presentation: { displayName: 'Certificate' } })
+            : mtlsAction;
+        const screen = await renderScreen(<AuthProvider initialCredentials={credentials}>
             <HomeAuthenticationFlow
                 target={{
                     kind: 'descriptor',
@@ -513,30 +525,43 @@ describe('HomeAuthenticationFlow', () => {
                         endpoints: [{ kind: 'https', url: 'https://home.example.test' }],
                     },
                 }}
-                actions={[mtlsAction]}
+                actions={[selectedAction]}
                 returnTo="/teams/team-1/sign-in?target=srv_home"
-                teamAdmission={{ teamId: 'team-1' }}
+                teamAdmission={{ teamId: 'team-1', accountSelection: 'current' }}
                 onAuthenticated={vi.fn()}
                 onBack={vi.fn()}
             />
         </AuthProvider>);
 
-        await screen.pressByTestIdAsync('home-auth-mtls-login-keyless');
+        const actionId = `home-auth-mtls-${action}-${selectedAction.action.mode}`;
+        await screen.pressByTestIdAsync(actionId);
 
         expect(boundary.request.mock.calls.map(([url, init]) => ({
-            url: String(url), body: JSON.parse(String(init.body)),
+            url: String(url), body: JSON.parse(String(init.body)), authorization: new Headers(init.headers).get('authorization'),
         }))).toEqual([{
             url: 'https://home.example.test/v1/auth/mtls/start',
-            body: { returnTo: expect.stringMatching(/:\/\/\/mtls$/), teamId: 'team-1', proofHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
+            authorization: credentials ? `Bearer ${credentials.token}` : null,
+            body: {
+                returnTo: expect.stringMatching(/:\/\/\/mtls$/), teamId: 'team-1', proofHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+                ...(connect ? { purpose: 'account_identity_connect' } : {}),
+            },
         }]);
         expect(boundary.openURL).toHaveBeenCalledWith('https://home.example.test/v1/auth/mtls/start?request=exact-team');
         expect(await TokenStorage.readPendingExternalAuthStateForServerUrl('https://home.example.test', { serverId: 'srv_home' }))
-            .toMatchObject({ serverMismatch: false, value: { teamContinuation: { teamId: 'team-1', admissionReference: 'r'.repeat(43) } } });
+            .toMatchObject({ serverMismatch: false, value: { teamContinuation: {
+                teamId: 'team-1', ...(connect ? { purpose: 'account_identity_connect' } : { admissionReference: 'r'.repeat(43) }),
+            } } });
 
         await screen.pressByTestIdAsync('oauth-browser-wait-back');
-        expect(screen.findByTestId('home-auth-mtls-login-keyless')).toBeTruthy();
+        expect(screen.findByTestId(actionId)).toBeTruthy();
         expect((await TokenStorage.readPendingExternalAuthStateForServerUrl(
             'https://home.example.test', { serverId: 'srv_home' },
         )).value).toBeNull();
+        if (connect) {
+            await screen.pressByTestIdAsync(actionId);
+            expect(boundary.openURL).toHaveBeenCalledTimes(2);
+            expect(await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId })).toEqual(credentials);
+            await screen.pressByTestIdAsync('oauth-browser-wait-back');
+        }
     });
 });

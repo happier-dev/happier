@@ -1,8 +1,10 @@
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { describe, expect, it, vi } from 'vitest';
+import { computeActionInputApprovalDigestV1 } from './decisionAuthority.js';
 import { actionStartTargetUnavailableV1 } from './executor/actionStartDiagnostics.js';
 
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
+import { ApprovalProfileV1Schema, resolveProfiledActionsSettingsV1 } from './approvalProfiles.js';
 import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from './actionExecutor.js';
 import type { ApiTokenGrantV1 } from '../auth/apiTokenGrant.js';
 import { createActionExecutorWithEmptyAutomationPort } from './executor/actionAutomationAdmission.testkit.js';
@@ -10,6 +12,7 @@ import { createProfileOperations } from '../profiles/profileOperations.js';
 import { createProfileActionExecuteV1 } from '../profiles/profileActionsV1.js';
 import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
+import { ExecutionRunStartInputSchema } from './specs/executionRuns.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { buildAcpConfigOptionOverridesV1 } from '../sessions/metadata/metadataOverridesV1.js';
@@ -159,6 +162,40 @@ const RUN_START_BASE = {
   ioMode: 'request_response',
 } as const;
 
+it('carries the exact review after a refused Run start and accepts it on retry', async () => {
+  const actionId = 'execution.run.start';
+  const input = RUN_START_BASE;
+  const deps = createDeps({ readActionsSettings: () => ActionsSettingsV1Schema.parse({
+    v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } },
+  }) });
+  const executor = createActionExecutor(deps);
+  const start = (requestId: string, reviewDigest?: string) => executor.execute(actionId, input, {
+    serverId: 'home', runtimeAccountId: 'alice', surface: 'ui', authority: 'present_user',
+    actionCaller: { kind: 'host' }, interactivePresentation: 'unavailable', actionRequestId: requestId,
+    ...(reviewDigest ? { presentUserConfirmation: {
+      actionId, inputDigest: computeActionInputApprovalDigestV1(actionId, ExecutionRunStartInputSchema.parse(input)), reviewDigest, requestId,
+      accountId: 'alice', serverId: 'home', target: null,
+    } } : {}),
+  });
+
+  const ask = await start('ask');
+  const refused = await start('stale-start', 'A'.repeat(43));
+  const carried = {
+    review: { actionArgs: expect.objectContaining({ sessionId: 's1', instructions: input.instructions }) },
+    reviewDigest: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u),
+    executionRunStart: { runCreation: 'noRunCreated' },
+  };
+  expect(ask).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required', details: carried });
+  expect(refused).toMatchObject({ ok: false, errorCode: 'action_interactive_review_required', details: carried });
+  if (ask.ok || refused.ok) throw new Error('Expected the Start to ask for review');
+  expect(refused.details).toMatchObject(ask.details as object);
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+  const { reviewDigest } = refused.details as { reviewDigest: string };
+  const retried = await start('confirmed-start', reviewDigest);
+  expect(retried, retried.ok ? undefined : retried.errorCode).toMatchObject({ ok: true, result: { runId: 'run_1' } });
+  expect(deps.executionRunStart).toHaveBeenCalledTimes(1);
+});
+
 function createRunPresetActionPort(presetId: string, fields: () => Readonly<{ agentTargetKey?: string; permission?: 'read-only' | 'yolo'; crewId?: string; model?: false;
   connectedAccounts?: unknown; approvalProfileId?: string; effort?: string; workspaceWrites?: 'allow' | 'deny';
   secret?: 'personal' | 'stored' | 'deleted' | 'unbound'; capabilitySelection?: unknown; codingPromptBehaviorOverrides?: unknown }>) {
@@ -210,11 +247,33 @@ it.each(['ui', 'cli'] as const)('starts a Run with its Preset’s workspace limi
   expect(ExecutionRunStartRequestSchema.parse(requests[1]![1])).toMatchObject({ workspaceWrites: 'deny' });
 });
 
+it('explains why a Run cannot start when its Preset is no longer visible', async () => {
+  const deps = createDeps({ profileActionExecute: createProfileActionExecuteV1({
+    operations: createProfileOperations({
+      readCatalog: () => ({ status: 'ready', source: 'destination', authority: 'inactive', control: null,
+        controlRevision: 'absent', records: [], diagnostics: [], referenceGuardRevision: 1 }),
+      writeRecord: async () => { throw new Error('Run start must not write a Preset'); },
+      deleteRecord: async () => { throw new Error('Run start must not delete a Preset'); },
+    }),
+  }) });
+  const { backendTarget: _backendTarget, permissionMode: _permissionMode, ...base } = RUN_START_BASE;
+  const result = await createActionExecutor(deps).execute('execution.run.start', {
+    ...base, intent: 'agent', presetId: 'former-team-preset',
+  }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
+
+  expect(result).toMatchObject({ ok: false, errorCode: 'target_unavailable',
+    error: expect.stringMatching(/Preset is no longer available.*Choose another Preset/),
+    details: { executionRunStart: { runCreation: 'noRunCreated' },
+      agentStartRefusal: { reason: 'profile_unavailable' } },
+  });
+  expect(deps.executionRunStart).not.toHaveBeenCalled();
+});
+
 it.each([
   { name: 'Preset only', target: true, permission: true, expected: 'read_only' },
   { name: 'a Preset without a model', target: true, permission: true, model: false, expected: 'read_only' },
   { name: 'explicit caller fields', target: true, permission: true, explicit: true, expected: 'default' },
-  { name: 'Preset missing permission', target: true, permission: false, issue: 'permissionMode' },
+  { name: 'Preset missing permission', target: true, permission: false, expected: 'read_only' },
   { name: 'Preset missing backend target', target: false, permission: false, explicitPermission: 'read_only', issue: 'backendTarget' },
   { name: 'without a Preset', target: true, permission: true, omitPreset: true, issue: 'permissionMode' },
   { name: 'a Session Role', target: true, permission: true, roleId: 'session-role' },
@@ -374,6 +433,104 @@ const START_CONTEXT = {
   callerPermissionCeiling: 'read-only',
 } as const;
 const START_TARGET_KEY = buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } });
+
+it.each([
+  { sourceInputId: 'original-request' },
+  { sourceInputId: 'worker-update-occurrence', requestLocalId: 'original-request' },
+])('names the original request beside the public Run request of an Agent delegation ($sourceInputId)', async (source) => {
+  const deps = createDeps();
+  const response = await createActionExecutor(deps).execute('subagents.delegate.start', {
+    sessionId: 's1', backendTargetKeys: [START_TARGET_KEY], instructions: 'Check the outcome',
+  }, {
+    ...RUN_DISPATCHER_CALLER, authority: 'account_automation', actionCaller: START_CONTEXT.caller,
+    sessionInputSource: { sourceSessionId: 's1', sourceTurnId: 'starting-turn', ...source, via: 'action' },
+  });
+
+  expect(response, JSON.stringify(response)).toMatchObject({ ok: true });
+  const [, request, options] = vi.mocked(deps.executionRunStart!).mock.calls[0]!;
+  expect(ExecutionRunStartRequestSchema.parse(request).launchOrigin).toEqual({ kind: 'session', sessionId: 's1' });
+  expect(options?.executionRunLaunchOrigin).toEqual({
+    kind: 'session', sessionId: 's1', startedBy: { requestLocalId: 'original-request' },
+  });
+});
+
+it.each([
+  { actionId: 'execution.run.start', input: RUN_START_BASE },
+  { actionId: 'subagents.delegate.start', input: { backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'subagents.plan.start', input: { backendTargetKeys: [START_TARGET_KEY] } },
+  { actionId: 'review.start', input: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: START_TARGET_KEY }] } },
+  { actionId: 'session.spawn_new', input: {
+    executionTarget: { serverId: 'home', machineId: 'm1' }, directory: { kind: 'path', path: '/workspace' },
+    agentTarget: parseBackendTargetKeyV2(START_TARGET_KEY),
+  } },
+] as const)('replays $actionId with the Agent’s admitted profile source', async ({ actionId, input }) => {
+  for (const derived of [true, false]) {
+    const artifactId = 'profile-source-approval';
+    const profileId = 'custom:agent-start';
+    const account = { serverId: 'home', serverIdentityId: 'home', runtimeAccountId: 'account' };
+    let stored: ApprovalRequestV2 | null = null;
+    let currentDerived = derived;
+    let sessionPolicyReads = 0;
+    const profile = ApprovalProfileV1Schema.parse({ id: profileId, name: 'Release Review', approvalWaivedSurfaces: {
+      'deployments.deploy': ['agent'],
+    } });
+    const readProfile = (id: string | null | undefined) => bindApprovalProfileV1([{
+      id: profileId, profile, access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 },
+    }], id);
+    const requesterPolicy = ActionsSettingsV1Schema.parse({ v: 1, actions: {
+      [actionId]: { approvalRequiredSurfaces: ['agent'] },
+      'deployments.deploy': { approvalRequiredSurfaces: ['agent'] },
+    } });
+    const downstreamPolicy: unknown[] = [];
+    const readPolicy = (id: string | null | undefined, teamOrGroupDerived: boolean | undefined) => {
+      const { settings } = resolveProfiledActionsSettingsV1(requesterPolicy, id, {
+        boundProfile: readProfile(id), approvalProfileTeamOrGroupDerived: teamOrGroupDerived,
+      });
+      downstreamPolicy.push(settings?.actions?.['deployments.deploy']?.approvalRequiredSurfaces ?? []);
+    };
+    const deps = createDeps({
+      readActionApprovalProfileId: async () => {
+        sessionPolicyReads++;
+        return { approvalProfileId: profileId, approvalProfileTeamOrGroupDerived: currentDerived };
+      },
+      readApprovalProfile: readProfile,
+      executionRunStart: async (_session, request, options) => {
+        readPolicy(request.approvalProfileId, options?.approvalProfileTeamOrGroupDerived);
+        return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      },
+      sessionSpawnNew: async args => {
+        readPolicy(args.approvalProfileId, args.context?.approvalProfileTeamOrGroupDerived);
+        return { type: 'success', disposition: 'created', sessionId: 'new-session',
+          executionTarget: { serverId: 'home', machineId: 'm1' },
+          organizationPlacement: { folderId: null, tagIds: [] }, initialInput: { status: 'notRequested' } };
+      },
+      reviewEnginesList: async () => ({ items: [{ targetKey: START_TARGET_KEY, label: 'Codex', enabled: true }] }),
+      approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request, expectedStatus }) => {
+        const transition = decideApprovalRequestTransition(stored!, request, { expectedStatus });
+        if (transition.ok) stored = ApprovalRequestV2Schema.parse(request);
+        return transition.ok ? { ok: true } : transition;
+      },
+      isApprovalExecutionOriginCurrent: async () => true,
+    });
+    const executor = createActionExecutor(deps);
+    const started = await executor.execute(actionId, {
+      ...(actionId === 'session.spawn_new' ? {} : { sessionId: 's1', instructions: 'Do the work' }), ...input,
+    }, { ...RUN_DISPATCHER_CALLER, ...account, actionCaller: START_CONTEXT.caller, defaultSessionMachineId: 'm1',
+      actionRequestId: 'start', actionsSettings: requesterPolicy });
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId } });
+    expect(downstreamPolicy).toEqual([]);
+    const readsAtAdmission = sessionPolicyReads;
+    currentDerived = !derived;
+    const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+      ...account, surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, actionRequestId: 'decide',
+    });
+    expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { execution: { ok: true } } });
+    expect(downstreamPolicy).toEqual([derived ? ['agent'] : []]);
+    expect(sessionPolicyReads).toBe(readsAtAdmission);
+  }
+});
 
 it.each([
   { actionId: 'voice_agent.start', permissionMode: undefined, expected: 'default' },
@@ -821,6 +978,30 @@ it('does not turn an omitted attached Review selection into an explicit Account-
   expect(received[0]).not.toHaveProperty('childSelection');
 });
 
+it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
+  'uses the other Agent’s default when the Session requests an unconfigured child through %s', async actionId => {
+    const target = parseBackendTargetKeyV2(START_TARGET_KEY);
+    const lead = parseBackendTargetKeyV2('agent:happier.agent.claude/claude');
+    const context = { ...START_CONTEXT, baseline: { ...START_CONTEXT.baseline, configuration: { agentTarget: lead } } };
+    const received: unknown[] = [];
+    const deps = createDeps({ resolveAgentStartContext: async () => context,
+      executionRunStart: async (_id, input) => {
+        received.push(input);
+        return { runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' };
+      } });
+    const action = createActionExecutor(deps);
+    const caller = { ...RUN_DISPATCHER_CALLER, actionCaller: context.caller, agentStartContext: context };
+    const input = actionId === 'execution.run.start' ? { ...RUN_START_BASE, backendTarget: target }
+      : { sessionId: 's1', instructions: 'Do the work', backendTargetKeys: [START_TARGET_KEY] };
+
+    expect(await action.execute(actionId, input, caller)).toMatchObject({ ok: true });
+    expect(received[0]).toMatchObject({ childSelection: 'agentDefault' });
+    expect(await action.execute(actionId, { ...input, connectedServices: 'native' }, caller)).toMatchObject({ ok: true });
+    expect(received[1]).toMatchObject({ connectedServices: null });
+    expect(received[1]).not.toHaveProperty('childSelection');
+  },
+);
+
 it.each(['execution.run.start', 'review.start', 'subagents.delegate.start'] as const)(
   'leaves the model, Provider and sign-ins of its own Session to the Run host through %s', async actionId => {
     const connectedServices = { v: 2 as const, bindingsByServiceId: {
@@ -1173,7 +1354,9 @@ it.each(['subagents.plan.start', 'subagents.delegate.start'] as const)(
         notifyParentOnCompletion,
       }, UI_CALLER);
       expect(result).toMatchObject({ ok: true });
-      expect(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]).toMatchObject({ notifyParentOnCompletion });
+      const request = ExecutionRunStartRequestSchema.parse(vi.mocked(deps.executionRunStart).mock.calls[0]?.[1]);
+      expect(request).toMatchObject({ notifyParentOnCompletion });
+      expect(request.intentInput).not.toHaveProperty('notifyParentOnCompletion');
     }
   },
 );
@@ -1201,6 +1384,18 @@ it('compares actual selections and carries admitted depth only as host context',
   });
   expect(result).toMatchObject({ ok: true });
   expect(deps.executionRunStart).toHaveBeenCalledWith('s1', expect.not.objectContaining({ workDepth: expect.anything() }), expect.objectContaining({ workDepth: 3 }));
+});
+
+it('carries the place admitted by the lead to the Run start effect', async () => {
+  const deps = createDeps();
+  const result = await createActionExecutor(deps).execute('execution.run.start', RUN_START_BASE, {
+    ...RUN_DISPATCHER_CALLER,
+    agentStartContext: { ...START_CONTEXT, workCapacityV1: { freePlaces: 1 } },
+  });
+  expect(result).toMatchObject({ ok: true });
+  const [, request, options] = vi.mocked(deps.executionRunStart).mock.calls[0]!;
+  expect(options?.workCapacityShareV1).toBe(1);
+  expect(request).not.toHaveProperty('workCapacityShareV1');
 });
 
 it.each(['agent_start_context_unavailable', 'role_source_incomplete'] as const)('fails closed when the host cannot resolve an agent start baseline: %s', async reason => {

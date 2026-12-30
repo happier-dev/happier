@@ -1,32 +1,59 @@
+import stringWidth from 'string-width';
+
+const graphemes = new Intl.Segmenter();
+
+function takeStart(segments: Intl.Segments, width: number): string {
+  let text = '';
+  for (const { segment } of segments) {
+    width -= stringWidth(segment);
+    if (width < 0) break;
+    text += segment;
+  }
+  return text;
+}
+
+function takeEnd(segments: Intl.Segments, end: number, width: number): string {
+  let text = '';
+  while (end > 0) {
+    const part = segments.containing(end - 1);
+    if (!part) break;
+    width -= stringWidth(part.segment);
+    if (width < 0) break;
+    text = part.segment + text;
+    end = part.index;
+  }
+  return text;
+}
+
 export function truncateEnd(value: string, width: number): string {
   const text = String(value ?? '');
   if (width <= 0) return '';
-  if (text.length <= width) return text;
-  if (width <= 1) return text.slice(0, width);
-  return text.slice(0, width - 1) + '…';
+  if (stringWidth(text) <= width) return text;
+  const segments = graphemes.segment(text);
+  if (width <= 1) return takeStart(segments, width);
+  return takeStart(segments, width - 1) + '…';
 }
 
 export function truncateMiddle(value: string, width: number): string {
   const text = String(value ?? '');
   if (width <= 0) return '';
-  if (text.length <= width) return text;
-  if (width <= 3) return text.slice(0, width);
+  if (stringWidth(text) <= width) return text;
+  const segments = graphemes.segment(text);
+  if (width <= 3) return takeStart(segments, width);
   const remaining = width - 1;
-  const headLen = Math.floor(remaining * 0.4);
-  const tailLen = remaining - headLen;
-  return `${text.slice(0, headLen)}…${text.slice(text.length - tailLen)}`;
+  const headWidth = Math.floor(remaining * 0.4);
+  const tailWidth = remaining - headWidth;
+  return `${takeStart(segments, headWidth)}…${takeEnd(segments, text.length, tailWidth)}`;
 }
 
 export function padRight(value: string, width: number): string {
   const text = String(value ?? '');
-  if (text.length >= width) return text;
-  return text + ' '.repeat(width - text.length);
+  return text + ' '.repeat(Math.max(0, width - stringWidth(text)));
 }
 
 export function padLeft(value: string, width: number): string {
   const text = String(value ?? '');
-  if (text.length >= width) return text;
-  return ' '.repeat(width - text.length) + text;
+  return ' '.repeat(Math.max(0, width - stringWidth(text))) + text;
 }
 
 export type SessionSelectorColumnLayout = Readonly<{

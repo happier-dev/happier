@@ -1,5 +1,11 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1 } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
+
+export const TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1 = 'Entry content is not available on this computer.';
+export function triageExactReadContentWithheldError(reason: typeof TASK_EXACT_READ_CONTENT_WITHHELD_REASON_V1): PluginError {
+  return new PluginError({ code: reason, message: TRIAGE_EXACT_READ_CONTENT_WITHHELD_MESSAGE_V1, retryable: false, effectAttempted: false });
+}
 
 export function disconnectedSource() {
   return {
@@ -14,6 +20,10 @@ export function disconnectedSourceError(): PluginError {
   return new PluginError({
     code: refused.code, message: refused.remedy, effectAttempted: false, details: refused,
   });
+}
+
+export function isRetryableTriageSourceFailureV1(failure: TriageSourceFailureV1): boolean {
+  return failure.class === 'transient' || failure.class === 'rateLimit';
 }
 
 export function sourceResourceReadError(failure: TriageSourceFailureV1): PluginError {

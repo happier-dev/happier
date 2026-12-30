@@ -4,6 +4,7 @@ import type {
 } from '@happier-dev/triage-protocol/v1';
 import type { PluginContributionIdentity } from '@happier-dev/plugin-sdk/manifest';
 import { triageSourceBindingComponentsV1 } from '@happier-dev/triage-protocol/v1';
+export { sameTriageEntryReference } from '@happier-dev/plugin-sdk/protocol';
 
 /**
  * The identity components of every durable tag, in the exact order the identity
@@ -54,22 +55,6 @@ export function sameTriageSourceIdentity(
     right: PluginContributionIdentity,
 ): boolean {
     return left.pluginId === right.pluginId && left.localId === right.localId;
-}
-
-/**
- * Whether two source-published references identify the same Triage entry.
- * This is intentionally component-wise: callers use it at admission and
- * dispatch boundaries where reconstructing a joined identity would create a
- * second parser for the durable entry tuple.
- */
-export function sameTriageEntryReference(
-    left: TriageEntryRefV1,
-    right: TriageEntryRefV1,
-): boolean {
-    return sameTriageSourceIdentity(left.source, right.source)
-        && left.kindId === right.kindId
-        && left.collisionScope === right.collisionScope
-        && left.entryId === right.entryId;
 }
 
 /**

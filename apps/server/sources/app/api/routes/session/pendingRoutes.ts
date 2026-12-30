@@ -1,9 +1,12 @@
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { SessionPendingWithdrawReasonV1Schema } from "@happier-dev/protocol/sessions/control/pendingWithdrawV1";
 import { PENDING_DELIVERY_HIDDEN_DISCARDED_REASONS_V1, PendingDeliveryFailureCauseV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
+import { AgentSessionSelectionV1Schema } from '@happier-dev/protocol/runtime';
+import { SignedBrokerPressV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import { TEAM_PRINCIPAL_ROLES_V1 } from '@happier-dev/protocol/teams';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { z } from "zod/mini";
+import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { sendTransactionUnavailable } from '@/app/api/utils/sendTransactionUnavailable';
 import { AutonomousExchangeControlRequestV1Schema, AutonomousExchangeStatusV1Schema } from '@happier-dev/protocol/sessions/messages/autonomousExchangeV1';
 import { SessionMessageReplyAdmissionV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
@@ -17,6 +20,7 @@ import {
     enqueuePendingMessage,
     enqueuePendingTemplateOnboarding,
     listPendingMessages,
+    readPendingHomeSessionInputPicture,
     needsPendingSessionHydration,
     listOwnedPendingResetStartReceivers,
     listPendingResetStarts,
@@ -58,7 +62,7 @@ import { log } from "@/utils/logging/log";
 import { isSessionAgentTransitionDividerLocalId } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { ExecutionRunIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { SessionExecutionRunPendingEnqueueRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
-import { PendingDeliveryBlockedReasonSchema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG, PendingDeliveryBlockedReasonSchema, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { PendingLocalIdSchema } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { PendingMessageMutationFingerprintV1Schema } from '@happier-dev/protocol/sessions/pending/pendingMessageMutationFingerprintV1';
 import { DEFAULT_PENDING_REQUESTED_ACTION_V1, PENDING_NATIVE_ANSWER_REQUESTED_ACTION, PendingMessageRequestedActionV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
@@ -67,6 +71,7 @@ import { SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnv
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { sendJsonWithHttpEntityTag } from "@/app/api/utils/httpEntityTag";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
+import { captureHomeCloudActionRequester } from "@/app/session/cloud/homeCloudRequester";
 import { PendingActivationFailureQueryV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { PENDING_RESET_START_RECEIVERS_PATH_V1, PendingResetStartReceiversV1Schema, PENDING_RESET_STARTS_READ_BATCH_PATH, PendingResetStartsReadBatchInputV1Schema, PendingResetStartsReadInputV1Schema, PendingResetStartsReadResultV1Schema } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
@@ -79,16 +84,16 @@ import { SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1, SESSION_PENDING_AUTOMATED_INP
 import { SessionPendingEnqueueByMachineResponseV1Schema, SessionPendingTemplateOnboardingRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
 import { MachineReachDenialDetailsV1Schema } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { readRequestMachineDriveCaller } from '@/app/machines/machineDriveReach';
-import { UsageTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
+import { UsageWriteTimingBoundsV1Schema } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 type SessionStoredMessageContent = z.infer<typeof SessionStoredMessageContentSchema>;
-const pendingUsageTimingSchema = z.optional(z.nullable(UsageTimingBoundsV1Schema));
 const PendingWithdrawBodySchema = z.strictObject({ reason: z.optional(SessionPendingWithdrawReasonV1Schema) });
 
 function toPendingJson(row: PendingMessageRow) {
     return {
         localId: row.localId,
         ...(row.hostFollowInput ? { hostFollowInput: row.hostFollowInput } : {}),
+        ...(row.startedWorkReturnAdmitted ? { startedWorkReturnAdmitted: true } : {}),
         ...(row.reactionWakeAdmitted ? { reactionWakeAdmitted: row.reactionWakeAdmitted } : {}),
         ...(row.startAskedByOwner ? { startAskedByOwner: true } : {}),
         ...(row.personMessageAt !== undefined ? { personMessageAt: row.personMessageAt } : {}),
@@ -393,7 +398,7 @@ ORDER BY op."__ord" ASC NULLS LAST`;
             authorAccountId: row.authorAccountId,
         })));
 
-    const pending = pendingRows.map((row, index) => mapPendingMessageRow(row, actors[index] ?? null));
+    const pending = pendingRows.map((row, index) => mapPendingMessageRow(row, actors[index] ?? null, decision.access.level === 'owner'));
     if (!params.includeDiscarded) {
         return { ok: true, pending };
     }
@@ -537,6 +542,28 @@ export function sessionPendingRoutes(app: Fastify) {
             rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending') },
     }, async request => listPendingResetStarts({ actorUserId: request.userId,
         authentication: readSessionAccessAuthenticationFromRequest(request), sources: request.body.sources }));
+    app.get('/v2/sessions/:sessionId/pending/:localId/pictures/:uploadId', {
+        preHandler: app.authenticate,
+        config: {
+            restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' },
+            apiTokenSessionAction: 'session.transcript.get',
+            rateLimit: resolveApiHotEndpointRateLimit(process.env, 'session.pending'),
+        },
+        schema: { params: z.object({ sessionId: z.string(), localId: PendingLocalIdSchema, uploadId: z.string() }) },
+    }, async (request, reply) => {
+        const result = await readPendingHomeSessionInputPicture({
+            ...request.params,
+            accountId: request.userId,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+        });
+        if (!result.ok) {
+            const status = pendingAuthenticationStatus(result.error);
+            if (status !== null) return reply.code(status).send({ error: result.error });
+        }
+        if (!result.ok || !result.picture) return reply.code(404).send({ error: 'picture_not_found' });
+        return reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff')
+            .type(result.picture.mimeType).send(result.picture.bytes);
+    });
     registerSessionPendingResource(app, false);
     registerSessionPendingResource(app, true);
 }
@@ -559,6 +586,8 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                             .union([z.literal("true"), z.literal("false"), z.literal("1"), z.literal("0")])),
                         projection: z.optional(z.literal("localIds")),
                         includeNativeAnswers: z.optional(z.literal('1')),
+                        reconcileAdmittedStart: z.optional(z.literal('1')),
+                        activationRequestId: z.optional(z.string().check(z.minLength(1))),
                     })),
             },
             config: {
@@ -574,10 +603,11 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             const projection: PendingMessageListProjection = request.query?.projection ?? "full";
 
             const authentication = readSessionAccessAuthenticationFromRequest(request);
+            const activationRequestId = request.query?.activationRequestId;
             const includeNativeAnswers = request.query?.includeNativeAnswers === '1' && projection === 'full'
                 && !request.params.runId && authentication.authority === 'present_user'
                 && !authentication.sessionRuntimePrincipal && !authentication.sentByEmbedVisitor;
-            const fastRes = !request.params.runId
+            const fastRes = !request.params.runId && activationRequestId === undefined
                 ? await tryListMainPendingMessagesPostgres({
                     actorUserId: request.userId,
                     sessionId,
@@ -592,6 +622,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 authentication,
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
+                ...(activationRequestId !== undefined ? { activationRequestId } : {}),
                 includeDiscarded,
                 includeNativeAnswers,
                 projection,
@@ -615,9 +646,24 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             if (request.params.runId && !targetPendingState) {
                 return reply.code(500).send({ error: "internal" });
             }
-            const pendingJson = projection === "localIds"
-                ? res.pending.map((row) => ({ localId: row.localId }))
-                : (res.pending as PendingMessageRow[]).map(toPendingJson);
+            const fullRows = projection === 'full' ? res.pending as PendingMessageRow[] : undefined;
+            if (request.query?.reconcileAdmittedStart === '1' && !request.params.runId && activationRequestId === undefined
+                && authentication.verifiedPresentAccountCredential && fullRows) {
+                const candidateLocalIds = fullRows.filter(row => row.status === 'queued' && row.content.t === 'plain'
+                    && row.authorAccountId === request.userId
+                    && (row.deliveryBlockedReason === PROVIDER_REJECTED_BEFORE_ACCEPTANCE
+                        || row.deliveryBlockedReason === 'delivery_outcome_uncertain' || row.requestedAction?.kind === 'send_now'))
+                    .map(row => row.localId);
+                if (candidateLocalIds.length) {
+                    const reportCleanupFailure = (error: unknown) => logUnexpectedRequestError(error, {
+                        module: 'fastify-error', httpRequestId: request.id, method: request.method, route: request.routeOptions.url,
+                    });
+                    void import('@/app/session/cloud/retryAdmittedHomeCloudStart').then(({ recoverAdmittedHomeCloudStartOnPendingRead }) =>
+                        recoverAdmittedHomeCloudStartOnPendingRead({ sessionId, accountId: request.userId, candidateLocalIds,
+                            openPublisher: app.openHomeCloudPublisher, reportCleanupFailure })).catch(reportCleanupFailure);
+                }
+            }
+            const pendingJson = fullRows ? fullRows.map(toPendingJson) : res.pending.map(row => ({ localId: row.localId }));
             return sendJsonWithHttpEntityTag(request, reply, { pending: pendingJson,
                 ...(!request.params.runId && typeof res.pendingVersion === "number" ? { pendingVersion: res.pendingVersion } : {}),
                 ...(request.params.runId ? {
@@ -636,7 +682,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 body: executionRunTarget ? SessionExecutionRunPendingEnqueueRequestV1Schema : z.union([
                     z.strictObject({
                         ciphertext: z.string().check(z.minLength(1)),
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
@@ -654,7 +700,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     }),
                     z.strictObject({
                         content: SessionStoredMessageContentSchema,
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         ...SESSION_FOLLOW_INPUT_ADMISSION_FIELDS_V1,
                         ...SESSION_NEXT_TURN_NOTE_ADMISSION_FIELDS_V1,
                         ...SESSION_PENDING_AUTOMATED_INPUT_FIELDS_V1,
@@ -829,9 +875,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         },
         async (request, reply) => {
             const { sessionId, localId } = request.params;
+            const requester = captureHomeCloudActionRequester(request, undefined, request.id);
             const res = await updatePendingRequestedAction({
-                actorUserId: request.userId,
-                authentication: readSessionAccessAuthenticationFromRequest(request),
+                actorUserId: requester.accountId,
+                authentication: requester.authentication,
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 localId,
@@ -852,6 +899,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 if (res.error === "session-not-found" || res.error === "not-found") return reply.code(404).send({ error: res.error });
                 if (res.error === "action-conflict" || res.error === "already-sent") return reply.code(409).send({ error: res.error });
                 if (res.error === "reset-start-unsupported") return reply.code(409).send({ error: res.error });
+                if (res.error === 'broker-admission-refused') return reply.code(409).send(res.failure);
                 if (res.error === "transaction-unavailable") return sendTransactionUnavailable(reply, res);
                 return reply.code(500).send({ error: res.error });
             }
@@ -867,6 +915,17 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 ...(res.activationTarget ? { activationTarget: res.activationTarget } : {}),
                 ...(res.resetStartWakeTarget ? { resetStartWakeTarget: res.resetStartWakeTarget } : {}),
             });
+            if (res.homeWakePlacement) {
+                const reportCleanupFailure = (error: unknown) => logUnexpectedRequestError(error, {
+                    module: 'fastify-error', httpRequestId: request.id, method: request.method, route: request.routeOptions.url,
+                });
+                const placement = res.homeWakePlacement;
+                void import('@/app/session/cloud/reopenAdmittedHomeCloudSession').then(({ scheduleIdleHomeCloudWake }) =>
+                    scheduleIdleHomeCloudWake({
+                        placement, localId, requester, openPublisher: app.openHomeCloudPublisher, reportCleanupFailure,
+                        context: { surface: 'api', serverId: placement.homeId, actionRequestId: requester.requestId },
+                    })).catch(reportCleanupFailure);
+            }
             return reply.send({ ok: true, didUpdate: res.didUpdate, requestedAction: res.requestedAction, ...toPendingStateJson(res, request.params.runId) });
         },
     );
@@ -893,6 +952,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 requestedAt: request.body.requestedAt,
                 failureCode: request.body.failureCode,
                 failureDetails: request.query.failureDetails,
+                scopedReopen: request.restrictedMachineSessionAdmission?.kind === 'runtime-call',
                 diagnosticContext: { route: `${basePath}/activation/fail`,
                     callerMachineId: request.externalActionExecutionMachineId ?? null,
                     callerInstallationId: request.externalActionExecutionAuthorizationBinding?.installationId ?? null },
@@ -926,14 +986,16 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 body: z.union([
                     mutationBody({
                         ciphertext: z.string().check(z.minLength(1)),
-                        usageTimingV1: pendingUsageTimingSchema,
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
                         messageRole: z.optional(z.unknown()),
                     }),
                     mutationBody({
                         content: executionRunTarget ? StrictSessionStoredMessageContentEnvelopeSchema : SessionStoredMessageContentSchema,
-                        usageTimingV1: pendingUsageTimingSchema,
+                        ...(!executionRunTarget ? { brokerPress: z.optional(SignedBrokerPressV1Schema),
+                            sessionSelection: z.optional(AgentSessionSelectionV1Schema) } : {}),
+                        usageTimingV1: UsageWriteTimingBoundsV1Schema,
                         replacementLocalId: z.optional(PendingLocalIdSchema),
                         replacementMutationFingerprint: z.optional(PendingMessageMutationFingerprintV1Schema),
                         messageRole: z.optional(z.unknown()),
@@ -974,10 +1036,14 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                     ? (body as { replacementMutationFingerprint: string }).replacementMutationFingerprint
                     : undefined;
             const usageTimingV1 = body && typeof body === 'object' && 'usageTimingV1' in body
-                ? pendingUsageTimingSchema.parse(body.usageTimingV1) : undefined;
+                ? UsageWriteTimingBoundsV1Schema.parse(body.usageTimingV1) : undefined;
 
+            const brokerPress = body && typeof body === 'object' && 'brokerPress' in body
+                ? SignedBrokerPressV1Schema.parse(body.brokerPress) : undefined;
+            const sessionSelection = body && typeof body === 'object' && 'sessionSelection' in body
+                ? AgentSessionSelectionV1Schema.parse(body.sessionSelection) : undefined;
             const res = await (content
-                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole })
+                ? updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, content, usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole, brokerPress, sessionSelection })
                 : updatePendingMessage({ actorUserId: request.userId, authentication: readSessionAccessAuthenticationFromRequest(request), sessionId, ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}), localId, ciphertext: ciphertext ?? "", usageTimingV1, replacementLocalId, replacementMutationFingerprint, messageRole }));
             if (!res.ok) {
                 const authenticationStatus = pendingAuthenticationStatus(res.error);
@@ -996,6 +1062,7 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
                 if (res.error === "local-id-conflict") return reply.code(409).send({ error: res.error });
                 if (res.error === "pending-mutation-conflict") return reply.code(409).send({ error: res.error });
                 if (res.error === "delivery-settlement-conflict") return reply.code(409).send({ error: res.error });
+                if (res.error === 'broker-admission-refused') return reply.code(409).send(res.failure);
                 return reply.code(500).send({ error: res.error });
             }
 
@@ -1184,7 +1251,10 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
             preHandler: app.authenticate,
             schema: {
                 params: z.object({ runId, sessionId: z.string(), localId: PendingLocalIdSchema }),
-                body: z.object({ reason: PendingDeliveryBlockedReasonSchema, runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema) }),
+                body: z.object({
+                    reason: z.union([PendingDeliveryBlockedReasonSchema, z.literal(BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG)]),
+                    runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
+                }),
             },
             config: {
                 restrictedCredentialBinding: { scope: "session", session: "params.sessionId" },
@@ -1193,14 +1263,16 @@ function registerSessionPendingResource(app: Fastify, executionRunTarget: boolea
         },
         async (request, reply) => {
             const { sessionId, localId } = request.params;
+            const reason = request.body.reason === BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG ? 'runtime_config_blocked' : request.body.reason;
             const res = await blockPendingDelivery({
                 actorUserId: request.userId,
                 authentication: readSessionAccessAuthenticationFromRequest(request),
                 sessionId,
                 ...(request.params.runId ? { targetExecutionRunId: request.params.runId } : {}),
                 localId,
-                reason: request.body.reason,
+                reason,
                 runtimeIssueV1: request.body.runtimeIssueV1,
+                onlyIfUndispatched: request.body.reason === BLOCK_UNDISPATCHED_PENDING_RUNTIME_CONFIG ? true : undefined,
             });
             if (!res.ok) {
                 if (res.error === "invalid-params") return reply.code(400).send({ error: res.error });

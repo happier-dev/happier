@@ -56,14 +56,19 @@ describe('accepted composer handoff with a browser draft conflict', () => {
         const currentness = repository.captureSessionDraftCurrentness({
             scope, address: ref, fieldIds: ['composer.text', 'composer.mentions', 'composer.attachments'],
         });
+        let saved: Promise<void> | undefined;
         const admit = vi.fn(async () => {
+            // Send has left before this device's storage answers.
+            transaction.resolve();
+            await saved;
             const reopened = createSessionDraftRepository({ storage: makeStorage(), cipher, syncEnabled: false });
             await reopened.prepareLocalSessionDraftScope(scope);
             const abandoned = reopened.takeAbandonedSubmittedComposerDrafts({ scope, address: ref });
             expect(abandoned).toEqual([{ currentness, localId }]);
             expect(reopened.restoreSubmittedComposerDraft({ scope, address: ref, currentness: abandoned[0]!.currentness })).toBe(true);
             expect(reopened.getSessionComposerDraftSnapshot(scope, ref)?.composer.text.value).toBe(text);
-            return { status: 'rejected' as const, reason: { errorCode: 'session_input_machine_binding_unavailable' } };
+            return { status: 'rejected', reason: { type: 'rejected', errorCode: 'session_input_machine_binding_unavailable',
+                callerSurface: 'session_composer', destination: 'sessionAgent' } } as const;
         });
         const submission = submitComposerSnapshot({
             snapshot: {
@@ -75,18 +80,12 @@ describe('accepted composer handoff with a browser draft conflict', () => {
             submitted: {
                 hold: () => {
                     repository.holdSubmittedComposerDraft({ scope, address: ref, currentness, localId });
-                    return repository.flushSessionDraftLocally({ scope, address: ref });
+                    saved = repository.flushSessionDraftLocally({ scope, address: ref });
                 },
                 restore: () => { repository.restoreSubmittedComposerDraft({ scope, address: ref, currentness }); },
             },
             clearAcceptedSnapshot: () => false,
         });
-        try {
-            // A new page sees only the committed records when the optimistic Send begins.
-            await Promise.resolve();
-        } finally {
-            transaction.resolve();
-        }
         await expect(submission).resolves.toMatchObject({
             status: 'rejected', reason: { errorCode: 'session_input_machine_binding_unavailable' },
         });

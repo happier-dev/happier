@@ -2,7 +2,8 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
 import * as pickerPresentation from '@happier-dev/plugin-ui/presentation';
-import { invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
+import type { EntityDropOutcomeV1 } from '@happier-dev/protocol/plugins/ui';
+import { createDeferred, invokeTestInstanceHandler, renderScreen } from '@/dev/testkit';
 import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { createEntityDragDropRuntime } from '@/components/ui/treeDragDrop';
 import { SessionListMoveSheet } from './SessionListMoveSheet';
@@ -176,6 +177,37 @@ describe('SessionListMoveSheet runtime destinations', () => {
         expect(runtime.getSnapshot().outcome).toEqual({ status: 'applied' });
         await screen.unmount();
     });
+    it.each([
+        { status: 'applied' },
+        { status: 'refused', reason: { code: 'destination-removed', message: 'The destination was removed' } },
+    ] satisfies EntityDropOutcomeV1[])('keeps choices visible during a move that finishes $status', async (outcome) => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        const result = createDeferred<EntityDropOutcomeV1>();
+        const execute = vi.fn(() => result.promise);
+        runtime.registerSource({ id: 'source', scope, isCurrent: () => true,
+            getItem: () => ({ kind: 'session', scope, address: { serverId: 'home', sessionId: 'session' } }) });
+        runtime.registerTarget({ id: 'pane', scope, acceptedKinds: ['session'], getBounds: () => null,
+            listDestinations: () => [{ destination: { zone: 'center' }, label: 'Open in pane' }],
+            resolve: () => ({ status: 'allowed', effect: { actionId: 'workspace.tabs.open', input: {}, preview: { verb: 'Open', target: 'Pane' } } }),
+            execute });
+        const onComplete = vi.fn();
+        const onCancel = vi.fn();
+        const screen = await renderScreen(<SessionListMoveSheet sourceLabel="Session" runtime={runtime}
+            sourceId="source" onComplete={onComplete} onCancel={onCancel} />);
+        const option = () => screen.findByTestId('session-list-move-sheet:root:option:0');
+        await act(async () => { invokeTestInstanceHandler(option(), 'onPress'); });
+        expect(execute).toHaveBeenCalledOnce();
+        expect.soft(option()?.props.disabled).toBe(true);
+        expect(onCancel).not.toHaveBeenCalled();
+        expect(onComplete).not.toHaveBeenCalled();
+
+        await act(async () => { result.resolve(outcome); });
+        expect(onComplete).toHaveBeenCalledWith(outcome);
+        expect(onCancel).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it('limits Move to section to the list\'s own destinations, leaving pane placements out', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };

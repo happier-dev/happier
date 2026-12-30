@@ -4,6 +4,7 @@ import { PluginInlineSurfaceHost } from '@/components/plugins/surfaces';
 import {
     useSessionAddressForSessionId,
     useSessionPluginRuntime,
+    type SessionPluginRuntimeState,
 } from '@/components/sessions/plugins/useSessionPluginRuntime';
 import { createPluginUiPolicyEvaluationContext } from '@/sync/domains/plugins/ui/policy';
 import { selectRenderablePluginInlineSurfacePlacementsForRole } from '@/sync/domains/plugins/ui/surfacePlacementSelectors';
@@ -22,9 +23,11 @@ const SESSION_WORK_SECTION_INLINE_MOUNT = Object.freeze({
 export const SessionWorkPluginSections = React.memo(function SessionWorkPluginSections(props: Readonly<{
     sessionId: string;
     serverId?: string | null;
+    pluginRuntime?: SessionPluginRuntimeState;
 }>): React.ReactElement | null {
     const sessionAddress = useSessionAddressForSessionId(props.sessionId, props.serverId ?? undefined);
-    const runtime = useSessionPluginRuntime({ address: sessionAddress });
+    const resolvedPluginRuntime = useSessionPluginRuntime({ address: props.pluginRuntime ? null : sessionAddress });
+    const runtime = props.pluginRuntime ?? resolvedPluginRuntime;
     const runtimePlatform = runtime?.platform;
     const policyContext = React.useMemo(
         () => (runtimePlatform ? createPluginUiPolicyEvaluationContext(undefined, { platform: runtimePlatform, channel: 'internal' }) : undefined),

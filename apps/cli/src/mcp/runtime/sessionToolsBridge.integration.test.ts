@@ -9,6 +9,7 @@ import { getCACertificates, setDefaultCACertificates } from 'node:tls';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 import { codeModeStdioServer, createCodeModePermissionFixture, openCodeModeMcpFixture } from './codeModeMcp.testkit';
 import { handleToolsCommand } from '@/cli/commands/tools';
+import { createCodeModeBroker } from '@/codeMode/runCodeModeBroker';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { callSessionMcpTool, callSessionToolOperation, connectSessionToolScript, listSessionMcpTools } from '@/cli/commands/toolsSessionMcp';
 import { SESSION_MCP_CONTEXT_FILE_ENV } from './sessionMcpLocalContext';
@@ -279,10 +280,9 @@ describe.runIf(process.platform === 'linux')('Session tool bootstrap over the Un
       try {
         expect(script.supported).toBe(true);
         const input = { query: 'orchard_fixture' };
-        const full = await script.execute('search', input, signal);
-        expect(full).toMatchObject({ ok: true, result: { tools: expect.any(Array) } });
-        if (!full.ok) throw new Error(JSON.stringify(full));
-        expect(full.result).toMatchObject({ tools: names.map(() => expect.objectContaining({ source: 'records' })) });
+        // `happier tools run` hands the script this broker, never the connection itself.
+        const full = await createCodeModeBroker({ connection: script, signal }).tools.search(input);
+        expect(full).toMatchObject({ tools: names.map(() => expect.objectContaining({ source: 'records' })) });
         const list = await listSessionMcpTools(signal);
         expect(list).toMatchObject({ ok: true, sources: { records: names.map(() => expect.any(Object)) } });
         const matches = (count: number) => ({

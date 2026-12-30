@@ -25,7 +25,7 @@ import {
 
 test.use(secretBearingBrowserCapturePolicy);
 
-import { sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
+import { sessionListOccurrenceId, sessionListRowTestId } from '../../src/testkit/uiE2e/sessionListRowTestId';
 import { createPlainSession, resolveCanonicalServerIdForUi } from '../../src/testkit/uiE2e/sessionFoldersDrag';
 
 const run = createRunDirs({ runLabel: 'ui-e2e' });
@@ -173,6 +173,19 @@ test.describe('ui e2e: server/account scoped settings', () => {
   let uiBaseUrl: string | null = null;
   let secondaryServerPort: number | null = null;
 
+  /** Same address and data every time, so a stopped Home can come back. */
+  const startSecondaryHome = (dataDirMode?: 'reuse-existing') => startServerLight({
+    testDir: resolve(join(suiteDir, 'secondary-server')),
+    dbProvider: 'sqlite',
+    dataDirMode,
+    __portAllocator: async () => secondaryServerPort!,
+    extraEnv: {
+      HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
+      HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
+    },
+  });
+
   test.beforeAll(async () => {
     const uiWebEnv = {
       ...process.env,
@@ -194,16 +207,7 @@ test.describe('ui e2e: server/account scoped settings', () => {
     });
 
     secondaryServerPort = await reserveAvailablePort();
-    secondaryServer = await startServerLight({
-      testDir: resolve(join(suiteDir, 'secondary-server')),
-      dbProvider: 'sqlite',
-      __portAllocator: async () => secondaryServerPort!,
-      extraEnv: {
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-        HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
-      },
-    });
+    secondaryServer = await startSecondaryHome();
 
     ui = await startUiWeb({
       testDir: suiteDir,
@@ -383,17 +387,7 @@ test.describe('ui e2e: server/account scoped settings', () => {
     await primaryToggleWhileSecondaryOffline.click();
     await expect(primaryToggleWhileSecondaryOffline).toBeChecked({ timeout: 60_000 });
 
-    secondaryServer = await startServerLight({
-      testDir: resolve(join(suiteDir, 'secondary-server')),
-      dbProvider: 'sqlite',
-      dataDirMode: 'reuse-existing',
-      __portAllocator: async () => secondaryServerPort!,
-      extraEnv: {
-        HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: '1',
-        HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'plaintext_only',
-        HAPPIER_MANAGED_RELAY_PURPOSE: 'personal-home',
-      },
-    });
+    secondaryServer = await startSecondaryHome('reuse-existing');
 
     await gotoDomContentLoadedWithPathFallback(page, `${uiBaseUrl}/server`, '/server', 120_000);
     await expect(page.getByTestId(`saved-server-row-${primaryServerId}`)).toHaveCount(1, { timeout: 60_000 });
@@ -464,5 +458,113 @@ test.describe('ui e2e: server/account scoped settings', () => {
     } finally {
       page.off('request', observe);
     }
+  });
+
+  test('two Homes with 300 Sessions list together, page to the oldest, and go on when one Home is off', async ({ page }) => {
+    test.setTimeout(900_000);
+    if (!primaryServer || !secondaryServer || !uiBaseUrl) throw new Error('missing server/ui fixtures');
+    const primary = primaryServer;
+    const baseUrl = uiBaseUrl;
+    const perHome = 150;
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await createAccountWithoutDaemon({ page, uiBaseUrl: baseUrl });
+    await addAndEnterSecondaryHome(page, baseUrl, secondaryServer);
+    await switchToPrimaryHome(page, baseUrl, primary);
+    const readHome = async (server: StartedServer) => ({
+      serverId: await resolveCanonicalServerIdForUi(server.baseUrl),
+      baseUrl: server.baseUrl,
+      token: await resolveServerAccountToken(page, server),
+    });
+    const homes = [await readHome(primary), await readHome(secondaryServer)] as const;
+
+    // No open App: Sessions that arrive live would be listed without reading a page.
+    await page.goto('about:blank');
+    const seedBoth = (name: string) => Promise.all(homes.map(async (home, index) => ({
+      serverId: home.serverId,
+      sessionId: await createPlainSession({
+        baseUrl: home.baseUrl,
+        token: home.token,
+        title: `Home ${index + 1} ${name}`,
+        rootPath: join(suiteDir, 'project'),
+        machineId: 'two-homes-fixture',
+        tagPrefix: 'two-homes',
+      }),
+    })));
+    const [oldestA, oldestB] = await seedBoth('oldest');
+    for (let index = 0; index < perHome - 2; index += 4) {
+      await Promise.all(Array.from({ length: 4 }, (_, offset) => seedBoth(`Session ${index + offset}`)));
+    }
+    const [newestA, newestB] = await seedBoth('newest');
+
+    const library = page.getByTestId('sessions-library');
+    type Seeded = Readonly<{ serverId: string; sessionId: string }>;
+    const homeRow = (row: Seeded) => page.getByTestId(sessionListRowTestId(row.serverId, row.sessionId)).filter({ visible: true });
+    const libraryRow = (row: Seeded) => library.getByTestId(`sessions-library-row:${sessionListOccurrenceId(row.serverId, row.sessionId)}`);
+    const next = library.getByTestId('sessions-library:continue');
+    const retry = library.getByTestId('sessions-library:retry');
+    const openHome = () => gotoDomContentLoadedWithRetries(page, `${baseUrl}/?happier_hmr=0`, 180_000);
+    const openAllSessions = async () => {
+      await gotoDomContentLoadedWithRetries(page, `${baseUrl}/sessions?happier_hmr=0`, 180_000);
+      await library.getByTestId('sessions-library:tab:all').click({ timeout: 120_000 });
+      await expect(libraryRow(newestA)).toBeVisible({ timeout: 60_000 });
+    };
+    // Only the rows near the viewport are drawn, so follow the pages down as a person does.
+    const continueTo = async (row: Seeded) => {
+      await library.hover();
+      await expect(async () => {
+        if (await next.isVisible()) await next.click();
+        await page.mouse.wheel(0, 100_000);
+        await expect(libraryRow(row)).toBeVisible({ timeout: 1_000 });
+      }).toPass({ timeout: 120_000 });
+    };
+
+    await test.step('Home and Sessions show the work of both Homes', async () => {
+      await openHome();
+      await expect(homeRow(newestA).first()).toBeVisible({ timeout: 120_000 });
+      // The side list groups by Home: the second Home follows the rows of the first.
+      await homeRow(newestA).first().hover();
+      // A page that arrives meanwhile can move it above the window: then look through the list again.
+      await expect(async () => {
+        await page.mouse.wheel(0, -100_000);
+        await expect(async () => {
+          await page.mouse.wheel(0, 500);
+          await expect(homeRow(newestB).first()).toBeInViewport({ timeout: 1_000 });
+        }).toPass({ timeout: 20_000 });
+      }).toPass({ timeout: 120_000 });
+      await openAllSessions();
+      await expect(libraryRow(newestB)).toBeVisible({ timeout: 60_000 });
+      await expect(retry).toBeHidden();
+    });
+
+    await test.step('The next pages reach the oldest Session of each Home', async () => {
+      await expect(next).toBeEnabled({ timeout: 60_000 });
+      await next.scrollIntoViewIfNeeded();
+      await expect(libraryRow(oldestA)).toBeHidden();
+      await expect(libraryRow(oldestB)).toBeHidden();
+      await continueTo(oldestA);
+      await continueTo(oldestB);
+    });
+
+    await secondaryServer.stop();
+    secondaryServer = null;
+    await test.step('With one Home off, Sessions says so and the other Home pages on', async () => {
+      await openHome();
+      await expect(homeRow(newestA).first()).toBeVisible({ timeout: 120_000 });
+      await openAllSessions();
+      await continueTo(oldestA);
+      await expect(retry).toBeInViewport({ timeout: 60_000 });
+    });
+
+    secondaryServer = await startSecondaryHome('reuse-existing');
+    await test.step('When the Home is back, Retry lists its Sessions again', async () => {
+      // The App may reconnect by itself first; then there is nothing left to retry.
+      await expect(async () => {
+        if (await retry.isVisible()) await retry.click();
+        await expect(retry).toBeHidden({ timeout: 5_000 });
+      }).toPass({ timeout: 60_000 });
+      await page.mouse.wheel(0, -100_000);
+      await expect(libraryRow(newestB)).toBeVisible({ timeout: 60_000 });
+    });
   });
 });

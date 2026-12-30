@@ -9,6 +9,7 @@ import { t } from '@/text';
 
 import { resolveSessionViewHeaderProps } from './resolveSessionViewHeaderProps';
 import { SessionHeaderExternalAgentStatus } from './SessionHeaderExternalAgentStatus';
+import { SessionPaneHeader } from './SessionPaneHeader';
 
 /** The external-Agent status the header's actions row renders, by its host testIDs. */
 async function headerTestIds(
@@ -47,7 +48,6 @@ function input(externalSessionRuntime: ExternalSessionRuntimePresentation | null
     sessionRunsHref: `/session/${session.id}/runs`,
     sessionAutomationsHref: `/session/${session.id}/automations`,
     paneScopeId: 'pane-1',
-    sessionAutomationsEnabledCount: 0,
     sessionExecutionRunsSupported: false,
     showAutomations: false,
     shouldShowSubagentsButton: false,
@@ -120,7 +120,51 @@ describe('resolveSessionViewHeaderProps external Agent status', () => {
       ...session, runtimePlacement: { kind: 'home' as const }, encryptionMode: 'plain' as const,
     } });
     expect(plain.subtitleState).toBe(t('settingsAccount.notEndToEndEncrypted'));
-    expect(plain.subtitle).toBe('Codex Cloud · MacBook Pro · Live updates paused · Check Codex for status');
+    expect(plain.subtitle).toBe('Codex Cloud · MacBook Pro');
+  });
+
+  it('removes the Cursor Cloud pause after the Home receives another answer', async () => {
+    const base = input({
+      ...runtime({ state: 'unknown', labelKey: 'status.externalStatusUnknown', tone: 'muted', indicator: 'none', nextExpiryAtMs: null }),
+      controlConnectivity: 'offline',
+    });
+    const metadata = {
+      path: '/managed',
+      host: 'Home',
+      runtimeDescriptorV1: {
+        v: 1 as const, agentId: 'cursor' as const,
+        agent: { source: 'cloud' as const, providerSessionId: 'bc-00000000-0000-0000-0000-000000000001' },
+      },
+    };
+    const session = createSessionFixture({
+      id: 'cursor-home',
+      runtimePlacement: { kind: 'home' },
+      encryptionMode: 'plain',
+      active: true,
+      activeAt: Date.now(),
+      presence: 'online',
+      thinking: true,
+      thinkingAt: Date.now(),
+      latestTurnId: 'first',
+      latestTurnStatus: 'in_progress',
+      metadata: {
+        ...metadata,
+        sessionTurnProgressV1: { turnId: 'first', phase: 'retrying', reason: 'server_error' },
+      },
+    });
+    function header(current: typeof session) {
+      const { title, subtitle, subtitleState } = resolveSessionViewHeaderProps({ ...base, session: current });
+      return <SessionPaneHeader title={title} subtitle={subtitle} subtitleState={subtitleState} />;
+    }
+    const screen = await renderScreen(header(session));
+    try {
+      expect.soft(screen.getTextContent()).toContain('Live updates paused');
+      await screen.update(header({
+        ...session, active: false, presence: 0, thinking: false, latestTurnId: 'second', latestTurnStatus: 'completed', metadata,
+      }));
+      expect(screen.getTextContent()).toContain('Cursor Cloud');
+      expect(screen.getTextContent()).not.toContain('Live updates paused');
+    } finally { await screen.unmount(); }
   });
 
   it('shows an observed external Agent state and says nothing when there is no current evidence', async () => {

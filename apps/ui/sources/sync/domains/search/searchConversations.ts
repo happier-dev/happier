@@ -140,6 +140,7 @@ export async function searchConversations(input: Readonly<{
     concurrencyLimit?: number;
     mode?: 'auto' | 'indexed' | 'standard';
     homeSessions?: boolean;
+    readHomeEligibleSessionIds?: () => Promise<readonly string[]>;
     daemonEnabled?: boolean;
     includeThreads?: boolean;
     /** Source materialization is shared with the History browser's projection owner. */
@@ -272,9 +273,13 @@ export async function searchConversations(input: Readonly<{
     if (cursor && !continuation && (input.machines.length !== 1 || usesHome)) {
         throw new Error('Conversation search cursor requires an exact producing index');
     }
-    const home = query.query.trim().length > 0 && input.homeSessions && mode !== 'standard' && (!query.corpora || query.corpora.includes('sessions'))
-        && (!continuation || continuation.machineId === null)
-        ? searchHomeMemory({ ...query, cursor: continuation?.cursor, serverId: input.serverId, accountId: input.accountId, signal: input.signal })
+    const home = query.query.trim().length > 0 && usesHome && (!continuation || continuation.machineId === null)
+        ? (async () => {
+            const eligibleSessionIds = input.readHomeEligibleSessionIds
+                ? await input.readHomeEligibleSessionIds() : query.eligibleSessionIds;
+            return searchHomeMemory({ ...query, eligibleSessionIds, cursor: continuation?.cursor,
+                serverId: input.serverId, accountId: input.accountId, signal: input.signal });
+        })()
         : null;
     const searchMachine = async (machine: ConversationSearchMachine): Promise<ConversationSearchMachineStatus> => {
         input.signal?.throwIfAborted();
@@ -326,7 +331,8 @@ export async function searchConversations(input: Readonly<{
                     // must not hold already indexed conversations behind that separate IO.
                     const includesDocuments = corpora.includes('documents');
                     const separateDocuments = includesDocuments && corpora.some(corpus => corpus !== 'documents');
-                    const documentSearch = separateDocuments && !continuation && !cursor
+                    // A computer too old to say its status can't search documents either: it needs an update, not half an answer.
+                    const documentSearch = separateDocuments && !continuation && !cursor && statusFailure !== 'outdated'
                         ? searchDaemonMemory({ ...query, ...target, status, corpora: ['documents'], cursor: undefined }).catch(() => null)
                         : null;
                     if (documentSearch) documents = 'pending';

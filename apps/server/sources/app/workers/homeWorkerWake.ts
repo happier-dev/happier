@@ -37,7 +37,7 @@ function subscribeToChannel(connection: ReturnType<typeof getRedisClient>, chann
     });
 }
 
-const keyedTopics = new Set<Topic>(['growth', 'deployment']);
+const keyedTopics = new Set<Topic>(['growth', 'deployment', 'monitor']);
 
 /** Local and cluster-wide hints for worker state committed to the Home database. */
 export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
@@ -48,6 +48,11 @@ export function publishHomeWorkerWake(topic: Topic, runId?: string): void {
         const payload = hint ? JSON.stringify({ origin: publisherId, runId: hint }) : publisherId;
         publishWorkerWake(channel, payload);
     }
+}
+
+/** Recover durable Home work after an API may have lost its commit wake. */
+export function publishAllHomeWorkerWakes(): void {
+    for (const topic of Object.keys(channels) as Topic[]) publishHomeWorkerWake(topic);
 }
 
 /** The Home workers share one Redis subscription connection. */

@@ -1,6 +1,6 @@
 import type { AcpPermissionCallContext } from '@/agent/acp/permissions/acpPermissionHandler';
 import { NATIVE_TOOL_APPROVAL_ONCE_REQUEST_SOURCE, type SessionQuestionContextV1, type SessionQuestionHandlerV1 } from '@happier-dev/protocol/sessions/permissions/v1';
-import { isAskUserQuestionToolName, isStructuredAgentQuestion, resolveAgentRequestKind as resolveProtocolAgentRequestKind, type AgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { isAskUserQuestionToolName, isStructuredAgentQuestion, resolveAgentRequestKind as resolveProtocolAgentRequestKind, type AgentRequestKind, buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
 
 export type { AgentRequestKind };
 
@@ -38,8 +38,10 @@ export function resolveStructuredQuestionRequestMetadata(
 /** Durable questions outlive a detached waiter; occurrence questions end with their native owner. */
 export function isDurableAgentStructuredQuestionRequest(request: Parameters<typeof isAgentStructuredQuestionRequest>[0] & Readonly<{
   lifetime?: unknown;
+  toolInput?: unknown;
 }>): boolean {
-  return isAgentStructuredQuestionRequest(request) && request.lifetime !== 'occurrence';
+  return isAgentStructuredQuestionRequest(request) && request.lifetime !== 'occurrence'
+    && !buildAgentRequestSemanticSummary({ ...request, kind: 'user_action', toolInput: request.toolInput }).questions.some(question => question.isSecret);
 }
 
 /** A host-bound occurrence question requests an answer without granting tool authority. */

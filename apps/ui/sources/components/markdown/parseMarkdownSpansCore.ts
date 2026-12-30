@@ -1,4 +1,6 @@
+import type { MarkdownReferenceLink } from './markdownReferenceSyntax';
 import type { MarkdownSpan } from './markdownTypes';
+import { applyMarkdownEntityEdits, hasMarkdownEntity, readMarkdownEntityEdits, type MarkdownEntityEdit } from './markdownEntities';
 import {
     indexClosingMarkdownDelimiters,
     extractMarkdownLinkDestination,
@@ -90,7 +92,7 @@ export function readMarkdownWebAutoLinkAt(source: string, start: number): { text
     return text && start + text.length > prefixEnd ? { text, url: webAutoLinkHref(text) } : null;
 }
 
-type EmitSpan = (span: MarkdownSpan, sourceStart: number) => void;
+export type EmitSpan = (span: MarkdownSpan, sourceStart: number, entityEdits?: readonly MarkdownEntityEdit[]) => void;
 
 function emitAutoLink(full: string, sourceStart: number, styles: MarkdownSpan['styles'], emit: EmitSpan): void {
     const text = trimAutoLinkText(full, markdownLinkTrailingPunctuation);
@@ -153,6 +155,7 @@ function emitInlineSpans(
     policy: MarkdownLinkPolicy,
     emit: EmitSpan,
     emphasis?: MarkdownSpan['styles'],
+    references?: ReadonlyMap<number, MarkdownReferenceLink>,
 ): void {
     if (markdown.length === 0) return;
     const styles = emphasis ?? EMPTY_STYLES;
@@ -197,10 +200,23 @@ function emitInlineSpans(
     let linkClosers: ReadonlyMap<number, number> | undefined;
     let match: RegExpExecArray | null;
     while ((match = pattern.exec(markdown)) !== null) {
+        const reference = references?.get(sourceStart + match.index);
         const [, label, opening, ticks, first, second, third] = match;
+        if (!reference && label && references?.size) {
+            // A literal opening bracket can make the token include a real reference's opening bracket.
+            let index = match.index + 1;
+            while (index < pattern.lastIndex && !references.has(sourceStart + index)) index++;
+            if (index < pattern.lastIndex) {
+                append({ styles, text: markdown.slice(lastIndex, index), url: null }, sourceStart + lastIndex);
+                lastIndex = pattern.lastIndex = index;
+                continue;
+            }
+        }
         let token = match[0];
         let destination: string | undefined;
-        if (opening) {
+        if (reference) {
+            pattern.lastIndex = reference.end - sourceStart;
+        } else if (opening) {
             const openingIndex = pattern.lastIndex - 1;
             const close = (linkClosers ??= indexClosingMarkdownDelimiters(markdown)).get(openingIndex);
             const target = close === undefined ? null
@@ -245,9 +261,12 @@ function emitInlineSpans(
             append({ styles, text: markdown.slice(lastIndex, plainEnd), url: null }, sourceStart + lastIndex);
         }
         const start = sourceStart + match.index;
-        if (bold || italic) {
+        if (reference) {
+            append({ styles, text: markdown.slice(reference.labelStart - sourceStart, reference.labelEnd - sourceStart),
+                url: normalizeMarkdownLinkUrl(reference.destination, options, policy), referenceKey: reference.key }, reference.labelStart);
+        } else if (bold || italic) {
             const savedLastIndex = pattern.lastIndex;
-            emitInlineSpans(bold || italic, start + (bold ? 2 : 1), header, options, policy, emit, header ? EMPTY_STYLES : [bold ? 'bold' : 'italic']);
+            emitInlineSpans(bold || italic, start + (bold ? 2 : 1), header, options, policy, emit, header ? EMPTY_STYLES : [bold ? 'bold' : 'italic'], references);
             pattern.lastIndex = savedLastIndex;
         } else if (label && destination) {
             append({ styles, text: label, url: normalizeMarkdownLinkUrl(destination, options, policy) }, start + 1);
@@ -277,11 +296,21 @@ export function parseMarkdownSpans(
     // Table Find projects the same leaves back into the original cell text.
     onSpanSource?: EmitSpan,
     policy: MarkdownLinkPolicy = portableMarkdownLinkPolicy,
+    references?: ReadonlyMap<number, MarkdownReferenceLink>,
 ): MarkdownSpan[] {
     const spans: MarkdownSpan[] = [];
+    const edits = hasMarkdownEntity(markdown) ? readMarkdownEntityEdits(markdown) : [];
+    let nextEdit = 0;
     emitInlineSpans(markdown, 0, header, options, policy, (span, sourceStart) => {
-        spans.push(span);
-        onSpanSource?.(span, sourceStart);
-    });
+        const firstEdit = nextEdit;
+        const sourceEnd = sourceStart + span.text.length;
+        while (edits[nextEdit] && edits[nextEdit]!.end <= sourceEnd) nextEdit++;
+        const spanEdits = firstEdit === nextEdit || span.styles.includes('code') ? undefined
+            : edits.slice(firstEdit, nextEdit).filter(edit => edit.start >= sourceStart
+                && edit.text !== markdown.slice(edit.start, edit.end));
+        const display = spanEdits?.length ? { ...span, text: applyMarkdownEntityEdits(span.text, spanEdits, undefined, sourceStart) } : span;
+        spans.push(display);
+        onSpanSource?.(display, sourceStart, spanEdits);
+    }, undefined, references);
     return spans;
 }

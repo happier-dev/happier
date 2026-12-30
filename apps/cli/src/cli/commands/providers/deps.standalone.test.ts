@@ -10,6 +10,7 @@ import { ACCOUNT_SECURITY_PATH_V1 } from '@happier-dev/protocol/auth/accountSecu
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
   ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
 import * as persistence from '@/persistence';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
@@ -156,24 +157,28 @@ describe('standalone Provider CLI bootstrap', () => {
   it('overlaps server feature decision and stored credentials read while preserving feature-disabled precedence', async () => {
     let inFlight = 0;
     let maxInFlight = 0;
-    let releaseFeature!: () => void;
-    const featureGate = new Promise<void>((resolve) => { releaseFeature = resolve; });
-    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => {
+    const requestsMayFinish = Promise.withResolvers<void>();
+    const home = 'https://provider-cli-overlap.example.test';
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+      expect(String(url)).toBe(`${home}/v1/features`);
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      await featureGate;
+      await requestsMayFinish.promise;
       inFlight--;
       return Response.json({ features: { providers: { enabled: false } }, capabilities: {} });
     }));
     vi.spyOn(persistence, 'readStoredCredentials').mockImplementation(async () => {
       inFlight++;
       maxInFlight = Math.max(maxInFlight, inFlight);
-      releaseFeature();
-      await Promise.resolve();
+      // The public feature cache may schedule its HTTP request after the credential read begins.
+      await requestsMayFinish.promise;
       inFlight--;
       return null;
     });
-    await expect(resolveProviderCliDependencies()).rejects.toMatchObject({ code: 'provider_feature_disabled' });
-    expect(maxInFlight).toBe(2);
+    const dependencies = runWithServerHttpBaseUrl(home, () => resolveProviderCliDependencies());
+    await Promise.all([
+      expect(dependencies).rejects.toMatchObject({ code: 'provider_feature_disabled' }),
+      vi.waitFor(() => expect(maxInFlight).toBe(2)).finally(requestsMayFinish.resolve),
+    ]);
   });
 });

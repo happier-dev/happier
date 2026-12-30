@@ -5,6 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createClaudeExternalSessionsContribution } from '../../../../../packages/plugins/claude/src/agent/surfaces/sessions/external/contribution';
 import { createCodexExternalSessionsContribution } from '../../../../../packages/plugins/codex/src/agent/surfaces/sessions/external/contribution';
 import { createPiExternalSessionsContribution } from '../../../../../packages/plugins/pi/src/agent/externalSessions/contribution';
+import { createOpenCodeExternalSessionsContribution } from '../../../../../packages/plugins/opencode/src/agent/surfaces/sessions/external/contribution';
+import { createQwenExternalSessionsContribution } from '../../../../../packages/plugins/qwen/src/agent/externalSessions/contribution';
+import { jsonl as qwenJsonl, record as qwenRecord, sessionId as qwenSessionId } from '../../../../../packages/plugins/qwen/src/agent/externalSessions/__fixtures__/qwen0253';
 import { createCopilotExternalSessionsContribution } from '../../../../../packages/plugins/copilot/src/agent/externalSessions/contribution';
 import { normalizeMemorySettings } from '@happier-dev/protocol/memory/memorySettings';
 import { openDeepIndexDb } from './deepIndex/deepIndexDb';
@@ -15,7 +18,8 @@ import { ingestPluginManifestV2 } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST } from '@happier-dev/plugins-claude/manifest';
 import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
-import { createMemoryExternalTranscriptTraversal, discoverMemoryExternalTranscriptSources } from './externalTranscriptSources';
+import { discoverMemoryExternalTranscriptSources } from './externalTranscriptObservation';
+import { createMemoryExternalTranscriptTraversal } from './externalTranscriptSources';
 import { runMemoryWorkerSourcesTick } from './runMemoryWorkerSourcesTick';
 import { openSummaryShardIndexDb } from './summaryShardIndexDb';
 import { syncDeepIndexForSessionsOnce } from './deepIndex/syncDeepIndexForSessionsOnce';
@@ -47,6 +51,105 @@ afterEach(() => {
 });
 
 describe('external memory transcript ingestion', () => {
+  it.each(['page', 'tail'] as const)('retains a searchable OpenCode hit through an outage and removes it on native absence during %s reads', async frontier => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-memory-opencode-'));
+    const db = openDeepIndexDb({ dbPath: join(dir, 'deep.sqlite') });
+    const lifetime = new AbortController();
+    try {
+      const baseUrl = 'http://127.0.0.1:49196';
+      const nativeSessionId = 'ses_searchable';
+      const source = { type: 'external_transcript' as const, agentId: 'opencode', sourceKey: 'local', nativeSessionId };
+      const nowMs = Date.now();
+      const rows = Array.from({
+        length: frontier === 'page' ? EXTERNAL_SESSIONS_INVOCATION_POLICY.pageTranscript.maxItems + 1 : 1,
+      }, (_, index) => ({
+        info: { id: `msg_${index}`, role: 'user', time: { created: nowMs - 1000 + index } },
+        parts: [{ type: 'text', text: `quartz native message ${index}` }],
+      }));
+      let metadataStatus = 200;
+      const reader = createBoundedAgentExternalSessionsContribution({
+        contribution: createOpenCodeExternalSessionsContribution({ env: { HAPPIER_OPENCODE_SERVER_URL: baseUrl } }),
+        identity: { pluginId: 'fixture.opencode', agentId: 'opencode', occurrenceId: 'current',
+          contributionQualifiedId: 'fixture.opencode/agents/opencode', sourceCustody: { kind: 'development', registeredRootId: 'fixture' } },
+        retirementSignal: lifetime.signal, isCurrent: () => true,
+        createInvocationExec: async () => createUnavailablePluginServices().exec,
+        managedEndpointRead: async () => async ({ pathAndQuery }) => {
+          const { pathname, searchParams } = new URL(pathAndQuery, baseUrl);
+          let response: Response;
+          if (pathname === '/api/info') response = new Response(null, { status: 404 });
+          else if (pathname === '/global/health') response = Response.json({ healthy: true, version: '1.2.20' });
+          else if (pathname === `/session/${nativeSessionId}`) {
+            response = metadataStatus === 200
+              ? Response.json({ id: nativeSessionId, time: { created: nowMs - 1000 } })
+              : new Response(null, { status: metadataStatus });
+          } else if (pathname === `/session/${nativeSessionId}/message`) {
+            const end = Number(searchParams.get('before') ?? rows.length);
+            const start = Math.max(0, end - Number(searchParams.get('limit')));
+            response = Response.json(rows.slice(start, end), {
+              headers: start > 0 ? { 'x-next-cursor': String(start) } : {},
+            });
+          } else throw new Error(`Unexpected native request: ${pathname}`);
+          return { ok: response.ok, status: response.status, statusText: response.statusText,
+            headers: Object.fromEntries(response.headers.entries()), body: response.body };
+        },
+      });
+      const native = { agentId: source.agentId, sourceKey: source.sourceKey,
+        source: { kind: 'opencodeServer', baseUrl, directory: dir }, reader };
+      const settings = normalizeMemorySettings({ enabled: true, indexMode: 'deep', coveragePolicy: { type: 'full' },
+        conversationSearch: { indexExternal: { enabled: true, agents: ['opencode'] } } });
+      const sync = () => syncExternalMemoryTranscriptOnce({ source, native, db, settings, nowMs, signal: lifetime.signal });
+      const hits = () => db.search({ query: 'quartz', scope: { type: 'global' }, maxResults: 1, includeExternal: true });
+
+      await expect(sync()).resolves.toBe(frontier === 'page' ? 'more' : 'current');
+      expect(hits().map(hit => hit.source)).toEqual([source]);
+      metadataStatus = 500;
+      await expect(sync()).rejects.toThrow();
+      expect(hits().map(hit => hit.source)).toEqual([source]);
+      metadataStatus = 404;
+      await expect(sync()).resolves.toBe('removed');
+      expect(hits()).toEqual([]);
+    } finally { lifetime.abort(); db.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
+  it('keeps a Qwen transcript current through an unfinished append and indexes the completed row once', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-memory-qwen-'));
+    const db = openDeepIndexDb({ dbPath: join(dir, 'deep.sqlite') });
+    const lifetime = new AbortController();
+    try {
+      const chats = join(dir, 'projects', '-repo', 'chats');
+      await mkdir(chats, { recursive: true });
+      const path = join(chats, `${qwenSessionId}.jsonl`);
+      await writeFile(path, qwenJsonl());
+      const reader = createBoundedAgentExternalSessionsContribution({
+        contribution: createQwenExternalSessionsContribution({ env: {} }),
+        identity: { pluginId: 'fixture.qwen', agentId: 'qwen', occurrenceId: 'current',
+          contributionQualifiedId: 'fixture.qwen/agents/qwen', sourceCustody: { kind: 'development', registeredRootId: 'fixture' } },
+        retirementSignal: lifetime.signal, isCurrent: () => true,
+        createInvocationExec: async () => createUnavailablePluginServices().exec,
+      });
+      const source = { type: 'external_transcript' as const, agentId: 'qwen', sourceKey: 'local', nativeSessionId: qwenSessionId };
+      const native = { agentId: source.agentId, sourceKey: source.sourceKey, source: { kind: 'qwenRuntimeDir', runtimeDir: dir }, reader };
+      const settings = normalizeMemorySettings({ enabled: true, indexMode: 'deep', coveragePolicy: { type: 'full' },
+        conversationSearch: { indexExternal: { enabled: true, agents: ['qwen'] } } });
+      const sync = () => syncExternalMemoryTranscriptOnce({ source, native, db, settings, nowMs: Date.now(), signal: lifetime.signal });
+      const state = () => db.getExternalSourceState({ sessionId: externalMemoryStorageId(source) });
+      await expect(sync()).resolves.toBe('current');
+      const before = state();
+      expect(before?.cursor).toBeTruthy();
+
+      const line = qwenJsonl([qwenRecord('append', 'result', 'user', { message: { role: 'user', parts: [{ text: 'garnet appended conversation' }] } })]);
+      const split = line.indexOf('garnet');
+      await appendFile(path, line.slice(0, split));
+      await expect(sync()).resolves.toBe('current');
+      expect(state()?.cursor).toBe(before?.cursor);
+      await appendFile(path, line.slice(split));
+      await expect(sync()).resolves.toBe('current');
+      await expect(sync()).resolves.toBe('current');
+      expect(db.search({ query: 'garnet', scope: { type: 'global' }, maxResults: 10, includeExternal: true })).toHaveLength(1);
+      expect(state()?.nextOrdinal).toBe((before?.nextOrdinal ?? 0) + 1);
+    } finally { lifetime.abort(); db.close(); await rm(dir, { recursive: true, force: true }); }
+  });
+
   it.each(['unknown event', 'torn tail'] as const)('reports an undecodable Copilot %s as unavailable without rescanning or hiding readable siblings', async defect => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-memory-copilot-unavailable-'));
     const db = openDeepIndexDb({ dbPath: join(dir, 'deep.sqlite') });

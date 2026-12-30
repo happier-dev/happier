@@ -1130,6 +1130,96 @@ describe('the mounted Sentry issue detail body', () => {
     }
   });
 
+  it.each(['retry continuation', 'missing Link', 'exhausted'] as const)(
+    'renders the actual outcome of a tag walk with zero visible rows: %s',
+    async outcome => {
+      const cursors: (string | null)[] = [];
+      const respond = (body: unknown, status = 200, link?: string) => ({
+        status,
+        headers: { 'content-type': 'application/json', ...(link === undefined ? {} : { link }) },
+        body: new TextEncoder().encode(JSON.stringify(body)),
+      });
+      const plugin = await createPluginTestkit({
+        manifest: PLUGIN_MANIFEST,
+        module: { activate, activateAccount },
+        services: {
+          connectedAccounts: {
+            async materializeListedAccount() {
+              return { kind: 'httpHeaders', headers: { authorization: 'Bearer test-only-placeholder' } };
+            },
+          },
+          http: createPluginHttpFixture({
+            async request(request) {
+              const url = new NodeURL(request.url);
+              if (url.pathname.endsWith('/issues/1234/')) {
+                return respond({ id: '1234', status: 'unresolved', tags: [
+                  { key: 'environment', name: 'Environment', totalValues: 1 },
+                ] });
+              }
+              if (url.pathname.endsWith('/issues/1234/tags/')) {
+                return respond([{ key: 'environment', name: 'Environment', topValues: [{ value: 'staging', count: 10 }] }]);
+              }
+              if (!url.pathname.endsWith('/issues/1234/tags/environment/values/')) {
+                throw new Error(`Unexpected request ${url.pathname}`);
+              }
+              const cursor = url.searchParams.get('cursor');
+              cursors.push(cursor);
+              if (outcome === 'missing Link') return respond([]);
+              if (outcome === 'exhausted') return respond([], 200, `<${url}>; rel="next"; results="false"`);
+              if (cursor === null) {
+                url.searchParams.set('cursor', '0:1:0');
+                return respond([{ value: '' }], 200, `<${url}>; rel="next"; results="true"; cursor="0:1:0"`);
+              }
+              if (cursors.length === 2) return respond({ detail: 'Internal Server Error' }, 500);
+              return respond([{ value: 'production', count: 1 }], 200, `<${url}>; rel="next"; results="false"`);
+            },
+          }),
+        },
+      });
+      try {
+        const page = await mountDetail({
+          ...createHarness(),
+          executeAction: async ({ action, input, signal }) => {
+            const { localId } = action as { localId: string };
+            return (await plugin.invokeAction(localId, input as JsonValue, { surface: 'ui', signal })) ?? null;
+          },
+        });
+        const tag = (await page.getAllByRole('button')).find(button => /^Environment/.test(button.name ?? ''));
+        if (tag === undefined) throw new Error('Environment tag was not found');
+        await act(async () => { await page.press(tag); });
+        const empty = 'No environment values';
+        if (outcome === 'exhausted') {
+          await expect(page.getByText(empty)).resolves.toBeDefined();
+          await expect(page.queryByRole('button', { name: 'Load more values' })).resolves.toBeUndefined();
+          expect(cursors).toEqual([null]);
+          return;
+        }
+        if (outcome === 'missing Link') {
+          await expect(page.getByText('Sentry offered the next page in a form this build will not follow, so this list stops here.'))
+            .resolves.toBeDefined();
+          await expect(page.queryByText(empty)).resolves.toBeUndefined();
+          expect(cursors).toEqual([null]);
+          return;
+        }
+        const omitted = 'Entries that couldn’t be shown: 1.';
+        const loadMore = async () => {
+          await act(async () => { await page.press(await page.getByRole('button', { name: 'Load more values' })); });
+        };
+        expect(cursors).toEqual([null]);
+        await expect(page.queryByText(empty)).resolves.toBeUndefined();
+        await expect(page.getByText(omitted)).resolves.toBeDefined();
+        await loadMore();
+        await expect(page.getByText('Showing the values read so far')).resolves.toBeDefined();
+        await expect(page.getByText(omitted)).resolves.toBeDefined();
+        await loadMore();
+        await expect(page.getByText('production')).resolves.toBeDefined();
+        await expect(page.getByText(omitted)).resolves.toBeDefined();
+        await expect(page.queryByText('Showing the values read so far')).resolves.toBeUndefined();
+        expect(cursors).toEqual([null, '0:1:0', '0:1:0']);
+      } finally { await plugin.dispose(); }
+    },
+  );
+
   it('issues no selected-evidence candidate when disclosure confirmation is declined', async () => {
     const disclose = vi.fn();
     const harness = createHarness();
@@ -1183,7 +1273,8 @@ describe('the mounted Sentry issue detail body', () => {
     await loadMore();
     // The refused page keeps the events already read, and the control stays
     // mounted and enabled — which is the walk offering a retry.
-    await expect(page.getByText('1 retained event(s) read.')).resolves.toBeDefined();
+    await expect(page.getByText('card was declined')).resolves.toBeDefined();
+    await expect(page.queryByText('1 retained event(s) read.')).resolves.toBeUndefined();
     expect(harness.countOf(SENTRY_ACTION_IDS.listIssueEvents)).toBe(2);
 
     await loadMore();
@@ -1192,7 +1283,8 @@ describe('the mounted Sentry issue detail body', () => {
     expect(harness.invocations.filter(
       (entry) => entry.localId === SENTRY_ACTION_IDS.listIssueEvents,
     ).at(-1)?.input).toMatchObject({ continuation: 'sentry-events-page-2' });
-    await expect(page.getByText('2 retained event(s) read.')).resolves.toBeDefined();
+    await expect(page.getByText('card was declined')).resolves.toBeDefined();
+    await expect(page.getByText('card expired')).resolves.toBeDefined();
   });
 
   it('states when an oversized provider continuation made the occurrence walk stop short', async () => {

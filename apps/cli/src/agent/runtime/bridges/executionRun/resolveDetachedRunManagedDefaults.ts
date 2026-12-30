@@ -1,3 +1,6 @@
+import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { isScopedReviewStartBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { SCOPED_RUN_DEFAULTS_UNAVAILABLE } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 import type { SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, resolveBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { parseAgentPermissionIntentV1Alias } from '@happier-dev/protocol/runtime/permissionIntentV1';
@@ -7,7 +10,7 @@ import { readBackgroundRunAccountsV1 } from '@happier-dev/protocol/workflows/wor
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
-import { readRequesterAccountActionContext, readRunRequesterAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRunRequesterAuthorization, readScopedRunSignIns } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCliManagedSessionDefaultsContextLoader } from '@/session/creation/cliManagedSessionDefaultsContext';
 import { resolveSessionSpawnManagedDefaults } from '@/session/creation/resolveSessionSpawnManagedDefaults';
 import { withSessionNativeSandbox } from '@/session/shared/sessionCreationCorrespondence';
@@ -23,50 +26,14 @@ import type { ResolvedCliEngineRegistry } from '@/agent/runtime/registry/engineR
 import { hasConnectedExecutionRunBinding } from './runtime/connectedServicesEnv';
 import { assertExecutionRunAgentDefaultChoice } from './runtime/openInputs';
 import { resolveExecutionRunRuntimeBackendId } from './backendTargets';
+import { isScopedDetachedRunAuthorization } from './requesterScope';
 
-/** A Run adapts its launch vocabulary; Session creation owns defaults and purpose selection. */
-export async function resolveDetachedRunManagedDefaults(params: ExecutionRunManagerStartParams, host: Readonly<{
-  machineId: string | null;
-  agentSandbox: Pick<ManagedAgentSandboxContext, 'machineIsolation' | 'machineIsolationPolicy' | 'nativeSandboxAvailable'>;
-  engineRegistry?: Pick<ResolvedCliEngineRegistry, 'contributions'>;
-}>) {
-  if (params.retainedProjectContext) return null;
-  const bootstrap = params.projectLaunchContext?.requester?.bootstrap;
-  const requester = readRequesterAccountActionContext(readRunRequesterAuthorization(params.projectLaunchContext?.ingress));
-  const credentials = bootstrap?.credentials ?? requester?.credentials ?? params.promptCredentials;
-  const scope = credentials?.requesterSessionCredentialScope;
-  const serverId = bootstrap?.attribution.serverId ?? scope?.serverId ?? params.requesterWorkAttributionV1?.serverId
-    ?? requester?.authorization.binding.serverIdentityId;
-  const serverHttpBaseUrl = bootstrap?.serverHttpBaseUrl ?? requester?.serverHttpBaseUrl ?? scope?.serverHttpBaseUrl;
-  const machineId = host.machineId ?? bootstrap?.attribution.machineId ?? params.requesterWorkAttributionV1?.machineId;
-  if (!credentials || !serverId || !serverHttpBaseUrl || !machineId) {
-    if (params.projectContext) throw createExecutionRunCodedError('project_requester_credentials_unavailable', 'Project defaults requester is unavailable');
-    return null;
-  }
-  assertExecutionRunAgentDefaultChoice(params);
+function readManagedSpawnSelections(params: ExecutionRunManagerStartParams) {
   const selectionTarget = params.runnerAgentTarget ?? params.backendTarget;
+  assertExecutionRunAgentDefaultChoice(params);
   const agentTarget = parseBackendTargetKeyV2(resolveBackendTargetKeyV2(selectionTarget));
   if (agentTarget.kind !== 'agent') throw createExecutionRunCodedError('target_unavailable', 'Agent target is unavailable');
   const agentId = resolveExecutionRunRuntimeBackendId(selectionTarget);
-  const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
-  const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
-  // The person's own device names the account of a Run on another person's computer, which can't look up their default.
-  const connectedServices = params.connectedServices === undefined && params.connectedServicesDefaultServiceIds?.length
-    ? undefined
-    : readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
-      connectedServices: params.connectedServices }, requester?.runSignIns);
-  const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
-    ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
-        isCurrent: () => bootstrap.isCurrent(params.signal) }
-    : requester?.credentials.token === credentials.token && requester.serverHttpBaseUrl === serverHttpBaseUrl
-      && requester.readHomeSessionDefaults
-      ? { homeId: requester.authorization.binding.serverIdentityId, read: requester.readHomeSessionDefaults,
-          isCurrent: requester.isCurrent }
-      : undefined;
-  const loader = createCliManagedSessionDefaultsContextLoader({ credentials, serverId, serverHttpBaseUrl, requesterHome,
-    ...(params.signal ? { signal: params.signal } : {}) });
-  const home = createAccountServerActionDeps({ credentials, token: credentials.token, serverId, serverHttpBaseUrl });
-  const accountId = readAccountIdFromToken(credentials.token);
   let explicitModel: SessionModelSelection | undefined;
   if (params.teamCredentialModel) {
     const { kind: _kind, ...ref } = params.teamCredentialModel;
@@ -78,23 +45,112 @@ export async function resolveDetachedRunManagedDefaults(params: ExecutionRunMana
       agentTargetKey: buildBackendTargetKeyV2(agentTarget), providerConnectionId: null, modelId: params.modelId,
     } };
   }
+  const spawnSelections = {
+    agentTarget,
+    ...(params.projectContext ? { projectContext: params.projectContext } : {}),
+    ...(params.approvalProfileId === undefined ? {} : { approvalProfileId: params.approvalProfileId }),
+    permissionMode: parseAgentPermissionIntentV1Alias(params.permissionMode) ?? undefined,
+    ...(explicitModel ? { modelSelection: explicitModel } : {}),
+    connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
+    configuration: withSessionNativeSandbox(params.modelSelection === null || params.teamCredentialModel ? {
+      mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'explicit' },
+      permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
+    } : undefined, params.nativeSandbox),
+  } as const;
+  return { agentId, agentTarget, spawnSelections };
+}
+
+/** A Run adapts its launch vocabulary; Session creation owns defaults and purpose selection. */
+export async function resolveDetachedRunManagedDefaults(params: ExecutionRunManagerStartParams, host: Readonly<{
+  machineId: string | null;
+  sessionProjectKey?: string | null;
+  agentSandbox?: Pick<ManagedAgentSandboxContext, 'machineIsolation' | 'machineIsolationPolicy' | 'nativeSandboxAvailable'>;
+  engineRegistry?: Pick<ResolvedCliEngineRegistry, 'contributions'>;
+}>) {
+  if (params.retainedProjectContext) return null;
+  const defaultsUnavailable = () => createExecutionRunCodedError(
+    SCOPED_RUN_DEFAULTS_UNAVAILABLE.errorCode, SCOPED_RUN_DEFAULTS_UNAVAILABLE.error,
+  );
+  const ingressAuthorization = readRunRequesterAuthorization(params.projectLaunchContext?.ingress);
+  const authorization = params.requesterExecutionAuthorization ?? ingressAuthorization;
+
+  if (params.sessionId === null && authorization && isScopedDetachedRunAuthorization(authorization)) {
+    const { agentId, agentTarget, spawnSelections } = readManagedSpawnSelections(params);
+    const signIns = readScopedRunSignIns(authorization);
+    const connectedServices = readBackgroundRunAccountsV1({
+      agentTargetKey: buildBackendTargetKeyV2(agentTarget), connectedServices: params.connectedServices,
+      connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
+    }, signIns);
+    // Reviews use their own admitted runner rather than the detached Run's requester choices.
+    if (isScopedReviewStartBindingV1(authorization.binding)) return { scoped: true as const, connectedServices };
+    if (!signIns?.managedDefaults) throw defaultsUnavailable();
+    const resolved = await resolveSessionSpawnManagedDefaults({
+      ...spawnSelections, executionTarget: { serverId: authorization.binding.serverIdentityId, machineId: authorization.binding.machineId },
+      connectedServices: connectedServices ?? null,
+    }, {
+      agentId, accountSettings: null, capturedContext: signIns.managedDefaults,
+      organizationPolicy: configuration.organizationPolicy, ...host.agentSandbox,
+      ...(params.signal ? { signal: params.signal } : {}),
+    });
+    const model = resolved.resolvedModelSelection
+      ? projectSessionModelRefToExecutionModelSelection(resolved.resolvedModelSelection.ref)
+      : undefined;
+    const providerId = model?.modelSelection && readSessionModelRefProviderConnectionId(model.modelSelection);
+    if ((resolved.approvalProfileId && !getBuiltInApprovalProfileV1(resolved.approvalProfileId))
+      || (model?.teamCredentialModel && !params.teamCredentialModel)
+      || (providerId && (!params.modelSelection || readSessionModelRefProviderConnectionId(params.modelSelection) !== providerId))) {
+      throw defaultsUnavailable();
+    }
+    return { ...resolved, childSelection: undefined, modelSelection: model?.modelSelection,
+      teamCredentialModel: model?.teamCredentialModel };
+  }
+  const bootstrap = params.projectLaunchContext?.requester?.bootstrap;
+  const requester = readRequesterAccountActionContext(params.sessionId === null ? ingressAuthorization : authorization);
+  const transport = params.sessionId === null ? requester : readRequesterAccountActionTransportContext(authorization);
+  const credentials = bootstrap?.credentials ?? transport?.credentials ?? params.promptCredentials;
+  const scope = credentials?.requesterSessionCredentialScope;
+  const serverId = bootstrap?.attribution.serverId ?? scope?.serverId ?? params.requesterWorkAttributionV1?.serverId
+    ?? transport?.authorization.binding.serverIdentityId;
+  const serverHttpBaseUrl = bootstrap?.serverHttpBaseUrl ?? transport?.serverHttpBaseUrl ?? scope?.serverHttpBaseUrl;
+  const machineId = host.machineId ?? bootstrap?.attribution.machineId ?? params.requesterWorkAttributionV1?.machineId;
+  if (!credentials || !serverId || !serverHttpBaseUrl || !machineId) {
+    if (params.projectContext || host.sessionProjectKey) throw defaultsUnavailable();
+    return null;
+  }
+  const { agentId, agentTarget, spawnSelections } = readManagedSpawnSelections(params);
+  const accountSettingsContext = bootstrap?.accountSettingsContext ?? requester?.accountSettingsContext;
+  const operationContext = bootstrap?.savedSecretOperationContext ?? requester?.savedSecretOperationContext;
+  // The person's own device names the account of a Run on another person's computer, which can't look up their default.
+  const connectedServices = readBackgroundRunAccountsV1({ agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+    connectedServices: params.connectedServices, connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds }, transport?.runSignIns);
+  const requesterHome = bootstrap?.homeServerIdentityId && bootstrap.readHomeSessionDefaults
+    ? { homeId: bootstrap.homeServerIdentityId, read: bootstrap.readHomeSessionDefaults,
+        isCurrent: () => bootstrap.isCurrent(params.signal) }
+    : requester?.credentials.token === credentials.token && requester.serverHttpBaseUrl === serverHttpBaseUrl
+      && requester.readHomeSessionDefaults
+      ? { homeId: requester.authorization.binding.serverIdentityId, read: requester.readHomeSessionDefaults,
+          isCurrent: requester.isCurrent }
+      : undefined;
+  const projectContext = spawnSelections.projectContext ?? (host.sessionProjectKey
+    ? { projectRef: { serverId, projectKey: host.sessionProjectKey } } : undefined);
+  const loader = createCliManagedSessionDefaultsContextLoader({ credentials, serverId, serverHttpBaseUrl, requesterHome,
+    ...(transport && params.sessionId !== null ? {
+      serverIdentityId: transport.authorization.binding.serverIdentityId,
+      context: { externalActionExecutionAuthorization: authorization },
+    } : {}),
+    ...(params.signal ? { signal: params.signal } : {}) });
+  const home = createAccountServerActionDeps({ credentials, token: credentials.token, serverId, serverHttpBaseUrl });
+  const accountId = readAccountIdFromToken(credentials.token);
   return runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     const resolved = await resolveSessionSpawnManagedDefaults({
-      executionTarget: { serverId, machineId }, agentTarget,
-      ...(params.projectContext ? { projectContext: params.projectContext } : {}),
-      ...(params.approvalProfileId === undefined ? {} : { approvalProfileId: params.approvalProfileId }),
-      permissionMode: parseAgentPermissionIntentV1Alias(params.permissionMode) ?? undefined,
-      ...(explicitModel ? { modelSelection: explicitModel } : {}),
+      ...spawnSelections, projectContext, executionTarget: { serverId, machineId },
       ...(connectedServices !== undefined ? { connectedServices } : {}),
-      connectedServicesDefaultServiceIds: params.connectedServicesDefaultServiceIds,
-      configuration: withSessionNativeSandbox(params.modelSelection === null || params.teamCredentialModel ? {
-        mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0, selectionSource: 'explicit' },
-        permissionIntent: { value: null, updatedAtMs: 0 }, options: {},
-      } : undefined, params.nativeSandbox),
     }, {
       agentId,
       // Another person's encrypted Settings and accounts stay closed here; their own device named what this Run uses.
       accountSettings: operationContext?.settingsWithheld ? null : accountSettingsContext?.rawSettings ?? accountSettingsContext?.settings ?? params.accountSettings,
+      rawAccountSettings: operationContext?.settingsWithheld ? undefined
+        : accountSettingsContext?.rawSettings ?? (params.sessionId === null ? undefined : params.accountSettings ?? undefined),
       purposeCatalog: accountSettingsContext?.connectedPurposeCatalog,
       ...(!operationContext?.settingsWithheld && !(params.modelSelection && 'source' in params.modelSelection) ? { readPurposeCatalog: () => operationContext
         ? requireSessionSpawnConnectedServicesPurposeCatalog({ credentials, operationContext, signal: params.signal })

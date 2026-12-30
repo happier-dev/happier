@@ -4,9 +4,15 @@ import { NativePermissionChoicesV1Schema } from '../../sessions/permissions/nati
 import { EXECUTION_RUN_START_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { computeSha256HexDigest } from '../../crypto/canonicalDigest.js';
 import { ExternalActionRequesterInvocationBaseV1Schema as ExternalActionRequesterInvocationV1Schema } from '../../sessions/creation/externalActionRequesterInvocationBaseV1.js';
+
+/** Default identity shared by initial input publication and retained transcript reads. */
+export function resolveExecutionRunInitialInputLocalId(runId: string, localInputId?: string): string {
+  return localInputId ?? `execution-run-initial:${runId}`;
+}
 
 export function deriveExecutionRunIdFromActionRequestId(actionRequestId: string, fanoutIndex?: number): string {
   const requestId = actionRequestId.trim();
@@ -61,6 +67,18 @@ export function startsRunOnAgentDefaultAccountV1(actionId: string, input: unknow
     && (start.childSelection === 'agentDefault' || start.modelSelection === null);
 }
 
+/** The same account selection whether the requester supplied shorthand or an admitted Run start. */
+export function readRunConnectedServiceSelectionV1(input: unknown) {
+  const { connectedServices, connectedServicesDefaultServiceIds } = readRecord(input);
+  const choice = normalizeConnectedServiceSelectionInput(connectedServices);
+  if (!choice.ok) return choice;
+  const named = choice.bindings !== null && Array.isArray(connectedServicesDefaultServiceIds)
+    ? connectedServicesDefaultServiceIds.filter((id): id is string => typeof id === 'string') : [];
+  const defaultServiceIds = [...new Set([...choice.defaultServiceIds, ...named])]
+    .filter(id => !Object.hasOwn(choice.bindings?.bindingsByServiceId ?? {}, id));
+  return { ...choice, defaultServiceIds };
+}
+
 /** The Agent one background Run starts, in the form Agents are chosen in. */
 export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: string; target: AgentExecutionTargetV1 }> | null {
   const { runnerAgentTarget, backendTarget } = readRecord(input);
@@ -69,18 +87,23 @@ export function readBackgroundRunAgentTargetV1(input: unknown): Readonly<{ key: 
   return key && target?.kind === 'agent' ? { key, target } : null;
 }
 
+export function isAttachedExecutionRunStartV1(actionId: string, input: unknown): boolean {
+  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof readRecord(input).sessionId === 'string';
+}
+
 /**
  * This start inside a Session uses something from the person's Account: an account it names, their default one, or an
  * Agent they set up themselves, a Preset they selected, or a Saved Secret they picked.
  */
 export function startsSessionRunOnPersonsAccountV1(actionId: string, input: unknown): boolean {
   const start = readRecord(input);
-  return actionId === EXECUTION_RUN_START_ACTION_ID_V1 && typeof start.sessionId === 'string'
+  const accounts = readRunConnectedServiceSelectionV1(start);
+  return isAttachedExecutionRunStartV1(actionId, start)
     && (typeof start.launchProfileId === 'string'
       || Object.keys(readRecord(readRecord(start.secretReferenceOverlay).bindings)).length > 0
       || startsRunOnAgentDefaultAccountV1(actionId, input) || readBackgroundRunAgentTargetV1(input)?.target.definitionId !== undefined
-      || Object.values(readRecord(readRecord(start.connectedServices).bindingsByServiceId))
-        .some(binding => readRecord(binding).source === 'connected'));
+      || (accounts.ok && (accounts.defaultServiceIds.length > 0
+        || Object.values(accounts.bindings?.bindingsByServiceId ?? {}).some(binding => binding.source === 'connected'))));
 }
 
 const SIDE_QUESTION_TRANSCRIPT_CALL_ID_PREFIX = 'subagent_run_side_question_';

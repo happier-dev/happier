@@ -11,12 +11,13 @@ import { createPrepareEnvironmentContentForHost } from './prepareEnvironmentCont
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createOwnServerEnvironmentConfigurationV1, DeploymentEnvironmentContentV1Schema, type DeploymentEnvironmentContentV1 } from '@happier-dev/deployments/contracts/v1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCliDeploymentActionDeps } from './createCliDeploymentActionDeps';
 import { createDaemonDeploymentActionDeps } from './createDaemonDeploymentActionDeps';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ArtifactJsonCreateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { normalizeStoredComposeDefinitionInput } from '@/workspaces/projectSetup/nativeComposeSource';
 import { ExternalActionExecutionAuthorizationV1Schema, createDeploymentEnvironmentContentArtifactIdV1,
@@ -42,7 +43,7 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: { type: 'dataKey' as const, machineKey,
-            publicKey: libsodiumPublicKeyFromSecretKey(machineKey) } };
+            publicKey: deriveBoxPublicKeyFromSeed(machineKey) } };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode: 'e2ee' });
         if (resource.mode !== 'e2ee') throw new Error('Expected an encrypted Artifact fixture');
         const encode = (value: unknown) => encodeBase64(encryptWithDataKey(value, resource.dataKey));
@@ -77,6 +78,8 @@ describe('opened Environment content preparation', () => {
     it.each([
         ['plain', 'release settings'],
         ['plain', 'release settings with a carried fork policy'],
+        ['plain', 'host-network Iroh share'],
+        ['e2ee', 'host-network Iroh share'],
         ['e2ee', 'release settings'],
         ['e2ee', 'a saved watcher pin'],
         ['plain', 'completed copy restores'],
@@ -89,7 +92,10 @@ describe('opened Environment content preparation', () => {
                 runtimeTargetLinkId: detail.targetLinks[0]!.targetLink.id };
         }
         const originalDefinitionInput = { from: 'compose' as const,
-            document: 'services: {app: {image: "example/app:1"}}', profiles: [], services: ['app'] };
+            document: change === 'host-network Iroh share'
+                ? 'services: {app: {image: "example/app:1", network_mode: host}}'
+                : 'services: {app: {image: "example/app:1"}}',
+            profiles: [], services: ['app'] };
         detail.content.definition = { ...await normalizeStoredComposeDefinitionInput(originalDefinitionInput), contentRevision: 4 };
         detail.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: true,
             migration: { service: 'app', argv: ['migrate'], pendingCheck: { argv: ['pending'] } },
@@ -144,6 +150,18 @@ describe('opened Environment content preparation', () => {
         const input = { serverId: 'home', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
             contentArtifactId: detail.environment.contentArtifactId, contentHeaderVersion: detail.environment.contentHeaderVersion,
             contentBodyVersion: detail.environment.contentBodyVersion, patch };
+        if (change === 'host-network Iroh share') {
+            const result = await deps.deploymentAction!('deployments.environments.update', { ...input, patch: {
+                definition: { ...originalDefinitionInput,
+                    document: 'services: {app: {image: "example/app:1", network_mode: host, ports: [{target: 5432, host_ip: "127.0.0.1", protocol: tcp}]}}' },
+                ownServer: { serviceExports: [{ key: 'database', service: 'app', containerPort: 5432, scheme: 'postgres',
+                    exposure: 'loopback', transport: { kind: 'iroh' } }] },
+            } }, {});
+            expect(result).toMatchObject({ ok: false, errorCode: 'private_scope_unenforceable' });
+            expect(created.size).toBe(0);
+            expect(updates).toEqual([]);
+            return;
+        }
         if (change === 'completed copy restores') {
             const picks = ['db', 'reporting'].map((service, index) => ({
                 service, deploymentId: 'original-deploy', source: { kind: 'repository' as const,
@@ -510,7 +528,7 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+            type: 'dataKey' as const, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
         } };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)
@@ -538,7 +556,7 @@ describe('opened Environment content preparation', () => {
         const custodianKey = new Uint8Array(32).fill(89);
         const custodianCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'dataKey' as const, machineKey: custodianKey,
-                publicKey: libsodiumPublicKeyFromSecretKey(custodianKey) } };
+                publicKey: deriveBoxPublicKeyFromSeed(custodianKey) } };
         const contentHost = { credentials: custodianCredentials, accountArtifacts: createCredentialedAccountArtifactStore(credentials),
             serverHttpBaseUrl: 'https://home.test', resolveRequestHeaders };
         const deps = createCliDeploymentActionDeps({ serverHttpBaseUrl: 'https://home.test', admitAccount: () => null, resolveRequestHeaders,
@@ -657,7 +675,7 @@ describe('opened Environment content preparation', () => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(32).fill(7);
         const credentials = { token, encryption: mode === 'plain' ? null : {
-            type: 'dataKey' as const, machineKey, publicKey: libsodiumPublicKeyFromSecretKey(machineKey),
+            type: 'dataKey' as const, machineKey, publicKey: deriveBoxPublicKeyFromSeed(machineKey),
         } };
         const resource = await createResourceDataKey({ suite: 'legacy', purpose: 'artifact', credentials, mode });
         const encode = (value: unknown) => resource.mode === 'plain' ? encodePlainArtifactStoredContent(value)

@@ -30,8 +30,13 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 afterEach(() => { standardCleanup(); storage.setState(storage.getInitialState(), true); network.resetRequests(); });
 afterAll(() => network.dispose());
 
-it.each(['brokered', 'direct', 'vendor-native'] as const)('uses a stopped Session Home-accepted Team provider binding instead of local native sign-in (%s)', async (deliveryMode) => {
-    const home = await network.addHome('https://readiness-team-route.test', 'alice');
+it.each([
+    { name: 'brokered Team share', teamId: 'team-1', deliveryMode: 'brokered' },
+    { name: 'direct Team share', teamId: 'team-1', deliveryMode: 'direct' },
+    { name: 'vendor-native Team share', teamId: 'team-1', deliveryMode: 'vendor-native' },
+    { name: 'brokered personal share with no Team', teamId: null, deliveryMode: 'brokered' },
+] as const)('uses a stopped Session Home-accepted provider binding instead of local native sign-in ($name)', async ({ teamId, deliveryMode }) => {
+    const home = await network.addHome(teamId === null ? 'https://readiness-account-share.test' : 'https://readiness-team-route.test', 'alice');
     const scope = { serverId: home.id, accountId: 'alice' };
     const accountLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const machineId = 'team-route-machine';
@@ -39,7 +44,7 @@ it.each(['brokered', 'direct', 'vendor-native'] as const)('uses a stopped Sessio
     const runnerStatus = createSessionRunnerRuntimeStatusFixture({ sessionId: 'team-route-bot', machineId });
     const teamModel = {
         kind: 'team_credential_provider_model' as const,
-        teamId: 'team-1', resourceId: 'resource-1', expectedResourceRevision: 3,
+        teamId, resourceId: 'resource-1', expectedResourceRevision: 3,
         deliveryMode, agentTargetKey, modelId: 'gpt-5.6-luna',
     };
     const metadata = MetadataSchema.parse({
@@ -102,7 +107,11 @@ it.each(['brokered', 'direct', 'vendor-native'] as const)('uses a stopped Sessio
                 ...response.session.effectiveAccess!, primaryTeamId: teamModel.teamId,
             } } });
         }
-        if (path === teamPath) return Response.json({ resources: [resource()], nextCursor: null, failures: [] });
+        if (path === teamPath) {
+            const body = JSON.parse(String(init?.body));
+            const entitled = teamId === null ? body.includeAccountShares === true : body.teamIds.includes(teamId);
+            return Response.json({ resources: entitled ? [resource()] : [], nextCursor: null, failures: [] });
+        }
         return null;
     });
     network.setRpcAckResponder(async request => {

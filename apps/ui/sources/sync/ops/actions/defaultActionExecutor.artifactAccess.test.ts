@@ -1,3 +1,4 @@
+import { InteractionTransientQuestionArtifactReferenceV1Schema } from '@happier-dev/protocol/plugins/interactions/transientV1';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import {
@@ -36,7 +37,7 @@ import { setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/
 import { getStorage } from '@/sync/domains/state/storage';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { captureLazyActionAccountContext } from './actionAccountContext';
-import { createDefaultActionExecutor } from './defaultActionExecutor';
+import { createDefaultActionExecutor, readArtifactViewThroughAction } from './defaultActionExecutor';
 import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
 import { createUiArtifactAction } from './artifactActionDeps';
 import { createHostedWebArtifactBinary } from '@/sync/api/plugins/data/hostedWebArtifactBinary';
@@ -312,17 +313,19 @@ describe('UI mounted and retained Artifact package custody', () => {
         const packages = await Promise.all([2, 3].map(async version => {
             const bytes = Uint8Array.of(version, 28, 255);
             const blobId = `f3d86e48-5552-4b66-af88-709c083bd13${version}`;
-            const body = { blobId, mime: 'application/octet-stream', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
+            const body = { blobId, mime: 'image/png', sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
             const storedBody = codec ? await codec.encryptBody({ body }) : encodePlainArtifactStoredContent({ body });
             return { blobId, bytes, body: storedBody, content: await sealArtifactBinaryContent(bytes, mode, codec) };
         }));
         const [selected, head] = packages;
-        const artifact: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
+        const headArtifact: Artifact = { id: artifactId, ownerAccountId: 'owner', access: 'view', encryptionMode: mode,
             publicAudience: 'none', dataEncryptionKey,
             header: codec ? await codec.encryptHeader(header) : encodePlainArtifactStoredContent(header),
             body: head.body, bodyVersion: 3, headerVersion: 3, seq: 3, createdAt: 1, updatedAt: 3 };
         const requests: string[] = [];
         let grant = true;
+        let artifact = headArtifact;
+        let revisionRetained = true;
         setRuntimeFetch(async (url, init) => {
             const target = new URL(String(url));
             if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return Response.json({});
@@ -341,10 +344,11 @@ describe('UI mounted and retained Artifact package custody', () => {
                     } };
                 });
             if (target.pathname === pathname) return Response.json(artifact);
-            if (target.pathname === `${pathname}/revisions/2`) return Response.json({
+            if (target.pathname === `${pathname}/revisions/2`) return revisionRetained ? Response.json({
                 body: selected.body, bodyVersion: 2, createdAt: 2, sizeBytes: decodeBase64(selected.body).length,
-            });
+            }) : Response.json({ error: 'Artifact not found' }, { status: 404 });
             if (target.pathname === `${pathname}/revisions/1`) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+            if (target.pathname === `${pathname}/revisions/4`) return Response.json({ error: 'Not found', method: 'GET' }, { status: 404 });
             for (const candidate of packages) {
                 if (target.pathname === `${pathname}/blobs/${candidate.blobId}`) {
                     return grant ? Response.json({ blobId: candidate.blobId, content: candidate.content })
@@ -407,6 +411,45 @@ describe('UI mounted and retained Artifact package custody', () => {
                     `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
                 ]);
             } finally { revisionAccount.dispose(); }
+            requests.length = 0;
+            const scope = { serverId: home.id, accountId: 'recipient' };
+            const reference = InteractionTransientQuestionArtifactReferenceV1Schema.parse({
+                artifactId, bodyVersion: 2, description: 'The saved attachment',
+            });
+            artifact = { ...headArtifact, body: selected.body, bodyVersion: 2, updatedAt: 2 };
+            const openReference = () => readArtifactViewThroughAction(reference.artifactId, scope, get.signal,
+                { bodyVersion: reference.bodyVersion });
+            await expect(openReference()).resolves.toMatchObject({ artifact: { bodyVersion: 2 }, binaryBytes: selected.bytes });
+
+            artifact = headArtifact;
+            requests.length = 0;
+            const view = await openReference();
+            expect(view).toMatchObject({ artifact: { bodyVersion: 2, body: { blobId: selected.blobId } },
+                latest: { headerVersion: 3, bodyVersion: 3, body: { blobId: head.blobId } }, savedAt: 2, binaryBytes: selected.bytes });
+            expect(requests).toEqual([
+                pathname, `${pathname}/revisions/2`, `${pathname}/blobs/${selected.blobId}`,
+            ]);
+            const [{ useQuestionArtifactImage }, { renderHook }] = await Promise.all([
+                import('@/components/tools/renderers/workflow/useQuestionArtifactImage'),
+                import('@/dev/testkit/hooks/renderHook'),
+            ]);
+            const firstImage = await renderHook(() => useQuestionArtifactImage(home.id, reference));
+            try {
+                await vi.waitFor(() => expect(firstImage.getCurrent()).toMatchObject({ phase: 'ready' }));
+            } finally { await firstImage.unmount(); }
+            revisionRetained = false;
+            const reopenedImage = await renderHook(() => useQuestionArtifactImage(home.id, reference));
+            try {
+                await vi.waitFor(() => expect(reopenedImage.getCurrent()).toMatchObject({ phase: 'unavailable' }));
+            } finally { await reopenedImage.unmount(); }
+            requests.length = 0;
+            await expect(openReference()).rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
+            expect(requests).toEqual([pathname, `${pathname}/revisions/2`]);
+
+            requests.length = 0;
+            await expect(readArtifactViewThroughAction(artifactId, scope, get.signal, { bodyVersion: 4 }))
+                .rejects.toMatchObject({ code: 'artifact_revision_unavailable' });
+            expect(requests).toEqual([pathname, `${pathname}/revisions/4`]);
         } finally {
             mount.dispose();
             account.dispose();

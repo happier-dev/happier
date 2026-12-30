@@ -160,6 +160,13 @@ test('source server retains executable migration wrappers and the complete emitt
     import { marker } from '../sources/shared';
     if (marker !== 'retained-code') throw new Error('missing shared migration code');
   `);
+  // The PGlite script runs only as the process entry, so the bundle must keep it one.
+  const pgliteWitness = fixture.path('pglite-migrated');
+  await writeFile(join(serverDir, 'scripts/migrate.light.deploy.ts'), `
+    import { writeFileSync } from 'node:fs';
+    import { pathToFileURL } from 'node:url';
+    if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) writeFileSync(${JSON.stringify(pgliteWitness)}, 'yes');
+  `);
   await writeFile(join(serverDir, 'scripts/migrate.sqlite.deploy.ts'), `
     import { marker } from '../sources/shared';
     export async function runSqliteMigrationDeploy() {
@@ -168,7 +175,7 @@ test('source server retains executable migration wrappers and the complete emitt
   `);
   await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')),
     join(serverDir, 'node_modules/esbuild'), process.platform === 'win32' ? 'junction' : 'dir');
-  for (const [dbProvider, serverComponent] of [['sqlite', 'happier-server-light'], ['postgres', 'happier-server']]) {
+  for (const [dbProvider, serverComponent] of [['sqlite', 'happier-server-light'], ['postgres', 'happier-server'], ['pglite', 'happier-server']]) {
     const outputDir = fixture.path(dbProvider);
     const runtime = await buildSourceRuntimeBundle({ repoDir, outputDir, component: 'server', serverComponent, dbProvider });
     await assertEmittedCodeClosure(t, outputDir, runtime);
@@ -179,6 +186,7 @@ test('source server retains executable migration wrappers and the complete emitt
     assert.equal((await loaded.load()).lazy, 'retained-lazy');
     const serverLaunchSpec = resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: runtime });
     await runServerRuntimeMigration({ serverLaunchSpec, env: process.env, children: [] });
+    if (dbProvider === 'pglite') assert.equal(await readFile(pgliteWitness, 'utf8'), 'yes');
     // Falsify the specific EH failure at the real consumer without changing
     // shared source or touching a retained user/Stack bundle.
     const wrapper = await readFile(runtime.migration.command);

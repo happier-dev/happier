@@ -27,7 +27,7 @@ import { isBillingRef, reconcileBillingForRef } from "./reconcileBilling";
 import { polarCheckoutUnavailable, readPolarCheckoutForCustomer, type PaidPolarCheckout } from "./polarCheckoutReceipt";
 import { reconcileTeamBilling } from "./reconcileTeamBilling";
 import type { PolarPaidOrderNotice } from "@/app/voice/voicePacksConfig";
-import { createRevenueCatClient, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient } from "./revenueCatClient";
+import { createRevenueCatClient, isRevenueCatRefund, readRevenueCatSupporterRefund, RevenueCatRequestError, RevenueCatWebhookEventSchema, type RevenueCatClient, type RevenueCatSupporterRefund } from "./revenueCatClient";
 import { registerSupporterRoutes } from "./registerSupporterRoutes";
 import { qualifyTeamBillingOwnerInTx, registerTeamBillingRoutes } from "./registerTeamBillingRoutes";
 import { registerPolarSessions } from "./registerPolarSessions";
@@ -73,7 +73,7 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     const revenueCat = config.revenueCat ? createRevenueCatClient(config.revenueCat.secret, deps.fetchImpl) : null;
     const verifyAffiliate = config.affonsoApiKey ? createAffonsoReferralValidator(config.affonsoApiKey, deps.fetchImpl) : undefined;
     registerStarAskRoutes(app, env);
-    registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account" });
+    registerSupporterRoutes(app, { billingConfigured: config.billingReference === "account", fetchImpl: deps.fetchImpl });
     registerSupporterDiscordLinks(app, env);
     if (config.billingReference !== "account") return;
     const referralPlans = (homeEnv: NodeJS.ProcessEnv) => {
@@ -160,14 +160,17 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     registerSupporterPerkRoutes(app, env);
     registerSupporterGitHubStart(app, env);
 
-    const reconcile: BillingReconcile = async (ref, request, transferFrom) =>
-        await reconcileBillingForRef(ref, { polar, revenueCat, env: deps.env ?? await readRequestHomeEnv(request) }, transferFrom);
+    const reconcile: BillingReconcile = async (ref, request, options) =>
+        await reconcileBillingForRef(ref, {
+            polar, revenueCat, supporterRefund: options?.supporterRefund, storeReceiptCorrected: options?.storeReceiptCorrected,
+            env: deps.env ?? await readRequestHomeEnv(request),
+        }, options?.transferFrom);
 
     registerPolarSessions(app, deps.env, polar, async (accountId, request) => {
         try {
             await reconcile(accountId, request);
         } catch (error) {
-            // Polar already holds the change, so whatever stopped this read is not the person's failed change.
+            // A failed readback leaves the billing change to be verified later.
             log({ module: "billing", level: isProviderError(error) ? "warn" : "error" }, "Plan change verification deferred",
                 error instanceof Error ? error.name : "Error");
         }
@@ -224,13 +227,16 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
                 }
                 const checkout = await readPolarCheckoutForCustomer(polar, teamCustomerId(teamId), checkoutId);
                 if (checkout.status !== "paid") return reply.send({ ok: true, checkoutReceipt: checkout });
-                const settled = await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat, paidCheckout: checkout });
-                return reply.send({ ok: true, checkoutReceipt: { status: settled ? "settled" : "pending" } });
+                const receipt = await reconcileTeamBilling(teamId, { env: homeEnv, polar, revenueCat, paidCheckout: checkout });
+                return reply.send({ ok: true, ...(receipt ?? { checkoutReceipt: { status: "pending" } }) });
             }
             const checkout = checkoutId ? await readPolarCheckoutForCustomer(polar, request.userId, checkoutId) : undefined;
             // Only a paid checkout has anything to settle, as for a Team; Check again (no checkoutId) still reconciles.
             if (checkout && checkout.status !== "paid") return reply.send({ ok: true, checkoutReceipt: checkout });
-            const result = await reconcileBillingForRef(request.userId, { polar, revenueCat, env: homeEnv, paidCheckout: checkout });
+            const result = await reconcileBillingForRef(request.userId, {
+                polar, revenueCat, env: homeEnv,
+                ...(checkout ? { paidCheckout: checkout, returnCheckoutReceiptWhileVaultRevocationPending: true } : {}),
+            });
             return reply.send({
                 ok: true,
                 ...(checkout ? { checkoutReceipt: result.checkoutReceipt ?? { status: "pending" } } : {}),
@@ -242,9 +248,13 @@ export function billingRoutes(app: Fastify, deps: Readonly<{ env?: NodeJS.Proces
     });
 }
 
-type BillingReconcile = (ref: string, request: object, transferFrom?: readonly string[]) => Promise<unknown>;
+type BillingReconcile = (ref: string, request: object, options?: Readonly<{
+    transferFrom?: readonly string[];
+    supporterRefund?: RevenueCatSupporterRefund;
+    storeReceiptCorrected?: boolean;
+}>) => Promise<unknown>;
 
-/** RevenueCat sends a configured Authorization header. Its events only identify records to re-read. */
+/** RevenueCat sends a configured Authorization header with the event. */
 function registerRevenueCatWebhookRoute(
     app: Fastify, authorization: string, reconcile: BillingReconcile,
     deps: Readonly<{ polar: PolarClient | null; revenueCat: RevenueCatClient | null; env?: NodeJS.ProcessEnv }>,
@@ -264,14 +274,18 @@ function registerRevenueCatWebhookRoute(
                 const destinations = [...new Set(transferred_to?.filter(isBillingRef))];
                 const [destination] = destinations;
                 if (destination && destinations.length === 1) {
-                    await reconcile(destination, request, sources);
+                    await reconcile(destination, request, { transferFrom: sources });
                 } else {
                     await Promise.all([...new Set([...sources, ...destinations])].map((ref) => reconcile(ref, request)));
                 }
             } else if (type !== "TEST" && app_user_id) {
-                await reconcile(app_user_id, request);
+                const { event } = parsed.data;
+                const storeReceiptCorrected = isRevenueCatRefund(event) || type === "REFUND_REVERSED";
+                const options = { supporterRefund: readRevenueCatSupporterRefund(event), storeReceiptCorrected };
+                // The latest subscriber view may omit the corrected period. Settle the receipt before reconciling it.
+                if (!storeReceiptCorrected) await reconcile(app_user_id, request, options);
                 const env = deps.env ?? await readRequestHomeEnv(request);
-                const effect = await recordRevenueCatEvent(parsed.data.event, env);
+                const effect = await recordRevenueCatEvent(event, env);
                 if (effect?.kind === 'revoke') {
                     await removeRevokedPolarReferralCredits(deps.polar, [effect.orderId]);
                 } else if (effect?.kind === 'schedule') {
@@ -283,6 +297,7 @@ function registerRevenueCatWebhookRoute(
                         await schedulePlayReferralCredits(deps.revenueCat, config, referrers, new Date());
                     }
                 }
+                if (storeReceiptCorrected) await reconcile(app_user_id, request, options);
             }
         } catch (error) {
             if (!isProviderError(error)) throw error;
@@ -347,14 +362,22 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     const orderId = refund?.success ? refund.data.order_id : envelope.data.order_id;
                     if (typeof orderId !== 'string') return reply.code(202).send({ ok: true });
                     // A dispute has no order metadata. Resolve its current order instead of trusting event claims.
-                    // Its server-written metadata names the ref. That ref's reconcile proves the Polar customer
-                    // and attributes the order in the ledger, which the refund or dispute movement then follows.
+                    // Server-written metadata names the ref. Reconcile can complete ledger attribution
+                    // once it proves the Polar customer.
                     order = await deps.readOrder(orderId);
                     ref = order.metadata?.reference_id;
                     teamId = order.metadata?.team_id;
                     if (typeof teamId === 'string') ref = teamId;
                 }
                 if (typeof ref !== "string") return reply.code(202).send({ ok: true });
+                // Record verified losses before reconcile can qualify a credit using a stale paid invoice.
+                if (order) {
+                    const env = deps.env ?? await readRequestHomeEnv(request);
+                    const revokedOrderId = refund?.success ? await recordVerifiedPolarRefund(order, refund.data,
+                        envelope.type as 'refund.created' | 'refund.updated', env)
+                        : dispute?.success ? await recordVerifiedPolarDispute(order, dispute.data, env) : undefined;
+                    if (revokedOrderId) await deps.removeRevokedReferralCredits(revokedOrderId);
+                }
                 if (typeof teamId === 'string') {
                     await deps.reconcileTeam(ref, request);
                 } else {
@@ -366,13 +389,6 @@ function registerPolarWebhookRoute(app: FastifyInstance, deps: Readonly<{
                     const paidOrder = envelope.type === 'order.paid' && typeof envelope.data.id === 'string' && envelope.timestamp
                         ? { orderId: envelope.data.id, paidAt: new Date(envelope.timestamp) } : undefined;
                     await deps.reconcile(ref, request, checkout?.status === 'paid' ? checkout : undefined, paidOrder);
-                }
-                if (order) {
-                    const env = deps.env ?? await readRequestHomeEnv(request);
-                    const revokedOrderId = refund?.success ? await recordVerifiedPolarRefund(order, refund.data,
-                        envelope.type as 'refund.created' | 'refund.updated', env)
-                        : dispute?.success ? await recordVerifiedPolarDispute(order, dispute.data, env) : undefined;
-                    if (revokedOrderId) await deps.removeRevokedReferralCredits(revokedOrderId);
                 }
             } catch (error) {
                 if (isProviderError(error)) {

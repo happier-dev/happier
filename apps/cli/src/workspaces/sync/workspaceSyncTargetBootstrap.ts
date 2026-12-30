@@ -10,6 +10,7 @@ import { decodeWorkspaceSyncSeedBaseline, encodeWorkspaceSyncSeedBaseline } from
 import type { HandoffTargetReplacementApprovalV1 } from '@happier-dev/protocol';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import type { WorkspaceRootOwnershipHandle, WorkspaceRootOwnershipManager } from './workspaceSyncRootOwnership';
+import { readWorkspaceSyncTargetDirectory } from './workspaceSyncTargetDirectory';
 import {
   abortWorkspaceTargetMaterializationAfterFailure,
   beginWorkspaceTargetMaterialization,
@@ -371,13 +372,7 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
   if (input.requireMaterializationReceipt && !(await isRegularFile(receiptPath))) return null;
   const requested = normalize(resolve(input.rootPath));
   if (requested === resolve('/')) throw bootstrapError('workspace_root_unsafe', 'workspace sync target root is invalid');
-  const existingBeforeRecovery = await lstat(requested).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  });
-  if (existingBeforeRecovery && (!existingBeforeRecovery.isDirectory() || existingBeforeRecovery.isSymbolicLink())) {
-    throw bootstrapError('workspace_root_unsafe', 'workspace sync target root must be a real directory');
-  }
+  const existingBeforeRecovery = await readWorkspaceSyncTargetDirectory(requested);
   const canonicalRootCandidate = existingBeforeRecovery
     ? await realpath(requested)
     : await realpathWithAbsentSuffix(requested).catch(() => null);
@@ -535,13 +530,7 @@ export async function workspaceSyncTargetBootstrap(
   const receiptPath = workspaceSyncMaterializationReceiptPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
   const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole, input.nativeCopyOwner);
   let created = false;
-  let existingBeforeFence = await lstat(requested).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
-  });
-  if (existingBeforeFence && (!existingBeforeFence.isDirectory() || existingBeforeFence.isSymbolicLink())) {
-    throw bootstrapError('workspace_root_unsafe', 'workspace sync target root must be a real directory');
-  }
+  let existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested);
   const canonicalRootCandidate = existingBeforeFence
     ? await realpath(requested)
     : await realpathWithAbsentSuffix(requested).catch(() => null);
@@ -661,13 +650,7 @@ export async function workspaceSyncTargetBootstrap(
       }
       await interruptedCustody.abort();
     }
-    existingBeforeFence = await lstat(requested).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-      throw error;
-    });
-    if (existingBeforeFence && (!existingBeforeFence.isDirectory() || existingBeforeFence.isSymbolicLink())) {
-      throw bootstrapError('workspace_root_unsafe', 'workspace sync target root must be a real directory');
-    }
+    existingBeforeFence = await readWorkspaceSyncTargetDirectory(requested);
     let targetFence: WorkspaceTargetMaterializationFence = { state: 'missing', identity: null,
       ...(input.workerCopyCreation ? { workerCopyCreation: input.workerCopyCreation } : {}) };
     if (existingBeforeFence || input.activatesExactMirror || input.targetReplacementApproval) {

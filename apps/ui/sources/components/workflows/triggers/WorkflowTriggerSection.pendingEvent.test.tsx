@@ -11,8 +11,9 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
+import { WorkflowTriggerBlock } from './WorkflowTriggerBlock';
 import { WorkflowTriggerSection } from './WorkflowTriggerSection';
-import { createWorkflowTriggerIncompleteSeed } from './workflowTriggerStarts';
+import { createWorkflowTriggerIncompleteSeed, REPOSITORY_PULL_REQUEST_EVENT_REF } from './workflowTriggerStarts';
 
 afterEach(standardCleanup);
 
@@ -45,6 +46,26 @@ it.each(['schedule', 'session:turnEnds'])('opens the Settings of a newly added %
   expect(screen.findHostByTestId(`${detail}-step-io`)).not.toBeNull();
   expect(screen.findHostByTestId(`${detail}-destination`)).not.toBeNull();
   if (start === 'schedule') expect(screen.findHostByTestId('add-start-trigger-runs-on')).not.toBeNull();
+});
+
+it.each(['card', 'sentence'] as const)('sets up a pull request trigger of a repository file with the repository of its checkout (%s)', async (presentation) => {
+  const prefix = presentation === 'sentence' ? 'repo-sentence-add-trigger-menu' : 'repo-triggers-add-menu';
+  function Editor() {
+    const [draft, setDraft] = React.useState<React.ComponentProps<typeof WorkflowTriggerSection>['draft']>({ adds: [], updates: {}, removes: [] });
+    return <WorkflowTriggerSection testIDPrefix="repo" set={null} {...(presentation === 'sentence' ? { presentation } : {})}
+      startContext={{ repositoryFile: { githubRepository: 'acme/shop' } }}
+      draft={draft} onChangeDraft={setDraft} status="ready" onRetry={() => {}}
+      whereTarget={{ machineId: 'target-machine', directory: '/work' }} whereSummary={null} inputs={[]} />;
+  }
+  const screen = await renderScreen(<Editor />);
+  const menu = () => screen.findAllByType(DropdownMenu).find(node => node.props.testID === prefix)!;
+  expect(menu().props.items.map((item: { title: string }) => item.title)).toEqual([
+    t('workflows.triggers.card.schedule'), t('workflows.destination.repository.pullRequestStart')]);
+  await act(async () => { menu().props.onOpenChange(true); });
+  await act(async () => { menu().props.onSelect(menu().props.items[1].id); });
+  const block = screen.findAllByType(WorkflowTriggerBlock)[0]!;
+  expect(block.props.initialEventSeed).toEqual({ eventRef: REPOSITORY_PULL_REQUEST_EVENT_REF, setupInput: { repository: 'acme/shop' } });
+  expect(screen.getTextContent()).toContain(t('workflows.destination.repository.pullRequestNote'));
 });
 
 const literal = (value: JsonValue) => ({ kind: 'literal' as const, value });

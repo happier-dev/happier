@@ -360,7 +360,7 @@ describe('adopt create preparation admission', () => {
         machines: { create: [{ machineId: f.machine.id, installationId: f.machine.installationId!, position: 0, state: 'active' }] },
         ...content } });
       await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
-      return link.contentArtifactId;
+      return content.contentArtifactId;
     };
     const own = await runtimeLink(f.actor.id, f.destination.id);
     const other = await runtimeLink(f.stranger.id, f.foreign.id);

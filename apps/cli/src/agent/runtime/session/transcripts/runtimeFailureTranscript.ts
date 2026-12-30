@@ -1,12 +1,14 @@
+import { projectSessionRuntimeIssueForRecipientV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import type { AgentSessionRuntimeEvent, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { ActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
-import { AGENT_TURN_OUTPUT_LIMIT, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { ACP_MCP_STARTUP_TIMEOUT, AGENT_TURN_OUTPUT_LIMIT, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { ExecutionRunRefusedToolSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { classifyPrimarySessionRuntimeIssue } from '../errors/classifyPrimarySessionRuntimeIssue';
 import { projectNativeTurnFailureReason } from '../errors/nativeStartupFailureDetail';
+import { readNativeInputRejectionConfigBlock } from '@happier-dev/agent-session-host/providerInputOutcome';
 import { isForegroundTurnRuntimeTranscriptEvent } from '@happier-dev/agent-session-host/runtimeTranscriptScope';
 import { commitRequiredRuntimeTranscriptMessage, commitRuntimeTurnFailureMarker,
   type RuntimeTranscriptProjectionSession, type RuntimeTranscriptProjectionResult } from './projectRuntimeTranscriptEvent';
@@ -86,6 +88,7 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
       return null;
     }
     if (event.kind !== 'turn-failed' && event.kind !== 'input-rejected') return null;
+    if (event.kind === 'input-rejected' && readNativeInputRejectionConfigBlock(event.diagnostic)) return null;
     const causeAlreadyVisible = !projection?.issue.teamCredential
       && event.kind === 'turn-failed' && lastAssistantMessage?.turnId === event.turnId
       && Boolean(event.diagnostic.message?.trim()) && lastAssistantMessage.text === event.diagnostic.message?.trim();
@@ -102,15 +105,21 @@ export function createRuntimeFailureTranscriptProjector(params: Readonly<{
     const ids = event.kind === 'turn-failed' ? [event.turnId] : event.inputIds;
     return (async () => {
       const issue = projectRuntimeIssueForServer(inputRejected ? { ...failure, inputRejected: true } : failure);
+      const native = readNativeFailureReason(failure, issue);
+      const cause = issue.failureCause;
+      // A private diagnostic can carry its redacted reason in both the body and the typed issue.
+      const nativeTurnFailure = !inputRejected && cause?.phase === 'turn' && cause.failureReason === 'unclassified_provider_error';
+      const runtimeIssue = native && !refusedTool && cause
+        && (nativeTurnFailure || cause.providerErrorCode === ACP_MCP_STARTUP_TIMEOUT)
+        ? { ...issue, failureCause: { ...cause, providerErrorMessage: native.reason } } : issue;
       const meta = {
         source: 'runtime', runtimeIssueCode: issue.teamCredential?.reasonCode ?? issue.code, runtimeIssueSource: issue.source,
-        runtimeIssueV1: issue,
+        runtimeIssueV1: projectSessionRuntimeIssueForRecipientV1(runtimeIssue, false),
         ...(refusedTool ? { runtimeRefusedToolV1: refusedTool } : {}),
         ...(requestErrorCode === null ? {} : { runtimeIssueRequestErrorCode: requestErrorCode }),
         ...(issue.agentId ? { runtimeIssueProvider: issue.agentId } : {}),
         ...(issue.agentTurnId ? { runtimeIssueProviderTurnId: issue.agentTurnId } : {}),
       };
-      const native = readNativeFailureReason(failure, issue);
       for (const id of ids) {
         // A failed turn still needs its cause after a partial assistant reply.
         const diagnosticId = runtimeFailureDiagnosticLocalId(id);

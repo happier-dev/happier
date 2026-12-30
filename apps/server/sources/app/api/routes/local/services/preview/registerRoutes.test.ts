@@ -808,6 +808,7 @@ describe('local service preview routes', () => {
     });
 
     it.each([
+        { context: 'cross-site HTTPS iframe', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.usercontent.test', destination: 'iframe', sameSite: 'None', secure: true },
         { context: 'HTTPS document', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.usercontent.test', destination: 'document', sameSite: 'None', secure: true },
         { context: 'HTTPS loopback document behind TLS termination', publicBaseUrl: 'https://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'None', secure: true },
         { context: 'HTTP loopback document', publicBaseUrl: 'http://home.localhost:8181', hostOriginBaseDomain: 'localhost', destination: 'document', sameSite: 'Lax', secure: false },
@@ -828,7 +829,7 @@ describe('local service preview routes', () => {
             [FEATURE_ENV_KEYS.localServicesPublicPreviewAllowTestRateLimitChecker]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: '1',
             [FEATURE_ENV_KEYS.machinesTunnelAllowedPorts]: '5173' };
-        const network = tunnelBoundary('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nok');
+        const network = tunnelBoundary('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\nSet-Cookie: sid=service; SameSite=Lax; Path=/; HttpOnly\r\n\r\nok');
         const app = fastify({ logger: false });
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
@@ -860,6 +861,14 @@ describe('local service preview routes', () => {
                 expect(attributes.includes('Partitioned')).toBe(secure);
                 expect(attributes.some((part) => part.startsWith('Domain='))).toBe(false);
             };
+            const cookieContext = (kind: 'private' | 'public') => destination === 'iframe' && publicBaseUrl.startsWith('https:')
+                ? kind === 'private'
+                    ? { 'sec-fetch-dest': 'iframe', 'sec-fetch-site': 'cross-site', 'sec-fetch-storage-access': 'none' }
+                    : { 'sec-fetch-dest': 'empty', 'sec-fetch-site': 'same-origin', 'sec-fetch-storage-access': 'none' }
+                : {};
+            const serviceCookie = destination === 'iframe' && publicBaseUrl.startsWith('https:')
+                ? 'sid=service; Path=/; SameSite=None; Secure; Partitioned; HttpOnly'
+                : 'sid=service; Path=/; SameSite=Lax; HttpOnly';
             const open = async (url: URL) => {
                 const target = '/asset%2fpart?x=a%20b&a=1&b=2&a=3&flag&&previewTokenHint=app&empty=';
                 const response = await app.inject({ method: 'GET',
@@ -869,9 +878,10 @@ describe('local service preview routes', () => {
                 assertCookieAttributes(response.headers['set-cookie']);
                 const cookie = String(response.headers['set-cookie']).split(';')[0]!;
                 const loaded = await app.inject({ method: 'GET', url: target + '&previewToken=&%70reviewToken=',
-                    headers: { host: url.host, cookie } });
+                    headers: { ...exchangeHeaders(url), ...cookieContext('private'), cookie } });
                 expect(loaded.statusCode).toBe(200);
                 expect(loaded.body).toBe('ok');
+                expect(loaded.headers['set-cookie']).toBe(serviceCookie);
                 expect.soft(network.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${target} HTTP/1.1`);
                 return cookie;
             };
@@ -905,11 +915,12 @@ describe('local service preview routes', () => {
             expect(exchanged.statusCode).toBe(303);
             expect.soft(exchanged.headers.location).toBe(publicTarget);
             assertCookieAttributes(exchanged.headers['set-cookie']);
-            const publicHeaders = { host: publicUrl.host, cookie: String(exchanged.headers['set-cookie']).split(';')[0]! };
+            const publicHeaders = { ...exchangeHeaders(publicUrl), ...cookieContext('public'), cookie: String(exchanged.headers['set-cookie']).split(';')[0]! };
             const publicLoaded = await app.inject({ method: 'GET', url: publicTarget + '&publicToken=&%70ublicToken=', headers: publicHeaders });
             expect.soft(network.writes.at(-1)?.split('\r\n')[0]).toBe(`GET ${publicTarget} HTTP/1.1`);
             expect(publicLoaded.statusCode).toBe(200);
             expect(publicLoaded.body).toBe('ok');
+            expect(publicLoaded.headers['set-cookie']).toBe(serviceCookie);
             const freshUrl = await acquire();
             env.HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED = '0';
             const disabledAdmission = await app.inject({ method: 'GET', url: freshUrl.pathname + freshUrl.search,

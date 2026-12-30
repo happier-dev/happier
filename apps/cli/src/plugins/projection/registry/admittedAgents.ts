@@ -16,7 +16,8 @@ export async function resolveAdmittedAgentListingContributions(happyHomeDir: str
     const excluded = new Set(failures.map((failure) => failure.pluginId));
     const installed = await loadAdmittedInstalledPluginDeclarations(happyHomeDir);
     const bundled = excludeReplacedPluginIdentities(
-        BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter((locator) => !excluded.has(locator.pluginId)),
+        BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter((locator) =>
+            !excluded.has(locator.pluginId) && installed.bundledPluginEnabledById[locator.pluginId] !== false),
         installed.loadedPlugins,
     );
     const bindings = indexAgentBindings(BUNDLED_FIRST_PARTY_AGENT_REGISTRATION_BINDINGS);

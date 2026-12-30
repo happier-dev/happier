@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { SavedDatabaseQueryReadResultV1Schema } from '@happier-dev/database-protocol/v1';
 import { ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol';
+import { PLUGIN_COLLECTION_SHARING_HTTP_PATHS_V1 as sharingPaths } from '@happier-dev/protocol/plugins/data/collectionSharingV1';
 import { normalizePluginAccountCollectionContractV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { createAccountPluginDataStorageHost } from '../../../../cli/src/plugins/runtime/context/accountPluginDataStorage';
@@ -10,6 +11,7 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1,
 } from '../../../../../packages/plugins/database-workbench/src/actionIdsSavedQueries';
 import { createMemoryDaemonStorageFixture } from '../../../../../packages/plugins/database-workbench/src/daemonStorage.testkit';
 import { plugin } from '../../../../../packages/plugins/database-workbench/src/manifest';
@@ -58,6 +60,7 @@ it('keeps the original Team grant on rename, denies an outsider, and revokes the
         await withAuthenticatedTestApp(app => { accountRoutes(app); pluginDataRoutes(app); }, async app => {
             const kit = await createPluginTestkit({ manifest, module: plugin });
             function bind(accountId: string) {
+                const sharingRequests: string[] = [];
                 const headers = {
                     'x-test-user-id': accountId,
                     'x-happier-account-stored-content-protocol': String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION),
@@ -78,8 +81,10 @@ it('keeps the original Team grant on rename, denies an outsider, and revokes the
                             return { status: response.statusCode, data: response.json() };
                         },
                         post: async (url, payload) => {
+                            const path = new URL(url).pathname;
+                            if (Object.values<string>(sharingPaths).includes(path)) sharingRequests.push(path);
                             const response = await app.inject({
-                                method: 'POST', url: new URL(url).pathname, payload,
+                                method: 'POST', url: path, payload,
                                 headers: { ...headers, 'content-type': 'application/json' },
                             });
                             return { status: response.statusCode, data: response.json() };
@@ -92,6 +97,7 @@ it('keeps the original Team grant on rename, denies an outsider, and revokes the
                 const storage = { ...createMemoryDaemonStorageFixture().storage, account };
                 return {
                     collection: account.collection(savedDatabaseQueries),
+                    sharingRequests,
                     invoke: (action: Parameters<typeof kit.invokeAction>[0], input: Parameters<typeof kit.invokeAction>[1]) => kit.invokeAction(action, input, {
                         requesterAccount: { accountId }, authority: 'present_user', agentCaller: false, services: { storage },
                     }),
@@ -128,7 +134,10 @@ it('keeps the original Team grant on rename, denies an outsider, and revokes the
                 await expect(author.invoke(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, { connectionRef: input.connectionRef }))
                     .resolves.toMatchObject({ queries: [{ ...query, label: 'Weekly renamed', access: 'owner' }] });
                 await expect(nonMember.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, query)).rejects.toMatchObject({ code: 'collection_unavailable' });
-                await author.collection.sharing.revokeGrant(query.rowId, { principal: audience });
+                const before = author.sharingRequests.length;
+                await expect(author.invoke(SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1, query)).resolves.toEqual({ ok: true, changed: true });
+                expect(author.sharingRequests.slice(before)).toEqual([sharingPaths.revokeTeamGrants]);
+                await expect(author.invoke(SAVED_DATABASE_QUERY_UNSHARE_ACTION_LOCAL_ID_V1, query)).resolves.toEqual({ ok: true, changed: false });
                 await expect(author.collection.sharing.listGrants(query.rowId)).resolves.toMatchObject({ grants: [] });
                 await expect(member.invoke(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, query)).rejects.toMatchObject({ code: 'collection_unavailable' });
             } finally {

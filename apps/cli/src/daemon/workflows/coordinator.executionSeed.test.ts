@@ -63,6 +63,47 @@ async function captureSourceRows(store: ReturnType<typeof createInMemoryWorkflow
 }
 
 describe('occurrence-seeded workflow execution', () => {
+  it('does not use a Test Step’s made-up result as a declared reading', async () => {
+    const targetInput = { ...previous, path: ['reading'], optional: true as const };
+    const workflow = definition([{ kind: 'action', id: 'first', actionId: 'machines.command.run',
+      report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } }, step('second', [targetInput])]);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(input.values);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {}, executionSeed: {
+      kind: 'test_step', fromOccurrencePath: secondPath, mockOutputs: [{ occurrencePath: firstPath,
+        output: { reading: { kind: 'unavailable', reason: 'forged' } } }],
+    } })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([[]]);
+  });
+
+  it('replays a declared reading from its original occurrence without executing the producer', async () => {
+    const targetInput = { ...previous, path: ['reading'] };
+    const workflow = definition([{ kind: 'action', id: 'first', actionId: 'machines.command.run',
+      report: { kind: 'reading' }, input: { command: { kind: 'literal', value: 'command' } } }, step('second', [targetInput])]);
+    const source = await sourceFacts(definition([step('first'), step('second')]), {});
+    const first = source.facts.find(fact => fact.progress.invocationPath.blockId === 'first')!;
+    const second = source.facts.find(fact => fact.progress.invocationPath.blockId === 'second')!;
+    const reading = { reading: { kind: 'unavailable' as const, reason: 'missing_report' as const },
+      source: { invocation: { runId: sourceRunId, invocationRecordId: first.index.id, invocationAttempt: first.index.attempt },
+        revision: 'sha', environment: 'source', runner: 'source-machine' } };
+    const facts = source.facts.map(fact => fact === first
+      ? { ...fact, progress: { ...fact.progress, blockKind: 'action' as const, reading } } : fact);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(input.values);
+      return { kind: 'completed', result: 'new' };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {}, executionSeed: {
+      kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, definition: workflow, facts, sourceAttemptId: second.index.id },
+    } })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual([[reading]]);
+  });
+
   it('uses the exact prior result without admitting either upstream invocation', async () => {
     const workflow = definition([step('first'), step('second'), step('third', [{ ...previous }])]);
     const source = await sourceFacts(workflow, {});
@@ -79,6 +120,40 @@ describe('occurrence-seeded workflow execution', () => {
     })).resolves.toMatchObject({ state: 'succeeded' });
     expect(calls).toEqual([['third', ['first']]]);
     expect(target.store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['third']);
+  });
+
+  it.each([
+    { dateOnly: false, reason: 'wait_expired' },
+    { dateOnly: true, reason: 'wait_date_reached' },
+  ] as const)('does not reopen a dated wait after $reason', async ({ dateOnly, reason }) => {
+    const waitEndsAt = '2026-01-01T00:00:00.000Z';
+    const workflow = definition([
+      { kind: 'wait', id: 'first', waitEndsAt, document: { text: 'deadline', references: [], attachments: [] },
+        ...(dateOnly ? { dateOnly } : {}) },
+      step('second'),
+    ]);
+    const source = await sourceFacts(definition([step('first'), step('second')]), {});
+    const facts = source.facts.map(fact => {
+      if (fact.progress.invocationPath.blockId !== 'first') return fact;
+      const { result: _result, ...progress } = fact.progress;
+      return {
+        index: { ...fact.index, lifecycle: 'skipped' as const, ...(dateOnly ? { waitDateOnly: dateOnly } : {}) },
+        progress: { ...progress, blockKind: 'wait' as const, reason: { code: reason },
+          wait: { waitEndsAt, ...(dateOnly ? { dateOnly } : {}) } },
+      };
+    });
+    const sourceAttemptId = facts.find(row => row.progress.invocationPath.blockId === 'second')!.index.id;
+    const calls: string[] = [];
+    const target = coordinator(undefined, async ({ step, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push(step.id);
+      return { kind: 'completed', result: step.id };
+    });
+    await expect(target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, definition: workflow, facts, sourceAttemptId } },
+    })).resolves.toMatchObject({ state: 'succeeded' });
+    expect(calls).toEqual(['second']);
+    expect(target.store.list().filter(row => row.blockKind === 'wait')).toEqual([]);
   });
 
   it.each([true, false])('keeps an earlier failure before a positional cleanup step (reason kept: %s)', async reasonKept => {
@@ -320,6 +395,74 @@ describe('occurrence-seeded workflow execution', () => {
     expect(store.list().filter(row => row.blockKind === 'step').map(row => row.blockId)).toEqual(['second']);
   });
 
+  it.each([
+    { input: 'pin without source', index: 2, pinned: true, seeded: false, values: ['pinned:first:1'] },
+    { input: 'recorded result without source', index: 2, pinned: false, seeded: false, values: ['first:1'] },
+    { input: 'pin with source', index: 2, pinned: true, seeded: true, values: ['pinned:first:1'] },
+    { input: 'recorded result with source', index: 2, pinned: false, seeded: true, values: ['first:1'] },
+    { input: 'pin in the first round', index: 0, pinned: true, seeded: false, values: [] },
+  ])('binds the previous iteration for a Test Step with $input', async ({ index, pinned, seeded, values }) => {
+    const loop = { kind: 'loop', id: 'rounds', repetition: { kind: 'count', count: { kind: 'literal', value: 3 } },
+      body: [step('first'), step('second', [{
+        ...previous, producer: { blockId: 'first', scope: { kind: 'previous_iteration', loopBlockId: 'rounds' } }, optional: true,
+      }])],
+    } satisfies WorkflowDefinitionV1['blocks'][number];
+    const workflow = definition([{
+      kind: 'parallel', id: 'work', failurePolicy: 'collect_outcomes',
+      branches: [{ id: 'rounds-branch', blocks: [loop] }, { id: 'other-branch', blocks: [step('other')] }],
+    }]);
+    const source = await sourceFacts(workflow, {});
+    const fromOccurrencePath = { blockId: 'second', scope: [
+      { kind: 'branch', blockId: 'work', branchId: 'rounds-branch' },
+      { kind: 'iteration', blockId: 'rounds', index },
+    ] } satisfies WorkflowInvocationPathV1;
+    const sourceAttemptId = source.facts.find(({ progress }) => progress.invocationPath.blockId === 'second'
+      && progress.invocationPath.scope.some(part => part.kind === 'iteration' && part.index === index))!.index.id;
+    const mockOutputs = seeded && !pinned ? [] : source.facts.flatMap(({ progress }) => {
+      const occurrencePath = progress.invocationPath;
+      const round = occurrencePath.scope.at(-1);
+      if (occurrencePath.blockId !== 'first' || round?.kind !== 'iteration' || round.index > index
+        || progress.result === undefined) return [];
+      return [{ occurrencePath, output: pinned ? `pinned:${progress.result}` : progress.result }];
+    });
+
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath, mockOutputs,
+        ...(seeded ? { source: { ...source, sourceAttemptId } } : {}) },
+    });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['second', values]] });
+  });
+
+  it.each([undefined, true] as const)('uses the exact pinned loop item for a new Test Step (optional: %s)', async optional => {
+    const loop = { kind: 'loop', id: 'choices', body: [step('first')], repetition: {
+      kind: 'items', items: { kind: 'literal', value: ['Alpha', 'Beta'] }, execution: 'sequential', failurePolicy: 'fail_stop',
+    } } satisfies WorkflowDefinitionV1['blocks'][number];
+    const earlierRun = await sourceFacts(definition([loop]), {});
+    const mockOutputs = earlierRun.facts.flatMap(({ progress }) => progress.invocationPath.blockId === 'first'
+      && progress.result !== undefined ? [{ occurrencePath: progress.invocationPath, output: progress.result }] : []);
+    expect(mockOutputs.map(({ output }) => output)).toEqual(['first:0', 'first:1']);
+    const workflow = definition([loop, step('second', [{
+      ...previous, producer: { blockId: 'first', scope: { kind: 'item', loopBlockId: loop.id, index: { kind: 'literal', value: 1 } } },
+      ...(optional === undefined ? {} : { optional }),
+    }])]);
+    const calls: unknown[] = [];
+    const target = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const result = await target.run({ runId: targetRunId, definition: workflow, inputs: {},
+      executionSeed: { kind: 'test_step', fromOccurrencePath: secondPath, mockOutputs },
+    });
+    expect({ result, calls }).toEqual({ result: { state: 'succeeded' }, calls: [['second', ['first:1']]] });
+  });
+
   it('distinguishes the same Test Step in separate child calls', async () => {
     const childRef = 'builtin:seed-child';
     const child = definition([step('first'), step('second', [{ ...previous }]), step('third')]);
@@ -463,6 +606,36 @@ describe('occurrence-seeded workflow execution', () => {
       executionSeed: { kind: 'replay', fromOccurrencePath: secondPath, source: { ...source, sourceAttemptId } },
     })).resolves.toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
     expect(refusedTarget.store.list()).toEqual([]);
+  });
+
+  it.each([
+    ['unchanged', (child: WorkflowDefinitionV1) => child, true],
+    ['returning another step', (child: WorkflowDefinitionV1) => ({ ...child,
+      finalOutput: { ...previous, producer: { ...previous.producer, blockId: 'second' } } }), false],
+    ['returning nothing', ({ finalOutput: _finalOutput, ...child }: WorkflowDefinitionV1) => child, false],
+    ['with one more step', (child: WorkflowDefinitionV1) => ({ ...child, blocks: [...child.blocks, step('third')] }), false],
+  ] as const)('reuses the answer of a called Workflow only while it is %s', async (_name, edit, reusable) => {
+    const childRef = 'builtin:seed-output-child';
+    const child: WorkflowDefinitionV1 = { ...definition([step('first'), step('second')]), finalOutput: previous };
+    const workflow = definition([{ kind: 'workflow', id: 'call', workflowRef: childRef, input: {} },
+      step('after', [{ ...previous, producer: { ...previous.producer, blockId: 'call' } }])]);
+    const source = await sourceFacts(workflow, {}, { [childRef]: child });
+    const executionSeed = { kind: 'replay', fromOccurrencePath: { blockId: 'after', scope: [] }, source: { ...source,
+      sourceAttemptId: source.facts.find(row => row.progress.invocationPath.blockId === 'after')!.index.id } } satisfies WorkflowRunExecutionSeedV1;
+    const calls: unknown[] = [];
+    const replay = coordinator(undefined, async ({ step, input, beforeInputAdmission }) => {
+      await beforeInputAdmission();
+      calls.push([step.id, input.values]);
+      return { kind: 'completed', result: 'new' };
+    });
+    const outcome = await replay.run({ runId: targetRunId, definition: workflow, inputs: {}, frozenChildren: { [childRef]: edit(child) }, executionSeed });
+    if (reusable) {
+      expect(outcome).toMatchObject({ state: 'succeeded' });
+      expect(calls).toEqual([['after', ['first']]]);
+    } else {
+      expect(outcome).toEqual({ state: 'failed', reason: 'workflow_seed_cut_invalid' });
+      expect(calls).toEqual([]);
+    }
   });
 
   it('compares the Role a child Workflow input selects for a reused child step', async () => {

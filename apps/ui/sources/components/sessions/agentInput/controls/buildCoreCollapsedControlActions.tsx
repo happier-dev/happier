@@ -152,6 +152,7 @@ export function buildCoreCollapsedControlActions(opts: Readonly<{
         controlActionsById.machine = [{
             id: 'machine',
             label: machineLabel,
+            ...(opts.machineName ? { value: opts.machineName } : {}),
             icon: <Icon name="desktop" size={16} color={opts.tint} />,
             onPress: () => {
                 hapticsLight();

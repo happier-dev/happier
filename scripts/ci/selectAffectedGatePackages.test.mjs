@@ -74,6 +74,15 @@ test('gate selection includes changed workspace consumers, including peer consum
   const manualMatrix = JSON.parse((await readFile(manualOutput, 'utf8')).match(/^unit_matrix=(.+)$/m)[1]);
   assert.deepEqual(manualMatrix.include[0].unitPackages, ['cli', 'packages/shared', 'plugins'],
     'manual Protocol has its own full suite while affected consumers retain theirs');
+  const wholeTreeOutput = join(rootDir, 'whole-tree-output');
+  execFileSync(process.execPath, [fileURLToPath(new URL('./selectAffectedGatePackages.mjs', import.meta.url))], {
+    cwd: rootDir, env: { ...process.env, GITHUB_EVENT_NAME: 'workflow_dispatch', WHOLE_TREE: 'true', GITHUB_OUTPUT: wholeTreeOutput },
+    input: 'pnpm-lock.yaml\0',
+  });
+  const wholeTree = await readFile(wholeTreeOutput, 'utf8');
+  assert.deepEqual(JSON.parse(wholeTree.match(/^packages=(.+)$/m)[1]), selectedPackages);
+  assert.deepEqual(JSON.parse(wholeTree.match(/^unit_matrix=(.+)$/m)[1]).include.map((row) => `${row.package} ${row.part}/${row.parts}`),
+    Array.from({ length: 8 }, (_, index) => `ui ${index + 1}/8`), 'the partitioned host jobs run everything else');
   const automaticJobs = include.length + 1; // preparation owns compiler/artifacts; host units also own the selected DB contract
   assert.ok(automaticJobs <= 10, `the automatic v0.3 gate must use at most 10 jobs, received ${automaticJobs}`);
   assert.deepEqual(include.filter((row) => row.package !== 'ui'), [

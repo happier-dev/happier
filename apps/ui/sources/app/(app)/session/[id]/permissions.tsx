@@ -39,7 +39,7 @@ function SessionRemotePermissionGrantsBody() {
     const routeHydrationState = useHydrateSessionForRoute(
         sessionId,
         'SessionRemotePermissionGrantsRoute.ensureSessionVisible',
-        routeScope.hydrationOptions,
+        { ...routeScope.hydrationOptions, hydrateMessages: false },
     );
     const sessionHydrated = isSessionRouteHydrationAvailable(routeHydrationState);
     const session = useSession(sessionId);

@@ -69,6 +69,52 @@ it('finds Needs-you beyond retained unread Updates without paging the combined i
     finally { await screen.unmount(); }
 });
 
+it('reclassifies a header-only outage during a restart without reading the notice body', async () => {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const notice = createServiceHealthNoticeArtifactFixture(scope.serverId, {
+        ownerAccountId: scope.accountId, header: { type: 'blocked' },
+    });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow(createPlainArtifactHttpFixture(notice, scope.accountId));
+    account.home.answer(home.serverId, 'GET /v1/artifacts', { select: async (_input, request) => {
+        const url = new URL(request.url);
+        const response = await boundary.handle(`${url.pathname}${url.search}`, { method: 'GET' });
+        if (!response) throw new Error('Expected Artifact inventory boundary');
+        return { body: await response.json() };
+    } });
+    const readBody = vi.fn(async (input: unknown) => {
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    });
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: readBody });
+    await act(async () => storage.setState({ isDataReady: true, profileScope: scope }));
+    let counts = { count: -1, needsYou: -1 };
+    function Badge() {
+        counts = { count: useInboxArtifactOpenCount(), needsYou: useInboxArtifactNeedsYouCount() };
+        return null;
+    }
+    const screen = await renderScreen(<InboxArtifactSourceBoundary><Badge /></InboxArtifactSourceBoundary>);
+    try {
+        await vi.waitFor(() => expect(counts).toEqual({ count: 1, needsYou: 1 }));
+        expect(storage.getState().artifacts[notice.id]?.body).toBeUndefined();
+        const operation = { version: 1, operationId: 'restart', revision: 1, actionId: 'machines.reboot',
+            state: 'running', scope: { accountId: scope.accountId, machineId: 'machine' }, title: 'Restart',
+            createdAt: Date.now(), cancellation: 'unsupported', domainRef: { kind: 'machineReboot', serverId: scope.serverId,
+                machineId: 'machine', installationId: 'installation-a', task: { id: 'task', taskKind: 'machine.reboot.v1' },
+                basis: { dispatchStarted: true, bootedAt: 1, expectedRunningServiceIds: ['instance/web'], expectedRunningServicesKnown: true } }
+        } as const;
+        await act(async () => { actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [operation] }); });
+        expect(counts).toEqual({ count: 1, needsYou: 0 });
+        await act(async () => { actionOperationStore.mergeSnapshots({ serverId: scope.serverId, snapshots: [{ ...operation, state: 'cancelled', revision: 2 }] }); });
+        expect(counts).toEqual({ count: 1, needsYou: 1 });
+        expect(readBody).not.toHaveBeenCalled();
+        expect(storage.getState().artifacts[notice.id]?.body).toBeUndefined();
+    } finally { await screen.unmount(); actionOperationStore.reset(); }
+});
+
 it('wakes the mounted badge once when a recipient reminder becomes due from header facts', async () => {
     const home = await account.restore({ machines: [] });
     const scope = storage.getState().settingsScope!;

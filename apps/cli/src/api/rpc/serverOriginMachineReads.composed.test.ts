@@ -1,4 +1,4 @@
-import { plainShareAdmission } from '@/providers/broker/teamCredentialShareAdmission.testkit';
+import { plainShareAdmission, recordedShareAdmission, shareEntry } from '@/providers/broker/teamCredentialShareAdmission.testkit';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { readIndexedBundledDeclarationManifest } from '../../plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -26,6 +26,8 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { CODEX_PROVIDER_BINDING_ADAPTER_V1 } from '../../../../../packages/plugins/codex/src/agent/providerBinding/adapter';
 import { CLIPROXYAPI_PROVIDER_CONTRIBUTION } from '../../../../../packages/plugins/cliproxyapi/src/provider/contribution';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
+import { describeProviderConnections } from '@/providers/connections/service/describe';
+import { withSavedSecretMaterializer } from '@/settings/secrets/savedSecretCatalog.testkit';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -92,11 +94,11 @@ afterEach(() => { resetActiveAccountSettingsSnapshotForTests(); vi.restoreAllMoc
 // Model the installed Machine capability transport, as daemon bootstrap does.
 // runtimeServices still constructs the real native source observation owner;
 // no static catalog or projector is substituted here.
-function nativeSourceModels(account: QualifiedConnectedAccountRef): InvokeConnectedAccountNativeModels {
+function nativeSourceModels(account: QualifiedConnectedAccountRef, currentOnly: boolean | 'either' = true): InvokeConnectedAccountNativeModels {
     return async (request, signal) => {
         signal.throwIfAborted();
         expect(request).toMatchObject({ id: 'cli.codex', method: 'probeModels', params: {
-            currentOnly: true, bypassCache: false,
+            currentOnly: currentOnly === 'either' ? expect.any(Boolean) : currentOnly, bypassCache: false,
             connectedServices: { v: 2, bindingsByServiceId: {
                 [`${account.service.pluginId}/${account.service.localId}`]: { source: 'connected', profileId: account.accountId },
             } },
@@ -320,26 +322,96 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             const providerSettings = ProviderSettingsV1Schema.parse({ ...sourceSettings, accountGrants: [{ v: 1,
                 connectionId: worker.record.connectionId, connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint,
                 confirmedAt: 1 }] });
+            const privateConnectionId = 'private-connection';
+            const settings = ProviderSettingsV1Schema.parse({ ...providerSettings, connections: [
+                ...providerSettings.connections, { ...providerSettings.connections[0], id: privateConnectionId, role: 'named', displayNameMode: 'custom', displayName: 'Private source' },
+            ] });
             const providerSourceSnapshot = { ...worker.snapshot, providerConnectionsCatalog: { status: 'ready' as const,
-                revision: 1, catalog: splitProviderSettingsV1(providerSettings).catalog } };
-            const providerSourceRuntime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir: home,
+                revision: 1, catalog: splitProviderSettingsV1(settings).catalog } };
+            const connectionId = worker.record.connectionId;
+            const source = { v: 1 as const, kind: 'provider_connection' as const, connectionId,
+                connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, credentialSlotId: 'apiKey' };
+            const selectedShare = { teamId: 'team-1', resourceId: 'resource-provider', source };
+            const admission = recordedShareAdmission([shareEntry(selectedShare)]);
+            const providerSourceRuntime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: admission, machineId, happyHomeDir: home,
                 featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => providerSourceSnapshot,
                 resolveAddresses: async () => ['1.1.1.1'], acquireRuntimeLease: async () => ({
                     registry: { ...sourceOnlyRegistry, contributes: { ...sourceOnlyRegistry.contributes,
                         providersByContributionKey: sourceProviders } },
                     source: 'active', durableRevision: -1, release: async () => {},
                 }), modelSettingsMutation: unused });
-            const sourceProjection = await providerSourceRuntime.projectModels({ machineId, agentTargetKey: worker.agentTargetKey,
-                sourceCatalog: true, providerConnection: { connectionId: worker.record.connectionId,
-                    expectedConnectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint },
-                application, refreshPolicy: 'current_only',
+            const { manager } = createDaemon();
+            const describeRegistry = { providersByContributionKey: new Map([...sourceProviders].map(([key, provider]) => [key, { ...provider, provenance: 'first_party' as const }])) };
+            const featureGate = { isEnabled: () => true };
+            const dnsEvidence = new Map(nativeDefinition.endpointTemplates.flatMap(endpoint => endpoint.baseUrl
+                ? [[endpoint.baseUrl, ['1.1.1.1']] as const] : []));
+            registerMachineProviderRpcHandlers({ rpcHandlerManager: manager, machineId, featureGate,
+                services: { ...providerSourceRuntime,
+                    describeConnections: request => describeProviderConnections({
+                        machineId, featureGate, updateProviderSettings: unused,
+                        loadSnapshot: async () => withSavedSecretMaterializer({
+                            accountSettings: providerSourceSnapshot.settings, rawAccountSettings: {},
+                            providerSettings: settings, registry: describeRegistry,
+                        }),
+                        collectDnsEvidence: async () => dnsEvidence,
+                        collectDnsEvidenceForConnections: async ({ connectionIds, onConnectionResolved }) => {
+                          for (const id of connectionIds) onConnectionResolved(id, { evidence: dnsEvidence });
+                          return new Map(connectionIds.map(id => [id, dnsEvidence] as const));
+                        },
+                        resolveConnection: ({ dnsEvidence, ...input }) =>
+                            resolveProviderConnectionForMachine({ ...input, dnsEvidenceByEndpointUrl: dnsEvidence }),
+                        runtimeSummary: async () => ({ summary: { health: 'not_checked', modelCount: null, checkedAt: null } }),
+                    }, request),
+                    mutateConnection: unused, previewProfileMigration: unused,
+                    confirmProfileMigration: unused, confirmProfileMigrationConflict: unused,
+                },
             });
-            expect(sourceProjection, JSON.stringify(sourceProjection)).toMatchObject({ status: 'success', groups: [{ rows: [{ descriptor: { id: 'model-a' } }] }] });
-            await expect(providerSourceRuntime.resolveTeamCredentialBrokerEligibility({ machineId,
-                teamId: 'team-1', resourceId: 'resource-provider', expectedResourceRevision: 1, scope: 'source_any',
-                source: { v: 1, kind: 'provider_connection', connectionId: worker.record.connectionId,
-                    connectionSecurityFingerprint: resolved.record.connectionSecurityFingerprint, credentialSlotId: 'apiKey' },
+            const forward = createServerRpcForwarder({ io: createTransport(manager) });
+            const describeMethod = RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE;
+            const projectMethod = RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION;
+            const read = (method: typeof describeMethod | typeof projectMethod, params: object) =>
+                forward({ userId: accountId, method: `${machineId}:${method}`, params: { machineId, ...params } });
+            const projection = { agentTargetKey: worker.agentTargetKey, sourceCatalog: true as const,
+                application, refreshPolicy: 'current_only' as const };
+            const providerConnection = { connectionId, expectedConnectionSecurityFingerprint: source.connectionSecurityFingerprint };
+            const refusal = { ok: true, result: { status: 'error', error: { code: 'provider_authorization_changed' } } };
+
+            await expect(read(projectMethod, { ...projection, providerConnection })).resolves.toMatchObject({
+                ok: true, result: { status: 'success', groups: [{ rows: [{ descriptor: { id: 'model-a' } }] }] },
+            });
+            await expect(providerSourceRuntime.resolveTeamCredentialBrokerEligibility({
+                machineId, ...selectedShare, expectedResourceRevision: 1, scope: 'source_any',
             })).resolves.toEqual({ status: 'eligible' });
+            await expect.soft(read(describeMethod, { connectionId })).resolves.toMatchObject({
+                ok: true, result: { status: 'success', available: [], connections: [{
+                    connectionId, teamCredentialSourceOffer: { connectionId }, endpoints: [],
+                }] },
+            });
+            await expect.soft(read(describeMethod, {})).resolves.toMatchObject(refusal);
+            await expect.soft(read(describeMethod, { connectionId: privateConnectionId })).resolves.toMatchObject(refusal);
+            await expect.soft(read(projectMethod, projection)).resolves.toMatchObject(refusal);
+            await expect.soft(read(projectMethod, { ...projection, providerConnection,
+                currentSelection: { agentTargetKey: worker.agentTargetKey, providerConnectionId: privateConnectionId, modelId: 'model-a' },
+            })).resolves.toMatchObject(refusal);
+            await expect.soft(read(projectMethod, { connectionId, forceRefresh: true })).resolves.toMatchObject(refusal);
+
+            const { encrypt, decrypt, encodeBase64, decodeBase64 } = await import('@/api/encryption');
+            const key = new Uint8Array(32).fill(43);
+            const content = { mode: 'e2ee' as const, cipher: {
+                encryptRaw: async (value: unknown) => encodeBase64(encrypt(key, 'dataKey', value)),
+                decryptRaw: async (value: string) => decrypt(key, 'dataKey', decodeBase64(value)),
+            } };
+            const method = `${machineId}:${describeMethod}`;
+            const callId = '0123456789abcdef0123456789abcdef';
+            const params = await socketRpcCodec.encodeParams(content, { machineId }, { method, callId });
+            const result = await manager.handleRequest({ method, params });
+            expect(await socketRpcCodec.decodeResult(content, { ok: true, result }, callId)).toMatchObject({
+                status: 'success', connections: [{ connectionId }, { connectionId: privateConnectionId }],
+            });
+
+            admission.replace([]);
+            await expect.soft(read(describeMethod, { connectionId })).resolves.toMatchObject(refusal);
+            await expect.soft(read(projectMethod, { ...projection, providerConnection })).resolves.toMatchObject(refusal);
         } finally {
             recipientRpc.reset();
             await recipientAccount.reset();
@@ -350,14 +422,15 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
     it('preserves source catalog and compatibility facts for an external Agent installed only on the worker', () => verifyWorkerOnlySource('connected_source'));
     it('preserves saved Provider source facts for an external Agent installed only on the worker', () => verifyWorkerOnlySource('saved_provider'));
 
-    const verifyConnectedSource = async (scenario: 'admit' | 'admit_pool' | 'account' | 'pool' | 'installed' | 'saved_gateway' | 'revoked' | 'removed' | 'different_service' | 'no_selection') => {
+    const verifyConnectedSource = async (scenario: 'admit' | 'admit_pool' | 'admit_plain_pool' | 'account' | 'pool' | 'installed' | 'saved_gateway' | 'revoked' | 'removed' | 'different_service' | 'no_selection') => {
         const home = await mkdtemp(join(tmpdir(), 'connected-codex-eligibility-'));
         try {
             // OPS8/OPS9's source picker selects this qualified Connected Account.
             // resourceSourceCandidates pins the credential row id as its incarnation.
             const service = { pluginId: 'happier.agent.codex', localId: scenario === 'different_service' ? 'other-service' : 'openai-codex' };
             const selectedAccount = { service, accountId: '97bd5614-8970-4068-87f2-1447de69d604' };
-            const source = TeamCredentialSourceBindingV1Schema.parse(scenario === 'admit_pool' || scenario === 'pool' || scenario === 'removed' ? {
+            const admitsPool = scenario === 'admit_pool' || scenario === 'admit_plain_pool';
+            const source = TeamCredentialSourceBindingV1Schema.parse(admitsPool || scenario === 'pool' || scenario === 'removed' ? {
                 v: 1, kind: 'connected_pool', target: { kind: 'group', service, groupId: 'pool-1' }, poolIncarnation: 'pool-incarnation-1',
             } : {
                 v: 1, kind: 'connected_account',
@@ -412,17 +485,19 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 },
                 materializeAccount: unused, projectTargetAccounts: unused, assertTargetAccountMaterializable: unused,
             });
-            const runtime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: plainShareAdmission(), machineId, happyHomeDir: home,
+            const poolShare = { teamId: input.teamId, resourceId: input.resourceId, source, poolAccountIds: [selectedAccount.accountId] };
+            const recordedAdmission = scenario === 'admit_pool' ? recordedShareAdmission([shareEntry(poolShare)]) : null;
+            const runtime = createRuntimeProviderModelManagementServices({ teamCredentialShareAdmission: recordedAdmission ?? plainShareAdmission(), machineId, happyHomeDir: home,
                 featureGate: { isEnabled: () => true }, getAccountSettingsSnapshot: () => snapshot,
                 runtimeStore: createProviderRuntimeStateStore({ happyHomeDir: home, machineId }),
                 acquireRuntimeLease: async () => ({ registry: executable, source: 'active', durableRevision: -1, release: async () => {} }),
                 resolveManagedPurposeBindingIntent: connectedAccounts.resolveBindingIntent,
                 resolveManagedPurposeBindingIntentSelection: connectedAccounts.resolveBindingIntentSelection,
-                invokeConnectedAccountNativeModels: nativeSourceModels(selectedAccount),
+                invokeConnectedAccountNativeModels: nativeSourceModels(selectedAccount, admitsPool ? 'either' : true),
                 modelSettingsMutation: unused,
             });
             const agentTargetKey = `agent:${codexManifest.id}/${agent.id}`;
-            if (scenario === 'admit' || scenario === 'admit_pool') {
+            if (scenario === 'admit' || admitsPool) {
                 const before = await runtime.projectModels({ machineId, agentTargetKey,
                     connectedAccountTarget: source.target, refreshPolicy: 'current_only', mode: 'management' });
                 if (before.status !== 'success') throw new Error('Expected source catalog');
@@ -459,7 +534,7 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 return;
             }
             expect(projection).toMatchObject({ status: 'success', agentTargetKey });
-            if (scenario !== 'admit' && scenario !== 'admit_pool') {
+            if (scenario !== 'admit' && !admitsPool) {
                 if (projection.status !== 'success') throw new Error('Expected source model projection');
                 if (scenario === 'account' || scenario === 'pool' || scenario === 'installed' || scenario === 'saved_gateway') {
                     expect(projection.groups.length).toBeGreaterThan(0);
@@ -492,6 +567,39 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
             });
             expect(application).not.toBeNull();
             if (!application) throw new Error('Expected admitted managed broker application');
+            expect(replies).toEqual([eligible]);
+            if (source.kind === 'connected_account') {
+                await expect(forward({ userId: accountId,
+                    method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
+                    params: { machineId, agentTargetKey, connectedAccountTarget: source.target, application,
+                        sourceCatalog: true, refreshPolicy: 'current_only' },
+                })).resolves.toMatchObject({ ok: true, result: { status: 'success', groups: [expect.objectContaining({
+                    rows: expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({ id: 'gpt-5.5' }) })]),
+                })] } });
+            }
+            if (source.kind === 'connected_pool') {
+                const readPool = (params: object) => forward({ userId: accountId,
+                    method: `${machineId}:${RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION}`,
+                    params: { machineId, agentTargetKey, application, sourceCatalog: true, ...params },
+                });
+                const models = { ok: true, result: { status: 'success', groups: [expect.objectContaining({
+                    rows: expect.arrayContaining([expect.objectContaining({ descriptor: expect.objectContaining({ id: 'gpt-5.5' }) })]),
+                })] } };
+
+                recordedAdmission?.replace([shareEntry({ ...poolShare, routes: ['direct'] })]);
+                await expect.soft(readPool({ connectedAccountTarget: source.target, includeDirectMaterialization: true }))
+                    .resolves.toMatchObject(models);
+                if (recordedAdmission) {
+                    await expect(readPool({ connectedAccountTarget: { ...source.target, groupId: 'private-pool' },
+                        includeDirectMaterialization: true })).resolves.toMatchObject({
+                        ok: true, result: { status: 'error', error: { code: 'provider_authorization_changed' } },
+                    });
+                    recordedAdmission.replace([shareEntry(poolShare)]);
+                }
+                await expect(readPool({ connectedAccountTarget: source.target, refreshPolicy: 'current_only',
+                    connectedPoolShare: { teamId: input.teamId, resourceId: input.resourceId, poolIncarnation: source.poolIncarnation },
+                })).resolves.toMatchObject(models);
+            }
             const family = resolveManagedProviderBrokerPurpose({
                 registry: resolveProviderContributionRegistryView(executable.contributes, executable.generation!),
                 application, service,
@@ -502,7 +610,6 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                 target: source.target, serviceRefs: [service], signal: new AbortController().signal,
             });
             expect(await selection.isCurrent()).toBe(true);
-            expect(replies).toEqual([eligible]);
             expect([...result.eligibleMachineIds]).toEqual([machineId]);
             if (projection.status !== 'success') throw new Error('Expected source model projection');
             expect(projection.groups.some(group => group.authorization.authorized && group.rows.length > 0)).toBe(true);
@@ -529,7 +636,8 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
     };
 
     it('admits a connected Codex source through the real model projector without a saved Provider connection', () => verifyConnectedSource('admit'));
-    it('admits a confirmed connected Codex Pool through the same real projector', () => verifyConnectedSource('admit_pool'));
+    it('projects direct and brokered models for a shared encrypted Codex Pool', () => verifyConnectedSource('admit_pool'));
+    it('projects direct and brokered Codex Pool models for a plain Account', () => verifyConnectedSource('admit_plain_pool'));
     it.each(['account', 'pool', 'installed', 'saved_gateway', 'revoked', 'removed', 'different_service', 'no_selection'] as const)(
         'projects only the current source-qualified SDK catalog, keeping experimental models: %s', verifyConnectedSource,
     );

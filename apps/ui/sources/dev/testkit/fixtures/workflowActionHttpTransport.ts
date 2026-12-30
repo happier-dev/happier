@@ -154,6 +154,7 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
                     header: encodePlainArtifactStoredContent('contentUnavailableReason' in item && item.contentUnavailableReason === 'invalid_header'
                         ? { kind: item.kind } : { kind: item.kind, definitionId: item.definitionId,
                             revision: item.revision, metadata: item.metadata,
+                            ...('purpose' in item && item.purpose !== undefined ? { purpose: item.purpose } : {}),
                             ...(item.previewReviewScopes === undefined ? {} : { previewReviewScopes: item.previewReviewScopes }),
                             // A current writer's header carries its step labels; an unavailable fixture row keeps a
                             // legacy header so the library opens its unreadable body and reports why.
@@ -240,7 +241,9 @@ export function createWorkflowActionHttpTransport(params: Readonly<{
             const input = record(operation.request);
             if (operation.operation === 'summaries') return json(await reply('workflow.run.summaries', input));
             if (operation.operation !== 'list') throw new Error(`Unexpected Run storage operation ${operation.operation}`);
-            const page = WorkflowRunListResultV1Schema.parse(await reply('workflow.run.list', input));
+            const response = await params.fixtureResponse('workflow.run.list', input);
+            if (response instanceof Response) return response;
+            const page = WorkflowRunListResultV1Schema.parse(readFixtureResult(response));
             const acceptedEnvelopesByRunId: Record<string, string | null> = {};
             const keyCensusByRunId: Record<string, unknown> = {};
             for (const run of page.runs) {

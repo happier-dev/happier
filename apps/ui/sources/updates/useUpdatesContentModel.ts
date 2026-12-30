@@ -18,7 +18,7 @@ import { useActiveSessionMachineIds } from '@/sync/store/sessionActiveMachineHoo
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { registerUpdatesActionOwner, type UpdatesActionOwner } from './updatesActionRuntime';
 import { isUpdateItemBatchEligible } from './items/updateItem';
-import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
+import { runNativeMachineUpdate } from './runNativeMachineUpdate';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 
@@ -55,7 +55,7 @@ export type UpdatesContentModel = Readonly<{
     checkNow: () => void;
     skipAppVersion: (() => void) | null;
     /** Release notes stay reachable from the This app group (R13 (e)). */
-    openWhatsNew: () => void;
+    openWhatsNew: (() => void) | null;
     whatsNewUnread: boolean;
     /** What each group's Store item rows (`group.storeItems`) review through: the installed-updates owner's facts. */
     storeRows: StoreUpdateRowFacts;
@@ -138,12 +138,11 @@ export function useUpdatesContentModel(options: Readonly<{
     }, [appItem, home, installed.view, installables, machineAgents, machines, only, ownsThisComputer, runs, snapshots, thisComputer.item, thisComputer.machineId, updateScope, reachabilityRevision, presenceNowMs, presence]);
 
     const allItems = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
-    // Open Updates shows every result, so the pill's "Updated" is seen; a completion that lands
-    // while the surface stays open is seen too (its row says so).
+    // A reconnecting row cannot acknowledge an update until it shows the result.
     const completions = useUnseenUpdateCompletions(updateScope);
     React.useEffect(() => {
-        if (only === null) markUpdateCompletionsSeen(updateScope);
-    }, [completions, only, updateScope]);
+        if (only === null && layoutPresented && screenFocused) markUpdateCompletionsSeen(updateScope, allItems);
+    }, [allItems, completions, layoutPresented, only, screenFocused, updateScope]);
     // The same coverage the always-mounted summary ranks with, so the open header never says
     // "Up to date" while the pill says some tools were not checked.
     const summary = React.useMemo(
@@ -175,17 +174,7 @@ export function useUpdatesContentModel(options: Readonly<{
                 ? { kind: 'local' } : { kind: 'machine', machineId: item.machineId } });
             return;
         }
-        if (item.subject.kind === 'agent-cli') {
-            await executeAction('machines.agents.install', { machineId: item.machineId, agentId: item.subject.agentId,
-                intent: 'update', consent: { vendorRecipe: true } });
-            return;
-        }
-        if (item.subject.kind === 'installable') {
-            const key = item.subject.key;
-            const entry = getInstallablesRegistryEntries().find(candidate => candidate.key === key);
-            if (entry) await executeAction('machines.capabilities.install', { machineId: item.machineId,
-                capabilityId: entry.capabilityId, method: 'upgrade' });
-        }
+        await runNativeMachineUpdate(item, executeAction);
     }, [executeAction, isThisComputerItem]);
 
     const { batch } = useUpdateBatch(updateScope, allItems, executeItem);
@@ -274,8 +263,8 @@ export function useUpdatesContentModel(options: Readonly<{
         checkNow,
         checking,
         skipAppVersion: app.skipVersion ? skipAppVersion : null,
-        openWhatsNew: releaseNotesLauncher.openWhatsNew,
-        whatsNewUnread: releaseNotes.hasUnread,
+        openWhatsNew: releaseNotesLauncher.canOpenWhatsNew ? releaseNotesLauncher.openWhatsNew : null,
+        whatsNewUnread: releaseNotesLauncher.canOpenWhatsNew && releaseNotes.hasUnread,
         storeRows,
-    }), [app.skipVersion, batch, checkNow, checkedAt, checking, groups, homeLabel, releaseNotesLauncher.openWhatsNew, releaseNotes.hasUnread, runItem, sessionsRunningOn, skipAppVersion, stopAfterCurrent, storeRows, summary, uncheckedMachineCount, updateAll, updateGroup]);
+    }), [app.skipVersion, batch, checkNow, checkedAt, checking, groups, homeLabel, releaseNotesLauncher.canOpenWhatsNew, releaseNotesLauncher.openWhatsNew, releaseNotes.hasUnread, runItem, sessionsRunningOn, skipAppVersion, stopAfterCurrent, storeRows, summary, uncheckedMachineCount, updateAll, updateGroup]);
 }

@@ -32,7 +32,7 @@ import {
     type SessionPersonalDiscussionFacts,
 } from "./discussionFacts";
 import { projectSessionFollowFacts } from "./followFacts";
-import { readLiveNativeRequestCounts } from "./pendingRequestAttention";
+import { attachNativeRequestAttentionFactsInTx, readLiveNativeRequestCounts, type NativeRequestAttentionFacts } from "./pendingRequestAttention";
 import { loadSessionRuleReadStatesInTx, type SessionRuleReadStates } from "./readState";
 import { readAccountDefaultFollowPreferences, readAccountFollowRuleProjectionRowsInTx } from "@/app/session/follow/accountFollowRuleService";
 import { activePendingMessageWhere } from "@/app/session/pending/pendingQueueVisibility";
@@ -56,6 +56,8 @@ export function createSessionProjectionWithoutViewerSelect(accountId: string, co
         pendingActivationRequestedAt: true,
         pendingActivationStatus: true,
         pendingActivationFailureCode: true,
+        agentStateVersion: true,
+        pendingVersion: true,
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
@@ -105,6 +107,8 @@ export function createSessionPersonalAttentionProjectionSelectForAccounts(accoun
         pendingActivationRequestedAt: true,
         pendingActivationStatus: true,
         pendingActivationFailureCode: true,
+        agentStateVersion: true,
+        pendingVersion: true,
         pendingPermissionRequestCount: true,
         pendingSharedActionConfirmationCount: true,
         pendingUserActionRequestCount: true,
@@ -129,24 +133,26 @@ type SelectedSessionPersonalAttentionProjectionRow = Prisma.SessionGetPayload<{
 }>;
 // Legacy list projections omit activation columns; the activation mapper already
 // treats their absence as no retained activation, just as responsibility is optional.
-type OptionalPersonalProjectionField = "responsibleAccountId" | "pendingCount"
+type OptionalPersonalProjectionField = "responsibleAccountId" | "pendingCount" | "agentStateVersion" | "pendingVersion"
     | Extract<keyof SelectedSessionPersonalProjectionRow, `pendingActivation${string}`>;
 
 export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>
-    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact;
+    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact & NativeRequestAttentionFacts;
 export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>
-    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact;
+    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>> & SessionPendingFromOthersFact & NativeRequestAttentionFacts;
 
 /** Queued Session messages whose author is another Account than the owner. Read by the owner's projections only. */
 export type SessionPendingFromOthersFact = Readonly<{ pendingFromOthersCount?: number }>;
 
 /**
- * Attach that count to the given owners' rows with one grouped read; rows without a queued message cost nothing.
+ * Attach native request attention and count queued messages from others for the given owners.
  * A message queued by the owner, their Automation or Agent carries the owner or no author and is not counted.
  */
-export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ id: string; accountId: string; pendingCount?: number }> & SessionPendingFromOthersFact>(
-    tx: Pick<Tx, "sessionPendingMessage">, rows: readonly Row[], ownerAccountIds: readonly string[],
+export async function attachSessionPendingFromOthersInTx<Row extends Readonly<{ id: string; accountId: string; pendingCount?: number }> & SessionPendingFromOthersFact
+    & Parameters<typeof readLiveNativeRequestCounts>[0]>(
+    tx: Pick<Tx, "$queryRaw" | "machine" | "session" | "sessionPendingMessage">, selectedRows: readonly Row[], ownerAccountIds: readonly string[],
 ): Promise<Row[]> {
+    const rows = await attachNativeRequestAttentionFactsInTx(tx, selectedRows);
     const owners = new Map(rows.flatMap(row => (row.pendingCount ?? 0) > 0 && row.pendingFromOthersCount === undefined
         && ownerAccountIds.includes(row.accountId) ? [[row.id, row.accountId] as const] : []));
     if (owners.size === 0) return [...rows];
@@ -276,7 +282,7 @@ function projectSessionViewerAttentionState(params: Readonly<{
         pendingBlockedCount: live ? row.pendingBlockedCount
             + (mapPendingActivationAuthorization(row)?.status === 'failed' ? 1 : 0)
             + (ownedByMe && isOthersMessageWaitingForOwnerV1({ ...row, pendingStartRefused: mapPendingActivationFailureDetails(row) !== undefined }) ? 1 : 0) : 0,
-        pendingPermissionRequestCount: nativeRequests.permission + (live ? row.pendingSharedActionConfirmationCount : 0),
+        pendingPermissionRequestCount: nativeRequests.permission + nativeRequests.sharedActionConfirmation,
         pendingUserActionRequestCount: nativeRequests.userAction,
         capabilities: {
             canSubmitAgentInput: access?.capabilities.submitAgentInput === true,
@@ -288,7 +294,11 @@ function projectSessionViewerAttentionState(params: Readonly<{
         reminderDue: standingFacts.reminderDue,
         onceDelivery: follow.onceDelivery,
     });
-    return { access, attention, follow, latestFailureSeq, now, ownedByMe, readState, responsible, standing };
+    const remainingNativeRequestCountsV1 = live && access?.capabilities.readTranscript
+        && row.agentStateVersion !== undefined && row.pendingVersion !== undefined
+        ? { ...nativeRequests, agentStateVersion: row.agentStateVersion, pendingVersion: row.pendingVersion }
+        : undefined;
+    return { access, attention, follow, latestFailureSeq, now, ownedByMe, readState, responsible, standing, remainingNativeRequestCountsV1 };
 }
 
 /** Content-free personal facts for exact attention, badges and coordinator summaries. */
@@ -375,7 +385,35 @@ export function projectSessionViewer(params: Readonly<{
         // Existing mentions that are already read remain relevance, never
         // ongoing attention; the state above used baseline-derived facts only.
         attention: state.attention,
+        ...(state.remainingNativeRequestCountsV1 ? { remainingNativeRequestCountsV1: state.remainingNativeRequestCountsV1 } : {}),
     }, params.defaultFollowPreferences);
+}
+
+/** Attach viewer facts to the rows and access already admitted by the cursor writer. */
+export async function projectAdmittedSessionViewersInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    authentication: Parameters<typeof loadSessionPersonalDiscussionFactsInTx>[1]["authentication"];
+    rows: readonly SessionPersonalProjectionRow[];
+    accessById: ReadonlyMap<string, EffectiveSessionAccess>;
+}>): Promise<ReadonlyMap<string, SessionViewerProjectionV1>> {
+    const { accountId, authentication } = input;
+    const rows = await attachSessionPendingFromOthersInTx(tx, input.rows, [accountId]);
+    const failures = await loadSessionLatestFailureSequencesInTx(tx, rows);
+    const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId, authentication });
+    const rules = await loadSessionRuleReadStatesInTx(tx, { accountId, authentication, rows, ruleRows });
+    const discussion = await loadSessionPersonalDiscussionFactsInTx(tx, {
+        accountId, authentication, sessionIds: rows.map(row => row.id),
+    });
+    const defaultFollowPreferences = readAccountDefaultFollowPreferences(ruleRows);
+    return new Map(rows.map(row => [row.id, projectSessionViewer({
+        row,
+        latestFailureSeq: failures.get(row.id) ?? null,
+        ruleReadStates: rules.get(row.id),
+        defaultFollowPreferences,
+        viewerAccountId: accountId,
+        discussion: discussion.get(row.id) ?? QUIET_SESSION_PERSONAL_DISCUSSION_FACTS,
+        effectiveAccess: input.accessById.get(row.id)!,
+    })]));
 }
 
 /** Current Account/access admission also protects private read acknowledgments and push candidates. */

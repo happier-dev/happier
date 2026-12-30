@@ -223,7 +223,7 @@ function SupportedActivityLocalNotificationRuntime(): React.ReactElement | null 
         const command = parsed.command;
         fireAndForget(navigateWithNotificationAccount({
             target: { serverId: command.serverId, serverUrl: command.serverUrl,
-                route: command.route, accountId: parsed.accountId },
+                route: command.route, accountId: parsed.accountId, questionTarget: command.questionTarget },
             refreshAuth: refreshFromActiveServer ?? null,
             // Browser notifications remain clickable after their delivering effect retires.
             isDisposed: () => false,

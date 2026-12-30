@@ -1,4 +1,7 @@
+import { readDeferredNativeGoal } from '@/session/goalControls/deferredNativeGoal';
+
 import { buildDeterministicSessionWorkStateItemId } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateItemIds';
+import type { AdmittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import { mergeSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionWorkStateV1FromMetadata, writeSessionWorkStateV1ToMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import type { SessionWorkStateItemKindV1, SessionWorkStateTruncationV1, SessionWorkStateV1 } from '@happier-dev/protocol';
@@ -15,6 +18,7 @@ export type SessionWorkStateSourcePublication = Readonly<{
     items: readonly SessionWorkStateV1['items'][number][];
     primaryItemId: string | null;
     truncation?: SessionWorkStateTruncationV1;
+    goalControl?: 'set' | 'clear';
     /** The transcript position current at publication; stamps step transitions. */
     transcriptSeq?: number;
 }>;
@@ -123,6 +127,7 @@ function buildAggregateTruncation(
 export function mergeSessionWorkStateSourcePublication(
     current: SessionWorkStateV1 | null,
     publication: SessionWorkStateSourcePublication,
+    goalEdit?: AdmittedSessionGoalEditV1,
 ): SessionWorkStateV1 {
     const sourceTruncations = {
         ...((current?.sourceTruncations && typeof current.sourceTruncations === 'object')
@@ -138,20 +143,40 @@ export function mergeSessionWorkStateSourcePublication(
             .filter((item) => ownedPrefixes.some((prefix) => item.id.startsWith(prefix))),
         transcriptSeq: publication.transcriptSeq,
     });
+    const editGoalId = goalEdit
+        ? (items.find(item => item.kind === 'goal' && item.id === publication.primaryItemId)
+            ?? items.find(item => item.kind === 'goal'))?.id
+        : undefined;
+    const deferred = publication.itemKinds.includes('goal') ? readDeferredNativeGoal(current) : undefined;
+    const applied = publication.goalControl === 'set' ? items.find(item => item.kind === 'goal') : undefined;
+    const settled = applied || publication.goalControl === 'clear' ? deferred : undefined;
+    // Opening can replay an identical old Goal or report an empty snapshot.
+    // Only observed control evidence can retire the deferred intent.
+    const retained = settled ? undefined : deferred;
+    const nextItems = retained ? [...items.filter(item => item.kind !== 'goal'), retained]
+        : goalEdit ? items.map(item => item.id === editGoalId ? { ...item, conditions: goalEdit.conditions } : item)
+            : items;
+    // Carry the saved revision and criteria forward when the provider supplies its own ID.
+    const existing = applied && settled && current && applied.id !== settled.id
+        ? { ...current, items: current.items.map(item => item.id === settled.id ? { ...item, id: applied.id } : item) }
+        : current;
     const aggregate = buildAggregateTruncation(sourceTruncations);
     const nextOwned = {
         v: 1 as const,
         backendId: publication.agentId,
         agentId: publication.agentId,
         updatedAt: publication.observedAtMs,
-        items,
-        primaryItemId: publication.primaryItemId,
+        items: nextItems,
+        primaryItemId: retained?.id ?? publication.primaryItemId,
         sourceTruncations,
         ...(aggregate ? { truncated: aggregate } : {}),
     } satisfies SessionWorkStateV1;
     return mergeSessionWorkStateV1({
-        existing: current,
+        existing,
         nextOwned,
+        nativeGoalPublication: !retained,
+        ...(goalEdit?.conditionChangeReason ? { conditionChangeReason: goalEdit.conditionChangeReason } : {}),
+        ...(settled ? { ownedItemIds: [settled.id] } : {}),
         ownedItemIdPrefixes: ownedPrefixes,
     }) as SessionWorkStateV1;
 }

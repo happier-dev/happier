@@ -29,8 +29,10 @@ import {
   type ProductMetricId,
 } from './productAnalyticsModel';
 
-/** Below this card width the five tiles recompose to 2 × 2 + one full-width tile (BRIEF §12 phone). */
-export const PRODUCT_KPI_GRID_BELOW_PX = 640;
+/** Below this strip width the five tiles recompose to one full-width tile and 2 × 2 (BRIEF §12 phone). */
+const PRODUCT_KPI_GRID_BELOW_PX = 560;
+/** A comparison's tiles hold two figures each, so they need more room to share one row. */
+const PRODUCT_IMPACT_GRID_BELOW_PX = 640;
 
 /** From this strip width each tile has room for "+1.9% vs previous 7 d". */
 const PRODUCT_KPI_FULL_COMPARISON_FROM_PX = 1000;
@@ -56,7 +58,7 @@ export function ProductKpiStrip(
   }>,
 ) {
   const [width, setWidth] = React.useState<number | null>(null);
-  const grid = width !== null && width < PRODUCT_KPI_GRID_BELOW_PX;
+  const grid = width !== null && width < (props.impact ? PRODUCT_IMPACT_GRID_BELOW_PX : PRODUCT_KPI_GRID_BELOW_PX);
   // Narrow tiles say the change alone; the window it compares with is the page's own picker.
   const short = grid || (width !== null && width < PRODUCT_KPI_FULL_COMPARISON_FROM_PX);
   return (
@@ -92,7 +94,7 @@ export function ProductKpiStrip(
               count={props.kpis.length}
               wide={
                 grid &&
-                index === props.kpis.length - 1 &&
+                index === 0 &&
                 props.kpis.length % 2 === 1
               }
               unavailable={kpi.id === 'visitors' && !props.actorsAvailable}
@@ -109,8 +111,9 @@ function ProductKpiRows({ grid, children }: Readonly<{ grid: boolean; children: 
   if (!grid) return <View style={styles.row}>{children}</View>;
   const tiles = React.Children.toArray(children);
   const rows: React.ReactNode[] = [];
-  for (let index = 0; index < tiles.length; index += 2) {
-    rows.push(<View key={index} style={styles.row}>{tiles.slice(index, index + 2)}</View>);
+  // An odd count puts its first tile, the number that leads, across the strip.
+  for (let index = -(tiles.length % 2); index < tiles.length; index += 2) {
+    rows.push(<View key={index} style={styles.row}>{tiles.slice(Math.max(0, index), index + 2)}</View>);
   }
   return rows;
 }
@@ -467,7 +470,8 @@ const styles = StyleSheet.create((theme) => ({
 
 /** A tile's place in its row: dividers sit between tiles only, and the row's outer tiles take the card's inset instead of their own. */
 function tileEdges(grid: boolean, index: number, count: number) {
-  const leading = grid ? index % 2 === 0 : index === 0;
-  const closing = grid ? index % 2 === 1 || index === count - 1 : index === count - 1;
+  const place = grid ? index + count % 2 : index;
+  const leading = index === 0 || (grid && place % 2 === 0);
+  const closing = index === count - 1 || (grid && place % 2 === 1);
   return [leading ? styles.tileLeading : null, closing ? styles.tileClosing : null];
 }

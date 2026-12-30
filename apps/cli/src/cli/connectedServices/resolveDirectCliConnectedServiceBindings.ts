@@ -4,11 +4,8 @@ import type { ConnectedServiceBindingsV2, SessionTeamCredentialBindingIntentList
 
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { parseConnectedServicesLaunchAuth, resolveCliConnectedServicesLaunchBindings } from '@/cli/connectedServicesLaunchAuth';
-import { normalizeActionExecuteResult } from '@/cli/commands/session/shared/normalizeActionExecuteResult';
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { resolveActiveSessionSpawnConnectedServicesDefaultsPayload } from '@/session/services/spawnConnectedServicesDefaults';
-import { HappierActionError } from '@happier-dev/sdk';
 
 export async function resolveDirectCliConnectedServiceBindings(params: Readonly<{
   agentId: AgentId;
@@ -31,14 +28,20 @@ export async function resolveDirectCliConnectedServiceBindings(params: Readonly<
     supportedServiceIds: resolveCatalogAgentConnectedAccountServiceIds(params.agentId),
     defaultDisposition: { kind: 'native' },
     listInventory: async () => {
+      const [{ createCliActionExecutorFromCredentials }, { normalizeActionExecuteResult }] = await Promise.all([
+        import('@/session/actions/createCliActionExecutorFromCredentials'),
+        import('@/cli/commands/session/shared/normalizeActionExecuteResult'),
+      ]);
       const executor = createCliActionExecutorFromCredentials({ credentials: params.credentials });
       const result = normalizeActionExecuteResult(await executor.execute(
         'sessions.spawn.connected_services.list',
         { agentId: params.agentId, includeUnavailable: false, includeDefaults: false },
         { surface: 'cli', defaultSessionId: null },
       ));
-      if (!result.ok) throw new HappierActionError(result.errorCode,
-        result.errorMessage ?? result.errorCode, result.details);
+      if (!result.ok) {
+        const { HappierActionError } = await import('@happier-dev/sdk');
+        throw new HappierActionError(result.errorCode, result.errorMessage ?? result.errorCode, result.details);
+      }
       return result.data ?? null;
     },
   });

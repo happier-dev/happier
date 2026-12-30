@@ -355,7 +355,7 @@ describe('public preview sharing and withdrawal through real routes', () => {
             test.failAudit();
             if (action === 'revoke') {
                 const revoked = await test.revoke(exposure);
-                expect(revoked.json().reasonCode).toBe('audit_sink_unavailable');
+                expect(revoked.json().ok).toBe(true);
             } else {
                 await new Promise((resolve) => setTimeout(resolve, Math.max(0, exposure.expiresAt - Date.now())));
             }
@@ -1047,7 +1047,7 @@ describe("preview native HTTP transport", () => {
                 return;
             }
             const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
-            socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: vite-hmr\r\n\r\n`);
+            socket.write(`HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: vite-hmr\r\nSet-Cookie: sid=renewed; Path=/; HttpOnly\r\n\r\n`);
             socket.on("data", () => socket.end(Buffer.from([0x81, 2, 0x6f, 0x6b])));
         });
         for (let reconnect = 0; reconnect < 2; reconnect += 1) {
@@ -1067,6 +1067,7 @@ describe("preview native HTTP transport", () => {
             const received = Buffer.concat(output);
             expect(received.toString()).toContain("101 Switching Protocols");
             expect(received.toString().toLowerCase()).toContain("sec-websocket-protocol: vite-hmr");
+            expect(received.toString()).toContain("set-cookie: sid=renewed; Path=/; SameSite=Lax; HttpOnly\r\n");
             expect(received.subarray(-4)).toEqual(Buffer.from([0x81, 2, 0x6f, 0x6b]));
         }
     });

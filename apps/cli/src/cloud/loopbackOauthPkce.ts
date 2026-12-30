@@ -56,11 +56,11 @@ function defaultGenerateState(): string {
   return randomBytes(32).toString('hex');
 }
 
-function renderDefaultSuccessHtml(): string {
+function renderResultHtml(title: string): string {
   return [
     '<html>',
     '<body style="font-family: sans-serif; padding: 20px;">',
-    '<h2>Authentication Successful</h2>',
+    `<h2>${title}</h2>`,
     '<p>You can close this window and return to your terminal.</p>',
     '<script>setTimeout(() => window.close(), 3000);</script>',
     '</body>',
@@ -174,7 +174,7 @@ export async function startLoopbackOauthPkceFlow<TTokens>(
           opts.onSuccessResponse({ res, tokens });
         } else {
           res.writeHead(200, { 'Content-Type': 'text/html' });
-          res.end(renderDefaultSuccessHtml());
+          res.end(renderResultHtml('Authentication Successful'));
         }
         settle({ ok: true, tokens });
       } catch (error) {
@@ -289,9 +289,12 @@ export async function captureLoopbackOauthRedirect(opts: Readonly<{
         return;
       }
       const parameters = Object.fromEntries(requestUrl.searchParams.entries());
-      res.writeHead(200, { 'Content-Type': 'text/html' });
-      res.end(renderDefaultSuccessHtml());
-      finish({ ok: true, value: parameters });
+      // OAuth's own code for a person who refuses at the provider; other errors stay the caller's to name.
+      const refused = parameters.error === 'access_denied';
+      res.writeHead(parameters.error ? 400 : 200, { 'Content-Type': 'text/html' });
+      res.end(renderResultHtml(refused ? 'Authentication cancelled'
+        : parameters.error ? 'Authentication failed' : 'Authentication Successful'));
+      finish(refused ? { ok: false, error: createLoopbackOauthAbortError() } : { ok: true, value: parameters });
     });
     finish = (result) => {
       if (settled) return;

@@ -1,6 +1,5 @@
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { resolveTranscriptToolRouteMessageId } from '@/components/sessions/transcript/transcriptSessionCommon';
-import { toolCallHasOpenApproval } from '@/components/tools/shell/views/toolApprovalPromptMatching';
+import { usePendingTranscriptToolApproval } from '@/components/sessions/transcript/transcriptSessionCommon';
 import { useSuggestedRepliesAnsweredResolver } from '@/components/sessions/transcript/suggestedReplies';
 import * as React from 'react';
 import {
@@ -13,7 +12,7 @@ import { buildMessageRouteId, type Message } from "@happier-dev/session-core/mes
 import { sync, type SessionViewportAnchorSnapshot } from '@/sync/sync';
 import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useSessionCatchingUpNewer, useSessionTailContiguousBoundary } from '@/sync/store/hooks';
-import { useSessionScreenFocusSignal, useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
+import { useSessionScreenFocusSignal } from '@/components/sessions/shell/useSessionScreenIsFocused';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useTranscriptMotionConfig } from '@/components/sessions/transcript/motion/useTranscriptMotionConfig';
 import {
@@ -169,7 +168,7 @@ import { clearTranscriptLeadingRowStore } from '@/components/sessions/transcript
 import { TranscriptPlanStepPin } from '@/components/sessions/transcript/planSteps/TranscriptPlanStepPin';
 import { TRANSCRIPT_TOP_GUTTER_PX } from '@/components/sessions/transcript/_constants';
 import type { TranscriptPlanStepUnitItem } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurnUnits';
-import { TranscriptContentDemandProvider } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
+import { TranscriptScreenContentDemand } from '@/components/sessions/transcript/viewport/visibility/TranscriptRowContentDemand';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useTranscriptPrependHost } from '@/components/sessions/transcript/viewport/prepend/host/useTranscriptPrependHost';
 import {
@@ -240,17 +239,11 @@ import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { TranscriptFindSurface } from '@/components/sessions/transcript/find/TranscriptFindSurface';
 import { useTranscriptFind, type TranscriptFindCorpus } from '@/components/sessions/transcript/find/useTranscriptFind';
 import { revealTranscriptFindMatch } from '@/components/sessions/transcript/find/revealTranscriptFindMatch';
-import { closeTranscriptRowTouchActions } from '@/components/sessions/transcript/messageActions/transcriptRowTouchReveal';
 export type { TranscriptViewportChangeState } from '@/components/sessions/transcript/chatListTypes';
 type ExplicitJumpTakeoverApplyEffect = TranscriptLifecycleHostExplicitJumpPlan['explicitJumpTakeoverEffects'][number];
 type FollowBottomIntentTakeoverApplyEffect = TranscriptLifecycleHostFollowBottomIntentPlan['followBottomIntentTakeoverEffects'][number];
 const TRANSCRIPT_SCROLL_USER_INTENT_RECENT_MS = 500;
 const EMPTY_FIND_LOADED_MESSAGES: readonly Message[] = Object.freeze([]);
-/** Rows demand their content while this Session's screen is focused; only this provider follows focus. */
-function TranscriptScreenContentDemand(props: Readonly<{ children: React.ReactNode }>) {
-    return <TranscriptContentDemandProvider enabled={useSessionScreenIsFocused()}>{props.children}</TranscriptContentDemandProvider>;
-}
-
 export const ChatListInternal = React.memo(function ChatListInternal(props: ChatListInternalProps) {
     const transcriptSource = useSessionTranscriptSource();
     // Historical Agent attribution, resolved once for the whole transcript.
@@ -334,8 +327,53 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         explicitJump: props.jumpToSeq != null,
         sessionKey: props.sessionSurfaceKey,
     });
+    const waitingPlan = props.waitingPlan ?? null;
+    const waitingPlanMessageId = props.waitingPlanMessageId ?? null;
+    const sessionScreenFocus = useSessionScreenFocusSignal();
+    const entryInputs = React.useMemo(() => props.isLoaded ? {
+        surfaceKey: props.sessionSurfaceKey,
+        tailMessageId: props.latestCommittedActivityKey,
+        request: waitingPlan,
+    } : null, [props.isLoaded, props.sessionSurfaceKey, props.latestCommittedActivityKey, waitingPlan]);
+    const entryInputsRef = React.useRef(entryInputs);
+    useCommittedTranscriptRef(entryInputsRef, entryInputs);
+    const entryPlanRef = React.useRef(entryInputs);
+    const subscribeEntryFocus = React.useCallback((listener: () => void) => {
+        let focused = sessionScreenFocus.get();
+        return sessionScreenFocus.subscribe(() => {
+            const nextFocused = sessionScreenFocus.get();
+            if (nextFocused === focused) return;
+            focused = nextFocused;
+            const inputs = entryInputsRef.current;
+            entryPlanRef.current = focused && inputs ? { ...inputs } : null;
+            listener();
+        });
+    }, [sessionScreenFocus]);
+    const readFocusedPlan = React.useCallback(
+        () => waitingPlan !== null && sessionScreenFocus.get(), [sessionScreenFocus, waitingPlan],
+    );
+    const isPlanFocused = React.useSyncExternalStore(subscribeEntryFocus, readFocusedPlan, readFocusedPlan);
+    const waitingPlanForViewport = React.useMemo(() => isPlanFocused && waitingPlan && props.isLoaded
+        ? { messageId: waitingPlanMessageId, occurrence: waitingPlan.occurrence, source: waitingPlan.requestSource }
+        : null, [isPlanFocused, props.isLoaded, waitingPlan, waitingPlanMessageId]);
+    const committedEntryPlan = entryPlanRef.current;
+    const entryPlan = sessionScreenFocus.get()
+        ? committedEntryPlan?.surfaceKey === props.sessionSurfaceKey
+            ? committedEntryPlan
+            : entryInputs && { ...entryInputs }
+        : null;
+    useCommittedTranscriptRef(entryPlanRef, entryPlan);
+    const canOpenAtPlan = entryPlan !== null && props.jumpToMessageId == null
+        && props.jumpToSeq == null && props.jumpToSeqAtOrBefore == null;
+    // Late request hydration can identify the entry's tail, but a newly appended plan
+    // must not take over a reader who was already in the Session.
+    const waitingPlanAtEntryTail = canOpenAtPlan && waitingPlanMessageId !== null
+        && waitingPlanMessageId === entryPlan.tailMessageId;
+    const olderWaitingPlan = canOpenAtPlan && !waitingPlanAtEntryTail && waitingPlan === entryPlan.request
+        ? waitingPlan : null;
     const entryViewportForRender = useTranscriptEntryViewportForRender({
         handoffViewport: sameSessionHandoff.renderViewport,
+        waitingPlanAtEntryTail,
         jumpToSeq: props.jumpToSeq ?? null,
         sessionId: props.sessionId,
     });
@@ -1049,18 +1087,13 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         [props.toolChromeCommon],
     );
     const resolveSuggestedRepliesAnswered = useSuggestedRepliesAnsweredResolver(props.sessionId);
-    const approvalRequests = props.approvalRequests;
-    const reducerState = props.toolRouteCommon.reducerState;
-    const hasPendingToolApproval = React.useMemo(() => {
-        if (props.toolChromeCommon.toolCalls !== 'hidden'
-            || !approvalRequests?.some(({ approval }) => approval.status === 'open')) return undefined;
-        return (message: Message) => message.kind === 'tool-call' && toolCallHasOpenApproval({
-            requests: approvalRequests,
-            sessionId: props.forkMessageMetadataById?.[message.id]?.originSessionId ?? props.sessionId,
-            messageId: resolveTranscriptToolRouteMessageId(message, { reducerState }),
-            tool: message.tool,
-        });
-    }, [approvalRequests, props.forkMessageMetadataById, props.sessionId, props.toolChromeCommon.toolCalls, reducerState]);
+    const hasPendingToolApproval = usePendingTranscriptToolApproval({
+        requests: props.approvalRequests,
+        sessionId: props.sessionId,
+        toolCalls: props.toolChromeCommon.toolCalls,
+        reducerState: props.toolRouteCommon.reducerState,
+        forkMessages: props.forkMessageMetadataById,
+    });
     const rowFontScaleKey = resolveFontScaleKey(useLocalSetting('uiFontScale'));
     const findCorpusRef = React.useRef<TranscriptFindCorpus>({ messages: EMPTY_FIND_LOADED_MESSAGES,
         history: { isLoaded: props.isLoaded, hasOlder: true, isLoadingOlder: false } });
@@ -1553,6 +1586,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         nativeMountSettleStable,
         nativeViewportPaintObserved,
         nativeViewportPaintObservedRef,
+        onFirstPaintRevealed: props.onFirstPaintRevealed,
         pinThresholdPx,
         platformOS: Platform.OS,
         routeHydrationPending: props.routeHydrationPending === true,
@@ -1633,7 +1667,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
     // web never implement it).
     // Focus only starts this re-observation, so the list follows it by subscription: a tab switch
     // does not render the list (its focus-drawn leaves read focus themselves).
-    const sessionScreenFocus = useSessionScreenFocusSignal();
     React.useEffect(() => {
         let wasBlurred = !sessionScreenFocus.get();
         return sessionScreenFocus.subscribe(() => {
@@ -1777,6 +1810,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         spinnerDelayMs: sync.getSyncTuning().transcriptOlderLoadSpinnerDelayMs,
         isFillDone: () => sessionOpenLatch.initialFillStatus() === 'done',
         isTransactionOpen: () => viewportCommandController.activeOwner() !== 'follow',
+        sourceWindowId: targetWindowHostFacts.activeWindowState?.windowId ?? null,
         readHasMore: transcriptSource.kind === 'app'
             ? () => sync.getSessionOlderMessagesAvailability(props.sessionId)
             : undefined,
@@ -1810,6 +1844,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         currentBottomFollowModeStateRef: bottomFollowModeStateRef,
         executeViewportCommand,
         followBottomIntentKey: props.followBottomIntentKey,
+        waitingPlanEntry: waitingPlanAtEntryTail ? entryPlan : null,
         invalidateViewportAnchorCapture,
         isPinnedRef,
         latestCommittedActivityKey: props.latestCommittedActivityKey,
@@ -2011,6 +2046,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         transcriptNavigationEntries: props.transcriptNavigationEntries,
         transcriptNavigationRuntimeAnchorsRef,
         waitForNextVisualUpdate,
+        waitingPlan: waitingPlanForViewport,
         wantsPinnedRef,
     });
     const {
@@ -2239,6 +2275,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         olderPaginationIsLoadingOlder: olderPagination.isLoadingOlder,
         olderPaginationLoadFailed: olderPagination.loadFailed,
         olderPaginationCanContinue: canContinueOlderPagination,
+        historyStartReached: !targetWindowActive && !olderPagination.hasMore,
         onContinuationHeightChange: setContinuationHeight,
         onRetryOlderPagination: olderPagination.retryLoad,
         onContinueOlderPagination: olderPagination.continueOlderLoad,
@@ -2361,12 +2398,6 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         setListContentHeight,
         setListLayoutHeight,
     });
-    // A drag on the transcript closes a message's touch-opened actions (web closes them on the document's touchmove).
-    const scrollBeginDrag = scrollObservationHost.onScrollBeginDrag;
-    const onScrollBeginDrag = React.useCallback(() => {
-        closeTranscriptRowTouchActions();
-        scrollBeginDrag();
-    }, [scrollBeginDrag]);
     useCommittedTranscriptRef(
         observeCommittedProjectionLayoutRef,
         scrollObservationHost.observeCommittedProjectionLayout,
@@ -2390,6 +2421,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
         <TranscriptMotionProvider sessionKey={props.sessionSurfaceKey} config={motionConfig}>
             <TranscriptPendingNavigationLanding
                 address={normalizeSessionAddress(props.sessionServerId ?? transcriptSource.serverId, props.sessionId)}
+                olderWaitingPlan={olderWaitingPlan}
                 isLoaded={props.isLoaded}
                 hasOlder={hasMoreOlderRef.current !== false}
                 loadOlder={transcriptSource.history.loadOlder}
@@ -2438,7 +2470,7 @@ export const ChatListInternal = React.memo(function ChatListInternal(props: Chat
                     onLayout={scrollObservationHost.onLayout}
                     onContentSizeChange={scrollObservationHost.onContentSizeChange}
                     onScroll={scrollObservationHost.onScroll}
-                    onScrollBeginDrag={onScrollBeginDrag}
+                    onScrollBeginDrag={scrollObservationHost.onScrollBeginDrag}
                     onScrollEndDrag={scrollObservationHost.onScrollEndDrag}
                     onMomentumScrollBegin={scrollObservationHost.onMomentumScrollBegin}
                     onMomentumScrollEnd={scrollObservationHost.onMomentumScrollEnd}

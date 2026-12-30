@@ -34,8 +34,10 @@ export function describeBulkSkipReason(
  */
 export function describeBulkRowState(
   row: BulkSessionChangeRow,
-): SessionAskTargetRowState {
+): SessionAskTargetRowState | undefined {
   switch (row.state) {
+    case 'unconfirmed':
+      return undefined;
     case 'failed':
       return {
         variant: 'danger',
@@ -146,7 +148,7 @@ export function summarizeBulkRows(
   rows: readonly BulkSessionChangeRow[],
 ): BulkSessionResultSummary {
   const counts: Record<BulkSessionChangeRow['state'], number> = {
-    failed: 0, approval_pending: 0, waking: 0, applying: 0, sent: 0, applied: 0, switched: 0, skipped: 0,
+    failed: 0, unconfirmed: 0, approval_pending: 0, waking: 0, applying: 0, sent: 0, applied: 0, switched: 0, skipped: 0,
   };
   for (const row of rows) counts[row.state]++;
   return counts;

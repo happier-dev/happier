@@ -35,6 +35,7 @@ vi.mock('react-native-safe-area-context', async () => {
 
 // Collect the real UI graph before the behavior deadline, as in the adjacent DOM suites.
 const { Popover } = await import('./Popover');
+const { LookPopover } = await import('@/components/atmosphere/look/LookChip');
 const { ExpressionComposerControl } = await import('@/components/expressions/ExpressionComposerControl');
 const { RoundButton } = await import('@/components/ui/buttons/RoundButton');
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
@@ -183,6 +184,21 @@ describe('Popover phone presentation', () => {
         expect(screen.findAll(node => typeof node.type === 'string' && flattenStyle(node.props.style).maxHeight === viewport.height / 2).length)
             .toBeGreaterThan(0);
         expect(screen.findByTestId('modal-card-body-scroll')?.props.scrollEnabled).toBe(true);
+    });
+
+    it('dismisses the clear Look sheet on an outside tap and keeps an inside control interactive', async () => {
+        const close = vi.fn();
+        const choose = vi.fn();
+        const screen = await renderScreen(<LookPopover open anchorRef={{ current: null }} onRequestClose={close}>
+            <RoundButton testID="look-choice" size="small" title="Choose" onPress={choose} />
+        </LookPopover>);
+        expect(screen.findByTestId('modal-scrim')).toBeNull();
+        await screen.pressByTestIdAsync('look-choice');
+        expect(choose).toHaveBeenCalledOnce();
+        expect(close).not.toHaveBeenCalled();
+        await screen.pressByTestIdAsync('modal-scrim-target');
+        expect(close).toHaveBeenCalledOnce();
+        await screen.unmount();
     });
 
     it('holds a short list sheet at its stated fraction of the screen (the Side Chat Switcher at its large detent)', async () => {

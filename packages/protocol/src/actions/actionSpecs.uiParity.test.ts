@@ -71,7 +71,7 @@ const operands = [
   ['plugins.reload', ['pluginId']],
   ['plugins.change.status', ['pendingChangeId']],
   ['registries.sources.list', ['kind']],
-  ['registries.items.list', ['kind', 'sourceIds', 'contributionFamily', 'query', 'cursor', 'refresh']],
+  ['registries.items.list', ['kind', 'sourceIds', 'categoryId', 'contributionFamily', 'query', 'cursor', 'refresh']],
   ['registries.items.read', ['kind', 'sourceId', 'itemId', 'version']],
   ['registries.updates.check', ['kind', 'keys', 'environments']],
   ['plugins.settings.list', ['pluginId', 'scope', 'target']],

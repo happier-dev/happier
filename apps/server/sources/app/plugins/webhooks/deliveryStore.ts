@@ -1,6 +1,6 @@
 import { isManagedPowerAsleepV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import { StoredPrivateWebhookBindingV1Schema, type PrivateWebhookBrokerReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
+import { StoredPrivateWebhookBindingV1Schema, type StoredPrivateWebhookReferenceV1 } from '@happier-dev/protocol/plugins/webhooks/privateWebhookBrokerV1';
 import type { Prisma } from "@prisma/client";
 import type { PluginMachineMaterializationRefV1 } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
 import { PluginWebhookTelegramStatusNoticeBindingV1Schema, type PluginWebhookDeliveryMovePendingResultV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
@@ -30,6 +30,8 @@ import { markPluginWebhookAccountChangedInTxV1 } from "./accountChange";
 import { publishManagedWebhookDeliveryWakeInTx } from "@/app/machines/managed/managedWake";
 import { admitWebhookDeliveryInTx } from "@/app/plans/accountPlanEntitlement";
 import { isHostedSharedAppWebhookSetupV1, type PluginWebhookPairedPolicyV1 } from "./routingKind";
+import { activePluginWebhookEndpointWithRouteWhereV1 } from "./routeStore";
+import { PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1 } from "./verifiers/catalog";
 import type { PluginWebhookStoredEnvelopeReadyV1 } from "./storedEnvelope";
 import { writeSep3415ReplayCursorTx, writeSep3415WebhookControlTx, type Sep3415WebhookControl } from "./sep3415SubscriptionMetadata";
 import type { PluginWebhookCommittedDeliveryWakeV1 } from "./wake";
@@ -265,6 +267,7 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     endpoint: {
         accountId: string;
         id: string;
+        revision: number;
         route: {
             privateBrokerCredential: unknown;
             currentCredential: { credentialVersionId: string } | null;
@@ -273,15 +276,16 @@ function resolveVerifiedWebhookCredential(params: Readonly<{
     };
     verifierKind: PluginWebhookVerifierV1['kind'];
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
     now: Date;
 }>): Readonly<{ current: boolean }> | null {
     const { endpoint, credentialVersionId, privateCredential } = params;
     const { privateBrokerCredential, currentCredential, previousCredential } = endpoint.route;
     if (privateBrokerCredential !== null) {
         const stored = StoredPrivateWebhookBindingV1Schema.safeParse(privateBrokerCredential);
-        if (!stored.success || !stored.data.active || !privateCredential
-            || privateCredential.accountId !== endpoint.accountId || privateCredential.endpointId !== endpoint.id
+        const pin = privateCredential && ('endpoint' in privateCredential ? privateCredential.endpoint : privateCredential);
+        if (!stored.success || !stored.data.active || !privateCredential || !pin
+            || privateCredential.accountId !== endpoint.accountId || pin.endpointId !== endpoint.id
             || createCanonicalJsonSigningInput(privateCredential) !== createCanonicalJsonSigningInput(stored.data.reference)) return null;
         return { current: true };
     }
@@ -317,6 +321,35 @@ async function compactExpiredTerminalWebhookRowsInTx(
     return compacted;
 }
 
+/** Commit the content-free receipt result and publish its existing managed wake together. */
+export async function publishVerifiedEmailDeliveryWake(input: Readonly<{
+    accountId: string;
+    deliveryId: string;
+    endpointId: string;
+    endpointRevision: number;
+    machineId: string;
+    deadlineAtMs?: number;
+    signal?: AbortSignal;
+}>): Promise<void> {
+    const verifierKind = PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1;
+    await inTx(async tx => {
+        const updated = await tx.pluginWebhookDelivery.updateMany({
+            where: {
+                id: input.deliveryId, accountId: input.accountId, endpointId: input.endpointId,
+                targetMachineId: input.machineId, verifierKind, emailSenderVerifiedForWake: false, state: "queued",
+                endpoint: { ...activePluginWebhookEndpointWithRouteWhereV1, revision: input.endpointRevision },
+            },
+            data: { emailSenderVerifiedForWake: true },
+        });
+        if (updated.count !== 1) return;
+        await publishManagedWebhookDeliveryWakeInTx(tx, { ...input, verifierKind, emailSenderVerifiedForWake: true });
+    }, {
+        isolationLevel: "Serializable",
+        deadlineAtMs: resolveWebhookDeliveryTransactionDeadlineAtMsV1(input.deadlineAtMs),
+        signal: input.signal,
+    });
+}
+
 export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     endpointId: string;
     expectedEndpointRevision: number;
@@ -324,7 +357,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     verifierKind: PluginWebhookVerifierV1['kind'];
     /** The exact credential version whose secret verified this delivery. */
     credentialVersionId?: string;
-    privateCredential?: PrivateWebhookBrokerReferenceV1;
+    privateCredential?: StoredPrivateWebhookReferenceV1;
     githubHookId?: string;
     providerDeliveryId?: string;
     /** The rule this delivery's pairing code earns its sender; stored with the delivery or not at all. */
@@ -345,10 +378,23 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
     }>
 )): Promise<
     | Readonly<{ kind: "admitted"; deliveryId: string; hostedStatusNotice?: PluginWebhookHostedStatusNoticeJob }>
-    | Readonly<{ kind: "duplicate"; deliveryId: string }>
+    | Readonly<{ kind: "duplicate"; deliveryId: string; retryEmailWake?: true }>
     | Readonly<{ kind: "endpointUnavailable" | "accountEncryptionChanged" | "targetUnavailable" | "quotaExceeded" | "alwaysOnRequired" }>
 > {
     const { stored, sep3415Control } = params;
+    const duplicateSelect = {
+        id: true,
+        ...(params.verifierKind === PLUGIN_WEBHOOK_UNPROVEN_SENDER_VERIFIER_KIND_V1
+            ? { state: true, emailSenderVerifiedForWake: true }
+            : {}),
+    } as const;
+    function projectDuplicate(row: { id: string; state?: string; emailSenderVerifiedForWake?: boolean }) {
+        return {
+            kind: "duplicate" as const,
+            deliveryId: row.id,
+            ...(row.state === "queued" && row.emailSenderVerifiedForWake === false ? { retryEmailWake: true as const } : {}),
+        };
+    }
     if (
         stored && (
             !Number.isSafeInteger(stored.payloadBytes)
@@ -443,7 +489,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
 
             const duplicate = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
-                select: { id: true },
+                select: duplicateSelect,
             });
             if (duplicate) {
                 if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
@@ -457,7 +503,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
                 })) {
                     await markPluginWebhookAccountChangedInTxV1(tx, { accountId: endpoint.accountId, pluginId: endpoint.pluginId });
                 }
-                return { kind: "duplicate", deliveryId: duplicate.id };
+                return projectDuplicate(duplicate);
             }
 
         const deliveryIdentity = {
@@ -688,7 +734,7 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             if (!credential) return null;
             const row = await tx.pluginWebhookDelivery.findUnique({
                 where: { deliveryIdentityDigest: params.deliveryIdentityDigest },
-                select: { id: true },
+                select: duplicateSelect,
             });
             if (!row) return null;
             if (stored && await confirmPluginWebhookEndpointForAuthenticatedDeliveryInTx(tx, {
@@ -705,6 +751,6 @@ export async function admitPluginWebhookDeliveryV1(params: Readonly<{
             return row;
         }, transactionOptions);
         if (!duplicate) throw error;
-        return { kind: "duplicate", deliveryId: duplicate.id };
+        return projectDuplicate(duplicate);
     }
 }

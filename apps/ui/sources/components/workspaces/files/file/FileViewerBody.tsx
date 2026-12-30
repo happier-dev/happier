@@ -43,7 +43,7 @@ export type FileViewerBodyProps = Readonly<{
   openFile?: () => void;
   onDownload?: () => void;
   onOpenInDefaultApp?: () => void;
-  /** Hands the file to the viewer chooser's built-in text viewer (binary kinds). */
+  /** Opens the built-in read-only text view for an opaque binary file. */
   onOpenAsText?: () => void;
   onImageInfo?: (info: ImageWellInfo) => void;
   /** A video's or a recording's length (and a video's frame) once its player has loaded it, for the meta row. */

@@ -190,7 +190,7 @@ test('Plan 2 F2 declines the unnormalized Traefik field and permits independent 
 
     // Both gateways verify the same leaf and forward client identity in their native formats.
     const supported = await nginx.requestJson<{ success?: boolean; token?: string }>(
-      `${nginxHome}/v1/auth/mtls`, signIn,
+      `${nginxHome}/v1/auth/mtls`, { ...signIn, body: JSON.stringify({ provisionPlain: true }) },
     );
     expect(supported.status).toBe(200);
     expect(supported.data.success).toBe(true);

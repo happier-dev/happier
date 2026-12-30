@@ -8,6 +8,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 
 import { act, flushHookEffects, standardCleanup } from '@/dev/testkit';
+import { t } from '@/text';
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -52,8 +53,11 @@ it('distinguishes an unreachable reviewer, missing retained output, and a succes
         });
         expect(fixture.requests.find(request => request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET)?.payload)
             .toMatchObject({ includeStructured: false });
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
         reply = { ok: false, errorCode: 'execution_run_not_found', error: 'Not found' };
-        latest().retry();
+        await act(async () => {
+            publishHomeAccountChange(lifetime!.scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+        });
         await vi.waitFor(() => expect(latest()).toMatchObject({
             state: { kind: 'unavailable', reason: 'run_missing' },
         }));
@@ -109,10 +113,10 @@ it.each(['settled', 'running', 'legacy'] as const)('%s round reads only the requ
     } finally { await screen.unmount(); }
 });
 
-it('reads only the actionable settled reviewer and hides Answer when the Machine cannot return its questions', async () => {
+it.each(['detached', 'session'] as const)('reads only the actionable settled reviewer and hides Answer when the Machine cannot return its questions (%s)', async placement => {
     const sessionId = 'retained-reviewer';
     const runs = [
-        { kind: 'execution', machineId: 'm1', runId: 'actionable', sessionId },
+        { kind: 'execution', machineId: 'm1', runId: 'actionable', ...(placement === 'session' ? { sessionId } : {}) },
         { kind: 'execution', machineId: 'm2', runId: 'other' },
     ] satisfies ReviewRunReferenceV1[];
     const question = { id: 'q', text: 'Which boundary?', status: 'open' as const };
@@ -122,7 +126,9 @@ it('reads only the actionable settled reviewer and hides Answer when the Machine
             { reviewerId: 'first', runRef, questions: [question], assumptions: [] },
             { reviewerId: 'second', runRef: { runId: 'other', callId: 'other-call', backendId: 'claude' }, questions: [question], assumptions: [] },
         ] };
-    let response: unknown = { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Disconnected' };
+    let response: unknown = placement === 'detached'
+        ? { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' }
+        : { ok: false, errorCode: 'execution_run_target_unavailable', error: 'Disconnected' };
     fixture = await createSessionFilesViewFixture({ serverUrl: 'https://review-actionable.test', sessionId, rpc: request => {
         if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE) return EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE;
         if (request.method === SESSION_RPC_METHODS.EXECUTION_RUN_GET) return response;
@@ -145,6 +151,12 @@ it('reads only the actionable settled reviewer and hides Answer when the Machine
         expect(reads()).toHaveLength(1);
         expect(reads()[0]?.payload).toMatchObject({ runId: 'actionable', includeStructured: true });
         expect(latest?.members[0]).toMatchObject({ questions: [question], followUp: { available: false } });
+        if (placement === 'detached') {
+            expect(latest?.state).toEqual({ kind: 'unavailable', reason: 'temporarily_unavailable' });
+            expect(latest?.members[0]?.followUp).toMatchObject({
+                reason: t('session.reviewFindings.questionsMachineUnavailable'),
+            });
+        }
         const effective = resolveEffectiveReviewFindingFollowUps({ runRef, initialFindings: [], initialQuestions: [question],
             followUps: [{ parentRunRef: runRef, threadId: 'thread', replyToQuestionId: question.id,
                 requestMarkdown: 'The service owns it.', answerMarkdown: 'Understood.', generatedAtMs: 3 }] });
@@ -158,12 +170,15 @@ it('reads only the actionable settled reviewer and hides Answer when the Machine
         };
         const { socketApplyFrame } = await import('@/sync/engine/sessions/socketApplyFrame');
         await act(async () => {
-            notifyExecutionRunActivity({ serverId: lifetime!.scope.serverId, sessionId }, { runId: runRef.runId });
+            const scope = placement === 'detached' ? { machineId: 'm1' } : { sessionId };
+            notifyExecutionRunActivity({ serverId: lifetime!.scope.serverId, ...scope }, { runId: runRef.runId });
             socketApplyFrame.flushNow();
         });
         await vi.waitFor(() => expect(latest?.members[0]?.questions[0]?.status).toBe('answered'));
         expect(reads()).toHaveLength(2);
-        expect(latest?.members[0]?.followUp).toMatchObject({ available: false });
+        expect(latest?.members[0]?.followUp).toMatchObject({
+            available: false, reason: t('runPage.review.followUpUnavailable.resumeUnavailable'),
+        });
         expect(latest?.members[1]?.questions).toEqual([question]);
     } finally { await screen.unmount(); }
     const reopened = await fixture.render(<Reader />);

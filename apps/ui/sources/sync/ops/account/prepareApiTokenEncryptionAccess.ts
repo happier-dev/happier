@@ -1,7 +1,7 @@
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { clearRecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createApiTokenEmbedSessionRecipientV1, deriveApiTokenProofKeyPairV1, issuesApiTokenContentRoot, wrapApiTokenEncryptionAccessV1, wrapApiTokenEncryptionAccessV2 } from '@happier-dev/protocol/crypto/apiTokenEncryptionAccess';
-import { deriveApiTokenPermissionPublicKeyV1, signEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
+import { deriveApiTokenPermissionPublicKeyV1, isSameApiTokenGrantV1, signEmbedSessionRecipientBindingV2, verifyEmbedSessionRecipientBindingV2 } from '@happier-dev/protocol/embed/embedSessionRecipientBindingV2';
 import type { ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
 import type { AccountApiTokenEncryptionAccess } from '@happier-dev/protocol/auth/accountApiTokens';
@@ -14,6 +14,9 @@ import { getRandomBytes } from '@/platform/cryptoRandom';
 import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
 import { readOwnApiTokenComputers } from './readOwnApiTokenComputers';
 
+const isSameApiTokenExpiry = (left: string | null, right: string | null) =>
+    left === right || (left !== null && right !== null && Date.parse(left) === Date.parse(right));
+
 export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     credentials: AuthCredentials;
     currentness: AccountEncryptionCurrentnessResponse;
@@ -23,7 +26,9 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
     accountId: string;
     tokenId: string;
     /** Everything a new limited token or Embed may do, and the Home read that lists the person's computers. Without it, the token has full access. */
-    limited?: Readonly<{ grant: ApiTokenGrantV1; expiresAt: string | null; request: Parameters<typeof readOwnApiTokenComputers>[0]['request'] }>;
+    limited?: Readonly<{ grant: ApiTokenGrantV1; expiresAt: string | null; request: Parameters<typeof readOwnApiTokenComputers>[0]['request'];
+        /** The token this one takes over from. Its signed statement must say the same rules and end. */
+        replaces?: Readonly<{ tokenId: string; binding?: string | undefined }> }>;
     signal?: AbortSignal;
 }>): Promise<Readonly<{ encryptionAccess: AccountApiTokenEncryptionAccess; wrappingSecret: Uint8Array; permissionPublicKey?: string }>> {
     if (params.currentness.mode !== 'e2ee'
@@ -78,7 +83,14 @@ export async function prepareApiTokenEncryptionAccess(params: Readonly<{
                 if (!contentRoot) throw new Error('api_token_encryption_not_ready');
                 const recipientPublicKey = encodeBase64(recipient.publicKey, 'base64url');
                 const { serverIdentityId: homeId, accountId, tokenId } = params;
-                const { grant, expiresAt, request } = limited;
+                const { grant, expiresAt, request, replaces } = limited;
+                if (replaces) {
+                    const stated = verifyEmbedSessionRecipientBindingV2({ binding: replaces.binding, contentRoot,
+                        expected: { homeId, accountId, tokenId: replaces.tokenId } });
+                    if (!stated || !isSameApiTokenGrantV1(stated.grant, grant) || !isSameApiTokenExpiry(stated.expiresAt, expiresAt)) {
+                        throw new Error('api_token_encryption_stale');
+                    }
+                }
                 const computers = await readOwnApiTokenComputers({ request, homeId, accountId, contentRoot, signal: params.signal });
                 const proof = deriveApiTokenProofKeyPairV1(wrappingSecret);
                 proof.secretKey.fill(0);

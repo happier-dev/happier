@@ -1,3 +1,5 @@
+import { isWindowsAbsoluteWorkspacePathV1 } from '@happier-dev/protocol/workspaces/workspacePathSpellingV1';
+
 import type { Metadata } from '../state/index.js';
 
 export function resolveToolPath(path: string, metadata: Metadata | null): string {
@@ -5,20 +7,13 @@ export function resolveToolPath(path: string, metadata: Metadata | null): string
     if (!metadata?.path) {
         return path;
     }
-    if (path.toLowerCase().startsWith(metadata.path.toLowerCase())) {
-        // Check that the path is actually within the metadata path by ensuring
-        // there's either an exact match or a path separator after the metadata path
-        const remainder = path.slice(metadata.path.length);
-        if (remainder === '' || remainder.startsWith('/')) {
-            let out = remainder;
-            if (out.startsWith('/')) {
-                out = out.slice(1);
-            }
-            if (out === '') {
-                return '<root>';
-            }
-            return out;
-        }
+    const windows = isWindowsAbsoluteWorkspacePathV1(metadata.path);
+    const root = windows ? metadata.path.replace(/[\\/]+$/u, '') : metadata.path;
+    const comparable = (value: string) => (windows ? value.replaceAll('\\', '/') : value).toLowerCase();
+    if (comparable(path).startsWith(comparable(root))) {
+        // The folder itself or something in it, not a neighbour whose name starts the same.
+        const remainder = path.slice(root.length);
+        if (remainder === '' || comparable(remainder).startsWith('/')) return remainder.slice(1) || '<root>';
     }
     return path;
 }

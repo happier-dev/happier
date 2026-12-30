@@ -501,8 +501,8 @@ describe('mounted managed configurator', () => {
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset } });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { t } = await import('@/text');
-    const { describeRetention } = await import('./managedRetentionPresentation');
-    const rule = t('managedOneOff.scheduledUsesPreset', { rule: describeRetention(preset.retention) });
+    const { formatRetentionDuration } = await import('./managedRetentionPresentation');
+    const rule = t('managedOneOff.presetRuleStops', { duration: formatRetentionDuration(3_600_000) });
     for (const creationScope of ['schedule', 'session'] as const) {
       const subtitles: Array<string | undefined> = [];
       const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId} creationScope={creationScope}
@@ -834,6 +834,9 @@ describe('mounted managed configurator', () => {
             .toMatchObject({ selectors: { templateId: 'private/custom-image', timeoutSeconds: seconds } }));
           await waitForHomeGovernance(() => expect(duration()?.props.value).toBe(label));
         }
+        vi.mocked(Modal.prompt).mockResolvedValueOnce('');
+        await act(async () => duration()!.props.onCustom());
+        expect(duration()?.props.selectedId).toBe('301');
         // Conversion accepts zero; the real Action schema owns its minimum and leaves the refusal visible.
         vi.mocked(Modal.prompt).mockResolvedValueOnce('0 s');
         await act(async () => duration()!.props.onCustom());
@@ -846,7 +849,9 @@ describe('mounted managed configurator', () => {
       }
     } finally { await screen.unmount(); }
   });
-  it('as the one-off flow\'s second step, keeps its shape while a typed size resolves and names a value the provider refuses once (REREVIEW-C-1207 #1, #2)', async () => {
+  it.each([{ scenario: 'keeps its shape while a typed size resolves', testDuration: false },
+    { scenario: 'clears a custom Vercel run timeout and reviews the current maximum', testDuration: true },
+  ])('as the one-off flow’s second step, $scenario', async ({ testDuration }) => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 1280, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://one-off-shape.example', serverIdentityId: 'srv_one_off_shape',
@@ -862,12 +867,17 @@ describe('mounted managed configurator', () => {
     const launchSchema = defineProtocolObject({ image, region, vcpus, timeoutMs }, { policy: 'closed' }).jsonSchema;
     const optionsSchema = defineProtocolObject({ image: image.optional(), region: region.optional(), vcpus: vcpus.optional(),
       timeoutMs: timeoutMs.optional() }, { policy: 'closed' }).jsonSchema;
-    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox', launchSchema } };
+    const { PLUGIN, MACHINE_PROVISIONER } = await import('../../../../../../../packages/plugins/machine-vercel/src/manifest');
+    const native = { ...provisioner, descriptor: { ...provisioner.descriptor, kindTitle: 'Sandbox',
+      launchSchema: testDuration ? MACHINE_PROVISIONER.launchSchema : launchSchema,
+      ...(testDuration ? { nativeDurationInput: MACHINE_PROVISIONER.nativeDurationInput } : {}) } };
+    const options = PluginActionContributionV2Schema.parse(PLUGIN.manifest.contributes.actions!.find(
+      item => item.id === MACHINE_PROVISIONER.actions.options));
     const providerName = resolvePluginLocalizedStringV2Text(native.descriptor.title);
     const action = PluginProjectedActionV2Schema.parse({ id: 'options', pluginId: provisioner.contribution.pluginId,
       occurrenceId: provisioner.occurrenceId, title: 'Native options', scopes: ['machine'], surfaces: ['cli', 'plugin'],
       execution: { target: 'daemon' }, available: true, dangerLevel: 'safe',
-      inputHints: { fields: [
+      inputHints: testDuration ? normalizePluginActionInputHintsV2(options.inputHints) : { fields: [
         { path: 'image', title: 'Image', widget: 'text', required: true, defaultValue: 'sandbox/universal:latest' },
         { path: 'region', title: 'Region', widget: 'select', required: true, defaultValue: 'iad1', options: regions.map(value => ({ value, label: value })) },
         { path: 'vcpus', title: 'vCPUs', widget: 'integer', required: true },
@@ -879,7 +889,7 @@ describe('mounted managed configurator', () => {
       actionsById: { [buildQualifiedPluginContributionKey({ pluginId: action.pluginId, localId: action.id })]: action } } });
     nativeBoundary.rpc.mockImplementation(async (request: { method: string }) =>
       request.method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE ? projection
-        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: optionsSchema }
+        : request.method === RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ ? { ok: true, inputSchema: testDuration ? options.inputSchema : optionsSchema }
           : { ok: false, code: 'unsupported' });
     const answer = (actionId: string, result: (input: unknown) => unknown | Promise<unknown>) => answerProvisionerAction(serverId, `/v1/actions/${actionId}`, {
       select: async (value) => { const request = readProvisionerRequest(value);
@@ -888,7 +898,27 @@ describe('mounted managed configurator', () => {
     await answer('machines.provisioners.check', () => ({ available: true }));
     let hold: ReturnType<typeof createDeferred<void>> | null = null;
     const empty = { network: [], duration: [], image: [], location: [], size: [] };
+    let plan = 'hobby';
+    const unexpectedHostCall = (): never => { throw new Error('Unexpected host boundary in Vercel options'); };
+    const vercel = testDuration ? await createPluginTestkit({ manifest: PLUGIN.manifest, module: PLUGIN, services: {
+      connectedAccounts: { getBinding: unexpectedHostCall, requestSelection: unexpectedHostCall, listAccounts: unexpectedHostCall,
+        materializeListedAccount: unexpectedHostCall, watch: unexpectedHostCall, async materialize(_purpose, request) {
+        return request.kind === 'environment'
+          ? { kind: 'environment', env: { VERCEL_TEAM_ID: 'team_duration', VERCEL_PROJECT_ID: 'prj_duration' } }
+          : { kind: 'httpHeaders', headers: { Authorization: 'Bearer fixture' } };
+      } },
+      http: createPluginHttpFixture({ async request({ url }) {
+        const path = new URL(url).pathname;
+        const body = path === '/v9/projects/prj_duration' ? { id: 'prj_duration' }
+          : path === '/v2/teams/team_duration' ? { id: 'team_duration', billing: { plan } } : null;
+        if (!body) throw new Error(`Unexpected Vercel endpoint: ${path}`);
+        return { status: 200, finalUrl: url, headers: {}, body: new TextEncoder().encode(JSON.stringify(body)) };
+      } }),
+    } }) : null;
+    if (vercel) onTestFinished(() => vercel.dispose());
     await answer('machines.provisioners.options', async (input) => {
+      if (vercel) return await vercel.invokeAction(MACHINE_PROVISIONER.actions.options,
+        ProvisionerOptionsInputV1Schema.parse(input).selectors, { surface: 'plugin' });
       await hold?.promise;
       const selectors = (input as { selectors?: { image?: string; region?: string; vcpus?: number } }).selectors ?? {};
       // Like Vercel, a launch it can't parse (no size yet, or a size it refuses) answers with no choices at all.
@@ -902,10 +932,11 @@ describe('mounted managed configurator', () => {
     });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { HappierInputField } = await import('@happier-dev/plugin-ui/presentation');
+    const onUse = vi.fn();
     const sheetFooter = vi.fn<(footer: React.ReactNode | null) => void>();
     const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
       provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} initialController={defaultController}
-      onUse={vi.fn()} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
+      onUse={onUse} startsSession sheetFooter={sheetFooter} flowHeading={() => undefined} onCancel={vi.fn()} />);
     const drawn = (path: string) => screen.tree.findAllByType(HappierInputField).filter(node => node.props.field.path === path).length;
     const typeSize = (value: unknown) => act(async () => screen.tree.findAllByType(HappierInputField)
       .find(node => node.props.field.path === 'vcpus')!.props.onChange(value));
@@ -919,6 +950,42 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(drawn('vcpus')).toBe(1));
       await typeSize(2);
       await waitForHomeGovernance(() => expect(drawn('image')).toBe(1));
+      if (testDuration) {
+        const { PolicyValueSelect } = await import('@/components/machines/policy/PolicyValueSelect');
+        const { Modal } = await import('@/modal');
+        const duration = () => screen.tree.findAllByType(PolicyValueSelect).find(node => node.props.testID === 'managed-config.flow.duration');
+        if (!duration()) await screen.pressByTestIdAsync('managed-config.flow.more');
+        await waitForHomeGovernance(() => expect(duration()?.props.disabled).toBe(false));
+        const submit = async (value: string | null) => {
+          vi.mocked(Modal.prompt).mockResolvedValueOnce(value);
+          await act(async () => duration()!.props.onCustom());
+        };
+        const latestSelectors = () => ProvisionerOptionsInputV1Schema.parse(
+          readProvisionerRequest(harness.requestsFor('/v1/actions/machines.provisioners.options').at(-1)?.input).input).selectors;
+        await submit('61001 ms');
+        await waitForHomeGovernance(() => expect(latestSelectors()).toMatchObject({ timeoutMs: 61_001 }));
+        expect(duration()?.props.selectedId).toBe('61001');
+        await submit(null);
+        expect(duration()?.props.selectedId).toBe('61001');
+        await submit('tomorrow');
+        expect(duration()?.props.selectedId).toBe('61001');
+
+        plan = 'pro';
+        await submit('');
+        await waitForHomeGovernance(() => expect(latestSelectors()).not.toHaveProperty('timeoutMs'));
+        await waitForHomeGovernance(async () => {
+          const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+          try {
+            expect(footer.findByTestId('managed-config.use')?.props.disabled, footer.getTextContent()).toBe(false);
+          } finally { await footer.unmount(); }
+        });
+        const footer = await renderScreen(<>{sheetFooter.mock.calls.at(-1)?.[0]}</>);
+        try { await footer.pressByTestIdAsync('managed-config.use'); } finally { await footer.unmount(); }
+        await waitForHomeGovernance(() => expect(onUse.mock.lastCall?.[0]).toMatchObject({
+          selection: { launch: { choices: { timeoutMs: 86_400_000 } } },
+        }));
+        return;
+      }
       // Settled: the size, image and region stand on the sheet; More settings is closed.
       expect(screen.findByTestId('managed-config.flow.more.body')).toBeNull();
       // While the next size resolves, nothing moves and no field is called missing that the answer fills.
@@ -1829,7 +1896,7 @@ describe('mounted managed configurator', () => {
             selectedMachineId: null, selectedMachine: null, selectedPath: '/tmp',
             draftScope: accountLifetime.scope, targetAccountScope: accountLifetime.scope, targetServerId: serverId,
             allowedTargetServerIds: [serverId], setIsCreating: vi.fn(), setIsResumeSupportChecking: vi.fn(),
-            selectedProfileId: null, profileMap: new Map(), recentMachinePaths: [],
+            selectedProfileId: null, profileMap: new Map(),
             agentType: 'codex', backendTarget: agent, spawnBackendTarget: agent, permissionMode: 'default', modelMode: 'default',
             promptStore, resumeSessionId: '', agentNewSessionOptions: null,
             machineEnvPresence: { isPreviewEnvSupported: false, isLoading: false, meta: {}, refreshedAt: null, refresh: () => {} },
@@ -3297,7 +3364,10 @@ describe('mounted managed configurator', () => {
     const { MachineAdministrationTargetSelector } = await import('@/components/settings/machines/MachineAdministrationTargetSelector');
     const { HappierChoiceField } = await import('@happier-dev/plugin-ui/components');
     const onUse = vi.fn();
-    const size = () => screen.tree.findAllByType<typeof HappierChoiceField>(HappierChoiceField).find(node => node.props.options.some(option => option.value === 'old' || option.value === 'new'));
+    const size = () => screen.tree.findAllByType(HappierChoiceField).find(node => {
+      const options: React.ComponentProps<typeof HappierChoiceField>['options'] = node.props.options;
+      return options.some(option => option.value === 'old' || option.value === 'new');
+    });
     let goBack: (() => void) | undefined;
     const screen = await renderScreen(<ModalChromeHost onChrome={chrome => {
       if (chrome?.kind === 'card') goBack = chrome.back?.onPress;
@@ -3319,10 +3389,13 @@ describe('mounted managed configurator', () => {
         await answer(second);
         await act(async () => publish([second]));
       }
-      const picker = () => screen.tree.findAllByType<typeof MachineAdministrationTargetSelector>(MachineAdministrationTargetSelector)
+      const picker = () => screen.tree.findAllByType(MachineAdministrationTargetSelector)
         .find(node => node.props.testIDPrefix === 'managed-picker.controller');
       const selectController = async (machineId: string) => {
-        const target = () => picker()?.props.selection?.candidates.find(candidate => candidate.target.machineId === machineId)?.target;
+        const target = () => {
+          const selection: React.ComponentProps<typeof MachineAdministrationTargetSelector>['selection'] = picker()?.props.selection;
+          return selection?.candidates.find(candidate => candidate.target.machineId === machineId)?.target;
+        };
         await waitForHomeGovernance(() => expect(target()).toBeDefined());
         await act(async () => picker()!.props.selection!.selectTarget(target()!));
       };
@@ -4204,6 +4277,77 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('requires cleared preset choices and reopens with the corrected launch and cleared optional choice', async () => {
+    const homeId = 'srv_required_preset_choices';
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: 'https://required-preset-choices.example.test',
+      serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+    const descriptor = { ...provisioner.descriptor, launchSchema: defineProtocolObject({
+      timeoutMs: defineProtocolNumber({ integer: true, minimum: 1 }),
+      image: defineProtocolString(),
+      label: defineProtocolString({ minLength: 1 }).optional(),
+    }, { policy: 'closed' }).jsonSchema };
+    await publishPresetEditorDeclaration(serverId, createMachineProvisionerEditorManifestFixture({
+      pluginId: provisioner.contribution.pluginId, descriptor, optionsInputHints: { fields: [
+        { path: 'timeoutMs', title: 'Run timeout', widget: 'integer', unit: 'milliseconds' },
+        { path: 'image', title: 'Image', widget: 'text' },
+        { path: 'label', title: 'Label', widget: 'text' },
+      ] },
+    }));
+    let stored: Parameters<typeof applyManagedMachinePresetUpdateFixture>[0] = createPlainManagedMachinePresetFixture({ id: 'required-choices', homeId, revision: 1,
+      name: 'Research bot', owner: { kind: 'account', accountId: 'owner' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Research bot',
+        choices: { timeoutMs: 3_600_000, image: 'node24', label: 'custom' } } });
+    const updateRoute = '/v1/machines/presets/update';
+    const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, updateRoute, { select: value => {
+      stored = applyManagedMachinePresetUpdateFixture(stored, ManagedMachinePresetUpdateInputV1Schema.parse(value));
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { t } = await import('@/text');
+    const mount = () => renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={stored.id} presetOnly
+      initialController={defaultController} />);
+    const timeoutField = 'managed-config.field:timeoutMs';
+    const imageField = 'managed-config.field:image';
+    const labelField = 'managed-config.field:label';
+    const save = 'managed-config.create';
+    const screen = await mount();
+    try {
+      await waitForHomeGovernance(() => expect(screen.findByTestId(timeoutField)?.props.value).toBe('1'));
+      await act(async () => screen.changeTextByTestId(timeoutField, '0.5'));
+      expect(screen.findByTestId(timeoutField)?.props.value).toBe('0.5');
+      expect(screen.findByTestId(save)?.props.disabled).toBe(false);
+
+      await act(async () => screen.changeTextByTestId(timeoutField, ''));
+      expect.soft(screen.findByTestId(save)?.props.disabled).toBe(true);
+      expect.soft(screen.getTextContent()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Run timeout' }));
+      expect(harness.requestsFor(updateRoute)).toEqual([]);
+
+      await act(async () => screen.changeTextByTestId(timeoutField, '2'));
+      await act(async () => screen.changeTextByTestId(imageField, ''));
+      expect.soft(screen.findByTestId(save)?.props.disabled).toBe(true);
+      expect.soft(screen.getTextContent()).toContain(t('session.actionsDraft.validation.requiredField', { field: 'Image' }));
+      expect(harness.requestsFor(updateRoute)).toEqual([]);
+
+      await act(async () => screen.changeTextByTestId(imageField, 'node24'));
+      await act(async () => screen.changeTextByTestId(labelField, ''));
+      expect(screen.findByTestId(save)?.props.disabled).toBe(false);
+      await act(async () => screen.pressByTestId(save));
+      await waitForHomeGovernance(() => expect(stored.revision).toBe(2));
+      expect(stored.content.t).toBe('plain');
+      if (stored.content.t !== 'plain') throw new Error('Expected plain preset content');
+      expect(ManagedMachinePresetContentV1Schema.parse(stored.content.v).launch?.choices).toEqual({ timeoutMs: 7_200_000, image: 'node24' });
+    } finally { await screen.unmount(); }
+
+    const reopened = await mount();
+    try {
+      await waitForHomeGovernance(() => expect(reopened.findByTestId(timeoutField)?.props.value).toBe('2'));
+      expect(reopened.findByTestId(labelField)?.props.value).toBe('');
+    } finally { await reopened.unmount(); }
+  });
+
   it('persists an explicit preparation opt-out only for a provider that declares preparation', async () => {
     const serverId = await addPresetHome({ name: 'Prepared compute', serverUrl: 'https://prepared-preset.example.test',
       serverIdentityId: 'srv_prepared_preset', accountId: 'owner', currentAccount: true });
@@ -4285,11 +4429,11 @@ describe('mounted managed configurator', () => {
   });
 
   it.each([
-    { mode: 'setup-only', peerEdit: true },
-    { mode: 'creation-backed', peerEdit: true },
-    { mode: 'setup-only', peerEdit: false },
-    { mode: 'creation-backed', peerEdit: false },
-  ])('keeps the correct Save revision in a $mode editor (peer edit: $peerEdit)', async ({ mode, peerEdit }) => {
+    { mode: 'setup-only', edited: false },
+    { mode: 'creation-backed', edited: false },
+    { mode: 'setup-only', edited: true },
+    { mode: 'creation-backed', edited: true },
+  ])('keeps the open preset coherent in the $mode editor (edited: $edited)', async ({ mode, edited }) => {
     const homeId = 'srv_add_server';
     const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://preset-save-${mode}.example.test`,
       serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
@@ -4306,12 +4450,7 @@ describe('mounted managed configurator', () => {
     } satisfies Parameters<typeof createPlainManagedMachinePresetFixture>[0];
     let stored: ManagedMachinePresetV1 = createPlainManagedMachinePresetFixture(base);
     const { ManagedMachinePresetUpdateInputV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
-    let holdRead: ReturnType<typeof createDeferred<void>> | undefined;
-    harness.answer(serverId, '/v1/machines/presets/get', { select: async () => {
-      const preset = stored;
-      await holdRead?.promise;
-      return { body: { kind: 'found', preset } };
-    } });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
     harness.answer(serverId, '/v1/machines/presets/update', { select: value => {
       const request = ManagedMachinePresetUpdateInputV1Schema.parse(value);
       if (request.expectedRevision !== stored.revision) {
@@ -4345,67 +4484,43 @@ describe('mounted managed configurator', () => {
       const accountChange = () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true });
 
       await waitForHomeGovernance(() => expect(section()?.setup, screen.getTextContent()).toEqual(initialSetup));
-      const edited = script('echo local edit');
-      await edit(edited);
-      if (peerEdit) {
-        const peerControllerName = 'Peer controller';
-        const peerFiles = { kind: 'sync', mode: 'keep_both_in_sync' } as const;
-        const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, setup: script('echo peer edit'),
-          ...(creation ? { controllerDisplayName: peerControllerName } : {}) });
-        if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
-        const peerContent = ManagedMachinePresetContentV1Schema.parse(peer.content.v);
-        const newerPeer: ManagedMachinePresetV1 = { ...peer, revision: 6,
-          content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({ ...peerContent,
-            projectFiles: peerFiles, credentialBroker: true }) } };
-        const review = () => refresh(() => screen.pressByTestId('managed-config.error-action'));
-        const expectConflict = async (row: ManagedMachinePresetV1) => {
-          await save();
-          expect(stored).toEqual(row);
-          expect(onPresetSaved).not.toHaveBeenCalled();
-          expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
-          expect(section()?.setup).toEqual(edited);
-        };
-        stored = peer;
-        await refresh(accountChange);
-        if (creation) await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
-
-        await expectConflict(peer);
-        await expectConflict(peer);
-        await review();
-
-        stored = newerPeer;
-        await refresh(accountChange);
-        await expectConflict(newerPeer);
-        const pendingReview = createDeferred<void>();
-        holdRead = pendingReview;
-        try {
-          await review();
-          holdRead = undefined;
-          await refresh(accountChange);
-        } finally {
-          holdRead = undefined;
-          await act(async () => pendingReview.resolve());
-        }
-        await expectConflict(newerPeer);
-        await review();
-        expect(section()?.setup).toEqual(edited);
+      const localSetup = script('echo local edit');
+      if (edited) await edit(localSetup);
+      const peerSetup = script('echo peer edit');
+      const peerFiles = { kind: 'sync', mode: 'keep_both_in_sync' } as const;
+      const peer = createPlainManagedMachinePresetFixture({ ...base, revision: 5, name: 'Peer preset', setup: peerSetup });
+      if (peer.content.t !== 'plain') throw new Error('Expected a plain preset fixture');
+      stored = { ...peer, content: { t: 'plain', v: ManagedMachinePresetContentV1Schema.parse({
+        ...ManagedMachinePresetContentV1Schema.parse(peer.content.v), projectFiles: peerFiles, credentialBroker: true,
+      }) } };
+      await refresh(accountChange);
+      const changed = () => screen.findByTestId('managed-config.preset-changed-action');
+      if (edited) {
+        await waitForHomeGovernance(() => expect(changed()).toBeTruthy());
+        expect(section()?.setup).toEqual(localSetup);
+        expect(section()?.name).toBe(base.name);
+        const beforeSave = reads();
         await save();
-        expect(stored).toMatchObject({ revision: 7, content: { t: 'plain', v: {
-          setup: edited, projectFiles: peerFiles, credentialBroker: true,
-        } } });
-        expect(onPresetSaved).toHaveBeenCalledTimes(1);
-      } else {
-        await refresh(accountChange);
-        await save();
-        expect(stored).toMatchObject({ revision: 5, content: { t: 'plain', v: { setup: edited } } });
-        expect(onPresetSaved).toHaveBeenCalledTimes(1);
-
-        const editedAgain = script('echo second local edit');
-        await edit(editedAgain);
-        await save();
-        expect(stored).toMatchObject({ revision: 6, content: { t: 'plain', v: { setup: editedAgain } } });
-        expect(onPresetSaved).toHaveBeenCalledTimes(2);
+        expect(reads()).toBeGreaterThan(beforeSave);
+        expect(harness.requestsFor('/v1/machines/presets/update')).toEqual([]);
+        expect(onPresetSaved).not.toHaveBeenCalled();
+        expect(section()?.setup).toEqual(localSetup);
+        await screen.pressByTestIdAsync('managed-config.preset-changed-action');
       }
+      await waitForHomeGovernance(() => expect(section()?.setup).toEqual(peerSetup));
+      expect(section()?.name).toBe('Peer preset');
+      expect(changed()).toBeNull();
+
+      // The next two writes use the adopted revision, then the result of the first write.
+      for (const [revision, newSetup] of [[6, localSetup], [7, script('echo next edit')]] as const) {
+        await edit(newSetup);
+        await save();
+        expect(stored).toMatchObject({ revision, content: { t: 'plain', v: {
+          name: 'Peer preset', setup: newSetup, projectFiles: peerFiles, credentialBroker: true,
+        } } });
+      }
+      expect(onPresetSaved).toHaveBeenCalledTimes(2);
+
     } finally {
       await screen.unmount();
     }
@@ -4483,13 +4598,12 @@ describe('mounted managed configurator', () => {
         const expected = { ...base.setup, items: [softwareItem] };
         await waitForHomeGovernance(() => expect(setup(), screen.getTextContent()).toEqual(expected));
         if (creation) {
-          // The creation draft is mounted when Home reports the peer's edit. Its controller label
-          // can only appear after the editor has applied the newer selected row.
           const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
           stored = peer;
           await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true }));
-          await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(peerControllerName));
         }
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.preset-changed-action')).toBeTruthy());
+        expect(screen.getTextContent()).not.toContain(peerControllerName);
         const presetReads = () => harness.requestsFor('/v1/machines/presets/get');
         const selectedPreset = expect.objectContaining({ serverId, input: { homeId, id: base.id } });
         expect(presetReads()).toContainEqual(selectedPreset);
@@ -4499,14 +4613,11 @@ describe('mounted managed configurator', () => {
         const readsBeforeSave = presetReads().length;
         await act(async () => screen.pressByTestId('managed-config.create'));
         // A stale Save selects the incumbent at admission and settles before any write.
-        await waitForHomeGovernance(() => expect(
-          screen.findByTestId('managed-config.error') !== null || presetWrites().length > 0,
-          screen.getTextContent(),
-        ).toBe(true));
-        expect(presetReads().slice(readsBeforeSave)).toContainEqual(selectedPreset);
+        await waitForHomeGovernance(() => expect(presetReads().slice(readsBeforeSave)).toContainEqual(selectedPreset));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled).toBe(false));
         expect(presetWrites()).toHaveLength(0);
         expect(screen.getTextContent()).toContain(t('machinePresets.conflict'));
-        expect(screen.findByTestId('managed-config.error-action')).toBeTruthy();
+        expect(screen.findByTestId('managed-config.preset-changed-action')).toBeTruthy();
         expect(setup()).toEqual(expected);
         expect(stored).toEqual(peer);
         expect(onReturn).not.toHaveBeenCalled();
@@ -4852,7 +4963,9 @@ describe('mounted managed configurator', () => {
       localFailure ? { location: 'local', stoppedBilling: 'not-billed' } : undefined);
     const serverId = route.params.serverId!;
     await initial.unmount();
-    harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', { select: value => {
+    const answer = createDeferred<void>();
+    harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', { select: async value => {
+      await answer.promise;
       const authorization = ExternalActionExecutionAuthorizationRequestV1Schema.parse(value);
       const request = readProvisionerRequest(authorization.envelope);
       return { body: { v: 1, actionId: 'machines.managed.acquire', requestId: request.requestId,
@@ -4892,7 +5005,13 @@ describe('mounted managed configurator', () => {
         .find(node => node.props.label === t('managedMachines.config.size'))!.props.onChange('small'));
       await waitForHomeGovernance(() => expect(createDisabled(screen), screen.getTextContent()).toBe(false));
       expect(onClose).not.toHaveBeenCalled();
+      const { ModalCardFooterActions } = await import('@/modal/components/card/ModalCardFooterActions');
       await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1));
+      // Until the Home answers, the sheet says what is happening.
+      expect(screen.tree.findAllByType(ModalCardFooterActions).map(node => node.props.note))
+        .toContain(t('managedMachines.creation.starting', { name: 'Virtual machine' }));
+      answer.resolve();
       if (outcome === 'created') await waitForHomeGovernance(() => expect(onClose).toHaveBeenCalledOnce());
       else if (localFailure) {
         await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.error')).not.toBeNull());
@@ -4964,8 +5083,16 @@ describe('mounted managed configurator', () => {
       },
     });
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
-    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
-      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />);
+    const { ManagedOneOffMachineFlow } = await import('./ManagedOneOffMachineFlow');
+    const { hasOpenedManagedMachinePresetCreationV1 } = await import('@/sync/ops/machines/machinePresetCollectionClient');
+    const preset = createPlainManagedMachinePresetFixture({ id: saved.id, homeId: 'srv_add_server', revision: 0, name: 'Shared machine',
+      owner: { kind: 'team', teamId: 'team-1' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Shared machine', choices: { cpu: 2 } } }).opened;
+    if (!hasOpenedManagedMachinePresetCreationV1(preset)) throw new Error('Expected a preset that creates a machine');
+    const onClose = vi.fn();
+    const screen = await renderScreen(visibility === 'mounted' ? <ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey(provisioner.contribution)} presetId={saved.id} />
+      : <ManagedOneOffMachineFlow serverId={serverId} accountId="owner" startsSession={false} preset={preset} onClose={onClose} />);
     let unmounted = false;
     try {
       await waitForHomeGovernance(() => expect(createDisabled(screen)).toBe(false));
@@ -4973,6 +5100,9 @@ describe('mounted managed configurator', () => {
       await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire'), JSON.stringify({ paths: harness.requests.map(request => request.path), errors: screen.tree.findAll(node => node.props.testID === 'managed-config.error').map(node => ({ code: node.props.diagnosticCode, detail: node.props.diagnosticDetail })) })).toHaveLength(1));
       if (visibility === 'unmounted') {
         await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/action.operations.get')).toHaveLength(1));
+        // The machine's record exists: its page opens and the window closes while the creation still runs there.
+        expect(route.replace).toHaveBeenCalledWith(expect.stringContaining(`/settings/machines/managed/${machine.id}?`));
+        expect(onClose).toHaveBeenCalledOnce();
         await screen.unmount(); unmounted = true;
         promptArrival.resolve();
       }
@@ -5200,6 +5330,84 @@ describe('mounted managed configurator', () => {
     expect(show).not.toHaveBeenCalled();
     await screen.unmount();
   });
+  it.each([
+    { door: 'Repeat Start', edited: false },
+    { door: 'Session Start', edited: false },
+    { door: 'Session Start', edited: true },
+  ])('keeps the open preset coherent in $door (edited: $edited)', async ({ door, edited }) => {
+    const session = door === 'Session Start';
+    const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({
+      width: session ? 390 : 1440, height: 844, scale: 1, fontScale: 1,
+    });
+    restoreViewport = () => viewport.mockRestore();
+    const base = {
+      id: 'repeat', homeId: 'srv_add_server', revision: 3, name: 'Original preset',
+      owner: { kind: 'account' as const, accountId: 'owner' }, controller: defaultController,
+      launch: { provider: provisioner.contribution, schemaVersion: 1, name: 'Original preset', choices: { cpu: 2 } },
+      setup: MachineSetupV1Schema.parse({ scripts: [{ body: 'echo old', affects: 'none' }] }),
+    };
+    const presets = [base];
+    const mounted = await mountAddRoute('open-preset', 'server', 'linux', undefined, false, false, presets);
+    await mounted.unmount();
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+    const heading = vi.fn();
+    const onUse = vi.fn();
+    const serverId = route.params.serverId!;
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={route.params.provisioner!} initialController={defaultController} presetId={base.id}
+      {...(session ? { onUse, startsSession: true, flowHeading: heading } : {})} />);
+    try {
+      const primary = session ? 'managed-config.use' : 'managed-config.create';
+      const expectReady = () => waitForHomeGovernance(() => expect(screen.findByTestId(primary)?.props.disabled).toBe(false));
+      const setupLines = (count: number) => t('machinePresets.setup.setupLines', { count });
+      await expectReady();
+      if (session) expect(heading.mock.lastCall?.[0]).toBe(base.name);
+      else expect(screen.getTextContent()).toContain(base.name);
+      expect(screen.getTextContent()).toContain(setupLines(1));
+      if (edited) {
+        await screen.pressByTestIdAsync('managed-config.flow.more');
+        await act(async () => screen.changeTextByTestId('managed-config.flow.name', 'Local machine name'));
+        expect(screen.findByTestId('managed-config.flow.name')?.props.value).toBe('Local machine name');
+      }
+      const updated = { ...base, revision: 4, name: 'Updated preset',
+        setup: MachineSetupV1Schema.parse({ scripts: [{ body: 'echo new\necho more', affects: 'none' }] }) };
+      presets.unshift(updated);
+      await act(async () => publishHomeAccountChange(serverId, undefined, { source: 'socket', machineResourcesAffect: true }));
+      if (edited) {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.preset-changed-action')).toBeTruthy());
+        expect(screen.findByTestId('managed-config.flow.name')?.props.value).toBe('Local machine name');
+        expect(screen.getTextContent()).toContain(setupLines(1));
+        expect(heading.mock.lastCall?.[0]).toBe(base.name);
+        await screen.pressByTestIdAsync(primary);
+        expect(onUse).toHaveBeenLastCalledWith(expect.objectContaining({
+          selection: expect.objectContaining({ kind: 'preset', revision: 3 }),
+          presetContentOverride: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+            launch: expect.objectContaining({ name: 'Local machine name' }),
+          }) } }),
+        }), { send: true });
+        await screen.pressByTestIdAsync('managed-config.preset-changed-action');
+      }
+      await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(setupLines(2)));
+      if (session) expect(heading.mock.lastCall?.[0]).toBe(updated.name);
+      else expect(screen.getTextContent()).toContain(updated.name);
+      if (edited) expect(screen.findByTestId('managed-config.flow.name')?.props.value).toBe(updated.name);
+      await expectReady();
+      await screen.pressByTestIdAsync(primary);
+      const review = {
+        selection: expect.objectContaining({ kind: 'preset', id: base.id, revision: 4 }),
+        presetContentOverride: expect.objectContaining({ content: { t: 'plain', v: expect.objectContaining({
+          launch: expect.objectContaining({ name: updated.name }),
+        }) } }),
+      };
+      if (session) expect(onUse).toHaveBeenLastCalledWith(expect.objectContaining(review), { send: true });
+      else {
+        await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/actions/machines.managed.acquire')).toHaveLength(1));
+        expect(acquiredIdentity()).toMatchObject(review);
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('uses the person\'s own preset at once on a phone, with what it sets up on the page', async () => {
     const viewport = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
     restoreViewport = () => viewport.mockRestore();
@@ -10088,7 +10296,7 @@ describe('mounted managed configurator', () => {
     );
     await act(async () => screen.pressByTestId('managed-config.create'));
     await waitForHomeGovernance(() =>
-      expect(screen.getTextContent()).toContain('The machine that manages this one needs to be online.'),
+      expect(screen.getTextContent()).toContain('The computer that manages this machine needs to be online.'),
     );
     expect(route.replace).not.toHaveBeenCalled();
     harness.answer(serverId, 'POST /v1/actions/machines.managed.acquire', {

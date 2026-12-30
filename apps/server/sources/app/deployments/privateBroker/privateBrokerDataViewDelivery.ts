@@ -1,0 +1,283 @@
+import { ConversationProviderConnectionInputV1Schema, ConversationResolvedEndpointV1Schema } from '@happier-dev/channels-protocol/v1';
+import type { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
+import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { BrokerPressV1, BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
+import {
+    BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
+    type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
+} from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
+import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { z } from 'zod/mini';
+
+import { runHostedAnalyticsViewEffect } from '@/app/dataViews/hostedAnalyticsViewEffect';
+import { runHostedDatabaseViewEffect } from '@/app/dataViews/hostedDatabaseViewEffect';
+import { HostedDatabaseViewDefinitionSchema } from '@/app/dataViews/hostedDatabaseViewDefinition';
+import { fitHostedTable, HOSTED_DATA_VIEW_LIMITS, type HostedDataViewEffectResult } from '@/app/dataViews/hostedDataViewEffect';
+import {
+    hostedDataViewDigestText, projectHostedDataViewReport, renderHostedDataViewAttachment,
+    selectHostedDatabaseReportDisplay, type HostedReportDisplay,
+} from '@/app/dataViews/hostedDataViewReport';
+import { formatHostedDataViewAlert, formatHostedDataViewAlertNotice } from '@/app/dataViews/hostedDataViewAlertNotice';
+import { sendHostedDataViewTelegram } from '@/app/dataViews/hostedDataViewTelegramDelivery';
+import { hostedAnalyticsPartition } from '@/app/deployments/hostedAnalyticsPartitionReads';
+import { readHostedDatabaseNetworkPolicy } from '@/app/home/settings/hostedDatabaseNetworkPolicy';
+import { brokerSavedSecretValue, openBrokerEntrySecret, openBrokerStoredEntrySecret, readBrokerEntryWrappingKey, type BrokerEntryKeyring } from './privateBrokerEntrySecret';
+import type { BrokerPinnedEntryRow } from './privateBrokerStore';
+import { brokerFailure, brokerUncertain, brokerUnavailable } from './runPrivateBrokerOperation';
+
+const destinationSchema = z.strictObject({ connection: z.unknown(), endpoint: z.unknown() });
+
+type Result = BrokerDataViewDeliveryResultV1;
+type TelegramResult = Extract<Result, { projection: unknown }>;
+
+function refuse(code: string, cleanupCode?: string) {
+    return { ...brokerFailure(code), ...(cleanupCode ? { details: { cleanupCode } } : {}) };
+}
+export async function openPrivateBrokerDataViewDeliveryOperand(
+    keys: BrokerEntryKeyring & Readonly<{ analyticsHomeId?: string }>,
+    { homeId, permissionId }: Readonly<{ homeId: string; permissionId: string }>,
+    sealedOperand: BrokerSealedSecretV1,
+) {
+    const key = readBrokerEntryWrappingKey(keys, sealedOperand.keyId);
+    const operand = key && await openBrokerEntrySecret(key, createBrokerDataViewDeliveryOperandContextV1(permissionId, key.keyId),
+        sealedOperand, BrokerDataViewDeliveryOperandV1Schema);
+    // Unqualified Analytics partitions are usable only on a worker bound to one Home.
+    if (operand?.source.kind === 'analytics_view' && homeId !== keys.analyticsHomeId) return null;
+    return operand;
+}
+
+type Input = Readonly<{
+    operand: BrokerDataViewDeliveryOperandV1;
+    permissionId: string;
+    scheduleScope: Readonly<{ homeId: string; automationId: string; triggerId: string }>;
+    previousObservation?: WorkflowAlertConditionStateV1;
+    entries: readonly BrokerPinnedEntryRow[];
+    settings: BrokerEntryKeyring & { databaseEnv?: NodeJS.ProcessEnv; analyticsEnv?: NodeJS.ProcessEnv };
+    requester: BrokerPressV1['requester'];
+    operationId: string;
+    scheduledFor: number;
+    http: ReturnType<typeof createFetchPluginHttpRuntime>;
+    signal: AbortSignal;
+}>;
+
+export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
+    { ok: true; result: Result } | ActionExecuteFailure
+> {
+    const { operand, requester, entries, settings, scheduledFor, signal } = input;
+    const { source, delivery, telegram } = operand;
+    const mode = delivery.kind === 'alert' && delivery.includeFacts === true ? 'plain' : 'e2ee';
+    const failLook = (code: string, cleanupCode?: string): ActionExecuteFailure => {
+        if (delivery.kind !== 'alert') return refuse(code, cleanupCode);
+        return { ...brokerFailure(code), details: { ...(cleanupCode ? { cleanupCode } : {}), reading:
+            projectBrokerDataViewReadingV1({ at: scheduledFor, outcome: 'failed', reason: code }, mode),
+        } };
+    };
+    const destination = telegram && destinationSchema.safeParse(telegram.destination);
+    const connection = destination?.success && ConversationProviderConnectionInputV1Schema.safeParse(destination.data.connection);
+    const endpoint = destination?.success && ConversationResolvedEndpointV1Schema.safeParse(destination.data.endpoint);
+    if (telegram && (!connection || !connection.success || !endpoint || !endpoint.success)) {
+        return failLook('data_view_rearm_required');
+    }
+
+    const open = (pin: string, purpose: BrokerHostedSavedSecretConsentV1['purpose']) => {
+        const entry = entries.find(row => row.pinned_digest === pin && 'savedSecret' in row.scope.ref
+            && row.scope.accountId === requester.accountId && readBrokerSavedSecretConsentV1(row.scope.ref).purpose === purpose);
+        return entry ? openBrokerStoredEntrySecret(settings, entry.scope, entry.envelope, brokerSavedSecretValue).catch(() => null) : null;
+    };
+    const [credential, databaseSecret] = await Promise.all([
+        telegram ? open(telegram.entryDigest, 'telegram_automation_result') : null,
+        source.kind === 'database_query' ? open(source.entryDigest, 'data_view_query') : null,
+    ]);
+    if (delivery.kind === 'digest' && !credential) return brokerUnavailable();
+    const retainAlertProjection = delivery.kind === 'alert' && delivery.includeFacts === true && credential !== null && !!telegram;
+
+    const { queryTimeoutMs, ...limits } = HOSTED_DATA_VIEW_LIMITS;
+    const view = { ...operand.view, ...limits };
+    const query = {
+        view,
+        queryExpiresAt: new Date(Date.now() + queryTimeoutMs),
+        signal,
+        ...(delivery.kind === 'alert' ? { alertSeries: { scheduledFor, seasonality: delivery.condition.seasonality } } : {}),
+    };
+    const retainProjection = (effect: HostedDataViewEffectResult<unknown>['body'] & { ok: true }, value: unknown, display?: HostedReportDisplay) => {
+        const projection = projectNativeJsonValueForTransport(value);
+        const retained = { sourceKind: source.kind, projection,
+            ...(effect.sourceRevision === undefined ? {} : { sourceRevision: effect.sourceRevision }) };
+        const reportSnapshot = display ? projectHostedDataViewReport(view, scheduledFor, retained, display) : undefined;
+        if (display && !reportSnapshot) return null;
+        return { ...retained, ...(reportSnapshot ? { reportSnapshot } : {}) };
+    };
+    let queryResult: Extract<HostedDataViewEffectResult<unknown>['body'], { ok: true }>;
+    let retained: TelegramResult['projection'] | null = null;
+    let rowCount = 0;
+    if (source.kind === 'database_query') {
+        if (!databaseSecret) return failLook(brokerUnavailable().errorCode);
+        const definition = HostedDatabaseViewDefinitionSchema.safeParse(source.definition);
+        if (!definition.success || definition.data.connectionRef.ownerAccountId !== requester.accountId) {
+            return failLook('data_view_rearm_required');
+        }
+        const display = delivery.kind === 'digest' ? selectHostedDatabaseReportDisplay(definition.data) : undefined;
+        if (delivery.kind === 'digest' && !display) return brokerFailure('data_view_rearm_required');
+        const effect = await runHostedDatabaseViewEffect({
+            ...query, view: { ...view, engine: source.engine }, source: definition.data,
+            queryRef: source.savedQuery, secretValue: databaseSecret,
+            networkPolicy: readHostedDatabaseNetworkPolicy(settings.databaseEnv ?? {}, source.engine),
+        });
+        const body = effect.body;
+        if (!body.ok) return failLook(body.code, body.cleanupCode);
+        queryResult = body;
+        if (display?.kind === 'table') {
+            const kept = fitHostedTable(body.projection, value => {
+                const projection = retainProjection(body, value, display);
+                return projection && { projection, rowCount: value.rows.length };
+            });
+            retained = kept?.projection ?? null;
+            rowCount = kept?.rowCount ?? 0;
+        } else if (display || retainAlertProjection) {
+            retained = retainProjection(body, body.projection, display);
+            rowCount = body.rowCount;
+        }
+    } else {
+        const effect = await runHostedAnalyticsViewEffect({
+            ...query, source: source.definition, env: settings.analyticsEnv ?? {},
+            partition: hostedAnalyticsPartition(source.projectId, source.environmentId),
+            ...(delivery.kind === 'digest' ? { digestScheduledFor: scheduledFor } : {}),
+        });
+        const body = effect.body;
+        if (!body.ok) return failLook(body.code, body.cleanupCode);
+        queryResult = body;
+        if (delivery.kind === 'digest' || retainAlertProjection) {
+            retained = retainProjection(body, body.projection,
+                delivery.kind === 'digest' ? { kind: 'analytics', definition: source.definition } : undefined);
+            rowCount = body.rowCount;
+        }
+    }
+    const { cleanupCode, metricSeries } = queryResult;
+    const cleanup = cleanupCode ? { cleanupCode } : {};
+
+    async function sendChannel(text: string, report?: Awaited<ReturnType<typeof renderHostedDataViewAttachment>>) {
+        if (signal.aborted || !credential || !connection || !connection.success || !endpoint || !endpoint.success) return null;
+        return await sendHostedDataViewTelegram({
+            ...connection.data, endpoint: endpoint.data, content: { text },
+            deliveryKey: input.operationId, linkPreviewPolicy: 'suppress',
+        }, { http: input.http, signal, credential, report });
+    }
+
+    function channelFailure(receipt: Exclude<Awaited<ReturnType<typeof sendChannel>>, { kind: 'delivered' }>) {
+        switch (receipt?.kind) {
+            case undefined:
+                return refuse(brokerUnavailable().errorCode, cleanupCode);
+            case 'partial':
+            case 'outcomeUnknown':
+                return refuse(brokerUncertain().errorCode, cleanupCode);
+            case 'notReady':
+                return refuse(receipt.reason, cleanupCode);
+            case 'endpointArchived':
+            case 'notDelivered':
+                return {
+                    ...brokerFailure(`hosted_data_view_${delivery.kind}_not_delivered`),
+                    details: { delivery: receipt, ...cleanup },
+                };
+        }
+    }
+
+    if (delivery.kind === 'alert') {
+        const series = WorkflowMetricSeriesV1Schema.safeParse(metricSeries);
+        if (!series.success) {
+            const unavailable = WorkflowMetricSeriesUnavailableV1Schema.safeParse(metricSeries);
+            return failLook(unavailable.success ? unavailable.data.unavailable : 'series_unavailable', cleanupCode);
+        }
+        const { condition, includeFacts } = delivery;
+        // Compare the signed View input and condition inside the Broker. Credential pins and
+        // approval/schedule revisions do not describe the measured series.
+        const comparisonSource = source.kind === 'database_query'
+            ? { kind: source.kind, engine: source.engine, definition: source.definition }
+            : source;
+        const comparison = createCanonicalJsonSigningInput({
+            schedule: input.scheduleScope, requester, viewId: operand.view.id, source: comparisonSource, condition,
+        });
+        const fingerprint = ({ privateKey }: BrokerEntryKeyring['key']) =>
+            encodeBase64(deriveKey(privateKey, 'happier:broker:data-view-comparison:v1', [comparison]), 'base64url');
+        const conditionIdentity = fingerprint(settings.key);
+        const previous = input.previousObservation;
+        // A retained Broker key can continue the comparison through key rotation.
+        const prior = previous && (previous.conditionFingerprint === conditionIdentity
+            || settings.previousKeys?.some(key => fingerprint(key) === previous.conditionFingerprint))
+            ? { ...previous, conditionFingerprint: conditionIdentity } : null;
+        const observations = readWorkflowMetricAlertSeries({
+            series: series.data, condition, prior, now: scheduledFor,
+            approvedConditionIdentity: conditionIdentity, includeLimit: includeFacts === true || !!telegram,
+        });
+        const decision = foldWorkflowMetricAlertObservations(observations, prior);
+        const latest = observations.at(-1);
+        const latestKind = latest?.evaluation.kind;
+        const reading = projectBrokerDataViewReadingV1(latest && (latestKind === 'anomaly' || latestKind === 'normal')
+            ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
+                ...(latest.evaluation.comparedLimits === undefined
+                    ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
+            : { at: scheduledFor, outcome: 'failed', ...(latest ? { period: latest.period } : {}),
+                reason: latestKind ?? 'incomplete' }, mode);
+        const runProjection = retained && { projection: retained, rowCount };
+        if (decision.kind === 'skip') {
+            return { ok: true, result: { decision: 'skip', reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
+        }
+        const { kind, state, readings, latestReading, earlierReadings } = decision;
+        const delivers = kind === 'deliver' || kind === 'deliverRecovery';
+        const includeHomeFacts = includeFacts === true && (kind === 'deliver' || !telegram);
+        type Fact = NonNullable<BrokerDataViewPrivateAlertResultV1['facts']>[number];
+        function toFact({ kind: readingKind, value, crossedLimit, periodTo, periodFrom }: NonNullable<typeof latestReading>): Fact | undefined {
+            const reading = { value, periodEnd: periodTo, periodStart: periodFrom };
+            if (readingKind === 'recovery') return reading;
+            if (condition.kind === 'threshold') return {
+                ...reading, limit: condition.threshold, direction: condition.direction,
+                ...(readingKind === 'severe' ? { secondLimit: condition.severeThreshold } : {}),
+            };
+            return crossedLimit !== undefined && Number.isFinite(crossedLimit) ? { ...reading, limit: crossedLimit } : undefined;
+        }
+        const noticeFact = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
+        const facts = noticeFact && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), noticeFact];
+        const metricCurve = includeHomeFacts && delivers && latestReading
+            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
+                condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
+            : undefined;
+        const result: BrokerDataViewPrivateAlertResultV1 = { decision: kind, observation: state, reading, ...cleanup,
+            ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
+        if (telegram && delivers) {
+            if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, reading } };
+            // The chat is authorized independently of whether the Home may receive the facts.
+            const presentation = facts && formatHostedDataViewAlertNotice(facts);
+            let text = presentation?.body;
+            if (text === undefined) {
+                const periodStarts = new Map(series.data.periods.map(({ period }) => [period.to, period.from]));
+                text = readings.map(reading => formatHostedDataViewAlert(
+                    reading.kind === 'recovery' ? 'deliverRecovery' : 'deliver', reading.periodTo, reading.value, periodStarts.get(reading.periodTo),
+                )).join('\n');
+            }
+            const receipt = await sendChannel(text);
+            result.channel = receipt?.kind === 'delivered' ? { kind: 'delivered' }
+                : { kind: 'failed', code: channelFailure(receipt).errorCode };
+        }
+        if (runProjection && result.channel?.kind !== 'failed') result.runProjection = runProjection;
+        return { ok: true, result };
+    }
+
+    if (!retained?.reportSnapshot) return refuse('data_view_result_unavailable', cleanupCode);
+    const { snapshot } = retained.reportSnapshot;
+    let report;
+    try {
+        report = await renderHostedDataViewAttachment(snapshot);
+    } catch {
+        return refuse('hosted_data_view_digest_not_delivered', cleanupCode);
+    }
+    const receipt = await sendChannel(hostedDataViewDigestText(snapshot), report);
+    if (receipt?.kind !== 'delivered') return channelFailure(receipt);
+    return { ok: true, result: { projection: retained, rowCount, ...cleanup, deliveryOutcome: 'delivered' } };
+}

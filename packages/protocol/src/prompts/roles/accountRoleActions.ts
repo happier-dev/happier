@@ -49,7 +49,7 @@ export async function prepareSessionCrewRowMetadataEditV1(input: SessionCrewRowE
 }
 
 export type RoleArtifactStoreV1 = Omit<WorkflowDefinitionArtifactOperations, 'create'> & Readonly<{
-  create: (input: Parameters<WorkflowDefinitionArtifactOperations['create']>[0]) => Promise<Readonly<{
+  create: (input: Omit<Parameters<WorkflowDefinitionArtifactOperations['create']>[0], 'artifactId'> & Readonly<{ artifactId?: string }>) => Promise<Readonly<{
     artifactId: string; revision: WorkflowArtifactRevisionV1;
     acknowledged?: NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>>;
   }>>;
@@ -314,8 +314,11 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
   mutateAccountRoleOverrides?: (mutation: RoleOverrideMutationV1, context: ActionExecutorContext) => Promise<void>;
 }>): NonNullable<ActionExecutorDeps['roleActionExecute']> {
   const listEntries = params.readRoleSources ?? createRoleSourceReaderV1(params);
-  const readWithOverrides = async (signal?: AbortSignal, options?: Parameters<RoleSourceReaderV1>[1]) => {
+  const readWithOverrides = async (signal?: AbortSignal, options?: Parameters<RoleSourceReaderV1>[1], requireOverrides?: true) => {
     const [source, overrides] = await Promise.all([listEntries(signal, options), params.readSettingsOverrides?.(signal)]);
+    if (requireOverrides && overrides?.status === 'unavailable') {
+      throw new RoleActionRefusalV1('account_role_overrides_unavailable', { reason: overrides.reason });
+    }
     if (overrides?.status !== 'ready') return source;
     return { ...source, entries: source.entries.map(entry => {
       const override = overrides.overrides[entry.roleId];
@@ -332,7 +335,7 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
       ...(savedBy ? { savedBy } : {}), ...(signal ? { signal } : {}),
     });
   };
-  return async ({ actionId, input, context }) => {
+  return async ({ actionId, input, context, requireOverrides }) => {
     context.signal?.throwIfAborted();
     RoleActionInputSchemasV1[actionId].parse(input);
     if (actionId === 'roles.list') {
@@ -341,7 +344,7 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     }
     if (actionId === 'roles.get') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      const source = await readWithOverrides(context.signal, { roleIds: [request.roleId] });
+      const source = await readWithOverrides(context.signal, { roleIds: [request.roleId] }, requireOverrides);
       const entry = source.entries.find((item) => item.roleId === request.roleId);
       const roleLeftOut = entry ? undefined : listRolesLeftOutV1(source).find(item => item.roleId === request.roleId);
       if (roleLeftOut) throw new RoleActionRefusalV1('role_target_unavailable', { roleLeftOut });
@@ -363,10 +366,10 @@ export function createAccountRoleActionExecutorV1(params: RoleSourceReaderParams
     if (actionId !== 'roles.delete') await retainLegacy(context);
     if (actionId === 'roles.create') {
       const request = RoleActionInputSchemasV1[actionId].parse(input);
-      const roleId = request.roleId ?? params.generateId();
-      if (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:')) refuse('role_read_only');
+      const roleId = request.roleId;
+      if (roleId !== undefined && (Object.hasOwn(BUILT_IN_ROLES_V1, roleId) || roleId.startsWith('plugin:'))) refuse('role_read_only');
       try {
-        const created = await params.artifactStore.create({ artifactId: roleId, ...(request.owner ? { owner: request.owner } : {}),
+        const created = await params.artifactStore.create({ ...(roleId === undefined ? {} : { artifactId: roleId }), ...(request.owner ? { owner: request.owner } : {}),
           header: buildRoleArtifactHeaderV1(request.role), body: JSON.stringify(request.role), savedBy: artifactSavedByFromActionContextV1(context), ...(context.signal ? { signal: context.signal } : {}) });
         return { roleId: created.artifactId, revision: created.revision };
       } catch (error) {

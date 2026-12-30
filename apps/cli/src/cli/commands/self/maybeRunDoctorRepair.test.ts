@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderSystemdServiceUnit } from '@happier-dev/cli-common/service';
 import { resolveInstalledFirstPartyComponentPaths } from '@happier-dev/cli-common/firstPartyRuntime';
+import { reloadConfiguration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { maybeRunDoctorRepair } from './maybeRunDoctorRepair';
 
@@ -73,20 +74,32 @@ describe('post-update repair', () => {
     });
   });
 
-  it.each([0, 7])('uses the updated managed CLI and reports a failing repair (exit %s)', async (status) => {
+  it.each([
+    { status: 0, runningRing: 'stable' },
+    { status: 7, runningRing: 'stable' },
+    { status: 0, runningRing: 'alpha' },
+  ])('uses the activated stable CLI and home from $runningRing (repair exit $status)', async ({ status, runningRing }) => {
     // The real Linux enablement reader consumes systemctl's key/value output.
     spawnSyncMock.mockImplementation((command) => command === 'systemctl'
       ? { status: 0, stdout: 'UnitFileState=enabled\nActiveState=inactive\nLoadState=loaded\n' }
       : { status, stdout: '' });
     await withConfiguredDaemonTestHome({ prefix: 'post-update-repair-', env: {
       HAPPIER_DAEMON_SERVICE_PLATFORM: 'linux', HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable',
-      HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable', HAPPIER_DAEMON_SERVICE_NODE_PATH: process.execPath,
+      HAPPIER_PUBLIC_RELEASE_CHANNEL: runningRing, HAPPIER_DAEMON_SERVICE_NODE_PATH: process.execPath,
     } }, async ({ homeDir }) => {
+      const targetHome = runningRing === 'alpha' ? join(homeDir, '.happier') : homeDir;
+      if (runningRing === 'alpha') {
+        vi.stubEnv('HOME', homeDir);
+        vi.stubEnv('USERPROFILE', homeDir);
+        vi.stubEnv('HAPPIER_HOME_DIR', undefined);
+        vi.stubEnv('HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR', undefined);
+        reloadConfiguration();
+      }
       const servicePath = join(homeDir, '.config/systemd/user/happier-daemon.default.service');
       mkdirSync(dirname(servicePath), { recursive: true });
       writeFileSync(servicePath, renderSystemdServiceUnit({
         description: 'Happier daemon', execStart: ['/old/happier', 'daemon', 'start-sync'],
-        env: { HAPPIER_HOME_DIR: homeDir, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+        env: { HAPPIER_HOME_DIR: targetHome, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
           HAPPIER_DAEMON_SERVICE_TARGET_MODE: 'default-following' },
       }));
       const expected = resolveInstalledFirstPartyComponentPaths({
@@ -96,16 +109,20 @@ describe('post-update repair', () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       // The activated binary owns repair even if this process has the same version.
       const updated = { migrationRan: false, channel: 'stable' as const };
-      expect(await maybeRunDoctorRepair(updated)).toBe(true);
-      expect(spawnSyncMock).toHaveBeenCalledWith(expected, ['service', 'repair'], expect.objectContaining({
-        stdio: 'inherit', env: expect.objectContaining({
-          HAPPIER_HOME_DIR: homeDir, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
-          HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable', HAPPIER_DAEMON_SERVICE_NODE_PATH: expected,
-          HAPPIER_DAEMON_SERVICE_ENTRY_PATH: '',
-        }),
-      }));
-      expect(warn).toHaveBeenCalledTimes(status === 0 ? 0 : 1);
-      log.mockRestore();
+      try {
+        expect(await maybeRunDoctorRepair(updated)).toBe(true);
+        expect(spawnSyncMock).toHaveBeenCalledWith(expected, ['service', 'repair'], expect.objectContaining({
+          stdio: 'inherit', env: expect.objectContaining({
+            HAPPIER_HOME_DIR: targetHome, HAPPIER_PUBLIC_RELEASE_CHANNEL: 'stable',
+            HAPPIER_DAEMON_SERVICE_CHANNEL: 'stable', HAPPIER_DAEMON_SERVICE_NODE_PATH: expected,
+            HAPPIER_DAEMON_SERVICE_ENTRY_PATH: '',
+          }),
+        }));
+        expect(warn).toHaveBeenCalledTimes(status === 0 ? 0 : 1);
+      } finally {
+        vi.unstubAllEnvs();
+        log.mockRestore();
+      }
     });
   });
 });

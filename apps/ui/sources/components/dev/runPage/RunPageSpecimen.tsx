@@ -229,6 +229,7 @@ export function RunPageSpecimen(props: Readonly<{ frame: string | null }>) {
             {frame === 'LN' ? (
                 <RunColumn phone={phone}>
                     <ExecutionRunLauncherOptions
+                        actionId="subagents.delegate.start"
                         profileChoices={LAUNCHER_PROFILES}
                         selectedProfileId={LAUNCHER_PROFILES[0]!.id}
                         selectedPermissionMode="read-only"

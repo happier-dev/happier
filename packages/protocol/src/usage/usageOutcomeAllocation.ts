@@ -6,6 +6,7 @@ import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
 import { ScmBranchWorkEvidenceSchema, ScmBranchWorkIdentitySchema, type ScmBranchWorkEvidence } from '../scm/branches.js';
 import { resolveUsageBucketBounds } from './usageCalendar.js';
+import { readUsageContributionCount } from './usageJoinedContributions.js';
 
 /** Resolved A inputs; this projection never ingests or reconciles accounting. */
 export type UsageWorkContribution = UsageAnalyticsContribution;
@@ -20,7 +21,7 @@ export type UsageWorkAllocation = Readonly<{
   evidence: UsageWorkEvidence[];
 }>;
 export type UsageWorkProjection = Readonly<{
-  /** One allocation of each kind per accounting contribution, in accounting order. */
+  /** One allocation of each kind per delivered accounting row, in accounting order. */
   allocations: UsageWorkAllocation[]; outcomes: UsageWorkOutcome[];
   branchAllocations: UsageWorkBranchAllocation[]; branches: UsageWorkBranch[];
 }>;
@@ -131,16 +132,20 @@ export function projectUsageWorkSummary(outcomes: readonly Pick<UsageWorkOutcome
   const { work, contributions } = detail;
   const sessions = new Set<string>();
   const mergedSessions = new Set<string>();
+  let contributionCount = 0;
   let allocatedContributionCount = 0;
   for (const [index, row] of work.allocations.entries()) {
-    const { sessionId } = contributions[index]!;
+    const contribution = contributions[index]!;
+    const { sessionId } = contribution;
+    const count = readUsageContributionCount(contribution);
+    contributionCount += count;
     if (sessionId !== null) sessions.add(sessionId);
     if (row.outcome === null) continue;
-    allocatedContributionCount++;
+    allocatedContributionCount += count;
     if (pullRequestsRead && sessionId !== null && row.outcome.pullRequest.state === 'merged') mergedSessions.add(sessionId);
   }
   return { ...summary, ...(pullRequestsRead ? { mergedSessionCount: mergedSessions.size } : {}),
-    sessionCount: sessions.size, contributionCount: work.allocations.length, allocatedContributionCount };
+    sessionCount: sessions.size, contributionCount, allocatedContributionCount };
 }
 
 /** Consumes the canonical allocation; usage timestamps never stand in for merge dates. */
@@ -152,8 +157,9 @@ export function summarizeUsageMergedOutcomes(input: Readonly<{
   for (const [index, allocation] of input.work.allocations.entries()) {
     if (!allocation.outcome || allocation.outcome.pullRequest.state !== 'merged') continue;
     const counts = countsByOutcome.get(allocation.outcome.key) ?? new Map<string | null, number>();
-    const { agentId } = input.contributions[index]!;
-    counts.set(agentId, (counts.get(agentId) ?? 0) + 1);
+    const contribution = input.contributions[index]!;
+    const { agentId } = contribution;
+    counts.set(agentId, (counts.get(agentId) ?? 0) + readUsageContributionCount(contribution));
     countsByOutcome.set(allocation.outcome.key, counts);
   }
   const summary: UsageMergedOutcomeSummary = {
@@ -220,7 +226,7 @@ export function resolveUsageWorkOutcomeAdmissions(input: Readonly<{
 }> {
   const turns = new Map(input.turns.map(turn => [usageWorkTurnKey(turn.sessionId, turn.turnId), turn]));
   const admitted = resolveKeyedWorkOutcomeAdmissions(turns, input.evidence);
-  return { turns: [...admitted.turns.values()],
+  return { turns: [...turns].map(([key, turn]) => admitted.turns.get(key) ?? { turn, outcome: null, reason: 'missing_evidence', evidence: [] }),
     outcomes: [...admitted.outcomes.values()].sort((left, right) => compareWorkKeys(left.key, right.key)) };
 }
 
@@ -244,10 +250,10 @@ function resolveKeyedWorkOutcomeAdmissions(admittedTurns: ReadonlyMap<string, Us
   const outcomes = new Map<string, QualifiedUsageWorkOutcome>();
   const turns = new Map<string, UsageWorkTurnAdmission>();
   for (const [turnKey, turn] of admittedTurns) {
-    const evidence = byTurn.get(turnKey) ?? [];
+    const evidence = byTurn.get(turnKey);
+    if (!evidence) continue;
     const keys = new Set(evidence.map(outcomeKey));
-    const reason: UsageWorkAllocation['reason'] = evidence.length === 0 ? 'missing_evidence'
-        : keys.size !== 1 || [...keys].some(key => conflictingSummaries.has(key)) ? 'ambiguous_outcome'
+    const reason: UsageWorkAllocation['reason'] = keys.size !== 1 || [...keys].some(key => conflictingSummaries.has(key)) ? 'ambiguous_outcome'
           : evidence.some(witness => witness.attributionScope !== 'no_happier_checkpoint_overlap_observed') ? 'uncertain_writers'
             : 'allocated';
     if (reason !== 'allocated') {
@@ -269,50 +275,60 @@ export function allocateUsageOutcomes(input: Readonly<{
 }>): UsageWorkProjection {
   const ids = new Set<string>();
   const admittedTurns = new Map<string, UsageWorkTurnIdentity>();
-  const contributionTurnKeys = input.contributions.map(({ sessionId, turnId }) => {
+  const branchEvidence = input.branchEvidence ?? [];
+  const contributionTurnKeys = input.evidence.length || branchEvidence.length ? input.contributions.map(({ sessionId, turnId }) => {
     if (!sessionId || !turnId) return null;
     const key = usageWorkTurnKey(sessionId, turnId);
     if (!admittedTurns.has(key)) admittedTurns.set(key, { sessionId, turnId });
     return key;
-  });
+  }) : undefined;
   const admitted = resolveKeyedWorkOutcomeAdmissions(admittedTurns, input.evidence);
   const outcomes = new Map<string, UsageWorkOutcome>();
-  const allocations: UsageWorkAllocation[] = input.contributions.map((contribution, index) => {
-    if (ids.has(contribution.id)) throw new Error('Resolved contribution identities must be unique');
-    ids.add(contribution.id);
-    const key = contributionTurnKeys[index];
-    const admission = key == null ? undefined : admitted.turns.get(key);
-    if (!admission?.outcome) return { contributionId: contribution.id, outcome: null,
-      reason: admission?.reason ?? 'missing_turn', evidence: admission?.evidence ?? [] };
-    const outcome = outcomes.get(admission.outcome.key) ?? { ...admission.outcome, contributionIds: [] };
-    outcome.contributionIds.push(contribution.id);
-    outcomes.set(outcome.key, outcome);
-    // Complete memberships live once in outcomes, never once per allocation.
-    return { contributionId: contribution.id, outcome: admission.outcome, reason: admission.reason, evidence: admission.evidence };
-  });
   const branchKey = (witness: ScmBranchWorkEvidence) => JSON.stringify([witness.repositoryKey, witness.branch.ref, witness.branch.headSha]);
   const branchByTurn = new Map<string, ScmBranchWorkEvidence[]>();
-  for (const { turnKey, witness } of orderAdmittedWorkWitnesses(input.branchEvidence ?? [], admittedTurns)) {
+  for (const { turnKey, witness } of orderAdmittedWorkWitnesses(branchEvidence, admittedTurns)) {
     const rows = branchByTurn.get(turnKey) ?? [];
     rows.push(witness);
     branchByTurn.set(turnKey, rows);
   }
-  const branches = new Map<string, UsageWorkBranch & { contributionIds: string[] }>();
-  const branchAllocations: UsageWorkBranchAllocation[] = input.contributions.map((contribution, index) => {
-    const turnKey = contributionTurnKeys[index];
-    if (turnKey == null) return { contributionId: contribution.id, branch: null, reason: 'missing_turn', evidence: [] };
-    const evidence = branchByTurn.get(turnKey) ?? [];
+  const admittedBranches = new Map<string, Omit<UsageWorkBranchAllocation, 'contributionId'>>();
+  for (const [turnKey, evidence] of branchByTurn) {
     const keys = new Set(evidence.map(branchKey));
-    const reason: UsageWorkAllocation['reason'] = evidence.length === 0 ? 'missing_evidence' : keys.size !== 1 ? 'ambiguous_outcome'
+    const reason: UsageWorkAllocation['reason'] = keys.size !== 1 ? 'ambiguous_outcome'
         : evidence.some(row => row.attributionScope !== 'no_happier_checkpoint_overlap_observed') ? 'uncertain_writers' : 'allocated';
-    if (reason !== 'allocated') return { contributionId: contribution.id, branch: null, reason, evidence };
     const witness = evidence[0]!;
-    const key = branchKey(witness);
-    const branch = branches.get(key) ?? { key, repositoryKey: witness.repositoryKey, branch: witness.branch, contributionIds: [] };
-    branch.contributionIds.push(contribution.id);
-    branches.set(key, branch);
-    return { contributionId: contribution.id, branch: { key, repositoryKey: branch.repositoryKey, branch: branch.branch }, reason, evidence };
-  });
+    const branch = reason === 'allocated' ? { key: branchKey(witness), repositoryKey: witness.repositoryKey, branch: witness.branch } : null;
+    admittedBranches.set(turnKey, { branch, reason, evidence });
+  }
+  const branches = new Map<string, UsageWorkBranch & { contributionIds: string[] }>();
+  const allocations: UsageWorkAllocation[] = [];
+  const branchAllocations: UsageWorkBranchAllocation[] = [];
+  for (let index = 0; index < input.contributions.length; index++) {
+    const { id, sessionId, turnId } = input.contributions[index]!;
+    if (ids.has(id)) throw new Error('Resolved contribution identities must be unique');
+    ids.add(id);
+    const key = contributionTurnKeys?.[index];
+    const unwitnessedReason = sessionId && turnId ? 'missing_evidence' : 'missing_turn';
+    const admission = key == null ? undefined : admitted.turns.get(key);
+    if (admission?.outcome) {
+      const outcome = outcomes.get(admission.outcome.key) ?? { ...admission.outcome, contributionIds: [] };
+      outcome.contributionIds.push(id);
+      outcomes.set(outcome.key, outcome);
+    }
+    // Both graphs link each delivered row once, in accounting order.
+    allocations.push({ contributionId: id, outcome: admission?.outcome ?? null,
+      reason: admission?.reason ?? unwitnessedReason, evidence: admission?.evidence ?? [] });
+    const branchAdmission = key == null ? undefined : admittedBranches.get(key);
+    let branch = branchAdmission?.branch ?? null;
+    if (branch) {
+      const grouped = branches.get(branch.key) ?? { ...branch, contributionIds: [] };
+      grouped.contributionIds.push(id);
+      branches.set(grouped.key, grouped);
+      branch = { key: grouped.key, repositoryKey: grouped.repositoryKey, branch: grouped.branch };
+    }
+    branchAllocations.push({ contributionId: id, branch,
+      reason: branchAdmission?.reason ?? unwitnessedReason, evidence: branchAdmission?.evidence ?? [] });
+  }
   return { allocations, outcomes: [...outcomes.values()].sort((a, b) => compareWorkKeys(a.key, b.key)),
     branchAllocations, branches: [...branches.values()].sort((a, b) => compareWorkKeys(a.key, b.key)) };
 }

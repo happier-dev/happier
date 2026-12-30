@@ -24,6 +24,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1, PROMPT_DOC_ARTIFACT_KIND_V2, REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { MEMORY_DOC_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/prompts/library/memoryDocV1';
 import { createArtifactOwnerRecipientFixture } from './accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from './accountArtifactStore';
 
@@ -84,7 +85,8 @@ async function fixture(initialMode: 'plain' | 'e2ee' = 'plain', paired = false) 
     return revoked ? reply.code(401).send({ error: 'unauthorized' }) : { mode, updatedAt: 1 };
   });
   app.get('/v1/artifacts', async () => []);
-  app.get('/v1/artifacts/document', async () => stored);
+  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) =>
+    request.params.id === stored.id ? stored : reply.code(404).send({ error: 'missing' }));
   app.get('/v1/artifacts/document/revisions/1', async () => {
     afterHistory();
     return { bodyVersion: 1, body: stored.body, createdAt: 1, sizeBytes: stored.body.length };
@@ -140,7 +142,7 @@ it('cancels the authenticated Home lookup before sealing and retries on the same
   const store = createCredentialedAccountArtifactStore(f.credentials);
   const controller = new AbortController();
   const cancelled = new Error('Artifact cancelled');
-  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  const started = Promise.withResolvers<Pick<AbortSignal, 'aborted'> | null | undefined>();
   const response = Promise.withResolvers<Response>();
   const network = vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async (_url, init) => {
     started.resolve(init?.signal);
@@ -362,7 +364,7 @@ it('opens a saved personal deployment target link automatically after sealing wi
     expectedOwner: { kind: 'account', accountId: 'another-account' } }))).resolves.toBeNull();
 });
 
-it('seals a new Review as its Account, and leaves Docs and Designs without that mark', async () => {
+it('seals new Reviews and prompts as their Account, and uses a recipient copy for Designs', async () => {
   const f = await fixture('e2ee');
   const reviewId = 'review-1';
   const sealed: Record<string, unknown> = {};
@@ -372,7 +374,24 @@ it('seals a new Review as its Account, and leaves Docs and Designs without that 
     sealed[header.kind] = readEncryptedDataKeyEnvelopeV1Base64Tag(f.created()?.dataEncryptionKey ?? '');
   }
   expect(sealed).toEqual({ [REVIEW_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_SELF_TAG,
-    [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_OTHER_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+    [PROMPT_DOC_ARTIFACT_KIND_V2]: ENCRYPTED_DATA_KEY_SELF_TAG, [DESIGN_WORK_ARTIFACT_KIND_V1]: ENCRYPTED_DATA_KEY_OTHER_TAG });
+});
+
+it('reopens a saved memory document using its own key copy and keeps recipient copies readable', async () => {
+  const f = await fixture('e2ee');
+  const { id } = f.stored;
+  const header = { v: 1, kind: MEMORY_DOC_ARTIFACT_KIND_V1, title: 'Working memory' };
+  const body = JSON.stringify({ v: 1, index: [], topics: [] });
+  const readOptions = { prepareRecipients: false };
+  await f.run(async () => {
+    for (const sealAsOwner of [false, undefined] as const) {
+      const { artifactId } = await f.store.create({ artifactId: id, header, body, sealAsOwner });
+      Object.assign(f.stored, f.created(), { kindHint: header.kind });
+      const opened = await f.store.read(artifactId, readOptions);
+      expect(opened).toMatchObject({ body, header });
+      expect(opened?.authoredBy).toBe(sealAsOwner === false ? undefined : 'account');
+    }
+  });
 });
 
 it('keeps an older encrypted archive readable but requires authorship for execution', async () => {

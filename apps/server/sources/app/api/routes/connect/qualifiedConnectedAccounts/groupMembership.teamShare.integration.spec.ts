@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { AccountProfileSchema } from "@happier-dev/protocol/account/profile";
+import { buildQualifiedPluginContributionKey } from "@happier-dev/protocol/plugins/contribution-identity";
 import { QualifiedConnectedAccountGroupResponseV4Schema } from "@happier-dev/protocol/connect/qualified-connected-account-projections";
 
 import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from "@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility";
@@ -8,6 +10,10 @@ import { registerTeamRoutes } from "@/app/teams/registerTeamRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+
+import { ConnectedServiceAuthGroupGenerationConsumer } from "../../../../../../../cli/src/daemon/connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer";
+import { parseConnectedServiceProjectionSnapshot } from "../../../../../../../cli/src/daemon/connectedServices/accountGroups/generation/connectedServiceProjectionSnapshot";
+import { reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget } from "../../../../../../../cli/src/daemon/connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations";
 
 import { mutateQualifiedConnectedServiceCredential } from "./credentialRepository";
 import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "./registerQualifiedConnectedAccountCredentialRoutesV4";
@@ -114,6 +120,44 @@ describe("V4 Connected Account pool shared membership", () => {
             expect(ownedPool).toMatchObject({ activeConnectedAccountId: "owned-account",
                 state: { activeSince: { accountId: "owned-account", atMs: expect.any(Number) } } });
 
+            const assertPoolRemainsAvailable = async (group: typeof ownedPool) => {
+                const response = await app.inject({
+                    method: "GET", url: "/v1/account/profile",
+                    headers: { "x-test-user-id": actor.id },
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const snapshot = parseConnectedServiceProjectionSnapshot(AccountProfileSchema.parse(response.json()));
+                const serviceId = buildQualifiedPluginContributionKey(group.ref.service);
+                const unavailable: string[] = [];
+                const consumer = new ConnectedServiceAuthGroupGenerationConsumer({
+                    enforceGroupUnavailable: async ({ groupId }) => { unavailable.push(groupId); },
+                    applyCommittedGeneration: async () => { throw new Error("The runtime already uses this account"); },
+                    clearAdoptedGeneration: async () => {},
+                    resolveGenerationApplicationScope: async () => ({ status: "supported", scope: "request_time_auth", ownerId: "test-runtime" }),
+                    verifySharedGenerationApplication: async () => null,
+                });
+                await reconcileConnectedServiceAuthGroupGenerationForRuntimeTarget({
+                    target: {
+                        sessionId: "test-session",
+                        connectedServicesBindingsRaw: {
+                            v: 2, bindingsByServiceId: { [serviceId]: { source: "connected", selection: "group", groupId: group.ref.groupId } },
+                        },
+                        connectedServiceMaterializationIdentityV1: { id: "test-materialization" },
+                        activeBindings: group.activeConnectedAccountId === null ? [] : [
+                            { serviceId, groupId: group.ref.groupId, profileId: group.activeConnectedAccountId, generation: group.generation },
+                        ],
+                    },
+                    consumer,
+                    projectsService: snapshot.projectsService,
+                    listCurrentGroups: async id => snapshot.groups.filter(candidate => candidate.serviceId === id),
+                    resolveCredentialRevision: snapshot.resolveCredentialRevision,
+                    resolveCredentialPresence: snapshot.resolveCredentialPresence,
+                    executionAuthority: "runtime_recovery",
+                });
+                expect(unavailable).toEqual([]);
+            };
+            await assertPoolRemainsAvailable(ownedPool);
+
             const added = await add(actor.id, ownedPool, { teamCredential });
             expect(added.statusCode, added.body).toBe(200);
             const mixed = QualifiedConnectedAccountGroupResponseV4Schema.parse(added.json()).group;
@@ -160,6 +204,25 @@ describe("V4 Connected Account pool shared membership", () => {
             expect(denied.statusCode).toBe(409);
             expect(denied.json()).toEqual({ error: "connect_group_member_not_found" });
 
+            const sourcePool = await createPool(custodian.id, "source-pool");
+            const lentPool = await db.teamCredentialResource.create({ data: {
+                teamId: team.id,
+                custodianAccountId: custodian.id,
+                displayName: "Shared pool",
+                disclosureCeiling: "brokered_only",
+                sessionUsePolicy: "personal_allowed",
+                brokerMachineId: broker.id,
+                sourceBindingJson: JSON.stringify({ v: 1, kind: "connected_pool",
+                    target: { kind: "group", service, groupId: sourcePool.ref.groupId }, poolIncarnation: sourcePool.incarnation }),
+                memberGrants: { create: { teamMembershipId: actorMembership.id, deliveryMode: "brokered" } },
+            } });
+            const lentPoolRef = { teamId: team.id, resourceId: lentPool.id };
+            const nestedPool = await add(actor.id, await createPool(actor.id, "cannot-nest-pools"), { teamCredential: lentPoolRef });
+            expect(nestedPool.statusCode, nestedPool.body).toBe(409);
+            expect(nestedPool.json()).toEqual({ error: "connect_group_member_account_required" });
+            const hiddenPool = await add(outsider.id, outsiderPool, { teamCredential: lentPoolRef });
+            expect(hiddenPool.json()).toEqual(denied.json());
+
             const wrongServicePool = await createPool(actor.id, "wrong-service", { ...service, localId: "another-service" });
             const wrongService = await add(actor.id, wrongServicePool, { teamCredential });
             expect(wrongService.statusCode).toBe(409);
@@ -180,6 +243,7 @@ describe("V4 Connected Account pool shared membership", () => {
                 serviceId: "openai-codex", groups: expect.not.arrayContaining([expect.objectContaining({ groupId: mixed.ref.groupId })]),
             }));
             expect(legacy.json().connectedAccountGroupsV4).toContainEqual(expect.objectContaining({ ref: mixed.ref }));
+            await assertPoolRemainsAvailable(mixed);
 
             const poolForDelete = await createPool(actor.id, "owned-deletion");
             const deletionOwned = await add(actor.id, poolForDelete, { connectedAccountId: "owned-account", priority: 1 });
@@ -216,6 +280,8 @@ describe("V4 Connected Account pool shared membership", () => {
                 activeTeamCredentialMemberKey: borrowed.memberKey,
                 state: { activeSince: { memberKey: borrowed.memberKey, atMs: expect.any(Number) } },
             });
+
+            await assertPoolRemainsAvailable(selected);
 
             // Revocation is handled at use. An Account must still be able to
             // manage and remove a member after its upstream grant is gone.

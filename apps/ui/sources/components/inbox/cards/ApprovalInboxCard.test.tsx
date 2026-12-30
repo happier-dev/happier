@@ -333,7 +333,7 @@ describe('ApprovalInboxCard', () => {
       ...createApprovalArtifact(),
       header: {
         ...APPROVAL_ARTIFACT_HEADER,
-        title: 'Respond to user-action request',
+        title: 'Answer the question',
       },
     } satisfies DecryptedArtifact;
     const screen = await renderScreen(
@@ -343,7 +343,7 @@ describe('ApprovalInboxCard', () => {
       />,
     );
     const text = screen.getTextContent();
-    expect(text.split('Respond to user-action request')).toHaveLength(2);
+    expect(text.split('Answer the question')).toHaveLength(2);
     // The session that asked tells this row from its siblings; "needs your approval" is not repeated.
     expect(text).toContain('Repo session');
     expect(text).not.toContain(t('inbox.work.rows.approvalNeeded'));
@@ -806,7 +806,7 @@ describe('ApprovalInboxCard', () => {
 
   it('names the Home of a session this device cannot list when that Home has no name of its own', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
-    // A saved Home known only by its address: this device is signed in to it, so the session is on this Home.
+    // A saved Home known only by its address, while another Home is in front: "this Home" would name the wrong one.
     await upsertServerProfile({ serverUrl: 'https://home-c.example.test', name: 'home-c.example.test' });
     const profile = await setServerProfileIdentityForUrl('https://home-c.example.test', 'srv_approval_home_c');
     if (!profile) throw new Error('Expected the unnamed Home profile');
@@ -817,7 +817,8 @@ describe('ApprovalInboxCard', () => {
         header: { ...APPROVAL_ARTIFACT_HEADER, serverId: profile.id, sessionId: 'cmv06zc2b003itmv4tsr5fin7' },
       } satisfies DecryptedArtifact} />);
       const text = screen.getTextContent();
-      expect(text).toContain(t('detailPages.approval.sessionOnHome', { home: t('settingsAccount.thisHome') }));
+      expect(text).toContain('home-c.example.test');
+      expect(text).not.toContain(t('settingsAccount.thisHome'));
       expect(text).not.toContain(t('detailPages.approval.sessionElsewhere'));
     } finally {
       await removeServerProfile(profile.id);

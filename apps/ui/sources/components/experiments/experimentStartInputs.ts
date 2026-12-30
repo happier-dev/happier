@@ -1,0 +1,180 @@
+import { WorkflowGoalConditionV1Schema, type WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
+import { WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
+import { z } from 'zod/mini';
+
+import {
+    EMPTY_EXPERIMENT_START_DRAFT, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber,
+    type ExperimentAim, type ExperimentStartDraft, type ExperimentStartSubject,
+} from './experimentStartDraft';
+
+type Measured = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
+type Inputs = Readonly<Record<string, unknown>>;
+
+const HOUR_MS = 3_600_000;
+
+/**
+ * The parts of the starter's inputs that the window shows; the others travel through it unchanged. A place that knows
+ * only some of them (a Goal, a measured result) says those, and the window asks for the rest.
+ */
+const inputsSchema = z.object({
+    objective: z.optional(z.string()),
+    conditions: z.optional(z.array(WorkflowGoalConditionV1Schema)),
+    goodEnough: z.optional(z.nullable(WorkflowGoalConditionV1Schema)),
+    aimFor: z.optional(z.string()),
+    boldness: z.optional(z.enum(['careful', 'big_steps', 'from_scratch'])),
+    measurement: z.optional(z.string()),
+    confirmation: z.optional(z.string()),
+    confirmationReset: z.optional(z.string()),
+    mode: z.optional(z.enum(['compare', 'try_one_change', 'keep_trying'])),
+    versions: z.optional(z.array(z.object({ revision: z.string(), name: z.optional(z.string()) }))),
+    afterRound: z.optional(z.enum(['continue', 'ask_me'])),
+    maxTries: z.optional(z.number()),
+    maxElapsedMs: z.optional(z.number()),
+    note: z.optional(z.string()),
+    now: z.optional(z.object({ value: z.union([z.number(), z.string()]), unit: z.string() })),
+});
+
+function isMeasured(condition: WorkflowGoalConditionV1): condition is Measured {
+    return condition.kind === 'measure';
+}
+
+/** The agent reads this; a chip becomes the number it stands for, or how many times as good while today isn't measured. */
+function describeAim(subject: ExperimentStartSubject, draft: ExperimentStartDraft): string {
+    if (draft.aim === 'enough') return '';
+    const value = readExperimentAim(subject, draft);
+    if (draft.aim === 'own') return value === null ? draft.ownAim : `${draft.ownAim.trim()} ${draft.unit.trim()}`;
+    if (value !== null) return `${value} ${draft.unit.trim()}`;
+    const times = readExperimentAimTimes(draft.aim);
+    return times === null ? '' : `${times} times as good as today`;
+}
+
+function readAim(aimFor: string, unit: string): Readonly<{ aim: ExperimentAim; ownAim: string }> {
+    const words = aimFor.trim();
+    if (words === '') return { aim: 'enough', ownAim: '' };
+    const times = /^(2|5|10|100) times as good as today$/.exec(words)?.[1];
+    if (times === '2' || times === '5' || times === '10' || times === '100') return { aim: times, ownAim: '' };
+    const suffix = ` ${unit}`;
+    const number = unit !== '' && words.endsWith(suffix) ? words.slice(0, -suffix.length) : '';
+    return { aim: 'own', ownAim: readExperimentNumber(number) === null ? aimFor : number };
+}
+
+/** Where the words name the number that is good enough ("under 2 seconds"), so a changed number isn't contradicted by them. */
+function findTarget(objective: string, target: string): number {
+    const at = objective.search(new RegExp(`(?<![\\d.,])${target.replace(/[.\\-]/g, '\\$&')}(?![.,]?\\d)`));
+    return target === '' ? -1 : at;
+}
+
+const StartsExperiment = z.object({ source: z.union([
+    z.object({ kind: z.literal('catalog'), workflow: z.literal(IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) }),
+    z.object({ kind: z.literal('inline'), definition: z.object({ starterOrigin: z.literal(IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN) }) }),
+]) });
+
+/** A start of the experiments starter, by its catalog name or as its own definition. */
+export function isExperimentStartRequest(request: unknown): boolean {
+    return StartsExperiment.safeParse(request).success;
+}
+
+/** What a proposed, earlier or partly known start says, as the window shows it. Null when the window cannot show it whole. */
+export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?: string; now?: number }>):
+    Readonly<{ subject: ExperimentStartSubject; draft: ExperimentStartDraft }> | null {
+    const parsed = inputsSchema.safeParse(inputs);
+    if (!parsed.success) return null;
+    const { data } = parsed;
+    const conditions = data.conditions ?? [];
+    const checks = [data.confirmationReset, data.confirmation].filter((command): command is string => command !== undefined && command.trim() !== '');
+    const goal = data.goodEnough && isMeasured(data.goodEnough) ? data.goodEnough : conditions.filter(isMeasured).find((condition) => !condition.mustStay);
+    if (goal?.comparator === 'eq') return null;
+    const objective = data.objective ?? goal?.name ?? '';
+    const unit = goal?.unit ?? data.now?.unit ?? '';
+    const versions = (data.versions ?? []).map((version) => ({ id: version.revision, name: version.name ?? version.revision.slice(0, 7) }));
+    return {
+        subject: { // Without a number that is good enough the window asks from the beginning; what is known already stands in it.
+            heading: goal === undefined ? null : known?.heading ?? (findTarget(objective, goal.target) < 0 ? objective : goal.name), now: known?.now ?? null, ...(data.now ? { stated: `${data.now.value} ${data.now.unit}`.trim() } : {}), ...(checks.length ? { checks } : {}), versions },
+        draft: {
+            ...EMPTY_EXPERIMENT_START_DRAFT, objective, unit, ...(goal ? { comparator: goal.comparator, goodEnough: goal.target } : {}),
+            measurement: data.measurement ?? null, ...(data.aimFor === undefined ? {} : readAim(data.aimFor, unit)), ...(data.boldness ? { boldness: data.boldness } : {}), ...(data.mode ? { way: data.mode } : {}),
+            versions: versions.map((version) => version.id),
+            ...(data.mode === 'compare' && versions[0] ? { baselineVersion: versions[0].id } : {}),
+            mustStay: conditions.filter((condition) => condition.mustStay).map((condition) => condition.name),
+            ...(data.afterRound ? { afterRound: data.afterRound } : {}), ...(data.maxTries === undefined ? {} : { maxTries: String(data.maxTries) }), ...(data.maxElapsedMs === undefined ? {} : { hours: data.maxElapsedMs / HOUR_MS }), note: data.note ?? '',
+        },
+    };
+}
+
+const roundBeforeSchema = z.object({ [WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1]: z.object({ runId: z.string() }) });
+
+/** The Run that this round goes on from. */
+export function readExperimentRunBefore(inputs: unknown): string | null {
+    return roundBeforeSchema.safeParse(inputs).data?.[WORKFLOW_PREVIOUS_ROUND_CONTEXT_INPUT_V1].runId ?? null;
+}
+
+/** What the experiment improves and the command that measures it, as the start said them. */
+export function readExperimentMeasurement(inputs: unknown) {
+    const { data } = inputsSchema.safeParse(inputs);
+    const goal = [data?.goodEnough, ...data?.conditions ?? []].find((condition): condition is Measured => condition?.kind === 'measure' && !condition.mustStay);
+    if (goal?.measure === undefined || goal.subject === undefined || !data?.measurement) return null;
+    const { measure, subject, unit } = goal;
+    return { command: data.measurement, asked: { measure, subject, unit } };
+}
+
+/** The good-enough number, with as many decimals as were typed. */
+function writeGoal(draft: ExperimentStartDraft, from: Measured | undefined): Measured {
+    const target = String(readExperimentNumber(draft.goodEnough) ?? 0);
+    const decimals = target.split('.')[1]?.length ?? 0;
+    const objective = draft.objective.trim();
+    const base: Measured = from ?? {
+        kind: 'measure', id: 'goal', name: objective, mustStay: false, proof: 'self', measure: objective, subject: objective, unit: draft.unit.trim(),
+        comparator: draft.comparator, target, precision: decimals + 1,
+    };
+    return { ...base, comparator: draft.comparator, unit: draft.unit.trim(), target, precision: Math.max(base.precision, decimals) };
+}
+
+/** Conditions the person kept stay exactly as they were proposed; new words become a condition somebody else checks. */
+function writeMustStay(draft: ExperimentStartDraft, from: readonly WorkflowGoalConditionV1[]): readonly WorkflowGoalConditionV1[] {
+    const names = [...new Set(draft.mustStay.map((words) => words.trim()).filter((words) => words !== ''))];
+    const ids = new Set(from.map((condition) => condition.id));
+    let next = 1;
+    return names.map((name) => {
+        const kept = from.find((condition) => condition.mustStay && condition.name === name);
+        if (kept) return kept;
+        while (ids.has(`must-stay-${next}`)) next += 1;
+        const id = `must-stay-${next}`;
+        ids.add(id);
+        return { kind: 'qualitative', id, name, words: name, mustStay: true, proof: 'independent' };
+    });
+}
+
+/** The starter's inputs with the person's choices; everything the window doesn't show stays as `original` has it. */
+export function writeExperimentStartInputs(subject: ExperimentStartSubject, draft: ExperimentStartDraft, original: Inputs = {}): Inputs {
+    const parsed = inputsSchema.safeParse(original);
+    const before = parsed.success ? parsed.data : undefined;
+    const goalBefore = before?.conditions?.filter(isMeasured).find((condition) => !condition.mustStay)
+        ?? (before?.goodEnough && isMeasured(before.goodEnough) ? before.goodEnough : undefined);
+    const goal = writeGoal(draft, goalBefore);
+    const words = draft.objective.trim();
+    const at = goalBefore === undefined || goalBefore.target === goal.target ? -1 : findTarget(words, goalBefore.target);
+    const others = (before?.conditions ?? []).filter((condition) => !condition.mustStay && condition !== goalBefore);
+    const versionsBefore = Array.isArray(original.versions) ? original.versions as readonly unknown[] : [];
+    const chosen = listExperimentComparisonVersions(subject, draft).flatMap((id) => {
+        const kept = versionsBefore.find((version) => typeof version === 'object' && version !== null && 'revision' in version && version.revision === id);
+        const known = subject.versions.find((version) => version.id === id);
+        return kept !== undefined ? [kept] : known ? [{ revision: known.id, name: known.name }] : [];
+    });
+    return {
+        ...original,
+        objective: at < 0 ? words : `${words.slice(0, at)}${goal.target}${words.slice(at + goalBefore!.target.length)}`,
+        conditions: [goal, ...others, ...writeMustStay(draft, before?.conditions ?? [])],
+        measurement: draft.measurement?.trim() ?? '',
+        mode: draft.way,
+        versions: draft.way === 'compare' ? chosen : [],
+        goodEnough: goal,
+        aimFor: draft.way === 'keep_trying' ? describeAim(subject, draft) : '',
+        boldness: draft.boldness,
+        // A start that never said it keeps the starter's own answer.
+        ...(original.afterRound === undefined && draft.afterRound === 'continue' ? {} : { afterRound: draft.way === 'keep_trying' ? draft.afterRound : 'continue' }),
+        maxTries: draft.way === 'keep_trying' ? readExperimentNumber(draft.maxTries) ?? 1 : 1,
+        maxElapsedMs: draft.hours * HOUR_MS,
+        note: draft.note.trim(),
+    };
+}

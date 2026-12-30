@@ -34,6 +34,8 @@ export type UsageActionReadChild = (actionId: 'deployments.environments.list' | 
   Promise<ActionExecuteResult>;
 
 export type UsageActionPorts = Readonly<{
+  checkWorkSpendingLimitV1?(input: import('../../usage/workSpendingLimitV1.js').WorkSpendingLimitCheckInputV1,
+    context: ActionExecutorContext): Promise<import('../../usage/workSpendingLimitV1.js').WorkSpendingLimitCheckResultV1>;
   /** The Account Usage owner holds progress and its local cancellation signal. */
   history?(input: UsageHistoryReadInput, context: ActionExecutorContext): Promise<UsageHistoryReadState | ActionExecuteFailure>;
   coachSuppressions?(context: ActionExecutorContext): import('../../usage/coach/coachActions.js').UsageCoachSuppressionPort;

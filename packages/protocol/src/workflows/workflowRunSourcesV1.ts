@@ -5,7 +5,7 @@ import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
-import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
+import { readWorkflowRunMaterializationSourceV1, type WorkflowRunStartRequestV1 } from './actionsV1.js';
 import { parseWorkflowDefinitionRefV1 } from './workflowDefinitionRefV1.js';
 import { WorkflowDefinitionArtifactBodyV1ReadSchema } from './workflowDefinitionV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
@@ -54,10 +54,11 @@ export async function readWorkflowRunSavedSourcesV1(
       ...(provenance && readArtifactSavedByV1(artifact, { accountId: readerAccountId, accountMode: artifact.readerAccountMode }) ? { provenance } : {}) }));
     return body;
   };
-  if (source.kind === 'saved') pending.push(source.definitionId);
-  if (source.kind === 'inline') {
+  const materializationSource = readWorkflowRunMaterializationSourceV1(source);
+  if (materializationSource.kind === 'saved') pending.push(materializationSource.definitionId);
+  if (materializationSource.kind === 'inline') {
     // The materializer says what is wrong with a Workflow that doesn't parse.
-    const definition = WorkflowDefinitionV1Schema.safeParse(source.definition);
+    const definition = WorkflowDefinitionV1Schema.safeParse(materializationSource.definition);
     if (definition.success) pending.push(...readSavedWorkflowChildIds(definition.data));
   }
   for (let artifactId = pending.shift(); artifactId !== undefined; artifactId = pending.shift()) {
@@ -77,7 +78,8 @@ export function readWorkflowRunNamedSessionIdsV1(input: Readonly<{
   request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
 }>): string[] {
-  const { source, inputs } = input.request;
+  const { inputs } = input.request;
+  const source = readWorkflowRunMaterializationSourceV1(input.request.source);
   const originalId = source.kind === 'inline' ? source.sourceArtifactId : undefined;
   const saved: unknown[] = [];
   let original: unknown;

@@ -262,14 +262,19 @@ export function useProviderBindingStatus(input: Readonly<{
     const loading = requestable
         && (resolution.kind === 'resolving' || resolution.kind === 'bound')
         && (!ready || !stateMatchesScope || state.loading);
+    const unansweredReturn = input.machineReachable === true && stateMatchesScope && state.returning === true;
+    const readError = stateMatchesScope ? state.error : null;
+    // A generic failure to read an unconfirmed Machine's binding says nothing about the Provider.
+    const genericWithoutAnswer = readError?.code === 'agent_error'
+        && (input.machineReachable === null || input.machineReachable === false || unansweredReturn);
     return {
         status: stateMatchesScope ? state.status : null,
-        error: stateMatchesScope ? state.error : null,
+        error: genericWithoutAnswer ? null : readError,
         loading,
         /** The Machine is back and was asked, but hasn't answered yet. */
-        awaitingReturn: loading && input.machineReachable === true && stateMatchesScope && state.returning === true,
+        awaitingReturn: loading && unansweredReturn,
         /** The Machine is back, but nothing there has answered since. */
-        unansweredReturn: input.machineReachable === true && stateMatchesScope && state.returning === true,
+        unansweredReturn,
         refresh,
         pendingApproval,
     };

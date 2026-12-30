@@ -3,6 +3,7 @@ import type { TerminalHostHandle } from '@happier-dev/agents';
 import { classifySpawnFailure, spawnFailureMessage, type SpawnFailureLimitsReader } from '@/processes/spawnFailure/classifySpawnFailure';
 
 import { createDefaultTerminalHostAdapterInventory } from '@/integrations/terminal/host/defaultAdapters';
+import type { TerminalHostAdapter } from '@/integrations/terminal/host/_types';
 import { resolveTerminalHostCreationFailure, resolveTerminalHostUnavailableSpawnErrorDetail } from '@/integrations/terminal/host/errors';
 import { buildHappyCliSubprocessLaunchSpec, type HappyCliSubprocessLaunchOptions } from '@/utils/spawnHappyCLI';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
@@ -31,6 +32,7 @@ import type { SessionTrackingKey, TrackedSessionMap } from '@/daemon/sessions/se
 
 export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonly<{
   terminalRequest: ResolvedTerminalRequest;
+  admittedAgentManagerAdapter?: TerminalHostAdapter;
   startingMode?: 'terminal' | 'remote';
   directory: string;
   trackedSpawnOptions: SpawnSessionOptions;
@@ -73,7 +75,7 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST, errorMessage: 'Unknown backend target' };
   }
 
-  const inventory = await createDefaultTerminalHostAdapterInventory({
+  const inventory = hostKind === 'agent_manager' ? null : await createDefaultTerminalHostAdapterInventory({
     happyHomeDir: params.happyHomeDir,
     preference: hostKind,
     ...(hostKind === 'herdr' ? {
@@ -82,13 +84,13 @@ export async function spawnAdapterHostedSessionAndWaitForWebhook(params: Readonl
       herdrBinary: params.terminalRequest.herdr.binary,
     } : {}),
   });
-  const adapter = inventory.adapters[hostKind];
+  const adapter = hostKind === 'agent_manager' ? params.admittedAgentManagerAdapter : inventory?.adapters[hostKind];
   if (!adapter) {
     await cleanupUnstartedLaunch(params);
     return {
       type: 'error',
       errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
-      errorMessage: (hostKind === 'zellij' ? inventory.zellijUnavailableMessage : undefined)
+      errorMessage: (hostKind === 'zellij' ? inventory?.zellijUnavailableMessage : undefined)
         ?? `${displayName} hosting requires a supported ${displayName} installation on this machine.`,
       errorDetail: { kind: 'terminal_host_unavailable', host: hostKind, reason: 'installation_unavailable' },
     };

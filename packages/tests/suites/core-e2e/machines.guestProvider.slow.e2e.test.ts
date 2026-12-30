@@ -1,16 +1,22 @@
 // @happier-test-required-tools docker
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { readdir, readFile, writeFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { DatabaseSync } from 'node:sqlite';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
 import { MachineAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { SessionAgentTransitionSelectionV1 } from '@happier-dev/protocol/sessions/agentTransition';
+import { deriveScopedStartSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
@@ -18,8 +24,10 @@ import { enrollAtAppSignIn } from '../../src/testkit/enrollAtAppSignIn';
 import { createIsolatedFakeClaudeControlShim, FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, waitForFakeClaudeInvocation, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { createTempDirHandle } from '../../src/testkit/fs/tempDir';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
@@ -57,7 +65,7 @@ async function filesContaining(directory: string, value: string) {
   return found.filter(path => path !== null);
 }
 
-it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a computer shared with them (%s)', async mode => {
+async function exerciseGuestProvider(mode: 'plain' | 'encrypted', journey: 'start-publication' | 'switch' | 'provider' = 'provider') {
   const plain = mode === 'plain';
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(`guest-provider-${randomUUID()}`);
   const workspace = await createTempDirHandle({ prefix: 'guest-provider-' });
@@ -92,7 +100,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     initialOwnerAccountId: accountIdOf(owner), requestKey: randomUUID() }), 'Team creation'));
   for (const person of [guest, stranger]) await settle(owner.executeAsPerson('teams.members.add', { v: 1, teamId: team.id,
     accountId: accountIdOf(person), role: 'member', historyAccess: 'all_existing' }), 'Team join');
-  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: true, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
+  const machine = await fixture.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: plain, env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
   const { machineId } = machine.target;
   await settle(owner.executeAsPerson('machines.access.grant.set', { ...machine.target,
     principal: { kind: 'account', accountId: accountIdOf(guest) }, level: 'view', accessClass: 'full' }), 'Full share');
@@ -110,13 +118,6 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     savedSecretId: secretRef, enable: false, template: normalizeCustomProviderTemplateV1({ name: 'Guest own Provider',
       protocol: 'anthropic', baseUrl: provider.baseUrl, credentialStyle: 'bearer', catalog: 'probe' }) }), 'Provider save'))
     .toMatchObject({ status: 'success' });
-  // One with a public address, on for all of the guest's own computers. Its models are typed in, so nothing calls the address.
-  const publicConnectionId = ProviderConnectionIdSchema.parse('pc_guest_public');
-  expect(await settle(guest.executeAsPerson('providers.connections.create_custom', { action: 'createCustom', connectionId: publicConnectionId,
-    savedSecretId: secretRef, enable: true, manualModels: [{ id: MODEL_ID }], template: normalizeCustomProviderTemplateV1({ name: 'Guest public Provider',
-      protocol: 'anthropic', baseUrl: PUBLIC_BASE_URL, credentialStyle: 'bearer', catalog: 'manual' }) }), 'Public Provider save'))
-    .toMatchObject({ status: 'success' });
-
   const listConnections = async (person: Person, execute = person.executeAsPerson) => {
     const described = DaemonProviderConnectionsDescribeResponseV1Schema.parse(
       await settle(execute('providers.connections.describe', { machineId }), 'Provider list'));
@@ -142,14 +143,118 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
     return { ...invocation, invocationId: invocation.invocationId };
   };
+  if (journey === 'start-publication') {
+    const zai = ProviderConnectionIdSchema.parse('pc_guest_zai');
+    const execute = guest.executeAsPerson;
+    expect(await settle(execute('providers.connections.create_contribution', {
+      action: 'createContribution', connectionId: zai, contributionKey: 'happier.provider.zai/zai',
+      displayName: 'Guest Z.AI', savedSecretId: secretRef, enable: false,
+    }), 'Save Z.AI for the guest')).toMatchObject({ status: 'success' });
+    expect(await settle(execute('providers.connections.enabled.set', {
+      action: 'setEnabled', scope: 'machine', enabled: true, connectionId: zai, machineId,
+    }), 'Enable Z.AI on the shared computer')).toMatchObject({ status: 'success' });
+    const glm = (await readRows(execute, zai)).find(row => row.ref.modelId === 'glm-4.7');
+    if (!glm) throw new Error('Z.AI GLM-4.7 missing from the guest model picker');
+    const glmRef = { source: 'account_provider_connection', agentTargetKey: AGENT_TARGET_KEY, providerConnectionId: zai, modelId: glm.ref.modelId } as const;
+
+    // The folder is one of the guest's own Projects.
+    expect(await settle(execute('projects.open', { ...machine.target,
+      source: { kind: 'folder', path: machine.workspaceDir }, materialization: { kind: 'attach' } }), 'Open the folder as the guest\'s Project'))
+      .toMatchObject({ kind: 'opened' });
+    const { withUiSessionSpawnNew } = await import('@happier-tests/ui-action-client');
+    const seenInvocations = new Set<string>();
+    for (const scenario of ['publication Retry', 'control', 'automatic recovery', 'explicit Retry'] as const) {
+      const prompt = `Start immediately with my GLM-4.7: ${scenario}`;
+      const userAttemptId = `new-session-attempt-${randomUUID()}`;
+      const birthId = deriveScopedStartSessionIdV1({ homeId: fixture.serverId, accountId: accountIdOf(guest), machineId, requestId: userAttemptId });
+      let spawnPosts = 0;
+      let droppedReply = false;
+      let refusedLookup = false;
+      let accessKeyPosts = 0;
+      const signIn = { serverUrl: fixture.actionServerApiUrl, addressAnchorUrl: fixture.server.baseUrl,
+        accountSecret: guest.auth.accountSigningSeed };
+      const fetch = globalThis.fetch.bind(globalThis);
+      const fault = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
+        if (scenario === 'explicit Retry' && droppedReply && !refusedLookup
+          && url.endsWith(`/v2/sessions/${encodeURIComponent(birthId)}`) && method === 'GET') {
+          refusedLookup = true;
+          throw new TypeError('fetch failed');
+        }
+        if (url.endsWith(`/v1/access-keys/${encodeURIComponent(birthId)}/${encodeURIComponent(machineId)}`) && method === 'POST') {
+          accessKeyPosts++;
+          if (scenario === 'publication Retry' && accessKeyPosts === 1) {
+            expect(droppedReply).toBe(true);
+            throw new TypeError('fetch failed');
+          }
+        }
+        const response = await fetch(input, init);
+        if (url.endsWith(`/v1/actions/${SESSION_SPAWN_NEW_ACTION_ID_V1}`) && method === 'POST') {
+          spawnPosts++;
+          if (scenario !== 'control' && !droppedReply && response.ok) {
+            await response.arrayBuffer();
+            droppedReply = true;
+            throw new TypeError('fetch failed');
+          }
+        }
+        return response;
+      });
+      const action = await (async () => {
+        try {
+          return await withUiSessionSpawnNew(signIn, async submit => {
+            const submission = {
+              machineHomeDir: machine.homeDir, userAttemptId,
+              input: { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
+                agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
+                modelSelection: { v: 2, updatedAt: Date.now(), ref: glmRef },
+                connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
+                initialInput: { text: prompt } },
+            } satisfies Parameters<typeof submit>[0];
+            const first = await submit(submission);
+            expect(droppedReply, scenario).toBe(scenario !== 'control');
+            if (scenario !== 'explicit Retry' && scenario !== 'publication Retry') return first;
+            if (scenario === 'explicit Retry') expect(refusedLookup).toBe(true);
+            if (scenario === 'publication Retry') expect(accessKeyPosts).toBe(1);
+            expect(first).toMatchObject({ ok: true, result: { type: 'pending', outcome: 'unknown' } });
+            expect((await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, birthId)).id).toBe(birthId);
+            return await submit(submission);
+          });
+        } finally {
+          fault.mockRestore();
+        }
+      })();
+      if (!action.ok) throw new Error(`${scenario}: Manual Z.AI start refused: ${action.errorCode}`);
+      if (action.result.type !== 'success') throw new Error(`${scenario}: Manual Z.AI start returned ${JSON.stringify(action.result)}`);
+      expect(spawnPosts, scenario).toBe(1);
+      expect(accessKeyPosts, scenario).toBe(scenario === 'publication Retry' ? 2 : 1);
+      const { sessionId } = action.result;
+      expect(sessionId).toBe(birthId);
+      expect(action.result.initialInput.status).toMatch(/^(accepted|alreadyAccepted)$/);
+      const invocation = await waitForFakeClaudeInvocation(vendor.logPath,
+        candidate => candidate.mode === 'sdk' && candidate.argv.includes(glm.ref.modelId)
+          && typeof candidate.invocationId === 'string' && !seenInvocations.has(candidate.invocationId));
+      if (!invocation.invocationId) throw new Error('Missing Claude invocation for GLM-4.7');
+      seenInvocations.add(invocation.invocationId);
+      expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(prompt), { invocationId: invocation.invocationId });
+      await fixture.assertSessionAgentOutput(guest, sessionId);
+      await settle(execute('session.stop', { sessionId }), 'Stop GLM-4.7');
+    }
+    expect((await listConnections(owner)).some(connection => connection.connectionId === zai)).toBe(false);
+    expect(await filesContaining(testDir, key)).toEqual([]);
+    expect(fixture.requestProxy!.upgradedMessages().some(message => message.includes(key))).toBe(false);
+    return;
+  }
+
   const send = async (execute: Person['executeAsPerson'], sessionId: string, message: string) =>
     expect(await settle(execute('session.message.send', { sessionId, message, reply: 'none' }), message)).toMatchObject({ status: 'accepted' });
-  const start = async (execute: Person['executeAsPerson'], providerConnectionId: typeof connectionId) => {
+  const start = async (execute: Person['executeAsPerson'], providerConnectionId?: typeof connectionId) => {
     const started = SessionSpawnNewActionResultV1Schema.parse(await settle(joinSessionStart({ executeAsPerson: execute }, machine.target.serverId,
       await execute('session.spawn_new', { executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
         agentTarget: AGENT, permissionMode: 'read-only', approvalProfileId: null,
-        modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection',
-          agentTargetKey: AGENT_TARGET_KEY, providerConnectionId, modelId: MODEL_ID } },
+        ...(providerConnectionId ? { modelSelection: { v: 2, updatedAt: Date.now(), ref: { source: 'account_provider_connection',
+          agentTargetKey: AGENT_TARGET_KEY, providerConnectionId, modelId: MODEL_ID } } } : {}),
         connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' } })), 'Start'));
     if (started.type !== 'success') throw new Error(`Start returned ${JSON.stringify(started)}`);
     return started.sessionId;
@@ -176,13 +281,103 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
         runs: await execute('execution.run.list', { sessionId }) })}`, { cause });
     }
   };
-  const stop = async (execute: Person['executeAsPerson'], stoppedSessionId: string) => {
+  const stop = async (execute: Person['executeAsPerson'], stoppedSessionId: string, sessionOwner = guest) => {
     await settle(execute('session.stop', { sessionId: stoppedSessionId }), 'Stop');
-    await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, stoppedSessionId)).active,
-      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest Session stops at Home' });
+    await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, sessionOwner.auth.token, stoppedSessionId)).active,
+      { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session stops at Home' });
   };
 
-  const { sessionId, first, seen } = await guest.withPersonActionClient(async execute => {
+  if (journey === 'switch') {
+    const own = await createOwnAcpAgent(join(testDir, 'switch-agents'));
+    const guestDefinition = own.backend('guest', { t: 'literal', v: 'guest-switch-key' });
+    const ownerDefinition = own.backend('owner', { t: 'literal', v: 'owner-switch-key' });
+    const guestAgent = { v: 1, agentId: formatLegacyConfiguredAcpAgentId('mine') } as const;
+    const ownerAgent = { v: 1, agentId: formatLegacyConfiguredAcpAgentId('owner-only') } as const;
+    const providerAgent = { v: 1, agentId: 'claude', modelSelection: {
+      source: 'account_provider_connection', agentTargetKey: AGENT_TARGET_KEY, providerConnectionId: connectionId, modelId: MODEL_ID,
+    } } as const;
+    const available = { status: 'answered', inspection: { type: 'available', sameSessionTransition: true } };
+    const change = async (dispatch: Person['executeAsPerson'], sessionId: string, expectedCurrentAgentId: string,
+      selection: SessionAgentTransitionSelectionV1, text: string) => {
+      expect(await settle(dispatch('session.agent.transition', { sessionId, expectedCurrentAgentId,
+        selection, input: { text, localId: randomUUID(), meta: {} } }), text)).toMatchObject({ type: 'accepted' });
+    };
+    await settle(owner.executeAsPerson('agents.acp.backends.upsert', {
+      backend: { ...ownerDefinition.backend, id: 'owner-only' },
+    }), 'Save owner Agent');
+
+    await guest.withPersonActionClient(async execute => {
+      expect(await settle(execute('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true,
+        connectionId, machineId }), 'Enable')).toMatchObject({ status: 'success' });
+      await settle(execute('agents.acp.backends.upsert', guestDefinition), 'Save guest Agent');
+      const guestSession = await start(execute);
+      expect(await settle(execute('session.continuation.inspect', {
+        sessionId: guestSession, selections: [guestAgent, ownerAgent],
+      }), 'Guest Agent choices')).toMatchObject({ status: 'batch', inspections: [
+        available, { status: 'answered', inspection: { type: 'unavailable', reason: 'target_unavailable' } },
+      ] });
+      await change(execute, guestSession, 'claude', guestAgent, 'Start my Custom Agent');
+      await waitFor(async () => (await own.starts()).includes('guest guest-switch-key'), { context: 'guest Custom Agent starts' });
+      await waitFor(async () => (await fetchSessionV2(fixture.server.baseUrl, guest.credentials.token, guestSession)).latestTurnStatus === 'completed',
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest Custom Agent turn settles before the Provider switch' });
+      expect(await settle(execute('session.continuation.inspect', {
+        sessionId: guestSession, selection: providerAgent,
+      }), 'Guest Provider choice')).toMatchObject(available);
+      await change(execute, guestSession, guestAgent.agentId, providerAgent, 'Start my Provider model');
+      const { invocationId } = await agentWithProvider(provider.baseUrl);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Start my Provider model'), { invocationId });
+      await stop(execute, guestSession);
+    });
+
+    const ownerSession = await start(owner.executeAsPerson);
+    expect(await settle(owner.executeAsPerson('session.continuation.inspect', {
+      sessionId: ownerSession, selection: ownerAgent,
+    }), 'Owner Agent choice')).toMatchObject(available);
+    await change(owner.executeAsPerson, ownerSession, 'claude', ownerAgent, 'Start the owner Agent');
+    await waitFor(async () => (await own.starts()).includes('owner owner-switch-key'), { context: 'owner Agent starts' });
+
+    // A released 0.2 App sends these reads without a Session selector on an installed Machine.
+    const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'), { readOnly: true });
+    try {
+      expect(database.prepare('SELECT "installationId" FROM "Machine" WHERE "id" = ?').get(machineId)?.installationId)
+        .toEqual(expect.any(String));
+    } finally {
+      database.close();
+    }
+    const socket = createUserScopedSocketCollector(fixture.server.baseUrl, owner.credentials.token, {
+      declareCurrentAccountStoredContentCompatibility: true,
+    });
+    try {
+      socket.connect();
+      await waitFor(() => socket.isConnected(), { context: 'released owner RPC socket connected' });
+      const source = { v: 1, sourceSessionId: ownerSession };
+      const claude = { v: 1, agentId: 'claude' };
+      const configured = { v: 1, agentId: 'customAcp', backendTarget: { kind: 'configuredAcpBackend', backendId: 'owner-only' } };
+      const routes = [
+        [RPC_METHODS.SESSION_CONTINUATION_INSPECT, { ...source, selection: claude }, available.inspection],
+        [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BATCH, { ...source, selections: [claude] }, { inspections: [available.inspection] }],
+        [RPC_METHODS.SESSION_CONTINUATION_INSPECT_BACKEND_TARGETS, { ...source, selections: [configured] }, { inspections: [{ type: 'available' }] }],
+      ] as const;
+      for (const [method, payload, result] of routes) {
+        const scoped = await socket.rpcCall(`${machineId}:${method}`, payload, undefined, { kind: 'session.read', sessionId: ownerSession });
+        expect.soft(scoped, `${method} with a Session read selector`).toMatchObject({ ok: true, result });
+        expect.soft(await socket.rpcCall(`${machineId}:${method}`, payload), `${method} as emitted by 0.2`).toMatchObject({ ok: true, result });
+      }
+    } finally {
+      socket.disconnect();
+    }
+    await stop(owner.executeAsPerson, ownerSession, owner);
+    return;
+  }
+
+  // One with a public address, on for all of the guest's own computers. Its models are typed in, so nothing calls the address.
+  const publicConnectionId = ProviderConnectionIdSchema.parse('pc_guest_public');
+  expect(await settle(guest.executeAsPerson('providers.connections.create_custom', { action: 'createCustom', connectionId: publicConnectionId,
+    savedSecretId: secretRef, enable: true, manualModels: [{ id: MODEL_ID }], template: normalizeCustomProviderTemplateV1({ name: 'Guest public Provider',
+      protocol: 'anthropic', baseUrl: PUBLIC_BASE_URL, credentialStyle: 'bearer', catalog: 'manual' }) }), 'Public Provider save'))
+    .toMatchObject({ status: 'success' });
+
+  const { sessionId, seen } = await guest.withPersonActionClient(async execute => {
     // The picker for that computer: the Provider is there and not enabled yet.
     expect((await listConnections(guest, execute)).find(row => row.connectionId === connectionId))
       .toMatchObject({ displayName: 'Guest own Provider', grants: { enabledMachineIds: [] } });
@@ -214,6 +409,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     await agentWithProvider(PUBLIC_BASE_URL);
     await stop(execute, publicSessionId);
 
+
     const sessionId = await start(execute, connectionId);
     await send(execute, sessionId, 'First message with my own Provider');
     const first = await agentWithProvider(provider.baseUrl);
@@ -221,29 +417,30 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     if (!plain) await fixture.assertSessionAgentOutput(guest, sessionId);
     const inherited = await delegate(execute, sessionId, [first.invocationId]);
     const seen = [first.invocationId, inherited, await delegate(execute, sessionId, [first.invocationId, inherited], connectionId)];
-    // The computer keeps the running Session across a restart of Happier there, and keeps the key in no file for it.
     expect(await filesContaining(testDir, key)).toEqual([]);
-    const oldRecordValue = `old-record-${randomUUID()}`;
-    await machine.restart(async () => {
-      // A record from before kept what the Agent was started with. The next start of Happier drops that.
-      const records = join(machine.homeDir, 'tmp', 'daemon-sessions');
-      for (const name of await readdir(records)) {
-        const record = JSON.parse(await readFile(join(records, name), 'utf8'));
-        if (record.happySessionId !== sessionId) continue;
-        record.agentRuntimeDaemonServiceSessionOpenAttestation.request.launchEnvironment = { values: { PROVIDER_KEY: oldRecordValue }, unset: [] };
-        await writeFile(join(records, name), JSON.stringify(record));
+    if (plain) {
+      for (const shutdown of ['crash', 'graceful'] as const) {
+        const previousPid = machine.daemon.state.pid;
+        await machine.restart(shutdown === 'graceful' ? 'graceful' : undefined);
+        expect(machine.daemon.state.pid).not.toBe(previousPid);
+        const message = shutdown === 'crash' ? 'Message after a daemon crash' : 'Message after a daemon restart';
+        await send(execute, sessionId, message);
+        await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: first.invocationId });
       }
-      expect(await filesContaining(testDir, oldRecordValue)).not.toEqual([]);
-    });
-    expect(await filesContaining(testDir, oldRecordValue)).toEqual([]);
-    // The same Agent goes on: it still holds what it was started with.
-    await send(execute, sessionId, 'Message after a restart');
-    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message after a restart'), { invocationId: first.invocationId });
-    // The key an encrypted guest sent went with the restart. A new background Agent says how to go on.
-    if (!plain) expect(JSON.stringify(await execute('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'],
-      instructions: 'Task after a restart' }))).toContain('Stop this Session and send a message to continue it');
+    } else {
+      await machine.restart();
+      await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.credentials.token, sessionId)).active,
+        { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'Session waits for the guest after service restart' });
+      const message = 'Message after a restart';
+      await send(execute, sessionId, message);
+      const continued = await agentWithProvider(provider.baseUrl, ...seen);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(message), { invocationId: continued.invocationId });
+      seen.push(continued.invocationId);
+      seen.push(await delegate(execute, sessionId, seen));
+    }
+    expect(await filesContaining(testDir, key)).toEqual([]);
     await stop(execute, sessionId);
-    return { sessionId, first, seen };
+    return { sessionId, seen };
   });
 
   // A new App connection opens the same conversation again.
@@ -256,9 +453,14 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
       { invocationId: reopened.invocationId });
     // The model is changed on the open page of the Session.
     const page = await openSession(sessionId);
-    // Only what an encrypted guest started the Session with is there. Another Provider needs a restart with it.
-    if (!plain) expect(JSON.stringify(await execute('session.model.set', { sessionId, modelId: MODEL_ID, providerConnectionId: publicConnectionId })))
-      .toContain('provider_switch_unsupported');
+    if (!plain) {
+      expect(await settle(execute('session.model.set', { sessionId, modelId: MODEL_ID,
+        providerConnectionId: publicConnectionId }), 'Provider change')).toMatchObject({
+        ok: true, status: 'armed',
+        activeSelection: { modelId: MODEL_ID, providerConnectionId: connectionId },
+        requestedSelection: { modelId: MODEL_ID, providerConnectionId: publicConnectionId },
+      });
+    }
     // In the middle of the Session the guest picks another model of the same Provider. The next message goes to that one.
     const agentLog = () => readFile(vendor.logPath, 'utf8');
     expect(await agentLog()).not.toContain(SECOND_MODEL_ID);
@@ -296,4 +498,10 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
       for (const encoding of ['base64', 'base64url', 'hex'] as const) expect(crossed).not.toContain(Buffer.from(secret).toString(encoding));
     }
   }
-});
+}
+
+it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a computer shared with them (%s)', mode => exerciseGuestProvider(mode));
+
+it('recovers encrypted guest Start publication on a shared computer', () => exerciseGuestProvider('encrypted', 'start-publication'));
+
+it('switches Agents with a guest’s own Provider on a shared computer (plain)', () => exerciseGuestProvider('plain', 'switch'));

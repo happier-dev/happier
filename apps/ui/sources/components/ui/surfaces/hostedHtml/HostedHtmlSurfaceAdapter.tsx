@@ -1,5 +1,10 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { Platform, View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+import { Item } from '@/components/ui/lists/Item';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { createPluginSurfaceHostApiError } from '@/components/plugins/surfaces/createPluginSurfaceHostApi';
+import type { CallerHostedHtmlWaitingReason } from './useSessionCallerHostedHtmlRuntime';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import type { PluginSurfaceTarget, SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 
@@ -15,14 +20,25 @@ import {
     createCallerHostedHtmlHostApiBridgeHandler,
     type CallerHostedHtmlHostApiRequest,
 } from '@/components/plugins/hostApi/hostedWebAdapter';
+import type { CallerHostedHtmlHostApiRequestHandler } from '@/components/plugins/hostApi/hostedWebAdapter';
 import type { SessionCallerHostedHtmlRequestController } from './sessionCallerHostedHtmlRequestController';
 import { useUiSurfaceRendererMount } from '@/components/plugins/hostApi/useUiSurfaceRendererMount';
+import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
 import { UiSurfaceRendererHost } from '@/components/ui/surfaces/UiSurfaceRendererHost';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useBodyHeightWithLine } from '@/components/ui/surfaces/useBodyHeightWithLine';
 import { t } from '@/text';
+import { SessionWorkPageOwner } from '@/components/sessions/work/sessionWorkSources';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 import type { HostedInlineDocumentFrameUnavailableCode } from '@/components/plugins/hostedWeb/hostedInlineDocumentFrameTypes';
+import {
+    createHostedHtmlVisualSnapshotExchange,
+    HostedHtmlVisualSnapshotCaptureContext,
+    type HostedHtmlPagePartsBinding,
+    type HostedHtmlVisualSnapshotFailure,
+} from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { createHostedFrameIntrinsicHeightReporter } from '@/components/plugins/hostApi/hostedFrameIntrinsicHeight';
 import { createUiSurfaceMountIdentity } from '@/components/plugins/hostApi/createUiSurfaceMountIdentity';
 import { useHostedFrameLifecycle } from '@/components/ui/surfaces/framed/useHostedFrameLifecycle';
@@ -35,6 +51,7 @@ import {
 import { resolveLocalServicePreviewPlatform } from '@/sync/domains/local/services/preview/platform';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useLayoutPresentationActive, usePluginSurfaceFocusEligibility } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import type { BrowserFrameHostMessageSend } from '@/components/browser/frame/types';
 
 import {
     prepareCallerHostedHtmlSurface,
@@ -48,6 +65,8 @@ const HostedHtmlMcpAppSurface = React.lazy(async () => ({
 const openCallerExternalLink = async (url: string): Promise<void> => { await openExternalUrl(url); };
 const CALLER_SURFACE_STYLE = Object.freeze({ flex: 1, minHeight: 0 });
 const CALLER_MOUNT = Object.freeze({ kind: 'embedded' as const, role: 'callerHostedHtml', presentation: 'content' as const });
+const subscribeNoChange = () => () => {};
+const ready = () => true;
 const CALLER_TRANSLATIONS = Object.freeze({});
 const CALLER_SANDBOX = Object.freeze({
     scripts: true,
@@ -70,12 +89,31 @@ export type CallerHostedHtmlRuntime = Readonly<{
     accountId: string;
     accountEncryptionMode: SurfaceContext['accountEncryptionMode'];
     hostOrigin: string;
+    purpose?: 'questionPage';
+    workScope?: ServerAccountScope;
     isHostOffline?: () => boolean;
+    isRequestReady?: () => boolean;
+    subscribeRequestReadiness?: (listener: () => void) => () => void;
+    readWaitingReason?: () => CallerHostedHtmlWaitingReason | null;
+    openSessionWork?: () => void;
     admittedHostMethods: readonly PluginUiHostMethodV1[];
     createRequestController: (
         publishResourceEvent: (event: PluginUiResourceSubscriptionEventV1) => void,
-        mount?: Readonly<{ mountInstanceKey: string; input?: PluginUiLaunchInputV1; target?: PluginSurfaceTarget; contentFromAnotherPerson?: boolean }>,
-    ) => SessionCallerHostedHtmlRequestController;
+        mount?: Readonly<{
+            mountInstanceKey: string;
+            input?: PluginUiLaunchInputV1;
+            target?: PluginSurfaceTarget;
+            contentFromAnotherPerson?: boolean;
+            boardActionContentWrittenByViewer?: true;
+            sessionWork?: true;
+            canOpenSessionWorkRow?: boolean;
+            onWorkAccessEnded?: () => void;
+            onWorkRefusal?: (code: 'approval_required' | 'action_disabled') => void;
+        }>,
+    ) => Readonly<{
+        handleRequest: CallerHostedHtmlHostApiRequestHandler;
+        dispose(): void;
+    }> & Partial<Omit<SessionCallerHostedHtmlRequestController, 'handleRequest' | 'dispose'>>;
     lifetime: Readonly<{
         isCurrent: () => boolean;
         onRetire: (listener: () => void) => Readonly<{ dispose: () => void }>;
@@ -98,8 +136,11 @@ type CallerHostedHtmlSurfaceProps = Readonly<{
     target: PluginSurfaceTarget;
     /** The mounting host's fact about this record: another person than the viewer wrote this HTML. */
     contentFromAnotherPerson?: boolean;
+    boardActionContentWrittenByViewer?: true;
     runtime: CallerHostedHtmlRuntime;
+    pageParts?: HostedHtmlPagePartsBinding | null;
     onIntrinsicHeightChange?: (height: number) => void;
+    onFramePhaseChange?: (phase: 'loading' | 'unavailable' | 'ready') => void;
     testID: string;
 }>;
 
@@ -111,6 +152,13 @@ export function HostedHtmlSurfaceAdapter(props: CallerHostedHtmlSurfaceProps | H
 }
 
 function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.ReactElement | null {
+    const router = useRouter();
+    const requestReady = React.useSyncExternalStore(
+        props.runtime.subscribeRequestReadiness ?? subscribeNoChange,
+        props.runtime.isRequestReady ?? ready,
+    );
+    const registerVisualSnapshot = React.useContext(HostedHtmlVisualSnapshotCaptureContext);
+    const visualSnapshotEnabled = registerVisualSnapshot !== null;
     const widgetViewportHeight = useWidgetPresentation()?.geometry?.height;
     const presentationActive = useLayoutPresentationActive();
     const focusEligible = usePluginSurfaceFocusEligibility();
@@ -128,6 +176,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     const logicalMountKey = React.useMemo(() => stableJsonStringify({
         serverIdentityId: props.runtime.serverIdentityId,
         accountId: props.runtime.accountId,
+        purpose: props.runtime.purpose,
         sessionId: props.sessionId,
         target: getPluginSurfaceTargetMountKey(target),
         accountEncryptionMode: props.runtime.accountEncryptionMode,
@@ -140,6 +189,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     }), [
         props.runtime.serverIdentityId,
         props.runtime.accountId,
+        props.runtime.purpose,
         props.sessionId,
         target,
         props.runtime.accountEncryptionMode,
@@ -154,13 +204,19 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         () => createUiSurfaceMountIdentity()?.instanceId ?? null,
         [logicalMountKey],
     );
-    const frameSink = React.useRef<((message: unknown) => void) | null>(null);
+    const frameSink = React.useRef<BrowserFrameHostMessageSend | null>(null);
     const bridgeRef = React.useRef<ReturnType<typeof createCallerHostedHtmlHostApiBridgeHandler> | null>(null);
+    const captureExchangeRef = React.useRef<ReturnType<typeof createHostedHtmlVisualSnapshotExchange> | null>(null);
+    const captureFailureRef = React.useRef<HostedHtmlVisualSnapshotFailure | null>('frame_missing');
     const lifecycle = useHostedFrameLifecycle({
         lifetimeKey: logicalMountKey,
         // The engine alone lends and takes back `frameSink`: it has already lent it to the
         // replacement document when the previous attempt retires.
-        onRetireAttempt: () => { bridgeRef.current?.dispose(); },
+        onRetireAttempt: (reason) => {
+            bridgeRef.current?.dispose();
+            const failed = reason === 'guest_error' || reason === 'load_failed' || reason === 'unexpected_navigation';
+            captureExchangeRef.current?.cancel(failed ? 'frame_unavailable' : 'frame_replaced');
+        },
     });
     const mount = useUiSurfaceRendererMount({
         lifetime: props.runtime.lifetime,
@@ -170,6 +226,10 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         focusEligible,
     });
     const frameIdentity = mount.identity;
+    const captureExchange = React.useMemo(
+        () => visualSnapshotEnabled && frameIdentity ? createHostedHtmlVisualSnapshotExchange(frameIdentity, mount.signal) : null,
+        [frameIdentity, mount.signal, visualSnapshotEnabled],
+    );
     const [frameUnavailable, setFrameUnavailable] = React.useState<HostedInlineDocumentFrameUnavailableCode | null>(null);
     React.useLayoutEffect(() => {
         setFrameUnavailable(null);
@@ -179,6 +239,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             lifecycle.fail('load_failed');
             return;
         }
+        captureExchangeRef.current?.cancel('frame_unavailable');
         setFrameUnavailable(code);
     }, [lifecycle.fail]);
     const admittedHostMethodsKey = React.useMemo(
@@ -194,17 +255,32 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             return prepareCallerHostedHtmlSurface({
                 source: props.source,
                 requestedCapabilities: props.requestedCapabilities,
+                purpose: props.runtime.purpose,
                 admittedHostMethods: props.runtime.admittedHostMethods,
+                canOpenSessionWorkRow: Platform.OS === 'web' && props.sessionId !== undefined,
             });
         } catch {
             return { kind: 'rejected', code: 'source_invalid' };
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps -- logicalMountKey and admittedHostMethodsKey encode the complete canonical inputs.
     }, [frameIdentity, logicalMountKey, admittedHostMethodsKey, props.runtime.hostOrigin]);
-    const reportHeight = React.useRef(props.onIntrinsicHeightChange);
-    reportHeight.current = props.onIntrinsicHeightChange;
+    const sessionWork = prepared?.kind === 'admitted' && prepared.sessionWork === true;
+    const workInSession = sessionWork && props.sessionId !== undefined;
+    const [endedWork, setEndedWork] = React.useState<string | null>(null);
+    const [workRefusal, setWorkRefusal] = React.useState<Readonly<{
+        mountNonce: string;
+        code: 'approval_required' | 'action_disabled';
+    }> | null>(null);
+    const ended = frameIdentity !== null && endedWork === frameIdentity.mountNonce;
+    const refusal = frameIdentity !== null && workRefusal?.mountNonce === frameIdentity.mountNonce ? workRefusal.code : null;
+    const nativeWork = sessionWork && Platform.OS !== 'web' && props.runtime.openSessionWork
+        ? <Item title={t('sessionBoard.item.workOpen')} testID={`${props.testID}-open-work`} onPress={props.runtime.openSessionWork} />
+        : null;
+    const { reportBodyHeight, onLineLayout } = useBodyHeightWithLine(props.onIntrinsicHeightChange, refusal !== null || nativeWork !== null);
+    const reportHeight = React.useRef(reportBodyHeight);
+    reportHeight.current = reportBodyHeight;
     const heightReporter = React.useMemo(() => createHostedFrameIntrinsicHeightReporter({
-        publish: (height) => reportHeight.current?.(height),
+        publish: (height) => reportHeight.current(height),
         scheduleFrame: (callback) => requestAnimationFrame(callback),
         cancelFrame: (handle) => cancelAnimationFrame(handle),
     }), [mount.identity]);
@@ -213,19 +289,42 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         // The physical document can outlive its presenter. A replacement needs
         // its published room even when the guest's dimensions have not changed.
         const height = heightReporter.readPublishedHeight();
-        if (height !== null && mount.isCurrent()) props.onIntrinsicHeightChange?.(height);
-    }, [heightReporter, mount.isCurrent, props.onIntrinsicHeightChange]);
+        if (height !== null && mount.isCurrent()) reportBodyHeight(height);
+    }, [heightReporter, mount.isCurrent, reportBodyHeight]);
+    const { boardActionContentWrittenByViewer, contentFromAnotherPerson } = props;
     const createRequestController = props.runtime.createRequestController;
     const requestController = React.useMemo(
-        () => frameIdentity === null
+        () => frameIdentity === null || (sessionWork && !workInSession) || ended
             ? null
             : createRequestController(
-                (event) => { bridgeRef.current?.publishResourceSubscriptionEvent(event); },
-                { mountInstanceKey: frameIdentity.instanceId, input: launchInput, target, contentFromAnotherPerson: props.contentFromAnotherPerson },
+                (event) => {
+                    bridgeRef.current?.publishResourceSubscriptionEvent(event, workInSession && event.kind === 'error'
+                        && event.diagnostics?.includes('session_work_access_ended') === true);
+                },
+                {
+                    mountInstanceKey: frameIdentity.instanceId,
+                    contentFromAnotherPerson,
+                    boardActionContentWrittenByViewer,
+                    target,
+                    ...(workInSession ? {
+                        sessionWork: true,
+                        canOpenSessionWorkRow: Platform.OS === 'web',
+                        onWorkAccessEnded: () => setEndedWork(frameIdentity.mountNonce),
+                        onWorkRefusal: (code) => setWorkRefusal({ mountNonce: frameIdentity.mountNonce, code }),
+                    } : { input: launchInput }),
+                },
             ),
-        [createRequestController, frameIdentity, launchInput, props.contentFromAnotherPerson],
+        [createRequestController, frameIdentity, launchInput, contentFromAnotherPerson, boardActionContentWrittenByViewer, sessionWork, workInSession, ended],
     );
     React.useLayoutEffect(() => { requestController?.updateSurfaceTarget?.(target); }, [requestController, target]);
+    React.useLayoutEffect(() => {
+        requestController?.setPresentationActive?.(presentationActive && requestReady);
+    }, [presentationActive, requestController, requestReady]);
+    React.useLayoutEffect(() => {
+        if (!requestController?.retireWork) return;
+        const registration = props.runtime.lifetime.onRetire(() => requestController.retireWork?.('stale_surface'));
+        return () => registration.dispose();
+    }, [props.runtime.lifetime, requestController]);
     const authorizeRequest = React.useCallback((request: CallerHostedHtmlHostApiRequest): boolean => {
         if (prepared?.kind !== 'admitted') return false;
         if (request.method !== 'readResource'
@@ -251,13 +350,13 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         prepared?.kind === 'admitted'
             ? createPluginSurfaceContext({
                 mount: CALLER_MOUNT,
-                target,
+                target: sessionWork ? { kind: 'app' } : target,
                 accountEncryptionMode: props.runtime.accountEncryptionMode,
-                environment,
+                environment: sessionWork ? { ...environment, openedFrom: undefined } : environment,
                 translations: CALLER_TRANSLATIONS,
             })
             : null
-    ), [environment, prepared, target, props.runtime.accountEncryptionMode]);
+    ), [environment, prepared, sessionWork, target, props.runtime.accountEncryptionMode]);
     // Read at bridge construction so the first negotiation already carries the current
     // environment (before reveal); later changes are pushed, never a new bridge.
     const surfaceSnapshotRef = React.useRef(surfaceSnapshot);
@@ -266,13 +365,18 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         if (frameIdentity === null || requestController === null || prepared?.kind !== 'admitted' || surfaceSnapshotRef.current === null) return null;
         return createCallerHostedHtmlHostApiBridgeHandler({
             callerAuthority: {
-                kind: 'callerHostedHtml',
+                kind: props.runtime.purpose ?? 'callerHostedHtml',
                 ...(props.sessionId ? { sessionId: props.sessionId } : {}),
                 recordRevision: props.recordRevision,
             },
-            requestIdPrefix: `session-html:${props.sessionId}:${props.recordRevision}`,
+            requestIdPrefix: sessionWork ? 'session-work' : `session-html:${props.sessionId}:${props.recordRevision}`,
             identity: frameIdentity,
-            handleRequest: requestController.handleRequest,
+            handleRequest: (request, options) => {
+                if (props.runtime.isRequestReady?.() === false && request.method !== 'disposeHostResource') {
+                    return createPluginSurfaceHostApiError('unavailable', ['home_unreachable']);
+                }
+                return requestController.handleRequest(request, options);
+            },
             authorizeRequest,
             canonicalHostApi: {
                 identity: frameIdentity,
@@ -282,9 +386,10 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             },
             readInstalledMethods: () => prepared.advertisedHostMethods,
             postToFrame: (message) => frameSink.current?.(message),
+            canPublishCallerResourceResult: requestController.canPublishWork,
             bootstrap: {
                 frameOrigin: 'null',
-                ...(launchInput === undefined ? {} : { launchInput }),
+                ...(sessionWork || launchInput === undefined ? {} : { launchInput }),
             },
             isCurrent: mount.isCurrent,
             isHostOffline: props.runtime.isHostOffline,
@@ -292,11 +397,11 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
                 if (state.state === 'ready') lifecycle.markReady();
             },
             onGuestError: () => lifecycle.fail('guest_error'),
-            onOpenExternal: openCallerExternalLink,
+            ...(sessionWork || props.runtime.purpose === 'questionPage' ? {} : { onOpenExternal: openCallerExternalLink }),
             ...(followsIntrinsicHeight ? { onHeightChanged: heightReporter.report } : {}),
         });
     }, [authorizeRequest, frameIdentity, followsIntrinsicHeight, heightReporter, lifecycle.fail, lifecycle.markReady, mount.isCurrent, prepared, launchInput, props.recordRevision,
-        props.runtime.isHostOffline, props.sessionId, requestController?.handleRequest]);
+        props.runtime.isHostOffline, props.runtime.isRequestReady, props.runtime.purpose, props.sessionId, requestController, sessionWork]);
     React.useEffect(() => {
         bridgeRef.current = bridge;
         return () => {
@@ -311,9 +416,13 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         if (surfaceSnapshot !== null) bridge?.pushSurfaceContext(surfaceSnapshot, { active: presentationActive });
     }, [bridge, surfaceSnapshot, presentationActive]);
     React.useEffect(() => () => requestController?.dispose(), [requestController]);
-    const attachHostMessages = React.useCallback((send: (message: unknown) => void) => {
+    const attachHostMessages = React.useCallback((send: BrowserFrameHostMessageSend) => {
         frameSink.current = send;
-        return () => { if (frameSink.current === send) frameSink.current = null; };
+        return () => {
+            if (frameSink.current !== send) return;
+            frameSink.current = null;
+            captureExchangeRef.current?.cancel('frame_replaced');
+        };
     }, []);
     const bridgeConfig = React.useMemo(() => (
         frameIdentity && bridge ? {
@@ -322,15 +431,18 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             allowedMessageKinds: CALLER_FRAME_MESSAGES,
             attachHostMessages,
             onMessage: bridge,
+            ...(captureExchange ? { onVisualSnapshotResponse: captureExchange.receive } : {}),
         } : null
-    ), [attachHostMessages, bridge, frameIdentity]);
+    ), [attachHostMessages, bridge, captureExchange, frameIdentity]);
+    const callerConnect = prepared?.kind === 'admitted' && prepared.callerConnect;
     const bootstrapConfig = React.useMemo(() => (
         frameIdentity ? {
             identity: frameIdentity,
             frameOrigin: 'null' as const,
             hostOrigin: props.runtime.hostOrigin,
+            ...(callerConnect ? { callerConnect: true as const } : {}),
         } : null
-    ), [frameIdentity, props.runtime.hostOrigin]);
+    ), [callerConnect, frameIdentity, props.runtime.hostOrigin]);
     const securityPolicy = React.useMemo<PluginHostedWebSecurityPolicyV1 | null>(() => (
         prepared?.kind === 'admitted' ? {
             allowedNavigationOrigins: [],
@@ -349,6 +461,51 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     ), [prepared]);
     const handleFrameLoadError = React.useCallback(() => lifecycle.fail('load_failed'), [lifecycle.fail]);
     const handleUnexpectedNavigation = React.useCallback(() => lifecycle.fail('unexpected_navigation'), [lifecycle.fail]);
+    React.useLayoutEffect(() => {
+        captureFailureRef.current = lifecycle.failure || frameUnavailable || prepared?.kind !== 'admitted'
+            ? 'frame_unavailable'
+            : !lifecycle.ready || !lifecycle.loaded
+                ? 'frame_missing'
+                : null;
+    }, [frameUnavailable, lifecycle.failure, lifecycle.loaded, lifecycle.ready, prepared]);
+    React.useLayoutEffect(() => {
+        if (!registerVisualSnapshot) return;
+        captureExchangeRef.current = captureExchange;
+        let current = true;
+        const unregister = registerVisualSnapshot(async (sourceRevision, signal) => {
+            if (!current || sourceRevision !== props.recordRevision || (frameIdentity !== null && !mount.isCurrent())) {
+                return { ok: false, code: 'frame_replaced' };
+            }
+            if (sessionWork) {
+                const html = requestController?.readWorkSnapshot?.();
+                return html ? { ok: true, html, unavailablePlaces: 0 } : { ok: false, code: 'frame_unavailable' };
+            }
+            if (captureFailureRef.current) return { ok: false, code: captureFailureRef.current };
+            const send = frameSink.current;
+            if (!send || !captureExchange) return { ok: false, code: 'frame_missing' };
+            return captureExchange.request(send, signal);
+        });
+        return () => {
+            current = false;
+            captureExchangeRef.current = null;
+            captureExchange?.cancel('frame_replaced');
+            unregister();
+        };
+    }, [captureExchange, frameIdentity, mount.isCurrent, props.recordRevision, registerVisualSnapshot, requestController, sessionWork]);
+    React.useLayoutEffect(() => {
+        const send = frameSink.current;
+        if (sessionWork || captureFailureRef.current || !presentationActive || !mount.isCurrent() || !send || !props.pageParts) return;
+        return captureExchange?.watchParts(send, props.pageParts);
+    }, [captureExchange, frameUnavailable, lifecycle.failure, lifecycle.loaded, lifecycle.ready, mount.isCurrent,
+        prepared, presentationActive, props.pageParts, sessionWork]);
+    const unavailable = frameIdentity === null || prepared?.kind !== 'admitted' || frameUnavailable !== null || lifecycle.failure !== null;
+    const phase = unavailable ? 'unavailable' : lifecycle.loaded && lifecycle.ready ? 'ready' : 'loading';
+    React.useEffect(() => { props.onFramePhaseChange?.(phase); }, [phase, props.onFramePhaseChange]);
+    if (unavailable && props.runtime.purpose === 'questionPage') return null;
+    if (ended || (sessionWork && !workInSession)) {
+        return <SurfaceStateCard testID={`${props.testID}-work-unavailable`} kind="unavailable"
+            title={ended ? t('sessionBoard.item.workAccessEnded') : t('sessionBoard.item.workOutsideSession')} accessibilitySemantics="status" />;
+    }
     if (frameIdentity === null || prepared === null) {
         return (
             <SurfaceStateCard
@@ -374,7 +531,7 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
         );
     }
     if (frameUnavailable) {
-        return (
+        return <>
             <SurfaceStateCard
                 testID={`${props.testID}-unavailable`}
                 kind="unavailable"
@@ -383,7 +540,8 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
                 diagnosticCode={frameUnavailable}
                 accessibilitySemantics="status"
             />
-        );
+            {nativeWork}
+        </>;
     }
     if (lifecycle.failure) {
         return (
@@ -399,14 +557,18 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
     }
     if (!bridge || !bridgeConfig || !bootstrapConfig || !securityPolicy) return null;
 
+    const workScope = props.runtime.workScope;
     const hostedHtmlRenderer = () => (
         <View style={widgetViewportHeight === undefined ? CALLER_SURFACE_STYLE : { height: widgetViewportHeight }}>
+          {workInSession && presentationActive && workScope && props.sessionId !== undefined
+            ? <SessionWorkPageOwner accountScope={workScope} sessionId={props.sessionId} /> : null}
+          <View style={CALLER_SURFACE_STYLE}>
           <HostedFrameHost
             title={props.title}
             bundle={prepared.frameSource.bundle}
             network={prepared.frameSource.network}
             networkOrigins={prepared.frameSource.networkOrigins}
-            externalHttpLinks
+            externalHttpLinks={!sessionWork && props.runtime.purpose !== 'questionPage'}
             bootstrapConfig={bootstrapConfig}
             sandbox={CALLER_SANDBOX}
             security={securityPolicy}
@@ -417,6 +579,16 @@ function CallerHostedHtmlSurface(props: CallerHostedHtmlSurfaceProps): React.Rea
             onUnexpectedNavigation={handleUnexpectedNavigation}
             bridge={bridgeConfig}
           />
+          {/* The mounted frame is blank until its document speaks or has loaded; a question page's own card says so itself. */}
+          {!lifecycle.ready && !lifecycle.loaded && props.runtime.purpose !== 'questionPage'
+            ? <View pointerEvents="none" style={StyleSheet.absoluteFill}><BrowserFrameLoading testID={props.testID} /></View> : null}
+          </View>
+          {(nativeWork || refusal) && <View testID={`${props.testID}-work-line`} onLayout={onLineLayout}>
+            {nativeWork}
+            {refusal && <SurfaceStateCard testID={`${props.testID}-work-permission`} kind="denied" size="line" title={t('sessionBoard.item.workNeedsPermission')}
+              action={{ label: t('sessionBoard.item.workPermissionSettings'), onPress: () => router.push('/settings/actions/session.work.get') }}
+              secondaryAction={{ label: t('common.retry'), onPress: lifecycle.reload }} />}
+          </View>}
         </View>
     );
     return (

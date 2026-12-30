@@ -2,7 +2,11 @@ import type React from 'react';
 import { Island } from '../islands';
 import { R11Layout } from '../r11/components/R11Layout';
 import { R11AgentsIsland } from '../r11/components/R11AgentsIsland';
-import { USE_CASES, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
+import { R11StoryIsland } from '../r11/components/R11StoryIsland';
+import { UseCaseStory } from '../r11/components/UseCaseStory';
+import { UseCaseWeek } from '../r11/components/UseCaseWeek';
+import { STORIES } from '../r11/scenes/stories';
+import { USE_CASES, USE_CASE_GROUPS, type UseCaseRecord, type UseCaseShot } from '../r11/useCases';
 import { fitted, heroFigureHTML, spotlightsHTML } from '../r11/editorialRenderer';
 import USE_CASE_DEMOS from '../r11/useCaseDemos';
 import { ZERO_TWO } from '../r11/engines/alpha-shim.js';
@@ -81,12 +85,35 @@ function spotlightsOf(useCase: UseCaseRecord): string {
     );
 }
 
+/** A title in its two lines (`\n`), so a phone and a wide screen break it at the thought. */
+const TwoLines = ({ text }: { text: string }) => text.split('\n').map((line, i) => (i ? [<br key="br" />, line] : line));
+
+/** The way on from a story: every other use case, under the kind of work it is. */
+function OtherStories({ slug }: { slug: string }) {
+    return (
+        <nav className="st-more" aria-label="Other use cases">
+            {USE_CASE_GROUPS.map((group) => (
+                <div key={group.id}>
+                    <b>{group.label}</b>
+                    <ul>
+                        {group.slugs.filter((s) => s !== slug).map((s) => (
+                            <li key={s}><a href={`/use-cases/${s}`}>{USE_CASES.find((u) => u.slug === s)?.label}</a></li>
+                        ))}
+                    </ul>
+                </div>
+            ))}
+        </nav>
+    );
+}
+
 export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
     const siblings = USE_CASES.filter((item) => item.slug !== useCase.slug);
     const heroShot = useCase.heroShot;
+    // Told as one story (scenes/stories/<slug>) or, until it is, as the how-to below.
+    const story = STORIES[useCase.slug];
     // The shared hero figure (editorialRenderer `heroFigureHTML`, as on the feature pages): a capture, with the story's phone in
     // front of it when it has one, or the story's demo as the hero's stage.
-    const heroFig = heroFigureHTML(
+    const heroFig = story ? '' : heroFigureHTML(
         heroShot.kind === 'demo'
             ? { stage: demoHTML(heroShot.id), cap: useCase.heroCaption }
             : { desk: picOf(heroShot), phone: useCase.heroPhone, cap: useCase.heroCaption },
@@ -99,6 +126,13 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
             {(useCase.styles ?? []).map((name) => (
                 <link key={name} rel="stylesheet" href={`/r11/styles/${name}.css`} />
             ))}
+            {story ? (
+                <>
+                    <link rel="stylesheet" href="/r11/styles/shared/scenes.css" />
+                    <link rel="stylesheet" href="/r11/styles/shared/story.css" />
+                    <link rel="stylesheet" href={`/r11/styles/use-cases/${useCase.slug}.css`} />
+                </>
+            ) : null}
             <style>{`
               .uc-sibs { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: center; justify-content: center; border-top: 1px solid var(--line); padding-top: 28px; }
               .uc-sibs__label { font-size: 13.5px; color: var(--fg-3); }
@@ -106,7 +140,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
               .ed .uc-doc { margin-top: 28px; text-align: center; }
               .uc-cv .ed-bn { margin-top: clamp(36px, 4.4vw, 60px); }
             `}</style>
-            <div className="ed" id="main" data-r11-agents="">
+            <div className={story ? `ed ed--scenes ed--story ed--uc-${useCase.slug}` : 'ed'} id="main" data-r11-agents="">
                 <header className="ed-hero ed-hero--center">
                     <div className="wrap">
                         <div className="ed-hero__words ed-hero__words--center" data-quiet="">
@@ -116,8 +150,8 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                 <span aria-hidden="true">/</span>
                                 <b>{useCase.label}</b>
                             </p>
-                            <h1>{useCase.title}</h1>
-                            <p className="ed-hero__lede">{useCase.lede}</p>
+                            <h1>{story ? <TwoLines text={story.title} /> : useCase.title}</h1>
+                            <p className="ed-hero__lede">{story ? story.lede : useCase.lede}</p>
                             <div className="ed-acts">
                                 <button
                                     type="button"
@@ -137,7 +171,13 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                     </div>
                 </header>
 
-                <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: stepsHTML(useCase) }} />
+                {story ? (
+                    <UseCaseStory useCase={useCase} story={story} figure={(shot) => fitted(picOf(shot))} hrefOf={resolveRoute} />
+                ) : (
+                    <div style={{ display: 'contents' }} dangerouslySetInnerHTML={{ __html: stepsHTML(useCase) }} />
+                )}
+
+                {story && useCase.more ? <UseCaseWeek more={useCase.more} /> : null}
 
                 {useCase.convergence ? (
                     <section className="ed-sec uc-cv" id="convergence" aria-labelledby="uc-cv-h">
@@ -185,8 +225,8 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                 <section className="ed-sec ed-sec--benefits" id="outcomes" aria-labelledby="uc-outcomes-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">KEY OUTCOMES</p>
-                            <h2 id="uc-outcomes-h">What changes when this workflow runs in one place.</h2>
+                            {story ? null : <p className="ed-eyebrow">KEY OUTCOMES</p>}
+                            <h2 id="uc-outcomes-h">{story ? useCase.title : 'What changes when this workflow runs in one place.'}</h2>
                         </div>
                         <ul className="ed-bn" style={{ '--bn-cols': 3 } as React.CSSProperties} data-quiet="">
                             {useCase.outcomes.map((outcome) => (
@@ -208,7 +248,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                 <section className="ed-sec ed-sec--gets" id="features" aria-labelledby="uc-features-h">
                     <div className="wrap">
                         <div className="ed-head" data-quiet="">
-                            <p className="ed-eyebrow">FEATURES USED IN THIS WORKFLOW</p>
+                            {story ? null : <p className="ed-eyebrow">FEATURES USED IN THIS WORKFLOW</p>}
                             <h2 id="uc-features-h">Explore every building block behind this setup.</h2>
                             <p className="ed-lede">
                                 Adopt the whole loop at once or start with a single capability and add pieces as your
@@ -244,7 +284,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                     <section className="ed-sec ed-sec--faq" id="faq" aria-labelledby="uc-faq-h">
                         <div className="wrap ed-faq">
                             <div className="ed-faq__head" data-quiet="">
-                                <p className="ed-eyebrow">FAQ</p>
+                                {story ? null : <p className="ed-eyebrow">FAQ</p>}
                                 <h2 id="uc-faq-h">Common questions</h2>
                             </div>
                             <div className="ed-faq__list">
@@ -279,7 +319,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                     <div className="wrap">
                         <div style={{ textAlign: 'center', marginBottom: 48 }}>
                             <h2 style={{ fontSize: 'var(--fs-h2)', marginBottom: 14 }}>
-                                Ready to try this workflow?
+                                {story ? story.close : 'Ready to try this workflow?'}
                             </h2>
                             <p style={{ color: 'var(--fg-2)', maxWidth: '52ch', margin: '0 auto 24px', fontSize: 17 }}>
                                 Join the 0.3 Alpha for the full workflow suite.
@@ -299,7 +339,7 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                             </div>
                         </div>
 
-                        <nav className="uc-sibs" aria-label="Other use cases">
+                        {story ? <OtherStories slug={useCase.slug} /> : <nav className="uc-sibs" aria-label="Other use cases">
                             <span className="uc-sibs__label">Other use cases:</span>
                             {siblings.map((sibling) => (
                                 <a key={sibling.slug} href={`/use-cases/${sibling.slug}`} className="ed-quiet">
@@ -307,11 +347,12 @@ export function R11UseCasePage({ useCase }: { useCase: UseCaseRecord }) {
                                     <span className="arrow" aria-hidden="true">→</span>
                                 </a>
                             ))}
-                        </nav>
+                        </nav>}
                     </div>
                 </section>
             </div>
             <Island name="r11-agents" component={R11AgentsIsland} />
+            {story ? <Island name="r11-story" component={R11StoryIsland} props={{ slug: useCase.slug }} /> : null}
         </R11Layout>
     );
 }

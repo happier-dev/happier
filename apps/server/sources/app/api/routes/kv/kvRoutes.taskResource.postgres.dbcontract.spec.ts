@@ -47,39 +47,62 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("task ciphertex
         return row;
     }
 
-    it("refuses resource reads, raw writes, deletes and conflicts without changing bytes or socket publication", async () => {
+    it("refuses raw resource reads and writes and accepts the owner’s versioned legacy deletion once", async () => {
         const owner = await account();
         const key = "todo.shared";
         await db.userKVStore.create({ data: { accountId: owner.id, key, value: taskBytes, version: 7 } });
         const emit = vi.fn();
         // Socket.IO is the transport boundary; the KV classifier/publication path stays real.
         eventRouter.setIo({ to: () => ({ emit }) } as unknown as Parameters<typeof eventRouter.setIo>[0]);
-        await withAuthenticatedTestApp(kvRoutes, async app => {
-            for (const authKind of ["account", "terminal"]) {
-                for (const headers of [{}, currentHeaders]) {
-                    for (const request of [
-                        { method: "GET" as const, url: `/v1/kv/${key}` },
-                        { method: "GET" as const, url: "/v1/kv?prefix=todo." },
-                        { method: "POST" as const, url: "/v1/kv/bulk", payload: { keys: [key] } },
-                        ...[taskBytes.toString("base64"), accountBytes.toString("base64"), null].flatMap(value => [7, 6].map(version => ({
-                            method: "POST" as const, url: "/v1/kv", payload: { mutations: [{ key, value, version }] },
-                        }))),
-                        { method: "POST" as const, url: "/v1/kv", payload: { mutations: [{ key: "todo.fabricated", value: taskBytes.toString("base64"), version: -1 }] } },
-                    ]) {
-                        const response = await app.inject({ ...request, headers: { ...headers,
-                            "x-test-user-id": owner.id, "x-test-auth-token-kind": authKind } });
-                        expect(response.statusCode, response.body).toBe(headers === currentHeaders ? 400 : 426);
-                        expect(response.body).not.toContain(taskBytes.toString("base64"));
+        try {
+            await withAuthenticatedTestApp(kvRoutes, async app => {
+                const row = () => db.userKVStore.findUniqueOrThrow({
+                    where: { accountId_key: { accountId: owner.id, key } },
+                    select: { version: true, value: true },
+                });
+                const legacyOwnerHeaders = { "x-test-user-id": owner.id };
+                const deleteRaw = (version: number, headers = legacyOwnerHeaders) => app.inject({
+                    method: "POST", url: "/v1/kv", headers,
+                    payload: { mutations: [{ key, value: null, version }] },
+                });
+                for (const authKind of ["account", "terminal"]) {
+                    for (const headers of [{}, currentHeaders]) {
+                        for (const request of [
+                            { method: "GET" as const, url: `/v1/kv/${key}` },
+                            { method: "GET" as const, url: "/v1/kv?prefix=todo." },
+                            { method: "POST" as const, url: "/v1/kv/bulk", payload: { keys: [key] } },
+                            ...[taskBytes.toString("base64"), accountBytes.toString("base64")].flatMap(value => [7, 6].map(version => ({
+                                method: "POST" as const, url: "/v1/kv", payload: { mutations: [{ key, value, version }] },
+                            }))),
+                            { method: "POST" as const, url: "/v1/kv", payload: { mutations: [{ key: "todo.fabricated", value: taskBytes.toString("base64"), version: -1 }] } },
+                        ]) {
+                            const response = await app.inject({ ...request, headers: { ...headers,
+                                "x-test-user-id": owner.id, "x-test-auth-token-kind": authKind } });
+                            expect(response.statusCode, response.body).toBe(headers === currentHeaders ? 400 : 426);
+                            expect(response.body).not.toContain(taskBytes.toString("base64"));
+                        }
                     }
                 }
-            }
-        });
-        expect(await db.userKVStore.findUniqueOrThrow({ where: { accountId_key: { accountId: owner.id, key } }, select: { version: true, value: true } }))
-            .toEqual({ version: 7, value: new Uint8Array(taskBytes) });
-        expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(1);
-        expect(await db.accountChange.count({ where: { accountId: owner.id } })).toBe(0);
-        expect(emit).not.toHaveBeenCalled();
-        eventRouter.clearIo();
+
+                for (const [headers, status] of [[legacyOwnerHeaders, 426], [{ ...legacyOwnerHeaders, ...currentHeaders }, 400]] as const) {
+                    const stale = await deleteRaw(6, headers);
+                    expect(stale.statusCode).toBe(status);
+                    expect(stale.body).not.toContain(taskBytes.toString("base64"));
+                }
+                expect(await row()).toEqual({ version: 7, value: new Uint8Array(taskBytes) });
+                expect(await db.userKVStore.count({ where: { accountId: owner.id } })).toBe(1);
+                expect(await db.accountChange.count({ where: { accountId: owner.id } })).toBe(0);
+                expect(emit).not.toHaveBeenCalled();
+
+                const removed = await deleteRaw(7);
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect(removed.json()).toEqual({ success: true, results: [{ key, version: 8 }] });
+                const replay = await deleteRaw(7);
+                expect(replay.statusCode, replay.body).toBe(409);
+                expect(replay.json()).toEqual({ success: false, errors: [{ key, error: "version-mismatch", version: 8, value: null }] });
+                expect(await row()).toEqual({ version: 8, value: null });
+            });
+        } finally { eventRouter.clearIo(); }
     });
 
     it("admits plain, current Account-encrypted and released opaque owner content", async () => {
@@ -144,7 +167,7 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("task ciphertex
         } finally { db.$transaction = transaction; }
     });
 
-    it("publishes Plain shared raw edits as qualified content-free changes to the live task audience", async () => {
+    it("publishes the owner’s shared raw edit and refuses raw deletion by the grantee", async () => {
         const owner = await account("plain");
         const reader = await account("plain");
         await makeShareEligibleForTest(owner.id, [reader.id]);
@@ -168,6 +191,15 @@ describe.skipIf(provider !== "postgres" && provider !== "mysql")("task ciphertex
                 const entityId = buildTaskResourceChangeEntityIdV1({ ownerAccountId: owner.id, taskId });
                 const before = await db.accountChange.findUniqueOrThrow({ where: { accountId_kind_entityId: { accountId: reader.id, kind: "kv", entityId } } });
                 delivered.length = 0;
+                // The shared Task is visible by its owner-qualified address. Raw KV still uses the caller's Account.
+                const denied = await app.inject({ method: "POST", url: "/v1/kv", headers: { "x-test-user-id": reader.id },
+                    payload: { mutations: [{ key, version: 0, value: null }] } });
+                expect(denied.statusCode, denied.body).toBe(409);
+                expect(denied.json()).toEqual({ success: false, errors: [{ key, error: "version-mismatch", version: -1, value: null }] });
+                expect(delivered).toEqual([]);
+                const unchanged = await app.inject({ method: "GET", url: taskUrl, headers: { "x-test-user-id": reader.id } });
+                expect(unchanged.statusCode, unchanged.body).toBe(200);
+                expect(unchanged.json()).toMatchObject({ version: 0, content: { t: "plain", v: { title: "Original" } } });
                 const changed = await app.inject({ method: "POST", url: "/v1/kv", headers: ownerHeaders,
                     payload: { mutations: [
                         { key, version: 0, value: plain("Shared raw edit").toString("base64") },

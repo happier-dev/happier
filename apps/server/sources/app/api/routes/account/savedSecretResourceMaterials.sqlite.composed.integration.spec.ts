@@ -7,6 +7,7 @@ import {
     ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES,
     DEFAULT_PROVIDER_SETTINGS_V1,
     formatSharedSavedSecretRefV1,
+    openSavedSecretResourceStoredContentV1,
     promotePersonalSavedSecretReference,
     sealSavedSecretResourceStoredContentV1,
     ProviderSettingsV1Schema,
@@ -15,6 +16,8 @@ import {
     SharedSavedSecretPromoteInputV1Schema,
     VoiceCredentialBindingIdentityV1Schema,
 } from "@happier-dev/protocol";
+import { openEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
+import { loadXWingDraft11 } from "@happier-dev/protocol/crypto/xWingDraft11";
 import pino from "pino";
 import tweetnacl from "tweetnacl";
 import { savedSecretDisclosureActivityEntityIdV1 } from "@happier-dev/protocol/account/settings/savedSecretReferenceV1";
@@ -23,6 +26,7 @@ import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDoma
 import { hashPasswordMaterial } from "@/app/auth/password/passwordMaterialVerifier";
 import {
     createSavedSecretResourceInTx,
+    migrateSavedSecretResourcesForAccountModeInTx,
     promoteSavedSecretResourceInTx,
     readOwnedHostedCredentialPinInTx,
     setSavedSecretResourceGrantsInTx,
@@ -58,12 +62,12 @@ async function importCliTestModule<T>(specifier: string): Promise<T> {
     return import(specifier) as Promise<T>;
 }
 
-function sealTestResource(resourceId: string) {
+function sealTestResource(resourceId: string, name = "Shared token") {
     return sealSavedSecretResourceStoredContentV1({
         resourceId,
         mode: "e2ee",
         resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
-        content: { v: 1, name: "Shared token", kind: "token", value: "secret-value" },
+        content: { v: 1, name, kind: "token", value: "secret-value" },
         randomBytes: (length) => new Uint8Array(length).fill(8),
     });
 }
@@ -366,7 +370,7 @@ describe("Saved Secret material route (SQLite integration)", () => {
             as(recipient.id);
             expect((await ask('managed-target')).map(row => row.status)).toEqual([403, 403, 200]);
             as(owner.id, [emailPassword]);
-            expect((await ask('managed-target')).map(row => row.status)).toEqual([400, 200, 200]);
+            expect((await ask('managed-target')).map(row => row.status)).toEqual([200, 200, 200]);
         } finally { await app.close(); }
     });
 
@@ -717,8 +721,32 @@ describe("Saved Secret material route (SQLite integration)", () => {
         }
     });
 
-    it('lets only the person allow one encrypted key, on a Home that requires encryption too, and keeps the copy sealed until the next save', async () => {
-        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee' });
+    it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+        'admits a Home-managed key only in its supported custody at %s', async url => {
+            harness.resetEnv({ HAPPIER_CANONICAL_SERVER_URL: url });
+            const owner = await db.account.create({ data: { publicKey: `saved-key-${url}`, encryptionMode: 'plain' } });
+            const resourceId = 'resource_plain_custody';
+            const app = createAuthenticatedTestApp();
+            registerSavedSecretResourceRoutes(app);
+            try {
+                const response = await app.inject({ method: 'POST',
+                    url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { resourceId, displayName: 'Test key', kind: 'apiKey', encryptionMode: 'plain',
+                        storedContent: { t: 'plain', v: { v: 1, name: 'Test key', kind: 'apiKey', value: 'synthetic-key' } } },
+                });
+                if (url === 'https://home.example.test') expect(response.statusCode, response.body).toBe(200);
+                else {
+                    expect.soft([response.statusCode, response.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                    expect(await db.savedSecretResource.findUnique({ where: { id: resourceId } })).toBeNull();
+                }
+            } finally { await app.close(); }
+        },
+    );
+
+    it.each(['https://home.example.test', 'https://api.happier.dev', 'https://api-alpha.happier.dev'])(
+        'settles consent for an encrypted key at %s', async url => {
+        harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'required_e2ee', HAPPIER_CANONICAL_SERVER_URL: url });
         const owner = await createSavedSecretWriteRecipient(124);
         const resourceId = 'resource_home_copy', value = 'home-copy-fixture-sentinel';
         const seal = (allowHomeUse?: boolean) => sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey: SAVED_SECRET_FIXTURE_DATA_KEY,
@@ -748,7 +776,14 @@ describe("Saved Secret material route (SQLite integration)", () => {
                 'x-test-api-token-principal-id': 'principal', 'x-test-api-token-credential-id': 'credential' })).statusCode).toBe(403);
             expect(await readPin()).toMatchObject({ ok: false });
 
+            const before = await readColumn();
             const allowed = await save(1, { storedContent: seal(true) });
+            if (url !== 'https://home.example.test') {
+                expect.soft([allowed.statusCode, allowed.json()]).toEqual([503, { error: 'broker_operation_unavailable' }]);
+                expect(await readColumn()).toBe(before);
+                expect(await readPin()).toMatchObject({ ok: false });
+                return;
+            }
             expect(allowed.statusCode, allowed.body).toBe(200);
             const column = await readColumn();
             for (const text of [value, Buffer.from(value).toString('base64').slice(0, 24), 'homeCopy']) expect(column).not.toContain(text);
@@ -1220,6 +1255,181 @@ describe("Saved Secret material route (SQLite integration)", () => {
         } finally {
             await app.close();
         }
+    });
+
+    it('keeps the catalog name empty after encrypted creation, rename and sharing', async () => {
+        const owner = await createSavedSecretWriteRecipient(124);
+        const colleague = await createSavedSecretWriteRecipient(123);
+        const plain = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: colleague.id, status: 'friend' } });
+        const keyEnvelopes = await Promise.all([owner.seal(), colleague.seal()]).then(envelopes =>
+            envelopes.map(envelope => ({ ...envelope, encryptedDataKey: envelope.encryptedDataKey.toString('base64') })));
+        const resourceId = 'catalog-display-name';
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        const create = (accountId: string, payload: object) => app.inject({ method: 'POST',
+            url: homeDomainActionPathForMethod('secrets.shared.create', 'POST'),
+            headers: { 'x-test-user-id': accountId }, payload });
+        const base = { resourceId, kind: 'token', encryptionMode: 'e2ee',
+            storedContent: sealTestResource(resourceId), accountGrants: [colleague.id], keyEnvelopes };
+        try {
+            expect((await create(owner.id, base)).statusCode).toBe(200);
+            const sharedId = 'catalog-display-name-shared';
+            expect((await create(owner.id, { ...base, resourceId: sharedId, displayName: 'Shared token', accountGrants: [],
+                keyEnvelopes: keyEnvelopes.slice(0, 1), storedContent: sealTestResource(sharedId) })).statusCode).toBe(200);
+            expect(await db.savedSecretResource.findUnique({ where: { id: sharedId }, select: { displayName: true } }))
+                .toEqual({ displayName: '' });
+            const retainedId = 'catalog-display-name-retained';
+            expect((await create(owner.id, { ...base, resourceId: retainedId, storedContent: sealTestResource(retainedId) })).statusCode).toBe(200);
+            await db.savedSecretResource.update({ where: { id: retainedId }, data: { displayName: 'Shared token' } });
+            await db.savedSecretResource.update({ where: { id: sharedId }, data: { displayName: 'Shared token' } });
+            const shared = await app.inject({ method: 'POST',
+                url: homeDomainActionPathForMethod('secrets.shared.grants.set', 'POST'),
+                headers: { 'x-test-user-id': owner.id },
+                payload: { resourceId: sharedId, expectedRevision: 1, accountGrants: [colleague.id],
+                    teamGrants: [], groupGrants: [], keyEnvelopes } });
+            expect(shared.statusCode).toBe(200);
+            for (const id of [resourceId, retainedId]) {
+                const renamed = await app.inject({ method: 'POST',
+                    url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+                    headers: { 'x-test-user-id': owner.id },
+                    payload: { resourceId: id, expectedRevision: 1, kind: 'token', storedContent: sealTestResource(id, 'Renamed token') } });
+                expect(renamed.statusCode).toBe(200);
+            }
+            const list = await app.inject({ method: 'GET', url: homeDomainActionPathForMethod('secrets.shared.list', 'GET'),
+                headers: { 'x-test-user-id': colleague.id } });
+            expect(list.statusCode).toBe(200);
+            const { resources } = SharedSavedSecretListOutputV1Schema.parse(list.json());
+            expect(resources).toEqual(expect.arrayContaining([resourceId, retainedId, sharedId].map(id => expect.objectContaining({
+                ref: formatSharedSavedSecretRefV1(id), relationship: 'recipient', ownerAccountId: owner.id,
+                name: null, revision: 2, materialStatus: 'ready',
+            }))));
+            const material = await app.inject({ method: 'GET',
+                url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=2`,
+                headers: { 'x-test-user-id': colleague.id } });
+            expect(material.statusCode).toBe(200);
+            expect(material.json().resources[0]).toMatchObject({
+                storedContent: sealTestResource(resourceId, 'Renamed token'), recipientEnvelope: expect.any(Object),
+            });
+            await db.savedSecretResource.update({ where: { id: sharedId }, data: { displayName: 'Shared token' } });
+            const items = [
+                { resourceId, name: 'Renamed token' },
+                { resourceId: retainedId, name: 'Renamed token' },
+                { resourceId: sharedId, name: 'Shared token' },
+            ].map(item => ({ resourceId: item.resourceId, expectedRevision: 2,
+                storedContent: { t: 'plain' as const, v: { v: 1 as const, name: item.name, kind: 'token' as const, value: 'secret-value' } },
+            }));
+            expect(await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', ownerContentPublicKeyFingerprint: null,
+                directive: { items: items.slice(1) },
+            }))).toEqual({ status: 'migration_incomplete' });
+
+            expect(await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', ownerContentPublicKeyFingerprint: null,
+                directive: { items },
+            }))).toEqual({ status: 'applied' });
+            for (const accountId of [owner.id, colleague.id]) {
+                const converted = await app.inject({ method: 'GET',
+                    url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=3`,
+                    headers: { 'x-test-user-id': accountId } });
+                expect(converted.statusCode).toBe(200);
+                expect(SavedSecretResourceMaterialsResponseV1Schema.parse(converted.json()).resources[0]).toMatchObject({
+                    encryptionMode: 'plain', entry: { materialStatus: 'ready' }, recipientEnvelope: null,
+                    storedContent: { t: 'plain', v: { value: 'secret-value' } },
+                });
+            }
+            expect(await db.savedSecretResource.findUnique({ where: { id: sharedId },
+                select: { displayName: true, encryptionMode: true, revision: true } }))
+                .toEqual({ displayName: 'Shared token', encryptionMode: 'plain', revision: 3 });
+            const plainBody = { resourceId: 'plain-display-name', kind: 'token', encryptionMode: 'plain',
+                storedContent: { t: 'plain', v: { v: 1, name: 'Plain token', kind: 'token', value: 'sample' } } };
+            expect((await create(plain.id, plainBody)).statusCode).toBe(400);
+            expect((await create(plain.id, { ...plainBody, displayName: 'Plain token' })).statusCode).toBe(200);
+        } finally { await app.close(); }
+    });
+
+    it('reseals a Team Saved Secret for the current membership and preserves access across both conversions', async () => {
+        const owner = await createSavedSecretWriteRecipient(124);
+        const member = await createSavedSecretWriteRecipient(123);
+        const incoming = await createSavedSecretWriteRecipient(122);
+        const plainMember = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const targetRecipient = await inTx(async tx => (await readCurrentAccountResourceRecipientsInTx(tx, [owner.id])).get(owner.id)?.recipient);
+        if (!targetRecipient) throw new Error('Expected the verified target owner');
+        const team = await db.team.create({ data: { name: 'Secret holders', memberships: { create: [
+            { accountId: owner.id, role: 'owner' }, { accountId: member.id, role: 'member' },
+            { accountId: plainMember.id, role: 'member' },
+        ] } } });
+        const resourceId = 'team-mode-switch';
+        const content = { v: 1 as const, name: 'Shared token', kind: 'token' as const, value: 'secret-value' };
+        const storedContent = { t: 'plain' as const, v: content };
+        await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+        expect(await inTx(tx => createSavedSecretResourceInTx(tx, {
+            accountId: owner.id, resourceId, displayName: content.name, kind: 'token',
+            encryptionMode: 'plain', teamGrants: [team.id], storedContent,
+        }))).toMatchObject({ ok: true, value: { revision: 1 } });
+
+        const app = createAuthenticatedTestApp();
+        registerSavedSecretResourceRoutes(app);
+        try {
+            const census = await app.inject({ method: 'GET', url: `/v1/account/saved-secrets/resources/envelope-census?resourceId=${resourceId}`,
+                headers: { 'x-test-user-id': owner.id } });
+            expect(census.statusCode).toBe(200);
+            const recipientAccountIds = (census.json().recipients as { account: { accountId: string } }[])
+                .map(row => row.account.accountId).filter(id => id !== owner.id);
+            expect(recipientAccountIds.sort()).toEqual([member.id, plainMember.id].sort());
+            const wireEnvelope = async (recipient: typeof owner) => {
+                const envelope = await recipient.seal();
+                return { ...envelope, encryptedDataKey: envelope.encryptedDataKey.toString('base64') };
+            };
+            const convertOn = async (audience: string[], recipients: (typeof owner)[]) => {
+                const recipientKeyEnvelopes = await Promise.all(recipients.map(wireEnvelope));
+                const ownerKeyEnvelope = await wireEnvelope(owner);
+                return inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                    accountId: owner.id, fromMode: 'plain', toMode: 'e2ee',
+                    ownerContentPublicKeyFingerprint: targetRecipient.bindingFingerprint, targetRecipient,
+                    directive: { items: [{ resourceId, expectedRevision: 1, storedContent: sealTestResource(resourceId),
+                        ownerKeyEnvelope, recipientAccountIds: audience, recipientKeyEnvelopes }] },
+                }));
+            };
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: incoming.id, role: 'member' } });
+            expect(await convertOn(recipientAccountIds, [member])).toEqual({ status: 'migration_incomplete' });
+            expect(await convertOn([...recipientAccountIds, incoming.id], [member])).toEqual({ status: 'migration_incomplete' });
+            expect(await convertOn([...recipientAccountIds, incoming.id], [member, incoming])).toEqual({ status: 'applied' });
+            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+
+            const material = async (accountId: string, revision: number) => {
+                const response = await app.inject({ method: 'GET',
+                    url: `/v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=${revision}`,
+                    headers: { 'x-test-user-id': accountId } });
+                expect(response.statusCode).toBe(200);
+                return SavedSecretResourceMaterialsResponseV1Schema.parse(response.json()).resources[0];
+            };
+            const kem = await loadXWingDraft11();
+            for (const recipient of [owner, member, incoming]) {
+                const converted = await material(recipient.id, 2);
+                expect(converted).toMatchObject({ encryptionMode: 'e2ee', entry: { materialStatus: 'ready' } });
+                if (!recipient.rotated || !converted?.recipientEnvelope) throw new Error('Expected a ready recipient envelope');
+                const resourceDataKey = openEncryptedDataKeyEnvelopeV1({
+                    envelope: Buffer.from(converted.recipientEnvelope.encryptedDataKey, 'base64'),
+                    purpose: 'saved-secret', recipient: recipient.rotated.currentRecipient, kem,
+                });
+                if (!resourceDataKey) throw new Error('Expected the recipient to open the resource key');
+                expect(openSavedSecretResourceStoredContentV1({
+                    resourceId, mode: 'e2ee', storedContent: converted.storedContent, resourceDataKey,
+                })).toMatchObject({ value: content.value });
+            }
+            expect(await material(plainMember.id, 2)).toMatchObject({ encryptionMode: 'e2ee', recipientEnvelope: null });
+            expect(await inTx(tx => migrateSavedSecretResourcesForAccountModeInTx(tx, {
+                accountId: owner.id, fromMode: 'e2ee', toMode: 'plain', ownerContentPublicKeyFingerprint: null,
+                directive: { items: [{ resourceId, expectedRevision: 2, storedContent }] },
+            }))).toEqual({ status: 'applied' });
+            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'plain' } });
+            for (const recipient of [owner, member, incoming, plainMember]) {
+                expect(await material(recipient.id, 3)).toMatchObject({
+                    encryptionMode: 'plain', entry: { materialStatus: 'ready' }, recipientEnvelope: null, storedContent,
+                });
+            }
+        } finally { await app.close(); }
     });
 
     it("carries an explicit mode conversion through the strict update route in both directions", async () => {

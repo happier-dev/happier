@@ -53,6 +53,8 @@ type InstructionsChipParams = Readonly<{
   /** The draft's name, read at Create time: the new document is titled after it. */
   getName: () => string;
   bridge: NewSessionInstructionsChipBridge;
+  /** The page that seeded the draft wrote them, so an unsaved body is no failed Create. */
+  written?: boolean;
 }>;
 
 /** The draft's Instructions state, re-read whenever its store changes. */
@@ -139,7 +141,7 @@ const NewSessionInstructionsChip = React.memo(function NewSessionInstructionsChi
   const anchorRef = props.chipAnchorRef ?? localAnchor;
   if (!entry && !retained && !props.invite) return null;
   // A Create that didn't land is the one state that needs the reader; it takes the warning glyph.
-  const icon = retained && !approvalPending ? 'warning' : 'file-text';
+  const icon = retained && !approvalPending && !props.written ? 'warning' : 'file-text';
   const iconColor = icon === 'warning' ? theme.colors.state.warning.foreground : props.iconColor;
   return (
     <>

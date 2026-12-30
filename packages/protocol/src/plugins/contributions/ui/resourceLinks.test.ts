@@ -28,6 +28,13 @@ it('carries the opening control beside the intent, never inside a stored intent'
     expect(parsePluginUiOpenResourceRequestV1({ ...resource, anchor: { ...anchor, viewport: { width: 0, height: 760 } } })).toBeNull();
 });
 
+it.each(['schedule', 'check'] as const)('asks a live host for the %s form of a named Artifact, never as a stored link', presentation => {
+    const resource = { kind: 'artifact', artifactId: 'view', presentation, name: 'Orders per day' } as const;
+    expect(parsePluginUiOpenResourceRequestV1(resource)).toEqual({ resource });
+    expect(parsePluginUiOpenResourceRequestV1({ ...resource, name: '' })).toBeNull();
+    expect(PluginUiOpenResourceIntentV1Schema.safeParse(resource).success).toBe(false);
+});
+
 describe('SCM resource link contribution', () => {
   it('admits typed URL handlers only on the SCM inline seam', () => {
     const view = { id: 'scm', renderer: 'native', container: 'scmPullRequest', target: { kind: 'session' },

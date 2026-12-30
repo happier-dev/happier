@@ -2,6 +2,7 @@ import { executeCanvasEditDecisionV1 } from '@happier-dev/protocol/actions';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, type CanvasEditDecisionInputV1,
     type PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+import { artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1, type ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -33,7 +34,7 @@ export async function decideUiCanvasProposal(account: LazyActionAccountContext, 
         body: JSON.stringify(value),
     }, { includeAuth: false, retry: 'none' }));
 
-    const decisionContext = { ...context, serverId: account.serverId, serverIdentityId: account.serverIdentityId };
+    const decisionContext = { ...context, runtimeAccountId: account.accountId, serverId: account.serverId, serverIdentityId: account.serverIdentityId };
     return await executeCanvasEditDecisionV1(input, decisionContext, {
         readDiscussion: async args => executeDiscussionActionInAccountContext(account, await readHomeCollaborationAvailability(account.serverId), args),
         decline: request => decide(CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1.decline, request),
@@ -50,8 +51,11 @@ export async function decideUiCanvasProposal(account: LazyActionAccountContext, 
             current();
             const candidate = prepare(proposal, { header: artifact.header, body: artifact.body, revision: artifact.revision }, bytes);
             const encryption = artifact.dataKey ? new ArtifactEncryption(artifact.dataKey) : null;
-            const encode = (body: string | import('@happier-dev/protocol/artifacts/artifactBinaryV1').ArtifactBlobReferenceV1) =>
-                encryption ? encryption.encryptBody({ body }) : encodePlainArtifactStoredContent({ body });
+            const savedBy = artifactSavedByFromActionContextV1(decisionContext);
+            const encode = (body: string | ArtifactBlobReferenceV1) => {
+                const envelope = createArtifactBodyEnvelopeV1(body, artifact.owner, savedBy);
+                return encryption ? encryption.encryptBody(envelope) : encodePlainArtifactStoredContent(envelope);
+            };
             const canvas = { ref: { serverId: request.proposalRef.discussion.serverId, artifactId }, revision: request.expectedRevision };
             if (typeof candidate === 'string') {
                 const preparation = { canvas, body: await encode(candidate) };

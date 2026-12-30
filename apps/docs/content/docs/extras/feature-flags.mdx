@@ -18,8 +18,8 @@ clear answer about whether a feature is available, it treats it as unavailable.
 That is why a feature can seem to vanish when a server is unreachable, and why
 a misconfigured self-hosted server hides features rather than half-enabling them.
 
-There are 164 features in the catalog. 30 of them have a switch you can
-reach; the other 134 are decided before you get there.
+There are 167 features in the catalog. 30 of them have a switch you can
+reach; the other 137 are decided before you get there.
 
 ## Features you can turn on yourself
 
@@ -98,6 +98,7 @@ behaviour but still needs the server to advertise the capability.
 | `app.ui.sessionGettingStartedGuidance` | Session getting-started guidance UI (includes CLI install instructions). | client | — | — |
 | `app.ui.storeReviewPrompts` | In-app store review prompts (native App Store / Play Store review sheet). | client | — | — |
 | `artifacts.queryHints` | Exact Artifact kind queries, derived coverage, and authorized hint batches. | server | — | — |
+| `attachments.homeSessionPictures` | Private picture uploads for plain Sessions running on the Home. | server | `attachments.uploads` | — |
 | `attachments.uploads` | Client attachment uploads (files/images) sent to session runners for LLM access. | server | — | `HAPPIER_FEATURE_ATTACHMENTS_UPLOADS__ENABLED` |
 | `auth.login.keyChallenge` | Key-challenge login route availability (POST /v1/auth). | server | — | — |
 | `auth.mtls` | mTLS client certificate authentication support. | server | — | `HAPPIER_FEATURE_AUTH_MTLS__ENABLED` |
@@ -155,6 +156,7 @@ behaviour but still needs the server to advertise the capability.
 | `machines.restrictedChoice` | Offer Restricted as a selectable Machine access class (choice only). | server | `machines` | — |
 | `machines.rpc` | Machine RPC direct-route control plane. | client | `machines` | — |
 | `machines.rpc.directPeer` | Direct peer machine RPC capability. | server | `machines.rpc` | `HAPPIER_FEATURE_MACHINES_RPC_DIRECT_PEER__ENABLED` |
+| `machines.sessionHelperAccountLoans` | Optional Connected Account grants at encrypted scoped Session start. | server | `machines` | — |
 | `machines.transfer` | Same-account machine transfer control plane. | client | `machines` | — |
 | `machines.transfer.directPeer` | Direct peer machine transfer capability. | server | `machines.transfer` | `HAPPIER_FEATURE_MACHINES_TRANSFER_DIRECT_PEER__ENABLED` |
 | `machines.transfer.serverRouted` | Server-routed machine transfer fallback capability. | server | `machines.transfer` | `HAPPIER_FEATURE_MACHINES_TRANSFER_SERVER_ROUTED__ENABLED` |
@@ -202,6 +204,7 @@ behaviour but still needs the server to advertise the capability.
 | `sharing.pendingQueueV2` | Pending queue v2 sharing/bridging surfaces and runtime. | server | — | — |
 | `sharing.public` | Public sharing link support for session content. | server | — | — |
 | `sharing.session` | Session sharing with Accounts, Teams and Groups: access grants, responsibility and atomic initial access. | server | — | — |
+| `sharing.sessionMinimumView` | Preserve an existing direct Session grant when requesting at least View. | server | `sharing.session` | — |
 | `social.friends` | Friends and related social feature availability. | server | — | `HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED` |
 | `supporter` | Supporter offer, avatar ring, credits, the GitHub star ask and the supporter prompt. | server | — | `HAPPIER_FEATURE_SUPPORTER__ENABLED` |
 | `teams.credentialResources` | Team shared credential resource administration and use. | server | `teams` | `HAPPIER_FEATURE_TEAMS_CREDENTIAL_RESOURCES__ENABLED` |

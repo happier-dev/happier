@@ -244,10 +244,7 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
         }
     })();
 
-    const showReview = status.kind === 'conflict'
-        && status.reviewed
-        && props.latestBody !== null
-        && props.latestBody !== undefined;
+    const { conflictReview } = editor;
 
     return (
         <SurfaceCard testID={testID} padding="md">
@@ -286,10 +283,11 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
                     editorRef={editorHandleRef}
                 />
             </View>
-            {showReview ? (
+            {conflictReview ? (
                 <View style={styles.review} testID={`${testID}-review`}>
                     <Text style={styles.reviewHeading}>{t('sessionBoard.note.conflict.latestHeading')}</Text>
-                    <MarkdownView markdown={props.latestBody!} />
+                    <Text>{conflictReview.title}</Text>
+                    <MarkdownView markdown={conflictReview.text} />
                 </View>
             ) : null}
             <View style={styles.footer}>

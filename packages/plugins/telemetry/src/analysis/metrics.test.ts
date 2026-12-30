@@ -69,6 +69,25 @@ describe('retained metric window arithmetic', () => {
   const unbounded=histogram(['0','0','100'],2000,1000);
   expect(analyzeMetricWindow([unbounded],{since:1000,until:2000,statistic:'count'})).toMatchObject({status:'complete',value:100,count:100,unit:'1',reasons:[]});
   expect(analyzeMetricWindow([unbounded],{since:1000,until:2000,statistic:'p95'})).toMatchObject({status:'inconclusive',reasons:['unbounded_quantile']});
+  const slow=histogram(['60','0','40'],2000,1000);
+  const p95=analyzeMetricWindow([slow],{since:1000,until:2000,statistic:'p95'});
+  expect(p95).toMatchObject({status:'inconclusive',p50:analyzeMetricWindow([slow],{since:1000,until:2000,statistic:'p50'}).value});
+  expect(p95.p50).toBeGreaterThan(0);
+  expect(p95).not.toHaveProperty('value');
+ });
+ it('withholds mixed-unit latency in either emitter order while preserving counts', () => {
+  const seconds = histogram(['100','0','0'], 2000, 1000, 'seconds');
+  const milliseconds = { ...histogram(['100','0','0'], 2000, 1000, 'milliseconds'), unit: 'ms' };
+  const window = { since: 1000, until: 2000 };
+  for (const points of [[seconds, milliseconds], [milliseconds, seconds]]) {
+   const latency = analyzeMetricWindow(points, { ...window, statistic: 'p95' });
+   expect(latency).toMatchObject({ status: 'inconclusive', reasons: ['incompatible_series'], count: 200, intervals: [] });
+   expect(latency).not.toHaveProperty('value');
+   expect(latency).not.toHaveProperty('p50');
+   expect(latency).not.toHaveProperty('p95');
+   expect(analyzeMetricWindow(points, { ...window, statistic: 'count' }))
+    .toMatchObject({ status: 'complete', value: 200, unit: '1' });
+  }
  });
  it('keeps count-only windows unknown when interval evidence is missing, reset, gapped or incomplete', () => {
   const before={...histogram(['5','0','0'],1000,500),temporality:'cumulative' as const};

@@ -224,12 +224,17 @@ it.each([
         expect(sectionDemands).toEqual([['familiesById.pluginUi', 'resourcesById']]);
         return;
     }
+    // An opened plugin page asks a shared Machine once what it has installed, and reads the page itself only here.
+    const expectOnlyThisMachineRead = () => {
+        expect(new Set(described)).toEqual(new Set([machine.id, other.id]));
+        expect(sectionDemands.filter((_, index) => described[index] === other.id)).toEqual([[]]);
+    };
     if (!own) {
         await vi.waitFor(async () => {
             await flushHookEffects();
             expect(screen.getTextContent()).toContain('pluginRuntime.codeFromOtherComputer');
         }, { timeout: 5_000 });
-        expect(new Set(described)).toEqual(new Set([machine.id]));
+        expectOnlyThisMachineRead();
         const methods = boundary.rpc.mock.calls.map(([request]) => request.method);
         expect(methods.filter(method => method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ || artifacts.handles(method))).toEqual([]);
         return;
@@ -239,8 +244,7 @@ it.each([
         expect(screen.getTextContent(), JSON.stringify(screen.findAllByType(PluginSurfaceFallback).map(node => node.props.reasonCode))).toContain('owner-installed-ready');
     }, { timeout: 5_000 });
     expect(readPluginAccountAvailability(lifetime.scope)?.readInstalledPlugins()).toMatchObject({ kind: 'available', plugins: [] });
-    expect(described.length).toBeGreaterThan(0);
-    expect(new Set(described)).toEqual(new Set([machine.id]));
+    expectOnlyThisMachineRead();
     const reads = boundary.rpc.mock.calls.map(([request]) => request).filter(request => request.method === RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ);
     expect(reads).toEqual(expect.arrayContaining([expect.objectContaining({ machineId: machine.id,
         payload: expect.objectContaining({ callerPluginId: pluginId, expectedCallerOccurrenceId: 'owner-installation' }) })]));

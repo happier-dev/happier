@@ -3,6 +3,7 @@ import { GH_DEP_ID } from '@happier-dev/protocol/installables/definitions/gh';
 import { CapabilityError } from '../errors';
 import type { Capability } from '../service';
 import { getGhDepStatus } from '../deps/gh';
+import { mapInstallResult } from '../deps/installables';
 import { getRuntimeInstallableAdapter } from '@/packagedRuntime/installables/registry';
 
 export const ghDepCapability: Capability = {
@@ -31,14 +32,6 @@ export const ghDepCapability: Capability = {
 
     // This capability invocation is the user-confirmed consent boundary; the shared
     // source adapter remains the sole owner of GitHub-release installation mechanics.
-    const result = await (await getRuntimeInstallableAdapter('gh')).installOrUpgrade();
-    if (!result.ok) {
-      return {
-        ok: false,
-        error: { message: result.errorMessage, code: 'install-failed' },
-        ...(result.logPath ? { logPath: result.logPath } : {}),
-      };
-    }
-    return { ok: true, result: { logPath: result.logPath } };
+    return mapInstallResult(await (await getRuntimeInstallableAdapter('gh')).installOrUpgrade());
   },
 };

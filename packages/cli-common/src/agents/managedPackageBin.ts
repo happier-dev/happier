@@ -1,17 +1,42 @@
 import { accessSync, constants, readFileSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { isAbsolute, join, relative, sep } from 'node:path';
 
 import { AGENT_RUNTIME_NPM_STABLE_TAG } from './releaseChannel.js';
 
-type ManagedPackageBinRequest = Readonly<{ workspaceDir: string; packageName: string; version: string; bin?: string }>;
+type ManagedPackageBinRequest = Readonly<{
+  workspaceDir: string; packageName: string; version: string; bin?: string; dependencyPins?: Readonly<Record<string, string>>;
+}>;
+
+function matchesDependencyPins(workspaceDir: string, packageRoot: string, pins: Readonly<Record<string, string>>): boolean {
+  const workspace = realpathSync(workspaceDir);
+  const localRequire = createRequire(join(realpathSync(packageRoot), 'package.json'));
+  return Object.entries(pins).every(([name, version]) => {
+    for (const searchDirectory of localRequire.resolve.paths(name) ?? []) {
+      const location = relative(workspace, searchDirectory);
+      if (isAbsolute(location) || location === '..' || location.startsWith(`..${sep}`)) continue;
+      try {
+        const metadata: unknown = JSON.parse(readFileSync(join(searchDirectory, name, 'package.json'), 'utf8'));
+        return !!metadata && typeof metadata === 'object' && 'name' in metadata && metadata.name === name
+          && 'version' in metadata && metadata.version === version;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'ENOENT' && code !== 'ENOTDIR') return false;
+      }
+    }
+    return false;
+  });
+}
 
 /** Installed npm metadata owns its executable name; a missing/ambiguous bin is unavailable. */
 function readManagedPackageBin(params: ManagedPackageBinRequest): Readonly<{ name: string; entry: string; version: string }> | null {
   try {
-    const metadata: unknown = JSON.parse(readFileSync(join(params.workspaceDir, 'node_modules', params.packageName, 'package.json'), 'utf8'));
+    const packageRoot = join(params.workspaceDir, 'node_modules', params.packageName);
+    const metadata: unknown = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
     if (!metadata || typeof metadata !== 'object' || !('name' in metadata) || metadata.name !== params.packageName
       || !('version' in metadata) || typeof metadata.version !== 'string' || !metadata.version.trim() || !('bin' in metadata)) return null;
     if (params.version !== AGENT_RUNTIME_NPM_STABLE_TAG && metadata.version !== params.version) return null;
+    if (params.dependencyPins && !matchesDependencyPins(params.workspaceDir, packageRoot, params.dependencyPins)) return null;
     const bins = typeof metadata.bin === 'string'
       ? { [params.packageName.split('/').at(-1)!]: metadata.bin }
       : metadata.bin && typeof metadata.bin === 'object' && !Array.isArray(metadata.bin) ? metadata.bin : null;

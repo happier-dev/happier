@@ -10,6 +10,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { t } from '@/text';
+import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 
 import type {
     ExternalSessionOperationActionRef,
@@ -33,7 +34,7 @@ export const ExternalSessionOperationSharedCard = React.memo(
          */
         onCheckAgain?: () => void;
         /** The transcript row owns focus once this card is removed or hydrates into another card. */
-        onTranscriptOperationActionTransition?: (kind: 'dismiss' | 'check_again') => void;
+        onTranscriptOperationActionTransition?: (kind: 'dismiss' | 'check_again', origin?: FocusReturnTarget) => void;
     }>) {
         const presentation = presentExternalSessionOperationShared(
             props.presentation,
@@ -47,6 +48,10 @@ export const ExternalSessionOperationSharedCard = React.memo(
             ? t('externalSessions.operationActionDismiss')
             : null;
         const onCheckAgain = props.onCheckAgain;
+        const checkAgainControl = React.useRef<FocusReturnTarget>(null);
+        const setCheckAgainControl = React.useCallback((control: FocusReturnTarget) => {
+            checkAgainControl.current = control;
+        }, []);
         const checkAgainTitle = onCheckAgain
             ? t('externalSessions.operationActionCheckAgain')
             : null;
@@ -106,13 +111,14 @@ export const ExternalSessionOperationSharedCard = React.memo(
                                     testID="external-session-operation-action-check-again"
                                     size="small"
                                     title={checkAgainTitle}
+                                    controlRef={setCheckAgainControl}
                                     onPress={() => {
                                         // The transcript row host owns this activation's focus
                                         // transition (arm, settle, and disarm on a settled attempt
                                         // that leaves the control in place). Arming a second,
                                         // card-local transition here would create duplicate focus
                                         // ownership for one activation.
-                                        props.onTranscriptOperationActionTransition?.('check_again');
+                                        props.onTranscriptOperationActionTransition?.('check_again', checkAgainControl.current);
                                         onCheckAgain();
                                     }}
                                     accessibilityLabel={readFailedSubtitle

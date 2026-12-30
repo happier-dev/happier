@@ -237,7 +237,9 @@ export async function assertPersonalHomeRelocationSourceAllowsActivation(dataDir
   }
   if (marker && marker.phase !== 'returning_to_source' && marker.phase !== 'returned_to_source') {
     throw new PersonalHomeRelocationSourceActivationBlockedError(
-      'This Personal Home is a stopped relocation source. Finish or recover the move before starting it.',
+      marker.phase === 'committed'
+        ? 'This Home has moved to another computer. Use it there. The copy on this computer stays stopped.'
+        : 'This Personal Home is a stopped relocation source. Finish or recover the move before starting it.',
     );
   }
 }

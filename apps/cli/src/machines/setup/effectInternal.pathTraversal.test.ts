@@ -210,6 +210,7 @@ it.skipIf(process.platform !== 'linux').each(['root CHECK', 'RunAs shim', 'owned
         const runNative = async ({ executable, args }: MachineSetupNativeCommand) => {
             if (executable === 'getent') return { code: 0, stdout: 'happier-agent:x:996:988::/var/lib/happier-agent:/usr/sbin/nologin\n', stderr: '' };
             if (executable === 'setfacl') {
+                if (args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
                 granted = true;
                 await chmod(String(args.at(-1)), 0o710);
                 return { code: 0, stdout: '', stderr: '' };

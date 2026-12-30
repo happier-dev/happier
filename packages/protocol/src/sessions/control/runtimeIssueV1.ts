@@ -1,5 +1,7 @@
+import { SPAWN_SESSION_ERROR_CODES } from '../creation/spawnSessionErrorCode.js';
 import { classifyProviderOutputFailure } from '../../providers/outputFailure.js';
 export { classifyProviderOutputFailure, type ProviderOutputFailureClassification } from '../../providers/outputFailure.js';
+import { PluginContributionLocalIdSchema } from '../../plugins/contributionIdentity.js';
 import { isPluginErrorData } from '../../plugins/errors.js';
 import { REASONING_EFFORT_NOT_ALLOWED, presentTeamReasoningEffortRefusal } from '../../providers/catalog/reasoningEffort.js';
 import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '../../actions/actionExecutionResult.js';
@@ -19,9 +21,13 @@ import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../strings/opaqueIdentifier.js';
 import { ProviderBrokerAdmissionFailureCodeV1Schema, type ProviderBrokerAdmissionFailureCodeV1 } from '../../providers/brokerAdmissionFailureCodeV1.js';
 import { TeamCredentialBrokerApplicationFailureCodeV1Schema } from '../../providers/brokerApplicationFailureCodeV1.js';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '../../teams/credentials/sessionBindingRejectionV1.js';
 import { TeamCredentialUsageLimitDenialV1Schema } from '../../teams/credentials/usageV1.js';
 import { ConnectedServicesDefaultUnavailableDetailsV1Schema } from '../../connect/connectedServiceUxDiagnostics.js';
 import { LocalServiceEstablishmentFailureV1Schema } from '../../local/services/launcher/establishmentFailureV1.js';
+
+/** ACP session open expired with these candidates in its private provider diagnostic. */
+export const ACP_MCP_STARTUP_TIMEOUT = 'acp_mcp_startup_timeout';
 
 export const AGENT_TURN_OUTPUT_LIMIT = 'agent_turn_output_limit';
 export const AGENT_TURN_OUTPUT_LIMIT_PREVIEW = 'The agent stopped at its output limit.';
@@ -66,6 +72,9 @@ export function formatCloudMessageRefusalPreview(httpStatus: number | undefined)
   return `The Cloud vendor refused the message${httpStatus === undefined ? '' : ` (HTTP ${httpStatus})`}.`;
 }
 
+export const GEMINI_ACP_CREDENTIALS_UNAVAILABLE = 'gemini_acp_credentials_unavailable';
+export const GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE = 'gemini_acp_vertex_configuration_incomplete';
+
 /** Closed startup diagnostics shared by Agent adapters and the host issue projector. */
 export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   agent_startup_rpc_rejected: 'Agent startup was rejected by its native API',
@@ -85,6 +94,8 @@ export const AGENT_STARTUP_FAILURE_PREVIEWS = {
   codex_continuation_unreachable: 'The saved conversation is unavailable. Continue from this Session’s history.',
   cursor_workspace_trust_required: 'Cursor needs you to trust this folder first. On the machine, run cursor-agent in the folder and trust it, then start the session again.',
   gemini_workspace_trust_required: 'Gemini can’t approve edits by itself in a folder you haven’t trusted. On the machine, run gemini in the folder and trust it, then start the session again. Or choose a permission mode that asks first.',
+  [GEMINI_ACP_CREDENTIALS_UNAVAILABLE]: 'Gemini ACP auth requires GEMINI_API_KEY, GOOGLE_API_KEY, or complete Vertex env with GOOGLE_GENAI_USE_VERTEXAI, GOOGLE_CLOUD_PROJECT, and GOOGLE_CLOUD_LOCATION.',
+  [GEMINI_ACP_VERTEX_CONFIGURATION_INCOMPLETE]: 'Gemini Vertex ACP auth requires GOOGLE_GENAI_USE_VERTEXAI with GOOGLE_CLOUD_PROJECT and GOOGLE_CLOUD_LOCATION.',
   codex_refresh_free_auth_unsupported: 'Agent startup authentication is unavailable',
   cloud_permission_policy_unsupported: 'This cloud Agent cannot follow the permission chosen for this message. Choose another permission and edit the message to send it again, or start a new Session on your own computer.',
   cloud_agent_unreachable: 'This Agent’s cloud can’t be reached, so your message wasn’t sent. Send it again once the cloud can be reached.',
@@ -194,6 +205,7 @@ export const SESSION_PREPARATION_FAILURE_PREVIEWS = {
   ...AGENT_ISOLATION_LAUNCH_MATERIAL_FAILURE_PREVIEWS,
   ACCOUNT_SETTINGS_SCOPE_CHANGED: 'Account Settings changed during startup. Retry starting the session.',
   connected_service_auth_group_authority_group_missing: 'The pool this Session used was deleted. Choose another account.',
+  connected_service_credential_reconnect_required: 'The account this session uses is signed out. Sign it in again or choose another account.',
   no_eligible_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
   no_eligible_group_member: 'No eligible Connected Account is available. Review Connected Accounts, then retry the session.',
   connected_account_purpose_catalog_unavailable: 'Default Connected Accounts are temporarily unavailable. Retry starting the session.',
@@ -248,6 +260,16 @@ export function readSessionPreparationFailureCode(value: unknown): SessionPrepar
   return brokerCode.success ? brokerCode.data : null;
 }
 
+/** The fixed native summary for a configuration refusal, with no parser diagnostics. */
+export function readSessionStartupConfigurationRefusalPreview(
+  value: unknown,
+  failureCause?: Pick<z.infer<typeof SessionRuntimeFailureCauseV1Schema>, 'code' | 'failureReason'>,
+): string | null {
+  return (value === 'agent_startup_rpc_rejected' || failureCause?.code === 'agent_startup_rpc_rejected')
+    && failureCause?.failureReason === 'session_configuration_invalid'
+    ? 'failed to load configuration' : null;
+}
+
 /** The person-facing cause of a closed startup failure, or null when the code names no startup failure. */
 export function readSessionStartupFailurePreview(
   value: unknown,
@@ -264,6 +286,8 @@ export function readSessionStartupFailurePreview(
     && failureCause?.failureReason === 'model_selection_required') {
     return 'Choose an explicit model before starting this session. The connected account has no verified default model.';
   }
+  const configurationRefusal = readSessionStartupConfigurationRefusalPreview(value, failureCause);
+  if (configurationRefusal) return configurationRefusal;
   if (value === 'preparation_pending' && failureCause?.code === 'encryption-material-unavailable') {
     return 'This Machine needs Account encryption access to open the Prompt Library before starting this Session.';
   }
@@ -455,6 +479,23 @@ export const RunnerDaemonPluginServicesPreparationCauseV1Schema = lazyZodSchema(
 export type RunnerDaemonPluginServicesPreparationCauseV1 =
   z.infer<typeof RunnerDaemonPluginServicesPreparationCauseV1Schema>;
 
+const ComposerAttachmentPluginRepairCodeSchema = lazyZodSchema(() => z.enum([
+  'plugin_daemon_module_load_failed',
+  'plugin_account_execution_artifact_unavailable',
+  'composer_attachment_unavailable',
+  'composer_attachment_callback_unavailable',
+  'composer_attachment_callback_failed',
+]));
+
+export function readComposerAttachmentPluginRepairCode(code: unknown) {
+  return ComposerAttachmentPluginRepairCodeSchema.safeParse(code).data;
+}
+
+export function isComposerAttachmentResolutionIssue(issue: SessionRuntimeIssueV1): boolean {
+  return issue.source === 'dependency_failure'
+    && (issue.failureCause?.code ?? issue.code).startsWith('composer_attachment_resolution_');
+}
+
 /** Content-free native carrier diagnostics; never a credential refusal or authority fact. */
 export const SessionRuntimeCarrierFailureV1Schema = lazyZodSchema(() => z.strictObject({
   closingSide: z.enum(['initiator', 'broker', 'peer_or_transport', 'unknown']),
@@ -541,6 +582,7 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
     temporaryThrottle: z.optional(SessionRuntimeTemporaryThrottleDetailsV1Schema),
     inputRejected: z.optional(z.literal(true)),
     failureCause: z.optional(SessionRuntimeFailureCauseV1Schema),
+    attachmentPluginRepairCode: z.optional(ComposerAttachmentPluginRepairCodeSchema),
     agentProcessExitAfterSwitch: z.optional(SessionRuntimeAgentProcessExitAfterSwitchDetailsV1Schema),
   }));
   return z.codec(z.unknown(), output, {
@@ -549,6 +591,33 @@ export const SessionRuntimeIssueV1Schema = lazyZodSchema(() => {
   });
 });
 export type SessionRuntimeIssueV1 = z.infer<typeof SessionRuntimeIssueV1Schema>;
+
+const SESSION_STARTUP_PHASES: ReadonlySet<string> = new Set(['authentication', 'client_start', 'thread_open']);
+
+/** Lifecycle evidence that startup ended before the Session began processing input. */
+export function hasFailedSessionStartupV1(session: Readonly<{
+  active: boolean;
+  latestTurnStatus?: string | null;
+  latestReadyEventSeq?: number | null;
+  pendingCount?: number | null;
+  latestTurnAuthorityInput?: unknown;
+  lastRuntimeIssue?: SessionRuntimeIssueV1 | null;
+}>): boolean {
+  const issue = session.lastRuntimeIssue;
+  return !session.active && session.latestTurnStatus === 'failed' && session.latestReadyEventSeq == null
+    && (session.pendingCount ?? 0) === 0 && session.latestTurnAuthorityInput == null
+    && issue?.scope === 'primary_session' && issue.status === 'failed'
+    && ((issue.failureCause !== undefined && SESSION_STARTUP_PHASES.has(issue.failureCause.phase)) || issue.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK);
+}
+
+/** A shared Session has readers beyond the recipient admitted by the credential owner. */
+export function projectTeamCredentialRuntimeIssueForSharedSessionV1(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+    if (issue.source !== 'team_credential') return issue;
+    const reason = issue.teamCredential?.reasonCode ?? issue.failureCause?.code ?? issue.code;
+    if (reason !== 'disabled' && reason !== 'shared_connection_off') return issue;
+    const { v, scope, status, occurredAt, source, sessionSeq, agentId, agentTurnId, inputRejected } = issue;
+    return { v, scope, status, occurredAt, source, sessionSeq, agentId, agentTurnId, inputRejected, code: 'resource_forbidden' };
+}
 
 /** Closed preview for an Agent that reports losing its provider during a turn. */
 export function readProviderConnectionLostPreview(code: SessionRuntimeIssueV1['code'] | undefined): string | undefined {
@@ -631,6 +700,14 @@ export function readSessionRuntimeFailureCause(
     }
   }
   if (parsed.success) return parsed.data;
+  if (phase && rawCode === 'session_team_credential_binding_rejected') {
+    const refusal = SessionTeamCredentialBindingMutationRejectionV1Schema.safeParse({
+      code: rawCode, reason: readDataField(error, 'reason'),
+    });
+    if (refusal.success) return {
+      code: refusal.data.code, phase, failureReason: 'permission_denied', providerErrorCode: refusal.data.reason, retryable: false,
+    };
+  }
   const privacyFailure = phase && readDataField(error, 'code') === 'metadata_privacy_upgrade_required'
     ? { code: 'metadata_privacy_upgrade_required', phase, failureReason: 'session_configuration_invalid', retryable: false } as const
     : undefined;
@@ -646,19 +723,25 @@ export function readSessionRuntimeFailureCause(
   if ((phase === 'client_start' || phase === 'turn_start') && action.success && (
     action.data.phase === 'managed_service.establishment'
     || (action.data.phase === 'managed_service.health' && action.data.errorCode === 'plugin_managed_server_process_exited')
+    || (rawCode === 'plugin_managed_service_establishment_failed' && action.data.errorCode === 'plugin_exec_system_tool_unavailable')
   )) {
     const errorCode = action.data.errorCode;
     const serviceDetails = readDataField(providerError, 'details');
+    let providerExitCode: number | undefined;
     let message: string | undefined;
     switch (errorCode) {
       case 'plugin_managed_server_process_exited': {
         const evidence = LocalServiceEstablishmentFailureV1Schema.safeParse(readDataField(serviceDetails, 'establishmentFailure'));
         const exit = evidence.data;
-        message = exit?.exitCode !== undefined ? `Managed server exited with code ${exit.exitCode}`
+        providerExitCode = exit?.exitCode;
+        message = exit?.lastStderrLine ?? (exit?.exitCode !== undefined ? `Managed server exited with code ${exit.exitCode}`
           : exit?.signal !== undefined && /^SIG[A-Z0-9]+$/u.test(exit.signal) ? `Managed server exited on ${exit.signal}`
-            : 'Managed server exited during startup';
+            : 'Managed server exited during startup');
         break;
       }
+      case 'plugin_exec_system_tool_unavailable':
+        message = 'The program this Agent needs was not found on this computer. Install it, then try again.';
+        break;
       case 'plugin_managed_server_process_identity_unavailable':
         message = readDataField(serviceDetails, 'reason') === 'helper_missing'
           ? 'Managed server process identity helper is missing (helper_missing)'
@@ -674,7 +757,7 @@ export function readSessionRuntimeFailureCause(
     }
     if (message && errorCode) return {
       phase: 'client_start', code: 'agent_startup_transport_failed', failureReason: 'unknown',
-      actionCause: action.data, providerErrorCode: errorCode, providerErrorMessage: message,
+      actionCause: action.data, providerErrorCode: providerExitCode ?? errorCode, providerErrorMessage: message,
       ...(action.data.httpStatus === null ? {} : { httpStatus: action.data.httpStatus }),
     };
   }
@@ -699,8 +782,19 @@ export function projectSessionRuntimeFailureCause(
   actionPhase?: string,
 ): SessionRuntimeIssueV1['failureCause'] {
   if (error === undefined) return undefined;
-  return readSessionRuntimeFailureCause(error, phase)
-    ?? readSessionRuntimeFailureCause({ failureCause: projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: false }) }, phase);
+  const retained = readSessionRuntimeFailureCause(error, phase);
+  if (retained) return retained;
+  const actionCause = projectActionFailureCauseV1(error, actionPhase, { allowUnknownErrorCode: false });
+  const projected = readSessionRuntimeFailureCause({ failureCause: actionCause }, phase);
+  if (projected && phase === 'client_start' && actionCause.phase === 'capabilities.preflight.models'
+    && actionCause.errorCode === 'plugin_exec_system_tool_unavailable') {
+    const details = readDataField(error, 'details');
+    const toolId = PluginContributionLocalIdSchema.safeParse(readDataField(details, 'toolId'));
+    if (readDataField(details, 'kind') === 'systemToolUnavailable' && toolId.success) {
+      return { ...projected, providerErrorMessage: `No runnable executable for ${toolId.data} was found on this machine.` };
+    }
+  }
+  return projected;
 }
 
 /** Decode vendor codes without carrying provider prose into public causes. */
@@ -779,6 +873,13 @@ export function readSessionRuntimeIssueNativeAuthAgentId(
   return issue?.source === 'auth_error'
     && (issue.code === 'provider_endpoint_auth_required' || issue.code === 'codex_refresh_free_auth_unsupported')
     ? issue.agentId || null : null;
+}
+
+/** Whether the account a Turn ran on has to be signed in again. A limit that names the same account is not. */
+export function isSessionRuntimeIssueSignInFailure(issue: Pick<SessionRuntimeIssueV1, 'source' | 'failureCause'>): boolean {
+  const reason = issue.failureCause?.failureReason;
+  return issue.source === 'auth_error'
+    && (reason === 'authentication_required' || reason === 'auth_expired' || reason === 'refresh_failed');
 }
 
 export type SessionRuntimeIssueSignInRecovery = Readonly<{

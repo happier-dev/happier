@@ -23,6 +23,33 @@ installCodeViewCommonModuleMocks({
 });
 
 describe('native review block reading continuity', () => {
+    it('reveals the same caption again after the reader scrolls away with inline comments on', async () => {
+        const { ChangedFilesReviewDiffBlock } = await import('./ChangedFilesReviewDiffBlock');
+        const source = createChangedFilesReviewDiffStateSource();
+        source.setDiffState('a.txt', { status: 'loaded', diff: '@@ -1 +1 @@\n-old\n+new', error: null });
+        let scrollY = 0;
+        const externalScrollView = {
+            scrollRef: { current: { scrollTo: ({ y }: { y: number }) => { scrollY = y; } } },
+            contentRef: { current: {} as View }, offsetRef: { current: 0 },
+        };
+        const props = { theme: createThemeFixture(), sessionId: 's', snapshotSignature: null, filePath: 'a.txt',
+            diffStateSource: source, reviewCommentsEnabled: true, reviewCommentDrafts: [], externalScrollView };
+        const view = (scrollToLineRequestId: number) => <ChangedFilesReviewDiffBlock {...props}
+            hunkNotes={{ placement: 'inline', columnWidth: 0, render: () => null, lineCaptions: (_path, _diff, renderDiff) =>
+                renderDiff({ scrollToLineId: 'a:2', scrollToLineRequestId }) }} />;
+        const screen = await renderScreen(view(1), {
+            createNodeMock: () => ({
+                measureLayout: (_relative: unknown, found: (x: number, y: number, width: number, height: number) => void) => found(0, 240, 400, 22),
+            }),
+        });
+        try {
+            expect(scrollY).toBe(240);
+            scrollY = 320;
+            await screen.update(view(2));
+            expect(scrollY).toBe(240);
+        } finally { await screen.unmount(); }
+    });
+
     it.each([false, true])('retains the visible passage when the diff store refreshes, comments=%s', async (reviewCommentsEnabled) => {
         const { ChangedFilesReviewDiffBlock } = await import('./ChangedFilesReviewDiffBlock');
         const source = createChangedFilesReviewDiffStateSource();

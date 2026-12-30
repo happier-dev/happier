@@ -96,6 +96,7 @@ import {
 } from '../../teams/projections.js';
 import {
   TeamCreateInputV1Schema,
+  TeamGetInputV1Schema,
   TeamPolicySetInputV1Schema,
   TeamRefInputV1Schema,
   TeamUpdateInputV1Schema,
@@ -134,6 +135,15 @@ import { TeamMembershipHistoryInputV1Schema, TeamMembershipHistoryReadinessV1Sch
 
 const TEAM_MEMBER_ADD_TITLE = 'Add Team member';
 const TEAM_ID_FIELD = approvalField('teamId', 'Team ID', { required: true });
+/** A person approves a seat where its price is shown, so a form does not offer it; a value already there stays in view. */
+const SEAT_APPROVED = { op: 'truthy', path: 'approveSeat' } as const;
+const APPROVE_SEAT_FIELD = approvalField('approveSeat', 'Approve the seat’s charge', { widget: 'boolean', visibleWhen: SEAT_APPROVED });
+/** The approval with the price it was given for. Without the approval those two are never read. */
+const APPROVE_SEAT_FIELDS = [
+  APPROVE_SEAT_FIELD,
+  approvalField('renewalShown', 'Renew a plan that is set to end', { visibleWhen: SEAT_APPROVED }),
+  approvalField('purchaseShown', 'Plan shown for a seat purchase', { visibleWhen: SEAT_APPROVED }),
+];
 const TEAM_POLICY_INPUT_HINTS = {
   description: 'Change the Team’s policies for Sessions, sharing, history and access.',
   fields: [
@@ -145,11 +155,15 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('admissionMode', 'Admission mode'),
   approvalField('autoApproveSeats', 'Charge new seats without asking'),
   approvalField('usageBudgets', 'Monthly budgets in US dollars, for information only', { widget: 'json' }),
-  approvalField('authenticationPolicy.mode', 'Authentication policy'),
+  approvalField('authenticationPolicy.mode', 'Authentication policy', { widget: 'select', options: [
+    { value: 'inherit', label: 'Same as the Home' }, { value: 'restricted', label: 'Restricted' },
+  ] }),
   approvalField('authenticationPolicy.accepted', 'Accepted sign-in methods', { widget: 'json' }),
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedTeamDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
+  approvalField('managedSettings', 'Member setting choices', { widget: 'json' }),
+  approvalField('managedFixedSetting', 'Team requirement', { widget: 'json' }),
 ] };
 /** The review reads the replaced defaults by the words the Team page uses. */
 const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
@@ -512,7 +526,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, typeof TeamComputeMachineStopInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, typeof TeamComputeMachineDeleteInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
   ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
-  ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.get', typeof TeamGetInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
   ActionSpec<typeof TEAM_BILLING_CANCEL_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamBillingCancellationV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
@@ -975,7 +989,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     sideEffectClass: 'read',
     cliPath: ['teams', 'get'],
     path: '/v1/teams/get',
-    inputSchema: TeamRefInputV1Schema,
+    inputSchema: TeamGetInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
     inputHints: { description: 'Read one Team as the authenticated Account sees it.', fields: [TEAM_ID_FIELD] },
   }),
@@ -1032,6 +1046,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('requestId', 'Seat request ID', { required: true }),
       approvalField('decision', 'Decision', { required: true }),
       approvalField('renewalShown', 'Renew a plan that is set to end'),
+      approvalField('purchaseShown', 'Plan shown for a seat purchase'),
     ] },
   }),
   homeDomainActionRow({
@@ -1181,7 +1196,11 @@ function createTeamActionSpecs(): TeamActionSpecs {
     },
     // The default approval profile decides what members' later Sessions may do without asking. These saves
     // replace the stored defaults, so leaving the profile out removes it.
-    permissionChangingForInput: input => countTeamManagedDefaultsEditsV1(readRecord(input)) > 0,
+    permissionChangingForInput: input => {
+      const patch = readRecord(input);
+      return patch.managedSettings === undefined && patch.managedFixedSetting === undefined
+        && countTeamManagedDefaultsEditsV1(patch) > 0;
+    },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },
@@ -1331,7 +1350,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       },
       referenceForField: homeAccountApprovalReferenceForField(ACCOUNT_ID_FIELD.path),
     },
-    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin waits for an owner.',
+    description: 'Admit an existing Home Account to a Team with an explicit role and history horizon. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge in the same question; without it, or from anyone else, a member or admin is added once the seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'add'],
@@ -1343,8 +1362,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       ACCOUNT_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
-      approvalField('approveSeat', 'Approve the seat’s charge'),
-      approvalField('renewalShown', 'Renew a plan that is set to end'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1353,7 +1371,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Set Team member role',
     approvalPresentation: { summary: (_input, context) =>
       context?.teamMemberSeat ? `Set Team member role. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
-    description: 'Change one member\'s Team role. The Team refuses to strand its final active owner.',
+    description: 'Change one member\'s Team role. The Team refuses to strand its final active owner. A role that needs a new paid seat takes effect once that seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'role', 'set'],
@@ -1364,8 +1382,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
       approvalField('role', 'Team role', { required: true }),
-      approvalField('approveSeat', 'Approve the seat’s charge'),
-      approvalField('renewalShown', 'Renew a plan that is set to end'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1387,7 +1404,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     title: 'Reactivate Team member',
     approvalPresentation: { summary: (_input, context) =>
       context?.teamMemberSeat ? `Reactivate Team member. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null },
-    description: 'Lift a suspension and restore that membership\'s access.',
+    description: 'Lift a suspension and restore that membership\'s access. If that needs a new paid seat, it takes effect once that seat is confirmed. The request is listed under Seats in the Team\'s settings.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'members', 'reactivate'],
@@ -1397,8 +1414,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     inputHints: { description: 'Lift a suspension and restore that membership\'s access.', fields: [
       TEAM_ID_FIELD,
       MEMBERSHIP_ID_FIELD,
-      approvalField('approveSeat', 'Approve the seat’s charge'),
-      approvalField('renewalShown', 'Renew a plan that is set to end'),
+      ...APPROVE_SEAT_FIELDS,
     ] },
   }),
   homeDomainActionRow({
@@ -1634,7 +1650,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     approvalPresentation: {
       summary: (_input, context) => context?.teamMemberSeat ? `Invite to Team. ${describeTeamMemberSeatApproval(context.teamMemberSeat)}` : null,
     },
-    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner sets approveSeat to approve the charge that comes when the person joins; without it, or from anyone else, a member or admin waits for an owner then.',
+    description: 'Create a Team invitation. Accepting it admits a person to Team work. On a Team that pays per seat, a Team owner can approve the seat price shown for joining. A purchase beyond those terms waits for the owner.',
     safety: 'danger',
     sideEffectClass: 'danger', changesAccount: true,
     cliPath: ['teams', 'invitations', 'create'],
@@ -1646,7 +1662,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
       approvalField('recipientEmail', 'Recipient email'),
       approvalField('role', 'Team role', { required: true }),
       approvalField('historyAccess', 'History access', { required: true }),
-      approvalField('approveSeat', 'Approve the seat’s charge'),
+      APPROVE_SEAT_FIELD,
     ] },
     // Requesters receive safe observations. Only the approving user's live
     // invocation receives the bearer; the shared approval owner enforces custody.

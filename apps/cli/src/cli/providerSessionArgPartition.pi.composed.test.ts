@@ -7,6 +7,12 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { buildHappySessionControlArgs } from '@/daemon/sessionSpawnArgs';
 import { projectAgentCliSessionCommandCatalogEntry } from '@/plugins/projection/registry/agentCatalogEntryHooks';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
+import { createStablePluginEventsBroker } from '@/plugins/runtime/invocation/services/events';
+import {
+  createAccountSettingsBackedSettingsRecordStore,
+  createStablePluginSettingsHost,
+  readPluginSettingsValuesWithDefaults,
+} from '@/plugins/runtime/invocation/services/settings';
 import { partitionProviderSessionArgs } from './providerSessionArgPartition';
 
 it.each(['--continue', '-c'])('opens the newest Pi conversation with %s from a daemon launch', async flag => {
@@ -38,4 +44,45 @@ it.each(['--continue', '-c'])('opens the newest Pi conversation with %s from a d
   });
   expect(result.resume).toBe('newest');
   expect(parsed.typedText).toBeUndefined();
+});
+
+it('uses the released Pi Account setting when starting the terminal and honors a later scoped override', async () => {
+  const plugin = await createPluginTestkit({ manifest: PI_PLUGIN.manifest, module: PI_PLUGIN });
+  onTestFinished(() => plugin.dispose());
+  const declaration = PI_PLUGIN.manifest.contributes.settings.find(row => row.id === 'agent-settings')!;
+  const pluginId = PI_PLUGIN.manifest.id;
+  let scopedValues: Readonly<Record<string, boolean>> = {};
+  const host = createStablePluginSettingsHost({
+    declarations: [{ pluginId, contribution: declaration }],
+    recordStore: createAccountSettingsBackedSettingsRecordStore({
+      async bindOperation() {
+        return {
+          async readRecord() { return { status: 'present', revision: 1, values: scopedValues }; },
+          async writeRecord() { throw new Error('Legacy Settings reads must not write'); },
+        };
+      },
+    }),
+    broker: createStablePluginEventsBroker(),
+  });
+  const settings = host.bind({
+    plugin: { id: pluginId, version: PI_PLUGIN.manifest.version },
+    contribution: { id: 'pi', qualifiedId: `${pluginId}/agents/pi` },
+    occurrenceId: 'pi-terminal-settings', correlationId: 'pi-terminal-settings', surface: 'cli',
+    signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+  })!.forScope({ kind: 'account' });
+  const entry = projectAgentCliSessionCommandCatalogEntry({
+    agentId: 'pi', cliSessionCommand: plugin.registration('agents', 'pi')!.cliSessionCommand!,
+    resolvePluginSettings: async () => ({
+      account: await readPluginSettingsValuesWithDefaults(settings, {
+        releasedAccountSettings: { settings: { piNativeTerminalEnabled: true }, hostDefaults: {} },
+      }),
+    }),
+  });
+  const start = () => entry.resolveSessionRuntimePreferences!({
+    parsed: { agentArgs: [] }, settings: {}, environment: {},
+    isExplicitCliSubcommand: true, startOrigin: 'terminal',
+  });
+  await expect(start()).resolves.toMatchObject({ startingMode: 'terminal' });
+  scopedValues = { piNativeTerminalEnabled: false };
+  expect((await start()).startingMode).toBeUndefined();
 });

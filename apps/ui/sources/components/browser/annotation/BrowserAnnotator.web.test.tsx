@@ -2,8 +2,9 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import type { ImageMarksDocumentV1 } from '@happier-dev/protocol';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
@@ -18,7 +19,10 @@ vi.mock('@/components/ui/media/annotation/AnnotatorCanvas', () => ({
 }));
 webCanvas.Canvas = (await import('@/components/ui/media/annotation/AnnotatorCanvas.web')).AnnotatorCanvas;
 
+vi.mock('@/components/ui/forms/MultiTextInput', async () => await import('@/components/ui/forms/MultiTextInput.web'));
+
 const { BrowserAnnotatorBar, BrowserAnnotatorMount, BrowserAnnotatorStage, useBrowserAnnotatorHost } = await import('./BrowserAnnotator');
+const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
 import type { BrowserAnnotatorSession } from './BrowserAnnotator';
 import type { ImageAnnotator } from '@/components/ui/media/annotation';
 
@@ -47,7 +51,8 @@ function Host(props: Readonly<{ session: BrowserAnnotatorSession; pageRect?: Par
     const { annotator, onAnnotator, control } = useBrowserAnnotatorHost(props.session, props.pageRect ?? null);
     return (
         <>
-            <BrowserAnnotatorMount key={props.session.heldPictureId ?? props.session.draftId} session={props.session} onAnnotator={onAnnotator} />
+            <BrowserAnnotatorMount key={props.session.heldPictureId ?? props.session.draftId} session={props.session} onAnnotator={onAnnotator}
+                editingPaused={control.attach.busy} />
             {annotator ? <BrowserAnnotatorBar annotator={annotator} phone={false} onClose={control.close} attach={control.attach} escapeScope={control.escapeScope} /> : null}
             {annotator ? <BrowserAnnotatorStage annotator={annotator} session={props.session} phone={false} control={control} /> : null}
         </>
@@ -58,6 +63,7 @@ function mount(overrides: Partial<BrowserAnnotatorSession> = {}) {
     const calls: string[] = [];
     const session: BrowserAnnotatorSession = {
         source,
+        draftId: 'test-draft',
         document: blank,
         comment: '',
         pageLabel: 'Fieldnote — Checkout',
@@ -78,6 +84,15 @@ const byTestId = (container: Element, id: string) => container.querySelector<HTM
 const press = (node: HTMLElement | null) => act(async () => { node?.click(); await Promise.resolve(); });
 
 describe('BrowserAnnotator', () => {
+    beforeAll(() => {
+        const rect = new DOMRect(0, 0, 1, 16);
+        Object.defineProperty(Range.prototype, 'getClientRects', { configurable: true, value: () => [rect] });
+        Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => rect });
+    });
+    afterAll(() => {
+        Reflect.deleteProperty(Range.prototype, 'getClientRects');
+        Reflect.deleteProperty(Range.prototype, 'getBoundingClientRect');
+    });
     afterEach(() => { document.body.replaceChildren(); });
 
     it('offers Element only with a page to ask, and lands the comment before one attach', async () => {
@@ -144,7 +159,8 @@ describe('BrowserAnnotator', () => {
             const root = createRoot(container);
             const show = (next: BrowserAnnotatorSession) => act(async () => { root.render(<Host session={next} pageRect={pageRect} />); });
             await show(session);
-            return { container, show };
+            const unmount = () => act(async () => root.unmount());
+            return { container, show, unmount };
         };
         /** Only what a person can see: nothing inside a transparent box. */
         const seen = (container: Element, uri: string) => [...container.querySelectorAll<HTMLElement>('img')].some((picture) => {
@@ -156,6 +172,107 @@ describe('BrowserAnnotator', () => {
         const top = (container: Element) => [...container.querySelectorAll('img')].at(-1)?.getAttribute('src');
         const A = 'data:image/png;base64,AAAA';
         const B = 'data:image/png;base64,BBBB';
+
+        it.each([{ ok: true }, { ok: false }])('pauses marks and comment until Attach settles ($ok)', async (result) => {
+            let latest = marked;
+            const changes: ImageMarksDocumentV1[] = [];
+            const pending = createDeferred<Readonly<{ ok: boolean }>>();
+            const onAttach = vi.fn(() => pending.promise);
+            const session: BrowserAnnotatorSession = {
+                source, draftId: 'test-draft', document: marked, comment: 'Check the total', pageLabel: 'Checkout',
+                onDocumentChange: (next) => { changes.push(next); latest = next; },
+                onCancel: () => {},
+                onAttach,
+            };
+            const container = document.createElement('div');
+            document.body.appendChild(container);
+            const root = createRoot(container);
+            SVGElement.prototype.animate = () => ({} as Animation);
+            try {
+                await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}><Host session={session} /></KeyboardShortcutProvider>));
+                await layOut();
+                await load(source.uri);
+                const input = container.querySelector<HTMLElement>('[contenteditable]')!;
+                expect(input.textContent).toBe('Check the total');
+                await press(byTestId(container, 'annotator-tool-arrow'));
+                const canvas = container.querySelector<SVGSVGElement>('svg[data-testid="annotator-canvas"]')!;
+                canvas.setPointerCapture = () => {};
+                canvas.getBoundingClientRect = () => new DOMRect(0, 0, 608, 456);
+                const draw = async (x: number) => await act(async () => {
+                    for (const [type, end] of [['pointerdown', false], ['pointermove', true], ['pointerup', true]] as const) {
+                        const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x + (end ? 60 : 0), clientY: end ? 130 : 50 });
+                        Object.defineProperty(event, 'pointerId', { value: 1 });
+                        Object.defineProperty(event, 'pointerType', { value: 'mouse' });
+                        canvas.dispatchEvent(event);
+                    }
+                });
+                await draw(70);
+                expect(latest.marks).toHaveLength(2);
+                const original = latest;
+                await press(byTestId(container, 'browser-annotator-attach'));
+                expect(onAttach).toHaveBeenCalledTimes(1);
+                await draw(230);
+                await press(byTestId(container, 'annotator-undo'));
+                await act(async () => { canvas.dispatchEvent(new KeyboardEvent('keydown', {
+                    bubbles: true, cancelable: true, key: 'z', code: 'KeyZ', ctrlKey: true,
+                })); });
+                expect({ changes, commentEditable: input.getAttribute('contenteditable') }).toEqual({
+                    changes: [original], commentEditable: 'false',
+                });
+                await act(async () => pending.resolve(result));
+                if (!result.ok) {
+                    expect(input.textContent).toBe('Check the total');
+                    expect(input.getAttribute('contenteditable')).toBe('true');
+                    await press(byTestId(container, 'annotator-undo'));
+                    expect(latest).toEqual(marked);
+                }
+            } finally {
+                await act(async () => root.unmount());
+                Reflect.deleteProperty(SVGElement.prototype, 'animate');
+            }
+        });
+
+        it('keeps overlapping attachments busy only in their own views', async () => {
+            const firstUpload = createDeferred<Readonly<{ ok: boolean }>>();
+            const secondUpload = createDeferred<Readonly<{ ok: boolean }>>();
+            const first: BrowserAnnotatorSession = {
+                source: { ...source, uri: A }, draftId: 'draft-view-a', document: marked, comment: 'First view', pageLabel: 'Checkout',
+                onCancel: () => {}, onAttach: () => firstUpload.promise,
+            };
+            const second: BrowserAnnotatorSession = {
+                ...first, source: { ...source, uri: B }, draftId: 'draft-view-b', comment: 'Second view',
+                onAttach: () => secondUpload.promise,
+            };
+            const { container, show, unmount } = await open(first);
+            const editable = () => container.querySelector('[contenteditable]')?.getAttribute('contenteditable');
+            try {
+                await layOut();
+                await load(A);
+                await press(byTestId(container, 'browser-annotator-attach'));
+                expect(editable()).toBe('false');
+
+                await show(second);
+                await load(B);
+                expect(editable()).toBe('true');
+                await press(byTestId(container, 'browser-annotator-attach'));
+                expect(editable()).toBe('false');
+
+                await show(first);
+                expect(editable()).toBe('false');
+                await show(second);
+                await act(async () => firstUpload.resolve({ ok: true }));
+                expect(editable()).toBe('false');
+                await act(async () => secondUpload.resolve({ ok: false }));
+                expect(editable()).toBe('true');
+                expect(container.querySelector('[contenteditable]')?.textContent).toBe('Second view');
+            } finally {
+                await act(async () => {
+                    firstUpload.resolve({ ok: false });
+                    secondUpload.resolve({ ok: false });
+                });
+                await unmount();
+            }
+        });
 
         it('leaves the live page in view until the first picture is loaded and has its size', async () => {
             const { container } = await open(held('a', A));

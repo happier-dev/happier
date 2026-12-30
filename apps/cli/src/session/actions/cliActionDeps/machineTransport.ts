@@ -1,11 +1,12 @@
-import { isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
+import { MACHINE_VITALS_GET_ACTION_ID_V1, isWorkflowMachineVitalsReadActionIdV1 } from '@happier-dev/protocol/actions/specs/machineVitalsActionIdsV1';
+import { readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isActionRefusedWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1, readProjectExecutionOutputMachineAdmissionMethodV1, readSessionAgentReadinessChildActionV1, resolveCapabilityInvocationExternalActionEffectV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { readHostAdmittedReviewedChildV1, readHostReviewedChildOriginalAuthorizationV1, readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import type { CliActionDepsParams } from './types';
-import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { readExternalActionHandoffControllerV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readExternalActionBindingAuthority } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { ACTION_ID_FAMILIES_V1, ActionIdSchema, ACTION_INVOKE_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_ROLLBACK_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isWorkspaceSyncRelationshipWriteActionId, isLocalServiceStopActionIdV1, isReviewScmPreparationEffectV1, isCodeIntelligenceQueryKindForAction } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -40,6 +41,11 @@ import { readContextRetainedVerifiedExternalActionRequester, readRetainedVerifie
 import { areServerProfileIdentifiersEquivalent } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { canUseAuthenticatedLocalRequesterForScmRpc } from '@/scm/actions/placement';
 import { readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
+import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { isPressedMachineSetupStepV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+
+import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isScopedDetachedRunActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 
 export { executionRunAuthorityCeiling } from '@/session/transport/rpc/machineRpc';
 
@@ -48,7 +54,11 @@ export function requiresWorkflowMachineActionAdmission(actionId: string, context
   'actionCaller' | 'actionRequestId' | 'externalActionExecutionAuthorization'>): boolean {
   const caller = context?.actionCaller;
   if (caller?.kind !== 'workflowRun') return false;
-  const origin = context?.externalActionExecutionAuthorization?.binding.workflowActionOrigin;
+  const binding = context?.externalActionExecutionAuthorization?.binding;
+  // The Home already signed this step for the person who started the Run; the computer's owner never signs it again.
+  if (binding && binding.actionId === actionId && isPressedMachineSetupStepV1(binding)
+    && binding.enrolledWorkflowRunStep?.runId === caller.runId) return false;
+  const origin = binding?.workflowActionOrigin;
   const parent = caller.authorization.reviewedChild?.actionId
     ?? caller.authorization.externalActionExecutionAuthorization?.binding.actionId;
   const setupInstall = actionId === SESSION_AGENT_READINESS_CHILDREN_V1.acquire.action
@@ -57,9 +67,11 @@ export function requiresWorkflowMachineActionAdmission(actionId: string, context
     && (!origin || origin.runId !== caller.runId || origin.requestId !== context?.actionRequestId);
 }
 
-/** An admitted options read may ask its own Machine for the Agent choices those options list. */
+/** An admitted options read may ask its own Machine for the Agent choices and volumes those options list. */
 function isOptionsInventoryProbe(rootActionId: string | undefined, method: string, request: unknown, effectActionId: string | undefined): boolean {
-  if (rootActionId !== 'action.options.resolve' || method !== RPC_METHODS.CAPABILITIES_INVOKE
+  if (rootActionId !== 'action.options.resolve') return false;
+  if (method === RPC_METHODS.MACHINES_VITALS_GET) return effectActionId === MACHINE_VITALS_GET_ACTION_ID_V1;
+  if (method !== RPC_METHODS.CAPABILITIES_INVOKE
     || !request || typeof request !== 'object' || !('method' in request)) return false;
   const probe = Object.entries(NATIVE_INVENTORY_ACTION_BY_CAPABILITY_PROBE_V1).find(([name]) => name === request.method);
   return probe !== undefined && probe[1] === effectActionId;
@@ -67,6 +79,7 @@ function isOptionsInventoryProbe(rootActionId: string | undefined, method: strin
 
 export type CliMachineActionCall = (input: Readonly<{
     processEnvironmentRead?: RpcLocalActionContext['processEnvironmentRead'];
+    serviceHistoryEnvironmentRead?: RpcLocalActionContext['serviceHistoryEnvironmentRead'];
     scmSessionWorkspace?: RpcLocalActionContext['scmSessionWorkspace'];
     scmReviewReplayPlacement?: RpcLocalActionContext['scmReviewReplayPlacement'];
     scmPullRequestComparisonRead?: RpcLocalActionContext['scmPullRequestComparisonRead'];
@@ -96,6 +109,7 @@ export type CliOriginalAccountMachineActionDispatch = (input: Readonly<{
     /** `run_content`: only a Run whose Discussion key or account goes along to somebody else's computer. */
     foreignTargetOnly?: true | 'run_content';
     runResumeReceipt?: string;
+    detachedWorkObservation?: Parameters<typeof dispatchOriginalAccountAction>[0]['detachedWorkObservation'];
     withMachineDelivery?: Parameters<typeof dispatchOriginalAccountAction>[0]['withMachineDelivery'];
     /** Signed Session routes already resolved the linked Machine for transport placement. */
     sessionTarget?: Readonly<{ kind: 'session'; sessionId: string }>;
@@ -279,13 +293,25 @@ export function createCliMachineActionTransport(
     const context = input.context;
     if (!params.credentials || context.externalActionExecutionAuthorization || context.externalActionCredential
       || context.rpcSessionAuthorization || context.causalPermissionAuthority) return null;
-    // The original-Account invocation contract carries host and Plugin callers only.
     const caller = context.actionCaller ?? { kind: 'host' as const };
-    if (caller.kind !== 'host' && caller.kind !== 'plugin') return null;
+    const installedMachineId = params.machineActionDirectTargetTransport?.machineId;
+    const accountId = readAccountIdFromToken(params.credentials.token);
+    const workflowRunControl = caller.kind === 'workflowRun' && caller.authorization.principal.kind === 'host'
+      && !params.credentials.heldWorkflowRun && !params.credentials.pressedWorkflowRun
+      && (!context.expectedAccountId || context.expectedAccountId === accountId)
+      && input.foreignTargetOnly === 'run_content' && !input.sessionTarget
+      && installedMachineId !== undefined && installedMachineId !== input.machineId
+      && isScopedDetachedRunActionIdV1(input.actionId) && input.actionId !== EXECUTION_RUN_START_ACTION_ID_V1
+      && input.actionId !== EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1;
+    if (!workflowRunControl && caller.kind !== 'host' && caller.kind !== 'plugin') return null;
+    // The local Workflow already admitted this step. The remote Account route
+    // receives it under the automation ceiling used by that step.
+    const invocationContext = workflowRunControl
+      ? { ...context, actionCaller: { kind: 'host' as const }, authority: 'account_automation' as const }
+      : { ...context, actionCaller: caller };
     const reviewRun = projectReviewNewRoundRunInvocationV1(input.actionId, input.input, context);
     if (reviewRun) input = { ...input, ...reviewRun };
     const target = input.sessionTarget ?? { kind: 'machine' as const, machineId: input.machineId };
-    const accountId = readAccountIdFromToken(params.credentials.token);
     const serverId = context.serverId ?? params.serverId;
     const serverIdentityId = context.serverIdentityId ?? params.serverIdentityId;
     const provenance = readAuthTokenProvenance(decodeJwtPayload(params.credentials.token), { allowLegacyHome: true });
@@ -293,7 +319,7 @@ export function createCliMachineActionTransport(
     if (input.foreignTargetOnly && !isMachineCliSignIn(params.credentials)) return null;
     const invocation = accountId && serverId && (authentication === 'account' || authentication === 'terminal')
       ? projectExternalActionRequesterInvocationV1({ actionId: input.actionId,
-        context: { ...context, actionCaller: caller },
+        context: invocationContext,
         account: { accountId, serverId, ...(serverIdentityId ? { serverIdentityId } : {}) }, target,
         authentication: { kind: authentication } }) : null;
     if (!invocation || !context.actionRequestId) {
@@ -305,7 +331,9 @@ export function createCliMachineActionTransport(
       credentials: params.credentials, serverHttpBaseUrl: params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
       ...(serverIdentityId ? { serverIdentityId } : {}), authority: invocation.authority, invocation,
       ...(input.foreignTargetOnly ? { foreignTargetOnly: input.foreignTargetOnly } : {}),
+      ...(context.reviewNewRoundChoicesReceipt ? { reviewNewRoundChoicesReceipt: context.reviewNewRoundChoicesReceipt } : {}),
       ...(input.runResumeReceipt ? { runResumeReceipt: input.runResumeReceipt } : {}),
+      ...(input.detachedWorkObservation ? { detachedWorkObservation: input.detachedWorkObservation } : {}),
       ...(input.withMachineDelivery ? { withMachineDelivery: input.withMachineDelivery } : {}),
       ...(input.signal ? { signal: input.signal } : {}) });
   };
@@ -430,6 +458,16 @@ export function createCliMachineActionTransport(
         || input.effectActionId === ACTION_OPERATION_CANCEL_ACTION_ID_V1 && input.method === ACTION_OPERATION_RPC_METHODS_V1.cancel)
       && readRetainedVerifiedExternalActionRequester(executionAuthorization) !== undefined;
     const reviewedChild = readHostAdmittedReviewedChildV1(input.context) ?? undefined;
+    // A Session start that reached this computer from another one of the person's keeps that computer's root.
+    // This computer already admitted the start; its folder check and Agent readiness spend that admission here.
+    const receivingAdmission = readHostReviewedChildReceivingAdmissionV1(input.context);
+    const receivedFamily = receivingAdmission && managedBinding && managedBinding.machineId !== input.machineId
+      && receivingAdmission.machineId === input.machineId
+      && receivingAdmission.installationId === params.externalActionMachineInstallationId
+      && receivingAdmission.actorAccountId === managedBinding.accountId
+      ? readReviewedMachineRpcChildFamilyV1({ binding: managedBinding, effectActionId: input.effectActionId,
+        method: input.method, reviewedChild }) : null;
+    const receivedSessionStart = receivedFamily === 'creation' || receivedFamily === 'readiness' ? receivingAdmission : null;
     // Guard Undo's way back is a host child on this same Machine: the Activity
     // owner selected it from its own receipt (or its installation-signed Ask
     // replays it). It spends the receiving Manage admission of the Undo on the
@@ -483,12 +521,23 @@ export function createCliMachineActionTransport(
     if (signedRollbackWake && !admittedRollbackWake) {
       throw new RpcError('The admitted rollback Session Machine is unavailable.', 'target_unavailable');
     }
-    const admittedLocalAction = Boolean(boundToThisMachine && managedBinding
+    const admittedLocalSessionShell = managedBinding && readRestrictedSessionShellTargetV1(managedBinding)
+      && effectSpec?.success && getActionSpec(effectSpec.data).bindings?.rpcMethod === input.method;
+    const admittedRecapController = managedBinding?.handoffAdmission?.recap
+      ? readExternalActionHandoffControllerV1(managedBinding.handoffAdmission)
+      : undefined;
+    const admittedLocalRecap = input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3
+      && managedBinding?.actionId === 'session.handoff' && !managedBinding.handoffPreflight && !managedBinding.handoffContinuation
+      && managedBinding.accountId === managedBinding.custodianAccountId
+      && admittedRecapController?.machineId === input.machineId
+      && admittedRecapController.installationId === managedBinding.installationId
+      && Boolean(input.context?.continueHandoffRecap);
+    const admittedLocalAction = receivedSessionStart || Boolean(boundToThisMachine && managedBinding
       && managedBinding.installationId === params.externalActionMachineInstallationId
       && (guardUndoWayBack || (managedBinding.actionId === input.effectActionId
         || readSessionAgentReadinessChildActionV1(managedBinding, reviewedChild) === input.effectActionId)
       && (managedBinding.requesterOperationRead ? admittedRequesterOperation
-        : admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume
+        : admittedLocalSessionShell || admittedMoveStatusRead || admittedConnectedAccountControl || admittedRollbackWake || admittedIssuedSessionRoot || admittedLocalResume || admittedLocalRecap
           || resolveMachineRpcExternalActionEffectV1(input.method, managedBinding, undefined, reviewedChild) === input.effectActionId)));
     // This in-process admission was installed only after opening the exact
     // controller codec at Home. Reuse it for the two scoped reads; serializing
@@ -567,7 +616,7 @@ export function createCliMachineActionTransport(
         || admittedLocalRequesterAction || admittedProcessRead || admittedLocalManaged || admittedLocalDiscovery || admittedLocalAction
         || admittedLocalWorkflowAction)
       && (!getAuthenticatedMachineIngressMethods(Boolean(params.credentials)).has(input.method) || admittedProcessRead || admittedLocalCommand
-        || admittedLocalDirectoryPreflight || admittedLocalAction || admittedLocalWorkflowAction);
+        || admittedLocalDirectoryPreflight || admittedLocalDiscovery || admittedLocalAction || admittedLocalWorkflowAction);
     const needsOwnAccountAdmission = canInvokeDirect && !externalRequest
       && (ownAccountAutomation || signedCustodianPreview)
       && resolveMachineRpcRoutePolicy(input.method).requesterExecutionIsolationRequired === true
@@ -579,6 +628,20 @@ export function createCliMachineActionTransport(
       && await (await import('@/daemon/lifecycle/requesterWorkAttribution')).canUseLocalRuntimeAccount(input.context,
         runtimeAccountId, input.serverId ?? input.context?.serverId ?? undefined,
         { requireOriginatingAttribution: caller === 'plugin' });
+    // A claimed Run calls its own computer in this process, so the Home never sees the method. Its captured
+    // admission holds a guest to the role the Home asks for: the Action's own declaration, else the method's policy.
+    // Methods with their own requester admission are decided at the receiver.
+    const guestRunAdmission = canInvokeDirect && !externalRequest && workflowCaller?.kind === 'workflowRun'
+      && input.context?.machineAdmission && !isCustodianMachineAdmission(input.context.machineAdmission)
+      ? input.context.machineAdmission : undefined;
+    const methodPolicy = resolveMachineRpcRoutePolicy(input.method);
+    if (guestRunAdmission && methodPolicy.requesterExecutionIsolationRequired !== true) {
+      const required = (effectSpec?.success ? getActionSpec(effectSpec.data).originalExecution?.machineAdmission : undefined)
+        ?? methodPolicy.sharedMachineAccess;
+      const errorCode = required === 'custodian_only' ? 'custodian_only'
+        : (required === 'manage' || required === 'requester_manage') && guestRunAdmission.role !== 'manage' ? 'access_denied' : null;
+      if (errorCode) throw createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, effectAttempted: false });
+    }
     if (canInvokeDirect && retainedLocalRequester && retainedRequester && !admittedLocalAction) {
       const retainedRoot = retainedRequester.authorization.binding;
       const nativeEffect = resolveMachineRpcExternalActionEffectV1(input.method, retainedRoot,
@@ -623,6 +686,9 @@ export function createCliMachineActionTransport(
         || authenticatedLocalRequester || (!externalRequest && host?.machineAdmission?.machineId === input.machineId);
       const localActionContext: RpcLocalActionContext = {
         ...(input.context?.presentUserApproval ? { presentUserApproval: input.context.presentUserApproval } : {}),
+        ...(admittedLocalAction && input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3
+          && managedBinding?.handoffAdmission?.recap && host?.continueHandoffRecap
+          ? { continueHandoffRecap: host.continueHandoffRecap } : {}),
         ...(input.context?.handoffTargetReplacementApproval
           ? { handoffTargetReplacementApproval: input.context.handoffTargetReplacementApproval } : {}),
         ...(input.context?.originalActionEnvelope
@@ -632,6 +698,8 @@ export function createCliMachineActionTransport(
         ...(input.context?.admittedHostWorkflowRequester
           ? { admittedHostWorkflowRequester: input.context.admittedHostWorkflowRequester } : {}),
         ...(admittedProcessRead ? { processEnvironmentRead: input.processEnvironmentRead } : {}),
+        ...((admittedLocalRequester || admittedLocalAction) && input.method === RPC_METHODS.MACHINES_VITALS_HISTORY_GET
+          && input.serviceHistoryEnvironmentRead ? { serviceHistoryEnvironmentRead: input.serviceHistoryEnvironmentRead } : {}),
         ...(input.method === RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE && input.scmReviewReplayPlacement
           && input.scmReviewReplayPlacement.machineId === input.machineId
           ? { scmReviewReplayPlacement: input.scmReviewReplayPlacement } : {}),
@@ -683,7 +751,8 @@ export function createCliMachineActionTransport(
         machineAdmission: host.machineAdmission,
         verifyMachineAdmissionCurrent: host.verifyMachineAdmissionCurrent,
         callerAuthority: input.authority ?? host.authority,
-        callerInputAuthorization: unlistedOperationRequester ?? host.callerInputAuthorization
+        callerInputAuthorization: (admittedLocalAction && admittedLocalSessionShell ? host.externalActionExecutionAuthorization : undefined)
+          ?? unlistedOperationRequester ?? host.callerInputAuthorization
           ?? (retainedLocalRequester ? retainedRequester?.authorization : undefined)
           ?? (admittedLocalDiscovery || admittedMoveStatusRead || admittedRequesterOperation && input.effectActionId !== ACTION_OPERATION_GET_ACTION_ID_V1
             ? host.externalActionExecutionAuthorization : undefined),
@@ -691,6 +760,7 @@ export function createCliMachineActionTransport(
         sessionActionOrigin: host.sessionActionOrigin,
         originalActionEnvelope: host.originalActionEnvelope,
         requesterSessionBootstrap: host.requesterSessionBootstrap,
+        ...(receivedSessionStart ? { reviewedChildActionContext: host } : {}),
       } : undefined;
       return readMachineActionRpcResult(await direct.invoke(
         input.method,
@@ -703,7 +773,8 @@ export function createCliMachineActionTransport(
           // the requester's own work by Machine policy. Keep their exact local
           // custody, but let the receiving authorizer select or refuse that
           // identity instead of treating Action admission as execution identity.
-          ...(admittedLocalAction && !input.method.startsWith('scm.')
+          ...(receivedSessionStart ? { admissionResult: { ok: true as const, machineAdmission: receivedSessionStart } }
+            : admittedLocalAction && !input.method.startsWith('scm.')
             && input.method !== RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE
             ? { admissionResult: { ok: true as const } } : {}),
         } : undefined,

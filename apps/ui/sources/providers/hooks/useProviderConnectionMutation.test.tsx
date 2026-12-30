@@ -123,6 +123,7 @@ describe('useProviderConnectionMutation', () => {
         const catalog = persistedCatalog();
         await account.reset();
         serverId = (await account.restore({ accountId: 'account-policy-confirmation', catalog, waivedActions: [] })).serverId;
+        await account.home.requireUiApproval(serverId, 'providers.connections.endpoint.set');
         const endpointTemplateId = customTemplate().endpointTemplates[0]!.id;
         let confirmation: unknown;
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');

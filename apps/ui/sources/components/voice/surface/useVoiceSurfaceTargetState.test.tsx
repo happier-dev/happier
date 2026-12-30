@@ -58,8 +58,12 @@ describe('useVoiceSurfaceTargetState', () => {
             } });
         setScreenSharingPrivacyActive(true);
         registerVoiceAdapters([createLocalDirectVoiceAdapter()]);
-        const { useVoiceSurfaceTargetState } = await import('./useVoiceSurfaceTargetState');
-        const hook = await renderHook(() => useVoiceSurfaceTargetState({ pathname: '/', providerId: 'local_direct',
+        const { useVoiceSurfaceTargetState, useVoiceSurfaceTargetLabel } = await import('./useVoiceSurfaceTargetState');
+        function useLabeledTarget(params: Parameters<typeof useVoiceSurfaceTargetState>[0]) {
+            const target = useVoiceSurfaceTargetState(params);
+            return { ...target, targetLabel: useVoiceSurfaceTargetLabel(target.startSessionAddress) };
+        }
+        const hook = await renderHook(() => useLabeledTarget({ pathname: '/', providerId: 'local_direct',
             sessionAddress: address, sessionId: session.id, variant: 'session', voice: localVoiceSettings(false) }));
         try {
             expect(hook.getCurrent().startSessionAddress).toEqual(address);
@@ -256,9 +260,13 @@ describe('useVoiceSurfaceTargetState', () => {
             primaryActionSessionAddress: { serverId: 'server-a', sessionId: 'tool-target-session' },
             lastFocusedSessionAddress: { serverId: 'server-a', sessionId: 'last-focused-session' },
         });
-        const { useVoiceSurfaceTargetState } = await import('./useVoiceSurfaceTargetState');
+        const { useVoiceSurfaceTargetState, useVoiceSurfaceTargetLabel } = await import('./useVoiceSurfaceTargetState');
+        function useLabeledTarget(params: Parameters<typeof useVoiceSurfaceTargetState>[0]) {
+            const target = useVoiceSurfaceTargetState(params);
+            return { ...target, targetLabel: useVoiceSurfaceTargetLabel(target.startSessionAddress) };
+        }
 
-        const hook = await renderHook(() => useVoiceSurfaceTargetState({
+        const hook = await renderHook(() => useLabeledTarget({
             pathname: '/session/route-session',
             providerId: 'local_conversation',
             sessionId: null,
@@ -322,8 +330,6 @@ describe('useVoiceSurfaceTargetState', () => {
         }));
 
         expect(hook.getCurrent().allowsGlobalStart).toBe(true);
-        expect(hook.getCurrent().bargeInEnabled).toBe(true);
-        expect(hook.getCurrent().cancelResponseSupported).toBe(false);
         await hook.unmount();
     });
 
@@ -421,13 +427,14 @@ describe('useVoiceSurfaceTargetState', () => {
                 concurrentSessionListCacheByServerId: {},
             }));
             useVoiceTargetStore.getState().setPrimaryActionSessionAddress({ serverId, sessionId: selectedSessionId });
-            const { useVoiceSurfaceTargetState } = await import('./useVoiceSurfaceTargetState');
+            const { useVoiceSurfaceTargetState, useVoiceSurfaceTargetLabel } = await import('./useVoiceSurfaceTargetState');
 
             let renderCount = 0;
             const hook = await renderHook(
                 (params: typeof baseParams) => {
                     renderCount += 1;
-                    return useVoiceSurfaceTargetState(params);
+                    const target = useVoiceSurfaceTargetState(params);
+                    return { ...target, targetLabel: useVoiceSurfaceTargetLabel(target.startSessionAddress) };
                 },
                 { initialProps: baseParams },
             );

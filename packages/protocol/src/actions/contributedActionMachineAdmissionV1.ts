@@ -6,6 +6,11 @@ import type { PluginContributionIdentityV1 } from '../plugins/contributionIdenti
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { readDatabaseActionMachineAdmissionV1 } from './databaseActionMetadata.js';
 
+export function isOwnSessionReviewCountActionV1(action: PluginContributionIdentityV1): boolean {
+  return action.localId === 'count'
+    && (action.pluginId === 'happier.review.deepsec' || action.pluginId === 'happier.review.clawpatch');
+}
+
 /**
  * Signed Home admission's one reader of a contributed Action's declared Machine role.
  * Each owning declaration decides its own Actions; an undeclared Action returns

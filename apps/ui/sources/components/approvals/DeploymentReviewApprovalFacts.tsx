@@ -116,7 +116,9 @@ function describeEngine(
 function describeService(service: DeploymentReviewServiceV1): string {
   const copies = Number(service.replicas);
   return joinHappierFacts(
-    copies > 1 ? t('projects.deployments.review.copies', { count: copies }) : null,
+    service.replicasFromEnvironment
+      ? t('projects.deployments.review.copiesFromEnvironment', { count: copies })
+      : copies > 1 ? t('projects.deployments.review.copies', { count: copies }) : null,
     ...service.ports.filter(port => port.published !== null).map(port => (
       port.bindAddress !== null && isLiteralLoopbackHostname(port.bindAddress)
         ? t('projects.deployments.review.portLocal', { port: String(port.published) })
@@ -313,6 +315,8 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
     gitIgnore: t('workspaceSync.review.reasonGitIgnore'),
     repositoryMetadata: t('workspaceSync.review.reasonRepositoryMetadata'),
     env: t('projects.deployments.review.folderEnvExcluded'),
+    nodeModules: t('projects.deployments.review.folderDependenciesExcluded'),
+    providerCredentials: t('projects.deployments.review.folderProviderCredentialsExcluded'),
     symlink: t('projects.deployments.review.folderSymlinkExcluded'),
   };
   const excluded = folder.excludedPaths.map(path => {
@@ -324,16 +328,18 @@ export function describeDeploymentFolderReviewFiles(folder: DeploymentFolderRevi
   return [
     { key: 'folderFiles', label: t('projects.deployments.review.folderFiles'),
       value: t('projects.deployments.review.folderContents', { count: folder.fileCount,
-        size: formatAppDataBytes(folder.totalBytes, { kind: 'storage' }) }) },
+        size: formatAppDataBytes(folder.totalBytes, { kind: 'storage' }) }),
+      names: folder.includedPaths, namesDisclosure: true },
     // Each path left out with its reason, as names: the shared value collapses a long list past a handful.
     { key: 'folderExcluded', label: t('projects.deployments.review.folderExcluded'),
       value: excluded.length ? excluded.join('\n') : t('projects.deployments.review.folderNoneExcluded'),
       ...(excluded.length ? { names: excluded } : {}) },
-  ] satisfies ReadonlyArray<Readonly<{ key: string; label: string; value: string; names?: readonly string[] }>>;
+  ] satisfies ReadonlyArray<Readonly<{ key: string; label: string; value: string; names?: readonly string[]; namesDisclosure?: boolean }>>;
 }
 
 const field = (path: string, title: string, value: string | null | undefined, extras: ApprovalFieldExtras = {}) =>
   value ? [{ kind: 'value' as const, path, title, value, ...(extras.names?.length ? { names: extras.names } : {}),
+    ...(extras.namesDisclosure ? { namesDisclosure: true } : {}),
     ...(extras.note ? { note: extras.note } : {}), ...(extras.singleLine ? { singleLine: true } : {}),
     ...(extras.lead ? { lead: true } : {}) }] : [];
 
@@ -459,7 +465,7 @@ function describeReviewFields(
     }) : field('replaces', t('projects.deployments.review.replaces'), replaces === undefined ? null
       : replaces ? revisionText(replaces.revision) : t('projects.deployments.review.replacesNothing'), LEAD)),
     ...(revision?.kind === 'folder' ? describeDeploymentFolderReviewFiles(revision)
-      .flatMap((row) => field(row.key, row.label, row.value, 'names' in row ? { names: row.names } : {})) : []),
+      .flatMap((row) => field(row.key, row.label, row.value, row)) : []),
     ...field('secrets', t('projects.deployments.review.secrets'), secretBindingNames?.length ? secretBindingNames.join(', ') : null, {
       names: secretBindingNames,
       note: soleMachine ? t('projects.deployments.review.secretsNoteOn', { machine: soleMachine }) : t('projects.deployments.review.secretsNote'),

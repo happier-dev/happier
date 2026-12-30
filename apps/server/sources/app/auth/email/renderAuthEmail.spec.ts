@@ -112,6 +112,18 @@ describe("renderAuthEmailV1", async () => {
         expect(jsQR(new Uint8ClampedArray(decoded.data), decoded.info.width, decoded.info.height)?.data).toBe(joinUrl);
     });
 
+    it("sends the invitation link without a picture when the link is longer than a QR code holds", async () => {
+        const joinUrl = `https://app.example.test/join/${"A".repeat(43)}?target=${"10.200.100.1%3A3005%22%2C%22".repeat(200)}`;
+        const rendered = await renderAuthEmailV1({
+            kind: "invitation", to, joinUrl, homeName: "Home", teamName: "Team", inviterLabel: "Alice", requestedRole: "member",
+            sharesSessionHistory: false, emailBound: true, expiresAt,
+        });
+        expect(rendered.text).toContain(joinUrl);
+        expect(rendered.html).toContain(joinUrl);
+        expect(rendered.html).not.toContain("cid:");
+        expect(rendered.attachments).toBeUndefined();
+    });
+
     it("states times as a readable explicit-UTC date, never a raw machine timestamp", async () => {
         const invitation = await renderAuthEmailV1({
             kind: "invitation", to, joinUrl: "https://app.example.test/join/" + "A".repeat(43),

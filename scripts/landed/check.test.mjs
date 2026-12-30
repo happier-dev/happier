@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statfsSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { dirname, join } from 'node:path';
@@ -11,7 +11,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const source = dirname(fileURLToPath(import.meta.url));
 const tooling = join(source, '../..');
-const { diagnostics, importersOf, packagesToCheck, render, untried } = await import('./check.mjs');
+const { diagnostics, importersOf, lastChecked, packagesToCheck, render, untried } = await import('./check.mjs');
+const { refusedPlugins, whyFailed } = await import('./generated.mjs');
 
 const skip = spawnSync('systemctl', ['--user', 'show-environment']).status !== 0 && 'needs systemd';
 
@@ -112,6 +113,8 @@ test('names new type errors with the commit that made them, and never calls an u
   write('packages/a/src/value.ts', "export const value = '1';\n");
   write('packages/b/messages', "src/use.ts(1,10): error TS2322: Type 'string' is not assignable to type 'number'.\n");
   commit('refactor: make the value a text', 'TWO');
+  write('packages/a/src/value.generated.ts', "export const shape = 'text';\n");
+  commit('chore(generated): refresh generated files', 'LANDED-CHECK');
   write('notes.md', 'x\n');
   commit('docs: unrelated', 'THREE');
   const broken = await types();
@@ -148,6 +151,143 @@ test('names new type errors with the commit that made them, and never calls an u
 
 });
 
+test('names what only the build of a package finds with the commit that made it, and builds only what a landing reaches', async t => {
+  const { repo, write, commit, start, entry } = repository(t);
+  // In place of the build command. Several packages build at once, so what they print comes before how each of them ended.
+  write('scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs', `import { spawnSync } from 'node:child_process';
+const made = process.argv.slice(3).map(name => [name, spawnSync('sh', ['build.sh'], { cwd: 'packages/' + name, encoding: 'utf8' })]);
+const failed = made.filter(([, { status }]) => status);
+for (const [, { stdout }] of made) process.stdout.write(stdout);
+for (const [name, { status }] of made) if (name !== 'reader' || !failed.some(([one]) => one === 'b')) console.log('[workspace-build] ' + name + ': ' + (status ? 'failed' : 'rebuilt') + '; work=1ms queue=0ms');
+if (failed.length) { console.error('WorkspacePackageBuildError: pnpm failed (code=1, sig=null)\\n' + failed[0][1].stdout); process.exitCode = 1; }
+`);
+  for (const [name, dependencies] of [['a', {}], ['b', {}], ['other', {}], ['reader', { b: 'workspace:*' }]]) {
+    write(`packages/${name}/package.json`, JSON.stringify({ name, dependencies, scripts: { build: 'sh build.sh' } }));
+    write(`packages/${name}/build.sh`, 'echo made\n');
+    write(`packages/${name}/src/${name}.ts`, 'export const value = 1;\n');
+  }
+  start();
+  write('.project/tmp/TWO/FROM-P03.md', '- an older word\n');
+  const told = () => readFileSync(join(repo, '.project/tmp/TWO/FROM-P03.md'), 'utf8').trim().split('\n').slice(1);
+  const asked = () => { const text = existsSync(join(repo, 'asked')) ? readFileSync(join(repo, 'asked'), 'utf8') : ''; rmSync(join(repo, 'asked'), { force: true }); return [...text.matchAll(/--skip-plugin-publication (.*)/gu)].map(([, names]) => names); };
+  const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const builds = async () => {
+    const events = [];
+    await check.builds({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: message => events.push(...message.events ?? []) });
+    return events;
+  };
+  assert.deepEqual([await builds(), entry.failures, entry.unbuilt, asked()], [[], {}, undefined, ['a b other reader']]);
+  assert.deepEqual([await builds(), asked()], [[], []], 'nothing landed');
+
+  write('packages/a/build.sh', "echo \"src/a.ts(3,1): error TS2883: No name without '$TMPDIR/tmp/happier-workspace-capture.1.2/repo/packages/b'.\"; echo '[workspace-build] a: undeclared; the JavaScript is new, 1 declarations could not be written: src/a.ts'\n");
+  write('packages/a/src/a.ts', 'export const value = 2;\n');
+  write('packages/b/build.sh', 'echo "Error: no page was made"; echo "- one file is missing"; echo two; echo three; echo four; exit 1\n');
+  commit('feat: break two builds', 'TWO');
+  const events = await builds();
+  assert.deepEqual(asked(), ['a b reader']);
+  assert.match(events[0], /^NEW types packages\/a\/src\/a\.ts\(3\): TS2883: No name without 'packages\/b'\. <- .*break two builds/u);
+  assert.match(events[1], /^NEW types packages\/b\/: it does not build: .*no page was made.*one file is missing.* <- .*break two builds/u);
+  assert.equal(events.length, 2);
+  assert.equal(told().length, 2);
+  assert.match(entry.unbuilt, /^the build of 1 packages, they need one that failed: packages\/reader$/u);
+
+  write('packages/other/src/other.ts', 'export const value = 2;\n');
+  write('packages/other/build.sh', 'exit 137\n');
+  commit('feat: go on', 'TWO');
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `${launcher}exit 137\n`);
+  assert.deepEqual([await builds(), entry.unbuilt.includes('packages/other')], [[], true], 'what was killed is no result');
+  assert.doesNotMatch(entry.unbuilt, /need one that failed/u);
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
+
+  for (const name of ['a', 'b', 'other']) write(`packages/${name}/build.sh`, 'echo made\n');
+  commit('fix: build all of them', 'TWO');
+  assert.deepEqual((await builds()).map(event => event.slice(0, 27)), ['GONE types packages/a/src/a', 'GONE types packages/b/: it ']);
+  assert.deepEqual([entry.failures, entry.unbuilt], [{}, undefined]);
+
+  // Many use b. Its own build comes at once, theirs in turns, those that waited longest first.
+  asked();
+  for (let i = 10; i < 25; i += 1) {
+    write(`packages/r${i}/package.json`, JSON.stringify({ name: `r${i}`, dependencies: { b: 'workspace:*' }, scripts: { build: 'sh build.sh' } }));
+    write(`packages/r${i}/build.sh`, 'echo made\n');
+  }
+  commit('feat: use b in many places', 'TWO');
+  await builds();
+  assert.match(entry.unbuilt, /^the build of 3 more packages that use a changed one: they come in the next rounds$/u);
+  await builds();
+  assert.equal(entry.unbuilt, undefined);
+  assert.equal(new Set(asked().join(' ').split(' ')).size, 15);
+  write('packages/b/src/b.ts', 'export const value = 3;\n');
+  commit('feat: change b', 'TWO');
+  await builds();
+  const [first] = asked();
+  assert.match(first, /^b /u);
+  assert.equal(first.split(' ').length, 13);
+});
+
+test('the same message in many files is one letter, to the Lane of the commit they all name or to that of the check', async t => {
+  const { repo, write, commit, start, types } = repository(t);
+  const typecheck = 'cat messages; test ! -s messages';
+  for (const name of ['a', 'b']) write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: { typecheck } }));
+  const files = Array.from({ length: 20 }, (_, i) => `src/f${i}.ts`);
+  const change = (name, list, value) => { for (const path of list) write(`packages/${name}/${path}`, `export const value = ${value};\n`); };
+  for (const name of ['a', 'b']) { write(`packages/${name}/messages`, ''); change(name, files, 1); }
+  start();
+  for (const lane of ['TWO', 'THREE', 'LANDED-CHECK']) write(`.project/tmp/${lane}/FROM-P03.md`, '');
+  const told = lane => readFileSync(join(repo, `.project/tmp/${lane}/FROM-P03.md`), 'utf8').split('\n').filter(Boolean);
+  await types();
+  change('a', files.slice(0, 10), 2);
+  commit('feat: change ten', 'TWO');
+  change('a', files.slice(10), 2);
+  const missing = files.map((path, i) => `${path}(1,1): error TS2741: Property 'MODE' is missing in type '{ n: ${i} }' but required in type 'Env'.\n`).join('');
+  write('packages/a/messages', `${missing}src/f0.ts(2,1): error TS2322: Type 'string' is not assignable to type 'number'.\n`);
+  commit('feat: change the other ten', 'THREE');
+  assert.equal(Object.keys((await types()).failures).length, 21);
+  assert.deepEqual([told('TWO').length, told('THREE').length, told('LANDED-CHECK').length], [1, 0, 1]);
+  assert.match(told('TWO')[0], /change ten: .*TS2322/u, 'an error of its own still goes to its Lane');
+  assert.match(told('LANDED-CHECK')[0], /20 times in 20 files: .*TS2741: Property 'MODE'/u);
+
+  change('b', files, 2);
+  write('packages/b/messages', missing);
+  commit('feat: change all of them', 'TWO');
+  await types();
+  assert.deepEqual([told('TWO').length, told('LANDED-CHECK').length], [2, 1]);
+  assert.match(told('TWO')[1], /change all of them, 20 times in 20 files/u);
+});
+
+test('an interrupted reading leaves the one before as it was, and says so until the next complete one', async t => {
+  const { write, commit, start, types, entry } = repository(t);
+  const says = (messages, ending = '') => {
+    write('apps/ui/messages', messages.map(([file, error]) => `${file}(1,1): error TS1: ${error}\n`).join('') + ending);
+    write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'cat messages; test ! -s messages' } }));
+  };
+  says([['src/one.ts', 'One']]);
+  start();
+  const complete = structuredClone((await types()).packages['apps/ui']);
+  says([['src/two.ts', 'Two'], ['src/three.ts', 'Three']], '[typecheck-failure] compiler: exit=unavailable signal=SIGTERM reason=compiler-signal project=tsconfig.source.json\n');
+  commit('feat: go on', 'TWO');
+  const cut = await types();
+  write('notes.md', 'x\n');
+  commit('docs: unrelated', 'THREE');
+  const later = await types();
+  for (const now of [cut, later]) {
+    const page = render({ types: now }, { restart: 'R' });
+    const own = now.packages['apps/ui'];
+    assert.deepEqual(Object.values(now.failures).map(({ text }) => text), ['apps/ui/src/one.ts(1): TS1: One']);
+    assert.deepEqual([own.sha, own.seconds, own.projects], [complete.sha, complete.seconds, complete.projects]);
+    assert.match(page, new RegExp(`\\| apps/ui \\| 1 \\| 0 \\| [^\\n]*\\| ${complete.sha.slice(0, 11)}, tried ${now.sha.slice(0, 11)} and interrupted, see below`, 'u'));
+    assert.match(page, new RegExp(`- not run: types of apps/ui: tried ${now.sha.slice(0, 11)}, interrupted after \\d+ s on right, 2 errors seen until then: [^\\n]*SIGTERM`, 'u'));
+  }
+  write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'echo building package b; exit 124' } }));
+  commit('fix: take too long', 'FOUR');
+  assert.match((await types()).packages['apps/ui'].reason, /stopped after \d+ minutes; it said last: [^\n]*building package b/u);
+  says([]);
+  commit('fix: repair all', 'FIVE');
+  const repaired = await types();
+  assert.deepEqual([repaired.failures, repaired.packages['apps/ui'].reason], [{}, undefined]);
+  assert.doesNotMatch(render({ types: repaired }, { restart: 'R' }), /tried|SIGTERM/u);
+});
+
 test('an error that another package\'s check reports is left out, until the own check reports it or if there is none', async t => {
   const { write, commit, start, types } = repository(t);
   const typecheck = 'cat messages; test ! -s messages';
@@ -176,51 +316,43 @@ test('an error that another package\'s check reports is left out, until the own 
   assert.match(render({ types: own }, { restart: 'R' }), /\| packages\/a \| 1 \| 0 \|/u);
 });
 
-test('reads the App and the Server every two hours in turn and before other runs, the others whenever they change', async t => {
+test('reads each large package in a run of its own, before no other run, and all of them whenever they change', async t => {
   const { repo, write, commit, start, types, entry } = repository(t);
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a', 'packages/tests']) {
     write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
     write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 1;\n");
   }
   write('apps/ui/package.json', JSON.stringify({ name: 'ui', scripts: { typecheck: 'echo "src/own.ts(1,1): error TS1: One"; exit 1' } }));
-  write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'echo no memory; exit 3' } }));
+  write('apps/cli/package.json', JSON.stringify({ name: 'cli', scripts: { typecheck: 'echo "[typecheck-failure] preparation:CYCLE"; echo "[typecheck-reference-cycle] one.json -> two.json -> one.json"; exit 3' } }));
   start();
   const first = await types();
+  assert.match(first.packages['apps/cli'].reason, /one\.json -> two\.json/u);
+  assert.match(lastChecked(first), new RegExp(`^# apps/ui: last checked \\d{4}[^\n]* UTC at ${first.sha.slice(0, 11)}$`, 'mu'));
   assert.deepEqual([first.checked, Object.keys(first.failures).length, first.events], [['apps/ui', 'apps/cli', 'packages/tests', 'packages/a'], 1, []], 'a first reading is where counting starts, not news');
   const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n');
-  assert.deepEqual(asked.map(line => line.includes('--queue-first ')), [true, true, true, false], 'the types with a large place each go in the order they asked');
+  assert.ok(!asked.some(line => line.includes('--queue-first ')), 'no reading of the types goes before the runs that others wait for');
   assert.deepEqual(Object.keys(first.notes), ['apps/ui'], 'what did not get to its end has no counts');
   assert.match(first.notes['apps/ui'], new RegExp(`^1 different errors in product code, 0 in tests at ${first.sha.slice(0, 11)}.*LANDED-types\\.txt.*apps/ui/`, 'u'));
   for (const folder of ['apps/ui', 'apps/cli', 'packages/a']) write(`${folder}/src/own.ts`, "import 'node:fs';\nexport const own = 2;\n");
   commit('feat: change both', 'ONE');
   const second = await types();
-  assert.deepEqual([second.checked, second.notes], [['apps/cli', 'packages/a'], {}], 'the CLI goes on with what landed meanwhile, the App has a pause');
-  assert.match(render({ types: second }, { restart: 'R' }), /\| apps\/ui \|.*next reading after/u);
-  entry.packages['apps/ui'].began -= 121 * 60_000;
-  assert.deepEqual((await types()).checked, ['apps/ui']);
+  assert.deepEqual([...second.checked].sort(), ['apps/cli', 'apps/ui', 'packages/a']);
 });
 
-test('CLI has a turn independent of Server and App, which still go oldest first', async t => {
-  const { repo, write, commit, start, types, entry } = repository(t);
+test('Server, App and CLI each have a turn of their own', async t => {
+  const { repo, write, start, entry } = repository(t);
   const apps = ['apps/server', 'apps/ui', 'apps/cli'];
-  for (const folder of apps) {
-    write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
-    write(`${folder}/src/own.ts`, "import 'node:fs';\n");
-  }
+  for (const folder of apps) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
   start();
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
-  const started = [];
-  await check.types({
-    entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(),
-    large: check.LARGE.find(group => group.includes('apps/cli')),
-    tell: ({ now }) => started.push(...now ?? []),
-  });
-  assert.deepEqual(started, ['apps/cli'], 'an unread Server or App cannot take the CLI turn');
-  assert.deepEqual((await types()).checked, ['apps/server', 'apps/ui']);
-  apps.forEach((folder, i) => { entry.packages[folder].began = [3, 2, 1][i]; });
-  for (const folder of apps) write(`${folder}/src/own.ts`, "import 'node:os';\n");
-  commit('feat: change all', 'ONE');
-  assert.deepEqual((await types()).checked, ['apps/ui', 'apps/server', 'apps/cli']);
+  const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+  const turns = [];
+  for (const large of check.LARGE) {
+    const started = [];
+    await check.types({ entry, sha, large, tell: ({ now }) => started.push(...now ?? []) });
+    turns.push(started);
+  }
+  assert.deepEqual(turns, [...apps.map(folder => [folder]), []]);
 });
 
 test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {
@@ -231,6 +363,7 @@ test('names a regular expression that the setup package refuses, with file, line
   symlinkSync(realpathSync(createRequire(join(tooling, 'packages/cli-common/package.json')).resolve('esbuild/package.json').replace(/\/package\.json$/u, '')), join(repo, 'node_modules/esbuild'));
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'true' } }));
   write('packages/a/src/one.ts', 'export const one: string = "\u00e9"; // \u00e9\n');
+  write('scripts/testing/migrations/lib/extensionImportBoundaries.ts', 'export const validateExtensionImportBoundaries = () => ({ violations: [] });\n');
   start();
   await types();
   const rule = "// \u03c2\nexport const word = '\u03c2';\nexport const rule: RegExp = /\u03c2/gu;\n";
@@ -247,6 +380,30 @@ test('names a regular expression that the setup package refuses, with file, line
   write('packages/a/src/one.ts', "export const rule: RegExp = /\\u03c2/gu;\n");
   commit('fix: escape it', 'TWO');
   assert.deepEqual((await types()).failures, {});
+});
+
+test('names a forbidden import that a landing brings into a plugin, and none that was there before', async t => {
+  const { write, commit, start, types } = repository(t);
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { typecheck: 'true' } }));
+  const checker = 'scripts/testing/migrations/lib/extensionImportBoundaries.ts';
+  write(checker, `export const validateExtensionImportBoundaries = ({ inventory }) => ({ violations: inventory.flatMap(({ filePath, content }) =>
+    [...content.matchAll(/'(@happier-dev\\/protocol[^']*)'/gu)].map(([, specifier]) => ({ filePath, specifier, kind: 'forbidden', details: 'use the SDK' }))) });`);
+  const plugin = 'packages/plugins/b/src/own.ts';
+  write(plugin, "import '@happier-dev/protocol/old';\n");
+  start();
+  await types();
+  write(plugin, "import '@happier-dev/protocol/old';\nimport '@happier-dev/protocol/new';\n");
+  write('packages/plugins/b/src/own.test.ts', "import '@happier-dev/protocol/new';\n");
+  commit('feat: import more', 'TWO');
+  const named = ({ failures }) => Object.values(failures).map(({ text, by }) => [text, by.lane]);
+  const expected = [[`${plugin}: forbidden @happier-dev/protocol/new: use the SDK`, 'TWO']];
+  assert.deepEqual(named(await types()), expected);
+  write('packages/a/notes.md', 'a note\n');
+  commit('docs: add a note', 'THREE');
+  assert.deepEqual(named(await types()), expected);
+  write(plugin, "import '@happier-dev/protocol/old';\n");
+  commit('fix: import less', 'TWO');
+  assert.deepEqual(named(await types()), []);
 });
 
 test('reads first what was never read and changed lately', async t => {
@@ -283,7 +440,14 @@ test('without the database clients a reading is no result, whatever its compiler
   commit('fix: break the clients', 'ONE');
   const without = await types();
   assert.deepEqual(without.failures, {});
-  assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: the database clients could not be generated/u);
+  assert.match(render({ types: without }, { restart: 'R' }), /not run: types of packages\/a: tried \w{11}, interrupted after \d+ s: the database clients could not be generated/u);
+});
+
+test('a file without a declaration is named once, by its own error, and by those who import it only if it has none', () => {
+  const root = '/home/one/.happier-stack/run/runs/large-1/';
+  const follows = (from, file) => `${from}(1,1): error TS6305: Output file '${root}out/${file}.d.ts' has not been built from source file '${root}packages/a/${file}.ts'.`;
+  const output = [follows('src/one.ts', 'src/broken'), follows('src/two.ts', 'src/outdated'), 'src/broken.ts(2,1): error TS4058: No name.'].join('\n');
+  assert.deepEqual([...diagnostics(output, 'packages/a').values()].map(({ file }) => file), ['packages/a/src/two.ts', 'packages/a/src/broken.ts']);
 });
 
 test('an error stays the same one on another worker', () => {
@@ -292,6 +456,8 @@ test('an error stays the same one on another worker', () => {
   const shared = root => [...diagnostics(`src/x.ts(1,1): error TS2322: Type 'import("${root}/node_modules/.pnpm/zod/index").Z' is not assignable.`, 'packages/a').keys()];
   assert.deepEqual(shared('/home/one/.happier-stack/run/mirrors/a-1/installed-12-3'), shared('/srv/two/.happier-stack/run/mirrors/b-2/installed-45-6'));
   assert.equal(at('/home/one/.happier-stack/run/runs/large-1/')[0][1].file, 'packages/a/src/x.ts');
+  const cut = (place, path) => [...diagnostics(`x.ts(1,2): error TS1: Type '{ a: typeof import("/home/one/.happier-stack/run/runs/${place}/${path}...' is wrong\n`, 'packages/a').keys()];
+  assert.deepEqual(cut('large-9', 'packages'), cut('large-10', 'package'));
 });
 
 function landingRepository(t) {
@@ -308,7 +474,9 @@ function landingRepository(t) {
   const paths = 'apps/stack/scripts/utils/test/test_paths.mjs';
   cpSync(join(tooling, paths), join(repo, paths));
   cpSync(join(tooling, 'scripts/git/commitFromPrivateIndex.mjs'), join(repo, 'scripts/git/commitFromPrivateIndex.mjs'));
-  const push = subject => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ONE`); git('push', '-q', 'origin', 'v0.3'); };
+  // What generated.mjs imports.
+  for (const path of ['packages/plugin-sdk/scripts/apiSurface.mjs', 'scripts/api-governance']) cpSync(join(tooling, path), join(repo, path), { recursive: true });
+  const push = (subject, lane = 'ONE') => { git('add', '-A'); git('commit', '-qm', `${subject}\n\nLane: ${lane}`); git('push', '-q', 'origin', 'v0.3'); };
   return { home, repo, git, write, push };
 }
 
@@ -333,7 +501,7 @@ test('lands generated files unless somebody changed them since, and points the r
   await land({ 'a.json': 'broken' }, sha, home);
   await land(patches, sha, home, false);
   assert.deepEqual(current(), [first, first], 'the same files again, a patch that does not apply, and a trial leave it');
-  assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since: landed/u);
+  assert.match(await land(patches, sha, home), /^2 generated files made at \w+, without 1 that changed since, or the others of their script: landed/u);
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `origin/v0.3:${path}`)), ['kept\nmade\n', 'by hand\n', 'made\n']);
   assert.match(readFileSync(join(home, 'generated.message'), 'utf8'), /Lane: LANDED-CHECK/u);
   const landed = at('origin/v0.3');
@@ -342,7 +510,27 @@ test('lands generated files unless somebody changed them since, and points the r
   assert.deepEqual(['a.json', 'b.json', 'c.json'].map(path => git('show', `${made}:${path}`)), ['kept\nmade\n', 'kept\nmade\n', 'made\n'], 'all files as they were made, and nothing that landed since');
   assert.deepEqual([at(`${made}^1`), at(`${made}^2`)], [sha, first], 'after its source and after the one before, so that Git only moves it forward');
   assert.match(execFileSync('git', ['reflog', 'show', 'refs/p03/generated-current'], { cwd: repo, encoding: 'utf8' }), new RegExp(made.slice(0, 7), 'u'), 'its reader watches the reflog');
-  assert.match(await land({}, landed, home, true, false), /generated-current stays: not every generator ran/u);
+  assert.match(await land({}, landed, home, true, { needed: ['plugins.ts'], site: [] }), /generated-current stays: not every generator ran/u);
+  assert.match(await land({}, landed, home, true, { needed: [], site: ['route-meta.mjs'] }), /generated-current is at \w+, made of \w+, with older files of route-meta\.mjs$/u);
+  assert.equal(at(`${current()[0]}^1`), landed, 'a website text holds up no package');
+});
+
+test('files of one script land together or not at all', async t => {
+  const { home, repo, git, write, push } = landingRepository(t);
+  const folder = 'apps/ui/sources/components/terminal/xterm/webview';
+  const [assets, helpers] = ['Assets', 'Helpers'].map(part => `${folder}/xtermWebView${part}.generated.ts`);
+  mkdirSync(join(repo, folder), { recursive: true });
+  for (const name of [assets, helpers, 'other.json']) write(name, 'old\n');
+  push('feat: start');
+  const sha = git('rev-parse', 'HEAD').trim();
+  for (const name of [assets, helpers, 'other.json']) write(name, 'made\n');
+  const patches = Object.fromEntries([assets, helpers, 'other.json'].map(path => [path, git('diff', '--binary', '--', path)]));
+  for (const name of [helpers, 'other.json']) write(name, 'old\n');
+  write(assets, 'landed since\n');
+  push('fix: change one of the two');
+  const { land } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')).href);
+  await land(patches, sha, home);
+  assert.deepEqual([assets, helpers, 'other.json'].map(path => git('show', `origin/v0.3:${path}`)), ['landed since\n', 'old\n', 'made\n']);
 });
 
 test('keeps the failed generated landing visible at the same revision', async t => {
@@ -408,6 +596,91 @@ test('keeps the failed generated landing visible at the same revision', async t 
   assert.equal(git('show', 'origin/v0.3:made.json'), 'made\n');
   assert.match(recovered, /generated\*\*: green/u);
   assert.doesNotMatch(recovered, /standing still|delivery refused/u);
+
+  // The same for the state that others build from, although the files themselves landed.
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    import { readFileSync, writeFileSync } from 'node:fs';
+    export function writeGenerated() {
+      writeFileSync('made.json', readFileSync('source.txt'));
+      return { changed: ['made.json'], failed: [] };
+    }`);
+  const newSource = text => {
+    write('source.txt', text);
+    push('fix: change the source again');
+    writeFileSync(join(worker, 'repo/made.json'), git('-C', join(worker, 'repo'), 'show', 'HEAD:made.json'));
+    git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  };
+  writeFileSync(hook, '#!/bin/sh\nif [ "$1" = refs/p03/generated-current ]; then echo "state refused" >&2; exit 1; fi\n', { mode: 0o755 });
+  newSource('second\n');
+  assert.match(await round(), /standing still[^\n]*state refused/u);
+  assert.equal(git('show', 'origin/v0.3:made.json'), 'second\n');
+  rmSync(hook);
+  assert.match(await round(), /standing still[^\n]*state refused/u, 'a round without new source keeps it');
+  newSource('third\n');
+  assert.doesNotMatch(await round(), /standing still|state refused/u);
+
+  // A generator that fails is named with its message. After a quarter of an hour the line asks the coordinator.
+  const note = join(out, 'NOW.md');
+  writeFileSync(note, '# Now\n');
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    export const writeGenerated = () => ({ changed: [], failed: [{ name: 'plugins.ts', writes: ['made.json'], reason: "Error: Plugin 'notes' changed 'list'" }] });`);
+  newSource('newer source\n');
+  await round();
+  assert.match(readFileSync(note, 'utf8'), /generated files: standing still[^\n]*plugins\.ts: Error: Plugin 'notes' changed 'list'/u);
+  const stateFile = join(out, 'landed-state.json');
+  const state = JSON.parse(readFileSync(stateFile, 'utf8'));
+  state.still.since -= 16 * 60_000;
+  writeFileSync(stateFile, JSON.stringify(state));
+  await round();
+  assert.match(readFileSync(note, 'utf8'), /generated files: NEEDS P03: standing still[^\n]*plugins\.ts/u);
+
+  // On 28 December 2026 nobody told the Lane whose plugin stopped every Stack.
+  const told = join(repo, '.project/tmp/NOTES/FROM-P03.md');
+  mkdirSync(dirname(told), { recursive: true });
+  writeFileSync(join(repo, '.git/info/exclude'), '.project\n');
+  writeFileSync(told, '- an older word\n');
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    export const writeGenerated = () => ({ changed: [], failed: [{ name: 'plugins.ts', writes: ['made.json'], file: 'packages/plugins/notes/', reason: 'notes: a role is missing' }] });`);
+  mkdirSync(join(repo, 'packages/plugins/notes'), { recursive: true });
+  write('packages/plugins/notes/role.ts', 'export {};\n');
+  push('feat: add a role', 'NOTES');
+  write('source.txt', 'newest source\n');
+  push('fix: something else', 'OTHER');
+  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  await round();
+  await round();
+  const words = readFileSync(told, 'utf8').trim().split('\n');
+  assert.equal(words.length, 2, 'one word, once');
+  assert.match(words[1], /add a role: generator plugins\.ts: notes: a role is missing/u);
+
+  // What the feature policies' script writes is ignored by Git, but the packages read it.
+  writeFileSync(join(worker, 'repo/scripts/landed/generated.mjs'), `
+    export const writeGenerated = () => ({ changed: [], failed: [{ name: 'policies.mjs', writes: [], reason: 'Error: no policy' }, { name: 'route-meta.mjs', writes: ['apps/website/src/a.json'], reason: 'Error: no route' }] });`);
+  write('source.txt', 'source without a policy\n');
+  push('fix: change the source once more', 'OTHER');
+  git('-C', join(worker, 'repo'), 'pull', '--ff-only');
+  await round();
+  assert.deepEqual(JSON.parse(readFileSync(workerState, 'utf8')).generated.missing, { needed: ['policies.mjs'], site: ['route-meta.mjs'] });
+});
+
+test('an unknown argument, also --help, starts no generator', () => {
+  const run = spawnSync(process.execPath, [join(source, 'generated.mjs'), '--help'], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^Usage: /u);
+});
+
+test('names each plugin that a generator refused', () => {
+  const output = 'starting\n{"checked":["@x/plugins-a","@x/plugins-b"],"failures":[{"packageName":"@x/plugins-a","pluginId":"x.a","diagnostic":{"code":"invalid","message":"No [role]"}},{"packageName":"@x/plugins-b","pluginId":"x.b","diagnostic":{"code":"invalid","message":"No title"}}]}\n';
+  assert.deepEqual(refusedPlugins(output), [{ file: 'packages/plugins/a/', reason: '@x/plugins-a: No [role]' }, { file: 'packages/plugins/b/', reason: '@x/plugins-b: No title' }]);
+  assert.deepEqual(refusedPlugins('Error: no\n'), []);
+});
+
+test('names a failed generator by its error, not by the line of code that threw it', () => {
+  const output = "/x/manifestAssets.ts:82\n      throw new Error(`Plugin '${id}' changed '${name}' `\n            ^\n\nError: Plugin 'notes' changed 'list' at its published version 3\n    at check (/x/manifestAssets.ts:82:13)\n\nNode.js v24\n";
+  assert.equal(whyFailed(output, null, 1), "Error: Plugin 'notes' changed 'list' at its published version 3");
+  assert.equal(whyFailed('2 files are stale\ndone\n', null, 1), '2 files are stale');
+  assert.equal(whyFailed('FAILED  Bundled plugins: no text for notes\nwrote host-actions.mdx\n', null, 1), 'FAILED  Bundled plugins: no text for notes');
+  assert.equal(whyFailed('', 'SIGKILL', null), 'SIGKILL');
 });
 
 test('the types of the small packages do not hold up the ordinary tests', async t => {
@@ -452,14 +725,14 @@ test('the page tells what a worker says, and that its files did not land', async
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
   t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
   let page = '';
-  for (let i = 0; i < 300 && !/files NOT landed[\s\S]*not run: tests:/u.test(page); i += 1) {
+  for (let i = 0; i < 300 && !/files NOT landed[\s\S]*not run: tests(?: of [^:\n]+)?:/u.test(page); i += 1) {
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
   for (let i = 0; i < 300 && !/disk of/u.test(readFileSync(join(home, 'out/LANDED.log'), 'utf8')); i += 1) await new Promise(next => setTimeout(next, 100));
   assert.match(readFileSync(join(home, 'out/LANDED.log'), 'utf8'), /disk of nowhere: \[hstack-exec\] /u, 'the hourly sweep of a worker says how it went');
   assert.match(readFileSync(join(home, 'out/NOW.md'), 'utf8'), /^# Now\n- [^\n]*standing still since[^\n]*NOT landed[^\n]*\n- one\n$/u);
-  assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
+  assert.match(page, /tests\n\n\*\*Generated files: standing still since \d{4}[^\n]* UTC\*\*, generated files NOT landed[^\n]*\n\nTypes pause\.\n[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests(?: of [^:\n]+)?:/u);
 });
 
 test('a program keeps one line of its own in the note others share, for as long as it has something to say', async t => {
@@ -482,13 +755,15 @@ test('a program keeps one line of its own in the note others share, for as long 
 
 test('ends a generator that runs while the disk falls below the floor', { skip }, t => {
   const { repo, write, start } = repository(t);
-  write('scripts/landed/generated.mjs', `import { execFile } from 'node:child_process';
-    export const writeGenerated = () => new Promise(done => execFile('sh', ['-c', 'fallocate -l 1G node_modules/big && sleep 50'], done));\n`);
+  write('scripts/landed/generated.mjs', `import { execFile } from 'node:child_process'; import fs from 'node:fs'; import { syncBuiltinESMExports } from 'node:module';
+    export const writeGenerated = () => new Promise(done => {
+      fs.statfsSync = () => ({ bavail: 0, bsize: 1 }); syncBuiltinESMExports();
+      execFile('sleep', ['50'], done);
+    });\n`);
   start();
-  const { bavail, bsize } = statfsSync(repo);
   // A long state, as generated files make it: the step has to finish sending it before it stops.
   writeFileSync(join(repo, '../state.json'), JSON.stringify({ generated: { failures: {}, notes: ['x'.repeat(5e6)] } }));
-  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'generated'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: String((bavail * bsize) / 2 ** 30 - 0.5) } });
+  const run = spawnSync(process.execPath, ['scripts/landed/check.mjs', '--step', 'generated'], { cwd: repo, encoding: 'utf8', maxBuffer: 2 ** 30, env: { ...process.env, LANDED_DISK: '1' } });
   const { generated } = JSON.parse(run.stdout.trim().split('\n').at(-1)).state;
   assert.match(generated.stopped, /^stopped: disk/u);
   assert.equal(generated.sha, undefined, 'the next round makes them');
@@ -508,8 +783,8 @@ async function repositoryWithTests(t) {
   start();
   const check = await import(pathToFileURL(own));
   const entry = { failures: {} };
-  const tests = async () => {
-    await check.tests({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {} });
+  const tests = async options => {
+    await check.tests({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {}, ...options });
     return { ...entry, page: render({ tests: entry }, { restart: 'R' }) };
   };
   await tests(); // the first run only remembers the revision
@@ -525,20 +800,48 @@ test('integration tests run with the setups the package names for them, and what
   commit('test: add three', 'TWO');
   const { failures, page } = await tests();
   assert.deepEqual(Object.keys(failures), ['packages/a/src/two.integration.test.ts is two'], 'the second setup ran');
-  assert.match(page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/three\.integration\.test\.ts/u);
+  assert.match(page, /- the configuration leaves [^\n]*\n  - packages\/a: src\/three\.integration\.test\.ts/u);
   assert.doesNotMatch(page, /src\/one/u);
 });
 
 test('contracts of the Server with its database run through the command that starts one', async t => {
-  const { write, commit, tests } = await repositoryWithTests(t);
+  const { repo, write, commit, tests, entry } = await repositoryWithTests(t);
   // In place of the command: it reports what it was asked to run.
   write('packages/tests/scripts/run-extended-db-docker.mjs', `import { writeFileSync } from 'node:fs';
     const value = name => process.argv.flatMap((one, i) => one === name ? [process.argv[i + 1]] : []);
-    const testResults = value('--contract-file').map(file => ({ name: process.cwd() + '/apps/server/' + file, status: 'failed', assertionResults: [{ status: 'failed', fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke'] }] }));
+    const files = value('--contract-file');
+    const testResults = files.map(file => { if (file.includes('beside')) return { name: process.cwd() + '/apps/server/' + file, status: 'failed', message: 'Command failed: docker exec\\n' + (file.includes('later') ? 'FATAL:  the database system is not yet accepting connections' : 'This probably means the server terminated abnormally'), assertionResults: file.includes('late') ? [] : [{ status: 'failed', fullName: 'fails first', failureMessages: ['broke by itself'] }, { status: 'failed', fullName: 'loses the server', failureMessages: ['the server terminated abnormally'] }, { status: 'failed', fullName: 'comes after', failureMessages: ['no connection'] }] }; const status = file.includes('own') ? 'failed' : 'passed'; return { name: process.cwd() + '/apps/server/' + file, status, assertionResults: [{ status, fullName: value('--db') + ' ' + value('--mode'), failureMessages: ['broke, 1 of ' + files.length] }] }; });
     writeFileSync(value('--contract-report')[0], JSON.stringify({ numTotalTestSuites: 1, testResults }) + '\\n'); process.exit(1);\n`);
   write('apps/server/src/own.dbcontract.spec.ts', "import './own';\n");
   commit('test: add a contract', 'TWO');
-  assert.deepEqual(Object.values((await tests()).failures).map(({ text }) => text), ['apps/server/src/own.dbcontract.spec.ts: postgres contract: broke']);
+  assert.deepEqual(Object.values((await tests()).failures).map(({ text }) => text), ['apps/server/src/own.dbcontract.spec.ts: postgres contract: broke, 1 of 1']);
+  // One that breaks the server takes the files with it that run beside it. Nobody's change did that: they run again.
+  const crashed = ['beside', 'beside.later'].map(name => `apps/server/src/${name}.dbcontract.spec.ts`);
+  for (const file of crashed) write(file, "import './own';\n");
+  commit('test: add two beside', 'BESIDE');
+  const { failures: rows, open } = await tests();
+  assert.deepEqual([Object.keys(rows).filter(key => key.includes('beside')), crashed.map(file => open[file]?.next)], [[`${crashed[0]} fails first`], ['round', 'round']], 'what failed before that did fail');
+  for (const file of crashed) rmSync(join(repo, file));
+  commit('test: remove them', 'BESIDE');
+  // Such a test reaches far more code than its name says: all of them run again once a night, in one run.
+  const others = Array.from({ length: 6 }, (_, i) => `apps/server/src/other${i}.dbcontract.spec.ts`);
+  for (const other of others) write(other, "import './own';\n");
+  commit('test: add six', 'TWO');
+  const { sha: first } = await tests();
+  write('apps/server/src/far/away.ts', 'export {};\n');
+  commit('fix: change code elsewhere', 'TWO');
+  await tests();
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => first), 'the same day nothing runs again');
+  write('apps/server/src/own.ts', 'export {};\n');
+  commit('fix: change code beside them', 'TWO');
+  const { sha: beside } = await tests();
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => beside));
+  write('apps/server/src/far/away.ts', 'export const more = 1;\n');
+  commit('fix: change code elsewhere again', 'TWO');
+  entry.night = '2026-12-28';
+  const { sha, failures } = await tests();
+  assert.deepEqual(others.map(file => entry.ran[file]), others.map(() => sha));
+  assert.match(Object.values(failures)[0].text, /broke, 1 of 7$/u);
 });
 
 test('tests that were stopped are named and not green', async t => {
@@ -549,6 +852,18 @@ test('tests that were stopped are named and not green', async t => {
   const { page } = await tests();
   assert.match(page, /\*\*tests\*\*: NOT COMPLETE at /u);
   assert.match(page, /not run: tests of packages\/a[^\n]*no such setup[^\n]*: src\/one\.test\.ts/u);
+});
+
+test('when the preparation of all tests breaks off, their files are tried again and not called left out', async t => {
+  const { write, commit, file, tests } = await repositoryWithTests(t);
+  write('packages/a/prepare.mjs', "export default () => { throw new Error('the build broke off'); };\n");
+  write('packages/a/one.config.ts', "export default { test: { include: ['src/one.*'], globalSetup: ['./prepare.mjs'] } };\n");
+  write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+  file('one.integration', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one', 'TWO');
+  const { open, page } = await tests();
+  assert.equal(open['packages/a/src/one.integration.test.ts']?.next, 'round');
+  assert.match(page, /not run: tests of packages\/a: no test ran[^\n]*the build broke off/u);
 });
 
 test('only a file that ran and passed is green: skipped ones and those the configuration leaves out are named', async t => {
@@ -563,9 +878,9 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   commit('test: skip one, add two and three', 'THREE');
   const open = await tests();
   assert.equal(Object.keys(open.failures).length, 1, 'a failure stays until its file ran green');
-  assert.match(open.page, /\*\*tests\*\*: NOT COMPLETE at [^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 1 errors /u);
-  assert.match(open.page, /not run: tests of packages\/a: skipped[^\n]*: src\/one\.test\.ts/u);
-  assert.match(open.page, /not run: tests of packages\/a: the configuration leaves [^\n]*: src\/two\.integration\.test\.ts/u);
+  assert.match(open.page, /\*\*tests\*\*: NOT GREEN at [^\n]*\n  - at this commit: 1 test files run, 0 red\n  - at older commits: 1 test files, 1 red [^\n]*\n  - not open here: 2 test files/u);
+  assert.match(open.page, /- skipped, [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
+  assert.match(open.page, /- the configuration leaves [^\n]*\n  - packages\/a: src\/two\.integration\.test\.ts/u);
   assert.doesNotMatch(open.page, /three/u);
 
   file('one', "it('is one', () => expect(value).toBe(1));");
@@ -587,8 +902,8 @@ test('a revision that selects no tests keeps the previous results at their own r
   commit('docs: add a note', 'THREE');
   const { page, sha } = await tests();
   assert.notEqual(sha, passed.sha);
-  assert.match(page, /at this commit: 0 test files run, 0 errors/u);
-  assert.ok(page.includes(`at older commits: 1 test files, 0 errors (${passed.sha.slice(0, 11)}: 1 test files, 0 errors)`));
+  assert.match(page, /at this commit: 0 test files run, 0 red/u);
+  assert.ok(page.includes(`at older commits: 1 test files, 0 red (${passed.sha.slice(0, 11)}: 1 test files, 0 red)`));
   assert.doesNotMatch(page, /\*\*tests\*\*: green at /u);
   assert.match(page, /not run: tests: no edited test files/u);
 });
@@ -598,12 +913,60 @@ test('a file with cases that ran and cases that were skipped ran in part, and do
   file('one', "it('is one', () => expect(value).toBe(1)); it.skip('is two', () => expect(value).toBe(2));");
   commit('test: add one', 'TWO');
   const open = await tests();
-  assert.match(open.page, /NOT COMPLETE at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 errors\n/u);
-  assert.match(open.page, /not run: tests of packages\/a: ran in part, some of its cases did not run: src\/one\.test\.ts/u);
-  assert.doesNotMatch(open.page, /wait for their turn/u);
+  assert.match(open.page, /\*\*tests\*\*: green at [^\n]*\n  - at this commit: 1 test files run, 1 of them in part, 0 red\n  - not open here: 1 test files, listed below with who runs the rest\n/u);
+  assert.doesNotMatch(open.page, /not run: tests of packages\/a/u);
+  assert.match(open.page, /## Not open here[^\n]*\n(?:[^#][^\n]*\n|\n)*- ran in part, some of its cases did not run: [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
+  assert.doesNotMatch(open.page, /waiting to be checked/u);
   write('notes.md', 'x\n');
   commit('docs: note', 'THREE');
   assert.equal(Object.values((await tests()).ran)[0], open.sha, 'a source-only landing leaves the partial result at its tested revision');
+});
+
+test('a case that needs a built package did not run, and an older failure of it stays until it does', async t => {
+  const { commit, file, tests } = await repositoryWithTests(t);
+  const start = path => `it('starts', () => { expect(() => execFileSync(process.execPath, ['--input-type=module', '-e', "import '${path}'"], { encoding: 'utf8', stdio: 'pipe' })).not.toThrow(); }); it('is one', () => expect(value).toBe(1));`;
+  const imports = "import { execFileSync } from 'node:child_process';\n";
+  file('one', imports + start('/src/gone.js'));
+  commit('test: add one', 'TWO');
+  assert.equal(Object.keys((await tests()).failures).length, 1, 'a missing source file stays red');
+  file('one', imports + start('/a/dist/index.js'));
+  commit('test: start the built one', 'THREE');
+  const open = await tests();
+  assert.deepEqual(Object.keys(open.failures), ['packages/a/src/one.test.ts starts'], 'nothing showed that it is repaired');
+  assert.match(open.page, /ran in part, some of its cases did not run: [^\n]*\n  - packages\/a: src\/one\.test\.ts/u);
+  file('one', imports + start('node:path'));
+  commit('test: start one that is there', 'STARTS');
+  assert.deepEqual((await tests()).failures, {});
+  file('two', "it('uses a helper program', () => { throw new Error('tests require native preparation of the target artifacts (missing)'); }); it('is one', () => expect(value).toBe(1));");
+  commit('test: use a helper program', 'FOUR');
+  assert.deepEqual((await tests()).failures, {});
+  file('released', "it('sees the released version', () => { throw new Error('The released checkout was not found beside this one.'); }); it('is one', () => expect(value).toBe(1));");
+  commit('test: compare with the released version', 'RELEASED');
+  assert.deepEqual((await tests()).failures, {});
+  const without = ["ENOENT: no such file or directory, open '/a/dist/index.d.ts'", "ENOENT: no such file or directory, lstat '/a/dist'",
+    "example.ts(1,30): error TS2307: Cannot find module '@happier-dev/plugin-sdk' or its type declarations.", 'Could not resolve "@happier-dev/plugin-sdk"',
+    'Build failed with 1 error:\n__happier-author-source/src/a.ts:1:7: ERROR: Could not resolve "@happier-dev-canonical-workspace/triage-protocol/v1"', 'Real built SDK closure is missing storage',
+    'this browser ignored minimumFontSize (1px); use a full Chrome via HAPPIER_TEST_CHROMIUM_PATH', 'browserType.launch: Host system is missing dependencies to run browsers.'];
+  file('without', without.map((text, at) => `it('lacks ${at}', () => { throw new Error(${JSON.stringify(text)}); });`).join(' '));
+  commit('test: read what a worker does not have', 'WITHOUT');
+  assert.deepEqual((await tests()).failures, {});
+  // Each case answers for itself: what really fails beside it stays red.
+  file('beside', `${imports}${start('/a/dist/index.js')} it('is two', () => expect(value).toBe(2)); it('names a folder', () => { throw new Error('wrote to dist/ twice'); });`);
+  commit('test: fail beside the built one', 'BESIDE');
+  const beside = await tests();
+  assert.deepEqual(Object.keys(beside.failures), ['packages/a/src/beside.test.ts is two', 'packages/a/src/beside.test.ts names a folder']);
+  assert.equal(beside.open['packages/a/src/beside.test.ts'].next, 'part');
+  file('beside', "it('is one', () => expect(value).toBe(1));");
+  commit('test: repair it', 'REPAIRED');
+  assert.deepEqual((await tests()).failures, {});
+  // The same when no case of the file is left that ran.
+  const only = path => imports + start(path).replace(/ it\('is one'.*$/u, '');
+  file('three', only('/src/gone.js'));
+  commit('test: add three', 'FIVE');
+  assert.equal(Object.keys((await tests()).failures).length, 1);
+  file('three', only('/a/dist/index.js'));
+  commit('test: start the built one', 'SIX');
+  assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/three.test.ts starts']);
 });
 
 test('what goes wrong outside a test is named at its file, and hides neither a failed test nor a good file', async t => {
@@ -647,10 +1010,24 @@ test('a run that is cut off keeps the files that had passed', async t => {
   assert.match(page, /not run: tests of packages\/a: (?!finished)[^\n]*: src\/stuck\.test\.ts\n/u);
 });
 
+test('a report that is cut in half ends its own run and nothing else', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  write('apps/stack/bin/hstack-exec', launcher.replace('unset NODE_TEST_CONTEXT', `bin=$copy/node_modules/.bin
+printf '#!/bin/sh\\nhead -c 100 "$1"\\n' >"$bin/cat"; chmod +x "$bin/cat"
+unset NODE_TEST_CONTEXT`));
+  file('one', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add one', 'TWO');
+  const { open, ran } = await tests();
+  assert.equal(ran['packages/a/src/one.test.ts'], undefined);
+  assert.match(open['packages/a/src/one.test.ts'].reason, /its report is cut in half/u);
+});
+
 test('a run of Node tests that is cut off keeps the files that had passed', async t => {
   const { write, commit, tests } = await repositoryWithTests(t);
   write('packages/cli-common/registerSourceRuntime.mjs', '');
-  write('scripts/git/a.test.mjs', "import test from 'node:test'; test('is good', () => {});");
+  write('scripts/workspaces/ensureWorkspacePackagesBuiltCli.mjs', "import { writeFileSync } from 'node:fs'; writeFileSync('built.txt', process.argv.slice(2).join(' '));");
+  write('scripts/git/a.test.mjs', "import test from 'node:test'; import { readFileSync } from 'node:fs'; test('is good, with its package built', () => { if (readFileSync('built.txt', 'utf8') !== '@happier-dev/release-runtime') throw new Error('not built'); });");
   write('scripts/git/b.test.mjs', "import test from 'node:test'; test('is good', () => {}); test('is left out', { skip: true }, () => {});");
   write('scripts/git/c.test.mjs', "import test from 'node:test'; test('ends the run', async () => { await new Promise(done => setTimeout(done, 2_000)); process.kill(process.ppid, 'SIGKILL'); });");
   commit('test: add three', 'TWO');
@@ -678,7 +1055,7 @@ test('a run that lost a part to memory keeps what was known, adds what failed, a
   write('apps/stack/bin/hstack-exec', launcher);
   commit('test: more memory', 'THREE');
   assert.deepEqual(Object.keys((await tests()).failures), ['packages/a/src/good.test.ts is good']);
-  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large --queue-first/u, 'they run again with more memory');
+  assert.match(readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1), /--large (?!--queue-first)/u, 'they run again with more memory, and before nobody');
 });
 
 for (const failing of [false, true]) {
@@ -718,7 +1095,31 @@ test('a test file whose own command fails is named with what that command said, 
   assert.doesNotMatch(text, /secret|10\.0\.0\.7/u);
 });
 
-test('ordinary tests of many packages share six runs', async t => {
+test('a loop takes the next files while another still runs its own, and leaves those alone', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const [seen, go] = ['seen', 'go'].map(name => JSON.stringify(join(repo, name)));
+  const body = (name, wait = '') => `import { appendFileSync, existsSync } from 'node:fs';\nit('is ${name}', async () => { appendFileSync(${seen}, '${name}\\n'); ${wait} }, 60_000);`;
+  file('slow', body('slow', `while (!existsSync(${go})) await new Promise(next => setTimeout(next, 20));`));
+  write('apps/stack/scripts/perf/entry-load.mjs', `import { appendFileSync } from 'node:fs'; appendFileSync(${seen}, 'start files\\n');`);
+  commit('test: add a slow one', 'TWO');
+  const busy = new Set();
+  const first = tests({ busy });
+  file('next', body('next'));
+  file('slow', body('slow, edited'));
+  commit('test: add the next, and edit the slow one while it runs', 'THREE');
+  const { ran } = await tests({ busy });
+  assert.deepEqual(Object.keys(ran), ['packages/a/src/next.test.ts']);
+  writeFileSync(join(repo, 'go'), '');
+  const { open } = await first;
+  const slow = 'packages/a/src/slow.test.ts';
+  assert.deepEqual([open[slow]?.reason, open[slow]?.tried, busy.size], ['waits for its turn', undefined, 0], 'the edit keeps its turn');
+  const lines = () => readFileSync(join(repo, 'seen'), 'utf8').trim().split('\n').sort();
+  assert.deepEqual(lines(), ['next', 'slow', 'start files']);
+  assert.equal((await tests({ busy })).open[slow], undefined);
+  assert.deepEqual(lines(), ['next', 'slow', 'slow, edited', 'start files', 'start files'], 'once for each revision');
+});
+
+test('ordinary tests of many packages share a run', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
   file('one', "it('is one', () => expect(value).toBe(1));");
   write('packages/b/package.json', JSON.stringify({ name: 'b' }));
@@ -733,7 +1134,7 @@ test('ordinary tests of many packages share six runs', async t => {
   commit('test: add one in each', 'TWO');
   const { failures, ran } = await tests();
   assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts', ...others]]);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(6));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
 test('a round takes the tests of Runs, the last landed files and some of the oldest, the others keep their turn through a restart', async t => {
@@ -746,7 +1147,7 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   write('apps/ui/vitest.config.ts', 'export default {};\n');
   write(run, "import { it } from 'vitest';\nit('is there', () => {});\n");
   commit('test: add one of Runs', 'THREE');
-  add('early', 119);
+  add('early', 39);
   commit('test: add many', 'FOUR');
   add('late', 3);
   commit('test: add three', 'FIVE');
@@ -755,14 +1156,15 @@ test('a round takes the tests of Runs, the last landed files and some of the old
   assert.ok(late.every(file => first.ran[file] === first.sha), 'the last landing is not behind the others');
   assert.ok(first.ran['packages/a/src/first9.test.ts'], 'the one that waits longest has its turn');
   assert.ok(first.ran[run], 'a changed test of Runs does not wait for its turn');
-  assert.equal(Object.keys(first.ran).length, 160);
-  assert.match(first.page, /not run: tests: 8 edited test files wait for their turn, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
+  assert.equal(Object.keys(first.ran).length, 80);
+  assert.match(first.page, /^Red now: 0 type errors, 0 tests\. Waiting to be checked: 8 test files that never ran, 0 changed since their last run, 0 whose last run gave no result, 0 scheduled repeats\.$/mu);
+  assert.match(first.page, /not run: tests: 8 edited test files are waiting to be checked, [^\n]*; the oldest landed \d{4}-[^\n]* UTC/u);
   assert.match(untried(first), /^8 edited test files /u);
   // What a restart reads is what the follower wrote.
   const kept = JSON.parse(JSON.stringify(entry));
   for (const key of Object.keys(entry)) delete entry[key];
   Object.assign(entry, kept);
-  assert.equal(Object.keys((await tests()).ran).length, 168);
+  assert.equal(Object.keys((await tests()).ran).length, 88);
 });
 
 test('ordinary tests that a time limit cut off get a run of their own with more time', async t => {
@@ -780,8 +1182,8 @@ printf '#!/bin/sh\\n[ "$3" = 15m ] && exit 124\\nshift 3; exec "$@"\\n' >"$copy/
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/long.test.ts', 'scripts/git/long.test.mjs'], page);
 });
 
-test('ordinary tests have one place in the line, the others let every run go first, and what needs more memory runs again with more', async t => {
-  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+test('ordinary tests have one place in the line, the others wait in the same line, scheduled repeats behind it, and what needs more memory runs again with more', async t => {
+  const { repo, entry, write, commit, file, tests } = await repositoryWithTests(t);
   const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
   write('apps/stack/bin/hstack-exec', launcher.replace('echo run', 'case "$2 $*" in --cwd=packages/a*--large*) ;; --cwd=packages/a*) echo "$*" >>asked; echo OUT OF MEMORY; exit 137 ;; esac\necho run'));
   write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
@@ -791,11 +1193,15 @@ test('ordinary tests have one place in the line, the others let every run go fir
   commit('test: add an ordinary one and one that needs more', 'TWO');
   const { ran, page } = await tests();
   assert.deepEqual(Object.keys(ran).sort(), ['packages/a/src/big.integration.test.ts', 'packages/a/src/one.test.ts'], page);
-  const asked = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
-  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-last|queue-first|large)/gu) ?? []).join(' ')).sort(), ['', '--large --queue-first', '--queue-last']);
+  const lines = () => readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').map(line => line.split(' -- ')[0]);
+  const asked = lines();
+  assert.deepEqual(asked.map(line => (line.match(/--(?:queue-\w+|large)/gu) ?? []).join(' ')).sort(), ['', '', '--large']);
+  entry.open['packages/a/src/big.integration.test.ts'] = { reason: 'they run again, as each night or after a change beside them', next: 'round', tried: 1 };
+  assert.match((await tests()).page, /^Red now/mu);
+  assert.match(lines()[asked.length], / --queue-last/u);
 });
 
-test('a change of an Agent brings the tests of the engines and of Runs back, each once', async t => {
+test('the tests of the engines and of Runs run again after a change beside them, and all of them at night', async t => {
   const { entry, write, commit, file, tests } = await repositoryWithTests(t);
   const engine = 'apps/cli/src/testkit/engines/one.composed.test.ts';
   const run = 'apps/cli/src/agent/runtime/bridges/executionRun/two.test.ts';
@@ -811,6 +1217,14 @@ test('a change of an Agent brings the tests of the engines and of Runs back, eac
   assert.equal((await tests()).ran[engine], first.sha);
   write('packages/plugins/x/src/index.ts', 'export const x = 1;\n');
   commit('feat: change a plugin', 'FOUR');
+  assert.equal((await tests()).ran[engine], first.sha);
+  write('apps/cli/src/testkit/engines/claude.ts', 'export const x = 1;\n');
+  commit('feat: change what lies beside one', 'FIVE');
+  const beside = await tests();
+  assert.deepEqual([beside.ran[engine], beside.ran[run]], [beside.sha, first.sha]);
+  entry.night = '2026-12-28';
+  file('one', "it('is one again', () => expect(value).toBe(1));");
+  commit('test: change the one elsewhere', 'SIX');
   const after = await tests();
   assert.deepEqual([after.ran[engine], after.ran[run], waiting()], [after.sha, after.sha, []]);
   assert.doesNotMatch(after.page, /no tests ran/u);
@@ -883,9 +1297,31 @@ test('a green result from GitHub counts for what landed before it and did not ch
 
 test('a log of GitHub gives the files it names as finished, each in its folder', async () => {
   const { resultsOf } = await import('./github.mjs');
-  const log = ['\u001b[1m RUN \u001b[22m v4.0.1 /home/runner/work/x/x/apps/ui', ' ✓ |unit| sources/a.test.ts (3 tests) 5ms', ' ❯ sources/b.test.tsx (2 tests | 1 failed) 9ms', ' ✓ sources/c.test.ts (1 test) 1ms', ' FAIL  sources/c.test.ts > is there', ' ✓ sources/cut.test.ts > one case', ' ✓ @x/b src/d.spec.ts (1 test) 2ms'];
+  const log = ['\u001b[1m RUN \u001b[22m v4.0.1 /home/runner/work/x/x/apps/ui', ' ✓ |unit| sources/a.test.ts (3 tests) 5ms', ' ❯ sources/b.test.tsx (2 tests | 1 failed) 9ms', ' ✓ sources/c.test.ts (1 test) 1ms', ' FAIL  sources/c.test.ts > is there', ' ✓ sources/cut.test.ts > one case', ' ✓ @x/b src/d.spec.ts (1 test) 2ms',
+    ' ✓ sources/part.test.tsx (18 tests | 1 skipped) 684ms', ' ❯ sources/both.test.ts (3 tests | 1 failed | 1 skipped) 7ms'];
   assert.deepEqual(resultsOf(log.map(line => `2026-12-28T03:24:16.1234567Z ${line}`).join('\n'), new Map([['@x/b', 'packages/b']])),
-    { green: ['apps/ui/sources/a.test.ts', 'packages/b/src/d.spec.ts'], red: ['apps/ui/sources/b.test.tsx', 'apps/ui/sources/c.test.ts'] });
+    { green: ['apps/ui/sources/a.test.ts', 'packages/b/src/d.spec.ts'], red: ['apps/ui/sources/b.test.tsx', 'apps/ui/sources/c.test.ts', 'apps/ui/sources/both.test.ts'] });
+});
+
+test('a file of which GitHub skipped a case stays on the list, with the failures it had', async t => {
+  const { repo, entry, commit, file } = await repositoryWithTests(t);
+  const { credit } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const { resultsOf } = await import('./github.mjs');
+  const path = name => `packages/a/src/${name}.test.ts`;
+  const names = ['part', 'whole', 'edited'];
+  for (const name of names) file(name, "it('is there', () => expect(value).toBe(1));");
+  commit('test: add three', 'TWO');
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+  const [sha, time] = git('show', '-s', '--format=%H %ct', 'HEAD').split(' ');
+  file('edited', "it('is there', () => expect(value).toBe(2));");
+  commit('test: change one', 'THREE');
+  const state = { sha: git('rev-parse', 'HEAD'), ran: {},
+    failures: Object.fromEntries(names.map(name => [name, { file: path(name), text: `${name} is red`, since: git('rev-parse', 'HEAD~2') }])),
+    open: Object.fromEntries(['part', 'whole'].map(name => [path(name), { reason: 'waits for its turn', next: 'round', since: time * 1000 }])) };
+  Object.assign(entry, state);
+  const log = [' RUN  v4.0.1 /home/runner/work/x/x/packages/a', ' ✓ src/part.test.ts (18 tests | 1 skipped) 684ms', ' ✓ src/whole.test.ts (3 tests) 5ms', ' ✓ src/edited.test.ts (3 tests) 5ms'].join('\n');
+  credit(entry, sha, resultsOf(log, new Map()));
+  assert.deepEqual([Object.keys(entry.open), Object.keys(entry.ran), Object.keys(entry.failures).sort()], [[path('part')], [path('whole')], ['edited', 'part']]);
 });
 
 test('runs edited tests and retries red and interrupted files without a new landing', async t => {
@@ -917,17 +1353,51 @@ test('runs edited tests and retries red and interrupted files without a new land
   assert.deepEqual(Object.keys(retried.failures), ['packages/a/src/red.test.ts is red']);
 });
 
+for (const { only, folder, repeats, setup } of [
+  { only: 'integration', folder: 'packages/a/src', repeats: 3, setup: write => {
+    write('packages/a/package.json', JSON.stringify({ name: 'a', scripts: { 'test:integration:local': 'vitest run -c one.config.ts' } }));
+    write('packages/a/one.config.ts', "export default { test: { include: ['src/*.integration.test.ts'] } };\n");
+  } },
+  { only: 'core', folder: 'packages/tests/suites/core-e2e', repeats: 1, setup: write => {
+    write('packages/tests/package.json', JSON.stringify({ name: '@happier-dev/tests', scripts: { 'test:core:fast': 'vitest run --config fast.config.ts' } }));
+    write('packages/tests/fast.config.ts', "export default { test: { include: ['suites/**/*'] } };\n");
+  } },
+]) test(`red files and interrupted ones take turns when their repeats have few places (${only})`, async t => {
+  const { write, commit, tests } = await repositoryWithTests(t);
+  const path = name => `${folder}/${name}.integration.test.ts`;
+  const add = (name, value) => write(path(name), `import { expect, it } from 'vitest';\nit('is one', () => expect(${value}).toBe(1));\n`);
+  setup(write);
+  const reds = Array.from({ length: repeats }, (_, i) => `red${i}`);
+  for (const name of reds) add(name, 2);
+  add('cut', 1);
+  commit('test: add red ones and a green one', 'TWO');
+  let now = await tests({ only });
+  assert.equal(Object.keys(now.failures).length, repeats, now.page);
+  // As a run leaves a file that it had begun when it was stopped.
+  now.open[path('cut')] = { from: null, reason: 'stopped after 45 minutes', next: 'round', since: 1, tried: Date.now() };
+  for (let round = 0; round < 2; round += 1) now = await tests({ only });
+  assert.equal(now.open[path('cut')], undefined, 'the one that was stopped had its turn');
+  assert.equal(Object.keys(now.failures).length, repeats, 'what is red stays visible');
+  const before = Object.values(now.failures).map(({ ranAt }) => ranAt);
+  for (let round = 0; round < 2; round += 1) now = await tests({ only });
+  assert.ok(Object.values(now.failures).every(({ ranAt }, i) => ranAt > before[i]), 'red ones run again');
+});
+
 test('runs changed Stack and repository Node tests in the ordinary batch and retries failed or unfinished files', async t => {
-  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  const { repo, write, commit, file, tests, entry } = await repositoryWithTests(t);
   const stack = 'apps/stack/scripts/example.test.mjs';
   const integration = 'apps/stack/scripts/example.integration.test.mjs';
   const tooling = 'scripts/git/example.test.mjs';
   const unfinished = 'apps/stack/tests/unfinished.test.mjs';
   const cut = 'apps/stack/tests/cut.test.mjs';
   // The worker has no built Stack packages. Keep its Node execution real.
+  // Like the real one it runs two batches, here by folder, each with a report of its own.
   write('apps/stack/scripts/test_ci.mjs', `import { spawnSync } from 'node:child_process';
-    const result = spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...process.argv.slice(2)], { stdio: 'inherit' });
-    process.exitCode = result.status ?? 1;`);
+    for (const folder of ['tests/', 'scripts/']) {
+      const files = process.argv.slice(2).filter(file => file.startsWith(folder));
+      const { status = 0 } = files.length ? spawnSync(process.execPath, ['--test', '--test-concurrency=1', ...files], { stdio: 'inherit' }) : {};
+      process.exitCode ||= status ?? 1;
+    }`);
   write('packages/cli-common/registerSourceRuntime.mjs', '');
   write(stack, "import test from 'node:test'; test('is red', () => { throw new Error('wanted another value'); });");
   write(integration, "throw new Error('needs integration setup');");
@@ -947,15 +1417,23 @@ test('runs changed Stack and repository Node tests in the ordinary batch and ret
     assert.equal(first.open[interrupted].next, 'round');
   }
   assert.equal(first.open[integration].next, 'change');
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(3));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 
   const retried = await tests();
   assert.deepEqual(Object.keys(retried.failures), [`${stack} is red`]);
   assert.equal(retried.ran[unfinished], undefined);
-  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(4));
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n'.repeat(2));
   const askedAgain = readFileSync(join(repo, 'asked'), 'utf8').trim().split('\n').at(-1);
   for (const retried of [stack, cut, unfinished]) assert.ok(askedAgain.includes(retried.replace('apps/stack/', '')));
   for (const excluded of [tooling, integration]) assert.ok(!askedAgain.includes(excluded));
+
+  // One that needs more memory gets a run of its own.
+  write(stack, "import test from 'node:test'; test('runs', () => {});");
+  commit('test: repair the Stack test', 'THREE');
+  Object.assign(entry.open, { [stack]: { reason: 'memory', next: 'round', large: true } });
+  entry.sha = first.sha;
+  const large = await tests();
+  assert.deepEqual([large.ran[stack], large.failures], [large.sha, {}], large.page);
 });
 
 test('runs core journeys with their own configuration and leaves the slow ones to GitHub', async t => {
@@ -973,32 +1451,34 @@ test('runs core journeys with their own configuration and leaves the slow ones t
   assert.equal(ran['packages/tests/suites/core-layer/example.composed.test.ts'], sha, page);
 });
 
-test('first-look rows give the last test Lane or the adjacent product Lane as a contact', async t => {
+test('a red test names a commit only when that is the only one since it was green', async t => {
   const { repo, write, commit, file, tests } = await repositoryWithTests(t);
-  const own = 'packages/a/src/old.integration.test.ts';
-  const fallback = 'packages/a/src/other.integration.test.ts';
-  file('old.integration', "it('is one', () => expect(value).toBe(2));");
-  file('other.integration', "it('is one', () => expect(value).toBe(2));");
-  commit('test: add tests that do not run yet', 'TWO');
-  await tests();
-  file('old.integration', "// Explain the first test.\nit('is one', () => expect(value).toBe(2));");
-  commit('test: explain the first test', 'THREE');
-  file('other.integration', "// Explain the other test.\nit('is one', () => expect(value).toBe(2));");
-  commit('test: explain the other test', '');
-  write('packages/a/vitest.config.ts', 'export default {};\n');
-  commit('test: include both tests', 'FOUR');
-
   const { row } = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const cause = ({ failures }, name) => row(failures[`packages/a/src/${name}.test.ts is one`]).split('\t').slice(1);
+  file('value', "it('is one', () => expect(value).toBe(1));");
+  file('old.integration', "it('is one', () => expect(value).toBe(2));");
+  commit('test: add two', 'TWO');
+  await tests();
+  write('packages/a/src/value.ts', 'export const value = 3;\n');
+  file('value', "// Count.\nit('is one', () => expect(value).toBe(1));");
+  commit('feat: count to three', 'THREE');
+  const only = await tests();
+  assert.match(cause(only, 'value').join(), /^new in a test,\w{11} feat: count to three \[[^\]]*\],THREE$/u);
+
+  write('packages/a/src/value.ts', 'export const value = 1;\n');
+  commit('fix: count to one', 'FOUR');
+  assert.deepEqual((await tests()).failures, {});
+  write('packages/a/src/value.ts', 'export const value = 4;\n');
+  commit('feat: count to four', 'FIVE');
+  file('value', "// Explain it.\nit('is one', () => expect(value).toBe(1));");
+  file('old.integration', "// Explain it.\nit('is one', () => expect(value).toBe(2));");
+  write('packages/a/vitest.config.ts', 'export default {};\n');
+  commit('test: explain it and include the old one', 'SIX');
   for (const { failures, page } of [await tests(), await tests()]) {
-    const rows = Object.values(failures).map(failure => row(failure).split('\t'));
-    assert.equal(rows.length, 2);
-    const forFile = file => rows.find(([text]) => text.startsWith(file)).slice(1);
-    assert.deepEqual(forFile(own).filter((_, i) => i !== 1), ['first look', 'THREE']);
-    assert.match(forFile(own)[1], /test: explain the first test .*contact/u);
-    assert.deepEqual(forFile(fallback).filter((_, i) => i !== 1), ['first look', 'ONE']);
-    assert.match(forFile(fallback)[1], /feat: start .*contact/u);
-    assert.match(page, /Tests that were red the first time they ran here \(2 files\)/u);
-    assert.doesNotMatch(page, /Open by Lane|New at this revision/u);
+    assert.match(cause({ failures }, 'value').join(), /^new in a test,cause unknown: one of 2 commits \w{11}\.\.\w{11},no Lane$/u);
+    assert.match(cause({ failures }, 'old.integration').join(), /^first look,cause unknown: red the first time it ran here,no Lane$/u);
+    assert.match(page, /Tests that were red the first time they ran here \(1 files\)/u);
+    assert.doesNotMatch(page, /FIVE|SIX/u);
   }
 });
 
@@ -1070,7 +1550,7 @@ test('says apart what was read at this commit, what at an older one and what nev
   assert.match(types, /types\*\*: NOT COMPLETE at new[^\n]*\n  - at this commit: 1 of 5 packages read, 1 errors\n  - at older commits: 3 packages, 1 errors \(old1: 2 packages, 1 errors; old2: 1 packages, 0 errors\)\n  - never read: 1 packages \(packages\/e\)\n/u);
   const tests = render({ tests: { sha: 'before', at: 'new', startsLoaded: { sha: 'before', count: 13 }, ran: { 'packages/a/x.test.ts': 'new', 'packages/a/y.test.ts': 'before' }, failures: { x: error('packages/a/y.test.ts'), z: error('packages/a/y.test.ts') } } }, { restart: 'R' });
   assert.doesNotMatch(tests, /start files|never run:/u);
-  assert.match(tests, /tests\*\*: NOT GREEN at new[^\n]*\n  - at this commit: 1 test files run, 0 errors\n  - at older commits: 1 test files, 2 errors \(before: 1 test files, 2 errors\)\n/u);
+  assert.match(tests, /tests\*\*: NOT GREEN at new[^\n]*\n  - at this commit: 1 test files run, 0 red\n  - at older commits: 1 test files, 2 red \(before: 1 test files, 2 red\)\n/u);
 });
 
 test('reads messages with and without a file and shows what did not run', () => {

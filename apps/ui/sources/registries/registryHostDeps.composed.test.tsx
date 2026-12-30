@@ -1,4 +1,5 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { PET_ATLAS_V2, PET_PACKAGE_FORMAT_CODEX_ATLAS_V1 } from '@happier-dev/protocol/pets/constants';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
@@ -54,6 +55,7 @@ vi.mock('@legendapp/list/react-native', async importOriginal => {
 });
 
 const transport = vi.hoisted(() => ({ calls: [] as ServerScopedMachineRpcParams<RegistryFetchRequestV1>[], platform: 'web', unreachableList: false, registryMethodMissing: false,
+    chromeCategoryFailures: undefined as number | undefined,
     petFetch: undefined as undefined | ((request: RegistryFetchRequestV1) => Promise<unknown>), skillList: undefined as undefined | readonly unknown[], skillRead: undefined as unknown, themeRead: undefined as unknown }));
 vi.mock('socket.io-client', async importOriginal =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -76,12 +78,25 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
                 ref: { kind: 'content', digest: `sha256:${'a'.repeat(64)}` } }, fetchedAt: 1,
         } };
         if (input.op !== 'list') throw new Error('Fixture serves registry lists');
+        if (input.sourceId === 'builtin:chrome-web-store' && input.categoryId === 'category-lifestyle.shopping') {
+            if (transport.chromeCategoryFailures) {
+                transport.chromeCategoryFailures--;
+                return { op: 'error', status: { state: 'invalid_source' } };
+            }
+            return { op: 'list', page: {
+                sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null,
+                items: [{ sourceId: input.sourceId, kind: 'browserExtension', itemId: 'neebplgakaahbhdphmkckjjcegoiijjo', title: 'Keepa' }],
+            } };
+        }
         if (input.sourceId === 'builtin:chrome-web-store') return { op: 'list', page: {
             sourceId: input.sourceId, status: { state: 'ok', fetchedAt: 1 }, nextCursor: null,
             items: [{ sourceId: input.sourceId, kind: 'browserExtension', itemId: 'eimadpbcbfnmbkopoojfekhnkhdbieeh', title: 'Dark Reader' }],
             discovery: { items: [{ id: 'dark', title: 'Dark Reader', reference: { type: 'registryItem', kind: 'browserExtension',
                 sourceId: input.sourceId, itemId: 'eimadpbcbfnmbkopoojfekhnkhdbieeh' } }],
-                categories: [{ id: 'featured', title: 'Featured', items: ['dark'] }], jobs: [] },
+                categories: [{ id: 'featured', title: 'Featured', items: ['dark'] },
+                    ...(transport.chromeCategoryFailures === undefined ? [] : [
+                        { id: 'category-lifestyle.shopping', title: 'Shopping', items: [], deferred: true },
+                    ])], jobs: [] },
         } };
 
         if (transport.unreachableList) return { op: 'error', status: { state: 'unreachable' } };
@@ -91,8 +106,10 @@ vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', (
     },
 }));
 vi.mock('react-native', async () => {
-    return (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock({
+    const { createMeasuredImageMock, createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({
         Platform: { get OS() { return transport.platform; } },
+        Image: createMeasuredImageMock(PET_ATLAS_V2),
     });
 });
 installDisconnectedServerSocketBoundary();
@@ -655,12 +672,30 @@ it('opens an empty web skill recommendation shelf without a daemon browse even w
 
 await initializeArtifactInventoryDemandHarness();
 
-it('browses browser pets through the existing Machine carrier and preserves selected sheet bytes', async () => {
+it('browses browser pets through the existing Machine carrier and adds an OpenPets listing to the Account', async () => {
     const daemonReads: string[] = [];
     const externalReads: string[] = [];
+    const writes: unknown[] = [];
+    const features = createRootLayoutFeaturesResponse();
+    if (!tryWriteServerEnabledBitInPlace(features, 'pets.sync', true)) throw new Error('Missing pet sync feature');
+    const openPets = {
+        id: 'moss', displayName: 'Moss', description: 'A green companion', ownerName: 'Fixture artist',
+        spritesheetUrl: '/api/pets/moss/spritesheet', validationReport: { spriteVersionNumber: 2 },
+    };
+    const origin = { kind: 'registry', sourceId: 'builtin:openpets', itemId: openPets.id };
+    const manifest = { id: openPets.id, displayName: openPets.displayName, description: openPets.description, spritesheetPath: 'spritesheet.webp' };
     const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://registry-browser-pets.test', {
         key: 'registry-sources', value: { v: 2, sources: [], disabledSourceIds: [] },
-    }, 'updated', { handleRequest: async (path, init) => createPlainMachineReadHttpResponseFixture(path, init), handleExternalRequest: async url => {
+    }, 'updated', { serverFeatures: features, handleRequest: async (path, init) => {
+        if (path !== '/v1/account/pets') return createPlainMachineReadHttpResponseFixture(path, init);
+        if (init?.method !== 'POST') return Response.json({ ok: true, pets: [] });
+        writes.push(JSON.parse(String(init.body)));
+        return Response.json({ ok: true, pet: {
+            accountPetId: 'account-moss', packageFormat: PET_PACKAGE_FORMAT_CODEX_ATLAS_V1, manifest, origin,
+            spritesheetAssetRef: { assetId: 'asset-moss', mediaType: 'image/webp', digest: 'sha256:server', sizeBytes: 4 },
+            digest: 'sha256:server', sizeBytes: 4, createdAt: 1, updatedAt: 1,
+        } });
+    }, handleExternalRequest: async url => {
         externalReads.push(url);
         throw new TypeError('Pet APIs do not allow browser CORS');
     } });
@@ -670,14 +705,18 @@ it('browses browser pets through the existing Machine carrier and preserves sele
         await fixture.dispose();
     });
     await setServerProfileIdentityForUrl(fixture.home.serverUrl, 'srv_registry_browser_pets');
+    const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+    primeServerFeaturesSnapshot({ serverId: fixture.home.id, snapshot: { status: 'ready', features } });
+    await fixture.hydrateAccountSettings();
     const account = await captureLazyActionAccountContext(fixture.home.id);
     onTestFinished(() => account.dispose());
     await publishMachineInventoryForTest(account.accountLifetime.scope, []);
     transport.calls.length = 0;
-    const sourceIds = ['builtin:codex-pets', 'builtin:petdex'];
+    const sourceIds = ['builtin:codex-pets', 'builtin:petdex', origin.sourceId];
     const sheets = {
         winter: 'https://codex-pets.net/assets/winter/spritesheet.webp',
         boba: 'https://assets.petdex.dev/boba/sprite.webp',
+        moss: 'https://openpets.sh/api/pets/moss/spritesheet',
     };
     const sheetBytes = new Uint8Array([0, 127, 128, 255]);
     const downloads: string[] = [];
@@ -698,6 +737,9 @@ it('browses browser pets through the existing Machine carrier and preserves sele
                 : url === 'https://petdex.dev/api/manifest' ? { pets: [{ slug: 'boba', displayName: 'Boba', spritesheetUrl: sheets.boba,
                     petJsonUrl: 'https://assets.petdex.dev/boba/pet.json' }] }
                 : url === 'https://assets.petdex.dev/boba/pet.json' ? { id: 'Boba Cat', displayName: 'Boba', description: 'A companion' }
+                : address.hostname === 'openpets.sh' && address.pathname === '/api/pets'
+                    ? { pets: [openPets], page: 1, pageSize: 24, total: 25, totalPages: 2 }
+                : url === 'https://openpets.sh/api/pets/moss' ? { pet: openPets }
                 : undefined;
             if (!value) throw new Error(`Unexpected pet request: ${url}`);
             return { ok: true, fetchedAt: 1, value };
@@ -710,7 +752,7 @@ it('browses browser pets through the existing Machine carrier and preserves sele
     for (const query of [undefined, 'cat']) {
         expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list',
             { kind: 'pet', sourceIds, query })).pages.map(page => page.status.state))
-            .toEqual(['needs_machine', 'needs_machine']);
+            .toEqual(['needs_machine', 'needs_machine', 'needs_machine']);
     }
     await expect(host.readRegistryPet({ sourceId: sourceIds[0]!, itemId: 'winter' }))
         .rejects.toMatchObject({ status: { state: 'needs_machine' } });
@@ -722,10 +764,10 @@ it('browses browser pets through the existing Machine carrier and preserves sele
         for (const [index, sourceId] of sourceIds.entries()) {
             expect(REGISTRY_ACTION_OUTPUT_SCHEMAS_V1['registries.items.list'].parse(await host.execute('registries.items.list',
                 { kind: 'pet', sourceIds: [sourceId], query })).pages.flatMap(page => page.items.map(item => item.itemId)))
-                .toEqual([index === 0 ? 'winter' : 'boba']);
+                .toEqual([['winter', 'boba', 'moss'][index]]);
         }
     }
-    expect(daemonReads.filter(url => new URL(url).searchParams.get('q') === 'cat')).toHaveLength(2);
+    expect(daemonReads.filter(url => new URL(url).searchParams.get('q') === 'cat')).toHaveLength(3);
     for (const [sourceId, itemId, packageId] of [[sourceIds[0]!, 'winter', 'winter'], [sourceIds[1]!, 'boba', 'Boba Cat']]) {
         expect(await host.readRegistryPet({ sourceId: sourceId!, itemId: itemId! })).toMatchObject({
             manifest: { id: packageId }, spritesheetBytes: sheetBytes, mediaType: 'image/webp',
@@ -734,8 +776,18 @@ it('browses browser pets through the existing Machine carrier and preserves sele
     }
     expect(downloads).toEqual([sheets.winter, sheets.boba]);
     expect(transport.calls.filter(call => call.payload.op === 'read').map(call => call.payload))
-        .toEqual(sourceIds.map((sourceId, index) => ({ op: 'read', kind: 'pet', sourceId,
+        .toEqual(sourceIds.slice(0, 2).map((sourceId, index) => ({ op: 'read', kind: 'pet', sourceId,
             itemId: index === 0 ? 'winter' : 'boba', petContent: true })));
+    const { StorePetListingController } = await import('@/components/store/StorePetListingController');
+    const listing = await renderScreen(<StorePetListingController size="page"
+        reference={{ kind: 'registry', sourceId: origin.sourceId, itemId: openPets.id }} />);
+    await waitForHomeGovernance(() => expect(listing.getTextContent()).toContain('Fixture artist · OpenPets'));
+    await listing.pressByTestIdAsync('store.pet.listing:add');
+    await waitForHomeGovernance(() => expect(writes).toEqual([expect.objectContaining({
+        manifest, origin, spritesheet: expect.objectContaining({ data: 'AH+A/w==', sizeBytes: 4, mediaType: 'image/webp' }),
+    })]));
+    await waitForHomeGovernance(() => expect(listing.findByTestId('store.pet.listing:add')).toBeNull());
+    expect(downloads).toEqual([sheets.winter, sheets.boba, sheets.moss]);
     expect(new Set(transport.calls.map(call => call.machineId))).toEqual(new Set([machine.id]));
     expect(externalReads).toEqual([]);
 });
@@ -2318,6 +2370,10 @@ it('opens a native catalog category with the only online Store Machine and one c
     publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
     const machine = createMachineFixture({ id: 'category-machine', activeAt: Date.now(), presenceProtocolVersion: 1, ...heldBy(account.accountId) });
     transport.calls.length = 0;
+    transport.chromeCategoryFailures = 1;
+    onTestFinished(() => { transport.chromeCategoryFailures = undefined; });
+    const categoryCalls = () => transport.calls.filter(call => call.payload.op === 'list'
+        && call.payload.categoryId === 'category-lifestyle.shopping');
     const alternative = createMachineFixture({ id: 'another-category-machine', activeAt: Date.now(), presenceProtocolVersion: 1 });
     await publishMachineInventoryForTest(account.accountLifetime.scope, [machine, alternative]);
     const { Directory } = await import('@/components/store/StoreKindPage');
@@ -2352,6 +2408,13 @@ it('opens a native catalog category with the only online Store Machine and one c
     expect(destination.searchParams.get('catalogSource')).toBe('builtin:chrome-web-store');
     expect(destination.searchParams.get('browserProfile')).toBe('selected-profile');
     expect(JSON.parse(destination.searchParams.get('machine')!)).toEqual({ serverId: 'srv_registry_native_category', machineId: 'category-machine' });
+    const deferredRow = 'store.kind.browserExtension.category.category-lifestyle.shopping';
+    expect(kindPage.findHostByTestId(deferredRow)).not.toBeNull();
+    expect(categoryCalls()).toHaveLength(0);
+    await kindPage.pressByTestIdAsync(deferredRow);
+    const deferredDestination = new URL(navigate.mock.calls.at(-1)![0], 'https://app.test');
+    expect(deferredDestination.searchParams.get('category')).toBe('category-lifestyle.shopping');
+    expect(deferredDestination.searchParams.get('catalogSource')).toBe('builtin:chrome-web-store');
     await kindPage.unmount();
     const { CollectionConditionTokens } = await import('@happier-dev/plugin-ui/components');
     const filteredPage = await renderScreen(<DestinationInstanceHost tabId="native-category-filter" ref={{ kind: 'plugins',
@@ -2368,4 +2431,17 @@ it('opens a native catalog category with the only online Store Machine and one c
     const screen = await renderScreen(<AppPaneProvider><StoreCategoryPage categoryId="featured" catalogSourceId="builtin:chrome-web-store" /></AppPaneProvider>);
     await waitForHomeGovernance(() => expect(screen.findAllByType(StoreDirectory).flatMap(node => node.props.sections as readonly StoreDirectorySectionInput[])
         .flatMap(section => section.items).map(item => item.title)).toEqual(['Dark Reader']));
+    await screen.unmount();
+    const opened = await renderScreen(<AppPaneProvider><StoreCategoryPage
+        categoryId={deferredDestination.searchParams.get('category')!}
+        catalogSourceId={deferredDestination.searchParams.get('catalogSource')} /></AppPaneProvider>);
+    const retry = 'store.category.unavailable.retry';
+    await waitForHomeGovernance(() => expect(opened.findHostByTestId(retry)).not.toBeNull());
+    expect(opened.getTextContent()).toContain('Shopping');
+    expect(categoryCalls()).toHaveLength(1);
+    expect(opened.findHostByTestId('store.category.missing')).toBeNull();
+    await opened.pressByTestIdAsync(retry);
+    await waitForHomeGovernance(() => expect(opened.findAllByType(StoreDirectory).flatMap(node => node.props.sections as readonly StoreDirectorySectionInput[])
+        .flatMap(section => section.items).map(item => item.title)).toEqual(['Keepa']));
+    expect(categoryCalls().map(call => call.machineId)).toEqual(['category-machine', 'category-machine']);
 });

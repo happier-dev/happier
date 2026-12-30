@@ -5,7 +5,6 @@ import { usageContributionEventCount, type ScopedUsageContribution } from "./res
 import { createUsageFixedBucketResolver, resolveUsageBucketBounds as resolveBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { resolveUsageContributionDimensionKey } from '@happier-dev/protocol/usage/usageCostFacts';
 import { resolveUsageDayStreaks } from '@happier-dev/protocol/usage/usageActivitySummary';
-import { canonicalUsageModelPriceId } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { projectUsageRecordedActivity } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
 import { addUsageMeasurements, compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 
@@ -86,36 +85,13 @@ function buildTopKeyedLabel(values: Map<string, number | null>): { key: string; 
         .map(([key]) => ({ key, label: key }))[0];
 }
 
-function countFavoriteModelChanges(rows: Iterable<{ modelId: string | null }>): number {
-    let previous: string | null = null;
-    let changes = 0;
-
-    for (const row of rows) {
-        const modelId = canonicalUsageModelPriceId(row.modelId);
-        if (!modelId) {
-            continue;
-        }
-        if (!previous) {
-            previous = modelId;
-            continue;
-        }
-        if (modelId !== previous) {
-            changes += 1;
-            previous = modelId;
-        }
-    }
-
-    return changes;
-}
-
 export function buildUsageInsights(
     rows: readonly UsageInsightRow[],
     messageCounts: UsageMessageCounts,
+    counted: { sessionCount: number; modelChangeCount: number },
     timeZoneOffsetMinutes = 0,
-    modelOrderRows: Iterable<{ modelId: string | null }> = rows,
 ): UsageInsights {
     const dayEvents = new Map<string, number>();
-    const sessions = new Set<string>();
     const models = new Map<string, number | null>();
     const months = new Map<string, number | null>();
     const days = new Map<string, number | null>();
@@ -126,9 +102,6 @@ export function buildUsageInsights(
         const { observedAtMs } = row;
         const dateKey = getLocalBucketKey(observedAtMs, "day", timeZoneOffsetMinutes);
         dayEvents.set(dateKey, (dayEvents.get(dateKey) ?? 0) + (row.eventCount ?? 1));
-        if (row.sessionId) {
-            sessions.add(row.sessionId);
-        }
         const modelId = resolveUsageContributionDimensionKey(row, 'model');
         const { total } = resolveUsageMeasuredTokens(row.tokens);
         if (modelId) {
@@ -147,11 +120,11 @@ export function buildUsageInsights(
     return {
         activeDays: daySummary.activeDays ?? 0,
         longestStreakDays: daySummary.longestStreakDays ?? 0,
-        sessionsUsed: sessions.size,
+        sessionsUsed: counted.sessionCount,
         messagesUsed: messageCounts.messageCount,
         modelsTried: models.size,
         favoriteModel: buildTopKeyedLabel(models),
-        favoriteModelChangeCount: countFavoriteModelChanges(modelOrderRows),
+        favoriteModelChangeCount: counted.modelChangeCount,
         busiestMonth: buildTopKeyedLabel(months),
         busiestDay: buildTopKeyedLabel(days),
         busiestHour: buildTopKeyedLabel(hours),

@@ -772,7 +772,8 @@ describe('GitHub webhook Action', () => {
         return;
       }
       expect(action.pluginId).toBe('happier.scm.forge.github');
-      expect(value).toMatchObject({ connection: { credentialRef }, actor: { id: '99', label: 'octocat' } });
+      expect(value).toMatchObject({ connection: { credentialRef } });
+      expect((value as { actor: { id: string } }).actor.id).not.toBe('102');
       return { repositoryWriteAccess };
     });
     const body = JSON.parse(new TextDecoder().decode(issueCommentRawBody));
@@ -792,6 +793,42 @@ describe('GitHub webhook Action', () => {
         scopedTriggerKind: 'prComment', actor: { principalId: '99', repositoryWriteAccess: writeAccess },
       } } },
     })));
+
+    admissions.length = 0;
+    const author = body.comment.user;
+    const deliver = (action: 'created' | 'edited', minute: number, sender: unknown, user: unknown = author) => {
+      const changed = Buffer.from(JSON.stringify({ ...body, action, sender,
+        comment: { ...body.comment, user, body: `Text of minute ${minute}`, updated_at: action === 'created' ? body.comment.created_at : `2026-08-10T12:0${minute}:00Z` } }));
+      return handler({ ...delivery,
+        request: { ...delivery.request, rawBodyBytes: changed.length, rawBodyBase64: changed.toString('base64') } }, contextWithActions(execute));
+    };
+    const maintainer = { id: 102, login: 'maintainer', type: 'User' };
+    const reviewBot = { id: 103, login: 'status[bot]', type: 'Bot' };
+    await deliver('created', 0, author);
+    await deliver('edited', 1, author);
+    await deliver('edited', 1, author);
+    await deliver('edited', 2, author);
+    // The author isn't the one who said this, whether or not the comment was taken in before.
+    await expect(deliver('edited', 3, maintainer)).resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await expect(deliver('edited', 4, maintainer, { id: 98, login: 'channels-team[bot]', type: 'Bot' }))
+      .resolves.toEqual({ kind: 'settled', disposition: 'ignored' });
+    await deliver('edited', 5, reviewBot, reviewBot);
+    const base = 'github:repository:77:issue-comment:444';
+    expect(admissions.map(admission => {
+      const { observation } = (admission as { entry: { observation: { observation: {
+        occurrenceId: string; actor: { principalId: string }; message: { text: string } } } } }).entry.observation;
+      return [observation.occurrenceId.replace(/:edit:.*/, ':edit'), observation.actor.principalId, observation.message.text];
+    })).toEqual([
+      [base, '99', 'Text of minute 0'],
+      [`${base}:edit`, '99', 'Text of minute 1'],
+      [`${base}:edit`, '99', 'Text of minute 1'],
+      [`${base}:edit`, '99', 'Text of minute 2'],
+      [base, '103', 'Text of minute 5'],
+    ]);
+    const occurrences = admissions.map(admission => (admission as { entry: { observation: { observation: { occurrenceId: string } } } })
+      .entry.observation.observation.occurrenceId);
+    expect(occurrences[1]).toBe(occurrences[2]);
+    expect(occurrences[1]).not.toBe(occurrences[3]);
   });
 
   it('reports the canonical durable-push source health the pull twin already reports', async () => {
@@ -862,8 +899,55 @@ describe('GitHub webhook Action', () => {
     ]);
   });
 
+  it.each([
+    [['noEnabledAssignment'], 'settled'],
+    [['noEnabledAssignment', 'temporarilyUnavailable'], 'retry'],
+  ] as const)('repeats a delivery only for Workflows that can start later (%s)', async (reasons, kind) => {
+    const execute = vi.fn(async (actionId: string) => {
+      if (actionId === 'automation.event.sources.list') {
+        return { kind: 'page' as const, revision: '7', nextCursor: null,
+          definitions: reasons.map((_, index) => sourceDefinition(`automation-${index}`, 'github:repository:77')) };
+      }
+      if (actionId === 'automation.event.admit') {
+        return { results: reasons.map(reason => ({ kind: 'blocked' as const, reason, checkpointSafe: false as const })) };
+      }
+      if (actionId === 'automation.event.source.status.report') return {};
+      throw new Error(`unexpected Action ${actionId}`);
+    });
+    await expect(createGithubWebhookActionHandlerV1()(input, contextWithActions(execute))).resolves.toMatchObject({ kind });
+  });
+
+  it('reports one missed event when the same delivery is replayed', async () => {
+    const reports: unknown[] = [];
+    let attempt = 0;
+    const context = contextWithActions(vi.fn(async (actionId: string, value: unknown) => {
+      if (actionId === 'automation.event.sources.list') {
+        return { kind: 'page', revision: '7', definitions: [sourceDefinition('automation-1', 'github:repository:77')], nextCursor: null };
+      }
+      if (actionId === 'automation.event.admit') {
+        return { results: [++attempt === 1
+          ? { kind: 'blocked', reason: 'noEnabledAssignment', checkpointSafe: false }
+          : { kind: 'skipped', reason: 'occurrenceRejected', checkpointSafe: true }] };
+      }
+      if (actionId === 'automation.event.source.status.report') {
+        if ((value as { kind: string }).kind === 'source') reports.push(value);
+        return {};
+      }
+      throw new Error(`unexpected Action ${actionId}`);
+    }));
+    const handler = createGithubWebhookActionHandlerV1();
+    await expect(handler(input, context)).resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    await expect(handler({ ...input, delivery: { ...input.delivery, replay: 1 } }, context))
+      .resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    expect(reports).toEqual([1, 0].map(delta => expect.objectContaining({
+      kind: 'source', state: 'observing', code: 'none', lastDispositionAt: input.delivery.receivedAtMs,
+      observedDelta: delta, admittedDelta: 0, skippedDelta: delta,
+    })));
+  });
+
   it('uses the canonical attention status when the admission the delivery needs is unavailable', async () => {
     const reports: unknown[] = [];
+    let attempt = 0;
     const execute = vi.fn(async (actionId: string, actionInput: unknown) => {
       if (actionId === 'automation.event.sources.list') {
         return {
@@ -875,11 +959,9 @@ describe('GitHub webhook Action', () => {
       }
       if (actionId === 'automation.event.admit') {
         return {
-          results: [{
-            kind: 'blocked' as const,
-            reason: 'temporarilyUnavailable' as const,
-            checkpointSafe: false as const,
-          }],
+          results: [++attempt === 1
+            ? { kind: 'blocked', reason: 'temporarilyUnavailable', checkpointSafe: false }
+            : { kind: 'admitted', runId: 'run-1', checkpointSafe: true }],
         };
       }
       if (actionId === 'automation.event.source.status.report') {
@@ -890,7 +972,8 @@ describe('GitHub webhook Action', () => {
     });
     const handler = createGithubWebhookActionHandlerV1();
 
-    await expect(handler(input, contextWithActions(execute))).resolves.toEqual({
+    const context = contextWithActions(execute);
+    await expect(handler(input, context)).resolves.toEqual({
       kind: 'retry',
       code: 'github.automation-unavailable',
     });
@@ -904,6 +987,12 @@ describe('GitHub webhook Action', () => {
       observedDelta: 0,
       admittedDelta: 0,
       skippedDelta: 0,
+    }));
+
+    await expect(handler({ ...input, delivery: { ...input.delivery, attempt: 2 } }, context))
+      .resolves.toMatchObject({ kind: 'settled', disposition: 'accepted' });
+    expect(reports).toContainEqual(expect.objectContaining({
+      kind: 'source', state: 'observing', code: 'none', observedDelta: 1, admittedDelta: 1,
     }));
   });
 

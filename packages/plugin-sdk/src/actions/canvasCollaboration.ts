@@ -9,3 +9,4 @@ export {
     prepareCanvasDiscussionMutationV1,
 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 export type { CanvasDiscussionNoteV1, PrepareCanvasEditCandidateV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
+export { DiscussionCanvasBuildPictureFieldsV1Schema } from '@happier-dev/protocol/discussions/content';

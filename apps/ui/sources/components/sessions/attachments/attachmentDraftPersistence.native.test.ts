@@ -1,7 +1,6 @@
-// App release QA runs this file with the native SecureStore SDK installed and HAPPIER_UI_TEST_NATIVE_PLATFORM set to ios or android.
-import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+// `test:native-platforms` runs this file with HAPPIER_UI_TEST_NATIVE_PLATFORM set to ios and to android. Only a device shows its real key storage.
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { installOptionalNativeModuleForTests } from '@/dev/expoModulesCoreStub';
-import { installQuickBase64Boundary } from '@/dev/testkit/mocks/quickBase64';
 import type { AttachmentDraft } from './attachmentDraftModel';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeNativeMock({
@@ -24,7 +23,6 @@ const removeSecureBoundary = installOptionalNativeModuleForTests('ExpoSecureStor
 });
 afterEach(() => { secureFailure = false; vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 afterAll(() => removeSecureBoundary());
-beforeEach(installQuickBase64Boundary);
 
 const scope = { serverId: 'native-recovery-home', accountId: 'native-recovery-account' };
 const draft: AttachmentDraft = { id: 'native-picture', status: 'pending', source: {
@@ -74,5 +72,23 @@ describe.skipIf(!process.env.HAPPIER_UI_TEST_NATIVE_PLATFORM)('native attachment
         owner.releaseAttachmentDraftRecordProjection('native-cold-test', scope);
         await owner.writeAttachmentDraftRecord('native-cold-test', scope, []);
         expect(records.getAllKeys().filter(k => k.includes('native-cold-test'))).toHaveLength(0);
+    });
+
+    it('can persist the same file after native removal fails partway through', async () => {
+        const key = 'native-partial-removal';
+        const owner = await import('./attachmentDraftPersistence');
+        const { getPersistenceStorage } = await import('@/sync/domains/state/persistenceStorage');
+        const records = getPersistenceStorage();
+        await owner.writeAttachmentDraftRecord(key, scope, [draft]);
+        const deleteRecord = records.delete.bind(records);
+        const failSourceRemoval = vi.spyOn(records, 'delete').mockImplementation((recordKey) => {
+            if (recordKey.includes(key) && recordKey.includes(':source:')) throw new Error('Native source removal failed');
+            deleteRecord(recordKey);
+        });
+        await expect(owner.writeAttachmentDraftRecord(key, scope, [])).rejects.toThrow('Native source removal failed');
+        failSourceRemoval.mockRestore();
+
+        await owner.writeAttachmentDraftRecord(key, scope, [draft]);
+        expect(await owner.readAttachmentDraftRecord(key, scope)).toMatchObject([{ id: draft.id, source: draft.source }]);
     });
 });

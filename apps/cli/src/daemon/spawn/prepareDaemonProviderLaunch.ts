@@ -8,6 +8,9 @@ import type {
     ConnectedServiceBindingsV2,
     SessionProviderBindingMetadataV1,
 } from '@happier-dev/protocol';
+import { readSessionSpawnModelChoice } from '@happier-dev/protocol/actions/executor/sessionSpawn';
+import { readSessionStartupFailurePreview } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
@@ -21,9 +24,10 @@ import { configuration } from '@/configuration';
 import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerBindings/adapter';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import type { ProviderRuntimeModelProjectionReader } from '@/providers/spawn/runtimeCatalog';
-import { prepareProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
+import { prepareProviderLaunch, type PreparedProviderLaunch } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext, PreparedManagedPurposeLaunch } from '@/providers/lifecycle/managedPurposeLaunch';
-import { readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
+import { resolveProviderBrokerLocalCredential } from '@/providers/broker/providerBrokerPrivateProtocol';
+import { readConnectedAccountCatalogDeclarations, readProviderConnectedAccountSessionBindings } from '@/providers/modelManagement/connectedAccountCatalog';
 import type { ProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import type { ProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createRuntimeProviderSpawnAuthorizationAttempt, filterSuppressedConnectedServiceBindings } from '@/providers/spawn/authorize';
@@ -32,7 +36,7 @@ import {
     getActiveAccountSettingsSnapshot,
     type ActiveAccountSettingsSnapshot,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { validateSpawnProfileEnvironment, type SpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
+import { validateSpawnProfileEnvironment } from '@/settings/profiles/validateSpawnProfile';
 import { readProfileSettingsFromAccountSnapshot } from '@/settings/profiles/readProfilesFromAccountSettings';
 import { logger } from '@/ui/logger';
 import type {
@@ -41,6 +45,7 @@ import type {
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 
 import { resolveSpawnChildEnvironment, type AdmittedProviderToolPrerequisites, type AdmittedSpawnAgentCliLaunch } from './resolveSpawnChildEnvironment';
+import type { AdmittedPresetEnvironment } from './resolveSpawnLaunchProfileDefaults';
 import type { SpawnPluginRuntimeLease } from './spawnPluginRuntimeLease';
 import { buildProviderSpawnErrorResult } from './buildProviderSpawnErrorResult';
 import { projectConnectedAccountPoolSpawnRefusal } from './projectConnectedAccountPoolSpawnRefusal';
@@ -51,6 +56,7 @@ type PreparedDaemonProviderLaunch = Readonly<{
     options: SpawnSessionOptions;
     attempt: ProviderSpawnAuthorizationAttempt | null;
     managedPurpose?: PreparedManagedPurposeLaunch;
+    preparedProvider?: PreparedProviderLaunch;
     /** The Session's accounts with those the Provider replaces, which `options` leaves out of this start only. */
     retainedConnectedServices?: ConnectedServiceBindingsV2;
     agentTargetKey: string | null;
@@ -74,6 +80,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     modelSelection?: SessionModelSelection;
     /** Exact requester-owned Provider launch retained by the planned restart owner. */
     preparedManagedPurpose?: PreparedManagedPurposeLaunch;
+    preparedProvider?: PreparedProviderLaunch;
     preparedRestartReasoningEffort?: string;
     /** Exact offered source row resolved by Session launch composition. Not authentication authority. */
     teamModelRow?: TeamCredentialProviderModelCatalogEntryV1;
@@ -90,7 +97,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     resolveManagedPurposeBindingIntentSelection?: import('@/providers/modelManagement/connectedAccountCatalog').ResolveManagedProviderPurposeBindingIntentSelection;
     managedProviderAccountAuthority?: import('@/plugins/runtime/providerBindings/runtimeTypes').ManagedProviderInvocationAccountAuthority | null;
     processEnv: NodeJS.ProcessEnv;
-    admittedPresetEnvironment?: SpawnProfileEnvironment;
+    admittedPresetEnvironment?: AdmittedPresetEnvironment | null;
     launchProfileArtifacts?: ReadonlyMap<string, ArtifactSharingResourceV1>;
     externalDeploymentOnly?: true;
     /** Null when no Account's Settings apply to this launch; omitted reads the installed Account. */
@@ -100,7 +107,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     savedSecretOperationContext?: SavedSecretOperationContextV1;
     sessionGrantedSecrets?: ReadonlyMap<string, string>;
     readModelProjection?: ProviderRuntimeModelProjectionReader;
-}> & Pick<ManagedPurposeLaunchContext, 'readSessionAccountPorts' | 'suppliedModel' | 'purposeBindings' | 'connectedAccountRequestAuth' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
+}> & Pick<ManagedPurposeLaunchContext, 'readSessionAccountPorts' | 'suppliedModel' | 'purposeBindings' | 'connectedAccountRequestAuth' | 'restartCredentialAdmission' | 'providerConnectionHttpTransport' | 'resolveProviderAddresses' | 'observeConnectedAccountSourceModels'>): Promise<PreparedDaemonProviderLaunch | DaemonProviderLaunchRefusal> {
     const sourceModel = input.teamModelRow;
     if (sourceModel && (sourceModel.availability !== 'available'
         || sourceModel.selection.agentTargetKey !== input.modelSelection?.ref.agentTargetKey
@@ -136,7 +143,8 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
 
     const appliedPluginRuntimeLease = await input.pluginRuntimeLease.acquire();
 
-    if (typeof input.options.profileId === 'string' && input.options.profileId.trim().length > 0) {
+    if (input.admittedPresetEnvironment !== null
+        && typeof input.options.profileId === 'string' && input.options.profileId.trim().length > 0) {
         const reservedEnvironmentVariableNames = new Set(
             input.catalogAgentId
                 ? readLeasedAgentProviderRequirements({
@@ -181,7 +189,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     let admittedAgentCliLaunch: AdmittedSpawnAgentCliLaunch | undefined;
     let providerToolPrerequisitesAdmitted: AdmittedProviderToolPrerequisites | undefined;
     const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(input.options.connectedServices).data ?? null;
-    const prepared = input.preparedManagedPurpose ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
+    const prepared = input.preparedManagedPurpose ?? input.preparedProvider ?? await prepareProviderLaunch<DaemonProviderLaunchRefusal>({
         ...(input.options.callerInputConstraints ? { callerInputConstraints: input.options.callerInputConstraints } : {}),
         permissionMode: input.options.permissionMode ?? 'default',
         ...(input.modelSelection ? { selection: input.modelSelection } : {}),
@@ -195,6 +203,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
             happyHomeDir: input.providerRuntimeHomeDir ?? configuration.happyHomeDir, signal: input.signal,
             resolveManagedPurposeBindingIntentSelection: input.resolveManagedPurposeBindingIntentSelection,
             purposeBindings: input.purposeBindings, connectedAccountRequestAuth: input.connectedAccountRequestAuth,
+            restartCredentialAdmission: input.restartCredentialAdmission,
             observeConnectedAccountSourceModels: input.observeConnectedAccountSourceModels,
             providerConnectionHttpTransport: input.providerConnectionHttpTransport, resolveProviderAddresses: input.resolveProviderAddresses,
             accountAuthority: input.managedProviderAccountAuthority,
@@ -210,6 +219,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 resolvedAgentId: input.catalogAgentId,
                 savedSecretOperationContext: input.savedSecretOperationContext,
                 profileEnvironmentVariables: input.profileEnvironmentVariables,
+                admittedPresetEnvironment: input.admittedPresetEnvironment ?? undefined,
                 savedSecretEnvironmentNames: input.savedSecretEnvironmentNames,
                 allowNativeAccountCredentials: input.allowNativeAccountCredentials,
                 daemonSpawnHooks: input.daemonSpawnHooks,
@@ -285,7 +295,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
     }
     if (prepared.kind === 'native') {
         let retainedConnectedServices: ConnectedServiceBindingsV2 | undefined;
-        if (sourceModel && input.catalogAgentId && connectedServices) {
+        if (input.catalogAgentId && connectedServices) {
             const contributions = appliedPluginRuntimeLease.registry.contributes;
             const providerSelections = readProviderConnectedAccountSessionBindings({ registry: contributions, connectedServices });
             if (providerSelections.length > 0) {
@@ -295,14 +305,40 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
                 const agentAndToolServices = new Set(launchPurposes?.authorizedPurposes.flatMap(
                     scope => scope.serviceRefs.map(buildQualifiedPluginContributionKey),
                 ));
-                // A Team model supplies its own Provider auth. Saved personal Provider inputs
-                // stay available for a later model change and never become Agent credentials.
                 const isolated = filterSuppressedConnectedServiceBindings({ bindings: connectedServices,
                     suppressConnectedServiceIds: providerSelections.map(({ binding: { target } }) =>
                         buildQualifiedPluginContributionKey(target.kind === 'account' ? target.account.service : target.service),
                     ).filter(serviceId => !agentAndToolServices.has(serviceId)),
                 });
                 if (isolated.suppressedServiceIds.length > 0) {
+                    if ((!providerSessionId || input.options.freshSessionCreation === true)
+                        && !input.options.scopedSessionReopen
+                        && !input.persistedProviderBinding
+                        && !readNonBlankOpaqueIdentifier(input.options.resume)
+                        && readSessionSpawnModelChoice({
+                            modelSelection: input.modelSelection ?? input.options.modelSelection,
+                            // Explicit Automatic still occupies the model slot in the creation recipe.
+                            configuration: input.options.sessionCreationCorrespondence?.recipe.configuration ?? undefined,
+                            teamCredentialBindings: input.options.teamCredentialBindings,
+                        }, input.effectiveBackendTarget) === undefined) {
+                        const agent = readLeasedAgentProviderRequirements({ lease: appliedPluginRuntimeLease, agentId: input.catalogAgentId });
+                        const hasApplicablePool = agent && providerSelections.some(({ provider, binding }) => {
+                            const { target } = binding;
+                            if (target.kind !== 'group' || agentAndToolServices.has(buildQualifiedPluginContributionKey(target.service))) return false;
+                            return readConnectedAccountCatalogDeclarations({
+                                registry: contributions, provider, target, purpose: binding.purpose.purpose, protocols: agent.acceptsProtocols,
+                            }).some(({ endpoints }) => endpoints.some(endpoint => resolveProviderBrokerLocalCredential(endpoint.protocol, agent).ok));
+                        });
+                        if (hasApplicablePool) {
+                            const code = 'agent_startup_model_reconciliation_failed';
+                            const failureCause = { code, phase: 'client_start', failureReason: 'model_selection_required', retryable: false } as const;
+                            return { ok: false, result: projectSpawnValidationFailure({
+                                kind: 'launch_error', code, failureCause,
+                                message: readSessionStartupFailurePreview(code, undefined, failureCause)!,
+                            }) };
+                        }
+                    }
+                    // Retain Provider inputs for later picks without using them as Agent credentials.
                     retainedConnectedServices = connectedServices;
                     optionsWithProviderIsolation = {
                         ...optionsWithProviderIsolation,
@@ -357,6 +393,7 @@ export async function prepareDaemonProviderLaunch(input: Readonly<{
         options: optionsWithProviderIsolation,
         ...(connectedServices && prepared.suppressedConnectedServiceIds.length > 0 ? { retainedConnectedServices: connectedServices } : {}),
         attempt: prepared.attempt,
+        preparedProvider: prepared,
         agentTargetKey: prepared.agentTargetKey,
         providerSessionId,
         admittedAgentCliLaunch,

@@ -185,8 +185,8 @@ export function formatRunningSectionCount(counts: Readonly<{ agents: number }>):
 export function resolveLinksSectionRow(remotes: readonly Readonly<{ name: string; fetchUrl?: string; pushUrl?: string }>[]): ScmRemoteWebLink | null {
     const ordered = [...remotes.filter(remote => remote.name === 'origin'), ...remotes.filter(remote => remote.name !== 'origin')];
     for (const remote of ordered) {
-        const url = remote.fetchUrl ?? remote.pushUrl;
-        const link = url ? resolveScmRemoteWebLink(url) : null;
+        const link = (remote.fetchUrl ? resolveScmRemoteWebLink(remote.fetchUrl) : null)
+            ?? (remote.pushUrl && remote.pushUrl !== remote.fetchUrl ? resolveScmRemoteWebLink(remote.pushUrl) : null);
         if (link) return link;
     }
     return null;

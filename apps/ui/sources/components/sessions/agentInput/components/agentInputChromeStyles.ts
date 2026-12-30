@@ -88,6 +88,23 @@ export function resolveAgentInputPanelLayoutStyle(theme: Theme) {
     };
 }
 
+/**
+ * A document's composer card: live, at rest or read-only. It stands in flow on the page's white paper, where neither
+ * its fill nor its inner shade shows an edge, so in light it draws the flat line the cards beside it have. The line
+ * takes its pixel from the padding: words and buttons stay where they stand.
+ */
+export function resolveAgentInputDocumentPanelStyle(theme: Theme) {
+    const layout = resolveAgentInputPanelLayoutStyle(theme);
+    return theme.dark ? layout : {
+        ...layout,
+        borderWidth: 1,
+        borderColor: theme.colors.border.surface,
+        paddingTop: layout.paddingTop - 1,
+        paddingBottom: layout.paddingBottom - 1,
+        paddingHorizontal: layout.paddingHorizontal - 1,
+    };
+}
+
 export function resolveAgentInputPhonePanelLayoutStyle(theme: Theme) {
     const paddingHorizontal = resolveAgentInputPhonePanelPaddingX(theme);
     return { paddingHorizontal, paddingTop: resolveAgentInputPanelPaddingTop(paddingHorizontal) };
@@ -213,9 +230,14 @@ export function resolveAgentInputPhonePanelPaddingX(theme: Theme): number {
     return Math.max(0, COMPOSER_PHONE_CARD_CONTENT_INSET - resolveAgentInputPanelEdgeStyle(theme).borderWidth - AGENT_INPUT_CARD_CONTENT_LEADING_INSET);
 }
 
+/**
+ * The composer's card for a field that is not the composer itself (a capture's note, a page comment): on light the
+ * soft cast shadow is the card's only edge, so it comes along or the field has no outline on white.
+ */
 export function resolveAgentInputPanelStyle(theme: Theme) {
     return {
         ...resolveAgentInputPanelLayoutStyle(theme),
+        ...resolveAgentInputPanelShadowStyle(theme, true),
         backgroundColor: glassSurfaceBackgroundColor(theme.colors.input.background, 'card'),
     };
 }

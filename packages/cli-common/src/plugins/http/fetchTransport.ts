@@ -21,7 +21,9 @@ function reportFetchBodyCancellationFailure(): void {
 }
 
 /** The HTTP owner selects native following only when Fetch preserves its credential policy. */
-export function createFetchPluginHttpRuntime(fetch: Fetch): PluginHttpRuntimeAdapter {
+export function createFetchPluginHttpRuntime(
+    fetch: Fetch,
+): PluginHttpRuntimeAdapter & Required<Pick<PluginHttpRuntimeAdapter, 'requestStream'>> {
     const open = async (request: HttpRequest, signal?: AbortSignal) => {
         signal?.throwIfAborted();
         // Explicit reads revalidate even when a write changed a different URL.

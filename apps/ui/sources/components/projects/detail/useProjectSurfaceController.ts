@@ -28,7 +28,7 @@ import {
     type ProjectPageSelection,
 } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { useProjectRouteRouterRef } from './useProjectRouteRouterRef';
-import { useWorkspaceRefs } from '@/sync/domains/state/storage';
+import { useProjectCheckoutWorkspaceRefs } from './useWorkspaceRefById';
 import { resolveProjectCheckoutWorkspaceRef } from '@/sync/domains/workspaces/workspaceRefs';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 
@@ -45,7 +45,7 @@ export function useProjectSurfaceController(params: Readonly<{
     const currentRoute = React.useMemo(() => resolveProjectCockpitRouteFromPathname(pathname), [pathname]);
     const page = currentRoute?.page ?? 'overview';
     const selection = currentRoute?.selection;
-    const workspaceRefs = useWorkspaceRefs();
+    const workspaceRefs = useProjectCheckoutWorkspaceRefs();
     const checkoutWorkspace = React.useMemo(() => {
         const checkout = resolveProjectCheckoutWorkspaceRef(workspaceRefs, params.workspaceRef, params.activeRootPath);
         return checkout ? workspaceAddressFromRefV2(checkout) : null;

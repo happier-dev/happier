@@ -10,6 +10,7 @@ import { resolveSessionTransportContext } from './resolveSessionTransportContext
 const get = vi.spyOn(axios, 'get');
 vi.mock('@/configuration', () => ({ configuration: {
   serverUrl: 'https://home.example', apiServerUrl: 'https://home.example', sessionControlHttpTimeoutMs: 1000,
+  readHomeClientCertificateForUrl: () => undefined,
   organizationPolicy: { status: 'absent' },
 } }));
 

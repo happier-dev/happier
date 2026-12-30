@@ -54,6 +54,7 @@ import { useForgeCiLogViewerV1 } from '../useForgeCiLogViewer.js';
 import { useForgeCiMountedViewStateV1 } from '../useForgeCiMountedView.js';
 import { useForgeCiQueryStatusV1 } from '../useForgeCiReads.js';
 import type { ForgeCiBindingV1 } from './binding.js';
+import { ForgeCiFixButton } from './ForgeCiFixButton.js';
 import type { ForgeCiReadValueV1 } from '../../runtime/reads.js';
 import { presentForgeCiStatusV1 } from './ciStatus.js';
 import { ForgeCiElapsedText } from './ForgeCiElapsedText.js';
@@ -254,6 +255,10 @@ function opensByDefault(segment: LogSegment): boolean {
   if (segment.kind === 'ambiguous')
     return segment.candidates.some((step) => presentForgeCiStatusV1(step.state).kind === 'failed');
   return segmentStatus(segment)?.kind === 'failed' && segment.lines.length > 0;
+}
+
+function isFailedStep(step: ForgeCiStepV1 | null | undefined): boolean {
+  return step !== undefined && step !== null && presentForgeCiStatusV1(step.state).kind === 'failed';
 }
 
 function segmentStatus(segment: LogSegment) {
@@ -864,13 +869,23 @@ function LogView(
   const [revealRequest, setRevealRequest] = useState<
     Readonly<{ key: string }> | undefined
   >(undefined);
+  const invoke = (operation: ForgeCiMountedIntentOperationV1) => {
+    void view.invoke({ mountId: view.mountId, operation });
+  };
   const viewer = useForgeCiLogViewerV1({
     index,
     view,
     surfaceId: props.surfaceId,
     containsFocus: () => focusInside.current,
     isInputFocused: () => findInputFocused.current,
-    onRevealLine: line => setRevealRequest({ key: `l:${line.id}` }),
+    onRevealLine: line => {
+      const attribution = line.attribution;
+      if (view.getSnapshot()?.logFilter === 'failed' && attribution.kind === 'step'
+          && attribution.stepIds[0] !== undefined && !isFailedStep(steps.find(step => step.id === attribution.stepIds[0]))) {
+        invoke({ kind: 'setLogFilter', filter: 'all' });
+      }
+      setRevealRequest({ key: `l:${line.id}` });
+    },
   });
   const segments = useMemo(() => segmentLog(viewer.lines, steps), [viewer.lines, steps]);
   // What the person opened or closed; every other segment follows `opensByDefault` as the log arrives.
@@ -904,7 +919,7 @@ function LogView(
         ? segments.filter(
             (segment) =>
               segment.kind !== 'step' ||
-              segmentStatus(segment)?.kind === 'failed',
+              isFailedStep(segment.step),
           )
         : segments,
     [segments, failedOnly],
@@ -926,15 +941,7 @@ function LogView(
       flatten(shownSegments, index, effectiveOpen, state?.groupExpanded ?? {}),
     [shownSegments, index, effectiveOpen, state?.groupExpanded],
   );
-  const hiddenSteps = failedOnly
-    ? segments.filter(
-        (segment) =>
-          segment.kind === 'step' && segmentStatus(segment)?.kind !== 'failed',
-      ).length
-    : 0;
-  const invoke = (operation: ForgeCiMountedIntentOperationV1) => {
-    void view.invoke({ mountId: view.mountId, operation });
-  };
+  const hiddenSteps = segments.length - shownSegments.length;
   const toggleSegment = (key: string) =>
     setToggled((previous) => new Map([...previous, [key, !openSegments.has(key)]]));
   const numberWidth = String(
@@ -1072,9 +1079,8 @@ function LogView(
           trailing={(
             <>
               {fixable ? (
-                <Button title={t('forgeCi.run.fix', 'Fix in a session')}
-            icon={<Icon name="send" size="small" />} variant="secondary" size="small"
-                  onPress={() => ci.fix?.({ selection: job.ref.selection, job: job.ref })} />
+                <ForgeCiFixButton fix={fixable} target={{ selection: job.ref.selection, job: job.ref }}
+                  agentLabel={ci.fixAgentLabel} variant="secondary" size="small" />
               ) : null}
               {elapsed === null ? null : <Text variant="meta" tone="secondary" value={formatForgeCiDurationV1(elapsed, locale)} />}
             </>

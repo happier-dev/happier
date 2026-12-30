@@ -10,6 +10,8 @@ export type SessionTurnActivity = Readonly<{
     turnInFlight: boolean;
     /** Effective primary Pending count from the same snapshot as the reduced transcript. */
     pendingInputCount?: number;
+    /** The Home could not rule out an effect for an input that remains blocked. */
+    deliveryBlocked?: true;
 }>;
 
 type ProjectedTurnStatus = 'in_progress' | 'completed' | 'cancelled' | 'failed';
@@ -60,6 +62,11 @@ export function readSessionProjectedPendingInputCount(value: unknown): number | 
         return pendingCount;
     }
     return pendingCount - pendingBlockedNoEffectCount;
+}
+
+export function hasSessionProjectedBlockedInput(value: unknown): boolean {
+    const record = asRecord(value);
+    return (readNonnegativeInteger(record?.pendingBlockedCount) ?? 0) > 0;
 }
 
 export function detectSessionTurnActivityFromProjection(value: unknown): SessionTurnActivity | null {
@@ -234,6 +241,8 @@ export async function readSessionTranscriptTurnActivity(params: Readonly<{
         activeTaskInFlight,
         turnInFlight: activeTaskInFlight || pendingUserTurns > 0 || pendingRequests > 0,
         ...(pendingInputCount !== null ? { pendingInputCount } : {}),
+        ...(activitySnapshot && activitySnapshot.pendingBlockedCount > activitySnapshot.pendingBlockedNoEffectCount
+            ? { deliveryBlocked: true } : {}),
     };
     return transcriptActivity;
 }

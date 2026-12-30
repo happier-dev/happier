@@ -1,10 +1,20 @@
 import { defineConfig } from 'vitest/config';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createWorkspacePackageSourcesPlugin } from '../../scripts/testing/vitestWorkspacePackageResolution';
 
 const sourceRoot = (name: string) => fileURLToPath(new URL(`../${name}/src`, import.meta.url));
 
+const requireSdkDependency = createRequire(import.meta.url);
+const requirePluginUiDependency = createRequire(new URL('../plugin-ui/package.json', import.meta.url));
+
 export const PLUGIN_SDK_AUTHORED_TEST_INCLUDE = ['src/**/*.test.ts'] as const;
+
+// Hosted examples use the same web implementations as the Plugin UI tests, in the source and the prepared run.
+export const PLUGIN_SDK_WEB_ALIASES = [
+    { find: /^react-native$/u, replacement: requireSdkDependency.resolve('react-native-web/dist/index.js') },
+    { find: /^react-native-svg$/u, replacement: requirePluginUiDependency.resolve('react-native-svg/lib/module/elements.web.js') },
+];
 
 export default defineConfig({
     plugins: [createWorkspacePackageSourcesPlugin([
@@ -16,10 +26,14 @@ export default defineConfig({
         { packageName: '@happier-dev/forge-ci', packageSourceRoot: sourceRoot('forge-ci') },
         { packageName: '@happier-dev/plugin-ui', packageSourceRoot: sourceRoot('plugin-ui') },
         { packageName: '@happier-dev/channels-protocol', packageSourceRoot: sourceRoot('channels-protocol') },
+        { packageName: '@happier-dev/databases', packageSourceRoot: sourceRoot('databases') },
+        { packageName: '@happier-dev/deployment-protocol', packageSourceRoot: sourceRoot('deployment-protocol') },
+        { packageName: '@happier-dev/vercel-api', packageSourceRoot: sourceRoot('vercel-api') },
         { packageName: '@happier-dev/triage-protocol', packageSourceRoot: sourceRoot('triage-protocol') },
         { packageName: '@happier-dev/triage-sources', packageSourceRoot: sourceRoot('triage-sources') },
         { packageName: '@happier-dev/plugin-sdk', packageSourceRoot: sourceRoot('plugin-sdk') },
     ])],
+    resolve: { alias: PLUGIN_SDK_WEB_ALIASES },
     test: {
         setupFiles: ['./src/ui/configureZodLocale.ts'],
         // Package-local publishers can hold complete `.tmp.*` copies beside

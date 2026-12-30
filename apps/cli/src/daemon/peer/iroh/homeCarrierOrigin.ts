@@ -5,6 +5,7 @@ import { TLSSocket } from 'node:tls';
 import type { ServerOptions } from 'http-proxy';
 
 import { HOME_CARRIER_ADMISSION_HEADER, openHomeCarrierAdmission } from '@/utils/proxy/homeCarrierAdmission';
+import { closeIdleHomeConnections, resolveConfiguredHomeTransportForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
 
 type HomeCarrierOrigin = Readonly<{
   origin: string;
@@ -55,6 +56,11 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     // The client may have gone away before http-proxy emitted proxyReq.
     if (request.aborted || request.socket.destroyed || response.destroyed) disconnectClient();
   });
+  proxy.on('proxyRes', (response) => {
+    // Loopback connection lifetime is independent of the upstream hop.
+    delete response.headers.connection;
+    delete response.headers['keep-alive'];
+  });
   proxy.on('proxyReqWs', trackRequest);
   proxy.on('open', trackSocket);
   proxy.on('error', (_error, _request, response) => {
@@ -67,8 +73,7 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
       send({ target: destination.href });
       return;
     }
-    void import('@/utils/proxy/resolveHomeTransportForUrl').then(async (homeTransport) => {
-      const transport = await homeTransport.resolveConfiguredHomeTransportForUrl(destination.href, undefined, process.env, true);
+    void resolveConfiguredHomeTransportForUrl(destination.href, undefined, process.env, true).then(transport => {
       if (target !== destination || socket.destroyed) return;
       const agent = transport && 'managed' in transport ? transport.axios.httpsAgent : transport?.socketAgent;
       send({ target: destination.href, agent });
@@ -97,6 +102,8 @@ export async function createHomeCarrierOrigin(upstream: string): Promise<HomeCar
     forward(socket, options => proxy.ws(request, socket, head, options));
   });
   const disconnect = () => {
+    // Drop the pools before a new request can race the closed sockets.
+    closeIdleHomeConnections(origin);
     for (const request of requests) abandonRequest(request);
     for (const socket of sockets) socket.destroy();
   };

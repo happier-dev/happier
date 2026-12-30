@@ -4,10 +4,9 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const { modalAlert, invalidateFromMutationAndAwait, trackingCapture } = vi.hoisted(() => ({
+const { modalAlert, invalidateFromMutationAndAwait } = vi.hoisted(() => ({
     modalAlert: vi.fn(),
     invalidateFromMutationAndAwait: vi.fn(async () => {}),
-    trackingCapture: vi.fn(),
 }));
 
 vi.mock('@/modal', async () => {
@@ -24,12 +23,6 @@ vi.mock('@/modal', async () => {
 vi.mock('@/scm/scmStatusSync', () => ({
     scmStatusSync: {
         invalidateFromMutationAndAwait,
-    },
-}));
-
-vi.mock('@/track', () => ({
-    tracking: {
-        capture: trackingCapture,
     },
 }));
 
@@ -95,7 +88,6 @@ describe('useFileScmStageActions integration', () => {
         storage.getState().applySettingsLocal({ scmGitRepoPreferredBackend: 'git' });
         modalAlert.mockReset();
         invalidateFromMutationAndAwait.mockReset();
-        trackingCapture.mockReset();
     });
 
     it('stages and unstages a full file through real git operations', async () => {

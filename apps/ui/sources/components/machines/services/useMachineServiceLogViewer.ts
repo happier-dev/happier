@@ -12,6 +12,7 @@ import { useMachineServiceFirstLogRead, type MachineServiceFirstLogRead } from '
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { t } from '@/text';
+import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
 
 type LogsReference = Extract<PluginUiHostReadReferenceV1, { hostRead: 'machines.services.logs' | 'deployments.logs' }>;
 const RESOURCE_AUTHORITY_WITHDRAWN = Object.freeze({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const });
@@ -125,7 +126,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         { enabled: input.active && index !== null });
     // Viewport pause is independent of acquisition pause: keep receiving pushed lines above the tail.
     const [viewport, setViewport] = React.useState(() => ({ sourceKey, accountLifetime,
-        logId: index?.logId, atLatest: true, seenLines: index?.lines.length ?? 0 }));
+        logId: index?.logId, atLatest: true, seenThrough: index?.lines.at(-1)?.number ?? 0 }));
     const sameSource = viewport.sourceKey === sourceKey && viewport.accountLifetime === accountLifetime
         && viewport.logId === index?.logId;
     const atLatest = !sameSource || viewport.atLatest;
@@ -139,7 +140,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
             if (previous.sourceKey === current.sourceKey && previous.accountLifetime === current.accountLifetime
                 && previous.logId === current.index?.logId && previous.atLatest === next) return previous;
             return { sourceKey: current.sourceKey, accountLifetime: current.accountLifetime,
-                logId: current.index?.logId, atLatest: next, seenLines: current.index?.lines.length ?? 0 };
+                logId: current.index?.logId, atLatest: next, seenThrough: current.index?.lines.at(-1)?.number ?? 0 };
         });
     }, []);
     const clearContext = React.useCallback(() => {
@@ -197,7 +198,7 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         clear: contextWindow ? clearContext : null,
     } : null;
     const navigation = { atLatest, following: atLatest && follow && followable,
-        newLineCount: atLatest ? 0 : Math.max(0, (index?.lines.length ?? 0) - viewport.seenLines),
+        newLineCount: atLatest ? 0 : Math.max(0, (index?.lines.at(-1)?.number ?? 0) - viewport.seenThrough),
         jumpTarget: index?.lines.at(-1) ?? null, contextTarget, contextWindow,
         setAtLatest, jumpToLatest, showContext };
     useCurrentUiContextLocalCommands(input.active && viewer?.available ? [
@@ -217,11 +218,16 @@ export function useNativeLogViewer(input: LogViewerControlsV1 & Readonly<{
         const admitted = current.index;
         const lifetime = current.accountLifetime;
         if (!current.active || !admitted || !lifetime?.isCurrent()) return 'canceled';
-        return exportMachineServiceLogIndex({ index: admitted, fileName: current.fileName, scope: lifetime.scope, isCurrent: () => {
+        const isCurrent = () => {
             const present = latest.current;
             return lifetime.isCurrent() && present.accountLifetime === lifetime && present.active
                 && present.sourceKey === current.sourceKey && present.index?.logId === admitted.logId;
-        } });
+        };
+        const result = await exportMachineServiceLogIndex({ index: admitted, fileName: current.fileName, scope: lifetime.scope, isCurrent });
+        if (result.status === 'failed' && isCurrent()) {
+            alertActionExecutionFailure(result);
+        }
+        return result.status;
     }, []);
     const read = input.read;
     React.useEffect(() => {

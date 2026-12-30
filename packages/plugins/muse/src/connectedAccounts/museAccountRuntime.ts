@@ -35,12 +35,17 @@ async function writeMuseSecret(store: CredentialStore, key: keyof typeof MUSE_RE
 
 /** The same sealed credential shapes serve health, explicit tests and native delivery. */
 async function readMuseUsableCredentials(store: CredentialReader, options?: SignalOptions) {
-  const [mode, key, expiry] = await Promise.all(['credentialMode', 'inferenceKey', 'expiresAtMs'].map(name => read(store, name, options)));
+  const [mode, key, storedExpiry] = await Promise.all([
+    read(store, 'credentialMode', options), read(store, 'inferenceKey', options), store.get('expiresAtMs', options),
+  ]);
+  const expiry = storedExpiry ?? '';
   if (!mode) return null;
   if (key) return { mode, key, expiry };
   if (mode !== 'native') return null;
   const [token, mechanism] = await Promise.all(['accountToken', 'nativeMechanism'].map(name => read(store, name, options)));
-  return token && mechanism === '"oauth"' && expiry && Number.isFinite(Number(expiry)) && Number(expiry) > Date.now()
+  const deadline = Number(storedExpiry);
+  return token && mechanism === '"oauth"'
+    && (storedExpiry == null || (Number.isFinite(deadline) && deadline > Date.now()))
     ? { mode, key, expiry } : null;
 }
 
@@ -241,7 +246,7 @@ export const museConnectedAccountRuntime: ConnectedAccountRuntime = {
     }
     signal.throwIfAborted();
     if (response.status >= 200 && response.status < 300) return { status: 'ok' };
-    return { status: response.status === 401 ? 'needsReauth' : response.status === 403 ? 'unsupported' : 'networkUnavailable',
+    return { status: response.status === 401 ? 'needsReauth' : 'networkUnavailable',
       code: `muse_test_http_${response.status}`, reason: `Muse returned HTTP ${response.status} for the connection check.` };
   },
   async quota() { return readMuseQuotaObservation(); },

@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { isPidAlive } from '../proc/pids.mjs';
 import { isTcpPortFree, listListenPids } from '../net/ports.mjs';
-import { runCapture } from '../proc/proc.mjs';
+import { getProcessCommandLine, getPsEnvLine } from '../proc/ownership.mjs';
 import { STACK_LISTENER_OBSERVATION_TIMEOUT_MS } from '../server/listener_ownership.mjs';
 
 export { isPidAlive };
@@ -288,35 +288,8 @@ export async function readPidState(statePath) {
   }
 }
 
-async function readProcessIdentityLine(pid) {
-  const n = Number(pid);
-  if (!Number.isFinite(n) || n <= 1) return null;
-  if (process.platform === 'win32') return null;
-  if (process.platform === 'linux') {
-    const [cmdline, environ] = await Promise.all([
-      readFile(`/proc/${n}/cmdline`, 'utf-8')
-        .then((raw) => String(raw ?? '').replaceAll('\0', ' ').trim())
-        .catch(() => ''),
-      readFile(`/proc/${n}/environ`, 'utf-8')
-        .then((raw) => String(raw ?? '').replaceAll('\0', ' ').trim())
-        .catch(() => ''),
-    ]);
-    const line = `${cmdline} ${environ}`.trim();
-    return line || null;
-  }
-  try {
-    const out = await runCapture('ps', ['eww', '-p', String(n)]);
-    const lines = out.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (lines.length >= 2) return lines[1];
-    if (lines.length === 1) return lines[0];
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 async function verifyStatePidIdentity({ pid, state, statePath }) {
-  const line = await readProcessIdentityLine(pid);
+  const line = await getPsEnvLine(pid);
   if (!line) {
     return { ok: process.platform === 'win32', reason: 'pid_unverified' };
   }
@@ -356,8 +329,8 @@ export async function isStateProcessRunning(statePath) {
     const pids = await listListenPids(p).catch(() => []);
     for (const listenPid of pids) {
       // eslint-disable-next-line no-await-in-loop
-      const line = await runCapture('ps', ['-o', 'command=', '-p', String(listenPid)]).catch(() => '');
-      if (line && String(line).includes(needle)) {
+      const line = await getProcessCommandLine(listenPid);
+      if (line.includes(needle)) {
         return true;
       }
     }

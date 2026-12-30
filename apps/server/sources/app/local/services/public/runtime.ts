@@ -164,7 +164,7 @@ export type LocalServicePublicRuntime = Readonly<{
         exposure: LocalServicePublicExposureV1;
     } | {
         ok: false;
-        reasonCode: "exposure_not_found" | "audit_sink_unavailable";
+        reasonCode: "exposure_not_found";
     }>;
     getSnapshot(request: DaemonLocalServicePublicPreviewStatusRequestV1): LocalServicePublicPreviewSnapshotV1;
 }>;
@@ -341,7 +341,7 @@ export function createLocalServicePublicRuntime(
                 action: event.action, reasonCode: audit.reasonCode }, 'Exposure withdrawal audit failed');
         }
         publishExposureChange(entry);
-        return audit.ok ? { ok: true, exposure } : audit;
+        return { ok: true, exposure };
     }
 
     function publishExposureChange(entry: ExposureEntry): void {

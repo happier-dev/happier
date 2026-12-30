@@ -82,16 +82,18 @@ export function createActivitySurfaceSessionRoute(
 export function parseLiveActivityAskTarget(target: string): (ActivitySurfaceSessionTargetIdentity & {
     requestId: string;
     choiceId: string | null;
+    requestCreatedAt?: number;
 }) | null {
     if (!target.startsWith(LIVE_ACTIVITY_ASK_TARGET_PREFIX)) return null;
     try {
         const decoded: unknown = JSON.parse(decodeURIComponent(target.slice(LIVE_ACTIVITY_ASK_TARGET_PREFIX.length)));
-        if (!Array.isArray(decoded) || decoded.length !== 3) return null;
-        const [sessionTarget, requestId, choiceId] = decoded;
+        if (!Array.isArray(decoded) || (decoded.length !== 3 && decoded.length !== 4)) return null;
+        const [sessionTarget, requestId, choiceId, requestCreatedAt] = decoded;
+        if (requestCreatedAt !== undefined && (typeof requestCreatedAt !== 'number' || !Number.isSafeInteger(requestCreatedAt) || requestCreatedAt < 0)) return null;
         if (typeof sessionTarget !== 'string' || typeof requestId !== 'string' || !requestId.trim()) return null;
         if (choiceId !== null && (typeof choiceId !== 'string' || !choiceId.trim())) return null;
         const identity = parseActivitySurfaceSessionTarget(sessionTarget);
-        return identity ? { ...identity, requestId, choiceId } : null;
+        return identity ? { ...identity, requestId, choiceId, ...(requestCreatedAt === undefined ? {} : { requestCreatedAt }) } : null;
     } catch {
         return null;
     }

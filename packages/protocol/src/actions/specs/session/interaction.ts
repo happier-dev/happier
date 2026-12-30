@@ -3,10 +3,10 @@ import { requirePluginBindingCaller } from '../pluginPermissions.js';
 import type { ActionSurfaceBindingContext, PreNormalizedActionSpec } from '../definition.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
 import { SessionTargetV1Schema, withSessionTargetFanoutResultV1 } from '../../sessionTargetV1.js';
-import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema } from '../../../sessions/permissions/questionV1.js';
+import { SessionNeedsYouRaiseInputV1Schema, SessionNeedsYouRaiseOutputV1Schema, SessionQuestionHandoverMessageV1Schema } from '../../../sessions/permissions/questionV1.js';
 import { PendingNativeAnswerLocalIdV1Schema } from '../../../sessions/pending/pendingRequestedActionV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
+import { NativePermissionChoiceAnswerV1Schema, SessionPermissionRespondActionDecisionV1Schema, SessionPermissionRespondPayloadV1Schema, SessionQuestionHandoverChangeV1Schema, SessionQuestionRequestCreatedAtSchema } from '../../../sessions/permissions/respondRpcParamsV1.js';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchRoutingSchema, SessionConnectedServiceAuthSwitchSuccessSchema } from '../../../connect/sessionConnectedServiceAuthSwitch.js';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_TARGET_PRIMARY_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { SESSION_CONFIG_OPTION_IDS_SOURCE_ID, SESSION_CONFIG_OPTION_VALUES_SOURCE_ID, SessionConfigOptionRequestSchema, SessionConfigOptionWriteReceiptSchema } from '../../../sessions/control/sessionConfigOptionV1.js';
@@ -16,6 +16,7 @@ import { VoiceTrackedSessionAddressV1Schema } from '../../../sessions/follow/voi
 import { StructuredQuestionAnswerDetailsV1Schema, StructuredQuestionAnswersV1Schema } from '../../../tools/structuredQuestionAnswersV1.js';
 import { SessionAttentionSetInputV1Schema, SessionAttentionSetResultV1Schema } from '../../../sessions/organization/attentionAction.js';
 import { SESSION_ORGANIZATION_BATCH_HTTP_PATH_V1 } from '../../../sessions/organization/batch.js';
+import { PluginJsonSchemaV2Schema, type PluginJsonSchemaV2 } from '../../../plugins/contributions/jsonSchema.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 import { readRecord } from '../../../inputs/inputRecords.js';
 import { NonBlankOpaqueIdentifierSchema } from '../../../strings/opaqueIdentifier.js';
@@ -33,6 +34,7 @@ export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseOb
   // Optional only at the released action compatibility boundary. Current UI
   // producers stamp it and current host requests require an exact match.
   turnId: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  requestCreatedAt: z.optional(SessionQuestionRequestCreatedAtSchema),
   reason: SessionPermissionRespondPayloadV1Schema.shape.reason,
   mode: SessionPermissionRespondPayloadV1Schema.shape.mode,
   allowedTools: SessionPermissionRespondPayloadV1Schema.shape.allowedTools,
@@ -41,10 +43,11 @@ export const SessionPermissionRespondInputSchema = lazyZodSchema(() => z.looseOb
   nativeChoice: z.optional(NativePermissionChoiceAnswerV1Schema),
 }).check(z.refine((value) => value.decision !== undefined || value.nativeChoice !== undefined, 'A permission answer is required')));
 
+const currentAnswerFields = ['values', 'freeText', 'note'] as const;
+const nonblank = /\S/u;
+const userActionAnswerReason = z.string().check(z.regex(nonblank), z.trim());
 const userActionAnswerItemShape = () => ({
-  question: z.string().check(z.minLength(1), z.refine((value) => value.trim().length > 0, {
-    message: 'question must not be blank',
-  })),
+  question: z.string().check(z.regex(nonblank, { message: 'question must not be blank' })),
   values: z.optional(z.array(z.string())),
   freeText: z.optional(z.string()),
   note: z.optional(z.string()),
@@ -59,7 +62,7 @@ function validateUserActionAnswerItem(
   if (value.answer !== undefined && value.values !== undefined) {
     ctx.addIssue({ code: "custom", message: 'answer and values cannot both be provided' });
   }
-  if (value.answer === undefined && value.values === undefined && value.freeText === undefined && value.note === undefined) {
+  if (value.answer === undefined && currentAnswerFields.every((field) => value[field] === undefined)) {
     ctx.addIssue({ code: "custom", message: 'answer or values is required' });
   }
 }
@@ -69,7 +72,9 @@ export const SessionUserActionAnswerItemSchema = lazyZodSchema(() =>
 export function validateSessionUserActionAnswer(
   value: Readonly<{
     decision?: 'approve' | 'reject' | 'request_changes';
-    disposition?: 'pass_up';
+    disposition?: 'pass_up' | 'hand_over' | 'take_back';
+    handover?: unknown;
+    handoverLocalId?: string;
     requestCreatedAt?: number;
     updatedPermissions?: unknown;
     reason?: string;
@@ -83,10 +88,20 @@ export function validateSessionUserActionAnswer(
   }>,
   ctx: z.core.$RefinementCtx,
 ): void {
-  if (value.disposition === 'pass_up') {
-    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined || value.requestCreatedAt !== undefined
+  if ((value.disposition === 'hand_over') !== (value.handover !== undefined)) {
+    ctx.addIssue({ code: 'custom', path: ['handover'], message: 'handover belongs to hand_over' });
+  }
+  if (value.disposition !== undefined) {
+    const given = value.disposition !== 'pass_up';
+    if (given && value.requestCreatedAt === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['requestCreatedAt'], message: 'Name the question by its creation time' });
+    }
+    if (value.disposition === 'take_back' && value.handoverLocalId === undefined) {
+      ctx.addIssue({ code: 'custom', path: ['handoverLocalId'], message: 'Name the message that gave the question away' });
+    }
+    if (value.decision !== undefined || value.answers !== undefined || value.updatedPermissions !== undefined || (!given && value.requestCreatedAt !== undefined)
       || ['allowedTools', 'execPolicyAmendment', 'mode', 'approved'].some(key => Object.prototype.hasOwnProperty.call(value, key))) {
-      ctx.addIssue({ code: 'custom', message: 'pass_up cannot include an answer or permission decision' });
+      ctx.addIssue({ code: 'custom', message: `${value.disposition} cannot include an answer or permission decision` });
     }
     return;
   }
@@ -136,12 +151,33 @@ export function validateSessionUserActionAnswer(
   }
 }
 
+/** The structured fields an affirmative question classifier hands to the answer Action. */
+export function projectSessionQuestionAnswerResultFields(): Readonly<{ answers: PluginJsonSchemaV2; reason: PluginJsonSchemaV2 }> {
+  const shape = userActionAnswerItemShape();
+  const item = z.strictObject({ question: shape.question, values: shape.values, freeText: shape.freeText, note: shape.note });
+  const { $schema: _itemDialect, ...itemSchema } = z.toJSONSchema(item, { target: 'draft-7', io: 'input' });
+  const { $schema: _reasonDialect, ...reasonSchema } = z.toJSONSchema(userActionAnswerReason, { target: 'draft-7', io: 'input' });
+  return {
+    answers: PluginJsonSchemaV2Schema.parse({
+      type: 'array',
+      items: {
+        ...itemSchema,
+        anyOf: currentAnswerFields.map(field => ({ type: 'object', required: [field] })),
+      },
+    }),
+    reason: PluginJsonSchemaV2Schema.parse(reasonSchema),
+  };
+}
+
 export const SessionUserActionAnswerInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(z.string().check(z.minLength(1))),
   requestId: z.optional(z.string().check(z.minLength(1))),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
-  disposition: z.optional(z.literal('pass_up')),
-  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  disposition: z.optional(z.enum(['pass_up', 'hand_over', 'take_back'])),
+  /** Only a present person gives a question away; the message itself is posted by the giver's client afterwards. */
+  handover: z.optional(SessionQuestionHandoverChangeV1Schema),
+  handoverLocalId: z.optional(SessionQuestionHandoverMessageV1Schema.shape.localId),
+  reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
   updatedPermissions: z.optional(StrictJsonValueSchema),
   // Activity question taps stamp their notification turn, as for permission answers.
@@ -153,8 +189,10 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
   const shape = userActionAnswerItemShape();
   const item = z.strictObject({ ...shape, question: z.optional(shape.question) })
     .check(z.superRefine(validateUserActionAnswerItem));
+  const { handover: _handover, ...answerShape } = SessionUserActionAnswerInputSchema.shape;
   return z.strictObject({
-    ...SessionUserActionAnswerInputSchema.shape,
+    ...answerShape,
+    disposition: z.optional(z.literal('pass_up')),
     answers: z.optional(z.array(item).check(z.minLength(1))),
   }).check(z.superRefine((value, ctx) => {
     if (value.answers && value.answers.length > 1 && value.answers.some(answer => answer.question === undefined)) {
@@ -170,12 +208,22 @@ const SessionUserActionAnswerVoiceInputSchema = lazyZodSchema(() => {
   }));
 });
 
+const SessionUserActionAnswerVoiceToolInputSchema = lazyZodSchema(() => {
+  const { answer: _legacy, ...shape } = userActionAnswerItemShape();
+  const { requestCreatedAt: _createdAt, turnId: _turnId, handoverLocalId: _handoverLocalId, ...voiceShape } = SessionUserActionAnswerVoiceInputSchema.shape;
+  const item = z.strictObject({ ...shape, question: z.optional(shape.question) });
+  return z.strictObject({
+    ...voiceShape,
+    answers: z.optional(z.array(item).check(z.minLength(1))),
+  });
+});
+
 export const SessionUserActionAnswerPluginInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: z.optional(SessionTargetV1Schema),
   requestId: z.string().check(z.minLength(1)),
   decision: z.optional(z.enum(['approve', 'reject', 'request_changes'])),
   disposition: z.optional(z.literal('pass_up')),
-  reason: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  reason: z.optional(userActionAnswerReason),
   answers: z.optional(z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1))),
   requestCreatedAt: SessionUserActionAnswerInputSchema.shape.requestCreatedAt,
 }).check(z.superRefine(validateSessionUserActionAnswer)));
@@ -255,9 +303,10 @@ function createSessionInteractionActionSpecs() {
   return Object.freeze([
   {
     id: 'session.permission.respond', executionPlacement: 'session', approvalPolicy: { agentDefault: 'authority', requiredSurfaces: ['mcp', 'plugin'] }, approval: {result: 'optional',flow: 'deferred'},
+    approvalPresentation: { technicalInputPaths: ['requestId', 'requestCreatedAt', 'turnId'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
     prompting: { voiceHotPath: true, voiceToolSchema: 'inline' },
-    title: 'Respond to permission request',
+    title: 'Answer the permission request',
     sideEffectClass: 'write', changesAccount: false,
     description: 'Approve or deny an active permission request in a session.',
     safety: 'safe',
@@ -279,7 +328,7 @@ function createSessionInteractionActionSpecs() {
     },
     inputHints: {
       description: 'Allow or deny something a session\'s agent asked to do.',
-      title: 'Respond to permission request',
+      title: 'Answer the permission request',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
         {
@@ -291,9 +340,9 @@ function createSessionInteractionActionSpecs() {
             { value: 'deny', label: 'Deny' },
           ],
         },
-        { path: 'requestId', title: 'Request id', widget: 'text' },
-        { path: 'turnId', title: 'Turn id', widget: 'text' },
-        { path: 'nativeChoice', title: 'Offered native choice (JSON)', widget: 'json' },
+        { path: 'requestId', title: 'Request id', prompt: 'Which request?', widget: 'text' },
+        { path: 'turnId', title: 'Turn id', prompt: 'Which turn?', widget: 'text' },
+        { path: 'nativeChoice', title: 'Offered native choice (JSON)', prompt: 'One of the agent’s own answers', widget: 'json' },
       ],
     },
     outputSchema: SessionInteractionResponseSuccessSchema,
@@ -523,7 +572,7 @@ function createSessionInteractionActionSpecs() {
   {
     id: 'session.needs_you.raise', approval: { result: 'optional', flow: 'deferred' },
     title: 'Ask the user',
-    description: 'Ask one structured question request in the current session, or withdraw a request you raised.',
+    description: 'Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send.',
     sideEffectClass: 'write', changesAccount: false,
     executionPlacement: 'session', agentMachineReach: 'outside',
     safety: 'safe',
@@ -531,7 +580,7 @@ function createSessionInteractionActionSpecs() {
     toolExposure: { agent: 'direct', mcp: 'direct' },
     bindings: { voiceClientToolName: 'raiseNeedsYou', mcpToolName: 'session_needs_you_raise', rpcMethod: 'session.needs_you.raise' },
     surfaces: { ui: false, voice: true, agent: true, mcp: true, cli: true, rpc: true },
-    inputHints: { description: 'Raise a question in the current Session or withdraw a question you raised.', fields: [
+    inputHints: { description: 'Raise a question in the current Session or withdraw a question you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”.', fields: [
       { path: 'sessionId', title: 'Session', widget: 'text' },
       { path: 'mode', title: 'Wait or continue', widget: 'select', options: [
         { value: 'wait', label: 'Wait' }, { value: 'continue', label: 'Continue' },
@@ -540,8 +589,10 @@ function createSessionInteractionActionSpecs() {
         { value: 'decision', label: 'Decision' }, { value: 'blocked', label: 'Blocked' },
       ] },
       { path: 'title', title: 'Title', widget: 'text' },
-      { path: 'questions', title: 'Questions', widget: 'json' },
-      { path: 'assumption', title: 'Continue-mode assumption', widget: 'text' },
+      { path: 'questions', title: 'Questions', widget: 'json', description: 'A question needs an answer unless you set required: false. Set picture on a choice or question, or page on a question. Use { artifactId, bodyVersion, description } with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.' },
+      { path: 'assumption', title: 'Continue-mode assumption', widget: 'text', prompt: 'A few words that finish “Continuing with …”, for example “server totals”.' },
+      { path: 'recommendation', title: 'Recommendation', widget: 'text' },
+      { path: 'reason', title: 'Reason', widget: 'text' },
       { path: 'lasting', title: 'Lasting decision', widget: 'boolean' },
       { path: 'requestId', title: 'Request to withdraw', widget: 'text' },
       { path: 'withdraw', title: 'Withdrawal reason', widget: 'text' },
@@ -553,7 +604,7 @@ function createSessionInteractionActionSpecs() {
     id: 'session.user_action.answer', executionPlacement: 'session', approval: {result: 'optional',flow: 'deferred'},
     approvalPresentation: { technicalInputPaths: ['requestId', 'requestCreatedAt', 'turnId'] },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
-    title: 'Respond to user-action request',
+    title: 'Answer the question',
     sideEffectClass: 'write', changesAccount: false,
     description: 'Approve, reject, request changes, or provide structured answers for an active user-action request. Target the Session that owns the request; a forwarded or passed-up question stays on its original asking Session, not the current handler Session.',
     safety: 'safe',
@@ -569,7 +620,11 @@ function createSessionInteractionActionSpecs() {
       },
     },
     surfaceBindings: {
-      voice: { inputSchema: SessionUserActionAnswerVoiceInputSchema },
+      voice: {
+        inputSchema: SessionUserActionAnswerVoiceInputSchema,
+        toolInputSchema: SessionUserActionAnswerVoiceToolInputSchema,
+        toolDescription: 'Respond on the original asking Session. For a question, use answers with values for choices or freeText for written input and omit decision. For a review, use decision.',
+      },
       plugin: {
         inputSchema: SessionUserActionAnswerPluginInputSchema,
         bindInput: bindPluginSessionInteractionInput,
@@ -586,12 +641,12 @@ function createSessionInteractionActionSpecs() {
       },
     inputHints: {
       description: 'Answer a question or review a request from the request-owning Session\'s agent. For a forwarded or passed-up question, use the original asking Session id supplied with the form.',
-      title: 'Respond to user-action request',
+      title: 'Answer the question',
       fields: [
         { path: 'sessionId', title: 'Session id', prompt: 'Which session?', widget: 'text' },
-        { path: 'requestId', title: 'Request id', widget: 'text' },
-        { path: 'requestCreatedAt', title: 'Question creation time (ms)', widget: 'number',
-          description: 'Use the displayed pending question’s creation time to answer or dismiss that occurrence.' },
+        { path: 'requestId', title: 'Request id', prompt: 'Which question?', widget: 'text' },
+        { path: 'requestCreatedAt', title: 'Asked at', prompt: 'When was it asked?', widget: 'number',
+          description: 'Use the displayed pending question’s creation time in milliseconds to answer or dismiss that occurrence.' },
         {
           path: 'decision',
           title: 'Decision',
@@ -615,6 +670,8 @@ function createSessionInteractionActionSpecs() {
           description: 'Structured answers for question-style user-action requests such as AskUserQuestion.',
           widget: 'json',
         },
+        { path: 'turnId', title: 'Turn id', prompt: 'Which turn?', widget: 'text' },
+        { path: 'disposition', title: 'Instead of answering', prompt: 'Instead of answering', widget: 'select', options: [{ value: 'pass_up', label: 'Pass the question on' }] },
       ],
     },
     outputSchema: SessionInteractionResponseSuccessSchema,

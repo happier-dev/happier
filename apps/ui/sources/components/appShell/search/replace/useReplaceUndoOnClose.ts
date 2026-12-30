@@ -5,9 +5,8 @@ import {
   retirePresentationNotice,
 } from '@/components/sessions/presentation/presentationNotices';
 import { summarizeReplaceResults, type WorkspaceReplaceCloseOutcome, type WorkspaceReplaceModel, type WorkspaceReplaceSummary } from '@/sync/domains/workspaces/files/workspaceFileReplace';
+import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
-
-const NOTICE_KEY = 'universal-search:replace-undo';
 
 function formatReplaceUndoTitle(changed: number): string {
   return changed > 0
@@ -37,27 +36,30 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
   if (outcome.approval) return;
   const summary = summarizeReplaceResults(outcome.results);
   const { title, details } = formatReplaceResult(summary);
-  if (!outcome.error && !summary.replacedFiles && !summary.undoChanged && !details) return;
+  const restoredAfterClose = outcome.operation === 'restore' && outcome.restored > 0;
+  const sticky = Boolean(outcome.error || summary.replacedFiles || summary.undoChanged || details);
+  if (!sticky && !restoredAfterClose) return;
   const undo = outcome.undo;
+  const key = `universal-search:replace-undo:${randomUUID()}`;
   publishPresentationNotice({
-    key: NOTICE_KEY,
+    key,
     severity: outcome.error || summary.failed ? 'error' : 'info',
-    sticky: true,
+    sticky,
     message: outcome.error === 'outcome_unknown'
       ? t('universalSearch.replace.outcomeUnknown', { machine })
-      : outcome.error ? t('universalSearch.replace.applyFailed', { machine })
+      : outcome.error ? t(outcome.operation === 'restore' ? 'universalSearch.replace.undoFailed' : 'universalSearch.replace.applyFailed', { machine })
         : [title, details].filter(Boolean).join(' '),
     ...(undo ? { undo: {
       label: t('universalSearch.replace.undo'),
       run: () => {
         void undo(approval => {
-          publishPresentationNotice({ key: NOTICE_KEY, severity: 'info', sticky: true,
+          publishPresentationNotice({ key, severity: 'info', sticky: true,
             message: t('approvals.waitingForYou'), approval });
         }).then((result) => {
-          if (!result) { retirePresentationNotice(NOTICE_KEY); return; }
+          if (!result) { retirePresentationNotice(key); return; }
           if (result.approval) return;
           publishPresentationNotice({
-            key: NOTICE_KEY,
+            key,
             severity: result.error ? 'error' : 'info',
             message: result.error === 'outcome_unknown'
               ? t('universalSearch.replace.outcomeUnknown', { machine })
@@ -77,14 +79,16 @@ function publishClosedOutcome(outcome: WorkspaceReplaceCloseOutcome, machine: st
  */
 export function useReplaceUndoOnClose(
   model: WorkspaceReplaceModel,
-  machineLabel: string,
+  machineNameById: ReadonlyMap<string, string>,
 ): void {
-  const latest = React.useRef({ model, machineLabel });
-  latest.current = { model, machineLabel };
+  const latest = React.useRef({ model, machineNameById });
+  latest.current = { model, machineNameById };
   React.useEffect(
     () => () => {
-      const { model: closing, machineLabel: machine } = latest.current;
-      void closing.settleOnClose().then(outcome => { if (outcome) publishClosedOutcome(outcome, machine); });
+      const { model: closing, machineNameById: names } = latest.current;
+      void closing.settleOnClose().then(outcome => {
+        if (outcome) publishClosedOutcome(outcome, names.get(outcome.machineId) ?? t('universalSearch.thisMachine'));
+      });
     },
     [],
   );

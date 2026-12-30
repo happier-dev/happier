@@ -34,6 +34,10 @@ import {
 import { StructuredFindMessageProvider, useStructuredFindState, type StructuredFindTextContext, type StructuredFindTextBlock } from './structuredFindText';
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { projectDeclarativeStructuredFindText } from '@/components/plugins/shared/declarativeNodes';
+import { readInvestigationSources } from '@/components/inbox/investigation/investigation';
+import { carriesFinding, readInvestigationText } from '@/components/inbox/investigation/investigationText';
+import { InvestigationFinding } from '@/components/inbox/investigation/InvestigationFinding';
+import { InvestigationSessionRequest } from '@/components/inbox/investigation/InvestigationRequest';
 
 const NON_STRUCTURED_HAPPIER_META_KINDS = new Set([
     'attachments.v1',
@@ -69,7 +73,10 @@ function resolveStructuredMessagePresentation(message: Message, debugInformation
     if (message.kind === 'user-text') {
         const evidence = readSessionInputForgeEvidenceV1(message.meta);
         if (evidence) return { kind: 'forge-evidence' as const, evidence };
+        const sources = readInvestigationSources(message.text);
+        if (sources) return { kind: 'investigation-request' as const, sources, message };
     }
+    if (message.kind === 'agent-text' && !message.isThinking && !message.peer && carriesFinding(message.text)) return { kind: 'investigation-finding' as const, message };
     if (message.kind === 'tool-call') message = projectReviewToolMessage(message);
     if (hasStructuredPresentation(message)) return { kind: 'persisted' as const, message };
     if (isUnavailableStructuredTranscriptRecord(message, debugInformationEnabled)) return { kind: 'unavailable' as const };
@@ -96,6 +103,9 @@ export function projectStructuredMessageFindText(message: Message, context: Stru
     if (presentation.kind === 'persisted') return projectDeclarativeStructuredFindText(presentation.message.structuredPresentation.snapshot);
     if (presentation.kind === 'unavailable') return projectPluginSurfaceFallbackFindText();
     if (presentation.kind === 'forge-evidence') return projectForgeEvidenceFindText(presentation.evidence);
+    if (presentation.kind === 'investigation-request' || presentation.kind === 'investigation-finding') {
+        return [{ id: 'investigation', text: readInvestigationText(presentation.message.text) ?? '' }];
+    }
     return presentation.entry.projectFindText(presentation.payload, { ...context, message });
 }
 
@@ -192,6 +202,11 @@ export function renderStructuredMessage(params: {
             : presentation.kind === 'forge-evidence'
                 ? <ForgeEvidenceInputCard evidence={presentation.evidence} testID={`transcript-forge-evidence:${params.message.id}`}
                     sessionId={params.sessionId} serverId={params.serverId} />
+            : presentation.kind === 'investigation-request'
+                ? <InvestigationSessionRequest sources={presentation.sources} serverId={params.serverId ?? null} />
+            : presentation.kind === 'investigation-finding'
+                ? <InvestigationFinding message={presentation.message} sessionId={params.sessionId} serverId={params.serverId ?? null}
+                    canSend={params.interaction.canSendMessages === true} />
                 : presentation.entry.render(presentation.payload, params);
     return rendered ? <StructuredFindMessageProvider messageId={params.message.id}>{rendered}</StructuredFindMessageProvider> : null;
 }

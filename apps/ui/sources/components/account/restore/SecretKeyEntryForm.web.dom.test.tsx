@@ -193,3 +193,25 @@ it.each([
         container.remove();
     }
 });
+
+it('says that the sign-in did not finish when a failure names no cause', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => {
+            root.render(<SecretKeyEntryForm submitTitle="Continue" onSubmit={async () => ({ kind: 'failed', error: new Error('unexpected') })} />);
+        });
+        const input = container.querySelector<HTMLInputElement>('[data-testid="restore-manual-secret-input"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, formatRecoveryKey(new Uint8Array(32).fill(7)));
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => { container.querySelector<HTMLElement>('[data-testid="restore-manual-submit"]')!.click(); });
+        await vi.waitFor(() => expect(container.querySelector('[role="alert"]')?.textContent)
+            .toBe(t('settingsAccount.accountServiceOAuth.errors.notFinished.title')));
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+    }
+});

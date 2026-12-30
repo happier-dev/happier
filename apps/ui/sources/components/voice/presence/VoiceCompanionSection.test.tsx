@@ -84,6 +84,17 @@ it('omits opening the conversation from its own Companion menu and restores it a
     expect(screen.findHostByTestId('open-conversation')).not.toBeNull();
     await act(async () => { setFocusedSessionId(null); });
     expect(screen.findHostByTestId('open-conversation')).not.toBeNull();
+
+    await act(async () => {
+        primeServerFeaturesSnapshot({ snapshot: { status: 'ready', features: FeaturesResponseSchema.parse({
+            features: { voice: { enabled: false } }, capabilities: {},
+        }) } });
+    });
+    expect(screen.findHostByTestId('voice-companion-section-presentation')).not.toBeNull();
+    await act(async () => {
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+    });
+    expect(screen.findHostByTestId('voice-companion-section-presentation')).toBeNull();
 });
 
 it('keeps the Companion and floating Island available after a recoverable disconnect', async () => {

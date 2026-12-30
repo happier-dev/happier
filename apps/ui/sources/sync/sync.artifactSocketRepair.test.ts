@@ -4,7 +4,7 @@ import { ApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/approva
 import { buildApprovalRequestArtifactHeaderV1, APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { createArtifactInventoryDemandHarness, initializeArtifactInventoryDemandHarness } from '@/dev/testkit/harness/artifactInventoryDemandHarness';
-import { createArtifactReadBatchHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactListHttpResponse, createArtifactReadBatchHttpResponse, createArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createDeferred } from '@/dev/testkit';
 import { isArtifactInventoryLoaded } from './domains/artifacts/artifactInventory';
 import type { Artifact } from './domains/artifacts/artifactTypes';
@@ -194,4 +194,77 @@ describe('Sync exact socket Artifact repair', () => {
         expect(fixture.headerReads).toEqual([[oldId], [replacement.id]]);
         expect(storage.getState().artifacts[oldId]).toBeUndefined();
     });
+});
+
+it('refreshes only the addressed Artifact audience after a share change without a content revision', async () => {
+    const { sync } = await import('./sync');
+    const { storage } = await import('./domains/state/storage');
+    let row: Artifact | undefined;
+    let sharedWithOthers: boolean | undefined = false;
+    let cursor = 0;
+    let listReads = 0;
+    let exactReads = 0;
+    const selectedReads: string[][] = [];
+    const fixture = await createArtifactInventoryDemandHarness({ async handleRequest(url, init) {
+        if (!row) return null;
+        if (url.pathname === '/v2/changes') {
+            const changes = Number(url.searchParams.get('after')) < cursor ? [
+                { cursor, changedAt: cursor, kind: 'artifact', entityId: row.id, hint: null },
+            ] : [];
+            return Response.json({ changes, nextCursor: cursor });
+        }
+        const acceptsAudience = url.pathname === '/v1/artifacts/read'
+            ? new Headers(init?.headers).get('Content-Type') === 'application/json; artifact-audience=1'
+            : new Headers(init?.headers).get('Accept') === 'application/vnd.happier.artifact-audience+json';
+        const projection = acceptsAudience && sharedWithOthers !== undefined ? { ...row, sharedWithOthers } : row;
+        if (url.pathname === '/v1/artifacts') {
+            listReads++;
+            return createArtifactListHttpResponse(url, [projection]);
+        }
+        if (url.pathname === `/v1/artifacts/${row.id}`) {
+            exactReads++;
+            return Response.json(projection);
+        }
+        if (url.pathname === '/v1/artifacts/read') {
+            const input = JSON.parse(String(init?.body));
+            selectedReads.push(input.artifactIds);
+            expect(input.projection).toBe('headers');
+            return createArtifactReadBatchHttpResponse(input, artifactId => ({ artifactId, ok: true, artifact: projection }));
+        }
+        return null;
+    } });
+    let releaseInventory: (() => void) | undefined;
+    try {
+        row = { ...fixture.inventory[2]! };
+        const artifactId = row.id;
+        const current = () => storage.getState().artifacts[artifactId];
+        releaseInventory = sync.observeArtifactInventory(storage.getState().profileScope!, 'browserListed', { refreshOnAdmission: true });
+        await fixture.settleInventory();
+        expect(listReads).toBe(1);
+        expect.soft(current()?.sharedWithOthers).toBe(false);
+        expect.soft((await sync.fetchArtifactWithBody(artifactId, { prepareRecipientKeys: false }))?.sharedWithOthers).toBe(false);
+        expect(exactReads).toBe(1);
+
+        const socket = fixture.network.socketBoundaries.find(value => value.socket.onAny.mock.calls.length > 0);
+        if (!socket) throw new Error('Expected the connected Account socket');
+        const publishChange = async (value: boolean | undefined) => {
+            sharedWithOthers = value;
+            cursor++;
+            socket.trigger('update', { id: `artifact-audience-${cursor}`, seq: cursor, createdAt: cursor,
+                body: { t: 'account-change', changeKinds: ['artifact'], entityIds: [artifactId] } });
+            await vi.waitFor(async () => expect((await fixture.readChangesCursorState()).live).toBe(String(cursor)));
+            expect.soft(current()?.sharedWithOthers).toBe(value);
+        };
+        await publishChange(true);
+        await publishChange(false);
+        await publishChange(undefined);
+
+        expect(current()?.headerVersion).toBe(row.headerVersion);
+        expect(selectedReads).toEqual([[artifactId], [artifactId], [artifactId]]);
+        expect(listReads).toBe(1);
+        expect(exactReads).toBe(1);
+    } finally {
+        releaseInventory?.();
+        await fixture.dispose();
+    }
 });

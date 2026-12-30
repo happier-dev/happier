@@ -1,9 +1,10 @@
 // A ready-made Bot comes in a box. The same box goes through five moments: pick one from the shelf, read what is in it, unpack it on your
 // Machine, pack your own for other people, and open the parcel with the next version.
+import { facts } from '../markup.js';
 import { STILL, clamp, ease, isDark, lerp, set, timeline } from '../scene.js';
 
 /** The Bots that come with Happier, with their own descriptions, first tasks and needs (packages/plugins/bot-templates). `who` is the face from the crew. */
-const SHELF = [
+export const SHELF = [
   { who: 'cleo', name: 'PR reviewer', does: 'Reviews the pull requests you are asked to look at and drafts comments for you to send.', first: 'Review the newest pull request waiting on you.', needs: 'GitHub', wakes: 'when you’re asked to review, once you turn that on' },
   { who: 'pip', name: 'CI fixer', does: 'Watches failing checks on your branches, explains the cause and proposes a fix.', first: 'Explain the last failing run on your branch.', needs: 'GitHub', wakes: 'when a check fails, once you turn that on' },
   { who: 'scout', name: 'Release captain', does: 'Drafts the release notes, checks what still blocks the release and runs your release steps when you say go.', first: 'Draft the notes for everything merged since the last tag.', needs: 'GitHub', wakes: 'Fridays at 16:00, once you turn that on' },
@@ -23,7 +24,7 @@ const LINES = ['Before drafting, ask me which packages to include.', 'Before dra
 
 const STAGES = [
   `<div class="bx__f" role="group" aria-label="Ready-made Bots">${SHELF.map((b, i) => `<button type="button" aria-pressed="${!i}"><span>${b.name}</span></button>`).join('')}</div>
-   <div class="bx__i">${SHELF.map((b, i) => `<div${i ? '' : ' data-on'}><p><b>${b.name}</b> ${b.does}</p><dl><div><dt>First</dt><dd>${b.first}</dd></div><div><dt>Asks for</dt><dd>${b.needs}</dd></div><div><dt>Wakes</dt><dd>${b.wakes}</dd></div></dl></div>`).join('')}</div>`,
+   <div class="bx__i">${SHELF.map((b, i) => `<div${i ? '' : ' data-on'}><p><b>${b.name}</b> ${b.does}</p></div>`).join('')}</div>`,
   `<div class="bx__l"><p class="bx__b"><small>A sample comment</small><b>#2481 Retry reconnect with backoff</b> is close. The backoff never resets after a successful connect.</p><i class="bx__a"></i></div>
    <ul class="bx__c">${row('Two skills', 'review-pr and write-review-comment', '<em>Included</em>')}${row('Review when you’re asked', 'Starts when somebody requests you on GitHub', '<button type="button" class="bx__sw" role="switch" aria-checked="false" aria-label="Review when you’re asked"><span>Off</span><span>On</span></button>')}${row('GitHub', 'Reads pull requests; comments only after you approve', '<em>Not connected</em>')}${row('Milo', 'A built-in pet as its face, if you like cats', '<em>Included</em>')}</ul>`,
   `<div class="bx__l"><p class="bx__b bx__b--s">I drafted your next release. I never publish without asking.</p><i class="bx__a"></i></div>
@@ -33,10 +34,10 @@ const STAGES = [
    <ul class="bx__c"><li class="bx__d"><span><small>You wrote</small>${LINES[0].replace('ask me', '<mark>ask me').replace('.', '</mark>.')}</span><span><small>Jules wrote</small>${LINES[1].replace('run', '<mark>run').replace('.', '</mark>.')}</span></li>${row('This line', 'You both changed it', seg('This line', ['Keep mine', 'Take theirs', 'Both']))}${row('prerelease-check', 'A new skill', seg('prerelease-check', ['Add', 'Skip']))}${row('Linear', 'Newly required, with your own sign-in', '<button type="button" class="bx__p"><span>Connect</span><span>Connected</span></button>')}<li class="bx__go"><button type="button" class="bx__q">Skip this version</button><button type="button" class="go"><span>Update to v1.3</span><span>Start over</span></button></li></ul>`,
 ];
 
-/** `items` are the five parts of the chapter: { id, label, title, text, points }. Their links are #templates-t-<id>. */
+/** `items` are the five parts of the chapter: { id, label, facts }. Their links are #templates-t-<id>. */
 export const html = (items) => `<div class="bx" data-step="0"><div class="bx__r" role="group" aria-label="Templates and Store">${items.map((x, i) => `<button type="button" id="templates-t-${x.id}" aria-pressed="${!i}">${x.label}</button>`).join('')}</div>
   <div class="bx__s"><canvas aria-hidden="true"></canvas>${STAGES.map((s, i) => `<div class="bx__v bx__v--${i}"${i ? '' : ' data-on'}>${s}</div>`).join('')}</div>
-  <div class="bx__w">${items.map((x, i) => `<div${i ? '' : ' data-on'}><div><h3>${x.title}</h3><p>${x.text}</p></div><ul class="ed-spot__pts">${x.points.map((p) => `<li>${p}</li>`).join('')}</ul></div>`).join('')}</div></div>`;
+  <div class="bx__w">${items.map((x, i) => `<div${i ? '' : ' data-on'}>${facts(x.facts)}</div>`).join('')}</div></div>`;
 
 /** Pictures in cells. What else is on the Store's shelves: a theme, a book of skills, a plug, a pet's bowl. */
 const GOODS = [

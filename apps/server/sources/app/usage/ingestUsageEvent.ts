@@ -27,7 +27,7 @@ export type UsageEventIngestOutcome =
 
 /** The one v2 usage-event ingest owner behind the HTTP route and the Session-socket event. */
 export async function ingestUsageEvent(accountId: string, input: UsageEventIngestRequest | UsageAccountRuntimeEventIngestRequest,
-    poolTransport?: SessionLifecyclePoolTransport): Promise<UsageEventIngestOutcome> {
+    poolTransport?: SessionLifecyclePoolTransport, isReaderClosed?: () => boolean): Promise<UsageEventIngestOutcome> {
     const { subject, ...event } = input;
     const overlap = 'overlap' in event ? event.overlap : undefined;
     const request: UsageEventIngestRequest = subject?.kind === 'account_runtime'
@@ -39,7 +39,7 @@ export async function ingestUsageEvent(accountId: string, input: UsageEventInges
         }
         : { ...event, subject };
     try {
-        const result = await recordUsageEvent(accountId, request);
+        const result = await recordUsageEvent(accountId, request, isReaderClosed);
         if (result.ok) {
             // The Agent's computer need not wait for what a reached cost starts.
             if (result.newSessionUsage) checkRecordedSessionCost(accountId, result.newSessionUsage, poolTransport);

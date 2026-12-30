@@ -294,7 +294,9 @@ function validateInputHintField(
           : `${widget} requires static options.`,
     });
   }
-  if (widget !== 'select' && widget !== 'multiselect' && hasDeclaredOptions) {
+  // A switch names its options only when one side is not a value (`true` or left out).
+  const namesSwitchValues = widget === 'boolean' && hasOptions && options.every(option => typeof option?.value === 'boolean');
+  if (widget !== 'select' && widget !== 'multiselect' && hasDeclaredOptions && !namesSwitchValues) {
     context.addIssue({
       code: "custom",
       path: ['options'],

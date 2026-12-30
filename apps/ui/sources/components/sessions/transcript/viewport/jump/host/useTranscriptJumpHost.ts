@@ -1,3 +1,4 @@
+import { registerWaitingPlanViewport, type WaitingPlanViewport } from '@/activity/source/pendingNavigationRuntime';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import * as React from 'react';
 import { useCommittedTranscriptRef } from '@/components/sessions/transcript/viewport/lifecycle/host/useCommittedTranscriptRef';
@@ -103,6 +104,7 @@ import {
 } from '@/components/sessions/transcript/viewport/visibility/transcriptNavigationVisibilityPublish';
 import {
     TRANSCRIPT_WEB_PREPEND_ANCHOR_TEST_ID_PREFIX,
+    TRANSCRIPT_WEB_TOOL_CALL_PREPEND_ANCHOR_TEST_ID_PREFIX,
 } from '@/components/sessions/transcript/viewport/prepend/webTranscriptPrependAnchor';
 import { TRANSCRIPT_VISUAL_UPDATE_FALLBACK_TIMEOUT_MS } from '@/components/sessions/transcript/_constants';
 import { waitForVisualUpdateWithTimeout } from '@/components/sessions/transcript/pagination/waitForVisualUpdateWithTimeout';
@@ -359,6 +361,7 @@ export type TranscriptJumpHostDeps = Readonly<{
     transcriptNavigationEntries: readonly TranscriptNavigationEntry[];
     transcriptNavigationRuntimeAnchorsRef: MutableRef<readonly TranscriptNavigationRuntimeAnchor[]>;
     waitForNextVisualUpdate(): Promise<void>;
+    waitingPlan?: Omit<WaitingPlanViewport, 'inView'> & Readonly<{ messageId: string | null }> | null;
     wantsPinnedRef: MutableRef<boolean>;
 }>;
 
@@ -477,6 +480,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         transcriptNavigationEntries,
         transcriptNavigationRuntimeAnchorsRef,
         waitForNextVisualUpdate,
+        waitingPlan,
         wantsPinnedRef,
     } = deps;
 
@@ -913,9 +917,27 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         refreshJumpToBottomVisibility();
     }, [listContentHeight, refreshJumpToBottomVisibility]);
 
+    const waitingPlanMessageId = waitingPlan?.messageId ?? null;
+    const waitingPlanSourceIndex = React.useMemo(() =>
+        platformOS !== 'web' && waitingPlanMessageId !== null
+            ? listData.findIndex(row => (
+                row.kind === 'message' || row.kind === 'tool-group-tool' || row.kind === 'tool-calls-group' || row.kind === 'turn'
+            ) && collectTranscriptNavigationMessageIdsForItem(row).includes(waitingPlanMessageId))
+            : -1,
+    [listData, platformOS, waitingPlanMessageId]);
+    type WaitingPlanObservation = Readonly<{ plan: NonNullable<typeof waitingPlan>; inView: boolean }>;
+    const [waitingPlanObservation, setWaitingPlanObservation] = React.useState<WaitingPlanObservation | null>(null);
+    const lastWaitingPlanObservation = React.useRef<WaitingPlanObservation | null>(null);
+    const planInView = waitingPlanObservation && waitingPlanObservation.plan === waitingPlan
+        ? waitingPlanObservation.inView : null;
+    React.useLayoutEffect(() => {
+        if (!waitingPlan || planInView === null) return;
+        return registerWaitingPlanViewport({ occurrence: waitingPlan.occurrence, source: waitingPlan.source, inView: planInView });
+    }, [planInView, waitingPlan]);
+
     const jumpToBottomAffordance = resolveJumpToBottomAffordanceState({
         distanceFromBottom: jumpToBottomGeometry.distanceFromBottom,
-        enabled: jumpEnabled,
+        enabled: jumpEnabled && !(platformOS === 'web' && planInView === true),
         hasMoreNewerBeyondRenderedWindow: targetWindowHasNewerBeyondRenderedWindow,
         isPinned: scrollPin.isPinned,
         minNewActivityCount: jumpMinNewCount,
@@ -950,11 +972,8 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
     const landedNavigationAnchorRef = React.useRef<TranscriptNavigationLandedAnchor | null>(null);
 
     /**
-     * The ONE navigation-visibility publication point, in renderer index space on
-     * every platform. `readVisibleSourceIndexRange` is the renderer seam's own
-     * visible window (Legend list state) — no DOM query and no layout read, so
-     * this stays free on the per-scroll-frame path, and it reports null rather
-     * than row 0 while the renderer is still unmeasured.
+     * Navigation shares the renderer's visible range. The web plan can share
+     * an item with other tools, so read that tool's bounds here while it waits.
      */
     const observeTranscriptNavigationVisibilityForSession = React.useCallback((
         input?: Readonly<{ genuineUserMovement?: boolean }>,
@@ -969,6 +988,38 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             sessionId,
         });
         landedNavigationAnchorRef.current = landedNavigationAnchor;
+        let visibleRange: ReturnType<typeof readRendererVisibleSourceIndexRange> | undefined;
+        const readVisibleSourceRange = () => {
+            if (visibleRange === undefined) visibleRange = readRendererVisibleSourceIndexRange(listRef.current);
+            return visibleRange;
+        };
+        if (waitingPlan) {
+            let inView: boolean | undefined;
+            if (platformOS === 'web') {
+                const metrics = resolveWebScrollMetrics();
+                if (metrics && metrics.clientHeight > 0) {
+                    const element = waitingPlan.messageId == null ? null : queryExactWebTranscriptDataTestId(
+                        metrics.element, `${TRANSCRIPT_WEB_TOOL_CALL_PREPEND_ANCHOR_TEST_ID_PREFIX}${waitingPlan.messageId}`,
+                    ).element ?? queryExactWebTranscriptDataTestId(metrics.element, `transcript-message-${waitingPlan.messageId}`).element;
+                    if (!element) inView = false;
+                    else {
+                        const viewport = metrics.element.getBoundingClientRect();
+                        const plan = element.getBoundingClientRect();
+                        inView = plan.top < viewport.bottom && plan.bottom > viewport.top;
+                    }
+                }
+            } else {
+                const range = readVisibleSourceRange();
+                if (range) inView = waitingPlanSourceIndex >= Math.min(range.startIndex, range.endIndex)
+                    && waitingPlanSourceIndex <= Math.max(range.startIndex, range.endIndex);
+            }
+            const previous = lastWaitingPlanObservation.current;
+            if (inView !== undefined && (previous?.plan !== waitingPlan || previous.inView !== inView)) {
+                const observation = { plan: waitingPlan, inView };
+                lastWaitingPlanObservation.current = observation;
+                setWaitingPlanObservation(observation);
+            }
+        }
         publishTranscriptNavigationVisibility({
             anchors,
             itemCount: listDataRef.current.length,
@@ -978,18 +1029,22 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
             // own layout height as well is wrong: on web that state stays 0 for
             // this shell, so a renderer reporting a perfectly good window would
             // be discarded as `unmeasured-viewport` and the rail never lights up.
-            readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
+            readVisibleSourceRange,
             store: getTranscriptNavigationVisibilityStore(sessionId),
         });
         // The same frame's leading row, for the pinned plan-step title.
         publishTranscriptLeadingRow({
-            readVisibleSourceRange: () => readRendererVisibleSourceIndexRange(listRef.current),
+            readVisibleSourceRange,
             store: getTranscriptLeadingRowStore(sessionId),
         });
     }, [
         listRef,
+        platformOS,
+        resolveWebScrollMetrics,
         sessionId,
         transcriptNavigationRuntimeAnchorsRef,
+        waitingPlan,
+        waitingPlanSourceIndex,
     ]);
 
     // Re-derive without a scroll: a consumer ARRIVING (rail mounted, pane opened)
@@ -1081,6 +1136,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
 
     const jumpToBottom = React.useCallback(() => {
         pendingJumpLandingNotificationRef.current = null;
+        landedNavigationAnchorRef.current = null;
         const plan = lifecycleHost.planExplicitJumpTakeover({
             reason: 'jump-to-bottom',
             sessionId,
@@ -1160,22 +1216,23 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         rendererTakeoverRelease = acquiredRenderer?.beginExplicitJumpTakeover?.(operationId);
         beginExplicitJumpWriteBarrier();
         writeBarrierStarted = true;
-        const resolveCutoffRowTarget = (): (Extract<TranscriptJumpTarget, { kind: 'seq' }> & { itemId: string }) | null => {
+        const resolvePreciseRowTarget = (): (Extract<TranscriptJumpTarget, { kind: 'seq' }> & { itemId: string }) | null => {
             const match = resolveJumpTargetIndexFromRenderedWindow(target);
             if (match.status !== 'found' || match.seq === null) return null;
             const row = canonicalWindowedItemsRef.current[match.index];
             return row ? { kind: 'seq', itemId: row.id, seq: match.seq } : null;
         };
         const atOrBefore = target.kind === 'seq' && target.atOrBefore === true;
+        const requiresResolvedRow = atOrBefore || (target.kind === 'seq' && target.exact === true);
         const scrollToTarget = (): boolean => {
             if (!isCurrentOperation()) return false;
-            const cutoffRow = atOrBefore ? resolveCutoffRowTarget() : null;
-            if (atOrBefore && cutoffRow === null) return false;
+            const preciseRow = requiresResolvedRow ? resolvePreciseRowTarget() : null;
+            if (requiresResolvedRow && preciseRow === null) return false;
             const command = resolveViewportCommand({
                 type: 'jump-to-seq',
                 sessionId,
-                seq: cutoffRow?.seq ?? normalizedTargetSeq,
-                itemId: cutoffRow?.itemId ?? itemId,
+                seq: preciseRow?.seq ?? normalizedTargetSeq,
+                itemId: preciseRow?.itemId ?? itemId,
                 routeMessageId,
                 transcriptBlockIndex,
                 role,
@@ -1292,7 +1349,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
                     return null;
                 },
                 onJumpLanded: (landing) => {
-                    const cutoffRow = atOrBefore ? resolveCutoffRowTarget() : null;
+                    const cutoffRow = atOrBefore ? resolvePreciseRowTarget() : null;
                     handleJumpLanded(cutoffRow ? { ...landing, target: cutoffRow } : landing);
                 },
                 pageTowardTarget: async () => {
@@ -1490,7 +1547,7 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         // "Back to <time>": the one place the reader was before this jump. The return jump
         // itself records nothing, so it never ping-pongs.
         const returnTarget = request.source === 'return'
-            ? null
+            ? transcriptNavigationReturnStore.get(sessionId)
             : recordTranscriptNavigationReturnTarget(sessionId, entry, transcriptNavigationEntriesRef.current);
         const result = jumpToTranscriptTarget(plan.target, {
             align: plan.align,
@@ -1498,10 +1555,22 @@ export function useTranscriptJumpHost(deps: TranscriptJumpHostDeps): TranscriptJ
         });
         if (returnTarget) {
             void result.then((outcome) => {
-                if (outcome.status === 'not-found' || outcome.status === 'aborted') {
+                const returned = request.source === 'return';
+                if (
+                    (returned && (
+                        outcome.status === 'scrolled'
+                        || outcome.status === 'window-rendered'
+                        || outcome.status === 'resolved-only'
+                    ))
+                    || (!returned && (outcome.status === 'not-found' || outcome.status === 'aborted'))
+                ) {
                     transcriptNavigationReturnStore.clear(sessionId, returnTarget);
                 }
-            }, () => transcriptNavigationReturnStore.clear(sessionId, returnTarget));
+            }, () => {
+                if (request.source !== 'return') {
+                    transcriptNavigationReturnStore.clear(sessionId, returnTarget);
+                }
+            });
         }
         fireAndForget(result, { tag: 'ChatList.transcriptNavigationRailJump' });
         return result;

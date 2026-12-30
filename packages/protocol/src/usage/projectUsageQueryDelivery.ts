@@ -57,8 +57,9 @@ function isUsageDetailSourceReadable(source: UsageQuerySourceState): boolean {
 export function readUsageOldestAccountingObservation(value: UsageAnalyticsQueryResponse) {
   let oldestSource: string | undefined;
   let oldestAtMs: number | undefined;
-  for (const { source, status, asOfMs } of value.coverage?.sources ?? []) {
-    if ((status === 'available' || status === 'partial') && asOfMs !== undefined
+  for (const { source, path, status, asOfMs } of value.coverage?.sources ?? []) {
+    // Measured runtime counters can carry a clock without attesting to history completeness.
+    if ((status === 'available' || status === 'partial' || (path === 'runtime' && status === 'unknown')) && asOfMs !== undefined
       && (oldestAtMs === undefined || asOfMs < oldestAtMs)) {
       oldestSource = source;
       oldestAtMs = asOfMs;

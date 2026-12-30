@@ -1,3 +1,4 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import * as React from 'react';
@@ -10,6 +11,7 @@ import { readSessionTemplateDraftRef } from '@/components/sessions/bots/template
 import { clearUiSessionTemplateDraftRef } from '@/sync/ops/actions/botTemplateActionDeps';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { storage } from '@/sync/domains/state/storage';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SessionHeaderActionMenu } from './SessionHeaderActionMenu';
 import { Modal } from '@/modal';
@@ -48,6 +50,42 @@ afterEach(async () => {
     vi.clearAllMocks();
 });
 
+it.each(['slow', 'failed'] as const)('keeps Delete available with a %s draft header read', async (outcome) => {
+    previousState = storage.getState();
+    const pending = createDeferred<Response | null>();
+    home = await createPlainArtifactHomeFixture('https://template-header.test', { currentAccount: true,
+        serverFeatures: createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } }),
+        handleRequest: async (path, init) => path === '/v1/artifacts/read'
+            && typeof init?.body === 'string' && JSON.parse(init.body).projection === 'headers' ? pending.promise : null });
+    const artifactId = 'ed10c191-207e-4076-99e9-8db2f392ae50';
+    const source = createSessionFixture({ id: 'source', serverId: home.home.id,
+        metadata: { path: '/Users/tester/project', host: 'tester.local', bot: { kind: 'bot' },
+            work: { templateDraftRef: { serverId: home.home.id, artifactId } } } });
+    storage.setState({ sessions: { [source.id]: source } });
+    restorePopoverGlobals = withPopoverWebGlobals();
+    const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={source.id} session={source} />);
+    const offersDelete = () => screen.findByType(DropdownMenu).props.items
+        .some((item: { id: string }) => item.id === 'header.deleteBotTemplate');
+    try {
+        await vi.waitFor(() => expect(home?.requests.some(row => row.projection === 'headers')).toBe(true));
+        if (outcome === 'slow') {
+            expect(offersDelete()).toBe(true);
+            // Let the real Home boundary answer successfully for the missing draft.
+            await act(async () => { pending.resolve(null); });
+            await vi.waitFor(() => expect(offersDelete()).toBe(false));
+        } else {
+            const response = Response.json({ error: 'unavailable' }, { status: 503 });
+            const readFailure = vi.spyOn(response, 'ok', 'get');
+            await act(async () => { pending.resolve(response); });
+            await vi.waitFor(() => expect(readFailure).toHaveBeenCalled());
+            expect(offersDelete()).toBe(true);
+        }
+    } finally {
+        pending.resolve(null);
+        await screen.unmount();
+    }
+});
+
 it('deletes only the owner’s template draft after menu confirmation and hides deletion from recipients', async () => {
     previousState = storage.getState();
     const sessionHome = createSessionMetadataHttpBoundary(() => storage.getState().sessions);
@@ -78,6 +116,7 @@ it('deletes only the owner’s template draft after menu confirmation and hides 
             headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 }, 'artifact-account'));
     }
     const published = home.boundary.read(releaseId);
+    const storedDraft = home.boundary.read(draftId)!;
     const recipient = { ...source, access: createSessionAccessFixture('admin') };
     storage.setState({ sessions: { [source.id]: recipient } });
     restorePopoverGlobals = withPopoverWebGlobals();
@@ -87,7 +126,8 @@ it('deletes only the owner’s template draft after menu confirmation and hides 
     storage.setState({ sessions: { [source.id]: source } });
     const screen = await renderOpenMenu(<SessionHeaderActionMenu sessionId={source.id} session={source} />);
     const menu = screen.findByType(DropdownMenu);
-    expect(menu.props.items.find((item: { id: string }) => item.id === 'header.deleteBotTemplate')).toMatchObject({ destructive: true });
+    await vi.waitFor(() => expect(menu.props.items.find((item: { id: string }) => item.id === 'header.deleteBotTemplate'))
+        .toMatchObject({ destructive: true }));
     let respond: ((confirmed: boolean) => void) | undefined;
     vi.mocked(Modal.confirm).mockImplementation(() => new Promise(resolve => { respond = resolve; }));
     await act(async () => { menu.props.onSelect('header.deleteBotTemplate'); });
@@ -113,16 +153,30 @@ it('deletes only the owner’s template draft after menu confirmation and hides 
     expect(offersDelete(after)).toBe(false);
     await after.unmount();
 
-    // A Bot still naming a draft that is already gone gets rid of the address the same way, without a second deletion.
+    // A delete from the list or CLI leaves the Bot's link but makes Delete inapplicable.
     sessionHome.replaceSession(source.id);
     storage.setState({ sessions: { [source.id]: source } });
+    const priorHeaderReads = home.requests.filter(row => row.projection === 'headers').length;
     const stale = await renderOpenMenu(<SessionHeaderActionMenu sessionId={source.id} session={source} />);
-    expect(offersDelete(stale)).toBe(true);
-    await act(async () => { stale.findByType(DropdownMenu).props.onSelect('header.deleteBotTemplate'); });
-    await act(async () => { respond!(true); });
-    await vi.waitFor(() => expect(readSessionTemplateDraftRef(storage.getState().sessions[source.id]!, home!.home.id),
-        JSON.stringify(vi.mocked(Modal.alert).mock.calls)).toBeNull());
+    await vi.waitFor(() => expect(home!.requests.filter(row => row.projection === 'headers').length).toBeGreaterThan(priorHeaderReads));
+    await vi.waitFor(() => expect(offersDelete(stale)).toBe(false));
     expect(home.requests.filter(row => row.method === 'DELETE')).toHaveLength(1);
+
+    const publishDraftChange = () => publishHomeAccountChange(home!.home.id, [draftId], {
+        changeKinds: ['artifact'], feedPageConsumed: true,
+    });
+    await act(async () => {
+        home!.boundary.replaceStoredRow(storedDraft);
+        publishDraftChange();
+    });
+    await vi.waitFor(() => expect(offersDelete(stale)).toBe(true));
+    await act(async () => {
+        const deleted = await home!.boundary.handle(`/v1/artifacts/${draftId}/revision/1/1`, { method: 'DELETE' });
+        expect(deleted?.ok).toBe(true);
+        publishDraftChange();
+    });
+    await vi.waitFor(() => expect(offersDelete(stale)).toBe(false));
+    expect(Modal.alert).not.toHaveBeenCalled();
     await stale.unmount();
 
     // A Bot that already names another draft keeps that address.

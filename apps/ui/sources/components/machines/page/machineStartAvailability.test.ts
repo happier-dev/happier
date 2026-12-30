@@ -20,15 +20,15 @@ describe('Start session says why it is disabled (MR6)', () => {
         expect(describeMachineStartUnavailable({ status: 'missing' }, 'Lima')).toBeUndefined();
     });
 
-    it('fills at most one header action, and only on Overview: a tab’s own review or staged change leads its page', () => {
-        expect(machineHeaderPrimary({ tab: 'overview', online: true, needsYou: false })).toBe('startSession');
-        // The needs-you action ("Free up space") keeps one weight on every tab (review N9): the amber sentence leads,
-        // the action stands beside it bordered, so a tab switch never restyles it. Start session steps back too.
-        expect(machineHeaderPrimary({ tab: 'overview', online: true, needsYou: true })).toBeNull();
-        expect(machineHeaderPrimary({ tab: 'overview', online: false, needsYou: true })).toBeNull();
-        expect(machineHeaderPrimary({ tab: 'overview', online: false, needsYou: false })).toBeNull();
-        // Setup's "Review changes", Network's staged "Review changes", any tab's own form: the header steps back.
-        for (const tab of ['services', 'processes', 'storage', 'guard', 'setup', 'security', 'plugin'] as const) {
+    it('fills one header action on every tab of the approved page: what needs you, or else Start session', () => {
+        for (const tab of ['overview', 'services', 'processes', 'storage', 'guard', 'tools', 'security', 'settings'] as const) {
+            expect(machineHeaderPrimary({ tab, online: true, needsYou: false })).toBe('startSession');
+            expect(machineHeaderPrimary({ tab, online: true, needsYou: true })).toBe('needsYou');
+            expect(machineHeaderPrimary({ tab, online: false, needsYou: true })).toBe('needsYou');
+            expect(machineHeaderPrimary({ tab, online: false, needsYou: false })).toBeNull();
+        }
+        // Setup's "Review changes" and a plugin page's own form lead their page: the header steps back.
+        for (const tab of ['setup', 'plugin'] as const) {
             expect(machineHeaderPrimary({ tab, online: true, needsYou: true })).toBeNull();
             expect(machineHeaderPrimary({ tab, online: true, needsYou: false })).toBeNull();
         }

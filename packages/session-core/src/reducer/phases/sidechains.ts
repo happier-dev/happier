@@ -1,3 +1,4 @@
+import { namespaceSidechainCallId } from '@happier-dev/protocol/tools/v2/subAgentFamilies';
 import type { ToolCall } from "../../messages/messageTypes.js";
 import type { TracedMessage } from "../reducerTracer.js";
 import type { ReducerMessage, ReducerState } from "../reducer.js";
@@ -11,7 +12,8 @@ import { isTranscriptRowStrictlyOlder, normalizeTranscriptSeq } from "../../mess
 import { drainAndApplyOrphanToolResultsToMessage } from "../helpers/drainAndApplyOrphanToolResultsToMessage.js";
 import { createEventRow, isVisibleTurnCancellation } from "./modeSwitchEvents.js";
 import { applySidechainToolResult, markSidechainParentsChanged, resolveSidechainParentMessageId, resolveSidechainToolMessage } from "./toolResults.js";
-import { readTranscriptIndex } from "../helpers/transcriptIndex.js";
+import { indexTranscriptRow, readTranscriptIndex, forgetMainTranscriptPosition } from "../helpers/transcriptIndex.js";
+import { applySidechainTranscriptPermission, findRootCommandApproval } from "./transcriptPermissions.js";
 import { readRuntimeFullToolSnapshotKind, updatesAppliedToolCall } from "../helpers/runtimeToolSnapshot.js";
 import { canExtendSidechainMessage, findSidechainMergeTarget, insertSidechainMessageInChronology, moveSidechainMessageToItsPlace } from "../helpers/sidechainChronology.js";
 
@@ -19,10 +21,11 @@ export function runSidechainsPhase(params: Readonly<{
     state: ReducerState;
     sidechainMessages: TracedMessage[];
     changed: Set<string>;
+    removedRootMessageIds: Set<string>;
     allocateId: () => string;
     onChildInserted: (message: ReducerMessage, sidechainId: string) => void;
 }>): boolean {
-    const { state, sidechainMessages, changed, allocateId } = params;
+    const { state, sidechainMessages, changed, removedRootMessageIds, allocateId } = params;
     let stateChanged = false;
 
     //
@@ -70,7 +73,8 @@ export function runSidechainsPhase(params: Readonly<{
         }
 
         // Get or create the sidechain array for this Task
-        const existingSidechain = state.sidechains.get(sidechainId) || [];
+        const existingSidechain = state.sidechains.get(sidechainId) ?? [];
+        state.sidechains.set(sidechainId, existingSidechain);
         const insertChild = (message: ReducerMessage) => {
             insertSidechainMessageInChronology(existingSidechain, message);
             params.onChildInserted(message, sidechainId);
@@ -242,6 +246,7 @@ export function runSidechainsPhase(params: Readonly<{
                     ) {
                         const merged = unwrapThinkingText(cursorMessage.text) + chunk;
                         cursorMessage.text = merged;
+                        cursorMessage.thinkingUpdatedAtMs = Math.max(cursorMessage.thinkingUpdatedAtMs ?? cursorMessage.createdAt, msg.createdAt);
                         changed.add(cursorMessage.id);
                         setSidechainThinkingMergeCursor(state, sidechainId, cursorId, 'sidechain-thinking-append');
                     } else {
@@ -249,6 +254,7 @@ export function runSidechainsPhase(params: Readonly<{
                         if (last && last.role === 'agent' && last.isThinking && typeof last.text === 'string') {
                             const merged = unwrapThinkingText(last.text) + chunk;
                             last.text = merged;
+                            last.thinkingUpdatedAtMs = Math.max(last.thinkingUpdatedAtMs ?? last.createdAt, msg.createdAt);
                             changed.add(last.id);
                             if (isChainTail(last.id)) {
                                 setSidechainThinkingMergeCursor(state, sidechainId, last.id, 'sidechain-thinking-append');
@@ -279,16 +285,42 @@ export function runSidechainsPhase(params: Readonly<{
                         }
                     }
                 } else if (c.type === 'tool-call') {
+                    if (applySidechainTranscriptPermission(state, sidechainId, msg, c, changed, allocateId)) continue;
                     // Live output and its stored call are one row, whichever arrives first.
                     const existingToolId = resolveSidechainToolMessage(state, c.id, sidechainId)?.messageId;
-                    const existingTool = existingToolId !== undefined ? state.messages.get(existingToolId) : undefined;
+                    const approvalKey = namespaceSidechainCallId({ sidechainId, toolCallId: c.id });
+                    const approvalId = existingToolId === undefined ? resolveSidechainToolMessage(state, approvalKey, sidechainId)?.messageId : undefined;
+                    const approval = approvalId === undefined ? undefined : state.messages.get(approvalId);
+                    const rootApproval = existingToolId === undefined && approval === undefined
+                        ? findRootCommandApproval(state, msg, c) : undefined;
+                    const existingTool = existingToolId !== undefined ? state.messages.get(existingToolId)
+                        : approval?.realID === null && approval.tool?.permission?.toolCallId === c.id ? approval : rootApproval;
                     const isStoredSnapshot = readRuntimeFullToolSnapshotKind(msg) === 'tool-call';
-                    const adoptsApproval = existingTool?.realID === null && !!existingTool.tool?.permission?.toolCallId;
+                    const adoptsApproval = rootApproval !== undefined
+                        || (existingTool?.realID === null && !!existingTool.tool?.permission?.toolCallId);
                     if (existingTool?.tool && (adoptsApproval || updatesTool || isStoredSnapshot || existingTool.seq === null)) {
+                        if (rootApproval) {
+                            for (const key of [c.id, existingTool.tool.permission!.id]) {
+                                if (state.toolIdToMessageId.get(key) === rootApproval.id) state.toolIdToMessageId.delete(key);
+                            }
+                            existingTool.seq = normalizeTranscriptSeq(msg.seq);
+                            state.sidechainToolIdToMessageId.set(c.id, rootApproval.id);
+                            insertChild(existingTool);
+                            forgetMainTranscriptPosition(readTranscriptIndex(state), rootApproval.id);
+                            removedRootMessageIds.add(rootApproval.id);
+                        }
                         if (adoptsApproval) {
+                            existingTool.createdAt = msg.createdAt;
+                            existingTool.tool.createdAt = msg.createdAt;
                             existingTool.realID = msg.id;
                             existingTool.localId = msg.localId ?? null;
                             existingTool.meta = msg.meta;
+                            if (existingTool.tool.id && existingTool.tool.id !== c.id) {
+                                state.sidechainToolIdToMessageId.delete(existingTool.tool.id);
+                                existingTool.tool.id = c.id;
+                                state.sidechainToolIdToMessageId.set(c.id, existingTool.id);
+                                indexTranscriptRow(readTranscriptIndex(state), existingTool);
+                            }
                             existingTool.tool.name = c.name;
                             existingTool.tool.input = c.input;
                             existingTool.tool.description = c.description;
@@ -303,7 +335,7 @@ export function runSidechainsPhase(params: Readonly<{
                         } else if (updatesTool || isStoredSnapshot) existingTool.tool.input = c.input;
                         else existingTool.realID = msg.id;
                         const storedSeq = normalizeTranscriptSeq(msg.seq);
-                        if (existingTool.seq == null && storedSeq !== null) {
+                        if (storedSeq !== null && (adoptsApproval || existingTool.seq === null)) {
                             existingTool.seq = storedSeq;
                             moveChild(existingTool);
                         }
@@ -331,7 +363,7 @@ export function runSidechainsPhase(params: Readonly<{
                     // If there's a permission message, copy its permission info
                     if (existingPermissionMessageId != null) {
                         const permissionMessage = state.messages.get(existingPermissionMessageId);
-                        if (permissionMessage?.tool?.permission) {
+                        if (permissionMessage?.tool?.permission && c.name !== 'Bash') {
                             toolCall.permission = { ...permissionMessage.tool.permission };
                             // Update the permission message to show it's running
                             if (permissionMessage.tool.state !== 'completed' && permissionMessage.tool.state !== 'error') {
@@ -368,9 +400,6 @@ export function runSidechainsPhase(params: Readonly<{
                 }
             }
         }
-
-        // Update the sidechain in state
-        state.sidechains.set(sidechainId, existingSidechain);
 
         // Find the Task/SubAgentRun tool message that owns this sidechain and mark it as changed.
         // Provider-agnostic contract: msg.sidechainId is the owning tool-call id. Orphan sidechains

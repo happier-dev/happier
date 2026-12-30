@@ -57,6 +57,11 @@ export function readApprovalArtifactHeaderReferenceFacts(artifact: DecryptedArti
     return [...references.values()].flatMap(sessions => [...sessions.values()]);
 }
 
+function readApprovalRequestWithOrigin(parsed: ParsedApprovalArtifactBodyV1 | null | undefined) {
+    return parsed?.family === 'target_action' ? parsed.request
+        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+}
+
 export function collectApprovalLinkedSessionReferences(
     snapshot: Readonly<{ header: NonNullable<DecryptedArtifact['header']>; headerReferences: readonly SessionReferenceFact[] }>,
     parsed?: ParsedApprovalArtifactBodyV1 | null,
@@ -84,8 +89,7 @@ export function collectApprovalLinkedSessionReferences(
         addSessionReference(references, parsed?.family === 'built_in' ? parsed.request.createdBy.sessionId : null,
             readString(snapshot.header.serverIdentityId) ?? readString(snapshot.header.serverId));
     }
-    const requestWithOrigin = parsed?.family === 'target_action' ? parsed.request
-        : parsed?.family === 'built_in' && parsed.request.v === 2 ? parsed.request : null;
+    const requestWithOrigin = readApprovalRequestWithOrigin(parsed);
     if (requestWithOrigin) {
         const origin = requestWithOrigin.executionOriginV1;
         addSessionReference(references, readApprovalAskingSessionIdV1(requestWithOrigin), origin?.serverIdentityId ?? origin?.serverId);
@@ -204,7 +208,7 @@ export function readOpenApprovalInboxAdmission(artifact: DecryptedArtifact): Ope
         return { disposition: 'unreadable' };
     }
     const evicted = artifact.evictedOpenApprovalAdmission;
-    if (artifact.body === undefined && evicted && evicted !== 'unreadable') {
+    if (artifact.body === undefined && (evicted === 'superseded_header_facts' || evicted === 'no_app_continuation')) {
         return { disposition: 'not_presented', reason: evicted };
     }
     const admitted = readAdmittedApprovalArtifactBody(artifact);
@@ -306,6 +310,34 @@ export function readApprovalArtifactAutomationOrigin(artifact: Pick<DecryptedArt
     return automationId && runId ? { automationId, runId } : null;
 }
 
+/** An approved step that failed, by its header (`readFailedApprovalReceiptPlace` says where it is told). */
+export function isFailedApprovalReceiptCandidate(artifact: DecryptedArtifact): boolean {
+    const header = artifact.header;
+    return artifact.isDecrypted && !artifact.embeddedPublicApproval && artifact.draft !== true && header?.approvalStatus === 'failed'
+        && typeof header.kind === 'string' && APPROVAL_ARTIFACT_KIND_SET.has(header.kind);
+}
+
+/** Every approval the Inbox draws as a row: waiting for an answer, or failed after it. */
+export function isInboxApprovalRowCandidate(artifact: DecryptedArtifact): boolean {
+    return hasOpenApprovalInboxCandidate(artifact) || isFailedApprovalReceiptCandidate(artifact);
+}
+
+/**
+ * Where the Inbox tells a failed receipt: in its own row, or in the row of the Automation or Workflow Run that
+ * asked. Only the request's body names a Workflow, so an unread body answers null: not known yet.
+ */
+export function readFailedApprovalReceiptPlace(artifact: DecryptedArtifact): 'own_row' | 'told_by_run' | 'superseded_header_facts' | null {
+    if (readApprovalArtifactAutomationOrigin(artifact)) return 'told_by_run';
+    if (artifact.body === undefined) {
+        const evicted = artifact.evictedOpenApprovalAdmission;
+        return evicted === 'own_row' || evicted === 'told_by_run' || evicted === 'superseded_header_facts' ? evicted : null;
+    }
+    const admitted = readAdmittedApprovalArtifactBody(artifact);
+    if (admitted?.disposition === 'not_presented') return 'superseded_header_facts';
+    const caller = readApprovalRequestWithOrigin(admitted?.parsed)?.executionOriginV1?.caller.kind;
+    return caller === 'workflowRun' || caller === 'automationRun' ? 'told_by_run' : 'own_row';
+}
+
 export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: OpenApprovalInboxEntry | null): ListedOpenApproval | null {
     const header = artifact.header;
     if (!admitted && !(artifact.isDecrypted && artifact.draft !== true && artifact.body === undefined
@@ -318,13 +350,13 @@ export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: Op
 
 /** The bound Home owns body reads; portable header identities supply only a legacy fallback. */
 export function listOpenApprovalInboxArtifactHydrationRequests(artifacts: Iterable<DecryptedArtifact>, fallbackServerId?: string | null,
-    includeHydrated = false):
+    includeHydrated = false, isCandidate = hasOpenApprovalInboxCandidate):
     readonly Readonly<{ artifactId: string; serverId: string }>[] {
     const requests = new Map<string, Readonly<{ artifactId: string; serverId: string }>>();
     const readString = (value: unknown) => typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
     for (const artifact of artifacts) {
         if (artifact.isDecrypted !== true || (!includeHydrated && artifact.body !== undefined)
-            || !hasOpenApprovalInboxCandidate(artifact)) continue;
+            || !isCandidate(artifact)) continue;
         const serverId = readString(fallbackServerId) ?? readString(artifact.header?.serverIdentityId) ?? readString(artifact.header?.serverId);
         if (!serverId || requests.has(artifact.id)) continue;
         requests.set(artifact.id, { artifactId: artifact.id, serverId });

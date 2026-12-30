@@ -1,4 +1,4 @@
-import { MAX_PLUGIN_IDENTIFIER_BYTES } from "@happier-dev/protocol/plugins/plugin-id";
+import { isReservedHappierPluginId, MAX_PLUGIN_IDENTIFIER_BYTES } from "@happier-dev/protocol/plugins/plugin-id";
 import type { Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -36,8 +36,8 @@ function mysqlReleaseLessDeclarationIdentitySql() {
 }
 
 /**
- * SQLite form of the same storage projection (JSON text column, read once as
- * JSONB). Machine entries are addressed through the root document so that any
+ * SQLite form of the same storage projection. Machine entries are addressed
+ * through the root JSON document so that any
  * element type projects like PostgreSQL's `->` (non-objects yield null fields).
  */
 function sqliteReleaseLessDeclarationIdentitySql() {
@@ -64,7 +64,7 @@ function sqliteReleaseLessDeclarationIdentitySql() {
                     FROM (SELECT key FROM json_each(d.v, '$.machines') ORDER BY key) e)
                 ELSE NULL END))
         FROM (SELECT CASE WHEN json_valid(i."releaseLessDeclaration") AND json_type(i."releaseLessDeclaration") = 'object'
-            THEN jsonb(i."releaseLessDeclaration") ELSE jsonb('{}') END AS v) d
+            THEN json(i."releaseLessDeclaration") ELSE json('{}') END AS v) d
     )`;
 }
 
@@ -153,28 +153,31 @@ export async function readSelectedDeclarationManifestsTx(tx: Tx, accountId: stri
         if (segment.includes('"')) throw new Error('Unsupported declaration path segment');
         return `."${segment}"`;
     }).join('')}`;
-    const pathRequests = () => JSON.stringify(selected.map((entry, index) => ({ key: String(index), pluginId: entry.pluginId,
-        digest: entry.declarationDigestSha256, memberPath: jsonPath(member), bodyPath: jsonPath([...entry.path, ...member]),
+    const requests = selected.map((entry, index) => ({ ...entry, key: String(index), sharedBody: isReservedHappierPluginId(entry.pluginId) ? 1 : 0 }));
+    const pathRequests = () => JSON.stringify(requests.map((entry) => ({ key: entry.key, pluginId: entry.pluginId,
+        digest: entry.declarationDigestSha256, sharedBody: entry.sharedBody, memberPath: jsonPath(member), bodyPath: jsonPath([...entry.path, ...member]),
         manifestsPath: jsonPath(['manifests', entry.declarationDigestSha256, ...member]),
         digestPath: jsonPath([...entry.path.slice(0, -1), 'manifestDigestSha256']) })));
     if (provider === 'mysql') {
         const rows = await tx.$queryRaw<Readonly<{ key: string; manifest: string | null }>[]>(prisma.sql`
             SELECT r.requestKey AS \`key\`, CAST(CASE JSON_EXTRACT(i.\`releaseLessDeclaration\`, '$.schemaVersion')
-                    WHEN CAST(4 AS JSON) THEN JSON_EXTRACT(b.manifest, r.memberPath)
+                    WHEN CAST(4 AS JSON) THEN JSON_EXTRACT(CASE WHEN r.sharedBody = 1 THEN s.manifest ELSE b.manifest END, r.memberPath)
                     WHEN CAST(3 AS JSON) THEN JSON_EXTRACT(i.\`releaseLessDeclaration\`, r.manifestsPath)
                     ELSE JSON_EXTRACT(i.\`releaseLessDeclaration\`, r.bodyPath) END AS CHAR) AS manifest
             FROM JSON_TABLE(CAST(${pathRequests()} AS JSON), '$[*]' COLUMNS (
                 requestKey VARCHAR(16) PATH '$.key', pluginId VARCHAR(${prisma.raw(String(MAX_PLUGIN_IDENTIFIER_BYTES))}) PATH '$.pluginId', digest VARCHAR(255) PATH '$.digest',
                 bodyPath TEXT PATH '$.bodyPath', manifestsPath TEXT PATH '$.manifestsPath', memberPath TEXT PATH '$.memberPath',
-                digestPath TEXT PATH '$.digestPath')) r
+                digestPath TEXT PATH '$.digestPath', sharedBody TINYINT PATH '$.sharedBody')) r
             JOIN \`AccountPluginIntent\` i ON i.\`accountId\` = ${accountId} AND i.\`pluginId\` = r.pluginId
             LEFT JOIN \`AccountPluginDeclarationBody\` b ON b.\`accountId\` = i.\`accountId\` AND b.\`pluginId\` = i.\`pluginId\`
                 AND b.\`declarationDigest\` = r.digest AND JSON_EXTRACT(i.\`releaseLessDeclaration\`, '$.schemaVersion') = CAST(4 AS JSON)
+            LEFT JOIN \`SharedPluginDeclarationBody\` s ON r.sharedBody = 1
+                AND s.\`pluginId\` = b.\`pluginId\` AND s.\`declarationDigest\` = b.\`declarationDigest\`
             -- ReadCommitted callers can observe a replacement between the identity and body reads.
             -- Never pair a replacement body with the previously selected declaration digest.
             WHERE JSON_UNQUOTE(JSON_EXTRACT(i.\`releaseLessDeclaration\`, r.digestPath)) = r.digest
                 AND (NOT (JSON_EXTRACT(i.\`releaseLessDeclaration\`, '$.schemaVersion') <=> CAST(4 AS JSON))
-                    OR b.\`declarationDigest\` IS NOT NULL)
+                    OR (b.\`declarationDigest\` IS NOT NULL AND (r.sharedBody = 0 OR s.\`declarationDigest\` IS NOT NULL)))
         `);
         return new Map(rows.map(row => [selected[Number(row.key)]!.key,
             row.manifest === null ? null : JSON.parse(row.manifest) as unknown]));
@@ -184,19 +187,23 @@ export async function readSelectedDeclarationManifestsTx(tx: Tx, accountId: stri
         const rows = await tx.$queryRaw<Readonly<{ key: string; manifest: string | null }>[]>(prisma.sql`
             SELECT q.request ->> '$.key' AS key,
                 CASE CAST(q.v -> '$.schemaVersion' AS TEXT)
-                    WHEN '4' THEN b.manifest -> (q.request ->> '$.memberPath')
+                    WHEN '4' THEN (CASE WHEN q.request ->> '$.sharedBody' = 1 THEN s.manifest ELSE b.manifest END)
+                        -> (q.request ->> '$.memberPath')
                     WHEN '3' THEN q.v -> (q.request ->> '$.manifestsPath')
                     ELSE q.v -> (q.request ->> '$.bodyPath') END AS manifest
             FROM (SELECT r.value AS request, i."accountId", i."pluginId", CASE WHEN json_valid(i."releaseLessDeclaration")
-                    THEN jsonb(i."releaseLessDeclaration") ELSE jsonb('null') END AS v
+                    THEN json(i."releaseLessDeclaration") ELSE json('null') END AS v
                 FROM json_each(${requests}) r
                 JOIN "AccountPluginIntent" i ON i."accountId" = ${accountId} AND i."pluginId" = r.value ->> '$.pluginId') q
             LEFT JOIN "AccountPluginDeclarationBody" b ON b."accountId" = q."accountId" AND b."pluginId" = q."pluginId"
                 AND b."declarationDigest" = q.request ->> '$.digest' AND CAST(q.v -> '$.schemaVersion' AS TEXT) = '4'
+            LEFT JOIN "SharedPluginDeclarationBody" s ON q.request ->> '$.sharedBody' = 1
+                AND s."pluginId" = b."pluginId" AND s."declarationDigest" = b."declarationDigest"
             -- ReadCommitted callers can observe a replacement between the identity and body reads.
             -- Never pair a replacement body with the previously selected declaration digest.
             WHERE q.v ->> (q.request ->> '$.digestPath') = q.request ->> '$.digest'
-                AND (CAST(q.v -> '$.schemaVersion' AS TEXT) IS NOT '4' OR b."declarationDigest" IS NOT NULL)
+                AND (CAST(q.v -> '$.schemaVersion' AS TEXT) IS NOT '4'
+                    OR (b."declarationDigest" IS NOT NULL AND (q.request ->> '$.sharedBody' = 0 OR s."declarationDigest" IS NOT NULL)))
         `);
         return new Map(rows.map(row => [selected[Number(row.key)]!.key,
             row.manifest === null ? null : JSON.parse(row.manifest) as unknown]));
@@ -205,14 +212,16 @@ export async function readSelectedDeclarationManifestsTx(tx: Tx, accountId: stri
         SELECT r.key, (${selectedDeclarationBodySql(
             'i."releaseLessDeclaration" #> ARRAY(SELECT jsonb_array_elements_text(r.path))',
             'r."declarationDigestSha256"')}) #> ARRAY(SELECT jsonb_array_elements_text(CAST(${JSON.stringify(member)} AS jsonb))) AS manifest
-        FROM jsonb_to_recordset(CAST(${JSON.stringify(selected.map((entry, index) => ({ ...entry, key: String(index), digestPath: [...entry.path.slice(0, -1), "manifestDigestSha256"] })))} AS jsonb)) AS r(key text, "pluginId" text, path jsonb, "digestPath" jsonb, "declarationDigestSha256" text)
+        FROM jsonb_to_recordset(CAST(${JSON.stringify(requests.map((entry) => ({ ...entry, digestPath: [...entry.path.slice(0, -1), "manifestDigestSha256"] })))} AS jsonb)) AS r(key text, "pluginId" text, path jsonb, "digestPath" jsonb, "declarationDigestSha256" text, "sharedBody" int)
         JOIN "AccountPluginIntent" i ON i."accountId" = ${accountId} AND i."pluginId" = r."pluginId"
         LEFT JOIN "AccountPluginDeclarationBody" b ON b."accountId" = i."accountId" AND b."pluginId" = i."pluginId"
             AND b."declarationDigest" = r."declarationDigestSha256" AND i."releaseLessDeclaration"->>'schemaVersion' = '4'
+        LEFT JOIN "SharedPluginDeclarationBody" s ON r."sharedBody" = 1
+            AND s."pluginId" = b."pluginId" AND s."declarationDigest" = b."declarationDigest"
         -- ReadCommitted callers can observe a replacement between the identity and body reads.
         -- Never pair a replacement body with the previously selected declaration digest.
         WHERE i."releaseLessDeclaration" #>> ARRAY(SELECT jsonb_array_elements_text(r."digestPath")) = r."declarationDigestSha256"
-            AND (i."releaseLessDeclaration"->>'schemaVersion' IS DISTINCT FROM '4' OR b."declarationDigest" IS NOT NULL)
+            AND (i."releaseLessDeclaration"->>'schemaVersion' IS DISTINCT FROM '4' OR (b."declarationDigest" IS NOT NULL AND (r."sharedBody" = 0 OR s."declarationDigest" IS NOT NULL)))
     `);
     return new Map(rows.map(row => [selected[Number(row.key)]!.key, row.manifest]));
 }
@@ -220,7 +229,7 @@ export async function readSelectedDeclarationManifestsTx(tx: Tx, accountId: stri
 function selectedDeclarationBodySql(inlineExpression: string, digestExpression: string) {
     const prisma = getActivePrismaRuntime();
     return prisma.sql`CASE i."releaseLessDeclaration"->>'schemaVersion'
-        WHEN '4' THEN b.manifest
+        WHEN '4' THEN CASE WHEN r."sharedBody" = 1 THEN s.manifest ELSE b.manifest END
         WHEN '3' THEN i."releaseLessDeclaration"->'manifests'->(${prisma.raw(digestExpression)})
         ELSE ${prisma.raw(inlineExpression)} END`;
 }

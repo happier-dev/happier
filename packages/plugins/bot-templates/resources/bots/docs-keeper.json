@@ -132,6 +132,18 @@
       "request": "Find setup docs that no longer match.",
       "reply": "The setup guide still lists the old environment variable. I found the replacement in the config schema and drafted a small docs diff with a checked example."
     },
+    "moreExamples": {
+      "items": [
+        {
+          "request": "Is the command reference still right?",
+          "reply": "Mostly. Two commands gained a flag the page doesn’t mention, and one example uses a name that was removed. I linked each to its source and drafted the three changes."
+        },
+        {
+          "request": "Did the last release leave pages behind?",
+          "reply": "One. The upgrade page still says to restart by hand, but the app does that itself since the last release. The docs checks pass with my change. Shall I open the pull request?"
+        }
+      ]
+    },
     "firstTask": "List the pages that drifted from the code."
   }
 }

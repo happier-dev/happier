@@ -11,6 +11,7 @@ export type ExecutionRunHostRuntimeWrapper = Readonly<{
   readPendingPermissionRequests: () => ExecutionRunHostRuntime['readPendingPermissionRequests'];
   readInteraction: () => ExecutionRunInteractionV1 | undefined;
   readDirectVoiceTurn?: () => ExecutionRunHostRuntime['streamDirectVoiceTurn'];
+  readVoiceImageDestination?: () => ExecutionRunHostRuntime['voiceImageDestination'];
   readExecuteAction: () => ExecutionRunHostRuntime['executeAction'];
   readToolNormalizationSource: () => ExecutionRunHostRuntime['toolNormalizationSource'];
   readResumeSupport: ExecutionRunHostRuntime['readResumeSupport'];
@@ -56,6 +57,9 @@ export function wrapExecutionRunHostRuntime(
     },
     get executeAction() {
       return wrapper.readExecuteAction();
+    },
+    get voiceImageDestination() {
+      return wrapper.readVoiceImageDestination?.();
     },
     get toolNormalizationSource() {
       return wrapper.readToolNormalizationSource();

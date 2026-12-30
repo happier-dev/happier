@@ -51,21 +51,21 @@ function resolveContextTitle(item: BrowserContextState['itemsById'][string] | un
 function resolveBadgeLabel(params: Readonly<{
     attachments: readonly BrowserContextAttachmentV1[];
     itemsById: BrowserContextState['itemsById'];
-}>): string {
+}>): string | null {
+    const attachment = params.attachments[0];
+    if (!attachment) return null;
+
+    const stale = params.attachments.some(candidate =>
+        candidate.state === 'navigationStale' || candidate.requiresReconfirmBeforeSend);
     if (params.attachments.length > 1) {
-        return t('browserContext.composer.attachedCount', {
+        const title = t('browserContext.composer.attachedCount', {
             count: String(params.attachments.length),
         });
-    }
-
-    const attachment = params.attachments[0];
-    if (!attachment) {
-        return t('browserContext.composer.attachPageReference');
+        return stale ? t('browserContext.composer.attachedPageStale', { title }) : title;
     }
 
     const item = params.itemsById[attachment.contextId];
     const title = resolveContextTitle(item);
-    const stale = attachment.state === 'navigationStale' || attachment.requiresReconfirmBeforeSend;
     if (item?.kind === 'browserAnnotation') {
         const elements = attachment.structuredBlock?.elements ?? [];
         // One element is named ("Checkout · TotalRow"); several, or one without a name, are counted.
@@ -110,18 +110,13 @@ export function createBrowserContextActionChip(params: Readonly<{
     const icon = (tint: string, size: number = AGENT_INPUT_MENU_ICON_SIZE_PX) =>
         normalizeNodeForView(<Icon name="globe" size={size} color={tint} />);
 
-    const attachmentRowItem = attachments.length > 0 ? {
+    const badgeLabel = resolveBadgeLabel({ attachments, itemsById: params.state.itemsById });
+    const attachmentRowItem = badgeLabel !== null ? {
         kind: 'badge' as const,
         key: 'browser-context',
-        label: resolveBadgeLabel({
-            attachments,
-            itemsById: params.state.itemsById,
-        }),
+        label: badgeLabel,
         testID: 'agent-input-browser-context-attachment-badge',
-        accessibilityLabel: resolveBadgeLabel({
-            attachments,
-            itemsById: params.state.itemsById,
-        }),
+        accessibilityLabel: badgeLabel,
         icon: (tint: string) => icon(tint, AGENT_INPUT_CHIP_OPTION_ICON_SIZE_PX),
         onRemove: params.onRemoveAttachment ? () => {
             for (const attachment of attachments) {

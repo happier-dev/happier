@@ -9,7 +9,7 @@ import { createAnchoredPickerChrome } from '@/modal/components/card/anchoredShee
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
-import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
+import { projectAcceptedWorkflowRunTarget } from '@/sync/domains/workflows/projectAcceptedWorkflowRunTarget';
 
 function WorkflowRunPlacementSelection(props: Readonly<{
     lifetime: ServerAccountScopeLifetime;

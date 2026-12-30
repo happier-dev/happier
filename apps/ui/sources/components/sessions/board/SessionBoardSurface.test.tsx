@@ -14,6 +14,7 @@ import {
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { renderScreen } from '@/dev/testkit';
+import { describeEntityDropOutcome, describeEntityDropSettled } from '@/components/ui/treeDragDrop/ui/entityDropOutcome';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
@@ -29,6 +30,7 @@ import {
     usePublishedPaneHeaderContent,
 } from '@/components/appShell/panes/paneHeaderSlot';
 import { SessionBoardSurface } from './SessionBoardSurface';
+import { resolveSessionCompanionEntityDrop } from './sessionSurfaceEntityDrop';
 import { SessionBoardContinuityProvider } from './SessionBoardContinuity';
 import { useSessionBoardController } from './useSessionBoardController';
 import { realBoardActions } from './sessionBoardActionsTestkit';
@@ -248,6 +250,38 @@ function mutableLayout(layout: SessionBoardLayoutV1) {
 }
 
 describe('SessionBoardSurface', () => {
+    it('restores Board view scroll without another native content size event', async () => {
+        const scrollTo = vi.fn();
+        const screen = await renderScreen(
+            <SessionBoardContinuityProvider {...ADDRESS}>
+                <Harness snapshot={snapshot({
+                    layout: { v: 1, tabs: [
+                        { id: 'overview', title: '', items: [{ itemId: 'note-1', width: 'medium' }] },
+                        { id: 'research', title: 'Research', items: [{ itemId: 'note-2', width: 'medium' }] },
+                    ] },
+                    items: [{ itemId: 'note-1', item: note('Plan') }, { itemId: 'note-2', item: note('Research') }],
+                })} />
+            </SessionBoardContinuityProvider>,
+            { createNodeMock: () => ({ scrollTo }) },
+        );
+        const scrollToOffset = async (y: number) => {
+            await act(async () => screen.findByTestId('session-board-scroll')?.props.onScroll({
+                nativeEvent: { contentOffset: { x: 0, y }, layoutMeasurement: { width: 800, height: 600 }, contentSize: { width: 800, height: 1500 } },
+            }));
+        };
+
+        await scrollToOffset(240);
+        scrollTo.mockClear();
+        await screen.pressByTestIdAsync('session-board-views-view-research');
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 0, animated: false });
+        await scrollToOffset(120);
+
+        await screen.pressByTestIdAsync('session-board-views-view-overview');
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 240, animated: false });
+        await screen.pressByTestIdAsync('session-board-views-view-research');
+        expect(scrollTo).toHaveBeenLastCalledWith({ y: 120, animated: false });
+    });
+
     it('opens Add and rerenders the split Board without an uncached external-store snapshot', async () => {
         const report = vi.spyOn(console, 'error').mockImplementation(() => {});
         try {
@@ -649,6 +683,34 @@ describe('SessionBoardSurface', () => {
             { id: 'overview', title: 'Overview', items: [{ itemId: 'note-1', width: 'medium' }] },
             { id: 'research', title: 'Research', items: [] },
         ] };
+        it('stages an adjacent Board view before Companion when the source has one card', async () => {
+            const serverId = await signIn('board-keyboard-view');
+            const board = snapshot({ layout: TWO_VIEWS, items: [{ itemId: 'note-1', item: note('Plan') }] });
+            const screen = await renderScreen(<Harness serverId={serverId} snapshot={board} />);
+            try {
+                await vi.waitFor(() => expect(screen.findHostByTestId('session-board-item-note-1-move-handle')).not.toBeNull());
+                const drag = screen.tree.root.findByType(SessionSurfaceEntityDragHandle).props.drag as React.ComponentProps<typeof SessionSurfaceEntityDragHandle>['drag'];
+                const target = drag.getBoardTarget();
+                if (!target) throw new Error('Expected a mounted Board target');
+                const scope = { serverId: target.surface.serverId, accountId: target.surface.accountId };
+                const release = drag.runtime.registerTarget({
+                    id: 'companion', scope, acceptedKinds: ['session-board-item'], getBounds: () => null,
+                    listDestinations: () => [{ destination: { keep: true }, label: t('sessionCompanion.drop.keepBesideChat'),
+                        group: t('sessionBoard.companion.title') }],
+                    resolve: ({ item }) => resolveSessionCompanionEntityDrop({
+                        item, scope, address: { serverId, sessionId: 'session-1' }, board, items: [], ready: true,
+                        preview: { verb: t('sessionCompanion.drop.keepBesideChat'), target: t('sessionBoard.companion.title') },
+                    }),
+                    execute: async () => { throw new Error('Staging should not write'); },
+                });
+                try {
+                    const view = drag.keyboardDestination('in', null);
+                    expect(view).toMatchObject({ destination: { viewId: 'research' }, admission: { status: 'allowed' } });
+                    expect(drag.keyboardDestination('in', view)?.targetId).toBe('companion');
+                } finally { release(); }
+            } finally { await screen.unmount(); }
+        });
+
         /** Where the browser shows each tab now; it reports no layout for one that only moved. */
         const tabPlaces = new Map<string, number>();
         const tabMock = (element: { props: { children?: React.ReactNode } }) => {
@@ -881,6 +943,49 @@ describe('SessionBoardSurface', () => {
             expect(puts[0]).toMatchObject({ operation: 'update_layout', layoutContent: { t: 'plain', v: {
                 tabs: [{ items: [{ itemId: 'note-2' }, { itemId: 'note-1' }] }],
             } } });
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([false, true])('reports only a failed Board drop after an Ask decision of %s', async (confirmed) => {
+        const serverUrl = 'https://board-ask-drop.example.test';
+        const serverId = 'srv_board_ask_drop';
+        await upsertServerProfile({ serverUrl, name: 'Board Ask drop Home' });
+        await setServerProfileIdentityForUrl(serverUrl, serverId);
+        expect(await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, {
+            token: `e30.${Buffer.from(JSON.stringify({ sub: 'board-editor' })).toString('base64url')}.signature`,
+        })).toBe(true);
+        const confirm = vi.fn(async () => confirmed);
+        const put = vi.fn(async () => Response.json({ error: 'session_board_forbidden' }, { status: 403 }));
+        const actions = realBoardActions(async (_path, init) => {
+            if (init?.method === 'PUT') return put();
+            return Response.json({ record: {
+                id: 'layout-row', address: { owner: 'host', namespace: 'surface', kind: 'layout.v1', localId: 'layout' },
+                content: { t: 'plain', v: mutableLayout(MOVABLE) }, revision: REVISION,
+                createdAt: '2026-09-26T00:00:00.000Z', updatedAt: '2026-09-26T00:00:00.000Z',
+            } });
+        }, undefined, ADDRESS, confirm);
+        const screen = await renderScreen(<Harness serverId={serverId} actions={actions} snapshot={snapshot({
+            layout: MOVABLE, items: [{ itemId: 'note-1', item: note('Plan') }, { itemId: 'note-2', item: note('Review') }],
+        })} />);
+        try {
+            await vi.waitFor(() => expect(screen.findHostByTestId('session-board-item-note-2-move-handle')).not.toBeNull());
+            const handle = screen.tree.root.findAllByType(SessionSurfaceEntityDragHandle)
+                .find(node => node.props.testID === 'session-board-item-note-2-move-handle')!;
+            const drag = handle.props.drag as React.ComponentProps<typeof SessionSurfaceEntityDragHandle>['drag'];
+            const destination = drag.runtime.getDestinations(drag.sourceId).find(row => row.admission.status === 'allowed');
+            if (!destination) throw new Error('Expected an admitted Board move');
+            await act(async () => { await drag.runtime.perform(drag.sourceId, destination.targetId, destination.destination); });
+            expect(confirm).toHaveBeenCalledOnce();
+            expect(put).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+            const verdict = drag.runtime.getSnapshot();
+            expect(verdict.phase).toBe('settled');
+            if (confirmed) {
+                expect(describeEntityDropOutcome(verdict)).toMatchObject({ tone: 'refused' });
+                expect(describeEntityDropSettled(verdict)).toMatchObject({ kind: 'refused' });
+            } else {
+                expect(describeEntityDropOutcome(verdict)).toBeNull();
+                expect(describeEntityDropSettled(verdict)).toBeNull();
+            }
         } finally { await screen.unmount(); }
     });
 
@@ -1294,7 +1399,7 @@ describe('SessionBoardSurface', () => {
 
         await act(async () => screen.update(<PaneHarness host="mobileCockpit" snapshot={snapshot({ items, layout: POPULATED })} />));
         expect(screen.findHostByTestId('session-board-empty')).toBeNull();
-        expect(screen.findByTestId('session-board-search')).not.toBeNull();
+        expect(screen.findByTestId('session-board-search')).toBeNull();
     });
 
     it('puts the phone Board\'s Add chooser in the pane header', async () => {

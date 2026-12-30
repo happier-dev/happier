@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { recordRequesterMachineNotice, requesterMachineNoticeKey } from '@happier-dev/protocol/machines/managed/requesterMachineNotice';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
-import { connectUiPersonActionClient, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
+import { afterEach, expect, it, onTestFinished } from 'vitest';
+import { connectUiPersonActionClient, installBundledPluginUiDeclarationsForTests, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, externalActionExecutionAuthorizationRequestSchemaForActionV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -18,6 +18,7 @@ import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessi
 import { dispatchOriginalAccountAction } from '../../../../apps/cli/src/api/externalActionExecutionAuthorization';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
+import { connectEncryptedClaudeAccount, readClaudeSignInDeclaration } from '../../src/testkit/encryptedClaudeAccount';
 import { createTempDirHandle, type TempDirHandle } from '../../src/testkit/fs/tempDir';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -26,16 +27,55 @@ import { createRunDirs } from '../../src/testkit/runDir';
 import { createCliAccountKvJsonTransport } from '../../../../apps/cli/src/api/client/accountKvJsonTransport';
 import { readDecryptedSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { joinSessionStart } from '../../src/testkit/joinSessionStart';
 import { waitFor } from '../../src/testkit/timing';
 
 let fixture: TeamSetupFFixture | undefined;
 let database: Awaited<ReturnType<typeof startDatabaseWorkbenchPostgres>> | undefined;
 let workspace: TempDirHandle | undefined;
 afterEach(async () => {
-  try { await fixture?.stop(); } finally {
-    try { await database?.stop(); } finally { await workspace?.cleanup(); }
+  const caseFixture = fixture;
+  const caseDatabase = database;
+  const caseWorkspace = workspace;
+  fixture = undefined;
+  database = undefined;
+  workspace = undefined;
+  try { await caseFixture?.stop(); } finally {
+    try { await caseDatabase?.stop(); } finally { await caseWorkspace?.cleanup(); }
   }
 }, 0);
+
+// Each step names itself in the log, and one that hangs fails with its name instead of holding the run open.
+const step = (name: string) => console.info(`[machine-journey] ${name} at ${Math.round(performance.now())} ms`);
+// A guest's Start is accepted first; the App then waits for its result.
+const startSession = async (person: Parameters<typeof joinSessionStart>[0], serverId: string, input: unknown) =>
+  await joinSessionStart(person, serverId, await person.executeAsPerson('session.spawn_new', input));
+
+const settles = async <T>(name: string, work: Promise<T>): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${name} did not settle within 120 s`)), 120_000);
+  });
+  // Cleared once the step settles, so a passing step leaves no timer behind.
+  try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
+};
+
+// The app asks before a person's first use of a teammate's Machine. The person answers Continue, which records the
+// Account's told-once row; an answer on any device counts (requesterMachineNotice.ts), so the app's Start then
+// proceeds without a dialog nobody in this test can press.
+async function answerFirstUse(bed: TeamSetupFFixture, person: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>, machineId: string) {
+  const notice = createCliAccountKvJsonTransport({ credentials: person.credentials, serverBaseUrl: bed.server.baseUrl,
+    key: requesterMachineNoticeKey(machineId),
+    resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${person.credentials.token}` }) });
+  expect(await recordRequesterMachineNotice(notice.compareAndSet), person.name).toBe(true);
+}
+
+// A guest with Can use never gets the Machine owner's Agent sign-in, so each brings an AI account of their own.
+// Claude's declaration says what of it may be lent. The App reads its packaged declarations when a person's client
+// starts, so a case installs it before its first Account.
+const installClaudeSignIn = async () => {
+  onTestFinished(installBundledPluginUiDeclarationsForTests([await readClaudeSignInDeclaration()]));
+};
 
 it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the next request after withdrawal', async () => {
   const startedAt = performance.now();
@@ -45,6 +85,7 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
     captureEnvironmentKeys: [], logFullStdin: true });
   const suppliedDatabaseUrl = process.env.HAPPIER_TEST_POSTGRES_DATABASE_URL;
   database = suppliedDatabaseUrl ? undefined : await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  await installClaudeSignIn();
   fixture = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres', serverEnv: {
     DATABASE_URL: suppliedDatabaseUrl ?? database!.homeDatabaseUrl,
   } });
@@ -77,23 +118,26 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
   const signInTarget = { machineId: machine.target.machineId, agentId: 'claude' };
   expect(await member.execute('machines.agents.signIn.status', signInTarget)).toMatchObject({ ok: true });
   const skillText = '---\nname: member-journey\ndescription: Member-owned Session skill\n---\nMember-only skill content.\n';
+  step('member creates a skill');
   const createdSkill = await member.executeAsPerson('skills.create', { name: 'member-journey', files: [
     { path: 'SKILL.md', contentKind: 'utf8', contentBase64: Buffer.from(skillText).toString('base64') },
   ] });
   expect(createdSkill).toMatchObject({ ok: true });
   if (!createdSkill.ok) throw new Error('Member skill creation refused');
   const skill = SKILL_ACTION_OUTPUT_SCHEMAS_V1['skills.create'].parse(createdSkill.result);
-  // A member explicitly confirms the requester's credential disclosure in the
-  // real UI review before creating a Session on someone else's Machine.
+  await answerFirstUse(fixture, member, machine.target.machineId);
+  const connectedServices = await connectEncryptedClaudeAccount(fixture.server.baseUrl, member);
+  step('member Start');
   const updatedAtMs = Date.now();
-  const spawned = await member.executeAsPerson('session.spawn_new', {
+  const spawned = await settles('the member Start', startSession(member, machine.target.serverId, {
     executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-    permissionMode: 'read-only', approvalProfileId: null,
+    // Read only would refuse the Agent's own message below: the ceiling holds for every Session, a guest's or not.
+    permissionMode: 'default', approvalProfileId: null,
     configuration: { mode: { value: null, updatedAtMs }, model: { value: null, updatedAtMs, selectionSource: 'explicit' },
-      permissionIntent: { value: 'read-only', updatedAtMs }, options: {} },
-    connectedServices: { v: 2, bindingsByServiceId: {} }, terminal: { mode: 'plain' },
-  });
+      permissionIntent: { value: 'default', updatedAtMs }, options: {} },
+    connectedServices, terminal: { mode: 'plain' },
+  }));
   if (!spawned.ok) throw new Error(`Member Session creation refused: ${JSON.stringify(spawned)}`);
   const session = SessionSpawnNewActionResultV1Schema.parse(spawned.result);
   expect(session).toMatchObject({ type: 'success' });
@@ -108,9 +152,10 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
   const isSignedPrompt = (text: string) => text.split('\n').includes(`message=${JSON.stringify(signedPrompt)}`);
   // The requesting tool is in this Session's current turn. Admit its Send as
   // a follow-up so it can be delivered after that turn finishes.
-  const send = await agentAction('session.message.send', { sessionId: session.sessionId, message: signedPrompt,
-    requestedAction: { v: 1, kind: 'enqueue' } });
-  expect(send).toMatchObject({ ok: true, result: { status: 'accepted', localId: expect.any(String) } });
+  step('the Agent sends a message');
+  const send = await settles('the Agent message', agentAction('session.message.send', { sessionId: session.sessionId, message: signedPrompt,
+    requestedAction: { v: 1, kind: 'enqueue' } }));
+  expect(send, JSON.stringify(send)).toMatchObject({ ok: true, result: { status: 'accepted', localId: expect.any(String) } });
   try {
     await waitForFakeClaudeUserText(vendor.logPath, isSignedPrompt, { invocationId });
   } catch (error) {
@@ -122,7 +167,8 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
   }
   await fixture.assertSessionAgentOutput(member, session.sessionId, 'FAKE_CLAUDE_OK_2');
   const readInput = { sessionId: session.sessionId, skillId: skill.skillId };
-  expect(await agentAction('skills.read', readInput)).toMatchObject({ ok: true,
+  step('the Agent reads the skill');
+  expect(await settles('the skill read', agentAction('skills.read', readInput))).toMatchObject({ ok: true,
     result: { skillId: skill.skillId, skillMd: skillText } });
   const usage = await member.execute('usage.query', { queries: [{ session: session.sessionId,
     period: { relative: 'today' }, includeTranscriptEvidence: false, includeWorkEvidence: false,
@@ -133,6 +179,7 @@ it('MACH.J5 keeps a Can-use member Session acting as its member and refuses the 
   if (!accounting) throw new Error('Member usage accounting unavailable');
   // The fake vendor reports input/output parts without an aggregate total.
   expect(resolveUsageMeasuredTokens(accounting.totals.tokens).total).toBeGreaterThan(0);
+  step('archive and withdrawal');
   expect(await member.execute('session.archive', { sessionId: session.sessionId })).toMatchObject({ ok: true });
   expect(await owner.executeAsPerson('machines.access.grant.remove', { ...machine.target, principal }))
     .toMatchObject({ ok: true, result: { kind: 'removed', effectiveAccess: 'none' } });
@@ -162,27 +209,19 @@ it('lets a person stop their own waiting Session after their access to its Machi
   const owner = await bed.createAccount('owner', { encryptionMode: 'plain' });
   // An end-to-end encrypted member can't run a Session on another person's Machine yet, so the member is unencrypted.
   const members = [await bed.createAccount('member', { encryptionMode: 'plain' })];
-  await bed.claimHomeOwner(owner);
-  const teamResult = await owner.executeAsPerson('teams.create', { v: 1, name: 'Stop after access',
-    initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() });
+  step('claiming the Home');
+  await settles('the Home claim', bed.claimHomeOwner(owner));
+  step('creating the Team');
+  const teamResult = await settles('the Team creation', owner.executeAsPerson('teams.create', { v: 1, name: 'Stop after access',
+    initialOwnerAccountId: readAccountIdFromToken(owner.credentials.token), requestKey: randomUUID() }));
   if (!teamResult.ok) throw new Error(`Team creation refused: ${JSON.stringify(teamResult)}`);
   const team = TeamSummaryV1Schema.parse(teamResult.result);
   workspace = await createTempDirHandle({ prefix: 'machine-stop-after-access-' });
   await writeFile(join(workspace.path, 'note.txt'), 'kept on this Machine');
+  step('enrolling the Machine');
   const machine = await bed.enrollDaemon(owner, { workspaceDir: workspace.path, preserveRuntimeOnRestart: true,
     env: { HAPPIER_CLAUDE_PATH: vendor.executablePath } });
   const invocations = async () => (await readFakeClaudeLogEvents(vendor.logPath)).filter(event => event.type === 'invocation');
-  // Each step names itself in the log, and one that hangs fails with its name instead of holding the run open.
-  const step = (name: string) => console.info(`[stop-journey] ${name} at ${Math.round(performance.now())} ms`);
-  const settles = async <T>(name: string, work: Promise<T>): Promise<T> => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${name} did not settle within 120 s`)), 120_000);
-    });
-    // Cleared once the step settles, so a passing step leaves no timer behind.
-    try { return await Promise.race([work, timeout]); } finally { clearTimeout(timer); }
-  };
-
   const people: { member: typeof owner; principal: Readonly<{ kind: 'account'; accountId: string | null }>; sessionId: string;
     isRunning: () => boolean; otherWork: Record<string, () => ReturnType<typeof owner.execute>> }[] = [];
   for (const member of members) {
@@ -194,18 +233,12 @@ it('lets a person stop their own waiting Session after their access to its Machi
     expect(await member.execute('machines.access.grants.list', machine.target), member.name).toMatchObject({ ok: true,
       result: { access: { accessState: 'ready', resourceMode: 'plain' } } });
 
-    // The app asks before a person's first Full use of a teammate's Machine. The member answers Continue, which
-    // records the Account's told-once row; an answer on any device counts (requesterMachineNotice.ts), so the
-    // app's Start below proceeds without a dialog nobody in this test can press.
     step('member answers the first-use ask');
-    const notice = createCliAccountKvJsonTransport({ credentials: member.credentials, serverBaseUrl: bed.server.baseUrl,
-      key: requesterMachineNoticeKey(machine.target.machineId),
-      resolveAuthorizationHeaders: () => ({ Authorization: `Bearer ${member.credentials.token}` }) });
-    expect(await recordRequesterMachineNotice(notice.compareAndSet), member.name).toBe(true);
+    await answerFirstUse(bed, member, machine.target.machineId);
     step('member Start');
     const updatedAtMs = Date.now();
     // The member uses the app, as a person: a credential without a Machine of its own has no drive reach.
-    const spawned = await settles(`the member's Start`, member.executeAsPerson('session.spawn_new', {
+    const spawned = await settles(`the member's Start`, startSession(member, machine.target.serverId, {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
       permissionMode: 'default', approvalProfileId: null,
@@ -283,6 +316,7 @@ it('lets a person stop their own waiting Session after their access to its Machi
 it('refuses signed Run starts by a Machine Use guest on other people’s Sessions', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir('machine-use-run-session-access');
   database = await startDatabaseWorkbenchPostgres({ preloadStatistics: false });
+  await installClaudeSignIn();
   const bed = await startTeamSetupFFixture({ testDir, dbProvider: 'postgres',
     serverEnv: { DATABASE_URL: database.homeDatabaseUrl } });
   fixture = bed;
@@ -303,20 +337,22 @@ it('refuses signed Run starts by a Machine Use guest on other people’s Session
     principal: { kind: 'team', teamId: team.id }, level: 'view' })).toMatchObject({ ok: true, result: { kind: 'saved' } });
   expect(await owner.executeAsPerson('machines.access.prepareKeys', machine.target)).toMatchObject({ ok: true });
 
-  const spawn = async (person: typeof owner) => {
-    const result = await person.executeAsPerson('session.spawn_new', {
+  const spawn = async (person: typeof owner, connectedServices?: Awaited<ReturnType<typeof connectEncryptedClaudeAccount>>) => {
+    const result = await settles(`the Start of ${person.name}`, startSession(person, machine.target.serverId, {
       executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-      permissionMode: 'read-only', approvalProfileId: null, terminal: { mode: 'plain' },
-    });
+      permissionMode: 'read-only', approvalProfileId: null, terminal: { mode: 'plain' }, ...(connectedServices ? { connectedServices } : {}),
+    }));
     if (!result.ok) throw new Error(`Session fixture creation refused (${result.errorCode})`);
     const session = SessionSpawnNewActionResultV1Schema.parse(result.result);
     if (session.type !== 'success') throw new Error(`Session fixture did not start (${session.type})`);
     expect(await person.readSessionMetadata(session.sessionId)).toMatchObject({ machineId: machine.target.machineId });
     return session.sessionId;
   };
-  const ownSessionId = await spawn(requester);
-  const foreignSessions = [[owner, await spawn(owner)], [otherGuest, await spawn(otherGuest)]] as const;
+  for (const guest of [requester, otherGuest]) await answerFirstUse(bed, guest, machine.target.machineId);
+  step('starting the Sessions');
+  const ownSessionId = await spawn(requester, await connectEncryptedClaudeAccount(bed.server.baseUrl, requester));
+  const foreignSessions = [[owner, await spawn(owner)], [otherGuest, await spawn(otherGuest, await connectEncryptedClaudeAccount(bed.server.baseUrl, otherGuest))]] as const;
   const start = (sessionId: string) => dispatchOriginalAccountAction({
     actionId: 'execution.run.start', requestId: randomUUID(), target: { kind: 'machine', machineId: machine.target.machineId },
     input: { sessionId, intent: 'agent', instructions: 'Reply ready.', permissionMode: 'read_only',

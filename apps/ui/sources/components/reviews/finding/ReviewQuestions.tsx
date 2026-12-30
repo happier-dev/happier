@@ -28,7 +28,7 @@ export type ReviewQuestionTarget<Member extends QuestionMember> = Readonly<{ mem
 export function ReviewQuestions<Member extends QuestionMember>(props: Readonly<{
     questions: readonly ReviewQuestionTarget<Member>[];
     multiReviewer: boolean;
-    canAct: boolean;
+    canAnswer: (member: Member) => boolean;
     onAnswer: (target: ReviewQuestionTarget<Member>) => void;
 }>) {
     const { theme } = useUnistyles();
@@ -41,7 +41,7 @@ export function ReviewQuestions<Member extends QuestionMember>(props: Readonly<{
                 </Text>
                 <Text selectable style={styles.questionText}>
                     {question.text}
-                    {props.canAct && member.followUp.available && question.status === 'open' ? <>
+                    {props.canAnswer(member) && member.followUp.available && question.status === 'open' ? <>
                         {'  '}
                         <Text testID={`review-question-answer:${question.id}`} accessibilityRole="button"
                             onPress={() => props.onAnswer({ member, question })} style={styles.inlineLinkText}>

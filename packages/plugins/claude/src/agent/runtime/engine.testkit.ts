@@ -244,7 +244,12 @@ type ClaudeSdkExecFixtureProcess = Readonly<{
 }>;
 
 // This vendor OS boundary models a direct Claude process; {} models an unqualified wrapper.
-export function createSdkExecFixture(options: Readonly<{ providerExitOwnership?: 'direct'; acknowledgePrompts?: boolean }> = { providerExitOwnership: 'direct' }): Readonly<{
+export function createSdkExecFixture(options: Readonly<{
+  providerExitOwnership?: 'direct';
+  acknowledgePrompts?: boolean;
+  initializeCommands?: readonly unknown[];
+  initializeAccount?: Readonly<{ apiKeySource?: string; tokenSource?: string }>;
+}> = { providerExitOwnership: 'direct' }): Readonly<{
   spawnClient: ReturnType<typeof vi.fn>;
   written: unknown[];
   processes: readonly ClaudeSdkExecFixtureProcess[];
@@ -317,7 +322,11 @@ export function createSdkExecFixture(options: Readonly<{ providerExitOwnership?:
           const request: unknown = Reflect.get(record, 'request');
           if (request && typeof request === 'object' && Reflect.get(request, 'subtype') === 'initialize') {
             await Promise.all([...listeners].map(listener => listener({ type: 'control_response', response: {
-              subtype: 'success', request_id: Reflect.get(record, 'request_id'), response: {},
+              subtype: 'success', request_id: Reflect.get(record, 'request_id'),
+              response: {
+                ...(options.initializeAccount ? { account: options.initializeAccount } : {}),
+                ...(options.initializeCommands ? { commands: options.initializeCommands } : {}),
+              },
             } })));
           }
         }
@@ -366,15 +375,26 @@ export function createSdkExecFixture(options: Readonly<{ providerExitOwnership?:
     async emitSessionHook(providerSessionId, payload) {
       const process = processes.at(-1);
       if (!process) throw new Error('Claude SDK process was not started');
-      const requestId = `session-hook-${++hookSequence}`;
+      // This is the initialize message the vendor received for this process.
+      const records = process.written as readonly Readonly<{
+        type?: string;
+        request?: { subtype?: string; hooks?: Record<string, readonly { hookCallbackIds: readonly string[] }[]> };
+      }>[];
+      const initialize = records.find(record => record?.type === 'control_request' && record.request?.subtype === 'initialize');
       const { tool_use_id: toolUseId, ...input } = payload;
-      await process.emit({ type: 'control_request', request_id: requestId, request: {
-        subtype: 'hook_callback', callback_id: 'happier-session-hook', tool_use_id: toolUseId,
-        input: { ...input, session_id: providerSessionId },
-      } });
-      await vi.waitFor(() => expect(process.written).toContainEqual(expect.objectContaining({
-        type: 'control_response', response: expect.objectContaining({ subtype: 'success', request_id: requestId }),
-      })));
+      const eventName = input.hook_event_name;
+      if (typeof eventName !== 'string') throw new Error('Claude hook event name is required');
+      const matchers = initialize?.request?.hooks?.[eventName] ?? [];
+      for (const callbackId of matchers.flatMap(matcher => matcher.hookCallbackIds)) {
+        const requestId = `session-hook-${++hookSequence}`;
+        await process.emit({ type: 'control_request', request_id: requestId, request: {
+          subtype: 'hook_callback', callback_id: callbackId, tool_use_id: toolUseId,
+          input: { ...input, session_id: providerSessionId },
+        } });
+        await vi.waitFor(() => expect(process.written).toContainEqual(expect.objectContaining({
+          type: 'control_response', response: expect.objectContaining({ subtype: 'success', request_id: requestId }),
+        })));
+      }
     },
     async exitWith(result) {
       await settlePendingExits(observedExit(result));

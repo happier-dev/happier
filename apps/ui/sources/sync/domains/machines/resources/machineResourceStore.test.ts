@@ -688,7 +688,10 @@ describe('machine resources subscription owner', () => {
     } }));
     await Promise.all([h.store.readHistory(a), h.store.readHistory(a), h.store.readHistory(b), h.store.readHistory(machine)]);
     expect(h.historyClient).toHaveBeenCalledTimes(3);
-    expect([a, b, machine].map(input => h.store.getHistory(input).history?.today.rxBytes)).toEqual([1, 2, 3]);
+    expect([a, b, machine].map(input => {
+      const { history } = h.store.getHistory(input);
+      return history && 'today' in history ? history.today.rxBytes : undefined;
+    })).toEqual([1, 2, 3]);
     expect([a, b, machine].map(input => h.store.getHistory(input).history?.service?.serviceId)).toEqual(['a', 'b', undefined]);
     h.historyClient.mockResolvedValueOnce({ ok: false, reason: 'request_failed' });
     await h.store.retryHistory(a);
@@ -706,14 +709,16 @@ describe('machine resources subscription owner', () => {
       today: { rxBytes: 2, txBytes: 4 } };
     h.historyClient.mockResolvedValue({ ok: true, value: history });
     await h.store.readHistory(input);
-    const before = h.store.getHistory(input);
+    const { history: before } = h.store.getHistory(input);
+    if (!before || !('today' in before)) throw new Error('Expected whole-machine history before refresh');
     h.historyClient.mockResolvedValueOnce({ ok: true, value: { ...structuredClone(history),
       points: [structuredClone(history.points[0]!), { ...history.points[1]!, cpu: 30 }] } });
     await h.store.readHistory(input);
-    const changed = h.store.getHistory(input);
-    expect(changed.history?.points[1]?.cpu).toBe(30);
-    expect(changed.history?.points[0]).toBe(before.history?.points[0]);
-    expect(changed.history?.today).toBe(before.history?.today);
+    const { history: changed } = h.store.getHistory(input);
+    if (!changed || !('today' in changed)) throw new Error('Expected whole-machine history after refresh');
+    expect(changed.points[1]?.cpu).toBe(30);
+    expect(changed.points[0]).toBe(before.points[0]);
+    expect(changed.today).toBe(before.today);
     h.store.reset();
   });
 
@@ -1344,7 +1349,8 @@ describe('machine resources subscription owner', () => {
       value: { changed: true, samples: [sample(120_000)] },
     });
     await settle();
-    expect(h.store.getHistory(historyKey).history?.today.rxBytes).toBe(50);
+    const { history } = h.store.getHistory(historyKey);
+    expect(history && 'today' in history ? history.today.rxBytes : undefined).toBe(50);
     expect(
       h.store.getState(overviewKey).samples.map((point) => point.sampledAt),
     ).toEqual([60_000, 75_000, 120_000]);

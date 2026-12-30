@@ -153,6 +153,7 @@ export const english = {
             keyReach: "The key stays on your server and can reach every chat in this account. Browsers never see it: they get short-lived keys limited to the chats your server allows.",
             keyReachScoped: "The key stays on your server and can reach only the chats you chose. Browsers never see it: they get short-lived keys limited to the chats your server allows.",
             recoveryReach: "This key opens your current chats. Chats from before you replaced your recovery key open only in Happier, while you’re signed in.",
+            keyMissing: "This embed’s key stopped working when you replaced your recovery key. Its settings are kept. Create a new key, put it on your server, then delete this embed.",
             keyReplacement: "This embed’s key can’t open new encrypted chats. Create a new key, put it on your server, then delete this embed.",
             createReplacement: "Create a new key",
             expiry: "Key expires",

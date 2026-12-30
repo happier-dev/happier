@@ -13,8 +13,13 @@ import {
   type HomeGovernanceActionIdV1,
 } from '@happier-dev/protocol/home/governance';
 
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
+import { ManagedInventoryDeleteOutputV1Schema, type ManagedInventoryDeleteInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
+
+import type { HomeActionFailure } from './homeActionOutcome';
 import { queryHomeGovernanceAction as query, type HomeGovernanceQueryOutcome } from './homeGovernanceActionExecution';
 import { mutateHomeGovernanceForValue as mutate, type HomeGovernanceValueMutationOutcome } from './homeGovernanceOperations';
 
@@ -26,8 +31,36 @@ import { mutateHomeGovernanceForValue as mutate, type HomeGovernanceValueMutatio
 type Scoped = Readonly<{ scope: ServerAccountScope; signal?: AbortSignal }>;
 type ComputeWrite = Promise<HomeGovernanceValueMutationOutcome<HomeComputeReadV1>>;
 
+type ComputeOutcome = Readonly<{ kind: 'succeeded' }> | Readonly<{ kind: 'failed'; failure: HomeActionFailure }>;
+
+/** Asks with the newer fields. A Home from before them refuses the whole request for the unknown fields, and is asked once more without. */
+async function askNewerFirst<Fields extends object, Outcome extends ComputeOutcome>(
+  fields: Fields,
+  ask: (fields: Partial<Fields>) => Promise<Outcome>,
+  fallback: () => Promise<Outcome> = () => ask({}),
+): Promise<Outcome> {
+  const outcome = await ask(fields);
+  const isOlder = outcome.kind === 'failed' && (outcome.failure.code === 'invalid_home_input' || outcome.failure.code === 'invalid_team_input');
+  return isOlder ? fallback() : outcome;
+}
+
+type ComputeReadFlags = Pick<HomeComputeProvidersSetInputV1,
+  'includeProviderPolicy' | 'includeOperatorDetails' | 'includePayerSpendLimits'
+> & { includeMemberOverrides?: true };
+
+/** Read current details together, with the established provider-policy and legacy fallbacks. */
+export function readComputeWithPolicy<Outcome extends ComputeOutcome>(
+  read: (fields: ComputeReadFlags) => Promise<Outcome>,
+  teamFields: Pick<ComputeReadFlags, 'includeMemberOverrides'> = {},
+): Promise<Outcome> {
+  const policy = { includeProviderPolicy: true } as const;
+  return askNewerFirst({ ...policy, includeOperatorDetails: true, includePayerSpendLimits: true, ...teamFields } as const,
+    read, () => askNewerFirst(policy, read));
+}
+
 export function readHomeCompute(params: Scoped): Promise<HomeGovernanceQueryOutcome<HomeComputeReadV1>> {
-  return query({ ...params, actionId: 'home.compute.get', input: {}, parse: (value) => HomeComputeReadV1Schema.safeParse(value) });
+  return readComputeWithPolicy((input) =>
+    query({ ...params, actionId: 'home.compute.get', input, parse: (value) => HomeComputeReadV1Schema.safeParse(value) }));
 }
 
 /** The page's own control or its confirmation names the effect, so nothing asks a second time. */
@@ -51,13 +84,35 @@ export const removeHomeComputeProvider = ({ scope, ...input }: Scoped & HomeComp
 export const setHomeComputeAccess = ({ scope, ...input }: Scoped & HomeComputeAccessSetInputV1) =>
   write(scope, 'home.compute.access.set', input);
 
+/** Asks for the list with the computers only the provider knows and what is unsure about the recorded ones. */
+export const listComputeWithInventory = <Outcome extends ComputeOutcome>(
+  input: HomeComputeMachinesListInputV1, list: (input: HomeComputeMachinesListInputV1) => Promise<Outcome>,
+): Promise<Outcome> => askNewerFirst({ includeInventoryDeleteStatus: true as const }, (status) =>
+  status.includeInventoryDeleteStatus
+    ? list({ ...input, includeRecovery: true, includeInventory: true, ...status })
+    : askNewerFirst({ includeRecovery: true as const, includeInventory: true as const }, (fields) => list({ ...input, ...fields })));
+
 /** The computers that are on, one page at a time. */
 export function listHomeComputeMachines(
   { scope, signal, ...input }: Scoped & HomeComputeMachinesListInputV1,
 ): Promise<HomeGovernanceQueryOutcome<HomeComputeMachinesListResultV1>> {
-  return query({
-    scope, ...(signal ? { signal } : {}), actionId: 'home.compute.machines.list', input,
+  return listComputeWithInventory(input, (asked) => query({
+    scope, ...(signal ? { signal } : {}), actionId: 'home.compute.machines.list', input: asked,
     parse: (value) => HomeComputeMachinesListResultV1Schema.safeParse(value),
+  }));
+}
+
+/**
+ * Deletes a computer the provider still has under this Home's mark without a Happier record, on the Home's own provider
+ * or, with `teamId`, on that Team's. `reviewedDependencies`: the person was told that the files on it go too.
+ */
+export function deleteUnrecordedComputer(
+  { scope, ...providerInventory }: Scoped & ManagedInventoryDeleteInputV1['providerInventory'],
+): Promise<HomeGovernanceValueMutationOutcome<Readonly<{ kind: 'provider-inventory-deleted' }>>> {
+  return mutate({
+    scope, actionId: MANAGED_DELETE_ACTION_ID_V1, approval: 'surface_confirmed',
+    input: { homeId: resolvePortableServerIdentityForRoutingId(scope.serverId), intent: 'delete', reviewedDependencies: true, providerInventory },
+    parse: (value) => ManagedInventoryDeleteOutputV1Schema.safeParse(value),
   });
 }
 

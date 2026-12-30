@@ -30,6 +30,7 @@ import type { Fastify as AppFastify } from '@/app/api/types';
 import { enableAuthentication } from '@/app/api/utils/enableAuthentication';
 import { createExternalActionDaemonDispatcher } from '@/app/api/socket/externalActionDispatcher';
 import { db } from '@/storage/db';
+import { initializeServerIdentityCache } from '@/app/serverIdentity/serverIdentity';
 import { inTx } from '@/storage/inTx';
 import {
   createLightSqliteHarness,
@@ -127,6 +128,58 @@ describe('Home relay Machine admission refusal cause', () => {
       await typed.close();
     }
   }
+
+  it('admits both Review Counts with Machine Use inside the requester’s own Session', async () => {
+    const { custodian, requester, machine, token } = await fixture();
+    const grant = await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+      actorAccountId: custodian.id, machineId: machine.id,
+      principal: { kind: 'account', accountId: requester.id }, level: 'view',
+    }));
+    expect(grant.kind).toBe('saved');
+    const homeId = await initializeServerIdentityCache();
+    const createSession = async (accountId: string, installationId: string) => {
+      const sessionId = crypto.randomUUID();
+      await db.session.create({ data: {
+        id: sessionId, tag: sessionId, accountId, encryptionMode: 'plain', metadata: '{}',
+        runtimeMachineTarget: { homeId, accountId, sessionId, machineId: machine.id, installationId },
+      } });
+      await db.accessKey.create({ data: { accountId, sessionId, machineId: machine.id, data: 'opaque' } });
+      return { kind: 'session' as const, sessionId };
+    };
+    const installationId = machine.installationId!;
+    try {
+      const own = await createSession(requester.id, installationId);
+      const other = await createSession(custodian.id, installationId);
+      const replaced = await createSession(requester.id, crypto.randomUUID());
+      await withApp(async app => {
+        const authorize = (pluginId: string, target: typeof own | { kind: 'machine'; machineId: string }) => app.inject({
+          method: 'POST',
+          url: bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1),
+          headers: { authorization: `Bearer ${token}` },
+          payload: { v: 1, machineId: machine.id, envelope: {
+            v: 1, requestId: crypto.randomUUID(), target,
+            input: { action: { pluginId, localId: 'count' }, requiredReadOnly: true, input: { cwd: '/home/shared/repo' } },
+          } },
+        });
+        for (const pluginId of ['happier.review.deepsec', 'happier.review.clawpatch']) {
+          const admitted = await authorize(pluginId, own);
+          expect(admitted.statusCode, admitted.body).toBe(200);
+          expect(ExternalActionExecutionAuthorizationV1Schema.parse(admitted.json()).binding).toMatchObject({
+            target: own, accountId: requester.id, custodianAccountId: custodian.id, installationId,
+            contributedActionId: `${pluginId}/actions/count`, admittedMachineRole: 'use',
+          });
+          const outside = await authorize(pluginId, { kind: 'machine', machineId: machine.id });
+          expect(outside.statusCode).toBe(403);
+          expect(outside.json()).toMatchObject({ failureCause: { errorCode: 'machine_manage_required' } });
+          expect((await authorize(pluginId, other)).statusCode).toBe(409);
+          expect((await authorize(pluginId, replaced)).statusCode).toBe(409);
+        }
+      });
+    } finally {
+      await db.accessKey.deleteMany({ where: { machineId: machine.id } });
+      await db.session.deleteMany({ where: { accountId: { in: [custodian.id, requester.id] } } });
+    }
+  });
 
   function uninstall(app: AppFastify, token: string, machineId: string) {
     return app.inject({

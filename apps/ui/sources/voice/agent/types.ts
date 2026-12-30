@@ -21,6 +21,8 @@ import type {
 import type { PermissionIntent } from '@happier-dev/agents';
 import type { ExternalActionRequesterInvocationBaseV1 } from '@happier-dev/protocol/sessions/creation/externalActionRequesterInvocationBaseV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 export type VoiceAgentAgentSource = 'session' | 'agent';
@@ -36,7 +38,7 @@ export type VoiceAgentSpokenPicture = Readonly<{
   images: readonly (import('@happier-dev/protocol/voice/voiceVisualFeatureContract').VoiceMediaImagePart & Readonly<{
     annotation?: NonNullable<import('@happier-dev/protocol/execution/runs/streaming').ExecutionRunVoiceTurnImage['annotation']>;
   }>)[];
-  source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean }>;
+  source: Readonly<{ signal: AbortSignal; isCurrent?(): boolean; didSendImage?(): void }>;
 }>;
 
 export type VoiceAgentSendTurnOptions = Readonly<{
@@ -48,6 +50,7 @@ export type VoiceAgentSendTurnOptions = Readonly<{
   playHostText?: import('@happier-dev/plugin-sdk/voice/client').VoiceHostTextPlayback;
   /** Host-authored facts for this turn, excluded from the person's transcript. */
   context?: string;
+  onNativeActionResult?: (actionId: ActionId, input: unknown, result: ActionExecuteResult) => void;
   onOutputEvent?: (output: VoiceAgentAcceptedOutputV1) => void | Promise<void>;
   /** Called after the daemon has accepted the user transcript, before response streaming. */
   onUserTranscriptAccepted?: () => void | Promise<void>;
@@ -182,7 +185,7 @@ export type VoiceAgentHandle = Readonly<{
   signal?: AbortSignal;
   actionInvocation?: ExternalActionRequesterInvocationBaseV1;
   /** Current provider send on this existing Run; native and MCP tools share its origin. */
-  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'personTurnSeq' | 'playHostText'>> };
+  toolTurnContext?: { current?: Readonly<Pick<VoiceAgentSendTurnOptions, 'turnOrigin' | 'personTurnSeq' | 'playHostText' | 'onNativeActionResult'>> };
   voicePolicy?: ExecutionRunVoiceAgentIntentInputV1['voicePolicy'];
   voiceImageDestination?: string;
   accountLifetime: ServerAccountScopeLifetime;

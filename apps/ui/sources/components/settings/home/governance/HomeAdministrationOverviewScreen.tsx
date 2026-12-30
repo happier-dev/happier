@@ -29,6 +29,7 @@ import { observeHomeGovernance, readHomeGovernanceOwnership } from '@/sync/engin
 import { subscribeHomeGovernanceSnapshots } from '@/sync/store/home/governance/homeGovernanceSnapshots';
 import { useHomeAccountRoster } from '@/hooks/home/useHomeAccountRoster';
 import { useHomeSettings } from '@/hooks/home/useHomeSettings';
+import { HOME_NAME_SETTING_KEY, isHomeNameSettingEditable, selectHomeNameSetting } from '@/sync/domains/home/governance/homeNameSetting';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
 import { homeMailDeliveryRead, homeReachabilityRead } from '@/sync/engine/home/governance/homeAdministrationReads';
 import { resolveAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
@@ -60,7 +61,7 @@ import { homeAdmitsStrangers, publicAddressCaption, reachAddressHost } from './h
 import { homeServerSettingTitle, homeSettingIgnoredReasonLabel } from './homeServerSettingLabels';
 import { homeSettingTitle } from './homeServerSettingsRows';
 import { homePendingRestartSummary } from './HomeSettingRowState';
-import { HOME_OVERVIEW_SETTINGS, HOME_NAME_SETTING_KEY } from './homeOverviewSettings';
+import { HOME_OVERVIEW_SETTINGS } from './homeOverviewSettings';
 import { useHomeSettingsWrite } from './useHomeSettingsWrite';
 import {
     homeSignInPlatformForKeys,
@@ -535,7 +536,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
     reads: OverviewReads;
 }>) {
     const { context, reads } = props;
-    const entry = reads.settings?.entries.find((candidate) => candidate.key === HOME_NAME_SETTING_KEY);
+    const entry = selectHomeNameSetting(reads.settings);
     const [draft, setDraft] = React.useState<string | null>(null);
     const [error, setError] = React.useState<string | null>(null);
     const onFieldError = React.useCallback((_key: string, message: string | null) => {
@@ -550,7 +551,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
     }, []);
     useUnsavedDraftNavigationGuard({
         navigation,
-        isDirty: entry !== undefined && draft !== null && draft.trim() !== current,
+        isDirty: entry !== null && draft !== null && draft.trim() !== current,
         onDiscard: discard,
         tag: 'HomeOverviewNameRow.beforeRemove',
     });
@@ -564,7 +565,7 @@ const HomeOverviewNameRow = React.memo(function HomeOverviewNameRow(props: Reado
         }
     }, [context, current, draft, write, writing]);
     if (!entry) return null;
-    const canRename = context.projection.capabilities.manageHomeSettings && !entry.fixed && entry.editable === 'home';
+    const canRename = context.projection.capabilities.manageHomeSettings && isHomeNameSettingEditable(entry);
     return (
         <SettingAnchor setting={HOME_OVERVIEW_SETTINGS.settings.homeName}>
             <Item

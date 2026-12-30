@@ -73,7 +73,7 @@ export function Step(props: StepProps): ReactElement {
       })}
     >
       <View style={{ flexShrink: 1, minWidth: 0 }}>
-        <HappierHeading level={3} theme={theme}>{title}</HappierHeading>
+        <HappierHeading level={marker === undefined ? 2 : 3} theme={theme}>{title}</HappierHeading>
       </View>
       <Icon name="forward" size="small" tone="secondary" />
     </HappierPressable>

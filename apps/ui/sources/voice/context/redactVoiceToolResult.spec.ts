@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
-import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { UiActionDispatchResultV1Schema } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { serializeVoiceActionExecuteResult } from '@/voice/tools/voiceActionResult';
@@ -18,6 +18,7 @@ import { createProviderModelProjectionFixture, createProviderModelProjectionGrou
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
 import {
+  compactVoiceToolResultForProvider,
   redactVoiceToolResultForProvider,
   redactVoiceActionExecutionResultForProvider,
   redactVoiceToolResultValue,
@@ -635,6 +636,33 @@ describe('redactVoiceToolResultValue', () => {
     expect(serialized).not.toContain('/Users/alice/Company/PrivateProject/README.md');
     expect(serialized).not.toContain('PRIVATE_REQUEST_ID');
     expect(serialized).toContain('visible');
+  });
+
+  it.each([
+    { shareDeviceInventory: false, shareSessionSummary: true },
+    { shareDeviceInventory: true, shareSessionSummary: false },
+    { shareDeviceInventory: false, shareSessionSummary: false },
+  ])('delivers Home labels and Session titles under their respective Voice settings (%j)', prefs => {
+    const result = {
+      ok: true, view: 'awareness', boundHomeId: 'home-a', serverId: 'home-b',
+      homes: [{ serverId: 'home-b', serverName: 'Private Workshop', availability: 'online' }],
+      sessions: [{ sessionId: 'invoice', title: 'Private Invoice' }],
+      nextCursor: 'page-two', hasNext: true,
+    };
+    for (const wrapped of [false, true]) {
+      const redact = wrapped ? redactVoiceActionExecutionResultForProvider : redactVoiceToolResultForProvider;
+      const redacted = redact('listSessions', wrapped ? { ok: true, result } : result, { ...SHARE_ALL, ...prefs });
+      const compact = compactVoiceToolResultForProvider(SESSION_LIST_ACTION_ID_V1, redacted, wrapped);
+      const body = wrapped ? (compact as { result: unknown }).result : compact;
+      expect(body).toMatchObject({ sessions: [{ sessionId: 'invoice' }], nextCursor: 'page-two', hasNext: true });
+      const delivered = JSON.stringify(compact);
+      expect(delivered.includes('Private Workshop')).toBe(prefs.shareDeviceInventory);
+      expect(delivered.includes('Private Invoice')).toBe(prefs.shareSessionSummary);
+    }
+    const offline = { ok: false, errorCode: 'network_error',
+      details: { homes: result.homes.map(home => ({ ...home, availability: 'offline' })) } };
+    expect(JSON.stringify(redactVoiceActionExecutionResultForProvider('listSessions', offline, { ...SHARE_ALL, ...prefs }))
+      .includes('Private Workshop')).toBe(prefs.shareDeviceInventory);
   });
 
   it('drops session titles (summaries) when shareSessionSummary is false', () => {

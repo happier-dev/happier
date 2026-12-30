@@ -17,6 +17,7 @@ import { projectConnectedAccountConfiguredEndpoints, type ConnectedAccountConfig
   type ConnectedAccountConfiguredOriginAssertion } from './configuredOrigins.js';
 import type { ConnectedAccountRuntimeEstablishedInvocation, ConnectedAccountRuntimeEstablishedOperation, ConnectedAccountRuntimeEstablishedResult, ConnectedAccountRuntimeQuotaBase, ConnectedAccountEstablishedRuntimeInvoker } from './establishedRuntimeTypes.js';
 import { QualifiedConnectedAccountMaterialError } from './materialError.js';
+import { ConnectedAccountSourceReconnectRequiredError } from './purposeBinding.js';
 import { readConnectedServiceCredentialKindRefusal, type ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import { assertNotAborted, type ConnectedAccountEstablishedReadScope, type ConnectedAccountEstablishedPhaseObserver } from './establishedReadScope.js';
 import { createConnectedAccountCredentialRedaction } from './credentialRedaction.js';
@@ -136,6 +137,7 @@ export type QualifiedConnectedAccountEstablishedRuntimeOwner<TQuota extends Conn
    */
   readCredentialRevision(input: Readonly<{
     account: QualifiedConnectedAccountRef;
+    requireLocalCredential?: true;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialRevisionV1>;
   /**
@@ -450,7 +452,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     expectedCredentialRevision: ConnectedServiceCredentialRevisionV1;
     signal?: AbortSignal;
   }>): Promise<Readonly<{
-    status: 'enriched' | 'unchanged' | 'unavailable';
+    status: 'enriched' | 'unchanged' | 'reconnect_required' | 'unavailable';
     diagnostic?: Readonly<{ code: string; message?: string }>;
   }>>;
   /** Opens selected content, awaiting recovery history when needed. */
@@ -573,6 +575,7 @@ export function createConnectedAccountEstablishedRuntimeOwner<
 
   async function readCredentialRevision(input: Readonly<{
     account: QualifiedConnectedAccountRef;
+    requireLocalCredential?: true;
     signal?: AbortSignal;
   }>): Promise<ConnectedServiceCredentialRevisionV1> {
     assertNotAborted(input.signal);
@@ -587,6 +590,9 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     }
     assertCredentialSnapshotIdentity(credential, input.account);
     requireRevisionedCredentialSnapshot(credential);
+    if (input.requireLocalCredential && credential.metadata.secretLocation === 'broker') {
+      throw new QualifiedConnectedAccountCredentialSecretUnavailableError();
+    }
     return credential.credentialRevision;
   }
 
@@ -683,30 +689,37 @@ export function createConnectedAccountEstablishedRuntimeOwner<
     const directExportContract = resolveConnectedAccountDirectExportContractV1(mode, snapshots.credential.metadata.kind);
     const exportDeclaration = resolveConnectedAccountExportDeclarationV1(mode, snapshots.credential.metadata.kind);
     const { accessOnlyExport } = exportDeclaration;
-    const expiryUnavailable = () => accessOnlyExport !== undefined
-      && readConnectedAccountAccessOnlyExpiryMsV1(accessOnlyExport, credential) === null;
+    const readExpiry = () => accessOnlyExport
+      ? readConnectedAccountAccessOnlyExpiryMsV1(accessOnlyExport, credential)
+      : undefined;
     let enrichmentDiagnostic: Readonly<{ code: string; message?: string }> | undefined;
-    if (prepareDirectExport && expiryUnavailable() && params.enrichCredentialContext) {
-      const enrichment = await params.enrichCredentialContext({ account: input.account,
-        expectedCredentialRevision: snapshots.credential.credentialRevision, signal: input.signal });
-      enrichmentDiagnostic = enrichment.diagnostic;
-      if (enrichment.status === 'enriched') {
-        const enrichedSnapshots = await readExactSnapshots(input.account, input.signal);
-        requireCredentialAuthenticationMode(enrichedSnapshots.credential);
-        if (enrichedSnapshots.credential.authenticationModeId !== authenticationModeId) {
-          throw new Error('Connected-account authentication mode changed during context enrichment');
+    if (prepareDirectExport && params.enrichCredentialContext) {
+      const expiry = readExpiry();
+      if (expiry === null || (expiry === Infinity && !accessOnlyExport?.expiryOptional)) {
+        const enrichment = await params.enrichCredentialContext({ account: input.account,
+          expectedCredentialRevision: snapshots.credential.credentialRevision, signal: input.signal });
+        if (enrichment.status === 'reconnect_required') {
+          throw new ConnectedAccountSourceReconnectRequiredError(input.account, snapshots.credential.credentialRevision);
         }
-        snapshots = enrichedSnapshots;
-        storedCredential = await openCredential(enrichedSnapshots.credential);
-        resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
-        credential = resolvedCredential.credential;
+        enrichmentDiagnostic = enrichment.diagnostic;
+        if (enrichment.status === 'enriched') {
+          const enrichedSnapshots = await readExactSnapshots(input.account, input.signal);
+          requireCredentialAuthenticationMode(enrichedSnapshots.credential);
+          if (enrichedSnapshots.credential.authenticationModeId !== authenticationModeId) {
+            throw new Error('Connected-account authentication mode changed during context enrichment');
+          }
+          snapshots = enrichedSnapshots;
+          storedCredential = await openCredential(enrichedSnapshots.credential);
+          resolvedCredential = await resolveCredentialSecrets(storedCredential, params.configuration.secrets, input.signal);
+          credential = resolvedCredential.credential;
+        }
       }
     }
     const previousDirectExportFailure = snapshots.credential.exportProjection?.directExportContract === directExportContract
       ? snapshots.credential.exportProjection.directExportFailure : undefined;
     const failureMessage = enrichmentDiagnostic?.code === 'access_only_expiry_unavailable'
       ? enrichmentDiagnostic.message : previousDirectExportFailure?.message;
-    const directExportFailure = prepareDirectExport && expiryUnavailable()
+    const directExportFailure = prepareDirectExport && readExpiry() === null
       ? { code: 'access_only_expiry_unavailable' as const,
         ...(failureMessage ? { message: failureMessage } : {}) }
       : !prepareDirectExport ? previousDirectExportFailure : undefined;

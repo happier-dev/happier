@@ -54,11 +54,11 @@ For example:
 }
 ```
 
-A bare `url` defaults to **Streamable HTTP**. An explicit `type: "sse"` or `transport: "sse"` selects SSE; a Gemini-style configuration using `httpUrl` for HTTP can identify its `url` entries as SSE. Review the prefilled transport choice and change it before adding when needed. The server detail retains the transport control. Happier does not guess transport from the URL or probe it during parsing.
+A bare `url` defaults to **Streamable HTTP**. An explicit `type: "sse"` or `transport: "sse"` selects SSE; a Gemini-style configuration using `httpUrl` for HTTP can identify its `url` entries as SSE. Review the prefilled transport. Editable remote definitions offer a transport choice before adding. OAuth definitions use HTTP. The server detail retains the transport control. Happier does not guess transport from the URL or probe it during parsing.
 
-Resolve each imported value to a Saved Secret, a machine environment reference or a nonsensitive literal. Importing does not silently discard credentials. Review any unsupported-field warnings and the resulting server definition.
+Correct any named invalid entries before adding the configuration. Resolve each imported value to a Saved Secret, a machine environment reference or a nonsensitive literal. Importing does not silently discard credentials. Review any unsupported-field warnings and the resulting server definition.
 
-For an HTTP server that requires OAuth, put `"auth": { "kind": "oauth" }` beside its `url` in the imported definition. The preview and saved row retain the sign-in requirement, and sharing or reimporting its install link keeps that intent. The link carries no tokens, app registrations or existing grants. Omit `auth` for a public server such as Cloudflare Docs. Invalid or credential-bearing auth objects, and OAuth intent on imported stdio or SSE definitions, are refused. Install links require a fixed remote address. If the address uses setup variables, share the original definition.
+For an HTTP server that requires OAuth, put `"auth": { "kind": "oauth" }` beside its `url` in the imported definition. The preview and saved row retain the sign-in requirement, and sharing or reimporting its install link keeps that intent. The link carries no tokens, app registrations or existing grants. Omit `auth` for a public server such as Cloudflare Docs. Invalid or credential-bearing auth objects, and OAuth intent on imported stdio or SSE definitions, are refused. Install links require a fixed remote address. If the address uses setup variables, share the original definition. **Copy install link** is disabled for a local server with a configured working folder. Give the recipient the command, arguments and working-folder requirement so they can configure it on their machine.
 
 ### Found on your machines
 
@@ -103,7 +103,9 @@ values that are not objects are rejected.
 `happierToolsEnabled`. The latter omits built-in native MCP tools, native extension
 tools, and their prompt guidance. User-selected custom MCP servers remain
 independent, including explicit discovery through the Session bridge. Changes to
-the built-in policy take effect on the next Session start or restart.
+the built-in policy take effect on the next Session start or restart. The MCP
+preview shows the applied policy for a running Session and the selected policy
+for the next launch of a stopped or new Session.
 
 This is **unreleased development behavior** and requires an updated CLI and the
 updated daemon on the target machine. Older runners ignore the opt-out. It
@@ -186,8 +188,10 @@ and **Allow** settings. When Happier asks, respond in the session composer.
 If the app cannot reopen after the session stops, resume the session and rerun
 the originating tool. The ordinary result stays in the conversation.
 
-For a self-hosted web client, configure the [separate MCP Apps sandbox
-origin](/self-hosting/repo-local#mcp-apps-sandbox-for-web-development).
+In a browser the app runs in an isolated frame of the Home you opened. It can't
+read your Happier sign-in, storage or page, and it needs no extra setup. When
+you leave the session's tab and come back, the app starts again with the same
+result.
 
 ## Test and diagnose a server
 
@@ -217,6 +221,8 @@ Saved Secret. Key warnings appear when a referenced secret was deleted or access
 was removed. On the affected server, **Add key** lets you replace a missing
 Saved Secret, including one used in an address template. A changed
 configuration needs a new Test rather than borrowing an earlier result.
+Signing in clears the sign-in warning from a Test started before sign-in. A Test
+started while signed in can still report a sign-in problem.
 
 If Test fails, check the executable and working directory for a local server, the URL and chosen transport for a remote server, its sign-in or Saved Secret bindings, and the target machine's environment. Testing from one machine does not establish readiness on another.
 
@@ -290,16 +296,16 @@ In **unreleased 0.3 development**, a remote MCP server (one with a URL) can prov
 
 If the tools check succeeds but Happier can’t read the events the server offers, Test shows a warning and keeps any previously discovered events.
 
-Editing the server keeps its events and its running triggers. After you change its address, headers or sign-in, a running trigger connects again with the new ones. Test again after such a change, or after you sign in: a test finds which events the server offers now. If the watching Machine can't get an event from its server, the trigger's History says so. When History and Settings are on the same Home, History links to that server if the saved event is still in its catalog, or to **MCP servers** if the event or server is gone. When Settings is on another Home, History can link directly to the watching Machine. The Machine keeps trying, also when the server was down as Happier started. History distinguishes lost access from an event that was removed or changed. A heartbeat from the server can clear a temporary stream warning. A history gap stays in History until you choose **Catch up**.
+Editing the server keeps its events and its running triggers. After you change its address, headers or sign-in, a running trigger connects again with the new ones. Test again after such a change, or after you sign in: a test finds which events the server offers now. If the watching Machine can't get an event from its server, the trigger's History says so. When History and Settings are on the same Home, History links to that server if the saved event is still in its catalog, or to **MCP servers** if the event or server is gone. When Settings is on another Home, the link opens a page that names the server and its Home; **Switch to this Home** takes you to its settings. If the event or server is gone there, History can link directly to the watching Machine. The Machine keeps trying, also when the server was down as Happier started. History distinguishes lost access from an event that was removed or changed. A heartbeat from the server can clear a temporary stream warning. If an event exceeds the payload limit, History keeps the warning while the stream’s replay checkpoint is held. Later valid events can still start Workflows. A reconnect resumes from the last saved checkpoint. A history gap stays in History until you choose **Catch up**.
 
 You can watch a server you added yourself or from a registry on any of your own Machines where it is on. If you turn the server off for a Machine, its events stop there. A server from **Found on your machines** is watched only on the Machine where it was found. The trigger keeps the Machine you chose, called the watching Machine below. A later test on another Machine doesn't move or stop it. A server that runs as a command provides no events.
 
 - **Stream or poll** uses the watching Machine and the credentials configured for the server. Observation runs while an enabled trigger needs the event and the Machine is online. Only events with the selected name can start the trigger.
-- **Webhook delivery** requires a public HTTPS Home and an event that advertises webhooks. Keep the watching Machine online while saving so it can subscribe. If the subscription cannot be set up, the editor shows the reason. You can choose polling when the event supports it.
+- **Webhook delivery** requires a public HTTPS Home and an event that advertises webhooks. Keep the watching Machine online when you first save so it can subscribe. To move a saved webhook, open the trigger and choose a different Machine under **Watch from**. Save keeps the same webhook address. The new Machine needs access to the MCP server to renew a subscription that uses its local credentials. If the subscription cannot be set up, the editor shows the reason. You can choose polling when the event supports it.
 
-Home verifies signed webhook deliveries and drops duplicates. For a Plain Account, Home evaluates the filter before waking a Machine or starting the Workflow. For an encrypted Account, Home keeps the delivery sealed. The enrolled Machine opens it and checks the private filter before starting the Workflow. If the Machine is offline, the sealed delivery can wait for it to return, subject to Home's delivery retention.
+Home verifies signed webhook deliveries and checks for duplicates. In 0.3 development builds, if Home asks the MCP server to retry a delivery because one trigger could not start, that retry keeps the original skip for a trigger whose Workflow was already running or had no computer. For a Plain Account, Home evaluates the filter before waking a Machine or starting the Workflow. For an encrypted Account, Home keeps the delivery sealed. The enrolled Machine opens it and checks the private filter before starting the Workflow. If the Machine is offline, the sealed delivery can wait for it to return, subject to Home's delivery retention.
 
-Home can renew Plain Account subscriptions on public MCP 2026 HTTP endpoints that need no Machine credentials. When renewal needs the watching Machine, Trigger History shows which Machine to bring online and when the grant expires. If the grant lapses, History shows **Webhook subscription ended**. When the watching Machine reconnects, Happier tries to renew automatically. History reports missed events when the provider indicates a gap. In 0.3 development builds, when a provider ends a subscription, the Automations list and trigger History can say that access was refused, the event changed or disappeared, or the source needs updating. To subscribe again after the MCP server ends the subscription, bring the watching Machine online and save or re-enable the trigger.
+Home can renew Plain Account subscriptions on public MCP 2026 HTTP endpoints that need no Machine credentials. In 0.3 development builds, Home can also resend event arguments that the server marks as HTTP headers. Configured headers and sign-in stay on the watching Machine. Older Homes and Machines may still need that Machine online to renew a header-routed event. When renewal needs the watching Machine, Trigger History shows which Machine to bring online and when the grant expires. If the grant lapses, History shows **Webhook subscription ended**. When the watching Machine reconnects, Happier tries to renew automatically. History reports missed events when the provider indicates a gap. In 0.3 development builds, when a provider ends a subscription, the Automations list and trigger History can say that access was refused, the event changed or disappeared, or the source needs updating. To subscribe again after the MCP server ends the subscription, bring the watching Machine online and save or re-enable the trigger.
 
 Turning off or removing a trigger takes effect in Happier immediately. When removing the last trigger that uses a webhook, Happier asks the watching Machine to unsubscribe at the MCP server. Choosing Webhook again creates a fresh callback. If Happier warns that it could not confirm removal, the old subscription may still be active. Revoke it at the MCP server.
 

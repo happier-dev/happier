@@ -898,6 +898,75 @@ it.each(['main', 'peer'] as const)('continues the %s Home Run window and retries
     }
 });
 
+it('orders two Workflow Runs and a Session by Updated in both directions', async () => {
+    const accountId = 'library-age';
+    const viewport = { width: 1440, height: 900, scale: 1, fontScale: 1 };
+    const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue(viewport);
+    const baseTime = Date.now() - 3_600_000;
+    const session = { ...record('Between the Runs', true), meaningfulActivityAt: baseTime, updatedAt: baseTime };
+    const definition = createWorkflowDefinitionFixture({
+        blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }],
+    });
+    const run = (id: string, title: string, updatedAt: number) => createWorkflowRunListStorageFixture({
+        runs: [createWorkflowRunSummaryFixture({ id, ownerAccountId: accountId, startedBy: 'user',
+            origin: { kind: 'direct' }, updatedAt: new Date(updatedAt).toISOString() })],
+        definition, metadata: { title },
+    });
+    const newer = await run('newer-run', 'Newest Workflow Run', baseTime + 60_000);
+    const older = await run('older-run', 'Oldest Workflow Run', baseTime - 60_000);
+    const homes = await serveSessionActionHome({
+        homes: [{ key: 'library', serverUrl: 'https://sessions-library-age.test', accountId, currentAccount: true,
+            settings: { collectionDisplayPreferencesV1: { sessions: { groupBy: 'none' } } } }],
+        route(request) {
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
+                return Response.json(createRootLayoutFeaturesResponse({ features: {
+                    sessions: { enabled: true, filteredListing: { enabled: true } }, workflows: { enabled: true },
+                } }));
+            }
+            if (['/v2/sessions', '/v2/sessions/active', '/v2/sessions/query'].includes(request.path)) {
+                return Response.json(createSessionListSourceFixture({ sessions: [session], nextCursor: null,
+                    hasNext: false, attentionNextCursor: null, attentionHasNext: false }));
+            }
+            if (request.path === WORKFLOW_RUN_STORAGE_HTTP_PATH && request.method === 'POST') {
+                return Response.json({ runs: [...newer.runs, ...older.runs],
+                    acceptedEnvelopesByRunId: { ...newer.acceptedEnvelopesByRunId, ...older.acceptedEnvelopesByRunId },
+                    keyCensusByRunId: { ...newer.keyCensusByRunId, ...older.keyCensusByRunId } });
+            }
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search,
+                { method: request.method, headers: request.headers }) ?? undefined;
+        },
+    });
+    try {
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { default: SessionsRoute } = await import('@/app/(app)/sessions');
+        const screen = await renderMountedCurrentUiContext(
+            <DestinationInstanceHost tabId="sessions-library-age" ref={{ ...view, params: {} }} pathname="/sessions" focused visible stackOwned>
+                <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
+            </DestinationInstanceHost>,
+        );
+        try {
+            await screen.pressByTestIdAsync('sessions-library:tab:all');
+            const titles = ['Newest Workflow Run', session.id, 'Oldest Workflow Run'];
+            const position = (title: string) => screen.getTextContent().indexOf(title);
+            await waitForHomeGovernance(async () => {
+                await measureMountedCollections(screen, viewport);
+                for (const title of titles) expect(position(title), title).toBeGreaterThanOrEqual(0);
+            });
+            expect([...titles].sort((a, b) => position(a) - position(b))).toEqual(titles);
+            await screen.pressByTestIdAsync('sessions-library:collection:sort:updated');
+            expect([...titles].sort((a, b) => position(a) - position(b))).toEqual([...titles].reverse());
+            await screen.pressByTestIdAsync('sessions-library:collection:sort:updated');
+            expect([...titles].sort((a, b) => position(a) - position(b))).toEqual(titles);
+        } finally { await screen.unmount(); }
+    } finally {
+        dimensions.mockRestore();
+        standardCleanup();
+        await homes.dispose();
+    }
+});
+
 it.each([
     { width: 390, height: 844, showsDescription: false },
     { width: 1440, height: 900, showsDescription: true },
@@ -1026,15 +1095,15 @@ it('names who started each Session from its own Home, with one People read per H
         stopConcurrentCache = stopConcurrentSessionCacheSync;
         const screen = await renderMountedCurrentUiContext(
             <DestinationInstanceHost tabId="sessions-starters" ref={{ kind: 'sessionsLibrary', params: {} }}
-                pathname="/sessions" focused visible stackOwned>
+                pathname="/sessions" focused={false} visible stackOwned>
                 <CorePluginUiPresentationScope><SessionsRoute /></CorePluginUiPresentationScope>
             </DestinationInstanceHost>,
         );
         try {
-            await screen.pressByTestIdAsync('sessions-library:tab:all');
             const queriedHomes = () => new Set(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
                 .map(request => request.home));
             await expect.poll(queriedHomes).toEqual(new Set(['alpha', 'beta']));
+            await screen.pressByTestIdAsync('sessions-library:tab:all');
             const rowText = (serverId: string, sessionId: string) => {
                 const rowId = 'sessions-library-row:' + buildSessionListIndexNodeId({ type: 'session', serverId, sessionId });
                 const row = screen.findByTestId(`${rowId}:cell`);
@@ -1238,7 +1307,9 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
     const homes = await serveSessionActionHome({
         homes: [{ key: 'phone', serverUrl: 'https://sessions-phone-active.test', accountId, currentAccount: true }],
         route(request) {
-            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(features());
+            if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse({
+                features: { sessions: { enabled: true, filteredListing: { enabled: true }, direct: { enabled: true } } },
+            }));
             const runPage = serveEmptyRunWindow(request, accountId);
             if (runPage) return runPage;
             if (request.path === '/v2/sessions/query') {
@@ -1278,6 +1349,12 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
             expect(screen.findHostByTestId('sessions-library:show-all')).toBeNull();
             expect(screen.findHostByTestId('sessions-library:retry')).toBeNull();
 
+            const elsewhere = () => screen.getTextContent().lastIndexOf(t('externalSessions.browseHeaderTitle'));
+            // The phone's head carries no description; where Sessions started elsewhere live closes the page.
+            expect(screen.getTextContent()).not.toContain(t('sessionsList.library.pageDescription'));
+            expect(screen.findHostByTestId('sessions-library:external-link'), screen.getTextContent()).not.toBeNull();
+            expect(elsewhere()).toBeGreaterThan(screen.getTextContent().indexOf(t('sessionsList.querySearchOlder')));
+
             await screen.pressByTestIdAsync(continuation);
             const row = buildSessionListIndexNodeId({ type: 'session', serverId: homes.homes.phone!.id, sessionId: olderSession });
             await waitForHomeGovernance(async () => {
@@ -1285,6 +1362,7 @@ it('uses the normal empty scene and offers one continuation for a phone Active p
                 expect(screen.findHostByTestId('sessions-library-row:' + row)).not.toBeNull();
             });
             expect(screen.findHostByTestId('sessions-library:active-empty')).toBeNull();
+            expect(elsewhere()).toBeGreaterThan(screen.getTextContent().indexOf(olderSession));
             expect(homes.httpRequests.filter(request => request.path === '/v2/sessions/query')
                 .map(request => SessionListQueryV1Schema.parse(request.body).cursor ?? null)).toEqual([null, cursor]);
         } finally {

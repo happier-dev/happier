@@ -1,3 +1,4 @@
+import { fakeDockerLogResponse } from './dockerLogBoundary.testkit';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { logger } from '@/ui/logger';
@@ -81,9 +82,30 @@ describe('native Compose local failure diagnostics', () => {
             composeServices: [...specs.map(spec => spec.service), 'retired'],
             async run(args) { return { exitCode: 0, stdout: args[0] === 'ps' ? specs.map(spec => spec.id).join('\n') : inspection }; },
         });
-        expect(targets).toEqual([...specs.map(spec => ({ environmentId: 'environment', deploymentId: spec.deploymentId,
+        expect(targets).toMatchObject([...specs.map(spec => ({ environmentId: 'environment', deploymentId: spec.deploymentId,
             sourcePath: spec.sourcePath, project: 'project', containerIds: [spec.id], configuration: undefined })), null]);
         expect(decode.mock.calls.filter(([value]) => value === inspection)).toHaveLength(1);
+    });
+
+    it('keeps scaling restrictions visible in a cold observation without exposing mount paths', async () => {
+        const deploymentRoot = resolve('deployments');
+        const sourcePath = join(deploymentRoot, 'instance', 'releases', 'release');
+        const specs = [
+            { name: 'host', host: { NetworkMode: 'host' }, mounts: [], refusal: 'host_network' },
+            { name: 'fixed', host: { PortBindings: { '80/tcp': [{ HostPort: '8080' }] } }, mounts: [], refusal: 'fixed_host_port' },
+            { name: 'dynamic', host: { PortBindings: { '80/tcp': [{ HostPort: '' }] } }, mounts: [], refusal: undefined },
+            { name: 'disk', host: {}, mounts: [{ Type: 'volume', Destination: '/private-data', RW: true }], refusal: 'writable_volume' },
+        ].map((spec, index) => ({ ...spec, id: (index + 1).toString().repeat(64) }));
+        const inspection = JSON.stringify(specs.map(spec => ({
+            Id: spec.id, HostConfig: spec.host, Mounts: spec.mounts, NetworkSettings: { Ports: {} },
+            State: { Status: 'running' }, Config: { Labels: { 'com.docker.compose.project': 'project',
+                'com.docker.compose.service': spec.name, 'com.docker.compose.project.working_dir': sourcePath } },
+        })));
+        const results = await readColdNativeComposeTargetsForHost({ ...target, deploymentRoot, composeServices: specs.map(spec => spec.name),
+            async run(args) { return { exitCode: 0, stdout: args[0] === 'ps' ? specs.map(spec => spec.id).join('\n') : inspection }; },
+        });
+        expect(results?.map(result => result?.configuration?.copiesUnavailable)).toEqual(specs.map(spec => spec.refusal));
+        expect(JSON.stringify(results)).not.toContain('/private-data');
     });
 
     it('recovers and reads logs for the regular replica while cleanup still sees one-offs', async () => {
@@ -113,14 +135,12 @@ describe('native Compose local failure diagnostics', () => {
         if (!recovered) throw new Error('Expected a retained replica');
         const args = ['compose', '--project-name', recovered.project, 'up', 'web'];
         const capture = createNativeComposeLifecycle({ args, engineId: 'engine', environment: { composeService: 'web', containerIds: recovered.containerIds },
-            io: { async run(request) {
+            io: { openDockerStream: fakeDockerLogResponse(id => {
+                const row = specs.find(row => row.id === id);
+                if (!row) throw new Error('Unexpected log target');
+                return [['stdout', row.text]];
+            }), async run(request) {
                 if (request.args[0] === 'info') return { exitCode: 0, stdout: JSON.stringify({ ID: 'engine', OSType: 'linux', Architecture: 'x86_64' }) };
-                if (request.args[0] === 'logs') {
-                    const row = specs.find(row => row.id === request.args.at(-1));
-                    if (!row) throw new Error('Unexpected log target');
-                    request.output?.onChunk('stdout', Buffer.from(row.text));
-                    return { exitCode: 0, stdout: '' };
-                }
                 return run(request.args);
             } } });
         const redaction = createProviderRedactionLease({ values: [] });

@@ -142,6 +142,19 @@ export function readSessionMessageModelSelectionV1(
     : { status: 'invalid' };
 }
 
+/** Selection precedence for a person's own queued input. The host resolves the current model on resend. */
+export function resolveOwnerMessageModelPrecedence(
+  requested: SessionModelSelection | null,
+  sessionIntent: SessionModelSelection | null | undefined,
+  sentAgainAfterRefusal: boolean,
+): 'message' | 'sessionIntent' | 'currentSession' {
+  if (requested && sessionIntent?.ref.agentTargetKey === requested.ref.agentTargetKey
+    && sessionIntent.updatedAt > 0 && requested.updatedAt > 0 && sessionIntent.updatedAt !== requested.updatedAt) {
+    return sessionIntent.updatedAt > requested.updatedAt ? 'sessionIntent' : 'message';
+  }
+  return sentAgainAfterRefusal ? 'currentSession' : 'message';
+}
+
 export function withSessionMessageModelSelectionV1(
   meta: Readonly<Record<string, unknown>> | null | undefined,
   selection: SessionModelSelection,

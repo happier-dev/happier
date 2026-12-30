@@ -723,7 +723,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             expect(owner.listProjectServices()).toEqual([]);
             const person = await executor.execute('machines.services.logs.read', { ...target, serviceId },
                 personContext);
-            const beforeAgent = (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length;
+            const beforeAgent = (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length;
             const agent = await executor.execute('machines.services.logs.read', { ...target, serviceId },
                 { surface: 'mcp', authority: 'account_automation' });
             const observe = (result: typeof person) => {
@@ -738,7 +738,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
                 agent: activationUpWait ? { ok: false, errorCode: 'secret_redaction_unavailable', secretMasking: null, disclosedOriginalValue: false, redacted: false }
                     : { ok: true, errorCode: null, secretMasking: 'complete', disclosedOriginalValue: false, redacted: true },
             });
-            if (activationUpWait) expect((await docker.readInvocations()).filter(request => request.args[0] === 'logs')).toHaveLength(beforeAgent);
+            if (activationUpWait) expect((await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs'))).toHaveLength(beforeAgent);
             expect(reads.some(path => path.endsWith('/secret-launch-admission'))).toBe(false);
             expect((await docker.readInvocations()).some(request => request.args.includes('stop') || request.args.includes('rm'))).toBe(false);
             expect(await docker.readRuntimeEnvironment('web')).toMatchObject({ SECRET: runtimeSentinel });
@@ -756,7 +756,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
                 expect(agentAfterClose).toMatchObject({ ok: false, errorCode: 'secret_redaction_unavailable' });
                 const afterClosed = (await docker.readInvocations()).slice(beforeClosed.length);
                 expect(afterClosed.filter(request => request.args[0] === 'info')).toHaveLength(0);
-                expect(afterClosed.filter(request => request.args[0] === 'logs')).toHaveLength(1);
+                expect(afterClosed.filter(request => request.requestPath?.endsWith('/logs'))).toHaveLength(1);
                 expect(await docker.readRuntimeEnvironment('web')).toMatchObject({ SECRET: runtimeSentinel });
             }
             return;
@@ -828,23 +828,23 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
         expect(page).toMatchObject({ kind: 'page', page: { secretMasking: 'incomplete',
             text: expect.stringContaining('PORT=3000'),
         } });
-        const beforeAgent = (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length;
+        const beforeAgent = (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length;
         const agentLogs = await executor.execute('machines.services.logs.read', { ...target,
             serviceId }, { surface: 'mcp', authority: 'account_automation' });
         expect(agentLogs).toMatchObject({ ok: false, errorCode: 'secret_redaction_unavailable' });
         expect(JSON.stringify(agentLogs)).not.toContain(runtimeSentinel);
-        expect((await docker.readInvocations()).filter(request => request.args[0] === 'logs')).toHaveLength(beforeAgent);
+        expect((await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs'))).toHaveLength(beforeAgent);
         if (custody === 'missing-grant') {
             const personMcpLogs = await executor.execute('machines.services.logs.read', { ...target,
                 serviceId }, { surface: 'mcp', authority: 'present_user' });
             expect(personMcpLogs).toMatchObject({ ok: false, errorCode: 'secret_redaction_unavailable' });
-            expect((await docker.readInvocations()).filter(request => request.args[0] === 'logs')).toHaveLength(beforeAgent);
+            expect((await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs'))).toHaveLength(beforeAgent);
             canReadEnvironment = false;
             try {
                 const deniedPersonLogs = await executor.execute('machines.services.logs.read', { ...target,
                     serviceId }, personContext);
                 expect(deniedPersonLogs).toMatchObject({ ok: false, errorCode: 'service_unavailable' });
-                expect((await docker.readInvocations()).filter(request => request.args[0] === 'logs')).toHaveLength(beforeAgent);
+                expect((await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs'))).toHaveLength(beforeAgent);
             } finally { canReadEnvironment = true; }
         }
         const runtime = createOwnServerDeploymentRuntimeForHost({
@@ -864,12 +864,12 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             personContext);
         expect(logs).toMatchObject({ ok: true, kind: 'runtime', logs: { kind: 'page',
             page: { secretMasking: 'incomplete', text: expect.stringContaining('PORT=3000') } } });
-        const beforeDeploymentAgent = (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length;
+        const beforeDeploymentAgent = (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length;
         const deploymentAgentLogs = await deps.deploymentAction!('deployments.logs.read', deploymentLogInput,
             { surface: 'mcp', authority: 'account_automation' });
         expect(deploymentAgentLogs).toMatchObject({ ok: false, errorCode: 'secret_redaction_unavailable' });
         expect(JSON.stringify(deploymentAgentLogs)).not.toContain(runtimeSentinel);
-        expect((await docker.readInvocations()).filter(request => request.args[0] === 'logs')).toHaveLength(beforeDeploymentAgent);
+        expect((await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs'))).toHaveLength(beforeDeploymentAgent);
         if (custody === 'missing-grant') {
             const features = FeaturesResponseSchema.parse({ features: {}, capabilities: {
                 serverIdentity: { serverIdentityId: target.serverId },
@@ -924,7 +924,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             const open = ApprovalRequestV2Schema.parse(await runWithServerHttpBaseUrl(profile.serverUrl,
                 () => approvals.approvalsGet({ artifactId })));
             expect(open.executionOriginV1).toMatchObject({ surface: 'agent', authority: 'account_automation' });
-            const beforeApprovalLogs = (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length;
+            const beforeApprovalLogs = (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length;
             const decision = await runWithServerHttpBaseUrl(profile.serverUrl, () => app.execute('approval.request.decide',
                 { artifactId, decision: 'approve' }, { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
                     serverId: target.serverId, serverIdentityId: target.serverId, runtimeAccountId: 'owner' }));
@@ -932,7 +932,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
                 () => approvals.approvalsGet({ artifactId })));
             const agentResult = buildActionExecuteResultFromRecordedApprovalExecution(settled);
             expect({ decision, agentResult, storedExecution: settled.execution,
-                nativeLogReads: (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length - beforeApprovalLogs,
+                nativeLogReads: (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length - beforeApprovalLogs,
                 disclosedOriginalValue: JSON.stringify({ agentResult, storedExecution: settled.execution }).includes(runtimeSentinel) },
                 JSON.stringify({ decision, settled }))
                 .toMatchObject({ decision: { ok: true, result: { status: 'failed' } },
@@ -989,7 +989,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
                 machineActionDirectTargetTransport: { machineId: foreignTarget.machineId,
                     machineServiceAction: request => foreignInstalled.executeMachineServiceAction(request),
                     async invoke() { throw new Error('Foreign Home logs must use the installed Machine owner'); } } });
-            const beforeForeignLogs = (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length;
+            const beforeForeignLogs = (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length;
             const foreignLogs = await foreignExecutor.execute('machines.services.logs.read', { ...foreignTarget,
                 serviceId: `${foreignIdentity.environmentInstanceId}/web` }, {
                 ...personContext,
@@ -998,7 +998,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
                     actorAccountId: 'other-home-owner', custodianAccountId: 'other-home-owner',
                 }),
             });
-            const afterForeignLogs = (await docker.readInvocations()).filter(request => request.args[0] === 'logs').length;
+            const afterForeignLogs = (await docker.readInvocations()).filter(request => request.requestPath?.endsWith('/logs')).length;
             expect({ result: foreignLogs.ok ? 'page' : foreignLogs.errorCode,
                 nativeLogReads: afterForeignLogs - beforeForeignLogs,
                 disclosedOriginalValue: JSON.stringify(foreignLogs).includes(runtimeSentinel) })

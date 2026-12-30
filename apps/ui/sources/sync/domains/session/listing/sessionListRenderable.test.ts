@@ -252,7 +252,10 @@ describe('derivePendingRequestFlagsFromAgentState', () => {
 });
 
 describe('preserveSessionListRenderableStaleFields', () => {
-    it('does not reuse a renderable when only the responsible Account summary changes', () => {
+    it.each([
+        ['name', { name: 'Alicia' }],
+        ['supporter ring', { supporter: true as const }],
+    ])('does not reuse a renderable when only the responsible Account %s changes', (_field, change) => {
         const previous = buildSessionListRenderableFromSession(createSessionFixture({
             id: 's_responsible_summary',
             latestReadyEventSeq: null,
@@ -265,7 +268,8 @@ describe('preserveSessionListRenderableStaleFields', () => {
         const next = {
             ...previous,
             responsibleAccount: {
-                kind: 'account', accountId: 'account-alice', name: 'Alicia', firstName: 'Alicia', lastName: null, username: 'alice', avatarUrl: null,
+                kind: 'account', accountId: 'account-alice', name: 'Alice', firstName: 'Alice', lastName: null, username: 'alice', avatarUrl: null,
+                ...change,
             },
         } satisfies SessionListRenderableSession;
 

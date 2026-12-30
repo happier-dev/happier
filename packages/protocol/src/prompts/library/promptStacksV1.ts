@@ -62,12 +62,13 @@ export function applyPromptStackIntentV1<Row extends Readonly<{ promptStack?: re
   const index = entries.findIndex(entry => entry.id === entryId);
   let next: readonly PromptStackEntryV1[];
   if (intent.kind === 'attach') {
+    const candidate = PromptStackEntryAuthoringV1Schema.parse(intent.entry);
     if (index >= 0) {
-      const candidate = PromptStackEntryAuthoringV1Schema.parse(intent.entry);
-      const same = JSON.stringify(PromptStackEntryV1Schema.parse(entries[index]!)) === JSON.stringify(candidate);
+      const stored = PromptStackEntryV1Schema.parse(entries[index]!);
+      const same = JSON.stringify(stored) === JSON.stringify(candidate);
       return same ? { ok: true, row, changed: false } : { ok: false, errorCode: 'entry_conflict' };
     }
-    next = [...entries, PromptStackEntryAuthoringV1Schema.parse(intent.entry)];
+    next = [...entries, candidate];
   } else if (intent.kind === 'detach') {
     if (index < 0) return { ok: true, row, changed: false };
     next = entries.filter(entry => entry.id !== entryId);

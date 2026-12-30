@@ -24,6 +24,16 @@ vi.mock('react-native', async () => {
     } });
 });
 
+vi.mock('react-native-keyboard-controller', async () => {
+    const { createKeyboardControllerModuleMock } = await import('@/dev/testkit/mocks/keyboardController');
+    return {
+        ...await createKeyboardControllerModuleMock(),
+        useKeyboardState: (select: (state: { height: number; isVisible: boolean }) => unknown) =>
+            select({ height: 290, isVisible: true }),
+    };
+});
+vi.mock('@/hooks/ui/useKeyboardHeight', () => import('@/hooks/ui/useKeyboardHeight.native'));
+
 vi.mock('react-native-unistyles', async () => {
     const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
     return createUnistylesMock();
@@ -35,8 +45,9 @@ vi.mock('@expo/vector-icons', async () => {
 });
 
 vi.mock('@/text', async () => {
+    const actual = await vi.importActual<typeof import('@/text/i18n')>('@/text/i18n');
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock();
+    return { ...createTextModuleMock(), t: actual.t };
 });
 
 const hapticsLight = vi.hoisted(() => vi.fn());
@@ -122,6 +133,28 @@ describe('MarkdownEditorToolbar', () => {
         screen.pressByTestId(`${TEST_ID}:bold`);
         expect(fake.commands).toEqual([{ kind: 'toggleBold' }]);
     });
+    it('updates formatting action labels while mounted when the language changes', async () => {
+        const { preloadTranslations, setPreferredLanguageFromSettings, t } = await vi.importActual<typeof import('@/text/i18n')>('@/text/i18n');
+        const fake = createFakeController();
+        await preloadTranslations('en');
+        await preloadTranslations('de');
+        setPreferredLanguageFromSettings('en');
+        const screen = await renderScreen(<MarkdownEditorToolbar controller={fake.controller} testID={TEST_ID} />);
+        const label = () => screen.findByTestId(`${TEST_ID}:bold`)?.props.accessibilityLabel;
+        const previousLabel = label();
+        try {
+            expect(previousLabel).toBe(t('markdownEditorToolbar.bold'));
+            await act(async () => { setPreferredLanguageFromSettings('de'); });
+            expect(t('markdownEditorToolbar.bold')).not.toBe(previousLabel);
+            expect(label()).toBe(t('markdownEditorToolbar.bold'));
+            await act(async () => fake.push({ ...BASE_SELECTION, marks: { ...BASE_SELECTION.marks, bold: true } }));
+            expect(label()).toBe(t('markdownEditorToolbar.bold'));
+        } finally {
+            await screen.unmount();
+            setPreferredLanguageFromSettings('en');
+        }
+    });
+
     it('renders the Phase-1 formatting chips', async () => {
         const fake = createFakeController();
         const screen = await renderScreen(

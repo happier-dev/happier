@@ -63,8 +63,7 @@ function normalizeRelativePath(relativePath: string): string {
 export function classifyGitPortableWorkspacePath(
     input: ScmWorkspaceIntegrationPortableWorkspacePathInput,
 ): 'portable' | 'non_portable' | 'unknown' {
-    const normalizedRelativePath = normalizeRelativePath(resolveScmWorkspaceIntegrationPortableWorkspacePathRelativePath(input));
-    if (normalizedRelativePath === '.git' || normalizedRelativePath.startsWith('.git/')) {
+    if (isGitAdministrativeWorkspacePath({ relativePath: resolveScmWorkspaceIntegrationPortableWorkspacePathRelativePath(input) })) {
         return 'non_portable';
     }
 
@@ -135,6 +134,7 @@ export async function createGitWorkspaceCheckout(
         repoRoot,
         worktreesRoot: await resolveGitWorktreesRoot(repoRoot),
         displayName: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationDisplayName(input.workspaceCheckoutCreation),
+        preferredDisplayName: input.workspaceCheckoutCreation.preferredDisplayName,
         baseRef: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBaseRef(input.workspaceCheckoutCreation),
         branchMode: resolveScmWorkspaceIntegrationWorkspaceCheckoutCreationBranchMode(input.workspaceCheckoutCreation),
         assertFilesystemPathAuthorized: input.context.assertFilesystemPathAuthorized,
@@ -272,6 +272,7 @@ export async function realizeGitWorkspaceCheckout(
         workspaceCheckoutCreation: {
             kind: checkoutKind,
             sourcePath: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationSourcePath(input.workspaceCheckoutRealization),
+            preferredDisplayName: input.workspaceCheckoutRealization.preferredDisplayName,
             displayName: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationDisplayName(input.workspaceCheckoutRealization),
             baseRef: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationBaseRef(input.workspaceCheckoutRealization),
             branchMode: resolveScmWorkspaceIntegrationWorkspaceCheckoutRealizationBranchMode(input.workspaceCheckoutRealization),

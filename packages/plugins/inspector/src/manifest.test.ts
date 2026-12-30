@@ -8,9 +8,6 @@ import * as inspectorManifest from './manifest';
 import {
   INSPECTOR_NATIVE_BUNDLE_ID,
   INSPECTOR_PLUGIN_ID,
-  INSPECTOR_SETTINGS,
-  INSPECTOR_SETTINGS_ID,
-  INSPECTOR_SHOW_DIAGNOSTICS_SETTING_ID,
   INSPECTOR_UI,
   PLUGIN_MANIFEST,
 } from './manifest';
@@ -101,7 +98,7 @@ describe('Plugin Inspector manifest', () => {
     });
   });
 
-  it('declares canonical settings without a declaration-only runtime hook', () => {
+  it('declares its self-check without an unused preference or runtime hook', () => {
     expect(PLUGIN_MANIFEST.id).toBe(INSPECTOR_PLUGIN_ID);
     expect(PLUGIN_MANIFEST).not.toHaveProperty('activation');
     expect(PLUGIN_MANIFEST.entrypoints).toEqual({ daemon: './.happier-plugin-build/daemon.js' });
@@ -114,18 +111,7 @@ describe('Plugin Inspector manifest', () => {
         surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       }),
     ]);
-    expect(INSPECTOR_SETTINGS).toMatchObject({
-      id: INSPECTOR_SETTINGS_ID,
-      target: { kind: 'plugin' },
-      scope: 'daemon',
-    });
-    expect(INSPECTOR_SETTINGS.fields).toEqual([
-      expect.objectContaining({
-        id: INSPECTOR_SHOW_DIAGNOSTICS_SETTING_ID,
-        schema: { type: 'boolean' },
-        default: true,
-      }),
-    ]);
+    expect(PLUGIN_MANIFEST.contributes).not.toHaveProperty('settings');
   });
 
   it('retains one React Native renderer across maintained app and Browser destinations', () => {
@@ -164,7 +150,6 @@ describe('Plugin Inspector manifest', () => {
     expect(PLUGIN_MANIFEST.contributes.ui).toEqual(INSPECTOR_UI);
     expect(readPluginTranslationResources(new URL('../', import.meta.url), PLUGIN_MANIFEST).en).toMatchObject({
       'plugins.inspector.title': 'Plugin Inspector',
-      'plugins.inspector.settings.showDiagnostics': 'Show diagnostics in Plugin Inspector',
     });
     for (const view of INSPECTOR_UI.views.slice(2)) {
       expect(view).not.toHaveProperty('placement');

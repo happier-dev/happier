@@ -4,6 +4,13 @@ import {
 } from './sessionMessageRole.js';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from './transcriptPeerSenderV1.js';
 
+export const TRANSCRIPT_SECRET_REDACTED = '[redacted]';
+
+/** Whether a stored string contains the transcript secret mask. */
+export function containsTranscriptSecretMask(text: string): boolean {
+  return text.includes(TRANSCRIPT_SECRET_REDACTED);
+}
+
 export type TranscriptBodySemanticRole = 'user' | 'assistant' | 'tool' | 'event' | 'reasoning';
 
 export type TranscriptBodySemanticProjection = Readonly<{

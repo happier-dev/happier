@@ -501,8 +501,12 @@ export const AgentDispatchStructuredInputV1Schema = lazyZodSchema(() => z.extend
       });
     }
   })));
+type DispatchableStructuredInputFields = {
+  [K in keyof HappierStructuredInputV1 as K extends 'composerAttachments' ? never : K]: HappierStructuredInputV1[K];
+};
+
 export type AgentDispatchStructuredInputV1 = Readonly<
-  Omit<HappierStructuredInputV1, 'composerAttachments'> & Readonly<{
+  DispatchableStructuredInputFields & Readonly<{
     resolvedComposerAttachments?: readonly ResolvedComposerAttachmentDispatchV1[];
   }>
 >;

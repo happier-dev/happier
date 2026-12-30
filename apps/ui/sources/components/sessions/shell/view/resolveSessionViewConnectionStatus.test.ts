@@ -70,6 +70,24 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(resolveSessionViewConnectionStatus({ ...working, sessionStatusState: 'failed', sessionStatusText: 'Error' })?.text).toBe('Error');
     });
 
+    it('lets what matters more speak before what a message to a colleague’s stopped Session does', () => {
+        const peer = { ...baseInput, sessionStatusState: 'disconnected', sessionStatusText: 'stopped', inactiveStatusText: 'inactive',
+            peerWake: { running: false, effect: 'wakes', payer: 'team pays' } } as const;
+        expect(resolveSessionViewConnectionStatus({ ...peer, pendingQueue: { line: null, countText: '1 queued' } }))
+            .toMatchObject({ text: 'wakes · team pays · 1 queued', wrapText: true, isPulsing: false });
+        expect(resolveSessionViewConnectionStatus({ ...peer, machineOfflineText: 'computer offline' }))
+            .toMatchObject({ text: 'wakes · team pays', detail: 'computer offline' });
+        expect(resolveSessionViewConnectionStatus({ ...peer, sessionStatusState: 'failed', sessionStatusText: 'Lead failed' })?.text)
+            .not.toContain('wakes');
+        expect(resolveSessionViewConnectionStatus({ ...peer, pendingQueue: { line: { text: 'waits for Alice', action: null, color: 'quiet' }, countText: null } })?.text)
+            .toBe('waits for Alice');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, peerWake: { running: true, effect: 'running', payer: 'team pays' } }))
+            .toMatchObject({ text: 'ready · team pays' });
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, peerWake: { running: true, effect: 'running', payer: null } })?.text).toBe('ready');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, sessionStatusState: 'unknown', peerWake: { running: true, effect: 'running', payer: 'team pays' } })?.text)
+            .toBe('running · team pays');
+    });
+
     it('says a signed-out Account before any other cause, with Sign in as the one way forward', () => {
         const line = resolveSessionViewConnectionStatus({
             ...baseInput,
@@ -436,6 +454,24 @@ describe('resolveSessionViewConnectionStatus', () => {
                 })).toMatchObject({ text: 'Message queued', pendingQueueAction: 'resume' });
             });
 
+            it('shows the Home reply recovery step with the sign-in action', () => {
+                const cloudSignInAction = {
+                    label: 'Open account',
+                    detail: 'Select Allow under Cloud Sessions.',
+                    onPress: () => {},
+                };
+                expect(resolveSessionViewConnectionStatus({
+                    ...baseInput,
+                    sessionStatusState: 'thinking',
+                    sessionStatusText: 'Cursor needs sign-in',
+                    cloudSignInAction,
+                })).toMatchObject({
+                    text: 'Cursor needs sign-in',
+                    detail: cloudSignInAction.detail,
+                    action: { onPress: cloudSignInAction.onPress },
+                });
+            });
+
             it('adds the queue size to an ordinary status instead of a separate header', () => {
                 expect(resolveSessionViewConnectionStatus({
                     ...baseInput,
@@ -445,10 +481,24 @@ describe('resolveSessionViewConnectionStatus', () => {
                     pendingQueue: { line: null, countText: '2 queued' },
                 })).toEqual({
                     text: 'Thinking · 2 queued',
+                    working: { word: 'Thinking', sinceMs: null },
                     color: 'status-color',
                     dotColor: 'dot-color',
                     isPulsing: true,
                 });
+            });
+
+            it('says since when the Agent works, from the turn\'s own start, and only while it works', () => {
+                const working = { ...baseInput, sessionStatusState: 'thinking' as const, sessionStatusText: 'Working…', turnStartedAtMs: 5_000 };
+                expect(resolveSessionViewConnectionStatus({ ...working, pendingQueue: { line: null, countText: '2 queued' } }))
+                    .toMatchObject({ text: 'Working · 2 queued', working: { word: 'Working', sinceMs: 5_000 } });
+                // No known start: the word keeps its ellipsis and nothing counts.
+                expect(resolveSessionViewConnectionStatus({ ...working, turnStartedAtMs: null }))
+                    .toMatchObject({ text: 'Working…', working: { word: 'Working…', sinceMs: null } });
+                expect(resolveSessionViewConnectionStatus({ ...working, sessionStatusState: 'permission_required', sessionStatusText: 'Permission required' })?.working)
+                    .toBeUndefined();
+                expect(resolveSessionViewConnectionStatus({ ...working, connectedServicesRestartState: {
+                    status: 'restarting', attemptId: 'manual-auth-switch:1', reason: 'manual_auth_switch', startedAtMs: 1_000 } })?.working).toBeUndefined();
             });
 
             it('carries the inactive cause\'s explanation as the line\'s detail instead of a card', () => {
@@ -517,6 +567,19 @@ describe('resolveSessionViewConnectionStatus', () => {
         // Hidden behind its badge, the card no longer says it, so the line does.
         expect(resolveSessionViewConnectionStatus({ ...usageLimited, usageLimitRecoveryCardShown: false })?.text)
             .toBe('Usage limit reached');
+    });
+
+    it('says that the machine is away, quietly, while the status still names a request whose answer the Home keeps', () => {
+        const answered = resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, requestsAnswered: true, machineReachable: false });
+        for (const sessionStatusState of ['permission_required', 'action_required'] as const) {
+            const asking = { ...baseInput, sessionStatusState, sessionStatusText: 'Permission required', sessionStatusColor: 'amber', sessionStatusDotColor: 'amber',
+                guard: { state: null, attentionColor: 'amber', quietColor: 'grey' }, permissionRequest: answered } as const;
+            expect(resolveSessionViewConnectionStatus({ ...asking, machineOfflineText: 'Box is offline' })).toMatchObject({ text: 'Box is offline', color: 'grey', dotColor: 'grey' });
+            // The machine answers again and takes the answer: nothing to say.
+            expect(resolveSessionViewConnectionStatus(asking)).toBeNull();
+        }
+        // Another request is still open: the line speaks for it.
+        expect(resolvePermissionRequestWait({ statusSaysPermission: true, presentedRequestCount: 0, openRequestCount: 1, machineReachable: false })).toBe('unreachable');
     });
 
     it('says a waiting permission request once: its card, a reason when it cannot be answered here, nothing when none waits', () => {

@@ -4,6 +4,7 @@ import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1 } from '@happier-de
 import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import { SecretReferenceOverlayV1Schema } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { prepareRestrictedRunStartEnvironmentV1, prepareRestrictedStartLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { SessionSpawnEnvironmentVariablesV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewSelectionV2';
 import { projectRunStartEnvironmentSelectorV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { RunStartChoiceV1 } from '@happier-dev/protocol/execution/runs/runStartChoicesReceiptV1';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -69,14 +70,15 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       throw error;
     }
   };
-  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources']) => {
+  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'], crew?: Readonly<{ roleId?: string }>) => {
     const run = readRecord(input);
     const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
     if (!profileId && !secretReferenceOverlay) return null;
-    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile) : undefined;
+    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile, crew) : undefined;
     if (profile && !profile.ok) return profile;
-    const selection = { profileId, secretReferenceOverlay };
+    const environmentVariables = SessionSpawnEnvironmentVariablesV2Schema.safeParse(run.environmentVariables).data;
+    const selection = { profileId, secretReferenceOverlay, environmentVariables };
     const prepared = await prepareRestrictedRunStartEnvironmentV1(selection, profile, async ({ ref, revision }) => {
       const parsed = parseSavedSecretRefV1(ref);
       if (parsed.kind !== 'shared_resource') return { reason: 'not_shareable' };
@@ -99,7 +101,7 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       }
     }, expectedSources);
     if (!prepared.ok) return prepared;
-    return { ok: true as const, sources: prepared.sources, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
+    return { ok: true as const, sources: prepared.sources, crewContent: profile?.crewContent, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
       values: prepared.environment, ...(profile ? { launchProfile: profile.launchProfile } : {}) } };
   };
   const readAcpCatalog = async () => {
@@ -107,10 +109,9 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
     const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');
     return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => refreshActiveAcpCatalog({ credentials, signal, operationContext }));
   };
-  const readAgentDefinitions = async (): Promise<readonly AcpCatalogDefinitionV1[] | null> => {
-    const catalog = await readAcpCatalog();
-    return catalog.status === 'ready' ? catalog.record.definitions : null;
-  };
+  let agentDefinitions: Promise<readonly AcpCatalogDefinitionV1[] | null> | undefined;
+  const readAgentDefinitions = () => agentDefinitions ??= readAcpCatalog().then(catalog =>
+    catalog.status === 'ready' ? catalog.record.definitions : null);
   const readAgentDefinition = async (definitionId: string) =>
     (await readAgentDefinitions())?.find(definition => definition.id === definitionId) ?? null;
   /** Which version of these own Agents and their saved keys the person has now. Unreadable is not "deleted", so it fails. */

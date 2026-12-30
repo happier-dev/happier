@@ -786,7 +786,7 @@ describe('executeScmDiffSummaryAction', () => {
         expect(executeCanonicalAction).not.toHaveBeenCalled();
     });
 
-    it('refuses detached generation without an admitted low-cost model while retaining its captured inventory', async () => {
+    it('reports the confirmed sign-out of the selected Agent while retaining its captured inventory', async () => {
         const fixture = await changedRepository();
         for (const key of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN']) vi.stubEnv(key, undefined);
         const executeCanonicalAction = vi.fn();
@@ -795,6 +795,7 @@ describe('executeScmDiffSummaryAction', () => {
             machineId: 'machine-low-tier-unavailable', backendTarget: BACKEND_TARGET, executeCanonicalAction });
         expect(output).toMatchObject({ success: false, errorCode: 'MODEL_UNAVAILABLE', nextAction: 'chooseModel',
             comparison: { inventory: { files: [expect.objectContaining({ path: fixture.trackedPath })] } } });
+        expect(output.outputs?.summary?.reasonCode).toBe('native_sign_in_required');
         expect(executeCanonicalAction).not.toHaveBeenCalled();
     });
 

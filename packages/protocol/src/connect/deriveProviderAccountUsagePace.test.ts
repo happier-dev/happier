@@ -13,6 +13,29 @@ function snapshot(at = 250): ProviderAccountUsageSnapshotV1 {
 }
 
 describe('accepted provider usage pace', () => {
+  it('records the best ended week below exhaustion, with the historical meter and plan names', () => {
+    const day = PROVIDER_ACCOUNT_USAGE_DAY_MS;
+    const reading = (dayNumber: number, resetDay: number, used: number, durationDays = 7) => {
+      const value = snapshot(dayNumber * day);
+      return { ...value, planLabel: 'Historical plan', meters: [{ ...value.meters[0]!, label: 'Weekly requests',
+        used, utilizationPct: used, resetsAt: resetDay * day, windowDurationMs: durationDays * day }] };
+    };
+    const lower = reading(7, 7, 35);
+    const best = reading(14, 14, 94);
+    const exhausted = [reading(20, 21, 100), reading(21, 21, 100)];
+    const short = reading(22, 22, 99, 1);
+    const open = reading(25, 28, 99);
+    const nowMs = 25 * day;
+    const read = (history: ProviderAccountUsageSnapshotV1[]) => deriveProviderAccountUsageUnusedCapacity({ history, nowMs });
+    expect(read([lower, best, ...exhausted, short, open])).toMatchObject({
+      bestUsedWeek: { window: { windowStartAtMs: 7 * day, resetAtMs: 14 * day }, usedFraction: .94,
+        meterLabel: 'Weekly requests', planLabel: 'Historical plan' },
+    });
+    expect(read([...exhausted, short, open])).not.toHaveProperty('bestUsedWeek');
+    expect(read([lower])).toMatchObject({ bestUsedWeek: { usedFraction: .35 } });
+    expect(read([reading(14, 14, 100)])).toMatchObject({ bestUsedWeek: { usedFraction: 1 } });
+  });
+
   it('withholds pace and unused capacity when a counter drops and then recovers within the same window', () => {
     const reading = (at: number, used: number) => {
       const value = snapshot(at);

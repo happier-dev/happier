@@ -11,6 +11,7 @@ import { resolveCurrentProjectAuthoringReturn } from '@/components/projects/deta
 import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
+import { readProjectEffectiveDefinition } from './projectEffectiveDefinition';
 import { describeProjectCommandSource, joinProjectFiles } from './projectScriptPresentation';
 
 export type ProjectSetupAuthoringInput = Readonly<{
@@ -75,15 +76,17 @@ async function readProjectSetupAgentGuidanceCurrent(input: ProjectSetupAgentGuid
             ? preferences.value.status === 'ready' ? { status: 'ready', value: preferences.value.preference } : preferences.value
             : { status: 'unavailable' };
         const document = inspection.ok ? inspection.value.definition.document : undefined;
-        const scripts = document?.status === 'valid' ? Object.entries(document.manifest.scripts ?? {}).map(([name, declaration]) => {
+        const effective = inspection.ok ? readProjectEffectiveDefinition(inspection.value) : null;
+        const manifest = document === undefined || document?.status === 'invalid' ? undefined
+            : effective?.kind === 'available' ? effective.value.effectiveManifest : document?.manifest ?? null;
+        const scripts = manifest === undefined ? null : Object.entries(manifest?.scripts ?? {}).map(([name, declaration]) => {
             const execution = declaration.execution ?? 'primary';
             return { name, ...declaration, execution, resolution: resolveProjectExecutionChoiceV1({
                 execution, scriptName: name, sourceMachineId: input.workspace.machineId, preference: availability,
             }) };
-        }) : document === null ? [] : null;
-        const services = document?.status === 'valid'
-            ? Object.entries(document.manifest.services ?? {}).map(([name, declaration]) => ({ name, ...declaration }))
-            : document === null ? [] : null;
+        });
+        const services = manifest === undefined ? null
+            : Object.entries(manifest?.services ?? {}).map(([name, declaration]) => ({ name, ...declaration }));
         const configured = preferences.ok && preferences.value.status === 'ready' ? preferences.value.preference.destination : undefined;
         const destination = configured && observeDestination ? {
             configured,

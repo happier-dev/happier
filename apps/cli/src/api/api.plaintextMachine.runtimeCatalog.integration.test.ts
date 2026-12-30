@@ -17,6 +17,7 @@ vi.mock('@/configuration', () => ({
   configuration: {
     serverUrl: 'https://api.example.com',
     apiServerUrl: 'https://api.example.com',
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
   },
 }));

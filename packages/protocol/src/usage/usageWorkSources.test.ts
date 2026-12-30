@@ -2,6 +2,7 @@ import { bundledUsageModelPriceCatalog } from './usageModelPriceCatalog.js';
 import { describe, expect, it } from 'vitest';
 import { normalizeUsageQuery } from '../inputs/usageQuery.js';
 import type { ScmWorkEvidenceReadRequest, ScmBranchWorkEvidence } from '../scm/index.js';
+import { SCM_OPERATION_ERROR_CODES } from '../scm/operationError.js';
 import type { SessionWorkSourceResult } from './usageWorkSources.js';
 import { UsageAnalyticsQueryResponseSchema } from './usageAnalyticsContracts.js';
 import { collectUsageWorkSources } from './usageWorkSources.js';
@@ -18,6 +19,18 @@ const value = UsageAnalyticsQueryResponseSchema.parse({ v: 1, totals: { eventCou
 const accounting = [{ query, value, status: 'available' as const }];
 
 describe('Usage Work repository admission', () => {
+  it('preserves a forge authentication refusal from the Session computer', async () => {
+    const errorCode = SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+    const work = await collectUsageWorkSources({
+      queries: [query], accounting, assertCurrent: () => {}, now: () => 1000,
+      resolveSession: async () => ({ machineId: 'machine', cwd: '/repo' }),
+      readMachine: async () => ({ sessions: [{ sessionId: 'session', status: 'error', errorCode,
+        evidence: [], branchEvidence: [] }] }),
+    });
+    expect(work).toEqual([expect.objectContaining({ status: 'error', errorCode, pullRequestReadSessions: [],
+      unreadSessions: { failed: 1 }, evidence: [] })]);
+  });
+
   it.each([false, true])('publishes readable Work and distinguishes offline hosts from independent failures: %s', async fails => {
     const sessions = ['linked', 'unlinked', 'unavailable', 'unresolved', 'offline', ...(fails ? ['denied', 'slow'] : [])];
     const reportedUsd = fails ? 28 : 15;

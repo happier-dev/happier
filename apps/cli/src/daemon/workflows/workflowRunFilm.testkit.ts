@@ -1,0 +1,120 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows';
+import { BROWSER_VIEW_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutorBoundaryFixture } from '../../../../../packages/tests/src/testkit/actionExecutorBoundary';
+import { createBrowserDaemonRuntimeActionExecutor } from '../browser/actions/runtimeActionExecutor';
+import { createBrowserDaemonControlBroker } from '../browser/control/broker';
+import { createBrowserDaemonControlRoutes } from '../browser/control/routes';
+import { createBrowserRecordingRoutes } from '../browser/recording/routes';
+import { createBrowserRecordingDaemonService } from '../browser/recording/service';
+import { createBrowserSidecarCdpControlAdapter } from '../browser/sidecar/controlAdapter';
+import { RECORDING_VIDEO_MIME_TYPE } from '../recording/ffmpegStreamEncoder';
+import { workflowBrowserSessionId } from './workflowBrowserPreparation';
+import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
+import { createWorkflowRunStorageClient } from './workflowRunStorageClient';
+import { publishWorkflowTestFilm } from './workflowRunFilms';
+
+/** Chromium and its encoder are the external boundaries; Recorder and the Home transport run in full. */
+export async function runFailingTestWithRecorder(input: Readonly<{
+    runId: string;
+    accountId: string;
+    machineId: string;
+    bytes: Uint8Array;
+    serverHttpBaseUrl: string;
+    token: string;
+    createPublisherHeader: Parameters<typeof createWorkflowRunStorageClient>[0]['createPublisherHeader'];
+}>) {
+    const directory = await mkdtemp(join(tmpdir(), 'happier-run-film-'));
+    const path = join(directory, 'film.mp4');
+    const storage = createWorkflowRunStorageClient(input);
+    let finishEncoding!: () => void;
+    const runSettled = new Promise<void>(resolve => { finishEncoding = resolve; });
+    const recorder = createBrowserRecordingDaemonService({
+        captureAdapters: [{
+            captureKind: 'cdpScreencast',
+            start: async () => ({ status: 'started' }),
+            async stop() {
+                await runSettled;
+                await writeFile(path, input.bytes);
+                return { durationMs: 1000, byteSize: input.bytes.byteLength, frameCount: 12, fps: 12, mimeType: RECORDING_VIDEO_MIME_TYPE,
+                    source: { kind: 'local-file', path, mimeType: RECORDING_VIDEO_MIME_TYPE }, cleanup: async () => { await rm(path); } };
+            },
+            discard: async () => {},
+        }],
+        mediaWriter: { persistRecording: async () => { throw new Error('Unexpected Session media save'); }, discardRecording: async () => {} },
+    });
+    try {
+        const routes = createBrowserRecordingRoutes({ service: recorder, resolveStartContext: () => ({
+            browserRecordingEnabled: true,
+            recordingCapabilities: {
+                enabled: true, attachmentsEnabled: true, available: true, supportedCaptureKinds: ['cdpScreencast'],
+                supportedMimeTypes: [RECORDING_VIDEO_MIME_TYPE], supportedAdapterKinds: ['chromiumSidecar'], maxFps: 12, audioSupported: false,
+                cursorOverlaySupported: true, actionTimelineChaptersSupported: true,
+                supportedRetentionClasses: ['preSend'], disabledReasons: [], policyDeniedReasons: [],
+            },
+        }) });
+        const broker = createBrowserDaemonControlBroker();
+        broker.registerAdapter(createBrowserSidecarCdpControlAdapter({
+            browserSessionId: workflowBrowserSessionId(input.runId, input.accountId), sidecarId: 'sidecar',
+            transport: {
+                openPage: async () => ({ targetId: 'page', sessionId: 'page' }),
+                async dispatchBrowserCommand() { return { success: true }; },
+                async dispatchPageCommand({ method, params }) {
+                    if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'main', loaderId: 'document', url: 'https://example.test' } } };
+                    if (method === 'Runtime.evaluate' && params?.expression === 'document.readyState') return { result: { value: 'complete' } };
+                    return {};
+                },
+                subscribeCdpEvents: () => () => undefined,
+            },
+        }));
+        const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+            runtimeActionExecute: createBrowserDaemonRuntimeActionExecutor({
+                control: createBrowserDaemonControlRoutes({ broker }),
+                featureGate: { isEnabled: () => true, refresh: async () => {} },
+                resolveRunFilmRecorder: () => routes.beginRunFilm,
+            }),
+        }));
+        const store = createInMemoryWorkflowCoordinatorStore();
+        let publication: Promise<void> | undefined;
+        const coordinator = createTestWorkflowCoordinator({
+            store, browserAccountId: input.accountId, rootInvocationRecordId: input.runId,
+            action: { executor, buildContext: async () => ({ surface: 'agent', authority: 'account_automation', bypassApprovals: true }) },
+            async executeStep(params) {
+                await params.beforeInputAdmission();
+                return { kind: 'failed', code: 'test_failed' };
+            },
+            resolveWorkspace: async () => ({ ok: true, workspace: { machineId: input.machineId, directory } }),
+            publishTestFilm(params) {
+                publication = publishWorkflowTestFilm({ ...params, runId: input.runId, accountId: input.accountId,
+                    parentAttempt: 1, crypto: { mode: 'plain' }, writeFilm: storage.writeFilm });
+                return publication;
+            },
+        });
+        const definition: WorkflowDefinitionV1 = {
+            version: 1, purpose: 'test', inputs: [],
+            defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } } },
+            blocks: [{
+                kind: 'action', id: 'open', actionId: BROWSER_VIEW_OPEN_ACTION_ID_V1, input: {
+                    kind: { kind: 'literal', value: 'openView' }, platform: { kind: 'literal', value: 'web' },
+                    focus: { kind: 'literal', value: false }, engineOverride: { kind: 'literal', value: 'managed' },
+                    target: { kind: 'literal', value: { kind: 'externalUrl', targetId: 'website', url: 'https://example.test' } },
+                },
+            }, {
+                kind: 'step', id: 'check', input: [], result: { kind: 'text' },
+                document: { text: 'check', references: [], attachments: [] },
+            }],
+        };
+        const result = await coordinator.run({ runId: input.runId, definition, inputs: {}, executionTarget: { kind: 'session' },
+            authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } });
+        finishEncoding();
+        await publication;
+        return { result, records: store.list() };
+    } finally {
+        finishEncoding();
+        await recorder.dispose();
+        await rm(directory, { recursive: true, force: true });
+    }
+}

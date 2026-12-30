@@ -1830,70 +1830,19 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
     expect(approvalInput).toEqual(expect.objectContaining({ signal: remoteEnrollmentSignal }));
   });
 
-  it('prompts for SSH passwords without leaking the password into emitted prompt events', async () => {
+  it.each([
+    { label: 'supplied padded', supplied: '  fixture-ssh  ', answer: '' },
+    { label: 'supplied spaces only', supplied: '   ', answer: '' },
+    { label: 'prompted padded', supplied: '', answer: '  fixture-ssh  ' },
+    { label: 'prompted spaces only', supplied: '', answer: '   ' },
+    { label: 'prompted empty', supplied: '', answer: '' },
+  ])('handles a $label password at the install boundary', async ({ supplied, answer }) => {
+    const installRemoteCli = vi.fn(async (_input: unknown) => {});
     let remoteCliInstalled = false;
     const kind = createRemoteSshBootstrapMachineTaskKind({
       resolveHostTrust: async () => ({ status: 'trusted' }),
-      installRemoteCli: async () => {
-        remoteCliInstalled = true;
-      },
-      approveLocalAuthRequest: async () => undefined,
-      runRemoteCommand: async ({ label }) => {
-        if (label === 'server.configure') {
-          if (!remoteCliInstalled) {
-            throw new Error('remote cli should not be required for password prompt handling');
-          }
-          return { ok: true, data: { configured: true } };
-        }
-        if (label === 'auth.status') {
-          return { ok: true, data: { authenticated: true, credentialState: 'valid', machineRegistrationState: 'server-confirmed', machineId: 'machine-password' } };
-        }
-        throw new Error(`Unexpected remote command: ${label}`);
-      },
-    });
-
-    const runner = createSystemTasksRunner({
-      kinds: { 'remote.ssh.bootstrapMachine.v1': kind },
-    });
-
-    await runner.start({
-      taskId: 'ssh-password-task',
-      kind: 'remote.ssh.bootstrapMachine.v1',
-      params: {
-        ssh: {
-          target: 'dev@example.test',
-          auth: 'password',
-        },
-        relay: {
-          relayUrl: 'https://relay.example.test',
-        },
-        serviceMode: 'none',
-      },
-    });
-
-    const firstPoll = await waitForPendingPrompt(runner, { taskId: 'ssh-password-task', cursor: 0 });
-    expect(firstPoll.pendingPrompt).toEqual({
-      kind: 'ssh.password',
-      data: {
-        target: 'dev@example.test',
-      },
-    });
-    expect(JSON.stringify(firstPoll.events)).not.toContain('super-secret');
-
-    await runner.respond({
-      taskId: 'ssh-password-task',
-      answer: { password: 'super-secret' },
-    });
-
-    const result = await waitForResult(runner, { taskId: 'ssh-password-task', cursor: firstPoll.nextCursor });
-    expect(result.result?.ok).toBe(true);
-  });
-
-  it('does not prompt for SSH passwords when ssh.password is provided in params', async () => {
-    let remoteCliInstalled = false;
-    const kind = createRemoteSshBootstrapMachineTaskKind({
-      resolveHostTrust: async () => ({ status: 'trusted' }),
-      installRemoteCli: async () => {
+      installRemoteCli: async (input) => {
+        await installRemoteCli(input);
         remoteCliInstalled = true;
       },
       approveLocalAuthRequest: async () => undefined,
@@ -1922,7 +1871,7 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
         ssh: {
           target: 'dev@example.test',
           auth: 'password',
-          password: 'super-secret',
+          password: supplied,
         },
         relay: {
           relayUrl: 'https://relay.example.test',
@@ -1931,9 +1880,27 @@ describe('createRemoteSshBootstrapMachineTaskKind', () => {
       },
     });
 
-    const result = await waitForResult(runner, { taskId: 'ssh-password-provided', cursor: 0 });
-    expect(result.result?.ok).toBe(true);
-    expect(result.events.some((event) => event.type === 'prompt')).toBe(false);
+    let cursor = 0;
+    if (!supplied) {
+      const prompt = await waitForPendingPrompt(runner, { taskId: 'ssh-password-provided', cursor });
+      expect(prompt.pendingPrompt).toEqual({ kind: 'ssh.password', data: { target: 'dev@example.test' } });
+      cursor = prompt.nextCursor;
+      await runner.respond({ taskId: 'ssh-password-provided', answer: { password: answer } });
+    }
+
+    const poll = await waitForResult(runner, { taskId: 'ssh-password-provided', cursor });
+    const expected = supplied || answer;
+    if (expected === '') {
+      expect(poll.result).toMatchObject({ ok: false, error: { code: 'password_required' } });
+      expect(installRemoteCli).not.toHaveBeenCalled();
+    } else {
+      expect(poll.result?.ok).toBe(true);
+      expect(installRemoteCli).toHaveBeenCalledWith(expect.objectContaining({
+        auth: { mode: 'password', password: expected },
+      }));
+      if (supplied) expect(poll.events.some(event => event.type === 'prompt')).toBe(false);
+      if (expected.includes('fixture')) expect(JSON.stringify(poll.events)).not.toContain('fixture-ssh');
+    }
   });
 
   it('accepts ssh.identityPrivateKey for keyfile auth by materializing a temp identity file for the run', async () => {

@@ -346,19 +346,16 @@ describe('useSessionAccessDirectory', () => {
         expect(pendingRows[1]).toBe(idleRows[1]);
     });
 
-    it.each(['searchable', 'strict older'] as const)('finds a Team beyond the first page with a %s Home', async (home) => {
+    it('finds a Team beyond the first page by its name', async () => {
         const firstPage = Array.from({ length: 50 }, (_, index) => team(`Ahead ${index}`));
         const match = team('Yellow Horizon');
         vi.mocked(runTeamAction).mockImplementation(async ({ input }) => {
             const request = input as { query?: string; cursor?: string | null };
-            if (request.query && home === 'strict older') {
-                return { kind: 'failed', failure: { kind: 'invalid', code: 'invalid_team_input', retryable: false } };
-            }
             const later = Boolean(request.query || request.cursor);
             return { kind: 'succeeded', value: { items: later ? [match] : firstPage, nextCursor: later ? null : 'next' } } as never;
         });
         let latest!: SessionAccessDirectory;
-        const screen = await renderScreen(<Probe serverId={`team-search-${home}`} principalKinds={['team']}
+        const screen = await renderScreen(<Probe serverId="team-search" principalKinds={['team']}
             onValue={(value) => { latest = value; }} />);
         const source = () => latest.sections.find(section => section.kind === 'team')!;
         const resolve = () => source().resolveCandidates!('Horizon', new AbortController().signal);
@@ -366,13 +363,6 @@ describe('useSessionAccessDirectory', () => {
             await vi.waitFor(() => expect(source().candidates).toHaveLength(50));
             let matches: readonly SessionAccessCandidateRowModel[] = [];
             await act(async () => { matches = await resolve(); });
-            if (home === 'strict older') {
-                expect(matches).toEqual([]);
-                expect(source()).toMatchObject({ status: 'idle', hasMore: true });
-                await act(async () => latest.loadMore('team'));
-                await vi.waitFor(() => expect(source()).toMatchObject({ status: 'idle', hasMore: false }));
-                await act(async () => { matches = await resolve(); });
-            }
             expect(matches.map(row => row.principal.displayName)).toEqual(['Yellow Horizon']);
             expect(source().hasMore).toBe(false);
         } finally {

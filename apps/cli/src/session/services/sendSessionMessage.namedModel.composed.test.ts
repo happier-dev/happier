@@ -6,6 +6,7 @@ import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessi
 import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { sendSessionMessage } from './sendSessionMessage';
 import { buildWorkflowSessionInputAdmissionV2 } from './sessionInputAdmissionIdentity';
 
@@ -79,6 +80,31 @@ beforeEach(() => {
 const send = async (ref: SessionModelRef, spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>) => await sendSessionMessage({
   credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'continue', localId: 'named-model',
   wait: false, timeoutMs: 1000, modelSelectionInput: ref, spawnSession });
+
+it('admits a named model for the Agent on a plain Session opened through its signed Workflow start', async () => {
+  stopOn(null);
+  const workflow = { purpose: 'invocation', runId: '018f2c43-8b7f-7f31-a8ee-7c0ac1ef3da2', invocationRecordId: 'named-model' } as const;
+  const machineAdmissionTransport = vi.fn<NonNullable<Parameters<typeof sendSessionMessage>[0]['machineAdmissionTransport']>>(
+    async request => ({ status: 'accepted', localId: request.localId }),
+  );
+  const modelSelection = { source: 'native', agentTargetKey, modelId: 'claude-sonnet' } as const;
+  const sendStep = async (modelSelectionInput: SessionModelRef) => await sendSessionMessage({
+    credentials: { token: 'workflow-token', encryption: null }, idOrPrefix: sessionId, message: 'continue',
+    explicitMessageSend: true, wait: false, timeoutMs: 1000, modelSelectionInput,
+    localId: deriveWorkflowSessionInputLocalIdV2(workflow),
+    inputAdmission: buildWorkflowSessionInputAdmissionV2(workflow, { replyIntent: { mode: 'wait' } }),
+    requestedAction: { v: 1, kind: 'enqueue' }, targetMachineId: 'machine-1', resumeInactiveSession: false,
+    signedStartSession: { rawSession: createSessionRecordFixture({ ...raw, id: sessionId, active: true }), material: { mode: 'plain' } },
+    machineAdmissionTransport,
+  });
+
+  await expect(sendStep(modelSelection)).resolves.toMatchObject({ ok: true, admissionResult: { status: 'accepted' } });
+  expect(JSON.stringify(machineAdmissionTransport.mock.calls[0]?.[0].content)).toContain('claude-sonnet');
+  await expect(sendStep({ ...modelSelection, agentTargetKey: 'agent:happier.agent.codex/codex' })).rejects.toMatchObject({
+    code: 'model_selection_agent_target_unknown',
+  });
+  expect(machineAdmissionTransport).toHaveBeenCalledTimes(1);
+});
 
 it.each([
   ["an own provider, saved on the Agent's own sign-in", native('signed-out'), own('works'), undefined],
@@ -187,6 +213,27 @@ it('still delivers a message that names a model to a stopped Session from 0.2', 
   expect(starts).toHaveLength(1);
   // The model travels with the message, and the started Session switches to it.
   expect(JSON.stringify(bodies)).toContain('works');
+});
+
+it('delivers a remotely admitted named model on a stopped Session using the message grant', async () => {
+  const saved = native('saved');
+  const named = own('works');
+  stopOn(saved);
+  patchSessionMetadataEnvelopeTuple.mockImplementation(async () => {
+    throw Object.assign(new Error('Action scope does not cover metadata writes'), {
+      response: { status: 403, data: { error: 'action_forbidden', code: 'verification_purpose' } },
+    });
+  });
+  const start = vi.fn<Parameters<typeof send>[1]>().mockResolvedValue({ type: 'success', sessionId });
+
+  expect(await sendSessionMessage({
+    credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId, message: 'continue',
+    localId: 'remote-named-model', wait: false, timeoutMs: 1000, modelSelectionInput: named, spawnSession: start,
+    resolveAuthorizationHeaders: () => ({ authorization: 'Bearer admitted-action' }),
+  })).toMatchObject({ ok: true });
+  expect(readSaved()).toEqual(saved);
+  const pendingWrite = post.mock.calls.find(([url]) => url.endsWith('/pending'));
+  expect(JSON.stringify(pendingWrite?.[1])).toContain('works');
 });
 
 it('leaves the saved model alone when the start on the named one is refused', async () => {

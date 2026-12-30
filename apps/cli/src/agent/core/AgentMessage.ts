@@ -37,6 +37,8 @@ export interface ModelOutputMessage {
   fullText?: string;
   /** Stable identity shared by a message's streamed deltas and final snapshot. */
   messageId?: string;
+  /** Provider reply identity when distinct from the committed message ID. */
+  streamMessageId?: string;
   /** Host routing for an autonomous Run report. */
   autonomousReportTurnId?: string;
   /** This output belongs to the conversation outside its foreground prompt. */
@@ -51,6 +53,7 @@ export interface ModelOutputMessage {
 export interface StatusMessage {
   type: 'status';
   status: AgentStatus;
+  reviewProgress?: Extract<AgentExecutionRunEventV1, { kind: 'run-progress' }>['reviewProgress'];
   /** Additional details (e.g., error message) */
   detail?: string;
 }
@@ -64,7 +67,10 @@ type AcpToolChildObservationProjector = NonNullable<AcpSessionUpdateCodec['proje
  * Tool call message - agent is calling a tool
  */
 export interface ToolCallMessage {
+  /** A native transcript event can belong to the conversation beyond the foreground turn. */
+  sessionScoped?: true;
   type: 'tool-call';
+  sidechainId?: string;
   toolName: string;
   args: unknown;
   callId: ToolCallId;
@@ -81,6 +87,7 @@ export interface ToolCallMessage {
 /** A running tool's newest live snapshot (see the `tool-progress` runtime event). It is shown, never stored. */
 export interface ToolProgressMessage {
   type: 'tool-progress';
+  sidechainId?: string;
   callId: ToolCallId;
   /** Stable identity of the call whose live snapshot is being updated. */
   callLocalId?: string;
@@ -91,7 +98,9 @@ export interface ToolProgressMessage {
  * Tool result message - result from a tool call
  */
 export interface ToolResultMessage {
+  sessionScoped?: true;
   type: 'tool-result';
+  sidechainId?: string;
   /** Native results correlate by call id and need not repeat the tool name. */
   toolName?: string;
   result: unknown;

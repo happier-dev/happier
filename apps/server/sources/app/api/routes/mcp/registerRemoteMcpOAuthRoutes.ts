@@ -40,6 +40,10 @@ export const MCP_OAUTH_TOKEN_PATH = "/oauth/mcp/token" as const;
 export const MCP_OAUTH_REGISTRATION_PATH = "/oauth/mcp/register" as const;
 
 export const MCP_OAUTH_DEFAULT_SCOPE = "mcp:tools" as const;
+export function hasHomeMcpOAuthScope(scope: string): boolean {
+    return scope.split(/\s+/u).includes(MCP_OAUTH_DEFAULT_SCOPE);
+}
+
 const MCP_OAUTH_TOKEN_TTL_SECONDS = API_TOKEN_OAUTH_CONNECTION_UNUSED_DAYS * 24 * 60 * 60;
 /**
  * The shipped web image's nginx answers a bare 414 above one 8 KiB header buffer, request line
@@ -53,7 +57,7 @@ export type RegisterRemoteMcpOAuthRoutesDependencies = Readonly<{
     fetchClientMetadata?: FetchMcpOAuthClientMetadata;
     resolvePublicBaseUrl?: (request: FastifyRequest) => Promise<string | undefined> | string | undefined;
     /** Somebody is looking at the consent page, so an assistant is about to connect. */
-    onConsentOpened?: () => void;
+    onConsentOpened?: (accountId: string) => void;
 }>;
 
 const AuthorizeQuerySchema = z.object({
@@ -306,6 +310,11 @@ export function registerRemoteMcpOAuthRoutes(
             sendOAuthError(reply, 400, !query.client_id ? "invalid_client" : "invalid_request");
             return;
         }
+        const scope = query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE;
+        if (!hasHomeMcpOAuthScope(scope)) {
+            sendOAuthError(reply, 400, "invalid_scope", "This Home MCP endpoint requires mcp:tools");
+            return;
+        }
         const resource = normalizeOptionalResource(query.resource);
         if (query.resource !== undefined && resource === null) {
             sendOAuthError(reply, 400, "invalid_target", "Requested resource does not match this Home MCP endpoint");
@@ -331,7 +340,7 @@ export function registerRemoteMcpOAuthRoutes(
                 clientName: client.clientName,
                 redirectUri: query.redirect_uri,
                 codeChallenge: query.code_challenge,
-                scope: query.scope?.trim() || MCP_OAUTH_DEFAULT_SCOPE,
+                scope,
                 resource: resource ?? `${publicBaseUrl}/mcp`,
                 state: query.state,
             },
@@ -374,7 +383,7 @@ export function registerRemoteMcpOAuthRoutes(
         }
         const { bearer, expiresAtMs } = await inTx(tx =>
             issueMcpOAuthPendingInTx(tx, "consent", { ...consent, accountId: request.userId }, Date.now()));
-        dependencies.onConsentOpened?.();
+        dependencies.onConsentOpened?.(request.userId);
         const info: McpOAuthWebConsentInfoV1 = {
             clientName: consent.clientName,
             nameOrigin: "app",

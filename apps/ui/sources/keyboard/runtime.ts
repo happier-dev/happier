@@ -22,13 +22,16 @@ type FindKeyboardCommandId = Extract<KeyboardCommandId, `find.${string}`>;
 type ActionKeyboardCommandId = Extract<KeyboardCommandId, `action:${string}` | `session.action:${string}`>;
 export type KeyboardActionInvocation = Readonly<{ targetMode?: KeybindingRule['targetMode'] }>;
 // Ordinary callbacks keep their released zero-argument contract and ignored return values.
-// Find also consumes keyboard events; any handler may explicitly release a chord.
+// Find consumes keyboard events and composer focus can carry its initiating character.
+// Any handler may explicitly release a chord.
 export type KeyboardShortcutHandlers = Partial<{
     [Id in KeyboardCommandId]: Id extends FindKeyboardCommandId
         ? ((event?: NormalizedKeyboardEvent) => void) | ((event?: NormalizedKeyboardEvent) => KeyboardShortcutDisposition)
         : Id extends ActionKeyboardCommandId
             ? ((invocation?: KeyboardActionInvocation) => void) | ((invocation?: KeyboardActionInvocation) => KeyboardShortcutDisposition)
-            : (() => void) | (() => KeyboardShortcutDisposition);
+            : Id extends 'composer.focus'
+                ? ((typedCharacter?: string) => void) | ((typedCharacter?: string) => KeyboardShortcutDisposition)
+                : (() => void) | (() => KeyboardShortcutDisposition);
 }>;
 
 export function isActionKeyboardCommand(commandId: KeyboardCommandId): commandId is ActionKeyboardCommandId {

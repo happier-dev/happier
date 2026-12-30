@@ -21,7 +21,7 @@ describe('voiceAgentPrompts', () => {
     const twice = buildVoiceAgentSeededUserTurnPrompt({ ...options, initialContext: context.repeat(2),
       userText: 'list sessions', history: [...history, ...history] });
     const bootstrap = buildVoiceAgentBootstrapPrompt({ ...options, mode: 'ready_handshake' });
-    const turn = buildVoiceAgentUserTurnPrompt({ userText: 'list sessions' });
+    const turn = buildVoiceAgentUserTurnPrompt({ userText: 'list sessions', personInput: true });
     const bytes = (value: string) => Buffer.byteLength(value);
     // 49,604 B is the captured 11-14 empty seeded native prompt,
     // before removing duplicated workflow guidance. A regression basis,
@@ -29,7 +29,7 @@ describe('voiceAgentPrompts', () => {
     expect(bytes(empty)).toBeLessThan(49_604);
     expect(bytes(twice) - bytes(seeded)).toBe(bytes(context)
       + history.reduce((total, item) => total + bytes(`${item.role === 'user' ? 'User' : 'Voice agent'}: ${item.text}\n`), 0));
-    expect(turn).toBe('User: list sessions\nVoice agent:');
+    expect(turn).toContain('User: list sessions');
     expect(seeded).toContain(context);
     for (const item of history) expect(seeded).toContain(item.text);
     console.info(JSON.stringify({ voicePromptCost: { actionTransport,

@@ -2,11 +2,12 @@ import * as React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Text } from '@/components/ui/text/Text';
+import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
 import { DefaultBackButton } from '@/components/navigation/Header';
 import { normalizePluginUiSettingsPageBindingV1 } from '@happier-dev/protocol/plugins/ui';
 import { EMPTY_PLUGIN_UI_PROJECTION, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { getSettingsStackScreenDefinitions, resolveSettingsRouteParentPathname, shouldShowSettingsParentBackButton } from './settingsRouteRegistry';
+import { getSettingsStackScreenDefinitions, resolveSettingsRouteParentPathname, shouldShowSettingsParentBackButton, useSettingsParentBack } from './settingsRouteRegistry';
 
 import {
     clearActiveUnsavedChangesGuard,
@@ -338,6 +339,36 @@ describe('a plugin Settings page reached without history', () => {
             settingsPage('acme.channels', 'routing', { kind: 'plugin', id: { pluginId: 'acme.channels', localId: 'routing' } }),
         ].map((entry) => [entry.id, entry])),
     };
+
+    it('shows Back in the wide rail when Channels Settings was opened from a conversation', async () => {
+        pathnameState.value = '/settings/plugins/acme.channels/channels';
+        paramsState.settingsReturn = '1';
+        function WideRailBack() {
+            const parent = useSettingsParentBack('channels-settings-test');
+            return shouldShowSettingsParentBackButton({ ...parent, hideOnTopLevel: true })
+                ? <Text onPress={parent.goToParent}>Back</Text>
+                : null;
+        }
+        let tree!: ReactTestRenderer;
+        await act(async () => {
+            tree = create(
+                <AppShellPluginUiProjectionValueProvider value={{
+                    pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
+                    machineId: null, serverId: null, platform: 'web', accountLifetime: null,
+                    reloadConnectedAccountProjection() {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables() {},
+                }}>
+                    <WideRailBack />
+                </AppShellPluginUiProjectionValueProvider>,
+            );
+        });
+        try {
+            const onPress = tree.root.findAllByType(Text)[0]?.props.onPress;
+            if (!onPress) throw new Error('Back did not expose a press handler');
+            await act(async () => { onPress(createNativePressEvent({ locationX: 0, locationY: 0 })); });
+            expect(backSpy).toHaveBeenCalledOnce();
+            expect(dismissToSpy).not.toHaveBeenCalled();
+        } finally { await act(async () => { tree.unmount(); }); }
+    });
 
     async function pressBack(pathname: string): Promise<string[]> {
         pathnameState.value = pathname;

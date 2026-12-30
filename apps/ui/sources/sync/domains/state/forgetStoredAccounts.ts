@@ -1,9 +1,12 @@
 import { Platform } from 'react-native';
 
+import { forgetCachedMachineDoctorSnapshots } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
+import { forgetStoredQuestionConsultations } from '@/components/questions/askSomebody/consultationState';
+
 import { storedKeyNamesAccount, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileLegacyServerIds } from '@/sync/domains/server/serverProfiles';
 
-import { deleteBrowserRecordsWhere } from './browserRecordStorage';
+import { forgetRecentMachinePaths } from './authoringMemoryPersistence';
 import { getPersistenceStorage, publishPersistenceStorageCleared, usesVolatileBrowserStorage } from './persistenceStorage';
 import { prepareWarmCacheEncryptionKey } from './warmCacheEncryptionKey';
 import { forgetAccountWarmCache, forgetWarmCacheWhere } from './warmCachePersistence';
@@ -26,15 +29,55 @@ function storedKeysOf(accounts: StoredAccounts): (key: string) => boolean {
 }
 
 /**
- * Removes only the saved lists (Sessions, computers, usage): copies the Home gives again after the next sign-in.
- * Best effort: leaving never waits for them.
+ * Removes saved lists (Sessions, computers, usage), plus recent folders and Doctor results on the web.
+ * The browser waits for the Account's IndexedDB projection to be removed before leaving.
  */
-export function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): void {
+export async function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>): Promise<void> {
+    const matches = storedKeysOf(accounts);
+    const outcomes = await Promise.allSettled([
+        removeStoredConsultations(matches),
+        forgetAccountLists(accounts, matches),
+    ]);
+    const failure = outcomes.find(result => result.status === 'rejected');
+    if (failure) throw new SavedListsRemovalError(failure.reason);
+}
+
+async function forgetAccountLists(
+    accounts: Readonly<{ homeIds: readonly string[]; accountId: string }>, matches: (key: string) => boolean,
+): Promise<void> {
     if (Platform.OS === 'web') {
-        for (const homeId of accounts.homeIds) forgetAccountWarmCache(homeId, accounts.accountId);
+        const removed = await Promise.all(accounts.homeIds.map(async serverId => {
+            const scope = { serverId, accountId: accounts.accountId };
+            forgetRecentMachinePaths(scope);
+            forgetCachedMachineDoctorSnapshots(scope);
+            return forgetAccountWarmCache(serverId, accounts.accountId);
+        }));
+        if (removed.some(result => !result)) throw new SavedListsRemovalError();
         return;
     }
-    forgetWarmCacheWhere(storedKeysOf(accounts));
+    await forgetWarmCacheWhere(matches);
+    await forgetStoredCovers(matches);
+}
+
+async function removeStoredConsultations(matches: (key: string) => boolean): Promise<void> {
+    forgetStoredQuestionConsultations(matches);
+}
+
+export function forgetStoredAccountConsultations(accounts: StoredAccounts): void {
+    forgetStoredQuestionConsultations(storedKeysOf(accounts));
+}
+
+export class SavedListsRemovalError extends Error {
+    constructor(cause?: unknown) {
+        super('saved_lists_removal_failed', { cause });
+        this.name = 'SavedListsRemovalError';
+    }
+}
+
+/** Present a failure to remove the Account's rebuildable lists. */
+export async function reportSavedListsRemovalFailure(): Promise<void> {
+    const [{ Modal }, { t }] = await Promise.all([import('@/modal'), import('@/text')]);
+    Modal.alert(t('settingsAccount.storedDataKeptTitle'), t('settingsAccount.savedListsKeptBody'));
 }
 
 /**
@@ -47,13 +90,34 @@ export function forgetStoredLists(accounts: Readonly<{ homeIds: readonly string[
  */
 export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<void> {
     const matches = storedKeysOf(accounts);
+    const failures = await Promise.allSettled([
+        removeStoredConsultations(matches),
+        forgetOtherStoredAccountData(matches),
+        forgetStoredCovers(matches),
+        // Right after a start the phone's cache opens only once its key is read.
+        prepareWarmCacheEncryptionKey(),
+    ]);
+    const failure = failures.find(result => result.status === 'rejected');
+    // A pending draft flush belongs to the old Account. Wait for it before removing its stored records.
+    if (!await forgetWarmCacheWhere(matches)) throw new SavedListsRemovalError(failure?.reason);
+    if (failure) throw failure.reason;
+}
+
+async function forgetStoredCovers(matches: (key: string) => boolean): Promise<void> {
+    if (Platform.OS === 'web') return;
+    try {
+        const { forgetNativeAccountCoversWhere } = await import('@/sync/runtime/files/nativeCacheFileSink');
+        await forgetNativeAccountCoversWhere(matches);
+    } catch (cause) {
+        throw new SavedListsRemovalError(cause);
+    }
+}
+
+async function forgetOtherStoredAccountData(matches: (key: string) => boolean): Promise<void> {
     const { forgetSessionDrafts } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
     await forgetSessionDrafts(matches);
     const storage = getPersistenceStorage();
     for (const key of storage.getAllKeys()) if (matches(key)) storage.delete(key);
-    // Right after a start the phone's cache opens only once its key is read.
-    await prepareWarmCacheEncryptionKey();
-    const listsRemoved = forgetWarmCacheWhere(matches);
     (await import('@/sync/domains/workflows/workflowPinnedOutputs')).forgetWorkflowPinnedOutputs(matches);
     // Projections that already read a removed value read the device again.
     publishPersistenceStorageCleared();
@@ -64,6 +128,4 @@ export async function forgetStoredAccounts(accounts: StoredAccounts): Promise<vo
         ]);
         await Promise.all([pictureStore.forgetAccounts(matches), notificationSoundRecords.forgetAccounts(matches)]);
     }
-    if (Platform.OS === 'web' && !usesVolatileBrowserStorage()) await deleteBrowserRecordsWhere(matches);
-    if (!listsRemoved) throw new Error('Saved lists could not be removed from this device');
 }

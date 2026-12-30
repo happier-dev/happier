@@ -2236,7 +2236,14 @@ describe('canonical plugin manifest ingestion', () => {
       })],
     });
 
-    // A file opens beside a Session or a Project, never as a page of the App.
+    expect(ingestPluginManifestV2(manifest({
+      contributes: {
+        ui: { renderers: [renderer], views: [{ ...view, target: { kind: 'app' } }] },
+        openableContentViewers: [viewer],
+      },
+    }))).toEqual({ ok: true, manifest: expect.any(Object) });
+
+    // The App's openable-content view occupies the Artifact body.
     expect(ingestPluginManifestV2(manifest({
       contributes: {
         ui: { renderers: [renderer], views: [{ ...view, container: 'appPage', target: { kind: 'app' } }] },

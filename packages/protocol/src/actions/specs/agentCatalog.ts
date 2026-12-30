@@ -16,6 +16,7 @@ import { AcpBackendApprovalInputSchema, projectAcpBackendApprovalInput } from '.
 import { AgentsBackendsListOutputSchema } from '../agentBackendInventory.js';
 import { BackendTargetKeySchema } from '../../backends/targets/backendTargetRef.js';
 import { BackendTargetKeyV2Schema } from '../../backends/targets/backendTargetRefV2.js';
+import { AgentExecutionTargetV1Schema } from '../../agents/executionTargetV1.js';
 import { ConnectedServiceBindingsV2IngressSchema } from '../../connect/connectedServiceBindings.js';
 import { AgentModelsProbeObservationSchema, AgentSessionModesProbeObservationSchema, AgentConfigOptionsProbeObservationSchema } from '../../capabilities/agentProbeObservation.js';
 import { AgentModelSearchRankSchema } from '../../models/descriptor.js';
@@ -136,7 +137,14 @@ export function inventoryOutputWithProbeObservation(observationSchema: z.ZodMini
 const AGENT_SPAWN_OPTIONS_TARGET_GUIDANCE =
   'Supply agentId or backendTargetKey from agents.backends.list for the selected Agent. machineId alone does not select an Agent.';
 
+export const HomeCloudModelsListSelectionSchema = lazyZodSchema(() => z.strictObject({
+  agentTarget: AgentExecutionTargetV1Schema,
+  connectedServices: ConnectedServiceBindingsV2IngressSchema,
+}));
+export type HomeCloudModelsListSelection = z.output<typeof HomeCloudModelsListSelectionSchema>;
+
 export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
+  homeCloud: z.optional(HomeCloudModelsListSelectionSchema),
   purpose: z.optional(z.enum(['scm_diff_summary', 'llm_task_runner'])),
   /** `llm_task_runner`: the background task whose runner to resolve on the machine. */
   task: z.optional(LlmTaskIdV1Schema),
@@ -154,6 +162,12 @@ export const AgentsModelsListInputSchema = lazyZodSchema(() => z.strictObject({
   limit: z.optional(z.number().check(z.int(), z.minimum(1))),
   probe: z.optional(AgentInventoryProbeInputSchema),
 }).check(z.superRefine((value, ctx) => {
+  if (value.homeCloud) {
+    if (Object.entries(value).some(([key, field]) => key !== 'homeCloud' && key !== 'limit' && field !== undefined)) {
+      ctx.addIssue({ code: 'custom', message: 'A Home catalog takes only a Home selection and a limit', path: ['homeCloud'] });
+    }
+    return;
+  }
   if (value.purpose === 'llm_task_runner') {
     if (!value.machineId || !value.task || value.agentId || value.backendTargetKey || value.probe || value.limit !== undefined
       || value.discoveryTargetKey || value.modelSelector) {
@@ -469,7 +483,9 @@ function createAgentCatalogActionSpecs() {
     ] },
   } satisfies PreNormalizedActionSpec,
   {
-    id: 'agents.models.list', executionPlacement: 'machine', approval: {result: 'required'},
+    id: 'agents.models.list', executionPlacement: 'machine', executionPlacements: ['machine', 'account'],
+    executionPlacementForInput: input => 'homeCloud' in readRecord(input) ? 'account' : 'machine',
+    approval: {result: 'required'},
     originalExecution: { machineAdmission: 'requester_use' },
     title: 'List agent models',
     sideEffectClass: 'read',
@@ -730,6 +746,7 @@ function createAgentInventoryActionSpecs() {
         { path: 'serverId', title: 'Home id (optional)', widget: 'text' },
         { path: 'agentId', title: 'Agent id (optional)', widget: 'text' },
         { path: 'refresh', title: 'Refresh inventory', widget: 'boolean' },
+        { path: 'sessionSource', title: 'Where Sessions run', widget: 'select', options: [{ value: 'cloud', label: 'In the Agent’s cloud' }] },
       ],
     },
     inputSchema: MachinesAgentsListInputSchema,

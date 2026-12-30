@@ -129,14 +129,15 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
         }
         case "backup_vault_lapse_notice": {
             const heading = message.phase === "read_only"
-                ? "Your Backup Vault is now read-only"
+                ? "Your Backup Vault subscription has lapsed"
                 : "Your Backup Vault backups are scheduled for deletion";
             const document = renderDocument({
                 heading,
                 paragraphs: [
                     message.phase === "read_only"
-                        ? "Your Vault subscription has lapsed. Existing backups remain available to read, but new backups are paused."
+                        ? "Your Vault subscription has lapsed. New backups are paused."
                         : "Your Vault subscription is still inactive. Restore it before the deletion date to keep your backups.",
+                    `Read access during the lapse ends at ${formatAuthEmailUtcTimestampV1(message.readAccessEndsAt)}.`,
                     `Your Vault backups will be deleted no sooner than ${formatAuthEmailUtcTimestampV1(message.deletionAt)}.`,
                 ],
                 closing: ["Open Happier to review your Vault subscription and backups."],
@@ -208,7 +209,14 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
         }
         case "invitation": {
             const cid = "invitation-qr@happier";
-            const content = await QRCode.toBuffer(message.joinUrl, { type: "png", errorCorrectionLevel: "M", scale: 6 });
+            const content = await QRCode.toBuffer(message.joinUrl, { type: "png", errorCorrectionLevel: "M", scale: 6 })
+                .catch((error: unknown) => {
+                    // The QR encoder provides a message, rather than a code, for URL capacity errors.
+                    if (error instanceof Error && error.message === "The amount of data is too big to be stored in a QR Code") {
+                        return null;
+                    }
+                    throw error;
+                });
             const document = renderDocument({
                 heading: message.teamName ? `Join ${message.teamName}` : `Join ${message.homeName}`,
                 paragraphs: [
@@ -225,13 +233,18 @@ export async function renderAuthEmailV1(message: AuthEmailMessage): Promise<Rend
                     `This invitation expires on ${formatAuthEmailUtcTimestampV1(message.expiresAt)}.`,
                 ],
                 action: { label: "Preview invitation", url: message.joinUrl },
-                qrContentId: cid,
-                closing: ["Opening this link previews the invitation. You join only after choosing to accept it."],
+                ...(content ? { qrContentId: cid } : {}),
+                closing: [
+                    "Opening this link previews the invitation. You join only after choosing to accept it.",
+                    ...(content === null ? ["This invitation has no QR code."] : []),
+                ],
             });
             return {
                 subject: message.teamName ? `Invitation to ${message.teamName}` : `Invitation to ${message.homeName}`,
                 ...document,
-                attachments: [{ filename: "invitation.png", contentType: "image/png", contentDisposition: "inline", cid, content }],
+                ...(content ? { attachments: [{
+                    filename: "invitation.png", contentType: "image/png", contentDisposition: "inline", cid, content,
+                }] } : {}),
             };
         }
     }

@@ -341,6 +341,7 @@ export function synthesizeSelectionListRenderPlan(
             }
             case 'error': {
                 const failure = state.error instanceof SelectionListSectionFailure ? state.error : undefined;
+                const retry = failure?.onRetry ?? state.retry;
                 plan.push({
                     ...baseEntry,
                     options,
@@ -352,8 +353,8 @@ export function synthesizeSelectionListRenderPlan(
                     hint: failure?.hint ?? descriptor.errorHint,
                     isStale: options.length > 0,
                     ...(failure?.causeKey !== undefined ? { failureCauseKey: failure.causeKey } : {}),
-                    ...(descriptor.retryLabel !== undefined && failure?.retryable !== false && state.retry !== undefined
-                        ? { retry: { label: descriptor.retryLabel, onPress: state.retry } }
+                    ...(descriptor.retryLabel !== undefined && failure?.retryable !== false && retry !== undefined
+                        ? { retry: { label: descriptor.retryLabel, onPress: retry } }
                         : {}),
                 });
                 continue;

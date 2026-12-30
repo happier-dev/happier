@@ -94,16 +94,19 @@ export function createDataTeardownForHost(host: DataTeardownHost) {
                 if (!row || row.targetLink.role !== 'data' || row.targetLink.source.kind !== 'plugin') return failure('target_mismatch');
                 const retained = readWorkflowDataCreationResult(await request.readWorkflowInvocation(reference), reference);
                 const source = row.targetLink.source.contribution;
-                if (retained.input.serverId !== input.serverId || retained.input.environmentId !== input.environmentId
-                    || retained.input.targetLinkId !== input.targetLinkId || !sameStrictJsonValue(source, retained.result.source)) return failure('target_mismatch');
-                const principal = retained.input.credentialPrincipal;
-                if (principal.kind !== 'account' || principal.target.kind !== 'account') return failure('deployment_access_denied');
+                if ((retained.input && retained.input.serverId !== input.serverId) || retained.link.environmentId !== input.environmentId
+                    || retained.link.targetLinkId !== input.targetLinkId || !sameStrictJsonValue(source, retained.result.source)) return failure('target_mismatch');
+                const platform = retained.input ?? row.content;
+                if (!retained.input && platform?.providerIdentity?.providerAccountId !== retained.result.providerIdentity.providerAccountId)
+                    return failure('target_mismatch');
+                const principal = platform?.credentialPrincipal;
+                if (principal?.kind !== 'account' || principal.target.kind !== 'account') return failure('deployment_access_denied');
                 if (!host.acquirePluginRuntimeRegistryLease) return failure('unsupported_action');
                 const content = DeploymentDataTeardownContentV1Schema.parse({ machines: [], images: [], machineResults: [], steps: [],
                     platform: { credentialPrincipal: principal, providerIdentity: retained.result.providerIdentity,
                         providerEnvironment: retained.result.providerEnvironment,
-                        ...(retained.input.repositoryAccess ? { repositoryAccess: retained.input.repositoryAccess } : {}),
-                        ...(retained.input.preparedNative ? { preparedNative: retained.input.preparedNative } : {}),
+                        ...(platform?.repositoryAccess ? { repositoryAccess: platform.repositoryAccess } : {}),
+                        ...(platform?.preparedNative ? { preparedNative: platform.preparedNative } : {}),
                         targetLinkRevision: input.expectedTargetLinkRevision, observation: existing?.success ? existing.data.platform.observation : { v: 1, state: 'queued', observedAtMs: Date.now() },
                         dataCreation: { reference, deleteAction: retained.result.deleteAction, operands: retained.result.operands,
                             retainedProviderResource: existing?.success ? existing.data.platform.dataCreation.retainedProviderResource

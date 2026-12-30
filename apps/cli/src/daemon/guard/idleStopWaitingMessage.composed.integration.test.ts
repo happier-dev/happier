@@ -1,10 +1,40 @@
 import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, RequestOptions } from 'node:http';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { ExecutionRunGetResponseSchema, ExecutionRunStartResponseSchema, decodePlainMachineStoredContent } from '@happier-dev/protocol';
 import { MachineUpdateMetadataRequestSchema, MachineUpdateMetadataResponseSchema } from '@happier-dev/protocol/machines/metadataUpdate';
 import { Socket } from 'socket.io-client';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionStopRecordV1StoredSchema } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
+import { fetchSessionSystemRecordsPage } from '@/session/transport/http/sessionSystemRecordsHttp';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { withSessionInputRequestV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { answersMessageSentDuringIdleStop, startIdleStopComputer } from './idleStopWaitingMessage.testkit';
+
+const holdGuardReply = vi.hoisted(() => ({ current: undefined as ((method: string) => Promise<void> | undefined) | undefined }));
+
+vi.mock('node:http', async importOriginal => {
+  const http = await importOriginal<typeof import('node:http')>();
+  const request = ((options: RequestOptions | string | URL, ...args: unknown[]) => {
+    const reply = args[0];
+    if (!holdGuardReply.current || typeof options !== 'object' || options instanceof URL
+      || options.path !== '/v1/session-rpc/call' || typeof reply !== 'function') {
+      return Reflect.apply(http.request, http, [options, ...args]);
+    }
+    let method: string | undefined;
+    const outgoing = http.request(options, async (incoming: IncomingMessage) => {
+      if (method) await holdGuardReply.current?.(method);
+      reply(incoming);
+    });
+    const send = outgoing.end;
+    outgoing.end = ((body: unknown, ...endArgs: unknown[]) => {
+      if (typeof body === 'string') method = JSON.parse(body).packet?.method;
+      return Reflect.apply(send, outgoing, [body, ...endArgs]);
+    }) as typeof outgoing.end;
+    return outgoing;
+  }) as typeof http.request;
+  return { ...http, request };
+});
 
 vi.mock('node:fs/promises', async importOriginal => {
   const filesystem = await importOriginal<typeof import('node:fs/promises')>();
@@ -129,4 +159,44 @@ it('keeps an idle Session running while a task it handed off still works, and th
       { timeout: 30_000, interval: 250 });
     await vi.waitFor(async () => expect((await readRun()).status).not.toBe('running'), { timeout: 30_000, interval: 250 });
   } finally { observed.mockRestore(); }
+}, 300_000);
+
+it('keeps the person’s stop when an idle notice is still settling', async () => {
+  const { fixture, person, startSession, waitForIdleStop } = computer;
+  const sessionId = await startSession('IDLE_STOP_PERSON_FIRST');
+  const idleSessionId = await startSession('IDLE_STOP_COMPUTER_ONLY');
+  const method = `${sessionId}:${SESSION_RPC_METHODS.SESSION_GUARD_NOTICE}`;
+  const releaseNotice = Promise.withResolvers<void>();
+  let receivedNotice = false;
+  const hold = (received: string) => {
+    if (received !== method) return;
+    receivedNotice = true;
+    return releaseNotice.promise;
+  };
+  holdGuardReply.current = hold;
+  const send = Socket.prototype.emitWithAck;
+  const wire = vi.spyOn(Socket.prototype, 'emitWithAck').mockImplementation(async function (this: Socket, event, ...args) {
+    const response = await send.call(this, event, ...args);
+    if (event === 'rpc-call') await hold((args[0] as { method: string }).method);
+    return response;
+  });
+  const readStops = async (target: string) => {
+    const page = await runWithServerHttpBaseUrl(fixture.home.baseUrl, () => fetchSessionSystemRecordsPage({
+      token: fixture.home.token, sessionId: target, namespace: 'activity', kind: 'session_stop.v1',
+    }));
+    return page.records.map(({ content }) => SessionStopRecordV1StoredSchema.parse(content.t === 'plain' ? content.v : undefined));
+  };
+  try {
+    await waitForIdleStop(sessionId, () => receivedNotice);
+    expect(await readStops(sessionId)).toMatchObject([{ rule: 'idle_sessions', status: 'requested' }]);
+    expect(await person('session.stop', { sessionId })).toMatchObject({ ok: true });
+    releaseNotice.resolve();
+    await vi.waitFor(async () => expect(await readStops(idleSessionId))
+      .toMatchObject([{ rule: 'idle_sessions', status: 'stopped' }]), { timeout: 150_000, interval: 250 });
+    expect(await readStops(sessionId)).toMatchObject([{ rule: 'idle_sessions', status: 'cancelled' }]);
+  } finally {
+    releaseNotice.resolve();
+    wire.mockRestore();
+    holdGuardReply.current = undefined;
+  }
 }, 300_000);

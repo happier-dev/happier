@@ -67,19 +67,23 @@ export async function probeDaemonAuthenticatedControl(input: Readonly<{
   return await pingAuthenticatedControl(input);
 }
 
+type DaemonPublicationCoordinates = Readonly<{
+  pid: number;
+  httpPort: number;
+  controlToken?: string;
+  machineControlReady?: boolean;
+  processBirth?: unknown;
+}>;
+
 export type DaemonPublicationPresenceInspection = Readonly<
   | { status: 'running'; hiddenPid: boolean; controlVerified: boolean; machineControlReady?: boolean }
   | { status: 'not_running' | 'unverified' }
 >;
 
 /** Coarse publication presence, shared by status projections and confirmed stop. */
-export async function inspectDaemonPublicationPresence(input: Readonly<{
-  pid: number;
-  httpPort: number;
-  controlToken?: string;
-  machineControlReady?: boolean;
-  timeoutMs: number;
-}>): Promise<DaemonPublicationPresenceInspection> {
+export async function inspectDaemonPublicationPresence(
+  input: DaemonPublicationCoordinates & Readonly<{ timeoutMs: number }>,
+): Promise<DaemonPublicationPresenceInspection> {
   const pidPresent = isPidPresent(input.pid);
   const liveness = input.controlToken
     ? await probeDaemonAuthenticatedControl({ ...input, controlToken: input.controlToken })
@@ -91,6 +95,20 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
   // now names another Happier daemon. A refused listener remains distinct.
   if (liveness === 'foreign_control') return { status: 'not_running' };
   if (!pidPresent) return { status: liveness === 'unreachable' ? 'unverified' : 'not_running' };
+
+  // Before control exists, the publication's own birth witness can identify even a renamed
+  // launcher. It only proves this process exists and never authorizes control or confirms readiness.
+  if (input.httpPort === 0 && !input.controlToken && input.processBirth !== undefined) {
+    const { inspectProcessBirthWitness, ProcessBirthWitnessSchema } = await import('./processIdentity');
+    const witness = ProcessBirthWitnessSchema.safeParse(input.processBirth).data;
+    if (witness?.pid === input.pid) {
+      const birth = await inspectProcessBirthWitness(witness);
+      if (birth.status === 'same') {
+        return { status: 'running', hiddenPid: false, controlVerified: false, machineControlReady: false };
+      }
+      if (birth.status === 'absent' || birth.status === 'reused') return { status: 'not_running' };
+    }
+  }
 
   // A reused PID is not the published daemon. Keep platform identity discovery
   // at this owner so status, start and stop consume the same evidence.
@@ -111,7 +129,7 @@ export async function inspectDaemonPublicationPresence(input: Readonly<{
 }
 
 export async function inspectPublishedDaemonPresence(
-  state: Readonly<{ pid: number; httpPort: number; controlToken?: string; machineControlReady?: boolean }>,
+  state: DaemonPublicationCoordinates,
 ): Promise<DaemonPublicationPresenceInspection> {
   return await inspectDaemonPublicationPresence({ ...state, timeoutMs: resolveDaemonPingTimeoutMs() });
 }

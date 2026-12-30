@@ -24,6 +24,8 @@ export async function answerGoalDuringTurn(
   void settled.then(readFailure, () => 'action_failed').then(code => {
     if (accepted && code) showLateFailure(code === 'native_goal_turn_stopped'
       ? 'The goal was not started because the turn was stopped.'
+      : code === 'native_goal_control_unavailable'
+      ? 'The goal was not changed because the Agent stopped before its turn ended.'
       : `The goal change accepted during the turn did not take effect (${code}).`);
   });
   return await Promise.race([settled, waits]);

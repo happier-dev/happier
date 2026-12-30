@@ -7,7 +7,7 @@ import {
     useSessionPeopleFollow,
     type SessionPeopleFollowDirection,
 } from '@/components/sessions/collaboration/SessionPeopleFollowSections';
-import { SessionFollowUnavailableNotice } from '@/components/sessions/follow/SessionFollowUnavailableNotice';
+import { SessionFollowRouteAvailability } from '@/components/sessions/follow/SessionFollowRouteAvailability';
 import { SessionInvalidLinkFallback } from '@/components/sessions/shell/SessionInvalidLinkFallback';
 import { buildScopedSessionRouteHref, readSessionRouteServerId } from '@/hooks/session/sessionRouteServerScope';
 import { normalizeSessionId } from '@/sync/domains/session/normalizeSessionId';
@@ -36,9 +36,6 @@ export function SessionFollowPeopleScreen() {
     const sessionId = normalizeSessionId(params.id);
     const serverId = readSessionRouteServerId(params);
     const direction = readDirection(params.direction);
-    const target = React.useMemo(() => ({ serverId: serverId ?? '', sessionId: sessionId ?? '' }), [serverId, sessionId]);
-    const people = useSessionPeopleFollow(target);
-    const machineId = useSessionSelector(sessionId ?? '', serverId ?? undefined, selectSessionOwnerMachineId);
     const back = React.useCallback(() => {
         if (!sessionId || !serverId) return;
         safeRouterBack({ router, fallbackHref: buildScopedSessionRouteHref({ sessionId, serverId }) as Href });
@@ -46,13 +43,22 @@ export function SessionFollowPeopleScreen() {
     if (!sessionId || !serverId || !direction) return <SessionInvalidLinkFallback />;
     const title = direction === 'followers' ? t('session.collaboration.pane.followersTitle') : t('session.follow.sources.title');
     const header = <Stack.Screen options={{ headerShown: true, title }} />;
-    if (!people.enabled) return <>{header}<SessionFollowUnavailableNotice onBack={back} /></>;
-    return <>
-        {header}
-        <SessionPeopleFollowSheet target={target} direction={direction} people={people}
-            machineId={machineId}
-            host={{ kind: 'page', onClose: back }} />
-    </>;
+    return <SessionFollowRouteAvailability serverId={serverId} header={header} onBack={back}>
+        <FollowPeoplePage serverId={serverId} sessionId={sessionId} direction={direction} onClose={back} />
+    </SessionFollowRouteAvailability>;
+}
+
+function FollowPeoplePage({ serverId, sessionId, direction, onClose }: Readonly<{
+    serverId: string;
+    sessionId: string;
+    direction: SessionPeopleFollowDirection;
+    onClose: () => void;
+}>) {
+    const target = React.useMemo(() => ({ serverId, sessionId }), [serverId, sessionId]);
+    const people = useSessionPeopleFollow(target);
+    const machineId = useSessionSelector(sessionId, serverId, selectSessionOwnerMachineId);
+    return <SessionPeopleFollowSheet target={target} direction={direction} people={people}
+        machineId={machineId} host={{ kind: 'page', onClose }} />;
 }
 
 export { SessionFollowPeopleScreen as WorkspaceRouteBody };

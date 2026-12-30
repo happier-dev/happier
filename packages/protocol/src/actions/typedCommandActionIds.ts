@@ -55,6 +55,41 @@ export function asksDespiteTypedCommandV1(actionId: string): boolean {
   return ASKS_DESPITE_TYPED_COMMAND.has(actionId);
 }
 
+/**
+ * A person's own press in the App is their yes. Of the Actions that declare `uiConfirmation: 'policy'`, only these and the
+ * ones that can't be undone still ask once. The list adds no question to an Action without that declaration.
+ */
+const ASKS_DESPITE_APP_PRESS: ReadonlySet<string> = new Set<ActionId>([
+  ...LETS_OTHERS_IN, ...SHOWS_WHAT_THE_HOST_FOUND,
+  // Destruction, withdrawal, interrupted work or removal of a recovery path.
+  'deployments.broker.credentials.withdraw', 'registries.sources.delete', 'projects.worker.copy.retire',
+  'widgets.area.layout.delete', 'widgets.definition.delete', 'widgets.fragment.delete',
+  'launch_profiles.delete', 'launch_profiles.legacy.convert', 'launch_profiles.legacy.resolve_conflict',
+  'mcp.servers.delete', 'skills.machine.uninstall', 'providers.connections.delete',
+  'remote_hosts.daemon.stop', 'remote_hosts.relay.stop', 'remote_hosts.tunnel.stop',
+  'account.signOut', 'notifications.push.tokens.remove', 'machines.agents.uninstall',
+  'homes.clientCertificate.remove', 'machines.terminal.close', 'machines.terminal.restart', 'machines.processes.kill',
+  'machines.reboot', 'workspace.sync.relationship.terminate', 'memory.clear_index', 'agents.acp.backends.delete',
+  'plugins.uninstall', 'plugins.sessionHooks.uninstall', 'plugins.settings.reset', 'plugin.webhook.delivery.discard',
+  'account.identity.disconnect', 'machines.managed.cancel', 'machines.setup.remove',
+  'machines.managed.rebuild', 'machines.managed.retire', 'teams.archive', 'teams.groups.members.remove',
+  // Changes to spend or running capacity.
+  'billing.plan.change', 'billing.plan.cancel', 'deployments.services.copies', 'machines.managed.resize',
+  // Changes to access or the audience for content.
+  'deployments.broker.credentials.set', 'providers.connections.endpoint.set', 'widgets.item.network.set', 'widgets.snapshot.post',
+  'remote_hosts.relay.configure', 'machines.homeClientCertificate.set', 'machines.access.prepareKeys',
+  'machines.agentIsolation.set', 'machines.setup.adminAccess.set', 'machines.reachability.configure',
+  'plugin.webhook.endpoint.credential.private.write', 'machines.managed.credentials.install',
+  'store.publish', 'store.listing.publish_version', 'store.listing.update_metadata', 'store.withdraw',
+  // A prepared review shows the work or code the host will run.
+  'deployments.promote', 'notifications.test', 'agents.acp.backends.installFromRegistry', 'plugins.install', 'plugins.sessionHooks.install',
+  'machines.setup.apply', 'machines.setup.updates.apply', 'machines.setup.updates.rollout', 'teams.setup.run',
+]);
+
+export function asksDespiteAppPressV1(actionId: string): boolean {
+  return ASKS_DESPITE_APP_PRESS.has(actionId);
+}
+
 /** Whether a person is asked by default after typing this command. Small enough for a help page, unlike the approval policy. */
 export function asksAfterTypedCommandV1(spec: Pick<ActionSpec, 'id' | 'approvalPolicy' | 'irreversible' | 'safety'>): boolean {
   const { approvalPolicy: policy } = spec;

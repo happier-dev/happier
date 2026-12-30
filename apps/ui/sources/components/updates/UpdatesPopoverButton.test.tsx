@@ -3,7 +3,7 @@ import { Pressable } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { UpdatesSummary } from '@/updates/items/buildUpdatesSummary';
@@ -138,6 +138,26 @@ function updatableStudio() {
 const { UpdatesPopoverButton } = await import('./UpdatesPopoverButton');
 
 describe('UpdatesPopoverButton', () => {
+    it('opens the developer pill on fixture machines and keeps Update off the live transport', async () => {
+        await activateAccount();
+        seedMachines([updatableStudio()]);
+        rpc.machineRpc.mockClear();
+        const { default: UpdatesDemoScreen } = await import('@/app/(app)/dev/updates-demo');
+        const screen = await renderScreen(<UpdatesDemoScreen />);
+        await screen.pressByTestIdAsync('updates-demo.pill.available');
+        const overlay = await vi.waitFor(() => {
+            const popovers = screen.findAllByTestId('updates.content.popover');
+            expect(popovers.length).toBeGreaterThan(1);
+            return popovers[0]!;
+        });
+        expect(overlay.findAllByProps({ testID: 'updates.machine.thisComputer' }).length).toBeGreaterThan(0);
+        await act(async () => {
+            overlay.findAllByProps({ testID: 'updates.machine.thisComputer.action' })
+                .find(node => typeof node.props.onPress === 'function')!.props.onPress();
+        });
+        expect(rpc.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE)).toHaveLength(0);
+    });
+
     afterEach(async () => {
         standardCleanup();
         await connection?.dispose(); connection = undefined;
@@ -219,12 +239,17 @@ describe('UpdatesPopoverButton', () => {
         expect(screen.findAll((node) => typeof node.type === 'string' && node.props?.children === '3').length).toBeGreaterThan(0);
     });
 
-    it('pressing Update on another machine confirms once, then runs it inline: no approval request, the popover stays open', async () => {
+    it('pressing Update on another machine runs it inline without a confirmation: no approval request, the popover stays open', async () => {
         await activateAccount();
         modal.confirm.mockClear();
         rpc.machineRpc.mockClear();
         seedMachines([updatableStudio()]);
-        const screen = await renderScreen(<UpdatesPopoverButton summary={TWO} variant="pill" testID="pill" />);
+        const { useUpdatesSummary } = await import('@/updates/useUpdatesSummary');
+        function Entry() {
+            return <UpdatesPopoverButton summary={useUpdatesSummary()} variant="pill" testID="pill" />;
+        }
+        const screen = await renderScreen(<Entry />);
+        await vi.waitFor(() => expect(screen.findHostByTestId('pill')).not.toBeNull());
         await act(async () => {
             await screen.findByTestId('pill')?.props.onPress({});
         });
@@ -234,16 +259,29 @@ describe('UpdatesPopoverButton', () => {
         });
         expect(screen.findAllByTestId('updates.row.studio:happier-cli').length).toBe(0);
         await screen.pressByTestIdAsync('updates.machine.machine:studio.action');
-        // The Action's default (no explicit Ask-first preference) is one present-user confirmation (a559acc1ca),
-        // not a deferred approval request.
         const updates = () => rpc.machineRpc.mock.calls.filter(([request]) => request.method === RPC_METHODS.MACHINES_CLI_UPDATE_REMOTE);
         await vi.waitFor(() => expect(updates()).toHaveLength(1));
         expect(updates()[0]![0]).toMatchObject({ machineId: 'studio' });
-        expect(modal.confirm).toHaveBeenCalledTimes(1);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('updates.row.waitingReconnect'));
+        expect(modal.confirm).not.toHaveBeenCalled();
         expect(artifacts.list()).toHaveLength(0);
         expect(screen.findAllByTestId('updates.content.popover').length).toBeGreaterThan(0);
         // "Open Updates" stays the footer link to the full list.
         expect(screen.findAllByTestId('updates.open_full').length).toBeGreaterThan(0);
+        try {
+            await screen.pressByTestIdAsync('pill');
+            expect(screen.findByTestId('updates.content.popover')).toBeNull();
+            const machine = updatableStudio();
+            const metadata = machine.metadata!;
+            await act(async () => seedMachines([{ ...machine, metadata: { ...metadata, happyCliVersion: '0.2.13',
+                cliUpdate: { ...metadata.cliUpdate!, currentVersion: '0.2.13',
+                    lastUpdate: { targetVersion: '0.2.13', outcome: 'pendingReconnect', at: Date.now(), message: null } },
+                } }]));
+            await vi.waitFor(() => expect(screen.findHostByTestId('pill')?.props.accessibilityLabel).toBe('updates.a11y.pillCompleted'));
+            await screen.pressByTestIdAsync('pill');
+            await vi.waitFor(() => expect(screen.findByTestId('updates.machine.machine:studio')).not.toBeNull());
+            await vi.waitFor(() => expect(screen.findHostByTestId('pill')?.props.accessibilityLabel).not.toBe('updates.a11y.pillCompleted'));
+        } finally { await screen.unmount(); }
     });
     it.each([
         { group: false, stop: false },
@@ -256,7 +294,7 @@ describe('UpdatesPopoverButton', () => {
         const machineRow = `updates.machine.machine:${machineId}`;
         const start = group ? `${machineRow}.action` : 'updates.updateAll';
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId: 'account-a' };
-        const firstUpdate = Promise.withResolvers<void>();
+        const firstUpdate = createDeferred<void>();
         rpc.machineRpc.mockClear();
         rpc.upgrade.mockClear();
         rpc.detect.mockClear();

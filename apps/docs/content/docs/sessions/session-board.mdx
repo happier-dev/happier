@@ -1,15 +1,15 @@
 ---
-title: Session Board and Companion
+title: Session Board and Overview
 description: Keep notes, interactive views and plugin widgets with a session — shared with everyone who can read it — and pin the ones you want beside chat.
 ---
 
 A transcript is a good record and a poor dashboard. The **Board** is where a
 session keeps the things you want to look at rather than scroll back to: notes,
 interactive views, widgets from installed plugins. Its contents are shared with
-everyone who can read the session. The **Companion** is the personal half —
-whatever you want pinned beside chat, on this device only.
+everyone who can read the session. **Overview** is the personal half:
+what needs you, what came back, and whatever you want to keep beside chat on this device.
 
-> **Availability:** The Board and Companion are in the current unreleased 0.3 checkout. Stable 0.2 has no Board — check the version of the server binary you are running.
+> **Availability:** The Board and Overview are in the current unreleased 0.3 checkout. Stable 0.2 has no Board — check the version of the server binary you are running.
 
 ## Availability
 
@@ -23,7 +23,7 @@ having it does not mean another does.
 
 A session's Board items, its Board views, their order and their semantic sizes
 are shared session state: everyone who can read the session can read them. Which
-Board view you have open, and what you keep in your Companion, are local to your
+Board view you have open, and what you keep in your Overview, are local to your
 viewer and this device. Opening either one does not follow the session, mark it
 read, or create an unseen badge.
 
@@ -58,7 +58,7 @@ as plaintext.
 
 ## Configured widgets in development
 
-Session Board and direct Companion arrange individual widgets. The unreleased
+The Session Board and Overview arrange individual widgets. The unreleased
 layout-group contract applies to Home and personal page areas.
 
 The 0.3 development **Add** surface supports independently configured copies.
@@ -72,7 +72,7 @@ repair rather than switching to the Session you are viewing.
 
 Each widget offers the sizes its definition declares for the Board. Choosing a
 size sets width and height intent through the Board's existing layout; a narrow
-window reflows the item while retaining that choice. The Companion stays
+window reflows the item while retaining that choice. Overview stays
 linear. Plugin authors can define these choices in their
 [widget size declaration](/plugins/ui#declare-useful-widget-sizes).
 
@@ -148,6 +148,14 @@ remain missing, and the exact-value alternative retains every displayed value.
 Existing single-series x/y charts use the same renderer. This describes
 development source, not released cross-platform availability.
 
+An agent that has sorted many things, such as your last 40 questions, can show
+them as **groups**. It supplies each group's name, count, an example and one of
+three states: *I know this*, *I need you here* or *I'll ask you*. Happier adds up
+the counts and draws one small mark for each item. With large numbers a mark
+stands for several, and the visual says how many. When your answer settles a
+group, the agent updates the same visual; pressing something never changes it by
+itself.
+
 Actions can ask Happier to change the Board, but confirmation and authorization
 remain separate. Requiring or skipping a confirmation never supplies missing
 Session access, enables the Board, or grants a renderer, plugin, Resource, or
@@ -171,16 +179,96 @@ Viewer-layout requests from an agent follow the same rule: they can open or focu
 content only for the currently bound viewer, keep the person's layout reversible,
 and do not change the shared Board.
 
-## The Companion
+## Overview
 
-The Companion is the personal side of this. **Add to companion** keeps a Board
-widget — or the first-party session summary, with waiting approvals, running
-workflows, changed files and context use — beside chat, on whichever edge you
-choose. It is a preference on this device only: adding, removing, reordering or
-collapsing it changes nothing for anyone else, and **Remove from companion** does not
-touch the shared Board. When the window is narrow, a pane is open, text is large, or
-the keyboard is up, the Companion collapses to a header affordance rather than
-covering chat.
+Overview is where you catch up on a session. On a computer it is the first item
+in the session's rail; on a phone it sits right after the chat in the session
+bar. You can move it, and your own order stays.
+
+It opens with what happened, in a fixed order. A group with nothing in it isn't
+shown:
+
+1. **Needs you**: questions and permissions of this session and of the agents
+   working for it. You can answer them right there.
+   **History** shows what was decided in this session.
+2. **Didn't work**: work that failed, the newest first. It stands above results
+   that went well.
+3. **You keep here**: live pages you chose to keep in Overview.
+4. **Came back**: files and pages the agents returned. Each opens the version
+   that was returned. **All results** lists every one. See
+   [Results agents give back](/organize/artifacts#results-agents-give-back).
+5. **In progress**: what is still running.
+
+Below that are the items you chose yourself, such as the session summary,
+environment, usage or a Board widget (**Add to Overview**). They are a preference
+on this device only: adding, removing or reordering them changes nothing for
+anyone else, and **Remove from Overview** does not touch the shared Board. You can
+also keep your items beside the chat, on whichever edge you choose. When the
+window is narrow, a pane is open, text is large, or the keyboard is up, that
+column collapses to a header control rather than covering the chat.
+
+### Pages you keep
+
+An agent can make a page for you and go on updating it. **Keep in Overview** in
+the page's menu puts it under **You keep here** in the session's Overview, always
+at its newest version and on every device you use with this account. Only you see
+that you keep it. **Take it out of Overview** removes it from that list; the page
+itself stays. If the page is deleted, the list says so until you take it out.
+
+Opened by itself, a page says under its name what it is and when it last changed.
+The words are the page's own, from its `<meta name="description">`; a page without
+them says **Always the newest**. A snapshot keeps the words of its day.
+
+When a page names its parts, **Arrange the page…** in the same menu puts them in
+your own order and takes out the ones you don't need. Only your view changes. The
+page goes on as before, and new parts still appear.
+
+**Post a snapshot…** in the same menu makes a dated copy that keeps what the page
+says now, while the page itself goes on changing. Before you post it you see both
+of its forms: the page as it looks, and the same facts as words and links for
+somebody, or a device, that can't open the page. The copy runs nothing and loads
+nothing from the network; pictures it couldn't copy leave an empty place, and the
+preview says so. It is kept with your other artifacts and listed in the
+session's **All results**.
+
+Under **Where** you choose who gets the copy. **Only you** keeps it to yourself.
+Pick a discussion instead and the copy is posted there as a message, and everyone
+in that discussion can open it. The window names them before you post. If one of
+them can't be given access, nothing is posted: the window says who it is, why, and
+who can already open the copy. Someone who joins the discussion later sees the
+message, but can't open copies posted before they came. If the discussion is
+shared with a Team, everyone who joins that Team later can open them too.
+
+You can also send it to one person: a friend or somebody in one of your Teams.
+**A message to Sam** starts a new discussion with only the two of you, and the copy
+is its first message. The two forms are then named after what Sam sees. If Sam
+can't open your encrypted copies, the window says so and nothing is made.
+
+### Pages that follow the work
+
+An agent can make a page that follows the session's work: what is running, what
+needs you and what is done. The page changes by itself while you look at it, and
+rests while it is out of sight. Pressing a row opens that work in Happier; on a
+phone, **Open Work** under the page does.
+
+Everyone sees only what they may see. Someone you share the session with sees the
+sessions they can read themselves, and nothing about the others. Pages can't
+read the work for them until they allow it under **Settings → Actions**. If their
+access ends, the page goes away. Outside the session, such as in a public link, the page only says where it
+belongs. A posted snapshot keeps the rows as they were at that moment.
+
+### Pages that read or do something (in development)
+
+In 0.3 development source, a page an agent made can also show something a plugin
+provides, or run an action when you press a button. The agent says in advance what
+the page needs, and the approval names each action. The page gets only that, and nothing beyond what you may do yourself:
+an action that asks you first still asks you, and anything the agent didn't name is
+refused. If something a plugin provides is set to **Ask**, the page can't read it.
+
+The page needs no library for this. It calls `await window.happier.connect()` and
+then uses `readResource`, `watchResource` or `executeAction`, the same calls
+[plugin pages](/plugins/ui) use. A page that asks for nothing doesn't get
+`connect()`. It isn't part of a posted snapshot or a public link either.
 
 ## Plugin widgets and authored HTML
 
@@ -191,6 +279,13 @@ authority, receives only the caller-hosted method ceiling, and still passes each
 Resource and Action's normal checks. Rendering it uses a per-platform frame on
 web, desktop, iOS and Android; where a renderer is unavailable, the item is kept
 and offered with a recovery action rather than deleted or rewritten.
+
+### Tasks of a session
+
+With the PRs & Issues plugin, **Tasks** shows the tasks linked to a session. It
+starts as a list; **Board** puts the same tasks in columns by status, and moving
+one changes its status as on the Tasks page. A task you may only read stays where
+it is. In a home without the plugin the widget says **Not set up**.
 
 Plugin authors can declare embedded Session content with
 `container: 'widget'` and `target: { kind: 'session' }`; see [Embedded Session widgets](/plugins/ui#embedded-session-widgets).
@@ -233,6 +328,12 @@ properties the frame already receives; draw chart series with
 `var(--happier-series-1)` and its siblings so they match the legend. Nothing new
 crosses the host API. Typed declarative charts and tables remain the first choice
 for plain data.
+
+A page without colours of its own follows the viewer's light or dark theme. A page
+that sets its own colours and says nothing about light and dark is shown as a light
+page on white, in dark mode too. To fit both, use the properties above, or declare
+`color-scheme: light dark` and give both sets of colours (`light-dark()` or
+`@media (prefers-color-scheme: dark)`).
 
 ## Related
 

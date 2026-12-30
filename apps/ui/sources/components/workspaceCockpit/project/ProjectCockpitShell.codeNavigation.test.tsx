@@ -69,7 +69,7 @@ describe('the mounted Project Code destination', () => {
         navigation.initialize(`/projects/${ref.id}/code?serverId=${ref.serverId}`);
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null,
             createId: () => `code:${++nextId}` });
-        unregisterWorkspace = registerMountedWorkspaceAction(request => execute(request.actionId, request.input));
+        unregisterWorkspace = registerMountedWorkspaceAction(async request => execute(request.actionId, request.input));
         const browserNavigation: DestinationNavigation = { push: href => {
             navigation.openHref(resolveHref(href));
         }, replace: href => {
@@ -189,7 +189,7 @@ describe('the mounted Project Code destination', () => {
         const servicesHref = `/projects/${ref.id}/services?serverId=${ref.serverId}`;
         navigation.initialize(servicesHref);
         const execute = createWorkspaceActionAdapter({ getState: () => state, navigation, readCanvas: () => null, createId: () => tabId });
-        unregisterWorkspace = registerMountedWorkspaceAction(request => execute(request.actionId, request.input));
+        unregisterWorkspace = registerMountedWorkspaceAction(async request => execute(request.actionId, request.input));
 
         const renderLocation = (href: string) => {
             const url = new URL(href, 'https://happier.test');
@@ -249,6 +249,7 @@ describe('the mounted Project Code destination', () => {
         expect(builtRows.size).toBe(1);
     });
     it('keeps the built Changes review when the Project returns to Changes from another page', async () => {
+        const { ProjectPageCatalogProvider } = await import('@/components/projects/navigation/useProjectPageCatalog');
         const rootPath = '/project-changes-retained';
         const entries = Array.from({ length: 3 }, (_, index) => ({ path: `src/change-${index}.ts`,
             previousPath: null, kind: 'modified' as const, includeStatus: '', pendingStatus: 'M',
@@ -259,12 +260,16 @@ describe('the mounted Project Code destination', () => {
             return { success: false, errorCode: 'FEATURE_UNSUPPORTED', error: 'Unavailable boundary operation' };
         } });
         const ref = { id: 'changes-retained', ...fixture.scope, label: 'Changes', createdAtMs: 1 };
-        const renderPage = (surface: 'changes' | 'scripts') => <DestinationInstanceHost tabId="changes-retained"
+        const renderPage = (surface: 'changes' | 'scripts' | 'plugin') => <DestinationInstanceHost tabId="changes-retained"
             ref={{ kind: 'project', params: { workspaceRefId: ref.id, serverId: ref.serverId } }}
             pathname={`/projects/${ref.id}/${surface}`} focused visible navigation={{ push: () => {},
                 replace: () => {}, back: () => {}, setParams: () => {} }}>
-            <ProjectCockpitShell workspaceRef={ref} scopeId="project-changes-retained" activeRootPath={rootPath}
-                surface={surface} isFocused onSelectRootPath={() => {}} />
+            <ProjectPageCatalogProvider scopeId="project-changes-retained" workspaceRef={ref} activeRootPath={rootPath}>
+                <ProjectCockpitShell workspaceRef={ref} scopeId="project-changes-retained" activeRootPath={rootPath}
+                    surface={surface === 'plugin' ? 'overview' : surface}
+                    selection={surface === 'plugin' ? { kind: 'plugin', destination: { pluginId: 'acme.tools', localId: 'builds' }, subPath: '' } : undefined}
+                    isFocused onSelectRootPath={() => {}} />
+            </ProjectPageCatalogProvider>
         </DestinationInstanceHost>;
         // A rebuilt Review creates a new list host; a kept one shows the list (and its 59k-row model) it built.
         const listNode = () => (screen.findHostByTestId('scm-review-list') as unknown as { _fiber: { stateNode: object } } | null)?._fiber.stateNode;
@@ -275,13 +280,11 @@ describe('the mounted Project Code destination', () => {
             .find(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
         await act(async () => viewport.props.onLayout({ nativeEvent: { layout: { width: 1200, height: 480 } } }));
         await vi.waitFor(() => expect(listNode()).toBeTruthy());
-        const builtLists = new Set([listNode()]);
-        for (let visit = 0; visit < 2; visit += 1) {
-            await screen.update(fixture.wrap(renderPage('scripts')));
+        const originalList = listNode();
+        for (const page of ['scripts', 'plugin'] as const) {
+            await screen.update(fixture.wrap(renderPage(page)));
             await screen.update(fixture.wrap(renderPage('changes')));
-            await vi.waitFor(() => expect(listNode()).toBeTruthy());
-            builtLists.add(listNode());
+            expect(listNode() === originalList, `Changes review after visiting ${page}`).toBe(true);
         }
-        expect(builtLists.size).toBe(1);
     });
 });

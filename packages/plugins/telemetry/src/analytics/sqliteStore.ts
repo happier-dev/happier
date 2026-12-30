@@ -2,17 +2,23 @@ import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase,
     type DaemonDatabaseMigrationReadTransaction, type DaemonDatabaseMigrationTransaction,
     type DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
-import type { AnalyticsBreakdownDimensionV1 } from '@happier-dev/database-protocol';
+import type { AnalyticsBreakdownDimensionV1, AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
 import { sizedCapturePage } from '../store/capturePage.js';
 import { captureUpsert, writeCaptureRows } from '../store/writeRows.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent, type AnalyticsStore, type AnalyticsWindow } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
-import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql,
+import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
     type ReferralAttributionRow, type ReferralChannelRow } from './attribution.js';
+import { compareVersions, evidenceThrough, withRetentionGap, type VersionComparisonQuery } from './versionComparison.js';
+import { goalRateCohort } from './goalRate.js';
+import { comparisonQuery, versionBreakdownQuery, versionCohortDayMs, versionEvidenceExpired, versionWayQuery,
+    type VersionBreakdownDimension } from './versionComparisonQuery.js';
 import { botTrafficDayMs, botTrafficPageSize, botVisitEvent, productEventPredicate, projectBotTrafficPage, type BotTrafficRow } from './botTraffic.js';
 import { selectWebVitalSamples, webVitalEvent, webVitalMetricSql, webVitalPageSize, type WebVitalsRow } from './webVitals.js';
 import { projectVisits, visitMetricsSql, visitPageviewWindow, type AnalyticsVisitMetrics } from './visits.js';
+import { catalogArrivalDays, catalogArrivalPage, missingEventName } from './catalogArrivalHistory.js';
+import type { AnalyticsCatalogNames, AnalyticsCatalogNamesInput, AnalyticsPageEventObservation, Page } from './types.js';
 
 export const analyticsDatabaseDefinition = {
     migrations: [{ version: 1, id: 'analytics-events', async up(tx: DaemonDatabaseMigrationTransaction) {
@@ -26,6 +32,8 @@ export const analyticsDatabaseDefinition = {
         await tx.execute('CREATE INDEX analyticsEventsNameTime ON analyticsEvents (partition, name, at)');
         await tx.execute('CREATE INDEX analyticsEventsActorTime ON analyticsEvents (partition, actorId, at) WHERE actorId IS NOT NULL');
         await tx.execute('CREATE INDEX analyticsEventsRetention ON analyticsEvents (at)');
+    } }, { version: 2, id: 'analytics-version-context', async up(tx: DaemonDatabaseMigrationTransaction) {
+        await tx.execute('ALTER TABLE analyticsEvents ADD COLUMN versionContext TEXT');
     } }],
     incumbentQueryFixture: { id: 'analytics-readable', async run(tx: DaemonDatabaseMigrationReadTransaction) {
         await tx.query('SELECT partition, id, at FROM analyticsEvents LIMIT 1');
@@ -38,7 +46,7 @@ const minute = 60_000;
 const liveMinutes = 30;
 const fields = ['id', 'at', 'name', 'path', 'referrer', 'actorId', 'serviceName', 'serviceVersion',
     'utm_source', 'utm_medium', 'utm_campaign', 'device', 'browser', 'os'] as const;
-const eventInsert = captureUpsert('analyticsEvents', ['partition', ...fields, 'properties'],
+const eventInsert = captureUpsert('analyticsEvents', ['partition', ...fields, 'properties', 'versionContext'],
     'ON CONFLICT(partition, id) DO NOTHING');
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
@@ -54,6 +62,34 @@ function dimensionValue(dimension: AnalyticsBreakdownDimensionV1) {
     return { sql: column, params: [] };
 }
 
+function versionDialect(input: VersionComparisonQuery, dimension?: VersionBreakdownDimension) {
+    const through = evidenceThrough(input);
+    const field = dimension === 'entry' || dimension === 'next' ? undefined : dimension ?? (input.visitorGroup ? 'device' : undefined);
+    const { where, params } = selection({ partition: input.partition, since: input.enrollmentStartsAt, until: through });
+    const bind = (value: string | number) => {
+        params.push(value);
+        return `?${params.length}`;
+    };
+    const dialect = {
+        scope: `SELECT events.name, events.path, events.properties, events.id AS eventId, events.at AS sampleAt,
+            ${field ? `events.${field},` : ''}
+            ctx.value ->> 'visitorId' AS visitorId, ctx.value ->> 'version' AS contextVersion,
+            ctx.value ->> 'outcome' AS outcome
+            FROM (SELECT * FROM analyticsEvents WHERE ${where} AND versionContext IS NOT NULL) AS events
+            CROSS JOIN json_each(events.versionContext) AS ctx
+            WHERE ctx.value ->> 'testId' = ${bind(input.testId)}
+                AND ctx.value ->> 'round' = ${bind(input.round)}
+                AND ctx.value ->> 'allocationRevision' = ${bind(input.allocationRevision)}`,
+        bind,
+        firstValue: (field: string, window: string) => `FIRST_VALUE(${field}) OVER (${window})`,
+        day: (timestamp: string) => `(${timestamp} / ${versionCohortDayMs}) * ${versionCohortDayMs}`,
+        matches: (step: AnalyticsFunnelStepV1) => matchesStep(bind(JSON.stringify(step))),
+        numericProperty: (key: string) => `(SELECT p.value FROM json_each(properties) p
+            WHERE p.key = ${bind(key)} AND p.type IN ('real', 'integer'))`,
+    };
+    return { dialect, params };
+}
+
 function selection(input: AnalyticsWindow & { event?: string }, audience: 'product' | 'bot' = 'product') {
     const params: DaemonDatabaseValue[] = [input.partition, input.since, input.until];
     const clauses = ['partition = ?', 'at >= ?', 'at < ?'];
@@ -61,19 +97,39 @@ function selection(input: AnalyticsWindow & { event?: string }, audience: 'produ
     const event = audience === 'bot' ? botVisitEvent : input.event;
     if (input.serviceName !== undefined) { clauses.push('serviceName = ?'); params.push(input.serviceName); }
     if (event !== undefined) { clauses.push('name = ?'); params.push(event); }
+    const versionFilters = input.filters?.filter(filter => filter.kind === 'version') ?? [];
     for (const filter of input.filters ?? []) {
-        const value = dimensionValue(filter);
+        if (filter.kind === 'version') continue;
+        if (filter.kind === 'test') {
+            const versions = versionFilters.map(version => `AND (ctx.value ->> 'version') ${version.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
+            const match = `EXISTS (SELECT 1 FROM json_each(versionContext) AS ctx
+                WHERE ctx.value ->> 'kind' = 'test' AND ctx.value ->> 'testId' = ? ${versions.join(' ')})`;
+            clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
+            params.push(filter.value, ...versionFilters.map(version => version.value));
+            continue;
+        }
         if (filter.kind === 'property') {
             // Compare JSON types too, since SQLite exposes true and 1 as the same SQL integer.
             const match = 'EXISTS (SELECT 1 FROM json_each(properties) p JOIN json_each(?) v ON p.type = v.type AND p.value = v.value WHERE p.key = ?)';
             clauses.push(filter.operator === 'is' ? match : `NOT ${match}`);
             params.push(JSON.stringify([filter.value]), filter.key);
         } else {
-            clauses.push(`${value.sql} ${filter.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
+            clauses.push(`${dimensionValue(filter).sql} ${filter.operator === 'is' ? 'IS' : 'IS NOT'} ?`);
             params.push(filter.value);
         }
     }
     return { where: clauses.join(' AND '), params };
+}
+
+function matchesStep(rule: string) {
+    return `name = ${rule} ->> 'event' AND (
+        ${rule} -> 'propertyFilter' IS NULL
+        OR (${rule} ->> '$.propertyFilter.key' = 'path' AND path = ${rule} ->> '$.propertyFilter.value')
+        OR EXISTS (
+            SELECT 1 FROM json_each(properties) p WHERE p.key = ${rule} ->> '$.propertyFilter.key'
+            AND p.type = json_type(${rule}, '$.propertyFilter.value') AND p.value = ${rule} ->> '$.propertyFilter.value'
+        )
+    )`;
 }
 
 type Counts = { events: number; actors: number };
@@ -104,7 +160,15 @@ function bucketExpression(timestamp: string, bucketMs: number) {
     return `CAST((${timestamp} - (${epoch})) / ? AS INTEGER) * ? + (${epoch})`;
 }
 
-export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (partition: string) => void): AnalyticsStore {
+export function createSqliteAnalyticsStore(
+    database: DaemonDatabase,
+    publish: (partition: string) => void,
+    retentionDays?: number,
+): AnalyticsStore {
+    function retainedSince(readAt: number) {
+        return retentionDays === undefined ? undefined : readAt - retentionDays * versionCohortDayMs + 1;
+    }
+
     async function queryVisits(input: Parameters<AnalyticsStore['queryVisits']>[0]) {
         const buckets = await readTimeBucketPages(input, since => {
             const { where, params } = selection({ ...visitPageviewWindow({ ...input, since }), event: pageview });
@@ -168,16 +232,31 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         }), hasMore: rows.length > input.limit };
     };
 
-    async function listCatalog(input: AnalyticsWindow & { kind: 'names'; limit: number; offset?: number }): Promise<{ events: { name: string; count: number }[]; hasMore: boolean }>;
-    async function listCatalog(input: AnalyticsWindow & { kind: 'properties'; limit: number; offset?: number; event?: string }): Promise<{ propertyKeys: string[]; hasMore: boolean }>;
-    async function listCatalog(input: AnalyticsWindow & { kind: 'names' | 'properties'; limit: number; offset?: number; event?: string }) {
-        const { where, params } = selection(input);
+    async function listCatalog(input: AnalyticsCatalogNamesInput): Promise<AnalyticsCatalogNames>;
+    async function listCatalog(input: AnalyticsWindow & Page & { kind: 'properties'; event?: string }): Promise<{ propertyKeys: string[]; hasMore: boolean }>;
+    async function listCatalog(input: AnalyticsCatalogNamesInput | (AnalyticsWindow & Page & { kind: 'properties'; event?: string })) {
+        input.signal?.throwIfAborted();
+        const observations = input.kind === 'names' && input.pageEventObservations;
+        const { where, params } = selection(observations ? { ...input, event: missingEventName } : input);
         const paging = [...params, input.limit + 1, input.offset ?? 0];
+        if (observations) {
+            const rows = await database.query<AnalyticsPageEventObservation>(`
+                SELECT json_extract(properties, '$.ruleId') AS ruleId, MAX(at) AS sinceMs
+                FROM analyticsEvents WHERE ${where} AND json_type(properties, '$.ruleId') = 'text' AND ruleId <> ''
+                GROUP BY ruleId ORDER BY ruleId LIMIT ? OFFSET ?`, paging);
+            return { events: [], pageEventObservations: rows.slice(0, input.limit), hasMore: rows.length > input.limit };
+        }
         if (input.kind === 'names') {
-            const rows = await database.query<{ name: string; count: number }>(`
-                SELECT name, COUNT(*) AS count FROM analyticsEvents WHERE ${where}
-                GROUP BY name ORDER BY count DESC, name LIMIT ? OFFSET ?`, paging);
-            return { events: [...rows.slice(0, input.limit)], hasMore: rows.length > input.limit };
+            const days = input.arrivalHistory ? catalogArrivalDays(input.until) : [];
+            const history = input.arrivalHistory
+                ? `, MAX(at) AS lastArrivedAtMs, json_array(${days.map(() => 'COUNT(*) FILTER (WHERE at >= ? AND at < ?)').join(', ')}) AS dailyCounts`
+                : '';
+            const rows = await database.query<{ name: string; count: number; lastArrivedAtMs?: number; dailyCounts?: string }>(`
+                SELECT name, COUNT(*) AS count${history} FROM analyticsEvents WHERE ${where}
+                GROUP BY name ORDER BY count DESC, name LIMIT ? OFFSET ?`, [...days.flatMap(day => [day.start, day.end]), ...paging]);
+            const events = rows.slice(0, input.limit).map(({ dailyCounts, ...row }) =>
+                dailyCounts === undefined ? row : { ...row, days: JSON.parse(dailyCounts) as number[] });
+            return catalogArrivalPage(input, events, rows.length > input.limit);
         }
         const rows = await database.query<{ key: string }>(`
             SELECT DISTINCT p.key FROM analyticsEvents, json_each(properties) p WHERE ${where} AND p.key <> ''
@@ -191,7 +270,8 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             function* rows() {
                 for (const event of events) {
                     yield [partition, ...fields.map(field => event[field] ?? null),
-                        event.properties ? JSON.stringify(event.properties) : null];
+                        event.properties ? JSON.stringify(event.properties) : null,
+                        event.versionContext?.length ? JSON.stringify(event.versionContext) : null];
                 }
             }
             const accepted = await database.transaction(tx => writeCaptureRows(tx, eventInsert, rows()));
@@ -222,12 +302,15 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
         async queryWebVitals(input) {
             const { where, params } = selection(selectWebVitalSamples(input));
             const limit = input.limit ?? webVitalPageSize;
-            const deployment = input.groupBy === 'page' ? 'NULL' : `CASE WHEN json_type(properties, '$.deploymentId') = 'text'
+            const wholeWindow = input.groupBy === 'window';
+            const bucket = wholeWindow ? '?' : bucketExpression('at', input.bucketMs);
+            const bucketParams = wholeWindow ? [input.since] : [input.bucketMs, input.bucketMs];
+            const deployment = input.groupBy !== undefined ? 'NULL' : `CASE WHEN json_type(properties, '$.deploymentId') = 'text'
                 THEN NULLIF(json_extract(properties, '$.deploymentId'), '') END`;
             const order = 'at, metric, path NULLS LAST, deploymentId NULLS LAST';
             const rows = await database.query<WebVitalsRow & { hasOlder: 0 | 1 }>(`
                 WITH samples AS (
-                    SELECT ${bucketExpression('at', input.bucketMs)} AS bucket, path,
+                    SELECT ${bucket} AS bucket, ${wholeWindow ? 'NULL' : 'path'} AS path,
                         json_extract(properties, '$.metric') AS metric,
                         ${deployment} AS deploymentId,
                         json_extract(properties, '$.value') AS value
@@ -250,7 +333,7 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     FROM bounds ORDER BY ${order} LIMIT ? OFFSET ?
                 )
                 ${sizedCapturePage(['at', 'metric', 'path', 'deploymentId', 'samples', 'p75'], '?', order)}`,
-            [input.bucketMs, input.bucketMs, ...params, input.metric ?? null, input.metric ?? null,
+            [...bucketParams, ...params, input.metric ?? null, input.metric ?? null,
                 limit + 1, input.offset ?? 0, Math.min(limit, limits.maximumResultRows), limits.maximumResultBytes]);
             return { rows: rows.map(({ hasOlder, ...row }) => row), hasMore: Boolean(rows[0]?.hasOlder) };
         },
@@ -268,11 +351,17 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                         WHERE ${where} AND (name = '${pageview}' OR name IN (SELECT value FROM json_each(?)))
                     ))`;
                 const { postKeys, goalEvents } = attribution;
+                const postWindows = resolveReferralPostWindows(input);
+                const selectionParam = postWindows ?? postKeys;
                 const rows = await database.query<ReferralAttributionRow>(referralAttributionSql(source,
-                    "COUNT(DISTINCT NULLIF(actor, ''))", postKeys
-                        ? { predicate: 'attributedKey IN (SELECT value FROM json_each(?))' }
-                        : discoveredReferralPostLimit(attribution)),
-                [...params, JSON.stringify(goalEvents), ...(postKeys ? [JSON.stringify(postKeys)] : [])]);
+                    "COUNT(DISTINCT NULLIF(actor, ''))", postWindows
+                        // One join reads the windows once; a subquery would read them again for every event.
+                        ? { timed: true, predicate: 'selectedSince <= landingAt', join: `LEFT JOIN (
+                            SELECT json_extract(value, '$.postKey') AS selectedKey, MIN(json_extract(value, '$.since')) AS selectedSince
+                            FROM json_each(?) GROUP BY selectedKey) AS selected ON selectedKey = attributedKey` }
+                        : postKeys ? { predicate: 'attributedKey IN (SELECT value FROM json_each(?))' }
+                            : discoveredReferralPostLimit(attribution)),
+                [...params, JSON.stringify(goalEvents), ...(selectionParam ? [JSON.stringify(selectionParam)] : [])]);
                 return projectReferralAttribution({ ...input, attribution }, rows);
             }
             const { where, params } = selection({ ...input, event: pageview });
@@ -309,6 +398,94 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             return projectRetention(rows, dayOffsets, lastDay);
         },
         queryVisits,
+        async queryVersionComparison(input) {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (cutoff !== undefined) input = withRetentionGap(input, cutoff);
+            const through = evidenceThrough(input);
+            if (through <= input.enrollmentStartsAt) return compareVersions(input, []);
+            const { dialect, params } = versionDialect(input);
+            const query = comparisonQuery(input, dialect);
+            type CohortPageRow = Parameters<typeof query.project>[0][number] & { hasOlder: 0 | 1 };
+            const order = 'at, version';
+            const cohortPageSql = `${query.grouped}, candidates AS (
+                SELECT * FROM grouped WHERE (? IS NULL OR (at, version) > (?, ?))
+                ORDER BY ${order} LIMIT ?
+            ) ${sizedCapturePage(query.fields, '?', order)}`;
+            const cohorts = await database.transaction(async tx => {
+                const snapshot: ReturnType<typeof query.project> = [];
+                let cursor: CohortPageRow | undefined;
+                for (;;) {
+                    // The attribution window and transaction snapshot stay fixed across output pages.
+                    const rows: readonly CohortPageRow[] = await tx.query<CohortPageRow>(cohortPageSql, [
+                        ...params, cursor?.at ?? null, cursor?.at ?? null, cursor?.version ?? null,
+                        limits.maximumResultRows + 1, limits.maximumResultRows, limits.maximumResultBytes,
+                    ], { signal: input.signal });
+                    snapshot.push(...query.project(rows));
+                    if (!rows[0]?.hasOlder) return snapshot;
+                    cursor = rows.at(-1)!;
+                }
+            }, { signal: input.signal });
+            return compareVersions(input, cohorts);
+        },
+        async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'breakdown', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input, input.dimension);
+            const spec = versionBreakdownQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number] & { assignedAll: number; hasOlder: 0 | 1 };
+            const rows = await database.query<Row>(
+                spec.sql + sizedCapturePage(spec.fields, '?', spec.order),
+                [...params, input.limit, limits.maximumResultBytes], { signal: input.signal },
+            );
+            if (!input.offset && versionEvidenceExpired(input, cutoff, rows[0]?.assignedAll ?? 0)) {
+                return { kind: 'breakdown', status: 'no-longer-kept' };
+            }
+            return { kind: 'breakdown', status: 'ready', hasMore: rows.length > input.limit || rows[0]?.hasOlder === 1,
+                rows: spec.project(rows.slice(0, input.limit)) };
+        },
+        async queryVersionWay(input): ReturnType<AnalyticsStore['queryVersionWay']> {
+            input.signal?.throwIfAborted();
+            const cutoff = retainedSince(input.readAt);
+            if (versionEvidenceExpired(input, cutoff)) return { kind: 'way', status: 'no-longer-kept' };
+            const { dialect, params } = versionDialect(input);
+            const spec = versionWayQuery(input, dialect);
+            type Row = Parameters<typeof spec.project>[0][number];
+            const rows = await database.query<Row>(spec.sql, params, { signal: input.signal });
+            if (versionEvidenceExpired(input, cutoff, rows.reduce((total, row) => total + row.assigned, 0))) {
+                return { kind: 'way', status: 'no-longer-kept' };
+            }
+            return { kind: 'way', status: 'ready', steps: spec.project(rows) };
+        },
+        async queryGoalRate(input) {
+            input.signal?.throwIfAborted();
+            const keepsDays = retentionDays ?? null;
+            const cohort = goalRateCohort(input, retainedSince(input.readAt));
+            if (!cohort) return { visitors: 0, reached: 0, keepsDays, range: null };
+            const { range, observedUntil } = cohort;
+            const { where, params } = selection({ partition: input.partition, since: range.since, until: observedUntil });
+            const [counts] = await database.query<{ visitors: number; reached: number }>(`
+                WITH events AS MATERIALIZED (
+                    SELECT actorId, at, rowid, name, path, properties FROM analyticsEvents
+                    WHERE ${where} AND actorId IS NOT NULL AND name IN ('${pageview}', ?)
+                ),
+                origins AS (
+                    SELECT actorId, at, rowid, ROW_NUMBER() OVER (PARTITION BY actorId ORDER BY at, rowid) AS position
+                    FROM events WHERE name = '${pageview}' AND at < ?
+                ),
+                goals AS MATERIALIZED (
+                    SELECT actorId, at, rowid FROM events CROSS JOIN (SELECT json(?) AS rule)
+                    WHERE ${matchesStep('rule')}
+                )
+                SELECT COUNT(*) AS visitors, COALESCE(SUM(EXISTS (
+                    SELECT 1 FROM goals WHERE goals.actorId = origins.actorId AND (goals.at, goals.rowid) > (origins.at, origins.rowid)
+                        AND goals.at - origins.at < ?
+                )), 0) AS reached
+                FROM origins WHERE position = 1`, [...params, input.goal.event, range.until, JSON.stringify(input.goal), input.withinMs]);
+            input.signal?.throwIfAborted();
+            return { ...counts!, keepsDays, range };
+        },
         async queryFunnel(input) {
             if (input.steps.length === 0) return { steps: [], medianSecondsToConvert: null };
             const { where, params } = selection(input);
@@ -316,20 +493,24 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             // rowid breaks timestamp ties in ingestion order and prevents event reuse.
             const bucketMs = input.bucketMs;
             const bucket = bucketMs === undefined ? '0' : bucketExpression('at', bucketMs);
-            const matchesParams = [JSON.stringify(input.steps), ...(bucketMs === undefined ? [] : [bucketMs, bucketMs]), ...params];
+            const rollingWindowMs = input.rollingWindowDays === undefined ? undefined : input.rollingWindowDays * bucketMs!;
+            const bucketParams = rollingWindowMs !== undefined || bucketMs === undefined ? [] : [bucketMs, bucketMs];
+            const matchesParams = [JSON.stringify(input.steps), ...bucketParams, ...params];
+            const buckets = rollingWindowMs === undefined ? '' : `
+                windows(bucket) AS (
+                    SELECT ? WHERE ? + ? <= ?
+                    UNION ALL SELECT bucket + ? FROM windows WHERE bucket + ? + ? <= ?
+                ),`;
             const progress = `
                 WITH RECURSIVE
                 steps AS (SELECT key AS step, value AS rule FROM json_each(?)),
-                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties, ${bucket} AS bucket FROM analyticsEvents
+                ${buckets}
+                events AS MATERIALIZED (SELECT rowid, actorId, at, name, path, properties,
+                    ${rollingWindowMs === undefined ? bucket : 'windows.bucket'} AS bucket FROM analyticsEvents
+                    ${rollingWindowMs === undefined ? '' : 'JOIN windows ON at >= windows.bucket AND at < windows.bucket + ?'}
                     WHERE ${where} AND actorId IS NOT NULL AND name IN (SELECT rule ->> 'event' FROM steps)),
                 matches AS MATERIALIZED (
-                    SELECT events.*, step FROM events JOIN steps ON name = rule ->> 'event'
-                    WHERE rule -> 'propertyFilter' IS NULL
-                        OR (rule ->> '$.propertyFilter.key' = 'path' AND path = rule ->> '$.propertyFilter.value')
-                        OR EXISTS (
-                            SELECT 1 FROM json_each(properties) p WHERE p.key = rule ->> '$.propertyFilter.key'
-                            AND p.type = json_type(rule, '$.propertyFilter.value') AND p.value = rule ->> '$.propertyFilter.value'
-                        )
+                    SELECT events.*, step FROM events JOIN steps ON ${matchesStep('rule')}
                 ),
                 origins AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY actorId, bucket ORDER BY at, rowid) AS position
                     FROM matches WHERE step = 0),
@@ -337,7 +518,8 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
                     SELECT actorId, bucket, 0, at, rowid, NULL, at FROM origins WHERE position = 1
                     UNION ALL
                     SELECT next.actorId, next.bucket, next.step, next.at, next.rowid, next.at - progress.at, progress.startedAt
-                    FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.step = progress.step + 1
+                    FROM progress JOIN matches next ON next.actorId = progress.actorId AND next.bucket = progress.bucket
+                    AND next.step = progress.step + 1
                     AND next.rowid = (
                         SELECT rowid FROM matches WHERE actorId = progress.actorId AND step = progress.step + 1
                         AND bucket = progress.bucket
@@ -347,13 +529,19 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
             if (bucketMs !== undefined) {
                 const sql = `${progress}
                     SELECT bucket AS at,
-                        SUM(CASE WHEN step = ? THEN 1 ELSE 0 END) * 1.0 / SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS conversionFromStart
+                        SUM(CASE WHEN step = ? THEN 1 ELSE 0 END) * 1.0 / SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS conversionFromStart,
+                        SUM(CASE WHEN step = 0 THEN 1 ELSE 0 END) AS sampleCount
                     FROM progress GROUP BY bucket ORDER BY bucket LIMIT ?`;
-                const conversionBuckets = await readTimeBucketPages({ ...input, bucketMs }, since =>
-                    database.query<{ at: number; conversionFromStart: number }>(sql, [
-                        JSON.stringify(input.steps), bucketMs, bucketMs, ...selection({ ...input, since }).params,
+                const firstBucket = Math.ceil(input.since / bucketMs) * bucketMs;
+                const conversionBuckets = await readTimeBucketPages({ ...input, bucketMs,
+                    ...(rollingWindowMs === undefined ? {} : { since: firstBucket }) }, since => {
+                    const bucketBindings = rollingWindowMs === undefined ? bucketParams
+                        : [since, since, rollingWindowMs, input.until, bucketMs, bucketMs, rollingWindowMs, input.until, rollingWindowMs];
+                    return database.query<{ at: number; conversionFromStart: number; sampleCount: number }>(sql, [
+                        JSON.stringify(input.steps), ...bucketBindings, ...selection({ ...input, since }).params,
                         input.steps.length - 1, limits.maximumResultRows,
-                    ]));
+                    ]);
+                });
                 return { steps: [], medianSecondsToConvert: null, conversionBuckets };
             }
             const sql = `${progress},
@@ -448,17 +636,30 @@ export function createSqliteAnalyticsStore(database: DaemonDatabase, publish: (p
     };
 
     async function remove(partition: string, actorId?: string) {
-        const where = actorId === undefined ? 'partition = ?' : 'partition = ? AND actorId = ?';
-        const params = actorId === undefined ? [partition] : [partition, actorId];
         const changed = await database.transaction(async tx => {
-            let total = 0;
-            let changes: number;
-            do {
-                ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
-                    (SELECT rowid FROM analyticsEvents WHERE ${where} LIMIT ?)`, [...params, limits.maximumAffectedRows]));
-                total += changes;
-            } while (changes === limits.maximumAffectedRows);
-            return total;
+            async function deleteMatching(where: string, params: readonly DaemonDatabaseValue[]) {
+                let total = 0;
+                let changes: number;
+                do {
+                    ({ changes } = await tx.execute(`DELETE FROM analyticsEvents WHERE rowid IN
+                        (SELECT rowid FROM analyticsEvents WHERE ${where} LIMIT ?)`, [...params, limits.maximumAffectedRows]));
+                    total += changes;
+                } while (changes === limits.maximumAffectedRows);
+                return total;
+            }
+            if (actorId === undefined) return deleteMatching('partition = ?', [partition]);
+            // Retain the actor's rows as the source of linkage until the anonymous rows are erased.
+            const linked = await deleteMatching(`partition = ? AND EXISTS (
+                SELECT 1 FROM json_each(analyticsEvents.versionContext) candidate
+                WHERE candidate.value ->> 'kind' = 'test'
+                    AND (analyticsEvents.actorId IS NULL OR analyticsEvents.actorId = '' OR candidate.value -> 'anonymous' = 'true')
+                    AND (candidate.value ->> 'testId', candidate.value ->> 'visitorId') IN (
+                    SELECT known.value ->> 'testId', known.value ->> 'visitorId'
+                    FROM analyticsEvents AS identified, json_each(identified.versionContext) known
+                    WHERE identified.partition = ? AND identified.actorId = ? AND known.value ->> 'kind' = 'test'
+                )
+            )`, [partition, partition, actorId]);
+            return linked + await deleteMatching('partition = ? AND actorId = ?', [partition, actorId]);
         });
         if (changed) publish(partition);
         return changed;

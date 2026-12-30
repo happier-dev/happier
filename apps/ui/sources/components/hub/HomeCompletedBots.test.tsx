@@ -32,10 +32,11 @@ vi.mock('socket.io-client', async (importOriginal) =>
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
 ).IS_REACT_ACT_ENVIRONMENT = true;
 
+const pushInbox = vi.hoisted(() => vi.fn());
 vi.mock(
   'expo-router',
   async () =>
-    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+    (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ router: { push: pushInbox } }).module,
 );
 vi.mock('expo-router/build/Route', () => ({ useRouteNode: () => null }));
 vi.mock('react-native', async () =>
@@ -84,6 +85,8 @@ const SLOW_RENDER_TIMEOUT_MS = 240_000;
 let harness: Awaited<ReturnType<typeof serveActionHomes>>;
 let home = '';
 const remoteResults = new Map<string, string | null>();
+/** Sessions the Home refuses to mark read, by the reason it gives. */
+const refusedReads = new Map<string, string>();
 const initialServerId = getActiveServerId();
 const initialProfileIds = new Set(
   listServerProfiles().map((profile) => profile.id),
@@ -226,8 +229,8 @@ function textOf(tree: renderer.ReactTestRenderer, testID: string): string {
 
 function readRequests() {
   return harness.requests
-    .filter(({ path }) => /\/v2\/sessions\/[^/]+\/read-state$/.test(path))
-    .map(({ path }) => path.split('/')[3])
+    .filter(({ path }) => path === '/v2/sessions/read-state')
+    .flatMap(({ body }) => (body as { sessionIds: string[] }).sessionIds)
     .sort();
 }
 
@@ -267,13 +270,14 @@ await loadSyncSingletonForTests();
 describe('HomeCompletedBots', () => {
   beforeEach(async () => {
     remoteResults.clear();
+    refusedReads.clear();
     await loadSyncSingletonForTests();
     storage.setState(initialStorageState, true);
     harness = await serveActionHomes({
       homes: [
         { key: 'a', serverUrl: 'https://completed-bots.test', accountId: 'me' },
       ],
-      route: ({ path }) => {
+      route: ({ path, body }) => {
         const messages = /^\/v1\/sessions\/([^/]+)\/messages$/.exec(path);
         if (messages) {
           const id = messages[1]!;
@@ -301,16 +305,16 @@ describe('HomeCompletedBots', () => {
           return Response.json(
             createPlainAccountEncryptionCurrentnessFixture(),
           );
-        const read = /^\/v2\/sessions\/([^/]+)\/read-state$/.exec(path);
-        if (!read) return undefined;
-        const session = storage.getState().sessions[read[1]!];
-        return Response.json({
+        if (path !== '/v2/sessions/read-state') return undefined;
+        const { sessionIds } = body as { sessionIds: string[] };
+        return Response.json({ results: sessionIds.map(sessionId => refusedReads.has(sessionId) ? { sessionId, error: refusedReads.get(sessionId)! } : ({
+          sessionId,
           success: true,
           state: 'read',
           lastViewedSessionSeq: 4,
           didChange: true,
           viewer: {
-            ...session!.viewer,
+            ...storage.getState().sessions[sessionId]!.viewer,
             readState: {
               state: 'tracking',
               lastViewedSessionSeq: 4,
@@ -323,7 +327,7 @@ describe('HomeCompletedBots', () => {
               presentation: 'full',
             },
           },
-        });
+        })) });
       },
     });
     home = harness.homes.a.id;
@@ -359,7 +363,10 @@ describe('HomeCompletedBots', () => {
     for (const bot of bots) remoteResults.set(bot.id, bot.id === 'bot-1' ? null : `Finished ${bot.id}`);
     const tree = await renderSection(undefined, new Set(['bot-0', 'bot-1']));
     expect(rowIds(tree)).toHaveLength(4);
-    expect(nodesByTestId(tree, 'home.completed-bots.more')).not.toHaveLength(0);
+    const more = nodesByTestId(tree, 'home.completed-bots.more').find(node => typeof node.props.onPress === 'function');
+    expect(more).toBeDefined();
+    await act(async () => more?.props.onPress());
+    expect(pushInbox).toHaveBeenCalledWith('/inbox?view=updates');
     await vi.waitFor(() => expect(textOf(tree, `home.completed-bots.${home}.bot-0`)).toContain('Finished bot-0'));
     const reads = harness.requests.filter(({ path }) => path.endsWith('/messages'));
     expect(reads.map(({ path }) => path.split('/')[3]).sort()).toEqual(['bot-0', 'bot-1']);
@@ -494,6 +501,31 @@ describe('HomeCompletedBots', () => {
         await waitForHomeGovernance(() => expect(readRequests()).toEqual(['triager']));
         await waitForHomeGovernance(() => expect(nodesByTestId(tree, 'home.completed-bots')).toHaveLength(0));
       }
+    },
+    SLOW_RENDER_TIMEOUT_MS,
+  );
+
+  it(
+    'says beside each Bot why its Home did not mark it read',
+    async () => {
+      seed([
+        readySession('triager', { bot: true, name: 'Issue triager' }),
+        readySession('metrics', { bot: true, name: 'Metrics' }),
+      ]);
+      refusedReads.set('triager', 'Forbidden');
+      refusedReads.set('metrics', 'Failed to update session read state');
+      const tree = await renderSection();
+      const [markAll] = tree.root.findAll(node => node.props.testID === 'home.completed-bots.mark_all_read'
+        && typeof node.props.onPress === 'function');
+      await act(async () => { markAll!.props.onPress(); });
+      await waitForHomeGovernance(() => {
+        const words = JSON.stringify(tree.toJSON());
+        expect(words).toContain('Issue triager: errors.permissionDenied');
+        // A reason nobody can word leaves the name alone.
+        expect(words).toMatch(/Metrics(?!: )/);
+        expect(words).not.toContain('Metrics: ');
+      });
+      expect(rowIds(tree)).toEqual(['metrics', 'triager']);
     },
     SLOW_RENDER_TIMEOUT_MS,
   );

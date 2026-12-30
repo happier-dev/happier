@@ -15,9 +15,8 @@ import { emptyParsedEmail } from './email/parse.js';
 import { projectEmailObservation } from './email/observation.js';
 import { evaluateEmailTrust } from './email/trust.js';
 import { readEmailTransport } from './transportInvocation.js';
-import { RESEND_RECEIPT_READ_RESULT, SignedResendReceipt } from './transports/resend/client.js';
-
-const RESEND_WEBHOOK_UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true });
+import { RESEND_RECEIPT_READ_RESULT } from './transports/resend/client.js';
+import { readSignedResendReceipt } from './transports/resend/receipt.js';
 
 function providerFailure(failure: ConversationProviderFailureV1): PluginWebhookActionResult {
   const code = `email_resend_${failure.reason.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`)}`;
@@ -46,13 +45,8 @@ export async function receiveResendEmail(
   if (webhookEndpointId === undefined) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
   const connectionId = parseConversationConnectionWebhookSourceInstanceIdV1(sourceInstanceId);
   if (connectionId === null) return { kind: 'deadLetter', code: 'email_resend_source_invalid' };
-  let receipt: ReturnType<typeof SignedResendReceipt.safeParse>;
-  try {
-    receipt = SignedResendReceipt.safeParse(JSON.parse(RESEND_WEBHOOK_UTF8_FATAL_DECODER.decode(decodePluginWebhookActionRawBody(input))));
-  } catch {
-    return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
-  }
-  if (!receipt.success) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
+  const receipt = readSignedResendReceipt(decodePluginWebhookActionRawBody(input));
+  if (receipt === null) return { kind: 'deadLetter', code: 'email_resend_payload_invalid' };
 
   const snapshot = ConversationProviderConnectionsSnapshotV1Schema.parse(await context.services.actions.execute(
     { pluginId: CONVERSATION_CORE_PLUGIN_ID_V1, localId: CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1.connectionRead },
@@ -64,7 +58,7 @@ export async function receiveResendEmail(
   if (!config.resendInbound) return { kind: 'settled', disposition: 'ignored' };
 
   if (connection.credentialRef === null) return providerFailure({ kind: 'notReady', reason: 'credentialInvalid' });
-  const { email_id: emailId, message_id: messageId } = receipt.data.data;
+  const { email_id: emailId, message_id: messageId } = receipt.data;
   const verified = RESEND_RECEIPT_READ_RESULT.parse(await context.services.actions.execute(
     { pluginId: EMAIL_CHANNEL_PLUGIN_ID, localId: EMAIL_CHANNEL_ACTION_IDS.resendReceiptRead },
     { kind: 'verify', credentialRef: connection.credentialRef, emailId, messageId, recipient: config.resendReceivingAddress ?? config.mailbox },

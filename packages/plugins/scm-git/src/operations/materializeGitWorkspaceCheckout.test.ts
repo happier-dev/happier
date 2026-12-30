@@ -745,9 +745,11 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
         }
     });
 
-    it('reuses the worktree that already holds an existing branch at a non-default path', async () => {
+    const existingWorktreeFolders = process.platform === 'win32' ? ['checkout'] : ['checkout', 'checkout '];
+    it.each(existingWorktreeFolders)('reuses the worktree holding an existing branch at "%s"', async (folder) => {
         const repoRoot = await makeTempDir('git-materialize-existing-branch-repo-');
-        const existingWorktreeRoot = await makeTempDir('git-materialize-existing-branch-worktree-');
+        const worktreesDir = await makeTempDir('git-materialize-existing-branch-worktree-');
+        const existingWorktreeRoot = join(worktreesDir, folder);
 
         try {
             await runGit(repoRoot, ['init']);
@@ -774,7 +776,7 @@ describe('materializeGitWorkspaceCheckout', { timeout: 20_000 }, () => {
                 .resolves.toBe('');
         } finally {
             await rm(repoRoot, { recursive: true, force: true });
-            await rm(existingWorktreeRoot, { recursive: true, force: true });
+            await rm(worktreesDir, { recursive: true, force: true });
         }
     });
 

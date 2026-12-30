@@ -1,5 +1,7 @@
 import { StrictSessionStoredMessageContentEnvelopeSchema, type StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { createHash, randomUUID } from 'node:crypto';
+import type { SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
+import type { AdmittedSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 import type { UsageTimingBoundsV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 
 import type {
@@ -58,6 +60,7 @@ export type SessionClientDurableMutationPause = Readonly<{
 
 export type SessionClientDurableMutationSocket = Readonly<{
     connected: boolean;
+    onAppliedTerminalTurnMutation?: (mutation: SessionTurnMutationV1) => void;
     emit(event: string, payload: unknown, callback?: (answer: unknown) => void): void;
     emitWithAck?(event: string, ...args: unknown[]): Promise<unknown>;
     timeout?(ms: number): SessionClientDurableMutationSocket;
@@ -157,6 +160,7 @@ export type RegisteredSessionStateFieldMutationV1 = Readonly<{
         value: unknown;
         valueFingerprint?: string;
         previousFingerprint?: string;
+        goalEdit?: AdmittedSessionGoalEditV1;
     }> | Readonly<{
         kind: 'clear';
         previousFingerprint?: string;
@@ -182,6 +186,8 @@ export type DaemonWorkStateFieldMutation = RegisteredSessionStateFieldMutationV1
     source: 'daemon';
     deliveryClass: 'durable_required';
 }>;
+
+export type { CommittedSessionGoalEditV1 as DaemonWorkStateWriteResult } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 
 export type SessionClientDurableMutationAttemptReason =
     | 'delivery_not_confirmed'
@@ -212,7 +218,24 @@ type SessionClientDurableMutationAttemptAccounting =
         lastAttempt: SessionClientDurableMutationAttemptV1;
     }>;
 
+export type DaemonSessionStopHoldMutation = Readonly<{
+    sessionId: string;
+    accountId: string;
+    machineId: string;
+    hold: SessionExplicitStopV1;
+}>;
+
 export type QueuedSessionClientDurableMutation = SessionClientDurableMutationAttemptAccounting & (
+    | Readonly<{
+        kind: 'daemon_session_stop_hold';
+        mutationId: string;
+        payload: DaemonSessionStopHoldMutation;
+        createdAt: number;
+        attempts: number;
+        nextAttemptAt: number;
+        dependsOn?: undefined;
+        paused?: undefined;
+    }>
     | Readonly<{
         kind: 'agent_state_request_settlement';
         mutationId: string;

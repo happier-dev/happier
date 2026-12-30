@@ -1,5 +1,7 @@
 export type SocketRoomEventName = "update" | "ephemeral" | "session";
 
+export const HOME_PUBLIC_ADDRESS_CHANGED_EVENT = "happier:home-public-address-changed:v1";
+
 export const CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT =
     "happier:credential-qualified-session-delivery:v1";
 

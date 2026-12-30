@@ -134,6 +134,20 @@ describe.each(['openai-codex', 'claude-subscription'])('a settled %s reset', ser
     });
 });
 
+it.each(['selected', 'first available'])('shows actual cleared limits for a %s Claude reset', choice => {
+    const actionArgs = { ...accountReset, serviceId: 'claude-subscription',
+        providerCreditId: choice === 'selected' ? accountReset.providerCreditId : undefined };
+    const execution = receipt('consumed');
+    const rows = settledRows('connectedServices.quota.reset', actionArgs, 'executed', {
+        ...execution, result: { ...execution.result, receipt: { ...execution.result.receipt,
+            clearedProviderLimitIds: ['five_hour', 'seven_day_opus'] } },
+    });
+    expect(rows.find(row => row.title === 'Limit')).toMatchObject({
+        reference: { kind: 'usageResetLimits', used: true, clearedProviderLimitIds: ['five_hour', 'seven_day_opus'] },
+    });
+    expect(rows.find(row => row.path === 'spends')?.value).toBe('This reset was used.');
+});
+
 it.each(['usage.sources.consent.set', 'usage.sources.stop', 'usage.sources.history.delete'])(
     'still reads a %s request settled before these lines were stored', actionId => {
         const stored = actionId === DELETE ? { ...source, scope: 'all', collection: 'stops' } : source;

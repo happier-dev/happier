@@ -103,12 +103,16 @@ this field was available require you to enable it. Your next profile read
 reflects a change without republishing. Cached embeds may take longer to update.
 
 **Add repository** saves the address in your draft. The visitor preview can show
-links from your published edition that you still have selected. Publish and Apply
+links from your published edition that you still have selected. You can open
+links and shared repositories from the preview. Publish and Apply
 check selected repositories with the repository host. Known-private projects are left
 out, and you’ll see how many were omitted. Refresh and Resume check saved
-selections, remove links the host confirms are private, and leave omitted links
-out. If there’s no reachable Machine to check, the operation stays unavailable
-and your published edition is kept. Connect a Machine on this Home and try again.
+selections. When the host confirms a repository is private, can’t find it for
+the current sign-in, or returns a different public address, Happier removes the
+old link and its selections. Add the repository again to share a public link later.
+If any selected repository can’t be checked, Resume names it and keeps your
+profile paused. Connect a Machine signed in to that host and try again, or
+remove the project from your paused profile and apply the change.
 
 The calendar exposes activity levels, not daily amounts, but it still reveals
 which days were active. Weekly Agent mix together with public token totals can
@@ -149,6 +153,9 @@ Public pages name the Account service with its configured
 `HAPPIER_ACCOUNT_SERVICE_DISPLAY_NAME`. Without one, they show only the public
 ingress host, omitting its scheme, port and path; links still use the complete
 public URL.
+
+Turning the Read Action Off still allows a permitted daily Refresh.
+
 Development-only native daemon wiring checks for facts-only refresh after 24
 hours. Actual unattended due/startup/reconnect execution still needs loaded
 integration validation; invoking Refresh manually does not prove that schedule.
@@ -157,9 +164,9 @@ running, and the first Publish review states that the page refreshes daily.
 There is no separate permission to enable by default. An explicit Action-policy
 override can still disable unattended refresh or require approval; the daemon
 does not open an approval prompt. Refresh cannot resume a paused page, widen
-fields or apply drafts. If a linked repository can't be checked, Refresh changes
-nothing and your current page stays. As soon as one is found private or missing,
-its link is removed, along with any link that can't be checked at that moment.
+fields or apply drafts. If the repository host can't
+be reached, Refresh updates the facts and keeps the last published links for the
+repositories it couldn't check.
 Producing a snippet is separate from actually copying it.
 
 Pause hides public facts while retaining the applied edition; Resume uses its

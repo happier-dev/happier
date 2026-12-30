@@ -137,6 +137,9 @@ describe('Environment tab data through Home transport', () => {
 
     it.each([
         { response: { ok: true, items: [], nextCursor: null }, expected: { status: 'empty', items: [] } },
+        { response: { ok: true, items: [], nextCursor: null, coverage: 'partial' }, expected: {
+            status: 'unavailable', items: [], reason: 'deployment_content_unavailable', retryable: true,
+        } },
         { response: { ok: false, error: 'deployment_unavailable' }, expected: {
             status: 'unavailable', items: [], reason: 'deployment_unavailable', retryable: false,
         } },
@@ -162,7 +165,7 @@ describe('Environment tab data through Home transport', () => {
         const environment = createDeploymentEnvironmentHeaderV1({ serverId, purpose: 'preview', previewRepositoryId: 'repository',
             previewTemplateEnvironmentId: 'template', previewPullRequestId: 'pr:17', previewTargetLinkId: 'target' });
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
-            header: { kind: 'deployment-environment.v1', title: 'Preview 17' }, body: '{}' });
+            header: { kind: 'deployment-environment.v1', title: 'Preview 17' }, body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) });
         const path = '/v1/deployments/environments';
         let response: unknown = { ok: true, items: [environment], nextCursor: 'preview-next' };
         homes.answer(serverId, path, { select: () => ({ body: response }) });
@@ -190,6 +193,12 @@ describe('Environment tab data through Home transport', () => {
             await act(async () => hook.getCurrent().nextPage());
             await waitForHomeGovernance(() => expect(hook.getCurrent().result.status).toBe('empty'));
             expect(reads()).toHaveLength(3);
+            response = { ok: true, items: [environment, { ...environment, id: 'unreadable-preview',
+                contentArtifactId: 'unreadable-preview-body' }], nextCursor: null };
+            await act(async () => hook.getCurrent().retry());
+            expect(hook.getCurrent().result).toMatchObject({
+                status: 'unavailable', items: [{ environment: { id: environment.id } }], retryable: true,
+            });
             response = { ok: false, error: 'deployment_access_denied' };
             await act(async () => hook.getCurrent().retry());
             expect(hook.getCurrent().result.status).toBe('denied');

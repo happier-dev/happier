@@ -29,6 +29,7 @@ import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import type { CustomModalInjectedProps } from '@/modal/types';
+import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { resolveMachineAvailabilityReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -37,10 +38,13 @@ import type {
   MachineStorageFailure,
   MachineStorageResult,
 } from '@/sync/domains/machines/storage/machineRpc';
+import type { MachineStoragePileRef } from '@/sync/domains/machines/storage/machineStorageStore';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
+import { joinList } from '@/utils/text/joinList';
 
 import { useStorageOpenDemand } from '@/sync/domains/machines/storage/useMachineStorage';
 import { copyStoragePath } from './copyStoragePath';
@@ -76,7 +80,7 @@ export type StorageReviewSheetInput = Readonly<{
   machineName: string;
   homeDir: string | undefined;
   summary: StorageSummary;
-  refs: readonly Readonly<StorageItemRefV1>[];
+  refs: readonly MachineStoragePileRef[];
   trashEmptyAfterDays: number | null;
   nearlyFullThreshold: MachineVitalsAttentionInputV1['nearlyFull'];
   check: (refs: StorageItemRefV1[]) => Promise<MachineStorageResult<PileReviewV1>>;
@@ -165,7 +169,7 @@ function StorageReviewBody(props: ReviewProps) {
       }
       const model = buildStorageReview(result.value, props.summary.volumes);
       setReview(model);
-      setSelected(selectStorageReviewTicks(model));
+      setSelected(selectStorageReviewTicks(model, undefined, refs));
     });
   }, [
     check,
@@ -178,6 +182,23 @@ function StorageReviewBody(props: ReviewProps) {
     load();
     return () => onChecking(null);
   }, [load, onChecking]);
+
+  const holderAddresses = React.useMemo(
+    () => [...new Set(review?.going.flatMap((row) => row.holdingSessionIds))].map((sessionId) => ({
+      sessionId, serverId: props.serverId,
+    })),
+    [review, props.serverId],
+  );
+  const holderTitles = useSessionDisplayTitles(holderAddresses);
+  const isSessionVisible = useSessionRecordingVisibility();
+  const holderTitleById = React.useMemo(() => {
+    const titles = new Map<string, string>();
+    holderAddresses.forEach((address, index) => {
+      const title = holderTitles[index];
+      if (title && isSessionVisible(address)) titles.set(address.sessionId, title);
+    });
+    return titles;
+  }, [holderAddresses, holderTitles, isSessionVisible]);
 
   const plan = review ? selectStorageReviewApply(review, selected, mode) : null;
   const { onPreviewFreesBytes } = props;
@@ -220,7 +241,7 @@ function StorageReviewBody(props: ReviewProps) {
       const next = selectStorageReviewApplyAfterStop(review, selected, nextReview, mode);
       if (!next) {
         setApplying(false);
-        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }));
+        setSelected((current) => selectStorageReviewTicks(nextReview, { review, selected: current }, refs));
         return;
       }
       setSelected(new Set(next.items.map((item) => item.ref.itemId)));
@@ -292,7 +313,7 @@ function StorageReviewBody(props: ReviewProps) {
   // checked, as the Going and Staying sections and the action do.
   const title = stayingCount > 0
     ? t('machineStorage.review.titleGoing', { going: planCount, checked: planCount + stayingCount })
-    : undefined;
+    : planCount > 0 ? t('machineStorage.review.title', { count: planCount }) : undefined;
   const chrome = React.useMemo(() => ({ kind: 'card' as const, footer, ...(title ? { title } : {}) }), [footer, title]);
   useModalCardChrome(setChrome, chrome);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
@@ -355,6 +376,7 @@ function StorageReviewBody(props: ReviewProps) {
             <ReviewRow
               key={row.itemId}
               row={row}
+              holderTitleById={holderTitleById}
               homeDir={props.homeDir}
               selected
               disabled={applying}
@@ -385,6 +407,7 @@ function StorageReviewBody(props: ReviewProps) {
             <ReviewRow
               key={row.itemId}
               row={row}
+              holderTitleById={holderTitleById}
               homeDir={props.homeDir}
               selected={selected.has(row.itemId)}
               stayingReason={mode === 'trash' && !row.trashAvailable
@@ -520,6 +543,7 @@ function StoragePathMenu(props: Readonly<{ title: string; path: string; testID: 
 const ReviewRow = React.memo(function ReviewRow(
   props: Readonly<{
     row: StorageReviewRow;
+    holderTitleById: ReadonlyMap<string, string>;
     homeDir: string | undefined;
     selected: boolean;
     stayingReason?: string;
@@ -539,7 +563,10 @@ const ReviewRow = React.memo(function ReviewRow(
     reason: row.reason,
   });
   usePreferredLanguage();
-  const name = row.title;
+  const holderNames = row.holdingSessionIds
+    .map((sessionId) => props.holderTitleById.get(sessionId))
+    .filter((title): title is string => Boolean(title) && title !== row.title);
+  const name = holderNames.length ? row.title + ' · ' + joinList(holderNames) : row.title;
   const detail = lost ?? `${storageReasonLabel(row.reason)} · ${formatPathRelativeToHome(row.path, props.homeDir)}`;
   return (
     <Item

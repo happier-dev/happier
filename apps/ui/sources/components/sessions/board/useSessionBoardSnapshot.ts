@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useScopedHomeEndpointStatus } from '@/components/navigation/connectionStatus/HomeReachabilityGate';
 import { projectSessionBoard } from '@/sync/domains/session/board';
 import { useSessionSystemRecordBinding } from '@/sync/domains/sessionSystemRecords/useSessionSystemRecordBinding';
-import { observeSessionBoard, type SessionBoardBinding } from './observeSessionBoard';
+import { observeSessionBoard, SESSION_BOARD_RECORD_NAMESPACE, type SessionBoardBinding } from './observeSessionBoard';
 
 export type SessionBoardSnapshotBinding = SessionBoardBinding & Readonly<{ refresh: () => void }>;
 export type SessionBoardSnapshotInput = Readonly<{
@@ -26,7 +26,9 @@ export function useSessionBoardSnapshot(input: SessionBoardSnapshotInput): Sessi
         serverId: input.serverId,
         sessionId: input.sessionId,
         enabled,
+        projectRetained: input.boardFeatureEnabled,
         loading: LOADING,
+        refreshNamespace: SESSION_BOARD_RECORD_NAMESPACE,
         observe: observeSessionBoard,
     });
     const disabled = !input.boardFeatureEnabled;

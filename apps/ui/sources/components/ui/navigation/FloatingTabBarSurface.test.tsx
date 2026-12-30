@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
+import Yoga from 'yoga-layout';
 
 import { installNavigationCommonModuleMocks } from './navigationTestHelpers';
 import { renderScreen } from '@/dev/testkit';
@@ -138,5 +139,48 @@ describe('FloatingTabBarSurface', () => {
         // destination and must never take the active-tab highlight.
         expect(screen.tree.root.findAllByType('TrailingAccessory' as never)).toHaveLength(1);
         expect(row.findAllByType('TabRow' as never)).toHaveLength(1);
+    });
+
+    // The review bar and the File page's tools stretch: the frame sets a width only, so a phone's layout must
+    // take the capsule's height from its controls. Android showed an 8 px strip of Discard and Keep.
+    it('keeps the height of its controls when it spans the gutters', async () => {
+        const { FloatingTabBarSurface } = await import('./FloatingTabBarSurface');
+        const screen = await renderScreen(
+            <FloatingTabBarSurface bottomInset={0} testID="tab-bar-surface" stretch>
+                {React.createElement('Controls')}
+            </FloatingTabBarSurface>,
+        );
+        const surface = screen.tree.root.findAll((node) => typeof node.type === 'string' && node.props.testID === 'tab-bar-surface')[0]!;
+        const style = mergedStyle(surface.props.style);
+
+        // Under a screen of a set height, as in the App: that is where a zero basis counts.
+        const page = Yoga.Node.create();
+        const seat = Yoga.Node.create();
+        const frame = Yoga.Node.create();
+        const panel = Yoga.Node.create();
+        const controls = Yoga.Node.create();
+        try {
+            page.setWidth(390);
+            page.setHeight(800);
+            seat.setFlexShrink(0);
+            page.insertChild(seat, 0);
+            seat.insertChild(frame, 0);
+            frame.setWidthPercent(100);
+            if (typeof style.flex === 'number') panel.setFlex(style.flex);
+            if (typeof style.flexGrow === 'number') panel.setFlexGrow(style.flexGrow);
+            if (typeof style.flexShrink === 'number') panel.setFlexShrink(style.flexShrink);
+            if (style.flexBasis !== undefined) panel.setFlexBasis(style.flexBasis as number | 'auto');
+            controls.setHeight(52);
+            panel.insertChild(controls, 0);
+            frame.insertChild(panel, 0);
+            page.calculateLayout(undefined, undefined, Yoga.DIRECTION_LTR);
+            expect(panel.getComputedHeight()).toBe(52);
+            // A frame with its own height is still filled.
+            frame.setHeight(80);
+            page.calculateLayout(undefined, undefined, Yoga.DIRECTION_LTR);
+            expect(panel.getComputedHeight()).toBe(80);
+        } finally {
+            page.freeRecursive();
+        }
     });
 });

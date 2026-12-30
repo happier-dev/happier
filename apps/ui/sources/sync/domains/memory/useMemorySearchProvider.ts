@@ -214,10 +214,13 @@ export function useMemorySearchProvider(
         if (options.conversationSearch) {
             const conversation = resolveConversationSearchProviders({ homeSearchEnabled: homeSearchFeatureEnabled,
                 homeCapability: capability, daemonEnabled: daemonMemorySearchEnabled });
+            const queryAvailable = conversation.homeSessions || conversation.daemonEnabled;
             return { provider: conversation.homeSessions ? 'home' : conversation.daemonEnabled ? 'daemon' : null,
                 homeServerId: conversation.homeSessions ? activeServerId : null,
                 homeReadiness: resolvedHomeReadiness, daemonTarget: nextDaemonTarget, conversation,
-                queryAvailable: conversation.homeSessions || conversation.daemonEnabled, unavailableReason: null };
+                queryAvailable,
+                unavailableReason: !queryAvailable && homeSearchFeatureEnabled
+                    ? resolveHomeUnavailableReason(resolvedHomeReadiness) : null };
         }
         // Home indexes transcripts, not attached Artifacts. Document requests
         // use only the explicitly selected daemon; its transport negotiates

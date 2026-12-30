@@ -1,3 +1,6 @@
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { summarizeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
+import { readProviderRuntimeRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import {
   AGENT_STOPPED_WITH_ERROR_MESSAGE,
@@ -11,6 +14,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { describeTeamCredentialRefusal } from '@/cli/commands/session/shared/teamCredentialRefusalText';
 import { projectNativeTurnFailureReason } from './nativeStartupFailureDetail';
 
 export function formatCloudTurnDisconnectNotice(agent: string): string {
@@ -23,7 +27,7 @@ export function presentNativeSessionSignInPreview(issue: Pick<SessionRuntimeIssu
   const agentId = readSessionRuntimeIssueNativeAuthAgentId(issue);
   if (!agentId) return null;
   const title = resolveAgentDisplayTitle(agentId);
-  return title ? `Sign in to ${title} or choose a ${title} account.` : 'Sign in to the Agent or choose an account.';
+  return title ? `Sign in to ${title} or choose an account for ${title}.` : 'Sign in to the Agent or choose an account.';
 }
 
 /** CLI and transcript readers without a model picker still need a recovery step. */
@@ -37,10 +41,21 @@ export function presentSessionTeamCredentialRefusalPreview(
   if (reason === 'share_again_required') {
     return 'The person who shared this account has to share it again. Choose another model.';
   }
+  if (reason === 'shared_connection_changed') {
+    return summarizeProviderRefusalV1(createProviderErrorV1(reason))[0];
+  }
+  if (reason === 'disabled' || reason === 'shared_connection_off') {
+    return summarizeProviderRefusalV1(createProviderErrorV1('shared_connection_off'))[0];
+  }
   if (reason === 'request_constraint_unsupported') {
     return 'This shared connection can’t apply its reasoning limits to the request’s reasoning settings.';
   }
-  const preview = readSessionStartupFailurePreview(reason);
+  const bindingReason = reason === 'resource_forbidden' ? 'access_removed' : reason;
+  const bindingPreview = bindingReason === 'resource_changed' || bindingReason === 'access_removed'
+    || bindingReason === 'connected_service_credential_reconnect_required'
+    ? describeTeamCredentialRefusal('session_team_credential_binding_rejected', { reason: bindingReason })
+    : undefined;
+  const preview = bindingPreview ?? readSessionStartupFailurePreview(reason);
   return preview && preview !== TEAM_CREDENTIAL_FAILURE_PREVIEW
     ? preview
     : `${TEAM_CREDENTIAL_FAILURE_PREVIEW} (${reason}). Choose another model.`;
@@ -74,10 +89,6 @@ export const INPUT_STOPPED_PREVIEW = 'Not sent: the turn was stopped';
 export const SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW =
   'This session can’t go back to its Team model. Choose another model, or start a new session with the Team model.';
 
-export const PROVIDER_REQUEST_REFUSED_PREVIEW = 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
-
-const PROVIDER_BILLING_REFUSED_PREVIEW = 'The provider refused this for billing. Add credit there, or choose another model.';
-
 const ACP_TERMINAL_PREVIEWS: Readonly<Record<string, string>> = Object.freeze({
   acp_stop_refusal: 'The agent refused to answer.',
   acp_stop_max_tokens: AGENT_TURN_OUTPUT_LIMIT_PREVIEW,
@@ -104,32 +115,19 @@ export function presentSessionRuntimeIssueSourcePreview(
   inputRejected?: true,
   usageLimit?: SessionRuntimeIssueV1['usageLimit'],
 ): string {
-  if (failureCause?.failureReason === 'capacity' || usageLimit?.limitCategory === 'capacity') {
-    return 'The provider is at capacity. Try again shortly.';
-  }
+  const refusal = readProviderRuntimeRefusalV1({ source, failureCause, inputRejected, usageLimit });
+  if (refusal?.kind === 'capacity') return refusal.text;
   if (source === 'agent_session_error' || source === 'agent_status_error') {
     const terminalPreview = failureCause?.phase === 'turn' && readAcpTerminalPreview(failureCause.providerErrorCode);
     if (terminalPreview) return terminalPreview;
     if (failureCause?.phase === 'turn' && failureCause.providerErrorCode === 'claude_empty_provider_response') {
       return 'Claude finished without returning an answer.';
     }
-    if (failureCause?.failureReason === 'plan') {
-      return 'Check whether your provider plan has ended or a payment is overdue.';
-    }
-    if (failureCause?.httpStatus === 429 && failureCause.failureReason === 'rate_limit') {
-      return 'Too many requests. Try again shortly.';
-    }
-    if (failureCause?.httpStatus === 402) {
-      return PROVIDER_BILLING_REFUSED_PREVIEW;
-    }
     if (failureCause?.phase === 'turn' && failureCause.providerErrorCode === 'CyberPolicy') {
       return 'This content was flagged for possible cybersecurity risk.';
     }
-    // A sign-in fault has its own source, so this one is about what the provider allows.
-    if (failureCause?.httpStatus === 403) {
-      return PROVIDER_REQUEST_REFUSED_PREVIEW;
-    }
   }
+  if (refusal) return refusal.text;
   if (source === 'usage_limit' && failureCause?.providerErrorCode === 'billing_error') {
     return 'This account has used up its credit. Add credit, then Resume, or use another account.';
   }

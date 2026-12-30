@@ -75,7 +75,7 @@ import { useOptionalWorkspaceNavigation, type WorkspaceNavigationContextValue } 
 import { WorkspaceLocalChromeContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
+import { useIsFocused, useIsPresented } from '@/components/appShell/workspace/destinationRoute';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { SessionSurfaceEntityDragHandle, SessionSurfaceEntityFeedback, SessionSurfaceEntityTargetFeedback, useSessionSurfaceCarriedStyle, useSessionSurfaceEntityDrag, useSessionSurfaceGeometryRefresh, type SessionSurfaceEntityBinding } from '@/components/sessions/board/SessionSurfaceEntityDrag';
 import { useWidgetMovementAdmission } from '@/components/widgets/surface/useWidgetMovementAdmission';
@@ -100,6 +100,7 @@ import { isAtmosphereMomentOn } from '@/components/atmosphere/atmosphereMoments'
 import { HomeIdleResettle } from '@/components/atmosphere/HomeIdleResettle';
 import { HomeHero, useHomeHeroFrame } from './HomeHero';
 import { HomeCompletedBots } from './HomeCompletedBots';
+import { HomeWaitingDates } from './HomeWaitingDates';
 import { LookChip, type LookTarget } from '@/components/atmosphere/look/LookChip';
 import { subscribeHomeCustomizeRequest } from './header/homeCustomizeRequest';
 import { resolveHomeMomentTarget } from './homeMomentTarget';
@@ -313,7 +314,7 @@ function HubGroupSlot(props: SlotProps & Readonly<{ section: HubGroupSection }>)
             />
             </WidgetGroupChildInputRepairContext.Provider>
             {menu.overlays}
-            {slotAddOpen ? <HomeWidgetAddPopoverEntry anchorRef={slotAnchorRef} onRequestClose={closeSlotAdd} groupId={group.id} testID={`${testID}.slotAdd`} /> : null}
+            {slotAddOpen ? <HomeWidgetAddPopoverEntry anchorRef={slotAnchorRef} onRequestClose={closeSlotAdd} group={group} testID={`${testID}.slotAdd`} /> : null}
         </View>
     );
 }
@@ -566,6 +567,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const focused = useIsFocused();
     const presented = useLayoutPresentationActive();
     const closeCustomize = React.useCallback(() => setCustomizeOpen(false), []);
+    const routePresented = useIsPresented();
     const rootHome = useOptionalWorkspaceNavigation(isWorkspaceRootHome);
     const presentingVerifiedLayout = Platform.OS === 'web' && rootHome && layout.hasSnapshot;
     const hasLocalLayout = layout.preview && layout.hasSnapshot;
@@ -774,6 +776,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const composerSuggestions = heroActive || firstRun ? atmosphereSuggestions : 'tiles' as const;
     // A hero measurement only reaches the section list when it changes below-hero admission.
     const sectionList = React.useMemo(() => {
+        const savedIndices = new Map(layout.sections.map((section, index) => [section.id, index]));
         const slotProps = { layout, topLevelIds, onCustomize: openCustomize, placeholder: greeting.subtitle, composerSuggestions, machineStopped, noSessionsYet, tracker: widgetViewport, widgetDrag,
             customizing: customizeOpen, showGrips: customizeOpen, groupOperations, childTitle, groupNames, movementSourceItem: movement.sourceItem, homeSurface: surface };
         return (
@@ -784,14 +787,15 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                 // With no machine yet, where agents will run is the one question: Machines leads the cards (58d AF1).
                 leadCardId={firstRunLeadId}
                 renderSection={(section, index, placement) => {
+                    const savedIndex = savedIndices.get(section.id) ?? index;
                     if (section.kind === 'builtin') {
                         if (!showBelowHeroSections && (section.id === HOME_HUB_SETUP_SECTION_ID || section.id === HOME_HUB_ATTENTION_SECTION_ID)) return null;
-                        return <HubSectionSlot key={section.id} section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
+                        return <HubSectionSlot key={section.id} section={section} index={savedIndex} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />;
                     }
                     return (
                         // Ungroup fans its widgets out to their own cards; Group with merges cards into one.
                         <WidgetGroupMembershipArrivalView key={section.id} arrival={arrivals.get(section.id)} style={styles.card}>
-                            <HubSectionSlot section={section} index={index} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
+                            <HubSectionSlot section={section} index={savedIndex} ownsRow={placement.ownsRow} inRowOfThree={placement.inRowOfThree} leads={placement.leads} {...slotProps} />
                         </WidgetGroupMembershipArrivalView>
                     );
                 }}
@@ -830,7 +834,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     // Home), then the brief's entry across the page (lab B0p). With the composer in the hero, what finished while
     // you were away follows the hero, so this leads it there; otherwise it leads the sections.
     const phoneLead = phone ? <>
-        <HomeBotFaces visible={focused && presented} />
+        <HomeBotFaces visible={routePresented && !homeCovered} animate={focused} />
         {!briefOpen && !firstRun ? <ItemGroup surface="none"><VoiceBriefButton open={briefOpen} block /></ItemGroup> : null}
     </> : null;
     const headerActions = (
@@ -952,7 +956,7 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
                             </HomeHubReadingColumn>
                             {heroComposer ? phoneLead : null}
                         </View>
-                        {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /></HomeHubReadingColumn> : null}
+                        {heroComposer ? <HomeHubReadingColumn><HomeCompletedBots /><HomeWaitingDates /></HomeHubReadingColumn> : null}
                     </View>
                     </React.Fragment> : (
                         // The greeting heads the reading column it shares with the composer, Needs your

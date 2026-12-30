@@ -4,7 +4,9 @@ import { getActionSpec } from '../actions/actionSpecs.js';
 import { buildScmComparisonSourceKey, type ScmComparison } from './comparison.js';
 import { buildReviewUnits, buildScmChangeKeys, buildScmReviewScopeId } from './comparisonOccurrences.js';
 import { applyScmReviewedMarkIntent, buildScmReviewedMarksKey, createScmReviewedMarksRecordPort,
-  ScmReviewedMarksRecordSchema, ScmReviewedMarkInputSchema, type ScmReviewedMarksJsonTransport } from './reviewedMarks.js';
+  readScmLiveReviewedMarksSource, ScmReviewedMarksRecordSchema, ScmReviewedMarkInputSchema, type ScmReviewedMarksJsonTransport } from './reviewedMarks.js';
+import { ScmWorkingSnapshotSchema } from './workingSnapshot.js';
+import { createScmCapabilities } from './capabilities.js';
 
 function capture(id: string, options: { text?: string; path?: string; line?: number; sessionId?: string; duplicate?: boolean } = {}): ScmComparison {
   const path = options.path ?? 'a.ts'; const line = options.line ?? 2;
@@ -135,6 +137,41 @@ describe('scope personal marks owner', () => {
     expect(() => port.setReviewedKeys(['before-edit'], false)).toThrow();
     displayed = { ...displayed, repositoryRootPath: '/other' };
     expect(() => port.setReviewedKeys(['after-edit'], false)).toThrow();
+  });
+  it('admits the change shown for one side of a partly staged file beside an unreadable one', async () => {
+    const diff = (text: string) => `--- a/a.ts\n+++ b/a.ts\n@@ -1,2 +1,2 @@\n context\n-before\n+${text}\n`;
+    const diffs = { included: diff('staged'), pending: diff('unstaged'), both: diff('together') };
+    const source = await readScmLiveReviewedMarksSource({ repositoryRootPath: '/repo', source: { kind: 'workingTree' },
+      snapshot: ScmWorkingSnapshotSchema.parse({ projectKey: 'repo', fetchedAt: 1,
+        repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+        capabilities: createScmCapabilities({ readDiffFile: true, supportedDiffAreas: ['included', 'pending', 'both'] }),
+        branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false,
+        entries: [{ path: 'a.ts', kind: 'modified', includeStatus: 'M', pendingStatus: 'M', hasIncludedDelta: true, hasPendingDelta: true },
+          { path: 'huge.log', kind: 'untracked', includeStatus: '?', pendingStatus: '?', hasPendingDelta: true }],
+        totals: { includedFiles: 1, pendingFiles: 1, untrackedFiles: 0, includedAdded: 1, includedRemoved: 1, pendingAdded: 1, pendingRemoved: 1 },
+      }), readDiff: async (entry, area) => {
+        if (entry.path !== 'a.ts') throw new Error('Too large to read');
+        return diffs[area];
+      } });
+    // A live page shows one diff without naming its side.
+    const shown = Object.values(diffs).flatMap(text => buildReviewUnits('a.ts', undefined, text).map(unit => unit.key));
+    expect(source.changeKeys).toEqual(expect.arrayContaining(shown));
+    expect(source.viewedFileKeys?.get('a.ts')).toEqual(buildReviewUnits('a.ts', undefined, diffs.both).map(unit => unit.key));
+  });
+  it('reads a file changed on one side once', async () => {
+    const reads: string[] = [];
+    const entry = { kind: 'modified', includeStatus: ' ', pendingStatus: ' ' };
+    await readScmLiveReviewedMarksSource({ repositoryRootPath: '/repo', source: { kind: 'workingTree' },
+      snapshot: ScmWorkingSnapshotSchema.parse({ projectKey: 'repo', fetchedAt: 1,
+        repo: { isRepo: true, rootPath: '/repo', backendId: 'git', mode: '.git' },
+        capabilities: createScmCapabilities({ readDiffFile: true, supportedDiffAreas: ['included', 'pending', 'both'] }),
+        branch: { head: 'main', upstream: null, ahead: 0, behind: 0, detached: false }, hasConflicts: false,
+        entries: [{ ...entry, path: 'staged.ts', hasIncludedDelta: true }, { ...entry, path: 'unstaged.ts', hasPendingDelta: true },
+          { ...entry, path: 'new.ts', kind: 'untracked', hasPendingDelta: true },
+          { ...entry, path: 'partly.ts', hasIncludedDelta: true, hasPendingDelta: true }],
+        totals: { includedFiles: 2, pendingFiles: 2, untrackedFiles: 1, includedAdded: 1, includedRemoved: 1, pendingAdded: 1, pendingRemoved: 1 },
+      }), readDiff: async (file, area) => { reads.push(`${file.path} ${area}`); return ''; } });
+    expect(reads.sort()).toEqual(['new.ts pending', 'partly.ts both', 'partly.ts included', 'partly.ts pending', 'staged.ts included', 'unstaged.ts pending']);
   });
   it('admits an explicit scope reset only through unmark and never mixed with a selection', () => {
     const reset = { v: 2, cwd: '/repo', source: { kind: 'workingTree' }, reset: true };

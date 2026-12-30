@@ -1,3 +1,5 @@
+import { PROJECT_STARTER_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectStartersActionIdsV1';
+import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema, type ProjectStarterReceiptRetryV1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { isSetupUserServiceRestartAction } from './projectOpenReceiptPersistence';
 import type { BackupOutcomeEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -45,10 +47,12 @@ export type DeploymentBackupOperation = Readonly<{
   input: DeploymentBackupActionInputV1 | DeploymentBackupRestoreInputV1;
 }>;
 
-function backupTargetKey(scope: ActionOperationQueryScope, target: DeploymentBackupOperationTarget): string {
+export type AdmittedDeploymentBackupEnvironment = Pick<DeploymentBackupOperationTarget, 'serverId' | 'environmentId'>;
+
+function backupTargetKey(target: DeploymentBackupOperationTarget): string {
   // Retained backups belong to this Environment target across deployment generations.
   // The original generation remains in the authored input, never in the lookup scope.
-  return JSON.stringify([scope.accountId, scope.machineId, target.serverId, target.environmentId,
+  return JSON.stringify([target.serverId, target.environmentId,
     target.machineId, target.installationId, target.targetLinkId]);
 }
 
@@ -139,13 +143,24 @@ function inScope(snapshot: ActionOperationSnapshotV1, scope: ActionOperationQuer
     && (scope.sessionId === undefined || snapshot.scope.sessionId === scope.sessionId);
 }
 
+/**
+ * The authored Setup is only the way back into a run that did not finish. Once it succeeded, the Machine's own
+ * applied Setup is its one copy.
+ */
+function projectOperationDomainRef({ state, domainRef }: ActionOperationSnapshotV1): ActionOperationSnapshotV1['domainRef'] {
+  if (state !== 'succeeded' || domainRef?.kind !== 'machineSetup') return domainRef;
+  const { source: _source, ...applied } = domainRef;
+  return applied;
+}
+
 function freezeSnapshot(snapshot: ActionOperationSnapshotV1): ActionOperationSnapshotV1 {
+  const domainRef = projectOperationDomainRef(snapshot);
   return Object.freeze({
     ...snapshot,
     scope: Object.freeze({ ...snapshot.scope }),
     ...(snapshot.progress ? { progress: Object.freeze({ ...snapshot.progress }) } : {}),
     ...(snapshot.error ? { error: Object.freeze({ ...snapshot.error }) } : {}),
-    ...(snapshot.domainRef ? { domainRef: Object.freeze({ ...snapshot.domainRef }) } : {}),
+    ...(domainRef ? { domainRef: Object.freeze({ ...domainRef }) } : {}),
     ...(snapshot.observation ? { observation: Object.freeze({ ...snapshot.observation }) } : {}),
     ...(snapshot.setupReview ? { setupReview: Object.freeze({ ...snapshot.setupReview }) } : {}),
   });
@@ -212,7 +227,7 @@ export function createActionOperationStore(options?: Readonly<{
     metadata: NonNullable<ReturnType<typeof invocationMetadata.get>>): void => {
     unindexBackup(snapshot.operationId);
     const backupInput = readBackupInput(snapshot.actionId, metadata);
-    const key = backupInput ? backupTargetKey(snapshot.scope, backupInput) : undefined;
+    const key = backupInput ? backupTargetKey(backupInput) : undefined;
     invocationMetadata.set(snapshot.operationId, { ...metadata, backupInput, backupTargetKey: key });
     if (key !== undefined) {
       const ids = backupOperationIds.get(key) ?? new Set<string>();
@@ -990,6 +1005,17 @@ export function createActionOperationStore(options?: Readonly<{
       }
       return false;
     },
+    /** Resume operands are read only on the accepting Machine, under the receipt's existing Account scope. */
+    readStarterReceiptRetry(scope: ActionOperationQueryScope, request: ProjectStarterReceiptRetryV1) {
+      const snapshot = snapshots.get(request.resumeOperationId);
+      const metadata = invocationMetadata.get(request.resumeOperationId);
+      if (!snapshot || snapshot.actionId !== PROJECT_STARTER_CREATE_ACTION_ID_V1 || !inScope(snapshot, scope)
+        || snapshot.state !== 'succeeded' || !metadata) return undefined;
+      const original = ProjectStarterCreateInputV1Schema.safeParse(readPreparedInput(metadata)).data;
+      const result = ProjectStarterCreateOutputV1Schema.safeParse(snapshot.result).data;
+      if (!original || original.machineId !== request.machineId || result?.kind !== 'partial' || !result.resume) return undefined;
+      return { ...original, resume: result.resume };
+    },
     /** Host-only reconstruction of the exact input already held by this owner.
      * Never included in operation snapshots or RPC responses. */
     readDeploymentInvocationInput(scope: ActionOperationQueryScope, operationId: string): unknown {
@@ -1002,9 +1028,12 @@ export function createActionOperationStore(options?: Readonly<{
     /** Exact host-only receipt read. Work is proportional to this target's
      * retained invocations, never the Machine's whole operation inventory. */
     readDeploymentBackupOperations(scope: ActionOperationQueryScope,
-      target: DeploymentBackupOperationTarget): readonly DeploymentBackupOperation[] {
+      target: DeploymentBackupOperationTarget,
+      admittedEnvironment?: AdmittedDeploymentBackupEnvironment): readonly DeploymentBackupOperation[] {
+      if (admittedEnvironment && (admittedEnvironment.serverId !== target.serverId
+        || admittedEnvironment.environmentId !== target.environmentId || scope.machineId !== target.machineId)) return [];
       assertReceiptHistoryReadable();
-      const ids = backupOperationIds.get(backupTargetKey(scope, target));
+      const ids = backupOperationIds.get(backupTargetKey(target));
       if (!ids) return [];
       const cutoff = now() - settledRetentionMs;
       const operations: DeploymentBackupOperation[] = [];
@@ -1018,7 +1047,9 @@ export function createActionOperationStore(options?: Readonly<{
           continue;
         }
         const input = invocationMetadata.get(operationId)?.backupInput;
-        if (input && inScope(snapshot, scope)) operations.push({ snapshot, input });
+        if (input && snapshot.scope.machineId === target.machineId && (admittedEnvironment || inScope(snapshot, scope))) {
+          operations.push({ snapshot, input });
+        }
       }
       if (removed) notifySubscribers('observation');
       return operations;

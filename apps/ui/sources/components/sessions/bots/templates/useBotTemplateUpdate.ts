@@ -6,6 +6,7 @@ import { BotTemplateUpdateDiffResultV1Schema, BotTemplateUpdateApplyResultV1Sche
     type BotTemplateUpdateDiffResultV1, type BotTemplateUpdateApplyInputV1,
     type BotTemplateUpdateApplyResultV1 } from '@happier-dev/protocol/bots/templates/botTemplateActionsV1';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { readBotTemplateOpenRefusal, type BotTemplateOpenRefusal } from './botTemplateOpenRefusal';
 
 type Failure = Extract<ActionExecuteResult, { ok: false }>;
 function failed(error: unknown): Failure {
@@ -24,8 +25,8 @@ export function useBotTemplateUpdate(sessionRef: BotTemplateSourceSessionRefV1) 
     const currentKey = React.useRef(key);
     currentKey.current = key;
     const target = React.useMemo(() => sessionRef, [key]);
-    const [read, setRead] = React.useState<Readonly<{ key: string; review: BotTemplateUpdateDiffResultV1 | null; errorCode: string | null }>>(
-        { key, review: null, errorCode: null });
+    const [read, setRead] = React.useState<Readonly<{ key: string; review: BotTemplateUpdateDiffResultV1 | null; errorCode: string | null;
+        refusal: BotTemplateOpenRefusal | null }>>({ key, review: null, errorCode: null, refusal: null });
     const [mutation, setMutation] = React.useState<Mutation>({ kind: 'idle' });
     const recovery = React.useRef<Readonly<{ key: string; value: BotTemplateUpdateApplyInputV1['recovery'] }> | null>(null);
     const reload = React.useCallback(async () => {
@@ -33,9 +34,10 @@ export function useBotTemplateUpdate(sessionRef: BotTemplateSourceSessionRefV1) 
         const result = await execution.execute('template.updates.diff', { sessionRef: target }).catch(failed);
         if (currentKey.current !== key || !execution.isCurrent()) return;
         const parsed = result.ok ? BotTemplateUpdateDiffResultV1Schema.safeParse(result.result) : null;
-        setRead(previous => parsed?.success ? { key, review: parsed.data, errorCode: null }
+        setRead(previous => parsed?.success ? { key, review: parsed.data, errorCode: null, refusal: null }
             : { key, review: previous.key === key ? previous.review : null,
-                errorCode: result.ok ? 'invalid_result' : result.errorCode ?? 'template_update_unavailable' });
+                errorCode: result.ok ? 'invalid_result' : result.errorCode ?? 'template_update_unavailable',
+                refusal: result.ok ? null : readBotTemplateOpenRefusal(result) });
         if (parsed?.success) setMutation({ kind: 'idle' });
     }, [execution.ready, execution.execute, execution.isCurrent, key, target]);
     React.useEffect(() => { void reload(); }, [reload]);
@@ -71,5 +73,6 @@ export function useBotTemplateUpdate(sessionRef: BotTemplateSourceSessionRefV1) 
             ? { ok: false, errorCode: 'invalid_result', error: 'invalid_result' } : result });
     }, [execution.execute, execution.isCurrent, key, target]);
     return { review: read.key === key ? read.review : null, errorCode: read.key === key ? read.errorCode : null,
+        refusal: read.key === key ? read.refusal : null,
         mutation, reload, apply, skip, stop, execution };
 }

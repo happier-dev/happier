@@ -43,7 +43,7 @@ it("puts the company catalogue in the desktop App's Store and leaves an unmanage
     expect(read()).toEqual([]);
 });
 
-it('reports a disabled Community Index as unavailable alongside the configured catalogue', async () => {
+it('reads a Community Index the deployment does not serve as empty beside the configured catalogue', async () => {
     const { selectRegistrySources } = await import('./registrySourceSelection');
     const { createUiRegistryHttpV1 } = await import('./registryHttpV1');
     const { createRegistryHostV1 } = await import('@happier-dev/protocol/registries');
@@ -61,7 +61,7 @@ it('reports a disabled Community Index as unavailable alongside the configured c
         : Response.json({ status: 'not_found' }, { status: 404 }));
     const host = createRegistryHostV1({ host: 'web', http, readSources: async () => matching });
     await expect(host.execute('registries.items.list', { kind: 'workflow' })).resolves.toMatchObject({ pages: [
-        { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'unreachable' } },
+        { sourceId: HAPPIER_COMMUNITY_SOURCE_ID, status: { state: 'ok' }, items: [] },
         { sourceId: 'library', status: { state: 'ok' } },
     ] });
 });

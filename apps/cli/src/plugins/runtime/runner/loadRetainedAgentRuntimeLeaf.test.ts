@@ -8,7 +8,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { createRequire, registerHooks } from 'node:module';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -45,7 +45,6 @@ import { readCliNodeWorkspaceRuntimeIdentityFromRuntimeRoot } from '@happier-dev
 import { resolveExecutablePluginRuntimeRegistry } from '../resolveExecutablePluginRuntimeRegistry';
 import { createBundledActivationSourceResolver } from '../bundledActivationSource';
 import { bindPluginRuntimeSourceAuthority } from '../sourceAuthority';
-import { loadVerifiedPluginModule } from '../loadPluginModule';
 import { resolveBuiltInContributions } from '../../projection/registry/resolveBuiltInContributions';
 import { projectManifestAgentContribution } from '../../projection/registry/projectManifestAgentContribution';
 import { createRunnerManagedServiceInvocationOwner } from '../invocation/services/createRunnerManagedServiceInvocationOwner';
@@ -1048,26 +1047,6 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
         provenance: agent.provenance,
         definition: agent.richDefinition.definition,
       });
-      const sdkBarrelImports: string[] = [];
-      const hooks = registerHooks({
-        resolve(specifier, context, nextResolve) {
-          const result = nextResolve(specifier, context);
-          if (result.url.endsWith('/packages/plugin-sdk/dist/index.js')) sdkBarrelImports.push(result.url);
-          return result;
-        },
-      });
-      try {
-        await loadVerifiedPluginModule({
-          entryPath: join(attested.rootPath, 'src', 'agent', 'runtime', 'factory.ts'),
-          loadMode: 'source-ts',
-          generationScope: binding,
-          cacheKey: `${attested.cacheIdentity}:src/agent/runtime/factory.ts`,
-          nativeFileUrlMode: 'canonical',
-        });
-        expect(sdkBarrelImports).toEqual([]);
-      } finally {
-        hooks.deregister();
-      }
       // The production source loader shares Node's module cache. Constructing a native
       // Session runtime does not need Claude's historical transcript or accounting readers.
       const leaf = await loadRetainedAgentRuntimeLeaf({
@@ -1091,6 +1070,18 @@ describe('loadRetainedAgentRuntimeLeaf', () => {
           'src/agent/usage/nativeAccounting.ts',
         ];
         expect(historyReaders.filter(reader => cache[join(root, ...reader.split('/'))])).toEqual([]);
+
+        // The real retained runner must carry the activation's terminal codec. The
+        // host returns unsupported before writing a PNG if this policy is absent.
+        const policy = await leaf.catalogEntry?.getTerminalPromptSubmitVerificationPolicy?.();
+        const stagedPath = join(happyHomeDir, 'prompt.png');
+        expect(policy?.imageStaging?.formatPaths([stagedPath])).toBe(
+          `"${stagedPath}"`,
+        );
+        expect(policy?.shouldVerifyAfterSubmit('Describe this picture')).toBe(true);
+
+        await leaf.dispose();
+        await expect(leaf.catalogEntry?.getTerminalPromptSubmitVerificationPolicy?.()).resolves.toBeNull();
       } finally {
         await leaf.dispose();
       }

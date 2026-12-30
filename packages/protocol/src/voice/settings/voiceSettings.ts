@@ -140,8 +140,14 @@ export function voicePrivacySettingsParse(rawValue: unknown): VoiceSettings['pri
 export const VOICE_SUMMON_SHARE_CHOICES = ['none', 'active_browser_tab', 'front_window', 'whole_display'] as const;
 export const VOICE_DEFAULT_ACCESS_CHOICES = ['see', 'use'] as const;
 export const VOICE_OBSERVATION_MODE_CHOICES = ['auto', 'turn_snapshot', 'live_watch'] as const;
+export const VOICE_EFFECTIVE_OBSERVATION_MODE_CHOICES = VOICE_OBSERVATION_MODE_CHOICES.filter(choice => choice !== 'turn_snapshot');
+
+export function readVoiceObservationMode(mode: (typeof VOICE_OBSERVATION_MODE_CHOICES)[number]) {
+  return mode === 'turn_snapshot' ? 'auto' : mode;
+}
 
 const VoiceVisualSettingsSchema = z.strictObject({
+  // Sharing defaults live on each device now. An Account's earlier choice stays readable as its first value.
   summonShare: z._default(z.enum(VOICE_SUMMON_SHARE_CHOICES), 'none'),
   defaultAccess: z._default(z.enum(VOICE_DEFAULT_ACCESS_CHOICES), 'see'),
   observationMode: z._default(z.enum(VOICE_OBSERVATION_MODE_CHOICES), 'auto'),
@@ -206,6 +212,13 @@ export {
 /** Automatic answers the way the turn arrived: aloud when spoken, in text when typed. Every reply is also text. */
 export const VOICE_SPOKEN_REPLIES_CHOICES = ['automatic', 'always', 'off'] as const;
 export type VoiceSpokenReplies = (typeof VOICE_SPOKEN_REPLIES_CHOICES)[number];
+
+export function readVoiceSpokenRepliesPreference(
+  voice: VoiceSettings, owner: Pick<VoiceSettingsOwner, 'readLocalConversationVoiceSettings'>,
+): VoiceSpokenReplies {
+  return voice.spokenReplies ?? (voice.providerId === 'local_conversation' && !owner.readLocalConversationVoiceSettings(voice).tts.autoSpeakReplies
+    ? 'off' : 'automatic');
+}
 
 function createCanonicalVoiceSettingsSchema(createDefaultProviderEnvelopes: () => Record<string, VoiceProviderSettingsEnvelopeV1>) {
   return z.object({
@@ -311,9 +324,13 @@ function preserveMalformedLegacyCredentialFields(
   return Object.keys(preserved).length > 0 ? preserved : null;
 }
 
-function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSettingsEnvelopeV1> {
+function parseProviderEnvelopes(raw: unknown): {
+  providers: Record<string, VoiceProviderSettingsEnvelopeV1>;
+  elevenLabsReadable: boolean;
+} {
   const result = createDefaultProviderEnvelopes();
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result;
+  let elevenLabsReadable = false;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { providers: result, elevenLabsReadable };
   const rawRecord = raw as Record<string, unknown>;
   for (const [rawProviderId, candidate] of Object.entries(raw as Record<string, unknown>)) {
     const canonicalProviderId = normalizePredecessorVoiceProviderIdV1(rawProviderId);
@@ -337,8 +354,12 @@ function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSetti
     // declaration and is already in `result`; startup parses every such envelope.
     const defaultEnvelope = result[providerId.data];
     if (defaultEnvelope?.schemaVersion === owner.currentSchemaVersion
-      && JSON.stringify(configCopy) === JSON.stringify(defaultEnvelope.config)) continue;
+      && JSON.stringify(configCopy) === JSON.stringify(defaultEnvelope.config)) {
+      if (providerId.data === QUALIFIED_ELEVENLABS_PROVIDER_ID) elevenLabsReadable = true;
+      continue;
+    }
     const config = owner.parseStoredConfig(configCopy);
+    if (providerId.data === QUALIFIED_ELEVENLABS_PROVIDER_ID) elevenLabsReadable = config !== null;
     // The generic envelope owner must preserve valid JSON even when a bundled
     // provider rejects its config. Runtime/readiness then fail closed instead
     // of silently substituting a runnable default for corrupted future data.
@@ -347,7 +368,7 @@ function parseProviderEnvelopes(raw: unknown): Record<string, VoiceProviderSetti
       config: (config ?? configCopy) as VoiceProviderSettingsJsonValueV1,
     };
   }
-  return result;
+  return { providers: result, elevenLabsReadable };
 }
 
 function readLegacyAdapters(raw: Record<string, unknown>): Record<string, unknown> | null {
@@ -679,7 +700,8 @@ function voiceSettingsParse(
   const canonicalCredentialBindings = createStoredReadSchema(VoiceCredentialBindingsSchema).safeParse(raw.credentialBindings);
   if (canonicalCredentialBindings.success) base.credentialBindings = canonicalCredentialBindings.data;
 
-  base.providers = parseProviderEnvelopes(raw.providers);
+  const parsedProviders = parseProviderEnvelopes(raw.providers);
+  base.providers = parsedProviders.providers;
   const legacyRootMigrations = new Map(reclaimLegacyProviderEnvelopes(base.providers));
   for (const [providerId, migration] of migrateLegacyProviderEnvelopes(raw, base.providers, recoveryCarrier)) {
     if (!legacyRootMigrations.has(providerId)) legacyRootMigrations.set(providerId, migration);
@@ -705,12 +727,15 @@ function voiceSettingsParse(
     if (migratedMachine) base.executionMachine = VoiceExecutionMachineSettingsSchema.parse(migratedMachine);
   }
 
-  if (migrateReleasedHostedVoiceEnvelope(base.providers) && base.providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID) {
-    base.providerId = VoiceProviderIdSchema.parse(HAPPIER_HOSTED_VOICE_PROVIDER_ID);
+  const elevenLabsReadable = parsedProviders.elevenLabsReadable
+    || legacyRootMigrations.has(QUALIFIED_ELEVENLABS_PROVIDER_ID);
+  if (elevenLabsReadable && migrateReleasedHostedVoiceEnvelope(base.providers)
+    && base.providerId === QUALIFIED_ELEVENLABS_PROVIDER_ID) {
+    base.providerId = null;
   }
 
   const elevenLabs = base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID];
-  if (elevenLabs) base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID] = { ...elevenLabs,
+  if (elevenLabsReadable && elevenLabs) base.providers[QUALIFIED_ELEVENLABS_PROVIDER_ID] = { ...elevenLabs,
     config: replaceReleasedElevenLabsDefaultVoice(elevenLabs.config, providerSettingsCatalog.get(QUALIFIED_ELEVENLABS_PROVIDER_ID)?.defaultConfig) };
 
   if (migrateHostedVoiceProviderEnvelope(

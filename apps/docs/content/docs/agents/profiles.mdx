@@ -74,6 +74,13 @@ Recommended pattern:
 - mark API keys and tokens as **required secrets**
 - use saved secrets for credentials you want to reuse across devices
 
+In unreleased 0.3 development source, when an Agent, the CLI, or an API token
+reads a preset through an Action, a saved environment variable marked as secret
+shows its value as `{ "kind": "withheld" }`. Keep that object under the same
+variable name when saving edits to the same preset. The saved value stays
+available to new Sessions. To create a preset, enter a value or remove the
+variable. Use **Duplicate** to copy an existing preset.
+
 In unreleased 0.3 development builds, use **Automations** in a custom preset to run a task or Workflow when a session starts from that preset. Save the preset to apply the change to future starts.
 
 ## What the preset editor sets (unreleased 0.3 development)
@@ -97,6 +104,14 @@ When you change a preset’s setup in the composer, it shows **Edited from** and
 preset’s name. Choose **Save as preset** to open the editor with the reusable setup
 filled in. After you save, the draft switches to the new preset and keeps your
 message in New Session.
+
+## Save the setup of a finished session (unreleased 0.3 development)
+
+Open the session's **⋯** menu, choose **Use again**, then **Start with
+the same setup**. The preset editor opens with what the session started with. It says what
+stays with the session, such as the conversation, the computer and its folder. Give
+the preset a name and choose **Save**. A session whose start wasn't recorded has no
+setup to save, and the menu says so.
 
 ## Delete saved presets (unreleased 0.3 development)
 

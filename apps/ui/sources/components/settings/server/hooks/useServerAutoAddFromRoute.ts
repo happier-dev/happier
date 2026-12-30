@@ -21,7 +21,6 @@ export function useServerAutoAddFromRoute(params: Readonly<{
     enabled: boolean;
     address: string | null | undefined;
     source: 'url' | 'manual' | 'notification';
-    confirmInsecureHttp?: () => Promise<boolean>;
     confirmCanonicalUrl?: () => Promise<boolean>;
 }>): RouteHomeConnectionState {
     const { connect, ready } = useHomeAddressConnection();
@@ -59,7 +58,6 @@ export function useServerAutoAddFromRoute(params: Readonly<{
                     source: params.source,
                     signal: controller.signal,
                     ...questions,
-                    confirmInsecureHttp: params.confirmInsecureHttp ?? questions.confirmInsecureHttp,
                     confirmCanonicalUrl: params.confirmCanonicalUrl ?? questions.confirmCanonicalUrl,
                 });
             } catch (error) {

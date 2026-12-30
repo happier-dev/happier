@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { requireLiveDeploymentEnvironmentForHost } from './readEnvironmentForHost';
 import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -21,7 +22,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey, libsodiumPublicKeyFromSecretKey } from '@/api/encryption';
+import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createAccountEncryptionCurrentnessFixture, createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -40,6 +41,7 @@ import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/pr
 import { DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { createDeploymentArtifactForHost } from './createArtifactForHost';
 import { environmentSecretMarkV1 } from '@happier-dev/protocol/deployments/environmentSecretAnchorV1';
+import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -144,6 +146,7 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const repository = { kind: 'github' as const, deployment: 'https://github.com', repository: 'owner/app' };
     const template = createDeploymentEnvironmentDetailV1();
     template.environment.id = 'preview-template';
+    template.environment.owner = { kind: 'account', accountId: 'owner' };
     template.content.secretAnchor = { value: 'A'.repeat(43) };
     template.targetLinks[0]!.targetLink.environmentId = template.environment.id;
     template.environment.projectSourceId = 'source';
@@ -192,7 +195,8 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
     const host = { credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test', async assertCurrent() {},
         resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
         // Persistent Environment storage is the boundary; preparation and Artifact codecs stay real.
-        async readPreviewTemplate() { return { ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }; } };
+        async readPreviewTemplate() { return { ...template, environment: requireLiveDeploymentEnvironmentForHost(template.environment),
+            targetLinks: template.targetLinks.map(row => row.targetLink) }; } };
     const previewRefusal = { ok: false as const, errorCode: 'action_forbidden', error: 'action_forbidden',
         requestId: 'preview-preparation-refusal', failureCause: { phase: 'deployment.preview.prepare',
             errorClass: 'Error' as const, errorCode: 'action_forbidden', httpStatus: 403 } };
@@ -275,7 +279,12 @@ it.each(['plain', 'e2ee'] as const)('prepares %s preview intent from the selecte
         ...input.preview!, provenance: { ...provenance, headRepository: { ...repository, repository: 'fork/app' } } } },
         context: {}, projectOwner: { kind: 'account', accountId: 'owner' } }))
         .resolves.toMatchObject({ ok: false, errorCode: 'deployment_access_denied' });
+    const providerNative = { ...managedSelection, ownership: 'providerNative' as const };
+    template.content.previewTemplate.data = [managedSelection, providerNative];
+    await expect(materialize()).resolves.toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
     expect(artifacts.size, 'failed template admission writes no child content').toBe(written);
+    template.content.previewTemplate.data = [providerNative];
+    await expect(materialize()).resolves.toMatchObject({ previewDataTargetLinks: [expect.anything()] });
 });
 
 it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without template data or inherited secret bindings', async mode => {
@@ -323,7 +332,10 @@ it.each(['plain', 'e2ee'] as const)('prepares an opted-in %s fork without templa
     const host = {
         credentials, accountArtifacts: createArtifactStore(credentials), serverHttpBaseUrl: 'https://home.test',
         assertCurrent: async () => {}, resolveRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
-        readPreviewTemplate: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
+        readPreviewTemplate: async () => ({
+                ...template, environment: requireLiveDeploymentEnvironmentForHost(template.environment),
+                targetLinks: template.targetLinks.map(row => row.targetLink),
+            }),
     };
     const resolved = await resolveEnvironmentCreatePreviewForHost({ input, context: {} }, host);
     expect(resolved).not.toHaveProperty('errorCode');
@@ -443,7 +455,7 @@ describe('authored Environment creation through protected preparation and the ex
         const custodianKey = new Uint8Array(32).fill(91);
         const custodianCredentials: StoredCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'custodian' })).toString('base64url')}.signature`,
             encryption: mode === 'plain' ? null : { type: 'dataKey', machineKey: custodianKey,
-                publicKey: libsodiumPublicKeyFromSecretKey(custodianKey) } };
+                publicKey: deriveBoxPublicKeyFromSeed(custodianKey) } };
         const host = { credentials: custodianCredentials, accountArtifacts: createArtifactStore(credentials, homeId),
             serverHttpBaseUrl: 'https://home.test', async assertCurrent() {}, resolveRequestHeaders,
             async readMetadata({ environmentId, context }: Readonly<{ environmentId: string; context: ActionExecutorContext }>) {
@@ -1202,7 +1214,7 @@ describe('authored Environment creation through protected preparation and the ex
 
         const first = await materialize({ input: baseInput, context: {}, projectOwner });
         if ('errorCode' in first) throw new Error(first.errorCode);
-        const replay = await materialize({ input: baseInput, context: {}, projectOwner });
+        const replay = await materialize({ input: { ...baseInput, expectedOwner: projectOwner }, context: {}, projectOwner });
         if ('errorCode' in replay) throw new Error(replay.errorCode);
         const changed = await materialize({ input: { ...baseInput,
             definition: { from: 'compose', document: 'services:\n  app:\n    image: nginx:2\n', profiles: [], services: ['app'] } },

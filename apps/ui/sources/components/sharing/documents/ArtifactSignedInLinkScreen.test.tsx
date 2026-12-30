@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainArtifactHomeFixture, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { sealPublicShareDataKeyV1 } from '@happier-dev/protocol/crypto/publicShareEncryptedDataKeyEnvelopeV0';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
@@ -22,6 +23,7 @@ vi.mock('@shopify/react-native-skia', async () => (await import('@/dev/testkit/m
 vi.mock('@/components/sessions/bots/face/BotFaceRasterView', async () => import('@/components/sessions/bots/face/BotFaceRasterView.web'));
 vi.mock('expo-router/build/react-navigation/native/index', async () => (await import('@/dev/testkit/mocks/reactNavigation')).createReactNavigationNativeMock());
 
+const botFeatures = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
 let home: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => { await home?.dispose(); home = undefined; });
 
@@ -126,7 +128,7 @@ describe('authenticated template link opening', () => {
         role: { name: 'Garden', instructions: roleInstructionsFromTextV1(`Grow herbs ${version}`), runsAs: { kind: 'session' as const },
           workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] }, memoryRules: [],
                     needs: { software: [], connectedAccounts: [], mcpServers: [] } } }) });
-        home = await createPlainArtifactHomeFixture('https://signed-template-reread.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://signed-template-reread.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async (path, init) => {
                 if (path !== '/v1/artifact-signed-in-links/reread/join') return null;
                 if (refusal) return Response.json({ error: refusal }, { status: refusal === 'artifact_not_found' ? 404 : 403 });
@@ -203,6 +205,23 @@ describe('authenticated template link opening', () => {
         await screen.unmount();
     });
 
+    it('asks to reopen incomplete native Artifact links before offering sign-in or open', async () => {
+        const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+        for (const fragment of ['', '#k=invalid']) {
+            const lookupId = 'incomplete';
+            expect(resolveNativeAppLinkHref(`happier://share/artifact/incomplete${fragment}`))
+                .toBe('/share/artifact/incomplete');
+            const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+                <ArtifactSignedInLinkScreen lookupId={lookupId} />
+            </InjectedAuthProvider>);
+            try {
+                expect(screen.getTextContent()).toContain(t('botTemplates.reopenLink'));
+                expect(screen.findByTestId('artifact-signed-in-link-sign-in')).toBeNull();
+                expect(screen.findByTestId('artifact-signed-in-link-open')).toBeNull();
+            } finally { await screen.unmount(); }
+        }
+    });
+
     it('signs in from the link and opens it afterwards without reopening it', async () => {
         const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
         const { getActiveServerId } = await import('@/sync/domains/server/serverProfiles');
@@ -233,7 +252,8 @@ describe('authenticated template link opening', () => {
         await signedIn.unmount();
     });
 
-    it.each([false, true])('shows the encrypted-Account reason to a Plain opener without offering a copy (effect replay: %s)', async replay => {
+    it.each([[false, false], [true, false], [false, true]] as const)(
+        'shows the encrypted-Account reason to a Plain opener (effect replay: %s, ordinary Document: %s)', async (replay, document) => {
         const joinBodies: unknown[] = [];
         const release = BotTemplateReleaseV1Schema.parse({ v: 1, version: '1.0.0', releasedAtMs: 1, changelog: '',
             content: { v: 1, identity: { name: 'Garden', description: 'Garden advice' }, startsAs: { preset: LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
@@ -244,7 +264,9 @@ describe('authenticated template link opening', () => {
         const secret = 'c'.repeat(43);
         const dataKey = new Uint8Array(32).fill(9);
         const encryption = new ArtifactEncryption(dataKey);
-        const header = await encryption.encryptHeader(projectBotTemplateArtifactHeaderV1(artifact));
+        const header = await encryption.encryptHeader(document
+            ? { v: 1, title: 'Garden notes', kind: 'markdown' }
+            : projectBotTemplateArtifactHeaderV1(artifact));
         const body = await encryption.encryptBody({ body: JSON.stringify(artifact) });
         const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
         const destination = await upsertServerProfileOnly({ serverUrl: 'https://signed-template-recipient.test' });
@@ -252,7 +274,7 @@ describe('authenticated template link opening', () => {
         const screen = await renderScreen(<ArtifactSignedInLinkScreen lookupId="invite" serverId={destination.id} />,
             replay ? { wrapper: React.StrictMode } : undefined);
         expect(screen.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(true);
-        home = await createPlainArtifactHomeFixture('https://signed-template-recipient.test', { currentAccount: true,
+        home = await createPlainArtifactHomeFixture('https://signed-template-recipient.test', { currentAccount: true, serverFeatures: botFeatures,
             handleRequest: async (path, init) => {
                 if (path !== '/v1/artifact-signed-in-links/invite/join') return null;
                 joinBodies.push(init?.body);
@@ -268,7 +290,7 @@ describe('authenticated template link opening', () => {
         expect(joins()).toEqual([]);
         await vi.waitFor(() => expect(screen.findByTestId('artifact-signed-in-link-open')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('artifact-signed-in-link-open');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('botTemplates.encryptedAccountRequired')));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.plainBody')));
         expect(joins().map(request => request.method)).toEqual(['GET']);
         expect(JSON.stringify(home.requests)).not.toContain(secret);
         expect(joinBodies).toEqual([undefined]);

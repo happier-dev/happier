@@ -458,13 +458,14 @@ describe('AuthContext with the production connection manager', () => {
         }
     });
 
+    const windowEvents = new EventTarget();
     it.each([
         { name: 'closes the dialogs of the Home it leaves when another tab switches', from: 'another-tab', open: [] },
+        { name: 'applies the fallback Home after another tab removes the active Home and a read sees the removal', from: 'other-tab-removal', open: [] },
         { name: 'keeps the dialog that switches the Home itself', from: 'this-tab', open: ['add-home'] },
     ] as const)('$name', async ({ from, open }) => {
         restoreStorage = installLocalStorageMock().restore;
         restoreLocks = installWebLockManagerMock().restore;
-        const windowEvents = new EventTarget();
         vi.stubGlobal('window', { location: { origin: 'https://origin.example.test' }, localStorage: globalThis.localStorage,
             addEventListener: windowEvents.addEventListener.bind(windowEvents), removeEventListener: windowEvents.removeEventListener.bind(windowEvents) });
         vi.stubGlobal('document', {});
@@ -519,9 +520,19 @@ describe('AuthContext with the production connection manager', () => {
                 const { readStorageScopeFromEnv, scopedStorageId } = await import('@/utils/system/storageScope');
                 const id = scopedStorageId('server-profiles', readStorageScopeFromEnv());
                 const profilesStorage = new MMKV({ id });
-                profilesStorage.set('server-state-v1', JSON.stringify({ ...JSON.parse(profilesStorage.getString('server-state-v1')!), activeServerId: homeB.id }));
+                const oldValue = profilesStorage.getString('server-state-v1')!;
+                const next = JSON.parse(oldValue) as { activeServerId: string; servers: Record<string, unknown> };
+                next.activeServerId = homeB.id;
+                if (from === 'other-tab-removal') delete next.servers[homeA.id];
+                const newValue = JSON.stringify(next);
+                profilesStorage.set('server-state-v1', newValue);
+                if (from === 'other-tab-removal') {
+                    expect(profiles.getActiveServerSnapshot().serverId).toBe(homeB.id);
+                    expect(connection.getAppliedActiveServerId()).toBe(homeA.id);
+                    expect(getCurrentAuth()?.credentials).toMatchObject(homeACredentials);
+                }
                 const key = `${id}:server-state-v1`;
-                windowEvents.dispatchEvent(Object.assign(new Event('storage'), { key }));
+                windowEvents.dispatchEvent(Object.assign(new Event('storage'), { key, oldValue, newValue }));
                 await vi.waitFor(() => expect(connection.getAppliedActiveServerId()).toBe(homeB.id));
             });
             expect(getCurrentAuth()?.credentials).toMatchObject(homeBCredentials);

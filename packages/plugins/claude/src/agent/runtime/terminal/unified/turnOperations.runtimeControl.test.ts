@@ -6,7 +6,13 @@ import { fileURLToPath } from 'node:url';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol';
-import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
+import type {
+  AgentSessionModelsSource,
+  AgentSessionProviderBinding,
+  AgentSessionRuntimeContext,
+} from '@happier-dev/plugin-sdk/agents/runtime';
+
+import { createClaudeNativeSessionRuntimeFromOperations } from '../../nativeRuntime.js';
 
 import {
   createEventsFixture,
@@ -72,6 +78,7 @@ function captureAgentState() {
 function buildRuntime(params: Readonly<{
   featureEnabled: boolean;
   controlPortCaptures?: readonly string[] | null;
+  onSendSpecialKey?: Parameters<typeof createFakeControlPort>[0]['onSendSpecialKey'];
   configDir: string;
   initialModelId?: string;
   providerModel?: AgentSessionProviderBinding['model'];
@@ -81,7 +88,10 @@ function buildRuntime(params: Readonly<{
 }>) {
   const terminalHost = createTerminalHostFixture();
   const fakePort = params.controlPortCaptures
-    ? createFakeControlPort({ captures: params.controlPortCaptures })
+    ? createFakeControlPort({
+      captures: params.controlPortCaptures,
+      onSendSpecialKey: params.onSendSpecialKey,
+    })
     : null;
   (terminalHost.service.controlPort as ReturnType<typeof vi.fn>).mockResolvedValue(fakePort);
   const events = createEventsFixture();
@@ -93,7 +103,7 @@ function buildRuntime(params: Readonly<{
     ...(params.publishSessionEvent ? { publishSessionEvent: params.publishSessionEvent } : {}),
     ...(params.sessionWriteAgentState ? { sessionWriteAgentState: params.sessionWriteAgentState } : {}),
   });
-  const envelope = expectRuntimeEnvelope(createClaudeUnifiedTerminalTurnOperations({
+  const nativeRuntime = createClaudeUnifiedTerminalTurnOperations({
     ctx,
     activeInput: createClaudeLegacyActiveInputStatusPublisher(ctx),
     directory: '/tmp/claude-project',
@@ -105,7 +115,9 @@ function buildRuntime(params: Readonly<{
     ...(params.initialModelId ? { initialModelId: params.initialModelId } : {}),
     ...(params.providerModel ? { providerModel: params.providerModel } : {}),
     tuiControl: { timings: FAST_TIMINGS },
-  }));
+  });
+  nativeRuntime.publishInitialSteerStatus();
+  const envelope = expectRuntimeEnvelope(nativeRuntime);
   return { envelope, runtime: envelope.operations, fakePort, terminalHost, ctx };
 }
 
@@ -127,6 +139,86 @@ type ConnectedServiceApplicationNativeRuntime = Readonly<{
 }>;
 
 describe('Claude Unified TUI runtime control integration (updateSessionRuntimeConfig)', () => {
+  it.each([
+    { listedId: 'claude-haiku-4-5-20251001', statuslineId: 'claude-haiku-4-5-20251001' },
+    { listedId: 'claude-haiku-4-5', statuslineId: 'claude-haiku-4-5' },
+    { listedId: 'claude-haiku-4-5', statuslineId: 'claude-haiku-4-5-20251001' },
+  ])('publishes the running Provider model when switching to $listedId with statusline $statuslineId and back', async ({
+    listedId, statuslineId,
+  }) => {
+    const sonnet = { id: 'claude-sonnet-4-6', name: 'Sonnet 4.6' };
+    const haiku = { id: listedId, name: 'Haiku 4.5' };
+    const binding = {
+      connectionId: ProviderConnectionIdSchema.parse('pc_terminal_gateway'),
+      model: sonnet,
+      materialization: { v: 1, kind: 'spawnEnv' },
+    } satisfies AgentSessionProviderBinding;
+    const configuration = {
+      mode: { value: null, updatedAtMs: 1 },
+      model: { value: sonnet.id, updatedAtMs: 1 },
+      permissionIntent: { value: 'default' as const, updatedAtMs: 1 },
+      options: {},
+    };
+    let reportModelSelection: (() => Promise<void>) | undefined;
+    const { envelope, runtime, ctx } = buildRuntime({
+      async onSendSpecialKey(key) {
+        if (key !== 'Enter') return;
+        const report = reportModelSelection;
+        reportModelSelection = undefined;
+        await report?.();
+      },
+      configDir: await makeConfigDir(), featureEnabled: true,
+      initialModelId: sonnet.id, providerModel: sonnet,
+      controlPortCaptures: [
+        IDLE, IDLE, `Set model to Haiku 4.5 and saved as your default for new sessions
+${IDLE}`,
+        IDLE, IDLE, `Set model to Sonnet 4.6 and saved as your default for new sessions
+${IDLE}`,
+      ],
+    });
+    const runningModels: string[] = [];
+    const session = createClaudeNativeSessionRuntimeFromOperations(envelope.nativeRuntime, {
+      kind: 'create', sessionId: 'happy-session-1', cwd: '/tmp/claude-project',
+      configuration, providerBinding: binding,
+    }, {
+      session: {
+        services: {
+          activeInput: { bind: () => ({ dispose() {} }) },
+          models: {
+            bind(source: AgentSessionModelsSource) {
+              return source.subscribe((snapshot) => {
+                if (snapshot.currentModelEvidence !== 'provider_observed' || !snapshot.currentModelId) return;
+                if (runningModels.at(-1) !== snapshot.currentModelId) runningModels.push(snapshot.currentModelId);
+              });
+            },
+          },
+        },
+      },
+    } as unknown as AgentSessionRuntimeContext);
+
+    try {
+      await runtime.startProviderSession();
+      const hookOptions = (ctx.agentRuntime.sessionHooks.startServer as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as {
+        onStatuslineUpdate(payload: Readonly<Record<string, unknown>>): Promise<void>;
+      };
+      await hookOptions.onStatuslineUpdate({ model: { id: sonnet.id, display_name: sonnet.name } });
+      for (const [index, model] of [haiku, sonnet].entries()) {
+        const observedId = model === haiku ? statuslineId : model.id;
+        reportModelSelection = () => hookOptions.onStatuslineUpdate({
+          model: { id: observedId, display_name: model.name },
+        });
+        await expect(session.updateConfiguration?.({
+          ...configuration,
+          model: { value: model.id, updatedAtMs: index + 2 },
+          providerBinding: { ...binding, model },
+        })).resolves.toMatchObject({ status: 'applied' });
+      }
+      expect(runningModels).toEqual([sonnet.id, haiku.id, sonnet.id]);
+    } finally {
+      await session.dispose();
+    }
+  });
+
   it.each(['model', 'effort'])('restores the requested %s after an unverified command instead of retaining its pending override', async kind => {
     const captures = [IDLE, IDLE, IDLE];
     const { runtime, ctx, fakePort, terminalHost } = buildRuntime({
@@ -356,13 +448,18 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
     }
   });
 
-  it('refuses the pending prompt if the mode stays unverified after the terminal draft clears', async () => {
+  it('keeps the pending prompt queued until the terminal shows its mode after the draft clears', async () => {
     const markerlessComposer = ['╭─────╮', '│ >   │', '╰─────╯'].join('\n');
+    const planComposer = `${markerlessComposer}\n  ⏸ plan mode on (shift+tab to cycle)`;
     const { envelope, runtime, fakePort, terminalHost } = buildRuntime({
-      configDir: await makeConfigDir(), featureEnabled: true,
-      controlPortCaptures: [USER_DRAFT, markerlessComposer],
+      configDir: await makeConfigDir(), featureEnabled: true, controlPortCaptures: [],
     });
+    if (!fakePort) throw new Error('Expected the terminal control port');
     let screen = USER_DRAFT;
+    const captureScreen = vi.spyOn(fakePort, 'captureScreen').mockImplementation(async () => ({
+      status: 'captured',
+      capture: { text: screen, capturedAtMs: Date.now(), hostKind: fakePort.hostKind },
+    }));
     vi.mocked(terminalHost.service.captureInputState).mockImplementation(async () => ({
       stable: true,
       currentInput: screen,
@@ -379,15 +476,22 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
         .resolves.toMatchObject({ status: 'applied', timing: 'queued_until_safe_window' });
       await runtime.sendTurnPrompt('prompt requiring Plan', { localId: 'plan-prompt', localIds: ['plan-prompt'] });
       expect(rejected).not.toHaveBeenCalled();
-      expect(fakePort?.sentKeys).toEqual([]);
+      expect(fakePort.sentKeys).toEqual([]);
 
       screen = markerlessComposer;
-      await vi.waitFor(() => expect(rejected).toHaveBeenCalledWith(expect.objectContaining({
-        localIds: ['plan-prompt'],
-        deliveryBlockedReason: 'runtime_config_blocked',
-      })), { timeout: 3_000 });
-      expect(fakePort?.sentKeys).toEqual([]);
+      captureScreen.mockClear();
+      // Two later looks at the terminal prove that the first one neither sent nor refused the prompt.
+      await vi.waitFor(() => expect(captureScreen.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+      expect(rejected).not.toHaveBeenCalled();
+      expect(fakePort.sentKeys).toEqual([]);
       expect(terminalHost.service.injectUserPrompt).not.toHaveBeenCalled();
+
+      screen = planComposer;
+      await vi.waitFor(() => expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledExactlyOnceWith(
+        expect.anything(), expect.objectContaining({ text: 'prompt requiring Plan' }),
+      ), { timeout: 5_000 });
+      expect(rejected).not.toHaveBeenCalled();
+      expect(fakePort.sentKeys).toEqual([]);
     } finally {
       await runtime.resetOrDisposeRuntime();
     }
@@ -523,12 +627,16 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
     }
   });
 
-  it('keeps active-turn runtime-config user-draft blockers transient', async () => {
+  it('keeps a follow-up queued while live configuration is blocked with an empty composer', async () => {
     const configDir = await makeConfigDir();
+    const captured = captureAgentState();
+    const publishSessionEvent = vi.fn(async (_event: { type: string }) => ({ status: 'custodied' as const }));
     const { envelope, runtime, terminalHost } = buildRuntime({
       featureEnabled: false,
       controlPortCaptures: [IDLE, ACCEPT_EDITS_IDLE],
       configDir,
+      publishSessionEvent,
+      sessionWriteAgentState: captured.writeAgentState,
     });
     const nativeRuntime = envelope.nativeRuntime as unknown as Readonly<{
       observeTerminalLifecycle(observation: unknown): Promise<void>;
@@ -566,6 +674,10 @@ describe('Claude Unified TUI runtime control integration (updateSessionRuntimeCo
 
       expect(terminalHost.service.injectUserPrompt).toHaveBeenCalledTimes(1);
       expect(rejected).toEqual([]);
+      expect({
+        draftCapability: captured.capabilities().inFlightSteerUnavailableReason === 'user_terminal_draft',
+        draftNotice: publishSessionEvent.mock.calls.some(([event]) => event.type === 'terminal-composer-draft-blocked'),
+      }).toEqual({ draftCapability: false, draftNotice: false });
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
@@ -864,8 +976,7 @@ describe('Claude Unified terminal composer clear runtime control', () => {
   it('accepts Clear with the timestamp from the draft notice until the composer state changes', async () => {
     const configDir = await makeConfigDir();
     const publishSessionEvent = vi.fn(async (_event: { type: string; stateAtMs?: number }) => ({ status: 'custodied' as const }));
-    let now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now);
+    vi.useFakeTimers();
     const { envelope, runtime, terminalHost, fakePort } = buildRuntime({
       featureEnabled: true,
       controlPortCaptures: [USER_DRAFT, IDLE],
@@ -875,10 +986,13 @@ describe('Claude Unified terminal composer clear runtime control', () => {
     try {
       (terminalHost.service.captureInputState as ReturnType<typeof vi.fn>).mockResolvedValue({
         stable: true,
-        currentInput: '✻ Welcome\n❯ check the output',
+        currentInput: USER_DRAFT,
+        cursor: { x: 25, y: 1 },
         observedAt: Date.now(),
       });
       await runtime.sendTurnPrompt('queued after draft');
+      await vi.advanceTimersByTimeAsync(20_000);
+      vi.useRealTimers();
       const notice = publishSessionEvent.mock.calls.find(([event]) => event.type === 'terminal-composer-draft-blocked')?.[0];
       if (notice?.stateAtMs === undefined) throw new Error('Expected the published draft notice to carry a composer state timestamp');
 
@@ -888,7 +1002,7 @@ describe('Claude Unified terminal composer clear runtime control', () => {
       expect(await nativeRuntime.clearTerminalComposer?.(request)).toMatchObject({ ok: false, status: 'stale_state' });
       expect(fakePort?.sentKeys).toEqual(['Escape']);
     } finally {
-      clock.mockRestore();
+      vi.useRealTimers();
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }
   });
@@ -1017,7 +1131,7 @@ describe('Claude Unified static inFlightConfigApplySupported capability (lane Q)
     }
   });
 
-  it('never publishes the capability when the feature is OFF (fail-closed UI gate)', async () => {
+  it('publishes that configuration apply is unsupported when the feature is OFF', async () => {
     const configDir = await makeConfigDir();
     const captured = captureAgentState();
     const { runtime } = buildRuntime({
@@ -1027,7 +1141,7 @@ describe('Claude Unified static inFlightConfigApplySupported capability (lane Q)
       sessionWriteAgentState: captured.writeAgentState,
     });
     try {
-      expect('inFlightConfigApplySupported' in captured.capabilities()).toBe(false);
+      expect(captured.capabilities().inFlightConfigApplySupported).toBe(false);
     } finally {
       await runtime.resetOrDisposeRuntime().catch(() => undefined);
     }

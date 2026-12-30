@@ -5,9 +5,12 @@ import { DEPLOY_HOST_DOCKER_ITEM } from '@happier-dev/protocol/deployments/deplo
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { formatSharedSavedSecretRefV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import type { SavedSecretPickerModal } from '@/components/ui/forms/valueRefs/SavedSecretPickerModal';
+import { HappyError } from '@/utils/errors/errors';
 import { createSealingLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import {
   act,
@@ -102,23 +105,32 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const { Modal } = await import('@/modal');
-    const modalShow = vi.spyOn(Modal, 'show').mockReturnValue('registry-picker');
+    vi.spyOn(Modal, 'show').mockReturnValue('registry-picker');
+    const modalShow = vi.mocked(Modal.show<typeof SavedSecretPickerModal>);
     const modalHide = vi.spyOn(Modal, 'hide').mockImplementation(() => {});
     const frames: DeploymentDraftFrame[] = [];
     const writes: unknown[] = [];
     const created: unknown[] = [];
+    const project = scenario === 'not found' ? { id: 'saved-project', name: 'Team project', revision: 1,
+      owner: { kind: 'team' as const, teamId: 'publisher-team' }, audience: [], createdByAccountId: 'colleague' } : null;
     const environment = createDeploymentEnvironmentHeaderV1({ id: 'saved-image', revision: 3, projectSourceId: 'saved-project',
       controllerMachineId: 'runtime', runtimeTargetLinkId: 'saved-runtime-link', serverId: identity });
-    const refusal = { ok: false as const, error: reason ? 'native_failed' : 'deployment_image_pull_denied', effectAttempted: false,
+    const refusalCode = reason ? 'native_failed' : 'deployment_image_pull_denied';
+    const refusal = new HappyError(refusalCode, false, { code: refusalCode, effectAttempted: false,
       ...(reason ? { details: { kind: 'deploymentImageResolutionFailure', service: 'app', reason,
-        ...(mode === 'plain' ? { reference: 'ghcr.io/acme/app:1' } : {}) } } : {}) };
-    const deploy = vi.fn<ReturnType<typeof createDeploymentActions>['deploy']>()
-      .mockResolvedValueOnce(refusal)
-      .mockResolvedValue(mode === 'e2ee' ? refusal
-        : scenario === 'invalid registry secret' ? { ok: false, error: 'deployment_registry_secret_invalid', effectAttempted: false }
-        : { ok: true, environmentId: environment.id, revision: 4, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' });
+        ...(mode === 'plain' ? { reference: 'ghcr.io/acme/app:1' } : {}) } } : {}) });
+    const deploy = vi.fn<ReturnType<typeof createDeploymentActions>['deploy']>().mockRejectedValueOnce(refusal);
+    if (mode === 'e2ee') deploy.mockRejectedValue(refusal);
+    else if (scenario === 'invalid registry secret') deploy.mockRejectedValue(new HappyError('deployment_registry_secret_invalid', false,
+      { code: 'deployment_registry_secret_invalid', effectAttempted: false }));
+    else deploy.mockResolvedValue({ ok: true, environmentId: environment.id, revision: 4, deploymentId: 'first-deploy', deploymentRevision: 1, state: 'succeeded' });
     try {
-      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: project ? [project] : [],
+        coverage: { complete: true, nextCursor: null } } });
+      if (project) homes.answer(serverId, `GET /v1/projects/sources/${project.id}`, { body: { ok: true, source: project, canManage: true } });
+      if (project) homes.answer(serverId, 'GET /v1/deployments/environments', {
+        body: { ok: true, items: [], coverage: 'complete', nextCursor: null },
+      });
       homes.answer(serverId, 'GET /v1/deployments/environments/saved-image', { body: { ok: true, environment, targetLinks: [] } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
@@ -146,7 +158,8 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       const actions = { ...createDeploymentActions(account.accountLifetime), deploy };
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       function ImageDraft() {
-        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true, initialNewProjectName: 'Image app' });
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: !project,
+          initialProjectSourceId: project?.id, initialNewProjectName: 'Image app' });
         return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
           definitionKind={scenario === 'compose app' ? 'compose' : 'image'} phone={false} actions={actions} steps={steps}
           onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
@@ -170,6 +183,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await act(async () => frame().press());
       await settle(() => expect(screen.findByTestId('project-deployments.draft.progress.failed')).not.toBeNull());
       expect(created).toHaveLength(1);
+      if (project) expect(created[0]).toMatchObject({ projectSourceId: project.id, expectedOwner: project.owner });
       expect(deploy).toHaveBeenCalledTimes(1);
       expect(writes).toEqual([]);
       if (reason !== 'deployment_image_pull_denied' || scenario === 'compose app') {
@@ -184,11 +198,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(signIn.props.reason).toBe('Save it as user name:access token. For example, octocat:your token.');
       const choose = async () => {
         await act(async () => screen.pressByTestId(`${row}.choose`));
-        return modalShow.mock.calls.at(-1)?.[0] as {
-          chrome?: { testID?: string };
-          props: { referenceSelection: { selected: unknown; onSelect: (selection: SharedSavedSecretReferenceSelectionV1) => void } };
-          onRequestClose: () => void;
-        };
+        const picker = modalShow.mock.calls.at(-1)?.[0];
+        if (!picker?.props || !picker.onRequestClose) throw new Error('Expected the registry secret picker');
+        return { chrome: picker.chrome, props: picker.props, onRequestClose: picker.onRequestClose };
       };
       const picker = await choose();
       expect(picker.chrome?.testID).toBe('saved-secret-picker-sheet');
@@ -652,10 +664,13 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       if (domains.length) {
         expect(screen.findByTestId('project-deployments.draft.map.code')).not.toBeNull();
         expect(screen.findByTestId(domainTestId)).not.toBeNull();
-        expect(frame().primary.disabled).toBe(true);
-        expect(frame().waitingFor).toBe(t('capabilities.store.appPage.domainRequired'));
-        await act(async () => frame().press());
-        expect(authored).toHaveLength(0);
+        // Umami never reads its own address, so nothing waits for one.
+        if (!umami) {
+          expect(frame().primary.disabled).toBe(true);
+          expect(frame().waitingFor).toBe(t('capabilities.store.appPage.domainRequired'));
+          await act(async () => frame().press());
+          expect(authored).toHaveLength(0);
+        }
         await act(async () => screen.changeTextByTestId(domainTestId, 'app.example.test'));
       } else {
         expect(screen.findByTestId('project-deployments.draft.map.code')).toBeNull();
@@ -702,18 +717,22 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it('a refused Create says so on Setup, and the dialog says nothing was created (journey-deploy revFail)', async () => {
+  it.each(['invalid_parameters', MACHINE_OWNER_SHARE_REQUIRED])('a Create refused with %s says why and leaves nothing created', async refusalCode => {
     const serverId = await homes.addHome({ name: 'Deploy refused', serverUrl: 'https://draft-steps-refused.test', accountId: 'alice',
       serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
     const frames: DeploymentDraftFrame[] = [];
     const templateRef = { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'b'.repeat(64)}` } };
+    let createAttempts = 0;
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
         actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
-          if (typeof input !== 'object' || input === null || !('mode' in input)) return { refused: true };
+          if (typeof input !== 'object' || input === null || !('mode' in input) || input.mode !== 'preview') {
+            createAttempts++;
+            return { refused: true };
+          }
           const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
             DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
           return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
@@ -722,7 +741,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
               sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } } });
         },
         failure: result => typeof result === 'object' && result !== null && 'refused' in result
-          ? { errorCode: 'invalid_parameters', error: 'invalid_parameters' } : null });
+          ? { errorCode: refusalCode, error: refusalCode, effectAttempted: false } : null });
       await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       function CatalogDraft() {
@@ -743,11 +762,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frame().step).toBe('configure');
       expect(frame().refused, 'the dialog says nothing was created').toBe(true);
       expect(frame().created).toBe(false);
+      expect(createAttempts).toBe(1);
       // The stop is the shared state line every Setup stop uses (R4 N5), and it never points at a review the wizard
       // does not have: its remedy names the choices on Setup itself.
       const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
       const line = screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.refused');
       expect(line?.props.size).toBe('line');
+      if (refusalCode === MACHINE_OWNER_SHARE_REQUIRED) {
+        expect(line?.props.reason).toBe(translate('errors.machineOwnerShareRequired', { owner: null }));
+      }
       const { readDeploymentRefusalRecoveryV1 } = await import('@happier-dev/protocol/deployments/deploymentFailureRecoveryV1');
       expect(readDeploymentRefusalRecoveryV1('invalid_parameters')?.nextAction.destination).not.toBe('review');
       await screen.unmount();

@@ -182,7 +182,7 @@ function thread(id: number, comments: readonly Readonly<{ id: number; content: s
   return { id, comments };
 }
 
-type Reply = Readonly<{ status?: number; body: unknown }>;
+type Reply = Readonly<{ status?: number; headers?: Readonly<Record<string, string>>; body: unknown }>;
 type Captured = Readonly<{ url: string; method: string; body: unknown }>;
 
 function harness(input: Readonly<{
@@ -298,7 +298,7 @@ function harness(input: Readonly<{
         return {
           status: settled.status ?? 200,
           finalUrl: rawRequest.url,
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...settled.headers },
           body: new TextEncoder().encode(JSON.stringify(settled.body)),
         };
       },
@@ -735,6 +735,35 @@ describe('Azure DevOps Reviews publication', () => {
     });
   });
 
+  it.each(['retained', 'missing', 'verdict'] as const)('uses the reviewed iteration after a push (%s)', async mode => {
+    const movedHead = 'e'.repeat(40);
+    const priorIteration = { id: 3, sourceRefCommit: { commitId: HEAD_COMMIT },
+      targetRefCommit: { commitId: BASE_COMMIT }, commonRefCommit: { commitId: BASE_COMMIT } };
+    const { context, requests, claimedPlans } = harness({
+      pullRequests: [pullRequest({ lastMergeSourceCommit: { commitId: movedHead } })],
+      threadReads: [{ value: [] }, { value: [] }, { value: [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] }],
+      respond: ({ method, url }) => method === 'GET' && new URL(url).pathname.endsWith('/iterations')
+        ? { body: { value: [
+          { ...priorIteration, id: 4, sourceRefCommit: { commitId: movedHead } },
+          ...(mode === 'missing' ? [] : [priorIteration]),
+        ] } } : undefined,
+    });
+    const result = await submitAzureDevOpsPullRequestReview(request(plan({
+      verdict: mode === 'verdict' ? { kind: 'approve', body: 'Ready.' } : null,
+    })), context);
+    if (mode === 'retained') {
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }] } });
+      expect(threadWrites(requests)).toHaveLength(1);
+      expect(threadWrites(requests)[0]?.body).toMatchObject({ pullRequestThreadContext: {
+        changeTrackingId: 42, iterationContext: { firstComparingIteration: 3, secondComparingIteration: 3 },
+      } });
+    } else {
+      expect(result).toMatchObject({ kind: 'rejected', reason: 'head-advanced' });
+      expect(claimedPlans).toEqual([]);
+      expect(threadWrites(requests)).toEqual([]);
+    }
+  });
+
   it('anchors a before-side comment to the common base after the first iteration', async () => {
     const original = entry('comment-1');
     const landed = { value: [thread(70, [{ id: 71, content: marker('A'.repeat(43)) }])] };
@@ -769,27 +798,42 @@ describe('Azure DevOps Reviews publication', () => {
     });
   });
 
-  it('rejects a moved head after multi-page anchor reads before consuming the canonical claim', async () => {
+  const retryNotBeforeMs = Math.ceil((Date.now() + 30_000) / 1000) * 1000;
+  it.each([
+    ['throttled', { reason: 'admission-failed', failure: {
+      class: 'rateLimit', code: 'azure-devops/rate-limited', retryNotBeforeMs,
+    } }],
+    ['transport', { reason: 'admission-failed', failure: {
+      code: 'plugin_http_origin_denied', requestId: 'request-final-read',
+    } }],
+    ['inactive', { reason: 'state-changed', observation: { kind: 'present' } }],
+    ['advanced', { reason: 'head-advanced', observation: { kind: 'present' } }],
+  ])('reports a %s final review read before claiming or writing', async (scenario, expected) => {
+    let reads = 0;
     const { context, requests, claimedPlans } = harness({
-      pullRequests: [
-        pullRequest(),
-        pullRequest({ lastMergeSourceCommit: { commitId: ADVANCED_HEAD } }),
-      ],
+      respond: ({ method, url }) => {
+        if (method !== 'GET' || !new URL(url).pathname.endsWith(`/pullrequests/${PULL_REQUEST_ID}`)) return undefined;
+        if (++reads !== 2) return undefined;
+        if (scenario === 'throttled') return {
+          status: 429, headers: { 'retry-after': new Date(retryNotBeforeMs).toUTCString() }, body: { message: 'Throttled' },
+        };
+        if (scenario === 'transport') throw new PluginError({
+          code: 'plugin_http_origin_denied', details: { requestId: 'request-final-read' },
+        });
+        return { body: scenario === 'inactive'
+          ? pullRequest({ status: 'abandoned' })
+          : pullRequest({ lastMergeSourceCommit: { commitId: ADVANCED_HEAD } }) };
+      },
     });
 
-    const result = AzureReviewPublicationResultV1Schema.parse(
-      await submitAzureDevOpsPullRequestReview(request(plan({
-        entries: [entry('comment-1'), entry('comment-2')],
-        verdict: { kind: 'comment', body: 'Summary' },
-      })), context),
-    );
+    const result = AzureReviewPublicationResultV1Schema.parse(await submitAzureDevOpsPullRequestReview(
+      request(plan({ entries: [entry('comment-1'), entry('comment-2')], verdict: { kind: 'comment', body: 'Summary' } })), context,
+    ));
 
-    expect(result).toMatchObject({
-      kind: 'rejected',
-      reason: 'head-advanced',
-    });
+    expect(reads).toBe(2);
     expect(claimedPlans).toHaveLength(0);
-    expect(threadWrites(requests)).toHaveLength(0);
+    expect(providerWrites(requests)).toHaveLength(0);
+    expect(result).toMatchObject({ kind: 'rejected', ...expected });
   });
 
   it.each([false, true])('uses inline reads only for inline entries (inline work: %s)', async (mixed) => {

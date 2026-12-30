@@ -198,6 +198,54 @@ describe("startServer DB provider selection", () => {
         }
     });
 
+    it("requires the Team product tag in the Cloud product check", async () => {
+        const env = cloudPolarEnv();
+        const bindings = JSON.parse(env.HAPPIER_PLANS__PROVIDER_PRODUCTS).polar;
+        const { config, addOns } = HAPPIER_CLOUD_PLANS_CATALOG_V1;
+        startServerHarness.prepareImport(env);
+        const { runFullServerMain } = await import("@/flavors/full/main");
+        const { selectTeamSeatPrice } = await import("@/app/plans/teamSeatPrice");
+        const teamPrice = selectTeamSeatPrice(config.teams)!;
+        const products = new Map<string, { interval: string | null; price: object }>();
+        for (const { planId, interval, productId } of bindings.planPrices) {
+            const price = config.plans.find(plan => plan.id === planId)!.prices.find(price => price.interval === interval)!;
+            products.set(productId, { interval, price: { amount_type: "fixed", price_amount: price.amountMinor } });
+        }
+        const unitPrice = (amount: number) => ({
+            amount_type: "unit_based", tiers: { tiers: [{ bound: null, unit_amount: String(amount) }] },
+        });
+        products.set(bindings.teamSeat, { interval: teamPrice.interval, price: unitPrice(teamPrice.amountMinor) });
+        products.set(bindings.alwaysOn.managedServers, { interval: addOns.extraManagedServer.interval, price: unitPrice(addOns.extraManagedServer.amountMinor) });
+        products.set(bindings.alwaysOn.serverMonitors, { interval: addOns.extraServerMonitors.interval, price: unitPrice(addOns.extraServerMonitors.amountMinor) });
+        for (const [interval, id] of [["month", bindings.supporter.monthly], [null, bindings.supporter.once]] as const) {
+            products.set(id, { interval, price: { amount_type: "custom", minimum_amount: config.supporter!.minimumMinor } });
+        }
+        let teamMetadata: Record<string, string> = { happier_kind: "team" };
+        const fetchProduct = vi.fn(async (url: string) => {
+            const id = new URL(url).pathname.split("/").pop()!;
+            const { interval, price } = products.get(id)!;
+            return Response.json({
+                id, is_archived: false, recurring_interval: interval, recurring_interval_count: interval ? 1 : null,
+                metadata: id === bindings.teamSeat ? teamMetadata
+                    : id === bindings.supporter.monthly || id === bindings.supporter.once ? { happier_kind: "supporter" }
+                        : interval === "year" ? { happier_kind: "plus", happier_interval: "year" } : {},
+                prices: [{ is_archived: false, price_currency: "usd", ...price }],
+            });
+        });
+        vi.stubGlobal("fetch", fetchProduct);
+        try {
+            await expect(runFullServerMain(["--check-cloud-polar-products"])).resolves.toBeUndefined();
+            teamMetadata = {};
+            await expect(runFullServerMain(["--check-cloud-polar-products"])).rejects.toMatchObject({
+                code: "cloud_provider_products_invalid",
+                message: expect.stringContaining(`Polar Team product ${bindings.teamSeat} must set metadata.happier_kind = "team"`),
+            });
+            expect(fetchProduct).toHaveBeenCalledTimes(2 * products.size);
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it("opens the API without reading or converting any historical turn pages", async () => {
         await startServerHarness.start("full", {
             SERVER_ROLE: "api",

@@ -3,7 +3,7 @@ export type { GrowthPlacementDestination, GrowthPlacementRecord, GrowthPlacement
 export type { GrowthIndexNowHostReceipt, GrowthIndexNowResult, GrowthSpeedInput, GrowthSpeedResult } from '@happier-dev/protocol/growth/growthPlacementV1';
 
 export {
-    growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
+    growthGscDayRowPrefix, growthGscDimensionRowPrefix, growthGscLegacyDimensionRowPrefix, growthGscRowV1Schema, growthGscSyncStateRowId,
     growthGscWindowEndingAt, growthGscWindowV1Schema, previousGrowthGscWindow,
 } from '@happier-dev/protocol/growth/gscRowsV1';
 export type { GrowthGscRowV1, GrowthGscWindow } from '@happier-dev/protocol/growth/gscRowsV1';

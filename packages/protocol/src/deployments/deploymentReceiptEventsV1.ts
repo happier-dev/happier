@@ -63,6 +63,7 @@ export const DeploymentReceiptFailureV1Schema = lazyZodSchema(() => z.strictObje
   nativeCompose: DeploymentFailureRecoveryV1Schema.shape.nativeCompose,
   nativeActivation: DeploymentFailureRecoveryV1Schema.shape.nativeActivation,
   statefulService: DeploymentFailureRecoveryV1Schema.shape.statefulService,
+  savedContentKind: DeploymentFailureRecoveryV1Schema.shape.savedContentKind,
   nativeCleanupWarnings: z.optional(z.array(receiptResult.DeploymentNativeCleanupWarningV1Schema)),
   effectAttempted: z.optional(z.boolean()),
 }));
@@ -147,6 +148,7 @@ export const DeploymentExecutionFailureDetailsV1Schema = lazyZodSchema(() => z.s
   logsAvailable: z.optional(z.boolean()),
   nativeCleanupWarnings: z.optional(z.array(receiptResult.DeploymentNativeCleanupWarningV1Schema)),
   cleanupFailure: z.optional(z.strictObject({ ...DeploymentReceiptFailureV1Schema.shape, phase: z.literal('cleanup') })),
+  rollbackFailureCode: z.optional(DeploymentReceiptFailureV1Schema.shape.code),
 }));
 export type DeploymentExecutionFailureDetailsV1 = z.infer<typeof DeploymentExecutionFailureDetailsV1Schema>;
 

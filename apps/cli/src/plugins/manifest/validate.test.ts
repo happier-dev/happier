@@ -423,11 +423,12 @@ describe('validatePluginManifest', () => {
 
   it('admits Happier npm scope without allowing bundled identity replacement', () => {
     const registry = { sourceProvenance: 'registryCustodied' as const };
-    expect(validatePluginManifest(createManifest('happier.asciinema'), {
-      ...registry, registryPackageName: '@happier-dev/plugins-asciinema',
+    const manifest = createManifest('happier.npm-registry-fixture');
+    expect(validatePluginManifest(manifest, {
+      ...registry, registryPackageName: '@happier-dev/plugins-registry-fixture',
     })).toMatchObject({ ok: true });
     for (const registryPackageName of ['acme-x', '@acme/x', '@happier-dev-other/x', undefined]) {
-      expect(validatePluginManifest(createManifest('happier.asciinema'), {
+      expect(validatePluginManifest(manifest, {
         ...registry, registryPackageName,
       })).toMatchObject({ ok: false });
     }

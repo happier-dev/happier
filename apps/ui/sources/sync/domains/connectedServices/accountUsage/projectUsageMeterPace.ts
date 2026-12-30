@@ -1,5 +1,22 @@
 import { deriveProviderAccountUsagePace, type ProviderAccountUsagePaceReading, type ProviderAccountUsagePaceV1 } from '@happier-dev/protocol/connect/deriveProviderAccountUsagePace';
 import { resolveConnectedServiceQuotaFreshUntilMs } from '@happier-dev/protocol/connect/quotaObservationTime';
+import type { ConnectedServiceQuotaSnapshotV1 } from '@happier-dev/protocol/connect/connected-service-schemas';
+
+/** Pace accepts an opened provider observation with its canonical record identity. */
+export function readUsagePaceReading(
+    snapshot: Pick<ConnectedServiceQuotaSnapshotV1, 'fetchedAt' | 'staleAfterMs' | 'state' | 'evidence'
+        | 'confidence' | 'meters' | 'planLabel' | 'subscription'> | null | undefined,
+    recordId: ProviderAccountUsagePaceReading['recordId'] | null | undefined,
+    hasError: boolean,
+): ProviderAccountUsagePaceReading | undefined {
+    const observedAtMs = snapshot?.evidence?.observedAtMs;
+    if (!recordId || observedAtMs === undefined || snapshot?.state !== 'loaded_data' || hasError) return undefined;
+    return {
+        recordId, observedAtMs, fetchedAtMs: snapshot.fetchedAt, state: snapshot.state, staleAfterMs: snapshot.staleAfterMs,
+        confidence: snapshot.confidence === 'exact' ? 'confirmed' : 'estimated',
+        meters: snapshot.meters, planLabel: snapshot.planLabel, subscription: snapshot.subscription,
+    };
+}
 
 /** Project an already-qualified pace onto the shared meter's remaining axis. */
 export function projectQualifiedUsageMeterPace(

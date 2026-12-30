@@ -38,7 +38,7 @@ import { hasSameUsageLimitRecoveryIdentity } from './mergeUsageLimitRecoveryInte
 import { createBackoffSessionUsageLimitRecoveryControlAdapter } from './createBackoffSessionUsageLimitRecoveryControlAdapter';
 import { readTeamCredentialLimitReadiness } from './readTeamCredentialLimitReadiness';
 import type { UsageLimitContinuationResult } from '@/daemon/connectedServices/continuation/continueSessionAfterUsageLimitReset';
-import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CancelTemporaryThrottleRecovery, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
+import { isTemporaryThrottleRecoveryFingerprint, readRuntimeAuthUsageLimitRecoveryAttemptId, readUsageLimitWaitCancellationAddress, routeRuntimeAuthUsageLimitRecoveryCheckNow, type CancelTemporaryThrottleRecovery, type CheckRuntimeAuthUsageLimitRecovery } from './runtimeAuthUsageLimitRecoveryControl';
 
 type RouteSessionUsageLimitRecoveryControlParams = Readonly<{
   token: string;
@@ -151,7 +151,7 @@ function resolveSessionMachineHomeDir(
   return readString(metadata.homeDir) ?? resolveRawSessionString(rawSession, 'homeDir');
 }
 
-function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
+export function shouldFallbackFromLiveSessionUsageLimitRpc(result: unknown): boolean {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return false;
   const raw = result as Record<string, unknown>;
   const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode : '';
@@ -431,14 +431,18 @@ export async function routeSessionUsageLimitRecoveryWaitResumeEnable(
 export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
   params: RouteSessionUsageLimitRecoveryWaitResumeCancelParams,
 ): Promise<unknown> {
-  const { issueFingerprint, armedAtMs } = params.request;
-  if (isTemporaryThrottleRecoveryFingerprint(issueFingerprint)) {
+  const request = readUsageLimitWaitCancellationAddress(params.request);
+  if (!request) {
+    return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
+  }
+  const existing = parseRecoveryIntent(params.metadata ?? {});
+  const temporaryIssue = isRetryableTemporaryThrottleIssue(params.rawSession);
+  if (isTemporaryThrottleRecoveryFingerprint(request.issueFingerprint)
+    || (request.issueFingerprint === undefined
+      && (temporaryIssue || isTemporaryThrottleRecoveryFingerprint(existing?.issueFingerprint)))) {
     const context = await ensureLocalInactiveControlContext(params);
     if (!context.ok) return context.result;
-    if (typeof armedAtMs !== 'number') {
-      return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
-    }
-    const outcome = await params.cancelTemporaryThrottleRecovery?.({ sessionId: params.sessionId, issueFingerprint, armedAtMs });
+    const outcome = await params.cancelTemporaryThrottleRecovery?.(request);
     if (outcome === 'cancelled') {
       return buildUsageLimitRecoveryOperationSuccess({ sessionId: params.sessionId, status: 'cancelled' });
     }
@@ -449,7 +453,6 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
       errorCode: 'session_usage_limit_recovery_control_inactive' });
   }
 
-  const existing = parseRecoveryIntent(params.metadata ?? {});
   if (params.rawSession.active === true && !existing?.runtimeAuthRecoveryAttemptId) {
     const liveResult = normalizeUsageLimitRecoveryOperationResult(await params.callLiveSessionRpc(), {
       sessionId: params.sessionId,
@@ -461,29 +464,19 @@ export async function routeSessionUsageLimitRecoveryWaitResumeCancel(
   const context = await ensureLocalInactiveControlContext(params);
   if (!context.ok) return context.result;
 
-  if (isRetryableTemporaryThrottleIssue(params.rawSession)) {
+  if (temporaryIssue) {
     return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
   }
 
-  const requestedFingerprint = params.request.issueFingerprint;
-  const requestedArmedAtMs = params.request.armedAtMs;
-  if (
-    !existing
-    || typeof requestedFingerprint !== 'string'
-    || requestedFingerprint.trim().length === 0
-    || typeof requestedArmedAtMs !== 'number'
-  ) {
+  if (request.issueFingerprint === undefined
+    && (!existing || existing.status === 'cancelled' || existing.status === 'exhausted')) {
+    return buildUsageLimitRecoveryOperationError({ sessionId: params.sessionId, status: 'inactive',
+      errorCode: 'session_usage_limit_recovery_control_inactive' });
+  }
+  if (!existing) {
     return stableError('session_usage_limit_recovery_control_attempt_identity_required', params.sessionId);
   }
-  const requestedIdentity = {
-    issueFingerprint: requestedFingerprint.trim(),
-    armedAtMs: Math.trunc(requestedArmedAtMs),
-    ...(typeof params.request.runtimeAuthRecoveryAttemptId === 'string'
-      && params.request.runtimeAuthRecoveryAttemptId.trim().length > 0
-      ? { runtimeAuthRecoveryAttemptId: params.request.runtimeAuthRecoveryAttemptId.trim() }
-      : {}),
-  };
-  if (!hasSameUsageLimitRecoveryIdentity(existing, requestedIdentity)) {
+  if (request.issueFingerprint !== undefined && !hasSameUsageLimitRecoveryIdentity(existing, request)) {
     return stableError('session_usage_limit_recovery_control_issue_mismatch', params.sessionId);
   }
 

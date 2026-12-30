@@ -20,6 +20,7 @@ import { resolveSharedStateRequiredSwitchContinuity } from '@/daemon/connectedSe
 import { resolveTrackedConnectedServiceSwitchContinuityContext } from '@/daemon/connectedServices/sessionAuthSwitch/resolveTrackedConnectedServiceSwitchContinuityContext';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { recoverSessionHandoffPrepareTargetJobsAfterRestart } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { validateEnvVarRecordStrict } from '@/terminal/runtime/envVarSanitization';
 import { prepareExecuteSpawnSessionRequest } from './prepareExecuteSpawnSessionRequest';
 
@@ -160,6 +161,44 @@ describe('persisted native resume → connected-service target reachability', ()
       if (result?.ok) { await result.auth?.materializationPurposeLease?.dispose(); await result.auth?.cleanupOnExit?.(); }
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('prepares the original released Session for native continuation after daemon restart with an old transfer export', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'handoff-original-session-'));
+    const sessionId = 'original-session';
+    const handoffId = 'handoff-interrupted';
+    const directory = join(root, 'original');
+    const handoff = join(root, 'session-handoff', handoffId);
+    try {
+      await mkdir(directory);
+      await mkdir(handoff, { recursive: true });
+      const exportFile = join(handoff, 'source-export.json');
+      const releasedExport = JSON.stringify({
+        t: 'session_handoff_source_export_v1', schemaVersion: 1, handoffId, sessionId,
+        sourceMachineId: 'source', targetMachineId: 'target', exportedAtMs: 1,
+        providerBundle: {
+          transferId: `session-handoff:${handoffId}:provider-bundle-file`,
+          filePath: `session-handoff/${handoffId}/provider-bundle.bin`, sizeBytes: 4, manifestHash: `sha256:${'1'.repeat(64)}`,
+        },
+      });
+      await writeFile(exportFile, releasedExport);
+      await recoverSessionHandoffPrepareTargetJobsAfterRestart({ activeServerDir: root, nowMs: 2 });
+      home.encryption.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null,
+        contentKeyFingerprint: null, updatedAt: 1 });
+      home.session.mockResolvedValueOnce({ id: sessionId, seq: 1, active: false, encryptionMode: 'plain',
+        metadataVersion: 1, agentStateVersion: 0, agentState: null, dataEncryptionKey: null,
+        metadata: JSON.stringify({ flavor: 'claude', claudeSessionId: id, path: directory, machineId: 'source' }),
+      });
+      const prepared = await prepareExecuteSpawnSessionRequest({
+        request: { credentials: { token: 'fixture', encryption: null }, options: { directory, existingSessionId: sessionId } },
+        validateEnvVarRecordStrict,
+      });
+      expect(prepared).toMatchObject({
+        normalizedExistingSessionId: sessionId, effectiveResume: id, catalogAgentId: 'claude',
+        sessionAttachPayload: { snapshot: { metadata: { machineId: 'source', claudeSessionId: id } } },
+      });
+      expect(await fileSystem.readFile(exportFile, 'utf8')).toBe(releasedExport);
+    } finally { await rm(root, { recursive: true, force: true }); }
   });
 
   const signedOut = { v: 1, scope: 'primary_session', status: 'failed', source: 'auth_error', occurredAt: 2,

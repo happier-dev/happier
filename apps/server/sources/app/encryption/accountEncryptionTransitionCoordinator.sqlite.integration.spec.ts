@@ -16,6 +16,7 @@ import {
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 
 import {
+    acquireAccountEncryptionTransitionCoordinatorFenceInTx,
     finalizeAccountEncryptionTransitionCoordinatorInTx,
 } from "./accountEncryptionTransitionCoordinator";
 
@@ -150,8 +151,11 @@ describe("Account encryption transition coordinator Collection participant", () 
             },
         });
 
-        await expect(inTx(async (tx) => (
-            await finalizeAccountEncryptionTransitionCoordinatorInTx({
+        await expect(inTx(async (tx) => {
+            const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(tx, ACCOUNT_ID);
+            if (fence.status !== "ready") throw new Error(fence.status);
+            return finalizeAccountEncryptionTransitionCoordinatorInTx({
+                fence,
                 tx,
                 accountId: ACCOUNT_ID,
                 fromMode: "e2ee",
@@ -159,8 +163,8 @@ describe("Account encryption transition coordinator Collection participant", () 
                 ordinaryCollectionMigration: { fromMode: "e2ee", items: [] },
                 contentKey: { kind: "preserve" },
                 accountChangeHint: { source: "coordinator-test" },
-            })
-        ))).resolves.toEqual({ status: "collections_migration_incomplete" });
+            });
+        })).resolves.toEqual({ status: "collections_migration_incomplete" });
 
         await expect(db.account.findUniqueOrThrow({
             where: { id: ACCOUNT_ID },
@@ -200,8 +204,11 @@ describe("Account encryption transition coordinator Collection participant", () 
             },
         });
 
-        await expect(inTx(async (tx) => (
-            await finalizeAccountEncryptionTransitionCoordinatorInTx({
+        await expect(inTx(async (tx) => {
+            const fence = await acquireAccountEncryptionTransitionCoordinatorFenceInTx(tx, ACCOUNT_ID);
+            if (fence.status !== "ready") throw new Error(fence.status);
+            return finalizeAccountEncryptionTransitionCoordinatorInTx({
+                fence,
                 tx,
                 accountId: ACCOUNT_ID,
                 fromMode: "e2ee",
@@ -209,8 +216,8 @@ describe("Account encryption transition coordinator Collection participant", () 
                 ordinaryCollectionMigration: { fromMode: "e2ee", items: [] },
                 contentKey: { kind: "preserve" },
                 accountChangeHint: { source: "coordinator-test" },
-            })
-        ))).resolves.toMatchObject({
+            });
+        })).resolves.toMatchObject({
             status: "applied",
             mode: "plain",
         });

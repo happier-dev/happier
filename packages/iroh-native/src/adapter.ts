@@ -133,13 +133,13 @@ export function createIrohNativeAdapter(native?: NativeLifecycleModule, options:
     poller.polling = true;
     try {
       const value = await native.getTunnelStatus(leaseId);
-      if (!pollers.has(leaseId)) return;
+      if (pollers.get(leaseId) !== poller) return;
       if (value === null) {
         emit(leaseId, {
           type: 'closed', tunnelHandle: leaseId, status: 'closed',
           errorCode: 'transport_closed', atMs: Date.now(),
         });
-        stopPolling(leaseId);
+        if (pollers.get(leaseId) === poller) stopPolling(leaseId);
         return;
       }
       const current = readNativeStatus(value);
@@ -164,7 +164,10 @@ export function createIrohNativeAdapter(native?: NativeLifecycleModule, options:
       }
       poller.lastStatus = current;
     } catch (error) {
+      if (pollers.get(leaseId) !== poller) return;
       const normalized = normalizeIrohNativeError(error, 'unknown');
+      // The next successful observation must publish the recovery.
+      poller.lastStatus = null;
       emit(leaseId, {
         type: 'error', tunnelHandle: leaseId, status: 'error',
         errorCode: normalized.code, atMs: Date.now(),
@@ -173,8 +176,7 @@ export function createIrohNativeAdapter(native?: NativeLifecycleModule, options:
       // read failure must not discard that ownership; the next poll may
       // observe native recovery while the supervisor remains the retry owner.
     } finally {
-      const current = pollers.get(leaseId);
-      if (current) current.polling = false;
+      poller.polling = false;
     }
   }
 

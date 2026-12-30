@@ -110,7 +110,7 @@ export async function fetchAuthEntry(
                     throw new Error('Auth entry requires an explicit Home target');
                 },
             }, async (authority) => await readAuthEntry(
-                async (onIssued) => await decodeAuthEntryResponse(await authority.request('/v1/auth/entry', init, { onIssued })),
+                async (onIssued) => await decodeAuthEntryResponse(await authority.request('/v1/auth/entry', init, { onIssued, retry: 'none', requireBearer: true })),
             ));
         } catch {
             // An exact Account request must never degrade to an anonymous

@@ -328,6 +328,7 @@ function MachineAddPane(props: Readonly<{
                 name={arrived.name}
                 facts={[arrived.facts, t('addFlows.machineConnectedJustNow')].filter(Boolean).join(' · ')}
                 next={arrived.next}
+                remoteHostSaveFailure={arrived.remoteHostSaveFailure}
                 onStartSession={() => props.onStartSession({ machineId: arrived.machineId, serverId: flow.serverId })}
                 onAddAnother={flow.addAnother}
             /></PaneSection>

@@ -991,8 +991,6 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
                 invalidateMessagesForSession: async () => {},
                 repairSessionTranscriptRevision: (repair) => syncForTest.repairSessionTranscriptRevision(repair),
                 invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {},
-                kvBulkGet: async () => ({ values: [] }),
             });
         };
         let served = plainTranscriptApiMessage('mm15', 15, 'mm15', 15);
@@ -1071,8 +1069,6 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
                 invalidateMessagesForSession: async () => {},
                 repairSessionTranscriptRevision: (repair) => syncForTest.repairSessionTranscriptRevision(repair),
                 invalidateScmStatusForSession: () => {},
-                applyTodoSocketUpdates: async () => {},
-                kvBulkGet: async () => ({ values: [] }),
             });
         };
         let served = plainTranscriptApiMessage('mm15', 15, 'mm15', 15);

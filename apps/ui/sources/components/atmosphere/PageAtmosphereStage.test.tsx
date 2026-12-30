@@ -121,7 +121,7 @@ describe('a page on the shell stage', () => {
   });
   const carried = () => atmosphereStageStore.get().stage?.surface ?? null;
 
-  it.each(['/inbox', '/projects/open', '/projects/sources'])('keeps page %s on the shared reading coat through focus, inclusion and withdrawal', async pathname => {
+  it.each(['/inbox', '/projects/open', '/projects/sources', '/projects/deployments', '/session/archived'])('keeps page %s on the shared reading coat through focus, inclusion and withdrawal', async pathname => {
     setShowOn(['home']);
     storage.setState(state => ({ ...state, settings: { ...state.settings, glassBlurEnabled: true,
       glassSurfaceMaterials: glassPresetMaterials('everywhere'),

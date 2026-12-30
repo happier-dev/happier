@@ -13,12 +13,12 @@ import { configuration } from '@/configuration';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readRetainedSessionPlacement } from '@/session/creation/retainedSessionPlacement';
 import { fetchSessionById, fetchSessionsPage, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
-import { resolveSessionIdOrPrefix } from '@/session/query/resolveSessionId';
+import { resolveSessionIdForResume } from '@/session/query/resolveSessionId';
 import { describeSessionIdLookupFailure } from '@/session/query/sessionIdPrefixScanBudget';
 import {
   readSessionRowsPredecessorHistory,
   resolveSessionStoredContentEncryptionMode,
-  tryDecryptSessionOwnerMetadataView,
+  readSessionMetadataViews,
 } from '@/session/transport/encryption/sessionEncryptionContext';
 import { openEncryptedSessionForWrite } from '@/session/services/resolveSessionTransportContext';
 import { withCliReadRecoveryHistory } from '@/api/client/accountKvJsonTransport';
@@ -36,8 +36,7 @@ import type {
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
-import { readAcpConfiguredBackendV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/acpConfiguredBackendV1';
-import { readLegacyConfiguredAcpBackendId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
+import { resolveBackendTargetFromSessionMetadata } from '@/session/backendTargets/resolveBackendTargetFromSessionMetadata';
 import { serializeSessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import {
   PersistedProviderResumeBindingError,
@@ -59,6 +58,7 @@ import { formatCliActionFailureText, normalizeActionExecuteResult } from '@/cli/
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 
 import type { CommandContext, CommandHandler } from '@/cli/commandRegistry';
+import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
 type FetchSessionByIdFn = typeof fetchSessionById;
 type FetchSessionsPageFn = typeof fetchSessionsPage;
@@ -114,12 +114,8 @@ async function defaultResolveResumeContributionRegistry(): Promise<ResumeContrib
 }
 
 function resolveConfiguredAcpBackendIdFromMetadata(metadata: Record<string, unknown> | null): string | null {
-  if (!metadata) return null;
-  const configured = readAcpConfiguredBackendV1FromMetadata(metadata)?.backendId;
-  if (configured && configured.trim().length > 0) {
-    return configured.trim();
-  }
-  return readLegacyConfiguredAcpBackendId(metadata.flavor);
+  const target = resolveBackendTargetFromSessionMetadata(metadata);
+  return target?.sourceKind === 'configured' ? target.backendId : null;
 }
 
 function readConnectedServicesFromMetadata(metadata: Record<string, unknown> | null): ConnectedServiceBindingsV2 | null {
@@ -190,7 +186,7 @@ export async function handleResumeCommand(
   const credentials = await readCredentialsFn();
   if (!credentials) {
     console.error(warn('Not authenticated with Happier'));
-    console.error(chalk.gray('  Please run "happier auth login" first'));
+    console.error(chalk.gray(`  Please run "${readCliToolName()} auth login" first`));
     process.exit(1);
   }
   const getAccountEncryptionCurrentnessFn = deps?.getAccountEncryptionCurrentnessFn
@@ -214,7 +210,7 @@ export async function handleResumeCommand(
       if (!canUseInkSelectorFn()) {
         console.error(chalk.red('Error:'), 'Interactive session selection is not available (raw TTY mode not supported).');
         console.log('');
-        console.log('Hint: run `happier session list` and then `happier resume <session-id>`.');
+        console.log(`Hint: run \`${readCliToolName()} session list\` and then \`${readCliToolName()} resume <session-id>\`.`);
         process.exit(1);
       }
 
@@ -248,34 +244,34 @@ export async function handleResumeCommand(
       process.exit(1);
     }
 
-    let fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: sessionIdOrPrefix });
-    if (!fetched) {
-      const resolved = await resolveSessionIdOrPrefix({
-        reason: 'session-control',
-        credentials,
-        idOrPrefix: sessionIdOrPrefix,
-      });
-      if (!resolved.ok) {
-        if (resolved.code === 'session_id_ambiguous') {
-          throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
-        }
-        const lookupFailure = describeSessionIdLookupFailure(resolved.code);
-        if (lookupFailure) throw new Error(lookupFailure);
-        throw new Error('Session not found');
+    const resolved = await resolveSessionIdForResume({
+      reason: 'session-control',
+      credentials,
+      idOrPrefix: sessionIdOrPrefix,
+      ...(isInteractive ? { exact: true } : {}),
+    }, fetchSessionByIdFn);
+    if (!resolved.ok) {
+      if (resolved.code === 'session_id_ambiguous') {
+        throw new Error(`Session id is ambiguous (${resolved.candidates?.join(', ') ?? 'multiple matches'})`);
       }
-      fetched = await fetchSessionByIdFn({ reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId });
+      const lookupFailure = describeSessionIdLookupFailure(resolved.code);
+      if (lookupFailure) throw new Error(lookupFailure);
+      throw new Error('Session not found');
     }
-    if (!fetched) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
-    const rawSession = fetched;
+    const rawSession = resolved.rawSession ?? await fetchSessionByIdFn({
+      reason: 'session-control', token: credentials.token, sessionId: resolved.sessionId,
+    });
+    if (!rawSession) throw new Error(`Session not found: ${sessionIdOrPrefix}`);
 
     // The owner view is opened once; a Session written before a recovery-key replacement reads the history for it.
     const read = { credentials, rawSession, accountEncryptionMode };
-    let sessionMetadata = tryDecryptSessionOwnerMetadataView(read);
-    const predecessorHistory = sessionMetadata ? undefined
+    let views = readSessionMetadataViews(read);
+    const predecessorHistory = views.ownerMetadata ? undefined
       : await readSessionRowsPredecessorHistory({ ...read, rows: [rawSession], history });
-    if (predecessorHistory) sessionMetadata = tryDecryptSessionOwnerMetadataView({ ...read, predecessorHistory });
+    if (predecessorHistory) views = readSessionMetadataViews({ ...read, predecessorHistory });
+    const { ownerMetadata: sessionMetadata, openedSealedOwnerMetadata } = views;
     const rowParams = { ...read, accountSettings, contributionRegistry, ...(predecessorHistory ? { predecessorHistory } : {}) };
-    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession) === 'plain'
+    const prepareWrite = () => resolveSessionStoredContentEncryptionMode(rawSession, false, { credentials, openedSealedOwnerMetadata }) === 'plain'
       ? Promise.resolve({ rawSession, ctx: null })
       : openEncryptedSessionForWrite({ credentials, rawSession, accountEncryptionCurrentness, history });
     const prepareHandoff = async () => {
@@ -373,9 +369,9 @@ export async function handleResumeCommand(
     // The Session's own Machine reopens it, also when it belongs to someone else: the Action carries this person's authority there.
     if (!await runSessionAction(credentials, 'session.open', { sessionId: rawSession.id, intent: 'resume' })) return;
     const url = new URL(`/session/${encodeURIComponent(rawSession.id)}`, configuration.webappUrl);
-    console.log(`Started again on ${await readSessionComputerName(credentials, plan.rowModel)}. This terminal does not show it.`);
+    console.log(`Resume requested on ${await readSessionComputerName(credentials, plan.rowModel)}. This terminal does not show it.`);
     console.log(`  Look at it: ${url}`);
-    console.log(`  Write to it: happier session send ${rawSession.id} "<message>"`);
+    console.log(`  Write to it: ${readCliToolName()} session send ${rawSession.id} "<message>"`);
     return;
   }
 
@@ -470,8 +466,7 @@ export async function handleResumeCommand(
   }
 }
 
-/** False when the Action waits for this person's approval, which it has then said. */
-/** The name its owner gave it, else its host name. The Session has started by now, so an unreadable name never fails the command. */
+/** The name its owner gave it, with the recorded host name as a fallback. */
 async function readSessionComputerName(credentials: StoredCredentials, row: Readonly<{ machineId: string | null; host: string | null }>): Promise<string> {
   const { machineId } = row;
   const [machine] = machineId === null ? []
@@ -479,6 +474,7 @@ async function readSessionComputerName(credentials: StoredCredentials, row: Read
   return (machine && machine.label !== machineId ? machine.label : row.host) ?? 'its computer';
 }
 
+/** False when the Action waits for this person's approval, which it has then said. */
 async function runSessionAction(
   credentials: StoredCredentials,
   actionId: 'session.open' | 'session.unarchive',

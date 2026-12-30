@@ -4,8 +4,13 @@ import { randomUUID } from 'node:crypto';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './session/transcripts/projectRuntimeTranscriptEvent';
 import type { ProviderBoundModelRef, SessionModelTransitionResultV1 } from '@happier-dev/protocol';
-import { isRuntimeConfigUpdateOutcomeApplied } from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
-import type { RuntimeConfigUpdateOutcomeV1 } from '@happier-dev/agents';
+import {
+  isRuntimeConfigUpdateOutcomeApplied,
+  type RuntimeConfigUpdateOutcomeV1,
+} from '@happier-dev/agents/runtime/session/runtimeConfigUpdateOutcome';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents/runtime/identity/routing';
+import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents/sessionModes';
 import { readAcpSessionModeIntentFromMetadata } from '@happier-dev/agents/session/state/metadataReaders';
 
 import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
@@ -19,6 +24,7 @@ import { createCapabilitySelectionSynchronizer, type CapabilitySelectionSynchron
 
 export type RuntimeOverrideTarget = Readonly<{
   setSessionMode: (modeId: string) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
+  clearSessionMode?: () => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
   setSessionConfigOption: (
     configId: string,
     valueId: string | number | boolean | null,
@@ -46,6 +52,7 @@ export function createRuntimeOverrideTarget(params: Readonly<{
     setSessionMode: async (modeId) => {
       return await params.runtime.updateSessionRuntimeConfig({ modeId });
     },
+    clearSessionMode: async () => await params.runtime.updateSessionRuntimeConfig({ modeId: null }),
     setSessionModelSelection: async (selection) => {
       const result = await params.transitionModelSelection(selection, 'metadata');
       if (!result.ok) {
@@ -65,40 +72,54 @@ export function createRuntimeOverrideTarget(params: Readonly<{
 function createPermissionModeOverrideSynchronizer(params: Readonly<{
   session: { getMetadataSnapshot: () => Metadata | null };
   readConfigurationMetadata: () => Metadata | null;
+  hasPendingModeClearAt: (updatedAt: number) => boolean;
   runtime: Pick<RuntimeOverrideTarget, 'setPermissionMode'>;
   isStarted: () => boolean;
   onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
-}>): RuntimeOverrideSynchronizers {
+}>): RuntimeOverrideSynchronizers & {
+  hasPendingPermissionAt: (updatedAt: number) => boolean;
+  applyWithModeClear: (clearMode: () => Promise<RuntimeConfigUpdateOutcomeV1 | void>) => Promise<RuntimeConfigUpdateOutcomeV1 | void>;
+} {
   let lastAppliedUpdatedAt = 0;
   let pending: { permissionMode: PermissionMode; updatedAt: number } | null = null;
-  let applyingPromise: Promise<void> | null = null;
+  let applyingPromise: Promise<RuntimeConfigUpdateOutcomeV1 | void> | null = null;
 
-  const applyPendingIfPossible = (): Promise<void> => {
-    if (applyingPromise) return applyingPromise;
-    if (!pending) return Promise.resolve();
+  const applyPendingIfPossible = (
+    clearMode?: () => Promise<RuntimeConfigUpdateOutcomeV1 | void>,
+  ): Promise<RuntimeConfigUpdateOutcomeV1 | void> => {
+    if (applyingPromise) {
+      return clearMode ? applyingPromise.then(() => applyPendingIfPossible(clearMode)) : applyingPromise;
+    }
     if (!params.isStarted()) return Promise.resolve();
-    if (!params.runtime.setPermissionMode) return Promise.resolve();
+    if (!pending || !params.runtime.setPermissionMode) return clearMode?.() ?? Promise.resolve();
 
     const next = pending;
     if (next.updatedAt <= lastAppliedUpdatedAt) {
       pending = null;
-      return Promise.resolve();
+      return clearMode?.() ?? Promise.resolve();
     }
 
     const metadata = params.readConfigurationMetadata();
     const mode = metadata && readAcpSessionModeIntentFromMetadata(metadata);
-    // A native approval that completes a Mode saves both intents with the same timestamp.
-    const update = mode?.modeId === null && mode.updatedAt === next.updatedAt
+    // A native approval can save both intents together. A later choice carries the clear while it is pending.
+    const clearsMode = mode?.modeId === null && (
+      mode.updatedAt === next.updatedAt
+      || (mode.updatedAt < next.updatedAt && params.hasPendingModeClearAt(mode.updatedAt))
+    );
+    const update = clearMode || clearsMode
       ? params.runtime.setPermissionMode(next.permissionMode, null)
       : params.runtime.setPermissionMode(next.permissionMode);
     applyingPromise = update.then((outcome) => {
-        if (!isRuntimeConfigUpdateOutcomeApplied(outcome)) return;
-        // A runtime that reports nothing takes a new mode only by reopening, which the prompt loop decides.
-        if (outcome) params.onPermissionModeApplied?.(next.permissionMode);
-        lastAppliedUpdatedAt = next.updatedAt;
-        if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
+        if (isRuntimeConfigUpdateOutcomeApplied(outcome)) {
+          // A runtime that reports nothing takes a new mode only by reopening, which the prompt loop decides.
+          if (outcome) params.onPermissionModeApplied?.(next.permissionMode);
+          lastAppliedUpdatedAt = next.updatedAt;
+          if (pending && pending.updatedAt <= lastAppliedUpdatedAt) pending = null;
+        }
+        return outcome;
       })
-      .catch(() => {
+      .catch((error: unknown) => {
+        if (clearMode) throw error;
         // Best-effort only. Keep the candidate pending so a later sync or flush can retry it.
       })
       .finally(() => {
@@ -126,7 +147,12 @@ function createPermissionModeOverrideSynchronizer(params: Readonly<{
     await applyPendingIfPossible();
   };
 
-  return { syncFromMetadata, flushPendingAfterStart };
+  return {
+    syncFromMetadata,
+    flushPendingAfterStart,
+    hasPendingPermissionAt: updatedAt => params.runtime.setPermissionMode !== undefined && pending?.updatedAt === updatedAt,
+    applyWithModeClear: applyPendingIfPossible,
+  };
 }
 
 export function createRuntimeOverrideSynchronizers(params: Readonly<{
@@ -141,6 +167,7 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
   isStarted: () => boolean;
   /** Tells the prompt loop which mode the running Agent now has. */
   onPermissionModeApplied?: (permissionMode: PermissionMode) => void;
+  hasActiveTurn?: () => boolean;
   capabilitySelection?: CapabilitySelectionSynchronizerInput;
   models?: Pick<AgentSessionModelsSource, 'read'>;
   configOptionRejectionTranscript?: Readonly<{ session: RuntimeTranscriptProjectionSession; provider: ACPProvider }>;
@@ -150,17 +177,41 @@ export function createRuntimeOverrideSynchronizers(params: Readonly<{
     getMetadataSnapshot: params.readConfigurationMetadata ?? (() => params.session.getMetadataSnapshot()),
     updateMetadataAsCurrentPublisher: params.session.updateMetadataAsCurrentPublisher?.bind(params.session),
   };
+  const permissionModeSync = createPermissionModeOverrideSynchronizer({
+    session: params.session,
+    readConfigurationMetadata: configurationSession.getMetadataSnapshot,
+    hasPendingModeClearAt: updatedAt => modeSync.hasPendingClearAt(updatedAt),
+    runtime: params.runtime,
+    isStarted: params.isStarted,
+    onPermissionModeApplied: params.onPermissionModeApplied,
+  });
   const modeSync = createSessionModeOverrideSynchronizer({
     session: configurationSession,
     runtime: params.runtime,
     isStarted: params.isStarted,
-  });
-  const permissionModeSync = createPermissionModeOverrideSynchronizer({
-    session: params.session,
-    readConfigurationMetadata: configurationSession.getMetadataSnapshot,
-    runtime: params.runtime,
-    isStarted: params.isStarted,
-    onPermissionModeApplied: params.onPermissionModeApplied,
+    applyModeClear: (updatedAt, previousModeId) => {
+      const agentId = resolveAgentIdFromSessionMetadata(configurationSession.getMetadataSnapshot());
+      if (!agentId) return undefined;
+      const descriptor = getAgentSessionModeDescriptor(normalizeBundledAgentRoutingId(agentId));
+      const clearSessionMode = params.runtime.clearSessionMode?.bind(params.runtime);
+      if (descriptor?.runtimeSwitch === 'acp-setSessionMode' && clearSessionMode) {
+        // The ACP session owns the mapping from the saved permission to a native mode.
+        return permissionModeSync.applyWithModeClear(clearSessionMode).then(outcome => {
+          // ACP providers with neither a mapping nor a workflow default own their native mode.
+          if (outcome?.status === 'unsupported' && outcome.diagnostic?.code === 'acp_configuration_clear_unsupported') return;
+          return outcome;
+        });
+      }
+      // The permission synchronizer sends a clear saved with the same permission stamp.
+      if (descriptor?.runtimeSwitch === 'provider-native' && !permissionModeSync.hasPendingPermissionAt(updatedAt)) {
+        if (previousModeId !== descriptor.planModeId) return params.runtime.setSessionMode('default');
+        // Claude applies the approval response while the turn is still running.
+        // Clear Plan after that response so the runtime reapplies its current permission.
+        if (params.hasActiveTurn?.()) return false;
+        return clearSessionMode?.();
+      }
+      return undefined;
+    },
   });
   const rejectionTranscript = params.configOptionRejectionTranscript;
   const configOptionSync = createSessionConfigOptionOverrideSynchronizer({

@@ -16,6 +16,7 @@ type WorkflowRequesterDisclosureProps = Readonly<{
     serverId?: string | null;
     accountLifetime?: ServerAccountScopeLifetime | null;
     retention: 'run' | 'trigger';
+    allowRestrictedSchedule?: boolean;
 }>;
 
 const selectCustodian = (machine: Machine | null) => machine?.access?.custodian ?? null;
@@ -32,7 +33,8 @@ export function useWorkflowRequesterDisclosure(props: WorkflowRequesterDisclosur
     const scope = lifetime === undefined ? activeScope : lifetime?.scope ?? null;
     const serverId = scope?.serverId ?? props.serverId;
     const custodian = useServerScopedMachine(serverId, props.machineId, selectCustodian);
-    const signIn = readRequesterSignIn(useServerScopedMachine(serverId, props.machineId, selectAccessClass), 'workflow');
+    const signIn = readRequesterSignIn(useServerScopedMachine(serverId, props.machineId, selectAccessClass),
+        props.allowRestrictedSchedule ? 'keptSchedule' : props.retention);
     const machineLabel = useServerScopedMachine(serverId, props.machineId, readMachineNameBesideOwner);
     const serverIdentityId = resolvePortableServerIdentityForRoutingId(serverId);
     return React.useMemo<RequesterDisclosureModel | null>(() => scope && custodian && custodian.accountId !== scope.accountId && props.machineId

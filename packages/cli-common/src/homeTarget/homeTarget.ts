@@ -207,11 +207,19 @@ export function resolveHomeTargetFromDescriptor(params: Readonly<{
 
 export type HomeCertificateTarget =
   | Readonly<{ status: 'ready'; applicationUrl: string }>
+  | Readonly<{ status: 'confirmation_required'; applicationUrl: string }>
   | Readonly<{ status: 'unavailable'; reason: 'no_approved_application_origin' }>;
+
+/** A distinct HTTPS ingress can receive certificates separately from the Home's main address. */
+export function resolveSeparateHomeCertificateGateway(descriptor: HomeConnectionDescriptorV1): string | null {
+  const declared = resolveDescriptorApplicationOrigin(descriptor);
+  return declared?.startsWith('https://') && declared !== parseApplicationUrl(descriptor.canonicalServerUrl) ? declared : null;
+}
 
 /** Resolve the application destination that is allowed to receive a certificate operation. */
 export function resolveHomeCertificateTarget(input: Readonly<{
   applicationUrl?: string | null;
+  applicationUrlWasKept?: boolean;
   descriptor?: HomeConnectionDescriptorV1 | null;
   credentialDestination?: HomeCredentialDestinationV1 | null;
 }>): HomeCertificateTarget {
@@ -228,11 +236,16 @@ export function resolveHomeCertificateTarget(input: Readonly<{
     return !destination || isHomeCredentialDestinationAllowedV1(destination, { kind: 'https', applicationUrl })
       ? applicationUrl : null;
   };
-  // The address in use may be one the Home doesn't name, or an audience only. The already
-  // admitted descriptor then supplies the gateway. The ordinary connection keeps its address.
-  const applicationUrl = readApprovedOrigin(input.applicationUrl)
-    ?? (descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null);
-  return applicationUrl === null ? unavailable : { status: 'ready', applicationUrl };
+  const selected = readApprovedOrigin(input.applicationUrl);
+  const separateGateway = input.applicationUrlWasKept && descriptor ? resolveSeparateHomeCertificateGateway(descriptor) : null;
+  const gateway = readApprovedOrigin(separateGateway ?? (descriptor ? resolveDescriptorApplicationOrigin(descriptor) : null));
+  if (separateGateway) {
+    if (!gateway) return unavailable;
+    return { status: gateway === selected ? 'ready' : 'confirmation_required', applicationUrl: gateway };
+  }
+  if (selected) return { status: 'ready', applicationUrl: selected };
+  if (!gateway) return unavailable;
+  return { status: input.applicationUrlWasKept ? 'confirmation_required' : 'ready', applicationUrl: gateway };
 }
 
 export async function resolveHomeTarget(params: Readonly<{

@@ -19,6 +19,7 @@ import { toTriageLocator } from './triage/mapping/protocol.js';
 
 export const GITHUB_AUTOMATION_EVENT_LOCAL_IDS = Object.freeze({
   issueLabeled: 'automation/issue-labeled-v1',
+  issueAssigned: 'automation/issue-assigned-v1',
   issueOpened: 'automation/issue-opened-v1',
   pullRequestMerged: 'automation/pull-request-merged-v1',
   pullRequestOpened: 'automation/pull-request-opened-v1',
@@ -102,7 +103,11 @@ type GithubMergedPullRequestEventItem = Readonly<{ id: string; number: number; m
 export type GithubAutomationEventPayloadV1 =
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1; reviewTarget: TriagePullRequestReviewTargetV1 }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; deploymentReview: ReturnType<typeof GithubDeploymentReviewEventV1Schema.parse> }>
-  | Readonly<{ repository: GithubAutomationEventRepositoryV1; checks: GithubChecksConditionSnapshotV1 }>
+  | Readonly<{
+      repository: GithubAutomationEventRepositoryV1;
+      checks: GithubChecksConditionSnapshotV1;
+      reviewTarget: Readonly<{ entryRef: TriageEntryRefV1 }>;
+    }>
   | Readonly<{
       repository: GithubAutomationEventRepositoryV1;
       ref: string;
@@ -113,7 +118,8 @@ export type GithubAutomationEventPayloadV1 =
       repository: GithubAutomationEventRepositoryV1;
       issue: GithubTitledEventItem;
       label?: string;
-      reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1 }>;
+      assigneeLogin?: string;
+      reviewTarget?: Readonly<{ entryRef: TriageEntryRefV1; assignment?: true }>;
     }>
   | Readonly<{ repository: GithubAutomationEventRepositoryV1; pullRequest: GithubPullRequestLifecycleV1 }>
   | Readonly<{
@@ -143,6 +149,12 @@ export type GithubAutomationEventFactsV1 =
       repository: GithubAutomationEventRepositoryV1;
       issue: GithubTitledEventItem;
       label?: string;
+    }>
+  | Readonly<{
+      kind: 'issueAssigned';
+      repository: GithubAutomationEventRepositoryV1;
+      issue: GithubTitledEventItem;
+      assigneeLogin: string;
     }>
   | Readonly<{
       kind: 'pullRequestOpened';
@@ -223,6 +235,10 @@ export const GITHUB_CHECKS_SNAPSHOT_SCHEMA = {
     selection: { type: 'string', enum: ['all', 'required'] },
     state: { type: 'string', enum: ['passed', 'failed', 'pending', 'neutral', 'none', 'unknown', 'superseded'] },
     complete: { type: 'boolean' }, passed: { type: 'boolean' },
+    failedChecks: { type: 'array', items: {
+      type: 'object', additionalProperties: false,
+      properties: { key: { type: 'string', minLength: 1 }, name: { type: 'string' } }, required: ['key', 'name'],
+    } },
     failure: { type: 'object', additionalProperties: false, properties: {
       class: { type: 'string', enum: ['authentication', 'permission', 'rateLimit', 'transient', 'unsupportedContract', 'unknown'] },
       code: { type: 'string', minLength: 1 }, retryNotBeforeMs: { type: 'number' },
@@ -244,7 +260,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     kind, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS[kind],
     title: { key: `plugins.github.automation.${kind}.title`, fallback: `GitHub pull request checks ${kind === 'checksCompleted' ? 'completed' : kind === 'checksFailed' ? 'failed' : 'passed'}` },
     description: { key: 'plugins.scmGithub.text.theSelectedPullRequestHeadChecksChanged', fallback: 'The selected pull request head checks changed to the requested condition.' },
-    payloadSchema: payloadSchema({ checks: GITHUB_CHECKS_SNAPSHOT_SCHEMA }, ['checks']),
+    payloadSchema: payloadSchema({ checks: GITHUB_CHECKS_SNAPSHOT_SCHEMA, reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['checks', 'reviewTarget']),
   })),
   Object.freeze({
     kind: 'issueOpened' as const,
@@ -262,6 +278,18 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
     description: { key: 'plugins.scmGithub.text.aLabelWasAddedToAnIssue', fallback: 'A label was added to an issue in a GitHub repository.' },
     payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, label: { type: 'string', minLength: 1 },
       reviewTarget: ENTRY_REVIEW_TARGET_SCHEMA }, ['issue']),
+  }),
+  Object.freeze({
+    kind: 'issueAssigned' as const,
+    strangersCanWrite: true as const,
+    localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned,
+    title: { key: 'plugins.scmGithub.text.githubIssueAssigned', fallback: 'GitHub issue assigned' },
+    description: { key: 'plugins.scmGithub.text.githubIssueAssignedDescription', fallback: 'A GitHub issue was assigned.' },
+    payloadSchema: payloadSchema({ issue: TITLED_ITEM_SCHEMA, assigneeLogin: { type: 'string', minLength: 1 },
+      reviewTarget: {
+        ...ENTRY_REVIEW_TARGET_SCHEMA,
+        properties: { ...ENTRY_REVIEW_TARGET_SCHEMA.properties, assignment: { const: true } },
+      } }, ['issue', 'assigneeLogin', 'reviewTarget']),
   }),
   Object.freeze({
     kind: 'pullRequestMerged' as const,
@@ -328,8 +356,15 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
       return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, deploymentReview: input.deploymentReview }) });
     case 'checksCompleted':
     case 'checksFailed':
-    case 'checksPassed':
-      return Object.freeze({ eventRef, payload: Object.freeze({ repository: input.repository, checks: input.checks }) });
+    case 'checksPassed': {
+      const entryRef = buildGithubAutomationEntryRef('pull-request', input.repository.repositoryId, input.checks.pullRequestNumber);
+      if (entryRef === null) throw new TypeError('GitHub pull request checks occurrence has no representable pull request address');
+      return Object.freeze({ eventRef, payload: Object.freeze({
+        repository: input.repository,
+        checks: input.checks,
+        reviewTarget: { entryRef },
+      }) });
+    }
     case 'push':
       return Object.freeze({
         eventRef,
@@ -341,13 +376,19 @@ export function normalizeGithubAutomationEvent(input: GithubAutomationEventFacts
         }),
       });
     case 'issueOpened':
+    case 'issueAssigned':
     case 'issueLabeled': {
       const entryRef = buildGithubAutomationEntryRef('issue', input.repository.repositoryId, input.issue.number);
+      if (input.kind === 'issueAssigned' && entryRef === null) throw new TypeError('GitHub issue assignment has no representable issue address');
       return Object.freeze({ eventRef, payload: Object.freeze({
         repository: input.repository,
         issue: input.issue,
         ...(input.kind === 'issueLabeled' && input.label !== undefined ? { label: input.label } : {}),
-        ...(entryRef === null ? {} : { reviewTarget: { entryRef } }),
+        ...(input.kind === 'issueAssigned' ? { assigneeLogin: input.assigneeLogin } : {}),
+        ...(entryRef === null ? {} : { reviewTarget: {
+          entryRef,
+          ...(input.kind === 'issueAssigned' ? { assignment: true as const } : {}),
+        } }),
       }) });
     }
     case 'pullRequestOpened':

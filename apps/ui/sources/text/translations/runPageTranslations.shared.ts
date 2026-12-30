@@ -39,6 +39,8 @@ export type RunPageTranslations = Readonly<{
     /** A guest opens work on the owner's computer, which they were not given. */
     machineNotShared: string;
     opening: Readonly<{ reading: (params: Machine) => string }>;
+    /** Beside an unreachable or lost run: what stands below was read from the Home. */
+    savedConversation: string;
     gone: Readonly<{
         title: (params: Machine) => string;
         reason: string;
@@ -164,6 +166,7 @@ export const runPageTranslationsEnglish = { en: {
         },
         machineNotShared: 'This runs on the session owner’s computer, which isn’t shared with you. Ask the session owner to do it.',
         opening: { reading: ({ machine }) => `Reading it from ${machine}.` },
+        savedConversation: 'This is the saved conversation.',
         gone: {
             title: ({ machine }) => `This run is no longer on ${machine}`,
             reason: 'It isn’t kept there any more, and the part of the transcript that’s loaded doesn’t include it.',
@@ -220,14 +223,14 @@ export const runPageTranslationsEnglish = { en: {
             agrees: ({ reviewer }) => `${reviewer} agrees`,
             reviewerUpdated: ({ reviewer }) => `${reviewer} updated the finding`,
             askPlaceholder: 'Ask a follow-up about this finding…',
-            askReviewerPlaceholder: 'Ask the reviewer a follow-up…',
+            askReviewerPlaceholder: 'Ask a follow-up…',
             toReviewer: ({ reviewer }) => `To ${reviewer}`,
             followUpsGoTo: ({ reviewer }) => `Follow-ups go to ${reviewer}`,
             waitingForAnswer: ({ reviewer }) => `Waiting for ${reviewer}…`,
             waitingForAnswers: 'Waiting for the reviewers…',
             both: 'Both',
             reviewerCount: ({ count }) => `${count} reviewers`,
-            askReviewersPlaceholder: 'Ask the reviewers a follow-up…',
+            askReviewersPlaceholder: 'Ask a follow-up…',
             followUpsGoToAll: ({ count }) => (count === 2 ? 'Follow-ups go to both reviewers' : `Follow-ups go to all ${count} reviewers`),
             stillReviewing: 'Still reviewing',
             reviewerDidNotFinish: 'Didn’t finish',

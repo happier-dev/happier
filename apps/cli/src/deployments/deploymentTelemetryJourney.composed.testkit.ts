@@ -110,7 +110,7 @@ async function createCollectorHomeSocketOrigin(cleanup: Array<() => Promise<void
         if (disposableDomainHost) {
             // Domain setup retains the guest's Caddy and attaches it to this network.
             const containerId = await readCaddyId();
-            if (containerId) await execute('docker', ['container', 'rm', '--force', containerId]);
+            if (containerId) await execute('docker', ['container', 'rm', '--force', '--volumes', containerId]);
         }
         await execute('docker', ['network', 'rm', networkId]);
     });
@@ -1111,7 +1111,7 @@ export function registerProductionTelemetrySetupJourney(support: Readonly<{
                     let peer: string | undefined;
                     const release = async () => {
                         if (peer) {
-                            await execute('docker', ['container', 'rm', '--force', peer]);
+                            await execute('docker', ['container', 'rm', '--force', '--volumes', peer]);
                             peer = undefined;
                         }
                         if (controlAttached) {

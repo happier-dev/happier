@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 
-import { type ConnectedServiceId } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema, readBuiltInLegacyConnectedAccountServiceKeyIngress, type ConnectedServiceId } from '@happier-dev/protocol';
 
 import {
   startConnectedServicesCodexDaemon,
@@ -11,9 +11,9 @@ import {
 } from '../../src/testkit/connectedServicesCodexDaemon';
 import { createConnectedServiceProfile } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { fetchJson } from '../../src/testkit/http';
+import { createInactiveConnectedServiceSession } from '../../src/testkit/connectedServiceInactiveSession';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { fetchSessionMetadataV2 } from '../../src/testkit/sessionHandoffMetadata';
 
 const run = createRunDirs({ runLabel: 'core', logsDir: process.env.HAPPIER_E2E_LOGS_DIR });
 
@@ -24,19 +24,12 @@ function asRecord(value: unknown): UnknownRecord | null {
   return value as UnknownRecord;
 }
 
-function readPlainSessionMetadata(raw: string): UnknownRecord {
-  const metadata = asRecord(JSON.parse(raw) as unknown);
-  if (!metadata) throw new Error('Expected plain session metadata object');
-  return metadata;
-}
-
 async function createStoppedGeminiSession(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
   serviceId: ConnectedServiceId;
   profileId: string;
-}>): Promise<string> {
+}>) {
   const metadata = {
-    v: 1,
     name: 'Stopped Gemini connected-service auth switch e2e',
     path: params.fixture.workspaceDir,
     flavor: 'gemini',
@@ -53,29 +46,7 @@ async function createStoppedGeminiSession(params: Readonly<{
     },
   };
 
-  const response = await fetchJson<{ session?: { id?: unknown } }>(
-    `${params.fixture.serverBaseUrl}/v1/sessions`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.fixture.auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        tag: `gemini-continuity-restart-${run.runId}`,
-        metadata: JSON.stringify(metadata),
-        agentState: null,
-        dataEncryptionKey: null,
-        encryptionMode: 'plain',
-      }),
-      timeoutMs: 20_000,
-    },
-  );
-  const sessionId = response.data?.session?.id;
-  if (response.status !== 200 || typeof sessionId !== 'string' || sessionId.length === 0) {
-    throw new Error(`Failed to create stopped Gemini session (status=${response.status})`);
-  }
-  return sessionId;
+  return createInactiveConnectedServiceSession(params.fixture, metadata);
 }
 
 describe('core e2e: stopped Gemini connected-service restart continuity', () => {
@@ -119,15 +90,19 @@ describe('core e2e: stopped Gemini connected-service restart continuity', () => 
       fixture,
       serviceId,
       profileId: 'work',
+      apiKey: randomUUID(),
+      apiKeyField: 'apiKey',
       providerEmail: 'gemini-work@example.test',
     });
     await createConnectedServiceProfile({
       fixture,
       serviceId,
       profileId: 'backup',
+      apiKey: randomUUID(),
+      apiKeyField: 'apiKey',
       providerEmail: 'gemini-backup@example.test',
     });
-    const sessionId = await createStoppedGeminiSession({
+    const { sessionId, credentials } = await createStoppedGeminiSession({
       fixture,
       serviceId,
       profileId: 'work',
@@ -163,25 +138,19 @@ describe('core e2e: stopped Gemini connected-service restart continuity', () => 
     const result = asRecord(switchResult.data.result);
     expect(JSON.stringify(result)).not.toContain('provider_state_sharing_unavailable');
     expect(JSON.stringify(result)).not.toContain('restart_shared_state_required');
-    expect(result).toMatchObject({
-      ok: true,
-      action: 'metadata_updated',
-      continuityByServiceId: {
-        [serviceId]: 'restart_rematerialize',
-      },
-    });
+    // switchSessionConnectedServiceAuth.test.ts checks the private continuity decision.
+    expect(result).toEqual({ ok: true, action: 'metadata_updated' });
 
-    const updated = await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId);
-    const metadata = readPlainSessionMetadata(updated.metadata);
-    expect(metadata.connectedServices).toMatchObject({
-      v: 1,
-      bindingsByServiceId: {
-        [serviceId]: {
-          source: 'connected',
-          selection: 'profile',
-          profileId: 'backup',
-        },
-      },
+    const metadata = await fetchSessionMetadataV2({
+      baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId, credentials,
+    });
+    const selectedService = readBuiltInLegacyConnectedAccountServiceKeyIngress(serviceId);
+    if (!selectedService) throw new Error('Missing built-in connected-service binding key');
+    const bindings = ConnectedServiceBindingsV2Schema.parse(metadata.connectedServices);
+    expect(bindings.bindingsByServiceId[selectedService]).toMatchObject({
+      source: 'connected',
+      selection: 'profile',
+      profileId: 'backup',
     });
   }, 360_000);
 });

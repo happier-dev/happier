@@ -44,13 +44,18 @@ function readHttpEtagHeader(headers: unknown): string | undefined {
 
 /** Own-Account transport captured by the daemon; restricted Session credentials never enter this reader. */
 export function createAccountSessionFollowRuleCache(input: Readonly<{
-  accountId: string; credentials: StoredCredentials; serverHttpBaseUrl: string; signal: AbortSignal;
+  accountId: string; serverHttpBaseUrl: string; signal: AbortSignal;
   isCurrent?: () => boolean | Promise<boolean>; subscribeInvalidation: (listener: (change?: SessionFollowRuleInvalidation) => void) => () => void;
   subscribeSourceInvalidation?: (listener: (sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) => void) => () => void;
-}>) {
-  if (readAccountIdFromToken(input.credentials.token) !== input.accountId) throw new Error('follow_rule_account_mismatch');
+}> & (Readonly<{ scope?: 'account' | 'scoped_session'; credentials: StoredCredentials }>
+  | Readonly<{ scope: 'scoped_session'; credentials?: never }>)) {
+  const { credentials } = input;
+  if (credentials && readAccountIdFromToken(credentials.token) !== input.accountId) {
+    throw new Error('follow_rule_account_mismatch');
+  }
   let retired = false;
   const originalWork = createSessionFollowOriginalWork();
+  const scope = input.scope ?? 'account';
   let observation: ReturnType<typeof acquireRequesterAccountEncryptionCurrentness> | undefined;
   let encryptionIdentity: AccountEncryptionIdentity | null = null;
   type RangeRead = { read: Promise<SessionFollowReceiverSourceRangesRead>; result?: SessionFollowReceiverSourceRangesRead };
@@ -125,18 +130,18 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
     }),
     onObserved: observeRules,
     read: async (validators) => {
-      if (!await current()) return null;
+      if (!credentials || !await current()) return null;
       let identity: AccountEncryptionIdentity | null = null;
       const encryption = await resolveValidatedAutomationAccountEncryptionV1({ signal: input.signal,
         // A read: borrow the held observation for this credential and Home (ours
         // after the first read); read fresh only when none is held.
         resolveAccountEncryptionCurrentness: async signal => {
-          const fact = await readAccountEncryptionCurrentnessForRead({ credentials: input.credentials, token: input.credentials.token,
+          const fact = await readAccountEncryptionCurrentnessForRead({ credentials, token: credentials.token,
             serverBaseUrl: input.serverHttpBaseUrl, signal });
           identity = projectAccountEncryptionIdentity(fact);
           return fact;
         },
-        resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(input.credentials),
+        resolveAccountEncryptionMaterial: async () => createAutomationAccountEncryptionMaterialSnapshotV1(credentials),
       });
       if (encryption.kind === 'retry') return { status: 'unavailable', reason: 'encryption-material-unavailable' };
       if (encryption.kind !== 'available' || !identity || !await current()) return null;
@@ -144,7 +149,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
       // transitions. Retain this read's witness through the same shared channel
       // as requester custody, and hold if that channel is unavailable.
       observation ??= acquireRequesterAccountEncryptionCurrentness({ accountId: input.accountId,
-        token: input.credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
+        token: credentials.token, serverBaseUrl: input.serverHttpBaseUrl });
       encryptionIdentity = identity;
       if (!await current()) return null;
       const rulesIfNoneMatch = validators && sameAccountEncryptionIdentity(validators.encryptionIdentity, identity)
@@ -154,7 +159,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
       const [response, defaultsResponse] = await Promise.all([
         axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, {
           headers: {
-            Authorization: `Bearer ${input.credentials.token}`,
+            Authorization: `Bearer ${credentials.token}`,
             ...(rulesIfNoneMatch ? { 'If-None-Match': rulesIfNoneMatch } : {}),
           },
           signal: input.signal,
@@ -162,7 +167,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
         }),
         axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_HTTP_PATHS_V1.preferences}`, {
           headers: {
-            Authorization: `Bearer ${input.credentials.token}`,
+            Authorization: `Bearer ${credentials.token}`,
             ...(preferencesIfNoneMatch ? { 'If-None-Match': preferencesIfNoneMatch } : {}),
           },
           signal: input.signal,
@@ -259,6 +264,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
   input.signal.addEventListener('abort', dispose, { once: true });
   if (input.signal.aborted) dispose();
   return {
+    scope,
     originalWork,
     /** Hosts without a captured Account feed forward their existing push here. */
     observeSourceChange(sourceSessionId: string | null, receiver?: true, availabilityChanged?: boolean, sourceChanged?: false) {
@@ -267,18 +273,21 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
     async read(options?: Parameters<typeof cache.read>[0]) {
       try {
         if (!await current()) return { status: 'unavailable', reason: 'account-retired' } as const;
+        if (scope === 'scoped_session') return { status: 'available', rules: [], defaultPreferences: undefined } as const;
         if (options?.refresh) withdrawRanges(false);
         return await cache.read(options, current);
       } catch { return { status: 'unavailable', reason: 'account-retired' } as const; }
     },
     async hasEnabledSessionReceiver(sessionId: string): Promise<boolean> {
+      if (scope === 'scoped_session') return false;
       try { return await cache.hasEnabledSessionReceiver(sessionId, current); }
       catch { return false; }
     },
     /** Held progress/inception projection, refreshed by its existing exact receiver push. */
     async readReceiverSourceRanges(receiver: Readonly<{ destinationSessionId: string; sourceSessionId?: string }>): Promise<SessionFollowReceiverSourceRangesRead> {
       if (!await current()) return { status: 'unavailable', reason: 'account-retired' };
-      if (!rangesObservable) return { status: 'unavailable', reason: 'source-ranges-unavailable' };
+      if (scope === 'scoped_session') return { status: 'available', value: { rules: [] } };
+      if (!credentials || !rangesObservable) return { status: 'unavailable', reason: 'source-ranges-unavailable' };
       let receiverRanges = ranges.get(receiver.destinationSessionId);
       if (!receiverRanges) {
         receiverRanges = new Map();
@@ -289,7 +298,7 @@ export function createAccountSessionFollowRuleCache(input: Readonly<{
       if (!entry) {
         const read = (async (): Promise<SessionFollowReceiverSourceRangesRead> => {
           const response = await axios.get<unknown>(`${input.serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, {
-            headers: { Authorization: `Bearer ${input.credentials.token}` }, signal: input.signal,
+            headers: { Authorization: `Bearer ${credentials.token}` }, signal: input.signal,
             params: receiver, validateStatus: () => true,
           }).catch(() => null);
           if (!response) return { status: 'unavailable', reason: 'source-ranges-unavailable' };

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -156,7 +156,8 @@ export async function createStartableRuntimeSnapshotFixture(t, {
   stackName = 'runtime-prod',
   serverPort,
   serverReadyDelayMs = 0,
-  listenerDiscoveryMode = null,
+  // The listener is a process of its own group, and the commands that find such a listener don't answer in time.
+  listenerOutsideGroup = false,
   serverComponent = 'happier-server-light',
   runtimeMigration = 'success',
 } = {}) {
@@ -179,13 +180,13 @@ export async function createStartableRuntimeSnapshotFixture(t, {
   const serverEnvCapturePath = join(stackDir, 'server.runtime-env.json');
   const serverPidCapturePath = join(stackDir, 'server.pid.capture');
   const serverFailureMarkerPath = join(stackDir, 'fail-server-start');
-  const listenerDiscoveryLogPath = join(stackDir, 'listener-discovery.log');
   const runtimeServerEventLogPath = join(stackDir, 'runtime-server-events.log');
 
   await mkdir(cliHomeDir, { recursive: true });
   await mkdir(runtimeDir, { recursive: true });
 
   const serverScript = `
+import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -205,7 +206,7 @@ if (!Number.isFinite(port) || port <= 0) {
 const uiDir = String(process.env.HAPPIER_SERVER_UI_DIR || '').trim();
 const marker = String(process.env.HAPPIER_RUNTIME_SNAPSHOT_MARKER || 'runtime-snapshot');
 const envCapturePath = String(process.env.HAPPIER_RUNTIME_SERVER_ENV_CAPTURE_PATH || '').trim();
-const pidCapturePath = String(process.env.HAPPIER_TEST_SERVER_PID_CAPTURE_PATH || '').trim();
+const pidCapturePath = ${JSON.stringify(serverPidCapturePath)};
 const eventLogPath = String(process.env.HAPPIER_TEST_RUNTIME_SERVER_EVENT_LOG || ${JSON.stringify(serverComponent === 'happier-server' ? runtimeServerEventLogPath : '')}).trim();
 if (eventLogPath) appendFileSync(eventLogPath, 'server\\n', 'utf8');
 if (envCapturePath) {
@@ -239,9 +240,15 @@ const server = createServer((req, res) => {
   res.end('not found');
 });
 
+let listener = null;
 const startServer = () => {
+  if (${JSON.stringify(listenerOutsideGroup)} && !process.argv.includes('listener')) {
+    listener = spawn(process.execPath, [process.argv[1], 'listener'], { detached: true, stdio: 'inherit' });
+    listener.once('exit', () => process.exit(0));
+    return;
+  }
   server.listen(port, '127.0.0.1', () => {
-    if (pidCapturePath) writeFileSync(pidCapturePath, String(process.pid) + '\\n', 'utf8');
+    writeFileSync(pidCapturePath, String(process.pid) + '\\n', 'utf8');
     console.log('runtime-server-ready:' + port);
   });
 };
@@ -253,6 +260,7 @@ if (readyDelayMs > 0) {
 }
 
 const shutdown = () => {
+  if (listener) return void listener.kill();
   server.close(() => process.exit(0));
 };
 process.on('SIGTERM', shutdown);
@@ -374,51 +382,16 @@ appendFileSync(${JSON.stringify(runtimeServerEventLogPath)}, 'migration:' + proc
   await writeFile(join(cliHomeDir, 'settings.json'), JSON.stringify({ machineId: 'runtime-fixture-machine' }) + '\n', 'utf8');
 
   let listenerDiscoveryEnv = {};
-  if (listenerDiscoveryMode) {
+  if (listenerOutsideGroup) {
     const binDir = join(root, 'listener-bin');
-    const lsofPath = join(binDir, 'lsof');
     await mkdir(binDir, { recursive: true });
-    await writeFile(lsofPath, `#!/bin/sh
-group=""
-while [ "$#" -gt 0 ]; do
-  if [ "$1" = "-g" ]; then
-    shift
-    group="$1"
-  fi
-  shift
-done
-if [ ! -f "$HAPPIER_TEST_SERVER_PID_CAPTURE_PATH" ]; then
-  printf '%s\\n' 'empty' >> "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH"
-  exit 1
-fi
-if [ "$HAPPIER_TEST_LISTENER_DISCOVERY_MODE" = "delayed-group-proof" ] && [ -n "$group" ]; then
-  printf 'group:%s\\n' "$group" >> "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH"
-  sleep 0.3
-  sed -n '1p' "$HAPPIER_TEST_SERVER_PID_CAPTURE_PATH"
-  exit 0
-fi
-if [ "$HAPPIER_TEST_LISTENER_DISCOVERY_MODE" = "transient-empty-then-group-proof" ] && [ -n "$group" ]; then
-  if ! grep -q '^empty-group:' "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH" 2>/dev/null; then
-    printf 'empty-group:%s\\n' "$group" >> "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH"
-    exit 1
-  fi
-  printf 'group:%s\\n' "$group" >> "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH"
-  sed -n '1p' "$HAPPIER_TEST_SERVER_PID_CAPTURE_PATH"
-  exit 0
-fi
-printf '%s\\n' 'inconclusive' >> "$HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH"
+    for (const command of ['ss', 'lsof']) {
+      await writeFile(join(binDir, command), `#!/bin/sh
+[ -f ${JSON.stringify(serverPidCapturePath)} ] || exit 1
 sleep 5
-`, 'utf8');
-    await chmod(lsofPath, 0o755);
-    if (process.platform === 'linux' && listenerDiscoveryMode === 'all-inconclusive-after-ready') {
-      await symlink('lsof', join(binDir, 'ss'));
+`, { mode: 0o755 });
     }
-    listenerDiscoveryEnv = {
-      PATH: `${binDir}:${process.env.PATH ?? ''}`,
-      HAPPIER_TEST_LISTENER_DISCOVERY_MODE: listenerDiscoveryMode,
-      HAPPIER_TEST_LISTENER_DISCOVERY_LOG_PATH: listenerDiscoveryLogPath,
-      HAPPIER_TEST_SERVER_PID_CAPTURE_PATH: serverPidCapturePath,
-    };
+    listenerDiscoveryEnv = { PATH: `${binDir}:${process.env.PATH ?? ''}` };
   }
 
   return {
@@ -438,7 +411,6 @@ sleep 5
     serverEnvCapturePath,
     serverPidCapturePath,
     serverFailureMarkerPath,
-    listenerDiscoveryLogPath,
     runtimeServerEventLogPath,
     listenerDiscoveryEnv,
     daemonDistClosureFingerprint,

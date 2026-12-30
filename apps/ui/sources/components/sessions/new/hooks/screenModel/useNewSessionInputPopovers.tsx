@@ -57,9 +57,6 @@ export function useNewSessionInputPopovers(params: Readonly<{
     placementCandidates?: Parameters<typeof useSessionPathChoicePopover>[0]['placementCandidates'];
     recentPaths: ReadonlyArray<string>;
     readRecentPaths?: () => ReadonlyArray<string>;
-    usePathPickerSearch: boolean;
-    pathPickerSearchQuery: string;
-    setPathPickerSearchQuery: React.Dispatch<React.SetStateAction<string>>;
     favoriteDirectories: ReadonlyArray<string>;
     setFavoriteDirectories: (value: string[]) => void;
     /**
@@ -105,7 +102,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         packageExpiresAt?: number,
     ) => void;
     /** Existing canonical Machine refresh, used when the Home Machine projection failed. */
-    onRefreshMachines: () => void;
+    onRefreshMachines: (serverId: string) => void;
     /** Existing canonical Pool refresh, offered beside a failed or unavailable Pool row. */
     onRefreshMachinePools: (serverId: string) => void;
     /** Existing Machine Pool settings route, offered when the activated Pool has no enabled member. */
@@ -148,9 +145,6 @@ export function useNewSessionInputPopovers(params: Readonly<{
         placementCandidates: params.placementCandidates,
         recentPaths: params.recentPaths,
         readRecentPaths: params.readRecentPaths,
-        usePathPickerSearch: params.usePathPickerSearch,
-        pathPickerSearchQuery: params.pathPickerSearchQuery,
-        setPathPickerSearchQuery: params.setPathPickerSearchQuery,
         favoriteDirectories: params.favoriteDirectories,
         setFavoriteDirectories: params.setFavoriteDirectories,
     });
@@ -161,16 +155,17 @@ export function useNewSessionInputPopovers(params: Readonly<{
     // whenever the cloud is the selection.
     const [cloudWhereStep, setCloudWhereStep] = React.useState<'list' | 'cloud' | 'controller' | null>(null);
     const effectiveCloudWhereStep = cloudWhere ? cloudWhereStep ?? (cloudSelected ? 'cloud' : 'list') : null;
-    const cloudWhereStepRef = React.useRef(effectiveCloudWhereStep);
-    cloudWhereStepRef.current = effectiveCloudWhereStep;
     const cloudWhereRef = React.useRef(cloudWhere);
     cloudWhereRef.current = cloudWhere;
+    const replaceCloudWithMachine = React.useCallback(() => {
+        // On the destination list a Machine replaces the cloud; on the cloud's own Machine step it starts the cloud.
+        if (effectiveCloudWhereStep === 'list' && cloudWhereRef.current?.selected) cloudWhereRef.current.onSelectMachine?.();
+    }, [effectiveCloudWhereStep]);
     const paramsSelectMachineTarget = params.selectMachineTarget;
     const selectWhereMachineTarget = React.useCallback((machine: Machine, serverId: string | null) => {
-        // On the destination list a Machine replaces the cloud; on the cloud's own Machine step it starts the cloud.
-        if (cloudWhereStepRef.current === 'list' && cloudWhereRef.current?.selected) cloudWhereRef.current.onSelectMachine?.();
+        replaceCloudWithMachine();
         paramsSelectMachineTarget(machine, serverId);
-    }, [paramsSelectMachineTarget]);
+    }, [paramsSelectMachineTarget, replaceCloudWithMachine]);
     const homeController = cloudWhere?.homeController;
     const cloudDestinations = React.useMemo(() => effectiveCloudWhereStep === 'controller' && homeController ? [{
         id: 'home',
@@ -223,6 +218,7 @@ export function useNewSessionInputPopovers(params: Readonly<{
         machinePoolGroups: params.machinePoolGroups,
         machinePoolRequestKey: params.machinePoolRequestKey,
         selectMachinePoolTarget: params.selectMachinePoolTarget,
+        onMachinePoolSelected: cloudWhere ? replaceCloudWithMachine : undefined,
         onRefreshMachinePools: params.onRefreshMachinePools,
         onOpenMachinePoolSettings: params.onOpenMachinePoolSettings,
         managedMachines: params.managedMachines,

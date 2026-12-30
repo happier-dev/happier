@@ -16,13 +16,18 @@ describe('GitHub API private media', () => {
       return { status: 200, rawBody: new Uint8Array([0, 255, 1]) };
     } });
     const client = await createTestGithubApiClient(transport);
-    expect(await client.requestMedia({ url: 'https://api.github.com/repos/octo-org/example-app/actions/jobs/91/logs', media: 'binary' })).toMatchObject({ status: 200, body: new Uint8Array([0, 255, 1]) });
+    const response = await client.requestMediaStream('https://api.github.com/repos/octo-org/example-app/actions/jobs/91/logs', transport.context.signal);
+    expect(response.status).toBe(200);
+    const chunks: Uint8Array[] = [];
+    for await (const chunk of response.chunks) chunks.push(chunk);
+    expect(chunks).toEqual([new Uint8Array([0, 255, 1])]);
+    await response.dispose();
     expect(transport.requests).toHaveLength(2);
   });
   it.each(['http://storage.example/log', 'https://user:password@storage.example/log', 'https://api.github.com/repos/x/y'])('rejects inadmissible storage redirects without a second request: %s', async location => {
     const transport = createStubGithubTransport({ respond: () => ({ status: 302, headers: { location } }) });
     const client = await createTestGithubApiClient(transport);
-    await expect(client.requestMedia({ url: 'https://api.github.com/repos/octo-org/example-app/actions/jobs/91/logs', media: 'binary' })).rejects.toBeDefined();
+    await expect(client.requestMediaStream('https://api.github.com/repos/octo-org/example-app/actions/jobs/91/logs', transport.context.signal)).rejects.toBeDefined();
     expect(transport.requests).toHaveLength(1);
   });
 });

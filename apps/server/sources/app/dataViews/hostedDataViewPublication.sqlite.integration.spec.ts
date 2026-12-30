@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import * as privacyKit from 'privacy-kit';
 import { computeSavedDatabaseQueryContentDigestV1 } from '@happier-dev/database-protocol/v1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
@@ -269,6 +269,38 @@ describe('hosted Data View publication', () => {
             expect(refused.statusCode, refused.body).toBe(403);
             expect(refused.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
         }, { authentication: 'real' });
+    });
+
+    it('refuses legacy delivery publication with Broker custody while allowing a pure View publication', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const headers = await appSignInHeaders(owner.id);
+        const app = createAuthenticatedTestApp({ authentication: 'real' });
+        registerHostedDataViewRoutes(app);
+        const id = randomUUID();
+        const body = { id, viewArtifactId: artifact.id, viewRevision: 1,
+            consent: { cloudMayReadSource: true },
+            sourceJson: JSON.stringify({ kind: 'analytics_view', definition: { operation: 'trend', input: { metric: 'checkout' } } }) };
+        vi.stubEnv('HAPPIER_DEPLOYMENT_CREDENTIAL_CUSTODY', 'broker');
+        try {
+            const refused = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: {
+                ...body, deliveryIntent: 'digest',
+                consent: { ...body.consent, deliveryBinding: {
+                    connectionId: 'telegram-connection', connectionRevision: 3,
+                    destinationDigest: 'a'.repeat(64), credentialResourceId: 'telegram-bot', credentialRevision: 2,
+                } },
+            } });
+            expect(refused.statusCode, refused.body).toBe(403);
+            expect(refused.json()).toEqual({ ok: false, code: 'needs_machine_or_cloud_delivery_consent' });
+            expect(await db.dataView.findUnique({ where: { id } })).toBeNull();
+
+            const pure = await app.inject({ method: 'POST', url: HOSTED_DATA_VIEW_PUBLISH_PATH_V1, headers, payload: body });
+            expect(pure.statusCode, pure.body).toBe(200);
+            expect(pure.json()).toEqual({ ok: true, id, revision: 1 });
+        } finally {
+            vi.unstubAllEnvs();
+            await app.close();
+        }
     });
 
     it('records only the exact Telegram destination consent for the present-person View revision', async () => {

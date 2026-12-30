@@ -1,14 +1,15 @@
 import { PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
-import { ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
+import { ARTIFACT_CREATE_ACTION_ID_V1, ARTIFACT_EXPORT_ACTION_ID_V1, ARTIFACT_GET_ACTION_ID_V1, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import type { ArtifactHostActionInvocationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import type { CliMachineActionCall } from './machineTransport';
 import type { CliProjectAdmission } from './projectAdmission';
 import type { CliActionDepsParams } from './types';
 import { createTargetedActionRpcRequestV1 } from '@happier-dev/protocol/actions/actionRpcTransport';
+import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { createArtifactAccessActionsV1 } from '@happier-dev/protocol/actions/executor/artifactAccessActions';
 import { createWidgetSurfaceArtifactPortV1, readWidgetSurfaceArtifactV1, WIDGET_SURFACE_ARTIFACT_KIND_V1, WidgetAreaMutationErrorV1 } from '@happier-dev/protocol/widgets/widgetSurfaceArtifactV1';
 import type { CliWidgetActionDeps } from './widgets';
-import type { ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
+import type { AccountArtifactStore, ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { prepareAccountRoleArtifactDeletionV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
@@ -28,6 +29,7 @@ import { createRequesterSettingsUnavailableError } from '@/settings/secrets/save
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { PROJECT_SETUP_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 type RoleSettingsCustody = Readonly<{
   readRawRoleSettings: ((options?: Readonly<{ requireCurrentNetwork: boolean; signal?: AbortSignal }>) => Promise<Readonly<Record<string, unknown>>>) | undefined;
   mutateRawAccountSettings: Parameters<typeof prepareAccountRoleArtifactDeletionV1>[0]['mutateRawAccountSettings'];
@@ -57,8 +59,14 @@ export function createCliArtifactsActionDeps(
     isWidgetScopeCurrent: CliWidgetActionDeps['isWidgetScopeCurrent'];
     projectHomeAdmission: CliProjectAdmission['projectHomeAdmission'];
   }>,
-): Pick<ActionExecutorDeps, 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> {
-  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId']) => {
+): Pick<ActionExecutorDeps, 'allocateLibraryArtifactId' | 'artifactAction' | 'artifactAccessAction' | 'sharedArtifactFolderAction'> & {
+  recordArtifactReturn: (input: Omit<Parameters<AccountArtifactStore['recordReturn']>[0], 'savedBy'>, context: ActionExecutorContext) => Promise<unknown>;
+} {
+  const resolveArtifactCaller = async (caller: ActionExecutorContext, actionId: ArtifactHostActionInvocationV1['actionId'], isReturnedFile = false) => {
+    const callerContext = artifactCallerContext(caller);
+    if (isReturnedFile && isUnapprovedWorkForAnotherPersonV1(callerContext)) {
+      return { ok: false as const, errorCode: 'permission_denied', error: 'permission_denied' };
+    }
     const authorization = caller.externalActionExecutionAuthorization;
     const expectedHomeServerId = caller.artifactBinaryTransfer?.expectedHomeServerId;
     if (expectedHomeServerId !== undefined) {
@@ -85,6 +93,8 @@ export function createCliArtifactsActionDeps(
     // A plain requester's signed reads need no Account material.
     if (!requesterStore && (signedPluginArtifact || foreignRequester && authorization?.binding.accountEncryptionMode !== 'plain'))
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
+    if (isReturnedFile && foreignRequester && !requesterStore)
+      return { ok: false as const, errorCode: 'requester_account_context_unavailable', error: 'requester_account_context_unavailable' };
     if (handoff && handoff.request.requesterAccountId !== homeAccountId && !requesterStore)
       return { ok: false as const, errorCode: 'artifact_encryption_material_unavailable', error: 'artifact_encryption_material_unavailable' };
     if (expectedHomeServerId !== undefined && !requesterStore
@@ -95,13 +105,31 @@ export function createCliArtifactsActionDeps(
     const store = requesterStore ?? roleArtifactStore;
     if (!store) return { ok: false as const, errorCode: 'not_authenticated', error: 'not_authenticated' };
     // The captured content owner also supplies new revision attribution.
-    const context = { ...artifactCallerContext(caller),
+    const context = { ...callerContext,
       ...(requesterStore && authorization ? { runtimeAccountId: authorization.binding.accountId } : {}) };
     return { ok: true as const, store, requesterStore, context, signedPluginArtifact, authorization, foreignRequester };
   };
   return {
+    recordArtifactReturn: async (input, context) => {
+      const admitted = await resolveArtifactCaller(context, ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1, true);
+      if (!admitted.ok) return admitted;
+      const record = () => admitted.store.recordReturn({ ...input, savedBy: artifactSavedByFromActionContextV1(admitted.context) });
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, record) : record();
+    },
+    allocateLibraryArtifactId: async (context, source) => {
+      const admitted = await resolveArtifactCaller(context, ARTIFACT_CREATE_ACTION_ID_V1);
+      if (!admitted.ok) throw createActionExecuteFailureError(admitted);
+      const authorizationHeaders: ArtifactRequestAuthorizationHeaders | undefined =
+        context.externalActionCredential || context.externalActionExecutionAuthorization ? async request => {
+          const headers = resolveServerRequestHeaders(admitted.context, ARTIFACT_CREATE_ACTION_ID_V1, request);
+          if (!headers) throw Object.assign(new Error('execution_not_authorized'), { code: 'execution_not_authorized' });
+          return { ...headers };
+        } : undefined;
+      const allocate = () => admitted.store.allocateLibraryArtifactId(source, { signal: context.signal, authorizationHeaders });
+      return params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, allocate) : allocate();
+    },
     artifactAction: async (args) => {
-      const admitted = await resolveArtifactCaller(args.context, args.actionId);
+      const admitted = await resolveArtifactCaller(args.context, args.actionId, 'returnPublication' in args && args.returnPublication !== undefined);
       if (!admitted.ok) return admitted;
       const { context, store, requesterStore, signedPluginArtifact, authorization, foreignRequester } = admitted;
       const { createCliArtifactActions } = await import("../artifactActions");

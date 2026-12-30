@@ -96,6 +96,10 @@ describe('FIN J9: native Goal handoff preserves an ordinary ready Session', () =
       method: SESSION_RPC_METHODS.SESSION_GOAL_GET, req: {}, secret, schema: SessionWorkStateGetResponseV1Schema });
     const beforeGoal = 'J9 existing native Goal';
     expect(await setGoal(beforeGoal)).toMatchObject({ ok: true });
+    const judgedGoal = (await readGoal()).workState?.items.find(item => item.kind === 'goal');
+    expect(judgedGoal).toMatchObject({ title: beforeGoal });
+    const judgedRevision = judgedGoal?.revision;
+    expect(typeof judgedRevision).toBe('string');
 
     refuseCleanup = true;
     const rejectedGoal = 'J9 replacement must not apply';
@@ -114,6 +118,13 @@ describe('FIN J9: native Goal handoff preserves an ordinary ready Session', () =
     const retriedState = (await readGoal()).workState?.items;
     expect(retriedState).toEqual(expect.arrayContaining([expect.objectContaining({ title: retriedGoal })]));
     expect(retriedState).not.toEqual(expect.arrayContaining([expect.objectContaining({ title: beforeGoal })]));
+    const staleCompletion = await executor.execute('session.goal.set',
+      { sessionId, status: 'complete', expectedRevision: judgedRevision },
+      { ...actionContext, actionRequestId: randomUUID() });
+    expect(staleCompletion).toMatchObject({ ok: false, errorCode: 'goal_revision_conflict' });
+    expect((await readGoal()).workState?.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ title: retriedGoal, status: 'active' }),
+    ]));
     await harness.stopRuntime();
     expect((await fetchSessionV2(serverBaseUrl, auth.token, sessionId)).id).toBe(sessionId);
   }, 240_000);

@@ -9,11 +9,12 @@ import { createActionExecutor} from '@happier-dev/protocol/actions/actionExecuto
 import { type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
 import { RPC_METHODS} from '@happier-dev/protocol/rpc/methods';
 import { sessionUiActionClientRpcMethod, SIDE_CHAT_CURRENT_UI_CLIENT_RPC_METHOD, UiActionChildExecuteRequestV1Schema, UiActionDispatchRequestV1Schema} from '@happier-dev/protocol/actions/clientDispatchV1';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, BILLING_REFRESH_ACTION_ID_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { SessionAuthoringOpenResultV1Schema } from '@happier-dev/protocol/plugins/ui';
+import { SESSION_CONSUMPTION_REPLACE_EVENT, SessionConsumptionReplaceV1Schema } from '@happier-dev/protocol/sessions';
 import { SessionResumeRequestV1Schema } from '@happier-dev/protocol/sessions/control/sessionResumeRequestV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -59,6 +60,7 @@ vi.mock('expo-router', async () => {
 });
 
 const clientSockets: Socket[] = [];
+let configureSideChatSocket: ((socket: Socket) => void) | undefined;
 let answerDaemonRpc: (method: string, params: unknown, serverUrl: string | undefined) => unknown;
 installDisconnectedServerSocketBoundary((socket, serverUrl) => {
   clientSockets.push(socket);
@@ -69,11 +71,16 @@ installDisconnectedServerSocketBoundary((socket, serverUrl) => {
   // Retain real Socket listeners for the reverse receiver above; only the
   // external daemon's outgoing RPC acknowledgement is synthetic.
   socket.emitWithAck = vi.fn<typeof socket.emitWithAck>(async (event, payload: unknown) => {
+    if (event === SESSION_CONSUMPTION_REPLACE_EVENT) return { ok: true, ...SessionConsumptionReplaceV1Schema.parse(payload) };
     if (event !== SOCKET_RPC_EVENTS.CALL) return { v: 1, ok: true, admittedSessionIds: [] };
     if (!payload || typeof payload !== 'object' || !('method' in payload)
       || typeof payload.method !== 'string' || !('params' in payload)) throw new Error('Malformed daemon RPC');
     return { ok: true, result: await answerDaemonRpc(payload.method, payload.params, serverUrl) };
   });
+  const auth = socket.auth;
+  if (typeof auth === 'object' && auth.clientType === 'user-scoped' && auth.clientPurpose === 'sync') {
+    configureSideChatSocket?.(socket);
+  }
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -139,6 +146,17 @@ afterEach(async () => {
 });
 
 describe('admitted app Actions and daemon-to-app continuations', () => {
+  it('returns a refunded Team checkout refusal in the receipt shape the requesting Machine accepts', async () => {
+    const receipt = { ok: true, checkoutReceipt: { status: 'refused', reason: 'checkout_failed' } };
+    homes.answer(serverId, 'POST /v1/billing/refresh', { body: { ...receipt, checkoutRefunded: true } });
+    const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
+    const input = { teamId: 'blue-team', checkoutId: 'c505e71d-4c29-4045-86aa-ec921383884a' };
+    const result = await receive({ v: 1, actionId: BILLING_REFRESH_ACTION_ID_V1, input,
+      context: { surface: 'cli', authority: 'present_user' } }, { signal: new AbortController().signal });
+    expect(result).toEqual({ v: 1, execution: { ok: true, result: receipt } });
+    expect(homes.requestsFor('/v1/billing/refresh').map(request => request.input)).toEqual([input]);
+  });
+
   it('returns the mounted Social edit to its Session when the Machine is explicitly selected', async () => {
     const { renderMountedCurrentUiContext } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
     const { SideChatHost } = await import('@/components/sessions/sideChat/SideChatHost');
@@ -1583,13 +1601,42 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const { sync } = await import('@/sync/sync');
     const machine = createMachineFixture({ id: 'current-ui-side-chat-machine', activeAt: Date.now(), storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     publishMachineActivityForTest([machine]);
+    const machineRow = createPlainMachineRowFixture({ id: machine.id, accountId: 'relay-account', machine });
+    homes.answer(serverId, '/v1/machines', { body: [machineRow] });
+    homes.answer(serverId, `/v1/machines/${machine.id}`, { body: { machine: machineRow } });
     await act(async () => {
       storage.setState(state => ({ ...state, profile: { ...state.profile!, id: 'relay-account' },
         machines: { [machine.id]: machine }, machineListByServerId: {} }));
     });
     const socket = clientSockets.slice().reverse().find(candidate => candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
     if (!socket) throw new Error('Account transport did not install its reverse receiver');
-    socket.id = 'first-window';
+    let rendererId = 'first-window';
+    const rooms = new Map<Socket, Set<string>>();
+    configureSideChatSocket = candidate => {
+      candidate.id = rendererId;
+      const methods = new Set<string>();
+      rooms.set(candidate, methods);
+      const emit = candidate.emit.bind(candidate);
+      const spy = vi.spyOn(candidate, 'emit').mockImplementation((event, ...args) => {
+        const payload: unknown = args[0];
+        if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
+          if (event === SOCKET_RPC_EVENTS.REGISTER) methods.add(payload.method);
+          if (event === SOCKET_RPC_EVENTS.UNREGISTER) methods.delete(payload.method);
+        }
+        return emit(event, ...args);
+      });
+      const withdraw = () => methods.clear();
+      candidate.on('disconnect', withdraw);
+      releases.push(() => {
+        candidate.off('disconnect', withdraw);
+        spy.mockRestore();
+      });
+    };
+    releases.push(() => { configureSideChatSocket = undefined; });
+    configureSideChatSocket(socket);
+    const connectedClient = (method: string, id?: string) =>
+      [...rooms].find(([candidate, methods]) => candidate.connected
+        && (id === undefined || candidate.id === id) && methods.has(method))?.[0];
     const target = { serverId, accountId: 'relay-account', sessionId: 'side-chat-route-session' };
     const firstRecord = { kind: 'studio' as const, id: 'first-record' };
     const secondRecord = { kind: 'studio' as const, id: 'second-record' };
@@ -1618,7 +1665,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       return { status: response.status, body: await response.json() };
     } });
     async function readPersistedRoute() {
-      const hydrated = await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId, forceRefresh: true });
+      const hydrated = await sync.ensureSessionVisibleForMessageRoute(target.sessionId, { serverId, forceRefresh: true, hydrateMessages: false });
       expect(hydrated.kind).toBe('available');
       const session = storage.getState().sessions[target.sessionId];
       if (!session) throw new Error('Side Chat Session missing after hydration');
@@ -1626,15 +1673,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       if (!route) throw new Error('Side Chat route missing from the persisted Session');
       return route;
     }
-    const registered = new Set<string>();
-    const emit = vi.spyOn(socket, 'emit').mockImplementation((event, ...args) => {
-      const payload: unknown = args[0];
-      if (payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
-        if (event === SOCKET_RPC_EVENTS.REGISTER) registered.add(payload.method);
-        if (event === SOCKET_RPC_EVENTS.UNREGISTER) registered.delete(payload.method);
-      }
-      return socket;
-    });
     type RecordRef = Readonly<{ kind: 'studio'; id: string }>;
     const invoked: string[] = [];
     let sideChat: ReturnType<typeof useSideChat> = null;
@@ -1654,19 +1692,20 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       React.createElement(CurrentContextOwner, { initialRecord: record })));
     const reverse = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE
-        || registered.has(`${machine.id}:${method}`),
+        || connectedClient(`${machine.id}:${method}`) !== undefined,
       callConnectedClientRpc: async (method, payload, options) => {
-        if (!registered.has(`${machine.id}:${method}`) || (options.answeringClient?.clientId !== undefined
-          && options.answeringClient?.clientId !== socket.id)) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
+        const qualifiedMethod = `${machine.id}:${method}`;
+        const receiver = connectedClient(qualifiedMethod, options.answeringClient?.clientId);
+        if (!receiver) return { ok: false, errorCode: 'RPC_CLIENT_NOT_AVAILABLE' };
         options.onIssued();
         if (method === RPC_METHODS.UI_ACTION_EXECUTE) return { ok: true, result: { v: 1, execution: {
           ok: false, errorCode: 'unsupported_action', error: 'current_ui_context_unavailable',
         } } };
         const wire = UiActionDispatchRequestV1Schema.parse(JSON.parse(JSON.stringify(payload)));
-        const result = await new Promise<unknown>(resolve => {
-          for (const receive of socket.listeners(SOCKET_RPC_EVENTS.REQUEST)) {
-            receive({ method: `${machine.id}:${method}`, params: wire }, resolve);
-          }
+        const [receive] = receiver.listeners(SOCKET_RPC_EVENTS.REQUEST);
+        if (!receive) throw new Error('Registered reverse RPC transport has no request receiver');
+        const result = await new Promise<unknown>((resolve, reject) => {
+          void Promise.resolve(receive({ method: qualifiedMethod, params: wire }, resolve)).catch(reject);
         });
         return { ok: true, result };
       },
@@ -1677,7 +1716,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     const context = { surface: 'agent', authority: 'account_automation', serverId } as const;
     const readCommandId = async (route: Awaited<ReturnType<typeof readPersistedRoute>>, record: RecordRef) => {
       const read = await caller.execute('ui.current_context.read', {}, { ...context, sideChatUiRouteV1: route });
-      expect(read).toMatchObject({ ok: true, result: { commands: [{ title: `Choose ${record.id}` }] } });
+      expect(read, read.ok ? undefined : JSON.stringify(read)).toMatchObject({
+        ok: true, result: { commands: [{ title: `Choose ${record.id}` }] },
+      });
       if (!read.ok || !read.result || typeof read.result !== 'object') throw new Error('Current UI context was not returned');
       const commandId = Reflect.get(read.result, 'commands')?.[0]?.id;
       if (typeof commandId !== 'string') throw new Error('Current UI context command was not returned');
@@ -1703,9 +1744,29 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       })).resolves.toMatchObject({ ok: true });
       expect(invoked).toEqual(['first-record']);
 
+      await act(async () => {
+        rendererId = 'reconnected-first-window';
+        socket.connected = false;
+        delete socket.id;
+        for (const listener of socket.listeners('disconnect')) listener('transport close');
+        socket.id = rendererId;
+        socket.connect();
+      });
+      const reconnectedRoute = { rendererId: 'reconnected-first-window', recordPin: firstRecord };
+      await vi.waitFor(() => {
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[target.sessionId]!)?.sideChatUiRouteV1)
+          .toEqual(reconnectedRoute);
+      });
+      expect(await readPersistedRoute()).toEqual(reconnectedRoute);
+      await readCommandId(reconnectedRoute, firstRecord);
+
       await firstRuntime.unmount();
       firstUnmounted = true;
-      socket.id = 'second-window';
+      const secondWindowSocket = [...rooms.keys()].find(candidate => candidate.connected
+        && candidate.id === apiSocket.getSocketId() && candidate.listeners(SOCKET_RPC_EVENTS.REQUEST).length > 0);
+      if (!secondWindowSocket) throw new Error('Account transport did not retain a reverse receiver');
+      rendererId = 'second-window';
+      secondWindowSocket.id = rendererId;
       sideChat = null;
       secondRuntime = await renderHost(secondRecord);
       const secondControls = sideChat as NonNullable<ReturnType<typeof useSideChat>> | null;
@@ -1714,7 +1775,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         await expect(secondControls.open(target, secondRecord)).resolves.toEqual({ status: 'unavailable', reason: 'route_claim_refused' });
       });
       expect(secondRuntime.findAllHostsByTestId('side-chat-sheet')).toHaveLength(1);
-      expect(await readPersistedRoute()).toEqual(firstRoute);
+      expect(await readPersistedRoute()).toEqual(reconnectedRoute);
       await expect(caller.execute('ui.current_context.read', {}, { ...context, sideChatUiRouteV1: firstRoute }))
         .resolves.toMatchObject({ ok: false, errorCode: 'client_not_available' });
       await expect(caller.execute('ui.current_context.command.invoke', { commandId: firstCommandId }, {
@@ -1760,7 +1821,6 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     } finally {
       if (secondRuntime) await secondRuntime.unmount();
       if (!firstUnmounted) await firstRuntime.unmount();
-      emit.mockRestore();
     }
     expect(await caller.execute('ui.current_context.read', {}, context))
       .toEqual({ ok: false, errorCode: 'unavailable', error: 'noClient' });
@@ -2173,6 +2233,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     releases.push(() => registerVoiceAdapters(previousAdapters));
     const rootId = 'teleport-root';
     const carrierId = 'teleport-carrier';
+    let expectedCarrierId = carrierId;
     const machine = createMachineFixture({ id: 'teleport-machine', activeAt: Date.now(),
       storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER });
     publishMachineActivityForTest([machine]);
@@ -2194,7 +2255,7 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
         throw new Error('Unexpected Voice daemon method: ' + method);
       }
       const resume = SessionResumeRequestV1Schema.parse(params);
-      expect(resume).toMatchObject({ type: 'resume-session', sessionId: carrierId,
+      expect(resume).toMatchObject({ type: 'resume-session', sessionId: expectedCarrierId,
         directory: '/Users/tester/project', agentTarget: { kind: 'agent',
           identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } });
       resumedCarrierIds.push(resume.sessionId);
@@ -2228,11 +2289,9 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       createSessionFixture({ id: rootId, serverId, metadata }),
       createSessionFixture({ id: carrierId, serverId, metadata: carrierMetadata }),
     ]);
-    let carrier = createPlainSessionCurrentProjectionRecordFixture({ id: carrierId, metadata: carrierMetadata });
     const root = createPlainSessionCurrentProjectionRecordFixture({ id: rootId, metadata });
     homes.answer(serverId, `GET /v2/sessions/${rootId}${buildSessionDetailAccessProjectionQuery(serverId)}`, { body: { session: root } });
     const carrierPath = `/v2/sessions/${carrierId}`;
-    homes.answer(serverId, `GET ${carrierPath}${buildSessionDetailAccessProjectionQuery(serverId)}`, { select: () => ({ body: { session: carrier } }) });
     const sessionBatch = createSessionReadBatchHttpBoundary(request => request.path === '/v2/sessions/read-batch' ? undefined
       : homes.request(request.url, { method: request.method, headers: request.headers, signal: request.signal }));
     homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: async (body, request) => {
@@ -2242,21 +2301,28 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
       if (!response) throw new Error('Expected the canonical Session batch fixture to respond');
       return { status: response.status, body: await response.json() };
     } });
-    homes.answer(serverId, `PATCH ${carrierPath}`, { select: input => {
-      // Only the Home's HTTP tuple storage/ACK is replaced; Sync's parser,
-      // privacy projection, binding and carrier custody remain real.
-      const patch = SessionMetadataTuplePatchV1Schema.parse(input);
-      if (patch.mode !== 'owner') throw new Error('Expected an owner metadata tuple');
-      expect(patch.sharedMetadata.expectedVersion).toBe(carrier.metadataVersion);
-      expect(patch.agentState.expectedVersion).toBe(carrier.agentStateVersion);
-      carrier = { ...carrier, metadata: patch.sharedMetadata.ciphertext,
-        metadataVersion: carrier.metadataVersion + 1, ownerMetadata: patch.ownerMetadata,
-        agentState: patch.agentState.ciphertext, agentStateVersion: carrier.agentStateVersion + 1 };
-      return { body: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true,
-        metadataLayoutVersion: 1, sharedMetadata: { version: carrier.metadataVersion },
-        agentState: { version: carrier.agentStateVersion } }) };
-    } });
-    releases.push(() => voiceSessionBindingStore.getState().unbind(carrierId));
+    const serveCarrier = (id: string, carriedMetadata: typeof carrierMetadata) => {
+      let carrier = createPlainSessionCurrentProjectionRecordFixture({ id, metadata: carriedMetadata });
+      const path = `/v2/sessions/${id}`;
+      homes.answer(serverId, `GET ${path}${buildSessionDetailAccessProjectionQuery(serverId)}`, { select: () => ({ body: { session: carrier } }) });
+      homes.answer(serverId, `PATCH ${path}`, { select: input => {
+        // Only the Home's HTTP tuple storage/ACK is replaced; Sync's parser,
+        // privacy projection, binding and carrier custody remain real.
+        const patch = SessionMetadataTuplePatchV1Schema.parse(input);
+        if (patch.mode !== 'owner') throw new Error('Expected an owner metadata tuple');
+        expect(patch.sharedMetadata.expectedVersion).toBe(carrier.metadataVersion);
+        expect(patch.agentState.expectedVersion).toBe(carrier.agentStateVersion);
+        carrier = { ...carrier, metadata: patch.sharedMetadata.ciphertext,
+          metadataVersion: carrier.metadataVersion + 1, ownerMetadata: patch.ownerMetadata,
+          agentState: patch.agentState.ciphertext, agentStateVersion: carrier.agentStateVersion + 1 };
+        return { body: SessionMetadataTuplePatchSuccessV1Schema.parse({ success: true,
+          metadataLayoutVersion: 1, sharedMetadata: { version: carrier.metadataVersion },
+          agentState: { version: carrier.agentStateVersion } }) };
+      } });
+      releases.push(() => voiceSessionBindingStore.getState().unbind(id));
+      return () => carrier;
+    };
+    const readCarrier = serveCarrier(carrierId, carrierMetadata);
     const receive = createUiClientActionReverseHandler({ serverId, accountId: 'relay-account', isCurrent: () => true });
     const clientActionExecute = createClientActionReverseDispatcher(() => ({
       hasConnectedClientRpcHandler: method => method === RPC_METHODS.UI_ACTION_EXECUTE,
@@ -2275,17 +2341,22 @@ describe('admitted app Actions and daemon-to-app continuations', () => {
     expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID))
       .toMatchObject({ conversationSessionAddress: { serverId, sessionId: carrierId },
         targetSessionAddress: { serverId, sessionId: rootId } });
-    expect(carrier.metadataVersion).toBeGreaterThan(1);
+    expect(readCarrier().metadataVersion).toBeGreaterThan(1);
     expect(homes.requestsFor(carrierPath).every(request => request.serverId === serverId)).toBe(true);
     if (surface === 'agent') {
       // An Agent acts on any Session its person can view, not only its own
-      // (b98bf81b619, owner ruling 12-10); the carrier follows it there.
-      storage.getState().applySessions([createSessionFixture({ id: 'another-root', serverId, metadata })]);
+      // (b98bf81b619, owner ruling 12-10). Voice continues that Session's own conversation there.
+      expectedCarrierId = 'another-carrier';
+      const anotherMetadata = { ...carrierMetadata, codexSessionId: 'another-carrier-thread',
+        voiceConversationScopeV1: { v: 1 as const, kind: 'session_root' as const, sessionRootId: 'another-root' } };
+      serveCarrier(expectedCarrierId, anotherMetadata);
+      storage.getState().applySessions([createSessionFixture({ id: 'another-root', serverId, metadata }),
+        createSessionFixture({ id: expectedCarrierId, serverId, metadata: anotherMetadata })]);
       expect(await caller.execute('ui.voice_agent.teleport', { sessionId: 'another-root' }, {
         surface, authority: 'account_automation', defaultSessionId: rootId,
       })).toEqual({ ok: true, result: { ok: true, sessionId: 'another-root' } });
       expect(voiceSessionBindingStore.getState().getByControlSessionId(VOICE_AGENT_GLOBAL_SESSION_ID))
-        .toMatchObject({ conversationSessionAddress: { serverId, sessionId: carrierId },
+        .toMatchObject({ conversationSessionAddress: { serverId, sessionId: expectedCarrierId },
           targetSessionAddress: { serverId, sessionId: 'another-root' } });
     }
   });

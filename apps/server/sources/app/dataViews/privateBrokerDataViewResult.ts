@@ -12,7 +12,10 @@ export const PrivateBrokerDataViewResultSchema = z.strictObject({
     ok: z.literal(true),
     result: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('refusal'), code: z.string(), cleanupCode: boundedRows.cleanupCode }),
-        z.strictObject({ kind: z.literal('database_query'), projection: asProtocolZod(DatabaseStatementResultV1Schema), ...boundedRows }),
+        z.strictObject({
+            kind: z.literal('database_query'), projection: asProtocolZod(DatabaseStatementResultV1Schema),
+            sourceRevision: z.optional(z.number().check(z.int(), z.positive())), ...boundedRows,
+        }),
         z.strictObject({ kind: z.literal('analytics_view'), projection: z.union([
             asProtocolZod(analytics.trend.result), asProtocolZod(analytics.breakdown.result),
             asProtocolZod(analytics.retention.result), asProtocolZod(analytics.funnelRead.hostedResult),

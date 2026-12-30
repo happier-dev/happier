@@ -4,7 +4,7 @@ import { parseUnifiedDiffHunks } from '@happier-dev/protocol/diff/hunks';
 import { WorkspaceFilesReplaceActionInputSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { DaemonWorkspaceFileReplacePreviewResponseSchema } from '@happier-dev/protocol/machines/workspaceFiles';
 
-import { act, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { subscribeAcknowledgedWorkspaceFileWrites } from './workspaceFileAcknowledgements';
 import type {
@@ -292,7 +292,10 @@ describe('useWorkspaceReplace', () => {
         await hook.rerender({ target: second });
         await waitForHomeGovernance(() => expect(rpc.call.mock.calls.some(([request]) =>
             request.method === 'daemon.workspaceFiles.replace.preview.v1' && request.payload.workspace?.managedId === 'guest-b')).toBe(true));
-        await act(async () => { expect(await hook.getCurrent().undoOnClose?.run()).toMatchObject({ restored: 1 }); });
+        await act(async () => {
+            const close = await hook.getCurrent().settleOnClose();
+            expect(await close?.undo?.(() => {})).toMatchObject({ restored: 1 });
+        });
         expect(rpc.call.mock.calls.filter(([request]) => request.method === 'workspace.files.replace')
             .map(([request]) => ({ workspace: request.payload.workspace, kind: request.payload.operation.kind })))
             .toEqual([{ workspace, kind: 'replace' }, { workspace, kind: 'restore' }]);
@@ -561,8 +564,9 @@ describe('useWorkspaceReplace', () => {
         });
         expect(hook.getCurrent().results).toBeNull();
         expect(hook.getCurrent().canUndo).toBe(false);
-        if (changed === 'account') expect(hook.getCurrent().undoOnClose).toBeNull();
-        else expect(hook.getCurrent().undoOnClose?.machineId).toBe('mac');
+        const close = await hook.getCurrent().settleOnClose();
+        if (changed === 'account') expect(close).toBeNull();
+        else expect(close?.machineId).toBe('mac');
         await act(async () => { expect(await hook.getCurrent().undo()).toBeNull(); });
         // A foreign projected Account is rejected by Action admission before Machine RPC.
         // Neither it nor selecting another target may send the retained operation's Undo.
@@ -730,7 +734,7 @@ describe('useWorkspaceReplace', () => {
             .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'restored', hash: hash('b') }] });
         const hook = await renderHook(() => {
             const model = useWorkspaceReplace({ scope, accountLifetime: account, matcher, unsavedPaths: [] });
-            useReplaceUndoOnClose(model, 'Machine');
+            useReplaceUndoOnClose(model, new Map([['mac', 'Machine']]));
             return model;
         });
         await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
@@ -753,6 +757,47 @@ describe('useWorkspaceReplace', () => {
         retirePresentationNotice();
     });
 
+    it.each(['restored', 'action_forbidden'] as const)('settles an Undo at the close boundary with %s', async (outcome) => {
+        retirePresentationNotice();
+        const deferred = createDeferred<unknown>();
+        const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
+        rpc.call.mockResolvedValueOnce(previewOk)
+            .mockResolvedValueOnce({ ok: true, results: [{ path: doc.path, status: 'replaced', hash: hash('e'), matchCount: 1, edits }] })
+            .mockImplementationOnce(() => deferred.promise);
+        const hook = await renderHook(() => {
+            const model = useWorkspaceReplace({ scope, accountLifetime: account, matcher, unsavedPaths: [] });
+            useReplaceUndoOnClose(model, new Map([['mac', 'Machine']]));
+            return model;
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().canApply).toBe(true));
+        await act(async () => { await hook.getCurrent().apply(); });
+        let undo!: ReturnType<ReturnType<typeof useWorkspaceReplace>['undo']>;
+        await act(async () => { undo = hook.getCurrent().undo(); });
+        await waitForHomeGovernance(() => expect(rpc.call).toHaveBeenCalledTimes(3));
+        await hook.unmount();
+        const whileUndoing = readPresentationNotice();
+        await act(async () => {
+            deferred.resolve(outcome === 'restored'
+                ? { ok: true, results: [{ path: doc.path, status: outcome, hash: hash('b') }] }
+                : { ok: false, errorCode: outcome, error: 'Refused' });
+            await undo;
+        });
+        expect(whileUndoing).toBeNull();
+        const { t } = await import('@/text');
+        if (outcome === 'restored') {
+            expect(readPresentationNotice()).toMatchObject({
+                severity: 'info', sticky: false, message: t('universalSearch.replace.undoneTitle'),
+            });
+            expect(readPresentationNotice()?.undo).toBeUndefined();
+        } else {
+            await waitForHomeGovernance(() => expect(readPresentationNotice()).toMatchObject({
+                severity: 'error', message: t('universalSearch.replace.undoFailed', { machine: 'Machine' }), undo: expect.anything(),
+            }));
+        }
+        expect(rpc.call).toHaveBeenCalledTimes(3);
+        retirePresentationNotice();
+    });
+
     it('confirms and restores the original target while another folder is selected', async () => {
         const edits = [{ startUtf16: 4, deleteLength: 19, insertText: 'useSettingsModalKey', originalText: 'useSettingsRouteKey' }];
         rpc.call.mockResolvedValueOnce(previewOk)
@@ -767,16 +812,16 @@ describe('useWorkspaceReplace', () => {
         await hook.rerender({ rootPath: '/other' });
         await waitForHomeGovernance(() => expect(rpc.call).toHaveBeenCalledTimes(3));
         await homes.requireUiApproval(scope.serverId, 'workspace.files.replace');
-        const offer = hook.getCurrent().undoOnClose;
-        expect(offer).not.toBeNull();
+        const undo = (await hook.getCurrent().settleOnClose())?.undo;
+        expect(undo).toBeDefined();
         const question = holdNativeConfirmation();
-        let undoing: ReturnType<NonNullable<typeof offer>['run']> | undefined;
-        await act(async () => { undoing = offer!.run(); });
+        let undoing: ReturnType<NonNullable<typeof undo>> | undefined;
+        await act(async () => { undoing = undo!(() => {}); });
         await waitForHomeGovernance(() => expect(question.presented).toHaveLength(1));
         expect(rpc.call).toHaveBeenCalledTimes(3);
         await act(async () => { question.settle(true); expect(await undoing).toMatchObject({ restored: 1 }); });
         expect(rpc.call.mock.lastCall?.[0]).toMatchObject({ payload: { rootPath: '/repo', operation: { kind: 'restore' } } });
-        expect(hook.getCurrent().undoOnClose).toBeNull();
+        expect((await hook.getCurrent().settleOnClose())?.undo).toBeNull();
     });
 
     it('applies the reviewed selection, skips unsaved files, and undoes with the recorded edits', async ({ onTestFinished }) => {

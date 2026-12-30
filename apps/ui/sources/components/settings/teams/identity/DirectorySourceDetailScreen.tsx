@@ -20,7 +20,7 @@ import { useTeamGroups } from '@/hooks/teams/useTeamGroups';
 import { useTeamGroupNameProjectionDisplayNames } from '@/hooks/teams/useTeamGroupDisplayNames';
 import { useTeamObservedPagedList } from '@/hooks/teams/useTeamObservedPagedList';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { isTeamLegacyCredentialRefusalV1, type TeamDirectoryGroupPageV1 } from '@happier-dev/protocol/teams';
+import { isTeamLegacyCredentialRefusalV1, type TeamDirectoryGroupPageV1, type TeamDirectorySourceSyncResultV1 } from '@happier-dev/protocol/teams';
 import { identityAdministrationFailure, identityAdministrationFailureMessage } from '@/components/settings/identity/identityAdministrationFailure';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
 import { t } from '@/text';
@@ -97,7 +97,12 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
     const [failure, setFailure] = React.useState<string | null>(null);
     const listRef = React.useRef<VirtualizedListRef>(null);
     const revealGroupSearch = useSettingRevealRequested([DIRECTORY_SOURCE_SETTINGS.settings.searchGroups]);
-    const revealRemoval = useSettingRevealRequested([DIRECTORY_SOURCE_SETTINGS.settings.remove]);
+    const revealLifecycle = useSettingRevealRequested([
+        DIRECTORY_SOURCE_SETTINGS.settings.pause,
+        DIRECTORY_SOURCE_SETTINGS.settings.resume,
+        DIRECTORY_SOURCE_SETTINGS.settings.workosSetup,
+        DIRECTORY_SOURCE_SETTINGS.settings.remove,
+    ]);
     const revealedSetting = React.useRef<string | null>(null);
     const triggerRef = React.useRef<React.ComponentRef<typeof Pressable> | null>(null);
     const focusChooser = React.useCallback((target: React.ComponentRef<typeof Pressable> | null) => {
@@ -150,17 +155,18 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
     });
     const selectedGroup = choosingFor === null
         ? null
-        : directoryGroups.rows.find((group) => group.id === choosingFor) ?? null;
-    const chooserOpen = selectedGroup !== null;
+        : directoryGroups.rows.find((group) => group.id === choosingFor
+            && (group.state === 'active' || group.mapping.state === 'bound')) ?? null;
+    const canSetSelectedMapping = selectedGroup?.state === 'active';
     const nativeGroups = useTeamGroups({
         scope: props.scope,
         address: props.address,
         archived: 'active',
-        enabled: props.groupMappingsAvailable && chooserOpen,
+        enabled: props.groupMappingsAvailable && canSetSelectedMapping,
     });
     const groupLabelInputs = React.useMemo(() => {
         const groups = new Map<string, { id: string; name: (typeof nativeGroups.rows)[number]['name'] }>();
-        if (chooserOpen) {
+        if (canSetSelectedMapping) {
             for (const group of nativeGroups.rows) groups.set(group.id, { id: group.id, name: group.name });
         }
         for (const group of directoryGroups.rows) {
@@ -172,7 +178,7 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             }
         }
         return [...groups.values()];
-    }, [chooserOpen, directoryGroups.rows, nativeGroups.rows]);
+    }, [canSetSelectedMapping, directoryGroups.rows, nativeGroups.rows]);
     const openedGroupDisplayNames = useTeamGroupNameProjectionDisplayNames({
         scope: props.scope,
         groups: groupLabelInputs,
@@ -259,17 +265,30 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
             // can reach it directly, even on a long directory page.
             const chooser = selectedGroup === null ? null : (
                 <ItemGroup title={t('identityAdministration.chooseGroup')}>
-                    <Item testID="directory-group-map-create" pressableRef={focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.mapCreate')} disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, { kind: 'directory_created' })} showChevron={false} />
-                    {nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <Item title={t('common.loading')} loading showChevron={false} /> : null}
-                    {nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <Item testID="directory-native-groups-empty" title={t('teams.groups.emptyTitle')} showChevron={false} /> : null}
-                    {nativeGroups.rows.map((group) => <Item key={group.id} testID={`directory-group-native-target:${group.id}`} onKeyDown={onChooserKeyDown} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pendingGroupId !== null || !mappingAvailable || !nativeGroups.isCurrent} onPress={() => void changeMapping(selectedGroup, { kind: 'native_target', teamGroupId: group.id })} showChevron={false} />)}
-                    {nativeGroups.error && !nativeReadFailureCovered ? <DirectoryListFailure testID="directory-native-groups" failure={nativeGroups.error} address={props.address} retry={nativeGroups.reload} /> : null}
-                    {nativeGroups.hasMore && nativeGroups.status !== 'loading' && !nativeGroups.error ? <Item onKeyDown={onChooserKeyDown} title={t('identityAdministration.loadMore')} loading={nativeGroups.status === 'loading_more'} disabled={nativeGroups.status === 'loading_more'} onPress={() => void nativeGroups.loadMore()} showChevron={false} /> : null}
-                    {selectedGroup.mapping.state === 'bound' ? <Item testID="directory-group-remove-mapping" onKeyDown={onChooserKeyDown} title={t('identityAdministration.removeMapping')} destructive disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, null)} showChevron={false} /> : null}
+                    {canSetSelectedMapping ? <>
+                        <Item testID="directory-group-map-create" pressableRef={focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.mapCreate')} disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, { kind: 'directory_created' })} showChevron={false} />
+                        {nativeGroups.status === 'loading' && nativeGroups.rows.length === 0 ? <Item title={t('common.loading')} loading showChevron={false} /> : null}
+                        {nativeGroups.isCurrent && nativeGroups.rows.length === 0 ? <Item testID="directory-native-groups-empty" title={t('teams.groups.emptyTitle')} showChevron={false} /> : null}
+                        {nativeGroups.rows.map((group) => <Item key={group.id} testID={`directory-group-native-target:${group.id}`} onKeyDown={onChooserKeyDown} title={openedGroupDisplayNames.get(group.id) ?? t('common.unavailable')} subtitle={t('teams.groups.memberCount', { count: group.memberCount })} disabled={pendingGroupId !== null || !mappingAvailable || !nativeGroups.isCurrent} onPress={() => void changeMapping(selectedGroup, { kind: 'native_target', teamGroupId: group.id })} showChevron={false} />)}
+                        {nativeGroups.error && !nativeReadFailureCovered ? <DirectoryListFailure testID="directory-native-groups" failure={nativeGroups.error} address={props.address} retry={nativeGroups.reload} /> : null}
+                        {nativeGroups.hasMore && nativeGroups.status !== 'loading' && !nativeGroups.error ? <Item onKeyDown={onChooserKeyDown} title={t('identityAdministration.loadMore')} loading={nativeGroups.status === 'loading_more'} disabled={nativeGroups.status === 'loading_more'} onPress={() => void nativeGroups.loadMore()} showChevron={false} /> : null}
+                    </> : null}
+                    {selectedGroup.mapping.state === 'bound' ? <Item testID="directory-group-remove-mapping" pressableRef={canSetSelectedMapping ? undefined : focusChooser} onKeyDown={onChooserKeyDown} title={t('identityAdministration.removeMapping')} destructive disabled={pendingGroupId !== null || !mappingAvailable} onPress={() => void changeMapping(selectedGroup, null)} showChevron={false} /> : null}
                     <Item testID="directory-group-chooser-cancel" onKeyDown={onChooserKeyDown} title={t('common.cancel')} onPress={closeChooser} showChevron={false} />
                 </ItemGroup>
             );
             directoryGroups.rows.forEach((group, index) => {
+                const mappingLabel = group.mapping.state === 'bound'
+                    ? `${t('identityAdministration.mappedTo')}: ${directoryGroupMappingTargetLabel(
+                        group.mapping,
+                        group.mapping.teamGroupName === null ? null : openedGroupDisplayNames.get(group.mapping.teamGroupId),
+                    )}`
+                    : t('identityAdministration.unmapped');
+                const groupSubtitle = [
+                    mappingLabel,
+                    group.boundAccountCount === null ? null : t('teams.authentication.directory.people.boundAccountCount', { count: group.boundAccountCount }),
+                    group.unboundPeopleCount === null ? null : t('teams.authentication.directory.people.unboundPeopleCount', { count: group.unboundPeopleCount }),
+                ].filter((line): line is string => line !== null).join('\n');
                 result.push({
                     key: `groups:${group.id}`,
                     element: (
@@ -278,19 +297,14 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
                                 key={group.id}
                                 testID={`directory-group:${group.id}`}
                                 title={group.displayName}
-                                subtitle={group.mapping.state === 'bound'
-                                    ? `${t('identityAdministration.mappedTo')}: ${directoryGroupMappingTargetLabel(
-                                        group.mapping,
-                                        group.mapping.teamGroupName === null
-                                            ? null
-                                            : openedGroupDisplayNames.get(group.mapping.teamGroupId),
-                                    )}`
-                                    : t('identityAdministration.unmapped')}
+                                subtitle={groupSubtitle}
                                 detail={group.memberCount === null ? undefined : t('teams.groups.memberCount', { count: group.memberCount })}
                                 loading={pendingGroupId === group.id}
                                 pressableRef={choosingFor === group.id ? triggerRef : undefined}
                                 accessibilityExpanded={choosingFor === group.id}
-                                disabled={pendingGroupId !== null || !mappingAvailable}
+                                titleQualifier={group.state === 'deleted' ? t('teams.authentication.directory.people.state.deleted') : null}
+                                disabled={pendingGroupId !== null || !mappingAvailable
+                                    || (group.state === 'deleted' && group.mapping.state === 'unbound')}
                                 onPress={() => setChoosingFor((current) => current === group.id ? null : group.id)}
                                 showChevron={false}
                             />
@@ -306,14 +320,14 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
         if (directoryGroups.hasMore && directoryGroups.status !== 'loading' && !directoryGroups.error) result.push({ key: 'groups-more', element: <ItemGroup><Item testID="directory-groups-load-more" title={t('identityAdministration.loadMore')} loading={directoryGroups.status === 'loading_more'} disabled={directoryGroups.status === 'loading_more'} onPress={() => void directoryGroups.loadMore()} showChevron={false} /></ItemGroup> });
         if (failure) result.push({ key: 'groups-failure', element: <ItemGroup><SurfaceStateCard testID="directory-group-mapping-failure" kind="error" size="line" title={failure} accessibilitySemantics="alert" /></ItemGroup> });
         return [...result, ...(props.afterRows ?? [])];
-    }, [props.afterRows, changeMapping, choosingFor, closeChooser, focusChooser, onChooserKeyDown, directoryGroups.error, directoryGroups.hasMore, directoryGroups.loadMore, directoryGroups.reload, directoryGroups.rows, directoryGroups.status, failure, mappingAvailable, nativeGroups.error, nativeGroups.hasMore, nativeGroups.isCurrent, nativeGroups.loadMore, nativeGroups.reload, nativeGroups.rows, nativeGroups.status, openedGroupDisplayNames, pendingGroupId, props.address, props.beforeRows, props.groupMappingsAvailable, props.peopleReadFailure, props.sourceReadFailure, query, selectedGroup]);
+    }, [props.afterRows, changeMapping, choosingFor, closeChooser, focusChooser, onChooserKeyDown, directoryGroups.error, directoryGroups.hasMore, directoryGroups.loadMore, directoryGroups.reload, directoryGroups.rows, directoryGroups.status, failure, mappingAvailable, nativeGroups.error, nativeGroups.hasMore, nativeGroups.isCurrent, nativeGroups.loadMore, nativeGroups.reload, nativeGroups.rows, nativeGroups.status, openedGroupDisplayNames, pendingGroupId, props.address, props.beforeRows, props.groupMappingsAvailable, props.peopleReadFailure, props.sourceReadFailure, query, selectedGroup, canSetSelectedMapping]);
 
     const chooserIndex = rows.findIndex((row) => row.key === `groups-choice:${choosingFor}`);
     React.useEffect(() => {
         if (chooserIndex >= 0) void listRef.current?.scrollToIndex({ index: chooserIndex, animated: false });
     }, [chooserIndex, choosingFor]);
 
-    const requestedSettingRow = revealGroupSearch ? 'groups-search' : revealRemoval ? 'source-remove' : null;
+    const requestedSettingRow = revealGroupSearch ? 'groups-search' : revealLifecycle ? 'source-remove' : null;
     const requestedSettingIndex = rows.findIndex((row) => row.key === requestedSettingRow);
     React.useEffect(() => {
         revealedSetting.current = null;
@@ -376,7 +390,10 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         : readFailure?.retryable && identityAdministrationFailure(readFailure.code).kind !== 'policy_unavailable'
             ? { label: t('common.retry'), onPress: refresh, testID: 'team-directory-source-retry' }
             : undefined;
-    const [actionFailure, setActionFailure] = React.useState<string | null>(null);
+    const [actionFeedback, setActionFeedback] = React.useState<{
+        kind: 'success' | 'error';
+        message: string;
+    } | null>(null);
     const [workosPortalPending, setWorkosPortalPending] = React.useState(false);
     const portalReturnController = React.useRef(createWorkosPortalReturnController()).current;
     const client = React.useMemo(
@@ -389,7 +406,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
     // Announced as well as shown: the outcome renders far below the control.
     const reportActionFailure = React.useCallback((code: string) => {
         const message = identityAdministrationFailureMessage(code);
-        setActionFailure(message);
+        setActionFeedback({ kind: 'error', message });
+        announceAccessibilityMessage(message);
+    }, []);
+
+    const reportSyncReceipt = React.useCallback((status: TeamDirectorySourceSyncResultV1['status']) => {
+        const message = t(`teams.authentication.directory.syncReceipt.${status}`);
+        setActionFeedback({ kind: 'success', message });
         announceAccessibilityMessage(message);
     }, []);
 
@@ -419,11 +442,14 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         source?.allowedActions.includes(actionId) ?? false
     ), [source]);
     const run = React.useCallback(async (actionId: Parameters<typeof runAction>[0]) => {
-        setActionFailure(null);
-        const result = await runAction(actionId, { onApprovalFailed: reportActionFailure });
+        setActionFeedback(null);
+        const result = await runAction(actionId, {
+            onSyncAccepted: reportSyncReceipt,
+            onApprovalFailed: reportActionFailure,
+        });
         if (!result.ok && !('approvalPending' in result)) reportActionFailure(result.failure.code);
         return result.ok;
-    }, [reportActionFailure, runAction]);
+    }, [reportActionFailure, reportSyncReceipt, runAction]);
     const pause = React.useCallback(async () => {
         if (!source) return;
         await run('teams.directory.sources.pause');
@@ -432,7 +458,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
         const connectionId = source?.workosAdminPortalConnectionId;
         if (!connectionId || source.kind !== 'workos_directory' || !props.mutationsAvailable) return;
         setWorkosPortalPending(true);
-        setActionFailure(null);
+        setActionFeedback(null);
         try {
             const continuePortal = async (
                 value: TeamIdentityActionOutput<'teams.identity.workos.adminPortalLink.create'>,
@@ -449,8 +475,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                 }
                 portalReturnController.markOpened();
             };
-            const result = await client.execute(
-                'teams.identity.workos.adminPortalLink.create',
+            const result = await client.executeWorkosAdminPortal(
                 {
                     v: 1,
                     teamId: props.teamId,
@@ -458,6 +483,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                     directorySourceId: source.id,
                     intent: 'dsync',
                 },
+                { binding: source.workosBroker, displayName: source.displayName },
                 { onApprovalSucceeded: continuePortal, onApprovalFailed: reportActionFailure },
             );
             if (!result.ok) {
@@ -472,7 +498,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
     }, [client, portalReturnController, props.mutationsAvailable, props.teamId, reportActionFailure, source]);
     const remove = React.useCallback(async () => {
         if (!source) return;
-        setActionFailure(null);
+        setActionFeedback(null);
         const leave = () => safeRouterBack({ router, fallbackHref: teamDirectoryPath(props.address) });
         const outcome = await runDirectorySourceRemoval({
             sourceId: source.id,
@@ -558,7 +584,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
             key: `people:${index}`,
             element: <ItemGroup title={segment.first ? t('teams.authentication.directory.people.section') : undefined} virtualizedSegment={{ first: segment.first, last: segment.last }}>
                 {segment.items.map((person) => {
-                    const membershipId = person.accountBinding.state === 'bound' ? person.accountBinding.teamMembershipId : null;
+                    const binding = person.accountBinding;
+                    const membershipId = binding.state === 'bound' ? binding.teamMembershipId : null;
+                    const bindingLabel = binding.state === 'unbound'
+                        ? t('teams.authentication.directory.people.provisioned')
+                        : membershipId === null
+                            ? t('teams.authentication.directory.people.accountLinked')
+                            : t('teams.authentication.directory.people.member');
                     const stateLabel = person.state === 'active' ? null : t(`teams.authentication.directory.people.state.${person.state}`);
                     const identityLabel = person.email ?? person.externalLogin;
                     return <Item
@@ -566,7 +598,7 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                         testID={`directory-person:${person.id}`}
                         title={person.displayName ?? identityLabel ?? t('teams.authentication.directory.people.unknown')}
                         subtitle={[identityLabel, stateLabel].filter((value): value is string => value !== null).join(' · ') || undefined}
-                        detail={person.accountBinding.state === 'unbound' ? t('teams.authentication.directory.people.provisioned') : t('teams.authentication.directory.people.member')}
+                        detail={bindingLabel}
                         onPress={membershipId === null ? undefined : () => router.push(teamMemberDetailPath(props.address, membershipId))}
                         showChevron={membershipId !== null}
                     />;
@@ -621,13 +653,13 @@ const AuthorizedDirectorySourceDetail = React.memo(function AuthorizedDirectoryS
                 />
             ) : null}
             <ItemGroup title={t('teams.authentication.directory.detail.syncSection')}>
-                {actionFailure ? (
+                {actionFeedback ? (
                     <SurfaceStateCard
-                        testID="team-directory-source-action-error"
-                        kind="error"
+                        testID={actionFeedback.kind === 'error' ? 'team-directory-source-action-error' : 'team-directory-source-sync-receipt'}
+                        kind={actionFeedback.kind}
                         size="line"
-                        title={actionFailure}
-                        accessibilitySemantics="alert"
+                        title={actionFeedback.message}
+                        accessibilitySemantics={actionFeedback.kind === 'error' ? 'alert' : 'status'}
                     />
                 ) : null}
                 <Item

@@ -19,6 +19,7 @@ import { ARTIFACT_UPLOAD_CONTENT_TYPE_V1, ARTIFACT_UPLOAD_PATH_V1, encodeArtifac
 import { registerArtifactUploadRoutes } from './registerArtifactUploadRoutes';
 import { artifactUpdateHandler } from '@/app/api/socket/artifactUpdateHandler';
 import { createFakeSocket, getSocketHandler } from '../../testkit/socketHarness';
+import { makeOwnedLibraryArtifactIdV1 } from '@happier-dev/protocol/artifacts/idScope';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -793,6 +794,41 @@ describe("artifactsRoutes (AccountChange integration)", () => {
                 }),
             }),
         );
+    });
+
+    it('retries source-addressed saves under the same ID and separates Accounts', async () => {
+        await withAuthenticatedTestApp(app => artifactsRoutes(app), async app => {
+            const save = async (account: Awaited<ReturnType<typeof createRotatedE2eeAccount>>, title: string) => {
+                const artifactId = makeOwnedLibraryArtifactIdV1(account.retiredContent.secretKey, [account.accountId, 'daily-notes']);
+                const dataKey = tweetnacl.randomBytes(32);
+                const key = sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'library-item', artifactId,
+                    dataKey, contentRoot: account.rotatedRoot, randomBytes: tweetnacl.randomBytes });
+                const encode = async (value: unknown) => Buffer.from(await sealSessionDataKeyBundleV0(value, dataKey)).toString('base64');
+                const body = await encode({ body: title });
+                const recipients = await inReadSnapshot(tx => readCurrentAccountResourceRecipientsInTx(tx, [account.accountId]));
+                const recipient = recipients.get(account.accountId)?.recipient;
+                if (!recipient) throw new Error('Artifact fixture requires an enrolled Account recipient');
+                const result = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: { 'x-test-user-id': account.accountId },
+                    payload: { id: artifactId, header: await encode({ v: 1, title, kind: 'memory_doc.v1' }), body,
+                        kind: deriveArtifactStoredKindV1({ kind: 'memory_doc.v1' }), dataEncryptionKey: Buffer.from(key).toString('base64'),
+                        expectedOwnerContentPublicKeyFingerprint: recipient.bindingFingerprint } });
+                expect(result.statusCode, result.body).toBe(200);
+                return { body, artifactId, result };
+            };
+            const first = await createRotatedE2eeAccount();
+            const second = await createRotatedE2eeAccount();
+            for (const account of [first, second]) onTestFinished(() => {
+                account.retiredContent.secretKey.fill(0);
+                account.rotatedRoot.fill(0);
+                account.currentRecipient.secretKey.fill(0);
+            });
+            const { artifactId, body } = await save(first, 'Original');
+            const retry = await save(first, 'Retry');
+            expect(retry.result.json()).toMatchObject({ id: artifactId, created: false, body, bodyVersion: 1 });
+            const separate = await save(second, 'Another Account');
+            expect(separate.artifactId).not.toBe(artifactId);
+            expect(separate.result.json()).toMatchObject({ id: separate.artifactId, created: true });
+        });
     });
 
     it.each(['plain', 'e2ee'] as const)('refuses a mismatched binary upload at initialization for a %s Account before mutation', async mode => {

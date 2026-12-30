@@ -1,5 +1,5 @@
 import { Modal } from '@/modal';
-import { resolveHomeDisplayNameForRelayUrl } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayLabelForRelayUrl } from '@/components/settings/server/homeDisplayName';
 import { isDaemonOnActiveRelay } from '@/sync/domains/server/relayDrift/relayDriftModel';
 import type { ThisComputerConnection, ThisComputerServiceRow } from '@/sync/domains/server/relayDrift/thisComputerConnection';
 import { t } from '@/text';
@@ -103,13 +103,13 @@ export async function confirmThisComputerAccountMove(connection: ThisComputerCon
 
 /**
  * One served Home's name and state, as every list of the Homes this computer serves reads it (R15 d):
- * the Home's name when the app knows one, else "this Home"; the app's own Home says so.
+ * the saved Home label, with the current Home marked in the service list.
  */
 export function presentThisComputerServiceRow(
     row: ThisComputerServiceRow,
     activeServer: Readonly<{ serverUrl: string | null | undefined; activeLocalRelayUrl?: string | null }>,
 ): Readonly<{ title: string; stateLabel: string }> {
-    const home = resolveHomeDisplayNameForRelayUrl(row.relayUrl) ?? t('settingsAccount.thisHomeTitle');
+    const home = resolveHomeDisplayLabelForRelayUrl(row.relayUrl) ?? t('settingsAccount.thisHomeTitle');
     const isActiveHome = isDaemonOnActiveRelay({
         activeRelayUrl: activeServer.serverUrl,
         activeLocalRelayUrl: activeServer.activeLocalRelayUrl ?? null,

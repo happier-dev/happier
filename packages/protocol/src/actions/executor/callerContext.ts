@@ -48,7 +48,7 @@ export function projectSessionActionOriginContextV1(origin: SessionActionRpcOrig
       sourceSessionId: origin.caller.sessionId,
       sourceTurnId: origin.sourceTurnId,
       ...(origin.sourceInputId ? { sourceInputId: origin.sourceInputId } : {}),
-      via: 'action',
+        via: 'action',
     },
   };
 }

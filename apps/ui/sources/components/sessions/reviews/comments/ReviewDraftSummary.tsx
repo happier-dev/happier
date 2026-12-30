@@ -128,7 +128,7 @@ export function ReviewDraftSummary(props: ReviewDraftSummaryProps) {
                             size="md"
                             label={t('detailsSurface.review.send')}
                             busy={composer.sending}
-                            disabled={composer.sending}
+                            disabled={composer.sending || included.length === 0}
                             onPress={composer.onSend}
                         />
                     </View>
@@ -153,6 +153,7 @@ export function ReviewDraftSummary(props: ReviewDraftSummaryProps) {
                     tone="primary"
                     size="md"
                     label={t('detailsSurface.review.askForChanges')}
+                    disabled={composer !== null && included.length === 0}
                     onPress={askForChanges}
                 />
             </View>

@@ -2,13 +2,12 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/collections';
 import { PluginMachineExecutionOriginV1Schema, getPluginMachineExecutionRouting } from '@happier-dev/plugin-sdk/actions';
 import { arePluginMachineExecutionOriginsEqual } from '@happier-dev/plugin-sdk';
-import { CHANNEL_STATE_COLLECTION_ID } from '@happier-dev/plugin-sdk/protocol';
+import { CHANNEL_DELIVERIES_COLLECTION_ID, CHANNEL_STATE_COLLECTION_ID } from '@happier-dev/plugin-sdk/protocol';
 import { ConversationProviderConnectionStopInputV1Schema, conversationConnectionWebhookSourceInstanceIdV1 } from '@happier-dev/channels-protocol/v1';
 
-export { CHANNEL_STATE_COLLECTION_ID };
+export { CHANNEL_DELIVERIES_COLLECTION_ID, CHANNEL_STATE_COLLECTION_ID };
 
 /** Canonical Data contribution identifiers; never publish camelCase aliases. */
-export const CHANNEL_DELIVERIES_COLLECTION_ID = 'channel-deliveries';
 export const CHANNEL_STATE_MIGRATIONS_ARTIFACT_ID = 'channel-state-migrations';
 
 export const CHANNEL_STATE_FIELD = {
@@ -520,6 +519,12 @@ export const CHANNEL_COLLECTION_MIGRATIONS = {
     fromSchemaVersion: 37,
     toSchemaVersion: 38,
     // Existing receipts remain valid when the optional Session start failure is admitted.
+    migrate: (value) => value,
+  }, {
+    id: 'channel-state-v38-to-v39',
+    fromSchemaVersion: 38,
+    toSchemaVersion: 39,
+    // Every retained start failure is also valid without the copied reason lists.
     migrate: (value) => value,
   }],
   [CHANNEL_DELIVERIES_COLLECTION_ID]: [{

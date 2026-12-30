@@ -30,6 +30,7 @@ import { createUserFeedItemRetentionRule } from '@/app/retention/rules/userFeedI
 import { createVoiceSessionLeaseRetentionRule } from '@/app/retention/rules/voiceSessionLeaseRetentionRule';
 import { createIntrinsicExpiryRetentionRules } from '@/app/retention/rules/intrinsicExpiryRetentionRules';
 import { createReviewRetentionRule } from '@/app/retention/rules/reviewRetentionRule';
+import { createDeletedPetAssetCleanupRule } from '@/app/pets/accountPetLibraryRuntime';
 
 export type RetentionRuleResult = Readonly<{
     id: string;
@@ -176,5 +177,6 @@ export function createRetentionRuleRegistry(
             intrinsicExpiry: true,
         }),
         ...createIntrinsicExpiryRetentionRules(forwardManagedPluginWebhook),
+        createDeletedPetAssetCleanupRule(),
     ]);
 }

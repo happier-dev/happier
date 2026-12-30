@@ -3,6 +3,7 @@ import { applyManagedCreationScopeEndInTx } from '@/app/machines/managed/managed
 import { applySessionArchiveTransitionToFollowsInTx } from "@/app/session/follow/lifecycle";
 import { applySessionArchiveTransitionToManagerInTx } from "@/app/session/follow/sessionManagerService";
 import { endSessionUsageLimitWaitInTx } from '@/app/session/metadata/sessionUsageLimitWait';
+import { retirePendingNativeAnswersForPublisherInTx } from '@/app/session/pending/retainedPendingNativeAnswer';
 import { applySessionArchiveWaitingTurnsInTx } from '@/app/session/sessionWriteService';
 import { afterTx, type Tx } from "@/storage/inTx";
 import { eventRouter } from "@/app/events/eventRouter";
@@ -86,6 +87,7 @@ export async function transitionSessionArchiveStateInTx(params: Readonly<{
     }
     if (!params.wasArchived && params.archivedAt !== null) {
         await endSessionUsageLimitWaitInTx(params.tx, session);
+        await retirePendingNativeAnswersForPublisherInTx(params.tx, { sessionId: session.id, accountId: session.accountId });
         await deleteSessionSecretGrantsInTx(params.tx, params.sessionId);
         await publishSessionProviderBrokerConsumersChangedInTx(params.tx, params.sessionId);
         await admitSessionLifecycleAutomationRunsTx({

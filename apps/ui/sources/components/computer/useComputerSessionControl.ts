@@ -10,6 +10,7 @@ import {
     type ComputerActionExecute,
     type ComputerControlClient,
     type ComputerScope,
+    type SharedComputerIdentity,
 } from '@/sync/domains/computer/computerControlClient';
 import { projectComputerCopresence } from '@/sync/domains/computer/presence';
 import { resolveComputerRecovery } from '@/sync/domains/computer/targets';
@@ -33,6 +34,7 @@ function getFrontDoorExecute(): ComputerActionExecute {
 export type ComputerSessionControl = Readonly<{
     /** The Session's selected target and its owner-resolved display facts (null until read). */
     selection: ComputerSelectedTargetResponseV1 | null;
+    currentShare?: SharedComputerIdentity;
     presence: BrowserCopresence;
     recordingStatus?: ComputerControlStatusResponseV1['recording'];
     recordingFailure?: ComputerControlStatusResponseV1['recordingFailure'];
@@ -174,11 +176,17 @@ export function useComputerSessionControl(input: Readonly<{
         if (enabled && previous.projection === projection && !Object.is(previous.refreshKey, refreshKey)) void projection?.refresh(true);
     }, [enabled, projection, refreshKey]);
 
+    const controlTarget = selection?.selectedTarget;
+    const controlSourceId = selection?.sourceId;
+    const controlProvider = selection?.provider;
+    const currentShare = React.useMemo<SharedComputerIdentity | undefined>(() => controlTarget && controlSourceId
+        ? { target: controlTarget, sourceId: controlSourceId, provider: controlProvider }
+        : undefined, [controlProvider, controlSourceId, controlTarget]);
     const takeControl = React.useCallback(async (): Promise<HappierPresenceTakeControlResult> => {
         const owner = client;
-        if (!owner?.isCurrent()) return { status: 'failed' };
+        if (!owner?.isCurrent() || !currentShare) return { status: 'failed' };
         updateLocalPresentation({ stopRequested: true, failure: null });
-        const result = await owner.interrupt();
+        const result = await owner.interrupt(currentShare);
         if (clientRef.current !== owner || !owner.isCurrent()) return { status: 'unknown' };
         if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure });
         else if (result.value.status === 'failed') updateLocalPresentation({ failure: result.value.code });
@@ -188,7 +196,7 @@ export function useComputerSessionControl(input: Readonly<{
         return { status: !result.ok
             ? result.code === 'machine_unreachable' || result.code === 'invalid_action_output' ? 'unknown' : 'failed'
             : result.value.status === 'interrupted' || result.value.status === 'dispatched' ? 'accepted' : 'failed' };
-    }, [client, refreshStatus, updateLocalPresentation]);
+    }, [client, currentShare, refreshStatus, updateLocalPresentation]);
 
     const clipboard = React.useCallback(async (operation: ComputerClipboardOperationV1): Promise<ComputerClipboardResultV1> => {
         const owner = client;
@@ -202,10 +210,10 @@ export function useComputerSessionControl(input: Readonly<{
 
     const handBack = React.useCallback(() => {
         const owner = client;
-        if (!owner?.isCurrent()) return;
+        if (!owner?.isCurrent() || !currentShare) return;
         updateLocalPresentation({ busy: 'handBack', failure: null });
         void (async () => {
-            const result = await owner.handBack();
+            const result = await owner.handBack(currentShare);
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure });
             else if (result.value.status === 'failed') updateLocalPresentation({ failure: result.value.code });
@@ -213,7 +221,7 @@ export function useComputerSessionControl(input: Readonly<{
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             updateLocalPresentation({ busy: null });
         })();
-    }, [client, refreshStatus, updateLocalPresentation]);
+    }, [client, currentShare, refreshStatus, updateLocalPresentation]);
 
     const checkAgain = React.useCallback(() => {
         const owner = client;
@@ -263,10 +271,10 @@ export function useComputerSessionControl(input: Readonly<{
 
     const stopSharing = React.useCallback(() => {
         const owner = client;
-        if (!owner?.isCurrent()) return;
+        if (!owner?.isCurrent() || !currentShare) return;
         updateLocalPresentation({ busy: 'stop', failure: null });
         void (async () => {
-            const result = await owner.stopSharing();
+            const result = await owner.stopSharing(currentShare);
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             // The answer ends the press: Retry is offered at once, not after the follow-up read settles.
             if (!result.ok) updateLocalPresentation({ failure: result.code, actionFailure: result.actionFailure, stopFailed: true, busy: null });
@@ -279,7 +287,7 @@ export function useComputerSessionControl(input: Readonly<{
             if (clientRef.current !== owner || !owner.isCurrent()) return;
             updateLocalPresentation({ busy: null });
         })();
-    }, [client, refreshStatus, updateLocalPresentation]);
+    }, [client, currentShare, refreshStatus, updateLocalPresentation]);
 
     const refresh = React.useCallback(() => {
         void refreshStatus();
@@ -320,8 +328,8 @@ export function useComputerSessionControl(input: Readonly<{
     const recordingStatus = status?.recording;
     const recordingFailure = status?.recordingFailure;
     return React.useMemo(() => ({
-        selection, presence, recordingStatus, recordingFailure, agentActing, targetTitle, appName, machineName, busy, failure: currentFailure, actionFailure: currentActionFailure, stopFailed: stopFailedNow, canRead, canInput, inputDenied,
+        selection, currentShare, presence, recordingStatus, recordingFailure, agentActing, targetTitle, appName, machineName, busy, failure: currentFailure, actionFailure: currentActionFailure, stopFailed: stopFailedNow, canRead, canInput, inputDenied,
         grants, openSettings, openSettingsFailure, requestSettings,
         takeControl, handBack, checkAgain, stopSharing, refresh, applySelection, clipboard,
-    }), [agentActing, appName, applySelection, busy, canInput, canRead, inputDenied, checkAgain, clipboard, currentActionFailure, currentFailure, grants, handBack, machineName, openSettings, openSettingsFailure, presence, recordingFailure, recordingStatus, refresh, requestSettings, selection, stopFailedNow, stopSharing, takeControl, targetTitle]);
+    }), [agentActing, appName, applySelection, busy, canInput, canRead, inputDenied, checkAgain, clipboard, currentActionFailure, currentFailure, currentShare, grants, handBack, machineName, openSettings, openSettingsFailure, presence, recordingFailure, recordingStatus, refresh, requestSettings, selection, stopFailedNow, stopSharing, takeControl, targetTitle]);
 }

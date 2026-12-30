@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { nativeComposeContainerDnsName } from './nativeComposeDnsName';
 import type { DeploymentImageV1 } from '@happier-dev/deployments/contracts/v1';
@@ -8,6 +9,11 @@ const record = (value: unknown): value is Record<string, unknown> => value !== n
 const refuse = (reason: string): never => { throw new PluginError({ code: 'native_failed',
     message: 'Native Compose operation could not be completed', details: { reason } }); };
 type Container = Record<string, unknown> & { Id: string; RestartCount: number };
+
+/** The physical start-first generation name is shared with cold observation. */
+export function resolveNativeComposeCandidateProjectName(admissionProjectName: string, deploymentId: string): string {
+    return `happier-g-${createHash('sha256').update(JSON.stringify([admissionProjectName, deploymentId])).digest('hex')}`;
+}
 
 /** Compose run containers are inventory members apart from the regular service replicas. */
 export function isNativeComposeOneOff(labels: Readonly<Record<string, unknown>>): boolean {
@@ -54,10 +60,11 @@ export function createNativeComposeGenerationProof(input: Readonly<{
         }
         return { ids, rows };
     };
+    /** Restarted since the baseline: Docker reads as running again and no longer shows the exit. A fresh start sets its count back to 0. */
+    const restarted = (row: Container) => row.RestartCount > 0 && row.RestartCount !== (baseline?.get(row.Id) ?? 0);
     return {
         snapshot: read,
-        /** Restarted since the baseline: Docker reads as running again and no longer shows the exit. */
-        restarted: (row: Container) => row.RestartCount > (baseline?.get(row.Id) ?? 0),
+        restarted,
         /** The exit code of the start before the current one, which Docker keeps in its events only. Both bounds are its own clock. */
         async readPreviousExitCode(row: Container, signal?: AbortSignal): Promise<number | undefined> {
             if (typeof row.Created !== 'string' || !record(row.State) || typeof row.State.StartedAt !== 'string') return undefined;
@@ -76,6 +83,8 @@ export function createNativeComposeGenerationProof(input: Readonly<{
             proveImage(reference: string, image: DeploymentImageV1): Promise<unknown>; signal?: AbortSignal;
             /** Losing-generation identity for witnessed retirement, never readiness. */
             purpose?: 'retire';
+            allowReplicaDrift?: boolean;
+            automaticServices?: ReadonlySet<string>;
             /** Restore preserves services the admitted native observation found stopped. */
             stoppedServices?: readonly string[];
             reboundVolume?: Readonly<{ physicalName: string; targetsByService: ReadonlyMap<string, readonly string[]> }>;
@@ -98,6 +107,7 @@ export function createNativeComposeGenerationProof(input: Readonly<{
             const completed = nativeComposeCompletedServices(current.model);
             const participants = new Set(current.healthServices);
             const stopped = new Set(current.stoppedServices);
+            const notStarted = new Set<string>();
             const serviceNativeIds = new Map<string, readonly string[]>();
             const serviceContainerImages = new Map<string, readonly Readonly<{ id: string; nativeImageId: string; imageConfigDigest: string;
                 configurationMatches: NativeComposeConfigurationMatcher }>[]>();
@@ -110,24 +120,43 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                 const init = completed.has(service);
                 const reboundVolume = current.reboundVolume;
                 const mountTargets = reboundVolume?.targetsByService.get(service);
+                // Only a service on the restored volume decides about it. One that connects to that data and doesn't come up
+                // is named instead: undoing the restore for it would drop what the app wrote since.
+                const restoredClient = !retiring && !!reboundVolume && !mountTargets && !stopped.has(service);
                 for (const row of containers) {
-                    if (!record(row.State) || typeof row.Image !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(row.Image)
-                        || !retiring && row.RestartCount !== (baseline.get(row.Id) ?? 0)) return refuse('deployment_activation_failed');
+                    if (!record(row.State) || typeof row.Image !== 'string' || !/^sha256:[a-f0-9]{64}$/u.test(row.Image))
+                        return refuse('deployment_activation_failed');
+                    const spare = current.automaticServices?.has(service)
+                        && (row.State.Status === 'created' || row.State.Status === 'exited') && !init;
+                    if (!spare && !retiring && !restoredClient && restarted(row)) return refuse('deployment_activation_failed');
                     const finished = init && row.State.Status === 'exited' && row.State.ExitCode === 0;
                     if (!retiring && stopped.has(service) && row.State.Status !== 'created' && row.State.Status !== 'exited') return refuse('deployment_activation_failed');
-                    if (!retiring && !stopped.has(service) && !finished && (init || row.State.Status !== 'running'
-                        || participants.has(service) && record(row.State.Health) && row.State.Health.Status !== 'healthy')) return refuse('deployment_activation_failed');
+                    if (!retiring && !stopped.has(service) && !finished && !spare && (init || row.State.Status !== 'running'
+                        || restoredClient && restarted(row)
+                        || participants.has(service) && record(row.State.Health) && row.State.Health.Status !== 'healthy')) {
+                        if (!restoredClient) return refuse('deployment_activation_failed');
+                        notStarted.add(service);
+                        health = 'unverified';
+                    }
                     if (reboundVolume && mountTargets) {
                         const mounts = row.Mounts;
                         if (!Array.isArray(mounts) || !mountTargets.every(target => mounts.some(mount =>
                             record(mount) && mount.Type === 'volume' && mount.Name === reboundVolume.physicalName
                             && mount.Destination === target))) return refuse('deployment_activation_failed');
+                        // 'healthy' lets a restore remove older copies: a service on that data has to run and say it itself.
+                        if (!finished && (stopped.has(service) || !record(row.State.Health) || row.State.Health.Status !== 'healthy')) health = 'unverified';
                     }
-                    if (participants.has(service) && !finished && !record(row.State.Health)) health = 'unverified';
+                    if (participants.has(service) && !spare && !finished && !record(row.State.Health)) health = 'unverified';
                     const image = input.pin(service);
                     await current.proveImage(row.Image, image);
                     containerImages.push({ id: row.Id, nativeImageId: row.Image, imageConfigDigest: image.configDigest,
                         configurationMatches: captureNativeComposeConfiguration(row.Config, row.HostConfig) });
+                }
+                if (!retiring && !stopped.has(service) && current.automaticServices?.has(service)
+                    && !containers.some(row => record(row.State) && row.State.Status === 'running')) {
+                    if (!restoredClient) return refuse('deployment_activation_failed');
+                    notStarted.add(service);
+                    health = 'unverified';
                 }
                 serviceContainerImages.set(service, Object.freeze(containerImages));
                 serviceNativeIds.set(service, Object.freeze(containers.map(row => row.Id)));
@@ -146,16 +175,29 @@ export function createNativeComposeGenerationProof(input: Readonly<{
                 const definition = record(current.model.services) ? current.model.services[service] : undefined;
                 const deploy = record(definition) && record(definition.deploy) ? definition.deploy : undefined;
                 const count = record(definition) ? definition.scale ?? deploy?.replicas ?? 1 : undefined;
-                if (containers.length !== count) return refuse('deployment_generation_unavailable');
+                if (!current.allowReplicaDrift && containers.length !== count) return refuse('deployment_generation_unavailable');
                 return { service, stopGracePeriodSeconds: record(containers[0]!.Config)
                     && typeof containers[0]!.Config.StopTimeout === 'number' ? containers[0]!.Config.StopTimeout : undefined,
-                    replicas: containers.map(row => {
+                    replicas: containers.filter(row => !current.automaticServices?.has(service)
+                        || record(row.State) && row.State.Status === 'running').map(row => {
                         if (typeof row.Name !== 'string' || !row.Name.startsWith('/')
                             || !record(row.NetworkSettings) || !record(row.NetworkSettings.Networks)) return refuse('deployment_generation_unavailable');
                         return { id: row.Id, name: nativeComposeContainerDnsName(row.Id, row.Name.slice(1)), networks: Object.keys(row.NetworkSettings.Networks) };
                     }) };
             });
-            return { serviceNativeIds, serviceContainerImages, health, routingServices, ownedNetworkIds, mountedVolumeNames };
+            const numberedIds = (service: string): readonly string[] => {
+                const numbered = (byService.get(service) ?? []).map(row => {
+                    const config = record(row.Config) && record(row.Config.Labels) ? row.Config.Labels : {};
+                    const label = config['com.docker.compose.container-number'];
+                    if (typeof label !== 'string' || !/^[1-9][0-9]*$/u.test(label) || !Number.isSafeInteger(Number(label))) {
+                        return refuse('deployment_generation_unavailable');
+                    }
+                    return { id: row.Id, number: Number(label) };
+                });
+                if (new Set(numbered.map(row => row.number)).size !== numbered.length) return refuse('deployment_generation_unavailable');
+                return numbered.sort((a, b) => a.number - b.number).map(row => row.id);
+            };
+            return { serviceNativeIds, serviceContainerImages, numberedIds, health, notStarted: [...notStarted], routingServices, ownedNetworkIds, mountedVolumeNames };
         },
     };
 }

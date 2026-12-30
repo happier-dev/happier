@@ -1,4 +1,4 @@
-import { createContext, isValidElement, useCallback, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, isValidElement, useCallback, useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-sdk/ui/theme-surfaces';
 import { Dimensions, Platform, Text, View } from 'react-native';
 
@@ -154,6 +154,8 @@ export type HappierPageHeaderProps = Readonly<{
   countPending?: boolean;
   /** The surrounding navigation's back control, when there is one. */
   renderBack?: HappierPageHeaderBackRender | null;
+  /** Back names where it leads: its words need the line above the title, however much room the gutter has. */
+  backAboveTitle?: boolean;
   /**
    * Added to the page's text inset on the leading side only: the title, its lines and the controls start this much
    * further in, on the edge of content that hangs beside a mark column (a workflow's steps on a phone). Absent: 0.
@@ -406,7 +408,7 @@ export function HappierPageHeader(props: HappierPageHeaderProps) {
   const inlineActions = hangsFromTitle || (!centered && props.actionsLayout === 'inline');
   // The mark keeps to the title's row; what supports the title runs under both, from the column's edge.
   const markOnTitleRow = props.markSpan === 'title' && Boolean(props.leading) && showTitle && !centered;
-  const backPlacement = resolveHappierPageBackPlacement({
+  const backPlacement = props.backAboveTitle && showsBack ? 'above-title' : resolveHappierPageBackPlacement({
     paneWidthPx: props.initialFrameWidthPx ?? detailWidthPx ?? measuredWidthPx, columnMaxWidthPx, backShown: showsBack,
   });
 
@@ -746,16 +748,14 @@ function PageHeaderMetaLine(props: Readonly<{
   // "CLI 0.3.0" alone on its second row). A fact reports only when its own size changes; nothing remounts for this.
   const [widths, setWidths] = useState<Readonly<Record<string, number>>>({});
   const [room, setRoom] = useState(0);
-  // A fact reports its layout when its own size changes, not when a narrower line or a grown neighbour
-  // only moves it to the next row (web measures size). The line's width (below) and its facts' words key the
-  // separated facts, so a new width or a fact that arrives or changes measures them all again and a separator
-  // that now ends a line is hidden.
-  const factsSignature = props.facts.map((fact) => `${fact.key}:${fact.text}`).join('|');
+  const lineRef = useRef<View>(null);
   const measureFact = (key: string) => (event: HappierLayoutChangeEvent) => {
     const { y, height, width } = event.nativeEvent.layout;
     const centre = y + height / 2;
     setWidths((current) => (current[key] === width ? current : { ...current, [key]: width }));
-    if (separated) setCentres((current) => (current[key] === centre ? current : { ...current, [key]: centre }));
+    if (separated && Platform.OS !== 'web') {
+      setCentres((current) => (current[key] === centre ? current : { ...current, [key]: centre }));
+    }
   };
   // Facts that each carry their own glyph (a machine's presence, OS, cores, memory, uptime) read as a row of
   // instruments (machine-surfaces-1204 header): the glyph parts them, so no "·" is drawn and the gap is wider. A wrapped
@@ -766,8 +766,19 @@ function PageHeaderMetaLine(props: Readonly<{
   const textRole = 'meta';
   const columnGap = glyphed ? HAPPIER_SPACE_STEPS.s16 : 6;
   const balancedWidth = balanceWrappedLine(props.facts.map((fact) => widths[fact.key]), room, columnGap);
-  // The width the facts wrap in: a new one measures every fact again, so a separator that now ends a row is hidden.
-  const lineWidth = balancedWidth ?? room;
+  // On web a fact can move to another row without changing size or firing onLayout.
+  // Read its position after the line wraps, keeping the interactive fact mounted.
+  useLayoutEffect(() => {
+    const line: unknown = lineRef.current;
+    if (Platform.OS !== 'web' || !separated || typeof HTMLElement === 'undefined' || !(line instanceof HTMLElement)) return;
+    const next: Record<string, number> = {};
+    props.facts.forEach((fact, index) => {
+      const node = line.children[index];
+      if (node instanceof HTMLElement) next[fact.key] = node.offsetTop + node.offsetHeight / 2;
+    });
+    setCentres(current => Object.keys(current).length === Object.keys(next).length
+      && props.facts.every(fact => current[fact.key] === next[fact.key]) ? current : next);
+  }, [balancedWidth, props.facts, room, separated, widths]);
   const endsLine = (index: number) => {
     const here = centres[props.facts[index]!.key];
     const next = centres[props.facts[index + 1]!.key];
@@ -783,6 +794,7 @@ function PageHeaderMetaLine(props: Readonly<{
       } : undefined}
     >
     <View
+      ref={lineRef}
       testID={props.testID}
       style={[
         { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: props.centered ? 'center' : 'flex-start',
@@ -796,7 +808,7 @@ function PageHeaderMetaLine(props: Readonly<{
       {props.facts.map((fact, index) => (
         // A fact and the separator that closes it wrap as one group: the fact's words never break
         // across lines, so a line never ends on a lone "·" after half a fact.
-        <View key={separated ? `${fact.key}@${lineWidth}@${factsSignature}` : fact.key} testID={fact.testID}
+        <View key={fact.key} testID={fact.testID}
           onLayout={props.facts.length > 1 ? measureFact(fact.key) : undefined} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: '100%' }}>
           {fact.pending === true ? (
             <View aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={{ position: 'relative', flexDirection: 'row', alignItems: 'center', gap: 6 }}>

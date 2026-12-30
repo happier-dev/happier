@@ -83,6 +83,14 @@ export function readSubAgentToolResultStatus(value: unknown): string | null {
         ?? readSubAgentToolResultStatus(record.toolUseResult);
 }
 
+/** The person stopped waiting for a helper that has no confirmed terminal result. */
+export const NATIVE_HELPER_STOP_UNCONFIRMED_CODE = 'native_helper_stop_unconfirmed';
+
+export function isNativeHelperStopUnconfirmedResult(value: unknown): boolean {
+    const result = readSubAgentToolResultRecord(value);
+    return result?.status === 'unknown' && result.code === NATIVE_HELPER_STOP_UNCONFIRMED_CODE;
+}
+
 const STOPPED_SUB_AGENT_STATUSES: ReadonlySet<string> = new Set([
     'stopped', 'interrupted', 'aborted', 'cancelled', 'canceled', 'killed',
 ]);

@@ -67,7 +67,7 @@ describe('stageWorkspaceSymlink', () => {
         await expect(lstat(join(stagingRoot.workspaceDirectory, '..', 'outside-link'))).rejects.toThrow();
     });
 
-    it('rejects blank symlink targets before creating files', async () => {
+    it('rejects empty symlink targets before creating files', async () => {
         const stagingRoot = await createWorkspaceStagingRoot({
             parentDirectory: await makeTempDir('workspace-stage-symlink-target-'),
             stagingId: 'stage_symlink_target',
@@ -76,7 +76,7 @@ describe('stageWorkspaceSymlink', () => {
         await expect(stageWorkspaceSymlink({
             stagingRoot,
             relativePath: 'links/readme-link',
-            target: '   ',
+            target: '',
         })).rejects.toThrow(/target/i);
         await expect(access(join(stagingRoot.workspaceDirectory, 'links'))).rejects.toThrow();
     });

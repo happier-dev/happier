@@ -8,7 +8,7 @@ import { t } from '@/text';
 import { formatWorkflowDefinitionLibraryTitle } from '../presentation/workflowProblemPresentation';
 
 export function prepareSavedWorkflowInputs(inputs: WorkflowDefinitionV1['inputs'], originSession?: ActionSessionAddressV1) {
-    const fields = projectWorkflowRunInputFields({ inputs, values: {}, originSession });
+    const fields = projectWorkflowRunInputFields({ inputs, values: {}, originSession, startsByHandAt: Date.now() });
     return { complete: fields.every(field => !field.blocking), inputs: buildWorkflowRunStartInputs(fields) };
 }
 

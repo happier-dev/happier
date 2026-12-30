@@ -1,6 +1,5 @@
 import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import type { QualifiedConnectedAccountGroupV4, QualifiedConnectedAccountRef, ConnectedServiceCredentialRevisionV1 } from '@happier-dev/protocol';
-import type { ConnectedServiceAuthGroupSwitchResult } from './ConnectedServiceAuthGroupSwitchCoordinator';
 
 export type ConnectedAccountReauthEvent = Readonly<{
     account: QualifiedConnectedAccountRef;
@@ -10,7 +9,7 @@ export type ConnectedAccountReauthEvent = Readonly<{
 /** Discover affected Pools; only the canonical switch coordinator chooses their next member. */
 export async function rotateReauthPools(event: ConnectedAccountReauthEvent, deps: Readonly<{
     listGroups(service: QualifiedConnectedAccountRef['service']): Promise<readonly QualifiedConnectedAccountGroupV4[]>;
-    switchAfterCredentialHealth(input: ConnectedAccountReauthEvent & Readonly<{ groupId: string }>): Promise<ConnectedServiceAuthGroupSwitchResult>;
+    switchAfterCredentialHealth(input: ConnectedAccountReauthEvent & Readonly<{ groupId: string }>): Promise<void>;
 }>): Promise<void> {
     // The public qualified API lists groups by service; it has no account-membership query.
     // Discovery runs only when the health producer commits a reauth transition.

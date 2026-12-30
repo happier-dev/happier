@@ -66,6 +66,18 @@ export function readBackgroundServiceHealth(params: Readonly<{
  */
 export type BackgroundServiceActivity = 'active' | 'inactive' | 'unknown';
 
+export function readRunningLinuxUserServicePid(params: Readonly<{
+  uid: number;
+  label: string;
+  definitionPath: string;
+}>): number | null {
+  const status = tryReadSystemdStatus({
+    unitName: normalizeSystemdUnitName(params.label), mode: 'user', uid: params.uid, includeProcess: true,
+  });
+  if (status?.activeState !== 'active' || status.fragmentPath !== params.definitionPath) return null;
+  return status.mainPid && status.mainPid > 0 ? status.mainPid : null;
+}
+
 export function readBackgroundServiceActivity(params: Readonly<{
   platform: NodeJS.Platform;
   uid: number | null;
@@ -175,6 +187,19 @@ function tryReadScheduledTaskStatus(label: string, includeAutostart = false, dea
   } catch {
     return null;
   }
+}
+
+/** Linger applies to an active unit with persistent systemd enablement. */
+export function isRunningEnabledLinuxUserService(params: Readonly<{
+  uid: number;
+  label: string;
+  deadlineMs?: number;
+}>): boolean {
+  const status = tryReadSystemdStatus({
+    unitName: normalizeSystemdUnitName(params.label), mode: 'user', uid: params.uid,
+    includeEnablement: true, deadlineMs: params.deadlineMs,
+  });
+  return status?.activeState === 'active' && status.unitFileState === 'enabled';
 }
 
 /** Effective login trigger, not merely the last preference written in the definition. */
@@ -310,6 +335,7 @@ function tryReadSystemdStatus(params: Readonly<{
   mode: DaemonServiceMode;
   uid: number | null;
   includeEnablement?: boolean;
+  includeProcess?: boolean;
   deadlineMs?: number;
 }>): SystemdUnitStatus | null {
   const timeout = healthQueryTimeoutMs(2_000, params.deadlineMs);
@@ -318,7 +344,7 @@ function tryReadSystemdStatus(params: Readonly<{
     ...systemdScopeArgs(params.mode),
     'show',
     params.unitName,
-    `--property=Result,ExecMainStatus,NRestarts,ActiveState,SubState${params.includeEnablement ? ',UnitFileState' : ''}`,
+    `--property=Result,ExecMainStatus,NRestarts,ActiveState,SubState${params.includeEnablement ? ',UnitFileState' : ''}${params.includeProcess ? ',FragmentPath,MainPID' : ''}`,
     '--no-pager',
   ];
   try {

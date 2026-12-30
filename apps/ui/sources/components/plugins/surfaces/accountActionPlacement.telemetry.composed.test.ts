@@ -1,4 +1,3 @@
-// @happier-test-preparation source
 import { Platform } from 'react-native';
 import { expect, it } from 'vitest';
 import { evaluatePluginActionPolicy } from '@happier-dev/protocol/plugins/actions/policy';

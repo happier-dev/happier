@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 
+import { MachineWatchOffNotice } from '@/components/machines/security/MachineWatchOffNotice';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -10,7 +11,7 @@ import { t } from '@/text';
 import { ServiceCheckObservations } from './ServiceCheckObservations';
 import { readServiceCheckFacts, serviceCheckListFacts, serviceCheckMeasurementCause, serviceCheckStale, serviceCheckStatusTone } from './serviceCheckPresentation';
 import type { SharedServiceCheckRow } from './sharedServiceChecks';
-import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
+import { useServiceCheckIdleObservers } from './useServiceCheckOfflineObservers';
 
 const m = 'projects.deployments.monitoring' as const;
 
@@ -37,10 +38,11 @@ export function SharedServiceCheckDetail(props: Readonly<{ row: SharedServiceChe
   const observerId = row.definitionFacts.kind === 'available' ? row.definitionFacts.observerMachineId : null;
   const observer = useServerScopedMachineLabel(row.scope.serverId, observerId);
   const rows = React.useMemo(() => [row], [row]);
-  const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, row.scope));
+  const stale = serviceCheckStale(row, useServiceCheckIdleObservers(rows, row.scope));
   const name = row.setUpBy ?? resolveUnknownAccountActorName('value');
   return (
     <View testID={`services.sharedCheck.${row.automationId}.${row.triggerId}`}>
+      <MachineWatchOffNotice testID="services.sharedCheck.roleOff" serverId={row.scope.serverId} machineId={observerId} watches="checks" />
       <ServiceCheckObservations facts={facts} shown={shown} keyFlow={null} enabled={row.native.enabled} stale={stale}
         causeText={shown ? serviceCheckMeasurementCause(shown.result) : null} note={t(`${m}.sharedCause`, { name })}
         observerName={observer} nowMs={props.nowMs ?? Date.now()} />

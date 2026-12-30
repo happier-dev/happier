@@ -1,0 +1,138 @@
+/* Parallel agents only. Each scene's rules carry its prefix: jt jet, bd bed, lf lift, pn pens, sn snowman, dg dogs, tm terminal, st settings, tb tables. */
+.ed--parallel-agents :is(.pa-s, .pa-k, .pa-say) :is(p, ul, ol, li) { margin: 0; padding: 0; max-width: none; list-style: none; }
+.ed--parallel-agents .pa-s i { font-style: normal; }
+/* The stage: x = 0 is the middle of the screen, --k makes all of it smaller */
+.ed--parallel-agents .pa-s { --k: 1; position: relative; height: calc(var(--h) * var(--k) * 1px); overflow: hidden; }
+.ed--parallel-agents .pa-w { position: absolute; left: 50%; bottom: 0; width: 0; height: calc(var(--h) * 1px); transform: scale(var(--k)) translateX(calc(var(--cam, 0) * 1px)); transform-origin: 0 100%; }
+.ed--parallel-agents .pa-v { position: absolute; left: -1300px; bottom: 0; width: 2600px; height: calc(var(--h) * 1px); overflow: visible; pointer-events: none; }
+.ed--parallel-agents .pa-v--f { z-index: 8; }
+.ed--parallel-agents .pa-p { position: absolute; transform-origin: 50% 100%; } .ed--parallel-agents .pa-p > svg { display: block; width: 100%; overflow: visible; }
+@media (min-width: 820px) and (max-width: 1500px) { .ed--parallel-agents .pa-s { --k: .88; } }
+@media (min-width: 820px) and (max-width: 1300px) { .ed--parallel-agents .pa-s { --k: .8; } }
+@media (max-width: 819px) { .ed--parallel-agents .pa-s { --k: .6; } }
+/* Somebody says something */
+.ed--parallel-agents .pa-q { position: absolute; z-index: 9; width: max-content; padding: 8px 16px 10px !important; border-radius: 17px; font-size: calc(16.5px / min(1, var(--k) * 1.12)); font-weight: 500; line-height: 1.3; color: #22191b; background: #fff; box-shadow: 0 8px 20px -10px rgba(40, 20, 0, .5); opacity: 0; transform: translateY(8px) scale(.94); transform-origin: 20% 100%; transition: opacity .16s, transform .22s var(--ease-out); }
+.ed--parallel-agents .pa-q::after { content: ""; position: absolute; left: 26px; top: calc(100% - 1px); border: 9px solid; border-color: #fff transparent transparent #fff; }
+.ed--parallel-agents .pa-q[data-r] { transform-origin: 80% 100%; } .ed--parallel-agents .pa-q[data-r]::after { left: auto; right: 26px; border-color: #fff #fff transparent transparent; }
+.ed--parallel-agents .pa-q[data-on] { opacity: 1; transform: none; }
+/* One row to press, one line */
+.ed--parallel-agents .pa-k { position: relative; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; width: fit-content; max-width: calc(100% - 2 * var(--gutter)); margin: 26px auto 0; padding: 5px; border-radius: 16px; background: var(--keys, var(--fill)); }
+.ed--parallel-agents .pa-k button { min-height: 42px; padding: 0 18px; border-radius: 12px; font-size: 15.5px; font-weight: 500; color: var(--say, var(--fg-2)); transition: color .2s, background .2s; }
+.ed--parallel-agents .pa-k button:hover { color: var(--loud, var(--fg)); }
+.ed--parallel-agents .pa-k button[aria-pressed="true"] { background: var(--key-on, var(--fill-2)); color: var(--loud, var(--fg)); }
+.ed--parallel-agents .pa-k button:active { transform: scale(.97); }
+.ed--parallel-agents :is(.pa-k, .pa-w) button:focus-visible { outline: 3px solid var(--azure); outline-offset: 3px; }
+.ed--parallel-agents .pa-say { justify-items: center; margin: 22px auto 0 !important; padding: 0 var(--gutter) !important; text-align: center; font-size: 17px; line-height: 1.5; text-wrap: balance; color: var(--say, var(--fg-2)); }
+.ed--parallel-agents .pa-say b { font-weight: 500; color: var(--loud, var(--fg)); }
+@media (max-width: 819px) { .ed--parallel-agents .pa-k button { padding: 0 13px; font-size: 15px; } .ed--parallel-agents .pa-say { font-size: 16px; } }
+
+/* ── Opening: the laptop that takes off ── */
+.ed--parallel-agents .ed-hero__scene { margin-inline: calc(-1 * var(--out)); }
+.ed--parallel-agents .jt { --wall: #cfdde6; --low: #bccdd8; --wood: #b9804f; --wood-2: #966238; --wood-3: #cf9764; --line: #8ea2b0; --mat: #f6f2e8; --air: rgba(255, 255, 255, .85); }
+:root[data-theme="dark"] .ed--parallel-agents .jt { --wall: #27384a; --low: #1f2e3e; --wood: #6b4529; --wood-2: #4e301b; --wood-3: #855a37; --line: #4b6072; --mat: #d9d2c2; --air: rgba(190, 220, 245, .55); }
+.ed--parallel-agents .jt-f { transform-origin: var(--o); }
+.ed--parallel-agents .jt__lap { position: absolute; inset: 0; transform-origin: 0 86%; will-change: transform; }
+.ed--parallel-agents .jt__a, .ed--parallel-agents .jt__r, .ed--parallel-agents .jt__p { will-change: transform; }
+.ed--parallel-agents .jt__a--h { transform-origin: 50% 0; } .ed--parallel-agents .jt[data-fly] .jt__a--h .pa-r__a { transform-box: fill-box; transform-origin: 50% 0; transform: rotate(168deg); }
+.ed--parallel-agents .jt__r { z-index: 5; } .ed--parallel-agents .jt__p { z-index: 6; }
+.ed--parallel-agents .jt__air { opacity: calc(var(--w, 0)); } .ed--parallel-agents .jt-j { stroke-dasharray: 34 22; animation: jt-air .28s linear infinite; animation-delay: calc(var(--i) * -.07s); }
+@keyframes jt-air { to { stroke-dashoffset: -56; } }
+.ed--parallel-agents :is(.jt-fan, .jt-sec) { transform-origin: 0 0; }
+.ed--parallel-agents :is(.jt-lid, .jt-u, .jt-sw, .jt-o) { display: none; } .ed--parallel-agents .jt[data-away] :is(.jt-lid, .jt-u) { display: inline; } .ed--parallel-agents .jt[data-away] .jt-eye { display: none; } .ed--parallel-agents .jt:not([data-away]) :is(.jt-sw, .jt-o) { display: inline; }
+@media (max-width: 819px) { .ed--parallel-agents .jt .pa-s { --k: .52; } .ed--parallel-agents .jt__t--l { margin-left: 256px; } .ed--parallel-agents .jt__t--r { margin-left: -256px; } .ed--parallel-agents .jt__q--1 { margin-left: -150px !important; } .ed--parallel-agents .jt__q--2 { margin-left: -130px !important; } }
+@media (prefers-reduced-motion: reduce) { .ed--parallel-agents .jt-j { animation: none; } }
+
+/* ── The choice: ten in a bed ── */
+.ed--parallel-agents .bd { --wall: #6f7fbe; --stripe: #7888c6; --sill: #e8dcc6; --floor: #a77750; --floor-2: #8a5d3a; --rug: #c8553d; --board: #8a5a3a; --board-2: #6f4529; --quilt: #d8574b; --quilt-2: #e8796a; }
+:root[data-theme="dark"] .ed--parallel-agents .bd { --wall: #2a3260; --stripe: #2f3869; --sill: #b3a68e; --floor: #4d3524; --floor-2: #3a2617; --rug: #7d3327; --board: #5a3a26; --board-2: #452a1a; --quilt: #b8453b; --quilt-2: #c95f52; }
+.ed--parallel-agents .bd__quilt { z-index: 4; } .ed--parallel-agents .bd-c { fill: var(--c); transition: fill .3s; } .ed--parallel-agents .bd-d { fill: rgba(255, 255, 255, .5); } .ed--parallel-agents .bd-t { fill: none; stroke: rgba(40, 20, 30, .22); stroke-width: 5; stroke-linecap: round; }
+.ed--parallel-agents .bd[data-way="0"] .bd-c, .ed--parallel-agents .bd[data-way="3"] .bd-b:nth-of-type(-n + 5) .bd-c { fill: var(--quilt); } .ed--parallel-agents .bd[data-way="0"] .bd-c--2, .ed--parallel-agents .bd[data-way="3"] .bd-b:nth-of-type(-n + 5) .bd-c--2 { fill: var(--quilt-2); }
+.ed--parallel-agents .bd__h { z-index: 3; } .ed--parallel-agents .bd .pa-h__s { opacity: .4; transition: opacity .2s; } .ed--parallel-agents .bd [data-awake] .pa-h__s { opacity: 1; }
+.ed--parallel-agents .bd__w { z-index: 6; transform-origin: 50% 0; } .ed--parallel-agents .bd-feet { transform-origin: 0 0; }
+.ed--parallel-agents .bd__z { position: absolute; z-index: 5; font-size: 22px; font-weight: 600; font-style: normal; color: #fff; opacity: .9; animation: bd-z 2.6s linear infinite; animation-delay: calc(var(--i) * -.43s); } .ed--parallel-agents .bd__z[data-off] { visibility: hidden; }
+@keyframes bd-z { from { transform: translate(-6px, 14px) scale(.6); opacity: 0; } 30% { opacity: .9; } to { transform: translate(14px, -26px) scale(1.1); opacity: 0; } }
+.ed--parallel-agents .bd__j { z-index: 7; opacity: 0; } .ed--parallel-agents .bd__j[data-on] { opacity: 1; }
+.ed--parallel-agents .bd__f { position: absolute; z-index: 5; left: 0; top: 0; width: 20px; height: 9px; border-radius: 80% 20% 80% 20%; background: #fff; opacity: 0; }
+@media (max-width: 819px) { .ed--parallel-agents .bd .pa-s { --k: .62; } .ed--parallel-agents .bd__q:nth-of-type(1) { margin-left: -84px !important; } }
+@media (prefers-reduced-motion: reduce) { .ed--parallel-agents .bd__z { animation: none; } }
+
+/* ── The heart: a lift that is too full ── */
+.ed--parallel-agents .lf { --wall: #e9c7a4; --low: #c98f6b; --rail: #8a5f3c; --shaft: #4c4458; --front: #f3dcc0; --sign: #3a2620; --sign-2: #6b4a3c; --slab: #7a5138; --under: #5d3d2b; --door: #4f7f7a; --door-2: #3a625e; }
+:root[data-theme="dark"] .ed--parallel-agents .lf { --wall: #4a3329; --low: #38251d; --rail: #6b4a30; --shaft: #1f1b29; --front: #59402f; --sign: #fbeedd; --sign-2: #dcc3ab; --slab: #2b1c14; --under: #1e130d; --door: #2d4f4c; --door-2: #1f3a38; }
+.ed--parallel-agents .lf .pa-v .lf-shaft-sign { fill: #fff; }
+.ed--parallel-agents .lf-lamp { fill: #ff4d3d; animation: lf-beep .9s steps(1) infinite; } .ed--parallel-agents .lf[data-ok] .lf-lamp { fill: #58c07c; animation: none; }
+@keyframes lf-beep { 0% { opacity: 1; } 69% { opacity: .25; } }
+.ed--parallel-agents .lf :is(.lf__c, .lf__g) { position: absolute; inset: 0; will-change: transform; } .ed--parallel-agents .lf .lf__c { z-index: 3; } .ed--parallel-agents .lf .lf__g { z-index: 3; } .ed--parallel-agents .lf-pin { transform-origin: 0 0; } .ed--parallel-agents .lf-drum { transform-box: fill-box; transform-origin: center; }
+.ed--parallel-agents .lf .pa-w > .lf__h { position: absolute; left: -80px; bottom: calc(var(--h) * 1px - 470px); width: 160px; height: 154px; padding: 0; background: none; cursor: pointer; transform-origin: 50% 100%; border-radius: 14px; } .ed--parallel-agents .lf__h svg { display: block; width: 100%; height: 100%; overflow: visible; pointer-events: none; } .ed--parallel-agents .lf__h[data-gone] { visibility: hidden; } .ed--parallel-agents .lf__h:disabled { cursor: default; }
+.ed--parallel-agents .lf__h:not(:disabled):hover svg { filter: brightness(1.08); }
+.ed--parallel-agents .lf .pa-v--f { z-index: 2; }
+@media (max-width: 819px) { .ed--parallel-agents .lf .pa-s { --k: .5; } .ed--parallel-agents .lf__q:nth-of-type(2) { margin-left: 235px !important; } .ed--parallel-agents .lf__q:nth-of-type(3) { margin-left: -285px !important; } .ed--parallel-agents .lf__deck { width: 210px !important; margin-left: 45px; } }
+@media (prefers-reduced-motion: reduce) { .ed--parallel-agents .lf-lamp { animation: none; } }
+.ed--parallel-agents .lf-cage { transform: translateX(calc(var(--s) * 560px)); } .ed--parallel-agents .lf-cage__b { transform-origin: 0 0; }
+@media (max-width: 819px) { .ed--parallel-agents .lf-cage { transform: translateX(calc(var(--s) * 352px)); } .ed--parallel-agents .lf-cage__b { transform: scaleX(.55); } .ed--parallel-agents .lf-plant { display: none; } }
+
+/* ── The same code everywhere: four pens on one ruler ── */
+.ed--parallel-agents .pn { --wall: #e4dcc8; --board: #2f5d4c; --desk: #d9a768; --desk-2: #b9854b; --desk-3: #ebc288; --dark: #4a3a30; }
+:root[data-theme="dark"] .ed--parallel-agents .pn { --wall: #3a352b; --board: #1f3f34; --desk: #7d5935; --desk-2: #5e4024; --desk-3: #976d43; --dark: #1f1712; }
+.ed--parallel-agents .pn__b { z-index: 2; } .ed--parallel-agents .pn__b b { position: absolute; left: 0; right: 0; bottom: 10px; text-align: center; font-size: 15px; font-weight: 500; color: #4a6188; }
+.ed--parallel-agents .pn__l { position: absolute; left: 44px; top: 16px; display: grid; grid-auto-rows: 30px; font-size: 16px; font-style: italic; font-weight: 500; line-height: 30px; letter-spacing: -.01em; color: #24418c; white-space: pre; } .ed--parallel-agents .pn__l > span { height: 30px; }
+.ed--parallel-agents .pn__pens { position: absolute; z-index: 5; left: 0; top: 0; width: 0; height: 0; } .ed--parallel-agents .pn__pens .pa-p { bottom: 0 !important; margin-left: 6px; transform: none; } .ed--parallel-agents .pn__rod { top: 0; bottom: auto; }
+.ed--parallel-agents .pn__f { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 26px auto 0; padding: 0 var(--gutter); } .ed--parallel-agents .pn__f label { font-size: 16px; font-weight: 500; }
+.ed--parallel-agents .pn__f input { width: min(320px, 60vw); min-height: 46px; padding: 0 16px; border: 0; border-radius: 14px; font: inherit; font-size: 16px; color: var(--fg); background: var(--fill); box-shadow: inset 0 0 0 1px var(--line-2); } .ed--parallel-agents .pn__f input::placeholder { color: var(--fg-2); opacity: 1; } .ed--parallel-agents .pn__f input:focus-visible { outline: 3px solid var(--azure); outline-offset: 2px; }
+@media (max-width: 819px) { .ed--parallel-agents .pn .pa-s { --k: .56; --cam: 380; } .ed--parallel-agents .pn__q { display: none; } }
+.ed--parallel-agents .pn__me .pa-r__a--2 { transform-box: fill-box; transform-origin: 0 10%; transform: rotate(-62deg); }
+
+/* ── Both changed it: a snowman and two hats ── */
+.ed--parallel-agents .sn { --sky: #bfdcf0; --far: #dcebf6; --snow: #f7fbff; --snow-2: #e2edf7; --tree: #5d8f86; --post: #a5714a; --post-2: #855836; --light: #ffe6a0; }
+:root[data-theme="dark"] .ed--parallel-agents .sn { --sky: #1e2c4c; --far: #2c3d62; --snow: #a9bbd8; --snow-2: #8fa3c4; --tree: #24403f; --post: #6b4931; --post-2: #523622; --light: #ffd77a; }
+.ed--parallel-agents .sn :is(.sn__a, .sn__hat) { will-change: transform; } .ed--parallel-agents .sn__a { z-index: 3; } .ed--parallel-agents .sn__man { z-index: 4; } .ed--parallel-agents .sn__hat { z-index: 5; }
+.ed--parallel-agents .sn__a .pa-r__a { transform-box: fill-box; transform-origin: 50% 6%; } .ed--parallel-agents .sn__a[data-up] .pa-r__a { transform: rotate(158deg); } .ed--parallel-agents .sn__a[data-up] .pa-r__a--2 { transform: rotate(-158deg); }
+.ed--parallel-agents .sn-f { animation: sn-f 7s linear infinite; animation-delay: calc(var(--i) * -.61s); } @keyframes sn-f { from { transform: translateY(-40px); } to { transform: translate(26px, 540px); } }
+.ed--parallel-agents [data-down] .sn-st { opacity: 0; } .ed--parallel-agents .sn-o { display: none; } .ed--parallel-agents .sn[data-ask] .sn-o { display: inline; } .ed--parallel-agents .sn[data-ask] .sn-g { display: none; }
+@media (max-width: 819px) { .ed--parallel-agents .sn .pa-s { --k: .72; } .ed--parallel-agents .sn__q { margin-inline: -74px !important; } }
+@media (prefers-reduced-motion: reduce) { .ed--parallel-agents .sn-f { animation: none; } }
+
+/* ── Which computer: who takes the dog? ── */
+.ed--parallel-agents .dg { --sky: #f4b48f; --sky-2: #f9d3a6; --walk: #b9aebf; --kerb: #d9d0de; --road: #6d6580; --pane: #4b4568; }
+:root[data-theme="dark"] .ed--parallel-agents .dg { --sky: #352a55; --sky-2: #5b3d63; --walk: #4f4765; --kerb: #6a6184; --road: #2b2640; --pane: #262140; }
+.ed--parallel-agents .dg-win { fill: var(--pane); transition: fill .25s; } .ed--parallel-agents .dg-h[data-in] .dg-win { fill: #ffe09a; } .ed--parallel-agents .dg-dogs { opacity: 0; transition: opacity .2s; } .ed--parallel-agents .dg-h[data-full] .dg-dogs { opacity: 1; }
+.ed--parallel-agents .dg-door { transform-box: fill-box; transform-origin: 0 50%; transition: transform .22s; } .ed--parallel-agents .dg-h[data-open] .dg-door { transform: scaleX(.16); }
+.ed--parallel-agents .dg-neon { opacity: .28; } .ed--parallel-agents .dg-h[data-in] .dg-neon { opacity: 1; }
+.ed--parallel-agents :is(.dg__a, .dg__d, .dg__x) { z-index: 6; will-change: transform; } .ed--parallel-agents .dg__d { z-index: 7; }
+.ed--parallel-agents .dg-l { transform-box: fill-box; transform-origin: 50% 0; } .ed--parallel-agents .dg-t { transform-box: fill-box; transform-origin: 100% 100%; animation: dg-t .3s ease-in-out infinite alternate; } @keyframes dg-t { from { transform: rotate(-14deg); } to { transform: rotate(20deg); } }
+.ed--parallel-agents .dg__c { position: absolute; z-index: 8; left: 0; bottom: 0; padding: 5px 11px 6px; border-radius: 9px; font: 500 calc(15px / min(1, var(--k) * 1.15)) 'JetBrains Mono', ui-monospace, monospace; color: #fff; background: #17181d; white-space: nowrap; }
+.ed--parallel-agents .dg__n { position: absolute; bottom: calc(var(--h) * 1px - 566px); width: 200px; text-align: center; font-size: calc(17px / min(1, var(--k) * 1.12)); font-weight: 500; color: #fff; }
+@media (max-width: 819px) { .ed--parallel-agents .dg .pa-s { --k: .66; } }
+@media (prefers-reduced-motion: reduce) { .ed--parallel-agents .dg-t { animation: none; } }
+
+/* ── What the agent sees: the app's session between a sleeping laptop and a computer at work ── */
+.ed--parallel-agents .rn__s { position: relative; width: min(1120px, 100% - 2 * var(--gutter)); margin: 0 auto; display: grid; grid-template-columns: 200px minmax(0, 640px) 118px; justify-content: space-between; align-items: end; gap: 24px; }
+.ed--parallel-agents .rn__lap { position: relative; background: none; } .ed--parallel-agents .rn__lap svg, .ed--parallel-agents .rn__tow svg { display: block; width: 100%; }
+.ed--parallel-agents .rn__lap b { position: absolute; right: 18px; top: -26px; font-size: 22px; font-weight: 600; color: var(--fg-2); animation: bd-z 2.6s linear infinite; } .ed--parallel-agents .rn__lap b + b { animation-delay: -1.3s; }
+.ed--parallel-agents .rn__w { box-shadow: var(--rise); border-radius: 18px; } .ed--parallel-agents .rn__w .aui-body { min-height: 352px; padding-top: 22px; align-content: start; } .ed--parallel-agents .rn__s i { font-style: normal; } .ed--parallel-agents .rn .aui-you { align-self: start; }
+.ed--parallel-agents .rn .aui-tool__row { flex-wrap: wrap; } .ed--parallel-agents .rn .aui-tool__d code { font-size: 13.5px; background: none; padding: 0; } .ed--parallel-agents .rn__at { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; font-size: 14px; color: var(--fg); } .ed--parallel-agents .rn__st { display: inline-flex; width: 18px; justify-content: center; }
+.ed--parallel-agents .rn__o { display: grid; margin: 10px 0 0; padding: 14px 16px; border-radius: 12px; background: var(--fill); font: 13.5px/1.65 'JetBrains Mono', ui-monospace, monospace; color: var(--fg-2); white-space: pre-wrap; overflow-wrap: anywhere; } .ed--parallel-agents .rn__o i { font-style: normal; color: var(--live-ink, var(--fg)); } .ed--parallel-agents .rn__o em { font-style: normal; color: var(--rose); } .ed--parallel-agents .rn__o b { font-weight: 500; color: var(--fg); }
+.ed--parallel-agents .rn [data-later] { visibility: hidden; }
+@media (max-width: 1000px) { .ed--parallel-agents .rn__s { grid-template-columns: minmax(0, 1fr) auto; } .ed--parallel-agents .rn__w { grid-column: 1 / -1; } .ed--parallel-agents .rn__lap { width: 130px; order: 1; } .ed--parallel-agents .rn__tow { width: 74px; order: 2; } }
+@media (prefers-reduced-motion: reduce) { .ed--parallel-agents .rn__lap b { animation: none; } }
+
+/* ── Set it once: the app's Workers page, and the reason beside it ── */
+.ed--parallel-agents .st { width: min(1080px, 100% - 2 * var(--gutter)); margin: 0 auto; }
+.ed--parallel-agents .st__g { display: grid; grid-template-columns: minmax(0, 620px) minmax(0, 400px); justify-content: center; align-items: center; gap: 32px; }
+.ed--parallel-agents .st .aui { box-shadow: var(--rise); border-radius: 18px; } .ed--parallel-agents .st__sw { display: grid; place-items: center; min-width: 48px; min-height: 40px; border-radius: 12px; cursor: pointer; } .ed--parallel-agents .st button:focus-visible { outline: 3px solid var(--azure); outline-offset: 2px; }
+.ed--parallel-agents .st .pa-k { margin: 0; padding: 3px; border-radius: 13px; flex-wrap: nowrap; max-width: none; } .ed--parallel-agents .st .pa-k button { min-height: 40px; padding: 0 12px; border-radius: 10px; font-size: 14px; white-space: nowrap; }
+.ed--parallel-agents .st .aui-row { flex-wrap: wrap; } .ed--parallel-agents .st .aui-row small { white-space: normal; overflow: visible; display: block; } .ed--parallel-agents .st .aui-row__t { flex: 1 1 200px; }
+.ed--parallel-agents .st__why ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; } .ed--parallel-agents .st__why li { display: grid; grid-template-columns: 1fr auto 18px; align-items: center; gap: 12px; margin: 0; min-height: 46px; padding: 0 14px; border-radius: 12px; font-size: 15px; color: var(--fg-2); transition: background .25s, color .25s; } .ed--parallel-agents .st__why li b { font-weight: 500; } .ed--parallel-agents .st__why li svg { opacity: 0; }
+.ed--parallel-agents .st__why li[data-by] { background: var(--fill-2); color: var(--fg); } .ed--parallel-agents .st__why li[data-by] svg { opacity: 1; } .ed--parallel-agents .st__why .aui-sheet__h b { font-size: 21px; letter-spacing: -.02em; } .ed--parallel-agents .st__r { display: block; min-height: 2.9em; }
+.ed--parallel-agents .st__o { margin-top: 14px; } .ed--parallel-agents .st__o .pa-k { width: 100%; } .ed--parallel-agents .st__o .pa-k button { flex: 1; }
+@media (max-width: 900px) { .ed--parallel-agents .st__g { grid-template-columns: minmax(0, 1fr); } .ed--parallel-agents .st__why { order: -1; } }
+
+/* ── Two tables: what goes and what stays, and which way suits you ── */
+.ed--parallel-agents .tb { width: min(1120px, 100% - 2 * var(--gutter)); margin: 0 auto; }
+.ed--parallel-agents .tb table { width: 100%; border-collapse: collapse; font-size: 15.5px; line-height: 1.45; } .ed--parallel-agents .tb caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.ed--parallel-agents .tb :is(th, td) { padding: 15px 22px 15px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; font-weight: 400; color: var(--fg-2); } .ed--parallel-agents .tb th { font-weight: 500; color: var(--fg); } .ed--parallel-agents .tb thead th { font-size: 17px; letter-spacing: -.012em; }
+.ed--parallel-agents #goes-and-stays td:nth-child(2) { width: 130px; font-weight: 500; color: var(--fg); } .ed--parallel-agents #goes-and-stays th[scope="row"] { width: 32%; } .ed--parallel-agents #which-way :is(td, thead th:not(:first-child)) { width: 20.500%; }
+@media (max-width: 819px) {
+  .ed--parallel-agents .tb thead { display: none; } .ed--parallel-agents .tb :is(table, tbody, tr) { display: block; } .ed--parallel-agents .tb tr { padding: 18px 0; border-bottom: 1px solid var(--line); } .ed--parallel-agents .tb :is(th, td) { display: block; width: auto !important; padding: 3px 0; border: 0; }
+  .ed--parallel-agents .tb th { font-size: 17px; } .ed--parallel-agents #which-way td { display: grid; grid-template-columns: 124px 1fr; gap: 12px; } .ed--parallel-agents #which-way td::before { content: attr(data-h); color: var(--fg); }
+}

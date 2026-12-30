@@ -479,7 +479,7 @@ describe('theme profile library Action ingress', () => {
         } finally { standardCleanup(); await account.dispose(); }
     });
 
-    it('lists the surfaces Custom CSS can address and appends a selector for the one pressed', async () => {
+    it('lists the surfaces Custom CSS can address and appends the chosen selector', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ customThemeCss: { enabled: true, css: '' } }) });
         try {
             const screen = await renderSettingsView(React.createElement(CustomThemeCssSection));
@@ -490,11 +490,15 @@ describe('theme profile library Action ingress', () => {
             const composer = screen.findAllByProps({ testID: 'settings-theme-surface-composer' })
                 .find(node => typeof node.props.onPress === 'function')!;
             await act(async () => { await composer.props.onPress(); });
+            const rootOption = 'settings-theme-surface-composer-root-base';
+            await vi.waitFor(() => expect(screen.findByTestId(rootOption)).not.toBeNull());
+            expect(screen.findAllByProps({ testID: 'settings-appearance-customCss-save' })).toHaveLength(0);
+            await screen.pressByTestIdAsync(rootOption);
             // The selector becomes an unsaved draft: Save appears.
             await vi.waitFor(() => expect(screen.findAllByProps({ testID: 'settings-appearance-customCss-save' }).length).toBeGreaterThan(0));
             const editor = screen.findAllByProps({ testID: 'settings-appearance-customCss-editor' })
                 .find(node => typeof node.props.onChange === 'function')!;
-            expect(editor.props.value).toContain('[data-surface="composer"] {');
+            expect(editor.props.value).toContain('[data-surface="composer"][data-part="root"] {');
         } finally { standardCleanup(); await account.dispose(); }
     });
 });

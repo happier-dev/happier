@@ -11,11 +11,12 @@ import { resolveLimitTable } from "@/app/plans/accountLimits";
 import { readArtifactStorageEnv } from "@/app/features/catalog/readFeatureEnv";
 import { approvalStoredKindPrefixes, approvalStoredKinds, artifactOrdinarySqlPredicate, artifactVisibleWhere,
     isApprovalStoredKind, viewerMayTrimArtifactRevisions } from "./artifactClassification";
-import { decodeArtifactKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { decodeArtifactKindV1, DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { viewerMayRemoveDiscussionAttachment } from '@/app/discussions/attachmentRemovalAuthority';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import { storePlainArtifactDbBytes, type ArtifactStorageOwner } from "./artifactStoredContent";
 import { selectArtifactOrphanBlobs } from "./artifactOrphanBlobs";
+import { addArtifactDesignBuildBlobIds, artifactDesignBuildBlobIndexContains } from './artifactDesignBuildReferences';
 import { selectArtifactRevisionEvictions, type ArtifactRevisionTime } from "./revisionRetention";
 import { accountAvatarObjectPrefix } from '@/app/account/profile/accountAvatar';
 import { publicProfilePictureAppliedReuseKey, publicProfilePictureRejectedReuseKey,
@@ -68,13 +69,17 @@ function artifactBillingSqlPredicate(dialect: ReturnType<typeof storageSql>) {
 
 /** Each persisted blob contributes once, independently of how many versions reference it. */
 function artifactByteRows(scope: Sql, splitHistory = false) {
-    const { sql, identifier: name, bytes } = storageSql();
+    const dialect = storageSql();
+    const { sql, identifier: name, bytes } = dialect;
     const historyHead = splitHistory ? sql.sql`, 0 AS history` : sql.empty;
     const historyRevision = splitHistory ? sql.sql`, 1` : sql.empty;
     const historyBlob = splitHistory ? sql.sql`, CASE WHEN
         (a.${name("currentBlobId")} IS NULL OR a.${name("currentBlobId")} <> b.${name("id")})
         AND EXISTS (SELECT 1 FROM ${name("ArtifactRevision")} retained
             WHERE retained.${name("artifactId")} = a.${name("id")} AND retained.${name("blobId")} = b.${name("id")})
+        AND NOT EXISTS (SELECT 1 FROM ${name("ArtifactDesignBuild")} d
+            WHERE d.${name("artifactId")} = a.${name("id")} AND d.${name("deletedAt")} IS NULL
+            AND ${artifactDesignBuildBlobIndexContains(dialect, sql.sql`d.${name("blobIds")}`, sql.sql`b.${name("id")}`)})
         THEN 1 ELSE 0 END` : sql.empty;
     return sql.sql`
         SELECT a.${name("id")} AS ${name("artifactId")}, a.${name("accountId")} AS ${name("accountId")},
@@ -88,7 +93,11 @@ function artifactByteRows(scope: Sql, splitHistory = false) {
         UNION ALL
         SELECT b.${name("artifactId")}, a.${name("accountId")}, b.${name("storedSizeBytes")} ${historyBlob}
         FROM ${name("ArtifactBlob")} b INNER JOIN ${name("Artifact")} a ON b.${name("artifactId")} = a.${name("id")}
-        WHERE ${scope}`;
+        WHERE ${scope}
+        UNION ALL
+        SELECT d.${name("artifactId")}, a.${name("accountId")}, d.${name("storedSizeBytes")} ${splitHistory ? sql.sql`, 0` : sql.empty}
+        FROM ${name("ArtifactDesignBuild")} d INNER JOIN ${name("Artifact")} a ON d.${name("artifactId")} = a.${name("id")}
+        WHERE d.${name("deletedAt")} IS NULL AND ${scope}`;
 }
 
 function communityListingByteRows(scope: Sql) {
@@ -102,6 +111,14 @@ function communityListingByteRows(scope: Sql) {
         SELECT a.${name("publisherAccountId")}, m.${name("byteSize")}
         FROM ${name("CommunityIndexListingMedia")} m INNER JOIN ${name("CommunityIndexListing")} a
             ON m.${name("listingId")} = a.${name("id")}
+        WHERE ${scope}`;
+}
+
+function workflowRunFileByteRows(scope: Sql) {
+    const { sql, identifier: name } = storageSql();
+    return sql.sql`
+        SELECT a.${name("accountId")} AS ${name("accountId")}, f.${name("storedSizeBytes")} AS ${name("contentBytes")}
+        FROM ${name("WorkflowRunFile")} f INNER JOIN ${name("AutomationRun")} a ON f.${name("runId")} = a.${name("id")}
         WHERE ${scope}`;
 }
 
@@ -124,6 +141,8 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
                 ${communityListingByteRows(chunk
                     ? sql.sql`a.${identifier("publisherAccountId")} IN (${sql.join(chunk)})`
                     : sql.sql`a.${identifier("publisherAccountId")} IS NOT NULL`)}
+                UNION ALL
+                ${workflowRunFileByteRows(accounts)}
             ) content GROUP BY ${identifier("accountId")}`);
     };
     if (!accountIds) {
@@ -131,9 +150,9 @@ export async function readArtifactBytesByAccountInTx(tx: Tx, accountIds?: readon
         return new Map(rows.map(row => [row.accountId, storageSize(row.usedBytes)]));
     }
     const uniqueAccountIds = [...new Set(accountIds)];
-    const fixedBindings = 3 * billed.values.length;
+    const fixedBindings = 4 * billed.values.length;
     const bytesByAccount = new Map<string, number>();
-    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 5, fixedBindings })) {
+    for (const chunk of portableQueryChunks({ values: uniqueAccountIds, bindingsPerValue: 7, fixedBindings })) {
         for (const row of await queryScope(chunk)) {
             bytesByAccount.set(row.accountId, storageSize(row.usedBytes));
         }
@@ -217,6 +236,8 @@ async function countArtifactStorageInTx(tx: Tx, owner: ArtifactOwnerV1, { config
     const publishedByAccount = accountScope(sql.sql`a.${identifier("publisherAccountId")}`);
     if (publishedByAccount) byteRows.push(sql.sql`SELECT ${identifier("contentBytes")}
         FROM (${communityListingByteRows(publishedByAccount)}) community`);
+    if (ownedByAccount) byteRows.push(sql.sql`SELECT ${identifier("contentBytes")}
+        FROM (${workflowRunFileByteRows(ownedByAccount)}) run_files`);
     const rows = await tx.$queryRaw<Array<{ usedBytes: ByteCount }>>(sql.sql`
         ${billedAccounts}
         SELECT COALESCE(SUM(${identifier("contentBytes")}), 0) AS ${identifier("usedBytes")}
@@ -487,6 +508,9 @@ export async function readStorageInventoryInTx(tx: Tx, accountId: string, select
             UNION ALL
             SELECT ${name("contentBytes")}
             FROM (${communityListingByteRows(sql.sql`a.${name("publisherAccountId")} = ${accountId}`)}) listings
+            UNION ALL
+            SELECT ${name("contentBytes")}
+            FROM (${workflowRunFileByteRows(sql.sql`a.${name("accountId")} = ${accountId}`)}) run_files
         ) quota_content` : sql.empty;
     const totals = sql.sql`
         SELECT 'summary' AS ${name('rowType')}, kind,
@@ -536,10 +560,11 @@ export async function readArtifactStoredSizesInTx(tx: Tx, admittedIds: readonly 
     const { sql, identifier: name } = storageSql();
     const uniqueIds = [...new Set(admittedIds)];
     const sizes = new Map<string, number>();
-    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 3, fixedBindings: 0 })) {
+    for (const chunk of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1 })) {
         const rows = await tx.$queryRaw<Array<{ artifactId: string; storedSizeBytes: ByteCount }>>(sql.sql`
+            WITH admitted AS (SELECT ${name("id")} FROM ${name("Artifact")} WHERE ${name("id")} IN (${sql.join([...chunk])}))
             SELECT ${name("artifactId")}, SUM(${name("contentBytes")}) AS ${name("storedSizeBytes")}
-            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (${sql.join([...chunk])})`)}) content
+            FROM (${artifactByteRows(sql.sql`a.${name("id")} IN (SELECT ${name("id")} FROM admitted)`)}) content
             GROUP BY ${name("artifactId")}`);
         for (const row of rows) sizes.set(row.artifactId, storageSize(row.storedSizeBytes));
     }
@@ -567,6 +592,7 @@ type ExistingArtifactBudgetProjection = Readonly<{
     currentBlobId?: string | null;
     nextBlobId?: string | null;
     blobBytesDelta?: number;
+    designBuildBytesDelta?: number;
 }>));
 
 type ArtifactStorageProjectionInput = ArtifactStorageOwner & Readonly<{ nextKind: string | null }>
@@ -574,6 +600,18 @@ type ArtifactStorageProjectionInput = ArtifactStorageOwner & Readonly<{ nextKind
 
 export async function checkArtifactStorageBudgetInTx(tx: Tx, input: ArtifactStorageProjectionInput, env?: NodeJS.ProcessEnv): Promise<ArtifactQuotaExceeded | null> {
     return (await projectArtifactStorageWriteInTx(tx, input, env)).quota;
+}
+
+/** A new Build charges its manifest and only its newly stored pictures. */
+export async function checkArtifactDesignBuildAppendBudgetInTx(tx: Tx, input: Readonly<{
+    owner: ArtifactOwnerV1; artifactId: string; kind: string | null; additionalStoredBytes: number;
+}>): Promise<ArtifactQuotaExceeded | null> {
+    const budget = await readArtifactBudgetInTx(tx, input.owner, await readHomeEffectiveEnv({ tx }));
+    if (budget.config.documentLimitBytes === null && budget.limitBytes === null) return null;
+    const sizes = await readArtifactStoredSizesInTx(tx, [input.artifactId]);
+    const documentBytes = storageSize((sizes.get(input.artifactId) ?? 0) + input.additionalStoredBytes);
+    return checkProjectedArtifactLimitsInTx(tx, input.owner, budget, documentBytes, input.additionalStoredBytes,
+        !isApprovalStoredKind(input.kind));
 }
 
 /** Project the write before it changes the head, history or cursor. */
@@ -622,6 +660,12 @@ export async function projectArtifactStorageWriteInTx(tx: Tx, input: ArtifactSto
             if (row.blobId) retainedIds.add(row.blobId);
         }
     }
+    const builds = decodeArtifactKindV1(input.currentKind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
+        ? await tx.artifactDesignBuild.findMany({
+            where: { artifactId: input.artifactId, deletedAt: null }, select: { blobIds: true, storedSizeBytes: true },
+        }) : [];
+    addArtifactDesignBuildBlobIds(retainedIds, builds);
+    const buildBytes = storageSize(builds.reduce((sum, build) => sum + build.storedSizeBytes, 0n));
     const currentRevisionBytes = storageSize(currentRevisionBytesRaw);
     const retainHead = input.displacedRevision && !revisionEvictions?.has(input.displacedRevision.bodyVersion);
     const revisionBytesDelta = retainedRevisionBytes - currentRevisionBytes
@@ -640,20 +684,34 @@ export async function projectArtifactStorageWriteInTx(tx: Tx, input: ArtifactSto
     const currentBlobBytes = storageSize(currentBlobBytesRaw);
     const projectedBlobBytes = storageSize(retainedBlobBytes
         + (input.candidateBlobBytes ?? 0) + (input.blobBytesDelta ?? 0));
-    const documentBytes = storageSize(headBytes + currentRevisionBytes + revisionBytesDelta + projectedBlobBytes);
+    const documentBytes = storageSize(headBytes + currentRevisionBytes + revisionBytesDelta + projectedBlobBytes
+        + buildBytes + (input.designBuildBytesDelta ?? 0));
     const currentBytes = (input.currentHeaderBytes ?? 0) + (input.currentBodyBytes ?? 0) + (input.currentProvenanceBytes ?? 0)
-        + currentRevisionBytes + currentBlobBytes;
+        + currentRevisionBytes + currentBlobBytes + buildBytes;
     return { quota: await checkProjectedArtifactLimitsInTx(tx, owner, budget, documentBytes,
         documentBytes - (isApprovalStoredKind(input.currentKind) ? 0 : currentBytes), enforceAccountLimit), revisionEvictions };
 }
 
 async function checkProjectedArtifactLimitsInTx(tx: Tx, owner: ArtifactOwnerV1, budget: ArtifactBudget,
     documentBytes: number, billedBytesDelta: number, enforceAccountLimit: boolean): Promise<ArtifactQuotaExceeded | null> {
-    const { config, limitBytes } = budget;
+    const { config } = budget;
     if (config.documentLimitBytes !== null && documentBytes > config.documentLimitBytes) {
         return { error: "quota_exceeded", budget: "document", limitBytes: config.documentLimitBytes, usedBytes: documentBytes };
     }
-    if (!enforceAccountLimit || limitBytes === null) return null;
+    return enforceAccountLimit ? checkProjectedArtifactAccountLimitInTx(tx, owner, budget, billedBytesDelta) : null;
+}
+
+export async function checkWorkflowRunFileStorageBudgetInTx(tx: Tx, accountId: string, storedBytes: number) {
+    const owner = { kind: 'account', accountId } as const;
+    const budget = await readArtifactBudgetInTx(tx, owner, await readHomeEffectiveEnv({ tx }));
+    return checkProjectedArtifactAccountLimitInTx(tx, owner, budget, storedBytes);
+}
+
+async function checkProjectedArtifactAccountLimitInTx(
+    tx: Tx, owner: ArtifactOwnerV1, budget: ArtifactBudget, billedBytesDelta: number,
+): Promise<ArtifactQuotaExceeded | null> {
+    const { limitBytes } = budget;
+    if (limitBytes === null) return null;
     const usage = await countArtifactStorageInTx(tx, owner, budget);
     const usedBytes = storageSize(usage.usedBytes + billedBytesDelta);
     return usedBytes > limitBytes
@@ -816,6 +874,18 @@ async function readArtifactTrimPreviewsInTx(tx: Tx, artifacts: readonly Artifact
                 break;
         }
     }
+    const buildArtifactIds = artifacts.filter(({ kindHint }) => kindHint === DESIGN_WORK_ARTIFACT_KIND_V1).map(({ id }) => id);
+    for (const ids of portableQueryChunks({ values: buildArtifactIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+        const builds = await tx.artifactDesignBuild.findMany({
+            where: { artifactId: { in: [...ids] }, deletedAt: null }, select: { artifactId: true, blobIds: true },
+        });
+        const keptByArtifact = new Map<string, Set<string>>();
+        for (const build of builds) {
+            const kept = keptByArtifact.get(build.artifactId) ?? new Set(byArtifact.get(build.artifactId)!.keptBlobIds);
+            keptByArtifact.set(build.artifactId, addArtifactDesignBuildBlobIds(kept, [build]));
+        }
+        for (const [id, kept] of keptByArtifact) byArtifact.get(id)!.keptBlobIds = [...kept];
+    }
     return new Map([...byArtifact].map(([id, { headBlobId, keptBlobIds, blobs, revisionBytes }]) => {
         const orphanBytes = selectArtifactOrphanBlobs(blobs, headBlobId, keptBlobIds)
             .reduce((total, blob) => total + blob.bytes, 0);
@@ -830,6 +900,7 @@ export async function retainArtifactBodyRevisionInTx(tx: Tx, input: Readonly<{
     artifactId: string;
     bodyVersion: number;
     body: Uint8Array;
+    bodyWrittenBy: string | null;
     provenance?: Uint8Array | null;
     blobId?: string | null;
     createdAt: Date;

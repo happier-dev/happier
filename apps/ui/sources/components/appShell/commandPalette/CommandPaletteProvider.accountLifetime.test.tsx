@@ -2,8 +2,9 @@ import { act } from 'react-test-renderer';
 import * as React from 'react';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { buildDeferredDaemonProjectionSections, DaemonContributionRegistryProjectionDescribeResponseSchema, DaemonProjectionSectionBodyResponseSchema, PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { manifest as e2bManifest, MACHINE_PROVISIONER } from '@happier-dev/plugins-machine-e2b';
 
 import { createDeferred, createHydratedPlainMachineFixture, createSessionFixture, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -175,11 +176,26 @@ it('localizes an Account release Action in Home Search and retires its removed f
         dangerLevel: 'safe', available: true,
         inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
     } satisfies PluginUiActionProjection;
+    const e2bOptions = e2bManifest.contributes.actions?.find(action => action.id === MACHINE_PROVISIONER.actions.options);
+    if (!e2bOptions) throw new Error('Expected the E2B options Action in the manifest');
+    const e2bCustody = { ...sourceCustody, pluginId: e2bManifest.id };
+    const e2bOrigin = { ...hostAccountOrigin, custodyId: 'machine-e2b-release', sourceCustody: e2bCustody };
+    const e2bAction = {
+        ...PluginProjectedActionV2Schema.parse({
+            id: e2bOptions.id, pluginId: e2bManifest.id, occurrenceId: e2bOrigin.custodyId,
+            title: e2bOptions.title, scopes: e2bOptions.scopes, surfaces: e2bOptions.surfaces,
+            placementBindings: e2bOptions.placementBindings, execution: e2bOptions.execution,
+            dangerLevel: e2bOptions.dangerLevel, available: true,
+        }),
+        hostAccountOrigin: e2bOrigin,
+    } satisfies PluginUiActionProjection;
     const declaration = normalizePluginUiProjection({ v: 2, generation: 1,
-        installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
+        installedPackagesById: { [e2bManifest.id]: { id: e2bManifest.id, displayName: 'E2B Machines',
+            enabled: true, version: e2bManifest.version, source: { kind: 'archive', locator: 'machine-e2b.tgz' },
+            occurrenceId: e2bOrigin.custodyId, sourceCustody: e2bCustody }, [pluginId]: { id: pluginId, displayName: 'Account Search', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-search.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
-        actionsById: { [`${pluginId}/echo`]: action },
+        actionsById: { [`${pluginId}/echo`]: action, [`${e2bManifest.id}/${e2bOptions.id}`]: e2bAction },
     });
     let projection = { ...declaration, translationsByPluginId: { [pluginId]: {
         id: 'echo-translations', pluginId, contributionKind: 'translations' as const, locales: ['de'],
@@ -244,15 +260,18 @@ it('keeps an Action opened from Home Search current after the palette is dismiss
     const pluginId = 'qa.account-dismissed';
     const sourceCustody = { kind: 'account_release' as const, pluginId, version: '1.0.0', archiveDigestSha256: `sha256:${'b'.repeat(64)}` };
     const hostAccountOrigin = { serverId, accountId: lifetime.scope.accountId, custodyId: 'account-dismissed-release', sourceCustody };
+    const actionProjection = {
+        id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
+        hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
+        execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
+        dangerLevel: 'safe', available: true,
+        inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] },
+    } satisfies PluginUiActionProjection;
     const projection = normalizePluginUiProjection({ v: 2, generation: 1,
         installedPackagesById: { [pluginId]: { id: pluginId, displayName: 'Account Dismissed', enabled: true, version: '1.0.0',
             source: { kind: 'archive', locator: 'account-dismissed.tgz' }, occurrenceId: hostAccountOrigin.custodyId, sourceCustody } },
         agentsById: {}, resourcesById: {}, settingsById: {}, diagnostics: [], familiesById: {},
-        actionsById: { [`${pluginId}/echo`]: { id: 'echo', pluginId, occurrenceId: hostAccountOrigin.custodyId,
-            hostAccountOrigin, title: 'Account Dismissed Echo', scopes: ['global'], surfaces: ['ui'], placementBindings: ['commandPalette'],
-            execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'echo' }, invokingUi: true },
-            dangerLevel: 'safe', available: true,
-            inputHints: { fields: [{ path: 'message', title: 'Message', widget: 'text', required: true }] } } satisfies PluginUiActionProjection },
+        actionsById: { [`${pluginId}/echo`]: actionProjection },
     });
     let paletteShown = true;
     function Wrapper({ children }: React.PropsWithChildren) {

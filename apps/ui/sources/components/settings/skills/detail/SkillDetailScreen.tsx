@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { ArtifactNotFound } from '@/components/artifacts/ArtifactNotFound';
-import { homeShareLinkPath } from '@/components/artifacts/homeShareLinkPath';
 import { showArtifactCopyDestinationSheet } from '@/components/artifacts/owner/ArtifactCopyDestinationSheet';
 import { readArtifactAccessCapabilities } from '@/sync/domains/artifacts/artifactAccessCapabilities';
 import { useStore } from 'zustand';
@@ -63,6 +62,7 @@ import {
   skillHref,
   skillSource,
   skillDisplayDescription,
+  skillDisplayName,
 } from '../skillsCollectionModel';
 import { skillStatus } from '../status/skillStatus';
 import { SkillDetailsDisclosure } from './SkillDetailsDisclosure';
@@ -274,7 +274,8 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
   const [repairingCopy, setRepairingCopy] = React.useState(false);
 
   // Never a raw id: until the library answers, the title stays empty (its space is kept).
-  const name = read?.name ?? listItem?.name ?? '';
+  const storedName = read?.name ?? listItem?.name;
+  const name = storedName ? skillDisplayName(storedName, skillId) : '';
   // A folded YAML description keeps its source newlines; the header reads it as one sentence.
   const purpose = (
     (listItem && skillDisplayDescription(listItem)) ??
@@ -314,7 +315,7 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
         opensChooser: true,
         onSelect: (intent: Parameters<PageHeaderMenuAction['onSelect']>[0]) => showDocumentShareSheet({
           artifactId: skillId, kind: PROMPT_BUNDLE_ARTIFACT_KIND_V2, kindLabel: t('capabilities.store.kindWord.skill'), name,
-          linkPath: detail.library.scope ? homeShareLinkPath(skillHref(skillId), detail.library.scope.serverId) : skillHref(skillId),
+          linkPath: skillHref(skillId),
           ...(detail.library.scope ? { scope: detail.library.scope } : {}), ...(intent?.anchor ? { anchor: intent.anchor } : {}),
         }),
       }] : []),
@@ -536,7 +537,6 @@ function SavedSkill(props: Readonly<{ skillId: string; creationNotice?: React.Re
           machines: places.placeMachines,
           projects: places.projects,
         }}
-        agentTakes={places.agentTakes}
         onChange={reach.change}
         onUndo={async () => {
           await reach.undoLast();

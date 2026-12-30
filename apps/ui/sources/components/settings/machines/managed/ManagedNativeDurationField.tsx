@@ -18,7 +18,8 @@ export function ManagedNativeDurationField(props: Readonly<{
     label?: string;
     description?: string;
     disabled: boolean;
-    onChange: (value: number) => void;
+    required?: boolean;
+    onChange: (value: number | '') => void;
 }>) {
     const { theme } = useUnistyles();
     const pluginTheme = usePluginUiTheme(theme);
@@ -38,7 +39,8 @@ export function ManagedNativeDurationField(props: Readonly<{
                     invalid: t('managedRetention.durationCustomInvalid'),
                     defaultValue: milliseconds === null ? '' : formatPolicyDurationInput(milliseconds),
                     // The Action schema still owns its range; the shared parser only converts exact stored units.
-                    parse: raw => parsePolicyDuration(raw, { unit: props.unit === 'seconds' ? 's' : 'ms', minimum: 0 }) });
+                    parse: raw => !props.required && raw.trim() === '' ? ''
+                        : parsePolicyDuration(raw, { unit: props.unit === 'seconds' ? 's' : 'ms', minimum: 0 }) });
                 if (next !== null) props.onChange(next);
             }} />
     </HappierField>;

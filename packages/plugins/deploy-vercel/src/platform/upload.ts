@@ -1,6 +1,7 @@
 import { vercelRoleSchema, type VercelRoleInput } from './selection.js';
 import { projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { createHash } from 'node:crypto';
+import { isVercelUploadCredentialEntry } from '@happier-dev/vercel-api';
 import { lstat, open, readdir, readlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DeploymentTargetRoleInputProtocolSchemasV1, DeploymentTargetRoleResultV1ProtocolSchema,
@@ -28,7 +29,9 @@ const utf8Encoder = new TextEncoder();
 async function upload(input: UploadInput, context: PluginInvocationContext) {
   const io = { http: context.services.http, signal: context.signal, now: () => Date.now() };
   if (input.providerDeploymentId) return observeVercelDeployment(input, io);
-  if (input.sourceIntent.kind !== 'repository') {
+  const sourceIntent = input.sourceIntent;
+  if (sourceIntent.kind !== 'repository' && (sourceIntent.kind !== 'folder'
+    || input.providerEnvironment.selection.kind !== 'production')) {
     throw new PluginError({ code: 'unsupported_action', details: { phase: 'source' } });
   }
   if (!input.preparedNative) throw new PluginError({ code: 'deployment_content_unavailable' });
@@ -79,7 +82,7 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
             const name = dirent.name;
             // Platform variables use provider env sync. Committed local credentials
             // must not become remote source; retain ordinary app/build configuration.
-            if (name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.vercel') continue;
+            if (isVercelUploadCredentialEntry(name)) continue;
             const absolute = join(next.absolute, name);
             const file = next.prefix ? `${next.prefix}/${name}` : name;
             if (dirent.isDirectory()) { queue.push({ absolute, prefix: file }); continue; }
@@ -174,7 +177,7 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
   // Scratch custody stays uncommitted: invocation cleanup owns abort on every
   // outcome. commit() would retain an own-server serving release indefinitely.
   const result = await deployVercelFiles({ providerIdentity: input.providerIdentity, providerEnvironment: input.providerEnvironment,
-    projectName: input.preparedNative.projectName, files, sha: input.sourceIntent.sha }, io);
+    projectName: input.preparedNative.projectName, files, ...(sourceIntent.kind === 'repository' ? { sha: sourceIntent.sha } : {}) }, io);
   return 'code' in result ? result : { ...result, uploadProvenance: {
     sourceManifestFingerprint: source.manifestFingerprint, build: { location: 'provider' as const },
   } };
@@ -186,7 +189,7 @@ export const uploadAction: Extract<PluginActionDeclaration, { execution?: { targ
   execution: { target: 'daemon' }, scopes: ['global'], surfaces: ['cli', 'plugin'], placementBindings: [],
   hostAccess: ['vercel-api', 'deploy.manage'], connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: 'deploy.manage' }],
   title: { key: 'plugins.deployVercel.text.uploadTheReviewedVercelSource', fallback: 'Upload the reviewed Vercel source' }, dangerLevel: 'writesRemote', readOnly: false,
-  confirmation: { title: { key: 'plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion', fallback: 'Upload this reviewed commit to Vercel?' } },
+  confirmation: { title: { key: 'plugins.deployVercel.text.uploadThisReviewedCommitToVercelQuestion', fallback: 'Upload this reviewed source to Vercel?' } },
   inputSchema: vercelRoleSchema(uploadInputSchema.jsonSchema),
   resultSchema: DeploymentTargetRoleResultV1ProtocolSchema.jsonSchema,
   async run(input: JsonValue, context: PluginInvocationContext) {

@@ -301,13 +301,15 @@ describe('Capture permission route', () => {
         expect(hides).toBe(1);
     });
 
-    it.each(['recording', 'failed'] as const)('keeps a %s discard failure presented and retries its partial source', async phase => {
+    it.each(['recording', 'failed', 'undone'] as const)('finishes or undoes a %s discard through its real action', async scenario => {
+        const phase = scenario === 'failed' ? 'failed' as const : 'recording' as const;
         browser = new JSDOM('<!doctype html><body></body>', { url: 'http://capture.test' });
         vi.stubGlobal('window', browser.window);
         vi.stubGlobal('document', browser.window.document);
         const discarded: string[] = [];
         const actions: string[] = [];
-        const stopped = createDeferred<void>();
+        const stopRequested = createDeferred<void>();
+        const finishStop = createDeferred<void>();
         let hides = 0;
         let ready: () => void = () => {};
         let announced = new Promise<void>(resolve => { ready = resolve; });
@@ -331,9 +333,10 @@ describe('Capture permission route', () => {
                 actions.push(request.actionIdentifier);
                 // Stop retains the movie during Undo; only discard can fail its file removal.
                 if (request.actionIdentifier === 'screenCapture.recording.stop') {
+                    stopRequested.resolve();
+                    await finishStop.promise;
                     events.listeners.get('desktopWindow://action-result')?.({ payload: { ...request, phase: 'settled',
                         ok: true, result: { ...recording, phase: 'ready' } } });
-                    stopped.resolve();
                     return;
                 }
                 if (request.actionIdentifier !== 'screenCapture.discard') throw new Error(`Unexpected recording Action: ${request.actionIdentifier}`);
@@ -350,11 +353,24 @@ describe('Capture permission route', () => {
         if (phase === 'recording') {
             await act(async () => {
                 screen.findByType(RecordingControlWindow).props.onDiscard();
-                await stopped.promise;
+                await stopRequested.promise;
             });
             expect(screen.findByType(RecordingControlWindow).props.discarded).toBe(true);
             expect(discarded).toEqual([]);
+            if (scenario === 'undone') {
+                await act(async () => {
+                    screen.findByType(RecordingControlWindow).props.onUndoDiscard();
+                    await vi.advanceTimersByTimeAsync(motionTokens.undoHoldMs);
+                    finishStop.resolve();
+                });
+                expect(actions).toEqual(['screenCapture.recording.stop']);
+                expect(discarded).toEqual([]);
+                expect(hides).toBe(0);
+                return;
+            }
             await act(async () => { await vi.advanceTimersByTimeAsync(motionTokens.undoHoldMs); });
+            expect(discarded).toEqual([]);
+            await act(async () => { finishStop.resolve(); });
         } else {
             await act(async () => { await screen.findByType(CaptureWindowStates).props.state.onDiscard(); });
         }
@@ -604,7 +620,7 @@ describe('Capture permission route', () => {
                     row: { id: `home:${sessionId}`, address, label: `Session ${sessionId}`,
                         subtitle: '/repo', agentId: '', machineId: null, machineName: 'Machine', place: '/repo', working: false,
                         statusText: '', statusTone: 'neutral', activityLabel: '' },
-                    uploadAvailable: true, machineReachability: 'reachable', hasDraftText: false } });
+                    uploadAvailable: true, machineReachability: 'reachable', hasDraftText: sessionId === 'A' } });
             }
             if (request.actionIdentifier === 'screenCapture.open' && request.intent === 'chooseSession') {
                 choiceWaiting = true;
@@ -633,6 +649,10 @@ describe('Capture permission route', () => {
         await settled(() => screen.findAllByType(CaptureWindowNote)[0]?.props.target?.title).toBe('Session A');
         await act(async () => { screen.findByType(CaptureWindowScreen).props.onMeasure({ chromeTop: 60, chromeBottom: 90, floorWidth: 500 }); });
         await settled(() => note().busy).toBe(false);
+        const sendButton = () => screen.findAllByType(RoundButton).find(button => button.props.testID === 'capture-window-send');
+        await settled(() => note().sendIncludesDraftText).toBe(true);
+        expect(sendButton()?.props.title).toBe(t('screenCapture.window.sendIncludesDraftText'));
+        expect(sendButton()?.props.accessibilityHint).toBe(t('screenCapture.window.sendIncludesDraftText'));
         if (operation === 'addToDraft') {
             delayLookup = true;
             await act(async () => { publish('A'); });
@@ -659,6 +679,9 @@ describe('Capture permission route', () => {
         }
         if (operation === 'addToDraft') await act(async () => { lateLookup.resolve(); });
         expect(note().target?.title).toBe('Session B');
+        await settled(() => note().sendIncludesDraftText).toBe(false);
+        expect(sendButton()?.props.title).toBe(t('screenCapture.window.send'));
+        expect(sendButton()?.props.accessibilityHint).toBeUndefined();
         holdPreparation = true;
         await act(async () => { press(); });
         await settled(() => preparationStarted).toBe(true);
@@ -678,10 +701,11 @@ describe('Capture permission route', () => {
     });
 
     it.each([
-        ['send', false, false, false, 'button'], ['addToDraft', false, false, false, 'button'], ['newSession', false, false, false, 'button'],
-        ['send', false, false, false, 'keyboard'], ['addToDraft', false, false, false, 'keyboard'], ['newSession', false, false, false, 'keyboard'],
-        ['send', true, false, false, 'button'], ['send', false, true, false, 'button'], ['send', false, true, true, 'button'],
+        ['send', false, false, false, 'button', undefined], ['addToDraft', false, false, false, 'button', undefined], ['newSession', false, false, false, 'button', undefined],
+        ['send', false, false, false, 'keyboard', undefined], ['addToDraft', false, false, false, 'keyboard', undefined], ['newSession', false, false, false, 'keyboard', undefined],
+        ['send', true, false, false, 'button', undefined], ['send', false, true, false, 'button', undefined], ['send', false, true, true, 'button', undefined],
         ['send', false, false, false, 'button', 'text-on'], ['send', false, false, false, 'button', 'text-off'],
+        ['send', false, false, false, 'button', 'text-permission'],
         ['send', false, false, false, 'button', 'resize'], ['send', false, false, false, 'button', 'staged'],
         ['send', false, false, false, 'button', 'before-staging'],
     ] as const)('keeps the %s receipt and its controls (retry preparation=%s, native settled=%s, discard failure=%s, ingress=%s, scenario=%s)', async (delivery, retryPreparation, nativeSettled, discardFailure, ingress, scenario) => {
@@ -702,7 +726,9 @@ describe('Capture permission route', () => {
         const presents: { width: number; height: number }[] = [];
         const sendIntents: unknown[] = [];
         const openedSessions: unknown[] = [];
-        const textDefault = scenario === 'text-on' ? true : scenario === 'text-off' ? false : null;
+        const needsTextPermission = scenario === 'text-permission';
+        let textPermissionGranted = false;
+        const textDefault = scenario === 'text-on' || needsTextPermission ? true : scenario === 'text-off' ? false : null;
         const windowText = { status: 'ready', scope: 'whole_frontmost_window', text: 'Example front window text', source: null } as const;
         const capture: NativeCaptureResult = { captureRef: 'receipt', kind: 'still', path: '/captures/receipt.png',
             mimeType: 'image/png', byteSize: 3, pixelSize: { width: 40, height: 30 }, scale: 1,
@@ -742,8 +768,21 @@ describe('Capture permission route', () => {
                 preparedBytes = args!.bytes as number[];
                 return { captureRef: capture.captureRef };
             }
-            if (command === 'desktop_capture_window_text') return textDefault === null
-                ? { status: 'unavailable', reason: 'provider_unavailable', source: null } : windowText;
+            if (command === 'desktop_capture_window_text') {
+                if (needsTextPermission && !textPermissionGranted) {
+                    return { status: 'unavailable', reason: 'permission_required', source: null };
+                }
+                return textDefault === null
+                    ? { status: 'unavailable', reason: 'provider_unavailable', source: null } : windowText;
+            }
+            if (needsTextPermission && command === 'desktop_capture_permissions_watch') return args?.consumed
+                ? { screen: 'granted', windowText: 'request_required' } : null;
+            if (needsTextPermission && command === 'desktop_capture_request_permission') {
+                expect(args?.subject).toBe('window_text');
+                textPermissionGranted = true;
+                return { snapshot: { screen: 'granted', windowText: 'granted' }, recovery: 'none' };
+            }
+            if (needsTextPermission && command === 'desktop_capture_open_permission_settings') return;
             if (command === 'desktop_capture_window_hide') {
                 events.listeners.get('desktopCapture://window')?.({ payload: 'hidden' });
                 return null;
@@ -834,6 +873,14 @@ describe('Capture permission route', () => {
             }
             if (textDefault !== null) {
                 const chip = () => screen.findByType(CaptureWindowTextChip).props;
+                if (needsTextPermission) {
+                    await settled(() => chip().view.ask).toBe('permission');
+                    await act(async () => { await chip().onOpenPermissionSettings(); });
+                    await settled(() => chip().view.preview?.text).toBe(windowText.text);
+                    expect(calls.filter(command => command === 'desktop_capture_request_permission')).toHaveLength(1);
+                    expect(calls).not.toContain('desktop_capture_open_permission_settings');
+                    return;
+                }
                 if (!textDefault) {
                     expect(chip().view.chip).toBe('off');
                     await act(async () => { chip().onToggle(); });

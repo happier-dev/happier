@@ -7,7 +7,9 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useInstalledMachines } from './storeInstalled';
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
-import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { resolveMachineReachabilityFact } from '@/sync/domains/machines/reachability/machineReachability';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { getMachineSentenceName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import type { InstalledScopeAdmission } from './storeAccountAdmission';
 import type { InstalledFamilyResult, StoreDemand, StoreInstalledInput } from './storeKinds';
 import { retainDeep, retainKeyedRows } from '@/sync/domains/state/structuralSharing';
@@ -41,9 +43,10 @@ export type InstalledBrowserExtensionRow = Readonly<{
 }> & (Readonly<{ subject: 'extension'; native: BrowserProfileExtensionV1 }>
   | Readonly<{ subject: 'profile'; native: Readonly<{ profileId: string; displayName?: string }> }>);
 export type InstalledBrowserExtensionEntryRow = Extract<InstalledBrowserExtensionRow, Readonly<{ subject: 'extension' }>>;
-export type BrowserExtensionInventoryFailure = Readonly<{ machineId: string; reason:
+type OfflineReason = 'machine_offline' | 'machine_stopped' | 'machine_suspended';
+export type BrowserExtensionInventoryFailure = Readonly<{ machineId: string; machineName?: string; reason:
   | Readonly<{ kind: 'browser'; value: Extract<BrowserExtensionsListResultV1, { status: 'unavailable' }> }>
-  | Readonly<{ kind: 'action'; code: string }>
+  | Readonly<{ kind: 'action'; code: string; offline?: OfflineReason }>
   | Readonly<{ kind: 'invalid_response' | 'transport' }>;
 }>;
 type NativeInventory = InstalledFamilyResult<InstalledBrowserExtensionRow, readonly BrowserExtensionInventoryFailure[], () => void>;
@@ -66,11 +69,15 @@ export type BrowserExtensionActionIntent = { [Action in BrowserExtensionMutation
 /** One finite, explicitly refreshed Action list shared by Store and persistent-profile presentation. */
 export function useBrowserExtensionsInventory(input: Readonly<{
   scope: ServerAccountScope | null; machineIds: readonly string[]; profileId?: string; presented: boolean;
+  offline?: readonly BrowserExtensionInventoryFailure[];
 }>) {
   const execution = useMountedActionExecution(input.scope);
   const [refreshKey, refresh] = React.useReducer((value: number) => value + 1, 0);
   const machineKey = JSON.stringify([...new Set(input.machineIds)].sort());
   const machineIds = React.useMemo<readonly string[]>(() => [...new Set(input.machineIds)].sort(), [machineKey]);
+  const offlineKey = JSON.stringify(input.offline ?? []);
+  const offline = React.useMemo(() => input.offline ?? [], [offlineKey]);
+  const publicationKey = JSON.stringify([machineKey, offlineKey]);
   const scope = input.scope;
   // One open lists each held Machine once, even if reachability changes while its request is pending.
   // Only a different Account, profile, refresh or close starts the list over.
@@ -81,21 +88,22 @@ export function useBrowserExtensionsInventory(input: Readonly<{
   const [snapshot, setSnapshot] = React.useState<Readonly<{ basis: string; result: NativeInventory }> | null>(null);
   const latest = React.useRef(snapshot);
   latest.current = snapshot;
-  const machinesRef = React.useRef(machineIds);
-  machinesRef.current = machineIds;
+  const machinesRef = React.useRef({ machineIds, offline });
+  machinesRef.current = { machineIds, offline };
   const publish = React.useCallback((answers: ReadonlyMap<string, Answer>) => {
-    const held = machinesRef.current;
-    // Until a Machine answers in this open, its last settled rows stay (a refresh never flashes empty).
+    const { machineIds, offline } = machinesRef.current;
+    const held = [...machineIds, ...offline.map(failure => failure.machineId)].sort();
+    // Only a successful answer replaces a held Machine's rows. Lost access removes it from both inputs.
     const previous = latest.current?.basis === basis ? latest.current.result.rows : EMPTY_ROWS;
     const rows = held.flatMap(machineId => {
       const answer = answers.get(machineId);
-      return answer === undefined ? previous.filter(row => row.machineId === machineId) : Array.isArray(answer) ? answer : [];
+      return Array.isArray(answer) ? answer : previous.filter(row => row.machineId === machineId);
     });
-    const failures = held.flatMap(machineId => {
+    const failures = [...machineIds.flatMap(machineId => {
       const answer = answers.get(machineId);
       return answer === undefined || Array.isArray(answer) ? [] : [answer as BrowserExtensionInventoryFailure];
-    });
-    const coverage: NativeInventory['coverage'] = held.some(machineId => !answers.has(machineId)) ? 'loading'
+    }), ...offline];
+    const coverage: NativeInventory['coverage'] = machineIds.some(machineId => !answers.has(machineId)) ? 'loading'
       : failures.length === 0 ? 'available' : failures.length === held.length ? { unavailable: failures } : { partial: failures };
     setSnapshot(previous => {
       if (previous?.basis !== basis) return { basis, result: { rows, coverage, continuation: refresh } };
@@ -114,10 +122,10 @@ export function useBrowserExtensionsInventory(input: Readonly<{
     if (open.current?.key !== openKey) open.current = { key: openKey, answers: new Map(), pending: new Map(), published: null };
     const current = open.current;
     const missing = machineIds.filter(machineId => !current.answers.has(machineId) && !current.pending.has(machineId));
-    if (missing.length === 0) {
-      // Reachability can change without another read. Publication follows the currently held Machines.
-      if (current.published !== machineKey) { current.published = machineKey; publish(current.answers); }
-      return;
+    // Reachability and access can change without another read. Publish the held set before further answers arrive.
+    if (current.published !== publicationKey) {
+      current.published = publicationKey;
+      publish(current.answers);
     }
     for (const machineId of missing) {
       const controller = new AbortController();
@@ -128,7 +136,12 @@ export function useBrowserExtensionsInventory(input: Readonly<{
             ...(input.profileId === undefined ? {} : { profileId: input.profileId }) },
           { signal: controller.signal, externalActionTarget: { kind: 'machine', machineId } });
           // A refusing Machine (offline, not reachable) settles as its own typed failure; nothing retries it.
-          if (!response.ok) return { machineId, reason: { kind: 'action' as const, code: response.errorCode } };
+          if (!response.ok) {
+            const reason = response.errorCode === 'target_unavailable' ? readMachineAvailabilityReason(response.details) : undefined;
+            const offline = reason === 'machine_offline' || reason === 'machine_stopped' || reason === 'machine_suspended'
+              ? reason : undefined;
+            return { machineId, reason: { kind: 'action', code: response.errorCode, offline } };
+          }
           const parsed = BrowserExtensionsListResultV1Schema.safeParse(response.result);
           if (!parsed.success) return { machineId, reason: { kind: 'invalid_response' as const } };
           // A Machine whose managed browser isn't available stays a typed failure (REVIEW-2 R4): its persisted
@@ -150,15 +163,14 @@ export function useBrowserExtensionsInventory(input: Readonly<{
         current.answers.set(machineId, answer);
         // The first answer of a refresh keeps the others' last rows; publish once something is known.
         const previous = latest.current?.basis === basis ? latest.current.result.rows : EMPTY_ROWS;
-        const held = machinesRef.current;
-        const settled = held.every(id => current.answers.has(id));
-        if (settled) current.published = JSON.stringify(held);
-        if (held.includes(machineId) && (settled || Array.isArray(answer) && answer.length > 0 || previous.length === 0)) {
+        const readable = machinesRef.current.machineIds;
+        const settled = readable.every(id => current.answers.has(id));
+        if (readable.includes(machineId) && (settled || Array.isArray(answer) && answer.length > 0 || previous.length === 0)) {
           publish(current.answers);
         }
       });
     }
-  }, [openKey, machineKey, input.presented, scope, execution.ready, execution.execute, machineIds, input.profileId, basis, publish]);
+  }, [openKey, publicationKey, input.presented, scope, execution.ready, execution.execute, machineIds, input.profileId, basis, publish]);
   // A refresh of the same list keeps its last settled rows on screen until the new answer lands.
   const result: NativeInventory = input.presented && scope && snapshot?.basis === basis
     ? snapshot.result : { rows: EMPTY_ROWS, coverage: 'loading', continuation: refresh };
@@ -183,27 +195,31 @@ export function useInstalledBrowserExtensions(input: StoreInstalledInput, demand
     const reachable: string[] = [];
     const offline: BrowserExtensionInventoryFailure[] = [];
     for (const machine of held.machines) {
-      if (resolveMachineReachability(admitted.scope, machine, presenceNowMs) === 'unreachable') {
-        offline.push({ machineId: machine.id, reason: { kind: 'action', code: 'target_unavailable' } });
+      const fact = resolveMachineReachabilityFact(admitted.scope, machine, presenceNowMs);
+      if (fact === 'offline' || fact === 'unreachable') {
+        offline.push({ machineId: machine.id, reason: { kind: 'action', code: 'target_unavailable',
+          ...(fact === 'offline' ? { offline: 'machine_offline' } : {}) } });
       } else reachable.push(machine.id);
     }
     return { reachable, offline };
   }, [admitted.scope, held.machines, presenceNowMs]);
-  const native = useBrowserExtensionsInventory({ scope: admitted.scope, presented, machineIds: reachability.reachable });
+  const native = useBrowserExtensionsInventory({ scope: admitted.scope, presented, machineIds: reachability.reachable, offline: reachability.offline });
   if (!admitted.scope) return { rows: EMPTY_ROWS, coverage: admitted.coverage };
   if (!demand.presented) return { rows: EMPTY_ROWS, coverage: 'loading' };
   if (input.projectKey) return { rows: EMPTY_ROWS, coverage: 'available' };
   if (held.failure) return { rows: EMPTY_ROWS, coverage: { unavailable: held.failure } };
   if (!held.snapshot) return { rows: EMPTY_ROWS, coverage: 'loading' };
   if (held.snapshot.kind !== 'resolved') return { rows: EMPTY_ROWS, coverage: { unavailable: held.snapshot } };
-  if (native.coverage === 'loading') return native;
-  const answered = typeof native.coverage === 'object' ? 'partial' in native.coverage ? native.coverage.partial
-    : 'unavailable' in native.coverage ? native.coverage.unavailable : [] : [];
-  const failures: readonly BrowserExtensionInventoryFailure[] = [...answered as readonly BrowserExtensionInventoryFailure[], ...reachability.offline];
-  const coverage: InstalledBrowserExtensionsResult['coverage'] = failures.length === 0 ? 'available'
-    : failures.length === held.machines.length ? { unavailable: failures } : { partial: failures };
-  if (coverage === 'available' && (held.snapshot.settled !== true || held.snapshot.observation !== 'live')) {
+  if (native.coverage === 'available' && (held.snapshot.settled !== true || held.snapshot.observation !== 'live')) {
     return { rows: native.rows, coverage: { partial: held.snapshot }, continuation: native.refresh };
   }
-  return { ...native, coverage };
+  const coverage = native.coverage;
+  if (typeof coverage !== 'object') return native;
+  const failures = 'partial' in coverage ? coverage.partial : coverage.unavailable;
+  if (!failures.some(failure => failure.reason.kind === 'action' && failure.reason.offline)) return native;
+  const displayNames = resolveMachineDisplayNames(held.machines);
+  const names = new Map(held.machines.map(machine => [machine.id, getMachineSentenceName(machine, displayNames.get(machine.id))]));
+  const named = failures.map(failure => failure.reason.kind === 'action' && failure.reason.offline
+    ? { ...failure, machineName: names.get(failure.machineId) } : failure);
+  return { ...native, coverage: 'partial' in coverage ? { partial: named } : { unavailable: named } };
 }

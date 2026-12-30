@@ -112,6 +112,7 @@ function ArtifactPayloadPreview({
           <ArtifactReadOnlyPreview
             artifact={preview.artifact}
             binaryBytes={preview.binaryBytes}
+            textStyle={styles.fallback}
           >
             {unavailable}
           </ArtifactReadOnlyPreview>

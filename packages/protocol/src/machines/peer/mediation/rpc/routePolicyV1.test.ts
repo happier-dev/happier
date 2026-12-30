@@ -246,6 +246,34 @@ describe('MachineRpcRoutePolicyV1', () => {
     expect(resolve(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, binding)).toBeNull();
     expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, binding)).toBeNull();
   });
+  it('keeps a contributed Session start’s directory and Agent reads on its admitted installation', async () => {
+    const { resolveMachineRpcExternalActionEffectV1: resolve } = await import('./routePolicyV1');
+    const target = { machineId: 'machine', installationId: 'installation' };
+    const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'plugin-root', binding: {
+      ...target, accountId: 'requester', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: 'home', actionId: 'action.invoke', contributedActionId: 'test.plugin/actions/session-start',
+      requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: target.machineId },
+    } }).binding;
+    const child = { actionId: 'session.spawn_new', role: 'actions.execute', inputDigest: 'a'.repeat(43) };
+    const method = RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT;
+    expect(resolve(method, binding, target, child)).toBe('session.spawn_new');
+    expect(resolve(method, binding, target)).toBeNull();
+    expect(resolve(method, { ...binding, contributedActionId: undefined }, target, child)).toBeNull();
+    expect(resolve(method, binding, target, { ...child, role: 'deployment.prepare' })).toBeNull();
+    expect(resolve(method, binding, target, { ...child, actionId: 'session.message.send' })).toBeNull();
+    expect(resolve(method, binding, { ...target, machineId: 'other' }, child)).toBeNull();
+    expect(resolve(method, binding, { ...target, installationId: 'replacement' }, child)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_SESSION_CREATION_PREPARE, binding, target, child)).toBeNull();
+    expect(resolve(RPC_METHODS.SPAWN_HAPPY_SESSION, binding, target, child)).toBeNull();
+    expect(resolve(RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE, binding, target, child)).toBeNull();
+    const inventory = { ...child, actionId: 'machines.agents.list', role: 'session_agent_inventory' };
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, target, inventory)).toBe('machines.agents.list');
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, target, child)).not.toBe(inventory.actionId);
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, target, { ...inventory, role: child.role })).not.toBe(inventory.actionId);
+    expect(resolve(RPC_METHODS.CAPABILITIES_DETECT, binding, { ...target, installationId: 'replacement' }, inventory)).not.toBe(inventory.actionId);
+    expect(resolve(RPC_METHODS.DAEMON_AGENTS_INSTALL_START, binding, target,
+      { ...child, actionId: 'machines.agents.install', role: 'session_agent_acquire' })).toBeNull();
+  });
   it('spends the admitted capability-refresh Action on its native detection effect', async () => {
     const { resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     const binding = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'refresh-root', binding: {
@@ -1037,7 +1065,6 @@ describe('MachineRpcRoutePolicyV1', () => {
   it('requires Manage for Machine execution and control without upgrading Project execution or private Account access', async () => {
     const { resolveMachineRpcRoutePolicy } = await import('./routePolicyV1');
     for (const method of [RPC_METHODS.BASH, 'machines.command.run', RPC_METHODS.MACHINES_SERVICE_EXEC, RPC_METHODS.MACHINES_SERVICE_CONTROL,
-      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED,
       RPC_METHODS.MACHINES_REBOOT, RPC_METHODS.MACHINE_ADMIN_ACCESS_SET, RPC_METHODS.MACHINES_REACHABILITY_CONFIGURE,
       RPC_METHODS.MACHINES_GUARD_ACTIVITY_UNDO, RPC_METHODS.MACHINES_GUARD_SESSION_CEILING_SET,
       RPC_METHODS.MACHINES_RESOURCES_POLICY_SET, 'machines.setup.plan', 'machines.setup.apply', 'machines.setup.remove',
@@ -1047,7 +1074,7 @@ describe('MachineRpcRoutePolicyV1', () => {
     for (const method of [RPC_METHODS.DAEMON_PROJECTS_SCRIPT_RUN, RPC_METHODS.DAEMON_PROJECTS_COMPUTE_EXEC,
       RPC_METHODS.DAEMON_TERMINAL_ENSURE,
       RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_OPEN_PREVIEW, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_FORGET,
-      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL]) {
+      RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_COPY_URL, RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED]) {
       expect(resolveMachineRpcRoutePolicy(method), method).toMatchObject({ sharedMachineAccess: 'use' });
     }
     for (const method of [RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE]) {

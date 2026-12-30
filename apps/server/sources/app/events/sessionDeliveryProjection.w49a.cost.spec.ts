@@ -150,7 +150,8 @@ describe('W49-A Server Flame Killer Cost & Parity Contracts', () => {
             inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'acct-1', sessionRelationship: 'owner' },
         }, 's1', 10, 'u1');
         expect(Object.keys(msg.body.message)).toEqual([
-            'id', 'seq', 'content', 'localId', 'messageRole', 'createdAt', 'updatedAt', 'accountActor', 'inputAdmissionReceipt',
+            'id', 'seq', 'content', 'localId', 'messageRole', 'createdAt', 'updatedAt', 'messageActionReference',
+            'accountActor', 'inputAdmissionReceipt',
         ]);
         expect(msg.body.message.inputAdmissionReceipt).toEqual({
             v: 1, issuer: 'authenticatedAccount', actorAccountId: 'acct-1', sessionRelationship: 'owner',

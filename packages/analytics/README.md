@@ -6,7 +6,7 @@ Works across **Web (HTML, Next.js, Vite)**, **React Native / Expo (iOS & Android
 - **Zero dependencies.**
 - **Non-blocking delivery:** `capture()` enqueues in memory. Serialization and network delivery run asynchronously in batches.
 - **Zero idle timers:** no background intervals when the queue is empty.
-- **Failure-safe:** bounded 3 s request timeout (`AbortSignal.timeout` with fallback), bounded queue, silent error containment so analytics can never stall or crash your app.
+- **Failure-safe:** bounded 3 s request timeout (`AbortSignal.timeout` with fallback), bounded queue, silent error containment so analytics can never stall or crash your app. While the page stays open, a batch that got no answer or a server error is sent again with the next one, under the same event IDs.
 - **Multi-surface ready:** pass `serviceName` (`'website'`, `'docs'`, `'app-ios'`, `'app-desktop'`, `'cli'`, `'server'`) so all surfaces flow into one unified Happier Environment.
 
 ## Quick start
@@ -151,8 +151,10 @@ if the salt is missing.
 
 Both self-hosted collectors (`GET /v1/analytics/script.js`) and Happier Cloud
 (`GET /v1/hosted/analytics/script.js`) serve the canonical minified browser
-bundle backed by `@happier-dev/analytics` (`<script defer src=".../script.js" data-key="pub_..."></script>`),
-handling UTM capture, SPA referrer suppression, Web Vitals RUM, DNT/GPC, and
+bundle built from [the private visitor script](../visitor-script/src/auto.ts). The tag uses
+the public `@happier-dev/analytics` client and supports
+`<script defer src=".../script.js" data-key="pub_..."></script>`,
+UTM capture, SPA referrer suppression, Web Vitals RUM, DNT/GPC, and
 `pagehide` `sendBeacon` delivery.
 
 `POST /v1/hosted/analytics/query` takes

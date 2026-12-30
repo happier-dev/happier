@@ -9,6 +9,7 @@ import { BrowserDaemonViewV1Schema } from '@happier-dev/protocol/browser/control
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
+import { readCliActionBoundSessionId } from '@/session/actions/cliActionBoundSession';
 import type { SocketRpcSessionBrowserAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import type { AdmittedSessionBrowserPolicyV1 } from '@happier-dev/protocol/sessions/access/sessionBrowserAccessV1';
 
@@ -20,6 +21,10 @@ export type BrowserCommandScope = Readonly<{
   sessionBrowserPolicy?: AdmittedSessionBrowserPolicyV1;
   /** The Session that asked. An Agent on its own computer has no policy signed by the Home. */
   callerSessionId?: string;
+  /** Stamped only for direct Browser Actions of an admitted Workflow Run. */
+  workflowAction?: true;
+  observeOutsideServiceOrigin?: (origin: string) => void;
+  sessionHome?: Readonly<{ sessionId: string; serverId: string }>;
   requester?: Readonly<{
     actorAccountId?: string;
     custodianAccountId?: string;
@@ -30,7 +35,7 @@ export type BrowserCommandScope = Readonly<{
 /** Carry admitted custody to profile selection without forwarding credentials to CDP. */
 export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
   'signal' | 'authorization' | 'externalActionExecutionAuthorization' | 'machineAdmission' | 'requesterSessionBootstrap'
-    | 'authenticatedLocalRootCustody' | 'defaultSessionId'>): BrowserCommandScope {
+    | 'authenticatedLocalRootCustody' | 'defaultSessionId' | 'serverIdentityId' | 'browserRequestRulesRun'>): BrowserCommandScope {
   const requester = readRequesterAccountActionContext(context?.externalActionExecutionAuthorization);
   const signedRoot = readRetainedVerifiedExternalActionRequester(context?.externalActionExecutionAuthorization)?.authorization.binding;
   const localRoot = context?.externalActionExecutionAuthorization === undefined ? context?.authenticatedLocalRootCustody : undefined;
@@ -39,14 +44,22 @@ export function browserCommandScope(context?: Pick<RpcActionExecutorContext,
     ?? requester?.savedSecretOperationContext.machineAdmission;
   const sessionBrowserAccess = context?.authorization?.kind === 'session.browser' ? context.authorization : undefined;
   const sessionBrowserPolicy = sessionBrowserAccess?.sessionId ? sessionBrowserAccess : signedRoot?.browserSessionPolicy;
+  const callerSessionId = context?.defaultSessionId ? readCliActionBoundSessionId(context.defaultSessionId) : null;
+  const homeSessionId = signedRoot?.browserSessionPolicy?.sessionId ?? callerSessionId;
+  const homeId = signedRoot?.serverIdentityId ?? context?.requesterSessionBootstrap?.homeServerIdentityId
+    ?? context?.serverIdentityId ?? localRoot?.serverIdentityId;
+  const observeOutsideServiceOrigin = context?.browserRequestRulesRun?.observeOutsideServiceOrigin;
   return { signal: context?.signal,
+    ...(observeOutsideServiceOrigin ? { observeOutsideServiceOrigin } : {}),
     ...(sessionBrowserAccess ? { sessionBrowserAccess } : {}),
     ...(sessionBrowserPolicy ? { sessionBrowserPolicy } : {}),
-    ...(context?.defaultSessionId ? { callerSessionId: context.defaultSessionId } : {}),
+    ...(callerSessionId ? { callerSessionId } : {}),
+    ...(homeSessionId && homeId ? { sessionHome: { sessionId: homeSessionId, serverId: homeId } } : {}),
     ...(sessionBrowserAccess || admission || context?.requesterSessionBootstrap || requester || signedRoot || localRoot ? { requester: {
       actorAccountId: sessionBrowserAccess?.actorAccountId ?? admission?.actorAccountId
         ?? signedRoot?.accountId ?? context?.requesterSessionBootstrap?.attribution.accountId ?? localRoot?.accountId,
-      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId ?? signedRoot?.custodianAccountId,
+      custodianAccountId: sessionBrowserAccess?.custodianAccountId ?? admission?.custodianAccountId
+        ?? signedRoot?.custodianAccountId ?? localRoot?.accountId,
       role: admission?.role,
     } } : {}) };
 }

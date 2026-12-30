@@ -6,6 +6,7 @@ import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
 import { StorageSizeBar } from '@/components/storage/StorageSizeBar';
 import { formatMachineBytes } from '@/components/machines/vitals/machineVitalsPresentation';
 import { Icon } from '@/components/ui/icons/Icon';
+import type { IconName } from '@/components/ui/icons/iconRegistry.generated';
 import { Item } from '@/components/ui/lists/Item';
 import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
@@ -28,7 +29,11 @@ const BAR_WIDTH = 64;
 export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly<{
     testID: string;
     title: string;
+    /** A quiet word on the title's line ("main checkout"). */
+    qualifier?: string;
     evidence: string;
+    /** The mark of what the evidence names first (a worktree's branch). */
+    evidenceIcon?: IconName;
     notice?: string;
     /** Null when the owner did not measure it: the row draws no bar and no size, never a zero. */
     bytes: number | null;
@@ -47,6 +52,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
     trailing?: React.ReactNode;
     dim?: boolean;
 }>) {
+    const { theme } = useUnistyles();
     const sizeText = props.bytes === null ? '' : formatStorageSize(props.bytes, props.atLeast);
     const bar = props.bytes === null ? null : (
         <StorageSizeBar label={props.title} bytes={props.bytes} largest={props.largest} compact={props.compact}
@@ -65,10 +71,15 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
         subtitleLines: 2,
         accessibilityHint: props.notice,
         accessibilityLiveRegion: 'polite' as const,
-    } : { subtitle: props.evidence || undefined, subtitleLines: 1 };
+    } : { subtitle: props.evidenceIcon ? (
+        <View style={styles.evidence}>
+            <Icon name={props.evidenceIcon} size={12} color={theme.colors.text.tertiary} />
+            <Text style={styles.evidenceText} numberOfLines={1}>{props.evidence}</Text>
+        </View>
+    ) : props.evidence || undefined, subtitleLines: 1 };
     if (props.compact) {
         return (
-            <Item testID={props.testID} title={props.title} {...description} mode="info"
+            <Item testID={props.testID} title={props.title} titleQualifier={props.qualifier} {...description} mode="info"
                 accessibilityLabel={label} showDivider={props.showDivider}
                 leftElement={box} style={props.dim ? styles.dim : undefined}
                 rightElement={<Text style={styles.size}>{sizeText}</Text>}
@@ -76,7 +87,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
         );
     }
     return (
-        <Item testID={props.testID} title={props.title} {...description} mode="info"
+        <Item testID={props.testID} title={props.title} titleQualifier={props.qualifier} {...description} mode="info"
             accessibilityLabel={label} showDivider={props.showDivider}
             leftElement={box} style={props.dim ? styles.dim : undefined}
             // The meta column is facts that are never cut: the title gives way with an ellipsis instead.
@@ -88,7 +99,7 @@ export const StorageItemRow = React.memo(function StorageItemRow(props: Readonly
                         <Text style={styles.size} numberOfLines={1}>{sizeText}</Text>
                         {frees ? <Text style={styles.frees} numberOfLines={1}>{frees}</Text> : null}
                     </View>
-                    <View style={styles.chipColumn}>{chip}</View>
+                    <View style={[styles.chipColumn, !props.trailing && props.chip?.chrome === 'pill' ? styles.chipColumnPill : null]}>{chip}</View>
                 </View>
             } />
     );
@@ -107,7 +118,7 @@ export function StorageVerdictPill(props: Readonly<{ chip: StorageVerdictChip }>
             : theme.colors.text.secondary;
     const split = props.chip.word !== undefined && props.chip.detail !== undefined;
     return (
-        <StatusPill variant={props.chip.variant} chrome={props.chip.chrome}
+        <StatusPill variant={props.chip.variant} chrome={props.chip.chrome} outlined={props.chip.variant === 'neutral'}
             label={split ? props.chip.word! : props.chip.label} detail={split ? props.chip.detail : undefined}
             foregroundColor={attention ? tint : theme.colors.text.primary}
             detailColor={attention ? tint : theme.colors.text.secondary}
@@ -145,6 +156,17 @@ const styles = StyleSheet.create((theme) => ({
         fontVariant: ['tabular-nums'],
         textAlign: 'right',
     },
+    evidence: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: theme.space.s4,
+    },
+    evidenceText: {
+        ...Typography.default(),
+        ...happierPageTextMetrics('rowDescription'),
+        color: theme.colors.text.secondary,
+        flexShrink: 1,
+    },
     dim: {
         opacity: 0.6,
     },
@@ -152,6 +174,10 @@ const styles = StyleSheet.create((theme) => ({
     chipColumn: {
         width: 196,
         alignItems: 'flex-start',
+    },
+    // Pills end at the card's edge; a quiet mark and word start together down the column.
+    chipColumnPill: {
+        alignItems: 'flex-end',
     },
     pillFit: {
         maxWidth: '100%',

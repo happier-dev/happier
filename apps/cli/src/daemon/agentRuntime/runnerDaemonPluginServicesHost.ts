@@ -1,7 +1,11 @@
+import { resolveMemberReviewRequester } from './memberReviewPlacement';
+import { readMemberReviewLaunch } from '@/agent/runtime/bridges/executionRun/memberReviewLaunch';
+import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import { createManagedProviderAuthorityError, readManagedProviderAuthorityRefusalSite } from './managedProviderAuthorityError';
 import { readFiniteCommandFailureDetailsV1 } from '@happier-dev/protocol/actions/operations/finiteCommandFailureV1';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readTeamCredentialRefusal } from '@/agent/runtime/bridges/executionRun/errors';
+import { PluginPromptAssetConsumerError } from '@/agent/prompting/contributions/resolvePromptAssetContributionBlocks';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { readAgentIsolationLaunchMaterialFailureCode } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { randomUUID } from 'node:crypto';
@@ -12,6 +16,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { runConnectedAccountBindingStage, withConnectedAccountBindingDiagnostic } from '../connectedServices/purposeBindings/bindingDiagnostics';
 import { readAccountConnectionProviderBrokerFailureDiagnostic } from '@/providers/broker/accountConnectionClient';
 import { logger } from '@/ui/logger';
+import { classifyServerEndpointError } from '../../api/client/classifyServerEndpointError';
 import { closeFilesystemEffectAfterResult } from '@/rpc/handlers/fileSystem/accessPolicy/filesystemEffectAdmission';
 import { withExternalSessionFollowRequestId } from '@/session/external/followFailureDiagnostic';
 import { readNativeStartupFailureDetail } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
@@ -87,6 +92,8 @@ import {
 } from '@/plugins/runtime/invocation/services/exec';
 import { assertHostRequesterExecutionAdmissionForHost, resolveHostRequesterExecutionIdentityForLaunch,
     isHostAgentIsolationPolicyUnread, type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchKind } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import type { PresetAgentCliLaunchInput } from '@/plugins/runtime/exec/system/tools/agentCliBinding';
+import { readInvocationMemberAgentCliLaunch, type MemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
 import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
 import type {
     AgentInvocationTurnAdmissionWitness,
@@ -114,7 +121,7 @@ import {
 export function projectRunnerDaemonPluginServicesFailure(
     error: unknown,
     preparationStage?: RunnerDaemonPluginServicesPreparationCauseV1['stage'],
-    options?: Readonly<{ preserveProviderError?: boolean }>,
+    options?: Readonly<{ preserveProviderError?: boolean; classifyHomeRead?: boolean }>,
 ): Extract<AgentRuntimeDaemonServiceResponseV1, { ok: false }>['error'] {
     const pluginError = isPluginError(error) ? error : null;
     const rawDetails = pluginError?.details;
@@ -124,10 +131,11 @@ export function projectRunnerDaemonPluginServicesFailure(
         : error && typeof error === 'object'
             ? Reflect.get(error, 'code')
             : undefined;
-    const code = typeof candidateCode === 'string'
-        && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
-        ? candidateCode
-        : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
+    const code = error instanceof PluginPromptAssetConsumerError
+        ? error.code
+        : typeof candidateCode === 'string' && /^[a-z][a-z0-9_]{0,127}$/u.test(candidateCode)
+            ? candidateCode
+            : RUNNER_PLUGIN_SERVICES_UNTYPED_FAILURE_CODE;
     const finiteCommandFailure = readFiniteCommandFailureDetailsV1(code, rawDetails);
     const retainedCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(details?.cause);
     const providerError = pluginError && !options?.preserveProviderError
@@ -149,11 +157,16 @@ export function projectRunnerDaemonPluginServicesFailure(
         ? retainedCause.data
         : { code: causeCode.success ? causeCode.data : code,
             stage: preparationStage ?? 'dispatch' };
-    const retryable = pluginError?.retryable ?? providerError?.retryable;
+    const retryable = pluginError?.retryable ?? providerError?.retryable
+        // A stopping daemon has no registry; the one that follows it answers.
+        ?? (options?.classifyHomeRead ? candidateCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE'
+            || classifyServerEndpointError(error, { allowMessageHeuristics: false }).retryable : undefined);
     const teamRefusal = readTeamCredentialRefusal(error);
     return {
         code,
-        message: `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
+        message: code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING && pluginError
+            ? pluginError.message
+            : `Runner PluginServices ${preparationStage ? 'preparation' : 'operation'} failed (${cause.stage}: ${cause.code})`,
         cause,
         failureCause: teamRefusal && !('kind' in actionCause) ? { ...actionCause, nativeErrorReason: teamRefusal.reason } : actionCause,
         ...(retryable === undefined ? {} : { retryable }),
@@ -207,11 +220,12 @@ type Invocation = {
     readonly retainedAgent: AgentExecutionRunRunnerBindingV1;
     readonly executionRunSnapshotId?: string;
     readonly runnerRetainedAgent?: AgentSessionRunnerBindingV1;
+    readonly preset?: PresetAgentCliLaunchInput;
     readonly services: PluginServices;
     readonly bindDiscussionHostEvents?: (witness: AgentInvocationTurnAdmissionWitness | undefined) => PluginServices['events']['host'];
     readonly prepareAgentNativeLaunch?: HostAgentNativeLaunchPreparation;
     readonly readAgentProjectToPrepare?: () => HostAgentNativeLaunchPreparation | undefined;
-    readonly isSetupLeftOut?: () => boolean;
+    readonly readAgentProjectPreparation?: () => import('@/plugins/runtime/invocation/services/exec').AgentProjectPreparation;
     /** Whether this Run's launch waits for a person's answer about the Project's setup steps. */
     readonly watchProjectSetupQuestion?: (listener: (open: boolean) => void) => Readonly<{ dispose(): void }>;
     readonly prepareNativeOperation?: (signal: AbortSignal, cwd?: string,
@@ -472,6 +486,61 @@ function sameExecutable(
     return JSON.stringify(left) === JSON.stringify(right);
 }
 
+function retainAuthorizedLaunch(invocation: Invocation, launch: HostAuthorizedPluginExecLaunch) {
+    const authorizationId = randomUUID();
+    invocation.execAuthorizations.set(
+        authorizationId,
+        launch,
+    );
+    const secretValues = launch.secretRedactionLease?.values() ?? [];
+    return {
+        authorizationId,
+        // The runner spawns this launch and writes the Session transcript; it
+        // registers these values with its transcript redactor until release.
+        ...(secretValues.length ? { secretValues: [...secretValues] } : {}),
+        launch: {
+            command: launch.command,
+            args: [...launch.args],
+            env: { ...launch.env },
+            ...(launch.cwd ? { cwd: launch.cwd } : {}),
+            ...(launch.launcherCwd === undefined ? {} : { launcherCwd: launch.launcherCwd }),
+            ...(launch.stdin
+                ? {
+                    stdin:
+                        Buffer.from(launch.stdin)
+                            .toString('base64'),
+                }
+                : {}),
+            ...(launch.stdinPreamble === undefined ? {} : {
+                stdinPreamble: Buffer.from(launch.stdinPreamble).toString('base64'),
+            }),
+            ...(launch.timeoutMs !== undefined
+                ? { timeoutMs: launch.timeoutMs }
+                : {}),
+            ...(launch.maxStdoutBytes !== undefined
+                ? {
+                    maxStdoutBytes:
+                        launch.maxStdoutBytes,
+                }
+                : {}),
+            ...(launch.maxStderrBytes !== undefined
+                ? {
+                    maxStderrBytes:
+                        launch.maxStderrBytes,
+                }
+                : {}),
+            ...(launch.windowsVerbatimArguments
+                ? {
+                    windowsVerbatimArguments:
+                        true,
+                }
+                : {}),
+            ...(launch.processOwnerTag ? { processOwnerTag: launch.processOwnerTag } : {}),
+            ...(launch.waitForGracefulRootExitBeforeTreeStop ? { waitForGracefulRootExitBeforeTreeStop: true } : {}),
+        },
+    };
+}
+
 function result(
     operation: RunnerDaemonPluginServiceOperationV1,
     value: unknown,
@@ -490,7 +559,11 @@ type ManagedAgentServiceSupervisionAuthority = Readonly<{
 }>;
 
 export type RunnerDaemonPluginServicesHost = Readonly<{
-    authorizeManagedAgentServiceSupervision(input: ManagedAgentServiceSupervisionAuthority): Promise<void>;
+    authorizeManagedAgentServiceSupervision(input: ManagedAgentServiceSupervisionAuthority):
+        Promise<Readonly<{
+            preset?: PresetAgentCliLaunchInput;
+            readMemberLaunch?: () => Promise<MemberAgentCliLaunchContext | undefined>;
+        }>>;
     readManagedProviderSupervisionAuthority(input: Readonly<{
         sessionId: string;
         runner: AgentRuntimeDaemonServiceAuthorityRunnerIdentity;
@@ -551,6 +624,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         invocationId: string;
         correlationId: string;
         executionRunCwd?: string;
+        presetAgentCliEnvironment?: Readonly<Record<string, string>>;
         witness: AgentInvocationTurnAdmissionWitness | undefined;
         managedProviderRetention?:
             RunnerDaemonProviderRetentionV1;
@@ -567,7 +641,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         /** While this start's Project hasn't been prepared: the preparation, which can ask the person who waits. */
         readAgentProjectToPrepare?: Invocation['readAgentProjectToPrepare'];
         /** Whether this start left the Project's setup steps out because nobody could be asked. */
-        isSetupLeftOut?: Invocation['isSetupLeftOut'];
+        readAgentProjectPreparation?: Invocation['readAgentProjectPreparation'];
         watchProjectSetupQuestion?: Invocation['watchProjectSetupQuestion'];
         prepareNativeOperation?: Invocation['prepareNativeOperation'];
         readMemberTranscriptFilesystem?: Invocation['readMemberTranscriptFilesystem'];
@@ -1002,8 +1076,10 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         }
         await isolation?.qualifyNativeReadiness?.({ requesterIdentity: identity, signal: admissionSignal });
         await assertCurrent();
+        const snapshot = isolation?.read();
         assertHostRequesterExecutionAdmissionForHost({ identity: identity ?? { kind: 'unknown', reason: 'requester_authority_unavailable' },
-            snapshot: isolation?.read(), agentLaunchKind: kind });
+            snapshot, agentLaunchKind: kind });
+        return { identity, admissionSignal, snapshot };
     };
 
     const dispatchOperation = async (
@@ -1083,6 +1159,8 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                 pendingCreations.delete(controller);
                 settlePendingCreation();
             };
+            const preset = dispatchInput.executionRunSnapshotId && operation.executionRunCwd && operation.presetAgentCliEnvironment
+                ? { environment: operation.presetAgentCliEnvironment, cwd: operation.executionRunCwd } : undefined;
             let created: Awaited<ReturnType<typeof input.createInvocation>>;
             try {
                 signal?.throwIfAborted();
@@ -1099,6 +1177,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     // Surviving runners sent the Run ID in the invocation field.
                     correlationId: operation.executionRunId ?? operation.invocationId,
                     ...(operation.executionRunCwd ? { executionRunCwd: operation.executionRunCwd } : {}),
+                    ...(preset ? { presetAgentCliEnvironment: preset.environment } : {}),
                     witness: operation.witness,
                     ...(operation.managedProviderRetention
                         ? {
@@ -1186,11 +1265,12 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     executionRunSnapshotId: dispatchInput.executionRunSnapshotId,
                     runnerRetainedAgent: dispatchInput.runnerRetainedAgent,
                 } : {}),
+                ...(preset ? { preset } : {}),
                 services: created.services,
                 ...(created.bindDiscussionHostEvents ? { bindDiscussionHostEvents: created.bindDiscussionHostEvents } : {}),
                 ...(created.prepareAgentNativeLaunch ? { prepareAgentNativeLaunch: created.prepareAgentNativeLaunch } : {}),
                 ...(created.readAgentProjectToPrepare ? { readAgentProjectToPrepare: created.readAgentProjectToPrepare } : {}),
-                ...(created.isSetupLeftOut ? { isSetupLeftOut: created.isSetupLeftOut } : {}),
+                ...(created.readAgentProjectPreparation ? { readAgentProjectPreparation: created.readAgentProjectPreparation } : {}),
                 ...(created.watchProjectSetupQuestion ? { watchProjectSetupQuestion: created.watchProjectSetupQuestion } : {}),
                 ...(created.prepareNativeOperation ? { prepareNativeOperation: created.prepareNativeOperation } : {}),
                 ...(created.readMemberTranscriptFilesystem ? { readMemberTranscriptFilesystem: created.readMemberTranscriptFilesystem } : {}),
@@ -3062,6 +3142,24 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                     ...(resolved.allowedArguments ? { allowedArguments: resolved.allowedArguments } : {}),
                 } });
             }
+            case 'plugin_exec.member_review.prepare_v1': {
+                const prepare = readMemberReviewLaunch(services.exec);
+                const preparationSignal = signal
+                    ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal;
+                if (!prepare) {
+                    if (await resolveMemberReviewRequester(invocation.agentIsolation, preparationSignal)) {
+                        return fail('agent_isolation_unavailable', 'Current member launch material is unavailable');
+                    }
+                    return result(operation, null);
+                }
+                const prepared = await prepare({
+                    cwd: operation.cwd, runnerAgentTarget: operation.runnerAgentTarget,
+                    launch: { env: operation.env, sessionEnvironmentKeys: operation.sessionEnvironmentKeys },
+                }, preparationSignal);
+                if (!prepared) return result(operation, null);
+                return result(operation, { ...retainAuthorizedLaunch(invocation, prepared.launch),
+                    memberIdentity: prepared.memberIdentity, operation: Buffer.from(JSON.stringify(prepared.operation)) });
+            }
             case 'plugin_exec.launch.authorize_v1':
             case 'plugin_exec.resolved_agent_launch.authorize_v1': {
                 if (operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1' && operation.phase === 'admit') {
@@ -3076,7 +3174,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         sessionMcpContext: operation.sessionMcpContext, mcpLaunchMaterial: operation.mcpLaunchMaterial,
                         signal: signal ? AbortSignal.any([invocation.controller.signal, signal]) : invocation.controller.signal,
                         assertCurrent() { requireInvocation(sessionId, runner, retainedAgent, operation, dispatchInput); } });
-                    return result(operation, invocation.isSetupLeftOut?.() ? { setupLeftOut: true } : null);
+                    return result(operation, invocation.readAgentProjectPreparation?.() ?? null);
                 }
                 const nativeLaunch = operation.kind === 'plugin_exec.resolved_agent_launch.authorize_v1'
                     ? !operation.mcpLaunchMaterial || operation.sessionMcpContext !== undefined
@@ -3191,58 +3289,7 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
                         },
                     );
                 }
-                const authorizationId = randomUUID();
-                invocation.execAuthorizations.set(
-                    authorizationId,
-                    launch,
-                );
-                const secretValues = launch.secretRedactionLease?.values() ?? [];
-                return result(operation, {
-                    authorizationId,
-                    // The runner spawns this launch and writes the Session transcript; it
-                    // registers these values with its transcript redactor until release.
-                    ...(secretValues.length ? { secretValues: [...secretValues] } : {}),
-                    launch: {
-                        command: launch.command,
-                        args: [...launch.args],
-                        env: { ...launch.env },
-                        ...(launch.cwd ? { cwd: launch.cwd } : {}),
-                        ...(launch.launcherCwd === undefined ? {} : { launcherCwd: launch.launcherCwd }),
-                        ...(launch.stdin
-                            ? {
-                                stdin:
-                                    Buffer.from(launch.stdin)
-                                        .toString('base64'),
-                            }
-                            : {}),
-                        ...(launch.stdinPreamble === undefined ? {} : {
-                            stdinPreamble: Buffer.from(launch.stdinPreamble).toString('base64'),
-                        }),
-                        ...(launch.timeoutMs !== undefined
-                            ? { timeoutMs: launch.timeoutMs }
-                            : {}),
-                        ...(launch.maxStdoutBytes !== undefined
-                            ? {
-                                maxStdoutBytes:
-                                    launch.maxStdoutBytes,
-                            }
-                            : {}),
-                        ...(launch.maxStderrBytes !== undefined
-                            ? {
-                                maxStderrBytes:
-                                    launch.maxStderrBytes,
-                            }
-                            : {}),
-                        ...(launch.windowsVerbatimArguments
-                            ? {
-                                windowsVerbatimArguments:
-                                    true,
-                            }
-                            : {}),
-                        ...(launch.processOwnerTag ? { processOwnerTag: launch.processOwnerTag } : {}),
-                        ...(launch.waitForGracefulRootExitBeforeTreeStop ? { waitForGracefulRootExitBeforeTreeStop: true } : {}),
-                    },
-                });
+                return result(operation, retainAuthorizedLaunch(invocation, launch));
             }
             case 'plugin_exec.launch.setup_question.open_v1':
                 openSubscription(invocation, operation.subscriptionId, publish =>
@@ -3331,9 +3378,16 @@ export function createRunnerDaemonPluginServicesHost(input: Readonly<{
         async authorizeManagedAgentServiceSupervision(authorityInput: ManagedAgentServiceSupervisionAuthority) {
             const invocation = requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
                 { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput);
-            await admitInvocationNativeLaunch(invocation, 'managedService', authorityInput.signal,
+            const { identity, admissionSignal, snapshot } = await admitInvocationNativeLaunch(invocation, 'managedService', authorityInput.signal,
                 () => { requireInvocation(authorityInput.sessionId, authorityInput.runner, authorityInput.retainedAgent,
                     { kind: 'plugin_exec.resolved_agent_launch.authorize_v1', invocationId: authorityInput.invocationId }, authorityInput); });
+            const agentIsolation = invocation.agentIsolation;
+            return {
+                ...(invocation.preset ? { preset: invocation.preset } : {}),
+                ...(agentIsolation && identity?.kind === 'isolated' ? { readMemberLaunch: () => readInvocationMemberAgentCliLaunch({
+                    agentIsolation, prepareNativeOperation: invocation.prepareNativeOperation,
+                }, admissionSignal, 'managed_server_supervision', { identity, snapshot }) } : {}),
+            };
         },
         dispatch(input: Parameters<typeof dispatchOperation>[0]) {
             const operation = input.operation;

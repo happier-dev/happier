@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentPreflightSessionControlsContributionV1, AgentPreflightSessionControlsProbeContextV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ManagedServiceRequest, ManagedServiceSpec } from '@happier-dev/plugin-sdk/managed-services';
 import { OPENCODE_PREFLIGHT_SESSION_CONTROLS } from './models.js';
@@ -10,6 +11,7 @@ import { materializeOpenCodeAuthEnvironment } from '../auth/services/materialize
 import { resolveOpenCodeConnectedConfigHomeDir, resolveOpenCodeRequestAuthPluginPath } from '../auth/services/requestAuth/assets.js';
 import { buildOpenCodeRequestAuthMarker } from '../auth/services/requestAuth/source.js';
 import { asRecord } from '../runtime/server/openCodeParsing.js';
+import { OPEN_CODE_V2_SYSTEM_TOOL_ID } from '../systemTool.js';
 
 function fixture(options: Readonly<{ generation?: string; version?: string; versionOk?: boolean; failSkills?: boolean; chatgptInventory?: boolean; emptyNativeInventory?: boolean; openaiBaseURL?: unknown }> = {}) {
   const requests: ManagedServiceRequest[] = [];
@@ -67,6 +69,48 @@ async function probe(context: AgentPreflightSessionControlsProbeContextV1) {
 }
 
 describe('OpenCode before-session native catalogs', () => {
+  it.each(['exits once', 'exits twice', 'closed picker', 'other failure'] as const)(
+    'starts a probe server again only when OpenCode ended before it was ready (%s)', async outcome => {
+      const f = fixture({ version: '1.19.6' });
+      const closed = new AbortController();
+      const exited = new PluginError({ code: 'plugin_managed_service_establishment_failed', message: 'Managed service establishment failed',
+        ...(outcome === 'other failure' ? {} : { details: { establishmentFailure: { cause: 'process_exited', exitCode: 1 } } }) });
+      let starts = 0;
+      const context: AgentPreflightSessionControlsProbeContextV1 = { ...f.context, signal: closed.signal,
+        withDeclaredManagedService: async (spec, inspect) => {
+          starts += 1;
+          if (starts > 1 && outcome !== 'exits twice') return await f.context.withDeclaredManagedService(spec, inspect);
+          if (outcome === 'closed picker') closed.abort();
+          throw exited;
+        } };
+      const contribution: AgentPreflightSessionControlsContributionV1 = OPENCODE_PREFLIGHT_SESSION_CONTROLS;
+      const models = contribution.probeModels!(context);
+      if (outcome === 'exits once') {
+        await expect(models).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'native/native-selected' })]));
+      } else await expect(models).rejects.toBe(exited);
+      expect(starts).toBe(outcome === 'exits once' || outcome === 'exits twice' ? 2 : 1);
+    });
+
+  it('uses the scoped Account mode and generation for probe identity and every inventory', async () => {
+    const f = fixture();
+    const context: AgentPreflightSessionControlsProbeContextV1 = {
+      ...f.context,
+      pluginSettings: { account: { opencodeBackendMode: 'acp', opencodeCliGeneration: 'v2' } },
+      async probeDeclaredAcpCatalogs({ toolId }) { return { commands: [{ name: toolId }], skills: null }; },
+      async probeDeclaredAcpSessionControls({ toolId }) {
+        return { models: [{ id: toolId, name: toolId }], modes: [{ id: toolId, name: toolId }], configOptions: [] };
+      },
+    };
+    const contribution: AgentPreflightSessionControlsContributionV1 = OPENCODE_PREFLIGHT_SESSION_CONTROLS;
+    const id = OPEN_CODE_V2_SYSTEM_TOOL_ID;
+    expect.soft(contribution.resolveProbeVariant!(context)).toBe(`acp|${id}`);
+    await expect.soft(contribution.probeCatalogs!(context)).resolves.toMatchObject({ commands: [{ name: id }] });
+    await expect.soft(contribution.probeModes!(context)).resolves.toMatchObject([{ id }]);
+    await expect.soft(contribution.probeModels!(context)).resolves.toMatchObject([{ id }]);
+    await expect.soft(contribution.probeConfigOptions!(context)).resolves.toMatchObject({ models: [{ id }] });
+    expect(f.services).toEqual([]);
+  });
+
   it.each([{ generation: 'stable', version: '1.18.33' }, { generation: 'v2', version: '2.0.20' }])('refuses unproven ChatGPT model entitlement while preserving other native providers ($generation)', async selection => {
     const rootDir = await mkdtemp(join(tmpdir(), 'opencode-account-catalog-'));
     try {

@@ -120,9 +120,10 @@ describe('Project preparation Action contracts', () => {
       expect(ActionSpecSchema.safeParse(getActionSpec(id)).success).toBe(true);
     }
   });
-  it('requires the reviewed Trust row basis before revocation', () => {
+  it('accepts a Project alone or a complete setup review for revocation', () => {
     const project = { serverId: 'home', projectId: 'project' };
-    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project }).success).toBe(false);
+    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project }).success).toBe(true);
+    expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project, expectedRevision: 1 }).success).toBe(false);
     expect(PROJECT_ACTION_INPUT_SCHEMAS_V1['projects.trust.revoke'].safeParse({ project, expectedRevision: 1, expectedEffectDigest: 'reviewed' }).success).toBe(true);
   });
   it('uses an exact admitted Workspace address, not caller-owned persisted row fields', () => {

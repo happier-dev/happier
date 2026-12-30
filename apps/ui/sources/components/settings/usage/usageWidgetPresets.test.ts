@@ -85,14 +85,15 @@ describe('Usage host fragment presets', () => {
             return packWidgetGroupBands(resolveWidgetGroupCells('corePage', kids.map(child => ({ id: child.instance.id, size: child.size }))), 2)
                 .map(band => band.kind === 'row' ? [[nameOf(band.cell.id)]] : band.kind === 'columns' ? band.columns.map(column => column.map(cell => nameOf(cell.id))) : []);
         };
-        // Overview's top band: the chart's half beside the figures and Capacity (lab d2top-A). Efficiency pairs
-        // with Rhythm (both fill from sessions), so on a first run both are empty together.
+        // Overview's top band: the chart's half beside the figures and Capacity (lab d2top-A), then the lab's order (d2views-OV).
         expect(bandsOf('overview')).toEqual([[['usage_daily'], ['usage_period_summary', 'usage_capacity']],
-            [['usage_projections']], [['usage_coach']], [['usage_efficiency'], ['usage_rhythm']]]);
-        // Costs: the daily cost bars beside the agents' costs, both tall lists of the same rows, then Efficiency as its own
-        // band as on Usage, so neither column of the 2-up runs ~300 px past the other (R4 leftover).
-        expect(bandsOf('costs')).toEqual([[['usage_cost_facts']], [['usage_daily'], ['usage_breakdowns']], [['usage_efficiency']],
-            [['usage_plan_fit']], [['usage_outcomes']]]);
+            [['usage_coach']], [['usage_projections'], ['usage_efficiency']], [['usage_rhythm']]]);
+        // Costs: the daily cost bars beside the agents' costs, then what each plan is worth beside Efficiency (lab d2views-COST).
+        expect(bandsOf('costs')).toEqual([[['usage_cost_facts']], [['usage_daily'], ['usage_breakdowns']],
+            [['usage_plan_fit'], ['usage_efficiency']], [['usage_outcomes']]]);
+        // Usage: Daily beside the token mix, tokens over time, models beside machines (lab d2views-TOK).
+        expect(bandsOf('usage')).toEqual([[['usage_daily'], ['usage_efficiency']], [['usage_flow']],
+            [['usage_breakdowns'], ['usage_breakdowns']]]);
         // Work closes with the ledger's own sums drawn from Agent to project to outcome (lab d2work A).
         expect(bandsOf('work')).toEqual([[['usage_project_ledger']], [['usage_session_value'], ['usage_outcomes']], [['usage_project_ledger']]]);
         const work = flattenWidgetLayoutWidgetsV1(presets.find(preset => preset.id === 'work')!.items).map(row => row.instance.bindings);

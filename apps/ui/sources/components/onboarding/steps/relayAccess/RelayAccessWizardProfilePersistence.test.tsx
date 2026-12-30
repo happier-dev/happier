@@ -336,6 +336,9 @@ describe('relay access wizard detail steps', () => {
         const initial = 'task_1:relay.access.status.v1';
         const updatedUrl = 'https://updated.example.test';
         await harness.deliverResult(initial, { protocolVersion, taskId: initial, ok: true, data: configured('https://previous.example.test') });
+        expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe('https://previous.example.test');
+        await renderer.act(async () => screen.findByTestId('relay-access-lan-url')?.props.onChangeText(''));
+        expect(screen.findByTestId('relay-access-lan-url')?.props.value).toBe('');
         await renderer.act(async () => {
             screen.findByTestId('relay-access-lan-url')?.props.onChangeText(updatedUrl);
         });
@@ -468,6 +471,11 @@ describe('relay access wizard detail steps', () => {
         });
 
         expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('relay.example.com');
+        await renderer.act(async () => screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText(''));
+        expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('');
+        await renderer.act(async () => screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText('other.example.com'));
+        expect(screen.findByTestId('relay-access-cloudflare-hostname')?.props.value).toBe('other.example.com');
+        await renderer.act(async () => screen.findByTestId('relay-access-cloudflare-hostname')?.props.onChangeText('relay.example.com'));
         expect(screen.findByTestId('relay-access-cloudflare-token')).toBeNull();
         expect((primary as WizardPrimaryState)?.disabled).toBe(false);
 

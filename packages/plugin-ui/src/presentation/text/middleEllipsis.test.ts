@@ -3,6 +3,20 @@ import { describe, expect, it } from 'vitest';
 import { HAPPIER_MIDDLE_ELLIPSIS_STYLE, splitForWebMiddleEllipsis } from './middleEllipsis.js';
 
 describe('splitForWebMiddleEllipsis', () => {
+  it('keeps a whole emoji at the split between web text runs', () => {
+    const name = 'Build🚀Box';
+    const split = splitForWebMiddleEllipsis(name)!;
+    expect(split.head).toBe('Build');
+    expect(split.tail).toBe('🚀Box');
+    expect(split.head + split.tail).toBe(name);
+  });
+
+  it('keeps a joined emoji whole when the split falls inside it', () => {
+    expect(splitForWebMiddleEllipsis('abcd👩🏽‍💻ef')).toMatchObject({
+      head: 'abcd', tail: '👩🏽‍💻ef',
+    });
+  });
+
   it('keeps the word space at a cut, which a browser would drop at the start or end of a run', () => {
     const split = splitForWebMiddleEllipsis('An Environment you can’t open');
     expect(split).not.toBeNull();

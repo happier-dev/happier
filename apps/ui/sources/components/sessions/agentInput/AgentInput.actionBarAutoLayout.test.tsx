@@ -6,11 +6,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
-import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
-import { settingsDefaults, settingsParse, type Settings } from '@/sync/domains/settings/settings';
+import type { Settings } from '@/sync/domains/settings/settings';
 import { projectAgentInputAttachmentRowItems } from './agentInputContracts';
-import { findAllHostTestInstances } from '@/dev/testkit/render/renderScreen';
 import { flattenTestStyle as flattenStyle } from '@/dev/testkit/harness/popoverHarness';
 import { readHitArea } from '@/dev/testkit/harness/hitFrameReach';
 import { createLayoutChangeEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
@@ -70,6 +68,13 @@ const createAgentInputReactNativeModule = async () => {
     });
 };
 
+// Install the platform before the test kit or storage graph can resolve React Native.
+installAgentInputCommonModuleMocks({ reactNative: createAgentInputReactNativeModule });
+const { installDisconnectedServerSocketBoundary } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+installDisconnectedServerSocketBoundary();
+const { settingsDefaults, settingsParse } = await import('@/sync/domains/settings/settings');
+const { findAllHostTestInstances, renderScreen } = await import('@/dev/testkit/render/renderScreen');
+
 let storageSettings: Settings = {
     ...settingsDefaults,
     agentInputEnterToSend: true,
@@ -101,13 +106,10 @@ function findFieldContainer(input: ReactTestInstance): ReactTestInstance {
 }
 
 async function renderAgentInput(element: React.ReactElement) {
-    const { renderScreen } = await import('@/dev/testkit/render/renderScreen');
     storage.setState({ settings: storageSettings });
     return renderScreen(element, { wrapper: runtime.Wrapper });
 }
 
-installAgentInputCommonModuleMocks({ reactNative: createAgentInputReactNativeModule });
-installDisconnectedServerSocketBoundary();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { installSessionPaneRuntimeTestHarness, prepareSessionPaneRuntimeForTests } = await import('@/components/sessions/panes/sessionPaneRuntimeTestHarness');
 await prepareSessionPaneRuntimeForTests();

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
   createPersonalHomeOperations,
@@ -23,6 +24,7 @@ import { createPersonalHomeArchive, PERSONAL_HOME_BACKUP_QUICK_INSPECTION_MAX_MA
 import { resolvePersonalHomeRuntimeLayout, type PersonalHomeRuntimeLayout } from './layout.js';
 import { fingerprintMasterSecret, serializePersonalHomeManifest, type PersonalHomeBackupManifestV1 } from './manifest.js';
 import { hasInitializedPersonalHome, inspectPersonalHomeRestoreRecovery } from './restore.js';
+import { createPersonalHomeSqliteMaintenance, readPersonalHomeDataCountsFromSqlite, readPersonalHomeIdentityValueFromSqlite } from './productionAdapters.js';
 import { createPersonalHomeRestorePointWithLease, openPersonalHomeRestorePointWithLease } from './restorePoint.js';
 import { acquirePersonalHomeOperationLock } from './lock.js';
 import { assertPersonalHomeBootAdmission } from './bootAdmission.js';
@@ -636,7 +638,8 @@ describe('PersonalHomeOperations facade', () => {
       });
       setRunning(true);
       const ops = createPersonalHomeOperations(deps);
-      await expect(ops.restore({ archivePath: backup.path })).rejects.toMatchObject({ code: 'destination_not_empty' });
+      await expect(ops.restore({ archivePath: backup.path })).rejects.toMatchObject({
+        code: 'destination_not_empty', message: expect.stringContaining('confirmOverwrite') });
       await expect(readFile(destination.layout.databasePath, 'utf8')).resolves.toBe('destination-before-restore');
       const result = await ops.restore({ archivePath: backup.path, confirmOverwrite: true });
       expect(result.outcome).toBe('restored');
@@ -655,6 +658,60 @@ describe('PersonalHomeOperations facade', () => {
       for (const rollbackPath of result.rollbackPaths ?? []) {
         await expect(stat(rollbackPath)).rejects.toMatchObject({ code: 'ENOENT' });
       }
+    } finally {
+      await rm(source.root, { recursive: true, force: true });
+      await rm(destination.root, { recursive: true, force: true });
+    }
+  });
+
+  it('preserves stored files beside a database with no Accounts until restore is confirmed', async () => {
+    const source = await fixture('restore-files-source');
+    const destination = await fixture('restore-files-destination');
+    try {
+      const seedDatabase = async (path: string, withAccount: boolean) => {
+        await rm(path);
+        const database = new DatabaseSync(path);
+        try {
+          database.exec(`
+            CREATE TABLE Account (id TEXT PRIMARY KEY);
+            CREATE TABLE Session (id TEXT PRIMARY KEY);
+            CREATE TABLE SimpleCache (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO SimpleCache VALUES ('server.identity.v1', 'home-identity');
+          `);
+          if (withAccount) database.exec("INSERT INTO Account VALUES ('source-account')");
+        } finally {
+          database.close();
+        }
+      };
+      const readIdentityFromDatabase = async (_layout: PersonalHomeRuntimeLayout, path: string) => ({
+        ...await readPersonalHomeIdentityValueFromSqlite(path),
+        schemaVersion: '1',
+      });
+      const createOperations = (layout: PersonalHomeRuntimeLayout) => createPersonalHomeOperations(makeDeps(layout, {
+        readIdentity: (target) => readIdentityFromDatabase(target, target.databasePath),
+        readIdentityFromDatabase,
+        readDataCountsFromDatabase: (_target, path) => readPersonalHomeDataCountsFromSqlite(path),
+        sqliteMaintenance: createPersonalHomeSqliteMaintenance,
+      }).deps);
+      await seedDatabase(source.layout.databasePath, true);
+      await seedDatabase(destination.layout.databasePath, false);
+      const backup = await createOperations(source.layout).backup();
+      const databaseBefore = await readFile(destination.layout.databasePath);
+      const publicFile = join(destination.layout.publicFilesDir, 'destination-only.txt');
+      await writeFile(publicFile, 'retained public file');
+      const operations = createOperations(destination.layout);
+
+      await expect(operations.restore({ archivePath: backup.path })).rejects.toMatchObject({ code: 'destination_not_empty' });
+      await expect(readFile(destination.layout.databasePath)).resolves.toEqual(databaseBefore);
+      await expect(readFile(publicFile, 'utf8')).resolves.toBe('retained public file');
+      await expect(operations.inspect()).resolves.toMatchObject({ storage: { destinationEmpty: false } });
+
+      const result = await operations.restore({ archivePath: backup.path, confirmOverwrite: true });
+      expect(result.outcome, result.error).toBe('restored');
+      expect(result.recoveryArchive?.path).toBeDefined();
+      const manifest = await verifyPersonalHomeArchive(result.recoveryArchive!.path);
+      expect(manifest.entries).toContainEqual(expect.objectContaining({ path: 'files/public/destination-only.txt' }));
+      await expect(readFile(publicFile)).rejects.toMatchObject({ code: 'ENOENT' });
     } finally {
       await rm(source.root, { recursive: true, force: true });
       await rm(destination.root, { recursive: true, force: true });
@@ -775,12 +832,19 @@ describe('PersonalHomeOperations facade', () => {
     }
   });
 
-  it('restores into an installed runtime before it belongs to a Home, then refuses another identity', async () => {
+  it.each(['empty', 'installed without an Account'])('restores into a destination that is %s, then refuses another identity', async (incumbent) => {
     const source = await fixture('replacement-source');
     const destination = await fixture('replacement-destination');
     try {
       const backup = await createPersonalHomeOperations(makeDeps(source.layout).deps).backup();
-      await writeFile(destination.layout.databasePath, 'new-runtime-database');
+      await rm(join(destination.layout.publicFilesDir, 'nested'), { recursive: true });
+      await rm(join(destination.layout.privateFilesDir, 'secret.txt'));
+      if (incumbent === 'empty') {
+        await rm(destination.layout.databasePath);
+        await rm(destination.layout.masterSecretPath);
+      } else {
+        await writeFile(destination.layout.databasePath, 'new-runtime-database');
+      }
       const { deps } = makeDeps(destination.layout, {
         readIdentity: async (layout) => {
           const database = await readFile(layout.databasePath, 'utf8');
@@ -795,8 +859,9 @@ describe('PersonalHomeOperations facade', () => {
       const operations = createPersonalHomeOperations(deps);
       await expect(operations.inspect()).resolves.toMatchObject({ storage: { destinationEmpty: true } });
       await expect(operations.verifyBackup({ archivePath: backup.path })).resolves.toMatchObject({ identityMatchesCurrentHome: 'unknown' });
-      await expect(operations.restore({ archivePath: backup.path, expectedHomeServerIdentityId: 'home-identity' }))
-        .resolves.toMatchObject({ outcome: 'restored', manifest: { homeServerIdentityId: 'home-identity' } });
+      const restored = await operations.restore({ archivePath: backup.path, expectedHomeServerIdentityId: 'home-identity' });
+      expect(restored).toMatchObject({ outcome: 'restored', manifest: { homeServerIdentityId: 'home-identity' } });
+      expect(restored.recoveryArchive).toBeUndefined();
       await expect(operations.inspect()).resolves.toMatchObject({ storage: { destinationEmpty: false } });
       await expect(readFile(destination.layout.databasePath, 'utf8')).resolves.toBe('sqlite-fixture');
 

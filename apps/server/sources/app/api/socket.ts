@@ -10,7 +10,11 @@ import { registerSessionConsumptionSocketEvent, retireSessionConsumptionAfterAcc
 import { publishSocketRoomJoin, registerSocketRoomDiscovery } from '@/app/api/socket/socketRoomDiscovery';
 import { Fastify } from "./types";
 import { buildSessionActivityEphemeral, buildUpdateSessionUpdate, ClientConnection, eventRouter } from "@/app/events/eventRouter";
-import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT } from "@/app/events/socketRoomEmitter";
+import { ACCOUNT_CHANGE_ROWS_DELIVERY_EVENT, CREDENTIAL_QUALIFIED_SESSION_DELIVERY_EVENT, HOME_PUBLIC_ADDRESS_CHANGED_EVENT } from "@/app/events/socketRoomEmitter";
+import { readHomeConnectionDescriptor } from "@/app/features/homeConnectionDescriptorPublication";
+import type { HomeConnectionDescriptorContinuityStore } from "@/app/features/homeConnectionDescriptorContinuity";
+import { readHomeIrohTopology } from "@/app/iroh/topology";
+import type { ServerConfigEnv } from "@happier-dev/protocol/serverConfig/serverConfigCodec";
 import { readAccountChangeRowsDemandV1 } from '@happier-dev/protocol/changes';
 import { registerMachineAccessLossHandler } from '@/app/events/machineAccessLoss';
 import { registerAccountSignInRevokedHandler, registerSignInPolicyChangeHandler } from '@/app/events/signInPolicyChange';
@@ -18,6 +22,7 @@ import { registerMcpEventNoticeHandler } from '@/app/events/mcpEventNotice';
 import { registerSessionInputReplyChangedHandler } from '@/app/session/messages/sessionInputReplyWake';
 import { registerClusterPushReconcile } from '@/app/events/clusterPushReconcile';
 import { createHostedAnalyticsWatch } from './socket/hostedAnalyticsWatch';
+import { createMachineServiceWatchAccess } from './socket/machineServiceWatchAccess';
 import { evictSignInIneligibleSockets, recheckSocketAdmittedUnderOlderSignInPolicy, registerAccountSignInRevocation,
     registerSignInPolicyEviction } from '@/app/auth/signInPolicyEviction';
 import { buildMachineOwnerConflictSocketPayload, readMachineDaemonOwnershipMetadataFromSocketAuth } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
@@ -273,7 +278,28 @@ function classifySocketHandshakeException(error: unknown): SocketAuthHandshakeEx
 
 const SOCKET_IO_PATH = '/v1/updates';
 
+/** A data-free cluster wake lets the holder publish using its current endpoint and Home settings. */
+export function registerHolderHomeDescriptorRefresh(input: Readonly<{
+    io: Pick<Server, 'on' | 'off'>;
+    env: ServerConfigEnv;
+    continuityStore?: HomeConnectionDescriptorContinuityStore | null;
+    resolveEnv: () => ServerConfigEnv | Promise<ServerConfigEnv>;
+    resolveIrohEndpointState?: Parameters<typeof readHomeConnectionDescriptor>[0]['resolveIrohEndpointState'];
+}>) {
+    const { io, env, continuityStore, resolveEnv, resolveIrohEndpointState } = input;
+    if (!continuityStore || readHomeIrohTopology(env) !== 'holder') return null;
+    const refresh = async () => {
+        await readHomeConnectionDescriptor({ continuityStore, resolveEnv, resolveIrohEndpointState, visibility: 'authenticated' })
+            .catch((error: unknown) => {
+                log({ module: 'iroh', level: 'warn', error }, 'Home connection descriptor refresh after a cluster wake failed');
+            });
+    };
+    io.on(HOME_PUBLIC_ADDRESS_CHANGED_EVENT, refresh);
+    return { refresh, close: () => { io.off(HOME_PUBLIC_ADDRESS_CHANGED_EVENT, refresh); } };
+}
+
 export function startSocket(app: Fastify, options: Readonly<{
+    homeConnectionDescriptorContinuityStore?: HomeConnectionDescriptorContinuityStore | null;
     resolveLocalServicePreviewContext?: Parameters<typeof machineUpdateHandler>[2]['resolveLocalServicePreviewContext'];
 }> = {}): () => Promise<void> {
     const sessionPublisherPresence = createSessionPublisherPresence({
@@ -446,6 +472,8 @@ export function startSocket(app: Fastify, options: Readonly<{
     });
     const hostedAnalyticsWatch = createHostedAnalyticsWatch(io, shouldEnableRedisAdapter);
     app.publishHostedAnalyticsChange = hostedAnalyticsWatch.publish;
+    const machineServiceWatchAccess = createMachineServiceWatchAccess(io, shouldEnableRedisAdapter);
+    app.bindMachineServiceWatchAccess = machineServiceWatchAccess.bind;
     const releasePresenceDeadlineNotifications = registerPresenceDeadlineNotifications(io, schedulePresenceDeadline);
     const releaseMachineAccessLoss = registerMachineAccessLossHandler(io, input => eventRouter.receiveMachineAccessLoss(input));
     const releaseSignInPolicyChange = registerSignInPolicyChangeHandler(io, () => eventRouter.receiveSignInPolicyChange());
@@ -455,6 +483,9 @@ export function startSocket(app: Fastify, options: Readonly<{
     const releaseAccountSignInRevocation = registerAccountSignInRevocation(listener => eventRouter.onAccountSignInRevoked(listener));
     const releaseSessionInputReplyChanged = registerSessionInputReplyChangedHandler(io, change => eventRouter.receiveSessionInputReplyChange(change));
     const releaseMcpEventNotice = registerMcpEventNoticeHandler(io, notice => eventRouter.receiveMcpEventNotice(notice));
+    const homeDescriptorRefresh = registerHolderHomeDescriptorRefresh({
+        io, env: process.env, continuityStore: options.homeConnectionDescriptorContinuityStore, resolveEnv: readHomeConfigEnv,
+    });
     // Access-loss and sign-in policy pushes between nodes are at-most-once Pub/Sub; re-check this
     // node's live sockets once when its adapter subscriber is ready again, or a peer lost its publish.
     const releaseClusterPushReconcile = shouldEnableRedisAdapter
@@ -462,6 +493,8 @@ export function startSocket(app: Fastify, options: Readonly<{
             humanPresence.reconcileArtifactRooms();
             eventRouter.receiveSessionInputReplyChange(null);
             hostedAnalyticsWatch.reconcile();
+            void homeDescriptorRefresh?.refresh();
+            machineServiceWatchAccess.reconcile();
             void reconfirmSessionScopedMachineAccess(io.of('/').sockets.values());
             void reconfirmMachineScopedSocketAdmissions(io.of('/').sockets.values());
             void evictSignInIneligibleSockets(io.of('/').sockets.values()).catch(error => {
@@ -1281,6 +1314,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         rpcHandler(userId, socket, {
             io,
             forwardExternalActionToMachine: app.forwardExternalActionToMachine,
+            sharedServiceWatchAccess: machineServiceWatchAccess.open,
             sessionPublisherPresence,
             observeHomeCloudTranscript: homeCloudPublisherHost.observeAdmittedTranscript,
             cancelHomeCloudTurn: homeCloudPublisherHost.cancelAdmittedTurn,
@@ -1452,6 +1486,7 @@ export function startSocket(app: Fastify, options: Readonly<{
         releaseMcpEventNotice();
         releaseAccountSignInRevocation();
         releaseClusterPushReconcile();
+        homeDescriptorRefresh?.close();
         try {
             emitSocketPlannedRestart(io, plannedRestartRetryAfterMs);
         } catch (error) {

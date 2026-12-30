@@ -38,10 +38,11 @@ import {
   resolveDefaultDaemonVoiceModelPackHostCapabilities,
 } from './publicModelPacks/runtime';
 import { installVoiceModelPackPluginArchiveFixture, VOICE_MODEL_PACK_TEST_RUNTIME_LIFECYCLE } from './publicModelPacks/pluginArchiveFixture';
-import { hashVoiceModelPackManifest } from './voiceModelPackInstaller';
+import { hashVoiceModelPackManifest, installVoiceModelPack } from './voiceModelPackInstaller';
 import * as lifecycleModule from './voiceInferenceWorker.lifecycle';
 import { resolveVoiceInferencePaths } from './voiceInferencePaths';
 import { startVoiceInferenceWorker } from './voiceInferenceWorker';
+import { createVoiceInferenceWorkerExecution } from './voiceInferenceWorker.execution';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { registerMachineInferenceModelRpcHandlers } from '@/api/machine/rpcHandlers.inferenceModels';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -426,6 +427,69 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     ]);
     const [status] = await lifecycle.getModelsStatus([entry.packId]);
     expect(status).toMatchObject({ task: 'background-removal', runtimeState: 'cold', inUse: false });
+  });
+
+  it('withdraws a Machine removal cancelled while a cutout holds the same installed pack', async () => {
+    const homeDir = await createHomeDir();
+    const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+    const { BIREFNET_LITE_MODEL_PACK_ID: packId } = await import('@happier-dev/protocol/modelPacks/catalog');
+    const entry = getModelPackCatalogEntry(packId);
+    if (entry?.runtimeFamily !== 'transformers_onnx') throw new Error('expected Vision catalog fixture');
+    const packDir = join(resolveVoiceInferencePaths().packsRootDir, packId);
+    await mkdir(packDir, { recursive: true });
+    const packManifest = join(packDir, 'pack.json');
+    await writeFile(packManifest, JSON.stringify(entry.manifest));
+
+    const cutoutStarted = deferred<void>();
+    const finishCutout = deferred<void>();
+    const worker = createVoiceInferenceWorkerLifecycle({
+      visionRuntime: {
+        async warmModel() {},
+        async runBackgroundRemoval() {
+          cutoutStarted.resolve();
+          await finishCutout.promise;
+        },
+        async synthesizeTts() { throw new Error('unexpected speech request'); },
+        async transcribeAudio() { throw new Error('unexpected speech request'); },
+      },
+    });
+    disposeRuntimes.push(worker.stop);
+    const manager = new RpcHandlerManager({
+      scopePrefix: 'vision-removal-test',
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy',
+      encryptionMode: 'plain',
+      logger: () => {},
+    });
+    const execution = createVoiceInferenceWorkerExecution({ lifecycle: worker });
+    registerMachineInferenceModelRpcHandlers({
+      rpcHandlerManager: manager,
+      worker: { ...worker, ...execution, readProcessRoots: () => [] },
+    });
+    const status = () => manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS, { packIds: [packId] });
+    const cutout = worker.runBackgroundRemoval({
+      packId, inputPath: join(homeDir, 'input.png'), outputPath: join(homeDir, 'output.png'),
+      signal: new AbortController().signal,
+    });
+    const cancelRemoval = new AbortController();
+    try {
+      await Promise.race([cutout, cutoutStarted.promise]);
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [{ installState: 'installed', inUse: true }] });
+      const removal = manager.invokeLocal(RPC_METHODS.DAEMON_INFERENCE_MODELS_REMOVE, { packId }, {
+        signal: cancelRemoval.signal,
+      });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      cancelRemoval.abort();
+      finishCutout.resolve();
+      await cutout;
+
+      expect(await removal).toMatchObject({ ok: false, errorCode: 'cancelled' });
+      await expect(readFile(packManifest, 'utf8')).resolves.toBe(JSON.stringify(entry.manifest));
+      await expect(status()).resolves.toMatchObject({ ok: true, models: [{ installState: 'installed', inUse: false }] });
+    } finally {
+      finishCutout.resolve();
+      await cutout;
+    }
   });
 
   it('admits a contributed Vision pack through the same warm path for Warm and Run', async () => {
@@ -935,17 +999,12 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
     await lifecycle.stop();
   });
 
-  it('does not let a retained pack manifest overrule interrupted-install integrity reconciliation', async () => {
+  it('pushes a recovered install to an open model inventory', async () => {
     const homeDir = await createHomeDir();
     const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
-    const { resolveVoiceInferencePaths } = await import('./voiceInferencePaths');
     const { manifest } = createZipformerCatalogManifest();
+    await serveModelPackManifest(manifest);
     const paths = resolveVoiceInferencePaths();
-    const packDir = join(paths.packsRootDir, manifest.packId);
-    await mkdir(packDir, { recursive: true });
-    // Preserve the canonical manifest but omit every declared model byte. The
-    // startup verifier must reject this predecessor-owned partial install.
-    await writeFile(join(packDir, 'pack.json'), JSON.stringify(manifest), 'utf8');
     const predecessor = createInferenceInstallBookkeeping({ stateFilePath: paths.installsStateFilePath, now: () => 1 });
     let interruptedCheckpoint = '';
     await predecessor.install({
@@ -954,30 +1013,127 @@ describe('createVoiceInferenceWorkerLifecycle', () => {
       manifestHash: hashVoiceModelPackManifest(manifest),
       kind: manifest.kind,
       model: manifest.model,
-      performInstall: async (reportProgress) => {
-        await reportProgress({ phase: 'installing', progress: 0.9 });
+      performInstall: async reportProgress => {
+        await installVoiceModelPack({ packsRootDir: paths.packsRootDir, manifest, reportProgress });
         interruptedCheckpoint = await readFile(paths.installsStateFilePath, 'utf8');
       },
     });
-    // Restore the actual writer's interrupted checkpoint, as a stopped predecessor would leave it.
+    // The pack was promoted before the stopped predecessor could publish its installed row.
     await writeFile(paths.installsStateFilePath, interruptedCheckpoint, 'utf8');
 
-    const lifecycle = createVoiceInferenceWorkerLifecycle();
-    await expect(lifecycle.getModelsStatus()).resolves.toContainEqual(expect.objectContaining({
-      packId: manifest.packId, installState: 'error', runtimeSupported: true, lastError: 'inference_install_interrupted',
-    }));
-    expect(await readFile(paths.installsStateFilePath, 'utf8')).toBe(interruptedCheckpoint);
-    await expect(lifecycle.warmModelPack(manifest.packId)).rejects.toMatchObject({ code: 'model_not_installed' });
-    await expect(lifecycle.getModelsStatus([manifest.packId])).resolves.toEqual([
-      expect.objectContaining({
-        packId: manifest.packId,
-        installState: 'error',
-        runtimeSupported: true,
-        lastError: 'inference_install_interrupted',
-      }),
-    ]);
-    await lifecycle.stop();
+    const lifecycle = createVoiceInferenceWorkerLifecycle({ runtimeLoader: async () => ({
+      warmModel: async () => {},
+      synthesizeTts: async () => { throw new Error('unused'); },
+      transcribeAudio: async () => { throw new Error('unused'); },
+    }) });
+    const send = vi.fn(async (_update: unknown) => {});
+    const observation = lifecycle.getModelsStatus(null, {
+      send, signal: new AbortController().signal,
+    }).catch(error => error);
+    try {
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({
+        kind: 'snapshot',
+        models: expect.arrayContaining([expect.objectContaining({
+          packId: manifest.packId, installState: 'error', lastError: 'inference_install_interrupted',
+        })]),
+      })));
+      await lifecycle.warmModelPack(manifest.packId);
+      await vi.waitFor(() => expect(send).toHaveBeenCalledWith({
+        kind: 'change', models: [expect.objectContaining({ packId: manifest.packId, installState: 'installed' })],
+      }));
+    } finally {
+      await lifecycle.stop();
+      await observation;
+    }
   });
+
+  it.each(['missing weight', 'complete pack'] as const)(
+    'preserves interrupted MiniLM install validation across a cancelled repair with a %s',
+    async retainedPack => {
+      const homeDir = await createHomeDir();
+      const { createVoiceInferenceWorkerLifecycle } = await importLifecycleModuleForHome(homeDir);
+      const { packId, manifest: published, runtimeArtifacts } = BUILTIN_MEMORY_EMBEDDING_PACKS.balanced;
+      const manifest = parseModelPackManifest(published);
+      const { assets } = await serveModelPackManifest(manifest);
+      const paths = resolveVoiceInferencePaths();
+      const packDir = join(paths.packsRootDir, packId);
+      const weightPath = join(packDir, runtimeArtifacts.model.path);
+      const weightUrl = new URL(manifest.files.find(file => file.path === runtimeArtifacts.model.path)!.url);
+      const expectedWeight = Buffer.from(assets.get(weightUrl.pathname)!);
+      const incomplete = retainedPack === 'missing weight';
+      const predecessor = createInferenceInstallBookkeeping({ stateFilePath: paths.installsStateFilePath, now: () => 1 });
+      let interruptedCheckpoint = '';
+      await predecessor.install({
+        modelId: packId,
+        version: manifest.version,
+        manifestHash: hashVoiceModelPackManifest(manifest),
+        kind: manifest.kind,
+        model: manifest.model,
+        performInstall: async reportProgress => {
+          await installVoiceModelPack({ packsRootDir: paths.packsRootDir, manifest, reportProgress });
+          interruptedCheckpoint = await readFile(paths.installsStateFilePath, 'utf8');
+        },
+      });
+      // Keep exactly the checkpoint the predecessor wrote before recording completion.
+      await writeFile(paths.installsStateFilePath, interruptedCheckpoint, 'utf8');
+      if (incomplete) await rm(weightPath);
+
+      const createWorker = () => createVoiceInferenceWorkerLifecycle({
+        // The loopback publisher supplies substitute bytes and their own digests.
+        enforceCatalogRuntimeManifest: false,
+        installerOps: { fetchManifest: async () => manifest },
+      });
+      let lifecycle = createWorker();
+      const expectAvailability = async () => {
+        await expect.soft(lifecycle.getModelsStatus([packId])).resolves.toEqual([
+          expect.objectContaining({ packId, installState: incomplete ? 'error' : 'installed' }),
+        ]);
+        if (incomplete) {
+          await expect.soft(lifecycle.resolveInstalledPack(packId)).rejects.toMatchObject({ code: 'model_not_installed' });
+        } else {
+          await expect(lifecycle.resolveInstalledPack(packId)).resolves.toMatchObject({ localPath: packDir });
+          await expect(readFile(weightPath)).resolves.toEqual(expectedWeight);
+        }
+      };
+      try {
+        await expect(lifecycle.getModelsStatus()).resolves.toContainEqual(expect.objectContaining({
+          packId, installState: 'error', runtimeSupported: true, lastError: 'inference_install_interrupted',
+        }));
+        await expect(readFile(paths.installsStateFilePath, 'utf8')).resolves.toBe(interruptedCheckpoint);
+        if (incomplete) {
+          await expect(lifecycle.resolveInstalledPack(packId)).rejects.toMatchObject({ code: 'model_not_installed' });
+        } else {
+          await expect(lifecycle.resolveInstalledPack(packId)).resolves.toMatchObject({ localPath: packDir });
+        }
+
+        const cancellation = new AbortController();
+        await expect(lifecycle.installModel({
+          packId,
+          ifMissing: incomplete,
+          signal: cancellation.signal,
+          reportProgress: () => cancellation.abort(),
+        })).rejects.toBeDefined();
+        expect(cancellation.signal.aborted).toBe(true);
+        await expect(lifecycle.getModelsStatus([packId])).resolves.toMatchObject([
+          { lastError: 'inference_install_cancelled' },
+        ]);
+        await expectAvailability();
+
+        await lifecycle.stop();
+        lifecycle = createWorker();
+        await expectAvailability();
+        if (incomplete) {
+          await expect(lifecycle.installModel({ packId, ifMissing: true })).resolves.toMatchObject({
+            installState: 'installed', lastError: null,
+          });
+          await expect(lifecycle.resolveInstalledPack(packId)).resolves.toMatchObject({ localPath: packDir });
+          await expect.soft(readFile(weightPath)).resolves.toEqual(expectedWeight);
+        }
+      } finally {
+        await lifecycle.stop();
+      }
+    },
+  );
 
   it.each(['warm', 'status'])('bounds disk reads for %s operations', async mode => {
     const homeDir = await createHomeDir();

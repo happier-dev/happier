@@ -3,7 +3,7 @@ import { PROVIDER_USAGE_REFRESH_ACTION_ID_V1 } from '@happier-dev/protocol/provi
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
 import { fetchSessionUsageLimitWaits } from '@/session/transport/http/sessionUsageLimitWaitsHttp';
 import type { SessionPendingRequesterBootstrapV1 } from '@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1';
-import type { SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import type { SessionUsageLimitRecoveryV1, SessionUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import fs from 'fs/promises';
 import { reconcileSessionManagerNotice } from '../sessions/sessionManagerNotice';
 import type { SessionLaunchActivity } from '../spawn/spawnRequestCoalescer';
@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import { createHappierTempDir, removeHappierTempDirAsync } from '@happier-dev/cli-common/tempDirs';
 import { readLocalHostIdentity } from '@happier-dev/cli-common/process';
+import { localRelayRuntimeHostsHome } from '@happier-dev/cli-common/firstPartyRuntime';
 import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLog';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
@@ -33,11 +34,17 @@ import type { CliUpdateFacts } from '@happier-dev/protocol';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createFileTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
-import { readDaemonPluginUiArtifactBytes } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { writeZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
+import {
+  PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME,
+  PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { readDaemonPluginUiArtifactBytes, readDaemonPluginUiArtifactFileSet } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import type { DirectTransferExportPrepareRequest } from '@/api/machine/rpcHandlers.directTransferExports';
 import type { DirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import type { PreparedFilesystemTransferScope } from '@/machines/transfer/preparedFilesystemTransferScope';
 import { prepareFoundSkillExport } from '@/machines/transfer/prepareFoundSkillExport';
+import { publishPreparedDownloadSource } from '@/machines/transfer/publishPreparedDownloadSource';
 import { resolveRegistryItemDownloadSource } from '@/registries/registryTransferPayload';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { prepareWorkspaceFileExport } from '@/machines/transfer/prepareWorkspaceFileExport';
@@ -70,7 +77,9 @@ import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/s
 import type { StopSessionResult } from '@/daemon/sessions/stopSessionContract';
 import { activatePendingInactiveSession, assertPendingActivationReceiptApplied, type PendingInactiveSessionActivationRejected } from '@/daemon/sessions/activatePendingInactiveSession';
 import { refuseGuestStartIfNothingIsKept, type GuestStart } from '../sessions/refuseGuestStart';
+import { readScopedSessionFollowObservations } from '../agentRuntime/createScopedSessionFollowTransport';
 import { listKeptScopedSessionIds, readKeptScopedSession } from '../sessionRegistry';
+import { deleteAttachedExecutionRunHistory, type RemoveMemberReviewWork } from '../executionRunRegistry';
 import { reopenEndedScopedSession, reopenScopedSessionAtHomeRequest, reopenWaitingScopedSessions, type ScopedReopenRequest } from '../sessions/reopenScopedSession';
 import { createExternalSessionOperationExclusion } from '@/session/external/operationExclusion';
 import { fetchInactiveSessionFollowObservations } from '@/session/transport/http/sessionFollowInactiveObservationsHttp';
@@ -92,6 +101,7 @@ import { readOrphanedDeadPlainRunnerMarkers, type OrphanedDeadDaemonSession } fr
 import { reconcileDaemonSessionStarting } from '../spawn/daemonSessionStarting';
 import { retireOrphanedTerminalControlServiceability } from '@/daemon/sessions/retireOrphanedTerminalControlServiceability';
 import { requestDeadRunnerMessageStart } from '@/daemon/sessions/requestDeadRunnerMessageStart';
+import { resumeOrphanedCloudTurn } from '@/daemon/sessions/resumeOrphanedCloudTurn';
 import { captureServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AutomationWorkerHandle } from '../automation/automationWorker';
 import type { MemoryWorkerHandle } from '../memory/memoryWorker';
@@ -138,6 +148,9 @@ import {
 import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/profiles/service';
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readCliInstalledActiveAccountKeys } from '@/api/client/accountModeAdmission';
+import { createMachineEndpointProof, readMachineCarrierPublication } from '@/daemon/peer/iroh/machineCarrier';
+import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
 import { readManagedMachines } from '@/machines/managed/readManagedMachine';
 import { PeerLoopbackEndpointCandidateV1Schema } from '@happier-dev/protocol/machines/peer/mediation/loopbackEndpointV1';
 import type { FeaturesResponse, PeerLoopbackEndpointCandidateV1 } from '@happier-dev/protocol';
@@ -194,6 +207,7 @@ import type { DeviceLocalSecretStorage } from '../deviceLocalSecretStorage';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { SessionSpawnDirectTargetTransport } from '@/session/actions/createCliActionDeps';
 import type { ExternalActionIngressOwner } from '@/rpc/handlers/externalAction';
+import type { ExecutionRunHostBridgeOptions } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import type { ExecutionRunTeamCredentialProviderBindingPreparer } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { createWorkflowRecoveryTriggers } from '@/daemon/workflows/recoveryTriggers';
 import { readProjectAccountRows } from '@/workspaces/projectAccountRows';
@@ -336,15 +350,15 @@ function mergePeerMediationLoopbackEndpoint(
 
 function reconcileMachineIrohEndpoint(
   state: DaemonState,
-  runtime: DaemonMachineIrohRuntime | undefined,
+  iroh: NonNullable<DaemonState['peerMediation']>['iroh'],
 ): DaemonState {
   const base = StoredMachinePublishedDaemonStateV1Schema.parse(state);
-  if (!runtime && !base.peerMediation?.iroh) return base;
+  if (!iroh && !base.peerMediation?.iroh) return base;
   return {
     ...base,
     peerMediation: {
       ...base.peerMediation,
-      iroh: runtime ? { endpoint: runtime.endpoint } : undefined,
+      iroh,
     },
   };
 }
@@ -366,7 +380,6 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
   credentials: StoredCredentials | undefined;
   machine: Machine;
   machineId: string;
-  voicePort?: number;
   voiceBinaryAppendConsumer?: PeerTcpTunnelVoiceBinaryAppendConsumer;
   voiceBinaryTerminalConsumer?: PeerTcpTunnelVoiceBinaryTerminalConsumer;
   /** PMS-9 / P1-9: shared emitter so the DIRECT loopback routes publish flow facts too. */
@@ -396,7 +409,6 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
       : {}),
     rpcHandlerManager: params.connectedApiMachine.getPeerMediationMachineRpcHandlerManager(),
     tunnel: {
-      voicePort: params.voicePort,
       ...(params.onServiceExportTunnelsReady ? { onServiceExportTunnelsReady: params.onServiceExportTunnelsReady } : {}),
       ...(params.resolveServiceExport ? { resolveServiceExport: params.resolveServiceExport } : {}),
       ...(params.isDaemonShuttingDown ? { isDaemonShuttingDown: params.isDaemonShuttingDown } : {}),
@@ -434,7 +446,8 @@ export async function maybeStartPeerMediationLoopback(params: Readonly<{
             if (!params.directPeerServerLifecycle) return null;
             const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
             return await params.directPeerServerLifecycle.resolveFiniteTransferApplicationTarget(
-              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined);
+              handshake.grant.payload.grantId, signal, homeId ? { homeId, accountId: handshake.accountId } : undefined,
+              authenticatedRemoteEndpointId);
           }
           if (handshake.flow !== 'workspace_sync') return null;
           if (!params.acquireWorkspaceSyncMachineIngress) return null;
@@ -497,6 +510,7 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   daemonSessionMutationCustody: DaemonSessionMutationCustody | null;
   cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input: Readonly<{
     sessionId: string;
+    recovery?: SessionUsageLimitRecoveryV1;
   }>): Promise<unknown>;
   /** Whether a message waits for a start of this Session, whose process ended. `startedFor` is the message that process was started for.
    * Reads only this one; a reconnect checks all. */
@@ -592,11 +606,10 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   savedSecretOperationContext?: MachineRpcHandlerDeps['savedSecretOperationContext'];
   mcpServers?: MachineRpcHandlerDeps['mcpServers'];
   cliVersion: string;
-  voicePort?: number;
   machineId: string;
   machine: Machine;
   credentials?: StoredCredentials;
-  peerMediationApi?: Pick<ApiClient, 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
+  peerMediationApi?: Pick<ApiClient, 'getMachine' | 'getMachineOperationCapabilities' | 'mintPeerMediationRouteGrantWithTargetEndpoint'>;
   providerAccountUsageStore?: Pick<ProviderAccountUsageStore, 'resolveBySource' | 'subscribeToAdvancedSnapshots'>;
   providerAccountSettings?: Pick<Parameters<typeof createProviderAccountSettingsController>[0],
     'scopeKey' | 'processEnv' | 'materializationBaseDir' | 'activeServerDir'>;
@@ -604,6 +617,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   resolveCurrentMachineExecutionOriginContext?: () => Promise<CurrentMachineExecutionOriginContext | null>;
   resolveRequesterSessionRuntimeContext?: ResolveRequesterSessionRuntimeContext;
   cleanupArchivedManagedCheckout?: (sessionId: string) => Promise<void>;
+  removeMemberReviewWork?: RemoveMemberReviewWork;
   readRequesterSessionCredentialBindings?: () => Promise<RequesterSessionCredentialBindingsResult>;
   releaseRequesterSessionRuntimeContext?: (context: RequesterSessionRuntimeContext) => Promise<void>;
   dispatchSessionFollowOccurrence?: (request: import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowOccurrenceDispatch) => Promise<import('@/agent/runtime/session/follow/sessionFollowOccurrenceDispatcher').SessionFollowReceiverRangeResult | import('@/daemon/sessions/sessionActivityChangedContract').SessionActivityChangedResult | void>;
@@ -620,6 +634,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   organizationPolicySummaryV1?: MachineMetadata['organizationPolicySummaryV1'];
   /** K5 (plan R13): this daemon's CLI update facts, published with its daemon-owned metadata. */
   readCliUpdateFacts?: () => CliUpdateFacts | undefined;
+  resolveCurrentServerIdentityId?: () => string | null;
   /**
    * Calls `onChange` whenever an update attempt records its end (`last-update.json`), so a remote
    * update that ended without restarting this daemon is republished; returns the stop function.
@@ -733,8 +748,10 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   resolveExecutionRunLiveBrokerAuthority?: MachineRpcHandlerDeps['resolveExecutionRunLiveBrokerAuthority'];
   withSessionConfigOptionEnvironment?: MachineRpcHandlerDeps['withSessionConfigOptionEnvironment'];
   readSessionConnectedServiceAuthOptions?: MachineRpcHandlerDeps['readSessionConnectedServiceAuthOptions'];
+    switchScopedSessionConnectedAccount?: MachineRpcHandlerDeps['switchScopedSessionConnectedAccount'];
   externalActionIngressOwner?: ExternalActionIngressOwner;
   prepareRunTeamCredentialProviderBinding?: ExecutionRunTeamCredentialProviderBindingPreparer;
+  readRunModelWithdrawal?: ExecutionRunHostBridgeOptions['readModelWithdrawal'];
   openAccountConnectionManagedConsumerSource?: import('@/agent/runtime/bridges/executionRun/runtime/managedProvider').ExecutionRunManagedProviderSourceOpener;
   recoverWorkflowRuns?: (trigger: WorkflowRecoveryTrigger) => Promise<void>;
 }>;
@@ -812,20 +829,33 @@ export async function bootstrapMachineSyncRuntime(
   const refreshPeerMediationEndpointPublication = async () => {
     // The Machine client owns publication quiescence. General admission drains
     // must not suppress the endpoint needed by already-admitted broker work.
-    if (!connectedApiMachine) return 'suppressed' as const;
+    const apiMachine = connectedApiMachine;
+    if (!apiMachine) return 'suppressed' as const;
     try {
-      return await runMachineReconnectPhase('endpoint-publication', () => connectedApiMachine!.updateDaemonState((state) => {
-        // The canonical Machine drain owns ordering and conflict reconciliation.
-        // Always read the live listener when this reducer actually runs.
-        const loopback = peerMediationLoopback;
-        const endpoint = loopback?.readEndpoint();
-        return reconcileMachineIrohEndpoint(
-          loopback && endpoint
-            ? mergePeerMediationLoopbackEndpoint(state, endpoint, loopback.activeFlows)
-            : removePeerMediationLoopbackEndpoint(state),
-          activeMachineIrohRuntime,
-        );
-      }));
+      return await runMachineReconnectPhase('endpoint-publication', async () => {
+        const credentials = params.credentials;
+        const activeKeys = credentials && activeMachineIrohRuntime ? await readCliInstalledActiveAccountKeys(credentials) : undefined;
+        return apiMachine.updateDaemonState((state) => {
+          // The canonical Machine drain owns ordering and conflict reconciliation.
+          // Always read the live listener when this reducer actually runs.
+          const loopback = peerMediationLoopback;
+          const endpoint = loopback?.readEndpoint();
+          const irohEndpoint = activeMachineIrohRuntime?.endpoint;
+          const accountId = irohEndpoint && credentials && apiMachine.getMachineEncryptionMode() === 'e2ee'
+            ? readAccountIdFromToken(credentials.token) : undefined;
+          const endpointProof = irohEndpoint && credentials && accountId
+            ? createMachineEndpointProof({
+                accountId, machineId: params.machineId, endpointId: irohEndpoint.endpointId,
+              }, activeKeys, () => readInstallationIdentityIfExistsSync()?.privateKey)
+            : undefined;
+          return reconcileMachineIrohEndpoint(
+            loopback && endpoint
+              ? mergePeerMediationLoopbackEndpoint(state, endpoint, loopback.activeFlows)
+              : removePeerMediationLoopbackEndpoint(state),
+            irohEndpoint ? { endpoint: irohEndpoint, ...(endpointProof ? { endpointProof } : {}) } : undefined,
+          );
+        });
+      });
     } catch (error) {
       // The existing connect/resume wake re-reads the live owner, including a
       // failed withdrawal after its listener has stopped. No timed retry.
@@ -896,28 +926,57 @@ export async function bootstrapMachineSyncRuntime(
             return await prepareSessionHandoffFiniteSourceExport({ request: input, context,
               lifecycle: directPeerServerLifecycle,
               sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir: configuration.activeServerDir }),
+              credentials: params.credentials,
+              readMachineEncryptionMode: () => connectedApiMachine?.getMachineEncryptionMode(),
+              readExpectedReceiverEndpoint: async (receiver, { signal, ...accountKeys }) => {
+                const { credentials, peerMediationApi } = params;
+                if (!credentials || !peerMediationApi) return null;
+                if (!credentials.encryption && readRestrictedMachineCredentialScope(credentials.token)) return undefined;
+                const homeId = readMachineHomeId(await params.resolveCurrentMachineExecutionOriginContext?.(), params.machineId);
+                const { expectedRemoteEndpointId } = await readMachineCarrierPublication({
+                  client: peerMediationApi, machineId: receiver.machineId, actingAccountId: receiver.custodianAccountId,
+                  reader: { credentials, homeId, ...accountKeys }, retainedSourceCustodianAccountId: receiver.custodianAccountId, signal,
+                });
+                return expectedRemoteEndpointId;
+              },
             });
           }
           if (input.t === 'plugin_ui_artifact_download_v1') {
-            context?.signal?.throwIfAborted();
-            const response = await readDaemonPluginUiArtifactBytes(input.request);
-            context?.signal?.throwIfAborted();
-            const body = JSON.stringify(response);
+            const signal = context?.signal;
+            let name: string;
+            let body: Uint8Array;
+            if (input.format === 'zip') {
+              const response = await readDaemonPluginUiArtifactFileSet(input.request, undefined, signal);
+              if (response.ok) {
+                name = PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME;
+                body = await writeZipEntriesV1(response.files.map(file => ({ path: file.relativePath, bytes: file.bytes })), {
+                  compression: 'deflate',
+                  ...(signal ? { signal } : {}),
+                });
+              } else {
+                name = PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME;
+                body = Buffer.from(JSON.stringify(response), 'utf8');
+              }
+            } else {
+              const response = await readDaemonPluginUiArtifactBytes(input.request, undefined, signal);
+              name = PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME;
+              body = Buffer.from(JSON.stringify(response), 'utf8');
+            }
+            signal?.throwIfAborted();
             const directory = createHappierTempDir({ purpose: 'plugin-ui-artifact-download' });
-            const name = 'plugin-ui-artifact.json';
             const filePath = join(directory, name);
-            const sizeBytes = Buffer.byteLength(body, 'utf8');
+            const sizeBytes = body.byteLength;
             try {
-              await fs.writeFile(filePath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-              context?.signal?.throwIfAborted();
+              await fs.writeFile(filePath, body, { flag: 'wx', mode: 0o600, ...(signal ? { signal } : {}) });
+              signal?.throwIfAborted();
               const payloadSource = createFileTransferPayloadSource({ filePath, sizeBytes, name,
                 dispose: async () => { await removeHappierTempDirAsync(directory); } });
               const published = await directPeerServerLifecycle.publishTransferWhenReady({
                 transferId: `plugin-ui-artifact:${randomUUID()}`, payloadSource,
               });
-              if (context?.signal?.aborted) {
+              if (signal?.aborted) {
                 directPeerServerLifecycle.clearPublishedTransfer(published.transferId);
-                context.signal.throwIfAborted();
+                signal.throwIfAborted();
               }
               return { transferId: published.transferId, endpointCandidates: published.endpointCandidates,
                 expiresAt: published.expiresAt, name, sizeBytes };
@@ -974,43 +1033,12 @@ export async function bootstrapMachineSyncRuntime(
               ...('code' in resolvedSource ? { code: resolvedSource.code } : {}),
             });
           }
-          const sourceOffsetBytes = 'sourceOffsetBytes' in resolvedSource.source
-            && typeof resolvedSource.source.sourceOffsetBytes === 'number'
-            ? resolvedSource.source.sourceOffsetBytes
-            : undefined;
-          const payloadSource = createFileTransferPayloadSource({
-            filePath: resolvedSource.source.filePath,
-            sizeBytes: resolvedSource.source.sizeBytes,
-            name: resolvedSource.source.name,
-            dispose: resolvedSource.source.deleteFileOnClose
-              ? async () => {
-                  await fs.rm(resolvedSource.source.filePath, { force: true }).catch(() => undefined);
-                }
-              : undefined,
-            ...(typeof sourceOffsetBytes === 'number'
-              ? { sourceOffsetBytes }
-              : {}),
+          const transferId = `${input.t === 'prompt_registry_download_v1'
+            ? 'prompt-registry-download'
+            : 'composer-media-inspection'}:${randomUUID()}`;
+          return await publishPreparedDownloadSource({
+            lifecycle: directPeerServerLifecycle, transferId, source: resolvedSource.source,
           });
-
-          const transferId = `${
-            input.t === 'prompt_registry_download_v1'
-              ? 'prompt-registry-download'
-              : input.t === 'composer_media_stage_inspect_v1'
-                  ? 'composer-media-inspection'
-                : 'workspace-file-download'
-          }:${randomUUID()}`;
-          const published = await directPeerServerLifecycle.publishTransferWhenReady({
-            transferId,
-            payloadSource,
-          });
-
-          return {
-            transferId: published.transferId,
-            endpointCandidates: published.endpointCandidates,
-            expiresAt: published.expiresAt,
-            name: resolvedSource.source.name,
-            sizeBytes: resolvedSource.source.sizeBytes,
-          };
         },
       }
     : null;
@@ -1083,7 +1111,12 @@ export async function bootstrapMachineSyncRuntime(
         token: storedCredentials.token,
         stopSession: params.stopSession,
         purgeBrowserStorageForSessionDeleted: params.purgeBrowserStorageForSessionDeleted,
-        onSessionDeletedChange: (listener) => connectedApiMachine.onSessionDeletedChange(listener),
+        onSessionDeletedChange: listener => connectedApiMachine.onSessionDeletedChange(async change => {
+          await listener(change);
+          if (change.deletedFromHomeId !== undefined) {
+            await deleteAttachedExecutionRunHistory({ sessionId: change.sessionId, homeId: change.deletedFromHomeId }, params.removeMemberReviewWork);
+          }
+        }),
         onSessionAccessReset: (listener) => connectedApiMachine.onSessionAccessReset(listener),
         requesterCustody: {
           happyHomeDir: configuration.happyHomeDir,
@@ -1487,6 +1520,7 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.prepareRunTeamCredentialProviderBinding
           ? { prepareRunTeamCredentialProviderBinding: params.prepareRunTeamCredentialProviderBinding }
           : {}),
+        ...(params.readRunModelWithdrawal ? { readRunModelWithdrawal: params.readRunModelWithdrawal } : {}),
         ...(params.openAccountConnectionManagedConsumerSource
           ? { openAccountConnectionManagedConsumerSource: params.openAccountConnectionManagedConsumerSource }
           : {}),
@@ -1505,6 +1539,7 @@ export async function bootstrapMachineSyncRuntime(
         } : {}),
         withSessionConfigOptionEnvironment: params.withSessionConfigOptionEnvironment,
         readSessionConnectedServiceAuthOptions: params.readSessionConnectedServiceAuthOptions,
+        switchScopedSessionConnectedAccount: params.switchScopedSessionConnectedAccount,
         ...(params.resolveExecutionRunLiveBrokerAuthority
           ? { resolveExecutionRunLiveBrokerAuthority: params.resolveExecutionRunLiveBrokerAuthority }
           : {}),
@@ -1527,9 +1562,7 @@ export async function bootstrapMachineSyncRuntime(
               stageUsageLimitRecoveryMutation: async (input) => {
                 await usageLimitRecoveryMutationCustody.stage(input);
               },
-              stageWorkStateMutation: async (input) => {
-                await usageLimitRecoveryMutationCustody.stageWorkState(input);
-              },
+              stageWorkStateMutation: usageLimitRecoveryMutationCustody.stageWorkState,
             }
           : {}),
         resumeInactiveSessionWhenUsageLimitReady: async ({ sessionId, rawSession, metadata, readiness, account }) =>
@@ -1643,7 +1676,6 @@ export async function bootstrapMachineSyncRuntime(
         ...(params.resolveCurrentMachineExecutionOriginContext
           ? { resolveCurrentMachineExecutionOriginContext: params.resolveCurrentMachineExecutionOriginContext }
           : {}),
-        voicePort: params.voicePort,
         ...(voiceBinaryAppendConsumer ? { voiceBinaryAppendConsumer } : {}),
         ...(voiceBinaryTerminalConsumer ? { voiceBinaryTerminalConsumer } : {}),
       })).catch((error) => {
@@ -1736,7 +1768,6 @@ export async function bootstrapMachineSyncRuntime(
         },
         observability: peerMediationObservabilityEmitter,
         // The role runtime always supplies stable voice consumers; they refuse typed while voice is off.
-        voicePort: params.voicePort,
         voiceBinaryAppendConsumer, voiceBinaryTerminalConsumer,
         ...(params.peerMediationMachineRpc?.resolveExternalProviderBrokerApplicationTarget
           ? {
@@ -1865,6 +1896,7 @@ export async function bootstrapMachineSyncRuntime(
     let recoverManagerNoticesAfterConnect = async (): Promise<void> => {};
     let recoverUsageLimitWaitsAfterConnect = async (): Promise<void> => {};
     let recoverLegacySessionStateAfterStartup = (): void => {};
+    const followLifetime = new AbortController();
     if (storedCredentials) {
       const credentials = storedCredentials;
       const followMachine = connectedApiMachine;
@@ -1872,7 +1904,6 @@ export async function bootstrapMachineSyncRuntime(
       const followHome = { serverId: params.requesterServerId ?? configuration.activeServerId,
         get serverUrl() { return readFollowHomeServerUrl(); } };
       const followAccountId = readAccountIdFromToken(credentials.token);
-      const followLifetime = new AbortController();
       const reconcileManagerNoticeAtHome = async (
         sessionId: string, context?: RequesterSessionRuntimeContext, listedRevision?: number,
       ): Promise<void> => {
@@ -1987,6 +2018,7 @@ export async function bootstrapMachineSyncRuntime(
         reconcile: (context?: RequesterSessionRuntimeContext) => Promise<void>,
         requireCurrent: boolean,
         requesterOnly = false,
+        reconcileScoped?: () => Promise<void>,
       ): Promise<void> => {
         const discovery = await params.readRequesterSessionCredentialBindings?.();
         const custody = discovery ? findRequesterSessionCredentialBinding(discovery, sessionId) : { status: 'absent' } as const;
@@ -1995,8 +2027,7 @@ export async function bootstrapMachineSyncRuntime(
           if (requireCurrent) throw new Error('manager_notice_requester_bindings_unavailable');
           return;
         }
-        // Someone else's Session without their sign-in here waits until it is next opened.
-        if (custody.status === 'absent') return requesterOnly ? undefined : reconcile();
+        if (custody.status === 'absent') return requesterOnly ? reconcileScoped?.() : reconcile();
         const binding = custody.binding;
         // A known requester never falls back to the Machine custodian's Account.
         if (binding.attribution.machineId !== params.machineId) return;
@@ -2014,7 +2045,18 @@ export async function bootstrapMachineSyncRuntime(
         }
       };
       const reconcileFollowReceiver = async (sessionId: string, sourceSessionId?: string, requesterOnly = false): Promise<void> =>
-        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly);
+        await withFollowReceiverContext(sessionId, context => reconcileFollowReceiverAtHome(sessionId, context, sourceSessionId), false, requesterOnly,
+          sourceSessionId ? undefined : async () => {
+            if (followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const home = { token: credentials.token, serverId: followHome.serverId, serverHttpBaseUrl: followHome.serverUrl };
+            const observed = await readScopedSessionFollowObservations({ destinationSessionId: sessionId, home,
+              machineId: params.machineId, signal: followLifetime.signal });
+            if (!observed || followLifetime.signal.aborted || params.isShuttingDown()) return;
+            const observations = observed.observations.filter((observation): observation is SessionFollowSessionPendingObservationV1 =>
+              'sourceSessionId' in observation && !('kind' in observation) && observation.relation !== 'rule');
+            await params.dispatchSessionFollowOccurrence?.({ destinationSessionId: sessionId, observations,
+              scopedReceiver: { accountId: observed.target.accountId, serverId: home.serverId, serverHttpBaseUrl: home.serverHttpBaseUrl } });
+          });
       const recoverFollowReceivers = async (context?: RequesterSessionRuntimeContext, receivers?: ReadonlySet<string>): Promise<void> => {
         const installation = readInstallationIdentityIfExistsSync();
         if (!installation || followLifetime.signal.aborted || params.isShuttingDown()
@@ -2699,9 +2741,25 @@ export async function bootstrapMachineSyncRuntime(
             ...(cliUpdate ? { cliUpdate } : {}),
           });
         }, { agentInventoryObservation: { snapshot: cliSnapshot, checkedAt: agentInventoryCheckedAt } });
-        if (outcome !== 'suppressed') {
-          didRefreshMachineMetadata = true;
-          publishedCliUpdateFacts = JSON.stringify(cliUpdate ?? null);
+        if (outcome !== 'published' && outcome !== 'unchanged') return;
+        didRefreshMachineMetadata = true;
+        publishedCliUpdateFacts = JSON.stringify(cliUpdate ?? null);
+
+        // Older Homes can refuse this optional field after the ordinary metadata has settled.
+        if (!params.resolveCurrentServerIdentityId) return;
+        try {
+          const homeServerIdentityId = params.resolveCurrentServerIdentityId();
+          const hostsHome = homeServerIdentityId !== null && await localRelayRuntimeHostsHome(os.homedir(), homeServerIdentityId);
+          const snapshot = connectedApiMachine.getMachineMetadataSnapshot();
+          if (snapshot.status !== 'ready' || (snapshot.metadata.hostsHome === true) === hostsHome) return;
+          await connectedApiMachine.updateMachineMetadata(metadata => {
+            const current = metadata ?? snapshot.metadata;
+            if (hostsHome) return { ...current, hostsHome: true };
+            const { hostsHome: _previous, ...remaining } = current;
+            return remaining;
+          }, { settleWhenDisconnected: true });
+        } catch (error) {
+          logger.debug('[DAEMON RUN] Home placement metadata publication failed', error);
         }
       }).catch((error) => {
         logger.warn('[DAEMON RUN] Failed to refresh machine metadata on reconnect', error);
@@ -2771,11 +2829,19 @@ export async function bootstrapMachineSyncRuntime(
             serverId: params.requesterServerId ?? configuration.activeServerId,
             apiMachine: connectedApiMachine,
             orphanedDeadDaemonSessions: pendingOrphanedSessions,
+            flushStopHold: usageLimitRecoveryMutationCustody?.flushStopHold,
             isSessionAlreadyRunning: params.isSessionAlreadyRunning,
             ...(params.isSessionRespawnPending ? { isSessionRespawnPending: params.isSessionRespawnPending } : {}),
             ...(params.isSessionAgentKept ? { isSessionAgentKept: params.isSessionAgentKept } : {}),
             isShuttingDown: params.isPublicationQuiescing ?? params.isShuttingDown,
-            ...(params.credentials ? { retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
+            ...(params.credentials ? {
+              resumeRetainedCloudTurn: marker => resumeOrphanedCloudTurn({
+                marker, credentials: params.credentials!, machineId: params.machineId, signal: followLifetime.signal,
+                spawnSession: params.spawnSessionForInternalResume, isSessionAlreadyRunning: params.isSessionAlreadyRunning,
+                resolveRequesterSessionRuntimeContext: params.resolveRequesterSessionRuntimeContext,
+                releaseRequesterSessionRuntimeContext: params.releaseRequesterSessionRuntimeContext,
+              }),
+              retireTerminalControlServiceability: async (marker: OrphanedDeadDaemonSession) => {
               // No exit callback is left for this runner, so the servers it started end with its Session here.
               await params.retireSessionRunnerOwnedManagedServices?.(marker.sessionId);
               await retireOrphanedTerminalControlServiceability({ marker, credentials: params.credentials!,
@@ -2964,11 +3030,13 @@ export async function bootstrapMachineSyncRuntime(
     refreshPeerMediationEndpointPublication,
     resumeMachineConnectionPublications,
     daemonSessionMutationCustody: usageLimitRecoveryMutationCustody,
-    cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async ({ sessionId }) =>
-      await inactiveUsageLimitRecoveryCheckOwner.cancelSession({
-        sessionId,
-        scheduler: inactiveUsageLimitRecoveryScheduler,
-      }),
+    cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async ({ sessionId, recovery }) =>
+      recovery
+        ? await inactiveUsageLimitRecoveryCheckOwner.cancelExact({
+            sessionId, issueFingerprint: recovery.issueFingerprint, armedAtMs: recovery.armedAtMs,
+            acceptedCancellation: recovery, scheduler: inactiveUsageLimitRecoveryScheduler,
+          })
+        : await inactiveUsageLimitRecoveryCheckOwner.cancelSession({ sessionId, scheduler: inactiveUsageLimitRecoveryScheduler }),
     recoverWaitingSessionStart: (sessionId, startedFor) => recoverWaitingSessionStart(sessionId, startedFor),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,

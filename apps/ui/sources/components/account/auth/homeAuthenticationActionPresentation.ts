@@ -43,7 +43,10 @@ export function describeHomeAuthEntryRefusal(refusal: HomeAuthEntryRefusal): Rea
         case 'client_update_required':
             return { title: t('welcome.homeSignInClientUpdateTitle') };
         case 'not_account_service':
-            return { title: t('welcome.signInServiceUnsupportedTitle') };
+            return {
+                title: t('welcome.signInServiceUnsupportedTitle'),
+                reason: t('welcome.signInServiceUnsupportedBody'),
+            };
     }
 }
 
@@ -76,6 +79,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     execution: HomeAuthenticationExecution;
     /** Localized or Home-published label, used only by real external providers. */
     providerName: string;
+    providerPresentation?: AuthEntryProviderPresentationV1;
     certificate?: HomeAuthenticationCertificate | null;
 }>): HomeAuthenticationActionPresentation {
     const execution = input.execution;
@@ -83,7 +87,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
         return { slug: 'generated-key', title: t('welcome.welcomePrimaryButton'), description: t('welcome.welcomePrimarySubtitle'), iconName: 'arrow-right' };
     }
     if (execution.kind === 'key_entry') {
-        return { slug: 'key-entry', title: t('welcome.continueWithKey'), description: t('welcome.keyEntryDescription'), iconName: 'key' };
+        return { slug: 'key-entry', title: homeSignInMethodTitle('key_challenge'), description: t('welcome.keyEntryDescription'), iconName: 'key' };
     }
     if (execution.kind === 'mtls') {
         const enrollment = execution.action === 'provision' && execution.mode === 'keyed';
@@ -117,7 +121,7 @@ export function describeHomeAuthenticationAction(input: Readonly<{
     return {
         slug: `provider-${execution.providerId}`,
         title: t('welcome.signUpWithProvider', { provider: input.providerName }),
-        iconName: oauthProviderIconName(execution.providerId),
+        iconName: oauthProviderIconName(execution.providerId, input.providerPresentation),
     };
 }
 

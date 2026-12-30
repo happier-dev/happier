@@ -136,7 +136,7 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
     const currentSnapshot = resourceKey && snapshot?.resourceKey === resourceKey ? snapshot : null;
     const response = currentSnapshot?.response;
     const errorCode = response && !response.success ? response.errorCode ?? null : null;
-    const noHistory = errorCode === 'untracked' || errorCode === 'unsupported_path';
+    const noHistory = errorCode === 'untracked';
     const stale = errorCode === 'stale_file';
     const refreshContent = React.useRef(input.refreshContent);
     refreshContent.current = input.refreshContent;

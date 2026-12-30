@@ -27,6 +27,43 @@ describe('useHomeComposerSuggestions cost contract', () => {
         vi.restoreAllMocks();
     });
 
+    it('updates Today at midnight without rebuilding suggestions for a streaming-only row change', async () => {
+        vi.useFakeTimers();
+        const beforeMidnight = new Date(2026, 11, 28, 23, 59, 59).getTime();
+        vi.setSystemTime(beforeMidnight);
+        const metadata = { ...createSessionFixture().metadata!, path: '/work/midnight', machineId: 'machine-1' };
+        const sessions = Array.from({ length: 4 }, (_, index) => createSessionFixture({
+            id: `midnight-${index}`, serverId: SERVER_ID, createdAt: beforeMidnight - 3600_000,
+            updatedAt: beforeMidnight, activeAt: beforeMidnight, metadata,
+        }));
+        storage.setState({ isDataReady: true, sessionListRowsByServerId: {} });
+        const apply = storage.getState().applyServerScopedSessionListRows;
+        apply(SERVER_ID, sessions.map((session) => buildSessionListRenderableFromSession(session)), { source: 'ordinary', mode: 'replace' });
+        try {
+            const hook = await renderHook(() => useHomeComposerSuggestions());
+            try {
+                const history = () => hook.getCurrent().find((item) => item.source === 'sessionHistory');
+                expect(history()?.since.kind).toBe('today');
+                await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+                expect(history()?.since.kind).toBe('yesterday');
+                const afterMidnight = history();
+                await act(async () => {
+                    apply(SERVER_ID, [buildSessionListRenderableFromSession({
+                        ...sessions[0]!, thinking: true, updatedAt: Date.now(),
+                    })], { source: 'ordinary', mode: 'append' });
+                });
+                expect(history()).toBe(afterMidnight);
+                await act(async () => { await vi.advanceTimersByTimeAsync(600_000); });
+                await act(async () => {
+                    apply(SERVER_ID, [buildSessionListRenderableFromSession(createSessionFixture({
+                        id: 'midnight-new', serverId: SERVER_ID, createdAt: Date.now(), updatedAt: Date.now(), activeAt: Date.now(), metadata,
+                    }))], { source: 'ordinary', mode: 'append' });
+                });
+                expect(history()).toMatchObject({ sessionCount: 5 });
+            } finally { await hook.unmount(); }
+        } finally { vi.useRealTimers(); }
+    });
+
     it('skips full-inventory derivation on streaming row writes that keep createdAt and metadata unchanged, and recomputes on structural changes', async () => {
         vi.spyOn(Date, 'now').mockReturnValue(NOW_MS);
         const sharedMetadata = {

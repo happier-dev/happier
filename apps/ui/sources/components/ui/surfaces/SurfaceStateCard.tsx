@@ -1,4 +1,4 @@
-import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_STATE_LINE_METRICS, HAPPIER_STATE_SIZE_METRICS, HappierDisclosureToggle, HappierSurfaceState, HappierSurfaceStateFit, HappierSurfaceStateLiveLine, resolveHappierStateFailureGlyph, resolveHappierStateLineGlyphTone, resolveHappierSurfaceStateQuiet, type HappierSceneInput, type HappierStateSize, type HappierSurfaceStateAction, type HappierSurfaceStateBindings, type HappierSurfaceStateKind, type HappierSurfaceStateLive } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_SURFACE_FAILURE_SCENE, HAPPIER_ICON_BUTTON_WELL_SIZE, HAPPIER_STATE_LINE_METRICS, HAPPIER_STATE_SIZE_METRICS, HappierDisclosureToggle, HappierSurfaceState, HappierSurfaceStateFit, HappierSurfaceStateLiveLine, joinHappierFacts, resolveHappierStateFailureGlyph, resolveHappierStateLineGlyphTone, resolveHappierSurfaceStateQuiet, type HappierSceneInput, type HappierStateSize, type HappierSurfaceStateAction, type HappierSurfaceStateBindings, type HappierSurfaceStateKind, type HappierSurfaceStateLive } from '@happier-dev/plugin-ui/presentation';
 import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
 import * as React from 'react';
 import { useReportSurfaceStateContent } from '@happier-dev/plugin-ui/advanced';
@@ -243,6 +243,7 @@ function SurfaceStateSummary(props: Readonly<{ title: string; card: SurfaceState
                 ref={anchorRef}
                 testID={props.card.testID ? `${props.card.testID}-summary` : undefined}
                 accessibilityRole="button"
+                accessibilityLabel={joinHappierFacts(props.title, props.card.reason)}
                 accessibilityState={{ expanded: open }}
                 accessibilityLiveRegion={props.card.accessibilitySemantics === 'alert' ? 'assertive' : 'polite'}
                 onPress={() => setOpen(value => !value)}

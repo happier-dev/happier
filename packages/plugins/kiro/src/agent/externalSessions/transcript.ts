@@ -273,6 +273,9 @@ export async function readKiroBackwardWindow(params: Readonly<{
     for (const row of slice) rows.push(row);
   }
 
+  // A window of hidden rows cannot supply a cursor to reach older visible rows.
+  if (!reachedStart && rows.length === 0) return null;
+
   return {
     rows,
     partial: partial || diagnostics.length > 0,

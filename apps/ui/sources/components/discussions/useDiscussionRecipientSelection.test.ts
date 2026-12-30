@@ -1,13 +1,115 @@
+import * as React from 'react';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { afterEach, describe, expect, it } from 'vitest';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { act, renderHook, standardCleanup } from '@/dev/testkit';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { useDiscussionDraft } from './useDiscussionDraft';
-import { useDiscussionRecipientSelection } from './useDiscussionRecipientSelection';
+import { t } from '@/text';
+import { describeUnstartedMember, readDiscussionAddressing, useDiscussionRecipientSelection, type DiscussionAnswerChoice } from './useDiscussionRecipientSelection';
 
 afterEach(() => { standardCleanup(); resetSessionDraftRepositoryForTests(); });
 
 describe('Discussion recipient chip model', () => {
+    it('keeps a selected Crew slot in the draft and addresses its Session when sent', async () => {
+        const scope = { serverId: 'crew-home', accountId: 'owner' };
+        const address = { kind: 'discussion' as const, discussionId: 'crew-discussion' };
+        const roster = DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'owner', access: 'owner', grants: [],
+            participants: [{
+                participant: { kind: 'model', participantSlotId: 'crew-slot' },
+                launch: { kind: 'crew_member', crewId: 'crew', crewRowId: 'row',
+                    display: { name: 'Designer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+                sessionId: null, answerPolicy: 'when_addressed', createdAt: 1,
+            }],
+        });
+        const label = () => 'Owner';
+        const requests: string[][] = [];
+        const resolveSlots = async (ids: readonly string[]) => {
+            requests.push([...ids]);
+            return new Map([['crew-slot', 'started-session']]);
+        };
+        const answerChoice: DiscussionAnswerChoice = {
+            defaultResponder: { kind: 'session', sessionId: 'crew-slot' },
+            askNobody: false,
+            setAskNobody: () => undefined,
+        };
+        const hook = await renderHook(() => {
+            const draft = useDiscussionDraft({ scope, address });
+            return { draft, selection: useDiscussionRecipientSelection({ draft, roster, label, resolveSlots, answerChoice }) };
+        });
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Question' }] };
+        expect(hook.getCurrent().selection.selectedIds).toEqual([]);
+        expect(hook.getCurrent().selection.prepareContent(content)).toEqual(content);
+        expect(requests).toEqual([]);
+        act(() => hook.getCurrent().selection.toggle('model:crew-slot'));
+        expect(hook.getCurrent().selection.summaryNames).toContain('Designer');
+        expect(hook.getCurrent().draft.recipients).toEqual([{ kind: 'model', participantSlotId: 'crew-slot' }]);
+        expect(requests).toEqual([]);
+        expect(await hook.getCurrent().selection.prepareContent(content)).toEqual({ v: 1, parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
+            { t: 'text', text: ' ' }, ...content.parts,
+        ] });
+        expect(requests).toEqual([['crew-slot']]);
+        await hook.unmount();
+    });
+    it('lets only the inviter start an unbound default and keeps read-only Crew members out of To', async () => {
+        const scope = { serverId: 'crew-home', accountId: 'writer' };
+        const address = { kind: 'discussion' as const, discussionId: 'crew-default' };
+        const slot = { kind: 'model', participantSlotId: 'designer' } as const;
+        const display = { name: 'Designer', agentIdentity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
+        const launch = { kind: 'crew_member', crewId: 'crew', crewRowId: 'row', display };
+        const row = { participant: slot, invitedByAccountId: 'inviter', sessionId: null, answerPolicy: 'when_addressed', createdAt: 1 };
+        const makeRoster = (own: boolean, sessionId: string | null) => DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'inviter', access: 'owner', grants: [],
+            participants: [
+                { ...row, sessionId, ...(own ? { launch } : { display }) },
+                { ...row, participant: { kind: 'model', participantSlotId: 'reader' }, launch, answerPolicy: 'reads_only' },
+            ],
+        });
+        const content = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Question' }] };
+        const resolveSlots = async () => new Map([[slot.participantSlotId, 'started-session']]);
+        const label = () => 'Inviter';
+        const answerChoice = { defaultResponder: slot, askNobody: false, setAskNobody: () => undefined };
+        const hook = await renderHook(({ roster }) => {
+            const draft = useDiscussionDraft({ scope, address });
+            return useDiscussionRecipientSelection({ draft, roster, label, answerChoice, resolveSlots,
+                ensureRoster: async () => makeRoster(true, null) });
+        }, { initialProps: { roster: makeRoster(false, null) as ReturnType<typeof makeRoster> | null } });
+        expect(hook.getCurrent().waitingDefault).toEqual({ kind: 'awaitingInviter', participantSlotId: 'designer',
+            memberName: 'Designer', inviterName: 'Inviter' });
+        // To says before sending that nobody is asked, and who can change that.
+        expect(hook.getCurrent().summaryDetail).toBe(t('session.collaboration.discussion.controls.crewWaitsForInviter', { name: 'Designer', inviter: 'Inviter' }));
+        expect(hook.getCurrent().summaryWraps).toBe(true);
+        expect(hook.getCurrent().prepareContent(content)).toEqual(content);
+        // The member is in the list with its reason, at the place it keeps once it has started.
+        const place = hook.getCurrent().targets.findIndex(target => target.id === 'model:designer');
+        expect(hook.getCurrent().targets[place]).toMatchObject({ disabled: true, subtitle: describeUnstartedMember('Inviter') });
+        const checked = hook.getCurrent().checkedIds;
+        act(() => hook.getCurrent().toggle('model:designer'));
+        expect(hook.getCurrent().checkedIds).toEqual(checked);
+        expect(checked).not.toContain('model:designer');
+        await hook.rerender({ roster: makeRoster(true, null) });
+        expect(hook.getCurrent().targets[place]).toMatchObject({ id: 'model:designer' });
+        expect(hook.getCurrent().targets[place]?.disabled).toBeUndefined();
+        expect(hook.getCurrent().waitingDefault?.kind).toBe('startsAtSend');
+        expect(hook.getCurrent().targets.map(target => target.id)).not.toContain('model:reader');
+        expect(await hook.getCurrent().prepareContent(content)).toMatchObject({ parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
+            { t: 'text' }, ...content.parts,
+        ] });
+        await hook.rerender({ roster: null });
+        expect(await hook.getCurrent().prepareContent(content)).toMatchObject({ parts: [
+            { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
+            { t: 'text' }, ...content.parts,
+        ] });
+        await hook.rerender({ roster: makeRoster(false, 'started-session') });
+        expect(hook.getCurrent().waitingDefault).toBeUndefined();
+        expect(hook.getCurrent().targets[place]).toMatchObject({ id: 'session:started-session' });
+        expect(hook.getCurrent().checkedIds).toEqual(['session:started-session']);
+        expect(hook.getCurrent().prepareContent(content)).toEqual(content);
+        await hook.unmount();
+    });
     it('drops removed recipients before addressing and reports them without erasing persisted intent while the roster loads', async () => {
         const scope = { serverId: 'recipient-home', accountId: 'owner' };
         const address = { kind: 'discussion' as const, discussionId: 'discussion' };
@@ -74,6 +176,107 @@ describe('Discussion recipient chip model', () => {
         expect(hook.getCurrent().selection.selectedIds).toEqual(['account:same-id']);
         act(() => hook.getCurrent().selection.clear());
         expect(hook.getCurrent().draft.recipients).toEqual([]);
+        await hook.unmount();
+    });
+    it('shows and leaves out the default before sending, behind a personal choice and a reply', async () => {
+        const scope = { serverId: 'responder-home', accountId: 'owner' };
+        const address = { kind: 'discussion' as const, discussionId: 'responder-discussion' };
+        const session = (sessionId: string, answerPolicy: 'when_addressed' | 'when_mentioned' | 'reads_only' = 'when_addressed') =>
+            ({ participant: { kind: 'session' as const, sessionId }, answerPolicy, createdAt: 1 });
+        const roster = (...participants: ReturnType<typeof session>[]) => DiscussionParticipantsListResponseV1Schema.parse({
+            discussionId: address.discussionId, ownerAccountId: 'owner', access: 'owner', grants: [], participants });
+        const label = (participant: { kind: string; sessionId?: string }) => participant.sessionId ?? 'Owner';
+        type Props = Readonly<{
+            roster: ReturnType<typeof roster> | null;
+            replyingTo?: string | null;
+            unresolved?: DiscussionAnswerChoice['unresolved'];
+            rosterFailed?: boolean;
+            archivedSessionIds?: ReadonlySet<string>;
+            viewerAccountId?: string;
+        }>;
+        const initialProps: Props = { roster: roster(session('claude'), session('codex')) };
+        const hook = await renderHook((props: Props) => {
+            const draft = useDiscussionDraft({ scope, address });
+            const [askNobody, setAskNobody] = React.useState(false);
+            const answerChoice = React.useMemo(() => ({ defaultResponder: { kind: 'session' as const, sessionId: 'claude' },
+                unresolved: props.unresolved, askNobody, setAskNobody }), [askNobody, props.unresolved]);
+            return { draft, askNobody, selection: useDiscussionRecipientSelection({ draft, roster: props.roster, label, answerChoice,
+                replyingTo: props.replyingTo, rosterFailed: props.rosterFailed, archivedSessionIds: props.archivedSessionIds, viewerAccountId: props.viewerAccountId }) };
+        }, { initialProps });
+        const plain = { v: 1 as const, parts: [{ t: 'text' as const, text: 'Question' }] };
+        const now = () => hook.getCurrent().selection;
+        // Inherited: shown as asked, never written into the message by the App.
+        expect(now().checkedIds).toEqual(['session:claude']);
+        expect(now().summaryDetail).toContain('claude');
+        // Asking one agent doesn't narrow who reads it; naming somebody does.
+        expect(now().summaryAudience).toBeTruthy();
+        expect(now().prepareContent(plain)).toBe(plain);
+        // Pressing it leaves it out this once; the Discussion's setting is untouched.
+        act(() => now().toggle('session:claude'));
+        expect(hook.getCurrent().askNobody).toBe(true);
+        expect(now().checkedIds).toEqual(['nobody']);
+        // A personal choice ends Nobody and stands before the default.
+        act(() => now().toggle('session:codex'));
+        expect(hook.getCurrent().askNobody).toBe(false);
+        expect(now().checkedIds).toEqual(['session:codex']);
+        expect(now().summaryAudience).toBeUndefined();
+        expect(now().prepareContent(plain)).toMatchObject({ parts: [{ t: 'mention', participant: { sessionId: 'codex' } }, {}, {}] });
+        // Nobody holds back the saved choice for this message and keeps it for the next.
+        act(() => now().answers?.onNobody());
+        expect(now().prepareContent(plain)).toBe(plain);
+        act(() => now().answers?.onNobody());
+        expect(now().checkedIds).toEqual(['session:codex']);
+        // Reply and text mentions are one choice for the label and the menu.
+        await hook.rerender({ roster: roster(session('claude'), session('codex')), replyingTo: 'claude' });
+        expect.soft(now().summaryLabel).toContain('claude');
+        expect.soft(readDiscussionAddressing(now())).toEqual({ namedLabel: 'claude', agentDecided: true });
+        expect.soft(now().checkedIds).toEqual(['session:claude']);
+        expect(now().summaryDetail).toBeUndefined();
+        await hook.rerender({ roster: roster(session('claude', 'when_mentioned'), session('codex')), replyingTo: 'claude' });
+        expect.soft(now().checkedIds).toEqual(['nobody']);
+        await hook.rerender({ roster: roster(session('claude'), session('codex')) });
+        act(() => now().answers?.onNobody());
+        // An archived Agent isn't asked by a reply or as the default, and a reply says so while the roster loads.
+        await hook.rerender({ roster: roster(session('claude'), session('codex')), replyingTo: 'claude', archivedSessionIds: new Set(['claude']) });
+        expect.soft(now().checkedIds).toEqual(['nobody']);
+        await hook.rerender({ roster: null, replyingTo: 'claude' });
+        expect.soft(now()).toMatchObject({ checkedIds: [], summaryLabel: t('session.participants.to'), summaryDetail: t('common.loading') });
+        await hook.rerender({ roster: null, rosterFailed: true, replyingTo: 'claude' });
+        expect.soft(now().summaryDetail).toBe(t('session.collaboration.discussion.controls.answererUnknown'));
+        // The viewer never is a choice, with or without a mention in the text.
+        await hook.rerender({ roster: roster(session('claude'), session('codex')), viewerAccountId: 'owner' });
+        expect.soft(now().targets.map(target => target.id)).not.toContain('account:owner');
+        expect.soft(now().withMentions([]).targets.map(target => target.id)).not.toContain('account:owner');
+        await hook.rerender({ roster: roster(session('claude'), session('codex')) });
+        const token = formatInlineReferenceTokenV1({ label: 'codex', ref: 'session:codex' });
+        act(() => hook.getCurrent().draft.setComposer({ text: token, mentions: [
+            { kind: 'happier.session', ref: 'session:codex', tokenText: token, start: 0, end: token.length },
+        ] }));
+        const mentioned = now().withMentions(hook.getCurrent().draft.mentions);
+        expect.soft(mentioned.checkedIds).toEqual(['session:codex']);
+        expect.soft(mentioned.summaryLabel).toContain('codex');
+        expect.soft(readDiscussionAddressing(mentioned)).toEqual({ namedLabel: 'codex', agentDecided: true });
+        act(() => hook.getCurrent().draft.setComposer({ text: '', mentions: [] }));
+        const passage = { ref: { kind: 'doc' as const, artifactId: 'source', serverId: scope.serverId },
+            revision: { headerVersion: 1, bodyVersion: 1 }, range: { start: 0, end: 6 }, quote: 'source' };
+        act(() => hook.getCurrent().draft.setPassage(passage));
+        expect.soft(now().prepareContent(plain)).toEqual(hook.getCurrent().draft.prepareContent(plain, { recipients: [] }));
+        expect.soft(now().prepareContent(plain)).not.toEqual(plain);
+        act(() => now().answers?.onNobody());
+        // A default that can't answer any more isn't promised.
+        act(() => hook.getCurrent().draft.setRecipients([]));
+        await hook.rerender({ roster: roster(session('claude', 'reads_only'), session('codex')) });
+        expect(now().checkedIds).toEqual(['nobody']);
+        act(() => hook.getCurrent().draft.setPassage(null));
+        await hook.rerender({ roster: null, unresolved: 'loading' });
+        expect(now()).toMatchObject({ checkedIds: [], summaryLabel: t('session.participants.to'), summaryDetail: t('common.loading') });
+        expect(now().prepareContent(plain)).toBe(plain);
+        await hook.rerender({ roster: roster(session('claude'), session('codex')), unresolved: 'unavailable' });
+        expect(now()).toMatchObject({ checkedIds: [], summaryLabel: t('session.participants.to'),
+            summaryDetail: t('session.collaboration.discussion.controls.answererUnknown') });
+        act(() => now().toggle('session:codex'));
+        expect(now()).toMatchObject({ checkedIds: ['session:codex'] });
+        expect(now().summaryLabel).toContain('codex');
         await hook.unmount();
     });
 });

@@ -6,6 +6,7 @@ import {
   useEffect,
   useId,
   useRef,
+  useLayoutEffect,
   useState,
   type ReactNode,
   type Ref,
@@ -41,6 +42,7 @@ import {
 } from '../collection/ItemGroup.js';
 import { happierFocusRingStyle, HAPPIER_TEXT_INPUT_FOCUS_RESET_STYLE, HAPPIER_TEXT_INPUT_WEB_MARKER } from '../interaction/focusVisible.js';
 import { HappierPressable } from '../interaction/Pressable.js';
+import { forwardUnhandledHappierTextFieldEscape, HAPPIER_TEXT_FIELD_ESCAPE_DATA } from '../interaction/textEntryTarget.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
 import { settleHappierRaisedEdge } from '../layout/raisedEdge.js';
 import type {
@@ -710,7 +712,8 @@ export function HappierTextField(props: HappierTextFieldProps) {
     const key = event.key ?? event.nativeEvent?.key;
     const composing = event.isComposing ?? event.nativeEvent?.isComposing ?? composingRef.current;
     if (key !== 'Escape' || composing) return;
-    if (props.onEscape?.() !== true) return;
+    const handled = props.onEscape?.() === true;
+    if (!handled && !(Platform.OS === 'web' && forwardUnhandledHappierTextFieldEscape(event.nativeEvent ?? event))) return;
     event.preventDefault?.();
     event.stopPropagation?.();
   }, [props.onEscape]);
@@ -755,6 +758,24 @@ export function HappierTextField(props: HappierTextFieldProps) {
     searchInputRef.current = focusTarget;
     props.controlRef?.(props.disabled === true || readOnly ? null : focusTarget);
   }, [handleCompositionEnd, handleCompositionStart, props.controlRef, props.disabled, readOnly]);
+  const growsWithText = (documentRole !== null && props.multiline === true) || growingField;
+  // A browser reports a text box's content as never shorter than the box itself, so the web measures the words with the
+  // box's height released: after each change, and when a new width wraps them anew. The margin holds the room meanwhile,
+  // so the page under a long text doesn't jump.
+  const measureText = useCallback(() => {
+    const box = searchInputRef.current as unknown as Readonly<{ style?: { height: string; marginBottom: string }; scrollHeight?: number }> | null;
+    if (!box?.style || typeof box.scrollHeight !== 'number') return;
+    const { height, marginBottom } = box.style;
+    box.style.marginBottom = height;
+    box.style.height = '0px';
+    const content = box.scrollHeight;
+    box.style.height = height;
+    box.style.marginBottom = marginBottom;
+    setDocumentContentHeight(content);
+  }, []);
+  useLayoutEffect(() => {
+    if (growsWithText && Platform.OS === 'web') measureText();
+  }, [growsWithText, measureText, props.value]);
   // React Native and React Native Web both report the caret inside the native
   // event; the portable selection is lifted out here so no caller has to know
   // the host event shape to keep a caret.
@@ -800,11 +821,11 @@ export function HappierTextField(props: HappierTextFieldProps) {
       autoFocus={props.autoFocus}
       // A document title wraps like text but Enter still ends it rather than starting a second line.
       {...(documentRole === 'title' && props.multiline ? { blurOnSubmit: true } : {})}
-      {...((documentRole !== null && props.multiline) || growingField ? {
+      {...(!growsWithText ? {} : Platform.OS === 'web' ? { onLayout: measureText } : {
         onContentSizeChange: (event: Readonly<{ nativeEvent: Readonly<{ contentSize: Readonly<{ height: number }> }> }>) => {
           setDocumentContentHeight(event.nativeEvent.contentSize.height);
         },
-      } : {})}
+      })}
       onBlur={props.onBlur}
       onKeyPress={handleKeyPress as never}
       placeholder={props.placeholder}
@@ -825,7 +846,11 @@ export function HappierTextField(props: HappierTextFieldProps) {
         onCompositionEnd: handleCompositionEnd,
         ...(Platform.OS === 'web' && props.multiline ? { dir: resolveHappierLongTextDirection(props.value) } : {}),
         ...HAPPIER_TEXT_INPUT_WEB_MARKER,
-        dataSet: { ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet, ...textSurface.dataSet },
+        dataSet: {
+          ...HAPPIER_TEXT_INPUT_WEB_MARKER.dataSet,
+          ...textSurface.dataSet,
+          ...(Platform.OS === 'web' && props.onEscape !== undefined ? HAPPIER_TEXT_FIELD_ESCAPE_DATA : undefined),
+        },
       } as Record<string, unknown>)}
       style={[props.appearance === 'search' ? {
           ...textStyle, flex: 1, minWidth: 0,

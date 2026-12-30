@@ -8,8 +8,13 @@ import { installAgentInputCommonModuleMocks } from '../../agentInputTestHelpers'
 import type { UserMessageHistoryEntriesSnapshot } from '@/hooks/session/useUserMessageHistoryEntries';
 
 installAgentInputCommonModuleMocks({ reactNative: async () => await vi.importActual('react-native-web') });
-vi.mock('@/components/ui/popover', async (importOriginal) =>
-    (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(importOriginal));
+const realPopover = vi.hoisted(() => ({ enabled: false }));
+vi.mock('@/components/ui/popover', async (importOriginal) => {
+    const original = await importOriginal<typeof import('@/components/ui/popover')>();
+    const inline = await (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(() => Promise.resolve(original));
+    return { ...inline, Popover: (props: React.ComponentProps<typeof original.Popover>) =>
+        realPopover.enabled ? <original.Popover {...props} /> : <inline.Popover {...props} /> };
+});
 
 const { PromptPickerView } = await import('../AgentInputPromptPicker');
 const { KeyboardShortcutProvider } = await import('@/keyboard/KeyboardShortcutProvider');
@@ -21,6 +26,49 @@ function history(): UserMessageHistoryEntriesSnapshot {
 }
 
 describe('prompt picker web keyboard', () => {
+    it('cancels the inline save on Escape before dismissing the picker', async () => {
+        const container = document.createElement('div');
+        const anchor = document.createElement('button');
+        document.body.append(anchor, container);
+        const root = createRoot(container);
+        const onRequestClose = vi.fn();
+        const measure = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+            .mockReturnValue(new DOMRect(100, 400, 480, 40));
+        const sent = { serverId: 'home', sessionId: 's1', messageId: 'm1', seq: 4, createdAtMs: 1, text: 'Review changes' };
+        const row = `history:${JSON.stringify([sent.serverId, sent.sessionId, sent.messageId])}`;
+        const element = (id: string) => Array.from(document.querySelectorAll<HTMLElement>('[data-testid]'))
+            .find(node => node.dataset.testid === id);
+        const escape = (target: HTMLElement) => act(async () => {
+            target.focus();
+            target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+        });
+        realPopover.enabled = true;
+        try {
+            await act(async () => root.render(<KeyboardShortcutProvider handlers={{}}><PromptPickerView
+                anchor={{ kind: 'view', ref: { current: anchor } }} sessionId="s1" serverId="home" canSend
+                onRequestClose={onRequestClose} onApply={async () => true}
+                library={{ documents: [], invocations: [], coverage: 'complete', isLoading: false, error: false,
+                    read: async () => '', setFavorite: async () => {}, adopt: () => {}, retry: () => {} }}
+                history={{ ...history(), entries: [sent] }} folderNames={new Map()} sessionNames={new Map()} hardwareKeyboard
+            /></KeyboardShortcutProvider>));
+            await vi.waitFor(() => expect(element(`prompt-picker-favorite:${row}`)).toBeTruthy());
+            await act(async () => element(`prompt-picker-favorite:${row}`)!.click());
+            expect(element('prompt-picker-save-name')).toBeTruthy();
+            await escape(element('prompt-picker-save-name')!);
+            expect(onRequestClose).not.toHaveBeenCalled();
+            expect(element('prompt-picker-save-name')).toBeUndefined();
+            expect(element(`prompt-picker-row:${row}`)).toBeTruthy();
+            await escape(element('prompt-picker-search')!);
+            expect(onRequestClose).toHaveBeenCalledOnce();
+        } finally {
+            await act(async () => root.unmount());
+            realPopover.enabled = false;
+            measure.mockRestore();
+            container.remove();
+            anchor.remove();
+        }
+    });
+
     it('links search to the highlighted option as arrows and filtering change it', async () => {
         const container = document.createElement('div');
         document.body.appendChild(container);

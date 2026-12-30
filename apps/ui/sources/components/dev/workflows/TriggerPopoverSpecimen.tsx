@@ -26,7 +26,7 @@ const noop = () => {};
 
 type CustodyScene = 'custody-hosted' | 'custody-off' | 'custody-home-off' | 'custody-checking' | 'custody-unreadable' | 'custody-save-failed' | 'custody-unfinished' | 'custody-home' | 'custody-own' | 'custody-team' | 'custody-channels';
 type DeliveryScene = 'alert' | 'digest';
-type SavedScene = 'daily' | 'hourly' | 'pull-request' | 'turn-off-pending';
+type SavedScene = 'daily' | 'monthly' | 'hourly' | 'pull-request' | 'turn-off-pending';
 /** A saved trigger that nothing holds, and what New Session says before Create. */
 const UNHELD_SCENES = ['not-held', 'not-held-failed', 'not-held-app', 'new-session-off', 'new-session-home-off', 'new-session-created'] as const;
 /** The same choice on Run settings. */
@@ -117,6 +117,21 @@ const DAILY_FORM = {
 const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
   'pull-request': PULL_REQUEST_FORM,
   daily: DAILY_FORM,
+  monthly: {
+    enabled: true,
+    when: {
+      kind: 'schedule',
+      schedule: { repeat: 'monthlyWeekday', ordinal: 'first', hour: 9, minute: 0, day: 1 },
+      expression: '0 9 * * 1#1',
+      timezone: 'Europe/Zurich',
+    },
+    then: {
+      kind: 'notifyMe',
+      title: 'Marketing report',
+      message: 'Last month is ready to read.',
+      channels: [],
+    },
+  },
   'turn-off-pending': DAILY_FORM,
   hourly: {
     enabled: true,
@@ -136,7 +151,7 @@ const FORMS: Readonly<Record<SavedScene, TriggerFormValue>> = {
 };
 
 /**
- * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|hourly|new`), a pull request
+ * Dev-only: the real trigger popover on a saved Account schedule (`?scene=daily|monthly|hourly|new`), a pull request
  * trigger (`?scene=turn-off-pending` is a set whose turning off isn't confirmed yet; `?scene=pull-request`, with the approval profile chosen on it in `profile`, on its set in `set` and on its
  * workflow in `workflow`; `settings` is the person's own settings, any other value a profile's id), a scheduled
  * saved View that sends an alert or a digest (`?scene=alert|digest`, lab data-views v6 and v8), or a new trigger
@@ -208,7 +223,7 @@ export function TriggerPopoverSpecimen(props: Readonly<{ scene: Scene; approvals
           {...(saved === null
             ? {}
             : {
-                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : 'Next: tonight at 02:00' }),
+                ...(pullRequest ? {} : { subtitle: props.scene === 'hourly' ? 'Next: in 22 min' : props.scene === 'monthly' ? 'Next: in 5 days' : 'Next: tonight at 02:00' }),
                 onHistory: noop,
                 onToggleEnabled: { enabled: true, onPress: noop },
                 onDelete: noopAsync,

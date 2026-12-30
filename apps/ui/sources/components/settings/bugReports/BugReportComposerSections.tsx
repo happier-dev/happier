@@ -385,31 +385,16 @@ export function BugReportEnvironmentSection(props: Readonly<{
     );
 }
 
-export function BugReportConsentSection(props: Readonly<{
-    acceptedPrivacyNotice: boolean;
-    onAcceptedPrivacyNoticeChange: (value: boolean) => void;
-    errorText?: string;
-}>): React.JSX.Element {
+/** Who sees what. Agreement is asked for once, by the send itself; the diagnostics are chosen in their own section. */
+export function BugReportConsentSection(): React.JSX.Element {
     return (
         <ItemGroup title={t('bugReports.composer.consent.title')}>
             <Item
-                title={t('bugReports.composer.consent.understandTitle')}
+                testID="bug-report-sharing-disclosure"
+                mode="info"
+                title={t('bugReports.composer.consent.understandSubtitle')}
                 titleLines={0}
-                // The refusal replaces the guidance so the row says what is missing, once.
-                subtitle={props.errorText ?? t('bugReports.composer.consent.understandSubtitle')}
-                subtitleLines={0}
                 showChevron={false}
-                rightElement={(
-                    // A consent control that announces as a bare "switch" asks for agreement it
-                    // never stated the terms of, so this one is named even though it sits beside
-                    // its label.
-                    <Switch
-                        accessibilityLabel={t('bugReports.composer.consent.understandTitle')}
-                        accessibilityHint={t('bugReports.composer.consent.understandSubtitle')}
-                        value={props.acceptedPrivacyNotice}
-                        onValueChange={props.onAcceptedPrivacyNoticeChange}
-                    />
-                )}
             />
         </ItemGroup>
     );

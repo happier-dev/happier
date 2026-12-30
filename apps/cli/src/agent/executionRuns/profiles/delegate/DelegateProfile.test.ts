@@ -33,7 +33,7 @@ describe('DelegateProfile', () => {
         '{',
         '  \"summary\": \"Ok\",',
         '  \"deliverables\": [{ \"id\": \"d1\", \"title\": \"Deliverable 1\" }],',
-        '  "evidence": [{ "kind": "check_outcome", "name": "unit tests", "outcome": "passed" }],',
+        '  "evidence": [{ "kind": "check_outcome", "name": "unit tests", "outcome": "passed" }, { "kind": "workspace_file", "path": "return.md", "title": "Notes" }, { "kind": "workspace_file", "sessionId": "foreign", "path": "checks.txt" }],',
         '  "nextStep": "Review the patch"',
         '}',
       ].join('\n'),
@@ -44,10 +44,28 @@ describe('DelegateProfile', () => {
     expect(res.structuredMeta?.kind).toBe('delegate_output.v1');
     expect((res.structuredMeta as any).payload?.summary).toBe('Ok');
     expect(res.structuredMeta?.payload).toMatchObject({ workerReport: {
-      summary: 'Ok', deliverables: [{ kind: 'check_outcome', name: 'unit tests', outcome: 'passed' }],
+      summary: 'Ok', deliverables: [
+        { kind: 'check_outcome', name: 'unit tests', outcome: 'passed' },
+        { kind: 'workspace_file', sessionId: start.sessionId, path: 'return.md', title: 'Notes' },
+        { kind: 'workspace_file', sessionId: start.sessionId, path: 'checks.txt' },
+      ],
       nextStep: 'Review the patch',
     } });
     expect((res.toolResultMeta as any)?.happier?.kind).toBe('delegate_output.v1');
+
+    const detached = DelegateProfile.onBoundedComplete({
+      start: { ...start, sessionId: null },
+      rawText: JSON.stringify({ summary: 'Ok', deliverables: [{ id: 'd1', title: 'Notes' }],
+        evidence: [{ kind: 'workspace_file', sessionId: 'foreign', path: 'return.md' },
+          { kind: 'check_outcome', name: 'unit tests', outcome: 'passed' }] }),
+      finishedAtMs: 2,
+    });
+    // Its file is a line of the answer: every reader of a Delegate result shows those, older ones too.
+    expect(detached.structuredMeta?.payload).toMatchObject({
+      deliverables: [{ id: 'd1', title: 'Notes' }, { title: 'return.md', details: 'Not kept; it is still on that computer' }],
+      workerReport: { deliverables: [{ kind: 'check_outcome', name: 'unit tests', outcome: 'passed' }] },
+    });
+    expect(DelegateProfile.buildPrompt({ ...start, sessionId: null })).not.toContain('List returned files');
   });
 
   it('parses trailing JSON when model output wraps the JSON object in a markdown fence', () => {
@@ -361,7 +379,7 @@ describe('DelegateProfile', () => {
   });
 
   it('tells the Agent that only its JSON result is passed on, and how long one text may be', () => {
-    const prompt = DelegateProfile.buildFollowUpPrompt?.('Write the handbook.') ?? '';
+    const prompt = DelegateProfile.buildFollowUpPrompt?.('Write the handbook.', { sessionId: 'session' }) ?? '';
     const deliverable = (length: number) => ({ id: 'd1', title: 'Handbook', details: 'x'.repeat(length) });
 
     expect(prompt).toContain('Only this JSON object reaches whoever asked');

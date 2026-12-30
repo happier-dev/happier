@@ -25,13 +25,14 @@ function installMonacoBoundary() {
     let value = '';
     vi.stubGlobal('require', (_modules: string[], ready: () => void) => ready());
     vi.stubGlobal('monaco', {
-        KeyCode: { Tab: 2, RightArrow: 17, Escape: 9, Backslash: 88 },
-        KeyMod: { CtrlCmd: 2048, WinCtrl: 256, Alt: 512 },
+        KeyCode: { Tab: 2, RightArrow: 17, Escape: 9, Backslash: 88, F12: 70 },
+        KeyMod: { CtrlCmd: 2048, WinCtrl: 256, Alt: 512, Shift: 1024 },
         typescript: { typescriptDefaults: languageDefaults, javascriptDefaults: languageDefaults },
         json: { jsonDefaults: languageDefaults },
         css: { cssDefaults: languageDefaults, scssDefaults: languageDefaults, lessDefaults: languageDefaults },
         html: { htmlDefaults: languageDefaults, handlebarDefaults: languageDefaults, razorDefaults: languageDefaults },
         editor: {
+            addKeybindingRule: () => disposable,
             createModel: (initialValue: string, language: string) => {
                 value = initialValue;
                 return { getValue: () => value, getLanguageId: () => language, getLineCount: () => 1, dispose: noop };

@@ -185,8 +185,9 @@ it('says who a second opinion asks and who can read its source from then on, by 
   const source = { kind: 'session', message: { kind: 'session', session: session('answered'), messageId: 'answer' } };
   const selection = { kind: 'session', session: session('reviewer') };
   const broader = { ok: false, reason: 'destination_audience_broader' };
+  const selectedQuote = '```\n  alder,\n    birch,\n```';
   const { rows, unrepresentable } = describeApprovalActionFields({ actionId: 'discussion.second_opinion.start', actionArgs: {
-    source, title: 'Second opinion', question: 'Is that right?', intent: 'ask', reviewers: [{ selection }],
+    source, title: 'Second opinion', question: 'Is that right?', intent: 'ask', reviewers: [{ selection }], selectedQuote,
     participants: [{ kind: 'account', accountId: 'bob' }],
     retry: { creationLocalId: 'retry-create', quoteLocalId: 'retry-quote', questionLocalId: 'retry-question' },
     confirmedPreview: { source, sourceAudienceAccountIds: ['alice', 'dave'], sourceContentReady: true,
@@ -207,5 +208,44 @@ it('says who a second opinion asks and who can read its source from then on, by 
     ['newReaders', { kind: 'account', id: 'carol' }],
   ]);
   // Every id on the card names somebody; the retry identities and the check itself are not for reading.
-  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'reviewerSessions', 'participants', 'addedPeople', 'newReaders', 'title']);
+  expect(rows).toContainEqual(expect.objectContaining({ path: 'quote', value: selectedQuote }));
+  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'quote', 'reviewerSessions', 'participants', 'addedPeople', 'newReaders', 'title']);
+});
+
+it('keeps the approved computer and folder beside each reviewer preset', () => {
+  const source = { kind: 'session' as const, message: { kind: 'session' as const,
+    session: { serverId: 'home', sessionId: 'answered' }, messageId: 'answer' } };
+  const makeReviewer = (presetId: string, presetName: string, machineId: string, path: string) => ({
+    selection: { kind: 'agent' as const, choice: { kind: 'preset' as const, presetId, presetName },
+      placement: { executionTarget: { serverId: 'home', machineId }, directory: { kind: 'path' as const, path } } },
+    participantSlotId: `reviewer-${machineId}`,
+  });
+  const reviewers = [
+    makeReviewer('builtin:code', 'Code', 'laptop', '/work/source'),
+    makeReviewer('review-profile', 'Review', 'office', '/srv/review'),
+  ];
+  const { rows, unrepresentable } = describeApprovalActionFields({ actionId: 'discussion.second_opinion.start', actionArgs: {
+    intent: 'ask', source, title: 'Second opinion', question: 'Does the validation cover this?',
+    reviewers, retry: { creationLocalId: 'retry-create', quoteLocalId: 'retry-quote', questionLocalId: 'retry-question' },
+    confirmedPreview: { source, sourceAudienceAccountIds: ['alice'], sourceContentReady: true,
+      discussionAudienceAccountIds: ['alice'], missingDiscussionSourceAccountIds: [],
+      discussionDisclosure: { ok: true }, canGrantSource: true, reviewers: reviewers.map(({ selection, participantSlotId }) => ({
+        selection, participantSlotId, sourceAccess: 'read', runtimeAccountId: 'alice', audienceAccountIds: ['alice'],
+        missingSourceAccountIds: [], canGrantSource: true, disclosure: { ok: true },
+      })) },
+  } });
+  expect(unrepresentable).toBeNull();
+  const starts = rows.find(row => row.kind === 'value' && row.path === 'reviewers');
+  const readable = starts?.kind === 'value' ? starts.entries?.filter(entry => !entry.technical
+    && (entry.label === 'Preset name' || entry.label === 'Computer' || entry.label === 'Folder path')) : undefined;
+  expect(readable).toEqual([
+    expect.objectContaining({ label: 'Preset name', value: 'Code' }),
+    expect.objectContaining({ label: 'Computer', reference: { kind: 'machine', id: 'laptop', serverId: 'home',
+      unavailableWithoutName: true } }),
+    expect.objectContaining({ label: 'Folder path', value: '/work/source' }),
+    expect.objectContaining({ label: 'Preset name', value: 'Review' }),
+    expect.objectContaining({ label: 'Computer', reference: { kind: 'machine', id: 'office', serverId: 'home',
+      unavailableWithoutName: true } }),
+    expect.objectContaining({ label: 'Folder path', value: '/srv/review' }),
+  ]);
 });

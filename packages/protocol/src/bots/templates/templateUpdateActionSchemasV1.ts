@@ -25,6 +25,8 @@ export const BotTemplateUpdateDiffResultV1Schema = lazyZodSchema(() => z.strictO
   upstream: BotTemplatePreviewResultV1Schema,
   acceptedSuggestions: z.strictObject({ firstTask: BotTemplateContentV1Schema.shape.firstTask,
     channels: BotTemplateContentV1Schema.shape.needs.shape.channels,
+    /** Names of the software, accounts and tools the installed version needed; `needs` below only lists what is new or changed. */
+    needs: z.optional(z.array(z.string())),
     pausedWorkflows: BotTemplateContentV1Schema.shape.pausedWorkflows,
     workedExample: BotTemplateContentV1Schema.shape.workedExample }),
   startsAs: z.strictObject({

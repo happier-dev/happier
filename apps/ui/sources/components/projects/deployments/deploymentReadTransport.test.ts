@@ -1532,7 +1532,7 @@ describe('deployment scoped read transport', () => {
         const beforeExactHeaders = homes.requests.length;
         expect(await transport.listEnvironments(scope, exactHeaderQuery, options)).toMatchObject({ ok: true,
             value: { items: [{ environment: environmentHeader, title: detail.content.name,
-                catalogTemplate: detail.content.template.templateRef }] } });
+                catalogTemplate: detail.content.template.templateRef, metricsEnabled: false }] } });
         const exactHeaderRequests = homes.requests.slice(beforeExactHeaders);
         const exactList = exactHeaderRequests.find(request => request.path.split('?')[0] === root);
         expect(new URLSearchParams(exactList?.path.split('?')[1]).getAll('environmentIds')).toEqual([environmentHeader.id]);
@@ -1960,7 +1960,7 @@ describe('deployment scoped read transport', () => {
         const machineId = 'collector';
         const installationId = 'installation';
         const serverId = await addDeploymentArtifactHome({ name: 'Collector pin', serverUrl: 'https://collector-pin.test',
-            serverIdentityId: homeId, accountId, mode: 'e2ee', currentAccount: true, active: true });
+            serverIdentityId: homeId, accountId, mode: 'e2ee' });
         const scope = { serverId, accountId };
         const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
         const account = await captureLazyActionAccountContext(serverId);
@@ -1999,7 +1999,8 @@ describe('deployment scoped read transport', () => {
                 ...(alreadyPinned ? { telemetryCollectorPin: { environmentId: environment.id, collector } } : {}) },
             body: JSON.stringify(detail.targetLinks[0]!.content) });
         const currentLink = () => {
-            const stored = artifactStore.read(artifactId)!;
+            const stored = artifactStore.read(artifactId);
+            if (stored?.headerVersion == null || stored.bodyVersion == null) throw new Error('Expected the stored Link content revisions');
             return { ...runtimeLink, contentHeaderVersion: stored.headerVersion, contentBodyVersion: stored.bodyVersion };
         };
         homes.answer(serverId, `/v1/deployments/environments/${environment.id}`, { select: () => ({ body: {
@@ -2081,7 +2082,7 @@ describe('deployment scoped read transport', () => {
             const link = fixture.currentLink();
             const environmentId = fixture.environment.id;
             const collectorKeyPins = await readTelemetryCollectorKeyPinsV1([environmentId], {
-                listEnvironments: async () => [{ ...fixture.environment, contentRedacted: true, contentArtifactId: null,
+                listEnvironments: async () => [{ ...fixture.environment, contentRedacted: true as const,
                     runtimeTargetLinkId: link.id }],
                 readArtifacts: async () => { throw new Error('Guests cannot open Environment content'); },
                 readRuntimeLink: async () => link,

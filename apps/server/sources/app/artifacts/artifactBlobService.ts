@@ -15,6 +15,8 @@ import { artifactStoragePath } from './artifactStoredContent';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { selectArtifactOrphanBlobs } from './artifactOrphanBlobs';
+import { DESIGN_WORK_ARTIFACT_KIND_V1, decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { isArtifactDesignBuildBlobInTx, readArtifactDesignBuildBlobIdsInTx } from './artifactDesignBuildReferences';
 import { artifactBlobRejectedUploadPrefix, artifactBlobWritingUploadPrefix,
     writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx,
     isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUploads, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
@@ -124,7 +126,7 @@ type ArtifactBlobReadAddress = ArtifactBlobReadContext & (
 
 async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
     return captureReadSnapshot({ capture: async tx => {
-        let artifact: Readonly<{ id: string; encryptionMode: 'plain' | 'e2ee'; owner: ArtifactOwnerV1 }>;
+        let artifact: Readonly<{ id: string; encryptionMode: 'plain' | 'e2ee'; owner: ArtifactOwnerV1; kindHint?: string | null }>;
         if (input.plainKind !== undefined) {
             const read = await readArtifactForCallerInTx(tx, input);
             if (!read.ok) return read;
@@ -144,10 +146,14 @@ async function readAdmittedArtifactBlob(input: ArtifactBlobReadAddress) {
         const headMatches = head?.currentBlobId != null
             && (input.blobId === undefined || head.currentBlobId === input.blobId)
             && (input.bodyVersion === undefined || head.bodyVersion === input.bodyVersion);
-        const blobId = headMatches ? head.currentBlobId : (await tx.artifactRevision.findFirst({
+        let blobId = headMatches ? head.currentBlobId : (await tx.artifactRevision.findFirst({
             where: { artifactId: input.artifactId, blobId: input.blobId, bodyVersion: input.bodyVersion },
             select: { blobId: true },
         }))?.blobId;
+        if (!blobId && input.blobId !== undefined && input.bodyVersion === undefined && artifact.kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
+            && await isArtifactDesignBuildBlobInTx(tx, input.artifactId, input.blobId)) {
+            blobId = input.blobId;
+        }
         if (!blobId) return { ok: false as const, error: 'artifact_not_found' as const };
         const row = await tx.artifactBlob.findFirst({ where: { id: blobId, artifactId: input.artifactId } });
         if (!row) return { ok: false as const, error: 'artifact_not_found' as const };
@@ -197,13 +203,15 @@ export async function cleanupRejectedArtifactBlobUploads(accountId: string): Pro
     })));
 }
 
-/** A blob can only re-enter the head from a retained revision or as a fresh candidate. */
+/** Only a fresh candidate or a blob with continuing custody can enter a retained revision or Build. */
 export async function captureArtifactOrphanBlobsInTx(tx: Tx, artifactId: string): Promise<ArtifactBlobRow[]> {
     const blobs = await tx.artifactBlob.findMany({ where: { artifactId } });
     if (blobs.length === 0) return [];
-    const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
+    const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, kind: true } });
     const revisions = await tx.artifactRevision.findMany({ where: { artifactId }, select: { blobId: true } });
-    return selectArtifactOrphanBlobs(blobs, head?.currentBlobId, revisions.map(row => row.blobId));
+    const buildBlobIds = decodeArtifactKindV1(head?.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
+        ? await readArtifactDesignBuildBlobIdsInTx(tx, artifactId) : [];
+    return selectArtifactOrphanBlobs(blobs, head?.currentBlobId, [...revisions.map(row => row.blobId), ...buildBlobIds]);
 }
 
 const ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY = 8;
@@ -245,8 +253,9 @@ async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly 
         const deletedIds = deletedRows.map(row => row.id);
         const deletedById = new Map(deletedRows.map(row => [row.id, row]));
         freedBytes = await inTx(async tx => {
-            const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
-            const referencedIds = new Set<string>();
+            const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true, kind: true } });
+            const referencedIds = decodeArtifactKindV1(head?.kind).kindHint === DESIGN_WORK_ARTIFACT_KIND_V1
+                ? await readArtifactDesignBuildBlobIdsInTx(tx, artifactId) : new Set<string>();
             if (head?.currentBlobId) referencedIds.add(head.currentBlobId);
             for (const ids of portableQueryChunks({ values: deletedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
                 const revisions = await tx.artifactRevision.findMany({

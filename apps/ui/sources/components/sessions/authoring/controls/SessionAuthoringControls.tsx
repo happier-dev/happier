@@ -7,13 +7,15 @@ import { usePopoverBoundaryRef } from '@/components/ui/popover/PopoverBoundary';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, HAPPIER_PAGE_METRICS, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import type { WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import type { WorkflowInputDefinition, WorkflowSessionAuthoringSelection, WorkflowStepExecutionSelection, WorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { readAuthoredSessionModelRef } from '@/sync/domains/teams/teamCredentialProviderModelSelection';
 import type { WorkflowEngineChoiceV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { WorkflowRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 
 import { DEFAULT_AGENT_ID } from '@/agents/catalog/catalog';
 import { SessionAgentCatalogIdentityIcon } from '@/components/sessions/presentation/SessionAgentCatalogIdentityIcon';
+import { presentAgentSessionStartBlockLine, type AgentSessionStartBlockLine } from '@/components/machines/agents/agentSessionStartBlockLine';
+import { SessionInstrumentStrip } from '@/components/sessions/agentInput/instrumentStrip';
 import type { AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
@@ -31,6 +33,7 @@ import { findKnownModelName } from '@/sync/domains/models/knownModelName';
 import { Typography } from '@/constants/Typography';
 import { isPermissionMode } from '@/sync/domains/permissions/permissionTypes';
 import type { Metadata } from '@happier-dev/session-core/state';
+import { resolveWorkflowInputTitle } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
 import { t } from '@/text';
 
 import {
@@ -90,6 +93,10 @@ const styles = StyleSheet.create((theme) => ({
     /** A set of chips wraps as one flow: its lines sit closer than the chips sit apart (lab 1116b A, FIN-DESIGN-ACCEPT-4 E). */
     chipsFlow: {
         rowGap: theme.space.s4,
+    },
+    /** Its own row above the set, in a wrapping chip row too. */
+    startBlockLine: {
+        width: '100%',
     },
     fields: {
         alignSelf: 'stretch',
@@ -154,7 +161,7 @@ function isNeverOfferedHere(control: SessionAuthoringFieldControlModel): boolean
 /** The picker row that returns a changed value to the one it inherits; never a field's own option id. */
 const RESET_OPTION_ID = '$inherit';
 
-function SessionAuthoringOptionChip(props: Readonly<{
+export function SessionAuthoringOptionChip(props: Readonly<{
     controlId: string;
     title: string;
     options: readonly SessionAuthoringFieldOption[];
@@ -314,6 +321,7 @@ function SessionAuthoringFieldControl(props: Readonly<{
         value: WorkflowSessionAuthoringSelection[SessionAuthoringFieldId],
     ) => void;
     chipRenderContext: AgentInputExtraActionChipRenderContext;
+    onStartBlockLineChange?: (line: AgentSessionStartBlockLine | null) => void;
     presentation: SessionAuthoringControlsPresentation;
     changed: boolean;
     changedAccessibilityHint?: string;
@@ -356,6 +364,10 @@ function SessionAuthoringFieldControl(props: Readonly<{
                 <SessionAuthoringConnectedServicesField
                     agentId={control.agentId}
                     agentIdentity={control.agentIdentity}
+                    agentTarget={control.agentTarget}
+                    nativeAgentTargetKey={control.agentTargetKey}
+                    machineAgent={control.machineAgent}
+                    onStartBlockLineChange={props.onStartBlockLineChange}
                     connectedAccounts={control.connectedAccounts}
                     context={control.context}
                     modelSelection={values.modelSelection?.ref}
@@ -480,6 +492,9 @@ export type SessionAuthoringLeadingEngineOption = Readonly<{
 }>;
 
 export type SessionAuthoringControlsProps = Readonly<{
+    /** The host's own options that belong to this set, in the same flow: after its fields, or right after the named one. */
+    trailing?: React.ReactNode;
+    trailingAfter?: SessionAuthoringFieldId;
     metadata?: Metadata | null;
     presentation?: SessionAuthoringControlsPresentation;
     /** A titled host section can omit the engine row's repeated title with null. */
@@ -517,6 +532,8 @@ export type SessionAuthoringControlsProps = Readonly<{
     /** Atomic engine selection (Agent, model, mode and effort/config). */
     onChangeFields?: (fields: Partial<WorkflowStepExecutionSelection>) => void;
     engine?: SessionAuthoringEngine;
+    /** The workflow's inputs: an Agent a Run supplies is called what its input asks for. */
+    workflowInputs?: readonly WorkflowInputDefinition[];
     workflowRoles?: readonly WorkflowRoleV1[];
     onChangeEngine?: (engine: WorkflowEngineChoiceV1) => void;
     onChangeField: (
@@ -665,14 +682,23 @@ export function useSessionAuthoringFieldSummary(params: Readonly<{
     values: WorkflowSessionAuthoringSelection;
     facts?: SessionAuthoringControlFacts;
     metadata?: Metadata | null;
+    /** The fields are ones the person set: one with no single value to say (tools, sign-ins) reads by its title. */
+    namesOthers?: boolean;
+    /** The host's own words for a field, in its place: what an unset one comes to, or null to leave it out. */
+    words?: Partial<Record<SessionAuthoringFieldId, string | null>>;
 }>): readonly string[] {
     const facts = params.facts ?? EMPTY_FACTS;
     const { agentId, controls } = useResolvedSessionAuthoringControls(params.values, facts, params.metadata);
     return React.useMemo(() => params.fields.flatMap((field) => {
+        const words = params.words?.[field];
+        if (words !== undefined) return words === null ? [] : [words];
         const control = resolveSessionAuthoringFieldControl({ field, values: params.values, controls, facts, agentId });
-        if (control.kind !== 'options') return [];
+        if (control.kind !== 'options') {
+            const title = params.namesOthers === true ? resolveSessionAuthoringFieldTitle(field) : null;
+            return title === null ? [] : [title];
+        }
         return [resolveSessionAuthoringOptionLabel(control.options, control.selectedOptionId, control.unselectedLabel)];
-    }), [agentId, controls, facts, params.fields, params.values]);
+    }), [agentId, controls, facts, params.fields, params.namesOthers, params.values, params.words]);
 }
 
 const EMPTY_FACTS: SessionAuthoringControlFacts = {};
@@ -680,12 +706,20 @@ const EMPTY_FACTS: SessionAuthoringControlFacts = {};
 /** What a step's engine chip reads: its own engine, or the participant a Run supplies for it. */
 type SessionAuthoringEngine = WorkflowEngineChoiceV1 | NonNullable<WorkflowStepSelectionV1['participant']>;
 
+/** An Agent the Run supplies, under the name its input asks for it by ("From input · Agent for step 1"). */
+export function formatWorkflowInputEngineLabel(name: string, inputs: readonly WorkflowInputDefinition[] | undefined): string {
+    const input = inputs?.find(candidate => candidate.name === name);
+    return t('workflows.page.blocks.fromInput', { name: input ? resolveWorkflowInputTitle(input) : name });
+}
+
 /**
  * What the Agent & model control says: a role by its name, or the Agent and its model ("Claude ·
  * Opus 5.5"). The chip and a phone's value row read it here, so they never word it two ways.
  */
 export function formatSessionAuthoringEngineLabel(params: Readonly<{
     engine: SessionAuthoringEngine | undefined;
+    /** Declares the input a Run supplies the Agent from, so it is called what the person is asked for. */
+    workflowInputs?: readonly WorkflowInputDefinition[];
     workflowRoles: readonly WorkflowRoleV1[] | undefined;
     /** The engine's Role by name (`useRoleDisplayName`), never its id. */
     roleName: string | null;
@@ -698,7 +732,7 @@ export function formatSessionAuthoringEngineLabel(params: Readonly<{
     if (params.engine && 'roleId' in params.engine) return params.roleName ?? t('common.loading');
     // An identity the Run supplies from a named input is that input's, not an unchosen Agent.
     if (params.engine && 'kind' in params.engine && params.engine.kind === 'input') {
-        return t('workflows.page.blocks.fromInput', { name: params.engine.name });
+        return formatWorkflowInputEngineLabel(params.engine.name, params.workflowInputs);
     }
     if (!params.values.agentTarget) return t(params.defaultAgentPending ? 'machineAgents.checking' : 'agentInput.agent.unselected');
     return [params.agentLabel, params.modelLabel].filter(Boolean).join(' · ');
@@ -708,6 +742,7 @@ export function formatSessionAuthoringEngineLabel(params: Readonly<{
 export function useSessionAuthoringEngineSummary(params: Readonly<{
     values: WorkflowStepExecutionSelection;
     engine?: SessionAuthoringEngine;
+    workflowInputs?: readonly WorkflowInputDefinition[];
     workflowRoles?: readonly WorkflowRoleV1[];
     facts?: SessionAuthoringControlFacts;
     metadata?: Metadata | null;
@@ -736,7 +771,7 @@ export function useSessionAuthoringEngineSummary(params: Readonly<{
         ? findKnownModelName({ agentId, agentTargetKey: resolveBackendTargetKeyV2(params.values.agentTarget), modelId,
             serverId: facts.agentPickerContext?.serverId }) ?? listedLabel
         : listedLabel;
-    return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowRoles: params.workflowRoles, roleName,
+    return formatSessionAuthoringEngineLabel({ engine: params.engine, workflowInputs: params.workflowInputs, workflowRoles: params.workflowRoles, roleName,
         agentLabel: enginePicker.label, values: params.values, modelLabel, defaultAgentPending: facts.defaultAgentPending });
 }
 
@@ -763,6 +798,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
         : props.fields.find(field => field === 'agentTarget' || field === 'modelSelection');
 
     const chipRenderContext = useSessionAuthoringChipRenderContext(overlayAnchorRef);
+
+    const [startBlockLine, setStartBlockLine] = React.useState<AgentSessionStartBlockLine | null>(null);
+    // A preset may bring the Agent's own key, which only the start reads; a view of saved values offers nothing.
+    const offersStartRepair = props.disabled !== true && !props.values.profileId;
 
     const presentation = props.presentation ?? 'chips';
     const formCard = React.useContext(FieldCardRowsContext) && presentation === 'fields';
@@ -803,6 +842,10 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
     });
     let agentLineShown = false;
     const { renderFieldRow } = props;
+    const placeTrailing = (fields: readonly React.ReactNode[]): React.ReactNode => {
+        const at = props.trailingAfter === undefined ? -1 : props.fields.indexOf(props.trailingAfter);
+        return at < 0 ? <>{fields}{props.trailing}</> : <>{fields.slice(0, at + 1)}{props.trailing}{fields.slice(at + 1)}</>;
+    };
     // `selects` on a host's label track: the row names the field with its canonical title.
     const inRow = (field: SessionAuthoringFieldId, control: React.ReactNode): React.ReactNode => presentation !== 'selects' || renderFieldRow === undefined
         ? control
@@ -816,7 +859,12 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
             style={presentation === 'fields' || props.renderFieldRow !== undefined ? [styles.fields, formCard ? styles.fieldsInCard : null]
                 : presentation === 'chips' ? [styles.root, styles.chipsFlow] : styles.root}
         >
-            {props.fields.map((field) => {
+            {offersStartRepair && startBlockLine ? (
+                <View testID={`${testIDPrefix}-start-block`} style={styles.startBlockLine}>
+                    <SessionInstrumentStrip contentInsetX={0} connectionStatus={presentAgentSessionStartBlockLine(startBlockLine, theme.colors.state.warning)} />
+                </View>
+            ) : null}
+            {placeTrailing(props.fields.map((field) => {
                 if (field === 'approvalProfileId') return inRow(field, withReset(field, <SessionAuthoringApprovalProfileField key={field}
                     value={props.values.approvalProfileId} serverId={facts.agentPickerContext?.serverId}
                     mode={props.approvalProfileMode}
@@ -872,6 +920,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         {...(props.disabled === true ? { disabled: true } : {})}
                         onChangeField={props.onChangeField}
                         chipRenderContext={chipRenderContext}
+                        onStartBlockLineChange={setStartBlockLine}
                         presentation={presentation}
                         changed={isChanged(field)}
                         {...(props.overriddenAccessibilityHint === undefined
@@ -930,7 +979,7 @@ export function SessionAuthoringControls(props: SessionAuthoringControlsProps): 
                         titleMeta={props.fieldMeta?.[field]}
                     />
                 );
-            })}
+            }))}
         </View>
     );
 }
@@ -974,7 +1023,7 @@ function sessionAuthoringUnavailableText(field: SessionAuthoringFieldId, reason:
 }
 
 /** A field select's leading mark, at the size and tone the placement fields' marks use; a chip's in its tint. */
-function SessionAuthoringFieldMark(props: Readonly<{ name: React.ComponentProps<typeof Icon>['name']; tone?: 'chip' }>): React.ReactElement {
+export function SessionAuthoringFieldMark(props: Readonly<{ name: React.ComponentProps<typeof Icon>['name']; tone?: 'chip' }>): React.ReactElement {
     const { theme } = useUnistyles();
     return <Icon name={props.name} size={14} color={props.tone === 'chip' ? theme.colors.composer.chipTint : theme.colors.text.secondary} />;
 }

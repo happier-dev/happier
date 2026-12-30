@@ -39,6 +39,7 @@ import { createWorkspaceSyncTargetAuthority } from '@/workspaces/sync/workspaceS
 import { createApiSessionSocketStub, bindApiSessionSocketMock } from '@/testkit/backends/apiSessionSocketHarness';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
+import { markRpcRequestDisposition } from '@happier-dev/sync-client/rpc/rpcDisposition';
 import nacl from 'tweetnacl';
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema,
@@ -1578,11 +1579,14 @@ describe('createTrackedSessionHandoffCoordinator', () => {
   // to Home and to that computer, from the person's own SOURCE as from a third one.
   it.each([
     { source: 'own', target: 'shared', current: true }, { source: 'third', target: 'shared', current: true },
+    { source: 'own', target: 'shared', current: true, recap: true },
+    { source: 'own', target: 'shared', current: false, recap: true },
     { source: 'own', target: 'shared', current: false }, { source: 'third', target: 'shared', current: false },
     { source: 'third', target: 'shared', current: false, link: true },
     { source: 'own', target: 'own', current: false }, { source: 'third', target: 'own', current: false },
     { source: 'third', target: 'same', current: false }, { source: 'only used', target: 'shared', current: false },
-  ] as const)('sends the original request only toward a shared TARGET ($source SOURCE, $target TARGET, current $current, link $link)', async scenario => {
+  ] as const)('sends the original request only toward a shared TARGET ($source SOURCE, $target TARGET, current $current, link $link, recap $recap)', async scenario => {
+    const recap = 'recap' in scenario;
     const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
     const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
     const link = 'link' in scenario;
@@ -1606,7 +1610,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
       target: { kind: 'machine', machineId: 'source-1' },
       handoffAdmission: { sessionId: 'session-1', sourceMachineId: 'source-1', sourceInstallationId: 'source-installation',
-        targetMachineId, targetInstallationId },
+        targetMachineId, targetInstallationId,
+        ...(recap ? { recap: true, targetCustodianAccountId: targetOwner, targetMachineRole: 'manage' } : {}) },
     } });
     vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
       const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
@@ -1628,7 +1633,10 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
         return { ...transferCapability, ...(scenario.current ? { signedTargetFolder: true } : {}) };
       }
-      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) return { ok: true, capture: 'not_required' };
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) {
+        if (recap) return { ok: false, errorCode: 'requester_account_material_unavailable', error: 'Target cannot receive a requester sign-in' };
+        return { ok: true, capture: 'not_required' };
+      }
       throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
     });
     const machineAdmission = { actorAccountId: 'person', custodianAccountId: sourceOwner, machineId: 'source-1',
@@ -1648,9 +1656,11 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       workspaceSyncAdapter: { prepareBetween: vi.fn(), prepare, finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined) },
     });
     const verifyMachineAdmissionCurrent = async () => true;
+    const continueHandoffRecap = vi.fn(async () => ({ ok: true as const }));
     const result = await coordinate({ operationId: 'operation-1', actionInput, start, signal: new AbortController().signal,
       publishOwnerUpdate: vi.fn(), context: { surface: 'rpc', externalActionExecutionAuthorization: root, originalActionEnvelope,
-        machineAdmission, verifyMachineAdmissionCurrent, ...(scenario.source === 'own' ? {} : { requesterSessionBootstrap: requester }) } });
+        machineAdmission, verifyMachineAdmissionCurrent, ...(scenario.source === 'own' ? {} : { requesterSessionBootstrap: requester }),
+        ...(recap ? { continueHandoffRecap } : {}) } });
     // An older computer takes today's one-time copy from another computer, without the request, and decides on the folder itself.
     const withoutRequest = scenario.source === 'only used' || scenario.source === 'third' && !scenario.current && !link;
     if (scenario.target === 'shared' && !withoutRequest && !scenario.current) {
@@ -1670,7 +1680,8 @@ describe('createTrackedSessionHandoffCoordinator', () => {
       localActionContext: { externalActionExecutionAuthorization: root, originalActionEnvelope } });
   });
 
-  it('routes the accepted handoff through the existing source and target daemon primitives', async () => {
+  it.each(['received', 'lost'] as const)('completes the handoff when the destination start reply is %s', async reply => {
+    let destinationSpawnNonce: unknown;
     const calls: Array<Pick<MachineCallInput, 'machineId' | 'method' | 'request' | 'timeoutMs'>> = [];
     const callMachine = vi.fn(async (input: MachineCallInput) => {
       calls.push(input);
@@ -1699,9 +1710,15 @@ describe('createTrackedSessionHandoffCoordinator', () => {
         };
       }
       if (input.method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
-        return { type: 'success', spawnNonce: 'handoff:handoff-1', sessionIdStatus: 'pending' };
+        destinationSpawnNonce = Reflect.get(input.request as object, 'spawnNonce');
+        if (reply === 'lost') {
+          throw markRpcRequestDisposition(new Error('Destination start reply lost'), 'outcomeUnknown');
+        }
+        return { type: 'success', sessionIdStatus: 'pending' };
       }
       if (input.method === RPC_METHODS.DAEMON_SPAWN_SESSION_RESOLVE) {
+        expect(destinationSpawnNonce).toEqual(expect.any(String));
+        expect(input.request).toMatchObject({ spawnNonce: destinationSpawnNonce });
         return { status: 'success', sessionId: 'session-1' };
       }
       if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_COMMIT_V3) {

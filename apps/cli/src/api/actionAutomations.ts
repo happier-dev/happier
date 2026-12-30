@@ -17,7 +17,8 @@ import { isOwnSessionTargetRootV1, isProtectedForeignApiTokenSessionSendV1 } fro
 import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { AUTOMATION_SESSION_SEND_SELECTION_HTTP_PATH_V1, AutomationSessionSendSelectionV1Schema }
   from '@happier-dev/protocol/automations/automationActionTriggerV1';
-import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionExecutionAuthorization';
+import type { StoredCredentials } from '@/persistence';
+import { resolveExternalActionRequesterServerRequestHeaders } from './externalActionRequestHeaders';
 
 type ResolveServerFeaturesSnapshot = (signal?: AbortSignal) =>
   | CliServerFeaturesSnapshot
@@ -99,6 +100,20 @@ export async function readCliHasAfterActionAutomationsV1(input: HomeBinding, act
   const read = readCliActionAutomationIndex(input)?.hasAfterActions;
   if (!read) throw new Error('automation_action_index_unavailable');
   return requestCredential.run(input, () => read(actionIds));
+}
+
+/** Export only this person's own rules through the retained trigger reader. */
+export async function readCliOwnActionRulesV1(input: Omit<HomeBinding, 'token'> & { credentials: StoredCredentials },
+  actionId: string, signal?: AbortSignal) {
+  const binding = { ...input, token: input.credentials.token };
+  const index = readCliActionAutomationIndex(binding);
+  if (!index) throw new Error('automation_action_index_unavailable');
+  const references = await requestCredential.run(binding, () => index.readOwnActionTriggers(actionId, signal));
+  if (!references.length) return [];
+  const { createCliWorkflowTriggerActions } = await import('@/session/actions/workflowTriggers');
+  return createCliWorkflowTriggerActions({ ...input, signal,
+    resolveWorkflow: async () => { throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' }); },
+  }).openOwnActionTriggers(references);
 }
 
 function readCliActionAutomationIndex(input: HomeBinding): HostedIndex['port'] | undefined {

@@ -1,5 +1,7 @@
 import { createPluginTestkit, createPluginHttpFixture } from '@happier-dev/plugin-sdk/testing';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { normalizeScmHostingRepositoryIdentity } from '@happier-dev/plugin-sdk/scm';
+import { AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID } from '../detection/adapter.js';
 import { AZURE_DEVOPS_PLUGIN } from '../manifest.js';
 import { activate as activateAccount } from '../accountRuntime.js';
 import { AZURE_DEVOPS_TRIAGE_ACTION_IDS } from './actions.js';
@@ -1676,6 +1678,62 @@ describe('Azure DevOps review-workspace preparation', () => {
     };
   }
 
+  it('reopens and prepares a discovered pull request using the exact project name', async () => {
+    const name = 'Payments  Platform';
+    const repositoryKey = `acme/${name}/checkout`;
+    const cloneUrl = `${BASE_URL}/Payments%20%20Platform/_git/checkout`;
+    const namedRepository = { ...repository(), project: project(PROJECT_ID, name), webUrl: cloneUrl, remoteUrl: cloneUrl };
+    const observed = input().observed;
+    const resource = pullRequest(17, {
+      repository: namedRepository, sourceRepository: namedRepository,
+      lastMergeSourceCommit: { commitId: observed.headSha }, lastMergeTargetCommit: { commitId: observed.baseSha },
+    });
+    const exactRoute = '/Payments%20%20Platform/_apis/git/repositories/checkout/pullrequests/17?';
+    const coldRoute = `/_apis/git/repositories/${REPOSITORY_ID}/pullrequests/17?`;
+    const recorder = createRecorder((request) => {
+      const { url } = request;
+      if (url.includes('_apis/projects')) return page([project(PROJECT_ID, name)]);
+      if (url.includes('_apis/git/repositories?')) return page([namedRepository]);
+      if (url.includes('searchCriteria.creatorId') || url.includes('searchCriteria.reviewerId') || url.includes('_apis/connectionData')) {
+        return happyPath({ authored: [resource] })(request);
+      }
+      if (url.includes(exactRoute) || url.includes(coldRoute)) return { body: resource };
+      return { status: 404, body: {} };
+    });
+    const instance = configuredInstance();
+    const signal = new AbortController().signal;
+    const scanned = TriageScanResultV1Schema.parse(await runAzureTriageScan({
+      request: { v: 1, instance, page: { kind: 'initial', limit: 32 } }, services: recorder.services, signal,
+    }));
+    const found = scanned.kind === 'failed' ? null : scanned.observations[0];
+    if (found?.kind !== 'present') throw new Error('Expected the scanned pull request');
+    const checkout = normalizeScmHostingRepositoryIdentity({ kind: 'azure-devops', deployment: BASE_URL, repository: repositoryKey });
+    expect.soft(found.locator.routingToken).toBe(repositoryKey);
+    expect.soft(found.repository).toEqual(checkout);
+
+    const getInput = { v: 1 as const, instance, localRef: found.localRef };
+    const opened = await runAzureTriageGet({ services: recorder.services, signal, request: {
+      ...getInput, lastKnownLocator: found.locator,
+    } });
+    expect.soft(opened).toMatchObject({ kind: 'present', repository: checkout, viewer: { accountName: 'Ada' } });
+    const execute = vi.fn(async () => ({
+      success: true, targetPath: '/selected/workspace/review', branchName: 'review', created: true,
+      currentness: { kind: 'currentAtObservedHead' },
+    }));
+    const prepared = TriagePrepareReviewWorkspaceResultV1Schema.parse(await runAzureTriagePrepareReviewWorkspace({
+      services: workspaceServices(recorder, execute), signal,
+      request: input({ entryRef: { source: instance.instance.source, ...found.localRef }, lastKnownLocator: found.locator }),
+    }));
+    expect.soft(prepared).toMatchObject({ kind: 'prepared' });
+    expect.soft(execute).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      sourceTip: expect.objectContaining({ repository: expect.objectContaining({ repository: repositoryKey }) }),
+    }), expect.anything());
+    expect.soft(recorder.urls.filter(url => url.includes(exactRoute))).toHaveLength(2);
+    await expect(runAzureTriageGet({ services: recorder.services, signal, request: getInput }))
+      .resolves.toMatchObject({ kind: 'present', repository: checkout });
+    expect(recorder.urls.at(-1)).toContain(coldRoute);
+  });
+
   it('prepares and verifies each Azure push at its recorded head after a newer push', async () => {
     const targetTip = 'a'.repeat(40);
     const queuedHead = 'b'.repeat(40);
@@ -1855,6 +1913,7 @@ describe('Azure DevOps review-workspace preparation', () => {
       {
         cwd: '/selected/workspace',
         displayName: 'feature/fork',
+        connectedAccount: { providerId: AZURE_DEVOPS_SCM_HOSTING_PROVIDER_ID, account: accountRef('account-1') },
         sourceTip: {
           repository: {
             kind: 'azure-devops',

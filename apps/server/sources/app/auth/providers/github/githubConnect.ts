@@ -1,4 +1,5 @@
 import { prepareIdentityLink, preflightIdentityLink, withPreparedIdentityConnection } from "../accountIdentityLifecycle";
+import { resolveProviderSignInTokenStorage } from "../providerSignInTokenStorage";
 import { Context } from "@/context";
 import { encryptString } from "@/modules/encrypt";
 import { canBootstrapAccountAvatar, prepareAccountAvatarBootstrap } from "@/app/account/profile/accountAvatar";
@@ -75,7 +76,7 @@ export async function prepareGithubConnect(
                 ...(typeof githubProfile.html_url === 'string' ? { html_url: githubProfile.html_url } : {}),
                 ...(typeof githubProfile.bio === 'string' ? { bio: githubProfile.bio } : {}),
             },
-            token: shouldStoreGithubAccessToken({ env })
+            token: resolveProviderSignInTokenStorage() === "home" && shouldStoreGithubAccessToken({ env })
                 ? encryptString(['user', userId, 'github', 'token'], accessToken) : null,
             presentation: { username: opts?.preferredUsername ?? githubLoginUsername, name: githubProfile.name },
             ...(avatarBootstrap ? { avatarBootstrap } : {}),

@@ -27,7 +27,7 @@ import { scmNetworkSnapshot } from '@/hooks/session/sourceControl/scmNetworkTest
 import { EXECUTION_RUN_CAPABILITIES_DESCRIBE_FIXTURE } from '@/dev/testkit/fixtures/executionRunCapabilitiesDescribe';
 import { notifyExecutionRunActivity } from '@/sync/runtime/executionRuns/executionRunActivityBus';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
 import { t } from '@/text';
 import type { ReviewNewRoundReviewer } from './ReviewNewRoundDialog';
 
@@ -113,6 +113,7 @@ async function serveAcceptedReview(scope: ServerAccountScope, reviewers: ReturnT
     ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } });
   account.home.answer(scope.serverId, '/v3/automations/runs/workflow-storage', { select: input => {
     if (input && typeof input === 'object' && 'operation' in input) {
+      if (input.operation === 'get' && 'runId' in input && input.runId !== workflow.id) return { status: 404, body: { error: 'run_not_found' } };
       if (input.operation === 'get') return { body: { run: workflow, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope: null } };
       if (input.operation === 'run-key.census') return { body: keyCensus };
     }
@@ -316,15 +317,15 @@ it.each([
   } finally { await screen.unmount(); }
 });
 
-it.each([false, true])('opens the actual native New round with exact inventory and fresh consent (paid=%s)', async paid => {
+it.each([false, true])('opens the actual native New round with exact inventory, also after the catalog could not be read (profile=%s)', async withProfile => {
   await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round',
     settings: { experiments: true, featureToggles: { 'execution.runs': true } } });
   const { storage } = await import('@/sync/domains/state/storage');
   const scope = storage.getState().profileScope;
   if (!scope) throw new Error('Expected the mounted Account scope');
   run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
-    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: paid ? 'claude' : 'opencode' },
-    ...(paid ? { profileId: 'paid-profile', profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } } : {}),
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: withProfile ? 'claude' : 'opencode' },
+    ...(withProfile ? { profileId: 'security-profile', profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } } : {}),
     permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
     status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
   const inventoryInputs: unknown[] = [];
@@ -334,14 +335,14 @@ it.each([false, true])('opens the actual native New round with exact inventory a
       inventoryInputs.push(input);
       expect(context.target.machineId).toBe('selected-machine');
       expect(input).toMatchObject({ sessionId: null, machineId: 'selected-machine',
-        engineIds: [paid ? 'claude' : 'opencode'],
-        ...(paid ? { profileSelections: [{ engineId: 'claude', profileId: 'paid-profile',
+        engineIds: [withProfile ? 'claude' : 'opencode'],
+        ...(withProfile ? { profileSelections: [{ engineId: 'claude', profileId: 'security-profile',
           profileSourceCustody: { kind: 'development', registeredRootId: 'selected-root' } }] } : {}) });
-      if (paid && inventoryInputs.length === 1) throw Object.assign(new Error('Catalog unavailable'), { code: 'target_unavailable' });
-      const item = { engineId: paid ? 'claude' : 'opencode', value: paid ? 'claude' : 'opencode',
-        label: paid ? 'Paid reviewer' : 'OpenCode', enabled: true, capabilities: { structuredNarration: false },
-        ...(paid ? { profileId: 'paid-profile', costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } } : {}) };
-      return { items: paid ? [] : [item], ...(paid ? { selectionItems: [item] } : {}) };
+      if (withProfile && inventoryInputs.length === 1) throw Object.assign(new Error('Catalog unavailable'), { code: 'target_unavailable' });
+      const item = { engineId: withProfile ? 'claude' : 'opencode', value: withProfile ? 'claude' : 'opencode',
+        label: withProfile ? 'Claude' : 'OpenCode', enabled: true, capabilities: { structuredNarration: false },
+        ...(withProfile ? { profileId: 'security-profile', costConsent: { optionKey: 'acceptCharge', title: 'Approve paid review' } } : {}) };
+      return { items: withProfile ? [] : [item], ...(withProfile ? { selectionItems: [item] } : {}) };
     },
   });
   const launches: unknown[] = [];
@@ -353,37 +354,58 @@ it.each([false, true])('opens the actual native New round with exact inventory a
         reviewRound: { reviewId: review.reviewId, roundOrdinal: 2 } } };
     },
   });
-  const screen = await renderScreen(<Harness scope={scope} newCommits={paid} />);
+  const screen = await renderScreen(<Harness scope={scope} newCommits={withProfile} />);
   await vi.waitFor(() => expect(screen.findHostByTestId('open-new-round')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('open-new-round');
   await vi.waitFor(() => expect(headerReads).toBeGreaterThan(0));
   await vi.waitFor(() => expect(inventoryInputs).toHaveLength(1));
-  if (paid) {
+  if (withProfile) {
     await vi.waitFor(() => expect(screen.findByTestId('review-new-round:retry')).not.toBeNull());
     await screen.pressByTestIdAsync('review-new-round:retry');
-    await vi.waitFor(() => expect(screen.findByTestId('review-start-cost-consent')).not.toBeNull());
-    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
-  } else await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false));
-  expect(inventoryInputs).toHaveLength(paid ? 2 : 1);
+  }
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false));
+  expect(screen.getTextContent()).not.toContain('Approve paid review');
+  expect(inventoryInputs).toHaveLength(withProfile ? 2 : 1);
   run = ExecutionRunPublicStateSchema.parse({ ...run, finishedAtMs: 3 });
   const before = headerReads;
   const runId = run.runId;
   await act(async () => notifyExecutionRunActivity({ serverId: scope.serverId, machineId: 'selected-machine' }, { runId }));
   await vi.waitFor(() => expect(headerReads).toBeGreaterThan(before));
   await flushHookEffects();
-  expect(inventoryInputs).toHaveLength(paid ? 2 : 1);
-  if (paid) await screen.pressByTestIdAsync('review-start-cost-consent');
+  expect(inventoryInputs).toHaveLength(withProfile ? 2 : 1);
   await screen.pressByTestIdAsync('review-new-round:start');
   await vi.waitFor(() => expect(launches, screen.getTextContent()).toHaveLength(1));
   expect(launches[0]).toMatchObject({ runId: 'retained-run', target: { kind: 'detached' },
-    ...(paid ? { costConsent: true, scope: 'new_commits' } : {}) });
-  if (!paid) expect(launches[0]).not.toHaveProperty('scope');
-  if (paid) {
-    await screen.pressByTestIdAsync('open-new-round');
-    await vi.waitFor(() => expect(screen.findByTestId('review-start-cost-consent')).not.toBeNull());
-    expect(screen.findHostByTestId('review-start-cost-consent')?.props.accessibilityState?.checked).toBe(false);
-  }
+    ...(withProfile ? { scope: 'new_commits' } : {}) });
+  if (!withProfile) expect(launches[0]).not.toHaveProperty('scope');
+  expect(launches[0]).not.toHaveProperty('costConsent');
   await screen.unmount();
+});
+
+it('asks for a reviewer in a detached round whose prior choice is unavailable', async () => {
+  const scope = await restoreRoundAccount();
+  run = ExecutionRunPublicStateSchema.parse({ runId: 'retained-run', callId: 'call', sidechainId: 'sidechain',
+    intent: 'review', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' },
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    status: 'succeeded', startedAtMs: 1, finishedAtMs: 2 });
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'review.new_round', tokenEpoch: 0,
+    execute: () => null,
+    failure: () => ({ errorCode: 'requester_agent_credential_isolation_unavailable',
+      error: 'Reviewer choice unavailable', effectAttempted: false }),
+  });
+  const screen = await renderScreen(<Harness scope={scope} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(false));
+    await screen.pressByTestIdAsync('review-new-round:start');
+    await vi.waitFor(() => expect(screen.findByTestId('review-new-round:unavailable')).not.toBeNull());
+    expect(screen.getTextContent()).toContain(t('reviewWalkthrough.start.chooseOwnAgentSignIn'));
+    expect(screen.findHostByTestId('review-new-round:start')?.props.accessibilityState?.disabled).toBe(true);
+    expect(screen.findHostByTestId('review-new-round:reviewer:retained-run:engine')).not.toBeNull();
+  } finally {
+    await screen.unmount();
+  }
 });
 
 it('shows both scopes again when the observed pull request head moves after a refusal', async () => {
@@ -492,6 +514,65 @@ it('starts the next round with another Agent and model although the reviewer it 
     expect(launches[0]).toMatchObject({ runId: 'retained-run', reviewer: { kind: 'engine', engineId: 'codex',
       modelSelection: { providerConnectionId: null, modelId: 'other-model' } } });
   } finally { await screen.unmount(); }
+});
+
+it('goes on from the correction limit once even before a double press can rerender', async () => {
+  const scope = await restoreRoundAccount();
+  const record = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
+  const { runId } = record.rounds[0]!.runs[0]!;
+  const launches: { runId: string; source: { replay: unknown } }[] = [];
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    execute(input) {
+      launches.push(input as (typeof launches)[number]);
+      return { run: createWorkflowRunSummaryFixture({ id: (input as { runId: string }).runId, ownerAccountId: scope.accountId,
+        origin: { kind: 'direct' }, machineId: 'selected-machine' }), admission: 'created' };
+    },
+  });
+  const hook = await renderHook(() => useReviewNewRound({ scope, record, canEdit: true, people: [] }));
+  await vi.waitFor(() => expect(hook.getCurrent().available).toBe(true));
+  await act(async () => {
+    const { continueOnce } = hook.getCurrent();
+    await Promise.all([
+      continueOnce(runId, 'selected-machine'),
+      continueOnce(runId, 'selected-machine'),
+    ]);
+  });
+  // Nothing about the reviewers or what they read: that would start a whole new Review instead of one more fix.
+  expect(launches.map(launch => launch.source.replay)).toEqual([{ runId, intent: 'another_round' }]);
+  // One whose fix changes nothing ends without a round, so nothing waits for one.
+  expect(hook.getCurrent().starting).toBe(false);
+  await hook.unmount();
+});
+
+it('tells the second person their continuation was not applied when the winning Run is private', async () => {
+  const scope = await restoreRoundAccount();
+  const accepted = await serveAcceptedReview(scope, [{ kind: 'engine', engineId: 'opencode' }]);
+  const record: ReviewArtifactV1 = { ...accepted, requestedBy: { actorKind: 'person', accountId: 'other-account' } };
+  const { runId } = record.rounds[0]!.runs[0]!;
+  // The receiving Account collides at admission, while its Get cannot read the winner.
+  await answerExternalActionAccountForHome(account.home, scope.serverId, {
+    machineId: 'selected-machine', actionId: 'workflow.run.start', tokenEpoch: 0,
+    execute: () => null,
+    failure: () => ({ errorCode: 'currentness_conflict', error: 'currentness_conflict', effectAttempted: false }),
+  });
+  const alert = vi.spyOn(Modal, 'alert');
+  function Offer() {
+    const round = useReviewNewRound({ scope, record, canEdit: true, people: [] });
+    return <Pressable testID="continue-shared-review" disabled={!round.available}
+      onPress={() => round.continueOnce(runId, 'selected-machine')}><Text>One more round</Text></Pressable>;
+  }
+  const screen = await renderScreen(<Offer />);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('continue-shared-review')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('continue-shared-review');
+    await vi.waitFor(() => expect(alert).toHaveBeenLastCalledWith(
+      t('common.error'), t('approvals.conflictFailure'), expect.any(Array),
+    ));
+  } finally {
+    await screen.unmount();
+    alert.mockClear();
+  }
 });
 
 const NATIVE_MODEL = { modelId: 'nemotron-3.5-lightning-free' };

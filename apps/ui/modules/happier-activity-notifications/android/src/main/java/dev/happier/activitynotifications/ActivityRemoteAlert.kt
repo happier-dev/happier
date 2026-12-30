@@ -135,6 +135,11 @@ data class ActivityRemoteAlert(
           if (event.opt("turnId") != turnId) return null
           keys.add("turnId")
         }
+        if (event.has("requestCreatedAt")) {
+          val timestamp = (event.opt("requestCreatedAt") as? Number)?.toDouble() ?: return null
+          if (eventType != "user_action_request" || timestamp !in 0.0..9007199254740991.0 || timestamp % 1 != 0.0) return null
+          keys.add("requestCreatedAt")
+        }
         if (!event.hasExactly(*keys.toTypedArray())) return null
         null
       } else if (version == 2 && eventType == "source_unavailable" && event.has("stalledOccurrence")) {

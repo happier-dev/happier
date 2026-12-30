@@ -2,12 +2,12 @@ import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { PROJECT_STARTER_CREATE_ACTION_ID_V1, PROJECT_STARTER_CHILD_ACTION_IDS_V1 as CHILD } from './projectStartersActionIdsV1.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { actionInputServerId } from './definition.js';
-import { ProjectStarterCreateInputV1Schema, ProjectStarterCreateOutputV1Schema, projectStarterDestinationPathV1 } from '../../projects/starters/createV1.js';
+import { ProjectStarterCreateInvocationV1Schema, ProjectStarterCreateOutputV1Schema, projectStarterDestinationPathV1, type ProjectStarterCreateInputV1 } from '../../projects/starters/createV1.js';
 import type { HostReviewedChildrenPlanV1 } from '../executor/types.js';
 
-function describeStarterChildren(input: unknown): HostReviewedChildrenPlanV1['children'] {
+function describeStarterChildren(input: ProjectStarterCreateInputV1): HostReviewedChildrenPlanV1['children'] {
   const { serverId, machineId, requestKey, starterId, starterSourceId, source, resume, destinationParentPath, destinationDirectoryName, repository } =
-    ProjectStarterCreateInputV1Schema.parse(input);
+    input;
   const scratch = source?.kind === 'scratch';
   const children: HostReviewedChildrenPlanV1['children'][number][] = [];
   if (!resume) {
@@ -50,18 +50,22 @@ function describeStarterChildren(input: unknown): HostReviewedChildrenPlanV1['ch
 }
 
 export const PROJECT_STARTER_ACTION_SPECS_V1 = lazyActionSpecArray(() => [{
-  id: PROJECT_STARTER_CREATE_ACTION_ID_V1, executionPlacement: 'account', originalExecution: { accountRoot: 'allowed', terminalRoot: 'host' },
+  id: PROJECT_STARTER_CREATE_ACTION_ID_V1, executionPlacement: 'machine',
+  originalExecution: { accountRoot: 'allowed', terminalRoot: 'host', daemonIngressSurfaces: ['ui'], machineAdmission: 'requester_use' },
   approval: { result: 'optional', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' },
   operation: { version: 1, visibility: 'activity', progress: 'indeterminate', presentation: { onStart: 'current' } },
-  hostReviewedChildren: describeStarterChildren,
+  hostReviewedChildren: (input: unknown) => {
+    const invocation = ProjectStarterCreateInvocationV1Schema.parse(input);
+    return 'resumeOperationId' in invocation ? [] : describeStarterChildren(invocation);
+  },
   title: 'Create a Project from a starter or scratch',
   description: 'Create an empty repository or resolve the current starter release or default branch, publish on the selected forge, save its Source and open the Project. Return the description for a new Session.',
   safety: 'danger', sideEffectClass: 'external', changesAccount: true, workspaceWrite: true, placements: [],
   surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false },
   bindings: { mcpToolName: 'projects_starters_create' },
   cli: { acceptsServerId: true, commands: [{ path: ['projects', 'starters', 'create'], visibility: 'canonical' }] },
-  inputSchema: ProjectStarterCreateInputV1Schema, outputSchema: ProjectStarterCreateOutputV1Schema,
-  invocationServerIdForInput: actionInputServerId(ProjectStarterCreateInputV1Schema, input => input.serverId),
+  inputSchema: ProjectStarterCreateInvocationV1Schema, outputSchema: ProjectStarterCreateOutputV1Schema,
+  invocationServerIdForInput: actionInputServerId(ProjectStarterCreateInvocationV1Schema, input => input.serverId),
   inputHints: { description: 'Create a repository from a selected starter or from scratch and open it as a Project.', fields: [
     { path: 'source', title: 'Starter or scratch source', widget: 'json', required: false },
     { path: 'starterId', title: 'Starter', widget: 'text', required: false },

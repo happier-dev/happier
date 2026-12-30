@@ -652,14 +652,23 @@ test.skipIf(process.platform === 'win32')('update runs and verifies the existing
   }
 });
 
-test.skipIf(process.platform === 'win32').each(['local', 'qualified', 'cross-plugin'] as const)('job installs and checks the %s plugin dependency through its projected installable identity', async (referenceKind) => {
+test.skipIf(process.platform === 'win32').each([
+  { referenceKind: 'local' },
+  { referenceKind: 'qualified' },
+  { referenceKind: 'cross-plugin' },
+  { referenceKind: 'local', failure: 'archive_expanded_byte_limit' },
+  { referenceKind: 'local', failure: 'verification_failed' },
+] as const)('job handles the projected ACP plugin dependency ($referenceKind $failure)', async (scenario) => {
+  const { referenceKind } = scenario;
+  const failure = 'failure' in scenario ? scenario.failure : undefined;
   const root = await mkdtemp(join(tmpdir(), 'agent-job-dependency-'));
   let owner: AgentInstallJobOwner | undefined;
   const binary = Buffer.from('#!/bin/sh\nprintf "fixture-agent 1.2.3\\n"\n');
   const dependencyBytes = '#!/bin/sh\nprintf "fixture-companion 2.0.0\\n"\n';
   await writeFile(join(root, 'companion'), dependencyBytes);
   const archivePath = join(root, 'companion.tar.gz');
-  await createTar({ cwd: root, gzip: true, file: archivePath }, ['companion']);
+  await writeFile(join(root, 'payload'), 'x'.repeat(64));
+  await createTar({ cwd: root, gzip: true, file: archivePath }, ['companion', 'payload']);
   const archive = await readFile(archivePath);
   const server = createServer((req, res) => {
     const bytes = req.url === '/companion.tar.gz' ? archive : binary;
@@ -683,8 +692,12 @@ test.skipIf(process.platform === 'win32').each(['local', 'qualified', 'cross-plu
       definition: {
         id: 'companion-local', title: 'Fixture companion', executable: 'companion', sources: [{
           kind: 'pinnedArchive', installId: 'dep.fixture.companion', version: '2.0.0',
+          ...(failure === 'archive_expanded_byte_limit' ? {
+            archiveExtractionLimits: { maxFileBytes: 80, maxExpandedBytes: 80 },
+          } : {}),
           assetsByPlatform: { [`${process.platform}-${process.arch}`]: {
-            archiveUrl: 'https://agent-job-fixture.invalid/companion.tar.gz', sha256: createHash('sha256').update(archive).digest('hex'), executableSubpath: 'companion',
+            archiveUrl: 'https://agent-job-fixture.invalid/companion.tar.gz', sha256: createHash('sha256').update(archive).digest('hex'),
+            executableSubpath: failure === 'verification_failed' ? 'missing' : 'companion',
           } },
         }],
       },
@@ -704,6 +717,10 @@ test.skipIf(process.platform === 'win32').each(['local', 'qualified', 'cross-plu
     const start = owner.start({ agentId: spec.id, intent: 'install', consent: { vendorRecipe: false } });
     expect(start.ok).toBe(true);
     if (!start.ok) return;
+    if (failure) {
+      expect(await outcome(owner, start.jobId)).toMatchObject({ kind: 'failed', code: failure });
+      return;
+    }
     expect(await outcome(owner, start.jobId)).toEqual({ kind: 'succeeded', version: '1.2.3' });
     expect(await readFile(join(root, 'tools', 'dep.fixture.companion', 'current', 'companion'), 'utf8')).toBe(dependencyBytes);
     const read = owner.read({ jobId: start.jobId, cursor: 0 });

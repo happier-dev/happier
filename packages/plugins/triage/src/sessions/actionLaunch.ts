@@ -1,7 +1,7 @@
 import type { TriageSelectedWorkspaceScopeV1 } from '@happier-dev/triage-protocol/v1';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 } from '@happier-dev/triage-protocol/v1';
-import { resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from '@happier-dev/plugin-sdk/protocol';
+import { readSessionStartCheckoutChoiceV1, resolveLaunchProfilePlacementDirectoryIntentV1, type LaunchProfilePlacementPreferenceV1, type LaunchProfileCheckoutPreferenceV1, type SessionDirectoryIntentV1 } from '@happier-dev/plugin-sdk/protocol';
 import {
     resolveTriageLaunchPlacementV1,
     resolveTriageLaunchCandidatesV1,
@@ -77,6 +77,12 @@ export type TriageActionCheckoutResolutionV1 =
     /** `repository` with a profile that asks: the reader picks at the surface. */
     | 'ask';
 
+const repositoryCheckoutByPreference = {
+    create_worktree: 'createWorktree',
+    reuse_workspace: 'reuseWorkspace',
+    ask: 'ask',
+} as const satisfies Record<TriageProfileCheckoutPreferenceV1, TriageActionCheckoutResolutionV1>;
+
 export function resolveTriageActionCheckoutV1(
     workspaceMode: TriageWorkspaceModeV1,
     profile?: TriageActionProfilePreferencesV1,
@@ -87,13 +93,8 @@ export function resolveTriageActionCheckoutV1(
     // reference-only action has none at all.
     if (workspaceMode === 'reference_only') return 'none';
     if (workspaceMode === 'pull_request') return 'preparedReviewWorkspace';
-    switch (profile?.checkout) {
-        case 'create_worktree': return 'createWorktree';
-        case 'ask': return 'ask';
-        // An absent preference reuses the selected project's own checkout,
-        // which is exactly what `repository` has always materialized.
-        default: return 'reuseWorkspace';
-    }
+    const checkout = readSessionStartCheckoutChoiceV1({ preset: profile?.checkout });
+    return checkout ? repositoryCheckoutByPreference[checkout.value] : 'reuseWorkspace';
 }
 
 export type TriageActionPlacementV1 =
@@ -131,6 +132,11 @@ export function readTriageActionDirectoryRefusalV1(
         ? TRIAGE_SAVE_ACTION_DEFAULTS_WORKSPACE_MODE_REASON_V1 : undefined;
 }
 
+export type TriageCheckingMachineV1 = Readonly<{
+    target: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
+    directory?: string;
+}>;
+
 export function resolveTriageActionPlacementV1(input: Readonly<{
     /** The pressed action's declared mode. Read first, and never overridden. */
     workspaceMode: TriageWorkspaceModeV1;
@@ -139,8 +145,8 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     forge?: TriageForgeIdentityV1;
     /** Machine explicitly chosen in the current request. */
     selectedMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
-    /** Machine that checks the failing service: where the work runs when no preference or Project places it. */
-    checkingMachine?: Extract<TriageActionPlacementV1, { kind: 'pinned' }>['target'];
+    /** The subject's Machine and any exact folder it supplied. */
+    checkingMachine?: TriageCheckingMachineV1;
     /** Exact accepted Source workspace; its Project owns reachability. */
     workspace?: TriageSelectedWorkspaceScopeV1;
     projects: readonly TriageProjectCandidateV1[];
@@ -153,10 +159,13 @@ export function resolveTriageActionPlacementV1(input: Readonly<{
     registryComplete?: boolean;
 }>): TriageActionPlacementV1 {
     const preference = input.profile?.placement;
-    const machine = input.selectedMachine ?? (preference === undefined ? input.checkingMachine : undefined);
+    const checkingMachine = preference === undefined ? input.checkingMachine : undefined;
+    const machine = input.selectedMachine ?? checkingMachine?.target;
     if (machine && !input.workspace) {
+        const directory = input.selectedMachine === undefined ? checkingMachine?.directory : undefined;
         return { kind: 'pinned', target: machine, candidates: [],
-            ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } } : {}) };
+            ...(input.workspaceMode === 'reference_only' ? { directoryIntent: { kind: 'managed' } }
+                : directory === undefined ? {} : { directory }) };
     }
     const directoryIntent = resolveLaunchProfilePlacementDirectoryIntentV1(preference);
     const refusal = readTriageActionDirectoryRefusalV1(input.workspaceMode, directoryIntent);

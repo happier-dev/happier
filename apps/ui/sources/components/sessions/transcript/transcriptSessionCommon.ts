@@ -20,6 +20,8 @@ import { useSessionForksByRecap } from '@/components/sessions/fork/useSessionFor
 import type { CurrentProjectedAgentCapabilities } from '@/agents/backendCatalog/currentAgentCapabilities';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { TranscriptInteraction } from '@/utils/sessions/deriveTranscriptInteraction';
+import { toolCallHasOpenApproval } from '@/components/tools/shell/views/toolApprovalPromptMatching';
+import type { OpenApprovalArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import type { ToolViewDisplaySettings } from '@/components/tools/shell/views/toolViewDisplaySettings';
 import type { ReducerState } from "@happier-dev/session-core/reducer";
 import {
@@ -177,6 +179,25 @@ export function resolveTranscriptToolRouteMessageId(
         messagesById: { [message.id]: message },
         reducerState: toolRoute.reducerState,
     });
+}
+
+export function usePendingTranscriptToolApproval(params: Readonly<{
+    requests?: readonly OpenApprovalArtifactForSession[];
+    sessionId: string;
+    toolCalls?: TranscriptToolCalls;
+    reducerState: ReducerState | null;
+    forkMessages?: Readonly<Record<string, { originSessionId: string }>> | null;
+}>): ((message: Message) => boolean) | undefined {
+    const { requests, sessionId, toolCalls, reducerState, forkMessages } = params;
+    return React.useMemo(() => {
+        if (toolCalls !== 'hidden' || !requests?.some(({ approval }) => approval.status === 'open')) return undefined;
+        return (message: Message) => message.kind === 'tool-call' && toolCallHasOpenApproval({
+            requests,
+            sessionId: forkMessages?.[message.id]?.originSessionId ?? sessionId,
+            messageId: resolveTranscriptToolRouteMessageId(message, { reducerState }),
+            tool: message.tool,
+        });
+    }, [requests, sessionId, toolCalls, reducerState, forkMessages]);
 }
 
 export function hasTranscriptSessionCommonProps(

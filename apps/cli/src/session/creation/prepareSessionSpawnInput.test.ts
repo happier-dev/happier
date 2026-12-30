@@ -27,6 +27,7 @@ import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creat
 import { SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { resolveManagedAcquireReviewV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_PRESET_ACQUIRE_ROUTING_PATH_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
 import { createPrepareSessionSpawnInput } from './prepareSessionSpawnInput';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
@@ -40,7 +41,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import { readExternalActionRequesterInvocation } from '@/api/externalActionExecutionAuthorization';
-import { resolveSessionSpawnMultiProviderPool } from './resolveSessionSpawnMultiProviderPool';
+import { resolveSessionSpawnMultiProviderPool } from '@happier-dev/protocol/connect/multiProviderPoolV1';
 
 // HTTP is the boundary. Preparation, context loading, custody and precedence stay real.
 afterEach(() => vi.restoreAllMocks());
@@ -73,7 +74,9 @@ it('does not load fresh defaults while preparing an ordinary attached Session', 
 it.each([
   { managedBy: 'another computer', managing: { machineId: 'machine', installationId: 'installation' }, asks: 'machine' },
   { managedBy: 'no computer', managing: undefined, asks: 'own-machine' },
-] as const)('asks for the new computer in the name of the Machine Pool that chose the preset (managed by $managedBy)', async ({ managing: controller, asks }) => {
+  { managedBy: 'no computer, for a Crew member in a Discussion', managing: undefined, asks: 'own-machine', member: {
+    crewId: 'crew', crewRowId: 'reviewer', discussionParticipant: { discussionId: 'discussion', participantSlotId: 'slot' } } },
+] as const)('asks for the new computer in the name of the Machine Pool that chose the preset (managed by $managedBy)', async ({ managing: controller, asks, ...start }) => {
   const home = { serverId: 'home', serverHttpBaseUrl: 'https://home.test' };
   const credentials = { token: 'requester-token', encryption: null, credentialProvenance: 'stored_session' as const };
   const operation = createInvocationSavedSecretOperationContextV1({ credentials, serverHttpBaseUrl: home.serverHttpBaseUrl,
@@ -98,6 +101,7 @@ it.each([
   const prepared = await prepare({ creationKey: SessionCreationKeyV1Schema.parse('pool-start'), directory: { kind: 'path', path: '/repo' },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } },
     sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset', poolId: 'pool', projectFiles: { kind: 'none' } },
+    ...('member' in start ? start.member : {}),
   }, { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } });
   // Without the Pool, the Home would start the computer and not count it toward the Pool's "At most".
   expect(prepared.defaults.managedPresetAcquisition?.selection)
@@ -513,14 +517,16 @@ it('inherits signed Account Home defaults without a Project selection or request
   }, { serverId: 'home', serverHttpBaseUrl: 'https://home.test' }, {
     spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
   });
+  let defaultSubagentsList: Promise<unknown> | undefined;
   const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: target.machineId },
     agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
     directory: { kind: 'path', path: '/repo' } }, { surface: 'rpc', authority: 'account_automation',
-    externalActionExecutionAuthorization: authorization, externalActionTarget: target });
+    externalActionExecutionAuthorization: authorization, externalActionTarget: target }, undefined, undefined,
+    readList => { defaultSubagentsList = readList(); });
   expect(prepared.defaults.unavailableDefaults ?? []).toEqual([]);
   expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
     .toMatchObject({ value: 'home-profile', source: 'home' });
-  expect(prepared.defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
+  expect(await defaultSubagentsList).toEqual({ crewId: 'home-list', source: { kind: 'home' } });
 });
 
 it('carries the native Session issuer’s inherited Project permission into signed spawn defaults', async () => {
@@ -543,6 +549,7 @@ it('carries the native Session issuer’s inherited Project permission into sign
     } });
     const keys = nacl.sign.keyPair();
     const key = { kind: 'project-session-defaults', ...projectRef };
+    const checkoutKey = { kind: 'workspace-ref', serverId: 'home', id: 'checkout' };
     vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
       expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       return { status: 200, data: String(url).endsWith('/currentness')
@@ -550,11 +557,15 @@ it('carries the native Session issuer’s inherited Project permission into sign
         : { mode: 'plain', updatedAt: 1 } };
     });
     const readRow = vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+      expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
+      if (String(url).endsWith('/list')) return projectAccountRowsReadHttpResponse([
+        { key: checkoutKey, revision: 1, content: { t: 'plain', v: { key: checkoutKey, value: { id: 'checkout', serverId: 'home',
+          machineId: 'machine', rootPath: '/home/ana/code/storefront', projectKey: 'selected-project', createdAtMs: 1 } } } },
+      ], String(url), body);
       expect(url).toBe(`${serverHttpBaseUrl}/v1/account/project-rows/read`);
       expect(body).toEqual({ key });
-      expect(config?.headers?.Authorization).toBe(`Bearer ${requesterToken}`);
       return { status: 200, data: { status: 'present', row: { key, revision: 0,
-        content: { t: 'plain', v: { key, value: { approvalProfileId: 'personal-profile',
+        content: { t: 'plain', v: { key, value: { approvalProfileId: 'personal-profile', subagentsCrewId: 'personal-list',
           permissionModeByAgentTargetKey: { 'agent:happier.agent.codex/codex': 'read-only' } } } } } } };
     });
     vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: { approvalProfileId: 'home-profile' } } });
@@ -571,15 +582,19 @@ it('carries the native Session issuer’s inherited Project permission into sign
     }, { serverId: 'home', serverHttpBaseUrl }, {
       spawnConnectedServicesList: async () => { throw new Error('no connected-services intent'); },
     });
+    let defaultSubagentsList: Promise<unknown> | undefined;
     const prepared = await prepare({ executionTarget: { serverId: 'home', machineId: target.machineId },
       agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
       directory: { kind: 'path', path: '/repo' }, projectContext: { projectRef } },
-    { surface: 'mcp', authority: 'account_automation', externalActionExecutionAuthorization: authorization, externalActionTarget: target });
+    { surface: 'mcp', authority: 'account_automation', externalActionExecutionAuthorization: authorization, externalActionTarget: target },
+    undefined, undefined, readList => { defaultSubagentsList = readList(); });
     expect(resolveManagedSessionDefaults({ ...prepared.defaults.context, agentTargetKey: '' }).approvalProfileId)
       .toMatchObject({ value: 'personal-profile', source: 'personal-project' });
     expect(ExternalActionRequesterInvocationV1Schema.shape.sessionCreationDefaults.parse(prepared.defaults))
       .toMatchObject({ defaultPermissionMode: 'read-only' });
-    expect(readRow).toHaveBeenCalledTimes(1);
+    // The list names the Project it came from, by the name the Project lists show, never by its internal key.
+    expect(await defaultSubagentsList).toEqual({ crewId: 'personal-list', source: { kind: 'project_personal', name: 'storefront' } });
+    expect(readRow.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['read', 'list']);
   } finally {
     await channel.close();
   }

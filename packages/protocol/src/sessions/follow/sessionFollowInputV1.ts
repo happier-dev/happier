@@ -1,4 +1,5 @@
 import { z } from '../../zodRuntimePolicy.js';
+import { isSessionQuestionManagerHandlerV1 } from '../permissions/questionV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { SessionIdSchema } from '../idsV1.js';
@@ -93,7 +94,7 @@ export const SessionFollowInputV1Schema = lazyZodSchema(() => z.union([
     for (const [index, request] of value.requestEvents.entries()) {
       const original = originals.get(request.requestId);
       if (!originals.delete(request.requestId)) context.addIssue({ code: 'custom', path: ['requestEvents', index], message: 'Each selected original request has exactly one event' });
-      if (original?.currentHandler && (original.currentHandler.kind !== 'session'
+      if (original?.currentHandler && (!isSessionQuestionManagerHandlerV1(original.currentHandler)
         || original.currentHandler.sessionId === value.original.sourceSessionId
         || request.event.type === 'approval' || request.event.handling !== 'manager')) {
         context.addIssue({ code: 'custom', path: ['requestEvents', index], message: 'A handler offer requires its original non-approval question' });
@@ -116,10 +117,20 @@ export const SessionFollowInputV1Schema = lazyZodSchema(() => z.union([
 ]));
 export type SessionFollowInputV1 = z.infer<typeof SessionFollowInputV1Schema>;
 
-/** A transcript update can join another wake from its source at the next intake. */
-export function readSessionFollowWakeCoalescingSourceV1(delivery: SessionFollowInputV1 | undefined): string | undefined {
-  return delivery?.delivery === 'wake' && 'event' in delivery && delivery.event.kind === 'update_posted'
-    && 'sourceMessage' in delivery.original ? delivery.original.sourceSessionId : undefined;
+/** A wake can take its source's adjacent report or finish. A held quiet row cannot constrain the next claim. */
+export function readSessionFollowWakeCoalescingSourceV1(
+  delivery: SessionFollowInputV1 | undefined,
+  role: 'candidate' | 'held_wake' = 'candidate',
+): string | undefined {
+  if (!delivery || role === 'held_wake' && delivery.delivery !== 'wake') return undefined;
+  if ('event' in delivery && delivery.event.kind === 'update_posted' && 'sourceMessage' in delivery.original) {
+    return delivery.original.sourceSessionId;
+  }
+  // A question wakes on its own: it never joins the turn of something else.
+  if ('sourceTurn' in delivery.original || role === 'held_wake' && 'sourceRequests' in delivery.original) {
+    return delivery.original.sourceSessionId;
+  }
+  return undefined;
 }
 
 /**
@@ -138,7 +149,7 @@ export const SessionFollowReceiptDeliveryV1Schema = lazyZodSchema(() => z.union(
 export function isSessionFollowQuestionHandlerV1(delivery: SessionFollowInputV1, destinationSessionId: string): boolean {
   if (!('sourceRequests' in delivery.original)) return false;
   const handler = delivery.original.sourceRequests.requests[0]?.currentHandler;
-  return handler?.kind === 'session' && handler.sessionId === destinationSessionId;
+  return isSessionQuestionManagerHandlerV1(handler) && handler.sessionId === destinationSessionId;
 }
 export function resolveSessionFollowTurnEventV1(turn: SessionFollowSourceTurnV1): Readonly<{ kind: 'finished' | 'failed_or_stopped' }> {
   return { kind: turn.status === 'completed' ? 'finished' : 'failed_or_stopped' };
@@ -217,7 +228,7 @@ export function deriveSessionFollowOriginalOccurrenceKeyV1(original: SessionFoll
     : 'sourceTurn' in original ? ['turn', original.sourceSessionId, original.sourceTurn.id, original.sourceTurn.status]
     : request
       ? ['request', original.sourceSessionId, request.requestId, request.createdAt, request.turnId ?? null,
-        ...(request.currentHandler?.kind === 'session' ? ['handler', request.currentHandler.sessionId] : [])]
+        ...(isSessionQuestionManagerHandlerV1(request.currentHandler) ? ['handler', request.currentHandler.sessionId] : [])]
       : null;
   // Older development batches may represent several originals; no scalar
   // projection or acceptance proof may be invented for those retained rows.

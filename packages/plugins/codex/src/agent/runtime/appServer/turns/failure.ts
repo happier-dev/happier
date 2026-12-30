@@ -1,6 +1,7 @@
 import { projectPluginFailureText, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
 import { readAgentStartupFailureCode, type AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
 import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import {
   classifyJsonRpcSubmissionFailure,
   readJsonRpcApplicationRejection,
@@ -38,9 +39,10 @@ import {
   isCodexWorkspaceRoutingUnauthorizedFailure,
   type CodexConnectedServiceRuntimeFailureClassification,
 } from '../../../auth/services/runtime/auth/failure.js';
+import { isFirstPartyHappierMcpBridgeServerName, normalizeCodexMcpServerName } from '../../../mcp/serverKeys.js';
 import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../connectedAccountKeys.js';
 import { readRecord, trimStringValue } from '../wire/fields.js';
-import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
+import { readCodexSpendLimitCode } from '@happier-dev/plugin-sdk/agents/runtime';
 import { readCodexAppServerErrorPayload, readCodexUpstreamDiagnosticCode, type CodexAppServerErrorPayload } from './errorPayload.js';
 import { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
 export { readCodexAppServerPrimaryFailure } from '../startupFailure.js';
@@ -273,7 +275,8 @@ function projectCodexAppServerFailureCause(
   const turnResponseMessage = cause.phase === 'turn'
     ? spendLimit ? (providerResponseMessage ?? vendorMessage)?.split(/[\r\n\u2028\u2029]/u, 1)[0] : providerResponseMessage
     : undefined;
-  const message = turnResponseMessage ?? vendorMessage;
+  const startupTransportFailure = isCodexAppServerStartupPhase(cause.phase) && cause.code === 'agent_startup_transport_failed';
+  const message = turnResponseMessage ?? vendorMessage ?? (startupTransportFailure ? cause.providerErrorMessage : undefined);
   const vendorPreview = message
     ? projectPluginFailureText(new Error(message)).slice(0, SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH)
     : undefined;
@@ -299,7 +302,7 @@ function projectCodexAppServerFailureCause(
   const preview = startupDetails ? STARTUP_AUTHENTICATION_FAILURES[startupDetails.reason].preview
     : rpcRefusal ? (isCodexAppServerStartupPhase(cause.phase) && vendorPreview)
       || `Codex rejected ${request}${rpcCode === undefined ? '' : ` (JSON-RPC ${rpcCode})`}.`
-      : turnResponseMessage ? vendorPreview : undefined;
+      : turnResponseMessage || startupTransportFailure ? vendorPreview : undefined;
   return {
     ...facts,
     ...(typedTurnResponse && !httpTurnResponse && !applicationRejection && !startupDetails && requestId
@@ -336,6 +339,13 @@ export function readCodexAppServerFailureCause(
     ...startupDetails,
     ...(submissionRejection ? { providerErrorCode: submissionRejection.providerErrorCode } : {}),
   }), rejection, startupDetails);
+}
+
+export function readCodexAppServerFailureLogFacts(error: unknown): CodexFailureCause {
+  const cause = readCodexAppServerFailureCause(error);
+  if (cause.code !== 'agent_startup_transport_failed') return cause;
+  const { providerErrorMessage: _providerErrorMessage, ...facts } = cause;
+  return facts;
 }
 
 export function readCodexAppServerFailureCode(error: unknown): string | null {
@@ -859,7 +869,30 @@ export function createCodexAppServerTurnFailure(
     && !authContext.profileId && !authContext.groupId
     && nativeError !== 'serveroverloaded'
     && (nativeError === 'internalservererror' || (payload?.httpStatus ?? 0) >= 500);
-  const providerFailureReason = phase === 'turn'
+  // Codex app-server 0.180 reports the parser's private diagnostic after this fixed prefix.
+  const configurationRefusal = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
+    && applicationRejection.providerErrorCode === -32600 && params.value instanceof Error
+    && params.value.message.startsWith('failed to load configuration:');
+  // Codex 0.180.0 reports required MCP startup failures as INTERNAL_ERROR without error data.
+  // Exec preserves the correlated reply as the cause. The public message is already redacted.
+  const nativeRpcMessage = params.value instanceof Error
+    ? trimStringValue(readRecord(params.value.cause)?.message) ?? params.value.message
+    : undefined;
+  const failedMcpServer = phase === 'thread_open' && applicationRejection?.method === 'thread/start'
+    && applicationRejection.providerErrorCode === -32603 && nativeRpcMessage !== undefined
+    ? /^error creating thread: Fatal error: Failed to initialize session: required MCP servers failed to initialize: ([A-Za-z0-9_-]+): /u
+      .exec(nativeRpcMessage)?.[1]
+    : undefined;
+  // Use the raw reply only for classification. Publish the name only if it survived exec redaction.
+  const mcpServerName = failedMcpServer && params.value instanceof Error
+    && params.value.message.includes(`MCP servers failed to initialize: ${failedMcpServer}: `)
+    ? normalizeCodexMcpServerName(failedMcpServer)
+    : undefined;
+  const requiredMcpFailure = failedMcpServer ? {
+    ...projectActionFailureCauseV1(params.value, 'codex.required_mcp_server_startup'),
+    ...(mcpServerName ? { nativeErrorReason: isFirstPartyHappierMcpBridgeServerName(mcpServerName) ? 'happier' : mcpServerName } : {}),
+  } : undefined;
+  const providerFailureReason = configurationRefusal ? 'session_configuration_invalid' : phase === 'turn'
     ? exhaustedNativeCapacity
       ? 'capacity'
       : readCodexCompletedTurnProviderFailureReason(upstreamEvidence, modelUnavailable || refusedModelId !== null)
@@ -867,16 +900,24 @@ export function createCodexAppServerTurnFailure(
   const structuredTurnResponse = phase === 'turn' && payload?.hasStructuredProviderError === true;
   const nativeStartup = isCodexAppServerStartupPhase(phase);
   const failedNativeTurn = readRecord(readRecord(params.value)?.turn)?.status === 'failed';
-  const vendorMessage = startRejection?.method === 'thread/start'
+  const startupFailure = readCodexAppServerStartupFailure(params.value);
+  const stderr = nativeStartup && (rawCode === 'PLUGIN_EXEC_CLIENT_EXITED'
+    || (startupFailure?.phase === 'socket_wait' && startupFailure.reason === 'process_exited'))
+    ? readRecord(params.value)?.stderrPreview : undefined;
+  const configurationPreview = configurationRefusal
+    ? readSessionStartupFailurePreview('agent_startup_rpc_rejected', null, { failureReason: 'session_configuration_invalid' })
+    : null;
+  const vendorMessage = configurationPreview ?? (startRejection?.method === 'thread/start'
     ? projectPluginFailureText(params.value)
-    : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
-      ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined;
+    : typeof stderr === 'string'
+      ? stderr.trim().split(/[\r\n\u2028\u2029]/u, 1)[0]
+      : phase === 'turn' && (failedNativeTurn || (payload?.codexErrorInfo && (providerErrorCode !== undefined || payload.httpStatus !== undefined)))
+        ? payload?.message?.split(/[\r\n\u2028\u2029]/u, 1)[0] : undefined);
   const daemonPreparationCause = RunnerDaemonPluginServicesPreparationCauseV1Schema.safeParse(
     readRecord(readRecord(params.value)?.details)?.cause,
   );
   const preparationCause = retainedCause?.preparationCause
     ?? (daemonPreparationCause.success ? daemonPreparationCause.data : undefined);
-  const startupFailure = readCodexAppServerStartupFailure(params.value);
   const nativeClientFailure = rawCode === 'PLUGIN_EXEC_CLIENT_EXITED' || rawCode === 'PLUGIN_EXEC_CLIENT_PROTOCOL_ERROR';
   const phaseCode =
     nativeStartup
@@ -897,7 +938,7 @@ export function createCodexAppServerTurnFailure(
   const failure = new CodexAppServerTurnFailure(
     nativeAuthenticationRequired
       ? 'Sign in to Codex or choose a Codex account.'
-      : (readSessionStartupFailurePreview(code) ??
+      : (configurationPreview ?? readSessionStartupFailurePreview(code) ??
           CODEX_APP_SERVER_TURN_FAILURE_MESSAGE),
     {
       ...(code ? { code } : {}),
@@ -945,6 +986,7 @@ export function createCodexAppServerTurnFailure(
       failureCause: { ...projectCodexAppServerFailureCause({
         ...readCodexAppServerFailureCause(failure),
         ...retainedCause,
+        ...(requiredMcpFailure ? { actionCause: requiredMcpFailure } : {}),
         ...(payload?.requestId ? { requestId: payload.requestId } : {}),
         ...(preparationCause ? { preparationCause } : {}),
       }, applicationRejection, startupDetails, vendorMessage, structuredTurnResponse, payload?.providerResponseMessage),

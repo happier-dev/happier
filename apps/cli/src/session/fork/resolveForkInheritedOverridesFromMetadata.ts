@@ -1,4 +1,4 @@
-import { isPermissionMode, type Metadata, type PermissionMode } from '@/api/types';
+import { isPermissionMode, type Metadata } from '@/api/types';
 import { AcpSessionModeOverrideV1Schema } from '@happier-dev/protocol/sessions/metadata/overrides';
 import { AgentModelOptionOverrideRuleReadSchema } from '@happier-dev/protocol/models/descriptor';
 import { ConnectedServiceBindingsV2IngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
@@ -12,7 +12,7 @@ import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol
 import { readPersistedProviderResumeState } from '@/providers/lifecycle/readPersistedResumeSelection';
 import { readSessionStateFieldFromMetadata } from '@happier-dev/agents/session/state/bindings/publishField';
 import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
-import { parsePermissionIntentAlias } from '@happier-dev/agents/permissions';
+import { parsePermissionIntentAlias, type PermissionIntent } from '@happier-dev/agents/permissions';
 import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { readSessionMetadataConnectedServiceBindings } from '@happier-dev/agents/runtime/identity/session-metadata';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
@@ -32,7 +32,7 @@ import {
 type ForkInheritedSpawnOverrides = {
   approvalProfileId?: string | null;
   approvalProfileTeamOrGroupDerived?: boolean;
-  permissionMode?: PermissionMode;
+  permissionMode?: PermissionIntent;
   permissionModeUpdatedAt?: number;
   agentModeId?: string;
   agentModeUpdatedAt?: number;

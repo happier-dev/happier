@@ -13,7 +13,7 @@ import { Modal } from '@/modal';
 import type { FocusReturnRef } from '@/keyboard/focusReturn';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeCurrentness, captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import type { PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvelopeSecret';
+import { resolveHomePasswordUnlockAddress, type PasswordUnlockAddress } from '@/auth/password/recoverPasswordEnvelopeSecret';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerRuntimeOrigin } from '@/sync/runtime/nativeLoopbackTunnels/runtimeOrigin';
 import { serverFetch, type ServerFetch } from '@/sync/http/client';
@@ -35,9 +35,10 @@ export type RecoveryKeySource =
 
 /** Where a request to the focused Home goes now. */
 export function readFocusedHomeUnlockAddress(): PasswordUnlockAddress {
-    if (getActiveServerHomeCarrier()) return null;
-    const home = getActiveServerSnapshot();
-    return { serverUrl: home.serverUrl, runtimeOrigin: resolveServerRuntimeOrigin(home) };
+    const snapshot = getActiveServerSnapshot();
+    return resolveHomePasswordUnlockAddress({
+        serverUrl: snapshot.serverUrl, runtimeOrigin: resolveServerRuntimeOrigin(snapshot), homeCarrier: getActiveServerHomeCarrier(),
+    });
 }
 
 /**

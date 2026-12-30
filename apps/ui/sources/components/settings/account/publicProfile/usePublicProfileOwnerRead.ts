@@ -35,7 +35,7 @@ export function usePublicProfileOwnerRead(
   scope: AccountSettingsScope | null = null,
 ): Readonly<{
   state: PublicProfileOwnerReadState;
-  reload: () => Promise<void>;
+  reload: () => Promise<PublicProfileOwnerReadV1 | null>;
   acknowledge: (record: PublicProfileOwnerRecordV1 | null) => void;
 }> {
   const [state, setState] = React.useState<PublicProfileOwnerReadState>({
@@ -59,6 +59,7 @@ export function usePublicProfileOwnerRead(
         await executeValue.current('account.public_profile.get', {}),
       );
       setState({ kind: 'ready', read, refreshing: false });
+      return read;
     } catch {
       readFailed.current = true;
       setState((current) =>
@@ -66,6 +67,7 @@ export function usePublicProfileOwnerRead(
           ? { ...current, refreshing: false }
           : { kind: 'failed' },
       );
+      return null;
     }
   }, []);
   const { ready } = execution;

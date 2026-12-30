@@ -30,6 +30,7 @@ import { t } from '@/text';
 import { Text } from '@/components/ui/text/Text';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { readFailureSettingsRecovery } from '@/sync/ops/actions/alertActionExecutionFailure';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -56,6 +57,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     },
     error: {
         marginTop: theme.space.s12,
+    },
+    errorAction: {
+        alignSelf: 'flex-start',
+        marginTop: theme.space.s8,
     },
     notice: {
         marginBottom: theme.space.s12,
@@ -155,7 +160,8 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
     const [, refresh] = React.useReducer((value: number) => value + 1, 0);
     const onRetireRef = React.useRef(props.onRetire);
     onRetireRef.current = props.onRetire;
-    const [error, setError] = React.useState<ReturnType<typeof presentActionExecutionFailure> | null>(null);
+    const [error, setError] = React.useState<ReturnType<typeof presentActionExecutionFailure>
+        & Readonly<{ recovery?: ReturnType<typeof readFailureSettingsRecovery> }> | null>(null);
     // Set by a press the form could not send; each field it could not send then says why until it is fixed.
     const [submitAsked, setSubmitAsked] = React.useState(false);
 
@@ -285,7 +291,7 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                     ok: false,
                     errorCode: code ?? 'action_failed',
                 }, message, pluginId ? { pluginId } : undefined);
-                setError({ ...presentation, technicalDetails: [...presentation.technicalDetails,
+                setError({ ...presentation, recovery: outcome.kind === 'settled' ? readFailureSettingsRecovery(outcome.outcome) : undefined, technicalDetails: [...presentation.technicalDetails,
                     ...(outcome.kind === 'settled' && outcome.outcome.phase ? [{ key: 'phase',
                         label: t('approvals.failureTechnicalLabels.causePhase'), value: outcome.outcome.phase }] : []),
                 ] });
@@ -389,6 +395,16 @@ export function ActionInputFormModal(props: ActionInputFormModalProps): React.Re
                         theme={pluginUiTheme}
                         accessibilityLiveRegion="polite"
                     />
+                    {error.recovery ? (
+                        <RoundButton
+                            testID="plugin-contributed-action-form-recovery"
+                            title={error.recovery.label}
+                            display="secondary"
+                            size="small"
+                            style={styles.errorAction}
+                            onPress={() => { close(); error.recovery?.onPress(); }}
+                        />
+                    ) : null}
                     <TechnicalDetailsDisclosure
                         testID="plugin-contributed-action-form-error-details"
                         title={t('approvals.technicalDetails')}

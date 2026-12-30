@@ -1,6 +1,7 @@
 import { useShallow } from 'zustand/react/shallow';
 import * as React from 'react';
 import { BULK_SESSION_COMPOSE_PATHNAME } from '@/components/sessions/bulkCompose/bulkSessionComposeRoute';
+import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { reconcilePluginUiProjectionValue } from '@/sync/domains/plugins/ui/projection';
 import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { readWorkflowRunTarget } from '@/sync/domains/workflows/workflowRunRoute';
@@ -10,7 +11,7 @@ import { parseQueryParams } from 'expo-router/build/fork/getStateFromPath-forks'
 import { useOpenAppSection } from '@/components/appShell/workspace/destinationRoute';
 import { normalizeProjectPage, resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
-import { readProjectRouteWorktreeSelection, resolveProjectRouteHeaderTitle } from '@/components/projects/detail/projectRouteState';
+import { PROJECT_FILE_BACK_TO_ROUTE_PARAM, readProjectRouteWorktreeSelection, resolveProjectRouteHeaderTitle } from '@/components/projects/detail/projectRouteState';
 import { projectPageLabel } from '@/components/projects/navigation/projectPageDisplay';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
@@ -104,11 +105,11 @@ import { composeProviderSettingsV1 } from '@happier-dev/protocol/providers/conne
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { presentProviderConnectionIdentity } from '@/providers/connection/presentation';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { ApprovalRequestV2StatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { formatApprovalStatusLabel, readApprovalArtifactDisplayStatus } from '@/components/approvals/approvalStatusLabel';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { buildDiscussionsRouteHref } from '@/components/discussions/discussionRoutes';
 import { isArtifactInventoryLoaded } from '@/sync/domains/artifacts/artifactInventory';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -261,7 +262,19 @@ export type CompactAppPluginDestination = CompactAppDestinationCommon & Readonly
     ownColumn?: true;
     availability: 'available' | 'unavailable';
     unavailableReason?: string;
+    unavailableCopy?: Readonly<{ message: string; declared: boolean }>;
 }>;
+
+function pluginDestinationUnavailable(reason: string, reasonCode = reason) {
+    const declared = reason !== reasonCode;
+    return {
+        unavailableReason: reasonCode,
+        unavailableCopy: {
+            message: declared ? reason : resolveReasonCopy({ reasonCode, kind: 'pluginRuntime' }).message,
+            declared,
+        },
+    };
+}
 
 export type CompactAppDestination = CompactAppBuiltinDestination | CompactAppPluginDestination;
 
@@ -289,6 +302,7 @@ export type AppBuiltinDestinationAvailability = Readonly<{
     workflows: boolean;
     friends: boolean;
     bots?: boolean;
+    deployments?: boolean;
     botsRoster?: boolean;
 }>;
 
@@ -398,6 +412,7 @@ function readBuiltinDestinationRows(): readonly BuiltinDestinationRow[] {
         id: 'deployments', titleKey: 'projects.deployments.services.title', icon: 'rocket-launch',
         placement: { kind: 'rail', region: 'app' }, band: 'library', column: 'services', activation: 'navigate',
         routePath: SERVICES_ROUTE, currentRoutePatterns: ['/deployments/[projectSourceId]', `${SERVICES_ROUTE}/[...rest]`],
+        available: availability => availability.deployments !== false,
         signal: 'deploymentAttentionCount',
     },
     // Monitoring (MONITOR-LAB-1115 B): whether everything the Account runs is up, beside Services. Its rows are the
@@ -530,8 +545,8 @@ function placementGroupKey(placement: AppDestinationPlacement): string {
 }
 
 /**
- * The normalized catalog. Built-ins the viewer cannot open are omitted; an unavailable plugin page is
- * listed and disabled, so its route can still show why.
+ * The normalized catalog. Built-ins the viewer cannot open are omitted; an unavailable plugin page
+ * stays listed so its route can explain why.
  */
 export function resolveCompactAppDestinations(input: Readonly<{
     baseline?: readonly CompactAppDestination[];
@@ -587,7 +602,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             ...(page.columnPlacement && unavailableReason === null ? { ownColumn: true as const } : {}),
             routePath: page.routePath,
             availability: unavailableReason === null ? 'available' : 'unavailable',
-            ...(unavailableReason === null ? {} : { unavailableReason }),
+            ...(unavailableReason === null ? {} : pluginDestinationUnavailable(unavailableReason, page.disabledReasonCode)),
         }));
     }
 
@@ -621,7 +636,7 @@ export function resolveCompactAppDestinations(input: Readonly<{
             ...(tab.rankHint === undefined ? {} : { rankHint: tab.rankHint }),
             routePath: buildPluginPanelsRoute(destination),
             availability: unavailableReason === undefined ? 'available' : 'unavailable',
-            ...(unavailableReason === undefined ? {} : { unavailableReason }),
+            ...(unavailableReason === undefined ? {} : pluginDestinationUnavailable(unavailableReason, tab.disabledReasonCode)),
         }));
     }
 
@@ -704,7 +719,7 @@ function compactDestinationVariantKey(builtins: AppBuiltinDestinationAvailabilit
     return Number(builtins.externalSessions) | (Number(builtins.inbox) << 1)
         | (Number(builtins.discussions === true) << 2) | (Number(builtins.workflows) << 3)
         | (Number(builtins.friends) << 4) | (Number(builtins.botsRoster === true) << 5) | (Number(builtins.bots === true) << 6)
-        | (Number(builtins.search === true) << 7);
+        | (Number(builtins.search === true) << 7) | (Number(builtins.deployments !== false) << 8);
 }
 
 function findCompactDestinationPublication(source: CompactAppDestinationSources): CompactDestinationPublication | undefined {
@@ -1080,6 +1095,8 @@ export function resolveDestinationRefFromHref(
         if (!route) return null;
         if (route.routeKey.startsWith('projects/[workspaceRefId]')) {
             if (!resolveProjectCockpitRouteFromPathname(path)) return null;
+            // A native stack route key only applies to the push that carried it.
+            delete query[PROJECT_FILE_BACK_TO_ROUTE_PARAM];
             return {
                 kind: 'project',
                 params: { ...query, ...route.params, ...(third ? { pageId: [third, ...rest].join('/') } : {}), workspaceRefId: second },
@@ -1106,6 +1123,11 @@ export function resolveDestinationRefFromHref(
         };
     }
     const destination = resolveCurrentAppDestination(catalog, path);
+    // Keep an addressed record reachable while its destination is hidden from discovery.
+    if (destination?.id !== 'deployments' && route
+        && (first === 'deployments' || first === 'projects' && second === 'deployments')) {
+        return { kind: 'deployments', params: { ...query, ...route.params, workspacePathname: path } };
+    }
     if (!destination || destination.activation !== 'navigate') return null;
     if (destination.id === 'settings') {
         if (!route) return null;
@@ -1210,8 +1232,9 @@ export type ActivateAppDestination = (
 /**
  * The one way to open a destination, for every list of them (rail, column rows, phone launcher,
  * palette): Search opens over the page, an App panel opens in the right sidebar of the page on
- * screen, a plugin page goes through its launch owner, everything else navigates to its route. An unavailable plugin page still navigates, to its route-owned
- * tombstone; lists that show it disabled simply do not call this.
+ * screen, an available plugin page goes through its launch owner, and everything else navigates to its route.
+ * An unavailable plugin page opens its route-owned explanation. Menus use {@link isCompactAppDestinationInvokable}
+ * to present the same activation choices.
  */
 export function useActivateAppDestination(activationOwners: AppDestinationActivationOwners = {}): ActivateAppDestination {
     const navigateSection = useOpenAppSection();
@@ -1279,11 +1302,13 @@ function resolveStaticInstanceTitle(ref: DestinationRef, { href, destination, pr
     if (ref.kind === 'session' || ref.kind === 'project') return null;
     if (ref.kind === 'sessionDetails') {
         const details = parseSessionPaneUrlState(ref.params)?.details;
-        return details ? createSessionPaneDetailsTab(details)?.title ?? null : null;
+        // An Artifact's address knows only the entry: its tab keeps the name it was given.
+        return details && details.kind !== 'artifact' ? createSessionPaneDetailsTab(details)?.title ?? null : null;
     }
     if (!href) return null;
     const pathname = href.split(/[?#]/, 1)[0]!;
     if (isApprovalInstanceRef(ref)) return t('approvals.title');
+    if (isInboxHistoryRef(ref)) return t('inbox.work.history.open');
     if (ref.kind === 'settings') {
         // Entity pages supply their current identity after hydration. The route's
         // generic native-header title must not stand in for that identity.
@@ -1301,7 +1326,10 @@ export function resolveWorkspaceDestinationInstanceRoute(catalog: readonly Compa
     const destination = href ? resolveCurrentAppDestination(catalog, href) : null;
     const presentation = destination?.kind === 'plugin' && destination.container === 'appPage'
         ? resolvePluginPageView(destination, catalog, destination.destination.pluginId, readPluginAppPageRouteView(ref.params.view))
-        : destination;
+        : destination && isInboxHistoryRef(ref) ? { ...destination, icon: 'clock-counter-clockwise' as const }
+            // Home's own address keeps the house; a Session opened from it is a conversation (lab first-open-1118).
+            : destination?.id === SESSIONS_DESTINATION_ID && href?.split(/[?#]/, 1)[0] !== destination.routePath
+                ? { ...destination, icon: 'chats-circle' as const } : destination;
     return { href, destination, presentation };
 }
 
@@ -1352,7 +1380,7 @@ function resolvePublishedOrStaticInstanceTitle(
     const staticTitle = templatePublisher ? null : resolveStaticInstanceTitle(ref, route);
     // Collection/status headlines and automatically selected detail panels do not
     // rename their destination. Explicit entity routes have no static identity here.
-    if (staticTitle && (ref.kind === 'settings'
+    if (staticTitle && (ref.kind === 'settings' || isInboxHistoryRef(ref)
         || (destination?.kind === 'builtin' && pathname === destination.routePath))) return staticTitle;
     // Approval tabs derive their subject and status from the known record; a saved
     // subject stands in only until that record arrives.
@@ -1376,7 +1404,7 @@ function resolvePublishedOrStaticInstanceTitle(
     }
     // An Artifact route carries no kind: until its row names it (or the census settles it missing) it names nothing,
     // never its parent "Artifacts" (G3b).
-    if (ref.kind === 'artifacts' && ref.params.id) return '';
+    if (ref.kind === 'artifacts' && ref.params.id || ref.kind === 'sessionDetails' && ref.params.details === 'artifact') return '';
     return destination?.title ?? t('common.unavailable');
 }
 
@@ -1452,6 +1480,12 @@ export function readDestinationSessionAddress(ref: DestinationRef): Readonly<{ s
 export function isApprovalInstanceRef(ref: DestinationRef): boolean {
     return ref.kind === 'inbox'
         && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey === 'inbox/approvals/[id]';
+}
+
+/** What was decided is its own page of the Inbox, with its own name and mark. */
+function isInboxHistoryRef(ref: DestinationRef): boolean {
+    return ref.kind === 'inbox'
+        && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey === 'inbox/history';
 }
 
 function readSettingsEntityTitleDemand(ref: DestinationRef) {
@@ -1676,8 +1710,8 @@ function resolveStoredInstanceTitle(ref: DestinationRef, state: ReturnType<typeo
         const known = readKnownApprovalInstance(ref, state, published);
         if (!known) return null;
         const title = known.subject;
-        const status = ApprovalRequestV2StatusSchema.safeParse(readApprovalArtifactDisplayStatus(artifact));
-        return status.success ? `${title} · ${formatApprovalStatusLabel(status.data)}` : title;
+        const status = readApprovalArtifactDisplayStatus(artifact);
+        return status ? `${title} · ${formatApprovalStatusLabel(status)}` : title;
     }
     if (ref.kind === 'workflowRun' && ref.params.runId) {
         if (readWorkflowRunTarget(ref.params)?.kind !== 'managed') return fallbackTitle ?? t('workflows.run.title');
@@ -1844,11 +1878,15 @@ function selectFocusedSessionPage(route: WorkspaceFocusedRoute | null): Readonly
         ? { sessionId: route.target.params.id, serverId: route.target.params.serverId ?? null } : null;
 }
 
+function selectFocusedArtifactId(route: WorkspaceFocusedRoute | null): string | null {
+    return route?.target.kind === 'artifacts' || route?.target.kind === 'workflow' ? route.target.params.id ?? null : null;
+}
+
 /** Strips subscribe in the tab leaf; grouped content demand stays at this owner. */
 export function useDestinationInstanceTitleSources(
     catalog: readonly CompactAppDestination[],
     entries: readonly DestinationInstanceTitleEntry[],
-    /** The entries whose Session content is demanded (the tabs a strip has mounted); every entry when omitted. */
+    /** The entries whose Session or Artifact content is demanded (the tabs a strip has mounted); every entry when omitted. */
     contentDemandKeys?: ReadonlySet<string> | null,
 ): ReadonlyMap<string, DestinationInstanceTitleSource> {
     const destinationTitles = useWorkspaceDestinationTitles();
@@ -1923,6 +1961,54 @@ export function useDestinationInstanceTitleSources(
             return owner.refreshWorkflowRunSummaries(unreadRunIds.map(runId => ({ runId })));
         }), { tag: 'Workspace.runTitles' });
     }, [accountLifetime, unreadRunIds]);
+    // A restored Artifact or Workflow tab is named from its row, which no mounted page has read yet. The focused
+    // page reads its own; an approval is named from the subject saved with its tab.
+    const focusedArtifactId = useWorkspaceFocusedRouteSelector(selectFocusedArtifactId);
+    const artifactEntries = React.useMemo(() => projections.filter(({ artifactId, entry }) => artifactId
+        && !isApprovalInstanceRef(entry.ref) && (!contentDemandKeys || contentDemandKeys.has(entry.key))), [projections, contentDemandKeys]);
+    const unreadArtifactScope = React.useMemo(() => artifactEntries.length === 0 ? EMPTY_STORAGE_SCOPE
+        : { profileScope: true as const, artifacts: artifactEntries.map(entry => entry.artifactId!) }, [artifactEntries]);
+    const unreadArtifactIds = useStorage(useShallow(state => {
+        const { profileScope } = state;
+        if (artifactEntries.length === 0 || !profileScope) return EMPTY_STRING_ARRAY;
+        const unread = artifactEntries.flatMap(({ artifactId, entry: { ref } }) => !state.artifacts[artifactId!]
+            && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, profileScope.serverId)) ? [artifactId!] : []);
+        return unread.length === 0 ? EMPTY_STRING_ARRAY : [...new Set(unread)].sort();
+    }), unreadArtifactScope);
+    const requestedArtifacts = React.useRef<{ lifetime: typeof accountLifetime; ids: Set<string> }>({ lifetime: null, ids: new Set() });
+    // A read that failed is asked for again when this Home is back.
+    const [artifactReads, readArtifactsAgain] = React.useReducer((reads: number) => reads + 1, 0);
+    React.useEffect(() => {
+        const serverId = accountLifetime?.scope.serverId;
+        if (!serverId || unreadArtifactIds.length === 0) return;
+        const readFailed = () => unreadArtifactIds.some(id => !requestedArtifacts.current.ids.has(id));
+        return subscribeHomeAccountChange(event => { if (event.source === 'connected' && readFailed()) readArtifactsAgain(); },
+            { serverIds: [serverId], reconnect: { readNotCurrent: readFailed } });
+    }, [accountLifetime, unreadArtifactIds]);
+    const [absentArtifacts, setAbsentArtifacts] = React.useState<{ lifetime: typeof accountLifetime; ids: readonly string[] } | null>(null);
+    React.useEffect(() => {
+        if (!accountLifetime?.isCurrent()) return;
+        if (requestedArtifacts.current.lifetime !== accountLifetime) requestedArtifacts.current = { lifetime: accountLifetime, ids: new Set() };
+        const requested = requestedArtifacts.current.ids;
+        const ids = unreadArtifactIds.filter(id => id !== focusedArtifactId && !requested.has(id));
+        if (ids.length === 0) return;
+        for (const id of ids) requested.add(id);
+        fireAndForget(import('@/sync/sync').then(async ({ sync }) => {
+            if (!accountLifetime.isCurrent()) return;
+            await sync.refreshArtifactsByIds(ids);
+            if (!accountLifetime.isCurrent()) return;
+            // Only a completed read proves an entry gone; a failed one leaves its tab unnamed.
+            const held = readRegisteredStorageState()?.artifacts;
+            const absent = ids.filter(id => !held?.[id]);
+            if (absent.length > 0) setAbsentArtifacts(current => ({ lifetime: accountLifetime,
+                ids: [...(current?.lifetime === accountLifetime ? current.ids : []), ...absent] }));
+        }).catch(error => {
+            for (const id of ids) requested.delete(id);
+            throw error;
+        }), { tag: 'Workspace.artifactTitles' });
+    }, [accountLifetime, focusedArtifactId, unreadArtifactIds, artifactReads]);
+    const absentArtifactIds = React.useMemo(() => new Set(absentArtifacts?.lifetime === accountLifetime
+        ? absentArtifacts?.ids.filter(id => unreadArtifactIds.includes(id)) : []), [absentArtifacts, accountLifetime, unreadArtifactIds]);
     const sessionEntries = React.useMemo(() => projections.filter(entry => entry.session && entry.entry.ref.params.id
         && (!contentDemandKeys || contentDemandKeys.has(entry.entry.key))).map(entry => entry.entry), [projections, contentDemandKeys]);
     const addresses = React.useMemo(() => sessionEntries.map((entry) => ({
@@ -1991,7 +2077,9 @@ export function useDestinationInstanceTitleSources(
             const address = readDestinationSessionAddress(entry.ref);
             const published = destinationTitles?.[entry.instanceKey ?? entry.key];
             const boardItem = boardItemByKey.get(entry.key);
-            const content = boardItem?.title ?? discussionTitleByKey.get(entry.key);
+            const content = projection.artifactId && absentArtifactIds.has(projection.artifactId)
+                ? t(entry.ref.kind === 'artifacts' ? 'artifacts.notFound' : 'common.unavailable')
+                : boardItem?.title ?? discussionTitleByKey.get(entry.key);
             const icon = boardItem?.icon ?? projection.route.presentation?.icon;
             const old = previousSources.current.get(entry.key);
             const pending = catalogPending && !projection.route.destination
@@ -2023,5 +2111,5 @@ export function useDestinationInstanceTitleSources(
         }
         previousSources.current = next;
         return sources;
-    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible, runProfileScope]);
+    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible, runProfileScope, absentArtifactIds]);
 }

@@ -1,13 +1,15 @@
 import { z } from 'zod/v4';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { prepareCanvasDiscussionMutationV1 } from '@happier-dev/plugin-sdk/actions';
-import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
+import { pluginJsonValuesEqual, projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { retainDesignLockedStylesheet } from '../artifacts/designCode.js';
 import { collectDesignFontFaces } from '../artifacts/designFontClosure.js';
 import { collectDesignSceneAssetIds, DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import { DesignBreakpointProjectionSchema } from '../artifacts/designSystemV1.js';
+import { DesignBreakpointProjectionSchema, DesignBreakpointsV1Schema, resolveDesignBreakpoints } from '../artifacts/designSystemV1.js';
 import { prepareDesignRepoDraftCopy } from '../artifacts/designWorkCreation.js';
+import { designFrameViewports } from '../ui/editor/designWorkProjection.js';
 import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js';
 import { designId, importDesignHtml, type DesignStylesV1 } from '../artifacts/designMarkup.js';
 import {
@@ -27,11 +29,14 @@ import {
     DesignPanelVariantOutcomesSchema,
     DesignPanelVariantRefSchema,
     designPanelVariantRevisionKey,
+    designImprovementFontSource,
+    designPanelReviewBasisDisclosure,
+    type DesignPanelImproveReviewBasis,
     designPanelJsonSchema,
     type DesignPanelVariantRef,
 } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
-import { createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
+import { conflict, createDesignWork, defineDesignAccountAction, designArtifactRef, designArtifactRevision, emptyWork, openDesignArtifactRef, openDesignWorkRevision, readWorkBaseWidths, readWorkBreakpoints, writeDesignFrame } from './designActions.js';
 
 export const DesignPanelVariantDraftSchema = z.strictObject({
     title: z.string().trim().min(1),
@@ -48,7 +53,28 @@ const variantSaveInput = DesignPanelVariantDraftSchema.extend({
     hypothesis: DesignPanelCandidateSchema.shape.hypothesis,
     target: DesignPanelTargetSchema,
     breakpoints: DesignBreakpointProjectionSchema.shape.breakpoints.optional(),
+    sharedBreakpoints: z.optional(z.nullable(DesignBreakpointsV1Schema)),
 });
+
+function projectPanelImproveScene(work: DesignWorkV1, frameId: string): DesignWorkV1 {
+    const frame = work.frames[frameId];
+    if (!frame) throw new PluginError({ code: 'stale_renderer', message: 'The selected Design frame is unavailable.' });
+    const scene = { ...work,
+        roots: [frameId],
+        nodes: { [frameId]: { ...work.nodes[frameId]!, children: [] } },
+        frames: { [frameId]: frame },
+        viewports: [...designFrameViewports(work, frameId, work.viewports)],
+    };
+    return { ...scene, assets: [...collectDesignSceneAssetIds(scene)] };
+}
+
+function panelImproveFrameEnvironment(work: DesignWorkV1, frameId: string) {
+    const modeId = work.frames[frameId]?.modeId;
+    return {
+        viewports: designFrameViewports(work, frameId).map(({ id, width, height }) => ({ id, width, height })),
+        themeModes: modeId === undefined ? work.themeModes : work.themeModes.filter(mode => mode.id === modeId),
+    };
+}
 
 const [completedVariant, failedVariant] = DesignPanelVariantOutcomesSchema.element.options;
 // Strip the contributor draft from Workflow iteration results before publishing the summary.
@@ -92,26 +118,31 @@ const improveDraftResult = z.strictObject({
     title: z.string(),
     frameRevision: z.number().int().positive(),
 });
-const judgeCapturesInput = z.strictObject({ captures: DesignPanelJudgeCapturesSchema });
+const judgeCapturesInput = z.strictObject({
+    captures: DesignPanelJudgeCapturesSchema,
+    reviewFrames: DesignPanelJudgeCandidatesResultSchema.shape.reviewFrames,
+});
 
 type ReviewFrame = Pick<DesignWorkV1['frames'][string], 'frameId' | 'frameRevision' | 'layerTree'>;
 
 function projectNotePublications({ revision: baseRevision, ...ref }: DesignPanelVariantRef,
-    frames: readonly ReviewFrame[], notes: z.infer<typeof DesignPanelNoteSchema>[]) {
+    frames: readonly ReviewFrame[], notes: z.infer<typeof DesignPanelNoteSchema>[], basis: DesignPanelImproveReviewBasis) {
+    const disclosure = basis === 'rendered' ? undefined : designPanelReviewBasisDisclosure[basis][1];
     return notes.map(({ text, anchor }) => {
         const frame = anchor && frames.find(candidate => candidate.frameId === anchor.frameId);
         const pin = frame && anchor && Object.hasOwn(frame.layerTree.nodes, anchor.nodeId)
             ? { ...anchor, frameRevision: frame.frameRevision } : undefined;
         return prepareCanvasDiscussionMutationV1({
             target: { v: 1, ref, baseRevision, ...pin },
-            content: { v: 1, parts: [{ t: 'text', text }] },
+            content: { v: 1, parts: [{ t: 'text', text: disclosure ? `${text}\n\n${disclosure}` : text }] },
         }, ref.serverId).input;
     });
 }
 
-function importPanelFrame(html: string) {
+function importPanelFrame(html: string, automaticLayerIds?: 'fresh') {
     let styles: DesignStylesV1 = {};
-    const layerTree = importDesignHtml(html, { repo: { issue: () => undefined, frameStyles(value) { styles = value; } } });
+    const layerTree = importDesignHtml(html, { repo: { issue: () => undefined, frameStyles(value) { styles = value; },
+        ...(automaticLayerIds ? { automaticLayerIds } : {}) } });
     if (!layerTree.roots.length) {
         throw new PluginError({ code: 'design_invalid_edit', message: 'The draft has no importable layers.' });
     }
@@ -124,16 +155,26 @@ export const designPanelResultActions = {
             z.union([variantSaveInput, improveEvaluationInput]), true, async (input, context) => {
                 if ('decision' in input) {
                     const { source, bestRef, bestRevision, saveRevision, bestImage, draft, title, decision: { value: decision, consumedImageCount }, draftImage } = input;
-                    const basis = draftImage && consumedImageCount > 0 ? 'rendered' : 'structure';
+                    const basis = consumedImageCount === 0 ? 'structure'
+                        : bestImage && draftImage && consumedImageCount === 2 ? 'rendered'
+                        : bestImage ? 'best-rendered' : draftImage ? 'draft-rendered' : 'structure';
                     const best = { ref: bestRef, revision: bestRevision, ...(bestImage ? { image: bestImage } : {}) };
-                    if (!decision.better) return { ...decision, basis, best };
+                    if (!decision.better) return { ...decision, basis, best: { ...best, ...(saveRevision ? { saveRevision } : {}) } };
                     const { frameRevision: _frameRevision, ...frame } = draft.frames[source.frameId]!;
-                    const saved = await writeDesignFrame({ ref: source.ref, expectedRevision: saveRevision ?? bestRevision, frame, title }, context);
+                    const expectedRevision = saveRevision ?? bestRevision;
+                    const saved = await writeDesignFrame({
+                        ref: source.ref, expectedRevision, frame, title,
+                        ...designImprovementFontSource(draft, source.frameId, { ref: bestRef, revision: bestRevision }),
+                    }, context, work => {
+                        if (!pluginJsonValuesEqual(panelImproveFrameEnvironment(draft, source.frameId), panelImproveFrameEnvironment(work, source.frameId))) {
+                            conflict(bestRevision, expectedRevision);
+                        }
+                    });
                     const { artifactId, revision, frameRevision } = z.object({ artifactId: designArtifactRef.shape.artifactId, revision: designArtifactRevision,
                         frameRevision: z.number().int().positive() }).parse(saved);
                     const ref = { serverId: source.ref.serverId, artifactId };
                     return { ...decision, basis, best: { ref, revision, ...(draftImage ? { image: draftImage } : {}) },
-                        notePublications: projectNotePublications({ ...ref, revision }, [{ ...frame, frameRevision }], decision.notes),
+                        notePublications: projectNotePublications({ ...ref, revision }, [{ ...frame, frameRevision }], decision.notes, basis),
                     };
                 }
                 const { title, html, hypothesis, target } = input;
@@ -145,8 +186,11 @@ export const designPanelResultActions = {
                 const targetFrame = target.frames[0]!;
                 const opened = await openDesignWorkRevision(context, target.ref, target.revision);
                 const { work: seed, artifact: { header } } = opened;
-                const breakpoints = input.breakpoints ?? (await readWorkBreakpoints(context, serverId, opened)).breakpoints;
-                const scene = resolveDesignRenderScene(seed, targetFrame, { breakpoints, personalBreakpoints: [] });
+                const sharedBreakpoints = input.sharedBreakpoints === undefined
+                    ? await readWorkBaseWidths(context, serverId, opened) : input.sharedBreakpoints;
+                const scene = resolveDesignRenderScene(seed, targetFrame, {
+                    breakpoints: resolveDesignBreakpoints(sharedBreakpoints ?? undefined), personalBreakpoints: [],
+                });
                 if (!scene.ok) throw new PluginError({ code: scene.code, message: 'The Panel target frame is unavailable.' });
                 const work: DesignWorkV1 = {
                     ...emptyWork,
@@ -156,7 +200,8 @@ export const designPanelResultActions = {
                         ...(scene.frame.viewportId ? { viewportId: scene.frame.viewportId } : {}),
                         ...(scene.frame.modeId ? { modeId: scene.frame.modeId } : {}) } },
                     viewports: seed.viewports,
-                    themeModes: seed.themeModes, breakpoints: [...breakpoints],
+                    themeModes: seed.themeModes,
+                    ...(sharedBreakpoints ? { breakpoints: [...sharedBreakpoints] } : {}),
                     ...(seed.designSystem ? { designSystem: seed.designSystem } : {}),
                 };
                 const scenes = Object.values(work.frames);
@@ -192,25 +237,48 @@ export const designPanelResultActions = {
                     const frame = current.frames[source.frameId]!;
                     return projectNativeJsonValueForTransport({ title, revision: best.revision, frameRevision: frame.frameRevision, draft: { ...current,
                         nodes: { ...current.nodes, [source.frameId]: { ...current.nodes[source.frameId]!, title } },
-                        frames: { ...current.frames, [source.frameId]: { ...frame, stylesheet: '', ...importPanelFrame(html) } },
+                        frames: { ...current.frames, [source.frameId]: { ...frame, stylesheet: retainDesignLockedStylesheet(frame), ...importPanelFrame(html, 'fresh') } },
                     } });
                 }
                 if ('source' in input) {
                     const { source, seed, best: previous, baseImage } = input;
                     const saved = previous && designPanelVariantRevisionKey({ ...previous.ref, revision: previous.revision })
                         !== designPanelVariantRevisionKey({ ...source.ref, revision: source.revision }) ? previous : undefined;
-                    const scene = saved
+                    const work = saved
                         ? (await openDesignWorkRevision(context, saved.ref, saved.revision, { includeAssets: false })).work
                         : seed;
+                    const scene = projectPanelImproveScene(work, source.frameId);
                     // The chosen version can be an earlier one: the first saved round then becomes the design's newest version.
-                    const saveRevision = saved?.revision ?? (await openDesignArtifactRef(context, source.ref)).artifact.revision;
+                    const saveRevision = previous
+                        ? previous.saveRevision ?? previous.revision
+                        : (await openDesignArtifactRef(context, source.ref)).artifact.revision;
                     const best = previous ?? { ref: source.ref, revision: source.revision, ...(baseImage ? { image: baseImage } : {}) };
                     return projectNativeJsonValueForTransport({ source, best: { ...best, scene }, saveRevision });
                 }
                 if ('captures' in input) {
-                    const imageArtifacts = input.captures.flatMap(({ results: { captureJudge } }) =>
-                        'artifactRef' in captureJudge ? [captureJudge.artifactRef] : []);
-                    return { imageArtifacts };
+                    const captures = input.captures.flatMap(({ results: { captureJudge } }) =>
+                        'artifactRef' in captureJudge ? [captureJudge] : []);
+                    const imageArtifacts = captures.map(capture => capture.artifactRef);
+                    if (!input.reviewFrames) return { imageArtifacts };
+                    const frameKey = (variant: DesignPanelVariantRef, frameId: string, frameRevision: number) =>
+                        JSON.stringify([designPanelVariantRevisionKey(variant), frameId, frameRevision]);
+                    const pictured = new Set(captures.flatMap(({ ref, revision, frameId, frameRevision }) =>
+                        frameId === undefined || frameRevision === undefined ? []
+                            : [frameKey({ ...ref, revision }, frameId, frameRevision)]));
+                    const renderedReviewFrames: typeof input.reviewFrames = [];
+                    const structuralReviewFrames: typeof input.reviewFrames = [];
+                    for (const { candidate, frames } of input.reviewFrames) {
+                        const rendered: typeof frames = [];
+                        const structural: typeof frames = [];
+                        for (const frame of frames) {
+                            const { frameId, frameRevision } = frame;
+                            const group = pictured.has(frameKey(candidate.variant, frameId, frameRevision)) ? rendered : structural;
+                            group.push(frame);
+                        }
+                        if (rendered.length) renderedReviewFrames.push({ candidate, frames: rendered });
+                        if (structural.length) structuralReviewFrames.push({ candidate, frames: structural });
+                    }
+                    return { imageArtifacts, renderedReviewFrames, structuralReviewFrames };
                 }
                 const { variants } = input;
                 const home = context.accountScope?.serverId;
@@ -219,11 +287,10 @@ export const designPanelResultActions = {
                     signal.throwIfAborted();
                     try {
                         const { revision, ...ref } = variant;
-                        const { work } = await openDesignWorkRevision(context, ref, revision, { includeAssets: false });
-                        return work;
+                        return await openDesignWorkRevision(context, ref, revision, { includeAssets: false });
                     } catch (error) {
                         signal.throwIfAborted();
-                        if (!isPluginError(error) || !['artifact_not_found', 'artifact_encryption_material_unavailable',
+                        if (!isPluginError(error) || !['not_found', 'artifact_not_found', 'artifact_encryption_material_unavailable',
                             'artifact_content_unavailable', 'content_unavailable', 'artifact_revision_unavailable',
                             'design_artifact_approval_required', 'design_content_unavailable', 'design_invalid_snapshot',
                             'design_package_invalid'].includes(error.code)) throw error;
@@ -242,26 +309,28 @@ export const designPanelResultActions = {
                         pending = readFrames(candidate);
                         framesByRevision.set(key, pending);
                     }
-                    const work = await pending;
-                    if (!work || !candidate.frameIds.every(frameId => Object.hasOwn(work.frames, frameId))) return undefined;
-                    const frames = candidate.frameIds.map(frameId => work.frames[frameId]!);
-                    return { candidate, frames, work };
+                    const opened = await pending;
+                    if (!opened || !candidate.frameIds.every(frameId => Object.hasOwn(opened.work.frames, frameId))) return undefined;
+                    const frames = candidate.frameIds.map(frameId => opened.work.frames[frameId]!);
+                    return { candidate, frames, opened };
                 }));
                 const candidates = admitted.filter(candidate => candidate !== undefined);
-                const renderTargets = candidates.flatMap(({ candidate, frames, work }) => {
+                const renderTargets = (await Promise.all(candidates.map(async ({ candidate, frames, opened }) => {
                     const { revision, ...ref } = candidate.variant;
+                    const projection = !opened.work.viewports.length && frames.some(frame => frame.viewportId === undefined)
+                        ? await readWorkBreakpoints(context, ref.serverId, opened) : undefined;
                     return frames.flatMap(({ frameId, frameRevision }) => {
-                        const scene = resolveDesignRenderScene(work, { frameId, frameRevision });
+                        const scene = resolveDesignRenderScene(opened.work, { frameId, frameRevision }, projection);
                         return scene.ok ? [{ ref, revision, frameId, frameRevision, viewportId: scene.viewportId, modeId: scene.modeId }] : [];
                     });
-                });
+                }))).flat();
                 return projectNativeJsonValueForTransport({ renderTargets, ...(candidates.length ? {
-                    judgeCandidates: candidates.map(({ candidate }) => candidate),
+                    judgeCandidates: candidates.map(({ candidate: { variant, frameIds } }) => ({ variant, frameIds })),
                     reviewFrames: candidates.map(({ candidate, frames }) => ({ candidate,
                         frames: frames.map(({ frameId, frameRevision, layerTree }) => ({ frameId, frameRevision, layerTree })),
                     })),
                 } : {}) });
-            }),
+            }, { settings: true }),
         resultSchema: designPanelJsonSchema(z.union([DesignPanelJudgeCandidatesResultSchema, improveBestResult, improveDraftResult, DesignPanelJudgeImagesResultSchema])),
     },
     [DESIGN_ACTION_IDS.panelSummary]: {
@@ -272,8 +341,12 @@ export const designPanelResultActions = {
             if (!judgeOutcome) return { variants };
             if (judgeOutcome.status === 'failed') return { variants, critique: { status: 'failed', reason: judgeOutcome.reason } };
             const { critique, renderJudge, prepareJudge: { judgeCandidates, reviewFrames } } = judgeOutcome.results;
-            if (!judgeCandidates || !critique) return { variants };
-            const remaining = new Set(judgeCandidates.map(candidate => designPanelVariantRevisionKey(candidate.variant)));
+            const remaining = new Set(judgeCandidates?.map(candidate => designPanelVariantRevisionKey(candidate.variant)));
+            const unreviewed = variants.flatMap(row => row.status === 'completed'
+                && !remaining.has(designPanelVariantRevisionKey(row.results.variant.variant)) ? [row.index] : []);
+            if (!critique) return unreviewed.length
+                ? { variants, critique: { status: 'failed', reason: 'design_content_unavailable', reviews: [], unreviewed } }
+                : { variants };
             const rendered = new Set(critique.consumedImageCount > 0
                 ? renderJudge.flatMap(({ results: { captureJudge } }) => 'artifactRef' in captureJudge
                     ? [designPanelVariantRevisionKey({ ...captureJudge.ref, revision: captureJudge.revision })] : [])
@@ -289,8 +362,15 @@ export const designPanelResultActions = {
                 if (!remaining.delete(key) || !frames || variantIndex === undefined) {
                     return { variants, critique: { status: 'failed', reason: 'invalid_candidate_reference' } };
                 }
-                reviews.push({ variant, variantIndex, basis: rendered.has(key) ? 'rendered' : 'structure',
-                    notes: projectNotePublications(variant, frames, notes).map(note => ({ note, variantIndex })) });
+                const basis = rendered.has(key) ? 'rendered' : 'structure';
+                reviews.push({ variant, variantIndex, basis,
+                    notes: projectNotePublications(variant, frames, notes, basis).map(note => ({ note, variantIndex })) });
+            }
+            if (unreviewed.length) {
+                const missing = new Set(unreviewed);
+                const missed = variants.flatMap(row => row.status === 'completed'
+                    && (missing.has(row.index) || remaining.has(designPanelVariantRevisionKey(row.results.variant.variant))) ? [row.index] : []);
+                return { variants, critique: { status: 'failed', reason: 'design_content_unavailable', reviews, unreviewed: missed } };
             }
             return { variants, critique: remaining.size === 0
                 ? { status: 'completed', reviews }

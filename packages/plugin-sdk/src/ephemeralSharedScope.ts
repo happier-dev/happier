@@ -7,8 +7,8 @@ export type PluginEphemeralSharedValueLease<T> = Readonly<{
 }>;
 
 /**
- * The opaque host-owned sharing seam for one Account, plugin, and immutable
- * plugin generation.
+ * The opaque host-owned sharing seam for one Account and plugin. Default
+ * acquisition follows the mount's immutable presentation identity.
  *
  * `localKey` is plugin-local and should be versioned when the value shape
  * changes. A retired scope refuses acquisition with `null`; callers must not
@@ -36,4 +36,11 @@ export type PluginEphemeralSharedScope = Readonly<{
      * Credential selection remains the invoking domain's admission contract.
      */
     acquireExecutionBound?: PluginEphemeralSharedScope['acquire'];
+    /**
+     * Share client-local presentation data between this plugin's admitted
+     * surfaces in the current Account, including across artifact generations.
+     * The Account lifetime owns the value. Use execution-bound acquisition for
+     * executable bindings. Hosts that omit this operation cannot share these values.
+     */
+    acquireAccountBound?: PluginEphemeralSharedScope['acquire'];
 }>;

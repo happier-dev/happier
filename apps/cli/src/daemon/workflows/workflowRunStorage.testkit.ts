@@ -8,6 +8,7 @@ import { isTerminalWorkflowInvocationLifecycleV1, WORKFLOW_ATTENTION_INVOCATION_
 import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowInvocationLifecycleV1, WorkflowRunInvocationIndexV1, WorkflowRunOriginV1, WorkflowRunStateV1, WorkflowRunSummaryV1, WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
+import { WorkflowRunAddressedSummariesRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowAccountRunActionDeps } from '@happier-dev/protocol';
 import type { WorkflowRunRecipientCensusResponseV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowRunRecipientKeyEnvelopesV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
@@ -164,7 +165,8 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
     && [...rows.values()].some(value => ATTENTION_LIFECYCLES.some(lifecycle => lifecycle === value.index.lifecycle));
 
   const summary = (): WorkflowRunSummaryV1 => ({ sourceArtifactId, ownerAccountId: keyCensus.ownerAccountId, visibleTeamId: keyCensus.visibleTeamId,
-    failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null, finishedAt: null,
+    failureUnseen: false, invocationAttentionRequired: requiresAttention(), attentionSeenFailureAt: null,
+    finishedAt: isTerminalAutomationRunStateV3(state) ? now : null,
     id: params.runId,
     origin: params.origin,
     state,
@@ -284,6 +286,16 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         return { runs: acceptedEnvelope === null ? [] : [summary()],
           acceptedEnvelopesByRunId: { [params.runId]: acceptedEnvelope }, keyCensusByRunId: { [params.runId]: keyCensus },
           rootProgressByRunId: root ? { [params.runId]: root } : {} };
+      }
+      case 'summaries': {
+        const request = WorkflowRunAddressedSummariesRequestV1Schema.safeParse(operation.request);
+        if (!request.success) throw storageError('invalid_input');
+        if (!request.data.runIds.some(runId => runId === params.runId)) return { runs: [] };
+        return { runs: [summary()],
+          acceptedEnvelopesByRunId: acceptedEnvelope === null ? {} : { [params.runId]: acceptedEnvelope },
+          keyCensusByRunId: { [params.runId]: keyCensus },
+          invocationProgressByRunId: { [params.runId]: ordered() },
+        };
       }
       case 'initialize': {
         expectRevision();
@@ -463,15 +475,17 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
         if (!row) throw notFound();
         const observedSettlement = ['completed', 'failed', 'cancelled', 'needs_attention', 'waiting_for_review'].includes(String(operation.lifecycle))
           || operation.lifecycle === 'outcome_uncertain' && canObserveLostWorkflowActionOperationV1(row.index.lifecycle);
+        const terminalAnswerRecording = operation.resolution === 'root_answer_recording';
         if (operation.expectedRevision !== undefined) {
           expectRevision();
-          if (operation.parentAttempt !== undefined || state !== 'interrupted') throw storageError('currentness_conflict');
-          if (operation.resolution === 'root_list_progress') {
+          if (operation.parentAttempt !== undefined || state !== (terminalAnswerRecording ? 'succeeded' : 'interrupted')) throw storageError('currentness_conflict');
+          if (terminalAnswerRecording || operation.resolution === 'root_list_progress') {
+            if (terminalAnswerRecording && operation.lifecycle !== 'completed') throw storageError('invalid_input');
             if (row.index.parentRecordId !== null || row.index.sequence !== '0' || row.index.memberOrdinal !== '0'
               || row.index.attempt !== '0' || operation.lifecycle !== operation.expectedLifecycle) throw storageError('invalid_input');
           } else if (operation.resolution !== 'observed_terminal_execution'
             || !observedSettlement) throw storageError('invalid_input');
-        } else if (operation.resolution === 'root_list_progress') throw storageError('invalid_input');
+        } else if (terminalAnswerRecording || operation.resolution === 'root_list_progress') throw storageError('invalid_input');
         if (row.index.lifecycle !== operation.expectedLifecycle) throw storageError('currentness_conflict');
         if (row.index.attempt !== operation.invocationAttempt) throw storageError('currentness_conflict');
         if (row.index.contentRevision !== operation.expectedContentRevision) throw storageError('currentness_conflict');
@@ -485,7 +499,7 @@ export function createWorkflowRunStorageTestkit(params: Readonly<{
               || (operation.expectedLifecycle === 'outcome_uncertain' && operation.lifecycle === 'outcome_uncertain')
               || ((operation.lifecycle === 'failed' || operation.lifecycle === 'cancelled')
                 && isTerminalAutomationRunStateV3(state)));
-        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle)
+        if (isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) && !terminalAnswerRecording
           && !(row.index.lifecycle === 'outcome_uncertain' && resolvesObservedTerminal)) {
           throw storageError('currentness_conflict');
         }

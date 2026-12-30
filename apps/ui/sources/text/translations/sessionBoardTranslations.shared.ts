@@ -93,11 +93,17 @@ export type SessionBoardTranslation = Readonly<{
         removed: SessionBoardStateTranslation;
         pluginUnavailable: SessionBoardStateTranslation;
         rendererUnavailable: SessionBoardStateTranslation;
+        workAccessEnded: string;
+        workOpen: string;
+        workOutsideSession: string;
+        workNeedsPermission: string;
+        workPermissionSettings: string;
         provenance: Readonly<{
             note: string;
-            /** An agent visual whose root is a declarative chart or table. */
+            /** An agent visual whose root is a declarative chart, table or counted groups. */
             chart: string;
             table: string;
+            groups: string;
             interactiveView: string;
             /** A posted snapshot of a widget's values. */
             snapshot: string;
@@ -217,7 +223,7 @@ export type SessionBoardTranslation = Readonly<{
         showHere: string;
         openPanelA11y: (params: Readonly<{ title: string }>) => string;
     }>;
-    /** Viewer-local Companion copy. Product says "Companion"; persistence says item. */
+    /** Viewer-local Overview copy. Persistence says item. */
     companion: Readonly<{
         title: string;
         /** Announced for the small mark on a Board card this viewer keeps beside chat. */
@@ -294,7 +300,7 @@ export type SessionBoardTranslation = Readonly<{
 
 
 export const sessionBoardTranslationsEnglish = { en: {
-        title: 'Board',
+        title: 'Widgets',
         views: {
             label: 'Board views',
             overview: 'Overview',
@@ -352,7 +358,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 addNote: 'Add a note',
             },
             viewer: {
-                title: 'Nothing on the board yet',
+                title: 'No widgets yet',
                 description: 'Whatever people or agents pin to this session shows up here.',
             },
         },
@@ -376,7 +382,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 reason: 'Its content is preserved. Open it on a supported device or update Happier.',
             },
             notCopied: { title: 'Visual not copied', reason: 'This visual could not be copied into this fork.' },
-            runningElsewhere: { title: 'Running elsewhere', reason: 'This visual runs live in one place at a time.' },
+            runningElsewhere: { title: 'Shown elsewhere', reason: 'This visual is shown in one place at a time.' },
             missing: {
                 title: 'This widget is missing',
                 reason: 'The board still points at it, but its content is not on this Home.',
@@ -389,6 +395,11 @@ export const sessionBoardTranslationsEnglish = { en: {
                 title: 'Plugin unavailable on this device',
                 reason: 'The widget is preserved. It will render again once the plugin is available here.',
             },
+            workAccessEnded: "You can no longer see this session’s work here.",
+            workOpen: "Open Work",
+            workOutsideSession: "This page follows live work. You can see it only in its session.",
+            workNeedsPermission: "This page needs your permission to read this session’s work.",
+            workPermissionSettings: "Permission settings",
             rendererUnavailable: {
                 title: 'This widget cannot be shown on this device',
                 reason: 'Its content is preserved. Open it on a device that supports interactive views.',
@@ -397,6 +408,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 note: 'Note',
                 chart: 'Chart',
                 table: 'Table',
+                groups: 'Groups',
                 interactiveView: 'Interactive view',
                 snapshot: 'Snapshot',
                 snapshotByYou: 'Snapshot by you',
@@ -412,7 +424,7 @@ export const sessionBoardTranslationsEnglish = { en: {
                 readFull: 'Read full note',
                 rename: 'Rename widget',
                 unpin: 'Unpin from this view',
-                pinToBoard: 'Pin to board',
+                pinToBoard: 'Pin to Widgets',
                 moveToView: ({ title }) => `Move to ${title}`,
                 network: 'Network access…',
             },
@@ -463,8 +475,8 @@ export const sessionBoardTranslationsEnglish = { en: {
             },
         },
         recovered: {
-            title: 'Recovered widgets',
-            description: 'These widgets are in this session but are not on any board view.',
+            title: 'Not in a view',
+            description: 'Still in this session. Add one to show it here again.',
             pin: 'Add to this view',
         },
         mutation: {
@@ -499,7 +511,7 @@ export const sessionBoardTranslationsEnglish = { en: {
         },
         sidebar: {
             openInDetails: 'Open in Details',
-            openBoard: 'Open board',
+            openBoard: 'Open widgets',
             sharedWithEveryone: 'Shared with everyone here',
             widgetCount: ({ count }) => `${count} ${count === 1 ? 'widget' : 'widgets'}`,
         },
@@ -510,12 +522,12 @@ export const sessionBoardTranslationsEnglish = { en: {
             openPanelA11y: ({ title }) => `Open “${title}” in a panel`,
         },
         companion: {
-            title: 'Companion',
-            inCompanionA11y: 'In your Companion',
+            title: 'Overview',
+            inCompanionA11y: 'In your Overview',
             empty: {
                 title: 'Keep the session in view',
                 reason: 'Put the session summary or a board widget beside your chat: what’s running, what’s waiting for you, what changed.',
-                note: 'Only you see your Companion.',
+                note: 'Only you see your Overview.',
             },
             pane: {
                 besideChat: 'Beside your chat',
@@ -531,22 +543,22 @@ export const sessionBoardTranslationsEnglish = { en: {
                 moveToLast: 'Move to bottom',
                 compact: 'Compact size',
                 comfortable: 'Comfortable size',
-                openFull: 'Open full companion',
-                openOnBoard: 'Open on the board',
+                openFull: 'Open the whole Overview',
+                openOnBoard: 'Open in Widgets',
                 designExploration: 'Design exploration',
-                collapse: 'Collapse companion',
-                expand: 'Expand companion',
-                hide: 'Hide companion',
-                addToCompanion: 'Add to companion',
-                removeFromCompanion: 'Remove from companion',
+                collapse: 'Collapse Overview',
+                expand: 'Expand Overview',
+                hide: 'Hide Overview',
+                addToCompanion: 'Add to Overview',
+                removeFromCompanion: 'Remove from Overview',
                 undo: 'Undo',
-                menuA11y: 'Companion options',
+                menuA11y: 'Overview options',
                 itemMenuA11y: ({ title }) => `Options for ${title}`,
             },
             a11y: {
-                headerAction: ({ count }) => `Companion, ${count} items`,
-                show: ({ count }) => `Show companion, ${count} items`,
-                expand: ({ count }) => `Expand companion, ${count} items`,
+                headerAction: ({ count }) => `Overview, ${count} items`,
+                show: ({ count }) => `Show Overview beside the chat, ${count} items`,
+                expand: ({ count }) => `Expand Overview, ${count} items`,
             },
             summary: {
                 review: 'Review',
@@ -562,18 +574,18 @@ export const sessionBoardTranslationsEnglish = { en: {
                 partial: 'Some details are not visible from here.',
             },
             notices: {
-                shown: 'Companion shown',
-                hidden: 'Companion hidden',
-                added: 'Added to companion',
-                removed: 'Removed from companion',
-                reordered: 'Companion reordered',
-                moved: 'Companion moved',
-                boardOpened: 'Board opened by the agent',
+                shown: 'Overview shown',
+                hidden: 'Overview hidden',
+                added: 'Added to Overview',
+                removed: 'Removed from Overview',
+                reordered: 'Overview reordered',
+                moved: 'Overview moved',
+                boardOpened: 'Widgets opened by the agent',
                 returnedToChat: 'Returned to Chat by the agent',
                 boardViewSelected: 'Board view selected by the agent',
-                boardItemRevealed: 'Opened a card on the board',
+                boardItemRevealed: 'Opened a widget',
                 shownInChat: 'Shown in the chat by the agent',
-                fullOpened: 'Companion opened by the agent',
+                fullOpened: 'Overview opened by the agent',
             },
         },
     } } as const satisfies Pick<Readonly<Record<string, SessionBoardTranslation>>, "en">;

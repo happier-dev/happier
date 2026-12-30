@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { getScmUserFacingError } from '@/scm/operations/userFacingErrors';
 import { getUsageQueryKey, normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import {
   allocateUsageOutcomes,
+  projectUsageWorkSummary,
+  summarizeUsageMergedOutcomes,
   type UsageWorkContribution,
   type UsageWorkEvidence,
 } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
@@ -114,6 +118,16 @@ describe('Work coverage details', () => {
     ]);
   });
 
+  it('shows the forge authentication refusal in Work details', () => {
+    const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 1000 }, session: 'session', includeWorkEvidence: true });
+    const errorCode = SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED;
+    const slice: UsageQueryResultSlice = { key: getUsageQueryKey(query), requestedQuery: query, shownQuery: query,
+      pending: false, sources: [{ source: 'work', status: 'error', errorCode, unreadSessions: { failed: 1 } }] };
+    const label = getScmUserFacingError({ errorCode, fallback: 'Work unavailable' });
+    expect(readUsagePageWorkCauses([slice]).map(usageWorkCauseLabel)).toEqual([label]);
+    expect(usageWorkLinksNotice(slice).cause).toBe(label);
+  });
+
   it('reuses the settled allocation reasons for cards and sibling-only batch publications', () => {
     // Same real Account scale as the Work grouping measurement below.
     const contributions = Array.from({ length: 3_800 }, (_, index) => contribution(`usage-${index}`, `session-${index}`, 'turn'));
@@ -151,6 +165,58 @@ describe('Work coverage details', () => {
 });
 
 describe('Work display grouping of the canonical allocation', () => {
+  it('preserves Work totals, Agent attribution and Session recency when rows represent joined contributions', () => {
+    const first = { ...contribution('first', 'session', 'turn'), observedAtMs: 100 };
+    const second = { ...first, id: 'second', observedAtMs: 850 };
+    const otherAgent = { ...contribution('other', 'session', 'turn'), agentId: 'codex',
+      cost: { reportedUsd: 2, estimatedUsd: null, currency: 'EUR' } };
+    const unknownPrice = { ...contribution('no-price-1', 'session', null),
+      cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD' } };
+    const anotherUnknownPrice = { ...unknownPrice, id: 'no-price-2' };
+    const detached = { ...contribution('detached', '', null, null), sessionId: null };
+    const part1 = { ...contribution('part-1', 'reported-session', 'reported-turn'),
+      cost: { reportedUsd: 2, estimatedUsd: 2, currency: 'USD', reportedTotalId: 'reported-total' } };
+    const part2 = { ...part1, id: 'part-2', cost: { ...part1.cost, reportedUsd: 3, estimatedUsd: 3 } };
+    const total = { ...part1, id: 'reported-total',
+      tokens: { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      cost: { reportedUsd: 4.5, estimatedUsd: 0, currency: 'USD', reportedTotalContributionIds: [part1.id, part2.id] } };
+    const doubledTokens = { input: 20, output: 8, reasoning: 2, cacheRead: 4, cacheWrite: 0, total: 28 };
+    const firstGroup = { ...first, representedCount: 2, observedAtMs: second.observedAtMs, tokens: doubledTokens,
+      cost: { reportedUsd: 6, estimatedUsd: 8, currency: 'USD' } };
+    const missingGroup = { ...unknownPrice, representedCount: 2, tokens: doubledTokens };
+    const detachedGroup = { ...detached, representedCount: 2, tokens: doubledTokens,
+      cost: { reportedUsd: 6, estimatedUsd: 8, currency: 'USD' } };
+    const witnesses = [evidence('session', 'turn', 1)];
+    const singles = allocate({ contributions: [first, second, otherAgent, unknownPrice, anotherUnknownPrice,
+      detached, { ...detached, id: 'detached-2' }, part1, part2, total], evidence: witnesses });
+    const joined = allocate({ contributions: [firstGroup, otherAgent, missingGroup, detachedGroup, part1, part2, total], evidence: witnesses });
+
+    const workSummary = (work: typeof singles) => projectUsageWorkSummary(work.outcomes, true, {
+      work, contributions: work.fixtureContributions,
+    });
+    expect(workSummary(singles)).toMatchObject({ allocatedContributionCount: 3, contributionCount: 10, sessionCount: 2 });
+    expect.soft(workSummary(joined)).toEqual(workSummary(singles));
+    const mergedSummary = (work: typeof singles) => summarizeUsageMergedOutcomes({
+      work, contributions: work.fixtureContributions, period: { startMs: 0, endMs: 1_000 },
+      timeZoneOffsetMinutes: 0, pullRequestsRead: true,
+    });
+    expect(mergedSummary(singles).outcomes[0]?.leadingAgentIds).toEqual(['claude']);
+    expect.soft(mergedSummary(joined)).toEqual(mergedSummary(singles));
+
+    expect.soft(joined.allocations.map(({ contributionId, reason }) => [contributionId, reason]))
+      .toEqual(singles.allocations.filter(row => joined.fixtureContributions.some(contribution => contribution.id === row.contributionId))
+        .map(({ contributionId, reason }) => [contributionId, reason]));
+    const tokenSummary = summarize(joined, { metric: 'tokens', costBasis: 'auto' });
+    expect(tokenSummary.sessions.find(row => row.sessionId === 'session')?.lastObservedAtMs).toBe(850);
+    expect.soft(tokenSummary).toEqual(summarize(singles, { metric: 'tokens', costBasis: 'auto' }));
+    for (const costBasis of ['auto', 'reported', 'estimated'] as const) {
+      const basis = { metric: 'cost', costBasis } as const;
+      const singleSummary = summarize(singles, basis);
+      expect(singleSummary.missingMoneyCount).toBeGreaterThanOrEqual(2);
+      expect.soft(summarize(joined, basis)).toEqual(singleSummary);
+    }
+  });
+
   it('carries measured-floor provenance beside reported totals through Work groups and turns', () => {
     const parts = { ...contribution('parts', 'session', 'turn'),
       tokens: { input: 1710, output: 3, reasoning: null, cacheRead: null, cacheWrite: null, total: null } };
@@ -384,6 +450,31 @@ describe('Work display grouping of the canonical allocation', () => {
     expect(outcome.sessions).toMatchObject([{ sessionId: 's1', amount: 3 }, { sessionId: 's2', amount: 3 }]);
     expect(outcome.sessions.reduce((sum, row) => sum + known(row.amount), 0)).toBe(outcome.amount);
     expect(outcome).toMatchObject({ providers: [{ providerId: 'provider.openrouter', machineId: 'machine' }] });
+  });
+  it('shows each Project its share of a shared pull request and counts the combined outcome once', () => {
+    const first = { ...contribution('first', 's1', 't1', 'checkout-a'),
+      machineId: 'machine-a', providerId: 'provider.anthropic', providerConnectionId: 'connection-a' };
+    const second = { ...contribution('second', 's2', 't2', 'p2'),
+      agentId: 'codex', machineId: 'machine-b', providerId: 'provider.openrouter', providerConnectionId: 'connection-b',
+      cost: { reportedUsd: 0, estimatedUsd: 7, currency: 'USD', costSource: 'pricing_estimate' as const } };
+    const work = allocate({
+      contributions: [first, { ...first, id: 'another-call', cost: { ...first.cost, reportedUsd: 2 } }, second],
+      evidence: [evidence('s1', 't1', 23), { ...evidence('s2', 't2', 23), commitSha: 'c'.repeat(40) }],
+    });
+    const summary = summarize(work, { metric: 'cost', costBasis: 'auto' }, new Set(['p1', 'p2']),
+      key => key === 'checkout-a' ? 'p1' : key);
+    const claudeProvider = { providerId: 'provider.anthropic', machineId: 'machine-a' };
+    const codexProvider = { providerId: 'provider.openrouter', machineId: 'machine-b' };
+    const outcomeIdentity = { key: summary.outcomes[0]?.key, outcome: { pullRequest: { number: 23 } } };
+    expect(summary.outcomes).toMatchObject([{ ...outcomeIdentity, amount: 12, moneyBasis: { kind: 'mixed', currency: 'USD' },
+      projectKeys: ['p1', 'p2'], sessionIds: ['s1', 's2'], sessions: [{ sessionId: 's2', amount: 7 }, { sessionId: 's1', amount: 5 }],
+      agentIds: ['claude', 'codex'], providers: [claudeProvider, codexProvider] }]);
+    expect(summary.projects).toMatchObject([
+      { projectKey: 'p2', allocated: 7, outcomes: [{ ...outcomeIdentity, amount: 7, moneyBasis: { kind: 'estimated', currency: 'USD' },
+        projectKeys: ['p2'], sessionIds: ['s2'], sessions: [{ sessionId: 's2', amount: 7 }], agentIds: ['codex'], providers: [codexProvider] }] },
+      { projectKey: 'p1', allocated: 5, outcomes: [{ ...outcomeIdentity, amount: 5, moneyBasis: { kind: 'reported', currency: 'USD' },
+        projectKeys: ['p1'], sessionIds: ['s1'], sessions: [{ sessionId: 's1', amount: 5 }], agentIds: ['claude'], providers: [claudeProvider] }] },
+    ]);
   });
   it('reads one Session as its turns in witnessed order, each with its own exact amount and evidence', () => {
     const at = (row: UsageWorkContribution, observedAtMs: number) => ({ ...row, observedAtMs });

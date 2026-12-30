@@ -1,6 +1,8 @@
 import * as React from 'react';
+import { View } from 'react-native';
 
 import { SessionTaskListContent } from '@/components/sessions/workState/SessionTaskListContent';
+import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
@@ -35,7 +37,11 @@ export const SessionWorkStepsRow = React.memo(function SessionWorkStepsRow({ ses
                     density="compact" />
             )}
         >
-            {expanded ? <SessionTaskListContent snapshot={plan.snapshot} /> : null}
+            {expanded ? (
+                <View style={{ paddingHorizontal: PANE_TEXT_INSET_PX, paddingBottom: 12, paddingTop: 4 }}>
+                    <SessionTaskListContent snapshot={plan.snapshot} session={{ sessionId, serverId }} />
+                </View>
+            ) : null}
         </ExpandableItem>
     );
 });

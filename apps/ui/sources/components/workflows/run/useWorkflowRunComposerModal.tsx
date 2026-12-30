@@ -11,11 +11,16 @@ import { KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { useWorkflowCardModal } from './useWorkflowCardModal';
 import type { WorkflowRunComposer as WorkflowRunComposerComponent } from './WorkflowRunComposer';
+import { isUnchangedExperimentStarter } from '@/components/experiments/experimentStarter';
 import { WorkflowAccountLifetimeProvider, useWorkflowAccountLifetime } from '../workflowAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const LazyWorkflowRunComposer = retryableLazy(async () => ({
     default: (await import('./WorkflowRunComposer')).WorkflowRunComposer,
+}));
+
+const LazyWorkflowExperimentStart = retryableLazy(async () => ({
+    default: (await import('./WorkflowExperimentStart')).WorkflowExperimentStart,
 }));
 
 /**
@@ -46,6 +51,14 @@ function WorkflowRunComposerModal(
             </React.Suspense>
         </View>
     </KeyboardShortcutContextBridge></WorkflowAccountLifetimeProvider>;
+}
+
+/** An experiment asks what should get better, not for its Workflow's inputs; the review around it is the same. */
+function WorkflowExperimentStartModal(props: React.ComponentProps<typeof WorkflowRunComposerModal>): React.ReactElement {
+    const { keyboardContext, ...start } = props;
+    return <KeyboardShortcutContextBridge snapshot={keyboardContext}>
+        <React.Suspense fallback={null}><LazyWorkflowExperimentStart {...start} /></React.Suspense>
+    </KeyboardShortcutContextBridge>;
 }
 
 export function useWorkflowRunComposerModal(params: Readonly<{
@@ -86,15 +99,20 @@ export function useWorkflowRunComposerModal(params: Readonly<{
     const modalProps = React.useMemo(() => params.props === null ? null
         : { ...params.props, onRun: runForCurrentIntent, startWhenNothingToChoose: params.waitForStart !== true,
             keyboardContext, accountLifetime }, [accountLifetime, keyboardContext, params.props, params.waitForStart, runForCurrentIntent]);
+    // A test run tries out the Workflow as it is being written, so it always asks for that Workflow's inputs.
+    const definition = params.props?.testRun || params.props?.reuseReview ? undefined : params.props?.definition;
+    const experiment = React.useMemo(() => isUnchangedExperimentStarter(definition), [definition]);
     useWorkflowCardModal({
         open: params.open,
-        component: WorkflowRunComposerModal,
+        component: experiment ? WorkflowExperimentStartModal : WorkflowRunComposerModal,
         props: modalProps,
         title: params.props?.workflowName ?? t('workflows.start.workflow'),
         testID: params.testID ?? 'workflow-run-inputs-modal',
         // The card's body is the one scroller: a long preview (identity, steps, inputs, where it runs) keeps
         // Start reachable on a short phone or at large text instead of under the sheet's edge.
-        chrome: { ...createAnchoredSheetChrome({
+        ...(experiment ? { webPlacement: 'top' as const } : {}),
+        chrome: experiment ? { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: 'md' },
+            testID: 'experiment-start-window' } : { ...createAnchoredSheetChrome({
             title: params.props?.workflowName ?? t('workflows.start.workflow'),
             testID: params.testID ?? 'workflow-run-inputs-modal',
             ...(params.anchorRef?.current ? { anchor: { kind: 'view', ref: params.anchorRef } as const }

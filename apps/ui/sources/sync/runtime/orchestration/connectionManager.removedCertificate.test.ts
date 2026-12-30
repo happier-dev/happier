@@ -56,7 +56,7 @@ const { createHomeGovernanceHarness } = await import('@/dev/testkit/harness/home
 const homes = createHomeGovernanceHarness();
 const connection = await import('./connectionManager');
 const runtime = await import('@/sync/domains/server/serverRuntime');
-const { adoptHomeProfile } = await import('@/sync/domains/server/serverProfiles');
+const { adoptHomeProfile, getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { homeClientCertificateEndpointActivity, removeHomeClientCertificate } = await import('@/sync/runtime/homeClientCertificates/runtime');
 const { setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
@@ -338,6 +338,17 @@ it.each([
         let gatewayRefuses = false;
         const serverUrl = await openProtectedHome({ iroh: false, onPing: () =>
             gatewayRefuses ? new Response(body, { status: 400, headers: { 'Content-Type': 'text/html' } }) : undefined });
+        const nativeTarget = runtime.captureActiveServerRuntimeTarget();
+        const shareUrl = 'https://share.example.test';
+        const profile = getServerProfileById(nativeTarget.serverId);
+        if (!profile) throw new Error('Missing saved Home profile');
+        await runtime.setServerProfileShareableUrl(profile.id, shareUrl, { validatedAgainstServerUrl: serverUrl });
+        const selection = runtime.getActiveServerSnapshot();
+        expect(selection.activeShareableServerUrl).toBe(shareUrl);
+        expect(runtime.captureActiveServerRuntimeTarget()).toEqual(nativeTarget);
+        expect(selection.generation).not.toBe(nativeTarget.generation);
+        await connection.switchConnectionToActiveServer();
+        expect(connection.getAppliedActiveServerSnapshot().generation).toBe(selection.generation);
         const endpoint = runtime.getActiveServerCertificateEndpoint();
         expect(endpoint).not.toBeNull();
         const { readHomeCredentialObservation } = await import('./homeAccountChange');
@@ -356,10 +367,17 @@ it.each([
         device.unchanged = true;
         const { replaceSavedHomeCertificate } = await import('@/sync/ops/home/replaceSavedHomeCertificate');
         const { createHomeCertificateAttempt } = await import('@/sync/runtime/homeClientCertificates/selection');
-        await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
-        await vi.waitFor(() => expect(state()?.phase).toBe('online'));
-        const { serverFetch } = await import('@/sync/http/client');
-        await expect(serverFetch('/v1/auth/ping', undefined, { retry: 'none' })).resolves.toHaveProperty('ok', true);
+        const availability: boolean[] = [];
+        const unsubscribe = connection.subscribeAppliedActiveServerRuntimeAvailability(value => availability.push(value));
+        try {
+            await expect(replaceSavedHomeCertificate(serverUrl, createHomeCertificateAttempt(serverUrl, 'trial'))).resolves.toBeNull();
+            await vi.waitFor(() => expect(state()?.phase).toBe('online'));
+            const { serverFetch } = await import('@/sync/http/client');
+            await expect(serverFetch('/v1/auth/ping', undefined, { retry: 'none' })).resolves.toHaveProperty('ok', true);
+            expect(availability).toContain(false);
+        } finally {
+            unsubscribe();
+        }
     } finally {
         installDisconnectedServerSocketBoundary();
     }

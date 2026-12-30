@@ -22,6 +22,8 @@ import { useLocalSetting } from '@/sync/store/settingsReadHooks';
 import { useItemDensityInputs } from '@/components/ui/lists/useResolvedItemDensity';
 import { resolvePageRowDensityInput, resolvePageRowMetrics } from '@/components/ui/lists/pageRowMetrics';
 
+// Centred lines are close in length where the platform can do it, so no word stands alone on the last one.
+const CENTERED_TEXT = { textAlign: 'center', ...(Platform.OS === 'web' ? { textWrap: 'balance' } : null) } as const;
 // RNW defaults to break-word; option names and captions wrap at normal word boundaries instead.
 const WEB_VISUAL_TEXT_WRAPPING: TextStyle & { overflowWrap: 'normal'; wordBreak: 'normal' } = {
     overflowWrap: 'normal',
@@ -112,13 +114,15 @@ type SelectionTilesBaseProps<T extends string> = {
     maximumColumns?: number;
     /** Cards and visual `fill` tiles: the narrowest tile before the grid drops a column. */
     minimumTileWidth?: number;
+    /** Card variant. `words`: one row whose tiles are as wide as their words and share what is left (a few short answers on a phone). */
+    tileWidths?: 'equal' | 'words';
     /** Card variant: description lines before it ellipsizes (default 4); the tile announces all of it. */
     subtitleLines?: number;
     /** Card variant: `sheet` draws the options as cells of the section sheet they sit on, not as separate tiles. */
     surface?: 'tiles' | 'sheet';
     /** Card variant: `below` sets each description, and the footer, under the title row at the card's full width. */
     descriptionPlacement?: 'beside' | 'below';
-    /** Compact cards: `center` draws short values (amounts) centred at one fixed height, marked by the outline alone. */
+    /** `center`: a compact card's short values at one fixed height, or a card's words under the picture it leads with. */
     contentAlign?: 'start' | 'center';
     renderOptionFooter?: SelectionTileFooterRenderer<T>;
     /** Card variant: `trailing` stands the footer at the tile's end, outside the choice (a phone option row's Try). */
@@ -184,12 +188,14 @@ export function SelectionTiles<T extends string>(props: SelectionTilesProps<T>) 
         divider: theme.colors.border.subtle,
     }), [theme]);
 
-    const renderText = React.useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, ellipsizeMode }) => (
+    const renderText = React.useCallback<HappierSelectionTilesTextRenderer>(({ role, text, selected, compact, numberOfLines, ellipsizeMode, centered }) => (
         <Text style={[
             textStyle(styles, role, selected, compact),
             // Tile text wraps at word boundaries and is never auto-hyphenated ("ac-count"); RNW's break-word
             // still splits a single word only when it is wider than the whole text column.
             Platform.OS === 'web' && (role === 'visualLabel' || role === 'visualSublabel') ? WEB_VISUAL_TEXT_WRAPPING : null,
+            centered ? CENTERED_TEXT : null,
+            centered && role === 'cardTitle' ? styles.cardTitleUnderPicture : null,
         ]} numberOfLines={numberOfLines} {...(ellipsizeMode ? { ellipsizeMode } : null)}>{text}</Text>
     ), [styles]);
 
@@ -279,6 +285,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         textAlign: 'center',
         color: theme.colors.text.tertiary,
     },
+    cardTitleUnderPicture: Typography.variant('label', 'semiBold'),
     title: {
         ...tileVariant('cardTitle'),
         color: theme.colors.text.primary,

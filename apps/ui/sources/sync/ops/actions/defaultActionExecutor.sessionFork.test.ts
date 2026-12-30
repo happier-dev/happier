@@ -64,10 +64,15 @@ const targetPreflightAdmissionFailure = { ok: false, error: 'database_transactio
   effectAttempted: false, failureCause: { phase: 'rpc.admission', errorClass: 'Error', errorCode: 'database_transaction_timeout', httpStatus: 503 } } as const;
 const forkAcknowledgementLost = { ok: false, error: 'RPC target disconnected after request submission',
   errorCode: RPC_ERROR_CODES.OUTCOME_UNKNOWN } as const;
+const handoffSourceOffline = {
+  ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable', effectAttempted: false,
+  machineAvailabilityDiagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' },
+} as const;
 const outgoing = installSessionActionRpcBoundary(request => daemonAnswer(request), {
   // These Home responses are outer acknowledgements, rather than target daemon results.
   transformAcknowledgement: acknowledgement => acknowledgement.result === targetPreflightAdmissionFailure
-      || acknowledgement.result === forkAcknowledgementLost ? acknowledgement.result : acknowledgement,
+      || acknowledgement.result === forkAcknowledgementLost
+      || acknowledgement.result === handoffSourceOffline ? acknowledgement.result : acknowledgement,
 });
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
@@ -900,6 +905,40 @@ describe('default Action executor Session lifecycle contracts', () => {
     daemonAnswer = () => terminal;
     expect(await executor().execute('session.handoff', { sessionId: 'sess_parent', targetMachineId: 'machine_2' }, context()))
       .toEqual({ ok: true, result: terminal });
+  });
+
+  it('names the offline source when Search opens Hand off Session', async () => {
+    const { buildCommandPaletteCommands } = await import('@/components/appShell/commandPalette/buildCommandPaletteCommands');
+    const { SessionHandoffPickerModal } = await import('@/components/sessions/handoff/SessionHandoffPickerModal');
+    const { SessionHandoffProgressModal } = await import('@/components/sessions/handoff/SessionHandoffProgressModal');
+    const session = installSession({ active: false });
+    daemonAnswer = request => {
+      expect(request.method).toBe(`machine_1:${RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3}`);
+      return handoffSourceOffline;
+    };
+    const command = buildCommandPaletteCommands({
+      sessionsById: { [session.id]: session }, activeSessionId: session.id, activeSessionServerId: serverId,
+      isDev: false, features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: vi.fn(), openNewSession: vi.fn(), navigateToSession: vi.fn() },
+      actions: { execute: executor().execute }, alert: vi.fn(),
+    }).find(item => item.actionSpecId === SESSION_HANDOFF_ACTION_ID_V1);
+    if (!command) throw new Error('Expected Hand off Session in Search');
+    const previousModalCount = vi.mocked(Modal.show).mock.calls.length;
+    const run = command.action();
+    const shown = () => vi.mocked(Modal.show).mock.calls.slice(previousModalCount);
+    await vi.waitFor(() => {
+      expect(shown().map(([config]) => config.component)).toContain(SessionHandoffPickerModal);
+    }, { timeout: 5000 });
+    const picker = shown().find(([config]) => config.component === SessionHandoffPickerModal)?.[0];
+    (picker?.props as { onResolve: (result: SessionHandoffPickerResult) => void })
+      .onResolve({ targetMachineId: 'machine_2' });
+    await run;
+    expect(rpcRequests(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3)).toHaveLength(1);
+    const progress = shown().find(([config]) => config.component === SessionHandoffProgressModal)?.[0];
+    const update = vi.mocked(Modal.update).mock.calls.slice().reverse().find(([, props]) => props && 'requestFailure' in props)?.[1];
+    const props = { ...progress?.props, ...update } as React.ComponentProps<typeof SessionHandoffProgressModal>;
+    const screen = await renderScreen(React.createElement(SessionHandoffProgressModal, { ...props, onClose: vi.fn(), setChrome: vi.fn() }));
+    expect(screen.getTextContent()).toContain('tester.local (machine_1) isn’t answering. Try again once it’s back online.');
   });
 
   it('does not dispatch a handoff whose caller already canceled', async () => {

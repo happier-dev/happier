@@ -320,7 +320,10 @@ describe('mounted change-request header and Overview', () => {
       const view = shell;
       if (automation === 'review') {
         // The Review card on Overview leads straight into the one Publish step, wherever this source keeps it.
-        const forge = source.pluginId === AZURE_DEVOPS_PLUGIN.manifest.id ? 'Azure DevOps' : 'GitLab';
+        const isAzure = source.pluginId === AZURE_DEVOPS_PLUGIN.manifest.id;
+        const forge = isAzure ? 'Azure DevOps' : 'GitLab';
+        const accountName = isAzure ? 'Ada' : '@viewer';
+        const publicationLead = `Posts on ${forge} as ${accountName}. Nothing is posted until you press Publish.`;
         expect(await view.queryByRole('radio', { name: 'Approve' })).toBeUndefined();
         const publish = await view.findByRole('button', { name: `Publish to ${forge}…` });
         // The fold of the ask's text never reaches the Review card, so pressing the card cannot unfold the page under it.
@@ -328,7 +331,7 @@ describe('mounted change-request header and Overview', () => {
         expect(ask.textContent).not.toContain(`Publish to ${forge}…`);
         await act(async () => { await view.press(publish); });
         await expect(view.findByRole('radio', { name: 'Approve' })).resolves.toBeDefined();
-        await expect(view.getByText(`Nothing is posted to ${forge} until you press Publish.`)).resolves.toBeDefined();
+        await expect(view.getByText(publicationLead)).resolves.toBeDefined();
         // Publishing is one task with one way out, and its bar stays at the foot while everything above it scrolls.
         expect(await view.queryByRole('button', { name: 'Done' })).toBeUndefined();
         const scroller = document.querySelector('[data-testid="triage-detail-task-editor"]')!;
@@ -337,7 +340,7 @@ describe('mounted change-request header and Overview', () => {
         const facts = document.querySelector('[data-testid="triage-detail-facts"]')!;
         expect(scroller.contains(facts), 'on a phone the pull request scrolls away with the form').toBe(pushed);
         await act(async () => { await view.press(await view.getByRole('button', { name: 'Cancel' })); });
-        expect(await view.queryByText(`Nothing is posted to ${forge} until you press Publish.`)).toBeUndefined();
+        expect(await view.queryByText(publicationLead)).toBeUndefined();
         // Cancel ends where the person started: the Overview with its Review card.
         await expect(view.findByRole('button', { name: `Publish to ${forge}…` })).resolves.toBeDefined();
         await act(async () => { await view.press(await view.getByRole('button', { name: `Publish to ${forge}…` })); });

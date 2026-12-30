@@ -5,6 +5,8 @@ import {
   readCodexAppServerFailureCause,
 } from '../../../../runtime/appServer/turns/failure.js';
 
+import { CODEX_OPENAI_API_KEY_SERVICE_ID } from '../../../../runtime/connectedAccountKeys.js';
+
 const quota = 'Quota exceeded. Check your plan and billing details.';
 const upgrade = 'To use Codex with your ChatGPT plan, upgrade to Plus: https://chatgpt.com/explore/plus.';
 const keyCap = 'Your API key has reached its spend limit.';
@@ -30,6 +32,30 @@ const recorded = [
   ['403 plain', { httpConnectionFailed: { httpStatusCode: 403 } },
     'unexpected status 403 Forbidden: Key limit exceeded (monthly limit)., url: http://127.0.0.1:8099/v1/responses', 'permission_denied'],
 ] as const;
+
+it.each([
+  ['tokens per min (TPM)', '11s', 11_000],
+  ['requests per min (RPM)', '1m12s', 72_000],
+  ['tokens per min (TPM)', '940ms', 940],
+  ['tokens per day (TPD)', '11s', null],
+  ['requests per month', '11s', null],
+] as const)('reads native HTTP 429 for %s with a %s delay', (limit, delay, retryAfterMs) => {
+  const turn = createCodexAppServerTurnFailure({
+    value: { turn: { status: 'failed', error: {
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 429 } },
+      message: `unexpected status 429 Too Many Requests: Rate limit reached for gpt-5.5 on ${limit}. Please try again in ${delay}.`,
+    } } },
+    sourceAccountIdentity: { serviceId: CODEX_OPENAI_API_KEY_SERVICE_ID, profileId: 'work' },
+  });
+  if (retryAfterMs === null) {
+    expect(turn).toMatchObject({ runtimeAuthClassification: null });
+    expect(readCodexAppServerFailureCause(turn)).toMatchObject({ failureReason: 'rate_limit' });
+  } else {
+    expect(turn).toMatchObject({ runtimeAuthClassification: {
+      kind: 'temporary_throttle', retryAfterMs, connectedServiceRecovery: 'available', profileId: 'work', groupId: null,
+    } });
+  }
+});
 
 it.each(recorded)('reads native Codex refusal %s', (_label, codexErrorInfo, message, outcome) => {
   const spendLimit = message === keyCap || message === projectCap || message === orgCap;

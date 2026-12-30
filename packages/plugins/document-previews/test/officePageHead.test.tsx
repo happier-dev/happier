@@ -1,0 +1,280 @@
+// @vitest-environment jsdom
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happier-dev/plugin-sdk/ui';
+
+import type { OfficeSelection, OfficeWorkbookFind } from '../src/office/viewer/adapter.js';
+import type { OfficeDocumentOptions } from '../src/office/page/useOfficeDocument.js';
+import { officeSurface } from '../src/ui/office/OfficePage.js';
+import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
+import { createSurfaceContextFixture } from '../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
+
+const source = { kind: 'workspaceFile', workspaceId: 'ws', machineId: 'machine', path: 'prices.xlsx' } as const;
+const file = { source, ref: { kind: 'workspaceFile', handle: 'opaque' }, format: 'xlsx' } as const;
+const place = { format: 'xlsx', sheet: 'Prices', range: 'B4' } as const;
+// The viewer fixture encodes its single cell directly. The typing owner passes these bytes to Files.
+const workbook = (value: string) => new Uint8Array(Buffer.from(value, 'utf8'));
+const roots = new Map<ReturnType<typeof createRoot>, HTMLElement>();
+
+beforeEach(() => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    window.matchMedia = vi.fn(() => ({ matches: true, addEventListener() {}, removeEventListener() {} }) as MediaQueryList);
+});
+
+afterEach(async () => {
+    await act(async () => { for (const root of roots.keys()) root.unmount(); });
+    for (const container of roots.values()) container.remove();
+    roots.clear();
+    vi.unstubAllGlobals();
+});
+
+type Waiting = { change: object | null; opened: Promise<void> };
+type Letter = Readonly<{ bytes: Uint8Array; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
+
+function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting, kept = false) {
+    const openedFile = kept ? { ...file, source: { kind: 'artifact', artifactId: 'kept-file', revision: 'rev1' } as const,
+        ref: { kind: 'artifact', handle: 'kept-file' } as const } : file;
+    let revision = 'rev1';
+    let bytes = letter?.bytes ?? workbook('12');
+    let value = '12';
+    let select: ((selection: OfficeSelection) => void) | undefined;
+    const saveOpenableContent = vi.fn<NonNullable<OfficeDocumentOptions['host']['saveOpenableContent']>>(async request => {
+        expect(request.expectedRevision).toBe(revision);
+        bytes = new Uint8Array(Buffer.from(request.base64, 'base64'));
+        revision = 'rev2';
+        return { status: 'saved', revision };
+    });
+    const host: OfficeDocumentOptions['host'] = {
+        statOpenableContent: async () => ({ status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision }),
+        readOpenableContent: async () => ({ status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } }),
+        executeAction: async (_action, input) => {
+            if (!waiting?.change) return { kind: 'no_review' };
+            if (!(input && typeof input === 'object' && 'operation' in input)) return { kind: 'review', state: 'prepared', change: waiting.change };
+            const answered = waiting.change;
+            waiting.change = null;
+            bytes = workbook('12');
+            revision = 'before';
+            return { kind: 'undone', change: answered };
+        },
+        saveOpenableContent,
+    };
+    const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => () => ({
+        async open(content) { await waiting?.opened; value = Buffer.from(content).toString('utf8'); },
+        onSelect(listener) { select = listener; return () => { select = undefined; }; },
+        find,
+        onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
+        async read() { return { ok: true, input: 'text', typed: value, shown: value }; },
+        async following() { return []; },
+        async edit(edit) { if (edit.kind === 'setCells') value = String(edit.cells[0]?.value); },
+        async save() { return workbook(value); },
+    });
+    return {
+        saveOpenableContent,
+        select: () => act(async () => { select?.({ kind: 'cells', place, rects: [] }); }),
+        async open(head: Partial<RenderContext['hostApi']> = {}) {
+            const container = document.body.appendChild(document.createElement('div'));
+            const root = createRoot(container);
+            roots.set(root, container);
+            const element = <T extends HTMLElement = HTMLElement>(id: string) => container.querySelector<T>('[data-testid="' + id + '"]');
+            await act(async () => root.render(officeSurface({ file: openedFile, loadAdapter, ...letter && { file: letter.file, makeTrackedCopy: letter.makeTrackedCopy } })({
+                surface: createSurfaceContextFixture({ target: { kind: 'project', projectKey: 'riverbank' } }),
+                plugin: { id: 'com.acme.fixture', version: '1' }, signal: new AbortController().signal,
+                hostApi: { ...host, ...head, async readResource() { throw new Error('Unexpected Resource read'); } } as RenderContext['hostApi'],
+            })));
+            await vi.waitFor(() => expect(element('office-page')?.dataset.viewer).toBe('ready'));
+            return {
+                element,
+                press: (id: string) => act(async () => { element(id)!.click(); }),
+                async type(text: string, id = 'office-typing-field') {
+                    const field = element<HTMLInputElement>(id);
+                    expect(field).not.toBeNull();
+                    await act(async () => {
+                        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, text);
+                        field!.dispatchEvent(new Event('input', { bubbles: true }));
+                    });
+                },
+                async close() {
+                    await act(async () => root.unmount());
+                    roots.delete(root);
+                    container.remove();
+                },
+            };
+        },
+    };
+}
+
+it.each([undefined, 'Sam'])('publishes the Office typing journey and reopens the saved value (writer: %s)', async by => {
+    const file = fileFixture(undefined, undefined, undefined, !!by);
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const host = {
+        setHead,
+        async onHeadPress(listener: (press: HostedFileHeadPress) => void) {
+            receive = listener;
+            return { dispose() { receive = undefined; } };
+        },
+    };
+    const press = (event: HostedFileHeadPress) => act(async () => { receive!(event); });
+    const page = await file.open(host);
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    expect(page.element('office-edit')).toBeNull();
+
+    await press({ press: 'edit' });
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing' }));
+    await file.select();
+    await page.type('19');
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing', unsaved: true }));
+    const dirtyUpdates = setHead.mock.calls.length;
+    await page.type('20');
+    expect(setHead).toHaveBeenCalledTimes(dirtyUpdates);
+    expect(page.element('office-typing-save')).toBeNull();
+    expect(page.element('office-typing-cancel')).toBeNull();
+
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof file.saveOpenableContent>>>();
+    file.saveOpenableContent.mockImplementationOnce(() => pending.promise);
+    await press({ press: 'save' });
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'saving', unsaved: true }));
+    await act(async () => { pending.resolve({ status: 'changed', ...(by ? { by } : {}) }); });
+    expect(page.element('office-typing-changed')?.textContent).toContain(`${by ?? 'Somebody'} changed this file. What you typed is kept.`);
+    expect(page.element('office-typing-review')).toBeNull();
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'asks' }));
+    expect(page.element('office-typing-which')?.textContent).toContain('You typed this');
+    expect(page.element('office-typing-which')?.textContent).toContain(`${by ?? 'Somebody'} saved this`);
+
+    await page.close();
+    expect(setHead).toHaveBeenLastCalledWith(null);
+    expect(receive).toBeUndefined();
+    const second = await file.open(host);
+    await press({ press: 'edit' });
+    await file.select();
+    await second.type('23');
+    await press({ press: 'cancel' });
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true }));
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(1);
+
+    await press({ press: 'edit' });
+    await file.select();
+    await second.type('24');
+    await press({ press: 'save' });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', edit: true })));
+    expect(file.saveOpenableContent).toHaveBeenCalledTimes(2);
+    await second.close();
+    const reopened = await file.open(host);
+    await press({ press: 'edit' });
+    await file.select();
+    expect(reopened.element<HTMLInputElement>('office-typing-field')?.value).toBe('24');
+});
+
+it('keeps the local typing controls when the file host has no head methods', async () => {
+    const file = fileFixture();
+    const page = await file.open();
+    await page.press('office-edit');
+    await file.select();
+    await page.type('19');
+    expect(page.element<HTMLButtonElement>('office-typing-save')?.disabled).toBe(false);
+    await page.press('office-typing-cancel');
+    expect(page.element('office-edit')).not.toBeNull();
+    expect(file.saveOpenableContent).not.toHaveBeenCalled();
+});
+
+
+it('finds and steps through workbook matches from the file head', async () => {
+    const secondPlace = { format: 'xlsx', sheet: 'Inventory', range: 'E8' } as const;
+    const reveal = vi.fn<OfficeWorkbookFind['reveal']>(async () => {});
+    const clear = vi.fn();
+    const file = fileFixture({ kind: 'workbook', reveal, clear,
+        search: async (query, matchCase) => ({
+            places: query === 'screw' && !matchCase ? [place, secondPlace] : [], truncated: false,
+        }),
+    });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', find: true })));
+    await act(async () => { receive!({ press: 'find' }); });
+    await page.type('screw', 'office-workbook-find.input');
+    expect(reveal).toHaveBeenLastCalledWith(place);
+    await page.press('office-workbook-find.next');
+    expect(reveal).toHaveBeenLastCalledWith(secondPlace);
+    clear.mockClear();
+    await page.press('office-workbook-find.close');
+    expect(page.element('office-workbook-find.input')).toBeNull();
+    expect(clear).toHaveBeenCalled();
+});
+
+it('keeps Find and Edit in the file head while a change waits and while its Undo opens', async () => {
+    const waiting: Waiting = { opened: Promise.resolve(), change: {
+        changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+        changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [],
+    } };
+    const find: OfficeWorkbookFind = { kind: 'workbook', reveal: async () => {}, clear() {}, search: async () => ({ places: [], truncated: false }) };
+    const file = fileFixture(find, undefined, waiting);
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    const press = (event: HostedFileHeadPress) => act(async () => { receive!(event); });
+    await vi.waitFor(() => expect(page.element('office-change-card')).not.toBeNull());
+    const reading = { mode: 'view', edit: true, find: true };
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(reading));
+    await press({ press: 'edit' });
+    expect(page.element('office-said')?.textContent).toBe('Keep or undo the last change first');
+    expect(setHead).toHaveBeenLastCalledWith(reading);
+    await press({ press: 'find' });
+    expect(page.element('office-workbook-find.input')).not.toBeNull();
+
+    const opened = Promise.withResolvers<void>();
+    waiting.opened = opened.promise;
+    setHead.mockClear();
+    await page.press('office-change-undo');
+    await vi.waitFor(() => expect(page.element('office-page')?.dataset.viewer).toBe('loading'));
+    // Pressed before the earlier version is drawn: it answers as soon as that stands.
+    await press({ press: 'edit' });
+    await act(async () => { opened.resolve(); });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing' })));
+    expect(setHead.mock.calls.slice(0, -1).every(([head]) => head?.mode === 'view' && head.edit && head.find)).toBe(true);
+});
+
+it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {
+    const bytes = new Uint8Array(await readFile(join(import.meta.dirname, 'office/fixtures/word-section-marks.docx')));
+    const sha256 = computeSha256HexDigest(bytes);
+    const source = { kind: 'artifact', artifactId: 'letter', revision: 'rev1' } as const;
+    const make = vi.fn<NonNullable<OfficeDocumentOptions['makeTrackedCopy']>>()
+        .mockResolvedValueOnce({ code: 'could_not_load' }).mockResolvedValue({ bytes: Uint8Array.of(0x50, 0x4b).buffer });
+    const file = fileFixture(undefined, { bytes, makeTrackedCopy: make, file: {
+        source, ref: { kind: 'artifact', handle: 'now' }, beforeRef: { kind: 'artifact', handle: 'before' }, format: 'docx',
+        change: { changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256, revision: 'rev0' },
+            after: { sha256, revision: 'rev1' }, changes: [], consequences: [], notices: [] },
+    } });
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    const row = { id: 'word-copy', label: 'Copy with tracked changes', detail: 'For somebody who works in Word', busy: false };
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'view', menu: [row] })));
+    expect(make).not.toHaveBeenCalled();
+
+    await act(async () => { receive!({ press: 'menu', id: row.id }); });
+    await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Couldn’t load what the copy needs. Try again from the menu.'));
+    expect(setHead).toHaveBeenCalledWith(expect.objectContaining({ menu: [{ ...row, busy: true }] }));
+    expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ menu: [row] }));
+    expect(file.saveOpenableContent).not.toHaveBeenCalled();
+
+    const saved = Promise.withResolvers<Awaited<ReturnType<typeof file.saveOpenableContent>>>();
+    file.saveOpenableContent.mockReturnValue(saved.promise);
+    await act(async () => { receive!({ press: 'menu', id: row.id }); });
+    expect(page.element('office-said')?.textContent).toBe('Making the copy…');
+    await act(async () => { saved.resolve({ status: 'saved', revision: 'copy', name: 'Letter, with changes.docx' }); });
+    await vi.waitFor(() => expect(page.element('office-said')?.textContent).toBe('Saved as Letter, with changes.docx'));
+    expect(file.saveOpenableContent).toHaveBeenCalledWith(expect.objectContaining({ as: 'copy' }), expect.anything());
+});

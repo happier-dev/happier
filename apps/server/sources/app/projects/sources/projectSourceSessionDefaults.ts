@@ -1,8 +1,9 @@
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectSessionDefaultsV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import type { ProjectSessionDefaultsLeafV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsStorageV1';
 import type { ProjectSourcesUpdateInputV1, ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
+import { replaceStoredSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 import { managedPlacementAudienceInTx } from '@/app/teams/managedPlacementAudience';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
@@ -43,23 +44,25 @@ export async function prepareProjectSourceSessionDefaultsInTx(tx: Tx, input: Rea
     patch: NonNullable<ProjectSourcesUpdateInputV1['patch']['sessionDefaults']>;
     audience: () => Promise<readonly string[]>;
 }>): Promise<Readonly<{ ok: true; sessionDefaults: ProjectSessionDefaultsLeafV1; write: (() => Promise<void>) | null }> | ProjectSourcesFailureV1> {
-    const previous = await readProjectSourceSessionDefaultsInTx(tx, input.sourceId);
+    const row = await tx.projectSourceSessionDefaults.findUnique({ where: { sourceId: input.sourceId }, select: { revision: true, defaults: true } });
+    const previous = projectDefaults(row);
     if (!previous.ok) return previous;
     const revision = previous.sessionDefaults?.revision ?? 'absent';
     if (revision !== input.patch.expectedRevision) return { ok: false, error: 'source_conflict' };
-    if (previous.sessionDefaults && isDeepStrictEqual(previous.sessionDefaults.defaults, input.patch.defaults)) {
+    const replacement = replaceStoredSessionDefaultsV1(row?.defaults, input.patch.defaults, ProjectSessionDefaultsV1Schema.shape);
+    if (previous.sessionDefaults && sameStrictJsonValue(row?.defaults, replacement)) {
         return { ok: true, sessionDefaults: previous.sessionDefaults, write: null };
     }
     const placement = input.patch.defaults?.placement;
-    if (placement?.kind === 'machine' && !isDeepStrictEqual(previous.sessionDefaults?.defaults?.placement, placement)) {
+    if (placement?.kind === 'machine' && !sameStrictJsonValue(previous.sessionDefaults?.defaults?.placement, placement)) {
         const accountIds = await input.audience();
         const admitted = await managedPlacementAudienceInTx(tx, { kind: 'accounts', accountIds }, placement);
         if (!admitted.ok) return admitted;
     }
-    const sessionDefaults = { revision: revision === 'absent' ? 1 : revision + 1, defaults: input.patch.defaults };
+    const sessionDefaults = { revision: revision === 'absent' ? 1 : revision + 1, defaults: replacement === null ? null : storedDefaults.parse(replacement) };
     return { ok: true, sessionDefaults, write: async () => {
-        const defaults = input.patch.defaults === null ? prismaRuntime.DbNull
-            : JSON.parse(JSON.stringify(input.patch.defaults)) as import('@prisma/client').Prisma.InputJsonValue;
+        const defaults = replacement === null ? prismaRuntime.DbNull
+            : JSON.parse(JSON.stringify(replacement)) as import('@prisma/client').Prisma.InputJsonValue;
         if (revision === 'absent') {
             await tx.projectSourceSessionDefaults.create({ data: { sourceId: input.sourceId, defaults } });
         } else {

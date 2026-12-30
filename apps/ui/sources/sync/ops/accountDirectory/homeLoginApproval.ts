@@ -20,6 +20,7 @@ import {
 } from '@/auth/enrollment/homeEnrollmentTransport';
 import {
     adoptHomeProfileWithCredentials,
+    readHomeCredentialsBeforeAdoption,
     finalizeRetainedHomeProfileAdoption,
     HomeProfileAdoptionPartialCommitError,
     isHomeProfileAdoptionPartialCommitFailure,
@@ -34,7 +35,7 @@ import {
     reconcileServerProfileHomeConnectionDescriptor,
 } from '@/sync/domains/server/serverProfiles';
 import { adoptDirectoryHome } from './adoptDirectoryHome';
-import { moveCredentialMaterialToSignIn, TokenStorage } from '@/auth/storage/tokenStorage';
+import { moveCredentialMaterialToSignIn } from '@/auth/storage/tokenStorage';
 import { parseToken } from '@/utils/auth/parseToken';
 import { openContextualXWingBox } from '@/sync/encryption/nativeCryptoWorker/openContextualXWingBox';
 import { NativeCryptoWorkerUnavailableError } from '@/sync/encryption/nativeCryptoWorker/types';
@@ -370,7 +371,7 @@ export async function continueHomeLoginEnrollment(input: Readonly<{
                     }
                     let adoption: AdoptHomeProfileWithCredentialsInput | undefined;
                     try {
-                        const existing = await TokenStorage.getCredentialsForServerUrl(descriptor.canonicalServerUrl, { serverId: targetIdentity });
+                        const existing = await readHomeCredentialsBeforeAdoption({ serverUrl: descriptor.canonicalServerUrl, serverId: targetIdentity });
                         if (existing && existing.token !== credential.token) {
                             let sameAccount = false;
                             try {

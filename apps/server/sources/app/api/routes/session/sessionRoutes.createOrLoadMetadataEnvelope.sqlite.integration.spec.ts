@@ -165,6 +165,18 @@ describe("session create-or-load metadata envelope (SQLite integration)", () => 
             expect(V2SessionByIdResponseSchema.parse(detail.json()).session).toMatchObject({
                 id: sessionId, encryptionMode: 'plain', runtimePlacement: { kind: 'home' }, ownerMetadata,
             });
+
+            const recipient = await createAccount(randomUUID());
+            await db.sessionGrant.create({ data: {
+                principalKind: 'account', sessionId, accountId: recipient.id, createdByAccountId: owner.id, accessLevel: 'edit',
+            } });
+            const shared = await app.inject({ method: 'GET', url, headers: { ...headers, 'x-test-user-id': recipient.id } });
+            expect(shared.statusCode, shared.body).toBe(200);
+            const minimum = await app.inject({ method: 'POST', url: '/v2/sessions/access-grants/set', headers, payload: {
+                sessionId, subject: { kind: 'account', accountId: recipient.id }, accessLevel: 'view', canApprovePermissions: false, atLeastView: true,
+            } });
+            expect(minimum.statusCode, minimum.body).toBe(200);
+            expect(minimum.json()).toMatchObject({ canOpen: true, changed: false });
         });
 
         const placement = { kind: 'home', homeId, accountId: owner.id, sessionId } as const;

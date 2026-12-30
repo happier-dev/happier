@@ -383,7 +383,10 @@ field with no persisted format change.
 
 Session coalescing replaces a revision hint with a later append hint, so the
 coalesced row also retains the revision's own Account cursor as
-`transcriptRevisedAtCursor` (server-written; a writer cannot supply it).
+`transcriptRevisedAtCursor`. If that revision named a Message, the row carries
+`retainedTranscriptRevision` with its `messageId`, `seq`, and its committed
+`updatedAt` when supplied. The server owns both retained fields. The later
+hint carries only its own direct Message facts.
 `readSessionTranscriptRevisedV1(change, after)` reports a revision only when
 the row is itself a revision or that cursor lies above `after`, also when a
 later metadata or lifecycle write left no Message hint. The daemon
@@ -391,19 +394,21 @@ hands only such rows to the Memory revision reader; a plain append reaches
 Memory through its Session change and pushed transcript seq. Share rows carry
 no such fact and stay conservative.
 
-The coalesced row therefore says that Messages were revised, not which: it names
-at most the last one, and none after a later metadata or lifecycle write. While
-its socket is up a UI has every revision from the live frames. After an outage it
-reads this fact (`readSessionRetainedTranscriptRevisionV1`) and re-reads the held
-end of an open transcript, one page, through the stale-transcript repair; a
-transcript nobody views is read when it is opened. That repair updates every row
+The App uses `readSessionRetainedTranscriptRevisionTargetV1` to read
+the last named revision only when its Account cursor is ahead of the reader's.
+The target uses the same repair as a direct hint, including skipping a read when
+the edit's revision already arrived live. A reaction's retained name has no
+`updatedAt` and triggers a targeted read. After an outage the App uses
+`readSessionRetainedTranscriptRevisionV1` for the marked held end of an open
+transcript, one page through stale-transcript repair. A transcript nobody views
+is read when it is opened. That repair updates every row
 the transcript holds, also one that only ever came live and so has no recorded
 revision, and one that streamed in and so is held under the Agent's id: the
 row's `localId` connects those two. The changes cursor passes the
 row only after that read, so a failed one is repeated by the next catch-up. In a
 transcript held further back than one page, an older revised row that the feed no
 longer names stays as it was until the transcript is loaded again. The SDK's live
-Session does the same on reconnect over its socket.
+Session rereads the held end on reconnect over its socket.
 
 `sessionAccessSessionId` remains the separate exact-access probe. Supplying it
 together with `sessionId` or `kinds` returns `400 invalid_params`; filtering does not create
@@ -559,6 +564,10 @@ An `externalShareableV1` message page includes its transaction witnesses in
 the 2 MiB response budget. When that budget shortens a page, continue from its
 `nextAfterSeq` or `nextBeforeSeq`. If the first row and its required witnesses
 cannot fit, the route returns `503 session_transcript_stored_content_unavailable`.
+The turn-settlement witness stops the forward external transcript from consuming
+unsettled content. Forward pages can report `hasMore: true` while waiting for
+settlement. On backward pages, a settlement witness alone does not add another
+page.
 
 UI sockets with purpose `sync` or `concurrent-server-cache` replace their own current
 content demand through `session-consumption-replace`:
@@ -953,7 +962,9 @@ Its optional audience identifies private or Team publication; its access project
 decides management, ordinary resolution and roster visibility. The Account remains
 the custodian. Active Team members receive the public summary with no member
 Machine identities and aggregate availability (unknown when presence cannot be
-observed), never a controller grant or direct Pool dispatch permission.
+observed). The Pool audience grants no Machine access. Resolve with
+`purpose: 'workflow'`, `'run'` or `'review'` uses the requester's existing
+Machine grant to choose an eligible Machine.
 The existing Team actor and resource audience owners decide membership and sharing.
 A custodian who leaves or loses active Team membership withdraws the Pool from
 other Team members' reads. New delegated preset acquisition, for either a Pool

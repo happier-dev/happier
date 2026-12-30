@@ -133,6 +133,8 @@ function reviewInventoryResponse(url: Parameters<RuntimeFetch>[0], init: Paramet
 
 async function mountController(machineId: string, engineId = 'claude', comparisonId: string | null = COMPARISON_ID,
     reviewerOptions?: Readonly<Record<string, unknown>>, branch = false) {
+    // The Home answered these settings as version 0; a review starts only on settings its Home has confirmed.
+    fixture.storage.setState({ settingsVersion: 0 });
     return renderHook(() => {
         const [actionInput, setActionInput] = React.useState<Record<string, unknown>>({ reviewers: [{ kind: 'engine', engineId, ...reviewerOptions }] });
         const launcher = useExecutionRunLaunchContext('s1', fixture.home.id);

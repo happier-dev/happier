@@ -274,7 +274,7 @@ describe.each(surfaces)('%s', surface => {
 
 type QueuedSessionRunConversation = ReportConversation & {
     readOpenAsks(): number;
-    allowForSession(): Promise<void>;
+    answer(answer: 'approved' | 'approved_for_session'): Promise<void>;
 };
 
 async function withQueuedSessionRun(
@@ -342,8 +342,8 @@ async function withQueuedSessionRun(
                 },
                 readWorking: () => state()?.turnInFlight === true,
                 readOpenAsks: () => state()?.attention?.requestIds.length ?? 0,
-                async allowForSession() {
-                    const { requestId, nativeChoice } = await readAnswer(() => session.getAgentStateSnapshot() ?? {}, 'approved_for_session');
+                async answer(answer) {
+                    const { requestId, nativeChoice } = await readAnswer(() => session.getAgentStateSnapshot() ?? {}, answer);
                     expect(nativeChoice).toBeDefined();
                     const reply = await rpc.handleRequest({
                         method: `${session.sessionId}:${RPC_METHODS.SESSION_PERMISSION_RESPOND}`,
@@ -518,7 +518,7 @@ describe('Codex reports from a Run in a Session', () => {
         withCodexEngine(engine => withQueuedSessionRun(engine, async conversation => {
             const { vendor, grantableTool } = engine;
             const patch = grantableTool!;
-            await expect(Promise.all([vendor.askForTool(patch), conversation.allowForSession()]))
+            await expect(Promise.all([vendor.askForTool(patch), conversation.answer('approved_for_session')]))
                 .resolves.toEqual(['allowed', undefined]);
             expect(await vendor.askForTool(patch)).toBe('allowed');
 
@@ -565,15 +565,22 @@ describe.each(['background Run', 'Run in a Session'] as const)('%s permission mo
         requestReportCommand: () => Promise<boolean>,
         sharedEditor?: true,
     ) {
-        const run = async (conversation: ReportConversation & { readOpenAsks(): number }) => {
+        // Only a Run in a Session has a person who can answer.
+        const asks = surface === 'Run in a Session' && mode === 'default';
+        const run = async (conversation: ReportConversation & { readOpenAsks(): number; answer?: QueuedSessionRunConversation['answer'] }) => {
             const { vendor } = engine;
             await prompts(vendor, first);
             if (mode !== 'default' && !sharedEditor) {
                 expect(await vendor.askForTool({ name: 'Bash', input: { command } })).toBe(allowed ? 'allowed' : 'refused');
             }
-            const codexWithNoAnswer = agent === 'Codex' && mode === 'default';
+            const codexWithNoAnswer = agent === 'Codex' && mode === 'default' && !asks;
             const finish = await startReport(conversation, vendor, agent, !codexWithNoAnswer);
-            expect(await requestReportCommand()).toBe(allowed);
+            const requested = requestReportCommand();
+            if (asks) {
+                await vi.waitFor(() => expect(conversation.readOpenAsks()).toBe(1), waiting);
+                await conversation.answer!('approved');
+            }
+            expect(await requested).toBe(allowed || asks);
             expect(conversation.readOpenAsks()).toBe(0);
             await finish();
             if (codexWithNoAnswer) await vi.waitFor(() => {
@@ -588,10 +595,16 @@ describe.each(['background Run', 'Run in a Session'] as const)('%s permission mo
     it.each(ownTurnModes)('Claude uses %s for the Agent’s own command', { timeout: 60_000 }, (mode, allowed) =>
         withClaudeEngine(engine => exercise(engine, 'Claude', mode, allowed, async () => {
             const answer = await engine.vendor.readToolApproval('Bash', { command });
-            if (mode === 'default') expect(answer.message).toBe('Nobody could be asked to approve this Run’s tool request.');
+            if (mode === 'default' && surface === 'background Run') expect(answer.message).toBe('Nobody could be asked to approve this Run’s tool request.');
             return answer.behavior === 'allow';
         })),
     );
+
+    if (surface === 'Run in a Session') {
+        it('asks for Claude’s own command under a shared editor’s read-only ceiling', { timeout: 60_000 }, () =>
+            withClaudeEngine(engine => exercise(engine, 'Claude', 'workspace_write', false, async () =>
+                (await engine.vendor.readToolApproval('Bash', { command })).behavior === 'allow', true)));
+    }
 
     function codex(mode: RunPermissionMode, allowed: boolean, sharedEditor?: true) {
         return withCodexEngine(engine => exercise(engine, 'Codex', mode, allowed, async () =>

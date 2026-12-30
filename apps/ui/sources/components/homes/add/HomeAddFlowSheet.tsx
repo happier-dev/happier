@@ -8,6 +8,7 @@ import {
   type HappierRadioChoiceOption,
 } from '@happier-dev/plugin-ui/presentation';
 
+import { SavedSshHostNotice } from '@/components/onboarding/checklists/remoteSsh/SavedSshHostNotice';
 import { WizardStepDots } from '@/components/onboarding/ui/WizardStepDots';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
@@ -61,7 +62,11 @@ export function useAddHomeSheetSlots() {
   const [place, setPlace] = React.useState<ServerHomePlace>('thisComputer');
   // The way the person signed in to the Home just added, for the result's facts.
   const [signedInWith, setSignedInWith] = React.useState<string | null>(null);
+  // What an SSH set-up could not do to its saved host, for the result: the set-up's own pane is gone by then.
+  const [savedHostNotice, setSavedHostNotice] = React.useState<string | null>(null);
   return {
+    savedHostNotice,
+    setSavedHostNotice,
     signedInWith,
     setSignedInWith,
     primary,
@@ -331,6 +336,7 @@ export function HomeAddFlowSheet(
         onFocusedHome={props.onFocusedHome}
         onShowAllHomes={props.onShowAllHomes}
         signedInWith={slots.signedInWith}
+        savedHostNotice={slots.savedHostNotice}
         gutter={gutter}
       />
     );
@@ -391,6 +397,7 @@ function AddHomeSheetResult(
     onFocusedHome?: () => void;
     onShowAllHomes?: () => void;
     signedInWith: string | null;
+    savedHostNotice: string | null;
     gutter: number;
   }>,
 ) {
@@ -481,6 +488,7 @@ function AddHomeSheetResult(
       {facts.length > 0 ? (
         <FactStrip testID="add-home.facts" facts={facts} layout="columns" />
       ) : null}
+      <SavedSshHostNotice testID="add-home.saved-host-notice" notice={props.savedHostNotice} />
       <ConnectedHomeActionFailure failure={failure} />
     </View>
   );

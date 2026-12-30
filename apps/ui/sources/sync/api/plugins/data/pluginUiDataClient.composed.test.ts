@@ -16,12 +16,12 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { PluginAvailabilityActionHttpPathsV1, PluginAvailabilityCollectionWritersClaimActionInputV1Schema } from '@happier-dev/protocol/plugins/availability';
 import { serveAccountHomes, createServedHomeAccountToken, type ServedHomeRequest } from '@/dev/testkit/harness/actionHomesHttpHarness';
-import { createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, derivePluginCollectionIdentityTagV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { createAccountScopedCryptoMaterialSnapshotV1, derivePluginCollectionIdentityTagV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { sealOwnResourceDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { encodePluginCollectionLogicalValueV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { openPluginCollectionPrivatePayloadV1 } from '@happier-dev/protocol/plugins/data/collectionsV1';
-import tweetnacl from 'tweetnacl';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { createDeferred, createPlainAccountEncryptionCurrentnessFixture, createPlainProjectAccountRowListFixture, renderHook } from '@/dev/testkit';
 import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
@@ -228,8 +228,8 @@ describe('Collection acquisition cursor publication', () => {
             isValidLogicalValue: candidate => typeof candidate.id === 'string', value,
             encryptionMode: 'e2ee', material, resourceDataKey, ownerAccountId: 'alice', randomBytes: length => new Uint8Array(length).fill(31) });
         if (encoded.status !== 'encoded') throw new Error('Expected resource fixture to seal');
-        const encryptedDataKey = Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'collection', suite: 'legacy', dataKey: resourceDataKey,
-            recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey,
+        const encryptedDataKey = Buffer.from(sealOwnResourceDataKeyEnvelopeV1({ purpose: 'collection', dataKey: resourceDataKey,
+            contentRoot: deriveAccountContentRootV2(secret),
             randomBytes: length => new Uint8Array(length).fill(37) })).toString('base64');
         const row = { rowId: 'link', revision: 1, content: encoded.content, projection: encoded.projection, encryptedDataKey };
         await withRowReadClient(request => {
@@ -1643,5 +1643,35 @@ it('observes external core Task changes through AccountChange without fetching',
         publishActivePluginCollectionChanges([{ kind: 'kv', entityId: 'todo.own-task', cursor: 1102, changedAt: 1 }]);
         expect(listener).toHaveBeenCalledTimes(1);
         boundary.mockRestore();
+    });
+});
+
+it.each([
+    { kind: 'internalTasks' },
+    { kind: 'kv', key: 'saved-views' },
+] as const)('wakes the existing hosted $kind watch when its own Home connects with no data change', async selection => {
+    await withRowReadClient(() => undefined, async () => {
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected Account lifetime');
+        const client = createPluginUiDataClient({ pluginId, accountLifetime: lifetime,
+            readAvailability: () => createPluginAccountAvailabilityReader({ scope: lifetime.scope,
+                snapshot: { availabilityCursor: 1, materializations: [], snapshots: [], intentReads: [] } }) });
+        const { createHostedWebAccountDataBridge } = await import('./hostedWebAccountDataBridge');
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        const publish = vi.fn();
+        const bridge = createHostedWebAccountDataBridge({ dataClient: client, publish });
+        try {
+            const opened = await bridge.handle({ kind: 'data', operation: 'accountData.watch', arguments: [selection] });
+            expect(opened).toMatchObject({ kind: 'data', value: expect.any(String) });
+            const connected = { source: 'connected', changesCatchUp: true, firstConnect: true } as const;
+            publishHomeAccountChange('another-home', undefined, connected);
+            expect(publish).not.toHaveBeenCalled();
+            publishHomeAccountChange(lifetime.scope.serverId, undefined, connected);
+            expect(publish.mock.calls).toEqual([[{ kind: 'change', queryId: expect.any(String) }]]);
+        } finally {
+            bridge.dispose();
+        }
+        publishHomeAccountChange(lifetime.scope.serverId, undefined, { source: 'connected', changesCatchUp: true });
+        expect(publish).toHaveBeenCalledTimes(1);
     });
 });

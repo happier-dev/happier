@@ -192,6 +192,7 @@ describe('pageCodexNativeTranscript', () => {
     const marker = '<environment_context>';
     const quoted = `The recorder prints "${marker}" here.`;
     const reply = `"${marker}" starts the context record.`;
+    const nativeReply = `${reply}\uE200cite\uE202turn4view2\uE201`;
     const image = { type: 'image', url: 'https://example.invalid/diagram.png' };
     const nativeContent = [{ type: 'text', text: quoted }, image];
     const harness = `${marker}\ncwd=/fixture\n</environment_context>`;
@@ -206,13 +207,13 @@ describe('pageCodexNativeTranscript', () => {
         { type: 'session_meta', timestamp: '2026-03-08T10:00:00.000Z', payload: { id: threadId, cwd: '/fixture' } },
         message('user', [{ type: 'input_text', text: quoted }, { type: 'input_image', image_url: image.url }], 1),
         message('user', [{ type: 'input_text', text: harness }], 2),
-        message('assistant', [{ type: 'output_text', text: reply }], 3),
+        message('assistant', [{ type: 'output_text', text: nativeReply }], 3),
       ].map(value => JSON.stringify(value)).join('\n') + '\n');
 
       const client = nativeClient([
         { id: 'question', type: 'userMessage', content: nativeContent },
         { id: 'context', type: 'userMessage', content: [{ type: 'text', text: harness }] },
-        { id: 'reply', type: 'agentMessage', text: reply },
+        { id: 'reply', type: 'agentMessage', text: nativeReply },
       ]);
       const page = (cursor?: string) => {
         const bounds = { direction: 'older' as const, remoteSessionId: threadId, maxItems: 50, maxBytes: 530, cursor };

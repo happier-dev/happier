@@ -107,7 +107,9 @@ export function InlineTextField(props: Readonly<{
     }, [singleLine]);
     const restingLines = props.oneLine ? 1 : props.restingLines;
     const value = focused ? editingValue : editor.value;
-    const resting = restingLines !== undefined && !focused && value.length > 0;
+    // A placeholder that is the title a reader sees rests like one, so a narrow row ends it with an ellipsis.
+    const restingText = value.length > 0 ? value : props.placeholderTone === 'ink' ? editor.placeholder : '';
+    const resting = restingLines !== undefined && !focused && restingText.length > 0;
     // A field of one line keeps the clamped words' place while it is edited, so the bar doesn't move around it.
     const editingInPlace = props.oneLine === true && focused && value.length > 0;
     const field = (
@@ -140,7 +142,7 @@ export function InlineTextField(props: Readonly<{
                 latestRef.current.onChangeText(value);
             }}
             scrollEnabled={false}
-            style={[props.style, contentHeight === null ? null : { height: contentHeight }, resting ? RESTING_FIELD_STYLE : editingInPlace ? EDITING_FIELD_STYLE : null]}
+            style={[props.style, restingLines === 1 ? NO_SCROLLBAR_STYLE : null, contentHeight === null ? null : { height: contentHeight }, resting ? RESTING_FIELD_STYLE : editingInPlace ? EDITING_FIELD_STYLE : null]}
         />
     );
     if (restingLines === undefined) return field;
@@ -154,13 +156,15 @@ export function InlineTextField(props: Readonly<{
                 importantForAccessibility="no-hide-descendants"
                 style={editingInPlace ? [props.style, INVISIBLE_STYLE] : props.style}
             >
-                {value}
+                {resting ? restingText : value}
             </Text> : null}
             {field}
         </View>
     );
 }
 
+/** A one-line name grows while it is edited, so a browser never draws scroll arrows in it. */
+const NO_SCROLLBAR_STYLE = Platform.OS === 'web' ? { overflow: 'hidden' } as const : null;
 /** Beside other parts of a row the clamped words give way, as the read-only title does. */
 const RESTING_FRAME_STYLE = { position: 'relative', flexShrink: 1, minWidth: 0 } as const;
 const IN_PLACE_FIELD_STYLE = { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, height: '100%' } as const;

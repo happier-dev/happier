@@ -28,9 +28,9 @@ import {
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-/** A rail companion of a Session: not a page-only entry and not the Companion, which the phone presents. */
+/** A Session rail companion can be presented beside the main page. */
 export function isSessionRailCompanion(tab: DetailNavigationItem): boolean {
-  return tab.navigation.kind !== 'page' && tab.id !== 'companion';
+  return tab.navigation.kind !== 'page';
 }
 
 /** Desktop pages beside Chat, in catalog order: what the Session column's top tabs place. */

@@ -2,9 +2,12 @@ import * as React from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { teamCredentialCatalogEntryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createProviderModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { resolveSessionComposerState } from '@/components/sessions/authoring/context/resolveSessionComposerState';
 import { readSessionOptionValues } from '@/sync/domains/models/modelOptions';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 
@@ -42,6 +45,22 @@ async function chipName(props: Readonly<Record<string, unknown>>) {
 }
 
 describe('AgentInput engine chip model name', () => {
+    it('names Cursor on the engine chip while the retained cloud Session uses the vendor default', async () => {
+        const metadata = {
+            path: '', host: '', flavor: 'cursor',
+            runtimeDescriptorV1: { v: 1 as const, agentId: 'cursor', agent: { source: 'cloud' as const, providerSessionId: 'cursor-session' } },
+        };
+        const { modelMode } = resolveSessionComposerState({
+            snapshot: { agentId: 'cursor', modelId: null, directory: '', permissionMode: 'default', profileId: null },
+            session: createSessionFixture({ metadata }),
+        });
+        expect(await chipName({
+            agentType: 'cursor',
+            agentPickerOptions: [{ key: 'cursor', title: 'Cursor', onSelect: () => undefined }],
+            modelMode, metadata,
+        })).toBe('Cursor');
+    });
+
     it('lets the catalog name the model when it holds it', async () => {
         expect(await chipName({
             modelOptionsOverride: [{ value: 'gpt-6-luna', label: 'GPT-6-Luna', description: '' }],
@@ -129,6 +148,43 @@ describe('AgentInput engine chip model name', () => {
             await screen.pressByTestIdAsync(effortOption('low'));
             expect(screen.findHostByTestId(effortOption('low'))?.props['aria-checked']).toBe(true);
             expect(screen.findHostByTestId(chipId)?.props.accessibilityLabel).toBe('GPT-5.5 · Low');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
+    it('shows the chosen Team effort in the Session chip as its catalog arrives', async () => {
+        const { AgentInput } = await import('./AgentInput');
+        const agentTargetKey = 'agent:happier.agent.claude/claude';
+        const modelId = 'muse-spark-1.2';
+        const effort = { id: 'reasoning_effort', name: 'Thinking', type: 'select' as const, currentValue: 'xhigh',
+            options: [{ value: 'low', name: 'Low' }, { value: 'xhigh', name: 'XHigh' }] };
+        const descriptor = { id: modelId, name: 'Muse Spark 1.2', modelOptions: [effort] };
+        const resource = teamCredentialCatalogEntryFixture({ id: 'muse', displayName: 'Shared Muse' });
+        const ref = { teamId: resource.teamId, resourceId: resource.id, expectedResourceRevision: resource.resourceRevision,
+            deliveryMode: 'brokered' as const, agentTargetKey, modelId };
+        const composerOptionsInput = projectComposerOptionsInputV1({
+            modelSelectionIntentV2: { v: 2, updatedAt: 20, ref: { ...ref, source: 'team_resource' } },
+            sessionConfigOptionOverridesV1: { v: 1, updatedAt: 20, overrides: { reasoning_effort: { value: 'low', updatedAt: 20 } } },
+            sessionModelsV1: { v: 1, agentId: 'claude', updatedAt: 21, currentModelId: modelId, availableModels: [descriptor] },
+        });
+        const renderComposer = (catalogArrived: boolean) => <AgentInput value="" placeholder="Message"
+            onChangeText={() => undefined} onSend={() => undefined}
+            autocompleteKinds={[]} autocompleteSuggestions={async () => []} voiceAffordance="none"
+            agentType="claude" permissionMode="default" onPermissionModeChange={() => undefined}
+            modelMode={modelId} onModelModeChange={() => undefined} onAcpConfigOptionChange={() => undefined}
+            sessionActive composerOptionsInput={composerOptionsInput}
+            modelOptionsOverride={catalogArrived ? [{
+                value: modelId, label: descriptor.name, description: '', modelOptions: descriptor.modelOptions,
+            }] : []} />;
+        const screen = await renderScreen(renderComposer(false));
+        try {
+            const chipId = 'agent-input-agent-chip';
+            const beforeCatalog = screen.findHostByTestId(chipId)?.props.accessibilityLabel;
+            await screen.update(renderComposer(true));
+            expect({
+                beforeCatalog, afterCatalog: screen.findHostByTestId(chipId)?.props.accessibilityLabel,
+            }).toEqual({ beforeCatalog: 'Muse Spark 1.2 · Low', afterCatalog: 'Muse Spark 1.2 · Low' });
         } finally {
             await screen.unmount();
         }

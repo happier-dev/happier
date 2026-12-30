@@ -1,0 +1,109 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ReviewTryItStepRefV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+
+import { standardCleanup } from '@/dev/testkit';
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { createSessionFilesViewFixture, installSessionFilesViewBoundaries, prepareSessionFilesViewTestkit } from '@/components/sessions/files/views/sessionFilesViewTestkit';
+import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
+import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
+import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
+
+let width = 1440;
+installSessionFilesViewBoundaries({ platformOS: 'web', reactNativeOverrides: {
+  useWindowDimensions: () => ({ width, height: 900, scale: 2, fontScale: 1 }) } });
+await prepareSessionFilesViewTestkit();
+const { ReviewDetailHost } = await import('./ReviewDetailHost');
+await import('../tryIt/ReviewTryItReport');
+await import('@/components/reviews/finding/ReviewFindingBody');
+const { router } = await import('expo-router');
+const { Modal } = await import('@/modal');
+
+let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>> | undefined;
+afterEach(async () => { await standardCleanup(); await fixture?.dispose(); fixture = undefined; width = 1440; vi.mocked(router.push).mockClear(); vi.mocked(router.setParams).mockClear(); });
+
+const stepOf = (reviewId: string): ReviewTryItStepRefV1 => ({ reviewId, roundOrdinal: 1, reviewerId: 'qa', scenarioId: 'rename', stepId: 'rename-5',
+  targetId: 'desktop', occurrence: 1, attempt: 1 });
+
+async function open(reviewId: string, options: Readonly<{ tester?: boolean; failed?: boolean; story?: 'passed'; step?: string; focusThreadId?: string }>) {
+  const root = buildReviewCommentFixture({ id: 'qa-finding', threadId: 'qa-finding', reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1,
+    findingIdentity: 'a'.repeat(64), evidence: [{ kind: 'tryIt', ...stepOf(reviewId) }],
+    finding: { id: 'qa-finding', title: 'Renaming shows every transaction', summary: 'The filter is lost', severity: 'high', category: 'correctness' } });
+  fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async url =>
+    new URL(String(url)).pathname === '/v1/reviews/comments' ? Response.json({ items: [storePlainReviewCommentFixture(root)], cursor: null })
+      : Response.json({}, { status: 404 }) });
+  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Add saved filters', isDecrypted: true,
+    header: { kind: 'review.v1', v: 1, reviewId, title: 'Add saved filters' },
+    body: JSON.stringify({ v: 1, rounds: [{ ordinal: 1, state: options.failed ? 'failed' : 'completed', startedAt: 1, finishedAt: 2, reviewerIds: ['qa'], reviewerDisplayNames: { qa: 'QA' }, runs: [],
+      ...(options.failed ? { tryItReviewerIds: ['qa'] } : {}),
+      reviewerOutcomes: [{ reviewerId: 'qa', outcome: options.failed ? 'failed' : 'completed', ...(options.failed || options.tester === false ? {} : { tryIt: buildReviewTryItReportFixture({ recording: 'unavailable', story: options.story }) }) }] }] }),
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
+  return await fixture.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} step={options.step} focusThreadId={options.focusThreadId} />);
+}
+
+it('opens the QA tab at the step its address names', async () => {
+  const screen = await open('qa-step', { step: JSON.stringify(stepOf('qa-step')) });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:qa')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Still all 1,284'));
+  } finally { await screen.unmount(); }
+});
+
+it('leaves the step out of the address once the person goes to another tab, so the same step can be opened again', async () => {
+  const screen = await open('qa-leave', { step: JSON.stringify(stepOf('qa-leave')) });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:findings');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:findings')).not.toBeNull());
+    expect(vi.mocked(router.setParams)).toHaveBeenLastCalledWith({ step: undefined });
+  } finally { await screen.unmount(); }
+});
+
+it('opens one sheet for all that was tried', async () => {
+  const show = vi.spyOn(Modal, 'show').mockReturnValue('sheet');
+  const screen = await open('qa-keep-all', { story: 'passed' });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:qa')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:qa');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:keep-all')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-try-it:keep-all');
+    await vi.waitFor(() => expect(show).toHaveBeenCalledOnce());
+    const { props } = show.mock.calls[0]![0] as unknown as { props: Record<string, unknown> };
+    expect(props).toMatchObject({ reviewId: 'qa-keep-all', roundOrdinal: 1 });
+    expect(props.onlyKey).toBeUndefined();
+  } finally { show.mockRestore(); await screen.unmount(); }
+});
+
+it('calls a tester that could not start a tester', async () => {
+  const screen = await open('tester-failed', { failed: true });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:tab:runs')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-detail:tab:runs');
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:runs')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('Testers');
+    expect(screen.getTextContent()).not.toMatch(/reviewer|read the/i);
+  } finally { await screen.unmount(); }
+});
+
+it('has no QA tab when nobody tried the app, whatever the address says', async () => {
+  const screen = await open('no-tester', { tester: false, step: JSON.stringify(stepOf('no-tester')) });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:panel:findings')).not.toBeNull());
+    expect(screen.findHostByTestId('review-detail:tab:qa')).toBeNull();
+    expect(screen.findHostByTestId('review-detail:tab:findings')).not.toBeNull();
+  } finally { await screen.unmount(); }
+});
+
+it.each([1440, 390])('leads from a finding to its step in one press at width %s', async layoutWidth => {
+  width = layoutWidth;
+  const reviewId = `finding-step-${layoutWidth}`;
+  const screen = await open(reviewId, { focusThreadId: 'qa-finding' });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:show-step')).not.toBeNull());
+    await screen.pressByTestIdAsync('review-try-it:show-step');
+    const url = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test');
+    expect(url.pathname).toBe(`/reviews/${reviewId}`);
+    expect(JSON.parse(url.searchParams.get('step')!)).toEqual(stepOf(reviewId));
+  } finally { await screen.unmount(); }
+});

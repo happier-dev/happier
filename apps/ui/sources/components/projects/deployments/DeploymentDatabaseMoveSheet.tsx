@@ -55,20 +55,23 @@ type Input = Readonly<{
   data: Data;
   actions: Actions;
   backupTarget: ReturnType<typeof deploymentBackupTargetOperands>;
+  dumpSourceId: string | undefined;
   review: DeploymentReviewHandle;
   lifetime: ServerAccountScopeLifetime;
 }>;
 
-export function deploymentDatabaseMoveReview(input: Omit<Input, 'backupTarget'>, fromStatefulRefusal = false): (() => void) | null {
+export function deploymentDatabaseMoveReview(input: Omit<Input, 'backupTarget' | 'dumpSourceId'>, fromStatefulRefusal = false): (() => void) | null {
   const { source, data } = input;
   if (!source.environment.capabilities.manage || !source.content || data.engine !== 'postgres') return null;
   const backup = source.content.backup;
-  const backupTarget = backup && 'configRevision' in backup ? deploymentBackupTargetOperands(source, backup) : null;
+  const configuration = backup && 'configRevision' in backup ? backup : null;
+  const dumpSourceId = configuration?.sources.find(entry => entry.kind === 'dump' && entry.service === data.service)?.sourceId;
+  const backupTarget = configuration && dumpSourceId ? deploymentBackupTargetOperands(source, configuration) : null;
   const runtime = source.runtimeTargetLink;
-  const needsBackups = !backup && runtime?.members.length === 1 && Boolean(runtime.activeDeploymentId);
+  const needsBackups = (!backup || (configuration && !dumpSourceId)) && runtime?.members.length === 1 && Boolean(runtime.activeDeploymentId);
   const needsOneServer = fromStatefulRefusal && (runtime?.members.length ?? 0) > 1;
   if (!backupTarget && !needsBackups && !needsOneServer) return null;
-  return () => showDeploymentSheet({ component: DeploymentDatabaseMoveSheet, props: { ...input, backupTarget },
+  return () => showDeploymentSheet({ component: DeploymentDatabaseMoveSheet, props: { ...input, backupTarget, dumpSourceId },
     title: t('projects.deployments.databaseMoveTitle'), testID: 'project-deployments.move.modal', closeOnBackdrop: false });
 }
 
@@ -130,21 +133,17 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
     if (busy || !destination || !selection) return;
     setBusy(true); setRefusal(null);
     try {
-      const sourceTarget = props.backupTarget;
+      const { backupTarget: sourceTarget, dumpSourceId } = props;
       const destinationTarget = deploymentDataTargetOperands(destination);
       const controllerMachineId = props.source.environment.controllerMachineId;
       const destinationDeploymentId = destination.runtimeTargetLink?.activeDeploymentId;
-      if (!sourceTarget || !destinationTarget || !controllerMachineId || !destinationDeploymentId) {
+      if (!sourceTarget || !dumpSourceId || !destinationTarget || !controllerMachineId || !destinationDeploymentId) {
         setRefusal({ code: 'machine_unavailable' }); return;
       }
       const environment = props.source.environment;
       if (!props.source.content || !destination.content || environment.contentArtifactId === null) {
         setRefusal({ code: 'deployment_content_unavailable' }); return;
       }
-      const configuration = props.source.content.backup;
-      const dump = configuration && 'configRevision' in configuration
-        ? configuration.sources.find(source => source.kind === 'dump' && source.service === props.data.service) : undefined;
-      if (!dump) { setRefusal({ code: 'backup_required' }); return; }
       const prepared = await authorDatabaseMoveCutoverPatch(props.source.content, { ...selection, sourceService: props.data.service });
       if (prepared.kind !== 'ready') { setRefusal({ code: prepared.reason, ...('variable' in prepared ? { variable: prepared.variable } : {}) }); return; }
       const inventory = await props.actions.readMoveServices({ machineId: sourceTarget.machineId,
@@ -164,7 +163,7 @@ function DeploymentDatabaseMoveSheet(props: Input & CustomModalInjectedProps) {
       const composeService = primary && writers.runningServices.includes(primary) ? primary : writers.runningServices[0]!;
       const input: MoveInput = { kind: 'stateful', serverId,
         writers: writers.writers.map(({ machineId, serviceId, expectedGeneration }) => ({ machineId, serviceId, expectedGeneration })),
-        backupTarget: { ...sourceTarget, serverId }, sourceId: dump.sourceId,
+        backupTarget: { ...sourceTarget, serverId }, sourceId: dumpSourceId,
         origin: { environmentId: environment.id, targetLinkId: sourceTarget.targetLinkId },
         // Cross-Environment restore reads the source capture receipt; destination health names its own receipt.
         restoreTarget: { ...destinationTarget, serverId, deploymentId: sourceTarget.deploymentId,

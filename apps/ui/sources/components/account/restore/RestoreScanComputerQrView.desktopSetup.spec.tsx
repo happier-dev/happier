@@ -49,7 +49,7 @@ vi.mock('@/utils/platform/desktopHost', async (importOriginal) => ({
 await initializeRealAppRuntimeForTests();
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { RestoreScanComputerQrView } = await import('./RestoreScanComputerQrView');
-const { RestoreQrView } = await import('./RestoreQrView');
+const { RestoreIndexEmbedded } = await import('@/components/onboarding/restore/RestoreIndexEmbedded');
 
 function installHttpBoundary() {
     setRuntimeFetch(async (input, init) => {
@@ -185,7 +185,7 @@ it.each(['retry', 'go-home'] as const)('a desktop link joins the enrolled Home a
     expect(boundary.replace).not.toHaveBeenCalled();
 });
 
-it('requester-displayed desktop QR also completes the exact Home setup and cancels it when the view leaves', async () => {
+it.each(['leave-during-setup', 'continue-after-failure'] as const)('requester-displayed Add Home on desktop handles %s without changing focus', async (next) => {
     restoreStorage = installLocalStorageMock().restore;
     const descriptor = {
         v: 1 as const, homeServerIdentityId: 'srv_reverse_desktop', revision: 1,
@@ -222,18 +222,22 @@ it('requester-displayed desktop QR also completes the exact Home setup and cance
     });
     installHttpBoundary();
     const cancel = vi.fn();
+    const taskId = `reverse-setup-${next}`;
     const secureStorage = createDesktopSecureStorageBoundary();
     vi.stubGlobal('__TAURI_INTERNALS__', { invoke: async (command: string, args: Record<string, unknown>) => {
         if (command.startsWith('desktop_secure_storage_')) return secureStorage.invoke(command, args);
         if (command === 'start_system_task') {
             boundary.specs.push(JSON.parse(String(args.specJson)));
-            return { taskId: 'reverse-setup' };
+            return { taskId };
         }
         if (command === 'get_system_task_snapshot') return { events: [], result: null };
         if (command === 'cancel_system_task') { cancel(args.taskId); publishNativeCancellation(String(args.taskId)); return; }
         throw new Error(`Unexpected desktop command: ${command}`);
     } });
-    screen = await renderScreen(<InjectedAuthProvider credentials={null}><RestoreQrView embedded entryIntent="add_home" targetProfileId={profile.id} /></InjectedAuthProvider>);
+    const exitRestore = vi.fn();
+    screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+        <RestoreIndexEmbedded entryIntent="add_home" initialView="qr" reverseTargetProfileId={profile.id} onBack={exitRestore} />
+    </InjectedAuthProvider>);
     await vi.waitFor(() => expect(screen?.findByTestId('restore-requester-link-details')).toBeTruthy());
     await act(async () => screen?.pressByTestId('restore-requester-link-details'));
     invite = parseHomeQrInviteDeepLink(String(screen.findByTestId('restore-requester-link-value')?.props.value));
@@ -247,8 +251,19 @@ it('requester-displayed desktop QR also completes the exact Home setup and cance
     } });
     expect(getActiveServerId()).toBe(focusedHome);
     expect(boundary.replace).not.toHaveBeenCalled();
-    await vi.waitFor(() => expect(boundary.listeners.has('systemTasks://task/reverse-setup/result')).toBe(true));
-    await screen.unmount();
-    screen = undefined;
-    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith('reverse-setup'));
+    await vi.waitFor(() => expect(boundary.listeners.has(`systemTasks://task/${taskId}/result`)).toBe(true));
+    if (next === 'leave-during-setup') {
+        await screen.unmount();
+        screen = undefined;
+        await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith(taskId));
+    } else {
+        await act(async () => boundary.listeners.get(`systemTasks://task/${taskId}/result`)?.({ payload: {
+            protocolVersion: 1, taskId, ok: false,
+            error: { code: 'daemon_service_not_ready', message: 'Background service is not ready yet.' },
+        } }));
+        await screen.pressByTestIdAsync('enrolled-computer-setup.go-home');
+        expect(exitRestore).toHaveBeenCalledOnce();
+        expect(getActiveServerId()).toBe(focusedHome);
+        expect(boundary.replace).not.toHaveBeenCalled();
+    }
 });

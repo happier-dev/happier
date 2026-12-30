@@ -157,6 +157,12 @@ export function createDesignMediaLayers(
     } } } };
 }
 
+export function prepareDesignMediaImport(media: DesignMediaSourceIntakeItem) {
+    const issues: string[] = [];
+    const prepared = createDesignMediaLayers(media, (_offset, message) => issues.push(message));
+    return { media, prepared, issues };
+}
+
 const imageMimeByExtension = new Map<string, DesignImageMime>([
     ['png', 'image/png'], ['jpeg', 'image/jpeg'], ['jpg', 'image/jpeg'],
     ['webp', 'image/webp'], ['gif', 'image/gif'], ['svg', 'image/svg+xml'],

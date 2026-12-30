@@ -9,6 +9,7 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildConnectedServiceCredentialRecord, buildProviderAccountUsageRecordId, FeaturesResponseSchema, ProviderAccountUsageSnapshotV1Schema, QualifiedConnectedAccountCredentialMutationV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountListResponseV4Schema, QualifiedConnectedAccountRefreshLeaseV4Schema, sealAccountScopedBlobCiphertext, sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
 import type { ApiClient } from '@/api/api';
+import { bindRequesterSessionCredentialScope } from '@/persistence';
 import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -16,7 +17,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { createQualifiedConnectedAccountEstablishedRuntimeOwner } from './qualifiedConnectedAccountEstablishedRuntimeOwner';
 import { createConnectedAccountPurposeBindingOwner } from './purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { resolveQualifiedPurposeBindingSnapshotForAgentSpawn } from './requestAuth/prepareConnectedAccountRequestAuthForSpawn';
-import { resolveConnectedServiceAuthForSpawn } from './resolveConnectedServiceAuthForSpawn';
+import { admitConnectedServiceAuthForSpawn, resolveConnectedServiceAuthForSpawn } from './resolveConnectedServiceAuthForSpawn';
 import { buildConnectedServiceCredentialSpawnErrorResult } from './diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { ConnectedServiceRefreshCoordinator, persistConnectedServiceCredentialHealthForMaterializationFailure } from './refresh/ConnectedServiceRefreshCoordinator';
 import { createBuiltInQualifiedNativeRefreshHarness } from './refresh/ConnectedServiceRefreshCoordinator.qualifiedRefresh.testkit';
@@ -217,6 +218,63 @@ describe('qualified first-party spawn credential authority', () => {
         errorDetail: { kind: 'launch_error', code: 'connected_service_profile_missing',
           message: expect.stringMatching(/Workflow.*edit|edit.*Workflow/i) } });
       expect(JSON.stringify(result)).not.toContain('absent-private-profile');
+    } finally { http.mockRestore(); }
+  });
+
+  it.each([
+    { agentId: 'claude', localId: 'claude-subscription', mode: 'setup-token', selection: 'profile', ownMachine: false, refused: true },
+    { agentId: 'claude', localId: 'claude-subscription', mode: 'setup-token', selection: 'group', ownMachine: false, refused: true },
+    { agentId: 'claude', localId: 'claude-subscription', mode: 'setup-token', selection: 'profile', ownMachine: true, refused: false },
+    { agentId: 'claude', localId: 'anthropic', mode: 'api-key', selection: 'profile', ownMachine: false, refused: false },
+    { agentId: 'codex', localId: 'openai-codex', mode: 'device', selection: 'profile', ownMachine: false, refused: false },
+  ] as const)('admits $localId $selection on the selected computer (own: $ownMachine)', async ({ agentId, localId, mode, selection, ownMachine, refused }) => {
+    const service = { pluginId: `happier.agent.${agentId}`, localId };
+    const serviceId = `${service.pluginId}/${localId}`;
+    const tokenFor = (accountId: string) => `fixture.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.fixture`;
+    const requesterToken = tokenFor('requester');
+    const custodianToken = tokenFor('computer-owner');
+    const account = { service, accountId: 'selected-profile' };
+    const groupId = 'selected-pool';
+    const http = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      const pathname = new URL(String(url)).pathname;
+      const requester = config?.headers?.Authorization === `Bearer ${requesterToken}`;
+      expect([requesterToken, custodianToken]).toContain(String(config?.headers?.Authorization).replace('Bearer ', ''));
+      if (pathname === '/v4/connect/qualified/group' && selection === 'group') {
+        return { status: 200, data: { group: QualifiedConnectedAccountGroupV4Schema.parse({
+          v: 1, ref: { service, groupId }, incarnation: 'fixture-pool', displayName: 'Subscriptions',
+          policy: { v: 2, autoSwitch: false, preTurnProbeMode: 'when_stale' },
+          activeConnectedAccountId: account.accountId, generation: 1, runtimeStateRevision: 0,
+          state: {}, createdAt: 1, updatedAt: 1,
+          members: [{ v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true,
+            state: {}, createdAt: 1, updatedAt: 1 }],
+        }) } };
+      }
+      expect(pathname).toBe('/v4/connect/qualified/accounts');
+      return { status: 200, data: QualifiedConnectedAccountListResponseV4Schema.parse({ service, accounts: [{
+        ref: account, authenticationModeId: requester ? mode : 'oauth', revisionSemantics: 'revisioned',
+        credentialRevision: requester ? revision : 'csr_aaaaaaaaaaaaaaaaaaaaaa',
+        status: 'connected', kind: null, expiresAt: null, configurationReady: true, configurationRevision: null, scopes: [],
+      }] }) };
+    });
+    try {
+      const sessionCredentials = bindRequesterSessionCredentialScope({ ...credentials, token: requesterToken }, {
+        serverId: 'home', serverHttpBaseUrl: 'http://localhost:3005', requesterSession: {
+          sessionId: 'native-admission', attribution: { serverId: 'home', accountId: 'requester', machineId: 'machine', installationId: 'installation' },
+          machineAdmission: { custodianAccountId: ownMachine ? 'requester' : 'computer-owner' },
+        },
+      });
+      const admission = { agentId, materializationKey: 'native-admission',
+        credentials: sessionCredentials, api: {} as ApiClient,
+        connectedServicesBindingsRaw: { v: 2, bindingsByServiceId: {
+          [serviceId]: selection === 'group' ? { source: 'connected', selection, groupId }
+            : { source: 'connected', selection, profileId: account.accountId },
+        } },
+        resolveQualifiedPurposeBindingSnapshot: (bindings: import('@happier-dev/protocol').ConnectedServiceBindingsV2) =>
+          resolveQualifiedPurposeBindingSnapshotForAgentSpawn({ agentId, bindings, contributions: lease.registry.contributes, catalogEntry: null }),
+      };
+      const result = admitConnectedServiceAuthForSpawn(admission);
+      if (refused) await expect(result).rejects.toMatchObject({ code: 'connected_account_own_machine_required' });
+      else expect((await result)?.credentialRevisionsByServiceId.get(serviceId)).toBe(revision);
     } finally { http.mockRestore(); }
   });
 
@@ -1251,11 +1309,6 @@ fi
     const selections = JSON.parse(result!.env.HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON!);
     expect(selections[0].credentialRevision).toBe(currentRevision);
     if (refresh && !groupRecovery) {
-      const bridge = refreshCoordinator.refreshOpenAiCodexChatGptTokensForBridge({
-        refreshAttemptId: `health-${account.accountId}`, selection: { kind: 'profile', serviceId: 'openai-codex', profileId: account.accountId },
-        expectedCredentialRevision: currentRevision, chatgptPlanType: null, forceRefresh: true,
-      });
-      await bridge;
       expect(healthPatches).toContainEqual(expect.objectContaining({
         ref: account, expectedCredentialRevision: currentRevision,
         expectedConfigurationRevision: null,

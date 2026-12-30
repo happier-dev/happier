@@ -73,6 +73,12 @@ export const NETWORK = [
   { id: 'route-53', name: 'Amazon Route 53', mark: 'route53', does: 'Sets your DNS records', href: DEPLOY },
 ];
 
+/** Where your own Home runs, beside the computers and Docker. */
+export const HOME_HOSTS = [
+  { id: 'kubernetes', name: 'Kubernetes', icon: 'apps', does: 'Run your Home on a cluster', href: '/features/self-hosting' },
+  { id: 'proxmox', name: 'Proxmox', icon: 'server', does: 'Your Home in one line', href: '/features/self-hosting' },
+];
+
 export const DATABASES = [
   { id: 'postgres', name: 'PostgreSQL', mark: 'postgres', does: 'Deploy, browse, tune, back up', href: DATA },
   { id: 'mysql', name: 'MySQL', mark: 'mysql', does: 'Deploy, browse, back up', href: DATA },
@@ -96,6 +102,7 @@ export const BACKUPS = [
   { id: 'b2', name: 'Backblaze B2', mark: 'backblaze', does: 'Keeps your database backups', href: DATA },
   { id: 'wasabi', name: 'Wasabi', mark: 'wasabi', does: 'Keeps your database backups', href: DATA },
   { id: 'hetzner-storage', name: 'Hetzner Object Storage', mark: 'hetzner', does: 'Keeps your database backups', href: DATA },
+  { id: 'minio', name: 'MinIO', icon: 'server', does: 'Keeps your database backups', href: DATA },
   { id: 'sftp', name: 'SFTP', mark: 'ssh', does: 'Keeps your database backups', href: DATA },
 ];
 
@@ -131,8 +138,31 @@ export const MONITORING = [
   { id: 'uptime-kuma', name: 'Uptime Kuma', mark: 'uptimekuma', does: 'An alert opens an investigation', href: MONITOR },
   { id: 'gatus', name: 'Gatus', icon: 'target', does: 'An alert opens an investigation', href: MONITOR },
   { id: 'search-console', name: 'Google Search Console', mark: 'searchconsole', does: 'Search traffic after a deploy', href: '/features/growth' },
+  { id: 'bing-webmaster', name: 'Bing Webmaster', icon: 'search', does: 'Search terms, clicks and impressions', href: '/features/growth' },
   { id: 'dataforseo', name: 'DataForSEO', icon: 'search', does: 'Rankings and search data', href: '/features/growth' },
 ];
+
+/** What watches a Home you host (apps/server/observability). */
+export const HOME_MONITORING = [
+  { id: 'prometheus', name: 'Prometheus', icon: 'gauge', does: 'Metrics from a Home you host', href: MONITOR },
+  { id: 'grafana', name: 'Grafana', icon: 'chart', does: 'Dashboards for a Home you host', href: MONITOR },
+];
+
+/** Where an agent's own terminal keeps running, and what can draw it on a phone. */
+export const TERMINALS = [
+  { id: 'tmux', name: 'tmux', does: 'Holds an agent’s live terminal' },
+  { id: 'zellij', name: 'zellij', does: 'Holds it too, and comes along' },
+  { id: 'herdr', name: 'Herdr', does: 'Holds an agent’s live terminal' },
+  { id: 'ghostty', name: 'Ghostty', does: 'Optional terminal view on iPhone' },
+  { id: 'termux', name: 'Termux', does: 'Optional terminal view on Android' },
+].map((t) => ({ ...t, icon: 'terminal', href: '/features/terminal' }));
+
+export const PICTURES = [
+  { id: 'unsplash', name: 'Unsplash', icon: 'capture', does: 'Photos for a design, with credit', href: '/features/design' },
+  { id: 'klipy', name: 'KLIPY', icon: 'heart', does: 'GIFs in your Discussions', href: '/features/discussions' },
+];
+
+export const ANY_SPEECH = { id: 'any-speech', name: 'Any compatible speech server', icon: 'server', does: 'Listens or reads aloud', href: '/features/voice' };
 
 export const VOICES = [
   { id: 'openai-realtime', name: 'OpenAI Realtime', mark: 'openai', does: 'Live conversation' },

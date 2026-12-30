@@ -48,8 +48,8 @@ describe('parseWindowsNetstatTcpListeners', () => {
         ].join('\r\n'));
 
         expect(listeners).toEqual([
-            { address: '127.0.0.1', port: 5173, protocol: 'tcp', pid: 1234, establishedConnections: null },
-            { address: '::1', port: 8081, protocol: 'tcp', pid: 4321, establishedConnections: null },
+            { address: '127.0.0.1', port: 5173, protocol: 'tcp', pid: 1234, establishedConnections: 0 },
+            { address: '::1', port: 8081, protocol: 'tcp', pid: 4321, establishedConnections: 0 },
         ]);
     });
 

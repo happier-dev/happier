@@ -40,6 +40,8 @@ type MetadataRecord = Record<string, unknown>;
 
 export type StructuredInputCatalogReaders = Readonly<{
   listSkills?: () => Promise<unknown>;
+  /** Undefined defers to the native catalog. Null means the indexed skill could not be opened. */
+  readIndexedSkill?: (skillId: string, signal?: AbortSignal) => string | null | undefined | Promise<string | null | undefined>;
   listVendorPlugins?: () => Promise<unknown>;
   readWidgetMentions?: (references: readonly WidgetMentionReference[], signal?: AbortSignal) => Promise<readonly WidgetMentionResolution[]>;
   readReferenceAction?: (actionId: 'workflow.definition.get' | 'widgets.item.list' | 'widgets.catalog.list', input: unknown, signal?: AbortSignal) => Promise<unknown>;
@@ -65,7 +67,9 @@ export type StructuredInputComposerReferenceResolver = Readonly<{
  * to the current Provider prompt at the dispatch choke point and is never
  * written back to `structuredInput`.
  */
-export type StructuredInputProviderDispatchContext = StructuredInputDispatchContextV1;
+export type StructuredInputProviderDispatchContext = StructuredInputDispatchContextV1 & Readonly<{
+  indexedSkillInstructions?: readonly string[];
+}>;
 
 export class StructuredInputComposerReferenceUnavailableError extends Error {
   readonly code = 'composer_reference_unavailable';
@@ -111,10 +115,15 @@ export class StructuredInputComposerAttachmentResolutionError extends Error {
   ) {
     super(message);
     this.name = 'StructuredInputComposerAttachmentResolutionError';
-    if (transcriptPreview !== undefined) {
-      this.#transcriptPreview = transcriptPreview;
-      this.failureCause = { phase: 'turn_start', failureReason: 'unknown', code, retryable };
-    }
+    this.#transcriptPreview = transcriptPreview;
+    this.failureCause = {
+      phase: 'turn_start', failureReason: 'unknown', code, retryable,
+      ...(preparationCause ? { preparationCause } : {}),
+    };
+  }
+
+  get status(): 'preparation_pending' | undefined {
+    return this.retryable ? 'preparation_pending' : undefined;
   }
 
   get transcriptPreview(): string | undefined { return this.#transcriptPreview; }
@@ -125,7 +134,7 @@ export class StructuredInputComposerAttachmentUnavailableError
   constructor() {
     super(
       'composer_attachment_resolution_unavailable',
-      true,
+      false,
       'Composer attachment resolution is unavailable for this target',
     );
     this.name = 'StructuredInputComposerAttachmentUnavailableError';
@@ -491,7 +500,7 @@ function readComposerAttachmentsForDispatch(
         message: 'Composer attachment input is invalid',
       });
     }
-    const semanticKey = buildComposerAttachmentDedupeKeyV1(parsed.data.attachment, parsed.data.key);
+    const semanticKey = buildComposerAttachmentDedupeKeyV1(parsed.data.attachment, parsed.data.key, parsed.data.instanceId);
     if (instanceIds.has(parsed.data.instanceId) || semanticAttachmentKeys.has(semanticKey)) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_invalid',
@@ -540,7 +549,7 @@ function correlateComposerAttachmentResolution(params: Readonly<{
   if (!parsed.success || parsed.data.attachments.length !== params.requested.length) {
     throw composerAttachmentResolutionError({
       code: 'composer_attachment_resolution_result_invalid',
-      retryable: true,
+      retryable: false,
       message: `Composer attachment '${params.attachment.pluginId}/${params.attachment.localId}' returned an invalid resolution`,
     });
   }
@@ -550,7 +559,7 @@ function correlateComposerAttachmentResolution(params: Readonly<{
     if (!requestedIds.has(outcome.instanceId) || byInstanceId.has(outcome.instanceId)) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
-        retryable: true,
+        retryable: false,
         message: `Composer attachment '${params.attachment.pluginId}/${params.attachment.localId}' returned an invalid resolution`,
       });
     }
@@ -562,7 +571,7 @@ function correlateComposerAttachmentResolution(params: Readonly<{
     if (!outcome) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
-        retryable: true,
+        retryable: false,
         message: `Composer attachment '${params.attachment.pluginId}/${params.attachment.localId}' returned an invalid resolution`,
       });
     }
@@ -676,6 +685,7 @@ async function resolveComposerAttachments(params: ComposerAttachmentDispatchRequ
       contextByInstanceId.set(attachment.instanceId, Object.freeze({
         attachment: resolved,
         ...(outcome.context === undefined ? {} : { context: outcome.context }),
+        ...(outcome.instruction === undefined ? {} : { instruction: outcome.instruction }),
       }));
     });
   }
@@ -685,7 +695,7 @@ async function resolveComposerAttachments(params: ComposerAttachmentDispatchRequ
     if (!entry) {
       throw composerAttachmentResolutionError({
         code: 'composer_attachment_resolution_result_invalid',
-        retryable: true,
+        retryable: false,
         message: 'Composer attachment resolution omitted a selected attachment',
       });
     }
@@ -862,9 +872,25 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   const catalogs = params.catalogs ?? {};
   const unresolved: string[] = [];
   const composerReferences = collectComposerReferences(sources.mentions, unresolved);
-  const [skillMentions, vendorPluginMentions, composerContextEntries, attachmentProjection, resolvedMentions] = await Promise.all([
-    resolveKind({
-      references: collectReferencedOpaques(sources.mentions, MENTION_KIND_V1.skill),
+  const skillReferences = collectReferencedOpaques(sources.mentions, MENTION_KIND_V1.skill);
+  const indexedSkillInstructions: string[] = [];
+  const resolveSkillMentions = async () => {
+    const readIndexedSkill = catalogs.readIndexedSkill;
+    let nativeReferences = skillReferences;
+    if (readIndexedSkill && skillReferences.length > 0) {
+      params.signal?.throwIfAborted();
+      const indexed = await Promise.all(skillReferences.map(({ opaque }) => readIndexedSkill(opaque, params.signal)));
+      params.signal?.throwIfAborted();
+      nativeReferences = skillReferences.filter(({ ref }, index) => {
+        const instructions = indexed[index];
+        if (instructions === undefined) return true;
+        if (instructions === null) unresolved.push(ref);
+        else indexedSkillInstructions.push(instructions);
+        return false;
+      });
+    }
+    return await resolveKind({
+      references: nativeReferences,
       read: catalogs.listSkills,
       parse: parseSkillCatalog,
       indexBy: (item) => resolveSkillCatalogItemIdentityV1(item)?.id ?? null,
@@ -872,7 +898,10 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
       catalog: 'skills',
       unresolved,
       ...(params.onDiagnostic ? { onDiagnostic: params.onDiagnostic } : {}),
-    }),
+    });
+  };
+  const [skillMentions, vendorPluginMentions, composerContextEntries, attachmentProjection, resolvedMentions] = await Promise.all([
+    resolveSkillMentions(),
     resolveKind({
       references: collectReferencedOpaques(sources.mentions, MENTION_KIND_V1.vendorPlugin),
       read: catalogs.listVendorPlugins,
@@ -979,5 +1008,6 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   return Object.freeze({
     structuredInput,
     promptContext,
+    ...(indexedSkillInstructions.length ? { indexedSkillInstructions } : {}),
   });
 }

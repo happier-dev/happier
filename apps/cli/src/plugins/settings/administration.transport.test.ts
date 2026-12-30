@@ -126,6 +126,7 @@ vi.mock('@/configuration', async () => {
     currentCliVersion: '0.2.10',
     serverUrl: 'https://api.example.test', apiServerUrl: 'https://api.example.test',
     activeServerId: 'home', activeServerDir: join(tmpdir(), 'happier-settings-transport-test'),
+    readHomeClientCertificateForUrl: () => undefined,
     organizationPolicy: { status: 'absent' },
     happyHomeDir: join(tmpdir(), 'happier-settings-transport-test'),
   } };

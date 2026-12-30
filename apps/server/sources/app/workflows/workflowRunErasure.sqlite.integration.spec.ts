@@ -43,9 +43,24 @@ describe('Workflow receipts detached before a retried Account erasure', () => {
         expect(erasure).toMatchObject({ status: 'deleted' });
         expect(kept.map(run => run.id).sort()).toEqual([directTeam.runId, scheduledTeam.runId].sort());
         expect((await readRuns(seed.requester.id)).map(({ claimedByMachineId: _erasedMachine, ...run }) => run))
-            .toEqual(kept.map(({ claimedByMachineId: _erasedMachine, ...run }) => run));
+            .toEqual(kept.map(({ claimedByMachineId: _erasedMachine, ...run }) => ({ ...run, repositoryWorkflowLookupKey: null })));
         // Reading any Run of a deleted Workflow is refused, kept or not.
         await expect(getWorkflowRun({ accountId: seed.survivor.id, runId: directTeam.runId })).rejects.toMatchObject({ code: 'run_not_found' });
+    });
+
+    it('WAITDATE cascades a deleted Run and keeps the dated row with a detached Team receipt', async () => {
+        const fixture = await seedErasureReceipts();
+        const waitEndsAt = new Date('2026-11-30T00:00:00.000Z');
+        const datedRow = { sequence: 1n, memberOrdinal: 0n, lifecycle: 'skipped' as const,
+            contentEnvelope: JSON.stringify({ t: 'plain', v: {} }), waitEndsAt, waitDateOnly: true };
+        const teamWait = await db.workflowRunInvocation.create({ data: { ...datedRow, runId: fixture.directTeam.runId } });
+        const personalWait = await db.workflowRunInvocation.create({ data: { ...datedRow, runId: fixture.directPersonal.runId } });
+        const { erasure } = await finishRunsAndEraseRequester(fixture);
+        expect(erasure).toMatchObject({ status: 'deleted' });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: fixture.directTeam.runId } }))
+            .toMatchObject({ linkedAccountId: null, workflowCustodyState: 'settled', state: 'succeeded' });
+        expect(await db.workflowRunInvocation.findUnique({ where: { id: teamWait.id } })).toEqual(teamWait);
+        expect(await db.workflowRunInvocation.findUnique({ where: { id: personalWait.id } })).toBeNull();
     });
 
     describeErasedRequesterReceipts(() => outcome);

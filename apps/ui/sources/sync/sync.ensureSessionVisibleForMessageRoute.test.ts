@@ -494,6 +494,62 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(transport.read()).toEqual({});
     });
 
+    it.each(['pending', 'retained'] as const)('opens an encrypted scheduled reply after a %s details-only read', async (detailsState) => {
+        const sessionId = `scheduled-reply-${detailsState}`;
+        const fixture = await createEncryptedSessionFixture(sessionId);
+        await applyEncryptedHomeForSessionListTest(fixture.credentials);
+        const { sync } = await import('./sync');
+        const { buildSessionTurnsProjectionV1 } = await import('@happier-dev/protocol/sessions/turns/sessionTurnV1');
+        const writer = fixture.encryption;
+        await writer.initializeSessions(new Map([[sessionId, fixture.dataKey]]));
+        const answer = 'Scheduled work is complete';
+        const encrypted = await writer.getSessionEncryption(sessionId)!.encryptRaw({
+            role: 'agent', content: { type: 'output', data: {
+                type: 'assistant', uuid: 'scheduled-answer',
+                message: { role: 'assistant', content: [{ type: 'text', text: answer }] },
+            } },
+        });
+        const row = { ...createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, seq: 3 }), ...fixture.row };
+        const detailsRequested = createDeferred<void>();
+        const releaseDetails = createDeferred<void>();
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) {
+                detailsRequested.resolve();
+                await releaseDetails.promise;
+                return Response.json({ session: row });
+            }
+            if (path === `/v1/sessions/${sessionId}/turns`) {
+                return Response.json(buildSessionTurnsProjectionV1({ sessionId, updatedAt: row.updatedAt, turns: [] }));
+            }
+            if (path.startsWith(`/v1/sessions/${sessionId}/messages`)) {
+                return Response.json({ messages: [{
+                    id: 'scheduled-answer', localId: null, sidechainId: null, seq: 3,
+                    content: { t: 'encrypted', c: encrypted }, createdAt: 2, updatedAt: 2,
+                }], hasMore: false, nextBeforeSeq: null, nextAfterSeq: null });
+            }
+            return undefined;
+        });
+        const serverId = getActiveServerSnapshot().serverId;
+        const details = sync.ensureSessionVisibleForMessageRoute(sessionId, {
+            serverId, includeTurnsProjection: true, hydrateMessages: false,
+        });
+        onTestFinished(() => { releaseDetails.resolve(); });
+        await detailsRequested.promise;
+        if (detailsState === 'retained') {
+            releaseDetails.resolve();
+            await expect(details).resolves.toMatchObject({ kind: 'available' });
+        }
+        const open = sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, includeTurnsProjection: true });
+        releaseDetails.resolve();
+        await expect(details).resolves.toMatchObject({ kind: 'available' });
+        await expect(open).resolves.toMatchObject({ kind: 'available' });
+        const queues = Reflect.get(sync, 'messagesSync') as ReadonlyMap<string, { awaitQueue(): Promise<void> }>;
+        await queues.get(sessionId)?.awaitQueue();
+        expect(readStoredSessionMessages(storage.getState(), sessionId)).toEqual([
+            expect.objectContaining({ kind: 'agent-text', text: answer }),
+        ]);
+    });
+
     it.each(['title-first', 'title-settles-after-route'] as const)('reveals a deep-linked Session without re-reading it after its title read and route read (%s)', async (order) => {
         const sessionId = `deeplink-reveal-${order}`;
         const titleResponse = createDeferred<void>();
@@ -1836,8 +1892,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(result).toMatchObject({
             ok: true,
             view: 'awareness', projectionVersion: 1, nextCursor: null, hasNext: false,
-            metadataUpgradeRequiredCount: 1,
-            sessions: [{ sessionId: 'voice-awareness', lifecycle: 'failed', address: { serverId: home.id, sessionId: 'voice-awareness' } }],
+            metadataUpgradeRequiredCount: 1, serverId: home.id,
+            sessions: [{ sessionId: 'voice-awareness', lifecycle: 'failed' }],
         });
         storage.setState({ socketStatus: 'connected' });
         const { acquireAdmittedSessionReferenceCorpusOptions } = await import('@/voice/tools/actionImpl/admittedSessionReferenceCorpus');
@@ -1950,6 +2006,39 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(result).not.toHaveProperty('messageCounts');
     });
 
+    it('lets Voice read an unopened Session shared with view-only access', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://voice-recipient.example.test', name: 'Recipient Home' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest({ token: tokenForSub('voice-recipient') });
+        const sessionId = 'shared-voice-read';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, accessLevel: 'view',
+            access: { ...createSessionAccessFixture('view'), sources: [{ kind: 'direct', shareId: 'owner-grant' }] },
+        }));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            return Response.json({
+                messages: [{
+                    id: 'owners-message', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'The shared runbook is ready.' } } },
+                }],
+                hasMore: false, nextBeforeSeq: null, nextAfterSeq: null,
+            });
+        });
+        expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+        const tools = createVoiceToolHandlers({
+            resolveSessionId: explicit => explicit ?? sessionId,
+            currentSessionAddress: { serverId: home.id, sessionId },
+        });
+        const result = await tools.getSessionTranscript({ sessionId, limit: 1 }, { serverId: home.id });
+        expect(JSON.parse(result)).toMatchObject({
+            ok: true, sessionId, items: [{ id: 'owners-message', text: 'The shared runbook is ready.' }],
+        });
+        expect(requestMock.mock.calls.map(([path]) => path.split('?')[0])).toContain(`/v2/sessions/${sessionId}`);
+    });
+
     it.each([true, false])('settles a cold activity recap with delivered worker update %s', async (hasUpdate) => {
         const home = await upsertServerProfile({ serverUrl: 'https://activity-recap.example.test', name: 'Activity recap' });
         await setActiveServerId(home.id, { scope: 'device' });
@@ -1982,7 +2071,16 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const expected = hasUpdate
             ? { status: 'ready', recap: { source: 'worker_update', body: 'The runbook is ready.', workerSessionId: 'worker' } }
             : { status: 'empty', recap: null };
-        await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
+        const result = await recap();
+        expect(result).toMatchObject({ ok: true, result: expected });
+        if (hasUpdate) {
+            const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+            const args = { actionId: 'session.activity.get', input: { sessionId, view: 'recap' } } as const;
+            const [delivered] = projectVoiceToolResultsForDelivery([{ t: 'action_execute', args, result }], {
+                shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false,
+            });
+            expect(delivered.result).toMatchObject({ summary: expect.stringMatching(/recent.*older/i) });
+        }
         expect(bodyReads).toBe(1);
         expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
 
@@ -1994,6 +2092,36 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const readsAfterOpening = bodyReads;
         await expect(recap()).resolves.toMatchObject({ ok: true, result: expected });
         expect(bodyReads).toBe(readsAfterOpening);
+    });
+
+    it('tells Voice when an empty recap only covers recent transcript messages', async () => {
+        const home = await upsertServerProfile({ serverUrl: 'https://bounded-recap.example.test', name: 'Bounded recap' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await applySelectedHomeForSessionListTest();
+        const sessionId = 'bounded-recap';
+        const row = createPlainSessionByIdResponseFixture(createSessionFixture({
+            id: sessionId, seq: 101,
+        }, { memoryEnabled: false }));
+        requestMock.mockImplementation(async (path: string) => {
+            if (path.split('?')[0] === `/v2/sessions/${sessionId}`) return Response.json(row);
+            if (path.split('?')[0] !== `/v1/sessions/${sessionId}/messages`) return undefined;
+            return Response.json({
+                messages: Array.from({ length: 100 }, (_, i) => ({
+                    id: `message-${i + 2}`, seq: i + 2, localId: null, sidechainId: null, createdAt: i + 2, updatedAt: i + 2,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'A recent message' } } },
+                })),
+                hasMore: true, nextBeforeSeq: 2, nextAfterSeq: null,
+            });
+        });
+        const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+        const { projectVoiceToolResultsForDelivery } = await import('@/voice/context/buildVoiceToolResultsFollowUp');
+        const args = { actionId: 'session.activity.get', input: { sessionId, view: 'recap' } } as const;
+        const result = await createDefaultActionExecutor().execute(args.actionId, args.input, { surface: 'ui', serverId: home.id });
+        expect(result).toMatchObject({ ok: true, result: { status: 'empty' } });
+        const [delivered] = projectVoiceToolResultsForDelivery([{ t: 'action_execute', args, result }], {
+            shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false,
+        });
+        expect(delivered.result).toMatchObject({ summary: expect.stringMatching(/recent.*older/i) });
     });
 
     it('settles a cancelled cold recap while its transcript read waits', async () => {

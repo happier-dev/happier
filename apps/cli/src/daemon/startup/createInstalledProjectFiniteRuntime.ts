@@ -25,7 +25,6 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
 import { readKeptScopedSession } from '../sessionRegistry';
 import { startProjectMissing } from '../spawn/readRestrictedDaemonSessionEnvironment';
-import { projectScopedSessionAccountRows, readScopedSessionStartProject } from '../spawn/readScopedSessionStartProject';
 
 /** Installed composition shared by the daemon and its real ingress harness. */
 export function createInstalledProjectFiniteRuntime(params: Readonly<{
@@ -39,6 +38,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
   nativeIo: ReturnType<typeof createProjectNativeIo>;
   agentIsolation?: ProjectFiniteActionRuntime['agentIsolation'];
   plugins?: ProjectFiniteActionRuntime['plugins'];
+  readTestInboxCode?: ProjectFiniteActionRuntime['readTestInboxCode'];
   publishSetupSettlement?: ProjectFiniteActionRuntime['publishSetupSettlement'];
   successHomeDir: string;
   isCurrent(): Promise<boolean>;
@@ -74,6 +74,7 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       },
     } : {}),
     workerAdmission: admission, isCurrent: runtimeCurrent,
+    readTestInboxCode: params.readTestInboxCode,
     nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
     agentIsolation: params.agentIsolation,
     ...(params.plugins ? { plugins: params.plugins } : {}),
@@ -124,22 +125,25 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       const kept = await readKeptScopedSession(subject.sessionId);
       const requester = kept?.scopedSessionRequester;
       const start = requester?.start?.binding;
-      if (!kept || !requester || !requester.startValues?.project || !start
+      if (!kept || !requester || !start
         || start.accountId !== subject.accountId || start.custodianAccountId !== externalActionAccountId
         || start.machineId !== registeredMachineId || start.installationId !== subject.installationId
         || start.serverIdentityId !== subject.homeId || requester.homeServerIdentityId !== subject.homeId) throw unavailable();
-      if (normalizeWorkspaceRootPathV1(kept.respawn.directory) !== normalizeWorkspaceRootPathV1(request.workspace.rootPath)) throw wrongWorkspace();
+      const { projectScopedSessionAccountRows, readScopedSessionStartProject } = await import('../spawn/readScopedSessionStartProject');
       const scoped = await readScopedSessionStartProject({ token: credentials.token, serverId: finiteServerId,
         serverHttpBaseUrl: subject.serverHttpBaseUrl }, subject.sessionId, requester, signal).catch(error => {
         signal.throwIfAborted();
         if (error instanceof Error && 'code' in error && error.code === startProjectMissing.code) throw unavailable();
         throw error;
       });
+      // An explicit grant carries the selected checkout. The Project workspace owner validates the request against its rows.
+      if (!scoped.projectWorkspaceRef
+        && normalizeWorkspaceRootPathV1(kept.respawn.directory) !== normalizeWorkspaceRootPathV1(request.workspace.rootPath)) throw wrongWorkspace();
       return { accountAuthorization: projectScopedSessionAccountRows(scoped),
         resolveWorkspaceExecutionConfig: async (context, ingress) => createSentWorkspaceExecutionConfigClientV1(scoped.project.rows,
           () => !ingress.signal.aborted && !context.signal?.aborted) };
     };
-  return async (ports, ingress) => {
+  const resolve: NonNullable<ApiMachineClientLifecycleDependencies['createProjectFiniteRuntime']> = async (ports, ingress) => {
     const finiteServerHttpBaseUrl = params.finiteServerHttpBaseUrl;
     const refuse = (reason: string): null => {
       logger.debug('[ProjectFinite] Runtime resolution refused', { reason,
@@ -315,5 +319,14 @@ export function createInstalledProjectFiniteRuntime(params: Readonly<{
       }),
     };
   };
+  return Object.assign(resolve, {
+    async scopedLaunchPorts(ports: Parameters<typeof resolve>[0], signal: AbortSignal) {
+      const current = async () => !signal.aborted && await isCurrent();
+      if (!await current()) return null;
+      return { ...ports, isCurrent: current, serverId: finiteServerId, machineId: registeredMachineId,
+        serverHttpBaseUrl: params.finiteServerHttpBaseUrl, workerAdmission: admission,
+        nativeIo: params.nativeIo.commandIo, environmentIo: params.nativeIo.environmentIo,
+        agentIsolation: params.agentIsolation, successHomeDir: params.successHomeDir };
+    },
+  });
 }
-

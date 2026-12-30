@@ -3,16 +3,16 @@
 // the story of Telemetry, going back a version is the story of Deployments.
 // Not claimed on purpose: hosted storage of raw telemetry, source-map uploads, on-call rotations, a public status page.
 import * as beam from '../scenes/monitoring/beam.js';
-import * as board from '../scenes/monitoring/board.js';
+import * as bar from '../scenes/monitoring/bar.js';
+import * as buffet from '../scenes/monitoring/buffet.js';
+import * as clocks from '../scenes/monitoring/clocks.js';
 import * as drawers from '../scenes/monitoring/drawers.js';
-import * as parking from '../scenes/monitoring/parking.js';
+import { facts } from '../scenes/markup.js';
+import * as parking from '../scenes/parking.js';
 import * as queue from '../scenes/monitoring/queue.js';
-import * as seesaw from '../scenes/monitoring/seesaw.js';
 import * as shelf from '../scenes/monitoring/shelf.js';
 
 const more = (...links) => `<p class="ed-more">${links.map(([href, label]) => `<a href="${href}">${label} <span aria-hidden="true">→</span></a>`).join('')}</p>`;
-/** What belongs to a scene and doesn't need a picture of its own: points in columns, close under it. */
-const points = (...list) => `<ul class="ed-spot__pts mn-pts">${list.map((t) => `<li>${t}</li>`).join('')}</ul>`;
 
 const OTLP_CODE = {
   title: 'Send telemetry to your collector',
@@ -86,7 +86,7 @@ export default {
   hero: {
     layout: 'center',
     title: 'When something breaks,<br>you get the reason.',
-    lede: 'Happier watches your websites, servers, apps, certificates and backups. You hear about a problem once. Let an agent investigate by itself, and the reason is waiting when you open the message.',
+    lede: 'Happier watches your websites, servers, apps, certificates and backups, and every number or list you care about. You hear about a problem once. Let an agent investigate by itself, and the reason is waiting when you open the message.',
     scene: beam.html,
     mount: beam.mount,
   },
@@ -99,6 +99,21 @@ export default {
       lede: 'Five kinds of health check for your websites, certificates, ports, DNS records and scheduled jobs, and one that watches real visitors. Press one to see it fail.',
       html: shelf.html,
       mount: shelf.mount,
+      bleed: true,
+    },
+
+    {
+      type: 'custom',
+      id: 'numbers-and-lists',
+      title: 'It works.<br>Is it what you wanted?',
+      lede: 'A website can answer every time and still sell nothing. So a check can ask two things: does it work, and is this number or list the way you want&nbsp;it?',
+      html: `${buffet.html}${facts([
+        ['Anything with a number', 'Orders, sign-ups, stock, the time a page takes, a cloud bill. Or a list: customers who wait, reviews with one star.'],
+        ['Its last value, beside your limit', '15, and you wanted to know below 20. You see both without opening anything, with the last 30 looks next to them.'],
+        ['The same words for both', 'Twice in a row, told once, quiet until it’s good again, pause until Monday. What you learned for a website holds for a number.'],
+        ['Made where you see it', 'Press the bell on a chart, a list or a sentence, and say when you want to know. It then stands here with the others.'],
+      ])}${more(['/features/tell-me-when', 'Tell me when a number drops'], ['/features/tell-me-when#ideas', 'Ten things people want to hear about'])}`,
+      mount: buffet.mount,
       bleed: true,
     },
 
@@ -117,8 +132,6 @@ export default {
             '<strong>Honest about where it looked.</strong> Checks run from another Machine when available. If one runs on the host itself, Happier labels it “checked from the server itself, not from outside”, and it flags observers that went offline.',
             '<strong>Move a check, keep the rest.</strong> Move a website, port, certificate or DNS check between a Machine and your Home from its own page. The Machine keeps its other checks.',
             '<strong>Works on what’s already there.</strong> Attach any check kind to existing systemd units or Docker containers without migrating them to Happier Deployments.',
-            '<strong>Keep Uptime Kuma and Gatus.</strong> Their alerts arrive through a private link and stand beside your own checks.',
-            '<strong>Look closer.</strong> A check’s page has its last 60 results, a response curve, a 30-day calendar, and Check now for when you don’t want to wait.',
           ],
           pic: {
             lab: 'monitoring/monB-b2',
@@ -140,14 +153,14 @@ export default {
       type: 'custom',
       id: 'alerts',
       title: 'It fails 14 times.<br>You hear it once.',
-      lede: 'Say who gets the call for each check: your phone, Slack, email, or nobody. Press a check, then plug a cable in or out.',
-      html: `${board.html}${points(
-        '<strong>9 alert channels.</strong> Slack, Discord, Email, Telegram, ntfy, Microsoft Teams Workflows, Mattermost, Gotify and Pushover, plus HMAC-signed HTTPS webhooks, push notifications, Desktop Overlay and iOS Live Activities.',
-        '<strong>One outage, one Inbox item.</strong> You choose how many failures in a row count. The item changes when things change, and says so when it’s over. No alert storms.',
-        '<strong>Zero deploy false alarms.</strong> Expected downtime during your own deploys, rollbacks and reboots stays quiet in Updates, and tearing down an Environment disables its linked checks automatically.',
-        '<strong>Quiet Hours.</strong> Set as many windows as you like. Alerts that can wait do, and your lock screen can show only that something happened, never what.',
-      )}${more(['/features/channels', 'More on Channels'])}`,
-      mount: board.mount,
+      lede: 'You choose how many failures in a row count, and who is woken for each check: your phone, Slack, email, or nobody.',
+      html: `${clocks.html}${facts([
+        ['9 alert channels', 'Slack, Discord, Email, Telegram, ntfy, Microsoft Teams Workflows, Mattermost, Gotify and Pushover, plus HMAC-signed HTTPS webhooks, push notifications, Desktop Overlay and iOS Live Activities.'],
+        ['One outage, one Inbox item', 'The item changes when things change, and says so when it’s over. No alert storms.'],
+        ['Zero deploy false alarms', 'Expected downtime during your own deploys, rollbacks and reboots stays quiet in Updates, and tearing down an Environment disables its linked checks automatically.'],
+        ['Quiet Hours', 'Set as many windows as you like. Alerts that can wait do, and your lock screen can show only that something happened, never what.'],
+      ])}${more(['/features/channels', 'More on Channels'], ['/features/tell-me-when', 'Not an outage, a number? Say what to watch'])}`,
+      mount: clocks.mount,
       bleed: true,
     },
 
@@ -156,7 +169,11 @@ export default {
       id: 'vantage-trace',
       title: 'You read the reason.<br>Not the logs.',
       lede: 'Tap Investigate, or let it start by itself. Claude Code, Codex or Antigravity gets the check history, the release and the slow request, follows it down to its SQL, and tells you what it found.',
-      html: `${drawers.html}${more(['/features/telemetry', 'See Telemetry traces'], ['/features/issues', 'More on PRs and Issues'])}`,
+      html: `${drawers.html}${facts([
+        ['One request, step by step', 'POST /checkout took 2,410 ms, and SELECT … FROM orders took 1,790 ms of them. auth.verify (96 ms) and payments.charge (362 ms) had nothing to do with it.'],
+        ['The same request, with the fix', '632 ms, and 12 ms of that in the database. The agent writes the fix as a PR, and you decide what happens to it.'],
+        ['What the agent starts with', 'The checks before and after, the release that went live, the slow trace and the log lines around it, already attached. <a href="/use-cases/night-watch">Let it do that while you sleep</a>.'],
+      ])}${more(['/features/telemetry', 'See Telemetry traces'], ['/features/issues', 'More on PRs and Issues'])}`,
       mount: drawers.mount,
       bleed: true,
     },
@@ -179,8 +196,8 @@ export default {
           pic: {
             r11: 'monitoring/telemetry-tab',
             size: [1400, 1094],
-            mcrop: [600, 824, 780, 270],
-            alt: 'The Telemetry tab of an Environment: one open exception, and GET /checkout with 40 requests, 28 of them failed, 2.02 seconds on average.',
+            mcrop: [150, 316, 664, 790],
+            alt: 'The Telemetry tab of the storefront Environment, on Product: 507 unique visitors in 24 hours, up 32.4%, with visits, pageviews, bounce and conversion rate, and visitors per hour against the day before.',
           },
         },
       ],
@@ -240,15 +257,15 @@ export default {
     {
       type: 'custom',
       id: 'regressions-llm',
-      title: 'Weigh every release.',
-      lede: 'After a deploy, Happier waits, then compares equal windows from before and after it: latency, errors, and what your app’s AI calls cost. Choose what is weighed and how much you put up with.',
-      html: `${seesaw.html}${points(
-        '<strong>Post-deploy regression checks.</strong> Arm the Workflow on any instrumented Environment. After a successful deploy it waits through your observation window, and opens a diagnosis Session when a metric crosses the threshold you set.',
-        '<strong>App LLM cost accounting.</strong> Opt in per Environment to record the model and tokens of your app’s AI calls, priced from Happier’s model catalog or your own prices.',
-        '<strong>Kept separate from agent spend.</strong> Inspect Your apps beside Agents in Usage, never summed together.',
-        '<strong>Key Flow spend &amp; p95 alerts.</strong> Alert on a route’s p50/p95 latency, error rate, memory use, or AI spend over a time window.',
-      )}${more(['/features/insights#deploy-impact', 'Insights deploy comparisons'], ['/features/growth#deploy-crawls', 'Post-deploy SEO crawls'])}`,
-      mount: seesaw.mount,
+      title: 'Every release has to fit<br>under the bar.',
+      lede: 'After a deploy, Happier compares equal windows from before and after it: latency, errors, and what your app’s AI calls cost. You say how much more is fine.',
+      html: `${bar.html}${facts([
+        ['Post-deploy regression checks', 'Arm the Workflow on any instrumented Environment. After a successful deploy it waits through your observation window, and opens a diagnosis Session when a metric crosses the threshold you set.'],
+        ['App LLM cost accounting', 'Opt in per Environment to record the model and tokens of your app’s AI calls, priced from Happier’s model catalog or your own prices.'],
+        ['Kept separate from agent spend', 'Inspect Your apps beside Agents in Usage, never summed together.'],
+        ['Key Flow spend &amp; p95 alerts', 'Alert on a route’s p50/p95 latency, error rate, memory use, or AI spend over a time window.'],
+      ])}${more(['/features/insights#deploy-impact', 'Insights deploy comparisons'], ['/features/growth#deploy-crawls', 'Post-deploy SEO crawls'], ['/features/feature-flags#back', 'Switch one new thing off, without a release'])}`,
+      mount: bar.mount,
       bleed: true,
     },
 
@@ -257,11 +274,11 @@ export default {
       id: 'memory-guard',
       title: 'Memory is full.<br>The idle ones leave first.',
       lede: 'Memory Guard makes room before a computer runs out. It is off until you enable it per Machine, and it never touches work in progress.',
-      html: `${parking.html}${points(
-        '<strong>Real pressure, not a percentage.</strong> It acts only when the memory pressure the system reports (never “% RAM”) stays Elevated or Critical for 1–10 minutes.',
-        '<strong>In a fixed order.</strong> Idle browsers, then unused dev servers, then idle resumable sessions, with a 30-day reversible Activity log.',
-        '<strong>Hands off the rest.</strong> Active sessions and non-Happier processes are never touched.',
-      )}${more(['/features/machines', 'More on Machines'])}`,
+      html: `${parking.html}${facts([
+        ['Real pressure, not a percentage', 'It acts only when the memory pressure the system reports (never “% RAM”) stays Elevated or Critical for 1–10 minutes. Short peaks are left alone.'],
+        ['In a fixed order', 'Idle browsers, then unused dev servers, then idle resumable sessions. Every stop is in the Activity log with its reason, reversible for 30 days.'],
+        ['Hands off the rest', 'Working sessions, approvals that wait for you, plain terminals and anything that isn’t Happier’s: active sessions and non-Happier processes are never touched.'],
+      ])}${more(['/features/machines', 'More on Machines'])}`,
       mount: parking.mount,
       bleed: true,
     },
@@ -278,7 +295,7 @@ export default {
           label: 'Native backend & browser exceptions',
           icon: 'issue',
           title: 'Every exception becomes an issue',
-          text: 'Server exceptions become issues in PRs & Issues (Triage) with their stack, occurrences and release version. People with deploy access to the Environment can Resolve, Reopen or Ignore from Triage. A recurrence in a later release reopens the same issue marked Regressed. Browser errors go through a small route in your own app so visitors never see your token; full stacks stay on your collector, agents read minified stacks against your source, and investigations started from browser errors ask before acting.',
+          text: 'Server exceptions become issues in PRs & Issues (Triage) with their stack, occurrences and release version. Environment members and deployers can Resolve, Reopen or Ignore from Triage. Guests of the shared running app can only read its issues. A recurrence in a later release reopens the same issue marked Regressed. Browser errors go through a small route in your own app so visitors never see your token; full stacks stay on your collector, agents read minified stacks against your source, and investigations started from browser errors ask before acting.',
           pic: { code: { title: 'TypeError in POST /checkout', html: `<span class="c-sun">TypeError</span>: Cannot read properties of undefined (reading 'total')
   at applyCoupon (src/checkout/coupons.ts:88:21)
   at handler (src/routes/checkout.ts:41:9)
@@ -299,7 +316,7 @@ export default {
             size: [1440, 1300],
             density: 1,
             crop: [900, 108, 524, 640],
-            alt: 'Sentry in Happier’s Store: it brings Sentry issues into PRs & Issues, and shows what it can access before you install it.',
+            alt: 'Sentry, built into Happier: it brings Sentry issues into PRs & Issues, and its page shows what it can access.',
           },
         },
         {
@@ -322,8 +339,8 @@ export default {
           text: 'Add App vitals, Metric, Slowest routes, and 10 Machine widgets to Home, Projects, or Work Boards, and toggle inline 24 h Requests sparklines and Open issues via ⋯ Columns on Services and Monitoring.',
           pic: {
             pair: [
-              { r11: 'monitoring/app-widgets', size: [2110, 360], crop: [11, 17, 1055, 318], alt: 'App vitals widget for Rye & Co.: requests, p95 and errors, each with its sparkline.' },
-              { r11: 'monitoring/app-widgets', size: [2110, 360], crop: [1053, 17, 1055, 318], alt: 'Metric widget: p95 request time over the last 24 hours.' },
+              { r11: 'monitoring/app-widgets', size: [2160, 482], crop: [12, 23, 1058, 446], alt: 'App vitals widget for Rye & Co.: 99.9% of requests worked, with requests, p95 and errors, each with its sparkline.' },
+              { r11: 'monitoring/app-widgets', size: [2160, 482], crop: [1091, 23, 1058, 446], alt: 'Metric widget: p95 request time over the last 24 hours, at 157 ms.' },
             ],
           },
         },
@@ -388,8 +405,8 @@ export default {
       items: [
         { icon: 'pulse', title: 'Monitoring status board', text: 'Your failing checks lead under Needs you. See the latest saved check results your teammates publish for shared Environments.', href: '#uptime-checks' },
         { icon: 'check', title: 'Five kinds of health check', text: 'HTTP, certificate, TCP, DNS and heartbeat checks, plus Key flow checks on real traffic from Telemetry.', href: '#checks' },
-        { icon: 'target', title: 'Uptime Kuma & Gatus adapters', text: 'Keep your existing external monitors and route their failures straight into Happier Inbox.', href: '#uptime-checks' },
-        { icon: 'search', title: 'Check detail forensics & Check now', text: '60-check bars, 5-fact strip, response curve, 30-day calendar, and manual Check now.', href: '#incident-loop' },
+        { icon: 'target', title: 'Uptime Kuma & Gatus adapters', text: 'Keep your existing external monitors. Their alerts arrive through a private link, stand beside your own checks and go straight into Happier Inbox.', href: '#uptime-checks' },
+        { icon: 'search', title: 'Check detail forensics & Check now', text: 'A check’s page has its last 60 results as bars, a 5-fact strip, a response curve, a 30-day calendar, and Check now for when you don’t want to wait.', href: '#incident-loop' },
         { icon: 'server', title: 'Telemetry on your own collector', text: 'Traces, logs, queries and metrics from your apps, kept on one of your Machines. See the Telemetry page.', href: '/features/telemetry' },
         { icon: 'cloud', title: 'Own servers, Vercel and Cloudflare', text: 'Apps send OpenTelemetry over a private network or the collector’s HTTPS domain, with a token.', href: '#otlp-collector' },
         { icon: 'rocket', title: 'Post-deploy regression checks', text: 'Automatically compare live vs previous release latency and error rates 30 minutes after deploy.', href: '#regressions-llm' },
@@ -415,6 +432,7 @@ export default {
         { icon: 'rocket', title: 'Project Readiness widget', text: 'See deploy and health readiness right on your Project overview.', href: '/features/deployments' },
         { icon: 'clock', title: 'Backup failure & missed alerts', text: 'Catch failed or skipped nightly database backups in the same Inbox.', href: '/features/databases' },
         { icon: 'workflow', title: 'Workflows on health & exceptions', text: 'Trigger custom diagnosis or notification Workflows from any outage.', href: '/features/workflows' },
+        { icon: 'plug', title: 'Any program on a port', text: 'No systemd, no container? If it listens on a port, you can watch it like a service: there, gone, or nobody can tell.', href: '/features/servers#services-logs' },
         { icon: 'terminal', title: 'Processes & left-behind cleanup', text: 'Spot "Started by Happier" processes and clean up stragglers safely.', href: '/features/servers' },
         { icon: 'team', title: 'Team collector & issue sharing', text: 'Share collectors and native exception queues across your Team.', href: '/features/teams' },
         { icon: 'key', title: 'Heartbeat URL rotation', text: 'Rotate or revoke a leaked ping address of a Machine\'s check in one confirmed step. For a check your Home runs, delete it and add it again.' },

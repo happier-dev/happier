@@ -1,4 +1,6 @@
+import type { MachineElevationMissingProgramV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { globalGitConfigCommand } from './globalGitConfig.js';
+import { isGitConfigProgramAvailable } from './nativeGitConfig.js';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
@@ -16,6 +18,12 @@ const safeGitEnvironment = { LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_G
 async function hasLocalGitMetadata(path: string): Promise<boolean> {
     try { await lstat(join(path, '.git')); return true; }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error; }
+}
+
+function missingWorkspacePrograms(step: WorkspaceStep, programs: [MachineElevationMissingProgramV1, ...MachineElevationMissingProgramV1[]]): MachineSetupStepObservationV1 {
+    return { stepId: step.id, status: 'unavailable', reason: 'required_fact_unavailable',
+        facts: { requiredFact: 'commandExecutable', executable: programs[0], missingPrograms: programs,
+            ...(step.kind === 'pathTraversal' ? { remedy: MISSING_ACL_REMEDY } : {}) } };
 }
 
 type WorkspaceTreeEntry = { path: string; dev: number; ino: number; uid: number; gid: number; mode: number; directory: boolean };
@@ -94,10 +102,11 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
         const command = globalGitConfigCommand(step.agentUsername, args);
         return run(command.executable, command.args, { LC_ALL: 'C' });
     };
-    const checked = async (command: string, args: readonly string[]) => {
-        const result = await run(command, args, { LC_ALL: 'C' });
+    const writeAcl = async (args: readonly string[]) => {
+        const result = await run('setfacl', args, { LC_ALL: 'C' });
         if (result.errorCode === 'ENOENT') throw new MachineSetupEffectError('required_fact_unavailable', {
-            kind: 'native_effect_failed', reason: 'required_fact_unavailable', requiredFact: 'commandExecutable', remedy: MISSING_ACL_REMEDY,
+            kind: 'native_effect_failed', reason: 'required_fact_unavailable', requiredFact: 'commandExecutable',
+            missingPrograms: ['setfacl'], remedy: MISSING_ACL_REMEDY,
         });
         if (result.code !== 0) throw new MachineSetupEffectError('native_effect_failed');
     };
@@ -115,8 +124,7 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
         const user = await readLocalAccount(run, 'passwd', step.agentUsername);
         if (!user && step.state === 'absent') return { stepId: step.id, status: 'satisfied', facts: { agentUid: null } };
         const acl = await run('getfacl', ['-n', '-c', '-p', step.path], { LC_ALL: 'C' });
-        if (acl.errorCode === 'ENOENT') return { stepId: step.id, status: 'unavailable', reason: 'required_fact_unavailable',
-            facts: { requiredFact: 'commandExecutable', executable: 'getfacl', remedy: MISSING_ACL_REMEDY } };
+        if (acl.errorCode === 'ENOENT') return missingWorkspacePrograms(step, ['getfacl']);
         if (acl.code !== 0) throw new MachineSetupEffectError('required_fact_unavailable');
         const lines = parsePosixAcl(acl.stdout);
         const entry = `user:${user?.[2]}:`;
@@ -131,7 +139,16 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
     };
     return {
         async observe(step: WorkspaceStep): Promise<MachineSetupStepObservationV1> {
-            if (step.kind === 'pathTraversal') return observeTraversal(step);
+            if (step.kind === 'pathTraversal') {
+                const traversal = await observeTraversal(step);
+                if (traversal.status === 'satisfied' || traversal.facts.present === false) return traversal;
+                // Check the write tool before any reviewed mutation. Only a
+                // spawn-level absence establishes that a program is missing.
+                const writer = await run('setfacl', ['--version'], { LC_ALL: 'C' });
+                if (writer.errorCode !== 'ENOENT') return traversal;
+                return missingWorkspacePrograms(step, traversal.facts.executable === 'getfacl'
+                    ? ['getfacl', 'setfacl'] : ['setfacl']);
+            }
             await requirePath(step.path);
             const [user, group, entries, gitMetadata] = await Promise.all([
                 readLocalAccount(run, 'passwd', step.agentUsername),
@@ -139,6 +156,9 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
                 tree(step.path),
                 hasLocalGitMetadata(step.path),
             ]);
+            // Git config still runs only as the Agent. Resolve the tool without
+            // executing it, including before the Agent account is created.
+            if (gitMetadata && !isGitConfigProgramAvailable()) return missingWorkspacePrograms(step, ['git']);
             const [shared, safe] = user && gitMetadata
                 ? await Promise.all([
                     git(step, ['--get', 'core.sharedRepository']),
@@ -166,15 +186,18 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
                 if (typeof uid !== 'number') throw new MachineSetupEffectError('required_fact_unavailable');
                 // Keep the mask unchanged: removing this UID must not change
                 // another named user's or group's effective permissions.
-                await checked('setfacl', ['-n', '-x', `u:${uid}`, '--', step.path]);
+                await writeAcl(['-n', '-x', `u:${uid}`, '--', step.path]);
                 return;
             }
             await requirePath(step.path);
             const user = await readLocalAccount(run, 'passwd', step.agentUsername);
             if (!user) throw new MachineSetupEffectError('required_fact_unavailable');
             if (step.kind === 'pathTraversal') {
-                const { status, facts } = await observeTraversal(step);
-                if (status === 'satisfied') return;
+                const observation = await observeTraversal(step);
+                if (observation.status === 'satisfied') return;
+                if (observation.status === 'unavailable') throw new MachineSetupEffectError(
+                    'required_fact_unavailable', readMachineSetupObservationFailureV1(observation));
+                const { facts } = observation;
                 if (!Array.isArray(facts.acl)) throw new MachineSetupEffectError('required_fact_unavailable');
                 // setfacl would work the mask out again from every entry and so undo a chmod that shut others out.
                 const access = posixAclMaskAdmittingTraversal(facts.acl.map(String), `user:${user[2]}:`);
@@ -182,7 +205,7 @@ export function createWorkspaceAccessBackend(run: NativeRun) {
                     kind: 'native_effect_failed', reason: 'foreign_effect_conflict', requiredFact: step.kind,
                     remedy: `Letting the Agent through ${step.path} would also let others back in who are shut out now (${access.shutOut}). Remove that entry from the folder or allow it again, then try again.`,
                 });
-                await checked('setfacl', ['-n', '-m', `u:${user[2]}:--x,m::${access.mask}`, '--', step.path]);
+                await writeAcl(['-n', '-m', `u:${user[2]}:--x,m::${access.mask}`, '--', step.path]);
                 return;
             }
             const group = await readLocalAccount(run, 'group', step.group);

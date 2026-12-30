@@ -791,6 +791,7 @@ export async function readAfterOhMyPiSessionTranscript(params: Readonly<{
           'Oh My Pi external-session item continuation is outside its source record.',
         );
       }
+      skippedRecords.push({ code: NON_TRANSCRIPT_RECORD_SKIPPED_DIAGNOSTIC_CODE, position: lineStartOffset });
       if (classification.kind === 'entry') leafEntryId = classification.id;
       nextPosition = nextLineStartOffset;
       nextItemStartIndex = undefined;

@@ -11,10 +11,9 @@ import {
   type DesignAssetImportMetadataV1,
 } from '../artifacts/designAssetImportFiles.js';
 import {
-  createDesignMediaLayers,
   DESIGN_IMAGE_MIME_TYPES,
   designImageMimeFromFilename,
-  type DesignMediaSourceIntakeItem,
+  prepareDesignMediaImport,
   type DesignSvgImportMode,
 } from '../artifacts/designMediaImport.js';
 import { serializeDesignMarkup } from '../artifacts/designCode.js';
@@ -24,13 +23,12 @@ import { say, sayCount } from './designText.js';
 
 export type DesignAssetImportSelection = Readonly<{
   title: string;
-  items: readonly Readonly<{
-    media: DesignMediaSourceIntakeItem;
-    prepared: ReturnType<typeof createDesignMediaLayers>;
-    issues: readonly string[];
-    metadata?: DesignAssetImportMetadataV1;
-    originalFile?: File;
-  }>[];
+  items: readonly DesignAssetImportItem[];
+}>;
+
+export type DesignAssetImportItem = Readonly<ReturnType<typeof prepareDesignMediaImport> & {
+  metadata?: DesignAssetImportMetadataV1;
+  originalFile?: File;
 }>;
 
 type PickedFile = DesignAssetImportFileV1 & Readonly<{ originalFile?: File }>;
@@ -44,50 +42,67 @@ const diagnosticMessages: Record<DesignAssetImportDiagnosticV1['code'], string> 
 export type DesignAssetImportExecuteAction = (action: 'artifact.create', input: JsonValue,
   options: { signal: AbortSignal }) => Promise<unknown>;
 
+export type OpenDesignAssetPack = (artifactId: string, signal: AbortSignal) => Promise<void>;
+type SavedPack = Readonly<{ artifactId: string; name: string }>;
+
 type Props = Readonly<{
   signal: AbortSignal;
   defaultMode: DesignSvgImportMode;
+  initialItem?: DesignAssetImportItem;
   executeAction: DesignAssetImportExecuteAction;
   presentFailure?: PresentDesignFailure;
-  onImport(selection: DesignAssetImportSelection): Promise<boolean | void>;
+  onOpenPack?: OpenDesignAssetPack;
+  onImport(selection: DesignAssetImportSelection, onPlaced: () => void): Promise<boolean | void>;
 }>;
 
-export function DesignAssetImportPicker({ signal, defaultMode, executeAction, presentFailure, onImport }: Props) {
+export function DesignAssetImportPicker({ signal, defaultMode, initialItem, executeAction, presentFailure, onOpenPack, onImport }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
+  const pendingImport = useRef<(() => void) | undefined>(undefined);
   const radioGroup = useId();
   const [picked, setPicked] = useState<Readonly<{
     title: string;
     images: readonly PickedFile[];
     diagnostics: readonly DesignAssetImportDiagnosticV1[];
-  }>>();
+  }> | undefined>(() => {
+    if (!initialItem) return;
+    const { media, metadata, originalFile } = initialItem;
+    return {
+      title: media.label.replace(/\.[^.]+$/u, '') || media.label,
+      images: [{ path: media.label, mime: media.mime, bytes: media.bytes, source: 'selected',
+        ...(metadata ? { metadata } : {}), ...(originalFile ? { originalFile } : {}) }],
+      diagnostics: [],
+    };
+  });
   const [mode, setMode] = useState(defaultMode);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
+  const [savedPacks, setSavedPacks] = useState<readonly SavedPack[]>([]);
   const selection = useMemo(() => {
     if (!picked) return {};
     try {
       return { value: { title: picked.title, items: picked.images.map(item => {
-        const issues: string[] = [];
-        const media: DesignMediaSourceIntakeItem = { label: item.path, mime: item.mime, bytes: item.bytes, svgMode: mode,
+        if (initialItem?.media.bytes === item.bytes && initialItem.media.svgMode === mode) return initialItem;
+        const prepared = prepareDesignMediaImport({ label: item.path, mime: item.mime, bytes: item.bytes, svgMode: mode,
           ...(item.metadata?.author ? { credit: item.metadata.author } : {}),
-          ...(item.metadata?.licence ? { rights: item.metadata.licence } : {}) };
-        const prepared = createDesignMediaLayers(media, (_offset, message) => issues.push(message));
-        return { media, prepared, issues, metadata: item.metadata, originalFile: item.originalFile };
+          ...(item.metadata?.licence ? { rights: item.metadata.licence } : {}) });
+        return { ...prepared, ...(item.metadata ? { metadata: item.metadata } : {}), ...(item.originalFile ? { originalFile: item.originalFile } : {}) };
       }) } };
     } catch (reason) {
       return { error: errorMessage(reason, say('plugins.design.ui.theAssetsCouldNotBe', 'The assets could not be read.')) };
     }
-  }, [picked, mode]);
+  }, [picked, mode, initialItem]);
   const issueCount = selection.value?.items.reduce((count, item) => count + item.issues.length, 0) ?? 0;
   const hasSvg = picked?.images.some(item => item.mime === 'image/svg+xml') ?? false;
 
   async function read(files: readonly File[], folder: boolean) {
+    pendingImport.current = undefined;
     setBusy(true);
     setPicked(undefined);
     setError(undefined);
     setNotice(undefined);
+    setSavedPacks([]);
     try {
       const inputs = folder ? files.filter(file => designImageMimeFromFilename(file.name)) : files;
       if (inputs.length === 0) throw new Error(say('plugins.design.ui.theSelectedFolderHasNo', 'The selected folder has no supported images.'));
@@ -110,12 +125,19 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     if (!selection.value || busy) return;
     setBusy(true);
     setError(undefined);
+    const placed = () => {
+      if (signal.aborted || pendingImport.current !== placed) return;
+      pendingImport.current = undefined;
+      setPicked(undefined);
+      setError(undefined);
+    };
+    pendingImport.current = placed;
     try {
-      if (await onImport(selection.value) !== false && !signal.aborted) setPicked(undefined);
+      if (await onImport(selection.value, placed) !== false) placed();
     } catch (reason) {
       if (signal.aborted) return;
       const message = await failureText(reason, say('plugins.design.ui.theAssetsCouldNotBeImported', 'The assets could not be imported.'), presentFailure, signal);
-      if (!signal.aborted) setError(message);
+      if (!signal.aborted && pendingImport.current === placed) setError(message);
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -134,6 +156,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
     const data = new FormData(form);
     const name = String(data.get('name') ?? '').trim();
     const licence = String(data.get('licence') ?? '').trim();
+    const packs: SavedPack[] = [];
     try {
       const itemType = RegistryAssetItemTypeV1Schema.parse(data.get('type'));
       const groups = new Map<string, { metadata: DesignAssetImportMetadataV1 | undefined; items: DesignAssetPackSaveInputV1['items'][number][] }>();
@@ -148,8 +171,9 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
       let index = 0;
       for (const { metadata, items } of groups.values()) {
         const importedLicence = metadata?.licence;
+        const packName = groups.size === 1 ? name : `${name} — ${metadata?.author?.text ?? metadata?.licence?.label ?? ++index}`;
         const input = createDesignAssetPackArtifactInput({
-          name: groups.size === 1 ? name : `${name} — ${metadata?.author?.text ?? metadata?.licence?.label ?? ++index}`,
+          name: packName,
           itemType, items,
           ...(licence ? { licence: importedLicence?.label === licence ? importedLicence : { label: licence } }
             : importedLicence ? { licence: importedLicence } : {}),
@@ -159,11 +183,30 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
         if (signal.aborted) return;
         if (isPluginActionApprovalRequestCreated(created)) throw new Error(say('plugins.design.ui.approveTheRequestToFinish', 'Approve the request to finish saving the Asset Pack.'));
         if (!isRecord(created) || typeof created.artifactId !== 'string') throw new Error(say('plugins.design.ui.theSavedAssetPackCould', 'The saved Asset Pack could not be confirmed.'));
+        packs.push({ artifactId: created.artifactId, name: packName });
       }
       setNotice(say('plugins.design.ui.savedToYourLibrary', '{name} saved to Your library.', { name }));
       setPicked(undefined);
     } catch (reason) {
       if (!signal.aborted) setError(errorMessage(reason, say('plugins.design.ui.theAssetPackCouldNot', 'The Asset Pack could not be saved.')));
+    } finally {
+      if (!signal.aborted) {
+        setSavedPacks(packs);
+        setBusy(false);
+      }
+    }
+  }
+
+  async function openPack(artifactId: string) {
+    if (!onOpenPack || busy) return;
+    setBusy(true);
+    setError(undefined);
+    try {
+      await onOpenPack(artifactId, signal);
+    } catch (reason) {
+      if (signal.aborted) return;
+      const message = await failureText(reason, say('plugins.design.ui.theItemCouldNotBe', 'The item could not be opened.'), presentFailure, signal);
+      if (!signal.aborted) setError(message);
     } finally {
       if (!signal.aborted) setBusy(false);
     }
@@ -212,6 +255,11 @@ export function DesignAssetImportPicker({ signal, defaultMode, executeAction, pr
       </DesignForm> : <p>{say('plugins.design.ui.gifFilesCanBeImported', 'GIF files can be imported into a design. Choose PNG, JPEG, WebP or SVG files to save an Asset Pack.')}</p>}
     </div> : null}
     {notice ? <p role="status">{notice}</p> : null}
+    {onOpenPack ? savedPacks.map(pack => (
+      <button key={pack.artifactId} type="button" className="dce-btn secondary" disabled={busy} onClick={() => void openPack(pack.artifactId)}>
+        {say('plugins.design.ui.openPack', 'Open pack')}{savedPacks.length > 1 ? ` · ${pack.name}` : null}
+      </button>
+    )) : null}
     {error || selection.error ? <p role="alert">{error ?? selection.error}</p> : null}
   </>;
 }

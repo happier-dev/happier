@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { bindSessionAccessActionHttpRequestV1 } from '@happier-dev/protocol/actions/sessionAccessActionFamily';
 import { SessionAccessGrantSetActionInputV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import {
@@ -124,6 +125,10 @@ async function updateSessionShareStatementForRow(
       ...(params.signal ? { signal: params.signal } : {}),
     });
     if (!session || session.encryptionMode === 'plain') return;
+    // Only an access manager may write the statement; name that refusal instead of the failed metadata write.
+    if (params.change !== 'retainTeams' && params.change.kind === 'add' && session.effectiveAccess?.capabilities.manageAccess === false) {
+      throw new SessionAccessGrantEnvelopeHostError('session_access_forbidden');
+    }
     if (!provenSession) {
       const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session, signal: params.signal, history });
       if (!opened) return;
@@ -158,10 +163,8 @@ async function updateSessionShareStatementForRow(
  *
  * The Home's audience census is the only worklist, so the history horizon, removal and
  * recipient readiness stay its decisions; a wake carries no recipient. Sealed bytes are
- * all the Home receives. Recipients stay pending unless the key opens this Session's own
- * metadata and that metadata holds a key holder's statement naming a Team; one that names only
- * people releases nothing here. This proves key possession only: the Home still decides who is
- * in that Team.
+ * all the Home receives. The shared pass checks the key holder's statement in the Session's
+ * own metadata before preparing each recipient's envelope.
  */
 export async function prepareSessionRecipientEnvelopes(params: Readonly<{
   credentials: StoredCredentials;
@@ -187,8 +190,7 @@ export async function prepareSessionRecipientEnvelopes(params: Readonly<{
         signal: params.signal,
       });
       if (!session) return null;
-      const opened = await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session });
-      return opened?.sharedMetadata.teamShareStatementV1?.teamIds.length ? opened : null;
+      return await openSessionDataEncryptionKeyForReseal({ credential: params.credentials, session });
     },
   });
   // A recipient without a signed current key stays owed at the Home; record only the count.
@@ -226,6 +228,10 @@ export async function materializeSessionAccessGrantEnvelope(params: Readonly<{
   repairActionId?: 'session.access.layout.update';
 }>> {
   const logical = SessionAccessGrantSetActionInputV1Schema.parse(params.input);
+  if (logical.atLeastView && (params.serverFeaturesSnapshot?.status !== 'ready'
+    || readServerEnabledBit(params.serverFeaturesSnapshot.features, 'sharing.sessionMinimumView') !== true)) {
+    throw new SessionAccessGrantEnvelopeHostError('session_access_sharing_unavailable');
+  }
   if (logical.subject.kind !== 'account') {
     if (params.credentials?.token === params.token) {
       await updateSessionShareStatement({

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -7,8 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { writePersonalHomeServerArtifactCapability } from '../firstPartyRuntime/personalHome/artifactContract.js';
+import { erasePersonalHomeData } from '../firstPartyRuntime/personalHome/erase.js';
+import { readConfiguredPersonalHomeRuntimeLayout } from '../firstPartyRuntime/personalHome/layout.js';
+import { withPersonalHomeOperationLock } from '../firstPartyRuntime/personalHome/lock.js';
 import { resolveRelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js';
-import { installOrUpdateRelayRuntimeLocal } from '../firstPartyRuntime/relayRuntimeInstall.js';
+import { installOrUpdateRelayRuntimeLocal, RelayRuntimeInstallRollbackIncompleteError } from '../firstPartyRuntime/relayRuntimeInstall.js';
 import { parseEnvText } from '../firstPartyRuntime/selfHostServerEnv.js';
 import { buildServiceDefinition } from '../service/index.js';
 import { createRelayHostEngine, PersonalHomeRuntimeClassificationRequiredError } from './relayHostEngine.js';
@@ -19,6 +22,24 @@ vi.mock('node:os', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:os')>(),
   homedir: () => host.homeDir,
 }));
+const runtimeFiles = vi.hoisted(() => ({
+  beforeBackup: vi.fn<() => Promise<void>>(),
+  afterRename: vi.fn<(source: string, destination: string) => Promise<void>>(),
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    async mkdtemp(prefix: string) {
+      if (prefix.endsWith('/.relay-runtime-backup-')) await runtimeFiles.beforeBackup();
+      return actual.mkdtemp(prefix);
+    },
+    async rename(source: string, destination: string) {
+      await actual.rename(source, destination);
+      await runtimeFiles.afterRename(source, destination);
+    },
+  };
+});
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawnSync: host.spawnSync,
@@ -41,9 +62,12 @@ const remoteUnavailable = {
   installRemoteComponent: unexpectedRemote,
 };
 
+type ReleasedInstallLayout = 'legacy-preview' | 'custom-storage' | 'fresh'
+  | 'external-config' | 'external-config-with-root-move';
+
 async function withReleasedInstall(
   run: (fixture: Awaited<ReturnType<typeof writeReleasedInstall>>) => Promise<void>,
-  layout?: 'legacy-preview' | 'custom-storage' | 'fresh',
+  layout?: ReleasedInstallLayout,
 ) {
   const homeDir = await mkdtemp(join(tmpdir(), 'relay-released-install-'));
   host.homeDir = homeDir;
@@ -63,18 +87,28 @@ async function withReleasedInstall(
   }
 }
 
-async function writeReleasedInstall(homeDir: string, layout?: 'legacy-preview' | 'custom-storage' | 'fresh') {
-  const options = { platform: 'linux', channel: 'stable', mode: 'user', homeDir } as const;
-  const defaults = resolveRelayRuntimeDefaults(options);
+async function writeReleasedInstall(homeDir: string, layout?: ReleasedInstallLayout) {
+  const rootMoves = layout === 'external-config-with-root-move';
+  const configOutside = layout === 'external-config' || rootMoves;
+  const options = { platform: 'linux', channel: rootMoves ? 'preview' : 'stable', mode: 'user', homeDir } as const;
+  const canonical = resolveRelayRuntimeDefaults(options);
+  const oldRoot = rootMoves ? join(homeDir, 'old-preview') : canonical.installRoot;
+  const defaults = {
+    ...canonical,
+    installRoot: oldRoot,
+    configDir: configOutside ? join(homeDir, 'old-settings') : canonical.configDir,
+    dataDir: rootMoves ? join(oldRoot, 'data') : canonical.dataDir,
+    logDir: rootMoves ? join(oldRoot, 'logs') : canonical.logDir,
+  };
   const statePath = join(defaults.installRoot, 'self-host-state.json');
   const envPath = join(defaults.configDir, 'server.env');
   const installedBinary = join(defaults.installRoot, 'bin', 'happier-server');
   const dataDir = layout === 'custom-storage' ? join(homeDir, 'storage') : defaults.dataDir;
-  const databasePath = join(dataDir, 'happier-server-light.sqlite');
+  const databasePath = join(dataDir, configOutside ? 'existing-home.sqlite' : 'happier-server-light.sqlite');
   const secretPath = join(dataDir, 'handy-master-secret.txt');
   const candidateBinary = join(homeDir, 'payload', 'happier-server');
   // Released relayRuntimeInstall.ts writes this state and launches the binary from bin/.
-  const state = { channel: layout === 'legacy-preview' ? 'preview' : 'stable', mode: 'user', version: 'v0.2.28', updatedAt: '2026-01-01T00:00:00.000Z' };
+  const state = { channel: layout === 'legacy-preview' ? 'preview' : options.channel, mode: 'user', version: 'v0.2.28', updatedAt: '2026-01-01T00:00:00.000Z' };
   const env = {
     PORT: port,
     HAPPIER_SERVER_HOST: address,
@@ -97,7 +131,7 @@ async function writeReleasedInstall(homeDir: string, layout?: 'legacy-preview' |
       label: defaults.serviceName,
       description: `Happier Relay Runtime (${defaults.serviceName})`,
       programArgs: [installedBinary],
-      protectEnv: true,
+      protectEnv: !configOutside,
       workingDirectory: defaults.installRoot,
       env,
       stdoutPath: join(defaults.logDir, 'server.out.log'),
@@ -138,6 +172,109 @@ describe.skipIf(process.platform !== 'linux')('updating a released managed relay
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
     vi.resetAllMocks();
+  });
+
+  it.each(['external-config', 'external-config-with-root-move'] as const)(
+    'refuses a completed Home with %s before touching the incumbent',
+    async (layout) => {
+      await withReleasedInstall(async ({ options, defaults, statePath, envPath, installedBinary, databasePath, candidateBinary, service }) => {
+        const previousSettings = await readFile(envPath, 'utf8');
+        const previousState = await readFile(statePath, 'utf8');
+        const previousDatabase = await readFile(databasePath);
+        const expectedEnvPath = join(defaults.installRoot, 'config', 'server.env');
+
+        await expect(installOrUpdateRelayRuntimeLocal({
+          ...options, serverBinaryPath: candidateBinary, version: '0.3.0', runServiceCommands: true, skipHealthCheck: true,
+        })).rejects.toMatchObject({
+          code: 'RELAY_RUNTIME_SETTINGS_MISSING',
+          envPath: expectedEnvPath,
+          message: expect.stringContaining(expectedEnvPath),
+        });
+
+        await expect(readFile(statePath, 'utf8')).resolves.toBe(previousState);
+        await expect(readFile(envPath, 'utf8')).resolves.toBe(previousSettings);
+        await expect(readFile(installedBinary, 'utf8')).resolves.toContain('# installed');
+        await expect(readFile(service.path, 'utf8')).resolves.toBe(service.contents);
+        await expect(readFile(databasePath)).resolves.toEqual(previousDatabase);
+        await expect(readFile(expectedEnvPath)).rejects.toMatchObject({ code: 'ENOENT' });
+        expect(host.spawnSync.mock.calls.some(([, args]) =>
+          args?.some((arg: string) => ['stop', 'disable', 'enable', 'restart'].includes(arg)))).toBe(false);
+      }, layout);
+    },
+  );
+
+  it('updates a generic Home whose data directory is outside its root', async () => {
+    await withReleasedInstall(async ({ options, databasePath, candidateBinary, service }) => {
+      await installOrUpdateRelayRuntimeLocal({
+        ...options, serverBinaryPath: candidateBinary, version: '0.3.0', runServiceCommands: true, skipHealthCheck: true,
+      });
+      const serviceEnv = await readFile(service.path.replace(/\.service$/u, '.env'), 'utf8');
+      expect(serviceEnv).toContain(`PORT="${port}"`);
+      expect(serviceEnv).toContain(`DATABASE_URL="file:${databasePath}"`);
+    }, 'custom-storage');
+  });
+
+  it.each(['ordinary', 'Personal'] as const)('resumes a first %s Home install interrupted before server.env', { timeout: 15_000 }, async (kind) => {
+    await withReleasedInstall(async ({ candidateBinary, installedBinary, statePath, envPath }) => {
+      const purpose = kind === 'Personal' ? { kind: 'personal-home', canonicalServerUrl: publicUrl } as const : undefined;
+      // The payload can have been copied before settings and the final state are written.
+      await mkdir(dirname(installedBinary), { recursive: true });
+      await copyFile(candidateBinary, installedBinary);
+      if (purpose) {
+        await writePersonalHomeServerArtifactCapability(dirname(candidateBinary));
+        await writeFile(statePath, JSON.stringify({ purpose }));
+      }
+      host.spawnSync.mockReturnValue({ status: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n', stderr: '' });
+      const engine = createRelayHostEngine({
+        ...remoteUnavailable,
+        resolveLocalInstallVersion: async () => '0.3.0',
+        localInstallPolicy: { runServiceCommands: false, skipHealthCheck: true },
+      });
+
+      await expect(engine.installOrUpdate({
+        target: { kind: 'local' },
+        selfHostRelayBinaryOverride: candidateBinary,
+        ...(purpose ? { purpose } : {}),
+        env: { PORT: port },
+      })).resolves.toMatchObject({ relayUrl: publicUrl });
+      expect(parseEnvText(await readFile(envPath, 'utf8'))).toMatchObject({ PORT: port });
+      expect(JSON.parse(await readFile(statePath, 'utf8'))).toMatchObject({ version: '0.3.0', updatedAt: expect.any(String) });
+    }, 'fresh');
+  });
+
+  it('creates a Personal Home again after erase leaves the installer state', async () => {
+    await withReleasedInstall(async ({ options, defaults, candidateBinary, envPath, statePath }) => {
+      await writePersonalHomeServerArtifactCapability(dirname(candidateBinary));
+      host.spawnSync.mockReturnValue({ status: 0, stdout: 'LoadState=not-found\nActiveState=inactive\nSubState=dead\n', stderr: '' });
+      const engine = createRelayHostEngine({
+        ...remoteUnavailable,
+        resolveLocalInstallVersion: async () => '0.3.0',
+        localInstallPolicy: { runServiceCommands: false, skipHealthCheck: true },
+      });
+      const create = {
+        target: { kind: 'local' },
+        selfHostRelayBinaryOverride: candidateBinary,
+        purpose: { kind: 'personal-home', canonicalServerUrl: publicUrl },
+        env: { PORT: port },
+      } as const;
+
+      await expect(engine.installOrUpdate(create)).resolves.toMatchObject({ relayUrl: publicUrl });
+      const layout = await readConfiguredPersonalHomeRuntimeLayout({ ...options, defaults });
+      await writeHomeData(layout.databasePath, layout.masterSecretPath);
+      const completedState = await readFile(statePath, 'utf8');
+      await expect(withPersonalHomeOperationLock(layout.dataDir, 'erase', () =>
+        erasePersonalHomeData({ layout, operationLeaseHeld: true, userHomeDir: options.homeDir }),
+      )).resolves.toMatchObject({ outcome: 'completed' });
+      await expect(readFile(layout.databasePath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(envPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      await expect(readFile(statePath, 'utf8')).resolves.toBe(completedState);
+
+      await expect(engine.installOrUpdate(create)).resolves.toMatchObject({ relayUrl: publicUrl });
+      expect(parseEnvText(await readFile(envPath, 'utf8'))).toMatchObject({ PORT: port });
+      await expect(engine.readStatus({ target: create.target })).resolves.toMatchObject({
+        installed: true, purpose: create.purpose,
+      });
+    }, 'fresh');
   });
 
   it.each(['relay host install', 'home create', '0.2.28'] as const)('reinstalls a retained Home from %s', async (source) => {
@@ -331,6 +468,125 @@ describe.skipIf(process.platform !== 'linux')('updating a released managed relay
       await expect(readFile(join(updated.dataDir, 'handy-master-secret.txt'), 'utf8')).resolves.toBe('fixture-secret');
       if (stableInstalledSince) await expect(readFile(databasePath, 'utf8')).resolves.toBe('stable-database');
     }, 'legacy-preview');
+  });
+
+  describe('rolling back a moved preview Home', () => {
+    type ReleasedInstall = Awaited<ReturnType<typeof writeReleasedInstall>>;
+
+    async function prepareMove(fixture: ReleasedInstall, kind: 'owned-current-lane' | 'legacy-unsuffixed') {
+      const options = { ...fixture.options, channel: 'preview' } as const;
+      const canonical = resolveRelayRuntimeDefaults(options);
+      if (kind === 'legacy-unsuffixed') {
+        return { ...fixture, options, canonical, originalRoot: fixture.defaults.installRoot, serviceName: fixture.defaults.serviceName };
+      }
+
+      const originalRoot = join(options.homeDir, 'old-preview');
+      await rename(fixture.defaults.installRoot, originalRoot);
+      const installedBinary = join(originalRoot, 'bin', 'happier-server');
+      const envPath = join(originalRoot, 'config', 'server.env');
+      const envText = (await readFile(envPath, 'utf8')).replaceAll(fixture.defaults.installRoot, originalRoot);
+      await writeFile(envPath, envText);
+      const service = buildServiceDefinition({
+        backend: 'systemd-user',
+        homeDir: options.homeDir,
+        spec: {
+          label: canonical.serviceName,
+          description: `Happier Self-Host (${canonical.serviceName})`,
+          workingDirectory: originalRoot,
+          programArgs: [installedBinary],
+          env: parseEnvText(envText),
+        },
+      });
+      await rm(fixture.service.path);
+      await writeFile(service.path, service.contents);
+      return { ...fixture, options, canonical, originalRoot, installedBinary, envPath, service, serviceName: canonical.serviceName };
+    }
+
+    async function expectOldServiceRestored(move: Awaited<ReturnType<typeof prepareMove>>) {
+      const env = parseEnvText(await readFile(move.envPath, 'utf8'));
+      await expect(readFile(move.installedBinary, 'utf8')).resolves.toContain('# installed');
+      await expect(readFile(move.service.path, 'utf8')).resolves.toContain(`ExecStart=${move.installedBinary}`);
+      const serviceEnv = await readFile(move.service.path.replace(/\.service$/u, '.env'), 'utf8');
+      expect(serviceEnv).toContain(`PORT="${port}"`);
+      expect(serviceEnv).toContain(`DATABASE_URL="${env.DATABASE_URL}"`);
+      expect(serviceEnv).toContain(`HAPPIER_SERVER_LIGHT_DATA_DIR="${join(move.originalRoot, 'data')}"`);
+      expect(serviceEnv).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED="0"');
+      const unit = `${move.serviceName}.service`;
+      const commands = host.spawnSync.mock.calls
+        .filter(([cmd, args]) => cmd === 'systemctl' && args?.includes(unit))
+        .map(([, args]) => args);
+      expect(commands.slice(-2)).toEqual([
+        ['--user', 'enable', unit],
+        ['--user', 'restart', unit],
+      ]);
+    }
+
+    it.each(['owned-current-lane', 'legacy-unsuffixed'] as const)(
+      'starts the previous %s service with its saved settings when backup fails after the move',
+      async (kind) => {
+        await withReleasedInstall(async (fixture) => {
+          const move = await prepareMove(fixture, kind);
+          const settingsBefore = await readFile(move.envPath, 'utf8');
+          const backupFailure = new Error('test backup could not be created');
+          runtimeFiles.beforeBackup.mockImplementationOnce(async () => {
+            await expect(readFile(move.envPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(join(move.canonical.configDir, 'server.env'), 'utf8')).resolves.toBe(settingsBefore);
+            throw backupFailure;
+          });
+
+          await expect(installOrUpdateRelayRuntimeLocal({
+            ...move.options, serverBinaryPath: move.candidateBinary, version: '0.3.0', runServiceCommands: true,
+          })).rejects.toBe(backupFailure);
+
+          await expect(readFile(move.envPath, 'utf8')).resolves.toBe(settingsBefore);
+          await expectOldServiceRestored(move);
+        }, 'legacy-preview');
+      },
+    );
+
+    it('restarts the released preview service from its custom root after candidate health fails', async () => {
+      await withReleasedInstall(async (fixture) => {
+        const move = await prepareMove(fixture, 'owned-current-lane');
+        const settingsBefore = await readFile(move.envPath, 'utf8');
+        vi.stubEnv('HAPPIER_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS', '1');
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+
+        await expect(installOrUpdateRelayRuntimeLocal({
+          ...move.options, serverBinaryPath: move.candidateBinary, version: '0.3.0', runServiceCommands: true,
+          env: { AUTH_ANONYMOUS_SIGNUP_ENABLED: '1' },
+        })).rejects.toThrow(/relay runtime did not become healthy/);
+
+        await expect(readFile(move.envPath, 'utf8')).resolves.toBe(settingsBefore);
+        await expectOldServiceRestored(move);
+      }, 'legacy-preview');
+    });
+
+    it('keeps the backup and leaves the old service stopped when its restored settings are missing', async () => {
+      await withReleasedInstall(async (fixture) => {
+        const move = await prepareMove(fixture, 'legacy-unsuffixed');
+        runtimeFiles.afterRename.mockImplementation(async (source, destination) => {
+          if (source === move.canonical.installRoot && destination === move.originalRoot) await rm(move.envPath);
+        });
+        vi.stubEnv('HAPPIER_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS', '1');
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+
+        const outcome = await installOrUpdateRelayRuntimeLocal({
+          ...move.options, serverBinaryPath: move.candidateBinary, version: '0.3.0', runServiceCommands: true,
+        }).catch((error: unknown) => error);
+        expect(outcome).toBeInstanceOf(RelayRuntimeInstallRollbackIncompleteError);
+        if (!(outcome instanceof RelayRuntimeInstallRollbackIncompleteError)) throw outcome;
+        expect(outcome.originalError).toMatchObject({ message: expect.stringContaining('relay runtime did not become healthy') });
+        expect(outcome.message).toContain(move.envPath);
+        expect(outcome.recoveryArtifacts.runtimeBackupRoot).toBeDefined();
+        await expect(readFile(join(outcome.recoveryArtifacts.runtimeBackupRoot!, 'payload', 'bin', 'happier-server'), 'utf8'))
+          .resolves.toContain('# installed');
+        await expect(readFile(move.service.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(move.service.path.replace(/\.service$/u, '.env'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const oldUnit = `${move.serviceName}.service`;
+        expect(host.spawnSync.mock.calls.some(([, args]) => args?.includes(oldUnit)
+          && (args.includes('enable') || args.includes('restart')))).toBe(false);
+      }, 'legacy-preview');
+    });
   });
 
   it('restores the older root and its service configuration after a failed migration, then retries', async () => {

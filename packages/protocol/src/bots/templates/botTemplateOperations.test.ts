@@ -158,6 +158,26 @@ describe('template Actions through the executor', () => {
     expect(startedBeforeEitherSettled).toEqual([selected.skillId, alsoSelected.skillId]);
   });
 
+  it("starts a first draft with the source Bot's own face and keeps what the author chose afterwards", async () => {
+    const f = fixture({ readSourceMetadata: () => ({ botFace: { seed: 'harbor', body: 'cat', pet: { kind: 'accountPet', accountPetId: 'my-moss' } } }) });
+    expect(await f.run('template.draft', { sourceSessionRef, content })).toMatchObject({ ok: true, result: {
+      summary: { identity: { name: 'Helper', face: { seed: 'harbor', body: 'cat' } } } } });
+    const readFace = async () => {
+      const stored = await f.boundary.forAccount('author').read(draftId);
+      const artifact = stored && readBotTemplateArtifactV1(stored);
+      return artifact?.state === 'draft' ? artifact.content.identity.face : null;
+    };
+    // The person's own pet stays with them; the copy carries the face underneath.
+    expect(await readFace()).toEqual({ seed: 'harbor', body: 'cat' });
+    expect(await f.run('template.draft', { sourceSessionRef, content, expectedRevision: { headerVersion: 1, bodyVersion: 1 } }))
+      .toMatchObject({ ok: true });
+    expect(await readFace()).toBeUndefined();
+    // A copied template without a face doesn't take one from the Bot it is copied to.
+    const copied = await f.run('template.draft', { sourceSessionRef, copy: true, content });
+    expect(copied).toMatchObject({ ok: true, result: { summary: { identity: { name: 'Helper' } } } });
+    expect(copied).not.toHaveProperty('result.summary.identity.face');
+  });
+
   it('rejects malformed draft art and carries normalized art through release and recipient preview', async () => {
     const f = fixture();
     const shape = { v: 1, fill: ['M20 0 L100 0 L100 80 L20 80 Z'], mouth: [60, 46, 0.8] };

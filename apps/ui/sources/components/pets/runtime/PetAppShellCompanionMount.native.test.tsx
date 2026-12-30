@@ -325,6 +325,46 @@ describe('PetAppShellCompanionMount.native', () => {
         expect(spriteStyle.height).toBeCloseTo(149.5, 4);
     });
 
+    it('keeps the saved vertical position after a sideways drag in a short viewport', async () => {
+        const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount.native');
+        const mount = () => <PetAppShellCompanionMount />;
+        const screen = await renderScreen(mount());
+        const normalHeight = dimensionsState.height;
+        const savedY = 0.37;
+        await act(async () => {
+            petCompanionPositionState.set('mobile-app-shell', { ...PET_COMPANION_POSITION_DEFAULT, normalizedY: savedY });
+        });
+        const readPositionStyle = () =>
+            StyleSheet.flatten(screen.findByTestId('pet-app-shell-companion-root')?.props.style).transform;
+        const [, startY] = readPositionStyle();
+        try {
+            dimensionsState.height = 150;
+            await act(async () => screen.tree.update(
+                <ActivityPersonalSessionMembershipProvider enabled={false}>{mount()}</ActivityPersonalSessionMembershipProvider>,
+            ));
+            const gesture = screen.root.findByType('GestureDetector').props.gesture;
+            const start = { absoluteX: 120, absoluteY: 100, translationX: 0, translationY: 0, velocityX: 0, velocityY: 0 };
+            const release = { ...start, absoluteX: 20, translationX: -999, velocityX: -900 };
+            await act(async () => {
+                gesture.__handlers.onBegin?.(start);
+                gesture.__handlers.onUpdate?.(release);
+                gesture.__handlers.onEnd?.(release, true);
+            });
+            const saved = petCompanionPositionState.read('mobile-app-shell');
+            expect(saved?.normalizedX).toBe(0);
+            expect(saved?.normalizedY).toBe(savedY);
+
+            dimensionsState.height = normalHeight;
+            await act(async () => screen.tree.update(
+                <ActivityPersonalSessionMembershipProvider enabled={false}>{mount()}</ActivityPersonalSessionMembershipProvider>,
+            ));
+            const [, endY] = readPositionStyle();
+            expect(endY.translateY).toBeCloseTo(startY.translateY);
+        } finally {
+            dimensionsState.height = normalHeight;
+        }
+    });
+
     it('remembers normalized geometry with Settings writes Off and fires light haptics only for tap without drag', async () => {
         const { PetAppShellCompanionMount } = await import('./PetAppShellCompanionMount.native');
         const screen = await renderScreen(<PetAppShellCompanionMount />);

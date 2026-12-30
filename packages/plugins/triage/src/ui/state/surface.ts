@@ -292,7 +292,7 @@ function toggleFilterValue(
   const facet = selection.facet;
   // Ready is one claimable choice rather than a set: pressing it again lifts it.
   if (facet === 'ready') {
-    if (filters.ready === true) {
+    if (filters.ready === true || filters.ready === 'unstarted') {
       const { ready: _lifted, ...rest } = filters;
       return Object.freeze(rest) as SurfaceFilterSelectionV1;
     }

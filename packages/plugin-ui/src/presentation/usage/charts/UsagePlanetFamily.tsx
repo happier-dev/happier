@@ -1,4 +1,4 @@
-import { resolveUsageBucketBounds } from '@happier-dev/plugin-sdk/usage';
+import { resolveUsageBucketBounds } from '@happier-dev/protocol/usage/usageCalendar';
 import { View } from 'react-native';
 import { Circle, Ellipse, Path } from 'react-native-svg';
 

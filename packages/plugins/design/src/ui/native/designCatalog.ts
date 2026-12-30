@@ -201,7 +201,6 @@ export function designNativeSpecimen(
   const face = /^\s*["']?([^,"']+)/u.exec(palette.face)?.[1]?.trim();
   return {
     bg, ink, acc,
-    accInk: designNativeColour(palette.accInk) ?? bg,
     ink3: designNativeColour(palette.ink3) ?? ink,
     line: designNativeColour(palette.line) ?? ink,
     /** Whether the system's surface is light: Happier's own text reads on it only in the matching appearance. */
@@ -297,11 +296,10 @@ export function designWorkCover(work: DesignWorkV1, media?: DesignWorkCoverMedia
 }
 
 /** A card's count: "1 frame", "6 tokens". */
-export function designCount(count: number, unit: 'frame' | 'item' | 'section' | 'token') {
+export function designCount(count: number, unit: 'frame' | 'item' | 'token') {
   switch (unit) {
     case 'frame': return sayCount(count, ['plugins.design.ui.1Frame', '1 frame'], ['plugins.design.ui.frames', '{count} frames']);
     case 'item': return sayCount(count, ['plugins.design.ui.1Item', '1 item'], ['plugins.design.ui.items', '{count} items']);
-    case 'section': return sayCount(count, ['plugins.design.ui.1Section', '1 section'], ['plugins.design.ui.sections', '{count} sections']);
     case 'token': return sayCount(count, ['plugins.design.ui.1Token', '1 token'], ['plugins.design.ui.tokens3', '{count} tokens']);
   }
 }

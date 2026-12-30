@@ -3,7 +3,7 @@ import type { RegistryWorkflowPublicationV1 } from './registryWorkflowPublicatio
 
 /** Whether the frozen Workflow can be added as-is or finished in one recipient draft. */
 export function readRegistryWorkflowSetupV1(payload: RegistryWorkflowPublicationV1): 'ready' | 'draft' | 'unavailable' {
-  if (validateWorkflowDefinition(payload.definition).valid
-      && !(payload.members ?? []).some(member => !validateWorkflowDefinition(member.definition).valid)) return 'ready';
-  return payload.members?.length || payload.prompts?.length ? 'unavailable' : 'draft';
+  // The receiving editor can complete the root only. Every child must already be usable.
+  if (payload.members?.some(member => !validateWorkflowDefinition(member.definition).valid)) return 'unavailable';
+  return validateWorkflowDefinition(payload.definition).valid ? 'ready' : 'draft';
 }

@@ -60,9 +60,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('E
         const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
             createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
             controllerMachineId: machine.id, ...await content(DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1) } });
+        const linkContent = await content(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
         const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
             createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
-            targetKind: 'ownServer', state: 'deployed', ...await content(DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1),
+            targetKind: 'ownServer', state: 'deployed', ...linkContent,
             machines: { create: [{ machineId: machine.id, installationId: machine.installationId!, position: 0, state: 'active' }] } } });
         const receipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
             requestedByAccountId: owner.id, operation: 'deploy', state: 'succeeded', requestKey: randomUUID(),
@@ -70,7 +71,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('E
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
         await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
         await db.artifactGrant.create({ data: { principalKind: 'account', accountId: guest.id, accessLevel: 'view',
-            createdByAccountId: owner.id, artifactId: link.contentArtifactId } });
+            createdByAccountId: owner.id, artifactId: linkContent.contentArtifactId } });
 
         const client = await createDbMaintenanceClient('postgres', undefined, { log: [{ emit: 'event', level: 'query' }] });
         const statements: string[] = [];

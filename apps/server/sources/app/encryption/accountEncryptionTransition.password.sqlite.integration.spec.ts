@@ -48,6 +48,27 @@ describe("Account password credential mode transition", () => {
         expect(await db.accountPasswordCredential.findUnique({ where: { accountId: "passwordless-transition" } })).toBeNull();
     });
 
+    it.each([["plain", "e2ee"], ["e2ee", "plain"]] as const)(
+        "removes repository Workflow lookup equality on %s → %s while retaining the Run",
+        async (fromMode, toMode) => {
+            const account = await db.account.create({ data: {
+                encryptionMode: fromMode, ...createSignedAccountContentBinding(),
+            } });
+            const run = await db.automationRun.create({ data: {
+                accountId: account.id, linkedAccountId: account.id, originKind: "direct", causeKind: null,
+                workflowCustodyState: "settled", state: "succeeded", scheduledAt: new Date(), dueAt: new Date(),
+                workflowAcceptedSnapshotEnvelope: "{}",
+                repositoryWorkflowLookupKey: "a".repeat(64),
+            } });
+            expect(await inTx(tx => applyAccountEncryptionTransitionInTx(tx, {
+                accountId: account.id, expectedVersion: account.seq, toMode, contentKey: { kind: "preserve" },
+            }))).toMatchObject({ mode: toMode });
+            expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({
+                state: "succeeded", repositoryWorkflowLookupKey: null,
+            });
+        },
+    );
+
     it("refuses to strand an owned Discussion when no content conversion was supplied", async () => {
         const binding = createSignedAccountContentBinding();
         const account = await db.account.create({ data: { encryptionMode: "plain", ...binding } });

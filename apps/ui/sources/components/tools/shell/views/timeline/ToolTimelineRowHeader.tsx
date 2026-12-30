@@ -20,6 +20,7 @@ import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import type { ToolHeaderModel } from '../../presentation/buildToolHeaderModel';
+import { resolveAskUserQuestionHeaderSubtitle } from '../../presentation/resolveToolHeaderTextPresentation';
 import { resolveToolWorkKind } from '../../presentation/toolWorkKind';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { TRANSCRIPT_FOLD_GUTTER_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
@@ -42,16 +43,20 @@ export type ToolTimelineRowHeaderDisclosure =
 
 /** Reads put the path beside the label, edits in the title. Give either the compact row's full width. */
 export function resolveToolTimelineHeaderText(
-    { normalizedToolName, title, subtitle }: Pick<ToolHeaderModel, 'normalizedToolName' | 'title' | 'subtitle'>,
+    { normalizedToolName, title, subtitle, toolForRendering }: Pick<ToolHeaderModel, 'normalizedToolName' | 'title' | 'subtitle' | 'toolForRendering'>,
     detail: ToolViewDetailLevel,
+    bodyVisible = detail === 'summary' || detail === 'full',
 ) {
     const compact = detail === 'title' || detail === 'compact';
     const readPath = (normalizedToolName === 'Read' || normalizedToolName === 'read') && subtitle;
     const kind = resolveToolWorkKind(normalizedToolName);
     const pathTitle = (kind === 'edit' || kind === 'read') && /[\\/]/.test(title);
+    const visibleSubtitle = normalizedToolName === 'AskUserQuestion'
+        ? resolveAskUserQuestionHeaderSubtitle(toolForRendering, subtitle, detail, bodyVisible)
+        : detail === 'title' && !readPath ? null : subtitle;
     return {
         title,
-        subtitle: detail === 'title' && !readPath ? null : subtitle,
+        subtitle: visibleSubtitle,
         compactPath: compact ? readPath || (pathTitle ? title : null) : null,
         wrapTitle: !compact && pathTitle,
         wrapPathDetail: !compact && Boolean(readPath),
@@ -88,6 +93,10 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
      * row's outcome sits in one column that lines up with the group header's own status.
      */
     terminalStatus?: React.ReactNode | null;
+    /** The status is a failure with its reason: on a phone every failed row gives it its own line. */
+    terminalStatusFails?: boolean;
+    /** `terminalStatus` keeps its place on the title's line at every width; the title gives way. */
+    terminalStatusOnLine?: boolean;
     /**
      * Hover-revealed row action (the pin). It owns its own reveal slot so a
      * pinned row can keep the pin visible without dragging the open-details
@@ -140,7 +149,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
         <View
             testID={TOOL_TIMELINE_ROW_HOVER_HOST_TEST_ID}
             {...{ dataSet: themeSurfaceDataSet('tool-row', 'root', 'default') }}
-            style={[styles.container, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
+            style={[styles.container, props.terminalStatusOnLine ? null : styles.containerWraps, themeSurfaceStyles.surface({ surface: 'tool-row', part: 'root', state: 'default' })]}
             onPointerEnter={trackHoverState ? hoverProps.onPointerEnter : undefined}
             onPointerMove={trackHoverState ? hoverProps.onPointerMove : undefined}
             onPointerLeave={trackHoverState ? hoverProps.onPointerLeave : undefined}
@@ -262,7 +271,7 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
                     testID="tool-timeline-row-status-slot"
                     onPress={props.onPress ?? undefined}
                     disabled={!props.onPress}
-                    style={styles.terminalStatusSlot}
+                    style={[styles.terminalStatusSlot, props.terminalStatusFails ? styles.terminalFailureSlot : null, props.terminalStatusOnLine ? styles.terminalStatusSlotOneLine : null]}
                 >
                     {props.terminalStatus}
                 </Pressable>
@@ -278,12 +287,15 @@ export const ToolTimelineRowHeader = React.memo(function ToolTimelineRowHeader(p
 const styles = StyleSheet.create((theme, rt) => ({
     container: {
         flexDirection: 'row',
-        // Phones recompose: when the title and how the call ended do not share one line, the outcome moves
-        // beneath (still at the trailing edge) so the tool title stays whole instead of ending in an ellipsis (C10b).
-        flexWrap: 'wrap',
         alignItems: 'center',
         columnGap: theme.space.s6,
         rowGap: theme.space.s2,
+    },
+    containerWraps: {
+        // Phones recompose: when the title and how the call ended do not share one line, the outcome moves
+        // beneath (still at the trailing edge) so the tool title stays whole instead of ending in an ellipsis (C10b).
+        // Wider, the outcome always stands on the row, so a group's rows show it in one place.
+        flexWrap: resolveTranscriptRhythmLayout(rt.breakpoint) === 'phone' ? 'wrap' : 'nowrap',
     },
     titleLine: {
         flexGrow: 1,
@@ -297,8 +309,8 @@ const styles = StyleSheet.create((theme, rt) => ({
     terminalStatusSlot: {
         marginLeft: 'auto',
         // The title and its subtitle keep priority on a narrow row: the status shrinks (and ellipsizes) after
-        // taking at most half of it, instead of leaving the title a few characters.
-        flexShrink: 1,
+        // taking at most half of it, instead of leaving the title a few characters. Wider, a long title gives way.
+        flexShrink: resolveTranscriptRhythmLayout(rt.breakpoint) === 'phone' ? 1 : 0,
         minWidth: 0,
         maxWidth: '50%',
         // The outcome fills the slot (its own content right-aligned) so a narrow slot ellipsizes its word rather than
@@ -306,6 +318,12 @@ const styles = StyleSheet.create((theme, rt) => ({
         alignItems: 'stretch',
         justifyContent: 'center',
     },
+    terminalStatusSlotOneLine: {
+        flexShrink: 0,
+    },
+    terminalFailureSlot: resolveTranscriptRhythmLayout(rt.breakpoint) === 'phone'
+        // Under the title, like the cause line: short and long reasons start at one edge.
+        ? { flexBasis: '100%', maxWidth: '100%', alignItems: 'flex-start', paddingLeft: TRANSCRIPT_FOLD_GUTTER_PX + theme.space.s6, paddingBottom: theme.space.s4 } : {},
     cause: {
         ...Typography.variant('meta'),
         color: theme.colors.text.secondary,

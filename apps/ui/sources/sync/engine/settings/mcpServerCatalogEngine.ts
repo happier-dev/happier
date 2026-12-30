@@ -3,6 +3,7 @@ import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/dom
 import { readMcpServerCatalog } from '@/sync/api/account/apiMcpServerCatalog';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { accountCatalogSettingsSourceChanged, accountCatalogRowWakeNeedsRead, subscribeAccountCatalogInvalidation } from './accountCatalogInvalidation';
+import { homeAccountChangeAffectsPrivateAccountRows } from '@/sync/runtime/orchestration/changesPlanner';
 import { applyMcpServerCatalogSnapshot, beginMcpServerCatalogLoad, getMcpServerCatalogSnapshot,
     invalidateMcpServerCatalogsForServer } from '@/sync/store/settings/mcpServerCatalogSnapshot';
 
@@ -26,8 +27,10 @@ const loader = createScopedSnapshotLoader<Target>({
         });
     },
     shouldLoadOnObserve: ({ scope }) => getMcpServerCatalogSnapshot(scope).status !== 'ready',
-    matchesWake: event => !event.entityIds || event.entityIds.includes(MCP_SERVER_CATALOG_ACCOUNT_KEY_V1)
-        || accountCatalogSettingsSourceChanged(event),
+    matchesWake: event => event.entityIds === undefined
+        ? homeAccountChangeAffectsPrivateAccountRows(event)
+        : event.entityIds.includes(MCP_SERVER_CATALOG_ACCOUNT_KEY_V1)
+            || accountCatalogSettingsSourceChanged(event),
     invalidateServer: invalidateMcpServerCatalogsForServer,
     invalidateTarget: ({ scope }) => beginMcpServerCatalogLoad(scope),
     prepareWake: (event, { scope }) => accountCatalogRowWakeNeedsRead(event, MCP_SERVER_CATALOG_ACCOUNT_KEY_V1,

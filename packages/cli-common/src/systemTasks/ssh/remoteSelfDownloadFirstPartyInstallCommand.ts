@@ -22,7 +22,7 @@ import {
   buildRemoteFirstPartyPromotionCommand,
   buildRemoteManagedGuestCliStagingCommand,
   pruneRemoteFirstPartyVersions,
-  readNewerRemoteFirstPartyVersion,
+  readReusableRemoteFirstPartyVersion,
   readRemoteFirstPartyPromotionMetadata,
   resolveRemoteFirstPartyInstallLayout,
   resolveRemoteInstalledFirstPartyBinaryPath,
@@ -48,21 +48,22 @@ export async function executeRemoteSelfDownloadFirstPartyInstallPlan(params: Rea
   remoteHomeDir?: string;
   plan: RemoteSelfDownloadFirstPartyInstallPlan;
   keepNewer?: boolean;
-  runRemoteText: (command: string) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
+  runRemoteText: (command: string, timeoutMs?: number | null) => Promise<Readonly<{ status: number; stdout: string; stderr: string }>>;
   onPromotionBranch?(metadata: RemoteFirstPartyPromotionMetadata): void;
   /** Caller already verified in the staging command that versionsDir is absent and not a symlink. */
   versionsDirKnownAbsent?: boolean;
 }>): Promise<Readonly<{ status: number; stdout: string; stderr: string; keptVersion?: string }>> {
   const layout = resolveRemoteFirstPartyInstallLayout({ ...params, versionId: params.plan.versionId });
   if (params.keepNewer && !params.versionsDirKnownAbsent) {
-    const keptVersion = await readNewerRemoteFirstPartyVersion({
-      layout, candidateVersion: params.plan.versionId, runRemoteText: params.runRemoteText,
+    const keptVersion = await readReusableRemoteFirstPartyVersion({
+      layout, candidateVersion: params.plan.versionId, reuseSameVersion: params.componentId === 'happier-cli',
+      runRemoteText: params.runRemoteText,
     });
     if (keptVersion) return { status: 0, stdout: '', stderr: '', keptVersion };
   }
   const prune = () => pruneRemoteFirstPartyVersions({ layout, runRemoteText: params.runRemoteText });
   const preRetainedVersionCount = params.versionsDirKnownAbsent ? 0 : (await prune()).retainedVersionCount;
-  const result = await params.runRemoteText(params.plan.command);
+  const result = await params.runRemoteText(params.plan.command, null);
   throwIfGuestCliLibatomicMissing(result);
   if (params.onPromotionBranch) {
     const metadata = readRemoteFirstPartyPromotionMetadata(result.stdout);
@@ -84,7 +85,7 @@ export function throwIfGuestCliLibatomicMissing(result: Readonly<{ status: numbe
   }
 }
 
-type FetchImpl = typeof fetch;
+type FetchImpl = NonNullable<Parameters<typeof fetchGitHubReleaseByTag>[0]['fetchImpl']>;
 type VerifyMinisignImpl = typeof verifyMinisign;
 
 const REMOTE_DOWNLOAD_FUNCTION = 'if command -v curl >/dev/null 2>&1; then download() { curl -fsSL "$1" -o "$2"; }; elif command -v wget >/dev/null 2>&1; then download() { wget -qO "$2" "$1"; }; else echo "missing required command: curl or wget" >&2; exit 127; fi';
@@ -163,7 +164,8 @@ export function buildRemoteSelfDownloadFirstPartyInstallCommand(params: Readonly
     ] : []),
     'extract_root="$stage/extract"',
     'mkdir -p "$extract_root" || exit $?',
-    'tar -xf "$archive_path" -C "$extract_root" || exit $?',
+    // On a full disk tar complains once per file, more than one SSH command may print. The first lines name the cause.
+    `tar_errors="$(tar -xf "$archive_path" -C "$extract_root" 2>&1)" || { tar_status=$?; printf '%s\\n' "$tar_errors" | sed -n '1,20p' >&2; exit "$tar_status"; }`,
     'payload_root="$(find "$extract_root" -mindepth 1 -maxdepth 1 -type d | head -n 1)" || exit $?',
     'if [ -z "$payload_root" ]; then echo "release payload root not found" >&2; exit 1; fi',
     ...(params.componentId === 'happier-cli' && params.os === 'linux'

@@ -75,6 +75,14 @@ export const ManagedMachinePresetPreparedV1Schema = lazyZodSchema(() => z.strict
   operationId: id(),
   binding: ManagedMachinePresetPreparationBindingV1Schema,
   status: z.enum(['building', 'ready', 'failed', 'cancelled']),
+  previousImage: z.optional(z.strictObject({
+    operationId: id(),
+    artifact: ManagedNativeOperationReferenceV1Schema,
+    nativeOperationRef: z.optional(ManagedNativeOperationReferenceV1Schema),
+    cliBinaryPath: id(),
+    cliIdentity: id(),
+    bakedSetup: z.optional(MachineSetupV1Schema),
+  })),
   /** Historical source revision, independent of the configuration freshness binding. */
   builtFromRevision: z.optional(z.number().check(z.int(), z.nonnegative())),
   /** First confirmed native readiness, retained in the same private envelope. */
@@ -93,7 +101,7 @@ export const ManagedMachinePresetPreparedV1Schema = lazyZodSchema(() => z.strict
   nativeCause: z.optional(MachineProvisionerNativeCauseV1Schema),
 }).check(z.refine(value => value.status !== 'ready' || value.artifact !== undefined,
   { message: 'Ready preparation requires a native artifact.' }))
-  .check(z.refine(value => [value.artifact, value.nativeOperationRef].every(reference => reference === undefined
+  .check(z.refine(value => [value.artifact, value.nativeOperationRef, value.previousImage?.artifact, value.previousImage?.nativeOperationRef].every(reference => reference === undefined
     || reference.contributionRef.pluginId === value.binding.configuration.launch.provider.pluginId
       && reference.contributionRef.localId === value.binding.configuration.launch.provider.localId
       && reference.schemaVersion === value.binding.configuration.launch.schemaVersion),

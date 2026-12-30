@@ -106,6 +106,7 @@ import { registerSessionReadBatchRoute } from '../../../../server/sources/app/ap
 
 import { accessKeysRoutes } from '../../../../server/sources/app/api/routes/accessKeys/accessKeysRoutes';
 import { accountRoutes } from '../../../../server/sources/app/api/routes/account/accountRoutes';
+import { homeDomainActionPathForMethod } from '../../../../server/sources/app/api/routes/actions/homeDomainActionRoute';
 import { registerExternalActionRoutes } from '../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
@@ -243,7 +244,7 @@ it('gives a step the model and key of the person\'s own Provider', () => runOnBr
 
 it('gives a step the key that the person\'s Home keeps already, without an Allow and without changing how it is saved', () => runOnBrokerComputer('status first', 'own Provider with a Home key'), 300_000);
 
-it('stops the step and names the key when the person doesn\'t allow it any more', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
+it('stops the step and names its Provider after the person withdraws key use', () => runOnBrokerComputer('status first', 'own Provider without Allow'), 300_000);
 
 it('runs now on a Broker computer before the schedule is due and deletes it', () => runOnBrokerComputer('status first', 'pressed'), 300_000);
 
@@ -519,6 +520,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
   // A person who has no AI account for this Agent: the step names a model of their own Provider.
   const providerKey = 'made-up-provider-key', providerKeyId = randomUUID();
   let savedProviderKey: string | undefined;
+  let withdrawProviderKey: (() => Promise<void>) | undefined;
   let connections: ProviderConnectionsCatalogV1 = DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
   const definitions = [...readCurrentContributionRegistry().providersByContributionKey]
     .map(([contributionKey, { definition, provenance }]) => ({ contributionKey, definition, provenance }));
@@ -532,13 +534,28 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const envelopes = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: audience.recipients, resourceDataKey, randomBytes: random, purpose: 'saved-secret',
       homeId, freshKey: true, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey }, admits: () => false });
     const content = { v: 1 as const, kind: 'apiKey' as const, name: 'Provider key', value: providerKey };
+    const sealProviderKey = (allowHomeUse: boolean) => sealSavedSecretResourceStoredContentV1({
+      resourceId: providerKeyId, mode: 'e2ee', resourceDataKey, randomBytes: random, content, ...(allowHomeUse ? { allowHomeUse } : {}),
+    });
     expect(await inTx(tx => createSavedSecretResourceInTx(tx, { accountId, resourceId: providerKeyId, displayName: 'Provider key', kind: 'apiKey',
       homeCloudCredentialConsentByOwner: true, termsAcceptance: { version: HAPPIER_CLOUD_TERMS_VERSION },
       // The other key is one the Home keeps already, for this person's deployments.
       ...(course === 'own Provider with a Home key' ? { encryptionMode: 'plain', storedContent: { t: 'plain', v: { ...content, hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }] } } }
         : { encryptionMode: 'e2ee', keyEnvelopes: envelopes.map(envelope => ({ ...envelope, encryptedDataKey: decodeBase64(envelope.encryptedDataKey) })),
-          storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: providerKeyId, mode: 'e2ee', resourceDataKey, randomBytes: random, content,
-            ...(course === 'own Provider' ? { allowHomeUse: true } : {}) }) }) }))).toMatchObject({ ok: true });
+          storedContent: sealProviderKey(true) }) }))).toMatchObject({ ok: true });
+    if (course === 'own Provider without Allow') {
+      withdrawProviderKey = async () => {
+        expect(await inTx(tx => readOwnedHostedCredentialPinInTx(tx, {
+          requesterAccountId: accountId, resourceId: providerKeyId, purpose: 'cloud_session',
+        }))).toMatchObject({ ok: true });
+        const response = await app.inject({
+          method: 'POST', url: homeDomainActionPathForMethod('secrets.shared.update', 'POST'),
+          headers: { authorization: `Bearer ${personToken}` },
+          payload: { resourceId: providerKeyId, expectedRevision: 1, kind: 'apiKey', storedContent: sealProviderKey(false) },
+        });
+        expect(response.statusCode, response.body).toBe(200);
+      };
+    }
     const { storedContent } = await db.savedSecretResource.findUniqueOrThrow({ where: { id: providerKeyId } });
     savedProviderKey = storedContent;
     // The Home keeps that copy sealed too: its column shows neither the key nor that there is a copy.
@@ -616,6 +633,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     ...(pressed ? { triggers: { create: { id: triggerId, kind: 'schedule', enabled: true, scheduleKind: 'once',
       scheduledAt: new Date(scheduledFor), nextRunAt: new Date(scheduledFor) } } } : {}),
     armedWorkflowGrant: { ...grant, accountId, tokenEpoch: 0, recipientBindingDigest: computeAccountPqBindingDigestV1(requesterBinding) } } });
+  await withdrawProviderKey?.();
   const addDueRun = async (id: string, scheduledFor: number) => {
     const at = new Date(scheduledFor);
     await db.automationRun.create({ data: { id, accountId, automationId, scheduledAt: at, dueAt: at, triggerId, causeTriggerKind: 'schedule',
@@ -899,10 +917,14 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     return;
   }
   if (course === 'own Provider without Allow') {
-    // The step doesn't start on anything else, and the person reads which key it needs.
+    // The step names the Provider from the signed start. The private Saved Secret name stays sealed.
     expect(await working).toMatchObject({ state: 'failed' });
-    const opened = JSON.stringify(await openSteps());
-    for (const text of ['"code":"hosted_worker_use_not_allowed"', 'Provider connection: Provider key']) expect(opened).toContain(text);
+    expect((await openSteps()).invocationDetails).toContainEqual(expect.objectContaining({
+      progress: expect.objectContaining({ reason: {
+        code: 'hosted_worker_use_not_allowed', message: 'Provider connection: My provider',
+      } }),
+    }));
+    expect(startEnvironment).toBeUndefined();
     expect(await readRun()).toMatchObject({ state: 'failed', workflowCustodyState: 'settled' });
     expect(await db.session.count({ where: { accountId } })).toBe(0);
     await vi.waitFor(() => { expect(web.sandboxes.size, why()).toBe(0); }, { timeout: 45_000, interval: 100 });
@@ -1024,7 +1046,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
     const answer = async () => {
       const { purpose: _purpose, ...answered } = invocation!;
       const message = await db.sessionMessage.create({ data: { sessionId, seq: input.seq + 1, messageRole: 'agent', content: { t: 'encrypted',
-        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText }, meta: { [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
+        c: await cipher.seal({ role: 'agent', content: { type: 'text', text: answerText },
+          meta: { runtimeTurnId: turn.turnId, [WORKFLOW_ANSWER_META_KEY_V1]: answered } }) } } });
       await db.session.update({ where: { id: sessionId }, data: { seq: message.seq } });
       expect(await applySessionTurnMutation({ actorUserId: accountId, authentication, mutation: { ...turn, mutationId: 'complete', action: 'complete', observedAt: Date.now() + 1,
         transcriptAnchors: { startSeqInclusive: input.seq, endSeqInclusive: message.seq, finalAssistantMessageSeq: message.seq } } })).toMatchObject({ ok: true });
@@ -1074,9 +1097,9 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', cour
       steps.push({ blockId: 'tidy', lifecycle: 'completed' });
     }
     // Continue can't reach such a computer, so this is the end and not a wait for the person.
-    expect(await working).toMatchObject({ state: 'failed', reason: 'session_input_failed' });
-    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'session_input_failed', workflowCustodyState: 'settled' });
-    // The person reads why with their key. The Home's own row of the Run says only that the step failed.
+    expect(await working).toMatchObject({ state: 'failed', reason: 'FreeUsageLimitError' });
+    expect(await readRun()).toMatchObject({ state: 'failed', errorCode: 'FreeUsageLimitError', workflowCustodyState: 'settled' });
+    // The Home retains the failure code. The person opens the detailed reason with their key.
     const opened = await openSteps();
     expect(JSON.stringify(opened)).toContain('"code":"FreeUsageLimitError","source":"usage_limit"');
     expect(opened.invocationDetails!.flatMap(({ index, progress }) => index.parentRecordId === null ? [] : [{ blockId: progress!.invocationPath.blockId, lifecycle: index.lifecycle }])).toEqual(steps);

@@ -1,3 +1,6 @@
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
 import { readHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScopeStore';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { configuration } from '@/configuration';
@@ -28,7 +31,7 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
   const credentialHold = createSessionHostCredentialHold(accountCurrentness.installedCredentialIdentity);
   const homeFeatures = createSessionHostHomeFeatures();
   let stopFreezeWatch: (() => void) | undefined;
-  await runWithRunnerHomeTransport(async () => {
+  const lent = await runWithRunnerHomeTransport(async () => {
     const host = await startSessionHost({
       holdAccountCurrentness: accountCurrentness.hold,
       holdHomeFeatures: homeFeatures.hold,
@@ -100,10 +103,8 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
                   observeLiveSettings: accountCurrentness.observeRequesterSettings(childCredentials),
                   ...(accountSettingsContext ? { initialLiveSettings: projectProtectedSessionLiveSettings({
                     ...accountSettingsContext,
-                    settings: {
-                      ...accountSettingsContext.settings,
-                      coordinationAutonomousCheckIn: settings.admitted?.values.coordinationAutonomousCheckIn,
-                    },
+                    rawSettings: settings.admitted?.values,
+                    settingsWithheld: settings.settingsWithheld,
                   }) } : {}),
                 };
               }
@@ -129,8 +130,17 @@ export const handleSessionHostCliCommand: CommandHandler = async (context) => {
         const { preloadSessionRuntime } = await import('@/agent/runtime/lifecycle/sessionRuntimePreload');
         await preloadSessionRuntime();
       }),
+      preloadTypedCommand: () => observeEventLoopOperation('typed_command_preload', async () => {
+        const { preloadTypedCommand } = await import('@/terminal/lent/commandPreload');
+        await preloadTypedCommand();
+      }),
     });
     process.stdout.write(`${SESSION_HOST_READY_LINE} ${process.pid}\n`);
-    await host.whenEnded;
+    return await Promise.race([host.whenEnded.then(() => null), host.whenLent]);
   }, context.signal).finally(() => stopFreezeWatch?.());
+  if (lent) {
+    const [{ runBorrowedCommand }, { runCliBootstrap }, { projectPath }] = await Promise.all([
+      import('@/terminal/lent/borrower'), import('@/cli/bootstrap'), import('@/projectPath')]);
+    await runBorrowedCommand(lent, () => runCliBootstrap(pathToFileURL(join(projectPath(), 'package-dist', 'index.mjs')).href));
+  }
 };

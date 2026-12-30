@@ -20,7 +20,7 @@ import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/tran
 import { readTypedAppFailure } from '@/sync/ops/actions/typedAppFailure';
 import { fetchAndApplySessionOrganizationSnapshot } from './fetchSessionOrganizationSnapshot';
 import { allocateSessionOrganizationFolderId, upsertSessionFolder } from './upsertSessionFolder';
-import { upsertSessionTag } from './upsertSessionTag';
+import { createSessionTag, upsertSessionTag } from './upsertSessionTag';
 import { deleteSessionFolder } from './deleteSessionFolder';
 import { deleteSessionTag } from './deleteSessionTag';
 import { setSessionFolderAssignments } from './setSessionFolderAssignment';
@@ -163,7 +163,9 @@ function createResourceActionRunner(account: LazyActionAccountContext): NonNulla
                 result = await setSessionTagAssignments({ ...params, ...request });
                 break;
             }
-            case 'session.tags.create': case 'session.tags.rename':
+            case 'session.tags.create':
+                result = { tag: projectDisplay(await createSessionTag(params, input)) }; break;
+            case 'session.tags.rename':
                 result = { tag: projectDisplay(await upsertSessionTag({ ...params,
                     request: CreateOrUpdateSessionOrganizationTagRequestSchema.parse(input) })) }; break;
             case 'session.tags.delete':

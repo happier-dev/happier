@@ -423,15 +423,17 @@ describe("Machine authority mutations on an established socket", () => {
         expect(verifications.mock.calls.length).toBe(0);
     });
 
-    it("replaces the complete capability projection, withdraws omitted leaves and rejects unknown fields", async () => {
+    it("replaces the capability projection, drops unknown capabilities and withdraws omitted leaves", async () => {
         const subject = await createEstablishedMachineFixture("capability-projection");
         const event = MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1;
         const capabilities = { sessionSpawn: { protocolVersions: [1] }, sessionFollow: { contextV1: true } };
-        expect(await emit(subject, event, { machineId: subject.machineId, capabilities }))
-            .toHaveBeenCalledWith({ v: 1, result: "success", revision: 1 });
-        expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
-            operationProtocolCapabilities: capabilities, operationProtocolCapabilitiesRevision: 1,
-        });
+        expect(await emit(subject, event, { machineId: subject.machineId, capabilities: {
+            ...capabilities, futureRuntimeProtocol: { protocolVersions: [1] },
+        } })).toHaveBeenCalledWith({ v: 1, result: "success", revision: 1 });
+        expect(await db.machine.findUniqueOrThrow({
+            where: { id: subject.machineId },
+            select: { operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true },
+        })).toEqual({ operationProtocolCapabilities: capabilities, operationProtocolCapabilitiesRevision: 1 });
         const accountBeforeRefresh = await db.account.findUniqueOrThrow({
             where: { id: subject.accountId }, select: { seq: true },
         });
@@ -447,7 +449,7 @@ describe("Machine authority mutations on an established socket", () => {
         expect(await emit(subject, event, { capabilities: {} }))
             .toHaveBeenCalledWith({ v: 1, result: "success", revision: 2 });
         expect(await emit(subject, event, {
-            capabilities: { sessionSpawn: { protocolVersions: [1], stale: true } },
+            capabilities: { sessionSpawn: { protocolVersions: "1" } },
         })).toHaveBeenCalledWith({ v: 1, result: "error", code: "invalid_request" });
         expect(await db.machine.findUniqueOrThrow({ where: { id: subject.machineId } })).toMatchObject({
             operationProtocolCapabilities: {}, operationProtocolCapabilitiesRevision: 2,
@@ -495,8 +497,6 @@ describe("Machine authority mutations on an established socket", () => {
 
         const nextCapabilities = { ...capabilities, sessionSpawn: { protocolVersions: [1] } };
         expect(await emit(owner, event, { capabilities: { ...nextCapabilities, ...futureCapability } }))
-            .toHaveBeenCalledWith({ v: 1, result: "error", code: "invalid_request" });
-        expect(await emit(owner, event, { capabilities: nextCapabilities }))
             .toHaveBeenCalledWith({ v: 1, result: "success", revision: 3 });
         await withAuthenticatedTestApp(machinesRoutes, async app => {
             const read = (accountId: string) => app.inject({ method: "GET", url: `/v1/machines/${owner.machineId}`,

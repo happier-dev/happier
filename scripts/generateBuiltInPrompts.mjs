@@ -84,6 +84,8 @@ export function renderBuiltInPromptsSource({
 // configuration needed. Each entry's body is sent verbatim to the agent when
 // the user types the matching token.
 
+import { HAPPIER_DIAGNOSE_SLASH_COMMAND_TOKEN_V1 } from '@happier-dev/protocol/prompts/library/promptInvocationsV1';
+
 export type BuiltInPrompt = Readonly<{
     token: string;
     title: string;
@@ -97,7 +99,7 @@ export const HAPPIER_DIAGNOSE_BODY: string = ${serializedDiagnoseSkill};
 
 export const BUILT_IN_PROMPTS: ReadonlyArray<BuiltInPrompt> = Object.freeze([
     Object.freeze({
-        token: '/happier-diagnose',
+        token: HAPPIER_DIAGNOSE_SLASH_COMMAND_TOKEN_V1,
         title: 'Diagnose Happier Issue',
         body: HAPPIER_DIAGNOSE_BODY,
         allowArgs: true,

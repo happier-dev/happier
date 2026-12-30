@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 
+import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 import { SESSION_PROVIDER_HOOK_EVENT_ID_V1, SessionProviderHookEventPayloadV1Schema } from '@happier-dev/protocol/plugins/events/session';
 import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
@@ -520,17 +521,20 @@ async function handlePermissionHook(
     // The response timeout is created after the body is read so the per-tool resolver can see
     // the tool name. The read itself is bounded by the separate read timeout below.
     const controller = new AbortController();
-    const abort = () => controller.abort();
+    let disposeResponseTimeout: (() => void) | undefined;
+    const abort = () => {
+        disposeResponseTimeout?.();
+        controller.abort();
+    };
     const onResponseClose = () => {
         if (!res.writableEnded) abort();
     };
     req.once('aborted', abort);
     res.once('close', onResponseClose);
-    let responseTimeout: ReturnType<typeof setTimeout> | null = null;
     const armResponseTimeout = async (toolName: string | null): Promise<void> => {
         const effectiveTimeoutMs = await resolveEffectivePermissionRequestTimeoutMs(options, toolName);
-        if (effectiveTimeoutMs === null) return;
-        responseTimeout = setTimeout(() => {
+        if (effectiveTimeoutMs === null || controller.signal.aborted) return;
+        disposeResponseTimeout = armDeadlineTimer(Date.now() + effectiveTimeoutMs, () => {
             if (!res.headersSent) {
                 logger.debug('[sessionHookServer] Permission hook request timeout');
                 // Withdraw approval admission before retiring the native hook. Persistence of
@@ -538,8 +542,7 @@ async function handlePermissionHook(
                 abort();
                 res.writeHead(408).end('timeout');
             }
-        }, effectiveTimeoutMs);
-        responseTimeout.unref?.();
+        }, { unref: true });
     };
 
     let readTimedOut = false;
@@ -561,6 +564,7 @@ async function handlePermissionHook(
         data = read.data;
 
         await armResponseTimeout(readString(data.tool_name) ?? readString(data.toolName));
+        if (controller.signal.aborted) return;
 
         logger.debug('[sessionHookServer] Received permission hook', {
             providerId: resolveSessionIdentity(options)?.providerId ?? null,
@@ -587,11 +591,11 @@ async function handlePermissionHook(
             ? await options.onPermissionHook(data, { signal: controller.signal })
             : await resolveDefaultPermissionHookResponse(options, data);
 
-        if (responseTimeout) clearTimeout(responseTimeout);
+        disposeResponseTimeout?.();
         if (!res.headersSent) writeJson(res, response);
     } catch {
         clearTimeout(readTimeout);
-        if (responseTimeout) clearTimeout(responseTimeout);
+        disposeResponseTimeout?.();
         if (readTimedOut) return;
         logger.debug('[sessionHookServer] Error handling permission hook');
         if (!res.headersSent) {

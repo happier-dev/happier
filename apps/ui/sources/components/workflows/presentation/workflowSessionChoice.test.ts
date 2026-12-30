@@ -10,8 +10,7 @@ vi.mock('@/text', async () => {
 describe('workflowSessionMenuState', () => {
     it('leads a failed read with the situation and offers trying again as its action', () => {
         const state = workflowSessionMenuState(resolveWorkflowSessionChoice('error', false), 'empty');
-        expect(state.leadingItems).toHaveLength(1);
-        expect(state.leadingItems[0]).toMatchObject({
+        expect(state.retryItem).toMatchObject({
             title: 'workflows.conversation.sessionsFailed',
             subtitle: 'workflows.conversation.retryLoadingSessions',
         });

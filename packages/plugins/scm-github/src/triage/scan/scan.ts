@@ -460,14 +460,6 @@ export async function runGithubTriageScan(
       }
 
       lane.pagesConsumed += 1;
-      if (lane.pagesConsumed >= githubScanMaxPagesPerLane(perPage)) {
-        // GitHub's search cannot return anything past its 1,000-result ceiling, so a lane
-        // still offering `rel="next"` here is structurally truncated, not continuable.
-        finishGithubScanLane(lane, buildLaneQuery);
-        frontier.walkHealth.add('result-ceiling');
-        continue;
-      }
-
       const next = readValidatedGithubNextPage(response.headers, url, {
         laneQuery: lane.laneQuery,
         perPage,
@@ -480,6 +472,10 @@ export async function runGithubTriageScan(
           class: 'unsupportedContract',
           code: 'github_search_link_invalid',
         }));
+      } else if (lane.pagesConsumed >= githubScanMaxPagesPerLane(perPage)) {
+        // A valid continuation beyond GitHub's Search ceiling proves truncation.
+        finishGithubScanLane(lane, buildLaneQuery);
+        frontier.walkHealth.add('result-ceiling');
       } else {
         lane.frontier = Object.freeze({ kind: 'next', nextUrl: next.next.url });
       }

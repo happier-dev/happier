@@ -104,6 +104,7 @@ export const en = {
     emptyTitle: 'Add the accounts to switch between',
     emptyReason: ({ service }: { service: string }) => `A pool picks one account when a session starts and moves on when it runs out. Add at least two ${service} accounts.`,
     usageNotAnswering: ({ service }: { service: string }) => `${service} didn't answer`,
+    refreshStale: "Showing this pool as it was last loaded. It may have changed since.",
     newPoolTitle: 'New pool',
     newPoolDescription: ({ service }: { service: string }) => `${service} accounts an agent switches between.`,
     nameTitle: 'Name',

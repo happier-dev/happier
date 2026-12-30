@@ -12,6 +12,13 @@ export { ANALYTICS_CAMPAIGN_KEYS, campaignKeys, campaignLabel, sanitizeAnalytics
 export type AnalyticsScalar = string | number | boolean;
 export type AnalyticsProperties = Readonly<Record<string, unknown>>;
 
+export type AnalyticsVersionContext = Readonly<
+  | { kind: 'test'; testId: string; round: number; allocationRevision: number; version: string; visitorId: string;
+      outcome?: 'assigned' | 'shown' | 'couldnt_show' }
+  | { kind: 'flag'; key: string; revision: number; version: string }
+>;
+export type AnalyticsCaptureOptions = Readonly<{ actorId?: string; versionContext?: readonly AnalyticsVersionContext[] }>;
+
 export type AnalyticsEventPayload = Readonly<{
   id?: string;
   at?: number;
@@ -22,6 +29,7 @@ export type AnalyticsEventPayload = Readonly<{
   utm_medium?: string;
   utm_campaign?: string;
   actorId?: string;
+  versionContext?: readonly AnalyticsVersionContext[];
   serviceName?: string;
   serviceVersion?: string;
   properties?: Record<string, AnalyticsScalar>;
@@ -52,17 +60,21 @@ export type AnalyticsClientOptions = Readonly<{
   captureWebVitals?: boolean;
   /** Honor browser Do Not Track and Global Privacy Control (default true). */
   respectDoNotTrack?: boolean;
+  /** Current page-view context for the installed browser tag. */
+  readVersionContext?(): readonly AnalyticsVersionContext[] | undefined;
+  /** Runs synchronously when the client explicitly withdraws tracking consent. */
+  onOptOut?(): void;
   /** Optional custom `fetch` implementation. */
   fetch?: typeof globalThis.fetch;
 }>;
 
 export type AnalyticsClient = Readonly<{
   /** `actorId` names the person for this event only, for a server that handles many people at once. */
-  capture(name: string, properties?: AnalyticsProperties, options?: Readonly<{ actorId?: string }>): void;
-  pageview(path?: string, properties?: AnalyticsProperties): void;
-  screen(name: string, properties?: AnalyticsProperties): void;
-  identify(actorId: string, properties?: AnalyticsProperties): void;
-  group(type: string, key: string, properties?: AnalyticsProperties): void;
+  capture(name: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  pageview(path?: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  screen(name: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
+  identify(actorId: string, properties?: AnalyticsProperties, options?: Pick<AnalyticsCaptureOptions, 'versionContext'>): void;
+  group(type: string, key: string, properties?: AnalyticsProperties, options?: AnalyticsCaptureOptions): void;
   flush(): Promise<void>;
   optIn(): void;
   optOut(): void;
@@ -190,7 +202,12 @@ function observeWebVitals(
   };
 }
 
-export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient {
+export function browserTrackingRefused(): boolean {
+  const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
+  return browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true;
+}
+
+export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient & { isTrackingAllowed(): boolean } {
   const batchSize = Math.min(100, Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE));
   const maxBuffered = Math.max(batchSize, options.maxBufferedEvents ?? HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS);
   const flushDelayMs = Math.max(0, options.flushIntervalMs ?? DEFAULT_FLUSH_DELAY_MS);
@@ -200,7 +217,8 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   const queue: (AnalyticsEventPayload & { id: string; at: number })[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let inFlight: Promise<void> | undefined;
-  let optedOut = false;
+  let sending: typeof queue | undefined;
+  let consent: 'allowed' | 'optedOut' | 'disposed' = 'allowed';
   let distinctId: string | undefined;
   let hasPageview = false;
   const browserDocument = typeof document === 'undefined' ? undefined : document;
@@ -210,9 +228,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     : options.url;
 
   function trackingDisabled() {
-    const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
-    return optedOut || (options.respectDoNotTrack !== false
-      && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
+    return consent !== 'allowed' || (options.respectDoNotTrack !== false && browserTrackingRefused());
   }
 
   function clearTimer(): void {
@@ -220,7 +236,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     timer = undefined;
   }
 
-  async function send(events: AnalyticsEventPayload[]): Promise<void> {
+  async function send(events: AnalyticsEventPayload[]): Promise<boolean> {
     let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
     try {
       let signal: AbortSignal;
@@ -232,7 +248,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         signal = controller.signal;
       }
       const body = JSON.stringify({ events });
-      await transport(postUrl, {
+      const response = await transport(postUrl, {
         method: 'POST',
         headers: { authorization: `Bearer ${options.key}`, 'content-type': 'application/json' },
         body,
@@ -241,8 +257,9 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
         credentials: 'omit',
         signal,
       });
+      return response.status < 500;
     } catch {
-      // Analytics must never interrupt or throw into the host application.
+      return false;
     } finally {
       if (fallbackTimer !== undefined) clearTimeout(fallbackTimer);
     }
@@ -267,9 +284,18 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     if (!queue.length) return Promise.resolve();
     inFlight = Promise.resolve().then(async () => {
       try {
-        while (queue.length && !trackingDisabled()) await send(takeBatch(MAX_REQUEST_BYTES));
+        while (queue.length && !trackingDisabled()) {
+          const batch = takeBatch(MAX_REQUEST_BYTES);
+          sending = batch;
+          if (!await send(batch)) {
+            // Retry on the next capture or explicit flush, retaining the original event IDs.
+            if (sending === batch && !trackingDisabled()) queue.unshift(...batch);
+            break;
+          }
+        }
         if (trackingDisabled()) queue.length = 0;
       } finally {
+        sending = undefined;
         inFlight = undefined;
       }
     });
@@ -308,10 +334,15 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     name: string,
     actorId?: string,
     properties?: AnalyticsProperties,
-    extra?: Pick<AnalyticsEventPayload, 'path' | 'referrer' | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'properties'>,
+    extra?: Pick<AnalyticsEventPayload, 'path' | 'referrer' | 'utm_source' | 'utm_medium' | 'utm_campaign' | 'properties' | 'versionContext'>,
   ): boolean {
-    if (trackingDisabled() || !name || queue.length >= maxBuffered) return false;
-    const { properties: campaignDetails, ...fields } = extra ?? {};
+    if (trackingDisabled() || !name) return false;
+    if (queue.length + (sending?.length ?? 0) >= maxBuffered) {
+      if (!inFlight) void flush();
+      return false;
+    }
+    const { properties: campaignDetails, versionContext: explicitContext, ...fields } = extra ?? {};
+    const versionContext = explicitContext ?? options.readVersionContext?.();
     const scalars = extractScalars({ ...properties, ...options.metadata });
     const eventProperties = campaignDetails ? { ...campaignDetails, ...scalars } : scalars;
     const at = Date.now();
@@ -319,6 +350,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     queue.push({
       id, at, name,
       ...fields,
+      ...(versionContext?.length ? { versionContext: versionContext.map(context => ({ ...context })) } : {}),
       ...(actorId !== undefined ? { actorId } : {}),
       ...(options.serviceName ? { serviceName: options.serviceName } : {}),
       ...(options.serviceVersion ? { serviceVersion: options.serviceVersion } : {}),
@@ -364,47 +396,53 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   if (attachUnload) globalThis.addEventListener('pagehide', onPageHide);
   if (vitals) browserDocument?.addEventListener('visibilitychange', onVisibilityChange);
 
-  function optOut(): void {
-    optedOut = true;
+  function discardTracking(): void {
     stopVitals();
+    sending = undefined;
     queue.length = 0;
     clearTimer();
   }
 
+  function optOut(): void {
+    if (consent !== 'allowed') return;
+    consent = 'optedOut';
+    discardTracking();
+    options.onOptOut?.();
+  }
+
   return {
-    capture: (name, properties, event) => void enqueue(name, event?.actorId ?? distinctId, properties),
-    pageview(path, properties) {
+    capture: (name, properties, event) => void enqueue(name, event?.actorId ?? distinctId, properties, { versionContext: event?.versionContext }),
+    pageview(path, properties, event) {
       const { pathname, campaign } = readPageviewAttribution(path, typeof location === 'undefined' ? undefined : location, !hasPageview);
       const { utm_source, utm_medium, utm_campaign, ...details } = campaign ?? {};
       const referrer = hasPageview ? undefined : browserReferrerHost(browserDocument?.referrer);
       const attributes = hasPageview ? { ...properties, navigationType: 'spa' } : properties;
-      if (enqueue('$pageview', distinctId, attributes, { path: pathname, referrer, utm_source, utm_medium, utm_campaign,
+      if (enqueue('$pageview', event?.actorId ?? distinctId, attributes, { versionContext: event?.versionContext, path: pathname, referrer, utm_source, utm_medium, utm_campaign,
         ...(Object.keys(details).length ? { properties: details } : {}),
       }) && browserDocument) {
         hasPageview = true;
       }
     },
-    screen: (name, properties) => void enqueue('$screen', distinctId, { ...properties, $screen_name: name }),
-    identify(id, properties) {
+    screen: (name, properties, event) => void enqueue('$screen', event?.actorId ?? distinctId, { ...properties, $screen_name: name }, { versionContext: event?.versionContext }),
+    identify(id, properties, event) {
       if (trackingDisabled() || !id) return;
       distinctId = id;
-      enqueue('$identify', id, properties);
+      enqueue('$identify', id, properties, { versionContext: event?.versionContext });
     },
-    group: (type, key, properties) =>
-      void enqueue('$group', distinctId, { ...properties, $group_type: type, $group_key: key }),
+    group: (type, key, properties, event) =>
+      void enqueue('$group', event?.actorId ?? distinctId, { ...properties, $group_type: type, $group_key: key }, { versionContext: event?.versionContext }),
     flush,
-    optIn: () => { optedOut = false; },
+    isTrackingAllowed: () => !trackingDisabled(),
+    optIn: () => { if (consent !== 'disposed') consent = 'allowed'; },
     optOut,
     reset() {
       distinctId = undefined;
-      stopVitals();
-      queue.length = 0;
-      clearTimer();
+      discardTracking();
     },
     dispose() {
-      stopVitals();
-      clearTimer();
-      queue.length = 0;
+      if (consent === 'disposed') return;
+      consent = 'disposed';
+      discardTracking();
       if (attachUnload) {
         globalThis.removeEventListener('pagehide', onPageHide);
       }
@@ -413,3 +451,5 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
 }
 
 export const createHappierAnalyticsClient = createAnalyticsClient;
+
+export { createDeploymentVersions, createServerDeploymentVersions, type DeploymentVersionAnswer, type DeploymentVersionAudience } from './versions.js';

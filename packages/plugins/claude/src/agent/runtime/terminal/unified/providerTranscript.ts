@@ -1,4 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
+import { hasClaudeSystemLocalCommandStdout } from '../../../transcripts/visibility.js';
+import { parseSpecialCommand } from '@happier-dev/plugin-sdk/sessions';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../../../protocol/providerIdentity.js';
 import { sessionStartKeepsConversation } from '../../../hooks/sessionStart.js';
 import { isSidechainSessionHook, isClaudeSidechainRuntimeEvidence } from '../../../hooks/sidechain.js';
@@ -17,8 +19,9 @@ import {
 import { mapClaudeUnifiedTranscriptLifecyclePayload } from './lifecycleEvents.js';
 import { createClaudeTaskNotificationToolResultProjector, readClaudeTaskLifecycleEnvelope } from '../../../transcripts/taskNotification.js';
 import { parseRawJsonLinesObject, parseRawJsonLinesLine } from '../../../transcripts/parseRawJsonLines.js';
-import { createClaudeJsonlResetReplaySuppressor } from '../../../transcripts/jsonlReplaySuppression.js';
+import { createClaudeJsonlResetReplaySuppressor, readClaudeJsonlRowTimestampMs } from '../../../transcripts/jsonlReplaySuppression.js';
 import type { RawJSONLines } from '../../../transcripts/rawJsonLines.js';
+import { readClaudeTypedPrompt } from '../../remote/sdk/localTerminalTurn.js';
 import type { ClaudeRuntimeLogger } from '../../dependencies.js';
 import type { ClaudeSourceTranscriptObservation } from '../../providerEvents.js';
 
@@ -39,6 +42,7 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
   readSourceFollowReadiness():
     | Readonly<{ status: 'unbound' | 'pending' | 'ready' }>
     | Readonly<{ status: 'failed'; error: Error }>;
+  recoverSourceFollow(): Promise<void>;
   bindFromSessionHook(providerSessionId: string, payload: Readonly<Record<string, unknown>>): Promise<ClaudeUnifiedProviderTranscriptBindResult>;
   bindKnownLiveTranscript(input: Readonly<{
     providerSessionId: string;
@@ -47,17 +51,32 @@ export type ClaudeUnifiedProviderTranscriptPublisher = Readonly<{
   }>): Promise<ClaudeUnifiedProviderTranscriptBindResult>;
   observeSourceTranscript(input: ClaudeSourceTranscriptObservation): Promise<void>;
   drainNow(): Promise<void>;
+  drainEndedTranscript(): Promise<ClaudeEndedTranscript | undefined>;
   dispose(options?: Readonly<{ drainTimeoutMs?: number }>): Promise<void>;
+}>;
+
+export type ClaudeEndedTranscript = Readonly<{
+  binding: ClaudeUnifiedProviderTranscriptAcceptedBinding;
+  complete: boolean;
+}>;
+
+export type ClaudeTranscriptPromptEvidence = Readonly<{
+  binding: ClaudeUnifiedProviderTranscriptAcceptedBinding;
+  type: 'enqueue' | 'accepted';
+  text: string;
+  observedAtMs: number;
 }>;
 
 export type ClaudeUnifiedProviderTranscriptPublisherParams = Readonly<{
   ctx: ProviderTranscriptContext;
   historicalProviderSessionId?: string;
   onSourceFollowFailure?: (error: Error) => void;
+  onPromptEvidence?: (evidence: ClaudeTranscriptPromptEvidence) => void;
+  onProveTranscriptIdentity?: (binding: ClaudeUnifiedProviderTranscriptAcceptedBinding) => void;
   onPublishPayload?: (payload: ClaudeProviderTranscriptPayload) => void | Promise<void>;
   /**
-   * Optional observer invoked for EVERY parsed raw transcript row, BEFORE the
-   * visibility filter that drops `attachment`/`system` rows from the rendered
+   * Observes parsed raw transcript rows outside initial resume catch-up, before
+   * the visibility filter drops `attachment`/`system` rows from the rendered
    * transcript. This is the single shared raw-row seam where derived work-state
    * sources (e.g. the native `/goal` source, which consumes `goal_status`
    * attachments + the system-init `slash_commands`) observe the stream without
@@ -90,12 +109,13 @@ type TranscriptBinding = Readonly<{
   transcriptPath: string;
   queuedCommandEvidence: NativeQueuedCommandEvidenceState;
   localCommandCaveatUuids: Set<string>;
-  localCommandInputUuids: Set<string>;
+  localCommandInputUuids: Map<string, 'compact' | 'immediate'>;
   observedSourceIds: Set<string>;
   taskNotificationProjector: ReturnType<typeof createClaudeTaskNotificationToolResultProjector>;
   sourceReplay: 'historical' | 'fresh';
 }> & {
   sourceMaterialized: boolean;
+  rawFollowIncomplete?: true;
   sourceFollowFailure: Error | null;
   sourceFollowHandle: Readonly<{ dispose(): Promise<void> }> | null;
   sourceFollowInFlight: Promise<void> | null;
@@ -498,15 +518,28 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
   async function emitPayload(payload: ClaudeProviderTranscriptPayload): Promise<void> {
     if (disposed) return;
     await params.onPublishPayload?.(payload);
-    // The ordered native compaction assembler is the canonical event producer.
-    // Retain this boundary for local readiness/manual settlement only; publishing
-    // its raw payload as well would create an attention-bearing duplicate row.
-    if (payload.kind !== 'compact_boundary') {
+    // Compaction boundaries and failures already have their own visible event producers.
+    if (payload.kind !== 'compact_boundary' && payload.kind !== 'local_compaction_failed') {
       await params.ctx.agentRuntime.sessionHooks.publishProviderTranscript(payload);
     }
   }
 
+  function proveTranscriptIdentity(activeBinding: TranscriptBinding, row: RawJSONLines): boolean {
+    const primary = isClaudeUnifiedPrimaryTranscriptRow(row, activeBinding.providerSessionId);
+    if (primary && !activeBinding.sourceMaterialized) {
+      // The host can only admit the ordered source after Home commits the proven identity.
+      activeBinding.sourceMaterialized = true;
+      params.onProveTranscriptIdentity?.(toAcceptedBinding(activeBinding));
+    }
+    return primary;
+  }
+
   async function observeRawRow(activeBinding: TranscriptBinding, row: RawJSONLines): Promise<void> {
+    const catchingUpResume = initialResumeCatchUpBindings.has(activeBinding);
+    // Explicit reopens still admit the saved identity before publishing replay proof.
+    if (catchingUpResume && params.historicalProviderSessionId !== undefined) return;
+    const primary = proveTranscriptIdentity(activeBinding, row);
+    if (catchingUpResume) return;
     try {
       await params.onObserveRow?.(row, {
         providerSessionId: activeBinding.providerSessionId,
@@ -516,38 +549,45 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     } catch (error) {
       params.ctx.logger.debug('[ClaudeUnifiedTerminal] transcript row observer failed (non-fatal)', { error });
     }
-    if (isClaudeUnifiedPrimaryTranscriptRow(row, activeBinding.providerSessionId)) {
-      // The native row observer publishes the proven identity before the host's
-      // ordered source reader admits that exact committed identity.
-      activeBinding.sourceMaterialized = true;
-      await ensureSourceFollow(activeBinding);
-    }
-  }
-
-  function shouldObserveRawRow(activeBinding: TranscriptBinding, row: Readonly<Record<string, unknown>>): boolean {
-    void row;
-    return !initialResumeCatchUpBindings.has(activeBinding);
+    if (primary) await ensureSourceFollow(activeBinding);
   }
 
   async function processLine(activeBinding: TranscriptBinding, rawLine: string): Promise<void> {
     // A closing file-follow may still deliver an already-buffered callback after a
     // trusted primary SessionStart rotates Claude's native session identity.
-    if (disposed || binding !== activeBinding || activeBinding.sourceFollowFailure) return;
+    if (disposed || binding !== activeBinding) return;
     const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
     if (!line.trim()) return;
     const rawRow = parseJsonRecord(line);
     if (rawRow && resetReplaySuppressor.shouldSuppress(rawRow)) {
       return;
     }
+    if (!rawRow) activeBinding.rawFollowIncomplete = true;
     if (rawRow) {
       const nativeQueuedCommandOperation = readNativeQueuedCommandOperation(rawRow);
       const isQueuedCommandAttachment = rawRow.type === 'attachment'
         && isRecord(rawRow.attachment)
         && rawRow.attachment.type === 'queued_command';
-      if (nativeQueuedCommandOperation || isQueuedCommandAttachment) {
-        if (shouldObserveRawRow(activeBinding, rawRow)) {
-          await observeRawRow(activeBinding, rawRow as RawJSONLines);
+      if (params.onPromptEvidence && !initialFileReplayBindings.has(activeBinding)
+        && !initialResumeCatchUpBindings.has(activeBinding) && isClaudeUnifiedPrimaryTranscriptRow(rawRow, activeBinding.providerSessionId)) {
+        const observedAtMs = readClaudeJsonlRowTimestampMs(rawRow);
+        if (observedAtMs !== null) {
+          const queued = nativeQueuedCommandOperation?.operation === 'enqueue' ? nativeQueuedCommandOperation.content : null;
+          const classification = rawRow.type === 'user' ? classifyClaudeNativeTranscriptRow(rawRow) : null;
+          const accepted = classification?.visibility === 'visible' && classification.lifecycle.kind === 'text'
+            ? classification.lifecycle.text
+            : isQueuedCommandAttachment
+              ? readClaudeTypedPrompt(rawRow, activeBinding.providerSessionId)?.text
+              : null;
+          const text = accepted ?? queued;
+          if (text) params.onPromptEvidence({
+            binding: activeBinding, type: accepted ? 'accepted' : 'enqueue', text, observedAtMs,
+          });
         }
+      }
+      if (activeBinding.sourceFollowFailure) return;
+      if (nativeQueuedCommandOperation || isQueuedCommandAttachment) {
+        await observeRawRow(activeBinding, rawRow as RawJSONLines);
         // Independent file-follow drives derived work state only. Acceptance is ordered by
         // the host after prior transcript rows have reached durable import custody.
         return;
@@ -563,9 +603,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     }
     // Single shared raw-row seam: derived work-state sources observe every parsed
     // row (incl. `attachment`/`system`) before the visibility filter drops them.
-    if (shouldObserveRawRow(activeBinding, row)) {
-      await observeRawRow(activeBinding, row);
-    }
+    await observeRawRow(activeBinding, row);
     const payload = projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: activeBinding.providerSessionId,
       row,
@@ -594,6 +632,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     if (input.phase === 'initial_replay') {
       const row = parseRawJsonLinesObject(input.row);
       if (row) {
+        if (!activeBinding.sourceMaterialized) proveTranscriptIdentity(activeBinding, row);
         // Replay settles task results through the same ordered projector as live rows.
         const projectedTaskResult = activeBinding.taskNotificationProjector.project(row, undefined, activeBinding.providerSessionId);
         await params.onObserveRow?.(row, {
@@ -627,6 +666,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     if (operation) return;
     const row = parseRawJsonLinesObject(input.row);
     if (!row) return;
+    if (!activeBinding.sourceMaterialized) proveTranscriptIdentity(activeBinding, row);
     const fact = readClaudeTaskLifecycleEnvelope(row);
     const projectedTaskResult = fact ? activeBinding.taskNotificationProjector.project(row) : null;
     await params.onObserveRow?.(row, {
@@ -646,30 +686,47 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       const uuid = readString(row.uuid);
       if (uuid) activeBinding.localCommandCaveatUuids.add(uuid);
     }
-    // `/clear` makes no model request and fires no Stop hook, so its local output is its only completion.
-    const isLocalInput = classification.lifecycle.kind === 'shell_input'
-      || (classification.content.kind === 'slash_command' && classification.content.text === '/clear');
-    if (!classification.sidechain && isLocalInput) {
+    const command = classification.content.kind === 'slash_command' ? classification.content.text : null;
+    const compact = command !== null && parseSpecialCommand(command).type === 'compact';
+    const systemCommand = command !== null && row.type === 'system' && row.subtype === 'local_command';
+    const immediate = classification.lifecycle.kind === 'shell_input' || command === '/clear';
+    if (!classification.sidechain && (systemCommand || compact || immediate)) {
       const uuid = readString(row.uuid);
       const parentUuid = readString(row.parentUuid);
-      // The no-query caveat is the native input's exact parent. Without it, shell output
-      // may be followed by inference and must retain the ordinary provider lifecycle.
-      if (uuid && parentUuid && activeBinding.localCommandCaveatUuids.delete(parentUuid)) {
-        activeBinding.localCommandInputUuids.add(uuid);
+      // Older local invocations have a caveat parent. A system local-command row is itself native evidence.
+      const linkedCaveat = parentUuid && activeBinding.localCommandCaveatUuids.delete(parentUuid);
+      if (uuid && (systemCommand || linkedCaveat)) {
+        activeBinding.localCommandInputUuids.set(uuid, compact ? 'compact' : 'immediate');
+        if (systemCommand && !compact) {
+          const observedAtMs = readClaudeJsonlRowTimestampMs(row);
+          await emitPayload(withOptionalTurnId(row, {
+            ...createBasePayload({ providerSessionId: activeBinding.providerSessionId, row }),
+            kind: 'user_prompt',
+            text: command,
+            ...(observedAtMs === null ? {} : { observedAtMs }),
+          }));
+        }
       }
     }
-    const rowRecord = row as Record<string, unknown>;
     const isLocalOutput = classification.lifecycle.kind === 'shell_output'
-      || (rowRecord.type === 'system' && rowRecord.subtype === 'local_command');
+      || classification.lifecycle.kind === 'local_command_stderr'
+      || hasClaudeSystemLocalCommandStdout(row);
     if (!classification.sidechain && isLocalOutput) {
       const parentUuid = readString(row.parentUuid);
-      if (parentUuid && activeBinding.localCommandInputUuids.has(parentUuid)) {
+      const inputKind = parentUuid ? activeBinding.localCommandInputUuids.get(parentUuid) : undefined;
+      const base = { providerSessionId: activeBinding.providerSessionId, row };
+      if (inputKind === 'immediate') {
         await emitPayload(withOptionalTurnId(row, {
-          ...createBasePayload({ providerSessionId: activeBinding.providerSessionId, row }),
+          ...createBasePayload(base),
           kind: 'local_command_completed',
         }));
-        activeBinding.localCommandInputUuids.delete(parentUuid);
+      } else if (inputKind === 'compact' && classification.lifecycle.kind === 'local_command_stderr') {
+        // The summary's child hooks can fail during retries. The linked stderr is the command's final result.
+        await emitPayload({
+          ...createBasePayload(base), kind: 'local_compaction_failed', text: classification.lifecycle.text,
+        });
       }
+      if (parentUuid && inputKind) activeBinding.localCommandInputUuids.delete(parentUuid);
     }
     const payload = projectClaudeTranscriptRowToProviderPayload({
       providerSessionId: activeBinding.providerSessionId,
@@ -688,6 +745,24 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       await handle.close(options);
     } catch (error) {
       logDrainDeferred(error, activeBinding);
+    }
+  }
+
+  async function drainEndedTranscript(): Promise<ClaudeEndedTranscript | undefined> {
+    const activeBinding = binding;
+    if (disposed || !activeBinding) return;
+    let complete = false;
+    try {
+      await followHandle?.close({
+        finalDrain: true,
+        drainTimeoutMs: normalizeFinalDrainTimeoutMs(undefined),
+        onEndedDrain: ended => { complete = ended; },
+      });
+    } catch (error) {
+      logDrainDeferred(error, activeBinding);
+    }
+    if (!disposed && binding === activeBinding) {
+      return { binding: activeBinding, complete: complete && !activeBinding.rawFollowIncomplete };
     }
   }
 
@@ -724,9 +799,11 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
           await processLine(activeBinding, line);
         },
         onError: (error) => {
+          activeBinding.rawFollowIncomplete = true;
           logDrainDeferred(error, activeBinding);
         },
         onReset: () => {
+          activeBinding.rawFollowIncomplete = true;
           resetReplaySuppressor.markReset();
         },
       });
@@ -746,19 +823,27 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     return true;
   }
 
-  async function ensureSourceFollow(activeBinding: TranscriptBinding): Promise<void> {
-    if (activeBinding.sourceFollowFailure) throw activeBinding.sourceFollowFailure;
+  async function ensureSourceFollow(activeBinding: TranscriptBinding, recover = false): Promise<void> {
+    if (activeBinding.sourceFollowInFlight) return await activeBinding.sourceFollowInFlight;
+    const sourceFailure = activeBinding.sourceFollowFailure;
+    if (sourceFailure && !recover) throw sourceFailure;
     // Fresh SessionStart precedes Claude's first JSONL row. Its first prompt must
     // be writable before source admission can consume a proven native identity.
     if (activeBinding.sourceReplay === 'fresh' && !activeBinding.sourceMaterialized) return;
-    if (activeBinding.sourceFollowHandle) return;
-    if (activeBinding.sourceFollowInFlight) return await activeBinding.sourceFollowInFlight;
+    const previousHandle = activeBinding.sourceFollowHandle;
+    if (previousHandle && !sourceFailure) return;
     const followSource = params.ctx.agentRuntime.transcripts.followSource;
     if (!followSource) throw new Error('Claude terminal requires ordered source transcript following');
     const acquisition = Promise.resolve().then(async () => {
+      if (sourceFailure) {
+        await previousHandle?.dispose();
+        if (disposed || binding !== activeBinding || !followHandle) return;
+        // Keep the earlier admission through replay so a failed replacement can be reopened.
+        activeBinding.sourceFollowFailure = null;
+      }
       const handle = await followSource({
         providerSessionId: activeBinding.providerSessionId,
-        replay: activeBinding.sourceReplay,
+        replay: sourceFailure ? 'historical' : activeBinding.sourceReplay,
       });
       if (disposed || binding !== activeBinding) {
         await handle.dispose();
@@ -790,7 +875,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     await activeBinding.sourceFollowInFlight?.catch((error: unknown) => {
       params.ctx.logger.warn('[ClaudeUnifiedTerminal] source transcript follow failed during cleanup', { error });
     });
-    const acquiredHandle = handle ?? activeBinding.sourceFollowHandle;
+    const acquiredHandle = activeBinding.sourceFollowHandle ?? handle;
     activeBinding.sourceFollowHandle = null;
     await acquiredHandle?.dispose();
   }
@@ -848,7 +933,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
       transcriptPath,
       queuedCommandEvidence: createNativeQueuedCommandEvidenceState(),
       localCommandCaveatUuids: new Set(),
-      localCommandInputUuids: new Set(),
+      localCommandInputUuids: new Map(),
       observedSourceIds: new Set<string>(),
       taskNotificationProjector: createClaudeTaskNotificationToolResultProjector(),
       sourceReplay: input.initialResumeCatchUp || trustedProviderSessionId === params.historicalProviderSessionId
@@ -949,12 +1034,18 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     readSourceFollowReadiness() {
       if (binding?.sourceFollowFailure) return { status: 'failed', error: binding.sourceFollowFailure };
       if (!binding || (binding.sourceReplay === 'fresh' && !binding.sourceMaterialized)) return { status: 'unbound' };
-      return { status: binding.sourceFollowHandle ? 'ready' : 'pending' };
+      return { status: binding.sourceFollowHandle && !binding.sourceFollowInFlight ? 'ready' : 'pending' };
+    },
+    async recoverSourceFollow() {
+      if (binding?.sourceFollowFailure && binding.sourceFollowHandle && followHandle) {
+        await ensureSourceFollow(binding, true);
+      }
     },
     bindFromSessionHook,
     bindKnownLiveTranscript,
     observeSourceTranscript,
     drainNow,
+    drainEndedTranscript,
     dispose,
   };
 }

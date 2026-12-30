@@ -26,8 +26,8 @@ export type { SessionRecapState } from '@happier-dev/protocol/sessions/awareness
 export type SessionRecapView = SessionRecapState & Readonly<{ review?: Readonly<{ runId: string; reviewId: string }> }>;
 
 /** The Recap alone, for surfaces that show nothing until one exists (the Summary card). */
-export function useSessionRecap(address: SessionAddress | null): SessionRecap | null {
-    return useSessionRecapState(address).recap;
+export function useSessionRecap(address: SessionAddress | null, readEnabled = true): SessionRecap | null {
+    return useSessionRecapState(address, true, readEnabled).recap;
 }
 
 /**
@@ -35,7 +35,7 @@ export function useSessionRecap(address: SessionAddress | null): SessionRecap | 
  * System Record repository while the card is mounted. The worker-update fallback reads the delivered
  * `WorkerUpdate` headline from this exact Session's readable retained transcript.
  */
-export function useSessionRecapState(address: SessionAddress | null, enabled = true): SessionRecapView {
+export function useSessionRecapState(address: SessionAddress | null, enabled = true, readEnabled = enabled): SessionRecapView {
     const [synopsisInput, setSynopsisInput] = React.useState<Readonly<{
         serverId: string; sessionId: string; lifetime: ActiveServerAccountScopeLifetime | null; synopses: readonly SessionSynopsisV1[];
         status: 'ready' | 'loading' | 'unavailable';
@@ -105,9 +105,10 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
         if (!serverId || !sessionId || !readable || !memoryEnabled) return;
         return observeSessionSynopses({
             session: { serverId, sessionId },
+            enabled: readEnabled,
             onChange: (next, status) => setSynopsisInput({ serverId, sessionId, lifetime, status, synopses: next.length === 0 ? NO_SYNOPSES : next }),
         });
-    }, [serverId, sessionId, lifetime, focusedHome, enabled, readable, memoryEnabled]);
+    }, [serverId, sessionId, lifetime, focusedHome, enabled, readEnabled, readable, memoryEnabled]);
     return React.useMemo((): SessionRecapView => {
         const latestWorkerUpdate = workerInput && (workerInput.lifetime?.isCurrent() ?? workerInput.backgroundHome)
             ? workerInput.latestWorkerUpdate : null;

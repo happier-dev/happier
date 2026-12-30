@@ -44,7 +44,10 @@ function readOwnValue(value: object, key: string): unknown {
 /** JSON-RPC's internal error has a fixed message; an Agent puts its own sentence in `data`, as text. */
 export function readNativeInternalErrorReason(error: unknown): string | undefined {
   if (!error || typeof error !== 'object' || readOwnValue(error, 'code') !== -32603) return undefined;
-  const data = readOwnValue(error, 'data');
+  const rawData = readOwnValue(error, 'data');
+  // The ACP peer moves that text, redacted, into `data.details` and behind the fixed message.
+  const details = rawData && typeof rawData === 'object' ? readOwnValue(rawData, 'details') : undefined;
+  const data = typeof details === 'string' && readOwnValue(error, 'message') === `Internal error: ${details}` ? details : rawData;
   if (typeof data !== 'string') return undefined;
   const firstLine = data.split(/[\r\n\u2028\u2029]/u, 1)[0];
   return projectNativeCauseMessage(firstLine);

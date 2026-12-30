@@ -21,7 +21,6 @@ import { normalizeAccountSettingsForLocalStorage } from '@/sync/domains/settings
 import { resolveSettingsSecretsKeySet } from '@/sync/encryption/resolveSettingsSecretsKeySet';
 import { normalizeVoiceSettingsLocalDelta } from '@/sync/domains/settings/voiceSettingsPersistence';
 import {
-  readLocalConversationVoiceSettings,
   voiceSettingsParse,
 } from '@/sync/domains/settings/voiceSettings';
 import { voiceSessionBindingStore } from '@/voice/binding/voiceConversationBindingStore';
@@ -252,10 +251,11 @@ async function prepareRealtimeQa(targetSessionId: string) {
     lifetime: 'runtime_attempt', transcriptMode: 'synthetic', updatedAt: Date.now(),
   });
   const { createVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleController');
-  const { setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
+  const { acknowledgeVoiceSessionRuntimeReady, setVoiceSessionLifecycleController } = await import('@/voice/session/voiceSessionLifecycleControllerStore');
   lifecycle = createVoiceSessionLifecycleController();
   setVoiceSessionLifecycleController(lifecycle);
   lifecycle.setConfiguredProviderId(entry.providerId);
+  acknowledgeVoiceSessionRuntimeReady(true);
   unsubscribeLifecycle = lifecycle.subscribe(() => setVoiceSessionSnapshot(lifecycle!.getSnapshot()));
 }
 
@@ -1024,6 +1024,27 @@ describe('VoiceQaScreen', () => {
     }));
   });
 
+  it('requests runtime activation when Media Start is the first Voice interaction', async () => {
+    await prepareRealtimeQa('session_cold_media');
+    const { acknowledgeVoiceSessionRuntimeReady, getRequestedVoiceSessionProviderId, setVoiceSessionLifecycleController } =
+      await import('@/voice/session/voiceSessionLifecycleControllerStore');
+    setVoiceSessionLifecycleController(null);
+    expoRouterMock.state.router.setParams({ voiceQaMode: 'media', voiceQaSessionId: 'session_cold_media' });
+    const { VoiceQaScreen } = await import('./VoiceQaScreen');
+    const screen = await renderScreen(<VoiceQaScreen />);
+    await act(async () => { await screen.pressByTestIdAsync('voiceQa.start'); });
+
+    const requestedProvider = getRequestedVoiceSessionProviderId();
+    // Complete the production host's readiness handoff even if Start failed to request it.
+    setVoiceSessionLifecycleController(lifecycle!);
+    acknowledgeVoiceSessionRuntimeReady(true);
+    await waitForQaStart();
+
+    expect(requestedProvider).toBe(lifecycle!.getConfiguredProviderId());
+    expect(sdk.startSession).toHaveBeenCalledTimes(1);
+    expect(lifecycle!.getSnapshot().status).toBe('connected');
+  });
+
   it('refuses Start when the actual provider registration is withdrawn', async () => {
     await prepareRealtimeQa('session_withdrawn');
     await assembly!.dispose();
@@ -1263,6 +1284,9 @@ describe('VoiceQaScreen', () => {
     useVoiceQaStore.getState().appendAssistant('assistant reply');
     storage.setState({
       ...(storage.getState()),
+      sessions: { ...storage.getState().sessions, voice_hidden_runtime: createSessionFixture({
+        id: 'voice_hidden_runtime', serverId: getActiveServerSnapshot().serverId, metadata: emptySessionMetadata,
+      }) },
       sessionMessages: {
         voice_hidden_runtime: createSessionMessagesFixture({
           messageIdsOldestFirst: ['proj_1', 'proj_2'],
@@ -1296,12 +1320,18 @@ describe('VoiceQaScreen', () => {
     });
     useVoiceQaStore.setState((state) => ({
       ...state,
-      runtimeSessionId: 'voice_hidden_runtime',
+      runtimeSessionId: '__voice_agent__',
     }));
 
     const tree = (await renderScreen(<VoiceQaScreen />)).tree;
     const allText = tree.findAll((node) => String(node.type) === 'Text').map((node) => String(node.props.children));
 
+    await act(async () => {
+      await pressTestInstanceAsync(tree.find(node => node.props.testID === 'voiceQa.openConversation'));
+    });
+    expect(expoRouterMock.spies.push).toHaveBeenCalledWith(
+      `/session/voice_hidden_runtime?serverId=${encodeURIComponent(getActiveServerSnapshot().serverId)}`,
+    );
     expect(allText).toContain('user');
     expect(allText).toContain('user prompt');
     expect(allText).toContain('assistant');
@@ -1312,11 +1342,22 @@ describe('VoiceQaScreen', () => {
     expect(allText).not.toContain(t('devVoiceQa.activityEmpty'));
   });
 
-  it('transcribes a complete explicit recorded-audio target without consulting configured runtime settings', async () => {
+  it('transcribes a complete explicit recorded-audio target without consulting configured runtime settings', async ({ onTestFinished }) => {
     await prepareDaemonAudioQa();
     const { VoiceQaScreen } = await import('./VoiceQaScreen');
 
     const tree = (await renderScreen(<VoiceQaScreen />)).tree;
+    const decodeAudioData = vi.fn(async () => ({
+      numberOfChannels: 1, sampleRate: 16_000,
+      getChannelData: () => new Float32Array([0.25, -0.25]),
+    }));
+    const previousAudioContext = globalThis.AudioContext;
+    onTestFinished(() => { vi.stubGlobal('AudioContext', previousAudioContext); });
+    vi.stubGlobal('AudioContext', class {
+      decodeAudioData = decodeAudioData;
+      close = async () => {};
+    });
+    const webm = new File([recordingBytes], 'recording.webm', { type: 'audio/webm' });
     const configuredVoiceBeforeTranscription = storage.getState().settings.voice;
     const sessionInput = tree.find((node) => String(node.props?.testID) === 'voiceQa.sessionIdInput');
     const daemonPackIdInput = tree.find((node) => String(node.props?.testID) === 'voiceQa.recordedAudio.daemonPackIdInput');
@@ -1332,8 +1373,8 @@ describe('VoiceQaScreen', () => {
       daemonBasePathInput.props.onChangeText('/tmp/voice-agent');
       fileInput.props.onChange({
         target: {
-          files: [uploadedRecording],
-          value: 'recording.wav',
+          files: [webm],
+          value: 'recording.webm',
         },
       });
     });
@@ -1360,6 +1401,13 @@ describe('VoiceQaScreen', () => {
 
     expect(String(statusText.props.children)).toContain('success');
     expect(String(resultText.props.children)).toContain('hello explicit daemon stt');
+    expect(decodeAudioData).toHaveBeenCalledWith(expect.any(ArrayBuffer));
+    expect(daemonRpcRequests.find(request => request.method.endsWith('.upload.init'))?.payload).toMatchObject({
+      inputMimeType: 'audio/wav',
+    });
+    expect(transcribeRequests()[0]?.payload).toMatchObject({
+      normalization: { strategy: 'ui_pretranscoded_pcm16_fallback' },
+    });
     expect(storage.getState().settings.voice).toEqual(configuredVoiceBeforeTranscription);
     expect((storage.getState()).sessions?.['session-daemon-stt']).toBeUndefined();
     expect(Object.hasOwn(storage.getState(), 'sessionListRenderables')).toBe(false);
@@ -1420,6 +1468,59 @@ describe('VoiceQaScreen', () => {
     expect(String(resultText.props.children)).toContain('hello explicit daemon stt');
   });
 
+  it('uses the configured transcription target after the user clears route overrides', async () => {
+    await prepareDaemonAudioQa();
+    await publishMachineInventoryForTest({ serverId: account!.home.id, accountId: 'voice-qa-account' }, [
+      createHydratedPlainMachineFixture({
+        id: 'configured-machine', accountId: 'voice-qa-account', machine: { activeAt: Date.now() },
+      }),
+    ]);
+    const { readLocalConversationVoiceSettings, writeLocalConversationVoiceSettings } =
+      await import('@/sync/domains/settings/voiceSettings');
+    const settings = storage.getState().settings;
+    const voice = voiceSettingsParse({
+      ...settings.voice,
+      executionMachine: { mode: 'fixed', machineId: 'configured-machine', autoMachineId: null },
+    });
+    const conversation = readLocalConversationVoiceSettings(voice);
+    storage.getState().applySettingsLocal(normalizeVoiceSettingsLocalDelta({
+      featureToggles: {
+        ...settings.featureToggles, voice: true, 'execution.runs': true,
+        'voice.agent': true, 'voice.daemonInference': true,
+      },
+      voice: writeLocalConversationVoiceSettings(voice, {
+        ...conversation,
+        stt: {
+          ...conversation.stt, provider: 'local_neural',
+          localNeural: { ...conversation.stt.localNeural, assetId: 'sherpa-onnx-stt-en-v1', execution: 'daemon' },
+        },
+      }),
+    }, settings));
+    expoRouterMock.state.router.setParams({
+      voiceQaSessionId: 'session-from-route',
+      voiceQaRecordedAudioDaemonSttPackId: 'route-pack',
+      voiceQaRecordedAudioDaemonMachineId: 'machine-from-route',
+      voiceQaRecordedAudioDaemonBasePath: '/tmp/voice-from-route',
+    });
+    const { VoiceQaScreen } = await import('./VoiceQaScreen');
+    const screen = await renderScreen(<VoiceQaScreen />);
+    const overrides = () => ['daemonPackIdInput', 'daemonMachineIdInput', 'daemonBasePathInput']
+      .map(name => screen.findByTestId(`voiceQa.recordedAudio.${name}`)!);
+    await act(async () => {
+      for (const field of overrides()) field.props.onChangeText('');
+      const fileInput = screen.tree.find(node => node.props['data-testid'] === 'voiceQa.recordedAudio.fileInput');
+      fileInput.props.onChange({ target: { files: [uploadedRecording], value: 'recording.wav' } });
+    });
+    expect(overrides().map(field => field.props.value)).toEqual(['', '', '']);
+    await act(async () => { await screen.pressByTestIdAsync('voiceQa.recordedAudio.transcribe'); });
+    await waitForTestEvent(screen.tree.subscribe,
+      () => String(screen.findByTestId('voiceQa.recordedAudio.status')!.props.children),
+      status => status.includes('success'));
+    expect(transcribeRequests()).toMatchObject([{
+      machineId: 'configured-machine', payload: { packId: 'sherpa-onnx-stt-en-v1' },
+    }]);
+  });
+
   it('uses the latest explicit daemon machine target after the screen rerenders', async () => {
     await prepareDaemonAudioQa();
     const { VoiceQaScreen } = await import('./VoiceQaScreen');
@@ -1459,7 +1560,7 @@ describe('VoiceQaScreen', () => {
     expect((storage.getState()).sessions?.['session-latest-target']).toBeUndefined();
   });
 
-  it('restores temporarily primed recorded-audio settings when the QA screen unmounts mid-action', async () => {
+  it('keeps the recorded-audio pack override out of settings while transcription is pending', async () => {
     await prepareDaemonAudioQa();
     let resolveTranscription!: (value: unknown) => void;
     heldTranscription = new Promise(resolve => { resolveTranscription = resolve; });
@@ -1506,24 +1607,16 @@ describe('VoiceQaScreen', () => {
         throw new Error(`Configured transcription settled before daemon dispatch (${status}): ${result}`);
       }),
     ]);
-    expect(transcribeRequests()).toHaveLength(1);
-    const primedSettings = storage.getState().settings;
-    expect(readLocalConversationVoiceSettings(primedSettings.voice).stt.localNeural).toMatchObject({
-      assetId: 'sherpa-onnx-stt-en-v1',
-      execution: 'daemon',
-    });
-    expect(readLocalConversationVoiceSettings(primedSettings.voiceSettingsV1).stt.localNeural).toMatchObject({
-      assetId: 'sherpa-onnx-stt-en-v1',
-      execution: 'daemon',
-    });
-
-    await act(async () => {
-      tree.unmount();
-    });
+    try {
+      expect(transcribeRequests()).toHaveLength(1);
+      expect(transcribeRequests()[0]?.payload).toMatchObject({ packId: 'sherpa-onnx-stt-en-v1' });
+      expect(storage.getState().settings).toMatchObject(baseline);
+    } finally {
+      await act(async () => { tree.unmount(); });
+      resolveTranscription({ ok: true, requestId: transcribeRequests()[0]?.payload.requestId,
+        text: '', language: 'en', modelPackId: 'daemon-pack' });
+    }
     expect(storage.getState().settings).toMatchObject(baseline);
-
-    resolveTranscription({ ok: true, requestId: transcribeRequests()[0]?.payload.requestId,
-      text: '', language: 'en', modelPackId: 'daemon-pack' });
     await Promise.resolve();
   });
 

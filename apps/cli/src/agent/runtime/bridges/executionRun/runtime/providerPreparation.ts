@@ -8,7 +8,6 @@ import { readProviderProjectionSnapshot } from '@/providers/settings/read';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
-import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
 
 import { executionRunContributionSnapshotUnavailable } from '../contributionSnapshotLease';
 import type { ExecutionRunRetainedInteractionScope } from '../retainedInteractionEligibility';
@@ -61,12 +60,17 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     const trace = <T>(phase: Parameters<typeof traceRunPreparationPhase>[1], work: () => T | Promise<T>) =>
         traceRunPreparationPhase(input.runId, phase, input.signal, work);
     const requesterOperation = broughtProvider?.requesterOperation;
-    const accountSettingsSnapshot = requesterOperation ? null
+    const readScopedRunProvider = input.scope === 'detached' ? resolveAccountSettingsSnapshot?.readScopedRunProvider : undefined;
+    const scopedProvider = readScopedRunProvider
+        ? await trace('account_snapshot', () => readScopedRunProvider(input.selection, input.signal)) : null;
+    const accountSettingsSnapshot = readScopedRunProvider || requesterOperation ? scopedProvider?.snapshot ?? null
         : await trace('account_snapshot', () => resolveAccountSettingsSnapshot?.({ signal: input.signal })) ?? null;
     const selection = input.selection;
     const team = input.teamCredentialModel;
     const sourceBound = selection && isSessionModelRefSourceBound(selection);
-    if (providerLaunch && (sourceBound || team || (input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices)))) {
+    // A native sign-in can discover a Team model during Connected Service materialization.
+    // Only the actual Provider or Team model can occupy the retained launch slot.
+    if (providerLaunch && (sourceBound || team)) {
         const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey ?? resolveAccountSettingsSnapshot?.admittedAccountScopeKey;
         if (!expectedAccountSettingsScopeKey) {
             if (team) throw new SessionTeamCredentialLaunchUnavailableError();
@@ -82,6 +86,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
             agentId: input.agentId, runId: input.runId,
             ...(controllerOccurrenceId ? { controllerOccurrenceId } : {}),
             connectedServices: input.connectedServices ?? null,
+            ...(input.providerConnectedServices ? { providerConnectedServices: input.providerConnectedServices } : {}),
             expectedAccountSettingsScopeKey,
         }, input.signal));
         if (prepared.cleanupOnExit) input.retainCleanup?.(prepared.cleanupOnExit);
@@ -93,9 +98,12 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
         : withSelectedProvider(operation, broughtProvider));
     return await trace('provider_launch', () => prepareExecutionRunProviderLaunch({
         ...preparation, featureEnabled: async () => await trace('provider_features', () => resolveProvidersFeatureEnabled?.()) === true,
+        // A scoped Review carries the requester’s chosen model. The Machine Account’s catalog cannot answer for it.
+        readModelProjection: scopedProvider ? undefined : preparation.readModelProjection,
         accountSettingsSnapshot: brought ? brought.readSnapshot() : accountSettingsSnapshot,
         ...(backgroundTaskDirect ? { backgroundTaskDirect } : {}),
         savedSecretOperationContext: brought ?? operation,
+        ...(scopedProvider ? { grantedProviderSecrets: scopedProvider.grantedSecrets } : {}),
     }));
 }
 

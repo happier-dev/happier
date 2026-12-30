@@ -111,6 +111,7 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
   materializer?: Pick<MaterializeWorkflowAcceptedSnapshotV1Input, 'effects' | 'roleSelection'>;
   /** A pre-guest review freezes effects; the enrolled Run decides actual target availability. */
   deferTargetAvailability?: boolean;
+  testSelection?: MaterializeWorkflowAcceptedSnapshotV1Input['context']['testSelection'];
   useScheduledRoleAgentDefaults?: boolean;
 }>) {
   const children: Record<string, WorkflowDefinitionV1> = {};
@@ -120,6 +121,7 @@ export async function materializeWorkflowTriggerActionDefinition(input: Readonly
     ...(input.materializer?.roleSelection ? { roleSelection: input.materializer.roleSelection } : {}),
     ...(input.roleOverrides ? { roleOverrides: input.roleOverrides } : {}),
     context: { source: { kind: 'inline' }, inputs: input.inputs, machineId: input.project.machineId,
+      ...(input.testSelection ? { testSelection: input.testSelection } : {}),
       ...(input.workflowRef === undefined ? {} : { triggerWorkflowRef: input.workflowRef }),
       executionTarget: input.executionTarget ?? { kind: 'detached_run' },
       workspaceTarget: { project: { ...input.project, checkoutRootPath: input.project.directory } },

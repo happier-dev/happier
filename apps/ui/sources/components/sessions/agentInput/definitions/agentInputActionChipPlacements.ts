@@ -41,7 +41,8 @@ export function getBrowserContextActionChipPlacement(): AgentInputControlPlaceme
 export type AgentInputRecipientPlacementContext = 'session' | 'discussion';
 
 export function getRecipientActionChipPlacement(context: AgentInputRecipientPlacementContext = 'session'): AgentInputControlPlacement {
-    return { id: 'recipient', title: t('session.participants.sendToTitle'), icon: 'navigation-arrow', defaultPlacement: context === 'discussion' ? 'pinned' : 'overflow' };
+    return { id: 'recipient', title: t('session.participants.sendToTitle'), icon: 'navigation-arrow',
+        ...(context === 'discussion' ? { defaultPlacement: 'pinned', line: 'header' } : { defaultPlacement: 'overflow' }) };
 }
 
 export function getAgentInputResetStartPlacement(): AgentInputControlPlacement {

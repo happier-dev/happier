@@ -5,6 +5,7 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as blobFiles from '@/storage/blob/files';
 import * as logging from '@/utils/logging/log';
+import { markBackupVaultAttached, readAttachedBackupVaultPrefixInTx } from '@/app/backupVault/lifecycle';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import type { Prisma } from "@prisma/client";
 import * as privacyKit from 'privacy-kit';
@@ -435,7 +436,18 @@ describe("plugin Account data erasure", () => {
         const folder = await db.artifactSharedFolder.create({ data: { accountId: viewerId, name: 'Shared folder' } });
         const filed = await db.artifact.create({ data: { ...artifact, id: crypto.randomUUID(), sharedFolderId: folder.id,
             kind: encodeArtifactKindV1({ kind: 'prompt', kindHint: null }) } });
-        await db.uploadedFile.create({ data: { accountId, path: 'pending-shares-file' } });
+        await db.uploadedFile.createMany({ data: [
+            { accountId, path: 'pending-shares-file' },
+            { accountId, path: 'another-file' },
+        ] });
+        await db.account.update({ where: { id: accountId }, data: { name: 'Test name', settings: '{}' } });
+        await db.accountEmail.create({ data: { accountId, address: 'test@example.test', normalizedEmail: 'test@example.test' } });
+        await db.accountSignIn.create({ data: { accountId, kind: 'interactive' } });
+        await db.accountPushToken.create({ data: { accountId, token: 'test-push-token' } });
+        await db.usageReport.create({ data: { accountId, key: 'test', data: { tokens: { total: 0 }, cost: { total: 0 } } } });
+        const foreign = await db.session.create({ data: { accountId: viewerId, tag: 'foreign', metadata: '{}' } });
+        const foreignDocument = await db.artifact.create({ data: { ...artifact, id: crypto.randomUUID(), accountId: viewerId,
+            bodyWrittenBy: accountId, revisions: { create: { bodyVersion: 0, body: artifact.body, bodyWrittenBy: accountId } } } });
         await withAuthenticatedTestApp(app => { publicShareRoutes(app); }, async app => {
             const readAsOthers = async () => ({
                 publicSession: (await app.inject({ method: 'GET', url: `/v1/public-share/${token}`,
@@ -445,14 +457,35 @@ describe("plugin Account data erasure", () => {
                 folder: await inTx(tx => resolveArtifactAccessInTx(tx, { actorAccountId: viewerId, artifactId: filed.id })) !== null,
             });
             expect(await readAsOthers()).toEqual({ publicSession: 200, signedInLink: true, grant: true, folder: true });
-            // The object store is the outside boundary: it refuses, so the erasure stops after retirement.
-            const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockRejectedValueOnce(new Error('object store unavailable'));
+            let storageAvailable = false;
+            const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockImplementation(async path => {
+                if (!storageAvailable && path === 'pending-shares-file') throw new Error('Storage unavailable');
+            });
             expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
-            expect(await db.artifact.count({ where: { id: artifact.id } })).toBe(1);
+            expect(await db.artifact.count({ where: { accountId } })).toBe(0);
+            expect(await db.session.count({ where: { accountId } })).toBe(0);
+            expect(await db.usageReport.count({ where: { accountId } })).toBe(0);
+            expect(await db.uploadedFile.findMany({ where: { accountId }, select: { path: true } }))
+                .toEqual([{ path: 'pending-shares-file' }]);
+            expect(await db.account.findUnique({ where: { id: accountId } }))
+                .toMatchObject({ status: 'disabled', name: null, settings: null });
+            expect(await db.artifact.findUnique({ where: { id: foreignDocument.id },
+                select: { bodyWrittenBy: true, updatedAt: true, revisions: { select: { bodyWrittenBy: true } } },
+            })).toEqual({ bodyWrittenBy: null, updatedAt: foreignDocument.updatedAt, revisions: [{ bodyWrittenBy: null }] });
+            expect(await db.accountEmail.count({ where: { accountId } })).toBe(0);
+            expect(await db.accountSignIn.count({ where: { accountId } })).toBe(0);
+            expect(await db.accountPushToken.count({ where: { accountId } })).toBe(0);
             expect(await readAsOthers()).toEqual({ publicSession: 404, signedInLink: false, grant: false, folder: false });
-            removeFile.mockResolvedValue(undefined);
+
+            removeFile.mockClear();
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+            expect(removeFile.mock.calls).toEqual([['pending-shares-file']]);
+            storageAvailable = true;
+            await finishPendingAccountErasures();
             await finishPendingAccountErasures();
             expect(await db.account.findUnique({ where: { id: accountId } })).toBeNull();
+            expect(await db.uploadedFile.count({ where: { accountId } })).toBe(0);
+            expect(await db.session.findUnique({ where: { id: foreign.id } })).toMatchObject({ accountId: viewerId });
         });
     });
 
@@ -881,6 +914,8 @@ describe("plugin Account data erasure", () => {
                 requestEqualityEvidenceV1: { kind: 'plainDigest', digest: 'B'.repeat(43) } } },
             grants: { create: { principalKind: 'account', accountId: 'attachment-recipient', accessLevel: 'view', createdByAccountId: 'attachment-owner' } },
         }, include: { messages: true } });
+        await db.discussionParticipant.create({ data: { discussionId: discussion.id, participantSlotId: 'owned-model',
+            modelLaunch: { prompt: 'Private model request' }, createdByAccountId: 'attachment-owner' } });
         const blobId = 'a70dc166-a682-42cf-a1bf-09cc07dadcaa';
         const storageKey = `discussions/${blobId}/retained`;
         await db.discussionAttachment.create({ data: { blobId, messageId: discussion.messages[0]!.id,
@@ -899,10 +934,17 @@ describe("plugin Account data erasure", () => {
         const writingKey = `discussions/${blobId}/writing`;
         await db.uploadedFile.create({ data: { accountId: 'attachment-owner',
             path: writingKey, reuseKey: `discussion-attachment-writing-v1:${blobId}` } });
-        removePrivate.mockRejectedValueOnce(new Error('Private storage unavailable'));
+        removePrivate.mockImplementation(async key => {
+            if (key === storageKey) throw new Error('Private storage unavailable');
+        });
         expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toMatchObject({ status: 'disabled_pending_completion' });
-        expect(await db.discussionAttachment.count()).toBe(1);
-        expect(await db.uploadedFile.count({ where: { accountId: 'attachment-owner', path: rejectedKey } })).toBe(1);
+        expect(await db.discussionAttachment.findMany({ select: { storageKey: true } })).toEqual([{ storageKey }]);
+        expect(await db.uploadedFile.count({ where: { accountId: 'attachment-owner' } })).toBe(0);
+        expect(await db.discussion.findUnique({ where: { id: discussion.id }, select: { titleContent: true } }))
+            .toEqual({ titleContent: null });
+        expect(await db.discussionMessage.findUnique({ where: { id: discussion.messages[0]!.id }, select: { content: true } }))
+            .toEqual({ content: null });
+        expect(await db.discussionParticipant.count({ where: { discussionId: discussion.id } })).toBe(0);
         removePrivate.mockResolvedValue(undefined);
         expect(await deleteAccountForErasure({ accountId: 'attachment-owner' })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         expect(removePrivate).toHaveBeenCalledWith(storageKey);
@@ -910,6 +952,51 @@ describe("plugin Account data erasure", () => {
         expect(removePrivate).toHaveBeenCalledWith(stagedKey);
         expect(removePrivate).toHaveBeenCalledWith(writingKey);
         expect(removePublic).not.toHaveBeenCalled();
+    });
+
+    it('requests Backup Vault erasure once after retirement commits, then again at final deletion', async () => {
+        const accountId = crypto.randomUUID();
+        await createPlainAccount(accountId);
+        await markBackupVaultAttached(accountId);
+        await db.uploadedFile.create({ data: { accountId, path: 'pending-vault-file' } });
+        await db.session.create({ data: { accountId, tag: 'pending-vault-session', metadata: '{}', encryptionMode: 'plain' } });
+        vi.stubEnv('HAPPIER_BACKUP_VAULT__B2', JSON.stringify({
+            v: 1, endpoint: 'https://s3.us-east-005.backblazeb2.com', region: 'us-east-005', bucket: 'test-vault',
+            bucketId: 'test-bucket', applicationKeyId: 'test-key', applicationKey: 'test-secret',
+        }));
+        let fileAvailable = false;
+        let vaultAvailable = false;
+        const vaultAttempts: Array<{ status: string | null; sessions: number }> = [];
+        const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockImplementation(async path => {
+            if (path === 'pending-vault-file' && !fileAvailable) throw new Error('Storage unavailable');
+        });
+        const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+            const path = new URL(String(input)).pathname;
+            if (path.endsWith('/b2_authorize_account')) return Response.json({ accountId: 'operator-account',
+                apiInfo: { storageApi: { apiUrl: 'https://api001.backblazeb2.com' } }, authorizationToken: 'operator-token' });
+            if (path.endsWith('/b2_list_keys')) return Response.json({ keys: [] });
+            if (path.endsWith('/b2_list_file_versions')) {
+                const account = await db.account.findUnique({ where: { id: accountId }, select: { status: true } });
+                vaultAttempts.push({ status: account?.status ?? null, sessions: await db.session.count({ where: { accountId } }) });
+                return vaultAvailable ? Response.json({ files: [] }) : new Response('{}', { status: 503 });
+            }
+            throw new Error(`Unexpected Vault request ${path}`);
+        });
+        try {
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+            expect(vaultAttempts).toEqual([{ status: 'disabled', sessions: 0 }]);
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'disabled_pending_completion' });
+            expect(vaultAttempts).toHaveLength(1);
+            expect(await inTx(tx => readAttachedBackupVaultPrefixInTx(tx, accountId))).toEqual(expect.any(String));
+            fileAvailable = vaultAvailable = true;
+            expect(await deleteAccountForErasure({ accountId })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
+            expect(vaultAttempts).toEqual([{ status: 'disabled', sessions: 0 }, { status: null, sessions: 0 }]);
+            expect(await inTx(tx => readAttachedBackupVaultPrefixInTx(tx, accountId))).toBeNull();
+        } finally {
+            fetchBoundary.mockRestore();
+            removeFile.mockRestore();
+            vi.unstubAllEnvs();
+        }
     });
 
     it('reviews retained native custody before the existing authenticated plugin data erase mutates either data destination', async () => {
@@ -1065,6 +1152,16 @@ describe("plugin Account data erasure", () => {
             launch: { provider, schemaVersion: 1, name: 'Purchasing', choices: {} },
             allocation: 'may-exist', recovery, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
         } });
+        const { managedServerEnrollmentKey } = await import('@/app/plans/accountPlanEntitlement');
+        const machineId = 'late-native-erasure-machine';
+        const installationId = 'late-native-erasure-installation';
+        await db.machine.create({ data: { id: machineId, accountId, metadata: '{}', installationId } });
+        await db.machineRepairCredential.create({ data: {
+            machineId, installationId, homeId: 'late-native-home', setupId: 'fixture-setup',
+            address: 'repair.example', port: 22, repairPublicKey: 'fixture-public', sealedKey: 'fixture-sealed',
+        } });
+        const enrollmentKey = managedServerEnrollmentKey(accountId, machineId);
+        await db.simpleCache.create({ data: { key: enrollmentKey, value: 'alwaysOn' } });
         await db.uploadedFile.create({ data: { accountId, path: 'isolated-late-native-blob' } });
         const resource = { contributionRef: provider, schemaVersion: 1, value: { id: 'paid-after-review' } };
         // The blob store is a genuine outside-Tx boundary. No file or user storage is erased.
@@ -1080,6 +1177,9 @@ describe("plugin Account data erasure", () => {
         expect(result).toEqual({ status: 'disabled_pending_completion' });
         expect(await db.account.findUniqueOrThrow({ where: { id: accountId } })).toMatchObject({ status: 'disabled' });
         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } })).toMatchObject({ allocation: 'bound', resource });
+
+        expect(await db.machineRepairCredential.findUnique({ where: { machineId } })).toBeNull();
+        expect(await db.simpleCache.findUnique({ where: { key: enrollmentKey } })).toBeNull();
 
         // The self credential is intentionally retired. Existing independent Home
         // administration owns retry; no erasure token or revived self grant exists.

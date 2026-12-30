@@ -879,7 +879,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
         },
     );
 
-    it('releases transcript demand when canonical observer admission is unavailable', async () => {
+    it.each([false, true])('preserves the canonical observer refusal when releasing transcript demand (cleanup rejects: %s)', async (cleanupRejects) => {
         const loaded = await loadLinkedExternalSession({
             credentials,
             sessionId: rawSession.id,
@@ -904,6 +904,7 @@ describe('acquireCanonicalExternalSessionFollowLease background recovery', () =>
             observationProjection: {
                 reconcileTranscriptDemand: async (input) => {
                     demanded.push(input.demanded);
+                    if (!input.demanded && cleanupRejects) throw new Error('observer disposal failed');
                     return input.demanded
                         ? { state: 'reconcile-only' }
                         : { state: 'not-demanded' };

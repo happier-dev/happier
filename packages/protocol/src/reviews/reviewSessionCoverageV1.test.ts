@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { listUnreviewedSessionChangedFilesV1 } from './reviewSessionCoverageV1.js';
+import { isReviewUiFileV1, listUnreviewedSessionChangedFilesV1 } from './reviewSessionCoverageV1.js';
 
 const turn = (turnId: string, startSeqInclusive: number, endSeqInclusive: number) => ({ sessionId: 's1', turnId,
   seqRange: { startSeqInclusive, endSeqInclusive }, status: 'completed' as const, files: [], provider: 'p', derivedAt: 0 });
@@ -22,5 +22,18 @@ describe('listUnreviewedSessionChangedFilesV1', () => {
   it('counts a turn still in progress at Review start as unreviewed', () => {
     expect(listUnreviewedSessionChangedFilesV1({ sessionId: 's1', changeSet, reviews: [review('completed', 's1', 7)] })
       .map(item => item.filePath)).toEqual(['b.ts', 'c.ts']);
+  });
+});
+
+describe('isReviewUiFileV1', () => {
+  it('recognizes browser markup, components, and styles by their case-insensitive file extension', () => {
+    const paths = ['App.TSX', 'src/Header.jsx', 'Page.vue', 'Page.svelte', 'Page.astro',
+      'index.html', 'index.htm', 'main.css', 'main.scss', 'main.sass', 'theme.less'];
+    expect(paths.filter(isReviewUiFileV1)).toEqual(paths);
+  });
+
+  it('excludes changed code and docs without a browser UI extension', () => {
+    const paths = ['server.ts', 'index.js', 'src/a.css/config.json', 'App.tsx.md', 'README'];
+    expect(paths.filter(isReviewUiFileV1)).toEqual([]);
   });
 });

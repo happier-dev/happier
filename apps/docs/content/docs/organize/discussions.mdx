@@ -29,6 +29,8 @@ Open **Discussions** and choose **New discussion**. Give it a name, write the
 first message and choose **Start discussion**. In the current development UI,
 create the conversation first, then use **Invite** to add people, existing
 Sessions or models. The new-page participant picker is not yet implemented.
+When adding an agent in 0.3 development, choose an available entry under
+**Roles** or **Presets** to start a new participant with that saved setup.
 
 You can write and send a reply in a previously loaded Discussion while its Home
 is offline, including when you first open it without a connection. The reply
@@ -50,8 +52,16 @@ An invitation is not a question and does not grant access to a linked Session,
 native tools or permission approvals. A model uses an ordinary Session with
 the selected setup, not a separate chat-only model connection.
 
+If you invite someone to an encrypted Discussion before they first sign in,
+their App may show **Preparing encrypted access…**. After they sign in, the
+message becomes readable when the person who invited them has Happier open on
+the same Home.
+
 To mention a person in a message, type `@` and search by their display name or
 username. Select their entry to address the message to that Account.
+
+In 0.3 development, you can also type `@` and part of a Discussion's name in a
+Session's composer to add a link to that Discussion.
 
 Discussions linked to a Session have their own audience. Archiving or deleting
 the source Session leaves the Discussion in place. Access to the Discussion
@@ -82,6 +92,18 @@ that would publish a comment to the provider from that turn.
 In the 0.3 development UI, you can select a Happier Session with `@` while
 drafting a **GitHub** comment. GitHub receives the Session name as text.
 Use **Internal** to notify the Session through Happier.
+
+### Invite a Crew
+
+In 0.3 development, **Invite** also lists your [Crews](/agents/crews).
+Choose one, keep the members you want ticked and select **Invite**. A member
+that can't answer in a Discussion says why, for example because it works in the
+background for its lead.
+
+Inviting starts nobody. A member starts when you first ask it, through **To** or
+`@`. Choose **Start now** in the invitation to start all of them at once. If you
+didn't invite a member, you can ask it once it has started. Members read in the
+Discussion's folder and don't change files.
 
 ## Use emoji, stickers and reactions
 
@@ -203,6 +225,43 @@ These choices govern speaking, not source access or Session control. Your
 personal Follow and notification settings are separate. Full loaded-runtime
 validation of all four policy paths remains unfinished.
 
+## Turn messages into a task
+
+Select one or more messages and choose **Make a task**. The new Task opens with
+the messages quoted under their authors and a title you can change. Remove any
+quote you do not want in it. **Visible to** names who will be able to read the
+quotes. The Task goes into your own list, also when somebody else started the
+Discussion.
+
+Choose who does it: an agent, a Crew, a person, or nobody yet. With a person,
+**Create and ask** saves the Task, gives them access to it and its quotes, and
+asks them. Until they answer it stands under what waits for them. If access
+could not be given, the Task is still saved, and the dialog says they were not
+asked and lets you try again.
+
+The Task keeps a link to its Discussion. Use **Link to a Discussion…** in the
+Task’s menu to choose another one, or take the link away there. A link gives
+nobody access: people who cannot open the Discussion do not see its name.
+
+When an agent finishes the linked Task, its owner finds the result in the
+Discussion as a draft only they can see. **Visible to** names who will be able
+to read it. **Post** puts it into the conversation for everybody, with room for
+a reply. **Open** leads to the Task for people who have access to it.
+**Decline** keeps the result out, and the Task stays finished.
+
+**Details** beside the Discussion lists its Tasks and running work, as far as
+you may see them.
+
+## When the readers change while you write
+
+A message with a file or linked work names its readers above the message field.
+If more people can read the Discussion by the time you press **Send**, nothing
+is sent. Your message stays in place with the new readers, and you send it again
+or change it.
+
+If you can no longer post, your words stay in place with **Copy**. If the
+Discussion is gone for you, choose **Copy and close**.
+
 ## Review a private draft
 
 With **Drafts for approval**, the answer body belongs to the existing private
@@ -228,11 +287,15 @@ answer was posted.
 
 1. Open a committed agent answer’s message actions and choose **Second opinion**
    to open **Get a second opinion**. **Discuss** uses the same source to start a
-   conversation without requiring an agent question.
+   conversation without requiring an agent question. In 0.3 development on
+   the web, select part of the answer and choose **Discuss** to quote just that
+   passage. Code selections keep their indentation and line breaks. The
+   Discussion's source link opens the original answer.
 2. Check **This answer** and edit **Question**. A reviewer that can
    answer is already chosen: a new session with the Agent and model you used
    last, on a computer that is on. Choose another one to ask it instead; **Show all**
-   lists the rest.
+   lists the rest. In 0.3 development, pick an available saved setup under
+   **Roles** or **Presets** to start a fresh reviewer using it.
 3. Read **What they can read**. It shows who already has access and who
    must be granted it. A new Session read grant remains
    until you revoke it; it is not restricted to this Discussion’s lifetime.

@@ -108,7 +108,7 @@ export function SelectionActionBar({ placement = 'pinned', listType, ...props }:
             collapse={collapse ? { ...collapse, onPress() {} } : undefined}
             dismiss={props.dismiss ? { ...props.dismiss, onPress() {} } : undefined}
             selectAll={props.selectAll ? { ...props.selectAll, onPress() {} } : undefined}
-            onLayoutChange={undefined} actions={actions.map(action => ({ ...action, onPress() {}, onLongPress: undefined }))}
+            onLayoutChange={undefined} actions={actions.map(action => ({ ...action, onPress() {}, onLongPress: undefined, choices: undefined }))}
             renderMaterialSurface={renderSelectionBarMaterialSurface} />
     ), [props, colors, shape, collapse]);
     const selectionPlacement = useSelectionBarPlacement(listType, props.actions, renderPreview);

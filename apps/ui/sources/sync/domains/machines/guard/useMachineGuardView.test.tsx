@@ -144,7 +144,8 @@ it('distinguishes unavailable transport from missing Guard operations across rea
     const failureCause = { phase: 'dispatch' as const, errorClass: 'RpcError' as const, errorCode: RPC_ERROR_CODES.FORBIDDEN, httpStatus: 403 };
     network.rpc.mockRejectedValue(new RpcError('Forbidden', RPC_ERROR_CODES.FORBIDDEN, failureCause));
     const failure = { ok: false, reason: 'request_failed', errorCode: RPC_ERROR_CODES.FORBIDDEN, failureCause };
-    expect(await guardRpc.fetchMachineGuardViewViaAction(input)).toEqual(failure);
+    // The Action names its request, so a failure can be found again in the logs.
+    expect(await guardRpc.fetchMachineGuardViewViaAction(input)).toEqual({ ...failure, requestId: expect.any(String) });
     expect(await guardRpc.watchMachineGuardViaMachineRpc(input)).toEqual(failure);
 });
 

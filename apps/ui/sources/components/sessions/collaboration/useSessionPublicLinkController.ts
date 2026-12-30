@@ -22,7 +22,7 @@ import {
 import { buildStoredContentPublicShareUrlV1, type PublicShareCommentSettingsV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionPublicVisualNetworkConsequence } from '@/sync/api/session/sessionPublicVisualNetworkConsequence';
-import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkConfirmation';
+import { describePublicLinkNetworkConsequence } from '@/components/sharing/PublicLinkNetworkChoice';
 
 type PublicLinkState = Readonly<{
     epoch: number;
@@ -295,7 +295,7 @@ export function useSessionPublicLinkController(input: SessionPublicLinkControlle
     const preparationFailure = visuals.epoch === epoch && !visuals.loading && visuals.result?.status === 'unavailable' && visuals.result.failure
         ? presentSessionAccessFailure(visuals.result.failure) : null;
     const networkPolicyLabel = networkConsequenceStatus === 'ready' && visuals.result?.status === 'ready'
-        ? describePublicLinkNetworkConsequence(visuals.result)
+        ? visuals.result.visualCount === 0 ? null : describePublicLinkNetworkConsequence(visuals.result)
         : networkConsequenceStatus === 'unavailable' ? t('session.collaboration.pane.linkNetworkUnknown') : t('common.loading');
     return {
         scopeKey,

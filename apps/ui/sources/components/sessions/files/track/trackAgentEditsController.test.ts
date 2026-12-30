@@ -79,6 +79,14 @@ describe('Track agent edits controller', () => {
         expect(revealRegion.mock.calls.at(-1)?.[0]).toMatchObject({ region: { startLine: 30 } });
     });
 
+    it('opens the same tracked path again after its previous write settles', () => {
+        const { update, openPreview } = setup();
+        update();
+        update({ writes: new Map() });
+        update({ activePath: 'another.ts', writes: new Map([['a.ts', write(2)]]) });
+        expect(openPreview.mock.calls.map(([target]) => target.path)).toEqual(['a.ts', 'a.ts']);
+    });
+
     it('ignores activation/selection from its own programmatic moves', () => {
         const { controller, update, openPreview } = setup();
         update();

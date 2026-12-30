@@ -207,6 +207,62 @@ describe('mounted native and hosted host reads', () => {
         } finally { native.dispose(); }
     });
 
+    it('pushes the retained Review findings while the next page is still pending', async () => {
+        const reviewId = 'paged-findings';
+        const resource = { hostRead: 'reviews.comments.list', input: { reviewId } } satisfies PluginUiHostReadReferenceV1;
+        const finding = (id: string, fingerprint: string) => storePlainReviewCommentFixture(buildReviewCommentFixture({
+            id, reviewId, findingIdentity: fingerprint.repeat(64), reviewTriageStatus: 'accept',
+            finding: { id, title: id, severity: 'high', category: 'correctness', summary: 'A persisted finding.' },
+        }));
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1, seq: 1,
+            createdAt: 1, updatedAt: 1 }, 'account-a');
+        const releasePage = createDeferred<void>();
+        const pageRequested = createDeferred<void>();
+        let commentReads = 0;
+        const { controller, native } = await mount(async request => {
+            if (request.url.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(request.body,
+                id => ({ ok: true, artifactId: id, artifact, recipientCensus: null }));
+            if (request.url.pathname !== '/v1/reviews/comments') return undefined;
+            commentReads += 1;
+            if (commentReads === 1) return Response.json({ items: [finding('first-finding', 'a')], cursor: 'next-page' });
+            pageRequested.resolve();
+            await releasePage.promise;
+            return Response.json({ items: [finding('second-finding', 'b')], cursor: null });
+        });
+        const entry = controller.resourceStore!.getEntry(resource);
+        const snapshot = () => {
+            const value = entry.getSnapshot().value;
+            return value === undefined ? undefined : JSON.parse(new TextDecoder().decode(value.bytes));
+        };
+        const release = entry.subscribe(() => {}, true);
+        let continuation: ReturnType<typeof entry.refresh> | undefined;
+        try {
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: false, rows: [{ rowId: 'first-finding' }],
+            });
+            continuation = entry.refresh({ continuation: true });
+            await pageRequested.promise;
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: true, rows: [{ rowId: 'first-finding' }],
+            });
+            expect(commentReads).toBe(2);
+
+            releasePage.resolve();
+            await continuation;
+            await expect.poll(snapshot).toMatchObject({
+                loadingMore: false, rows: [{ rowId: 'first-finding' }, { rowId: 'second-finding' }],
+            });
+            expect(commentReads).toBe(2);
+        } finally {
+            releasePage.resolve();
+            await continuation?.catch(() => {});
+            release();
+            native.dispose();
+        }
+    });
+
     it.each([
         { reason: 'transient Home failure', status: 503, errorCode: 'database_transaction_timeout', visible: true, withdrawnAtHeader: false },
         { reason: 'withdrawn comment visibility', status: 404, errorCode: 'review_comment_not_found', visible: false, withdrawnAtHeader: false },
@@ -1482,20 +1538,26 @@ describe('mounted native and hosted host reads', () => {
         } finally { frame.dispose(); native.dispose(); }
     });
     it('delivers ready accounting to native and hosted readers while its comparison is still pending', async () => {
+        const current = createDeferred<Response>();
         const comparison = createDeferred<Response>();
         const resource = { hostRead: 'usage.query' as const, input: { queries: [{ period: { startMs: 1000, endMs: 2000 } }] } };
         const { controller, native, hostEntry, lifetime } = await mount(request => {
             if (request.path !== '/v2/usage/query') return undefined;
             return UsageAnalyticsQueryRequestSchema.parse(request.body).dateRange?.startMs === 1000
-                ? Response.json(accounting(10)) : comparison.promise;
+                ? current.promise : comparison.promise;
         }, true, resource);
         const unwatchHost = hostEntry.subscribe(() => {}, true);
         const frame = hosted(controller);
         try {
+            let answered = false;
+            const readCurrent = native.api.readResource(resource).then(value => { answered = true; return value; });
             await expect.poll(() => hostEntry.getSnapshot().value !== undefined).toBe(true);
+            expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting).toBeUndefined();
+            expect(answered).toBe(false);
+            current.resolve(Response.json(accounting(10)));
+            const nativeRead = await readCurrent;
             expect(decodeUsageQueryResource(hostEntry.getSnapshot().value!).results[0]?.accounting?.totals).toEqual(accounting(10).totals);
             expect(hostEntry.getSnapshot().pending).toBe('initial');
-            const nativeRead = await native.api.readResource(resource);
             expect(nativeRead.bytes).toEqual(hostEntry.getSnapshot().value!.bytes);
             const snapshots: PluginUiResourceSnapshot[] = [];
             function Probe() { snapshots.push(useLivePluginResource(resource).resource); return null; }
@@ -1517,7 +1579,7 @@ describe('mounted native and hosted host reads', () => {
                 const read = await frame.send({ kind: 'request', method: 'readResource', requestId: 'held-read', payload: { resource } });
                 expect(read.payload).toMatchObject({ kind: 'result', result: { digest } });
             } finally { await act(async () => screen.tree.unmount()); }
-        } finally { comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
+        } finally { current.resolve(Response.json(accounting(10))); comparison.resolve(Response.json(accounting(20))); frame.dispose(); native.dispose(); unwatchHost(); }
     });
 
     it('borrows the host widget entry for a native live hook and delivers the same progressive hosted read', async () => {

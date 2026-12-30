@@ -117,3 +117,45 @@ it('reports a native queued race as accepted without withdrawing or interrupting
     expect(audit.methods.filter(method => method === 'turn/unqueue' || method === 'turn/interrupt')).toEqual([]);
   } finally { await operations?.resetOrDisposeRuntime('session_closed'); events.dispose(); await fixture.dispose(); }
 });
+
+it.each([
+  ['already_terminal', 'native_steer_requires_turn_admission', true],
+  ['wrong_turn', 'provider_request_rejected', false],
+] as const)('handles a native Muse steer refusal with reason %s', async (reason, code, retryable) => {
+  const capture = readMuseRecord(JSON.parse(await readFile(
+    new URL('./testkit/fixtures/advanced.json', import.meta.url), 'utf8')));
+  if (!Array.isArray(capture.rows)) throw new Error('Expected captured native rows');
+  const nativeSteer = readMuseRecord(readMuseRecord(capture.rows[97]).message);
+  const commandId = readMuseRecord(nativeSteer.params).commandId;
+  const recording = { ...capture, rows: [...capture.rows.slice(0, 98), {
+    direction: 'recv',
+    message: { jsonrpc: '2.0', id: nativeSteer.id, error: {
+      code: -32030, message: `turn/steer command ${commandId} rejected: ${reason}`,
+      data: { kind: 'commandRejected', retryable: false, commandId, reason },
+    } },
+  }] };
+  const events = createAgentSessionRuntimeHarness();
+  const fixture = await createAdmittedMuseSessionFixture({ native: { recording, playbackSteps: [
+    { requestRow: 6, receiveUntilRow: 11 },
+    { requestRow: 78, receiveUntilRow: 84 },
+    { requestRow: 97, receiveUntilRow: 99 },
+  ] } });
+  try {
+    const session = await fixture.open({ kind: 'create', sessionId: 'host-admitted-muse', cwd: process.cwd() });
+    session.watch(events.recordRuntimeEvent);
+    await expect(session.send({ inputIds: ['first-input'], input: { text: 'Start working' },
+      delivery: { kind: 'newTurn', turnId: 'first-turn' } })).resolves.toMatchObject({ status: 'admitted' });
+    const started = await events.until('turn-start', { signal: fixture.context.signal });
+    await expect(session.send({ inputIds: ['next-input'], input: { text: 'Add a test' },
+      delivery: { kind: 'steer', turnId: 'first-turn' } }))
+      .resolves.toMatchObject({ status: 'rejected', retryable, diagnostic: { code } });
+    expect(events.canonicalEvents().filter(event => event.kind === 'input-rejected'))
+      .toHaveLength(retryable ? 0 : 1);
+    const audit = await fixture.readAudit();
+    expect(audit.commandTargets.filter(target => target.method === 'turn/steer'))
+      .toEqual([expect.objectContaining({ expectedTurnId: started.agentTurnId })]);
+  } finally {
+    events.dispose();
+    await fixture.dispose();
+  }
+});

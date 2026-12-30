@@ -3,12 +3,14 @@ import * as React from 'react';
 import type { PluginProjectionV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Modal } from '@/modal';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import { readPluginAccountReleaseSelectionEligibility } from '@/sync/domains/plugins/availability/releaseSelectionEligibility';
 import { observePluginAccountPackageAssetPublication } from '@/sync/domains/plugins/availability/accountPackageAssetPublication';
+import { readablePluginVersion } from '@/sync/domains/plugins/ui/installedPluginText';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -75,6 +77,8 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
     installedDistribution?: InstalledPluginCapabilityDistributionV1 | null;
     /** The live raw daemon projection, if this Account action can use it. */
     projection?: PluginProjectionV2 | null;
+    /** The plugin ships with Happier and no Machine can enable it here, so the Home does. */
+    enabledByHome?: boolean;
     /** Availability has already offered the exact release on the plugin page. */
     presentation?: 'choice';
     onSelected?: () => void;
@@ -91,6 +95,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
         installedDistribution: props.installedDistribution,
         serverIdentityId: props.daemon.serverIdentityId, machineId: props.daemon.machineId,
     }));
+    const [inUse, setInUse] = React.useState(false);
     const [hasUiArtifactSlots, setHasUiArtifactSlots] = React.useState(false);
     const [hostedStatus, setHostedStatus] = React.useState<ReturnType<PluginAccountReleaseSelectionController['readHostedArtifactStatus']>>('unavailable');
     const controllerLifetimeRef = React.useRef<ControllerLifetime | null>(null);
@@ -138,12 +143,15 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                 installedDistribution: props.installedDistribution,
                 serverIdentityId: props.daemon.serverIdentityId, machineId: props.daemon.machineId,
             }));
+            const intent = props.reader?.readCurrentAccountIntent(props.pluginId);
+            // Undefined while the Account's answer is read again: the row keeps what it said.
+            if (intent !== undefined || !props.reader) setInUse(intent?.enabled === true && (props.enabledByHome === true || intent.desiredVersion === props.version));
             const administration = props.reader?.readCurrentHostedArtifactAdministration({ pluginId: props.pluginId });
             setHasUiArtifactSlots(administration?.kind === 'available' && administration.release.uiSlots.length > 0);
         };
         update();
         return props.reader?.subscribe(update, props.pluginId);
-    }, [props.pluginId, props.reader, props.version, props.daemon.serverIdentityId, props.daemon.machineId, props.installedDistribution, props.presentation]);
+    }, [props.pluginId, props.reader, props.version, props.daemon.serverIdentityId, props.daemon.machineId, props.installedDistribution, props.presentation, props.enabledByHome]);
 
     React.useEffect(() => {
         const reader = props.reader;
@@ -227,12 +235,13 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
     }, [pending, props.daemon, props.onSelected, props.pluginId, props.projection, props.reader, version]);
 
     if (version === null && hostedStatus === 'unavailable') return null;
-    const offersChoice = props.presentation === 'choice' || releaseEligibility?.kind === 'eligible';
+    const offersChoice = props.presentation === 'choice' || props.enabledByHome === true || releaseEligibility?.kind === 'eligible';
 
     return (
         <ItemGroup
-            title={t('settingsPlugins.accountReleaseSelection.groupTitle')}
-            description={version === null
+            // What ships with Happier has no version to choose: its row says all there is.
+            title={props.enabledByHome && hostedStatus === 'unavailable' ? undefined : t('settingsPlugins.accountReleaseSelection.groupTitle')}
+            description={props.enabledByHome ? undefined : version === null
                 ? t('settingsPlugins.accountReleaseSelection.hostedGroupFooter')
                 : offersChoice ? t('settingsPlugins.accountReleaseSelection.groupFooter') : undefined}
         >
@@ -244,7 +253,7 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                     onOpenApproval={approvalReview.reopen}
                 />
             ) : null}
-            {version !== null && releaseEligibility?.kind === 'ineligible' ? (
+            {version !== null && !offersChoice && releaseEligibility?.kind === 'ineligible' ? (
                 <Item
                     testID={`${props.testID}.machineLocal`}
                     title={t('settingsPlugins.machineMatrix.state.localOnly')}
@@ -252,11 +261,27 @@ export function PluginAccountReleaseSelectionSection(props: Readonly<{
                     showChevron={false}
                 />
             ) : null}
-            {version !== null && offersChoice ? (
+            {version !== null && offersChoice && props.enabledByHome && !inUse ? (
+                <Item
+                    title={t('settingsPlugins.accountReleaseSelection.entryTitle')}
+                    mode="info"
+                    showChevron={false}
+                    rightElement={<RoundButton
+                        testID={props.testID}
+                        title={t('common.enable')}
+                        size="small"
+                        display="secondary"
+                        disabled={pending}
+                        loading={pending}
+                        onPress={selectRelease}
+                    />}
+                />
+            ) : version !== null && offersChoice ? (
                 <Item
                     testID={props.testID}
                     title={t('settingsPlugins.accountReleaseSelection.entryTitle')}
-                    subtitle={`${t('common.version')} ${version}`}
+                    subtitle={readablePluginVersion(version) ? `${t('common.version')} ${version}` : undefined}
+                    detail={inUse ? t('common.enabled') : undefined}
                     onPress={selectRelease}
                     disabled={pending}
                     loading={pending}

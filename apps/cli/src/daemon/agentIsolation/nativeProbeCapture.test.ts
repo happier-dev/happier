@@ -43,5 +43,5 @@ it.skipIf(process.platform !== 'linux')('preserves binary launch challenges thro
       challenge.contentBase64], options);
   } };
   expect(await observeAgentIsolationNativeReadiness({ installedCli: '/opt/happier/cli/current/happier',
-    roots: [], privateRoots: [], system })).toEqual({ kind: 'effective', platform: 'linux', agentUser: 'happier-agent' });
+    roots: [], privateRoots: [], system })).toEqual({ status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } });
 });

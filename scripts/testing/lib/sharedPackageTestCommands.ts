@@ -43,6 +43,7 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   { id: 'cli-common', ciGroup: PUBLIC_SDK_CI_GROUP, ciSeconds: 1010, args: ['--filter', '@happier-dev/cli-common', '--silent', 'run', 'test'] },
   { id: 'release-runtime', ciSeconds: 2, args: ['--filter', '@happier-dev/release-runtime', '--silent', 'run', 'test'] },
   { id: 'analytics', ciSeconds: 2, args: ['--filter', '@happier-dev/analytics', '--silent', 'run', 'test'] },
+  { id: 'visitor-script', args: ['--filter', '@happier-dev/visitor-script', '--silent', 'run', 'test'] },
   { id: 'brand', ciSeconds: 2, args: ['--filter', '@happier-dev/brand', '--silent', 'run', 'test'] },
   { id: 'database-protocol', ciSeconds: 9, args: ['--filter', '@happier-dev/database-protocol', '--silent', 'run', 'test'] },
   {
@@ -59,6 +60,7 @@ export const SHARED_PACKAGE_TEST_COMMANDS = [
   { id: 'voice-visual', ciSeconds: 3, args: ['--filter', '@happier-dev/voice-visual', '--silent', 'run', 'test'] },
   { id: 'support', ciSeconds: 3, args: ['--filter', '@happier-dev/support', '--silent', 'run', 'test'] },
   { id: 'connection-supervisor', ciSeconds: 2, args: ['--filter', '@happier-dev/connection-supervisor', '--silent', 'run', 'test'] },
+  { id: 'agent-session-host', ciSeconds: 10, args: ['--filter', '@happier-dev/agent-session-host', '--silent', 'run', 'test'] },
   { id: 'session-core', ciSeconds: 50, args: ['--filter', '@happier-dev/session-core', '--silent', 'run', 'test'] },
   { id: 'bootstrap', ciGroup: PUBLIC_SDK_CI_GROUP, ciSeconds: 48, args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test:unit:local'] },
   { id: 'bootstrap:scripts', ciSeconds: 1, args: ['--filter', '@happier-dev/bootstrap', '--silent', 'run', 'test:scripts:local'] },

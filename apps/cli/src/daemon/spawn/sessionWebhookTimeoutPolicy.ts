@@ -18,6 +18,7 @@ export function resolveSessionReportRetryPolicy(
 ): Readonly<{
   retryTimeoutMs: number;
   retryIntervalMs: number;
+  reconciliationRetryMaxDelayMs: number;
   reportAttemptTimeoutMs: number;
   retirementHorizonMs: number;
 }> {
@@ -41,6 +42,7 @@ export function resolveSessionReportRetryPolicy(
   return {
     retryTimeoutMs,
     retryIntervalMs,
+    reconciliationRetryMaxDelayMs: Math.max(retryIntervalMs, 2_000),
     reportAttemptTimeoutMs,
     retirementHorizonMs:
       retryTimeoutMs

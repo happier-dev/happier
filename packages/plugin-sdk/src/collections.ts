@@ -113,6 +113,8 @@ export type PluginCollectionRow<TValue extends Readonly<Record<string, JsonValue
     rowId: string;
     revision: number;
     value: TValue;
+    /** The host opened an encrypted row key copy that the Account did not make. */
+    keyCopyNotAccountMade?: true;
 }>;
 
 /** One item retains its owner's identity when read or edited by a grantee. */
@@ -127,12 +129,13 @@ export type PluginCollectionSharing<
         principal: PrincipalRefV1;
         accessLevel: 'view' | 'edit';
         expectedRevision: number;
-    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
+    }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean; revision?: number }>>;
     listGrants(rowId: string, options?: PluginCancellationOptions): Promise<Readonly<{
         ownerAccountId: string;
         access: ResourceCallerAccessV1;
         grants: readonly ResourceAccessGrantRowV1[];
     }>>;
+    revokeTeamGrants(rowIds: readonly string[], options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     revokeGrant(rowId: string, request: Readonly<{ principal: PrincipalRefV1 }>, options?: PluginCancellationOptions): Promise<Readonly<{ changed: boolean }>>;
     sharedWithMe(request?: Readonly<Pick<PluginCollectionSharingListRequestV1, 'cursor' | 'limit' | 'sharedWithTeamId'> & {
         query?: PluginCollectionQuery<TIndexId | typeof PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1>;

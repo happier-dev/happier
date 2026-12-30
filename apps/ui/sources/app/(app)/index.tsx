@@ -6,6 +6,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { useRouter, useLocalSearchParams, useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { MainView } from '@/components/navigation/shell/MainView';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { useDestinationVisibility } from '@/components/appShell/workspace/destinationInstanceContext';
 import { WorkspaceShellWillHostRoutesContext } from '@/components/appShell/workspace/WorkspaceRouteHostingContext';
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -52,6 +53,7 @@ export function Home() {
     const router = useRouter();
     const focused = useIsFocused();
     const destinationInstance = useDestinationInstanceKey();
+    const shownInPane = useDestinationVisibility() && destinationInstance !== null;
     const signedOutHosted = React.useContext(HostedSignedOutRouteContext) === '/';
     const workspaceWillHostHome = React.useContext(WorkspaceShellWillHostRoutesContext);
     const params = useLocalSearchParams<{
@@ -79,7 +81,9 @@ export function Home() {
     });
     const mcpConsentKind = mcpConsent.kind;
     const framedConsent = mcpConsent.kind === 'problem' && mcpConsent.cause.kind === 'framed';
-    const showMcpConsent = !framedConsent && (mcpConsent.kind === 'review' || mcpConsent.kind === 'loading' || mcpConsent.kind === 'problem');
+    // Signed out, the request's own sheet asks first; its Sign in opens Welcome.
+    const [signingInForConsent, setSigningInForConsent] = React.useState(false);
+    const showMcpConsent = !framedConsent && mcpConsent.kind !== 'idle' && !(mcpConsent.kind === 'sign_in' && signingInForConsent);
     useArrivalOnAnotherPage(isAuthenticated && showMcpConsent);
     const { start: startAskHappier, ready: askHappierReady } = useAskHappierStarter();
     const keepBootstrapShell = shouldKeepDesktopPersonalHomeShell({
@@ -108,6 +112,8 @@ export function Home() {
         if (!focused) {
             interactive.current = false;
             applying.current = false;
+            // A visible pane beside the focused one shows its page, also when it never had focus.
+            if (shownInPane) setHomeVisible(true);
             return;
         }
         if (mcpConsentKind !== 'idle') return;
@@ -176,7 +182,7 @@ export function Home() {
             else setHomeVisible(true);
         }
     }, [askHappierEnrollmentPending, askHappierReady, firstRun, focused, homeVisible, isAuthenticated, keepBootstrapShell, mcpConsentKind, params, pendingSetup,
-        router, scope, serverId, startAskHappier]);
+        router, scope, serverId, shownInPane, startAskHappier]);
 
     if (signedOutHosted) return null;
     if (firstRun) {
@@ -190,7 +196,7 @@ export function Home() {
     }
     if (framedConsent) return null;
     if (showMcpConsent) {
-        return <McpOAuthConsentSheet state={mcpConsent} />;
+        return <McpOAuthConsentSheet state={mcpConsent} accountScope={scope} onSignIn={() => setSigningInForConsent(true)} />;
     }
     if (!keepBootstrapShell && (!isAuthenticated || !homeVisible)) {
         return isAuthenticated ? null : <WelcomeRoute shown={focused} />;

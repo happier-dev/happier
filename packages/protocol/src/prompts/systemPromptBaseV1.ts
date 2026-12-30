@@ -27,6 +27,14 @@ export {
   isHappierSessionTitleInstructionEchoV1,
 } from './sessionTitleInstructionsV1.js';
 
+export const HAPPIER_WORKING_WITH_HELPERS_V1 = trimIdent(`
+  ## Working with helpers
+
+  Do small or clear work yourself. For big work, say in two or three lines how you will split it, then start. If the user wants to see the plan first, start nothing until they agree.
+
+  Bring in helpers only for parts that don't depend on each other, or that need their own context, another specialty, model or computer, or an independent check. Use your own subagents or a Happier Run for bounded help, a Session for work that goes on, and a Workflow for many similar items; action_spec_search finds the Happier ones. After starting them, end your turn: their results and questions wake you, so don't poll. Then give one combined answer and say what failed.
+`);
+
 const HAPPIER_BASE_SYSTEM_PROMPT_BOT_FIRST_MESSAGE_V1 = trimIdent(`
   # First message for this Bot
 
@@ -56,6 +64,7 @@ export interface HappierBaseSystemPromptV1Options extends HappierSessionTitleGui
   sessionCompactionToolAvailable?: boolean;
   sessionCompactionToolName?: string;
   sessionTaskGuidance?: HappierSessionTaskGuidanceV1;
+  nativeQuestionTool?: 'AskUserQuestion';
 }
 
 const HAPPIER_SESSION_COMPACTION_NUDGE_V1 = 'In long sessions, when you finish a large piece of work and are about to move to a different one, call `session_compact`.';
@@ -100,13 +109,7 @@ const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1 = trimIdent(`
   When you are in the plan mode, you must use the options mode to give the user a easy way to answer your questions if you know possible answers. Do not assume what is needed, when there is discrepancy between what you need and what you have, you must use the options mode.
 `);
 
-export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
-  # Options
-
-  Use options only when asking the user a conversational question with known possible answers. Never add an options block when the response must follow a required output format, such as JSON, a structured result schema, or an exact-text-only answer. Return only the required output in those turns, even when it contains decision values that could look like options.
-
-  For conversational questions, provide possible answers in this XML at the very end of your response:
-
+const RESPONSE_BUTTONS_FORMAT = trimIdent(`
   <options>
       <option>Option 1</option>
       ...
@@ -114,10 +117,32 @@ export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
   </options>
 
   Do not wrap the options block in a code block. Put "<options>" and "</options>" on their own lines. Keep options minimal. Do not include a "custom" option; the user can always send a custom message. Do not repeat the options in the response text.
+`);
+
+export const HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1 = trimIdent(`
+  # Options
+
+  Use options only when asking the user a conversational question with known possible answers. Never add an options block when the response must follow a required output format, such as JSON, a structured result schema, or an exact-text-only answer. Return only the required output in those turns, even when it contains decision values that could look like options.
+
+  For conversational questions, provide possible answers in this XML at the very end of your response:
+
+  ${RESPONSE_BUTTONS_FORMAT.replaceAll('\n', '\n  ')}
 
   # Plan mode with options
 
   In plan mode, the required output format takes precedence over options. When no required output format applies and you need to clarify a question with known possible answers, use options to let the user answer.
+`);
+
+const HAPPIER_BASE_SYSTEM_PROMPT_NATIVE_QUESTION_V1 = trimIdent(`
+  # Asking the user
+
+  Respect any required output format. When the turn calls for an exact or structured result, return only that result.
+
+  If \`AskUserQuestion\` is available and you need an answer to proceed in the current turn, including in plan mode, use it for the question and wait. Use a single question surface for that decision.
+
+  Use response buttons in your final reply for optional next steps, or to offer known choices if the question tool is unavailable. Put the XML at the end of the reply:
+
+  ${RESPONSE_BUTTONS_FORMAT.replaceAll('\n', '\n  ')}
 `);
 
 export const HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1 = trimIdent(`
@@ -176,6 +201,12 @@ const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1 = trimIdent(`
   Ask with session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
 `);
 
+const HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1 = trimIdent(`
+  ## Ask for a decision
+
+  For a tracked decision that needs to stay open beyond this reply, use session_needs_you_raise. Choose wait if blocked or continue with your assumption until answered. Withdraw obsolete questions using the returned request ID.
+`);
+
 const HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1 = trimIdent(`
   ## Ask for a decision
 
@@ -193,7 +224,11 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystem
   const taskGuidance = behavior.planStepsGuidance ? args?.sessionTaskGuidance : undefined;
   if (taskGuidance === 'native_plan') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_NATIVE_V1);
   if (happierToolsEnabled && taskGuidance === 'happier_tasks') blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_PLAN_STEPS_HAPPIER_V1);
-  if (happierToolsEnabled && behavior.decisionRequests) blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
+  const responseOptionsEnabled = isCodingPromptResponseOptionsEnabled(args?.settings);
+  const usesNativeQuestionGuidance = responseOptionsEnabled && args?.nativeQuestionTool !== undefined;
+  if (happierToolsEnabled && behavior.decisionRequests) {
+    blocks.push(usesNativeQuestionGuidance ? HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1 : HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1);
+  }
   if (behavior.sessionCompactionNudge && args?.sessionCompactionToolAvailable === true && happierToolsEnabled) {
     const metadata = args.sessionMetadata && typeof args.sessionMetadata === 'object' && !Array.isArray(args.sessionMetadata)
       ? args.sessionMetadata as Record<string, unknown> : null;
@@ -203,8 +238,8 @@ export function buildHappierBaseSystemPromptV1(args?: Readonly<HappierBaseSystem
         `\`${args.sessionCompactionToolName?.trim() || 'mcp__happier__session_compact'}\``));
     }
   }
-  if (isCodingPromptResponseOptionsEnabled(args?.settings)) {
-    blocks.push(HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
+  if (responseOptionsEnabled) {
+    blocks.push(usesNativeQuestionGuidance ? HAPPIER_BASE_SYSTEM_PROMPT_NATIVE_QUESTION_V1 : HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1);
   }
   blocks.push(
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
@@ -239,9 +274,12 @@ const HAPPIER_BASE_SYSTEM_PROMPT_DISPLAY_BLOCKS_V1 = (() => {
     HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_NEEDS_YOU_C64C_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_NATIVE_QUESTION_V1,
+    HAPPIER_BASE_SYSTEM_PROMPT_TRACKED_DECISION_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_OPTIONS_PREDECESSOR_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_ATTACHMENTS_V1,
     HAPPIER_BASE_SYSTEM_PROMPT_LINKED_WORKSPACE_FILES_V1,
+    HAPPIER_WORKING_WITH_HELPERS_V1,
     buildMemoryRecallGuidanceBlockV1('generic'),
     ...HAPPIER_RELEASED_PROMPT_DISPLAY_BLOCKS_V1,
   ];

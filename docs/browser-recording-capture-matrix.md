@@ -65,6 +65,13 @@ recording states; the browser surface lifecycle is separate. The capture produce
 owns frame cadence: a completed artifact reporting a higher FPS than requested
 still reaches media persistence. Encoder and storage failures remain failures.
 
+In 0.3 development, the recorder collects completed automation actions from the recorded
+view until Stop or discard wins. Chapters survive timeline eviction and source closure.
+The recorder drops actions outside the clip's picture span and clips overlapping chapters
+to the playback clock. Chapters omit request labels and URLs. Reports join by automation
+request ID to display action names. Stop, the recording list and saved Session media
+carry the same chapters, excluding actions during a confidential hold.
+
 In 0.3 development, CDP recording and browser live viewing share the per-view producer in
 `apps/cli/src/daemon/browser/capture/cdpScreencast.ts`. The recording transport subscribes to it;
 it does not independently start, stop or acknowledge the CDP screencast. Releasing the last

@@ -121,6 +121,7 @@ const conversationPairingProposalResourceEntryV1 = defineProtocolObject({
     endpointLabel: ConversationEndpointDisplayLabelV1ProtocolSchema.nullable(),
     proofEndpoint: ConversationResolvedEndpointV1ProtocolSchema,
     principalId: ConversationPrincipalIdV1ProtocolSchema,
+    principalLabel: ConversationEndpointDisplayLabelV1ProtocolSchema.optional(),
     state: defineProtocolUnion([
         defineProtocolLiteral('proposed'),
         defineProtocolLiteral('finalizing'),

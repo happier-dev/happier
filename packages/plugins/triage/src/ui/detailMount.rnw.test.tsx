@@ -7,11 +7,12 @@ import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginClientTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTaskActionControlTestkit as createPluginUiTestkit } from './detail/taskActionControl.test-support.js';
 import { invokeSourcePanelFixtureAction } from './sourcePanelActions.test-support.js';
-import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiTestkit, PluginUiTestkitExecuteActionInput, PluginUiTestkitHostHandlers, PluginUiTestkitOpenSurfaceInput } from '@happier-dev/plugin-sdk/testing';
 import type { PluginClientActionUi } from '@happier-dev/plugin-sdk/actions';
 import { SessionIdSchema } from '@happier-dev/plugin-sdk/sessions';
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
@@ -30,6 +31,9 @@ import { readTriageSavedViewsForSurface } from '../actions/savedViews.js';
 import { TriageReadActionsInputV1Schema } from '../actions/actionsCatalogProtocol.js';
 import { TriageReadSavedViewsInputV1Schema } from '../actions/savedViewsProtocol.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import type { MenuSubmenu, TaskPersonTopProps } from '@happier-dev/plugin-ui/components';
+import type { HostTaskOwnWork } from '@happier-dev/plugin-ui/hostApi';
+import { PluginUiPresentationHostProviderInternal, useOptionalPluginUiPresentationHost, type PluginUiPresentationHost } from '../../../../plugin-ui/src/presentationHost/context.js';
 import { TriageDetailInstance, useTriagePostMutationCompletion, useTriageEvidenceDisclosure, type TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 import { triageSourcePanelIntentKeyV1 } from '@happier-dev/triage-sources/runtime';
 import { PLUGIN_UI_SUB_PATH_MAX_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -57,10 +61,22 @@ import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveRe
 import { TriageEditTaskActionInputV1Schema, TriageTaskDraftV1Schema } from '../actions/tasksProtocol.js';
 import { TRIAGE_TASK_ORIGIN_RESOURCE_LOCAL_ID_V1, type TriageTaskOriginErrorV1Schema } from '../actions/taskOriginProtocol.js';
 import { unlinkEntryFromSession } from '../sessions/entrySessionLinks.js';
-import { TriageUnlinkEntryFromSessionActionInputV1Schema, TriageUnlinkEntryFromSessionActionResultV1Schema } from '../actions/entrySessionProtocol.js';
+import {
+    TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1, TriageStartEntrySessionActionResultV1Schema,
+    TriageStartEntrySessionInputV1Schema, TriageUnlinkEntryFromSessionActionInputV1Schema,
+    TriageUnlinkEntryFromSessionActionResultV1Schema,
+} from '../actions/entrySessionProtocol.js';
 import { invokeTriageMountedUiAction } from './mountedActions.js';
 import { activate as activateMountedUi } from '../actions/mountedUi.js';
 import { PLUGIN_MANIFEST } from '../manifest.js';
+import { graphFixture } from '../internalTasks/taskGraph.test-support.js';
+import { InternalTaskActionIdSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1,
+    TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1, TriageTransitionTaskActionInputV1Schema } from '../actions/tasksProtocol.js';
+import { TriageGetResultV1Schema, TriageScanResultV1Schema } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_MY_TASKS_ROUTE_LENS_V1 } from './navigation/openLinkedEntry.js';
+
+type TaskGraphFixture = Awaited<ReturnType<typeof graphFixture>>;
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 
@@ -102,9 +118,11 @@ import {
     testkitViewer,
 } from '../corpus/testkit/observations.test-support.js';
 import { buildTriageEntryDetailLaunchInput } from '../composer/entryDetailLaunchInput.js';
+import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
 import {
     TRIAGE_ROUTE_DEFAULT_LENS_V1,
     buildTriageRouteSubPathV1,
+    parseTriageRouteSubPathV1,
 } from './navigation/location.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_DETAIL_REGION_TEST_ID_V1 } from './shell/root.js';
 import { TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TRIAGE_TASK_TEXT_EDITOR_TEST_ID_V1 } from './detail/taskFields.js';
@@ -393,12 +411,14 @@ const OTHER_ADMITTED_MOUNT = Object.freeze({
 });
 
 function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedDetail?: boolean; sourceSessionTab?: boolean; securityAlert?: boolean; localNavigation?: boolean;
-    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean }> = {}) {
+    fixPullRequestState?: 'unprojected' | 'unreachable'; taskEdit?: boolean; sharedTask?: boolean; responsible?: boolean; taskGraph?: TaskGraphFixture }> = {}) {
     const contributesDetail = options.contributesDetail !== false;
     return createSurfaceContextFixture({
+        ...(options.responsible === undefined ? {} : { accountScope: { serverId: 'task-home', accountId: 'task-viewer' } }),
+        ...(options.taskGraph === undefined ? {} : { accountScope: options.taskGraph.viewer }),
         mount: {
             kind: 'destination',
-            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: options.taskEdit ? 'tasks' : 'triage' },
+            destination: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: (options.taskEdit || options.taskGraph) ? 'tasks' : 'triage' },
             container: options.localNavigation ? 'detailsTab' : 'appPage',
         },
         targetedContributions: {
@@ -457,7 +477,13 @@ function surfaceContext(options: Readonly<{ contributesDetail?: boolean; tabbedD
                         surfaces: contributesDetail ? [DETAIL_SURFACE] : [],
                     }, ...(options.sharedTask ? [{
                         contributor: INTERNAL_TASK_CONTRIBUTOR, protocol: PROTOCOL,
-                        descriptor: INTERNAL_TASK_DESCRIPTOR_V1, operations: [], surfaces: [],
+                        descriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+                        surfaces: options.taskGraph ? [{ ...DETAIL_SURFACE, contributor: INTERNAL_TASK_CONTRIBUTOR }] : [],
+                        operations: options.taskGraph === undefined ? [] : ['get', 'scan', 'edit', 'transition'].map(role => ({
+                            point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: PROTOCOL },
+                            contributor: INTERNAL_TASK_CONTRIBUTOR, role,
+                            action: { pluginId: INTERNAL_TASK_SOURCE_V1.pluginId, localId: `internal/tasks/${role}-v1` },
+                        })),
                     }] : [])],
                 }],
             }],
@@ -553,10 +579,12 @@ function createHarness(options: Readonly<{
     otherSourceEntry?: boolean;
     deferLinkedEntry?: boolean;
     taskEdit?: boolean;
-    sharedTask?: boolean;
+    sharedTask?: boolean; taskGraph?: TaskGraphFixture;
     uninstalledSource?: boolean;
     noActiveSource?: boolean;
     unavailableSourceCode?: string;
+    /** The viewer is Responsible for the shared Task. */
+    responsible?: boolean;
     absentEntryIds?: readonly string[];
     exactReadFailure?: TriageSourceFailureV1;
     partialScan?: boolean;
@@ -624,6 +652,10 @@ function createHarness(options: Readonly<{
 
     const executeScan: TriageAdmittedOperationExecutorV1 = async (operation, input) => {
         if (input.page.kind === 'initial') initialScanInstanceIds.push(input.instance.instance.sourceInstanceId);
+        if (options.taskGraph && input.instance.instance.sourceInstanceId
+            === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
+            return TriageScanResultV1Schema.parse(await options.taskGraph.kit.invokeAction('internal/tasks/scan-v1', input));
+        }
         if (input.instance.instance.sourceInstanceId === INSTANCE && input.page.kind === 'initial') {
             await options.firstInitialScan;
             if (options.firstScanFailure !== undefined) return { kind: 'failed', failure: await options.firstScanFailure() };
@@ -668,7 +700,7 @@ function createHarness(options: Readonly<{
                     ? 'Another source matching entry'
                     : 'Replace the duplicated normalizer',
             }),
-            viewer: testkitViewer({ involvement: options.taskEdit ? ['assignee'] : [] }),
+            viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
             sourceUpdatedAtMs: observationRevision.current,
         }, {
             kind: 'present',
@@ -745,7 +777,8 @@ function createHarness(options: Readonly<{
             const result = await readTriageEntryDetail(
                 detailInput,
                 {
-                    sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
+                    sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted,
+                        executeAction: options.taskGraph?.invoke }),
                 },
             );
             if (detailInput.linkedSessionsCursor !== undefined && repeatNextLinkedSessionCursor) {
@@ -772,6 +805,9 @@ function createHarness(options: Readonly<{
             const isOtherSource = input.entryRef.source.pluginId === OTHER_SOURCE.pluginId;
             const result = await reobserveTriageEntry(input, {
                 readConfiguredInstance: async (id, cancellation) => {
+                    if (options.taskGraph && id === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
+                        return INTERNAL_TASK_SOURCE_RECORD_V1.value.configured;
+                    }
                     const row = input.sourceInstanceRowId === undefined
                         ? await findConfiguredSourceInstanceRow(collections.sourceInstances, id, cancellation)
                         : await readExactConfiguredSourceInstanceRow(collections.sourceInstances, {
@@ -784,6 +820,10 @@ function createHarness(options: Readonly<{
                 // The fixture source is the external provider boundary; admission and qualification stay real.
                 executeGet: async (_operation, request) => {
                     getEntryIds.push(request.localRef.entryId);
+                    if (options.taskGraph && request.instance.instance.sourceInstanceId
+                        === INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId) {
+                        return TriageGetResultV1Schema.parse(await options.taskGraph.kit.invokeAction('internal/tasks/get-v1', request));
+                    }
                     if (options.exactReadFailure !== undefined) {
                         return { kind: 'unresolved', localRef: request.localRef, failure: options.exactReadFailure };
                     }
@@ -809,9 +849,9 @@ function createHarness(options: Readonly<{
                                         ? 'Replace the duplicated normalizer after mutation'
                                         : 'Replace the duplicated normalizer',
                         }),
-                        viewer: testkitViewer({ involvement: options.taskEdit ? ['assignee'] : [] }),
+                        viewer: testkitViewer({ involvement: options.taskEdit || options.responsible ? ['assignee'] : [] }),
                         sourceUpdatedAtMs: observationRevision.current,
-                        ...(options.taskEdit ? { taskFields: {
+                        ...(options.responsible ? { taskFields: { title: 'Review onboarding checklist', body: 'Read it before Friday.' } } : options.taskEdit ? { taskFields: {
                             title: mutated ? 'Replace the duplicated normalizer after mutation' : 'Replace the duplicated normalizer',
                             body: 'Complete source notes\n\nPreserve Markdown.  \n', dueDate: '2026-11-20',
                         } } : {}),
@@ -960,6 +1000,26 @@ let currentHarness: ReturnType<typeof createHarness> | null = null;
 let lastPageLocation: Readonly<{ subPath: string; backLocation: string | undefined }> | null = null;
 let lastPageNavigation: PluginUiPageNavigationV1 | null = null;
 
+type OwnHost = Partial<Pick<PluginUiPresentationHost, 'taskOwnWork' | 'renderTaskPersonTop' | 'renderSessionQuestion' | 'renderSessionPart'>>;
+function OwnPresentationHost({ children, parentMenu, ...own }: React.PropsWithChildren<OwnHost & Readonly<{ parentMenu?: boolean }>>) {
+    const host = useOptionalPluginUiPresentationHost()!;
+    return <PluginUiPresentationHostProviderInternal host={{ ...host, ...own, ...(parentMenu !== true ? {} : { renderPopover: popover => {
+        const { menu } = popover;
+        const parent = popover.open ? menu?.items?.find(item => item.id === 'parent')?.submenu : undefined;
+        return parent === undefined ? host.renderPopover(popover)
+            : <ParentChoices submenu={parent} onSelect={id => menu?.onSelect?.(id, { anchorRef: popover.anchorRef })} />;
+    } }) }}>
+        {children}
+    </PluginUiPresentationHostProviderInternal>;
+}
+/** The app's menu draws submenus, the test host's does not: the Parent choices as the app opens and reads them. */
+function ParentChoices(props: Readonly<{ submenu: MenuSubmenu; onSelect: (id: string) => void }>) {
+    const { submenu } = props;
+    const open = React.useRef(submenu.onOpen);
+    React.useEffect(() => { open.current?.(); }, []);
+    return <>{submenu.readChoices?.().map(choice => <Button key={choice.id} testID="parent-choice" title={choice.label} onPress={() => props.onSelect(choice.id)} />)}</>;
+}
+
 async function mountShell(
     options: Readonly<{
         contributesDetail?: boolean;
@@ -972,6 +1032,13 @@ async function mountShell(
         explicitOpen?: boolean;
         deferSourceDescriptor?: boolean;
         absentEntryIds?: readonly string[];
+        /** The host's private-work door, as the app binds it. */
+        taskOwnWork?: HostTaskOwnWork;
+        renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+        parentMenu?: boolean;
+        renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
+        renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
+        responsible?: boolean;
         exactReadFailure?: TriageSourceFailureV1;
         partialScan?: boolean;
     revokedEntryIds?: readonly string[];
@@ -986,6 +1053,10 @@ async function mountShell(
         secondInstanceFails?: boolean;
         /** Read configured sources from the harness's Account Collections, as a live Account-backed mount does. */
         accountData?: boolean;
+        watchAccountData?: PluginUiDataClient['watchAccountData'];
+        detailHost?: Pick<PluginUiTestkitHostHandlers, 'openSurface' | 'openNewSession'> & {
+            executeAction?: (request: PluginUiTestkitExecuteActionInput) => Promise<JsonValue | undefined>;
+        };
         pinnedEntryIds?: readonly string[];
         noScannedEntries?: boolean;
         noActiveSource?: boolean;
@@ -1017,7 +1088,8 @@ async function mountShell(
         onDiagnostic?: (data: Readonly<{ code: string }>) => void;
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
-        sharedTask?: boolean;
+        sharedTask?: boolean; taskGraph?: TaskGraphFixture;
+        readSession?: PluginUiTestkitHostHandlers['readSession'];
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
         onTaskDraft?: (input: unknown) => void;
@@ -1052,6 +1124,8 @@ async function mountShell(
         ...(options.deferLinkedEntry === undefined ? {} : { deferLinkedEntry: options.deferLinkedEntry }),
         ...(options.taskEdit === undefined ? {} : { taskEdit: options.taskEdit }),
         ...(options.sharedTask === undefined ? {} : { sharedTask: options.sharedTask }),
+        ...(options.responsible === undefined ? {} : { responsible: options.responsible }),
+        ...(options.taskGraph === undefined ? {} : { taskGraph: options.taskGraph }),
         ...(options.uninstalledSource === undefined ? {} : { uninstalledSource: options.uninstalledSource }),
         ...(options.noActiveSource === undefined ? {} : { noActiveSource: options.noActiveSource }),
         ...(options.unavailableSourceCode === undefined ? {} : { unavailableSourceCode: options.unavailableSourceCode }),
@@ -1089,6 +1163,7 @@ async function mountShell(
     const resource = { kind: 'pullRequest' as const, url: 'https://example.test/pull/17' };
     const resourceSurface = defineUiSurface(() => <TriageResourceSurface resource={resource} />);
     const { targetedContributions: _targetedContributions, ...accountSurface } = admittedSurface;
+    const dataClient = options.accountData === true ? harnessDataClient(harness, options.watchAccountData) : undefined;
     await act(async () => {
         fixture = await createPluginUiTestkit({
             identity: { instanceId: 'fixture-instance-186', mountNonce: 'fixture-mount-186' },
@@ -1103,10 +1178,18 @@ async function mountShell(
                         ...(options.deliveredLaunch === undefined ? {} : { launchInput: options.deliveredLaunch.current }),
                         ...(pageLaunch === undefined ? {} : { launch: pageLaunch }),
                         activity: { active: options.activeSurface ?? true } });
-                return options.accountData === true
-                    ? React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
-                        { dataClient: harnessDataClient(harness) })
-                    : entry;
+                const shown = dataClient === undefined ? entry
+                    : React.cloneElement(entry as unknown as React.ReactElement<{ dataClient?: PluginUiDataClient }>, { dataClient });
+                const own: OwnHost = {
+                    ...(options.taskOwnWork === undefined ? {} : { taskOwnWork: options.taskOwnWork }),
+                    ...(options.renderTaskPersonTop === undefined ? {} : { renderTaskPersonTop: options.renderTaskPersonTop }),
+                    ...(options.renderSessionQuestion === undefined ? {} : { renderSessionQuestion: options.renderSessionQuestion }),
+                    ...(options.renderSessionPart === undefined ? {} : { renderSessionPart: options.renderSessionPart }),
+                };
+                if (Object.keys(own).length === 0 && options.parentMenu === undefined) return shown;
+                // Inside the surface's own provider, which the test host's Action buttons need too.
+                const root = shown as unknown as React.ReactElement<React.PropsWithChildren>;
+                return React.cloneElement(root, undefined, <OwnPresentationHost {...own} {...(options.parentMenu === undefined ? {} : { parentMenu: options.parentMenu })}>{root.props.children}</OwnPresentationHost>);
             },
             surfaceContext: options.hostTarget?.ready === false
                 ? { ...accountSurface, machineConnectionPending: options.hostTarget.pending ?? true,
@@ -1114,7 +1197,8 @@ async function mountShell(
                 : options.deferSourceDescriptor ? { ...admittedSurface, targetedContributions: {
                     ...admittedSurface.targetedContributions!, points: [],
                 } } : admittedSurface,
-            adapter: createPluginUiRnwSemanticSurfaceAdapter({
+            adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({
+                ...(options.taskGraph ? { actionBindings: { commit: controls.commit } } : {}),
                 ephemeralSharedScope: harness.ephemeralSharedScope,
                 sessions: true,
                 overlays: true,
@@ -1138,6 +1222,8 @@ async function mountShell(
                 },
             }),
             handlers: {
+                ...(options.detailHost?.openSurface === undefined ? {} : { openSurface: options.detailHost.openSurface }),
+                ...(options.detailHost?.openNewSession === undefined ? {} : { openNewSession: options.detailHost.openNewSession }),
                 ...(options.localNavigation ? {} : { setPageNavigation: async ({ navigation }: { navigation: PluginUiPageNavigationV1 | null }) => {
                     pageNavigation = navigation;
                     lastPageNavigation = navigation;
@@ -1146,12 +1232,12 @@ async function mountShell(
                     const current = await fixture.context.hostApi.context();
                     await fixture.updateSurface({ ...current, page: projectPage() });
                 } }),
-                readSession: ({ sessionId }) => ({
+                readSession: options.readSession ?? (({ sessionId }) => ({
                     sessionId, title: options.sessionTitle ?? harness.readSessionTitle(sessionId),
                     lifecycle: sessionId === options.archivedSessionId ? 'archived' : 'active',
                     runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
-                }),
+                })),
                 notify: async (notification) => { options.onNotification?.(notification); },
                 diagnostic: ({ data }) => { options.onDiagnostic?.(data); },
                 publishCurrentUiContext: ({ enrichment }) => options.publishCurrentUiContext?.(enrichment),
@@ -1162,7 +1248,24 @@ async function mountShell(
                         bytes: new TextEncoder().encode(JSON.stringify({ v: 1, originError: options.taskOrigin ?? null, originReview: null })) };
                 },
                 executeAction: async (request): Promise<JsonValue> => {
+                    const handled = await options.detailHost?.executeAction?.(request);
+                    if (handled !== undefined) return handled;
                     const { action, input } = request;
+                    if (options.taskGraph && typeof action === 'string') {
+                        const graph = options.taskGraph;
+                        if (action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1 || InternalTaskActionIdSchema.safeParse(action).success) {
+                            return PluginJsonValueV2Schema.parse(await graph.host.executeAction(action, input));
+                        }
+                        if (action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 || action === TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1) {
+                            const request = action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1
+                                ? TriageEditTaskActionInputV1Schema.parse(input) : TriageTransitionTaskActionInputV1Schema.parse(input);
+                            const { entryRef: { source: _source, ...localRef }, sourceInstanceId: _instance, ...fields } = request;
+                            const target = action === TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 ? 'internal/tasks/edit-v1' : 'internal/tasks/transition-v1';
+                            return PluginJsonValueV2Schema.parse(await graph.kit.invokeAction(target, {
+                                ...fields, instance: INTERNAL_TASK_SOURCE_RECORD_V1.value.configured, localRef,
+                            }));
+                        }
+                    }
                     if (action === 'tasks/open-create-v1' && options.onTaskDraft !== undefined) {
                         options.onTaskDraft(input);
                         return { status: 'applied' };
@@ -1310,7 +1413,8 @@ async function openTheRow(shell: PluginUiTestkit): Promise<void> {
  * page, joining the same Account-shared window and Action seam, told only what the opening page holds.
  */
 /** The Account Collections a host-cloned surface entry reads its configured sources and links through. */
-function harnessDataClient(harness: NonNullable<typeof currentHarness>): PluginUiDataClient {
+function harnessDataClient(harness: NonNullable<typeof currentHarness>,
+    watchAccountData: PluginUiDataClient['watchAccountData'] = async () => ({ dispose() {} })): PluginUiDataClient {
     return {
         collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
             const collection = definition.id === 'source-instances' ? harness.collections.sourceInstances
@@ -1319,7 +1423,7 @@ function harnessDataClient(harness: NonNullable<typeof currentHarness>): PluginU
             if (collection === null) throw new Error(`Undeclared test Collection: ${definition.id}`);
             return collection as unknown as PluginUiAccountCollectionForDefinition<TDefinition>;
         },
-        async watchAccountData() { return { dispose() {} }; },
+        watchAccountData,
         accountKv: harness.accountKv.kv,
         openCollectionQuery: async () => { throw new Error('This mount opens no UI query'); },
     };
@@ -4124,6 +4228,149 @@ describe('opening a row into the source detail', () => {
         expect(currentHarness?.initialScanInstanceIds).toEqual([INSTANCE]);
     });
 
+    it('links an existing Task from the issue Fix menu and can open and unlink it', async () => {
+        const id = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const title = 'Review onboarding checklist';
+        const taskRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id) };
+        const taskKey = `todo.${id}`;
+        const scope = { serverId: 'fixture-server', accountId: 'fixture-account' };
+        let row: { version: number; value: unknown } = {
+            version: 1, value: { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, links: [] },
+        };
+        let attempts = 0;
+        let unreachable = true;
+        const port: AccountJsonKvCollectionPort = {
+            async read(key) { return key === taskKey ? structuredClone(row) : { value: null, version: -1 }; },
+            async list() { return [{ key: taskKey, ...structuredClone(row) }]; },
+            async mutate(mutations) {
+                const errors = mutations.filter(mutation => mutation.key !== taskKey || mutation.version !== row.version)
+                    .map(mutation => ({ key: mutation.key, ...row }));
+                if (errors.length > 0) return { success: false, errors };
+                const mutation = mutations[0];
+                row = { version: row.version + 1, value: mutation.value };
+                return { success: true, results: [{ key: taskKey, version: row.version }] };
+            },
+        };
+        const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const opens: PluginUiTestkitOpenSurfaceInput[] = [];
+        const calls: string[] = [];
+        const openNewSession = vi.fn();
+        const shell = await mountShell({
+            fixPullRequestState: 'unprojected', accountData: true,
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') listeners.add(listener);
+                return { dispose() { listeners.delete(listener); } };
+            },
+            detailHost: {
+                openNewSession,
+                openSurface: request => { opens.push(request); },
+                async executeAction({ action, input }) {
+                    calls.push(typeof action === 'string' ? action : action.localId);
+                    if (action !== 'tasks.internal.list' && action !== 'tasks.internal.read' && action !== 'tasks.internal.edit') return;
+                    if (unreachable) throw new TypeError('Failed to fetch');
+                    // A concurrent version change at the storage boundary refuses the first real edit.
+                    if (action === 'tasks.internal.edit' && ++attempts === 1) row = { ...row, version: row.version + 1 };
+                    const result = await executeInternalTaskAction({
+                        actionId: action, input, scope, port, requireCurrent() {},
+                        createId() { throw new Error('Linking must use an existing Task'); },
+                    });
+                    if (action === 'tasks.internal.edit' && result.status === 'applied') {
+                        for (const listener of listeners) listener({ kind: 'internalTasks', accountId: scope.accountId,
+                            tasks: [{ taskId: id, ownerAccountId: scope.accountId }] });
+                    }
+                    return result;
+                },
+            },
+        });
+        await openTheRow(shell);
+        const linkLabel = 'Link to a Task…';
+        const press = async (kit: PluginUiTestkit, role: 'button' | 'menuitem' | 'tab', name: string | RegExp) => {
+            const target = await vi.waitFor(async () => {
+                const match = (await kit.queryAllByRole(role)).find(candidate => candidate.state?.disabled !== true &&
+                    (typeof name === 'string' ? candidate.name === name : name.test(candidate.name ?? '')));
+                if (match === undefined) throw new Error(`No available ${role} named ${name}`);
+                return match;
+            });
+            await act(async () => { await kit.press(target); });
+        };
+        const chooseTask = async () => {
+            await press(shell, 'button', /fix options/i);
+            await press(shell, 'menuitem', linkLabel);
+            await press(shell, 'menuitem', new RegExp(`^${title}`));
+        };
+        // While the Tasks can't be read, the issue says so instead of "No Task to link".
+        await press(shell, 'button', /fix options/i);
+        await press(shell, 'menuitem', linkLabel);
+        await expect(shell.getByText('Linked Tasks could not be read.')).resolves.toBeDefined();
+        await expect(shell.queryByText('No Task to link')).resolves.toBeUndefined();
+        unreachable = false;
+        await press(shell, 'button', 'Retry: Task');
+        await press(shell, 'menuitem', new RegExp(`^${title}`));
+        await expect(shell.getByText(`${title} could not be linked. Try again.`)).resolves.toBeDefined();
+        attempts = 0;
+        await press(shell, 'tab', 'Activity');
+        await chooseTask();
+        await expect(shell.getByText(`${title} could not be linked. Try again.`)).resolves.toBeDefined();
+        await chooseTask();
+        await press(shell, 'button', title);
+        expect(opens).toHaveLength(1);
+        expect(opens[0].view).toEqual(TRIAGE_TASK_DETAIL_DESTINATION_V1);
+        expect(parseTriageRouteSubPathV1(opens[0].subPath).selection).toEqual(taskRef);
+        const task = await mountShell({
+            subPath: opens[0].subPath, accountData: true, sharedTask: true, noScannedEntries: true, automaticDemandOnly: true,
+        });
+        await expect(task.getByRole('heading', { name: title })).resolves.toBeDefined();
+        await press(task, 'button', /options$/i);
+        await expect(task.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
+        await expect(task.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
+        await task.dispose();
+        mounted.splice(mounted.indexOf(task), 1);
+
+        await press(shell, 'button', `Unlink ${title}`);
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-story-linked-tasks"]')).toBeNull());
+        expect(attempts).toBe(3);
+        expect(row.value).toMatchObject({ links: [] });
+        expect(calls.filter(action => ['session.message.send', 'session.spawn_new', 'sessions/link-entry-v1',
+            'tasks.internal.create', 'tasks/open-create-v1'].includes(action))).toEqual([]);
+        expect(openNewSession).not.toHaveBeenCalled();
+
+        const pr = await mountShell({ tabbedDetail: true });
+        await openTheRow(pr);
+        await press(pr, 'button', /options$/i);
+        await expect(pr.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
+        await expect(pr.queryByRole('menuitem', { name: linkLabel })).resolves.toBeUndefined();
+    }, 60_000);
+
+    it('offers private work only to the person Responsible for a colleague’s Task, and names exactly that Task', async () => {
+        const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
+        const label = 'Work on my own…';
+        const openStart = async (owner: string | undefined, responsible: boolean) => {
+            const open = vi.fn<HostTaskOwnWork['open']>();
+            const shell = await mountShell({
+                subPath: buildTriageRouteSubPathV1({ ...TRIAGE_ROUTE_DEFAULT_LENS_V1,
+                    selection: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, owner) } }),
+                activeSurface: true, automaticDemandOnly: true, accountData: true, noScannedEntries: true,
+                sharedTask: true, responsible, taskOwnWork: { open },
+            });
+            await expect(shell.getByRole('heading', { name: 'Review onboarding checklist' })).resolves.toBeDefined();
+            const options = await vi.waitFor(async () => {
+                const button = (await shell.queryAllByRole('button')).find(candidate => candidate.state?.disabled !== true && /options$/i.test(candidate.name ?? ''));
+                if (button === undefined) throw new Error('The Task has no start options yet.');
+                return button;
+            });
+            await act(async () => { await shell.press(options); });
+            await expect(shell.getByRole('menuitem', { name: 'Add instructions…' })).resolves.toBeDefined();
+            return { shell, open };
+        };
+        const colleague = await openStart('task-owner', true);
+        await act(async () => { await colleague.shell.press(await colleague.shell.getByRole('menuitem', { name: label })); });
+        expect(colleague.open).toHaveBeenCalledExactlyOnceWith({ title: 'Review onboarding checklist', notes: 'Read it before Friday.',
+            taskRef: { taskId: entryId, ownerAccountId: 'task-owner', scope: { serverId: 'task-home', accountId: 'task-viewer' } } });
+        for (const other of [await openStart('task-owner', false), await openStart(undefined, true)]) {
+            await expect(other.shell.queryByRole('menuitem', { name: label })).resolves.toBeUndefined();
+        }
+    });
+
     it.each(['readable', 'locked'] as const)('names an owner-qualified shared Task opened by link (%s)', async (access) => {
         const entryId = 'a53badec-991d-4c1a-8747-078c17d09b5f';
         const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(entryId, 'task-owner') };
@@ -4918,4 +5165,754 @@ describe('opening a row into the source detail', () => {
         await expect(shell.getByText('This source has no detail view')).resolves.toBeDefined();
         await expect(shell.queryByText(DETAIL_BODY_TEXT)).resolves.toBeUndefined();
     });
+});
+
+
+async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
+    selection?: ReturnType<TaskGraphFixture['ref']>;
+    readSession?: PluginUiTestkitHostHandlers['readSession'];
+    renderSessionQuestion?: PluginUiPresentationHost['renderSessionQuestion'];
+    renderSessionPart?: PluginUiPresentationHost['renderSessionPart'];
+    query?: string;
+    watchAccountData?: PluginUiDataClient['watchAccountData'];
+    onOpenTaskGraphDestination?: (subPath: string) => void;
+    onNotification?: (notification: Readonly<{ message: string; severity?: string }>) => void;
+    renderTaskPersonTop?: OwnHost['renderTaskPersonTop'];
+    parentMenu?: boolean;
+} = {}) {
+    return await mountShell({ taskGraph, sharedTask: true, renderTaskPersonTop: options.renderTaskPersonTop, parentMenu: options.parentMenu, accountData: true, noScannedEntries: true,
+        automaticDemandOnly: options.query === undefined,
+        watchAccountData: options.watchAccountData,
+        readSession: options.readSession,
+        renderSessionQuestion: options.renderSessionQuestion,
+        renderSessionPart: options.renderSessionPart,
+        subPath: buildTriageRouteSubPathV1({
+            ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
+            ...(options.query === undefined ? {} : { filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, tasks: 'everyone' } }),
+            query: options.query ?? '',
+            selection: options.query === undefined ? options.selection ?? taskGraph.ref(id) : null,
+        }),
+        onNotification: options.onNotification,
+        ...(options.onOpenTaskGraphDestination === undefined ? {} : { detailHost: { openSurface: ({ subPath }) => {
+            if (subPath !== undefined) options.onOpenTaskGraphDestination?.(subPath);
+        } } }),
+    });
+}
+
+function startGraphTaskWithPi(graph: TaskGraphFixture, id: string) {
+    const { parentId: _parent, ...task } = graph.readStored(id);
+    graph.rows.get(`todo.${id}`)!.value = {
+        ...task, state: 'started', assignee: { kind: 'session', sessionId: 'session' },
+        linkedSessions: { session: { title: 'Pi work', linkedAt: 2 } },
+        claimedAt: 2, attemptBinding: { sessionId: 'session' },
+    };
+}
+
+function graphPiSession(failed = false): NonNullable<PluginUiTestkitHostHandlers['readSession']> {
+    return ({ sessionId }) => ({
+        sessionId, title: 'Pi work', agent: { agentId: 'pi', displayName: 'Pi' },
+        lifecycle: failed ? 'failed' : 'active', runtime: 'waiting', operational: 'ready',
+        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
+        settled: true, pendingPermissions: [],
+    });
+}
+
+it('shows FOLLOW readiness once on the Task page while keeping the saved status in the menu', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await vi.waitFor(async () => {
+            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
+                document.body.textContent ?? '').toBeDefined();
+        });
+        await expect(page.getByRole('button', { name: 'Mark as done' })).resolves.toBeDefined();
+        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Mark as done')).toHaveLength(1);
+        await pressGraphButton(page, 'Change status, Ready for review');
+        await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
+        expect(graph.readStored('old').state).toBe('started');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('gives the page’s foot to the answer of whoever is asked, and takes it back once it is given', async () => {
+    const graph = await graphFixture();
+    const shown: TaskPersonTopProps[] = [];
+    /** Stands in for the App's question, whose buttons live in the page's foot. */
+    function Question(props: TaskPersonTopProps) {
+        const [open, setOpen] = React.useState(true);
+        const { onFoot } = props;
+        React.useLayoutEffect(() => {
+            onFoot(open ? <Button title="Take it" onPress={() => setOpen(false)} /> : null);
+            return () => onFoot(null);
+        }, [onFoot, open]);
+        return null;
+    }
+    try {
+        const ask = { to: graph.viewer.accountId, by: 'colleague', at: 2 };
+        const task = { ...graph.readStored('old'), owner: ask.to, ask };
+        graph.rows.get('todo.old')!.value = task;
+        const page = await openGraphPage(graph, 'old', { renderTaskPersonTop: props => { shown.push(props); return <Question {...props} />; } });
+        const take = await page.findByRole('button', { name: 'Take it' });
+        const foots = () => [...document.querySelectorAll('[data-testid="triage-detail-footer"]')].map(foot => foot.textContent);
+        expect(foots()).toEqual(['Take it']);
+        expect(shown.at(-1)).toMatchObject({ title: task.title, state: task.state, done: false, ask, responsible: ask.to,
+            version: graph.rows.get('todo.old')!.version, hasAgentClaim: false, canEdit: true,
+            taskRef: { taskId: 'old', ownerAccountId: graph.viewer.accountId, scope: graph.viewer } });
+        await act(async () => { await page.press(take); });
+        expect(foots()).not.toContain('Take it');
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('takes an asked Task and sends its attachment after the page closes (retry after release: %s)', async retry => {
+    const graph = await graphFixture();
+    const shown: TaskPersonTopProps[] = [];
+    try {
+        const task = { ...graph.readStored('old'), owner: graph.viewer.accountId,
+            ask: { to: graph.viewer.accountId, by: 'colleague', at: 2 } };
+        graph.rows.get('todo.old')!.value = task;
+        const page = await openGraphPage(graph, 'old', { renderTaskPersonTop: props => { shown.push(props); return null; } });
+        await vi.waitFor(() => expect(shown.at(-1)?.title).toBe(task.title));
+        const takeAndDeliver = shown.at(-1)?.takeAndDeliver;
+        expect(takeAndDeliver).toBeTypeOf('function');
+        await act(async () => { await page.dispose(); });
+        const session = { serverId: graph.viewer.serverId, sessionId: 'visible-work' };
+        const idempotencyKey = 'held-join-key';
+        const expectedVersion = shown.at(-1)!.version + 1;
+        let refused = false;
+        const executeAction = vi.fn(async (_action: unknown, raw: unknown) => {
+            const input = TriageStartEntrySessionInputV1Schema.parse(raw);
+            expect(input).toMatchObject({ v: 1, workspaceMode: 'reference_only', finalOpen: 'suppressed',
+                destination: { kind: 'existing', ...session }, take: { expectedVersion },
+                display: { title: task.title }, delivery: { kind: 'send', text: task.title, idempotencyKey, returnResult: true } });
+            expect(input.sourceInstanceId).toBe(INTERNAL_TASK_SOURCE_RECORD_V1.value.configured.instance.sourceInstanceId);
+            expect(input.delivery?.attachments).toEqual([{ entryRef: input.entryRef, display: input.display,
+                sourceInstanceId: input.sourceInstanceId, title: task.title }]);
+            expect(input.entryRef).toMatchObject({ source: INTERNAL_TASK_SOURCE_V1, entryId: task.id });
+            expect(input.resume).toEqual(refused ? { phase: 'openPending', sessionId: session.sessionId,
+                disposition: 'existing', takeExpectedVersion: expectedVersion + 2 } : undefined);
+            if (retry && !refused) {
+                refused = true;
+                return TriageStartEntrySessionActionResultV1Schema.parse({ v: 1, type: 'openPending',
+                    disposition: 'existing', sessionId: session.sessionId, delivery: 'rejected', retryDelivery: true,
+                    takeExpectedVersion: expectedVersion + 2,
+                    deliveryResult: { status: 'rejected', code: 'session_input_archived' } });
+            }
+            return TriageStartEntrySessionActionResultV1Schema.parse({ v: 1, type: 'linked', finalOpen: 'suppressed',
+                disposition: 'existing', sessionId: session.sessionId, delivery: 'accepted',
+                taskClaim: { attempt: { sessionId: session.sessionId }, version: expectedVersion + (refused ? 3 : 1) } });
+        });
+        const take = () => takeAndDeliver!({ session, expectedVersion, idempotencyKey, executeAction });
+        if (retry) await expect(take()).resolves.toEqual({ kind: 'notDelivered', reason: 'session_input_archived' });
+        await expect(take()).resolves.toEqual({ kind: 'taken' });
+        expect(executeAction).toHaveBeenCalledWith({ pluginId: 'happier.triage', localId: TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1 },
+            expect.anything(), undefined);
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('exposes an asked Task’s claim binding only while it is held (released: %s)', async released => {
+    const graph = await graphFixture();
+    const shown: TaskPersonTopProps[] = [];
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const task = { ...graph.readStored('old'), owner: graph.viewer.accountId,
+            ask: { to: graph.viewer.accountId, by: 'colleague', at: 2 } };
+        graph.rows.get('todo.old')!.value = task;
+        const readSession = graphPiSession();
+        await openGraphPage(graph, 'old', {
+            readSession: async request => {
+                const state = await readSession(request);
+                return state === null || !released ? state : { ...state, taskClaimFacts: { hostLostAt: 3 } };
+            },
+            renderTaskPersonTop: props => { shown.push(props); return null; },
+        });
+        await vi.waitFor(() => {
+            expect(shown.at(-1)?.hasAgentClaim).toBe(!released);
+            expect(shown.at(-1)?.claim).toEqual(released ? undefined : task.attemptBinding);
+            // Its people may still read the Session of a claim that ended with its computer, so the page keeps naming it.
+            expect(shown.at(-1)?.releasedClaim).toEqual(released ? task.attemptBinding : undefined);
+            expect(shown.at(-1)?.linkedSessionIds).toEqual([task.attemptBinding?.sessionId]);
+        });
+    } finally { await graph.kit.dispose(); }
+});
+
+it('preserves Pi and its Session tab on a viewer-qualified own Task address', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('old', graph.viewer.accountId) };
+        const page = await openGraphPage(graph, 'old', { selection, readSession: graphPiSession() });
+        await expect(page.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Pi’s work'));
+    } finally { await graph.kit.dispose(); }
+});
+
+it('shows the worker on the Task and the earlier permission on its own Session card', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const task = graph.rows.get('todo.old')!;
+        task.value = { ...graph.readStored('old'), linkedSessions: {
+            session: { title: 'Pi work', linkedAt: 2 },
+            earlier: { title: 'Earlier work', linkedAt: 3 },
+        } };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', { readSession: input => input.sessionId === 'earlier'
+            ? { sessionId: 'earlier', title: 'Earlier work', agent: { agentId: 'codex', displayName: 'Codex' },
+                lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+                workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention',
+                    attentionType: 'approval', word: 'Permission required' },
+                pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }] }
+            : currentSession(input) });
+        await vi.waitFor(async () => {
+            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
+                document.body.textContent ?? '').toBeDefined();
+        });
+        expect(document.body.textContent).toContain('Pi’s work');
+        const earlier = document.querySelector('[data-testid="triage-session-card-earlier"]');
+        expect(earlier?.textContent).toContain('Codex needs you');
+        await expect(page.getByRole('button', { name: 'Open Earlier work' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps a late permission on the returned Session card while the Task stays Ready for review', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'ready_for_review',
+            settledClaim: { expectedVersion: 0, attempt: { sessionId: 'session' } },
+        };
+        const page = await openGraphPage(graph, 'old', { readSession: ({ sessionId }) => ({
+            sessionId, title: 'Returned work', agent: { agentId: 'pi', displayName: 'Pi' },
+            lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+            workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention',
+                attentionType: 'approval', word: 'Permission required' },
+            pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary: 'Check the migration', answers: ['allowOnce'] }],
+        }) });
+        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
+        await expect(page.findByRole('button', { name: 'Open Returned work' })).resolves.toBeDefined();
+        const card = document.querySelector('[data-testid="triage-session-card-session"]');
+        expect(card?.textContent).toContain('Pi needs you');
+        await expect(page.queryByRole('button', { name: 'Allow once' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+function graphPermissionSession(sessionId: string, title: string, summary = 'Check the migration') {
+    return {
+        sessionId, title, agent: { agentId: 'codex', displayName: 'Codex' },
+        lifecycle: 'active', runtime: 'waiting', operational: 'permission_required',
+        workStatus: { state: 'permission_required', bucket: 'needs_you', tone: 'attention',
+            attentionType: 'approval', word: 'Permission required' },
+        pendingPermissions: [{ requestId: 'permission', toolName: 'Bash', summary, answers: ['allowOnce'] }],
+    } as const;
+}
+
+function renderGraphQuestion(...waiting: string[]): NonNullable<PluginUiPresentationHost['renderSessionQuestion']> {
+    return ({ candidates }) => {
+        const question = candidates.find(({ sessionId }) => waiting.includes(sessionId));
+        return question === undefined ? null : <span>{`Question from ${question.sessionId}`}</span>;
+    };
+}
+
+it('keeps a manually linked question in its Session after the successor returns', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        const former = graphPermissionSession('former', 'Earlier attempt');
+        const manual = graphPermissionSession('manual', 'Manually linked work', 'Check the rollout');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'ready_for_review', updatedAt: 3,
+            settledClaim: { expectedVersion: 0, attempt: { sessionId: 'successor' } },
+            linkedSessions: {
+                former: { title: 'Earlier attempt', linkedAt: 1 },
+                successor: { title: 'Returned attempt', linkedAt: 3 },
+                manual: { title: manual.title, linkedAt: 4 },
+            },
+        };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => input.sessionId === former.sessionId ? former
+                : input.sessionId === manual.sessionId ? manual : currentSession(input),
+            renderSessionQuestion: renderGraphQuestion('former', manual.sessionId),
+            renderSessionPart: input => input.part === 'chat' && input.sessionId === manual.sessionId
+                ? <span>{manual.pendingPermissions[0].summary}</span>
+                : null,
+        });
+        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            for (const sessionId of ['former', manual.sessionId]) {
+                expect(document.querySelector(`[data-testid="triage-session-card-${sessionId}"]`)?.textContent ?? '').toContain('Codex needs you');
+            }
+        });
+        expect(document.body.textContent).not.toContain('Question from former');
+        expect(document.body.textContent).not.toContain('Question from manual');
+        expect(document.querySelector('[data-testid="triage-permission-card"]')).toBeNull();
+
+        await pressGraphButton(page, manual.title);
+        await vi.waitFor(async () => expect(await page.queryByText(manual.pendingPermissions[0].summary)).toBeDefined());
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([true, false])('shows the bound Session question on a returned Task only after Take (%s)', async taken => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'started',
+            ...(taken ? { claimedAt: 2 } : {}),
+            attemptBinding: { sessionId: 'former' },
+            settledClaim: { expectedVersion: 0, attempt: { sessionId: 'session' } },
+            linkedSessions: {
+                former: { title: 'Earlier attempt', linkedAt: 1 },
+                session: { title: 'Pi work', linkedAt: 2 },
+            },
+        };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => input.sessionId === 'former' ? graphPermissionSession('former', 'Earlier attempt') : currentSession(input),
+            renderSessionQuestion: renderGraphQuestion('former'),
+        });
+        await vi.waitFor(() => expect(document.querySelector('[data-testid="triage-session-card-former"]')?.textContent).toContain('Codex needs you'));
+        if (taken) await vi.waitFor(() => expect(document.body.textContent).toContain('Question from former'));
+        else expect(document.body.textContent).not.toContain('Question from former');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('credits the saved result after the successor settles a turn', async () => {
+    const graph = await graphFixture();
+    try {
+        const { parentId: _parent, ...task } = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, state: 'started',
+            attemptBinding: { sessionId: 'session' }, claimedAt: 3,
+            assignee: { kind: 'session', sessionId: 'session' },
+            settledClaim: { expectedVersion: 1, attempt: { sessionId: 'former' } },
+            report: 'Saved report from the earlier attempt',
+            linkedSessions: {
+                former: { title: 'Earlier attempt', linkedAt: 2 },
+                session: { title: 'Pi work', linkedAt: 3 },
+            },
+        };
+        const currentSession = graphPiSession();
+        const page = await openGraphPage(graph, 'old', {
+            readSession: input => input.sessionId === 'former' ? graphPermissionSession('former', 'Earlier attempt') : currentSession(input),
+        });
+        await vi.waitFor(async () => expect(await page.queryByText('Saved report from the earlier attempt')).toBeDefined());
+        await expect(page.findByRole('button', { name: 'Change status, Ready for review' })).resolves.toBeDefined();
+        await vi.waitFor(() => {
+            const result = document.querySelector('[data-testid="triage-task-review"]');
+            expect(result?.textContent).toContain('Codex brought it back.');
+        });
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps a failed Pi attempt In progress on the Task page', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(true) });
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the job page To do when its Task has settled Pi work', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const task = graph.rows.get('todo.old')!;
+        task.value = { ...graph.readStored('old'), parentId: 'other' };
+        const page = await openGraphPage(graph, 'other', { readSession: graphPiSession() });
+        await expect(page.getByRole('heading', { name: 'Existing job' })).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Change status, To do' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+/** `old` came back from its agent at one edition; a pull request may wait for the person's yes. */
+function returnGraphTask(graph: TaskGraphFixture, report: string, edition: number, handoff?: Readonly<{ merged?: boolean }>) {
+    const attempt = { sessionId: 'session' };
+    graph.rows.set('todo.old', { version: edition, value: { ...graph.readStored('old'), state: 'ready_for_review', report,
+        settledClaim: { attempt, expectedVersion: edition - 1 },
+        ...(handoff === undefined ? {} : { handoff: { kind: 'mark_completed_on_merge', requireAccept: true, taskId: 'old',
+            attempt, returnVersion: edition, prRef: { url: 'https://example.test/pull/61' },
+            ...(handoff.merged ? { mergeCommitSha: 'a'.repeat(40) } : {}) } }) } });
+}
+const seesText = (words: string) => vi.waitFor(() => expect(document.body.textContent).toContain(words));
+const YES = { returnVersion: 3, attempt: { sessionId: 'session' }, acceptedBy: { kind: 'person', accountId: 'account' } };
+
+it.each([false, true])('accepts what came back on the Task page and says who did (encrypted Home: %s)', async encrypted => {
+    const graph = await graphFixture({ encrypted });
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await seesText('Both emails are written.');
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
+        await seesText('You accepted it.');
+        // The page says it; the write adds no line that pushes it down.
+        expect(document.body.textContent).not.toContain('Saved at the source');
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('takes a yes back from the card that says it, and the Task asks for it again', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
+        const page = await openGraphPage(graph, 'old');
+        await seesText('Both emails are written.');
+        await pressGraphButton(page, 'Accept');
+        await seesText('You accepted “Existing task”');
+        await pressGraphButton(page, 'Undo');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review', done: false }));
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('accepts nothing when something newer came back meanwhile, shows it, and accepts that (encrypted Home: %s)', async encrypted => {
+    const graph = await graphFixture({ encrypted });
+    try {
+        returnGraphTask(graph, 'The first try.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The first try.');
+        returnGraphTask(graph, 'The second try.', 6);
+        await pressGraphButton(page, 'Accept');
+        await seesText('The second try.');
+        await seesText('It changed while you were reading. Look at it again first.');
+        expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review' });
+        expect(graph.readStored('old').returnAcceptances).toBeUndefined();
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed',
+            returnAcceptances: [{ ...YES, returnVersion: 6 }] }));
+    } finally { await graph.kit.dispose(); }
+});
+
+it.each([false, true])('records a yes to a pull request and completes the Task only once it is merged (merged: %s)', async merged => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'The number keyboard is fixed.', 3, { merged });
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The number keyboard is fixed.');
+        if (merged) expect(document.body.textContent).toContain('It’s merged, and still waits for your Accept.');
+        await pressGraphButton(page, 'Accept');
+        await seesText('You accepted it.');
+        expect(graph.readStored('old')).toMatchObject({ state: merged ? 'completed' : 'ready_for_review', returnAcceptances: [YES] });
+        expect(document.body.textContent?.includes('It’s done once the pull request is merged.')).toBe(!merged);
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('does not offer Accept when the pull request belongs to a different attempt', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'The latest result.', 3, {});
+        const task = graph.readStored('old');
+        graph.rows.get('todo.old')!.value = { ...task, handoff: { ...task.handoff, attempt: { sessionId: 'earlier-session' } } };
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The latest result.');
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('asks again for a version that came back after an accepted one', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'The second try.', 6, {});
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), returnAcceptances: [YES] };
+        const page = await openGraphPage(graph, 'old');
+        await seesText('The second try.');
+        expect(document.body.textContent).toContain('An earlier version was accepted. This one is new.');
+        expect(document.body.textContent).not.toContain('You accepted it.');
+        await expect(page.getByRole('button', { name: 'Accept' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('shows a reader who may only view the Task what came back, without a button', async () => {
+    const graph = await graphFixture({ childOnly: true, access: 'view' });
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await expect(page.findByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+        await expect(page.queryByRole('button', { name: 'Mark as done' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the step when Home cannot be reached, and accepts once it can', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        const page = await openGraphPage(graph, 'old');
+        await seesText('Both emails are written.');
+        graph.network.down = true;
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(document.querySelector('[role="alert"], [role="status"]')).not.toBeNull());
+        expect(document.body.textContent).not.toContain('You accepted it.');
+        expect(graph.readStored('old').state).toBe('ready_for_review');
+        graph.network.down = false;
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
+    } finally { await graph.kit.dispose(); }
+});
+
+async function pressGraphButton(shell: PluginUiTestkit, name: string) {
+    const target = await vi.waitFor(async () => {
+        const button = await shell.queryByRole('button', { name });
+        expect(button, `Missing ${name} in ${document.body.textContent}`).toBeDefined();
+        return button!;
+    });
+    await act(async () => { await shell.press(target); });
+}
+
+async function pressGraphChoice(label: string) {
+    const item = await vi.waitFor(() => {
+        const node = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')]
+            .find(choice => choice.textContent?.includes(label));
+        expect(node, `Missing ${label} in ${document.body.textContent}`).toBeDefined();
+        return node!;
+    });
+    await act(async () => { item.click(); });
+}
+
+async function pressGraphMenu(shell: PluginUiTestkit, label: string) {
+    await pressGraphButton(shell, 'More actions');
+    await pressGraphChoice(label);
+}
+
+it.each([false, true])('says after the pause that a separately shared grandchild can still be started (%s)', async shared => {
+    const graph = await graphFixture({ taskGrants: id => shared && id === 'nested' ? [{
+        principal: { kind: 'team', teamId: 'team' }, accessLevel: 'edit',
+        createdByAccountId: 'account', createdAt: 1, display: { name: 'Another team' },
+    }] : [] });
+    const sentence = 'People you gave only one task can still start it.';
+    const grantReads = () => graph.requests.filter(request => request.endsWith('/grants'));
+    try {
+        graph.rows.set('todo.destination', { value: { ...graph.readStored('destination'), parentId: 'other' }, version: 1 });
+        if (shared) graph.rows.set('todo.nested', {
+            value: { ...graph.readStored('destination'), id: 'nested', title: 'Nested work', parentId: 'old' }, version: 1,
+        });
+        if (shared) graph.rows.set('todo.finished', {
+            value: { ...graph.readStored('destination'), id: 'finished', title: 'Finished work', parentId: 'old', state: 'completed', done: true },
+            version: 1,
+        });
+        const job = await openGraphPage(graph, 'other');
+        await job.findByRole('button', { name: 'More actions' });
+        expect(grantReads()).toEqual([]);
+        await pressGraphMenu(job, 'Pause new work');
+        await vi.waitFor(() => expect(grantReads().sort()).toEqual([
+            'GET /v1/tasks/account/destination/grants',
+            ...(shared ? ['GET /v1/tasks/account/nested/grants'] : []),
+            'GET /v1/tasks/account/old/grants',
+        ]));
+        if (shared) await vi.waitFor(() => expect(document.body.textContent).toContain(sentence));
+        else expect(document.body.textContent).not.toContain(sentence);
+        await pressGraphButton(job, 'Allow new work');
+        await vi.waitFor(() => expect(document.body.textContent).not.toContain('New work paused'));
+        expect(document.body.textContent).not.toContain(sentence);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('pauses a job on the Tasks page, reopens its child, clears the pause and reviews deletion', async () => {
+    const graph = await graphFixture();
+    try {
+        const job = await openGraphPage(graph, 'other');
+        await pressGraphMenu(job, 'Pause new work');
+        await vi.waitFor(() => expect(graph.readStored('other').hold).toBeDefined());
+        mounted.splice(mounted.indexOf(job), 1);
+        await act(async () => { await job.dispose(); });
+
+        const destinations: string[] = [];
+        const child = await openGraphPage(graph, 'old', {
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+        });
+        await expect(child.getByText('Paused with Existing job')).resolves.toBeDefined();
+        await pressGraphButton(child, 'Allow new work');
+        await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
+        await vi.waitFor(async () => expect(await child.queryByRole('button', { name: 'Allow new work' })).toBeUndefined());
+        await pressGraphMenu(child, 'Delete');
+        await vi.waitFor(() => expect(graph.rows.has('todo.old')).toBe(false));
+        expect(graph.previews).toHaveLength(2);
+        expect(graph.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' } });
+        expect(graph.previews[1]).toMatchObject({ parent: { taskId: 'other', title: 'Renamed job' } });
+        await vi.waitFor(() => expect(destinations).toEqual([buildTriageRouteSubPathV1({
+            ...TRIAGE_MY_TASKS_ROUTE_LENS_V1, selection: graph.ref('other'),
+        })]));
+        await act(async () => { await child.updatePageLocation(destinations[0]!); });
+        await expect(child.getByRole('heading', { name: 'Renamed job' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('takes the reason from whoever paused the Task and shows it to everybody else', async () => {
+    const graph = await graphFixture();
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Say why"]');
+    const say = async (words: string) => {
+        await act(async () => {
+            field()!.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field()!, words);
+            field()!.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await act(async () => { field()!.blur(); });
+    };
+    try {
+        const job = await openGraphPage(graph, 'other');
+        await pressGraphMenu(job, 'Pause new work');
+        await vi.waitFor(() => expect(field()).not.toBeNull());
+        await say('Until Sam has read it');
+        await vi.waitFor(() => expect(graph.readStored('other').hold?.reason).toBe('Until Sam has read it'));
+        expect(field()!.value).toBe('Until Sam has read it');
+        mounted.splice(mounted.indexOf(job), 1);
+        await act(async () => { await job.dispose(); });
+
+        const reopened = await openGraphPage(graph, 'other');
+        await expect(reopened.findByRole('button', { name: 'Allow new work' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(field()?.value).toBe('Until Sam has read it'));
+        await say('');
+        expect(field()!.value).toBe('Until Sam has read it');
+        mounted.splice(mounted.indexOf(reopened), 1);
+        await act(async () => { await reopened.dispose(); });
+
+        const row = graph.rows.get('todo.other')!;
+        row.value = { ...graph.readStored('other'), hold: { ...graph.readStored('other').hold!, by: { kind: 'person', accountId: 'sam' } } };
+        const again = await openGraphPage(graph, 'other');
+        await expect(again.findByRole('button', { name: 'Allow new work' })).resolves.toBeDefined();
+        expect(field()).toBeNull();
+        expect(document.body.textContent).toContain('Until Sam has read it');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('returns to the list after deleting a top-level Task from its detail', async () => {
+    const graph = await graphFixture({ conflictOnDelete: false });
+    try {
+        const destinations: string[] = [];
+        const page = await openGraphPage(graph, 'destination', {
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+        });
+        await pressGraphMenu(page, 'Delete');
+        await vi.waitFor(() => expect(graph.rows.has('todo.destination')).toBe(false));
+        await vi.waitFor(() => expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)));
+        expect(destinations).toEqual([]);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('moves a task found by search to a job outside the window with one detail inventory read', async () => {
+    const graph = await graphFixture();
+    try {
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), title: 'Add Apple Pay' };
+        graph.rows.get('todo.other')!.value = { ...graph.readStored('other'), state: 'completed', done: true };
+        graph.rows.set('todo.child', { version: 1, value: { ...graph.readStored('old'), id: 'child', title: 'Checkout child', parentId: 'old' } });
+        graph.rows.set('todo.grandchild', { version: 1, value: { ...graph.readStored('old'), id: 'grandchild', title: 'Checkout grandchild', parentId: 'child' } });
+        graph.rows.set('todo.complete', { version: 1, value: { ...graph.readStored('destination'), id: 'complete', title: 'Finished task', state: 'completed', done: true } });
+        graph.rows.set('todo.canceled', { version: 1, value: { ...graph.readStored('destination'), id: 'canceled', title: 'Canceled task', state: 'canceled', done: true } });
+        const notices: string[] = [];
+        const destinations: string[] = [];
+        const executeAction = vi.spyOn(graph.host, 'executeAction');
+        const page = await openGraphPage(graph, 'old', {
+            query: 'apple',
+            parentMenu: true,
+            onOpenTaskGraphDestination: subPath => destinations.push(subPath),
+            onNotification: notice => notices.push(notice.message),
+        });
+        await measureFillRegion(1200);
+        await vi.waitFor(() => {
+            const window = readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope);
+            expect(window.window?.rows.map(row => row.entryRef)).toEqual([graph.ref('old')]);
+        });
+        await pressGraphButton(page, 'Add Apple Pay');
+        // The page's path names the job already, so the parent stands behind the properties' menu.
+        await pressGraphButton(page, 'More properties');
+        expect(executeAction.mock.calls.filter(([action]) => action === 'tasks.internal.list')).toHaveLength(1);
+        const parentChoices = [...document.querySelectorAll('[data-testid="parent-choice"]')].map(choice => choice.textContent?.trim());
+        expect(parentChoices).toContain('Existing job');
+        for (const ineligible of ['Add Apple Pay', 'Checkout child', 'Checkout grandchild', 'Finished task', 'Canceled task']) {
+            expect(parentChoices).not.toContain(ineligible);
+        }
+        await pressGraphButton(page, 'Destination job');
+        await vi.waitFor(() => expect(graph.readStored('old').parentId).toBe('destination'));
+        await vi.waitFor(() => expect(notices).toEqual(['Moved to Destination job\nIts 2 sub-tasks go along.']));
+        expect(destinations).toEqual([buildTriageRouteSubPathV1({ ...TRIAGE_MY_TASKS_ROUTE_LENS_V1,
+            selection: graph.ref('destination'),
+        })]);
+        await act(async () => { await page.updatePageLocation(destinations[0]!); });
+        await expect(page.getByRole('heading', { name: 'Destination job' })).resolves.toBeDefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('refreshes a linked Task from its one inventory watch when its own version or inherited readiness changes', async () => {
+    const graph = await graphFixture();
+    try {
+        const executeAction = vi.spyOn(graph.host, 'executeAction');
+        const listeners = new Set<Parameters<PluginUiDataClient['watchAccountData']>[1]>();
+        const page = await openGraphPage(graph, 'old', {
+            async watchAccountData(selection, listener) {
+                if (selection.kind === 'internalTasks') listeners.add(listener);
+                return { dispose() { listeners.delete(listener); } };
+            },
+        });
+        const exactReads = () => currentHarness?.exactReads.filter(read => read.entryRef.entryId === 'old').length;
+        const inventoryReads = () => executeAction.mock.calls.filter(([action]) => action === 'tasks.internal.list').length;
+        const update = async (id: string, values: Partial<ReturnType<typeof graph.readStored>>) => {
+            const row = graph.rows.get(`todo.${id}`)!;
+            row.value = { ...graph.readStored(id), ...values };
+            row.version++;
+            await act(async () => {
+                for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                    tasks: [{ taskId: id, ownerAccountId: graph.viewer.accountId }] });
+            });
+        };
+        await expect(page.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(listeners.size).toBeGreaterThan(0));
+        const openingReads = inventoryReads();
+        expect(readTriageListWindowSnapshot(page.context.hostApi, currentHarness!.ephemeralSharedScope).window?.rows ?? []).toEqual([]);
+        expect(exactReads()).toBe(1);
+
+        await update('old', { title: 'Renamed task' });
+        await vi.waitFor(() => expect(inventoryReads()).toBe(openingReads + 1));
+        await vi.waitFor(() => expect(exactReads()).toBe(2));
+        expect(openingReads).toBe(1);
+        await expect(page.getByRole('heading', { name: 'Renamed task' })).resolves.toBeDefined();
+
+        await update('other', { hold: { at: 2, by: { kind: 'person', accountId: graph.viewer.accountId } } });
+        await vi.waitFor(() => expect(exactReads()).toBe(3));
+        await expect(page.getByText('Paused with Existing job')).resolves.toBeDefined();
+        expect(inventoryReads()).toBe(3);
+
+        await update('destination', { title: 'Other destination' });
+        expect(inventoryReads()).toBe(4);
+        expect(exactReads()).toBe(3);
+
+        await pressGraphButton(page, 'Allow new work');
+        await vi.waitFor(() => expect(exactReads()).toBe(4));
+        await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
+        await act(async () => {
+            for (const listener of listeners) listener({ kind: 'internalTasks', accountId: graph.viewer.accountId,
+                tasks: [{ taskId: 'other', ownerAccountId: graph.viewer.accountId }] });
+        });
+        expect(inventoryReads()).toBe(5);
+        expect(exactReads()).toBe(4);
+    } finally { await graph.kit.dispose(); }
+});
+
+it('opens a child-only share without disclosing the paused job and presents a refused transition', async () => {
+    const graph = await graphFixture({ childOnly: true });
+    try {
+        const parent = graph.rows.get('todo.other')!;
+        parent.value = { ...graph.readStored('other'), hold: { at: 1, by: { kind: 'person', accountId: 'account' } } };
+        const child = await openGraphPage(graph, 'old');
+        await expect(child.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        expect(document.body.textContent).not.toContain('Existing job');
+        expect(document.querySelector('[data-testid="triage-task-pause"]')).toBeNull();
+        await pressGraphButton(child, 'More actions');
+        expect(await child.queryByRole('menuitem', { name: 'Delete' })).toBeUndefined();
+        expect(await child.queryByRole('menuitem', { name: 'Allow new work' })).toBeUndefined();
+        await pressGraphButton(child, 'More actions');
+        await pressGraphButton(child, 'Change status, To do');
+        await pressGraphChoice('In progress');
+        await vi.waitFor(() => expect(graph.requests).toContain('PUT /v1/tasks/account/old'));
+        await vi.waitFor(() => expect(document.body.textContent).toContain('This change is not available for this task.'));
+        expect(graph.readStored('old').state).toBe('unstarted');
+    } finally { await graph.kit.dispose(); }
 });

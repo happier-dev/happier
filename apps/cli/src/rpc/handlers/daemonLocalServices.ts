@@ -8,6 +8,7 @@ import { DaemonLocalServiceLauncherHistoryClearResponseV1Schema, DaemonLocalServ
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCopyUrlResponseV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewCreateResponseV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewRevokeResponseV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, DaemonLocalServicePublicPreviewStatusResponseV1Schema } from '@happier-dev/protocol/local/services/public/v1';
 import type { DaemonLocalServiceInventoryRefreshResponseV1, DaemonLocalServiceInventorySnapshotResponseV1, DaemonLocalServiceInventoryWatchResponseV1, DaemonLocalServiceLauncherHistoryClearResponseV1, DaemonLocalServiceLauncherOpenPreviewResponseV1, DaemonLocalServiceLauncherRegisterPreviewResponseV1, DaemonLocalServiceLauncherSnapshotRequestV1, DaemonLocalServiceLauncherSnapshotResponseV1, DaemonLocalServicePublicPreviewCopyUrlResponseV1, DaemonLocalServicePublicPreviewCreateResponseV1, DaemonLocalServicePublicPreviewRevokeResponseV1, DaemonLocalServicePublicPreviewStatusResponseV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { LocalServiceActionRequestV1Schema } from '@happier-dev/protocol/local/services/actions/v1';
 import { LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS } from '@happier-dev/protocol/actions/specs/localServices';
 import type { RpcHandler } from '@/api/rpc/types';
 
@@ -20,11 +21,10 @@ import type { LocalServicePublicPreviewRoutes } from '@/daemon/local/services/pu
 import { registerDaemonLocalServicePreviewSnapshotHandler, type DaemonLocalServicePreviewSnapshotHandlerOptions } from './daemonLocalServicePreviewSnapshot';
 import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams } from './registerActionSpecRpcHandlers';
 import { MACHINE_SERVICE_ACTION_IDS } from '@happier-dev/protocol/local/services/actionIdsV1';
-import { assertLocalServiceReadCustody } from '@/daemon/local/services/credentialAdmission';
+import { assertLocalServiceReadCustody, hasOwnLocalServiceSessionPlacement } from '@/daemon/local/services/credentialAdmission';
 import { buildActionExecutorContextForRpc } from './_actionDispatchAdapter';
 import { createLocalServiceLauncherSnapshotReader } from '@/daemon/local/services/launch/snapshotReader';
 import { isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost, selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
-import { readRequesterSessionPlacement } from '@/daemon/sessionRegistry';
 import { readOwnSessionMachineWorkspace } from '@/session/machineControlLocality';
 import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { TargetedActionRpcRequestV1Schema } from '@happier-dev/protocol/actions/actionRpcTransport';
@@ -40,7 +40,7 @@ export type DaemonLocalServicesMachineRpcRoutes = Pick<DaemonLocalServicePreview
     readScope?: 'restricted_runner_workspace';
     localServicesInventory?:
         & Pick<LocalServiceInventoryRoutes, 'getSnapshot' | 'refreshSnapshot'>
-        & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'watchSessionProgramSummary' | 'getSummary'>>
+        & Partial<Pick<LocalServiceInventoryRoutes, 'watchSnapshot' | 'watchLauncherSnapshot' | 'watchSessionProgramSummary' | 'getSummary' | 'listenerInventory'>>
         | null;
     localServicesLauncher?: Pick<LocalServiceLauncherRoutes, 'getSnapshot'> & Partial<Pick<LocalServiceLauncherRoutes, 'startTarget' | 'leaves' | 'prepareStartApproval' | 'bindStartOperations'>> | null;
     localServicesPreview?: LocalServicePreviewRoutes | null;
@@ -61,12 +61,20 @@ type LocalServiceStartReview = Awaited<ReturnType<NonNullable<LocalServiceLaunch
  * summary's or launcher's Session scope, or a Start review's request. */
 function readServiceCallSessionId(raw: unknown): string | undefined {
     const targeted = TargetedActionRpcRequestV1Schema.safeParse(raw);
-    if (targeted.success) return readDefaultSessionIdFromRpcInput(targeted.data.input) ?? targeted.data.defaultSessionId;
+    const input = targeted.success ? targeted.data.input : raw;
+    if (targeted.success) return readDefaultSessionIdFromRpcInput(input) ?? targeted.data.defaultSessionId;
     const field = (value: unknown, key: string): unknown => value && typeof value === 'object' ? Reflect.get(value, key) : undefined;
     return readDefaultSessionIdFromRpcInput(field(raw, 'sessionProgramSummary'))
         ?? readDefaultSessionIdFromRpcInput(field(field(raw, 'launcherProjection'), 'request'))
         ?? readDefaultSessionIdFromRpcInput(field(field(raw, 'startReview'), 'request'))
         ?? readDefaultSessionIdFromRpcInput(raw);
+}
+
+/** Stop acts on the target Session, which can differ from the invoking Session. */
+function readStopTargetSessionId(raw: unknown): string | undefined {
+    const targeted = TargetedActionRpcRequestV1Schema.safeParse(raw);
+    const stop = LocalServiceActionRequestV1Schema.safeParse(targeted.success ? targeted.data.input : raw);
+    return stop.success && stop.data.target.kind === 'inventory_entry' ? stop.data.target.sessionId : undefined;
 }
 
 /** Whether this person's own work runs in this Machine's folders itself, so a folder they name shows them nothing new. */
@@ -90,17 +98,18 @@ async function withGuestSession<TRequest, TResponse>(
     options: Pick<DaemonLocalServicesMachineRpcRoutes, 'sessionAccounts' | 'readHomeServerIdentityId' | 'readAgentIsolation'>,
     raw: TRequest, context: RpcHandlerContext | undefined,
     handler: RpcHandler<TRequest, TResponse>,
+    readSessionId = readServiceCallSessionId,
 ): Promise<TResponse> {
     const accounts = options.sessionAccounts;
     const admission = context?.machineAdmission;
     const sessionId = accounts && admission && admission.actorAccountId !== admission.custodianAccountId
-        && !context?.callerInputAuthorization && !context?.requesterSessionBootstrap ? readServiceCallSessionId(raw) : undefined;
+        && !context?.callerInputAuthorization && !context?.requesterSessionBootstrap ? readSessionId(raw) : undefined;
     if (!accounts || !context || !admission || !sessionId) return await handler(raw, context);
     const held = await accounts.resolveSessionAccountContext(sessionId, undefined, context.signal).catch(() => null);
     if (held?.bootstrap.attribution.accountId !== admission.actorAccountId) {
         await accounts.releaseSessionAccountContext(held);
-        const placement = await readRequesterSessionPlacement(sessionId, admission.actorAccountId);
-        return await handler(raw, placement && !placement.requiresManagedTarget ? { ...context, ownSessionReadId: sessionId } : context);
+        return await handler(raw, await hasOwnLocalServiceSessionPlacement(context, sessionId)
+            ? { ...context, ownSessionReadId: sessionId } : context);
     }
     const releaseOperation = retainRequesterSessionRuntimeContext(held);
     let folder: Promise<string | null> | undefined;
@@ -216,17 +225,13 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
                 async (raw: unknown, context): Promise<DaemonLocalServiceInventoryWatchResponseV1 | DaemonLocalServiceInventoryLauncherWatchResponseV1 | DaemonLocalServiceSessionProgramSummaryWatchResponseV1> => {
                     const request = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(raw);
                     if (request.sessionProgramSummary) {
-                        const requesterAccountId = await assertLocalServiceReadCustody({
-                            accountId: options.accountId, machineId: options.machineId ?? '', context,
-                        }, { sessionProgramSummaryId: request.sessionProgramSummary.sessionId });
                         if (request.machineId !== options.machineId) throw new Error('Local service inventory Machine target does not match');
                         const watch = requireInventoryRoutes(options).watchSessionProgramSummary;
                         if (!watch) throw new Error('Local service Session summary is unavailable');
                         const result = await watch({
                             ...request.sessionProgramSummary,
-                            guest: requesterAccountId !== undefined,
                             signal: context?.signal,
-                        });
+                        }, context);
                         const response = result.changed
                             ? { protocolVersion: 1, changed: true, summary: result.snapshot }
                             : { protocolVersion: 1, changed: false };
@@ -388,7 +393,9 @@ export function registerDaemonLocalServicesMachineRpcHandlers(
         registerActionSpecRpcHandlers({
             rpcHandlerManager: {
                 registerHandler(method, handler) {
-                    rpc.registerHandler(method, (raw, context) => withGuestSession(options, raw, context, handler));
+                    rpc.registerHandler(method, (raw, context) => withGuestSession(options, raw, context, handler,
+                        method === RPC_METHODS.DAEMON_LOCAL_SERVICES_ACTIONS_TERMINATE_DETECTED && context?.machineAdmission?.role === 'use'
+                            ? readStopTargetSessionId : readServiceCallSessionId));
                 },
             },
             actionIds: Object.keys(LOCAL_SERVICE_CONTROL_ACTION_RPC_METHODS),

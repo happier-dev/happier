@@ -152,7 +152,7 @@ export async function applyExternalTeamMembershipInTx(
     }
     const team = await tx.team.findUnique({
         where: { id: input.teamId },
-        select: { defaultSessionHistoryAccess: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true },
+        select: { defaultSessionHistoryAccess: true, paidSeats: true, planEndsAt: true, autoApproveSeats: true, planSubscriptionId: true },
     });
     if (!team) return { status: "source_not_found" };
 
@@ -312,7 +312,7 @@ export async function applyExternalTeamMembershipInTx(
                 const queued = await queueTeamSeatRequestInTx(tx, {
                     teamId: input.teamId, accountId: input.accountId, requestedRole: existing.role,
                     historyAccess: sessionHistoryAccessOf(existing.sessionAccessStartsAt),
-                    autoApproveSeats: team.autoApproveSeats,
+                    team,
                     context: input.source.kind === "directory_source"
                         ? { provisionedIdentityId: identity!.id }
                         : { teamIdentityConnectionId: input.source.teamIdentityConnectionId },

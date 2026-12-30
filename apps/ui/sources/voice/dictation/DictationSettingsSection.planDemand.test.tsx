@@ -130,9 +130,9 @@ describe('Dictation plan read demand', () => {
 
   it.each([
     { mode: 'renewable', credits: { remainingSeconds: 0, monthlyIncludedSeconds: 0, sessionLimitSeconds: 600 },
-      subtitle: () => t('settingsVoice.pages.minutes.perConversation', { minutes: 10 }) },
+      subtitle: () => t('settingsVoice.pages.minutes.perConversation', { duration: '10\u00a0min' }) },
     { mode: 'pack only', credits: { monthlyIncludedSeconds: 0, packRemainingSeconds: 600 },
-      subtitle: () => t('settingsVoice.pages.minutes.minLeft', { minutes: 10 }) },
+      subtitle: () => t('settingsVoice.pages.minutes.minLeft', { duration: '10\u00a0min' }) },
   ])('does not read the plan for $mode allowance', async ({ credits, subtitle }) => {
     const { screen } = await renderDictation({ credits });
 

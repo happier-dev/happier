@@ -171,6 +171,7 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
                     ...(project ? { workspace: project.workspace } : {}) }, {
                     surface: 'ui', authority: 'present_user', serverId: capturedAuthority.serverId,
                     expectedAccountId: capturedAuthority.accountId, signal,
+                    defaultSessionId: !workspace && !request.launch ? request.sessionId : undefined,
                 });
                 if (!capturedAuthority.accountLifetime.isCurrent() || signal.aborted) return fail('terminal_access_denied');
                 if (!census.ok) {
@@ -299,11 +300,11 @@ export function useMachineTerminalActionAdmission(input: Readonly<{ terminalKey:
             }, { serverId: capturedAuthority.serverId, accountId: capturedAuthority.accountId }),
         });
     }, [approval.requestApproval, capture, execute, workspace, lifetime, machineId, input.scopeId, input.memberId, readMember, router]);
-    const close = React.useCallback(async (terminalId: string, scope: ServerAccountScope): Promise<boolean> => {
+    const close = React.useCallback(async (terminalId: string, scope: ServerAccountScope, sessionId?: string): Promise<boolean> => {
         if (!machineId) return false;
         const { serverId, accountId } = scope;
         const result = await execute('machines.terminal.close', { serverId, machineId, terminalId }, {
-            surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId,
+            surface: 'ui', authority: 'present_user', serverId, expectedAccountId: accountId, defaultSessionId: sessionId,
         });
         if (result.ok && ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
             Modal.alert(t('toolView.approvalRequested.title'), t('toolView.approvalRequested.description'));

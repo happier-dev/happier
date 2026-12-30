@@ -26,6 +26,19 @@ import {
 } from './tabGroupPresentation';
 import { presentBrowserBridgeCaptureOnly, type BrowserBridgePresentation, type BrowserBridgeStatus } from './useBrowserBridgeStatus';
 
+/** What was left out, most useful first: each tab the person can still share, then one tab for each reason that needs nothing. */
+function presentSkippedTabs(groups: readonly BrowserBridgeTabGroupSummaryV1[]) {
+    const all = groups.flatMap(group => (group.skippedTabs ?? []).map(tab => ({ ...tab, key: `${group.browserSessionId}:${tab.tabId}`,
+        description: t(tab.reason === 'browser_page' ? 'browserPresence.tabGroups.skippedPage'
+            : tab.reason === 'policy' ? 'browserPresence.tabGroups.skippedPolicy'
+            // A group ends with its last tab, so a lone one has no group left to be dragged back into.
+            : group.tabCount === 1 ? 'browserPresence.tabGroups.skippedUnavailableAlone' : 'browserPresence.tabGroups.skippedUnavailable') })));
+    return [
+        ...all.filter(tab => tab.reason === 'daemon_unavailable'),
+        ...(['browser_page', 'policy'] as const).flatMap(reason => all.find(tab => tab.reason === reason) ?? []),
+    ];
+}
+
 /** The page's one column (lab 1208): which Chrome this is, what needs the person, then a card for each tab group. */
 export function BrowserTabGroupsView(props: Readonly<{
     bridge: BrowserBridgeStatus | null;
@@ -41,7 +54,7 @@ export function BrowserTabGroupsView(props: Readonly<{
     const { theme } = useUnistyles();
     const { bridge, groups, machineName: machine, presentation } = props;
     const offline = presentation.kind !== 'connected';
-    const skipped = offline ? undefined : groups.flatMap(group => group.skippedTabs ?? [])[0];
+    const skipped = offline ? [] : presentSkippedTabs(groups);
     const recovery = presentation.recovery;
     const action = recovery ? {
         label: recovery.label, onPress: recovery.onPress,
@@ -56,10 +69,8 @@ export function BrowserTabGroupsView(props: Readonly<{
             {offline ? <AttentionBanner testID="browser-tab-groups-offline" placement="inline" title={presentation.label}
                 description={presentation.kind === 'disconnected' ? t('browserPresence.tabGroups.offlineLastSeen', { machine }) : presentation.reason}
                 action={action} /> : null}
-            {skipped ? <AttentionBanner testID="browser-tab-groups-skipped" placement="inline" tone="danger"
-                title={t('browserPresence.tabGroups.skippedTitle', { tab: skipped.title })}
-                description={t(skipped.reason === 'browser_page'
-                    ? 'browserPresence.tabGroups.skippedPage' : 'browserPresence.tabGroups.skippedPolicy')} /> : null}
+            {skipped.map(tab => <AttentionBanner key={tab.key} testID="browser-tab-groups-skipped" placement="inline" tone="danger"
+                title={t('browserPresence.tabGroups.skippedTitle', { tab: tab.title })} description={tab.description} />)}
             {groups.map(group => <React.Fragment key={group.browserSessionId}>{props.renderGroup(group)}</React.Fragment>)}
             <View style={styles.note}>
                 <View style={styles.noteIcon}><Icon name="shield-check" size={14} color={theme.colors.text.tertiary} /></View>
@@ -85,7 +96,10 @@ export function BrowserTabGroupsView(props: Readonly<{
         key: 'source',
         testID: 'browser-tab-groups-source',
         mark: <StatusDot color={offline ? theme.colors.text.tertiary : theme.colors.state.success.foreground} />,
-        text: t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName ?? 'Chrome', machine }),
+        text: offline ? machine : [
+            bridge.browserName ? t('browserPresence.tabGroups.pageIn', { browser: bridge.browserName, machine }) : machine,
+            t('browserPresence.tabGroups.attachedCount', { count: bridge.attachedTabCount }),
+        ].join(' · '),
     } : null;
 
     return <>

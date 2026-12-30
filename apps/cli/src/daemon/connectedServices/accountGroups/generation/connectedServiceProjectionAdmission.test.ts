@@ -44,6 +44,7 @@ describe('legacy connected-service projection admission', () => {
       executionAuthority: 'passive_projection',
       applyLiveCredentialRevision: async (input) => applyConnectedServiceProjectionCredentialUpdate({
         input, listSessionRuntimeTargets: () => registry.listRefreshTargets(),
+        readCurrentCredentialPresence: async () => 'absent',
         // Process/session termination is the system boundary; all projection and deletion logic is real.
         stopSession: async (sessionId) => {
           stopped.push(sessionId);
@@ -107,6 +108,7 @@ describe('legacy connected-service projection admission', () => {
       executionAuthority: 'passive_projection',
       applyLiveCredentialRevision: async (input) => applyConnectedServiceProjectionCredentialUpdate({
         input,
+        readCurrentCredentialPresence: async () => 'absent',
         listSessionRuntimeTargets: () => present ? [{
           pid: 42, agentId: 'pi', sessionId: 'native-session', materializationKey: 'materialization-42',
           bindings: [{ serviceId: nativeService, profileId: 'work' }],

@@ -107,19 +107,18 @@ export async function searchConversationsForAccount(input: Readonly<{
         const machines = (input.machineIds === undefined ? inventory : [...new Set(input.machineIds)]
             .map(id => inventory.find(machine => machine.id === id) ?? { id, active: false, isShared: undefined }))
             .filter(machine => machine.isShared !== true);
-        let query = input.query;
-        const homeSessions = input.providers.homeSessions && input.machineIds?.length !== 0;
-        if (homeSessions && input.machineIds && query.query.trim() && (!query.corpora || query.corpora.includes('sessions'))) {
+        const { query, machineIds } = input;
+        const homeSessions = input.providers.homeSessions && machineIds?.length !== 0;
+        const readHomeEligibleSessionIds = machineIds ? async () => {
             await ensureSessionMetadataInventoryForServerAccountScope({ scope: input.accountLifetime.scope,
                 accountLifetime: input.accountLifetime, signal: controller.signal });
             controller.signal.throwIfAborted();
-            const ids = new Set(input.machineIds);
-            const eligibleSessionIds = Object.values(readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {})
+            const ids = new Set(machineIds);
+            return Object.values(readSessionListRowsForServerId(storage.getState().sessionListRowsByServerId, serverId) ?? {})
                 .filter(row => typeof row.metadata?.machineId === 'string' && ids.has(row.metadata.machineId))
                 .map(row => row.id).filter(id => !query.eligibleSessionIds || query.eligibleSessionIds.includes(id));
-            query = { ...query, eligibleSessionIds };
-        }
-        const result = await searchConversations({ serverId, accountId, query,
+        } : undefined;
+        const result = await searchConversations({ serverId, accountId, query, readHomeEligibleSessionIds,
             machines: machines.map(machine => ({ id: machine.id, online: isMachineReachable(input.accountLifetime.scope, machine) })),
             retryUnreachableMachines: input.retryUnreachableMachines,
             // Temporary (rpc-lost-ack-1028): restores the pre-perf-r337 Machine cap so search

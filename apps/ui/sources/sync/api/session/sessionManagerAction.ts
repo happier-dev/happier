@@ -43,7 +43,7 @@ export function createSessionManagerAction(
                 let preparation: SessionFollowSourceKeyPreparationResultV1;
                 try {
                     preparation = await prepareSessionFollowSourceKey({
-                        serverId: account.serverId, sourceSessionId: sessionId, destinationSessionId: managerSessionId,
+                        serverId: account.serverId, sourceSessionId: sessionId, destinationSessionId: managerSessionId, relation: 'manager',
                         ...((signal ?? context.signal) ? { signal: signal ?? context.signal } : {}),
                     });
                 } catch {

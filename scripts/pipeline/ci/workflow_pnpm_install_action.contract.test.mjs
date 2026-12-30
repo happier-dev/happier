@@ -77,7 +77,8 @@ test('Gate integration shell derives selected scripts from manifests and preserv
   const expression = step.if.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replaceAll('steps.gate-unit-install', "steps['gate-unit-install']");
   const admitted = Function('matrix', 'steps', 'cancelled', `return (${expression});`);
   for (const part of [1, 2, 8]) {
-    assert.equal(admitted({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), part === 1);
+    assert.equal(admitted({ part }, { 'gate-unit-install': { outcome: 'success' } }, () => false), true, 'each UI part runs its share');
+    assert.equal(admitted({ part }, { 'gate-unit-install': { outcome: 'failure' } }, () => false), false);
   }
   // Use the real workspace discovery and package-label owners; pnpm is the process boundary.
   fs.cpSync(path.join(repoRoot, 'scripts'), path.join(workspace, 'scripts'), { recursive: true, filter: (source) => !source.includes('node_modules') });

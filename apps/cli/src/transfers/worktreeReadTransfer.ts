@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { WorktreeEnvironmentServiceV1 } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
@@ -43,7 +43,10 @@ export function createWorktreeReadTransferHost(store: TransferSessionStore): Wor
     return {
         async open(input) {
             const controller = new AbortController();
-            const cancel = () => controller.abort(input.signal.reason);
+            let confirmingWrites = 0;
+            const cancel = () => {
+                if (confirmingWrites === 0) controller.abort(input.signal.reason);
+            };
             input.signal.addEventListener('abort', cancel, { once: true });
             if (input.signal.aborted) cancel();
             const cleanups: Cleanup[] = [];
@@ -64,7 +67,26 @@ export function createWorktreeReadTransferHost(store: TransferSessionStore): Wor
                 const checkout = await input.open(controller.signal, value => { cleanups.push(value); });
                 if (!checkout) { await dispose(); return undefined; }
                 const ownerCustody = custody(input.context);
-                return { ...checkout, ...(checkout.readFileRange ? {
+                const replaceFile = checkout.replaceFile;
+                return { ...checkout, ...(replaceFile ? {
+                    async replaceFile({ confirmOnError, ...write }: Parameters<typeof replaceFile>[0]) {
+                        if (!confirmOnError) return replaceFile(write);
+                        input.signal.throwIfAborted();
+                        // Keep this write and its one outcome check on the admitted channel through Stop.
+                        confirmingWrites++;
+                        try {
+                            return await replaceFile(write);
+                        } catch (error) {
+                            const [observed] = await checkout.readFiles([write.path]).catch(() => []);
+                            const hash = observed && createHash('sha256').update(observed).digest('hex');
+                            if (hash === createHash('sha256').update(write.bytes).digest('hex')) return { success: true as const, hash };
+                            throw error;
+                        } finally {
+                            confirmingWrites--;
+                            if (input.signal.aborted && !promoted) cancel();
+                        }
+                    },
+                } : {}), ...(checkout.readFileRange ? {
                     async openReadTransfer({ paths }: Readonly<{ paths: readonly string[] }>) {
                         controller.signal.throwIfAborted();
                         if (!ownerCustody) throw createWorktreeCheckoutCustodyError();

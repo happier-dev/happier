@@ -9,6 +9,7 @@ import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionEx
 import { ExternalActionMachineBootstrapV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 
 import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
@@ -36,6 +37,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   mode?: 'e2ee' | 'plain';
   active?: boolean;
   archived?: boolean;
+  recipientAccess?: 'edit' | 'view';
+  wakeFromPending?: 'starts' | 'held_by_person';
   /** Another person's Account that owns the Session's Machine; the signed-in person is its guest. */
   machineOwner?: string;
   actions?: Readonly<Record<string, unknown>>;
@@ -56,7 +59,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   const contentKey = new Uint8Array(32).fill(3);
   const machineKey = new Uint8Array(32).fill(8);
   const settings = { schemaVersion: 2, actionsSettingsV1: { v: 1, actions: options.actions ?? {} } };
-  const metadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID, ...options.metadata };
+  const ownerMetadata = { path: '/tmp', flavor: 'claude', machineId: SESSION_MACHINE_ID, ...options.metadata };
+  const metadata = options.recipientAccess ? projectSessionSharedMetadataV1({ metadata: ownerMetadata }) : ownerMetadata;
   const dataEncryptionKey = encrypted ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
     purpose: 'session', suite: 'legacy', dataKey: contentKey, recipientPublicKey: deriveBoxPublicKeyFromSeed(machineKey),
     randomBytes: (length) => new Uint8Array(length).fill(5),
@@ -69,6 +73,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     /** Actions this Home was asked to admit or authorize. It refuses each, as for a share that has ended. */
     actionRequests: [] as Readonly<{ path: string; request: unknown }>[],
     credentialReads: 0,
+    wakeObservations: [] as string[],
+    pendingRequests: [] as Readonly<{ localId: string; resumeWhenAvailable: boolean }>[],
     active: options.active ?? false,
     archived: options.archived ?? false,
     settings: (encrypted ? { t: 'encrypted', c: sealAccountScopedBlobCiphertext({
@@ -99,11 +105,18 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
     },
   };
 
+  let wakeWaiting = false;
   const session = () => ({
+    ...(wakeWaiting && home.pendingRequests[0] ? {
+      pendingActivationAuthorization: { requestId: home.pendingRequests[0].localId, requestedAt: 1, status: 'waiting' },
+    } : {}),
     id: options.sessionId, seq: 1, createdAt: 1, updatedAt: 2, active: home.active, activeAt: 0,
     ...(home.archived ? { archivedAt: 3 } : {}),
     metadataVersion: 0, agentStateVersion: 0, pendingCount: 0, pendingVersion: 0,
-    ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey, machineId: SESSION_MACHINE_ID, share: null,
+    ...(encrypted ? {} : { encryptionMode: 'plain' }), dataEncryptionKey,
+    ...(options.recipientAccess
+      ? { share: { accessLevel: options.recipientAccess, canApprovePermissions: false }, metadataLayoutVersion: 1 }
+      : { machineId: SESSION_MACHINE_ID, share: null }),
   });
   const machine = ExternalActionMachineBootstrapV1Schema.parse({
     id: SESSION_MACHINE_ID, kind: 'persistent', ...(options.machineOwner ? { installationId: 'installation-integration-1' } : {}), active: true, revokedAt: null, replacedByMachineId: null,
@@ -121,8 +134,8 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       case 'GET /v1/account/encryption': return { mode, updatedAt: 1 };
       case 'GET /v1/account/encryption/currentness':
         return createAccountEncryptionCurrentnessFixture({ mode, version: 1, updatedAt: 1 });
-      case 'GET /v1/machines': return [machine];
-      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return { machine: { ...machine, ...machineName,
+      case 'GET /v1/machines': return options.recipientAccess ? [] : [machine];
+      case `GET /v1/machines/${SESSION_MACHINE_ID}`: return options.recipientAccess ? undefined : { machine: { ...machine, ...machineName,
         // A request to someone else's Machine is sealed for its installation.
         ...(options.machineOwner ? { installationPublicKey: encodeBase64(tweetnacl.sign.keyPair().publicKey, 'base64') } : {}) } };
       case `POST /v2/sessions/${options.sessionId}/unarchive`:
@@ -130,6 +143,10 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
         return { success: true, archivedAt: null };
       case 'POST /v2/sessions/lookup-by-tags': return { sessions: [] };
       // List rows leave the documents out; only the Session's own read carries them.
+      case `GET /v2/sessions/${options.sessionId}/pending`:
+        return options.wakeFromPending ? { pending: home.active ? [] : home.pendingRequests.map(({ localId }) => ({
+          localId, status: 'queued', deliveryStatus: { status: 'queued' },
+        })) } : undefined;
       case 'GET /v2/sessions': return { sessions: [{ ...session(), documents: 'omitted', metadataAudience: 'owner',
         agentStateDocument: 'omitted', metadataLayoutVersion: 0 }], nextCursor: null, hasNext: false };
       case 'GET /v2/sessions/archived': return { sessions: [], nextCursor: null, hasNext: false };
@@ -157,9 +174,33 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
       response.end(JSON.stringify({ error: 'credential_scope_denied' }));
       return;
     }
+    if (options.wakeFromPending && request.method === 'POST' && path === `/v2/sessions/${options.sessionId}/pending`) {
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      home.pendingRequests.push(payload);
+      wakeWaiting = payload.resumeWhenAvailable === true;
+      response.writeHead(200, { 'content-type': 'application/json' });
+      // A recipient's enqueue response does not carry Home's activation receipt.
+      response.end(JSON.stringify({ didWrite: true, pending: { localId: payload.localId }, requestedAction: { v: 1, kind: 'enqueue' }, pendingCount: 1, pendingVersion: 1 }));
+      return;
+    }
     const body = read(`${request.method} ${path}`);
     response.writeHead(body === undefined ? 404 : 200, { 'content-type': 'application/json' });
-    response.end(body === undefined ? undefined : JSON.stringify(body));
+    const readingWake = request.method === 'GET' && path === `/v2/sessions/${options.sessionId}` && home.pendingRequests.length > 0;
+    if (readingWake) home.wakeObservations.push(wakeWaiting ? 'waiting' : 'cleared');
+    const observedWaiting = readingWake && wakeWaiting;
+    response.end(body === undefined ? undefined : JSON.stringify(body), () => {
+      if (!observedWaiting || !wakeWaiting) return;
+      wakeWaiting = false;
+      home.active = options.wakeFromPending === 'starts';
+      if (home.active) {
+        socket.trigger('ephemeral', { type: 'activity', id: options.sessionId, active: true, activeAt: Date.now() });
+      } else {
+        socket.trigger('update', { id: 'wake-cleared', seq: 2, createdAt: Date.now(),
+          body: { t: 'pending-changed', sid: options.sessionId, pendingCount: 1, pendingVersion: 2 } });
+      }
+    });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
 
@@ -171,11 +212,12 @@ export async function startSessionCommandHome(mockIo: Mock, options: Readonly<{
   reloadConfiguration();
 
   // The Session and Machine envelopes above carry the same content key.
-  bindApiSessionSocketMock(mockIo, createSealedRpcSocketStub(encrypted ? contentKey : null, (call) => {
+  const socket = createSealedRpcSocketStub(encrypted ? contentKey : null, (call) => {
     if (call.method === READ_AGENTS) return { protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {},
       agentsById: { ...agent('claude', 'Claude Code'), ...agent('codex', 'Codex') } } };
     home.calls.push(call);
     return home.answer(call);
-  }));
+  });
+  bindApiSessionSocketMock(mockIo, socket);
   return home;
 }

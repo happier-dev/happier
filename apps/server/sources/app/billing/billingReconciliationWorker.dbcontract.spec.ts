@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
+import { ACCOUNT_PLAN_CHANGE_ENTITY_ID } from "@happier-dev/protocol/plans/accountPlanV1";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { markBackupVaultAttached, readBackupVaultLapsesInTx } from "@/app/backupVault/lifecycle";
 import { readAccountBackupVaultInTx } from "@/app/plans/accountPlanAddOns";
 import { readBackupVaultConfig } from "@/app/plans/backupVaultConfig";
+import { readVoicePackBalanceInTx } from "@/app/voice/voicePackLedger";
 import { db } from "@/storage/db";
 import { MIN_GLOBAL_LOCK_TTL_MS, readGlobalLockExpiryMs } from "@/storage/globalLock";
 import { inReadSnapshot } from "@/storage/inTx";
@@ -12,6 +14,7 @@ import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationH
 import { createPolarClient } from "./polarClient";
 import { reconcileBillingForRef } from "./reconcileBilling";
 import { confirmPendingTeamSeatRequest, reconcileTeamBilling } from "./reconcileTeamBilling";
+import { writeTeamSeatApprovalSubscription } from "./teamSeats";
 
 const DAY_MS = 86_400_000;
 const teamProductId = "34c6bbff-168b-45a7-a383-d9a54ea1cdad";
@@ -88,6 +91,83 @@ it("restores the verified paid floor at a non-midnight grant expiry without prov
     }
 });
 
+it("reconciles an unreported Voice Pack refund once while the purchased minutes can be used", async ({ onTestFinished }) => {
+    const buyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const formerBuyer = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const lockKey = "server.billing.daily-reconciliation";
+    onTestFinished(async () => {
+        await db.globalLock.deleteMany({ where: { key: lockKey } });
+        await db.account.deleteMany({ where: { id: { in: [buyer.id, formerBuyer.id] } } });
+    });
+    const productId = "11111111-1111-4111-8111-111111111102";
+    const packEnv = { ...env, HAPPIER_VOICE_PACKS__CONFIG: JSON.stringify({
+        v: 1, packs: [{ minutes: 200, amountMinor: 1200, currency: "usd", polarProductId: productId }],
+    }) };
+    const paidOrder = (accountId: string, paidAt: string) => ({
+        id: randomUUID(), status: "paid", paid: true, product_id: productId,
+        created_at: paidAt, billing_reason: "purchase", net_amount: 1200, refunded_amount: 0,
+        metadata: { reference_id: accountId }, customer: { external_id: accountId },
+    });
+    const refunded = paidOrder(buyer.id, "2027-11-18T12:00:00Z");
+    const kept = paidOrder(buyer.id, "2027-11-18T12:00:00Z");
+    const expired = paidOrder(formerBuyer.id, "2026-12-01T12:00:00Z");
+    const orders = new Map([[buyer.id, [refunded, kept]], [formerBuyer.id, [expired]]]);
+    const orderReads: string[] = [];
+    const disputeReads: string[][] = [];
+    const fetchImpl: typeof fetch = async input => {
+        const url = new URL(String(input));
+        if (url.hostname !== "api.polar.sh") throw new Error("Unexpected billing host");
+        const ref = url.searchParams.get("metadata[reference_id]") ?? "";
+        const items = url.pathname === "/v1/orders/" ? orders.get(ref) ?? []
+            : url.pathname === "/v1/events/" ? (orders.get(url.searchParams.get("external_customer_id") ?? "") ?? []).map(order => ({
+                name: "order.paid", source: "system", timestamp: order.created_at, metadata: { order_id: order.id },
+            })) : [];
+        if (url.pathname === "/v1/orders/") orderReads.push(ref);
+        if (url.pathname === "/v1/disputes/") disputeReads.push(url.searchParams.getAll("order_id").sort());
+        return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+    };
+    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+    const balance = (id: string, at: Date) => inReadSnapshot(tx => readVoicePackBalanceInTx(tx, id, at));
+    const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+        vi.setSystemTime(new Date("2026-12-02T12:00:00Z"));
+        await reconcileBillingForRef(formerBuyer.id, { env: packEnv, polar });
+        expect(await balance(formerBuyer.id, new Date())).toMatchObject({ balance: 12_000 });
+
+        vi.setSystemTime(new Date("2027-11-19T12:00:00Z"));
+        await reconcileBillingForRef(buyer.id, { env: packEnv, polar });
+        expect(await balance(buyer.id, new Date())).toMatchObject({ balance: 24_000 });
+        expect(await db.account.findUniqueOrThrow({ where: { id: buyer.id } })).toMatchObject({ plan: null });
+
+        // A provider refund settles after the request window and its webhook never arrives.
+        refunded.status = "partially_refunded";
+        refunded.refunded_amount = 300;
+        expired.status = "refunded";
+        expired.refunded_amount = 1200;
+        const sweepDay = Date.parse("2027-12-07T00:00:00Z");
+        for (const dayStart of [sweepDay, sweepDay + DAY_MS]) {
+            vi.setSystemTime(dayStart + DAY_MS / 2);
+            orderReads.length = 0;
+            disputeReads.length = 0;
+            const worker = startBillingReconciliationWorker({ env, fetchImpl });
+            try {
+                await vi.waitFor(async () => {
+                    expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS);
+                }, { timeout: 10_000 });
+                expect.soft(await balance(buyer.id, new Date())).toMatchObject({ balance: 21_000 });
+                expect(await balance(formerBuyer.id, new Date())).toMatchObject({ balance: 0 });
+                expect.soft(await db.voicePackCreditEntry.findMany({
+                    where: { accountId: buyer.id, polarOrderId: refunded.id },
+                    orderBy: { createdAt: "asc" }, select: { seconds: true },
+                })).toEqual([{ seconds: 12_000 }, { seconds: -3_000 }]);
+                expect.soft(orderReads).toEqual([buyer.id]);
+                expect.soft(disputeReads).toEqual([[refunded.id, kept.id].sort()]);
+            } finally { await worker.stop(); }
+        }
+    } finally { vi.useRealTimers(); }
+});
+
 function deferredSignal() {
     let resolve!: () => void;
     const promise = new Promise<void>(complete => { resolve = complete; });
@@ -99,7 +179,9 @@ it.for(["reconcile", "seat confirmation"] as const)(
     const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const newEnd = new Date(Date.now() + 30 * DAY_MS);
-    const team = await db.team.create({ data: { name: "Team with reordered billing reads", paidSeats: 1, planEndsAt: newEnd } });
+    const team = await db.team.create({ data: {
+        name: "Team with reordered billing reads", paidSeats: 1, planEndsAt: newEnd, autoApproveSeats: publisher === "seat confirmation",
+    } });
     onTestFinished(async () => {
         await db.team.delete({ where: { id: team.id } });
         await db.account.deleteMany({ where: { id: { in: [owner.id, guest.id] } } });
@@ -138,7 +220,8 @@ it.for(["reconcile", "seat confirmation"] as const)(
         } else {
             const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: "guest" } });
             const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
-                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation" } });
+                requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation",
+                purchaseAgreed: true, purchaseShown: writeTeamSeatApprovalSubscription("reordered-team-subscription") } });
             expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
                 .toEqual({ ok: true, outcome: "confirmed" });
             expect(await db.teamMembership.findUniqueOrThrow({ where: { id: membership.id } })).toMatchObject({ role: "member" });
@@ -151,6 +234,34 @@ it.for(["reconcile", "seat confirmation"] as const)(
     }
     expect(await read()).toMatchObject({ paidSeats: publisher === "reconcile" ? 1 : 2,
         planEndsAt: newEnd, planVoiceBillingBlocked: false });
+});
+
+it("asks again before a pending confirmation with the database default can purchase a seat", async ({ onTestFinished }) => {
+    const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const guest = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const planEndsAt = new Date(Date.now() + 30 * DAY_MS);
+    const team = await db.team.create({ data: { name: "Team with a pending seat", paidSeats: 1, planEndsAt } });
+    onTestFinished(async () => {
+        await db.team.delete({ where: { id: team.id } });
+        await db.account.deleteMany({ where: { id: { in: [owner.id, guest.id] } } });
+    });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+    const request = await db.teamSeatRequest.create({ data: { teamId: team.id, accountId: guest.id,
+        requestedRole: "member", historyAccess: "from_membership", status: "pending_confirmation" } });
+    expect(request.purchaseAgreed).toBe(false);
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({
+        items: [{ id: "team-plan", status: "active", product_id: teamProductId, recurring_interval: "month",
+            current_period_end: planEndsAt.toISOString(), units: 1, metadata: { team_id: team.id },
+            product: { metadata: { happier_kind: "team" } } }],
+        pagination: { max_page: 1, total_count: 1 },
+    }));
+    const polar = createPolarClient({ accessToken: "fixture", baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
+
+    expect(await confirmPendingTeamSeatRequest({ teamId: team.id, requestId: request.id, env, polar }))
+        .toEqual({ ok: false, reason: "purchase_not_agreed" });
+    expect(await db.teamSeatRequest.findUniqueOrThrow({ where: { id: request.id } }))
+        .toMatchObject({ status: "pending_approval", purchaseAgreed: false });
+    expect(fetchImpl.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
 });
 
 it("recovers missed subscription changes without rereading an unchanged Polar subscriber", async () => {
@@ -168,12 +279,16 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
     const dayStart = Math.floor(Date.now() / DAY_MS) * DAY_MS;
     const at = (hour: number) => new Date(dayStart + hour * DAY_MS / 24);
     const periodEnd = new Date(dayStart + 30 * DAY_MS);
+    const ended = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+    const unreadable = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const returning = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const current = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const switching = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const store = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const formerTeamMember = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
     const cases = [
+        { name: "pending applied", before: { status: "active", ending: false }, after: { status: "active", ending: false } },
+        { name: "pending cleared", before: { status: "active", ending: false }, after: { status: "active", ending: false } },
         { name: "cancel", before: { status: "active", ending: false }, after: { status: "active", ending: true } },
         { name: "resume", before: { status: "active", ending: true }, after: { status: "active", ending: false } },
         { name: "payment recovered", before: { status: "past_due", ending: false }, after: { status: "active", ending: false } },
@@ -185,12 +300,18 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         ...scenario,
         account: await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } }),
     })));
-    const ids = [returning.id, current.id, switching.id, store.id, formerTeamMember.id, ...subscribers.map(({ account }) => account.id)];
+    const ids = [returning.id, current.id, switching.id, store.id, formerTeamMember.id, ended.id, unreadable.id, ...subscribers.map(({ account }) => account.id)];
     const states = new Map(subscribers.map(({ account, before }) => [account.id, before]));
     const subscriptionIds = new Map(ids.map(id => [id, randomUUID()]));
     const live = new Map(ids.map(id => [id, plusProductId]));
+    const appliedPending = subscribers.find(({ name }) => name === "pending applied")!.account.id;
+    const clearedPending = subscribers.find(({ name }) => name === "pending cleared")!.account.id;
+    const pending = new Map([[clearedPending, memberProductId]]);
     const storePeriodEnd = new Date(periodEnd.getTime() + DAY_MS);
     const reads: string[] = [];
+    let failSubscriberRead = false;
+    let failDiscovery = false;
+    let failedDiscoveryPages = 0;
     const fetchImpl: typeof fetch = async (input) => {
         const url = new URL(String(input));
         if (url.hostname === "api.revenuecat.com") {
@@ -205,18 +326,34 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         const ref = url.searchParams.get("metadata[reference_id]");
         const productIds = url.searchParams.getAll("product_id");
         const owners = url.pathname !== "/v1/subscriptions/" ? [] : ref ? [ref] : ids.filter(id => productIds.includes(live.get(id) ?? ""));
-        if (ref && url.pathname === "/v1/subscriptions/") reads.push(ref);
+        const isAccountDiscovery = url.pathname === "/v1/subscriptions/" && productIds.includes(plusProductId);
+        if (failDiscovery && isAccountDiscovery && url.searchParams.get("page") === "2") {
+            failedDiscoveryPages++;
+            return new Response(null, { status: 503 });
+        }
+        if (ref && url.pathname === "/v1/subscriptions/") {
+            reads.push(ref);
+            if (ref === unreadable.id && failSubscriberRead) return new Response(null, { status: 503 });
+        }
         const items = owners.filter(id => live.has(id)).map(id => ({
             id: subscriptionIds.get(id), status: states.get(id)?.status ?? "active",
             cancel_at_period_end: states.get(id)?.ending ?? false,
             product_id: live.get(id), recurring_interval: "month", recurring_interval_count: 1,
             current_period_end: periodEnd.toISOString(), metadata: { reference_id: id },
+            pending_update: pending.has(id) ? { product_id: pending.get(id) } : null,
         }));
-        return Response.json({ items, pagination: { max_page: 1, total_count: items.length } });
+        return Response.json({ items, pagination: { max_page: failDiscovery && isAccountDiscovery ? 2 : 1, total_count: items.length } });
     };
     const polar = createPolarClient({ accessToken: env.POLAR_ACCESS_TOKEN, baseUrl: "https://api.polar.sh", webhookSecret: null }, fetchImpl);
     const { createRevenueCatClient } = await import("./revenueCatClient");
     const revenueCat = createRevenueCatClient("fixture", fetchImpl);
+    const { readAccountPlanInTx } = await import("@/app/plans/readAccountPlan");
+    const accountPlan = (accountId: string) => inReadSnapshot(tx => readAccountPlanInTx(tx, {
+        accountId, env: mappedEnv, now: new Date(), bits: { plans: true, supporter: false, hostedVoice: false },
+    })).then(response => response?.plan);
+    const cursor = async (accountId: string) => (await db.accountChange.findFirstOrThrow({
+        where: { accountId, entityId: ACCOUNT_PLAN_CHANGE_ENTITY_ID },
+    })).cursor;
     const readReturning = () => db.account.findUniqueOrThrow({ where: { id: returning.id } });
     const { startBillingReconciliationWorker } = await import("./billingReconciliationWorker");
     const { providerPlanCandidatesKeyPrefix } = await import("./providerPlanCandidates");
@@ -228,6 +365,10 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         vi.setSystemTime(at(1));
         for (const id of ids) await reconcileBillingForRef(id, { env: mappedEnv, polar, revenueCat });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd });
+
+        expect(await accountPlan(appliedPending)).not.toHaveProperty("nextPlan");
+        expect.soft(await accountPlan(clearedPending)).toMatchObject({ id: "plus", nextPlan: { planId: "member", interval: "month" } });
+        const before = await Promise.all([appliedPending, clearedPending, current.id].map(cursor));
 
         vi.setSystemTime(at(2));
         live.delete(returning.id);
@@ -260,12 +401,32 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
         // Polar changes after the Home has stored this period. No webhook reaches the Home.
         for (const { account, after } of subscribers) states.set(account.id, after);
         subscriptionIds.set(replaced.account.id, randomUUID());
+        pending.set(appliedPending, memberProductId);
+        pending.delete(clearedPending);
         for (const id of [store.id, formerTeamMember.id]) states.set(id, { status: "past_due", ending: true });
         vi.setSystemTime(at(3));
         live.set(returning.id, plusProductId);
         live.set(switching.id, memberProductId);
+        live.delete(ended.id);
+        live.delete(unreadable.id);
+        failSubscriberRead = true;
+        const startWorker = () => startBillingReconciliationWorker({ env: { ...mappedEnv, REVENUECAT_SECRET_KEY: "fixture" }, fetchImpl });
         reads.length = 0;
-        worker = startBillingReconciliationWorker({ env: mappedEnv, fetchImpl });
+        failDiscovery = true;
+        worker = startWorker();
+        await vi.waitFor(async () => {
+            expect(failedDiscoveryPages).toBe(1);
+            expect(await readGlobalLockExpiryMs(lockKey)).toBeNull();
+        }, { timeout: 10_000 });
+        await worker.stop();
+        expect(reads.filter(id => id === ended.id || id === unreadable.id)).toEqual([]);
+        await expect(db.account.findUniqueOrThrow({ where: { id: ended.id } })).resolves.toMatchObject({
+            planEndsAt: periodEnd, planRenews: true,
+        });
+
+        failDiscovery = false;
+        reads.length = 0;
+        worker = startWorker();
         await vi.waitFor(async () => expect(await readGlobalLockExpiryMs(lockKey)).toBe(dayStart + DAY_MS), { timeout: 10_000 });
         expect(await readReturning()).toMatchObject({ plan: "plus", planSource: "polar", planEndsAt: periodEnd, planRenews: true });
         await expect(db.account.findUniqueOrThrow({ where: { id: switching.id } })).resolves.toMatchObject({
@@ -281,11 +442,34 @@ it("recovers missed subscription changes without rereading an unchanged Polar su
                 candidates: [{ subscriptionId: subscriptionIds.get(account.id) }],
             });
         }
-        expect(reads.filter(id => [current.id, store.id, formerTeamMember.id].includes(id))).toHaveLength(0);
+        expect(reads.filter(id => [current.id, formerTeamMember.id].includes(id))).toHaveLength(0);
+        expect.soft(await accountPlan(appliedPending)).toMatchObject({ id: "plus", nextPlan: { planId: "member", interval: "month" } });
+        expect(await accountPlan(clearedPending)).not.toHaveProperty("nextPlan");
+        const after = await Promise.all([appliedPending, clearedPending, current.id].map(cursor));
+        expect.soft(after[0]).toBeGreaterThan(before[0]);
+        expect.soft(after[1]).toBeGreaterThan(before[1]);
+        expect(after[2]).toBe(before[2]);
+        // The web plan under a Store plan has its own row on Plans.
+        await expect(db.account.findUniqueOrThrow({ where: { id: store.id } })).resolves.toMatchObject({
+            planSource: "app_store", planEndsAt: storePeriodEnd, planRenews: true,
+        });
+        const storeSnapshot = await db.simpleCache.findUniqueOrThrow({ where: { key: snapshotKey(store.id) } });
+        expect(JSON.parse(storeSnapshot.value).candidates).toContainEqual(expect.objectContaining({
+            source: "polar", renews: false, voiceBillingBlocked: true,
+        }));
         await expect(db.account.findUniqueOrThrow({ where: { id: formerTeamMember.id } })).resolves.toMatchObject({
             planSource: "team", planEndsAt: at(2),
         });
-        expect(reads.slice().sort()).toEqual([returning.id, switching.id, ...subscribers.map(({ account }) => account.id)].sort());
+        const endedAccount = await db.account.findUniqueOrThrow({ where: { id: ended.id } });
+        expect.soft(endedAccount.planRenews).toBe(false);
+        expect.soft(endedAccount.planEndsAt?.getTime()).toBeGreaterThanOrEqual(at(3).getTime());
+        expect.soft(endedAccount.planEndsAt?.getTime()).toBeLessThanOrEqual(Date.now());
+        await expect(db.account.findUniqueOrThrow({ where: { id: unreadable.id } })).resolves.toMatchObject({
+            planSource: "polar", planEndsAt: periodEnd, planRenews: true,
+        });
+        expect(reads.slice().sort()).toEqual([
+            returning.id, switching.id, store.id, ended.id, unreadable.id, ...subscribers.map(({ account }) => account.id),
+        ].sort());
     } finally {
         await worker?.stop();
         vi.useRealTimers();

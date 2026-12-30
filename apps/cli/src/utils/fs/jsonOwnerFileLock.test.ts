@@ -89,6 +89,12 @@ async function settlesWithin(promise: Promise<unknown>, timeoutMs = 100): Promis
   ]);
 }
 
+/** The children load the lock from source; no built package exists in a test checkout. */
+const CHILD_SOURCE_RUNTIME = [
+  '--conditions=happier-source',
+  '--import', pathToFileURL(resolve(process.cwd(), '../../packages/cli-common/registerSourceRuntime.mjs')).href,
+];
+
 async function waitForFile(path: string): Promise<void> {
   const deadline = Date.now() + 5_000;
   while (Date.now() < deadline) {
@@ -151,7 +157,7 @@ await withJsonOwnerFileLock({
   await writeFile(process.env.HAPPIER_TEST_ENTERED_PATH, 'entered', 'utf8');
 });
 `;
-  return spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source], {
+  return spawn(process.execPath, [...CHILD_SOURCE_RUNTIME, '--input-type=module', '-e', source], {
     env: {
       ...process.env,
       HAPPIER_TEST_LOCK_PATH: lockPath,
@@ -181,7 +187,7 @@ await withJsonOwnerFileLock({
   }
 });
 `;
-  return spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source], {
+  return spawn(process.execPath, [...CHILD_SOURCE_RUNTIME, '--input-type=module', '-e', source], {
     env: {
       ...process.env,
       HAPPIER_TEST_LOCK_PATH: lockPath,
@@ -284,7 +290,7 @@ await withJsonOwnerFileLock({
 }, async () => undefined);
 `;
   return spawn(process.execPath, [
-    '--experimental-strip-types',
+    ...CHILD_SOURCE_RUNTIME,
     '--import', input.hookPath,
     '--input-type=module',
     '-e', childSource,
@@ -1173,7 +1179,7 @@ await withJsonOwnerFileLock({
     let child: ReturnType<typeof spawn> | null = null;
     try {
       await writeFile(lockPath, staleRaw, 'utf8');
-      child = spawn(process.execPath, ['--experimental-strip-types', '--input-type=module', '-e', source], {
+      child = spawn(process.execPath, [...CHILD_SOURCE_RUNTIME, '--input-type=module', '-e', source], {
         env: {
           ...process.env,
           HAPPIER_TEST_LOCK_PATH: lockPath,

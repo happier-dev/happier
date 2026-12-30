@@ -393,6 +393,39 @@ describe('registry link operation',()=>{
     // a quota refusal must stop at the first response.
     expect(requests).toHaveLength(state==='rate_limited'?1:2);
   });
+  it('reads a native marketplace Skill Link through the Machine when only the Machine can reach the index', async () => {
+    const url = 'https://marketplace.example.test/catalog/marketplace.json';
+    const repo = 'https://github.com/acme/review';
+    const markdown = '---\nname: review\n---\nReview instructions';
+    const bytes = new TextEncoder().encode(markdown);
+    const subtree = computeGitTreeShaV1([{ path: 'SKILL.md', unixMode: 0o644, bytes }]);
+    const readable: RegistryHttpV1 = {
+      getJson: async target => {
+        if (target === url) return { ok: true, fetchedAt: 1, value: { plugins: [{ name: 'review', source: { source: 'url', url: repo } }] } };
+        if (target.includes('/commits/')) return { ok: true, fetchedAt: 1, value: { sha: commit } };
+        if (target.includes('/git/trees/')) return { ok: true, fetchedAt: 1, value: { sha: '2'.repeat(40), tree: [
+          { path: 'review', type: 'tree', mode: '040000', sha: subtree },
+          { path: 'review/SKILL.md', type: 'blob', mode: '100644', sha: computeGitBlobShaV1(bytes), size: bytes.length },
+        ] } };
+        if (target.endsWith('/plugin.json')) return { ok: false, status: { state: 'invalid_source' } };
+        throw new Error(`Unexpected registry JSON: ${target}`);
+      },
+      getText: async () => ({ ok: true, fetchedAt: 1, value: markdown }),
+      getBytes: async () => ({ ok: true, fetchedAt: 1, value: bytes }),
+    };
+    const readSources = async () => [];
+    const owner = createRegistryHostV1({ host: 'node', http: readable, readSources });
+    let indexReachable = true;
+    const native = createRegistryHostV1({ host: 'native', readSources, http: { ...readable, getJson: async (target, options) => {
+      if (target === url && !indexReachable) throw new TypeError('Network request failed');
+      return readable.getJson(target, options);
+    } }, daemonFetch: request => owner.fetchRequest(request) });
+    const request = { op: 'link', url } as const;
+    const control = await native.fetchRequest(request);
+    expect(control).toMatchObject({ op: 'link', items: [{ summary: { title: 'review' }, payload: { kind: 'skill' } }] });
+    indexReachable = false;
+    expect(await native.fetchRequest(request)).toEqual(control);
+  });
   it('reuses the repository reader across marketplace listing and pinned skill reads, then refreshes the next operation',async()=>{
     const requests:string[]=[];
     const names=['review','release','debug'];

@@ -52,8 +52,8 @@ import type { ManagedServiceNativeLogResultV1 } from '@happier-dev/protocol';
 import type { ManagedServiceNativeLogReadOptionsForHost } from './managedServiceNativeLogs';
 import type { MachineNativeEffectKey, MachineNativeEffectOperation } from '@/daemon/local/services/launch/machineNativeEffectAdmission';
 import type { ManagedServiceNativeControlResult } from './managedServiceNativeControl';
-import { executeAdmittedServiceCommand, withAdmittedServiceShellForHost, type ServiceCommandV1,
-    type ServiceCommandResultV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
+import { executeStoppableServiceCommand, withAdmittedServiceShellForHost, type ServiceCommandV1,
+    type ServiceCommandEffectOptions, type StoppableServiceCommandResultV1, type ServiceShellObservation } from '@/daemon/local/services/launch/serviceCommand';
 
 import { isPluginError, PluginError, type Disposable } from '@happier-dev/plugin-sdk';
 import type {
@@ -99,11 +99,13 @@ import {
     type ProjectBuiltinNativeLifecycle,
     type ProjectNativeStageOutput,
     readManagedServiceProcessCredentialRedactionValues,
+    readManagedServiceSnapshotReadiness,
     retainManagedServiceDiagnostic,
 } from './managedProcessSupervisor';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import type { HostAuthorizedPluginExecLaunch, ResolvedPluginExecutable } from './exec';
 import {
+    isSpawnManagedServiceSpec,
     normalizeManagedServiceHealthyWaitTimeout,
     normalizeManagedServiceSpec,
     MANAGED_SERVICE_NUMERIC_CONTRACT,
@@ -223,12 +225,13 @@ export type ProjectManagedServiceHandle = ManagedServiceHandle & ProjectManagedS
     endpointKind: NonNullable<LocalServiceLaunchTargetV1['endpointKind']>;
     retirementSignal: AbortSignal;
     isCurrent(): boolean;
+    readOwnedLoopbackListeners?: ManagedServiceProcessHandle['readOwnedLoopbackListeners'];
     inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>): Promise<ManagedServiceSnapshot>;
     isServing(): boolean;
     controlNative?(operation: 'start' | 'stop' | 'restart', options: Readonly<{ operation: MachineNativeEffectOperation;
         admittedContext?: import('@/daemon/local/services/launch/machineNativeEffectAdmission').MachineNativeEffectContext; signal?: AbortSignal }>): Promise<ManagedServiceNativeControlResult>;
     nativeControlCapabilities?: ManagedServiceProcessHandle['nativeControlCapabilities'];
-    executeServiceCommand?(command: ServiceCommandV1, options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal }>): Promise<ServiceCommandResultV1>;
+    executeServiceCommand?(command: ServiceCommandV1, options: ServiceCommandEffectOptions): Promise<StoppableServiceCommandResultV1>;
     /** Host-private person-terminal handoff; no caller command/cwd/endpoint. */
     withServiceShell?<TTerminal>(options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal }>,
         consume: (launch: HostAuthorizedPluginExecLaunch) => Promise<ServiceShellObservation<TTerminal>>): Promise<ServiceShellObservation<TTerminal>>;
@@ -2641,13 +2644,13 @@ export type ManagedServiceSemanticEntry = {
     readonly establishmentAbort: AbortController;
     /** Consumer authority belongs to this existing physical custody entry. */
     sharedConsumers?: {
-        path: string;
+        path?: string;
         pending: number;
         unsettled: Set<string>;
         healthPaths: readonly string[];
         claims: Map<string, Readonly<{
             token: string;
-            capabilityPath: string;
+            capabilityPath?: string;
             modelCatalogs?: NonNullable<ManagedServicesInvocationBindingContext['managedProvider']>['modelCatalogs'];
             purposes: readonly NonNullable<NonNullable<ManagedServicesInvocationBindingContext['requestAuth']>['qualifiedRequestAuthUses']>[number]['purpose'][];
             authFacts?: readonly Readonly<{ purpose: QualifiedConnectedAccountPurposeV1; facts: RequestAuthFactsV1 }>[];
@@ -3054,7 +3057,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     /** One inventory pass, carrying exact mounted custody through settlement. */
     resolveMachineServiceTarget(target: Readonly<{ serverId: string; machineId: string; serviceId: string; logs?: boolean }>):
         Promise<Readonly<{ handle: WorkspaceProjectManagedServiceHandle | EnvironmentProjectManagedServiceHandle | MachineManagedServiceHandle; isMounted(): boolean }> | null>;
-    resolveProjectServiceDeclaration(targetId: string): ProjectManagedServiceHandle | null;
+    resolveProjectServiceDeclaration(targetId: string, matches?: (handle: WorkspaceProjectManagedServiceHandle) => boolean): ProjectManagedServiceHandle | null;
     listProjectServices(): readonly ProjectManagedServiceHandle[];
     listProjectServices(options: Readonly<{ requireComplete: true; workspaceRoot?: string }>): Promise<readonly ProjectManagedServiceHandle[]>;
     /** Confirmed stopped custody for a physical worktree, including nested service cwd. */
@@ -3574,10 +3577,12 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             census.mutation = mutation.catch(() => undefined);
             await mutation;
         };
-        const publish = () => replacePrivateBearerFile({
-            path: census.path,
-            contents: JSON.stringify({ v: 1, consumers: [...census.claims.values()] }),
-        });
+        const publish = async () => {
+            if (census.path) await replacePrivateBearerFile({
+                path: census.path,
+                contents: JSON.stringify({ v: 1, consumers: [...census.claims.values()] }),
+            });
+        };
         const instanceId = entry.readProcessSnapshot!().instanceId;
         const recordClaim = (action: 'claim' | 'release') => {
             const gateway = context.managedProvider!.sharedGateway;
@@ -3600,9 +3605,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             && !scope.signal?.aborted && !signal?.aborted
             && readsCurrent(scope.isOccurrenceCurrent)
             && readsCurrent(context.managedProvider!.isCurrent)
-            && readsCurrent(context.requestAuth!.isCurrent);
+            && (!context.requestAuth || readsCurrent(context.requestAuth.isCurrent));
         // The operation authority already projects only admitted, bound purposes.
-        const uses = [...new Map(context.requestAuth!.qualifiedRequestAuthUses!.map(use => (
+        const uses = [...new Map((context.requestAuth?.qualifiedRequestAuthUses ?? []).map(use => (
             [qualifiedPurposeKey(use.purpose), use] as const
         ))).values()];
         const subscriptions: Disposable[] = [];
@@ -3624,7 +3629,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             if (cleanup) return cleanup;
             cleanup = serialize(async () => {
                 census.claims.delete(token);
-                census.unsettled.add(token);
+                if (census.path) census.unsettled.add(token);
                 if (!entry.terminal) await publish();
                 recordClaim('release');
                 // Revocation precedes settlement. The wrapper owns complete
@@ -3635,7 +3640,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 // physical process. Its canonical stopped witness settles all
                 // ingress; stale HTTP authority is neither needed nor usable.
                 const physicallySettled = entry.terminal && entry.readProcessSnapshot?.().state === 'stopped';
-                if (!physicallySettled) {
+                if (census.path && !physicallySettled) {
                     const settled = await physical.request({
                         pathAndQuery: '/_happier/consumer-access/settle', method: 'POST',
                         headers: { 'content-type': 'application/json' },
@@ -3679,7 +3684,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 if (!isCurrent()) return requestUnavailable('Managed Provider consumer authority is unavailable');
                 census.claims.set(token, {
                     token,
-                    capabilityPath: context.requestAuth!.capabilityPath,
+                    ...(context.requestAuth ? { capabilityPath: context.requestAuth.capabilityPath } : {}),
                     ...(context.managedProvider!.modelCatalogs
                         ? { modelCatalogs: context.managedProvider!.modelCatalogs } : {}),
                     purposes: uses.map(use => use.purpose),
@@ -3696,7 +3701,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             throw error;
         }
         const physicalFacts = endpointAccessByService.get(physical)!;
-        const credential = renderHostClientCredential(physicalFacts.clientAccess, token)!;
+        const credential = renderHostClientCredential(physicalFacts.clientAccess, token);
+        const header = credential?.httpHeader;
         const consumer: ManagedServiceHandle = Object.freeze({
             snapshot: () => active ? physical.snapshot() : { ...physical.snapshot(), state: 'stopped' as const, baseUrl: null },
             observe: physical.observe,
@@ -3707,7 +3713,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             async request(request: ManagedServiceRequest) {
                 if (!isCurrent()) return requestUnavailable('Managed Provider consumer authority is unavailable');
                 const normalized = normalizeManagedServiceRequest(request);
-                if (census.healthPaths.includes(normalized.pathAndQuery)) return await physical.request(request);
+                if (header && census.healthPaths.includes(normalized.pathAndQuery)) return await physical.request(request);
                 const endpoint = readHealthyServiceEndpoint(physical);
                 if (!endpoint) return requestUnavailable('Managed Provider endpoint is unavailable');
                 const current = () => isCurrent() && readHealthyServiceEndpoint(physical)?.baseUrl.toString() === endpoint.baseUrl.toString();
@@ -3718,11 +3724,12 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         const reason = classifyManagedProviderRequestOutage(cause, cancelled);
                         if (reason) physicalFacts.reportRequestOutage?.(reason);
                     },
-                    privateCredentialHeaderNames: new Set([credential.httpHeader!.name.toLowerCase()]),
+                    ...(header ? { privateCredentialHeaderNames: new Set([header.name.toLowerCase()]) } : {}),
                     target: resolveManagedServiceRequestTarget(endpoint.baseUrl, normalized.pathAndQuery),
                     init: {
                         method: normalized.method,
-                        headers: mergeManagedServiceRequestHeaders(normalized.headers, { [credential.httpHeader!.name]: credential.httpHeader!.value }),
+                        headers: header ? mergeManagedServiceRequestHeaders(normalized.headers, { [header.name]: header.value })
+                            : normalized.headers,
                         ...(normalized.body === undefined ? {} : { body: Uint8Array.from(normalized.body) }),
                     },
                     signals: [lifetime.signal, scope.signal, signal, normalized.signal],
@@ -3742,7 +3749,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             binding: { ...context.managedProvider!, isCurrent },
             credential,
         });
-        input.registerRawForRedaction?.(scope, token);
+        if (credential) input.registerRawForRedaction?.(scope, token);
         return consumer;
     };
     const bindScope = (
@@ -3779,8 +3786,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             observeWorkload: suppliedContext.workloads ?? (async () => ({ kind: 'unavailable' as const, reason: 'admission_unavailable' as const })),
             async supervise(spec, options) {
                 const serviceIdentity = { serviceId: spec.id, pluginId: suppliedScope.pluginId };
-                assertAcceptingSupervision('requestAuth' in spec && spec.requestAuth?.kind === 'connectedAccountConsumerAccessPath'
-                    && suppliedBindingContext.managedProvider?.sharedGateway !== undefined, serviceIdentity);
+                assertAcceptingSupervision(suppliedBindingContext.managedProvider?.sharedGateway !== undefined, serviceIdentity);
                 let scope = suppliedScope;
                 let context = suppliedBindingContext;
                 let normalizedSpec = normalizeManagedServiceSpec(spec);
@@ -3789,16 +3795,22 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     context,
                 );
                 let sharedConsumers: ManagedServiceSemanticEntry['sharedConsumers'];
-                if ('requestAuth' in normalizedSpec && normalizedSpec.requestAuth?.kind === 'connectedAccountConsumerAccessPath') {
-                    const gateway = context.managedProvider?.sharedGateway;
+                const gateway = context.managedProvider?.sharedGateway;
+                const auth = 'requestAuth' in normalizedSpec ? normalizedSpec.requestAuth : undefined;
+                const wrapper = auth?.kind === 'connectedAccountConsumerAccessPath' ? auth : undefined;
+                if (gateway || wrapper) {
                     const physicalOperationId = gateway ? sharedProviderGatewayOperationId(gateway)
                         : scope.operationId === context.managedProvider?.operationClaimId ? scope.operationId : undefined;
                     const isPhysicalOccurrenceCurrent = gateway
                         ? context.managedProvider?.isPhysicalOccurrenceCurrent : scope.isOccurrenceCurrent;
-                    if (!physicalOperationId || !isPhysicalOccurrenceCurrent || !context.requestAuth?.qualifiedRequestAuthUses?.length || !input.sharedGatewayAccessDirectory
+                    const directory = input.sharedGatewayAccessDirectory;
+                    if (!physicalOperationId || !isPhysicalOccurrenceCurrent
                         || input.processSupervisorHost.custodyOwner !== 'daemon'
-                        || normalizedSpec.mode.kind !== 'spawn'
-                        || normalizedSpec.clientAccess?.kind !== 'hostBearer'
+                        || !isSpawnManagedServiceSpec(normalizedSpec)
+                        || (wrapper
+                            ? !context.requestAuth?.qualifiedRequestAuthUses?.length || !directory || normalizedSpec.clientAccess?.kind !== 'hostBearer'
+                            : auth !== undefined || context.requestAuth !== null
+                                || (normalizedSpec.clientAccess !== undefined && normalizedSpec.clientAccess.kind !== 'none'))
                         || (normalizedSpec.credentialBindings?.length ?? 0) !== 0
                         || (gateway && Object.values(gateway).some(value => typeof value !== 'string' || !value || value.trim() !== value || CONTROL_CHARACTER_PATTERN.test(value)))) {
                         return requestUnavailable('Shared managed Provider custody is unavailable');
@@ -3827,7 +3839,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     sharedConsumers = prior && isManagedServiceSemanticEntry(prior)
                         ? prior.sharedConsumers : undefined;
                     sharedConsumers ??= {
-                        path: join(input.sharedGatewayAccessDirectory, createPrivateBearerCredential(), 'request-auth', 'consumers.json'),
+                        ...(wrapper && directory
+                            ? { path: join(directory, createPrivateBearerCredential(), 'request-auth', 'consumers.json') }
+                            : {}),
                         pending: 0, unsettled: new Set(),
                         healthPaths: normalizedSpec.healthCheck?.kind === 'http'
                             ? normalizedSpec.healthCheck.target ? [normalizedSpec.healthCheck.target.path]
@@ -3835,14 +3849,16 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                             : [],
                         claims: new Map(), mutation: Promise.resolve(),
                     };
-                    const { requestAuth: declaration, ...physicalSpec } = normalizedSpec;
-                    normalizedSpec = normalizeManagedServiceSpec({
-                        ...physicalSpec,
-                        mode: { ...normalizedSpec.mode, launch: {
-                            ...normalizedSpec.mode.launch,
-                            env: { ...normalizedSpec.mode.launch.env, [declaration.injectEnvironmentKey]: sharedConsumers.path },
-                        } },
-                    });
+                    if (wrapper && sharedConsumers.path) {
+                        const { requestAuth: _requestAuth, ...physicalSpec } = normalizedSpec;
+                        normalizedSpec = normalizeManagedServiceSpec({
+                            ...physicalSpec,
+                            mode: { ...normalizedSpec.mode, launch: {
+                                ...normalizedSpec.mode.launch,
+                                env: { ...normalizedSpec.mode.launch.env, [wrapper.injectEnvironmentKey]: sharedConsumers.path },
+                            } },
+                        });
+                    }
                     context = { ...context, requestAuth: null,
                         managedProvider: { ...context.managedProvider!, isCurrent: scope.isOccurrenceCurrent } };
                     requestAuth = null;
@@ -4021,7 +4037,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     let materialized: MaterializedCredentialSpec | null = null;
                     try {
                         assertAcceptingSupervision(Boolean(sharedConsumers), serviceIdentity);
-                        if (sharedConsumers) await replacePrivateBearerFile({
+                        if (sharedConsumers?.path) await replacePrivateBearerFile({
                             path: sharedConsumers.path,
                             contents: JSON.stringify({ v: 1, consumers: [] }),
                         });
@@ -4980,9 +4996,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                         const capture = native.kind === 'native' ? native.builtinLifecycle?.captureAccounting?.() : null;
                         if (!capture) return null;
                         return { ...capture, assertCurrent: () => assertAccountingCurrent(signal),
-                            async finish(samples: Parameters<typeof capture.finish>[0]) {
+                            async finish(...sample: Parameters<typeof capture.finish>) {
                                 await assertAccountingCurrent(signal);
-                                return capture.finish(samples);
+                                return capture.finish(...sample);
                             } };
                     },
                 } : {}),
@@ -5007,7 +5023,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                             launch: () => shell({ signal }),
                         }, consume), notifyActivity);
                 },
-                async executeServiceCommand(command: ServiceCommandV1, options: Readonly<{ operation: MachineNativeEffectOperation; signal?: AbortSignal }>) {
+                async executeServiceCommand(command: ServiceCommandV1, options: ServiceCommandEffectOptions) {
                     const native = request.processSpec.mode;
                     if (native.kind !== 'native' || !native.builtinLifecycle?.admitServiceCommand) return fail('service_admission_unavailable', 'Service command admission is unavailable');
                     const admit = native.builtinLifecycle.admitServiceCommand;
@@ -5022,8 +5038,8 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     return runManagedServiceNativeControl(entry, { ...request.nativeEffects,
                         operation: { ...options.operation, signal } }, async context => {
                         const admitted = await admit(command, { context, keys: request.nativeEffects.keys, signal,
-                            assertCurrent: assertCommandCurrent });
-                        return executeAdmittedServiceCommand(admitted);
+                            assertCurrent: assertCommandCurrent, allowIncompleteSecretMasking: options.allowIncompleteSecretMasking });
+                        return executeStoppableServiceCommand(admitted, options.cancellation);
                     }, notifyActivity);
                 },
                 async readNativeEffectKeys(options?: Readonly<{ signal?: AbortSignal }>) {
@@ -5079,6 +5095,10 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 snapshot: () => withDependencyFailure(process.snapshot().state === 'stopped' && failedSnapshot ? failedSnapshot : wrapped.snapshot()),
                 readHealthSnapshot: () => process.snapshot(),
                 ...(process.expectNativeStop ? { expectNativeStop: process.expectNativeStop } : {}),
+                ...(process.readOwnedLoopbackListeners ? {
+                    readOwnedLoopbackListeners: (signal: AbortSignal, targetPort?: number) =>
+                        process.readOwnedLoopbackListeners!(AbortSignal.any([signal, lifetime.signal]), targetPort),
+                } : {}),
                 async inspectCurrentOccurrence(options?: Readonly<{ refresh?: true }>) {
                     if (!process.inspectCurrentOccurrence) throw new Error('preview_target_unresolved');
                     await process.inspectCurrentOccurrence(options);
@@ -5339,8 +5359,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 const phase = snapshot.mode === 'native' ? snapshot.nativePhase ?? 'unknown'
                     : snapshot.state === 'running' || snapshot.state === 'healthy' || snapshot.state === 'unhealthy' ? 'running'
                     : snapshot.state === 'stopped' ? 'stopped' : 'unknown';
-                const readiness = snapshot.readiness ?? (snapshot.state === 'healthy' ? 'ready'
-                    : snapshot.state === 'unhealthy' ? 'not_ready' : 'not_reported');
+                const readiness = readManagedServiceSnapshotReadiness(snapshot);
                 services.push({ serviceId, phase, readiness });
             }
             return { coverage, services };
@@ -5401,8 +5420,9 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             }
             return null;
         },
-        resolveProjectServiceDeclaration(targetId: string) {
-            return listProjectServices().find(handle => handle.kind === 'workspace' && handle.serviceId === targetId) ?? null;
+        resolveProjectServiceDeclaration(targetId, matches) {
+            return listProjectServices().find(handle => handle.kind === 'workspace' && handle.serviceId === targetId
+                && (!matches || matches(handle))) ?? null;
         },
         isAvailable({ occurrenceId, contributionQualifiedId }) {
             return input.resolveScope({
